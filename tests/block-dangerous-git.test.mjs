@@ -724,6 +724,10 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     'gh api -X PUT "$(echo repos/o/r/contents/a)" -f content=x',
     'gh api -X $M repos/o/r/contents/a -f content=x',
     'gh api -X PUT repos/o/r/git/refs/heads/main -f sha=abc',
+    // 用 repo 的編號代替 owner/名稱，一樣寫得到檔。
+    'gh api -X POST repositories/123/contents/a.txt -f message=m -f content=eA==',
+    'gh api -X PUT /repositories/123/contents/a.txt -f content=eA==',
+    'gh api -X PATCH https://api.github.com/repositories/123/git/refs/heads/main -f sha=abc',
     `gh api graphql -F query=@${writeQuery}`,
     `gh api graphql -F query=@${join(dir, 'missing.graphql')}`,
     'gh api graphql -F query=@$QUERY_FILE',
@@ -742,6 +746,8 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     `gh api graphql -F query=@${readQuery}`,
     'gh api "repos/$REPO/contents/a.txt"',
     'gh api repos/o/r/pulls/1/comments -f body=x',
+    'gh api repositories/123/pulls/1/comments -f body=x',
+    'gh api repositories/123/contents/a.txt',
     'gh release -R o/r view v1',
     'gh release --repo o/r list',
   ];

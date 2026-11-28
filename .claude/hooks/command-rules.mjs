@@ -444,7 +444,7 @@ function inspectGh(words, state, report) {
     return;
   }
   inspectGhText(words, state, report);
-  if (/^repos\//i.test(path) && /\/(contents|git|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
+  if (/^(repos|repositories)\//i.test(path) && /\/(contents|git|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
     report(`不用 gh api 直接寫檔、建 commit 或上傳檔案到 GitHub${DIRECT}`);
   }
 }
