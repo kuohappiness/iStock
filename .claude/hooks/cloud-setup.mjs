@@ -77,6 +77,15 @@ try {
   notes.push(`把 Claude 的 hook 接到使用者設定失敗：${e.message}`);
 }
 
+// 私人字詞清單（D-002 第 6 點）：開場就說找不找得到，不要等到 commit 被擋才知道。只寫個數，不寫內容。
+try {
+  const { loadWords, wordsProblem } = await import('../../tools/leak-scan.mjs');
+  const loaded = loadWords({ root });
+  notes.push(loaded.matcher ? `私人字詞清單：${loaded.source}，${loaded.matcher.size} 個字` : wordsProblem(loaded));
+} catch (e) {
+  notes.push(`檢查私人字詞清單失敗：${e.message}`);
+}
+
 if (setupScript) {
   // setup script 的輸出只進雲端環境的紀錄：一行一件。session 開場時這支會以 hook 再跑一次，結果寫給 Claude。
   console.log(notes.join('\n'));
