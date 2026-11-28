@@ -123,8 +123,10 @@ function configProblem(key, value) {
 function inspectConfig(args, report) {
   const VALUE = ['file', 'blob', 'type', 'default', 'comment', 'value', 'url'];
   const ACTIONS = ['get', 'get-all', 'get-regexp', 'get-urlmatch', 'get-color', 'get-colorbool', 'replace-all', 'add', 'unset', 'unset-all',
-    'rename-section', 'remove-section', 'list', 'edit', 'show-origin', 'show-scope', 'name-only'];
-  const FLAGS = ['global', 'system', 'local', 'worktree', 'includes', 'null', 'bool', 'int', 'bool-or-int', 'path', 'expiry-date', 'fixed-value', 'all', 'append', 'regexp'];
+    'rename-section', 'remove-section', 'list', 'edit'];
+  // --show-origin、--show-scope、--name-only 只改顯示的樣子，不是「讀」：git config --show-scope 鍵 值 一樣會寫入。
+  const FLAGS = ['global', 'system', 'local', 'worktree', 'includes', 'null', 'bool', 'int', 'bool-or-int', 'path', 'expiry-date', 'fixed-value', 'all', 'append', 'regexp',
+    'show-origin', 'show-scope', 'name-only'];
   const actions = new Set();
   const positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -138,11 +140,13 @@ function inspectConfig(args, report) {
       if (names.length === 1 && VALUE.includes(names[0]) && !rest.length) i++;
       continue;
     }
-    if (/^-[a-zA-Z]+$/.test(word)) {
-      for (const letter of word.slice(1)) {
+    if (/^-[a-zA-Z]/.test(word)) {
+      // 短參數可以併在一起（-lz），-f 的檔名可以直接接在後面（-f.git/config）。
+      for (let j = 1; j < word.length; j++) {
+        const letter = word[j];
         if (letter === 'e') actions.add('edit');
         if (letter === 'l') actions.add('list');
-        if (letter === 'f') { i++; break; }
+        if (letter === 'f') { if (j === word.length - 1) i++; break; }
       }
       continue;
     }
@@ -160,7 +164,7 @@ function inspectConfig(args, report) {
     if (problem) report(problem);
     return;
   }
-  const reading = ['get', 'get-all', 'get-regexp', 'get-urlmatch', 'get-color', 'get-colorbool', 'list', 'show-origin', 'show-scope', 'name-only'];
+  const reading = ['get', 'get-all', 'get-regexp', 'get-urlmatch', 'get-color', 'get-colorbool', 'list'];
   if ([...actions].some((action) => reading.includes(action)) && !actions.has('add') && !actions.has('replace-all')) return;
   if (positionals.length >= 2) {
     const problem = configProblem(positionals[0], positionals[1]);
