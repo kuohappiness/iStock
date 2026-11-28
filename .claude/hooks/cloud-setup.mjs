@@ -1,6 +1,13 @@
 // Claude Code SessionStart hook，也是雲端環境的 setup script 呼叫的程式（加 --setup-script）。只在雲端（CLAUDE_CODE_REMOTE=true）執行，
 // 在使用者的電腦上什麼都不做。雲端是新的 clone，沒有設 core.hooksPath，提交前的檢查不會跑；這支把它設好。
-// setup script 只有幾行、存在雲端環境的設定裡，邏輯都放這裡（改它要經過 PR 與檢查）；寫法見 SETUP.md。
+// setup script 只有幾行、存在雲端環境的設定裡，邏輯都放這裡（改它要經過 PR 與檢查）。setup script 的寫法（雲端 clone 的資料夾
+// 可能叫 iStock 或 istock，兩種都找）：
+//   for d in iStock istock; do
+//     if [ -f "$d/.claude/hooks/cloud-setup.mjs" ]; then
+//       (cd "$d" && CLAUDE_CODE_REMOTE=true CLAUDE_PROJECT_DIR="$PWD" node .claude/hooks/cloud-setup.mjs --setup-script) || echo "開場設定沒有做完"
+//       break
+//     fi
+//   done
 // 任何一步出錯都只寫一句、照樣結束在 0：這支失敗會擋住討論串開場。
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
