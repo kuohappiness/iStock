@@ -451,13 +451,17 @@ export function loadWords({ root, env = process.env }) {
   return { matcher: makeMatcher(lengths, (word) => hashes.has(hashWord(key, word)), hashes.size, match[1]), source: `環境變數 ${WORDS_ENV}` };
 }
 
-/** 缺清單或清單有錯時，給人看的說明。這一步只有使用者能做。 */
+/** 怎麼建私人字詞清單。這一步只有使用者能做。 */
+const WORDS_HOWTO = '這一步要使用者自己做，AI 不建清單、不看清單、不拿空清單代替：'
+  + `使用者的電腦把要擋的字一行一個寫進 ${WORDS_FILE}；雲端到雲端環境的設定加上環境變數 ${WORDS_ENV}，值用 tools/private-words.html 產生。`
+  + '確認沒有要擋的字時，也照樣產生一份空的清單。';
+/** 缺清單或清單有錯時，給人看的說明。 */
 export function wordsProblem(loaded) {
   if (loaded.error) return `${loaded.error}（D-002 第 6 點）`;
-  return '找不到私人字詞清單，先不放行（D-002 第 6 點：缺清單就擋，不是略過）。這一步要使用者自己做，AI 不建清單、不看清單、不拿空清單代替：'
-    + `使用者的電腦把要擋的字一行一個寫進 ${WORDS_FILE}；雲端到雲端環境的設定加上環境變數 ${WORDS_ENV}，值用 tools/private-words.html 產生。`
-    + '確認沒有要擋的字時，也照樣產生一份空的清單。';
+  return `找不到私人字詞清單，先不放行（D-002 第 6 點：缺清單就擋，不是略過）。${WORDS_HOWTO}`;
 }
+/** 還沒打開「缺清單就擋」時的提醒。 */
+export const wordsWarning = () => `注意：找不到私人字詞清單，這次沒有比對私人字詞。${WORDS_HOWTO}`;
 
 // ── git ────────────────────────────────────────────────────────────────
 
@@ -597,7 +601,7 @@ function main(argv) {
   if (mode !== '--commit-msg' && mode !== '--pre-push') return fail('用法見 tools/leak-scan.mjs 開頭的說明');
   if (!loaded.matcher) {
     if (loaded.error || MISSING_WORDS_BLOCK) return fail(wordsProblem(loaded));
-    console.error(`注意：${wordsProblem(loaded)}`);
+    console.error(wordsWarning());
   }
   const words = loaded.matcher;
   const problems = mode === '--commit-msg'
