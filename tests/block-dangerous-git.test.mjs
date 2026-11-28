@@ -494,7 +494,10 @@ describe('block-dangerous-git：checkRepoHooks 實際查 repo', () => {
     const dir = makeRepo('unset', true);
     const message = checkRepoHooks(dir) ?? '';
     assert.match(message, /沒有設定/);
-    assert.ok(message.includes(realpathSync(dir).replace(/\\/g, '/')) || message.includes(realpathSync(dir)), message);
+    // 暫存資料夾在家目錄底下時（Windows 預設就是），路徑開頭寫成 ~。
+    assert.match(message, /[\\/]unset 這個 repo/);
+    const full = realpathSync(dir).replace(/\\/g, '/');
+    assert.ok(message.startsWith(`${full} `) || message.startsWith('~/'), message);
   });
   test('repo 在家目錄底下：訊息裡的家目錄寫成 ~', () => {
     const dir = makeRepo('under-home', true);
