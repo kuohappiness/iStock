@@ -23,6 +23,8 @@ describe('guard-tools：擋下', () => {
     ['MultiEdit', { file_path: 'C:\\work\\repo\\.git\\config' }],
     ['NotebookEdit', { notebook_path: '/work/repo/.git/x.ipynb' }],
     ['Write', { file_path: '/work/repo/sub/.git' }],
+    ['Edit', { file_path: 'C:\\work\\repo\\.GIT\\config' }],
+    ['Write', { file_path: '/work/repo/.Git/hooks/pre-commit' }],
   ];
   for (const [name, input] of blocked) test(name, () => assert.notDeepEqual(call(name, input), []));
 });

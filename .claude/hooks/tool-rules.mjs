@@ -21,7 +21,8 @@ export function findProblems(input) {
   const problems = [];
   if (EDIT_TOOLS.has(name)) {
     const path = String(toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path ?? '');
-    if (/(^|[\\/])\.git([\\/]|$)/.test(path)) problems.push(`不直接改 .git 資料夾裡的檔：core.hooksPath 等設定只用 git config 改${HOOKS}`);
+    // Windows 與 macOS 的檔案系統不分大小寫：.GIT/config 就是 .git/config。
+    if (/(^|[\\/])\.git([\\/]|$)/i.test(path)) problems.push(`不直接改 .git 資料夾裡的檔：core.hooksPath 等設定只用 git config 改${HOOKS}`);
     return problems;
   }
   const match = /^mcp__(.+)__([^_].*)$/.exec(name);
