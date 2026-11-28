@@ -22,7 +22,24 @@ export function parse(script, mode = 'bash') {
   return { ok: result.ok && result.end >= script.length, commands };
 }
 
-const BASH_RESERVED = new Set(['!', '{', '}', 'then', 'else', 'elif', 'do', 'done', 'fi', 'if', 'while', 'until', 'esac', 'coproc']);
+const BASH_RESERVED = new Set(['!', '{', '}', 'then', 'else', 'elif', 'do', 'done', 'fi', 'if', 'while', 'until', 'esac']);
+
+/**
+ * bash 指令開頭不是指令本身的字有幾個：保留字（do、then、!、{ …）、time 與 time -p、function 名稱、coproc 與 coproc 名稱 {。
+ * 這些字可以疊好幾層（time ! …、do { …），疊幾層都去掉；去掉之後才是變數設定與真正的指令。
+ */
+function prefixLength(words) {
+  let i = 0;
+  while (i < words.length) {
+    const word = words[i];
+    if (BASH_RESERVED.has(word)) i++;
+    else if (word === 'time') i += words[i + 1] === '-p' ? 2 : 1;
+    else if (word === 'function') i += 2;
+    else if (word === 'coproc') i += words[i + 2] === '{' ? 2 : 1;
+    else break;
+  }
+  return Math.min(i, words.length);
+}
 
 /**
  * 從 s[i] 開始拆，結果放進 out。stopAtParen 為 true 時拆到沒有配對的 ) 為止（$(…) 的內容），end 指向那個 )。
@@ -57,7 +74,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
     } else if (cmd.expect) {
       cmd.redirects.push({ op: cmd.expect, target: w.text });
       cmd.expect = null;
-    } else if (mode === 'bash' && !cmd.words.length) {
+    } else if (mode === 'bash' && prefixLength(cmd.words) === cmd.words.length) {
       const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(w.text);
       if (match && match[0].length <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
       else cmd.words.push(w.text);
@@ -293,8 +310,7 @@ function finish(cmd, mode) {
   let words = cmd.words;
   const assigns = [...cmd.assigns];
   if (mode === 'bash') {
-    while (words.length && BASH_RESERVED.has(words[0])) words = words.slice(1);
-    if (words[0] === 'time') { words = words.slice(1); if (words[0] === '-p') words = words.slice(1); }
+    words = words.slice(prefixLength(words));
   }
   if (mode === 'pwsh' && words[0]?.startsWith('$')) {
     // $env:X = 值、$env:X=值、$env:X =值 都是設定變數。

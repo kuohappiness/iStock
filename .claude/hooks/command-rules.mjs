@@ -382,6 +382,11 @@ const INTERPRETERS = { node: ['-e', '--eval', '-p', '--print'], nodejs: ['-e', '
 function unwrap(words, assigns, nestedScripts) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
+    // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
+    while (list.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(list[0])) {
+      assigns.push({ name: list[0].split('=')[0], value: list[0].slice(list[0].indexOf('=') + 1) });
+      list = list.slice(1);
+    }
     const name = programName(list[0]);
     let j = 1;
     if (name === 'sudo' || name === 'doas') {

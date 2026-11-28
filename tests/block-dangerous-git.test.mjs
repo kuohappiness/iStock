@@ -245,6 +245,28 @@ describe('block-dangerous-git：放行', () => {
   }
 });
 
+describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
+  // 每一種前綴 × 每一種危險的寫法都要擋；同樣的前綴接安全的指令要放行。前綴可以疊好幾層。
+  const PREFIXES = ['', '!', '{', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'time', 'time -p', 'time !', '! time', '{ time',
+    'do !', 'then {', 'do time -p !', 'coproc', 'coproc N {', 'function f {', 'function f() {', 'f () {', 'sudo', 'sudo -u x', 'env', 'nohup'];
+  const DANGEROUS = ['git push --force', 'GIT_CONFIG_COUNT=1 git status', 'GIT_CONFIG_PARAMETERS=x git commit -m x', 'X=1 git commit --no-verify -m x'];
+  const SAFE = ['git status', 'X=1 git status'];
+  for (const prefix of PREFIXES) {
+    for (const command of DANGEROUS) {
+      const text = `${prefix} ${command}`.trim();
+      test(`擋：${text}`, () => assert.notDeepEqual(problems(text), [], text));
+    }
+    for (const command of SAFE) {
+      const text = `${prefix} ${command}`.trim();
+      test(`放行：${text}`, () => assert.deepEqual(problems(text), [], text));
+    }
+  }
+  test('只是別的指令的參數：放行', () => {
+    assert.deepEqual(problems('echo do GIT_CONFIG_COUNT=1 git status'), []);
+    assert.deepEqual(problems('echo time ! git push --force'), []);
+  });
+});
+
 describe('block-dangerous-git：commit 與 push 前確認 core.hooksPath', () => {
   const calls = [];
   const recordingCheck = (dir) => { calls.push(dir); return 'core.hooksPath 是「沒有設定」'; };
