@@ -312,7 +312,7 @@ describe('git hook', () => {
   });
   test('pre-push：先加後刪的內容也擋，訊息指出是哪個 commit', () => {
     const repo = makeRepo({ words: [] });
-    // 用 cherry-pick 做出一個沒跑過 pre-commit 的 commit：在別的分支上先關掉 hook 做好，再撿過來。
+    // 做出一個沒跑過 pre-commit 的 commit：在別的分支上先關掉 hook 做好，再快轉合併過來。
     repo.ok(['switch', '-q', '-c', 'side']);
     repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'placeholder']);
     repo.write('leak.md', j('ip ', '192.168', '.1.5\n'));
@@ -326,6 +326,21 @@ describe('git hook', () => {
     const result = repo.run(['push', 'origin', 'main']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, new RegExp(`commit ${bad} 的 leak\\.md:1`));
+  });
+  test('pre-push：cherry-pick 進來的 commit 也掃（cherry-pick 不跑 pre-commit）', () => {
+    const repo = makeRepo();
+    repo.ok(['switch', '-q', '-c', 'side']);
+    repo.write('token.md', j('token ', 'ghp_', 'a'.repeat(36), '\n'));
+    repo.ok(['add', 'token.md']);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'side']);
+    const picked = repo.ok(['rev-parse', 'HEAD']).stdout.trim();
+    repo.ok(['switch', '-q', 'main']);
+    // hook 照常接著：cherry-pick 本身不跑 pre-commit，做得出這個 commit。
+    repo.ok(['cherry-pick', picked]);
+    assert.ok(repo.ok(['ls-files']).stdout.includes('token.md'));
+    const result = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /token\.md:1/);
   });
   test('pre-push：merge 進來的 commit 也掃', () => {
     const repo = makeRepo();
