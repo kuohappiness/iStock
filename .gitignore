@@ -1,0 +1,17 @@
+# 相依套件
+node_modules/
+
+# 金鑰、券商憑證與本機設定：不進 repo
+.env*
+!.env.example
+*.[pP][fF][xX]
+*.[pP]12
+.claude/settings.local.json
+
+# 只放在使用者電腦上的紀錄與清單
+.local/
+
+# 作業系統的雜檔
+.DS_Store
+Thumbs.db
+desktop.ini
