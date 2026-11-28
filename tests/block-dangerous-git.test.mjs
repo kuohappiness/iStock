@@ -345,7 +345,7 @@ describe('block-dangerous-git：放行', () => {
 describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
   // 每一種前綴 × 每一種危險的寫法都要擋；同樣的前綴接安全的指令要放行。前綴可以疊好幾層。
   const PREFIXES = ['', '!', '{', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'time', 'time -p', 'time !', '! time', '{ time',
-    'do !', 'then {', 'do time -p !', 'coproc', 'coproc N {', 'function f {', 'function f() {', 'f () {', 'sudo', 'sudo -u x', 'env', 'nohup'];
+    'do !', 'then {', 'do time -p !', 'time --', 'time -p --', '! time --', 'coproc', 'coproc N {', 'function f {', 'function f() {', 'f () {', 'sudo', 'sudo -u x', 'env', 'nohup'];
   const DANGEROUS = ['git push --force', 'GIT_CONFIG_COUNT=1 git status', 'GIT_CONFIG_PARAMETERS=x git commit -m x', 'X=1 git commit --no-verify -m x'];
   const SAFE = ['git status', 'X=1 git status'];
   for (const prefix of PREFIXES) {

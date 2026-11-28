@@ -26,7 +26,7 @@ export function parse(script, mode = 'bash') {
 const BASH_RESERVED = new Set(['!', '{', '}', 'then', 'else', 'elif', 'do', 'done', 'fi', 'if', 'while', 'until', 'esac']);
 
 /**
- * bash 指令開頭不是指令本身的字有幾個：保留字（do、then、!、{ …）、time 與 time -p、function 名稱、coproc 與 coproc 名稱 {。
+ * bash 指令開頭不是指令本身的字有幾個：保留字（do、then、!、{ …）、time 與 time -p（後面可以接 --）、function 名稱、coproc 與 coproc 名稱 {。
  * 這些字可以疊好幾層（time ! …、do { …），疊幾層都去掉；去掉之後才是變數設定與真正的指令。
  */
 function prefixLength(words) {
@@ -34,7 +34,7 @@ function prefixLength(words) {
   while (i < words.length) {
     const word = words[i];
     if (BASH_RESERVED.has(word)) i++;
-    else if (word === 'time') i += words[i + 1] === '-p' ? 2 : 1;
+    else if (word === 'time') { i += words[i + 1] === '-p' ? 2 : 1; if (words[i] === '--') i++; }
     else if (word === 'function') i += 2;
     else if (word === 'coproc') i += words[i + 2] === '{' ? 2 : 1;
     else break;
