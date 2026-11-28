@@ -395,7 +395,7 @@ function inspectGhText(words, state, report) {
 function inspectGh(words, state, report) {
   const sub = words[1];
   const action = ghAction(words, 2);
-  if (sub === 'gist' && action && !['list', 'view', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
+  if (sub === 'gist' && action && !['list', 'view', 'clone', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
   if (sub === 'release' && ['create', 'upload', 'edit'].includes(action)) report(`不用 gh release 上傳檔案${DIRECT}`);
   if (sub !== 'api') {
     if (sub && action && !GH_READ.has(action) && !GH_READ.has(sub)) inspectGhText(words, state, report);
@@ -464,13 +464,16 @@ function inspectGh(words, state, report) {
 function inspectHttp(program, args, report) {
   if (!args.some((word) => /(^|[/.@\s])(api|uploads)\.github\.com\b/i.test(word))) return;
   let writes = false;
+  // curl -G（--get）把 -d 的資料接在網址後面送 GET，只讀。只認單獨的 -G，或只由不帶值的短參數併成的（-sG）：-HGit… 是 -H 的值。
+  const get = program === 'curl' && args.some((word) => word === '--get' || /^-[sSLfvikGNgjlnqR]*G[sSLfvikGNgjlnqR]*$/.test(word));
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     const lower = word.toLowerCase();
     if (program === 'curl') {
       if (/^-[A-Za-z]*X/.test(word)) { const method = word.replace(/^-[A-Za-z]*X/, '') || args[i + 1] || ''; if (!/^(GET|HEAD)$/i.test(method)) writes = true; }
       if (lower === '--request' || lower.startsWith('--request=')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
-      if (/^-[A-Za-z]*[dFT]/.test(word) || /^--(data|form|upload-file|json)/.test(lower)) writes = true;
+      if (/^-[A-Za-z]*[FT]/.test(word) || /^--(form|upload-file|json)/.test(lower)) writes = true;
+      if (!get && (/^-[A-Za-z]*d/.test(word) || lower.startsWith('--data'))) writes = true;
     } else if (program === 'wget') {
       if (/^--(post-data|post-file|body-data|body-file)/.test(lower)) writes = true;
       if (lower.startsWith('--method')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
