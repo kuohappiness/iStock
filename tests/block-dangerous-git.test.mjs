@@ -165,6 +165,29 @@ const BLOCKED_BASH = [
   'echo "$(case x in a) git push -f;; esac)"',
   'echo "$(case x in (a|b) git push -f;; *) ls;; esac)"',
   'case x in a) echo a;; b) git push -f;; esac',
+  // 轉手執行的前綴、別名。
+  "bash -c -- 'git push -f'",
+  'git stage -A',
+  'git stage .',
+  'winpty git push --force',
+  'setsid git push -f',
+  'setsid -w git push -f',
+  'taskset 0x1 git push -f',
+  'taskset -c 0 git push -f',
+  'chrt -f 10 git push -f',
+  'flock /tmp/x.lock git push -f',
+  "flock /tmp/x.lock -c 'git push -f'",
+  "su -c 'git push -f' someone",
+  "script -q -c 'git push -f' /dev/null",
+  'watch -n 5 git push -f',
+  "watch 'git push -f'",
+  'strace -o /tmp/t git push -f',
+  'gdb --args git push -f',
+  'xvfb-run -a git push -f',
+  'sg staff git push -f',
+  'systemd-run --user --unit x git push -f',
+  'cmd /c start "" git push -f',
+  'cmd /c start /b git push -f',
 ];
 
 const BLOCKED_PWSH = [
@@ -186,6 +209,11 @@ const BLOCKED_PWSH = [
   'git add -A',
   '$out = git push --force',
   `powershell -EncodedCommand ${Buffer.from('git push --force', 'utf16le').toString('base64')}`,
+  "Start-Process git -ArgumentList 'push','--force'",
+  "Start-Process -FilePath git.exe -ArgumentList 'push --force' -Wait",
+  "saps git 'push -f'",
+  'Invoke-Command -ScriptBlock { git push -f }',
+  'Push-Location C:\\x; git stage -A',
 ];
 
 const ALLOWED_BASH = [
@@ -267,6 +295,8 @@ const ALLOWED_PWSH = [
   '$msg = "git push --force"; Write-Output $msg',
   'Get-Content .git\\config',
   '@"\ngit push --force\n"@ | Out-File notes.md',
+  "Start-Process git -ArgumentList 'status'",
+  'Start-Process notepad.exe',
 ];
 
 describe('block-dangerous-git：擋下', () => {

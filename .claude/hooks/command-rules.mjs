@@ -210,7 +210,7 @@ function inspectGit(words, state, report, gitDirHere = false) {
   }
   const sub = (words[i] ?? '').toLowerCase();
   const args = words.slice(i + 1);
-  const spec = SPECS[sub];
+  const spec = SPECS[sub === 'stage' ? 'add' : sub];
   const parsed = parseArgs(args, spec);
   const { has, positionals, flags } = parsed;
 
@@ -218,6 +218,7 @@ function inspectGit(words, state, report, gitDirHere = false) {
 
   switch (sub) {
     case 'add':
+    case 'stage':
       if (has('A', 'all', 'no-ignore-removal') || has('u', 'update') || positionals.some((path) => WHOLE_TREE.has(path))) {
         report('只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + SHARED);
       }
@@ -429,7 +430,24 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish
 /** 會執行參數或輸入裡的程式碼的直譯器：程式碼整串比對（coarse）。 */
 const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'tsx', 'ts-node', 'python', 'python3', 'python2', 'py', 'pypy3', 'perl', 'ruby', 'php']);
 
-/** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S 的字串另外拆。 */
+/**
+ * 只是轉手執行後面指令的前綴：value 是後面接一個值的參數，skip 是參數之後、指令之前還有幾個位置參數
+ * （taskset 的 CPU 遮罩、chrt 的優先權、chroot 的資料夾）。不在表裡的參數當成不帶值。
+ */
+const PREFIX_WRAPPERS = {
+  winpty: {}, setsid: {}, unshare: {}, setpriv: {}, firejail: {}, 'dbus-run-session': {}, torsocks: {}, catchsegv: {}, valgrind: {},
+  proxychains: { value: /^-f$/ }, proxychains4: { value: /^-f$/ }, pkexec: { value: /^--user$/ },
+  taskset: { value: /^(-c|--cpu-list)$/, skip: 1 }, chrt: { value: /^(-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/, skip: 1 },
+  faketime: { value: /^-[fm]$/, skip: 1 }, chroot: { value: /^--(userspec|groups)$/, skip: 1 },
+  'xvfb-run': { value: /^(-[nsefp]|--(server-num|server-args|error-file|auth-file|xauth-protocol))$/ },
+  strace: { value: /^-[oesSpuEaIbPXU]$/ }, ltrace: { value: /^-[oesSpuEaIbn]$/ }, nsenter: { value: /^-[tSGwrUuimnpC]$/ },
+  numactl: { value: /^-[NmCplPi]$/ }, prlimit: { value: /^(-p|--pid)$/ },
+  'systemd-run': { value: /^(-[puEMHG]|--(unit|property|setenv|description|slice|uid|gid|working-directory|machine|host|nice|on-calendar))$/ },
+};
+/** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'。 */
+const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
+
+/** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。 */
 function unwrap(words, assigns, nestedScripts, chdirs = []) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
@@ -466,6 +484,53 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
     } else if (name === 'xargs') {
       while (j < list.length && list[j].startsWith('-')) j += /^-[IinLPdEsa]$/.test(list[j]) ? 2 : 1;
+    } else if (PREFIX_WRAPPERS[name]) {
+      const { value, skip = 0 } = PREFIX_WRAPPERS[name];
+      let gotValue = false;
+      while (j < list.length && list[j].startsWith('-')) {
+        if (list[j] === '--') { j++; break; }
+        if (value?.test(list[j])) { gotValue = true; j += 2; } else j++;
+      }
+      // taskset -c 0 指令：CPU 清單已經用 -c 給了，後面就是指令。
+      if (!(name === 'taskset' && gotValue)) j += skip;
+    } else if (name === 'watch') {
+      // watch 把後面的字接起來交給 sh -c 執行。
+      while (j < list.length && list[j].startsWith('-')) j += /^(-n|--interval|-q|--equexit)$/.test(list[j]) ? 2 : 1;
+      nestedScripts.push({ text: list.slice(j).join(' '), mode: 'bash' });
+      return [];
+    } else if (name === 'gdb') {
+      const at = list.indexOf('--args');
+      if (at < 0) return [];
+      j = at + 1;
+    } else if (SCRIPT_WRAPPERS.has(name)) {
+      const at = list.findIndex((word, k) => k > 0 && (word === '-c' || word === '--command'));
+      if (at >= 0) { nestedScripts.push({ text: list[at + 1] ?? '', mode: 'bash' }); return []; }
+      if (name === 'flock') {
+        while (j < list.length && list[j].startsWith('-')) j += /^-(w|E|-timeout|-conflict-exit-code)$/.test(list[j]) ? 2 : 1;
+        j++;
+      } else if (name === 'sg') {
+        // sg 群組 指令…：後面的字接起來交給 sh -c。
+        nestedScripts.push({ text: list.slice(2).join(' '), mode: 'bash' });
+        return [];
+      } else {
+        return [];
+      }
+    } else if (name === 'start-process' || name === 'saps' || (name === 'start' && list.slice(1).some((word) => /^-(filepath|argumentlist)$/i.test(word)))) {
+      // PowerShell 的 Start-Process 程式 -ArgumentList 'a','b'：程式與參數另外組起來看。
+      let program;
+      const argList = [];
+      for (let k = 1; k < list.length; k++) {
+        const word = list[k];
+        if (/^-(filepath|fi|f)$/i.test(word)) { program = list[++k]; continue; }
+        if (/^-(argumentlist|args|a)$/i.test(word)) { argList.push(...(list[++k] ?? '').split(/[\s,]+/).filter(Boolean)); continue; }
+        if (/^-(workingdirectory|wo|credential|redirectstandard\w+|windowstyle|verb)$/i.test(word)) { k++; continue; }
+        if (word.startsWith('-')) continue;
+        if (program === undefined) program = word; else argList.push(...word.split(/[\s,]+/).filter(Boolean));
+      }
+      return program === undefined ? [] : [program, ...argList];
+    } else if (name === 'start') {
+      // cmd 的 start ["標題"] [/b /wait …] 程式 參數。
+      while (j < list.length && (list[j].startsWith('/') || list[j] === '')) j++;
     } else {
       return list;
     }
@@ -526,7 +591,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
     let file;
     for (let j = 0; j < args.length; j++) {
       const word = args[j];
-      if (word === '--') { file = args[j + 1]; break; }
+      if (word === '--') { if (withC) return inspectScript(args[j + 1] ?? '', 'bash', state, depth + 1, report); file = args[j + 1]; break; }
       if (/^[-+][oO]$/.test(word) || word === '--rcfile' || word === '--init-file') { j++; continue; }
       if (/^-[a-zA-Z]+$/.test(word)) { if (word.includes('c')) withC = true; continue; }
       if (word.startsWith('-') || word.startsWith('+')) continue;
