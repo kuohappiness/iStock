@@ -128,11 +128,19 @@ function inspectConfig(args, report) {
   // --show-origin、--show-scope、--name-only 只改顯示的樣子，不是「讀」：git config --show-scope 鍵 值 一樣會寫入。
   const FLAGS = ['global', 'system', 'local', 'worktree', 'includes', 'null', 'bool', 'int', 'bool-or-int', 'path', 'expiry-date', 'fixed-value', 'all', 'append', 'regexp',
     'show-origin', 'show-scope', 'name-only'];
+  const SUBCOMMANDS = ['list', 'get', 'set', 'unset', 'rename-section', 'remove-section', 'edit'];
   const actions = new Set();
   const positionals = [];
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     if (word === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (!word.startsWith('-') || word === '-') {
+      // 新式的子指令（git config set …）寫在最前面。git 遇到第一個位置參數（鍵）就不再解析選項：
+      // git config core.hooksPath --global 會把值設成「--global」，所以鍵後面的字都當成位置參數。
+      if (!positionals.length && !actions.size && SUBCOMMANDS.includes(word)) { actions.add(word); continue; }
+      positionals.push(...args.slice(i));
+      break;
+    }
     if (word.startsWith('--') && word.length > 2) {
       const [key, ...rest] = word.slice(2).split('=');
       const all = [...VALUE, ...ACTIONS, ...FLAGS];
@@ -142,19 +150,16 @@ function inspectConfig(args, report) {
       continue;
     }
     if (/^-[a-zA-Z]/.test(word)) {
-      // 短參數可以併在一起（-lz），-f 的檔名可以直接接在後面（-f.git/config）。
+      // 短參數可以併在一起（-lz），-f 的檔名、-t 的型別可以直接接在後面（-f.git/config、-tpath）。
       for (let j = 1; j < word.length; j++) {
         const letter = word[j];
         if (letter === 'e') actions.add('edit');
         if (letter === 'l') actions.add('list');
-        if (letter === 'f') { if (j === word.length - 1) i++; break; }
+        if (letter === 'f' || letter === 't') { if (j === word.length - 1) i++; break; }
       }
       continue;
     }
-    positionals.push(word);
   }
-  const SUBCOMMANDS = ['list', 'get', 'set', 'unset', 'rename-section', 'remove-section', 'edit'];
-  if (!actions.size && SUBCOMMANDS.includes(positionals[0])) actions.add(positionals.shift());
   if (actions.has('edit')) return report('不用 git config --edit：編輯器可以改掉任何設定，包括 core.hooksPath；要改哪一項就直接寫出那一項');
   if (actions.has('rename-section') || actions.has('remove-section')) {
     if (positionals[0]?.toLowerCase() === 'core') report(`不刪改 core 這一段設定：裡面有 core.hooksPath${HOOKS}`);

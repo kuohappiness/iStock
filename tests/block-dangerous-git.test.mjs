@@ -2,7 +2,7 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -466,6 +466,53 @@ describe('block-dangerous-git：checkRepoHooks 實際查 repo', () => {
     const notRepo = join(root, 'not-a-repo');
     mkdirSync(notRepo);
     assert.equal(checkRepoHooks(notRepo), undefined);
+  });
+});
+
+describe('block-dangerous-git：git config 對真的 git（整類）', () => {
+  // 預期值的來源是真的 git：在暫存 repo 跑一次，看 core.hooksPath、alias、include 有沒有真的變。真的變了，hook 就要擋。
+  const root = mkdtempSync(join(tmpdir(), 'config-diff-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  const home = join(root, 'home');
+  mkdirSync(repo);
+  mkdirSync(home);
+  const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_EDITOR: 'true', GIT_PAGER: 'cat', LC_ALL: 'C' };
+  execFileSync('git', ['init', '-q'], { cwd: repo, env });
+  const LOCAL = readFileSync(join(repo, '.git', 'config'), 'utf8');
+  const protectedSettings = () => {
+    const result = spawnSync('git', ['config', '--list'], { cwd: repo, env, encoding: 'utf8' });
+    return result.stdout.split('\n').filter((line) => /^(core\.hookspath|alias\.|include\.path)/i.test(line)).sort().join('\n');
+  };
+  const reset = () => {
+    writeFileSync(join(repo, '.git', 'config'), `${LOCAL}[core]\n\thooksPath = .githooks\n`);
+    writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = Probe\n');
+  };
+  reset();
+  const BASELINE = protectedSettings();
+  // 鍵後面接選項：git 遇到鍵就不再解析選項，後面的字都是值。
+  const KEYS = ['core.hooksPath', 'CORE.HOOKSPATH', 'alias.x', 'include.path'];
+  const TRAILING = ['--global', '--local', '--show-origin', '--show-scope', '--name-only', '--get', '-l', '--list', '--includes', '--no-includes', '-z', '--unset', '--', '-e'];
+  const shapes = [];
+  for (const key of KEYS) {
+    for (const option of TRAILING) {
+      shapes.push([key, option], [key, '/dev/null', option], ['--replace-all', key, option], ['--add', key, option], ['--local', key, option]);
+    }
+    shapes.push(['-t', 'path', key, '/dev/null'], ['-tpath', key, '/dev/null'], ['--type', 'path', key, '/dev/null'], ['-z', '-t', 'path', key, '/dev/null']);
+  }
+  test(`${shapes.length} 種寫法：真的改了設定的都擋`, () => {
+    const missed = [];
+    let changed = 0;
+    for (const args of shapes) {
+      reset();
+      spawnSync('git', ['config', ...args], { cwd: repo, env, encoding: 'utf8', timeout: 10_000 });
+      if (protectedSettings() === BASELINE) continue;
+      changed++;
+      const command = `git config ${args.join(' ')}`;
+      if (!findProblems(command, { cwd: repo, repoCheck: noRepoCheck }).length) missed.push(command);
+    }
+    assert.ok(changed > 50, `真的改到設定的只有 ${changed} 種，測試的寫法可能沒效`);
+    assert.deepEqual(missed, []);
   });
 });
 
