@@ -606,18 +606,33 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       if (at < 0) return [];
       j = at + 1;
     } else if (SCRIPT_WRAPPERS.has(name)) {
-      // -c 可以併在短參數的最後（script -qc '…'），也可以直接接在後面（-c'…'、--command=…）。
-      for (let k = 1; k < list.length; k++) {
-        const word = list[k];
-        if (word === '--command' || /^-[A-Za-z]*c$/.test(word)) { nestedScripts.push({ text: list[k + 1] ?? '', mode: 'bash' }); return []; }
-        if (word.startsWith('--command=')) { nestedScripts.push({ text: word.slice('--command='.length), mode: 'bash' }); return []; }
+      // -c 可以併在短參數的最後（script -qc '…'），也可以直接接在後面（-c'…'、--command=…）。找到就把後面那段當指令拆開看。
+      const script = (at) => {
+        const word = list[at] ?? '';
+        if (word === '--command' || /^-[A-Za-z]*c$/.test(word)) return list[at + 1] ?? '';
+        if (word.startsWith('--command=')) return word.slice('--command='.length);
         const attached = /^-[A-Za-z]*?c(.+)$/.exec(word);
-        if (attached && !word.startsWith('--')) { nestedScripts.push({ text: attached[1], mode: 'bash' }); return []; }
-      }
-      // runuser -u 使用者 -- 指令…：-- 後面直接是指令。
-      if (name === 'runuser' && list.includes('--')) return list.slice(list.indexOf('--') + 1);
+        return attached && !word.startsWith('--') ? attached[1] : undefined;
+      };
+      // 找 -c 的範圍不含被轉手的指令自己的參數（git -c a.b=c、git switch -fc）：flock 的參數都在鎖檔前面，-c 只能是鎖檔後面那一個字；
+      // runuser 的 -- 後面是指令（-u 使用者 -- 指令…），或是交給 shell 的參數（使用者 -- -c '…'）。
+      let end = list.length;
       if (name === 'flock') {
         while (j < list.length && list[j].startsWith('-')) j += /^-(w|E|-timeout|-conflict-exit-code)$/.test(list[j]) ? 2 : 1;
+        end = Math.min(list.length, j + 2);
+      }
+      const dashes = name === 'runuser' ? list.indexOf('--') : -1;
+      if (dashes >= 0) end = dashes;
+      for (let k = 1; k < end; k++) {
+        const text = script(k);
+        if (text !== undefined) { nestedScripts.push({ text, mode: 'bash' }); return []; }
+      }
+      if (dashes >= 0) {
+        const text = script(dashes + 1);
+        if (text !== undefined) { nestedScripts.push({ text, mode: 'bash' }); return []; }
+        return list.slice(dashes + 1);
+      }
+      if (name === 'flock') {
         j++;
       } else if (name === 'sg') {
         // sg 群組 指令…：後面的字接起來交給 sh -c。
