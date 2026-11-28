@@ -170,6 +170,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
         const end = matchParens(s, i + 1);
         if (end < 0) { ok = false; break; }
         expandOnly(s.slice(i + 3, end - 1), depth, out, (bad) => { if (bad) ok = false; });
+        commandsInArithmetic(s.slice(i + 2, end), depth, out);
         append(s.slice(i, end + 1), false); i = end + 1; continue;
       }
       if (c === '$' && next === '(') { i = substitute(i + 2, ')'); append(UNKNOWN, false); continue; }
@@ -372,6 +373,15 @@ function readAnsiC(s, i) {
 }
 
 /** 雙引號裡：bash 的 \ 只跳脫 $ ` " \ 與換行；PowerShell 用 ` 跳脫、"" 是一個引號。$(…)、`…` 照樣拆開執行的內容。 */
+/**
+ * $(( 開頭的不一定是算術：$((cd sub && git push) 2>&1) 是指令替換包著子 shell。內容（含裡面那層括號）另外當指令拆開看，
+ * << 是位移、不當 heredoc。拆不開的是一般的算術（$(( (a+b) * 2 ))），不算拆不開的指令。
+ */
+function commandsInArithmetic(text, depth, out) {
+  const found = [];
+  if (scan(text.replace(/<</g, '  '), 0, 'bash', depth + 1, found, false).ok) out.push(...found);
+}
+
 function readDouble(s, i, depth, out, mode) {
   let text = '';
   while (i < s.length) {
@@ -408,6 +418,7 @@ function readDouble(s, i, depth, out, mode) {
       let bad = false;
       expandOnly(s.slice(i + 3, end - 1), depth, out, (result) => { bad = result; });
       if (bad) return { ok: false };
+      commandsInArithmetic(s.slice(i + 2, end), depth, out);
       text += s.slice(i, end + 1); i = end + 1; continue;
     }
     if (c === '$' && next === '{' && mode === 'bash') {
@@ -507,6 +518,10 @@ function expandOnly(text, depth, out, done, mode = 'bash') {
       const inner = scan(text, i + 2, mode, depth + 1, out, true);
       if (!inner.ok || text[inner.end] !== ')') { bad = true; break; }
       i = inner.end;
+    } else if (mode === 'bash' && c === '$' && text[i + 1] === '(') {
+      // $((…))：裡面的 $(…) 照樣往下找；整段也可能是 $((指令) …)。
+      const end = matchParens(text, i + 1);
+      if (end >= 0) commandsInArithmetic(text.slice(i + 2, end), depth, out);
     } else if (mode === 'bash' && c === '`') {
       const r = readBacktick(text, i + 1);
       if (!r) { bad = true; break; }

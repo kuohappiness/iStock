@@ -364,6 +364,19 @@ describe('block-dangerous-git：保留字、time、轉手的指令疊在前面',
   });
 });
 
+describe('block-dangerous-git：$(( 開頭的指令替換', () => {
+  // $((cd sub && 指令) 2>&1) 是指令替換包著子 shell，不是算術。
+  const blocked = [
+    'out=$((cd sub && git push --force) 2>&1)',
+    'echo "$((cd sub && git push --force) 2>&1)"',
+    'x=$((git commit --no-verify -m x) 2>&1)',
+    "cat <<EOF\n$((git push --force) 2>&1)\nEOF",
+  ];
+  const allowed = ['echo $(( (1+2) * 3 ))', 'echo "$(( (1+2) * 3 ))"', 'x=$((1<<2)); echo $x', 'echo $(( a > 0 ? 1 : 0 ))', 'out=$((cd sub && git status) 2>&1)'];
+  for (const command of blocked) test(`擋：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command), []));
+  for (const command of allowed) test(`放行：${command}`, () => assert.deepEqual(problems(command), []));
+});
+
 describe('block-dangerous-git：commit 與 push 前確認 core.hooksPath', () => {
   const calls = [];
   const recordingCheck = (dir) => { calls.push(dir); return 'core.hooksPath 是「沒有設定」'; };
