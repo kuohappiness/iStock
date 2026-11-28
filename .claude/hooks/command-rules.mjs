@@ -695,12 +695,23 @@ function inspectScript(text, mode, state, depth, report) {
 /** git 會跑的 hook 名稱：.githooks 裡有這些檔時，要有執行權限，git 才不會靜靜跳過。 */
 const HOOK_NAMES = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-merge-commit', 'pre-push', 'pre-rebase', 'pre-applypatch', 'applypatch-msg'];
 
+/** 訊息裡的路徑：家目錄寫成 ~，畫面上不印出使用者名稱。Windows 的 git 用 / 分隔、不分大小寫。 */
+function shownPath(path) {
+  const home = homedir().replace(/\\/g, '/');
+  const target = path.replace(/\\/g, '/');
+  const inside = process.platform === 'win32' ? target.toLowerCase().startsWith(home.toLowerCase()) : target.startsWith(home);
+  return home && inside && (target.length === home.length || target[home.length] === '/') ? `~${target.slice(home.length)}` : path;
+}
+
 /**
  * 這個資料夾所在的 repo 若用 .githooks 的檢查，core.hooksPath 要指向它、hook 要能執行；不是 repo、不用這套檢查的 repo 不管。
  * 資料夾不存在時不管（呼叫端也會查別的可能位置）；git 找不到、逾時或其他錯誤時擋下，不當成「不用檢查」。
+ * 擋下的訊息寫出是哪個 repo：一段指令走過好幾個資料夾時，才知道要設好哪一個。
  */
 export function checkRepoHooks(dir) {
-  const run = (args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf8' }).trim();
+  // git 的訊息可能被翻譯：固定用英文，才分得出「不是 repo」。
+  const env = { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' };
+  const run = (args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, encoding: 'utf8', env }).trim();
   if (!existsSync(dir)) return undefined;
   let top;
   try {
@@ -711,13 +722,13 @@ export function checkRepoHooks(dir) {
     // 在 .git 資料夾裡面，或 bare repo：沒有工作樹，git commit 也做不了。
     if (/must be run in a work tree/i.test(stderr)) return undefined;
     const reason = error.code === 'ENOENT' ? 'hook 的環境找不到 git' : error.signal ? 'git 沒有在時間內回應' : (stderr || String(error.message)).trim().split('\n')[0];
-    return `查不了 ${dir} 的 core.hooksPath（${reason}），提交前的檢查不確定會跑。確認 git 能用之後再做一次`;
+    return `查不了 ${shownPath(dir)} 的 core.hooksPath（${reason}），提交前的檢查不確定會跑。確認 git 能用之後再做一次`;
   }
   if (!existsSync(join(top, '.githooks', 'pre-commit'))) return undefined;
   let value = '';
   try { value = run(['-C', top, 'config', '--get', 'core.hooksPath']); } catch { value = ''; }
   if (!value || resolve(top, value) !== resolve(top, '.githooks')) {
-    return `這個 repo 的 core.hooksPath 是「${value || '沒有設定'}」，提交前的檢查不會跑。先跑 git config core.hooksPath .githooks 再做一次`;
+    return `${shownPath(top)} 這個 repo 的 core.hooksPath 是「${value || '沒有設定'}」，提交前的檢查不會跑。先跑 git config core.hooksPath .githooks 再做一次`;
   }
   // Windows 的 git 不看執行權限；其他系統上沒有執行權限的 hook 會被 git 跳過，只留一行提示。
   if (process.platform === 'win32') return undefined;
@@ -725,7 +736,7 @@ export function checkRepoHooks(dir) {
     const path = join(top, '.githooks', name);
     return existsSync(path) && !(statSync(path).mode & 0o100);
   });
-  if (stuck.length) return `這個 repo 的 ${stuck.map((name) => `.githooks/${name}`).join('、')} 沒有執行權限，git 會跳過它，提交前的檢查不會跑。先跑 chmod +x 加上執行權限再做一次`;
+  if (stuck.length) return `${shownPath(top)} 這個 repo 的 ${stuck.map((name) => `.githooks/${name}`).join('、')} 沒有執行權限，git 會跳過它，提交前的檢查不會跑。先跑 chmod +x 加上執行權限再做一次`;
   return undefined;
 }
 

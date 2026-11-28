@@ -2,7 +2,7 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -456,9 +456,41 @@ describe('block-dangerous-git：checkRepoHooks 實際查 repo', () => {
     }
   });
 
-  test('用 .githooks 的 repo 沒設 core.hooksPath：擋', () => {
+  test('用 .githooks 的 repo 沒設 core.hooksPath：擋，訊息寫出是哪個 repo', () => {
     const dir = makeRepo('unset', true);
-    assert.match(checkRepoHooks(dir) ?? '', /沒有設定/);
+    const message = checkRepoHooks(dir) ?? '';
+    assert.match(message, /沒有設定/);
+    assert.ok(message.includes(realpathSync(dir).replace(/\\/g, '/')) || message.includes(realpathSync(dir)), message);
+  });
+  test('repo 在家目錄底下：訊息裡的家目錄寫成 ~', () => {
+    const dir = makeRepo('under-home', true);
+    const home = process.env.HOME;
+    const profile = process.env.USERPROFILE;
+    process.env.HOME = realpathSync(root);
+    process.env.USERPROFILE = realpathSync(root);
+    try {
+      const message = checkRepoHooks(dir) ?? '';
+      assert.match(message, /~[\\/]under-home 這個 repo/);
+      assert.equal(message.includes(realpathSync(root)), false);
+    } finally {
+      process.env.HOME = home;
+      if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+    }
+  });
+  test('git 的訊息被翻譯：照樣分得出不是 repo', { skip: process.platform === 'win32' }, () => {
+    // 假的 git：沒有 LC_ALL=C 時印中文的錯誤訊息。
+    const bin = join(root, 'translated-bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "$LC_ALL" = C ]; then echo "fatal: not a git repository (or any of the parent directories): .git" >&2; else echo "致命錯誤：不是 git 版本庫" >&2; fi\nexit 128\n', { mode: 0o755 });
+    const notRepo = join(root, 'translated-not-repo');
+    mkdirSync(notRepo);
+    const path = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      assert.equal(checkRepoHooks(notRepo), undefined);
+    } finally {
+      process.env.PATH = path;
+    }
   });
   test('設成別的：擋', () => {
     const dir = makeRepo('other', true);
