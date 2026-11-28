@@ -30,15 +30,8 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | 補做：伺服器位址執行時才輸入，不寫進程式與設定檔 | 前端第一次連自架的伺服器 | repo 裡沒有伺服器位址；沒輸入位址時程式提示輸入，不用預設值 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補做：push 前請沒參與的 AI 讀一次改動與 PR 文字，專抓「誰在用、幾個人、哪裡開戶」這類敘述句 | 開始寫產品程式（第一個里程碑開工） | 有一個 skill 寫明時機與做法，用一份含敘述句的假改動試過會被抓出來 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補做：CI 掃整段歷史（每個 commit，不只最後的檔案） | 開始寫產品程式（第一個里程碑開工） | CI 用完整的 clone 逐 commit 跑偵測器；故意放進又刪掉的假金鑰會讓 `gate` 紅燈 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
-| 補做：cherry-pick、rebase、revert、merge 做出的 commit 不跑 pre-commit，只有 B1 時這些 commit 沒人掃 | B2（pre-push 的偵測器）合併 | pre-push 擋得下 cherry-pick 進來、含假金鑰的 commit 的測試通過，然後刪掉這一列 | B1 的獨立查核（2026-11-29） |
 | 補測：Claude 的 hook 在使用者的 Windows 電腦上真的會擋：Bash 與 PowerShell 工具的 exit 2、`onFailure`（Claude Code 2.1.295 以上） | 使用者第一次在自己的電腦上用 Claude Code 開這個 repo | 用不會造成影響的探針各試一次（[quality.md〈平台事實〉](agents/quality.md#平台事實)），結果填進那張表 | B1 的獨立查核（2026-11-29） |
-| 補測：hook 的測試只確認「有擋」，沒確認擋下的原因；擋錯原因時看不出來 | 下次改 `.claude/hooks/command-rules.mjs` 的規則 | 擋下的表格每列附上預期原因的關鍵字，逐列比對 | B1 的獨立查核（2026-11-29） |
-| 補測：兩種差異測試（`tools/hook-fuzz/` 的 `bash-diff.mjs` 與 `git-diff.mjs`）要手動跑，沒接進 `node --test` 與 CI；改了規則忘了跑，就看不到新的漏擋 | 下次改 `shell-words.mjs` 或 `command-rules.mjs` 的規則 | CI 每次 push 都用固定種子跑這兩支，扣掉〈已知的限制〉後漏擋 0 才綠燈，兩支加起來 1 分鐘內跑完 | B1 的第二次、第三次獨立查核（2026-11-29） |
-| 補做：`gh api -X POST repositories/<數字>/contents/…`（用 repo 的編號寫檔）與 `gh api graphql -f "$KV"`（整個欄位是變數）放行 | B2 的 PR | 這兩種擋下的測試通過 | B1 的第三次獨立查核（2026-11-29） |
-| 補做：`flock`、`runuser` 找 `-c` 時掃進被轉手的 git 自己的參數：`runuser -u x -- git -c a.b=c push --force`、`flock 鎖檔 git -c a.b=c push --force` 放行；`flock 鎖檔 git switch -fc 名稱` 第二輪之前擋、現在放行 | B2 的 PR | flock 只看鎖檔後面那一個字是不是 `-c`；runuser 遇到 `--` 就不再找；這三例擋下的測試通過 | B1 的第三次獨立查核（2026-11-29） |
-| 補做：已知會誤擋的寫法，避開的方法只寫在這份 backlog；擋下的訊息仍請使用者自己在終端機執行 | B2 的 PR | 〈已知的限制〉裡會誤擋的寫法，擋下的訊息附上改寫的方法，測試比對訊息裡的關鍵字 | B1 的第三次獨立查核（2026-11-29） |
-| 補做：`cloud-setup.mjs` 改成寫暫存檔再改名之後，原本 0600 的 `~/.claude/settings.json` 重抄後變 0644，原本是符號連結的變成一般檔。雲端現在是 0644 的一般檔，碰不到 | B2 的 PR | 重抄後權限與符號連結都保留的測試通過 | B1 的第三次獨立查核（2026-11-29） |
-| 補做：`curl -G … --data-urlencode`（只讀的查詢）與 `gh gist clone` 被當成寫入擋下 | 有人被這兩種誤擋到，或下次改 `inspectHttp`、`inspectGh` | 這兩種放行、寫入的寫法照樣擋的測試通過 | B1 的第二次獨立查核（2026-11-29） |
+| 補測：兩種差異測試（`tools/hook-fuzz/` 的 `bash-diff.mjs` 與 `git-diff.mjs`）接進 CI 的 `hook-fuzz` 了，還沒看過在 CI 上跑多久 | B2 的 PR 第一次跑 CI | `hook-fuzz` 這個 job 在 CI 上 1 分鐘內跑完（太慢就減少組數），然後刪掉這一列 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 補做：拆指令有幾處會平方成長或重複掃。直譯器程式碼的整串比對：一行 156 KB、有兩萬個 `git ` 的輸入要 13 秒；巢狀的 `$(( $(( … )) ))` 每層重掃：20 層 0.67 秒，22 層丟出例外而擋下；heredoc 裡 4,000 個沒關的 `$((` 要 0.5 秒。超過 hook 的時限時靠 `onFailure` 擋下（[已驗](agents/quality.md#平台事實)）。另外「拆不開就當算術」不受深度上限管：8 層 `$( )` 裡的 `$((指令) 2>&1)` 放行，同樣深度的 `$(指令)` 擋下 | 有人遇到 hook 逾時，或下次改 `shell-words.mjs` 的算術與 heredoc | 同樣的輸入 1 秒內跑完；超過深度上限就回報拆不開；當指令拆得開就不再當算術掃一次 | B1 的第二次、第三次獨立查核（2026-11-29） |
 
 ### 已知的限制
@@ -48,14 +41,14 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | 限制 | 發生條件 | 影響與避開 | 來源 |
 |---|---|---|---|
 | Claude 的 hook 看不到用變數、別名或檔案拼出來的指令 | `$CMD push -f`、`eval "$x"`、alias、`source` 檔案、寫成腳本檔再執行、PowerShell 的 `& $exe` | hook 放行；git hook 照樣在 commit 前跑，`main` 的保護規則擋強推 `main`，其他分支的強推只剩這層 hook。指令直接寫出來，不放進變數 | B1 的獨立查核（2026-11-29） |
-| 直譯器的程式碼只做整串比對 | `node -e`、`python -c` 這類程式碼用變數組出 git 指令；程式碼從輸入讀、但前面有帶值的參數（`python3 -W ignore <<EOF`、`node -r ./setup.js <<EOF`、`ruby -I lib`）；`python3 /dev/stdin`、`uv run python -c`、`poetry run python -c`、`npx tsx -e`、`awk 'BEGIN { system(…) }'`；或程式碼的同一行寫著 git 指令的文字，給腳本的參數、測試名稱寫著 git 指令（`--test-name-pattern="…git push --force"`、`python -m pytest -k "git add ."`；直接寫 `pytest -k …` 會過） | 前面幾種放行；最後兩種誤擋，把那段文字放進檔案再讀 | B1 的獨立查核（2026-11-29）、第二次、第三次獨立查核 |
+| 直譯器的程式碼只做整串比對 | `node -e`、`python -c` 這類程式碼用變數組出 git 指令；程式碼從輸入讀、但前面有帶值的參數（`python3 -W ignore <<EOF`、`node -r ./setup.js <<EOF`、`ruby -I lib`）；`python3 /dev/stdin`、`uv run python -c`、`poetry run python -c`、`npx tsx -e`、`awk 'BEGIN { system(…) }'`；或程式碼的同一行寫著 git 指令的文字，給腳本的參數、測試名稱寫著 git 指令（`--test-name-pattern="…git push --force"`、`python -m pytest -k "git add ."`；直接寫 `pytest -k …` 會過） | 前面幾種放行；最後兩種誤擋，擋下的訊息標明是在直譯器的程式碼裡比對到的，請 Claude 改寫那段文字 | B1 的獨立查核（2026-11-29）、第二次、第三次獨立查核 |
 | `core.hooksPath` 的檢查查的是指令走過的每個資料夾 | 同一段指令先 cd 到另一個沒設好的 repo、再回來 commit，或 hook 收到的資料夾本身沒設好、指令用 `-C` 到設好的 repo；cd 的目的地是變數又在那裡 commit；不生效的 cd（子 shell、`bash -c`、管線、cd 失敗）後面再用相對路徑；`git clone` 之後馬上 cd 進去 commit；`xargs -I{} git -C {}`、`find -execdir`、`git submodule foreach`、`cmd /c "cd /d … && git commit"`；直譯器裡的 commit | 第一種誤擋：照訊息把那個 repo 設好，或拆成兩段指令。其餘只查得到之前走過的資料夾，或完全不查 | B1 的獨立查核（2026-11-29）、第二次獨立查核 |
 | GitHub 的 MCP 工具靠名稱判斷會不會寫檔 | 新出的寫檔工具，名稱裡沒有 file、commit、content 這類字；駝峰寫法的工具名、伺服器名稱不含 github；別的檔案系統 MCP 寫 `.git` | 不會被當成寫檔擋下；反過來，`compare_commits` 這類只讀、名稱有 commit 的工具會被誤擋 | B1 的獨立查核（2026-11-29）、第二次獨立查核 |
 | 解析器看不到的少見寫法 | 包在 `$( )` 裡、`in` 換行寫的 `case`；`$[1<<2]`、`a[1<<2]=x` 之後的行被當成 heredoc；`bash -s -- a b <<EOF`、`bash /dev/stdin <<EOF`、`printf '…' \| bash`；雙引號裡 `${…:-…}` 的撇號被當成單引號（`"${a:-it's}"; 指令; "${b:-it's}"`）；陣列元素的指派寫在指令前面（`arr[0]=1 git push --force`）；PowerShell 的 `$a, $b = git …`、`[string]$r = git …` | 放行；git hook 照樣在 commit 前跑。指令直接寫出來。`tools/hook-fuzz/bash-diff.mjs` 預設不算這幾種 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 拆不開就擋的少見寫法 | `"${y//$'\''/}"`（`${…}` 裡的 `$'…'`）、`a[n<<1]=1`、後面沒有另一個 `}` 的 `${x:-{}` | 誤擋，訊息請 Claude 改寫法 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 不在表裡、或寫法不在表裡的轉手指令 | `parallel`、`busybox sh -c`、`wsl`；`git rebase -x`、`git bisect run`、`git submodule foreach`；cmd 的 `start "標題"`、`start /d`、`call`；PowerShell 的 `Start-Process git -Args push, --force`、`@('push','--force')`、`… \| iex`、`-Method:Put`；表裡的轉手指令用了沒列到的參數寫法：併在一起、最後一個帶值的短參數（`sudo -Hu 使用者`、`timeout -vk 1 5`、`xargs -tn 1`、`strace -fo 檔`、`flock -nw 1`、`env -iu X`），分開寫的長參數（`nice --adjustment 5`、`ionice --class 3`、`stdbuf --output 0`、`timeout --sig KILL 5`、`unshare --setuid 0`），`su --session-command`、`exec -la 名稱`、`/usr/bin/time -f 格式` | 放行；git hook 照樣在 commit 前跑 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 直接寫 `.git/config` 的路徑變形 | `cd .git && echo >> config`、`.git/./config`、`"$(git rev-parse --git-dir)/config"`、`cp x .git/`、編輯器、python 的 `open()` | 放行；之後經 Bash 工具的 commit 會被 `core.hooksPath` 的檢查擋下並提示改回 | B1 的第二次獨立查核（2026-11-29） |
-| `gh api graphql` 只看寫出來的查詢 | 查詢的大括號裡夾著 shell 的變數（`"{ $Q }"`，和 GraphQL 的變數分不出來）；查詢裡出現 `createRef` 這類字樣（例如搜尋它）；單引號裡有字面的 `${`（例如留言內容） | 第一種放行；後兩種誤擋，改寫查詢避開那個字，或把查詢寫進檔案用 `-F query=@檔名` | B1 的第二次、第三次獨立查核（2026-11-29） |
+| `gh api graphql` 只看寫出來的查詢 | 查詢的大括號裡夾著 shell 的變數（`"{ $Q }"`，和 GraphQL 的變數分不出來）；查詢裡出現 `createRef` 這類字樣（例如搜尋它）；單引號裡有字面的 `${`（例如留言內容） | 第一種放行；後兩種誤擋，擋下的訊息請 Claude 改寫查詢避開那個字，或把查詢寫進檔案用 `-F query=@檔名` | B1 的第二次、第三次獨立查核（2026-11-29） |
 | `git clean` 只看指令上有沒有 `-f` | `git -c clean.requireForce=false clean -d`，或設定檔裡把 `clean.requireForce` 設成 false | 不帶 `-f` 也會刪掉沒追蹤的檔，hook 放行 | B1 的第三次獨立查核（2026-11-29） |
 
 ## 已轉出
