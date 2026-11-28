@@ -5,9 +5,14 @@ import { spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { findProblems } from '../.claude/hooks/tool-rules.mjs';
+import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
 
 const HOOK = fileURLToPath(new URL('../.claude/hooks/guard-tools.mjs', import.meta.url));
-const call = (tool_name, tool_input = {}) => findProblems({ tool_name, tool_input });
+const j = (...parts) => parts.join('');
+/** 雲端的私人字詞清單（環境變數的格式），用假的字。 */
+const cloudWords = (words) => () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList(words) } });
+const WORDS = cloudWords([j('王小', '明')]);
+const call = (tool_name, tool_input = {}, words = WORDS) => findProblems({ tool_name, tool_input }, { words });
 
 describe('guard-tools：擋下', () => {
   const blocked = [
@@ -25,6 +30,14 @@ describe('guard-tools：擋下', () => {
     ['Write', { file_path: '/work/repo/sub/.git' }],
     ['Edit', { file_path: 'C:\\work\\repo\\.GIT\\config' }],
     ['Write', { file_path: '/work/repo/.Git/hooks/pre-commit' }],
+    ['Write', { file_path: '/work/repo/.local/private-words.txt', content: '' }],
+    ['Edit', { file_path: 'C:\\work\\repo\\.local\\Private-Words.TXT' }],
+    ['mcp__github__create_pull_request', { title: 't', body: j('問題回報給 someone', '@', 'gmail.com') }],
+    ['mcp__github__add_issue_comment', { body: j('謝謝王', '小明') }],
+    ['mcp__github__create_branch', { branch: j('fix/', '王小', '明') }],
+    ['mcp__github__issue_write', { method: 'create', title: j('連不上 ', '192.168', '.1.5') }],
+    ['mcp__github__pull_request_review_write', { comments: [{ body: j('路徑 C:', '\\Users\\', 'alice\\x') }] }],
+    ['mcp__github__update_pull_request', { body: j('連不上 ', '192.168', '.1.5 leak-ok: PR 文字不接受') }],
   ];
   for (const [name, input] of blocked) test(name, () => assert.notDeepEqual(call(name, input), []));
 });
@@ -42,8 +55,27 @@ describe('guard-tools：放行', () => {
     ['Write', { file_path: '/work/repo/.gitignore' }],
     ['Edit', { file_path: '/work/repo/.githooks/pre-commit' }],
     ['Read', { file_path: '/work/repo/.git/config' }],
+    ['Write', { file_path: '/work/repo/docs/private-words.md' }],
+    ['mcp__github__create_pull_request', { title: 'B2：偵測器', body: j('Co-Authored-By: Claude <noreply', '@', 'anthropic.com>\nhttps://claude.ai/code/session_x') }],
+    ['mcp__github__add_issue_comment', { body: j('寫給王', '大明') }],
+    ['mcp__github__search_issues', { query: j('王小', '明') }],
   ];
   for (const [name, input] of allowed) test(name, () => assert.deepEqual(call(name, input), []));
+});
+
+describe('guard-tools：私人字詞清單', () => {
+  test('擋下的訊息不印出那個字', () => {
+    const problems = call('mcp__github__add_issue_comment', { body: j('謝謝王', '小明') });
+    assert.equal(problems.length, 1);
+    assert.equal(problems[0].includes(j('王小', '明')), false);
+  });
+  test('清單格式不對：擋下', () => {
+    const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
+    assert.notDeepEqual(call('mcp__github__create_pull_request', { title: 't' }, broken), []);
+  });
+  test('只讀的工具不找清單', () => {
+    assert.deepEqual(call('mcp__github__get_me', {}, () => { throw new Error('不該找清單'); }), []);
+  });
 });
 
 describe('guard-tools：當成 hook 執行', () => {

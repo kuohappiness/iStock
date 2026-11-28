@@ -452,7 +452,7 @@ export function loadWords({ root, env = process.env }) {
 }
 
 /** 怎麼建私人字詞清單。這一步只有使用者能做。 */
-const WORDS_HOWTO = '這一步要使用者自己做，AI 不建清單、不看清單、不拿空清單代替：'
+const WORDS_HOWTO = '這一步要使用者自己做，AI 不建、不改清單，也不拿空清單代替：'
   + `使用者的電腦把要擋的字一行一個寫進 ${WORDS_FILE}；雲端到雲端環境的設定加上環境變數 ${WORDS_ENV}，值用 tools/private-words.html 產生。`
   + '確認沒有要擋的字時，也照樣產生一份空的清單。';
 /** 缺清單或清單有錯時，給人看的說明。 */
