@@ -28,7 +28,7 @@ try {
 
 /**
  * 專案討論串的 session 以 repo 的上一層當專案資料夾，讀不到 repo 的 .claude/settings.json，裡面的 hook 都不會跑。
- * setup script 呼叫時，把那份設定的 hook 抄進這台機器的使用者設定 ~/.claude/settings.json：
+ * setup script 呼叫時與每次 session 開場時，把那份設定的 hook 抄進這台機器的使用者設定 ~/.claude/settings.json：
  * - 指令裡的 $CLAUDE_PROJECT_DIR 換成 repo 的絕對路徑，執行時 CLAUDE_PROJECT_DIR 也指回 repo（這支用它找 repo）；
  * - 專案資料夾本身就是這個 repo 時，repo 的設定讀得到，抄過去的那份直接結束，不跑兩次；
  * - 先拿掉上次抄的（指令寫到這個 repo 的 hook）再照 repo 現在的設定重抄，重跑幾次結果都一樣；使用者設定裡其他的東西不動。
@@ -61,12 +61,15 @@ function installUserHooks() {
   return `repo 的 ${count} 個 Claude hook 已接到 ${file}`;
 }
 
+// setup script 與每次 session 開場（含接續舊的 session）都重抄一次：repo 的 hook 改了（例如合併了新的檢查），
+// 接續的 session 也換成新的設定，不會一直跑開場那時抄的舊版。
+try {
+  notes.push(installUserHooks());
+} catch (e) {
+  notes.push(`把 Claude 的 hook 接到使用者設定失敗：${e.message}`);
+}
+
 if (setupScript) {
-  try {
-    notes.push(installUserHooks());
-  } catch (e) {
-    notes.push(`把 Claude 的 hook 接到使用者設定失敗：${e.message}`);
-  }
   // setup script 的輸出只進雲端環境的紀錄：一行一件。session 開場時這支會以 hook 再跑一次，結果寫給 Claude。
   console.log(notes.join('\n'));
 } else {
