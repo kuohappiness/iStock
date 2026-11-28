@@ -1,11 +1,12 @@
-// .claude/hooks/guard-tools.mjs 的測試：GitHub 工具直接寫檔、改 .git 裡的檔要擋，其餘放行（docs/decisions/D-002.md）。
+// .claude/hooks/guard-tools.mjs（規則在 tool-rules.mjs）的測試：GitHub 工具直接寫檔、改 .git 裡的檔要擋，其餘放行（docs/decisions/D-002.md）。
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
-import { findProblems } from '../.claude/hooks/guard-tools.mjs';
+import { fileURLToPath } from 'node:url';
+import { findProblems } from '../.claude/hooks/tool-rules.mjs';
 
-const HOOK = new URL('../.claude/hooks/guard-tools.mjs', import.meta.url).pathname;
+const HOOK = fileURLToPath(new URL('../.claude/hooks/guard-tools.mjs', import.meta.url));
 const call = (tool_name, tool_input = {}) => findProblems({ tool_name, tool_input });
 
 describe('guard-tools：擋下', () => {

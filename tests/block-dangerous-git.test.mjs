@@ -1,4 +1,4 @@
-// .claude/hooks/block-dangerous-git.mjs 的測試：該擋的擋、不該擋的放行、讀不懂就擋（docs/decisions/D-002.md）。
+// .claude/hooks/block-dangerous-git.mjs（規則在 command-rules.mjs）的測試：該擋的擋、不該擋的放行、讀不懂就擋（docs/decisions/D-002.md）。
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -6,9 +6,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
-import { checkRepoHooks, findProblems } from '../.claude/hooks/block-dangerous-git.mjs';
+import { fileURLToPath } from 'node:url';
+import { checkRepoHooks, findProblems } from '../.claude/hooks/command-rules.mjs';
 
-const HOOK = new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url).pathname;
+const HOOK = fileURLToPath(new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url));
 const noRepoCheck = () => undefined;
 const problems = (command, mode = 'bash') => findProblems(command, { mode, cwd: tmpdir(), repoCheck: noRepoCheck });
 
