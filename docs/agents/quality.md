@@ -28,6 +28,8 @@
 - `node tools/check.mjs`：提交前與 CI 都跑。查金鑰、還沒填的空格、連到不存在的檔、git hook 的執行權限。不用安裝套件，Node 20 以上直接跑。
 - 提交前：`.githooks/pre-commit` 跑 `node tools/check.mjs --staged`，只看暫存區。
 - CI（`.github/workflows/check.yml`）：只在 push 跑；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。
+- `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。
+- Claude 的 hook（`.claude/settings.json`，[D-002](../decisions/D-002.md)）：`block-dangerous-git.mjs` 擋 Bash、PowerShell 裡會毀掉別人的工作、跳過或關掉提交前的檢查、不經過 git 寫上 GitHub 的指令，commit 與 push 前確認 `core.hooksPath`；`guard-tools.mjs` 擋 GitHub 的 MCP 工具直接寫檔，與改 `.git` 資料夾裡的檔。hook 本身出錯或逾時也擋下（`onFailure: block`）。
 
 ## 規格來源
 
