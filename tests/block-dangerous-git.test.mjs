@@ -292,6 +292,14 @@ const ALLOWED_BASH = [
   'git am --abort',
   'git am --show-current-patch',
   'git apply fix.patch',
+  // 誤擋過的寫法：只列出不刪、要找的字、給腳本的資料。
+  'git clean -n',
+  'git clean -fn',
+  'git clean --dry-run -f -d',
+  'git log --grep --no-verify',
+  'git log --grep=--no-verify --oneline',
+  'node tools/x.mjs "git push --force"',
+  "python3 tools/report.py 'git commit -am x'",
 ];
 
 const ALLOWED_PWSH = [

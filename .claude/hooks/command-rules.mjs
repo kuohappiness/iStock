@@ -214,7 +214,10 @@ function inspectGit(words, state, report, gitDirHere = false) {
   const parsed = parseArgs(args, spec);
   const { has, positionals, flags } = parsed;
 
-  if (flags.some((flag) => isNoVerify(flag.raw))) report(`不用 --no-verify 跳過 hook${HOOKS}`);
+  // 只看會跑 hook 的指令：git log --grep --no-verify 的 --no-verify 是要找的字，不是參數。
+  if (['commit', 'merge', 'pull', 'push', 'am', 'rebase', 'cherry-pick', 'revert'].includes(sub) && flags.some((flag) => isNoVerify(flag.raw))) {
+    report(`不用 --no-verify 跳過 hook${HOOKS}`);
+  }
 
   switch (sub) {
     case 'add':
@@ -239,7 +242,8 @@ function inspectGit(words, state, report, gitDirHere = false) {
       if (has('', 'hard')) report('git reset --hard 會丟掉其他 session 未提交的修改' + SHARED);
       break;
     case 'clean':
-      if (has('f', 'force')) report('git clean -f 會刪掉其他 session 的新檔案' + SHARED);
+      // -n、--dry-run 只列出會刪的檔，不刪。
+      if (has('f', 'force') && !has('n', 'dry-run')) report('git clean -f 會刪掉其他 session 的新檔案' + SHARED);
       break;
     case 'checkout':
     case 'restore':
@@ -257,13 +261,13 @@ function inspectGit(words, state, report, gitDirHere = false) {
     case 'config':
       inspectConfig(args, report);
       break;
-    case 'commit-tree':
-    case 'fast-import':
-      report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
-      break;
     case 'am':
       // git am 做出的 commit 不跑 pre-commit；停下、放棄、看目前的 patch 不做 commit，放行。
       if (!has('', 'abort', 'quit', 'show-current-patch')) report(`不用 git am 套用 patch：做出的 commit 不會跑 pre-commit 的檢查。改用 git apply，再 git add、git commit${HOOKS}`);
+      break;
+    case 'commit-tree':
+    case 'fast-import':
+      report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
       break;
     default:
   }
@@ -628,9 +632,17 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
     return undefined;
   }
   if (INTERPRETERS.has(program)) {
-    // 程式碼可能在任何一個參數裡（-e、-pe、-lne、--eval=…、-e'…'）：所有參數接起來整串比對。
+    // 程式碼在腳本檔之前的參數裡（-e、-pe、-lne、--eval=…、-e'…'）：每個參數連同它後面那個字整串比對，
+    // 參數會不會帶值不用一個一個記。腳本檔（第一個不是參數值的字）之後是給程式的資料，不比對。
     // 沒有程式碼也沒有腳本檔（只有參數，或寫了 -）時，程式從輸入讀：heredoc、echo … | node 的內容一樣比對。
-    coarse(args.join(' '), report);
+    const options = [];
+    for (let j = 0; j < args.length; j++) {
+      const word = args[j];
+      if (word === '--' || !word.startsWith('-') || word === '-') break;
+      options.push(word);
+      if (!word.includes('=') && j + 1 < args.length && !args[j + 1].startsWith('-')) options.push(args[++j]);
+    }
+    coarse(options.join(' '), report);
     if (!args.some((word) => !word.startsWith('-')) || args.includes('-')) coarse(stdinText(command) ?? '', report);
     return undefined;
   }
