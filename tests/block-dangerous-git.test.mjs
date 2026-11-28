@@ -300,13 +300,46 @@ describe('block-dangerous-git：commit 與 push 前確認 core.hooksPath', () =>
       assert.deepEqual(calls, ['/work/repo']);
     }
   });
-  test('cd 與 -C 換資料夾', () => {
+  test('cd 與 -C 換資料夾：走過的每個資料夾都查', () => {
     run('cd /other/repo && git commit -m x');
-    assert.deepEqual(calls, ['/other/repo']);
+    assert.deepEqual(calls, ['/work/repo', '/other/repo']);
     run('git -C sub commit -m x');
-    assert.deepEqual(calls, ['/work/repo/sub']);
+    assert.deepEqual(calls, ['/work/repo', '/work/repo/sub']);
     run('cd "$DIR" && git commit -m x');
     assert.deepEqual(calls, ['/work/repo']);
+    run('cd "$DIR" && cd sub && git commit -m x');
+    assert.deepEqual(calls, ['/work/repo']);
+    run('cd /a; cd /b; git push');
+    assert.deepEqual(calls, ['/work/repo', '/a', '/b']);
+  });
+  test('不一定生效的 cd：hook 收到的資料夾照樣查', () => {
+    const commands = ['(cd /other && ls); git commit -m x', 'echo "$(cd /other && pwd)"; git commit -m x', 'pushd /other; popd; git commit -m x',
+      'cd /other && cd - && git commit -m x', 'cd /nonexistent; git commit -m x', 'if false; then cd /other; fi; git commit -m x',
+      'cd /other | cat; git commit -m x', "bash -c 'cd /other'; git commit -m x"];
+    for (const command of commands) {
+      run(command);
+      assert.ok(calls.includes('/work/repo'), command);
+    }
+  });
+  test('env -C、PowerShell 的 Push-Location', () => {
+    run('env -C /other git commit -m x');
+    assert.ok(calls.includes('/other'));
+    run('env --chdir=/other git commit -m x');
+    assert.ok(calls.includes('/other'));
+    calls.length = 0;
+    findProblems('Push-Location C:\\other; git commit -m x', { mode: 'pwsh', cwd: 'C:\\work', repoCheck: recordingCheck });
+    assert.deepEqual(calls, ['C:\\work', 'C:\\other']);
+  });
+  test('--git-dir、GIT_DIR 指到別處：擋', () => {
+    const otherRepo = /--git-dir、--work-tree/;
+    for (const command of ['git --git-dir=/x/.git commit -m x', 'git --work-tree /y commit -m x', 'GIT_DIR=/x/.git git commit -m x',
+      'export GIT_DIR=/x/.git; git commit -m x', 'GIT_WORK_TREE=/y; git push']) {
+      assert.ok(run(command).some((problem) => otherRepo.test(problem)), command);
+    }
+    assert.ok(findProblems("$env:GIT_DIR = 'x'; git commit -m x", { mode: 'pwsh', cwd: '/work/repo', repoCheck: () => undefined }).some((problem) => otherRepo.test(problem)));
+    // 只對前一個指令生效的 GIT_DIR=…、不 commit 的指令：不擋。
+    assert.deepEqual(findProblems('GIT_DIR=/x/.git git status; git commit -m x', { cwd: '/work/repo', repoCheck: () => undefined }), []);
+    assert.deepEqual(findProblems('git --git-dir=/x/.git log', { cwd: '/work/repo', repoCheck: () => undefined }), []);
   });
   test('其他 git 指令不查', () => {
     for (const command of ['git status', 'git log', 'git add a.md', 'git diff']) {
@@ -323,9 +356,30 @@ describe('block-dangerous-git：checkRepoHooks 實際查 repo', () => {
     const dir = join(root, name);
     mkdirSync(dir);
     execFileSync('git', ['init', '-q'], { cwd: dir });
-    if (withHooks) { mkdirSync(join(dir, '.githooks')); writeFileSync(join(dir, '.githooks', 'pre-commit'), '#!/bin/sh\n'); }
+    if (withHooks) { mkdirSync(join(dir, '.githooks')); writeFileSync(join(dir, '.githooks', 'pre-commit'), '#!/bin/sh\n', { mode: 0o755 }); }
     return dir;
   };
+  const setHooksPath = (dir) => execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: dir });
+
+  test('hook 沒有執行權限：擋（Windows 不看）', { skip: process.platform === 'win32' }, () => {
+    const dir = makeRepo('not-executable', true);
+    setHooksPath(dir);
+    writeFileSync(join(dir, '.githooks', 'commit-msg'), '#!/bin/sh\n', { mode: 0o644 });
+    assert.match(checkRepoHooks(dir) ?? '', /\.githooks\/commit-msg 沒有執行權限/);
+  });
+  test('資料夾不存在：不管', () => {
+    assert.equal(checkRepoHooks(join(root, 'nonexistent')), undefined);
+  });
+  test('找不到 git：擋，不當成不用檢查', () => {
+    const dir = makeRepo('no-git', true);
+    const path = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      assert.match(checkRepoHooks(dir) ?? '', /找不到 git/);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
 
   test('用 .githooks 的 repo 沒設 core.hooksPath：擋', () => {
     const dir = makeRepo('unset', true);
