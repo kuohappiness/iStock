@@ -33,6 +33,11 @@ const WHOLE_TREE = new Set(['.', './', ':/', ':', '*', ':(top)', ':/*', '.\\']);
 /** 請 Claude 自己修好再做一次的原因（repo 的設定、指令的寫法），不是請使用者動手；hookMessage 用它分開說明。 */
 const SELF_FIX = new Set();
 const selfFix = (reason) => { SELF_FIX.add(reason); return reason; };
+/** 已知會誤擋的規則（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法；hookMessage 把它附在最後。 */
+const HINTS = new Map();
+const withHint = (reason, hint) => { HINTS.set(reason, hint); return reason; };
+const CODE_TEXT = '（在直譯器的程式碼裡比對到）';
+const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，是整串比對程式碼文字找到的：那段 git 指令如果只是字串、測試名稱或給腳本的參數，不會被執行，就改寫那段文字（例如只比對名稱裡的一部分），不用請使用者動手；真的要執行它，才照上面請使用者執行。';
 /** 拆不開的指令：看不懂就不放行。 */
 const UNPARSED = selfFix('這段指令拆不開（引號、括號、反引號或 heredoc 沒有配對），安全檢查看不懂就不放行。把引號與括號補齊，或拆成幾個簡單的指令再跑一次');
 const GIT_CONFIG_FILE = /(^|[\\/])\.git[\\/]+config(\.worktree)?$/i;
@@ -440,7 +445,11 @@ function inspectGh(words, state, report) {
       return field.slice(0, at) === 'query' && (value.includes('${') || !value.includes('{') && /[$%\u0001]/.test(value));
     });
     if (hidden || text.includes(UNKNOWN)) return report(selfFix(`gh api graphql 的查詢是變數或指令替換，看不到內容：把查詢直接寫出來，或寫進檔案用 -F query=@檔名`));
-    if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+    if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) {
+      // 查詢裡沒有 mutation 時多半只是搜尋這個字：附上改寫的方法。有 mutation 是真的寫入，不附。
+      if (/\bmutation\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+      else report(withHint(`不用 gh api graphql 在 GitHub 上建 commit 或改分支（查詢裡出現了 createRef 這類字）${DIRECT}`, '查詢如果只是讀取，只是裡面出現 createRef 這類字（例如搜尋它），就改寫查詢避開那個字，不用請使用者動手。'));
+    }
     // mutation 會寫上 GitHub（留言、改 PR 說明），送出的文字過偵測器；只有查詢的不掃。
     if (/\bmutation\b/i.test(text)) inspectGhText(words, state, report);
     return;
@@ -525,7 +534,8 @@ function coarse(code, report) {
     [String.raw`${git}\b(commit-tree|fast-import)\b`, `不直接做出 commit${HOOKS}`],
     [String.raw`\b(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)["'\]]*\s*[:=]`, WORD_LIST],
   ];
-  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason);
+  // 私人字詞清單那一條不是 git 指令，不附改寫的方法。
+  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason === WORD_LIST ? reason : withHint(`${reason}${CODE_TEXT}`, CODE_TEXT_HINT));
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -875,6 +885,7 @@ export function hookMessage(raw) {
   const rules = problems.filter((problem) => !hooksPath.includes(problem));
   const lines = rules.map((reason) => `已擋下：${reason}（AGENTS.md「底線」）。`);
   if (rules.length) lines.push('真的需要的話，請使用者自己在終端機執行。');
+  lines.push(...new Set(rules.map((reason) => HINTS.get(reason)).filter(Boolean)));
   lines.push(...hooksPath.map((reason) => `已擋下：${reason}。`));
   return lines.join('\n');
 }

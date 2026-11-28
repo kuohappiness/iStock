@@ -796,6 +796,17 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     assert.ok(total > 250);
     assert.deepEqual(missed, []);
   });
+  test('已知會誤擋的規則：訊息附上 Claude 自己改寫的方法；真的危險的指令不附', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: tmpdir() }));
+    const pytest = message('python -m pytest -k "git add ."');
+    assert.match(pytest, /在直譯器的程式碼裡比對到/);
+    assert.match(pytest, /改寫那段文字/);
+    const search = message("gh api graphql -f query='query { search(query: \"createRef\", type: ISSUE) { issueCount } }'");
+    assert.match(search, /改寫查詢避開那個字/);
+    for (const command of ['git push --force', 'git add -A', "gh api graphql -f query='mutation { createRef(input: {}) { clientMutationId } }'"]) {
+      assert.doesNotMatch(message(command), /改寫那段文字|改寫查詢避開/, command);
+    }
+  });
   test('看不到的查詢：請 Claude 自己改寫法，不請使用者執行', () => {
     const message = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'gh api graphql -f query="${Q}"' }, cwd: tmpdir() }));
     assert.match(message, /看不到內容/);
