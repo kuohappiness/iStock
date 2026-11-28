@@ -188,6 +188,9 @@ const BLOCKED_BASH = [
   'systemd-run --user --unit x git push -f',
   'cmd /c start "" git push -f',
   'cmd /c start /b git push -f',
+  'git am fix.patch',
+  'git am --continue',
+  'git am -3 < fix.patch',
 ];
 
 const BLOCKED_PWSH = [
@@ -286,6 +289,9 @@ const ALLOWED_BASH = [
   'for ((i=0; i<3; i++)); do git status; done',
   'echo "$(case x in a) echo ok;; esac) done"',
   'echo ${X:-default} $((1 << 3))',
+  'git am --abort',
+  'git am --show-current-patch',
+  'git apply fix.patch',
 ];
 
 const ALLOWED_PWSH = [

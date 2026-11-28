@@ -261,6 +261,10 @@ function inspectGit(words, state, report, gitDirHere = false) {
     case 'fast-import':
       report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
       break;
+    case 'am':
+      // git am 做出的 commit 不跑 pre-commit；停下、放棄、看目前的 patch 不做 commit，放行。
+      if (!has('', 'abort', 'quit', 'show-current-patch')) report(`不用 git am 套用 patch：做出的 commit 不會跑 pre-commit 的檢查。改用 git apply，再 git add、git commit${HOOKS}`);
+      break;
     default:
   }
   if (['commit', 'merge', 'pull', 'push'].includes(sub)) {
