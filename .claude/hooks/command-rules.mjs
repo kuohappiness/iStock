@@ -431,9 +431,11 @@ function inspectGh(words, state, report) {
       try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
-    // 或有指令替換時，看不到查詢的內容。其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
+    // 或有指令替換時，看不到查詢的內容。欄位整個是變數（-f "$KV"）或欄位名是變數時，可能就是 query，一樣看不到。
+    // 其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
     const hidden = fields.some((field) => {
       const at = field.indexOf('=');
+      if (hiddenText(at < 0 ? field : field.slice(0, at))) return true;
       const value = field.slice(at + 1);
       return field.slice(0, at) === 'query' && (value.includes('${') || !value.includes('{') && /[$%\u0001]/.test(value));
     });

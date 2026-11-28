@@ -733,6 +733,11 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     'gh api graphql -F query=@$QUERY_FILE',
     'gh api graphql -f query="$Q"',
     'gh api graphql -f query="$(cat q.graphql)"',
+    // 欄位整個是變數，或欄位名是變數：可能就是 query，看不到查詢的內容。
+    'gh api graphql -f "$KV"',
+    'gh api graphql -F $KV',
+    'gh api graphql --raw-field="$KV"',
+    'gh api graphql -f "${NAME}=mutation { x }"',
     "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { deleteRef(input: {}) { clientMutationId } }'",
