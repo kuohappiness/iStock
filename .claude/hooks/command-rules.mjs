@@ -459,16 +459,17 @@ const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'tsx', 'ts-node', 'python
  * （taskset 的 CPU 遮罩、chrt 的優先權、chroot 的資料夾）。不在表裡的參數當成不帶值。
  */
 const PREFIX_WRAPPERS = {
-  winpty: {}, setsid: {}, unshare: {}, setpriv: {}, firejail: {}, 'dbus-run-session': {}, torsocks: {}, catchsegv: {}, valgrind: {},
+  winpty: {}, setsid: {}, unshare: {}, firejail: {},
+  setpriv: { value: /^--(reuid|regid|ruid|rgid|euid|egid|groups|inh-caps|ambient-caps|bounding-set|securebits|pdeathsig|selinux-label|apparmor-profile|landlock-access|landlock-rule)$/ }, 'dbus-run-session': {}, torsocks: {}, catchsegv: {}, valgrind: {},
   proxychains: { value: /^-f$/ }, proxychains4: { value: /^-f$/ }, pkexec: { value: /^--user$/ },
   taskset: { value: /^(-c|--cpu-list)$/, skip: 1 }, chrt: { value: /^(-T|-P|-D|--sched-runtime|--sched-period|--sched-deadline)$/, skip: 1 },
-  faketime: { value: /^-[fm]$/, skip: 1 }, chroot: { value: /^--(userspec|groups)$/, skip: 1 },
+  faketime: { skip: 1 }, chroot: { value: /^--(userspec|groups)$/, skip: 1 },
   'xvfb-run': { value: /^(-[nsefp]|--(server-num|server-args|error-file|auth-file|xauth-protocol))$/ },
-  strace: { value: /^-[oesSpuEaIbPXU]$/ }, ltrace: { value: /^-[oesSpuEaIbn]$/ }, nsenter: { value: /^-[tSGwrUuimnpC]$/ },
-  numactl: { value: /^-[NmCplPi]$/ }, prlimit: { value: /^(-p|--pid)$/ },
-  'systemd-run': { value: /^(-[puEMHG]|--(unit|property|setenv|description|slice|uid|gid|working-directory|machine|host|nice|on-calendar))$/ },
+  strace: { value: /^-[oesSpuEaIbPXU]$/ }, ltrace: { value: /^-[oesSpuEaIbn]$/ }, nsenter: { value: /^-[tSG]$/ },
+  numactl: { value: /^-[NmCpPi]$/ }, prlimit: { value: /^(-p|--pid)$/ },
+  'systemd-run': { value: /^(-[puEMH]|--(unit|property|setenv|description|slice|uid|gid|working-directory|machine|host|nice|on-calendar))$/ },
 };
-/** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'。 */
+/** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'、script -qc '…'、su --command=…。 */
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 
 /** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。 */
@@ -483,7 +484,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
     const name = programName(list[0]);
     let j = 1;
     if (name === 'sudo' || name === 'doas') {
-      while (j < list.length && list[j].startsWith('-')) j += /^-[ugCDhprtUT]$/.test(list[j]) ? 2 : 1;
+      while (j < list.length && list[j].startsWith('-')) j += /^(-[ugCDhprtUT]|--(user|group|other-user|close-from|chdir|host|prompt|role|type|command-timeout))$/.test(list[j]) ? 2 : 1;
     } else if (name === 'env') {
       while (j < list.length) {
         const word = list[j];
@@ -498,16 +499,16 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       if (list[1] === '-v' || list[1] === '-V') return [];
       while (j < list.length && list[j].startsWith('-')) j++;
     } else if (['exec', 'nohup', 'time', 'chronic', 'unbuffer', 'caffeinate'].includes(name)) {
-      while (j < list.length && list[j].startsWith('-')) j += list[j] === '-a' ? 2 : 1;
+      while (j < list.length && list[j].startsWith('-')) j += list[j] === '-a' || (name === 'caffeinate' && /^-[tw]$/.test(list[j])) ? 2 : 1;
     } else if (name === 'nice' || name === 'ionice') {
       while (j < list.length && list[j].startsWith('-')) j += /^-(n|c)$/.test(list[j]) ? 2 : 1;
     } else if (name === 'timeout') {
-      while (j < list.length && list[j].startsWith('-')) j += /^-(s|k)$/.test(list[j]) ? 2 : 1;
+      while (j < list.length && list[j].startsWith('-')) j += /^(-s|-k|--signal|--kill-after)$/.test(list[j]) ? 2 : 1;
       j++;
     } else if (name === 'stdbuf') {
       while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
     } else if (name === 'xargs') {
-      while (j < list.length && list[j].startsWith('-')) j += /^-[IinLPdEsa]$/.test(list[j]) ? 2 : 1;
+      while (j < list.length && list[j].startsWith('-')) j += /^(-[IinLPdEsa]|--(max-args|max-lines|max-procs|max-chars|delimiter|eof|arg-file|process-slot-var))$/.test(list[j]) ? 2 : 1;
     } else if (PREFIX_WRAPPERS[name]) {
       const { value, skip = 0 } = PREFIX_WRAPPERS[name];
       let gotValue = false;
@@ -527,8 +528,16 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       if (at < 0) return [];
       j = at + 1;
     } else if (SCRIPT_WRAPPERS.has(name)) {
-      const at = list.findIndex((word, k) => k > 0 && (word === '-c' || word === '--command'));
-      if (at >= 0) { nestedScripts.push({ text: list[at + 1] ?? '', mode: 'bash' }); return []; }
+      // -c 可以併在短參數的最後（script -qc '…'），也可以直接接在後面（-c'…'、--command=…）。
+      for (let k = 1; k < list.length; k++) {
+        const word = list[k];
+        if (word === '--command' || /^-[A-Za-z]*c$/.test(word)) { nestedScripts.push({ text: list[k + 1] ?? '', mode: 'bash' }); return []; }
+        if (word.startsWith('--command=')) { nestedScripts.push({ text: word.slice('--command='.length), mode: 'bash' }); return []; }
+        const attached = /^-[A-Za-z]*?c(.+)$/.exec(word);
+        if (attached && !word.startsWith('--')) { nestedScripts.push({ text: attached[1], mode: 'bash' }); return []; }
+      }
+      // runuser -u 使用者 -- 指令…：-- 後面直接是指令。
+      if (name === 'runuser' && list.includes('--')) return list.slice(list.indexOf('--') + 1);
       if (name === 'flock') {
         while (j < list.length && list[j].startsWith('-')) j += /^-(w|E|-timeout|-conflict-exit-code)$/.test(list[j]) ? 2 : 1;
         j++;
