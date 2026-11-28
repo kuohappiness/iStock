@@ -151,6 +151,16 @@ const BLOCKED_BASH = [
   'python3 -c "import subprocess\nsubprocess.run([\n  \'git\',\n  \'push\',\n  \'--force\'])"',
   "perl -lne 'system(\"git push --force\")'",
   "ruby -e 'system(\"git\", \"stash\")'",
+  // ${…}、$((…))、((…))、case 裡的指令。
+  'echo ${X:-$(git push -f)}',
+  'echo "${X:-$(git push -f)}"',
+  'echo $(( $(git push -f) + 1 ))',
+  'echo "$(( $(git push -f) + 1 ))"',
+  '(( x << 2 ))\ngit push -f',
+  '((cd x; git push -f))',
+  'echo "$(case x in a) git push -f;; esac)"',
+  'echo "$(case x in (a|b) git push -f;; *) ls;; esac)"',
+  'case x in a) echo a;; b) git push -f;; esac',
 ];
 
 const BLOCKED_PWSH = [
@@ -238,6 +248,10 @@ const ALLOWED_BASH = [
   "python3 -c \"import subprocess; subprocess.run(['git', 'commit', '-m', 'add notes'])\"",
   'node -e "execSync(\'git add docs/a.md\')"',
   "perl -ne 'print if /x/' a.txt",
+  '(( x << 2 ))\ngit status',
+  'for ((i=0; i<3; i++)); do git status; done',
+  'echo "$(case x in a) echo ok;; esac) done"',
+  'echo ${X:-default} $((1 << 3))',
 ];
 
 const ALLOWED_PWSH = [

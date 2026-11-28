@@ -1,9 +1,10 @@
-// 把 Bash、PowerShell、cmd 的指令字串拆成一個一個的指令（字、前面的變數設定、重導向），給 block-dangerous-git.mjs 用。
+// 把 Bash、PowerShell、cmd 的指令字串拆成一個一個的指令（字、前面的變數設定、重導向），給 command-rules.mjs 用。
 // 只拆到判斷需要的程度：引號、跳脫字元、heredoc、指令替換、分隔符號、重導向。
 // - 引號、heredoc、here-string 裡的文字是資料，不當成指令；commit 訊息裡寫到危險的參數不會被誤擋。
 // - 會被執行的部分照樣拆開：$(…)、`…`、<(…)、PowerShell 的 $(…)、@(…)，以及沒加引號的 heredoc 裡的 $(…)。
 // - 變數、萬用字元不展開，照原樣留在字裡；指令替換的結果不知道，字裡換成 UNKNOWN。
-// 拆不完（引號沒關、括號不成對）時 ok 是 false，呼叫端改用保守的整串比對。只用 Node 內建的功能。
+// - ${…}、$((…))、((…)) 裡的 $(…) 一樣拆開；case 的 pattern（a|b)）後面的 ) 不當成括號。
+// 拆不完（引號沒關、括號不成對）時 ok 是 false，呼叫端擋下。只用 Node 內建的功能。
 
 /** 字裡無法事先知道的部分（指令替換的結果）。 */
 export const UNKNOWN = '\u0001';
@@ -55,6 +56,9 @@ function scan(s, start, mode, depth, out, stopAtParen) {
   const heredocs = [];
   let previous;
   let piped = false;
+  /** 還沒結束的 case 有幾層；inPattern 是正在讀 case 的 pattern（a|b) 的 ) 是 pattern 的結尾，不是括號）。 */
+  let cases = 0;
+  let inPattern = false;
 
   const append = (text, quoted) => {
     if (word === null) word = { text: '', quotedAt: Infinity };
@@ -78,8 +82,11 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(w.text);
       if (match && match[0].length <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
       else cmd.words.push(w.text);
+      if (w.text === 'esac' && w.quotedAt === Infinity && cases > 0) { cases--; inPattern = false; }
     } else {
       cmd.words.push(w.text);
+      const at = prefixLength(cmd.words);
+      if (mode === 'bash' && w.text === 'in' && w.quotedAt === Infinity && cmd.words.length === at + 3 && cmd.words[at] === 'case') { cases++; inPattern = true; }
     }
   };
   const endCommand = () => {
@@ -162,13 +169,24 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       if (c === '$' && next === '(' && s[i + 2] === '(') {
         const end = matchParens(s, i + 1);
         if (end < 0) { ok = false; break; }
+        expandOnly(s.slice(i + 3, end - 1), depth, out, (bad) => { if (bad) ok = false; });
         append(s.slice(i, end + 1), false); i = end + 1; continue;
       }
       if (c === '$' && next === '(') { i = substitute(i + 2, ')'); append(UNKNOWN, false); continue; }
       if (c === '$' && next === '{') {
         const end = matchBraces(s, i + 1);
         if (end < 0) { ok = false; break; }
+        expandOnly(s.slice(i + 2, end), depth, out, (bad) => { if (bad) ok = false; });
         append(s.slice(i, end + 1), false); i = end + 1; continue;
+      }
+      // (( … ))：算術，裡面的 << 是位移、不是 heredoc。也可能是兩層括號的子 shell，內容照樣當指令拆開看。
+      if (c === '(' && next === '(' && word === null) {
+        const end = matchParens(s, i);
+        if (end < 0) { ok = false; break; }
+        endCommand();
+        const inner = scan(s.slice(i + 1, end).replace(/<</g, '  '), 0, 'bash', depth + 1, out, false);
+        if (!inner.ok) { ok = false; break; }
+        i = end + 1; continue;
       }
       if ((c === '<' || c === '>') && next === '(') { endWord(); i = substitute(i + 2, ')'); append(UNKNOWN, false); continue; }
       if (c === '&' && next === '>') {
@@ -194,13 +212,18 @@ function scan(s, start, mode, depth, out, stopAtParen) {
         cmd.expect = op;
         continue;
       }
+      if (inPattern && c === '(' && word === null) { i++; continue; }
       if (c === ';' || c === '&' || c === '|') {
+        if (c === ';' && (next === ';' || next === '&') && cases > 0) { endCommand(); inPattern = true; i += s[i + 2] === '&' ? 3 : 2; continue; }
         endCommand();
         if (c === '|' && next !== '|') piped = true;
         i += (next === c || (c === '|' && next === '&') || (c === ';' && next === '&')) ? 2 : 1; continue;
       }
       if (c === '(') { endCommand(); parens++; i++; continue; }
       if (c === ')') {
+        // 先收掉前面的字：esac) 的 esac 會結束 case，這個 ) 就是外面的括號。
+        endWord();
+        if (inPattern) { endCommand(); inPattern = false; i++; continue; }
         if (parens === 0 && stopAtParen) { endCommand(); return { ok, end: i }; }
         endCommand(); if (parens > 0) parens--; i++; continue;
       }
@@ -382,11 +405,17 @@ function readDouble(s, i, depth, out, mode) {
     if (c === '$' && next === '(') {
       const end = matchParens(s, i + 1);
       if (end < 0) return { ok: false };
+      let bad = false;
+      expandOnly(s.slice(i + 3, end - 1), depth, out, (result) => { bad = result; });
+      if (bad) return { ok: false };
       text += s.slice(i, end + 1); i = end + 1; continue;
     }
     if (c === '$' && next === '{' && mode === 'bash') {
       const end = matchBraces(s, i + 1);
       if (end < 0) return { ok: false };
+      let bad = false;
+      expandOnly(s.slice(i + 2, end), depth, out, (result) => { bad = result; });
+      if (bad) return { ok: false };
       text += s.slice(i, end + 1); i = end + 1; continue;
     }
     text += c; i++;
