@@ -5,15 +5,22 @@ name: Check
 # 不然有些 PR 永遠等不到它。之後加 job 時，把它加進 gate 的 needs。
 on: [push]
 
+# 只給讀的權限，不靠 repo 的預設值：CI 不需要寫入 repo，也永遠不放 secret（docs/decisions/D-002.md）。
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node tools/check.mjs
+      - run: node --test tests/*.test.mjs
 
   gate:
     needs: [check]
