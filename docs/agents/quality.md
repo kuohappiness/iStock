@@ -29,7 +29,29 @@
 - 提交前：`.githooks/pre-commit` 跑 `node tools/check.mjs --staged`，只看暫存區。
 - CI（`.github/workflows/check.yml`）：只在 push 跑；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。
 - `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。
-- Claude 的 hook（`.claude/settings.json`，[D-002](../decisions/D-002.md)）：`block-dangerous-git.mjs` 擋 Bash、PowerShell 裡會毀掉別人的工作、跳過或關掉提交前的檢查、不經過 git 寫上 GitHub 的指令，commit 與 push 前確認 `core.hooksPath`；`guard-tools.mjs` 擋 GitHub 的 MCP 工具直接寫檔，與改 `.git` 資料夾裡的檔。hook 本身出錯或逾時也擋下（`onFailure: block`）。
+- Claude 的 hook（`.claude/settings.json`）：見下一節〈Claude 的 hook〉。
+
+## Claude 的 hook
+
+[D-002](../decisions/D-002.md) 第 2、3 點。進入點是 `.claude/hooks/block-dangerous-git.mjs`（Bash、PowerShell）與 `guard-tools.mjs`（GitHub 的 MCP 工具、改檔工具），規則在 `command-rules.mjs`、`tool-rules.mjs`，指令的拆法在 `shell-words.mjs`，進入點共用的執行與出錯處理在 `hook-entry.mjs`。
+
+- **擋什麼**：D-002 第 2、3 點，加上〈底線〉裡做了改不回來的幾條：force push、`git add -A`、`commit -a`、`reset --hard`、`clean -f`、`stash`、一次還原整個資料夾、`push --mirror` 與 `--prune`、`git am`。後面這幾條不是多餘的：同一個資料夾可能有好幾個 AI session 同時工作，別人沒提交的修改丟了就找不回來；`git am` 做出的 commit 不跑 pre-commit。
+- **commit、merge、pull、push 之前**：這段指令走過的每個資料夾（hook 收到的資料夾、每個 `cd` 的目的地、`-C`）都查 `core.hooksPath` 與 hook 的執行權限。括號、管線、`if` 裡的 `cd` 不一定生效，就每個可能的位置都查。
+- **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效。
+- **專案討論串的雲端 session**：專案資料夾是 repo 的上一層，讀不到 repo 的 `.claude/settings.json`；`cloud-setup.mjs` 在 setup script 與每次 session 開場時，把 hook 抄進 `~/.claude/settings.json`。
+- **改了 hook 的設定之後**：合併後在新的雲端 session 看一次 `~/.claude/settings.json` 的副本是新的，再用一個不會造成影響、應該被擋的呼叫試一次（例如寫一個暫存資料夾裡 `.git/` 底下的檔）。
+- **看不到的寫法**：記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+
+### 平台事實
+
+| 事實 | 探針 | 環境 | 結果 |
+|---|---|---|---|
+| exit 2 擋得下改檔工具 | Write 一個暫存資料夾裡 `.git/` 底下的檔 | 雲端，Claude Code 2.1.332 | 擋下，訊息回給 Claude |
+| exit 2 擋得下 MCP 工具 | `mcp__github__push_files` 寫一個不在權限內的 repo | 同上 | 擋下，沒有送出 |
+| `onFailure: "block"`：hook 以 exit 1 結束也擋 | 暫時加一個 matcher 是 Glob、指令是 `exit 1` 的 hook，再呼叫 Glob | 同上 | 擋下 |
+| session 中途改了 `~/.claude/settings.json` 的 hook，下一個工具呼叫就生效 | session 中跑 setup script 換成新的 hook，再呼叫應該被擋的工具 | 同上 | 生效 |
+| 從符號連結、含空白與中文的路徑執行一樣會檢查；規則壞掉時擋下 | `tests/hook-entry.test.mjs` | Linux，Node 22 | 通過 |
+| 使用者的 Windows 電腦、PowerShell 工具、2.1.295 以前的 Claude Code | — | — | 待驗 |
 
 ## 規格來源
 

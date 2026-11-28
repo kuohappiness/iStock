@@ -29,6 +29,9 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | 補做：伺服器位址執行時才輸入，不寫進程式與設定檔 | 前端第一次連自架的伺服器 | repo 裡沒有伺服器位址；沒輸入位址時程式提示輸入，不用預設值 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補做：push 前請沒參與的 AI 讀一次改動與 PR 文字，專抓「誰在用、幾個人、哪裡開戶」這類敘述句 | 開始寫產品程式（第一個里程碑開工） | 有一個 skill 寫明時機與做法，用一份含敘述句的假改動試過會被抓出來 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補做：CI 掃整段歷史（每個 commit，不只最後的檔案） | 開始寫產品程式（第一個里程碑開工） | CI 用完整的 clone 逐 commit 跑偵測器；故意放進又刪掉的假金鑰會讓 `gate` 紅燈 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
+| 補做：cherry-pick、rebase、revert、merge 做出的 commit 不跑 pre-commit，只有 B1 時這些 commit 沒人掃 | B2（pre-push 的偵測器）合併 | pre-push 擋得下 cherry-pick 進來、含假金鑰的 commit 的測試通過，然後刪掉這一列 | B1 的獨立查核（2026-11-29） |
+| 補測：Claude 的 hook 在使用者的 Windows 電腦上真的會擋：Bash 與 PowerShell 工具的 exit 2、`onFailure`（Claude Code 2.1.295 以上） | 使用者第一次在自己的電腦上用 Claude Code 開這個 repo | 用不會造成影響的探針各試一次（[quality.md〈平台事實〉](agents/quality.md#平台事實)），結果填進那張表 | B1 的獨立查核（2026-11-29） |
+| 補測：hook 的測試只確認「有擋」，沒確認擋下的原因；擋錯原因時看不出來 | 下次改 `.claude/hooks/command-rules.mjs` 的規則 | 擋下的表格每列附上預期原因的關鍵字，逐列比對 | B1 的獨立查核（2026-11-29） |
 
 ### 已知的限制
 
@@ -36,6 +39,10 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 
 | 限制 | 發生條件 | 影響與避開 | 來源 |
 |---|---|---|---|
+| Claude 的 hook 看不到用變數、別名或檔案拼出來的指令 | `$CMD push -f`、`eval "$x"`、alias、`source` 檔案、寫成腳本檔再執行、PowerShell 的 `& $exe` | hook 放行；git hook 照樣在 commit 前跑，`main` 的保護規則擋強推 `main`，其他分支的強推只剩這層 hook。指令直接寫出來，不放進變數 | B1 的獨立查核（2026-11-29） |
+| 直譯器的程式碼只做整串比對 | `node -e`、`python -c` 這類程式碼用變數組出 git 指令；或程式碼的同一行寫著 git 指令的文字 | 前者放行；後者誤擋，把那段文字放進檔案再讀 | B1 的獨立查核（2026-11-29） |
+| `core.hooksPath` 的檢查查的是指令走過的每個資料夾 | 同一段指令先 cd 到另一個沒設好的 repo、再回來 commit；或 cd 的目的地是變數，又在那裡 commit | 前者誤擋：照訊息把那個 repo 設好，或拆成兩段指令。後者只查得到之前走過的資料夾 | B1 的獨立查核（2026-11-29） |
+| GitHub 的 MCP 工具靠名稱判斷會不會寫檔 | 新出的寫檔工具，名稱裡沒有 file、commit、content 這類字 | 不會被當成寫檔擋下 | B1 的獨立查核（2026-11-29） |
 
 ## 已轉出
 

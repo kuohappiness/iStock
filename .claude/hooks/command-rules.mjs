@@ -2,9 +2,10 @@
 // 跳過或關掉提交前的檢查，或不經過 git 直接寫到 GitHub 的指令（AGENTS.md「底線」、docs/decisions/D-002.md）。
 // 同一個資料夾可能有好幾個 AI session 同時工作，這些指令做了改不回來；repo 是公開的，推上去就公開。
 // - 先用 shell-words.mjs 把指令拆開，只看真正會執行的 git、gh 等指令與參數：引號裡的 commit 訊息、heredoc 的內容不算。
-//   bash -c、sh -c、eval、cmd /c、pwsh -Command、$(…) 裡的指令一樣拆開來看；node -e、python -c 的程式碼照舊整串比對。
+//   bash -c、sh -c、eval、cmd /c、pwsh -Command、$(…)、sudo 與 watch 這類轉手執行的指令一樣拆開來看；node -e、python -c 的程式碼整串比對。
+//   用變數、別名、檔案拼出來的指令看不到，記在 docs/backlog.md〈已知的限制〉。
 // - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
-// - commit、merge、pull、push 之前，確認那個 repo 的 core.hooksPath 是 .githooks，不然提交前的檢查不會跑。
+// - commit、merge、pull、push 之前，這段指令走過的每個資料夾都確認 core.hooksPath 是 .githooks、hook 能執行，不然提交前的檢查不會跑。
 // - 讀不懂輸入、拆不開的指令或檢查本身出錯時，一律擋下（安全用的 hook 不能靜靜放行）；拆不開的請 Claude 把指令改成拆得開的寫法。
 // 命中時 hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
 import { execFileSync } from 'node:child_process';
