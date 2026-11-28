@@ -5,7 +5,7 @@
 //   bash -c、sh -c、eval、cmd /c、pwsh -Command、$(…) 裡的指令一樣拆開來看；node -e、python -c 的程式碼照舊整串比對。
 // - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
 // - commit、merge、pull、push 之前，確認那個 repo 的 core.hooksPath 是 .githooks，不然提交前的檢查不會跑。
-// - 讀不懂輸入、拆不開的指令或檢查本身出錯時，不放行：拆不開就照整串比對，其餘直接擋下（安全用的 hook 不能靜靜放行）。
+// - 讀不懂輸入、拆不開的指令或檢查本身出錯時，一律擋下（安全用的 hook 不能靜靜放行）；拆不開的請 Claude 把指令改成拆得開的寫法。
 // 命中時 hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -23,6 +23,8 @@ const programName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\
 const isNoVerify = (word) => { const key = word.split('=')[0]; return key.length >= 6 && '--no-verify'.startsWith(key); };
 /** 代表「整個資料夾」的 pathspec。 */
 const WHOLE_TREE = new Set(['.', './', ':/', ':', '*', ':(top)', ':/*', '.\\']);
+/** 拆不開的指令：看不懂就不放行。這條是請 Claude 自己修指令，不是請使用者動手。 */
+const UNPARSED = '這段指令拆不開（引號、括號、反引號或 heredoc 沒有配對），安全檢查看不懂就不放行。把引號與括號補齊，或拆成幾個簡單的指令再跑一次';
 const GIT_CONFIG_FILE = /(^|[\\/])\.git[\\/]+config(\.worktree)?$/i;
 
 /** 參數規格：值放在下一個字的短參數、值只能接在後面的短參數、要值的長參數、值只能用 = 給的長參數、其他長參數（縮寫比對用）。 */
@@ -354,18 +356,21 @@ function inspectAssigns(assigns, report) {
 }
 
 /**
- * 拆不開的指令、node -e 與 python -c 的程式碼：整串文字比對（舊版的做法）。每條都要前面接著 git，
- * 只寫到 --no-verify、core.hooksPath 這些字（例如改文件的腳本）不算；會誤擋同一行寫著 git 指令的文字，但不會漏掉真的指令。
+ * node -e、python -c 這類程式碼：整串文字比對。每條都要前面接著 git，只寫到 --no-verify、core.hooksPath 這些字
+ * （例如改文件的腳本）不算；會誤擋同一行寫著 git 指令的文字。陣列寫法（spawnSync('git', ['push', '-f'])）先接成一串再比對。
+ * 程式碼用變數拼出來的指令看不到，記在 docs/backlog.md〈已知的限制〉。
  */
-function coarse(text, report) {
+function coarse(code, report) {
+  const text = code.replace(/["'`]\s*,\s*\[?\s*["'`]/g, ' ');
   const git = String.raw`\bgit(?:\.exe)?["']?\s[^\n]*?`;
+  const end = String.raw`(?=[\s"'\`\]),;)]|$)`;
   const rules = [
-    [String.raw`${git}\badd\s+(-A\b|--all\b|\.(\s|$)|-u\b|--update\b)`, '只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + SHARED],
-    [String.raw`${git}\bcommit\b[^\n]*\s-[a-z]*[an]\b`, '不用 git commit -a 或 -n' + SHARED],
+    [String.raw`${git}\badd\s+(-A\b|--all\b|\.${end}|-u\b|--update\b)`, '只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + SHARED],
+    [String.raw`${git}\bcommit\b[^\n]*\s-[a-z]*[an]`, '不用 git commit -a 或 -n' + SHARED],
     [String.raw`${git}\bpush\b[^\n]*(--force|--mirror|\s-[a-z]*f\b|\s\+\S)`, '不使用 force push'],
     [String.raw`${git}\breset\s[^\n]*--hard\b`, 'git reset --hard 會丟掉其他 session 未提交的修改' + SHARED],
     [String.raw`${git}\bclean\s[^\n]*-[a-z]*f`, 'git clean -f 會刪掉其他 session 的新檔案' + SHARED],
-    [String.raw`${git}\b(checkout|restore)\s+(--\s+)?\.(\s|$)`, '不要一次還原整個資料夾' + SHARED],
+    [String.raw`${git}\b(checkout|restore)\s+(--\s+)?\.${end}`, '不要一次還原整個資料夾' + SHARED],
     [String.raw`${git}\bstash\b(?!\s+(list|show))`, '不要 stash，會把其他 session 未提交的修改一起收走' + SHARED],
     [String.raw`${git}--no-ve?r?i?f?y?\b`, `不用 --no-verify 跳過 hook${HOOKS}`],
     [String.raw`${git}(-c\s*["']?|config\b[^\n]*)core\.hooks_?path|GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)\s*=`, `不改 core.hooksPath${HOOKS}`],
@@ -375,8 +380,8 @@ function coarse(text, report) {
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
-const INTERPRETERS = { node: ['-e', '--eval', '-p', '--print'], nodejs: ['-e', '--eval', '-p', '--print'], bun: ['-e', '--eval', '-p', '--print'],
-  python: ['-c'], python3: ['-c'], py: ['-c'], perl: ['-e', '-E'], ruby: ['-e'], php: ['-r'] };
+/** 會執行參數或輸入裡的程式碼的直譯器：程式碼整串比對（coarse）。 */
+const INTERPRETERS = new Set(['node', 'nodejs', 'bun', 'tsx', 'ts-node', 'python', 'python3', 'python2', 'py', 'pypy3', 'perl', 'ruby', 'php']);
 
 /** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S 的字串另外拆。 */
 function unwrap(words, assigns, nestedScripts) {
@@ -495,12 +500,11 @@ function inspect(command, state, depth, report) {
     if (at >= 0) inspectScript(args.slice(at + 1).join(' '), 'cmd', state, depth + 1, report);
     return undefined;
   }
-  if (INTERPRETERS[program]) {
-    if (!args.some((word) => !word.startsWith('-') || INTERPRETERS[program].includes(word)) || args.includes('-')) coarse(stdinText(command) ?? '', report);
-    for (let j = 0; j < args.length; j++) {
-      if (INTERPRETERS[program].includes(args[j])) coarse(args[j + 1] ?? '', report);
-      else if (program === 'python' || program === 'python3' || program === 'py') { if (/^-[a-zA-Z]*c$/.test(args[j])) coarse(args[j + 1] ?? '', report); }
-    }
+  if (INTERPRETERS.has(program)) {
+    // 程式碼可能在任何一個參數裡（-e、-pe、-lne、--eval=…、-e'…'）：所有參數接起來整串比對。
+    // 沒有程式碼也沒有腳本檔（只有參數，或寫了 -）時，程式從輸入讀：heredoc、echo … | node 的內容一樣比對。
+    coarse(args.join(' '), report);
+    if (!args.some((word) => !word.startsWith('-')) || args.includes('-')) coarse(stdinText(command) ?? '', report);
     return undefined;
   }
   if (program === 'deno' && args[0] === 'eval') return coarse(args.slice(1).join(' '), report);
@@ -528,7 +532,7 @@ function stdinText(command) {
 
 function inspectScript(text, mode, state, depth, report) {
   const parsed = parse(text, mode);
-  if (!parsed.ok) return coarse(text, report);
+  if (!parsed.ok) return report(UNPARSED);
   for (const command of parsed.commands) inspect(command, state, depth, report);
   return undefined;
 }
@@ -571,7 +575,7 @@ export function hookMessage(raw) {
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   const problems = findProblems(command, { mode, cwd });
   if (!problems.length) return '';
-  const hooksPath = problems.filter((problem) => problem.includes('core.hooksPath 是'));
+  const hooksPath = problems.filter((problem) => problem.includes('core.hooksPath 是') || problem === UNPARSED);
   const rules = problems.filter((problem) => !hooksPath.includes(problem));
   const lines = rules.map((reason) => `已擋下：${reason}（AGENTS.md「底線」）。`);
   if (rules.length) lines.push('真的需要的話，請使用者自己在終端機執行。');

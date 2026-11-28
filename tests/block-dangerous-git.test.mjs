@@ -134,6 +134,23 @@ const BLOCKED_BASH = [
   "printf 'git commit --no-verify -m x' | bash -",
   "cat <<'EOF' | bash\ngit push -f\nEOF",
   "python3 <<'EOF'\nimport os\nos.system('git push --force')\nEOF",
+  // 拆不開的指令一律擋，不再退回整串比對。
+  'echo "hello',
+  "echo 'it",
+  'echo $(ls',
+  'echo `ls',
+  // 直譯器的程式碼：各種給程式碼的參數、陣列寫法、引號緊接在後面。
+  'node -pe "require(\'child_process\').execSync(\'git push --force\')"',
+  'node --eval="require(\'child_process\').execSync(\'git push -f\')"',
+  'node -e "require(\'child_process\').spawnSync(\'git\', [\'push\', \'--force\'])"',
+  'node -e "require(\'child_process\').execSync(\'git add .\')"',
+  'tsx -e "execSync(\'git push -f\')"',
+  'python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-am\', \'x\'])"',
+  'python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'--no-verify\', \'-m\', \'x\'])"',
+  'python3 -c "import os; os.system(\'git commit -nm x\')"',
+  'python3 -c "import subprocess\nsubprocess.run([\n  \'git\',\n  \'push\',\n  \'--force\'])"',
+  "perl -lne 'system(\"git push --force\")'",
+  "ruby -e 'system(\"git\", \"stash\")'",
 ];
 
 const BLOCKED_PWSH = [
@@ -216,6 +233,11 @@ const ALLOWED_BASH = [
   'bash tools/script.sh',
   "python3 <<'EOF'\ntext = '不用 --no-verify 跳過、也不改 core.hooksPath'\nprint(text)\nEOF",
   'node -e "console.log(\'GIT_CONFIG_COUNT and --no-verify are blocked\')"',
+  'node -e "console.log(\'git status\')"',
+  'python3 -c "print(\'git log --oneline\')"',
+  "python3 -c \"import subprocess; subprocess.run(['git', 'commit', '-m', 'add notes'])\"",
+  'node -e "execSync(\'git add docs/a.md\')"',
+  "perl -ne 'print if /x/' a.txt",
 ];
 
 const ALLOWED_PWSH = [
@@ -348,5 +370,11 @@ describe('block-dangerous-git：當成 hook 執行', () => {
   test('讀不懂的輸入：exit 2，不放行', () => {
     assert.equal(runHook('not json').status, 2);
     assert.equal(runHook(JSON.stringify({ tool_name: 'Bash', tool_input: {} })).status, 2);
+  });
+  test('拆不開的指令：請 Claude 自己修指令，不請使用者動手', () => {
+    const result = runHook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo "hello' }, cwd: tmpdir() }));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /拆不開/);
+    assert.doesNotMatch(result.stderr, /請使用者/);
   });
 });
