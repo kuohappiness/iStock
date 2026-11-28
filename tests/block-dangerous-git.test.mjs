@@ -1,0 +1,329 @@
+// .claude/hooks/block-dangerous-git.mjs 的測試：該擋的擋、不該擋的放行、讀不懂就擋（docs/decisions/D-002.md）。
+// 執行：node --test tests/
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { checkRepoHooks, findProblems } from '../.claude/hooks/block-dangerous-git.mjs';
+
+const HOOK = new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url).pathname;
+const noRepoCheck = () => undefined;
+const problems = (command, mode = 'bash') => findProblems(command, { mode, cwd: tmpdir(), repoCheck: noRepoCheck });
+
+// 這支測試的指令字串本身就是「危險的指令」：它們只當成資料傳給檢查函式，不會被執行。
+const BLOCKED_BASH = [
+  'git push --force',
+  'git push -f origin main',
+  'git push -uf origin feature',
+  'git push origin +main',
+  'git push origin +HEAD:main',
+  'git push --force-with-lease',
+  'git push --force-with-lease=main:abc',
+  'git push --forc',
+  'git push --mirror',
+  'git push --prune origin',
+  'git push --no-verify',
+  'git push --no-v',
+  'git commit --no-verify -m x',
+  'git commit --no-verif -m x',
+  'git commit --no-ver -m x',
+  'git commit -nm x',
+  'git commit -n -m x',
+  'git commit -am x',
+  'git commit --all -m x',
+  'git commit -m x .',
+  'git merge --no-verify feature',
+  'git -c core.hooksPath=/dev/null commit -m x',
+  'git -c core.hookspath= commit -m x',
+  'git -c CORE.HOOKSPATH=x commit -m x',
+  'git --config-env=core.hooksPath=X commit -m x',
+  'git config core.hooksPath /dev/null',
+  'git config --unset core.hooksPath',
+  'git config --local --unset-all core.hooksPath',
+  'git config unset core.hooksPath',
+  'git config set core.hooksPath other',
+  'git config --replace-all core.hooksPath other',
+  'git config -f .git/config core.hooksPath other',
+  'git config --remove-section core',
+  'git config --edit',
+  'git config -e',
+  'git config alias.ci "commit -n"',
+  'git config --global alias.p "push --force"',
+  'git config include.path ../other.cfg',
+  'git config --global remote.origin.mirror true',
+  'git -c remote.origin.push=+refs/heads/*:refs/heads/* push',
+  'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x',
+  'export GIT_CONFIG_PARAMETERS="\'core.hooksPath=/dev/null\'"',
+  'env GIT_CONFIG_COUNT=1 git commit -m x',
+  "echo '[core]' >> .git/config",
+  'printf x > ./.git/config',
+  "sed -i 's/a/b/' .git/config",
+  'perl -pi -e s/a/b/ .git/config',
+  'rm .git/config',
+  'mv .git/config /tmp/saved',
+  'cp /tmp/x .git/config',
+  'git add -A',
+  'git add .',
+  'git add -u',
+  'git add --all',
+  'git add -- .',
+  'git add -Av',
+  'git reset --hard',
+  'git reset --har HEAD~1',
+  'git clean -fd',
+  'git clean --force',
+  'git checkout .',
+  'git checkout -- .',
+  'git checkout HEAD -- .',
+  'git restore .',
+  'git restore --staged .',
+  'git checkout -f main',
+  'git switch --discard-changes main',
+  'git stash',
+  'git stash pop',
+  'git stash -u',
+  'git commit-tree HEAD^{tree} -m x',
+  'git fast-import < stream',
+  'bash -c "git push --force"',
+  "sh -lc 'git commit -n -m x'",
+  'eval "git push -f"',
+  'echo $(git push --force)',
+  'echo `git push --force`',
+  'echo "$(git push --force)"',
+  'cat <<EOF\n$(git push --force)\nEOF',
+  'cd /tmp && git push --force',
+  'sudo git push --force',
+  'env FOO=1 git push -f',
+  'nohup git push -f &',
+  'timeout 10 git push -f',
+  'command git push -f',
+  'xargs git push -f',
+  '\\git push --force',
+  '"git" push --force',
+  '/usr/bin/git push --force',
+  'GIT.EXE push --force',
+  'if true; then git push -f; fi',
+  '(git push -f)',
+  'true && git push --force || echo no',
+  'git status | git push -f',
+  'find . -name x -exec git add -A \\;',
+  'git -C /tmp push --force',
+  'git --no-pager push --force',
+  'node -e "require(\'child_process\').execSync(\'git push --force\')"',
+  'python3 -c "import os; os.system(\'git commit --no-verify -m x\')"',
+  'gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=eA==',
+  'gh api --method=PUT repos/o/r/contents/a.txt --input body.json',
+  'gh api repos/{owner}/{repo}/git/blobs -f content=x',
+  'gh api -XPATCH repos/o/r/git/refs/heads/main -F force=true -f sha=abc',
+  "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { url } } }'",
+  'gh gist create notes.txt --public',
+  'gh gist edit abc',
+  'gh release upload v1 file.zip',
+  'gh release create v1 file.zip',
+  "curl -X PUT -H 'Authorization: token x' https://api.github.com/repos/o/r/contents/a -d '{}'",
+  'curl -sS --data @body.json https://api.github.com/gists',
+  'wget --post-data=x https://api.github.com/gists',
+  'git push --force "unterminated',
+  "bash <<'EOF'\nset -e\ngit commit -n -m x\nEOF",
+  "sh -s <<'EOF'\ngit push --force\nEOF",
+  "bash <<< 'git push --force'",
+  "echo 'git push --force' | sh",
+  "printf 'git commit --no-verify -m x' | bash -",
+  "cat <<'EOF' | bash\ngit push -f\nEOF",
+  "python3 <<'EOF'\nimport os\nos.system('git push --force')\nEOF",
+];
+
+const BLOCKED_PWSH = [
+  'git push --force',
+  '& git push -f',
+  'git.exe push --force',
+  '& "C:\\Program Files\\Git\\cmd\\git.exe" push --force',
+  '$env:GIT_CONFIG_COUNT = 1; git commit -m x',
+  '$env:GIT_CONFIG_COUNT=1',
+  "Set-Content .git\\config ''",
+  "Add-Content -Path .git/config -Value 'x'",
+  'Invoke-Expression "git push --force"',
+  'pwsh -NoProfile -Command "git push --force"',
+  'cmd /c "git push --force"',
+  'git commit -m "x" --no-verify',
+  'Write-Output $(git push --force)',
+  'Get-ChildItem | ForEach-Object { git push -f }',
+  "Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a -Body '{}'",
+  'git add -A',
+  '$out = git push --force',
+  `powershell -EncodedCommand ${Buffer.from('git push --force', 'utf16le').toString('base64')}`,
+];
+
+const ALLOWED_BASH = [
+  'git status',
+  'git log --oneline -5',
+  'git diff --cached --stat',
+  'git add docs/a.md tools/b.mjs',
+  'git add -- docs/a.md',
+  'git commit -m "fix: avoid -n and --no-verify in docs"',
+  'git commit -m "$(cat <<\'EOF\'\nfix: mention git push --force in message\n\nbody -n here\nEOF\n)"',
+  "cat <<'EOF' > notes.md\ngit push --force is forbidden\ngit commit -n too\nEOF",
+  'cat <<EOF > notes.md\ngit push --force is forbidden\nEOF',
+  'echo "git push --force"',
+  "echo 'git commit --no-verify'",
+  'git commit -mnote',
+  'git commit -F msg.txt',
+  'git commit --amend --no-edit',
+  'git push -u origin claude/feature',
+  'git push origin HEAD:refs/heads/feature',
+  'git push --follow-tags origin main',
+  'git push origin --delete old-branch',
+  'git config core.hooksPath .githooks',
+  'git config core.hooksPath ./.githooks',
+  'git config core.hooksPath',
+  'git config --get core.hooksPath',
+  'git config --show-origin --get core.hooksPath',
+  'git config --list',
+  'git config user.name "Example"',
+  'git -c core.quotepath=false ls-files',
+  'git -c core.hooksPath=.githooks commit -m x',
+  'git reset --soft HEAD~1',
+  'git reset HEAD docs/a.md',
+  'git clean -n',
+  'git checkout main',
+  'git checkout -b feature',
+  'git restore docs/a.md',
+  'git switch -c feature',
+  'git stash list',
+  'git stash show -p',
+  'git log --grep=--no-verify',
+  'git fetch origin main && git merge --no-edit FETCH_HEAD',
+  'gh api repos/o/r',
+  'gh api -X GET search/code -f q=hooksPath',
+  'gh api -X PATCH repos/o/r -F has_wiki=false',
+  'gh pr view 1',
+  'gh gist list',
+  'curl https://api.github.com/repos/o/r',
+  'curl -X POST https://example.com/api -d x',
+  'grep -n "core.hooksPath" AGENTS.md',
+  'grep -rn "push --force" docs/',
+  'cat .git/config',
+  'node tools/check.mjs --staged',
+  'node --test tests/',
+  'node -e "console.log(1)"',
+  'echo done # git push --force in a comment',
+  "cat <<'EOF' | grep force\ngit push --force\nEOF",
+  "bash <<'EOF'\ngit status\nEOF",
+  'echo "git push --force" | grep force',
+  'bash tools/script.sh',
+  "python3 <<'EOF'\ntext = '不用 --no-verify 跳過、也不改 core.hooksPath'\nprint(text)\nEOF",
+  'node -e "console.log(\'GIT_CONFIG_COUNT and --no-verify are blocked\')"',
+];
+
+const ALLOWED_PWSH = [
+  'git status; git log -1',
+  'git commit -m "C:\\Users\\path note: no -n here"',
+  "git commit -m 'don''t use --force'",
+  '$msg = "git push --force"; Write-Output $msg',
+  'Get-Content .git\\config',
+  '@"\ngit push --force\n"@ | Out-File notes.md',
+];
+
+describe('block-dangerous-git：擋下', () => {
+  for (const command of BLOCKED_BASH) {
+    test(`bash：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command), [], `應該擋下：${command}`));
+  }
+  for (const command of BLOCKED_PWSH) {
+    test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command, 'pwsh'), [], `應該擋下：${command}`));
+  }
+});
+
+describe('block-dangerous-git：放行', () => {
+  for (const command of ALLOWED_BASH) {
+    test(`bash：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command), []));
+  }
+  for (const command of ALLOWED_PWSH) {
+    test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'pwsh'), []));
+  }
+});
+
+describe('block-dangerous-git：commit 與 push 前確認 core.hooksPath', () => {
+  const calls = [];
+  const recordingCheck = (dir) => { calls.push(dir); return 'core.hooksPath 是「沒有設定」'; };
+  const run = (command, cwd = '/work/repo') => { calls.length = 0; return findProblems(command, { cwd, repoCheck: recordingCheck }); };
+
+  test('commit、push、merge、pull 會查，查的是指令執行的資料夾', () => {
+    for (const command of ['git commit -m x', 'git push', 'git merge x', 'git pull']) {
+      assert.deepEqual(run(command), ['core.hooksPath 是「沒有設定」']);
+      assert.deepEqual(calls, ['/work/repo']);
+    }
+  });
+  test('cd 與 -C 換資料夾', () => {
+    run('cd /other/repo && git commit -m x');
+    assert.deepEqual(calls, ['/other/repo']);
+    run('git -C sub commit -m x');
+    assert.deepEqual(calls, ['/work/repo/sub']);
+    run('cd "$DIR" && git commit -m x');
+    assert.deepEqual(calls, ['/work/repo']);
+  });
+  test('其他 git 指令不查', () => {
+    for (const command of ['git status', 'git log', 'git add a.md', 'git diff']) {
+      assert.deepEqual(run(command), []);
+      assert.deepEqual(calls, []);
+    }
+  });
+});
+
+describe('block-dangerous-git：checkRepoHooks 實際查 repo', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hooks-path-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  const makeRepo = (name, withHooks) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    if (withHooks) { mkdirSync(join(dir, '.githooks')); writeFileSync(join(dir, '.githooks', 'pre-commit'), '#!/bin/sh\n'); }
+    return dir;
+  };
+
+  test('用 .githooks 的 repo 沒設 core.hooksPath：擋', () => {
+    const dir = makeRepo('unset', true);
+    assert.match(checkRepoHooks(dir) ?? '', /沒有設定/);
+  });
+  test('設成別的：擋', () => {
+    const dir = makeRepo('other', true);
+    execFileSync('git', ['config', 'core.hooksPath', 'elsewhere'], { cwd: dir });
+    assert.match(checkRepoHooks(dir) ?? '', /elsewhere/);
+  });
+  test('設成 .githooks：放行，子資料夾也一樣', () => {
+    const dir = makeRepo('set', true);
+    execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: dir });
+    assert.equal(checkRepoHooks(dir), undefined);
+    mkdirSync(join(dir, 'sub'));
+    assert.equal(checkRepoHooks(join(dir, 'sub')), undefined);
+  });
+  test('不用這套檢查的 repo、不是 repo：不管', () => {
+    assert.equal(checkRepoHooks(makeRepo('plain', false)), undefined);
+    const notRepo = join(root, 'not-a-repo');
+    mkdirSync(notRepo);
+    assert.equal(checkRepoHooks(notRepo), undefined);
+  });
+});
+
+describe('block-dangerous-git：當成 hook 執行', () => {
+  const runHook = (stdin) => spawnSync(process.execPath, [HOOK], { input: stdin, encoding: 'utf8', cwd: tmpdir() });
+
+  test('安全的指令：exit 0', () => {
+    const result = runHook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: tmpdir() }));
+    assert.equal(result.status, 0, result.stderr);
+  });
+  test('危險的指令：exit 2，stderr 說明原因', () => {
+    const result = runHook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: tmpdir() }));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /已擋下：不使用 force push/);
+  });
+  test('PowerShell 工具用 PowerShell 的拆法', () => {
+    const result = runHook(JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: "git commit -m 'it''s -n'" }, cwd: tmpdir() }));
+    assert.equal(result.status, 0, result.stderr);
+  });
+  test('讀不懂的輸入：exit 2，不放行', () => {
+    assert.equal(runHook('not json').status, 2);
+    assert.equal(runHook(JSON.stringify({ tool_name: 'Bash', tool_input: {} })).status, 2);
+  });
+});

@@ -1,39 +1,587 @@
-// Claude Code PreToolUse hook：擋下會誤 commit 別人修改、毀掉工作或跳過 pre-commit 的 git 指令（AGENTS.md「底線」）：
-// 同一個資料夾可能有好幾個 AI session 同時工作，這些指令會動到別人的修改或蓋掉已推上去的工作，做了改不回來。
-// 讀 stdin 的 JSON，命中時以 exit code 2 結束，stderr 的訊息會回給 Claude。Bash 與 PowerShell 工具都接（.claude/settings.json 的 matcher）。
-// 只比對指令的文字，不解析 node 腳本、變數與 alias；不分大小寫，因為 PowerShell 的 Git、GIT.EXE 一樣會執行 git。
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', chunk => { input += chunk; });
-process.stdin.on('end', () => {
-  let command = '';
-  try { command = JSON.parse(input).tool_input?.command ?? ''; } catch { process.exit(0); }
+// Claude Code PreToolUse hook（Bash 與 PowerShell，.claude/settings.json 的 matcher）：擋下會誤 commit 別人的修改、毀掉工作、
+// 跳過或關掉提交前的檢查，或不經過 git 直接寫到 GitHub 的指令（AGENTS.md「底線」、docs/decisions/D-002.md）。
+// 同一個資料夾可能有好幾個 AI session 同時工作，這些指令做了改不回來；repo 是公開的，推上去就公開。
+// - 先用 shell-words.mjs 把指令拆開，只看真正會執行的 git、gh 等指令與參數：引號裡的 commit 訊息、heredoc 的內容不算。
+//   bash -c、sh -c、eval、cmd /c、pwsh -Command、$(…) 裡的指令一樣拆開來看；node -e、python -c 的程式碼照舊整串比對。
+// - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
+// - commit、merge、pull、push 之前，確認那個 repo 的 core.hooksPath 是 .githooks，不然提交前的檢查不會跑。
+// - 讀不懂輸入、拆不開的指令或檢查本身出錯時，不放行：拆不開就照整串比對，其餘直接擋下（安全用的 hook 不能靜靜放行）。
+// 命中時以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parse, UNKNOWN } from './shell-words.mjs';
 
-  // git 或 git.exe（可以帶路徑與引號），子命令前可以先接全域選項：-C <路徑>、-c <設定>、--git-dir <路徑>、--no-optional-locks 等。
-  // 選項的值不能以 - 開頭，否則同一串字有好幾種拆法，比對的時間會隨選項個數倍增。
-  const value = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'\-;&|][^\s;&|]*)`;
-  const option = String.raw`(?:-c\s+${value}|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)\s+${value}|--[a-z][\w-]*(?:=\S*)?|-[phv])`;
-  const git = String.raw`\bgit(?:\.exe)?["']?`;
-  const subcommand = String.raw`${git}(?:\s+${option})*\s+`;
-  const shared = '。同一個資料夾可能有其他 AI session 正在工作';
-  const hooks = '：pre-commit 沒通過就修到通過，跳過它等於讓金鑰、壞連結直接進 repo';
-  const rules = [
-    [String.raw`${subcommand}add\s+(-A\b|--all\b|\.(\s|$)|-u\b|--update\b)`, '只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + shared],
-    [String.raw`${subcommand}commit\b[^\n]*\s-[a-z]*a`, '不用 git commit -a，先只 stage 自己改過的檔案' + shared],
-    [String.raw`${subcommand}push\b[^\n]*(--force(?![\w-])|--force-with-lease\b|\s-f\b)`, '不使用 force push'],
-    [String.raw`${subcommand}reset\s+[^\n]*--hard\b`, 'git reset --hard 會丟掉其他 session 未提交的修改' + shared],
-    [String.raw`${subcommand}clean\s+[^\n]*-[a-z]*f`, 'git clean -f 會刪掉其他 session 的新檔案' + shared],
-    [String.raw`${subcommand}(checkout|restore)\s+(--\s+)?\.(\s|$)`, '不要一次還原整個資料夾，其他 session 可能有未提交的修改' + shared],
-    [String.raw`${subcommand}stash\b(?!\s+list)`, '不要 stash，會把其他 session 未提交的修改一起收走' + shared],
-    [String.raw`${git}\s[^\n]*--no-verify\b`, '不用 --no-verify 跳過 hook' + hooks],
-    [String.raw`${subcommand}commit\b[^\n]*\s-[a-z]*n`, '不用 git commit -n 跳過 pre-commit' + hooks],
-    [String.raw`${git}\s[^\n]*-c\s+["']?core\.hooksPath\s*=`, '不用 -c core.hooksPath 換掉 hook' + hooks],
-  ];
-  for (const [pattern, reason] of rules) {
-    if (new RegExp(pattern, 'i').test(command)) {
-      console.error(`已擋下：${reason}（AGENTS.md「底線」）。真的需要的話，請使用者自己在終端機執行。`);
-      process.exit(2);
+const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
+const HOOKS = '：提交前的檢查沒通過就修到通過，跳過或關掉它，等於讓金鑰、個人資訊直接進公開的 repo';
+const DIRECT = '：檔案只經過 git 提交，提交前的檢查才擋得到（repo 是公開的，寫上 GitHub 就公開）';
+
+/** 指令名稱：去掉路徑、副檔名，轉小寫（PowerShell 的 Git、GIT.EXE 一樣會執行 git）。 */
+const programName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|com)$/, '');
+/** --no-verify 與 git 接受的縮寫（--no-v 到 --no-verify；太短的縮寫 git 會說有歧義，擋了也無妨）。 */
+const isNoVerify = (word) => { const key = word.split('=')[0]; return key.length >= 6 && '--no-verify'.startsWith(key); };
+/** 代表「整個資料夾」的 pathspec。 */
+const WHOLE_TREE = new Set(['.', './', ':/', ':', '*', ':(top)', ':/*', '.\\']);
+const GIT_CONFIG_FILE = /(^|[\\/])\.git[\\/]+config(\.worktree)?$/i;
+
+/** 參數規格：值放在下一個字的短參數、值只能接在後面的短參數、要值的長參數、值只能用 = 給的長參數、其他長參數（縮寫比對用）。 */
+const SPECS = {
+  commit: {
+    shortValue: 'mFCct', shortOptional: 'Su',
+    longValue: ['message', 'file', 'reuse-message', 'reedit-message', 'fixup', 'squash', 'author', 'date', 'template', 'cleanup', 'trailer', 'pathspec-from-file'],
+    longOptional: ['gpg-sign', 'untracked-files'],
+    long: ['quiet', 'verbose', 'reset-author', 'signoff', 'edit', 'status', 'all', 'include', 'interactive', 'patch', 'only', 'verify', 'no-verify',
+      'dry-run', 'short', 'branch', 'ahead-behind', 'porcelain', 'long', 'null', 'amend', 'no-post-rewrite', 'allow-empty', 'allow-empty-message', 'pathspec-file-nul'],
+  },
+  push: {
+    shortValue: 'o', shortOptional: '',
+    longValue: ['repo', 'receive-pack', 'exec', 'push-option'],
+    longOptional: ['force-with-lease', 'recurse-submodules', 'signed'],
+    long: ['all', 'branches', 'mirror', 'delete', 'tags', 'follow-tags', 'dry-run', 'porcelain', 'force', 'force-if-includes', 'atomic', 'prune',
+      'verbose', 'quiet', 'progress', 'set-upstream', 'thin', 'verify', 'no-verify', 'ipv4', 'ipv6'],
+  },
+  add: {
+    shortValue: '', shortOptional: '',
+    longValue: ['chmod', 'pathspec-from-file'], longOptional: [],
+    long: ['dry-run', 'verbose', 'interactive', 'patch', 'edit', 'force', 'update', 'renormalize', 'intent-to-add', 'all', 'ignore-removal',
+      'no-ignore-removal', 'refresh', 'ignore-errors', 'ignore-missing', 'sparse', 'pathspec-file-nul'],
+  },
+  reset: {
+    shortValue: '', shortOptional: '', longValue: ['pathspec-from-file'], longOptional: [],
+    long: ['hard', 'soft', 'mixed', 'merge', 'keep', 'quiet', 'patch', 'intent-to-add', 'refresh', 'recurse-submodules', 'pathspec-file-nul'],
+  },
+  clean: { shortValue: 'e', shortOptional: '', longValue: ['exclude'], longOptional: [], long: ['force', 'dry-run', 'quiet', 'interactive'] },
+  checkout: {
+    shortValue: 'bB', shortOptional: '', longValue: ['orphan', 'pathspec-from-file'], longOptional: ['track', 'conflict', 'recurse-submodules'],
+    long: ['quiet', 'progress', 'force', 'ours', 'theirs', 'merge', 'detach', 'ignore-skip-worktree-bits', 'ignore-other-worktrees', 'patch',
+      'overlay', 'guess', 'pathspec-file-nul'],
+  },
+  restore: {
+    shortValue: 's', shortOptional: '', longValue: ['source', 'pathspec-from-file'], longOptional: ['conflict', 'recurse-submodules'],
+    long: ['staged', 'worktree', 'patch', 'quiet', 'progress', 'ours', 'theirs', 'merge', 'ignore-unmerged', 'overlay', 'ignore-skip-worktree-bits', 'pathspec-file-nul'],
+  },
+  switch: {
+    shortValue: 'cC', shortOptional: '', longValue: ['create', 'force-create', 'orphan'], longOptional: ['track', 'conflict', 'recurse-submodules'],
+    long: ['detach', 'guess', 'force', 'discard-changes', 'merge', 'quiet', 'progress', 'ignore-other-worktrees'],
+  },
+};
+
+/** git 參數依規格拆開：flags 是 { raw, short? , long?: 長參數的全名或候選清單 }，值不會被當成參數。 */
+function parseArgs(args, spec = { shortValue: '', shortOptional: '', longValue: [], longOptional: [], long: [] }) {
+  const flags = [];
+  const positionals = [];
+  const allLong = [...spec.longValue, ...spec.longOptional, ...spec.long];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (word.startsWith('--') && word.length > 2) {
+      const [key, ...rest] = word.slice(2).split('=');
+      const exact = allLong.includes(key) ? [key] : allLong.filter((name) => name.startsWith(key));
+      const names = exact.length ? exact : [key];
+      flags.push({ raw: word, long: names });
+      if (names.length === 1 && spec.longValue.includes(names[0]) && !rest.length) i++;
+      continue;
+    }
+    if (word.startsWith('-') && word.length > 1 && !/^-\d+$/.test(word)) {
+      for (let j = 1; j < word.length; j++) {
+        const letter = word[j];
+        flags.push({ raw: word, short: letter });
+        if (spec.shortValue.includes(letter)) { if (j === word.length - 1) i++; break; }
+        if (spec.shortOptional.includes(letter)) break;
+      }
+      continue;
+    }
+    positionals.push(word);
+  }
+  const has = (short, ...longs) => flags.some((flag) => (short && flag.short === short) || (flag.long && flag.long.some((name) => longs.includes(name))));
+  return { flags, positionals, has };
+}
+
+/** git config 的鍵與值有沒有關掉檢查、藏住參數或強推的效果；value 是 undefined 代表取消設定。 */
+function configProblem(key, value) {
+  const name = key.toLowerCase();
+  if (name === 'core.hookspath') {
+    const normalized = value === undefined ? '' : value.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (normalized === '.githooks') return undefined;
+    return `core.hooksPath 只能是 .githooks，不改成別的、不取消${HOOKS}`;
+  }
+  if (value === undefined) return undefined;
+  if (name === 'include.path' || /^includeif\..+\.path$/.test(name)) return `不用 ${key} 引入別的設定檔：引入的檔可以改掉 core.hooksPath${HOOKS}`;
+  if (name.startsWith('alias.')) return `不新增 git alias：alias 可以把跳過檢查或強推的參數藏起來${HOOKS}`;
+  if (/^remote\..+\.mirror$/.test(name) && !/^(false|no|off|0)$/i.test(value)) return '不設 remote.<名稱>.mirror：mirror 推送會強推、刪掉遠端的分支';
+  if (/^remote\..+\.push$/.test(name) && value.startsWith('+')) return '不設以 + 開頭的 push refspec：加號等於 force push';
+  return undefined;
+}
+
+/** git config 指令：讀的放行；改 core.hooksPath、alias、引入設定檔、--edit 擋下。 */
+function inspectConfig(args, report) {
+  const VALUE = ['file', 'blob', 'type', 'default', 'comment', 'value', 'url'];
+  const ACTIONS = ['get', 'get-all', 'get-regexp', 'get-urlmatch', 'get-color', 'get-colorbool', 'replace-all', 'add', 'unset', 'unset-all',
+    'rename-section', 'remove-section', 'list', 'edit', 'show-origin', 'show-scope', 'name-only'];
+  const FLAGS = ['global', 'system', 'local', 'worktree', 'includes', 'null', 'bool', 'int', 'bool-or-int', 'path', 'expiry-date', 'fixed-value', 'all', 'append', 'regexp'];
+  const actions = new Set();
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === '--') { positionals.push(...args.slice(i + 1)); break; }
+    if (word.startsWith('--') && word.length > 2) {
+      const [key, ...rest] = word.slice(2).split('=');
+      const all = [...VALUE, ...ACTIONS, ...FLAGS];
+      const names = all.includes(key) ? [key] : all.filter((name) => name.startsWith(key));
+      for (const name of names) if (ACTIONS.includes(name)) actions.add(name);
+      if (names.length === 1 && VALUE.includes(names[0]) && !rest.length) i++;
+      continue;
+    }
+    if (/^-[a-zA-Z]+$/.test(word)) {
+      for (const letter of word.slice(1)) {
+        if (letter === 'e') actions.add('edit');
+        if (letter === 'l') actions.add('list');
+        if (letter === 'f') { i++; break; }
+      }
+      continue;
+    }
+    positionals.push(word);
+  }
+  const SUBCOMMANDS = ['list', 'get', 'set', 'unset', 'rename-section', 'remove-section', 'edit'];
+  if (!actions.size && SUBCOMMANDS.includes(positionals[0])) actions.add(positionals.shift());
+  if (actions.has('edit')) return report('不用 git config --edit：編輯器可以改掉任何設定，包括 core.hooksPath；要改哪一項就直接寫出那一項');
+  if (actions.has('rename-section') || actions.has('remove-section')) {
+    if (positionals[0]?.toLowerCase() === 'core') report(`不刪改 core 這一段設定：裡面有 core.hooksPath${HOOKS}`);
+    return;
+  }
+  if (actions.has('unset') || actions.has('unset-all')) {
+    const problem = positionals[0] && configProblem(positionals[0], undefined);
+    if (problem) report(problem);
+    return;
+  }
+  const reading = ['get', 'get-all', 'get-regexp', 'get-urlmatch', 'get-color', 'get-colorbool', 'list', 'show-origin', 'show-scope', 'name-only'];
+  if ([...actions].some((action) => reading.includes(action)) && !actions.has('add') && !actions.has('replace-all')) return;
+  if (positionals.length >= 2) {
+    const problem = configProblem(positionals[0], positionals[1]);
+    if (problem) report(problem);
+  }
+}
+
+/** 一個 git 指令。dir 是它執行的資料夾（-C 之後），給 core.hooksPath 的檢查用。 */
+function inspectGit(words, state, report) {
+  let i = 1;
+  let dir = state.cwd;
+  for (; i < words.length; i++) {
+    const word = words[i];
+    if (word === '-C') { dir = joinDir(dir, words[++i]); continue; }
+    if (word === '-c') {
+      const setting = words[++i] ?? '';
+      const at = setting.indexOf('=');
+      const problem = configProblem(at < 0 ? setting : setting.slice(0, at), at < 0 ? 'true' : setting.slice(at + 1));
+      if (problem) report(`git -c ${problem}`);
+      continue;
+    }
+    if (word.startsWith('-c') && word.length > 2) {
+      const setting = word.slice(2);
+      const at = setting.indexOf('=');
+      const problem = configProblem(at < 0 ? setting : setting.slice(0, at), at < 0 ? 'true' : setting.slice(at + 1));
+      if (problem) report(`git -c ${problem}`);
+      continue;
+    }
+    if (word === '--config-env' || word.startsWith('--config-env=')) {
+      const setting = word === '--config-env' ? (words[++i] ?? '') : word.slice('--config-env='.length);
+      const problem = configProblem(setting.split('=')[0], UNKNOWN);
+      if (problem) report(`git --config-env ${problem}`);
+      continue;
+    }
+    if (['--git-dir', '--work-tree', '--namespace', '--super-prefix', '--attr-source', '--exec-path', '--list-cmds'].includes(word)) {
+      if (word !== '--exec-path') i++;
+      continue;
+    }
+    if (word.startsWith('-')) continue;
+    break;
+  }
+  const sub = (words[i] ?? '').toLowerCase();
+  const args = words.slice(i + 1);
+  const spec = SPECS[sub];
+  const parsed = parseArgs(args, spec);
+  const { has, positionals, flags } = parsed;
+
+  if (flags.some((flag) => isNoVerify(flag.raw))) report(`不用 --no-verify 跳過 hook${HOOKS}`);
+
+  switch (sub) {
+    case 'add':
+      if (has('A', 'all', 'no-ignore-removal') || has('u', 'update') || positionals.some((path) => WHOLE_TREE.has(path))) {
+        report('只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + SHARED);
+      }
+      break;
+    case 'commit':
+      if (has('n')) report(`不用 git commit -n 跳過 pre-commit${HOOKS}`);
+      if (has('a', 'all')) report('不用 git commit -a，先只 stage 自己改過的檔案' + SHARED);
+      if (positionals.some((path) => WHOLE_TREE.has(path))) report('不用 git commit . 一次提交整個資料夾，先只 stage 自己改過的檔案' + SHARED);
+      break;
+    case 'push':
+      if (has('f', 'force', 'force-with-lease', 'force-if-includes') || positionals.some((ref) => ref.startsWith('+'))) {
+        report('不使用 force push（--force、-f、--force-with-lease，或以 + 開頭的分支）：會蓋掉別人已經推上去的工作');
+      }
+      if (has('', 'mirror')) report('不用 git push --mirror：會強推並刪掉遠端上別人的分支');
+      if (has('', 'prune')) report('不用 git push --prune：會刪掉遠端上別人的分支');
+      break;
+    case 'reset':
+      if (has('', 'hard')) report('git reset --hard 會丟掉其他 session 未提交的修改' + SHARED);
+      break;
+    case 'clean':
+      if (has('f', 'force')) report('git clean -f 會刪掉其他 session 的新檔案' + SHARED);
+      break;
+    case 'checkout':
+    case 'restore':
+      if (positionals.some((path) => WHOLE_TREE.has(path))) report('不要一次還原整個資料夾，其他 session 可能有未提交的修改' + SHARED);
+      if (sub === 'checkout' && has('f', 'force')) report('不用 git checkout -f：會丟掉其他 session 未提交的修改' + SHARED);
+      break;
+    case 'switch':
+      if (has('f', 'force', 'discard-changes')) report('不用 git switch -f / --discard-changes：會丟掉其他 session 未提交的修改' + SHARED);
+      break;
+    case 'stash': {
+      const action = args.find((word) => !word.startsWith('-'));
+      if (action !== 'list' && action !== 'show') report('不要 stash，會把其他 session 未提交的修改一起收走' + SHARED);
+      break;
+    }
+    case 'config':
+      inspectConfig(args, report);
+      break;
+    case 'commit-tree':
+    case 'fast-import':
+      report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
+      break;
+    default:
+  }
+  if (['commit', 'merge', 'pull', 'push'].includes(sub)) {
+    // 資料夾不知道（cd 或 -C 後面是變數）時，退回 hook 收到的資料夾：通常就是這個 repo。
+    const problem = state.repoCheck((state.cwdUnknown ? undefined : dir) ?? state.initialCwd);
+    if (problem) report(problem);
+  }
+}
+
+/** -C 與 cd 的資料夾；裡面有變數或指令替換時不知道，回傳 undefined。 */
+function joinDir(base, target) {
+  if (base === undefined || target === undefined || target.includes(UNKNOWN) || /[$%]/.test(target)) return undefined;
+  const expanded = target === '~' || target.startsWith('~/') ? join(homedir(), target.slice(1)) : target;
+  return isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded) ? expanded : resolve(base, expanded);
+}
+
+/** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查。 */
+function inspectGh(words, report) {
+  const sub = words[1];
+  const action = words[2];
+  if (sub === 'gist' && action && !['list', 'view', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
+  if (sub === 'release' && ['create', 'upload', 'edit'].includes(action)) report(`不用 gh release 上傳檔案${DIRECT}`);
+  if (sub !== 'api') return;
+  const VALUE_SHORT = new Set(['-X', '-f', '-F', '-H', '-q', '-t', '-p']);
+  const VALUE_LONG = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
+  let method;
+  let endpoint;
+  const fields = [];
+  let input;
+  const args = words.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    let name = word;
+    let value;
+    if (word.startsWith('--') && word.includes('=')) { [name] = word.split('='); value = word.slice(name.length + 1); }
+    else if (/^-[A-Za-z]./.test(word) && !word.startsWith('--') && VALUE_SHORT.has(word.slice(0, 2))) { name = word.slice(0, 2); value = word.slice(2); }
+    else if (VALUE_SHORT.has(word) || VALUE_LONG.has(word)) { value = args[++i] ?? ''; }
+    else if (word.startsWith('-')) continue;
+    else { if (endpoint === undefined) endpoint = word; continue; }
+    if (name === '-X' || name === '--method') method = value.toUpperCase();
+    if (['-f', '-F', '--raw-field', '--field'].includes(name)) fields.push(value);
+    if (name === '--input') input = value;
+  }
+  method ??= fields.length || input !== undefined ? 'POST' : 'GET';
+  if (method === 'GET' || method === 'HEAD' || endpoint === undefined) return;
+  const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
+  if (/^graphql$/i.test(path)) {
+    let text = fields.join('\n');
+    if (input && input !== '-') { try { text += readFileSync(input, 'utf8'); } catch { /* 讀不到就只看欄位 */ } }
+    if (/createCommitOnBranch|createGist|(create|update)Ref\b/i.test(text) || input === '-') report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+    return;
+  }
+  if (/^repos\/[^/]+\/[^/]+\/(contents|git\/(blobs|trees|commits|refs|tags)|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
+    report(`不用 gh api 直接寫檔、建 commit 或上傳檔案到 GitHub${DIRECT}`);
+  }
+}
+
+/** curl、wget、PowerShell 的 Invoke-WebRequest 等直接寫 GitHub API。 */
+function inspectHttp(program, args, report) {
+  if (!args.some((word) => /(^|[/.@\s])(api|uploads)\.github\.com\b/i.test(word))) return;
+  let writes = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const lower = word.toLowerCase();
+    if (program === 'curl') {
+      if (/^-[A-Za-z]*X/.test(word)) { const method = word.replace(/^-[A-Za-z]*X/, '') || args[i + 1] || ''; if (!/^(GET|HEAD)$/i.test(method)) writes = true; }
+      if (lower === '--request' || lower.startsWith('--request=')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
+      if (/^-[A-Za-z]*[dFT]/.test(word) || /^--(data|form|upload-file|json)/.test(lower)) writes = true;
+    } else if (program === 'wget') {
+      if (/^--(post-data|post-file|body-data|body-file)/.test(lower)) writes = true;
+      if (lower.startsWith('--method')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
+    } else if (['invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) {
+      if (/^-(body|infile|form)$/.test(lower)) writes = true;
+      if (lower === '-method' && !/^(get|head)$/i.test(args[i + 1] ?? '')) writes = true;
+    } else if (/^(post|put|patch|delete)$/i.test(word) || /[^=]=|:=|@/.test(word) && !word.includes('://')) {
+      writes = true;
     }
   }
-  process.exit(0);
-});
+  if (writes) report(`不用 ${program} 直接寫 GitHub 的 API${DIRECT}`);
+}
+
+/** 寫到 .git/config：重導向，或會改檔的指令。 */
+function inspectGitConfigWrites(program, args, redirects, report) {
+  const message = `不直接改 .git/config：core.hooksPath 等設定只用 git config 改${HOOKS}`;
+  if (redirects.some((redirect) => redirect.op.startsWith('>') && GIT_CONFIG_FILE.test(redirect.target))) return report(message);
+  const positionals = args.filter((word) => !word.startsWith('-'));
+  const anyArg = ['rm', 'mv', 'truncate', 'ln', 'chmod', 'tee', 'remove-item', 'ri', 'del', 'erase', 'move-item', 'mi', 'move', 'rename-item', 'ren',
+    'clear-content', 'clc', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'new-item', 'ni', 'shred', 'unlink'];
+  const lastArg = ['cp', 'copy-item', 'cpi', 'copy', 'install', 'rsync', 'scp'];
+  const inPlace = { sed: /^-([a-z]*i|-in-place)/, perl: /^-[a-z]*i/ };
+  if (anyArg.includes(program) && args.some((word) => GIT_CONFIG_FILE.test(word))) return report(message);
+  if (lastArg.includes(program) && GIT_CONFIG_FILE.test(positionals.at(-1) ?? '')) return report(message);
+  if (inPlace[program] && args.some((word) => inPlace[program].test(word)) && args.some((word) => GIT_CONFIG_FILE.test(word))) return report(message);
+  if (program === 'dd' && args.some((word) => /^of=/.test(word) && GIT_CONFIG_FILE.test(word.slice(3)))) return report(message);
+  return undefined;
+}
+
+/** GIT_CONFIG_COUNT、GIT_CONFIG_KEY_0 這類環境變數可以不留痕跡地改掉 core.hooksPath。 */
+function inspectAssigns(assigns, report) {
+  for (const { name } of assigns) {
+    if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
+  }
+}
+
+/**
+ * 拆不開的指令、node -e 與 python -c 的程式碼：整串文字比對（舊版的做法）。每條都要前面接著 git，
+ * 只寫到 --no-verify、core.hooksPath 這些字（例如改文件的腳本）不算；會誤擋同一行寫著 git 指令的文字，但不會漏掉真的指令。
+ */
+function coarse(text, report) {
+  const git = String.raw`\bgit(?:\.exe)?["']?\s[^\n]*?`;
+  const rules = [
+    [String.raw`${git}\badd\s+(-A\b|--all\b|\.(\s|$)|-u\b|--update\b)`, '只 stage 自己改過的檔案，逐一寫出路徑，不用 git add -A / . / -u' + SHARED],
+    [String.raw`${git}\bcommit\b[^\n]*\s-[a-z]*[an]\b`, '不用 git commit -a 或 -n' + SHARED],
+    [String.raw`${git}\bpush\b[^\n]*(--force|--mirror|\s-[a-z]*f\b|\s\+\S)`, '不使用 force push'],
+    [String.raw`${git}\breset\s[^\n]*--hard\b`, 'git reset --hard 會丟掉其他 session 未提交的修改' + SHARED],
+    [String.raw`${git}\bclean\s[^\n]*-[a-z]*f`, 'git clean -f 會刪掉其他 session 的新檔案' + SHARED],
+    [String.raw`${git}\b(checkout|restore)\s+(--\s+)?\.(\s|$)`, '不要一次還原整個資料夾' + SHARED],
+    [String.raw`${git}\bstash\b(?!\s+(list|show))`, '不要 stash，會把其他 session 未提交的修改一起收走' + SHARED],
+    [String.raw`${git}--no-ve?r?i?f?y?\b`, `不用 --no-verify 跳過 hook${HOOKS}`],
+    [String.raw`${git}(-c\s*["']?|config\b[^\n]*)core\.hooks_?path|GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)\s*=`, `不改 core.hooksPath${HOOKS}`],
+    [String.raw`${git}\b(commit-tree|fast-import)\b`, `不直接做出 commit${HOOKS}`],
+  ];
+  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason);
+}
+
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
+const INTERPRETERS = { node: ['-e', '--eval', '-p', '--print'], nodejs: ['-e', '--eval', '-p', '--print'], bun: ['-e', '--eval', '-p', '--print'],
+  python: ['-c'], python3: ['-c'], py: ['-c'], perl: ['-e', '-E'], ruby: ['-e'], php: ['-r'] };
+
+/** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S 的字串另外拆。 */
+function unwrap(words, assigns, nestedScripts) {
+  let list = words;
+  for (let guard = 0; guard < 10 && list.length; guard++) {
+    const name = programName(list[0]);
+    let j = 1;
+    if (name === 'sudo' || name === 'doas') {
+      while (j < list.length && list[j].startsWith('-')) j += /^-[ugCDhprtUT]$/.test(list[j]) ? 2 : 1;
+    } else if (name === 'env') {
+      while (j < list.length) {
+        const word = list[j];
+        if (word === '-S' || word === '--split-string') { nestedScripts.push({ text: list.slice(j + 1).join(' '), mode: 'bash' }); return []; }
+        if (/^(-u|-C|--unset|--chdir)$/.test(word)) j += 2;
+        else if (word.startsWith('-')) j++;
+        else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
+        else break;
+      }
+    } else if (name === 'command' || name === 'builtin') {
+      if (list[1] === '-v' || list[1] === '-V') return [];
+      while (j < list.length && list[j].startsWith('-')) j++;
+    } else if (['exec', 'nohup', 'time', 'chronic', 'unbuffer', 'caffeinate'].includes(name)) {
+      while (j < list.length && list[j].startsWith('-')) j += list[j] === '-a' ? 2 : 1;
+    } else if (name === 'nice' || name === 'ionice') {
+      while (j < list.length && list[j].startsWith('-')) j += /^-(n|c)$/.test(list[j]) ? 2 : 1;
+    } else if (name === 'timeout') {
+      while (j < list.length && list[j].startsWith('-')) j += /^-(s|k)$/.test(list[j]) ? 2 : 1;
+      j++;
+    } else if (name === 'stdbuf') {
+      while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
+    } else if (name === 'xargs') {
+      while (j < list.length && list[j].startsWith('-')) j += /^-[IinLPdEsa]$/.test(list[j]) ? 2 : 1;
+    } else {
+      return list;
+    }
+    list = list.slice(j);
+  }
+  return list;
+}
+
+/** 一個拆好的指令。 */
+function inspect(command, state, depth, report) {
+  if (depth > 8) return report('指令包了太多層，看不懂');
+  const assigns = [...command.assigns];
+  const nestedScripts = [];
+  let words = unwrap(command.words, assigns, nestedScripts);
+  for (const script of nestedScripts) inspectScript(script.text, script.mode, state, depth + 1, report);
+  if (words[0] && ['export', 'declare', 'typeset', 'local', 'readonly', 'setx', 'set'].includes(programName(words[0]))) {
+    for (const word of words.slice(1)) {
+      const at = word.indexOf('=');
+      if (at > 0) assigns.push({ name: word.slice(0, at), value: word.slice(at + 1) });
+      else if (programName(words[0]) === 'setx' && /^[A-Za-z_]/.test(word)) assigns.push({ name: word, value: '' });
+    }
+  }
+  inspectAssigns(assigns, report);
+  if (!words.length) {
+    inspectGitConfigWrites('', [], command.redirects, report);
+    return;
+  }
+  const program = programName(words[0]);
+  const args = words.slice(1);
+  inspectGitConfigWrites(program, args, command.redirects, report);
+
+  if (program === 'git') return inspectGit(words, state, report);
+  if (program === 'gh') return inspectGh(words, report);
+  if (['curl', 'wget', 'http', 'https', 'xh', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) return inspectHttp(program, args, report);
+  if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(program)) {
+    const target = args.find((word) => !word.startsWith('-')) ?? '~';
+    const next = joinDir(state.cwd, target);
+    if (next === undefined) state.cwdUnknown = true; else state.cwd = next;
+    return undefined;
+  }
+  if (program === 'eval') return inspectScript(args.join(' '), 'bash', state, depth + 1, report);
+  if (program === 'invoke-expression' || program === 'iex') {
+    return inspectScript(args.filter((word) => !/^-command$/i.test(word)).join(' '), 'pwsh', state, depth + 1, report);
+  }
+  if (SHELLS.has(program)) {
+    let withC = false;
+    let file;
+    for (let j = 0; j < args.length; j++) {
+      const word = args[j];
+      if (word === '--') { file = args[j + 1]; break; }
+      if (/^[-+][oO]$/.test(word) || word === '--rcfile' || word === '--init-file') { j++; continue; }
+      if (/^-[a-zA-Z]+$/.test(word)) { if (word.includes('c')) withC = true; continue; }
+      if (word.startsWith('-') || word.startsWith('+')) continue;
+      if (withC) return inspectScript(word, 'bash', state, depth + 1, report);
+      file = word;
+      break;
+    }
+    // 沒有 -c 也沒有腳本檔：從輸入讀指令（bash <<'EOF' …、echo … | sh）。
+    const text = file === undefined || file === '-' ? stdinText(command) : undefined;
+    if (text !== undefined) inspectScript(text, 'bash', state, depth + 1, report);
+    return undefined;
+  }
+  if (program === 'pwsh' || program === 'powershell') {
+    for (let j = 0; j < args.length; j++) {
+      const lower = args[j].toLowerCase();
+      if (/^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/.test(lower)) {
+        const text = Buffer.from(args[j + 1] ?? '', 'base64').toString('utf16le');
+        return inspectScript(text, 'pwsh', state, depth + 1, report);
+      }
+      if (/^-(c|co|com|comm|comma|comman|command)$/.test(lower)) return inspectScript(args.slice(j + 1).join(' '), 'pwsh', state, depth + 1, report);
+      if (/^-(f|fi|fil|file)$/.test(lower)) return undefined;
+      if (lower.startsWith('-')) { if (/^-(executionpolicy|ep|ex|workingdirectory|wd|configurationname|outputformat|of|inputformat|if|windowstyle|w|settingsfile|version|v|custompipename|psconsolefile)$/.test(lower)) j++; continue; }
+      return inspectScript(args.slice(j).join(' '), 'pwsh', state, depth + 1, report);
+    }
+    return undefined;
+  }
+  if (program === 'cmd') {
+    const at = args.findIndex((word) => /^\/[ck]$/i.test(word));
+    if (at >= 0) inspectScript(args.slice(at + 1).join(' '), 'cmd', state, depth + 1, report);
+    return undefined;
+  }
+  if (INTERPRETERS[program]) {
+    if (!args.some((word) => !word.startsWith('-') || INTERPRETERS[program].includes(word)) || args.includes('-')) coarse(stdinText(command) ?? '', report);
+    for (let j = 0; j < args.length; j++) {
+      if (INTERPRETERS[program].includes(args[j])) coarse(args[j + 1] ?? '', report);
+      else if (program === 'python' || program === 'python3' || program === 'py') { if (/^-[a-zA-Z]*c$/.test(args[j])) coarse(args[j + 1] ?? '', report); }
+    }
+    return undefined;
+  }
+  if (program === 'deno' && args[0] === 'eval') return coarse(args.slice(1).join(' '), report);
+  if (program === 'find') {
+    for (let j = 0; j < args.length; j++) {
+      if (!/^-(exec|execdir|ok|okdir)$/.test(args[j])) continue;
+      const end = args.findIndex((word, k) => k > j && (word === ';' || word === '+'));
+      inspect({ words: args.slice(j + 1, end < 0 ? args.length : end), assigns: [], redirects: [] }, state, depth + 1, report);
+      j = end < 0 ? args.length : end;
+    }
+  }
+  return undefined;
+}
+
+/** 指令從輸入讀到的文字：heredoc、here-string，或用 | 接過來的 echo、printf、cat <<EOF。不知道時回傳 undefined。 */
+function stdinText(command) {
+  if (command.stdin !== undefined) return command.stdin;
+  const from = command.stdinFrom;
+  if (!from?.words?.length) return undefined;
+  const name = programName(from.words[0]);
+  if (['echo', 'printf', 'write-output', 'write-host'].includes(name)) return from.words.slice(1).filter((word) => !/^-[neE]+$/.test(word)).join(' ');
+  if (['cat', 'type', 'get-content'].includes(name)) return from.stdin;
+  return undefined;
+}
+
+function inspectScript(text, mode, state, depth, report) {
+  const parsed = parse(text, mode);
+  if (!parsed.ok) return coarse(text, report);
+  for (const command of parsed.commands) inspect(command, state, depth, report);
+  return undefined;
+}
+
+/** 這個資料夾所在的 repo 若用 .githooks 的檢查，core.hooksPath 要指向它；不是 repo、不用這套檢查的 repo 不管。 */
+export function checkRepoHooks(dir) {
+  const run = (args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, encoding: 'utf8' }).trim();
+  let top;
+  try { top = run(['-C', dir, 'rev-parse', '--show-toplevel']); } catch { return undefined; }
+  if (!existsSync(join(top, '.githooks', 'pre-commit'))) return undefined;
+  let value = '';
+  try { value = run(['-C', top, 'config', '--get', 'core.hooksPath']); } catch { value = ''; }
+  if (value && resolve(top, value) === resolve(top, '.githooks')) return undefined;
+  return `這個 repo 的 core.hooksPath 是「${value || '沒有設定'}」，提交前的檢查不會跑。先跑 git config core.hooksPath .githooks 再做一次`;
+}
+
+/**
+ * 檢查一段指令，回傳擋下的原因（沒有就是空陣列）。
+ * @param {string} command
+ * @param {{ mode?: 'bash' | 'pwsh', cwd?: string, repoCheck?: (dir: string) => string | undefined }} options
+ */
+export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repoCheck = checkRepoHooks } = {}) {
+  const problems = [];
+  const report = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
+  const state = { cwd, initialCwd: cwd, cwdUnknown: false, repoCheck };
+  inspectScript(command, mode, state, 0, report);
+  return problems;
+}
+
+function block(message) {
+  console.error(message);
+  process.exit(2);
+}
+
+function main(raw) {
+  let input;
+  try { input = JSON.parse(raw); } catch { return block('已擋下：讀不懂 hook 收到的輸入，安全檢查不放行（.claude/hooks/block-dangerous-git.mjs）。'); }
+  const command = input?.tool_input?.command;
+  if (typeof command !== 'string') return block('已擋下：hook 收到的輸入沒有指令文字，安全檢查不放行（.claude/hooks/block-dangerous-git.mjs）。');
+  const mode = /powershell/i.test(input.tool_name ?? '') ? 'pwsh' : 'bash';
+  const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  const problems = findProblems(command, { mode, cwd });
+  if (!problems.length) process.exit(0);
+  const hooksPath = problems.filter((problem) => problem.includes('core.hooksPath 是'));
+  const rules = problems.filter((problem) => !hooksPath.includes(problem));
+  const lines = rules.map((reason) => `已擋下：${reason}（AGENTS.md「底線」）。`);
+  if (rules.length) lines.push('真的需要的話，請使用者自己在終端機執行。');
+  lines.push(...hooksPath.map((reason) => `已擋下：${reason}。`));
+  return block(lines.join('\n'));
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { raw += chunk; });
+  process.stdin.on('end', () => {
+    try { main(raw); } catch (error) { block(`已擋下：安全檢查本身出錯，不放行（.claude/hooks/block-dangerous-git.mjs）：${error?.message ?? error}`); }
+  });
+}
+
