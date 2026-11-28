@@ -41,7 +41,7 @@
 [D-002](../decisions/D-002.md) 第 2、3 點。進入點是 `.claude/hooks/block-dangerous-git.mjs`（Bash、PowerShell）與 `guard-tools.mjs`（GitHub 的 MCP 工具、改檔工具），規則在 `command-rules.mjs`、`tool-rules.mjs`，指令的拆法在 `shell-words.mjs`，進入點共用的執行與出錯處理在 `hook-entry.mjs`。
 
 - **擋什麼**：D-002 第 2、3 點，加上〈底線〉裡做了改不回來的幾條：force push、`git add -A`、`commit -a`、`reset --hard`、`clean -f`、`stash`、一次還原整個資料夾、`push --mirror` 與 `--prune`、`git am`。後面這幾條不是多餘的：同一個資料夾可能有好幾個 AI session 同時工作，別人沒提交的修改丟了就找不回來；`git am` 做出的 commit 不跑 pre-commit。
-- **寫上 GitHub 的文字**：GitHub 的 MCP 工具送出的 PR、issue、留言與分支名稱，過 `tools/leak-scan.mjs` 的偵測器，不接受 `leak-ok`；改檔工具寫私人字詞清單一律擋。
+- **寫上 GitHub 的文字**：GitHub 的 MCP 工具與 `gh`（`pr`、`issue`、`api` 的寫入這些）送出的 PR、issue、留言與分支名稱，過 `tools/leak-scan.mjs` 的偵測器，不接受 `leak-ok`。`--body-file` 這類檔案讀出來再掃；看不到內容的（變數、`$(…)`、讀不到的檔）擋下，改用 `--body-file 檔名`，或 `--body-file -` 接 heredoc。改檔工具寫私人字詞清單、指令裡設 `LEAK_SCAN_WORDS` 或拿清單的檔當參數，一律擋。
 - **commit、merge、pull、push 之前**：這段指令走過的每個資料夾（hook 收到的資料夾、每個 `cd` 的目的地、`-C`）都查 `core.hooksPath` 與 hook 的執行權限。括號、管線、`if` 裡的 `cd` 不一定生效，就每個可能的位置都查。擋下的訊息寫出是哪個 repo（家目錄寫成 `~`）。
 - **看不出內容就擋**：`gh api` 寫入時，網址、`-X` 或 graphql 的查詢是變數或指令替換，看不出寫到哪裡、寫什麼，就擋下（不是寫檔的寫入也一樣），請 Claude 把它直接寫出來。
 - **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效。

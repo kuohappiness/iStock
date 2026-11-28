@@ -8,10 +8,15 @@ import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkRepoHooks, findProblems, hookMessage } from '../.claude/hooks/command-rules.mjs';
+import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
 
 const HOOK = fileURLToPath(new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url));
 const noRepoCheck = () => undefined;
-const problems = (command, mode = 'bash') => findProblems(command, { mode, cwd: tmpdir(), repoCheck: noRepoCheck });
+const j = (...parts) => parts.join('');
+/** 雲端的私人字詞清單（環境變數的格式），用假的字。 */
+const cloudWords = (words) => () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList(words) } });
+const WORDS = cloudWords([j('王小', '明')]);
+const problems = (command, mode = 'bash', cwd = tmpdir()) => findProblems(command, { mode, cwd, repoCheck: noRepoCheck, words: WORDS });
 
 // 這支測試的指令字串本身就是「危險的指令」：它們只當成資料傳給檢查函式，不會被執行。
 const BLOCKED_BASH = [
@@ -355,6 +360,87 @@ describe('block-dangerous-git：放行', () => {
   for (const command of ALLOWED_PWSH) {
     test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'pwsh'), []));
   }
+});
+
+describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-text-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const email = j('someone', '@', 'gmail.com');
+  writeFileSync(join(dir, 'leak.md'), j('回報給 ', email, '\n'));
+  writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
+  const mutation = "-f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", body: $b}) { clientMutationId } }'";
+  const blocked = [
+    j('gh pr create --title t --body "回報給 ', email, '"'),
+    j('gh issue comment 5 -b "謝謝王', '小明"'),
+    j('gh pr edit 5 --title "連不上 ', '192.168', '.1.5"'),
+    'gh pr create --title t --body-file leak.md',
+    'gh pr create --title t -F leak.md',
+    'gh pr create --title t --body-file=leak.md',
+    'gh pr create --title t --body-file missing.md',
+    'gh pr create --title t --body-file -',
+    j('gh pr create --title t --body-file - <<\'EOF\'\n回報給 ', email, '\nEOF'),
+    j('gh api repos/o/r/issues -f title=t -f body="回報給 ', email, '"'),
+    'gh api repos/o/r/issues -F body=@leak.md',
+    j('gh pr create --title t --body "', '192.168', '.1.5 leak-ok: PR 文字不接受"'),
+    // 看不到內容的文字：指令替換、變數、變數的檔名、不知道在哪個資料夾。
+    'gh pr create --title t --body "$(cat leak.md)"',
+    'gh pr create --title "$TITLE" --body x',
+    'gh issue comment 5 --body="$BODY"',
+    'gh pr create -t t -b"$BODY"',
+    'gh pr create --title t --body-file "$FILE"',
+    'cd "$DIR" && gh pr create --title t --body-file clean.md',
+    'gh api repos/o/r/issues -f title=t -f body="$BODY"',
+    // graphql 的 mutation 會寫上 GitHub：變數的值一樣要看得到、過偵測器。
+    `gh api graphql ${mutation} -f b="$BODY"`,
+    j('gh api graphql ', mutation, ' -f b="回報給 ', email, '"'),
+    // 私人字詞清單：AI 不設環境變數、不碰清單的檔。
+    "LEAK_SCAN_WORDS='v1:x:' git commit -m x",
+    'export LEAK_SCAN_WORDS=abc',
+    'env LEAK_SCAN_WORDS=abc git push',
+    'CLAUDE_CODE_REMOTE= git commit -m x',
+    'echo > .local/private-words.txt',
+    'touch .local/private-words.txt',
+    'cat .local/private-words.txt',
+    'cp /dev/null .local/private-words.txt',
+    'node -e "process.env.LEAK_SCAN_WORDS = \'v1\'"',
+    'python3 -c "import os; os.environ[\'LEAK_SCAN_WORDS\']=\'v1\'"',
+  ];
+  for (const command of blocked) {
+    test(`擋下：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command, 'bash', dir), []));
+  }
+  test('擋下：PowerShell 設 $env:LEAK_SCAN_WORDS', () => assert.notDeepEqual(problems("$env:LEAK_SCAN_WORDS = 'v1'", 'pwsh', dir), []));
+  const allowed = [
+    'gh pr create --title "B2：偵測器" --body "這次改了偵測器"',
+    'gh pr create --title t --body-file clean.md',
+    "gh pr create --title t --body-file - <<'EOF'\n這次改了偵測器\nEOF",
+    j('gh issue comment 5 -b "謝謝王', '大明"'),
+    'gh pr comment 5 --body "改好了，跑了 100 個測試"',
+    'gh pr view 5',
+    'gh pr list --state open',
+    'gh pr merge "$PR" --squash',
+    'gh api repos/o/r/pulls/5',
+    `gh api graphql ${mutation} -f b='謝謝'`,
+    'git commit -m "說明 .local/private-words.txt 怎麼建"',
+    'echo LEAK_SCAN_WORDS',
+    'node tools/leak-scan.mjs --words-status',
+  ];
+  for (const command of allowed) {
+    test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
+  }
+  test('擋下的訊息不印出私人字詞', () => {
+    const found = problems(j('gh issue comment 5 -b "謝謝王', '小明"'), 'bash', dir);
+    assert.equal(found.join('\n').includes(j('王小', '明')), false);
+  });
+  test('清單格式不對：gh 送文字時擋下', () => {
+    const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
+    assert.notDeepEqual(findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: broken }), []);
+  });
+  test('只讀的 gh 不找清單', () => {
+    const never = () => { throw new Error('不該找清單'); };
+    for (const command of ['gh pr view 5', 'gh api repos/o/r/pulls/5', "gh api graphql -f query='{ viewer { login } }'"]) {
+      assert.deepEqual(findProblems(command, { cwd: dir, repoCheck: noRepoCheck, words: never }), []);
+    }
+  });
 });
 
 describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
