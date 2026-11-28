@@ -1,0 +1,184 @@
+<title>私人字詞清單</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<!--
+  產生雲端環境變數 LEAK_SCAN_WORDS 的值（docs/decisions/D-002.md 第 6 點）。字只在瀏覽器裡用 Web Crypto 算 HMAC，
+  不送出、不存起來。算法要和 tools/leak-scan.mjs 的 compact、hashWordList 一樣，tests/leak-scan.test.mjs 會比對兩邊的結果。
+-->
+<style>
+  /* 一欄的工具頁：說明、輸入、結果、接下來的步驟，由上往下。 */
+  :root {
+    --bg: #f2f4f7;
+    --panel: #ffffff;
+    --fg: #18212b;
+    --muted: #5a6573;
+    --line: #d5dbe3;
+    --accent: #1f6a85;
+    --accent-ink: #ffffff;
+    --bad: #a3302a;
+    --good: #2f6b3a;
+    --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f141a; --panel: #172029; --fg: #e3e8ee; --muted: #9aa6b4; --line: #2c3844;
+      --accent: #63b4d1; --accent-ink: #0b1218; --bad: #f08a80; --good: #8fd19b; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f141a; --panel: #172029; --fg: #e3e8ee; --muted: #9aa6b4; --line: #2c3844;
+    --accent: #63b4d1; --accent-ink: #0b1218; --bad: #f08a80; --good: #8fd19b; color-scheme: dark;
+  }
+  body {
+    background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 1rem; line-height: 1.7;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  main { max-width: 40rem; margin: 0 auto; padding-block: 2.5rem 3rem; display: grid; gap: 1.75rem; }
+  h1 { font-size: 1.6rem; line-height: 1.3; margin: 0; text-wrap: balance; letter-spacing: 0.02em; }
+  h2 { font-size: 1.05rem; margin: 0; }
+  p { margin: 0; }
+  code { font-family: var(--font-mono); font-size: 0.9em; }
+  .lead { color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; display: grid; gap: 0.9rem; min-width: 0; }
+  label { font-weight: 500; }
+  textarea {
+    width: 100%; box-sizing: border-box; min-height: 10rem; resize: vertical; padding: 0.75rem;
+    font: 1rem/1.6 var(--font-body); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  }
+  textarea:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .hint { color: var(--muted); font-size: 0.9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+  button {
+    font: 500 1rem var(--font-body); padding: 0.55rem 1.1rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  }
+  button.quiet { background: transparent; color: var(--accent); }
+  .check { display: flex; gap: 0.5rem; align-items: flex-start; font-size: 0.95rem; }
+  .check input { margin-top: 0.4rem; }
+  #status { font-size: 0.95rem; min-height: 1.6em; }
+  #status.bad { color: var(--bad); }
+  #status.good { color: var(--good); }
+  .value {
+    font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.5; word-break: break-all; white-space: pre-wrap;
+    background: var(--bg); border: 1px dashed var(--line); border-radius: 8px; padding: 0.75rem; margin: 0; user-select: all;
+  }
+  .name { font-family: var(--font-mono); font-weight: 500; }
+  ol { margin: 0; padding-left: 1.4rem; display: grid; gap: 0.5rem; }
+  ul { margin: 0; padding-left: 1.2rem; }
+  @media (prefers-reduced-motion: no-preference) { button { transition: filter 120ms; } button:hover { filter: brightness(1.08); } }
+</style>
+
+<main>
+  <header style="display: grid; gap: 0.5rem;">
+    <h1>私人字詞清單</h1>
+    <p class="lead">提交前的檢查用這份清單擋下姓名、帳號這類樣式抓不到的字。把要擋的字一行一個貼進來，這頁會產生雲端環境變數 <span class="name">LEAK_SCAN_WORDS</span> 的值。字只在這個分頁裡計算，不會送出，也不會存起來；關掉分頁就沒了。</p>
+  </header>
+
+  <section class="panel" aria-labelledby="words-label">
+    <label id="words-label" for="words">要擋的字，一行一個</label>
+    <textarea id="words" spellcheck="false" autocomplete="off" placeholder="姓名（中文與英文拼音各一行）&#10;手機號碼&#10;身分證字號&#10;券商帳號&#10;家裡的地址"></textarea>
+    <ul class="hint">
+      <li>空白、連字號、大小寫、全形半形不用管：寫成 <code>0912-345-678</code> 或 <code>0912345678</code> 都一樣。</li>
+      <li>每行至少要有 2 個中文字、字母或數字；<code>#</code> 開頭的行是註解。</li>
+      <li>GitHub 的帳號名稱不用列：repo 的網址裡本來就有，列了反而擋到連結。</li>
+    </ul>
+    <label class="check" for="empty-ok"><input type="checkbox" id="empty-ok"> <span>我確認沒有要擋的字（清單是空的時候才需要勾）</span></label>
+    <div class="row">
+      <button type="button" id="make">產生</button>
+      <button type="button" id="clear" class="quiet">清除</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="result-title" id="result" hidden>
+    <h2 id="result-title">環境變數的值</h2>
+    <pre class="value" id="value"></pre>
+    <div class="row">
+      <button type="button" id="copy">複製</button>
+      <span class="hint" id="copied"></span>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="next-title">
+    <h2 id="next-title">產生之後</h2>
+    <ol>
+      <li>按「複製」，到 Claude 的雲端環境設定，在 iStock 這個環境加一個環境變數：名稱 <span class="name">LEAK_SCAN_WORDS</span>，值貼上剛才複製的整串。存好之後，新開的工作階段才讀得到。</li>
+      <li>你的電腦上：同樣的字一行一個，存成 repo 資料夾裡的 <code>.local/private-words.txt</code>（記事本另存時編碼選 UTF-8）。這個資料夾不會進 repo。</li>
+      <li>要加字或改字時，回到這頁把全部的字重新貼一次、產生，換掉舊的值；電腦上的檔一起改。</li>
+    </ol>
+  </section>
+</main>
+
+<script>
+  // 和 tools/leak-scan.mjs 的 compact 一樣：全形轉半形、拿掉看不見的格式字元、小寫，只留字母與數字。
+  function compactWord(line) {
+    return [...line.normalize('NFKC').replace(/\p{Cf}/gu, '').toLowerCase().matchAll(/[\p{L}\p{N}]/gu)].map((match) => match[0]);
+  }
+  function parseList(text) {
+    const words = new Set();
+    const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      if (!line.trim() || line.trim().startsWith('#')) continue;
+      const chars = compactWord(line);
+      if (chars.length < 2) return { error: `第 ${index + 1} 行太短：要有 2 個以上的中文字、字母或數字` };
+      words.add(chars.join(''));
+    }
+    return { words: [...words] };
+  }
+  function base64url(bytes) {
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  // 和 hashWordList 一樣：v1:<金鑰>:<字數>.<HMAC-SHA256 的前 12 個位元組>,…
+  async function hashList(text, keyBytes = crypto.getRandomValues(new Uint8Array(16))) {
+    const parsed = parseList(text);
+    if (parsed.error) return parsed;
+    const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const entries = [];
+    for (const word of parsed.words) {
+      const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(word)));
+      const entry = `${[...word].length}.${base64url(mac.slice(0, 12))}`;
+      if (!entries.includes(entry)) entries.push(entry);
+    }
+    return { value: `v1:${base64url(keyBytes)}:${entries.join(',')}`, count: parsed.words.length };
+  }
+
+  if (typeof document !== 'undefined') {
+    const $ = (id) => document.getElementById(id);
+    const status = (text, kind) => { $('status').textContent = text; $('status').className = kind || ''; };
+    $('make').addEventListener('click', async () => {
+      $('result').hidden = true;
+      $('copied').textContent = '';
+      const result = await hashList($('words').value);
+      if (result.error) return status(result.error, 'bad');
+      if (!result.count && !$('empty-ok').checked) return status('清單是空的。確認沒有要擋的字的話，勾選上面的方框再按一次「產生」。', 'bad');
+      $('value').textContent = result.value;
+      $('result').hidden = false;
+      status(result.count ? `已產生，${result.count} 個字。` : '已產生空的清單。', 'good');
+    });
+    $('clear').addEventListener('click', () => {
+      $('words').value = '';
+      $('value').textContent = '';
+      $('result').hidden = true;
+      status('');
+    });
+    $('copy').addEventListener('click', () => {
+      const text = $('value').textContent;
+      navigator.clipboard.writeText(text).then(
+        () => { $('copied').textContent = '已複製'; },
+        () => {
+          const range = document.createRange();
+          range.selectNodeContents($('value'));
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          $('copied').textContent = '這裡不能自動複製，已選取，請按 Ctrl+C（手機長按複製）';
+        },
+      );
+    });
+  }
+</script>
