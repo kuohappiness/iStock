@@ -342,21 +342,25 @@ function inspectGh(words, state, report) {
     if (name === '--input') files.push(value);
   }
   method ??= fields.length || files.length ? 'POST' : 'GET';
-  if (unknownText(method)) return report(`gh api 的 -X 是變數，看不出是不是寫入：寫出 GET、POST 這些字`);
+  if (unknownText(method)) return report(selfFix(`gh api 的 -X 是變數，看不出是不是寫入：寫出 GET、POST 這些字`));
   if (method === 'GET' || method === 'HEAD' || endpoint === undefined) return;
-  if (unknownText(endpoint)) return report(`gh api 寫入時，網址裡有變數或指令替換，看不出寫到哪裡：把網址直接寫出來`);
+  if (unknownText(endpoint)) return report(selfFix(`gh api 寫入時，網址裡有變數或指令替換，看不出寫到哪裡：把網址直接寫出來`));
   const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
   if (/^graphql$/i.test(path)) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
-      if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(`gh api graphql 從輸入讀查詢，看不到內容`); text += stdin; continue; }
-      if (unknownText(file)) return report(`gh api graphql 的查詢檔名是變數，看不到內容`);
-      try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`); }
+      if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(selfFix(`gh api graphql 從輸入讀查詢，看不到內容`)); text += stdin; continue; }
+      if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
+      try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
-    // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、或有指令替換時，看不到查詢的內容。
-    // 其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
-    const hidden = fields.some((field) => { const at = field.indexOf('='); const value = field.slice(at + 1); return field.slice(0, at) === 'query' && !value.includes('{') && /[$%\u0001]/.test(value); });
-    if (hidden || text.includes(UNKNOWN)) return report(`gh api graphql 的查詢是變數或指令替換，看不到內容：把查詢直接寫出來，或寫進檔案用 -F query=@檔名`);
+    // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
+    // 或有指令替換時，看不到查詢的內容。其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
+    const hidden = fields.some((field) => {
+      const at = field.indexOf('=');
+      const value = field.slice(at + 1);
+      return field.slice(0, at) === 'query' && (value.includes('${') || !value.includes('{') && /[$%\u0001]/.test(value));
+    });
+    if (hidden || text.includes(UNKNOWN)) return report(selfFix(`gh api graphql 的查詢是變數或指令替換，看不到內容：把查詢直接寫出來，或寫進檔案用 -F query=@檔名`));
     if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
     return;
   }

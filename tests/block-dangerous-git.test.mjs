@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkRepoHooks, findProblems } from '../.claude/hooks/command-rules.mjs';
+import { checkRepoHooks, findProblems, hookMessage } from '../.claude/hooks/command-rules.mjs';
 
 const HOOK = fileURLToPath(new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url));
 const noRepoCheck = () => undefined;
@@ -581,4 +581,38 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
   ];
   for (const command of blocked) test(`擋：${command.replace(dir, '<暫存>')}`, () => assert.notDeepEqual(problems(command), []));
   for (const command of allowed) test(`放行：${command.replace(dir, '<暫存>')}`, () => assert.deepEqual(problems(command), []));
+
+  // 整類：查詢是 shell 的變數或指令替換的各種寫法 × 給欄位的各種參數寫法，全部看不到內容，全部要擋。
+  const HIDDEN = {
+    bash: ['$Q', '"$Q"', '${Q}', '"${Q}"', '${Q:-}', '"${Q:?missing}"', '$Q$R', '"${Q}${R}"', '"$(cat q.graphql)"', '$(cat q.graphql)', '`cat q.graphql`',
+      '"$(<q.graphql)"', '${Q//x/y}', '"${QUERIES[0]}"', '"${!NAME}"', '"{ ${Q} }"'],
+    pwsh: ['$Q', '"$Q"', '${Q}', '"${Q}"', '$env:Q', '"$env:Q"', '${env:Q}', '"$($Q)"', '$(Get-Content q.graphql -Raw)', '"$(Get-Content q.graphql -Raw)"', '$Q.Trim()', '%Q%'],
+  };
+  const FIELD_FORMS = [(v) => `-f query=${v}`, (v) => `-F query=${v}`, (v) => `--raw-field query=${v}`, (v) => `--field query=${v}`, (v) => `--raw-field=query=${v}`,
+    (v) => `-fquery=${v}`, (v) => `-f operationName=X -f query=${v}`];
+  test('整類：看不到的查詢全部擋', () => {
+    const missed = [];
+    let total = 0;
+    for (const [mode, values] of Object.entries(HIDDEN)) {
+      for (const value of values) {
+        for (const form of FIELD_FORMS) {
+          // 引號開頭的值也試「整個參數用引號包住」的寫法。
+          const variants = [form(value)];
+          if (value.startsWith('"')) variants.push(form('X').replace('query=X', `"query=${value.slice(1, -1)}"`));
+          for (const args of variants) {
+            total++;
+            const command = `gh api graphql ${args}`;
+            if (!problems(command, mode).length) missed.push(`(${mode}) ${command}`);
+          }
+        }
+      }
+    }
+    assert.ok(total > 250);
+    assert.deepEqual(missed, []);
+  });
+  test('看不到的查詢：請 Claude 自己改寫法，不請使用者執行', () => {
+    const message = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'gh api graphql -f query="${Q}"' }, cwd: tmpdir() }));
+    assert.match(message, /看不到內容/);
+    assert.doesNotMatch(message, /請使用者自己在終端機執行/);
+  });
 });
