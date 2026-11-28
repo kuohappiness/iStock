@@ -267,10 +267,23 @@ function joinDir(base, target) {
   return isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded) ? expanded : resolve(base, expanded);
 }
 
+/** gh 子指令的第一個位置參數：跳過 -R/--repo 與它的值、其他參數。 */
+function ghAction(words, from) {
+  for (let i = from; i < words.length; i++) {
+    const word = words[i];
+    if (word === '-R' || word === '--repo') { i++; continue; }
+    if (!word.startsWith('-')) return word;
+  }
+  return undefined;
+}
+
+/** 看不出內容的字：有變數、指令替換或 %VAR%。 */
+const unknownText = (word) => word.includes(UNKNOWN) || /[$%]/.test(word);
+
 /** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查。 */
-function inspectGh(words, report) {
+function inspectGh(words, state, report) {
   const sub = words[1];
-  const action = words[2];
+  const action = ghAction(words, 2);
   if (sub === 'gist' && action && !['list', 'view', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
   if (sub === 'release' && ['create', 'upload', 'edit'].includes(action)) report(`不用 gh release 上傳檔案${DIRECT}`);
   if (sub !== 'api') return;
@@ -279,7 +292,7 @@ function inspectGh(words, report) {
   let method;
   let endpoint;
   const fields = [];
-  let input;
+  const files = [];
   const args = words.slice(2);
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
@@ -291,19 +304,31 @@ function inspectGh(words, report) {
     else if (word.startsWith('-')) continue;
     else { if (endpoint === undefined) endpoint = word; continue; }
     if (name === '-X' || name === '--method') method = value.toUpperCase();
-    if (['-f', '-F', '--raw-field', '--field'].includes(name)) fields.push(value);
-    if (name === '--input') input = value;
+    if (['-f', '--raw-field'].includes(name)) fields.push(value);
+    // -F key=@檔案：值從檔案讀（@- 是輸入）。
+    if (['-F', '--field'].includes(name)) { const at = value.indexOf('=@'); if (at >= 0) files.push(value.slice(at + 2)); else fields.push(value); }
+    if (name === '--input') files.push(value);
   }
-  method ??= fields.length || input !== undefined ? 'POST' : 'GET';
+  method ??= fields.length || files.length ? 'POST' : 'GET';
+  if (unknownText(method)) return report(`gh api 的 -X 是變數，看不出是不是寫入：寫出 GET、POST 這些字`);
   if (method === 'GET' || method === 'HEAD' || endpoint === undefined) return;
+  if (unknownText(endpoint)) return report(`gh api 寫入時，網址裡有變數或指令替換，看不出寫到哪裡：把網址直接寫出來`);
   const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
   if (/^graphql$/i.test(path)) {
-    let text = fields.join('\n');
-    if (input && input !== '-') { try { text += readFileSync(input, 'utf8'); } catch { /* 讀不到就只看欄位 */ } }
-    if (/createCommitOnBranch|createGist|(create|update)Ref\b/i.test(text) || input === '-') report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+    let text = fields.filter((field) => field.startsWith('query=')).join('\n');
+    for (const file of files) {
+      if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(`gh api graphql 從輸入讀查詢，看不到內容`); text += stdin; continue; }
+      if (unknownText(file)) return report(`gh api graphql 的查詢檔名是變數，看不到內容`);
+      try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`); }
+    }
+    // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、或有指令替換時，看不到查詢的內容。
+    // 其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
+    const hidden = fields.some((field) => { const at = field.indexOf('='); const value = field.slice(at + 1); return field.slice(0, at) === 'query' && !value.includes('{') && /[$%\u0001]/.test(value); });
+    if (hidden || text.includes(UNKNOWN)) return report(`gh api graphql 的查詢是變數或指令替換，看不到內容：把查詢直接寫出來，或寫進檔案用 -F query=@檔名`);
+    if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
     return;
   }
-  if (/^repos\/[^/]+\/[^/]+\/(contents|git\/(blobs|trees|commits|refs|tags)|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
+  if (/^repos\//i.test(path) && /\/(contents|git|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
     report(`不用 gh api 直接寫檔、建 commit 或上傳檔案到 GitHub${DIRECT}`);
   }
 }
@@ -451,7 +476,7 @@ function inspect(command, state, depth, report) {
   inspectGitConfigWrites(program, args, command.redirects, report);
 
   if (program === 'git') return inspectGit(words, state, report);
-  if (program === 'gh') return inspectGh(words, report);
+  if (program === 'gh') return inspectGh(words, { ...state, command }, report);
   if (['curl', 'wget', 'http', 'https', 'xh', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) return inspectHttp(program, args, report);
   if (['cd', 'pushd', 'chdir', 'set-location', 'sl'].includes(program)) {
     const target = args.find((word) => !word.startsWith('-')) ?? '~';

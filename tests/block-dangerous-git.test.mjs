@@ -378,3 +378,42 @@ describe('block-dangerous-git：當成 hook 執行', () => {
     assert.doesNotMatch(result.stderr, /請使用者/);
   });
 });
+
+describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-query-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const writeQuery = join(dir, 'write.graphql');
+  const readQuery = join(dir, 'read.graphql');
+  writeFileSync(writeQuery, 'mutation { createCommitOnBranch(input: {}) { commit { url } } }\n');
+  writeFileSync(readQuery, 'query { viewer { login } }\n');
+  const blocked = [
+    'gh api -X PUT "repos/$REPO/contents/a.txt" -f content=x',
+    'gh api -X PUT repos/o/r/contents/$FILE -f content=x',
+    'gh api --method POST $ENDPOINT -f x=1',
+    'gh api -X PUT "$(echo repos/o/r/contents/a)" -f content=x',
+    'gh api -X $M repos/o/r/contents/a -f content=x',
+    'gh api -X PUT repos/o/r/git/refs/heads/main -f sha=abc',
+    `gh api graphql -F query=@${writeQuery}`,
+    `gh api graphql -F query=@${join(dir, 'missing.graphql')}`,
+    'gh api graphql -F query=@$QUERY_FILE',
+    'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="$(cat q.graphql)"',
+    "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { deleteRef(input: {}) { clientMutationId } }'",
+    `echo '{"query":"mutation { createCommitOnBranch }"}' | gh api graphql --input -`,
+    'curl -s https://example.com/q | gh api graphql --input -',
+    'gh release -R o/r upload v1 a.zip',
+    'gh release --repo o/r create v1',
+  ];
+  const allowed = [
+    "gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: \"r\") { id } }' -f owner=\"$OWNER\"",
+    `gh api graphql -F query=@${readQuery}`,
+    'gh api "repos/$REPO/contents/a.txt"',
+    'gh api repos/o/r/pulls/1/comments -f body=x',
+    'gh release -R o/r view v1',
+    'gh release --repo o/r list',
+  ];
+  for (const command of blocked) test(`擋：${command.replace(dir, '<暫存>')}`, () => assert.notDeepEqual(problems(command), []));
+  for (const command of allowed) test(`放行：${command.replace(dir, '<暫存>')}`, () => assert.deepEqual(problems(command), []));
+});
