@@ -1,15 +1,17 @@
 // 提交前與 CI 都跑的檢查（docs/agents/quality.md〈檢查指令〉）。只用 Node 內建的模組，Node 20 以上直接跑，不用安裝套件。
 // 用法：
 //   node tools/check.mjs            看整個 repo（git 追蹤的檔，內容讀工作樹；CI 用）
-//   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 用）
+//   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 與 pre-merge-commit 用）
 // 查四件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
-//   1. 金鑰：常見的金鑰樣式與 .env 檔。--staged 只掃這次 commit 新增或改到的檔。
+//   1. 資訊外流：金鑰、個資、伺服器位址、私人字詞、不能進 repo 的檔（規則在 tools/leak-scan.mjs，D-002）。
+//      --staged 只掃這次 commit 新增或改到的檔，而且一定要有私人字詞清單；看整個 repo 時有清單才比對私人字詞（CI 沒有清單）。
 //   2. 還沒填的空格：數「待填」記號的個數。SETUP.md 還在時只報數字、不擋；SETUP.md 刪掉之後還有空格就擋。
 //   3. 連到不存在的檔：Markdown 的相對連結，目標檔或資料夾要在；錨點不查。
 //   4. git hook 的執行權限：.githooks/ 底下每一支在 git 裡都要是可執行的模式（100755）。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
+import { MISSING_WORDS_BLOCK, checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
 
 const staged = process.argv.includes('--staged');
 const git = (args, input) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
@@ -20,21 +22,7 @@ const root = git(['rev-parse', '--show-toplevel']).toString('utf8').trim();
 // 記號分兩段寫，這支程式自己才不會被算成一個空格。
 const PLACEHOLDER = '【待填' + '：';
 
-/** 金鑰的樣式：名稱與正規式。測試裡的假金鑰在執行時才組出來，不寫成字面。 */
-const SECRETS = [
-  ['私鑰', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
-  ['GitHub 權杖', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/],
-  ['AWS 存取金鑰', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
-  ['Anthropic 金鑰', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI 金鑰', /\bsk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/],
-  ['Google API 金鑰', /\bAIza[0-9A-Za-z_-]{35}/],
-  ['Slack 權杖', /\bxox[abposr]-[A-Za-z0-9-]{10,}/],
-  ['Slack webhook', /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]+/],
-];
-/** .env、.env.local 這類放金鑰的檔；範本（.env.example、.env.sample、.env.template）可以進 repo。 */
-const isEnvFile = (path) => /^\.env(?:\..+)?$/.test(posix.basename(path)) && !/^\.env\.(?:example|sample|template)$/.test(posix.basename(path));
-
-/** git 裡的檔：路徑、模式、內容（讀不到或是子模組時是 undefined）。 */
+/** git 裡的檔：路徑、模式、位元組與文字內容（讀不到、子模組或二進位檔時 text 是 undefined）。 */
 function listFiles() {
   const entries = git(['ls-files', '-s', '-z']).toString('utf8').split('\0').filter(Boolean).map((entry) => {
     const tab = entry.indexOf('\t');
@@ -67,7 +55,7 @@ function listFiles() {
   return files.map((file) => {
     const bytes = file.mode === '160000' ? undefined : read(file.path);
     const binary = !bytes || bytes.subarray(0, 8000).includes(0);
-    return { ...file, text: binary ? undefined : bytes.toString('utf8') };
+    return { ...file, bytes, text: binary ? undefined : bytes.toString('utf8') };
   });
 }
 
@@ -110,17 +98,23 @@ const paths = new Set(files.map((file) => file.path));
 const dirs = new Set();
 for (const path of paths) for (let at = path.indexOf('/'); at > 0; at = path.indexOf('/', at + 1)) dirs.add(path.slice(0, at));
 
-// 1. 金鑰
+// 1. 資訊外流
 const scanned = staged ? changedPaths() : paths;
+const loaded = loadWords({ root });
+let wordsNote = '';
+if (!loaded.matcher) {
+  if ((staged && MISSING_WORDS_BLOCK) || loaded.error) problems.push(wordsProblem(loaded));
+  else wordsNote = '；沒有私人字詞清單，私人字詞沒有比對';
+}
 for (const file of files) {
-  if (!scanned.has(file.path)) continue;
-  if (isEnvFile(file.path)) add(file.path, 0, '.env 檔不能進 repo', `用 git rm --cached -- "${file.path}" 拿出暫存區，金鑰只放在使用者的電腦或雲端環境的設定`);
-  if (file.text === undefined) continue;
-  file.text.split('\n').forEach((line, index) => {
-    for (const [name, pattern] of SECRETS) {
-      if (pattern.test(line)) add(file.path, index + 1, `看起來是${name}`, '拿掉這一行的金鑰，改從環境變數讀；已經推上去的金鑰要到服務商那裡作廢、換新的');
-    }
-  });
+  if (!scanned.has(file.path) || file.mode === '160000') continue;
+  if (!file.bytes) {
+    // 暫存區的檔一定讀得到；工作樹裡刪掉、還沒 commit 的檔不算。
+    if (staged) add(file.path, 0, '讀不到暫存區裡的這個檔', '重新 git add 一次');
+    continue;
+  }
+  const { findings } = checkFile({ path: file.path, bytes: file.bytes, mode: file.mode, words: loaded.matcher });
+  for (const finding of findings) problems.push(describe(file.path, finding));
 }
 
 // 2. 還沒填的空格
@@ -170,5 +164,5 @@ if (problems.length) {
   process.exitCode = 1;
 } else {
   const blankNote = blanks ? `；還有 ${blanks} 個沒填的空格（SETUP.md 還在，先不擋）` : '';
-  console.log(`檢查通過（${where}）：${files.length} 個檔${blankNote}`);
+  console.log(`檢查通過（${where}）：${files.length} 個檔${blankNote}${wordsNote}`);
 }

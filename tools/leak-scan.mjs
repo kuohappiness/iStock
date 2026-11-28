@@ -1,0 +1,622 @@
+// 資訊外流的偵測器（docs/decisions/D-002.md 第 4～6 點）。只用 Node 內建的模組，Node 20 以上直接跑。
+// 提交前的檢查（tools/check.mjs）、git hook 與 Claude 的 hook 都用這裡的規則：同一套規則只寫一份。
+// 用法：
+//   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息、作者、committer、分支名稱
+//   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）
+//   node tools/leak-scan.mjs --words-status             私人字詞清單找不找得到、有幾個字（不印出字）
+//   node tools/leak-scan.mjs --hash-words               用 .local/private-words.txt 產生雲端環境變數的值，寫進 .local/private-words.env
+// 擋下時只寫在哪裡、哪條規則、怎麼修，不印出抓到的內容：擋下的訊息也可能被貼出去。
+import { execFileSync } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const WORDS_FILE = '.local/private-words.txt';
+/**
+ * 缺私人字詞清單時擋下（D-002 第 6 點）。B2 的 PR 先以 false 提交：清單要由使用者建好，打開之前的 commit 才過得了自己的檢查。
+ * PR 的最後一個 commit 改成 true；還是 false 時 tests/leak-scan.test.mjs 的「缺清單就擋」會失敗，PR 合併不了。
+ */
+export const MISSING_WORDS_BLOCK = false;
+export const WORDS_ENV = 'LEAK_SCAN_WORDS';
+const WORDS_ENV_FILE = '.local/private-words.env';
+
+// ── 規則 ────────────────────────────────────────────────────────────────
+
+/** 硬規則沒有例外；軟規則可以在同一行寫 leak-ok: 理由 放行，但 Markdown、commit 訊息、分支名稱與 PR 文字不接受。 */
+const RULES = {
+  'private-key': { soft: false, what: '看起來是私鑰或憑證', fix: '拿掉；憑證與私鑰只放在使用者的電腦' },
+  vendor: { soft: false, what: '看起來是金鑰', fix: '拿掉這一行的金鑰，改從環境變數讀；已經推上去的金鑰要到服務商那裡作廢、換新的' },
+  'tw-id': { soft: false, what: '看起來是身分證字號（通過檢查碼）', fix: '拿掉；測試用的號碼改用不合檢查碼的假號碼，在執行時才組出來' },
+  email: { soft: false, what: '有 email', fix: '拿掉，或換成 …@example.com；commit 作者用 noreply 的信箱' },
+  'private-word': { soft: false, what: '有私人字詞清單裡的字', fix: '拿掉那個字（清單在使用者電腦的 .local/private-words.txt 或雲端環境變數，這裡不印出那個字）' },
+  'words-key': { soft: false, what: '有私人字詞清單的值', fix: '拿掉；環境變數的值不寫進任何檔案或訊息' },
+  'home-path': { soft: true, what: '有帶使用者名稱的本機路徑', fix: '改成相對路徑，或用 <使用者> 這類佔位符' },
+  'machine-name': { soft: true, what: '有電腦或裝置的名稱', fix: '拿掉，或改成「使用者的 iPhone」這類說法' },
+  server: { soft: true, what: '有伺服器位址（WebSocket 網址、IP 或私人網路的網域）', fix: '伺服器位址執行時才輸入；文件與測試用 localhost 或 example.com' },
+  'assigned-secret': { soft: true, what: '看起來是寫死的金鑰或密碼', fix: '改從環境變數讀；只是範例的話換成 <佔位符>' },
+  entropy: { soft: true, what: '有一段看起來很亂的長字串，可能是金鑰', fix: '金鑰改從環境變數讀' },
+  'env-example': { soft: true, what: '.env.example 的值不是空的或佔位符', fix: '範本只寫名稱，值留空或寫 <佔位符>' },
+};
+const SOFT_NOTE = '確定不是外流的話，在同一行寫 leak-ok: 理由（Markdown、commit 訊息、分支名稱與 PR 文字不接受）';
+
+/** 有固定開頭的廠商金鑰。 */
+const VENDOR = [
+  /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/,
+  /\bsk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/,
+  /\bAIza[0-9A-Za-z_-]{35}/,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/,
+  /hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]+/,
+];
+/** PEM 的開頭：私鑰、憑證、PGP 的金鑰。憑證的主旨欄可能就是身分證字號，公鑰憑證也擋。 */
+const PEM = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE|PKCS7|PGP (?:PRIVATE|PUBLIC) KEY BLOCK)[A-Z0-9 ]*-----/;
+
+/** 身分證與新式居留證：字母、1 2 8 9 其中一個、8 位數字，再看檢查碼。 */
+const TW_ID = /(?<![A-Za-z0-9])[A-Za-z][1289]\d{8}(?![A-Za-z0-9])/g;
+/** 字母對應的兩位數 10～35，依序排。 */
+const ID_LETTERS = 'ABCDEFGHJKLMNPQRSTUVXYWZIO';
+function validTwId(id) {
+  const code = 10 + ID_LETTERS.indexOf(id[0].toUpperCase());
+  if (code < 10) return false;
+  const digits = [Math.floor(code / 10), code % 10, ...[...id.slice(1)].map(Number)];
+  const weights = [1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1];
+  return digits.reduce((sum, digit, at) => sum + digit * weights[at], 0) % 10 === 0;
+}
+
+const EMAIL = /(?<![\w.%+-])([\w.%+-]+)@((?:[a-z0-9-]+\.)+([a-z]{2,}))(?![\w-])/gi;
+/** 長得像 email、其實是檔名（icon@2x.png）或套件版本的：最後一段是常見的副檔名就不算。 */
+const FILE_TLD = new Set(['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'tsx', 'jsx', 'json', 'md', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'css', 'scss', 'html', 'htm', 'yml', 'yaml', 'txt', 'lock', 'map', 'vue', 'svelte']);
+function allowedEmail(local, domain) {
+  const address = `${local}@${domain}`.toLowerCase();
+  domain = domain.toLowerCase();
+  return address === 'noreply@anthropic.com' || address === 'noreply@github.com'
+    || domain === 'users.noreply.github.com'
+    || /^example\.[a-z]+$/.test(domain) || /\.example\.(?:com|org|net)$/.test(domain)
+    || local.toLowerCase() === 'git'; // ssh 的 git@github.com:owner/repo
+}
+
+/** 使用者資料夾的路徑。名稱一段到斜線或空白為止。 */
+const WIN_HOME = /(?<![a-z0-9])[a-z]:(?:\\|\/)+(?:users|documents and settings)(?:\\|\/)+([^\\/\s"'`<>|?*:;,)\]}]+)/gi;
+const NIX_HOME = /(?:(?<=^|[\s"'`(=:,[{<>|;])|(?<=file:\/\/))\/(?:Users|home)\/([^/\s"'`<>|?*:;,)\]}]+)/g;
+/** 不是人名的資料夾：雲端與 CI 的帳號、系統資料夾、常見的佔位字。 */
+const GENERIC_USERS = new Set(['claude', 'runner', 'user', 'username', 'user-name', 'user_name', 'yourname', 'your-name', 'your_name',
+  'you', 'me', 'name', 'someone', 'somebody', 'example', 'public', 'default', 'default user', 'all users', 'shared', 'admin',
+  'ubuntu', 'vscode', 'codespace', 'node', 'linuxbrew', 'foo', 'bar']);
+const isPlaceholder = (text) => /[<>{}$%[\]]/.test(text) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(text);
+
+/** Windows 預設的電腦名稱、iPhone 與 Mac 預設的裝置名稱（「某某的iPhone」「<名字>'s iPhone」）。 */
+const WIN_PC = /(?<![A-Za-z0-9])(?:DESKTOP|LAPTOP)-[A-Z0-9]{7}(?![A-Za-z0-9])/g;
+const DEVICE = '(?:iPhone|iPad|iPod|MacBook(?:\\s?(?:Air|Pro))?|iMac|Mac\\s?(?:mini|Studio|Pro))';
+const OWNED_EN = new RegExp(`(?<![A-Za-z])([A-Z][\\w.-]*)['’]s\\s+${DEVICE}(?![A-Za-z])`, 'g');
+const OWNED_ZH = new RegExp(`(\\p{Script=Han}{1,6})的${DEVICE}(?![A-Za-z])`, 'gu');
+const GENERIC_OWNERS_EN = new Set(['user', 'someone', 'somebody', 'owner', 'person', 'everyone', 'family', 'apple', 'customer', 'tester', 'test', 'developer', 'member']);
+const GENERIC_OWNERS_ZH = ['使用者', '用戶', '自己', '某某', '你', '您', '我', '他', '她', '們', '人', '大家', '朋友', '測試', '公司', '家裡', '誰'];
+
+/** 伺服器位址：WebSocket 網址的主機、IPv4、動態網域與私人網路的網域。 */
+const WS_URL = /\bwss?:\/\/([^\s"'`<>/?#]*)/gi;
+const IPV4 = /(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)/g;
+const PRIVATE_DOMAIN = new RegExp(`(?<![\\w.-])(?:[a-z0-9-]+\\.)+(?:${[
+  'ddns\\.net', 'no-ip\\.(?:com|org|biz|info)', 'noip\\.me', 'hopto\\.org', 'zapto\\.org', 'sytes\\.net', 'duckdns\\.org',
+  'dynu\\.(?:com|net)', 'freeddns\\.org', 'dyndns\\.(?:org|info|biz)', 'dynv6\\.net', 'afraid\\.org', 'changeip\\.com',
+  'synology\\.me', 'myds\\.me', 'diskstation\\.me', 'quickconnect\\.to', 'asuscomm\\.com', 'tplinkdns\\.com', 'mynetgear\\.com',
+  'myqnapcloud\\.com', 'ts\\.net', 'ngrok(?:-free)?\\.(?:io|app|dev)', 'trycloudflare\\.com', 'loca\\.lt', 'local', 'lan', 'home\\.arpa',
+].join('|')})(?![\\w-]|\\.[a-z0-9])`, 'gi');
+function allowedHost(host) {
+  host = host.replace(/^[^@]*@/, '').toLowerCase();
+  if (!host || isPlaceholder(host.replace(/^\[[^\]]*\]/, ''))) return true;
+  if (host.startsWith('[')) return /^\[::1?\]/.test(host);
+  host = host.replace(/:\d*$/, '');
+  return host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || host === '0.0.0.0'
+    || /(?:^|\.)example(?:\.[a-z]+)?$/.test(host) || /\.(?:test|invalid)$/.test(host)
+    || /^(?:your[-_]?)?(?:host|hostname|server|domain|ip|address)$/.test(host);
+}
+function allowedIp(octets) {
+  const [a, b, c] = octets;
+  return a === 127 || a === 255 || octets.every((part) => part === 0)
+    || (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113);
+}
+
+/** 指定式金鑰：名稱的最後一段是 key、secret、token、passw…、person_id，右邊是 8 字以上的值。 */
+const ASSIGN = /([A-Za-z_][\w.-]*)["']?\s*(?:=|:|=>|:=)\s*(["'`]?)([^\s"'`,;]+)/g;
+function secretName(name) {
+  const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]+/).filter(Boolean);
+  const last = parts.at(-1) ?? '';
+  return /^(?:api|secret|private|access|auth)?(?:key|secret|token)s?$/.test(last) || last.startsWith('passw') || last === 'pwd'
+    || last === 'personid' || (last === 'id' && parts.at(-2) === 'person');
+}
+function secretValue(value, quoted, name) {
+  if (value.length < 8 || isPlaceholder(value) || /[()*]/.test(value)) return false;
+  if (/example|placeholder|changeme|your[-_]|dummy|fake|sample|redacted|replace[-_]?me|todo|xxx/i.test(value)) return false;
+  // 沒有引號、長得像程式裡的名稱（token: accessToken、key = item.id）：是程式，不是值。
+  if (!quoted && (/\./.test(value) || /^[A-Za-z_$][A-Za-z_$]*$/.test(value))) return false;
+  return /\d/.test(value) || value.length >= 16 || /passw|pwd/i.test(name);
+}
+
+/** 高熵字串：40 字以上、大小寫與數字都有、每個字的熵 4.4 以上。 */
+const LONG_TOKEN = /[A-Za-z0-9+/=_-]{40,}/g;
+function entropy(text) {
+  const counts = new Map();
+  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) bits -= (count / text.length) * Math.log2(count / text.length);
+  return bits;
+}
+/** 套件的鎖檔：裡面的雜湊都很亂，熵的規則不看。 */
+const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'deno.lock',
+  'cargo.lock', 'poetry.lock', 'pipfile.lock', 'uv.lock', 'gemfile.lock', 'composer.lock', 'go.sum', 'flake.lock', 'podfile.lock',
+  'package.resolved', 'packages.lock.json']);
+
+// ── 掃一段文字 ──────────────────────────────────────────────────────────
+
+/** 比對前先統一寫法：全形轉半形、拿掉看不見的格式字元（零寬空白），避免換個寫法就繞過。 */
+const clean = (line) => line.normalize('NFKC').replace(/\p{Cf}/gu, '');
+
+/** 一行裡命中的規則與欄位。 */
+function scanLine(line, { path, words }) {
+  const hits = [];
+  const hit = (rule, index) => hits.push({ rule, col: index + 1 });
+  if (PEM.test(line)) hit('private-key', line.search(PEM));
+  for (const re of VENDOR) if (re.test(line)) hit('vendor', line.search(re));
+  for (const match of line.matchAll(TW_ID)) if (validTwId(match[0])) hit('tw-id', match.index);
+  for (const match of line.matchAll(EMAIL)) {
+    // 最後一段是副檔名時拿掉再看一次：「帳號@信箱網域.md」是帶 email 的檔名，icon@2x.png 不是 email。
+    const domain = FILE_TLD.has(match[3].toLowerCase()) ? match[2].replace(/\.[^.]+$/, '') : match[2];
+    if (/\.[a-z]{2,}$/i.test(domain) && !allowedEmail(match[1], domain)) hit('email', match.index);
+  }
+  for (const re of [WIN_HOME, NIX_HOME]) {
+    for (const match of line.matchAll(re)) {
+      const name = match[1].replace(/[.,]+$/, '');
+      if (!GENERIC_USERS.has(name.toLowerCase()) && !isPlaceholder(name)) hit('home-path', match.index);
+    }
+  }
+  for (const match of line.matchAll(WIN_PC)) hit('machine-name', match.index);
+  for (const match of line.matchAll(OWNED_EN)) if (!GENERIC_OWNERS_EN.has(match[1].toLowerCase())) hit('machine-name', match.index);
+  for (const match of line.matchAll(OWNED_ZH)) if (!GENERIC_OWNERS_ZH.some((word) => match[1].endsWith(word))) hit('machine-name', match.index);
+  for (const match of line.matchAll(WS_URL)) if (!allowedHost(match[1])) hit('server', match.index);
+  for (const match of line.matchAll(IPV4)) {
+    const octets = match.slice(1, 5).map(Number);
+    if (octets.every((part) => part <= 255) && !allowedIp(octets)) hit('server', match.index);
+  }
+  for (const match of line.matchAll(PRIVATE_DOMAIN)) hit('server', match.index);
+  for (const match of line.matchAll(ASSIGN)) {
+    if (secretName(match[1]) && secretValue(match[3], Boolean(match[2]), match[1])) hit('assigned-secret', match.index);
+  }
+  if (!LOCKFILES.has(posix.basename(path ?? '').toLowerCase())) {
+    // claude.ai 的連結（對話、文件的編號）不算。
+    const skip = [...line.matchAll(/https?:\/\/claude\.ai\/\S*/g)].map((url) => [url.index, url.index + url[0].length]);
+    for (const match of line.matchAll(LONG_TOKEN)) {
+      const token = match[0];
+      if (!/[A-Z]/.test(token) || !/[a-z]/.test(token) || !/\d/.test(token)) continue;
+      if (/^sha(?:256|384|512)-/.test(token) || entropy(token) < 4.4) continue;
+      if (skip.some(([start, end]) => match.index >= start && match.index < end)) continue;
+      hit('entropy', match.index);
+    }
+  }
+  if (words) {
+    for (const col of words.find(line)) hit('private-word', col - 1);
+    if (words.key && line.includes(words.key)) hit('words-key', line.indexOf(words.key));
+  }
+  return hits;
+}
+
+const isMarkdown = (path) => /\.(?:md|markdown|mdx)$/i.test(path ?? '');
+
+/**
+ * 掃一段文字，回傳命中的地方（沒有就是空陣列）。
+ * @param {string} text
+ * @param {{ path?: string, kind?: 'file'|'message'|'path'|'ref'|'ident', words?: Matcher }} options
+ *   kind 是 file 而且不是 Markdown 時，軟規則接受同一行的 leak-ok: 理由。
+ * @returns {{ line: number, col: number, rule: string }[]}
+ */
+export function scanText(text, { path, kind = 'file', words } = {}) {
+  const allowOk = kind === 'file' && !isMarkdown(path);
+  const findings = [];
+  text.split('\n').forEach((raw, index) => {
+    const line = clean(raw);
+    const ok = allowOk && /leak-ok:\s*\S/.test(line);
+    for (const hit of scanLine(line, { path, words })) {
+      if (ok && RULES[hit.rule].soft) continue;
+      findings.push({ line: index + 1, ...hit });
+    }
+  });
+  return findings;
+}
+
+/** 把命中的地方寫成給人看的一句話：在哪裡、哪條規則、怎麼修。 */
+export function describe(where, finding) {
+  const rule = RULES[finding.rule] ?? { what: finding.what, fix: finding.fix };
+  const at = finding.line ? `${where}:${finding.line}${finding.col ? `:${finding.col}` : ''}` : where;
+  return `${at}  ${finding.what ?? rule.what}。${finding.fix ?? rule.fix}${rule.soft && finding.softOk !== false ? `；${SOFT_NOTE}` : ''}`;
+}
+
+// ── 檔名與檔案 ─────────────────────────────────────────────────────────
+
+/** 不分大小寫一律擋的副檔名：憑證與金鑰、設定、資料、輸出、壓縮檔、照片與文件。 */
+const BLOCKED_EXT = new Set([
+  'pfx', 'p12', 'pem', 'key', 'cer', 'crt', 'der', 'csr', 'jks', 'keystore', 'p7b', 'p7c', 'p8', 'ppk', 'pkcs12', 'asc', 'gpg', 'pgp',
+  'kdbx', 'ovpn', 'mobileprovision',
+  'env', 'envrc', 'npmrc', 'pypirc', 'netrc',
+  'sqlite', 'sqlite3', 'db', 'db3', 'mdb', 'accdb', 'csv', 'tsv', 'xls', 'xlsx', 'xlsm', 'ods', 'numbers', 'parquet', 'feather', 'h5',
+  'hdf5', 'pkl', 'pickle', 'npy', 'npz', 'dat', 'bak', 'dump', 'jsonl', 'ndjson',
+  'log', 'har', 'ipynb', 'pcap', 'pcapng', 'heapsnapshot', 'cpuprofile', 'dmp', 'hprof', 'trace',
+  'zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'cab', 'iso', 'dmg',
+  'jpg', 'jpeg', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'raw', 'dng', 'cr2', 'nef', 'arw', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'pages',
+]);
+/** 沒有副檔名、但一看名稱就知道放金鑰或帳號的檔。 */
+const BLOCKED_NAME = /^(?:\.env(?!\.example$).*|\.envrc|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.htpasswd|\.dockercfg|credentials\.json|client_secret.*\.json|known_hosts|authorized_keys|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?)$/i;
+/** 可以進 repo 的二進位檔：資料夾與副檔名都要對，300 KB 以下。 */
+const BINARY_DIRS = { 'assets/icons/': ['png', 'ico', 'gif', 'webp'], 'assets/fonts/': ['woff', 'woff2', 'ttf', 'otf'] };
+const BINARY_MAX = 300 * 1024;
+const FIXTURES = 'tests/fixtures/';
+const FIXTURE_MAX = 64 * 1024;
+const TEXT_MAX = 1024 * 1024;
+const TEST_CODE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx)$/i;
+
+const extOf = (path) => {
+  const base = posix.basename(path);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+};
+
+/**
+ * 檢查一個檔名（新增或改到的檔）：副檔名黑名單、測試資料的位置，與檔名裡的個資。
+ * @returns {{ line: number, col: number, rule: string, what?: string, fix?: string }[]}
+ */
+export function checkPath(path, { words } = {}) {
+  const findings = [];
+  const add = (what, fix) => findings.push({ line: 0, col: 0, rule: 'path', what, fix });
+  if (BLOCKED_EXT.has(extOf(path)) || BLOCKED_NAME.test(posix.basename(path))) {
+    add('這種檔不能進 repo（憑證與金鑰、設定、資料、輸出、壓縮檔、照片與文件）', `用 git rm --cached -- "${path}" 拿出暫存區；要留在電腦上的放進 .local/`);
+  }
+  if (path.startsWith('tests/') && !path.startsWith(FIXTURES) && !TEST_CODE.test(path)) {
+    add('測試資料只放 tests/fixtures/', '搬到 tests/fixtures/，用自編的股票代號與固定種子的產生器做出來');
+  }
+  for (const finding of scanText(path, { kind: 'path', words })) findings.push({ ...finding, line: 0, what: `檔名${RULES[finding.rule].what}`, softOk: false });
+  return findings;
+}
+
+/** UTF-16 的檔：開頭的 BOM，或前面的位元組一半是 0。 */
+function isUtf16(bytes) {
+  if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) return true;
+  const head = bytes.subarray(0, 1000);
+  if (head.length < 4) return false;
+  let even = 0;
+  let odd = 0;
+  head.forEach((byte, at) => { if (byte === 0) (at % 2 ? odd++ : even++); });
+  return Math.max(even, odd) > head.length / 4 && Math.min(even, odd) < head.length / 50;
+}
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+/** .env.example 的值只能是空的或佔位符。 */
+function envExampleFindings(text) {
+  const findings = [];
+  text.split('\n').forEach((line, index) => {
+    const match = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.*?)\s*$/.exec(line);
+    if (!match || /leak-ok:\s*\S/.test(line)) return;
+    const value = match[1].replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+    if (value && !isPlaceholder(value) && !/^(?:your|example|changeme|placeholder|replace)/i.test(value)) {
+      findings.push({ line: index + 1, col: 1, rule: 'env-example' });
+    }
+  });
+  return findings;
+}
+
+/**
+ * 檢查一個要進 repo 的檔：檔名、二進位與編碼、大小、內容。
+ * @param {{ path: string, bytes: Buffer, mode?: string, words?: Matcher }} file
+ * @returns {{ findings: object[], text?: string }} text 是能掃內容的 UTF-8 文字（給 check.mjs 其他的檢查用）
+ */
+export function checkFile({ path, bytes, mode, words }) {
+  if (mode === '160000') return { findings: [] };
+  const findings = checkPath(path, { words });
+  const add = (what, fix) => findings.push({ line: 0, col: 0, rule: 'file', what, fix });
+  if (isUtf16(bytes)) {
+    add('是 UTF-16 編碼的檔，內容掃不到', '用編輯器另存成 UTF-8（Windows 的 PowerShell 用 Out-File -Encoding utf8）');
+    return { findings };
+  }
+  let text;
+  if (!bytes.subarray(0, 8000).includes(0)) {
+    try { text = utf8.decode(bytes); } catch { /* 不是 UTF-8 */ }
+  }
+  if (text === undefined) {
+    const dir = Object.keys(BINARY_DIRS).find((prefix) => path.startsWith(prefix));
+    if (!dir || !BINARY_DIRS[dir].includes(extOf(path))) {
+      add('是二進位檔，或不是 UTF-8 的文字檔，內容掃不到', `截圖、資料庫這類檔不進 repo；圖示與字型放 ${Object.keys(BINARY_DIRS).join('、')}；文字檔另存成 UTF-8`);
+    } else if (bytes.length > BINARY_MAX) {
+      add(`二進位檔超過 ${BINARY_MAX / 1024} KB`, '縮小或換成向量圖（SVG）');
+    }
+    return { findings };
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  if (path.startsWith(FIXTURES) && bytes.length > FIXTURE_MAX) add(`測試資料超過 ${FIXTURE_MAX / 1024} KB`, '改成更小的自編資料');
+  if (bytes.length > TEXT_MAX && !LOCKFILES.has(posix.basename(path).toLowerCase())) add(`檔案超過 ${TEXT_MAX / 1024 / 1024} MB`, '大的資料或輸出不進 repo，放進 .local/');
+  if (posix.basename(path) === '.env.example') findings.push(...envExampleFindings(text));
+  findings.push(...scanText(text, { path, kind: 'file', words }));
+  return { findings, text };
+}
+
+/** commit 的作者與 committer：信箱只准 noreply，名字掃個資與私人字詞。 */
+export function checkIdent(name, email, { words } = {}) {
+  const findings = [];
+  const [local, domain] = [email.slice(0, email.lastIndexOf('@')), email.slice(email.lastIndexOf('@') + 1)];
+  if (!email.includes('@') || !allowedEmail(local, domain) || !/noreply/i.test(email)) {
+    findings.push({ line: 0, col: 0, rule: 'email', what: '信箱不是 noreply 的地址', fix: '用 git config user.email 改成 GitHub 給的 …@users.noreply.github.com（或 noreply@anthropic.com），再用 git commit --amend --reset-author 重做這個 commit' });
+  }
+  for (const finding of scanText(name, { kind: 'ident', words })) findings.push({ ...finding, line: 0, what: `名字${RULES[finding.rule].what}`, softOk: false });
+  return findings;
+}
+
+// ── 私人字詞 ───────────────────────────────────────────────────────────
+
+/**
+ * 比對用的寫法：全形轉半形、小寫，只留字母與數字（王 小 明、0912-345-678 也比得到）。
+ * 回傳每個字（code point）和它在整理過的那一行裡的位置。
+ */
+export function compact(text) {
+  const norm = clean(text).toLowerCase();
+  const chars = [];
+  const at = [];
+  for (const match of norm.matchAll(/[\p{L}\p{N}]/gu)) {
+    chars.push(match[0]);
+    at.push(match.index);
+  }
+  return { norm, chars, at };
+}
+/** 字的種類：中日韓文字前後不用分隔；英文字母或數字要和前後的同類字分開，chen 才不會比到 kitchen。 */
+function charClass(char) {
+  if (!char) return 'none';
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(char)) return 'cjk';
+  if (/\p{L}/u.test(char)) return 'letter';
+  if (/\p{N}/u.test(char)) return 'digit';
+  return 'other';
+}
+function separated({ norm, chars, at }, start, end) {
+  const first = chars[start];
+  const last = chars[end - 1];
+  const before = [...norm.slice(0, at[start])].at(-1);
+  const after = [...norm.slice(at[end - 1] + last.length)][0];
+  const clash = (a, b) => { const kind = charClass(a); return (kind === 'letter' || kind === 'digit') && kind === charClass(b); };
+  return !clash(first, before) && !clash(last, after);
+}
+
+/**
+ * @typedef {{ find(line: string): number[], size: number, key?: string }} Matcher
+ * find 回傳一行裡命中的欄位（從 1 算）；size 是清單有幾個字；key 是雜湊的金鑰（雲端的清單才有）。
+ */
+function makeMatcher(lengths, has, size, key) {
+  return {
+    size,
+    key,
+    find(line) {
+      const cols = [];
+      if (!lengths.size) return cols;
+      const parts = compact(line);
+      for (const length of lengths) {
+        for (let start = 0; start + length <= parts.chars.length; start++) {
+          if (has(parts.chars.slice(start, start + length).join('')) && separated(parts, start, start + length)) cols.push(parts.at[start] + 1);
+        }
+      }
+      return cols.sort((a, b) => a - b);
+    },
+  };
+}
+const hashWord = (key, word) => createHmac('sha256', key).update(word, 'utf8').digest().subarray(0, 12).toString('base64url');
+
+/** 明文清單：一行一個字，# 開頭是註解。字太短（整理後不到 2 個字）會誤擋一大片，當成清單有錯。 */
+export function parseWordList(bytes) {
+  if (isUtf16(bytes)) return { error: '私人字詞清單是 UTF-16 編碼，用記事本另存成 UTF-8' };
+  let text;
+  try { text = utf8.decode(bytes); } catch { return { error: '私人字詞清單不是 UTF-8，用記事本另存成 UTF-8' }; }
+  const words = new Set();
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const word = compact(line).chars;
+    if (word.length < 2) return { error: `私人字詞清單第 ${index + 1} 行太短：整理後要有 2 個以上的字母、數字或中文字` };
+    words.add(word.join(''));
+  }
+  return { words: [...words] };
+}
+
+/** 雲端環境變數的值：v1:<金鑰>:<字數>.<雜湊>,… ；沒有要擋的字時是 v1:<金鑰>:。 */
+const ENV_VALUE = /^v1:([A-Za-z0-9_-]{22}):((?:\d{1,3}\.[A-Za-z0-9_-]{16})(?:,\d{1,3}\.[A-Za-z0-9_-]{16})*)?$/;
+export function hashWordList(words, key = randomBytes(16)) {
+  const entries = [...new Set(words.map((word) => `${[...word].length}.${hashWord(key, word)}`))];
+  return `v1:${key.toString('base64url')}:${entries.join(',')}`;
+}
+
+/**
+ * 找私人字詞清單：使用者的電腦用 .local/private-words.txt，雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，
+ * 工作樹裡的檔誰都寫得進去。
+ * @returns {{ matcher: Matcher, source: string } | { missing: true } | { error: string }}
+ */
+export function loadWords({ root, env = process.env }) {
+  const file = join(root, WORDS_FILE);
+  if (env.CLAUDE_CODE_REMOTE !== 'true' && existsSync(file)) {
+    const parsed = parseWordList(readFileSync(file));
+    if (parsed.error) return parsed;
+    const set = new Set(parsed.words);
+    return { matcher: makeMatcher(new Set(parsed.words.map((word) => [...word].length)), (word) => set.has(word), set.size), source: WORDS_FILE };
+  }
+  const value = env[WORDS_ENV]?.trim();
+  if (!value) return { missing: true };
+  const match = ENV_VALUE.exec(value);
+  if (!match) return { error: `環境變數 ${WORDS_ENV} 的格式不對：用 tools/private-words.html 重新產生，整串貼上` };
+  const key = Buffer.from(match[1], 'base64url');
+  const entries = match[2] ? match[2].split(',') : [];
+  const hashes = new Set(entries.map((entry) => entry.split('.')[1]));
+  const lengths = new Set(entries.map((entry) => Number(entry.split('.')[0])));
+  return { matcher: makeMatcher(lengths, (word) => hashes.has(hashWord(key, word)), hashes.size, match[1]), source: `環境變數 ${WORDS_ENV}` };
+}
+
+/** 缺清單或清單有錯時，給人看的說明。這一步只有使用者能做。 */
+export function wordsProblem(loaded) {
+  if (loaded.error) return `${loaded.error}（D-002 第 6 點）`;
+  return '找不到私人字詞清單，先不放行（D-002 第 6 點：缺清單就擋，不是略過）。這一步要使用者自己做，AI 不建清單、不看清單、不拿空清單代替：'
+    + `使用者的電腦把要擋的字一行一個寫進 ${WORDS_FILE}；雲端到雲端環境的設定加上環境變數 ${WORDS_ENV}，值用 tools/private-words.html 產生。`
+    + '確認沒有要擋的字時，也照樣產生一份空的清單。';
+}
+
+// ── git ────────────────────────────────────────────────────────────────
+
+const git = (args, options = {}) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+  maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'], ...options,
+});
+const ZERO = /^0+$/;
+
+/** 一次讀很多個 git 物件：回傳 oid → 內容。 */
+export function readObjects(oids, cwd) {
+  const out = new Map();
+  const list = [...new Set(oids)];
+  if (!list.length) return out;
+  const data = git(['cat-file', '--batch'], { cwd, input: `${list.join('\n')}\n` });
+  let at = 0;
+  for (const oid of list) {
+    const end = data.indexOf(0x0a, at);
+    const header = data.subarray(at, end).toString('latin1').split(' ');
+    if (header[1] === 'missing') { at = end + 1; continue; }
+    const size = Number(header[2]);
+    out.set(oid, data.subarray(end + 1, end + 1 + size));
+    at = end + 1 + size + 1;
+  }
+  return out;
+}
+
+/** commit 或 tag 物件：作者（或 tagger）、committer、訊息。 */
+function parseObject(raw) {
+  const text = raw.toString('utf8');
+  const split = text.indexOf('\n\n');
+  const headers = (split < 0 ? text : text.slice(0, split)).split('\n');
+  const ident = (field) => {
+    const line = headers.find((header) => header.startsWith(`${field} `));
+    const match = line && /^\S+ (.*?) <([^>]*)>/.exec(line);
+    return match ? { name: match[1], email: match[2] } : undefined;
+  };
+  return { author: ident('author') ?? ident('tagger'), committer: ident('committer'), message: split < 0 ? '' : text.slice(split + 2) };
+}
+
+const refName = (ref) => ref.replace(/^refs\/(?:heads|tags|remotes)\//, '');
+
+/**
+ * 掃 push 要送出去的東西：每個新的 commit 的訊息、作者、committer、新增與改到的檔與檔名，加上分支與標籤的名稱。
+ * 新的 commit = 這次推的 commit 能走到、但遠端已知的分支走不到的。merge 進來的 commit 一樣算；
+ * merge commit 本身比對第一個 parent，解衝突時加的內容也掃得到。
+ * @param {string} stdin git 給 pre-push 的 ref 清單
+ * @returns {string[]} 擋下的原因
+ */
+export function scanPush({ remote, stdin, cwd, words }) {
+  const problems = [];
+  const remotes = git(['remote'], { cwd }).toString('utf8').split('\n').filter(Boolean);
+  const exclude = remotes.includes(remote) ? [`--remotes=${remote}`] : [];
+  const files = new Map();
+  for (const line of stdin.split('\n')) {
+    const [localRef, localOid, remoteRef, remoteOid] = line.trim().split(/\s+/);
+    if (!localRef || !localOid || ZERO.test(localOid)) continue;
+    for (const ref of new Set([localRef, remoteRef].filter(Boolean))) {
+      for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`分支或標籤名稱 ${ref}`, { ...finding, line: 0, softOk: false }));
+    }
+    const known = remoteOid && !ZERO.test(remoteOid) && hasObject(remoteOid, cwd) ? [remoteOid] : [];
+    if (git(['cat-file', '-t', localOid], { cwd }).toString().trim() === 'tag') {
+      const tag = parseObject(readObjects([localOid], cwd).get(localOid));
+      for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`標籤 ${localRef} 的訊息`, { ...finding, softOk: false }));
+      if (tag.author) problems.push(...checkIdent(tag.author.name, tag.author.email, { words }).map((finding) => describe(`標籤 ${localRef} 的 tagger`, finding)));
+    }
+    const commits = git(['rev-list', localOid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
+    const raws = readObjects(commits, cwd);
+    for (const commit of commits) {
+      const short = commit.slice(0, 7);
+      const { author, committer, message } = parseObject(raws.get(commit));
+      for (const finding of scanText(message, { kind: 'message', words })) problems.push(describe(`commit ${short} 的訊息`, { ...finding, softOk: false }));
+      for (const [who, ident] of [['作者', author], ['committer', committer]]) {
+        if (ident) problems.push(...checkIdent(ident.name, ident.email, { words }).map((finding) => describe(`commit ${short} 的${who}`, finding)));
+      }
+      const parents = git(['rev-list', '--parents', '-n', '1', commit], { cwd }).toString('utf8').trim().split(' ').slice(1);
+      const diff = parents.length
+        ? git(['diff-tree', '-r', '-z', '--no-renames', parents[0], commit], { cwd })
+        : git(['diff-tree', '-r', '-z', '--no-renames', '--no-commit-id', '--root', commit], { cwd });
+      const fields = diff.toString('utf8').split('\0');
+      for (let at = 0; at + 1 < fields.length; at += 2) {
+        const [, mode, , oid, status] = fields[at].replace(/^:/, '').split(' ');
+        if (!status || status.startsWith('D')) continue;
+        const key = `${fields[at + 1]}\0${oid}`;
+        if (!files.has(key)) files.set(key, { path: fields[at + 1], oid, mode, commit: short });
+      }
+    }
+  }
+  const blobs = readObjects([...files.values()].filter((file) => file.mode !== '160000').map((file) => file.oid), cwd);
+  for (const file of files.values()) {
+    if (file.mode === '160000') continue;
+    const { findings } = checkFile({ path: file.path, bytes: blobs.get(file.oid) ?? Buffer.alloc(0), mode: file.mode, words });
+    problems.push(...findings.map((finding) => describe(`commit ${file.commit} 的 ${file.path}`, finding)));
+  }
+  return problems;
+}
+function hasObject(oid, cwd) {
+  try { git(['cat-file', '-e', oid], { cwd }); return true; } catch { return false; }
+}
+
+/** commit-msg：訊息（git 會拿掉的 # 註解行與剪刀線以下不算）、作者、committer、目前的分支名稱。 */
+export function scanCommitMessage({ message, cwd, words }) {
+  const problems = [];
+  const scissors = message.search(/^# -+ >8 -+$/m);
+  const kept = (scissors < 0 ? message : message.slice(0, scissors)).split('\n').map((line) => (line.startsWith('#') ? '' : line)).join('\n');
+  for (const finding of scanText(kept, { kind: 'message', words })) problems.push(describe('commit 訊息', { ...finding, softOk: false }));
+  for (const [who, variable] of [['作者', 'GIT_AUTHOR_IDENT'], ['committer', 'GIT_COMMITTER_IDENT']]) {
+    const match = /^(.*?) <([^>]*)>/.exec(git(['var', variable], { cwd }).toString('utf8'));
+    if (match) problems.push(...checkIdent(match[1], match[2], { words }).map((finding) => describe(`commit 的${who}`, finding)));
+  }
+  let branch = '';
+  try { branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd }).toString('utf8').trim(); } catch { /* detached HEAD */ }
+  if (branch) for (const finding of scanText(branch, { kind: 'ref', words })) problems.push(describe(`分支名稱 ${branch}`, { ...finding, line: 0, softOk: false }));
+  return problems;
+}
+
+// ── 指令列 ─────────────────────────────────────────────────────────────
+
+function main(argv) {
+  const root = git(['rev-parse', '--show-toplevel']).toString('utf8').trim();
+  const mode = argv[0];
+  if (mode === '--hash-words') {
+    if (process.env.CLAUDE_CODE_REMOTE === 'true') return fail('雲端不讀明文的私人字詞清單；在使用者的電腦執行，或用 tools/private-words.html 產生');
+    const file = join(root, WORDS_FILE);
+    if (!existsSync(file)) return fail(`先把要擋的字一行一個寫進 ${WORDS_FILE}`);
+    const parsed = parseWordList(readFileSync(file));
+    if (parsed.error) return fail(parsed.error);
+    writeFileSync(join(root, WORDS_ENV_FILE), `${WORDS_ENV}=${hashWordList(parsed.words)}\n`);
+    console.log(`已寫進 ${WORDS_ENV_FILE}（${parsed.words.length} 個字）。用記事本打開，把等號後面的整串貼到雲端環境的環境變數 ${WORDS_ENV}。`);
+    return;
+  }
+  const loaded = loadWords({ root });
+  if (mode === '--words-status') {
+    if (!loaded.matcher) return fail(wordsProblem(loaded));
+    console.log(`私人字詞清單：${loaded.source}，${loaded.matcher.size} 個字`);
+    return;
+  }
+  if (mode !== '--commit-msg' && mode !== '--pre-push') return fail('用法見 tools/leak-scan.mjs 開頭的說明');
+  if (!loaded.matcher) {
+    if (loaded.error || MISSING_WORDS_BLOCK) return fail(wordsProblem(loaded));
+    console.error(`注意：${wordsProblem(loaded)}`);
+  }
+  const words = loaded.matcher;
+  const problems = mode === '--commit-msg'
+    ? scanCommitMessage({ message: readFileSync(argv[1], 'utf8'), cwd: root, words })
+    : scanPush({ remote: argv[1] ?? '', stdin: readFileSync(0, 'utf8'), cwd: root, words });
+  if (problems.length) {
+    const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
+    return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
+  }
+}
+function fail(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    fail(`外流檢查本身出錯，不放行（tools/leak-scan.mjs）：${error?.message ?? error}`);
+  }
+}
