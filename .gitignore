@@ -1,12 +1,36 @@
 # 相依套件
 node_modules/
 
-# 金鑰、券商憑證與本機設定：不進 repo
+# 金鑰、券商憑證與本機設定：不進 repo。Linux 的 git 分大小寫，副檔名兩種寫法都列（CERT.PFX）。
+# 這裡只是讓 git status 不顯示；真正擋下的是 tools/leak-scan.mjs 的黑名單（git add -f 也擋，D-002）。
 .env*
 !.env.example
 *.[pP][fF][xX]
 *.[pP]12
+*.[pP][eE][mM]
+*.[kK][eE][yY]
+*.[cC][eE][rR]
+*.[cC][rR][tT]
+*.[jJ][kK][sS]
+*.[pP]8
+.npmrc
+.netrc
+.git-credentials
+id_rsa*
+id_ed25519*
 .claude/settings.local.json
+
+# 資料、輸出與截圖：真實行情與個資常在這些檔裡
+*.[cC][sS][vV]
+*.[xX][lL][sS][xX]
+*.[sS][qQ][lL][iI][tT][eE]*
+*.[dD][bB]
+*.[lL][oO][gG]
+*.[hH][aA][rR]
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cC]
+*.[pP][dD][fF]
 
 # 只放在使用者電腦上的紀錄與清單
 .local/
