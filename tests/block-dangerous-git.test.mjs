@@ -219,7 +219,7 @@ const ALLOWED_BASH = [
 
 const ALLOWED_PWSH = [
   'git status; git log -1',
-  'git commit -m "C:\\Users\\path note: no -n here"',
+  'git commit -m "C:\\work\\note.md: no -n here"',
   "git commit -m 'don''t use --force'",
   '$msg = "git push --force"; Write-Output $msg',
   'Get-Content .git\\config',
