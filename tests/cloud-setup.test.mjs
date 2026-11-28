@@ -1,10 +1,10 @@
-// .claude/hooks/cloud-setup.mjs 的測試：session 開場也把 repo 的 hook 重抄進使用者設定，重跑幾次結果一樣（D-002）。
+// .claude/hooks/cloud-setup.mjs 的測試：session 開場也把 repo 的 hook 重抄進使用者設定，重跑幾次結果一樣，只有專案資料夾就是 repo 時跳過（D-002）。
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -57,5 +57,48 @@ describe('cloud-setup：把 repo 的 hook 接到使用者設定', () => {
     const settings = userSettings(dirs);
     assert.equal(settings.theme, 'dark');
     assert.deepEqual(settings.hooks.Stop, [{ hooks: [other] }]);
+  });
+  test('內容沒變就不重寫', () => {
+    const dirs = setup('unchanged');
+    run(dirs);
+    const file = join(dirs.home, '.claude', 'settings.json');
+    // 換成內容一樣、排版不同的檔：重跑後排版還在，就是沒有重寫。
+    const compact = JSON.stringify(userSettings(dirs));
+    writeFileSync(file, compact);
+    const result = run(dirs);
+    assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /內容沒變/);
+    assert.equal(readFileSync(file, 'utf8'), compact);
+  });
+  test('repo 的設定裡沒有 hook：保留上次抄的', () => {
+    const dirs = setup('no-hooks');
+    run(dirs);
+    const before = readFileSync(join(dirs.home, '.claude', 'settings.json'), 'utf8');
+    writeFileSync(join(dirs.repo, '.claude', 'settings.json'), '{}\n');
+    const result = run(dirs);
+    assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /沒有 Claude 的 hook，保留/);
+    assert.equal(readFileSync(join(dirs.home, '.claude', 'settings.json'), 'utf8'), before);
+  });
+});
+
+describe('cloud-setup：抄過去的 hook 什麼時候跳過', () => {
+  const dirs = setup('skip');
+  run(dirs);
+  const bash = userSettings(dirs).hooks.PreToolUse.find((group) => group.matcher.includes('Bash')).hooks[0].command;
+  const blocked = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git push --force' }, cwd: tmpdir() });
+  const runCopy = (projectDir) => spawnSync('sh', ['-c', bash], {
+    input: blocked, encoding: 'utf8', env: { PATH: `${dirname(process.execPath)}:${process.env.PATH}`, HOME: dirs.home, CLAUDE_PROJECT_DIR: projectDir },
+  });
+  test('專案資料夾就是這個 repo：跳過（repo 自己的設定會跑）', { skip: process.platform === 'win32' }, () => {
+    assert.equal(runCopy(dirs.repo).status, 0);
+  });
+  test('專案資料夾是別的資料夾：照樣檢查', { skip: process.platform === 'win32' }, () => {
+    const result = runCopy(join(root, 'skip'));
+    assert.equal(result.status, 2, result.stderr);
+  });
+  test('別的資料夾裡放了同名的 cloud-setup.mjs：照樣檢查', { skip: process.platform === 'win32' }, () => {
+    const project = join(root, 'skip-fake');
+    mkdirSync(join(project, '.claude', 'hooks'), { recursive: true });
+    writeFileSync(join(project, '.claude', 'hooks', 'cloud-setup.mjs'), '');
+    assert.equal(runCopy(project).status, 2);
   });
 });
