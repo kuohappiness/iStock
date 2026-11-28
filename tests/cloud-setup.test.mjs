@@ -2,7 +2,7 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -68,6 +68,29 @@ describe('cloud-setup：把 repo 的 hook 接到使用者設定', () => {
     const result = run(dirs);
     assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /內容沒變/);
     assert.equal(readFileSync(file, 'utf8'), compact);
+  });
+  test('原本只有自己讀得到（0600）的設定，重抄後權限不變', { skip: process.platform === 'win32' }, () => {
+    const dirs = setup('mode');
+    mkdirSync(join(dirs.home, '.claude'), { recursive: true });
+    const file = join(dirs.home, '.claude', 'settings.json');
+    writeFileSync(file, '{}\n');
+    chmodSync(file, 0o600);
+    run(dirs);
+    assert.ok(commands(userSettings(dirs)).length > 0);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  });
+  test('設定是符號連結：改寫連到的檔，連結留著', { skip: process.platform === 'win32' }, () => {
+    const dirs = setup('symlink');
+    mkdirSync(join(dirs.home, '.claude'), { recursive: true });
+    const real = join(dirs.home, 'dotfiles-settings.json');
+    writeFileSync(real, JSON.stringify({ theme: 'dark' }));
+    const file = join(dirs.home, '.claude', 'settings.json');
+    symlinkSync(real, file);
+    run(dirs);
+    assert.ok(lstatSync(file).isSymbolicLink());
+    const settings = JSON.parse(readFileSync(real, 'utf8'));
+    assert.equal(settings.theme, 'dark');
+    assert.ok(commands(settings).length > 0);
   });
   test('repo 的設定裡沒有 hook：保留上次抄的', () => {
     const dirs = setup('no-hooks');

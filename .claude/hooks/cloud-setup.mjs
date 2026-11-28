@@ -10,7 +10,7 @@
 //   done
 // 任何一步出錯都只寫一句、照樣結束在 0：這支失敗會擋住討論串開場。
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -63,9 +63,12 @@ function installUserHooks() {
   const next = { ...user, hooks };
   if (JSON.stringify(next) === JSON.stringify(user)) return `repo 的 ${count} 個 Claude hook 已接在 ${file}，內容沒變`;
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
+  // 先寫暫存檔再改名，寫到一半不會留下壞掉的設定。設定是符號連結時改寫它連到的檔（連結留著），原本的權限（例如 0600）照舊。
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const temp = `${target}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(temp, file);
+  if (existsSync(target)) chmodSync(temp, statSync(target).mode & 0o777);
+  renameSync(temp, target);
   return `repo 的 ${count} 個 Claude hook 已接到 ${file}`;
 }
 
