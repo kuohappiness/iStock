@@ -22,6 +22,9 @@ const DIRECT = '：檔案只經過 git 提交，提交前的檢查才擋得到�
 const programName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|com)$/, '');
 /** --no-verify 與 git 接受的縮寫（--no-v 到 --no-verify；太短的縮寫 git 會說有歧義，擋了也無妨）。 */
 const isNoVerify = (word) => { const key = word.split('=')[0]; return key.length >= 6 && '--no-verify'.startsWith(key); };
+/** 不跑 hook、只讀的內建指令：參數裡的 --no-verify 只會是要找或要顯示的字。 */
+const NO_VERIFY_IS_TEXT = new Set(['log', 'grep', 'show', 'diff', 'tag', 'blame', 'shortlog', 'reflog', 'whatchanged', 'rev-list', 'describe', 'status', 'help',
+  'ls-files', 'ls-tree', 'cat-file', 'notes', 'range-diff', 'annotate']);
 /** 代表「整個資料夾」的 pathspec。 */
 const WHOLE_TREE = new Set(['.', './', ':/', ':', '*', ':(top)', ':/*', '.\\']);
 /** 請 Claude 自己修好再做一次的原因（repo 的設定、指令的寫法），不是請使用者動手；hookMessage 用它分開說明。 */
@@ -220,8 +223,9 @@ function inspectGit(words, state, report, gitDirHere = false) {
   const parsed = parseArgs(args, spec);
   const { has, positionals, flags } = parsed;
 
-  // 只看會跑 hook 的指令：git log --grep --no-verify 的 --no-verify 是要找的字，不是參數。
-  if (['commit', 'merge', 'pull', 'push', 'am', 'rebase', 'cherry-pick', 'revert'].includes(sub) && flags.some((flag) => isNoVerify(flag.raw))) {
+  // git log --grep --no-verify 這類只讀的內建指令，--no-verify 是要找的字，不是參數，放行。
+  // 其他的都擋，包括看不到內容的 alias（git ci --no-verify）與外掛的指令。
+  if (!NO_VERIFY_IS_TEXT.has(sub) && flags.some((flag) => isNoVerify(flag.raw))) {
     report(`不用 --no-verify 跳過 hook${HOOKS}`);
   }
 
@@ -247,10 +251,12 @@ function inspectGit(words, state, report, gitDirHere = false) {
     case 'reset':
       if (has('', 'hard')) report('git reset --hard 會丟掉其他 session 未提交的修改' + SHARED);
       break;
-    case 'clean':
-      // -n、--dry-run 只列出會刪的檔，不刪。
-      if (has('f', 'force') && !has('n', 'dry-run')) report('git clean -f 會刪掉其他 session 的新檔案' + SHARED);
+    case 'clean': {
+      // -n、--dry-run 只列出會刪的檔，不刪；git 照最後寫的算，後面又寫了 --no-dry-run 就會刪。
+      const dry = flags.filter((flag) => flag.short === 'n' || flag.long?.includes('dry-run') || /^--no-d/.test(flag.raw)).at(-1);
+      if (has('f', 'force') && !(dry && !/^--no-d/.test(dry.raw))) report('git clean -f 會刪掉其他 session 的新檔案' + SHARED);
       break;
+    }
     case 'checkout':
     case 'restore':
       if (positionals.some((path) => WHOLE_TREE.has(path))) report('不要一次還原整個資料夾，其他 session 可能有未提交的修改' + SHARED);
