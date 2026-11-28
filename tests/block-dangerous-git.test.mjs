@@ -377,6 +377,12 @@ describe('block-dangerous-git：保留字、time、轉手的指令疊在前面',
     assert.deepEqual(problems('echo do GIT_CONFIG_COUNT=1 git status'), []);
     assert.deepEqual(problems('echo time ! git push --force'), []);
   });
+  test('名字剛好是 JavaScript 物件內建的屬性：照一般的名字看，不出錯', () => {
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      assert.deepEqual(problems(`git ${name} x`), []);
+      assert.deepEqual(problems(`${name} git status`), []);
+    }
+  });
 });
 
 describe('block-dangerous-git：$(( 開頭的指令替換', () => {

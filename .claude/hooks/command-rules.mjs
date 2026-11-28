@@ -219,7 +219,8 @@ function inspectGit(words, state, report, gitDirHere = false) {
   }
   const sub = (words[i] ?? '').toLowerCase();
   const args = words.slice(i + 1);
-  const spec = SPECS[sub === 'stage' ? 'add' : sub];
+  const key = sub === 'stage' ? 'add' : sub;
+  const spec = Object.hasOwn(SPECS, key) ? SPECS[key] : undefined;
   const parsed = parseArgs(args, spec);
   const { has, positionals, flags } = parsed;
 
@@ -410,7 +411,7 @@ function inspectGitConfigWrites(program, args, redirects, report) {
   const inPlace = { sed: /^-([a-z]*i|-in-place)/, perl: /^-[a-z]*i/ };
   if (anyArg.includes(program) && args.some((word) => GIT_CONFIG_FILE.test(word))) return report(message);
   if (lastArg.includes(program) && GIT_CONFIG_FILE.test(positionals.at(-1) ?? '')) return report(message);
-  if (inPlace[program] && args.some((word) => inPlace[program].test(word)) && args.some((word) => GIT_CONFIG_FILE.test(word))) return report(message);
+  if (Object.hasOwn(inPlace, program) && args.some((word) => inPlace[program].test(word)) && args.some((word) => GIT_CONFIG_FILE.test(word))) return report(message);
   if (program === 'dd' && args.some((word) => /^of=/.test(word) && GIT_CONFIG_FILE.test(word.slice(3)))) return report(message);
   return undefined;
 }
@@ -509,7 +510,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
     } else if (name === 'xargs') {
       while (j < list.length && list[j].startsWith('-')) j += /^(-[IinLPdEsa]|--(max-args|max-lines|max-procs|max-chars|delimiter|eof|arg-file|process-slot-var))$/.test(list[j]) ? 2 : 1;
-    } else if (PREFIX_WRAPPERS[name]) {
+    } else if (Object.hasOwn(PREFIX_WRAPPERS, name)) {
       const { value, skip = 0 } = PREFIX_WRAPPERS[name];
       let gotValue = false;
       while (j < list.length && list[j].startsWith('-')) {
