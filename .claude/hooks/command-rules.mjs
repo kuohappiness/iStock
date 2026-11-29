@@ -410,8 +410,8 @@ function inspectGhText(words, state, report) {
     if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
     state.reads?.push({ name, command: state.command });
     try {
-      const text = readSent(path);
-      if (text === undefined) report(NOT_REGULAR(name)); else texts.push([name, text]);
+      const read = readSent(path, name);
+      if (read.problem) report(read.problem); else texts.push([name, read.text]);
     } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
   };
   const args = words.slice(2);
@@ -483,9 +483,9 @@ function inspectGh(words, state, report) {
       if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${file} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
       state.reads?.push({ name: file, command: state.command });
       try {
-        const read = readSent(path);
-        if (read === undefined) return report(selfFix(NOT_REGULAR(file)));
-        text += read;
+        const read = readSent(path, file);
+        if (read.problem) return report(selfFix(read.problem));
+        text += read.text;
       } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
@@ -857,12 +857,20 @@ function stdinText(command) {
 
 /** 讀標準輸入的檔名：和 - 一樣。 */
 const STDIN_FILE = /^\/dev\/(stdin|fd\/0)$|^\/proc\/[^/]+\/fd\/0$/;
-/** gh 要讀來送出的檔：一般的檔才讀，回傳內容；裝置、管線、資料夾（/dev/fd/3、連到 /dev/stdin 的連結）回傳 undefined。讀不到時丟出錯誤。 */
-function readSent(path) {
-  if (!statSync(path).isFile()) return undefined;
-  return readFileSync(path, 'utf8');
+/**
+ * gh 要讀來送出的檔：回傳 { text }，看不到內容時回傳 { problem }；讀不到時丟出錯誤。
+ * 只讀一般的檔：裝置、管線、資料夾（/dev/fd/3、連到 /dev/stdin 的連結）執行時才知道內容。
+ * 只認 UTF-8：UTF-16 這類照 UTF-8 讀是亂碼，偵測器比對不到，gh 卻照位元組送出。
+ */
+function readSent(path, name) {
+  if (!statSync(path).isFile()) return { problem: `gh 要送出的 ${name} 不是一般的檔（裝置、管線或資料夾），內容執行時才知道，沒辦法做外流檢查：把內容寫進一般的檔再送` };
+  const bytes = readFileSync(path);
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!text.includes('\0')) return { text };
+  } catch { /* 不是 UTF-8 */ }
+  return { problem: `gh 要送出的 ${name} 不是 UTF-8 的文字（例如 UTF-16），偵測器看不懂，沒辦法做外流檢查：存成 UTF-8 再送` };
 }
-const NOT_REGULAR = (name) => `gh 要送出的 ${name} 不是一般的檔（裝置、管線或資料夾），內容執行時才知道，沒辦法做外流檢查：把內容寫進一般的檔再送`;
 
 /** 會展開的輸入（沒加引號的 heredoc、here-string）裡看不到內容的部分：變數、指令替換、反引號；\$、\` 是跳脫，不算。 */
 const liveHidden = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{(0-9@*#?!$-]|`/.test(text.replace(/\\[\\$`]/g, ''));

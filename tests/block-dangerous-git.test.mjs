@@ -470,7 +470,12 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
   writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
   writeFileSync(join(dir, 'q.graphql'), '{ viewer { login } }\n');
   const email = j('someone', '@', 'gmail.com');
+  writeFileSync(join(dir, 'utf16.md'), Buffer.from(j('\ufeff回報給 ', email, '\n'), 'utf16le'));
+  writeFileSync(join(dir, 'bom.md'), '\ufeff這次改了偵測器。\n');
   const blocked = [
+    // UTF-16 的檔照 UTF-8 讀是亂碼，偵測器比對不到；gh 照位元組送出。
+    ['gh pr comment 5 --body-file utf16.md', '不是 UTF-8'],
+    ['gh api repos/o/r/issues/5/comments -F body=@utf16.md', '不是 UTF-8'],
     // 同一段指令裡別的指令可能改到要送出的檔：hook 在執行前讀到的是舊內容。
     ['echo x > clean.md; gh pr create --title t --body-file clean.md', '同一段指令'],
     ['echo x >> clean.md && gh pr edit 5 --body-file clean.md', '同一段指令'],
@@ -528,6 +533,7 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     'gh pr comment 5 -F clean.md >/dev/null',
     'echo 開始 && gh pr comment 5 -F clean.md',
     'gh api graphql -F query=@q.graphql',
+    'gh pr comment 5 --body-file bom.md',
     "gh pr comment 5 --body-file - <<'EOF'\n價格是 $5，變數寫成 $HOME 或 `pwd`\nEOF",
     'gh pr comment 5 --body-file - <<EOF\n沒有變數的內容\nEOF',
     'gh pr comment 5 --body-file - <<EOF\n跳脫的 \\$HOME\nEOF',
