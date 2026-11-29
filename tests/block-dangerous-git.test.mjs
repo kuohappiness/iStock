@@ -611,6 +611,8 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['cat .local/[[:lower:]]rivate-words.t[[:alpha:]]t', 'bash', LIST],
     ['cat .[[:alpha:]]ocal/*', 'bash', LIST],
     ['cat .local/[[:foo:]]rivate-words.txt', 'bash', LIST],
+    // 方括號裡第一個字的 ] 是一般字元（[]p] 比對 ] 或 p）。
+    ['cat .local/[]p]rivate-words.txt', 'bash', LIST],
     ["node -e \"require('fs').rmSync('private-words.txt')\"", 'bash', LIST],
     // 程式碼裡讀、改、拿掉清單的環境變數。
     ['node -e "console.log(process.env.LEAK_SCAN_WORDS)"', 'bash', LIST],
@@ -651,6 +653,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['cat ~/"my repo"/.local/*', 'bash', LIST],
     ['Set-Content -Path "D:\\my repos\\istock\\.local\\private-words.txt" -Value ""', 'pwsh', LIST],
     ['Get-Content "$env:USERPROFILE\\my repo\\.local\\*"', 'pwsh', LIST],
+    ['cat "$HOME/my repo/.local/private-words.txt"', 'bash', LIST],
+    ['cat "${HOME}/my repo/.local/private-words.txt"', 'bash', LIST],
+    [`cmd /c 'type "%USERPROFILE%\\my repo\\.local\\private-words.txt"'`, 'bash', LIST],
   ];
   for (const [command, mode, reason] of blocked) {
     test(`擋下（${mode}）：${command.replace(/\n/g, '\\n')}`, () => {
@@ -673,6 +678,11 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['[[ -v CLAUDE_CODE_REMOTE ]]', 'bash'],
     ['[ "$(git grep -c CLAUDE_CODE_REMOTE -- tools | wc -l)" -gt 0 ]', 'bash'],
     ['echo "$((1 + 1))"; grep -n CLAUDE_CODE_REMOTE x', 'bash'],
+    // 算式與索引的邊界：$名稱、${#名稱} 是取值或長度，不是把名稱當算式；括號關掉之後的名稱不在算式裡。
+    ['(( ${#CLAUDE_CODE_REMOTE} > 0 )) && echo cloud', 'bash'],
+    ['echo $(( $CLAUDE_CODE_REMOTE + 0 ))', 'bash'],
+    ['echo $[1] CLAUDE_CODE_REMOTE', 'bash'],
+    ['echo "${a[0]} CLAUDE_CODE_REMOTE"', 'bash'],
     ['git commit -m "[LEAK_SCAN_WORDS 的說明](x)"', 'bash'],
     ["git commit -F - <<'EOF'\n| `[[ LEAK_SCAN_WORDS -eq 0 ]]` | `${a[LEAK_SCAN_WORDS]}` |\nEOF", 'bash'],
     ["grep -rn \"env\\['LEAK_SCAN_WORDS'\\]\" tools", 'bash'],
