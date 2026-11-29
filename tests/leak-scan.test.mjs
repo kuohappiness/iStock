@@ -3,7 +3,7 @@
 // 這個檔本身也會被提交前的檢查掃到：像金鑰、身分證字號、email、路徑的字串一律在執行時才組出來（j(...)），不寫成字面。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -25,6 +25,20 @@ const VALID_ID = j('A1', '23456789');
 const INVALID_ID = j('A1', '23456788');
 /** 看起來像隨機金鑰的 44 字 base64：用固定的算式做出 33 個位元組，每次一樣。 */
 const RANDOM = Buffer.from(Array.from({ length: 33 }, (_, at) => (at * 97 + 13) % 256)).toString('base64');
+
+describe('直接執行', () => {
+  // repo 所在的路徑經過符號連結（或 Windows 的連接點）時，node 用真正的路徑載入，process.argv[1] 卻是連結的路徑。
+  test('經過符號連結執行也會檢查，不會什麼都不做就通過', { skip: process.platform === 'win32' }, () => {
+    const dir = tempDir();
+    const link = join(dir, 'repo-link');
+    symlinkSync(REPO, link);
+    const message = join(dir, 'msg.txt');
+    writeFileSync(message, j('回報給 someone', '@', 'gmail.com\n'));
+    const run = spawnSync(process.execPath, [join(link, 'tools', 'leak-scan.mjs'), '--commit-msg', message], { cwd: link, encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /外流檢查沒通過/);
+  });
+});
 
 describe('規則：擋下', () => {
   const cases = [
