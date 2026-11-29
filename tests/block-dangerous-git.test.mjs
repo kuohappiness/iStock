@@ -119,6 +119,11 @@ const BLOCKED_BASH = [
   ['env -vC /tmp git push -f', 'force push'],
   ['X[0]=1 git push -f', 'force push'],
   ['X[0]+=1 Y=2 git push -f', 'force push'],
+  // 索引可以有引號與反斜線（bash 照樣當成變數設定）。
+  ['X["0"]=1 git push -f', 'force push'],
+  ["m['k']=v git commit --no-verify -m x", '--no-verify'],
+  ['X[\\0]=1 git push -f', 'force push'],
+  ['X["a b"]=1 git push -f', 'force push'],
   // env、sudo 收到的是展開大括號之後的字：X{,}=1 是兩個 X=1，後面才是要執行的指令。
   ['env X{,}=1 git push -f', 'force push'],
   ['sudo {X,Y}=1 git push -f', 'force push'],

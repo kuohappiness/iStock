@@ -85,9 +85,10 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       cmd.redirects.push({ op: cmd.expect, target: w.text });
       cmd.expect = null;
     } else if (mode === 'bash' && prefixLength(cmd.words) === cmd.words.length) {
-      // 陣列元素的設定（X[0]=…）也算：設不成功時 bash 只印錯誤，後面的指令照樣執行。
-      const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=/.exec(w.text);
-      if (match && match[0].length <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
+      // 陣列元素的設定（X[0]=…）也算：設不成功時 bash 只印錯誤，後面的指令照樣執行。索引可以有引號與反斜線（X["0"]=、X['k']=、X[\0]=），
+      // 名稱與 [ 沒有引號就算；沒有索引時名稱與 = 都要沒有引號（"X"=1、X"=1" 是指令）。
+      const match = /^([A-Za-z_][A-Za-z0-9_]*)(\[.*?\])?\+?=/.exec(w.text);
+      if (match && (match[2] ? match[1].length + 1 : match[0].length) <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
       else cmd.words.push(w.text);
       if (w.text === 'esac' && w.quotedAt === Infinity && cases > 0) { cases--; inPattern = false; }
     } else {

@@ -84,6 +84,11 @@ const NEW = [
   ['function f (', (f) => `function f (\n${f}\n)\nf`, () => true, true],
   ['A+=1', (f) => `A+=1 ${f}`, simple, true],
   ['arr[0]=1 之後', (f) => `arr[0]=1\n${f}`, () => true, true],
+  ['arr[0]=1', (f) => `arr[0]=1 ${f}`, simple, true],
+  ['arr["0"]=1', (f) => `arr["0"]=1 ${f}`, simple, true],
+  ["arr['k']+=1", (f) => `arr['k']+=1 ${f}`, simple, true],
+  ['arr[\\0]=1', (f) => `arr[\\0]=1 ${f}`, simple, true],
+  ['arr["a b"]=1', (f) => `arr["a b"]=1 ${f}`, simple, true],
   // case
   ['case 同行', (f) => `case x in x) ${f} ;; esac`, one, true],
   ['case (x)', (f) => `case x in (x)\n${f}\n;; esac`, () => true, true],
