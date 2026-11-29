@@ -74,7 +74,9 @@ describe('guard-tools：私人字詞清單', () => {
     assert.notDeepEqual(call('mcp__github__create_pull_request', { title: 't' }, broken), []);
   });
   test('只讀的工具不找清單', () => {
-    assert.deepEqual(call('mcp__github__get_me', {}, () => { throw new Error('不該找清單'); }), []);
+    for (const tool of ['get_me', 'list_commits', 'search_code', 'issue_read', 'pull_request_read', 'actions_get', 'actions_list']) {
+      assert.deepEqual(call(`mcp__github__${tool}`, {}, () => { throw new Error('不該找清單'); }), [], tool);
+    }
   });
 });
 

@@ -11,8 +11,8 @@ import { MISSING_WORDS_BLOCK, describe, loadWords, scanText, wordsProblem } from
 
 const HOOKS = '：提交前的檢查沒通過就修到通過，跳過或關掉它，等於讓金鑰、個人資訊直接進公開的 repo';
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-/** 只讀的 GitHub 工具名稱開頭。 */
-const READ_ONLY = /^(get|list|search|read|download)_/;
+/** 只讀的 GitHub 工具：名稱開頭（get_me、list_commits）或結尾（issue_read、actions_list）是讀取的動詞。 */
+const READ_ONLY = /^(get|list|search|read|download)_|_(get|list|search|read)$/;
 /** 會在 GitHub 上直接寫檔或建 commit 的工具：名稱裡有這些字就擋（新出的工具也涵蓋）。 */
 const WRITES_FILES = /(^|_)(files?|gists?|commits?|blobs?|trees?|uploads?|contents?)(_|$)/;
 const WORD_LIST = /(^|[\\/])\.local[\\/]+private-words\.(?:txt|env)$/i;
