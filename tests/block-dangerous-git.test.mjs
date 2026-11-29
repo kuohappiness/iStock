@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkRepoHooks, findProblems, hookMessage } from '../.claude/hooks/command-rules.mjs';
@@ -539,6 +539,12 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
   for (const command of allowed) {
     test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
   }
+  test('擋下：cd 到不知道的資料夾之後，graphql 的查詢檔', () => {
+    // 從 hook 自己的資料夾算的相對路徑剛好指到一個只讀的查詢：照那裡讀，會把那個資料夾裡的 mutation 當成只讀放行。
+    const query = relative(process.cwd(), join(dir, 'q.graphql'));
+    const found = problems(`cd "$X" && gh api graphql -F query=@${query}`, 'bash', dir);
+    assert.ok(found.some((reason) => reason.includes('不知道的資料夾')), found.join(' / ') || '放行');
+  });
   // 連到裝置的檔（例如連到 /dev/stdin）讀到的不是送出的內容。測試連到 /dev/null，不會卡在讀輸入。
   test('擋下：--body-file 是連到裝置的符號連結', { skip: process.platform === 'win32' }, () => {
     symlinkSync('/dev/null', join(dir, 'device.md'));

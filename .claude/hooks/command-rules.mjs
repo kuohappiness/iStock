@@ -479,10 +479,11 @@ function inspectGh(words, state, report) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
       if (file === '-' || STDIN_FILE.test(file)) { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
-      if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
+      const path = unknownText(file) ? undefined : joinDir(state.cwd, file);
+      if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${file} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
       state.reads?.push({ name: file, command: state.command });
       try {
-        const read = readSent(state.cwd ? resolve(state.cwd, file) : file);
+        const read = readSent(path);
         if (read === undefined) return report(selfFix(NOT_REGULAR(file)));
         text += read;
       } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
