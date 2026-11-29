@@ -725,18 +725,17 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     test(`放行（${mode}）：${command}`, () => assert.deepEqual(problems(command, mode, dir), []));
   }
   // 換掉變數的值，不是只有「名稱=值」：在真的 bash 裡，這些寫法換掉值、讓子程式看不到它（X[0]=v、mapfile、coproc 把它變成陣列），
-  // 經由別名改到它（declare -n r=X、r=X 之後的 ${!r}），或把值當成算式算（$((X))、[[ X -eq 0 ]]、let y=X+1：錯誤訊息印出值）。
+  // 經由別名改到它（declare -n r=X），或把值當成算式算（$((X))、[[ X -eq 0 ]]、let y=X+1、declare -i n=X：錯誤訊息印出值）。
   // X 換成清單的兩個環境變數要擋；換成 FOO 要放行，確認擋的是名稱，不是寫法本身。
   const SETTERS = [
-    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'r=X',
+    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'local -n r=X',
     'read X <<< v', 'read -r -a X', 'read -raX', "read 'X[0]'", 'read {X,a}', 'mapfile -t X < f', 'readarray X < f', 'getopts ab X',
     "printf -v X '%s' v", 'printf -vX v', 'wait -n -p X', 'let X=1', 'let "X++"', 'let y=X+1',
     'for X in v; do git commit -m x; done', 'select X in v; do :; done', 'for ((X=0; X<1; X++)); do :; done',
     '(( X = 1 ))', 'echo $((X))', 'echo $(( X + 1 ))', '[[ X -eq 0 ]]', 'echo ${a[X]}', 'coproc X { :; }',
     "bash -c 'read X <<< v; git commit -m x'",
-    // 第 2 輪：算式跨過 ] 與換行、[[ ]] 的右邊、位移、迴圈與 set -- 的值是名稱（之後的 ${!r}、${!1} 讀到值）、會展開的 heredoc。
-    '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"',
-    'for r in X; do echo "${!r}"; done', 'set -- X', 'cat <<EOF\n${a[X]}\nEOF',
+    // 第 2 輪：算式跨過 ] 與換行、[[ ]] 的右邊、位移、會展開的 heredoc。
+    '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"', 'cat <<EOF\n${a[X]}\nEOF',
   ];
   for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
     test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {
@@ -748,6 +747,20 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     const wordList = (problem) => [GONE, SHOWN, LIST].some((reason) => problem.includes(reason));
     const blockedForms = SETTERS.map((template) => template.replaceAll('X', 'FOO')).filter((command) => problems(command, 'bash', dir).some(wordList));
     assert.deepEqual(blockedForms, []);
+  });
+  test('間接取值（${!r}）：看不出取的是哪個變數，請 Claude 直接寫出名稱；值只是名稱的設定放行', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const name of ['LEAK_SCAN_WORDS', 'FOO']) {
+      for (const command of [`r=${name}; echo "\${!r}"`, `for r in ${name}; do echo "\${!r}"; done`, `set -- ${name}; echo "\${!1}"`, `echo "\${!r:-x}"`, `cat <<EOF\n\${!r}\nEOF`]) {
+        const text = message(command);
+        assert.match(text, /間接取值/, command);
+        assert.doesNotMatch(text, /請使用者自己在終端機執行/, command);
+      }
+    }
+    for (const command of ['NAME=LEAK_SCAN_WORDS; grep -rn "$NAME" docs', 'for name in LEAK_SCAN_WORDS CLAUDE_CODE_REMOTE; do grep -c "$name" docs/x.md; done',
+      'export GREP_PATTERN=LEAK_SCAN_WORDS', 'echo "${!BASH*}" "${!arr[@]}" "${!arr[*]}" "${!pre@}"']) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
   });
   test('誤擋時的訊息附上 Claude 自己改寫的方法', () => {
     const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));

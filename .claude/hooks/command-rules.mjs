@@ -18,8 +18,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
-  WORD_BRACES, WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, WORD_LIST, assignProblem, builtinProblem, codeProblems, isEnvironFile, isWordsVar,
-  scriptProblems, touchesWordList, usesInArithmetic, usesSecretValue,
+  WORD_BRACES, WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, WORD_INDIRECT, WORD_LIST, assignProblem, builtinProblem, codeProblems, isEnvironFile,
+  isWordsVar, scriptProblems, touchesWordList, usesInArithmetic, usesIndirect, usesSecretValue,
 } from './word-list-rules.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
@@ -45,6 +45,7 @@ const withHint = (reason, hint) => { HINTS.set(reason, hint); return reason; };
 for (const [reason, hint] of WORD_HINTS) withHint(reason, hint);
 selfFix(WORD_GLOB_CWD);
 selfFix(WORD_BRACES);
+selfFix(WORD_INDIRECT);
 const CODE_TEXT ='（在直譯器的程式碼裡比對到）';
 const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，是整串比對程式碼文字找到的：那段 git 指令如果只是字串、測試名稱或給腳本的參數，不會被執行，就改寫那段文字（例如只比對名稱裡的一部分），不用請使用者動手；真的要執行它，才照上面請使用者執行。';
 /** 拆不開的指令：看不懂就不放行。 */
@@ -583,10 +584,10 @@ function inspectGitConfigWrites(program, args, redirects, report) {
 /** 變數設定：改 git 設定的擋下；回傳有沒有設 GIT_DIR、GIT_WORK_TREE。 */
 function inspectAssigns(assigns, report) {
   let gitDir = false;
-  for (const { name, value } of assigns) {
+  for (const { name } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
-    const problem = assignProblem(name, value);
+    const problem = assignProblem(name);
     if (problem) report(problem);
   }
   return gitDir;
@@ -788,6 +789,7 @@ function inspectWordList(command, words, assigns, env, cwd, mode, report) {
   for (const reason of new Set([...command.words, ...targets].map((word) => touchesWordList(word, cwd, mode)).filter(Boolean))) report(reason);
   if (texts.some(usesSecretValue) || [...command.words, ...targets].some(isEnvironFile) || env.print) report(WORD_ENV_SHOWN);
   if (mode === 'bash' && texts.some(usesInArithmetic)) report(WORD_LIST);
+  if (mode === 'bash' && texts.some(usesIndirect)) report(WORD_INDIRECT);
   if (env.clear || env.unset.some((name) => isWordsVar(name ?? '', mode))) report(WORD_ENV_GONE);
   const problem = words.length ? builtinProblem(programName(words[0]), words.slice(1), mode) : undefined;
   if (problem) report(problem);
