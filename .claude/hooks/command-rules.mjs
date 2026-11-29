@@ -381,10 +381,10 @@ const GH_FILE_FLAGS = new Set(['-F', '--body-file', '--input', '--notes-file']);
 const GH_TEXT_FLAGS = new Set(['-t', '--title', '-b', '--body', '-n', '--notes', '--subject', '--description']);
 const GH_API_TEXT_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
 /**
- * 看不到內容的文字：指令替換，或 $NAME、${NAME}、%NAME% 這類變數。拆開後分不出單引號裡的 $，
- * 所以單引號裡寫 $NAME 一樣擋，訊息請 Claude 改用 --body-file。
+ * 看不到內容的文字：指令替換，或 $NAME、${NAME}、$1、$@、$*、%NAME% 這類變數與參數。拆開後分不出單引號裡的 $，
+ * 所以單引號裡寫 $NAME、$5 一樣擋，訊息請 Claude 改用 --body-file。
  */
-const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{]|%[A-Za-z_]\w*%/.test(text);
+const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{0-9@*]|%[A-Za-z_]\w*%/.test(text);
 
 /**
  * gh 送上 GitHub 的文字：每個參數都過外流的偵測器，--body-file、-F key=@檔 這類讀檔再掃。

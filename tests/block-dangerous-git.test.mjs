@@ -498,6 +498,13 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['cat <<EOF | gh pr comment 5 -F -\n$MSG\nEOF', '標準輸入'],
     ['gh api repos/o/r/issues/5/comments -F body=@- <<EOF\n$MSG\nEOF', '標準輸入'],
     [j("printf '%s\\n' '回報給 ", email, "' | gh pr comment 5 -F -"), '會公開'],
+    // 位置參數與 $@、$*：和 $NAME 一樣執行時才知道內容。
+    ['gh pr create --title t --body "$1"', '變數'],
+    ['gh pr comment 5 -b "$@"', '變數'],
+    ['gh pr comment 5 --body="$*"', '變數'],
+    ['gh pr create --title "$2" --body x', '變數'],
+    ['gh api repos/o/r/issues -f title=t -f body="$1"', '變數'],
+    ['echo "$1" | gh pr comment 5 -F -', '變數'],
   ];
   for (const [command, keyword] of blocked) {
     test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
