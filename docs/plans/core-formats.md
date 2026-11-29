@@ -1,0 +1,626 @@
+# 核心格式草案：標準資料模型與模組說明書
+
+狀態：💡 草案，不是決定｜下一步：D-004 定案後補上「待 D-004」的地方；第 4 步的骨架用它跑過、量過速度，改好再寫成決定｜等誰：D-004
+
+來自：[產品願景與架構藍圖〈原子化模組架構〉](product-vision.md#4-原子化模組架構)、[〈待確認事項與下一步〉第 3 步](product-vision.md#8-待確認事項與下一步)
+
+藍圖第 4 節說，初始架構只要訂好兩件事：層與層之間的標準格式，以及每個模組的說明書。這份是兩者的第一版草案，外加第 5 節「行情來源不綁定單一券商」要的轉接器能力宣告。
+
+沒跑過的介面一定會改，所以這份不寫成決定。等第 4 步的骨架用它接上模擬行情與一家真的來源、量過切換個股的速度，再把改好的版本寫成決定。
+
+## 0. 先說明
+
+### 為什麼現在先寫草案
+
+- **不做**：骨架邊寫邊定格式。永豐、台新、模擬行情各自的欄位與單位（數量是張還是股、K 棒的時間標在開始還是結束、價格是文字還是小數）會直接流進畫面模組；之後接第二家來源或加新模組時，每個畫面都要跟著改，違反「換來源只換轉接器」。
+- **先寫草案**：骨架從第一行就照同一份格式寫，換來源、加模組都不動核心。代價是草案可能要改；用每種資料的版本號（1.7）與「骨架跑過才定案」處理，要改的只有還沒定案的草案。
+- 這一步和第 2 步技術選型同時進行（使用者 2026-11-30 同意）：格式的意思和程式語言無關，現在就能定；寫法跟著 D-004。
+
+### 這份定什麼、不定什麼
+
+| 現在定（意思） | 待 D-004 決定（寫法） |
+|---|---|
+| 每個欄位的意思、單位、必填與否 | 傳輸時的編碼（JSON 或二進位）、欄位名稱要不要縮寫 |
+| 價格、數量、金額都用整數；時間點用 epoch 微秒；交易日與 K 棒用交易所的時區 | 欄位型別用哪種語言寫 |
+| 商品代碼的寫法 | 傳輸方式 |
+| 轉接器的能力宣告、模組說明書的欄位與權限 | 模組的進入點、載入與隔離方式、說明書放哪個資料夾 |
+
+D-004 還在談。它目前的提案是：前後端都用 TypeScript、伺服器用 Node.js；欄位型別寫成前後端共用的 TypeScript 型別；WebSocket 只走控制訊息（JSON）與即時報價，裝置收不及時每檔只保留最新一筆；K 線歷史走另外的 HTTPS 請求，用固定欄位的二進位、可以取消；全市場快照放在裝置的記憶體裡，要帶資料時間。下面寫「D-004 的提案」的地方都是指這個，定案後改成連到 D-004。
+
+範例都用 JSON 寫，只為了好讀。代號全是自編的（`SIM` 這個模擬市場），價格是假的。
+
+## 1. 共同規則
+
+### 1.1 商品代碼
+
+寫成 `市場:代號`，例如 `TWSE:<上市股票的代號>`、`TPEX:<上櫃股票的代號>`、`SIM:A001`。
+
+| 市場代碼 | 市場 | 時區 | 幣別 |
+|---|---|---|---|
+| `TWSE` | 臺灣證券交易所（上市） | Asia/Taipei | TWD |
+| `TPEX` | 證券櫃檯買賣中心（上櫃） | Asia/Taipei | TWD |
+| `TAIFEX` | 臺灣期貨交易所（第一版不做） | Asia/Taipei | TWD |
+| `SIM` | 模擬行情，第 4 步的骨架用；規則照上市股票 | Asia/Taipei | TWD |
+
+- 代號照交易所的原樣保留，當成文字，不假設是 4 位數字：ETF、權證有 5、6 碼，也有帶英文字母的。
+- 加上市場的原因：之後接其他國家的市場時，同一串代號可能代表不同的東西；模擬行情放在自己的 `SIM` 市場，假資料永遠不會被當成真的股票。
+- 興櫃與其他市場，做那個模組時在表上加一列，核心不用改。
+- 💬 指數的代號兩家不一樣：永豐的加權指數是 `001` 這種，富果與 Nova 是 `IX0001` 這種。草案先定「指數也是商品，`kind` 是 `index`」，用哪一套代號等接上兩家時再定。
+
+### 1.2 價格用整數
+
+- 價格 = 實際價格 × 10 的「小數位數」次方，存成整數。小數位數（`priceDecimals`）每個商品各自宣告，台股的股票、ETF、指數都是 2。例：48.35 元存成 `4835`。
+- 為什麼：小數（浮點數）相加會有誤差，0.1 加 0.2 不會剛好等於 0.3；用整數比大小、判斷漲跌停、對升降單位都不會出錯。
+- 範圍：JavaScript 的一般數字能精確表示到 2 的 53 次方（約 9 千兆）以內的整數，台股價格乘 100 遠在範圍內，不需要特別的大整數型別（D-004 的提案也確認過）。
+- 換算：永豐的即時推播價格是文字（例如 `"48.35"`），直接換成整數，沒有誤差。永豐的快照、歷史 K 與 Nova 的價格是小數，轉接器四捨五入到小數位數，再檢查有沒有落在升降單位上；沒落在上面就記一筆警告，代表來源資料或換算有問題。
+- 沒有價格時（今天還沒成交、某一邊沒有掛單）就不放那個欄位，不用 0 代替：0 會被當成跌到 0 元。
+
+### 1.3 數量用股
+
+- 數量用整數，單位是最小的交易單位：股票是「股」，期貨、選擇權是「口」。一張幾股（`lotSize`）每個商品各自宣告，台股普通股是 1000；畫面要顯示「張」時再除。
+- 為什麼不用張：整股與零股能直接相加；其他國家的市場沒有「張」。
+- 換算：永豐的整股推播單位是張，轉接器乘上 `lotSize`；盤中零股的推播（`intraday_odd` 為真）本來就是股。Nova 的 `size` 單位，富果的型別定義沒寫，待實測。
+
+### 1.4 金額用元
+
+- 成交值、損益這類金額用整數，單位是幣別的最小單位，新台幣是元。之後加其他幣別時在市場表上寫它的最小單位（例如美元可能用分）。
+- 平均成本這種「每股多少錢」照 1.2 的價格規則。
+
+### 1.5 時間：絕對的時間點，加上交易所的時區
+
+- **時間點**（`ts` 這類欄位）：從 Unix epoch（1970-01-01 00:00 UTC）起算的微秒數（百萬分之一秒），整數。例：台北時間 2026-12-01 09:00:00 是 `1796086800000000`。
+- **交易日**（`tradingDay`）：交易所時區的日期，寫成 `YYYY-MM-DD`。
+- **顯示、切日、切 K 棒**：一律用那個市場的時區，台股是台北時間。裝置的時區設成哪裡都一樣：人在國外打開，開盤還是顯示 09:00。
+- 為什麼不直接存「台北時間的文字」：時間點不帶時區就沒有歧義，比先後、算間隔都不用換算；之後加其他時區的市場（例如有日光節約時間的美股）也不會亂。「用台北時間」的意思保留在交易日、K 棒的切法與顯示上。
+- 為什麼用微秒：Nova 的成交時間就是 epoch 微秒，永豐的推播時間也細到微秒；微秒到 2255 年都還在 2 的 53 次方以內。
+- 對照時發現的換算陷阱：
+  - 永豐的推播 `datetime` 是不帶時區的台北時間，轉接器要當成台北時間再換算。
+  - 永豐的歷史 K（`kbars`）的 `ts` 是「把台北時間當成 UTC 算出來的奈秒」，而且標的是 K 棒的**結束**時間：要減 8 小時、奈秒換成微秒，再減一根的長度，才是標準格式的開始時間。
+  - Nova 的 K 棒時間是帶 `+08:00` 的 ISO 文字（例如 `2026-12-01T09:00:00.000+08:00`），標的是開始時間。
+
+### 1.6 每筆資料的共同欄位
+
+每一筆標準資料都有下面這幾個欄位。核心只看這幾個欄位就能分送、快取、發現漏收，不必懂每種資料的內容；各類型自己的欄位接在後面。
+
+| 欄位 | 必填 | 意思 |
+|---|---|---|
+| `type` | 是 | 資料類型。核心的類型是 `instrument`、`instrumentDay`、`trade`、`book`、`bar`、`snapshot`、`sourceStatus`、`position`、`balance`；模組加的類型寫成 `模組 id/名稱`（2.9） |
+| `v` | 是 | 這個類型的格式版本，整數。草案期間都是 0，定案時改成 1 |
+| `instrument` | 帳務與來源狀態以外都要 | 商品代碼（1.1） |
+| `source` | 是 | 產生它的轉接器，例如 `sinopac`、`taishin-nova`、`sim`；核心自己算出來的（例如合成的 K 棒）寫 `core`。除錯與備援時看得出是哪一家的 |
+| `ts` | 是 | 這筆資料在來源端發生的時間點（1.5）；商品資料這種不是事件的，是資料的更新時間 |
+| `recvTs` | 否 | 伺服器收到的時間點。和 `ts` 相減就是來源的延遲，藍圖第 6 節的「持續量測」用得到 |
+| `seq` | 推播的資料要有 | 核心替每個訂閱編的流水號，從 1 開始每筆加 1。裝置發現跳號就知道中間少了幾筆，例如 iPhone 從背景切回來的時候 |
+
+資料分兩種，跳號時的處理不同：
+
+- **狀態**：每一筆都是完整的現況，新的一筆直接蓋掉舊的：`instrument`、`instrumentDay`、`book`、`snapshot`、還在形成中的 `bar`、`sourceStatus`、`position`、`balance`。裝置收不及時，中間的可以丟掉只送最新的一筆（D-004 的提案就是這樣做），跳號也不用補。
+- **事件**：每一筆都不能少，目前只有 `trade`（逐筆明細要一筆一筆列出來）。不能丟；真的漏了（例如斷線），裝置跳號後向伺服器補拿那一段的逐筆。
+
+快照、五檔的 `ts` 就是「資料時間」：畫面用它判斷資料多舊，例如超過幾秒沒更新就變灰。
+
+### 1.7 版本與相容
+
+- 加一個選填的欄位：`v` 不變，舊模組不認得就略過。
+- 改欄位的意思或單位、刪掉、改名：`v` 加 1；核心在過渡期同時提供新舊兩版，模組在說明書寫明要哪一版（第 4 節的 `requires`）。
+- 草案期間（`v` 是 0）可以直接改，不留舊版。
+
+### 1.8 試撮不算成交
+
+開盤、收盤前的「試撮」是交易所模擬配對出來的價格，不是真的成交。兩家都有標記：永豐是 `simtrade`；Nova 是 `isTrial`，而且不是試撮時乾脆不送這個欄位。標準格式在逐筆與五檔上用 `trial: true` 標出來；K 棒合成器、快照的成交價、到價提醒一律不用試撮的資料，要顯示試撮價的畫面自己選擇要不要看。
+
+## 2. 標準資料類型
+
+欄位表的「型別」：價格、股、元、時間點照第 1 節，都是整數；「文字」「真假」照字面；「列舉」是只能填列出來的幾個值之一；「清單」是一串同樣的東西。「永豐」「Nova」兩欄是轉接器從哪個欄位轉過來，對照的依據見文末〈對照的依據〉。
+
+### 2.1 商品 `instrument`
+
+不太變的基本資料。伺服器每天開盤前更新一次，裝置存一份。
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `symbol` | 文字 | 是 | 交易所的代號 | `code` | `symbol` |
+| `venue` | 文字 | 是 | 市場代碼（1.1） | `exchange`：`TSE` 轉 `TWSE`、`OTC` 轉 `TPEX` | `market`：`TSE` 轉 `TWSE`、`OTC` 轉 `TPEX` |
+| `name` | 文字 | 是 | 名稱 | `name` | `name` |
+| `kind` | 列舉 | 是 | `stock`、`etf`、`warrant`、`index`、`future`、`option`、`other` | 由 `security_type` 加 `category` 判斷，對照表待做 | 由 `securityType` 判斷，對照表待做 |
+| `currency` | 文字 | 是 | ISO 4217 的幣別代碼 | `currency` | `tradingCurrency` |
+| `priceDecimals` | 整數 | 是 | 價格的小數位數（1.2） | 依市場規則填，台股是 2 | 同左 |
+| `lotSize` | 整數 | 是 | 一張幾股（1.3） | `unit` | `boardLot` |
+| `tickRule` | 文字 | 是 | 升降單位規則的名稱，例如 `tw-stock`（上市櫃股票）、`tw-etf`（ETF）；規則本身是核心裡的一張表，骨架照交易所的規定填 | 依 `kind` 填 | 依 `kind` 填 |
+| `industry` | 文字 | 否 | 產業別代碼 | `category` | `industry` |
+
+```json
+{
+  "type": "instrument", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796085000000000,
+  "symbol": "A001", "venue": "SIM", "name": "模擬一號",
+  "kind": "stock", "currency": "TWD",
+  "priceDecimals": 2, "lotSize": 1000, "tickRule": "tw-stock"
+}
+```
+
+### 2.2 商品的當日資料 `instrumentDay`
+
+每天會變的：參考價、漲跌停、能不能當沖、是不是注意股或處置股。
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `tradingDay` | 文字 | 是 | 交易日 | `update_date` | `date` |
+| `referencePrice` | 價格 | 是 | 參考價，算漲跌的基準；除權息那天不等於昨天的收盤價 | `reference` | `referencePrice` |
+| `limitUp` | 價格 | 否 | 漲停價；沒有漲跌幅限制的商品不放 | `limit_up` | `limitUpPrice` |
+| `limitDown` | 價格 | 否 | 跌停價 | `limit_down` | `limitDownPrice` |
+| `dayTrade` | 列舉 | 否 | `both`（可以現股當沖）、`buyFirst`（只能先買後賣）、`none` | `day_trade`：`Yes`、`OnlyBuy`、`No` | `canDayTrade`、`canBuyDayTrade` |
+| `attention` | 真假 | 否 | 注意股 | `attention_flag` | `isAttention` |
+| `disposition` | 真假 | 否 | 處置股 | `disposition_level` 大於 0 | `isDisposition` |
+| `matchIntervalMin` | 整數 | 否 | 處置股幾分鐘撮合一次 | `disposition_match_interval_min` | `matchingInterval`，單位待實測 |
+| `suspended` | 真假 | 否 | 暫停交易 | `trading_suspended` | `securityStatus`，值待對照 |
+
+```json
+{
+  "type": "instrumentDay", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796085000000000,
+  "tradingDay": "2026-12-01",
+  "referencePrice": 4800, "limitUp": 5280, "limitDown": 4320,
+  "dayTrade": "both"
+}
+```
+
+### 2.3 逐筆成交 `trade`
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `price` | 價格 | 是 | 成交價 | `close`（文字） | `trades[].price` |
+| `size` | 股 | 是 | 這一筆的成交量 | `volume`（整股是張，零股是股） | `trades[].size`，單位待實測 |
+| `side` | 列舉 | 是 | `buy` 外盤（買方主動，成交在賣價）、`sell` 內盤、`unknown` 分不出來 | `tick_type`：整數，對到 `Buy`、`Sell`、`None`；哪個數字對哪個待實測 | 沒有這個欄位：成交價大於等於 `ask` 算 `buy`、小於等於 `bid` 算 `sell`，其餘 `unknown` |
+| `session` | 列舉 | 否 | `regular` 整股（不寫就是這個）、`oddlot` 盤中零股、`fixed` 盤後定價 | `intraday_odd` 為真是 `oddlot` | 訂閱時 `intradayOddLot` 為真，資料的 `type` 是 `ODDLOT` |
+| `cumVolume` | 股 | 否 | 今天到這一筆為止的總成交量 | `total_volume` | `total.tradeVolume` |
+| `cumTurnover` | 元 | 否 | 今天到這一筆為止的總成交值 | `total_amount` | `total.tradeValue` |
+| `cumBuyVolume` | 股 | 否 | 今天外盤成交的總量，算內外盤比用 | `bid_side_total_vol` 或 `ask_side_total_vol`，哪個是外盤待實測 | `total.tradeVolumeAtAsk` |
+| `cumSellVolume` | 股 | 否 | 今天內盤成交的總量 | 同上，另一個 | `total.tradeVolumeAtBid` |
+| `trial` | 真假 | 否 | 試撮（1.8） | `simtrade` | `isTrial` |
+| `srcSeq` | 文字 | 否 | 來源自己的序號，對帳用 | 沒有 | `trades[].serial` |
+
+- Nova 的一筆推播可能帶好幾筆成交（`trades` 是清單），轉接器拆成一筆一筆。
+- 永豐推播裡順便帶的開高低、均價、漲跌不放進逐筆，由核心維護在快照（2.6）。
+- 💬 富果的 SDK 有 `isReplaced`（這筆取代之前送過的某一筆）。標準格式要不要有「更正」，等實測看台股會不會出現再決定。
+
+```json
+{
+  "type": "trade", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796087099512345, "recvTs": 1796087099512801, "seq": 1024,
+  "price": 4835, "size": 3000, "side": "buy",
+  "cumVolume": 1520000, "cumTurnover": 73416000
+}
+```
+
+### 2.4 五檔 `book`
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `bids` | 清單 | 是 | 買方掛單，價格最高的在第一個；每一檔是 `{ "price": 價格, "size": 股 }` | `bid_price`（文字）、`bid_volume`（張） | `bids` |
+| `asks` | 清單 | 是 | 賣方掛單，價格最低的在第一個 | `ask_price`、`ask_volume` | `asks` |
+| `session` | 列舉 | 否 | 同逐筆 | `intraday_odd` | 同逐筆 |
+| `trial` | 真假 | 否 | 試撮的五檔 | `simtrade` | `isTrial` |
+
+- 每一筆都是完整的五檔，不是只送變化的部分。兩家送的都是完整的，裝置漏收一筆也不會錯亂。永豐的 `diff_bid_vol` 這類「和上一筆差多少」不放，要的畫面自己比。
+- 某一邊沒有掛單（例如漲停鎖住時沒有賣單），清單就比較短或是空的，不放 0。
+- 檔數不寫死：台股是 5 檔，其他市場可能更多。
+
+```json
+{
+  "type": "book", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796087099600000, "seq": 2048,
+  "bids": [
+    { "price": 4830, "size": 12000 }, { "price": 4825, "size": 30000 },
+    { "price": 4820, "size": 8000 }, { "price": 4815, "size": 21000 },
+    { "price": 4810, "size": 15000 }
+  ],
+  "asks": [
+    { "price": 4835, "size": 4000 }, { "price": 4840, "size": 26000 },
+    { "price": 4845, "size": 9000 }, { "price": 4850, "size": 40000 },
+    { "price": 4855, "size": 11000 }
+  ]
+}
+```
+
+### 2.5 K 棒 `bar`
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `interval` | 文字 | 是 | 週期，數字加單位：`m` 分、`d` 日、`w` 週、`mo` 月，例如 `1m`、`5m`、`90m`、`1d`、`1w`、`1mo` | 歷史 K 只有 `1m` | `timeframe`：`1`、`5`、`10`、`15`、`30`、`60`，歷史 K 另有 `D`、`W`、`M` |
+| `start` | 時間點 | 是 | 這一根的開始時間（1.5） | `ts` 是結束時間，換算見 1.5 | `date`（ISO 文字） |
+| `tradingDay` | 文字 | 是 | 交易日；週 K、月 K 是期間裡第一個交易日 | 由 `ts` 換算 | 由 `date` 取日期 |
+| `open`、`high`、`low`、`close` | 價格 | 是 | 開、高、低、收 | `Open`、`High`、`Low`、`Close`（小數） | `open`、`high`、`low`、`close` |
+| `volume` | 股 | 是 | 成交量 | `Volume`，單位待實測 | `volume`，單位待實測 |
+| `turnover` | 元 | 否 | 成交值 | `Amount` | 歷史 K 的 `turnover` |
+| `final` | 真假 | 是 | `true` 是已經收完的一根；`false` 是還在形成中，之後會再送同一個 `start` 的一筆蓋掉它 | 歷史 K 都是 `true` | 推播的最新一根是 `false` |
+| `adjusted` | 真假 | 否 | 是不是還原除權息的價格；不寫就是沒還原 | 沒有還原 | 歷史 K 的 `adjusted` 參數 |
+| `session` | 列舉 | 否 | 同逐筆；零股的 K 棒是另一條序列 | 沒有 | `type` 是 `ODDLOT` |
+
+K 棒的切法（藍圖原則 2：週期只是參數）：
+
+- 一根涵蓋「`start` 起、到 `start` 加一個週期為止，不含結束那一刻」，用交易所的時區切。分鐘 K 從開盤（09:00）起算：5 分 K 是 09:00、09:05……；60 分 K 是 09:00、10:00……，最後一根 13:00 到 13:30 只有半小時。
+- 日 K 以上的 `start` 是那一天（週 K、月 K 是期間第一個交易日）台北時間的 00:00。
+- 核心的 K 棒合成器從逐筆組出 1 分 K，其他分鐘週期都由 1 分 K 合併；來源給的其他週期只拿來補歷史。
+- 💬 13:30 收盤集合競價那一筆放進哪一根：照上面的切法它會自成一根 13:30 的 1 分 K。提議併進 13:29 那一根，一天剛好 270 根，5 分 K 的最後一根 13:25 到 13:30 也包含收盤。要先看兩家的 1 分 K 各怎麼放、平常用的看盤軟體怎麼畫，再定。
+
+```json
+{
+  "type": "bar", "v": 0, "instrument": "SIM:A001", "source": "core",
+  "ts": 1796087099512345, "seq": 77,
+  "interval": "5m", "start": 1796086800000000, "tradingDay": "2026-12-01",
+  "open": 4810, "high": 4840, "low": 4805, "close": 4835,
+  "volume": 1520000, "turnover": 73416000, "final": false
+}
+```
+
+### 2.6 快照 `snapshot`
+
+用在全市場排行，以及切換個股時的第一個畫面（藍圖第 6 節）。伺服器每幾秒刷新整個市場一次，正在看的那幾檔再用逐筆即時更新。
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `tradingDay` | 文字 | 是 | 交易日 | 由 `ts` 換算 | 回應裡的 `date` |
+| `referencePrice` | 價格 | 是 | 參考價；漲跌 = `last` − `referencePrice` | 沒有直接給：`close` − `change_price` | 沒有直接給：`closePrice` − `change` |
+| `last` | 價格 | 否 | 最近一筆成交價；今天還沒成交就不放 | `close` | `closePrice` |
+| `open`、`high`、`low` | 價格 | 否 | 今天的開、高、低 | `open`、`high`、`low` | `openPrice`、`highPrice`、`lowPrice` |
+| `volume` | 股 | 是 | 今天累計的成交量 | `total_volume`，單位待實測 | `tradeVolume`，單位待實測 |
+| `turnover` | 元 | 否 | 今天累計的成交值 | `total_amount` | `tradeValue` |
+| `bidPrice`、`bidSize` | 價格、股 | 否 | 最佳買價與量 | `buy_price`、`buy_volume` | 全市場快照沒有；個股的 `intraday/quote` 有 |
+| `askPrice`、`askSize` | 價格、股 | 否 | 最佳賣價與量 | `sell_price`、`sell_volume` | 同上 |
+
+- 漲跌、漲跌幅不放，由 `last` 和 `referencePrice` 現算：兩個欄位就不會對不起來，現算的成本也可以忽略。
+- 💬 永豐快照的 `ts` 是不是也是「把台北時間當成 UTC」：待實測。
+
+```json
+{
+  "type": "snapshot", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796087099512345, "seq": 3,
+  "tradingDay": "2026-12-01", "referencePrice": 4800,
+  "last": 4835, "open": 4810, "high": 4840, "low": 4805,
+  "volume": 1520000, "turnover": 73416000,
+  "bidPrice": 4830, "bidSize": 12000, "askPrice": 4835, "askSize": 4000
+}
+```
+
+### 2.7 來源狀態 `sourceStatus`
+
+畫面要知道資料是不是最新的：連線斷了要顯示出來，不能讓人以為價格只是沒動。
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `venue` | 文字 | 是 | 哪個市場 | 依連線 | 依連線 |
+| `state` | 列舉 | 是 | `connected` 連著、`reconnecting` 重連中、`down` 斷了 | 依連線事件 | 依連線事件 |
+| `phase` | 列舉 | 否 | 市場現在的階段：`preopen`、`openingAuction`、`continuous`、`closingAuction`、`closed` | `TwStockMarketPhase` | 由 `isTrial`、`isContinuous`、`isClose` 這類欄位推得，待對照 |
+| `usage` | 物件 | 否 | 目前用掉多少額度，名稱同第 3 節的 `quotas`，例如 `{ "subscriptions": 37 }` | `usage()` 有連線數與流量 | 待查 |
+
+```json
+{
+  "type": "sourceStatus", "v": 0, "source": "sim",
+  "ts": 1796086800000000,
+  "venue": "SIM", "state": "connected", "phase": "continuous",
+  "usage": { "subscriptions": 37 }
+}
+```
+
+### 2.8 帳務 `position`、`balance`
+
+先講安全規則：
+
+- 帳務只在帳戶本人自己安裝的那一份裡流動（[D-003](../decisions/D-003.md)），不和其他使用者分享，不寫進 log。
+- 標準格式裡沒有真的帳號。帳戶用 `accountRef` 代表，是安裝時自己取的代稱（例如 `acct-1`）；代稱對到真帳號的表只存在本機的加密保管處。這樣帳務資料就算出現在錯誤訊息裡，也不會洩漏帳號。
+- 只有說明書寫了 `account.read` 權限、使用者也同意的模組拿得到（第 4 節）。
+- 下單、委託、成交回報的格式這次不寫：下單放到最後做（藍圖第 3 節），到時候和 `order.place` 權限一起訂。
+
+庫存 `position`：
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `accountRef` | 文字 | 是 | 帳戶的代稱 | 本機的對照表 | 本機的對照表 |
+| `instrument` | 文字 | 是 | 商品代碼 | `code` | 待查 |
+| `kind` | 列舉 | 是 | `cash` 現股、`margin` 融資、`short` 融券 | `cond`：`Cash`、`MarginTrading`、`ShortSelling` | 待查 |
+| `quantity` | 股 | 是 | 目前的庫存，一律是正數，方向看 `kind` | `quantity`（查詢時指定 `Unit.Share` 就是股） | 待查 |
+| `avgPrice` | 價格 | 是 | 平均成本 | `price` | 待查 |
+| `prevQuantity` | 股 | 否 | 昨天的庫存 | `yd_quantity` | 待查 |
+| `unrealizedPnl` | 元 | 否 | 來源算的未實現損益；盤中即時的損益由核心用快照另外算 | `pnl` | 待查 |
+
+餘額 `balance`：
+
+| 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
+|---|---|---|---|---|---|
+| `accountRef` | 文字 | 是 | 帳戶的代稱 | 本機的對照表 | 本機的對照表 |
+| `currency` | 文字 | 是 | 幣別 | 新台幣 | 待查 |
+| `cash` | 元 | 是 | 交割帳戶的餘額 | `acc_balance` | 待查 |
+| `asOfDay` | 文字 | 否 | 餘額是哪一天的 | `date` | 待查 |
+
+```json
+{
+  "type": "position", "v": 0, "instrument": "SIM:A001", "source": "sim",
+  "ts": 1796085000000000,
+  "accountRef": "acct-1", "kind": "cash",
+  "quantity": 2000, "avgPrice": 4755, "prevQuantity": 2000
+}
+```
+
+```json
+{
+  "type": "balance", "v": 0, "source": "sim",
+  "ts": 1796085000000000,
+  "accountRef": "acct-1", "currency": "TWD", "cash": 250000, "asOfDay": "2026-12-01"
+}
+```
+
+### 2.9 模組加的資料類型，與預留的圖上標註
+
+- 模組可以加新的資料類型，名稱寫成 `模組 id/名稱`。例如藍圖第 4 節的「券商分點」，就是 `istock.brokerflow/branchFlow` 這樣的一個新類型，加上一個提供它的轉接器、一個顯示它的面板。
+- 新類型在說明書的 `provides.dataTypes` 宣告（第 4 節），每一筆都帶 1.6 的共同欄位。核心只看共同欄位來分送、快取，不讀其他內容，所以加新類型不用改核心。
+- **圖上標註（只預留位置，不展開）**：之後的「畫線與標註」模組（畫線、訊號點、買進點、賣出點、註記）分兩種來源：
+  - 運算算出來的標記（例如策略的買賣點）：用指標輸出的 `marker` 畫法（第 4 節），不另訂格式。
+  - 使用者自己畫的線與註記：這是使用者的資料，要跨裝置同步，屬於品質規範的[高風險範圍](../agents/quality.md#高風險範圍)「使用者資料的格式」，做那個模組時再訂。核心先保留 `annotation` 這個類型名稱給它。
+
+## 3. 轉接器的能力宣告
+
+藍圖第 5 節：每家來源宣告自己能做什麼、額度多少，核心依能力和剩餘的額度分派工作，一家斷線時切到另一家。轉接器也是模組，能力寫在說明書的 `provides.adapter`：
+
+| 欄位 | 意思 |
+|---|---|
+| `source` | 這個轉接器在 1.6 的 `source` 欄位裡的名字 |
+| `venues` | 能提供哪些市場 |
+| `quotas` | 幾個能力共用的額度，例如即時訂閱數（成交、五檔共用）、連線數。每一項寫 `max` 與 `scope`：`connection` 是每條連線各算，`login` 是同一組登入一起算 |
+| `capabilities` | 能力清單，名稱見下表；每一項可以寫它用掉哪個共用額度、每次用多少（`uses`；用量要執行時才知道的寫 `"reported"`）、自己的次數上限（`rate`：幾秒內幾次）、一次最多幾檔（`perRequest`），歷史資料另寫支援的週期（`intervals`）與最早到哪一天（`earliest`） |
+| `credentials` | 要使用者填哪些登入資料：只寫名稱、顯示的標題、哪些能力要用；**不寫值**，值存在本機的加密保管處 |
+
+| 能力名稱 | 意思 |
+|---|---|
+| `realtime.trade` | 即時逐筆 |
+| `realtime.book` | 即時五檔 |
+| `realtime.bar` | 即時 K 棒（永豐的 `KBar`、Nova 的 `candles`）；核心預設自己合成，這個只當備援 |
+| `snapshot.market` | 一次拿整個市場的快照 |
+| `snapshot.list` | 指定代號拿快照 |
+| `history.bar` | 歷史 K |
+| `history.trade` | 當天或以前的逐筆 |
+| `instrument.list` | 商品清單與當日資料 |
+| `account.read` | 讀帳務 |
+| `order.place` | 下單；第一版沒有，以後宣告了也預設關閉 |
+
+- 說明書裡的數字是照官方文件寫的預設值。文件互相矛盾（例如 Nova 的 300 或 1,000）或實測不同時，使用者的設定可以覆蓋；執行時以轉接器回報的為準（2.7 的 `usage`）。
+- 會隨使用情況變的額度（永豐的每日流量看近 30 天的成交金額），寫 `"reported": true`，由轉接器執行時回報。
+
+永豐的例子（數字照[藍圖第 5 節](product-vision.md#5-行情來源不綁定單一券商)，`scope` 待實測）：
+
+```json
+{
+  "manifest": 0,
+  "id": "istock.adapter-sinopac",
+  "name": "永豐行情",
+  "version": "0.1.0",
+  "core": ">=0 <1",
+  "runsOn": ["server"],
+  "activation": ["startup"],
+  "provides": {
+    "adapter": {
+      "source": "sinopac",
+      "venues": ["TWSE", "TPEX"],
+      "quotas": {
+        "subscriptions": { "max": 200, "scope": "login" },
+        "connections": { "max": 5, "scope": "login" },
+        "dailyBytes": { "reported": true }
+      },
+      "capabilities": [
+        { "name": "realtime.trade", "uses": { "subscriptions": 1 } },
+        { "name": "realtime.book", "uses": { "subscriptions": 1 } },
+        { "name": "snapshot.list", "perRequest": 500, "rate": { "count": 50, "perSeconds": 10 }, "uses": { "dailyBytes": "reported" } },
+        { "name": "history.bar", "intervals": ["1m"] },
+        { "name": "instrument.list" },
+        { "name": "account.read" }
+      ],
+      "credentials": [
+        { "name": "apiKey", "title": "API Key", "for": ["*"] },
+        { "name": "secretKey", "title": "Secret Key", "for": ["*"] }
+      ]
+    }
+  },
+  "permissions": ["network:<永豐 API 的主機，待查>", "credentials:apiKey", "credentials:secretKey"],
+  "entry": "待 D-004"
+}
+```
+
+台新 Nova 的寫法一樣；差別在 `credentials` 要身分證字號、登入密碼、憑證檔與憑證密碼（[藍圖〈第 1 步的查證結果〉](product-vision.md#第-1-步的查證結果2026-11-29)），所以安裝畫面要特別說明它們只存在本機。
+
+模擬行情的例子。它的額度可以在設定裡調小，用來測核心的分派、額度用完、斷線備援（第 5 節）：
+
+```json
+{
+  "manifest": 0,
+  "id": "istock.adapter-sim",
+  "name": "模擬行情",
+  "version": "0.1.0",
+  "core": ">=0 <1",
+  "runsOn": ["server"],
+  "activation": ["startup"],
+  "provides": {
+    "adapter": {
+      "source": "sim",
+      "venues": ["SIM"],
+      "quotas": {
+        "subscriptions": { "max": 20, "scope": "login" }
+      },
+      "capabilities": [
+        { "name": "realtime.trade", "uses": { "subscriptions": 1 } },
+        { "name": "realtime.book", "uses": { "subscriptions": 1 } },
+        { "name": "snapshot.market" },
+        { "name": "history.bar", "intervals": ["1m", "1d"], "earliest": "2024-01-01" },
+        { "name": "instrument.list" },
+        { "name": "account.read" }
+      ],
+      "credentials": []
+    },
+    "settings": [
+      { "id": "seed", "type": "integer", "default": 1, "scope": "user", "title": "亂數種子" },
+      { "id": "subscriptionLimit", "type": "integer", "default": 20, "scope": "user", "title": "模擬的訂閱上限" }
+    ]
+  },
+  "entry": "待 D-004"
+}
+```
+
+## 4. 模組說明書
+
+每個模組附一份說明書（藍圖原則 4），主程式讀說明書就知道它要什麼資料、提供什麼、要哪些權限、什麼時候載入。
+
+| 欄位 | 必填 | 意思 |
+|---|---|---|
+| `manifest` | 是 | 說明書格式的版本，草案是 0 |
+| `id` | 是 | 模組的唯一名稱：小寫英文、數字、`-`、`.`，例如 `istock.kline-chart`；內建模組用 `istock.` 開頭 |
+| `name` | 是 | 顯示的名稱 |
+| `version` | 是 | 模組自己的版本，寫成 `主.次.修`（semver） |
+| `description` | 否 | 一句話說它做什麼 |
+| `core` | 是 | 需要的核心格式版本範圍 |
+| `runsOn` | 是 | `device`（裝置上的網頁 App）、`server`（伺服器），或兩個都寫 |
+| `activation` | 是 | 什麼時候載入（原則 5「用到才載入」），清單，見下表 |
+| `requires` | 否 | 要讀的標準資料：每項寫 `type`、`v`、`mode`（`live` 即時、`history` 歷史、`snapshot` 快照）。要看哪一檔由面板的連動群組或使用者決定，不寫在這裡 |
+| `provides` | 是 | 提供什麼，見下表 |
+| `permissions` | 否 | 要的權限，見下表；沒寫的核心不給 |
+| `entry` | 是 | 程式的進入點，寫法待 D-004 |
+
+`provides` 裡的 `id` 是模組裡的名稱，全域的名稱是 `模組 id/名稱`，例如 `istock.indicator-macd/macd`。
+
+| `provides` 的項目 | 內容 |
+|---|---|
+| `panels` | 畫面模組的面板：`id`、`title`、`linkable`（會不會跟著連動群組切換個股，原則 7）、`devices`（適合 `desktop`、`tablet`、`phone` 哪些） |
+| `indicators` | 指標（原則 3，純計算）：`id`、`title`、`input`（通常是 `bar`）、`params`（每個參數的 `id`、`type`、`default`、`min`、`max`）、`outputs`（每條輸出的 `id`、`title`、建議的畫法 `plot`：`line`、`histogram`、`band`、`marker`，畫在哪裡 `place`：`overlay` 疊在主圖、`pane` 另開副圖）、`warmup`（要先有幾根 K 棒才算得出來，寫成參數的算式） |
+| `conditions` | 條件，選股掃描與到價提醒共用（原則 3）：`id`、`title`、`input`、`params`，輸出真假 |
+| `commands` | 指令：`id`、`title`、預設快捷鍵 `keys`（可省略） |
+| `settings` | 設定項：`id`、`type`、`default`、`title`、`scope`（`device` 每台裝置各自，例如版面；`user` 跟著使用者在裝置間同步，例如顏色） |
+| `dataTypes` | 新的資料類型（2.9）：`type`、`v`、欄位說明的連結 |
+| `adapter` | 轉接器的能力宣告（第 3 節） |
+
+`activation` 的寫法：
+
+| 寫法 | 什麼時候載入 |
+|---|---|
+| `panel:<面板 id>` | 使用者打開這個面板時 |
+| `indicator:<指標 id>`、`condition:<條件 id>` | 有圖表、掃描或提醒用到它時 |
+| `command:<指令 id>` | 使用者叫這個指令時 |
+| `dataType:<類型>` | 有人要這種資料時 |
+| `startup` | 一開始就載入；只給轉接器、到價提醒這種非一直開著不可的 |
+
+權限：
+
+| 權限 | 可以做什麼 | 怎麼給 |
+|---|---|---|
+| `account.read` | 讀自己的帳務（2.8） | 第一次啟用時問使用者 |
+| `order.place` | 下單 | 預設關閉，使用者在設定裡打開才給；每一筆都由核心跳出確認，模組不能略過，也不能代按 |
+| `notify.push` | 送推播到使用者的裝置 | 第一次啟用時問使用者 |
+| `network:<網域>` | 模組自己連外，只准連列出來的網域（例如轉接器連券商、FinLab 模組連 FinLab） | 第一次啟用時列出網域問使用者 |
+| `credentials:<名稱>` | 讀本機加密保管處裡指定的登入資料；只給轉接器 | 安裝轉接器時設定 |
+| `storage.device` | 在裝置上存資料（例如日 K 的快取） | 不問，設定頁看得到用量 |
+
+- 💡 同時能連外又能拿即時行情的模組，等於有能力把行情轉給別人，違反證交所的轉接規定（藍圖第 5 節）。草案先規定：轉接器以外的模組，`network` 權限和 `requires` 裡的即時行情不能同時要；真的需要時再談。
+- 指標拿到的 K 棒由核心先換成實際價格（小數），輸出也是小數：指標本來就是近似值；整數規則是給成交、五檔、K 棒這些數字必須對得起來的資料用的。
+- K 線圖要疊哪些指標由使用者在面板裡選，核心把指標的輸出交給它；K 線圖的說明書不必列出每個指標，模組之間也不直接呼叫（原則 6）。
+- D-004 的提案另外寫了：伺服器端的模組只收 repo 裡審過的；模組只能引用核心提供的 SDK；畫面模組的介面不綁框架，主程式給一塊畫面、模組自己畫。
+
+K 線圖（畫面模組）的例子：
+
+```json
+{
+  "manifest": 0,
+  "id": "istock.kline-chart",
+  "name": "K 線圖",
+  "version": "0.1.0",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:kline"],
+  "requires": [
+    { "type": "bar", "v": 0, "mode": "history" },
+    { "type": "bar", "v": 0, "mode": "live" },
+    { "type": "snapshot", "v": 0, "mode": "snapshot" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "kline", "title": "K 線圖", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ],
+    "commands": [
+      { "id": "next-interval", "title": "切換到下一個週期", "keys": "Alt+I" }
+    ],
+    "settings": [
+      { "id": "interval", "type": "interval", "default": "1d", "scope": "device", "title": "預設週期" },
+      { "id": "upColor", "type": "color", "default": "#e5484d", "scope": "user", "title": "上漲的顏色" }
+    ]
+  },
+  "entry": "待 D-004"
+}
+```
+
+MACD（運算模組）的例子：
+
+```json
+{
+  "manifest": 0,
+  "id": "istock.indicator-macd",
+  "name": "MACD",
+  "version": "0.1.0",
+  "core": ">=0 <1",
+  "runsOn": ["device", "server"],
+  "activation": ["indicator:macd"],
+  "requires": [
+    { "type": "bar", "v": 0, "mode": "history" }
+  ],
+  "provides": {
+    "indicators": [
+      {
+        "id": "macd", "title": "MACD", "input": "bar",
+        "params": [
+          { "id": "fast", "type": "integer", "default": 12, "min": 2, "max": 200 },
+          { "id": "slow", "type": "integer", "default": 26, "min": 2, "max": 400 },
+          { "id": "signal", "type": "integer", "default": 9, "min": 1, "max": 100 }
+        ],
+        "outputs": [
+          { "id": "dif", "title": "DIF", "plot": "line", "place": "pane" },
+          { "id": "macd", "title": "MACD", "plot": "line", "place": "pane" },
+          { "id": "osc", "title": "OSC", "plot": "histogram", "place": "pane" }
+        ],
+        "warmup": "slow + signal"
+      }
+    ]
+  },
+  "entry": "待 D-004"
+}
+```
+
+## 5. 模擬行情來源（第 4 步用）
+
+- 市場是 `SIM`，代號從 `A001` 起自編，名稱像「模擬一號」；規則照上市股票：2 位小數、一張 1000 股、`tw-stock` 的升降單位、漲跌停 10%。
+- 同一個種子產生一樣的資料（[backlog〈技術債〉](../backlog.md#技術債)的「測試資料用自編代號、固定種子的產生器」）。
+- 產生的格式和真的轉接器完全一樣，連試撮、漲跌停鎖住（五檔一邊是空的）、斷線（`sourceStatus`）都能模擬，畫面在雲端就能測這些情況，不用等券商的 API。
+- 額度可以調小（第 3 節的例子），測核心的分派與備援。
+
+## 6. 待 D-004 決定的寫法
+
+- **傳輸的編碼**：D-004 的提案是控制訊息用 JSON、K 線歷史用固定欄位的二進位。即時報價用 JSON 還是二進位，看那邊定案。💡 大批資料的排法草案：K 線歷史與全市場快照都「按欄排」，每個欄位一條數字陣列，先全部用 Float64（2 的 53 次方以內的整數都精確，和 JavaScript 的一般數字相同）。粗估全市場快照約 2,000 檔 × 10 欄 × 8 bytes，大約 160 KB；量過大小與速度，再決定要不要把價格改成比較小的整數型別、只送有變的列。
+- **欄位名稱**：草案用完整的英文小駝峰；傳輸時要不要縮短，量過再說。
+- **型別寫法**：D-004 的提案是前後端共用的 TypeScript 型別。要不要另外產生 JSON Schema，讓程式自動檢查說明書寫得對不對，待定。
+- **模組**：進入點怎麼寫、怎麼載入、重運算放在哪裡跑（例如裝置上的背景執行緒）、說明書放哪個資料夾（D-004 的提案是一個模組一個資料夾）、指標函式拿到什麼和回傳什麼。
+
+## 7. 對照的結果與待實測
+
+兩家都轉得出這份格式，要換算的地方都寫在各欄裡了。下面這些要等接上真的來源才知道，第 4 步在使用者的電腦上接真的帳戶時一起驗（[quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)）：
+
+1. 13:30 收盤那一筆放進哪一根 K 棒（2.5）。
+2. 永豐 `tick_type` 的數字對應；`bid_side_total_vol`、`ask_side_total_vol` 哪個是外盤（2.3）。
+3. 數量的單位：永豐歷史 K 的 `Volume`、快照的 `total_volume`；Nova 的 `size`、`volume`、`tradeVolume`（1.3）。
+4. 指數的代號用哪一套（1.1）。
+5. 永豐快照的 `ts` 的時區（2.6）。
+6. 富果 SDK 的 `isReplaced` 會不會出現在台股，要不要有「更正」（2.3）。
+7. Nova 的帳務欄位，這次沒讀到（2.8）。
+8. Nova 的 `matchingInterval` 單位、`securityStatus` 的值（2.2）。
+9. 各家訂閱上限是每條連線還是整組登入一起算（第 3 節）。
+
+## 對照的依據
+
+這次的環境連不上永豐與台新的官方文件網站，所以改讀兩邊官方發佈的程式套件裡附的型別定義。
+
+- **永豐 Shioaji**：PyPI 上的 [`shioaji`](https://pypi.org/project/shioaji/) 1.8.0 附的型別定義檔 `_core.pyi`：`TickSTKv1`、`BidAskSTKv1`、`Snapshot`、`KBars`、`StockInfo`、`StockPosition`、`AccountBalance`、`TwStockMarketPhase`；`kbars` 的說明寫著「ts marks the bar end」「Taiwan ts is Taipei local time as naive epoch ns」。
+- **台新 Nova**：Nova 的[行情文件](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/intro/)和富果的行情 API 是同一套路徑；搜尋摘錄裡 Nova 頁面的欄位（`bid`、`ask`、`price`、`size`、`volume`、`time`、`isTrial`）也和富果的一樣。所以改讀富果官方的 SDK：npm 的 [`@fugle/marketdata`](https://www.npmjs.com/package/@fugle/marketdata) 1.8.0 與 crates.io 的 [`fugle-marketdata-core`](https://crates.io/crates/fugle-marketdata-core) 0.9.0-rc.12 的型別定義。這是推論，接上 Nova 時要逐欄核對。
+- 以上依公開的套件整理，沒有登入任何券商，也沒有實測。
