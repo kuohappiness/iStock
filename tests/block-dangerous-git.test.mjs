@@ -525,6 +525,14 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ["[System.Environment]::SetEnvironmentVariable(\"CLAUDE_CODE_REMOTE\", '', 'Process')", 'pwsh', GONE],
     ['[Environment]::SetEnvironmentVariable($name, $null)', 'pwsh', GONE],
     ["pwsh -Command \"Remove-Item Env:LEAK_SCAN_WORDS\"", 'bash', GONE],
+    // 名稱的其他寫法：大括號、陣列的索引、逗號隔開的清單、算出來的名稱。
+    ['unset LEAK_SCAN_WORDS{,}', 'bash', GONE],
+    ["unset 'LEAK_SCAN_WORDS[0]'", 'bash', GONE],
+    ['env -u{LEAK_SCAN_WORDS,X} git commit -m x', 'bash', GONE],
+    ['Remove-Item Env:FOO,Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['[Environment]::SetEnvironmentVariable("LEAK_SCAN_" + "WORDS", $null)', 'pwsh', GONE],
+    // 大括號展開超過 64 個：看不懂就擋。
+    [`cat {${Array.from({ length: 70 }, (_, i) => `x${i}`).join(',')},.local/private-words.txt}`, 'bash', LIST],
     // 印出值：值帶著算雜湊的金鑰。
     ['printenv', 'bash', SHOWN],
     ['printenv LEAK_SCAN_WORDS', 'bash', SHOWN],
@@ -642,6 +650,8 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['export PATH="$HOME/bin:$PATH"', 'bash'],
     ['declare -a list', 'bash'],
     ['declare -F', 'bash'],
+    ['declare -p CLAUDE_CODE_REMOTE', 'bash'],
+    ['Remove-Item Env:FOO,Env:BAR', 'pwsh'],
     ['env FOO=1 node x.js', 'bash'],
     ['env -u FOO node x.js', 'bash'],
     ['printenv HOME', 'bash'],

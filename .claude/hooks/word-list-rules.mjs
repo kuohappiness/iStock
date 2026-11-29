@@ -45,9 +45,14 @@ const LIST_NAMES = ['private-words.txt', 'private-words.env'];
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
 
-/** bash 的大括號展開（a{b,c}d → abd、acd），最多展開 64 個；沒有逗號的大括號照原樣。 */
-function expandBraces(word, out = []) {
-  if (out.length >= 64) return out;
+const MAX_BRACES = 64;
+/** bash 的大括號展開（a{b,c}d → abd、acd）；沒有逗號的大括號照原樣。超過 64 個時回傳 undefined：呼叫端當成看不懂，擋下。 */
+function expandBraces(word) {
+  const out = expand(word, []);
+  return out.length > MAX_BRACES ? undefined : out;
+}
+function expand(word, out) {
+  if (out.length > MAX_BRACES) return out;
   let depth = 0;
   let open = -1;
   const commas = [];
@@ -58,7 +63,7 @@ function expandBraces(word, out = []) {
     else if (c === '}' && depth > 0 && --depth === 0) {
       if (commas.length) {
         const cuts = [open, ...commas, i];
-        for (let k = 0; k + 1 < cuts.length; k++) expandBraces(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1), out);
+        for (let k = 0; k + 1 < cuts.length; k++) expand(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1), out);
         return out;
       }
     }
@@ -136,7 +141,9 @@ function pathTouches(path, cwd, mode) {
  */
 export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || (/\s/.test(word) && !PATH_START.test(word))) return undefined;
-  const reasons = (mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
+  const paths = mode === 'bash' ? expandBraces(word) : [word];
+  if (!paths) return WORD_LIST;
+  const reasons = paths.map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
   return reasons.find((reason) => reason === WORD_LIST) ?? reasons.find(Boolean);
 }
 
@@ -149,10 +156,10 @@ export const usesSecretValue = (text) => typeof text === 'string' && SECRET_VALU
 /** 文字裡寫著清單的環境變數的名稱（前後不接著名稱用的字元）。 */
 const VAR_IN_TEXT = /(?<![A-Za-z0-9_])(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?![A-Za-z0-9_])/i;
 
-/** 一個字代表的變數名稱：bash 先展開大括號（X{,}），再去掉陣列的索引（X[0]）。 */
-const varNames = (word, mode) => (mode === 'bash' ? expandBraces(word) : [word]).map((name) => name.replace(/\[.*\]$/, ''));
-/** 這個字是清單的環境變數的名稱嗎。 */
-const isWordsVar = (word, mode) => typeof word === 'string' && varNames(word, mode).some((name) => WORDS_VARS.test(name));
+/** 一個字代表的變數名稱：bash 先展開大括號（X{,}），再去掉陣列的索引（X[0]）。展開太多個時回傳 undefined。 */
+const varNames = (word, mode) => (mode === 'bash' ? expandBraces(word) : [word])?.map((name) => name.replace(/\[.*\]$/, ''));
+/** 這個字是清單的環境變數的名稱嗎（pattern 預設兩個都算）；大括號展開太多個、看不出來時當成是。 */
+export const isWordsVar = (word, mode, pattern = WORDS_VARS) => typeof word === 'string' && (varNames(word, mode)?.some((name) => pattern.test(name)) ?? true);
 /** 選項後面直接接著名稱（read -aX、read -raX、printf -vX）。 */
 function attachedName(word, mode) {
   const letters = /^-[A-Za-z]+/.exec(word)?.[0] ?? '';
@@ -195,7 +202,8 @@ export function builtinProblem(program, args, mode) {
   const names = args.filter((word) => !/^[-+]/.test(word));
   const options = args.filter((word) => /^[-+]/.test(word)).join('');
   if (mode === 'pwsh') {
-    for (const word of [program, ...args]) {
+    // 逗號隔開的清單（Remove-Item Env:FOO,Env:LEAK_SCAN_WORDS）每一個都看。
+    for (const word of [program, ...args].flatMap((word) => word.split(','))) {
       const drive = /^env:[\\/]?(.*)$/i.exec(word);
       if (!drive) continue;
       const read = ENV_DRIVE_READS.has(program);
@@ -212,10 +220,13 @@ export function builtinProblem(program, args, mode) {
     return undefined;
   }
   if (setsWordsVar(program, args, mode)) return WORD_LIST;
-  if (program === 'unset' && names.some((word) => WORDS_VARS.test(word))) return WORD_ENV_GONE;
+  if (program === 'unset' && names.some((word) => isWordsVar(word, mode))) return WORD_ENV_GONE;
   if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(program)) {
-    // export -n、declare +x、local 不帶值：子程式就看不到；declare -p 名稱：印出值。帶 = 的設定由呼叫端擋。
-    if (names.some((word) => !word.includes('=') && WORDS_VARS.test(word))) return /p/.test(options) ? WORD_ENV_SHOWN : WORD_ENV_GONE;
+    // export -n、declare +x、local 不帶值：子程式就看不到；declare -p 名稱：印出值（CLAUDE_CODE_REMOTE 的值只是 true，不算）。
+    // 帶 = 的設定由呼叫端擋。
+    const bare = names.filter((word) => !word.includes('='));
+    if (/p/.test(options) && bare.some((word) => isWordsVar(word, mode, SECRET_VAR))) return WORD_ENV_SHOWN;
+    if (!/p/.test(options) && bare.some((word) => isWordsVar(word, mode))) return WORD_ENV_GONE;
     // 不寫名稱：列出變數與值（export、export -p、declare、declare -x、typeset -p）；declare -f、-F 只列函式。
     if (!names.length && ['export', 'declare', 'typeset'].includes(program) && !/[fF]/.test(options)) return WORD_ENV_SHOWN;
   }
@@ -245,7 +256,8 @@ function dotnetEnvProblems(text) {
   for (const match of String(text).matchAll(/\[\s*(?:System\s*\.\s*)?Environment\s*\]\s*::\s*(Get|Set)EnvironmentVariable(s?)\b\s*(?:\(([^)]*))?/gi)) {
     const get = match[1].toLowerCase() === 'get';
     if (match[2]) { if (get) problems.add(WORD_ENV_SHOWN); continue; }
-    const name = /^\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1/.exec(match[3] ?? '')?.[2];
+    // 第一個參數是寫死的字串，後面直接接 , 或 )；"LEAK_SCAN_" + "WORDS" 這類算出來的不算。
+    const name = /^\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1\s*(?:,|$)/.exec(match[3] ?? '')?.[2];
     if (name === undefined || (get ? SECRET_VAR : WORDS_VARS).test(name)) problems.add(get ? WORD_ENV_SHOWN : WORD_ENV_GONE);
   }
   return [...problems];

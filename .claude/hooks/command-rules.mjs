@@ -18,7 +18,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
-  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, WORDS_VARS, assignProblem, builtinProblem, codeProblems, isEnvironFile, scriptProblems, touchesWordList,
+  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, assignProblem, builtinProblem, codeProblems, isEnvironFile, isWordsVar, scriptProblems, touchesWordList,
   usesSecretValue,
 } from './word-list-rules.mjs';
 
@@ -786,7 +786,7 @@ function inspectWordList(command, words, assigns, env, cwd, mode, report) {
   const texts = [...command.words, ...targets, ...assigns.map((assign) => assign.value), ...(command.stdinLive ? [command.stdin] : [])];
   for (const reason of new Set([...command.words, ...targets].map((word) => touchesWordList(word, cwd, mode)).filter(Boolean))) report(reason);
   if (texts.some(usesSecretValue) || [...command.words, ...targets].some(isEnvironFile) || env.print) report(WORD_ENV_SHOWN);
-  if (env.clear || env.unset.some((name) => WORDS_VARS.test(name ?? ''))) report(WORD_ENV_GONE);
+  if (env.clear || env.unset.some((name) => isWordsVar(name ?? '', mode))) report(WORD_ENV_GONE);
   const problem = words.length ? builtinProblem(programName(words[0]), words.slice(1), mode) : undefined;
   if (problem) report(problem);
 }
