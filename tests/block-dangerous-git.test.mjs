@@ -464,6 +464,47 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
   });
 });
 
+describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-seen-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
+  writeFileSync(join(dir, 'q.graphql'), '{ viewer { login } }\n');
+  const blocked = [
+    // 同一段指令裡別的指令可能改到要送出的檔：hook 在執行前讀到的是舊內容。
+    ['echo x > clean.md; gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['echo x >> clean.md && gh pr edit 5 --body-file clean.md', '同一段指令'],
+    ["cat > clean.md <<'EOF'\nx\nEOF\ngh pr comment 5 -F clean.md", '同一段指令'],
+    ['cp other.md clean.md && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['echo x | tee clean.md >/dev/null; gh issue comment 5 --body-file clean.md', '同一段指令'],
+    ['node gen.mjs && gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['for f in *.md; do cp other.md "$f"; done; gh pr comment 5 -F clean.md', '同一段指令'],
+    ["bash -c 'cp other.md clean.md' && gh pr comment 5 -F clean.md", '同一段指令'],
+    ['gh pr checkout 5 && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['echo x > clean.md; gh api repos/o/r/issues/5/comments --input clean.md', '同一段指令'],
+    ['cp other.md clean.md; gh api repos/o/r/issues/5/comments -F body=@clean.md', '同一段指令'],
+    ["echo 'mutation { x }' > q.graphql; gh api graphql -F query=@q.graphql", '同一段指令'],
+  ];
+  for (const [command, keyword] of blocked) {
+    test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
+      const found = problems(command, 'bash', dir);
+      assert.ok(found.some((reason) => reason.includes(keyword)), `預期原因有「${keyword}」，實際：${found.join(' / ') || '放行'}`);
+    });
+  }
+  const allowed = [
+    'cd . && gh pr create --title t --body-file clean.md',
+    'git push -u origin x && gh pr create --title t --body-file clean.md',
+    'git status --short && gh pr comment 5 -F clean.md',
+    'gh pr create --title t --body-file clean.md && rm clean.md',
+    'gh pr comment 5 -F clean.md 2>&1 | tail -3',
+    'gh pr comment 5 -F clean.md >/dev/null',
+    'echo 開始 && gh pr comment 5 -F clean.md',
+    'gh api graphql -F query=@q.graphql',
+  ];
+  for (const command of allowed) {
+    test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
+  }
+});
+
 describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
   // 每一種前綴 × 每一種危險的寫法都要擋；同樣的前綴接安全的指令要放行。前綴可以疊好幾層。
   const PREFIXES = ['', '!', '{', 'then', 'else', 'elif', 'do', 'if', 'while', 'until', 'time', 'time -p', 'time !', '! time', '{ time',

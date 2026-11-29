@@ -330,6 +330,49 @@ function ghAction(words, from) {
 /** 看不出內容的字：有變數、指令替換或 %VAR%。 */
 const unknownText = (word) => word.includes(UNKNOWN) || /[$%]/.test(word);
 
+/**
+ * 不會改到檔案內容的指令：gh 讀檔送出的同一段指令裡只有這些（加上不寫檔的重導向），hook 讀到的才一定是送出的內容。
+ * 刪檔、建資料夾不改內容：檔不見了 gh 讀不到，不會送出別的東西。不在表裡的指令（直譯器、腳本、cp、tee…）都當成可能改檔。
+ */
+const KEEPS_FILES = new Set([
+  'cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location', 'pwd', 'get-location',
+  'echo', 'printf', 'write-output', 'write-host', 'true', 'false', ':', 'test', '[', '[[', 'sleep', 'start-sleep', 'wait',
+  'ls', 'dir', 'get-childitem', 'cat', 'type', 'get-content', 'head', 'tail', 'wc', 'grep', 'rg', 'sort', 'uniq', 'cut', 'tr', 'jq', 'less', 'more', 'which', 'where', 'get-command',
+  'out-null', 'out-host', 'select-object', 'select-string', 'measure-object', 'format-list', 'format-table',
+  'rm', 'del', 'erase', 'remove-item', 'unlink', 'rmdir', 'rd', 'mkdir', 'md',
+  'export', 'declare', 'typeset', 'local', 'readonly', 'set', 'unset',
+]);
+/** 不改工作樹檔案的 git 子指令。 */
+const GIT_KEEPS_FILES = new Set(['status', 'log', 'diff', 'show', 'push', 'fetch', 'rev-parse', 'remote', 'ls-files', 'ls-remote', 'add', 'commit', 'branch', 'describe', 'blame', 'grep', 'shortlog']);
+/** 改本機檔案的 gh 動作。 */
+const GH_LOCAL_WRITES = new Set(['checkout', 'download', 'clone', 'sync']);
+/** 不寫檔的重導向目標：檔案描述子、/dev/null 這類。 */
+const NO_FILE = /^(\d+|-|\/dev\/(null|stdout|stderr)|\$null|nul)$/i;
+
+/** 這個指令會不會改到檔案的內容：寫檔的重導向，或不在 KEEPS_FILES 的程式。bash -c、eval 這類只是執行裡面的指令，裡面的指令另外算。 */
+function changesFiles(words, redirects) {
+  if (redirects.some((redirect) => redirect.op.includes('>') && !NO_FILE.test(redirect.target))) return true;
+  if (!words.length) return false;
+  const program = programName(words[0]);
+  const args = words.slice(1);
+  if (KEEPS_FILES.has(program)) return false;
+  if (program === 'git') {
+    let j = 0;
+    while (j < args.length && args[j].startsWith('-')) j += /^-[Cc]$/.test(args[j]) ? 2 : 1;
+    return !GIT_KEEPS_FILES.has(args[j]) || args.some((word) => word.startsWith('--output'));
+  }
+  if (program === 'gh') return GH_LOCAL_WRITES.has(ghAction(words, 2));
+  if (['eval', 'invoke-expression', 'iex'].includes(program)) return false;
+  if (SHELLS.has(program)) {
+    // -c 的字串、從輸入讀的指令會拆開來一個一個看；執行腳本檔（bash x.sh）算可能改檔。
+    const first = args.findIndex((word) => !word.startsWith('-') && !word.startsWith('+'));
+    return !args.slice(0, first < 0 ? args.length : first).some((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word)) && first >= 0;
+  }
+  if (program === 'pwsh' || program === 'powershell') return !args.some((word) => /^-(c|co|com|comm|comma|comman|command|e|ec|en|enc|encodedcommand)$/i.test(word));
+  if (program === 'cmd') return !args.some((word) => /^\/[ck]$/i.test(word));
+  return true;
+}
+
 /** gh 只讀的動作：不送文字上 GitHub。 */
 const GH_READ = new Set(['list', 'view', 'status', 'diff', 'checks', 'checkout', 'browse', 'download', 'watch', '--help', '-h']);
 /** gh 的參數裡，值是檔名、要讀檔才知道送出什麼的。 */
@@ -365,6 +408,7 @@ function inspectGhText(words, state, report) {
     }
     const path = unknownText(name) ? undefined : joinDir(state.cwd, name);
     if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
+    state.reads?.push({ name, command: state.command });
     try { texts.push([name, readFileSync(path, 'utf8')]); } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
   };
   const args = words.slice(2);
@@ -433,6 +477,7 @@ function inspectGh(words, state, report) {
     for (const file of files) {
       if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(selfFix(`gh api graphql 從輸入讀查詢，看不到內容`)); text += stdin; continue; }
       if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
+      state.reads?.push({ name: file, command: state.command });
       try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
@@ -687,6 +732,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   const nestedScripts = [];
   const chdirs = [];
   let words = unwrap(command.words, assigns, nestedScripts, chdirs);
+  state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command.redirects) });
   // env -C 資料夾：只對這一個指令生效。
   for (const target of chdirs) {
     const cwd = joinDir(state.cwd, target);
@@ -866,8 +912,13 @@ export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repo
   const problems = [];
   const report = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
   let loaded;
-  const state = { cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck, words: () => (loaded ??= words()) };
+  const state = { cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck, words: () => (loaded ??= words()), changes: [], reads: [] };
   inspectScript(command, mode, state, 0, report);
+  // gh 要送出的檔：同一段指令裡有別的指令可能改到它（前後都算：迴圈、背景執行分不出先後），hook 讀到的不一定是送出的內容。
+  for (const read of state.reads) {
+    const other = state.changes.find((entry) => entry.writes && entry.command !== read.command);
+    if (other) report(selfFix(`gh 要送出的檔 ${read.name}，同一段指令裡的 ${other.program || '重導向'} 可能改過它，hook 在執行前讀到的不一定是送出的內容，沒辦法做外流檢查：先把檔寫好，再用另一個指令送出`));
+  }
   return problems;
 }
 
