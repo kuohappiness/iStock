@@ -18,7 +18,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
-  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_LIST, WORDS_VARS, assignProblem, builtinProblem, codeProblems, isEnvironFile, scriptProblems, touchesWordList, usesSecretValue,
+  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, WORDS_VARS, assignProblem, builtinProblem, codeProblems, isEnvironFile, scriptProblems, touchesWordList,
+  usesSecretValue,
 } from './word-list-rules.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
@@ -40,7 +41,10 @@ const selfFix = (reason) => { SELF_FIX.add(reason); return reason; };
 /** 已知會誤擋的規則（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法；hookMessage 把它附在最後。 */
 const HINTS = new Map();
 const withHint = (reason, hint) => { HINTS.set(reason, hint); return reason; };
-const CODE_TEXT = '（在直譯器的程式碼裡比對到）';
+// 私人字詞清單（word-list-rules.mjs）：誤擋時的改寫方法；看不出資料夾的萬用字元請 Claude 自己改寫法。
+for (const [reason, hint] of WORD_HINTS) withHint(reason, hint);
+selfFix(WORD_GLOB_CWD);
+const CODE_TEXT ='（在直譯器的程式碼裡比對到）';
 const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，是整串比對程式碼文字找到的：那段 git 指令如果只是字串、測試名稱或給腳本的參數，不會被執行，就改寫那段文字（例如只比對名稱裡的一部分），不用請使用者動手；真的要執行它，才照上面請使用者執行。';
 /** 拆不開的指令：看不懂就不放行。 */
 const UNPARSED = selfFix('這段指令拆不開（引號、括號、反引號或 heredoc 沒有配對），安全檢查看不懂就不放行。把引號與括號補齊，或拆成幾個簡單的指令再跑一次');
@@ -609,7 +613,7 @@ function coarse(code, report) {
     [String.raw`${git}\b(commit-tree|fast-import)\b`, `不直接做出 commit${HOOKS}`],
   ];
   for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(withHint(`${reason}${CODE_TEXT}`, CODE_TEXT_HINT));
-  // 私人字詞清單的環境變數與檔（word-list-rules.mjs）：不是 git 指令，不附改寫的方法。
+  // 私人字詞清單的環境變數與檔（word-list-rules.mjs）：不是 git 指令，改寫的方法照 WORD_HINTS。
   for (const reason of codeProblems(code)) report(reason);
 }
 
@@ -674,8 +678,8 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env
         else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
         else break;
       }
-      // env 後面沒接指令：印出整個環境。
-      if (j >= list.length) env.print = true;
+      // env 後面沒接指令：印出整個環境（env --help、--version 只印說明）。
+      if (j >= list.length && !list.slice(1).some((word) => /^--(help|version)$/.test(word))) env.print = true;
     } else if (name === 'command' || name === 'builtin') {
       if (list[1] === '-v' || list[1] === '-V') return [];
       while (j < list.length && list[j].startsWith('-')) j++;
@@ -780,7 +784,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env
 function inspectWordList(command, words, assigns, env, cwd, mode, report) {
   const targets = command.redirects.map((redirect) => redirect.target);
   const texts = [...command.words, ...targets, ...assigns.map((assign) => assign.value), ...(command.stdinLive ? [command.stdin] : [])];
-  if ([...command.words, ...targets].some((word) => touchesWordList(word, cwd, mode))) report(WORD_LIST);
+  for (const reason of new Set([...command.words, ...targets].map((word) => touchesWordList(word, cwd, mode)).filter(Boolean))) report(reason);
   if (texts.some(usesSecretValue) || [...command.words, ...targets].some(isEnvironFile) || env.print) report(WORD_ENV_SHOWN);
   if (env.clear || env.unset.some((name) => WORDS_VARS.test(name ?? ''))) report(WORD_ENV_GONE);
   const problem = words.length ? builtinProblem(programName(words[0]), words.slice(1), mode) : undefined;

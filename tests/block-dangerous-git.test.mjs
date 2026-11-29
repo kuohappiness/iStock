@@ -672,6 +672,34 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     const blockedForms = SETTERS.map((template) => template.replaceAll('X', 'FOO')).filter((command) => problems(command, 'bash', dir).some(wordList));
     assert.deepEqual(blockedForms, []);
   });
+  test('誤擋時的訊息附上 Claude 自己改寫的方法', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const [command, hint] of [
+      ['test -f .local/private-words.txt', /--words-status/],
+      ["grep -rn '.local' docs", /把點寫成 \\\./],
+      ['git grep "private-words.txt"', /把點寫成 \\\./],
+      ['node -e "console.log(Object.keys(process.env))"', /只取需要的變數/],
+      ["python3 -c 'import os; e = {**os.environ}'", /只取需要的變數/],
+      ['env -i node x.js', /env -u 只拿掉要測的變數/],
+    ]) {
+      const text = message(command);
+      assert.match(text, hint, command);
+      assert.match(text, /請使用者自己在終端機執行/, command);
+    }
+  });
+  test('看不出資料夾的萬用字元：請 Claude 自己把資料夾寫出來，不請使用者執行', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const command of ['cd "$TMP" && ls *.txt', 'cd /tmp && make && cd - && ls *.txt', '(cd "$BUILD" && make); cd "$X"; cat *.env']) {
+      const text = message(command);
+      assert.match(text, /看不出目前在哪個資料夾/, command);
+      assert.doesNotMatch(text, /請使用者自己在終端機執行/, command);
+    }
+    // 照訊息改寫之後放行；目前的資料夾是 .local 時照樣擋。
+    for (const command of ['cd "$TMP" && ls "$TMP"/*.txt', 'ls "$TMP"/*.txt', 'env --help', "grep -rn '\\.local' docs", "git grep 'private-words\\.txt'", "find . -name '\\.local' -prune"]) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
+    assert.ok(problems('cd .local && cat *.txt', 'bash', dir).some((problem) => problem.includes(LIST)));
+  });
   test('目前的資料夾就是 .local：萬用字元擋下；家目錄的 .local 放行', () => {
     assert.notDeepEqual(problems('cat *', 'bash', join(dir, '.local')), []);
     assert.deepEqual(problems('cat *', 'bash', join(homedir(), '.local')), []);

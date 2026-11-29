@@ -15,6 +15,18 @@ import { isAbsolute, resolve } from 'node:path';
 export const WORD_LIST = '私人字詞清單只由使用者自己建、自己改，AI 不讀、不寫，也不拿空清單或自己設的環境變數代替（D-002 第 6 點）';
 export const WORD_ENV_GONE = '不拿掉環境變數 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，也不清空整個環境（env -i、exec -c）：git hook 會找不到私人字詞清單，或改讀工作樹裡誰都寫得進去的清單檔（D-002 第 6 點）';
 export const WORD_ENV_SHOWN = '不印出環境變數 LEAK_SCAN_WORDS 的值（printenv、env、export -p、set、/proc/…/environ、$LEAK_SCAN_WORDS 這類）：值帶著算雜湊的金鑰，要當密碼看（D-002 第 6 點）。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status';
+/** 不知道目前在哪個資料夾時的萬用字元：請 Claude 自己改寫法，不是請使用者動手（command-rules.mjs 的 selfFix）。 */
+export const WORD_GLOB_CWD = '萬用字元前面沒寫資料夾，又看不出目前在哪個資料夾（cd 到變數、cd - 之後），就看不出會不會比對到私人字詞清單的檔（D-002 第 6 點）。把資料夾寫在萬用字元前面（ls "$TMP"/*.txt），或不先 cd';
+
+/**
+ * 已知會誤擋的寫法（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法。
+ * 只寫誤擋時的改法；真的要讀寫清單、拿掉或印出那兩個環境變數，照樣請使用者自己執行。
+ */
+export const WORD_HINTS = new Map([
+  [WORD_LIST, '私人字詞清單那條如果只是提到這些字（搜尋文件、commit 訊息以外的參數、測試名稱、程式碼裡的字串），不會讀寫清單、也不動那兩個環境變數：搜尋時把點寫成 \\.（grep -rn \'\\.local\' docs、git grep \'private-words\\.txt\'），程式碼的字串改寫那段文字，不用請使用者動手。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status。'],
+  [WORD_ENV_SHOWN, '印出環境變數那條如果是要把環境交給子程式，只取需要的變數：JS 寫 { ...process.env, X: \'1\' } 或 process.env.X，Python 寫 os.environ[\'X\'] 或 os.environ.get(\'X\')，不用請使用者動手。'],
+  [WORD_ENV_GONE, '拿掉環境變數那條如果是要測試乾淨的環境：用 env -u 只拿掉要測的變數（env -u HOME …），或把測試寫成檔，在程式裡 spawn 時自己給 env 並留著那兩個變數，不用請使用者動手。'],
+]);
 
 /** 清單的環境變數：拿掉 CLAUDE_CODE_REMOTE，tools/leak-scan.mjs 就改讀工作樹裡的清單檔。 */
 export const WORDS_VARS = /^(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)$/i;
@@ -94,32 +106,33 @@ function isHomeLocal(dir, cwd) {
   return process.platform === 'win32' ? resolve(path).toLowerCase() === target.toLowerCase() : resolve(path) === target;
 }
 
-/** 一個路徑有沒有指到清單：.local 資料夾本身，或用萬用字元指到清單的檔。 */
+/** 一個路徑有沒有指到清單：.local 資料夾本身，或用萬用字元指到清單的檔。回傳擋下的原因，沒有時回傳 undefined。 */
 function pathTouches(path, cwd, mode) {
   const separator = mode === 'bash' ? /\/+/ : /[\\/]+/;
   const parts = path.split(separator).filter((part) => part && part !== '.');
   const last = parts.at(-1);
-  if (last === undefined) return false;
+  if (last === undefined) return undefined;
   const dir = path.replace(mode === 'bash' ? /\/+[^/]*\/*$/ : /[\\/]+[^\\/]*[\\/]*$/, '');
   // .local 資料夾本身。萬用字元要寫出名稱裡的字母才算（.l*）：.* 這類也比對得到，但常是正規式（sed 's/.*//'）。
-  if (segmentMatches(last, '.local', mode) && (!hasGlob(last) || /[a-z]/i.test(last)) && !isHomeLocal(path.replace(/[\\/]+$/, ''), cwd)) return true;
+  if (segmentMatches(last, '.local', mode) && (!hasGlob(last) || /[a-z]/i.test(last)) && !isHomeLocal(path.replace(/[\\/]+$/, ''), cwd)) return WORD_LIST;
   // 用萬用字元指到清單的檔：最後一段比對得到清單的檔名，上一段比對得到 .local；沒有上一段時看目前的資料夾。
-  if (!parts.some(hasGlob) || !LIST_NAMES.some((name) => segmentMatches(last, name, mode))) return false;
+  if (!parts.some(hasGlob) || !LIST_NAMES.some((name) => segmentMatches(last, name, mode))) return undefined;
   const parent = parts.at(-2);
   if (parent === undefined) {
-    if (cwd === undefined) return true;
-    return /^\.local$/i.test(cwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? '') && !isHomeLocal(cwd, cwd);
+    if (cwd === undefined) return WORD_GLOB_CWD;
+    return /^\.local$/i.test(cwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? '') && !isHomeLocal(cwd, cwd) ? WORD_LIST : undefined;
   }
-  return (parent === '**' || segmentMatches(parent, '.local', mode)) && !isHomeLocal(dir, cwd);
+  return (parent === '**' || segmentMatches(parent, '.local', mode)) && !isHomeLocal(dir, cwd) ? WORD_LIST : undefined;
 }
 
 /**
  * 指令裡的一個字（或重導向的目標）有沒有指到清單：直接寫出清單的檔名、.local 資料夾本身、萬用字元比對得到清單的檔。
- * cwd 是指令執行時的資料夾（不知道時是 undefined）。
+ * cwd 是指令執行時的資料夾（不知道時是 undefined）。回傳擋下的原因（WORD_LIST，或看不出資料夾的 WORD_GLOB_CWD），沒有時回傳 undefined。
  */
 export function touchesWordList(word, cwd, mode) {
-  if (typeof word !== 'string' || /\s/.test(word)) return false;
-  return (mode === 'bash' ? expandBraces(word) : [word]).some((path) => LIST_FILE.test(path) || pathTouches(path, cwd, mode));
+  if (typeof word !== 'string' || /\s/.test(word)) return undefined;
+  const reasons = (mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
+  return reasons.find((reason) => reason === WORD_LIST) ?? reasons.find(Boolean);
 }
 
 // ── 環境變數 ───────────────────────────────────────────────────────────
