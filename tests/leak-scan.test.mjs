@@ -92,6 +92,7 @@ describe('規則：放行', () => {
     ['雲端的資料夾', j('/', 'home/', 'user/istock')],
     ['CI 的資料夾', j('/', 'home/', 'runner/work')],
     ['Claude 的資料夾', j('C:', '\\Users\\', 'claude\\x')],
+    ['「path」當資料夾名稱的佔位字', j('git commit -m "C:', '\\\\Users\\\\', 'path note"')],
     ['佔位符', j('C:', '\\Users\\', '<使用者>\\x')],
     ['環境變數佔位符', j('C:', '\\Users\\', '%USERNAME%\\x')],
     ['網址裡的 /home/', j('https://example.com/', 'home/', 'about')],

@@ -87,7 +87,7 @@ const DRIVE_HOME = /(?:(?<=^|[\s"'`(=:,[{<>|;])|(?<=file:\/\/))(?:\/mnt|\/cygdri
 /** 不是人名的資料夾：雲端與 CI 的帳號、系統資料夾、常見的佔位字。 */
 const GENERIC_USERS = new Set(['claude', 'runner', 'user', 'username', 'user-name', 'user_name', 'yourname', 'your-name', 'your_name',
   'you', 'me', 'name', 'someone', 'somebody', 'example', 'public', 'default', 'default user', 'all users', 'shared', 'admin',
-  'ubuntu', 'vscode', 'codespace', 'node', 'linuxbrew', 'foo', 'bar']);
+  'ubuntu', 'vscode', 'codespace', 'node', 'linuxbrew', 'foo', 'bar', 'path']);
 const isPlaceholder = (text) => /[<>{}$%[\]]/.test(text) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(text);
 
 /** Windows 預設的電腦名稱、iPhone 與 Mac 預設的裝置名稱（「某某的iPhone」「<名字>'s iPhone」）。 */
