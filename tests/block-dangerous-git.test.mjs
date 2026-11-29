@@ -565,6 +565,25 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['cmd /c "set"', 'bash', SHOWN],
     ['cmd /c "set LEAK"', 'bash', SHOWN],
     ['cmd /c "echo %LEAK_SCAN_WORDS%"', 'bash', SHOWN],
+    // 每條規則各有一個只靠它擋下的例子（第 1 輪查核的變異測試：拿掉那條規則，這裡就有一個失敗）。
+    ['sudo printenv', 'bash', SHOWN],
+    ['deno eval "console.log(Deno.env.toObject())"', 'bash', SHOWN],
+    ['bun -e "console.log(Bun.env)"', 'bash', SHOWN],
+    ['python3 -c "import os; print(os.environb)"', 'bash', SHOWN],
+    ["php -r 'print_r($_ENV);'", 'bash', SHOWN],
+    ["perl -e 'print keys %ENV'", 'bash', SHOWN],
+    ['command unset LEAK_SCAN_WORDS', 'bash', GONE],
+    ['env -u FOO -u LEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env --uns=LEAK_SCAN_WORDS git push', 'bash', GONE],
+    // local、readonly 不帶值：只有 +x、-n、-a 這類參數才真的讓子程式看不到，但沒有用得到的時候，名稱寫出來就擋比較簡單。
+    ['local LEAK_SCAN_WORDS', 'bash', GONE],
+    ['readonly -a CLAUDE_CODE_REMOTE', 'bash', GONE],
+    ["[Environment]::GetEnvironmentVariable('leak_scan_words')", 'pwsh', SHOWN],
+    ['Get-ItemProperty Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['cat .local/private-words.env', 'bash', LIST],
+    ['cat **/private-words.t?t', 'bash', LIST],
+    ['cat .local/[[:alpha:]]rivate-words.txt', 'bash', LIST],
+    ["node -e \"require('fs').rmSync('private-words.txt')\"", 'bash', LIST],
     // 程式碼裡讀、改、拿掉清單的環境變數。
     ['node -e "console.log(process.env.LEAK_SCAN_WORDS)"', 'bash', LIST],
     ['node -e "delete process.env.CLAUDE_CODE_REMOTE"', 'bash', LIST],
@@ -632,6 +651,10 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['ls *.md', 'bash'],
     ['cat *.txt', 'bash'],
     ['ls */', 'bash'],
+    ['cat */*.txt', 'bash'],
+    ['cat ~/.local/*.txt', 'bash'],
+    ["perl -e 'print %ENV{HOME}'", 'bash'],
+    ['git commit -m "記得建 .local/private-words.txt"', 'bash'],
     ["find . -name '*.md'", 'bash'],
     ['cat ~/.local/bin/x', 'bash'],
     ['ls ~/.local/bin/*', 'bash'],
@@ -712,6 +735,7 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     assert.notDeepEqual(problems('cat *', 'bash', join(dir, '.local')), []);
     assert.deepEqual(problems('cat *', 'bash', join(homedir(), '.local')), []);
     assert.deepEqual(problems(`ls ${join(homedir(), '.local')}`, 'bash', dir), []);
+    assert.deepEqual(problems('ls .local', 'bash', homedir()), []);
   });
 });
 

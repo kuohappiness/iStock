@@ -136,7 +136,7 @@ function pathTouches(path, cwd, mode) {
  */
 export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || (/\s/.test(word) && !PATH_START.test(word))) return undefined;
-  const reasons =(mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
+  const reasons = (mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
   return reasons.find((reason) => reason === WORD_LIST) ?? reasons.find(Boolean);
 }
 
@@ -268,7 +268,7 @@ const CODE_RULES = [
   [/(?<![\w.~$%}/\\-])(?:\.[\\/])?\.local(?![\w.-])/i, WORD_LIST],
   [/(?<!\.\.\.\s*)\b(?:process|Bun)\.env\b(?!\s*(?:\??\.|\[))|\bDeno\.env\.toObject\b/, WORD_ENV_SHOWN],
   [/\bos\.environb?\b(?!\s*(?:\[|\.get\b))/, WORD_ENV_SHOWN],
-  [/\bENV\b(?!\s*(?:\[|\{|\.fetch\b))|%ENV\b/, WORD_ENV_SHOWN],
+  [/\bENV\b(?!\s*(?:\[|\{|\.fetch\b))/, WORD_ENV_SHOWN],
   [/\bgetenv\s*\(\s*\)|\$_(?:ENV|SERVER)\b(?!\s*\[)/, WORD_ENV_SHOWN],
 ];
 export const codeProblems = (code) => [...new Set(CODE_RULES.filter(([pattern]) => pattern.test(code)).map(([, reason]) => reason))];
