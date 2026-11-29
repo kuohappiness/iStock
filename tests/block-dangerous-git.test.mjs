@@ -650,6 +650,28 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
   for (const [command, mode] of allowed) {
     test(`放行（${mode}）：${command}`, () => assert.deepEqual(problems(command, mode, dir), []));
   }
+  // 換掉變數的值，不是只有「名稱=值」：在真的 bash 裡，這些寫法換掉值、讓子程式看不到它（X[0]=v、mapfile、coproc 把它變成陣列），
+  // 經由別名改到它（declare -n r=X、r=X 之後的 ${!r}），或把值當成算式算（$((X))、[[ X -eq 0 ]]、let y=X+1：錯誤訊息印出值）。
+  // X 換成清單的兩個環境變數要擋；換成 FOO 要放行，確認擋的是名稱，不是寫法本身。
+  const SETTERS = [
+    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'r=X',
+    'read X <<< v', 'read -r -a X', 'read -raX', "read 'X[0]'", 'read {X,a}', 'mapfile -t X < f', 'readarray X < f', 'getopts ab X',
+    "printf -v X '%s' v", 'printf -vX v', 'wait -n -p X', 'let X=1', 'let "X++"', 'let y=X+1',
+    'for X in v; do git commit -m x; done', 'select X in v; do :; done', 'for ((X=0; X<1; X++)); do :; done',
+    '(( X = 1 ))', 'echo $((X))', 'echo $(( X + 1 ))', '[[ X -eq 0 ]]', 'echo ${a[X]}', 'coproc X { :; }',
+    "bash -c 'read X <<< v; git commit -m x'",
+  ];
+  for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
+    test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {
+      const missed = SETTERS.map((template) => template.replaceAll('X', name)).filter((command) => !problems(command, 'bash', dir).some((problem) => problem.includes(LIST)));
+      assert.deepEqual(missed, []);
+    });
+  }
+  test('換掉別的變數的值：同樣的寫法放行', () => {
+    const wordList = (problem) => [GONE, SHOWN, LIST].some((reason) => problem.includes(reason));
+    const blockedForms = SETTERS.map((template) => template.replaceAll('X', 'FOO')).filter((command) => problems(command, 'bash', dir).some(wordList));
+    assert.deepEqual(blockedForms, []);
+  });
   test('目前的資料夾就是 .local：萬用字元擋下；家目錄的 .local 放行', () => {
     assert.notDeepEqual(problems('cat *', 'bash', join(dir, '.local')), []);
     assert.deepEqual(problems('cat *', 'bash', join(homedir(), '.local')), []);

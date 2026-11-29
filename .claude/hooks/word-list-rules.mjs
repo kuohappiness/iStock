@@ -3,8 +3,11 @@
 //   （ls .local、grep -r … .local、rm -rf .local），或在直譯器的程式碼裡寫到它，一律擋下。家目錄的 ~/.local 不算。
 // - 雲端的清單在環境變數 LEAK_SCAN_WORDS：拿掉它或 CLAUDE_CODE_REMOTE（unset、env -u、export -n、PowerShell 的 Remove-Item Env:、
 //   [Environment]::SetEnvironmentVariable），或清空整個環境（env -i、exec -c），git hook 就找不到清單，或改讀工作樹裡誰都寫得進去的檔。
+// - 換掉它們的值：X=…、X+=…、X[0]=…，不寫「名稱=值」的 read、mapfile、getopts、printf -v、wait -p、for、select、let、((…))、coproc，
+//   值就是它們名稱的設定（declare -n r=X、r=X 之後的 ${!r}）。git hook 就拿自編的清單比對。
 // - 環境變數的值帶著算雜湊的金鑰，要當密碼看：printenv、env、export -p、set、/proc/…/environ、$LEAK_SCAN_WORDS 這類會印出值的，擋下。
-// 拿掉環境變數之後缺清單就擋（tools/leak-scan.mjs），只有同時在工作樹放了清單檔才繞得過；這裡擋的是那兩條路。
+// 拿掉環境變數之後缺清單就擋（tools/leak-scan.mjs），要同時在工作樹放了清單檔才繞得過；換成自編的值一步就繞得過。這裡兩種都擋，
+// 但只看得到指令裡直接寫出來的：寫成腳本檔再執行、用變數拼出名稱這類刻意繞過的寫法擋不住。
 // 看不到的寫法記在 docs/backlog.md〈已知的限制〉。只用 Node 內建的模組。
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
@@ -125,12 +128,49 @@ export function touchesWordList(word, cwd, mode) {
 const SECRET_VALUE = /\$(?:\{[#!]?)?LEAK_SCAN_WORDS(?![A-Za-z0-9_])|\$\{?env:LEAK_SCAN_WORDS(?![A-Za-z0-9_])|%LEAK_SCAN_WORDS[%:]/i;
 export const usesSecretValue = (text) => typeof text === 'string' && SECRET_VALUE.test(text);
 
+/** 文字裡寫著清單的環境變數的名稱（前後不接著名稱用的字元）。 */
+const VAR_IN_TEXT = /(?<![A-Za-z0-9_])(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?![A-Za-z0-9_])/i;
+
+/** 一個字代表的變數名稱：bash 先展開大括號（X{,}），再去掉陣列的索引（X[0]）。 */
+const varNames = (word, mode) => (mode === 'bash' ? expandBraces(word) : [word]).map((name) => name.replace(/\[.*\]$/, ''));
+/** 這個字是清單的環境變數的名稱嗎。 */
+const isWordsVar = (word, mode) => typeof word === 'string' && varNames(word, mode).some((name) => WORDS_VARS.test(name));
+/** 選項後面直接接著名稱（read -aX、read -raX、printf -vX）。 */
+function attachedName(word, mode) {
+  const letters = /^-[A-Za-z]+/.exec(word)?.[0] ?? '';
+  for (let k = 2; k <= letters.length; k++) if (isWordsVar(word.slice(k), mode)) return true;
+  return false;
+}
+
+/**
+ * 不寫「名稱=值」也會換掉變數值的 bash 內建指令，名稱寫在哪裡：any 是任何參數（read、mapfile、getopts 的名稱，read -a 名稱），
+ * option 是 -v、-p 後面（printf -v 名稱、wait -p 名稱），first 是第一個參數（for、select 的迴圈變數），expression 是算式裡（let）。
+ */
+const SETTERS = { read: 'any', mapfile: 'any', readarray: 'any', getopts: 'any', printf: 'option', wait: 'option', for: 'first', select: 'first', let: 'expression' };
+function setsWordsVar(program, args, mode) {
+  const named = (word) => isWordsVar(word, mode);
+  switch (SETTERS[program]) {
+    case 'any': return args.some((word) => named(word) || attachedName(word, mode));
+    case 'option': return args.some((word, i) => attachedName(word, mode) || (/^-[A-Za-z]*[vp]$/.test(word) && named(args[i + 1])));
+    case 'first': return named(args[0]);
+    case 'expression': return args.some((word) => VAR_IN_TEXT.test(word));
+    default: return false;
+  }
+}
+
+/**
+ * 變數設定（X=…、export X=…、declare -n r=X）：設的是清單的環境變數，或值就是它的名稱
+ * （declare -n、${!r} 會經由別名改到、讀到它；declare -i 的值當成算式，錯誤訊息會印出它的值）。
+ */
+export const assignProblem = (name, value, mode) => (isWordsVar(name, mode) || isWordsVar(value, mode) ? WORD_LIST : undefined);
+
 /** PowerShell 的 Env: 磁碟機會讀出值的指令；其他指令（Remove-Item、Set-Item、Clear-Item、cd…）當成會改。 */
 const ENV_DRIVE_READS = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi', 'get-content', 'gc', 'cat', 'type',
   'get-itemproperty', 'gp', 'get-itempropertyvalue', 'gpv', 'select-string', 'sls', 'copy-item', 'cpi', 'cp', 'copy', 'echo', 'write-output', 'write-host']);
 
 /**
- * 只看指令名稱與參數就知道的：bash 的 unset、export、declare、printenv、set，cmd 的 set，PowerShell 的 Env: 磁碟機。
+ * 只看指令名稱與參數就知道的：bash 的 unset、export、declare、printenv、set 與換掉值的 read、printf -v 這類（SETTERS），
+ * cmd 的 set，PowerShell 的 Env: 磁碟機。
  * program 是去掉路徑、轉小寫的指令名稱；回傳擋下的原因，沒有時回傳 undefined。
  */
 export function builtinProblem(program, args, mode) {
@@ -153,6 +193,7 @@ export function builtinProblem(program, args, mode) {
     if (!first.includes('=') && !first.startsWith('/') && 'LEAK_SCAN_WORDS'.startsWith(first.toUpperCase())) return WORD_ENV_SHOWN;
     return undefined;
   }
+  if (setsWordsVar(program, args, mode)) return WORD_LIST;
   if (program === 'unset' && names.some((word) => WORDS_VARS.test(word))) return WORD_ENV_GONE;
   if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(program)) {
     // export -n、declare +x、local 不帶值：子程式就看不到；declare -p 名稱：印出值。帶 = 的設定由呼叫端擋。
@@ -172,7 +213,7 @@ export const isEnvironFile = (word) => typeof word === 'string' && /^\/proc\/(?:
  * PowerShell 的 [Environment]::SetEnvironmentVariable、GetEnvironmentVariable(s)：拆開的字對不上括號，直接看整段文字。
  * 名稱是寫死的字串、又不是清單的環境變數時放行；名稱是變數或算出來的，看不出是哪一個，擋下。
  */
-export function dotnetEnvProblems(text) {
+function dotnetEnvProblems(text) {
   const problems = new Set();
   for (const match of String(text).matchAll(/\[\s*(?:System\s*\.\s*)?Environment\s*\]\s*::\s*(Get|Set)EnvironmentVariable(s?)\b\s*(?:\(([^)]*))?/gi)) {
     const get = match[1].toLowerCase() === 'get';
@@ -181,6 +222,19 @@ export function dotnetEnvProblems(text) {
     if (name === undefined || (get ? SECRET_VAR : WORDS_VARS).test(name)) problems.add(get ? WORD_ENV_SHOWN : WORD_ENV_GONE);
   }
   return [...problems];
+}
+
+/**
+ * bash 的算式與 coproc 的名稱：拆開的字看不出是算式，直接看整段文字。((…))、$((…))、[[ … -eq … ]]、陣列的索引裡的名稱
+ * 會換掉值（(( X = 1 ))），或把值當成算式算，錯誤訊息印出值；coproc X 把 X 換成陣列，子程式就看不到。
+ */
+const BASH_TEXT = /(?:\(\(|\[)[^\n\]]*?(?<![\w$])(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)|\bcoproc\s+(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
+
+/** 一整段指令文字（每一層 bash -c、pwsh -Command 的內容各看一次）才看得出來的：PowerShell 的 [Environment]::、bash 的算式。 */
+export function scriptProblems(text, mode) {
+  if (mode === 'pwsh') return dotnetEnvProblems(text);
+  if (mode === 'bash' && BASH_TEXT.test(text)) return [WORD_LIST];
+  return [];
 }
 
 // ── 直譯器的程式碼 ─────────────────────────────────────────────────────

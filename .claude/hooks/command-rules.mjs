@@ -18,7 +18,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
-  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_LIST, WORDS_VARS, builtinProblem, codeProblems, dotnetEnvProblems, isEnvironFile, touchesWordList, usesSecretValue,
+  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_LIST, WORDS_VARS, assignProblem, builtinProblem, codeProblems, isEnvironFile, scriptProblems, touchesWordList, usesSecretValue,
 } from './word-list-rules.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
@@ -576,12 +576,13 @@ function inspectGitConfigWrites(program, args, redirects, report) {
 
 /** GIT_CONFIG_COUNT、GIT_CONFIG_KEY_0 這類環境變數可以不留痕跡地改掉 core.hooksPath。 */
 /** 變數設定：改 git 設定的擋下；回傳有沒有設 GIT_DIR、GIT_WORK_TREE。 */
-function inspectAssigns(assigns, report) {
+function inspectAssigns(assigns, report, mode) {
   let gitDir = false;
-  for (const { name } of assigns) {
+  for (const { name, value } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
-    if (WORDS_VARS.test(name)) report(WORD_LIST);
+    const problem = assignProblem(name, value, mode);
+    if (problem) report(problem);
   }
   return gitDir;
 }
@@ -807,12 +808,13 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   if (words[0] && ['export', 'declare', 'typeset', 'local', 'readonly', 'setx', 'set'].includes(programName(words[0]))) {
     for (const word of words.slice(1)) {
       const at = word.indexOf('=');
-      if (at > 0) assigns.push({ name: word.slice(0, at), value: word.slice(at + 1) });
+      // export X+=…、declare X[0]=…：名稱去掉 + 與陣列的索引。
+      if (at > 0) assigns.push({ name: word.slice(0, at).replace(/\+$/, '').replace(/\[.*\]$/, ''), value: word.slice(at + 1) });
       else if (programName(words[0]) === 'setx' && /^[A-Za-z_]/.test(word)) assigns.push({ name: word, value: '' });
     }
   }
   // export GIT_DIR=…、單獨一行的 GIT_DIR=…、PowerShell 的 $env:GIT_DIR = … 之後的指令都受影響；GIT_DIR=… git commit 只影響這一個指令。
-  const gitDir = inspectAssigns(assigns, report);
+  const gitDir = inspectAssigns(assigns, report, mode);
   const persistent = mode !== 'bash' || !words.length || ['export', 'declare', 'typeset', 'readonly', 'setx', 'set'].includes(programName(words[0]));
   if (gitDir && persistent) state.gitDirEnv = true;
   if (!words.length) {
@@ -964,7 +966,7 @@ function ghStdin(command) {
 function inspectScript(text, mode, state, depth, report) {
   const parsed = parse(text, mode);
   if (!parsed.ok) return report(UNPARSED);
-  if (mode === 'pwsh') for (const reason of dotnetEnvProblems(text)) report(reason);
+  for (const reason of scriptProblems(text, mode)) report(reason);
   for (const command of parsed.commands) inspect(command, state, depth, report, mode);
   return undefined;
 }
