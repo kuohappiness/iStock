@@ -82,7 +82,43 @@ function someExpansion(word, mode, test) {
 
 const hasGlob = (segment) => /[*?[]/.test(segment);
 
-/** 萬用字元的一段轉成正規式；轉不了（[[:alpha:]] 這類）回傳 undefined，呼叫端當成比對得到。 */
+/** 方括號裡的 POSIX 類別（[[:alpha:]] 的 [:alpha:]）換成正規式的字元範圍。 */
+const POSIX_CLASSES = {
+  alpha: 'A-Za-z', digit: '0-9', alnum: 'A-Za-z0-9', upper: 'A-Z', lower: 'a-z', space: '\\s', blank: ' \\t', punct: '!-\\/:-@\\[-`{-~',
+  xdigit: '0-9A-Fa-f', word: '\\w', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e', graph: '\\x21-\\x7e',
+};
+
+/**
+ * 從 segment[i]（[）開始的方括號：回傳 { end: 對應的 ] 的位置, pattern }。方括號裡的 [ 是一般字元，只有 [:類別:] 是類別；
+ * 沒有對應的 ] 回傳 undefined（[ 當成一般字元）；認不得的類別（[:foo:]、[=a=]、[.a.]）的 pattern 是 undefined。
+ */
+function bracket(segment, i) {
+  let j = i + 1;
+  const negate = segment[j] === '!' || segment[j] === '^';
+  if (negate) j++;
+  let body = '';
+  for (let first = true; j < segment.length; first = false) {
+    const c = segment[j];
+    if (c === ']' && !first) return { end: j, pattern: `[${negate ? '^' : ''}${body}]` };
+    const kind = c === '[' ? /^[:=.]/.exec(segment.slice(j + 1))?.[0] : undefined;
+    const close = kind ? segment.indexOf(`${kind}]`, j + 2) : -1;
+    if (close >= 0) {
+      const name = segment.slice(j + 2, close);
+      if (kind !== ':' || !Object.hasOwn(POSIX_CLASSES, name)) {
+        const end = segment.indexOf(']', close + 2);
+        return end < 0 ? undefined : { end, pattern: undefined };
+      }
+      body += POSIX_CLASSES[name];
+      j = close + 2;
+      continue;
+    }
+    body += c.replace(/[\\\]^[]/g, '\\$&');
+    j++;
+  }
+  return undefined;
+}
+
+/** 萬用字元的一段轉成正規式；轉不了（認不得的類別）回傳 undefined，呼叫端當成比對得到。 */
 function segmentPattern(segment) {
   let out = '';
   for (let i = 0; i < segment.length; i++) {
@@ -90,15 +126,12 @@ function segmentPattern(segment) {
     if (c === '*') out += '.*';
     else if (c === '?') out += '.';
     else if (c === '[') {
-      const end = segment.indexOf(']', i + 2);
-      if (end < 0) { out += '\\['; continue; }
-      let body = segment.slice(i + 1, end);
-      if (body.includes('[')) return undefined;
-      const negate = /^[!^]/.test(body);
-      if (negate) body = body.slice(1);
-      out += `[${negate ? '^' : ''}${body.replace(/[\\\]^]/g, '\\$&')}]`;
-      i = end;
-    } else out += c.replace(/[.+^${}()|\\]/g, '\\$&');
+      const found = bracket(segment, i);
+      if (!found) { out += '\\['; continue; }
+      if (found.pattern === undefined) return undefined;
+      out += found.pattern;
+      i = found.end;
+    } else out += c.replace(/[.+^${}()|\\\]]/g, '\\$&');
   }
   return out;
 }
