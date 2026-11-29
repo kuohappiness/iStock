@@ -767,6 +767,8 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     "bash -c 'read X <<< v; git commit -m x'",
     // 第 2 輪：算式跨過 ] 與換行、[[ ]] 的右邊、位移、會展開的 heredoc。
     '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"', 'cat <<EOF\n${a[X]}\nEOF',
+    // 第 3 輪：-v 後面是陣列的索引時，索引是算式（只有 -v 名稱 本身才放行）。
+    '[[ -v arr[X] ]]', "test -v 'a[X]'", "[ -v 'a[X]' ]",
   ];
   for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
     test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {

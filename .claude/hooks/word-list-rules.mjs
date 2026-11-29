@@ -254,11 +254,12 @@ function attachedName(word, mode) {
 /**
  * 不寫「名稱=值」也會換掉變數值的 bash 內建指令，名稱寫在哪裡：any 是任何參數（read、mapfile、getopts 的名稱，read -a 名稱），
  * option 是 -v、-p 後面（printf -v 名稱、wait -p 名稱），first 是第一個參數（for、select 的迴圈變數），expression 是算式裡（let），
- * test 是 [[ … ]] 裡的名稱（-eq 這類比較把兩邊當算式算；-v 名稱 只看有沒有設，不算）。
+ * test 是 [[ … ]] 裡的名稱（-eq 這類比較把兩邊當算式算；-v 名稱 只看有沒有設，不算），subscript 是 test、[ 的 -v 後面陣列的索引
+ * （-v a[名稱] 的索引是算式；[ 的 -eq 不把名稱當算式，不看）。
  */
 const SETTERS = {
   read: 'any', mapfile: 'any', readarray: 'any', getopts: 'any', printf: 'option', wait: 'option',
-  for: 'first', select: 'first', let: 'expression', '[[': 'test',
+  for: 'first', select: 'first', let: 'expression', '[[': 'test', test: 'subscript', '[': 'subscript',
 };
 /** 算式裡、沒接在 $ 或 ${ 後面的名稱（$名稱、${名稱…} 是取值，由「印出值」那條看）。 */
 const BARE_NAME = /(?<![\w$])(?<!\$\{[#!]?)(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
@@ -269,7 +270,9 @@ function setsWordsVar(program, args, mode) {
     case 'option': return args.some((word, i) => attachedName(word, mode) || (/^-[A-Za-z]*[vp]$/.test(word) && named(args[i + 1])));
     case 'first': return named(args[0]);
     case 'expression': return args.some((word) => VAR_IN_TEXT.test(word));
-    case 'test': return args.some((word, i) => BARE_NAME.test(word) && args[i - 1] !== '-v');
+    // -v 只放過名稱本身（[[ -v 名稱 ]]）；-v a[名稱] 的索引照樣是算式。
+    case 'test': return args.some((word, i) => BARE_NAME.test(word) && !(args[i - 1] === '-v' && WORDS_VARS.test(word)));
+    case 'subscript': return args.some((word, i) => args[i - 1] === '-v' && BARE_NAME.test(word) && !WORDS_VARS.test(word));
     default: return false;
   }
 }
