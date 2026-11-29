@@ -82,7 +82,7 @@
     <textarea id="words" spellcheck="false" autocomplete="off" placeholder="姓名（中文與英文拼音各一行）&#10;手機號碼&#10;身分證字號&#10;券商帳號&#10;家裡的地址"></textarea>
     <ul class="hint">
       <li>空白、連字號、大小寫、全形半形不用管：寫成 <code>0912-345-678</code> 或 <code>0912345678</code> 都一樣。</li>
-      <li>每行至少要有 2 個中文字、字母或數字；<code>#</code> 開頭的行是註解。</li>
+      <li>每行至少要有 2 個中文字、字母或數字；<code>#</code> 開頭的行、行尾空一格再接 <code>#</code> 的部分是註解。</li>
       <li>GitHub 的帳號名稱不用列：repo 的網址裡本來就有，列了反而擋到連結。</li>
     </ul>
     <label class="check" for="empty-ok"><input type="checkbox" id="empty-ok"> <span>我確認沒有要擋的字（清單是空的時候才需要勾）</span></label>
@@ -121,7 +121,8 @@
     const words = new Set();
     const lines = text.replace(/^﻿/, '').split(/\r?\n/);
     for (let index = 0; index < lines.length; index++) {
-      const line = lines[index];
+      // 和 tools/leak-scan.mjs 的 parseWordList 一樣：行尾空一格再接 # 的部分是註解。
+      const line = lines[index].replace(/\s#.*$/, '');
       if (!line.trim() || line.trim().startsWith('#')) continue;
       const chars = compactWord(line);
       if (chars.length < 2) return { error: `第 ${index + 1} 行太短：要有 2 個以上的中文字、字母或數字` };

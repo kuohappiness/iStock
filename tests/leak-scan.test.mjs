@@ -251,6 +251,9 @@ describe('私人字詞', () => {
     assert.match(parseWordList(Buffer.from('ab\nx\n')).error, /第 2 行/);
     assert.deepEqual(parseWordList(Buffer.from('ab\n')).words, ['ab']);
   });
+  test('行尾空一格接 # 的是註解，不併進那個字', () => {
+    assert.deepEqual(parseWordList(Buffer.from(j('王小', '明 # 本人\nchen\t#拼音\nc#d\n'))).words, [j('王小', '明'), 'chen', 'cd']);
+  });
 });
 
 describe('產生清單的網頁和偵測器算出一樣的值', () => {
@@ -263,6 +266,14 @@ describe('產生清單的網頁和偵測器算出一樣的值', () => {
     const fromPage = await hashList(list.join('\n'), new Uint8Array(key));
     assert.equal(fromPage.value, hashWordList(list.map((word) => word.toLowerCase()), key));
     assert.equal(cloud2(fromPage.value).matcher.size, 3);
+  });
+  test('網頁的行尾註解和偵測器一樣', async () => {
+    const html = readFileSync(new URL('../tools/private-words.html', import.meta.url), 'utf8');
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+    const { hashList } = new Function(`${script}\nreturn { hashList };`)();
+    const key = Buffer.alloc(16, 9);
+    const fromPage = await hashList(j('王小', '明 # 本人\nchen\t#拼音'), new Uint8Array(key));
+    assert.equal(fromPage.value, hashWordList([j('王小', '明'), 'chen'], key));
   });
   const cloud2 = (value) => loadWords({ root: tempDir(), env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: value } });
 });

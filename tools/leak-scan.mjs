@@ -429,7 +429,9 @@ export function parseWordList(bytes) {
   try { text = utf8.decode(bytes); } catch { return { error: '私人字詞清單不是 UTF-8，用記事本另存成 UTF-8' }; }
   const words = new Set();
   const lines = text.replace(/^﻿/, '').split(/\r?\n/);
-  for (const [index, line] of lines.entries()) {
+  for (const [index, raw] of lines.entries()) {
+    // # 開頭的行、行尾空一格再接 # 的部分是註解（王小明 # 本人）：不拿掉的話註解會併進那個字，那個字就比對不到。
+    const line = raw.replace(/\s#.*$/, '');
     if (!line.trim() || line.trim().startsWith('#')) continue;
     const word = compact(line).chars;
     if (word.length < 2) return { error: `私人字詞清單第 ${index + 1} 行太短：整理後要有 2 個以上的字母、數字或中文字` };
