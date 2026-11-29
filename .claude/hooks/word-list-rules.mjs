@@ -28,7 +28,7 @@ export const WORD_BRACES = '一個字的大括號展開超過 1024 種，看不�
  */
 export const WORD_HINTS = new Map([
   [WORD_LIST, '私人字詞清單那條如果只是提到這些字（搜尋文件、測試名稱、程式碼裡的字串、commit 訊息），不會讀寫清單、也不動那兩個環境變數：搜尋時把點寫成 \\.（grep -rn \'\\.local\' docs、git grep \'private-words\\.txt\'）；(( ))、[[ ]]、${…[…]} 裡寫到那兩個名稱時，把名稱移到括號外；commit 訊息、gh 的文字用 Write 工具寫進檔，再用 -F 檔名、--body-file 檔名；程式碼的字串改寫那段文字。不用請使用者動手。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status。'],
-  [WORD_ENV_SHOWN, '印出環境變數那條如果是要把環境交給子程式，只取需要的變數：JS 寫 { ...process.env, X: \'1\' } 或 process.env.X，Python 寫 os.environ[\'X\'] 或 os.environ.get(\'X\')，不用請使用者動手。'],
+  [WORD_ENV_SHOWN, '印出環境變數那條如果是要把環境交給子程式，只取需要的變數：JS 寫 { ...process.env, X: \'1\' } 或 process.env.X，Python 寫 os.environ[\'X\'] 或 os.environ.get(\'X\')；不要把整個環境印出來。不用請使用者動手。'],
   [WORD_ENV_GONE, '拿掉環境變數那條如果是要測試乾淨的環境：用 env -u 只拿掉要測的變數（env -u HOME …），或把測試寫成檔，在程式裡 spawn 時自己給 env 並留著那兩個變數，不用請使用者動手。'],
 ]);
 

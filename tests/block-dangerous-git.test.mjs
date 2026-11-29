@@ -814,7 +814,7 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
       ['test -f .local/private-words.txt', /--words-status/],
       ["grep -rn '.local' docs", /把點寫成 \\\./],
       ['git grep "private-words.txt"', /把點寫成 \\\./],
-      ['node -e "console.log(Object.keys(process.env))"', /只取需要的變數/],
+      ['node -e "console.log(Object.keys(process.env))"', /只取需要的變數.*不要把整個環境印出來/],
       ["python3 -c 'import os; e = {**os.environ}'", /只取需要的變數/],
       ['env -i node x.js', /env -u 只拿掉要測的變數/],
     ]) {
