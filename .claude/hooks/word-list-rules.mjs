@@ -282,10 +282,10 @@ const PARAM_ARITH = new RegExp(String.raw`\$\{[^}[:]*[[:](?:(?!\$\{)[^}])*?${BAR
 export const usesInArithmetic = (text) => typeof text === 'string' && VAR_IN_TEXT.test(text) && PARAM_ARITH.test(text);
 
 /**
- * ${!r}、${!1}、${!r:-x}：間接取值，看不出取的是哪個變數（r=名稱、for r in 名稱、set -- 名稱 之後就讀到值）。
- * ${!前綴*}、${!前綴@}、${!陣列[@]} 只列出名稱或索引，不算。
+ * ${!r}、${!1}、${!r:-x}、${!@}、${!*}：間接取值，看不出取的是哪個變數（r=名稱、for r in 名稱、set -- 名稱 之後就讀到值；
+ * 只有一個位置參數時 ${!@}、${!*} 就是 ${!1}）。${!前綴*}、${!前綴@}、${!陣列[@]} 只列出名稱或索引，不算。
  */
-const INDIRECT = /\$\{!(?:[A-Za-z_]\w*(?!\w)|\d+(?!\d))(?!\*\}|@\}|\[[*@]\]\})/;
+const INDIRECT = /\$\{!(?:[@*]|(?:[A-Za-z_]\w*(?!\w)|\d+(?!\d))(?!\*\}|@\}|\[[*@]\]\}))/;
 export const usesIndirect = (text) => typeof text === 'string' && INDIRECT.test(text);
 
 /**

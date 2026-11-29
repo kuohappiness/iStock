@@ -805,7 +805,7 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
   test('間接取值（${!r}）：看不出取的是哪個變數，請 Claude 直接寫出名稱；值只是名稱的設定放行', () => {
     const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
     for (const name of ['LEAK_SCAN_WORDS', 'FOO']) {
-      for (const command of [`r=${name}; echo "\${!r}"`, `for r in ${name}; do echo "\${!r}"; done`, `set -- ${name}; echo "\${!1}"`, `echo "\${!r:-x}"`, `cat <<EOF\n\${!r}\nEOF`]) {
+      for (const command of [`r=${name}; echo "\${!r}"`, `for r in ${name}; do echo "\${!r}"; done`, `set -- ${name}; echo "\${!1}"`, `set -- ${name}; echo "\${!@}"`, `f() { echo "\${!*}"; }; f ${name}`,`echo "\${!r:-x}"`, `cat <<EOF\n\${!r}\nEOF`]) {
         const text = message(command);
         assert.match(text, /間接取值/, command);
         assert.doesNotMatch(text, /請使用者自己在終端機執行/, command);
