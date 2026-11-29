@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -478,6 +478,176 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     for (const command of ['gh pr view 5', 'gh api repos/o/r/pulls/5', "gh api graphql -f query='{ viewer { login } }'"]) {
       assert.deepEqual(findProblems(command, { cwd: dir, repoCheck: noRepoCheck, words: never }), []);
     }
+  });
+});
+
+// docs/backlog.md 技術債「私人字詞清單的保護還有缺口」那一列的每種寫法，加上同一類的寫法（word-list-rules.mjs）。
+describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞路讀寫', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'word-list-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const GONE = '不拿掉環境變數';
+  const SHOWN = '不印出環境變數 LEAK_SCAN_WORDS';
+  const LIST = '私人字詞清單只由使用者自己建';
+  // [指令, 模式, 預期原因裡的一段字]
+  const blocked = [
+    // 拿掉環境變數：git hook 就找不到清單，或改讀工作樹裡的清單檔。
+    ['unset LEAK_SCAN_WORDS', 'bash', GONE],
+    ['unset -v LEAK_SCAN_WORDS', 'bash', GONE],
+    ['unset FOO CLAUDE_CODE_REMOTE', 'bash', GONE],
+    ['export -n LEAK_SCAN_WORDS', 'bash', GONE],
+    ['declare +x LEAK_SCAN_WORDS', 'bash', GONE],
+    ['env -u LEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env -uLEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env --unset=LEAK_SCAN_WORDS git push', 'bash', GONE],
+    ['env --unset CLAUDE_CODE_REMOTE git push', 'bash', GONE],
+    ['env -vu CLAUDE_CODE_REMOTE git push', 'bash', GONE],
+    ['env -i git commit -m x', 'bash', GONE],
+    ['env -i PATH=/usr/bin git push', 'bash', GONE],
+    ['env - git commit -m x', 'bash', GONE],
+    ['env --ignore-environment git commit -m x', 'bash', GONE],
+    ['env -iu FOO git push', 'bash', GONE],
+    ['sudo env -i git commit -m x', 'bash', GONE],
+    ['exec -c git commit -m x', 'bash', GONE],
+    ["bash -c 'unset LEAK_SCAN_WORDS; git commit -m x'", 'bash', GONE],
+    ['Remove-Item Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['Remove-Item -Path Env:\\LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['ri env:CLAUDE_CODE_REMOTE', 'pwsh', GONE],
+    ['Remove-Item Env:*', 'pwsh', GONE],
+    ['Clear-Item Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ["Set-Item Env:LEAK_SCAN_WORDS ''", 'pwsh', GONE],
+    ["[Environment]::SetEnvironmentVariable('LEAK_SCAN_WORDS', $null)", 'pwsh', GONE],
+    ["[System.Environment]::SetEnvironmentVariable(\"CLAUDE_CODE_REMOTE\", '', 'Process')", 'pwsh', GONE],
+    ['[Environment]::SetEnvironmentVariable($name, $null)', 'pwsh', GONE],
+    ["pwsh -Command \"Remove-Item Env:LEAK_SCAN_WORDS\"", 'bash', GONE],
+    // 印出值：值帶著算雜湊的金鑰。
+    ['printenv', 'bash', SHOWN],
+    ['printenv LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['printenv HOME LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['env', 'bash', SHOWN],
+    ['env | grep LEAK', 'bash', SHOWN],
+    ['env FOO=1', 'bash', SHOWN],
+    ['export', 'bash', SHOWN],
+    ['export -p', 'bash', SHOWN],
+    ['declare -p', 'bash', SHOWN],
+    ['declare -x', 'bash', SHOWN],
+    ['declare -p LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['typeset -x', 'bash', SHOWN],
+    ['set', 'bash', SHOWN],
+    ['set | grep LEAK', 'bash', SHOWN],
+    ['echo $LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['echo "${LEAK_SCAN_WORDS:0:8}"', 'bash', SHOWN],
+    ['x=$LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['cat <<EOF\n$LEAK_SCAN_WORDS\nEOF', 'bash', SHOWN],
+    ['cat /proc/self/environ', 'bash', SHOWN],
+    ["tr '\\0' '\\n' < /proc/1/environ", 'bash', SHOWN],
+    ['node -e "console.log(process.env)"', 'bash', SHOWN],
+    ['node -p process.env', 'bash', SHOWN],
+    ['python3 -c "import os; print(os.environ)"', 'bash', SHOWN],
+    ['python3 -c "import os; print(dict(os.environ.items()))"', 'bash', SHOWN],
+    ["ruby -e 'p ENV.to_h'", 'bash', SHOWN],
+    ["perl -e 'print %ENV'", 'bash', SHOWN],
+    ["php -r 'print_r(getenv());'", 'bash', SHOWN],
+    ['Get-ChildItem Env:', 'pwsh', SHOWN],
+    ['dir env:', 'pwsh', SHOWN],
+    ['Get-Item Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['Get-Content Env:LEAK*', 'pwsh', SHOWN],
+    ['echo $env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['Write-Output "${env:LEAK_SCAN_WORDS}"', 'pwsh', SHOWN],
+    ['$x = $env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ["[Environment]::GetEnvironmentVariable('LEAK_SCAN_WORDS')", 'pwsh', SHOWN],
+    ['[Environment]::GetEnvironmentVariables()', 'pwsh', SHOWN],
+    ['cmd /c "set"', 'bash', SHOWN],
+    ['cmd /c "set LEAK"', 'bash', SHOWN],
+    ['cmd /c "echo %LEAK_SCAN_WORDS%"', 'bash', SHOWN],
+    // 程式碼裡讀、改、拿掉清單的環境變數。
+    ['node -e "console.log(process.env.LEAK_SCAN_WORDS)"', 'bash', LIST],
+    ['node -e "delete process.env.CLAUDE_CODE_REMOTE"', 'bash', LIST],
+    ['python3 -c "import os; os.environ.pop(\'LEAK_SCAN_WORDS\')"', 'bash', LIST],
+    // 清單的檔：萬用字元、大括號、.local 資料夾本身、程式碼裡寫到它。
+    ['cat .local/*', 'bash', LIST],
+    ['cat .local/private-words.*', 'bash', LIST],
+    ['cat .local/private-words.t?t', 'bash', LIST],
+    ['cat .local/private-words.{txt,env}', 'bash', LIST],
+    ['cat .l*/p*', 'bash', LIST],
+    ['cat ./.local/*.txt', 'bash', LIST],
+    ['cp /dev/null .local/private-words.t[x]t', 'bash', LIST],
+    [': > .local/private-*', 'bash', LIST],
+    ['tee .LOCAL/* < /dev/null', 'bash', LIST],
+    ["find . -path '*/.local/*' -delete", 'bash', LIST],
+    ['ls .local', 'bash', LIST],
+    ['cat .local/', 'bash', LIST],
+    ['grep -r x .local', 'bash', LIST],
+    ['rm -rf .local', 'bash', LIST],
+    ['rm -rf .l*', 'bash', LIST],
+    ['cp -r .local /tmp/x', 'bash', LIST],
+    ['cd .local && cat *', 'bash', LIST],
+    [`cat ${join(dir, '.local')}/*`, 'bash', LIST],
+    ["node -e \"require('fs').writeFileSync('.local/private-words.txt','')\"", 'bash', LIST],
+    ["node -e \"require('fs').writeFileSync('.local/private-'+'words.txt','')\"", 'bash', LIST],
+    ["node -e \"require('fs').readdirSync('./.local')\"", 'bash', LIST],
+    ["python3 -c \"open('.local/x','w')\"", 'bash', LIST],
+    ['Get-Content .local\\*', 'pwsh', LIST],
+    ['Remove-Item .local\\private-words.*', 'pwsh', LIST],
+    ['Get-ChildItem .l*', 'pwsh', LIST],
+    ['cmd /c "type .local\\*"', 'bash', LIST],
+  ];
+  for (const [command, mode, reason] of blocked) {
+    test(`擋下（${mode}）：${command.replace(/\n/g, '\\n')}`, () => {
+      const found = problems(command, mode, dir);
+      assert.ok(found.some((problem) => problem.includes(reason)), `預期「${reason}」，實際：${JSON.stringify(found)}`);
+    });
+  }
+  const allowed = [
+    ['unset FOO', 'bash'],
+    ['unset -f my_function', 'bash'],
+    ['export FOO=1', 'bash'],
+    ['export PATH="$HOME/bin:$PATH"', 'bash'],
+    ['declare -a list', 'bash'],
+    ['declare -F', 'bash'],
+    ['env FOO=1 node x.js', 'bash'],
+    ['env -u FOO node x.js', 'bash'],
+    ['printenv HOME', 'bash'],
+    ['set -e', 'bash'],
+    ['set -euo pipefail', 'bash'],
+    ['set -- a b', 'bash'],
+    ['echo $HOME', 'bash'],
+    ['echo LEAK_SCAN_WORDS', 'bash'],
+    ["echo 'CLAUDE_CODE_REMOTE 是 true'", 'bash'],
+    ['test "$CLAUDE_CODE_REMOTE" = true', 'bash'],
+    ['node tools/leak-scan.mjs --words-status', 'bash'],
+    ['ls *.md', 'bash'],
+    ['cat *.txt', 'bash'],
+    ['ls */', 'bash'],
+    ["find . -name '*.md'", 'bash'],
+    ['cat ~/.local/bin/x', 'bash'],
+    ['ls ~/.local/bin/*', 'bash'],
+    ['ls ~/.local', 'bash'],
+    ['ls "$HOME/.local/share"', 'bash'],
+    ["sed 's/.*//' a.txt", 'bash'],
+    ["grep -E '^.*$' a.txt", 'bash'],
+    ['grep -rn foo --exclude-dir=.local .', 'bash'],
+    ['git commit -m "說明 .local/private-words.txt 怎麼建"', 'bash'],
+    ['node -e "console.log(process.env.HOME)"', 'bash'],
+    ["node -e \"spawnSync('x', [], { env: { ...process.env, A: '1' } })\"", 'bash'],
+    ["node -e \"console.log(require('os').homedir() + '/.local/bin')\"", 'bash'],
+    ["python3 -c \"import os; print(os.environ['HOME'], os.environ.get('USER'))\"", 'bash'],
+    ["perl -e 'print $ENV{HOME}'", 'bash'],
+    ['Get-Item Env:PATH', 'pwsh'],
+    ['echo $env:PATH', 'pwsh'],
+    ["[Environment]::GetEnvironmentVariable('PATH')", 'pwsh'],
+    ["[Environment]::SetEnvironmentVariable('FOO', '1')", 'pwsh'],
+    ['Get-ChildItem', 'pwsh'],
+    ['Get-Content README.md', 'pwsh'],
+    ['cmd /c "set FOO=1"', 'bash'],
+    ['cmd /c "echo %PATH%"', 'bash'],
+  ];
+  for (const [command, mode] of allowed) {
+    test(`放行（${mode}）：${command}`, () => assert.deepEqual(problems(command, mode, dir), []));
+  }
+  test('目前的資料夾就是 .local：萬用字元擋下；家目錄的 .local 放行', () => {
+    assert.notDeepEqual(problems('cat *', 'bash', join(dir, '.local')), []);
+    assert.deepEqual(problems('cat *', 'bash', join(homedir(), '.local')), []);
+    assert.deepEqual(problems(`ls ${join(homedir(), '.local')}`, 'bash', dir), []);
   });
 });
 

@@ -7,7 +7,8 @@
 // - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
 // - commit、merge、pull、push 之前，這段指令走過的每個資料夾都確認 core.hooksPath 是 .githooks、hook 能執行，不然提交前的檢查不會跑。
 // - gh 送上 GitHub 的文字（PR、issue、留言、說明）不經過 git hook、一送出就公開：過 tools/leak-scan.mjs 的偵測器，看不到內容的擋下。
-// - 私人字詞清單只由使用者建（D-002 第 6 點）：指令裡設 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，或拿清單的檔當參數，一律擋下。
+// - 私人字詞清單只由使用者建（D-002 第 6 點）：指令裡設、拿掉或印出 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，或碰清單的檔，一律擋下
+//   （規則在 word-list-rules.mjs）。
 // - 讀不懂輸入、拆不開的指令或檢查本身出錯時，一律擋下（安全用的 hook 不能靜靜放行）；拆不開的請 Claude 把指令改成拆得開的寫法。
 // 命中時 hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
 import { execFileSync } from 'node:child_process';
@@ -16,6 +17,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
+import {
+  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_LIST, WORDS_VARS, builtinProblem, codeProblems, dotnetEnvProblems, isEnvironFile, touchesWordList, usesSecretValue,
+} from './word-list-rules.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
 const HOOKS = '：提交前的檢查沒通過就修到通過，跳過或關掉它，等於讓金鑰、個人資訊直接進公開的 repo';
@@ -41,9 +45,6 @@ const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，�
 /** 拆不開的指令：看不懂就不放行。 */
 const UNPARSED = selfFix('這段指令拆不開（引號、括號、反引號或 heredoc 沒有配對），安全檢查看不懂就不放行。把引號與括號補齊，或拆成幾個簡單的指令再跑一次');
 const GIT_CONFIG_FILE = /(^|[\\/])\.git[\\/]+config(\.worktree)?$/i;
-/** 私人字詞清單的檔：整個字是路徑（commit 訊息這類有空白的字不算）。 */
-const WORD_LIST_FILE = /^[^\s]*(^|[\\/=@])private-words\.(txt|env)$/i;
-const WORD_LIST = '私人字詞清單只由使用者自己建、自己改，AI 不讀、不寫，也不拿空清單或自己設的環境變數代替（D-002 第 6 點）';
 
 /** 參數規格：值放在下一個字的短參數、值只能接在後面的短參數、要值的長參數、值只能用 = 給的長參數、其他長參數（縮寫比對用）。 */
 const SPECS = {
@@ -580,7 +581,7 @@ function inspectAssigns(assigns, report) {
   for (const { name } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
-    if (/^(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)$/i.test(name)) report(WORD_LIST);
+    if (WORDS_VARS.test(name)) report(WORD_LIST);
   }
   return gitDir;
 }
@@ -605,10 +606,10 @@ function coarse(code, report) {
     [String.raw`${git}--no-ve?r?i?f?y?\b`, `不用 --no-verify 跳過 hook${HOOKS}`],
     [String.raw`${git}(-c\s*["']?|config\b[^\n]*)core\.hooks_?path|GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)\s*=`, `不改 core.hooksPath${HOOKS}`],
     [String.raw`${git}\b(commit-tree|fast-import)\b`, `不直接做出 commit${HOOKS}`],
-    [String.raw`\b(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)["'\]]*\s*[:=]`, WORD_LIST],
   ];
-  // 私人字詞清單那一條不是 git 指令，不附改寫的方法。
-  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason === WORD_LIST ? reason : withHint(`${reason}${CODE_TEXT}`, CODE_TEXT_HINT));
+  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(withHint(`${reason}${CODE_TEXT}`, CODE_TEXT_HINT));
+  // 私人字詞清單的環境變數與檔（word-list-rules.mjs）：不是 git 指令，不附改寫的方法。
+  for (const reason of codeProblems(code)) report(reason);
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -633,8 +634,11 @@ const PREFIX_WRAPPERS = {
 /** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'、script -qc '…'、su --command=…。 */
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 
-/** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。 */
-function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set()) {
+/**
+ * 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。
+ * env 記下對環境變數做了什麼：unset 是拿掉的名稱（env -u），clear 是清空整個環境（env -i、env -、exec -c），print 是 env 後面沒接指令（印出整個環境）。
+ */
+function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env = { unset: [], clear: false, print: false }) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
     // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
@@ -651,16 +655,35 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set()) {
         const word = list[j];
         if (word === '-S' || word === '--split-string') { nestedScripts.push({ text: list.slice(j + 1).join(' '), mode: 'bash' }); return []; }
         if (/^(-C|--chdir)$/.test(word) || word.startsWith('--chdir=')) { chdirs.push(word.startsWith('--chdir=') ? word.slice(8) : list[j + 1]); j += word.includes('=') ? 1 : 2; }
-        else if (/^(-u|--unset)$/.test(word)) j += 2;
-        else if (word.startsWith('-')) j++;
+        else if (word === '-' || (word.length >= 10 && '--ignore-environment'.startsWith(word))) { env.clear = true; j++; }
+        else if (/^--u(n(s(et?)?)?)?(=|$)/.test(word)) {
+          // --unset 名稱、--unset=名稱，以及 GNU 接受的縮寫（--uns）。
+          env.unset.push(word.includes('=') ? word.slice(word.indexOf('=') + 1) : list[j + 1]);
+          j += word.includes('=') ? 1 : 2;
+        } else if (/^-[^-]/.test(word)) {
+          // 併在一起的短參數：-i、-iu 名稱、-uNAME、-vC 資料夾。u、C、S 帶一個值，接在後面或是下一個字；i 清空整個環境。
+          let k = 1;
+          for (; k < word.length && !'uCS'.includes(word[k]); k++) if (word[k] === 'i') env.clear = true;
+          if (k === word.length) { j++; continue; }
+          const attached = word.slice(k + 1);
+          if (word[k] === 'S') { nestedScripts.push({ text: [...(attached ? [attached] : []), ...list.slice(j + 1)].join(' '), mode: 'bash' }); return []; }
+          (word[k] === 'u' ? env.unset : chdirs).push(attached || list[j + 1]);
+          j += attached ? 1 : 2;
+        } else if (word.startsWith('-')) j++;
         else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
         else break;
       }
+      // env 後面沒接指令：印出整個環境。
+      if (j >= list.length) env.print = true;
     } else if (name === 'command' || name === 'builtin') {
       if (list[1] === '-v' || list[1] === '-V') return [];
       while (j < list.length && list[j].startsWith('-')) j++;
     } else if (['exec', 'nohup', 'time', 'chronic', 'unbuffer', 'caffeinate'].includes(name)) {
-      while (j < list.length && list[j].startsWith('-')) j += list[j] === '-a' || (name === 'caffeinate' && /^-[tw]$/.test(list[j])) ? 2 : 1;
+      while (j < list.length && list[j].startsWith('-')) {
+        // bash 的 exec -c：用空的環境執行。
+        if (name === 'exec' && /^-[a-z]*c/.test(list[j])) env.clear = true;
+        j += list[j] === '-a' || (name === 'caffeinate' && /^-[tw]$/.test(list[j])) ? 2 : 1;
+      }
     } else if (name === 'nice' || name === 'ionice') {
       while (j < list.length && list[j].startsWith('-')) j += /^-(n|c)$/.test(list[j]) ? 2 : 1;
     } else if (name === 'timeout') {
@@ -749,16 +772,31 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set()) {
   return list;
 }
 
+/**
+ * 私人字詞清單（word-list-rules.mjs）：指令的字、變數設定的值、重導向的目標與會展開的 heredoc 都看。
+ * words 是去掉 sudo、env 這類前綴之後的指令，env 是 unwrap 記下的環境變數變化。
+ */
+function inspectWordList(command, words, assigns, env, cwd, mode, report) {
+  const targets = command.redirects.map((redirect) => redirect.target);
+  const texts = [...command.words, ...targets, ...assigns.map((assign) => assign.value), ...(command.stdinLive ? [command.stdin] : [])];
+  if ([...command.words, ...targets].some((word) => touchesWordList(word, cwd, mode))) report(WORD_LIST);
+  if (texts.some(usesSecretValue) || [...command.words, ...targets].some(isEnvironFile) || env.print) report(WORD_ENV_SHOWN);
+  if (env.clear || env.unset.some((name) => WORDS_VARS.test(name ?? ''))) report(WORD_ENV_GONE);
+  const problem = words.length ? builtinProblem(programName(words[0]), words.slice(1), mode) : undefined;
+  if (problem) report(problem);
+}
+
 /** 一個拆好的指令。 */
 function inspect(command, shellState, depth, report, mode = 'bash') {
   let state = shellState;
   if (depth > 8) return report('指令包了太多層，看不懂');
-  if ([...command.words, ...command.redirects.map((redirect) => redirect.target)].some((word) => typeof word === 'string' && WORD_LIST_FILE.test(word))) report(WORD_LIST);
   const assigns = [...command.assigns];
   const nestedScripts = [];
   const chdirs = [];
   const via = new Set();
-  let words = unwrap(command.words, assigns, nestedScripts, chdirs, via);
+  const env = { unset: [], clear: false, print: false };
+  let words = unwrap(command.words, assigns, nestedScripts, chdirs, via, env);
+  inspectWordList(command, words, assigns, env, state.cwd, mode, report);
   state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command) });
   // env -C 資料夾：只對這一個指令生效。
   for (const target of chdirs) {
@@ -926,6 +964,7 @@ function ghStdin(command) {
 function inspectScript(text, mode, state, depth, report) {
   const parsed = parse(text, mode);
   if (!parsed.ok) return report(UNPARSED);
+  if (mode === 'pwsh') for (const reason of dotnetEnvProblems(text)) report(reason);
   for (const command of parsed.commands) inspect(command, state, depth, report, mode);
   return undefined;
 }
