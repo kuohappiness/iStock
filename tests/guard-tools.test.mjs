@@ -38,6 +38,9 @@ describe('guard-tools：擋下', () => {
     ['mcp__github__issue_write', { method: 'create', title: j('連不上 ', '192.168', '.1.5') }],
     ['mcp__github__pull_request_review_write', { comments: [{ body: j('路徑 C:', '\\Users\\', 'alice\\x') }] }],
     ['mcp__github__update_pull_request', { body: j('連不上 ', '192.168', '.1.5 leak-ok: PR 文字不接受') }],
+    // 物件的欄位名稱一樣會送上 GitHub。
+    ['mcp__github__issue_write', { method: 'update', fields: { [j('王小', '明')]: 'x' } }],
+    ['mcp__github__create_pull_request', { title: 't', extra: [{ [j('someone', '@', 'gmail.com')]: 1 }] }],
   ];
   for (const [name, input] of blocked) test(name, () => assert.notDeepEqual(call(name, input), []));
 });

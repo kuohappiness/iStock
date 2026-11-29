@@ -17,11 +17,14 @@ const READ_ONLY = /^(get|list|search|read|download)_|_(get|list|search|read)$/;
 const WRITES_FILES = /(^|_)(files?|gists?|commits?|blobs?|trees?|uploads?|contents?)(_|$)/;
 const WORD_LIST = /(^|[\\/])\.local[\\/]+private-words\.(?:txt|env)$/i;
 
-/** 工具輸入裡所有的字串，連同欄位名稱（body、comments[0].body）。 */
+/** 工具輸入裡所有的字串，連同欄位名稱（body、comments[0].body）。欄位名稱本身也會送上 GitHub，一起掃。 */
 function strings(value, field = '', out = []) {
   if (typeof value === 'string') out.push([field || '輸入', value]);
   else if (Array.isArray(value)) value.forEach((item, index) => strings(item, `${field}[${index}]`, out));
-  else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) strings(item, field ? `${field}.${key}` : key, out);
+  else if (value && typeof value === 'object') {
+    Object.keys(value).forEach((key, index) => out.push([`${field || '輸入'} 的第 ${index + 1} 個欄位名稱`, key]));
+    for (const [key, item] of Object.entries(value)) strings(item, field ? `${field}.${key}` : key, out);
+  }
   return out;
 }
 
