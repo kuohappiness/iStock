@@ -851,6 +851,24 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     assert.deepEqual(problems(`ls ${join(homedir(), '.local')}`, 'bash', dir), []);
     assert.deepEqual(problems('ls .local', 'bash', homedir()), []);
   });
+  // hook 有 30 秒的時限，超過就擋：很長的字裡有一大串方括號、算式的開頭時，每個開頭都看到底會是平方甚至三次方的時間；
+  // 大括號很多的 JSON 每展開一種都要比對一次。名稱寫在同一個字的最前面，算式的規則才會真的去比對。
+  // 每種 2 萬到 4 萬字，正常是幾十到一百多毫秒，上限放寬到 2 秒，慢的機器也不會誤報。
+  test('很長的字裡一大串方括號、算式的開頭、大括號：幾秒內看完', () => {
+    const json = `[${Array.from({ length: 600 }, (_, i) => `{"id":${i},"name":"n${i}","tags":["a","b"],"v":{"x":1,"y":2}}`).join(',')}]`;
+    const shapes = [
+      '['.repeat(20000), '[:'.repeat(10000), '[[:'.repeat(6667), '[a'.repeat(10000), `${'['.repeat(19999)}]`,
+      `CLAUDE_CODE_REMOTE${'${a['.repeat(5000)}`, `CLAUDE_CODE_REMOTE${'$['.repeat(10000)}`, json,
+    ];
+    const slow = [];
+    for (const shape of shapes) {
+      const start = performance.now();
+      problems(`echo '${shape}'`, 'bash', dir);
+      const ms = performance.now() - start;
+      if (ms > 2000) slow.push(`${shape.slice(0, 24)}…：${Math.round(ms)}ms`);
+    }
+    assert.deepEqual(slow, []);
+  });
 });
 
 describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行', () => {

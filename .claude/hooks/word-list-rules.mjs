@@ -51,18 +51,21 @@ const LIST_NAMES = ['private-words.txt', 'private-words.env'];
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
 
-/** bash 的大括號展開（a{b,c}d → abd、acd），一個一個產生；沒有逗號的大括號照原樣。 */
-function* expansions(word) {
+/**
+ * bash 的大括號展開（a{b,c}d → abd、acd），一個一個產生；沒有逗號的大括號照原樣。
+ * from 之前已經看過、沒有要展開的大括號：換上一個選項之後從那組大括號的位置接著看，很長的字不用每次從頭看。
+ */
+function* expansions(word, from = 0) {
   let depth = 0;
   let open = -1;
   const commas = [];
-  for (let i = 0; i < word.length; i++) {
+  for (let i = from; i < word.length; i++) {
     const c = word[i];
     if (c === '{') { if (depth++ === 0) { open = i; commas.length = 0; } }
     else if (c === ',' && depth === 1) commas.push(i);
     else if (c === '}' && depth > 0 && --depth === 0 && commas.length) {
       const cuts = [open, ...commas, i];
-      for (let k = 0; k + 1 < cuts.length; k++) yield* expansions(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1));
+      for (let k = 0; k + 1 < cuts.length; k++) yield* expansions(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1), open);
       return;
     }
   }
@@ -92,58 +95,81 @@ const POSIX_CLASSES = {
   xdigit: '0-9A-Fa-f', word: '\\w', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e', graph: '\\x21-\\x7e',
 };
 
+/** [:alpha:]、[=a=]、[.a.]：方括號裡的類別。名稱不跨過 [ 與 ]，往後找結尾最多看到下一個方括號為止。 */
+const CLASS = /\[([:=.])([^[\]]*?)\1\]/y;
+
 /**
  * 從 segment[i]（[）開始的方括號：回傳 { end: 對應的 ] 的位置, pattern }。方括號裡的 [ 是一般字元，只有 [:類別:] 是類別；
  * 沒有對應的 ] 回傳 undefined（[ 當成一般字元）；認不得的類別（[:foo:]、[=a=]、[.a.]）的 pattern 是 undefined。
+ * lastClose 是這一段最後一個 ] 的位置：後面沒有能當結尾的 ] 時直接回傳。下一個 [ 或 ] 之前都是一般字元，一段一段切，
+ * 很長的字也只看一遍。
  */
-function bracket(segment, i) {
+function bracket(segment, i, lastClose) {
   let j = i + 1;
   const negate = segment[j] === '!' || segment[j] === '^';
   if (negate) j++;
-  let body = '';
-  for (let first = true; j < segment.length; first = false) {
-    const c = segment[j];
-    if (c === ']' && !first) return { end: j, pattern: `[${negate ? '^' : ''}${body}]` };
-    const kind = c === '[' ? /^[:=.]/.exec(segment.slice(j + 1))?.[0] : undefined;
-    const close = kind ? segment.indexOf(`${kind}]`, j + 2) : -1;
-    if (close >= 0) {
-      const name = segment.slice(j + 2, close);
-      if (kind !== ':' || !Object.hasOwn(POSIX_CLASSES, name)) {
-        const end = segment.indexOf(']', close + 2);
-        return end < 0 ? undefined : { end, pattern: undefined };
-      }
-      body += POSIX_CLASSES[name];
-      j = close + 2;
+  if (lastClose <= j) return undefined;
+  const escape = (text) => text.replace(/[\\\]^[]/g, '\\$&');
+  // 第一個字的 ] 是一般字元。
+  const leading = segment[j] === ']';
+  let body = leading ? '\\]' : '';
+  let p = leading ? j + 1 : j;
+  let close = segment.indexOf(']', p);
+  while (close >= 0) {
+    const open = segment.indexOf('[', p);
+    if (open < 0 || open > close) return { end: close, pattern: `[${negate ? '^' : ''}${body}${escape(segment.slice(p, close))}]` };
+    body += escape(segment.slice(p, open));
+    CLASS.lastIndex = open;
+    const found = CLASS.exec(segment);
+    if (!found) {
+      body += '\\[';
+      p = open + 1;
       continue;
     }
-    body += c.replace(/[\\\]^[]/g, '\\$&');
-    j++;
+    const [, kind, name] = found;
+    if (kind !== ':' || !Object.hasOwn(POSIX_CLASSES, name)) {
+      const end = segment.indexOf(']', CLASS.lastIndex);
+      return end < 0 ? undefined : { end, pattern: undefined };
+    }
+    body += POSIX_CLASSES[name];
+    p = CLASS.lastIndex;
+    if (close < p) close = segment.indexOf(']', p);
   }
   return undefined;
 }
 
-/** 萬用字元的一段轉成正規式；轉不了（認不得的類別）回傳 undefined，呼叫端當成比對得到。 */
-function segmentPattern(segment) {
+/**
+ * 萬用字元的一段轉成正規式；轉不了（認不得的類別）回傳 undefined，呼叫端當成比對得到。
+ * * 以外的每一個（字元、?、一組方括號）剛好比對掉名稱的一個字：比 length 多，或沒有 * 又比 length 少，就比對不到這麼長的名稱，
+ * 回傳 null，很長的字不用編成正規式。
+ */
+function segmentPattern(segment, length = Infinity) {
+  const lastClose = segment.lastIndexOf(']');
   let out = '';
+  let atoms = 0;
+  let star = false;
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
-    if (c === '*') out += '.*';
+    if (c !== '*' && ++atoms > length) return null;
+    if (c === '*') { out += '.*'; star = true; }
     else if (c === '?') out += '.';
     else if (c === '[') {
-      const found = bracket(segment, i);
+      const found = bracket(segment, i, lastClose);
       if (!found) { out += '\\['; continue; }
       if (found.pattern === undefined) return undefined;
       out += found.pattern;
       i = found.end;
     } else out += c.replace(/[.+^${}()|\\\]]/g, '\\$&');
   }
-  return out;
+  return atoms < length && !star ? null : out;
 }
 
 /** 這一段（可能有萬用字元）比對得到這個名稱嗎？不分大小寫（Windows 的檔案系統）。bash 的 * 與 ? 不比對 . 開頭的名稱。 */
 function segmentMatches(segment, name, mode) {
   if (mode === 'bash' && name.startsWith('.') && /^[*?]/.test(segment)) return false;
-  const pattern = segmentPattern(segment);
+  if (!hasGlob(segment)) return segment.length === name.length && segment.toLowerCase() === name.toLowerCase();
+  const pattern = segmentPattern(segment, name.length);
+  if (pattern === null) return false;
   if (pattern === undefined) return true;
   try { return new RegExp(`^${pattern}$`, 'i').test(name); } catch { return true; }
 }
@@ -240,9 +266,12 @@ function setsWordsVar(program, args, mode) {
   }
 }
 
-/** ${a[名稱]}、${x:名稱}：陣列的索引與位移是算式，錯誤訊息會印出值。拆好的字與會展開的 heredoc 都看。 */
-const PARAM_ARITH = /\$\{[^}]*?[[:][^}]*?(?<![\w$])(?<!\$\{[#!]?)(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
-export const usesInArithmetic = (text) => typeof text === 'string' && PARAM_ARITH.test(text);
+/**
+ * ${a[名稱]}、${x:名稱}：陣列的索引與位移是算式，錯誤訊息會印出值。拆好的字與會展開的 heredoc 都看。
+ * 從 ${ 後面第一個 [ 或 : 看到 } 為止，不跨過下一個 ${（那個 ${ 自己會再比一次），很長的文字也只看一遍；沒寫到名稱的文字不比。
+ */
+const PARAM_ARITH = new RegExp(String.raw`\$\{[^}[:]*[[:](?:(?!\$\{)[^}])*?${BARE_NAME.source}`, 'i');
+export const usesInArithmetic = (text) => typeof text === 'string' && VAR_IN_TEXT.test(text) && PARAM_ARITH.test(text);
 
 /**
  * ${!r}、${!1}、${!r:-x}：間接取值，看不出取的是哪個變數（r=名稱、for r in 名稱、set -- 名稱 之後就讀到值）。
@@ -344,15 +373,16 @@ function dotnetEnvProblems(text) {
 const BASH_TEXT = new RegExp([
   // ((…))、$((…))、for ((…))：只看到 )) 為止，可以跨過 ] 與換行。
   String.raw`\(\((?:(?!\)\))[\s\S])*?${BARE_NAME.source}`,
-  // 舊的 $[…] 算式。
-  String.raw`\$\[[^\]]*?${BARE_NAME.source}`,
+  // 舊的 $[…] 算式：看到 ] 為止，不跨過下一個 $[（那個 $[ 自己會再比一次）。
+  String.raw`\$\[(?:(?!\$\[)[^\]])*?${BARE_NAME.source}`,
   String.raw`\bcoproc\s+(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)`,
 ].join('|'), 'i');
 
 /** 一整段指令文字（每一層 bash -c、pwsh -Command 的內容各看一次）才看得出來的：PowerShell 的 [Environment]::、bash 的算式。 */
 export function scriptProblems(text, mode) {
   if (mode === 'pwsh') return dotnetEnvProblems(text);
-  if (mode === 'bash' && BASH_TEXT.test(text)) return [WORD_LIST];
+  // 先看有沒有寫到名稱（一遍就看完）：沒寫到的長文字不用跑 BASH_TEXT。
+  if (mode === 'bash' && VAR_IN_TEXT.test(text) && BASH_TEXT.test(text)) return [WORD_LIST];
   return [];
 }
 
