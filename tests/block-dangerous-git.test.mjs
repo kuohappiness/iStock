@@ -615,6 +615,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['cat .local/[]p]rivate-words.txt', 'bash', LIST],
     // 畸形的類別：bash 找 [: 之後第一個 :]，中間可以有 [ 與 ]；[=…=] 不是 bash 認得的類別。真的 bash 都展開得到清單檔，看不懂就當成比對得到。
     ...['[[:[:]p]', '[[:]:]p]', '[[.[.]p]', '[[.].]p]', '[p[.].]]', '[![==]', '[[=px=]', '[[==p=]'].map((form) => [`cat .local/${form}rivate-words.txt`, 'bash', LIST]),
+    // 否定的方括號換了大小寫：區分大小寫的檔案系統上 [!P] 比對得到 p，不分大小寫的比對卻把 p 也排除了。兩種都比。
+    ...['[!P]', '[^P]', '[![P]', '[!A-Z]', '[^--[]'].map((form) => [`cat .local/${form}rivate-words.txt`, 'bash', LIST]),
+    ['cat /proc/self/[!E]nviron', 'bash', SHOWN],
     ['cat /proc/self/[![==]nviron', 'bash', SHOWN],
     ['cat /proc/self/[[:[:]e]nviron', 'bash', SHOWN],
     ["node -e \"require('fs').rmSync('private-words.txt')\"", 'bash', LIST],

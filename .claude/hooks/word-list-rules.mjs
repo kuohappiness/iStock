@@ -169,14 +169,17 @@ function segmentPattern(segment, length = Infinity) {
   return atoms < length && !star ? null : out;
 }
 
-/** 這一段（可能有萬用字元）比對得到這個名稱嗎？不分大小寫（Windows 的檔案系統）。bash 的 * 與 ? 不比對 . 開頭的名稱。 */
+/**
+ * 這一段（可能有萬用字元）比對得到這個名稱嗎？分不分大小寫都比，任一個比對得到就算：Windows 的檔案系統不分，
+ * 區分大小寫時 [!P] 比對得到 p（不分大小寫的比對會把 p 也排除）。bash 的 * 與 ? 不比對 . 開頭的名稱。
+ */
 function segmentMatches(segment, name, mode) {
   if (mode === 'bash' && name.startsWith('.') && /^[*?]/.test(segment)) return false;
   if (!hasGlob(segment)) return segment.length === name.length && segment.toLowerCase() === name.toLowerCase();
   const pattern = segmentPattern(segment, name.length);
   if (pattern === null) return false;
   if (pattern === undefined) return true;
-  try { return new RegExp(`^${pattern}$`, 'i').test(name); } catch { return true; }
+  try { return new RegExp(`^${pattern}$`, 'i').test(name) || new RegExp(`^${pattern}$`).test(name); } catch { return true; }
 }
 
 /** 這個資料夾是家目錄的 .local（~/.local、$HOME/.local、算出來是家目錄底下的）：不是 repo 的，不算。 */
