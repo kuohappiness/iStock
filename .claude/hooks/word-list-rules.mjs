@@ -250,10 +250,10 @@ const INDIRECT = /\$\{!(?:[A-Za-z_]\w*(?!\w)|\d+(?!\d))(?!\*\}|@\}|\[[*@]\]\})/;
 export const usesIndirect = (text) => typeof text === 'string' && INDIRECT.test(text);
 
 /**
- * 變數設定（X=…、export X=…）：設的是清單的環境變數。值只是那個名稱（NAME=LEAK_SCAN_WORDS; grep "$NAME"）不算，
- * 經由它讀到值要靠 ${!NAME}（INDIRECT）或 declare -n、declare -i（builtinProblem）。
+ * 變數設定（X=…、export X=…）：設的是清單的環境變數。export、declare 與 env 的名稱 bash 先展開大括號（export {X,a}=v、env X{,}=v 都設到 X）。
+ * 值只是那個名稱（NAME=LEAK_SCAN_WORDS; grep "$NAME"）不算，經由它讀到值要靠 ${!NAME}（INDIRECT）或 declare -n、declare -i（builtinProblem）。
  */
-export const assignProblem = (name) => (isNamed(name) ? WORD_LIST : undefined);
+export const assignProblem = (name, mode = 'bash') => (isWordsVar(name, mode) ? WORD_LIST : undefined);
 
 /** PowerShell 的 Env: 磁碟機會讀出值的指令；其他指令（Remove-Item、Set-Item、Clear-Item、cd…）當成會改。 */
 const ENV_DRIVE_READS = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi', 'get-content', 'gc', 'cat', 'type',
@@ -298,21 +298,24 @@ export function builtinProblem(program, args, mode) {
     // 不寫名稱：列出變數與值（export、export -p、declare、declare -x、typeset -p）；declare -f、-F 只列函式。
     if (!names.length && ['export', 'declare', 'typeset'].includes(program) && !/[fF]/.test(options)) return WORD_ENV_SHOWN;
   }
-  if (program === 'printenv' && (!names.length || names.some((word) => SECRET_VAR.test(word)))) return WORD_ENV_SHOWN;
+  if (program === 'printenv' && (!names.length || names.some((word) => isWordsVar(word, mode, SECRET_VAR)))) return WORD_ENV_SHOWN;
   if (program === 'set' && !args.length) return WORD_ENV_SHOWN;
   return undefined;
 }
 
 /**
  * /proc/<程式>/environ：每個程式的環境變數，讀它就看得到值。字裡任何地方有 /proc/ 都算（dd if=/proc/…、//proc/…）；
- * 最後一段用萬用字元時要寫出字母才算（envir?n、e*），只有 * 的（ls /proc/*）不算。
+ * 最後一段用萬用字元時要寫出字母才算（envir?n、e*），只有 * 的（ls /proc/*）不算。bash 先展開大括號（/proc/self/{environ,status}）；
+ * 展開超過 1024 種的字，touchesWordList 已經擋下（WORD_BRACES）。
  */
-export function isEnvironFile(word) {
+export function isEnvironFile(word, mode = 'bash') {
   if (typeof word !== 'string') return false;
-  const at = word.indexOf('/proc/');
-  if (at < 0) return false;
-  const last = word.slice(at).split('/').filter(Boolean).at(-1) ?? '';
-  return last !== 'proc' && (!hasGlob(last) || /[a-z]/i.test(last)) && segmentMatches(last, 'environ', 'bash');
+  return someExpansion(word, mode, (path) => {
+    const at = path.indexOf('/proc/');
+    if (at < 0) return false;
+    const last = path.slice(at).split('/').filter(Boolean).at(-1) ?? '';
+    return last !== 'proc' && (!hasGlob(last) || /[a-z]/i.test(last)) && segmentMatches(last, 'environ', 'bash');
+  }) ?? false;
 }
 
 /**

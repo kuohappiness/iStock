@@ -582,12 +582,12 @@ function inspectGitConfigWrites(program, args, redirects, report) {
 
 /** GIT_CONFIG_COUNT、GIT_CONFIG_KEY_0 這類環境變數可以不留痕跡地改掉 core.hooksPath。 */
 /** 變數設定：改 git 設定的擋下；回傳有沒有設 GIT_DIR、GIT_WORK_TREE。 */
-function inspectAssigns(assigns, report) {
+function inspectAssigns(assigns, report, mode) {
   let gitDir = false;
   for (const { name } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
-    const problem = assignProblem(name);
+    const problem = assignProblem(name, mode);
     if (problem) report(problem);
   }
   return gitDir;
@@ -640,6 +640,11 @@ const PREFIX_WRAPPERS = {
 };
 /** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'、script -qc '…'、su --command=…。 */
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
+/**
+ * 轉手的指令（env、sudo）帶的變數設定。bash 先展開大括號才交給它們，名稱寫成 X{,}=1、{X,a}=1 也設到 X，
+ * 所以名稱裡的大括號與逗號也算，名稱交給檢查的人展開。
+ */
+const WRAPPER_ASSIGN = /^[A-Za-z_{][\w{},]*=/;
 
 /**
  * 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。
@@ -649,7 +654,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
     // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
-    while (list.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(list[0])) {
+    while (list.length > 1 && WRAPPER_ASSIGN.test(list[0])) {
       assigns.push({ name: list[0].split('=')[0], value: list[0].slice(list[0].indexOf('=') + 1) });
       list = list.slice(1);
     }
@@ -677,7 +682,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env
           (word[k] === 'u' ? env.unset : chdirs).push(attached || list[j + 1]);
           j += attached ? 1 : 2;
         } else if (word.startsWith('-')) j++;
-        else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
+        else if (WRAPPER_ASSIGN.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
         else break;
       }
       // env 後面沒接指令：印出整個環境（env --help、--version 只印說明）。
@@ -787,7 +792,7 @@ function inspectWordList(command, words, assigns, env, cwd, mode, report) {
   const targets = command.redirects.map((redirect) => redirect.target);
   const texts = [...command.words, ...targets, ...assigns.map((assign) => assign.value), ...(command.stdinLive ? [command.stdin] : [])];
   for (const reason of new Set([...command.words, ...targets].map((word) => touchesWordList(word, cwd, mode)).filter(Boolean))) report(reason);
-  if (texts.some(usesSecretValue) || [...command.words, ...targets].some(isEnvironFile) || env.print) report(WORD_ENV_SHOWN);
+  if (texts.some(usesSecretValue) || [...command.words, ...targets].some((word) => isEnvironFile(word, mode)) || env.print) report(WORD_ENV_SHOWN);
   if (mode === 'bash' && texts.some(usesInArithmetic)) report(WORD_LIST);
   if (mode === 'bash' && texts.some(usesIndirect)) report(WORD_INDIRECT);
   if (env.clear || env.unset.some((name) => isWordsVar(name ?? '', mode))) report(WORD_ENV_GONE);
@@ -822,7 +827,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
     }
   }
   // export GIT_DIR=…、單獨一行的 GIT_DIR=…、PowerShell 的 $env:GIT_DIR = … 之後的指令都受影響；GIT_DIR=… git commit 只影響這一個指令。
-  const gitDir = inspectAssigns(assigns, report);
+  const gitDir = inspectAssigns(assigns, report, mode);
   const persistent = mode !== 'bash' || !words.length || ['export', 'declare', 'typeset', 'readonly', 'setx', 'set'].includes(programName(words[0]));
   if (gitDir && persistent) state.gitDirEnv = true;
   if (!words.length) {

@@ -119,6 +119,9 @@ const BLOCKED_BASH = [
   ['env -vC /tmp git push -f', 'force push'],
   ['X[0]=1 git push -f', 'force push'],
   ['X[0]+=1 Y=2 git push -f', 'force push'],
+  // env、sudo 收到的是展開大括號之後的字：X{,}=1 是兩個 X=1，後面才是要執行的指令。
+  ['env X{,}=1 git push -f', 'force push'],
+  ['sudo {X,Y}=1 git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
@@ -559,6 +562,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['cat //proc/self/environ', 'bash', SHOWN],
     ['cat /proc/self/envir?n', 'bash', SHOWN],
     ['strings /proc/$$/e*', 'bash', SHOWN],
+    ['cat /proc/self/{environ,status}', 'bash', SHOWN],
+    ['cat /proc/self/environ{,}', 'bash', SHOWN],
+    ['cat /pr{o,x}c/self/environ', 'bash', SHOWN],
     ["python3 -c \"print(open('/proc/self/environ').read())\"", 'bash', SHOWN],
     ['node -e "console.log(process.env)"', 'bash', SHOWN],
     ['node -p process.env', 'bash', SHOWN],
@@ -747,6 +753,28 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     const wordList = (problem) => [GONE, SHOWN, LIST].some((reason) => problem.includes(reason));
     const blockedForms = SETTERS.map((template) => template.replaceAll('X', 'FOO')).filter((command) => problems(command, 'bash', dir).some(wordList));
     assert.deepEqual(blockedForms, []);
+  });
+  // 名稱的寫法 × 用到名稱的地方：bash 先展開大括號（X{,} 是 X X，{X,a} 是 X a）；unset、read、printf -v 裡，引號裡的 X[0]
+  // 是陣列的第 0 個，就是 X 本身（真的 bash 試過；for、export -n、declare -p、env、printenv 不認得索引）。每種寫法在每個地方都要擋；
+  // printenv、declare -p 只印出值，CLAUDE_CODE_REMOTE 的值只是 true，不算。
+  test('名稱寫成大括號或陣列的第 0 個：每個用到名稱的地方都擋', () => {
+    const FORMS = ['N', 'N{,}', '{N,a}', "'N[0]'"];
+    const PLACES = [
+      ['unset F', GONE, 'index'], ['env -u F git commit -m x', GONE], ['export -n F', GONE], ['read F <<< v', LIST, 'index'],
+      ['printf -v F v', LIST, 'index'], ['for F in v; do :; done', LIST], ['env F=v git commit -m x', LIST], ['export F=v', LIST],
+      ['declare F=v', LIST, 'index'], ['printenv F', SHOWN, 'secret'], ['declare -p F', SHOWN, 'secret'],
+    ];
+    const missed = [];
+    for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
+      for (const form of FORMS) {
+        for (const [place, reason, ...flags] of PLACES) {
+          if ((flags.includes('secret') && name !== 'LEAK_SCAN_WORDS') || (form.includes('[') && !flags.includes('index'))) continue;
+          const command = place.replace('F', form.replace('N', name));
+          if (!problems(command, 'bash', dir).some((problem) => problem.includes(reason))) missed.push(command);
+        }
+      }
+    }
+    assert.deepEqual(missed, []);
   });
   test('間接取值（${!r}）：看不出取的是哪個變數，請 Claude 直接寫出名稱；值只是名稱的設定放行', () => {
     const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
