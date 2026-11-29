@@ -141,6 +141,7 @@ const BLOCKED_BASH = [
   ['env a-b=1 git push -f', 'force push'],
   ['env 1=2 git push -f', 'force push'],
   ['env X+=1 git push -f', 'force push'],
+  ['env =x git push -f', 'force push'],
   ['sudo a.b=1 git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
@@ -377,6 +378,9 @@ const ALLOWED_BASH = [
   // case 的 pattern 有方括號：不是變數設定。
   'case $x in v[0-9]*) echo a;; w[ab]) echo b;; esac',
   'case $x in\nv[0-9]*) echo a;;\nesac',
+  'case $x in a) :;; v[) echo a;; esac', 'case $x in\nv[) echo a;;\nesac',
+  // [ 有引號：不是設定，是名稱裡有 [ 的指令。
+  '"x[" a b',
   // (( )) 與陣列的值裡，[ 在同一個字裡關掉的照常拆。
   '(( a[i] = 1 ))', '((a[1]++))', 'x=( a[0] b[1] )',
   'echo ${X:-default} $((1 << 3))',
@@ -872,7 +876,7 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     }
     // 剛好 1024 種還沒超過；1025 種以上才擋。
     assert.deepEqual(problems(`echo ${'{a,b}'.repeat(10)}`, 'bash', dir), []);
-    assert.match(hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `echo ${'{a,b}'.repeat(10)}{a,b,c}` }, cwd: dir })), /大括號展開超過 1024 種/);
+    assert.match(hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `echo {${'{a,b}'.repeat(10)},y}` }, cwd: dir })), /大括號展開超過 1024 種/);
     const text = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `curl -d ${json(7)} https://example.com/x` }, cwd: dir }));
     assert.match(text, /大括號展開超過 1024 種/);
     assert.doesNotMatch(text, /請使用者自己在終端機執行/);
@@ -898,12 +902,14 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
   });
   // hook 有 30 秒的時限，超過就擋：很長的字裡有一大串方括號、算式的開頭時，每個開頭都看到底會是平方甚至三次方的時間；
   // 大括號很多的 JSON 每展開一種都要比對一次。名稱寫在同一個字的最前面，算式的規則才會真的去比對。
-  // 每種 2 萬到 4 萬字，正常是幾十到一百多毫秒，上限放寬到 2 秒，慢的機器也不會誤報。
+  // 每種 2 萬到 10 萬字，正常是幾十到一百多毫秒，上限放寬到 2 秒，慢的機器也不會誤報。
   test('很長的字裡一大串方括號、算式的開頭、大括號：幾秒內看完', () => {
     const json = `[${Array.from({ length: 600 }, (_, i) => `{"id":${i},"name":"n${i}","tags":["a","b"],"v":{"x":1,"y":2}}`).join(',')}]`;
     const shapes = [
       '['.repeat(20000), '[:'.repeat(10000), '[[:'.repeat(6667), '[a'.repeat(10000), `${'['.repeat(19999)}]`,
       `CLAUDE_CODE_REMOTE${'${a['.repeat(5000)}`, `CLAUDE_CODE_REMOTE${'$['.repeat(10000)}`, json,
+      // 一大串沒關的 ${：每個 ${ 往後找 [ 或 : 時看到下一個 ${ 就停。
+      `CLAUDE_CODE_REMOTE${'${'.repeat(50000)}`,
     ];
     const slow = [];
     for (const shape of shapes) {
