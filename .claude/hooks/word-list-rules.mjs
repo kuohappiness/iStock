@@ -95,16 +95,19 @@ const POSIX_CLASSES = {
   xdigit: '0-9A-Fa-f', word: '\\w', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e', graph: '\\x21-\\x7e',
 };
 
-/** [:alpha:]、[=a=]、[.a.]：方括號裡的類別。名稱不跨過 [ 與 ]，往後找結尾最多看到下一個方括號為止。 */
+/**
+ * [:alpha:]、[=a=]、[.a.]：方括號裡的類別。這裡的名稱不跨過 [ 與 ]，往後找結尾最多看到下一個方括號為止；
+ * bash 會跨過（[[:[:]p] 的類別名稱是 [），那種寫法由 bracket() 當成看不懂。
+ */
 const CLASS = /\[([:=.])([^[\]]*?)\1\]/y;
 
 /**
  * 從 segment[i]（[）開始的方括號：回傳 { end: 對應的 ] 的位置, pattern }。方括號裡的 [ 是一般字元，只有 [:類別:] 是類別；
- * 沒有對應的 ] 回傳 undefined（[ 當成一般字元）；認不得的類別（[:foo:]、[=a=]、[.a.]）的 pattern 是 undefined。
- * lastClose 是這一段最後一個 ] 的位置：後面沒有能當結尾的 ] 時直接回傳。下一個 [ 或 ] 之前都是一般字元，一段一段切，
- * 很長的字也只看一遍。
+ * 沒有對應的 ] 回傳 undefined（[ 當成一般字元）；認不得的類別（[:foo:]、[=a=]、[.a.]）與看不懂的類別寫法，pattern 是 undefined。
+ * lastClose 是這一段最後一個 ] 的位置：後面沒有能當結尾的 ] 時直接回傳；lastClasses 是 :]、=]、.] 各自最後的位置。
+ * 下一個 [ 或 ] 之前都是一般字元，一段一段切，很長的字也只看一遍。
  */
-function bracket(segment, i, lastClose) {
+function bracket(segment, i, lastClose, lastClasses) {
   let j = i + 1;
   const negate = segment[j] === '!' || segment[j] === '^';
   if (negate) j++;
@@ -122,15 +125,16 @@ function bracket(segment, i, lastClose) {
     CLASS.lastIndex = open;
     const found = CLASS.exec(segment);
     if (!found) {
+      // bash 找類別的結尾不管中間有沒有 [ 或 ]（[[:[:]p] 的類別名稱是 [）：後面還有這種結尾時看不懂，當成比對得到。
+      const opener = segment[open + 1];
+      if ((opener === ':' || opener === '=' || opener === '.') && lastClasses[opener] > open + 1) return { end: segment.length - 1, pattern: undefined };
       body += '\\[';
       p = open + 1;
       continue;
     }
     const [, kind, name] = found;
-    if (kind !== ':' || !Object.hasOwn(POSIX_CLASSES, name)) {
-      const end = segment.indexOf(']', CLASS.lastIndex);
-      return end < 0 ? undefined : { end, pattern: undefined };
-    }
+    // 認不得的類別（[:foo:]、[=a=]、[.a.]）：bash 怎麼比對看不準，當成比對得到。
+    if (kind !== ':' || !Object.hasOwn(POSIX_CLASSES, name)) return { end: segment.length - 1, pattern: undefined };
     body += POSIX_CLASSES[name];
     p = CLASS.lastIndex;
     if (close < p) close = segment.indexOf(']', p);
@@ -145,6 +149,7 @@ function bracket(segment, i, lastClose) {
  */
 function segmentPattern(segment, length = Infinity) {
   const lastClose = segment.lastIndexOf(']');
+  const lastClasses = { ':': segment.lastIndexOf(':]'), '=': segment.lastIndexOf('=]'), '.': segment.lastIndexOf('.]') };
   let out = '';
   let atoms = 0;
   let star = false;
@@ -154,7 +159,7 @@ function segmentPattern(segment, length = Infinity) {
     if (c === '*') { out += '.*'; star = true; }
     else if (c === '?') out += '.';
     else if (c === '[') {
-      const found = bracket(segment, i, lastClose);
+      const found = bracket(segment, i, lastClose, lastClasses);
       if (!found) { out += '\\['; continue; }
       if (found.pattern === undefined) return undefined;
       out += found.pattern;
