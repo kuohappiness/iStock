@@ -549,6 +549,10 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['env', 'bash', SHOWN],
     ['env | grep LEAK', 'bash', SHOWN],
     ['env FOO=1', 'bash', SHOWN],
+    // 設定寫成大括號、後面沒有指令：env 照樣印出整個環境。
+    ['env FOO{,}=1', 'bash', SHOWN],
+    ['env -u HOME {FOO,BAR}=1', 'bash', SHOWN],
+    ['env A=1 FOO{,}=1', 'bash', SHOWN],
     ['export', 'bash', SHOWN],
     ['export -p', 'bash', SHOWN],
     ['declare -p', 'bash', SHOWN],
