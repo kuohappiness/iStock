@@ -14,8 +14,10 @@ const MAX_DEPTH = 8;
  * 拆開一段指令。
  * @param {string} script
  * @param {'bash' | 'pwsh' | 'cmd'} mode
- * stdin 是 heredoc、here-string 給這個指令的輸入；stdinFrom 是用 | 接過來的前一個指令。
- * @returns {{ ok: boolean, commands: { words: string[], assigns: { name: string, value: string }[], redirects: { op: string, target: string }[], stdin?: string, stdinFrom?: object }[] }}
+ * stdin 是 heredoc、here-string 給這個指令的輸入，stdinLive 表示它會展開變數與指令替換（沒加引號的 heredoc、here-string）；
+ * stdinFrom 是用 | 接過來的前一個指令；stdinGroup 表示 | 前面是一組指令（{ …; }、( … )、迴圈、if、case）：
+ * 組裡每個指令的輸出都會送過來，stdinFrom 只是組裡最後一個。
+ * @returns {{ ok: boolean, commands: { words: string[], assigns: { name: string, value: string }[], redirects: { op: string, target: string }[], stdin?: string, stdinLive?: boolean, stdinFrom?: object, stdinGroup?: boolean }[] }}
  */
 export function parse(script, mode = 'bash') {
   const commands = [];
@@ -55,6 +57,9 @@ function scan(s, start, mode, depth, out, stopAtParen) {
   let word = null;
   const heredocs = [];
   let previous;
+  /** 剛結束的指令（沒有內容時是 undefined）；pipedGroup 是 | 前面那段是一組指令的結尾（}、)、done、fi、esac）。 */
+  let ended;
+  let pipedGroup = false;
   let piped = false;
   /** 還沒結束的 case 有幾層；inPattern 是正在讀 case 的 pattern（a|b) 的 ) 是 pattern 的結尾，不是括號）。 */
   let cases = 0;
@@ -74,6 +79,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       cmd.expect = null;
     } else if (cmd.expect === 'herestring') {
       cmd.stdin = (cmd.stdin ?? '') + w.text;
+      cmd.stdinLive = true;
       cmd.expect = null;
     } else if (cmd.expect) {
       cmd.redirects.push({ op: cmd.expect, target: w.text });
@@ -93,8 +99,10 @@ function scan(s, start, mode, depth, out, stopAtParen) {
     endWord();
     cmd.expect = null;
     const done = finish(cmd, mode);
+    ended = done;
     if (done) {
       if (piped && previous) done.stdinFrom = previous;
+      if (piped && pipedGroup) done.stdinGroup = true;
       out.push(done);
       previous = done;
       cmd.done = done;
@@ -102,6 +110,8 @@ function scan(s, start, mode, depth, out, stopAtParen) {
     piped = false;
     cmd = newCommand();
   };
+  /** | 的左邊結束：一組指令的結尾去掉保留字後沒有內容，那一組的輸出全都接過去。 */
+  const pipe = () => { piped = true; pipedGroup = !ended; };
   /** 執行得到的一段（$(…) 等）：遞迴拆開，字裡留 UNKNOWN。 */
   const substitute = (from, closer) => {
     if (closer === ')') {
@@ -128,7 +138,10 @@ function scan(s, start, mode, depth, out, stopAtParen) {
         const doc = heredocs.shift();
         const body = readHeredoc(s, i, doc, mode);
         // heredoc 的內容是那個指令的輸入：bash <<'EOF' … 的內容就是要執行的指令，交給呼叫端判斷。
-        if (doc.owner.done) doc.owner.done.stdin = (doc.owner.done.stdin ?? '') + body.text;
+        if (doc.owner.done) {
+          doc.owner.done.stdin = (doc.owner.done.stdin ?? '') + body.text;
+          if (!doc.quoted) doc.owner.done.stdinLive = true;
+        }
         if (!doc.quoted && mode === 'bash') expandOnly(body.text, depth, out, (bad) => { if (bad) ok = false; });
         if (!doc.quoted && mode === 'pwsh') expandOnly(body.text, depth, out, (bad) => { if (bad) ok = false; }, 'pwsh');
         i = body.end;
@@ -217,7 +230,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       if (c === ';' || c === '&' || c === '|') {
         if (c === ';' && (next === ';' || next === '&') && cases > 0) { endCommand(); inPattern = true; i += s[i + 2] === '&' ? 3 : 2; continue; }
         endCommand();
-        if (c === '|' && next !== '|') piped = true;
+        if (c === '|' && next !== '|') pipe();
         i += (next === c || (c === '|' && next === '&') || (c === ';' && next === '&')) ? 2 : 1; continue;
       }
       if (c === '(') { endCommand(); parens++; i++; continue; }
@@ -282,7 +295,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
         cmd.expect = op;
         continue;
       }
-      if (c === ';' || c === '&' || c === '|') { endCommand(); if (c === '|' && next !== '|') piped = true; i += next === c ? 2 : 1; continue; }
+      if (c === ';' || c === '&' || c === '|') { endCommand(); if (c === '|' && next !== '|') pipe(); i += next === c ? 2 : 1; continue; }
       if (c === '{' || c === '}') { endCommand(); i++; continue; }
       if (c === '(') { endCommand(); parens++; i++; continue; }
       if (c === ')') {
@@ -312,7 +325,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       cmd.expect = op;
       continue;
     }
-    if (c === '&' || c === '|') { endCommand(); if (c === '|' && next !== '|') piped = true; i += next === c ? 2 : 1; continue; }
+    if (c === '&' || c === '|') { endCommand(); if (c === '|' && next !== '|') pipe(); i += next === c ? 2 : 1; continue; }
     if (c === '(') { endCommand(); parens++; i++; continue; }
     if (c === ')') { endCommand(); if (parens > 0) parens--; i++; continue; }
     append(c, false); i++;
@@ -348,7 +361,9 @@ function finish(cmd, mode) {
     }
   }
   if (!words.length && !assigns.length && !cmd.redirects.length && cmd.stdin === undefined) return undefined;
-  return { words, assigns, redirects: cmd.redirects, stdin: cmd.stdin };
+  const done = { words, assigns, redirects: cmd.redirects, stdin: cmd.stdin };
+  if (cmd.stdinLive) done.stdinLive = true;
+  return done;
 }
 
 function skipToEol(s, i) {

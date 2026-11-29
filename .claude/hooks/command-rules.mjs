@@ -6,12 +6,15 @@
 //   用變數、別名、檔案拼出來的指令看不到，記在 docs/backlog.md〈已知的限制〉。
 // - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
 // - commit、merge、pull、push 之前，這段指令走過的每個資料夾都確認 core.hooksPath 是 .githooks、hook 能執行，不然提交前的檢查不會跑。
+// - gh 送上 GitHub 的文字（PR、issue、留言、說明）不經過 git hook、一送出就公開：過 tools/leak-scan.mjs 的偵測器，看不到內容的擋下。
+// - 私人字詞清單只由使用者建（D-002 第 6 點）：指令裡設 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，或拿清單的檔當參數，一律擋下。
 // - 讀不懂輸入、拆不開的指令或檢查本身出錯時，一律擋下（安全用的 hook 不能靜靜放行）；拆不開的請 Claude 把指令改成拆得開的寫法。
 // 命中時 hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { MISSING_WORDS_BLOCK, describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
@@ -30,9 +33,17 @@ const WHOLE_TREE = new Set(['.', './', ':/', ':', '*', ':(top)', ':/*', '.\\']);
 /** 請 Claude 自己修好再做一次的原因（repo 的設定、指令的寫法），不是請使用者動手；hookMessage 用它分開說明。 */
 const SELF_FIX = new Set();
 const selfFix = (reason) => { SELF_FIX.add(reason); return reason; };
+/** 已知會誤擋的規則（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法；hookMessage 把它附在最後。 */
+const HINTS = new Map();
+const withHint = (reason, hint) => { HINTS.set(reason, hint); return reason; };
+const CODE_TEXT = '（在直譯器的程式碼裡比對到）';
+const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，是整串比對程式碼文字找到的：那段 git 指令如果只是字串、測試名稱或給腳本的參數，不會被執行，就改寫那段文字（例如只比對名稱裡的一部分），不用請使用者動手；真的要執行它，才照上面請使用者執行。';
 /** 拆不開的指令：看不懂就不放行。 */
 const UNPARSED = selfFix('這段指令拆不開（引號、括號、反引號或 heredoc 沒有配對），安全檢查看不懂就不放行。把引號與括號補齊，或拆成幾個簡單的指令再跑一次');
 const GIT_CONFIG_FILE = /(^|[\\/])\.git[\\/]+config(\.worktree)?$/i;
+/** 私人字詞清單的檔：整個字是路徑（commit 訊息這類有空白的字不算）。 */
+const WORD_LIST_FILE = /^[^\s]*(^|[\\/=@])private-words\.(txt|env)$/i;
+const WORD_LIST = '私人字詞清單只由使用者自己建、自己改，AI 不讀、不寫，也不拿空清單或自己設的環境變數代替（D-002 第 6 點）';
 
 /** 參數規格：值放在下一個字的短參數、值只能接在後面的短參數、要值的長參數、值只能用 = 給的長參數、其他長參數（縮寫比對用）。 */
 const SPECS = {
@@ -282,6 +293,10 @@ function inspectGit(words, state, report, gitDirHere = false) {
     case 'fast-import':
       report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
       break;
+    case 'send-pack':
+    case 'http-push':
+      report(`不用 git ${sub} 直接送到遠端：git 不會跑 pre-push 的外流檢查。改用 git push${HOOKS}`);
+      break;
     default:
   }
   if (['commit', 'merge', 'pull', 'push'].includes(sub)) {
@@ -319,13 +334,135 @@ function ghAction(words, from) {
 /** 看不出內容的字：有變數、指令替換或 %VAR%。 */
 const unknownText = (word) => word.includes(UNKNOWN) || /[$%]/.test(word);
 
-/** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查。 */
+/**
+ * 不會改到檔案內容的指令：gh 讀檔送出的同一段指令裡只有這些（加上不寫檔的重導向），hook 讀到的才一定是送出的內容。
+ * 刪檔、建資料夾不改內容：檔不見了 gh 讀不到，不會送出別的東西。不在表裡的指令（直譯器、腳本、cp、tee…）都當成可能改檔。
+ * sort（-o）、uniq（第二個檔）會寫檔，不在表裡。
+ */
+const KEEPS_FILES = new Set([
+  'cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location', 'pwd', 'get-location',
+  'echo', 'printf', 'write-output', 'write-host', 'true', 'false', ':', 'test', '[', '[[', 'sleep', 'start-sleep', 'wait',
+  'ls', 'dir', 'get-childitem', 'cat', 'type', 'get-content', 'head', 'tail', 'wc', 'grep', 'rg', 'cut', 'tr', 'jq', 'less', 'more', 'which', 'where', 'get-command',
+  'out-null', 'out-host', 'select-object', 'select-string', 'measure-object', 'format-list', 'format-table',
+  'rm', 'del', 'erase', 'remove-item', 'unlink', 'rmdir', 'rd', 'mkdir', 'md',
+  'export', 'declare', 'typeset', 'local', 'readonly', 'set', 'unset',
+]);
+/** 不改工作樹檔案的 git 子指令。 */
+const GIT_KEEPS_FILES = new Set(['status', 'log', 'diff', 'show', 'push', 'fetch', 'rev-parse', 'remote', 'ls-files', 'ls-remote', 'add', 'commit', 'branch', 'describe', 'blame', 'grep', 'shortlog']);
+/** 改本機檔案的 gh 動作。 */
+const GH_LOCAL_WRITES = new Set(['checkout', 'download', 'clone', 'sync']);
+/** 不寫檔的重導向目標：檔案描述子、/dev/null 這類。 */
+const NO_FILE = /^(\d+|-|\/dev\/(null|stdout|stderr)|\$null|nul)$/i;
+
+/**
+ * 這個指令會不會改到檔案的內容：寫檔的重導向，或不在 KEEPS_FILES 的程式。bash -c、eval 這類只是執行裡面的指令，裡面的指令另外算。
+ * 帶路徑的程式（./test、bin/cat）是專案或別處的檔，不是表裡的那個指令，算可能改檔。
+ */
+function changesFiles(words, command) {
+  if (command.redirects.some((redirect) => redirect.op.includes('>') && !NO_FILE.test(redirect.target))) return true;
+  if (!words.length) return false;
+  if (/[\\/]/.test(words[0])) return true;
+  const program = programName(words[0]);
+  const args = words.slice(1);
+  if (KEEPS_FILES.has(program)) return false;
+  if (program === 'git') {
+    let j = 0;
+    while (j < args.length && args[j].startsWith('-')) j += /^-[Cc]$/.test(args[j]) ? 2 : 1;
+    return !GIT_KEEPS_FILES.has(args[j]) || args.some((word) => word.startsWith('--output'));
+  }
+  if (program === 'gh') return GH_LOCAL_WRITES.has(ghAction(words, 2));
+  if (['eval', 'invoke-expression', 'iex'].includes(program)) return false;
+  if (SHELLS.has(program)) {
+    // -c 的字串、從輸入讀到看得到的指令（heredoc、echo … |）會拆開來一個一個看；
+    // 執行腳本檔（bash x.sh）、從看不到的輸入讀腳本（bash < x.sh、cat x.sh | bash、bash -s < x.sh）算可能改檔。
+    const first = args.findIndex((word) => !word.startsWith('-') && !word.startsWith('+'));
+    if (args.slice(0, first < 0 ? args.length : first).some((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word))) return false;
+    return first >= 0 || stdinText(command) === undefined;
+  }
+  if (program === 'pwsh' || program === 'powershell') return !args.some((word) => /^-(c|co|com|comm|comma|comman|command|e|ec|en|enc|encodedcommand)$/i.test(word));
+  if (program === 'cmd') return !args.some((word) => /^\/[ck]$/i.test(word));
+  return true;
+}
+
+/** gh 只讀的動作：不送文字上 GitHub。 */
+const GH_READ = new Set(['list', 'view', 'status', 'diff', 'checks', 'checkout', 'browse', 'download', 'watch', '--help', '-h']);
+/** gh 的參數裡，值是檔名、要讀檔才知道送出什麼的。 */
+const GH_FILE_FLAGS = new Set(['-F', '--body-file', '--input', '--notes-file']);
+/** gh 的參數裡，值是會公開的文字：值是變數或指令替換時看不到內容。gh api 的 -t 是輸出格式，不算。 */
+const GH_TEXT_FLAGS = new Set(['-t', '--title', '-b', '--body', '-n', '--notes', '--subject', '--description']);
+const GH_API_TEXT_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
+/**
+ * 看不到內容的文字：指令替換，或 $NAME、${NAME}、$1、$@、$*、%NAME% 這類變數與參數。拆開後分不出單引號裡的 $，
+ * 所以單引號裡寫 $NAME、$5 一樣擋，訊息請 Claude 改用 --body-file。
+ */
+const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{0-9@*]|%[A-Za-z_]\w*%/.test(text);
+
+/**
+ * gh 送上 GitHub 的文字：每個參數都過外流的偵測器，--body-file、-F key=@檔 這類讀檔再掃。
+ * 讀不到檔、看不到標準輸入的內容、文字的值是變數或指令替換時擋下，不放行。
+ * gh api 的 GET 與 graphql 的查詢（不是 mutation）只讀，不掃；graphql 的 query 欄位本來就用 $owner 這類變數，不算看不到。
+ */
+function inspectGhText(words, state, report) {
+  const loaded = state.words();
+  if (!loaded.matcher && (loaded.error || MISSING_WORDS_BLOCK)) return report(wordsProblem(loaded));
+  const api = words[1] === 'api';
+  const textFlags = api ? GH_API_TEXT_FLAGS : GH_TEXT_FLAGS;
+  const takes = (name) => textFlags.has(name) || GH_FILE_FLAGS.has(name);
+  const unseen = `gh 送上 GitHub 的文字裡有變數或指令替換，看不到內容，沒辦法做外流檢查：把文字直接寫出來，或寫進檔案用 --body-file 檔名（也可以 --body-file - 接有引號的 heredoc：<<'EOF'）`;
+  const texts = [];
+  const readText = (name) => {
+    if (name === '-' || STDIN_FILE.test(name)) {
+      const seen = ghStdin(state.command);
+      if (seen.hidden) report(seen.hidden);
+      else texts.push(['標準輸入', seen.text]);
+      return;
+    }
+    const path = unknownText(name) ? undefined : joinDir(state.cwd, name);
+    if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
+    state.reads?.push({ name, command: state.command });
+    try {
+      const read = readSent(path, name);
+      if (read.problem) report(read.problem); else texts.push([name, read.text]);
+    } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
+  };
+  const args = words.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    texts.push([`參數 ${i + 1}`, word]);
+    // 參數的名字與值：--name=值、-b值（短參數的值接在後面）、-b 值。
+    let flag = word;
+    let value;
+    if (word.startsWith('--') && word.includes('=')) { flag = word.slice(0, word.indexOf('=')); value = word.slice(flag.length + 1); }
+    else if (/^-[A-Za-z]./.test(word) && takes(word.slice(0, 2))) { flag = word.slice(0, 2); value = word.slice(2); }
+    else if (takes(word) && args[i + 1] !== undefined) { value = args[++i]; texts.push([`參數 ${i + 1}`, value]); }
+    if (value === undefined) continue;
+    if (api && ['-F', '--field'].includes(flag) && value.includes('=@')) readText(value.slice(value.indexOf('=@') + 2));
+    else if (flag === '--input' || !api && ['-F', '--body-file', '--notes-file'].includes(flag)) readText(value);
+    else if (api && GH_API_TEXT_FLAGS.has(flag)) { const at = value.indexOf('='); if (value.slice(0, at) !== 'query' && hiddenText(value.slice(at + 1))) report(unseen); }
+    else if (textFlags.has(flag) && hiddenText(value)) report(unseen);
+  }
+  for (const [where, text] of texts) {
+    for (const finding of scanText(text, { kind: 'message', words: loaded.matcher })) {
+      report(`gh 送上 GitHub 的文字會公開，${describe(`gh 的 ${where}`, { ...finding, softOk: false })}`);
+    }
+  }
+  return undefined;
+}
+
+/** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查；送上 GitHub 的文字過偵測器。 */
 function inspectGh(words, state, report) {
   const sub = words[1];
   const action = ghAction(words, 2);
-  if (sub === 'gist' && action && !['list', 'view', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
+  // xargs 把輸入接成參數：送出的文字、子指令、gh api 的 -X 都可能從輸入來。看得出只讀的才放行。
+  if (state.fromXargs && !(sub !== 'api' && sub && action && (GH_READ.has(action) || GH_READ.has(sub)))) {
+    return report(selfFix('gh 經過 xargs 執行，參數從輸入來，看不到送出的內容，沒辦法做外流檢查：把參數直接寫出來，一次送一個'));
+  }
+  if (sub === 'gist' && action && !['list', 'view', 'clone', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
   if (sub === 'release' && ['create', 'upload', 'edit'].includes(action)) report(`不用 gh release 上傳檔案${DIRECT}`);
-  if (sub !== 'api') return;
+  if (sub !== 'api') {
+    if (sub && action && !GH_READ.has(action) && !GH_READ.has(sub)) inspectGhText(words, state, report);
+    return;
+  }
   const VALUE_SHORT = new Set(['-X', '-f', '-F', '-H', '-q', '-t', '-p']);
   const VALUE_LONG = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
   let method;
@@ -356,22 +493,37 @@ function inspectGh(words, state, report) {
   if (/^graphql$/i.test(path)) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
-      if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(selfFix(`gh api graphql 從輸入讀查詢，看不到內容`)); text += stdin; continue; }
-      if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
-      try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
+      if (file === '-' || STDIN_FILE.test(file)) { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
+      const path = unknownText(file) ? undefined : joinDir(state.cwd, file);
+      if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${file} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
+      state.reads?.push({ name: file, command: state.command });
+      try {
+        const read = readSent(path, file);
+        if (read.problem) return report(selfFix(read.problem));
+        text += read.text;
+      } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
-    // 或有指令替換時，看不到查詢的內容。其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
+    // 或有指令替換時，看不到查詢的內容。欄位整個是變數（-f "$KV"）或欄位名是變數時，可能就是 query，一樣看不到。
+    // 其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
     const hidden = fields.some((field) => {
       const at = field.indexOf('=');
+      if (hiddenText(at < 0 ? field : field.slice(0, at))) return true;
       const value = field.slice(at + 1);
       return field.slice(0, at) === 'query' && (value.includes('${') || !value.includes('{') && /[$%\u0001]/.test(value));
     });
     if (hidden || text.includes(UNKNOWN)) return report(selfFix(`gh api graphql 的查詢是變數或指令替換，看不到內容：把查詢直接寫出來，或寫進檔案用 -F query=@檔名`));
-    if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+    if (/\b(createCommitOnBranch|mergeBranch|(create|update|delete)Refs?|(create|update|delete)Gist\w*)\b/i.test(text)) {
+      // 查詢裡沒有 mutation 時多半只是搜尋這個字：附上改寫的方法。有 mutation 是真的寫入，不附。
+      if (/\bmutation\b/i.test(text)) report(`不用 gh api graphql 在 GitHub 上建 commit 或改分支${DIRECT}`);
+      else report(withHint(`不用 gh api graphql 在 GitHub 上建 commit 或改分支（查詢裡出現了 createRef 這類字）${DIRECT}`, '查詢如果只是讀取，只是裡面出現 createRef 這類字（例如搜尋它），就改寫查詢避開那個字，不用請使用者動手。'));
+    }
+    // mutation 會寫上 GitHub（留言、改 PR 說明），送出的文字過偵測器；只有查詢的不掃。
+    if (/\bmutation\b/i.test(text)) inspectGhText(words, state, report);
     return;
   }
-  if (/^repos\//i.test(path) && /\/(contents|git|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
+  inspectGhText(words, state, report);
+  if (/^(repos|repositories)\//i.test(path) && /\/(contents|git|merges|merge-upstream|releases|pages|import)(\/|\?|$)/i.test(path) || /^gists(\/|\?|$)/i.test(path)) {
     report(`不用 gh api 直接寫檔、建 commit 或上傳檔案到 GitHub${DIRECT}`);
   }
 }
@@ -380,13 +532,18 @@ function inspectGh(words, state, report) {
 function inspectHttp(program, args, report) {
   if (!args.some((word) => /(^|[/.@\s])(api|uploads)\.github\.com\b/i.test(word))) return;
   let writes = false;
+  // curl -G（--get）把 -d 的資料接在網址後面送 GET，只讀。只認單獨的 -G，或只由不帶值的短參數併成的（-sG）：-HGit… 是 -H 的值。
+  // --next、-: 之後是另一個請求，-G 不帶過去；--no-get 取消 -G；-K（--config）的設定檔可能再加參數：有這些時不算只讀。
+  const get = program === 'curl' && args.some((word) => word === '--get' || /^-[sSLfvikGNgjlnqR]*G[sSLfvikGNgjlnqR]*$/.test(word))
+    && !args.some((word) => /^(--next|-:|--no-get|--config(=.*)?)$/.test(word) || /^-[A-Za-z]*K/.test(word));
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     const lower = word.toLowerCase();
     if (program === 'curl') {
       if (/^-[A-Za-z]*X/.test(word)) { const method = word.replace(/^-[A-Za-z]*X/, '') || args[i + 1] || ''; if (!/^(GET|HEAD)$/i.test(method)) writes = true; }
       if (lower === '--request' || lower.startsWith('--request=')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
-      if (/^-[A-Za-z]*[dFT]/.test(word) || /^--(data|form|upload-file|json)/.test(lower)) writes = true;
+      if (/^-[A-Za-z]*[FT]/.test(word) || /^--(form|upload-file|json)/.test(lower)) writes = true;
+      if (!get && (/^-[A-Za-z]*d/.test(word) || lower.startsWith('--data'))) writes = true;
     } else if (program === 'wget') {
       if (/^--(post-data|post-file|body-data|body-file)/.test(lower)) writes = true;
       if (lower.startsWith('--method')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
@@ -423,6 +580,7 @@ function inspectAssigns(assigns, report) {
   for (const { name } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
+    if (/^(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)$/i.test(name)) report(WORD_LIST);
   }
   return gitDir;
 }
@@ -447,8 +605,10 @@ function coarse(code, report) {
     [String.raw`${git}--no-ve?r?i?f?y?\b`, `不用 --no-verify 跳過 hook${HOOKS}`],
     [String.raw`${git}(-c\s*["']?|config\b[^\n]*)core\.hooks_?path|GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)\s*=`, `不改 core.hooksPath${HOOKS}`],
     [String.raw`${git}\b(commit-tree|fast-import)\b`, `不直接做出 commit${HOOKS}`],
+    [String.raw`\b(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)["'\]]*\s*[:=]`, WORD_LIST],
   ];
-  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason);
+  // 私人字詞清單那一條不是 git 指令，不附改寫的方法。
+  for (const [pattern, reason] of rules) if (new RegExp(pattern, 'i').test(text)) report(reason === WORD_LIST ? reason : withHint(`${reason}${CODE_TEXT}`, CODE_TEXT_HINT));
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish']);
@@ -474,7 +634,7 @@ const PREFIX_WRAPPERS = {
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 
 /** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。 */
-function unwrap(words, assigns, nestedScripts, chdirs = []) {
+function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set()) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
     // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
@@ -509,6 +669,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
     } else if (name === 'stdbuf') {
       while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
     } else if (name === 'xargs') {
+      via.add('xargs');
       while (j < list.length && list[j].startsWith('-')) j += /^(-[IinLPdEsa]|--(max-args|max-lines|max-procs|max-chars|delimiter|eof|arg-file|process-slot-var))$/.test(list[j]) ? 2 : 1;
     } else if (Object.hasOwn(PREFIX_WRAPPERS, name)) {
       const { value, skip = 0 } = PREFIX_WRAPPERS[name];
@@ -529,18 +690,33 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
       if (at < 0) return [];
       j = at + 1;
     } else if (SCRIPT_WRAPPERS.has(name)) {
-      // -c 可以併在短參數的最後（script -qc '…'），也可以直接接在後面（-c'…'、--command=…）。
-      for (let k = 1; k < list.length; k++) {
-        const word = list[k];
-        if (word === '--command' || /^-[A-Za-z]*c$/.test(word)) { nestedScripts.push({ text: list[k + 1] ?? '', mode: 'bash' }); return []; }
-        if (word.startsWith('--command=')) { nestedScripts.push({ text: word.slice('--command='.length), mode: 'bash' }); return []; }
+      // -c 可以併在短參數的最後（script -qc '…'），也可以直接接在後面（-c'…'、--command=…）。找到就把後面那段當指令拆開看。
+      const script = (at) => {
+        const word = list[at] ?? '';
+        if (word === '--command' || /^-[A-Za-z]*c$/.test(word)) return list[at + 1] ?? '';
+        if (word.startsWith('--command=')) return word.slice('--command='.length);
         const attached = /^-[A-Za-z]*?c(.+)$/.exec(word);
-        if (attached && !word.startsWith('--')) { nestedScripts.push({ text: attached[1], mode: 'bash' }); return []; }
-      }
-      // runuser -u 使用者 -- 指令…：-- 後面直接是指令。
-      if (name === 'runuser' && list.includes('--')) return list.slice(list.indexOf('--') + 1);
+        return attached && !word.startsWith('--') ? attached[1] : undefined;
+      };
+      // 找 -c 的範圍不含被轉手的指令自己的參數（git -c a.b=c、git switch -fc）：flock 的參數都在鎖檔前面，-c 只能是鎖檔後面那一個字；
+      // runuser 的 -- 後面是指令（-u 使用者 -- 指令…），或是交給 shell 的參數（使用者 -- -c '…'）。
+      let end = list.length;
       if (name === 'flock') {
         while (j < list.length && list[j].startsWith('-')) j += /^-(w|E|-timeout|-conflict-exit-code)$/.test(list[j]) ? 2 : 1;
+        end = Math.min(list.length, j + 2);
+      }
+      const dashes = name === 'runuser' ? list.indexOf('--') : -1;
+      if (dashes >= 0) end = dashes;
+      for (let k = 1; k < end; k++) {
+        const text = script(k);
+        if (text !== undefined) { nestedScripts.push({ text, mode: 'bash' }); return []; }
+      }
+      if (dashes >= 0) {
+        const text = script(dashes + 1);
+        if (text !== undefined) { nestedScripts.push({ text, mode: 'bash' }); return []; }
+        return list.slice(dashes + 1);
+      }
+      if (name === 'flock') {
         j++;
       } else if (name === 'sg') {
         // sg 群組 指令…：後面的字接起來交給 sh -c。
@@ -577,10 +753,13 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
 function inspect(command, shellState, depth, report, mode = 'bash') {
   let state = shellState;
   if (depth > 8) return report('指令包了太多層，看不懂');
+  if ([...command.words, ...command.redirects.map((redirect) => redirect.target)].some((word) => typeof word === 'string' && WORD_LIST_FILE.test(word))) report(WORD_LIST);
   const assigns = [...command.assigns];
   const nestedScripts = [];
   const chdirs = [];
-  let words = unwrap(command.words, assigns, nestedScripts, chdirs);
+  const via = new Set();
+  let words = unwrap(command.words, assigns, nestedScripts, chdirs, via);
+  state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command) });
   // env -C 資料夾：只對這一個指令生效。
   for (const target of chdirs) {
     const cwd = joinDir(state.cwd, target);
@@ -607,7 +786,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   inspectGitConfigWrites(program, args, command.redirects, report);
 
   if (program === 'git') return inspectGit(words, state, report, gitDir);
-  if (program === 'gh') return inspectGh(words, { ...state, command }, report);
+  if (program === 'gh') return inspectGh(words, { ...state, command, fromXargs: via.has('xargs') }, report);
   if (['curl', 'wget', 'http', 'https', 'xh', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) return inspectHttp(program, args, report);
   if (['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location', 'popd', 'pop-location'].includes(program)) {
     // popd、cd - 回到哪裡不追：之後的相對路徑當成不知道，已經走過的資料夾照樣會查。
@@ -695,6 +874,55 @@ function stdinText(command) {
   return undefined;
 }
 
+/** 讀標準輸入的檔名：和 - 一樣。 */
+const STDIN_FILE = /^\/dev\/(stdin|fd\/0)$|^\/proc\/[^/]+\/fd\/0$/;
+/**
+ * gh 要讀來送出的檔：回傳 { text }，看不到內容時回傳 { problem }；讀不到時丟出錯誤。
+ * 只讀一般的檔：裝置、管線、資料夾（/dev/fd/3、連到 /dev/stdin 的連結）執行時才知道內容。
+ * 只認 UTF-8：UTF-16 這類照 UTF-8 讀是亂碼，偵測器比對不到，gh 卻照位元組送出。
+ */
+function readSent(path, name) {
+  if (!statSync(path).isFile()) return { problem: `gh 要送出的 ${name} 不是一般的檔（裝置、管線或資料夾），內容執行時才知道，沒辦法做外流檢查：把內容寫進一般的檔再送` };
+  const bytes = readFileSync(path);
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!text.includes('\0')) return { text };
+  } catch { /* 不是 UTF-8 */ }
+  return { problem: `gh 要送出的 ${name} 不是 UTF-8 的文字（例如 UTF-16），偵測器看不懂，沒辦法做外流檢查：存成 UTF-8 再送` };
+}
+
+/** 會展開的輸入（沒加引號的 heredoc、here-string）裡看不到內容的部分：變數、指令替換、反引號；\$、\` 是跳脫，不算。 */
+const liveHidden = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{(0-9@*#?!$-]|`/.test(text.replace(/\\[\\$`]/g, ''));
+const STDIN_UNKNOWN = '看不到 gh 從標準輸入送出的文字，沒辦法做外流檢查：改用 --body 或 --body-file';
+const STDIN_HIDDEN = selfFix(`gh 從標準輸入送出的文字裡有變數、指令替換、跳脫字元或 printf 的格式，執行時才知道內容，沒辦法做外流檢查：改用有引號的 heredoc（<<'EOF'），或寫進檔案用 --body-file 檔名`);
+
+/**
+ * gh 從標準輸入送出的文字：{ text } 是送出的內容，{ hidden } 是看不到時擋下的原因。
+ * 有引號的 heredoc 照字送出；沒加引號的 heredoc、here-string 會展開；echo 的跳脫、printf 的格式只認最簡單的寫法（printf '%s\n' 文字）。
+ * 管線前面是一組指令時只知道最後一個；指令自己有 < 時，標準輸入是那個檔，不是 heredoc 或管線（最後一個重導向算數）：都當成看不到。
+ */
+function ghStdin(command) {
+  if (command.stdinGroup || command.redirects.some((redirect) => redirect.op.startsWith('<'))) return { hidden: STDIN_UNKNOWN };
+  if (command.stdin !== undefined) return command.stdinLive && liveHidden(command.stdin) ? { hidden: STDIN_HIDDEN } : { text: command.stdin };
+  const from = command.stdinFrom;
+  if (!from?.words?.length) return { hidden: STDIN_UNKNOWN };
+  const name = programName(from.words[0]);
+  const args = from.words.slice(1);
+  if (args.some(hiddenText)) return { hidden: STDIN_HIDDEN };
+  if (['echo', 'write-output', 'write-host'].includes(name)) {
+    const words = args.filter((word) => !/^-[neE]+$/.test(word));
+    return words.some((word) => word.includes('\\')) ? { hidden: STDIN_HIDDEN } : { text: words.join(' ') };
+  }
+  if (name === 'printf') {
+    const [format = '', ...rest] = args;
+    if (format === '%s' || format === '%s\\n') return { text: rest.map((word) => word + (format === '%s' ? '' : '\n')).join('') };
+    if (/^-/.test(format) || /[%\\]/.test(format.replace(/\\n/g, ''))) return { hidden: STDIN_HIDDEN };
+    return { text: format.replace(/\\n/g, '\n') };
+  }
+  if (['cat', 'type', 'get-content'].includes(name) && args.every((word) => word === '-')) return ghStdin(from);
+  return { hidden: STDIN_UNKNOWN };
+}
+
 function inspectScript(text, mode, state, depth, report) {
   const parsed = parse(text, mode);
   if (!parsed.ok) return report(UNPARSED);
@@ -753,13 +981,20 @@ export function checkRepoHooks(dir) {
 /**
  * 檢查一段指令，回傳擋下的原因（沒有就是空陣列）。
  * @param {string} command
- * @param {{ mode?: 'bash' | 'pwsh', cwd?: string, repoCheck?: (dir: string) => string | undefined }} options
+ * @param {{ mode?: 'bash' | 'pwsh', cwd?: string, repoCheck?: (dir: string) => string | undefined, words?: () => object }} options
+ *   words 回傳 leak-scan.mjs 的 loadWords 結果，gh 要送文字時才找清單
  */
-export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repoCheck = checkRepoHooks } = {}) {
+export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repoCheck = checkRepoHooks, words = () => loadWords({ root: process.env.CLAUDE_PROJECT_DIR || cwd }) } = {}) {
   const problems = [];
   const report = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
-  const state = { cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck };
+  let loaded;
+  const state = { cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck, words: () => (loaded ??= words()), changes: [], reads: [] };
   inspectScript(command, mode, state, 0, report);
+  // gh 要送出的檔：同一段指令裡有別的指令可能改到它（前後都算：迴圈、背景執行分不出先後），hook 讀到的不一定是送出的內容。
+  for (const read of state.reads) {
+    const other = state.changes.find((entry) => entry.writes && entry.command !== read.command);
+    if (other) report(selfFix(`gh 要送出的檔 ${read.name}，同一段指令裡的 ${other.program || '重導向'} 可能改過它，hook 在執行前讀到的不一定是送出的內容，沒辦法做外流檢查：先把檔寫好，再用另一個指令送出`));
+  }
   return problems;
 }
 
@@ -780,6 +1015,7 @@ export function hookMessage(raw) {
   const rules = problems.filter((problem) => !hooksPath.includes(problem));
   const lines = rules.map((reason) => `已擋下：${reason}（AGENTS.md「底線」）。`);
   if (rules.length) lines.push('真的需要的話，請使用者自己在終端機執行。');
+  lines.push(...new Set(rules.map((reason) => HINTS.get(reason)).filter(Boolean)));
   lines.push(...hooksPath.map((reason) => `已擋下：${reason}。`));
   return lines.join('\n');
 }

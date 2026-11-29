@@ -1,0 +1,4 @@
+#!/bin/sh
+# push 前掃這次要推的每個 commit：檔案、檔名、訊息、作者、分支與標籤名稱（docs/decisions/D-002.md）。
+# 公開的 repo 推上去就公開，這是最後一道防線；沒通過就修到通過，不用 --no-verify 跳過。
+exec node tools/leak-scan.mjs --pre-push "$@"

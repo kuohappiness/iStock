@@ -1,0 +1,3 @@
+#!/bin/sh
+# commit 訊息、作者、committer 與分支名稱的外流檢查（docs/decisions/D-002.md）。沒通過就修到通過，不用 --no-verify 跳過。
+exec node tools/leak-scan.mjs --commit-msg "$1"

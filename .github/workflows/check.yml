@@ -22,8 +22,22 @@ jobs:
       - run: node tools/check.mjs
       - run: node --test tests/*.test.mjs
 
+  # Claude 的 hook 的差異測試（docs/agents/quality.md〈Claude 的 hook〉）：真的 bash、真的 git 對 hook，固定種子；
+  # 扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
+  hook-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/hook-fuzz/bash-diff.mjs
+      - run: node tools/hook-fuzz/git-diff.mjs
+
   gate:
-    needs: [check]
+    needs: [check, hook-fuzz]
     if: always()
     runs-on: ubuntu-latest
     steps:

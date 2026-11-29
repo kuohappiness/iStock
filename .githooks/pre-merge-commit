@@ -1,0 +1,3 @@
+#!/bin/sh
+# git merge 自己做出 merge commit 時不跑 pre-commit，改跑這支：檢查和 pre-commit 一樣（docs/decisions/D-002.md）。
+exec node tools/check.mjs --staged

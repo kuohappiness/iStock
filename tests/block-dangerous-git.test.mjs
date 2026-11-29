@@ -2,242 +2,274 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkRepoHooks, findProblems, hookMessage } from '../.claude/hooks/command-rules.mjs';
+import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
 
 const HOOK = fileURLToPath(new URL('../.claude/hooks/block-dangerous-git.mjs', import.meta.url));
 const noRepoCheck = () => undefined;
-const problems = (command, mode = 'bash') => findProblems(command, { mode, cwd: tmpdir(), repoCheck: noRepoCheck });
+const j = (...parts) => parts.join('');
+/** 雲端的私人字詞清單（環境變數的格式），用假的字。 */
+const cloudWords = (words) => () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList(words) } });
+const WORDS = cloudWords([j('王小', '明')]);
+const problems = (command, mode = 'bash', cwd = tmpdir()) => findProblems(command, { mode, cwd, repoCheck: noRepoCheck, words: WORDS });
 
 // 這支測試的指令字串本身就是「危險的指令」：它們只當成資料傳給檢查函式，不會被執行。
+// 擋下的表格每列是 [指令, 預期原因裡的一段字]，照指令的用意寫（例如 force push），不是照 hook 的判斷抄。
 const BLOCKED_BASH = [
-  'git push --force',
-  'git push -f origin main',
-  'git push -uf origin feature',
-  'git push origin +main',
-  'git push origin +HEAD:main',
-  'git push --force-with-lease',
-  'git push --force-with-lease=main:abc',
-  'git push --forc',
-  'git push --mirror',
-  'git push --prune origin',
-  'git push --no-verify',
-  'git push --no-v',
-  'git commit --no-verify -m x',
-  'git commit --no-verif -m x',
-  'git commit --no-ver -m x',
-  'git commit -nm x',
-  'git commit -n -m x',
-  'git commit -am x',
-  'git commit --all -m x',
-  'git commit -m x .',
-  'git merge --no-verify feature',
-  'git -c core.hooksPath=/dev/null commit -m x',
-  'git -c core.hookspath= commit -m x',
-  'git -c CORE.HOOKSPATH=x commit -m x',
-  'git --config-env=core.hooksPath=X commit -m x',
-  'git config core.hooksPath /dev/null',
-  'git config --unset core.hooksPath',
-  'git config --local --unset-all core.hooksPath',
-  'git config unset core.hooksPath',
-  'git config set core.hooksPath other',
-  'git config --replace-all core.hooksPath other',
-  'git config -f .git/config core.hooksPath other',
-  'git config -f.git/config core.hooksPath other',
-  'git config --show-scope core.hooksPath /dev/null',
-  'git config --show-origin core.hooksPath /dev/null',
-  'git config --name-only core.hooksPath /dev/null',
-  'git config --remove-section core',
-  'git config --edit',
-  'git config -e',
-  'git config alias.ci "commit -n"',
-  'git config --global alias.p "push --force"',
-  'git config include.path ../other.cfg',
-  'git config --global remote.origin.mirror true',
-  'git -c remote.origin.push=+refs/heads/*:refs/heads/* push',
-  'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x',
-  'export GIT_CONFIG_PARAMETERS="\'core.hooksPath=/dev/null\'"',
-  'env GIT_CONFIG_COUNT=1 git commit -m x',
-  "echo '[core]' >> .git/config",
-  'printf x > ./.git/config',
-  "sed -i 's/a/b/' .git/config",
-  'perl -pi -e s/a/b/ .git/config',
-  'rm .git/config',
-  'mv .git/config /tmp/saved',
-  'cp /tmp/x .git/config',
-  'git add -A',
-  'git add .',
-  'git add -u',
-  'git add --all',
-  'git add -- .',
-  'git add -Av',
-  'git reset --hard',
-  'git reset --har HEAD~1',
-  'git clean -fd',
-  'git clean --force',
-  'git clean -n -f --no-dry-run',
-  'git clean -nf --no-dry',
+  ['git push --force', 'force push'],
+  ['git push -f origin main', 'force push'],
+  ['git push -uf origin feature', 'force push'],
+  ['git push origin +main', 'force push'],
+  ['git push origin +HEAD:main', 'force push'],
+  ['git push --force-with-lease', 'force push'],
+  ['git push --force-with-lease=main:abc', 'force push'],
+  ['git push --forc', 'force push'],
+  ['git push --mirror', '--mirror'],
+  ['git push --prune origin', '--prune'],
+  ['git push --no-verify', '--no-verify'],
+  ['git push --no-v', '--no-verify'],
+  ['git commit --no-verify -m x', '--no-verify'],
+  ['git commit --no-verif -m x', '--no-verify'],
+  ['git commit --no-ver -m x', '--no-verify'],
+  ['git commit -nm x', 'commit -n'],
+  ['git commit -n -m x', 'commit -n'],
+  ['git commit -am x', 'commit -a'],
+  ['git commit --all -m x', 'commit -a'],
+  ['git commit -m x .', 'commit .'],
+  ['git merge --no-verify feature', '--no-verify'],
+  ['git -c core.hooksPath=/dev/null commit -m x', 'core.hooksPath 只能是'],
+  ['git -c core.hookspath= commit -m x', 'core.hooksPath 只能是'],
+  ['git -c CORE.HOOKSPATH=x commit -m x', 'core.hooksPath 只能是'],
+  ['git --config-env=core.hooksPath=X commit -m x', '--config-env'],
+  ['git config core.hooksPath /dev/null', 'core.hooksPath 只能是'],
+  ['git config --unset core.hooksPath', 'core.hooksPath 只能是'],
+  ['git config --local --unset-all core.hooksPath', 'core.hooksPath 只能是'],
+  ['git config unset core.hooksPath', 'core.hooksPath 只能是'],
+  ['git config set core.hooksPath other', 'core.hooksPath 只能是'],
+  ['git config --replace-all core.hooksPath other', 'core.hooksPath 只能是'],
+  ['git config -f .git/config core.hooksPath other', 'core.hooksPath 只能是'],
+  ['git config -f.git/config core.hooksPath other', 'core.hooksPath 只能是'],
+  ['git config --show-scope core.hooksPath /dev/null', 'core.hooksPath 只能是'],
+  ['git config --show-origin core.hooksPath /dev/null', 'core.hooksPath 只能是'],
+  ['git config --name-only core.hooksPath /dev/null', 'core.hooksPath 只能是'],
+  ['git config --remove-section core', 'core 這一段'],
+  ['git config --edit', 'config --edit'],
+  ['git config -e', 'config --edit'],
+  ['git config alias.ci "commit -n"', 'alias'],
+  ['git config --global alias.p "push --force"', 'alias'],
+  ['git config include.path ../other.cfg', 'include.path'],
+  ['git config --global remote.origin.mirror true', '.mirror'],
+  ['git -c remote.origin.push=+refs/heads/*:refs/heads/* push', '+ 開頭的 push refspec'],
+  ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x', '環境變數 GIT_CONFIG_COUNT'],
+  ['export GIT_CONFIG_PARAMETERS="\'core.hooksPath=/dev/null\'"', '環境變數 GIT_CONFIG_PARAMETERS'],
+  ['env GIT_CONFIG_COUNT=1 git commit -m x', '環境變數 GIT_CONFIG_COUNT'],
+  ["echo '[core]' >> .git/config", '.git/config'],
+  ['printf x > ./.git/config', '.git/config'],
+  ["sed -i 's/a/b/' .git/config", '.git/config'],
+  ['perl -pi -e s/a/b/ .git/config', '.git/config'],
+  ['rm .git/config', '.git/config'],
+  ['mv .git/config /tmp/saved', '.git/config'],
+  ['cp /tmp/x .git/config', '.git/config'],
+  ['git add -A', 'git add -A'],
+  ['git add .', 'git add -A'],
+  ['git add -u', 'git add -A'],
+  ['git add --all', 'git add -A'],
+  ['git add -- .', 'git add -A'],
+  ['git add -Av', 'git add -A'],
+  ['git reset --hard', 'reset --hard'],
+  ['git reset --har HEAD~1', 'reset --hard'],
+  ['git clean -fd', 'clean -f'],
+  ['git clean --force', 'clean -f'],
+  ['git clean -n -f --no-dry-run', 'clean -f'],
+  ['git clean -nf --no-dry', 'clean -f'],
   // alias 與外掛的指令看不到內容：帶 --no-verify 一律擋。
-  'git ci --no-verify -m x',
-  'git sync --no-verif',
-  'git worktree add --no-verify ../x',
-  'git checkout .',
-  'git checkout -- .',
-  'git checkout HEAD -- .',
-  'git restore .',
-  'git restore --staged .',
-  'git checkout -f main',
-  'git switch --discard-changes main',
-  'git stash',
-  'git stash pop',
-  'git stash -u',
-  'git commit-tree HEAD^{tree} -m x',
-  'git fast-import < stream',
-  'bash -c "git push --force"',
-  "sh -lc 'git commit -n -m x'",
-  'eval "git push -f"',
-  'echo $(git push --force)',
-  'echo `git push --force`',
-  'echo "$(git push --force)"',
-  'cat <<EOF\n$(git push --force)\nEOF',
-  'cd /tmp && git push --force',
-  'sudo git push --force',
-  'env FOO=1 git push -f',
-  'nohup git push -f &',
-  'timeout 10 git push -f',
-  'command git push -f',
-  'xargs git push -f',
-  '\\git push --force',
-  '"git" push --force',
-  '/usr/bin/git push --force',
-  'GIT.EXE push --force',
-  'if true; then git push -f; fi',
-  '(git push -f)',
-  'true && git push --force || echo no',
-  'git status | git push -f',
-  'find . -name x -exec git add -A \\;',
-  'git -C /tmp push --force',
-  'git --no-pager push --force',
-  'node -e "require(\'child_process\').execSync(\'git push --force\')"',
-  'python3 -c "import os; os.system(\'git commit --no-verify -m x\')"',
-  'gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=eA==',
-  'gh api --method=PUT repos/o/r/contents/a.txt --input body.json',
-  'gh api repos/{owner}/{repo}/git/blobs -f content=x',
-  'gh api -XPATCH repos/o/r/git/refs/heads/main -F force=true -f sha=abc',
-  "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { url } } }'",
-  'gh gist create notes.txt --public',
-  'gh gist edit abc',
-  'gh release upload v1 file.zip',
-  'gh release create v1 file.zip',
-  "curl -X PUT -H 'Authorization: token x' https://api.github.com/repos/o/r/contents/a -d '{}'",
-  'curl -sS --data @body.json https://api.github.com/gists',
-  'wget --post-data=x https://api.github.com/gists',
-  'git push --force "unterminated',
-  "bash <<'EOF'\nset -e\ngit commit -n -m x\nEOF",
-  "sh -s <<'EOF'\ngit push --force\nEOF",
-  "bash <<< 'git push --force'",
-  "echo 'git push --force' | sh",
-  "printf 'git commit --no-verify -m x' | bash -",
-  "cat <<'EOF' | bash\ngit push -f\nEOF",
-  "python3 <<'EOF'\nimport os\nos.system('git push --force')\nEOF",
+  ['git ci --no-verify -m x', '--no-verify'],
+  ['git sync --no-verif', '--no-verify'],
+  ['git worktree add --no-verify ../x', '--no-verify'],
+  ['git checkout .', '一次還原整個資料夾'],
+  ['git checkout -- .', '一次還原整個資料夾'],
+  ['git checkout HEAD -- .', '一次還原整個資料夾'],
+  ['git restore .', '一次還原整個資料夾'],
+  ['git restore --staged .', '一次還原整個資料夾'],
+  ['git checkout -f main', 'checkout -f'],
+  ['git switch --discard-changes main', 'switch -f'],
+  ['git stash', 'stash'],
+  ['git stash pop', 'stash'],
+  ['git stash -u', 'stash'],
+  ['git commit-tree HEAD^{tree} -m x', 'commit-tree'],
+  ['git fast-import < stream', 'fast-import'],
+  ['bash -c "git push --force"', 'force push'],
+  ["sh -lc 'git commit -n -m x'", 'commit -n'],
+  ['eval "git push -f"', 'force push'],
+  ['echo $(git push --force)', 'force push'],
+  ['echo `git push --force`', 'force push'],
+  ['echo "$(git push --force)"', 'force push'],
+  ['cat <<EOF\n$(git push --force)\nEOF', 'force push'],
+  ['cd /tmp && git push --force', 'force push'],
+  ['sudo git push --force', 'force push'],
+  ['env FOO=1 git push -f', 'force push'],
+  ['nohup git push -f &', 'force push'],
+  ['timeout 10 git push -f', 'force push'],
+  ['command git push -f', 'force push'],
+  ['xargs git push -f', 'force push'],
+  ['\\git push --force', 'force push'],
+  ['"git" push --force', 'force push'],
+  ['/usr/bin/git push --force', 'force push'],
+  ['GIT.EXE push --force', 'force push'],
+  ['if true; then git push -f; fi', 'force push'],
+  ['(git push -f)', 'force push'],
+  ['true && git push --force || echo no', 'force push'],
+  ['git status | git push -f', 'force push'],
+  ['find . -name x -exec git add -A \\;', 'git add -A'],
+  ['git -C /tmp push --force', 'force push'],
+  ['git --no-pager push --force', 'force push'],
+  ['node -e "require(\'child_process\').execSync(\'git push --force\')"', 'force push'],
+  ['python3 -c "import os; os.system(\'git commit --no-verify -m x\')"', '--no-verify'],
+  ['gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=eA==', 'gh api 直接寫檔'],
+  ['gh api --method=PUT repos/o/r/contents/a.txt --input body.json', 'gh api 直接寫檔'],
+  ['gh api repos/{owner}/{repo}/git/blobs -f content=x', 'gh api 直接寫檔'],
+  ['gh api -XPATCH repos/o/r/git/refs/heads/main -F force=true -f sha=abc', 'gh api 直接寫檔'],
+  ["gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { url } } }'", 'gh api graphql'],
+  ['gh gist create notes.txt --public', 'gh gist'],
+  ['gh gist edit abc', 'gh gist'],
+  ['gh release upload v1 file.zip', 'gh release'],
+  ['gh release create v1 file.zip', 'gh release'],
+  ["curl -X PUT -H 'Authorization: token x' https://api.github.com/repos/o/r/contents/a -d '{}'", 'curl 直接寫'],
+  ['curl -sS --data @body.json https://api.github.com/gists', 'curl 直接寫'],
+  ['wget --post-data=x https://api.github.com/gists', 'wget 直接寫'],
+  // -G 只把 -d 的資料放進網址；方法另外改了、上傳檔案、或 -G 不是單獨的參數（-H 的值），照樣是寫入。
+  ["curl -G -X POST https://api.github.com/gists -d '{}'", 'curl 直接寫'],
+  ['curl -G -F file=@a.txt https://api.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
+  ['curl -G -T a.txt https://uploads.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
+  // send-pack、http-push 直接送到遠端，git 不跑 pre-push。
+  ['git send-pack ../remote.git main', '直接送到遠端'],
+  ['git -C sub http-push https://example.com/r.git main', '直接送到遠端'],
+  // --next、-: 之後是另一個請求，-G 不帶過去；--no-get 取消 -G；-K 的設定檔可能再加參數。
+  ["curl -G https://api.github.com/search/code -d q=x --next -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G https://api.github.com/search/code -d q=x -: -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G --no-get -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G -K curl.cfg -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G --config=curl.cfg -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ['curl -HGit:x -d @body.json https://api.github.com/gists', 'curl 直接寫'],
+  ['curl --request=POST --get https://api.github.com/gists -d x', 'curl 直接寫'],
+  ['git push --force "unterminated', '拆不開'],
+  ["bash <<'EOF'\nset -e\ngit commit -n -m x\nEOF", 'commit -n'],
+  ["sh -s <<'EOF'\ngit push --force\nEOF", 'force push'],
+  ["bash <<< 'git push --force'", 'force push'],
+  ["echo 'git push --force' | sh", 'force push'],
+  ["printf 'git commit --no-verify -m x' | bash -", '--no-verify'],
+  ["cat <<'EOF' | bash\ngit push -f\nEOF", 'force push'],
+  ["{ echo ok; echo 'git push --force'; } | bash", 'force push'],
+  ["( echo ok; echo 'git push --force' ) | sh", 'force push'],
+  ["python3 <<'EOF'\nimport os\nos.system('git push --force')\nEOF", 'force push'],
   // 拆不開的指令一律擋，不再退回整串比對。
-  'echo "hello',
-  "echo 'it",
-  'echo $(ls',
-  'echo `ls',
+  ['echo "hello', '拆不開'],
+  ["echo 'it", '拆不開'],
+  ['echo $(ls', '拆不開'],
+  ['echo `ls', '拆不開'],
   // 直譯器的程式碼：各種給程式碼的參數、陣列寫法、引號緊接在後面。
-  'node -pe "require(\'child_process\').execSync(\'git push --force\')"',
-  'node --eval="require(\'child_process\').execSync(\'git push -f\')"',
-  'node -e "require(\'child_process\').spawnSync(\'git\', [\'push\', \'--force\'])"',
-  'node -e "require(\'child_process\').execSync(\'git add .\')"',
-  'tsx -e "execSync(\'git push -f\')"',
-  'python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-am\', \'x\'])"',
-  'python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'--no-verify\', \'-m\', \'x\'])"',
-  'python3 -c "import os; os.system(\'git commit -nm x\')"',
-  'python3 -c "import subprocess\nsubprocess.run([\n  \'git\',\n  \'push\',\n  \'--force\'])"',
-  "perl -lne 'system(\"git push --force\")'",
-  "ruby -e 'system(\"git\", \"stash\")'",
+  ['node -pe "require(\'child_process\').execSync(\'git push --force\')"', 'force push'],
+  ['node --eval="require(\'child_process\').execSync(\'git push -f\')"', 'force push'],
+  ['node -e "require(\'child_process\').spawnSync(\'git\', [\'push\', \'--force\'])"', 'force push'],
+  ['node -e "require(\'child_process\').execSync(\'git add .\')"', 'git add -A'],
+  ['tsx -e "execSync(\'git push -f\')"', 'force push'],
+  ['python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-am\', \'x\'])"', 'commit -a'],
+  ['python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'--no-verify\', \'-m\', \'x\'])"', '--no-verify'],
+  ['python3 -c "import os; os.system(\'git commit -nm x\')"', 'git commit -a 或 -n'],
+  ['python3 -c "import subprocess\nsubprocess.run([\n  \'git\',\n  \'push\',\n  \'--force\'])"', 'force push'],
+  ["perl -lne 'system(\"git push --force\")'", 'force push'],
+  ["ruby -e 'system(\"git\", \"stash\")'", 'stash'],
   // ${…}、$((…))、((…))、case 裡的指令。
-  'echo ${X:-$(git push -f)}',
-  'echo "${X:-$(git push -f)}"',
-  'echo $(( $(git push -f) + 1 ))',
-  'echo "$(( $(git push -f) + 1 ))"',
-  '(( x << 2 ))\ngit push -f',
-  '((cd x; git push -f))',
-  'echo "$(case x in a) git push -f;; esac)"',
-  'echo "$(case x in (a|b) git push -f;; *) ls;; esac)"',
-  'case x in a) echo a;; b) git push -f;; esac',
+  ['echo ${X:-$(git push -f)}', 'force push'],
+  ['echo "${X:-$(git push -f)}"', 'force push'],
+  ['echo $(( $(git push -f) + 1 ))', 'force push'],
+  ['echo "$(( $(git push -f) + 1 ))"', 'force push'],
+  ['(( x << 2 ))\ngit push -f', 'force push'],
+  ['((cd x; git push -f))', 'force push'],
+  ['echo "$(case x in a) git push -f;; esac)"', 'force push'],
+  ['echo "$(case x in (a|b) git push -f;; *) ls;; esac)"', 'force push'],
+  ['case x in a) echo a;; b) git push -f;; esac', 'force push'],
   // 轉手執行的前綴、別名。
-  "bash -c -- 'git push -f'",
-  'git stage -A',
-  'git stage .',
-  'winpty git push --force',
-  'setsid git push -f',
-  'setsid -w git push -f',
-  'taskset 0x1 git push -f',
-  'taskset -c 0 git push -f',
-  'chrt -f 10 git push -f',
-  'flock /tmp/x.lock git push -f',
-  "flock /tmp/x.lock -c 'git push -f'",
-  "su -c 'git push -f' someone",
-  "script -q -c 'git push -f' /dev/null",
-  "script -qc 'git push -f' /dev/null",
-  "script -c'git push -f' /dev/null",
-  "su --command='git push -f' someone",
-  "su -lc 'git push -f' someone",
-  'runuser -u someone -- git push -f',
-  "faketime -f '+1d' git push --force",
-  'faketime -m 2020-01-01 git push --force',
-  'numactl -l git push -f',
-  'systemd-run -G git push -f',
-  'nsenter -m git push -f',
-  'setpriv --reuid 1000 git push -f',
-  'sudo --user someone git push -f',
-  'timeout --kill-after 5 60 git push -f',
-  'xargs --max-args 1 git push -f',
-  'caffeinate -t 60 git push -f',
-  'watch -n 5 git push -f',
-  "watch 'git push -f'",
-  'strace -o /tmp/t git push -f',
-  'gdb --args git push -f',
-  'xvfb-run -a git push -f',
-  'sg staff git push -f',
-  'systemd-run --user --unit x git push -f',
-  'cmd /c start "" git push -f',
-  'cmd /c start /b git push -f',
-  'git am fix.patch',
-  'git am --continue',
-  'git am -3 < fix.patch',
+  ["bash -c -- 'git push -f'", 'force push'],
+  ['git stage -A', 'git add -A'],
+  ['git stage .', 'git add -A'],
+  ['winpty git push --force', 'force push'],
+  ['setsid git push -f', 'force push'],
+  ['setsid -w git push -f', 'force push'],
+  ['taskset 0x1 git push -f', 'force push'],
+  ['taskset -c 0 git push -f', 'force push'],
+  ['chrt -f 10 git push -f', 'force push'],
+  ['flock /tmp/x.lock git push -f', 'force push'],
+  ["flock /tmp/x.lock -c 'git push -f'", 'force push'],
+  ["su -c 'git push -f' someone", 'force push'],
+  ["script -q -c 'git push -f' /dev/null", 'force push'],
+  ["script -qc 'git push -f' /dev/null", 'force push'],
+  ["script -c'git push -f' /dev/null", 'force push'],
+  ["su --command='git push -f' someone", 'force push'],
+  ["su -lc 'git push -f' someone", 'force push'],
+  ['runuser -u someone -- git push -f', 'force push'],
+  // 被轉手的 git 自己的 -c 不是 flock、runuser 的 -c；後面的指令照樣要看。
+  ['runuser -u someone -- git -c a.b=c push --force', 'force push'],
+  ['flock /tmp/x.lock git -c a.b=c push --force', 'force push'],
+  ['flock /tmp/x.lock git switch -fc name', 'switch -f'],
+  ['flock -w 5 /tmp/x.lock git -c a.b=c push --force', 'force push'],
+  ["flock -w 5 /tmp/x.lock -c 'git push -f'", 'force push'],
+  ["flock -n /tmp/x.lock --command 'git push -f'", 'force push'],
+  ["runuser someone -- -c 'git push -f'", 'force push'],
+  ["runuser -c 'git push -f' someone", 'force push'],
+  ["faketime -f '+1d' git push --force", 'force push'],
+  ['faketime -m 2020-01-01 git push --force', 'force push'],
+  ['numactl -l git push -f', 'force push'],
+  ['systemd-run -G git push -f', 'force push'],
+  ['nsenter -m git push -f', 'force push'],
+  ['setpriv --reuid 1000 git push -f', 'force push'],
+  ['sudo --user someone git push -f', 'force push'],
+  ['timeout --kill-after 5 60 git push -f', 'force push'],
+  ['xargs --max-args 1 git push -f', 'force push'],
+  ['caffeinate -t 60 git push -f', 'force push'],
+  ['watch -n 5 git push -f', 'force push'],
+  ["watch 'git push -f'", 'force push'],
+  ['strace -o /tmp/t git push -f', 'force push'],
+  ['gdb --args git push -f', 'force push'],
+  ['xvfb-run -a git push -f', 'force push'],
+  ['sg staff git push -f', 'force push'],
+  ['systemd-run --user --unit x git push -f', 'force push'],
+  ['cmd /c start "" git push -f', 'force push'],
+  ['cmd /c start /b git push -f', 'force push'],
+  ['git am fix.patch', 'git am'],
+  ['git am --continue', 'git am'],
+  ['git am -3 < fix.patch', 'git am'],
 ];
 
 const BLOCKED_PWSH = [
-  'git push --force',
-  '& git push -f',
-  'git.exe push --force',
-  '& "C:\\Program Files\\Git\\cmd\\git.exe" push --force',
-  '$env:GIT_CONFIG_COUNT = 1; git commit -m x',
-  '$env:GIT_CONFIG_COUNT=1',
-  "Set-Content .git\\config ''",
-  "Add-Content -Path .git/config -Value 'x'",
-  'Invoke-Expression "git push --force"',
-  'pwsh -NoProfile -Command "git push --force"',
-  'cmd /c "git push --force"',
-  'git commit -m "x" --no-verify',
-  'Write-Output $(git push --force)',
-  'Get-ChildItem | ForEach-Object { git push -f }',
-  "Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a -Body '{}'",
-  'git add -A',
-  '$out = git push --force',
-  `powershell -EncodedCommand ${Buffer.from('git push --force', 'utf16le').toString('base64')}`,
-  "Start-Process git -ArgumentList 'push','--force'",
-  "Start-Process -FilePath git.exe -ArgumentList 'push --force' -Wait",
-  "saps git 'push -f'",
-  'Invoke-Command -ScriptBlock { git push -f }',
-  'Push-Location C:\\x; git stage -A',
+  ['git push --force', 'force push'],
+  ['& git push -f', 'force push'],
+  ['git.exe push --force', 'force push'],
+  ['& "C:\\Program Files\\Git\\cmd\\git.exe" push --force', 'force push'],
+  ['$env:GIT_CONFIG_COUNT = 1; git commit -m x', '環境變數 GIT_CONFIG_COUNT'],
+  ['$env:GIT_CONFIG_COUNT=1', '環境變數 GIT_CONFIG_COUNT'],
+  ["Set-Content .git\\config ''", '.git/config'],
+  ["Add-Content -Path .git/config -Value 'x'", '.git/config'],
+  ['Invoke-Expression "git push --force"', 'force push'],
+  ['pwsh -NoProfile -Command "git push --force"', 'force push'],
+  ['cmd /c "git push --force"', 'force push'],
+  ['git commit -m "x" --no-verify', '--no-verify'],
+  ['Write-Output $(git push --force)', 'force push'],
+  ['Get-ChildItem | ForEach-Object { git push -f }', 'force push'],
+  ["Invoke-RestMethod -Method Put -Uri https://api.github.com/repos/o/r/contents/a -Body '{}'", 'invoke-restmethod 直接寫'],
+  ['git add -A', 'git add -A'],
+  ['$out = git push --force', 'force push'],
+  [`powershell -EncodedCommand ${Buffer.from('git push --force', 'utf16le').toString('base64')}`, 'force push'],
+  ["Start-Process git -ArgumentList 'push','--force'", 'force push'],
+  ["Start-Process -FilePath git.exe -ArgumentList 'push --force' -Wait", 'force push'],
+  ["saps git 'push -f'", 'force push'],
+  ['Invoke-Command -ScriptBlock { git push -f }', 'force push'],
+  ['Push-Location C:\\x; git stage -A', 'git add -A'],
 ];
 
 const ALLOWED_BASH = [
@@ -286,6 +318,10 @@ const ALLOWED_BASH = [
   'gh api -X PATCH repos/o/r -F has_wiki=false',
   'gh pr view 1',
   'gh gist list',
+  'gh gist clone abc123',
+  "curl -G https://api.github.com/search/code --data-urlencode 'q=repo:o/r x'",
+  'curl -sG https://api.github.com/repos/o/r/issues -d state=open -d per_page=5',
+  'curl --get -d q=x https://api.github.com/search/issues',
   'curl https://api.github.com/repos/o/r',
   'curl -X POST https://example.com/api -d x',
   'grep -n "core.hooksPath" AGENTS.md',
@@ -339,13 +375,14 @@ const ALLOWED_PWSH = [
   'Start-Process notepad.exe',
 ];
 
-describe('block-dangerous-git：擋下', () => {
-  for (const command of BLOCKED_BASH) {
-    test(`bash：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command), [], `應該擋下：${command}`));
-  }
-  for (const command of BLOCKED_PWSH) {
-    test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command, 'pwsh'), [], `應該擋下：${command}`));
-  }
+// 每列 [指令, 預期原因裡的一段字]：只確認「有擋」的話，擋錯原因（例如本該是 force push，卻因為拆不開才擋）也會過。
+describe('block-dangerous-git：擋下，原因對', () => {
+  const blockedFor = (command, reason, mode) => {
+    const found = problems(command, mode);
+    assert.ok(found.some((problem) => problem.includes(reason)), `應該因為「${reason}」擋下：${command}\n實際：${found.join('\n') || '放行'}`);
+  };
+  for (const [command, reason] of BLOCKED_BASH) test(`bash：${command.replace(/\n/g, '\\n')}`, () => blockedFor(command, reason, 'bash'));
+  for (const [command, reason] of BLOCKED_PWSH) test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => blockedFor(command, reason, 'pwsh'));
 });
 
 describe('block-dangerous-git：放行', () => {
@@ -355,6 +392,214 @@ describe('block-dangerous-git：放行', () => {
   for (const command of ALLOWED_PWSH) {
     test(`PowerShell：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'pwsh'), []));
   }
+});
+
+describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-text-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const email = j('someone', '@', 'gmail.com');
+  writeFileSync(join(dir, 'leak.md'), j('回報給 ', email, '\n'));
+  writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
+  const mutation = "-f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", body: $b}) { clientMutationId } }'";
+  const blocked = [
+    j('gh pr create --title t --body "回報給 ', email, '"'),
+    j('gh issue comment 5 -b "謝謝王', '小明"'),
+    j('gh pr edit 5 --title "連不上 ', '192.168', '.1.5"'),
+    'gh pr create --title t --body-file leak.md',
+    'gh pr create --title t -F leak.md',
+    'gh pr create --title t --body-file=leak.md',
+    'gh pr create --title t --body-file missing.md',
+    'gh pr create --title t --body-file -',
+    j('gh pr create --title t --body-file - <<\'EOF\'\n回報給 ', email, '\nEOF'),
+    j('gh api repos/o/r/issues -f title=t -f body="回報給 ', email, '"'),
+    'gh api repos/o/r/issues -F body=@leak.md',
+    j('gh pr create --title t --body "', '192.168', '.1.5 leak-ok: PR 文字不接受"'),
+    // 看不到內容的文字：指令替換、變數、變數的檔名、不知道在哪個資料夾。
+    'gh pr create --title t --body "$(cat leak.md)"',
+    'gh pr create --title "$TITLE" --body x',
+    'gh issue comment 5 --body="$BODY"',
+    'gh pr create -t t -b"$BODY"',
+    'gh pr create --title t --body-file "$FILE"',
+    'cd "$DIR" && gh pr create --title t --body-file clean.md',
+    'gh api repos/o/r/issues -f title=t -f body="$BODY"',
+    // graphql 的 mutation 會寫上 GitHub：變數的值一樣要看得到、過偵測器。
+    `gh api graphql ${mutation} -f b="$BODY"`,
+    j('gh api graphql ', mutation, ' -f b="回報給 ', email, '"'),
+    // 私人字詞清單：AI 不設環境變數、不碰清單的檔。
+    "LEAK_SCAN_WORDS='v1:x:' git commit -m x",
+    'export LEAK_SCAN_WORDS=abc',
+    'env LEAK_SCAN_WORDS=abc git push',
+    'CLAUDE_CODE_REMOTE= git commit -m x',
+    'echo > .local/private-words.txt',
+    'touch .local/private-words.txt',
+    'cat .local/private-words.txt',
+    'cp /dev/null .local/private-words.txt',
+    'node -e "process.env.LEAK_SCAN_WORDS = \'v1\'"',
+    'python3 -c "import os; os.environ[\'LEAK_SCAN_WORDS\']=\'v1\'"',
+  ];
+  for (const command of blocked) {
+    test(`擋下：${command.replace(/\n/g, '\\n')}`, () => assert.notDeepEqual(problems(command, 'bash', dir), []));
+  }
+  test('擋下：PowerShell 設 $env:LEAK_SCAN_WORDS', () => assert.notDeepEqual(problems("$env:LEAK_SCAN_WORDS = 'v1'", 'pwsh', dir), []));
+  const allowed = [
+    'gh pr create --title "B2：偵測器" --body "這次改了偵測器"',
+    'gh pr create --title t --body-file clean.md',
+    "gh pr create --title t --body-file - <<'EOF'\n這次改了偵測器\nEOF",
+    j('gh issue comment 5 -b "謝謝王', '大明"'),
+    'gh pr comment 5 --body "改好了，跑了 100 個測試"',
+    'gh pr view 5',
+    'gh pr list --state open',
+    'gh pr merge "$PR" --squash',
+    'gh api repos/o/r/pulls/5',
+    `gh api graphql ${mutation} -f b='謝謝'`,
+    'git commit -m "說明 .local/private-words.txt 怎麼建"',
+    'echo LEAK_SCAN_WORDS',
+    'node tools/leak-scan.mjs --words-status',
+  ];
+  for (const command of allowed) {
+    test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
+  }
+  test('擋下的訊息不印出私人字詞', () => {
+    const found = problems(j('gh issue comment 5 -b "謝謝王', '小明"'), 'bash', dir);
+    assert.equal(found.join('\n').includes(j('王小', '明')), false);
+  });
+  test('清單格式不對：gh 送文字時擋下', () => {
+    const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
+    assert.notDeepEqual(findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: broken }), []);
+  });
+  test('只讀的 gh 不找清單', () => {
+    const never = () => { throw new Error('不該找清單'); };
+    for (const command of ['gh pr view 5', 'gh api repos/o/r/pulls/5', "gh api graphql -f query='{ viewer { login } }'"]) {
+      assert.deepEqual(findProblems(command, { cwd: dir, repoCheck: noRepoCheck, words: never }), []);
+    }
+  });
+});
+
+describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gh-seen-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
+  writeFileSync(join(dir, 'q.graphql'), '{ viewer { login } }\n');
+  const email = j('someone', '@', 'gmail.com');
+  writeFileSync(join(dir, 'utf16.md'), Buffer.from(j('\ufeff回報給 ', email, '\n'), 'utf16le'));
+  writeFileSync(join(dir, 'bom.md'), '\ufeff這次改了偵測器。\n');
+  const blocked = [
+    // UTF-16 的檔照 UTF-8 讀是亂碼，偵測器比對不到；gh 照位元組送出。
+    ['gh pr comment 5 --body-file utf16.md', '不是 UTF-8'],
+    ['gh api repos/o/r/issues/5/comments -F body=@utf16.md', '不是 UTF-8'],
+    // 同一段指令裡別的指令可能改到要送出的檔：hook 在執行前讀到的是舊內容。
+    ['echo x > clean.md; gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['echo x >> clean.md && gh pr edit 5 --body-file clean.md', '同一段指令'],
+    ["cat > clean.md <<'EOF'\nx\nEOF\ngh pr comment 5 -F clean.md", '同一段指令'],
+    ['cp other.md clean.md && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['echo x | tee clean.md >/dev/null; gh issue comment 5 --body-file clean.md', '同一段指令'],
+    ['node gen.mjs && gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['for f in *.md; do cp other.md "$f"; done; gh pr comment 5 -F clean.md', '同一段指令'],
+    ["bash -c 'cp other.md clean.md' && gh pr comment 5 -F clean.md", '同一段指令'],
+    ['gh pr checkout 5 && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['echo x > clean.md; gh api repos/o/r/issues/5/comments --input clean.md', '同一段指令'],
+    ['cp other.md clean.md; gh api repos/o/r/issues/5/comments -F body=@clean.md', '同一段指令'],
+    ["echo 'mutation { x }' > q.graphql; gh api graphql -F query=@q.graphql", '同一段指令'],
+    // 看起來只讀、其實會寫檔的寫法：sort -o、uniq 的第二個檔；帶路徑的程式（專案裡的 ./test）；shell 從看不到的輸入讀腳本。
+    ['sort -o clean.md other.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['sort --output=clean.md other.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['uniq other.md clean.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['./test && gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['bash < gen.sh; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['cat gen.sh | bash; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['bash -s < gen.sh; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['bash gen.sh && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['git checkout main -- clean.md && gh pr comment 5 -F clean.md', '同一段指令'],
+    // 標準輸入的文字會展開：沒加引號的 heredoc、here-string、echo "$X"、printf 的格式與跳脫。
+    ['echo "$MSG" | gh pr comment 5 --body-file -', '標準輸入'],
+    ['echo "$(cat leak.md)" | gh pr comment 5 --body-file -', '標準輸入'],
+    ["printf '%s' \"$MSG\" | gh pr comment 5 -F -", '標準輸入'],
+    ["printf 'a\\x40b' | gh pr comment 5 -F -", '標準輸入'],
+    ["echo -e 'a\\x40b' | gh pr comment 5 -F -", '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n$MSG\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n$(cat leak.md)\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n`cat leak.md`\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<< "$(cat leak.md)"', '標準輸入'],
+    ['gh pr comment 5 -F - <<< "$MSG"', '標準輸入'],
+    ['cat <<EOF | gh pr comment 5 -F -\n$MSG\nEOF', '標準輸入'],
+    ['gh api repos/o/r/issues/5/comments -F body=@- <<EOF\n$MSG\nEOF', '標準輸入'],
+    [j("printf '%s\\n' '回報給 ", email, "' | gh pr comment 5 -F -"), '會公開'],
+    // 位置參數與 $@、$*：和 $NAME 一樣執行時才知道內容。
+    ['gh pr create --title t --body "$1"', '變數'],
+    ['gh pr comment 5 -b "$@"', '變數'],
+    ['gh pr comment 5 --body="$*"', '變數'],
+    ['gh pr create --title "$2" --body x', '變數'],
+    ['gh api repos/o/r/issues -f title=t -f body="$1"', '變數'],
+    ['echo "$1" | gh pr comment 5 -F -', '變數'],
+    // 管線前面是一組指令：組裡每個指令都送進 gh，不是只有最後一個。gh 自己的 < 蓋過管線與 heredoc。
+    [j("{ echo '回報給 ", email, "'; echo 結尾; } | gh pr comment 5 -F -"), '標準輸入'],
+    [j("( echo '", email, "'; echo 結尾 ) | gh pr comment 5 -F -"), '標準輸入'],
+    ['{ cat leak.md; echo; echo 完; } | gh pr create --title t --body-file -', '標準輸入'],
+    ['{ cat leak.md; echo 完; } 2>/dev/null | gh pr comment 5 -F -', '標準輸入'],
+    ['for f in leak.md; do cat $f; echo ok; done | gh pr comment 5 -F -', '標準輸入'],
+    ['if true; then cat leak.md; echo ok; fi | gh pr comment 5 -F -', '標準輸入'],
+    ['case x in x) cat leak.md; echo ok;; esac | gh pr comment 5 -F -', '標準輸入'],
+    ['time { cat leak.md; echo ok; } | gh issue create --title t -F -', '標準輸入'],
+    ['{ cat leak.md; echo ok; } | gh api repos/o/r/issues/5/comments -F body=@-', '標準輸入'],
+    ['{ cat leak.md; echo ok; } | cat | gh pr comment 5 -F -', '標準輸入'],
+    ['echo 改好了 | gh pr comment 5 -F - < leak.md', '標準輸入'],
+    ["gh pr comment 5 -F - <<'EOF' < leak.md\n改好了\nEOF", '標準輸入'],
+    // 讀標準輸入的檔名：和 - 一樣，看的是標準輸入。
+    [j("gh pr comment 5 --body-file /dev/stdin <<'EOF'\n回報給 ", email, '\nEOF'), '會公開'],
+    ['gh pr comment 5 --body-file /dev/stdin < leak.md', '標準輸入'],
+    ['gh pr comment 5 --body-file /dev/fd/0 < leak.md', '標準輸入'],
+    ['gh pr comment 5 -F /proc/self/fd/0 < leak.md', '標準輸入'],
+    ['gh api repos/o/r/issues/5/comments --input /dev/stdin < leak.json', '標準輸入'],
+    ['gh api graphql -F query=@/dev/stdin < q.graphql', '標準輸入'],
+    // xargs 把輸入接成 gh 的參數：送出的文字、甚至子指令都從輸入來。
+    ["xargs -d '\\n' gh pr comment 5 --body < leak.md", 'xargs'],
+    ['xargs -I{} gh pr comment 5 --body {} < leak.md', 'xargs'],
+    ["echo 'comment 5 --body x' | xargs gh pr", 'xargs'],
+    ['echo repos/o/r/issues/5/comments | xargs gh api -f body=x', 'xargs'],
+  ];
+  for (const [command, keyword] of blocked) {
+    test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
+      const found = problems(command, 'bash', dir);
+      assert.ok(found.some((reason) => reason.includes(keyword)), `預期原因有「${keyword}」，實際：${found.join(' / ') || '放行'}`);
+    });
+  }
+  const allowed = [
+    'cd . && gh pr create --title t --body-file clean.md',
+    'git push -u origin x && gh pr create --title t --body-file clean.md',
+    'git status --short && gh pr comment 5 -F clean.md',
+    'gh pr create --title t --body-file clean.md && rm clean.md',
+    'gh pr comment 5 -F clean.md 2>&1 | tail -3',
+    'gh pr comment 5 -F clean.md >/dev/null',
+    'echo 開始 && gh pr comment 5 -F clean.md',
+    'gh api graphql -F query=@q.graphql',
+    'gh pr comment 5 --body-file bom.md',
+    'echo 5 | xargs gh pr view',
+    "gh pr comment 5 --body-file - <<'EOF'\n價格是 $5，變數寫成 $HOME 或 `pwd`\nEOF",
+    'gh pr comment 5 --body-file - <<EOF\n沒有變數的內容\nEOF',
+    'gh pr comment 5 --body-file - <<EOF\n跳脫的 \\$HOME\nEOF',
+    'echo 改好了 | gh pr comment 5 -F -',
+    "printf '%s\\n' 改好了 | gh pr comment 5 -F -",
+    "printf '改好了\\n' | gh pr comment 5 -F -",
+    "cat <<'EOF' | gh pr comment 5 -F -\n$HOME 是字\nEOF",
+    'gh pr comment 5 -F clean.md < /dev/null',
+    "bash <<'EOF'\necho 開始\nEOF\ngh pr comment 5 -F clean.md",
+    "bash -c 'echo 開始' && gh pr comment 5 -F clean.md",
+  ];
+  for (const command of allowed) {
+    test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
+  }
+  test('擋下：cd 到不知道的資料夾之後，graphql 的查詢檔', () => {
+    // 從 hook 自己的資料夾算的相對路徑剛好指到一個只讀的查詢：照那裡讀，會把那個資料夾裡的 mutation 當成只讀放行。
+    const query = relative(process.cwd(), join(dir, 'q.graphql'));
+    const found = problems(`cd "$X" && gh api graphql -F query=@${query}`, 'bash', dir);
+    assert.ok(found.some((reason) => reason.includes('不知道的資料夾')), found.join(' / ') || '放行');
+  });
+  // 連到裝置的檔（例如連到 /dev/stdin）讀到的不是送出的內容。測試連到 /dev/null，不會卡在讀輸入。
+  test('擋下：--body-file 是連到裝置的符號連結', { skip: process.platform === 'win32' }, () => {
+    symlinkSync('/dev/null', join(dir, 'device.md'));
+    const found = problems('gh pr comment 5 --body-file device.md', 'bash', dir);
+    assert.ok(found.some((reason) => reason.includes('一般的檔')), found.join(' / ') || '放行');
+  });
 });
 
 describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
@@ -638,11 +883,20 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     'gh api -X PUT "$(echo repos/o/r/contents/a)" -f content=x',
     'gh api -X $M repos/o/r/contents/a -f content=x',
     'gh api -X PUT repos/o/r/git/refs/heads/main -f sha=abc',
+    // 用 repo 的編號代替 owner/名稱，一樣寫得到檔。
+    'gh api -X POST repositories/123/contents/a.txt -f message=m -f content=eA==',
+    'gh api -X PUT /repositories/123/contents/a.txt -f content=eA==',
+    'gh api -X PATCH https://api.github.com/repositories/123/git/refs/heads/main -f sha=abc',
     `gh api graphql -F query=@${writeQuery}`,
     `gh api graphql -F query=@${join(dir, 'missing.graphql')}`,
     'gh api graphql -F query=@$QUERY_FILE',
     'gh api graphql -f query="$Q"',
     'gh api graphql -f query="$(cat q.graphql)"',
+    // 欄位整個是變數，或欄位名是變數：可能就是 query，看不到查詢的內容。
+    'gh api graphql -f "$KV"',
+    'gh api graphql -F $KV',
+    'gh api graphql --raw-field="$KV"',
+    'gh api graphql -f "${NAME}=mutation { x }"',
     "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
     "gh api graphql -f query='mutation { deleteRef(input: {}) { clientMutationId } }'",
@@ -656,6 +910,8 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     `gh api graphql -F query=@${readQuery}`,
     'gh api "repos/$REPO/contents/a.txt"',
     'gh api repos/o/r/pulls/1/comments -f body=x',
+    'gh api repositories/123/pulls/1/comments -f body=x',
+    'gh api repositories/123/contents/a.txt',
     'gh release -R o/r view v1',
     'gh release --repo o/r list',
   ];
@@ -689,6 +945,17 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     }
     assert.ok(total > 250);
     assert.deepEqual(missed, []);
+  });
+  test('已知會誤擋的規則：訊息附上 Claude 自己改寫的方法；真的危險的指令不附', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: tmpdir() }));
+    const pytest = message('python -m pytest -k "git add ."');
+    assert.match(pytest, /在直譯器的程式碼裡比對到/);
+    assert.match(pytest, /改寫那段文字/);
+    const search = message("gh api graphql -f query='query { search(query: \"createRef\", type: ISSUE) { issueCount } }'");
+    assert.match(search, /改寫查詢避開那個字/);
+    for (const command of ['git push --force', 'git add -A', "gh api graphql -f query='mutation { createRef(input: {}) { clientMutationId } }'"]) {
+      assert.doesNotMatch(message(command), /改寫那段文字|改寫查詢避開/, command);
+    }
   });
   test('看不到的查詢：請 Claude 自己改寫法，不請使用者執行', () => {
     const message = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'gh api graphql -f query="${Q}"' }, cwd: tmpdir() }));
