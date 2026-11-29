@@ -150,6 +150,8 @@ const BLOCKED_BASH = [
   ['sudo -- ./a=b/git push -f', 'force push'],
   // sudo 的參數與設定可以交錯。
   ['sudo A=1 -u root git push -f', 'force push'],
+  // 索引有引號的設定：後面的 git 設定照樣看。
+  ['GIT_CONFIG_COUNT["0"]=1 git commit -m x', '環境變數 GIT_CONFIG_COUNT'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
@@ -800,7 +802,7 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
   // 經由別名改到它（declare -n r=X），或把值當成算式算（$((X))、[[ X -eq 0 ]]、let y=X+1、declare -i n=X：錯誤訊息印出值）。
   // X 換成清單的兩個環境變數要擋；換成 FOO 要放行，確認擋的是名稱，不是寫法本身。
   const SETTERS = [
-    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'local -n r=X',
+    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'X["0"]=v', "X['k']+=v", "X[$'\\n']=v", 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'local -n r=X',
     'read X <<< v', 'read -r -a X', 'read -raX', "read 'X[0]'", 'read {X,a}', 'mapfile -t X < f', 'readarray X < f', 'getopts ab X',
     "printf -v X '%s' v", 'printf -vX v', 'wait -n -p X', 'let X=1', 'let "X++"', 'let y=X+1',
     'for X in v; do git commit -m x; done', 'select X in v; do :; done', 'for ((X=0; X<1; X++)); do :; done',
