@@ -596,6 +596,14 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['Remove-Item .local\\private-words.*', 'pwsh', LIST],
     ['Get-ChildItem .l*', 'pwsh', LIST],
     ['cmd /c "type .local\\*"', 'bash', LIST],
+    // 路徑裡有空白（Windows 的使用者資料夾常有）：看起來是路徑的字照樣看。
+    ['cat "/srv/my repos/istock/.local/private-words.txt"', 'bash', LIST],
+    [': > "/srv/my repos/istock/.local/private-words.env"', 'bash', LIST],
+    ['rm -rf "/srv/my repos/istock/.local"', 'bash', LIST],
+    ['ls "./my dir/.local/"', 'bash', LIST],
+    ['cat ~/"my repo"/.local/*', 'bash', LIST],
+    ['Set-Content -Path "D:\\my repos\\istock\\.local\\private-words.txt" -Value ""', 'pwsh', LIST],
+    ['Get-Content "$env:USERPROFILE\\my repo\\.local\\*"', 'pwsh', LIST],
   ];
   for (const [command, mode, reason] of blocked) {
     test(`擋下（${mode}）：${command.replace(/\n/g, '\\n')}`, () => {

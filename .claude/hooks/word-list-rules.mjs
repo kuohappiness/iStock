@@ -34,8 +34,13 @@ export const WORDS_VARS = /^(LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)$/i;
 const SECRET_VAR = /^LEAK_SCAN_WORDS$/i;
 const VAR_NAMES = ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE'];
 
-/** 清單的檔：整個字是路徑（commit 訊息這類有空白的字不算），--file=、@ 後面接的也算。 */
-const LIST_FILE = /^[^\s]*(^|[\\/=@])private-words\.(txt|env)$/i;
+/** 清單的檔：整個字是路徑，--file=、@ 後面接的也算。 */
+const LIST_FILE = /(^|[\\/=@])private-words\.(txt|env)$/i;
+/**
+ * 有空白的字只有看起來是路徑時才看（/、~、./、..\、C:\、$HOME/、%USERPROFILE%\ 開頭）：Windows 的使用者資料夾常有空白；
+ * commit 訊息這類有空白的文字不算。
+ */
+const PATH_START = /^(?:[\\/~]|\.{1,2}[\\/]|[A-Za-z]:[\\/]|\$(?:\{?HOME\}?|env:\w+)[\\/]|%\w+%[\\/])/i;
 const LIST_NAMES = ['private-words.txt', 'private-words.env'];
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
@@ -130,8 +135,8 @@ function pathTouches(path, cwd, mode) {
  * cwd 是指令執行時的資料夾（不知道時是 undefined）。回傳擋下的原因（WORD_LIST，或看不出資料夾的 WORD_GLOB_CWD），沒有時回傳 undefined。
  */
 export function touchesWordList(word, cwd, mode) {
-  if (typeof word !== 'string' || /\s/.test(word)) return undefined;
-  const reasons = (mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
+  if (typeof word !== 'string' || (/\s/.test(word) && !PATH_START.test(word))) return undefined;
+  const reasons =(mode === 'bash' ? expandBraces(word) : [word]).map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
   return reasons.find((reason) => reason === WORD_LIST) ?? reasons.find(Boolean);
 }
 
