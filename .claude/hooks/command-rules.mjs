@@ -293,6 +293,10 @@ function inspectGit(words, state, report, gitDirHere = false) {
     case 'fast-import':
       report(`不用 git ${sub} 直接做出 commit：不會跑提交前的檢查${HOOKS}`);
       break;
+    case 'send-pack':
+    case 'http-push':
+      report(`不用 git ${sub} 直接送到遠端：git 不會跑 pre-push 的外流檢查。改用 git push${HOOKS}`);
+      break;
     default:
   }
   if (['commit', 'merge', 'pull', 'push'].includes(sub)) {

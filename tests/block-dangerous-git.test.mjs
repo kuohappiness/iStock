@@ -146,6 +146,9 @@ const BLOCKED_BASH = [
   ["curl -G -X POST https://api.github.com/gists -d '{}'", 'curl 直接寫'],
   ['curl -G -F file=@a.txt https://api.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
   ['curl -G -T a.txt https://uploads.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
+  // send-pack、http-push 直接送到遠端，git 不跑 pre-push。
+  ['git send-pack ../remote.git main', '直接送到遠端'],
+  ['git -C sub http-push https://example.com/r.git main', '直接送到遠端'],
   // --next、-: 之後是另一個請求，-G 不帶過去；--no-get 取消 -G；-K 的設定檔可能再加參數。
   ["curl -G https://api.github.com/search/code -d q=x --next -d '{}' https://api.github.com/gists", 'curl 直接寫'],
   ["curl -G https://api.github.com/search/code -d q=x -: -d '{}' https://api.github.com/gists", 'curl 直接寫'],
