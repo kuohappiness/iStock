@@ -279,9 +279,11 @@ function setsWordsVar(program, args, mode) {
 
 /**
  * ${a[名稱]}、${x:名稱}：陣列的索引與位移是算式，錯誤訊息會印出值。拆好的字與會展開的 heredoc 都看。
- * 從 ${ 後面第一個 [ 或 : 看到 } 為止，不跨過下一個 ${（那個 ${ 自己會再比一次），很長的文字也只看一遍；沒寫到名稱的文字不比。
+ * 從 ${ 後面第一個 [ 或 : 看到 } 為止；${x:-…}、${x:=…}、${x:+…}、${x:?…} 是預設值與訊息，不是位移。
+ * 不跨過下一個 ${（裡面那個 ${ 有 [ 或 : 時自己會再比一次；${a[${b-名稱}]} 這種巢狀的看不到，記在 backlog），很長的文字也只看一遍；
+ * 沒寫到名稱的文字不比。
  */
-const PARAM_ARITH = new RegExp(String.raw`\$\{[^}[:]*[[:](?:(?!\$\{)[^}])*?${BARE_NAME.source}`, 'i');
+const PARAM_ARITH = new RegExp(String.raw`\$\{(?:(?!\$\{)[^}[:])*(?:\[|:(?![-=+?]))(?:(?!\$\{)[^}])*?${BARE_NAME.source}`, 'i');
 export const usesInArithmetic = (text) => typeof text === 'string' && VAR_IN_TEXT.test(text) && PARAM_ARITH.test(text);
 
 /**

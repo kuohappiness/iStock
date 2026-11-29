@@ -694,6 +694,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['echo $(( $CLAUDE_CODE_REMOTE + 0 ))', 'bash'],
     ['echo $[1] CLAUDE_CODE_REMOTE', 'bash'],
     ['echo "${a[0]} CLAUDE_CODE_REMOTE"', 'bash'],
+    // ${x:-…}、${x:=…}、${x:+…}、${x:?…} 是預設值與訊息，不是位移的算式。
+    ['echo "${x:-CLAUDE_CODE_REMOTE}" "${x:=CLAUDE_CODE_REMOTE}" "${x:+CLAUDE_CODE_REMOTE}" "${x:?CLAUDE_CODE_REMOTE}"', 'bash'],
+    ['name=${name:-LEAK_SCAN_WORDS}; grep -c "$name" README.md', 'bash'],
     ['git commit -m "[LEAK_SCAN_WORDS 的說明](x)"', 'bash'],
     ["git commit -F - <<'EOF'\n| `[[ LEAK_SCAN_WORDS -eq 0 ]]` | `${a[LEAK_SCAN_WORDS]}` |\nEOF", 'bash'],
     ["grep -rn \"env\\['LEAK_SCAN_WORDS'\\]\" tools", 'bash'],
@@ -773,6 +776,8 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"', 'cat <<EOF\n${a[X]}\nEOF',
     // 第 3 輪：-v 後面是陣列的索引時，索引是算式（只有 -v 名稱 本身才放行）。
     '[[ -v arr[X] ]]', "test -v 'a[X]'", "[ -v 'a[X]' ]",
+    // 第 3 輪：:- 這類預設值放行之後，: 加空白或括號的位移、預設值裡面的位移仍然擋。
+    'echo "${x: -X}"', 'echo "${x:(X)}"', 'echo "${x:1:X}"', 'echo "${x:-${y:X}}"',
   ];
   for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
     test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {
