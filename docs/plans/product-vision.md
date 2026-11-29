@@ -1,6 +1,6 @@
 # 產品願景與架構藍圖
 
-狀態：規劃中｜下一步：查證架構前提（第 8 節的第 1 步）｜等誰：AI
+狀態：規劃中｜下一步：技術選型，寫成 D-004（第 8 節的第 2 步）｜等誰：AI
 
 來自：使用者提出（2026-11-26～28 的專案討論）
 
@@ -146,12 +146,12 @@
 
 每家來源寫成一個轉接器，宣告自己能做什麼；核心依能力和剩餘額度分派工作。同一位使用者若在多家券商有帳戶，各家的額度可以一起用，一家斷線時也有備援。
 
-台新 Nova API 寫的即時行情檔數是 1,000 檔，是表中券商 API 最多的。如果查證屬實，它很適合當即時行情的主要來源；它的開發文件頁還讀不到，推播方式、頻率限制、是否收費都還沒確認。
+台新 Nova 的比較頁寫即時行情檔數 1,000 檔，但它的開發文件〈速率限制〉寫的是 WebSocket 300 個訂閱、2 條連線，兩者不一致；照開發文件算，Nova 只比永豐多一些，不是一面倒的主力。查證結果與兩家的比較見[第 8 節〈第 1 步的查證結果〉](#第-1-步的查證結果2026-11-29)。
 
 | 來源 | 即時行情上限 | 全市場快照 | 歷史 K | 期貨 | 下單 | 開發語言 | 角色 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| [永豐 Shioaji](https://sinotrade.github.io/zh/tutor/limit/) | 訂閱 200 個、同一身分證 5 個連線 | 每次最多 500 檔，10 秒 50 次，算進每日流量 | 有 | 有 | 有 | Python | 全市場快照、期貨、即時備援 |
-| [台新 Nova](https://www.tssco.com.tw/zip/20241204095312/index.html) | 行情檔數 1,000 | 未確認 | 最遠至 2010 年 | 不支援 | 有（台股），含帳務損益 | Python、Node.js；Windows、Mac、Linux | 待查證；可能的即時主力與歷史 K 來源 |
+| [永豐 Shioaji](https://sinotrade.github.io/zh/tutor/limit/) | 訂閱 200 個、同一身分證 5 個連線；訂閱推播不算流量 | 每次最多 500 檔，10 秒 50 次，算進每日流量（500 MB～10 GB，看近 30 天成交金額） | 有 | 有 | 有 | Python；另有本機 HTTP 與 SSE 串流服務，任何語言都能接（含 Node.js） | 即時主力候選、全市場快照、期貨 |
+| [台新 Nova](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/rate-limit/) | WebSocket 300 個訂閱、2 條連線（比較頁寫 1,000 檔，不一致） | 快照 600 次/分（上市、上櫃整個市場一次） | 最遠至 2010 年；歷史 60 次/分 | 不支援 | 有（台股），含帳務損益 | Python、Node.js；Windows、Mac、Linux | 第二來源、歷史 K、快照備援 |
 | [台新 Core](https://mlapi.tssco.com.tw/web_api/service/home) | 50 檔（另一份官方文件寫 500） | 未確認 | 1 個月 | 有 | 有 | Python、C#；只支援 Windows | 不建議，伺服器受限於 Windows |
 | [富邦 Neo](https://www.fbs.com.tw/TradeAPI/en/docs/market-data/rate-limit/) | 每連線 300 個訂閱、最多 7 條連線 | 快照 300 次/分 | 有 | 有 | 有 | Python、Node.js、C# | 備選；訂閱額度大 |
 | [富果](https://developer.fugle.tw/pricing) | 免費 5 個；月費 1,499 元 300 個；月費 2,999 元 2,000 個 | 有（付費方案） | 2010 年起 | 期權 | 無 | 任何語言（WebSocket、REST） | 備選；一人一帳號，要付費 |
@@ -200,7 +200,7 @@
 
 開始寫程式前照下面四步走，前一步做完才做下一步（使用者 2026-11-29 同意）。進度看 [roadmap〈現在在哪裡〉](../roadmap.md#現在在哪裡)；待確認的細項記在 [backlog〈待處理〉](../backlog.md#待處理)。
 
-1. **查證架構前提**：這份藍圖有三處是照文件推論、還沒驗過的；任何一處和想的不一樣，後面的技術選型就要重來。
+1. **查證架構前提**（2026-11-29 查完，結果見下面〈[第 1 步的查證結果](#第-1-步的查證結果2026-11-29)〉）：這份藍圖有三處是照文件推論、還沒驗過的；任何一處和想的不一樣，後面的技術選型就要重來。
     - 台新 Nova 能不能當即時行情的主力：推播方式、頻率限制、費用。主力是哪家會影響伺服器用什麼語言寫（永豐只有 Python，Nova 有 Python 與 Node.js）。
     - 在 iPhone、iPad 上，加到主畫面的網頁 App 做不做得到第 2 節要的事：沒開 App 也收到到價提醒、資料存在裝置上、透過私人網路連回伺服器。
     - 每人各自安裝（[D-003](../decisions/D-003.md)）之後，伺服器可能就是一台 Windows 電腦：要查一般人裝得起來、開著也不吃資源的做法。
@@ -209,11 +209,79 @@
 3. **核心格式的草案**：第 4 節說初始架構要訂好的兩件事，層與層之間的標準資料模型、模組的說明書。先寫草案，不寫成決定：沒跑過的介面一定會改，等骨架用它跑過、量過速度再定案。
 4. **第一個里程碑「能動的骨架」的規格**（[quality.md〈里程碑〉](../agents/quality.md#里程碑)）：驗收條件寫成程式判斷得了的句子，例如切換個股的耗時怎麼量、在哪台裝置量。先做一個「模擬行情」的資料來源，用自編的股票代號產生假行情：骨架大部分可以在雲端做、不用等券商 API，真實行情也不會被提交進公開的 repo。開工時一起做 [backlog〈技術債〉](../backlog.md#技術債)裡觸發點是「開始寫產品程式」的項目。
 
+### 第 1 步的查證結果（2026-11-29）
+
+只讀各家的公開文件，沒有登入任何券商、沒有實測。官方頁面這次有幾頁讀不到全文，靠搜尋摘錄的內容整理，標「待實測」的要在骨架或測試環境驗過才算數。
+
+**一、台新 Nova 和永豐 Shioaji 誰當即時主力**
+
+| 比較 | 永豐 Shioaji | 台新 Nova |
+|---|---|---|
+| 推播方式 | 訂閱後由程式收回呼；新版另有本機的 HTTP 服務，用 SSE 串流推給任何語言 | WebSocket，頻道有成交、五檔、K 線、指數等 |
+| 訂閱與連線上限 | 200 個訂閱；同一身分證 5 條連線 | 300 個訂閱、2 條連線（比較頁寫 1,000 檔，待實測哪個對） |
+| 查詢頻率 | 快照每次 500 檔、10 秒 50 次，算進每日流量；訂閱推播不算 | 日內與快照各 600 次/分，歷史 60 次/分；超過回 429，等一分鐘 |
+| 登入要給什麼 | API 金鑰：可以只勾「行情/資料」權限、設到期日與 IP 限制；只看行情不需要憑證檔 | 身分證字號、登入密碼、憑證檔（`.pfx`）與憑證密碼；文件寫登入後才有行情權限，沒找到只開行情的權限 |
+| 費用 | 第三方教學寫免費，官方沒寫 | 沒找到 |
+| 語言與系統 | Python 3.8 以上，64 位元的 Windows、Mac、Linux；HTTP 與 SSE 服務讓 Node.js 也能接（需 Node 18 以上） | Python、Node.js 的 SDK，Windows、Mac、Linux |
+| 期貨 | 有 | Nova 的台股文件不含，另有期貨行情文件，待查 |
+
+💡 結論：**兩家都可以當即時來源，主力先用永豐，台新當第二來源。**
+
+- 和「照原本的想法用 Nova 當主力」比：Nova 的訂閱上限照開發文件只有 300，比永豐的 200 多一些，不是原本以為的五倍；Nova 登入要把身分證字號、登入密碼和憑證檔交給伺服器，永豐只要一把只能看行情、可以限 IP 的金鑰。外流時永豐那把金鑰能做的事少得多，照第 0 節「安全優先」，主力用永豐明顯比較好。
+- 兩家合起來有 500 個即時訂閱，足夠自選股加正在看的個股；轉接器照第 5 節依能力分派，一家斷線另一家補上。
+- **伺服器的語言不再被券商綁住**：永豐有 HTTP 與 SSE 服務、Nova 有 Node.js SDK，Python 或 Node.js 都接得到兩家。要選哪一種，在第 2 步和前端、打包一起決定。永豐的 HTTP 服務本身要另外跑一個程式，資源用量待實測。
+
+**二、iPhone、iPad 加到主畫面的網頁 App**
+
+| 第 2 節要的事 | 做得到嗎 | 條件與限制 |
+|---|---|---|
+| 沒開 App 也收到到價提醒 | 做得到 | iOS／iPadOS 16.4 以上、加到主畫面後，使用者按一下按鈕才能請求通知權限。iOS 18.4 起有「宣告式網頁推播」，不必跑程式就能顯示通知。伺服器要能**往外**連到 Apple 的推播服務，不必開放任何對內的連線。通知內容會經過 Apple，只放代號與價格這類必要的字 |
+| 盤中連線 | 前景時可以 | App 切到背景或鎖螢幕後，iOS 會暫停網頁，WebSocket 會斷；不支援背景同步。回到前景時重連，並先用快照補齊畫面。所以到價提醒一定要伺服器盯盤（原本的設計就是這樣） |
+| 資料存在裝置上 | 做得到 | 主畫面 App 不受 Safari 的「7 天沒用就清掉資料」影響，資料和 Safari 分開；一個網站最多可用約六成的磁碟空間。刪掉主畫面圖示資料就沒了，所以裝置上的資料只當快取，正本在伺服器 |
+| 透過私人網路連回伺服器 | 做得到 | 用 Tailscale 這類服務：iPhone、iPad 裝它的 App，打開「VPN On Demand」後重開機、更新也會自動連回；同一台裝置同時只能有一個 VPN App 用 On Demand |
+
+另外要注意：推播與離線快取需要 HTTPS。Tailscale 可以替私人網路裡的電腦發 `ts.net` 網域的憑證，但**電腦名稱會寫進公開的憑證紀錄**，查得到、刪不掉。所以發憑證前把伺服器那台電腦在 Tailscale 裡的名稱改成不含任何個人資訊的名稱（例如 `istock-server`）。這要寫進安裝說明。Tailscale 的免費方案限非商業使用，一個私人網路最多 6 位使用者、裝置不限；每人各自安裝（[D-003](../decisions/D-003.md)）時，每個人用自己的免費帳號。
+
+💡 結論：網頁 App 夠用，第 2 節不用改成原生 App。要實機驗證的有兩件：鎖螢幕時到價提醒真的會跳出來、從背景切回來到看見最新價要多久。
+
+**三、一般人的 Windows 電腦當伺服器**
+
+💡 做法（第 2 步技術選型時一起定案，資源數字是待驗證的目標）：
+
+- **一個安裝檔裝完**：伺服器打包成一支程式，連同它要的執行環境；不用 Docker 或 WSL：它們要另外跑一台虛擬機，平常就多吃好幾百 MB 到幾 GB 的記憶體，一般人也不會裝。
+- **開機就跑、不用登入**：伺服器註冊成 Windows 的服務；Tailscale 打開「無人值守模式」（unattended，開機就連上、登出也不斷）。
+- **不讓電腦睡著**：盤中由伺服器向 Windows 要求「保持清醒」，收盤後放掉，不必叫使用者改電源設定；筆電闔上蓋子還是會睡，安裝說明要寫。
+- **帳密只存本機**：用 Windows 內建的 DPAPI 加密（[D-003](../decisions/D-003.md)）；台新的憑證檔也放在同一處。
+- **省資源的目標**（待驗證）：盤中閒著時 CPU 1% 以下、記憶體 150 MB 以下；在第 4 步的骨架裡量。
+
+**四、申請券商 API 的步驟（只開看行情的權限）**
+
+每位使用者自己申請，帳號、金鑰、密碼只填在券商的網站和自己安裝的那一份，不貼進對話、文件或 repo。只認券商官方網域（`sinotrade.com.tw`、`tssco.com.tw`），網路上有假冒的網站。
+
+永豐（第三方教學說金鑰啟用後下一個交易日生效）：
+
+1. 到永豐金證券的簽署中心線上簽「API 電子交易風險預告書暨使用同意書」，證券和期貨分開簽，只看台股就只簽證券。官方說明見[條款簽署與測試](https://sinotrade.github.io/zh/tutor/prepare/terms/)。第三方教學說只看行情不必簽，官方沒寫清楚，先簽比較保險。
+2. 登入[永豐金理財網](https://www.sinotrade.com.tw/)，到「個人服務 → API 管理 → 新增 API KEY」：權限**只勾「行情/資料」**，設到期日；IP 限制要有固定 IP 才設得了。Secret Key 只顯示一次，存進密碼管理器。官方說明見[金鑰與憑證申請](https://sinotrade.github.io/zh/tutor/prepare/token/)。
+3. 要下單才需要的模擬測試（登入、下單各一次，平日 8:00～20:00，審核約 5 分鐘）現在不用做。
+4. 做完會看到：API 管理頁列出一把只有「行情/資料」權限的金鑰。
+
+台新（大約兩個工作天）：
+
+1. 到[台新證券憑證中心](https://www.tssco.com.tw/CAinfo/)申請憑證（[Windows 的步驟](https://www.tssco.com.tw/edm/CAinfo/windows.html)），下載得到一個 `.pfx` 憑證檔。
+2. 照 Nova 文件的[事前準備](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/prepare/)線上簽「API 使用風險暨聲明書」，簽完隔一天生效。
+3. 第一次用程式登入時要做一次 API 認證，認證通過後下一個工作日才能用；這一步等伺服器寫好再做。
+4. 沒找到只開行情權限的選項；台新的登入一定要憑證檔與密碼，所以伺服器保管它們的方式要特別嚴（第 0 節、[D-003](../decisions/D-003.md)）。
+
+不急：第 4 步的骨架先用模擬行情，申請好了再接真的。
+
 先不規劃：六個功能的細部規格、FinLab 模組、安裝檔與授權條款、伺服器用哪一台。骨架量出來的結果會改變這些的答案，現在談好處很小。
 
 ## 資料來源
 
-- [永豐 Shioaji 使用限制](https://sinotrade.github.io/zh/tutor/limit/)
+- [永豐 Shioaji 使用限制](https://sinotrade.github.io/zh/tutor/limit/)、[永豐 Shioaji 金鑰與憑證申請](https://sinotrade.github.io/zh/tutor/prepare/token/)、[永豐 Shioaji 條款簽署與測試](https://sinotrade.github.io/zh/tutor/prepare/terms/)、[永豐 Shioaji 快速開始（HTTP 與 SSE）](https://sinotrade.github.io/quickstart/)、[永豐 Shioaji 環境設定](https://sinotrade.github.io/zh/env_setup)
+- [台新 Nova API 速率限制](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/rate-limit/)、[台新 Nova 即時行情 API](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/intro/)、[台新 Nova 快速開始](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/quickstart/)、[台新 Nova 事前準備](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/trading/prepare/)、[台新 Nova 快照](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/http-api/snapshot/quotes/)
+- [WebKit：主畫面網頁 App 的網頁推播](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)、[WebKit：Safari 18.4 的新功能（宣告式網頁推播）](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/)、[WebKit 追蹤防護（主畫面 App 不受 7 天上限）](https://webkit.org/tracking-prevention/)、[WebKit 儲存政策](https://webkit.org/blog/14403/updates-to-storage-policy/)
+- [Tailscale：VPN On Demand](https://tailscale.com/kb/1291/ios-vpn-on-demand)、[Tailscale：Windows 無人值守模式](https://tailscale.com/docs/how-to/run-unattended)、[Tailscale：啟用 HTTPS（電腦名稱會公開）](https://tailscale.com/kb/1153/enabling-https)、[Tailscale 方案與價格](https://tailscale.com/pricing)
 - [台新證券 API 雙平台（Core 與 Nova 比較）](https://www.tssco.com.tw/zip/20241204095312/index.html)、[台新數位 API 專區](https://mlapi.tssco.com.tw/web_api/service/home)、[台新證券報價 API 暨下單 API 服務目錄書](https://mlapi.tssco.com.tw/web_api/service/document/api-service-doc)
 - [富邦 Neo API 行情限制](https://www.fbs.com.tw/TradeAPI/en/docs/market-data/rate-limit/)
 - [富果方案及價格](https://developer.fugle.tw/pricing)、[富果行情使用規範](https://developer.fugle.tw/docs/data/intro/)
