@@ -117,6 +117,8 @@ const BLOCKED_BASH = [
   ['env -iu X git push -f', 'force push'],
   ['env -uX git push -f', 'force push'],
   ['env -vC /tmp git push -f', 'force push'],
+  ['X[0]=1 git push -f', 'force push'],
+  ['X[0]+=1 Y=2 git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
