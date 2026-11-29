@@ -35,7 +35,10 @@ describe('直接執行', () => {
     symlinkSync(REPO, link);
     const message = join(dir, 'msg.txt');
     writeFileSync(message, j('回報給 someone', '@', 'gmail.com\n'));
-    const run = spawnSync(process.execPath, [join(link, 'tools', 'leak-scan.mjs'), '--commit-msg', message], { cwd: link, encoding: 'utf8' });
+    // commit-msg 也查作者：CI 的機器沒有設 git 的使用者，這裡給一個 noreply 的，讓擋下的原因只有訊息裡的 email。
+    const noreply = j('noreply', '@', 'anthropic.com');
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: noreply, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: noreply };
+    const run = spawnSync(process.execPath, [join(link, 'tools', 'leak-scan.mjs'), '--commit-msg', message], { cwd: link, encoding: 'utf8', env });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /外流檢查沒通過/);
   });
