@@ -18,7 +18,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
-  WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, assignProblem, builtinProblem, codeProblems, isEnvironFile, isWordsVar, scriptProblems, touchesWordList,
+  WORD_BRACES, WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, assignProblem, builtinProblem, codeProblems, isEnvironFile, isWordsVar, scriptProblems, touchesWordList,
   usesSecretValue,
 } from './word-list-rules.mjs';
 
@@ -41,9 +41,10 @@ const selfFix = (reason) => { SELF_FIX.add(reason); return reason; };
 /** 已知會誤擋的規則（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法；hookMessage 把它附在最後。 */
 const HINTS = new Map();
 const withHint = (reason, hint) => { HINTS.set(reason, hint); return reason; };
-// 私人字詞清單（word-list-rules.mjs）：誤擋時的改寫方法；看不出資料夾的萬用字元請 Claude 自己改寫法。
+// 私人字詞清單（word-list-rules.mjs）：誤擋時的改寫方法；看不出資料夾的萬用字元與太多種的大括號請 Claude 自己改寫法。
 for (const [reason, hint] of WORD_HINTS) withHint(reason, hint);
 selfFix(WORD_GLOB_CWD);
+selfFix(WORD_BRACES);
 const CODE_TEXT ='（在直譯器的程式碼裡比對到）';
 const CODE_TEXT_HINT = '標著「在直譯器的程式碼裡比對到」的，是整串比對程式碼文字找到的：那段 git 指令如果只是字串、測試名稱或給腳本的參數，不會被執行，就改寫那段文字（例如只比對名稱裡的一部分），不用請使用者動手；真的要執行它，才照上面請使用者執行。';
 /** 拆不開的指令：看不懂就不放行。 */
@@ -580,12 +581,12 @@ function inspectGitConfigWrites(program, args, redirects, report) {
 
 /** GIT_CONFIG_COUNT、GIT_CONFIG_KEY_0 這類環境變數可以不留痕跡地改掉 core.hooksPath。 */
 /** 變數設定：改 git 設定的擋下；回傳有沒有設 GIT_DIR、GIT_WORK_TREE。 */
-function inspectAssigns(assigns, report, mode) {
+function inspectAssigns(assigns, report) {
   let gitDir = false;
   for (const { name, value } of assigns) {
     if (/^GIT_(DIR|WORK_TREE)$/i.test(name)) gitDir = true;
     if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(name)) report(`不用環境變數 ${name} 改 git 的設定：可以關掉 core.hooksPath${HOOKS}`);
-    const problem = assignProblem(name, value, mode);
+    const problem = assignProblem(name, value);
     if (problem) report(problem);
   }
   return gitDir;
@@ -818,7 +819,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
     }
   }
   // export GIT_DIR=…、單獨一行的 GIT_DIR=…、PowerShell 的 $env:GIT_DIR = … 之後的指令都受影響；GIT_DIR=… git commit 只影響這一個指令。
-  const gitDir = inspectAssigns(assigns, report, mode);
+  const gitDir = inspectAssigns(assigns, report);
   const persistent = mode !== 'bash' || !words.length || ['export', 'declare', 'typeset', 'readonly', 'setx', 'set'].includes(programName(words[0]));
   if (gitDir && persistent) state.gitDirEnv = true;
   if (!words.length) {

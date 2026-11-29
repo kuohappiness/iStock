@@ -531,8 +531,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['env -u{LEAK_SCAN_WORDS,X} git commit -m x', 'bash', GONE],
     ['Remove-Item Env:FOO,Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
     ['[Environment]::SetEnvironmentVariable("LEAK_SCAN_" + "WORDS", $null)', 'pwsh', GONE],
-    // 大括號展開超過 64 個：看不懂就擋。
-    [`cat {${Array.from({ length: 70 }, (_, i) => `x${i}`).join(',')},.local/private-words.txt}`, 'bash', LIST],
+    // 大括號展開的後段才是清單的檔；展開太多種、看不完的變數名稱當成是。
+    [`cat {${Array.from({ length: 900 }, (_, i) => `x${i}`).join(',')},.local/private-words.txt}`, 'bash', LIST],
+    [`unset ${'{a,b}'.repeat(11)}`, 'bash', GONE],
     // 印出值：值帶著算雜湊的金鑰。
     ['printenv', 'bash', SHOWN],
     ['printenv LEAK_SCAN_WORDS', 'bash', SHOWN],
@@ -734,6 +735,15 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
       assert.match(text, hint, command);
       assert.match(text, /請使用者自己在終端機執行/, command);
     }
+  });
+  test('大括號：引號裡的 JSON、變數設定的值放行；展開超過 1024 種請 Claude 自己改寫', () => {
+    const json = (objects) => `'[${Array(objects).fill('{"a":1,"b":2,"c":3}').join(',')}]'`;
+    for (const command of [`echo ${json(4)} | wc -c`, 'mkdir -p {a,b,c}/{d,e,f}/{g,h,i}/{j,k,l}', `X=${json(7)} node x.js`, `X=${'{a,b}'.repeat(11)} node x.js`]) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
+    const text = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `curl -d ${json(7)} https://example.com/x` }, cwd: dir }));
+    assert.match(text, /大括號展開超過 1024 種/);
+    assert.doesNotMatch(text, /請使用者自己在終端機執行/);
   });
   test('看不出資料夾的萬用字元：請 Claude 自己把資料夾寫出來，不請使用者執行', () => {
     const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));

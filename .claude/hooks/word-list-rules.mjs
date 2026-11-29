@@ -17,6 +17,8 @@ export const WORD_ENV_GONE = '不拿掉環境變數 LEAK_SCAN_WORDS、CLAUDE_COD
 export const WORD_ENV_SHOWN = '不印出環境變數 LEAK_SCAN_WORDS 的值（printenv、env、export -p、set、/proc/…/environ、$LEAK_SCAN_WORDS 這類）：值帶著算雜湊的金鑰，要當密碼看（D-002 第 6 點）。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status';
 /** 不知道目前在哪個資料夾時的萬用字元：請 Claude 自己改寫法，不是請使用者動手（command-rules.mjs 的 selfFix）。 */
 export const WORD_GLOB_CWD = '萬用字元前面沒寫資料夾，又看不出目前在哪個資料夾（cd 到變數、cd - 之後），就看不出會不會比對到私人字詞清單的檔（D-002 第 6 點）。把資料夾寫在萬用字元前面（ls "$TMP"/*.txt），或不先 cd';
+/** 大括號展開太多種：同上，請 Claude 自己改寫法。 */
+export const WORD_BRACES = '一個字的大括號展開超過 1024 種，看不完會不會碰到私人字詞清單（D-002 第 6 點）。引號裡的 JSON 也算（分不出有沒有引號）：把資料用 Write 工具寫進檔，再傳檔名（curl -d @檔名、--body-file 檔名），或拆成幾個指令';
 
 /**
  * 已知會誤擋的寫法（docs/backlog.md〈已知的限制〉）：擋下的訊息附上 Claude 自己改寫就能過的方法。
@@ -45,14 +47,8 @@ const LIST_NAMES = ['private-words.txt', 'private-words.env'];
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
 
-const MAX_BRACES = 64;
-/** bash 的大括號展開（a{b,c}d → abd、acd）；沒有逗號的大括號照原樣。超過 64 個時回傳 undefined：呼叫端當成看不懂，擋下。 */
-function expandBraces(word) {
-  const out = expand(word, []);
-  return out.length > MAX_BRACES ? undefined : out;
-}
-function expand(word, out) {
-  if (out.length > MAX_BRACES) return out;
+/** bash 的大括號展開（a{b,c}d → abd、acd），一個一個產生；沒有逗號的大括號照原樣。 */
+function* expansions(word) {
   let depth = 0;
   let open = -1;
   const commas = [];
@@ -60,16 +56,28 @@ function expand(word, out) {
     const c = word[i];
     if (c === '{') { if (depth++ === 0) { open = i; commas.length = 0; } }
     else if (c === ',' && depth === 1) commas.push(i);
-    else if (c === '}' && depth > 0 && --depth === 0) {
-      if (commas.length) {
-        const cuts = [open, ...commas, i];
-        for (let k = 0; k + 1 < cuts.length; k++) expand(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1), out);
-        return out;
-      }
+    else if (c === '}' && depth > 0 && --depth === 0 && commas.length) {
+      const cuts = [open, ...commas, i];
+      for (let k = 0; k + 1 < cuts.length; k++) yield* expansions(word.slice(0, open) + word.slice(cuts[k] + 1, cuts[k + 1]) + word.slice(i + 1));
+      return;
     }
   }
-  out.push(word);
-  return out;
+  yield word;
+}
+
+const MAX_BRACES = 1024;
+/**
+ * 展開後有沒有一個字讓 test 回傳 true（bash 才展開）：有就是 true，都沒有是 false，展開超過 1024 種還沒找到時回傳 undefined。
+ * 邊產生邊比對，找到就停。分不出字有沒有引號（引號裡的 JSON 也展開），所以上限放寬，超過才另外擋。
+ */
+function someExpansion(word, mode, test) {
+  if (mode !== 'bash') return test(word);
+  let count = 0;
+  for (const text of expansions(word)) {
+    if (test(text)) return true;
+    if (++count >= MAX_BRACES) return undefined;
+  }
+  return false;
 }
 
 const hasGlob = (segment) => /[*?[]/.test(segment);
@@ -137,14 +145,19 @@ function pathTouches(path, cwd, mode) {
 
 /**
  * 指令裡的一個字（或重導向的目標）有沒有指到清單：直接寫出清單的檔名、.local 資料夾本身、萬用字元比對得到清單的檔。
- * cwd 是指令執行時的資料夾（不知道時是 undefined）。回傳擋下的原因（WORD_LIST，或看不出資料夾的 WORD_GLOB_CWD），沒有時回傳 undefined。
+ * cwd 是指令執行時的資料夾（不知道時是 undefined）。回傳擋下的原因（WORD_LIST，看不出資料夾的 WORD_GLOB_CWD，大括號太多的 WORD_BRACES），
+ * 沒有時回傳 undefined。
  */
 export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || (/\s/.test(word) && !PATH_START.test(word))) return undefined;
-  const paths = mode === 'bash' ? expandBraces(word) : [word];
-  if (!paths) return WORD_LIST;
-  const reasons = paths.map((path) => (LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode)));
-  return reasons.find((reason) => reason === WORD_LIST) ?? reasons.find(Boolean);
+  let other;
+  const found = someExpansion(word, mode, (path) => {
+    const reason = LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
+    other ??= reason;
+    return reason === WORD_LIST;
+  });
+  if (found) return WORD_LIST;
+  return found === undefined ? WORD_BRACES : other;
 }
 
 // ── 環境變數 ───────────────────────────────────────────────────────────
@@ -156,10 +169,10 @@ export const usesSecretValue = (text) => typeof text === 'string' && SECRET_VALU
 /** 文字裡寫著清單的環境變數的名稱（前後不接著名稱用的字元）。 */
 const VAR_IN_TEXT = /(?<![A-Za-z0-9_])(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?![A-Za-z0-9_])/i;
 
-/** 一個字代表的變數名稱：bash 先展開大括號（X{,}），再去掉陣列的索引（X[0]）。展開太多個時回傳 undefined。 */
-const varNames = (word, mode) => (mode === 'bash' ? expandBraces(word) : [word])?.map((name) => name.replace(/\[.*\]$/, ''));
-/** 這個字是清單的環境變數的名稱嗎（pattern 預設兩個都算）；大括號展開太多個、看不出來時當成是。 */
-export const isWordsVar = (word, mode, pattern = WORDS_VARS) => typeof word === 'string' && (varNames(word, mode)?.some((name) => pattern.test(name)) ?? true);
+/** 這段文字就是清單的環境變數的名稱嗎：陣列的索引（X[0]）去掉再比。pattern 預設兩個都算。 */
+const isNamed = (text, pattern = WORDS_VARS) => typeof text === 'string' && pattern.test(text.replace(/\[.*\]$/, ''));
+/** 指令的一個字是清單的環境變數的名稱嗎：bash 先展開大括號（X{,}）。展開太多種、看不完時當成是。 */
+export const isWordsVar = (word, mode, pattern = WORDS_VARS) => typeof word === 'string' && (someExpansion(word, mode, (name) => isNamed(name, pattern)) ?? true);
 /** 選項後面直接接著名稱（read -aX、read -raX、printf -vX）。 */
 function attachedName(word, mode) {
   const letters = /^-[A-Za-z]+/.exec(word)?.[0] ?? '';
@@ -186,8 +199,9 @@ function setsWordsVar(program, args, mode) {
 /**
  * 變數設定（X=…、export X=…、declare -n r=X）：設的是清單的環境變數，或值就是它的名稱
  * （declare -n、${!r} 會經由別名改到、讀到它；declare -i 的值當成算式，錯誤訊息會印出它的值）。
+ * 變數設定的值 bash 不做大括號展開，這裡也不展開（引號裡的 JSON 常有很多大括號）。
  */
-export const assignProblem = (name, value, mode) => (isWordsVar(name, mode) || isWordsVar(value, mode) ? WORD_LIST : undefined);
+export const assignProblem = (name, value) => (isNamed(name) || isNamed(value) ? WORD_LIST : undefined);
 
 /** PowerShell 的 Env: 磁碟機會讀出值的指令；其他指令（Remove-Item、Set-Item、Clear-Item、cd…）當成會改。 */
 const ENV_DRIVE_READS = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi', 'get-content', 'gc', 'cat', 'type',
