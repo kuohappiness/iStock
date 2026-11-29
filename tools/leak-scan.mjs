@@ -82,6 +82,8 @@ function allowedEmail(local, domain) {
 /** 使用者資料夾的路徑。名稱一段到斜線或空白為止。 */
 const WIN_HOME = /(?<![a-z0-9])[a-z]:(?:\\|\/)+(?:users|documents and settings)(?:\\|\/)+([^\\/\s"'`<>|?*:;,)\]}]+)/gi;
 const NIX_HOME = /(?:(?<=^|[\s"'`(=:,[{<>|;])|(?<=file:\/\/))\/(?:Users|home)\/([^/\s"'`<>|?*:;,)\]}]+)/g;
+/** Git Bash（/c/Users/）、WSL（/mnt/c/Users/）、Cygwin（/cygdrive/c/Users/）寫的 Windows 使用者資料夾。 */
+const DRIVE_HOME = /(?:(?<=^|[\s"'`(=:,[{<>|;])|(?<=file:\/\/))(?:\/mnt|\/cygdrive)?\/[a-z]\/(?:users|documents and settings)\/([^/\s"'`<>|?*:;,)\]}]+)/gi;
 /** 不是人名的資料夾：雲端與 CI 的帳號、系統資料夾、常見的佔位字。 */
 const GENERIC_USERS = new Set(['claude', 'runner', 'user', 'username', 'user-name', 'user_name', 'yourname', 'your-name', 'your_name',
   'you', 'me', 'name', 'someone', 'somebody', 'example', 'public', 'default', 'default user', 'all users', 'shared', 'admin',
@@ -167,7 +169,7 @@ function scanLine(line, { path, words }) {
     const domain = FILE_TLD.has(match[3].toLowerCase()) ? match[2].replace(/\.[^.]+$/, '') : match[2];
     if (/\.[a-z]{2,}$/i.test(domain) && !allowedEmail(match[1], domain)) hit('email', match.index);
   }
-  for (const re of [WIN_HOME, NIX_HOME]) {
+  for (const re of [WIN_HOME, NIX_HOME, DRIVE_HOME]) {
     for (const match of line.matchAll(re)) {
       const name = match[1].replace(/[.,]+$/, '');
       if (!GENERIC_USERS.has(name.toLowerCase()) && !isPlaceholder(name)) hit('home-path', match.index);
