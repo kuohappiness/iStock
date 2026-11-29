@@ -400,7 +400,7 @@ function inspectGhText(words, state, report) {
   const unseen = `gh 送上 GitHub 的文字裡有變數或指令替換，看不到內容，沒辦法做外流檢查：把文字直接寫出來，或寫進檔案用 --body-file 檔名（也可以 --body-file - 接有引號的 heredoc：<<'EOF'）`;
   const texts = [];
   const readText = (name) => {
-    if (name === '-') {
+    if (name === '-' || STDIN_FILE.test(name)) {
       const seen = ghStdin(state.command);
       if (seen.hidden) report(seen.hidden);
       else texts.push(['標準輸入', seen.text]);
@@ -409,7 +409,10 @@ function inspectGhText(words, state, report) {
     const path = unknownText(name) ? undefined : joinDir(state.cwd, name);
     if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
     state.reads?.push({ name, command: state.command });
-    try { texts.push([name, readFileSync(path, 'utf8')]); } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
+    try {
+      const text = readSent(path);
+      if (text === undefined) report(NOT_REGULAR(name)); else texts.push([name, text]);
+    } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
   };
   const args = words.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -475,10 +478,14 @@ function inspectGh(words, state, report) {
   if (/^graphql$/i.test(path)) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
-      if (file === '-') { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
+      if (file === '-' || STDIN_FILE.test(file)) { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
       if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
       state.reads?.push({ name: file, command: state.command });
-      try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
+      try {
+        const read = readSent(state.cwd ? resolve(state.cwd, file) : file);
+        if (read === undefined) return report(selfFix(NOT_REGULAR(file)));
+        text += read;
+      } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
     // 或有指令替換時，看不到查詢的內容。欄位整個是變數（-f "$KV"）或欄位名是變數時，可能就是 query，一樣看不到。
@@ -846,6 +853,15 @@ function stdinText(command) {
   if (['cat', 'type', 'get-content'].includes(name)) return from.stdin;
   return undefined;
 }
+
+/** 讀標準輸入的檔名：和 - 一樣。 */
+const STDIN_FILE = /^\/dev\/(stdin|fd\/0)$|^\/proc\/[^/]+\/fd\/0$/;
+/** gh 要讀來送出的檔：一般的檔才讀，回傳內容；裝置、管線、資料夾（/dev/fd/3、連到 /dev/stdin 的連結）回傳 undefined。讀不到時丟出錯誤。 */
+function readSent(path) {
+  if (!statSync(path).isFile()) return undefined;
+  return readFileSync(path, 'utf8');
+}
+const NOT_REGULAR = (name) => `gh 要送出的 ${name} 不是一般的檔（裝置、管線或資料夾），內容執行時才知道，沒辦法做外流檢查：把內容寫進一般的檔再送`;
 
 /** 會展開的輸入（沒加引號的 heredoc、here-string）裡看不到內容的部分：變數、指令替換、反引號；\$、\` 是跳脫，不算。 */
 const liveHidden = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{(0-9@*#?!$-]|`/.test(text.replace(/\\[\\$`]/g, ''));

@@ -2,7 +2,7 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -505,6 +505,13 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['gh pr create --title "$2" --body x', '變數'],
     ['gh api repos/o/r/issues -f title=t -f body="$1"', '變數'],
     ['echo "$1" | gh pr comment 5 -F -', '變數'],
+    // 讀標準輸入的檔名：和 - 一樣，看的是標準輸入。
+    [j("gh pr comment 5 --body-file /dev/stdin <<'EOF'\n回報給 ", email, '\nEOF'), '會公開'],
+    ['gh pr comment 5 --body-file /dev/stdin < leak.md', '標準輸入'],
+    ['gh pr comment 5 --body-file /dev/fd/0 < leak.md', '標準輸入'],
+    ['gh pr comment 5 -F /proc/self/fd/0 < leak.md', '標準輸入'],
+    ['gh api repos/o/r/issues/5/comments --input /dev/stdin < leak.json', '標準輸入'],
+    ['gh api graphql -F query=@/dev/stdin < q.graphql', '標準輸入'],
   ];
   for (const [command, keyword] of blocked) {
     test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
@@ -532,6 +539,12 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
   for (const command of allowed) {
     test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
   }
+  // 連到裝置的檔（例如連到 /dev/stdin）讀到的不是送出的內容。測試連到 /dev/null，不會卡在讀輸入。
+  test('擋下：--body-file 是連到裝置的符號連結', { skip: process.platform === 'win32' }, () => {
+    symlinkSync('/dev/null', join(dir, 'device.md'));
+    const found = problems('gh pr comment 5 --body-file device.md', 'bash', dir);
+    assert.ok(found.some((reason) => reason.includes('一般的檔')), found.join(' / ') || '放行');
+  });
 });
 
 describe('block-dangerous-git：保留字、time、轉手的指令疊在前面', () => {
