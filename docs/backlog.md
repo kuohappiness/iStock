@@ -31,8 +31,16 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | 補做：push 前請沒參與的 AI 讀一次改動與 PR 文字，專抓「誰在用、幾個人、哪裡開戶」這類敘述句 | 開始寫產品程式（第一個里程碑開工） | 有一個 skill 寫明時機與做法，用一份含敘述句的假改動試過會被抓出來 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補做：CI 掃整段歷史（每個 commit，不只最後的檔案） | 開始寫產品程式（第一個里程碑開工） | CI 用完整的 clone 逐 commit 跑偵測器；故意放進又刪掉的假金鑰會讓 `gate` 紅燈 | [D-002](decisions/D-002.md) 第 7 點 C 批 |
 | 補測：Claude 的 hook 在使用者的 Windows 電腦上真的會擋：Bash 與 PowerShell 工具的 exit 2、`onFailure`（Claude Code 2.1.295 以上） | 使用者第一次在自己的電腦上用 Claude Code 開這個 repo | 用不會造成影響的探針各試一次（[quality.md〈平台事實〉](agents/quality.md#平台事實)），結果填進那張表 | B1 的獨立查核（2026-11-29） |
-| 補測：兩種差異測試（`tools/hook-fuzz/` 的 `bash-diff.mjs` 與 `git-diff.mjs`）接進 CI 的 `hook-fuzz` 了，還沒看過在 CI 上跑多久 | B2 的 PR 第一次跑 CI | `hook-fuzz` 這個 job 在 CI 上 1 分鐘內跑完（太慢就減少組數），然後刪掉這一列 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 補做：拆指令有幾處會平方成長或重複掃。直譯器程式碼的整串比對：一行 156 KB、有兩萬個 `git ` 的輸入要 13 秒；巢狀的 `$(( $(( … )) ))` 每層重掃：20 層 0.67 秒，22 層丟出例外而擋下；heredoc 裡 4,000 個沒關的 `$((` 要 0.5 秒。超過 hook 的時限時靠 `onFailure` 擋下（[已驗](agents/quality.md#平台事實)）。另外「拆不開就當算術」不受深度上限管：8 層 `$( )` 裡的 `$((指令) 2>&1)` 放行，同樣深度的 `$(指令)` 擋下 | 有人遇到 hook 逾時，或下次改 `shell-words.mjs` 的算術與 heredoc | 同樣的輸入 1 秒內跑完；超過深度上限就回報拆不開；當指令拆得開就不再當算術掃一次 | B1 的第二次、第三次獨立查核（2026-11-29） |
+| 補做：gh 送出的文字還有幾種執行時才知道內容的寫法放行：`--label`、`--head`、`--homepage`、`gh label create` 這類參數的值是變數或 `$(…)`；`$'…'` 的跳脫（`\x40`）與大括號展開拼出來的字；`(cd sub)` 這種不生效的 cd 之後讀錯資料夾的檔；PowerShell 的括號寫法（還沒在 Windows 實測） | 使用者第一次在自己的電腦上用 gh 發 PR 或留言，或下次改 gh 的規則 | 查核者的 gh 差異測試（假的 gh 記下真的送出的東西，72 個情境）收進 `tools/hook-fuzz/`、接進 CI，扣掉〈已知的限制〉後漏擋 0 | B2 的獨立查核（2026-11-29） |
+| 補測：改壞了沒有測試發現的地方（變異測試）：檔名、分支名、作者名接受 `leak-ok`，作者名不掃；pre-push 不掃 commit 訊息、committer、tagger，跳過 merge commit，只走第一個 parent；commit-msg 不掃作者、committer；產生清單的網頁不做全形轉半形、不轉小寫、不去符號；MCP 只掃最上層的字串。另外 gh 文字的兩段測試（〈gh 送上 GitHub 的文字與私人字詞清單〉〈gh api 的變數、查詢檔與 -R〉）只看有沒有擋，沒看原因 | 下次改 `tools/leak-scan.mjs`、`tool-rules.mjs` 或 gh 的規則 | 每一種改壞都讓一個測試失敗；那兩段測試改成〔指令, 原因裡的一段字〕 | B2 的獨立查核（2026-11-29） |
+| 補做：指定式金鑰與高熵字串的漏擋：值含 `$ % * ( ) [ ] { } <`、空白、逗號、分號就不擋；名稱只看最後一段（`API_KEY_2`、`SECRET_KEY_PROD`、`token_value`、`DB_PASS`、`passphrase` 不擋）；網址裡的 `?token=…` 不擋；40 個字的假金鑰約 1% 漏掉 | 第一支要用金鑰的產品程式（例如券商 API 的設定） | 這些例子都擋下，整個 repo 與歷史的誤擋維持 0；動到誤擋率，改之前先和使用者談 | B2 的獨立查核（2026-11-29） |
+| 補做：私人字詞清單的保護還有缺口：`unset LEAK_SCAN_WORDS`、`env -u`、`env -i`、萬用字元（`cat .local/*`）、`node -e` 寫檔、`printenv`；PowerShell 的 `Remove-Item Env:`、`[Environment]::SetEnvironmentVariable` | 打開「缺清單就擋」的那一步 | 這些寫法都擋下，各有測試 | B2 的獨立查核（2026-11-29） |
+| 補做：偵測器的邊角：非 UTF-8 的 commit 訊息（Big5）與檔名不擋；gitlink 的路徑不掃；`.env.EXAMPLE`（大寫）不查值；信箱後面黏 `_`、`-`、數字，或 `@` 寫成 `%40` 不擋 | 下次改 `tools/leak-scan.mjs` 的規則 | 這些例子都擋下，各有測試 | B2 的獨立查核（2026-11-29） |
+| 補做：測試資料位置的規則只管根目錄的 `tests/`：`packages/x/tests`、`test/`、`__tests__` 不管；`tests/test_x.py`、`tests/README.md` 會誤擋；資料寫成 `.mjs` 可以放到 1 MB | 加第一個模組，或第一份測試資料 | 規則跟著 C 批的測試資料產生器重寫，這些例子都有測試 | B2 的獨立查核（2026-11-29） |
+| 補做：檔名或分支名稱命中私人字詞時，擋下的訊息會印出那個字（內容命中時不印），字會出現在終端機與對話紀錄 | 下次改擋下的訊息 | 命中私人字詞的檔名與分支名稱只寫位置，測試確認訊息裡沒有那個字 | B2 的獨立查核（2026-11-29） |
+| 補做：gh 會順便推分支的指令不查 `core.hooksPath`：`gh pr create`、`gh repo create --source . --push`、`gh repo sync`、`gh pr merge --delete-branch`、`gh pr checkout`。新 clone 沒設 hook 時不會被提醒 | 使用者第一次在自己的電腦上用 gh | 這些指令和 `git push` 一樣先查 `core.hooksPath` | B2 的獨立查核（2026-11-29） |
+| 補做：偵測器的效能：雲端清單每 MB 約 6 秒；單獨一行的長字串時間呈平方成長（8 萬字 5～7 秒）；`check.mjs --staged` 每次讀 index 裡全部的檔 | 有人遇到 commit 變慢，或第一次提交壓縮過的大檔 | 1 MB 的檔 5 秒內掃完；`--staged` 只讀改到的檔 | B2 的獨立查核（2026-11-29） |
 
 ### 已知的限制
 
@@ -46,10 +54,15 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | GitHub 的 MCP 工具靠名稱判斷會不會寫檔 | 新出的寫檔工具，名稱裡沒有 file、commit、content 這類字；駝峰寫法的工具名、伺服器名稱不含 github；別的檔案系統 MCP 寫 `.git` | 不會被當成寫檔擋下；反過來，`compare_commits` 這類只讀、名稱有 commit 的工具會被誤擋 | B1 的獨立查核（2026-11-29）、第二次獨立查核 |
 | 解析器看不到的少見寫法 | 包在 `$( )` 裡、`in` 換行寫的 `case`；`$[1<<2]`、`a[1<<2]=x` 之後的行被當成 heredoc；`bash -s -- a b <<EOF`、`bash /dev/stdin <<EOF`、`printf '…' \| bash`；雙引號裡 `${…:-…}` 的撇號被當成單引號（`"${a:-it's}"; 指令; "${b:-it's}"`）；陣列元素的指派寫在指令前面（`arr[0]=1 git push --force`）；PowerShell 的 `$a, $b = git …`、`[string]$r = git …` | 放行；git hook 照樣在 commit 前跑。指令直接寫出來。`tools/hook-fuzz/bash-diff.mjs` 預設不算這幾種 | B1 的第二次、第三次獨立查核（2026-11-29） |
 | 拆不開就擋的少見寫法 | `"${y//$'\''/}"`（`${…}` 裡的 `$'…'`）、`a[n<<1]=1`、後面沒有另一個 `}` 的 `${x:-{}` | 誤擋，訊息請 Claude 改寫法 | B1 的第二次、第三次獨立查核（2026-11-29） |
-| 不在表裡、或寫法不在表裡的轉手指令 | `parallel`、`busybox sh -c`、`wsl`；`git rebase -x`、`git bisect run`、`git submodule foreach`；cmd 的 `start "標題"`、`start /d`、`call`；PowerShell 的 `Start-Process git -Args push, --force`、`@('push','--force')`、`… \| iex`、`-Method:Put`；表裡的轉手指令用了沒列到的參數寫法：併在一起、最後一個帶值的短參數（`sudo -Hu 使用者`、`timeout -vk 1 5`、`xargs -tn 1`、`strace -fo 檔`、`flock -nw 1`、`env -iu X`），分開寫的長參數（`nice --adjustment 5`、`ionice --class 3`、`stdbuf --output 0`、`timeout --sig KILL 5`、`unshare --setuid 0`），`su --session-command`、`exec -la 名稱`、`/usr/bin/time -f 格式` | 放行；git hook 照樣在 commit 前跑 | B1 的第二次、第三次獨立查核（2026-11-29） |
+| 不在表裡、或寫法不在表裡的轉手指令 | `parallel`、`busybox sh -c`、`wsl`；`git rebase -x`、`git bisect run`、`git submodule foreach`；cmd 的 `start "標題"`、`start /d`、`call`；PowerShell 的 `Start-Process git -Args push, --force`、`@('push','--force')`、`… \| iex`、`-Method:Put`；表裡的轉手指令用了沒列到的參數寫法：併在一起、最後一個帶值的短參數（`sudo -Hu 使用者`、`timeout -vk 1 5`、`xargs -tn 1`、`strace -fo 檔`、`flock -nw 1`、`env -iu X`），分開寫的長參數（`nice --adjustment 5`、`ionice --class 3`、`stdbuf --output 0`、`timeout --sig KILL 5`、`unshare --setuid 0`），`su --session-command`、`exec -la 名稱`、`/usr/bin/time -f 格式`、`runuser -u 使用者 指令`（沒有 `--`） | 放行；git hook 照樣在 commit 前跑 | B1 的第二次、第三次獨立查核（2026-11-29）、B2 的獨立查核 |
 | 直接寫 `.git/config` 的路徑變形 | `cd .git && echo >> config`、`.git/./config`、`"$(git rev-parse --git-dir)/config"`、`cp x .git/`、編輯器、python 的 `open()` | 放行；之後經 Bash 工具的 commit 會被 `core.hooksPath` 的檢查擋下並提示改回 | B1 的第二次獨立查核（2026-11-29） |
 | `gh api graphql` 只看寫出來的查詢 | 查詢的大括號裡夾著 shell 的變數（`"{ $Q }"`，和 GraphQL 的變數分不出來）；查詢裡出現 `createRef` 這類字樣（例如搜尋它）；單引號裡有字面的 `${`（例如留言內容） | 第一種放行；後兩種誤擋，擋下的訊息請 Claude 改寫查詢避開那個字，或把查詢寫進檔案用 `-F query=@檔名` | B1 的第二次、第三次獨立查核（2026-11-29） |
 | `git clean` 只看指令上有沒有 `-f` | `git -c clean.requireForce=false clean -d`，或設定檔裡把 `clean.requireForce` 設成 false | 不帶 `-f` 也會刪掉沒追蹤的檔，hook 放行 | B1 的第三次獨立查核（2026-11-29） |
+| gh 讀檔送出時，同一段指令裡有別的指令可能改檔就擋；gh 的文字裡有 `$` 加字母或數字就擋 | `npm test && gh pr create --body-file body.md`、`git checkout x && gh …`；單引號裡寫 `$5`、`$HOME` 這類字（拆開後分不出單引號） | 誤擋：照訊息拆成兩段指令，或把文字寫進檔用 `--body-file` | B2 的獨立查核（2026-11-29） |
+| pre-push 相信本機的追蹤分支與 git 物件 | origin 換了網址之後推，遠端追蹤分支上的舊 commit 不重掃；`git replace` 換掉檔案內容後，hook 看到的和真的送出的不同 | 放行 | B2 的獨立查核（2026-11-29） |
+| 只用 CR 換行的檔被當成一行 | 舊 Mac 格式的檔 | 一個 `leak-ok` 放行整個檔的軟規則 | B2 的獨立查核（2026-11-29） |
+| commit-msg 略過 `-m` 訊息裡 `#` 開頭的行 | `git commit -m "# …"` | commit-msg 沒擋，pre-push 會再擋一次，只是晚發現 | B2 的獨立查核（2026-11-29） |
+| 「某某的 iPhone」中間有空白時，只認前面整段漢字是 2 到 4 個字的 | 前面還接著別的字（「在我們家某某的 iPhone」） | 放行；名字本身靠私人字詞清單擋。沒空白的寫法（iOS 預設的裝置名稱）照舊擋 | B2 的獨立查核（2026-11-29） |
 
 ## 已轉出
 
