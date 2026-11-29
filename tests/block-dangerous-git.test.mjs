@@ -706,6 +706,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['curl -d \'{"rows":[{"t":["a"]}]}\' https://example.com/x', 'bash'],
     ['echo ${arr[idx[0]]}', 'bash'],
     ['cat /proc/self/status', 'bash'],
+    // 有空白、又不像路徑的字是一段文字（commit 訊息、說明），不是要讀的檔。
+    ['git commit -m "fix: block cat /proc/self/environ"', 'bash'],
+    ['echo "see /proc/self/{environ,status} for details"', 'bash'],
     ['cat ~/.local/*.txt', 'bash'],
     ["perl -e 'print %ENV{HOME}'", 'bash'],
     ['git commit -m "記得建 .local/private-words.txt"', 'bash'],

@@ -45,6 +45,8 @@ const LIST_FILE = /(^|[\\/=@])private-words\.(txt|env)$/i;
  * commit 訊息這類有空白的文字不算。
  */
 const PATH_START = /^(?:[\\/~]|\.{1,2}[\\/]|[A-Za-z]:[\\/]|\$(?:\{?HOME\}?|env:\w+)[\\/]|%\w+%[\\/])/i;
+/** 有空白、又不像路徑的字：一段文字，不是要讀寫的檔。 */
+const isProse = (word) => /\s/.test(word) && !PATH_START.test(word);
 const LIST_NAMES = ['private-words.txt', 'private-words.env'];
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
@@ -184,7 +186,7 @@ function pathTouches(path, cwd, mode) {
  * 沒有時回傳 undefined。
  */
 export function touchesWordList(word, cwd, mode) {
-  if (typeof word !== 'string' || (/\s/.test(word) && !PATH_START.test(word))) return undefined;
+  if (typeof word !== 'string' || isProse(word)) return undefined;
   let other;
   const found = someExpansion(word, mode, (path) => {
     const reason = LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
@@ -306,10 +308,10 @@ export function builtinProblem(program, args, mode) {
 /**
  * /proc/<程式>/environ：每個程式的環境變數，讀它就看得到值。字裡任何地方有 /proc/ 都算（dd if=/proc/…、//proc/…）；
  * 最後一段用萬用字元時要寫出字母才算（envir?n、e*），只有 * 的（ls /proc/*）不算。bash 先展開大括號（/proc/self/{environ,status}）；
- * 展開超過 1024 種的字，touchesWordList 已經擋下（WORD_BRACES）。
+ * 展開超過 1024 種的字，touchesWordList 已經擋下（WORD_BRACES）。和 touchesWordList 一樣，有空白又不像路徑的字是文字（commit 訊息），不看。
  */
 export function isEnvironFile(word, mode = 'bash') {
-  if (typeof word !== 'string') return false;
+  if (typeof word !== 'string' || isProse(word)) return false;
   return someExpansion(word, mode, (path) => {
     const at = path.indexOf('/proc/');
     if (at < 0) return false;
