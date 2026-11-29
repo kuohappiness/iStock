@@ -136,6 +136,12 @@ const BLOCKED_BASH = [
   // env、sudo 收到的是展開大括號之後的字：X{,}=1 是兩個 X=1，後面才是要執行的指令。
   ['env X{,}=1 git push -f', 'force push'],
   ['sudo {X,Y}=1 git push -f', 'force push'],
+  // 不以 - 開頭、含 = 的字都是設定：名稱有 .、-、+ 或是數字開頭也一樣，後面才是指令。
+  ['env a.b=1 git push -f', 'force push'],
+  ['env a-b=1 git push -f', 'force push'],
+  ['env 1=2 git push -f', 'force push'],
+  ['env X+=1 git push -f', 'force push'],
+  ['sudo a.b=1 git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
@@ -567,6 +573,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['env FOO{,}=1', 'bash', SHOWN],
     ['env -u HOME {FOO,BAR}=1', 'bash', SHOWN],
     ['env A=1 FOO{,}=1', 'bash', SHOWN],
+    // env 把不以 - 開頭、含 = 的字都當成設定，名稱不合 bash 的規則也一樣。
+    ['env a.b=1', 'bash', SHOWN],
+    ['env a.b=1 LEAK_SCAN_WORDS=v git commit -m x', 'bash', LIST],
     ['export', 'bash', SHOWN],
     ['export -p', 'bash', SHOWN],
     ['declare -p', 'bash', SHOWN],

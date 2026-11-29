@@ -642,10 +642,10 @@ const PREFIX_WRAPPERS = {
 /** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'、script -qc '…'、su --command=…。 */
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 /**
- * 轉手的指令（env、sudo）帶的變數設定。bash 先展開大括號才交給它們，名稱寫成 X{,}=1、{X,a}=1 也設到 X，
- * 所以名稱裡的大括號與逗號也算，名稱交給檢查的人展開。
+ * 轉手的指令（env、sudo）帶的變數設定：不以 - 開頭、含 = 的字都算，a.b=1、1=2、X+=1、=x 也是（實測 env 與 sudo 都照跑後面的指令）。
+ * bash 先展開大括號才交給它們，名稱寫成 X{,}=1、{X,a}=1 也設到 X，名稱交給檢查的人展開。
  */
-const WRAPPER_ASSIGN = /^[A-Za-z_{][\w{},]*=/;
+const WRAPPER_ASSIGN = /^(?!-)[^=]*=/;
 
 /**
  * 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。
