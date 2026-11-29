@@ -82,9 +82,11 @@ try {
 
 // 私人字詞清單（D-002 第 6 點）：開場就說找不找得到，不要等到 commit 被擋才知道。只寫個數，不寫內容。
 try {
-  const { loadWords, wordsProblem } = await import('../../tools/leak-scan.mjs');
+  const { MISSING_WORDS_BLOCK, loadWords, wordsProblem, wordsWarning } = await import('../../tools/leak-scan.mjs');
   const loaded = loadWords({ root });
-  notes.push(loaded.matcher ? `私人字詞清單：${loaded.source}，${loaded.matcher.size} 個字` : wordsProblem(loaded));
+  // 還沒打開「缺清單就擋」時，缺清單只提醒，不說「不放行」。
+  if (loaded.matcher) notes.push(`私人字詞清單：${loaded.source}，${loaded.matcher.size} 個字`);
+  else notes.push(loaded.error || MISSING_WORDS_BLOCK ? wordsProblem(loaded) : wordsWarning());
 } catch (e) {
   notes.push(`檢查私人字詞清單失敗：${e.message}`);
 }

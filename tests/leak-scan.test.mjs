@@ -21,7 +21,7 @@ const tempDir = () => {
 };
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
-/** 合法的身分證字號：A1 開頭的常見範例通過檢查碼（規格的例子），另外用檢查碼的算法做一個 B2 開頭的。 */
+/** 合法的身分證字號：A1 開頭的常見範例通過檢查碼（規格的例子）；最後一碼改掉就不合檢查碼。 */
 const VALID_ID = j('A1', '23456789');
 const INVALID_ID = j('A1', '23456788');
 /** 看起來像隨機金鑰的 44 字 base64：用固定的算式做出 33 個位元組，每次一樣。 */

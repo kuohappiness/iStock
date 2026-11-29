@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 export const WORDS_FILE = '.local/private-words.txt';
 /**
  * 缺私人字詞清單時擋下（D-002 第 6 點）。B2 的 PR 先以 false 提交：清單要由使用者建好，打開之前的 commit 才過得了自己的檢查。
- * PR 的最後一個 commit 改成 true；還是 false 時 tests/leak-scan.test.mjs 的「缺清單就擋」會失敗，PR 合併不了。
+ * 還是 false 時缺清單只提醒。PR 的最後一個 commit 改成 true，同時加上「缺清單就擋」的測試，每個用到這個開關的地方都要測到：
+ * commit-msg 與 pre-push（這個檔的 main）、pre-commit（tools/check.mjs）、gh 送出的文字（command-rules.mjs）、GitHub MCP（tool-rules.mjs）、
+ * session 開場的說明（cloud-setup.mjs）。
  */
 export const MISSING_WORDS_BLOCK = false;
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';

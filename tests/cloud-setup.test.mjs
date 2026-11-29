@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { MISSING_WORDS_BLOCK } from '../tools/leak-scan.mjs';
 
 const CLAUDE_DIR = fileURLToPath(new URL('../.claude', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'cloud-setup-'));
@@ -26,6 +27,21 @@ const run = ({ repo, home }, ...args) => spawnSync(process.execPath, [join(repo,
 });
 const userSettings = ({ home }) => JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
 const commands = (settings) => Object.values(settings.hooks ?? {}).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+
+describe('cloud-setup：開場說私人字詞清單的狀態', () => {
+  test('找不到清單：還沒打開「缺清單就擋」時只提醒，打開之後才說不放行', () => {
+    const dirs = setup('words-missing');
+    mkdirSync(join(dirs.repo, 'tools'));
+    cpSync(fileURLToPath(new URL('../tools/leak-scan.mjs', import.meta.url)), join(dirs.repo, 'tools', 'leak-scan.mjs'));
+    const result = spawnSync(process.execPath, [join(dirs.repo, '.claude', 'hooks', 'cloud-setup.mjs')], {
+      cwd: dirs.repo, encoding: 'utf8', env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, LEAK_SCAN_WORDS: '' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.match(context, MISSING_WORDS_BLOCK ? /先不放行/ : /沒有比對私人字詞/);
+    if (!MISSING_WORDS_BLOCK) assert.doesNotMatch(context, /先不放行/);
+  });
+});
 
 describe('cloud-setup：把 repo 的 hook 接到使用者設定', () => {
   test('session 開場（不是 setup script）也會抄，路徑換成 repo 的絕對路徑', () => {
