@@ -139,6 +139,20 @@ describe('leak-ok', () => {
   test('Markdown 不接受', () => assert.deepEqual(rules(j(soft, ' leak-ok: 理由'), { path: 'docs/a.md' }), ['server']));
   test('commit 訊息不接受', () => assert.deepEqual(rules(j(soft, ' leak-ok: 理由'), { kind: 'message' }), ['server']));
   test('硬規則不接受', () => assert.deepEqual(rules(j(VALID_ID, ' // leak-ok: 理由')), ['tw-id']));
+  test('每一條硬規則都不接受', () => {
+    const words = loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([j('王小', '明')]) } }).matcher;
+    const hard = [
+      ['private-key', j('-----BEGIN ', 'PRIVATE KEY-----')],
+      ['vendor', j('token = ', 'ghp_', 'a'.repeat(36))],
+      ['tw-id', j('id = ', VALID_ID)],
+      ['email', j('to = "someone', '@', 'gmail.com"')],
+      ['private-word', j('name = "王小', '明"')],
+      ['words-key', j('value = "', hashWordList([]), '"')],
+    ];
+    for (const [rule, line] of hard) {
+      assert.ok(rules(j(line, ' // leak-ok: 測試'), { words }).includes(rule), rule);
+    }
+  });
 });
 
 describe('檔名', () => {
@@ -453,6 +467,19 @@ describe('git hook', () => {
     const result = repo.run(['commit', '-q', '-m', 'x'], { cwd: tree });
     assert.notEqual(result.status, 0, result.stderr);
     assert.match(result.stderr, /私人字詞/);
+  });
+  test('清單格式有錯：commit 與 push 都擋，不當成沒有清單', () => {
+    const repo = makeRepo({ words: ['x'] });
+    const commit = repo.commit('a.md', 'a\n');
+    assert.notEqual(commit.status, 0);
+    // pre-commit（tools/check.mjs）先擋；它沒擋的話 commit-msg 也會擋，所以看是哪一支擋的。
+    assert.match(commit.stderr, /檢查沒通過（暫存區）[\s\S]*太短/);
+    repo.write('b.md', 'b\n');
+    repo.ok(['add', 'b.md']);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'b']);
+    const push = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(push.status, 0);
+    assert.match(push.stderr, /太短/);
   });
   test('pre-push：乾淨的 commit 放行，遠端已有的不重掃', () => {
     const repo = makeRepo();
