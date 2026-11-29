@@ -397,13 +397,13 @@ function inspectGhText(words, state, report) {
   const api = words[1] === 'api';
   const textFlags = api ? GH_API_TEXT_FLAGS : GH_TEXT_FLAGS;
   const takes = (name) => textFlags.has(name) || GH_FILE_FLAGS.has(name);
-  const unseen = `gh 送上 GitHub 的文字裡有變數或指令替換，看不到內容，沒辦法做外流檢查：把文字直接寫出來，或寫進檔案用 --body-file 檔名（也可以 --body-file - 接 heredoc）`;
+  const unseen = `gh 送上 GitHub 的文字裡有變數或指令替換，看不到內容，沒辦法做外流檢查：把文字直接寫出來，或寫進檔案用 --body-file 檔名（也可以 --body-file - 接有引號的 heredoc：<<'EOF'）`;
   const texts = [];
   const readText = (name) => {
     if (name === '-') {
-      const text = stdinText(state.command);
-      if (text === undefined) report('看不到 gh 從標準輸入送出的文字，沒辦法做外流檢查：改用 --body 或 --body-file');
-      else texts.push(['標準輸入', text]);
+      const seen = ghStdin(state.command);
+      if (seen.hidden) report(seen.hidden);
+      else texts.push(['標準輸入', seen.text]);
       return;
     }
     const path = unknownText(name) ? undefined : joinDir(state.cwd, name);
@@ -475,7 +475,7 @@ function inspectGh(words, state, report) {
   if (/^graphql$/i.test(path)) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
-      if (file === '-') { const stdin = stdinText(state.command); if (stdin === undefined) return report(selfFix(`gh api graphql 從輸入讀查詢，看不到內容`)); text += stdin; continue; }
+      if (file === '-') { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
       if (unknownText(file)) return report(selfFix(`gh api graphql 的查詢檔名是變數，看不到內容`));
       state.reads?.push({ name: file, command: state.command });
       try { text += readFileSync(state.cwd ? resolve(state.cwd, file) : file, 'utf8'); } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
@@ -845,6 +845,36 @@ function stdinText(command) {
   if (['echo', 'printf', 'write-output', 'write-host'].includes(name)) return from.words.slice(1).filter((word) => !/^-[neE]+$/.test(word)).join(' ');
   if (['cat', 'type', 'get-content'].includes(name)) return from.stdin;
   return undefined;
+}
+
+/** 會展開的輸入（沒加引號的 heredoc、here-string）裡看不到內容的部分：變數、指令替換、反引號；\$、\` 是跳脫，不算。 */
+const liveHidden = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{(0-9@*#?!$-]|`/.test(text.replace(/\\[\\$`]/g, ''));
+const STDIN_UNKNOWN = '看不到 gh 從標準輸入送出的文字，沒辦法做外流檢查：改用 --body 或 --body-file';
+const STDIN_HIDDEN = selfFix(`gh 從標準輸入送出的文字裡有變數、指令替換、跳脫字元或 printf 的格式，執行時才知道內容，沒辦法做外流檢查：改用有引號的 heredoc（<<'EOF'），或寫進檔案用 --body-file 檔名`);
+
+/**
+ * gh 從標準輸入送出的文字：{ text } 是送出的內容，{ hidden } 是看不到時擋下的原因。
+ * 有引號的 heredoc 照字送出；沒加引號的 heredoc、here-string 會展開；echo 的跳脫、printf 的格式只認最簡單的寫法（printf '%s\n' 文字）。
+ */
+function ghStdin(command) {
+  if (command.stdin !== undefined) return command.stdinLive && liveHidden(command.stdin) ? { hidden: STDIN_HIDDEN } : { text: command.stdin };
+  const from = command.stdinFrom;
+  if (!from?.words?.length) return { hidden: STDIN_UNKNOWN };
+  const name = programName(from.words[0]);
+  const args = from.words.slice(1);
+  if (args.some(hiddenText)) return { hidden: STDIN_HIDDEN };
+  if (['echo', 'write-output', 'write-host'].includes(name)) {
+    const words = args.filter((word) => !/^-[neE]+$/.test(word));
+    return words.some((word) => word.includes('\\')) ? { hidden: STDIN_HIDDEN } : { text: words.join(' ') };
+  }
+  if (name === 'printf') {
+    const [format = '', ...rest] = args;
+    if (format === '%s' || format === '%s\\n') return { text: rest.map((word) => word + (format === '%s' ? '' : '\n')).join('') };
+    if (/^-/.test(format) || /[%\\]/.test(format.replace(/\\n/g, ''))) return { hidden: STDIN_HIDDEN };
+    return { text: format.replace(/\\n/g, '\n') };
+  }
+  if (['cat', 'type', 'get-content'].includes(name) && args.every((word) => word === '-')) return ghStdin(from);
+  return { hidden: STDIN_UNKNOWN };
 }
 
 function inspectScript(text, mode, state, depth, report) {

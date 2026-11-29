@@ -14,8 +14,9 @@ const MAX_DEPTH = 8;
  * 拆開一段指令。
  * @param {string} script
  * @param {'bash' | 'pwsh' | 'cmd'} mode
- * stdin 是 heredoc、here-string 給這個指令的輸入；stdinFrom 是用 | 接過來的前一個指令。
- * @returns {{ ok: boolean, commands: { words: string[], assigns: { name: string, value: string }[], redirects: { op: string, target: string }[], stdin?: string, stdinFrom?: object }[] }}
+ * stdin 是 heredoc、here-string 給這個指令的輸入，stdinLive 表示它會展開變數與指令替換（沒加引號的 heredoc、here-string）；
+ * stdinFrom 是用 | 接過來的前一個指令。
+ * @returns {{ ok: boolean, commands: { words: string[], assigns: { name: string, value: string }[], redirects: { op: string, target: string }[], stdin?: string, stdinLive?: boolean, stdinFrom?: object }[] }}
  */
 export function parse(script, mode = 'bash') {
   const commands = [];
@@ -74,6 +75,7 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       cmd.expect = null;
     } else if (cmd.expect === 'herestring') {
       cmd.stdin = (cmd.stdin ?? '') + w.text;
+      cmd.stdinLive = true;
       cmd.expect = null;
     } else if (cmd.expect) {
       cmd.redirects.push({ op: cmd.expect, target: w.text });
@@ -128,7 +130,10 @@ function scan(s, start, mode, depth, out, stopAtParen) {
         const doc = heredocs.shift();
         const body = readHeredoc(s, i, doc, mode);
         // heredoc 的內容是那個指令的輸入：bash <<'EOF' … 的內容就是要執行的指令，交給呼叫端判斷。
-        if (doc.owner.done) doc.owner.done.stdin = (doc.owner.done.stdin ?? '') + body.text;
+        if (doc.owner.done) {
+          doc.owner.done.stdin = (doc.owner.done.stdin ?? '') + body.text;
+          if (!doc.quoted) doc.owner.done.stdinLive = true;
+        }
         if (!doc.quoted && mode === 'bash') expandOnly(body.text, depth, out, (bad) => { if (bad) ok = false; });
         if (!doc.quoted && mode === 'pwsh') expandOnly(body.text, depth, out, (bad) => { if (bad) ok = false; }, 'pwsh');
         i = body.end;
@@ -348,7 +353,9 @@ function finish(cmd, mode) {
     }
   }
   if (!words.length && !assigns.length && !cmd.redirects.length && cmd.stdin === undefined) return undefined;
-  return { words, assigns, redirects: cmd.redirects, stdin: cmd.stdin };
+  const done = { words, assigns, redirects: cmd.redirects, stdin: cmd.stdin };
+  if (cmd.stdinLive) done.stdinLive = true;
+  return done;
 }
 
 function skipToEol(s, i) {

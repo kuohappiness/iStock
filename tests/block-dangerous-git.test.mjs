@@ -469,6 +469,7 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
   after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'clean.md'), '這次改了偵測器。\n');
   writeFileSync(join(dir, 'q.graphql'), '{ viewer { login } }\n');
+  const email = j('someone', '@', 'gmail.com');
   const blocked = [
     // 同一段指令裡別的指令可能改到要送出的檔：hook 在執行前讀到的是舊內容。
     ['echo x > clean.md; gh pr create --title t --body-file clean.md', '同一段指令'],
@@ -483,6 +484,20 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['echo x > clean.md; gh api repos/o/r/issues/5/comments --input clean.md', '同一段指令'],
     ['cp other.md clean.md; gh api repos/o/r/issues/5/comments -F body=@clean.md', '同一段指令'],
     ["echo 'mutation { x }' > q.graphql; gh api graphql -F query=@q.graphql", '同一段指令'],
+    // 標準輸入的文字會展開：沒加引號的 heredoc、here-string、echo "$X"、printf 的格式與跳脫。
+    ['echo "$MSG" | gh pr comment 5 --body-file -', '標準輸入'],
+    ['echo "$(cat leak.md)" | gh pr comment 5 --body-file -', '標準輸入'],
+    ["printf '%s' \"$MSG\" | gh pr comment 5 -F -", '標準輸入'],
+    ["printf 'a\\x40b' | gh pr comment 5 -F -", '標準輸入'],
+    ["echo -e 'a\\x40b' | gh pr comment 5 -F -", '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n$MSG\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n$(cat leak.md)\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<EOF\n`cat leak.md`\nEOF', '標準輸入'],
+    ['gh pr comment 5 --body-file - <<< "$(cat leak.md)"', '標準輸入'],
+    ['gh pr comment 5 -F - <<< "$MSG"', '標準輸入'],
+    ['cat <<EOF | gh pr comment 5 -F -\n$MSG\nEOF', '標準輸入'],
+    ['gh api repos/o/r/issues/5/comments -F body=@- <<EOF\n$MSG\nEOF', '標準輸入'],
+    [j("printf '%s\\n' '回報給 ", email, "' | gh pr comment 5 -F -"), '會公開'],
   ];
   for (const [command, keyword] of blocked) {
     test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
@@ -499,6 +514,13 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     'gh pr comment 5 -F clean.md >/dev/null',
     'echo 開始 && gh pr comment 5 -F clean.md',
     'gh api graphql -F query=@q.graphql',
+    "gh pr comment 5 --body-file - <<'EOF'\n價格是 $5，變數寫成 $HOME 或 `pwd`\nEOF",
+    'gh pr comment 5 --body-file - <<EOF\n沒有變數的內容\nEOF',
+    'gh pr comment 5 --body-file - <<EOF\n跳脫的 \\$HOME\nEOF',
+    'echo 改好了 | gh pr comment 5 -F -',
+    "printf '%s\\n' 改好了 | gh pr comment 5 -F -",
+    "printf '改好了\\n' | gh pr comment 5 -F -",
+    "cat <<'EOF' | gh pr comment 5 -F -\n$HOME 是字\nEOF",
   ];
   for (const command of allowed) {
     test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
