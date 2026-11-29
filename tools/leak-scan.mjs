@@ -92,7 +92,7 @@ const GENERIC_USERS = new Set(['claude', 'runner', 'user', 'username', 'user-nam
   'ubuntu', 'vscode', 'codespace', 'node', 'linuxbrew', 'foo', 'bar', 'path']);
 const isPlaceholder = (text) => /[<>{}$%[\]]/.test(text) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(text);
 
-/** Windows 預設的電腦名稱、iPhone 與 Mac 預設的裝置名稱（「某某的iPhone」「<名字>'s iPhone」）。 */
+/** Windows 預設的電腦名稱，以及人名接裝置的寫法（「某某的iPhone」「<名字>'s iPhone」）；iOS 預設的名稱有沒有空白待驗證，見 ownerIsName。 */
 const WIN_PC = /(?<![A-Za-z0-9])(?:DESKTOP|LAPTOP)-[A-Z0-9]{7}(?![A-Za-z0-9])/g;
 const DEVICE = '(?:iPhone|iPad|iPod|MacBook(?:\\s?(?:Air|Pro))?|iMac|Mac\\s?(?:mini|Studio|Pro))';
 const OWNED_EN = new RegExp(`(?<![A-Za-z])([A-Z][\\w.-]*)['’]s\\s+${DEVICE}(?![A-Za-z])`, 'g');
