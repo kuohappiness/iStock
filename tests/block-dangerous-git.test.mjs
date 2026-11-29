@@ -1322,6 +1322,10 @@ describe('block-dangerous-git：當成 hook 執行', () => {
     assert.equal(result.status, 2);
     assert.match(result.stderr, /拆不開/);
     assert.doesNotMatch(result.stderr, /請使用者/);
+    // 引號與括號都成對、只是陣列索引有空白的設定：訊息要說到索引的改法。
+    const spaced = runHook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'arr[$i + 1]="$v"' }, cwd: tmpdir() }));
+    assert.equal(spaced.status, 2);
+    assert.match(spaced.stderr, /索引/);
   });
 });
 

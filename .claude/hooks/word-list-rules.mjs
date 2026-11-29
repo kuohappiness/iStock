@@ -296,8 +296,8 @@ export const usesIndirect = (text) => typeof text === 'string' && INDIRECT.test(
 /**
  * 變數設定（X=…、export X=…）：設的是清單的環境變數。export、declare 與 env 的名稱 bash 先展開大括號（export {X,a}=v、env X{,}=v 都設到 X）。
  * 值只是那個名稱（NAME=LEAK_SCAN_WORDS; grep "$NAME"）不算：常見又無害。經由它讀到值的寫法裡，${!NAME}（INDIRECT）、
- * declare -n、declare -i（builtinProblem）有擋；對 NAME 做算式（$((NAME))、(( NAME ))、${a[NAME]}、[[ NAME -eq 0 ]]、let x=NAME）
- * 與 declare -p "$NAME" 看不到，記在 backlog。
+ * 同一個指令寫完的 declare -n r=名稱、declare -i n=名稱（builtinProblem）有擋；對 NAME 做算式（$((NAME))、(( NAME ))、${a[NAME]}、
+ * [[ NAME -eq 0 ]]、let x=NAME）、declare -p "$NAME"，以及先 declare -i r 再 r=名稱（設定那一步就把值當算式算）看不到，記在 backlog。
  */
 export const assignProblem = (name, mode = 'bash') => (isWordsVar(name, mode) ? WORD_LIST : undefined);
 
