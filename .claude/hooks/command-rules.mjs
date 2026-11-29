@@ -642,10 +642,20 @@ const PREFIX_WRAPPERS = {
 /** -c 後面接一段指令字串的前綴：su -c '…'、flock 檔案 -c '…'、script -c '…'、script -qc '…'、su --command=…。 */
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 /**
- * 轉手的指令（env、sudo）帶的變數設定：不以 - 開頭、含 = 的字都算，a.b=1、1=2、X+=1、=x 也是（實測 env 與 sudo 都照跑後面的指令）。
- * bash 先展開大括號才交給它們，名稱寫成 X{,}=1、{X,a}=1 也設到 X，名稱交給檢查的人展開。
+ * env 帶的變數設定：不以 - 開頭、含 = 的字都算，a.b=1、1=2、X+=1、=x、/x=1/y 也是（實測 env 都照跑後面的指令）。
+ * bash 先展開大括號才交給它，名稱寫成 X{,}=1、{X,a}=1 也設到 X，名稱交給檢查的人展開。
  */
 const WRAPPER_ASSIGN = /^(?!-)[^=]*=/;
+/**
+ * sudo 帶的變數設定：同上，但 / 開頭的字是要執行的程式（sudo /opt/a=b/git …），-- 之後也不再有設定（實測 sudo 1.9.15）。
+ * sudo 把 =x 當成找不到的程式，這裡當成設定，只是多看後面的字。
+ */
+const SUDO_ASSIGN = /^(?![-/])[^=]*=/;
+/**
+ * 其他位置（指令的第一個字、nohup 這類轉手指令之後）：那個字會被當成程式執行，只有像 shell 設定的字（"X=1" git …）保守地當成設定跳過；
+ * 路徑裡有 = 的程式（./a=b/git、C:\a=b\git.exe）是要檢查的指令，不能跳過。
+ */
+const SHELL_ASSIGN = /^[A-Za-z_{][\w{},]*=/;
 
 /**
  * 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。
@@ -654,15 +664,22 @@ const WRAPPER_ASSIGN = /^(?!-)[^=]*=/;
 function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set(), env = { unset: [], clear: false, print: false }) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
-    // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
-    while (list.length > 1 && WRAPPER_ASSIGN.test(list[0])) {
+    // 轉手的指令之後像 shell 設定的字（nohup X=1 git …）：一樣檢查。env、sudo 自己的設定在各自的分支裡看。
+    while (list.length > 1 && SHELL_ASSIGN.test(list[0])) {
       assigns.push({ name: list[0].split('=')[0], value: list[0].slice(list[0].indexOf('=') + 1) });
       list = list.slice(1);
     }
     const name = programName(list[0]);
     let j = 1;
     if (name === 'sudo' || name === 'doas') {
-      while (j < list.length && list[j].startsWith('-')) j += /^(-[ugCDhprtUT]|--(user|group|other-user|close-from|chdir|host|prompt|role|type|command-timeout))$/.test(list[j]) ? 2 : 1;
+      // sudo 的參數與設定可以交錯（sudo A=1 -u 使用者 指令）；-- 之後第一個字就是指令。
+      while (j < list.length) {
+        const word = list[j];
+        if (word === '--') { j++; break; }
+        if (word.startsWith('-')) j += /^(-[ugCDhprtUT]|--(user|group|other-user|close-from|chdir|host|prompt|role|type|command-timeout))$/.test(word) ? 2 : 1;
+        else if (name === 'sudo' && SUDO_ASSIGN.test(word)) { assigns.push({ name: word.split('=')[0], value: word.slice(word.indexOf('=') + 1) }); j++; }
+        else break;
+      }
     } else if (name === 'env') {
       while (j < list.length) {
         const word = list[j];

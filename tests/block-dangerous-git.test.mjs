@@ -143,6 +143,13 @@ const BLOCKED_BASH = [
   ['env X+=1 git push -f', 'force push'],
   ['env =x git push -f', 'force push'],
   ['sudo a.b=1 git push -f', 'force push'],
+  // 路徑裡有 = 的程式是要執行的指令，不是設定（bash、nohup 這類轉手指令之後、sudo 的 / 開頭或 -- 之後）。
+  ['./a=b/git push -f', 'force push'],
+  ['nohup ./a=b/git push -f', 'force push'],
+  ['sudo /x=1/git push -f', 'force push'],
+  ['sudo -- ./a=b/git push -f', 'force push'],
+  // sudo 的參數與設定可以交錯。
+  ['sudo A=1 -u root git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
