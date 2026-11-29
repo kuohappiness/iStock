@@ -124,6 +124,15 @@ const BLOCKED_BASH = [
   ["m['k']=v git commit --no-verify -m x", '--no-verify'],
   ['X[\\0]=1 git push -f', 'force push'],
   ['X["a b"]=1 git push -f', 'force push'],
+  // 索引有空白或運算子時 bash 也當成設定（設不成功只印錯誤，後面照跑），這裡拆不出來，就當成拆不開。
+  ['X[1 + 2]=1 git push -f', '拆不開'],
+  ['X[ 0 ]=1 git push -f', '拆不開'],
+  ['X[i ++]=1 git commit --no-verify -m x', '拆不開'],
+  ['A=1 X[1>0]=1 git push -f', '拆不開'],
+  ['X[1|0]=1 git push -f', '拆不開'],
+  ['X[(1)]=1 git push -f', '拆不開'],
+  // 索引裡有換行也是設定，後面的指令照樣看。
+  ["X[$'\\n']=1 git push -f", 'force push'],
   // env、sudo 收到的是展開大括號之後的字：X{,}=1 是兩個 X=1，後面才是要執行的指令。
   ['env X{,}=1 git push -f', 'force push'],
   ['sudo {X,Y}=1 git push -f', 'force push'],
@@ -359,6 +368,11 @@ const ALLOWED_BASH = [
   '(( x << 2 ))\ngit status',
   'for ((i=0; i<3; i++)); do git status; done',
   'echo "$(case x in a) echo ok;; esac) done"',
+  // case 的 pattern 有方括號：不是變數設定。
+  'case $x in v[0-9]*) echo a;; w[ab]) echo b;; esac',
+  'case $x in\nv[0-9]*) echo a;;\nesac',
+  // (( )) 與陣列的值裡，[ 在同一個字裡關掉的照常拆。
+  '(( a[i] = 1 ))', '((a[1]++))', 'x=( a[0] b[1] )',
   'echo ${X:-default} $((1 << 3))',
   'git am --abort',
   'git am --show-current-patch',

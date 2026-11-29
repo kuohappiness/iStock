@@ -88,9 +88,15 @@ function scan(s, start, mode, depth, out, stopAtParen) {
     } else if (mode === 'bash' && prefixLength(cmd.words) === cmd.words.length) {
       // 陣列元素的設定（X[0]=…）也算：設不成功時 bash 只印錯誤，後面的指令照樣執行。索引可以有引號與反斜線（X["0"]=、X['k']=、X[\0]=），
       // 名稱與 [ 沒有引號就算；沒有索引時名稱與 = 都要沒有引號（"X"=1、X"=1" 是指令）。
-      const match = /^([A-Za-z_][A-Za-z0-9_]*)(\[.*?\])?\+?=/.exec(w.text);
+      // 索引裡可以有換行（X[$'\n']=1）。
+      const match = /^([A-Za-z_][A-Za-z0-9_]*)(\[[\s\S]*?\])?\+?=/.exec(w.text);
       if (match && (match[2] ? match[1].length + 1 : match[0].length) <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
-      else cmd.words.push(w.text);
+      else {
+        // X[1 + 2]=1、X[ 0 ]=1、X[1>0]=1：bash 讀索引時會跨過空白與運算子，整段仍是設定；這裡拆成好幾個字，看不出來，當成拆不開。
+        // 只看 [ 在這個字裡沒關的：(( a[1]++ ))、x=( a[0] ) 照常拆；case 的 pattern（v[0-9]*)）不是設定。
+        if (!inPattern && /^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$/.test(w.text) && w.text.indexOf('[') < w.quotedAt) ok = false;
+        cmd.words.push(w.text);
+      }
       if (w.text === 'esac' && w.quotedAt === Infinity && cases > 0) { cases--; inPattern = false; }
     } else {
       cmd.words.push(w.text);

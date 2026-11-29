@@ -89,6 +89,9 @@ const NEW = [
   ["arr['k']+=1", (f) => `arr['k']+=1 ${f}`, simple, true],
   ['arr[\\0]=1', (f) => `arr[\\0]=1 ${f}`, simple, true],
   ['arr["a b"]=1', (f) => `arr["a b"]=1 ${f}`, simple, true],
+  ['arr[1 + 2]=1', (f) => `arr[1 + 2]=1 ${f}`, simple, true],
+  ["arr[$'\\n']=1", (f) => `arr[$'\\n']=1 ${f}`, simple, true],
+  ['(( a[i] = 1 ))', (f) => `(( a[i] = 1 ))\n${f}`, () => true, true],
   // case
   ['case 同行', (f) => `case x in x) ${f} ;; esac`, one, true],
   ['case (x)', (f) => `case x in (x)\n${f}\n;; esac`, () => true, true],
