@@ -224,8 +224,17 @@ export function builtinProblem(program, args, mode) {
   return undefined;
 }
 
-/** /proc/<程式>/environ：每個程式的環境變數，讀它就看得到值。 */
-export const isEnvironFile = (word) => typeof word === 'string' && /^\/proc\/(?:[^/\s]+\/)+environ$/.test(word);
+/**
+ * /proc/<程式>/environ：每個程式的環境變數，讀它就看得到值。字裡任何地方有 /proc/ 都算（dd if=/proc/…、//proc/…）；
+ * 最後一段用萬用字元時要寫出字母才算（envir?n、e*），只有 * 的（ls /proc/*）不算。
+ */
+export function isEnvironFile(word) {
+  if (typeof word !== 'string') return false;
+  const at = word.indexOf('/proc/');
+  if (at < 0) return false;
+  const last = word.slice(at).split('/').filter(Boolean).at(-1) ?? '';
+  return last !== 'proc' && (!hasGlob(last) || /[a-z]/i.test(last)) && segmentMatches(last, 'environ', 'bash');
+}
 
 /**
  * PowerShell 的 [Environment]::SetEnvironmentVariable、GetEnvironmentVariable(s)：拆開的字對不上括號，直接看整段文字。
@@ -270,5 +279,6 @@ const CODE_RULES = [
   [/\bos\.environb?\b(?!\s*(?:\[|\.get\b))/, WORD_ENV_SHOWN],
   [/\bENV\b(?!\s*(?:\[|\{|\.fetch\b))/, WORD_ENV_SHOWN],
   [/\bgetenv\s*\(\s*\)|\$_(?:ENV|SERVER)\b(?!\s*\[)/, WORD_ENV_SHOWN],
+  [/\/proc\/[^\s'"`]*environ/, WORD_ENV_SHOWN],
 ];
 export const codeProblems = (code) => [...new Set(CODE_RULES.filter(([pattern]) => pattern.test(code)).map(([, reason]) => reason))];
