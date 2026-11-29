@@ -652,6 +652,20 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ['declare -a list', 'bash'],
     ['declare -F', 'bash'],
     ['declare -p CLAUDE_CODE_REMOTE', 'bash'],
+    // 算式的規則不誤擋：查「是不是雲端」、前面有 $((…))、引號與 heredoc 裡的文字、搜尋樣式。
+    ['[ "${CLAUDE_CODE_REMOTE:-}" = true ]', 'bash'],
+    ['[[ -n ${CLAUDE_CODE_REMOTE:-} ]]', 'bash'],
+    ['[[ $CLAUDE_CODE_REMOTE == true ]]', 'bash'],
+    ['[[ -v CLAUDE_CODE_REMOTE ]]', 'bash'],
+    ['[ "$(git grep -c CLAUDE_CODE_REMOTE -- tools | wc -l)" -gt 0 ]', 'bash'],
+    ['echo "$((1 + 1))"; grep -n CLAUDE_CODE_REMOTE x', 'bash'],
+    ['git commit -m "[LEAK_SCAN_WORDS 的說明](x)"', 'bash'],
+    ["git commit -F - <<'EOF'\n| `[[ LEAK_SCAN_WORDS -eq 0 ]]` | `${a[LEAK_SCAN_WORDS]}` |\nEOF", 'bash'],
+    ["grep -rn \"env\\['LEAK_SCAN_WORDS'\\]\" tools", 'bash'],
+    ['jq \'.env["LEAK_SCAN_WORDS"]\' x.json', 'bash'],
+    ["printf '%s' LEAK_SCAN_WORDS", 'bash'],
+    ['X="see LEAK_SCAN_WORDS" node x.js', 'bash'],
+    ['for x in a b; do :; done', 'bash'],
     ['Remove-Item Env:FOO,Env:BAR', 'pwsh'],
     ['env FOO=1 node x.js', 'bash'],
     ['env -u FOO node x.js', 'bash'],
@@ -709,6 +723,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     'for X in v; do git commit -m x; done', 'select X in v; do :; done', 'for ((X=0; X<1; X++)); do :; done',
     '(( X = 1 ))', 'echo $((X))', 'echo $(( X + 1 ))', '[[ X -eq 0 ]]', 'echo ${a[X]}', 'coproc X { :; }',
     "bash -c 'read X <<< v; git commit -m x'",
+    // 第 2 輪：算式跨過 ] 與換行、[[ ]] 的右邊、位移、迴圈與 set -- 的值是名稱（之後的 ${!r}、${!1} 讀到值）、會展開的 heredoc。
+    '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"',
+    'for r in X; do echo "${!r}"; done', 'set -- X', 'cat <<EOF\n${a[X]}\nEOF',
   ];
   for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
     test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {

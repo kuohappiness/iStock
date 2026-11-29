@@ -25,7 +25,7 @@ export const WORD_BRACES = '一個字的大括號展開超過 1024 種，看不�
  * 只寫誤擋時的改法；真的要讀寫清單、拿掉或印出那兩個環境變數，照樣請使用者自己執行。
  */
 export const WORD_HINTS = new Map([
-  [WORD_LIST, '私人字詞清單那條如果只是提到這些字（搜尋文件、commit 訊息以外的參數、測試名稱、程式碼裡的字串），不會讀寫清單、也不動那兩個環境變數：搜尋時把點寫成 \\.（grep -rn \'\\.local\' docs、git grep \'private-words\\.txt\'），程式碼的字串改寫那段文字，不用請使用者動手。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status。'],
+  [WORD_LIST, '私人字詞清單那條如果只是提到這些字（搜尋文件、測試名稱、程式碼裡的字串、commit 訊息），不會讀寫清單、也不動那兩個環境變數：搜尋時把點寫成 \\.（grep -rn \'\\.local\' docs、git grep \'private-words\\.txt\'）；(( ))、[[ ]]、${…[…]} 裡寫到那兩個名稱時，把名稱移到括號外；commit 訊息、gh 的文字用 Write 工具寫進檔，再用 -F 檔名、--body-file 檔名；程式碼的字串改寫那段文字。不用請使用者動手。要看找不找得到清單，跑 node tools/leak-scan.mjs --words-status。'],
   [WORD_ENV_SHOWN, '印出環境變數那條如果是要把環境交給子程式，只取需要的變數：JS 寫 { ...process.env, X: \'1\' } 或 process.env.X，Python 寫 os.environ[\'X\'] 或 os.environ.get(\'X\')，不用請使用者動手。'],
   [WORD_ENV_GONE, '拿掉環境變數那條如果是要測試乾淨的環境：用 env -u 只拿掉要測的變數（env -u HOME …），或把測試寫成檔，在程式裡 spawn 時自己給 env 並留著那兩個變數，不用請使用者動手。'],
 ]);
@@ -181,20 +181,32 @@ function attachedName(word, mode) {
 }
 
 /**
- * 不寫「名稱=值」也會換掉變數值的 bash 內建指令，名稱寫在哪裡：any 是任何參數（read、mapfile、getopts 的名稱，read -a 名稱），
- * option 是 -v、-p 後面（printf -v 名稱、wait -p 名稱），first 是第一個參數（for、select 的迴圈變數），expression 是算式裡（let）。
+ * 不寫「名稱=值」也會換掉變數值的 bash 內建指令，名稱寫在哪裡：any 是任何參數（read、mapfile、getopts 的名稱，read -a 名稱；
+ * set -- 名稱 把名稱放進 $1，${!1} 就讀到值），option 是 -v、-p 後面（printf -v 名稱、wait -p 名稱），
+ * loop 是迴圈變數與 in 後面的值（for、select；for r in 名稱 之後的 ${!r} 讀到值），expression 是算式裡（let），
+ * test 是 [[ … ]] 裡的名稱（-eq 這類比較把兩邊當算式算；-v 名稱 只看有沒有設，不算）。
  */
-const SETTERS = { read: 'any', mapfile: 'any', readarray: 'any', getopts: 'any', printf: 'option', wait: 'option', for: 'first', select: 'first', let: 'expression' };
+const SETTERS = {
+  read: 'any', mapfile: 'any', readarray: 'any', getopts: 'any', set: 'any', printf: 'option', wait: 'option',
+  for: 'loop', select: 'loop', let: 'expression', '[[': 'test',
+};
+/** 算式裡、沒接在 $ 或 ${ 後面的名稱（$名稱、${名稱…} 是取值，由「印出值」那條看）。 */
+const BARE_NAME = /(?<![\w$])(?<!\$\{[#!]?)(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
 function setsWordsVar(program, args, mode) {
   const named = (word) => isWordsVar(word, mode);
   switch (SETTERS[program]) {
     case 'any': return args.some((word) => named(word) || attachedName(word, mode));
     case 'option': return args.some((word, i) => attachedName(word, mode) || (/^-[A-Za-z]*[vp]$/.test(word) && named(args[i + 1])));
-    case 'first': return named(args[0]);
+    case 'loop': return named(args[0]) || (args[1] === 'in' && args.slice(2).some(named));
     case 'expression': return args.some((word) => VAR_IN_TEXT.test(word));
+    case 'test': return args.some((word, i) => BARE_NAME.test(word) && args[i - 1] !== '-v');
     default: return false;
   }
 }
+
+/** ${a[名稱]}、${x:名稱}：陣列的索引與位移是算式，錯誤訊息會印出值。拆好的字與會展開的 heredoc 都看。 */
+const PARAM_ARITH = /\$\{[^}]*?[[:][^}]*?(?<![\w$])(?<!\$\{[#!]?)(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
+export const usesInArithmetic = (text) => typeof text === 'string' && PARAM_ARITH.test(text);
 
 /**
  * 變數設定（X=…、export X=…、declare -n r=X）：設的是清單的環境變數，或值就是它的名稱
@@ -278,10 +290,17 @@ function dotnetEnvProblems(text) {
 }
 
 /**
- * bash 的算式與 coproc 的名稱：拆開的字看不出是算式，直接看整段文字。((…))、$((…))、[[ … -eq … ]]、陣列的索引裡的名稱
- * 會換掉值（(( X = 1 ))），或把值當成算式算，錯誤訊息印出值；coproc X 把 X 換成陣列，子程式就看不到。
+ * bash 的算式與 coproc 的名稱：解析器把 ((…)) 拆成一般的字，看不出是算式，直接看整段文字（引號與 heredoc 裡的也算）。
+ * 算式裡的名稱會換掉值（(( X = 1 ))），或把值當成算式算，錯誤訊息印出值；coproc X 把 X 換成陣列，子程式就看不到。
+ * [[ … ]] 與 ${a[…]} 看拆好的字（SETTERS 的 test、PARAM_ARITH），引號裡的文字不會誤擋。
  */
-const BASH_TEXT = /(?:\(\(|\[)[^\n\]]*?(?<![\w$])(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)|\bcoproc\s+(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)/i;
+const BASH_TEXT = new RegExp([
+  // ((…))、$((…))、for ((…))：只看到 )) 為止，可以跨過 ] 與換行。
+  String.raw`\(\((?:(?!\)\))[\s\S])*?${BARE_NAME.source}`,
+  // 舊的 $[…] 算式。
+  String.raw`\$\[[^\]]*?${BARE_NAME.source}`,
+  String.raw`\bcoproc\s+(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)(?!\w)`,
+].join('|'), 'i');
 
 /** 一整段指令文字（每一層 bash -c、pwsh -Command 的內容各看一次）才看得出來的：PowerShell 的 [Environment]::、bash 的算式。 */
 export function scriptProblems(text, mode) {
