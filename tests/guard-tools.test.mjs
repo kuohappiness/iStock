@@ -72,6 +72,12 @@ describe('guard-tools：私人字詞清單', () => {
     assert.equal(problems.length, 1);
     assert.equal(problems[0].includes(j('王小', '明')), false);
   });
+  test('缺清單：擋下（D-002 第 6 點）', () => {
+    const missing = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true' } });
+    const problems = call('mcp__github__create_pull_request', { title: 't' }, missing);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /找不到私人字詞清單，先不放行/);
+  });
   test('清單格式不對：擋下', () => {
     const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
     assert.notDeepEqual(call('mcp__github__create_pull_request', { title: 't' }, broken), []);

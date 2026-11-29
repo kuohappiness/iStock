@@ -1,8 +1,9 @@
 // 把 Bash、PowerShell、cmd 的指令字串拆成一個一個的指令（字、前面的變數設定、重導向），給 command-rules.mjs 用。
 // 只拆到判斷需要的程度：引號、跳脫字元、heredoc、指令替換、分隔符號、重導向。
-// - 引號、heredoc、here-string 裡的文字是資料，不當成指令；commit 訊息裡寫到危險的參數不會被誤擋。
+// - 引號、heredoc、here-string 裡的文字是資料，不當成指令；commit 訊息裡寫到危險的參數不會被誤擋
+//   （例外：私人字詞清單的算式規則拿整段原文比對，引號裡的也算）。
 // - 會被執行的部分照樣拆開：$(…)、`…`、<(…)、PowerShell 的 $(…)、@(…)，以及沒加引號的 heredoc 裡的 $(…)。
-// - 變數、萬用字元不展開，照原樣留在字裡；指令替換的結果不知道，字裡換成 UNKNOWN。
+// - 變數、萬用字元、大括號不展開，照原樣留在字裡（私人字詞清單的規則自己展開大括號）；指令替換的結果不知道，字裡換成 UNKNOWN。
 // - ${…}、$((…))、((…)) 裡的 $(…) 一樣拆開；case 的 pattern（a|b)）後面的 ) 不當成括號。
 // 拆不完（引號沒關、括號不成對）時 ok 是 false，呼叫端擋下。只用 Node 內建的功能。
 
@@ -85,9 +86,17 @@ function scan(s, start, mode, depth, out, stopAtParen) {
       cmd.redirects.push({ op: cmd.expect, target: w.text });
       cmd.expect = null;
     } else if (mode === 'bash' && prefixLength(cmd.words) === cmd.words.length) {
-      const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(w.text);
-      if (match && match[0].length <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
-      else cmd.words.push(w.text);
+      // 陣列元素的設定（X[0]=…）也算：設不成功時 bash 只印錯誤，後面的指令照樣執行。索引可以有引號與反斜線（X["0"]=、X['k']=、X[\0]=），
+      // 名稱與 [ 沒有引號就算；沒有索引時名稱與 = 都要沒有引號（"X"=1、X"=1" 是指令）。
+      // 索引裡可以有換行（X[$'\n']=1）。
+      const match = /^([A-Za-z_][A-Za-z0-9_]*)(\[[\s\S]*?\])?\+?=/.exec(w.text);
+      if (match && (match[2] ? match[1].length + 1 : match[0].length) <= w.quotedAt) cmd.assigns.push({ name: match[1], value: w.text.slice(match[0].length) });
+      else {
+        // X[1 + 2]=1、X[ 0 ]=1、X[1>0]=1：bash 讀索引時會跨過空白與運算子，整段仍是設定；這裡拆成好幾個字，看不出來，當成拆不開。
+        // 只看 [ 在這個字裡沒關的：(( a[1]++ ))、x=( a[0] ) 照常拆；case 的 pattern（v[0-9]*)）不是設定。
+        if (!inPattern && /^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$/.test(w.text) && w.text.indexOf('[') < w.quotedAt) ok = false;
+        cmd.words.push(w.text);
+      }
       if (w.text === 'esac' && w.quotedAt === Infinity && cases > 0) { cases--; inPattern = false; }
     } else {
       cmd.words.push(w.text);

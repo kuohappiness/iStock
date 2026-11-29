@@ -11,7 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
-import { MISSING_WORDS_BLOCK, checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
+import { checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
 
 const staged = process.argv.includes('--staged');
 const git = (args, input) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
@@ -103,7 +103,7 @@ const scanned = staged ? changedPaths() : paths;
 const loaded = loadWords({ root });
 let wordsNote = '';
 if (!loaded.matcher) {
-  if ((staged && MISSING_WORDS_BLOCK) || loaded.error) problems.push(wordsProblem(loaded));
+  if (staged || loaded.error) problems.push(wordsProblem(loaded));
   else wordsNote = '；沒有私人字詞清單，私人字詞沒有比對';
 }
 for (const file of files) {

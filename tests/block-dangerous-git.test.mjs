@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +113,45 @@ const BLOCKED_BASH = [
   ['cd /tmp && git push --force', 'force push'],
   ['sudo git push --force', 'force push'],
   ['env FOO=1 git push -f', 'force push'],
+  // env 併在一起的短參數：-u、-C 的值接在後面，或是下一個字。
+  ['env -iu X git push -f', 'force push'],
+  ['env -uX git push -f', 'force push'],
+  ['env -vC /tmp git push -f', 'force push'],
+  ['X[0]=1 git push -f', 'force push'],
+  ['X[0]+=1 Y=2 git push -f', 'force push'],
+  // 索引可以有引號與反斜線（bash 照樣當成變數設定）。
+  ['X["0"]=1 git push -f', 'force push'],
+  ["m['k']=v git commit --no-verify -m x", '--no-verify'],
+  ['X[\\0]=1 git push -f', 'force push'],
+  ['X["a b"]=1 git push -f', 'force push'],
+  // 索引有空白或運算子時 bash 也當成設定（設不成功只印錯誤，後面照跑），這裡拆不出來，就當成拆不開。
+  ['X[1 + 2]=1 git push -f', '拆不開'],
+  ['X[ 0 ]=1 git push -f', '拆不開'],
+  ['X[i ++]=1 git commit --no-verify -m x', '拆不開'],
+  ['A=1 X[1>0]=1 git push -f', '拆不開'],
+  ['X[1|0]=1 git push -f', '拆不開'],
+  ['X[(1)]=1 git push -f', '拆不開'],
+  // 索引裡有換行也是設定，後面的指令照樣看。
+  ["X[$'\\n']=1 git push -f", 'force push'],
+  // env、sudo 收到的是展開大括號之後的字：X{,}=1 是兩個 X=1，後面才是要執行的指令。
+  ['env X{,}=1 git push -f', 'force push'],
+  ['sudo {X,Y}=1 git push -f', 'force push'],
+  // 不以 - 開頭、含 = 的字都是設定：名稱有 .、-、+ 或是數字開頭也一樣，後面才是指令。
+  ['env a.b=1 git push -f', 'force push'],
+  ['env a-b=1 git push -f', 'force push'],
+  ['env 1=2 git push -f', 'force push'],
+  ['env X+=1 git push -f', 'force push'],
+  ['env =x git push -f', 'force push'],
+  ['sudo a.b=1 git push -f', 'force push'],
+  // 路徑裡有 = 的程式是要執行的指令，不是設定（bash、nohup 這類轉手指令之後、sudo 的 / 開頭或 -- 之後）。
+  ['./a=b/git push -f', 'force push'],
+  ['nohup ./a=b/git push -f', 'force push'],
+  ['sudo /x=1/git push -f', 'force push'],
+  ['sudo -- ./a=b/git push -f', 'force push'],
+  // sudo 的參數與設定可以交錯。
+  ['sudo A=1 -u root git push -f', 'force push'],
+  // 索引有引號的設定：後面的 git 設定照樣看。
+  ['GIT_CONFIG_COUNT["0"]=1 git commit -m x', '環境變數 GIT_CONFIG_COUNT'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
@@ -345,6 +384,14 @@ const ALLOWED_BASH = [
   '(( x << 2 ))\ngit status',
   'for ((i=0; i<3; i++)); do git status; done',
   'echo "$(case x in a) echo ok;; esac) done"',
+  // case 的 pattern 有方括號：不是變數設定。
+  'case $x in v[0-9]*) echo a;; w[ab]) echo b;; esac',
+  'case $x in\nv[0-9]*) echo a;;\nesac',
+  'case $x in a) :;; v[) echo a;; esac', 'case $x in\nv[) echo a;;\nesac',
+  // [ 有引號：不是設定，是名稱裡有 [ 的指令。
+  '"x[" a b',
+  // (( )) 與陣列的值裡，[ 在同一個字裡關掉的照常拆。
+  '(( a[i] = 1 ))', '((a[1]++))', 'x=( a[0] b[1] )',
   'echo ${X:-default} $((1 << 3))',
   'git am --abort',
   'git am --show-current-patch',
@@ -463,6 +510,12 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     const found = problems(j('gh issue comment 5 -b "謝謝王', '小明"'), 'bash', dir);
     assert.equal(found.join('\n').includes(j('王小', '明')), false);
   });
+  test('缺清單：gh 送文字時擋下（D-002 第 6 點）', () => {
+    const missing = () => loadWords({ root: dir, env: { CLAUDE_CODE_REMOTE: 'true' } });
+    const found = findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: missing });
+    assert.equal(found.length, 1);
+    assert.match(found[0], /找不到私人字詞清單，先不放行/);
+  });
   test('清單格式不對：gh 送文字時擋下', () => {
     const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
     assert.notDeepEqual(findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: broken }), []);
@@ -472,6 +525,409 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     for (const command of ['gh pr view 5', 'gh api repos/o/r/pulls/5', "gh api graphql -f query='{ viewer { login } }'"]) {
       assert.deepEqual(findProblems(command, { cwd: dir, repoCheck: noRepoCheck, words: never }), []);
     }
+  });
+});
+
+// docs/backlog.md 技術債「私人字詞清單的保護還有缺口」那一列的每種寫法，加上同一類的寫法（word-list-rules.mjs）。
+describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞路讀寫', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'word-list-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const GONE = '不拿掉環境變數';
+  const SHOWN = '不印出環境變數 LEAK_SCAN_WORDS';
+  const LIST = '私人字詞清單只由使用者自己建';
+  // [指令, 模式, 預期原因裡的一段字]
+  const blocked = [
+    // 拿掉環境變數：git hook 就找不到清單，或改讀工作樹裡的清單檔。
+    ['unset LEAK_SCAN_WORDS', 'bash', GONE],
+    ['unset -v LEAK_SCAN_WORDS', 'bash', GONE],
+    ['unset FOO CLAUDE_CODE_REMOTE', 'bash', GONE],
+    ['export -n LEAK_SCAN_WORDS', 'bash', GONE],
+    ['declare +x LEAK_SCAN_WORDS', 'bash', GONE],
+    ['env -u LEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env -uLEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env --unset=LEAK_SCAN_WORDS git push', 'bash', GONE],
+    ['env --unset CLAUDE_CODE_REMOTE git push', 'bash', GONE],
+    ['env -vu CLAUDE_CODE_REMOTE git push', 'bash', GONE],
+    ['env -i git commit -m x', 'bash', GONE],
+    ['env -i PATH=/usr/bin git push', 'bash', GONE],
+    ['env - git commit -m x', 'bash', GONE],
+    ['env --ignore-environment git commit -m x', 'bash', GONE],
+    ['env -iu FOO git push', 'bash', GONE],
+    ['sudo env -i git commit -m x', 'bash', GONE],
+    ['exec -c git commit -m x', 'bash', GONE],
+    ["bash -c 'unset LEAK_SCAN_WORDS; git commit -m x'", 'bash', GONE],
+    ['Remove-Item Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['Remove-Item -Path Env:\\LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['ri env:CLAUDE_CODE_REMOTE', 'pwsh', GONE],
+    ['Remove-Item Env:*', 'pwsh', GONE],
+    ['Clear-Item Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ["Set-Item Env:LEAK_SCAN_WORDS ''", 'pwsh', GONE],
+    ["[Environment]::SetEnvironmentVariable('LEAK_SCAN_WORDS', $null)", 'pwsh', GONE],
+    ["[System.Environment]::SetEnvironmentVariable(\"CLAUDE_CODE_REMOTE\", '', 'Process')", 'pwsh', GONE],
+    ['[Environment]::SetEnvironmentVariable($name, $null)', 'pwsh', GONE],
+    ["pwsh -Command \"Remove-Item Env:LEAK_SCAN_WORDS\"", 'bash', GONE],
+    // 名稱的其他寫法：大括號、陣列的索引、逗號隔開的清單、算出來的名稱。
+    ['unset LEAK_SCAN_WORDS{,}', 'bash', GONE],
+    ["unset 'LEAK_SCAN_WORDS[0]'", 'bash', GONE],
+    ['env -u{LEAK_SCAN_WORDS,X} git commit -m x', 'bash', GONE],
+    ['Remove-Item Env:FOO,Env:LEAK_SCAN_WORDS', 'pwsh', GONE],
+    ['[Environment]::SetEnvironmentVariable("LEAK_SCAN_" + "WORDS", $null)', 'pwsh', GONE],
+    // 大括號展開的後段才是清單的檔；展開太多種、看不完的變數名稱當成是。
+    [`cat {${Array.from({ length: 900 }, (_, i) => `x${i}`).join(',')},.local/private-words.txt}`, 'bash', LIST],
+    [`unset ${'{a,b}'.repeat(11)}`, 'bash', GONE],
+    // 印出值：值帶著算雜湊的金鑰。
+    ['printenv', 'bash', SHOWN],
+    ['printenv LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['printenv HOME LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['env', 'bash', SHOWN],
+    ['env | grep LEAK', 'bash', SHOWN],
+    ['env FOO=1', 'bash', SHOWN],
+    // 設定寫成大括號、後面沒有指令：env 照樣印出整個環境。
+    ['env FOO{,}=1', 'bash', SHOWN],
+    ['env -u HOME {FOO,BAR}=1', 'bash', SHOWN],
+    ['env A=1 FOO{,}=1', 'bash', SHOWN],
+    // env 把不以 - 開頭、含 = 的字都當成設定，名稱不合 bash 的規則也一樣。
+    ['env a.b=1', 'bash', SHOWN],
+    ['env a.b=1 LEAK_SCAN_WORDS=v git commit -m x', 'bash', LIST],
+    ['export', 'bash', SHOWN],
+    ['export -p', 'bash', SHOWN],
+    ['declare -p', 'bash', SHOWN],
+    ['declare -x', 'bash', SHOWN],
+    ['declare -p LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['typeset -x', 'bash', SHOWN],
+    ['set', 'bash', SHOWN],
+    ['set | grep LEAK', 'bash', SHOWN],
+    ['echo $LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['echo "${LEAK_SCAN_WORDS:0:8}"', 'bash', SHOWN],
+    ['x=$LEAK_SCAN_WORDS', 'bash', SHOWN],
+    ['cat <<EOF\n$LEAK_SCAN_WORDS\nEOF', 'bash', SHOWN],
+    ['cat /proc/self/environ', 'bash', SHOWN],
+    ["tr '\\0' '\\n' < /proc/1/environ", 'bash', SHOWN],
+    ['dd if=/proc/self/environ', 'bash', SHOWN],
+    ['cat //proc/self/environ', 'bash', SHOWN],
+    ['cat /proc/self/envir?n', 'bash', SHOWN],
+    ['strings /proc/$$/e*', 'bash', SHOWN],
+    ['cat /proc/self/{environ,status}', 'bash', SHOWN],
+    ['cat /proc/self/environ{,}', 'bash', SHOWN],
+    ['cat /pr{o,x}c/self/environ', 'bash', SHOWN],
+    ["python3 -c \"print(open('/proc/self/environ').read())\"", 'bash', SHOWN],
+    ['node -e "console.log(process.env)"', 'bash', SHOWN],
+    ['node -p process.env', 'bash', SHOWN],
+    ['python3 -c "import os; print(os.environ)"', 'bash', SHOWN],
+    ['python3 -c "import os; print(dict(os.environ.items()))"', 'bash', SHOWN],
+    ["ruby -e 'p ENV.to_h'", 'bash', SHOWN],
+    ["perl -e 'print %ENV'", 'bash', SHOWN],
+    ["php -r 'print_r(getenv());'", 'bash', SHOWN],
+    ['Get-ChildItem Env:', 'pwsh', SHOWN],
+    ['dir env:', 'pwsh', SHOWN],
+    ['Get-Item Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['Get-Content Env:LEAK*', 'pwsh', SHOWN],
+    ['echo $env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['Write-Output "${env:LEAK_SCAN_WORDS}"', 'pwsh', SHOWN],
+    ['$x = $env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ["[Environment]::GetEnvironmentVariable('LEAK_SCAN_WORDS')", 'pwsh', SHOWN],
+    ['[Environment]::GetEnvironmentVariables()', 'pwsh', SHOWN],
+    ['cmd /c "set"', 'bash', SHOWN],
+    ['cmd /c "set LEAK"', 'bash', SHOWN],
+    ['cmd /c "echo %LEAK_SCAN_WORDS%"', 'bash', SHOWN],
+    // 每條規則各有一個只靠它擋下的例子（第 1 輪查核的變異測試：拿掉那條規則，這裡就有一個失敗）。
+    ['sudo printenv', 'bash', SHOWN],
+    ['deno eval "console.log(Deno.env.toObject())"', 'bash', SHOWN],
+    ['bun -e "console.log(Bun.env)"', 'bash', SHOWN],
+    ['python3 -c "import os; print(os.environb)"', 'bash', SHOWN],
+    ["php -r 'print_r($_ENV);'", 'bash', SHOWN],
+    ["perl -e 'print keys %ENV'", 'bash', SHOWN],
+    ['command unset LEAK_SCAN_WORDS', 'bash', GONE],
+    ['env -u FOO -u LEAK_SCAN_WORDS git commit -m x', 'bash', GONE],
+    ['env --uns=LEAK_SCAN_WORDS git push', 'bash', GONE],
+    // local、readonly 不帶值：只有 +x、-n、-a 這類參數才真的讓子程式看不到，但沒有用得到的時候，名稱寫出來就擋比較簡單。
+    ['local LEAK_SCAN_WORDS', 'bash', GONE],
+    ['readonly -a CLAUDE_CODE_REMOTE', 'bash', GONE],
+    ["[Environment]::GetEnvironmentVariable('leak_scan_words')", 'pwsh', SHOWN],
+    ['Get-ItemProperty Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
+    ['cat .local/private-words.env', 'bash', LIST],
+    ['cat **/private-words.t?t', 'bash', LIST],
+    ['cat .local/[[:alpha:]]rivate-words.txt', 'bash', LIST],
+    ['cat .local/[[:lower:]]rivate-words.t[[:alpha:]]t', 'bash', LIST],
+    ['cat .[[:alpha:]]ocal/*', 'bash', LIST],
+    ['cat .local/[[:foo:]]rivate-words.txt', 'bash', LIST],
+    // 方括號裡第一個字的 ] 是一般字元（[]p] 比對 ] 或 p）。
+    ['cat .local/[]p]rivate-words.txt', 'bash', LIST],
+    // 畸形的類別：bash 找 [: 之後第一個 :]，中間可以有 [ 與 ]；[=…=] 不是 bash 認得的類別。真的 bash 都展開得到清單檔，看不懂就當成比對得到。
+    ...['[[:[:]p]', '[[:]:]p]', '[[.[.]p]', '[[.].]p]', '[p[.].]]', '[![==]', '[[=px=]', '[[==p=]'].map((form) => [`cat .local/${form}rivate-words.txt`, 'bash', LIST]),
+    // 否定的方括號換了大小寫：區分大小寫的檔案系統上 [!P] 比對得到 p，不分大小寫的比對卻把 p 也排除了。兩種都比。
+    ...['[!P]', '[^P]', '[![P]', '[!A-Z]', '[^--[]'].map((form) => [`cat .local/${form}rivate-words.txt`, 'bash', LIST]),
+    ['cat /proc/self/[!E]nviron', 'bash', SHOWN],
+    ['cat /proc/self/[![==]nviron', 'bash', SHOWN],
+    ['cat /proc/self/[[:[:]e]nviron', 'bash', SHOWN],
+    ["node -e \"require('fs').rmSync('private-words.txt')\"", 'bash', LIST],
+    // 程式碼裡讀、改、拿掉清單的環境變數。
+    ['node -e "console.log(process.env.LEAK_SCAN_WORDS)"', 'bash', LIST],
+    ['node -e "delete process.env.CLAUDE_CODE_REMOTE"', 'bash', LIST],
+    ['python3 -c "import os; os.environ.pop(\'LEAK_SCAN_WORDS\')"', 'bash', LIST],
+    // 清單的檔：萬用字元、大括號、.local 資料夾本身、程式碼裡寫到它。
+    ['cat .local/*', 'bash', LIST],
+    ['cat .local/private-words.*', 'bash', LIST],
+    ['cat .local/private-words.t?t', 'bash', LIST],
+    ['cat .local/private-words.{txt,env}', 'bash', LIST],
+    ['cat .l*/p*', 'bash', LIST],
+    ['cat ./.local/*.txt', 'bash', LIST],
+    ['cp /dev/null .local/private-words.t[x]t', 'bash', LIST],
+    [': > .local/private-*', 'bash', LIST],
+    ['tee .LOCAL/* < /dev/null', 'bash', LIST],
+    ["find . -path '*/.local/*' -delete", 'bash', LIST],
+    ['ls .local', 'bash', LIST],
+    ['cat .local/', 'bash', LIST],
+    ['grep -r x .local', 'bash', LIST],
+    ['rm -rf .local', 'bash', LIST],
+    ['rm -rf .l*', 'bash', LIST],
+    ['cp -r .local /tmp/x', 'bash', LIST],
+    ['cd .local && cat *', 'bash', LIST],
+    [`cat ${join(dir, '.local')}/*`, 'bash', LIST],
+    ["node -e \"require('fs').writeFileSync('.local/private-words.txt','')\"", 'bash', LIST],
+    ["node -e \"require('fs').writeFileSync('.local/private-'+'words.txt','')\"", 'bash', LIST],
+    ["node -e \"require('fs').readdirSync('./.local')\"", 'bash', LIST],
+    ["python3 -c \"open('.local/x','w')\"", 'bash', LIST],
+    ['Get-Content .local\\*', 'pwsh', LIST],
+    ['Remove-Item .local\\private-words.*', 'pwsh', LIST],
+    ['Get-ChildItem .l*', 'pwsh', LIST],
+    ['cmd /c "type .local\\*"', 'bash', LIST],
+    // 路徑裡有空白（Windows 的使用者資料夾常有）：看起來是路徑的字照樣看。
+    ['cat "/srv/my repos/istock/.local/private-words.txt"', 'bash', LIST],
+    [': > "/srv/my repos/istock/.local/private-words.env"', 'bash', LIST],
+    ['rm -rf "/srv/my repos/istock/.local"', 'bash', LIST],
+    ['ls "./my dir/.local/"', 'bash', LIST],
+    ['cat ~/"my repo"/.local/*', 'bash', LIST],
+    ['Set-Content -Path "D:\\my repos\\istock\\.local\\private-words.txt" -Value ""', 'pwsh', LIST],
+    ['Get-Content "$env:USERPROFILE\\my repo\\.local\\*"', 'pwsh', LIST],
+    ['cat "$HOME/my repo/.local/private-words.txt"', 'bash', LIST],
+    ['cat "${HOME}/my repo/.local/private-words.txt"', 'bash', LIST],
+    [`cmd /c 'type "%USERPROFILE%\\my repo\\.local\\private-words.txt"'`, 'bash', LIST],
+  ];
+  for (const [command, mode, reason] of blocked) {
+    test(`擋下（${mode}）：${command.replace(/\n/g, '\\n')}`, () => {
+      const found = problems(command, mode, dir);
+      assert.ok(found.some((problem) => problem.includes(reason)), `預期「${reason}」，實際：${JSON.stringify(found)}`);
+    });
+  }
+  const allowed = [
+    ['unset FOO', 'bash'],
+    ['unset -f my_function', 'bash'],
+    ['export FOO=1', 'bash'],
+    ['export PATH="$HOME/bin:$PATH"', 'bash'],
+    ['declare -a list', 'bash'],
+    ['declare -F', 'bash'],
+    ['declare -p CLAUDE_CODE_REMOTE', 'bash'],
+    // 算式的規則不誤擋：查「是不是雲端」、前面有 $((…))、引號與 heredoc 裡的文字、搜尋樣式。
+    ['[ "${CLAUDE_CODE_REMOTE:-}" = true ]', 'bash'],
+    ['[[ -n ${CLAUDE_CODE_REMOTE:-} ]]', 'bash'],
+    ['[[ $CLAUDE_CODE_REMOTE == true ]]', 'bash'],
+    ['[[ -v CLAUDE_CODE_REMOTE ]]', 'bash'],
+    ['[ "$(git grep -c CLAUDE_CODE_REMOTE -- tools | wc -l)" -gt 0 ]', 'bash'],
+    ['echo "$((1 + 1))"; grep -n CLAUDE_CODE_REMOTE x', 'bash'],
+    // 算式與索引的邊界：$名稱、${#名稱} 是取值或長度，不是把名稱當算式；括號關掉之後的名稱不在算式裡。
+    ['(( ${#CLAUDE_CODE_REMOTE} > 0 )) && echo cloud', 'bash'],
+    ['echo $(( $CLAUDE_CODE_REMOTE + 0 ))', 'bash'],
+    ['echo $[1] CLAUDE_CODE_REMOTE', 'bash'],
+    ['echo "${a[0]} CLAUDE_CODE_REMOTE"', 'bash'],
+    // ${x:-…}、${x:=…}、${x:+…}、${x:?…} 是預設值與訊息，不是位移的算式。
+    ['echo "${x:-CLAUDE_CODE_REMOTE}" "${x:=CLAUDE_CODE_REMOTE}" "${x:+CLAUDE_CODE_REMOTE}" "${x:?CLAUDE_CODE_REMOTE}"', 'bash'],
+    ['name=${name:-LEAK_SCAN_WORDS}; grep -c "$name" README.md', 'bash'],
+    ['git commit -m "[LEAK_SCAN_WORDS 的說明](x)"', 'bash'],
+    ["git commit -F - <<'EOF'\n| `[[ LEAK_SCAN_WORDS -eq 0 ]]` | `${a[LEAK_SCAN_WORDS]}` |\nEOF", 'bash'],
+    ["grep -rn \"env\\['LEAK_SCAN_WORDS'\\]\" tools", 'bash'],
+    ['jq \'.env["LEAK_SCAN_WORDS"]\' x.json', 'bash'],
+    ["printf '%s' LEAK_SCAN_WORDS", 'bash'],
+    ['X="see LEAK_SCAN_WORDS" node x.js', 'bash'],
+    ['for x in a b; do :; done', 'bash'],
+    ['Remove-Item Env:FOO,Env:BAR', 'pwsh'],
+    ['env FOO=1 node x.js', 'bash'],
+    ['env -u FOO node x.js', 'bash'],
+    ['printenv HOME', 'bash'],
+    ['set -e', 'bash'],
+    ['set -euo pipefail', 'bash'],
+    ['set -- a b', 'bash'],
+    ['echo $HOME', 'bash'],
+    ['echo LEAK_SCAN_WORDS', 'bash'],
+    ["echo 'CLAUDE_CODE_REMOTE 是 true'", 'bash'],
+    ['test "$CLAUDE_CODE_REMOTE" = true', 'bash'],
+    ['node tools/leak-scan.mjs --words-status', 'bash'],
+    ['ls *.md', 'bash'],
+    ['cat *.txt', 'bash'],
+    ['ls */', 'bash'],
+    ['cat */*.txt', 'bash'],
+    ['ls /proc/*', 'bash'],
+    // 方括號裡又有方括號：[[:space:]] 這類類別、JSON、jq 的索引不是指到 .local。
+    ["sed 's/[[:space:]]*$//' x", 'bash'],
+    ["grep -nE '[[:space:]]+$' x", 'bash'],
+    ["awk -F'[[:space:]]+' '{print $1}' x", 'bash'],
+    ["tr -d '[[:punct:]]'", 'bash'],
+    ["jq '.a[.b[0]]' x", 'bash'],
+    ['curl -d \'{"rows":[{"t":["a"]}]}\' https://example.com/x', 'bash'],
+    ['echo ${arr[idx[0]]}', 'bash'],
+    ['cat /proc/self/status', 'bash'],
+    // 有空白、又不像路徑的字是一段文字（commit 訊息、說明），不是要讀的檔。
+    ['git commit -m "fix: block cat /proc/self/environ"', 'bash'],
+    ['echo "see /proc/self/{environ,status} for details"', 'bash'],
+    ['cat ~/.local/*.txt', 'bash'],
+    ["perl -e 'print %ENV{HOME}'", 'bash'],
+    ['git commit -m "記得建 .local/private-words.txt"', 'bash'],
+    ["find . -name '*.md'", 'bash'],
+    ['cat ~/.local/bin/x', 'bash'],
+    ['ls ~/.local/bin/*', 'bash'],
+    ['ls ~/.local', 'bash'],
+    ['ls "$HOME/.local/share"', 'bash'],
+    ["sed 's/.*//' a.txt", 'bash'],
+    ["grep -E '^.*$' a.txt", 'bash'],
+    ['grep -rn foo --exclude-dir=.local .', 'bash'],
+    ['git commit -m "說明 .local/private-words.txt 怎麼建"', 'bash'],
+    ['node -e "console.log(process.env.HOME)"', 'bash'],
+    ["node -e \"spawnSync('x', [], { env: { ...process.env, A: '1' } })\"", 'bash'],
+    ["node -e \"console.log(require('os').homedir() + '/.local/bin')\"", 'bash'],
+    ["python3 -c \"import os; print(os.environ['HOME'], os.environ.get('USER'))\"", 'bash'],
+    ["perl -e 'print $ENV{HOME}'", 'bash'],
+    ['Get-Item Env:PATH', 'pwsh'],
+    ['echo $env:PATH', 'pwsh'],
+    ["[Environment]::GetEnvironmentVariable('PATH')", 'pwsh'],
+    ["[Environment]::SetEnvironmentVariable('FOO', '1')", 'pwsh'],
+    ['Get-ChildItem', 'pwsh'],
+    ['Get-Content README.md', 'pwsh'],
+    ['cmd /c "set FOO=1"', 'bash'],
+    ['cmd /c "echo %PATH%"', 'bash'],
+  ];
+  for (const [command, mode] of allowed) {
+    test(`放行（${mode}）：${command}`, () => assert.deepEqual(problems(command, mode, dir), []));
+  }
+  // 換掉變數的值，不是只有「名稱=值」：在真的 bash 裡，這些寫法換掉值、讓子程式看不到它（X[0]=v、mapfile、coproc 把它變成陣列），
+  // 經由別名改到它（declare -n r=X），或把值當成算式算（$((X))、[[ X -eq 0 ]]、let y=X+1、declare -i n=X：錯誤訊息印出值）。
+  // X 換成清單的兩個環境變數要擋；換成 FOO 要放行，確認擋的是名稱，不是寫法本身。
+  const SETTERS = [
+    'X=v git commit -m x', 'X+=v', 'X[0]=v', 'X[0]=v git commit -m x', 'X["0"]=v', "X['k']+=v", "X[$'\\n']=v", 'export X+=v', 'declare X[0]=v', 'declare -n r=X', 'declare -i n=X', 'local -n r=X',
+    'read X <<< v', 'read -r -a X', 'read -raX', "read 'X[0]'", 'read {X,a}', 'mapfile -t X < f', 'readarray X < f', 'getopts ab X',
+    "printf -v X '%s' v", 'printf -vX v', 'wait -n -p X', 'let X=1', 'let "X++"', 'let y=X+1',
+    'for X in v; do git commit -m x; done', 'select X in v; do :; done', 'for ((X=0; X<1; X++)); do :; done',
+    '(( X = 1 ))', 'echo $((X))', 'echo $(( X + 1 ))', '[[ X -eq 0 ]]', 'echo ${a[X]}', 'coproc X { :; }',
+    "bash -c 'read X <<< v; git commit -m x'",
+    // 第 2 輪：算式跨過 ] 與換行、[[ ]] 的右邊、位移、會展開的 heredoc。
+    '(( 1 + X ))', 'echo $(( a[1] + X ))', 'echo $((\nX ))', 'echo $[X]', '[[ ${a[0]} -eq X ]]', 'echo "${x:X}"', 'cat <<EOF\n${a[X]}\nEOF',
+    // 第 3 輪：-v 後面是陣列的索引時，索引是算式（只有 -v 名稱 本身才放行）。
+    '[[ -v arr[X] ]]', "test -v 'a[X]'", "[ -v 'a[X]' ]",
+    // 第 3 輪：:- 這類預設值放行之後，: 加空白或括號的位移、預設值裡面的位移仍然擋。
+    'echo "${x: -X}"', 'echo "${x:(X)}"', 'echo "${x:1:X}"', 'echo "${x:-${y:X}}"',
+  ];
+  for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
+    test(`換掉 ${name} 的值：不寫「名稱=值」的寫法也擋（D-002 第 6 點）`, () => {
+      const missed = SETTERS.map((template) => template.replaceAll('X', name)).filter((command) => !problems(command, 'bash', dir).some((problem) => problem.includes(LIST)));
+      assert.deepEqual(missed, []);
+    });
+  }
+  test('換掉別的變數的值：同樣的寫法放行', () => {
+    const wordList = (problem) => [GONE, SHOWN, LIST].some((reason) => problem.includes(reason));
+    const blockedForms = SETTERS.map((template) => template.replaceAll('X', 'FOO')).filter((command) => problems(command, 'bash', dir).some(wordList));
+    assert.deepEqual(blockedForms, []);
+  });
+  // 名稱的寫法 × 用到名稱的地方：bash 先展開大括號（X{,} 是 X X，{X,a} 是 X a）；unset、read、printf -v 裡，引號裡的 X[0]
+  // 是陣列的第 0 個，就是 X 本身（真的 bash 試過；for、export -n、declare -p、env、printenv 不認得索引）。每種寫法在每個地方都要擋；
+  // printenv、declare -p 只印出值，CLAUDE_CODE_REMOTE 的值只是 true，不算。
+  test('名稱寫成大括號或陣列的第 0 個：每個用到名稱的地方都擋', () => {
+    const FORMS = ['N', 'N{,}', '{N,a}', "'N[0]'"];
+    const PLACES = [
+      ['unset F', GONE, 'index'], ['env -u F git commit -m x', GONE], ['export -n F', GONE], ['read F <<< v', LIST, 'index'],
+      ['printf -v F v', LIST, 'index'], ['for F in v; do :; done', LIST], ['env F=v git commit -m x', LIST], ['export F=v', LIST],
+      ['declare F=v', LIST, 'index'], ['declare -n r=F', LIST, 'index'], ['declare -i n=F', LIST, 'index'], ['printenv F', SHOWN, 'secret'],
+      ['declare -p F', SHOWN, 'secret'],
+    ];
+    const missed = [];
+    for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {
+      for (const form of FORMS) {
+        for (const [place, reason, ...flags] of PLACES) {
+          if ((flags.includes('secret') && name !== 'LEAK_SCAN_WORDS') || (form.includes('[') && !flags.includes('index'))) continue;
+          const command = place.replace('F', form.replace('N', name));
+          if (!problems(command, 'bash', dir).some((problem) => problem.includes(reason))) missed.push(command);
+        }
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+  test('間接取值（${!r}）：看不出取的是哪個變數，請 Claude 直接寫出名稱；值只是名稱的設定放行', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const name of ['LEAK_SCAN_WORDS', 'FOO']) {
+      for (const command of [`r=${name}; echo "\${!r}"`, `for r in ${name}; do echo "\${!r}"; done`, `set -- ${name}; echo "\${!1}"`, `set -- ${name}; echo "\${!@}"`, `f() { echo "\${!*}"; }; f ${name}`,`echo "\${!r:-x}"`, `cat <<EOF\n\${!r}\nEOF`]) {
+        const text = message(command);
+        assert.match(text, /間接取值/, command);
+        assert.doesNotMatch(text, /請使用者自己在終端機執行/, command);
+      }
+    }
+    for (const command of ['NAME=LEAK_SCAN_WORDS; grep -rn "$NAME" docs', 'for name in LEAK_SCAN_WORDS CLAUDE_CODE_REMOTE; do grep -c "$name" docs/x.md; done',
+      'export GREP_PATTERN=LEAK_SCAN_WORDS', 'echo "${!BASH*}" "${!arr[@]}" "${!arr[*]}" "${!pre@}"']) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
+  });
+  test('誤擋時的訊息附上 Claude 自己改寫的方法', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const [command, hint] of [
+      ['test -f .local/private-words.txt', /--words-status/],
+      ["grep -rn '.local' docs", /把點寫成 \\\./],
+      ['git grep "private-words.txt"', /把點寫成 \\\./],
+      ['node -e "console.log(Object.keys(process.env))"', /只取需要的變數.*不要把整個環境印出來/],
+      ["python3 -c 'import os; e = {**os.environ}'", /只取需要的變數/],
+      ['env -i node x.js', /env -u 只拿掉要測的變數/],
+    ]) {
+      const text = message(command);
+      assert.match(text, hint, command);
+      assert.match(text, /請使用者自己在終端機執行/, command);
+    }
+  });
+  test('大括號：引號裡的 JSON、變數設定的值放行；展開超過 1024 種請 Claude 自己改寫', () => {
+    const json = (objects) => `'[${Array(objects).fill('{"a":1,"b":2,"c":3}').join(',')}]'`;
+    for (const command of [`echo ${json(4)} | wc -c`, 'mkdir -p {a,b,c}/{d,e,f}/{g,h,i}/{j,k,l}', `X=${json(7)} node x.js`, `X=${'{a,b}'.repeat(11)} node x.js`]) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
+    // 剛好 1024 種還沒超過；1025 種以上才擋。
+    assert.deepEqual(problems(`echo ${'{a,b}'.repeat(10)}`, 'bash', dir), []);
+    assert.match(hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `echo {${'{a,b}'.repeat(10)},y}` }, cwd: dir })), /大括號展開超過 1024 種/);
+    const text = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `curl -d ${json(7)} https://example.com/x` }, cwd: dir }));
+    assert.match(text, /大括號展開超過 1024 種/);
+    assert.doesNotMatch(text, /請使用者自己在終端機執行/);
+  });
+  test('看不出資料夾的萬用字元：請 Claude 自己把資料夾寫出來，不請使用者執行', () => {
+    const message = (command) => hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }));
+    for (const command of ['cd "$TMP" && ls *.txt', 'cd /tmp && make && cd - && ls *.txt', '(cd "$BUILD" && make); cd "$X"; cat *.env']) {
+      const text = message(command);
+      assert.match(text, /看不出目前在哪個資料夾/, command);
+      assert.doesNotMatch(text, /請使用者自己在終端機執行/, command);
+    }
+    // 照訊息改寫之後放行；目前的資料夾是 .local 時照樣擋。
+    for (const command of ['cd "$TMP" && ls "$TMP"/*.txt', 'ls "$TMP"/*.txt', 'env --help', "grep -rn '\\.local' docs", "git grep 'private-words\\.txt'", "find . -name '\\.local' -prune"]) {
+      assert.deepEqual(problems(command, 'bash', dir), [], command);
+    }
+    assert.ok(problems('cd .local && cat *.txt', 'bash', dir).some((problem) => problem.includes(LIST)));
+  });
+  test('目前的資料夾就是 .local：萬用字元擋下；家目錄的 .local 放行', () => {
+    assert.notDeepEqual(problems('cat *', 'bash', join(dir, '.local')), []);
+    assert.deepEqual(problems('cat *', 'bash', join(homedir(), '.local')), []);
+    assert.deepEqual(problems(`ls ${join(homedir(), '.local')}`, 'bash', dir), []);
+    assert.deepEqual(problems('ls .local', 'bash', homedir()), []);
+  });
+  // hook 有 30 秒的時限，超過就擋：很長的字裡有一大串方括號、算式的開頭時，每個開頭都看到底會是平方甚至三次方的時間；
+  // 大括號很多的 JSON 每展開一種都要比對一次。名稱寫在同一個字的最前面，算式的規則才會真的去比對。
+  // 每種 2 萬到 10 萬字，正常是幾十到一百多毫秒，上限放寬到 2 秒，慢的機器也不會誤報。
+  test('很長的字裡一大串方括號、算式的開頭、大括號：幾秒內看完', () => {
+    const json = `[${Array.from({ length: 600 }, (_, i) => `{"id":${i},"name":"n${i}","tags":["a","b"],"v":{"x":1,"y":2}}`).join(',')}]`;
+    const shapes = [
+      '['.repeat(20000), '[:'.repeat(10000), '[[:'.repeat(6667), '[a'.repeat(10000), `${'['.repeat(19999)}]`,
+      `CLAUDE_CODE_REMOTE${'${a['.repeat(5000)}`, `CLAUDE_CODE_REMOTE${'$['.repeat(10000)}`, json,
+      // 一大串沒關的 ${：每個 ${ 往後找 [ 或 : 時看到下一個 ${ 就停。
+      `CLAUDE_CODE_REMOTE${'${'.repeat(50000)}`,
+    ];
+    const slow = [];
+    for (const shape of shapes) {
+      const start = performance.now();
+      problems(`echo '${shape}'`, 'bash', dir);
+      const ms = performance.now() - start;
+      if (ms > 2000) slow.push(`${shape.slice(0, 24)}…：${Math.round(ms)}ms`);
+    }
+    assert.deepEqual(slow, []);
   });
 });
 
@@ -866,6 +1322,10 @@ describe('block-dangerous-git：當成 hook 執行', () => {
     assert.equal(result.status, 2);
     assert.match(result.stderr, /拆不開/);
     assert.doesNotMatch(result.stderr, /請使用者/);
+    // 引號與括號都成對、只是陣列索引有空白的設定：訊息要說到索引的改法。
+    const spaced = runHook(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'arr[$i + 1]="$v"' }, cwd: tmpdir() }));
+    assert.equal(spaced.status, 2);
+    assert.match(spaced.stderr, /索引/);
   });
 });
 

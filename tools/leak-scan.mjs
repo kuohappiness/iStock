@@ -13,13 +13,6 @@ import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const WORDS_FILE = '.local/private-words.txt';
-/**
- * 缺私人字詞清單時擋下（D-002 第 6 點）。B2 的 PR 先以 false 提交：清單要由使用者建好，打開之前的 commit 才過得了自己的檢查。
- * 還是 false 時缺清單只提醒。PR 的最後一個 commit 改成 true，同時加上「缺清單就擋」的測試，每個用到這個開關的地方都要測到：
- * commit-msg 與 pre-push（這個檔的 main）、pre-commit（tools/check.mjs）、gh 送出的文字（command-rules.mjs）、GitHub MCP（tool-rules.mjs）、
- * session 開場的說明（cloud-setup.mjs）。
- */
-export const MISSING_WORDS_BLOCK = false;
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';
 const WORDS_ENV_FILE = '.local/private-words.env';
 
@@ -492,13 +485,15 @@ function wordsFile(root) {
 const WORDS_HOWTO = '這一步要使用者自己做，AI 不建、不改清單，也不拿空清單代替：'
   + `使用者的電腦把要擋的字一行一個寫進 ${WORDS_FILE}；雲端到雲端環境的設定加上環境變數 ${WORDS_ENV}，值用 tools/private-words.html 產生。`
   + '確認沒有要擋的字時，也照樣產生一份空的清單。';
-/** 缺清單或清單有錯時，給人看的說明。 */
+/**
+ * 缺清單或清單有錯時，給人看的說明。缺清單一律擋（D-002 第 6 點），用到清單的地方都是：commit-msg 與 pre-push（這個檔的 main）、
+ * pre-commit（tools/check.mjs --staged）、gh 送出的文字（command-rules.mjs）、GitHub 工具送出的文字（tool-rules.mjs）、session 開場的說明（cloud-setup.mjs）。
+ * 只有看整個 repo 的 tools/check.mjs（CI 沒有清單）缺清單時不擋。
+ */
 export function wordsProblem(loaded) {
   if (loaded.error) return `${loaded.error}（D-002 第 6 點）`;
   return `找不到私人字詞清單，先不放行（D-002 第 6 點：缺清單就擋，不是略過）。${WORDS_HOWTO}`;
 }
-/** 還沒打開「缺清單就擋」時的提醒。 */
-export const wordsWarning = () => `注意：找不到私人字詞清單，這次沒有比對私人字詞。${WORDS_HOWTO}`;
 
 // ── git ────────────────────────────────────────────────────────────────
 
@@ -665,10 +660,7 @@ function main(argv) {
     return;
   }
   if (mode !== '--commit-msg' && mode !== '--pre-push') return fail('用法見 tools/leak-scan.mjs 開頭的說明');
-  if (!loaded.matcher) {
-    if (loaded.error || MISSING_WORDS_BLOCK) return fail(wordsProblem(loaded));
-    console.error(wordsWarning());
-  }
+  if (!loaded.matcher) return fail(wordsProblem(loaded));
   const words = loaded.matcher;
   const problems = mode === '--commit-msg'
     ? scanCommitMessage({ message: readFileSync(argv[1], 'utf8'), cwd: root, words })
