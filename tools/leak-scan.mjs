@@ -94,13 +94,21 @@ const isPlaceholder = (text) => /[<>{}$%[\]]/.test(text) || /^(?:x+|\.+|…+|\*+
 const WIN_PC = /(?<![A-Za-z0-9])(?:DESKTOP|LAPTOP)-[A-Z0-9]{7}(?![A-Za-z0-9])/g;
 const DEVICE = '(?:iPhone|iPad|iPod|MacBook(?:\\s?(?:Air|Pro))?|iMac|Mac\\s?(?:mini|Studio|Pro))';
 const OWNED_EN = new RegExp(`(?<![A-Za-z])([A-Z][\\w.-]*)['’]s\\s+${DEVICE}(?![A-Za-z])`, 'g');
-const OWNED_ZH = new RegExp(`(\\p{Script=Han}{1,6})的\\s?${DEVICE}(?![A-Za-z])`, 'gu');
+const OWNED_ZH = new RegExp(`(\\p{Script=Han}{1,6})的(\\s?)${DEVICE}(?![A-Za-z])`, 'gu');
 const GENERIC_OWNERS_EN = new Set(['user', 'someone', 'somebody', 'owner', 'person', 'everyone', 'family', 'apple', 'customer', 'tester', 'test', 'developer', 'member']);
 const GENERIC_OWNERS_ZH = ['使用者', '用戶', '自己', '某某', '你', '您', '我', '他', '她', '們', '人', '大家', '朋友', '測試', '公司', '家裡', '誰',
   // 形容裝置的詞，不是人名。「新」「舊」也可能是名字的最後一個字，只在前面沒有別的漢字時當成形容（見 ownerIsName）。
-  '不同', '一樣', '同樣', '其他', '其它', '原本', '一般', '預設', '手上', '這支', '那支', '這台', '那台', '每支', '每台', '最新', '全新', '較新', '最舊', '較舊', '二手'];
-/** 「某某的iPhone」的某某是不是人名：一般的稱呼與形容詞不算；只有一個字（新的iPhone、舊的iPad）也不算。 */
-const ownerIsName = (owner) => [...owner].length > 1 && !GENERIC_OWNERS_ZH.some((word) => owner.endsWith(word));
+  '不同', '一樣', '同樣', '其他', '其它', '原本', '一般', '預設', '手上', '這支', '那支', '這台', '那台', '每支', '每台', '最新', '全新', '較新', '最舊', '較舊', '二手', '一點'];
+/**
+ * 「某某的iPhone」的某某是不是人名：一般的稱呼與形容詞不算；只有一個字（新的iPhone、舊的iPad）也不算。
+ * 「的」後面有空白不是 iOS 預設的寫法，一般文章也常這樣寫（「舊一點的 iPad」）：前面整段漢字只有 2 到 4 個字時才算名字。
+ */
+function ownerIsName(line, match) {
+  const owner = [...match[1]];
+  if (owner.length < 2 || GENERIC_OWNERS_ZH.some((word) => match[1].endsWith(word))) return false;
+  if (!match[2]) return true;
+  return owner.length <= 4 && !/\p{Script=Han}/u.test(line[match.index - 1] ?? '');
+}
 
 /** 伺服器位址：WebSocket 網址的主機、IPv4、動態網域與私人網路的網域。 */
 const WS_URL = /\bwss?:\/\/([^\s"'`<>/?#]*)/gi;
@@ -181,7 +189,7 @@ function scanLine(line, { path, words }) {
   }
   for (const match of line.matchAll(WIN_PC)) hit('machine-name', match.index);
   for (const match of line.matchAll(OWNED_EN)) if (!GENERIC_OWNERS_EN.has(match[1].toLowerCase())) hit('machine-name', match.index);
-  for (const match of line.matchAll(OWNED_ZH)) if (ownerIsName(match[1])) hit('machine-name', match.index);
+  for (const match of line.matchAll(OWNED_ZH)) if (ownerIsName(line, match)) hit('machine-name', match.index);
   for (const match of line.matchAll(WS_URL)) if (!allowedHost(match[1])) hit('server', match.index);
   for (const match of line.matchAll(IPV4)) {
     const octets = match.slice(1, 5).map(Number);
