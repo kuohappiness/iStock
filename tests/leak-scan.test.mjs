@@ -416,6 +416,18 @@ describe('git hook', () => {
       assert.match(result.stderr, where, ref);
     }
   });
+  test('git worktree add 開的工作樹：用主要工作樹的清單', () => {
+    const repo = makeRepo();
+    const tree = join(repo.work, '..', 'linked');
+    repo.ok(['worktree', 'add', '-q', '-b', 'linked', tree]);
+    const loaded = loadWords({ root: tree, env: { CLAUDE_CODE_REMOTE: '' } });
+    assert.equal(loaded.matcher?.size, 1, JSON.stringify(loaded));
+    writeFileSync(join(tree, 'a.md'), j('謝謝王', '小明\n'));
+    repo.ok(['add', 'a.md'], { cwd: tree });
+    const result = repo.run(['commit', '-q', '-m', 'x'], { cwd: tree });
+    assert.notEqual(result.status, 0, result.stderr);
+    assert.match(result.stderr, /私人字詞/);
+  });
   test('pre-push：乾淨的 commit 放行，遠端已有的不重掃', () => {
     const repo = makeRepo();
     assert.equal(repo.commit('a.md', 'a\n').status, 0);

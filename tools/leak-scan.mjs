@@ -9,7 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const WORDS_FILE = '.local/private-words.txt';
@@ -437,12 +437,12 @@ export function hashWordList(words, key = randomBytes(16)) {
  * @returns {{ matcher: Matcher, source: string } | { missing: true } | { error: string }}
  */
 export function loadWords({ root, env = process.env }) {
-  const file = join(root, WORDS_FILE);
-  if (env.CLAUDE_CODE_REMOTE !== 'true' && existsSync(file)) {
-    const parsed = parseWordList(readFileSync(file));
+  const file = env.CLAUDE_CODE_REMOTE === 'true' ? undefined : wordsFile(root);
+  if (file) {
+    const parsed = parseWordList(readFileSync(file.path));
     if (parsed.error) return parsed;
     const set = new Set(parsed.words);
-    return { matcher: makeMatcher(new Set(parsed.words.map((word) => [...word].length)), (word) => set.has(word), set.size), source: WORDS_FILE };
+    return { matcher: makeMatcher(new Set(parsed.words.map((word) => [...word].length)), (word) => set.has(word), set.size), source: file.source };
   }
   const value = env[WORDS_ENV]?.trim();
   if (!value) return { missing: true };
@@ -453,6 +453,20 @@ export function loadWords({ root, env = process.env }) {
   const hashes = new Set(entries.map((entry) => entry.split('.')[1]));
   const lengths = new Set(entries.map((entry) => Number(entry.split('.')[0])));
   return { matcher: makeMatcher(lengths, (word) => hashes.has(hashWord(key, word)), hashes.size, match[1]), source: `環境變數 ${WORDS_ENV}` };
+}
+
+/**
+ * 使用者電腦上的清單檔：先找這個工作樹的 .local/；git worktree add 開的工作樹沒有 .local/，再找主要工作樹的。
+ * 回傳 { path, source }，都沒有時回傳 undefined。
+ */
+function wordsFile(root) {
+  const here = join(root, WORDS_FILE);
+  if (existsSync(here)) return { path: here, source: WORDS_FILE };
+  let common;
+  try { common = resolve(root, git(['rev-parse', '--git-common-dir'], { cwd: root }).toString('utf8').trim()); } catch { return undefined; }
+  if (basename(common) !== '.git') return undefined;
+  const main = join(dirname(common), WORDS_FILE);
+  return existsSync(main) ? { path: main, source: `主要工作樹的 ${WORDS_FILE}` } : undefined;
 }
 
 /** 怎麼建私人字詞清單。這一步只有使用者能做。 */
