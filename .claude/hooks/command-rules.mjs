@@ -1,13 +1,14 @@
 // Bash 與 PowerShell 指令的規則（進入點是 block-dangerous-git.mjs，.claude/settings.json 的 matcher）：擋下會誤 commit 別人的修改、毀掉工作、
 // 跳過或關掉提交前的檢查，或不經過 git 直接寫到 GitHub 的指令（AGENTS.md「底線」、docs/decisions/D-002.md）。
 // 同一個資料夾可能有好幾個 AI session 同時工作，這些指令做了改不回來；repo 是公開的，推上去就公開。
-// - 先用 shell-words.mjs 把指令拆開，只看真正會執行的 git、gh 等指令與參數：引號裡的 commit 訊息、heredoc 的內容不算。
+// - 先用 shell-words.mjs 把指令拆開，只看真正會執行的 git、gh 等指令與參數：引號裡的 commit 訊息、heredoc 的內容不算
+//   （例外：私人字詞清單的算式規則看整段文字，引號與 heredoc 裡的也算，見 word-list-rules.mjs 的 scriptProblems）。
 //   bash -c、sh -c、eval、cmd /c、pwsh -Command、$(…)、sudo 與 watch 這類轉手執行的指令一樣拆開來看；node -e、python -c 的程式碼整串比對。
 //   用變數、別名、檔案拼出來的指令看不到，記在 docs/backlog.md〈已知的限制〉。
 // - git 的長參數可以縮寫（--no-verif 等於 --no-verify），這裡用前綴比對；短參數可以併在一起（-nm 訊息）。
 // - commit、merge、pull、push 之前，這段指令走過的每個資料夾都確認 core.hooksPath 是 .githooks、hook 能執行，不然提交前的檢查不會跑。
 // - gh 送上 GitHub 的文字（PR、issue、留言、說明）不經過 git hook、一送出就公開：過 tools/leak-scan.mjs 的偵測器，看不到內容的擋下。
-// - 私人字詞清單只由使用者建（D-002 第 6 點）：指令裡設、拿掉或印出 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，或碰清單的檔，一律擋下
+// - 私人字詞清單只由使用者建（D-002 第 6 點）：指令裡設、換掉、拿掉或印出 LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE，或碰清單的檔，一律擋下
 //   （規則在 word-list-rules.mjs）。
 // - 讀不懂輸入、拆不開的指令或檢查本身出錯時，一律擋下（安全用的 hook 不能靜靜放行）；拆不開的請 Claude 把指令改成拆得開的寫法。
 // 命中時 hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude。只用 Node 內建的模組。
