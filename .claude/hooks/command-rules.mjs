@@ -892,8 +892,10 @@ const STDIN_HIDDEN = selfFix(`gh 從標準輸入送出的文字裡有變數、�
 /**
  * gh 從標準輸入送出的文字：{ text } 是送出的內容，{ hidden } 是看不到時擋下的原因。
  * 有引號的 heredoc 照字送出；沒加引號的 heredoc、here-string 會展開；echo 的跳脫、printf 的格式只認最簡單的寫法（printf '%s\n' 文字）。
+ * 管線前面是一組指令時只知道最後一個；指令自己有 < 時，標準輸入是那個檔，不是 heredoc 或管線（最後一個重導向算數）：都當成看不到。
  */
 function ghStdin(command) {
+  if (command.stdinGroup || command.redirects.some((redirect) => redirect.op.startsWith('<'))) return { hidden: STDIN_UNKNOWN };
   if (command.stdin !== undefined) return command.stdinLive && liveHidden(command.stdin) ? { hidden: STDIN_HIDDEN } : { text: command.stdin };
   const from = command.stdinFrom;
   if (!from?.words?.length) return { hidden: STDIN_UNKNOWN };

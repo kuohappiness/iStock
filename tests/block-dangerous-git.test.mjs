@@ -164,6 +164,8 @@ const BLOCKED_BASH = [
   ["echo 'git push --force' | sh", 'force push'],
   ["printf 'git commit --no-verify -m x' | bash -", '--no-verify'],
   ["cat <<'EOF' | bash\ngit push -f\nEOF", 'force push'],
+  ["{ echo ok; echo 'git push --force'; } | bash", 'force push'],
+  ["( echo ok; echo 'git push --force' ) | sh", 'force push'],
   ["python3 <<'EOF'\nimport os\nos.system('git push --force')\nEOF", 'force push'],
   // 拆不開的指令一律擋，不再退回整串比對。
   ['echo "hello', '拆不開'],
@@ -519,6 +521,19 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['gh pr create --title "$2" --body x', '變數'],
     ['gh api repos/o/r/issues -f title=t -f body="$1"', '變數'],
     ['echo "$1" | gh pr comment 5 -F -', '變數'],
+    // 管線前面是一組指令：組裡每個指令都送進 gh，不是只有最後一個。gh 自己的 < 蓋過管線與 heredoc。
+    [j("{ echo '回報給 ", email, "'; echo 結尾; } | gh pr comment 5 -F -"), '標準輸入'],
+    [j("( echo '", email, "'; echo 結尾 ) | gh pr comment 5 -F -"), '標準輸入'],
+    ['{ cat leak.md; echo; echo 完; } | gh pr create --title t --body-file -', '標準輸入'],
+    ['{ cat leak.md; echo 完; } 2>/dev/null | gh pr comment 5 -F -', '標準輸入'],
+    ['for f in leak.md; do cat $f; echo ok; done | gh pr comment 5 -F -', '標準輸入'],
+    ['if true; then cat leak.md; echo ok; fi | gh pr comment 5 -F -', '標準輸入'],
+    ['case x in x) cat leak.md; echo ok;; esac | gh pr comment 5 -F -', '標準輸入'],
+    ['time { cat leak.md; echo ok; } | gh issue create --title t -F -', '標準輸入'],
+    ['{ cat leak.md; echo ok; } | gh api repos/o/r/issues/5/comments -F body=@-', '標準輸入'],
+    ['{ cat leak.md; echo ok; } | cat | gh pr comment 5 -F -', '標準輸入'],
+    ['echo 改好了 | gh pr comment 5 -F - < leak.md', '標準輸入'],
+    ["gh pr comment 5 -F - <<'EOF' < leak.md\n改好了\nEOF", '標準輸入'],
     // 讀標準輸入的檔名：和 - 一樣，看的是標準輸入。
     [j("gh pr comment 5 --body-file /dev/stdin <<'EOF'\n回報給 ", email, '\nEOF'), '會公開'],
     ['gh pr comment 5 --body-file /dev/stdin < leak.md', '標準輸入'],
@@ -556,6 +571,7 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     "printf '%s\\n' 改好了 | gh pr comment 5 -F -",
     "printf '改好了\\n' | gh pr comment 5 -F -",
     "cat <<'EOF' | gh pr comment 5 -F -\n$HOME 是字\nEOF",
+    'gh pr comment 5 -F clean.md < /dev/null',
   ];
   for (const command of allowed) {
     test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
