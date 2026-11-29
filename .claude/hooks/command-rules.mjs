@@ -337,11 +337,12 @@ const unknownText = (word) => word.includes(UNKNOWN) || /[$%]/.test(word);
 /**
  * 不會改到檔案內容的指令：gh 讀檔送出的同一段指令裡只有這些（加上不寫檔的重導向），hook 讀到的才一定是送出的內容。
  * 刪檔、建資料夾不改內容：檔不見了 gh 讀不到，不會送出別的東西。不在表裡的指令（直譯器、腳本、cp、tee…）都當成可能改檔。
+ * sort（-o）、uniq（第二個檔）會寫檔，不在表裡。
  */
 const KEEPS_FILES = new Set([
   'cd', 'pushd', 'popd', 'chdir', 'set-location', 'sl', 'push-location', 'pop-location', 'pwd', 'get-location',
   'echo', 'printf', 'write-output', 'write-host', 'true', 'false', ':', 'test', '[', '[[', 'sleep', 'start-sleep', 'wait',
-  'ls', 'dir', 'get-childitem', 'cat', 'type', 'get-content', 'head', 'tail', 'wc', 'grep', 'rg', 'sort', 'uniq', 'cut', 'tr', 'jq', 'less', 'more', 'which', 'where', 'get-command',
+  'ls', 'dir', 'get-childitem', 'cat', 'type', 'get-content', 'head', 'tail', 'wc', 'grep', 'rg', 'cut', 'tr', 'jq', 'less', 'more', 'which', 'where', 'get-command',
   'out-null', 'out-host', 'select-object', 'select-string', 'measure-object', 'format-list', 'format-table',
   'rm', 'del', 'erase', 'remove-item', 'unlink', 'rmdir', 'rd', 'mkdir', 'md',
   'export', 'declare', 'typeset', 'local', 'readonly', 'set', 'unset',
@@ -353,10 +354,14 @@ const GH_LOCAL_WRITES = new Set(['checkout', 'download', 'clone', 'sync']);
 /** 不寫檔的重導向目標：檔案描述子、/dev/null 這類。 */
 const NO_FILE = /^(\d+|-|\/dev\/(null|stdout|stderr)|\$null|nul)$/i;
 
-/** 這個指令會不會改到檔案的內容：寫檔的重導向，或不在 KEEPS_FILES 的程式。bash -c、eval 這類只是執行裡面的指令，裡面的指令另外算。 */
-function changesFiles(words, redirects) {
-  if (redirects.some((redirect) => redirect.op.includes('>') && !NO_FILE.test(redirect.target))) return true;
+/**
+ * 這個指令會不會改到檔案的內容：寫檔的重導向，或不在 KEEPS_FILES 的程式。bash -c、eval 這類只是執行裡面的指令，裡面的指令另外算。
+ * 帶路徑的程式（./test、bin/cat）是專案或別處的檔，不是表裡的那個指令，算可能改檔。
+ */
+function changesFiles(words, command) {
+  if (command.redirects.some((redirect) => redirect.op.includes('>') && !NO_FILE.test(redirect.target))) return true;
   if (!words.length) return false;
+  if (/[\\/]/.test(words[0])) return true;
   const program = programName(words[0]);
   const args = words.slice(1);
   if (KEEPS_FILES.has(program)) return false;
@@ -368,9 +373,11 @@ function changesFiles(words, redirects) {
   if (program === 'gh') return GH_LOCAL_WRITES.has(ghAction(words, 2));
   if (['eval', 'invoke-expression', 'iex'].includes(program)) return false;
   if (SHELLS.has(program)) {
-    // -c 的字串、從輸入讀的指令會拆開來一個一個看；執行腳本檔（bash x.sh）算可能改檔。
+    // -c 的字串、從輸入讀到看得到的指令（heredoc、echo … |）會拆開來一個一個看；
+    // 執行腳本檔（bash x.sh）、從看不到的輸入讀腳本（bash < x.sh、cat x.sh | bash、bash -s < x.sh）算可能改檔。
     const first = args.findIndex((word) => !word.startsWith('-') && !word.startsWith('+'));
-    return !args.slice(0, first < 0 ? args.length : first).some((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word)) && first >= 0;
+    if (args.slice(0, first < 0 ? args.length : first).some((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word))) return false;
+    return first >= 0 || stdinText(command) === undefined;
   }
   if (program === 'pwsh' || program === 'powershell') return !args.some((word) => /^-(c|co|com|comm|comma|comman|command|e|ec|en|enc|encodedcommand)$/i.test(word));
   if (program === 'cmd') return !args.some((word) => /^\/[ck]$/i.test(word));
@@ -752,7 +759,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   const chdirs = [];
   const via = new Set();
   let words = unwrap(command.words, assigns, nestedScripts, chdirs, via);
-  state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command.redirects) });
+  state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command) });
   // env -C 資料夾：只對這一個指令生效。
   for (const target of chdirs) {
     const cwd = joinDir(state.cwd, target);

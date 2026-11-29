@@ -500,6 +500,16 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['echo x > clean.md; gh api repos/o/r/issues/5/comments --input clean.md', '同一段指令'],
     ['cp other.md clean.md; gh api repos/o/r/issues/5/comments -F body=@clean.md', '同一段指令'],
     ["echo 'mutation { x }' > q.graphql; gh api graphql -F query=@q.graphql", '同一段指令'],
+    // 看起來只讀、其實會寫檔的寫法：sort -o、uniq 的第二個檔；帶路徑的程式（專案裡的 ./test）；shell 從看不到的輸入讀腳本。
+    ['sort -o clean.md other.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['sort --output=clean.md other.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['uniq other.md clean.md; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['./test && gh pr create --title t --body-file clean.md', '同一段指令'],
+    ['bash < gen.sh; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['cat gen.sh | bash; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['bash -s < gen.sh; gh pr comment 5 -F clean.md', '同一段指令'],
+    ['bash gen.sh && gh pr comment 5 -F clean.md', '同一段指令'],
+    ['git checkout main -- clean.md && gh pr comment 5 -F clean.md', '同一段指令'],
     // 標準輸入的文字會展開：沒加引號的 heredoc、here-string、echo "$X"、printf 的格式與跳脫。
     ['echo "$MSG" | gh pr comment 5 --body-file -', '標準輸入'],
     ['echo "$(cat leak.md)" | gh pr comment 5 --body-file -', '標準輸入'],
@@ -572,6 +582,8 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     "printf '改好了\\n' | gh pr comment 5 -F -",
     "cat <<'EOF' | gh pr comment 5 -F -\n$HOME 是字\nEOF",
     'gh pr comment 5 -F clean.md < /dev/null',
+    "bash <<'EOF'\necho 開始\nEOF\ngh pr comment 5 -F clean.md",
+    "bash -c 'echo 開始' && gh pr comment 5 -F clean.md",
   ];
   for (const command of allowed) {
     test(`放行：${command.replace(/\n/g, '\\n')}`, () => assert.deepEqual(problems(command, 'bash', dir), []));
