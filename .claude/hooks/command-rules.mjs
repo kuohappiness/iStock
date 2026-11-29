@@ -442,6 +442,10 @@ function inspectGhText(words, state, report) {
 function inspectGh(words, state, report) {
   const sub = words[1];
   const action = ghAction(words, 2);
+  // xargs 把輸入接成參數：送出的文字、子指令、gh api 的 -X 都可能從輸入來。看得出只讀的才放行。
+  if (state.fromXargs && !(sub !== 'api' && sub && action && (GH_READ.has(action) || GH_READ.has(sub)))) {
+    return report(selfFix('gh 經過 xargs 執行，參數從輸入來，看不到送出的內容，沒辦法做外流檢查：把參數直接寫出來，一次送一個'));
+  }
   if (sub === 'gist' && action && !['list', 'view', 'clone', '--help', '-h'].includes(action)) report(`不用 gh gist 建立或修改 gist${DIRECT}`);
   if (sub === 'release' && ['create', 'upload', 'edit'].includes(action)) report(`不用 gh release 上傳檔案${DIRECT}`);
   if (sub !== 'api') {
@@ -617,7 +621,7 @@ const PREFIX_WRAPPERS = {
 const SCRIPT_WRAPPERS = new Set(['su', 'sg', 'runuser', 'flock', 'script']);
 
 /** 去掉 sudo、env、nohup 這類只是轉手執行的前綴，回傳真正的指令；env -S、watch、su -c 的字串另外拆。 */
-function unwrap(words, assigns, nestedScripts, chdirs = []) {
+function unwrap(words, assigns, nestedScripts, chdirs = [], via = new Set()) {
   let list = words;
   for (let guard = 0; guard < 10 && list.length; guard++) {
     // sudo X=1 git …、env 之後的 X=1：轉手的指令也能帶變數設定，一樣檢查。
@@ -652,6 +656,7 @@ function unwrap(words, assigns, nestedScripts, chdirs = []) {
     } else if (name === 'stdbuf') {
       while (j < list.length && list[j].startsWith('-')) j += /^-[ioe]$/.test(list[j]) ? 2 : 1;
     } else if (name === 'xargs') {
+      via.add('xargs');
       while (j < list.length && list[j].startsWith('-')) j += /^(-[IinLPdEsa]|--(max-args|max-lines|max-procs|max-chars|delimiter|eof|arg-file|process-slot-var))$/.test(list[j]) ? 2 : 1;
     } else if (Object.hasOwn(PREFIX_WRAPPERS, name)) {
       const { value, skip = 0 } = PREFIX_WRAPPERS[name];
@@ -739,7 +744,8 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   const assigns = [...command.assigns];
   const nestedScripts = [];
   const chdirs = [];
-  let words = unwrap(command.words, assigns, nestedScripts, chdirs);
+  const via = new Set();
+  let words = unwrap(command.words, assigns, nestedScripts, chdirs, via);
   state.changes?.push({ command, program: words[0] === undefined ? '' : programName(words[0]), writes: changesFiles(words, command.redirects) });
   // env -C 資料夾：只對這一個指令生效。
   for (const target of chdirs) {
@@ -767,7 +773,7 @@ function inspect(command, shellState, depth, report, mode = 'bash') {
   inspectGitConfigWrites(program, args, command.redirects, report);
 
   if (program === 'git') return inspectGit(words, state, report, gitDir);
-  if (program === 'gh') return inspectGh(words, { ...state, command }, report);
+  if (program === 'gh') return inspectGh(words, { ...state, command, fromXargs: via.has('xargs') }, report);
   if (['curl', 'wget', 'http', 'https', 'xh', 'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) return inspectHttp(program, args, report);
   if (['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location', 'popd', 'pop-location'].includes(program)) {
     // popd、cd - 回到哪裡不追：之後的相對路徑當成不知道，已經走過的資料夾照樣會查。

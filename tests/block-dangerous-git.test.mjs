@@ -517,6 +517,11 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     ['gh pr comment 5 -F /proc/self/fd/0 < leak.md', '標準輸入'],
     ['gh api repos/o/r/issues/5/comments --input /dev/stdin < leak.json', '標準輸入'],
     ['gh api graphql -F query=@/dev/stdin < q.graphql', '標準輸入'],
+    // xargs 把輸入接成 gh 的參數：送出的文字、甚至子指令都從輸入來。
+    ["xargs -d '\\n' gh pr comment 5 --body < leak.md", 'xargs'],
+    ['xargs -I{} gh pr comment 5 --body {} < leak.md', 'xargs'],
+    ["echo 'comment 5 --body x' | xargs gh pr", 'xargs'],
+    ['echo repos/o/r/issues/5/comments | xargs gh api -f body=x', 'xargs'],
   ];
   for (const [command, keyword] of blocked) {
     test(`擋下：${command.replace(/\n/g, '\\n')}`, () => {
@@ -534,6 +539,7 @@ describe('block-dangerous-git：gh 送出的內容，hook 要看得到才放行'
     'echo 開始 && gh pr comment 5 -F clean.md',
     'gh api graphql -F query=@q.graphql',
     'gh pr comment 5 --body-file bom.md',
+    'echo 5 | xargs gh pr view',
     "gh pr comment 5 --body-file - <<'EOF'\n價格是 $5，變數寫成 $HOME 或 `pwd`\nEOF",
     'gh pr comment 5 --body-file - <<EOF\n沒有變數的內容\nEOF',
     'gh pr comment 5 --body-file - <<EOF\n跳脫的 \\$HOME\nEOF',
