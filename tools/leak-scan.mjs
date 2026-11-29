@@ -502,7 +502,8 @@ function parseObject(raw) {
     const match = line && /^\S+ (.*?) <([^>]*)>/.exec(line);
     return match ? { name: match[1], email: match[2] } : undefined;
   };
-  return { author: ident('author') ?? ident('tagger'), committer: ident('committer'), message: split < 0 ? '' : text.slice(split + 2) };
+  const object = /^object ([0-9a-f]+)$/.exec(headers.find((header) => header.startsWith('object ')) ?? '')?.[1];
+  return { author: ident('author') ?? ident('tagger'), committer: ident('committer'), message: split < 0 ? '' : text.slice(split + 2), object };
 }
 
 const refName = (ref) => ref.replace(/^refs\/(?:heads|tags|remotes)\//, '');
@@ -511,6 +512,7 @@ const refName = (ref) => ref.replace(/^refs\/(?:heads|tags|remotes)\//, '');
  * 掃 push 要送出去的東西：每個新的 commit 的訊息、作者、committer、新增與改到的檔與檔名，加上分支與標籤的名稱。
  * 新的 commit = 這次推的 commit 能走到、但遠端已知的分支走不到的。merge 進來的 commit 一樣算；
  * merge commit 本身比對第一個 parent，解衝突時加的內容也掃得到。
+ * 標籤一層一層往下看（標籤指到標籤），每層的訊息與 tagger 都掃；最後指到檔（blob）或資料夾（tree）時，掃那個檔或資料夾裡的每個檔。
  * @param {string} stdin git 給 pre-push 的 ref 清單
  * @returns {string[]} 擋下的原因
  */
@@ -526,12 +528,36 @@ export function scanPush({ remote, stdin, cwd, words }) {
       for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`分支或標籤名稱 ${ref}`, { ...finding, line: 0, softOk: false }));
     }
     const known = remoteOid && !ZERO.test(remoteOid) && hasObject(remoteOid, cwd) ? [remoteOid] : [];
-    if (git(['cat-file', '-t', localOid], { cwd }).toString().trim() === 'tag') {
-      const tag = parseObject(readObjects([localOid], cwd).get(localOid));
-      for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`標籤 ${localRef} 的訊息`, { ...finding, softOk: false }));
-      if (tag.author) problems.push(...checkIdent(tag.author.name, tag.author.email, { words }).map((finding) => describe(`標籤 ${localRef} 的 tagger`, finding)));
+    let oid = localOid;
+    let type = objectType(oid, cwd);
+    for (let depth = 0; type === 'tag'; depth++) {
+      if (depth > 20) { problems.push(`${localRef}：標籤一層包一層超過 20 層，不放行`); break; }
+      const tag = parseObject(readObjects([oid], cwd).get(oid));
+      const label = depth ? `${localRef} 裡第 ${depth + 1} 層的標籤` : `標籤 ${localRef}`;
+      for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`${label}的訊息`, { ...finding, softOk: false }));
+      if (tag.author) problems.push(...checkIdent(tag.author.name, tag.author.email, { words }).map((finding) => describe(`${label}的 tagger`, finding)));
+      if (!tag.object) { problems.push(`${label}讀不出指到哪個物件，不放行`); break; }
+      oid = tag.object;
+      type = objectType(oid, cwd);
     }
-    const commits = git(['rev-list', localOid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
+    if (type === 'tag') continue;
+    if (type === 'blob') {
+      const path = refName(remoteRef || localRef);
+      if (!files.has(`${path}\0${oid}`)) files.set(`${path}\0${oid}`, { path, oid, mode: '100644', label: `推到 ${remoteRef || localRef} 的檔` });
+      continue;
+    }
+    if (type === 'tree') {
+      const entries = git(['ls-tree', '-r', '-z', '--full-tree', oid], { cwd }).toString('utf8').split('\0').filter(Boolean);
+      for (const entry of entries) {
+        const tab = entry.indexOf('\t');
+        const [mode, , blob] = entry.slice(0, tab).split(' ');
+        const path = entry.slice(tab + 1);
+        if (!files.has(`${path}\0${blob}`)) files.set(`${path}\0${blob}`, { path, oid: blob, mode, label: `推到 ${remoteRef || localRef} 的資料夾裡的 ${path}` });
+      }
+      continue;
+    }
+    if (type !== 'commit') { problems.push(`${localRef} 指到的物件類型是 ${type || '不知道'}，不放行`); continue; }
+    const commits = git(['rev-list', oid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
     const raws = readObjects(commits, cwd);
     for (const commit of commits) {
       const short = commit.slice(0, 7);
@@ -549,7 +575,7 @@ export function scanPush({ remote, stdin, cwd, words }) {
         const [, mode, , oid, status] = fields[at].replace(/^:/, '').split(' ');
         if (!status || status.startsWith('D')) continue;
         const key = `${fields[at + 1]}\0${oid}`;
-        if (!files.has(key)) files.set(key, { path: fields[at + 1], oid, mode, commit: short });
+        if (!files.has(key)) files.set(key, { path: fields[at + 1], oid, mode, label: `commit ${short} 的 ${fields[at + 1]}` });
       }
     }
   }
@@ -557,9 +583,12 @@ export function scanPush({ remote, stdin, cwd, words }) {
   for (const file of files.values()) {
     if (file.mode === '160000') continue;
     const { findings } = checkFile({ path: file.path, bytes: blobs.get(file.oid) ?? Buffer.alloc(0), mode: file.mode, words });
-    problems.push(...findings.map((finding) => describe(`commit ${file.commit} 的 ${file.path}`, finding)));
+    problems.push(...findings.map((finding) => describe(file.label, finding)));
   }
   return problems;
+}
+function objectType(oid, cwd) {
+  try { return git(['cat-file', '-t', oid], { cwd }).toString().trim(); } catch { return ''; }
 }
 function hasObject(oid, cwd) {
   try { git(['cat-file', '-e', oid], { cwd }); return true; } catch { return false; }

@@ -395,6 +395,27 @@ describe('git hook', () => {
     repo.ok(['tag', '-a', 'v1', '-m', j('release by ', '王小', '明')]);
     assert.notEqual(repo.run(['push', 'origin', 'v1']).status, 0);
   });
+  test('pre-push：標籤或 ref 直接指到檔、資料夾，或標籤指到標籤，也掃', () => {
+    const repo = makeRepo();
+    repo.write('leak.md', j('寫給 someone', '@', 'gmail.com\n'));
+    const blob = repo.ok(['hash-object', '-w', 'leak.md']).stdout.trim();
+    // 資料夾：把檔放進暫存區做出 tree，不 commit（git add 不跑 pre-commit），再拿出來。
+    repo.ok(['add', '-f', 'leak.md']);
+    const tree = repo.ok(['write-tree']).stdout.trim();
+    repo.ok(['rm', '-q', '--cached', 'leak.md']);
+    repo.ok(['tag', 'blob-tag', blob]);
+    repo.ok(['tag', 'tree-tag', tree]);
+    repo.ok(['tag', '-a', 'annotated-blob', '-m', 'ok', blob]);
+    repo.ok(['tag', '-a', 'inner', '-m', j('release by ', '王小', '明')]);
+    repo.ok(['tag', '-a', 'outer', '-m', 'ok', 'inner']);
+    const cases = [[`${blob}:refs/blobs/x`, /refs\/blobs\/x/], ['blob-tag', /blob-tag/], ['tree-tag', /leak\.md:1/], ['annotated-blob', /annotated-blob/], ['outer', /標籤/]];
+    for (const [ref, where] of cases) {
+      const result = repo.run(['push', 'origin', ref]);
+      assert.notEqual(result.status, 0, ref);
+      assert.match(result.stderr, /外流檢查沒通過/, `${ref}：${result.stderr}`);
+      assert.match(result.stderr, where, ref);
+    }
+  });
   test('pre-push：乾淨的 commit 放行，遠端已有的不重掃', () => {
     const repo = makeRepo();
     assert.equal(repo.commit('a.md', 'a\n').status, 0);
