@@ -40,6 +40,8 @@ const RULES = {
 };
 const SOFT_NOTE = '確定不是外流的話，在同一行寫 leak-ok: 理由（Markdown、commit 訊息、分支名稱與 PR 文字不接受）';
 
+/** 雲端私人字詞清單的值的開頭（v1:<金鑰>:），格式見 hashWordList。 */
+const WORDS_VALUE = /(?<![A-Za-z0-9_-])v1:[A-Za-z0-9_-]{22}:/g;
 /** 有固定開頭的廠商金鑰。 */
 const VENDOR = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/,
@@ -198,6 +200,8 @@ function scanLine(line, { path, words }) {
     for (const col of words.find(line)) hit('private-word', col - 1);
     if (words.key && line.includes(words.key)) hit('words-key', line.indexOf(words.key));
   }
+  // 清單的值帶著金鑰，拿到整串的人可以猜字驗證，和清單本身一樣不能外流：照格式擋，沒載入清單時也擋。
+  for (const match of line.matchAll(WORDS_VALUE)) hit('words-key', match.index);
   return hits;
 }
 

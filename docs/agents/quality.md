@@ -30,7 +30,7 @@
   - `.githooks/pre-commit` 與 `pre-merge-commit`：`node tools/check.mjs --staged`，只看暫存區裡這次改到的檔。
   - `.githooks/commit-msg`：commit 訊息、作者與 committer 的信箱（只准 noreply）、分支名稱。
   - `.githooks/pre-push`：這次要推的每個 commit 的檔、檔名、訊息、作者、分支與標籤名稱；先加後刪的內容與 merge 進來的 commit 一樣掃。
-  - 私人字詞清單：使用者的電腦放 `.local/private-words.txt`，雲端是環境變數 `LEAK_SCAN_WORDS`（用 `tools/private-words.html` 產生）。只有使用者能建；`node tools/leak-scan.mjs --words-status` 看找不找得到。
+  - 私人字詞清單：使用者的電腦放 `.local/private-words.txt`，雲端是環境變數 `LEAK_SCAN_WORDS`（用 `tools/private-words.html` 產生）。只有使用者能建；`node tools/leak-scan.mjs --words-status` 看找不找得到。環境變數的值帶著算雜湊的金鑰，拿到整串就能猜字驗證，要當密碼看：偵測器照格式（`v1:` 加 22 個字的金鑰）擋下，不進檔案、commit 訊息與 PR 文字。
   - 擋錯了的軟規則，在程式檔的同一行寫 `leak-ok: 理由` 放行；Markdown、commit 訊息、分支名稱與 PR 文字不接受，改寫法。
 - CI（`.github/workflows/check.yml`）：只在 push 跑；`check` 跑上面的檢查與測試，`hook-fuzz` 跑 Claude 的 hook 的差異測試（見〈Claude 的 hook〉）；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。
 - `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。

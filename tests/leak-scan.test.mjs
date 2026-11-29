@@ -184,6 +184,16 @@ describe('私人字詞', () => {
     const own = cloud(value).matcher;
     assert.ok(scanText(value.split(':')[1], { words: own }).some((finding) => finding.rule === 'words-key'));
   });
+  test('清單的值照格式就擋：沒載入清單、或用的是電腦上的明文清單時也擋', () => {
+    const value = hashWordList(words);
+    for (const options of [{}, { words: matcher }, { kind: 'message' }]) {
+      for (const text of [value, `LEAK_SCAN_WORDS=${value}`, `值：${value}。`, hashWordList([])]) {
+        assert.ok(scanText(text, options).some((finding) => finding.rule === 'words-key'), text);
+      }
+    }
+    // 說明格式的文字不擋。
+    assert.deepEqual(scanText('值的格式是 v1:<金鑰>:<字數>.<雜湊>', { path: 'a.md' }), []);
+  });
   test('空清單：什麼都不擋，但算是有清單', () => {
     const loaded = cloud(hashWordList([]));
     assert.equal(loaded.matcher.size, 0);
