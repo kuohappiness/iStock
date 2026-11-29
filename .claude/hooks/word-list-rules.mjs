@@ -81,8 +81,8 @@ function someExpansion(word, mode, test) {
   if (mode !== 'bash') return test(word);
   let count = 0;
   for (const text of expansions(word)) {
+    if (++count > MAX_BRACES) return undefined;
     if (test(text)) return true;
-    if (++count >= MAX_BRACES) return undefined;
   }
   return false;
 }

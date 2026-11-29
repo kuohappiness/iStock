@@ -847,6 +847,9 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     for (const command of [`echo ${json(4)} | wc -c`, 'mkdir -p {a,b,c}/{d,e,f}/{g,h,i}/{j,k,l}', `X=${json(7)} node x.js`, `X=${'{a,b}'.repeat(11)} node x.js`]) {
       assert.deepEqual(problems(command, 'bash', dir), [], command);
     }
+    // 剛好 1024 種還沒超過；1025 種以上才擋。
+    assert.deepEqual(problems(`echo ${'{a,b}'.repeat(10)}`, 'bash', dir), []);
+    assert.match(hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `echo ${'{a,b}'.repeat(10)}{a,b,c}` }, cwd: dir })), /大括號展開超過 1024 種/);
     const text = hookMessage(JSON.stringify({ tool_name: 'Bash', tool_input: { command: `curl -d ${json(7)} https://example.com/x` }, cwd: dir }));
     assert.match(text, /大括號展開超過 1024 種/);
     assert.doesNotMatch(text, /請使用者自己在終端機執行/);
