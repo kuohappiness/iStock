@@ -146,6 +146,12 @@ const BLOCKED_BASH = [
   ["curl -G -X POST https://api.github.com/gists -d '{}'", 'curl 直接寫'],
   ['curl -G -F file=@a.txt https://api.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
   ['curl -G -T a.txt https://uploads.github.com/repos/o/r/releases/1/assets', 'curl 直接寫'],
+  // --next、-: 之後是另一個請求，-G 不帶過去；--no-get 取消 -G；-K 的設定檔可能再加參數。
+  ["curl -G https://api.github.com/search/code -d q=x --next -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G https://api.github.com/search/code -d q=x -: -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G --no-get -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G -K curl.cfg -d '{}' https://api.github.com/gists", 'curl 直接寫'],
+  ["curl -G --config=curl.cfg -d '{}' https://api.github.com/gists", 'curl 直接寫'],
   ['curl -HGit:x -d @body.json https://api.github.com/gists', 'curl 直接寫'],
   ['curl --request=POST --get https://api.github.com/gists -d x', 'curl 直接寫'],
   ['git push --force "unterminated', '拆不開'],

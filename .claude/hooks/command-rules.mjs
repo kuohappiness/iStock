@@ -522,7 +522,9 @@ function inspectHttp(program, args, report) {
   if (!args.some((word) => /(^|[/.@\s])(api|uploads)\.github\.com\b/i.test(word))) return;
   let writes = false;
   // curl -G（--get）把 -d 的資料接在網址後面送 GET，只讀。只認單獨的 -G，或只由不帶值的短參數併成的（-sG）：-HGit… 是 -H 的值。
-  const get = program === 'curl' && args.some((word) => word === '--get' || /^-[sSLfvikGNgjlnqR]*G[sSLfvikGNgjlnqR]*$/.test(word));
+  // --next、-: 之後是另一個請求，-G 不帶過去；--no-get 取消 -G；-K（--config）的設定檔可能再加參數：有這些時不算只讀。
+  const get = program === 'curl' && args.some((word) => word === '--get' || /^-[sSLfvikGNgjlnqR]*G[sSLfvikGNgjlnqR]*$/.test(word))
+    && !args.some((word) => /^(--next|-:|--no-get|--config(=.*)?)$/.test(word) || /^-[A-Za-z]*K/.test(word));
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
     const lower = word.toLowerCase();
