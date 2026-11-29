@@ -780,7 +780,8 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     const PLACES = [
       ['unset F', GONE, 'index'], ['env -u F git commit -m x', GONE], ['export -n F', GONE], ['read F <<< v', LIST, 'index'],
       ['printf -v F v', LIST, 'index'], ['for F in v; do :; done', LIST], ['env F=v git commit -m x', LIST], ['export F=v', LIST],
-      ['declare F=v', LIST, 'index'], ['printenv F', SHOWN, 'secret'], ['declare -p F', SHOWN, 'secret'],
+      ['declare F=v', LIST, 'index'], ['declare -n r=F', LIST, 'index'], ['declare -i n=F', LIST, 'index'], ['printenv F', SHOWN, 'secret'],
+      ['declare -p F', SHOWN, 'secret'],
     ];
     const missed = [];
     for (const name of ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE']) {

@@ -322,8 +322,8 @@ export function builtinProblem(program, args, mode) {
     // export -n、declare +x、local 不帶值：子程式就看不到；declare -p 名稱：印出值（CLAUDE_CODE_REMOTE 的值只是 true，不算）。
     // 帶 = 的設定由呼叫端擋。
     const bare = names.filter((word) => !word.includes('='));
-    // declare -n r=名稱：r 變成它的別名；declare -i n=名稱：值當成算式算，錯誤訊息印出它的值。
-    if (/[ni]/.test(options) && names.some((word) => word.includes('=') && isNamed(word.slice(word.indexOf('=') + 1)))) return WORD_LIST;
+    // declare -n r=名稱：r 變成它的別名；declare -i n=名稱：值當成算式算，錯誤訊息印出它的值。值也先展開大括號（r={a,名稱}）。
+    if (/[ni]/.test(options) && names.some((word) => word.includes('=') && isWordsVar(word.slice(word.indexOf('=') + 1), mode))) return WORD_LIST;
     if (/p/.test(options) && bare.some((word) => isWordsVar(word, mode, SECRET_VAR))) return WORD_ENV_SHOWN;
     if (!/p/.test(options) && bare.some((word) => isWordsVar(word, mode))) return WORD_ENV_GONE;
     // 不寫名稱：列出變數與值（export、export -p、declare、declare -x、typeset -p）；declare -f、-F 只列函式。
