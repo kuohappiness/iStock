@@ -34,7 +34,7 @@ const RULES = {
   'private-word': { soft: false, what: '有私人字詞清單裡的字', fix: '拿掉那個字（清單在使用者電腦的 .local/private-words.txt 或雲端環境變數，這裡不印出那個字）' },
   'words-key': { soft: false, what: '有私人字詞清單的值', fix: '拿掉；環境變數的值不寫進任何檔案或訊息' },
   'home-path': { soft: true, what: '有帶使用者名稱的本機路徑', fix: '改成相對路徑，或用 <使用者> 這類佔位符' },
-  'machine-name': { soft: true, what: '有電腦或裝置的名稱', fix: '拿掉，或改成「使用者的 iPhone」這類說法' },
+  'machine-name': { soft: true, what: '有電腦或裝置的名稱', fix: '拿掉人名，或改成「使用者的 iPhone」這類說法；不是人名時（例如「看盤用的」接裝置），把裝置名稱寫在前面，像「iPad 看盤時」' },
   server: { soft: true, what: '有伺服器位址（WebSocket 網址、IP 或私人網路的網域）', fix: '伺服器位址執行時才輸入；文件與測試用 localhost 或 example.com' },
   'assigned-secret': { soft: true, what: '看起來是寫死的金鑰或密碼', fix: '改從環境變數讀；只是範例的話換成 <佔位符>' },
   entropy: { soft: true, what: '有一段看起來很亂的長字串，可能是金鑰', fix: '金鑰改從環境變數讀' },
@@ -103,7 +103,8 @@ const GENERIC_OWNERS_ZH = ['使用者', '用戶', '自己', '某某', '你', '�
   '不同', '一樣', '同樣', '其他', '其它', '原本', '一般', '預設', '手上', '這支', '那支', '這台', '那台', '每支', '每台', '最新', '全新', '較新', '最舊', '較舊', '二手', '一點'];
 /**
  * 「某某的iPhone」的某某是不是人名：一般的稱呼與形容詞不算；只有一個字（新的iPhone、舊的iPad）也不算。
- * 「的」後面有空白不是 iOS 預設的寫法，一般文章也常這樣寫（「舊一點的 iPad」）：前面整段漢字只有 2 到 4 個字時才算名字。
+ * iOS 預設的裝置名稱「的」後面有沒有空白還沒查證（待驗證），兩種寫法都擋。有空白的寫法一般文章也常用（「舊一點的 iPad」）：
+ * 前面整段漢字只有 2 到 4 個字時才算名字；剛好 2 到 4 個字的一般說法（例如「看盤用的」接 iPad）會誤擋，見 docs/backlog.md〈已知的限制〉。
  */
 function ownerIsName(line, match) {
   const owner = [...match[1]];
