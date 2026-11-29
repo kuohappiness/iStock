@@ -28,6 +28,36 @@
 - `node tools/check.mjs`：提交前與 CI 都跑。查金鑰、還沒填的空格、連到不存在的檔、git hook 的執行權限。不用安裝套件，Node 20 以上直接跑。
 - 提交前：`.githooks/pre-commit` 跑 `node tools/check.mjs --staged`，只看暫存區。
 - CI（`.github/workflows/check.yml`）：只在 push 跑；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。
+- `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。
+- Claude 的 hook（`.claude/settings.json`）：見下一節〈Claude 的 hook〉。
+
+## Claude 的 hook
+
+[D-002](../decisions/D-002.md) 第 2、3 點。進入點是 `.claude/hooks/block-dangerous-git.mjs`（Bash、PowerShell）與 `guard-tools.mjs`（GitHub 的 MCP 工具、改檔工具），規則在 `command-rules.mjs`、`tool-rules.mjs`，指令的拆法在 `shell-words.mjs`，進入點共用的執行與出錯處理在 `hook-entry.mjs`。
+
+- **擋什麼**：D-002 第 2、3 點，加上〈底線〉裡做了改不回來的幾條：force push、`git add -A`、`commit -a`、`reset --hard`、`clean -f`、`stash`、一次還原整個資料夾、`push --mirror` 與 `--prune`、`git am`。後面這幾條不是多餘的：同一個資料夾可能有好幾個 AI session 同時工作，別人沒提交的修改丟了就找不回來；`git am` 做出的 commit 不跑 pre-commit。
+- **commit、merge、pull、push 之前**：這段指令走過的每個資料夾（hook 收到的資料夾、每個 `cd` 的目的地、`-C`）都查 `core.hooksPath` 與 hook 的執行權限。括號、管線、`if` 裡的 `cd` 不一定生效，就每個可能的位置都查。擋下的訊息寫出是哪個 repo（家目錄寫成 `~`）。
+- **看不出內容就擋**：`gh api` 寫入時，網址、`-X` 或 graphql 的查詢是變數或指令替換，看不出寫到哪裡、寫什麼，就擋下（不是寫檔的寫入也一樣），請 Claude 把它直接寫出來。
+- **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效。
+- **專案討論串的雲端 session**：專案資料夾是 repo 的上一層，讀不到 repo 的 `.claude/settings.json`；`cloud-setup.mjs` 在 setup script 與每次 session 開場時，把 hook 抄進 `~/.claude/settings.json`。抄過去的只在專案資料夾就是這個 repo 時跳過。抄過去的指令跑的是工作樹裡的 hook 檔，工作樹切到哪個 commit 就照那個 commit 的規則：切到這些 hook 合併前的 `main`，Bash 走的是舊版、比較鬆的規則；改檔與 GitHub 工具找不到 `guard-tools.mjs`，以 exit 1 結束而被 `onFailure` 擋下，訊息是「failed; blocking because onFailure is "block"」。用 Bash 切回有 hook 的分支就好。工作樹裡連 Bash 的 hook 檔都沒有時，所有工具都被擋，Claude 自己切不回來，只能開一個新的 session。
+- **改了 hook 的設定之後**：合併後在新的雲端 session 看一次 `~/.claude/settings.json` 的副本是新的，再用一個不會造成影響、應該被擋的呼叫試一次（例如寫一個暫存資料夾裡 `.git/` 底下的檔）。
+- **改了規則之後**：除了 `node --test`，再跑 `node tools/hook-fuzz/bash-diff.mjs`（把危險的 git 指令包進各種 bash 寫法，用真的 bash 跑，約 10 秒）與 `node tools/hook-fuzz/git-diff.mjs`（commit、push 的參數用真的 git 跑，約 40 秒）。兩支都 exit 0 才算過，也就是扣掉〈已知的限制〉後漏擋 0。看到新的漏擋：修好，或寫進〈已知的限制〉並加進 `bash-diff.mjs` 的 `KNOWN`。
+- **看不到的寫法**：記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+
+### 平台事實
+
+| 事實 | 探針 | 環境 | 結果 |
+|---|---|---|---|
+| exit 2 擋得下改檔工具 | Write 一個暫存資料夾裡 `.git/` 底下的檔 | 雲端，Claude Code 2.1.332 | 擋下，訊息回給 Claude |
+| exit 2 擋得下 MCP 工具 | `mcp__github__push_files` 寫一個不在權限內的 repo（沒有 hook 時 GitHub 也會拒絕，所以要看到 hook 的訊息才算數） | 同上 | 擋下，回的是 hook 的訊息「已擋下：不用 GitHub 工具 push_files 直接在 GitHub 上寫檔…」 |
+| `onFailure: "block"`：hook 以 exit 1 結束也擋 | 暫時加一個 matcher 是 Glob、指令是 `exit 1` 的 hook，再呼叫 Glob；對照組是同一個 hook 不加 `onFailure` | 同上 | 加了：擋下（「failed; blocking because onFailure is "block"」）；沒加：照常執行 |
+| session 中途改了 `~/.claude/settings.json` 的 hook，下一個工具呼叫就生效 | 上一列的探針依序：不加 `onFailure` 時 Glob 照常執行 → 同一個 session 裡改成加上 `onFailure` 後擋下 → 拿掉那個 hook 後又照常執行 | 同上 | 生效 |
+| hook 對子代理的工具呼叫也生效 | 獨立查核的子代理 Write 暫存資料夾裡 `.git/` 底下的檔 | 同上 | 擋下 |
+| 從符號連結、含空白與中文的路徑執行一樣會檢查；規則壞掉時擋下 | `tests/hook-entry.test.mjs` | Linux，Node 22 | 通過 |
+| hook 逾時也擋（`onFailure`） | 暫時加一個 matcher 是 Glob、指令是 `sleep 5`、`timeout` 1 秒的 hook，再呼叫 Glob；對照組是同一個 hook 不加 `onFailure` | 雲端，Claude Code 2.1.332 | 加了：擋下（「timed out; blocking because onFailure is "block"」）；沒加：照常執行 |
+| 用寫暫存檔再改名的方式改 `~/.claude/settings.json`（`cloud-setup.mjs` 的寫法），執行中的 session 也讀得到 | 用改名的方式加上一個 matcher 是 Glob、指令是 `exit 2` 的 hook，呼叫 Glob；再用改名的方式拿掉，連續呼叫兩次 | 同上 | 加上後下一個呼叫就擋下；拿掉後第一個呼叫還被擋，第二個才照常執行（最多晚一個呼叫） |
+| 使用者設定裡的 SessionStart 複本，新 session 開場或接續時真的會跑並重抄 | 新開一個雲端 session，看 `~/.claude/settings.json` 的修改時間與內容 | — | 待驗：要在新 session 看 |
+| 使用者的 Windows 電腦、PowerShell 工具、2.1.295 以前的 Claude Code（`onFailure` 的版本要求出自 Claude Code 的 [hooks 文件](https://code.claude.com/docs/en/hooks)） | — | — | 待驗 |
 
 ## 規格來源
 
