@@ -113,6 +113,10 @@ const BLOCKED_BASH = [
   ['cd /tmp && git push --force', 'force push'],
   ['sudo git push --force', 'force push'],
   ['env FOO=1 git push -f', 'force push'],
+  // env 併在一起的短參數：-u、-C 的值接在後面，或是下一個字。
+  ['env -iu X git push -f', 'force push'],
+  ['env -uX git push -f', 'force push'],
+  ['env -vC /tmp git push -f', 'force push'],
   ['nohup git push -f &', 'force push'],
   ['timeout 10 git push -f', 'force push'],
   ['command git push -f', 'force push'],
