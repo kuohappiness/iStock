@@ -2,12 +2,12 @@
 // - GitHub 的 MCP 工具直接在 GitHub 上建 commit（create_or_update_file、push_files、delete_file 等），不經過 git 的提交前檢查，
 //   repo 是公開的，寫上去就公開：一律擋下，檔案只經過 git 提交。
 // - 其他會寫的 GitHub MCP 工具送出的文字（PR、issue、留言的標題與內文、分支名稱）不經過 git hook、一送出就公開：
-//   一樣過 tools/leak-scan.mjs 的偵測器。缺私人字詞清單時照 leak-scan.mjs 的 MISSING_WORDS_BLOCK 決定擋不擋。
+//   一樣過 tools/leak-scan.mjs 的偵測器。缺私人字詞清單時擋下（D-002 第 6 點）。
 // - Edit、Write、NotebookEdit 改 .git 資料夾裡的檔（例如 .git/config 的 core.hooksPath）會關掉提交前的檢查：擋下。
 // - 私人字詞清單（.local/private-words.txt）只由使用者建、使用者改：AI 用改檔工具寫它一律擋下，免得拿空清單代替。
 // matcher 是不錨定的正規式，可能多比對到別的工具；這裡再判斷一次，不相干的直接放行。
 // 讀不懂輸入或檢查本身出錯時擋下，不放行（hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude）。只用 Node 內建的模組。
-import { MISSING_WORDS_BLOCK, describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
+import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 
 const HOOKS = '：提交前的檢查沒通過就修到通過，跳過或關掉它，等於讓金鑰、個人資訊直接進公開的 repo';
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -53,7 +53,7 @@ export function findProblems(input, { words = () => loadWords({ root: process.en
     return problems;
   }
   const loaded = words();
-  if (!loaded.matcher && (loaded.error || MISSING_WORDS_BLOCK)) return [wordsProblem(loaded)];
+  if (!loaded.matcher) return [wordsProblem(loaded)];
   for (const [field, text] of strings(toolInput)) {
     for (const finding of scanText(text, { kind: 'message', words: loaded.matcher })) {
       problems.push(`寫上 GitHub 的文字會公開，${describe(`${match[2]} 的 ${field}`, { ...finding, softOk: false })}`);

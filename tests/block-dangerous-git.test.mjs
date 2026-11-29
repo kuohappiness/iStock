@@ -463,6 +463,12 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     const found = problems(j('gh issue comment 5 -b "謝謝王', '小明"'), 'bash', dir);
     assert.equal(found.join('\n').includes(j('王小', '明')), false);
   });
+  test('缺清單：gh 送文字時擋下（D-002 第 6 點）', () => {
+    const missing = () => loadWords({ root: dir, env: { CLAUDE_CODE_REMOTE: 'true' } });
+    const found = findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: missing });
+    assert.equal(found.length, 1);
+    assert.match(found[0], /找不到私人字詞清單，先不放行/);
+  });
   test('清單格式不對：gh 送文字時擋下', () => {
     const broken = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
     assert.notDeepEqual(findProblems('gh pr comment 5 -b ok', { cwd: dir, repoCheck: noRepoCheck, words: broken }), []);

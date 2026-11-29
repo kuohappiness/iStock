@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { MISSING_WORDS_BLOCK, describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
+import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 
 const SHARED = '。同一個資料夾可能有其他 AI session 正在工作';
@@ -404,7 +404,7 @@ const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{0-9@*]|%[A-Za
  */
 function inspectGhText(words, state, report) {
   const loaded = state.words();
-  if (!loaded.matcher && (loaded.error || MISSING_WORDS_BLOCK)) return report(wordsProblem(loaded));
+  if (!loaded.matcher) return report(wordsProblem(loaded));
   const api = words[1] === 'api';
   const textFlags = api ? GH_API_TEXT_FLAGS : GH_TEXT_FLAGS;
   const takes = (name) => textFlags.has(name) || GH_FILE_FLAGS.has(name);

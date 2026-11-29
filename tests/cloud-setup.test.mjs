@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MISSING_WORDS_BLOCK } from '../tools/leak-scan.mjs';
 
 const CLAUDE_DIR = fileURLToPath(new URL('../.claude', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'cloud-setup-'));
@@ -29,7 +28,7 @@ const userSettings = ({ home }) => JSON.parse(readFileSync(join(home, '.claude',
 const commands = (settings) => Object.values(settings.hooks ?? {}).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
 
 describe('cloud-setup：開場說私人字詞清單的狀態', () => {
-  test('找不到清單：還沒打開「缺清單就擋」時只提醒，打開之後才說不放行', () => {
+  test('找不到清單：說先不放行（D-002 第 6 點）', () => {
     const dirs = setup('words-missing');
     mkdirSync(join(dirs.repo, 'tools'));
     cpSync(fileURLToPath(new URL('../tools/leak-scan.mjs', import.meta.url)), join(dirs.repo, 'tools', 'leak-scan.mjs'));
@@ -38,8 +37,8 @@ describe('cloud-setup：開場說私人字詞清單的狀態', () => {
     });
     assert.equal(result.status, 0, result.stderr);
     const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
-    assert.match(context, MISSING_WORDS_BLOCK ? /先不放行/ : /沒有比對私人字詞/);
-    if (!MISSING_WORDS_BLOCK) assert.doesNotMatch(context, /先不放行/);
+    assert.match(context, /找不到私人字詞清單，先不放行/);
+    assert.doesNotMatch(context, /沒有比對私人字詞/);
   });
 });
 

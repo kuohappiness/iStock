@@ -35,9 +35,11 @@ describe('直接執行', () => {
     symlinkSync(REPO, link);
     const message = join(dir, 'msg.txt');
     writeFileSync(message, j('回報給 someone', '@', 'gmail.com\n'));
-    // commit-msg 也查作者：CI 的機器沒有設 git 的使用者，這裡給一個 noreply 的，讓擋下的原因只有訊息裡的 email。
+    // commit-msg 也查作者與私人字詞清單：CI 的機器沒有設 git 的使用者、也沒有清單，這裡給一個 noreply 的作者與一份空的清單，
+    // 讓擋下的原因只有訊息裡的 email。
     const noreply = j('noreply', '@', 'anthropic.com');
-    const env = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: noreply, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: noreply };
+    const env = { ...process.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]),
+      GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: noreply, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: noreply };
     const run = spawnSync(process.execPath, [join(link, 'tools', 'leak-scan.mjs'), '--commit-msg', message], { cwd: link, encoding: 'utf8', env });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /外流檢查沒通過/);
@@ -500,5 +502,51 @@ describe('git hook', () => {
     repo.ok(['switch', '-q', 'main']);
     repo.commit('a.md', 'a\n');
     assert.notEqual(repo.run(['merge', '-q', '--no-edit', 'side']).status, 0);
+  });
+});
+
+// 每個找私人字詞清單的地方都測：commit-msg 與 pre-push（leak-scan.mjs）、pre-commit（check.mjs --staged）；
+// gh、GitHub 工具與 session 開場的測試在 block-dangerous-git、guard-tools、cloud-setup 的測試檔。
+describe('缺私人字詞清單就擋（D-002 第 6 點）', () => {
+  const MISSING = /找不到私人字詞清單，先不放行/;
+  test('pre-commit：擋下', () => {
+    const repo = makeRepo({ words: null });
+    const result = repo.commit('a.md', 'a\n');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /檢查沒通過（暫存區）[\s\S]*找不到私人字詞清單/);
+  });
+  test('commit-msg：擋下', () => {
+    const repo = makeRepo({ words: null });
+    repo.write('msg.txt', 'fix: plain message\n');
+    const result = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--commit-msg', 'msg.txt'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, MISSING);
+  });
+  test('pre-push：擋下', () => {
+    const repo = makeRepo({ words: null });
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'x']);
+    const result = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, MISSING);
+  });
+  test('雲端：工作樹裡有清單檔、沒有環境變數，一樣擋', () => {
+    const repo = makeRepo();
+    repo.write('a.md', 'a\n');
+    repo.ok(['add', 'a.md']);
+    const result = repo.run(['commit', '-q', '-m', 'x'], { env: { ...repo.env, CLAUDE_CODE_REMOTE: 'true' } });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, MISSING);
+  });
+  test('看整個 repo（CI 沒有清單）：不擋，只說沒比對私人字詞', () => {
+    const repo = makeRepo({ words: null });
+    const result = spawnSync(process.execPath, ['tools/check.mjs'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /沒有私人字詞清單，私人字詞沒有比對/);
+  });
+  test('--words-status：找不到時 exit 1', () => {
+    const repo = makeRepo({ words: null });
+    const result = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--words-status'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, MISSING);
   });
 });
