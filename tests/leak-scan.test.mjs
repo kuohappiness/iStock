@@ -7,11 +7,12 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkFile, checkIdent, checkPath, hashWordList, loadWords, parseWordList, scanText } from '../tools/leak-scan.mjs';
 
 const j = (...parts) => parts.join('');
 const rules = (text, options) => [...new Set(scanText(text, { path: 'src/a.mjs', ...options }).map((finding) => finding.rule))];
-const REPO = new URL('..', import.meta.url).pathname;
+const REPO = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), 'leak-scan-'));
