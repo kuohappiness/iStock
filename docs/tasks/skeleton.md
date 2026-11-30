@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：第 1 段（套件的骨架、標準資料模型、模擬行情）；開工時先做第 0 段剩下的合併後核對（新的雲端 session）｜等誰：AI
+狀態：實作中｜下一步：第 1 段的 PR 等使用者同意合併（有程式，合併前問）；之後第 2 段（裝置探針）｜等誰：使用者
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -709,11 +709,12 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | Node 往上層資料夾找套件：根目錄裝的套件，沒列在模組自己 `package.json` 的也引用得到 | `modules/m/a.ts` 引用只放在根目錄 `node_modules` 的套件 | 雲端 Linux，Node 26.13.1（2026-11-30） | 引用得到：邊界檢查要自己比對（第 1 段） |
 | `node:sqlite` 的 WAL、內建的 `backup()`、背景執行緒裡的唯讀連線 | 寫 1 萬列、備份、`integrity_check`、Worker 裡開唯讀連線讀 | 雲端 Linux，Node 26.13.1（2026-11-30） | 通過；讀寫都是同步的，所以都放背景執行緒（第 3 段）；Windows 待驗（1-9） |
 | Node 26 不再附 corepack | 看 `node-v26.13.1-linux-x64/bin` | 雲端（2026-11-30） | 只有 `node`、`npm`、`npx`：pnpm 要另外裝 |
-| pnpm 12 是原生程式：npm 上的 `pnpm` 套件只是外殼，安裝時跑腳本把 `@pnpm/exe.<平台>` 的程式接上，沒接上時執行時再自己找或下載 | 解開 `pnpm-12.23.0.tgz` 讀 `package.json`、`install.js`、`pnpm` | 雲端（2026-11-30） | 直接下載 `@pnpm/exe.linux-x64` 的壓縮檔、核對 SHA-256（和登錄處的 integrity 也對過），解開就是一支 70 MB 的程式（`tools/toolchain.json`）；Windows 的那一份在第 1 段加 |
+| pnpm 12 是原生程式：npm 上的 `pnpm` 套件只是外殼，安裝時跑腳本把 `@pnpm/exe.<平台>` 的程式接上，沒接上時執行時再自己找或下載 | 解開 `pnpm-12.23.0.tgz` 讀 `package.json`、`install.js`、`pnpm` | 雲端（2026-11-30） | 直接下載 `@pnpm/exe.linux-x64` 的壓縮檔、核對 SHA-256（和登錄處的 integrity 也對過），解開就是一支 70 MB 的程式（`tools/toolchain.json`）；Windows 的 `@pnpm/exe.win32-x64` 也一樣，SHA-512 和登錄處的 integrity 對過（第 1 段） |
 | 雲端下載得到 Node 26 LTS，官方的 SHA-256 對得上 | 下載 `node-v26.13.1-linux-x64.tar.xz` 並核對 | 雲端（2026-11-30） | 通過 |
 | pnpm 安裝後在 `node_modules/.pnpm/lock.yaml` 留一份和鎖檔一樣的副本 | 一個 workspace 裝一個套件，再比對兩個檔 | 雲端，pnpm 12.23.0（2026-11-30） | 沒有 `packageManager` 時逐位元組相同。有 `packageManager` 時，pnpm 在 `pnpm-lock.yaml` 最前面另放一份自己的鎖（`---` 隔開，記著 pnpm 與各平台原生程式的 integrity），副本只抄後面的主體；鎖檔裡沒有任何相依時不產生副本（只有 workspace 之間的相依時會產生，獨立查核 2026-11-30）。0-3 比主體（`tools/toolchain.mjs` 的 `lockBody`） |
 | pnpm 12：安裝時的腳本預設不跑、允許清單與 `minimumReleaseAge` 的設定名稱、寫在 `pnpm-workspace.yaml` 有效 | 0-2；用 `@types/node` 試發佈不滿 7 天的版本；不認得的設定名稱 | 雲端，pnpm 12.23.0（2026-11-30） | 通過：允許清單叫 `allowBuilds`，沒列的套件有腳本時安裝失敗（`ERR_PNPM_IGNORED_BUILDS`），腳本沒跑；`minimumReleaseAge` 以分鐘計，指定不滿天數的版本時失敗（`ERR_PNPM_NO_MATURE_MATCHING_VERSION`），寫範圍時改裝夠舊的版本，鎖檔裡不滿天數的版本安裝時也被拒；登錄處沒給發佈時間的預設放行，所以設 `minimumReleaseAgeIgnoreMissingTime: false`；`trustPolicy`、`blockExoticSubdeps`、`savePrefix`、`engineStrict` 都認得（不認得的名稱會警告「not recognized」）；`engineStrict` 在 Node 22 下拒裝 |
-| TypeScript 7（npm 上最新是 7.0.2，改用原生程式寫的編譯器）配 `erasableSyntaxOnly`、`verbatimModuleSyntax` 與 `.ts` 副檔名的引用做型別檢查；它的程式介面可能不完整，所以邊界檢查不靠它 | `pnpm typecheck` | 雲端 | 待驗（第 1 段） |
+| TypeScript 7（npm 上最新是 7.0.2，改用原生程式寫的編譯器）配 `erasableSyntaxOnly`、`verbatimModuleSyntax` 與 `.ts` 副檔名的引用做型別檢查；它的程式介面可能不完整，所以邊界檢查不靠它 | `pnpm typecheck` | 雲端，TypeScript 7.0.2（2026-11-30） | 通過：第 1 段的程式 0 個錯誤，`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess` 也開著；`pnpm-lock.yaml` 列著各平台的原生編譯器（含 `win32-x64`），只裝符合的那一個 |
+| 只用整數運算的亂數，換 Node 版本與時區結果一樣 | 模擬行情一整天的輸出雜湊（1-6） | 雲端 Linux，Node 26.13.1 與 22.23.5，`TZ` 為 UTC、Asia/Taipei、America/New_York（2026-11-30） | 同一個雜湊；Windows 待驗（1-9） |
 | Chromium 在 `http://127.0.0.1` 與 `http://localhost` 收下 `__Host-`、`Secure`、`HttpOnly`、帶 `Max-Age` 的 cookie，網頁的程式讀不到；直接開網址時 `Sec-Fetch-Site` 是 `none` | Playwright 設 cookie 再讀 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 通過：雲端測得了 cookie 的屬性 |
 | 主執行緒卡住時，輸入事件裡寫進畫面的動作仍排在第一個 rAF 回呼之前，回呼收到的時間參數比輸入還早 | 先佔住主執行緒 150 毫秒再按鍵 | 雲端，Playwright 1.63.0 的 Chromium（獨立查核，2026-11-30） | 寫入在輸入後 131 毫秒才發生，卻仍在第一個回呼之前：所以效能紀錄用回呼裡的 `performance.now()` 量；Safari 待驗（第 2 段） |
 | Lightweight Charts 5.3.0：`setData` 時就排好自己的 rAF；`attributionLogo` 預設開著，連結帶著網頁的主機與路徑；時間一律當成 UTC 顯示 | 讀套件的原始碼；官方文件〈Time zones〉 | 獨立查核、Codex 審查（2026-11-30） | 照 5b 與 5c 的寫法 |
@@ -749,6 +750,39 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 
 PR：[#19](https://github.com/kuohappiness/iStock/pull/19)，使用者 2026-11-30 同意後合併（`4931c50`），CI 四個 job 都綠燈。
 
-合併後核對：接續的雲端 session（2026-11-30）開場時照新的程式跑：Node 26.13.1 與 pnpm 12.23.0 沿用、寫進 `CLAUDE_ENV_FILE`，之後的 Bash 指令 `node --version` 是 v26.13.1、`pnpm install --frozen-lockfile` 成功。全新的雲端 session（從 setup script 開始）還沒看，第 1 段開工時看一次。「發佈還不滿天數的版本裝不進來」已在合併前用探針看過（〈平台事實〉）。
+合併後核對：接續的雲端 session（2026-11-30）開場時照新的程式跑：Node 26.13.1 與 pnpm 12.23.0 沿用、寫進 `CLAUDE_ENV_FILE`，之後的 Bash 指令 `node --version` 是 v26.13.1、`pnpm install --frozen-lockfile` 成功。全新的雲端 session（2026-11-30，第 1 段開工時）：開場時 Node 26.13.1 與 pnpm 12.23.0 都下載、核對雜湊後裝好，`pnpm install --frozen-lockfile` 成功。「發佈還不滿天數的版本裝不進來」已在合併前用探針看過（〈平台事實〉）。
 
-延後的測試：無。Windows 用的 Node 與 pnpm（`tools/toolchain.json` 的 `win32-x64`）在第 1 段接 Windows 的 CI 時加。
+延後的測試：無。Windows 用的 Node 與 pnpm（`tools/toolchain.json` 的 `win32-x64`）已在第 1 段加上。
+
+### 第 1 段
+
+驗過的 commit：見 PR 的最後一個 commit（雲端 Linux，Node 26.13.1；模擬行情的雜湊另用 Node 22.23.5 跑過；CI 的 `check` 在三個時區跑 `pnpm test`，`windows` 在 Windows 的執行機跑）。
+
+| 必過 | 結果 |
+|---|---|
+| 1-1 | 通過：`packages/model/tests/price.test.ts`。`"48.35"` 與 48.35 都是 `4835`；48.33 回 `price.offTick`；沒有價格與來源的 0 都沒有 `value`；`tw-stock` 五個級距與 `tw-etf` 50 元的上下各有寫死的例子；漲跌停用證交所網頁的例子（參考價 40.60），加上參考價 95.5、46.0、ETF 46.33 這類跨級距的，與未滿一分以一分計 |
+| 1-2 | 通過：`packages/model/tests/time.test.ts`。`2026-12-01T09:00:00` 是 `1796086800000000`；小數的位數不固定也行，不存在的日期丟錯誤 |
+| 1-3 | 通過：`packages/model/tests/binary.test.ts`。3 根 K 棒、一格沒有值，632 個位元組逐一比對寫死的十六進位（由另一支 Python 的 `struct` 程式算出）；解回來一樣，沒有值的是 `NaN`；隨機 1,000 份的 K 棒與快照編了再解都一樣 |
+| 1-4 | 通過：`packages/model/tests/manifest.test.ts`。直接讀草案裡的四個例子都通過；每種錯都擋下，訊息帶欄位的路徑；進入點少匯出、多匯出各一個例子 |
+| 1-5 | 通過：`tests/boundary.test.mjs`。相對路徑跑出去、引用別的模組、`apps/server`、`@istock/model`、轉接器引用模組、只裝在根目錄的套件，都寫出檔名與行號；註解與字串裡的 `import` 不算；repo 本身通過 |
+| 1-6 | 通過（Linux）：`adapters/sim/tests/sim.test.ts` 15 個。一整天的雜湊寫死在測試裡，Node 26 與 22、三個時區都一樣；Windows 的同一支測試在 CI 跑（1-9） |
+| 1-7 | 通過：`tests/workspace-check.test.mjs`。手改一個字、沒有檔頭、找不到產生器、產生器跑出 repo 都失敗；`--write` 照產生器重寫；repo 的 `adapters/sim/tests/fixtures/opening-seconds.json` 和產生器的輸出一樣 |
+| 1-8 | 通過：`pnpm typecheck` 0 個錯誤；`node apps/server/src/main.ts --self-check` 直接執行 `.ts` |
+| 1-9 | 待看 CI：本機用同樣的步驟模擬過乾淨的部署（`git archive` 匯出、`pnpm install --frozen-lockfile --prod`，正式安裝只有 Zod），自我檢查 4 項通過 |
+
+必跑的指令：`node tools/check.mjs` 通過（96 個檔）；`node --test tests/*.test.mjs` 1,326 個全過；`hook-fuzz` 的兩支 exit 0；`pnpm typecheck` 通過；`pnpm test` 52 個在 UTC、Asia/Taipei、America/New_York 都全過（三次合計約 12 秒）；`pnpm check` 通過。
+
+量測（雲端 Linux，Node 26.13.1，`node apps/server/src/probe.ts --snapshot`）：
+
+- 一般情境一整天，100 檔的成交與五檔，08:00～15:00 一秒一秒推（和 `fast` 時鐘一樣）：108 萬 6 千筆，1.6 秒。記憶體：開始 rss 78.6 MB，最高 135.6 MB；heap 最高 43.2 MB。
+- 收盤後第一次全市場快照（2,000 檔，要把每一檔當天的逐筆從頭算一次）：4.9 秒，rss 最高 196.9 MB。這段時間主執行緒是卡住的，記進 backlog 的技術債，第 3 段做快照時處理。
+
+實作者自己選的做法（💡，審查時可以改）：
+
+- 模組說明書裡 `settings` 的 `id` 准用小駝峰（`subscriptionLimit`）：草案例子就是這樣寫的。
+- 試撮的五檔有「市價單那一檔」時，那一檔只有量、沒有 `price`（`BookLevel.price` 是選填）。
+- `node:` 的內建模組只准轉接器與測試用，指標與面板這類模組不准（裝置上沒有）。
+- 二進位的位元組排法照草案 6.4，細節寫在 `packages/model/src/binary.ts` 開頭的註解：識別字 `ISTK`、JSON 檔頭、每一欄從 8 的倍數開始，所以解碼時直接是 `Float64Array`；交易日寫成 `yyyymmdd` 的數字。
+- 測試程式的大小上限：測試資料夾裡的程式檔最多 128 KB、一行最多 1,000 個字（`tools/leak-scan.mjs`），大段的資料要放 `fixtures/`、由產生器產生。
+
+PR：待開。
