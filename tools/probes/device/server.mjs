@@ -10,7 +10,7 @@
 // 只用 Node 內建的模組，Node 22 以上直接跑；dockview-core 從 apps/web 裝好的套件讀（和產品同一個版本），所以先 pnpm install。
 import { createECDH } from 'node:crypto';
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -596,7 +596,12 @@ async function main(argv) {
   return undefined;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+/** 是不是直接執行這個檔：兩邊都換成真正的路徑再比（經符號連結或 junction 執行時也認得，和 repo 其他工具同一個寫法）。 */
+function runDirectly() {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (runDirectly()) {
   main(process.argv.slice(2)).then((code) => {
     if (code !== undefined) process.exitCode = code;
   });

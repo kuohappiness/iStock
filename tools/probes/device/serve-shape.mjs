@@ -6,7 +6,7 @@
 // - 值只印型別（string、number、boolean、null）；同一層的動態鍵合併成一個。
 // - 出錯時只印錯誤代碼，不印路徑與 tailscale 的輸出。
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const FIELD = /^[A-Z][A-Za-z0-9]*$/;
@@ -88,4 +88,9 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+/** 是不是直接執行這個檔：兩邊都換成真正的路徑再比（經符號連結或 junction 執行時也認得，和 repo 其他工具同一個寫法）。 */
+function runDirectly() {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (runDirectly()) process.exitCode = main(process.argv.slice(2));
