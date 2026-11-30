@@ -8,8 +8,8 @@
 import { addTicks, barsFromTrades, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
 import type { Bar, Book, BookLevel, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TickRule, Trade, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
-import { buildUniverse, dayFromOrdinal, tradingOrdinal } from './universe.ts';
-import type { SimInstrument } from './universe.ts';
+import { buildUniverse, createSimCalendar } from './universe.ts';
+import type { SimCalendar, SimInstrument } from './universe.ts';
 
 export interface SimConfig {
   seed: number;
@@ -19,6 +19,8 @@ export interface SimConfig {
   scenario: 'normal' | 'stress';
   /** 指定某一天讓某幾檔漲停鎖住、延後收盤（不指定也偶爾會發生，由種子決定）。 */
   force?: { day: TradingDay; lockedLimitUp?: readonly InstrumentId[]; delayedClose?: readonly InstrumentId[] };
+  /** 休市日（星期一到五裡的）：那天沒有任何資料（docs/tasks/skeleton.md 3-12）。不設就只看星期。 */
+  holidays?: readonly TradingDay[];
 }
 
 export interface DayPlan {
@@ -59,6 +61,7 @@ const roundDiv = (a: number, b: number) => (a >= 0 ? Math.floor((2 * a + b) / (2
 export interface Market {
   readonly config: SimConfig;
   readonly instruments: readonly SimInstrument[];
+  readonly calendar: SimCalendar;
   find(id: InstrumentId): SimInstrument | undefined;
   plan(instrument: SimInstrument, day: TradingDay): DayPlan;
   /** 當天的逐筆與五檔，照時間排好；books 是 false 時只有逐筆（五檔用自己的亂數，拿掉不影響逐筆）。 */
@@ -74,6 +77,7 @@ export interface Market {
 
 export function createMarket(config: SimConfig): Market {
   const instruments = buildUniverse(config.seed, config.instruments);
+  const calendar = createSimCalendar(config.holidays);
   const byId = new Map(instruments.map((i) => [i.id, i]));
   /** 每檔的收盤，第 n 個是第 n 個交易日的（從 2024-01-01 起）。 */
   const closes = new Map<InstrumentId, number[]>();
@@ -101,13 +105,13 @@ export function createMarket(config: SimConfig): Market {
   }
 
   function plan(inst: SimInstrument, day: TradingDay): DayPlan {
-    const ordinal = tradingOrdinal(day);
+    const ordinal = calendar.ordinal(day);
     let list = closes.get(inst.id);
     if (!list) { list = []; closes.set(inst.id, list); }
     while (list.length < ordinal) {
       const n = list.length;
       const reference = n === 0 ? inst.basePrice : list[n - 1]!;
-      list.push(planFor(inst, dayFromOrdinal(n), reference).close);
+      list.push(planFor(inst, calendar.fromOrdinal(n), reference).close);
     }
     return planFor(inst, day, ordinal === 0 ? inst.basePrice : list[ordinal - 1]!);
   }
@@ -271,7 +275,7 @@ export function createMarket(config: SimConfig): Market {
   }
 
   const bookAfter = (inst: SimInstrument, p: DayPlan, ts: Micros, price: number, side: Trade['side']) => makeBook(inst, p, ts, price, side, false);
-  return { config, instruments, find: (id) => byId.get(id), plan, dayEvents, bookAfter, closeAt, instrumentRecords, minuteBars };
+  return { config, instruments, calendar, find: (id) => byId.get(id), plan, dayEvents, bookAfter, closeAt, instrumentRecords, minuteBars };
 }
 
 function roundTo(rule: TickRule, price: number, direction: 'down' | 'up'): number {

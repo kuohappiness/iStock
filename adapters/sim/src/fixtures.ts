@@ -17,14 +17,14 @@ export interface FixtureParams {
   kinds?: ('trade' | 'book')[];
 }
 
-export function fixture(options: { seed: number; params: FixtureParams }): string {
+export async function fixture(options: { seed: number; params: FixtureParams }): Promise<string> {
   const { seed, params } = options;
   const clock = createClock({ kind: 'manual', day: params.day }) as ManualClock;
   const events: MarketData[] = [];
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, subscriptionLimit: 1000 }, clock, emit: (data) => events.push(data) });
   for (const id of params.instruments) {
     for (const kind of params.kinds ?? ['trade', 'book']) {
-      const result = sim.subscribe(id, kind);
+      const result = await sim.subscribe(id, kind);
       if (!result.ok) throw new Error(result.error.message);
     }
   }

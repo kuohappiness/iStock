@@ -1,6 +1,6 @@
 // 模擬行情的商品與交易日（docs/plans/core-formats.md 第 5 節、docs/tasks/skeleton.md 第 1 段）。
 // 代號全是自編的，放在自己的 SIM 市場：假資料永遠不會被當成真的股票。
-import { addDays, daysBetween, tickRule, weekday } from '@istock/sdk';
+import { addDays, daysBetween, isTradingDayText, tickRule, weekday } from '@istock/sdk';
 import type { InstrumentId, TickRule, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
 
@@ -79,22 +79,61 @@ export function buildUniverse(seed: number, count: number): SimInstrument[] {
   return out;
 }
 
-// ── 交易日：模擬行情只看星期一到五（休市日的表在第 3 段）────────────────
+// ── 交易日：星期一到五，扣掉設定的休市日（docs/tasks/skeleton.md 第 3 段 3-12）──────────────────
+// 沒有設定休市日時，第幾個交易日直接用星期算（和第 1 段一樣，一整天的雜湊不變）。
 
-export const isSimTradingDay = (day: TradingDay): boolean => day >= FIRST_DAY && weekday(day) >= 1 && weekday(day) <= 5;
-
-/** 從 2024-01-01 起第幾個交易日（0 起）；不是交易日時丟出錯誤。 */
-export function tradingOrdinal(day: TradingDay): number {
-  if (!isSimTradingDay(day)) throw new Error(`不是模擬行情的交易日：${day}`);
+const isWeekday = (day: TradingDay): boolean => weekday(day) >= 1 && weekday(day) <= 5;
+const weekdayOrdinal = (day: TradingDay): number => {
   const d = daysBetween(FIRST_DAY, day);
   return Math.floor(d / 7) * 5 + (d % 7);
+};
+const weekdayFromOrdinal = (ordinal: number): TradingDay => addDays(FIRST_DAY, Math.floor(ordinal / 5) * 7 + (ordinal % 5));
+
+export interface SimCalendar {
+  isTradingDay(day: TradingDay): boolean;
+  /** 從 2024-01-01 起第幾個交易日（0 起）；不是交易日時丟出錯誤。 */
+  ordinal(day: TradingDay): number;
+  fromOrdinal(ordinal: number): TradingDay;
+  /** day 當天（是交易日的話）或之後的第一個交易日。 */
+  onOrAfter(day: TradingDay): TradingDay;
 }
 
-export const dayFromOrdinal = (ordinal: number): TradingDay => addDays(FIRST_DAY, Math.floor(ordinal / 5) * 7 + (ordinal % 5));
-
-/** day 當天（是交易日的話）或之後的第一個交易日。 */
-export function tradingDayOnOrAfter(day: TradingDay): TradingDay {
-  let d = day < FIRST_DAY ? FIRST_DAY : day;
-  while (!isSimTradingDay(d)) d = addDays(d, 1);
-  return d;
+/** 休市日（星期一到五裡的，2024-01-01 以後）。 */
+export function createSimCalendar(holidays: readonly TradingDay[] = []): SimCalendar {
+  for (const day of holidays) if (!isTradingDayText(day)) throw new Error(`休市日要寫成 YYYY-MM-DD：${day}`);
+  const closed = [...new Set(holidays)].filter((day) => day >= FIRST_DAY && isWeekday(day)).sort();
+  const closedSet = new Set(closed);
+  /** day 之前（不含）有幾個休市日。 */
+  const closedBefore = (day: TradingDay) => {
+    let n = 0;
+    while (n < closed.length && closed[n]! < day) n++;
+    return n;
+  };
+  const isTradingDay = (day: TradingDay) => day >= FIRST_DAY && isWeekday(day) && !closedSet.has(day);
+  return {
+    isTradingDay,
+    ordinal(day) {
+      if (!isTradingDay(day)) throw new Error(`不是模擬行情的交易日：${day}`);
+      return weekdayOrdinal(day) - closedBefore(day);
+    },
+    fromOrdinal(ordinal) {
+      // 往後找：第 c 個星期一到五的日子，扣掉之前的休市日剛好是 ordinal、自己也不是休市日。
+      for (let c = ordinal; ; c++) {
+        const day = weekdayFromOrdinal(c);
+        if (!closedSet.has(day) && c - closedBefore(day) === ordinal) return day;
+      }
+    },
+    onOrAfter(day) {
+      let d = day < FIRST_DAY ? FIRST_DAY : day;
+      while (!isTradingDay(d)) d = addDays(d, 1);
+      return d;
+    },
+  };
 }
+
+/** 沒有休市日的日曆（第 1 段的行為）。 */
+export const PLAIN_CALENDAR = createSimCalendar();
+export const isSimTradingDay = PLAIN_CALENDAR.isTradingDay;
+export const tradingOrdinal = PLAIN_CALENDAR.ordinal;
+export const dayFromOrdinal = PLAIN_CALENDAR.fromOrdinal;
+export const tradingDayOnOrAfter = PLAIN_CALENDAR.onOrAfter;
