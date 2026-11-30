@@ -119,7 +119,10 @@ export async function sendPush({ subscription, payload, keys, sub, ttlSeconds = 
       },
       body,
       signal: controller.signal,
+      // 不跟著轉址：允許清單只檢查第一站，轉到別的位址就當成失敗。
+      redirect: 'manual',
     });
+    if (response.status >= 300 && response.status < 400) return { status: response.status, reason: 'redirect' };
     const text = await response.text().catch(() => '');
     return { status: response.status, reason: response.ok ? undefined : reasonCode(text) };
   } catch {

@@ -113,6 +113,25 @@ describe('網頁推播的加密與簽名', () => {
     assert.deepEqual(slow, { status: 0, reason: 'timeout' });
   });
 
+  test('推播服務回轉址時不跟過去，記成失敗', async () => {
+    let elsewhere = 0;
+    const other = http.createServer((req, res) => { elsewhere += 1; res.end(); });
+    await new Promise((done) => other.listen(0, '127.0.0.1', done));
+    const first = http.createServer((req, res) => {
+      res.writeHead(307, { Location: `http://127.0.0.1:${other.address().port}/x` });
+      res.end();
+    });
+    await new Promise((done) => first.listen(0, '127.0.0.1', done));
+    try {
+      const result = await sendPush({ subscription: { ...subscription, endpoint: `http://127.0.0.1:${first.address().port}/t` }, payload: {}, keys: generateVapidKeys(), sub: 'x' });
+      assert.deepEqual(result, { status: 307, reason: 'redirect' });
+      assert.equal(elsewhere, 0);
+    } finally {
+      await new Promise((done) => first.close(done));
+      await new Promise((done) => other.close(done));
+    }
+  });
+
   test('訂閱的檢查：只收允許清單裡的推播服務與長度對的金鑰', () => {
     const good = { endpoint: 'https://web.push.apple.com/abc', keys: subscription.keys };
     assert.equal(checkSubscription(good), 'apple');
