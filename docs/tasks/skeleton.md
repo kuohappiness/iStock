@@ -807,28 +807,31 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 
 雲端做完的部分（探針的程式與安裝說明）；實機關卡等使用者在裝置上跑。
 
-- 探針：`tools/probes/device/`（用法見那裡的 `README.md`）。只聽 `127.0.0.1`；經 Funnel 進來的請求（帶 `Tailscale-Funnel-Request`）一律 403；log 只印標頭名稱、`Host` 的分類與埠、列舉值與數字。推播的加密與 VAPID 簽名只用 `node:crypto` 自己寫，加密的結果和 RFC 8291 第 5 節的例子逐位元組相同；推播只送到允許清單裡的推播服務（Apple、Google、Mozilla、Microsoft）。
+- 探針：`tools/probes/device/`（實機那一次照那裡的 `README.md` 的清單做）。只聽 `127.0.0.1`；經 Funnel 進來的請求（帶 `Tailscale-Funnel-Request`）一律 403；`Host` 不是本機或 `*.ts.net`、別的網站送來的 API 請求、沒有 `Origin` 或 `Origin` 和 `Host` 不同的 WebSocket 升級也擋；log 只印標頭名稱、`Host` 的分類與埠、列舉值與數字。接上 Tailscale 用 `serve.mjs` 代跑 `tailscale serve`，不轉印它的輸出（成功時會印出完整的私人網址）。推播的加密與 VAPID 簽名只用 `node:crypto` 自己寫，加密的結果和 RFC 8291 第 5 節的例子逐位元組相同；推播只送到允許清單裡的推播服務（Apple、Google、Mozilla、Microsoft）。
 - `dockview-core` 8.9.1 加進 `apps/web` 的相依（這段才第一次用到）：探針從 `apps/web` 裝好的那一份讀，和產品同一個版本。8.10.0 以後的版本發佈還不滿 7 天，pnpm 照設定裝 8.9.1。
 - 安裝說明第一版：`installer/README.md`（Tailscale 的八步，每步寫「做完會看到」）。管理頁面的字是從 Tailscale 的公開文件摘錄的，雲端連不到 tailscale.com，照做時以畫面為準、回報不一樣的地方。
 
 | 驗收 | 結果 |
 |---|---|
-| 雲端的測試 | 通過：`tests/device-probe.test.mjs` 28 個（Node 26 與 22，三個時區）：RFC 8291 的例子、VAPID 用公鑰驗簽名、只聽本機、Funnel 擋下（HTTP 與 WebSocket）、log 不帶主機、信箱與 cookie 的值、cookie 的屬性、推播只送允許清單且關掉伺服器時不送、結果只收列舉值與數字、大下載被取消與下游不收時停下、WebSocket 回音、`serve status` 的結構不帶網址 |
-| 探針頁在 Chromium 跑一次 | 通過：Playwright 的 Chromium 開 `http://127.0.0.1`，沒有 CSP 的違規與錯誤；cookie、閒著的畫面間隔（60 Hz）、WebSocket 回音 20 則、大下載收到 1 MB 後取消（伺服器記到連線被關掉）、觸控拖拉面板、送回結果都正常 |
+| 雲端的測試 | 通過：`tests/device-probe.test.mjs` 39 個、`tests/tools-entry.test.mjs` 2 個（Node 26 與 22）：RFC 8291 的例子與 4096 位元組的上限、VAPID 用公鑰驗簽名、推播不跟轉址、只聽本機（改成聽所有位址時測試會失敗）、每條路都擋 Funnel（HTTP 與 WebSocket）、`Host` 與來源不對的擋下、log 不帶主機、信箱、cookie 的值與送來的鍵名、cookie 的屬性（一小時）、推播只送允許清單且關掉伺服器時不送、TTL 5 分鐘、結果只收列舉值與數字且一段不對只丟那段、大下載被取消與下游不收時停下、WebSocket 回音、刻意構造的請求不讓探針停掉也不印路徑與堆疊、`serve.mjs` 不轉印 tailscale 的輸出與逾時、`serve status` 的結構不帶網址、經符號連結執行照樣有輸出。Windows 的 CI 也跑這個檔 |
+| 探針頁在 Chromium 跑一次 | 通過（修完第 1 輪查核後重跑）：Playwright 的 Chromium 開 `http://127.0.0.1`，一般、模擬 iPad、事件時間故意差 50 秒三種，都沒有 CSP 的違規與錯誤；cookie、閒著的畫面（5 秒 300 個間隔）、點按與卡住時放開（iPad 觸控：卡住的 5 次中位數約 316 毫秒）、WebSocket 回音 20 則、大下載取消、送回結果都正常；時間差 50 秒時偏移記成約 −50 秒、點按只記「處理到畫面」，結果照樣送到。dockview 故意載入失敗時，最上面顯示錯誤名稱、其他段照常 |
 | 2-1 經 `tailscale serve` 的標頭與 WebSocket | 待驗（使用者的電腦） |
 | 2-2 cookie 的兩種順序 | 待驗（iPhone、iPad） |
 | 2-3 大下載中途取消 | 待驗（經 `tailscale serve`） |
 | 2-4 鎖螢幕收到通知 | 待驗（使用者判斷） |
 | 2-5 iPad 拖拉面板 | 待驗（使用者判斷） |
-| 量測 | 待驗（閒著的 rAF 間隔、按下到下一個畫面、低耗電模式；卡住時事件的時間） |
+| 量測 | 待驗（閒著的 rAF 間隔、放開到下一個畫面、低耗電模式；卡住時事件的時間與偏移） |
+| 同一次帶上的技術債 | 待做：[backlog](../backlog.md) 技術債表裡觸發點是「使用者第一次在自己的電腦上用 Claude Code 開這個 repo」的兩列（hook 在 Windows 上真的會擋、讀檔工具讀得到私人字詞清單） |
 
-必跑的指令：`node tools/check.mjs` 通過；`node --test tests/*.test.mjs` 1,381 個全過；`hook-fuzz` 的兩支 exit 0；`pnpm typecheck`、`pnpm test`（53 個）、`pnpm check` 通過。
+必跑的指令：`node tools/check.mjs` 通過；`node --test tests/*.test.mjs` 1,394 個全過；`pnpm typecheck`、`pnpm test`（53 個）、`pnpm check` 通過（第 1 輪查核修完後重跑；這段沒改 hook，`hook-fuzz` 沿用第一次的 exit 0）。
+
+獨立查核第 1 輪（Fable 5.2 xhigh）：必改 3、應改 9、可以不改 10，全部修了。必改：照說明接上 Tailscale 時 `tailscale serve` 會把私人網址印給 AI 看（加 `serve.mjs`）；送來的鍵名與 query 的值會進 log；刻意構造的請求會讓探針停掉並印出路徑。應改裡影響實機那一次的：事件時間的基準不對時整份結果被退回、一般與卡住與低耗電的數字混在一起、iOS 26 起 UA 的系統版本是凍結的假值、cookie 不分埠（改了規格第 2 段第 3 點與 4b）、頁面出錯時裝置上看不到、步驟缺低耗電與收尾。其餘：推播不跟轉址、只接受同源且 `Host` 是本機或 `*.ts.net` 的請求、只聽本機與每條路擋 Funnel 補了測試、經符號連結執行時照樣跑。
 
 實作者自己選的做法（💡，審查時可以改）：
 
 - 推播自己寫，不加 `web-push` 套件：只要加密與簽名兩件事，Node 內建的 `node:crypto` 就做得到，用 RFC 的例子逐位元組驗；少一個套件就少一條供應鏈。第 5 段的產品推播可以沿用。
 - WebSocket 回音自己寫最小的伺服器端，不加 `ws` 套件：探針只驗「轉得過」；產品的 WebSocket 在第 4 段另外選。
-- 結果由頁面送回探針、印成幾行數字，使用者不必抄數字；伺服器只收寫死的欄位（列舉值、數字、是非），多一個欄位或型別不對就不收，送來的文字不會進 log。
-- 「卡住」的量法：按下時佔住主執行緒 300 毫秒，放開的事件在這段時間排隊；另記放開的 `timeStamp` 有沒有早於卡住結束，看 Safari 的事件時間是真的放開的時間還是處理的時間。
+- 結果由頁面送回探針、印成幾行數字，使用者不必抄數字；伺服器只收寫死的欄位（列舉值、數字、是非）。開頭（裝置、模式）不對或多一個欄位就整份不收，某一段不對只丟那一段；錯的欄位用寫死的名稱指出，送來的鍵名與文字不會進 log。
+- 「卡住」的量法：按下時佔住主執行緒 300 毫秒，放開的事件在這段時間排隊；卡住的一組只算 `timeStamp` 早於卡住結束（真的在卡住時放開）的點按。每次點按另記「處理開始 − `event.timeStamp`」的偏移（有正負號）與「處理到畫面」的時間：偏移是負的或超過 1 秒就算基準不對，不進「放開到畫面」，看得出 Safari 的事件時間和 `performance.now()` 是不是同一個基準、剛從鎖螢幕回來時差多少。
 - 主畫面的圖示由伺服器產生單色的 PNG，不放二進位檔進 repo。
 
