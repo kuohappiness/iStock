@@ -316,6 +316,8 @@ describe('探針伺服器', () => {
         const socket = connect(probe.port, '127.0.0.1', () => { done(socket.remoteAddress); socket.destroy(); });
       });
       assert.equal(address, '127.0.0.1');
+      // 實際聽的位址：改成聽所有介面（0.0.0.0、::）時這裡會失敗。
+      assert.equal(probe.host, '127.0.0.1');
       const page = await request(probe.port, { headers: { host: TAILNET_HOST } });
       assert.equal(page.status, 200);
       const csp = page.headers['content-security-policy'];
@@ -333,8 +335,10 @@ describe('探針伺服器', () => {
 
   test('經 Funnel 進來的請求（HTTP 與 WebSocket）一律擋下', async () => {
     const lines = await withProbe({}, async (probe) => {
-      const res = await request(probe.port, { path: '/api/push/key', headers: { 'Tailscale-Funnel-Request': '?1' } });
-      assert.equal(res.status, 403);
+      for (const [method, path] of [['GET', '/api/push/key'], ['GET', '/'], ['GET', '/app.mjs'], ['GET', '/api/big'], ['POST', '/api/report'], ['GET', '/nope']]) {
+        const res = await request(probe.port, { method, path, headers: { 'Tailscale-Funnel-Request': '?1', 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
+        assert.equal(res.status, 403, path);
+      }
       const upgraded = await new Promise((done) => {
         const req = http.request({ host: '127.0.0.1', port: probe.port, path: '/ws', headers: {
           Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': RFC6455_KEY, 'Tailscale-Funnel-Request': '?1', // leak-ok: RFC 6455 公開的例子

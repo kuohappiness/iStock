@@ -291,7 +291,7 @@ export function checkSubscription(subscription, services = PUSH_SERVICES) {
 }
 
 /**
- * 啟動探針伺服器，只聽 127.0.0.1。回傳 { port, close() }。
+ * 啟動探針伺服器，只聽 127.0.0.1。回傳 { host, port, close() }（host 是實際聽的位址）。
  * 選項（測試用）：port（0 是隨便一個空的埠）、log、pushServices、pushDelayMs、fetchImpl、bigBytes、bigStallMs、dockview、now。
  */
 export async function startProbeServer({
@@ -542,6 +542,7 @@ export async function startProbeServer({
   });
 
   return {
+    host: server.address().address,
     port: server.address().port,
     vapidPublicKey: vapid.publicKey,
     close: () => new Promise((done) => {

@@ -93,6 +93,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm check
+      # 骨架第 2 段的裝置探針：在使用者的 Windows 電腦上跑之前，先在這裡跑一次它的測試（連線重設、路徑比對容易和 Linux 不同）。
+      - run: node --test tests/device-probe.test.mjs
       - name: 乾淨的部署與自我檢查
         run: |
           deploy="$RUNNER_TEMP/istock-deploy"
