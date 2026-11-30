@@ -14,9 +14,9 @@
 // 合併時這三節衝突，解完重跑一次。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, posix, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const ROADMAP = 'docs/roadmap.md';
 export const SOURCES = ['docs/tasks', 'docs/plans'];
@@ -193,7 +193,12 @@ export function main(args, root = process.cwd(), today = localToday()) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+/** 直接執行時才跑 main：經符號連結或 junction 執行時，兩邊都換成真正的路徑再比（和 tools/leak-scan.mjs 一樣）。 */
+function runDirectly() {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (runDirectly()) {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   process.exitCode = main(process.argv.slice(2), root);
 }

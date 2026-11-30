@@ -220,6 +220,14 @@ describe('檔案內容與編碼', () => {
   test('圖示資料夾的 PNG 超過 300 KB', () => assert.equal(file('assets/icons/big.png', Buffer.concat([png, Buffer.alloc(300 * 1024)])).length, 1));
   test('圖示資料夾放了別種二進位檔', () => assert.equal(file('assets/icons/a.bin', png).length, 1));
   test('測試資料超過 64 KB', () => assert.equal(file('tests/fixtures/a.json', `# generator: g.ts seed: 1 params: {}\n${'a'.repeat(64 * 1024)}`).length, 1));
+  test('測試程式裡的大段資料：整個檔超過 128 KB、一行超過 1,000 個字都擋；每個套件的 tests/ 也管', () => {
+    assert.equal(file('tests/a.test.mjs', `const rows = [\n${'  1,\n'.repeat(30 * 1024)}];\n`).length, 1);
+    assert.equal(file('packages/model/tests/a.test.ts', `const s = '${'a'.repeat(1001)}';\n`).length, 1);
+    assert.match(file('adapters/sim/tests/a.test.ts', `x\nconst s = '${'a'.repeat(1001)}';\n`)[0].what, /第 2 行超過 1000 個字/);
+    assert.deepEqual(file('packages/model/tests/a.test.ts', `const s = '${'a'.repeat(980)}';\n${'  1,\n'.repeat(1000)}`), []);
+    // 測試資料夾以外的程式不受這條限制（照一般的 1 MB 上限）。
+    assert.deepEqual(file('packages/model/src/a.ts', `const s = '${'a'.repeat(1001)}';\n`), []);
+  });
   test('文字檔超過 1 MB', () => assert.equal(file('src/a.json', 'a\n'.repeat(600 * 1024)).length, 1));
   test('鎖檔不看熵', () => {
     assert.deepEqual(file('package-lock.json', j('"x": "', RANDOM, '"')), []);

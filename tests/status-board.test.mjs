@@ -4,7 +4,7 @@
 // 執行：node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -100,6 +100,16 @@ test('三種狀態各進對的一節，相對連結改成從 roadmap 出發；�
   assert.equal(tool('--check').status, 0, '從命令列跑也通過');
 });
 
+test('經符號連結的路徑執行也照樣查（--check 對不上時 exit 1）', { skip: process.platform === 'win32' }, () => {
+  const { root, env, put } = repo();
+  put('docs/roadmap.md', ROADMAP);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n');
+  const link = join(root, 'link-to-repo');
+  symlinkSync(REPO, link);
+  const result = spawnSync(process.execPath, [join(link, 'tools', 'status-board.mjs'), '--check'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+});
+
 test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
   const { root, put, tool } = repo();
   put('docs/roadmap.md', ROADMAP);
@@ -176,6 +186,56 @@ test('CI 與 git hook 的守護：status-board、history、pnpm install 都在�
     assert.match(text, /^node tools\/status-board\.mjs --check --staged \|\| exit 1$/m, name);
     assert.match(text, /^exec node tools\/check\.mjs --staged$/m, name);
   }
+});
+
+test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢查都在、Windows 的 job 真的跑、沒有放寬的設定', () => {
+  const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
+  const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
+  // 整份：只在 push 跑、只給讀的權限、沒有「失敗也算過」、每個 job 都有時限。
+  assert.match(workflow, /^on: \[push\]$/m);
+  assert.doesNotMatch(workflow, /pull_request_target|workflow_run/);
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
+  assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
+  assert.doesNotMatch(workflow, /continue-on-error/);
+  // 「跳過」也是放寬：整份只准 gate 那一個 if:（job 或步驟加 if: false 會被當成沒事）。
+  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), ['if: always()']);
+  for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
+  // check：型別檢查、pnpm check、三個時區的測試；迴圈沒有吞掉失敗的寫法。
+  assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
+  assert.match(jobs.check, /^ {6}- run: pnpm check$/m);
+  assert.match(jobs.check, /^ {10}for tz in UTC Asia\/Taipei America\/New_York; do\n {12}echo "TZ=\$tz"\n {12}TZ=\$tz pnpm test\n {10}done$/m);
+  assert.doesNotMatch(jobs.check, /\|\||; *true|set \+e/);
+  // windows：真的在 Windows 上、用 bash（pipefail）、測試與檢查、只裝正式套件的乾淨部署、自我檢查與探針。
+  assert.match(jobs.windows, /^ {4}runs-on: windows-latest$/m);
+  assert.match(jobs.windows, /^ {4}defaults:\n {6}run:\n {8}shell: bash$/m);
+  assert.equal((jobs.windows.match(/^\s+shell: /gm) ?? []).length, 1, '每一步都用 bash，沒有另外換 shell');
+  for (const line of [
+    /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m,
+    /^ {6}- run: pnpm install --frozen-lockfile$/m,
+    /^ {6}- run: pnpm test$/m,
+    /^ {6}- run: pnpm check$/m,
+    /^ {8}run: node apps\/server\/src\/probe\.ts --snapshot$/m,
+  ]) assert.match(jobs.windows, line);
+  assert.doesNotMatch(jobs.windows, /\|\||; *true|set \+e/);
+  // 乾淨部署的腳本整段逐字比對：中間插一行 exit 0 也會被發現。
+  const deploy = /^ {6}- name: 乾淨的部署與自我檢查\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs.windows)?.[1].split('\n').filter(Boolean).map((line) => line.slice(10));
+  assert.deepEqual(deploy, [
+    'deploy="$RUNNER_TEMP/istock-deploy"',
+    'mkdir -p "$deploy"',
+    '# Git Bash 的 tar 把 D:\\a\\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。',
+    'cd "$deploy"',
+    'git -C "$GITHUB_WORKSPACE" archive HEAD | tar -xf -',
+    'pnpm install --frozen-lockfile --prod',
+    'node apps/server/src/main.ts --self-check',
+  ]);
+  // gate：一定會跑，前面每個 job 都要 success。
+  assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
+  assert.match(jobs.gate, /\.filter\(\(\[,j\]\)=>j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  // pnpm 的指令就是 CI 以為的那幾支。
+  const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts.test, 'node tools/run-tests.mjs');
+  assert.equal(scripts.check, 'node tools/workspace-check.mjs');
+  assert.equal(scripts.typecheck, 'tsc -p tsconfig.json');
 });
 
 test('現在的 repo 通過 --check', () => {

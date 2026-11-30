@@ -9,9 +9,9 @@
 // - 正在談、還沒開 PR 的事這裡看不到，另外看正在跑的討論串。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const DECISIONS = 'docs/decisions/';
 const DECISION_FILE = /^docs\/decisions\/D-(\d+)\.md$/;
@@ -146,4 +146,9 @@ export function main(args) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = main(process.argv.slice(2));
+/** 直接執行時才跑 main：經符號連結或 junction 執行時，兩邊都換成真正的路徑再比（和 tools/leak-scan.mjs 一樣）。 */
+function runDirectly() {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (runDirectly()) process.exitCode = main(process.argv.slice(2));

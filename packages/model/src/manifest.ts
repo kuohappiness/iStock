@@ -1,0 +1,177 @@
+// 模組說明書（manifest.json）的定義與檢查（docs/plans/core-formats.md 第 3、4 節、6.2、6.3）。
+// 同一份 Zod 定義產生 TypeScript 型別、在執行時檢查，之後要給別人寫模組時也能輸出 JSON Schema（z.toJSONSchema）。
+// 只有伺服器與 CI 用（pnpm check、核心載入模組時）：裝置的程式不引用這個檔，打包不會帶到 Zod（@istock/model 的主入口不引用它）。
+// 💡 說明書不准有不認得的欄位（拼錯的欄位名稱馬上被擋），和標準資料「不認得的選填欄位略過」不同。
+import { z } from 'zod';
+
+const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const LOCAL_ID = /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$/;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const RANGE = /^(?:>=|<=|>|<|=)?\d+(?:\.\d+){0,2}(?:\s+(?:>=|<=|>|<|=)?\d+(?:\.\d+){0,2})*$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const ENTRY_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.(?:ts|js|mjs)$/;
+
+export const CAPABILITIES = [
+  'realtime.trade', 'realtime.book', 'realtime.bar', 'snapshot.market', 'snapshot.list', 'history.bar', 'history.trade',
+  'instrument.list', 'account.read', 'order.place',
+] as const;
+/** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
+export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;
+const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
+const ACTIVATION = /^(?:startup|(?:panel|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
+
+const localId = z.string().regex(LOCAL_ID, '要用英文字母開頭，只用英文、數字與 -（例如 kline、next-interval、upColor）');
+const title = z.string().min(1);
+const param = z.strictObject({
+  id: localId, type: z.enum(['integer', 'number', 'boolean', 'string', 'interval', 'color']),
+  default: z.union([z.number(), z.string(), z.boolean()]), min: z.number().optional(), max: z.number().optional(), title: title.optional(),
+});
+
+const panel = z.strictObject({ id: localId, title, linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
+const indicator = z.strictObject({
+  id: localId, title, input: z.string().min(1), params: z.array(param),
+  outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
+  warmup: z.string().min(1),
+});
+const condition = z.strictObject({ id: localId, title, input: z.string().min(1), params: z.array(param) });
+const command = z.strictObject({ id: localId, title, keys: z.string().min(1).optional() });
+const setting = z.strictObject({
+  id: localId, type: z.enum(['integer', 'number', 'boolean', 'string', 'interval', 'color']),
+  default: z.union([z.number(), z.string(), z.boolean()]), scope: z.enum(['device', 'user']), title,
+});
+const dataType = z.strictObject({ type: z.string().regex(/^[a-z0-9.-]+\/[A-Za-z][A-Za-z0-9]*$/, '寫成「模組 id/名稱」'), v: z.int().min(0), doc: z.string().optional() });
+
+const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });
+const capability = z.strictObject({
+  name: z.enum(CAPABILITIES),
+  uses: z.record(z.string(), z.union([z.number().positive(), z.literal('reported')])).optional(),
+  rate: z.strictObject({ count: z.int().positive(), perSeconds: z.number().positive() }).optional(),
+  perRequest: z.int().positive().optional(),
+  intervals: z.array(z.string().regex(/^[1-9]\d*(?:m|d|w|mo)$/)).optional(),
+  earliest: z.string().regex(DAY).optional(),
+});
+const adapter = z.strictObject({
+  source: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  venues: z.array(z.string().regex(/^[A-Z]+$/)).min(1),
+  quotas: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/), quota),
+  capabilities: z.array(capability).min(1),
+  credentials: z.array(z.strictObject({ name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/), title, for: z.array(z.string().min(1)).min(1) })),
+});
+
+export const manifestSchema = z.strictObject({
+  manifest: z.literal(0),
+  id: z.string().regex(ID, '要用小寫英文、數字、- 與 .，例如 istock.kline-chart'),
+  name: title,
+  version: z.string().regex(SEMVER, '要寫成 主.次.修'),
+  description: z.string().optional(),
+  core: z.string().regex(RANGE, '要寫成版本範圍，例如 >=0 <1'),
+  runsOn: z.array(z.enum(['device', 'server'])).min(1),
+  activation: z.array(z.string().regex(ACTIVATION, '不認得的載入時機')).min(1),
+  requires: z.array(z.strictObject({ type: z.string().min(1), v: z.int().min(0), mode: z.enum(['live', 'history', 'snapshot']) })).optional(),
+  provides: z.strictObject({
+    panels: z.array(panel).optional(),
+    indicators: z.array(indicator).optional(),
+    conditions: z.array(condition).optional(),
+    commands: z.array(command).optional(),
+    settings: z.array(setting).optional(),
+    dataTypes: z.array(dataType).optional(),
+    adapter: adapter.optional(),
+  }),
+  permissions: z.array(z.string().regex(PERMISSION, '不認得的權限')).optional(),
+  process: z.enum(['shared', 'separate']).optional(),
+  entry: z.strictObject({ device: z.string().regex(ENTRY_PATH, '要是模組資料夾裡的相對路徑').optional(), server: z.string().regex(ENTRY_PATH, '要是模組資料夾裡的相對路徑').optional() }),
+}).superRefine((m, ctx) => {
+  const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+  const isAdapter = m.provides.adapter !== undefined;
+  for (const side of ['device', 'server'] as const) {
+    if (m.runsOn.includes(side) && !m.entry[side]) add(['entry', side], `runsOn 有 ${side}，entry 要有 ${side}`);
+    if (!m.runsOn.includes(side) && m.entry[side]) add(['entry', side], `runsOn 沒有 ${side}，entry 不能有 ${side}`);
+  }
+  if (new Set(m.runsOn).size !== m.runsOn.length) add(['runsOn'], '重複');
+  const provided = Object.entries(m.provides).filter(([, v]) => v !== undefined);
+  if (!provided.length) add(['provides'], '至少要提供一樣東西');
+  if (isAdapter && m.runsOn.some((s) => s !== 'server')) add(['runsOn'], '轉接器只跑在伺服器');
+  if (m.process && !isAdapter) add(['process'], '只有轉接器能寫 process');
+  // 轉接器以外的模組不能同時連外又拿即時行情：等於能把行情轉給別人（草案第 4 節、藍圖第 5 節的轉接規定）。
+  const network = (m.permissions ?? []).findIndex((p) => p.startsWith('network:'));
+  if (!isAdapter && network >= 0 && (m.requires ?? []).some((r) => r.mode === 'live')) {
+    add(['permissions', network], '轉接器以外的模組不能同時要 network 權限與即時行情（requires 的 mode 是 live）');
+  }
+  const credentialNames = new Set((m.provides.adapter?.credentials ?? []).map((c) => c.name));
+  (m.permissions ?? []).forEach((p, i) => {
+    if (!p.startsWith('credentials:')) return;
+    if (!isAdapter) add(['permissions', i], 'credentials 權限只給轉接器');
+    else if (!credentialNames.has(p.slice('credentials:'.length))) add(['permissions', i], `provides.adapter.credentials 沒有 ${p.slice('credentials:'.length)}`);
+  });
+  if (new Set(m.permissions ?? []).size !== (m.permissions ?? []).length) add(['permissions'], '重複');
+  const ids: Record<string, Set<string>> = {};
+  for (const kind of ['panels', 'indicators', 'conditions', 'commands', 'settings'] as const) {
+    const seen = new Set<string>();
+    (m.provides[kind] ?? []).forEach((item, i) => {
+      if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);
+      seen.add(item.id);
+    });
+    ids[kind] = seen;
+  }
+  const activationKind: Record<string, string> = { panel: 'panels', indicator: 'indicators', condition: 'conditions', command: 'commands' };
+  m.activation.forEach((a, i) => {
+    const [prefix, id] = a.split(':') as [string, string | undefined];
+    const kind = activationKind[prefix];
+    if (kind && id && !ids[kind]!.has(id)) add(['activation', i], `provides.${kind} 沒有 ${id}`);
+  });
+  const quotas = new Set(Object.keys(m.provides.adapter?.quotas ?? {}));
+  m.provides.adapter?.capabilities.forEach((c, i) => {
+    for (const name of Object.keys(c.uses ?? {})) if (!quotas.has(name)) add(['provides', 'adapter', 'capabilities', i, 'uses', name], `quotas 沒有 ${name}`);
+  });
+});
+
+export type Manifest = z.infer<typeof manifestSchema>;
+
+export interface ManifestError { path: string; message: string }
+
+const pathText = (path: readonly PropertyKey[]) => path.map(String).join('.') || '（整份）';
+
+/** 檢查一份說明書（JSON.parse 之後的值）。錯誤寫出是哪個欄位。 */
+export function checkManifest(value: unknown): { ok: true; manifest: Manifest } | { ok: false; errors: ManifestError[] } {
+  const result = manifestSchema.safeParse(value);
+  if (result.success) return { ok: true, manifest: result.data };
+  return {
+    ok: false,
+    errors: result.error.issues.map((issue) => {
+      const keys = issue.code === 'unrecognized_keys' ? `：${issue.keys.join('、')}` : '';
+      const message = issue.code === 'unrecognized_keys' ? '不認得的欄位' : issue.message;
+      return { path: pathText(issue.path), message: `${message}${keys}` };
+    }),
+  };
+}
+
+/** 每一邊的進入點要匯出哪幾種（草案 6.2：用說明書裡的 id 當名稱）。 */
+const KINDS_BY_SIDE = {
+  device: ['panels', 'indicators', 'conditions', 'commands'],
+  server: ['indicators', 'conditions'],
+} as const;
+
+/**
+ * 進入點匯出的名稱和說明書的 provides 對不對得上：每一種匯出一個物件，鍵就是 provides 裡的 id，例如
+ * export const indicators = { macd: computeMacd }。轉接器在伺服器的進入點匯出 adapter。少匯出、多匯出都算錯。
+ */
+export function checkEntryExports(manifest: Manifest, side: 'device' | 'server', moduleExports: Record<string, unknown>): ManifestError[] {
+  const errors: ManifestError[] = [];
+  const where = `entry.${side}`;
+  const kinds: readonly string[] = KINDS_BY_SIDE[side];
+  for (const kind of kinds) {
+    const declared = new Set(((manifest.provides as Record<string, { id: string }[] | undefined>)[kind] ?? []).map((item) => item.id));
+    const exported = moduleExports[kind];
+    if (exported !== undefined && (typeof exported !== 'object' || exported === null)) {
+      errors.push({ path: where, message: `匯出的 ${kind} 要是物件（鍵是 provides.${kind} 的 id）` });
+      continue;
+    }
+    const names = new Set(Object.keys(exported ?? {}));
+    for (const id of declared) if (!names.has(id)) errors.push({ path: where, message: `少匯出 ${kind}.${id}（說明書的 provides.${kind} 有）` });
+    for (const id of names) if (!declared.has(id)) errors.push({ path: where, message: `多匯出 ${kind}.${id}（說明書的 provides.${kind} 沒有）` });
+  }
+  const hasAdapter = manifest.provides.adapter !== undefined && side === 'server';
+  if (hasAdapter && moduleExports.adapter === undefined) errors.push({ path: where, message: '少匯出 adapter（說明書有 provides.adapter）' });
+  if (!hasAdapter && moduleExports.adapter !== undefined) errors.push({ path: where, message: '多匯出 adapter（說明書沒有 provides.adapter，或這一邊不是 server）' });
+  return errors;
+}

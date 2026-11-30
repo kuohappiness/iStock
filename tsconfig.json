@@ -1,0 +1,25 @@
+{
+  // 型別檢查用（pnpm typecheck），不產生檔案：伺服器的 .ts 由 Node 直接執行，網頁 App 由 Vite 打包（docs/tasks/skeleton.md〈共同規則〉）。
+  // Node 只會去掉型別、不轉換語法，所以只准去得掉的寫法：erasableSyntaxOnly 擋 enum、namespace 與建構子的參數屬性；
+  // verbatimModuleSyntax 要只引用型別的寫 import type；引用寫 .ts 副檔名；不用 paths（Node 不讀）。
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["esnext"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true
+  },
+  "include": ["apps/*/src", "apps/*/tests", "packages/*/src", "packages/*/tests", "adapters/*/src", "adapters/*/tests", "modules/*/src", "modules/*/tests"]
+}

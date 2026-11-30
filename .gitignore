@@ -39,3 +39,6 @@ id_ed25519*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 打包的輸出（Vite，第 5 段起）
+dist/
