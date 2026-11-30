@@ -152,10 +152,10 @@ if (runDirectly()) {
     process.exitCode = 1;
   });
   const code = await main(process.argv.slice(2));
-  finished = true;
   process.exitCode = code;
   // 等一輪：被載入的程式留下沒接住的 Promise 拒絕時，Node 照預設當成錯誤、exit 1，不會被下面的結束蓋掉。
+  // 這段時間裡被載入的程式才呼叫 process.exit 的，照樣算沒跑完（finished 到最後才設）。
   await new Promise((done) => setImmediate(done));
   // 等 stderr 寫完再結束（接管線時才不會被切掉）；被載入的程式留下計時器時也照樣結束。
-  process.stderr.write('', () => exit(code));
+  process.stderr.write('', () => { finished = true; exit(code); });
 }

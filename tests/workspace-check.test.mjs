@@ -122,19 +122,31 @@ describe('指令本身（W1）：有問題就 exit 1、不認得的參數 exit 2
     const result = run(['fixtures', '--root', root]);
     assert.equal(result.status, 0, result.stderr);
   });
-  test('產生器留下沒接住的 Promise 拒絕：算沒通過；換掉 process.exit 也一樣', () => {
-    for (const prefix of ["Promise.reject(new Error('沒接住'));\n", 'process.exit = () => {};\nprocess.exitCode = 0;\nsetTimeout(() => Promise.reject(new Error("晚到")), 0);\n']) {
-      const root = fakeRepo({ 'gen/make.mjs': `${prefix}${GENERATOR}`, 'tests/fixtures/a.txt': good(2, 2) });
+  test('產生器留下沒接住的 Promise 拒絕：算沒通過', () => {
+    const root = fakeRepo({ 'gen/make.mjs': `Promise.reject(new Error('沒接住'));\n${GENERATOR}`, 'tests/fixtures/a.txt': good(2, 2) });
+    const result = run(['fixtures', '--root', root]);
+    assert.equal(result.status, 1, result.stderr);
+  });
+  test('產生器把 process.exit 換成一律 exit 0：有問題照樣 exit 1', () => {
+    const swap = 'const realExit = process.exit.bind(process);\nprocess.exit = () => realExit(0);\n';
+    const root = fakeRepo({ 'gen/make.mjs': `${swap}${GENERATOR}`, 'tests/fixtures/a.txt': good(2, 2).replace('row 2', 'row 9') });
+    const result = run(['fixtures', '--root', root]);
+    assert.equal(result.status, 1, result.stderr);
+  });
+  test('產生器在檢查跑完之後才呼叫 process.exit(0)（setImmediate、計時器、nextTick）：有問題照樣 exit 1', () => {
+    for (const later of ['setImmediate(() => process.exit(0));', 'setTimeout(() => process.exit(0), 0);', 'process.nextTick(() => setImmediate(() => process.exit(0)));']) {
+      const gen = `export function fixture({ seed, params }) {\n  ${later}\n  return \`# generator: gen/make.mjs seed: \${seed} params: \${JSON.stringify(params)}\\n\`;\n}\n`;
+      const root = fakeRepo({ 'gen/make.mjs': gen, 'tests/fixtures/a.txt': '# generator: gen/make.mjs seed: 1 params: {}\nrow\n' });
       const result = run(['fixtures', '--root', root]);
-      assert.equal(result.status, 1, `${prefix}\n${result.stderr}`);
+      assert.equal(result.status, 1, `${later}\n${result.stderr}`);
     }
   });
   test('問題很多時接管線也全部印出來', () => {
     const files = { 'gen/make.mjs': GENERATOR };
-    for (let i = 0; i < 1500; i++) files[`tests/fixtures/f${i}.txt`] = 'row\n';
-    const result = run(['fixtures', '--root', fakeRepo(files)]);
+    for (let i = 0; i < 6000; i++) files[`tests/fixtures/${'f'.repeat(150)}${i}.txt`] = 'row\n';
+    const result = run(['fixtures', '--root', fakeRepo(files)], { maxBuffer: 64 * 1024 * 1024 });
     assert.equal(result.status, 1);
-    assert.equal(result.stderr.trim().split('\n').length, 1501);
+    assert.equal(result.stderr.trim().split('\n').length, 6001);
   });
   test('經符號連結的路徑執行也照樣查', { skip: process.platform === 'win32' }, () => {
     const link = join(fakeRepo({}), 'link');
