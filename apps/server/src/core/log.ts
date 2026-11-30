@@ -1,0 +1,179 @@
+// log 模組（docs/tasks/skeleton.md 3a 第 7 點；backlog 技術債「log 與錯誤訊息自動遮蔽金鑰與帳號」的前半）。
+// - 每一行是一筆 JSON 紀錄，寫在資料夾的 logs/，一天一個檔（台北的日期），留 14 天。
+// - 寫出去之前遮蔽：保管處裡的每一個值、幾個值用「:」接起來的寫法（shioaji 的認證是「金鑰:密鑰」）、它們的 base64 與網址編碼；
+//   金鑰的樣式沿用 tools/leak-scan.mjs 的規則（同一套規則只寫一份）。
+// - 不寫：請求與對來源的請求的標頭、網址（整個換掉：`?` 之後的部分可能有金鑰，主機可能是私人網路的網址）、配對碼、裝置的鑰匙、
+//   推播的端點、信箱、價格與數量。欄位名稱在下面的 DROP 裡的，值一律換成 <不記>。
+// - 錯誤只記名稱、代碼與遮蔽過的訊息，不記堆疊（堆疊裡的路徑可能有使用者名稱）。
+// 事件名稱是程式裡寫死的字（例如 storage.gap），不接受外面來的文字。
+import { createWriteStream, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import type { WriteStream } from 'node:fs';
+import { join } from 'node:path';
+import { addDays, localParts, microsToLocalText } from '@istock/model';
+import type { Micros } from '@istock/model';
+import { scanText } from '../../../../tools/leak-scan.mjs';
+
+export type LogLevel = 'info' | 'warn' | 'error';
+export type LogFields = Readonly<Record<string, unknown>>;
+
+export interface Logger {
+  info(event: string, fields?: LogFields): void;
+  warn(event: string, fields?: LogFields): void;
+  error(event: string, error: unknown, fields?: LogFields): void;
+  /** 寫到這裡為止的都寫進檔案了。 */
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface LoggerOptions {
+  /** 資料夾裡的 logs/。 */
+  dir: string;
+  /** 系統時鐘（epoch 微秒）。 */
+  now: () => Micros;
+  /** 保管處裡現在的每一個值（第 4 段的保管處；測試用假的）。每寫一行都重新拿一次。 */
+  secrets?: () => readonly string[];
+  /** 💡 留幾天。 */
+  retentionDays?: number;
+  /** 另外印到哪裡（伺服器的標準輸出）；印的是遮蔽過的同一行。 */
+  echo?: (line: string) => void;
+}
+
+const MASK = '<遮蔽>';
+const OMIT = '<不記>';
+const FILE = /^istock-(\d{4}-\d{2}-\d{2})\.log$/;
+const EVENT = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/i;
+
+/** 欄位名稱（照小駝峰、底線、連字號拆開）裡有這些字的，值一律不記。 */
+const DROP = new Set([
+  // 價格與數量
+  'price', 'prices', 'size', 'sizes', 'volume', 'volumes', 'qty', 'quantity', 'quantities', 'amount', 'amounts', 'turnover',
+  'open', 'high', 'low', 'close', 'last', 'bid', 'bids', 'ask', 'asks', 'ohlc',
+  // 標頭、網址的查詢字串、內容
+  'header', 'headers', 'query', 'search', 'body', 'cookie', 'cookies', 'authorization', 'auth',
+  // 金鑰、密碼、配對碼、裝置的鑰匙、推播
+  'key', 'keys', 'secret', 'secrets', 'token', 'tokens', 'password', 'passwords', 'passwd', 'pwd', 'passphrase', 'credential',
+  'credentials', 'pairing', 'endpoint', 'endpoints', 'subscription', 'p256dh',
+  // 信箱、帳號
+  'email', 'mail', 'login', 'account', 'accounts',
+]);
+const DROP_WHOLE = new Set(['limitup', 'limitdown']);
+
+function dropKey(key: string): boolean {
+  if (DROP_WHOLE.has(key.toLowerCase())) return true;
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).some((part) => DROP.has(part));
+}
+
+const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+const b64url = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
+
+/** 一個值會出現在 log 裡的各種寫法：原樣、網址編碼、base64（標準與網址用的，含不含補位的 =）。 */
+function forms(value: string): string[] {
+  const out = new Set([value, encodeURIComponent(value), b64(value), b64(value).replace(/=+$/, ''), b64url(value)]);
+  return [...out];
+}
+
+/** 保管處的值與它們接起來的寫法，長的先換（短的可能是長的一部分）。太短的值（4 個字以下）不換：會把一般的字也換掉。 */
+function secretForms(secrets: readonly string[]): string[] {
+  const values = [...new Set(secrets.filter((s) => typeof s === 'string' && s.length > 4))];
+  const out = new Set<string>();
+  for (const a of values) {
+    for (const f of forms(a)) out.add(f);
+    for (const b of values) if (a !== b) for (const f of forms(`${a}:${b}`)) out.add(f);
+  }
+  return [...out].filter((f) => f.length > 4).sort((x, y) => y.length - x.length);
+}
+
+const URL_LIKE = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]*/gi;
+const PATH_QUERY = /(\/[^\s?"'<>`]*)\?[^\s"'<>`]*/g;
+const EMAIL = /[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
+/** 文字裡「價格 4835」「size=3000」這種寫法的數字。 */
+const NUMBER_AFTER = /\b(price|size|volume|qty|quantity|amount|turnover|open|high|low|close|last|bid|ask)(["']?\s*[:=]\s*|\s+)-?\d[\d.,]*/gi;
+
+/** 遮蔽一段文字：保管處的值、網址、信箱、價格與數量，再一個字一個字用 tools/leak-scan.mjs 的規則看。 */
+export function redactText(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const form of secretForms(secrets)) out = out.split(form).join(MASK);
+  out = out.replace(URL_LIKE, '<網址>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>').replace(NUMBER_AFTER, `$1$2${OMIT}`);
+  return out.split(/(\s+)/).map((token) => (token.trim() && scanText(token, { kind: 'message' }).length ? MASK : token)).join('');
+}
+
+/** 欄位的值換成可以寫的樣子：物件最多三層，清單最多 20 個。 */
+function clean(value: unknown, secrets: readonly string[], depth: number): unknown {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'string') return redactText(value, secrets);
+  if (value instanceof Error) {
+    const code = (value as { code?: unknown }).code;
+    return { name: redactText(value.name, secrets), ...(typeof code === 'string' || typeof code === 'number' ? { code: redactText(String(code), secrets) } : {}), message: redactText(value.message, secrets) };
+  }
+  if (depth >= 3) return '<…>';
+  if (Array.isArray(value)) return value.length > 20 ? { count: value.length } : value.map((item) => clean(item, secrets, depth + 1));
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const safeKey = redactText(key, secrets);
+      out[safeKey] = dropKey(key) ? OMIT : clean(item, secrets, depth + 1);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function createLogger(options: LoggerOptions): Logger {
+  const retention = options.retentionDays ?? 14;
+  const secrets = () => options.secrets?.() ?? [];
+  mkdirSync(options.dir, { recursive: true });
+  let day: string | undefined;
+  let stream: WriteStream | undefined;
+  let closed = false;
+
+  /** 留 retention 天：檔名的日期比今天早 retention 天以上的刪掉。 */
+  const prune = (today: string) => {
+    const oldest = addDays(today, -(retention - 1));
+    for (const name of readdirSync(options.dir)) {
+      const m = FILE.exec(name);
+      if (m && m[1]! < oldest) rmSync(join(options.dir, name), { force: true });
+    }
+  };
+
+  const streamFor = (ts: Micros) => {
+    const today = localParts(ts, 'TWSE').day;
+    if (today !== day || !stream) {
+      stream?.end();
+      day = today;
+      stream = createWriteStream(join(options.dir, `istock-${today}.log`), { flags: 'a' });
+      prune(today);
+    }
+    return stream;
+  };
+
+  const write = (level: LogLevel, event: string, fields: LogFields | undefined, error?: unknown) => {
+    if (closed) return;
+    const ts = options.now();
+    const list = secrets();
+    const record: Record<string, unknown> = { t: `${microsToLocalText(ts, 'TWSE')}+08:00`, level, event: EVENT.test(event) && event.length <= 64 ? event : 'invalid-event' };
+    const cleaned = clean(fields ?? {}, list, 0) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(cleaned)) if (!(key in record)) record[key] = value;
+    if (error !== undefined) record.error = clean(error instanceof Error ? error : { message: String(error) }, list, 1);
+    const line = JSON.stringify(record);
+    streamFor(ts).write(`${line}\n`);
+    options.echo?.(line);
+  };
+
+  return {
+    info: (event, fields) => write('info', event, fields),
+    warn: (event, fields) => write('warn', event, fields),
+    error: (event, error, fields) => write('error', event, fields, error),
+    flush: () => new Promise<void>((resolve) => { if (!stream) resolve(); else stream.write('', () => resolve()); }),
+    close: () => new Promise<void>((resolve) => {
+      closed = true;
+      if (!stream) { resolve(); return; }
+      stream.end(() => resolve());
+      stream = undefined;
+    }),
+  };
+}
+
+/** 測試與工具用：今天的 log 檔名。 */
+export const logFileName = (ts: Micros): string => `istock-${localParts(ts, 'TWSE').day}.log`;
