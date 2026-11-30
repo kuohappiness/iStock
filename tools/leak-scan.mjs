@@ -3,6 +3,7 @@
 // 用法：
 //   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息、作者、committer、分支名稱
 //   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）
+//   node tools/leak-scan.mjs --history                  CI：HEAD 走得到的每個 commit（要完整的 clone）；有清單才比對私人字詞
 //   node tools/leak-scan.mjs --words-status             私人字詞清單找不找得到、有幾個字（不印出字）
 //   node tools/leak-scan.mjs --hash-words               用 .local/private-words.txt 產生雲端環境變數的值，寫進 .local/private-words.env
 // 擋下時只寫在哪裡、哪條規則、怎麼修，不印出抓到的內容：擋下的訊息也可能被貼出去。
@@ -263,10 +264,33 @@ const BLOCKED_NAME = /^(?:\.env(?!\.example$).*|\.envrc|\.npmrc|\.pypirc|\.netrc
 /** 可以進 repo 的二進位檔：資料夾與副檔名都要對，300 KB 以下。 */
 const BINARY_DIRS = { 'assets/icons/': ['png', 'ico', 'gif', 'webp'], 'assets/fonts/': ['woff', 'woff2', 'ttf', 'otf'] };
 const BINARY_MAX = 300 * 1024;
-const FIXTURES = 'tests/fixtures/';
 const FIXTURE_MAX = 64 * 1024;
 const TEXT_MAX = 1024 * 1024;
-const TEST_CODE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx)$/i;
+const TEST_CODE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx|py)$/i;
+/** 測試的資料夾：任何一層叫 tests、test、__tests__ 的資料夾（每個套件自己的 tests/ 也算）。 */
+const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
+
+/**
+ * 路徑在測試的資料夾裡時：{ dir: 那個測試資料夾（例如 packages/model/tests/）, fixture: 是不是在它的 fixtures/ 底下 }；不在時是 undefined。
+ */
+function testPlace(path) {
+  const parts = path.split('/');
+  const at = parts.findIndex((part, index) => TEST_DIRS.has(part) && index < parts.length - 1);
+  if (at < 0) return undefined;
+  return { dir: `${parts.slice(0, at + 1).join('/')}/`, fixture: parts[at + 1] === 'fixtures' && parts.length > at + 2 };
+}
+
+/**
+ * 測試資料（fixtures/ 底下的檔）的第一行要寫是哪個產生器、用什麼種子與參數做出來的（D-002 第 7 點 C 批），
+ * 例如 `# generator: adapters/sim/fixtures.ts seed: 7 params: {"instruments":3}`，JSON 寫成第一個欄位
+ * `{"fixture": {"generator": "adapters/sim/fixtures.ts", "seed": 7, "params": {}}, …`。註解符號不限。
+ * 照著重新產生、逐字比對在第 1 段和產生器一起做（docs/tasks/skeleton.md）。
+ */
+const FIXTURE_HEADER = [
+  /\bgenerator["']?\s*[:=]\s*["']?[\w@-][\w@./-]*\.(?:mjs|cjs|js|mts|cts|ts)\b/,
+  /\bseed["']?\s*[:=]\s*["']?\d+/,
+  /\bparams["']?\s*[:=]/,
+];
 
 const extOf = (path) => {
   const base = posix.basename(path);
@@ -284,8 +308,9 @@ export function checkPath(path, { words } = {}) {
   if (BLOCKED_EXT.has(extOf(path)) || BLOCKED_NAME.test(posix.basename(path))) {
     add('這種檔不能進 repo（憑證與金鑰、設定、資料、輸出、壓縮檔、照片與文件）', `用 git rm --cached -- "${path}" 拿出暫存區；要留在電腦上的放進 .local/`);
   }
-  if (path.startsWith('tests/') && !path.startsWith(FIXTURES) && !TEST_CODE.test(path)) {
-    add('測試資料只放 tests/fixtures/', '搬到 tests/fixtures/，用自編的股票代號與固定種子的產生器做出來');
+  const place = testPlace(path);
+  if (place && !place.fixture && !TEST_CODE.test(path) && posix.basename(path) !== 'README.md') {
+    add(`測試資料只放 ${place.dir}fixtures/`, `搬到 ${place.dir}fixtures/，用自編的股票代號與固定種子的產生器做出來`);
   }
   for (const finding of scanText(path, { kind: 'path', words })) findings.push({ ...finding, line: 0, what: `檔名${RULES[finding.rule].what}`, softOk: false });
   return findings;
@@ -344,7 +369,13 @@ export function checkFile({ path, bytes, mode, words }) {
     return { findings };
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (path.startsWith(FIXTURES) && bytes.length > FIXTURE_MAX) add(`測試資料超過 ${FIXTURE_MAX / 1024} KB`, '改成更小的自編資料');
+  if (testPlace(path)?.fixture) {
+    if (bytes.length > FIXTURE_MAX) add(`測試資料超過 ${FIXTURE_MAX / 1024} KB`, '改成更小的自編資料');
+    const first = text.split('\n', 1)[0];
+    if (!FIXTURE_HEADER.every((pattern) => pattern.test(first))) {
+      add('測試資料的第一行沒寫產生器、種子與參數', '由產生器輸出這個檔，第一行寫 generator: <產生器的路徑> seed: <整數> params: <參數>（寫法見 tools/leak-scan.mjs 的 FIXTURE_HEADER）');
+    }
+  }
   if (bytes.length > TEXT_MAX && !LOCKFILES.has(posix.basename(path).toLowerCase())) add(`檔案超過 ${TEXT_MAX / 1024 / 1024} MB`, '大的資料或輸出不進 repo，放進 .local/');
   if (posix.basename(path) === '.env.example') findings.push(...envExampleFindings(text));
   findings.push(...scanText(text, { path, kind: 'file', words }));
@@ -659,6 +690,7 @@ function main(argv) {
     console.log(`私人字詞清單：${loaded.source}，${loaded.matcher.size} 個字`);
     return;
   }
+  if (mode === '--history') return scanHistory(root, loaded);
   if (mode !== '--commit-msg' && mode !== '--pre-push') return fail('用法見 tools/leak-scan.mjs 開頭的說明');
   if (!loaded.matcher) return fail(wordsProblem(loaded));
   const words = loaded.matcher;
@@ -669,6 +701,21 @@ function main(argv) {
     const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
     return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
   }
+}
+/**
+ * 整段歷史（CI 用，D-002 第 7 點 C 批）：HEAD 走得到的每個 commit，照 pre-push 的規則掃（每個 commit 新增或改到的檔、訊息、作者）；
+ * 先加後刪的內容也掃得到。淺層 clone 看不到前面的 commit，直接失敗，不要假裝掃完。CI 沒有私人字詞清單，有清單才比對。
+ */
+function scanHistory(root, loaded) {
+  if (loaded.error) return fail(wordsProblem(loaded));
+  if (git(['rev-parse', '--is-shallow-repository'], { cwd: root }).toString('utf8').trim() === 'true') {
+    return fail('這是淺層 clone，看不到整段歷史，不放行：actions/checkout 要設 fetch-depth: 0，或先 git fetch --unshallow');
+  }
+  const head = git(['rev-parse', 'HEAD'], { cwd: root }).toString('utf8').trim();
+  const count = git(['rev-list', '--count', 'HEAD'], { cwd: root }).toString('utf8').trim();
+  const problems = scanPush({ remote: '', stdin: `HEAD ${head} HEAD ${'0'.repeat(head.length)}\n`, cwd: root, words: loaded.matcher });
+  if (problems.length) return fail(`整段歷史的外流檢查沒通過（${count} 個 commit），${problems.length} 個問題：\n${problems.join('\n')}\n已經推上去的內容要先當成外流處理（換掉金鑰），再和使用者談要不要改寫歷史。`);
+  console.log(`整段歷史的外流檢查通過：${count} 個 commit${loaded.matcher ? '' : '；沒有私人字詞清單，私人字詞沒有比對'}`);
 }
 function fail(message) {
   console.error(message);

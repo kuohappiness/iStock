@@ -32,6 +32,17 @@ jobs:
         env:
           CI: 'true'
 
+  # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
+  # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: node tools/leak-scan.mjs --history
+
   # Claude 的 hook 的差異測試（docs/agents/quality.md〈Claude 的 hook〉）：真的 bash、真的 git 對 hook，固定種子；
   # 扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
   # 用 Node 22：雲端映像與 Claude Code 跑 hook 的是它，hook 要在它上面也對。
@@ -48,7 +59,7 @@ jobs:
       - run: node tools/hook-fuzz/git-diff.mjs
 
   gate:
-    needs: [check, hook-fuzz]
+    needs: [check, history, hook-fuzz]
     if: always()
     runs-on: ubuntu-latest
     steps:
