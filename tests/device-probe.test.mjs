@@ -201,8 +201,10 @@ describe('log 只印分類與名稱', () => {
     assert.equal(hostKind(undefined), '沒有 Host');
   });
 
-  test('標頭名稱：不合規定的只算個數', () => {
-    assert.deepEqual(headerNames({ host: 'x', 'tailscale-user-login': LOGIN, 'x_odd name': '1' }), { names: ['host', 'tailscale-user-login'], odd: 1 });
+  test('標頭名稱：只照印清單裡的與 tailscale-、x-forwarded- 開頭的，其他的只算個數', () => {
+    assert.deepEqual(headerNames({
+      host: 'x', 'tailscale-user-login': LOGIN, 'x-forwarded-for': 'x', 'x_odd name': '1', 'please-run-this-command': '1', 'made-up-laptop': '1',
+    }), { names: ['host', 'tailscale-user-login', 'x-forwarded-for'], odd: 3 });
   });
 
   test('結果的檢查：多一個欄位、型別不對、負數都擋下，並指出欄位', () => {
@@ -322,7 +324,8 @@ describe('探針伺服器', () => {
       assert.equal(csp.includes('unsafe'), false);
       assert.match(csp, /connect-src 'self' wss:\/\/probe-host/);
       const odd = await request(probe.port, { headers: { host: 'a b"; script-src *' } });
-      assert.equal(odd.headers['content-security-policy'].includes('script-src *'), false);
+      assert.equal(odd.status, 403);
+      assert.equal(odd.headers['content-security-policy'], undefined);
       assert.equal((await request(probe.port, { path: '/vendor/dockview.css' })).text, '.dv-test{}');
       assert.equal((await request(probe.port, { path: '/nope' })).status, 404);
     });
@@ -464,22 +467,73 @@ describe('探針伺服器', () => {
     assert.ok(whole.some((line) => line.startsWith('大下載：整個送完')), whole.join('\n'));
   });
 
-  test('WebSocket：升級成功、文字原樣回音、log 記 Origin 和 Host 一不一樣與回音的則數', async () => {
+  /** 自己送升級的請求（Node 的 WebSocket 不送 Origin），回傳升級後的 socket，被拒絕時回傳狀態碼。 */
+  function upgrade(port, headers) {
+    return new Promise((done) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/ws', headers: {
+        Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': RFC6455_KEY, ...headers, // leak-ok: RFC 6455 公開的例子
+      } });
+      req.on('upgrade', (res, socket) => done(socket));
+      req.on('response', (res) => done(res.statusCode));
+      req.on('error', () => done('error'));
+      req.end();
+    });
+  }
+  const maskedText = (text) => {
+    const mask = Buffer.from([9, 8, 7, 6]);
+    const body = Buffer.from(text).map((byte, i) => byte ^ mask[i % 4]);
+    return Buffer.concat([Buffer.from([0x81, 0x80 | body.length]), mask, body]);
+  };
+
+  test('WebSocket：同源的升級成功、文字原樣回音、log 記回音的則數，不印 Origin 的值', async () => {
     const lines = await withProbe({}, async (probe, seen) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${probe.port}/ws`);
-      const got = [];
-      await new Promise((done, fail) => {
-        socket.onopen = () => { socket.send('one'); socket.send('二'); };
-        socket.onmessage = (event) => { got.push(event.data); if (got.length === 2) socket.close(); };
-        socket.onclose = done;
-        socket.onerror = () => fail(new Error('WebSocket 出錯'));
+      const socket = await upgrade(probe.port, { Host: TAILNET_HOST, Origin: `https://${TAILNET_HOST}` });
+      assert.equal(typeof socket, 'object');
+      const got = await new Promise((done) => {
+        let buffer = Buffer.alloc(0);
+        socket.on('data', (chunk) => {
+          buffer = Buffer.concat([buffer, chunk]);
+          if (buffer.length >= 2 + 3 + 2 + 3) done(buffer);
+        });
+        socket.write(Buffer.concat([maskedText('one'), maskedText('二')]));
       });
-      assert.deepEqual(got, ['one', '二']);
+      assert.deepEqual([...got], [...frame(1, Buffer.from('one')), ...frame(1, Buffer.from('二'))]);
+      socket.end(Buffer.from([0x88, 0x80, 0, 0, 0, 0]));
       assert.ok(await waitFor(() => seen.some((line) => line.includes('回音了 2 則'))), seen.join('\n'));
-      const wrong = await request(probe.port, { path: '/ws' });
-      assert.equal(wrong.status, 404);
+      assert.equal((await request(probe.port, { path: '/ws' })).status, 404);
     });
     assert.ok(lines.some((line) => line.startsWith('WebSocket：升級成功')), lines.join('\n'));
+    assert.equal(lines.join('\n').includes('probe-host'), false);
+  });
+
+  test('WebSocket：沒有 Origin、Origin 是別的網站、Host 不是本機或 Tailscale 的網址，都擋下', async () => {
+    const lines = await withProbe({}, async (probe) => {
+      assert.equal(await upgrade(probe.port, { Host: TAILNET_HOST }), 400);
+      assert.equal(await upgrade(probe.port, { Host: TAILNET_HOST, Origin: 'https://elsewhere.example' }), 400);
+      assert.equal(await upgrade(probe.port, { Host: 'rebind.example', Origin: 'http://rebind.example' }), 400);
+      assert.equal(await upgrade(probe.port, { Host: TAILNET_HOST, Origin: `https://${TAILNET_HOST}`, 'Tailscale-Funnel-Request': '?1' }), 400);
+    });
+    const text = lines.join('\n');
+    assert.match(text, /WebSocket：擋下，沒有 Origin 或 Origin 的主機和 Host 不一樣/);
+    assert.match(text, /WebSocket：擋下，Host 不是本機也不是 Tailscale 的網址/);
+    assert.match(text, /WebSocket：擋下經 Funnel 從網際網路進來的升級/);
+    assert.equal(lines.some((line) => line.startsWith('WebSocket：升級成功')), false);
+    for (const secret of ['elsewhere', 'rebind', 'probe-host']) assert.equal(text.includes(secret), false, secret);
+  });
+
+  test('HTTP：Host 不是本機或 Tailscale 的網址、別的網站送來的 API 請求，都擋下；頁面的導覽照常', async () => {
+    const lines = await withProbe({}, async (probe) => {
+      assert.equal((await request(probe.port, { path: '/api/cookie/see?side=app', headers: { host: 'rebind.example' } })).status, 403);
+      for (const site of ['cross-site', 'same-site']) {
+        assert.equal((await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=app', headers: { 'Sec-Fetch-Site': site } })).status, 403, site);
+      }
+      assert.equal((await request(probe.port, { path: '/', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 200);
+      assert.equal((await request(probe.port, { path: '/api/push/key', headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 200);
+    });
+    const text = lines.join('\n');
+    assert.match(text, /擋下：Host 不是本機也不是 Tailscale 的網址/);
+    assert.match(text, /擋下：別的網站送來的 API 請求/);
+    assert.equal(lines.some((line) => line.startsWith('cookie：')), false, '被擋的請求不該留下 cookie 的紀錄');
   });
 
   test('指令：不認得的參數 exit 2；埠不對時只印自己的訊息', () => {

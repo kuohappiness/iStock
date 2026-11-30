@@ -115,17 +115,29 @@ export function hostKind(host) {
   return `其他、${portText}`;
 }
 
-/** 標頭名稱只留合規定的寫法（英數與連字號、40 字以內），其他的只算個數。 */
+/** 照印的標頭名稱：瀏覽器常送的，加上 tailscale-、x-forwarded- 開頭的（2-1 要看的）。名稱也是對方決定的字，其他的只算個數。 */
+const KNOWN_HEADERS = new Set([
+  'accept', 'accept-encoding', 'accept-language', 'cache-control', 'connection', 'content-length', 'content-type', 'cookie', 'dnt',
+  'forwarded', 'host', 'if-modified-since', 'if-none-match', 'keep-alive', 'origin', 'pragma', 'priority', 'purpose', 'range', 'referer',
+  'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform', 'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-user',
+  'sec-purpose', 'sec-websocket-extensions', 'sec-websocket-key', 'sec-websocket-protocol', 'sec-websocket-version', 'service-worker',
+  'te', 'upgrade', 'upgrade-insecure-requests', 'user-agent', 'via', 'x-requested-with',
+]);
+const KNOWN_PREFIX = /^(?:tailscale|x-forwarded)-[a-z0-9-]{1,30}$/;
+
 export function headerNames(headers) {
   const names = [];
   let odd = 0;
   for (const name of Object.keys(headers)) {
-    if (/^[a-z0-9-]{1,40}$/.test(name)) names.push(name);
+    if (KNOWN_HEADERS.has(name) || KNOWN_PREFIX.test(name)) names.push(name);
     else odd += 1;
   }
   names.sort();
   return { names, odd };
 }
+
+/** 探針只接受從本機或 Tailscale 的網址來的請求（擋 DNS rebinding 這種借別的網域連進來的網頁）。 */
+const allowedHost = (host) => /^(?:本機|Tailscale)/.test(hostKind(host));
 
 function census(seen, log, kind, req) {
   const { names, odd } = headerNames(req.headers);
@@ -136,7 +148,7 @@ function census(seen, log, kind, req) {
     `Tailscale-Funnel-Request：${'tailscale-funnel-request' in req.headers ? '有' : '沒有'}`,
     `Tailscale-User-Login：${'tailscale-user-login' in req.headers ? '有' : '沒有'}`,
     `Sec-Fetch-Site：${siteText}`,
-    `名稱：${names.join(', ')}${odd ? `（另有 ${odd} 個不合規定的名稱）` : ''}`,
+    `名稱：${names.join(', ')}${odd ? `（另有 ${odd} 個不在清單裡的名稱）` : ''}`,
   ].join('；');
   const key = `${kind}|${summary}`;
   if (seen.has(key) || seen.size >= 200) return;
@@ -385,6 +397,15 @@ export async function startProbeServer({
       log('擋下：經 Funnel 從網際網路進來的請求');
       return json(res, 403, { error: 'funnel' });
     }
+    if (!allowedHost(req.headers.host)) {
+      log('擋下：Host 不是本機也不是 Tailscale 的網址');
+      return json(res, 403, { error: 'host' });
+    }
+    // 探針頁自己的請求都是同源；別的網站的網頁送來的 API 請求一律擋。
+    if (kind === 'API' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) {
+      log('擋下：別的網站送來的 API 請求');
+      return json(res, 403, { error: 'site' });
+    }
     const file = req.method === 'GET' && files.get(url.pathname);
     if (file) {
       const extra = url.pathname === '/' ? { 'Content-Security-Policy': csp(req.headers.host) } : {};
@@ -481,20 +502,25 @@ export async function startProbeServer({
       pathname = undefined;
     }
     const key = req.headers['sec-websocket-key'];
-    if ('tailscale-funnel-request' in req.headers || pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
-      || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) {
-      log('WebSocket：升級的請求不合規定，關掉');
+    const refuse = (line) => {
+      log(line);
       socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-      return;
+    };
+    if ('tailscale-funnel-request' in req.headers) return refuse('WebSocket：擋下經 Funnel 從網際網路進來的升級');
+    if (!allowedHost(req.headers.host)) return refuse('WebSocket：擋下，Host 不是本機也不是 Tailscale 的網址');
+    if (pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
+      || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) {
+      return refuse('WebSocket：升級的請求不合規定，關掉');
     }
-    let originMatches = '沒有 Origin';
-    if (typeof req.headers.origin === 'string') {
-      try {
-        originMatches = new URL(req.headers.origin).host === req.headers.host ? 'Origin 的主機和 Host 一樣' : 'Origin 的主機和 Host 不一樣';
-      } catch {
-        originMatches = 'Origin 讀不懂';
-      }
+    // 探針頁的 WebSocket 一定帶 Origin，而且和 Host 同一個主機；別的網頁開的一律擋。
+    let sameOrigin = false;
+    try {
+      sameOrigin = typeof req.headers.origin === 'string' && new URL(req.headers.origin).host === req.headers.host;
+    } catch {
+      sameOrigin = false;
     }
+    if (!sameOrigin) return refuse('WebSocket：擋下，沒有 Origin 或 Origin 的主機和 Host 不一樣');
+    const originMatches = 'Origin 的主機和 Host 一樣';
     socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${acceptValue(key)}`, '', ''].join('\r\n'));
     socket.setNoDelay(true);
     sockets.add(socket);
