@@ -473,7 +473,8 @@ describe('探針伺服器', () => {
 
   test('推播：允許清單外的不送；排定後只送一次，log 沒有網址與金鑰；等著的時候再送回 409', async () => {
     const calls = [];
-    const fake = async (url) => { calls.push(url); return new Response('', { status: 201 }); };
+    const ttls = [];
+    const fake = async (url, init) => { calls.push(url); ttls.push(init.headers.TTL); return new Response('', { status: 201 }); };
     const services = [{ name: 'test', pattern: /^https:\/\/push\.example$/ }];
     const subscription = { endpoint: 'https://push.example/device-token-123', keys: {
       p256dh: RFC.uaPublic, auth: RFC.authSecret,
@@ -493,6 +494,8 @@ describe('探針伺服器', () => {
       assert.equal((await postJson(probe.port, '/api/push/test', { pad: 'x'.repeat(20_000) })).status, 413);
     });
     assert.deepEqual(calls, ['https://push.example/device-token-123']);
+    // 探針的 TTL 比產品長（5 分鐘）：裝置剛好離線一下時，2-4 才分得出「晚到」與「沒到」。
+    assert.deepEqual(ttls, ['300']);
     const text = lines.join('\n');
     for (const secret of ['device-token', 'push.example', 'BCVxsr7N', 'BTBZMqHH']) assert.equal(text.includes(secret), false, secret);
   });

@@ -477,7 +477,8 @@ export async function startProbeServer({
         push.timer = setTimeout(async () => {
           // sendPush 自己不丟錯（加密失敗也回 status 0）；這裡再接一層，計時器裡的錯不會讓整支停掉。
           const result = await sendPush({
-            subscription, keys: vapid, sub: CONTACT, fetchImpl,
+            // TTL 5 分鐘（產品是 60 秒，4b）：裝置剛好離線一下時，2-4 才分得出「晚到」與「沒到」。
+            subscription, keys: vapid, sub: CONTACT, fetchImpl, ttlSeconds: 300,
             payload: { title: 'iStock 探針', body: `測試通知（${clock()} 送出）` },
           }).catch(() => ({ status: 0, reason: 'internal' }));
           if (closing) return;
