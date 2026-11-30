@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：第 0 段（寫產品程式前的準備）做好了，等使用者同意合併；之後做第 1 段（套件的骨架、標準資料模型、模擬行情）｜等誰：使用者
+狀態：實作中｜下一步：第 1 段（套件的骨架、標準資料模型、模擬行情）；開工時先做第 0 段剩下的合併後核對（新的雲端 session）｜等誰：AI
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -747,6 +747,8 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 
 獨立查核（Fable 5.2，2026-11-30）：必改 0、應改 5、可以不改 6。應改全改：狀態板改看暫存區；只有 workspace 之間的相依也要裝；雲端開場整支有時間預算（session 開場 150 秒，逾時的那步自己停下來說出來，不被 hook 的時限整支砍掉）；CI 的 `node22` 也跑測試；補上 CI、git hook 與 `pnpm-workspace.yaml` 的守護測試（查核者改壞 21 種，存活的這幾種現在都會失敗）。可以不改的改了：主程式不在就不算裝好、下載失敗的訊息不帶指令列與本機路徑、測試資料夾不分大小寫與 `fixtures/README.md`、`.py` 的產生器、兩處文件小錯。沒改的：沿用時不重算程式的雜湊（能改那個資料夾的人本來就能做別的事）；`--history` 用現在的規則掃舊 commit（收緊規則的 PR 會當場紅燈，收緊前先在本機跑一次）。
 
-合併後核對：待做（新的雲端 session 裡 `node --version`、`pnpm install --frozen-lockfile`）。「發佈還不滿天數的版本裝不進來」已在合併前用探針看過（〈平台事實〉）。
+PR：[#19](https://github.com/kuohappiness/iStock/pull/19)，使用者 2026-11-30 同意後合併（`4931c50`），CI 四個 job 都綠燈。
+
+合併後核對：接續的雲端 session（2026-11-30）開場時照新的程式跑：Node 26.13.1 與 pnpm 12.23.0 沿用、寫進 `CLAUDE_ENV_FILE`，之後的 Bash 指令 `node --version` 是 v26.13.1、`pnpm install --frozen-lockfile` 成功。全新的雲端 session（從 setup script 開始）還沒看，第 1 段開工時看一次。「發佈還不滿天數的版本裝不進來」已在合併前用探針看過（〈平台事實〉）。
 
 延後的測試：無。Windows 用的 Node 與 pnpm（`tools/toolchain.json` 的 `win32-x64`）在第 1 段接 Windows 的 CI 時加。
