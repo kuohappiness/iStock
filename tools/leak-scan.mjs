@@ -375,7 +375,7 @@ export function checkFile({ path, bytes, mode, words }) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   const place = testPlace(path);
   if (place && !place.fixture && TEST_CODE.test(path)) {
-    if (bytes.length > TEST_CODE_MAX) add(`測試程式超過 ${TEST_CODE_MAX / 1024} KB`, `大段的資料改由產生器產生，放 ${place.dir}fixtures/`);
+    if (bytes.length > TEST_CODE_MAX) add(`測試程式超過 ${TEST_CODE_MAX / 1024} KB`, `大段的資料改由產生器產生，放 ${place.dir}fixtures/；測試本身太長就拆成幾個檔`);
     const long = text.split('\n').findIndex((line) => line.length > TEST_LINE_MAX);
     if (long >= 0) add(`測試程式第 ${long + 1} 行超過 ${TEST_LINE_MAX} 個字`, `大段的資料改由產生器產生，放 ${place.dir}fixtures/`);
   }
