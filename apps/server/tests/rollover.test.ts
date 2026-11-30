@@ -175,7 +175,8 @@ test('3-12 換日：來源的參考價還是空的那一份不存（重開時再
   let fail: ((error: Error) => void) | undefined;
   h.storage.readBars = (q) => (q.interval === '1m' && !fail ? new Promise((_, reject) => { fail = reject; }) : readBars(q));
   await h.advance(at('14:01:00'), 1_000_000);
-  assert.ok(fail, '合日 K 的讀取在等');
+  // 合日 K 之前先等寫入的背景執行緒寫完（真的時間）：等到讀取送出來。
+  assert.ok(await h.waitFor(async () => fail !== undefined), '合日 K 的讀取在等');
   // 隔天早上來源還沒換成新的一天的參考價。
   const instruments = h.sim.instruments.bind(h.sim);
   h.sim.instruments = async () => { const r = await instruments(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
@@ -183,7 +184,7 @@ test('3-12 換日：來源的參考價還是空的那一份不存（重開時再
   await h.settle();
   assert.equal(h.core.tradingDay, '2026-12-02');
   assert.equal(await h.storage.loadInstruments('2026-12-02'), undefined, '參考價是空的不存');
-  fail(new Error('read failed'));
+  fail!(new Error('read failed'));
   h.storage.readBars = readBars;
   await h.advance(at('14:01:00', '2026-12-02'), 60_000_000);
   const from = at('00:00:00', '2026-12-02');
