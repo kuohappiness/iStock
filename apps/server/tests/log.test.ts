@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addDays, localTextToMicros } from '@istock/model';
-import { createLogger, logFileName } from '../src/core/log.ts';
+import { createLogger, logFileName, redactText } from '../src/core/log.ts';
 
 const NOW = localTextToMicros('2026-12-01T10:00:00', 'TWSE');
 
@@ -85,6 +85,44 @@ test('log：Windows 路徑（中間有空白）、各種價格與數量的寫法
   const lines = text.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
   assert.equal(lines.length, 5, '每一行都還是讀得懂的 JSON');
   assert.equal((lines[0]!.error as { message: string }).message, "EPERM: operation not permitted, open '<路徑>'");
+});
+
+test('log：路徑的種類 × 使用者名稱有沒有空白 × 有沒有引號，使用者名稱與主機名稱都不留下', () => {
+  // 自編的名字與主機名稱，在執行時拼出來。
+  const first = ['Te', 'st'].join('');
+  const second = ['Per', 'son'].join('');
+  const host = ['ho', 'st', '01'].join('');
+  const win = (...parts: string[]) => parts.join('\\');
+  const unix = (...parts: string[]) => ['', ...parts].join('/');
+  const kinds: [string, (name: string) => string][] = [
+    ['磁碟代號', (n) => win('C:', 'Users', n, 'AppData', 'Local', 'iStock', 'market.sqlite')],
+    ['磁碟代號（/）', (n) => ['C:', 'Users', n, 'iStock', 'market.sqlite'].join('/')],
+    ['網路磁碟', (n) => `\\\\${win(host, 'homes', n, 'iStock', 'market.sqlite')}`],
+    ['長路徑的前綴', (n) => `\\\\?\\${win('C:', 'Users', n, 'iStock', 'server.lock')}`],
+    ['WSL', (n) => unix('mnt', 'c', 'Users', n, 'iStock', 'market.sqlite')],
+    ['Git Bash', (n) => unix('c', 'Users', n, 'iStock', 'market.sqlite')],
+    ['Linux', (n) => unix('home', n, 'istock', 'market.sqlite')],
+    ['macOS', (n) => unix('Users', n, 'Library', 'Application Support', 'iStock', 'market.sqlite')],
+  ];
+  const quotes: [string, (path: string) => string][] = [
+    ['單引號', (path) => `ENOENT: no such file or directory, open '${path}'`],
+    ['雙引號', (path) => `cannot open "${path}" for writing`],
+    ['沒有引號', (path) => `unable to open database file: ${path} (14)`],
+  ];
+  let checked = 0;
+  for (const [kind, make] of kinds) {
+    for (const name of [first + second, `${first} ${second}`]) {
+      for (const [quote, wrap] of quotes) {
+        const out = redactText(wrap(make(name)), []);
+        const left = [first, second, host].filter((word) => out.includes(word));
+        assert.deepEqual(left, [], `${kind}｜${name.includes(' ') ? '有空白' : '沒有空白'}｜${quote}：${out.replaceAll(first, '<名>').replaceAll(second, '<姓>')}`);
+        checked++;
+      }
+    }
+  }
+  assert.equal(checked, 48);
+  // 路徑以外的字留著。
+  assert.equal(redactText(`ENOENT: no such file or directory, open '${unix('home', first, 'x.sqlite')}'`, []), "ENOENT: no such file or directory, open '<路徑>'");
 });
 
 test('log 寫不進去（今天的檔名被資料夾佔住）：伺服器不會結束，改成只印到標準輸出', async (t) => {

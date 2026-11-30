@@ -96,6 +96,12 @@ const PATH_QUERY = /(\/[^\s?"'<>`]*)\?[^\s"'<>`]*/g;
 const EMAIL = /[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
 /** Windows 的路徑（C:\ 或 C:/ 開頭）：到引號、角括號或換行為止整段換掉（使用者名稱裡可能有空白）。 */
 const WINDOWS_PATH = /\b[A-Za-z]:[\\/][^"'<>|\r\n]*/g;
+/** 網路磁碟（\\主機\分享\…）與長路徑的前綴（\\?\C:\…）：一樣整段換掉。 */
+const UNC_PATH = /\\\\[^\\/\s"'<>|]+[\\/][^"'<>|\r\n]*/g;
+/** 引號裡 / 開頭的路徑：引號裡整段換掉（使用者名稱裡可能有空白）。 */
+const QUOTED_PATH = /(['"])\/[^'"\r\n]*\1/g;
+/** 沒有引號、/ 開頭的家目錄（Linux、macOS、WSL、Git Bash）：使用者名稱那一段到下一個 / 為止（可能有空白），連同後面的路徑換掉。 */
+const HOME_PATH = /(?:\/mnt)?(?:\/[A-Za-z])?\/(?:home|Users)\/[^/\r\n"'<>]*(?:\/[^\s"'<>]*)?/g;
 /** 文字裡「price=4835」「total_volume:12345」「avg_price 48.2」「ohlc 4810/4840」這種寫法的數字（欄位名稱含這些字就算）。 */
 const NUMBER_AFTER = /\b(\w*?(?:price|size|volume|vol|qty|quantity|amount|turnover|open|high|low|close|last|bid|ask|ohlc|px|shares)\w*)(["']?\s*[:=]\s*|\s+)-?\d+(?:[.,/]\d+)*/gi;
 /** 「4835@12000」：價格 @ 數量。 */
@@ -108,7 +114,8 @@ const ZH_NUMBER_BEFORE = /-?\d+(?:[.,]\d+)*(\s*)(張|股|元)/g;
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const form of secretForms(secrets)) out = out.split(form).join(MASK);
-  out = out.replace(URL_LIKE, '<網址>').replace(WINDOWS_PATH, '<路徑>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>')
+  out = out.replace(URL_LIKE, '<網址>').replace(UNC_PATH, '<路徑>').replace(WINDOWS_PATH, '<路徑>').replace(QUOTED_PATH, '$1<路徑>$1')
+    .replace(HOME_PATH, '<路徑>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>')
     .replace(NUMBER_AFTER, `$1$2${OMIT}`).replace(PRICE_AT, OMIT).replace(ZH_NUMBER_AFTER, `$1$2${OMIT}`).replace(ZH_NUMBER_BEFORE, `${OMIT}$1$2`);
   return out.split(/(\s+)/).map((token) => (token.trim() && scanText(token, { kind: 'message' }).length ? MASK : token)).join('');
 }
