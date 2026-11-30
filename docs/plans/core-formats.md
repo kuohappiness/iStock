@@ -644,7 +644,7 @@ MACD（運算模組）的例子：
 
 ### 6.5 存檔的格式
 
-- **行情資料**：表格照第 2 節的欄位，價格、數量、時間一樣存整數。例如 K 棒一張表，`instrument`、`interval`、`start` 一起當主鍵，加上 `open`、`high`、`low`、`close`、`volume`、`turnover`、`adjusted`；只存收完的 K 棒（`final` 為真），還在形成中的只放在記憶體。裝置上的 IndexedDB 存日 K 也用同樣的鍵。
+- **行情資料**：表格照第 2 節的欄位，價格、數量、時間一樣存整數。例如 K 棒一張表，`instrument`、`interval`、`start` 一起當主鍵，加上 `open`、`high`、`low`、`close`、`volume`、`turnover`、`adjusted`；只存收完的 K 棒（`final` 為真），還在形成中的只放在記憶體。裝置上的 IndexedDB 存日 K 也用同樣的鍵。伺服器的行情放在 `market.sqlite`，使用者的資料放在另一個檔 `userdata.sqlite`（[D-005](../decisions/D-005.md)）。
 - **使用者的資料**（自選股、版面、提醒設定）：屬於品質規範[高風險範圍](../agents/quality.md#高風險範圍)的「使用者資料的格式」，改壞了設定會不見。這份只定原則，表格在第 4 步做的時候設計（第一版的提案見[骨架的規格第 3 段](../tasks/skeleton.md#第-3-段核心服務)），合併前請獨立查核者看：整個檔記一個格式版本，不是每一筆各記一個（SQLite 的表格是一起升級的，每筆各記只會讓同一個檔裡有好幾種格式）；改格式時附上轉換舊資料的程式，轉換前先用 SQLite 的備份功能備份（D-004 第 5 點）。
 
 ## 7. 對照的結果與待實測
