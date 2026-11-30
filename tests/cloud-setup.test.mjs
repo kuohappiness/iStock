@@ -1,8 +1,10 @@
-// .claude/hooks/cloud-setup.mjs 的測試：session 開場也把 repo 的 hook 重抄進使用者設定，重跑幾次結果一樣，只有專案資料夾就是 repo 時跳過（D-002）。
+// .claude/hooks/cloud-setup.mjs 的測試：session 開場也把 repo 的 hook 重抄進使用者設定，重跑幾次結果一樣，只有專案資料夾就是 repo 時跳過（D-002）；
+// 固定版本的 Node 與 pnpm 雜湊對的才裝（docs/tasks/skeleton.md 第 0 段的 0-1）。
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -139,4 +141,72 @@ describe('cloud-setup：抄過去的 hook 什麼時候跳過', () => {
     writeFileSync(join(project, '.claude', 'hooks', 'cloud-setup.mjs'), '');
     assert.equal(runCopy(project).status, 2);
   });
+});
+
+// 0-1（docs/tasks/skeleton.md 第 0 段）：開場裝 Node 26 與 pnpm，用假的下載來源（file:// 的壓縮檔）測。
+describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', { skip: process.platform === 'win32' }, () => {
+  const toolchainOf = (dirs, { nodeHash, pnpmHash } = {}) => {
+    const make = (name, files) => {
+      const src = join(dirs.repo, '..', `${name}-src`);
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(src, 'top', path)), { recursive: true });
+        writeFileSync(join(src, 'top', path), text, { mode: 0o755 });
+      }
+      const archive = join(dirs.repo, '..', `${name}.tar.gz`);
+      execFileSync('tar', ['-czf', archive, '-C', src, 'top']);
+      return { url: `file://${archive}`, sha256: createHash('sha256').update(readFileSync(archive)).digest('hex') };
+    };
+    const calls = join(dirs.repo, '..', 'pnpm-calls.txt');
+    const node = make('node', { 'bin/node': '#!/bin/sh\necho v26.0.0\n' });
+    const pnpm = make('pnpm', { pnpm: `#!/bin/sh\necho "$*" >> '${calls}'\n` });
+    const platform = `${process.platform}-${process.arch}`;
+    const file = (spec, hash, bin) => ({ [platform]: { ...spec, sha256: hash?.(spec.sha256) ?? spec.sha256, strip: 1, bin } });
+    mkdirSync(join(dirs.repo, 'tools'), { recursive: true });
+    for (const name of ['toolchain.mjs', 'leak-scan.mjs']) cpSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirs.repo, 'tools', name));
+    writeFileSync(join(dirs.repo, 'tools', 'toolchain.json'), JSON.stringify({
+      node: { version: '26.0.0', files: file(node, nodeHash, 'bin') },
+      pnpm: { version: '12.0.0', files: file(pnpm, pnpmHash, '.') },
+    }));
+    // 鎖檔裡有套件、還沒裝過：開場要跑 pnpm install --frozen-lockfile。
+    writeFileSync(join(dirs.repo, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\npackages:\n\n  x@1.0.0:\n    resolution: {integrity: sha512-AAAA}\n");
+    return { calls };
+  };
+  const start = (dirs) => {
+    const envFile = join(dirs.home, 'claude-env.sh');
+    const result = spawnSync(process.execPath, [join(dirs.repo, '.claude', 'hooks', 'cloud-setup.mjs')], {
+      cwd: dirs.repo, encoding: 'utf8', env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, CLAUDE_ENV_FILE: envFile },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return { context: JSON.parse(result.stdout).hookSpecificOutput.additionalContext, envFile };
+  };
+  const toolDir = (dirs, name, version) => join(dirs.home, '.cache', 'istock', 'toolchain', `${name}-${version}-${process.platform}-${process.arch}`);
+  const flip = (hex) => hex.slice(0, -1) + (hex.endsWith('0') ? '1' : '0');
+
+  test('雜湊對：兩個都裝好，之後的指令用它們（CLAUDE_ENV_FILE），接著跑 pnpm install --frozen-lockfile', () => {
+    const dirs = setup('toolchain-ok');
+    const { calls } = toolchainOf(dirs);
+    const { context, envFile } = start(dirs);
+    assert.match(context, /node 26\.0\.0 下載、核對雜湊後裝好；pnpm 12\.0\.0 下載、核對雜湊後裝好/);
+    assert.match(context, /pnpm install --frozen-lockfile 裝好了/);
+    assert.equal(readFileSync(calls, 'utf8'), 'install --frozen-lockfile\n');
+    const line = `export PATH='${join(toolDir(dirs, 'node', '26.0.0'), 'bin')}:${toolDir(dirs, 'pnpm', '12.0.0')}':"$PATH"`;
+    assert.equal(readFileSync(envFile, 'utf8'), `${line}\n`);
+    // 再開一次 session：沿用、不重複寫 PATH。
+    assert.match(start(dirs).context, /node 26\.0\.0 已裝好，沿用；pnpm 12\.0\.0 已裝好，沿用/);
+    assert.equal(readFileSync(envFile, 'utf8'), `${line}\n`);
+  });
+
+  for (const [name, hashes] of [['node', { nodeHash: flip }], ['pnpm', { pnpmHash: flip }]]) {
+    test(`${name} 的雜湊錯一個字：不裝那個 ${name}，開場說明寫出是哪一步、為什麼；pnpm install 不跑；照樣結束在 0`, () => {
+      const dirs = setup(`toolchain-bad-${name}`);
+      const { calls } = toolchainOf(dirs, hashes);
+      const { context, envFile } = start(dirs);
+      assert.match(context, new RegExp(`裝 ${name} 這步失敗：${name} \\S+ 下載的檔雜湊對不上 tools/toolchain\\.json，沒有安裝`));
+      assert.match(context, /pnpm install 沒有跑：Node 26 或 pnpm 沒裝好/);
+      const version = name === 'node' ? '26.0.0' : '12.0.0';
+      assert.equal(existsSync(toolDir(dirs, name, version)), false);
+      assert.equal(existsSync(calls), false);
+      assert.equal(existsSync(envFile), false, '沒裝好就不改 PATH');
+    });
+  }
 });

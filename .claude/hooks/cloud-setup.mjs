@@ -8,9 +8,11 @@
 //       break
 //     fi
 //   done
-// 任何一步出錯都只寫一句、照樣結束在 0：這支失敗會擋住討論串開場。
+// 做的事：設 core.hooksPath、把 repo 的 Claude hook 接到這台機器、說私人字詞清單找不找得到、裝固定版本的 Node 26 與 pnpm
+// 並 pnpm install --frozen-lockfile（雲端的映像只有 Node 22）。
+// 任何一步出錯都只寫一句、照樣結束在 0：這支失敗會擋住討論串開場。每一步各寫一句結果，失敗的那步寫出是哪一步、為什麼。
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -88,6 +90,61 @@ try {
 } catch (e) {
   notes.push(`檢查私人字詞清單失敗：${e.message}`);
 }
+
+// Node 26 與 pnpm（D-004 第 8 點）：照 tools/toolchain.json 下載、用 repo 裡寫死的 SHA-256 核對再裝（tools/toolchain.mjs）。
+// session 開場時把兩個 bin 資料夾寫進 CLAUDE_ENV_FILE，之後的 Bash 指令都用這兩個（git hook 也跟著用）；setup script 沒有這個檔，只裝。
+// 接著 pnpm install --frozen-lockfile：鎖檔和裝好的對得上就跳過（新的 session 可能從前一個的快照開機）。
+await (async () => {
+  let toolchain;
+  try {
+    toolchain = await import('../../tools/toolchain.mjs');
+  } catch (e) {
+    notes.push(`Node 26 與 pnpm 沒有裝：讀不到 tools/toolchain.mjs（${e.message}）`);
+    return;
+  }
+  const bins = {};
+  for (const name of ['node', 'pnpm']) {
+    try {
+      const result = toolchain.install(name);
+      bins[name] = result.bin;
+      notes.push(result.note);
+    } catch (e) {
+      notes.push(`裝 ${name} 這步失敗：${e.message}`);
+    }
+  }
+  if (!bins.node || !bins.pnpm) {
+    notes.push('pnpm install 沒有跑：Node 26 或 pnpm 沒裝好');
+    return;
+  }
+  const path = `${bins.node}:${bins.pnpm}`;
+  if (process.env.CLAUDE_ENV_FILE) {
+    if (/["'$`\\\s]/.test(path)) {
+      notes.push(`Node 26 與 pnpm 的路徑有引號、空白或 $，沒有寫進 CLAUDE_ENV_FILE：之後的指令還是用映像裡的 Node`);
+    } else {
+      try {
+        const line = `export PATH='${path}':"$PATH"`;
+        const current = existsSync(process.env.CLAUDE_ENV_FILE) ? readFileSync(process.env.CLAUDE_ENV_FILE, 'utf8') : '';
+        if (!current.split('\n').includes(line)) appendFileSync(process.env.CLAUDE_ENV_FILE, `${line}\n`);
+        notes.push('之後的指令用 Node 26 與 pnpm（寫進 CLAUDE_ENV_FILE）');
+      } catch (e) {
+        notes.push(`把 Node 26 與 pnpm 寫進 CLAUDE_ENV_FILE 失敗：${e.message}`);
+      }
+    }
+  }
+  const state = toolchain.installState({ root });
+  if (state === 'no-lockfile') return notes.push('pnpm install 沒有跑：repo 裡沒有 pnpm-lock.yaml');
+  if (state === 'no-packages') return notes.push('pnpm install 不用跑：鎖檔裡沒有套件');
+  if (state === 'current') return notes.push('pnpm install 不用跑：裝好的套件和鎖檔一樣');
+  try {
+    execFileSync(`${bins.pnpm}/pnpm`, ['install', '--frozen-lockfile'], {
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, env: { ...process.env, PATH: `${path}:${process.env.PATH ?? ''}` },
+    });
+    notes.push('pnpm install --frozen-lockfile 裝好了');
+  } catch (e) {
+    const output = `${e.stdout ?? ''}${e.stderr ?? ''}`.trim().split('\n').filter((line) => /ERR_PNPM|Error|error/.test(line)).slice(-3).join(' ');
+    notes.push(`pnpm install --frozen-lockfile 這步失敗：${output || e.message.split('\n')[0]}`);
+  }
+})();
 
 if (setupScript) {
   // setup script 的輸出只進雲端環境的紀錄：一行一件。session 開場時這支會以 hook 再跑一次，結果寫給 Claude。
