@@ -1,0 +1,200 @@
+// 3-9 儲存（docs/tasks/skeleton.md 3a 第 6 點；D-005）。每個測試用自己的暫存資料夾。
+// 兩個測試用的關卡（protocol.ts）：寫入的關卡停住寫入的背景執行緒（缺口還沒記進資料庫），讀取的關卡讓讀取停在一段讀到一半。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
+import type { Bar } from '@istock/model';
+import { openStorage } from '../src/storage/storage.ts';
+import type { BarRow } from '../src/storage/market-db.ts';
+import { createBus } from '../src/core/bus.ts';
+import { at, DAY, ohlcv, startHarness, tempDir } from './harness.ts';
+
+const ID = 'SIM:A001';
+const minuteBar = (i: number, extra: Partial<Bar> = {}): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source: 'core', ts: at('09:00:00') + i * 60_000_000 + 59_000_000, interval: '1m',
+  start: at('09:00:00') + i * 60_000_000, tradingDay: DAY, open: 100 + i, high: 110 + i, low: 90 + i, close: 105 + i, volume: 1000 + i, turnover: 100_000 + i, final: true, ...extra,
+});
+const rows = (from: number, to: number): BarRow[] => Array.from({ length: to - from }, (_, k) => ({ table: 'bar', bar: minuteBar(from + k) }));
+const query = { instrument: ID, interval: '1m' as const, from: 0, to: Number.MAX_SAFE_INTEGER };
+/** 讀出來的和寫進去的比：只看資料，不看收到的時間與流水號。 */
+const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
+const gate = () => { const buffer = new SharedArrayBuffer(8); const view = new Int32Array(buffer); return { buffer, view, open() { Atomics.store(view, 0, 1); Atomics.notify(view, 0); }, close() { Atomics.store(view, 0, 0); } }; };
+const until = async (cond: () => boolean, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!cond()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 2)); }
+};
+
+test('3-9 寫進去的收完的 K 棒，重開後讀出來一樣；兩個檔都是 WAL；收到結束的訊號時佇列裡的都寫完', async (t) => {
+  const dir = tempDir(t);
+  let storage = await openStorage({ dir, flushEveryMs: 3_600_000 });
+  assert.equal(await storage.journalMode('market'), 'wal');
+  assert.equal(await storage.journalMode('userdata'), 'wal');
+  storage.enqueueBars(rows(0, 270));
+  storage.enqueueBars([{ table: 'bar', bar: minuteBar(300, { final: false }) }]);
+  assert.equal(storage.stats().queued, 271, '還沒寫（每批的間隔設很長）');
+  await storage.close();
+  storage = await openStorage({ dir });
+  const read = await storage.readBars(query);
+  assert.deepEqual(plain(read.bars), plain(rows(0, 270).map((r) => r.bar)), '形成中的那一根不寫');
+  assert.deepEqual(await storage.watermarks(), [{ instrument: ID, interval: '1m', lastStart: minuteBar(269).start }]);
+  await storage.close();
+});
+
+test('3-9 一邊寫一邊備份：備份檔讀得到備份前已經寫進去的那幾根', async (t) => {
+  const dir = tempDir(t);
+  const storage = await openStorage({ dir, flushEveryMs: 3_600_000 });
+  storage.enqueueBars(rows(0, 200));
+  await storage.flush();
+  const dest = join(dir, 'backup.sqlite');
+  const backup = storage.backup('market', dest);
+  storage.enqueueBars(rows(200, 270));
+  const writing = storage.flush();
+  await Promise.all([backup, writing]);
+  await storage.close();
+  const db = new DatabaseSync(dest, { readOnly: true });
+  const count = Number((db.prepare('SELECT count(*) AS n FROM bar WHERE start <= ?').get(minuteBar(199).start) as { n: number }).n);
+  db.close();
+  assert.equal(count, 200);
+});
+
+test('3-9 讀取停在一段讀到一半時，主執行緒照樣送出下一筆報價；取消之後交易結束、連線放掉', async (t) => {
+  const dir = tempDir(t);
+  const reader = gate();
+  const storage = await openStorage({ dir, flushEveryMs: 3_600_000, readChunkRows: 50, readerGate: reader.buffer });
+  storage.enqueueBars(rows(0, 270));
+  await storage.flush();
+  const controller = new AbortController();
+  const reading = storage.readBars(query, { signal: controller.signal });
+  await until(() => Atomics.load(reader.view, 1) === 1);
+  // 讀取停住（交易開著）：再寫一批，WAL 回收不了。
+  storage.enqueueBars(rows(270, 280));
+  await storage.flush();
+  assert.equal((await storage.checkpoint('market', 'TRUNCATE')).busy, 1, '讀取的交易還開著');
+  // 主執行緒照樣送報價。
+  const bus = createBus();
+  const device = bus.attach();
+  device.subscribe(`trade|${ID}|regular`);
+  const delay = monitorEventLoopDelay({ resolution: 1 });
+  delay.enable();
+  const sent = performance.now();
+  bus.publish({ type: 'trade', v: 0, instrument: ID, source: 'sim', ts: 1, price: 100, size: 1, side: 'unknown' });
+  await new Promise((r) => setTimeout(r, 20));
+  delay.disable();
+  assert.equal(device.take().length, 1);
+  assert.ok(performance.now() - sent < 1000);
+  assert.ok(delay.max / 1e6 < 200, `事件迴圈延遲 ${delay.max / 1e6} 毫秒`);
+  // 取消：下一段之前停下。
+  controller.abort();
+  reader.open();
+  const result = await reading;
+  assert.equal(result.cancelled, true);
+  await until(() => storage.readerConnections === 0);
+  assert.equal((await storage.checkpoint('market', 'TRUNCATE')).busy, 0, '交易結束、連線放掉之後 WAL 回收得了');
+  await storage.close();
+});
+
+test('3-9 一次最多讀 50,000 列（這裡設小）', async (t) => {
+  const dir = tempDir(t);
+  const storage = await openStorage({ dir, readMaxRows: 100 });
+  storage.enqueueBars(rows(0, 270));
+  await storage.flush();
+  const read = await storage.readBars(query);
+  assert.equal(read.bars.length, 100);
+  assert.equal(read.truncated, true);
+  await storage.close();
+});
+
+test('3-9 佇列超過上限：缺口先記進資料庫，之後從來源補回', async (t) => {
+  const dir = tempDir(t);
+  const writer = gate();
+  writer.open();
+  const h = await startHarness({ dir, start: at('08:30:00'), storage: { maxQueue: 200, writerGate: writer.buffer } });
+  const id = h.sim.market.instruments[6]!.id;
+  const reference = ohlcv(h.sim.market.minuteBars(h.sim.market.find(id)!, DAY));
+  h.core.setDemand('d1', 'recent', [id]);
+  await h.settle();
+  await h.advance(at('10:00:00'), 5_000_000);
+  await h.settle();
+  assert.equal(h.storage.stats().dropped, 0);
+  writer.close();
+  // 停住寫入兩個小時：每分鐘兩列（正式的與即時合成的），超過 200 列。
+  await h.advance(at('12:00:00'), 5_000_000);
+  assert.ok(h.storage.stats().dropped > 0, '丟掉了一段');
+  writer.open();
+  await h.settle();
+  const gaps = await h.storage.openGaps();
+  assert.ok(gaps.some((g) => g.reason === 'queue' && g.instrument === id), '缺口記進資料庫');
+  await h.advance(at('14:05:00'), 10_000_000);
+  await h.settle();
+  const stored = await h.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
+  assert.deepEqual(ohlcv(stored.bars), reference, '盤後從來源補回');
+  assert.deepEqual(await h.storage.openGaps(), []);
+  await h.stop();
+});
+
+test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補回來', async (t) => {
+  const dir = tempDir(t);
+  const writer = gate();
+  writer.open();
+  const h = await startHarness({ dir, start: at('08:30:00'), storage: { maxQueue: 200, writerGate: writer.buffer } });
+  const id = h.sim.market.instruments[8]!.id;
+  const reference = ohlcv(h.sim.market.minuteBars(h.sim.market.find(id)!, DAY));
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('10:00:00'), 5_000_000);
+  await h.settle();
+  const mark = (await h.storage.watermarks()).find((w) => w.instrument === id && w.interval === '1m')!;
+  assert.equal(h.storage.stats().dropped, 0);
+  writer.close();
+  await h.advance(at('12:00:00'), 5_000_000);
+  assert.ok(h.storage.stats().dropped > 0);
+  await h.storage.kill();
+  await h.core.stop();
+
+  const again = await startHarness({ dir, start: at('12:00:30') });
+  assert.deepEqual(await again.storage.openGaps(), [], '缺口沒有記進去');
+  assert.deepEqual((await again.storage.watermarks()).find((w) => w.instrument === id), mark, '水位停在強制結束前寫好的那一根');
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.settle();
+  await again.advance(at('14:05:00'), 10_000_000);
+  await again.settle();
+  const stored = await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
+  assert.deepEqual(ohlcv(stored.bars), reference);
+  await again.stop();
+});
+
+test('3-9 伺服器停著時刪掉 market.sqlite 再開：自選股、配對過的裝置與停掉查詢的狀態都還在，K 棒從模擬行情重抓回來', async (t) => {
+  const dir = tempDir(t);
+  const h = await startHarness({ dir, start: at('08:30:00') });
+  const id = h.sim.market.instruments[3]!.id;
+  const reference = ohlcv(h.sim.market.minuteBars(h.sim.market.find(id)!, DAY));
+  await h.core.watchlist.apply({ opId: 'op-1', deviceId: 'dev-1', command: { op: 'createGroup', groupId: 'g1', name: '我的自選' } });
+  await h.core.watchlist.apply({ opId: 'op-2', deviceId: 'dev-1', command: { op: 'add', groupId: 'g1', instrument: id } });
+  await h.storage.addDevice({ id: 'dev-1', label: '裝置 1', keyHash: new Uint8Array(32).fill(7), createdAt: 1 });
+  await h.storage.saveHalt({ source: 'other', tradingDay: DAY, reason: 'empty', haltedAt: 2 });
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('14:05:00'), 10_000_000);
+  await h.settle();
+  const watchlist = await h.core.watchlist.get();
+  await h.stop();
+
+  rmSync(join(dir, 'market.sqlite'));
+  rmSync(join(dir, 'market.sqlite-wal'), { force: true });
+  rmSync(join(dir, 'market.sqlite-shm'), { force: true });
+  const again = await startHarness({ dir, start: at('14:10:00') });
+  assert.deepEqual(await again.core.watchlist.get(), watchlist);
+  assert.deepEqual((await again.storage.listDevices()).map((d) => [d.id, d.label, [...d.keyHash].every((b) => b === 7)]), [['dev-1', '裝置 1', true]]);
+  assert.deepEqual(await again.storage.loadHalt('other'), { source: 'other', tradingDay: DAY, reason: 'empty', haltedAt: 2 });
+  assert.deepEqual((await again.storage.readBars({ instrument: id, interval: '1m', from: 0, to: Number.MAX_SAFE_INTEGER })).bars, []);
+  // 自選股的那一檔照樣訂；收盤後才開始的，整天等歷史 K。
+  await again.settle();
+  await again.advance(at('14:12:00'), 5_000_000);
+  await again.settle();
+  const stored = await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
+  assert.deepEqual(ohlcv(stored.bars), reference);
+  await again.stop();
+});

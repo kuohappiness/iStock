@@ -1,0 +1,272 @@
+// 事件匯流排：資料流、流水號與世代，以及每台裝置一個送出的佇列（docs/tasks/skeleton.md 3a 第 1 點、草案 1.6）。
+// - 一條資料流是「同一檔、同一類型、同一個 session」，K 棒再加上 interval；sourceStatus 一個來源一條。
+// - 流水號由這裡替每條資料流各編一套：同一個世代裡從 1 開始、每筆加 1；每台裝置收到的是同一套號碼。
+// - 世代：匯流排建立時（伺服器啟動）每條資料流第一次出現就給一個；換日、向來源重新訂閱、來源斷線後重連時由呼叫的人換（renew）。
+//   世代的寫法是「這次啟動的隨機代碼.第幾個」，重開伺服器之後不會和之前的撞在一起。
+// - 換世代時，每台裝置佇列裡舊世代還沒送出的資料一律丟掉，接著排一則 reset（第 4 段的協定照這個送）。
+// - 佇列：「狀態」每條資料流只留最新一筆（K 棒照 start：收完的每一根都留著）；逐筆成交（事件）一筆都不丟，
+//   超過上限就把整個佇列清掉、標成溢出，交給呼叫的人斷線（第 4 段：裝置重連後照流水號補拿）。
+import { randomBytes } from 'node:crypto';
+import type { MarketData } from '@istock/model';
+
+export interface Delivery {
+  type: 'data';
+  stream: string;
+  generation: string;
+  seq: number;
+  data: MarketData;
+}
+export interface ResetItem { type: 'reset'; stream: string; generation: string }
+/** 匯流排廣播給每台裝置的控制訊息（例如「全市場快照有新版」）；同一個 key 只留最新一則。 */
+export interface ControlItem { type: 'control'; key: string; message: unknown }
+export type QueueItem = Delivery | ResetItem | ControlItem;
+
+export interface StreamState { generation: string; seq: number }
+
+/** 一筆資料屬於哪條資料流。 */
+export function streamKey(data: MarketData): string {
+  switch (data.type) {
+    case 'trade':
+    case 'book':
+      return `${data.type}|${data.instrument}|${data.session ?? 'regular'}`;
+    case 'bar':
+      return `bar|${data.instrument}|${data.session ?? 'regular'}|${data.interval}`;
+    case 'snapshot':
+    case 'instrument':
+    case 'instrumentDay':
+      return `${data.type}|${data.instrument}|regular`;
+    case 'sourceStatus':
+      return `sourceStatus|${data.source}`;
+  }
+}
+
+/** 資料流的鍵拆回類型與商品（sourceStatus 沒有商品）。 */
+export function parseStreamKey(key: string): { type: string; instrument?: string } {
+  const [type = '', second] = key.split('|');
+  return type === 'sourceStatus' || second === undefined ? { type } : { type, instrument: second };
+}
+
+/** 逐筆成交是事件（一筆都不能丟），其餘都是狀態（只留最新一筆）。 */
+const isEvent = (data: MarketData) => data.type === 'trade';
+
+export interface ConsumerOptions {
+  /** 佇列裡最多幾筆逐筆成交；超過就溢出（第 4 段 💡 10,000 筆）。 */
+  maxEvents?: number;
+  /** 佇列從空的變成有東西時呼叫（送出的那一邊照這個去拿）。 */
+  onReadable?: () => void;
+  /** 溢出時呼叫一次；之後這台裝置收不到任何東西，等呼叫的人斷線。 */
+  onOverflow?: () => void;
+}
+
+export interface Consumer {
+  /** 開始收一條資料流；回傳目前的世代與流水號（第 4 段的 subscribed 訊息）。 */
+  subscribe(stream: string): StreamState;
+  unsubscribe(stream: string): void;
+  subscribed(stream: string): boolean;
+  /** 拿出排在佇列裡的（照順序），最多 max 個。 */
+  take(max?: number): QueueItem[];
+  /** 佇列裡有幾個（狀態被新的蓋掉的不算）。 */
+  readonly size: number;
+  /** 佇列裡有幾筆逐筆成交。 */
+  readonly events: number;
+  readonly overflowed: boolean;
+  detach(): void;
+}
+
+export interface Bus {
+  readonly bootId: string;
+  /** 編流水號、送進每台收這條資料流的裝置的佇列；回傳編好號的那一筆。 */
+  publish(data: MarketData): Delivery;
+  /** 換世代：流水號從 1 重新開始，裝置佇列裡這幾條資料流舊世代的資料丟掉、排一則 reset。回傳換了的資料流。 */
+  renew(streams: Iterable<string>): string[];
+  /** 換掉符合條件的每一條已經有的資料流的世代。 */
+  renewWhere(match: (stream: string) => boolean): string[];
+  stream(key: string): StreamState | undefined;
+  streams(): string[];
+  broadcast(key: string, message: unknown): void;
+  attach(options?: ConsumerOptions): Consumer;
+}
+
+export function createBus(options: { bootId?: string } = {}): Bus {
+  const bootId = options.bootId ?? randomBytes(4).toString('hex');
+  let counter = 0;
+  const nextGeneration = () => `${bootId}.${++counter}`;
+  const states = new Map<string, StreamState>();
+  const listeners = new Map<string, Set<ConsumerImpl>>();
+  const consumers = new Set<ConsumerImpl>();
+
+  const state = (key: string) => {
+    let s = states.get(key);
+    if (!s) { s = { generation: nextGeneration(), seq: 0 }; states.set(key, s); }
+    return s;
+  };
+
+  class ConsumerImpl implements Consumer {
+    #items: (QueueItem | undefined)[] = [];
+    #head = 0;
+    #live = 0;
+    #events = 0;
+    /** 只留最新一筆的鍵 → 在 #items 裡的位置。 */
+    #latest = new Map<string, number>();
+    #streams = new Set<string>();
+    #overflowed = false;
+    #detached = false;
+    readonly #options: ConsumerOptions;
+    constructor(opts: ConsumerOptions) { this.#options = opts; }
+
+    get size() { return this.#live; }
+    get events() { return this.#events; }
+    get overflowed() { return this.#overflowed; }
+
+    subscribe(stream: string) {
+      if (!this.#detached && !this.#overflowed) {
+        this.#streams.add(stream);
+        let set = listeners.get(stream);
+        if (!set) { set = new Set(); listeners.set(stream, set); }
+        set.add(this);
+      }
+      const s = state(stream);
+      return { generation: s.generation, seq: s.seq };
+    }
+
+    unsubscribe(stream: string) {
+      this.#streams.delete(stream);
+      listeners.get(stream)?.delete(this);
+      this.#drop((item) => item.type !== 'control' && item.stream === stream);
+    }
+
+    subscribed(stream: string) { return this.#streams.has(stream); }
+
+    push(item: QueueItem) {
+      if (this.#detached || this.#overflowed) return;
+      const latestKey = item.type === 'control' ? `control|${item.key}`
+        : item.type === 'data' && !isEvent(item.data) ? (item.data.type === 'bar' ? `${item.stream}@${item.data.start}` : item.stream)
+          : undefined;
+      if (latestKey !== undefined) {
+        const at = this.#latest.get(latestKey);
+        if (at !== undefined && this.#items[at]) { this.#items[at] = undefined; this.#live--; }
+        this.#latest.set(latestKey, this.#items.length);
+      }
+      if (item.type === 'data' && isEvent(item.data)) {
+        if (this.#events >= (this.#options.maxEvents ?? Infinity)) { this.#overflow(); return; }
+        this.#events++;
+      }
+      const wasEmpty = this.#live === 0;
+      this.#items.push(item);
+      this.#live++;
+      if (wasEmpty) this.#options.onReadable?.();
+    }
+
+    take(max = Infinity) {
+      const out: QueueItem[] = [];
+      while (this.#head < this.#items.length && out.length < max) {
+        const index = this.#head++;
+        const item = this.#items[index];
+        if (!item) continue;
+        this.#items[index] = undefined;
+        this.#live--;
+        if (item.type === 'data' && isEvent(item.data)) this.#events--;
+        out.push(item);
+      }
+      this.#compact();
+      return out;
+    }
+
+    /** 換世代時丟掉這幾條資料流的舊資料，再排 reset。 */
+    renewed(streams: readonly string[]) {
+      const mine = streams.filter((s) => this.#streams.has(s));
+      if (!mine.length) return;
+      const set = new Set(mine);
+      this.#drop((item) => item.type !== 'control' && set.has(item.stream));
+      for (const stream of mine) this.push({ type: 'reset', stream, generation: state(stream).generation });
+    }
+
+    detach() {
+      this.#detached = true;
+      for (const stream of this.#streams) listeners.get(stream)?.delete(this);
+      this.#streams.clear();
+      this.#clear();
+      consumers.delete(this);
+    }
+
+    #drop(match: (item: QueueItem) => boolean) {
+      for (let i = this.#head; i < this.#items.length; i++) {
+        const item = this.#items[i];
+        if (!item || !match(item)) continue;
+        this.#items[i] = undefined;
+        this.#live--;
+        if (item.type === 'data' && isEvent(item.data)) this.#events--;
+      }
+      this.#compact();
+    }
+
+    #clear() {
+      this.#items = [];
+      this.#head = 0;
+      this.#live = 0;
+      this.#events = 0;
+      this.#latest.clear();
+    }
+
+    #overflow() {
+      this.#overflowed = true;
+      this.#clear();
+      for (const stream of this.#streams) listeners.get(stream)?.delete(this);
+      this.#options.onOverflow?.();
+    }
+
+    /** 拿掉前面已經拿走的格子，位置的對照跟著重算。 */
+    #compact() {
+      if (this.#live === 0) { this.#clear(); return; }
+      if (this.#head < 1024 || this.#head < this.#items.length / 2) return;
+      const items: (QueueItem | undefined)[] = [];
+      const latest = new Map<string, number>();
+      const back = new Map<number, string>();
+      for (const [key, at] of this.#latest) back.set(at, key);
+      for (let i = this.#head; i < this.#items.length; i++) {
+        const item = this.#items[i];
+        if (!item) continue;
+        const key = back.get(i);
+        if (key !== undefined) latest.set(key, items.length);
+        items.push(item);
+      }
+      this.#items = items;
+      this.#head = 0;
+      this.#latest = latest;
+    }
+  }
+
+  const renew = (streams: Iterable<string>) => {
+    const list = [...new Set(streams)];
+    for (const key of list) states.set(key, { generation: nextGeneration(), seq: 0 });
+    for (const consumer of consumers) consumer.renewed(list);
+    return list;
+  };
+
+  return {
+    bootId,
+    publish(data) {
+      const stream = streamKey(data);
+      const s = state(stream);
+      s.seq++;
+      const delivery: Delivery = { type: 'data', stream, generation: s.generation, seq: s.seq, data: { ...data, seq: s.seq } };
+      for (const consumer of listeners.get(stream) ?? []) consumer.push(delivery);
+      return delivery;
+    },
+    renew,
+    renewWhere: (match) => renew([...states.keys()].filter(match)),
+    stream: (key) => {
+      const s = states.get(key);
+      return s && { generation: s.generation, seq: s.seq };
+    },
+    streams: () => [...states.keys()],
+    broadcast(key, message) {
+      for (const consumer of consumers) consumer.push({ type: 'control', key, message });
+    },
+    attach(opts = {}) {
+      const consumer = new ConsumerImpl(opts);
+      consumers.add(consumer);
+      return consumer;
+    },
+  };
+}

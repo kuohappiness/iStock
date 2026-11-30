@@ -1,0 +1,131 @@
+// 3-5 世代、3-6 流水號（docs/tasks/skeleton.md 3a 第 1 點）。匯流排本身用寫死的資料測；四種換世代的時機用模擬行情跑核心。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Bar, MarketData, Trade } from '@istock/model';
+import { createBus } from '../src/core/bus.ts';
+import type { Delivery, QueueItem } from '../src/core/bus.ts';
+import { at, startHarness, tempDir } from './harness.ts';
+
+const trade = (instrument: string, ts: number): Trade => ({ type: 'trade', v: 0, instrument, source: 'sim', ts, price: 100, size: 1, side: 'unknown' });
+const bar = (instrument: string, start: number, final: boolean, volume: number): Bar => ({
+  type: 'bar', v: 0, instrument, source: 'core', ts: start, interval: '1m', start, tradingDay: '2026-12-01', open: 1, high: 1, low: 1, close: 1, volume, final,
+});
+const data = (items: QueueItem[]) => items.filter((i): i is Delivery => i.type === 'data');
+
+test('3-6 兩檔交錯成交：每一檔的流水號各自連續；同一條資料流兩台裝置收到同樣的號碼', () => {
+  const bus = createBus({ bootId: 'b1' });
+  const a = bus.attach();
+  const b = bus.attach();
+  for (const c of [a, b]) { c.subscribe('trade|SIM:A|regular'); c.subscribe('trade|SIM:B|regular'); }
+  for (let i = 0; i < 10; i++) bus.publish(trade(i % 3 === 0 ? 'SIM:B' : 'SIM:A', i));
+  const got = data(a.take());
+  const seqs = (instrument: string) => got.filter((d) => d.data.type === 'trade' && d.data.instrument === instrument).map((d) => d.seq);
+  assert.deepEqual(seqs('SIM:A'), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(seqs('SIM:B'), [1, 2, 3, 4]);
+  assert.deepEqual(data(b.take()).map((d) => [d.stream, d.seq]), got.map((d) => [d.stream, d.seq]));
+  assert.ok(got.every((d) => d.generation === 'b1.1' || d.generation === 'b1.2'));
+});
+
+test('3-6 收完的兩根 K 棒在「只留最新」的佇列裡都送到；形成中的只留最新一筆', () => {
+  const bus = createBus();
+  const c = bus.attach();
+  c.subscribe('bar|SIM:A|regular|1m');
+  bus.publish(bar('SIM:A', 60, false, 1));
+  bus.publish(bar('SIM:A', 60, false, 2));
+  bus.publish(bar('SIM:A', 60, true, 3));
+  bus.publish(bar('SIM:A', 120, false, 1));
+  bus.publish(bar('SIM:A', 120, true, 4));
+  bus.publish(bar('SIM:A', 180, false, 5));
+  const bars = data(c.take()).map((d) => d.data as Bar);
+  assert.deepEqual(bars.map((b) => [b.start, b.final, b.volume]), [[60, true, 3], [120, true, 4], [180, false, 5]]);
+});
+
+test('3-5 換世代前排在佇列裡的舊資料沒有送出；換了之後先送 reset、流水號從 1 開始', () => {
+  const bus = createBus({ bootId: 'b2' });
+  const c = bus.attach();
+  c.subscribe('trade|SIM:A|regular');
+  c.subscribe('trade|SIM:B|regular');
+  bus.publish(trade('SIM:A', 1));
+  bus.publish(trade('SIM:A', 2));
+  bus.publish(trade('SIM:B', 3));
+  bus.renew(['trade|SIM:A|regular']);
+  bus.publish(trade('SIM:A', 4));
+  const items = c.take();
+  const a = items.filter((i) => i.type !== 'control' && i.stream === 'trade|SIM:A|regular');
+  assert.deepEqual(a.map((i) => (i.type === 'data' ? ['data', i.generation, i.seq, i.data.ts] : i.type === 'reset' ? ['reset', i.generation] : [])), [['reset', 'b2.3'], ['data', 'b2.3', 1, 4]]);
+  assert.equal(data(items).filter((d) => d.stream === 'trade|SIM:B|regular').length, 1, '別的資料流不受影響');
+});
+
+test('3-5 四種時機都換世代：伺服器重開、換日、保留時間過了又重訂、來源斷線後重連', async (t) => {
+  const dir = tempDir(t);
+  const sim = { disconnect: { at: '10:30:30', seconds: 60 } };
+  const h = await startHarness({ dir, start: at('09:30:00'), sim, core: { retentionMicros: 60_000_000 } });
+  const id = h.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  const generation = () => h.core.bus.stream(stream)?.generation;
+  const seen: string[] = [];
+  const note = () => { const g = generation(); if (g && seen.at(-1) !== g) seen.push(g); };
+
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('09:31:00'));
+  note();
+  // 保留時間內又要：不換世代。
+  h.core.removeDevice('d1');
+  await h.advance(at('09:31:30'));
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('09:32:00'));
+  note();
+  assert.equal(seen.length, 1, '保留中接回來的不換世代');
+  // 保留時間過了才又要：換。
+  h.core.removeDevice('d1');
+  await h.advance(at('09:34:00'));
+  await h.settle();
+  assert.ok(!h.core.subscriptions.units().some((u) => u.instrument === id), '保留時間到才退訂');
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('09:35:00'));
+  note();
+  assert.equal(seen.length, 2);
+  // 來源斷線後重連：換。
+  await h.advance(at('10:32:00'), 2_000_000);
+  note();
+  assert.equal(seen.length, 3);
+  // 換日：換，流水號從 1 開始。
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  note();
+  assert.equal(seen.length, 4);
+  assert.equal(h.core.bus.stream(stream)?.seq, 0);
+  await h.advance(at('09:00:30', '2026-12-02'));
+  assert.ok((h.core.bus.stream(stream)?.seq ?? 0) >= 1);
+  await h.stop();
+  // 伺服器重開：新的世代（啟動的代碼不同）。
+  const again = await startHarness({ dir, start: at('09:01:00', '2026-12-02') });
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.settle();
+  await again.advance(at('09:02:00', '2026-12-02'));
+  const after = again.core.bus.stream(stream)?.generation;
+  assert.ok(after && !seen.includes(after));
+  assert.notEqual(after.split('.')[0], seen[0]!.split('.')[0]);
+  await again.stop();
+  assert.ok(seen.every((g) => /^[0-9a-f]{8}\.\d+$/.test(g)));
+});
+
+test('3-5 換日時，裝置佇列裡前一天還沒送出的一律丟掉', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:20:00') });
+  const id = h.sim.market.instruments[1]!.id;
+  const consumer = h.core.bus.attach();
+  for (const s of h.core.streamsFor('viewing', id)) consumer.subscribe(s);
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('13:29:00'));
+  assert.ok(consumer.events > 0, '佇列裡有前一天的成交');
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  const items = consumer.take();
+  const old = items.filter((i): i is Delivery => i.type === 'data' && (i.data as MarketData).ts < at('08:00:00', '2026-12-02'));
+  assert.deepEqual(old, []);
+  assert.ok(items.some((i) => i.type === 'reset'));
+  await h.stop();
+});

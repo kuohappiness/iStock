@@ -1,0 +1,443 @@
+// 核心服務（docs/tasks/skeleton.md 第 3 段）：把轉接器、匯流排、K 棒、快照、查詢的排程、訂閱、儲存與自選股接在一起。
+// - 轉接器推來的資料蓋上收到的時間（recvTs），送進匯流排；逐筆同時交給 K 棒與快照，五檔交給快照。
+// - 世代在這些時候換：啟動（新的匯流排）、換日、向來源新訂閱（不是從保留中接回來的）、來源斷線後重連。
+// - 換日：行情時鐘過了台北時間 08:00、而且是交易日（或表上不知道的日子）才換；換世代、清掉前一天的即時狀態、載入新的商品資料。
+// - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
+// - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
+// - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
+import { AFTER_CLOSE_LIMIT, localParts, localToMicros, mergeBars } from '@istock/model';
+import type { Adapter, Bar, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
+import { createBarSynthesizer } from './bars.ts';
+import type { BarSynthesizer, GapRange } from './bars.ts';
+import { createBus } from './bus.ts';
+import type { Bus } from './bus.ts';
+import type { TradingCalendar } from './calendar.ts';
+import type { Logger } from './log.ts';
+import { createScheduler, realTimers } from './scheduler.ts';
+import type { Scheduler, SchedulerLimits, SchedulerStatus, Timers } from './scheduler.ts';
+import { createSnapshotStore } from './snapshots.ts';
+import type { SnapshotStore } from './snapshots.ts';
+import { createSubscriptionManager } from './subscriptions.ts';
+import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
+import { createWatchlistService } from './watchlist.ts';
+import type { WatchlistService } from './watchlist.ts';
+import type { Storage, StorageStats } from '../storage/storage.ts';
+import type { GapRecord } from '../storage/market-db.ts';
+
+/** 自選股的需求用這個名字記（整份清單一份，不分裝置）。 */
+const WATCHLIST_DEVICE = 'watchlist';
+/** 💡 交易日到這個時間（台北時間）都沒有開盤的資料，狀態是「市場狀態不明」。 */
+const NO_DATA_MINUTE = 9 * 60 + 10;
+/** 回補失敗之後隔多久再試（系統時鐘，微秒）。 */
+const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
+/** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
+const HISTORY_BYTES = 270 * 250;
+/** 💡 快照推給裝置，每檔每秒最多 4 次。 */
+const SNAPSHOT_FLUSH_MICROS = 250_000;
+
+export type MarketState = 'normal' | 'closed' | 'unknown' | 'sourceDown';
+
+export interface CoreStatus {
+  bootId: string;
+  tradingDay: TradingDay | undefined;
+  market: MarketState;
+  source: SourceStatus['state'] | undefined;
+  scheduler: SchedulerStatus | undefined;
+  lateBars: number;
+  storage: StorageStats;
+  snapshotRefreshes: number;
+}
+
+export interface CoreOptions {
+  /** 建轉接器：推來的資料交給 emit。 */
+  createAdapter(emit: (data: MarketData) => void): Adapter;
+  /** 行情時鐘（模擬行情用轉接器自己的）。 */
+  clock: MarketClock;
+  venue: Venue;
+  calendar: TradingCalendar;
+  storage: Storage;
+  /** 額度：說明書的 quotas 與使用者的設定取小的。 */
+  quota: number;
+  systemNow?: () => Micros;
+  timers?: Timers;
+  schedulerLimits?: Partial<SchedulerLimits>;
+  graceMicros?: number;
+  retentionMicros?: number;
+  bootId?: string;
+  log?: Logger | undefined;
+  /** 自己每 50 毫秒跑一次 tick（測試不開，手動呼叫）。 */
+  autoTick?: boolean;
+}
+
+export interface Core {
+  readonly bus: Bus;
+  readonly adapter: Adapter;
+  readonly bars: BarSynthesizer;
+  readonly snapshots: SnapshotStore;
+  readonly subscriptions: SubscriptionManager;
+  readonly watchlist: WatchlistService;
+  /** start() 之後才有。 */
+  readonly scheduler: Scheduler;
+  readonly tradingDay: TradingDay | undefined;
+  start(): Promise<void>;
+  /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
+  tick(): Promise<void>;
+  /** 這台裝置這個用途要的那幾檔。 */
+  setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
+  removeDevice(device: string): void;
+  /** 這個用途的裝置要收哪幾條資料流（第 3 段第 2 點的表）。 */
+  streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
+  mode(instrument: InstrumentId): Mode | undefined;
+  instrument(id: InstrumentId): Instrument | undefined;
+  status(): CoreStatus;
+  /** 正常關機：停掉轉接器與計時器，排著的 K 棒都寫完再關儲存。 */
+  stop(): Promise<void>;
+}
+
+export function createCore(options: CoreOptions): Core {
+  const { clock, venue, calendar, storage, log } = options;
+  const systemNow = options.systemNow ?? (() => Date.now() * 1000);
+  const timers = options.timers ?? realTimers;
+  const grace = options.graceMicros ?? 2_000_000;
+  const bus = createBus(options.bootId === undefined ? {} : { bootId: options.bootId });
+
+  const instruments = new Map<InstrumentId, Instrument>();
+  let days: InstrumentDay[] = [];
+  let tradingDay: TradingDay | undefined;
+  let scheduler: Scheduler | undefined;
+  let sourceState: SourceStatus['state'] | undefined;
+  let marketSeen = false;
+  let marketState: MarketState = 'normal';
+  let lastSnapshotFlush = -Infinity;
+  let rolling: Promise<void> | undefined;
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
+  /** 正在回補、等下一次再試、今天盤中已經不能補的。 */
+  const backfilling = new Set<InstrumentId>();
+  const retryAt = new Map<InstrumentId, Micros>();
+  const noIntraday = new Set<InstrumentId>();
+  const dailyWritten = new Set<InstrumentId>();
+  /** 正在看的（任何一台裝置）。 */
+  const viewing = new Map<string, Set<InstrumentId>>();
+
+  const instrumentStreams = (instrument: InstrumentId, kind: 'trade' | 'book') => (kind === 'trade'
+    ? [`trade|${instrument}|regular`, `bar|${instrument}|regular|1m`]
+    : [`book|${instrument}|regular`]);
+
+  const toGapRecord = (gap: GapRange, reason: GapRecord['reason']): GapRecord => ({ ...gap, interval: '1m', reason });
+
+  const bars = createBarSynthesizer({
+    priceDecimals: (id) => instruments.get(id)?.priceDecimals ?? 2,
+    graceMicros: grace,
+    events: {
+      onBar(bar, change) {
+        bus.publish(bar);
+        if (change !== 'forming') storage.enqueueBars([{ table: 'bar', bar }]);
+      },
+      onLiveBar(bar) { storage.enqueueBars([{ table: 'bar_live', bar }]); },
+      onGap(gap) { storage.recordGaps([toGapRecord(gap, 'handoff')]); },
+      onGapResolved(gap) { storage.resolveGaps([toGapRecord(gap, 'handoff'), toGapRecord(gap, 'queue')]); },
+    },
+  });
+
+  // 寫入的佇列滿了丟掉的那幾分鐘：和交接的缺口一樣用歷史 K 補。
+  // 日 K 是從記憶體裡的 1 分 K 合出來的：丟掉了就再寫一次。
+  storage.onDropped((gaps) => {
+    for (const gap of gaps) {
+      if (gap.interval === '1m') bars.addPending(gap);
+      else if (gap.interval === '1d') dailyWritten.delete(gap.instrument);
+    }
+  });
+
+  let adapter: Adapter;
+  const subscriptions = createSubscriptionManager({
+    adapter: { subscribe: (i, k) => adapter.subscribe(i, k), unsubscribe: (i, k) => adapter.unsubscribe(i, k) },
+    limit: options.quota,
+    systemNow,
+    timers,
+    ...(options.retentionMicros === undefined ? {} : { retentionMicros: options.retentionMicros }),
+    log,
+    events: {
+      onStarted(instrument, kind) {
+        // 向來源新訂到：換世代（保留中接回來的不會到這裡）。
+        bus.renew(instrumentStreams(instrument, kind));
+        if (kind === 'trade') bars.liveStarted(instrument, clock.now());
+      },
+      onStopped(instrument, kind) {
+        if (kind === 'trade') bars.liveStopped(instrument, clock.now());
+      },
+      onMode(instrument, mode) { bus.broadcast(`mode|${instrument}`, { instrument, mode }); },
+    },
+  });
+
+  const activeTrades = () => subscriptions.units().filter((u) => u.kind === 'trade' && u.state === 'active').map((u) => u.instrument);
+
+  const onData = (incoming: MarketData) => {
+    if (stopped) return;
+    const data = { ...incoming, recvTs: systemNow() } as MarketData;
+    switch (data.type) {
+      case 'trade':
+        if (!data.trial && (data.session ?? 'regular') === 'regular') marketSeen = true;
+        bus.publish(data);
+        bars.trade(data);
+        snapshots.applyTrade(data);
+        break;
+      case 'book':
+        bus.publish(data);
+        snapshots.applyBook(data);
+        break;
+      case 'sourceStatus': {
+        const previous = sourceState;
+        sourceState = data.state;
+        bus.publish(data);
+        if (previous === 'connected' && data.state !== 'connected') {
+          log?.warn('core.source-down', { source: data.source, state: data.state });
+          for (const instrument of activeTrades()) bars.liveStopped(instrument, data.ts);
+        } else if (previous !== undefined && previous !== 'connected' && data.state === 'connected') {
+          // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
+          log?.info('core.source-reconnected', { source: data.source });
+          const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
+          bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
+          for (const instrument of activeTrades()) bars.liveStarted(instrument, data.ts);
+        }
+        break;
+      }
+      default:
+        bus.publish(data);
+    }
+  };
+
+  adapter = options.createAdapter(onData);
+
+  const snapshots = createSnapshotStore({
+    source: adapter.source,
+    venue,
+    adapter: { snapshots: (ids) => adapter.snapshots(ids) },
+    get scheduler() { return scheduler!; },
+    publish: (snapshot) => bus.publish(snapshot),
+    onVersion(version) {
+      if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
+      bus.broadcast('snapshot.version', { version });
+    },
+    log,
+  });
+
+  const watchlist = createWatchlistService({
+    storage,
+    systemNow,
+    log,
+    onInstruments(list) {
+      subscriptions.setWatchlistOrder(list);
+      subscriptions.setDemand(WATCHLIST_DEVICE, 'watchlist', list);
+    },
+  });
+
+  const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
+
+  const loadInstruments = async (day: TradingDay) => {
+    const outcome = await scheduler!.request<{ instruments: Instrument[]; days: InstrumentDay[] }>({
+      kind: 'instrument.list', key: `instrument.list|${day}`, estimateBytes: 2_000_000, expectData: true,
+      isEmpty: (value) => value.instruments.length === 0,
+      run: () => adapter.instruments(),
+    });
+    if (!outcome.ok) {
+      log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code });
+      return;
+    }
+    for (const instrument of outcome.value.instruments) instruments.set(instrument.instrument, instrument);
+    days = outcome.value.days;
+  };
+
+  /** 換到這個交易日。 */
+  const rollover = async (day: TradingDay, now: Micros) => {
+    const first = tradingDay === undefined;
+    tradingDay = day;
+    log?.info('core.rollover', { tradingDay: day });
+    // 換世代：裝置佇列裡前一天還沒送出的一律丟掉。
+    if (!first) bus.renewWhere(() => true);
+    bars.reset(day);
+    backfilling.clear();
+    retryAt.clear();
+    noIntraday.clear();
+    dailyWritten.clear();
+    marketSeen = false;
+    if (scheduler) await scheduler.newTradingDay(day);
+    else {
+      scheduler = createScheduler({
+        source: adapter.source, systemNow, timers, tradingDay: day, usage: () => adapter.usage(), log,
+        ...(options.schedulerLimits ? { limits: options.schedulerLimits } : {}),
+        halts: {
+          load: () => storage.loadHalt(adapter.source),
+          save: (state) => storage.saveHalt(state),
+          clear: () => storage.clearHalt(adapter.source),
+        },
+      });
+      await scheduler.start();
+    }
+    await loadInstruments(day);
+    snapshots.reset(day, days);
+    snapshots.setInstruments([...instruments.keys()].sort());
+    // 訂著的那幾檔：K 棒從現在開始收（盤中才開始的有交接）。
+    for (const instrument of activeTrades()) bars.liveStarted(instrument, now);
+  };
+
+  /** 重開：水位與還沒補好的缺口帶回來。 */
+  const resume = async () => {
+    if (tradingDay === undefined) return;
+    const dayStart = localToMicros(venue, tradingDay);
+    const dayEnd = dayStart + 24 * 3600 * 1_000_000;
+    for (const mark of await storage.watermarks()) {
+      if (mark.interval === '1m' && mark.lastStart >= dayStart && mark.lastStart < dayEnd) bars.resumeAfter(mark.instrument, mark.lastStart);
+    }
+    for (const gap of await storage.openGaps()) {
+      if (gap.interval === '1m' && gap.tradingDay === tradingDay) bars.addPending(gap);
+    }
+  };
+
+  const isViewing = (instrument: InstrumentId) => {
+    for (const set of viewing.values()) if (set.has(instrument)) return true;
+    return false;
+  };
+
+  const backfill = (now: Micros) => {
+    if (!scheduler || scheduler.halted || tradingDay === undefined) return;
+    const day = tradingDay;
+    const afterClose = now >= sessionAt(day, AFTER_CLOSE_LIMIT) + grace;
+    for (const range of bars.readyBackfills(now)) {
+      const instrument = range.instrument;
+      if (backfilling.has(instrument) || (retryAt.get(instrument) ?? -Infinity) > systemNow()) continue;
+      // 盤中只補正在看的那一檔，每檔每天最多 1 次；其餘的收盤後補。
+      if (!afterClose && (!isViewing(instrument) || noIntraday.has(instrument))) continue;
+      backfilling.add(instrument);
+      const volume = snapshots.get(instrument)?.volume ?? 0;
+      void scheduler.request<Bar[]>({
+        kind: 'history.bar', key: `history.bar|${instrument}|${day}`, estimateBytes: HISTORY_BYTES,
+        ...(afterClose ? {} : { intradayBackfill: instrument }),
+        // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
+        expectData: volume > 0,
+        isEmpty: (value) => value.length === 0,
+        run: () => adapter.historyBars({ instrument, interval: '1m', start: day, end: day }),
+      }).then((outcome) => {
+        if (bars.tradingDay !== day) return;
+        if (outcome.ok) {
+          const replaced = bars.applyHistory(range, outcome.value);
+          log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose });
+        } else if (outcome.reason === 'backfillUsed') {
+          noIntraday.add(instrument);
+        } else {
+          if (outcome.reason === 'budget' && !afterClose) noIntraday.add(instrument);
+          retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
+          log?.warn('core.backfill-skipped', { reason: outcome.reason, code: outcome.code, intraday: !afterClose });
+        }
+      }).finally(() => backfilling.delete(instrument));
+    }
+  };
+
+  /** 收盤之後，1 分 K 都齊了的那幾檔寫一根日 K。 */
+  const writeDailyBars = (now: Micros) => {
+    if (tradingDay === undefined || now < sessionAt(tradingDay, AFTER_CLOSE_LIMIT) + grace) return;
+    for (const instrument of bars.instruments()) {
+      if (dailyWritten.has(instrument) || bars.pending(instrument)) continue;
+      const minutes = bars.bars(instrument).filter((b) => b.final);
+      if (!minutes.length) continue;
+      const [daily] = mergeBars(minutes, '1d');
+      if (!daily) continue;
+      const bar: Bar = { ...daily, source: 'core', final: true };
+      if (minutes.some((b) => b.incomplete)) bar.incomplete = true;
+      storage.enqueueBars([{ table: 'bar', bar }]);
+      bus.publish(bar);
+      dailyWritten.add(instrument);
+    }
+  };
+
+  const updateMarketState = (now: Micros) => {
+    let next: MarketState = 'normal';
+    const today = localParts(now, venue).day;
+    if (calendar.isTradingDay(venue, today) === false) next = 'closed';
+    else if (tradingDay === today && !marketSeen && now >= sessionAt(today, NO_DATA_MINUTE) && now < sessionAt(today, AFTER_CLOSE_LIMIT)) {
+      next = sourceState !== undefined && sourceState !== 'connected' ? 'sourceDown' : 'unknown';
+    }
+    if (next !== marketState) {
+      marketState = next;
+      log?.info('core.market-state', { state: next });
+      bus.broadcast('market.state', { state: next });
+    }
+  };
+
+  const tick = async () => {
+    if (stopped || tradingDay === undefined) return;
+    if (rolling) { await rolling; return; }
+    const now = clock.now();
+    const day = calendar.tradingDayAt(venue, now);
+    if (day > tradingDay) {
+      rolling = rollover(day, now).finally(() => { rolling = undefined; });
+      await rolling;
+    }
+    bars.tick(now);
+    snapshots.tick(now);
+    subscriptions.tick();
+    const system = systemNow();
+    if (system - lastSnapshotFlush >= SNAPSHOT_FLUSH_MICROS) { snapshots.flush(); lastSnapshotFlush = system; }
+    backfill(now);
+    writeDailyBars(now);
+    updateMarketState(now);
+  };
+
+  return {
+    bus, bars, snapshots, subscriptions, watchlist,
+    get adapter() { return adapter; },
+    get scheduler() { return scheduler!; },
+    get tradingDay() { return tradingDay; },
+
+    async start() {
+      const now = clock.now();
+      log?.info('core.start', { bootId: bus.bootId, source: adapter.source });
+      await rollover(calendar.tradingDayAt(venue, now), now);
+      await resume();
+      await watchlist.load();
+      // 啟動時還沒有任何快照：刷新一次（算在現在這個時段裡）。
+      await snapshots.refresh(now);
+      adapter.start();
+      if (options.autoTick) {
+        tickTimer = setInterval(() => { void tick().catch((error: unknown) => log?.error('core.tick-failed', error)); }, 50);
+        tickTimer.unref?.();
+      }
+    },
+
+    tick,
+
+    setDemand(device, purpose, list) {
+      if (purpose === 'viewing') viewing.set(device, new Set(list));
+      subscriptions.setDemand(device, purpose, list);
+    },
+    removeDevice(device) {
+      viewing.delete(device);
+      subscriptions.removeDevice(device);
+    },
+    streamsFor(purpose, instrument) {
+      if (purpose === 'watchlist') return [`snapshot|${instrument}|regular`];
+      return [`snapshot|${instrument}|regular`, `book|${instrument}|regular`, `trade|${instrument}|regular`, `bar|${instrument}|regular|1m`];
+    },
+    mode: (instrument) => subscriptions.mode(instrument),
+    instrument: (id) => instruments.get(id),
+
+    status: () => ({
+      bootId: bus.bootId, tradingDay, market: marketState, source: sourceState, scheduler: scheduler?.status(),
+      lateBars: bars.lateCount, storage: storage.stats(), snapshotRefreshes: snapshots.refreshCount,
+    }),
+
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      if (tickTimer) clearInterval(tickTimer);
+      adapter.stop();
+      scheduler?.stop();
+      if (rolling) await rolling.catch(() => {});
+      await snapshots.idle().catch(() => {});
+      await subscriptions.stop();
+      await storage.close();
+      log?.info('core.stopped');
+    },
+  };
+}
+

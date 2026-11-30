@@ -1,0 +1,136 @@
+// 第 3 段的測試共用：用模擬行情與手動的時鐘把核心跑起來。系統時鐘跟著行情時鐘走（測試裡兩個一起動），
+// 計時器也是手動的：時鐘走到了才觸發。資料夾是每個測試自己的暫存資料夾，不碰 repo 或使用者的資料。
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { localTextToMicros } from '@istock/sdk';
+import type { Bar, MarketData, Micros } from '@istock/sdk';
+import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
+import type { ManualClock, SimAdapter, SimAdapterConfig } from '@istock/adapter-sim';
+import { createCalendar, holidayTables } from '../src/core/calendar.ts';
+import { createCore } from '../src/core/core.ts';
+import type { Core, CoreOptions } from '../src/core/core.ts';
+import type { Timers } from '../src/core/scheduler.ts';
+import { openStorage } from '../src/storage/storage.ts';
+import type { Storage, StorageOptions } from '../src/storage/storage.ts';
+
+export const DAY = '2026-12-01';
+export const at = (hms: string, day = DAY): Micros => localTextToMicros(`${day}T${hms}`, 'SIM');
+
+/** 每個暫存資料夾上還開著的核心：測試結束時（失敗也一樣）先關掉，再刪資料夾。不然背景執行緒會讓測試一直不結束。 */
+const running = new Map<string, (() => Promise<void>)[]>();
+
+export function tempDir(t?: { after(fn: () => Promise<void>): void }): string {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-test-'));
+  t?.after(async () => {
+    for (const stop of running.get(dir) ?? []) await stop().catch(() => {});
+    running.delete(dir);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  return dir;
+}
+
+/** 手動的計時器：時鐘走到了才觸發。 */
+export function manualTimers(now: () => Micros): Timers & { fire(): void } {
+  let nextId = 1;
+  const due = new Map<number, { at: Micros; fn: () => void }>();
+  return {
+    setTimeout(fn, ms) { const id = nextId++; due.set(id, { at: now() + ms * 1000, fn }); return id; },
+    clearTimeout(handle) { due.delete(handle as number); },
+    fire() {
+      for (const [id, entry] of [...due]) if (entry.at <= now()) { due.delete(id); entry.fn(); }
+    },
+  };
+}
+
+export interface Harness {
+  core: Core;
+  sim: SimAdapter;
+  clock: ManualClock;
+  storage: Storage;
+  dir: string;
+  /** 送出去的每一筆（匯流排之前的，轉接器推來的）。 */
+  adapterCalls: { kind: 'subscribe' | 'unsubscribe' | 'snapshots' | 'history'; instrument?: string }[];
+  /** 直接送一筆資料給核心（像轉接器推來的，例如晚到的成交）。 */
+  inject(data: MarketData): void;
+  /** 時鐘一步一步走到 to（含），每一步推資料、跑 tick。 */
+  advance(to: Micros, stepMicros?: number): Promise<void>;
+  /** 等背景的查詢與寫入都做完。 */
+  settle(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface HarnessOptions {
+  dir: string;
+  start: Micros;
+  sim?: Partial<SimAdapterConfig>;
+  core?: Partial<Omit<CoreOptions, 'createAdapter' | 'clock' | 'storage' | 'calendar'>>;
+  storage?: Partial<StorageOptions>;
+  /** 核心的休市日的表（模擬行情的另外在 sim.holidays 給）。 */
+  holidays?: string[];
+  /** 啟動前在儲存裡先做的事（例如先放一個停掉的狀態）。 */
+  beforeStart?: (storage: Storage) => Promise<void>;
+}
+
+export async function startHarness(options: HarnessOptions): Promise<Harness> {
+  const clock = createClock({ kind: 'manual', day: DAY }) as ManualClock;
+  clock.set(options.start);
+  const systemNow = () => clock.now();
+  const timers = manualTimers(systemNow);
+  const storage = await openStorage({ dir: options.dir, flushEveryMs: 5, systemNow, ...options.storage });
+  if (options.beforeStart) await options.beforeStart(storage);
+  const adapterCalls: Harness['adapterCalls'] = [];
+  let sim!: SimAdapter;
+  let inject!: (data: MarketData) => void;
+  const core = createCore({
+    createAdapter(emit: (data: MarketData) => void) {
+      inject = emit;
+      sim = createSimAdapter({
+        config: { ...DEFAULT_CONFIG, instruments: 40, subscriptionLimit: 200, ...options.sim },
+        clock, emit, systemNow: () => clock.now() / 1000,
+      });
+      const wrapped = Object.create(sim) as SimAdapter;
+      wrapped.subscribe = (instrument, kind) => { adapterCalls.push({ kind: 'subscribe', instrument }); return sim.subscribe(instrument, kind); };
+      wrapped.unsubscribe = (instrument, kind) => { adapterCalls.push({ kind: 'unsubscribe', instrument }); return sim.unsubscribe(instrument, kind); };
+      wrapped.snapshots = (ids) => { adapterCalls.push({ kind: 'snapshots' }); return sim.snapshots(ids); };
+      wrapped.historyBars = (request) => { adapterCalls.push({ kind: 'history', instrument: request.instrument }); return sim.historyBars(request); };
+      return wrapped;
+    },
+    clock,
+    venue: 'SIM',
+    calendar: createCalendar(holidayTables({ simHolidays: options.holidays ?? options.sim?.holidays ?? [] })),
+    storage,
+    quota: 200,
+    systemNow,
+    timers,
+    ...options.core,
+  });
+  running.set(options.dir, [...(running.get(options.dir) ?? []), () => core.stop()]);
+  await core.start();
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await core.subscriptions.settled();
+      await core.snapshots.idle();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await storage.flush();
+  };
+  return {
+    core, sim, clock, storage, dir: options.dir, adapterCalls, settle, inject: (data) => inject(data),
+    async advance(to, step = 1_000_000) {
+      while (clock.now() < to) {
+        clock.set(Math.min(to, clock.now() + step));
+        sim.pump();
+        timers.fire();
+        await core.tick();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
+    stop: () => core.stop(),
+  };
+}
+
+/** 比較 K 棒時只看價量與時間（來源與收到的時間不同）。 */
+export const ohlcv = (bars: readonly Bar[]) => bars.map((b) => ({ start: b.start, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, turnover: b.turnover }));
+
+export { DEFAULT_CONFIG };

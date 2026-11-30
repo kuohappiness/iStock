@@ -1,0 +1,297 @@
+// K 棒合成（docs/tasks/skeleton.md 3a 第 3 點、草案 2.5）：從即時的逐筆組出整股的 1 分 K。
+// - 哪一筆歸哪一根照 @istock/model 的 minuteBarStart：試撮、零股、盤後定價不算；13:30 收盤與延後收盤的整股成交併進 13:29 那一根。
+// - 開盤價與收盤價照成交的時間（ts）決定，同一個時間的照收到的先後：晚到的成交不會改錯開盤或收盤價。
+// - 一根在「結束時間加寬限（💡 行情時鐘的 2 秒）」或收到下一分鐘的成交時收完；收完之後才到的成交照樣算進去、再送一次同一個 start
+//   的那一根，另外記「晚到」的次數。收盤前最後一根（13:29）的結束時間是 14:00：延後收盤的那一筆最晚 13:33 才到。
+// - 歷史與即時的交接：盤中才開始收、伺服器重開、來源斷線時，第一筆即時成交所在的那一分鐘是「交接分鐘」，標成不完整（incomplete）；
+//   從缺資料的那一分鐘到交接分鐘，等交接分鐘結束、預算允許時用歷史 K 換掉（由核心經查詢的排程去查）。同一分鐘不會同時算歷史又算即時。
+// - 即時合成的那一份另外留著（onLiveBar，寫進 bar_live），不被歷史 K 蓋掉：第 8 段拿它和來源的歷史 K 對照。
+import { AFTER_CLOSE_LIMIT, localParts, localToMicros, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarStart, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
+import type { Bar, InstrumentId, Micros, Trade, TradingDay, Venue } from '@istock/model';
+
+export type BarChange = 'forming' | 'final' | 'late' | 'history';
+
+export interface GapRange {
+  instrument: InstrumentId;
+  tradingDay: TradingDay;
+  /** 第一根接不起來的 K 棒的 start。 */
+  from: Micros;
+  /** 最後一根（交接分鐘）的 start。 */
+  to: Micros;
+}
+
+export interface BarEvents {
+  /** 正式的那一根變了：形成中的、收完的、晚到改了的、被歷史 K 換掉的。核心送進匯流排；收完的寫進資料庫。 */
+  onBar(bar: Bar, change: BarChange): void;
+  /** 即時合成的那一根收完了（或晚到改了）：寫進 bar_live。 */
+  onLiveBar(bar: Bar): void;
+  /** 發現接不起來的那幾分鐘（要用歷史 K 補）。 */
+  onGap(gap: GapRange): void;
+  /** 那幾分鐘用歷史 K 補好了。 */
+  onGapResolved(gap: GapRange): void;
+}
+
+export interface BarSynthesizerOptions {
+  priceDecimals(instrument: InstrumentId): number;
+  /** 💡 收完的寬限（行情時鐘），預設 2 秒；第 8 段照真的延遲調。 */
+  graceMicros?: number;
+  events: BarEvents;
+}
+
+interface Working {
+  start: Micros;
+  open: number;
+  openTs: Micros;
+  high: number;
+  low: number;
+  close: number;
+  closeTs: Micros;
+  volume: number;
+  /** 價格 × 股數的合計：成交值最後才除掉價格的小數位數、四捨五入（和 @istock/model 的 barsFromTrades 一樣）。 */
+  sum: number;
+  ts: Micros;
+  final: boolean;
+  incomplete: boolean;
+}
+
+interface State {
+  instrument: InstrumentId;
+  venue: Venue;
+  live: Map<Micros, Working>;
+  canonical: Map<Micros, Bar>;
+  /** 正式的那一根是歷史 K 的分鐘。 */
+  fromHistory: Set<Micros>;
+  /** 等第一筆即時成交：缺資料從這一分鐘開始。 */
+  awaiting?: Micros | undefined;
+  /** 交接分鐘（標成不完整的那一根）。 */
+  handoff?: Micros | undefined;
+  /** 要用歷史 K 換掉的範圍（含頭含尾）。 */
+  pending?: { from: Micros; to: Micros } | undefined;
+  /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
+  stoppedAt?: Micros | undefined;
+  /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
+  resumeFrom?: Micros | undefined;
+}
+
+export interface Backfill extends GapRange {}
+
+export interface BarSynthesizer {
+  /** 換到這一個交易日：前一天的狀態全部清掉。 */
+  reset(tradingDay: TradingDay): void;
+  readonly tradingDay: TradingDay | undefined;
+  trade(trade: Trade): void;
+  /** 行情時鐘走到 now：寬限到了的收完。 */
+  tick(now: Micros): void;
+  /** 開始收這一檔的即時成交（訂閱、重連）。 */
+  liveStarted(instrument: InstrumentId, at: Micros): void;
+  /** 這一檔的即時成交停了（斷線、退訂）：形成中的那一根標成不完整。 */
+  liveStopped(instrument: InstrumentId, at: Micros): void;
+  /** 伺服器重開：資料庫裡已經寫到 lastStart 那一根，之後從下一分鐘算缺口。 */
+  resumeAfter(instrument: InstrumentId, lastStart: Micros): void;
+  /** 交接分鐘已經結束、可以去查歷史 K 的範圍。 */
+  readyBackfills(now: Micros): Backfill[];
+  /** 等著用歷史 K 換掉的範圍（還沒到時間的也算）。 */
+  pending(instrument: InstrumentId): Backfill | undefined;
+  /** 加一段要用歷史 K 換掉的範圍（例如寫入的佇列滿了丟掉的那一段，盤後補）。 */
+  addPending(gap: GapRange): void;
+  /** 用歷史 K 換掉 range 裡的每一根；回傳換掉了幾根。 */
+  applyHistory(range: GapRange, history: readonly Bar[]): number;
+  /** 今天正式的 1 分 K（照 start 排）。 */
+  bars(instrument: InstrumentId): Bar[];
+  /** 今天即時合成的那一份。 */
+  liveBars(instrument: InstrumentId): Bar[];
+  instruments(): InstrumentId[];
+  readonly lateCount: number;
+}
+
+export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthesizer {
+  const grace = options.graceMicros ?? 2 * MICROS_PER_SECOND;
+  const states = new Map<InstrumentId, State>();
+  let day: TradingDay | undefined;
+  let late = 0;
+
+  const state = (instrument: InstrumentId): State => {
+    let st = states.get(instrument);
+    if (!st) {
+      st = { instrument, venue: parseInstrumentId(instrument).venue, live: new Map(), canonical: new Map(), fromHistory: new Set() };
+      states.set(instrument, st);
+    }
+    return st;
+  };
+
+  const sessionOpen = (venue: Venue) => localToMicros(venue, day!, Math.floor(SESSION_MINUTES[venue].open / 60), SESSION_MINUTES[venue].open % 60);
+  const sessionClose = (venue: Venue) => localToMicros(venue, day!, Math.floor(SESSION_MINUTES[venue].close / 60), SESSION_MINUTES[venue].close % 60);
+  const lastBucket = (venue: Venue) => sessionClose(venue) - MICROS_PER_MINUTE;
+  /** 一根的結束時間：收盤前最後一根到 14:00（延後收盤的成交也在這一根）。 */
+  const barEnd = (venue: Venue, start: Micros) => (start === lastBucket(venue)
+    ? localToMicros(venue, day!, Math.floor(AFTER_CLOSE_LIMIT / 60), AFTER_CLOSE_LIMIT % 60)
+    : start + MICROS_PER_MINUTE);
+  const minuteFloor = (ts: Micros) => ts - (((ts % MICROS_PER_MINUTE) + MICROS_PER_MINUTE) % MICROS_PER_MINUTE);
+
+  const toBar = (st: State, w: Working): Bar => ({
+    type: 'bar', v: 0, instrument: st.instrument, source: 'core', ts: w.ts, interval: '1m', start: w.start, tradingDay: day!,
+    open: w.open, high: w.high, low: w.low, close: w.close, volume: w.volume,
+    turnover: Math.round(w.sum / 10 ** options.priceDecimals(st.instrument)), final: w.final,
+    ...(w.incomplete ? { incomplete: true } : {}),
+  });
+
+  /** 即時的那一根變了：正式的那一根不是歷史 K 時跟著改。 */
+  const publish = (st: State, w: Working, change: BarChange) => {
+    if (st.fromHistory.has(w.start)) return;
+    const bar = toBar(st, w);
+    st.canonical.set(w.start, bar);
+    options.events.onBar(bar, change);
+  };
+
+  const finalize = (st: State, w: Working) => {
+    w.final = true;
+    options.events.onLiveBar(toBar(st, w));
+    publish(st, w, 'final');
+  };
+
+  const mergePending = (st: State, gap: { from: Micros; to: Micros }) => {
+    st.pending = st.pending ? { from: Math.min(st.pending.from, gap.from), to: Math.max(st.pending.to, gap.to) } : { ...gap };
+  };
+
+  const gapOf = (st: State, range: { from: Micros; to: Micros }): GapRange => ({ instrument: st.instrument, tradingDay: day!, from: range.from, to: range.to });
+
+  return {
+    reset(tradingDay) {
+      day = tradingDay;
+      states.clear();
+    },
+    get tradingDay() { return day; },
+    get lateCount() { return late; },
+
+    trade(trade) {
+      if (day === undefined || trade.trial || (trade.session ?? 'regular') !== 'regular') return;
+      const st = state(trade.instrument);
+      const start = minuteBarStart(trade, st.venue);
+      if (start === undefined || localParts(start, st.venue).day !== day) return;
+      if (st.awaiting !== undefined) {
+        // 交接：第一筆即時成交所在的那一分鐘只有後半段，前面缺的那幾分鐘等歷史 K。
+        const gap = { from: Math.min(st.awaiting, start), to: start };
+        st.awaiting = undefined;
+        st.handoff = start;
+        mergePending(st, gap);
+        options.events.onGap(gapOf(st, gap));
+      }
+      let w = st.live.get(start);
+      if (!w) {
+        w = { start, open: trade.price, openTs: trade.ts, high: trade.price, low: trade.price, close: trade.price, closeTs: trade.ts, volume: 0, sum: 0, ts: trade.ts, final: false, incomplete: start === st.handoff };
+        st.live.set(start, w);
+      } else {
+        if (trade.ts < w.openTs) { w.open = trade.price; w.openTs = trade.ts; }
+        if (trade.ts >= w.closeTs) { w.close = trade.price; w.closeTs = trade.ts; }
+        if (trade.price > w.high) w.high = trade.price;
+        if (trade.price < w.low) w.low = trade.price;
+        if (trade.ts > w.ts) w.ts = trade.ts;
+      }
+      w.volume += trade.size;
+      w.sum += trade.price * trade.size;
+      if (w.final) {
+        late++;
+        options.events.onLiveBar(toBar(st, w));
+        publish(st, w, 'late');
+        return;
+      }
+      // 收到下一分鐘的成交：前面還在形成中的都收完。
+      for (const other of st.live.values()) if (!other.final && other.start < start) finalize(st, other);
+      publish(st, w, 'forming');
+    },
+
+    tick(now) {
+      if (day === undefined) return;
+      for (const st of states.values()) {
+        for (const w of st.live.values()) if (!w.final && now >= barEnd(st.venue, w.start) + grace) finalize(st, w);
+      }
+    },
+
+    liveStarted(instrument, at) {
+      if (day === undefined) return;
+      const st = state(instrument);
+      const open = sessionOpen(st.venue);
+      const from = Math.max(st.stoppedAt ?? st.resumeFrom ?? open, open);
+      st.stoppedAt = undefined;
+      st.resumeFrom = undefined;
+      if (at <= from || localParts(at, st.venue).day !== day) return;
+      const end = localToMicros(st.venue, day, Math.floor(AFTER_CLOSE_LIMIT / 60), AFTER_CLOSE_LIMIT % 60);
+      if (at >= sessionClose(st.venue)) {
+        // 收盤後才開始：今天不會再有一般的成交，從缺的那一分鐘到最後一根直接等歷史 K。
+        if (from < end) {
+          const gap = { from: minuteFloor(Math.min(from, lastBucket(st.venue))), to: lastBucket(st.venue) };
+          mergePending(st, gap);
+          options.events.onGap(gapOf(st, gap));
+        }
+        return;
+      }
+      st.awaiting = minuteFloor(from);
+    },
+
+    liveStopped(instrument, at) {
+      if (day === undefined) return;
+      const st = state(instrument);
+      st.stoppedAt = at;
+      st.awaiting = undefined;
+      for (const w of st.live.values()) {
+        if (w.final || w.incomplete) continue;
+        // 形成中的那一根少了後面的成交：標成不完整，之後跟著缺口一起用歷史 K 換掉。
+        w.incomplete = true;
+        publish(st, w, 'forming');
+      }
+    },
+
+    resumeAfter(instrument, lastStart) {
+      const st = state(instrument);
+      st.resumeFrom = lastStart + MICROS_PER_MINUTE;
+    },
+
+    readyBackfills(now) {
+      if (day === undefined) return [];
+      const out: Backfill[] = [];
+      for (const st of states.values()) {
+        if (st.pending && now >= barEnd(st.venue, st.pending.to) + grace) out.push(gapOf(st, st.pending));
+      }
+      return out;
+    },
+
+    pending(instrument) {
+      const st = states.get(instrument);
+      return st?.pending && gapOf(st, st.pending);
+    },
+
+    addPending(gap) {
+      if (day === undefined || gap.tradingDay !== day) return;
+      mergePending(state(gap.instrument), gap);
+    },
+
+    applyHistory(range, history) {
+      if (day === undefined || range.tradingDay !== day) return 0;
+      const st = state(range.instrument);
+      const before = st.pending;
+      let replaced = 0;
+      for (const bar of history) {
+        if (bar.instrument !== range.instrument || bar.interval !== '1m' || bar.start < range.from || bar.start > range.to) continue;
+        const { incomplete: _drop, seq: _seq, ...rest } = bar;
+        const final: Bar = { ...rest, final: true };
+        st.fromHistory.add(bar.start);
+        st.canonical.set(bar.start, final);
+        options.events.onBar(final, 'history');
+        replaced++;
+      }
+      if (st.handoff !== undefined && st.handoff >= range.from && st.handoff <= range.to) st.handoff = undefined;
+      // 換的時候又多了要補的（例如寫入的佇列滿了，剛換上的被丟掉）：留著下一次補，這一段也還不算補好。
+      if (st.pending !== before) return replaced;
+      if (st.pending && st.pending.from >= range.from && st.pending.to <= range.to) st.pending = undefined;
+      options.events.onGapResolved(range);
+      return replaced;
+    },
+
+    bars: (instrument) => [...(states.get(instrument)?.canonical.values() ?? [])].sort((a, b) => a.start - b.start),
+    liveBars(instrument) {
+      const st = states.get(instrument);
+      return st ? [...st.live.values()].sort((a, b) => a.start - b.start).map((w) => toBar(st, w)) : [];
+    },
+    instruments: () => [...states.keys()],
+  };
+}
