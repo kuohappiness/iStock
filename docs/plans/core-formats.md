@@ -94,7 +94,7 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 
 資料分兩種，跳號時的處理不同：
 
-- **狀態**：每一筆都是完整的現況，新的一筆直接蓋掉舊的：`instrument`、`instrumentDay`、`book`、`snapshot`、還在形成中的 `bar`、`sourceStatus`、`position`、`balance`。裝置收不及時，中間的可以丟掉只送最新的一筆（[D-004](../decisions/D-004.md) 第 7 點），跳號也不用補。
+- **狀態**：每一筆都是完整的現況，新的一筆直接蓋掉舊的：`instrument`、`instrumentDay`、`book`、`snapshot`、還在形成中的 `bar`、`sourceStatus`、`position`、`balance`。裝置收不及時，中間的可以丟掉只送最新的一筆（[D-004](../decisions/D-004.md) 第 7 點），跳號也不用補。K 棒的「最新一筆」以同一個 `start` 為準：收完的每一根都要送到，不會被下一根蓋掉。`sourceStatus` 沒有商品，一個來源一條資料流。
 - **事件**：每一筆都不能少，目前只有 `trade`（逐筆明細要一筆一筆列出來）。不能丟；伺服器那邊排隊滿了就斷線，裝置重連後照流水號向伺服器補拿缺的那一段（D-004 第 7 點）。
 
 **世代**：伺服器重開、換日、向來源重新訂閱、來源斷線後重連時，那條資料流換一個世代，流水號從 1 重新開始。世代不同的流水號不能接起來，裝置清掉重來、逐筆標出缺口；不然伺服器重開或來源斷掉的那段，會被誤當成補齊了。世代放在連線的控制訊息裡，不放在每一筆（[骨架的規格第 4 段](../tasks/skeleton.md#第-4-段連線配對與安全)）。
@@ -651,16 +651,17 @@ MACD（運算模組）的例子：
 
 兩家都轉得出這份格式，要換算的地方都寫在各欄裡了。下面這些要等接上真的來源才知道，第 4 步在使用者的電腦上接真的帳戶時一起驗（[quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)）：
 
-1. 13:30 收盤那一筆放進哪一根 K 棒（2.5）。收盤前的價格波動太大時會延後幾分鐘才收盤，那幾筆也要一起看；骨架先把 13:30 以後的整股成交都併進 13:29 那一根，再拿永豐的 1 分 K 對照（[骨架的規格 8-5](../tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)）。
-2. 永豐 `tick_type` 的數字對應；`bid_side_total_vol`、`ask_side_total_vol` 哪個是外盤（2.3）。
+1. 13:30 收盤那一筆放進哪一根 K 棒（2.5）。收盤前的價格波動太大時會延後幾分鐘才收盤，那幾筆也要一起看；骨架先把 13:30 收盤與延後收盤的整股成交併進 13:29 那一根，14:00 以後的盤後定價不算，再拿永豐的 1 分 K 對照（[骨架的規格 8-5](../tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)）。永豐的文件：台股一天 270 根，標在結束的時間，09:01～13:30，和這個規則對得上。
+2. 永豐 `tick_type` 的數字對應；`bid_side_total_vol`、`ask_side_total_vol` 哪個是外盤（2.3）。永豐的歷史行情文件寫逐筆歷史的 `tick_type` 是 1 外盤、2 內盤、0 不明；即時推播是不是一樣待驗。
 3. 數量的單位：永豐歷史 K 的 `Volume`、快照的 `total_volume`；Nova 的 `size`、`volume`、`tradeVolume`（1.3）。
 4. 指數的代號用哪一套（1.1）。
-5. 永豐快照的 `ts` 的時區（2.6）。
+5. 永豐快照的 `ts` 的時區（2.6）。官方的參考文件寫：台股的 `ts` 是把台北的時間當成 UTC 編的，不要再加 8 小時；HTTP 的時間文字也是台北的時間、不帶時區。待用真的資料確認。
 6. 富果 SDK 的 `isReplaced` 會不會出現在台股，要不要有「更正」（2.3）。
 7. Nova 的帳務欄位，這次沒讀到（2.8）。
 8. Nova 的 `matchingInterval` 單位、`securityStatus` 的值（2.2）。
 9. 各家訂閱上限是每條連線還是整組登入一起算（第 3 節）。
 10. 試撮時的五檔，市價單那一檔怎麼表示（價格是 0、沒有這一檔，還是另外的欄位）；標準格式要不要另外標出「市價」（2.4）。
+11. 永豐的 `shioaji` 程式走 HTTP 與 SSE，格式和 Python 套件的型別不同：時間是文字、SSE 的日期與時間分成兩欄、SSE 的價格是文字、快照的價格是數字、K 線歷史的欄位名稱首字大寫。各欄的「永豐」是照 Python 的型別寫的，要照鎖定版本執行時提供的 `/openapi.json` 重新核對（[骨架的規格第 6 段](../tasks/skeleton.md#第-6-段準備接真的來源)）。
 
 ## 對照的依據
 
@@ -668,4 +669,5 @@ MACD（運算模組）的例子：
 
 - **永豐 Shioaji**：PyPI 上的 [`shioaji`](https://pypi.org/project/shioaji/) 1.8.0 附的型別定義檔 `_core.pyi`：`TickSTKv1`、`BidAskSTKv1`、`Snapshot`、`KBars`、`StockInfo`、`StockPosition`、`AccountBalance`、`TwStockMarketPhase`；`kbars` 的說明寫著「ts marks the bar end」「Taiwan ts is Taipei local time as naive epoch ns」。
 - **台新 Nova**：Nova 的[行情文件](https://ml-fugle-api.tssco.com.tw/FugleSDK/docs/market-data/intro/)和富果的行情 API 是同一套路徑；搜尋摘錄裡 Nova 頁面的欄位（`bid`、`ask`、`price`、`size`、`volume`、`time`、`isTrial`）也和富果的一樣。所以改讀富果官方的 SDK：npm 的 [`@fugle/marketdata`](https://www.npmjs.com/package/@fugle/marketdata) 1.8.0 與 crates.io 的 [`fugle-marketdata-core`](https://crates.io/crates/fugle-marketdata-core) 0.9.0-rc.12 的型別定義。這是推論，接上 Nova 時要逐欄核對。
-- 以上依公開的套件整理，沒有登入任何券商，也沒有實測。
+- 2026-11-30 補讀了永豐官方的使用限制、市場快照、歷史行情、登入的文件，與官方 repo 給 `shioaji` 程式的 HTTP、SSE 參考文件（在使用者的電腦上讀，雲端連不上），結果寫在第 7 節第 1、2、5、11 項與[骨架的規格〈永豐的使用限制〉](../tasks/skeleton.md#永豐的使用限制)。
+- 以上依公開的套件與文件整理，沒有登入任何券商，也沒有實測。
