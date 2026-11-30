@@ -1,6 +1,6 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
-import type { Bar, Micros } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord } from './market-db.ts';
+import type { Bar, Micros, TradingDay } from '@istock/model';
+import type { BarQuery, BarRow, GapRecord, InstrumentCache } from './market-db.ts';
 import type { CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord } from './userdata-db.ts';
 
 export interface WriterInit {
@@ -20,6 +20,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'gaps'; gaps: GapRecord[]; now: Micros }
   | { type: 'watermarks' }
   | { type: 'open-gaps' }
+  | { type: 'instruments.save'; tradingDay: TradingDay; value: InstrumentCache; now: Micros }
+  | { type: 'instruments.load'; tradingDay: TradingDay }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

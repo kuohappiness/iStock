@@ -257,18 +257,28 @@ export function createCore(options: CoreOptions): Core {
 
   const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
 
+  /**
+   * 當天的商品資料與參考價：market.sqlite 裡有這一天的就用（重開不再查一次；查詢停掉的那天重開也有參考價，
+   * 自選股的列照樣用即時的成交更新），沒有才向來源查，查到了存起來。
+   */
   const loadInstruments = async (day: TradingDay) => {
-    const outcome = await scheduler!.request<{ instruments: Instrument[]; days: InstrumentDay[] }>({
-      kind: 'instrument.list', key: `instrument.list|${day}`, estimateBytes: 2_000_000, expectData: true,
-      isEmpty: (value) => value.instruments.length === 0,
-      run: () => adapter.instruments(),
-    });
-    if (!outcome.ok) {
-      log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code });
-      return;
+    let value = await storage.loadInstruments(day).catch((error: unknown) => { log?.error('core.instruments-cache-failed', error); return undefined; });
+    if (value) log?.info('core.instruments-cached', { instruments: value.instruments.length });
+    else {
+      const outcome = await scheduler!.request<{ instruments: Instrument[]; days: InstrumentDay[] }>({
+        kind: 'instrument.list', key: `instrument.list|${day}`, estimateBytes: 2_000_000, expectData: true,
+        isEmpty: (v) => v.instruments.length === 0,
+        run: () => adapter.instruments(),
+      });
+      if (!outcome.ok) {
+        log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code });
+        return;
+      }
+      value = { instruments: outcome.value.instruments, days: outcome.value.days.filter((d) => d.tradingDay === day) };
+      storage.saveInstruments(day, value).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     }
-    for (const instrument of outcome.value.instruments) instruments.set(instrument.instrument, instrument);
-    days = outcome.value.days;
+    for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
+    days = value.days;
   };
 
   /** 換到這個交易日。 */

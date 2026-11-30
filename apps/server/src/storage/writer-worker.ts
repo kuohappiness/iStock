@@ -8,7 +8,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { initMarket, marketWriter, openGaps, readWatermarks } from './market-db.ts';
+import { initMarket, loadInstrumentCache, marketWriter, openGaps, readWatermarks, saveInstrumentCache } from './market-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
 import { errorInfo } from './protocol.ts';
@@ -55,6 +55,8 @@ function handle(message: WriterRequest): unknown {
     case 'gaps': writer.recordGaps(message.gaps, message.now); return message.gaps.length;
     case 'watermarks': return readWatermarks(market);
     case 'open-gaps': return openGaps(market);
+    case 'instruments.save': saveInstrumentCache(market, message.tradingDay, message.value, message.now); return undefined;
+    case 'instruments.load': return loadInstrumentCache(market, message.tradingDay);
     case 'checkpoint': {
       const db = message.which === 'market' ? market : userdataDb;
       const row = db.prepare(`PRAGMA wal_checkpoint(${message.mode})`).get() as { busy: number; log: number; checkpointed: number };

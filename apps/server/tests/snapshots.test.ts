@@ -75,3 +75,27 @@ test('3a-4 一檔的快照推給裝置每秒最多 4 次：2 秒裡來了 200 �
   assert.ok(pushed >= 4 && pushed <= 9, `快照推了 ${pushed} 次`);
   await h.stop();
 });
+
+test('3-8 查詢停掉的那天重開：商品資料與參考價從 market.sqlite 讀回來（不再查），正在看的那一檔照樣有即時的快照', async (t) => {
+  const dir = tempDir(t);
+  const first = await startHarness({ dir, start: at('08:30:00') });
+  const id = first.sim.market.instruments[3]!.id;
+  await first.settle();
+  const sentBefore = first.core.scheduler.status().sentToday;
+  await first.stop();
+
+  const again = await startHarness({
+    dir, start: at('09:30:00'),
+    beforeStart: (storage) => storage.saveHalt({ source: 'sim', tradingDay: DAY, reason: 'rateLimited', haltedAt: 1 }),
+  });
+  assert.equal(again.core.scheduler.halted, true);
+  assert.ok(again.core.instrument(id), '商品資料讀回來了');
+  assert.equal(again.core.scheduler.status().sentToday, sentBefore, '重開沒有再查商品資料');
+  again.core.setDemand('d1', 'viewing', [id]);
+  await again.settle();
+  await again.advance(at('09:35:00'), 1_000_000);
+  const snap = again.core.snapshots.get(id);
+  assert.ok(snap && snap.volume > 0 && snap.last !== undefined, '即時的成交更新了快照');
+  assert.equal(snap.referencePrice, first.sim.market.plan(first.sim.market.instruments[3]!, DAY).referencePrice);
+  await again.stop();
+});

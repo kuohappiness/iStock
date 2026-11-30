@@ -4,8 +4,10 @@
 // - bar_live：即時合成的那一份，不被歷史 K 蓋掉（第 8 段拿它和來源的歷史 K 對照）。
 // - watermark：每條資料流「已寫入到哪一根」，和 K 棒在同一個交易裡寫；重開時從水位補到現在。
 // - gap：接不起來、或寫入的佇列滿了丟掉的那幾分鐘；補好之後記 resolved_at。
+// - instrument_cache：當天的商品資料與參考價（向來源查到的那一份）。重開時先用這一份，不再查一次；查詢停掉的那天重開也有參考價。
+//   只留最新的一天。
 import type { DatabaseSync } from 'node:sqlite';
-import type { Bar, InstrumentId, Micros, TradingDay } from '@istock/model';
+import type { Bar, Instrument, InstrumentDay, InstrumentId, Micros, TradingDay } from '@istock/model';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
 export const MARKET_FORMAT = 1;
@@ -62,6 +64,11 @@ CREATE TABLE gap (
   resolved_at INTEGER
 );
 CREATE INDEX gap_open ON gap (trading_day, instrument) WHERE resolved_at IS NULL;
+CREATE TABLE instrument_cache (
+  trading_day TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  saved_at INTEGER NOT NULL
+);
 `;
 
 export interface GapRecord {
@@ -175,4 +182,31 @@ export function readWatermarks(db: DatabaseSync): Watermark[] {
 export function openGaps(db: DatabaseSync): GapRecord[] {
   return (db.prepare('SELECT instrument, interval, trading_day, from_start, to_start, reason FROM gap WHERE resolved_at IS NULL ORDER BY id').all() as Record<string, unknown>[])
     .map((r) => ({ instrument: String(r.instrument), interval: String(r.interval), tradingDay: String(r.trading_day), from: Number(r.from_start), to: Number(r.to_start), reason: r.reason === 'queue' ? 'queue' : 'handoff' }));
+}
+
+export interface InstrumentCache {
+  instruments: Instrument[];
+  days: InstrumentDay[];
+}
+
+/** 存當天的商品資料（只留最新的一天）。 */
+export function saveInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, value: InstrumentCache, now: Micros): void {
+  inTransaction(db, () => {
+    db.prepare('DELETE FROM instrument_cache WHERE trading_day <> ?').run(tradingDay);
+    db.prepare(`INSERT INTO instrument_cache (trading_day, value, saved_at) VALUES (?, ?, ?)
+      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(tradingDay, JSON.stringify(value), now);
+  });
+}
+
+/** 讀這一天存過的商品資料；沒有或讀不懂時是 undefined。 */
+export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay): InstrumentCache | undefined {
+  const row = db.prepare('SELECT value FROM instrument_cache WHERE trading_day = ?').get(tradingDay) as { value: string } | undefined;
+  if (!row) return undefined;
+  try {
+    const value = JSON.parse(row.value) as Partial<InstrumentCache>;
+    if (!Array.isArray(value.instruments) || !Array.isArray(value.days)) return undefined;
+    return { instruments: value.instruments, days: value.days };
+  } catch {
+    return undefined;
+  }
 }
