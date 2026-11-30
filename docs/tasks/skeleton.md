@@ -815,6 +815,7 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 |---|---|
 | 雲端的測試 | 通過：`tests/device-probe.test.mjs` 48 個、`tests/tools-entry.test.mjs` 2 個（Node 26 與 22）：RFC 8291 的例子與 4096 位元組的上限、VAPID 用公鑰驗簽名、推播不跟轉址、只聽本機（改成聽所有位址時測試會失敗）、每條路都擋 Funnel（HTTP 與 WebSocket）、`Host` 與來源不對的擋下、log 不帶主機、信箱、cookie 的值與送來的鍵名、cookie 的屬性（一小時）、推播只送允許清單且關掉伺服器時不送、TTL 5 分鐘、結果只收列舉值與數字且一段不對只丟那段、大下載被取消與下游不收時停下、WebSocket 回音、刻意構造的請求不讓探針停掉也不印路徑與堆疊、`serve.mjs` 不轉印 tailscale 的輸出、逾時、結束代碼是 0 也要讀回設定確認（假的 tailscale 是改名的 Node，Windows 上也跑）、`prepare.mjs` 只印成功或失敗、PNG 的 CRC 和 zlib 一樣、`serve status` 的結構不帶網址、經符號連結執行照樣有輸出。Windows 的 CI 也跑這個檔 |
 | 探針頁在 Chromium 跑一次 | 通過（修完第 1 輪查核後重跑）：Playwright 的 Chromium 開 `http://127.0.0.1`，一般、模擬 iPad、事件時間故意差 50 秒三種，都沒有 CSP 的違規與錯誤；cookie、閒著的畫面（5 秒 300 個間隔）、點按與卡住時放開（iPad 觸控：卡住的 5 次中位數約 316 毫秒）、WebSocket 回音 20 則、大下載取消、送回結果都正常；時間差 50 秒時偏移記成約 −50 秒、點按只記「處理到畫面」，結果照樣送到。dockview 故意載入失敗時，最上面顯示錯誤名稱、其他段照常 |
+| `prepare.mjs` 真的裝工具、照名稱找 pnpm | Linux：第 3 輪查核用全新的 clone 實跑成功；Windows 待驗（實機那一次的第一步；找得到 `pnpm.exe` 是照 Node 與 libuv 的原始碼推斷） |
 | 2-1 經 `tailscale serve` 的標頭與 WebSocket | 待驗（使用者的電腦） |
 | 2-2 cookie 的兩種順序 | 待驗（iPhone、iPad） |
 | 2-3 大下載中途取消 | 待驗（經 `tailscale serve`） |
@@ -827,7 +828,9 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 
 獨立查核第 1 輪（Fable 5.2 xhigh）：必改 3、應改 9、可以不改 10，除了 N2 都修了。N2 是 `websocket.mjs` 的三個邊角（對方只關 TCP 時這邊不關、和握手一起到的位元組被丟掉、上限在切訊框前檢查），探針頁碰不到；檔頭寫明第 4 段不沿用、要用先修。必改：照說明接上 Tailscale 時 `tailscale serve` 會把私人網址印給 AI 看（加 `serve.mjs`）；送來的鍵名與 query 的值會進 log；刻意構造的請求會讓探針停掉並印出路徑。應改裡影響實機那一次的：事件時間的基準不對時整份結果被退回、一般與卡住與低耗電的數字混在一起、iOS 26 起 UA 的系統版本是凍結的假值、cookie 不分埠（改了規格第 2 段第 3 點與 4b）、頁面出錯時裝置上看不到、步驟缺低耗電與收尾。其餘：推播不跟轉址、只接受同源且 `Host` 是本機或 `*.ts.net` 的請求、只聽本機與每條路擋 Funnel 補了測試、經符號連結執行時照樣跑。
 
-獨立查核第 2 輪（同一個審查者，只看修正）：第 1 輪 22 項裡 16 項修好、5 項部分修、N2 刻意不修，另找到必改 1、應改 5、可以不改 9。必改：頁面出錯時請使用者「截這一行」，Safari 的網址列就是私人網址（改成打字回報，說明寫明不要截 Safari 與 Tailscale App）。應改：`tailscale` 可能印完說明就以 0 結束、什麼都沒設（`serve.mjs` 改成讀回設定確認）；準備步驟分次執行時 PATH 留不住、舊的 Node 載入時就印出路徑（改成一個指令 `prepare.mjs`、PNG 的 CRC 自己算）；iOS 版本的選單在主畫面 App 才出現、重新載入就忘（記在 localStorage、說明移到那一步）；Windows 上沒有測試（假的 tailscale 改成改名的 Node）；這一段原本寫「全部修了」。可以不改的修了四項（被擋的請求不統計標頭、log 的錯誤代碼只印固定的字、`HTTP403` 這種名稱照顯示、推播的公鑰只收 0x04 開頭），其餘記下不改：量測的極端偏移與量閒置中切換低耗電（照說明的順序碰不到）、`serve.mjs` 包一層腳本時的孫行程（Windows 的 `.exe` 沒有這一層）、`runDirectly()` 有八份一樣的、commit 的拆分。
+獨立查核第 2 輪（同一個審查者，只看修正）：第 1 輪 22 項裡 16 項修好、5 項部分修、N2 刻意不修，另找到必改 1、應改 5、可以不改 9。必改：頁面出錯時請使用者「截這一行」，Safari 的網址列就是私人網址（改成打字回報，說明寫明不要截 Safari 與 Tailscale App）。應改：`tailscale` 可能印完說明就以 0 結束、什麼都沒設（`serve.mjs` 改成讀回設定確認）；準備步驟分次執行時 PATH 留不住、舊的 Node 載入時就印出路徑（改成一個指令 `prepare.mjs`、PNG 的 CRC 自己算）；iOS 版本的選單在主畫面 App 才出現、重新載入就忘（記在 localStorage、說明移到那一步）；Windows 上沒有測試（假的 tailscale 改成改名的 Node）；這一段原本寫「全部修了」。可以不改的修了四項（被擋的請求不統計標頭、log 的錯誤代碼只印固定的字、`HTTP403` 這種名稱照顯示、推播的公鑰只收 0x04 開頭），其餘記下不改：量測的極端偏移（事件時間要差 11 天以上，機率極低）與量閒置中切換低耗電（照說明的順序碰不到）、`serve.mjs` 包一層腳本時的孫行程（Windows 的 `.exe` 沒有這一層）、`runDirectly()` 有八份一樣的、commit 的拆分。
+
+獨立查核第 3 輪（只看第 2 輪的修正）：再審通過，必改 0、應改 2、可以不改 8。應改：`prepare.mjs` 真的那條路在 Windows 上沒跑過（記在上表，實機那一次的第一步就驗）；交給使用者自己跑的 `prepare.mjs --show` 與 `tailscale serve …` 只靠文字提醒（`--show` 改成輸出不是接著終端機就不做，不加 `--show` 時改成挑出 pnpm 的 `ERR_PNPM_` 代碼印出來，說明寫明另開視窗、不在 Claude Code 裡跑、只回報代碼或自己的描述）。可以不改的記下不改：守護測試還有存活的改法（「不要截圖」的字沒有測試守著）、`serve.mjs` 讀回設定的邊角（登出或換帳號後 `off` 可能把失敗報成成功）、`prepare.mjs` 裝工具失敗時多半印「不明」、「Node 18 以上」沒實跑驗過、被擋的請求少了 `Host` 的分類、幾處字面。
 
 實作者自己選的做法（💡，審查時可以改）：
 
