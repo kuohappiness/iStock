@@ -1,22 +1,23 @@
 // pnpm check：產品程式的檢查（docs/tasks/skeleton.md 第 1 段），CI 也跑。
-//   node tools/workspace-check.mjs                 三項都查
+//   node tools/workspace-check.mjs                 四項都查
 //   node tools/workspace-check.mjs boundary        模組邊界（tools/boundary.mjs）
+//   node tools/workspace-check.mjs platform        只有某個作業系統才有的程式集中在每個套件的 src/platform/（tools/boundary.mjs）
 //   node tools/workspace-check.mjs manifests       每份 manifest.json 過 packages/model 的定義，進入點匯出的名稱和 provides 對得上
 //   node tools/workspace-check.mjs fixtures        tests/fixtures/ 的檔照第一行的產生器、種子與參數重新產生，逐字比對
 //   node tools/workspace-check.mjs fixtures --write  照產生器重寫（改了產生器、確認是刻意的之後才用）
 //   --root <資料夾>                                 查別的資料夾（測試用），預設是這個 repo
-// 有問題時每個寫一行、exit 1；不認得的參數 exit 2。說明書的檢查要先 pnpm install（用到 Zod），另外兩項只用 Node 內建的模組。
+// 有問題時每個寫一行、exit 1；不認得的參數 exit 2。說明書的檢查要先 pnpm install（用到 Zod），另外三項只用 Node 內建的模組。
 // 檢查會載入模組的進入點與 fixture 的產生器：它們呼叫 process.exit 時算沒通過，留下計時器時也照樣結束。
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkBoundary, moduleDirs } from './boundary.mjs';
+import { checkBoundary, checkPlatform, moduleDirs } from './boundary.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SKIP_DIRS = new Set(['node_modules', '.git', '.local', 'dist']);
 const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
 const posixPath = (path) => path.split(sep).join('/');
-const COMMANDS = ['boundary', 'manifests', 'fixtures'];
+const COMMANDS = ['boundary', 'platform', 'manifests', 'fixtures'];
 
 /** 錯誤訊息裡的本機路徑換成 repo 內的相對寫法（Node 的訊息常帶絕對路徑，裡面可能有使用者名稱）。 */
 function withoutPaths(message, root) {
@@ -113,7 +114,7 @@ export async function checkFixtures(root, { write = false } = {}) {
   return problems;
 }
 
-const USAGE = '用法：node tools/workspace-check.mjs [boundary] [manifests] [fixtures [--write]] [--root <資料夾>]';
+const USAGE = '用法：node tools/workspace-check.mjs [boundary] [platform] [manifests] [fixtures [--write]] [--root <資料夾>]';
 
 export async function main(argv) {
   let root = REPO;
@@ -132,6 +133,7 @@ export async function main(argv) {
   // 每查完一項就印：後面載入的程式出事，前面查到的問題也看得到。
   const report = (problems) => { for (const p of problems) console.error(p); count += problems.length; };
   if (all || what.includes('boundary')) report(checkBoundary(root));
+  if (all || what.includes('platform')) report(checkPlatform(root));
   if (all || what.includes('manifests')) report(await checkManifests(root));
   if (all || what.includes('fixtures')) report(await checkFixtures(root, { write }));
   console.error(count ? `沒通過：${count} 個問題` : '通過');
