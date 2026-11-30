@@ -19,6 +19,11 @@
 {"opId":"op-2-17","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:B524L"}},
 {"opId":"op-2-18","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:Z548"}}
 ],
+"expected":{"groupsRevision":3,"groups":[
+{"id":"g2x0","name":"群組 1","position":0,"revision":5,"items":["SIM:A286","SIM:B499","SIM:A786","SIM:Z581","SIM:B971L"]},
+{"id":"g2x1","name":"群組 2","position":1,"revision":5,"items":["SIM:A192L","SIM:B635","SIM:B348L","SIM:A058","SIM:A982L"]},
+{"id":"g2x2","name":"群組 3","position":2,"revision":5,"items":["SIM:A678L","SIM:Z827","SIM:A714","SIM:B524L","SIM:Z548"]}
+]},
 "devices":[
 {"id":"dev-2-1","label":"裝置 1","keyHash":"ed725904f35070ccdeeb6e35a59fb6f0344758890749d42ac6646b65d879fd42","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
 {"id":"dev-2-2","label":"裝置 2","keyHash":"15b505bbc8a54953a61b30bbf9a11d94f2079484b7d86c8211dc723a95759185","createdAt":1796000001000000}

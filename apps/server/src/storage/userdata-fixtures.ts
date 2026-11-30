@@ -1,6 +1,8 @@
 // userdata.sqlite 的範例產生器（docs/tasks/skeleton.md 3b 第 5 點、code-quality〈寫規格〉）：apps/server/tests/fixtures/userdata/ 的每一份
 // 都由這裡產生，第一行寫產生器、種子與參數，pnpm fixtures:check 照第一行重新產生、逐字比對。
-// 內容是一串自選股的指令（照順序做都會成功）、配對過的裝置與停掉查詢的狀態；往返與冪等的測試對清單裡的每一份都跑。
+// 內容是一串自選股的指令（照順序做都會成功）、配對過的裝置與停掉查詢的狀態，加上做完之後應該有的清單（expected）；
+// 往返與冪等的測試對清單裡的每一份都跑。expected 由這裡自己的一份簡單的清單（陣列，不經過資料庫）照指令算出來，
+// 是測試的獨立預期值：資料庫寫錯、讀錯，兩邊錯得一樣也會被抓到。
 // 都是編出來的：商品代碼照格式隨機組，裝置的名稱是「裝置 N」，鑰匙的雜湊是隨機的位元組。
 import type { CommandEnvelope, WatchlistCommand } from './userdata-db.ts';
 import { LIMITS } from './userdata-db.ts';
@@ -20,6 +22,11 @@ export interface UserdataFixtureParams {
 
 export interface UserdataFixture {
   commands: CommandEnvelope[];
+  /** 指令都做完之後的清單：群組照順序，每個群組的位置、版本與項目的順序。 */
+  expected: {
+    groupsRevision: number;
+    groups: { id: string; name: string; position: number; revision: number; items: string[] }[];
+  };
   devices: { id: string; label: string; keyHash: string; createdAt: number; lastSeenAt?: number; revokedAt?: number }[];
   halts: { source: string; tradingDay: string; reason: 'rateLimited' | 'empty'; haltedAt: number }[];
 }
@@ -80,7 +87,8 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
         group.items = shuffled;
         group.revision++;
       }
-      push({ op: 'renameGroup', groupId: group.id, revision: group.revision, name: `${group.name}（改）` });
+      group.name = `${group.name}（改）`;
+      push({ op: 'renameGroup', groupId: group.id, revision: group.revision, name: group.name });
       group.revision++;
     }
     if (groups.length > 1) {
@@ -88,12 +96,14 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
       push({ op: 'deleteGroup', groupId: gone.id });
       groupsRevision++;
       push({ op: 'reorderGroups', revision: groupsRevision, groupIds: [...groups].reverse().map((g) => g.id) });
+      groups.reverse();
       groupsRevision++;
     }
   }
   const hex = () => Array.from({ length: 32 }, () => r.int(256).toString(16).padStart(2, '0')).join('');
   return {
     commands,
+    expected: { groupsRevision, groups: groups.map((g, position) => ({ id: g.id, name: g.name, position, revision: g.revision, items: [...g.items] })) },
     devices: devices.slice(0, params.devices).map((id, i) => ({
       id, label: `裝置 ${i + 1}`, keyHash: hex(), createdAt: BASE_TIME + i * 1_000_000,
       ...(i % 2 === 0 ? { lastSeenAt: BASE_TIME + 3_600_000_000 + i } : {}),
@@ -109,5 +119,5 @@ export function fixture(options: { seed: number; params: UserdataFixtureParams }
   const data = generate(seed, params);
   const header = JSON.stringify({ fixture: { generator: 'apps/server/src/storage/userdata-fixtures.ts', seed, params } });
   const list = (items: readonly unknown[]) => (items.length ? `[\n${items.map((x) => JSON.stringify(x)).join(',\n')}\n]` : '[]');
-  return `${header.slice(0, -1)},\n"commands":${list(data.commands)},\n"devices":${list(data.devices)},\n"halts":${list(data.halts)}}\n`;
+  return `${header.slice(0, -1)},\n"commands":${list(data.commands)},\n"expected":{"groupsRevision":${data.expected.groupsRevision},"groups":${list(data.expected.groups)}},\n"devices":${list(data.devices)},\n"halts":${list(data.halts)}}\n`;
 }

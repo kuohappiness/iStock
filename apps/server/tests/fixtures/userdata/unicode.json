@@ -21,6 +21,13 @@
 {"opId":"op-3-19","deviceId":"dev-3-3","command":{"op":"add","groupId":"g3x4","instrument":"SIM:Z880"}},
 {"opId":"op-3-20","deviceId":"dev-3-1","command":{"op":"add","groupId":"g3x4","instrument":"SIM:Z765L"}}
 ],
+"expected":{"groupsRevision":5,"groups":[
+{"id":"g3x0","name":"長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長","position":0,"revision":3,"items":["SIM:A456L","SIM:B487","SIM:B195L"]},
+{"id":"g3x1","name":"金融 ETF 2","position":1,"revision":3,"items":["SIM:Z879","SIM:A672","SIM:B012"]},
+{"id":"g3x2","name":"🚀 觀察 3","position":2,"revision":3,"items":["SIM:Z421","SIM:B722L","SIM:B863"]},
+{"id":"g3x3","name":"長期持有 4","position":3,"revision":3,"items":["SIM:B582L","SIM:B838","SIM:B571"]},
+{"id":"g3x4","name":"高股息 5","position":4,"revision":3,"items":["SIM:B689","SIM:Z880","SIM:Z765L"]}
+]},
 "devices":[
 {"id":"dev-3-1","label":"裝置 1","keyHash":"89dd588a4a768d9364c12cf3a4c0c50f6927b0c69ffcfdfa95e2f3d050a0f164","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
 {"id":"dev-3-2","label":"裝置 2","keyHash":"9924a18c41e10cd9166ce307ab1a49fe852d0128a6a1d3b0ce2031209bac93ba","createdAt":1796000001000000},

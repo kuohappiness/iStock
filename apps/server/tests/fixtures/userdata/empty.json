@@ -1,4 +1,5 @@
 {"fixture":{"generator":"apps/server/src/storage/userdata-fixtures.ts","seed":1,"params":{"groups":0,"itemsPerGroup":0,"devices":0}},
 "commands":[],
+"expected":{"groupsRevision":0,"groups":[]},
 "devices":[],
 "halts":[]}

@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { FormatTooNewError } from '../src/storage/format.ts';
-import { LIMITS, openUserdata, userdataStore } from '../src/storage/userdata-db.ts';
+import { LIMITS, OP_RETENTION_MICROS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
 import type { CommandEnvelope, UserdataStore, Watchlist, WatchlistChange, WatchlistCommand, WatchlistGroup } from '../src/storage/userdata-db.ts';
 import type { UserdataFixture } from '../src/storage/userdata-fixtures.ts';
 import { openStorage } from '../src/storage/storage.ts';
@@ -58,11 +58,14 @@ for (const name of fixtures) {
     let { db, store } = await open(dir);
     fill(store, data);
     const before = snapshot(store, data);
+    // 預期值是產生器自己那一份清單算出來的（不經過資料庫）：寫錯、讀錯，兩邊錯得一樣也會被抓到。
+    assert.deepEqual(before.watchlist, { format: USERDATA_FORMAT, ...data.expected });
     db.close();
     ({ db, store } = await open(dir));
     assert.deepEqual(snapshot(store, data), before);
-    // 裝置的欄位照範例寫進去的樣子讀回來。
-    assert.deepEqual(before.devices.map((d) => d.id), data.devices.map((d) => d.id));
+    // 裝置的每個欄位（含撤銷的時間）、停掉查詢的狀態，照範例寫進去的樣子讀回來。
+    assert.deepEqual(before.devices, data.devices);
+    assert.deepEqual(before.halts, data.halts);
     db.close();
   });
 
@@ -73,6 +76,7 @@ for (const name of fixtures) {
     const twice = await open(tempDir(t));
     fill(twice.store, data, true);
     assert.deepEqual(snapshot(twice.store, data), snapshot(once.store, data));
+    assert.deepEqual(twice.store.getWatchlist(), { format: USERDATA_FORMAT, ...data.expected });
     once.db.close();
     twice.db.close();
   });
@@ -96,6 +100,84 @@ test('3-13 A 加入、確認沒送到、B 移除、A 重送同一個 op_id：最
   assert.equal(resent.repeated, true);
   assert.deepEqual(store.getWatchlist().groups[0]!.items, []);
   db.close();
+});
+
+test('3-13 A 加入、B 移除、A 重送：經過背景執行緒（每個指令前會刪舊的紀錄）也一樣；第 7 天整還認得、過了才當成新的', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  const t0 = now();
+  const apply = (opId: string, deviceId: string, command: WatchlistCommand, at = t0) => storage.applyWatchlist({ opId, deviceId, command }, at);
+  await apply('op-create', 'dev-a', { op: 'createGroup', groupId: 'g1', name: '自選' });
+  const add = await apply('op-add-1', 'dev-a', { op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
+  assert.equal(add.applied.result.ok, true);
+  await apply('op-remove-1', 'dev-b', { op: 'remove', groupId: 'g1', instrument: 'SIM:A001' }, t0 + 1);
+  const resent = await apply('op-add-1', 'dev-a', { op: 'add', groupId: 'g1', instrument: 'SIM:A001' }, t0 + 2);
+  assert.equal(resent.applied.repeated, true);
+  assert.equal(resent.change, undefined, '重送的不推給裝置');
+  assert.deepEqual((await storage.getWatchlist()).groups[0]!.items, []);
+  // 剛好 7 天：紀錄還在，重送照原本的結果回。
+  const atLimit = await apply('op-add-1', 'dev-a', { op: 'add', groupId: 'g1', instrument: 'SIM:A001' }, t0 + OP_RETENTION_MICROS);
+  assert.equal(atLimit.applied.repeated, true);
+  assert.deepEqual((await storage.getWatchlist()).groups[0]!.items, []);
+  // 過了 7 天：紀錄刪了，同一個 op_id 當成新的指令。
+  const later = await apply('op-add-1', 'dev-a', { op: 'add', groupId: 'g1', instrument: 'SIM:A001' }, t0 + OP_RETENTION_MICROS + 1);
+  assert.equal(later.applied.repeated, false);
+  assert.deepEqual((await storage.getWatchlist()).groups[0]!.items, ['SIM:A001']);
+});
+
+test('3-13 移除之後再加入：新的排在最後（位置重新編過）', async (t) => {
+  const { db, store, run } = await fresh(t);
+  run({ op: 'createGroup', groupId: 'g1', name: '自選' });
+  // 代號故意由大到小加入：位置沒重編時，同一個位置的兩檔會照代號排，順序就錯了。
+  for (const instrument of ['SIM:Z003', 'SIM:Z002', 'SIM:Z001']) run({ op: 'add', groupId: 'g1', instrument });
+  run({ op: 'remove', groupId: 'g1', instrument: 'SIM:Z003' });
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
+  assert.deepEqual(store.getWatchlist().groups[0]!.items, ['SIM:Z002', 'SIM:Z001', 'SIM:A001']);
+  assert.equal(store.getWatchlist().groups[0]!.revision, 5);
+  db.close();
+});
+
+test('3-13 刪群組：其他群組的位置重新編過，裡面的項目也真的刪了（同一個 id 再建一個是空的）', async (t) => {
+  const { db, store, run } = await fresh(t);
+  for (const id of ['g1', 'g2', 'g3']) run({ op: 'createGroup', groupId: id, name: `群組 ${id}` });
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A002' });
+  run({ op: 'deleteGroup', groupId: 'g1' });
+  assert.deepEqual(store.getWatchlist().groups.map((g) => [g.id, g.position]), [['g2', 0], ['g3', 1]]);
+  run({ op: 'createGroup', groupId: 'g4', name: '群組 g4' });
+  run({ op: 'createGroup', groupId: 'g1', name: '群組 g1' });
+  const list = store.getWatchlist();
+  assert.deepEqual(list.groups.map((g) => [g.id, g.position, g.items]), [['g2', 0, []], ['g3', 1, []], ['g4', 2, []], ['g1', 3, []]]);
+  assert.equal(list.groupsRevision, 6);
+  db.close();
+});
+
+test('3-13 群組的排序照指令的順序；項目的排序要同一組代號，個數一樣但內容不同也拒絕', async (t) => {
+  const { db, store, run } = await fresh(t);
+  for (const id of ['g1', 'g2', 'g3']) run({ op: 'createGroup', groupId: id, name: `群組 ${id}` });
+  assert.equal(run({ op: 'reorderGroups', revision: 3, groupIds: ['g3', 'g1', 'g2'] }).result.ok, true);
+  assert.deepEqual(store.getWatchlist().groups.map((g) => [g.id, g.position]), [['g3', 0], ['g1', 1], ['g2', 2]]);
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A002' });
+  const before = store.getWatchlist();
+  assert.deepEqual(run({ op: 'reorder', groupId: 'g1', revision: 2, instruments: ['SIM:A002', 'SIM:A003'] }).result, { ok: false, code: 'notSameItems' });
+  assert.deepEqual(run({ op: 'reorderGroups', revision: 4, groupIds: ['g1', 'g2', 'g9'] }).result, { ok: false, code: 'notSameItems' });
+  assert.deepEqual(store.getWatchlist(), before);
+  db.close();
+});
+
+test('3-13 撤銷裝置：記下撤銷的時間，重開之後還是撤銷的；再撤銷一次不改原本的時間', async (t) => {
+  const dir = tempDir(t);
+  let storage = await openTestStorage({ dir });
+  const device = { id: 'dev-x', label: '裝置 X', keyHash: new Uint8Array(32).fill(7), createdAt: now() };
+  await storage.addDevice(device);
+  assert.equal(await storage.revokeDevice('dev-x', now() + 10), true);
+  assert.equal(await storage.revokeDevice('dev-x', now() + 20), false);
+  assert.equal(await storage.revokeDevice('dev-nope', now() + 20), false);
+  await storage.close();
+  storage = await openTestStorage({ dir });
+  const [listed] = await storage.listDevices();
+  assert.equal(listed!.id, 'dev-x');
+  assert.equal(listed!.revokedAt, now() + 10);
 });
 
 test('3-13 舊的 revision 的排序與改名被拒絕', async (t) => {
