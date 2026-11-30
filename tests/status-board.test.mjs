@@ -187,6 +187,8 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
   assert.doesNotMatch(workflow, /continue-on-error/);
+  // 「跳過」也是放寬：整份只准 gate 那一個 if:（job 或步驟加 if: false 會被當成沒事）。
+  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), ['if: always()']);
   for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
   // check：型別檢查、pnpm check、三個時區的測試；迴圈沒有吞掉失敗的寫法。
   assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
@@ -202,12 +204,20 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     /^ {6}- run: pnpm install --frozen-lockfile$/m,
     /^ {6}- run: pnpm test$/m,
     /^ {6}- run: pnpm check$/m,
-    /^ {10}git -C "\$GITHUB_WORKSPACE" archive HEAD \| tar -xf -$/m,
-    /^ {10}pnpm install --frozen-lockfile --prod$/m,
-    /^ {10}node apps\/server\/src\/main\.ts --self-check$/m,
     /^ {8}run: node apps\/server\/src\/probe\.ts --snapshot$/m,
   ]) assert.match(jobs.windows, line);
   assert.doesNotMatch(jobs.windows, /\|\||; *true|set \+e/);
+  // 乾淨部署的腳本整段逐字比對：中間插一行 exit 0 也會被發現。
+  const deploy = /^ {6}- name: 乾淨的部署與自我檢查\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs.windows)?.[1].split('\n').filter(Boolean).map((line) => line.slice(10));
+  assert.deepEqual(deploy, [
+    'deploy="$RUNNER_TEMP/istock-deploy"',
+    'mkdir -p "$deploy"',
+    '# Git Bash 的 tar 把 D:\\a\\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。',
+    'cd "$deploy"',
+    'git -C "$GITHUB_WORKSPACE" archive HEAD | tar -xf -',
+    'pnpm install --frozen-lockfile --prod',
+    'node apps/server/src/main.ts --self-check',
+  ]);
   // gate：一定會跑，前面每個 job 都要 success。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
   assert.match(jobs.gate, /\.filter\(\(\[,j\]\)=>j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
