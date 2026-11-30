@@ -207,7 +207,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/model
 
-  apps/web: {}
+  apps/web:
+    dependencies:
+      dockview-core:
+        specifier: 8.9.1
+        version: 8.9.1
 
   packages/model:
     dependencies:
@@ -346,6 +350,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  dockview-core@8.9.1:
+    resolution: {integrity: sha512-OzqB63P65qeSquFoyYjQi5yT85ERcmceaJ0+YdQL68IZJmBd5kAfe4UD9bl3xILuXJ1tlXIoExdZ+vLpv30u1g==}
+
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
     engines: {node: '>=16.20.0'}
@@ -422,6 +429,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
+
+  dockview-core@8.9.1: {}
 
   typescript@7.0.2:
     optionalDependencies:
