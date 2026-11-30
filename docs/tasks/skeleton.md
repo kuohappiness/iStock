@@ -97,7 +97,7 @@
     - repo 根目錄的 `package.json`（`packageManager` 固定 pnpm 的版本，`engines` 寫 Node 26）、`pnpm-workspace.yaml`、鎖檔。D-004 第 8 點的套件安全設定都寫在 `pnpm-workspace.yaml`：`.npmrc` 被 `.gitignore` 忽略，也在偵測器的檔名黑名單裡，寫在那裡 CI 就沒有。pnpm 12 的設定名稱先查清楚（〈平台事實〉）。
     - Node 26 已經不附 corepack（〈平台事實〉），pnpm 本身也照固定的版本下載並核對雜湊，它是套件供應鏈的起點。
     - 雲端開場（`.claude/hooks/cloud-setup.mjs`）：雲端的映像只有 Node 22，所以下載固定版本的 Node 26 與 pnpm，用 repo 裡寫死的 SHA-256 核對再裝；不每次去抓官方的雜湊清單，因為能換掉檔案的人也換得掉清單（D-004 第 8 點）。接著跑 `pnpm install --frozen-lockfile`。每一步印一行結果；失敗照樣結束在 0，但開場的說明寫出哪一步失敗。
-    - `tools/check.mjs` 加一項：鎖檔和裝好的套件對不上時，說要重新安裝。比對內容，不比修改時間：pnpm 安裝時在 `node_modules/.pnpm/lock.yaml` 留一份一樣的鎖檔（〈平台事實〉）。檢查程式本身照舊不依賴套件，沒裝套件的 clone 也擋得住金鑰。
+    - `tools/check.mjs` 加一項：鎖檔和裝好的套件對不上時，說要重新安裝。比對內容，不比修改時間：pnpm 安裝時在 `node_modules/.pnpm/lock.yaml` 留一份鎖檔的主體（〈平台事實〉）。檢查程式本身照舊不依賴套件，沒裝套件的 clone 也擋得住金鑰。
     - CI：Node 26、pnpm 的快取，先安裝再跑檢查；用到的 action 固定到 commit 的雜湊；新的 job 加進 `gate` 的 `needs`。
 2. **狀態板改由工具產生**：這份是 `docs/tasks/` 的第一份，照模板來源的 `growth/tasks.md`：
     - 把 `tools/status-board.mjs` 搬過來，`--check` 接進 pre-commit 與 CI。
@@ -709,9 +709,10 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | Node 往上層資料夾找套件：根目錄裝的套件，沒列在模組自己 `package.json` 的也引用得到 | `modules/m/a.ts` 引用只放在根目錄 `node_modules` 的套件 | 雲端 Linux，Node 26.13.1（2026-11-30） | 引用得到：邊界檢查要自己比對（第 1 段） |
 | `node:sqlite` 的 WAL、內建的 `backup()`、背景執行緒裡的唯讀連線 | 寫 1 萬列、備份、`integrity_check`、Worker 裡開唯讀連線讀 | 雲端 Linux，Node 26.13.1（2026-11-30） | 通過；讀寫都是同步的，所以都放背景執行緒（第 3 段）；Windows 待驗（1-9） |
 | Node 26 不再附 corepack | 看 `node-v26.13.1-linux-x64/bin` | 雲端（2026-11-30） | 只有 `node`、`npm`、`npx`：pnpm 要另外裝 |
+| pnpm 12 是原生程式：npm 上的 `pnpm` 套件只是外殼，安裝時跑腳本把 `@pnpm/exe.<平台>` 的程式接上，沒接上時執行時再自己找或下載 | 解開 `pnpm-12.23.0.tgz` 讀 `package.json`、`install.js`、`pnpm` | 雲端（2026-11-30） | 直接下載 `@pnpm/exe.linux-x64` 的壓縮檔、核對 SHA-256（和登錄處的 integrity 也對過），解開就是一支 70 MB 的程式（`tools/toolchain.json`）；Windows 的那一份在第 1 段加 |
 | 雲端下載得到 Node 26 LTS，官方的 SHA-256 對得上 | 下載 `node-v26.13.1-linux-x64.tar.xz` 並核對 | 雲端（2026-11-30） | 通過 |
-| pnpm 安裝後在 `node_modules/.pnpm/lock.yaml` 留一份和鎖檔一樣的副本 | 一個 workspace 裝一個套件，再比對兩個檔 | 雲端，pnpm 12.23.0（2026-11-30） | 逐位元組相同：0-3 用內容比對 |
-| pnpm 12：安裝時的腳本預設不跑、允許清單與 `minimumReleaseAge` 的設定名稱、寫在 `pnpm-workspace.yaml` 有效 | 0-2、合併後核對 | 雲端 | 待驗（第 0 段） |
+| pnpm 安裝後在 `node_modules/.pnpm/lock.yaml` 留一份和鎖檔一樣的副本 | 一個 workspace 裝一個套件，再比對兩個檔 | 雲端，pnpm 12.23.0（2026-11-30） | 沒有 `packageManager` 時逐位元組相同。有 `packageManager` 時，pnpm 在 `pnpm-lock.yaml` 最前面另放一份自己的鎖（`---` 隔開，記著 pnpm 與各平台原生程式的 integrity），副本只抄後面的主體；鎖檔裡沒有套件時不產生副本。0-3 比主體（`tools/toolchain.mjs` 的 `lockBody`） |
+| pnpm 12：安裝時的腳本預設不跑、允許清單與 `minimumReleaseAge` 的設定名稱、寫在 `pnpm-workspace.yaml` 有效 | 0-2；用 `@types/node` 試發佈不滿 7 天的版本；不認得的設定名稱 | 雲端，pnpm 12.23.0（2026-11-30） | 通過：允許清單叫 `allowBuilds`，沒列的套件有腳本時安裝失敗（`ERR_PNPM_IGNORED_BUILDS`），腳本沒跑；`minimumReleaseAge` 以分鐘計，指定不滿天數的版本時失敗（`ERR_PNPM_NO_MATURE_MATCHING_VERSION`），寫範圍時改裝夠舊的版本，鎖檔裡不滿天數的版本安裝時也被拒；登錄處沒給發佈時間的預設放行，所以設 `minimumReleaseAgeIgnoreMissingTime: false`；`trustPolicy`、`blockExoticSubdeps`、`savePrefix`、`engineStrict` 都認得（不認得的名稱會警告「not recognized」）；`engineStrict` 在 Node 22 下拒裝 |
 | TypeScript 7（npm 上最新是 7.0.2，改用原生程式寫的編譯器）配 `erasableSyntaxOnly`、`verbatimModuleSyntax` 與 `.ts` 副檔名的引用做型別檢查；它的程式介面可能不完整，所以邊界檢查不靠它 | `pnpm typecheck` | 雲端 | 待驗（第 1 段） |
 | Chromium 在 `http://127.0.0.1` 與 `http://localhost` 收下 `__Host-`、`Secure`、`HttpOnly`、帶 `Max-Age` 的 cookie，網頁的程式讀不到；直接開網址時 `Sec-Fetch-Site` 是 `none` | Playwright 設 cookie 再讀 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 通過：雲端測得了 cookie 的屬性 |
 | 主執行緒卡住時，輸入事件裡寫進畫面的動作仍排在第一個 rAF 回呼之前，回呼收到的時間參數比輸入還早 | 先佔住主執行緒 150 毫秒再按鍵 | 雲端，Playwright 1.63.0 的 Chromium（獨立查核，2026-11-30） | 寫入在輸入後 131 毫秒才發生，卻仍在第一個回呼之前：所以效能紀錄用回呼裡的 `performance.now()` 量；Safari 待驗（第 2 段） |
@@ -731,4 +732,19 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 
 （實作後逐段填：每段的 PR、驗過的 commit、必過與實機關卡的結果、量測的數字。）
 
-延後的測試：（實作後填）
+### 第 0 段
+
+驗過的 commit：`7ec2a8a`（雲端 Linux，Node 26.13.1 與 22.23.5 各跑一次）。
+
+| 必過 | 結果 |
+|---|---|
+| 0-1 | 通過：`tests/cloud-setup.test.mjs` 用 file:// 的假壓縮檔，雜湊對的兩個都裝、寫進 `CLAUDE_ENV_FILE`、跑 `pnpm install --frozen-lockfile`，重開沿用；Node、pnpm 各錯一個字時那個不裝、pnpm install 不跑、開場說明寫出哪一步，照樣 exit 0 |
+| 0-2 | 通過：`tests/toolchain.test.mjs` 用真的 pnpm 12.23.0 與 repo 的 `pnpm-workspace.yaml`，本機假套件的 preinstall、install、postinstall、prepare 都沒跑，安裝以 `ERR_PNPM_IGNORED_BUILDS` 失敗 |
+| 0-3 | 通過：鎖檔改了、沒重新安裝時 `node tools/check.mjs`（含 `--staged`）失敗並說要 `pnpm install --frozen-lockfile`，裝好後通過；比的是鎖檔的主體（〈平台事實〉） |
+| 0-4 | 通過：`tests/status-board.test.mjs`：對不上時 `--check` exit 1，pre-commit 擋下、重跑後放行；CI 有這一步、每個 job 都在 `gate` 的 `needs`；現在的 repo 通過 |
+| 0-5 | 通過：CI 的 `history` 跑 `leak-scan --history`，先加後刪的假金鑰會失敗、淺層 clone 失敗（`tests/leak-scan.test.mjs`）；`leak-read` skill 用假改動試過，四處敘述句都抓到（skill 的〈試跑紀錄〉）；測試資料位置的規則管每一層的 `tests/`、`test/`、`__tests__/`，fixture 第一行要寫產生器、種子與參數，各有測試；後半留在 backlog，第 1 段做 |
+| 0-6 | 通過：`node --test tests/*.test.mjs` 1,292 個全過（Node 26 與 22）；`hook-fuzz` 的 `bash-diff.mjs`、`git-diff.mjs` 都 exit 0 |
+
+合併後核對：待做（新的雲端 session 裡 `node --version`、`pnpm install --frozen-lockfile`）。「發佈還不滿天數的版本裝不進來」已在合併前用探針看過（〈平台事實〉）。
+
+延後的測試：無。Windows 用的 Node 與 pnpm（`tools/toolchain.json` 的 `win32-x64`）在第 1 段接 Windows 的 CI 時加。
