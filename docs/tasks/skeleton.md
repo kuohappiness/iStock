@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：第 2 段（裝置探針）｜等誰：AI
+狀態：實作中｜下一步：第 2 段的實機關卡：在使用者的電腦與 iPhone、iPad 上跑裝置探針｜等誰：使用者
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -728,6 +728,9 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | iOS 17.2 起，加到主畫面時把 Safari 的 cookie 複製一份，之後兩邊各存各的 | Codex 審查引用的 WebKit〈Safari 17.2〉說明 | 文件（2026-11-30） | 待驗（2-2） |
 | PowerShell 5.1 的 DPAPI；`SetThreadExecutionState` 出現在 `powercfg /requests`；服務帳號之間 DPAPI 解不開；WinSW 支不支援虛擬服務帳號 | 4-13、6-6 | Windows 的執行機 | 待驗（第 4、6 段） |
 | `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試、8-1 | Windows 的執行機、使用者的電腦 | 待驗（第 6、8 段） |
+| npm 上的 `dockview-core` 8.9.1 沒有附 CSS 檔：ESM 版（`dist/package/main.esm.mjs`）不含樣式，CSS 只在 UMD 版（`dist/dockview-core.js`）裡用程式插一個 `<style>`；套件沒有其他相依 | 讀裝好的套件的檔案清單與 `package.json` 的 `files` | 雲端，pnpm 12.23.0（2026-11-30） | 探針從 UMD 版抽出那段 CSS 另外提供，頁面的 CSP 才不必准行內樣式；第 5 段照同一個做法，或換到有附 CSS 檔的版本 |
+| `dockview-core` 8.9.1 的拖拉：預設的 `dndStrategy: 'auto'` 用 HTML5 拖放處理滑鼠、用 pointer 事件處理觸控與筆；觸控按住 250 毫秒後移動 5 像素（或沒等就移動超過 8 像素）開始拖，停住 500 毫秒不動會變成長按（取消拖拉）；頁面要求是粗略指標（`pointer: coarse`）時滑鼠也改用 pointer 事件 | 讀套件的原始碼；Playwright 用 iPad 的裝置設定送觸控事件，把一個分頁拖到另一組的中間 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 觸控：按住 300 毫秒再拖，合併成功、`onDidMovePanel` 觸發；按住 700 毫秒再拖不會開始。滑鼠：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`，沒拖成（測試工具的限制或設定，第 5 段寫 e2e 時再查）。iPad 上的手感待驗（2-5） |
+| `tailscale serve` 的指令：`tailscale serve --bg --https=<埠> <目標>` 在背景加一個 HTTPS 轉送，`tailscale serve --https=<埠> off` 拿掉；`tailscale serve status --json` 印出的是 `ipn.ServeConfig`：`TCP`（鍵是埠）、`Web`（鍵是「主機:埠」）、`Services`、`AllowFunnel`（鍵是「主機:埠」）、`Foreground`（鍵是 session 代碼） | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`、`ipn/serve.go`（main 分支） | 雲端（2026-11-30） | 鍵本身就是私人網路的網址，所以 `serve-shape.mjs` 把動態的鍵換成標籤；使用者電腦上的版本實際印出的結構待驗（第 2 段） |
 | iOS 主畫面 App：cookie 和 Safari 分開、鎖螢幕收得到推播、rAF 與輸入事件的時間、低耗電模式的畫面頻率 | 2-2、2-4、第 2 段量測 | iPhone、iPad | 待驗（第 2 段） |
 
 ## 結果
@@ -796,3 +799,33 @@ PR：[#19](https://github.com/kuohappiness/iStock/pull/19)，使用者 2026-11-3
 第 3 輪獨立查核（只看第 2 輪的修正，2026-11-30）：第 2 輪的重現與改壞都擋下了。必改 2（都不必改程式）：一項已交使用者決定；`ed65022` 的 Windows log 已對過（測試檔 7 個、tests 53、`pnpm check` 印「通過」、自我檢查 4 項）。應改 3 都改了：被載入的程式在檢查跑完之後才呼叫 `process.exit(0)` 時也算沒通過（第 2 輪修法帶出的退步，照查核者在隔離 clone 驗過的一行修法）；回歸測試補強（換掉 `process.exit` 的例子改成真的會出錯的寫法；接管線的測試加大輸出，拿掉「等 stderr 寫完」時約一半的執行會失敗，這種競爭只能這樣測）；文件的數字與漏記的限制。可以不改的 6 項記進〈已知的限制〉或留著（白名單的測試再補值、`runDirectly()` 抽成共用）。這一輪的修正很小、是查核者驗過的修法，不再送第 4 輪。
 
 PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後在 2026-11-30 合併（main 的 `c8cc068`）。
+
+### 第 2 段
+
+雲端做完的部分（探針的程式與安裝說明）；實機關卡等使用者在裝置上跑。
+
+- 探針：`tools/probes/device/`（用法見那裡的 `README.md`）。只聽 `127.0.0.1`；經 Funnel 進來的請求（帶 `Tailscale-Funnel-Request`）一律 403；log 只印標頭名稱、`Host` 的分類與埠、列舉值與數字。推播的加密與 VAPID 簽名只用 `node:crypto` 自己寫，加密的結果和 RFC 8291 第 5 節的例子逐位元組相同；推播只送到允許清單裡的推播服務（Apple、Google、Mozilla、Microsoft）。
+- `dockview-core` 8.9.1 加進 `apps/web` 的相依（這段才第一次用到）：探針從 `apps/web` 裝好的那一份讀，和產品同一個版本。8.10.0 以後的版本發佈還不滿 7 天，pnpm 照設定裝 8.9.1。
+- 安裝說明第一版：`installer/README.md`（Tailscale 的八步，每步寫「做完會看到」）。管理頁面的字是從 Tailscale 的公開文件摘錄的，雲端連不到 tailscale.com，照做時以畫面為準、回報不一樣的地方。
+
+| 驗收 | 結果 |
+|---|---|
+| 雲端的測試 | 通過：`tests/device-probe.test.mjs` 28 個（Node 26 與 22，三個時區）：RFC 8291 的例子、VAPID 用公鑰驗簽名、只聽本機、Funnel 擋下（HTTP 與 WebSocket）、log 不帶主機、信箱與 cookie 的值、cookie 的屬性、推播只送允許清單且關掉伺服器時不送、結果只收列舉值與數字、大下載被取消與下游不收時停下、WebSocket 回音、`serve status` 的結構不帶網址 |
+| 探針頁在 Chromium 跑一次 | 通過：Playwright 的 Chromium 開 `http://127.0.0.1`，沒有 CSP 的違規與錯誤；cookie、閒著的畫面間隔（60 Hz）、WebSocket 回音 20 則、大下載收到 1 MB 後取消（伺服器記到連線被關掉）、觸控拖拉面板、送回結果都正常 |
+| 2-1 經 `tailscale serve` 的標頭與 WebSocket | 待驗（使用者的電腦） |
+| 2-2 cookie 的兩種順序 | 待驗（iPhone、iPad） |
+| 2-3 大下載中途取消 | 待驗（經 `tailscale serve`） |
+| 2-4 鎖螢幕收到通知 | 待驗（使用者判斷） |
+| 2-5 iPad 拖拉面板 | 待驗（使用者判斷） |
+| 量測 | 待驗（閒著的 rAF 間隔、按下到下一個畫面、低耗電模式；卡住時事件的時間） |
+
+必跑的指令：`node tools/check.mjs` 通過；`node --test tests/*.test.mjs` 1,381 個全過；`hook-fuzz` 的兩支 exit 0；`pnpm typecheck`、`pnpm test`（53 個）、`pnpm check` 通過。
+
+實作者自己選的做法（💡，審查時可以改）：
+
+- 推播自己寫，不加 `web-push` 套件：只要加密與簽名兩件事，Node 內建的 `node:crypto` 就做得到，用 RFC 的例子逐位元組驗；少一個套件就少一條供應鏈。第 5 段的產品推播可以沿用。
+- WebSocket 回音自己寫最小的伺服器端，不加 `ws` 套件：探針只驗「轉得過」；產品的 WebSocket 在第 4 段另外選。
+- 結果由頁面送回探針、印成幾行數字，使用者不必抄數字；伺服器只收寫死的欄位（列舉值、數字、是非），多一個欄位或型別不對就不收，送來的文字不會進 log。
+- 「卡住」的量法：按下時佔住主執行緒 300 毫秒，放開的事件在這段時間排隊；另記放開的 `timeStamp` 有沒有早於卡住結束，看 Safari 的事件時間是真的放開的時間還是處理的時間。
+- 主畫面的圖示由伺服器產生單色的 PNG，不放二進位檔進 repo。
+
