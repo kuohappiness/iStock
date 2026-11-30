@@ -14,8 +14,8 @@ const book = (ts: number, bid: number, ask: number): Book => ({ type: 'book', v:
 /** 快照的倉庫；刷新時來源回 refreshed（經過一個什麼都放行的排程器）。 */
 function store(refreshed: Snapshot[] = []) {
   const scheduler = {
-    lastSnapshotRefresh: undefined,
-    async markSnapshotRefresh() {},
+    lastSnapshotSlot: undefined,
+    async markSnapshotSlot() {},
     async request(request: { run(): Promise<{ ok: true; value: unknown } | { ok: false }> }) { return request.run(); },
   } as unknown as Scheduler;
   const s = createSnapshotStore({
@@ -57,12 +57,19 @@ test('3a-4 試撮與零股、盤後的成交與五檔不算進快照的成交價
   );
 });
 
-test('3a-4 刷新回來的快照比即時的舊：不用，即時的價格不會被蓋回舊的', async () => {
-  const old: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 9000, volume: 500 };
+test('3a-4 刷新回來的快照比即時的舊：成交價不會被蓋回舊的；開盤價用刷新回來的，高低與量合起來', async () => {
+  const old: Snapshot = {
+    type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000,
+    last: 9000, open: 9950, high: 10300, low: 8900, volume: 500,
+  };
   const s = store([old]);
   s.applyTrade(trade(at('10:00:05'), 10100, 1000, 1000));
-  assert.equal(await s.refresh(at('10:00:06')), 0);
-  assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10100, volume: 1000 });
+  assert.equal(await s.refresh(at('10:00:06')), 1);
+  const merged = s.get(ID)!;
+  assert.deepEqual(
+    { last: merged.last, open: merged.open, high: merged.high, low: merged.low, volume: merged.volume, ts: merged.ts },
+    { last: 10100, open: 9950, high: 10300, low: 8900, volume: 1000, ts: at('10:00:05') },
+  );
   // 比即時的新的照樣用。
   const fresh = store([{ ...old, ts: at('10:00:10'), last: 10200, volume: 4000 }]);
   fresh.applyTrade(trade(at('10:00:05'), 10100, 1000, 1000));

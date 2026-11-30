@@ -252,20 +252,22 @@ test('3-8 查詢 30 秒沒回就逾時：等的人拿到 timeout、同樣的請�
   void second;
 });
 
-test('3-8 伺服器一直重開也不會一直刷新全市場快照：離上一次（重開之前的也算）不到 20 分鐘的跳過', async (t) => {
+test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
   const h = await startHarness({ dir, start: at('09:04:00') });
   await h.settle();
-  assert.equal(refreshes(h), 1, '啟動時刷新一次');
+  assert.equal(refreshes(h), 1, '啟動時刷新一次（算在 08:45 那個時段）');
   await h.advance(at('09:06:00'), 10_000_000);
   await h.settle();
-  assert.equal(refreshes(h), 1, '09:05 離上一次 1 分鐘：跳過');
+  assert.equal(refreshes(h), 2, '09:05 照排好的刷新（離上一次只有 1 分鐘也一樣）');
+  const before = h.core.snapshots.all().length;
   await h.stop();
   for (const start of ['09:10:00', '09:15:00', '09:20:00']) {
     const again = await startHarness({ dir, start: at(start) });
     await again.settle();
-    assert.equal(refreshes(again), 0, `${start} 重開：不刷新`);
+    assert.equal(refreshes(again), 0, `${start} 重開：09:05 那個時段刷新過了，不刷新`);
+    assert.equal(again.core.snapshots.all().length, before, '用存起來的那一份');
     if (start !== '09:20:00') await again.stop();
     else {
       await again.advance(at('09:35:00'), 10_000_000);

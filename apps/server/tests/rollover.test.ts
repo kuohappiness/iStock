@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
-import { at, startHarness, tempDir } from './harness.ts';
+import { at, DAY, startHarness, tempDir } from './harness.ts';
 
 test('3-12 休市日的表上的日子沒有盤中；表上沒有的年份是「不知道」，照交易日處理', () => {
   const calendar = createCalendar(holidayTables({ simHolidays: ['2026-12-02'] }));
@@ -52,6 +52,68 @@ test('3-12 換日之後換世代、流水號從 1 開始、前一天的即時狀
   assert.ok(first && first.type === 'data' && first.seq > 1);
   assert.equal(h.core.bus.stream(stream)!.generation, first.generation);
   await h.stop();
+});
+
+test('3a-4 全市場快照的每個時段都刷新：08:00 啟動（tick 的時間有零頭）08:45 與 09:05 都有；08:50 啟動 09:05 照樣有；13:28 啟動拿得到收盤的', async (t) => {
+  const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  const early = await startHarness({ dir: tempDir(t), start: at('08:00:00') });
+  await early.settle();
+  assert.equal(refreshes(early), 1, '啟動時一次');
+  // 每一步 7.013 秒：tick 的時間落在時段之後幾毫秒到幾秒，兩次之間不會剛好 20 分鐘。
+  await early.advance(at('08:46:00'), 7_013_000);
+  await early.settle();
+  assert.equal(refreshes(early), 2, '08:45');
+  await early.advance(at('09:06:00'), 6_997_000);
+  await early.settle();
+  assert.equal(refreshes(early), 3, '09:05');
+  await early.stop();
+
+  const late = await startHarness({ dir: tempDir(t), start: at('08:50:00') });
+  await late.settle();
+  await late.advance(at('09:06:00'), 10_000_000);
+  await late.settle();
+  assert.equal(refreshes(late), 2, '08:50 啟動（算在 08:45）之後 09:05 照樣刷新');
+  await late.stop();
+
+  const close = await startHarness({ dir: tempDir(t), start: at('13:28:00') });
+  const index = 8;
+  const inst = close.sim.market.instruments[index]!;
+  await close.settle();
+  await close.advance(at('13:46:00'), 10_000_000);
+  await close.settle();
+  const minutes = close.sim.market.minuteBars(inst, DAY);
+  const snap = close.core.snapshots.get(inst.id)!;
+  assert.deepEqual(
+    { last: snap.last, volume: snap.volume },
+    { last: minutes.at(-1)!.close, volume: minutes.reduce((sum, m) => sum + m.volume, 0) },
+    '13:45 那一次拿到收盤的價量',
+  );
+  await close.stop();
+});
+
+test('3a-4 重開之後才開始看的那一檔：開盤價、最高最低用存起來的與之後刷新回來的合起來', async (t) => {
+  const dir = tempDir(t);
+  const index = 8;
+  const first = await startHarness({ dir, start: at('08:55:00') });
+  await first.settle();
+  await first.advance(at('10:06:00'), 10_000_000);
+  await first.settle();
+  await first.stop();
+
+  const again = await startHarness({ dir, start: at('10:12:00') });
+  const inst = again.sim.market.instruments[index]!;
+  again.core.setDemand('d1', 'viewing', [inst.id]);
+  await again.settle();
+  assert.ok((again.core.snapshots.get(inst.id)?.volume ?? 0) > 0, '重開時就有存起來的那一份');
+  await again.advance(at('10:36:00'), 5_000_000);
+  await again.settle();
+  const minutes = again.sim.market.minuteBars(inst, DAY).filter((m) => m.start < at('10:36:00'));
+  const snap = again.core.snapshots.get(inst.id)!;
+  assert.deepEqual(
+    { open: snap.open, high: snap.high, low: snap.low },
+    { open: minutes[0]!.open, high: Math.max(...minutes.map((m) => m.high)), low: Math.min(...minutes.map((m) => m.low)) },
+  );
+  await again.stop();
 });
 
 test('3-12 交易日到 09:10 沒有資料時，狀態是「市場狀態不明」，不是休市；來源斷著時是「來源失聯」', async (t) => {

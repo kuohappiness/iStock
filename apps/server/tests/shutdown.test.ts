@@ -16,7 +16,7 @@ async function until(cond: () => boolean, ms = 5_000): Promise<boolean> {
 }
 
 test('全市場快照刷新到一半時關機：stop() 做完，之後的批次不再查', async (t) => {
-  // 08:40 啟動時刷新一次；08:45 離上一次不到 20 分鐘跳過，09:05 才是下一次。
+  // 08:40 啟動時刷新一次，08:45 照排好的再一次；09:05 是下一次。
   const h = await startHarness({ dir: tempDir(t), start: at('08:40:00'), sim: { instruments: 1600 } });
   await h.settle();
   await h.advance(at('09:04:58'), 2_000_000);

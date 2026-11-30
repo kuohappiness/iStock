@@ -6,8 +6,10 @@
 // - gap：接不起來、或寫入的佇列滿了丟掉的那幾分鐘；補好之後記 resolved_at。
 // - instrument_cache：當天的商品資料與參考價（向來源查到的那一份）。重開時先用這一份，不再查一次；查詢停掉的那天重開也有參考價。
 //   只留最新的一天。
+// - snapshot_cache：最後一次全市場快照刷新回來的那一份（每次刷新後存）。伺服器在同一個時段裡重開時不再查，先用這一份。
+//   只留最新的一天。
 import type { DatabaseSync } from 'node:sqlite';
-import type { Bar, Instrument, InstrumentDay, InstrumentId, Micros, TradingDay } from '@istock/model';
+import type { Bar, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
 export const MARKET_FORMAT = 1;
@@ -65,6 +67,11 @@ CREATE TABLE gap (
 );
 CREATE INDEX gap_open ON gap (trading_day, instrument) WHERE resolved_at IS NULL;
 CREATE TABLE instrument_cache (
+  trading_day TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  saved_at INTEGER NOT NULL
+);
+CREATE TABLE snapshot_cache (
   trading_day TEXT PRIMARY KEY,
   value TEXT NOT NULL,
   saved_at INTEGER NOT NULL
@@ -196,6 +203,27 @@ export function saveInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, va
     db.prepare(`INSERT INTO instrument_cache (trading_day, value, saved_at) VALUES (?, ?, ?)
       ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(tradingDay, JSON.stringify(value), now);
   });
+}
+
+/** 存最後一次刷新回來的全市場快照（只留最新的一天）。 */
+export function saveSnapshotCache(db: DatabaseSync, tradingDay: TradingDay, value: readonly Snapshot[], now: Micros): void {
+  inTransaction(db, () => {
+    db.prepare('DELETE FROM snapshot_cache WHERE trading_day <> ?').run(tradingDay);
+    db.prepare(`INSERT INTO snapshot_cache (trading_day, value, saved_at) VALUES (?, ?, ?)
+      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(tradingDay, JSON.stringify(value), now);
+  });
+}
+
+/** 讀這一天存過的全市場快照；沒有或讀不懂時是空的。 */
+export function loadSnapshotCache(db: DatabaseSync, tradingDay: TradingDay): Snapshot[] {
+  const row = db.prepare('SELECT value FROM snapshot_cache WHERE trading_day = ?').get(tradingDay) as { value: string } | undefined;
+  if (!row) return [];
+  try {
+    const value = JSON.parse(row.value) as unknown;
+    return Array.isArray(value) ? (value as Snapshot[]).filter((s) => s?.type === 'snapshot' && s.tradingDay === tradingDay) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** 讀這一天存過的商品資料；沒有或讀不懂時是 undefined。 */

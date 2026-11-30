@@ -2,12 +2,14 @@
 // - 伺服器在記憶體裡放整個市場的快照；有即時訂閱的那幾檔用逐筆更新成交價、高低與量，用五檔更新最佳一檔。
 // - 全市場的那一份照官方的提醒少量查（〈永豐的使用限制〉）：開盤前、開盤後各一次，盤中最多 💡 每 30 分鐘一次，收盤後一次；
 //   每次照 500 檔一批，都經過查詢的排程（預算算出來更少就照預算）。刷新之後送一則「快照有新版」。
-// - 每一檔帶資料時間（ts）：刷新回來的比手上那一檔的資料舊就不用，晚到的快照不會把即時的價格蓋回舊的。
+// - 每一檔帶資料時間（ts）：刷新回來的比手上那一檔的資料舊時，成交價與五檔用手上的（晚到的快照不會把即時的價格蓋回舊的），
+//   開盤價用刷新回來的、最高最低取兩邊的極值、量取大的（重開之後才開始收的那一檔，之前的高低與量在刷新回來的那一份裡）。
 //   成交與五檔各自比自己上一筆的時間（五檔比成交早到、時間比較晚時，之後到的成交照樣算進去）；快照的 ts 是兩者裡晚的。
 // - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
 // - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
-// - 兩次刷新至少隔 💡 20 分鐘（行情時鐘；開盤前 08:45 與開盤後 09:05 剛好隔 20 分鐘）。上一次刷新的時間存在查詢的帳上，
-//   伺服器重開（例如服務一直重啟）也不會一開就再查一次；太近的那個時段跳過。
+// - 每個時段最多刷新一次：排好的時段到了就刷新；啟動時刷新一次，算在剛過去的那個時段（還沒到 08:45 的算在當天的開頭）。
+//   刷新過哪個時段存在查詢的帳上，伺服器重開（例如服務一直重啟）也不會同一個時段再查一次；那時先用 market.sqlite 裡
+//   最後一次刷新回來的那一份（每次刷新後存）。所以一天最多 12 次（啟動那一次加上 11 個時段），重開幾次都一樣。
 import { localToMicros } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
@@ -17,9 +19,6 @@ import type { Logger } from './log.ts';
 export const SNAPSHOT_BATCH = 500;
 /** 估計一檔快照的流量（位元組）；真的用量看來源回報的。 */
 const BYTES_PER_SNAPSHOT = 300;
-/** 兩次刷新至少隔多久（行情時鐘，微秒）。 */
-export const MIN_REFRESH_GAP = 20 * 60 * 1_000_000;
-
 /**
  * 一個交易日裡排好的刷新時間（台北時間）：💡 08:45 開盤前、09:05 開盤後、09:35 起每 30 分鐘到 13:05、13:45 收盤後。
  * 一天 11 次；預算不夠的那一次跳過。
@@ -41,6 +40,8 @@ export interface SnapshotStoreOptions {
   publish(snapshot: Snapshot): void;
   /** 全市場的那一份有新版。 */
   onVersion(version: number): void;
+  /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
+  persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
   log?: Logger | undefined;
 }
 
@@ -49,13 +50,15 @@ export interface SnapshotStore {
   reset(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
   /** 全部商品的代號（刷新時照這個分批）。 */
   setInstruments(instruments: readonly InstrumentId[]): void;
+  /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
+  restore(snapshots: readonly Snapshot[]): void;
   applyTrade(trade: Trade): void;
   applyBook(book: Book): void;
   /** 把有變的送出去（每檔每秒最多 4 次由呼叫的時機決定）。 */
   flush(): void;
   /** 行情時鐘走到 now：排好的刷新時間到了就刷新一次（同時只跑一次）。 */
   tick(now: Micros): void;
-  /** 立刻刷新整個市場一次（啟動時還沒有任何快照），算在 now 所在的時段裡。回傳刷新了幾檔；預算不夠、停掉或上一次太近時是 0。 */
+  /** 啟動時刷新整個市場一次，算在 now 所在的時段裡（那個時段已經刷新過就不查）。回傳刷新了幾檔；預算不夠、停掉或不查時是 0。 */
   refresh(now: Micros): Promise<number>;
   get(instrument: InstrumentId): Snapshot | undefined;
   all(): Snapshot[];
@@ -79,6 +82,29 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
 
+  /** now 所在的時段：排好的時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
+  const slotOf = (now: Micros): Micros => {
+    let slot = localToMicros(options.venue, tradingDay!, 0, 0);
+    for (const s of refreshSlots(options.venue, tradingDay!)) if (s <= now) slot = s;
+    return slot;
+  };
+  /** 這個時段刷新過了（這一次執行的，或存在帳上的：重開之前的）。 */
+  const slotDone = (slot: Micros) => slot <= Math.max(doneSlot, options.scheduler.lastSnapshotSlot ?? -Infinity);
+
+  /** 刷新回來的比手上的舊：成交價、五檔與時間用手上的；開盤價、最高最低、量與成交值把兩邊合起來。 */
+  const merge = (current: Snapshot, older: Snapshot): Snapshot => {
+    const next: Snapshot = { ...current };
+    const open = older.open ?? current.open;
+    if (open !== undefined) next.open = open;
+    const high = Math.max(current.high ?? -Infinity, older.high ?? -Infinity);
+    if (Number.isFinite(high)) next.high = high;
+    const low = Math.min(current.low ?? Infinity, older.low ?? Infinity);
+    if (Number.isFinite(low)) next.low = low;
+    next.volume = Math.max(current.volume, older.volume);
+    if (older.turnover !== undefined || current.turnover !== undefined) next.turnover = Math.max(current.turnover ?? 0, older.turnover ?? 0);
+    return next;
+  };
+
   /** 還沒有快照的那一檔，用參考價開一份。 */
   const base = (instrument: InstrumentId, ts: Micros): Snapshot | undefined => {
     const existing = snapshots.get(instrument);
@@ -93,17 +119,12 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     dirty.add(snapshot.instrument);
   };
 
-  /** 上一次刷新（含重開之前的）離現在不到 MIN_REFRESH_GAP。 */
-  const tooSoon = (now: Micros) => {
-    const last = options.scheduler.lastSnapshotRefresh;
-    return last !== undefined && last <= now && now - last < MIN_REFRESH_GAP;
-  };
-
-  const refresh = (now: Micros): Promise<number> => {
+  const refresh = (slot: Micros): Promise<number> => {
     if (running) return running;
+    doneSlot = Math.max(doneSlot, slot);
     running = (async () => {
-      // 先記下這一次（存進帳）再查：查到一半被強制結束，重開也算刷新過。
-      await options.scheduler.markSnapshotRefresh(now);
+      // 先記下這個時段（存進帳）再查：查到一半被強制結束，重開也算刷新過。
+      await options.scheduler.markSnapshotSlot(slot);
       const list = instruments.length ? instruments : [...snapshots.keys()];
       let count = 0;
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
@@ -119,9 +140,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         for (const incoming of outcome.value) {
           if (incoming.tradingDay !== tradingDay) continue;
           const current = snapshots.get(incoming.instrument);
-          // 手上那一檔的資料比較新（即時的逐筆已經更新過）就不用。
-          if (current && current.ts > incoming.ts) continue;
-          snapshots.set(incoming.instrument, incoming);
+          // 手上那一檔的資料比較新（即時的逐筆已經更新過）：價格用手上的，開高低與量合起來。
+          snapshots.set(incoming.instrument, current && current.ts > incoming.ts ? merge(current, incoming) : incoming);
           count++;
         }
       }
@@ -129,6 +149,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         version++;
         refreshCount++;
         options.onVersion(version);
+        const day = tradingDay;
+        if (day !== undefined && options.persist) {
+          await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
+        }
       }
       return count;
     })().finally(() => { running = undefined; });
@@ -148,6 +172,9 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     },
     setInstruments(list) {
       instruments = [...list];
+    },
+    restore(list) {
+      for (const snapshot of list) if (snapshot.tradingDay === tradingDay && !snapshots.has(snapshot.instrument)) snapshots.set(snapshot.instrument, snapshot);
     },
     applyTrade(trade) {
       if (trade.trial || (trade.session ?? 'regular') !== 'regular') return;
@@ -189,20 +216,19 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     },
     tick(now) {
       if (tradingDay === undefined || running) return;
-      const slots = refreshSlots(options.venue, tradingDay);
-      let due = -Infinity;
-      for (const slot of slots) if (slot <= now) due = slot;
-      if (due > doneSlot) {
-        doneSlot = due;
-        if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { refreshedAt: options.scheduler.lastSnapshotRefresh }); return; }
-        void refresh(now);
-      }
+      let due: Micros | undefined;
+      for (const slot of refreshSlots(options.venue, tradingDay)) if (slot <= now) due = slot;
+      if (due !== undefined && !slotDone(due)) void refresh(due);
     },
     refresh(now) {
-      // 這一次算在現在這個時段裡：之後不會馬上又刷一次。
-      if (tradingDay !== undefined) for (const slot of refreshSlots(options.venue, tradingDay)) if (slot <= now && slot > doneSlot) doneSlot = slot;
-      if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { refreshedAt: options.scheduler.lastSnapshotRefresh }); return Promise.resolve(0); }
-      return refresh(now);
+      if (tradingDay === undefined) return Promise.resolve(0);
+      const slot = slotOf(now);
+      if (slotDone(slot)) {
+        options.log?.info('snapshots.slot-done', { slot });
+        doneSlot = Math.max(doneSlot, slot);
+        return Promise.resolve(0);
+      }
+      return refresh(slot);
     },
     get: (instrument) => snapshots.get(instrument),
     all: () => [...snapshots.values()],

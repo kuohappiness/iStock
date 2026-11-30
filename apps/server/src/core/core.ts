@@ -238,6 +238,7 @@ export function createCore(options: CoreOptions): Core {
     adapter: { snapshots: (ids) => adapter.snapshots(ids) },
     get scheduler() { return scheduler!; },
     publish: (snapshot) => bus.publish(snapshot),
+    persist: (day, list) => storage.saveSnapshots(day, list),
     onVersion(version) {
       if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
       bus.broadcast('snapshot.version', { version });
@@ -275,7 +276,8 @@ export function createCore(options: CoreOptions): Core {
         return;
       }
       value = { instruments: outcome.value.instruments, days: outcome.value.days.filter((d) => d.tradingDay === day) };
-      storage.saveInstruments(day, value).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
+      // 參考價是空的（來源還沒換成這一天的）不存：重開時再查一次，不整天沿用沒有參考價的那一份。
+      if (value.days.length) storage.saveInstruments(day, value).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     }
     for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
     days = value.days;
@@ -312,6 +314,9 @@ export function createCore(options: CoreOptions): Core {
     await loadInstruments(day);
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
+    // 同一個時段裡重開：先用存起來的那一份（這個時段不再查）。
+    snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
+    if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
     // 訂著的那幾檔：K 棒從現在開始收（盤中才開始的有交接）。
     for (const instrument of activeTrades()) bars.liveStarted(instrument, now);
   };
@@ -457,7 +462,7 @@ export function createCore(options: CoreOptions): Core {
       await rollover(calendar.tradingDayAt(venue, now), now);
       await resume();
       await watchlist.load();
-      // 啟動時還沒有任何快照：刷新一次（算在現在這個時段裡）。
+      // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
       await snapshots.refresh(now);
       adapter.start();
       if (options.autoTick) {

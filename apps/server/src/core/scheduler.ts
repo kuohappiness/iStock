@@ -117,10 +117,10 @@ export interface Scheduler {
   status(): SchedulerStatus;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
-  /** 全市場快照上一次開始刷新的時間（行情時鐘，存在帳上，重開也記得）。 */
-  readonly lastSnapshotRefresh: Micros | undefined;
-  /** 記下開始刷新全市場快照的時間（存進帳）。 */
-  markSnapshotRefresh(at: Micros): Promise<void>;
+  /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
+  readonly lastSnapshotSlot: Micros | undefined;
+  /** 記下這一個時段刷新過了（存進帳）。 */
+  markSnapshotSlot(slot: Micros): Promise<void>;
   stop(): void;
 }
 
@@ -344,9 +344,9 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },
-    get lastSnapshotRefresh() { return ledger.snapshotAt; },
-    async markSnapshotRefresh(at) {
-      ledger.snapshotAt = at;
+    get lastSnapshotSlot() { return ledger.snapshotSlot; },
+    async markSnapshotSlot(slot) {
+      ledger.snapshotSlot = slot;
       try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
     },
     /** 停掉：排著的與之後進來的都回失敗（code 是 stopped）；已經送出去的照樣等來源回（最多到逾時）。 */

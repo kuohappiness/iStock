@@ -268,8 +268,8 @@ export interface LedgerRecord {
   backfills: Record<string, number>;
   /** 最近送出去的時間（系統時鐘，epoch 微秒）：短時間窗用。 */
   recent: Micros[];
-  /** 全市場快照上一次開始刷新的時間（行情時鐘）。 */
-  snapshotAt?: Micros | undefined;
+  /** 全市場快照最後一次刷新算在哪一個時段（那個時段開始的時間，行情時鐘）。 */
+  snapshotSlot?: Micros | undefined;
 }
 
 export interface DeviceRecord {
@@ -494,7 +494,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         source, tradingDay: row.trading_day, bytes: count(value.bytes), history: count(value.history), sent: count(value.sent), backfills,
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
-      if (typeof value.snapshotAt === 'number') ledger.snapshotAt = value.snapshotAt;
+      if (typeof value.snapshotSlot === 'number') ledger.snapshotSlot = value.snapshotSlot;
       return ledger;
     },
     saveLedger(ledger, now) {

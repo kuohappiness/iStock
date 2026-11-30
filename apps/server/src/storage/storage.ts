@@ -8,7 +8,7 @@
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { Bar, Micros, TradingDay } from '@istock/model';
+import type { Bar, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache, Watermark } from './market-db.ts';
 import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
@@ -70,6 +70,9 @@ export interface Storage {
   /** 當天的商品資料與參考價（market.sqlite 只留最新的一天）。 */
   saveInstruments(tradingDay: TradingDay, value: InstrumentCache): Promise<void>;
   loadInstruments(tradingDay: TradingDay): Promise<InstrumentCache | undefined>;
+  /** 最後一次刷新回來的全市場快照（market.sqlite 只留最新的一天）。 */
+  saveSnapshots(tradingDay: TradingDay, value: Snapshot[]): Promise<void>;
+  loadSnapshots(tradingDay: TradingDay): Promise<Snapshot[]>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
   backup(which: 'market' | 'userdata', dest: string): Promise<void>;
   checkpoint(which: 'market' | 'userdata', mode: 'PASSIVE' | 'TRUNCATE'): Promise<{ busy: number; log: number; checkpointed: number }>;
@@ -335,6 +338,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     openGaps: () => request({ type: 'open-gaps' }),
     saveInstruments: (tradingDay, value) => request({ type: 'instruments.save', tradingDay, value, now: systemNow() }),
     loadInstruments: (tradingDay) => request({ type: 'instruments.load', tradingDay }),
+    saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
+    loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),
     readBars: (query, readOptions) => readerRequest(query, readOptions?.signal),
     backup(which, dest) {
       if (crashed) return Promise.reject(crashed);
