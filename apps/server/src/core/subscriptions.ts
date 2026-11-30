@@ -9,7 +9,8 @@
 // - 退訂先送完再送訂閱：來源先收到訂閱、還沒收到退訂時會回額度用完。
 // - 來源回報額度用完而調低的額度，💡 10 分鐘後回到原本的（再被拒絕就再調低）：一次誤判不會讓額度一直變小。
 // - 訂閱與退訂各等來源回應最多 💡 10 秒（系統時鐘）。轉接器沒有取消，原本的呼叫照樣跑到底：
-//   退訂沒回就當成退了（之後的訂閱不再等它）；訂閱沒回就當成失敗（照上面的退避再試），晚到的「訂到了」照「已經不要了」那條路處理。
+//   退訂沒回就當成退了（之後的訂閱不再等它）；訂閱沒回就當成失敗：馬上送一次退訂（來源那邊可能已經訂上了），再照上面的退避再試。
+//   這要來源照送出的順序處理請求（第 6 段的平台事實表待驗）；晚到的「訂到了」在沒人要時另外再退一次，當成保險。
 import type { Adapter, AdapterResult, InstrumentId, LiveKind, Micros } from '@istock/sdk';
 import type { Logger } from './log.ts';
 import { realTimers } from './scheduler.ts';
@@ -157,15 +158,18 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     }
   };
 
-  const unsubscribe = (unit: Unit) => {
-    units.delete(unitKey(unit.instrument, unit.kind));
-    const wasActive = unit.state === 'active';
-    const call = options.adapter.unsubscribe(unit.instrument, unit.kind).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument: unit.instrument, kind: unit.kind }));
-    // 退訂沒回：當成退了，之後的訂閱不再等它（關機也不會一直等）。
-    const done = track(within(call, () => { options.log?.warn('subscriptions.unsubscribe-timeout', { instrument: unit.instrument, kind: unit.kind }); }));
+  /** 向來源退訂：之後送的訂閱先等它有回應。退訂沒回就當成退了，之後的訂閱不再等它（關機也不會一直等）。 */
+  const sendUnsubscribe = (instrument: InstrumentId, kind: LiveKind) => {
+    const call = options.adapter.unsubscribe(instrument, kind).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument, kind }));
+    const done = track(within(call, () => { options.log?.warn('subscriptions.unsubscribe-timeout', { instrument, kind }); }));
     unsubscribing.add(done);
     void done.finally(() => unsubscribing.delete(done));
-    if (wasActive) options.events.onStopped(unit.instrument, unit.kind);
+  };
+
+  const unsubscribe = (unit: Unit) => {
+    units.delete(unitKey(unit.instrument, unit.kind));
+    sendUnsubscribe(unit.instrument, unit.kind);
+    if (unit.state === 'active') options.events.onStopped(unit.instrument, unit.kind);
   };
 
   const subscribe = (instrument: InstrumentId, kind: LiveKind) => {
@@ -181,13 +185,15 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     const send = (): Promise<AdapterResult<void>> => {
       let timedOut = false;
       const call = options.adapter.subscribe(instrument, kind);
-      // 逾時之後才回「訂到了」：沒人要這一個（又要了的話新的那一個在等自己的回應）就退掉。
+      // 保險：逾時之後才回「訂到了」，又沒人要這一個（又要了的話新的那一個在等自己的回應）就再退一次。
       call.then((late) => {
-        if (timedOut && late.ok && !units.has(key)) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
+        if (timedOut && late.ok && !units.has(key)) sendUnsubscribe(instrument, kind);
       }, () => {});
       return within(call, () => {
         timedOut = true;
         options.log?.warn('subscriptions.subscribe-timeout', { instrument, kind });
+        // 來源那邊可能已經訂上了：當成失敗之前先退掉（已經不要了的話，拿掉單位的時候已經送過退訂）。
+        if (units.get(key) === unit) sendUnsubscribe(instrument, kind);
         return { ok: false, error: { code: 'disconnected', message: 'no answer' } };
       });
     };
@@ -198,7 +204,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       if (units.get(key) !== unit) {
         // 等回應的時候已經不要了：訂到的話馬上退掉。又要了（換走又換回來，新的那一個在等自己的回應）就不退：
         // 不然來源那邊被退掉，這裡卻以為訂著。
-        if (result.ok && !units.has(key)) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
+        if (result.ok && !units.has(key)) sendUnsubscribe(instrument, kind);
         return;
       }
       if (result.ok) {

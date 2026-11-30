@@ -250,7 +250,76 @@ test('3-7 訂閱一直沒有回應：10 秒後當成失敗，那一檔是快照�
   adapter.hang.clear();
   await step(1_000_000);
   assert.equal(m.mode('SIM:A001'), 'realtime');
-  assert.deepEqual(adapter.calls, ['+SIM:A001', '+SIM:A001']);
+  // 逾時的時候先退一次（來源那邊可能已經訂上了），再試的時候才再訂。
+  assert.deepEqual(adapter.calls, ['+SIM:A001', '-SIM:A001', '+SIM:A001']);
+});
+
+/**
+ * 來源照收到的順序處理每一個請求（訂閱馬上生效或失敗），只是回應可以晚到：
+ * plan 是接下來每一次訂閱的劇本：ok 是來源有沒有訂上，respond 是回應馬上回、等放行（held）、還是一直不回。
+ */
+function orderedSource() {
+  const active = new Set<string>();
+  const calls: string[] = [];
+  const held: (() => void)[] = [];
+  const plan: { ok: boolean; respond: 'now' | 'held' | 'never' }[] = [];
+  return {
+    active, calls, held, plan,
+    subscribe(instrument: string, kind: LiveKind): Promise<AdapterResult<void>> {
+      calls.push(`+${instrument}`);
+      const p = plan.shift() ?? { ok: true, respond: 'now' };
+      if (p.ok) active.add(`${instrument}|${kind}`);
+      const result: AdapterResult<void> = p.ok ? { ok: true, value: undefined } : { ok: false, error: { code: 'disconnected', message: 'down' } };
+      if (p.respond === 'now') return Promise.resolve(result);
+      if (p.respond === 'never') return new Promise(() => {});
+      return new Promise((resolve) => held.push(() => resolve(result)));
+    },
+    unsubscribe(instrument: string, kind: LiveKind): Promise<void> {
+      calls.push(`-${instrument}`);
+      active.delete(`${instrument}|${kind}`);
+      return Promise.resolve();
+    },
+  };
+}
+
+test('3-7 訂閱逾時之後：回應晚到（訂到了／失敗）或一直不回 × 晚到時沒人要、重試在等、重試成功、重試失敗，來源訂著的和管理員的都一致', async () => {
+  const firsts = ['ok-late', 'fail-late', 'never'] as const;
+  const whens = ['unwanted', 'retry-held-ok', 'retry-held-fail', 'retry-ok', 'retry-failed'] as const;
+  for (const first of firsts) {
+    for (const when of whens) {
+      const source = orderedSource();
+      const { m, step } = timedManager(source as unknown as ReturnType<typeof stuckAdapter>);
+      const story = () => `${first} × ${when}：送出的順序 ${source.calls.join(' ')}`;
+      /** 沒有東西在等回應的時候：來源訂著的，就是管理員的訂到了的那幾個。 */
+      const consistent = (label: string) => {
+        const managed = m.units().filter((u) => u.state === 'active').map((u) => `${u.instrument}|${u.kind}`).sort();
+        assert.deepEqual([...source.active].sort(), managed, `${label}（${story()}）`);
+      };
+      source.plan.push(first === 'fail-late' ? { ok: false, respond: 'held' } : { ok: true, respond: first === 'never' ? 'never' : 'held' });
+      m.setDemand('d1', 'watchlist', ['SIM:A001']);
+      await step(10_000_000);
+      assert.equal(m.mode('SIM:A001'), 'snapshot', story());
+      // 第一次的回應晚到之前發生的事。
+      if (when === 'unwanted') m.setDemand('d1', 'watchlist', []);
+      else {
+        source.plan.push({ ok: !when.endsWith('fail') && !when.endsWith('failed'), respond: when.startsWith('retry-held') ? 'held' : 'now' });
+      }
+      await step(1_000_000);
+      // 第一次的回應這時才到，之後重試的回應也到了。
+      for (const release of source.held.splice(0)) { release(); await step(0); }
+      await step(0);
+      consistent('晚到的都回來之後');
+      // 之後再試都會成功。
+      for (let i = 0; i < 4; i++) await step(5_000_000);
+      consistent('再試之後');
+      if (when !== 'unwanted') assert.equal(m.mode('SIM:A001'), 'realtime', story());
+      m.setDemand('d1', 'watchlist', []);
+      await step(1_000_000);
+      await step(0);
+      assert.deepEqual([...source.active], [], `沒人要之後來源那邊也退掉了（${story()}）`);
+      assert.deepEqual(m.units(), []);
+    }
+  }
 });
 
 test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本的', async () => {
