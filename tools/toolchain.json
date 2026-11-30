@@ -7,6 +7,13 @@
         "sha256": "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
         "strip": 1,
         "bin": "bin"
+      },
+      "win32-x64": {
+        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
+        "sha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+        "strip": 1,
+        "bin": ".",
+        "main": "node.exe"
       }
     }
   },
@@ -18,6 +25,13 @@
         "sha256": "8aeb5ad2b7e71fc3f81f572fb3107449fc0ef8a9be4e4cdf51d9d4992921bb51",
         "strip": 1,
         "bin": "."
+      },
+      "win32-x64": {
+        "url": "https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.23.0.tgz",
+        "sha256": "c111b335e2a7347c068ad1247e1778fa98bafcb492ce080ea94e72bdcbc976f5",
+        "strip": 1,
+        "bin": ".",
+        "main": "pnpm.exe"
       }
     }
   }

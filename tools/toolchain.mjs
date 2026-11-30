@@ -2,7 +2,7 @@
 // 用裡面寫死的 SHA-256 核對，對了才裝進使用者的快取資料夾（~/.cache/istock/toolchain/）。
 // 雜湊只信 repo 裡這份，不去抓官方的雜湊清單：能換掉檔案的人也換得掉清單。pnpm 12 是單一的原生程式，直接下載它
 // （@pnpm/exe.<平台>），不經過 npm 上的 pnpm 套件：那個套件安裝時要跑腳本、執行時可能自己再下載一次。
-// 雲端開場（.claude/hooks/cloud-setup.mjs）與 CI（.github/workflows/check.yml）共用。只用 Node 內建的模組與系統的 curl、tar，Node 18 以上直接跑。
+// 雲端開場（.claude/hooks/cloud-setup.mjs）與 CI（.github/workflows/check.yml，Linux 與 Windows）共用。只用 Node 內建的模組與系統的 curl、tar，Node 18 以上直接跑。
 // 用法：
 //   node tools/toolchain.mjs install node pnpm   裝好（已裝好就沿用）；每個工具在標準輸出印一行 bin 資料夾（CI 接到 $GITHUB_PATH），經過寫在標準錯誤
 // 改版本：toolchain.json 的版本、網址、SHA-256 一起改（自己下載算一次，再和官方公布的值對一次；npm 套件比對登錄處的 integrity），
@@ -88,7 +88,10 @@ export function install(name, options = {}) {
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
     try {
-      execFileSync('tar', ['-xzf', archive, '-C', staging, `--strip-components=${spec.strip ?? 0}`], { stdio: ['ignore', 'ignore', 'pipe'], timeout: left('解開') });
+      // -xf 讓 tar 自己認壓縮格式：Linux 的 GNU tar 解 .tar.gz；Windows 內建的 tar（bsdtar）也解得開 Node 的 .zip。
+      // Windows 指定系統資料夾裡的那支：PATH 上可能先找到 Git 附的 GNU tar，它不解 .zip。
+      const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+      execFileSync(tar, ['-xf', archive, '-C', staging, `--strip-components=${spec.strip ?? 0}`], { stdio: ['ignore', 'ignore', 'pipe'], timeout: left('解開') });
     } catch (error) { throw stepError(`解開 ${name} ${spec.version} `, error); }
     if (!existsSync(join(staging, relative(spec.dir, spec.program)))) throw new Error(`${name} ${spec.version} 解開後找不到主程式，沒有安裝（toolchain.json 的 strip、bin 或 main 不對）`);
     writeFileSync(join(staging, MARK), `${markOf(spec)}\n`);
