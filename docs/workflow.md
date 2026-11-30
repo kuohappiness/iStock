@@ -88,5 +88,6 @@ docs/roadmap.md〈已完成〉…… 加一列：日期、做了什麼、連到�
 已加入的成長做法：
 
 - 2026-11-28：「一個主題要談好幾輪」到了，加了 `docs/plans/`，第一份是[產品願景與架構藍圖](plans/product-vision.md)。
+- 2026-11-30：「規格寫超過一段」到了，加了 `docs/tasks/`，第一份是[能動的骨架的規格](tasks/skeleton.md)。狀態板改由工具產生（`tools/status-board.mjs`）要改提交前的檢查與 CI，放進骨架的第 0 段做。
 
 模板來源：https://github.com/kuohappiness/Essence 的 templates/project-starter（commit 65448dc5，2026-11-28）
