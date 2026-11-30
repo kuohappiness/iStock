@@ -5,5 +5,16 @@
   "packageManager": "pnpm@12.23.0",
   "engines": {
     "node": ">=26.13.1 <27"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"apps/*/tests/*.test.ts\" \"packages/*/tests/*.test.ts\" \"adapters/*/tests/*.test.ts\"",
+    "check": "node tools/workspace-check.mjs",
+    "fixtures:check": "node tools/workspace-check.mjs fixtures",
+    "fixtures:write": "node tools/workspace-check.mjs fixtures --write"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
   }
 }
