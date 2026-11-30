@@ -58,6 +58,12 @@ test('3-11 經過 `..` 與符號連結走進工作樹也拒絕；說原因時不
   const result = checkDataDir(join(link, 'data'), platform);
   rejected(result);
   if (!result.ok) assert.ok(!result.reason.includes(outside) && !result.reason.includes(repo), '訊息不帶路徑');
+  // .local/ 底下的符號連結指回工作樹的其他地方：照連到的地方算。
+  mkdirSync(join(repo, '.local'), { recursive: true });
+  mkdirSync(join(repo, 'apps'), { recursive: true });
+  const back = join(repo, '.local', 'back');
+  symlinkSync(join(repo, 'apps'), back, isWindows ? 'junction' : 'dir');
+  rejected(checkDataDir(join(back, 'data'), platform));
 });
 
 test('3-11 git worktree 開的工作樹（.git 是檔）也拒絕', (t) => {
