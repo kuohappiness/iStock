@@ -344,7 +344,7 @@ export async function startProbeServer({
   pushServices = PUSH_SERVICES,
   pushDelayMs = 10_000,
   fetchImpl = fetch,
-  bigBytes = 1024 * 1024 * 1024,
+  bigBytes = 64 * 1024 * 1024,
   bigStallMs = 60_000,
   dockview = loadDockview(),
 } = {}) {

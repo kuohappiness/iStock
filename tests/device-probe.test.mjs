@@ -552,6 +552,15 @@ describe('探針伺服器', () => {
     assert.equal(lines.filter((line) => line.startsWith('大下載：')).length, 2, lines.join('\n'));
   });
 
+  test('大下載：預設 64 MB，取消沒成功時也不會吃掉 1 GB 的行動數據', async () => {
+    await withProbe({}, async (probe) => {
+      const controller = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${probe.port}/api/big`, { signal: controller.signal });
+      assert.equal(response.headers.get('content-length'), String(64 * 1024 * 1024));
+      controller.abort();
+    });
+  });
+
   test('大下載：下游不收也不關時，伺服器到時間自己停；送得完的記「整個送完」', async () => {
     const stalled = await withProbe({ bigBytes: 256 * 1024 * 1024, bigStallMs: 200 }, async (probe, seen) => {
       const socket = connect(probe.port, '127.0.0.1');
