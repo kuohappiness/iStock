@@ -14,7 +14,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32, deflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import { generateVapidKeys, sendPush } from './webpush.mjs';
 import { acceptValue, echo } from './websocket.mjs';
 
@@ -66,6 +66,19 @@ export function loadDockview(repo = REPO) {
     throw error;
   }
   return { version, esm: readFileSync(join(dir, 'dist/package/main.esm.mjs')), css: JSON.parse(match[1]) };
+}
+
+// PNG 用的 CRC-32（和 zlib 一樣的多項式）。自己算：zlib.crc32 要 Node 22.2 以後，系統的 Node 比較舊時，
+// 匯入在載入時就失敗，Node 會印出帶本機路徑的錯誤（第 2 段獨立查核第 2 輪 S2）。
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
 }
 
 /** 單色的 PNG 圖示（主畫面用），不放二進位檔進 repo。 */

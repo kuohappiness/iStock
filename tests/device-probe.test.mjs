@@ -9,6 +9,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { connect } from 'node:net';
+import { crc32 as zlibCrc32 } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -298,6 +299,18 @@ describe('log 只印分類與名稱', () => {
     assert.equal(png.toString('latin1', 12, 16), 'IHDR');
     assert.equal(png.readUInt32BE(16), 180);
     assert.equal(png.readUInt32BE(20), 180);
+    // 每一塊的 CRC 和 zlib 算的一樣（探針自己算，Node 22.2 以前的版本也能啟動）。
+    for (let at = 8; at < png.length;) {
+      const length = png.readUInt32BE(at);
+      assert.equal(png.readUInt32BE(at + 8 + length), zlibCrc32(png.subarray(at + 4, at + 8 + length)));
+      at += 12 + length;
+    }
+  });
+
+  test('探針的程式不用到 Node 22.2 以後才有的 zlib.crc32：系統的 Node 比較舊時也不會在載入時印出路徑', () => {
+    for (const file of ['server.mjs', 'serve.mjs', 'serve-shape.mjs', 'webpush.mjs', 'websocket.mjs']) {
+      assert.doesNotMatch(readFileSync(join(REPO, 'tools/probes/device', file), 'utf8'), /\bcrc32\b[^\n]*from 'node:zlib'/, file);
+    }
   });
 });
 
