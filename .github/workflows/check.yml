@@ -95,8 +95,9 @@ jobs:
         run: |
           deploy="$RUNNER_TEMP/istock-deploy"
           mkdir -p "$deploy"
-          git archive HEAD | tar -x -C "$deploy"
+          # Git Bash 的 tar 把 D:\a\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。
           cd "$deploy"
+          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x
           pnpm install --frozen-lockfile --prod
           node apps/server/src/main.ts --self-check
       - name: 量測：模擬行情一般情境一整天的時間與記憶體（不擋）
