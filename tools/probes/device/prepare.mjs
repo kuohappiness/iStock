@@ -1,7 +1,8 @@
 // 實機那一次的準備（骨架第 2 段）：裝固定版本的 Node 與 pnpm，再 `pnpm install --frozen-lockfile`，一個指令做完。
 // 用法：node tools/probes/device/prepare.mjs          （AI 執行：只印每一步成功或失敗與結束代碼）
-//       node tools/probes/device/prepare.mjs --show   （使用者自己在終端機查原因：照原樣顯示兩支工具的輸出）
-// - 兩支工具的輸出帶這台電腦的資料夾路徑（裡面有使用者名稱），所以預設丟掉，錯誤也只印代碼。
+//       node tools/probes/device/prepare.mjs --show   （使用者自己在終端機視窗查原因：照原樣顯示兩支工具的輸出）
+// - 兩支工具的輸出帶這台電腦的資料夾路徑（裡面有使用者名稱），所以預設接進行程、不印；失敗時只挑出 ERR_PNPM_ 開頭的固定代碼。
+// - --show 只在輸出直接接著終端機時才做：AI 的指令工具與 Claude Code 的 `!` 都是管線，照原樣印就進了對話（獨立查核第 3 輪 S2）。
 // - 一個指令做完：AI 的每一次指令都是新的 shell，前一次接進 PATH 的資料夾留不到下一次（第 2 段獨立查核第 2 輪 S2）。
 //   pnpm 用剛裝好的資料夾找，Node 也接在 PATH 最前面（pnpm 照 repo 的設定檢查 Node 的版本）。
 // - 只用 Node 18 就有的功能：這支用系統的 Node 跑。
@@ -13,7 +14,7 @@ import { install } from '../../toolchain.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
-const SHOW_HINT = '請使用者自己在終端機跑 node tools/probes/device/prepare.mjs --show 看原因（輸出帶本機的資料夾路徑，不要貼給 AI）';
+const SHOW_HINT = '請使用者另開一個 PowerShell 或命令提示字元的視窗（不是 Claude Code 裡），跑 node tools/probes/device/prepare.mjs --show 看原因；輸出帶本機的資料夾路徑，不要貼給 AI，只打錯誤代碼（例如 ERR_PNPM_ 開頭的字）';
 
 /** 只印像 ENOENT、ETIMEDOUT 這種固定的代碼；別的寫成「不明」（錯誤訊息可能帶路徑）。 */
 const safeCode = (code) => (typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : '不明');
@@ -45,7 +46,9 @@ export function prepare({ installTool = install, run = spawnSync, repo = REPO, e
   const result = run('pnpm', ['install', '--frozen-lockfile'], {
     cwd: repo,
     env: withPath(env, bins),
-    stdio: show ? 'inherit' : ['ignore', 'ignore', 'ignore'],
+    stdio: show ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
     timeout: INSTALL_TIMEOUT_MS,
     killSignal: 'SIGKILL',
     windowsHide: true,
@@ -56,7 +59,9 @@ export function prepare({ installTool = install, run = spawnSync, repo = REPO, e
     return { code: 1, lines };
   }
   if (result.status !== 0) {
-    lines.push(`pnpm install：以 ${result.status ?? result.signal ?? '不明'} 結束。${SHOW_HINT}`);
+    // 只挑 pnpm 固定的錯誤代碼印出來，其餘（帶路徑）不印。
+    const code = /\bERR_PNPM_[A-Z0-9_]{1,60}\b/.exec(`${result.stdout ?? ''}\n${result.stderr ?? ''}`)?.[0];
+    lines.push(`pnpm install：以 ${result.status ?? result.signal ?? '不明'} 結束${code ? `（${code}）` : ''}。${SHOW_HINT}`);
     return { code: 1, lines };
   }
   lines.push('pnpm install：完成');
@@ -69,6 +74,10 @@ function main(argv) {
     return 2;
   }
   const show = argv[0] === '--show';
+  if (show && !process.stdout.isTTY) {
+    console.error('--show 只給使用者在自己的終端機視窗用（PowerShell 或命令提示字元，不是 Claude Code 裡），輸出帶本機的資料夾路徑。AI 跑不加 --show 的那一個。');
+    return 2;
+  }
   if (show) console.log('這一次照原樣顯示 Node、pnpm 的輸出：裡面有本機的資料夾路徑，不要貼給 AI。');
   const { code, lines } = prepare({ show });
   for (const line of lines) (code === 0 ? console.log : console.error)(line);

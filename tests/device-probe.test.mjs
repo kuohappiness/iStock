@@ -462,7 +462,8 @@ describe('準備：裝 Node、pnpm 與套件，只印成功或失敗', () => {
     assert.equal(calls[0].command, 'pnpm');
     assert.deepEqual(calls[0].args, ['install', '--frozen-lockfile']);
     assert.equal(calls[0].options.cwd, REPO);
-    assert.deepEqual(calls[0].options.stdio, ['ignore', 'ignore', 'ignore']);
+    // 輸出接進行程、不印：失敗時只從裡面挑出 ERR_PNPM_ 開頭的固定代碼。
+    assert.deepEqual(calls[0].options.stdio, ['ignore', 'pipe', 'pipe']);
     // Windows 的鍵寫成 Path 時沿用，不多一個 PATH。
     assert.deepEqual(Object.keys(calls[0].options.env).sort(), ['OTHER', 'Path']);
     assert.equal(calls[0].options.env.Path, [join(HOME, 'node', 'bin'), join(HOME, 'pnpm', 'bin'), 'C:\\made-up'].join(delimiter));
@@ -478,6 +479,11 @@ describe('準備：裝 Node、pnpm 與套件，只印成功或失敗', () => {
     const exit = prepare({ installTool: fakeInstall(), run: () => ({ status: 1 }), env: {} });
     assert.equal(exit.code, 1);
     assert.match(text(exit.lines), /pnpm install：以 1 結束/);
+    const coded = prepare({ installTool: fakeInstall(), env: {}, run: () => ({
+      status: 1, stdout: `Lockfile at ${HOME} is not up to date\n`, stderr: ` ERR_PNPM_OUTDATED_LOCKFILE  Cannot install in ${HOME}\n`,
+    }) });
+    assert.match(text(coded.lines), /pnpm install：以 1 結束（ERR_PNPM_OUTDATED_LOCKFILE）/);
+    assert.equal(text(coded.lines).includes(HOME), false);
     const missing = prepare({ installTool: fakeInstall(), run: () => ({ error: Object.assign(new Error(`spawn ${HOME}`), { code: 'ENOENT' }) }), env: {} });
     assert.match(text(missing.lines), /執行不了（錯誤代碼 ENOENT）/);
     const odd = prepare({ installTool: () => { throw Object.assign(new Error('x'), { code: `bad ${HOME}` }); }, env: {} });
@@ -491,10 +497,15 @@ describe('準備：裝 Node、pnpm 與套件，只印成功或失敗', () => {
     assert.equal(calls[0].stdio, 'inherit');
   });
 
-  test('指令：不認得的參數 exit 2，什麼都不做', () => {
-    const result = spawnSync(process.execPath, [join(REPO, 'tools/probes/device/prepare.mjs'), '--yes'], { encoding: 'utf8' });
+  test('指令：不認得的參數 exit 2；--show 的輸出不是接著終端機（AI 的指令、管線）時不做', () => {
+    const tool = join(REPO, 'tools/probes/device/prepare.mjs');
+    const result = spawnSync(process.execPath, [tool, '--yes'], { encoding: 'utf8' });
     assert.equal(result.status, 2);
     assert.match(result.stderr, /^用法/);
+    const piped = spawnSync(process.execPath, [tool, '--show'], { encoding: 'utf8' });
+    assert.equal(piped.status, 2);
+    assert.match(piped.stderr, /只給使用者在自己的終端機視窗用/);
+    assert.equal(piped.stdout, '');
   });
 });
 
