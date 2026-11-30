@@ -17,27 +17,50 @@
 
 dockview-core 從 `apps/web` 裝好的套件讀，和產品同一個版本。npm 上的 8.9.1 沒有附 CSS 檔，CSS 只在 UMD 版裡用程式插進頁面；探針從 UMD 版抽出那段文字另外提供（頁面的 CSP 不准程式插 `<style>`）。第 5 段的網頁 App 要用同一個做法或改用新版附的 CSS 檔。
 
-## 在使用者的電腦上跑
+## 實機那一次（約 30 分鐘，照順序做）
 
-前提：Tailscale 照 [installer/README.md](../../../installer/README.md) 設好；repo 在這台電腦上，Node 22 以上，跑過 `pnpm install --frozen-lockfile`。
+前提：Tailscale 照 [installer/README.md](../../../installer/README.md) 第 1～8 步設好；這台電腦有這個 repo。每一步寫了誰做、做完會看到什麼。探針的 log 只印標頭的名稱、`Host` 的分類（本機、Tailscale 的網址、其他）與埠、`Sec-Fetch-Site` 的值、cookie 是幾點幾分設的、推播服務回的狀態碼、裝置送回來的列舉值與數字；不印主機名稱、登入的信箱、推播的網址與金鑰，AI 讀得到也沒關係。
 
-1. 開探針：`node tools/probes/device/server.mjs`（預設埠 8787，`--port` 可以換）。
-2. 接上 Tailscale：另開一個視窗跑 `node tools/probes/device/serve.mjs on`（探針換了埠就加 `--port N`）。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址，AI 會看到。探針用 8443，產品之後用 443：埠不同就是不同的來源，探針的 service worker 與推播訂閱不會混進產品。cookie 不分埠，所以探針的 cookie 只留一小時，收尾時兩邊各按一次「清掉這邊的」。
-3. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`（只印欄位名稱與型別，鍵裡的網址換成 `<主機:埠>`）。
-4. iPhone、iPad 用 Safari 開 `https://<伺服器的完整網址>:8443`：完整網址是「名稱.私人網路的網域」，在 Tailscale App 點那台電腦就看得到（只寫名稱沒有 HTTPS 憑證）。照頁面的順序做，最後按「把這頁量到的數字送回探針」。
-5. 做完：Ctrl+C 停掉探針，`node tools/probes/device/serve.mjs off` 拿掉轉送。
+探針用 8443，產品之後用 443：埠不同就是不同的來源，探針的 service worker 與推播訂閱不會混進產品。cookie 不分埠（[規格〈平台事實〉](../../../docs/tasks/skeleton.md#11-平台事實)），所以探針的 cookie 只留一小時，收尾時再清掉。
 
-探針印出來的只有：標頭的名稱、`Host` 的分類（本機、Tailscale 的網址、其他）與埠、`Sec-Fetch-Site` 的值、cookie 是幾點幾分設的、推播服務回的狀態碼、裝置送回來的列舉值與數字。不印主機名稱、登入的信箱、推播的網址與金鑰。
+### 準備（AI 在使用者的電腦上做，約 5 分鐘）
 
-## cookie 的兩種順序（2-2）
+下面的指令是 PowerShell；別的 shell 照同一個意思：**輸出不印，只看結束代碼**。裝工具與套件的輸出會帶這台電腦的資料夾路徑（裡面有使用者名稱）。
 
-iOS 17.2 起加到主畫面時會把 Safari 的 cookie 複製一份（[規格〈平台事實〉](../../../docs/tasks/skeleton.md#11-平台事實)），所以兩種順序都試：
+1. 裝固定版本的 Node 與 pnpm，接進這個視窗的 PATH（`pnpm install` 照 repo 的設定要這兩個版本）：
 
-1. **先在 Safari 設，再加到主畫面**：Safari 開探針頁 → 按「在這邊設 cookie」→ 分享 →「加入主畫面」→ 從主畫面打開 → 按「看兩邊」。
-2. **先加到主畫面，再各自設**：在主畫面 App 按「清掉這邊的」再「在這邊設 cookie」→ 回 Safari 按「看兩邊」→ Safari 也按「在這邊設 cookie」→ 回主畫面 App 按「看兩邊」。
+    ```powershell
+    $bins = node tools/toolchain.mjs install node pnpm 2>$null
+    if ($LASTEXITCODE) { "裝工具失敗（結束代碼 $LASTEXITCODE）" } else { $env:Path = ($bins -join ';') + ';' + $env:Path; '裝好了' }
+    ```
 
-探針的 log 會記下每次從哪一邊看到了哪個 cookie（幾點幾分設的第幾個），不必另外抄。
+    **做完會看到**：`裝好了`。
+2. 裝套件：`pnpm install --frozen-lockfile *> $null; "結束代碼 $LASTEXITCODE"`。**做完會看到**：`結束代碼 0`。
+3. 開探針（這個視窗留著）：`node tools/probes/device/server.mjs`。**做完會看到**：`[探針] 在 127.0.0.1:8787 等著（dockview-core 8.9.1）`。
+4. 另開一個視窗接上 Tailscale：`node tools/probes/device/serve.mjs on`。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址。**做完會看到**：`接上 8443 埠的轉送：成功`。逾時的話，多半是私人網路還沒開 HTTPS（安裝說明第 3 步）。
+5. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`。**做完會看到**：只有欄位名稱與型別的 JSON，網址換成 `<主機:埠>`；貼進規格〈結果〉第 2 段。
+
+### iPhone（使用者做，約 15 分鐘）
+
+1. Safari 開 `https://<這台電腦的完整網址>:8443`。完整網址是「名稱.私人網路的網域」，在 Tailscale App 裡點伺服器那台電腦看得到（只寫名稱沒有 HTTPS 憑證）；不要貼給 AI。第一次開要等 Tailscale 申請憑證，幾秒到一分鐘，轉圈不是失敗。**做完會看到**：頁面最上面寫「iPhone、iOS …、現在是瀏覽器（Safari）」；有「這台的 iOS 主版本」的選單就選一下（設定 → 一般 → 關於本機）。探針的 log 出現「Host：Tailscale 的網址（*.ts.net）、埠 8443」。
+2. cookie 順序一（先在 Safari 設，再加到主畫面；iOS 17.2 起加到主畫面時會把 Safari 的 cookie 複製一份）：按「在這邊設 cookie」→ 分享 →「加入主畫面」→ 從主畫面的圖示打開 → 按「看兩邊」。**做完會看到**：頁面列出兩邊各看得到什麼；log 有「cookie：從主畫面 App 看…」。
+3. 推播（2-4），在主畫面 App 裡：按「約 10 秒後送一則測試通知」→ 允許通知 → 馬上鎖住螢幕，等通知。**做完會看到**：鎖住的螢幕跳出「iStock 探針／測試通知」；log 有「推播：推播服務回 201」。沒跳出來：解鎖看 Tailscale 是不是連著，再按一次（探針的通知留 5 分鐘）；兩次都沒有才算沒收到。
+4. cookie 順序二（先加到主畫面，再各自設），在主畫面 App：按「清掉這邊的」→「在這邊設 cookie」→ 回 Safari 按「看兩邊」→ Safari 也按「在這邊設 cookie」→ 回主畫面 App 按「看兩邊」。log 會記下每次從哪一邊看到哪個 cookie，不必另外抄。
+5. 第一輪量測（一般模式），在主畫面 App：第 4 段「量閒著的畫面間隔」（5 秒別碰）→「按我」點 20 次 → 勾「模擬卡住」，快速點 5 次 → 取消勾。第 5 段兩個按鈕各按一次。第 6 段「把這頁量到的數字送回探針」。**做完會看到**：頁面寫「送到了，謝謝。」；log 有「結果：」與幾行數字。
+6. 第二輪量測（低耗電）：打開低耗電模式（設定 → 電池），回到主畫面 App，勾「現在開著低耗電模式」（樣本會清掉）→ 量閒著的畫面 → 點 20 次 → 送回。量完關掉低耗電模式。**做完會看到**：log 第二份結果的第一行寫「低耗電模式：開」。
+
+### iPad（使用者做，約 8 分鐘）
+
+1. 照 iPhone 的第 1～3 步做一次（推播要等 iPhone 那則送完；同一時間只能排一則，太快按會看到「上一則還在等」）。
+2. 面板拖拉（2-5），在主畫面 App：按住一個分頁約 0.3 秒就開始拖（停住超過半秒不動會變成長按，要放開重來），拖到別的面板中間合併、拖到邊上分割，再拉分隔線改大小。**做完會看到**：頁面寫「記到 N 次拖拉」。順不順請直接回覆。
+3. 照 iPhone 的第 5 步做一輪一般模式的量測。
+
+### 收尾
+
+1. 使用者：iPhone、iPad 的主畫面 App 與 Safari 各按一次「清掉這邊的」；長按主畫面的探針圖示 → 刪除。
+2. AI：探針的視窗按 Ctrl+C；跑 `node tools/probes/device/serve.mjs off`。**做完會看到**：`拿掉 8443 埠的轉送：成功`。
+3. 使用者回覆兩件只有人看得出來的事：鎖螢幕有沒有跳出通知（2-4）、iPad 拖拉順不順（2-5）。
 
 ## 雲端測得了的
 
-`node --test tests/device-probe.test.mjs`：推播的加密對 RFC 8291 的例子、VAPID 的簽名、伺服器只聽本機、Funnel 進來的擋下、log 不帶標頭的值、cookie 的屬性、推播只送允許清單、結果只收數字、大下載取消與下游不收時停下、WebSocket 回音。Safari 的行為雲端測不了（雲端只有 Chromium），要在裝置上看。
+`node --test tests/device-probe.test.mjs`：推播的加密對 RFC 8291 的例子、VAPID 的簽名、伺服器只聽本機、Funnel 進來的擋下、log 不帶標頭的值、cookie 的屬性、推播只送允許清單、結果只收數字（一段不對只丟那段）、大下載取消與下游不收時停下、WebSocket 回音、`serve.mjs` 不轉印 tailscale 的輸出。Safari 的行為雲端測不了（雲端只有 Chromium），要在裝置上看。
