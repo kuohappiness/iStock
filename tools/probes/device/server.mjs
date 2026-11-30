@@ -1,0 +1,550 @@
+// 骨架第 2 段的裝置探針（docs/tasks/skeleton.md 第 2 段）：在使用者的電腦上跑，經 `tailscale serve` 的 8443 埠給 iPhone、iPad 開，
+// 驗推播、主畫面 App 的 cookie、dockview 的觸控、畫面與輸入的時間、WebSocket、取消大下載。用法見同一個資料夾的 README.md。
+// 用法：node tools/probes/device/server.mjs [--port 8787]
+//
+// 安全（高風險範圍 5「對外開放」）：
+// - 只聽 127.0.0.1，對外只靠 `tailscale serve`；帶 Tailscale-Funnel-Request 標頭（經 Funnel 從網際網路進來）的請求一律 403。
+// - 不碰行情、帳密與使用者的資料。推播的金鑰（VAPID）啟動時產生、只放記憶體；推播只送到允許清單裡的推播服務。
+// - 印出來的東西 AI 會讀到：標頭只印名稱，Host 只印分類（本機、Tailscale 的網址、其他）與埠；推播服務的網址、裝置送來的結果
+//   只印列舉值與數字。出錯只印錯誤代碼，不印路徑與堆疊。
+// 只用 Node 內建的模組，Node 22 以上直接跑；dockview-core 從 apps/web 裝好的套件讀（和產品同一個版本），所以先 pnpm install。
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
+import { generateVapidKeys, sendPush } from './webpush.mjs';
+import { acceptValue, echo } from './websocket.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '../../..');
+export const DEFAULT_PORT = 8787;
+/** VAPID 的 sub：不含個資的 https 網址（Apple 要求是網址或 mailto:），用這個專案公開的 repo。 */
+export const CONTACT = 'https://github.com/kuohappiness/iStock';
+/** 推播只送到這些推播服務（裝置送來的網址不在清單裡就拒絕，探針不替別人往任意網址送請求）。 */
+export const PUSH_SERVICES = [
+  { name: 'apple', pattern: /^https:\/\/(?:[a-z0-9-]+\.)*push\.apple\.com$/ },
+  { name: 'google', pattern: /^https:\/\/fcm\.googleapis\.com$/ },
+  { name: 'mozilla', pattern: /^https:\/\/(?:[a-z0-9-]+\.)*push\.services\.mozilla\.com$/ },
+  { name: 'microsoft', pattern: /^https:\/\/(?:[a-z0-9-]+\.)*notify\.windows\.com$/ },
+];
+const MAX_BODY = 16 * 1024;
+const COOKIES = { app: '__Host-probe-app', browser: '__Host-probe-browser' };
+const SIDE_NAME = { app: '主畫面 App', browser: 'Safari（瀏覽器）' };
+const FETCH_SITES = new Set(['same-origin', 'same-site', 'cross-site', 'none']);
+
+// ── 靜態檔 ─────────────────────────────────────────────────────────────
+
+/** dockview-core：照 apps/web 的 package.json 找到裝好的那一份。npm 上的 8.9.1 沒有附 CSS 檔，CSS 只在 UMD 版裡用程式插進頁面，
+ * 所以從 UMD 版抽出那段文字另外提供（頁面的 CSP 不准程式插 <style>）。 */
+export function loadDockview(repo = REPO) {
+  const webPackage = join(repo, 'apps/web/package.json');
+  const wanted = JSON.parse(readFileSync(webPackage, 'utf8')).dependencies?.['dockview-core'];
+  const require = createRequire(webPackage);
+  let packageFile;
+  try {
+    packageFile = require.resolve('dockview-core/package.json');
+  } catch {
+    const error = new Error('找不到 dockview-core：先在 repo 的根目錄跑 pnpm install --frozen-lockfile');
+    error.code = 'NO_DOCKVIEW';
+    throw error;
+  }
+  const dir = dirname(packageFile);
+  const version = JSON.parse(readFileSync(packageFile, 'utf8')).version;
+  if (version !== wanted) {
+    const error = new Error(`裝好的 dockview-core 是 ${version}，apps/web 要的是 ${wanted}：重新跑 pnpm install --frozen-lockfile`);
+    error.code = 'DOCKVIEW_VERSION';
+    throw error;
+  }
+  const umd = readFileSync(join(dir, 'dist/dockview-core.js'), 'utf8');
+  const match = /s\.textContent = ("(?:[^"\\]|\\.)*");/.exec(umd);
+  if (!match) {
+    const error = new Error(`dockview-core ${version} 的 UMD 版裡找不到 CSS：探針要照新版的檔案配置改`);
+    error.code = 'DOCKVIEW_CSS';
+    throw error;
+  }
+  return { version, esm: readFileSync(join(dir, 'dist/package/main.esm.mjs')), css: JSON.parse(match[1]) };
+}
+
+/** 單色的 PNG 圖示（主畫面用），不放二進位檔進 repo。 */
+export function solidPng(size, [r, g, b]) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.alloc(1 + size * 3);
+  for (let x = 0; x < size; x += 1) row.set([r, g, b], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: size }, () => row));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+const MANIFEST = JSON.stringify({
+  name: 'iStock 探針',
+  short_name: 'iStock 探針',
+  start_url: '/',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#0f172a',
+  theme_color: '#0f172a',
+  icons: [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+  ],
+});
+
+// ── 給 log 的分類（只印分類與數字） ─────────────────────────────────────
+
+/** Host 標頭的分類：不印主機名稱（私人網路的網址），只說是哪一類、帶什麼埠。 */
+export function hostKind(host) {
+  if (host === undefined || host === '') return '沒有 Host';
+  const port = /:(\d{1,5})$/.exec(host)?.[1];
+  const name = port ? host.slice(0, -port.length - 1) : host;
+  const portText = port ? `埠 ${port}` : '沒寫埠';
+  if (/^(?:127\.0\.0\.1|localhost|\[::1\])$/i.test(name)) return `本機、${portText}`;
+  if (/^(?:[a-z0-9-]+\.)+ts\.net$/i.test(name)) return `Tailscale 的網址（*.ts.net）、${portText}`;
+  return `其他、${portText}`;
+}
+
+/** 標頭名稱只留合規定的寫法（英數與連字號、40 字以內），其他的只算個數。 */
+export function headerNames(headers) {
+  const names = [];
+  let odd = 0;
+  for (const name of Object.keys(headers)) {
+    if (/^[a-z0-9-]{1,40}$/.test(name)) names.push(name);
+    else odd += 1;
+  }
+  names.sort();
+  return { names, odd };
+}
+
+function census(seen, log, kind, req) {
+  const { names, odd } = headerNames(req.headers);
+  const site = req.headers['sec-fetch-site'];
+  const siteText = site === undefined ? '沒有' : FETCH_SITES.has(site) ? site : '其他值';
+  const summary = [
+    `Host：${hostKind(req.headers.host)}`,
+    `Tailscale-Funnel-Request：${'tailscale-funnel-request' in req.headers ? '有' : '沒有'}`,
+    `Tailscale-User-Login：${'tailscale-user-login' in req.headers ? '有' : '沒有'}`,
+    `Sec-Fetch-Site：${siteText}`,
+    `名稱：${names.join(', ')}${odd ? `（另有 ${odd} 個不合規定的名稱）` : ''}`,
+  ].join('；');
+  const key = `${kind}|${summary}`;
+  if (seen.has(key) || seen.size >= 200) return;
+  seen.add(key);
+  log(`第一次看到這組標頭（${kind}）：${summary}`);
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (date = new Date()) => `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+
+function parseCookies(header = '') {
+  const out = {};
+  for (const part of header.split(';')) {
+    const at = part.indexOf('=');
+    if (at > 0) out[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+  }
+  return out;
+}
+
+/** cookie 的值是「時分秒-第幾個」，由伺服器產生；看到別的寫法就當成沒有。 */
+function cookieText(value) {
+  const match = /^(\d{2})(\d{2})(\d{2})-(\d{1,6})$/.exec(value ?? '');
+  return match ? `${match[1]}:${match[2]}:${match[3]} 設的第 ${match[4]} 個` : null;
+}
+
+// ── 裝置送回來的結果：只收列舉值與數字 ──────────────────────────────────
+
+const INT = 'int';
+const NUM = 'num';
+const BOOL = 'bool';
+const REPORT_SCHEMA = {
+  device: ['iphone', 'ipad', 'other'],
+  osMajor: { nullable: INT },
+  standalone: BOOL,
+  lowPower: BOOL,
+  idle: { nullable: { samples: INT, medianMs: NUM, p95Ms: NUM, hz: NUM } },
+  input: {
+    nullable: {
+      taps: INT, medianMs: NUM, p95Ms: NUM, maxMs: NUM,
+      busyTaps: INT, busyQueued: INT, busyMedianMs: { nullable: NUM },
+      rafParamBeforeInput: INT, timeStampOk: INT,
+    },
+  },
+  ws: { nullable: { sent: INT, received: INT, medianMs: { nullable: NUM }, maxMs: { nullable: NUM } } },
+  big: { nullable: { receivedBytes: INT, aborted: BOOL } },
+  dock: { nullable: { moves: INT } },
+  push: { nullable: { permission: ['granted', 'denied', 'default', 'unsupported'] } },
+};
+
+/** 照 REPORT_SCHEMA 檢查；不認得的欄位、型別不對、數字超出 0～1e9 都算錯，回傳錯的欄位路徑。 */
+export function checkReport(value, schema = REPORT_SCHEMA, path = 'report') {
+  if (schema === INT) return Number.isInteger(value) && value >= 0 && value <= 1e9 ? undefined : path;
+  if (schema === NUM) return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e9 ? undefined : path;
+  if (schema === BOOL) return typeof value === 'boolean' ? undefined : path;
+  if (Array.isArray(schema)) return schema.includes(value) ? undefined : path;
+  if ('nullable' in schema) return value === null ? undefined : checkReport(value, schema.nullable, path);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return path;
+  for (const key of Object.keys(value)) if (!(key in schema)) return `${path}.${key}`;
+  for (const [key, child] of Object.entries(schema)) {
+    if (!(key in value)) return `${path}.${key}`;
+    const bad = checkReport(value[key], child, `${path}.${key}`);
+    if (bad) return bad;
+  }
+  return undefined;
+}
+
+const ms = (n) => (n === null ? '—' : `${n.toFixed(1)} 毫秒`);
+
+/** 結果寫成給人看的幾行（只有列舉值與數字）。 */
+export function formatReport(r) {
+  const device = { iphone: 'iPhone', ipad: 'iPad', other: '其他裝置' }[r.device];
+  const lines = [`${device}、iOS ${r.osMajor ?? '不明'}、${r.standalone ? '主畫面 App' : '瀏覽器'}、低耗電模式：${r.lowPower ? '開' : '關'}`];
+  if (r.idle) lines.push(`閒著的畫面間隔：中位數 ${ms(r.idle.medianMs)}（約 ${r.idle.hz.toFixed(0)} Hz）、p95 ${ms(r.idle.p95Ms)}、${r.idle.samples} 個間隔`);
+  if (r.input) {
+    lines.push(`按下到下一個畫面：${r.input.taps} 次，中位數 ${ms(r.input.medianMs)}、p95 ${ms(r.input.p95Ms)}、最大 ${ms(r.input.maxMs)}`);
+    lines.push(`按下時主執行緒忙 300 毫秒：${r.input.busyTaps} 次（放開的事件在卡住時排隊的 ${r.input.busyQueued} 次），中位數 ${ms(r.input.busyMedianMs)}；回呼收到的時間參數比輸入還早的 ${r.input.rafParamBeforeInput} 次；event.timeStamp 和 performance.now() 同一個基準的 ${r.input.timeStampOk} 次`);
+  }
+  if (r.ws) lines.push(`WebSocket 回音：送 ${r.ws.sent} 則、收回 ${r.ws.received} 則，來回中位數 ${ms(r.ws.medianMs)}、最大 ${ms(r.ws.maxMs)}`);
+  if (r.big) lines.push(`大下載：收到 ${(r.big.receivedBytes / 1048576).toFixed(1)} MB 後${r.big.aborted ? '取消' : '沒有取消'}`);
+  if (r.dock) lines.push(`dockview：頁面記到 ${r.dock.moves} 次拖拉`);
+  if (r.push) lines.push(`通知權限：${r.push.permission}`);
+  return lines;
+}
+
+// ── 伺服器 ─────────────────────────────────────────────────────────────
+
+function readBody(req, limit = MAX_BODY) {
+  return new Promise((done, fail) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        // 先回 413、送完再關連線；不先關，用戶端才收得到回應。
+        req.pause();
+        fail(Object.assign(new Error('太大'), { status: 413 }));
+      } else chunks.push(chunk);
+    });
+    req.on('end', () => done(Buffer.concat(chunks)));
+    req.on('error', fail);
+  });
+}
+
+async function readJson(req) {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw Object.assign(new Error('要 JSON'), { status: 415 });
+  try {
+    return JSON.parse((await readBody(req)).toString('utf8'));
+  } catch (error) {
+    if (error.status) throw error;
+    throw Object.assign(new Error('讀不懂 JSON'), { status: 400 });
+  }
+}
+
+/** 裝置送來的推播訂閱：網址要在允許清單裡，金鑰的長度要對。回傳推播服務的名稱，不對就回傳 undefined。 */
+export function checkSubscription(subscription, services = PUSH_SERVICES) {
+  if (!subscription || typeof subscription.endpoint !== 'string' || subscription.endpoint.length > 2000) return undefined;
+  let url;
+  try {
+    url = new URL(subscription.endpoint);
+  } catch {
+    return undefined;
+  }
+  if (url.username || url.password) return undefined;
+  const service = services.find((s) => s.pattern.test(url.origin));
+  if (!service) return undefined;
+  const { p256dh, auth } = subscription.keys ?? {};
+  if (typeof p256dh !== 'string' || typeof auth !== 'string' || !/^[A-Za-z0-9_-]+=*$/.test(p256dh + auth)) return undefined;
+  if (Buffer.from(p256dh, 'base64url').length !== 65 || Buffer.from(auth, 'base64url').length !== 16) return undefined;
+  return service.name;
+}
+
+/**
+ * 啟動探針伺服器，只聽 127.0.0.1。回傳 { port, close() }。
+ * 選項（測試用）：port（0 是隨便一個空的埠）、log、pushServices、pushDelayMs、fetchImpl、bigBytes、bigStallMs、dockview、now。
+ */
+export async function startProbeServer({
+  port = DEFAULT_PORT,
+  log = (line) => console.log(`[探針] ${line}`),
+  pushServices = PUSH_SERVICES,
+  pushDelayMs = 10_000,
+  fetchImpl = fetch,
+  bigBytes = 1024 * 1024 * 1024,
+  bigStallMs = 60_000,
+  dockview = loadDockview(),
+} = {}) {
+  const page = (name) => readFileSync(join(HERE, 'page', name));
+  const files = new Map([
+    ['/', ['text/html; charset=utf-8', page('index.html')]],
+    ['/app.mjs', ['text/javascript; charset=utf-8', page('app.mjs')]],
+    ['/sw.js', ['text/javascript; charset=utf-8', page('sw.js')]],
+    ['/style.css', ['text/css; charset=utf-8', page('style.css')]],
+    ['/manifest.webmanifest', ['application/manifest+json; charset=utf-8', Buffer.from(MANIFEST)]],
+    ['/icon-180.png', ['image/png', solidPng(180, [15, 23, 42])]],
+    ['/icon-192.png', ['image/png', solidPng(192, [15, 23, 42])]],
+    ['/icon-512.png', ['image/png', solidPng(512, [15, 23, 42])]],
+    ['/vendor/dockview-core.mjs', ['text/javascript; charset=utf-8', dockview.esm]],
+    ['/vendor/dockview.css', ['text/css; charset=utf-8', Buffer.from(dockview.css)]],
+  ]);
+  const vapid = generateVapidKeys();
+  const seen = new Set();
+  const push = { phase: 'idle', timer: undefined, status: undefined, reason: undefined, service: undefined };
+  const sockets = new Set();
+  let cookieCount = 0;
+  let closing = false;
+
+  const send = (res, status, type, body, extra = {}) => {
+    res.writeHead(status, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      ...extra,
+    });
+    res.end(body);
+  };
+  const json = (res, status, value, extra) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(value), extra);
+
+  const csp = (host) => {
+    const wsHost = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(host ?? '') ? ` wss://${host} ws://${host}` : '';
+    return [
+      "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self'", `connect-src 'self'${wsHost}`,
+      "worker-src 'self'", "manifest-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'",
+    ].join('; ');
+  };
+
+  function bigDownload(req, res) {
+    const started = Date.now();
+    const chunk = Buffer.alloc(64 * 1024);
+    let sent = 0;
+    let finished = false;
+    let stallTimer;
+    const mb = () => (sent / 1048576).toFixed(1);
+    const stop = (line) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(stallTimer);
+      log(line);
+    };
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stop(`大下載：下游 ${bigStallMs / 1000} 秒沒收資料、也沒關連線，伺服器自己停（已送 ${mb()} MB）`);
+        res.destroy();
+      }, bigStallMs);
+    };
+    res.on('close', () => {
+      if (sent < bigBytes) stop(`大下載：連線在送完前被關掉（已送 ${mb()} MB，開始後 ${((Date.now() - started) / 1000).toFixed(1)} 秒），之後不再送`);
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(bigBytes),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    log('大下載：開始送');
+    const pump = () => {
+      armStall();
+      while (!finished && sent < bigBytes && !res.destroyed) {
+        const piece = sent + chunk.length <= bigBytes ? chunk : chunk.subarray(0, bigBytes - sent);
+        sent += piece.length;
+        if (!res.write(piece)) return res.once('drain', pump);
+      }
+      if (!finished && sent >= bigBytes) {
+        res.end();
+        stop(`大下載：整個送完（${mb()} MB），沒有被取消`);
+      }
+    };
+    pump();
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://probe.invalid');
+    const kind = url.pathname.startsWith('/api/') ? 'API' : '頁面與檔案';
+    census(seen, log, kind, req);
+    if ('tailscale-funnel-request' in req.headers) {
+      log('擋下：經 Funnel 從網際網路進來的請求');
+      return json(res, 403, { error: 'funnel' });
+    }
+    const file = req.method === 'GET' && files.get(url.pathname);
+    if (file) {
+      const extra = url.pathname === '/' ? { 'Content-Security-Policy': csp(req.headers.host) } : {};
+      return send(res, 200, file[0], file[1], extra);
+    }
+    const route = `${req.method} ${url.pathname}`;
+    const side = url.searchParams.get('side');
+    if (route.endsWith('/api/cookie/set') || route.endsWith('/api/cookie/see') || route.endsWith('/api/cookie/clear')) {
+      if (!(side in COOKIES)) return json(res, 400, { error: 'side' });
+    }
+    switch (route) {
+      case 'GET /api/push/key':
+        return json(res, 200, { publicKey: vapid.publicKey.toString('base64url') });
+      case 'POST /api/push/test': {
+        const body = await readJson(req);
+        const service = checkSubscription(body?.subscription, pushServices);
+        if (!service) {
+          log('推播：裝置送來的訂閱不合規定（網址不在允許清單或金鑰長度不對），不送');
+          return json(res, 400, { error: 'subscription' });
+        }
+        if (push.phase === 'waiting') return json(res, 409, { error: 'waiting' });
+        Object.assign(push, { phase: 'waiting', status: undefined, reason: undefined, service });
+        const subscription = { endpoint: body.subscription.endpoint, keys: { p256dh: body.subscription.keys.p256dh, auth: body.subscription.keys.auth } };
+        log(`推播：${pushDelayMs / 1000} 秒後送一則測試通知（推播服務：${service}）`);
+        push.timer = setTimeout(async () => {
+          const result = await sendPush({
+            subscription, keys: vapid, sub: CONTACT, fetchImpl,
+            payload: { title: 'iStock 探針', body: `測試通知（${clock()} 送出）` },
+          });
+          if (closing) return;
+          Object.assign(push, { phase: result.status >= 200 && result.status < 300 ? 'sent' : 'failed', status: result.status, reason: result.reason });
+          log(`推播：推播服務回 ${result.status}${result.reason ? `（${result.reason}）` : ''}`);
+        }, pushDelayMs);
+        return json(res, 202, { delayMs: pushDelayMs });
+      }
+      case 'GET /api/push/status':
+        return json(res, 200, { phase: push.phase, status: push.status ?? null, reason: push.reason ?? null, service: push.service ?? null });
+      case 'POST /api/cookie/set': {
+        const now = new Date();
+        cookieCount += 1;
+        const value = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${cookieCount}`;
+        log(`cookie：在${SIDE_NAME[side]}設了 ${COOKIES[side]}（${cookieText(value)}）`);
+        return json(res, 200, { set: cookieText(value) }, {
+          'Set-Cookie': `${COOKIES[side]}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+        });
+      }
+      case 'GET /api/cookie/see': {
+        const jar = parseCookies(req.headers.cookie);
+        const seenNow = { app: cookieText(jar[COOKIES.app]), browser: cookieText(jar[COOKIES.browser]) };
+        log(`cookie：從${SIDE_NAME[side]}看，App 的：${seenNow.app ?? '沒有'}；Safari 的：${seenNow.browser ?? '沒有'}`);
+        return json(res, 200, seenNow);
+      }
+      case 'POST /api/cookie/clear':
+        log(`cookie：在${SIDE_NAME[side]}清掉兩個 cookie`);
+        res.setHeader('Set-Cookie', Object.values(COOKIES).map((name) => `${name}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`));
+        return json(res, 200, { cleared: true });
+      case 'GET /api/big':
+        return bigDownload(req, res);
+      case 'POST /api/report': {
+        const body = await readJson(req);
+        const bad = checkReport(body);
+        if (bad) {
+          log(`結果：格式不對（${bad}），不收`);
+          return json(res, 400, { error: bad });
+        }
+        log('結果：');
+        for (const line of formatReport(body)) log(`  ${line}`);
+        return json(res, 200, { ok: true });
+      }
+      default:
+        return json(res, 404, { error: 'not found' });
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      const status = error?.status ?? 500;
+      if (status === 500) log(`處理請求時出錯（${error?.code ?? error?.name ?? '不明'}）`);
+      if (res.headersSent) return res.destroy();
+      if (status === 413) res.once('finish', () => req.destroy());
+      json(res, status, { error: status }, status === 413 ? { Connection: 'close' } : {});
+    });
+  });
+
+  server.on('upgrade', (req, socket) => {
+    census(seen, log, 'WebSocket', req);
+    const url = new URL(req.url, 'http://probe.invalid');
+    const key = req.headers['sec-websocket-key'];
+    if ('tailscale-funnel-request' in req.headers || url.pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
+      || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) {
+      log('WebSocket：升級的請求不合規定，關掉');
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    let originMatches = '沒有 Origin';
+    if (typeof req.headers.origin === 'string') {
+      try {
+        originMatches = new URL(req.headers.origin).host === req.headers.host ? 'Origin 的主機和 Host 一樣' : 'Origin 的主機和 Host 不一樣';
+      } catch {
+        originMatches = 'Origin 讀不懂';
+      }
+    }
+    socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${acceptValue(key)}`, '', ''].join('\r\n'));
+    socket.setNoDelay(true);
+    sockets.add(socket);
+    log(`WebSocket：升級成功（${originMatches}）`);
+    echo(socket, {
+      onClose: (count) => {
+        sockets.delete(socket);
+        if (!closing) log(`WebSocket：連線結束，回音了 ${count} 則`);
+      },
+    });
+  });
+
+  await new Promise((done, fail) => {
+    server.once('error', fail);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', fail);
+      done();
+    });
+  });
+
+  return {
+    port: server.address().port,
+    vapidPublicKey: vapid.publicKey,
+    close: () => new Promise((done) => {
+      closing = true;
+      clearTimeout(push.timer);
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections();
+      server.close(() => done());
+    }),
+  };
+}
+
+function parsePort(argv) {
+  const at = argv.indexOf('--port');
+  if (at === -1) return DEFAULT_PORT;
+  const port = Number(argv[at + 1]);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Object.assign(new Error('--port 要接 1024～65535 的數字'), { code: 'BAD_PORT' });
+  return port;
+}
+
+async function main(argv) {
+  const unknown = argv.filter((arg, i) => arg !== '--port' && argv[i - 1] !== '--port');
+  if (unknown.length) {
+    console.error('用法：node tools/probes/device/server.mjs [--port 8787]');
+    return 2;
+  }
+  let probe;
+  try {
+    const port = parsePort(argv);
+    const dockview = loadDockview();
+    probe = await startProbeServer({ port, dockview });
+    console.log(`[探針] 在 127.0.0.1:${probe.port} 等著（dockview-core ${dockview.version}）。`);
+    console.log(`[探針] 接上 Tailscale：tailscale serve --bg --https=8443 http://127.0.0.1:${probe.port}`);
+    console.log('[探針] 做完：Ctrl+C 停掉這支，再跑 tailscale serve --https=8443 off');
+  } catch (error) {
+    // 只印我們自己寫的訊息與錯誤代碼：Node 的訊息可能帶著本機路徑。
+    const own = ['NO_DOCKVIEW', 'DOCKVIEW_VERSION', 'DOCKVIEW_CSS', 'BAD_PORT'].includes(error?.code);
+    console.error(`[探針] 啟動失敗：${own ? error.message : `錯誤代碼 ${error?.code ?? error?.name ?? '不明'}`}`);
+    return 1;
+  }
+  const stop = () => probe.close().then(() => process.exit(0));
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  return undefined;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main(process.argv.slice(2)).then((code) => {
+    if (code !== undefined) process.exitCode = code;
+  });
+}

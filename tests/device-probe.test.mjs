@@ -1,0 +1,460 @@
+// 骨架第 2 段的裝置探針（tools/probes/device/）：雲端測得了的部分。實機的關卡（2-1～2-5）在使用者的裝置上跑。
+// - 推播：加密對 RFC 8291 第 5 節的例子逐位元組比對；VAPID 用公鑰驗簽名；送出用假的 fetch，不連網路。
+// - 伺服器：只聽 127.0.0.1、Funnel 進來的擋下、log 只有標頭名稱與分類（值不出現）、cookie 的屬性、推播只送允許清單、
+//   結果只收列舉值與數字、大下載被取消或下游不收時停下、WebSocket 回音。
+// - 只用 Node 內建的模組；dockview-core 用假的內容（讀真的套件那一項要 pnpm install，沒裝時略過，CI 的 check 算失敗）。
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createPublicKey, verify } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import { connect } from 'node:net';
+import { dirname, join } from 'node:path';
+import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { keyLabel, shapeOf } from '../tools/probes/device/serve-shape.mjs';
+import { checkReport, checkSubscription, formatReport, headerNames, hostKind, loadDockview, solidPng, startProbeServer } from '../tools/probes/device/server.mjs';
+import { encryptPayload, generateVapidKeys, sendPush, vapidAuthorization, vapidKeysFromPrivate } from '../tools/probes/device/webpush.mjs';
+import { acceptValue, frame, MAX_MESSAGE, parseFrame } from '../tools/probes/device/websocket.mjs';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const b = (text) => Buffer.from(text, 'base64url');
+const FAKE_DOCKVIEW = { version: '0.0.0-test', esm: Buffer.from('export const createDockview = () => ({});'), css: '.dv-test{}' };
+// 自編的私人網路網址，只在測試裡用來確認它不會出現在 log。
+const TAILNET_HOST = 'probe-host.made-up-net.ts.net:8443'; // leak-ok: 自編的測試主機名稱，確認 log 不印主機
+const LOGIN = 'someone@example.com';
+// RFC 8291 第 5 節公開的測試向量（不是任何人的金鑰）。
+const RFC = {
+  uaPublic: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', // leak-ok: RFC 8291 公開的測試向量
+  authSecret: 'BTBZMqHH6r4Tts7J_aSIgg', // leak-ok: RFC 8291 公開的測試向量
+  salt: 'DGv6ra1nlYgDCS1FRnbzlw', // leak-ok: RFC 8291 公開的測試向量
+  asPrivate: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', // leak-ok: RFC 8291 公開的測試向量
+  asPublic: 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8', // leak-ok: RFC 8291 公開的測試向量
+  body: 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN', // leak-ok: RFC 8291 公開的測試向量
+};
+/** RFC 6455 第 1.3 節例子裡的 Sec-WebSocket-Key。 */
+const RFC6455_KEY = 'dGhlIHNhbXBsZSBub25jZQ=='; // leak-ok: RFC 6455 公開的例子
+
+// ── 推播 ─────────────────────────────────────────────────────────────
+
+describe('網頁推播的加密與簽名', () => {
+  test('加密的結果和 RFC 8291 第 5 節的例子逐位元組相同', () => {
+    const body = encryptPayload({
+      plaintext: 'When I grow up, I want to be a watermelon',
+      uaPublic: b(RFC.uaPublic),
+      authSecret: b(RFC.authSecret),
+      salt: b(RFC.salt),
+      asPrivate: b(RFC.asPrivate),
+    });
+    assert.equal(body.toString('base64url'), RFC.body);
+  });
+
+  test('金鑰長度不對、內容太長時丟錯誤', () => {
+    const ok = { plaintext: 'x', uaPublic: b(RFC.uaPublic), authSecret: Buffer.alloc(16) };
+    assert.throws(() => encryptPayload({ ...ok, authSecret: Buffer.alloc(15) }), /auth/);
+    assert.throws(() => encryptPayload({ ...ok, uaPublic: Buffer.alloc(65) }), /p256dh/);
+    assert.throws(() => encryptPayload({ ...ok, plaintext: 'x'.repeat(4080) }), /太長/);
+  });
+
+  test('VAPID：公鑰是 65 個位元組，JWT 用那把公鑰驗得過，aud 是推播服務的來源、exp 在 24 小時內', () => {
+    const keys = vapidKeysFromPrivate(b(RFC.asPrivate));
+    assert.equal(keys.publicKey.toString('base64url'), RFC.asPublic);
+    const header = vapidAuthorization({ endpoint: 'https://push.example/abc/def', keys, sub: 'https://example.com/contact', nowSeconds: 1_700_000_000 });
+    const match = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(header);
+    assert.ok(match, header);
+    assert.equal(match[4], keys.publicKey.toString('base64url'));
+    assert.deepEqual(JSON.parse(b(match[1])), { typ: 'JWT', alg: 'ES256' });
+    assert.deepEqual(JSON.parse(b(match[2])), { aud: 'https://push.example', exp: 1_700_000_000 + 12 * 3600, sub: 'https://example.com/contact' });
+    const jwk = { kty: 'EC', crv: 'P-256', x: keys.publicKey.subarray(1, 33).toString('base64url'), y: keys.publicKey.subarray(33).toString('base64url') };
+    const ok = verify('sha256', Buffer.from(`${match[1]}.${match[2]}`), { key: createPublicKey({ key: jwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, b(match[3]));
+    assert.equal(ok, true);
+    assert.equal(generateVapidKeys().publicKey.length, 65);
+  });
+
+  const subscription = {
+    endpoint: 'https://push.example/device/token',
+    keys: { p256dh: RFC.uaPublic, auth: RFC.authSecret },
+  };
+
+  test('送出：標頭照 RFC 8030 與 8188，回傳只有狀態碼與短的原因代碼', async () => {
+    const calls = [];
+    const fake = async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ reason: 'BadJwtToken', extra: 'secret text' }), { status: 403 });
+    };
+    const result = await sendPush({ subscription, payload: { title: 't' }, keys: generateVapidKeys(), sub: 'https://example.com', fetchImpl: fake });
+    assert.deepEqual(result, { status: 403, reason: 'BadJwtToken' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, subscription.endpoint);
+    assert.equal(calls[0].init.headers['Content-Encoding'], 'aes128gcm');
+    assert.equal(calls[0].init.headers.TTL, '60');
+    assert.match(calls[0].init.headers.Authorization, /^vapid t=/);
+    assert.equal(calls[0].init.body.readUInt32BE(16), 4096);
+  });
+
+  test('推播服務回的原因不是短的英文代碼時不帶回來；連不上、逾時各有代碼', async () => {
+    const keys = generateVapidKeys();
+    const odd = await sendPush({ subscription, payload: {}, keys, sub: 'x', fetchImpl: async () => new Response('{"reason":"has spaces and @"}', { status: 400 }) });
+    assert.deepEqual(odd, { status: 400, reason: undefined });
+    const down = await sendPush({ subscription, payload: {}, keys, sub: 'x', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
+    assert.deepEqual(down, { status: 0, reason: 'network' });
+    const slow = await sendPush({
+      subscription, payload: {}, keys, sub: 'x', timeoutMs: 20,
+      fetchImpl: (url, init) => new Promise((_, fail) => init.signal.addEventListener('abort', () => fail(init.signal.reason))),
+    });
+    assert.deepEqual(slow, { status: 0, reason: 'timeout' });
+  });
+
+  test('訂閱的檢查：只收允許清單裡的推播服務與長度對的金鑰', () => {
+    const good = { endpoint: 'https://web.push.apple.com/abc', keys: subscription.keys };
+    assert.equal(checkSubscription(good), 'apple');
+    assert.equal(checkSubscription({ ...good, endpoint: 'https://fcm.googleapis.com/fcm/send/x' }), 'google');
+    // 網址裡帶帳密的（執行時才組，檔案裡不寫成像信箱的樣子）。
+    const withLogin = Object.assign(new URL('https://web.push.apple.com/x'), { username: 'u', password: 'p' }).href;
+    for (const endpoint of ['https://push.apple.com.evil.example/x', 'http://web.push.apple.com/x', withLogin, 'https://127.0.0.1/x', 'not a url']) {
+      assert.equal(checkSubscription({ ...good, endpoint }), undefined, endpoint);
+    }
+    assert.equal(checkSubscription({ ...good, keys: { ...good.keys, auth: 'AAAA' } }), undefined);
+    assert.equal(checkSubscription({ ...good, keys: { p256dh: 1, auth: 2 } }), undefined);
+    assert.equal(checkSubscription(null), undefined);
+  });
+});
+
+// ── WebSocket 的訊框 ──────────────────────────────────────────────────
+
+describe('WebSocket 的訊框', () => {
+  test('Sec-WebSocket-Accept 和 RFC 6455 第 1.3 節的例子相同', () => {
+    assert.equal(acceptValue(RFC6455_KEY), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
+  });
+
+  const masked = (opcode, payload, { fin = true } = {}) => {
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const body = Buffer.from(payload).map((byte, i) => byte ^ mask[i % 4]);
+    return Buffer.concat([Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | body.length]), mask, body]);
+  };
+
+  test('切出有遮罩的文字訊框；不完整時等更多位元組', () => {
+    const whole = masked(1, 'hello');
+    assert.deepEqual(parseFrame(whole), { opcode: 1, payload: Buffer.from('hello'), size: whole.length });
+    assert.equal(parseFrame(whole.subarray(0, 4)), undefined);
+  });
+
+  test('沒有遮罩、分段、太長的訊框回關閉代碼', () => {
+    assert.deepEqual(parseFrame(frame(1, Buffer.from('x'))), { error: 1002 });
+    assert.deepEqual(parseFrame(masked(1, 'x', { fin: false })), { error: 1003 });
+    const big = Buffer.alloc(14);
+    big[0] = 0x82;
+    big[1] = 0x80 | 127;
+    big.writeBigUInt64BE(BigInt(MAX_MESSAGE + 1), 2);
+    assert.deepEqual(parseFrame(big), { error: 1009 });
+  });
+
+  test('伺服器送出的訊框：長度 125、126、65536 用對的長度欄位', () => {
+    assert.deepEqual([...frame(1, Buffer.alloc(125)).subarray(0, 2)], [0x81, 125]);
+    assert.deepEqual([...frame(2, Buffer.alloc(126)).subarray(0, 4)], [0x82, 126, 0, 126]);
+    assert.equal(frame(2, Buffer.alloc(65536))[1], 127);
+  });
+});
+
+// ── 給 log 的分類 ─────────────────────────────────────────────────────
+
+describe('log 只印分類與名稱', () => {
+  test('Host 的分類不帶主機名稱', () => {
+    assert.equal(hostKind(TAILNET_HOST), 'Tailscale 的網址（*.ts.net）、埠 8443');
+    assert.equal(hostKind('127.0.0.1:8787'), '本機、埠 8787');
+    assert.equal(hostKind('laptop.example'), '其他、沒寫埠');
+    assert.equal(hostKind(undefined), '沒有 Host');
+  });
+
+  test('標頭名稱：不合規定的只算個數', () => {
+    assert.deepEqual(headerNames({ host: 'x', 'tailscale-user-login': LOGIN, 'x_odd name': '1' }), { names: ['host', 'tailscale-user-login'], odd: 1 });
+  });
+
+  test('結果的檢查：多一個欄位、型別不對、負數都擋下，並指出欄位', () => {
+    const report = {
+      device: 'ipad', osMajor: 18, standalone: true, lowPower: false,
+      idle: { samples: 299, medianMs: 16.7, p95Ms: 17.1, hz: 59.9 },
+      input: { taps: 20, medianMs: 18.2, p95Ms: 30.5, maxMs: 33.4, busyTaps: 3, busyQueued: 3, busyMedianMs: 160.2, rafParamBeforeInput: 0, timeStampOk: 23 },
+      ws: { sent: 20, received: 20, medianMs: 12.5, maxMs: 40.1 },
+      big: { receivedBytes: 1048576, aborted: true },
+      dock: { moves: 4 },
+      push: { permission: 'granted' },
+    };
+    assert.equal(checkReport(report), undefined);
+    assert.equal(checkReport({ ...report, idle: null, input: null, ws: null, big: null, dock: null, push: null, osMajor: null }), undefined);
+    assert.equal(checkReport({ ...report, note: 'hello' }), 'report.note');
+    assert.equal(checkReport({ ...report, device: 'iPad Pro' }), 'report.device');
+    assert.equal(checkReport({ ...report, idle: { ...report.idle, medianMs: '16' } }), 'report.idle.medianMs');
+    assert.equal(checkReport({ ...report, input: { ...report.input, taps: -1 } }), 'report.input.taps');
+    assert.equal(checkReport({ ...report, big: { receivedBytes: 1.5, aborted: true } }), 'report.big.receivedBytes');
+    const { lowPower, ...missing } = report;
+    assert.equal(checkReport(missing), 'report.lowPower');
+    const lines = formatReport(report);
+    assert.equal(lines[0], 'iPad、iOS 18、主畫面 App、低耗電模式：關');
+    assert.ok(lines.some((line) => line.startsWith('閒著的畫面間隔：中位數 16.7 毫秒（約 60 Hz）')), lines.join('\n'));
+  });
+
+  test('serve status 的結構：主機名稱、埠、路徑換成標籤，值只留型別', () => {
+    const status = {
+      TCP: { 8443: { HTTPS: true } },
+      Web: { [TAILNET_HOST]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8787' } } } },
+      AllowFunnel: { [TAILNET_HOST]: false },
+      Foreground: { abc123: { TCP: { 443: { HTTPS: true } } } },
+    };
+    const shape = shapeOf(status);
+    assert.deepEqual(shape, {
+      TCP: { '<埠>': { HTTPS: 'boolean' } },
+      Web: { '<主機:埠>': { Handlers: { '<路徑>': { Proxy: 'string' } } } },
+      AllowFunnel: { '<主機:埠>': 'boolean' },
+      Foreground: { '<鍵>': { TCP: { '<埠>': { HTTPS: 'boolean' } } } },
+    });
+    assert.equal(JSON.stringify(shape).includes('ts.net'), false);
+    assert.equal(keyLabel('[::1]:443'), '<主機:埠>');
+  });
+
+  test('serve-shape 的指令從標準輸入讀，輸出沒有值；讀不懂時不回顯輸入', () => {
+    const tool = join(REPO, 'tools/probes/device/serve-shape.mjs');
+    const ok = spawnSync(process.execPath, [tool, '--stdin'], { input: JSON.stringify({ Web: { [TAILNET_HOST]: { Handlers: {} } } }), encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout.includes('ts.net'), false);
+    assert.match(ok.stdout, /<主機:埠>/);
+    const bad = spawnSync(process.execPath, [tool, '--stdin'], { input: `not json ${TAILNET_HOST}`, encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.equal((bad.stdout + bad.stderr).includes('ts.net'), false);
+  });
+
+  test('主畫面的圖示是合法的 PNG（檔頭與尺寸）', () => {
+    const png = solidPng(180, [15, 23, 42]);
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(png.toString('latin1', 12, 16), 'IHDR');
+    assert.equal(png.readUInt32BE(16), 180);
+    assert.equal(png.readUInt32BE(20), 180);
+  });
+});
+
+// ── 伺服器 ─────────────────────────────────────────────────────────────
+
+function request(port, { method = 'GET', path = '/', headers = {}, body } = {}) {
+  return new Promise((done, fail) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => done({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', fail);
+    req.end(body);
+  });
+}
+const postJson = (port, path, value, headers = {}) => request(port, {
+  method: 'POST', path, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(value),
+});
+const waitFor = async (check, ms = 3000) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (check()) return true;
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  return check();
+};
+
+async function withProbe(options, run) {
+  const lines = [];
+  const probe = await startProbeServer({ port: 0, log: (line) => lines.push(line), dockview: FAKE_DOCKVIEW, ...options });
+  try {
+    await run(probe, lines);
+  } finally {
+    await probe.close();
+  }
+  return lines;
+}
+
+describe('探針伺服器', () => {
+  test('只聽 127.0.0.1；首頁有 CSP，不准行內的程式與樣式', async () => {
+    await withProbe({}, async (probe) => {
+      const address = await new Promise((done) => {
+        const socket = connect(probe.port, '127.0.0.1', () => { done(socket.remoteAddress); socket.destroy(); });
+      });
+      assert.equal(address, '127.0.0.1');
+      const page = await request(probe.port, { headers: { host: TAILNET_HOST } });
+      assert.equal(page.status, 200);
+      const csp = page.headers['content-security-policy'];
+      assert.match(csp, /script-src 'self'/);
+      assert.match(csp, /style-src 'self'/);
+      assert.equal(csp.includes('unsafe'), false);
+      assert.match(csp, /connect-src 'self' wss:\/\/probe-host/);
+      const odd = await request(probe.port, { headers: { host: 'a b"; script-src *' } });
+      assert.equal(odd.headers['content-security-policy'].includes('script-src *'), false);
+      assert.equal((await request(probe.port, { path: '/vendor/dockview.css' })).text, '.dv-test{}');
+      assert.equal((await request(probe.port, { path: '/nope' })).status, 404);
+    });
+  });
+
+  test('經 Funnel 進來的請求（HTTP 與 WebSocket）一律擋下', async () => {
+    const lines = await withProbe({}, async (probe) => {
+      const res = await request(probe.port, { path: '/api/push/key', headers: { 'Tailscale-Funnel-Request': '?1' } });
+      assert.equal(res.status, 403);
+      const upgraded = await new Promise((done) => {
+        const req = http.request({ host: '127.0.0.1', port: probe.port, path: '/ws', headers: {
+          Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': RFC6455_KEY, 'Tailscale-Funnel-Request': '?1', // leak-ok: RFC 6455 公開的例子
+        } });
+        req.on('upgrade', () => done(true));
+        req.on('response', (r) => done(r.statusCode));
+        req.on('error', () => done('error'));
+        req.end();
+      });
+      assert.equal(upgraded, 400);
+    });
+    assert.ok(lines.includes('擋下：經 Funnel 從網際網路進來的請求'), lines.join('\n'));
+  });
+
+  test('log 只有標頭名稱與分類：主機、登入的信箱、cookie 的值都不出現', async () => {
+    const lines = await withProbe({}, async (probe) => {
+      await request(probe.port, { path: '/api/cookie/see?side=app', headers: {
+        host: TAILNET_HOST, 'Tailscale-User-Login': LOGIN, 'Sec-Fetch-Site': 'same-origin', Cookie: '__Host-probe-app=101112-7; other=private-value',
+      } });
+      await request(probe.port, { path: '/', headers: { host: TAILNET_HOST, 'Sec-Fetch-Site': 'evil-value' } });
+    });
+    const text = lines.join('\n');
+    assert.match(text, /Host：Tailscale 的網址（\*\.ts\.net）、埠 8443/);
+    assert.match(text, /Tailscale-User-Login：有/);
+    assert.match(text, /名稱：.*tailscale-user-login/);
+    assert.match(text, /Sec-Fetch-Site：其他值/);
+    for (const secret of ['probe-host', 'made-up-net', LOGIN, 'private-value', 'evil-value']) assert.equal(text.includes(secret), false, secret);
+  });
+
+  test('cookie：__Host- 開頭、Secure、HttpOnly、SameSite=Strict；看得到的只認伺服器產生的值', async () => {
+    await withProbe({}, async (probe) => {
+      const set = await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=app' });
+      const cookie = set.headers['set-cookie'][0];
+      assert.match(cookie, /^__Host-probe-app=\d{6}-1; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+      const value = cookie.split(';')[0];
+      const seen = JSON.parse((await request(probe.port, { path: '/api/cookie/see?side=browser', headers: { Cookie: `${value}; __Host-probe-browser=<script>` } })).text);
+      assert.match(seen.app, /^\d\d:\d\d:\d\d 設的第 1 個$/);
+      assert.equal(seen.browser, null);
+      const cleared = await request(probe.port, { method: 'POST', path: '/api/cookie/clear?side=app' });
+      assert.equal(cleared.headers['set-cookie'].length, 2);
+      assert.ok(cleared.headers['set-cookie'].every((line) => /Max-Age=0$/.test(line)));
+      assert.equal((await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=other' })).status, 400);
+    });
+  });
+
+  test('推播：允許清單外的不送；排定後只送一次，log 沒有網址與金鑰；等著的時候再送回 409', async () => {
+    const calls = [];
+    const fake = async (url) => { calls.push(url); return new Response('', { status: 201 }); };
+    const services = [{ name: 'test', pattern: /^https:\/\/push\.example$/ }];
+    const subscription = { endpoint: 'https://push.example/device-token-123', keys: {
+      p256dh: RFC.uaPublic, auth: RFC.authSecret,
+    } };
+    const lines = await withProbe({ pushServices: services, pushDelayMs: 50, fetchImpl: fake }, async (probe, seen) => {
+      const key = JSON.parse((await request(probe.port, { path: '/api/push/key' })).text).publicKey;
+      assert.equal(Buffer.from(key, 'base64url').length, 65);
+      const outside = await postJson(probe.port, '/api/push/test', { subscription: { ...subscription, endpoint: 'https://elsewhere.example/x' } });
+      assert.equal(outside.status, 400);
+      assert.equal((await postJson(probe.port, '/api/push/test', { subscription })).status, 202);
+      assert.equal((await postJson(probe.port, '/api/push/test', { subscription })).status, 409);
+      assert.ok(await waitFor(() => calls.length === 1));
+      assert.ok(await waitFor(() => seen.some((line) => line.includes('推播服務回 201'))));
+      const status = JSON.parse((await request(probe.port, { path: '/api/push/status' })).text);
+      assert.deepEqual(status, { phase: 'sent', status: 201, reason: null, service: 'test' });
+      assert.equal((await request(probe.port, { method: 'POST', path: '/api/push/test', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status, 415);
+      assert.equal((await postJson(probe.port, '/api/push/test', { pad: 'x'.repeat(20_000) })).status, 413);
+    });
+    assert.deepEqual(calls, ['https://push.example/device-token-123']);
+    const text = lines.join('\n');
+    for (const secret of ['device-token', 'push.example', 'BCVxsr7N', 'BTBZMqHH']) assert.equal(text.includes(secret), false, secret);
+  });
+
+  test('關掉伺服器時，還沒送的推播不送', async () => {
+    const calls = [];
+    const services = [{ name: 'test', pattern: /^https:\/\/push\.example$/ }];
+    const subscription = { endpoint: 'https://push.example/t', keys: { p256dh: RFC.uaPublic, auth: RFC.authSecret } };
+    await withProbe({ pushServices: services, pushDelayMs: 100, fetchImpl: async (url) => { calls.push(url); return new Response('', { status: 201 }); } }, async (probe) => {
+      assert.equal((await postJson(probe.port, '/api/push/test', { subscription })).status, 202);
+    });
+    await new Promise((done) => setTimeout(done, 200));
+    assert.equal(calls.length, 0);
+  });
+
+  test('結果：合格的寫成幾行數字；不合格的不收，log 不帶送來的文字', async () => {
+    const lines = await withProbe({}, async (probe) => {
+      const good = { device: 'iphone', osMajor: 18, standalone: true, lowPower: true, idle: { samples: 150, medianMs: 33.3, p95Ms: 34, hz: 30 }, input: null, ws: null, big: null, dock: null, push: null };
+      assert.equal((await postJson(probe.port, '/api/report', good)).status, 200);
+      assert.equal((await postJson(probe.port, '/api/report', { ...good, device: 'my phone name' })).status, 400);
+    });
+    const text = lines.join('\n');
+    assert.match(text, /iPhone、iOS 18、主畫面 App、低耗電模式：開/);
+    assert.match(text, /中位數 33\.3 毫秒（約 30 Hz）/);
+    assert.match(text, /結果：格式不對（report\.device），不收/);
+    assert.equal(text.includes('my phone name'), false);
+  });
+
+  test('大下載：用戶端讀了一段就取消，伺服器記到連線被關掉、不再送', async () => {
+    const lines = await withProbe({ bigBytes: 256 * 1024 * 1024 }, async (probe, seen) => {
+      const controller = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${probe.port}/api/big`, { signal: controller.signal });
+      const reader = response.body.getReader();
+      let got = 0;
+      while (got < 1024 * 1024) got += (await reader.read()).value.length;
+      controller.abort();
+      assert.ok(await waitFor(() => seen.some((line) => line.startsWith('大下載：連線在送完前被關掉'))), seen.join('\n'));
+    });
+    assert.equal(lines.filter((line) => line.startsWith('大下載：')).length, 2, lines.join('\n'));
+  });
+
+  test('大下載：下游不收也不關時，伺服器到時間自己停；送得完的記「整個送完」', async () => {
+    const stalled = await withProbe({ bigBytes: 256 * 1024 * 1024, bigStallMs: 200 }, async (probe, seen) => {
+      const socket = connect(probe.port, '127.0.0.1');
+      socket.write('GET /api/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      socket.pause();
+      socket.on('error', () => {});
+      assert.ok(await waitFor(() => seen.some((line) => line.includes('伺服器自己停'))));
+      socket.destroy();
+    });
+    assert.ok(stalled.some((line) => line.includes('伺服器自己停')), stalled.join('\n'));
+    const whole = await withProbe({ bigBytes: 300_000 }, async (probe) => {
+      const res = await request(probe.port, { path: '/api/big' });
+      assert.equal(res.text.length, 300_000);
+    });
+    assert.ok(whole.some((line) => line.startsWith('大下載：整個送完')), whole.join('\n'));
+  });
+
+  test('WebSocket：升級成功、文字原樣回音、log 記 Origin 和 Host 一不一樣與回音的則數', async () => {
+    const lines = await withProbe({}, async (probe, seen) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${probe.port}/ws`);
+      const got = [];
+      await new Promise((done, fail) => {
+        socket.onopen = () => { socket.send('one'); socket.send('二'); };
+        socket.onmessage = (event) => { got.push(event.data); if (got.length === 2) socket.close(); };
+        socket.onclose = done;
+        socket.onerror = () => fail(new Error('WebSocket 出錯'));
+      });
+      assert.deepEqual(got, ['one', '二']);
+      assert.ok(await waitFor(() => seen.some((line) => line.includes('回音了 2 則'))), seen.join('\n'));
+      const wrong = await request(probe.port, { path: '/ws' });
+      assert.equal(wrong.status, 404);
+    });
+    assert.ok(lines.some((line) => line.startsWith('WebSocket：升級成功')), lines.join('\n'));
+  });
+
+  test('指令：不認得的參數 exit 2；埠不對時只印自己的訊息', () => {
+    const tool = join(REPO, 'tools/probes/device/server.mjs');
+    assert.equal(spawnSync(process.execPath, [tool, '--host', '0.0.0.0'], { encoding: 'utf8' }).status, 2);
+    const bad = spawnSync(process.execPath, [tool, '--port', '80'], { encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /--port 要接 1024～65535 的數字/);
+    assert.equal(bad.stderr.includes(REPO), false);
+  });
+});
+
+// ── 和產品同一份 dockview-core（要 pnpm install） ──────────────────────
+
+const installed = existsSync(join(REPO, 'apps/web/node_modules/dockview-core/package.json'));
+const noDockview = installed ? undefined : '沒裝套件（pnpm install --frozen-lockfile）';
+test('dockview-core：讀到的是 apps/web 鎖定的版本，CSS 從同一份套件抽出來', { skip: noDockview }, () => {
+  const dockview = loadDockview();
+  assert.equal(dockview.version, JSON.parse(readFileSync(join(REPO, 'apps/web/package.json'), 'utf8')).dependencies['dockview-core']);
+  assert.match(dockview.css, /^\.dv-/);
+  assert.ok(dockview.css.length > 10_000);
+  assert.match(dockview.esm.toString('utf8', 0, 200), /dockview-core/);
+});
+if (noDockview && process.env.ISTOCK_REQUIRE_TOOLCHAIN === '1') test('這裡一定要裝好套件', () => assert.fail(noDockview));
