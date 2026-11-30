@@ -41,6 +41,6 @@ test('日期的加減與星期', () => {
 
 test('商品代碼', () => {
   assert.deepEqual(parseInstrumentId('SIM:A001'), { venue: 'SIM', symbol: 'A001' });
-  assert.deepEqual(parseInstrumentId('TWSE:00878'), { venue: 'TWSE', symbol: '00878' });
+  assert.deepEqual(parseInstrumentId('TWSE:0050'), { venue: 'TWSE', symbol: '0050' });
   for (const bad of ['A001', 'SIM:', ':A001', 'XX:A001']) assert.throws(() => parseInstrumentId(bad), Error, bad);
 });
