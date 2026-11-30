@@ -27,6 +27,7 @@ test('全市場快照刷新到一半時關機：stop() 做完，之後的批次�
   await h.advance(at('09:04:58'), 2_000_000);
   await h.settle();
   const before = h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  const slotBefore = h.core.scheduler.lastSnapshotSlot;
   // 09:05 是排好的刷新時間：1,600 檔分 4 批，第一批送出去之後收到結束的訊號。
   h.clock.set(at('09:05:00'));
   await h.core.tick();
@@ -36,6 +37,7 @@ test('全市場快照刷新到一半時關機：stop() 做完，之後的批次�
   assert.equal(await within(h.core.stop(), 10_000), 'done');
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '停掉之後不再查下一批');
   assert.equal(h.core.scheduler.status().queued, 0);
+  assert.equal(h.core.scheduler.lastSnapshotSlot, slotBefore, '沒查完：帳退回上一個時段，重開時 09:05 這個時段再查');
 });
 
 test('來源的查詢一直不回時關機：最多等一下就往下做，儲存照樣關', async (t) => {
