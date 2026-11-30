@@ -150,7 +150,8 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
   const first = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
   await first.scheduler.start();
   const ids = first.adapter.market.instruments.map((i) => i.id);
-  const sent = [first.history(ids[0]!), first.history(ids[1]!)];
+  // 第一檔是盤中補 K 棒（每檔每天 1 次）。
+  const sent = [first.history(ids[0]!, { intradayBackfill: ids[0]! }), first.history(ids[1]!)];
   await first.run(5);
   assert.deepEqual((await Promise.all(sent)).map((o) => o.ok), [true, true]);
   assert.deepEqual(
@@ -168,6 +169,10 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
     { history: again.scheduler.status().historyToday, sent: again.scheduler.status().sentToday, bytes: again.scheduler.status().ledgerBytes },
     { history: 2, sent: 2, bytes: 2000 },
   );
+  // 重開之前盤中補過的那一檔：今天不再補。
+  const backfillAgain = again.history(ids[0]!, { intradayBackfill: ids[0]!, key: 'again' });
+  await again.run(2);
+  assert.deepEqual(await backfillAgain, { ok: false, reason: 'backfillUsed' }, '重開之前盤中補過的照樣算');
   const more = [again.history(ids[2]!), again.history(ids[3]!), again.history(ids[4]!)];
   await again.run(5);
   const outcomes = await Promise.all(more);

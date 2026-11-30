@@ -84,5 +84,33 @@ test('日 K：伺服器在盤中重開、之後沒再看那一檔：收盤後補
   await again.stop();
 });
 
+test('日 K：資料庫裡有不完整的 1 分 K 時標成不完整；寫好之後才補好的那一分鐘讓日 K 重寫', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
+  const index = 8;
+  const inst = h.sim.market.instruments[index]!;
+  h.core.setDemand('d1', 'viewing', [inst.id]);
+  await h.settle();
+  await h.advance(at('13:59:00'), 10_000_000);
+  await h.settle();
+  // 10:30 那一根在資料庫裡是錯的、標了不完整（像寫進去之後才知道少了成交）。
+  const minute = h.sim.market.minuteBars(inst, DAY).find((m) => m.start === at('10:30:00'))!;
+  h.storage.enqueueBars([{ table: 'bar', bar: { ...minute, source: 'core', final: true, volume: minute.volume + 1000, incomplete: true } }]);
+  await h.storage.flush();
+  await h.advance(at('14:05:00'), 5_000_000);
+  await h.settle();
+  const expected = expectedDaily(h, index);
+  const first = await waitDaily(h, inst.id);
+  assert.equal(first[0]!.volume, expected.volume + 1000);
+  assert.equal(first[0]!.incomplete, true, '合進了不完整的 1 分 K：日 K 標成不完整');
+  // 之後才知道那一分鐘要補：補好之後日 K 重寫。
+  h.core.bars.addPending({ instrument: inst.id, tradingDay: DAY, from: minute.start, to: minute.start });
+  await h.advance(at('14:10:00'), 5_000_000);
+  await h.waitFor(async () => (await storedDaily(h, inst.id))[0]?.volume === expected.volume);
+  const again = await storedDaily(h, inst.id);
+  assert.deepEqual(pick(again[0]!), expected);
+  assert.equal(again[0]!.incomplete, undefined);
+  await h.stop();
+});
+
 /** 第 8 檔在 2026-12-01 整天的日 K（模擬行情的預設種子）。 */
 const DAILY_8 = { open: 9700, high: 9780, low: 9520, close: 9670, volume: 28_385_000, turnover: 2_740_106_900 };

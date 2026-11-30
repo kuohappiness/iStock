@@ -34,12 +34,15 @@ test('全市場快照刷新到一半時關機：stop() 做完，之後的批次�
 });
 
 test('來源的查詢一直不回時關機：最多等一下就往下做，儲存照樣關', async (t) => {
+  // 09:00 啟動時刷新一次（算在 08:45 那個時段），09:05 照排好的再刷新。
   const h = await startHarness({ dir: tempDir(t), start: at('09:00:00') });
   await h.settle();
+  const before = h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
   // 之後的快照查詢永遠不回。
   h.sim.snapshots = () => new Promise(() => {});
   h.clock.set(at('09:05:00'));
   await h.core.tick();
+  assert.ok(await until(() => h.adapterCalls.filter((c) => c.kind === 'snapshots').length > before), '09:05 的查詢送出去了、一直在等');
   const started = Date.now();
   assert.equal(await within(h.core.stop(), 15_000), 'done');
   assert.ok(Date.now() - started < 12_000, `${Date.now() - started} 毫秒`);
