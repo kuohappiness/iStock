@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"apps/*/tests/*.test.ts\" \"packages/*/tests/*.test.ts\" \"adapters/*/tests/*.test.ts\"",
+    "test": "node tools/run-tests.mjs",
     "check": "node tools/workspace-check.mjs",
     "fixtures:check": "node tools/workspace-check.mjs fixtures",
     "fixtures:write": "node tools/workspace-check.mjs fixtures --write"
