@@ -9,7 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const FIELD = /^[A-Z][A-Za-z0-9]*$/;
+// Tailscale 的欄位名稱都很短（最長的十幾個字）；設上限，很長的鍵不當成欄位照印。
+const FIELD = /^[A-Z][A-Za-z0-9]{0,31}$/;
 
 /** 動態的鍵換成的標籤。 */
 export function keyLabel(key) {

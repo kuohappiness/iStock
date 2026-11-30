@@ -276,6 +276,9 @@ describe('log 只印分類與名稱', () => {
     });
     assert.equal(JSON.stringify(shape).includes('ts.net'), false);
     assert.equal(keyLabel('[::1]:443'), '<主機:埠>');
+    // 欄位名稱有長度上限：很長的「大寫開頭英數字」不當成 Tailscale 的欄位照印。
+    assert.equal(keyLabel(`A${'b'.repeat(32)}`), '<鍵>');
+    assert.equal(keyLabel('AllowFunnel'), 'AllowFunnel');
   });
 
   test('serve-shape 的指令從標準輸入讀，輸出沒有值；讀不懂時不回顯輸入', () => {
