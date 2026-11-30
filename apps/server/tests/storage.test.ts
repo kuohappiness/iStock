@@ -7,10 +7,9 @@ import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import type { Bar } from '@istock/model';
-import { openStorage } from '../src/storage/storage.ts';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { createBus } from '../src/core/bus.ts';
-import { at, DAY, ohlcv, startHarness, tempDir } from './harness.ts';
+import { at, DAY, ohlcv, openTestStorage, startHarness, tempDir } from './harness.ts';
 
 const ID = 'SIM:A001';
 const minuteBar = (i: number, extra: Partial<Bar> = {}): Bar => ({
@@ -29,14 +28,14 @@ const until = async (cond: () => boolean, ms = 5000) => {
 
 test('3-9 寫進去的收完的 K 棒，重開後讀出來一樣；兩個檔都是 WAL；收到結束的訊號時佇列裡的都寫完', async (t) => {
   const dir = tempDir(t);
-  let storage = await openStorage({ dir, flushEveryMs: 3_600_000 });
+  let storage = await openTestStorage({ dir, flushEveryMs: 3_600_000 });
   assert.equal(await storage.journalMode('market'), 'wal');
   assert.equal(await storage.journalMode('userdata'), 'wal');
   storage.enqueueBars(rows(0, 270));
   storage.enqueueBars([{ table: 'bar', bar: minuteBar(300, { final: false }) }]);
   assert.equal(storage.stats().queued, 271, '還沒寫（每批的間隔設很長）');
   await storage.close();
-  storage = await openStorage({ dir });
+  storage = await openTestStorage({ dir });
   const read = await storage.readBars(query);
   assert.deepEqual(plain(read.bars), plain(rows(0, 270).map((r) => r.bar)), '形成中的那一根不寫');
   assert.deepEqual(await storage.watermarks(), [{ instrument: ID, interval: '1m', lastStart: minuteBar(269).start }]);
@@ -45,7 +44,7 @@ test('3-9 寫進去的收完的 K 棒，重開後讀出來一樣；兩個檔都�
 
 test('3-9 一邊寫一邊備份：備份檔讀得到備份前已經寫進去的那幾根', async (t) => {
   const dir = tempDir(t);
-  const storage = await openStorage({ dir, flushEveryMs: 3_600_000 });
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000 });
   storage.enqueueBars(rows(0, 200));
   await storage.flush();
   const dest = join(dir, 'backup.sqlite');
@@ -63,7 +62,7 @@ test('3-9 一邊寫一邊備份：備份檔讀得到備份前已經寫進去的�
 test('3-9 讀取停在一段讀到一半時，主執行緒照樣送出下一筆報價；取消之後交易結束、連線放掉', async (t) => {
   const dir = tempDir(t);
   const reader = gate();
-  const storage = await openStorage({ dir, flushEveryMs: 3_600_000, readChunkRows: 50, readerGate: reader.buffer });
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, readChunkRows: 50, readerGate: reader.buffer });
   storage.enqueueBars(rows(0, 270));
   await storage.flush();
   const controller = new AbortController();
@@ -98,7 +97,7 @@ test('3-9 讀取停在一段讀到一半時，主執行緒照樣送出下一筆�
 
 test('3-9 一次最多讀 50,000 列（這裡設小）', async (t) => {
   const dir = tempDir(t);
-  const storage = await openStorage({ dir, readMaxRows: 100 });
+  const storage = await openTestStorage({ dir, readMaxRows: 100 });
   storage.enqueueBars(rows(0, 270));
   await storage.flush();
   const read = await storage.readBars(query);

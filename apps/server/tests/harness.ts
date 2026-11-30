@@ -30,6 +30,17 @@ export function tempDir(t?: { after(fn: () => Promise<void>): void }): string {
   return dir;
 }
 
+/**
+ * 測試直接開的儲存：測試結束時（失敗也一樣）在刪資料夾之前關掉。資料夾要是 tempDir 給的。
+ * 不能用測試自己的 t.after 關：after 照登記的順序跑，tempDir 先登記、先刪資料夾；Windows 上開著的檔刪不掉，
+ * 刪資料夾失敗之後後面的 after 不跑，背景執行緒讓測試一直不結束。關過的再關一次不做事。
+ */
+export async function openTestStorage(options: StorageOptions): Promise<Storage> {
+  const storage = await openStorage(options);
+  running.set(options.dir, [...(running.get(options.dir) ?? []), () => storage.close()]);
+  return storage;
+}
+
 /** 手動的計時器：時鐘走到了才觸發。 */
 export function manualTimers(now: () => Micros): Timers & { fire(): void } {
   let nextId = 1;

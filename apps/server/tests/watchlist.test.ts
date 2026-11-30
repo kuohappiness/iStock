@@ -13,7 +13,7 @@ import type { CommandEnvelope, UserdataStore, Watchlist, WatchlistChange, Watchl
 import type { UserdataFixture } from '../src/storage/userdata-fixtures.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { createWatchlistService } from '../src/core/watchlist.ts';
-import { tempDir } from './harness.ts';
+import { openTestStorage, tempDir } from './harness.ts';
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'userdata');
 const fixtures = readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
@@ -145,8 +145,7 @@ test('3-13 加到不存在的群組、商品代碼的格式不對、超過上限
 });
 
 test('3-13 兩台裝置同時改，最後兩台和伺服器的清單一樣', async (t) => {
-  const storage = await openStorage({ dir: tempDir(t) });
-  t.after(() => storage.close());
+  const storage = await openTestStorage({ dir: tempDir(t) });
   const service = createWatchlistService({ storage, systemNow: now, onInstruments() {} });
   // 裝置那一邊：先拿整份，之後照推來的變動改自己的那一份。
   const device = async () => {
@@ -182,8 +181,7 @@ test('3-13 滿額的清單（50 個群組 × 500 檔）用 GET /api/watchlist �
     for (let i = 0; i < LIMITS.itemsPerGroup; i++) store.apply({ opId: `a${g}x${i}`, deviceId: 'dev', command: { op: 'add', groupId: `g${g}`, instrument: `TWSE:${1000 + i}` } }, now());
   }
   db.close();
-  const storage = await openStorage({ dir });
-  t.after(() => storage.close());
+  const storage = await openTestStorage({ dir });
   const list: Watchlist = await storage.getWatchlist();
   assert.equal(list.groups.length, 50);
   assert.ok(list.groups.every((g) => g.items.length === 500));

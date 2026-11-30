@@ -6,9 +6,8 @@ import type { ManualClock, SimAdapterConfig } from '@istock/adapter-sim';
 import type { Bar, Snapshot } from '@istock/sdk';
 import { createScheduler } from '../src/core/scheduler.ts';
 import type { HaltStore, SchedulerLimits } from '../src/core/scheduler.ts';
-import { openStorage } from '../src/storage/storage.ts';
 import type { Storage } from '../src/storage/storage.ts';
-import { at, DAY, manualTimers, tempDir } from './harness.ts';
+import { at, DAY, manualTimers, openTestStorage, tempDir } from './harness.ts';
 
 function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts()) {
   const clock = createClock({ kind: 'manual', day: DAY }) as ManualClock;
@@ -85,7 +84,7 @@ test('3-8 每日的流量只用來源回報的上限的兩成：超過預算的�
 test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態寫出來；重開之後還是停著；隔一個交易日才恢復', async (t) => {
   const dir = tempDir(t);
   for (const result of ['rateLimited', 'empty'] as const) {
-    let storage: Storage = await openStorage({ dir });
+    let storage: Storage = await openTestStorage({ dir });
     const halts = (st: Storage): HaltStore => ({ load: () => st.loadHalt('sim'), save: (h) => st.saveHalt(h), clear: () => st.clearHalt('sim') });
     const s = setup({ historyResult: result }, {}, halts(storage));
     await s.scheduler.start();
@@ -103,7 +102,7 @@ test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態�
     await storage.close();
 
     // 重開伺服器：停掉的狀態從 userdata.sqlite 讀回來。
-    storage = await openStorage({ dir });
+    storage = await openTestStorage({ dir });
     const restarted = setup({}, {}, halts(storage));
     await restarted.scheduler.start();
     assert.equal(restarted.scheduler.halted, true);
