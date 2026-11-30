@@ -88,15 +88,21 @@ function reasonCode(text) {
 }
 
 /**
- * 送一則推播。subscription 是瀏覽器 pushSubscription.toJSON() 的樣子。回傳 { status, reason? }，不帶網址與內容。
+ * 送一則推播。subscription 是瀏覽器 pushSubscription.toJSON() 的樣子。回傳 { status, reason? }，不帶網址與內容；不丟錯
+ * （金鑰不對時 reason 是 'encrypt'）。
  * fetchImpl 預設是全域的 fetch；timeoutMs 到了就取消這個請求，回傳 status 0、reason 'timeout'。
  */
 export async function sendPush({ subscription, payload, keys, sub, ttlSeconds = 60, timeoutMs = 15000, fetchImpl = fetch }) {
-  const body = encryptPayload({
-    plaintext: JSON.stringify(payload),
-    uaPublic: fromB64url(subscription.keys.p256dh),
-    authSecret: fromB64url(subscription.keys.auth),
-  });
+  let body;
+  try {
+    body = encryptPayload({
+      plaintext: JSON.stringify(payload),
+      uaPublic: fromB64url(subscription.keys.p256dh),
+      authSecret: fromB64url(subscription.keys.auth),
+    });
+  } catch {
+    return { status: 0, reason: 'encrypt' };
+  }
   // 自己的計時器（AbortSignal.timeout 的計時器不讓程式等它，假的推播服務在測試裡會讓 Node 22 提早結束）。逾時就取消這個請求，
   // fetch 收到取消後自己結束，這裡回 timeout。
   const controller = new AbortController();

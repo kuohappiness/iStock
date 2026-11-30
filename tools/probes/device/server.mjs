@@ -8,6 +8,7 @@
 // - 印出來的東西 AI 會讀到：標頭只印名稱，Host 只印分類（本機、Tailscale 的網址、其他）與埠；推播服務的網址、裝置送來的結果
 //   只印列舉值與數字。出錯只印錯誤代碼，不印路徑與堆疊。
 // 只用 Node 內建的模組，Node 22 以上直接跑；dockview-core 從 apps/web 裝好的套件讀（和產品同一個版本），所以先 pnpm install。
+import { createECDH } from 'node:crypto';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -252,7 +253,7 @@ async function readJson(req) {
   }
 }
 
-/** 裝置送來的推播訂閱：網址要在允許清單裡，金鑰的長度要對。回傳推播服務的名稱，不對就回傳 undefined。 */
+/** 裝置送來的推播訂閱：網址要在允許清單裡，金鑰的長度要對、公鑰是曲線上的點。回傳推播服務的名稱，不對就回傳 undefined。 */
 export function checkSubscription(subscription, services = PUSH_SERVICES) {
   if (!subscription || typeof subscription.endpoint !== 'string' || subscription.endpoint.length > 2000) return undefined;
   let url;
@@ -267,6 +268,13 @@ export function checkSubscription(subscription, services = PUSH_SERVICES) {
   const { p256dh, auth } = subscription.keys ?? {};
   if (typeof p256dh !== 'string' || typeof auth !== 'string' || !/^[A-Za-z0-9_-]+=*$/.test(p256dh + auth)) return undefined;
   if (Buffer.from(p256dh, 'base64url').length !== 65 || Buffer.from(auth, 'base64url').length !== 16) return undefined;
+  try {
+    const probe = createECDH('prime256v1');
+    probe.generateKeys();
+    probe.computeSecret(Buffer.from(p256dh, 'base64url'));
+  } catch {
+    return undefined;
+  }
   return service.name;
 }
 
@@ -402,10 +410,11 @@ export async function startProbeServer({
         const subscription = { endpoint: body.subscription.endpoint, keys: { p256dh: body.subscription.keys.p256dh, auth: body.subscription.keys.auth } };
         log(`推播：${pushDelayMs / 1000} 秒後送一則測試通知（推播服務：${service}）`);
         push.timer = setTimeout(async () => {
+          // sendPush 自己不丟錯（加密失敗也回 status 0）；這裡再接一層，計時器裡的錯不會讓整支停掉。
           const result = await sendPush({
             subscription, keys: vapid, sub: CONTACT, fetchImpl,
             payload: { title: 'iStock 探針', body: `測試通知（${clock()} 送出）` },
-          });
+          }).catch(() => ({ status: 0, reason: 'internal' }));
           if (closing) return;
           Object.assign(push, { phase: result.status >= 200 && result.status < 300 ? 'sent' : 'failed', status: result.status, reason: result.reason });
           log(`推播：推播服務回 ${result.status}${result.reason ? `（${result.reason}）` : ''}`);
@@ -462,10 +471,17 @@ export async function startProbeServer({
   });
 
   server.on('upgrade', (req, socket) => {
+    // 先接 socket 的錯誤：被拒絕的升級、對方重設連線，都不能讓整支停掉。
+    socket.on('error', () => socket.destroy());
     census(seen, log, 'WebSocket', req);
-    const url = new URL(req.url, 'http://probe.invalid');
+    let pathname;
+    try {
+      pathname = new URL(req.url, 'http://probe.invalid').pathname;
+    } catch {
+      pathname = undefined;
+    }
     const key = req.headers['sec-websocket-key'];
-    if ('tailscale-funnel-request' in req.headers || url.pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
+    if ('tailscale-funnel-request' in req.headers || pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
       || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) {
       log('WebSocket：升級的請求不合規定，關掉');
       socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
@@ -526,6 +542,13 @@ async function main(argv) {
     console.error('用法：node tools/probes/device/server.mjs [--port 8787]');
     return 2;
   }
+  // 最後一道：任何沒接住的錯只印錯誤代碼就結束，不讓 Node 印堆疊（帶本機路徑與送來的字）。
+  const crash = (error) => {
+    console.error(`[探針] 出錯停下：錯誤代碼 ${typeof error?.code === 'string' ? error.code : error?.name ?? '不明'}`);
+    process.exit(1);
+  };
+  process.on('uncaughtException', crash);
+  process.on('unhandledRejection', crash);
   let probe;
   try {
     const port = parsePort(argv);

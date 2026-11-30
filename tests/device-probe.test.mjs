@@ -4,7 +4,7 @@
 //   結果只收列舉值與數字、大下載被取消或下游不收時停下、WebSocket 回音。
 // - 只用 Node 內建的模組；dockview-core 用假的內容（讀真的套件那一項要 pnpm install，沒裝時略過，CI 的 check 算失敗）。
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -19,6 +19,10 @@ import { acceptValue, frame, MAX_MESSAGE, parseFrame } from '../tools/probes/dev
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const b = (text) => Buffer.from(text, 'base64url');
+/** 指令列啟動要真的 dockview-core（pnpm install 之後）；沒裝時回傳略過的原因。 */
+function noDockviewInstalled() {
+  return existsSync(join(REPO, 'apps/web/node_modules/dockview-core/package.json')) ? undefined : '沒裝套件（pnpm install --frozen-lockfile）';
+}
 const FAKE_DOCKVIEW = { version: '0.0.0-test', esm: Buffer.from('export const createDockview = () => ({});'), css: '.dv-test{}' };
 // 自編的私人網路網址，只在測試裡用來確認它不會出現在 log。
 const TAILNET_HOST = 'probe-host.made-up-net.ts.net:8443'; // leak-ok: 自編的測試主機名稱，確認 log 不印主機
@@ -92,8 +96,12 @@ describe('網頁推播的加密與簽名', () => {
     assert.equal(calls[0].init.body.readUInt32BE(16), 4096);
   });
 
-  test('推播服務回的原因不是短的英文代碼時不帶回來；連不上、逾時各有代碼', async () => {
+  test('推播服務回的原因不是短的英文代碼時不帶回來；連不上、逾時、金鑰不對各有代碼，都不丟錯', async () => {
     const keys = generateVapidKeys();
+    const badKey = Buffer.from(b(RFC.uaPublic));
+    badKey[0] = 5;
+    const broken = await sendPush({ subscription: { ...subscription, keys: { ...subscription.keys, p256dh: badKey.toString('base64url') } }, payload: {}, keys, sub: 'x', fetchImpl: async () => assert.fail('不該送出') });
+    assert.deepEqual(broken, { status: 0, reason: 'encrypt' });
     const odd = await sendPush({ subscription, payload: {}, keys, sub: 'x', fetchImpl: async () => new Response('{"reason":"has spaces and @"}', { status: 400 }) });
     assert.deepEqual(odd, { status: 400, reason: undefined });
     const down = await sendPush({ subscription, payload: {}, keys, sub: 'x', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
@@ -115,6 +123,14 @@ describe('網頁推播的加密與簽名', () => {
       assert.equal(checkSubscription({ ...good, endpoint }), undefined, endpoint);
     }
     assert.equal(checkSubscription({ ...good, keys: { ...good.keys, auth: 'AAAA' } }), undefined);
+    // 長度對、內容不對的公鑰：第一個位元組不是 4、或不是曲線上的點。
+    const notPoint = Buffer.from(b(RFC.uaPublic));
+    notPoint[64] ^= 1;
+    const notUncompressed = Buffer.from(b(RFC.uaPublic));
+    notUncompressed[0] = 5;
+    for (const key of [notPoint, notUncompressed]) {
+      assert.equal(checkSubscription({ ...good, keys: { ...good.keys, p256dh: key.toString('base64url') } }), undefined);
+    }
     assert.equal(checkSubscription({ ...good, keys: { p256dh: 1, auth: 2 } }), undefined);
     assert.equal(checkSubscription(null), undefined);
   });
@@ -454,6 +470,74 @@ describe('探針伺服器', () => {
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /--port 要接 1024～65535 的數字/);
     assert.equal(bad.stderr.includes(REPO), false);
+  });
+});
+
+// ── 用真的指令列啟動：刻意構造的請求不讓探針停掉，輸出沒有本機路徑與堆疊 ─────────────
+
+async function freePort() {
+  const server = http.createServer();
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+async function startCli() {
+  const port = await freePort();
+  const child = spawn(process.execPath, [join(REPO, 'tools/probes/device/server.mjs'), '--port', String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const ready = await waitFor(() => output.includes('等著') || child.exitCode !== null, 10_000);
+  assert.ok(ready && child.exitCode === null, output);
+  return { port, child, output: () => output };
+}
+
+function rawSend(port, text, { reset = false } = {}) {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(text);
+      if (reset) socket.resetAndDestroy();
+      else setTimeout(() => socket.destroy(), 100);
+    });
+    socket.on('error', () => {});
+    socket.on('close', () => done());
+  });
+}
+
+describe('用指令列啟動的探針', { skip: noDockviewInstalled() }, () => {
+  test('壞的升級網址、被拒絕的升級加連線重設：探針照樣活著，輸出沒有路徑與堆疊', async () => {
+    const probe = await startCli();
+    try {
+      const upgrade = 'Host: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n';
+      await rawSend(probe.port, `GET // HTTP/1.1\r\n${upgrade}`);
+      await rawSend(probe.port, `GET //x:made-up-text HTTP/1.1\r\n${upgrade}`);
+      for (let i = 0; i < 5; i += 1) await rawSend(probe.port, `GET /nope HTTP/1.1\r\n${upgrade}`, { reset: true });
+      await new Promise((done) => setTimeout(done, 200));
+      const page = await request(probe.port, { path: '/', headers: { host: '127.0.0.1' } });
+      assert.equal(page.status, 200);
+      assert.equal(probe.child.exitCode, null);
+      const text = probe.output();
+      assert.equal(text.includes(REPO), false, text);
+      assert.equal(text.includes('made-up-text'), false, text);
+      assert.doesNotMatch(text, /\n\s+at |file:\/\//);
+    } finally {
+      probe.child.kill();
+    }
+  });
+
+  test('埠已經有人用：只印錯誤代碼，沒有路徑', async () => {
+    const holder = http.createServer();
+    await new Promise((done) => holder.listen(0, '127.0.0.1', done));
+    try {
+      const result = spawnSync(process.execPath, [join(REPO, 'tools/probes/device/server.mjs'), '--port', String(holder.address().port)], { encoding: 'utf8', timeout: 10_000 });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /啟動失敗：錯誤代碼 EADDRINUSE/);
+      assert.equal((result.stdout + result.stderr).includes(REPO), false);
+    } finally {
+      await new Promise((done) => holder.close(done));
+    }
   });
 });
 
