@@ -6,6 +6,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { selfCheck } from '../src/self-check.ts';
 
@@ -43,6 +45,18 @@ test('node:sqlite：WAL、寫 1 萬列、backup()、integrity_check、背景執�
   // 4800 + (i % 7) 加總 1 萬列：4800 × 10000 + (0+…+6) × 1428 + (0+…+3)。
   assert.deepEqual(result, { n: 10_000, sum: 48_000_000 + 21 * 1428 + 6 });
   db.close();
+});
+
+test('自我檢查失敗時不印本機路徑：暫存資料夾不存在時 node:sqlite 那一項只印錯誤代碼', (t) => {
+  const parent = mkdtempSync(join(tmpdir(), 'istock-no-tmp-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const missing = join(parent, 'missing-dir-for-self-check');
+  const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+  const result = spawnSync(process.execPath, [main, '--self-check'], { encoding: 'utf8', env: { ...process.env, TMPDIR: missing, TEMP: missing, TMP: missing } });
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 1, output);
+  assert.match(output, /沒通過｜node:sqlite（WAL）｜錯誤代碼 ENOENT/);
+  assert.ok(!output.includes('missing-dir-for-self-check') && !output.includes(parent), output);
 });
 
 test('伺服器的自我檢查每一項都通過', async () => {
