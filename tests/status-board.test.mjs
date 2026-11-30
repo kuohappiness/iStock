@@ -178,6 +178,46 @@ test('CI 與 git hook 的守護：status-board、history、pnpm install 都在�
   }
 });
 
+test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢查都在、Windows 的 job 真的跑、沒有放寬的設定', () => {
+  const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
+  const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
+  // 整份：只在 push 跑、只給讀的權限、沒有「失敗也算過」、每個 job 都有時限。
+  assert.match(workflow, /^on: \[push\]$/m);
+  assert.doesNotMatch(workflow, /pull_request_target|workflow_run/);
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
+  assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
+  assert.doesNotMatch(workflow, /continue-on-error/);
+  for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
+  // check：型別檢查、pnpm check、三個時區的測試；迴圈沒有吞掉失敗的寫法。
+  assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
+  assert.match(jobs.check, /^ {6}- run: pnpm check$/m);
+  assert.match(jobs.check, /^ {10}for tz in UTC Asia\/Taipei America\/New_York; do\n {12}echo "TZ=\$tz"\n {12}TZ=\$tz pnpm test\n {10}done$/m);
+  assert.doesNotMatch(jobs.check, /\|\||; *true|set \+e/);
+  // windows：真的在 Windows 上、用 bash（pipefail）、測試與檢查、只裝正式套件的乾淨部署、自我檢查與探針。
+  assert.match(jobs.windows, /^ {4}runs-on: windows-latest$/m);
+  assert.match(jobs.windows, /^ {4}defaults:\n {6}run:\n {8}shell: bash$/m);
+  assert.equal((jobs.windows.match(/^\s+shell: /gm) ?? []).length, 1, '每一步都用 bash，沒有另外換 shell');
+  for (const line of [
+    /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m,
+    /^ {6}- run: pnpm install --frozen-lockfile$/m,
+    /^ {6}- run: pnpm test$/m,
+    /^ {6}- run: pnpm check$/m,
+    /^ {10}git -C "\$GITHUB_WORKSPACE" archive HEAD \| tar -xf -$/m,
+    /^ {10}pnpm install --frozen-lockfile --prod$/m,
+    /^ {10}node apps\/server\/src\/main\.ts --self-check$/m,
+    /^ {8}run: node apps\/server\/src\/probe\.ts --snapshot$/m,
+  ]) assert.match(jobs.windows, line);
+  assert.doesNotMatch(jobs.windows, /\|\||; *true|set \+e/);
+  // gate：一定會跑，前面每個 job 都要 success。
+  assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
+  assert.match(jobs.gate, /\.filter\(\(\[,j\]\)=>j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  // pnpm 的指令就是 CI 以為的那幾支。
+  const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts.test, 'node tools/run-tests.mjs');
+  assert.equal(scripts.check, 'node tools/workspace-check.mjs');
+  assert.equal(scripts.typecheck, 'tsc -p tsconfig.json');
+});
+
 test('現在的 repo 通過 --check', () => {
   const result = spawnSync(process.execPath, [TOOL, '--check'], { cwd: REPO, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);

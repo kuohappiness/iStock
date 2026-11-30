@@ -13,6 +13,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # 每個 job 都有時限：被檢查載入的程式卡住時，不用等 GitHub 預設的 6 小時才紅燈。
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +48,7 @@ jobs:
   # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
   history:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +61,7 @@ jobs:
   # 真的 bash、真的 git 對 hook，固定種子；扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
   node22:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,9 +76,11 @@ jobs:
   # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。
   # 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）與 pnpm check，
   # 再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（沒有原本的工作樹）、只裝正式的套件，
-  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查。最後量模擬行情的記憶體（只印數字、不擋）。
+  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
+# 不用套件快取：Windows 的執行機上 pnpm 把套件放在專案那個磁碟的根目錄，不在家目錄；這裡只有幾個套件，每次下載約 1 秒。
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -83,10 +89,6 @@ jobs:
         with:
           persist-credentials: false
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/AppData/Local/pnpm/store
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -97,17 +99,17 @@ jobs:
           mkdir -p "$deploy"
           # Git Bash 的 tar 把 D:\a\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。
           cd "$deploy"
-          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x
+          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -xf -
           pnpm install --frozen-lockfile --prod
           node apps/server/src/main.ts --self-check
-      - name: 量測：模擬行情一般情境一整天的時間與記憶體（不擋）
+      - name: 量測：模擬行情一般情境一整天的時間與記憶體
         run: node apps/server/src/probe.ts --snapshot
-        continue-on-error: true
 
   gate:
     needs: [check, history, node22, windows]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # 前面每個 job 都成功才算過；失敗、取消、被跳過都算紅燈。
       - run: |
