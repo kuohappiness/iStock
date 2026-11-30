@@ -11,6 +11,7 @@
 | `server.mjs` | 探針伺服器：只聽 `127.0.0.1`，提供頁面、推播、cookie、結果的 API、WebSocket 回音、大下載 |
 | `webpush.mjs` | 網頁推播的 VAPID 簽名與內容加密（RFC 8291、8292），只用 `node:crypto` |
 | `websocket.mjs` | 最小的 WebSocket 伺服器端，只做回音 |
+| `prepare.mjs` | 實機那一次的準備：裝固定版本的 Node、pnpm 與套件，只印成功或失敗（兩支工具的輸出帶本機路徑） |
 | `serve.mjs` | 代跑 `tailscale serve`，接上或拿掉 8443 埠的轉送；不轉印 tailscale 的輸出（成功時它會印出完整的私人網址） |
 | `serve-shape.mjs` | 印 `tailscale serve status --json` 的欄位結構（只有名稱與型別） |
 | `page/` | 探針頁、service worker、樣式 |
@@ -25,20 +26,12 @@ dockview-core 從 `apps/web` 裝好的套件讀，和產品同一個版本。npm
 
 ### 準備（AI 在使用者的電腦上做，約 5 分鐘）
 
-下面的指令是 PowerShell；別的 shell 照同一個意思：**輸出不印，只看結束代碼**。裝工具與套件的輸出會帶這台電腦的資料夾路徑（裡面有使用者名稱）。
+前提：這台電腦裝有 Node 18 以上（repo 的檢查也要它），指令從 repo 的根目錄執行。每一步都是單獨一個指令、不靠前一步設的環境變數：AI 的每一次指令都是新的 shell。PowerShell、Git Bash 寫法都一樣。
 
-1. 裝固定版本的 Node 與 pnpm，接進這個視窗的 PATH（`pnpm install` 照 repo 的設定要這兩個版本）：
-
-    ```powershell
-    $bins = node tools/toolchain.mjs install node pnpm 2>$null
-    if ($LASTEXITCODE) { "裝工具失敗（結束代碼 $LASTEXITCODE）" } else { $env:Path = ($bins -join ';') + ';' + $env:Path; '裝好了' }
-    ```
-
-    **做完會看到**：`裝好了`。
-2. 裝套件：`pnpm install --frozen-lockfile *> $null; "結束代碼 $LASTEXITCODE"`。**做完會看到**：`結束代碼 0`。
-3. 開探針（這個視窗留著）：`node tools/probes/device/server.mjs`。**做完會看到**：`[探針] 在 127.0.0.1:8787 等著（dockview-core 8.9.1）`。
-4. 另開一個視窗接上 Tailscale：`node tools/probes/device/serve.mjs on`。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址。**做完會看到**：`接上 8443 埠的轉送：成功`（它會讀回 Tailscale 的設定確認轉送真的在）。逾時或「設定裡沒有這條轉送」，多半是私人網路還沒開 HTTPS（安裝說明第 3 步）。
-5. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`。**做完會看到**：只有欄位名稱與型別的 JSON，網址換成 `<主機:埠>`；貼進規格〈結果〉第 2 段。
+1. 裝固定版本的 Node、pnpm 與套件：`node tools/probes/device/prepare.mjs`。兩支工具的輸出帶這台電腦的資料夾路徑（裡面有使用者名稱），這支會丟掉，只印每一步成功或失敗。**做完會看到**：`pnpm install：完成`。失敗時照它印的那句，請使用者自己在終端機跑 `--show` 看原因，不要把輸出貼給 AI。
+2. 開探針：`node tools/probes/device/server.mjs`（用系統的 Node 就可以；它會一直跑，AI 用背景執行，或請使用者開一個視窗跑）。**做完會看到**：`[探針] 在 127.0.0.1:8787 等著（dockview-core 8.9.1）`。
+3. 接上 Tailscale：`node tools/probes/device/serve.mjs on`。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址。**做完會看到**：`接上 8443 埠的轉送：成功`（它會讀回 Tailscale 的設定確認轉送真的在）。逾時或「設定裡沒有這條轉送」，多半是私人網路還沒開 HTTPS（安裝說明第 3 步）；「找不到 tailscale 指令」而 Tailscale 確定裝了的話，重開一個終端機再試（剛裝好時 PATH 還沒更新）。其他失敗請使用者自己在終端機跑 `tailscale serve --bg --https=8443 http://127.0.0.1:8787` 看原因，不要把輸出貼給 AI。
+4. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`。**做完會看到**：只有欄位名稱與型別的 JSON，網址換成 `<主機:埠>`；貼進規格〈結果〉第 2 段。
 
 ### iPhone（使用者做，約 15 分鐘）
 

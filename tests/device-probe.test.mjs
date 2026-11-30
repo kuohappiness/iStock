@@ -15,6 +15,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { keyLabel, shapeOf } from '../tools/probes/device/serve-shape.mjs';
+import { prepare } from '../tools/probes/device/prepare.mjs';
 import { describeResult, runTailscale, serveArgs } from '../tools/probes/device/serve.mjs';
 import { checkReport, checkSubscription, formatReport, headerNames, hostKind, loadDockview, solidPng, startProbeServer } from '../tools/probes/device/server.mjs';
 import { encryptPayload, generateVapidKeys, sendPush, vapidAuthorization, vapidKeysFromPrivate } from '../tools/probes/device/webpush.mjs';
@@ -428,6 +429,61 @@ process.exit(behavior.exit);
       assert.equal(result.status, 2, args.join(' '));
       assert.match(result.stderr, /^用法/);
     }
+  });
+});
+
+// ── 實機那一次的準備 ────────────────────────────────────────────────────
+
+describe('準備：裝 Node、pnpm 與套件，只印成功或失敗', () => {
+  const HOME = join(tmpdir(), 'made-up-user-home');
+  const fakeInstall = (fail) => (name) => {
+    if (name === fail) throw Object.assign(new Error(`下載 ${HOME} 失敗`), { code: 'ECONNRESET' });
+    return { bin: join(HOME, name, 'bin'), note: `${name} 裝在 ${HOME}` };
+  };
+  const text = (lines) => lines.join('\n');
+
+  test('一個指令做完：pnpm 在 repo 跑、PATH 最前面是剛裝好的兩個資料夾、輸出丟掉；印的字沒有路徑', () => {
+    const calls = [];
+    const run = (command, args, options) => { calls.push({ command, args, options }); return { status: 0 }; };
+    const result = prepare({ installTool: fakeInstall(), run, repo: REPO, env: { Path: 'C:\\made-up', OTHER: '1' } });
+    assert.deepEqual(result, { code: 0, lines: ['Node 與 pnpm：固定的版本裝好了', 'pnpm install：完成'] });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].command, 'pnpm');
+    assert.deepEqual(calls[0].args, ['install', '--frozen-lockfile']);
+    assert.equal(calls[0].options.cwd, REPO);
+    assert.deepEqual(calls[0].options.stdio, ['ignore', 'ignore', 'ignore']);
+    // Windows 的鍵寫成 Path 時沿用，不多一個 PATH。
+    assert.deepEqual(Object.keys(calls[0].options.env).sort(), ['OTHER', 'Path']);
+    assert.equal(calls[0].options.env.Path, [join(HOME, 'node', 'bin'), join(HOME, 'pnpm', 'bin'), 'C:\\made-up'].join(delimiter));
+  });
+
+  test('失敗時只印哪一步與代碼，叫使用者自己查；工具的訊息（帶路徑）不印', () => {
+    const neverRun = () => assert.fail('裝工具失敗時不該跑 pnpm');
+    const broken = prepare({ installTool: fakeInstall('pnpm'), run: neverRun, env: {} });
+    assert.equal(broken.code, 1);
+    assert.match(text(broken.lines), /裝 pnpm 失敗（錯誤代碼 ECONNRESET）.*--show/);
+    assert.equal(text(broken.lines).includes(HOME), false);
+
+    const exit = prepare({ installTool: fakeInstall(), run: () => ({ status: 1 }), env: {} });
+    assert.equal(exit.code, 1);
+    assert.match(text(exit.lines), /pnpm install：以 1 結束/);
+    const missing = prepare({ installTool: fakeInstall(), run: () => ({ error: Object.assign(new Error(`spawn ${HOME}`), { code: 'ENOENT' }) }), env: {} });
+    assert.match(text(missing.lines), /執行不了（錯誤代碼 ENOENT）/);
+    const odd = prepare({ installTool: () => { throw Object.assign(new Error('x'), { code: `bad ${HOME}` }); }, env: {} });
+    assert.match(text(odd.lines), /錯誤代碼 不明/);
+    for (const result of [exit, missing, odd]) assert.equal(text(result.lines).includes(HOME), false);
+  });
+
+  test('--show 讓使用者自己看原因：輸出照原樣交給終端機', () => {
+    const calls = [];
+    prepare({ installTool: fakeInstall(), run: (command, args, options) => { calls.push(options); return { status: 0 }; }, env: {}, show: true });
+    assert.equal(calls[0].stdio, 'inherit');
+  });
+
+  test('指令：不認得的參數 exit 2，什麼都不做', () => {
+    const result = spawnSync(process.execPath, [join(REPO, 'tools/probes/device/prepare.mjs'), '--yes'], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /^用法/);
   });
 });
 
