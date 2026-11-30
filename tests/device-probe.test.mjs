@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -308,17 +308,42 @@ describe('代跑 tailscale serve：不轉印 tailscale 的輸出', () => {
   const temps = [];
   after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
-  /** 在暫存資料夾放一支假的 tailscale：記下參數，印出帶私人網址的字，照 exitCode 結束。 */
-  function fakeTailscale(exitCode) {
-    const dir = mkdtempSync(join(tmpdir(), 'istock-fake-ts-'));
-    temps.push(dir);
-    const argsFile = join(dir, 'args.txt');
-    const url = `https://${TAILNET_HOST}/`;
-    writeFileSync(join(dir, 'tailscale'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\necho 'Available within your tailnet: ${url}'\necho '${url}' >&2\nexit ${exitCode}\n`);
-    chmodSync(join(dir, 'tailscale'), 0o755);
-    const run = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } });
-    return { run, args: () => readFileSync(argsFile, 'utf8').trim().split('\n') };
+  // 假的 tailscale：把 Node 本身放成 tailscale（Windows 是 tailscale.exe），兩個平台都能跑，也驗得到「只寫名稱找得到 .exe」。
+  // `tailscale serve …` 於是變成「node serve …」，執行同一個資料夾裡叫 serve 的小程式：照 behavior.json 回應，
+  // 記下參數，每次都印帶私人網址的字（設定的 JSON 本身也帶）。
+  // Windows 找指令時先找目前的資料夾，POSIX 要接到 PATH 最前面。
+  const FAKE_SERVE = `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const behavior = JSON.parse(fs.readFileSync('behavior.json', 'utf8'));
+fs.appendFileSync('calls.txt', JSON.stringify(args) + '\\n');
+console.error('https://${TAILNET_HOST}/');
+if (args[0] === 'status') {
+  if (behavior.status === null) process.exit(1);
+  console.log(JSON.stringify(behavior.status));
+  process.exit(0);
+}
+console.log('Available within your tailnet: https://${TAILNET_HOST}/');
+process.exit(behavior.exit);
+`;
+  let fakeDir;
+  function fakeTailscale(behavior) {
+    if (!fakeDir) {
+      fakeDir = mkdtempSync(join(tmpdir(), 'istock-fake-ts-'));
+      temps.push(fakeDir);
+      const target = join(fakeDir, process.platform === 'win32' ? 'tailscale.exe' : 'tailscale');
+      try { linkSync(process.execPath, target); } catch { copyFileSync(process.execPath, target); }
+      writeFileSync(join(fakeDir, 'serve'), FAKE_SERVE);
+    }
+    writeFileSync(join(fakeDir, 'behavior.json'), JSON.stringify(behavior));
+    writeFileSync(join(fakeDir, 'calls.txt'), '');
+    const env = process.platform === 'win32' ? process.env : { ...process.env, PATH: `${fakeDir}${delimiter}${process.env.PATH}` };
+    const run = (...args) => spawnSync(process.execPath, [tool, ...args], { cwd: fakeDir, encoding: 'utf8', env });
+    const calls = () => readFileSync(join(fakeDir, 'calls.txt'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    return { run, calls };
   }
+  const forward = (port) => ({ TCP: { 8443: { HTTPS: true } }, Web: { [TAILNET_HOST]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } } });
+  const noLeak = (result) => assert.equal((result.stdout + result.stderr).includes('ts.net'), false, result.stdout + result.stderr);
 
   test('參數：on 轉到本機的探針，off 拿掉 8443 埠', () => {
     assert.deepEqual(serveArgs('on'), ['serve', '--bg', '--https=8443', 'http://127.0.0.1:8787']);
@@ -326,20 +351,53 @@ describe('代跑 tailscale serve：不轉印 tailscale 的輸出', () => {
     assert.deepEqual(serveArgs('off'), ['serve', '--https=8443', 'off']);
   });
 
-  test('成功與失敗都只印自己的一行，tailscale 印的網址不出現', { skip: process.platform === 'win32' && '假的 tailscale 是 sh 腳本' }, () => {
-    const ok = fakeTailscale(0);
-    const on = ok.run('on', '--port', '9000');
+  test('設定裡讀得到轉送才算接上；tailscale 印的網址一個字都不出現', () => {
+    const fake = fakeTailscale({ exit: 0, status: forward(9000) });
+    const on = fake.run('on', '--port', '9000');
     assert.equal(on.status, 0, on.stderr);
-    assert.deepEqual(ok.args(), ['serve', '--bg', '--https=8443', 'http://127.0.0.1:9000']);
+    assert.deepEqual(fake.calls(), [['--bg', '--https=8443', 'http://127.0.0.1:9000'], ['status', '--json']]);
     assert.match(on.stdout, /接上 8443 埠的轉送：成功/);
-    assert.equal((on.stdout + on.stderr).includes('ts.net'), false);
+    noLeak(on);
+  });
 
-    const bad = fakeTailscale(3);
-    const off = bad.run('off');
+  test('tailscale 以 0 結束、設定裡卻沒有這條轉送（HTTPS 還沒開）：回報失敗', () => {
+    for (const status of [{}, forward(9999)]) {
+      const fake = fakeTailscale({ exit: 0, status });
+      const on = fake.run('on');
+      assert.equal(on.status, 1);
+      assert.match(on.stderr, /設定裡沒有這條轉送.*第 3 步/);
+      noLeak(on);
+    }
+  });
+
+  test('讀不回設定、tailscale 以非 0 結束：回報失敗與結束代碼', () => {
+    const unreadable = fakeTailscale({ exit: 0, status: null });
+    const on = unreadable.run('on');
+    assert.equal(on.status, 1);
+    assert.match(on.stderr, /讀不回設定/);
+    noLeak(on);
+    const failing = fakeTailscale({ exit: 3, status: forward(8787) });
+    const again = failing.run('on');
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /以 3 結束/);
+    assert.deepEqual(failing.calls(), [['--bg', '--https=8443', 'http://127.0.0.1:8787']]);
+    noLeak(again);
+  });
+
+  test('off：設定裡沒有 8443 才算拿掉（本來就沒有也算）；還在就回報失敗', () => {
+    for (const exit of [0, 1]) {
+      const gone = fakeTailscale({ exit, status: {} });
+      const off = gone.run('off');
+      assert.equal(off.status, 0, off.stderr);
+      assert.match(off.stdout, /拿掉 8443 埠的轉送：成功/);
+      assert.deepEqual(gone.calls()[0], ['--https=8443', 'off']);
+      noLeak(off);
+    }
+    const still = fakeTailscale({ exit: 0, status: forward(8787) });
+    const off = still.run('off');
     assert.equal(off.status, 1);
-    assert.deepEqual(bad.args(), ['serve', '--https=8443', 'off']);
-    assert.match(off.stderr, /以 3 結束/);
-    assert.equal((off.stdout + off.stderr).includes('ts.net'), false);
+    assert.match(off.stderr, /還在/);
+    noLeak(off);
   });
 
   test('卡住時到時限就停掉，說明要先開 HTTPS；找不到指令時說要先裝', () => {

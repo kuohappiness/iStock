@@ -37,7 +37,7 @@ dockview-core 從 `apps/web` 裝好的套件讀，和產品同一個版本。npm
     **做完會看到**：`裝好了`。
 2. 裝套件：`pnpm install --frozen-lockfile *> $null; "結束代碼 $LASTEXITCODE"`。**做完會看到**：`結束代碼 0`。
 3. 開探針（這個視窗留著）：`node tools/probes/device/server.mjs`。**做完會看到**：`[探針] 在 127.0.0.1:8787 等著（dockview-core 8.9.1）`。
-4. 另開一個視窗接上 Tailscale：`node tools/probes/device/serve.mjs on`。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址。**做完會看到**：`接上 8443 埠的轉送：成功`。逾時的話，多半是私人網路還沒開 HTTPS（安裝說明第 3 步）。
+4. 另開一個視窗接上 Tailscale：`node tools/probes/device/serve.mjs on`。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址。**做完會看到**：`接上 8443 埠的轉送：成功`（它會讀回 Tailscale 的設定確認轉送真的在）。逾時或「設定裡沒有這條轉送」，多半是私人網路還沒開 HTTPS（安裝說明第 3 步）。
 5. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`。**做完會看到**：只有欄位名稱與型別的 JSON，網址換成 `<主機:埠>`；貼進規格〈結果〉第 2 段。
 
 ### iPhone（使用者做，約 15 分鐘）
