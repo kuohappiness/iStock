@@ -111,7 +111,7 @@ try {
     const budget = usage.value.limitBytes * DEFAULT_LIMITS.dailyBytesFraction;
     const scheduled = refreshSlots('SIM', day).length;
     const byBudget = Math.floor(budget / perRefresh);
-    console.log(`全市場快照（模擬行情 ${ids.length} 檔，${Math.ceil(ids.length / SNAPSHOT_BATCH)} 個請求）：一次 ${mb(perRefresh)}；預算 ${mb(budget)} 允許 ${byBudget} 次，排好的 ${scheduled} 次，實際一天 ${Math.min(scheduled, byBudget)} 次`);
+    console.log(`全市場快照（模擬行情 ${ids.length} 檔，${Math.ceil(ids.length / SNAPSHOT_BATCH)} 個請求）：一次 ${mb(perRefresh)}；預算 ${mb(budget)} 允許 ${byBudget} 次，排好的 ${scheduled} 個時段各最多一次，加上開盤前啟動時那一次，一天最多 ${Math.min(scheduled + 1, byBudget)} 次`);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
