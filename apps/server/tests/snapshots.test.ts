@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Book, InstrumentDay, Snapshot, Trade } from '@istock/sdk';
-import { createSnapshotStore } from '../src/core/snapshots.ts';
+import { createSnapshotStore, SNAPSHOT_BATCH } from '../src/core/snapshots.ts';
 import type { Scheduler } from '../src/core/scheduler.ts';
 import { at, DAY, startHarness, tempDir } from './harness.ts';
 
@@ -99,6 +99,41 @@ test('3a-4 刷新時成交與五檔各比各的時間：手上只有五檔比較
   // 之後的即時成交照樣更新。
   s.applyTrade(trade(at('10:36:00'), 10250, 1000, 10000));
   assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10250, volume: 10000 });
+});
+
+test('3a-3 收盤後那一份整份查完才告訴核心（寫日 K）：盤中的時段、查到一半失敗的那一次都不算，備用時段查完了才算', async () => {
+  const ids = Array.from({ length: SNAPSHOT_BATCH + 1 }, (_, i) => `SIM:C${String(i).padStart(4, '0')}`);
+  const scheduler = {
+    lastSnapshotSlot: undefined,
+    async markSnapshotSlot() {},
+    async request(request: { run(): Promise<unknown> }) { return request.run(); },
+  } as unknown as Scheduler;
+  let failSecond = false;
+  let calls = 0;
+  const closings: string[] = [];
+  const s = createSnapshotStore({
+    source: 'test', venue: 'SIM', scheduler, publish() {}, onVersion() {}, onClosing: (d) => { closings.push(d); },
+    adapter: {
+      async snapshots(batch) {
+        calls++;
+        if (failSecond && calls % 2 === 0) return { ok: false, error: { code: 'disconnected', message: 'test' } };
+        return { ok: true, value: (batch ?? []).map((instrument): Snapshot => ({
+          type: 'snapshot', v: 0, instrument, source: 'test', ts: at('13:30:00'), tradingDay: DAY, referencePrice: 10000,
+          last: 10100, open: 10000, high: 10200, low: 9900, volume: 1000,
+        })) };
+      },
+    },
+  });
+  s.reset(DAY, []);
+  s.setInstruments(ids);
+  assert.equal(await s.refresh(at('13:06:00')), ids.length);
+  assert.deepEqual(closings, [], '盤中的時段不算');
+  failSecond = true;
+  assert.equal(await s.refresh(at('13:46:00')), SNAPSHOT_BATCH, '第二批失敗');
+  assert.deepEqual(closings, [], '查到一半失敗的不算');
+  failSecond = false;
+  assert.equal(await s.refresh(at('14:16:00')), ids.length);
+  assert.deepEqual(closings, [DAY], '14:15 的備用時段整份查完');
 });
 
 test('3a-4 一檔的快照推給裝置每秒最多 4 次：2 秒裡來了 200 筆成交，快照最多推 9 次', async (t) => {

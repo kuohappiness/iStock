@@ -164,19 +164,17 @@ test('3a-4 重開之後才開始看的那一檔：開盤價、最高最低用存
   await again.stop();
 });
 
-test('3-12 換日：來源的參考價還是空的那一份不存（重開時再查）；前一天的日 K 讀取失敗剛好跨過換日，新的一天照樣寫日 K', async (t) => {
-  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
-  const id = h.sim.market.instruments[8]!.id;
-  h.core.setDemand('d1', 'viewing', [id]);
+test('3-12 換日：來源的參考價還是空的那一份不存（重開時再查）；兩天各用自己收盤後那一份寫日 K', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  const inst = h.sim.market.instruments[8]!;
   await h.settle();
-  await h.advance(at('13:59:50'), 10_000_000);
-  // 收盤後合日 K 時讀 1 分 K：這一次一直不回，到換日之後才失敗。
-  const readBars = h.storage.readBars.bind(h.storage);
-  let fail: ((error: Error) => void) | undefined;
-  h.storage.readBars = (q) => (q.interval === '1m' && !fail ? new Promise((_, reject) => { fail = reject; }) : readBars(q));
-  await h.advance(at('14:01:00'), 1_000_000);
-  // 合日 K 之前先等寫入的背景執行緒寫完（真的時間）：等到讀取送出來。
-  assert.ok(await h.waitFor(async () => fail !== undefined), '合日 K 的讀取在等');
+  const daily = async (day: string) => {
+    await h.storage.flush();
+    const from = at('00:00:00', day);
+    return (await h.storage.readBars({ instrument: inst.id, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars;
+  };
+  await h.advance(at('13:46:00'), 10_000_000);
+  assert.ok(await h.waitFor(async () => (await daily(DAY)).length === 1), '第一天寫了日 K');
   // 隔天早上來源還沒換成新的一天的參考價。
   const instruments = h.sim.instruments.bind(h.sim);
   h.sim.instruments = async () => { const r = await instruments(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
@@ -184,11 +182,13 @@ test('3-12 換日：來源的參考價還是空的那一份不存（重開時再
   await h.settle();
   assert.equal(h.core.tradingDay, '2026-12-02');
   assert.equal(await h.storage.loadInstruments('2026-12-02'), undefined, '參考價是空的不存');
-  fail!(new Error('read failed'));
-  h.storage.readBars = readBars;
-  await h.advance(at('14:01:00', '2026-12-02'), 60_000_000);
-  const from = at('00:00:00', '2026-12-02');
-  assert.ok(await h.waitFor(async () => (await h.storage.readBars({ instrument: id, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars.length === 1), '新的一天寫了日 K');
+  assert.deepEqual(await daily('2026-12-02'), [], '新的一天收盤前沒有日 K');
+  await h.advance(at('13:46:00', '2026-12-02'), 60_000_000);
+  assert.ok(await h.waitFor(async () => (await daily('2026-12-02')).length === 1), '新的一天寫了日 K');
+  const second = (await daily('2026-12-02'))[0]!;
+  const minutes = h.sim.market.minuteBars(inst, '2026-12-02');
+  assert.deepEqual({ close: second.close, volume: second.volume }, { close: minutes.at(-1)!.close, volume: minutes.reduce((sum, m) => sum + m.volume, 0) });
+  assert.equal((await daily(DAY)).length, 1, '第一天的還在');
   await h.stop();
 });
 

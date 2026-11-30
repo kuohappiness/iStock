@@ -15,6 +15,8 @@
 // - 查到一半沒查完（來源回失敗、逾時、預算不夠、正常關機）：帳退回上一個時段，重開時同一個時段再查；這一次執行裡不馬上重查
 //   （等下一個時段）。被強制結束時退不回去，那個時段算查過了（服務一直重啟也不會一直重查）。
 //   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45 各再試一次（拿到了就不用），不然要等到隔天開盤前。
+// - 收盤後那一份（收盤後的時段或備用的時段）整份查完時告訴核心（onClosing）：核心用它寫當天的日 K（3a 第 3 點）。
+//   沒查完的那一次不算（一部分是收盤後的、一部分還是盤中的，合不出整天）。
 import { localToMicros } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
@@ -52,6 +54,8 @@ export interface SnapshotStoreOptions {
   onVersion(version: number): void;
   /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
   persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
+  /** 收盤後那一份（收盤後的時段或備用的時段）整份查完了：手上的就是這一天收盤的價量。 */
+  onClosing?(tradingDay: TradingDay): void;
   log?: Logger | undefined;
 }
 
@@ -187,6 +191,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         if (day !== undefined && options.persist) {
           await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
         }
+        // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
+        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) options.onClosing?.(day);
       }
       return count;
     })().finally(() => { running = undefined; });

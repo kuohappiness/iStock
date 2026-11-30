@@ -5,7 +5,10 @@
 // - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
-import { AFTER_CLOSE_LIMIT, localParts, localToMicros, mergeBars } from '@istock/model';
+// - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15、14:45）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
+//   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
+//   換日之後那一份就沒了，前一天沒寫進去的缺口留著。查完之後、寫進去之前被強制結束的那一天沒有日 K（重開不再查）。
+import { AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId } from '@istock/model';
 import type { Adapter, Bar, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
 import type { BarSynthesizer, GapRange } from './bars.ts';
@@ -22,7 +25,7 @@ import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
-import type { GapRecord } from '../storage/market-db.ts';
+import type { BarRow, GapRecord } from '../storage/market-db.ts';
 
 /** 自選股的需求用這個名字記（整份清單一份，不分裝置）。 */
 const WATCHLIST_DEVICE = 'watchlist';
@@ -34,6 +37,10 @@ const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
 const AFTER_CLOSE_TRIES = 2;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
 const HISTORY_BYTES = 270 * 250;
+/** 💡 日 K 每批幾根（每批等寫完再排下一批）。 */
+const DAILY_BATCH = 1_000;
+/** 日 K 連續幾輪一根都沒寫進去就不再試（缺口留著）。 */
+const DAILY_TRIES = 3;
 /** 💡 快照推給裝置，每檔每秒最多 4 次。 */
 const SNAPSHOT_FLUSH_MICROS = 250_000;
 /** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
@@ -131,9 +138,11 @@ export function createCore(options: CoreOptions): Core {
   const backfilling = new Set<InstrumentId>();
   const retryAt = new Map<InstrumentId, Micros>();
   const noIntraday = new Set<InstrumentId>();
-  /** 今天的日 K 已經寫了、正在合的。 */
-  const dailyWritten = new Set<InstrumentId>();
-  const dailyWriting = new Set<InstrumentId>();
+  /** 日 K：收盤後那一份拿到了的交易日、還沒寫進去的那幾檔、正在寫的那一輪、連續幾輪一根都沒寫進去。 */
+  let closingDay: TradingDay | undefined;
+  const dailyTodo = new Set<InstrumentId>();
+  let dailyRunning: Promise<void> | undefined;
+  let dailyStalls = 0;
   /** 收盤後真的查過幾次歷史 K。 */
   const afterCloseTries = new Map<InstrumentId, number>();
   /** 正在看的（任何一台裝置）。 */
@@ -157,18 +166,16 @@ export function createCore(options: CoreOptions): Core {
       onGap(gap) { storage.recordGaps([toGapRecord(gap, 'handoff')]); },
       onGapResolved(gap) {
         storage.resolveGaps([toGapRecord(gap, 'handoff'), toGapRecord(gap, 'queue')]);
-        // 補好了之後日 K 重寫（例如寫好日 K 之後才發現丟掉的那一段）。
-        dailyWritten.delete(gap.instrument);
       },
     },
   });
 
   // 寫入的佇列滿了丟掉的那幾分鐘：和交接的缺口一樣用歷史 K 補。
-  // 日 K 是從資料庫裡整天的 1 分 K 合出來的：丟掉了就再合、再寫一次（寫的時候把日 K 的缺口標成補好）。
+  // 丟掉的日 K：從收盤後那一份重寫（寫進去時把日 K 的缺口標成補好）；換日之後就沒有那一份了，缺口留著。
   storage.onDropped((gaps) => {
     for (const gap of gaps) {
       if (gap.interval === '1m') bars.addPending(gap);
-      else if (gap.interval === '1d') dailyWritten.delete(gap.instrument);
+      else if (gap.interval === '1d' && gap.tradingDay === closingDay) dailyTodo.add(gap.instrument);
     }
   });
 
@@ -239,6 +246,13 @@ export function createCore(options: CoreOptions): Core {
     get scheduler() { return scheduler!; },
     publish: (snapshot) => bus.publish(snapshot),
     persist: (day, list) => storage.saveSnapshots(day, list),
+    onClosing(day) {
+      if (day !== tradingDay) return;
+      closingDay = day;
+      dailyStalls = 0;
+      for (const snapshot of snapshots.all()) if (snapshot.tradingDay === day && snapshot.volume > 0) dailyTodo.add(snapshot.instrument);
+      writeDaily();
+    },
     onVersion(version) {
       if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
       bus.broadcast('snapshot.version', { version });
@@ -294,7 +308,9 @@ export function createCore(options: CoreOptions): Core {
     backfilling.clear();
     retryAt.clear();
     noIntraday.clear();
-    dailyWritten.clear();
+    closingDay = undefined;
+    dailyTodo.clear();
+    dailyStalls = 0;
     afterCloseTries.clear();
     marketSeen = false;
     if (scheduler) await scheduler.newTradingDay(day);
@@ -386,39 +402,54 @@ export function createCore(options: CoreOptions): Core {
     }
   };
 
+  /** 收盤後那一份裡這一檔的日 K：當天沒有成交（或開高低收缺一樣）的不寫。 */
+  const dailyBar = (instrument: InstrumentId, day: TradingDay): Bar | undefined => {
+    const s = snapshots.get(instrument);
+    if (!s || s.tradingDay !== day || s.volume <= 0) return undefined;
+    if (s.open === undefined || s.high === undefined || s.low === undefined || s.last === undefined) return undefined;
+    const bar: Bar = {
+      type: 'bar', v: 0, instrument, source: 'core', ts: s.ts, interval: '1d',
+      start: localToMicros(parseInstrumentId(instrument).venue, day), tradingDay: day,
+      open: s.open, high: s.high, low: s.low, close: s.last, volume: s.volume, final: true,
+    };
+    if (s.turnover !== undefined) bar.turnover = s.turnover;
+    return bar;
+  };
+
   /**
-   * 收盤之後，整天的 1 分 K 都齊了的那幾檔寫一根日 K：收盤時缺的那一段都記成缺口了（bars.closed），缺口都補好了（沒有 pending），
-   * 才從資料庫讀整天的 1 分 K 合（重開之前寫進去的也算）。補不齊的那幾檔今天不寫（留給 30 天的回補）。
+   * 把還沒寫進去的日 K 寫進去（同時只有一輪）：💡 每 1,000 根一批，每批等寫完再排下一批（全市場的不會一次塞滿寫入的佇列）。
+   * 被丟掉的那幾根會回到 dailyTodo，下一個 tick 再寫一輪。
    */
-  const writeDailyBars = (now: Micros) => {
-    if (tradingDay === undefined || now < sessionAt(tradingDay, AFTER_CLOSE_LIMIT) + grace) return;
-    const day = tradingDay;
-    for (const instrument of bars.instruments()) {
-      if (dailyWritten.has(instrument) || dailyWriting.has(instrument) || backfilling.has(instrument)) continue;
-      if (!bars.closed(instrument) || bars.pending(instrument)) continue;
-      dailyWriting.add(instrument);
-      void (async () => {
-        // 補上的 1 分 K 先寫進去，再讀整天的。
+  const writeDaily = () => {
+    if (dailyRunning || !dailyTodo.size || closingDay === undefined || stopped) return;
+    const day = closingDay;
+    dailyRunning = (async () => {
+      const list = [...dailyTodo].sort();
+      dailyTodo.clear();
+      let written = 0;
+      for (let i = 0; i < list.length; i += DAILY_BATCH) {
+        if (stopped || closingDay !== day) return;
+        const rows: BarRow[] = [];
+        for (const instrument of list.slice(i, i + DAILY_BATCH)) {
+          const bar = dailyBar(instrument, day);
+          if (bar) rows.push({ table: 'bar', bar });
+        }
+        storage.enqueueBars(rows);
+        // 排進去的那幾根（丟掉的已經回到 dailyTodo）：之前丟掉時記的日 K 缺口，跟著這一批標成補好。
+        const kept = rows.filter(({ bar }) => !dailyTodo.has(bar.instrument));
+        storage.resolveGaps(kept.map(({ bar }) => ({ instrument: bar.instrument, interval: '1d', tradingDay: day, from: bar.start, to: bar.start, reason: 'queue' })));
+        for (const { bar } of kept) bus.publish(bar);
+        written += kept.length;
         await storage.flush();
-        const from = localToMicros(venue, day);
-        const { bars: minutes, truncated } = await storage.readBars({ instrument, interval: '1m', from, to: from + 24 * 3600 * 1_000_000 });
-        // 讀的這段時間又多了要補的，或換日了：下一次再合。
-        if (tradingDay !== day || bars.pending(instrument) || truncated) return;
-        dailyWritten.add(instrument);
-        const [daily] = mergeBars(minutes, '1d');
-        if (!daily) return;
-        const bar: Bar = { ...daily, source: 'core', final: true };
-        if (minutes.some((b) => b.incomplete)) bar.incomplete = true;
-        storage.enqueueBars([{ table: 'bar', bar }]);
-        // 之前丟掉的那一根（日 K 的缺口）這次寫進去了。
-        storage.resolveGaps([{ instrument, interval: '1d', tradingDay: day, from: bar.start, to: bar.start, reason: 'queue' }]);
-        bus.publish(bar);
-      })().catch((error: unknown) => {
-        // 讀不到：今天不再試（不然每次 tick 都再試一次），留給 30 天的回補。換日了就不記（新的一天照樣寫）。
-        if (tradingDay === day) dailyWritten.add(instrument);
-        log?.error('core.daily-failed', error, { instrument });
-      }).finally(() => dailyWriting.delete(instrument));
-    }
+      }
+      // 寫入失敗（試 3 次）丟掉的也回到 dailyTodo 了：這一輪一根都沒寫進去就算一次，連續 DAILY_TRIES 次就不再試。
+      dailyStalls = list.some((instrument) => !dailyTodo.has(instrument)) ? 0 : dailyStalls + 1;
+      if (dailyStalls >= DAILY_TRIES) {
+        log?.warn('core.daily-gave-up', { instruments: dailyTodo.size });
+        dailyTodo.clear();
+      }
+      log?.info('core.daily-written', { bars: written, left: dailyTodo.size });
+    })().catch((error: unknown) => log?.error('core.daily-failed', error)).finally(() => { dailyRunning = undefined; });
   };
 
   const updateMarketState = (now: Micros) => {
@@ -450,7 +481,7 @@ export function createCore(options: CoreOptions): Core {
     const system = systemNow();
     if (system - lastSnapshotFlush >= SNAPSHOT_FLUSH_MICROS) { snapshots.flush(); lastSnapshotFlush = system; }
     backfill(now);
-    writeDailyBars(now);
+    writeDaily();
     updateMarketState(now);
   };
 
@@ -510,7 +541,9 @@ export function createCore(options: CoreOptions): Core {
       // 排程器先停：排著的與之後進來的查詢都回失敗，刷新到一半的快照與換日就不再等新的查詢。
       scheduler?.stop();
       // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
-      const waits: [string, () => Promise<unknown> | undefined][] = [['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['subscriptions', () => subscriptions.stop()]];
+      const waits: [string, () => Promise<unknown> | undefined][] = [
+        ['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['daily', () => dailyRunning], ['subscriptions', () => subscriptions.stop()],
+      ];
       for (const [what, start] of waits) {
         const promise = start();
         if (promise && !(await waitAtMost(promise, STOP_WAIT_MS))) log?.warn('core.stop-timeout', { what });

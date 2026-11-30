@@ -1,5 +1,5 @@
-// 日 K（docs/tasks/skeleton.md 3a 第 3 點、第 6 點）：整天的 1 分 K 都齊了才合，盤中只看了一段、伺服器重開過的都一樣。
-// 預期值是模擬行情自己的整天 1 分 K（不經過核心）在這裡逐根加起來，加上一組寫死的數字。
+// 日 K（docs/tasks/skeleton.md 3a 第 3 點、第 6 點）：收盤後那一份全市場快照（13:45，沒拿到時 14:15、14:45）查完，
+// 當天有成交的每一檔寫一根，不查歷史 K。預期值是模擬行情自己的整天 1 分 K（不經過核心）在這裡逐根加起來，加上一組寫死的數字。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
@@ -30,7 +30,7 @@ async function storedDaily(h: Harness, instrument: string): Promise<Bar[]> {
   return (await h.storage.readBars({ instrument, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars;
 }
 
-/** 回補與日 K 都在背景做（回補回來之後的 tick 才合日 K）：等日 K 寫進資料庫。 */
+/** 日 K 在背景寫：等寫進資料庫。 */
 async function waitDaily(h: Harness, instrument: string): Promise<Bar[]> {
   await h.waitFor(async () => (await storedDaily(h, instrument)).length > 0);
   return storedDaily(h, instrument);
@@ -38,77 +38,99 @@ async function waitDaily(h: Harness, instrument: string): Promise<Bar[]> {
 
 const pick = (b: Bar) => ({ open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, turnover: b.turnover });
 
-test('日 K：只在 09:00～10:00 看過的那一檔，收盤前不寫；收盤後把缺的那一段補齊才寫，和整天的一樣', async (t) => {
+/** 這一天有成交的那幾檔（模擬行情自己的 1 分 K，不經過核心）。 */
+const tradedIndexes = (h: Harness) => h.sim.market.instruments.flatMap((inst, index) => (h.sim.market.minuteBars(inst, DAY).length ? [index] : []));
+
+/** 每一檔存了的日 K。 */
+async function allDaily(h: Harness): Promise<Bar[]> {
+  const out: Bar[] = [];
+  for (const inst of h.sim.market.instruments) out.push(...await storedDaily(h, inst.id));
+  return out;
+}
+
+/** 收盤後的刷新先失敗 times 次（之後照常）。 */
+function failSnapshots(h: Harness, times: number) {
+  const real = h.sim.snapshots.bind(h.sim);
+  let left = times;
+  h.sim.snapshots = async (ids) => (left-- > 0 ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(ids));
+}
+
+test('日 K：收盤後那一份快照查完，當天有成交的每一檔都寫一根（沒訂過、沒看過的也有），和整天的 1 分 K 加起來一樣；13:45 之前不寫、不查歷史 K', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
-  const index = 8;
-  const id = h.sim.market.instruments[index]!.id;
-  h.core.setDemand('d1', 'viewing', [id]);
   await h.settle();
-  await h.advance(at('10:00:00'), 5_000_000);
-  h.core.setDemand('d1', 'viewing', []);
-  await h.advance(at('13:59:00'), 10_000_000);
+  const id = h.sim.market.instruments[8]!.id;
+  await h.advance(at('13:44:50'), 10_000_000);
   await h.settle();
-  assert.deepEqual(await storedDaily(h, id), [], '收盤前不寫');
-  await h.advance(at('14:10:00'), 5_000_000);
-  await h.settle();
+  assert.deepEqual(await allDaily(h), [], '13:45 之前不寫');
+  await h.advance(at('13:46:00'), 5_000_000);
   const daily = await waitDaily(h, id);
   assert.equal(daily.length, 1);
-  assert.deepEqual(pick(daily[0]!), expectedDaily(h, index));
-  // 寫死的數字（模擬行情的種子固定）：和只用 09:00～10:00 合出來的不一樣。
+  assert.deepEqual(pick(daily[0]!), expectedDaily(h, 8));
+  // 寫死的數字（模擬行情的種子固定）。
   assert.deepEqual(pick(daily[0]!), DAILY_8);
-  const morning = h.sim.market.minuteBars(h.sim.market.instruments[index]!, DAY).filter((m) => m.start < at('10:00:00'));
-  assert.notEqual(morning.reduce((sum, m) => sum + m.volume, 0), DAILY_8.volume);
+  assert.equal(daily[0]!.final, true);
   assert.equal(daily[0]!.incomplete, undefined);
-  assert.deepEqual((await h.storage.openGaps()).filter((g) => g.instrument === id), [], '缺口都補好了');
+  const traded = tradedIndexes(h);
+  assert.ok(traded.length > 30, '模擬行情大部分的商品這一天有成交');
+  for (const [index, inst] of h.sim.market.instruments.entries()) {
+    assert.deepEqual((await storedDaily(h, inst.id)).map(pick), traded.includes(index) ? [expectedDaily(h, index)] : [], inst.id);
+  }
+  assert.equal(h.adapterCalls.filter((c) => c.kind === 'history').length, 0, '日 K 不查歷史 K');
   await h.stop();
 });
 
-test('日 K：伺服器在盤中重開、之後沒再看那一檔：收盤後補齊，重開之前寫進去的也算進去', async (t) => {
-  const dir = tempDir(t);
-  const index = 8;
-  const first = await startHarness({ dir, start: at('08:55:00') });
-  const id = first.sim.market.instruments[index]!.id;
-  first.core.setDemand('d1', 'viewing', [id]);
-  await first.settle();
-  await first.advance(at('11:00:00'), 5_000_000);
-  await first.settle();
-  await first.stop();
+test('日 K：收盤後那一份沒查完時不寫（不用盤中的那一份），14:15 的備用時段拿到了才寫；三個時段都沒拿到，當天沒有日 K', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const id = h.sim.market.instruments[8]!.id;
+  failSnapshots(h, 1);
+  await h.advance(at('13:50:00'), 10_000_000);
+  await h.settle();
+  assert.deepEqual(await allDaily(h), [], '13:45 沒拿到：不用啟動時（算在 13:05 的時段）那一份寫');
+  await h.advance(at('14:16:00'), 10_000_000);
+  const daily = await waitDaily(h, id);
+  assert.deepEqual(pick(daily[0]!), expectedDaily(h, 8));
+  assert.equal((await allDaily(h)).length, tradedIndexes(h).length);
+  await h.stop();
 
-  const again = await startHarness({ dir, start: at('11:00:30') });
-  await again.settle();
-  await again.advance(at('14:10:00'), 10_000_000);
-  await again.settle();
-  const daily = await waitDaily(again, id);
-  assert.equal(daily.length, 1);
-  assert.deepEqual(pick(daily[0]!), expectedDaily(again, index));
-  await again.stop();
+  const never = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await never.settle();
+  failSnapshots(never, Infinity);
+  await never.advance(at('15:00:00'), 10_000_000);
+  await never.settle();
+  assert.deepEqual(await allDaily(never), [], '收盤後那一份都沒拿到：不寫');
+  await never.stop();
 });
 
-test('日 K：資料庫裡有不完整的 1 分 K 時標成不完整；寫好之後才補好的那一分鐘讓日 K 重寫', async (t) => {
-  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
-  const index = 8;
-  const inst = h.sim.market.instruments[index]!;
-  h.core.setDemand('d1', 'viewing', [inst.id]);
+test('日 K：寫的時候佇列滿了丟掉的那幾根記成缺口，從收盤後那一份重寫，日 K 的缺口都標成補好', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), storage: { maxQueue: 5 } });
   await h.settle();
-  await h.advance(at('13:59:00'), 10_000_000);
+  await h.advance(at('13:46:00'), 10_000_000);
+  const traded = tradedIndexes(h);
+  assert.ok(await h.waitFor(async () => (await allDaily(h)).length === traded.length), '每一檔都寫進去了');
+  assert.ok(h.storage.stats().dropped > 0, '寫的時候有丟掉過');
+  for (const index of traded) assert.deepEqual((await storedDaily(h, h.sim.market.instruments[index]!.id)).map(pick), [expectedDaily(h, index)]);
+  assert.deepEqual((await h.storage.openGaps()).filter((g) => g.interval === '1d'), [], '日 K 的缺口都標成補好');
+  await h.stop();
+});
+
+test('日 K：一直寫不進去（每一根都被丟掉）：連續 3 輪之後不再試、記一行，日 K 的缺口留著', async (t) => {
+  const events: string[] = [];
+  const note = (event: string) => { events.push(event); };
+  const log = { info: note, warn: note, error: note, flush: async () => {}, close: async () => {} };
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), storage: { maxQueue: 0 }, core: { log } });
   await h.settle();
-  // 10:30 那一根在資料庫裡是錯的、標了不完整（像寫進去之後才知道少了成交）。
-  const minute = h.sim.market.minuteBars(inst, DAY).find((m) => m.start === at('10:30:00'))!;
-  h.storage.enqueueBars([{ table: 'bar', bar: { ...minute, source: 'core', final: true, volume: minute.volume + 1000, incomplete: true } }]);
-  await h.storage.flush();
-  await h.advance(at('14:05:00'), 5_000_000);
+  await h.advance(at('13:46:00'), 10_000_000);
+  assert.ok(await h.waitFor(async () => events.includes('core.daily-gave-up')), '不再試');
+  const passes = events.filter((e) => e === 'core.daily-written').length;
+  assert.equal(passes, 3, '試了 3 輪');
+  await h.advance(at('13:50:00'), 1_000_000);
   await h.settle();
-  const expected = expectedDaily(h, index);
-  const first = await waitDaily(h, inst.id);
-  assert.equal(first[0]!.volume, expected.volume + 1000);
-  assert.equal(first[0]!.incomplete, true, '合進了不完整的 1 分 K：日 K 標成不完整');
-  // 之後才知道那一分鐘要補：補好之後日 K 重寫。
-  h.core.bars.addPending({ instrument: inst.id, tradingDay: DAY, from: minute.start, to: minute.start });
-  await h.advance(at('14:10:00'), 5_000_000);
-  await h.waitFor(async () => (await storedDaily(h, inst.id))[0]?.volume === expected.volume);
-  const again = await storedDaily(h, inst.id);
-  assert.deepEqual(pick(again[0]!), expected);
-  assert.equal(again[0]!.incomplete, undefined);
+  assert.equal(events.filter((e) => e === 'core.daily-written').length, passes, '之後不再每個 tick 試一輪');
+  assert.equal(events.filter((e) => e === 'core.daily-gave-up').length, 1);
+  assert.deepEqual(await allDaily(h), []);
+  const open = new Set((await h.storage.openGaps()).filter((g) => g.interval === '1d').map((g) => g.instrument));
+  assert.equal(open.size, tradedIndexes(h).length, '每一檔的日 K 缺口都留著');
   await h.stop();
 });
 
