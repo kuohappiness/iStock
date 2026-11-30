@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { keyLabel, shapeOf } from '../tools/probes/device/serve-shape.mjs';
 import { prepare } from '../tools/probes/device/prepare.mjs';
 import { describeResult, runTailscale, serveArgs } from '../tools/probes/device/serve.mjs';
-import { checkReport, checkSubscription, formatReport, headerNames, hostKind, loadDockview, solidPng, startProbeServer } from '../tools/probes/device/server.mjs';
+import { checkReport, checkSubscription, errorCode, formatReport, headerNames, hostKind, loadDockview, solidPng, startProbeServer } from '../tools/probes/device/server.mjs';
 import { encryptPayload, generateVapidKeys, sendPush, vapidAuthorization, vapidKeysFromPrivate } from '../tools/probes/device/webpush.mjs';
 import { acceptValue, frame, MAX_MESSAGE, parseFrame } from '../tools/probes/device/websocket.mjs';
 
@@ -153,7 +153,10 @@ describe('網頁推播的加密與簽名', () => {
     notPoint[64] ^= 1;
     const notUncompressed = Buffer.from(b(RFC.uaPublic));
     notUncompressed[0] = 5;
-    for (const key of [notPoint, notUncompressed]) {
+    // 0x06、0x07 開頭的混合寫法：OpenSSL 認得、Web Push 不用（RFC 8291 要未壓縮的 0x04）。
+    const hybrid = Buffer.from(b(RFC.uaPublic));
+    hybrid[0] = 6 + (hybrid[64] & 1);
+    for (const key of [notPoint, notUncompressed, hybrid]) {
       assert.equal(checkSubscription({ ...good, keys: { ...good.keys, p256dh: key.toString('base64url') } }), undefined);
     }
     assert.equal(checkSubscription({ ...good, keys: { p256dh: 1, auth: 2 } }), undefined);
@@ -211,6 +214,14 @@ describe('log 只印分類與名稱', () => {
     assert.deepEqual(headerNames({
       host: 'x', 'tailscale-user-login': LOGIN, 'x-forwarded-for': 'x', 'x_odd name': '1', 'please-run-this-command': '1', 'made-up-laptop': '1',
     }), { names: ['host', 'tailscale-user-login', 'x-forwarded-for'], odd: 3 });
+  });
+
+  test('印進 log 的錯誤代碼只有固定的大寫代碼或類別名稱', () => {
+    assert.equal(errorCode(Object.assign(new Error('x'), { code: 'EADDRINUSE' })), 'EADDRINUSE');
+    assert.equal(errorCode(new TypeError('C:\\made-up\\path')), 'TypeError');
+    assert.equal(errorCode(Object.assign(new Error('x'), { code: 'made up /home/someone' })), 'Error');
+    assert.equal(errorCode({ code: 'x y', name: 'a b' }), '不明');
+    assert.equal(errorCode(undefined), '不明');
   });
 
   test('結果的檢查：開頭不對或多一個欄位整份不收；一段不對只丟那一段，並指出欄位', () => {
@@ -764,7 +775,7 @@ describe('探針伺服器', () => {
 
   test('HTTP：Host 不是本機或 Tailscale 的網址、別的網站送來的 API 請求，都擋下；頁面的導覽照常', async () => {
     const lines = await withProbe({}, async (probe) => {
-      assert.equal((await request(probe.port, { path: '/api/cookie/see?side=app', headers: { host: 'rebind.example' } })).status, 403);
+      assert.equal((await request(probe.port, { path: '/api/cookie/see?side=app', headers: { host: 'rebind.example', 'x-forwarded-made-up-words': '1' } })).status, 403);
       for (const site of ['cross-site', 'same-site']) {
         assert.equal((await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=app', headers: { 'Sec-Fetch-Site': site } })).status, 403, site);
       }
@@ -775,6 +786,8 @@ describe('探針伺服器', () => {
     assert.match(text, /擋下：Host 不是本機也不是 Tailscale 的網址/);
     assert.match(text, /擋下：別的網站送來的 API 請求/);
     assert.equal(lines.some((line) => line.startsWith('cookie：')), false, '被擋的請求不該留下 cookie 的紀錄');
+    // Host 不對的請求不統計標頭：名稱也是對方決定的字。
+    assert.equal(text.includes('made-up-words'), false, text);
   });
 
   test('指令：不認得的參數 exit 2；埠不對時只印自己的訊息', () => {

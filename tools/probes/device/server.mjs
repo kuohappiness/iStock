@@ -150,6 +150,13 @@ export function headerNames(headers) {
 }
 
 /** 探針只接受從本機或 Tailscale 的網址來的請求（擋 DNS rebinding 這種借別的網域連進來的網頁）。 */
+/** 印進 log 的錯誤代碼：只印 Node 那種固定的大寫代碼或錯誤的類別名稱，別的寫成「不明」（自訂的代碼可能帶任意文字）。 */
+export const errorCode = (error) => {
+  if (typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code)) return error.code;
+  if (typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name)) return error.name;
+  return '不明';
+};
+
 const allowedHost = (host) => /^(?:本機|Tailscale)/.test(hostKind(host));
 
 function census(seen, log, kind, req) {
@@ -336,7 +343,9 @@ export function checkSubscription(subscription, services = PUSH_SERVICES) {
   if (!service) return undefined;
   const { p256dh, auth } = subscription.keys ?? {};
   if (typeof p256dh !== 'string' || typeof auth !== 'string' || !/^[A-Za-z0-9_-]+=*$/.test(p256dh + auth)) return undefined;
-  if (Buffer.from(p256dh, 'base64url').length !== 65 || Buffer.from(auth, 'base64url').length !== 16) return undefined;
+  const point = Buffer.from(p256dh, 'base64url');
+  // 只收未壓縮的點（0x04 開頭，RFC 8291）；0x06、0x07 的混合寫法 OpenSSL 也認得，留到加密時才失敗。
+  if (point.length !== 65 || point[0] !== 4 || Buffer.from(auth, 'base64url').length !== 16) return undefined;
   try {
     const probe = createECDH('prime256v1');
     probe.generateKeys();
@@ -449,7 +458,6 @@ export async function startProbeServer({
   async function handle(req, res) {
     const url = new URL(req.url, 'http://probe.invalid');
     const kind = url.pathname.startsWith('/api/') ? 'API' : '頁面與檔案';
-    census(seen, log, kind, req);
     if ('tailscale-funnel-request' in req.headers) {
       log('擋下：經 Funnel 從網際網路進來的請求');
       return json(res, 403, { error: 'funnel' });
@@ -458,6 +466,8 @@ export async function startProbeServer({
       log('擋下：Host 不是本機也不是 Tailscale 的網址');
       return json(res, 403, { error: 'host' });
     }
+    // 過了 Funnel 與 Host 兩道才統計標頭：標頭的名稱也是對方決定的字。
+    census(seen, log, kind, req);
     // 探針頁自己的請求都是同源；別的網站的網頁送來的 API 請求一律擋。
     if (kind === 'API' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) {
       log('擋下：別的網站送來的 API 請求');
@@ -542,7 +552,7 @@ export async function startProbeServer({
   const server = http.createServer((req, res) => {
     handle(req, res).catch((error) => {
       const status = error?.status ?? 500;
-      if (status === 500) log(`處理請求時出錯（${error?.code ?? error?.name ?? '不明'}）`);
+      if (status === 500) log(`處理請求時出錯（${errorCode(error)}）`);
       if (res.headersSent) return res.destroy();
       if (status === 413) res.once('finish', () => req.destroy());
       json(res, status, { error: status }, status === 413 ? { Connection: 'close' } : {});
@@ -552,7 +562,6 @@ export async function startProbeServer({
   server.on('upgrade', (req, socket) => {
     // 先接 socket 的錯誤：被拒絕的升級、對方重設連線，都不能讓整支停掉。
     socket.on('error', () => socket.destroy());
-    census(seen, log, 'WebSocket', req);
     let pathname;
     try {
       pathname = new URL(req.url, 'http://probe.invalid').pathname;
@@ -566,6 +575,7 @@ export async function startProbeServer({
     };
     if ('tailscale-funnel-request' in req.headers) return refuse('WebSocket：擋下經 Funnel 從網際網路進來的升級');
     if (!allowedHost(req.headers.host)) return refuse('WebSocket：擋下，Host 不是本機也不是 Tailscale 的網址');
+    census(seen, log, 'WebSocket', req);
     if (pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket'
       || req.headers['sec-websocket-version'] !== '13' || typeof key !== 'string' || Buffer.from(key, 'base64').length !== 16) {
       return refuse('WebSocket：升級的請求不合規定，關掉');
@@ -629,7 +639,7 @@ async function main(argv) {
   }
   // 最後一道：任何沒接住的錯只印錯誤代碼就結束，不讓 Node 印堆疊（帶本機路徑與送來的字）。
   const crash = (error) => {
-    console.error(`[探針] 出錯停下：錯誤代碼 ${typeof error?.code === 'string' ? error.code : error?.name ?? '不明'}`);
+    console.error(`[探針] 出錯停下：錯誤代碼 ${errorCode(error)}`);
     process.exit(1);
   };
   process.on('uncaughtException', crash);
@@ -647,7 +657,7 @@ async function main(argv) {
   } catch (error) {
     // 只印我們自己寫的訊息與錯誤代碼：Node 的訊息可能帶著本機路徑。
     const own = ['NO_DOCKVIEW', 'DOCKVIEW_VERSION', 'DOCKVIEW_CSS', 'BAD_PORT'].includes(error?.code);
-    console.error(`[探針] 啟動失敗：${own ? error.message : `錯誤代碼 ${error?.code ?? error?.name ?? '不明'}`}`);
+    console.error(`[探針] 啟動失敗：${own ? error.message : `錯誤代碼 ${errorCode(error)}`}`);
     return 1;
   }
   const stop = () => probe.close().then(() => process.exit(0));

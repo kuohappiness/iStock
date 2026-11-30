@@ -8,7 +8,7 @@ const say = (id, text) => { $(id).textContent = text; };
 let pageErrors = 0;
 function pageError(where, error) {
   pageErrors += 1;
-  const name = typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : '不明的錯誤';
+  const name = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name) ? error.name : '不明的錯誤';
   const box = $('errors');
   box.hidden = false;
   box.textContent = `頁面出錯 ${pageErrors} 次，最近一次：${where}（${name}）。請把這一行的字打給 AI，不要截圖（Safari 的網址列有私人網址）。`;
