@@ -176,7 +176,7 @@
     - 量畫面與輸入的時間：照第 5 段〈效能紀錄〉的定義，顯示閒著時 rAF 間隔的中位數、按鍵到下一個畫面的時間；也看低耗電模式下是不是變成 30 Hz。
     - 一條 WebSocket 的回音測試；一個很大的下載，中途取消。
 2. **Tailscale**：照 D-004 第 7 點與[藍圖〈第 1 步的查證結果〉](../plans/product-vision.md#第-1-步的查證結果2026-11-29)第二點，寫成 `installer/README.md` 的第一版：先把伺服器那台電腦在 Tailscale 裡的名稱、私人網路的網域都改成不含個人資訊（發 HTTPS 憑證後會永久公開）；存取規則只准自己的裝置連到伺服器；拿掉 Funnel 的權限；打開無人值守模式；iPhone、iPad 裝 Tailscale 並打開 VPN On Demand。每一步寫「做完會看到什麼」。
-3. 探針用 `tailscale serve` 的另一個 HTTPS 埠（💡 8443），產品之後用 443：埠不同就是不同的網站，探針的 service worker、推播訂閱與 cookie 不會混進產品。
+3. 探針用 `tailscale serve` 的另一個 HTTPS 埠（💡 8443），產品之後用 443：埠不同就是不同的來源，探針的 service worker 與推播訂閱不會混進產品。cookie 不分埠（〈平台事實〉），所以探針的 cookie 只留一小時，收尾時兩邊各清一次。
 4. 探針伺服器只印收到的標頭的**名稱**，不印值；另外記下 `tailscale serve status --json` 的欄位結構（只有欄位名稱與型別，不含網址），第 4 段的 Funnel 檢查照它寫。
 
 實機關卡：
@@ -388,6 +388,7 @@
     - 管理通道可以列出配對過的裝置、逐一撤銷或全部撤銷。撤銷馬上生效：那台的 WebSocket 1 秒內斷線，之後的請求都是 401，不再送它新的通知、還沒送出的取消，它的推播訂閱也刪掉。
     - 撤銷做不到的事，明講：離線的裝置要等下次連上、收到 401 才清掉快取，在那之前還看得到舊的資料，最多 💡 14 天（第 5 段的快取期限）；已經交給 Apple 的通知可能晚到，所以通知 💡 只留 60 秒（推播的 TTL）。
     - Safari 與主畫面 App 照第 2 段（2-2）看到的行為處理：各自配對就是兩筆裝置，列表上分得出來；加到主畫面時複製了 cookie 的，就是同一筆，撤銷一次兩邊都失效（D-004 第 6 點）。
+    - cookie 不分埠（〈平台事實〉）：同一台電腦經 `tailscale serve` 其他埠開的服務也收得到裝置鑰匙的 cookie，也能替這個主機設 cookie。開工前決定怎麼處理（例如安裝說明寫「伺服器那台電腦不用 `tailscale serve` 的其他埠開別的服務」，或鑰匙另外綁來源），寫進這裡。
     - 推播的端點只收已知推播服務的 HTTPS 網址（💡 Apple、Google、Mozilla、Microsoft 的推播網域），不跟著轉址走；端點與加密的內容不寫進 log。不然網站能把任意網址交給伺服器，讓伺服器替它送請求。
 2. **管理通道與 `istock-admin` 指令**：
     - Linux 用只有自己讀寫得到的 Unix socket（權限 0600）；Windows 用具名管道。
@@ -732,6 +733,7 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | `dockview-core` 8.9.1 的拖拉：預設的 `dndStrategy: 'auto'` 用 HTML5 拖放處理滑鼠、用 pointer 事件處理觸控與筆；觸控按住 250 毫秒後移動 5 像素（或沒等就移動超過 8 像素）開始拖，停住 500 毫秒不動會變成長按（取消拖拉）；頁面要求是粗略指標（`pointer: coarse`）時滑鼠也改用 pointer 事件 | 讀套件的原始碼；Playwright 用 iPad 的裝置設定送觸控事件，把一個分頁拖到另一組的中間 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 觸控：按住 300 毫秒再拖，合併成功、`onDidMovePanel` 觸發；按住 700 毫秒再拖不會開始。滑鼠：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`，沒拖成（測試工具的限制或設定，第 5 段寫 e2e 時再查）。iPad 上的手感待驗（2-5） |
 | `tailscale serve` 的指令：`tailscale serve --bg --https=<埠> <目標>` 在背景加一個 HTTPS 轉送，`tailscale serve --https=<埠> off` 拿掉；`tailscale serve status --json` 印出的是 `ipn.ServeConfig`：`TCP`（鍵是埠）、`Web`（鍵是「主機:埠」）、`Services`、`AllowFunnel`（鍵是「主機:埠」）、`Foreground`（鍵是 session 代碼） | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`、`ipn/serve.go`（main 分支） | 雲端（2026-11-30） | 鍵本身就是私人網路的網址，所以 `serve-shape.mjs` 把動態的鍵換成標籤；使用者電腦上的版本實際印出的結構待驗（第 2 段） |
 | `tailscale serve --bg …` 設定成功時印出「Available within your tailnet:」與完整的私人網址（`https://電腦名稱.私人網路的網域:埠/`）；私人網路還沒開 HTTPS 時停下來印一個網址等人去按；`tailscale status`、`serve status`（不加 `--json`）、`funnel status`、`whois`、`cert` 也印電腦名稱、網址或信箱 | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`（`messageForPort`） | 第 2 段獨立查核（2026-11-30） | AI 不直接執行這些指令：探針用 `tools/probes/device/serve.mjs` 代跑、輸出丟掉、限時 30 秒；`installer/README.md` 開頭寫明這些輸出不貼給 AI；實際的字待驗（第 2 段） |
+| cookie 只看主機、不看埠（RFC 6265 第 8.5 節），`__Host-` 開頭也一樣：一個埠設的 cookie，瀏覽器也送給同一個主機的其他埠；service worker 與推播訂閱照來源分（含埠） | 第 2 段獨立查核：Playwright 的 Chromium 在一個埠設 `__Host-` cookie，開同一主機另一個埠的伺服器時照樣送過去 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 探針的 cookie 只留一小時、收尾時清掉；產品的裝置鑰匙見 4b；Safari 待驗（標準行為，預期相同） |
 | iOS 主畫面 App：cookie 和 Safari 分開、鎖螢幕收得到推播、rAF 與輸入事件的時間、低耗電模式的畫面頻率 | 2-2、2-4、第 2 段量測 | iPhone、iPad | 待驗（第 2 段） |
 
 ## 結果

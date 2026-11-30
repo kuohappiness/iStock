@@ -22,7 +22,7 @@ dockview-core 從 `apps/web` 裝好的套件讀，和產品同一個版本。npm
 前提：Tailscale 照 [installer/README.md](../../../installer/README.md) 設好；repo 在這台電腦上，Node 22 以上，跑過 `pnpm install --frozen-lockfile`。
 
 1. 開探針：`node tools/probes/device/server.mjs`（預設埠 8787，`--port` 可以換）。
-2. 接上 Tailscale：另開一個視窗跑 `node tools/probes/device/serve.mjs on`（探針換了埠就加 `--port N`）。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址，AI 會看到。探針用 8443，產品之後用 443：埠不同就是不同的網站，探針的 service worker、推播訂閱與 cookie 不會混進產品。
+2. 接上 Tailscale：另開一個視窗跑 `node tools/probes/device/serve.mjs on`（探針換了埠就加 `--port N`）。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址，AI 會看到。探針用 8443，產品之後用 443：埠不同就是不同的來源，探針的 service worker 與推播訂閱不會混進產品。cookie 不分埠，所以探針的 cookie 只留一小時，收尾時兩邊各按一次「清掉這邊的」。
 3. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`（只印欄位名稱與型別，鍵裡的網址換成 `<主機:埠>`）。
 4. iPhone、iPad 用 Safari 開 `https://<伺服器的完整網址>:8443`：完整網址是「名稱.私人網路的網域」，在 Tailscale App 點那台電腦就看得到（只寫名稱沒有 HTTPS 憑證）。照頁面的順序做，最後按「把這頁量到的數字送回探針」。
 5. 做完：Ctrl+C 停掉探針，`node tools/probes/device/serve.mjs off` 拿掉轉送。

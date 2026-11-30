@@ -433,7 +433,7 @@ describe('探針伺服器', () => {
     await withProbe({}, async (probe) => {
       const set = await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=app' });
       const cookie = set.headers['set-cookie'][0];
-      assert.match(cookie, /^__Host-probe-app=\d{6}-1; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+      assert.match(cookie, /^__Host-probe-app=\d{6}-1; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600$/);
       const value = cookie.split(';')[0];
       const seen = JSON.parse((await request(probe.port, { path: '/api/cookie/see?side=browser', headers: { Cookie: `${value}; __Host-probe-browser=<script>` } })).text);
       assert.match(seen.app, /^\d\d:\d\d:\d\d 設的第 1 個$/);

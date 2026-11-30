@@ -450,7 +450,7 @@ export async function startProbeServer({
         const value = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${cookieCount}`;
         log(`cookie：在${SIDE_NAME[side]}設了 ${COOKIES[side]}（${cookieText(value)}）`);
         return json(res, 200, { set: cookieText(value) }, {
-          'Set-Cookie': `${COOKIES[side]}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+          'Set-Cookie': `${COOKIES[side]}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600`,
         });
       }
       case 'GET /api/cookie/see': {
