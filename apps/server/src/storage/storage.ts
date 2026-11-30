@@ -253,8 +253,21 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   /** 同一批連續失敗的次數。 */
   let failures = 0;
 
+  /** 背景執行緒當掉之後還排著的：寫不進去了，放掉（資料庫裡開著的缺口照樣開著，下次啟動再補）。只記一行。 */
+  const discardAfterCrash = () => {
+    if (!queue.length && !resolves.length && !droppedGaps.size) return;
+    options.log?.warn('storage.discarded-after-crash', { rows: queue.length, resolves: resolves.length, gaps: droppedGaps.size });
+    queue = [];
+    resolves = [];
+    droppedGaps.clear();
+  };
+
+  /** 還有要送的（背景執行緒當掉之後就沒有了：送不出去）。 */
+  const hasWork = () => !crashed && (queue.length > 0 || resolves.length > 0 || inflight !== undefined || droppedGaps.size > 0);
+
   const sendBatch = (): Promise<void> => {
     if (inflight) return inflight;
+    if (crashed) { discardAfterCrash(); return Promise.resolve(); }
     postDroppedGaps();
     if (!queue.length && !resolves.length) return Promise.resolve();
     const rows = queue;
@@ -273,12 +286,11 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
           resolves = resolved.concat(resolves);
           return;
         }
-        options.log?.error('storage.write-failed', error, { rows: rows.length, failures });
+        options.log?.error('storage.write-failed', error, { rows: rows.length, resolves: resolved.length, failures });
         failures = 0;
-        const gaps = drop(rows);
-        // 補好的紀錄：補上的 K 棒在這一批丟掉了的不算補好（缺口還開著）；其餘的跟下一批再送。
-        const overlaps = (r: GapRecord) => gaps.some((g) => g.instrument === r.instrument && g.interval === r.interval && g.tradingDay === r.tradingDay && g.from <= r.to && r.from <= g.to);
-        resolves = [...resolved.filter((r) => !overlaps(r)), ...resolves];
+        // 這一批帶的「補好了」一起放掉、不再送：放回去的話，一直寫不進去時 flush()／close() 永遠等不完。
+        // 資料庫裡那幾個缺口還開著，下次啟動再補（和丟掉的 K 棒一樣，寧可多補）。
+        drop(rows);
       },
     ).finally(() => { writing = 0; inflight = undefined; });
     return inflight;
@@ -316,7 +328,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
 
   return {
     enqueueBars(rows) {
-      if (closed) return;
+      // 背景執行緒當掉之後寫不進去：不排（重開之後從水位接著補）。
+      if (closed || crashed) return;
       const room = Math.max(0, maxQueue - queue.length - writing);
       if (rows.length <= room) { for (const row of rows) queue.push(row); return; }
       for (const row of rows.slice(0, room)) queue.push(row);
@@ -328,11 +341,12 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       recordGaps(gaps);
     },
     resolveGaps(gaps) {
-      if (closed) return;
+      if (closed || crashed) return;
       for (const gap of gaps) resolves.push(gap);
     },
     async flush() {
-      while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
+      while (hasWork()) await sendBatch();
+      if (crashed) discardAfterCrash();
     },
     watermarks: () => request({ type: 'watermarks' }),
     openGaps: () => request({ type: 'open-gaps' }),
@@ -382,10 +396,14 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
         if (closed) return;
         clearInterval(timer);
         try {
-          while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
-          const done = request<void>({ type: 'close' });
-          closed = true;
-          await done;
+          while (hasWork()) await sendBatch();
+          if (crashed) {
+            discardAfterCrash();
+          } else {
+            const done = request<void>({ type: 'close' });
+            closed = true;
+            await done;
+          }
         } finally {
           closed = true;
           await Promise.all([writer.terminate(), reader.terminate()]);

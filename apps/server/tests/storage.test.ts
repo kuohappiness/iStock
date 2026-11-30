@@ -270,6 +270,55 @@ test('3-9 一批寫入一直失敗：試到上限就照「丟掉」那條路，�
   assert.equal((await storage.readBars(query)).bars.length, 0);
 });
 
+/** 等 p 最多 ms 毫秒：結束了回 'done'／'rejected'，還沒結束回 'stuck'。 */
+const within = <T>(p: Promise<T>, ms: number) => {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p.then(() => 'done' as const, () => 'rejected' as const),
+    new Promise<'stuck'>((r) => { timer = setTimeout(() => r('stuck'), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
+const handoffGap = { instrument: ID, interval: '1m' as const, tradingDay: DAY, from: minuteBar(0).start, to: minuteBar(3).start, reason: 'handoff' as const };
+
+test('3-9 帶著「補好了」的那一批一直寫不進去：試到上限就連「補好了」一起放掉，flush() 與 close() 會結束，缺口在資料庫裡還開著', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, busyTimeoutMs: 30, writeTries: 2, log });
+  storage.recordGaps([handoffGap]);
+  assert.equal((await storage.openGaps()).length, 1);
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  storage.resolveGaps([handoffGap]);
+  assert.equal(await within(storage.flush(), 5_000), 'done');
+  assert.equal(events.filter((e) => e === 'storage.write-retry').length, 1, '試到上限（2 次）就停');
+  lock.release();
+  assert.deepEqual((await storage.openGaps()).map((g) => [g.from, g.to]), [[handoffGap.from, handoffGap.to]], '缺口還開著，下次啟動再補');
+  assert.equal(await within(storage.close(), 5_000), 'done');
+});
+
+test('3-9 寫入的背景執行緒當掉：通知一次；排著的 K 棒與「補好了」放掉，close() 會結束', async (t) => {
+  const dir = tempDir(t);
+  // log 超過 200 行就丟錯：關機那條路要是一直在同一圈裡轉（計時器沒機會跑），測試照樣會結束、會失敗，不會卡住。
+  const events: string[] = [];
+  const note = (event: string) => { events.push(event); if (events.length > 200) throw new Error('log 暴衝'); };
+  const log = { info() {}, warn: note, error: note, close: async () => {} } as never;
+  // 測試用的關卡給一個太短的緩衝區（只有 4 個位元組）：背景執行緒處理第一個訊息時存取超出範圍、整個當掉（走 worker 的 error 事件）。
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, writerGate: new SharedArrayBuffer(4), log });
+  let crashes = 0;
+  storage.onCrash(() => { crashes++; });
+  // 「補好了」的那一段和排著的 K 棒不重疊（另一檔）：K 棒放掉時它不會跟著被濾掉。
+  storage.enqueueBars(rows(0, 4));
+  storage.resolveGaps([{ ...handoffGap, instrument: 'SIM:A002' }]);
+  await assert.rejects(storage.watermarks());
+  assert.equal(crashes, 1);
+  storage.enqueueBars(rows(4, 8));
+  storage.resolveGaps([{ ...handoffGap, instrument: 'SIM:A003' }]);
+  assert.equal(await within(storage.flush(), 5_000), 'done');
+  const linesBefore = events.length;
+  assert.notEqual(await within(storage.close(), 5_000), 'stuck');
+  assert.ok(events.length - linesBefore < 10, `關機時 log 了 ${events.length - linesBefore} 行`);
+});
+
 test('3-9 同一個資料夾已經有伺服器在用：第二個拒絕啟動；正常關掉、或被強制結束之後可以再開', async (t) => {
   const dir = tempDir(t);
   const first = await openTestStorage({ dir });
