@@ -240,3 +240,88 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
   assert.deepEqual(await h.storage.openGaps(), [], '盤後補好，缺口記成已補');
   await h.stop();
 });
+
+/** 合成器加上缺口與補好的紀錄。 */
+function synthWithGaps() {
+  const gaps: { from: number; to: number }[] = [];
+  const resolved: { from: number; to: number }[] = [];
+  const s = createBarSynthesizer({
+    priceDecimals: () => 2, graceMicros: 2_000_000,
+    events: { onBar() {}, onLiveBar() {}, onGap: (g) => gaps.push({ from: g.from, to: g.to }), onGapResolved: (g) => resolved.push({ from: g.from, to: g.to }) },
+  });
+  s.reset(DAY);
+  return { s, gaps, resolved };
+}
+
+const historyBar = (hms: string, price: number, volume: number): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source: 'test', ts: t(hms) + 59_000_000, interval: '1m', start: t(hms), tradingDay: DAY,
+  open: price, high: price, low: price, close: price, volume, turnover: price * volume / 100, final: true,
+});
+
+test('3-4 收盤時還在等第一筆成交（09:04:30 開始收、之後整天沒有成交）：09:00 到 13:29 記成缺口，盤後補', () => {
+  const { s, gaps } = synthWithGaps();
+  s.liveStarted(ID, t('09:04:30'));
+  s.tick(t('14:00:01'));
+  assert.deepEqual(gaps, [], '14:00 加寬限之前還沒收盤');
+  assert.equal(s.closed(ID), false);
+  s.tick(t('14:00:02'));
+  assert.deepEqual(gaps, [{ from: t('09:00:00'), to: t('13:29:00') }]);
+  assert.deepEqual(s.pending(ID) && { from: s.pending(ID)!.from, to: s.pending(ID)!.to }, { from: t('09:00:00'), to: t('13:29:00') });
+  assert.equal(s.closed(ID), true);
+  assert.deepEqual(s.readyBackfills(t('14:00:02')).map((b) => [b.from, b.to]), [[t('09:00:00'), t('13:29:00')]]);
+});
+
+test('3-4 10:00:30 停掉之後沒再開始：收盤時從 10:00 那一根（標了不完整）記到 13:29；之後再開始收不再從頭算', () => {
+  const { s, gaps } = synthWithGaps();
+  s.liveStarted(ID, t('08:59:00'));
+  s.trade(trade('09:00:05', 10000, 1000));
+  s.trade(trade('10:00:10', 10100, 1000));
+  s.liveStopped(ID, t('10:00:30'));
+  s.tick(t('14:00:02'));
+  assert.deepEqual(gaps, [{ from: t('10:00:00'), to: t('13:29:00') }]);
+  s.liveStarted(ID, t('15:00:00'));
+  assert.equal(gaps.length, 1, '盤後再開始收：這一段已經記過了');
+});
+
+test('3-4 停在 13:31（最後一根到 14:00 才收完）：收盤時只補 13:29 那一根；最後一根收完之後才停的什麼都不用補', () => {
+  for (const [stop, expected] of [['13:31:00', [{ from: t('13:29:00'), to: t('13:29:00') }]], ['14:00:03', []]] as const) {
+    const { s, gaps } = synthWithGaps();
+    s.liveStarted(ID, t('08:59:00'));
+    s.trade(trade('13:29:10', 10000, 1000));
+    if (stop === '14:00:03') s.tick(t('14:00:02'));
+    s.liveStopped(ID, t(stop));
+    s.tick(t('14:00:05'));
+    assert.deepEqual(gaps, expected, stop);
+  }
+});
+
+test('3-4 伺服器重開之後沒再收這一檔：收盤時從水位的下一分鐘記到 13:29；水位已經是 13:29 的不用補', () => {
+  for (const [last, expected] of [['11:00:00', [{ from: t('11:01:00'), to: t('13:29:00') }]], ['13:29:00', []]] as const) {
+    const { s, gaps } = synthWithGaps();
+    s.resumeAfter(ID, t(last));
+    s.tick(t('14:00:02'));
+    assert.deepEqual(gaps, expected, last);
+  }
+});
+
+test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
+  const { s, resolved } = synthWithGaps();
+  s.liveStarted(ID, t('09:02:30'));
+  s.trade(trade('09:02:40', 10000, 1000));
+  s.tick(t('09:03:02'));
+  const range = s.readyBackfills(t('09:03:02'))[0]!;
+  assert.deepEqual([range.from, range.to], [t('09:00:00'), t('09:02:00')]);
+  // 歷史 K 只到 09:01。
+  assert.equal(s.applyHistory(range, [historyBar('09:00:00', 9900, 2000), historyBar('09:01:00', 9950, 1000)]), 2);
+  assert.deepEqual(resolved, []);
+  assert.ok(s.pending(ID), '還在等');
+  assert.equal(s.bars(ID).find((b) => b.start === t('09:02:00'))?.incomplete, true, '交接分鐘還是不完整');
+  // 之後交接分鐘的成交（照樣標不完整，因為前半段還沒有）。
+  s.trade(trade('09:02:50', 10010, 500));
+  assert.equal(s.bars(ID).find((b) => b.start === t('09:02:00'))?.incomplete, true);
+  // 再查一次：這次有 09:02。
+  assert.equal(s.applyHistory(range, [historyBar('09:00:00', 9900, 2000), historyBar('09:01:00', 9950, 1000), historyBar('09:02:00', 10000, 2500)]), 3);
+  assert.deepEqual(resolved, [{ from: t('09:00:00'), to: t('09:02:00') }]);
+  assert.equal(s.pending(ID), undefined);
+  assert.equal(s.bars(ID).find((b) => b.start === t('09:02:00'))?.incomplete, undefined);
+});

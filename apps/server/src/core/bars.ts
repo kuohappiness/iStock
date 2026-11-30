@@ -5,6 +5,9 @@
 //   的那一根，另外記「晚到」的次數。收盤前最後一根（13:29）的結束時間是 14:00：延後收盤的那一筆最晚 13:33 才到。
 // - 歷史與即時的交接：盤中才開始收、伺服器重開、來源斷線時，第一筆即時成交所在的那一分鐘是「交接分鐘」，標成不完整（incomplete）；
 //   從缺資料的那一分鐘到交接分鐘，等交接分鐘結束、預算允許時用歷史 K 換掉（由核心經查詢的排程去查）。同一分鐘不會同時算歷史又算即時。
+// - 收盤後（最後一根收完）：還在等第一筆成交、停掉之後沒再開始、重開之後沒再收的那幾檔，缺的那一段一直到最後一根都記成缺口，
+//   盤後用歷史 K 補；這樣整天的 1 分 K 才齊，日 K 才合得出來（核心等沒有缺口了才寫日 K）。
+// - 歷史 K 沒有某一分鐘、即時卻收過那一分鐘的成交：來源的歷史 K 還沒更新到那裡，這一段不算補好（交接分鐘也還是不完整），之後再查。
 // - 即時合成的那一份另外留著（onLiveBar，寫進 bar_live），不被歷史 K 蓋掉：第 8 段拿它和來源的歷史 K 對照。
 import { AFTER_CLOSE_LIMIT, localParts, localToMicros, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarStart, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
 import type { Bar, InstrumentId, Micros, Trade, TradingDay, Venue } from '@istock/model';
@@ -71,6 +74,8 @@ interface State {
   stoppedAt?: Micros | undefined;
   /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
   resumeFrom?: Micros | undefined;
+  /** 收盤後已經把缺的那一段記成缺口了。 */
+  closed?: boolean;
 }
 
 export interface Backfill extends GapRange {}
@@ -92,6 +97,8 @@ export interface BarSynthesizer {
   readyBackfills(now: Micros): Backfill[];
   /** 等著用歷史 K 換掉的範圍（還沒到時間的也算）。 */
   pending(instrument: InstrumentId): Backfill | undefined;
+  /** 收盤後已經把缺的那一段記成缺口了（沒有缺口時，今天的 1 分 K 就齊了）。 */
+  closed(instrument: InstrumentId): boolean;
   /** 加一段要用歷史 K 換掉的範圍（例如寫入的佇列滿了丟掉的那一段，盤後補）。 */
   addPending(gap: GapRange): void;
   /** 用歷史 K 換掉 range 裡的每一根；回傳換掉了幾根。 */
@@ -155,6 +162,26 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
 
   const gapOf = (st: State, range: { from: Micros; to: Micros }): GapRange => ({ instrument: st.instrument, tradingDay: day!, from: range.from, to: range.to });
 
+  /** 收盤後：缺的那一段（還在等第一筆、停掉之後、重開之後）一直到最後一根記成缺口。 */
+  const closeDay = (st: State) => {
+    st.closed = true;
+    const last = lastBucket(st.venue);
+    const end = barEnd(st.venue, last);
+    let from: Micros | undefined;
+    if (st.awaiting !== undefined) from = st.awaiting;
+    // 停掉時形成中的那一根標了不完整（收盤前最後一根到 14:00 才收完），從那一根開始補。
+    else if (st.stoppedAt !== undefined && st.stoppedAt < end) from = Math.min(minuteFloor(st.stoppedAt), last);
+    else if (st.resumeFrom !== undefined && st.resumeFrom <= last) from = st.resumeFrom;
+    st.awaiting = undefined;
+    st.resumeFrom = undefined;
+    // 之後再開始收（例如盤後又看這一檔）時，從最後一根之後算：這一段已經記成缺口了。
+    if (st.stoppedAt !== undefined || from !== undefined) st.stoppedAt = end;
+    if (from === undefined) return;
+    const gap = { from: Math.max(from, sessionOpen(st.venue)), to: last };
+    mergePending(st, gap);
+    options.events.onGap(gapOf(st, gap));
+  };
+
   return {
     reset(tradingDay) {
       day = tradingDay;
@@ -204,6 +231,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       if (day === undefined) return;
       for (const st of states.values()) {
         for (const w of st.live.values()) if (!w.final && now >= barEnd(st.venue, w.start) + grace) finalize(st, w);
+        if (!st.closed && now >= barEnd(st.venue, lastBucket(st.venue)) + grace) closeDay(st);
       }
     },
 
@@ -235,8 +263,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       st.awaiting = undefined;
       for (const w of st.live.values()) {
         if (w.final || w.incomplete) continue;
-        // 形成中的那一根少了後面的成交：標成不完整，之後跟著缺口一起用歷史 K 換掉。
+        // 形成中的那一根少了後面的成交：標成不完整，之後跟著缺口一起用歷史 K 換掉（停在下一分鐘的開頭、寬限還沒到時，
+        // 形成中的是前一分鐘那一根：缺口從那一根開始算）。
         w.incomplete = true;
+        st.stoppedAt = Math.min(st.stoppedAt, w.start);
         publish(st, w, 'forming');
       }
     },
@@ -259,6 +289,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const st = states.get(instrument);
       return st?.pending && gapOf(st, st.pending);
     },
+    closed: (instrument) => states.get(instrument)?.closed === true,
 
     addPending(gap) {
       if (day === undefined || gap.tradingDay !== day) return;
@@ -270,6 +301,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const st = state(range.instrument);
       const before = st.pending;
       let replaced = 0;
+      const covered = new Set<Micros>();
       for (const bar of history) {
         if (bar.instrument !== range.instrument || bar.interval !== '1m' || bar.start < range.from || bar.start > range.to) continue;
         const { incomplete: _drop, seq: _seq, ...rest } = bar;
@@ -277,9 +309,14 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         st.fromHistory.add(bar.start);
         st.canonical.set(bar.start, final);
         options.events.onBar(final, 'history');
+        covered.add(bar.start);
         replaced++;
       }
-      if (st.handoff !== undefined && st.handoff >= range.from && st.handoff <= range.to) st.handoff = undefined;
+      if (st.handoff !== undefined && covered.has(st.handoff)) st.handoff = undefined;
+      // 即時收過成交的分鐘歷史 K 卻沒有：來源的歷史 K 還沒更新到那裡，這一段還不算補好（之後再查）。
+      for (const w of st.live.values()) {
+        if (w.volume > 0 && w.start >= range.from && w.start <= range.to && !covered.has(w.start)) return replaced;
+      }
       // 換的時候又多了要補的（例如寫入的佇列滿了，剛換上的被丟掉）：留著下一次補，這一段也還不算補好。
       if (st.pending !== before) return replaced;
       if (st.pending && st.pending.from >= range.from && st.pending.to <= range.to) st.pending = undefined;

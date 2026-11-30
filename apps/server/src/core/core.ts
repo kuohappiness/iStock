@@ -30,6 +30,8 @@ const WATCHLIST_DEVICE = 'watchlist';
 const NO_DATA_MINUTE = 9 * 60 + 10;
 /** 回補失敗之後隔多久再試（系統時鐘，微秒）。 */
 const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
+/** 收盤後同一檔最多真的查幾次歷史 K（查到了卻還沒補齊、或查詢失敗都算一次）；之後留給 30 天的回補（backlog）。 */
+const AFTER_CLOSE_TRIES = 2;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
 const HISTORY_BYTES = 270 * 250;
 /** 💡 快照推給裝置，每檔每秒最多 4 次。 */
@@ -129,7 +131,11 @@ export function createCore(options: CoreOptions): Core {
   const backfilling = new Set<InstrumentId>();
   const retryAt = new Map<InstrumentId, Micros>();
   const noIntraday = new Set<InstrumentId>();
+  /** 今天的日 K 已經寫了、正在合的。 */
   const dailyWritten = new Set<InstrumentId>();
+  const dailyWriting = new Set<InstrumentId>();
+  /** 收盤後真的查過幾次歷史 K。 */
+  const afterCloseTries = new Map<InstrumentId, number>();
   /** 正在看的（任何一台裝置）。 */
   const viewing = new Map<string, Set<InstrumentId>>();
 
@@ -149,12 +155,16 @@ export function createCore(options: CoreOptions): Core {
       },
       onLiveBar(bar) { storage.enqueueBars([{ table: 'bar_live', bar }]); },
       onGap(gap) { storage.recordGaps([toGapRecord(gap, 'handoff')]); },
-      onGapResolved(gap) { storage.resolveGaps([toGapRecord(gap, 'handoff'), toGapRecord(gap, 'queue')]); },
+      onGapResolved(gap) {
+        storage.resolveGaps([toGapRecord(gap, 'handoff'), toGapRecord(gap, 'queue')]);
+        // 補好了之後日 K 重寫（例如寫好日 K 之後才發現丟掉的那一段）。
+        dailyWritten.delete(gap.instrument);
+      },
     },
   });
 
   // 寫入的佇列滿了丟掉的那幾分鐘：和交接的缺口一樣用歷史 K 補。
-  // 日 K 是從記憶體裡的 1 分 K 合出來的：丟掉了就再寫一次。
+  // 日 K 是從資料庫裡整天的 1 分 K 合出來的：丟掉了就再合、再寫一次（寫的時候把日 K 的缺口標成補好）。
   storage.onDropped((gaps) => {
     for (const gap of gaps) {
       if (gap.interval === '1m') bars.addPending(gap);
@@ -273,6 +283,7 @@ export function createCore(options: CoreOptions): Core {
     retryAt.clear();
     noIntraday.clear();
     dailyWritten.clear();
+    afterCloseTries.clear();
     marketSeen = false;
     if (scheduler) await scheduler.newTradingDay(day);
     else {
@@ -320,8 +331,9 @@ export function createCore(options: CoreOptions): Core {
     for (const range of bars.readyBackfills(now)) {
       const instrument = range.instrument;
       if (backfilling.has(instrument) || (retryAt.get(instrument) ?? -Infinity) > systemNow()) continue;
-      // 盤中只補正在看的那一檔，每檔每天最多 1 次；其餘的收盤後補。
+      // 盤中只補正在看的那一檔，每檔每天最多 1 次；其餘的收盤後補，每檔最多查 AFTER_CLOSE_TRIES 次。
       if (!afterClose && (!isViewing(instrument) || noIntraday.has(instrument))) continue;
+      if (afterClose && (afterCloseTries.get(instrument) ?? 0) >= AFTER_CLOSE_TRIES) continue;
       backfilling.add(instrument);
       const volume = snapshots.get(instrument)?.volume ?? 0;
       void scheduler.request<Bar[]>({
@@ -333,9 +345,17 @@ export function createCore(options: CoreOptions): Core {
         run: () => adapter.historyBars({ instrument, interval: '1m', start: day, end: day }),
       }).then((outcome) => {
         if (bars.tradingDay !== day) return;
+        // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
+        if (afterClose && (outcome.ok || outcome.reason === 'failed')) {
+          const tries = (afterCloseTries.get(instrument) ?? 0) + 1;
+          afterCloseTries.set(instrument, tries);
+          if (tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { tries });
+        }
         if (outcome.ok) {
           const replaced = bars.applyHistory(range, outcome.value);
-          log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose });
+          log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose, complete: !bars.pending(instrument) });
+          // 還沒補齊（來源的歷史 K 還沒更新到那裡）：隔一段時間再查。
+          if (bars.pending(instrument)) retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
         } else if (outcome.reason === 'backfillUsed') {
           noIntraday.add(instrument);
         } else {
@@ -347,20 +367,38 @@ export function createCore(options: CoreOptions): Core {
     }
   };
 
-  /** 收盤之後，1 分 K 都齊了的那幾檔寫一根日 K。 */
+  /**
+   * 收盤之後，整天的 1 分 K 都齊了的那幾檔寫一根日 K：收盤時缺的那一段都記成缺口了（bars.closed），缺口都補好了（沒有 pending），
+   * 才從資料庫讀整天的 1 分 K 合（重開之前寫進去的也算）。補不齊的那幾檔今天不寫（留給 30 天的回補）。
+   */
   const writeDailyBars = (now: Micros) => {
     if (tradingDay === undefined || now < sessionAt(tradingDay, AFTER_CLOSE_LIMIT) + grace) return;
+    const day = tradingDay;
     for (const instrument of bars.instruments()) {
-      if (dailyWritten.has(instrument) || bars.pending(instrument)) continue;
-      const minutes = bars.bars(instrument).filter((b) => b.final);
-      if (!minutes.length) continue;
-      const [daily] = mergeBars(minutes, '1d');
-      if (!daily) continue;
-      const bar: Bar = { ...daily, source: 'core', final: true };
-      if (minutes.some((b) => b.incomplete)) bar.incomplete = true;
-      storage.enqueueBars([{ table: 'bar', bar }]);
-      bus.publish(bar);
-      dailyWritten.add(instrument);
+      if (dailyWritten.has(instrument) || dailyWriting.has(instrument) || backfilling.has(instrument)) continue;
+      if (!bars.closed(instrument) || bars.pending(instrument)) continue;
+      dailyWriting.add(instrument);
+      void (async () => {
+        // 補上的 1 分 K 先寫進去，再讀整天的。
+        await storage.flush();
+        const from = localToMicros(venue, day);
+        const { bars: minutes, truncated } = await storage.readBars({ instrument, interval: '1m', from, to: from + 24 * 3600 * 1_000_000 });
+        // 讀的這段時間又多了要補的，或換日了：下一次再合。
+        if (tradingDay !== day || bars.pending(instrument) || truncated) return;
+        dailyWritten.add(instrument);
+        const [daily] = mergeBars(minutes, '1d');
+        if (!daily) return;
+        const bar: Bar = { ...daily, source: 'core', final: true };
+        if (minutes.some((b) => b.incomplete)) bar.incomplete = true;
+        storage.enqueueBars([{ table: 'bar', bar }]);
+        // 之前丟掉的那一根（日 K 的缺口）這次寫進去了。
+        storage.resolveGaps([{ instrument, interval: '1d', tradingDay: day, from: bar.start, to: bar.start, reason: 'queue' }]);
+        bus.publish(bar);
+      })().catch((error: unknown) => {
+        // 讀不到：今天不再試（不然每次 tick 都再試一次），留給 30 天的回補。
+        dailyWritten.add(instrument);
+        log?.error('core.daily-failed', error);
+      }).finally(() => dailyWriting.delete(instrument));
     }
   };
 
