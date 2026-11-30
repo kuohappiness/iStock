@@ -21,7 +21,9 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 **為什麼**：之後開 HTTPS 時，Tailscale 會替這台電腦申請憑證，「電腦名稱.私人網路的網域」會**永久寫進公開的憑證紀錄**，任何人都查得到、刪不掉。電腦名稱常常是「某某的筆電」，所以一定要先改。
 
-1. 管理頁面的「Machines」→ 這台電腦右邊的「⋯」→「Edit machine name」：關掉「Auto-generate from OS hostname」，改成不含任何人名、公司、地點的名稱，例如 `istock-server`。
+1. 管理頁面的「Machines」→ 這台電腦右邊的「⋯」→「Edit machine name」：關掉「Auto-generate from OS hostname」，改成不含任何人名、公司、地點的名稱，例如 `istock-server`。名稱不能有空格，用 `-` 連起來。
+    - 名稱之後還能在同一個地方再改，Tailscale 照樣能做其他用途（同一台的別的服務用別的埠）。但開了 HTTPS 之後改名，網址跟著變，iPhone、iPad 主畫面的 App 要重新加；用過的每個名稱都留在公開的憑證紀錄裡，新的名稱一樣不能有個人資訊。
+    - 💡 用角色取名（像 `istock-server`），不用電腦的型號：之後伺服器搬到別台，把名稱移給新的那台，網址就不變。
 2. 管理頁面的「DNS」→ 看「Tailnet name」（私人網路的網域，結尾是 `.ts.net`）。預設是 `tail` 加一串英數字，不含個人資訊；如果想換，用「Rename tailnet」選系統隨機產生的名稱。**開 HTTPS 之後就不要再換**：換了舊的網址會失效，舊名稱也已經寫進公開的憑證紀錄。
 
 **做完會看到**：「Machines」裡這台電腦的名稱是新的；電腦名稱與網域都沒有人名、信箱、公司或地點。
@@ -47,6 +49,16 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
     ```
 
     舊格式的檔案用的是 `"acls"`，同樣的意思寫成 `{ "action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"] }`；兩種擇一，不要同時留著「全部都准」那條。
+
+    局部取代容易多刪或少貼一個括號，存檔時出現 `invalid character` 的錯誤。剛建好、沒改過設定的私人網路，可以全選刪掉，整份換成下面這份（裡面沒有 `funnel`，第 5 步也一起做完；預設檔裡其他幾段 iStock 用不到）：
+
+    ```json
+    {
+      "grants": [
+        { "src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"] },
+      ],
+    }
+    ```
 3. 存檔。
 4. 不要把伺服器那台電腦「分享」（Machines → ⋯ → Share）給別人：Tailscale 的說明寫這條規則不擋經分享邀請進來的人。
 
@@ -67,7 +79,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 1. 系統匣的 Tailscale 圖示按右鍵 →「Preferences」→「Run unattended」→ 確認「Yes」。這樣開機就連上、登出 Windows 也不斷。
 2. 管理頁面的「Machines」→ 這台電腦的「⋯」→「Disable key expiry」：不然大約半年後要重新登入，伺服器會突然連不到。
 
-**做完會看到**：系統匣的「Preferences」裡「Run unattended」打勾；「Machines」裡這台電腦標著「Expiry disabled」。
+**做完會看到**：系統匣的「Preferences」裡「Run unattended」打勾；「Machines」裡這台電腦標著「Expiry disabled」；系統匣的圖示顯示已連線。被按過中斷連線（Disconnect）的話，伺服器與探針都接不上 Tailscale，在系統匣的選單按「Connect」。
 
 ## 7. iPhone、iPad 裝 Tailscale，打開 VPN On Demand
 
