@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：第 2 段的實機關卡：使用者照安裝說明設好 Tailscale，再在使用者的電腦與 iPhone、iPad 上跑裝置探針｜等誰：使用者
+狀態：實作中｜下一步：第 3 段：核心服務；第 2 段的 iPad（2-4、2-5）之後另一次補｜等誰：使用者
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -733,15 +733,16 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | 雲端已裝的 Playwright 是 1.63.0（npm 上最新是 1.65.1），只有 Chromium、沒有 WebKit；GitHub 的執行機要另外裝瀏覽器與系統套件 | 看已裝的版本與瀏覽器；Playwright 的 CI 說明 | 雲端（2026-11-30） | `@playwright/test` 固定在 1.63.0；Safari 的行為只能在第 2、7 段的實機驗 |
 | `shioaji-cli` 1.8.0 是單一的原生程式，執行時在 `/openapi.json` 提供 OpenAPI 文件，預設是模擬模式；`--auth` 的認證是 `Authorization: Bearer <金鑰>:<密鑰>`；認得的環境變數除了金鑰、模式、位址、log，還有 CORS 與允許的來源、公開 HTTPS 憑證（ACME）、代理伺服器、憑證檔、Unix socket、AI 代理（`SJ_AGENT_HARNESS`）；`SJ_HOME_PATH` 放登入的暫存、商品資料與快取；路徑裡有下單、上傳應用程式、AI 代理 | 讀 PyPI 上的說明與 Linux 版程式裡的文字（沒有執行） | 雲端（2026-11-30） | 照第 6 段：環境變數一個一個給、允許清單比對方法加路徑、請求標頭不寫 log；實際行為待驗（6b、8-1） |
 | 永豐的 HTTP 與 SSE 格式和 Python 套件不同：時間是不帶時區的台北時間文字（小數的位數不固定）；快照的價格是數字，SSE 的價格是文字、日期與時間分成兩欄；K 線歷史的欄位名稱首字大寫、標在結束的時間；歷史 K 只收日期、一次最多 30 天；逐筆歷史有 14:30 的盤後定價成交；`/api/v1/health`、`/api/v1/info` 不用認證，上傳的應用程式也不用；有幾個環境變數找不到時改讀 `BIND_ADDR`、`ENABLE_CORS` 這種通用名稱 | 在使用者的電腦上讀官方文件與官方 repo 的參考文件（沒有登入、沒有執行） | 文件（2026-11-30） | 照第 3、6 段；以鎖定版本執行時的 `/openapi.json` 為準（第 8 段的握手） |
-| iOS 17.2 起，加到主畫面時把 Safari 的 cookie 複製一份，之後兩邊各存各的 | Codex 審查引用的 WebKit〈Safari 17.2〉說明 | 文件（2026-11-30） | 待驗（2-2） |
+| iOS 17.2 起，加到主畫面時把 Safari 的 cookie 複製一份，之後兩邊各存各的 | Codex 審查引用的 WebKit〈Safari 17.2〉說明；探針的兩種順序（2-2） | 文件（2026-11-30）；iPhone、iOS 27（2026-12-01） | 實機通過：先在 Safari 設再加到主畫面，主畫面 App 看得到 Safari 那個、自己的沒有；加到主畫面之後各自清掉、各自設，兩邊都看不到對方的。iPad 待驗 |
 | PowerShell 5.1 的 DPAPI；`SetThreadExecutionState` 出現在 `powercfg /requests`；服務帳號之間 DPAPI 解不開；WinSW 支不支援虛擬服務帳號 | 4-13、6-6 | Windows 的執行機 | 待驗（第 4、6 段） |
 | `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試、8-1 | Windows 的執行機、使用者的電腦 | 待驗（第 6、8 段） |
 | npm 上的 `dockview-core` 8.9.1 沒有附 CSS 檔：ESM 版（`dist/package/main.esm.mjs`）不含樣式，CSS 只在 UMD 版（`dist/dockview-core.js`）裡用程式插一個 `<style>`；套件沒有其他相依 | 讀裝好的套件的檔案清單與 `package.json` 的 `files` | 雲端，pnpm 12.23.0（2026-11-30） | 探針從 UMD 版抽出那段 CSS 另外提供，頁面的 CSP 才不必准行內樣式；第 5 段照同一個做法，或換到有附 CSS 檔的版本 |
 | `dockview-core` 8.9.1 的拖拉：預設的 `dndStrategy: 'auto'` 用 HTML5 拖放處理滑鼠、用 pointer 事件處理觸控與筆；觸控按住 250 毫秒後移動 5 像素（或沒等就移動超過 8 像素）開始拖，停住 500 毫秒不動會變成長按（取消拖拉）；頁面要求是粗略指標（`pointer: coarse`）時滑鼠也改用 pointer 事件 | 讀套件的原始碼；Playwright 用 iPad 的裝置設定送觸控事件，把一個分頁拖到另一組的中間 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 觸控：按住 300 毫秒再拖，合併成功、`onDidMovePanel` 觸發；按住 700 毫秒再拖不會開始。滑鼠：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`，沒拖成（測試工具的限制或設定，第 5 段寫 e2e 時再查）。iPad 上的手感待驗（2-5） |
-| `tailscale serve` 的指令：`tailscale serve --bg --https=<埠> <目標>` 在背景加一個 HTTPS 轉送，`tailscale serve --https=<埠> off` 拿掉；`tailscale serve status --json` 印出的是 `ipn.ServeConfig`：`TCP`（鍵是埠）、`Web`（鍵是「主機:埠」）、`Services`、`AllowFunnel`（鍵是「主機:埠」）、`Foreground`（鍵是 session 代碼） | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`、`ipn/serve.go`（main 分支） | 雲端（2026-11-30） | 鍵本身就是私人網路的網址，所以 `serve-shape.mjs` 把動態的鍵換成標籤；使用者電腦上的版本實際印出的結構待驗（第 2 段） |
-| `tailscale serve --bg …` 設定成功時印出「Available within your tailnet:」與完整的私人網址（`https://電腦名稱.私人網路的網域:埠/`）；私人網路還沒開 HTTPS 時先問控制端，要等就印一個網址等人去按，不必等就印完說明直接以 0 結束、什麼都沒設；`tailscale status`、`serve status`（不加 `--json`）、`funnel status`、`whois`、`cert` 也印電腦名稱、網址或信箱 | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`（`messageForPort`） | 第 2 段獨立查核（2026-11-30） | AI 不直接執行這些指令：探針用 `tools/probes/device/serve.mjs` 代跑、輸出丟掉、限時 30 秒，結束代碼是 0 也再讀一次 `serve status --json` 確認轉送真的在；`installer/README.md` 開頭寫明這些輸出不貼給 AI；實際的字待驗（第 2 段） |
+| `tailscale serve` 的指令：`tailscale serve --bg --https=<埠> <目標>` 在背景加一個 HTTPS 轉送，`tailscale serve --https=<埠> off` 拿掉；`tailscale serve status --json` 印出的是 `ipn.ServeConfig`：`TCP`（鍵是埠）、`Web`（鍵是「主機:埠」）、`Services`、`AllowFunnel`（鍵是「主機:埠」）、`Foreground`（鍵是 session 代碼） | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`、`ipn/serve.go`（main 分支） | 雲端（2026-11-30） | 鍵本身就是私人網路的網址，所以 `serve-shape.mjs` 把動態的鍵換成標籤；使用者的 Windows 電腦上實際印出 `{"TCP":{"<埠>":{"HTTPS":"boolean"}},"Web":{"<主機:埠>":{"Handlers":{"<路徑>":{"Proxy":"string"}}}}}`，沒有 `AllowFunnel`；拿掉轉送後是 `{}`（2026-12-01） |
+| `tailscale serve --bg …` 設定成功時印出「Available within your tailnet:」與完整的私人網址（`https://電腦名稱.私人網路的網域:埠/`）；私人網路還沒開 HTTPS 時先問控制端，要等就印一個網址等人去按，不必等就印完說明直接以 0 結束、什麼都沒設；`tailscale status`、`serve status`（不加 `--json`）、`funnel status`、`whois`、`cert` 也印電腦名稱、網址或信箱 | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`（`messageForPort`） | 第 2 段獨立查核（2026-11-30） | AI 不直接執行這些指令：探針用 `tools/probes/device/serve.mjs` 代跑、輸出丟掉、限時 30 秒，結束代碼是 0 也再讀一次 `serve status --json` 確認轉送真的在；`installer/README.md` 開頭寫明這些輸出不貼給 AI；實機那一次 AI 也沒看原文（只看結束代碼與讀回的設定）。電腦上的 Tailscale 被按過中斷連線（`BackendState` 是 `Stopped`）時，`serve` 以 1 結束（2026-12-01） |
 | cookie 只看主機、不看埠（RFC 6265 第 8.5 節），`__Host-` 開頭也一樣：一個埠設的 cookie，瀏覽器也送給同一個主機的其他埠；service worker 與推播訂閱照來源分（含埠） | 第 2 段獨立查核：Playwright 的 Chromium 在一個埠設 `__Host-` cookie，開同一主機另一個埠的伺服器時照樣送過去 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 探針的 cookie 只留一小時、收尾時清掉；產品的裝置鑰匙見 4b；Safari 待驗（標準行為，預期相同） |
-| iOS 主畫面 App：cookie 和 Safari 分開、鎖螢幕收得到推播、rAF 與輸入事件的時間、低耗電模式的畫面頻率 | 2-2、2-4、第 2 段量測 | iPhone、iPad | 待驗（第 2 段） |
+| iOS 主畫面 App：cookie 和 Safari 分開、鎖螢幕收得到推播、rAF 與輸入事件的時間、低耗電模式的畫面頻率 | 2-2、2-4、第 2 段量測 | iPhone、iOS 27，經 `tailscale serve`（2026-12-01）；iPad 待驗 | iPhone 通過：鎖螢幕收到通知（推播服務回 201）；閒著時 60 Hz，低耗電模式掉到 30 Hz；`event.timeStamp` 和 `performance.now()` 是同一個基準（一般點按的偏移 14～28 毫秒，沒有負的）。數字在〈結果〉第 2 段 |
+| iOS 27 的主畫面 App，UA 裡也有 `Version/27`，和「設定 → 一般 → 關於本機」的主版本一樣 | 探針頁最上面一行；使用者對過設定 | iPhone、iOS 27（2026-12-01） | 主畫面 App 讀得到版本，探針的版本選單沒出現（選單只在讀不到時出現）；iPad 待驗 |
 
 ## 結果
 
@@ -812,7 +813,7 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 
 ### 第 2 段
 
-雲端做完的部分（探針的程式與安裝說明）；實機關卡等使用者在裝置上跑。
+雲端做完的部分（探針的程式與安裝說明）在 PR #23；實機那一次在 2026-12-01 用 Windows 筆電與 iPhone 做（下面〈實機那一次〉），iPad 之後另一次補。
 
 - 探針：`tools/probes/device/`（實機那一次照那裡的 `README.md` 的清單做）。只聽 `127.0.0.1`；經 Funnel 進來的請求（帶 `Tailscale-Funnel-Request`）一律 403；`Host` 不是本機或 `*.ts.net`、別的網站送來的 API 請求、沒有 `Origin` 或 `Origin` 和 `Host` 不同的 WebSocket 升級也擋；log 只印標頭名稱、`Host` 的分類與埠、列舉值與數字。接上 Tailscale 用 `serve.mjs` 代跑 `tailscale serve`，不轉印它的輸出（成功時會印出完整的私人網址）。推播的加密與 VAPID 簽名只用 `node:crypto` 自己寫，加密的結果和 RFC 8291 第 5 節的例子逐位元組相同；推播只送到允許清單裡的推播服務（Apple、Google、Mozilla、Microsoft）。
 - `dockview-core` 8.9.1 加進 `apps/web` 的相依（這段才第一次用到）：探針從 `apps/web` 裝好的那一份讀，和產品同一個版本。8.10.0 以後的版本發佈還不滿 7 天，pnpm 照設定裝 8.9.1。
@@ -822,14 +823,14 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 |---|---|
 | 雲端的測試 | 通過：`tests/device-probe.test.mjs` 48 個、`tests/tools-entry.test.mjs` 2 個（Node 26 與 22）：RFC 8291 的例子與 4096 位元組的上限、VAPID 用公鑰驗簽名、推播不跟轉址、只聽本機（改成聽所有位址時測試會失敗）、每條路都擋 Funnel（HTTP 與 WebSocket）、`Host` 與來源不對的擋下、log 不帶主機、信箱、cookie 的值與送來的鍵名、cookie 的屬性（一小時）、推播只送允許清單且關掉伺服器時不送、TTL 5 分鐘、結果只收列舉值與數字且一段不對只丟那段、大下載被取消與下游不收時停下、WebSocket 回音、刻意構造的請求不讓探針停掉也不印路徑與堆疊、`serve.mjs` 不轉印 tailscale 的輸出、逾時、結束代碼是 0 也要讀回設定確認（假的 tailscale 是改名的 Node，Windows 上也跑）、`prepare.mjs` 只印成功或失敗、PNG 的 CRC 和 zlib 一樣、`serve status` 的結構不帶網址、經符號連結執行照樣有輸出。Windows 的 CI 也跑這個檔 |
 | 探針頁在 Chromium 跑一次 | 通過（修完第 1 輪查核後重跑）：Playwright 的 Chromium 開 `http://127.0.0.1`，一般、模擬 iPad、事件時間故意差 50 秒三種，都沒有 CSP 的違規與錯誤；cookie、閒著的畫面（5 秒 300 個間隔）、點按與卡住時放開（iPad 觸控：卡住的 5 次中位數約 316 毫秒）、WebSocket 回音 20 則、大下載取消、送回結果都正常；時間差 50 秒時偏移記成約 −50 秒、點按只記「處理到畫面」，結果照樣送到。dockview 故意載入失敗時，最上面顯示錯誤名稱、其他段照常 |
-| `prepare.mjs` 真的裝工具、照名稱找 pnpm | Linux：第 3 輪查核用全新的 clone 實跑成功；Windows 待驗（實機那一次的第一步；找得到 `pnpm.exe` 是照 Node 與 libuv 的原始碼推斷） |
-| 2-1 經 `tailscale serve` 的標頭與 WebSocket | 待驗（使用者的電腦） |
-| 2-2 cookie 的兩種順序 | 待驗（iPhone、iPad） |
-| 2-3 大下載中途取消 | 待驗（經 `tailscale serve`） |
-| 2-4 鎖螢幕收到通知 | 待驗（使用者判斷） |
-| 2-5 iPad 拖拉面板 | 待驗（使用者判斷） |
-| 量測 | 待驗（閒著的 rAF 間隔、放開到下一個畫面、低耗電模式；卡住時事件的時間與偏移） |
-| 同一次帶上的技術債 | 待做：[backlog](../backlog.md) 技術債表裡觸發點是「使用者第一次在自己的電腦上用 Claude Code 開這個 repo」的兩列（hook 在 Windows 上真的會擋、讀檔工具讀得到私人字詞清單） |
+| `prepare.mjs` 真的裝工具、照名稱找 pnpm | 通過：Linux 是第 3 輪查核用全新的 clone 實跑；Windows 是實機那一次，全新的 clone、系統的 Node 24，印「Node 與 pnpm：固定的版本裝好了」「pnpm install：完成」，結束代碼 0 |
+| 2-1 經 `tailscale serve` 的標頭與 WebSocket | 通過：每個請求的 `Host` 都是「Tailscale 的網址、埠 8443」，WebSocket 升級成功（`Origin` 和 `Host` 同一個主機）、回音 20 則，Funnel 的請求 0 個。`Tailscale-User-Login` 有沒有，這次沒記下來 |
+| 2-2 cookie 的兩種順序 | iPhone 通過，結果寫進〈平台事實〉：加到主畫面的那一刻複製一份，之後兩邊分開。第 4 段的撤銷照這個寫：Safari 與主畫面 App 各自配對就是兩筆；加到主畫面前在 Safari 配對的，主畫面 App 會帶著同一把鑰匙。iPad 待驗 |
+| 2-3 大下載中途取消 | 通過：頁面收到 2.2 MB 後取消，探針記到「連線在送完前被關掉（已送 4.8 MB，開始後 0.2 秒），之後不再送」 |
+| 2-4 鎖螢幕收到通知 | iPhone 通過（使用者 2026-12-01 回報「收到了」；推播服務回 201）。iPad 待驗 |
+| 2-5 iPad 拖拉面板 | 待驗：這次沒測 iPad。先用 iPhone 試了：頁面記到 7 次拖拉，使用者說「順」 |
+| 量測 | iPhone 做完（數字在下面〈實機那一次〉）；iPad 待驗 |
+| 同一次帶上的技術債 | 沒做：[backlog](../backlog.md) 技術債表裡觸發點是「使用者第一次在自己的電腦上用 Claude Code 開這個 repo」的兩列（hook 在 Windows 上真的會擋、讀檔工具讀得到私人字詞清單）。這次的 Claude Code 不是開在這個 repo，這個 repo 的 Claude hook 沒有載入，觸發點還沒到 |
 
 必跑的指令：`node tools/check.mjs` 通過；`node --test tests/*.test.mjs` 1,403 個全過；`pnpm typecheck`、`pnpm test`（53 個）、`pnpm check` 通過（第 2 輪查核修完後重跑；這段沒改 hook，`hook-fuzz` 沿用第一次的 exit 0）。
 
@@ -839,7 +840,27 @@ PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，使用者同意後�
 
 獨立查核第 3 輪（只看第 2 輪的修正）：再審通過，必改 0、應改 2、可以不改 8。應改：`prepare.mjs` 真的那條路在 Windows 上沒跑過（記在上表，實機那一次的第一步就驗）；交給使用者自己跑的 `prepare.mjs --show` 與 `tailscale serve …` 只靠文字提醒（`--show` 改成輸出不是接著終端機就不做，不加 `--show` 時改成挑出 pnpm 的 `ERR_PNPM_` 代碼印出來，說明寫明另開視窗、不在 Claude Code 裡跑、只回報代碼或自己的描述）。可以不改的記下不改：守護測試還有存活的改法（「不要截圖」的字沒有測試守著）、`serve.mjs` 讀回設定的邊角（登出或換帳號後 `off` 可能把失敗報成成功）、`prepare.mjs` 裝工具失敗時多半印「不明」、「Node 18 以上」沒實跑驗過、被擋的請求少了 `Host` 的分類、幾處字面。
 
-PR：[#23](https://github.com/kuohappiness/iStock/pull/23)，使用者同意後在 2026-11-30 合併（main 的 `016aa1e`）。實機關卡與量測的結果之後另外補進這一段。
+PR：[#23](https://github.com/kuohappiness/iStock/pull/23)，使用者同意後在 2026-11-30 合併（main 的 `016aa1e`）。實機那一次的結果在下面。
+
+#### 實機那一次（2026-12-01）
+
+Windows 筆電（全新的 clone、`core.hooksPath` 設好）與 iPhone（iOS 27），照 `tools/probes/device/README.md` 的清單做。AI 經使用者電腦上的 Claude Code 執行準備與收尾，只讀探針的 log、`prepare.mjs` 與 `serve.mjs` 印的字；tailscale 的輸出只在行程裡判斷，沒有印出來。
+
+- 準備：`prepare.mjs` 通過（上表）。第一次 `serve.mjs on` 失敗（tailscale 以 1 結束）：筆電的 Tailscale 被按過中斷連線，使用者在系統匣按連線之後就成功，並讀回設定確認轉送在。`serve-shape.mjs` 的結構記在〈平台事實〉。
+- iPhone 的版本：頁面從主畫面 App 讀到 `Version/27`，使用者在設定對過是 27，所以版本選單沒出現（〈平台事實〉）。
+- 量測（iPhone、主畫面 App、頁面出錯 0 次）：
+
+| 項目 | 一般 | 低耗電模式 |
+|---|---|---|
+| 閒著 5 秒的 rAF 間隔 | 301 個（60 Hz），中位數 17.0、p95 17.0 毫秒 | 147 個（30 Hz），中位數 33.0、p95 42.0 毫秒 |
+| 放開到下一個畫面 | 21 次，中位數 20.0、p95 28.0、最大 29.0 毫秒；處理到畫面中位數 1.0 | 22 次，中位數 24.5、p95 29.0、最大 41.0 毫秒；處理到畫面中位數 1.0 |
+| 偏移（處理開始 − `event.timeStamp`） | 中位數 19.0（14.0～28.0）毫秒，基準不對 0 次 | 中位數 23.0（18.0～28.0）毫秒，基準不對 0 次 |
+| 按下時主執行緒忙 300 毫秒、在卡住時放開 | 8 次，中位數 1,638.5、最大 2,020.0 毫秒；處理到畫面中位數 602.0；偏移 239～1,429 毫秒，超過 1 秒的 6 次不算 | 沒做 |
+| WebSocket 回音（經 `tailscale serve`） | 20 則，來回中位數 11.0、最大 18.0 毫秒 | — |
+
+  卡住的那一組點了 8 次（清單寫 5 次），連續點時每次按下都再佔住 300 毫秒，事件排隊越來越久，所以偏移超過 1 秒；一般點按的數字不受影響。
+- 收尾：兩邊的 cookie 都清掉；探針停掉；`serve.mjs off` 印「拿掉 8443 埠的轉送：成功」，`serve-shape.mjs` 印 `{}`；使用者電腦上的 repo 沒有任何變更。
+- 照做時順手改的說明：安裝說明第 2 步（名稱之後還能改、改了網址會變；不能有空格）、第 4 步（新建的私人網路可以整份換成只有一段的設定：使用者局部取代時兩次存檔都出錯）、第 6 步（系統匣顯示已連線）；探針清單裡 iPhone 那段的第 2 步（讀得到版本時沒有選單）。探針程式的幾個小地方記進 [backlog](../backlog.md) 技術債。
 
 實作者自己選的做法（💡，審查時可以改）：
 
