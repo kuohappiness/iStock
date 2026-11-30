@@ -155,15 +155,21 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   let crashed: Error | undefined;
 
   const crashListeners = new Set<(error: Error) => void>();
-  const failAll = (error: Error) => {
-    const first = crashed === undefined;
-    crashed ??= error;
+  /** 等著回應的都失敗（不然一直等）。 */
+  const rejectWaiting = (error: Error) => {
     for (const p of pending.values()) p.reject(error);
     pending.clear();
     for (const r of reads.values()) r.reject(error);
     reads.clear();
+  };
+  const failAll = (error: Error) => {
+    const first = crashed === undefined;
+    crashed ??= error;
+    rejectWaiting(error);
     if (first && !closed) for (const listener of crashListeners) listener(error);
   };
+  /** 關掉之後的請求：直接失敗（例如啟動到一半就關機，還在等儲存的那一步才結束得了）。 */
+  const closedError = () => new StorageError({ name: 'StorageError', code: 'CLOSED', message: '儲存已經關了' });
 
   writer.on('message', (message: WriterResponse) => {
     if (message.type !== 'result') return;
@@ -190,6 +196,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
 
   const request = <T>(message: DistributiveOmit<WriterRequest, 'id'>): Promise<T> => {
     if (crashed) return Promise.reject(crashed);
+    if (closed) return Promise.reject(closedError());
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {
       pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
@@ -318,6 +325,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     const flag = new Int32Array(cancel);
     const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel };
     if (crashed) return Promise.reject(crashed);
+    if (closed) return Promise.reject(closedError());
     return new Promise<ReadResult>((resolve, reject) => {
       if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true }); return; }
       reads.set(id, { bars: [], resolve, reject });
@@ -357,6 +365,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     readBars: (query, readOptions) => readerRequest(query, readOptions?.signal),
     backup(which, dest) {
       if (crashed) return Promise.reject(crashed);
+      if (closed) return Promise.reject(closedError());
       const path = join(options.dir, which === 'market' ? 'market.sqlite' : 'userdata.sqlite');
       const worker = new Worker(workerUrl('backup-worker.ts'), { workerData: { path, dest, busyTimeoutMs } });
       return new Promise<void>((resolve, reject) => {
@@ -407,6 +416,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
         } finally {
           closed = true;
           await Promise.all([writer.terminate(), reader.terminate()]);
+          // 關的時候還沒讀完的讀取（背景執行緒已經結束了）：失敗，不要一直等。
+          rejectWaiting(closedError());
           lock.release();
         }
       })();

@@ -333,6 +333,21 @@ test('3-9 同一個資料夾已經有伺服器在用：第二個拒絕啟動；�
   await third.close();
 });
 
+test('3-9 關掉之後的請求直接失敗；關的時候還沒讀完的讀取也失敗，不會一直等', async (t) => {
+  const dir = tempDir(t);
+  const readerGate = gate();
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, readChunkRows: 2, readerGate: readerGate.buffer });
+  storage.enqueueBars(rows(0, 6));
+  await storage.flush();
+  // 讀取停在關卡前面（交易開著），這時候關機。
+  const reading = storage.readBars(query);
+  await until(readerGate.waiting);
+  await storage.close();
+  assert.equal(await within(reading, 5_000), 'rejected');
+  await assert.rejects(storage.watermarks(), (error: { code?: string }) => error.code === 'CLOSED');
+  await assert.rejects(storage.readBars(query), (error: { code?: string }) => error.code === 'CLOSED');
+});
+
 test('3-9 鎖檔裡是另一個還在跑的程序：拒絕啟動，訊息寫出怎麼辦；那個程序結束之後接手', async (t) => {
   const dir = tempDir(t);
   // 另一個程序（像另一個伺服器）：一直跑到被結束。

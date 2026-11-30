@@ -60,6 +60,11 @@ async function serve() {
     return;
   }
   const log = createLogger({ dir: join(dataDir.dir, 'logs'), now: () => Date.now() * 1000, echo: (line) => console.log(line) });
+  // 結束的訊號在開儲存之前就接好：鎖檔建好之後、核心還沒建好時收到的，記下來，儲存開好就照正常關機（鎖放掉）。
+  let requested: string | undefined;
+  let shutdown = (reason: string): Promise<void> | undefined => { requested ??= reason; return undefined; };
+  process.once('SIGINT', () => { void shutdown('SIGINT'); });
+  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
   let storage;
   try {
     storage = await openStorage({ dir: dataDir.dir, log });
@@ -81,7 +86,7 @@ async function serve() {
     autoTick: true,
   });
   let stopping: Promise<void> | undefined;
-  const shutdown = (reason: string) => {
+  shutdown = (reason: string) => {
     stopping ??= (async () => {
       log.info('server.stopping', { reason });
       await core.stop();
@@ -90,9 +95,10 @@ async function serve() {
     })();
     return stopping;
   };
-  // 啟動之前就接好：啟動到一半收到結束的訊號也照樣正常關機。
-  process.once('SIGINT', () => { void shutdown('SIGINT'); });
-  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+  if (requested !== undefined) {
+    await shutdown(requested);
+    return;
+  }
   // 儲存的背景執行緒當掉：K 棒與自選股都寫不進去了，結束（不是 0），讓服務管理員重開。
   storage.onCrash((error) => {
     log.error('server.storage-crashed', error);
@@ -102,9 +108,18 @@ async function serve() {
   try {
     await core.start();
   } catch (error) {
+    // 啟動到一半就在關機（收到結束的訊號、儲存當掉）：啟動停在等儲存的那一步，失敗是關機造成的，等關機做完就好。
+    if (stopping) {
+      await stopping;
+      return;
+    }
     log.error('server.start-failed', error);
     process.exitCode = 1;
     await shutdown('start-failed');
+    return;
+  }
+  if (stopping) {
+    await stopping;
     return;
   }
   log.info('server.ready', { platform: platform.name, clock: clockKind, tradingDay: core.tradingDay });
