@@ -3,7 +3,7 @@
 // - 沒有參數：用模擬行情跑核心服務（第 3 段）。對外的連線（WebSocket、HTTP）在第 4 段才有，這一段只在本機跑、寫 log 與資料庫。
 //   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast|manual 選行情時鐘、--speed 快轉的倍數；
 //   --run-for 跑幾秒之後自己正常關機（CI 與量測用）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機：排著的 K 棒寫完再結束。
-import { homedir } from 'node:os';
+import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
@@ -59,7 +59,10 @@ async function serve() {
     process.exitCode = 2;
     return;
   }
-  const log = createLogger({ dir: join(dataDir.dir, 'logs'), now: () => Date.now() * 1000, echo: (line) => console.log(line) });
+  // 本機的名字照字面從 log 裡換掉（錯誤訊息裡的路徑長什麼樣子都一樣）。
+  const identities = [dataDir.dir, homedir(), hostname()];
+  try { identities.push(userInfo().username); } catch { /* 有的系統查不到使用者名稱：靠路徑的規則 */ }
+  const log = createLogger({ dir: join(dataDir.dir, 'logs'), now: () => Date.now() * 1000, echo: (line) => console.log(line), identities });
   // 結束的訊號在開儲存之前就接好：鎖檔建好之後、核心還沒建好時收到的，記下來，儲存開好就照正常關機（鎖放掉）。
   let requested: string | undefined;
   let shutdown = (reason: string): Promise<void> | undefined => { requested ??= reason; return undefined; };

@@ -4,6 +4,8 @@
 //   金鑰的樣式沿用 tools/leak-scan.mjs 的規則（同一套規則只寫一份）。
 // - 不寫：請求與對來源的請求的標頭、網址（整個換掉：`?` 之後的部分可能有金鑰，主機可能是私人網路的網址）、配對碼、裝置的鑰匙、
 //   推播的端點、信箱、價格與數量、使用者取的名字（裝置的名稱、群組名稱）。欄位名稱在下面的 DROP 裡的，值一律換成 <不記>。
+// - 本機的名字（資料夾、家目錄、作業系統的使用者名稱、電腦名稱）由進入點交給 log，照字面換掉（不分大小寫，`\` 與 `/` 兩種寫法）：
+//   不靠猜路徑長什麼樣子，名字有撇號、資料夾在外接磁碟、沒有磁碟代號或相對的路徑都遮得到。下面路徑的規則是第二層。
 // - 文字裡的 Windows 路徑（C:\…，中間有空白也一樣）整段換掉；價格、數量的寫法（price=、total_volume:、avg_price 48.2、
 //   4835@12000、成交價 4835、12 張）的數字換掉。
 // - log 檔寫不進去（磁碟滿、權限）：那一天不再寫檔、只印到標準輸出，伺服器照樣跑。
@@ -35,6 +37,8 @@ export interface LoggerOptions {
   now: () => Micros;
   /** 保管處裡現在的每一個值（第 4 段的保管處；測試用假的）。每寫一行都重新拿一次。 */
   secrets?: () => readonly string[];
+  /** 本機的名字：資料夾、家目錄、作業系統的使用者名稱、電腦名稱（見檔頭）。 */
+  identities?: readonly string[];
   /** 💡 留幾天。 */
   retentionDays?: number;
   /** 另外印到哪裡（伺服器的標準輸出）；印的是遮蔽過的同一行。 */
@@ -91,6 +95,18 @@ function secretForms(secrets: readonly string[]): string[] {
   return [...out].filter((f) => f.length > 4).sort((x, y) => y.length - x.length);
 }
 
+/** 本機的名字照字面換掉：不分大小寫，`\` 與 `/` 兩種寫法，前後不是英文字母或數字（不換掉別的字的一部分）；2 個字以下的不換。 */
+function identityPattern(identities: readonly string[]): RegExp | undefined {
+  const forms = new Set<string>();
+  for (const value of identities) {
+    if (typeof value !== 'string' || value.trim().length < 3) continue;
+    for (const form of [value, value.replaceAll('\\', '/'), value.replaceAll('/', '\\')]) forms.add(form);
+  }
+  if (forms.size === 0) return undefined;
+  const alternatives = [...forms].sort((a, b) => b.length - a.length).map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`(?<![A-Za-z0-9])(?:${alternatives.join('|')})(?![A-Za-z0-9])`, 'gi');
+}
+
 const URL_LIKE = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]*/gi;
 const PATH_QUERY = /(\/[^\s?"'<>`]*)\?[^\s"'<>`]*/g;
 const EMAIL = /[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
@@ -110,10 +126,12 @@ const PRICE_AT = /-?\d+(?:[.,]\d+)*@-?\d+(?:[.,]\d+)*/g;
 const ZH_NUMBER_AFTER = /(價|量|張數|股數|金額|成交值)(\s*[:：=]?\s*)-?\d+(?:[.,]\d+)*/g;
 const ZH_NUMBER_BEFORE = /-?\d+(?:[.,]\d+)*(\s*)(張|股|元)/g;
 
-/** 遮蔽一段文字：保管處的值、網址、信箱、價格與數量，再一個字一個字用 tools/leak-scan.mjs 的規則看。 */
-export function redactText(text: string, secrets: readonly string[]): string {
+/** 遮蔽一段文字：保管處的值、本機的名字、網址、信箱、價格與數量，再一個字一個字用 tools/leak-scan.mjs 的規則看。 */
+export function redactText(text: string, secrets: readonly string[], identities: readonly string[] = []): string {
   let out = text;
   for (const form of secretForms(secrets)) out = out.split(form).join(MASK);
+  const local = identityPattern(identities);
+  if (local) out = out.replace(local, '<本機>');
   out = out.replace(URL_LIKE, '<網址>').replace(UNC_PATH, '<路徑>').replace(WINDOWS_PATH, '<路徑>').replace(QUOTED_PATH, '$1<路徑>$1')
     .replace(HOME_PATH, '<路徑>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>')
     .replace(NUMBER_AFTER, `$1$2${OMIT}`).replace(PRICE_AT, OMIT).replace(ZH_NUMBER_AFTER, `$1$2${OMIT}`).replace(ZH_NUMBER_BEFORE, `${OMIT}$1$2`);
@@ -121,22 +139,22 @@ export function redactText(text: string, secrets: readonly string[]): string {
 }
 
 /** 欄位的值換成可以寫的樣子：物件最多三層，清單最多 20 個。 */
-function clean(value: unknown, secrets: readonly string[], depth: number): unknown {
+function clean(value: unknown, redact: (text: string) => string, depth: number): unknown {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'bigint') return value.toString();
-  if (typeof value === 'string') return redactText(value, secrets);
+  if (typeof value === 'string') return redact(value);
   if (value instanceof Error) {
     const code = (value as { code?: unknown }).code;
-    return { name: redactText(value.name, secrets), ...(typeof code === 'string' || typeof code === 'number' ? { code: redactText(String(code), secrets) } : {}), message: redactText(value.message, secrets) };
+    return { name: redact(value.name), ...(typeof code === 'string' || typeof code === 'number' ? { code: redact(String(code)) } : {}), message: redact(value.message) };
   }
   if (depth >= 3) return '<…>';
-  if (Array.isArray(value)) return value.length > 20 ? { count: value.length } : value.map((item) => clean(item, secrets, depth + 1));
+  if (Array.isArray(value)) return value.length > 20 ? { count: value.length } : value.map((item) => clean(item, redact, depth + 1));
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      const safeKey = redactText(key, secrets);
-      out[safeKey] = dropKey(key) ? OMIT : clean(item, secrets, depth + 1);
+      const safeKey = redact(key);
+      out[safeKey] = dropKey(key) ? OMIT : clean(item, redact, depth + 1);
     }
     return out;
   }
@@ -146,6 +164,7 @@ function clean(value: unknown, secrets: readonly string[], depth: number): unkno
 export function createLogger(options: LoggerOptions): Logger {
   const retention = options.retentionDays ?? 14;
   const secrets = () => options.secrets?.() ?? [];
+  const identities = options.identities ?? [];
   mkdirSync(options.dir, { recursive: true });
   let day: string | undefined;
   let stream: WriteStream | undefined;
@@ -185,10 +204,11 @@ export function createLogger(options: LoggerOptions): Logger {
     if (closed) return;
     const ts = options.now();
     const list = secrets();
+    const redact = (text: string) => redactText(text, list, identities);
     const record: Record<string, unknown> = { t: `${microsToLocalText(ts, 'TWSE')}+08:00`, level, event: EVENT.test(event) && event.length <= 64 ? event : 'invalid-event' };
-    const cleaned = clean(fields ?? {}, list, 0) as Record<string, unknown>;
+    const cleaned = clean(fields ?? {}, redact, 0) as Record<string, unknown>;
     for (const [key, value] of Object.entries(cleaned)) if (!(key in record)) record[key] = value;
-    if (error !== undefined) record.error = clean(error instanceof Error ? error : { message: String(error) }, list, 1);
+    if (error !== undefined) record.error = clean(error instanceof Error ? error : { message: String(error) }, redact, 1);
     const line = JSON.stringify(record);
     streamFor(ts)?.write(`${line}\n`);
     options.echo?.(line);

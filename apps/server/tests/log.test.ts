@@ -125,6 +125,41 @@ test('log：路徑的種類 × 使用者名稱有沒有空白 × 有沒有引號
   assert.equal(redactText(`ENOENT: no such file or directory, open '${unix('home', first, 'x.sqlite')}'`, []), "ENOENT: no such file or directory, open '<路徑>'");
 });
 
+test('log：本機的名字（資料夾、家目錄、使用者名稱、電腦名稱）照字面換掉：名字有撇號、外接磁碟、沒有磁碟代號、相對路徑都不留下', async (t) => {
+  // 自編的名字，在執行時拼出來：使用者名稱有撇號（愛爾蘭姓氏的寫法），資料夾在外接磁碟上。
+  const user = ['O', "'", 'Tes', 'ter'].join('');
+  const host = ['ws', '-lab', '07'].join('');
+  const disk = ['Ext', ' Disk', ' Nine'].join('');
+  const unix = (...parts: string[]) => ['', ...parts].join('/');
+  const win = (...parts: string[]) => parts.join('\\');
+  const dataDir = unix('Volumes', disk, 'iStock');
+  const home = unix('home', user);
+  const identities = [dataDir, home, user, host];
+  const messages = [
+    `ENOENT: no such file or directory, open '${unix('home', user, 'istock', 'market.sqlite')}'`,
+    `cannot open "${unix('media', user, 'usb', 'iStock', 'market.sqlite')}"`,
+    `unable to open database file: ${unix('run', 'media', user, 'usb', 'market.sqlite')} (14)`,
+    `EACCES: permission denied, mkdir ${win('', 'Users', user, 'AppData', 'Local', 'iStock')}`,
+    `EPERM: operation not permitted, rename ${win('..', '..', 'Users', user, 'iStock', 'server.lock')}`,
+    `disk I/O error: ${dataDir}/market.sqlite-wal`,
+    `connect ETIMEDOUT ${win('', '', host, 'share', 'iStock')}`,
+    `ENOENT: open '${win('C:', 'USERS', user.toUpperCase(), 'iStock', 'market.sqlite')}'`,
+  ];
+  const left = (out: string) => [user, 'Tester', host, disk, 'Nine'].filter((word) => out.toLowerCase().includes(word.toLowerCase()));
+  for (const message of messages) {
+    const out = redactText(message, [], identities);
+    assert.deepEqual(left(out), [], out.replaceAll(user, '<名>'));
+  }
+  // 經過 log 寫進檔案的也一樣；太短的名字（2 個字以下）不換，免得把一般的字也換掉。
+  const dir = tempDir(t);
+  const logger = createLogger({ dir, now: () => NOW, identities: [...identities, 'ab'] });
+  for (const message of messages) logger.error('storage.open-failed', Object.assign(new Error(message), { code: 'EIO' }), { note: 'tab ok' });
+  await logger.close();
+  const text = readFileSync(join(dir, logFileName(NOW)), 'utf8');
+  assert.deepEqual(left(text), []);
+  assert.ok(text.includes('tab ok'), '短的名字不換');
+});
+
 test('log 寫不進去（今天的檔名被資料夾佔住）：伺服器不會結束，改成只印到標準輸出', async (t) => {
   const dir = tempDir(t);
   mkdirSync(join(dir, logFileName(NOW)));
