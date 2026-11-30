@@ -5,13 +5,14 @@ import type { AdapterResult, LiveKind } from '@istock/sdk';
 import { createSubscriptionManager } from '../src/core/subscriptions.ts';
 import { at, startHarness, tempDir } from './harness.ts';
 
-function fakeAdapter(options: { quota?: number } = {}) {
+function fakeAdapter(options: { quota?: number; failing?: () => boolean } = {}) {
   const active = new Set<string>();
   const calls: string[] = [];
   return {
     active, calls,
     async subscribe(instrument: string, kind: LiveKind): Promise<AdapterResult<void>> {
       calls.push(`+${instrument}|${kind}`);
+      if (options.failing?.()) return { ok: false, error: { code: 'disconnected', message: 'down' } };
       if (options.quota !== undefined && active.size >= options.quota) return { ok: false, error: { code: 'quotaExceeded', message: 'quota' } };
       active.add(`${instrument}|${kind}`);
       return { ok: true, value: undefined };
@@ -103,4 +104,74 @@ test('3-7 切到一檔沒有訂閱的：向來源送出的是訂閱，不是快�
   // 第一筆即時資料到之前，畫面先用全市場快照裡的那一檔。
   assert.ok(h.core.snapshots.get(id));
   await h.stop();
+});
+
+test('3-7 訂閱一直失敗（斷線）：不會馬上一直重送；1 秒、2 秒、4 秒……再試，等的時候是快照模式；恢復之後訂到', async () => {
+  let down = true;
+  const { m, adapter, advance } = manager(20, fakeAdapter({ failing: () => down }));
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await m.settled();
+  assert.deepEqual(adapter.calls, ['+SIM:A001|trade'], '失敗一次就停下來等');
+  assert.equal(m.mode('SIM:A001'), 'snapshot');
+  const attempts: number[] = [];
+  // 每 100 毫秒看一次，共 8 秒：再試的時間是 1、3、7 秒（等 1、2、4 秒）。
+  for (let ms = 100; ms <= 8_000; ms += 100) {
+    advance(100_000);
+    m.tick();
+    await m.settled();
+    if (adapter.calls.length > attempts.length + 1) attempts.push(ms);
+  }
+  assert.deepEqual(attempts, [1_000, 3_000, 7_000]);
+  down = false;
+  advance(8_000_000);
+  m.tick();
+  await m.settled();
+  assert.equal(m.mode('SIM:A001'), 'realtime');
+  assert.equal(adapter.calls.length, 5);
+});
+
+test('3-7 換一檔時先退訂、退訂有回應了才送新的訂閱（來源先收到訂閱會回額度用完）', async () => {
+  const order: string[] = [];
+  let releaseUnsubscribe!: () => void;
+  const adapter = {
+    async subscribe(instrument: string, kind: LiveKind): Promise<AdapterResult<void>> { order.push(`+${instrument}|${kind}`); return { ok: true, value: undefined }; },
+    unsubscribe(instrument: string, kind: LiveKind) {
+      order.push(`-${instrument}|${kind}`);
+      return new Promise<void>((resolve) => { releaseUnsubscribe = () => { order.push(`-${instrument}|${kind} 有回應`); resolve(); }; });
+    },
+  };
+  const m = createSubscriptionManager({ adapter, limit: 1, systemNow: () => 0, retentionMicros: 0, events: { onStarted() {}, onStopped() {} } });
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await m.settled();
+  m.setDemand('d1', 'watchlist', ['SIM:B001']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, ['+SIM:A001|trade', '-SIM:A001|trade'], '退訂還沒有回應：新的訂閱還沒送');
+  releaseUnsubscribe();
+  await m.settled();
+  assert.deepEqual(order, ['+SIM:A001|trade', '-SIM:A001|trade', '-SIM:A001|trade 有回應', '+SIM:B001|trade']);
+});
+
+test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本的', async () => {
+  let sourceQuota = 2;
+  const adapter = fakeAdapter();
+  const real = adapter.subscribe.bind(adapter);
+  adapter.subscribe = async (instrument, kind) => (adapter.active.size >= sourceQuota
+    ? (adapter.calls.push(`+${instrument}|${kind}`), { ok: false, error: { code: 'quotaExceeded', message: 'quota' } })
+    : real(instrument, kind));
+  const { m, advance } = manager(4, adapter);
+  m.setDemand('d1', 'watchlist', ['SIM:A001', 'SIM:A002', 'SIM:A003', 'SIM:A004']);
+  await m.settled();
+  assert.equal(m.limit, 2, '照來源回報的調低');
+  assert.equal(adapter.active.size, 2);
+  // 來源那邊的限制放寬了（例如前一次是誤判）。
+  sourceQuota = 4;
+  advance(599_000_000);
+  m.tick();
+  await m.settled();
+  assert.equal(m.limit, 2, '10 分鐘還沒到');
+  advance(2_000_000);
+  m.tick();
+  await m.settled();
+  assert.equal(m.limit, 4);
+  assert.equal(adapter.active.size, 4);
 });

@@ -5,6 +5,9 @@
 //   同一類裡最近用過的先拿，同樣久的照自選股的順序；不夠時從最低的一類裡最久沒用的開始退，正在看的不會被比它低的擠掉。
 // - 額度取說明書的 quotas、使用者的設定（只能調小）與轉接器執行時回報的（訂閱被拒絕 quotaExceeded 時，以當時訂到的個數為準）。
 // - 拿不到即時訂閱的那一檔是「快照」模式：畫面用快照並標出來（第 5 段）。
+// - 訂閱失敗（斷線之類）：那一個 💡 1 秒後再試，每失敗一次等兩倍，最多 💡 60 秒；等的這段時間不佔額度，那一檔是快照模式。
+// - 退訂先送完再送訂閱：來源先收到訂閱、還沒收到退訂時會回額度用完。
+// - 來源回報額度用完而調低的額度，💡 10 分鐘後回到原本的（再被拒絕就再調低）：一次誤判不會讓額度一直變小。
 import type { Adapter, InstrumentId, LiveKind, Micros } from '@istock/sdk';
 import type { Logger } from './log.ts';
 import type { Timers } from './scheduler.ts';
@@ -66,21 +69,32 @@ export interface SubscriptionManager {
   tick(): void;
   /** 等還在送的訂閱與退訂都有回應（測試用）。 */
   settled(): Promise<void>;
-  /** 換日、來源重連後一律重新訂（核心呼叫；保留中的直接退）。 */
+  /** 關機：全部退訂（保留中的也是），之後不再訂；等退訂都有回應。 */
   stop(): Promise<void>;
 }
 
 const unitKey = (instrument: InstrumentId, kind: LiveKind) => `${instrument}|${kind}`;
+const RETRY_FIRST_MICROS = 1_000_000;
+const RETRY_MAX_MICROS = 60_000_000;
+const QUOTA_RESTORE_MICROS = 10 * 60 * 1_000_000;
 
 export function createSubscriptionManager(options: SubscriptionManagerOptions): SubscriptionManager {
   const retention = options.retentionMicros ?? 5 * 60 * 1_000_000;
+  /** 說明書與使用者的設定；limit 是現在用的（來源回報額度用完時暫時調低）。 */
+  let baseLimit = options.limit;
   let limit = options.limit;
+  /** 來源回報額度用完、調低額度的時間。 */
+  let loweredAt: Micros | undefined;
+  /** 訂閱失敗的：下一次再試的時間與連續失敗的次數。 */
+  const retries = new Map<string, { at: Micros; failures: number }>();
+  /** 還沒有回應的退訂：送訂閱之前先等它們。 */
+  const unsubscribing = new Set<Promise<unknown>>();
   /** 裝置 → 用途 → 那幾檔。 */
   const demands = new Map<string, Map<Purpose, Set<InstrumentId>>>();
   const lastUsed = new Map<InstrumentId, Micros>();
   let watchlistIndex = new Map<InstrumentId, number>();
   const units = new Map<string, Unit>();
-  /** 轉接器拒絕過的（沒有這一檔）：不再重試。 */
+  /** 轉接器拒絕過的（沒有這一檔）：這次開機不再重試（商品資料每天更新，第 6 段接真的來源時改成換日清掉）。 */
   const rejected = new Set<InstrumentId>();
   const modes = new Map<InstrumentId, Mode>();
   const inflight = new Set<Promise<unknown>>();
@@ -131,7 +145,9 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   const unsubscribe = (unit: Unit) => {
     units.delete(unitKey(unit.instrument, unit.kind));
     const wasActive = unit.state === 'active';
-    track(options.adapter.unsubscribe(unit.instrument, unit.kind)).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument: unit.instrument, kind: unit.kind }));
+    const done = track(options.adapter.unsubscribe(unit.instrument, unit.kind)).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument: unit.instrument, kind: unit.kind }));
+    unsubscribing.add(done);
+    void done.finally(() => unsubscribing.delete(done));
     if (wasActive) options.events.onStopped(unit.instrument, unit.kind);
   };
 
@@ -139,7 +155,15 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     const unit: Unit = { instrument, kind, state: 'pending' };
     const key = unitKey(instrument, kind);
     units.set(key, unit);
-    track(options.adapter.subscribe(instrument, kind)).then((result) => {
+    /** 失敗了：隔一段時間再試（每次兩倍）。 */
+    const backOff = () => {
+      const failures = (retries.get(key)?.failures ?? 0) + 1;
+      retries.set(key, { at: options.systemNow() + Math.min(RETRY_MAX_MICROS, RETRY_FIRST_MICROS * 2 ** (failures - 1)), failures });
+    };
+    // 退訂先送完（來源先收到訂閱會回額度用完）。
+    const before = [...unsubscribing];
+    const sending = before.length ? Promise.allSettled(before).then(() => options.adapter.subscribe(instrument, kind)) : options.adapter.subscribe(instrument, kind);
+    track(sending).then((result) => {
       if (units.get(key) !== unit) {
         // 等回應的時候已經不要了：訂到的話馬上退掉。
         if (result.ok) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
@@ -147,25 +171,31 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       }
       if (result.ok) {
         unit.state = 'active';
+        retries.delete(key);
         options.events.onStarted(instrument, kind);
       } else {
         units.delete(key);
         if (result.error.code === 'quotaExceeded') {
-          // 以轉接器回報的為準：額度就是現在訂到的個數。
-          const active = [...units.values()].filter((u) => u.state === 'active').length;
-          options.log?.warn('subscriptions.quota-reported', { limit: active });
-          limit = Math.min(limit, active);
+          // 以轉接器回報的為準：額度就是其他已經送出去的個數（訂到的與還在等回應的；等回應的之後也被拒絕就再調低）。
+          // 一段時間後回到原本的。
+          const others = units.size;
+          options.log?.warn('subscriptions.quota-reported', { limit: others });
+          limit = Math.min(limit, others);
+          loweredAt = options.systemNow();
         } else if (result.error.code === 'unknownInstrument') {
           rejected.add(instrument);
         } else {
-          options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code });
+          backOff();
+          options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
         }
       }
       recompute();
     }, (error: unknown) => {
-      if (units.get(key) === unit) units.delete(key);
+      if (units.get(key) !== unit) return;
+      units.delete(key);
+      backOff();
       options.log?.error('subscriptions.subscribe-threw', error, { instrument, kind });
-      updateModes();
+      recompute();
     });
   };
 
@@ -174,7 +204,10 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     if (stopped) return;
     const now = options.systemNow();
     const want = wanted();
-    const candidates: { instrument: InstrumentId; kind: LiveKind; rank: number }[] = [...want.values()];
+    for (const key of retries.keys()) if (!want.has(key)) retries.delete(key);
+    // 失敗之後還在等再試的不排（不佔額度，那一檔是快照模式）。
+    const candidates: { instrument: InstrumentId; kind: LiveKind; rank: number }[] = [...want.values()]
+      .filter((c) => (retries.get(unitKey(c.instrument, c.kind))?.at ?? -Infinity) <= now || units.has(unitKey(c.instrument, c.kind)));
     // 沒人要、還在保留時間裡的，排在最後。
     for (const [key, unit] of units) {
       if (want.has(key)) { unit.retainUntil = undefined; continue; }
@@ -219,13 +252,25 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     mode: (instrument) => modes.get(instrument),
     units: () => [...units.values()].map((u) => ({ instrument: u.instrument, kind: u.kind, state: u.state, retained: u.retainUntil !== undefined && !demanded(u.instrument) })),
     setLimit(next) {
+      baseLimit = next;
       limit = next;
+      loweredAt = undefined;
       recompute();
     },
     get limit() { return limit; },
     tick() {
       const now = options.systemNow();
+      if (loweredAt !== undefined && now - loweredAt >= QUOTA_RESTORE_MICROS) {
+        loweredAt = undefined;
+        if (limit < baseLimit) {
+          options.log?.info('subscriptions.quota-restored', { limit: baseLimit });
+          limit = baseLimit;
+          recompute();
+          return;
+        }
+      }
       for (const unit of units.values()) if (unit.retainUntil !== undefined && unit.retainUntil <= now) { recompute(); return; }
+      for (const [key, retry] of retries) if (retry.at <= now && !units.has(key)) { recompute(); return; }
     },
     async settled() {
       while (inflight.size) await Promise.allSettled([...inflight]);
