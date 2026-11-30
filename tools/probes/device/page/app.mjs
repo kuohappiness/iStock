@@ -52,12 +52,25 @@ function showMode() {
   say('mode', `${{ iphone: 'iPhone', ipad: 'iPad', other: '其他裝置' }[device]}、iOS ${os}、現在是${standalone ? '主畫面 App' : '瀏覽器（Safari）'}`);
 }
 showMode();
-if (!versionMatch) $('os-pick').hidden = false;
-$('os-major').addEventListener('change', () => {
-  const value = Number($('os-major').value);
+// 選的版本記在這個來源的 localStorage：從「設定」回來時 iOS 可能重新載入頁面，不用再選一次（第 2 段獨立查核第 2 輪 S3）。
+const OS_SLOT = 'istock-probe-os-major';
+function pickOs(value) {
   osMajor = Number.isInteger(value) && value > 0 ? value : null;
   osSource = osMajor === null ? 'unknown' : 'user';
   showMode();
+}
+if (!versionMatch) {
+  $('os-pick').hidden = false;
+  let saved = null;
+  try { saved = Number(localStorage.getItem(OS_SLOT)); } catch { /* 不能存就每次選 */ }
+  if (saved && [...$('os-major').options].some((option) => option.value === String(saved))) {
+    $('os-major').value = String(saved);
+    pickOs(saved);
+  }
+}
+$('os-major').addEventListener('change', () => {
+  pickOs(Number($('os-major').value));
+  try { localStorage.setItem(OS_SLOT, $('os-major').value); } catch { /* 不能存就算了 */ }
 });
 
 const results = { idle: null, input: null, ws: null, big: null, dock: null, push: null };
@@ -266,6 +279,8 @@ function show() {
 $('tap').addEventListener('pointerup', onInput);
 document.addEventListener('keydown', (event) => {
   if (event.key !== ' ' && event.key !== 'Enter') return;
+  // 只收頁面本身與「按我」的按鍵：選單、勾選框、別的按鈕照常用鍵盤操作，不算成點按。
+  if (event.target !== document.body && event.target !== $('tap')) return;
   event.preventDefault();
   // 按住不放的自動重複不算（5c：另記 event.repeat）。
   if (event.repeat) {
@@ -343,5 +358,6 @@ on('report', 'report-out', async () => {
   const response = await fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) return say('report-out', `探針不收（${response.status}）。`);
   const { rejected } = await response.json();
-  say('report-out', rejected?.length ? `送到了，但有 ${rejected.length} 段的格式不對、沒收（探針的 log 寫了是哪段）。` : '送到了，謝謝。');
+  const osNote = device !== 'other' && osMajor === null ? '\niOS 的版本還沒選：在最上面選好，再送一次。' : '';
+  say('report-out', `${rejected?.length ? `送到了，但有 ${rejected.length} 段的格式不對、沒收（探針的 log 寫了是哪段）。` : '送到了，謝謝。'}${osNote}`);
 });
