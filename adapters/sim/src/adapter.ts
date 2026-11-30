@@ -15,6 +15,12 @@ export interface SimAdapterConfig extends SimConfig {
   disconnect?: { at: string; seconds: number };
   snapshotResult?: 'ok' | 'rateLimited' | 'empty';
   historyResult?: 'ok' | 'rateLimited' | 'empty';
+  /**
+   * 模擬永豐的使用限制（docs/tasks/skeleton.md〈永豐的使用限制〉），測試設小一點看查詢的排程守不守得住：
+   * 快照與歷史 K 合計 windowSeconds 秒裡超過 windowCount 次、K 線歷史一天超過 historyPerDay 次，回「超過限制」；
+   * 一天的流量超過 limitBytes，查詢回空的結果。不設就是永豐的數字（流量 500 MB、次數不限）。短時間窗用系統時鐘。
+   */
+  limits?: { windowCount?: number; windowSeconds?: number; historyPerDay?: number; limitBytes?: number };
 }
 
 export const DEFAULT_CONFIG: SimAdapterConfig = { seed: 1, instruments: 2000, scenario: 'normal', subscriptionLimit: 20 };
@@ -59,7 +65,7 @@ function phaseAt(calendar: SimCalendar, ts: Micros): MarketPhase {
   return 'closed';
 }
 
-export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void }): SimAdapter {
+export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void; systemNow?: () => number }): SimAdapter {
   const { config, clock, emit } = options;
   const market = createMarket(config);
   const calendar = market.calendar;
@@ -67,6 +73,30 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   const snapshotCache = new Map<InstrumentId, { day: TradingDay; iterator: Generator<SimEvent>; next: SimEvent | undefined; state: SnapshotState }>();
   let lastNow = -Infinity;
   let bytes = 0;
+  /** 流量和 K 線歷史的次數照交易日算：來源每天早上 08:00 重新計算（〈永豐的使用限制〉）。 */
+  let countedDay: TradingDay | undefined;
+  let historyCount = 0;
+  const queries: number[] = [];
+  const systemNow = options.systemNow ?? Date.now;
+  const limitBytes = config.limits?.limitBytes ?? LIMIT_BYTES;
+  const rollCounters = () => {
+    const day = localParts(clock.now() - 8 * 3600 * MICROS_PER_SECOND, 'SIM').day;
+    if (day !== countedDay) { countedDay = day; bytes = 0; historyCount = 0; }
+  };
+  /** 快照與歷史 K 每查一次記一筆；超過限制回錯誤、流量用完回 'empty'。 */
+  const admit = (kind: 'snapshot' | 'history'): 'ok' | 'rateLimited' | 'empty' => {
+    rollCounters();
+    const limits = config.limits;
+    const now = systemNow();
+    const window = (limits?.windowSeconds ?? 10) * 1000;
+    while (queries.length && queries[0]! <= now - window) queries.shift();
+    queries.push(now);
+    if (kind === 'history') historyCount++;
+    if (limits?.windowCount !== undefined && queries.length > limits.windowCount) return 'rateLimited';
+    if (kind === 'history' && limits?.historyPerDay !== undefined && historyCount > limits.historyPerDay) return 'rateLimited';
+    if (bytes >= limitBytes) return 'empty';
+    return 'ok';
+  };
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const disconnectWindow = (day: TradingDay): [Micros, Micros] | undefined => {
@@ -163,13 +193,15 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   }
 
   const counted = <T>(value: T): AdapterResult<T> => {
+    rollCounters();
     bytes += JSON.stringify(value).length;
     return { ok: true, value };
   };
 
   function historyBars(request: HistoryBarRequest): AdapterResult<Bar[]> {
-    if (config.historyResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
-    if (config.historyResult === 'empty') return { ok: true, value: [] };
+    const admitted = admit('history');
+    if (config.historyResult === 'rateLimited' || admitted === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+    if (config.historyResult === 'empty' || admitted === 'empty') return { ok: true, value: [] };
     const inst = market.find(request.instrument);
     if (!inst) return err('unknownInstrument', `沒有這檔：${request.instrument}`);
     if (request.interval !== '1m' && request.interval !== '1d') return err('notSupported', `模擬行情的歷史 K 只有 1m 與 1d：${request.interval}`);
@@ -226,8 +258,9 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       return counted(market.instrumentRecords(calendar.onOrAfter(localParts(now, 'SIM').day), now));
     },
     async snapshots(ids) {
-      if (config.snapshotResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
-      if (config.snapshotResult === 'empty') return { ok: true, value: [] };
+      const admitted = admit('snapshot');
+      if (config.snapshotResult === 'rateLimited' || admitted === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+      if (config.snapshotResult === 'empty' || admitted === 'empty') return { ok: true, value: [] };
       const now = clock.now();
       const list: SimInstrument[] = [];
       for (const id of ids ?? market.instruments.map((i) => i.id)) {
@@ -249,7 +282,8 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       return historyBars(request);
     },
     async usage(): Promise<AdapterResult<SourceUsage>> {
-      return { ok: true, value: { connections: 1, bytes, limitBytes: LIMIT_BYTES, remainingBytes: Math.max(0, LIMIT_BYTES - bytes) } };
+      rollCounters();
+      return { ok: true, value: { connections: 1, bytes, limitBytes, remainingBytes: Math.max(0, limitBytes - bytes) } };
     },
   };
 }

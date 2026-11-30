@@ -13,8 +13,8 @@ export const SESSION_MINUTES: Readonly<Record<Venue, { open: number; close: numb
   TAIFEX: { open: 8 * 60 + 45, close: 13 * 60 + 45 },
   SIM: { open: 9 * 60, close: 13 * 60 + 30 },
 };
-/** 收盤之後到這個時間（當地 14:00）的整股成交，都是收盤或延後收盤的那一筆。 */
-const AFTER_CLOSE_LIMIT = 14 * 60;
+/** 收盤之後到這個時間（當地 14:00，從 00:00 起算的分鐘）的整股成交，都是收盤或延後收盤的那一筆，併進收盤前最後一根。 */
+export const AFTER_CLOSE_LIMIT = 14 * 60;
 
 export interface Interval { count: number; unit: 'm' | 'd' | 'w' | 'mo' }
 
