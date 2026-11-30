@@ -77,6 +77,30 @@ test('3a-4 刷新回來的快照比即時的舊：成交價不會被蓋回舊的
   assert.deepEqual({ last: fresh.get(ID)!.last, volume: fresh.get(ID)!.volume }, { last: 10200, volume: 4000 });
 });
 
+test('3a-4 刷新時成交與五檔各比各的時間：手上只有五檔比較新時，成交價與量用刷新回來的；之後晚到的舊成交不會把價格蓋回去', async () => {
+  const refreshed: Snapshot[] = [{
+    type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:05:00'), tradingDay: DAY, referencePrice: 10000,
+    last: 10000, open: 9950, high: 10050, low: 9900, volume: 5000,
+  }];
+  const s = store(refreshed);
+  assert.equal(await s.refresh(at('10:05:00')), 1);
+  // 冷門股：10:12 有一筆成交（沒有即時收到），10:20:05 收到五檔。
+  s.applyBook(book(at('10:20:05'), 10150, 10200));
+  refreshed[0] = { ...refreshed[0]!, ts: at('10:12:00'), last: 10200, high: 10200, volume: 9000, bidPrice: 10100, askPrice: 10150 };
+  assert.equal(await s.refresh(at('10:35:00')), 1);
+  const snap = s.get(ID)!;
+  assert.deepEqual(
+    { last: snap.last, high: snap.high, low: snap.low, open: snap.open, volume: snap.volume, bid: snap.bidPrice, ask: snap.askPrice, ts: snap.ts },
+    { last: 10200, high: 10200, low: 9900, open: 9950, volume: 9000, bid: 10150, ask: 10200, ts: at('10:20:05') },
+  );
+  // 10:11 那一筆已經算在刷新回來的那一份裡：晚到也不用。
+  s.applyTrade(trade(at('10:11:00'), 9000, 1, 8000));
+  assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10200, volume: 9000 });
+  // 之後的即時成交照樣更新。
+  s.applyTrade(trade(at('10:36:00'), 10250, 1000, 10000));
+  assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10250, volume: 10000 });
+});
+
 test('3a-4 一檔的快照推給裝置每秒最多 4 次：2 秒裡來了 200 筆成交，快照最多推 9 次', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
   const id = h.sim.market.instruments[0]!.id;

@@ -2,9 +2,11 @@
 // - 伺服器在記憶體裡放整個市場的快照；有即時訂閱的那幾檔用逐筆更新成交價、高低與量，用五檔更新最佳一檔。
 // - 全市場的那一份照官方的提醒少量查（〈永豐的使用限制〉）：開盤前、開盤後各一次，盤中最多 💡 每 30 分鐘一次，收盤後一次；
 //   每次照 500 檔一批，都經過查詢的排程（預算算出來更少就照預算）。刷新之後送一則「快照有新版」。
-// - 每一檔帶資料時間（ts）：刷新回來的比手上那一檔的資料舊時，成交價與五檔用手上的（晚到的快照不會把即時的價格蓋回舊的），
-//   開盤價用刷新回來的、最高最低取兩邊的極值、量取大的（重開之後才開始收的那一檔，之前的高低與量在刷新回來的那一份裡）。
-//   成交與五檔各自比自己上一筆的時間（五檔比成交早到、時間比較晚時，之後到的成交照樣算進去）；快照的 ts 是兩者裡晚的。
+// - 每一檔帶資料時間（ts）。成交與五檔各自記著手上那幾欄的時間（即時收到的，或採用的那一份刷新的時間），各比各的：
+//   五檔比成交早到、時間比較晚時，之後到的成交照樣算進去；刷新回來的比手上的成交舊，成交價用手上的（晚到的快照不會把
+//   即時的價格蓋回舊的），比手上的五檔舊，最佳買賣價用手上的；兩樣都比手上的新就整份用刷新回來的。有一樣用手上的時，
+//   開盤價用刷新回來的、最高最低取兩邊的極值、量與成交值取大的（重開之後才開始收的那一檔，之前的高低與量在刷新回來的那一份裡）。
+//   快照的 ts 是兩者裡晚的。採用了刷新回來的成交，比那一份舊的即時成交（已經算在裡面了）晚到也不用。
 // - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
 // - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
 // - 每個時段最多刷新一次：排好的時段到了就刷新；啟動時刷新一次，算在剛過去的那個時段（還沒到 08:45 的算在當天的開頭）。
@@ -70,7 +72,7 @@ export interface SnapshotStore {
 
 export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStore {
   const snapshots = new Map<InstrumentId, Snapshot>();
-  /** 每一檔最後一筆即時成交、五檔的時間（快照只有一個 ts）。 */
+  /** 每一檔手上的成交、五檔那幾欄的時間：即時收到的，或採用的那一份刷新的時間（快照只有一個 ts）。 */
   const tradeTs = new Map<InstrumentId, Micros>();
   const bookTs = new Map<InstrumentId, Micros>();
   const references = new Map<InstrumentId, number>();
@@ -91,17 +93,32 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   /** 這個時段刷新過了（這一次執行的，或存在帳上的：重開之前的）。 */
   const slotDone = (slot: Micros) => slot <= Math.max(doneSlot, options.scheduler.lastSnapshotSlot ?? -Infinity);
 
-  /** 刷新回來的比手上的舊：成交價、五檔與時間用手上的；開盤價、最高最低、量與成交值把兩邊合起來。 */
-  const merge = (current: Snapshot, older: Snapshot): Snapshot => {
-    const next: Snapshot = { ...current };
-    const open = older.open ?? current.open;
+  const BOOK_FIELDS = ['bidPrice', 'bidSize', 'askPrice', 'askSize'] as const;
+
+  /** 刷新回來的一檔和手上的合起來：成交與五檔各比各的時間（見檔頭）。 */
+  const combine = (current: Snapshot | undefined, incoming: Snapshot): Snapshot => {
+    const id = incoming.instrument;
+    const keepTrade = current !== undefined && current.last !== undefined && (tradeTs.get(id) ?? -Infinity) > incoming.ts;
+    const keepBook = current !== undefined && (bookTs.get(id) ?? -Infinity) > incoming.ts;
+    if (!keepTrade) tradeTs.set(id, incoming.ts);
+    if (!keepBook) bookTs.set(id, incoming.ts);
+    if (!current || (!keepTrade && !keepBook)) return incoming;
+    const next: Snapshot = { ...incoming, source: 'core', ts: Math.max(current.ts, incoming.ts) };
+    const open = incoming.open ?? current.open;
     if (open !== undefined) next.open = open;
-    const high = Math.max(current.high ?? -Infinity, older.high ?? -Infinity);
+    const high = Math.max(current.high ?? -Infinity, incoming.high ?? -Infinity);
     if (Number.isFinite(high)) next.high = high;
-    const low = Math.min(current.low ?? Infinity, older.low ?? Infinity);
+    const low = Math.min(current.low ?? Infinity, incoming.low ?? Infinity);
     if (Number.isFinite(low)) next.low = low;
-    next.volume = Math.max(current.volume, older.volume);
-    if (older.turnover !== undefined || current.turnover !== undefined) next.turnover = Math.max(current.turnover ?? 0, older.turnover ?? 0);
+    next.volume = Math.max(current.volume, incoming.volume);
+    if (incoming.turnover !== undefined || current.turnover !== undefined) next.turnover = Math.max(current.turnover ?? 0, incoming.turnover ?? 0);
+    if (keepTrade) next.last = current.last!;
+    if (keepBook) {
+      for (const field of BOOK_FIELDS) {
+        const value = current[field];
+        if (value === undefined) delete next[field]; else next[field] = value;
+      }
+    }
     return next;
   };
 
@@ -139,9 +156,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         }
         for (const incoming of outcome.value) {
           if (incoming.tradingDay !== tradingDay) continue;
-          const current = snapshots.get(incoming.instrument);
-          // 手上那一檔的資料比較新（即時的逐筆已經更新過）：價格用手上的，開高低與量合起來。
-          snapshots.set(incoming.instrument, current && current.ts > incoming.ts ? merge(current, incoming) : incoming);
+          snapshots.set(incoming.instrument, combine(snapshots.get(incoming.instrument), incoming));
           count++;
         }
       }
@@ -174,7 +189,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       instruments = [...list];
     },
     restore(list) {
-      for (const snapshot of list) if (snapshot.tradingDay === tradingDay && !snapshots.has(snapshot.instrument)) snapshots.set(snapshot.instrument, snapshot);
+      for (const snapshot of list) {
+        if (snapshot.tradingDay !== tradingDay || snapshots.has(snapshot.instrument)) continue;
+        snapshots.set(snapshot.instrument, snapshot);
+        // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
+        tradeTs.set(snapshot.instrument, snapshot.ts);
+        bookTs.set(snapshot.instrument, snapshot.ts);
+      }
     },
     applyTrade(trade) {
       if (trade.trial || (trade.session ?? 'regular') !== 'regular') return;
