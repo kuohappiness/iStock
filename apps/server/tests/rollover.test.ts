@@ -116,6 +116,33 @@ test('3a-4 重開之後才開始看的那一檔：開盤價、最高最低用存
   await again.stop();
 });
 
+test('3-12 換日：來源的參考價還是空的那一份不存（重開時再查）；前一天的日 K 讀取失敗剛好跨過換日，新的一天照樣寫日 K', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
+  const id = h.sim.market.instruments[8]!.id;
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('13:59:50'), 10_000_000);
+  // 收盤後合日 K 時讀 1 分 K：這一次一直不回，到換日之後才失敗。
+  const readBars = h.storage.readBars.bind(h.storage);
+  let fail: ((error: Error) => void) | undefined;
+  h.storage.readBars = (q) => (q.interval === '1m' && !fail ? new Promise((_, reject) => { fail = reject; }) : readBars(q));
+  await h.advance(at('14:01:00'), 1_000_000);
+  assert.ok(fail, '合日 K 的讀取在等');
+  // 隔天早上來源還沒換成新的一天的參考價。
+  const instruments = h.sim.instruments.bind(h.sim);
+  h.sim.instruments = async () => { const r = await instruments(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.tradingDay, '2026-12-02');
+  assert.equal(await h.storage.loadInstruments('2026-12-02'), undefined, '參考價是空的不存');
+  fail(new Error('read failed'));
+  h.storage.readBars = readBars;
+  await h.advance(at('14:01:00', '2026-12-02'), 60_000_000);
+  const from = at('00:00:00', '2026-12-02');
+  assert.ok(await h.waitFor(async () => (await h.storage.readBars({ instrument: id, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars.length === 1), '新的一天寫了日 K');
+  await h.stop();
+});
+
 test('3-12 交易日到 09:10 沒有資料時，狀態是「市場狀態不明」，不是休市；來源斷著時是「來源失聯」', async (t) => {
   // 模擬行情那天不開盤（像颱風假），但休市日的表上沒有：核心照交易日處理。
   const h = await startHarness({ dir: tempDir(t), start: at('08:30:00', '2026-12-02'), sim: { holidays: ['2026-12-02'] }, holidays: [] });

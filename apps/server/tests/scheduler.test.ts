@@ -286,6 +286,36 @@ test('3-8 讀來源的用量卡住不回：啟動等到逾時就往下走（照�
   assert.notEqual(s.scheduler.status().limitBytes, undefined, '讀到了來源的上限');
 });
 
+test('3-8 讀用量逾時之後才回的結果不用；照保守的預算會被拒絕、等讀用量的查詢，等的時候停掉就回失敗、不送出去', async () => {
+  const reads: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  const big: AdapterResult<SourceUsage> = { ok: true, value: { connections: 1, bytes: 0, limitBytes: 1_000_000_000, remainingBytes: 1_000_000_000 } };
+  const s = setup({}, { queryTimeoutMs: 30_000, usageRetryMs: 60_000, fallbackLimitBytes: 10_000 }, memoryHalts(), {
+    usage: () => new Promise((resolve) => reads.push(resolve)),
+  });
+  const started = s.scheduler.start();
+  await s.run(301, 100);
+  await started;
+  // 30 秒逾時之後才回：不用，照樣是保守的預算。
+  reads.shift()!(big);
+  await s.run(1);
+  assert.deepEqual({ limit: s.scheduler.status().limitBytes, budget: s.scheduler.status().budgetBytes }, { limit: undefined, budget: 2_000 });
+  // 60 秒後可以再讀。3,000 位元組照保守的預算（2,000）會被拒絕：等讀完用量再判斷。
+  await s.run(600, 100);
+  let ran = 0;
+  const outcome = s.scheduler.request<Snapshot[]>({
+    kind: 'snapshot', key: 'snapshot|big', estimateBytes: 3_000, expectData: true, isEmpty: (v) => v.length === 0,
+    run: async () => { ran++; return { ok: true, value: [] }; },
+  });
+  await s.run(1);
+  assert.equal(reads.length, 1, '正在讀用量');
+  s.scheduler.stop();
+  reads.shift()!(big);
+  await s.run(2);
+  const result = await Promise.race([outcome, new Promise<'stuck'>((resolve) => { const timer = setTimeout(() => resolve('stuck'), 2_000); timer.unref(); })]);
+  assert.deepEqual(result, { ok: false, reason: 'failed', code: 'stopped' });
+  assert.equal(ran, 0, '停掉之後沒有送出去');
+});
+
 test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;

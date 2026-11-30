@@ -19,11 +19,20 @@ export const at = (hms: string, day = DAY): Micros => localTextToMicros(`${day}T
 
 /** 每個暫存資料夾上還開著的核心：測試結束時（失敗也一樣）先關掉，再刪資料夾。不然背景執行緒會讓測試一直不結束。 */
 const running = new Map<string, (() => Promise<void>)[]>();
+/** 測試結束時關核心與儲存最多等多久：關機卡住（程式改壞了）時測試照樣失敗、寫出原因，不是一直卡著沒有訊息。 */
+const CLEANUP_LIMIT_MS = 30_000;
 
 export function tempDir(t?: { after(fn: () => Promise<void>): void }): string {
   const dir = mkdtempSync(join(tmpdir(), 'istock-test-'));
   t?.after(async () => {
-    for (const stop of running.get(dir) ?? []) await stop().catch(() => {});
+    for (const stop of running.get(dir) ?? []) {
+      let timer: NodeJS.Timeout | undefined;
+      const outcome = await Promise.race([
+        stop().then(() => 'done', () => 'done'),
+        new Promise<'stuck'>((resolve) => { timer = setTimeout(() => resolve('stuck'), CLEANUP_LIMIT_MS); }),
+      ]).finally(() => clearTimeout(timer));
+      if (outcome === 'stuck') throw new Error(`測試結束時 ${CLEANUP_LIMIT_MS / 1000} 秒內關不掉核心或儲存（關機卡住了）`);
+    }
     running.delete(dir);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });

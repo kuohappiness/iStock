@@ -358,8 +358,13 @@ test('3-9 關掉之後的請求直接失敗；關的時候還沒讀完的讀取�
   await until(readerGate.waiting);
   await storage.close();
   assert.equal(await within(reading, 5_000), 'rejected');
-  await assert.rejects(storage.watermarks(), (error: { code?: string }) => error.code === 'CLOSED');
-  await assert.rejects(storage.readBars(query), (error: { code?: string }) => error.code === 'CLOSED');
+  // 各自限時：改壞成「不失敗」時是一直等，測試要寫出是哪一個卡住。
+  const code = (p: Promise<unknown>) => Promise.race([
+    p.then(() => 'resolved', (error: { code?: string }) => error.code),
+    new Promise<string>((resolve) => { const timer = setTimeout(() => resolve('stuck'), 5_000); timer.unref(); }),
+  ]);
+  assert.equal(await code(storage.watermarks()), 'CLOSED', '關掉之後的請求');
+  assert.equal(await code(storage.readBars(query)), 'CLOSED', '關掉之後的讀取');
 });
 
 test('3-9 鎖檔裡是另一個還在跑的程序：拒絕啟動，訊息寫出怎麼辦；那個程序結束之後接手', async (t) => {
