@@ -5,8 +5,9 @@
 //   node tools/workspace-check.mjs fixtures        tests/fixtures/ 的檔照第一行的產生器、種子與參數重新產生，逐字比對
 //   node tools/workspace-check.mjs fixtures --write  照產生器重寫（改了產生器、確認是刻意的之後才用）
 //   --root <資料夾>                                 查別的資料夾（測試用），預設是這個 repo
-// 有問題時每個寫一行、exit 1。說明書的檢查要先 pnpm install（用到 Zod），另外兩項只用 Node 內建的模組。
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+// 有問題時每個寫一行、exit 1；不認得的參數 exit 2。說明書的檢查要先 pnpm install（用到 Zod），另外兩項只用 Node 內建的模組。
+// 檢查會載入模組的進入點與 fixture 的產生器：它們呼叫 process.exit 時算沒通過，留下計時器時也照樣結束。
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkBoundary, moduleDirs } from './boundary.mjs';
@@ -15,24 +16,38 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SKIP_DIRS = new Set(['node_modules', '.git', '.local', 'dist']);
 const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
 const posixPath = (path) => path.split(sep).join('/');
+const COMMANDS = ['boundary', 'manifests', 'fixtures'];
+
+/** 錯誤訊息裡的本機路徑換成 repo 內的相對寫法（Node 的訊息常帶絕對路徑，裡面可能有使用者名稱）。 */
+function withoutPaths(message, root) {
+  let out = String(message).split('\n')[0];
+  for (const base of new Set([root, REPO])) {
+    out = out.split(pathToFileURL(base).href).join('.').split(base).join('.');
+  }
+  return out;
+}
 
 /** 說明書：每個 modules/*、adapters/* 都要有一份，過定義，進入點載入得了、匯出的名稱對得上。 */
 export async function checkManifests(root) {
   const { checkManifest, checkEntryExports } = await import(pathToFileURL(join(REPO, 'packages/model/src/manifest.ts')).href);
   const problems = [];
-  for (const { dir } of moduleDirs(root)) {
+  for (const { group, dir } of moduleDirs(root)) {
     const rel = (path) => posixPath(relative(root, path));
     const file = join(dir, 'manifest.json');
     if (!existsSync(file)) { problems.push(`${rel(dir)}: 沒有 manifest.json`); continue; }
     let json;
-    try { json = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { problems.push(`${rel(file)}: 不是有效的 JSON（${error.message}）`); continue; }
+    try { json = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { problems.push(`${rel(file)}: 不是有效的 JSON（${withoutPaths(error.message, root)}）`); continue; }
     const result = checkManifest(json);
     if (!result.ok) { for (const e of result.errors) problems.push(`${rel(file)}: ${e.path}：${e.message}`); continue; }
+    // 「轉接器」的兩個定義要一致：說明書有 provides.adapter（可以要網路與即時行情），資料夾在 adapters/（可以用 node:）。
+    const isAdapter = result.manifest.provides.adapter !== undefined;
+    if (group === 'adapters' && !isAdapter) { problems.push(`${rel(file)}: adapters/ 底下的要是轉接器（說明書要有 provides.adapter）`); continue; }
+    if (group === 'modules' && isAdapter) { problems.push(`${rel(file)}: 轉接器（provides.adapter）要放在 adapters/，不能放在 modules/`); continue; }
     for (const side of result.manifest.runsOn) {
       const entry = resolve(dir, result.manifest.entry[side]);
       if (!entry.startsWith(dir + sep) || !existsSync(entry)) { problems.push(`${rel(file)}: entry.${side} 的檔不在模組的資料夾裡：${result.manifest.entry[side]}`); continue; }
       let exports;
-      try { exports = await import(pathToFileURL(entry).href); } catch (error) { problems.push(`${rel(file)}: entry.${side} 載入失敗：${error.message.split('\n')[0]}`); continue; }
+      try { exports = await import(pathToFileURL(entry).href); } catch (error) { problems.push(`${rel(file)}: entry.${side} 載入失敗：${withoutPaths(error?.message, root)}`); continue; }
       for (const e of checkEntryExports(result.manifest, side, { ...exports })) problems.push(`${rel(file)}: ${e.path}：${e.message}`);
     }
   }
@@ -86,7 +101,7 @@ export async function checkFixtures(root, { write = false } = {}) {
       const mod = await import(pathToFileURL(generator).href);
       if (typeof mod.fixture !== 'function') { problems.push(`${rel}: 產生器 ${header.generator} 沒有匯出 fixture({ seed, params })`); continue; }
       output = await mod.fixture({ seed: header.seed, params: header.params });
-    } catch (error) { problems.push(`${rel}: 產生器 ${header.generator} 出錯：${error.message.split('\n')[0]}`); continue; }
+    } catch (error) { problems.push(`${rel}: 產生器 ${header.generator} 出錯：${withoutPaths(error?.message, root)}`); continue; }
     if (output === text) continue;
     if (write) { writeFileSync(file, output); continue; }
     const a = text.split('\n');
@@ -98,18 +113,44 @@ export async function checkFixtures(root, { write = false } = {}) {
   return problems;
 }
 
-async function main(argv) {
-  const rootAt = argv.indexOf('--root');
-  const root = rootAt >= 0 ? resolve(argv[rootAt + 1]) : REPO;
-  const what = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--root');
+const USAGE = '用法：node tools/workspace-check.mjs [boundary] [manifests] [fixtures [--write]] [--root <資料夾>]';
+
+export async function main(argv) {
+  let root = REPO;
+  let write = false;
+  const what = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--root' && argv[i + 1] !== undefined) root = resolve(argv[++i]);
+    else if (arg === '--write') write = true;
+    else if (COMMANDS.includes(arg)) what.push(arg);
+    else { console.error(`不認得的參數：${arg}。${USAGE}`); return 2; }
+  }
+  if (write && !(what.length === 1 && what[0] === 'fixtures')) { console.error(`--write 只能配 fixtures。${USAGE}`); return 2; }
   const all = what.length === 0;
-  const problems = [];
-  if (all || what.includes('boundary')) problems.push(...checkBoundary(root));
-  if (all || what.includes('manifests')) problems.push(...(await checkManifests(root)));
-  if (all || what.includes('fixtures')) problems.push(...(await checkFixtures(root, { write: argv.includes('--write') })));
-  for (const p of problems) console.error(p);
-  console.error(problems.length ? `沒通過：${problems.length} 個問題` : '通過');
-  return problems.length ? 1 : 0;
+  let count = 0;
+  // 每查完一項就印：後面載入的程式出事，前面查到的問題也看得到。
+  const report = (problems) => { for (const p of problems) console.error(p); count += problems.length; };
+  if (all || what.includes('boundary')) report(checkBoundary(root));
+  if (all || what.includes('manifests')) report(await checkManifests(root));
+  if (all || what.includes('fixtures')) report(await checkFixtures(root, { write }));
+  console.error(count ? `沒通過：${count} 個問題` : '通過');
+  return count ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = await main(process.argv.slice(2));
+/** 經符號連結或 junction 執行時，兩邊都換成真正的路徑再比（和 tools/leak-scan.mjs 一樣）。 */
+function runDirectly() {
+  try { return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (runDirectly()) {
+  let finished = false;
+  process.on('exit', () => {
+    if (finished) return;
+    console.error('檢查沒跑完就結束了（被載入的進入點或產生器呼叫了 process.exit？）：算沒通過');
+    process.exitCode = 1;
+  });
+  const code = await main(process.argv.slice(2));
+  finished = true;
+  process.exit(code); // 被載入的程式留下計時器時也照樣結束
+}
