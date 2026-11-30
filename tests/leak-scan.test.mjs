@@ -169,6 +169,45 @@ describe('檔名', () => {
   for (const path of allowed) test(`放行 ${path}`, () => assert.deepEqual(checkPath(path), []));
 });
 
+// 測試資料的位置：每個套件自己的 tests/、test/、__tests__/ 都管（docs/backlog.md〈技術債〉、docs/tasks/skeleton.md 第 0 段）。
+describe('測試資料的位置', () => {
+  const where = (path) => checkPath(path).map((finding) => finding.what);
+  const blocked = [
+    ['packages/model/tests/quotes.json', 'packages/model/tests/'],
+    ['apps/web/test/data.txt', 'apps/web/test/'],
+    ['modules/chart/src/__tests__/bars.json', 'modules/chart/src/__tests__/'],
+    ['tests/notes.md', 'tests/'],
+    ['tests/fixtures', 'tests/'],
+    ['packages/x/Tests/q.json', 'packages/x/Tests/'],
+  ];
+  for (const [path, dir] of blocked) test(`擋下 ${path}，說要搬到 ${dir}fixtures/`, () => assert.deepEqual(where(path), [`測試資料只放 ${dir}fixtures/`]));
+  const allowed = ['packages/model/tests/encode.test.ts', 'packages/model/tests/fixtures/day.json', 'tests/test_probe.py', 'tests/README.md',
+    'apps/web/__tests__/fixtures/a.txt', 'docs/tests.md', 'src/testing/a.json', 'tools/test-data.mjs'];
+  for (const path of allowed) test(`放行 ${path}`, () => assert.deepEqual(where(path), []));
+});
+
+describe('測試資料的第一行：產生器、種子與參數', () => {
+  const findings = (path, text) => checkFile({ path, bytes: Buffer.from(text) }).findings.map((finding) => finding.what);
+  const HEADER = '測試資料的第一行沒寫產生器、種子與參數';
+  const good = [
+    ['tests/fixtures/day.txt', '# generator: adapters/sim/fixtures.ts seed: 7 params: {"instruments":3}\nSIM:0001 100\n'],
+    ['packages/model/tests/fixtures/day.json', '{"fixture": {"generator": "adapters/sim/fixtures.ts", "seed": 7, "params": {}}, "trades": []}\n'],
+    ['tests/fixtures/a.csv.txt', '// generator=tools/gen.mjs seed=1 params=none\n'],
+    ['tests/fixtures/b.txt', '# generator: tools/gen.py seed: 2 params: {}\n'],
+    ['tests/fixtures/README.md', '# 這個資料夾\n\n每個檔由產生器輸出。\n'],
+    ['packages/x/Tests/Fixtures/c.txt', '# generator: g.ts seed: 3 params: {}\n'],
+  ];
+  for (const [path, text] of good) test(`放行 ${path}`, () => assert.deepEqual(findings(path, text), []));
+  const bad = [
+    ['沒有第一行的說明', 'tests/fixtures/day.txt', 'SIM:0001 100\n'],
+    ['少了種子', 'tests/fixtures/day.txt', '# generator: adapters/sim/fixtures.ts params: {}\n'],
+    ['產生器不是程式檔', 'tests/fixtures/day.txt', '# generator: by hand seed: 1 params: {}\n'],
+    ['說明寫在第二行', 'packages/x/tests/fixtures/day.txt', 'x\n# generator: a.ts seed: 1 params: {}\n'],
+  ];
+  for (const [name, path, text] of bad) test(`擋下：${name}`, () => assert.deepEqual(findings(path, text), [HEADER]));
+  test('fixtures/ 外面的檔不用寫', () => assert.deepEqual(findings('tests/a.test.mjs', 'export {};\n'), []));
+});
+
 describe('檔案內容與編碼', () => {
   const file = (path, bytes) => checkFile({ path, bytes: Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes) }).findings;
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]), Buffer.alloc(100)]);
@@ -180,7 +219,7 @@ describe('檔案內容與編碼', () => {
   test('圖示資料夾的 PNG', () => assert.deepEqual(file('assets/icons/app.png', png), []));
   test('圖示資料夾的 PNG 超過 300 KB', () => assert.equal(file('assets/icons/big.png', Buffer.concat([png, Buffer.alloc(300 * 1024)])).length, 1));
   test('圖示資料夾放了別種二進位檔', () => assert.equal(file('assets/icons/a.bin', png).length, 1));
-  test('測試資料超過 64 KB', () => assert.equal(file('tests/fixtures/a.json', 'a'.repeat(64 * 1024 + 1)).length, 1));
+  test('測試資料超過 64 KB', () => assert.equal(file('tests/fixtures/a.json', `# generator: g.ts seed: 1 params: {}\n${'a'.repeat(64 * 1024)}`).length, 1));
   test('文字檔超過 1 MB', () => assert.equal(file('src/a.json', 'a\n'.repeat(600 * 1024)).length, 1));
   test('鎖檔不看熵', () => {
     assert.deepEqual(file('package-lock.json', j('"x": "', RANDOM, '"')), []);
@@ -318,10 +357,17 @@ function makeRepo({ words = [j('王小', '明')] } = {}) {
   ok(['config', 'user.name', 'Test']);
   ok(['config', 'user.email', j('noreply', '@', 'anthropic.com')]);
   ok(['remote', 'add', 'origin', remote]);
-  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
     mkdirSync(join(work, path, '..'), { recursive: true });
     cpSync(join(REPO, path), join(work, path));
   }
+  // pre-commit 也查狀態板：給一份沒有入口、三節都空的 roadmap。
+  mkdirSync(join(work, 'docs'));
+  writeFileSync(join(work, 'docs', 'roadmap.md'), [
+    '# 開發現況', '', '## 現在在哪裡', '', '| 工作 | 狀態 | 下一步 | 等誰 | 入口 |', '|---|---|---|---|---|', '',
+    '## 等觸發點', '', '| 工作 | 觸發點 | 入口 |', '|---|---|---|', '',
+    '## 已完成', '', '最新的在最上面，由 `node tools/status-board.mjs` 產生。', '', '| 日期 | 工作 |', '|---|---|', '',
+  ].join('\n'));
   for (const hook of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit']) chmodSync(join(work, '.githooks', hook), 0o755);
   writeFileSync(join(work, '.gitignore'), '.local/\n');
   ok(['add', '.']);
@@ -502,6 +548,41 @@ describe('git hook', () => {
     repo.ok(['switch', '-q', 'main']);
     repo.commit('a.md', 'a\n');
     assert.notEqual(repo.run(['merge', '-q', '--no-edit', 'side']).status, 0);
+  });
+});
+
+// CI 的整段歷史掃描（D-002 第 7 點 C 批，docs/backlog.md〈技術債〉）：故意放進又刪掉的假金鑰也要擋下。
+// makeRepo 的環境沒有私人字詞清單，就是 CI 的情況。
+describe('--history：整段歷史', () => {
+  const history = (cwd, env) => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--history'], { cwd, env, encoding: 'utf8' });
+  test('放進又刪掉的假金鑰：失敗，指出是哪個 commit 的哪個檔，不印出抓到的內容', () => {
+    const repo = makeRepo({ words: [] });
+    repo.write('keys.mjs', j('export const token = "', 'ghp_', 'a'.repeat(36), '";\n'));
+    repo.ok(['add', 'keys.mjs']);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'add']);
+    const bad = repo.ok(['rev-parse', '--short=7', 'HEAD']).stdout.trim();
+    repo.ok(['rm', '-q', 'keys.mjs']);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'remove']);
+    const result = history(repo.work, repo.env);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, new RegExp(`commit ${bad} 的 keys\\.mjs:1`));
+    assert.equal(result.stderr.includes('ghp_'), false);
+  });
+  test('乾淨的歷史：通過，寫出掃了幾個 commit', () => {
+    const repo = makeRepo({ words: [] });
+    assert.equal(repo.commit('a.md', '# 標題\n').status, 0);
+    const result = history(repo.work, repo.env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /整段歷史的外流檢查通過：2 個 commit/);
+  });
+  test('淺層 clone：失敗，不假裝掃完', () => {
+    const repo = makeRepo({ words: [] });
+    assert.equal(repo.commit('a.md', '# 標題\n').status, 0);
+    const shallow = join(repo.work, '..', 'shallow');
+    execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo.work}`, shallow], { env: repo.env });
+    const result = history(shallow, repo.env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /淺層 clone.*fetch-depth: 0/);
   });
 });
 

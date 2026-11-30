@@ -21,18 +21,23 @@
 - **雲端**（電腦可以關）：其餘的。在使用者的電腦上遇到這類工作，開工前提醒使用者可以改到雲端做。
 - 雲端做到一半發現要使用者的電腦：推分支，在入口寫下進度與下一步，提醒使用者接手。
 - 雲端 session 只推自己的分支，不直接推 `main`；做完開 PR。
-- 雲端 session 的環境由 `.claude/hooks/cloud-setup.mjs` 準備（設 git hook、把 repo 的 hook 接到這台機器）。雲端讀不到使用者電腦上的記憶，會影響做法的規則要寫進 repo。
+- 雲端 session 的環境由 `.claude/hooks/cloud-setup.mjs` 準備（設 git hook、把 repo 的 hook 接到這台機器、裝固定版本的 Node 26 與 pnpm 並寫進 `CLAUDE_ENV_FILE`、`pnpm install --frozen-lockfile`）。雲端讀不到使用者電腦上的記憶，會影響做法的規則要寫進 repo。
 
 ## 檢查指令
 
-- `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限。不用安裝套件，Node 20 以上直接跑。
+- `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限、鎖檔和裝好的套件（`pnpm-lock.yaml` 和 `node_modules/.pnpm/lock.yaml` 比內容，對不上就要 `pnpm install --frozen-lockfile`；從沒裝過只提醒）。不用安裝套件，Node 20 以上直接跑。
+- `node tools/status-board.mjs --check`：pre-commit 與 CI 都跑。`docs/roadmap.md` 的三節和入口的狀態行對不上就擋（[workflow.md〈每類文件〉](../workflow.md#每類文件)）。
+- 套件（[D-004](../decisions/D-004.md) 第 8 點）：Node 26 與 pnpm 的版本、網址、SHA-256 寫在 `tools/toolchain.json`，`node tools/toolchain.mjs install node pnpm` 下載、核對雜湊才裝進 `~/.cache/istock/toolchain/`；雲端開場與 CI 都用它，雲端開場接著 `pnpm install --frozen-lockfile`。套件的安全設定（安裝時的腳本不跑、發佈滿 7 天才裝、可信程度不准降、間接相依只准來自登錄處、Node 版本不合不裝）寫在 `pnpm-workspace.yaml`；`tests/toolchain.test.mjs` 用真的 pnpm 驗安裝時的腳本不跑、設定名稱都認得，其餘的值用靜態斷言守住（發佈天數的實際效果在〈平台事實〉用探針看過）。
 - 資訊外流的規則都在 `tools/leak-scan.mjs`（[D-002](../decisions/D-002.md)），git hook 與 Claude 的 hook 共用：
   - `.githooks/pre-commit` 與 `pre-merge-commit`：`node tools/check.mjs --staged`，只看暫存區裡這次改到的檔。
   - `.githooks/commit-msg`：commit 訊息、作者與 committer 的信箱（只准 noreply）、分支名稱。
+  - CI 的 `history`：`node tools/leak-scan.mjs --history` 用完整的 clone 掃 HEAD 走得到的每個 commit（先加後刪的也算）；淺層 clone 直接失敗。CI 沒有私人字詞清單，只比對格式的規則。
+  - 測試資料：任何一層叫 `tests/`、`test/`、`__tests__/` 的資料夾裡，只放測試程式、`README.md` 與 `fixtures/`；`fixtures/` 的檔第一行寫產生器、種子與參數（寫法見 `tools/leak-scan.mjs` 的 `FIXTURE_HEADER`）。
+  - 敘述句（誰在用、幾個人、在哪裡開戶）偵測器抓不到：push 前、開 PR 或改 PR 文字前照 `leak-read` skill 請沒參與的 AI 讀一次。
   - `.githooks/pre-push`：這次要推的每個 commit 的檔、檔名、訊息、作者、分支與標籤名稱；先加後刪的內容與 merge 進來的 commit 一樣掃。標籤一層一層往下看，標籤或 ref 直接指到的檔與資料夾也掃。`git send-pack`、`git http-push` 不跑 pre-push，Claude 的 hook 擋下常見的寫法（直接叫 `git-send-pack` 這類內部程式的沒擋，見 [backlog〈已知的限制〉](../backlog.md#已知的限制)）。
   - 私人字詞清單：使用者的電腦放 `.local/private-words.txt`，雲端是環境變數 `LEAK_SCAN_WORDS`（用 `tools/private-words.html` 產生）。只有使用者能建；一行一個字，`#` 開頭的行、行尾空一格再接 `#` 的部分是註解；`git worktree add` 開的工作樹用主要工作樹的清單。`node tools/leak-scan.mjs --words-status` 看找不找得到。找不到清單時一律擋（D-002 第 6 點）：commit、push、gh 與 GitHub 工具送出文字都擋下，session 開場也會說；只有看整個 repo 的 `node tools/check.mjs`（CI 沒有清單）照樣跑完。環境變數的值帶著算雜湊的金鑰，拿到整串就能猜字驗證，要當密碼看：偵測器照格式（`v1:` 加 22 個字的金鑰）擋下，不進檔案、commit 訊息與 PR 文字。
   - 擋錯了的軟規則，在程式檔的同一行寫 `leak-ok: 理由` 放行；Markdown、commit 訊息、分支名稱與 PR 文字不接受，改寫法。
-- CI（`.github/workflows/check.yml`）：只在 push 跑；`check` 跑上面的檢查與測試，`hook-fuzz` 跑 Claude 的 hook 的差異測試（見〈Claude 的 hook〉）；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。
+- CI（`.github/workflows/check.yml`）：只在 push 跑；用到的 action 固定到 commit 的雜湊。`check` 用 Node 26 與 pnpm 先 `pnpm install --frozen-lockfile` 再跑上面的檢查與測試，`history` 掃整段歷史，`node22` 用 Node 22 再跑一次測試（沒裝 pnpm，用真的 pnpm 的會略過）與 Claude 的 hook 的差異測試（見〈Claude 的 hook〉）；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。新的 job 都要加進 `gate` 的 `needs`（`tests/status-board.test.mjs` 會查）。
 - `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。
 - Claude 的 hook（`.claude/settings.json`）：見下一節〈Claude 的 hook〉。
 
@@ -48,7 +53,7 @@
 - **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效。
 - **專案討論串的雲端 session**：專案資料夾是 repo 的上一層，讀不到 repo 的 `.claude/settings.json`；`cloud-setup.mjs` 在 setup script 與每次 session 開場時，把 hook 抄進 `~/.claude/settings.json`。抄過去的只在專案資料夾就是這個 repo 時跳過。抄過去的指令跑的是工作樹裡的 hook 檔，工作樹切到哪個 commit 就照那個 commit 的規則：切到這些 hook 合併前的 `main`，Bash 走的是舊版、比較鬆的規則；改檔與 GitHub 工具找不到 `guard-tools.mjs`，以 exit 1 結束而被 `onFailure` 擋下，訊息是「failed; blocking because onFailure is "block"」。用 Bash 切回有 hook 的分支就好。工作樹裡連 Bash 的 hook 檔都沒有時，所有工具都被擋，Claude 自己切不回來，只能開一個新的 session。
 - **改了 hook 的設定之後**：合併後在新的雲端 session 看一次 `~/.claude/settings.json` 的副本是新的，再用一個不會造成影響、應該被擋的呼叫試一次（例如寫一個暫存資料夾裡 `.git/` 底下的檔）。
-- **改了規則之後**：除了 `node --test`，再跑（CI 的 `hook-fuzz` 每次 push 也會跑）`node tools/hook-fuzz/bash-diff.mjs`（把危險的 git 指令包進各種 bash 寫法，用真的 bash 跑，約 10 秒）與 `node tools/hook-fuzz/git-diff.mjs`（commit、push 的參數用真的 git 跑，約 40 秒）。兩支都 exit 0 才算過，也就是扣掉〈已知的限制〉後漏擋 0。看到新的漏擋：修好，或寫進〈已知的限制〉並加進 `bash-diff.mjs` 的 `KNOWN`。
+- **改了規則之後**：除了 `node --test`，再跑（CI 的 `node22` 每次 push 也會跑）`node tools/hook-fuzz/bash-diff.mjs`（把危險的 git 指令包進各種 bash 寫法，用真的 bash 跑，約 10 秒）與 `node tools/hook-fuzz/git-diff.mjs`（commit、push 的參數用真的 git 跑，約 40 秒）。兩支都 exit 0 才算過，也就是扣掉〈已知的限制〉後漏擋 0。看到新的漏擋：修好，或寫進〈已知的限制〉並加進 `bash-diff.mjs` 的 `KNOWN`。
 - **看不到的寫法**：記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
 
 ### 平台事實

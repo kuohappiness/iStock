@@ -1,0 +1,9 @@
+{
+  "name": "istock",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=26.13.1 <27"
+  }
+}

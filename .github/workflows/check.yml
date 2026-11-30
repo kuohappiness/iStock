@@ -3,6 +3,7 @@ name: Check
 # 被新的 push 取代的 run 照樣跑完、不取消：取消的 run 證明不了是綠的，gate 會把它算成紅燈。
 # main 的保護規則（.github/ruleset-main.json）要求 gate 通過：gate 一定會跑、不能設成只在某些檔改動時才跑，
 # 不然有些 PR 永遠等不到它。之後加 job 時，把它加進 gate 的 needs。
+# 用到的 action 都固定到 commit 的雜湊（後面註明版本）：標籤可以被改指到別的 commit，雜湊不行（D-004 第 8 點）。
 on: [push]
 
 # 只給讀的權限，不靠 repo 的預設值：CI 不需要寫入 repo，也永遠不放 secret（docs/decisions/D-002.md）。
@@ -13,31 +14,54 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      # Node 26 與 pnpm：和雲端開場同一支工具，用 tools/toolchain.json 寫死的 SHA-256 核對再裝（執行機內建的 Node 只用來跑這一步）。
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      # pnpm 的套件快取：內容由 pnpm 照鎖檔的 integrity 核對，快取被換掉也裝不進去。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: 22
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: node --version && pnpm --version
+      - run: pnpm install --frozen-lockfile
       - run: node tools/check.mjs
+      - run: node tools/status-board.mjs --check
+      # 這個 job 裝了 pnpm：用真的 pnpm 的測試（0-2）一定要跑，找不到 pnpm 就算失敗，不是略過。
       - run: node --test tests/*.test.mjs
+        env:
+          ISTOCK_REQUIRE_TOOLCHAIN: '1'
 
-  # Claude 的 hook 的差異測試（docs/agents/quality.md〈Claude 的 hook〉）：真的 bash、真的 git 對 hook，固定種子；
-  # 扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
-  hook-fuzz:
+  # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
+  # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
+  history:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+          fetch-depth: 0
+      - run: node tools/leak-scan.mjs --history
+
+  # 用 Node 22 再跑一次：雲端映像、Claude Code 跑 hook 與 git hook 的常常是它，hook 與檢查程式要在它上面也對。
+  # 測試照跑（沒裝 pnpm，用真的 pnpm 的那幾個會略過）；再跑 Claude 的 hook 的差異測試（docs/agents/quality.md〈Claude 的 hook〉）：
+  # 真的 bash、真的 git 對 hook，固定種子；扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
+  node22:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+      - run: node --test tests/*.test.mjs
       - run: node tools/hook-fuzz/bash-diff.mjs
       - run: node tools/hook-fuzz/git-diff.mjs
 
   gate:
-    needs: [check, hook-fuzz]
+    needs: [check, history, node22]
     if: always()
     runs-on: ubuntu-latest
     steps:

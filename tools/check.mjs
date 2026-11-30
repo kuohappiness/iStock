@@ -2,16 +2,19 @@
 // 用法：
 //   node tools/check.mjs            看整個 repo（git 追蹤的檔，內容讀工作樹；CI 用）
 //   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 與 pre-merge-commit 用）
-// 查四件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
+// 查五件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
 //   1. 資訊外流：金鑰、個資、伺服器位址、私人字詞、不能進 repo 的檔（規則在 tools/leak-scan.mjs，D-002）。
 //      --staged 只掃這次 commit 新增或改到的檔，而且一定要有私人字詞清單；看整個 repo 時有清單才比對私人字詞（CI 沒有清單）。
 //   2. 還沒填的空格：數「待填」記號的個數。SETUP.md 還在時只報數字、不擋；SETUP.md 刪掉之後還有空格就擋。
 //   3. 連到不存在的檔：Markdown 的相對連結，目標檔或資料夾要在；錨點不查。
 //   4. git hook 的執行權限：.githooks/ 底下每一支在 git 裡都要是可執行的模式（100755）。
+//   5. 裝好的套件和鎖檔對不對得上：pnpm-lock.yaml（--staged 時用暫存區的版本）和 node_modules 裡記的不同，就要重新安裝，
+//      不然型別檢查與測試是用舊的套件跑的。從沒裝過套件時只提醒、不擋：這支檢查本身不用套件，沒裝的 clone 也要擋得住金鑰。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
+import { installState } from './toolchain.mjs';
 
 const staged = process.argv.includes('--staged');
 const git = (args, input) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
@@ -158,11 +161,20 @@ for (const file of files) {
   add(file.path, 0, `git hook 在 git 裡不是可執行的模式（現在是 ${file.mode}），Linux 的 git 會不報錯地略過它`, `跑 git update-index --chmod=+x -- "${file.path}"，再 commit`);
 }
 
+// 5. 裝好的套件和鎖檔
+const lockfile = files.find((file) => file.path === 'pnpm-lock.yaml');
+let installNote = '';
+if (lockfile?.text !== undefined) {
+  const state = installState({ root, lockfile: lockfile.text });
+  if (state === 'stale') add('pnpm-lock.yaml', 0, '鎖檔和裝好的套件對不上（換了分支、合併或改了鎖檔之後還沒重新安裝），檢查與測試會用舊的套件跑', '跑 pnpm install --frozen-lockfile 重新安裝');
+  if (state === 'not-installed') installNote = '；還沒裝套件（跑 pnpm install --frozen-lockfile）';
+}
+
 const where = staged ? '暫存區' : '整個 repo';
 if (problems.length) {
   console.error(`檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}`);
   process.exitCode = 1;
 } else {
   const blankNote = blanks ? `；還有 ${blanks} 個沒填的空格（SETUP.md 還在，先不擋）` : '';
-  console.log(`檢查通過（${where}）：${files.length} 個檔${blankNote}${wordsNote}`);
+  console.log(`檢查通過（${where}）：${files.length} 個檔${blankNote}${wordsNote}${installNote}`);
 }

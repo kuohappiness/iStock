@@ -1,0 +1,31 @@
+# pnpm 的 workspace 與套件安全設定（D-004 第 8 點、docs/tasks/skeleton.md 第 0 段）。
+# 寫在這裡、不寫 .npmrc：.npmrc 被 .gitignore 忽略，也在偵測器的檔名黑名單裡，寫在那裡 CI 就沒有。
+# 設定名稱在 pnpm 12.23.0 上實測過；pnpm 遇到不認得的名稱會警告「not recognized」，改這份之後看一次 pnpm install 的輸出。
+packages:
+  - apps/*
+  - packages/*
+  - modules/*
+  - adapters/*
+
+# 套件安裝時的腳本（preinstall、install、postinstall）一律不跑。真的要跑的逐一列在這裡（套件名稱: true，本機路徑的套件要寫成
+# 名稱@file:路徑: true），旁邊寫為什麼。
+# 沒列的套件有腳本時 pnpm install 直接失敗（ERR_PNPM_IGNORED_BUILDS），不是默默略過。
+allowBuilds: {}
+
+# 新版本發佈滿 7 天才裝（單位是分鐘）；鎖檔裡已有的版本，安裝時也照這條重新檢查。
+# 修補安全漏洞、等不了的版本逐一列進 minimumReleaseAgeExclude，旁邊寫為什麼。
+minimumReleaseAge: 10080
+# 登錄處沒給發佈時間的版本不放行（pnpm 12 預設是放行）。
+minimumReleaseAgeIgnoreMissingTime: false
+
+# 一個套件的新版本，可信的程度（例如有沒有來源證明）比之前的版本低時不裝。
+trustPolicy: no-downgrade
+
+# 間接相依只能來自套件登錄處，不准來自 git 或任意網址的壓縮檔。
+blockExoticSubdeps: true
+
+# 加套件時記確切的版本，不加 ^ 或 ~。
+savePrefix: ''
+
+# Node 的版本不合 package.json 的 engines 時不裝。
+engineStrict: true

@@ -1,0 +1,24 @@
+{
+  "node": {
+    "version": "26.13.1",
+    "files": {
+      "linux-x64": {
+        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz",
+        "sha256": "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
+        "strip": 1,
+        "bin": "bin"
+      }
+    }
+  },
+  "pnpm": {
+    "version": "12.23.0",
+    "files": {
+      "linux-x64": {
+        "url": "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.23.0.tgz",
+        "sha256": "8aeb5ad2b7e71fc3f81f572fb3107449fc0ef8a9be4e4cdf51d9d4992921bb51",
+        "strip": 1,
+        "bin": "."
+      }
+    }
+  }
+}
