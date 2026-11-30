@@ -57,7 +57,10 @@ export interface Adapter {
   readonly clock?: MarketClock;
   start(): void;
   stop(): void;
-  /** 開始推送一檔的即時資料；推送的資料經 AdapterContext.emit 交給核心。超過來源的額度時回 quotaExceeded。 */
+  /**
+   * 開始推送一檔的即時資料；推送的資料經 AdapterContext.emit 交給核心。超過來源的額度時回 quotaExceeded。
+   * 回應之前就開始推、退訂之後又推幾筆都可以：核心只把「訂到了」之後、退訂之前收到的成交合成 K 棒。
+   */
   subscribe(instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>>;
   unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void>;
   /** 商品清單與當日資料（instrument.list）。 */

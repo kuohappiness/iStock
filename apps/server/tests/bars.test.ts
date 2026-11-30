@@ -15,7 +15,8 @@ const trade = (hms: string, price: number, size: number, extra: Partial<Trade> =
   type: 'trade', v: 0, instrument: ID, source: 'test', ts: t(hms), price, size, side: 'unknown', ...extra,
 });
 
-function synth(grace = 2_000_000) {
+/** 合成器；ids 在開盤前就訂到了（合成器只合成「正在收」的那幾檔）。 */
+function synth(grace = 2_000_000, ids: string[] = [ID]) {
   const events: { bar: Bar; change: BarChange }[] = [];
   const live: Bar[] = [];
   const s = createBarSynthesizer({
@@ -23,6 +24,7 @@ function synth(grace = 2_000_000) {
     events: { onBar: (bar, change) => events.push({ bar, change }), onLiveBar: (bar) => live.push(bar), onGap() {}, onGapResolved() {} },
   });
   s.reset(DAY);
+  for (const id of ids) s.liveStarted(id as Trade['instrument'], t('08:59:00'));
   return { s, events, live };
 }
 
@@ -101,7 +103,7 @@ test('3-2 隨機的模擬交易日：1 分 K 合成的 5 分、60 分 K，和直
     const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments: 20 }, clock, emit: (d) => { if (d.type === 'trade') trades.push(d); } });
     const ids = sim.market.instruments.slice(0, 5).map((i) => i.id);
     for (const id of ids) assert.equal((await sim.subscribe(id, 'trade')).ok, true);
-    const { s } = synth();
+    const { s } = synth(undefined, ids);
     sim.pump();
     while (clock.now() < at('14:10:00')) { clock.advance(30_000_000); sim.pump(); }
     for (const x of trades) s.trade(x);
@@ -340,6 +342,29 @@ test('3-4 停掉時保留最早缺資料的那一分鐘：還在等第一筆就�
   assert.deepEqual(d.gaps, [{ from: t('09:31:00'), to: t('13:29:00') }]);
 });
 
+test('3-4 「訂到了」回來之前、停掉之後才收到的成交不合成：訂到之後照常交接，停掉之後的那一段記成缺口', () => {
+  const { s, gaps } = synthWithGaps();
+  // 來源一收到訂閱就推，「訂到了」晚一點才回來：回來之前的那一筆不合成。
+  s.trade(trade('10:00:05', 9000, 5000));
+  assert.deepEqual(s.bars(ID), []);
+  s.liveStarted(ID, t('10:00:06'));
+  s.trade(trade('10:00:10', 10000, 1000));
+  assert.deepEqual(s.bars(ID).map((b) => [b.start, b.volume, b.incomplete]), [[t('10:00:00'), 1000, true]]);
+  assert.deepEqual(gaps, [{ from: t('09:00:00'), to: t('10:00:00') }]);
+  s.trade(trade('10:01:10', 10100, 1000));
+  // 停掉之後來源還在推（退訂還沒生效）：不合成，從停的那一分鐘記到收盤。
+  s.tick(t('10:30:00'));
+  s.liveStopped(ID, t('10:30:00'));
+  s.trade(trade('10:40:00', 12000, 3000));
+  s.tick(t('14:00:02'));
+  assert.deepEqual(s.bars(ID).map((b) => b.start), [t('10:00:00'), t('10:01:00')]);
+  assert.deepEqual(gaps.at(-1), { from: t('10:30:00'), to: t('13:29:00') });
+  // 從來沒訂到的那一檔：推來的成交不合成，也沒有它的狀態。
+  s.trade({ ...trade('10:00:05', 9000, 5000), instrument: 'SIM:T2' });
+  assert.deepEqual(s.bars('SIM:T2'), []);
+  assert.deepEqual(s.instruments(), [ID]);
+});
+
 test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一個有成交的分鐘，不是即時收齊了，就是在記下的缺口裡（或重開前已經寫進去）', () => {
   const r = rng(20261130);
   const SEC = 1_000_000;
@@ -369,25 +394,28 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
     }
     // 核心只對訂著的那幾檔送「停」：第一次開始之前的停不會發生。
     while (events[0]?.kind === 'stop') events.shift();
-    // 沒開始收過、重開前也沒寫過今天的：這一檔核心不管。
-    if (events.length === 0 && (lastStart === undefined || lastStart < open)) continue;
 
     const { s, gaps } = synthWithGaps();
     if (lastStart !== undefined && lastStart >= open) s.resumeAfter(ID, lastStart);
-    let receiving = false;
+    // 成交任何時候都可能送進來：「訂到了」的回應回來之前來源就在推、停了之後還在推的也有（只有重開之前的伺服器沒在跑、收不到）。
     let next = 0;
     const deliverUntil = (until: number) => {
       for (; next < truth.length && truth[next]!.ts < until; next++) {
-        if (receiving && (restart === undefined || truth[next]!.ts >= restart)) s.trade(truth[next]!);
+        if (restart === undefined || truth[next]!.ts >= restart) s.trade(truth[next]!);
       }
     };
     for (const e of events) {
       deliverUntil(e.at);
       s.tick(e.at);
-      if (e.kind === 'start') { s.liveStarted(ID, e.at); receiving = true; } else { s.liveStopped(ID, e.at); receiving = false; }
+      if (e.kind === 'start') s.liveStarted(ID, e.at); else s.liveStopped(ID, e.at);
     }
     deliverUntil(t('14:10:00'));
     s.tick(t('14:10:00'));
+    // 沒開始收過、重開前也沒寫過今天的：這一檔核心不管，推來的成交也不合成。
+    if (events.length === 0 && (lastStart === undefined || lastStart < open)) {
+      assert.deepEqual(s.bars(ID), [], `沒開始收過卻合成了 K 棒：${JSON.stringify({ k, restart })}`);
+      continue;
+    }
 
     const byStart = new Map(s.bars(ID).map((b) => [b.start, b]));
     const volume = new Map<number, number>();

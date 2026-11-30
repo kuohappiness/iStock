@@ -9,6 +9,8 @@
 //   盤後用歷史 K 補；這樣整天的 1 分 K 才齊，日 K 才合得出來（核心等沒有缺口了才寫日 K）。
 // - 歷史 K 沒有某一分鐘、即時卻收過那一分鐘的成交：來源的歷史 K 還沒更新到那裡，這一段不算補好（交接分鐘也還是不完整），之後再查。
 // - 即時合成的那一份另外留著（onLiveBar，寫進 bar_live），不被歷史 K 蓋掉：第 8 段拿它和來源的歷史 K 對照。
+// - 只合成「正在收」（liveStarted 之後、liveStopped 之前）的那一檔：來源在「訂到了」的回應回來之前就推、退訂之後還在推的成交不合成
+//   （那幾分鐘本來就在交接分鐘或缺口裡，等歷史 K）。停掉之後才到、但屬於已經在收的那一分鐘的（晚到的）照樣算進去。
 import { AFTER_CLOSE_LIMIT, localParts, localToMicros, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarStart, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
 import type { Bar, InstrumentId, Micros, Trade, TradingDay, Venue } from '@istock/model';
 
@@ -76,6 +78,8 @@ interface State {
   resumeFrom?: Micros | undefined;
   /** 收盤後已經把缺的那一段記成缺口了。 */
   closed?: boolean;
+  /** 正在收即時成交（liveStarted 之後、liveStopped 之前）。 */
+  receiving?: boolean;
 }
 
 export interface Backfill extends GapRange {}
@@ -84,6 +88,7 @@ export interface BarSynthesizer {
   /** 換到這一個交易日：前一天的狀態全部清掉。 */
   reset(tradingDay: TradingDay): void;
   readonly tradingDay: TradingDay | undefined;
+  /** 一筆即時成交。只合成正在收的那一檔（其他的不理，見檔頭）。 */
   trade(trade: Trade): void;
   /** 行情時鐘走到 now：寬限到了的收完。 */
   tick(now: Micros): void;
@@ -194,9 +199,11 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
 
     trade(trade) {
       if (day === undefined || trade.trial || (trade.session ?? 'regular') !== 'regular') return;
-      const st = state(trade.instrument);
+      const st = states.get(trade.instrument);
+      if (!st) return;
       const start = minuteBarStart(trade, st.venue);
       if (start === undefined || localParts(start, st.venue).day !== day) return;
+      if (!st.receiving && !st.live.has(start)) return;
       if (st.awaiting !== undefined) {
         // 交接：第一筆即時成交所在的那一分鐘只有後半段，前面缺的那幾分鐘等歷史 K。
         const gap = { from: Math.min(st.awaiting, start), to: start };
@@ -240,6 +247,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     liveStarted(instrument, at) {
       if (day === undefined) return;
       const st = state(instrument);
+      st.receiving = true;
       const open = sessionOpen(st.venue);
       const known = [st.stoppedAt, st.resumeFrom, st.awaiting].filter((v): v is Micros => v !== undefined);
       const from = Math.max(known.length > 0 ? Math.min(...known) : open, open);
@@ -262,6 +270,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     liveStopped(instrument, at) {
       if (day === undefined) return;
       const st = state(instrument);
+      st.receiving = false;
       // 保留最早缺資料的那一分鐘：還在等第一筆就停了（缺口從等的那一分鐘算）、停了兩次（斷線中又退訂）都不能蓋掉前面的。
       st.stoppedAt = Math.min(at, st.stoppedAt ?? at, st.awaiting ?? at);
       st.awaiting = undefined;
