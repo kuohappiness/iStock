@@ -182,7 +182,11 @@ describe('log 只印分類與名稱', () => {
     };
     assert.equal(checkReport(report), undefined);
     assert.equal(checkReport({ ...report, idle: null, input: null, ws: null, big: null, dock: null, push: null, osMajor: null }), undefined);
-    assert.equal(checkReport({ ...report, note: 'hello' }), 'report.note');
+    // 送來的鍵名（含原型上的名稱）一律寫成 <不認得的欄位>，不照抄。
+    for (const key of ['note', 'please-run-this', 'constructor', 'toString', '__proto__x']) {
+      assert.equal(checkReport({ ...report, [key]: 1 }), 'report.<不認得的欄位>', key);
+      assert.equal(checkReport({ ...report, idle: { ...report.idle, [key]: 1 } }), 'report.idle.<不認得的欄位>', key);
+    }
     assert.equal(checkReport({ ...report, device: 'iPad Pro' }), 'report.device');
     assert.equal(checkReport({ ...report, idle: { ...report.idle, medianMs: '16' } }), 'report.idle.medianMs');
     assert.equal(checkReport({ ...report, input: { ...report.input, taps: -1 } }), 'report.input.taps');
@@ -334,7 +338,10 @@ describe('探針伺服器', () => {
       const cleared = await request(probe.port, { method: 'POST', path: '/api/cookie/clear?side=app' });
       assert.equal(cleared.headers['set-cookie'].length, 2);
       assert.ok(cleared.headers['set-cookie'].every((line) => /Max-Age=0$/.test(line)));
-      assert.equal((await request(probe.port, { method: 'POST', path: '/api/cookie/set?side=other' })).status, 400);
+      for (const side of ['other', 'constructor', 'toString', '']) {
+        assert.equal((await request(probe.port, { method: 'POST', path: `/api/cookie/set?side=${side}` })).status, 400, side);
+      }
+      assert.equal((await request(probe.port, { method: 'POST', path: '/api/cookie/set' })).status, 400);
     });
   });
 
@@ -380,12 +387,16 @@ describe('探針伺服器', () => {
       const good = { device: 'iphone', osMajor: 18, standalone: true, lowPower: true, idle: { samples: 150, medianMs: 33.3, p95Ms: 34, hz: 30 }, input: null, ws: null, big: null, dock: null, push: null };
       assert.equal((await postJson(probe.port, '/api/report', good)).status, 200);
       assert.equal((await postJson(probe.port, '/api/report', { ...good, device: 'my phone name' })).status, 400);
+      const keyed = await postJson(probe.port, '/api/report', { ...good, 'run-this-for-me made-up-host': 1 });
+      assert.equal(keyed.status, 400);
+      assert.equal(keyed.text.includes('made-up-host'), false);
     });
     const text = lines.join('\n');
     assert.match(text, /iPhone、iOS 18、主畫面 App、低耗電模式：開/);
     assert.match(text, /中位數 33\.3 毫秒（約 30 Hz）/);
     assert.match(text, /結果：格式不對（report\.device），不收/);
     assert.equal(text.includes('my phone name'), false);
+    assert.equal(text.includes('made-up-host'), false);
   });
 
   test('大下載：用戶端讀了一段就取消，伺服器記到連線被關掉、不再送', async () => {

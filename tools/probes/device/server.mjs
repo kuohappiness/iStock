@@ -185,17 +185,20 @@ const REPORT_SCHEMA = {
   push: { nullable: { permission: ['granted', 'denied', 'default', 'unsupported'] } },
 };
 
-/** 照 REPORT_SCHEMA 檢查；不認得的欄位、型別不對、數字超出 0～1e9 都算錯，回傳錯的欄位路徑。 */
+/**
+ * 照 REPORT_SCHEMA 檢查；不認得的欄位、型別不對、數字超出 0～1e9 都算錯，回傳錯的欄位路徑。
+ * 路徑只由結構裡寫死的名稱組成：不認得的欄位寫成 <不認得的欄位>，送來的鍵名不會進 log 與回應。
+ */
 export function checkReport(value, schema = REPORT_SCHEMA, path = 'report') {
   if (schema === INT) return Number.isInteger(value) && value >= 0 && value <= 1e9 ? undefined : path;
   if (schema === NUM) return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e9 ? undefined : path;
   if (schema === BOOL) return typeof value === 'boolean' ? undefined : path;
   if (Array.isArray(schema)) return schema.includes(value) ? undefined : path;
-  if ('nullable' in schema) return value === null ? undefined : checkReport(value, schema.nullable, path);
+  if (Object.hasOwn(schema, 'nullable')) return value === null ? undefined : checkReport(value, schema.nullable, path);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return path;
-  for (const key of Object.keys(value)) if (!(key in schema)) return `${path}.${key}`;
+  for (const key of Object.keys(value)) if (!Object.hasOwn(schema, key)) return `${path}.<不認得的欄位>`;
   for (const [key, child] of Object.entries(schema)) {
-    if (!(key in value)) return `${path}.${key}`;
+    if (!Object.hasOwn(value, key)) return `${path}.${key}`;
     const bad = checkReport(value[key], child, `${path}.${key}`);
     if (bad) return bad;
   }
@@ -382,7 +385,7 @@ export async function startProbeServer({
     const route = `${req.method} ${url.pathname}`;
     const side = url.searchParams.get('side');
     if (route.endsWith('/api/cookie/set') || route.endsWith('/api/cookie/see') || route.endsWith('/api/cookie/clear')) {
-      if (!(side in COOKIES)) return json(res, 400, { error: 'side' });
+      if (!Object.hasOwn(COOKIES, side ?? '')) return json(res, 400, { error: 'side' });
     }
     switch (route) {
       case 'GET /api/push/key':
