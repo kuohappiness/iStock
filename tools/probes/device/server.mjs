@@ -178,20 +178,28 @@ function cookieText(value) {
 
 const INT = 'int';
 const NUM = 'num';
+const SNUM = 'snum'; // 有正負號的數字（時間的偏移）
 const BOOL = 'bool';
-const REPORT_SCHEMA = {
+// 點按的一組（一般、卡住）。定義見 page/app.mjs 第 4 段：偏移是「處理開始 − event.timeStamp」，基準不對的不進「放開到畫面」。
+const TAP_GROUP = {
+  taps: INT, medianMs: { nullable: NUM }, p95Ms: { nullable: NUM }, maxMs: { nullable: NUM },
+  handlerToFrameMedianMs: { nullable: NUM },
+  offsetMedianMs: { nullable: SNUM }, offsetMinMs: { nullable: SNUM }, offsetMaxMs: { nullable: SNUM },
+  badStamps: INT, rafParamBeforeInput: INT,
+};
+/** 結果的開頭：哪台裝置、哪種模式。這幾欄不對就整份不收。 */
+const REPORT_HEADER = {
   device: ['iphone', 'ipad', 'other'],
   osMajor: { nullable: INT },
+  osSource: ['ua', 'user', 'unknown'],
   standalone: BOOL,
   lowPower: BOOL,
+  pageErrors: INT,
+};
+/** 各段的結果：一段不對只丟那一段，其他段照收（第 2 段獨立查核 S1）。 */
+const REPORT_SECTIONS = {
   idle: { nullable: { samples: INT, medianMs: NUM, p95Ms: NUM, hz: NUM } },
-  input: {
-    nullable: {
-      taps: INT, medianMs: NUM, p95Ms: NUM, maxMs: NUM,
-      busyTaps: INT, busyQueued: INT, busyMedianMs: { nullable: NUM },
-      rafParamBeforeInput: INT, timeStampOk: INT,
-    },
-  },
+  input: { nullable: { normal: TAP_GROUP, busy: TAP_GROUP, busyNotQueued: INT, repeats: INT } },
   ws: { nullable: { sent: INT, received: INT, medianMs: { nullable: NUM }, maxMs: { nullable: NUM } } },
   big: { nullable: { receivedBytes: INT, aborted: BOOL } },
   dock: { nullable: { moves: INT } },
@@ -199,35 +207,71 @@ const REPORT_SCHEMA = {
 };
 
 /**
- * 照 REPORT_SCHEMA 檢查；不認得的欄位、型別不對、數字超出 0～1e9 都算錯，回傳錯的欄位路徑。
+ * 照結構檢查一個值；不認得的欄位、型別不對、數字超出範圍（INT、NUM 是 0～1e9，SNUM 是 ±1e9）都算錯，回傳錯的欄位路徑。
  * 路徑只由結構裡寫死的名稱組成：不認得的欄位寫成 <不認得的欄位>，送來的鍵名不會進 log 與回應。
  */
-export function checkReport(value, schema = REPORT_SCHEMA, path = 'report') {
+function checkValue(value, schema, path) {
   if (schema === INT) return Number.isInteger(value) && value >= 0 && value <= 1e9 ? undefined : path;
   if (schema === NUM) return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e9 ? undefined : path;
+  if (schema === SNUM) return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e9 ? undefined : path;
   if (schema === BOOL) return typeof value === 'boolean' ? undefined : path;
   if (Array.isArray(schema)) return schema.includes(value) ? undefined : path;
-  if (Object.hasOwn(schema, 'nullable')) return value === null ? undefined : checkReport(value, schema.nullable, path);
+  if (Object.hasOwn(schema, 'nullable')) return value === null ? undefined : checkValue(value, schema.nullable, path);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return path;
   for (const key of Object.keys(value)) if (!Object.hasOwn(schema, key)) return `${path}.<不認得的欄位>`;
   for (const [key, child] of Object.entries(schema)) {
     if (!Object.hasOwn(value, key)) return `${path}.${key}`;
-    const bad = checkReport(value[key], child, `${path}.${key}`);
+    const bad = checkValue(value[key], child, `${path}.${key}`);
     if (bad) return bad;
   }
   return undefined;
 }
 
-const ms = (n) => (n === null ? '—' : `${n.toFixed(1)} 毫秒`);
+/**
+ * 檢查裝置送回的結果。開頭不對或有不認得的欄位：回傳 { error: 路徑 }，整份不收。
+ * 否則回傳 { report, rejected }：格式不對（或沒送）的段在 report 裡是 null，路徑列在 rejected。
+ */
+export function checkReport(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'report' };
+  for (const key of Object.keys(value)) {
+    if (!Object.hasOwn(REPORT_HEADER, key) && !Object.hasOwn(REPORT_SECTIONS, key)) return { error: 'report.<不認得的欄位>' };
+  }
+  const report = {};
+  for (const [key, schema] of Object.entries(REPORT_HEADER)) {
+    const bad = Object.hasOwn(value, key) ? checkValue(value[key], schema, `report.${key}`) : `report.${key}`;
+    if (bad) return { error: bad };
+    report[key] = value[key];
+  }
+  const rejected = [];
+  for (const [key, schema] of Object.entries(REPORT_SECTIONS)) {
+    const bad = Object.hasOwn(value, key) ? checkValue(value[key], schema, `report.${key}`) : `report.${key}`;
+    if (bad) rejected.push(bad);
+    report[key] = bad ? null : value[key];
+  }
+  return { report, rejected };
+}
 
-/** 結果寫成給人看的幾行（只有列舉值與數字）。 */
+const ms = (n) => (n === null ? '—' : `${n.toFixed(1)} 毫秒`);
+const OS_SOURCE = { ua: '（瀏覽器自稱）', user: '（使用者選的）', unknown: '' };
+
+function tapLines(name, g) {
+  return [
+    `放開到下一個畫面（${name}）：${g.taps} 次，中位數 ${ms(g.medianMs)}、p95 ${ms(g.p95Ms)}、最大 ${ms(g.maxMs)}；處理到畫面的中位數 ${ms(g.handlerToFrameMedianMs)}`,
+    `  偏移（處理開始 − event.timeStamp）中位數 ${ms(g.offsetMedianMs)}、最小 ${ms(g.offsetMinMs)}、最大 ${ms(g.offsetMaxMs)}；基準不對（負的或超過 1 秒，不算進上面）${g.badStamps} 次；回呼的時間參數比輸入早 ${g.rafParamBeforeInput} 次`,
+  ];
+}
+
+/** 結果寫成給人看的幾行（只有列舉值與數字）。r 是 checkReport 回傳的 report。 */
 export function formatReport(r) {
   const device = { iphone: 'iPhone', ipad: 'iPad', other: '其他裝置' }[r.device];
-  const lines = [`${device}、iOS ${r.osMajor ?? '不明'}、${r.standalone ? '主畫面 App' : '瀏覽器'}、低耗電模式：${r.lowPower ? '開' : '關'}`];
-  if (r.idle) lines.push(`閒著的畫面間隔：中位數 ${ms(r.idle.medianMs)}（約 ${r.idle.hz.toFixed(0)} Hz）、p95 ${ms(r.idle.p95Ms)}、${r.idle.samples} 個間隔`);
+  const os = r.osMajor === null ? '不明' : `${r.osMajor}${OS_SOURCE[r.osSource]}`;
+  const lines = [`${device}、iOS ${os}、${r.standalone ? '主畫面 App' : '瀏覽器'}、低耗電模式：${r.lowPower ? '開' : '關'}、頁面出錯 ${r.pageErrors} 次`];
+  // Safari 的時鐘只到 1 毫秒，中位數 16 或 17 都是 60 Hz：判讀看「5 秒內幾個間隔」。
+  if (r.idle) lines.push(`閒著的畫面：5 秒內 ${r.idle.samples} 個間隔（300 上下是 60 Hz、150 上下是 30 Hz），中位數 ${ms(r.idle.medianMs)}、p95 ${ms(r.idle.p95Ms)}`);
   if (r.input) {
-    lines.push(`按下到下一個畫面：${r.input.taps} 次，中位數 ${ms(r.input.medianMs)}、p95 ${ms(r.input.p95Ms)}、最大 ${ms(r.input.maxMs)}`);
-    lines.push(`按下時主執行緒忙 300 毫秒：${r.input.busyTaps} 次（放開的事件在卡住時排隊的 ${r.input.busyQueued} 次），中位數 ${ms(r.input.busyMedianMs)}；回呼收到的時間參數比輸入還早的 ${r.input.rafParamBeforeInput} 次；event.timeStamp 和 performance.now() 同一個基準的 ${r.input.timeStampOk} 次`);
+    lines.push(...tapLines('一般', r.input.normal));
+    lines.push(...tapLines('按下時主執行緒忙 300 毫秒、在卡住時放開', r.input.busy));
+    lines.push(`  卡住時按下、卡完才放開（不算進上面）${r.input.busyNotQueued} 次；按住鍵盤自動重複（不算）${r.input.repeats} 次`);
   }
   if (r.ws) lines.push(`WebSocket 回音：送 ${r.ws.sent} 則、收回 ${r.ws.received} 則，來回中位數 ${ms(r.ws.medianMs)}、最大 ${ms(r.ws.maxMs)}`);
   if (r.big) lines.push(`大下載：收到 ${(r.big.receivedBytes / 1048576).toFixed(1)} MB 後${r.big.aborted ? '取消' : '沒有取消'}`);
@@ -466,15 +510,15 @@ export async function startProbeServer({
       case 'GET /api/big':
         return bigDownload(req, res);
       case 'POST /api/report': {
-        const body = await readJson(req);
-        const bad = checkReport(body);
-        if (bad) {
-          log(`結果：格式不對（${bad}），不收`);
-          return json(res, 400, { error: bad });
+        const checked = checkReport(await readJson(req));
+        if (checked.error) {
+          log(`結果：格式不對（${checked.error}），不收`);
+          return json(res, 400, { error: checked.error });
         }
         log('結果：');
-        for (const line of formatReport(body)) log(`  ${line}`);
-        return json(res, 200, { ok: true });
+        for (const path of checked.rejected) log(`  ${path} 格式不對或沒送，這段沒收`);
+        for (const line of formatReport(checked.report)) log(`  ${line}`);
+        return json(res, 200, { ok: true, rejected: checked.rejected });
       }
       default:
         return json(res, 404, { error: 'not found' });

@@ -209,32 +209,53 @@ describe('log 只印分類與名稱', () => {
     }), { names: ['host', 'tailscale-user-login', 'x-forwarded-for'], odd: 3 });
   });
 
-  test('結果的檢查：多一個欄位、型別不對、負數都擋下，並指出欄位', () => {
+  test('結果的檢查：開頭不對或多一個欄位整份不收；一段不對只丟那一段，並指出欄位', () => {
+    const group = (taps, extra = {}) => ({
+      taps, medianMs: 18.2, p95Ms: 30.5, maxMs: 33.4, handlerToFrameMedianMs: 16.1,
+      offsetMedianMs: 2.1, offsetMinMs: 0.4, offsetMaxMs: 6.0, badStamps: 0, rafParamBeforeInput: 0, ...extra,
+    });
     const report = {
-      device: 'ipad', osMajor: 18, standalone: true, lowPower: false,
+      device: 'ipad', osMajor: 26, osSource: 'ua', standalone: true, lowPower: false, pageErrors: 0,
       idle: { samples: 299, medianMs: 16.7, p95Ms: 17.1, hz: 59.9 },
-      input: { taps: 20, medianMs: 18.2, p95Ms: 30.5, maxMs: 33.4, busyTaps: 3, busyQueued: 3, busyMedianMs: 160.2, rafParamBeforeInput: 0, timeStampOk: 23 },
+      // 基準不對時偏移是負的（例如事件的時間比 performance.now() 晚 50 秒）：照收，這正是要記下來的。
+      input: { normal: group(20, { offsetMinMs: -49987.2, badStamps: 1 }), busy: group(3, { medianMs: 160.2 }), busyNotQueued: 2, repeats: 4 },
       ws: { sent: 20, received: 20, medianMs: 12.5, maxMs: 40.1 },
       big: { receivedBytes: 1048576, aborted: true },
       dock: { moves: 4 },
       push: { permission: 'granted' },
     };
-    assert.equal(checkReport(report), undefined);
-    assert.equal(checkReport({ ...report, idle: null, input: null, ws: null, big: null, dock: null, push: null, osMajor: null }), undefined);
+    assert.deepEqual(checkReport(report), { report, rejected: [] });
+    const empty = { ...report, idle: null, input: null, ws: null, big: null, dock: null, push: null, osMajor: null, osSource: 'unknown' };
+    assert.deepEqual(checkReport(empty), { report: empty, rejected: [] });
     // 送來的鍵名（含原型上的名稱）一律寫成 <不認得的欄位>，不照抄。
     for (const key of ['note', 'please-run-this', 'constructor', 'toString', '__proto__x']) {
-      assert.equal(checkReport({ ...report, [key]: 1 }), 'report.<不認得的欄位>', key);
-      assert.equal(checkReport({ ...report, idle: { ...report.idle, [key]: 1 } }), 'report.idle.<不認得的欄位>', key);
+      assert.deepEqual(checkReport({ ...report, [key]: 1 }), { error: 'report.<不認得的欄位>' }, key);
+      assert.deepEqual(checkReport({ ...report, idle: { ...report.idle, [key]: 1 } }).rejected, ['report.idle.<不認得的欄位>'], key);
     }
-    assert.equal(checkReport({ ...report, device: 'iPad Pro' }), 'report.device');
-    assert.equal(checkReport({ ...report, idle: { ...report.idle, medianMs: '16' } }), 'report.idle.medianMs');
-    assert.equal(checkReport({ ...report, input: { ...report.input, taps: -1 } }), 'report.input.taps');
-    assert.equal(checkReport({ ...report, big: { receivedBytes: 1.5, aborted: true } }), 'report.big.receivedBytes');
+    assert.deepEqual(checkReport({ ...report, device: 'iPad Pro' }), { error: 'report.device' });
+    assert.deepEqual(checkReport({ ...report, osSource: 'guess' }), { error: 'report.osSource' });
     const { lowPower, ...missing } = report;
-    assert.equal(checkReport(missing), 'report.lowPower');
+    assert.deepEqual(checkReport(missing), { error: 'report.lowPower' });
+    assert.deepEqual(checkReport([]), { error: 'report' });
+
+    const partly = checkReport({ ...report, idle: { ...report.idle, medianMs: '16' }, input: { ...report.input, normal: group(-1) } });
+    assert.deepEqual(partly.rejected, ['report.idle.medianMs', 'report.input.normal.taps']);
+    assert.equal(partly.report.idle, null);
+    assert.equal(partly.report.input, null);
+    assert.deepEqual(partly.report.ws, report.ws);
+    const { ws, ...noWs } = report;
+    assert.deepEqual(checkReport(noWs).rejected, ['report.ws']);
+    assert.deepEqual(checkReport({ ...report, big: { receivedBytes: 1.5, aborted: true } }).rejected, ['report.big.receivedBytes']);
+    assert.deepEqual(checkReport({ ...report, input: { ...report.input, normal: group(1, { offsetMinMs: -2e9 }) } }).rejected, ['report.input.normal.offsetMinMs']);
+    assert.deepEqual(checkReport({ ...report, input: { ...report.input, normal: group(1, { medianMs: -1 }) } }).rejected, ['report.input.normal.medianMs']);
+
     const lines = formatReport(report);
-    assert.equal(lines[0], 'iPad、iOS 18、主畫面 App、低耗電模式：關');
-    assert.ok(lines.some((line) => line.startsWith('閒著的畫面間隔：中位數 16.7 毫秒（約 60 Hz）')), lines.join('\n'));
+    assert.equal(lines[0], 'iPad、iOS 26（瀏覽器自稱）、主畫面 App、低耗電模式：關、頁面出錯 0 次');
+    assert.equal(formatReport({ ...report, osSource: 'user' })[0], 'iPad、iOS 26（使用者選的）、主畫面 App、低耗電模式：關、頁面出錯 0 次');
+    assert.ok(lines.includes('閒著的畫面：5 秒內 299 個間隔（300 上下是 60 Hz、150 上下是 30 Hz），中位數 16.7 毫秒、p95 17.1 毫秒'), lines.join('\n'));
+    assert.ok(lines.includes('放開到下一個畫面（一般）：20 次，中位數 18.2 毫秒、p95 30.5 毫秒、最大 33.4 毫秒；處理到畫面的中位數 16.1 毫秒'), lines.join('\n'));
+    assert.ok(lines.includes('  偏移（處理開始 − event.timeStamp）中位數 2.1 毫秒、最小 -49987.2 毫秒、最大 6.0 毫秒；基準不對（負的或超過 1 秒，不算進上面）1 次；回呼的時間參數比輸入早 0 次'), lines.join('\n'));
+    assert.ok(lines.includes('  卡住時按下、卡完才放開（不算進上面）2 次；按住鍵盤自動重複（不算）4 次'), lines.join('\n'));
   });
 
   test('serve status 的結構：主機名稱、埠、路徑換成標籤，值只留型別', () => {
@@ -485,21 +506,32 @@ describe('探針伺服器', () => {
     assert.equal(calls.length, 0);
   });
 
-  test('結果：合格的寫成幾行數字；不合格的不收，log 不帶送來的文字', async () => {
+  test('結果：合格的寫成幾行數字；開頭不合格的不收、一段不合格的只丟那段，log 不帶送來的文字', async () => {
     const lines = await withProbe({}, async (probe) => {
-      const good = { device: 'iphone', osMajor: 18, standalone: true, lowPower: true, idle: { samples: 150, medianMs: 33.3, p95Ms: 34, hz: 30 }, input: null, ws: null, big: null, dock: null, push: null };
-      assert.equal((await postJson(probe.port, '/api/report', good)).status, 200);
+      const good = {
+        device: 'iphone', osMajor: 26, osSource: 'user', standalone: true, lowPower: true, pageErrors: 1,
+        idle: { samples: 150, medianMs: 33.3, p95Ms: 34, hz: 30 }, input: null, ws: null, big: null, dock: null, push: null,
+      };
+      const ok = await postJson(probe.port, '/api/report', good);
+      assert.equal(ok.status, 200);
+      assert.deepEqual(JSON.parse(ok.text), { ok: true, rejected: [] });
       assert.equal((await postJson(probe.port, '/api/report', { ...good, device: 'my phone name' })).status, 400);
       const keyed = await postJson(probe.port, '/api/report', { ...good, 'run-this-for-me made-up-host': 1 });
       assert.equal(keyed.status, 400);
       assert.equal(keyed.text.includes('made-up-host'), false);
+      const partly = await postJson(probe.port, '/api/report', { ...good, ws: { sent: 'made-up-text' }, dock: { moves: 2 } });
+      assert.equal(partly.status, 200);
+      assert.deepEqual(JSON.parse(partly.text), { ok: true, rejected: ['report.ws.sent'] });
     });
     const text = lines.join('\n');
-    assert.match(text, /iPhone、iOS 18、主畫面 App、低耗電模式：開/);
-    assert.match(text, /中位數 33\.3 毫秒（約 30 Hz）/);
+    assert.match(text, /iPhone、iOS 26（使用者選的）、主畫面 App、低耗電模式：開、頁面出錯 1 次/);
+    assert.match(text, /5 秒內 150 個間隔/);
     assert.match(text, /結果：格式不對（report\.device），不收/);
+    assert.match(text, /report\.ws\.sent 格式不對或沒送，這段沒收/);
+    assert.match(text, /dockview：頁面記到 2 次拖拉/);
     assert.equal(text.includes('my phone name'), false);
     assert.equal(text.includes('made-up-host'), false);
+    assert.equal(text.includes('made-up-text'), false);
   });
 
   test('大下載：用戶端讀了一段就取消，伺服器記到連線被關掉、不再送', async () => {

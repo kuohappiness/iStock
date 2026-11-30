@@ -33,4 +33,8 @@ button {
 button:active { background: #dbeafe; }
 .tap { width: 100%; padding: 28px 0; font-size: 1.2rem; margin-top: 6px; }
 .dock { height: 420px; border: 1px solid var(--line); }
+/* iPad：面板放大到接近整個畫面，手感比較接近產品的滿版（第 2 段獨立查核 N9）。 */
+@media (min-width: 700px) { .dock { height: 70vh; } }
+.err { color: #b91c1c; }
+[hidden] { display: none !important; }
 .panel { padding: 12px; height: 100%; overflow: auto; }

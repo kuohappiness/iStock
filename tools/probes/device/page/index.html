@@ -15,14 +15,20 @@
 <body>
 <header>
   <h1>iStock 裝置探針</h1>
-  <p id="mode">載入中…</p>
+  <p id="mode">載入中…（一直停在這裡就是頁面的程式沒跑起來，請直接回覆）</p>
+  <p id="os-pick" class="row" hidden><label>這台的 iOS 主版本（設定 → 一般 → 關於本機）：
+    <select id="os-major">
+      <option value="">請選</option>
+      <option>16</option><option>17</option><option>18</option><option>26</option><option>27</option><option>28</option>
+    </select></label></p>
+  <p id="errors" class="out err" hidden></p>
   <p class="note">這頁不碰行情、帳密與個人資料。照順序做，每一段做完看下面的字。</p>
 </header>
 
 <section>
   <h2>1. 推播</h2>
-  <p class="note">要先「加入主畫面」，從主畫面的圖示打開再按。按了之後馬上鎖住螢幕，10 秒內應該跳出通知。</p>
-  <button id="push-test" type="button">10 秒後送一則測試通知</button>
+  <p class="note">要先「加入主畫面」，從主畫面的圖示打開再按。按了之後馬上鎖住螢幕，約 10 秒後探針送出，通知應該在那之後跳出來。</p>
+  <button id="push-test" type="button">約 10 秒後送一則測試通知</button>
   <p id="push-out" class="out"></p>
 </section>
 
@@ -46,10 +52,10 @@
 
 <section>
   <h2>4. 畫面與輸入的時間</h2>
-  <label class="row"><input id="low-power" type="checkbox"> 現在開著低耗電模式</label>
+  <label class="row"><input id="low-power" type="checkbox"> 現在開著低耗電模式（一勾或取消，這段的樣本就清掉重量）</label>
   <button id="idle-run" type="button">量閒著的畫面間隔（5 秒，別碰螢幕）</button>
   <p id="idle-out" class="out"></p>
-  <label class="row"><input id="busy" type="checkbox"> 模擬卡住：按下時主執行緒忙 300 毫秒（快速點一下就放開）</label>
+  <label class="row"><input id="busy" type="checkbox"> 模擬卡住：按下時主執行緒忙 300 毫秒（快速點一下，在卡住時就放開）</label>
   <button id="tap" class="tap" type="button">按我（<span id="tap-count">0</span>）</button>
   <p id="tap-out" class="out"></p>
 </section>
