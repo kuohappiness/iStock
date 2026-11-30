@@ -771,7 +771,7 @@ PR：[#19](https://github.com/kuohappiness/iStock/pull/19)，使用者 2026-11-3
 | 1-8 | 通過：`pnpm typecheck` 0 個錯誤；`node apps/server/src/main.ts --self-check` 直接執行 `.ts` |
 | 1-9 | 通過：Windows 的 job 綠燈。`pnpm test` 53 個全過（模擬行情的雜湊和 Linux 一樣、`node:sqlite` 的探針通過）、`pnpm check` 通過；乾淨的部署（`git archive` 匯出、`pnpm install --frozen-lockfile --prod`，正式安裝只有 Zod）用 `node.exe` 直接執行 `.ts`，自我檢查 4 項通過；探針的數字在下面〈量測〉 |
 
-必跑的指令：`node tools/check.mjs` 通過（98 個檔）；`node --test tests/*.test.mjs` 1,345 個全過（`ISTOCK_REQUIRE_TOOLCHAIN=1`）；`hook-fuzz` 的兩支 exit 0；`pnpm typecheck` 通過；`pnpm test` 53 個在 UTC、Asia/Taipei、America/New_York 都全過（三次合計約 12 秒）；`pnpm check` 通過。
+必跑的指令：`node tools/check.mjs` 通過（98 個檔）；`node --test tests/*.test.mjs` 1,353 個全過（`ISTOCK_REQUIRE_TOOLCHAIN=1`，最後一個 commit）；`hook-fuzz` 的兩支 exit 0；`pnpm typecheck` 通過；`pnpm test` 53 個在 UTC、Asia/Taipei、America/New_York 都全過（三次合計約 12 秒）；`pnpm check` 通過。
 
 量測（雲端 Linux，Node 26.13.1，`node apps/server/src/probe.ts --snapshot`）：
 
@@ -793,4 +793,6 @@ PR：[#19](https://github.com/kuohappiness/iStock/pull/19)，使用者 2026-11-3
 
 第 2 輪獨立查核（同一位查核者，只看修正，2026-11-30）：第 1 輪的重現與改壞都擋下了（檢查工具的改壞存活從 15 降到 4）。必改 2（都不必改程式）：舊 commit 裡的真代號要告訴使用者；Windows 的 53 個測試要在 CI 對過（已對：Windows 的 log 是「測試檔 7 個」「tests 53」）。應改 6 改了 5：外部套件的相依改成白名單（反斜線的相對路徑也擋）；`pnpm check` 遇到載入的程式留下沒接住的 Promise 拒絕也算失敗、輸出接管線不再被切；`pnpm test` 的路徑有樣式字元或是符號連結就失敗；CI 的守護也抓步驟的 `if:` 與部署腳本的每一行；不帶子指令時說明書也查有測試。沒改的 1 項（另外兩處會印出本機路徑）記進 backlog 的技術債，第 7 段之前做。可以不改的改了 2 項（代號的數字也換掉、另外三支工具也比真正的路徑），其餘記進〈已知的限制〉或留到草案定案（放在 `adapters/` 的空殼轉接器）。
 
-PR：見這個分支的 PR，合併後補上編號。
+第 3 輪獨立查核（只看第 2 輪的修正，2026-11-30）：第 2 輪的重現與改壞都擋下了。必改 2（都不必改程式）：舊 commit 的真代號已用決定卡片請使用者決定；`ed65022` 的 Windows log 已對過（測試檔 7 個、tests 53、`pnpm check` 印「通過」、自我檢查 4 項）。應改 3 都改了：被載入的程式在檢查跑完之後才呼叫 `process.exit(0)` 時也算沒通過（第 2 輪修法帶出的退步，照查核者在隔離 clone 驗過的一行修法）；回歸測試補強（換掉 `process.exit` 的例子改成真的會出錯的寫法；接管線的測試加大輸出，拿掉「等 stderr 寫完」時約一半的執行會失敗，這種競爭只能這樣測）；文件的數字與漏記的限制。可以不改的 6 項記進〈已知的限制〉或留著（白名單的測試再補值、`runDirectly()` 抽成共用）。這一輪的修正很小、是查核者驗過的修法，不再送第 4 輪。
+
+PR：[#21](https://github.com/kuohappiness/iStock/pull/21)，合併前要使用者同意。
