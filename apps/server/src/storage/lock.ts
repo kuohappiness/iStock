@@ -3,7 +3,8 @@
 // - 鎖是資料夾裡的 server.lock，內容只有程序的編號。開的時候用「不存在才建立」，已經有了就看那個程序還在不在：
 //   不在了（例如被強制結束、斷電）就接手。
 // - 同一個程序裡（測試）用記憶體記著哪幾個鎖是自己還拿著的：模擬被強制結束（kill）時放掉記錄、留下檔，和真的當掉一樣。
-// - 已知的漏洞：兩個伺服器同時發現同一個沒人用的舊鎖、同時接手時，可能兩個都啟動（機率很低，記在 backlog）。
+// - 已知的漏洞（都記在 backlog）：兩個伺服器同時發現同一個沒人用的舊鎖、同時接手時，可能兩個都啟動（機率很低）；
+//   不正常結束之後，鎖檔裡的編號被作業系統給了別的程式，會被當成還有伺服器在用而拒絕啟動。拒絕的訊息寫出怎麼辦。
 import { closeSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { StorageError } from './protocol.ts';
@@ -49,7 +50,12 @@ export function lockDir(dir: string): DirLock {
     let pid = Number.NaN;
     try { pid = Number(readFileSync(path, 'utf8').trim()); } catch { /* 讀不到當成沒人用 */ }
     const inUse = pid === process.pid ? held.has(path) : alive(pid);
-    if (inUse) throw new StorageError({ name: 'StorageError', code: 'LOCKED', message: '這個資料夾已經有一個伺服器在用' });
+    if (inUse) {
+      throw new StorageError({
+        name: 'StorageError', code: 'LOCKED',
+        message: `這個資料夾已經有一個伺服器在用（程序 ${pid}）；確定沒有別的伺服器在跑的話（例如上次斷電或被強制結束），刪掉資料夾裡的 ${LOCK_FILE} 再啟動`,
+      });
+    }
     rmSync(path, { force: true });
   }
   throw new StorageError({ name: 'StorageError', code: 'LOCKED', message: '拿不到資料夾的鎖' });

@@ -1,9 +1,11 @@
 // 3-9 儲存（docs/tasks/skeleton.md 3a 第 6 點；D-005）。每個測試用自己的暫存資料夾。
 // 兩個測試用的關卡（protocol.ts）：寫入的關卡停住寫入的背景執行緒（缺口還沒記進資料庫），讀取的關卡讓讀取停在一段讀到一半。
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -329,6 +331,20 @@ test('3-9 同一個資料夾已經有伺服器在用：第二個拒絕啟動；�
   // 被強制結束（鎖檔留著，拿鎖的已經不在了）：接手。
   const third = await openTestStorage({ dir });
   await third.close();
+});
+
+test('3-9 鎖檔裡是另一個還在跑的程序：拒絕啟動，訊息寫出怎麼辦；那個程序結束之後接手', async (t) => {
+  const dir = tempDir(t);
+  // 另一個程序（像另一個伺服器）：一直跑到被結束。
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => { other.kill(); });
+  await once(other, 'spawn');
+  writeFileSync(join(dir, 'server.lock'), String(other.pid));
+  await assert.rejects(openTestStorage({ dir }), (error: Error & { code?: string }) => error.code === 'LOCKED' && error.message.includes('server.lock'));
+  other.kill();
+  await once(other, 'exit');
+  const storage = await openTestStorage({ dir });
+  await storage.close();
 });
 
 test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補回來', async (t) => {
