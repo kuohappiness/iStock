@@ -1,0 +1,309 @@
+// 儲存（docs/tasks/skeleton.md 3a 第 6 點、3b；D-004 第 5 點；D-005）：主執行緒這一邊。node:sqlite 的讀寫都是同步的，
+// 在主執行緒跑會卡住即時推播，所以讀寫都交給背景執行緒：寫入一個（writer-worker.ts），K 線歷史的讀取一個（reader-worker.ts）。
+// - K 棒先排在這裡，💡 每 1 秒送一批去寫（一次只有一批在寫）。
+// - 排著的超過 💡 10,000 列：多出來的那一段先把「哪一段沒寫」送去記成缺口（訊息照順序處理，比之後的 K 棒先寫），再丟掉，
+//   之後從來源回補（onDropped 告訴核心）。被強制結束、缺口還沒寫進去時，重開後從水位補回來。
+// - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
+import { Worker } from 'node:worker_threads';
+import type { Bar, Micros } from '@istock/model';
+import type { BarQuery, BarRow, GapRecord, Watermark } from './market-db.ts';
+import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import { StorageError } from './protocol.ts';
+import type { ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
+import type { Logger } from '../core/log.ts';
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export interface StorageOptions {
+  /** 資料夾（已經用 prepareDataDir 檢查過）。 */
+  dir: string;
+  log?: Logger | undefined;
+  /** 系統時鐘（epoch 微秒）：缺口的紀錄時間用。 */
+  systemNow?: () => Micros;
+  /** 💡 多久送一批 K 棒去寫（毫秒），預設 1,000。 */
+  flushEveryMs?: number;
+  /** 💡 排著的最多幾列，預設 10,000。 */
+  maxQueue?: number;
+  /** 💡 多久做一次被動的 WAL 回收（毫秒），預設 60,000。 */
+  checkpointEveryMs?: number;
+  /** 💡 一次最多讀幾列，預設 50,000。 */
+  readMaxRows?: number;
+  /** 一段讀幾列，預設 1,000。 */
+  readChunkRows?: number;
+  /** 測試用的關卡（見 protocol.ts）。 */
+  writerGate?: SharedArrayBuffer | undefined;
+  readerGate?: SharedArrayBuffer | undefined;
+}
+
+export interface ReadResult {
+  bars: Bar[];
+  /** 超過一次讀取的上限，後面的沒讀。 */
+  truncated: boolean;
+  cancelled: boolean;
+}
+
+export interface StorageStats {
+  /** 排著、還沒送去寫的列數。 */
+  queued: number;
+  /** 送去寫、還沒寫好的列數。 */
+  writing: number;
+  written: number;
+  dropped: number;
+}
+
+export interface Storage {
+  enqueueBars(rows: readonly BarRow[]): void;
+  recordGaps(gaps: readonly GapRecord[]): void;
+  resolveGaps(gaps: readonly GapRecord[]): void;
+  /** 把排著的都送去寫，等寫好。 */
+  flush(): Promise<void>;
+  watermarks(): Promise<Watermark[]>;
+  openGaps(): Promise<GapRecord[]>;
+  readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
+  backup(which: 'market' | 'userdata', dest: string): Promise<void>;
+  checkpoint(which: 'market' | 'userdata', mode: 'PASSIVE' | 'TRUNCATE'): Promise<{ busy: number; log: number; checkpointed: number }>;
+  journalMode(which: 'market' | 'userdata'): Promise<string>;
+  getWatchlist(): Promise<Watchlist>;
+  applyWatchlist(envelope: CommandEnvelope, now: Micros): Promise<{ applied: Applied; change?: WatchlistChange | undefined }>;
+  addDevice(device: DeviceRecord): Promise<void>;
+  listDevices(): Promise<DeviceRecord[]>;
+  revokeDevice(id: string, at: Micros): Promise<boolean>;
+  loadHalt(source: string): Promise<HaltRecord | undefined>;
+  saveHalt(halt: HaltRecord): Promise<void>;
+  clearHalt(source: string): Promise<void>;
+  /** 寫入的佇列滿了丟掉的那一段（核心排進回補）。回傳取消的函式。 */
+  onDropped(listener: (gaps: GapRecord[]) => void): () => void;
+  stats(): StorageStats;
+  /** 讀取的背景執行緒上次放掉連線之後，還開著幾條（測試看）。 */
+  readonly readerConnections: number;
+  /** 正常關機：排著的都寫完再關。 */
+  close(): Promise<void>;
+  /** 測試用：模擬被強制結束（排著的不寫）。 */
+  kill(): Promise<void>;
+}
+
+const workerUrl = (name: string) => new URL(`./${name}`, import.meta.url);
+
+function waitReady(worker: Worker): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onMessage = (message: WriterResponse | ReaderResponse) => {
+      if (message.type === 'ready') { cleanup(); resolve(); }
+      else if (message.type === 'init-error') { cleanup(); reject(new StorageError(message.error)); }
+    };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    const onExit = (code: number) => { cleanup(); reject(new Error(`儲存的背景執行緒啟動時結束了（${code}）`)); };
+    const cleanup = () => { worker.off('message', onMessage); worker.off('error', onError); worker.off('exit', onExit); };
+    worker.on('message', onMessage);
+    worker.on('error', onError);
+    worker.on('exit', onExit);
+  });
+}
+
+/** 開兩個背景執行緒、打開兩個檔；檔的格式版本比程式新時丟出錯誤（code 是 FORMAT_TOO_NEW）。 */
+export async function openStorage(options: StorageOptions): Promise<Storage> {
+  const flushEveryMs = options.flushEveryMs ?? 1000;
+  const maxQueue = options.maxQueue ?? 10_000;
+  const systemNow = options.systemNow ?? (() => Date.now() * 1000);
+  const writer = new Worker(workerUrl('writer-worker.ts'), {
+    workerData: { dir: options.dir, checkpointEveryMs: options.checkpointEveryMs ?? 60_000, gate: options.writerGate },
+  });
+  try {
+    await waitReady(writer);
+  } catch (error) {
+    await writer.terminate();
+    throw error;
+  }
+  const reader = new Worker(workerUrl('reader-worker.ts'), { workerData: { dir: options.dir, gate: options.readerGate } });
+  try {
+    await waitReady(reader);
+  } catch (error) {
+    await Promise.all([writer.terminate(), reader.terminate()]);
+    throw error;
+  }
+
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  const reads = new Map<number, { resolve: (value: ReadResult) => void; reject: (error: Error) => void }>();
+  let readerConnections = 0;
+  let closed = false;
+  let crashed: Error | undefined;
+
+  const failAll = (error: Error) => {
+    crashed ??= error;
+    for (const p of pending.values()) p.reject(error);
+    pending.clear();
+    for (const r of reads.values()) r.reject(error);
+    reads.clear();
+  };
+
+  writer.on('message', (message: WriterResponse) => {
+    if (message.type !== 'result') return;
+    const p = pending.get(message.id);
+    if (!p) return;
+    pending.delete(message.id);
+    if (message.ok) p.resolve(message.value);
+    else p.reject(new StorageError(message.error));
+  });
+  writer.on('error', (error: Error) => { options.log?.error('storage.writer-crashed', error); failAll(error); });
+  writer.on('exit', () => { if (!closed) failAll(new Error('寫入的背景執行緒結束了')); });
+  reader.on('message', (message: ReaderResponse) => {
+    if (message.type === 'released') { readerConnections = message.openConnections; return; }
+    if (message.type !== 'read-result' && message.type !== 'read-error') return;
+    const r = reads.get(message.id);
+    if (!r) return;
+    reads.delete(message.id);
+    if (message.type === 'read-error') r.reject(new StorageError(message.error));
+    else r.resolve({ bars: message.bars, truncated: message.truncated, cancelled: message.cancelled });
+  });
+  reader.on('error', (error: Error) => { options.log?.error('storage.reader-crashed', error); });
+
+  const request = <T>(message: DistributiveOmit<WriterRequest, 'id'>): Promise<T> => {
+    if (crashed) return Promise.reject(crashed);
+    const id = nextId++;
+    return new Promise<T>((resolve, reject) => {
+      pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      writer.postMessage({ ...message, id } as WriterRequest);
+    });
+  };
+
+  // ---- K 棒的佇列 ----
+  let queue: BarRow[] = [];
+  let writing = 0;
+  let written = 0;
+  let dropped = 0;
+  let inflight: Promise<void> | undefined;
+  const droppedListeners = new Set<(gaps: GapRecord[]) => void>();
+
+  /** 丟掉、還沒送去記的缺口：每條資料流合成一段（佇列一直滿時，不會每丟一次就多一列缺口）。 */
+  const droppedGaps = new Map<string, GapRecord>();
+  let droppedSinceLog = 0;
+
+  const recordGaps = (gaps: readonly GapRecord[]) => {
+    if (!gaps.length) return;
+    request<number>({ type: 'gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => options.log?.error('storage.gap-failed', error));
+  };
+
+  /** 把丟掉的缺口送去記：寫入的背景執行緒照順序處理，所以比之後送的 K 棒（與補好的紀錄）先寫。 */
+  const postDroppedGaps = () => {
+    if (droppedSinceLog) {
+      options.log?.warn('storage.queue-full', { dropped: droppedSinceLog, gaps: droppedGaps.size });
+      droppedSinceLog = 0;
+    }
+    if (!droppedGaps.size) return;
+    recordGaps([...droppedGaps.values()]);
+    droppedGaps.clear();
+  };
+
+  const sendBatch = (): Promise<void> => {
+    if (inflight) return inflight;
+    postDroppedGaps();
+    if (!queue.length) return Promise.resolve();
+    const rows = queue;
+    queue = [];
+    writing = rows.length;
+    inflight = request<number>({ type: 'bars', rows }).then(
+      () => { written += rows.length; },
+      (error: unknown) => { options.log?.error('storage.write-failed', error, { rows: rows.length }); },
+    ).finally(() => { writing = 0; inflight = undefined; });
+    return inflight;
+  };
+
+  const timer = setInterval(() => { void sendBatch(); }, flushEveryMs);
+  timer.unref();
+
+  /** 丟掉的那幾列：正式的那一份照資料流與交易日記成缺口（即時合成的那一份只記數）。 */
+  const gapsOf = (rows: readonly BarRow[]): GapRecord[] => {
+    const byStream = new Map<string, GapRecord>();
+    for (const { table, bar } of rows) {
+      if (table !== 'bar') continue;
+      const key = `${bar.instrument}|${bar.interval}|${bar.tradingDay}`;
+      const gap = byStream.get(key);
+      if (!gap) byStream.set(key, { instrument: bar.instrument, interval: bar.interval, tradingDay: bar.tradingDay, from: bar.start, to: bar.start, reason: 'queue' });
+      else { gap.from = Math.min(gap.from, bar.start); gap.to = Math.max(gap.to, bar.start); }
+    }
+    return [...byStream.values()];
+  };
+
+  const readerRequest = (query: BarQuery, signal?: AbortSignal): Promise<ReadResult> => {
+    const id = nextId++;
+    const cancel = new SharedArrayBuffer(4);
+    const flag = new Int32Array(cancel);
+    const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel };
+    return new Promise<ReadResult>((resolve, reject) => {
+      if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true }); return; }
+      reads.set(id, { resolve, reject });
+      signal?.addEventListener('abort', () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); }, { once: true });
+      reader.postMessage(message);
+    });
+  };
+
+  return {
+    enqueueBars(rows) {
+      if (closed) return;
+      const room = Math.max(0, maxQueue - queue.length - writing);
+      if (rows.length <= room) { queue.push(...rows); return; }
+      const keep = rows.slice(0, room);
+      const drop = rows.slice(room);
+      queue.push(...keep);
+      dropped += drop.length;
+      droppedSinceLog += drop.length;
+      // 先記「哪一段沒寫」（下一批 K 棒之前送去記），再丟掉那一段。
+      const gaps = gapsOf(drop);
+      for (const gap of gaps) {
+        const key = `${gap.instrument}|${gap.interval}|${gap.tradingDay}`;
+        const merged = droppedGaps.get(key);
+        droppedGaps.set(key, merged ? { ...merged, from: Math.min(merged.from, gap.from), to: Math.max(merged.to, gap.to) } : gap);
+      }
+      if (gaps.length) for (const listener of droppedListeners) listener(gaps);
+    },
+    recordGaps(gaps) {
+      postDroppedGaps();
+      recordGaps(gaps);
+    },
+    resolveGaps(gaps) {
+      if (!gaps.length) return;
+      postDroppedGaps();
+      request<number>({ type: 'resolve-gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => options.log?.error('storage.gap-failed', error));
+    },
+    async flush() {
+      while (queue.length || inflight || droppedGaps.size) await sendBatch();
+    },
+    watermarks: () => request({ type: 'watermarks' }),
+    openGaps: () => request({ type: 'open-gaps' }),
+    readBars: (query, readOptions) => readerRequest(query, readOptions?.signal),
+    backup: (which, dest) => request({ type: 'backup', which, dest }),
+    checkpoint: (which, mode) => request({ type: 'checkpoint', which, mode }),
+    journalMode: (which) => request({ type: 'journal-mode', which }),
+    getWatchlist: () => request({ type: 'watchlist.get' }),
+    applyWatchlist: (envelope, now) => request({ type: 'watchlist.apply', envelope, now }),
+    addDevice: (device) => request({ type: 'device.add', device }),
+    listDevices: () => request({ type: 'device.list' }),
+    revokeDevice: (id, at) => request({ type: 'device.revoke', deviceId: id, at }),
+    loadHalt: (source) => request({ type: 'halt.load', source }),
+    saveHalt: (halt) => request({ type: 'halt.save', halt }),
+    clearHalt: (source) => request({ type: 'halt.clear', source }),
+    onDropped(listener) {
+      droppedListeners.add(listener);
+      return () => droppedListeners.delete(listener);
+    },
+    stats: () => ({ queued: queue.length, writing, written, dropped }),
+    get readerConnections() { return readerConnections; },
+    async close() {
+      if (closed) return;
+      clearInterval(timer);
+      while (queue.length || inflight || droppedGaps.size) await sendBatch();
+      const done = request<void>({ type: 'close' });
+      closed = true;
+      await done;
+      await Promise.all([writer.terminate(), reader.terminate()]);
+    },
+    async kill() {
+      closed = true;
+      clearInterval(timer);
+      failAll(new Error('儲存被強制結束'));
+      await Promise.all([writer.terminate(), reader.terminate()]);
+    },
+  };
+}
+
+export type { ErrorInfo };

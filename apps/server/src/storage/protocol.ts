@@ -1,0 +1,82 @@
+// 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
+import type { Bar, Micros } from '@istock/model';
+import type { BarQuery, BarRow, GapRecord } from './market-db.ts';
+import type { CommandEnvelope, DeviceRecord, HaltRecord } from './userdata-db.ts';
+
+export interface WriterInit {
+  dir: string;
+  checkpointEveryMs: number;
+  /** 測試用的關卡：Int32Array(2)，[0] 是 0 時停在下一個訊息之前，[1] 是 1 表示正停著。 */
+  gate?: SharedArrayBuffer | undefined;
+}
+
+type Which = 'market' | 'userdata';
+
+export type WriterRequest = { id: number } & (
+  | { type: 'bars'; rows: BarRow[] }
+  | { type: 'gaps'; gaps: GapRecord[]; now: Micros }
+  | { type: 'resolve-gaps'; gaps: GapRecord[]; now: Micros }
+  | { type: 'watermarks' }
+  | { type: 'open-gaps' }
+  | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
+  | { type: 'journal-mode'; which: Which }
+  | { type: 'backup'; which: Which; dest: string }
+  | { type: 'watchlist.get' }
+  | { type: 'watchlist.apply'; envelope: CommandEnvelope; now: Micros }
+  | { type: 'device.add'; device: DeviceRecord }
+  | { type: 'device.list' }
+  | { type: 'device.revoke'; deviceId: string; at: Micros }
+  | { type: 'halt.load'; source: string }
+  | { type: 'halt.save'; halt: HaltRecord }
+  | { type: 'halt.clear'; source: string }
+  | { type: 'close' }
+);
+
+export interface ErrorInfo { name: string; code?: string | undefined; message: string }
+
+export type WriterResponse =
+  | { type: 'ready' }
+  | { type: 'init-error'; error: ErrorInfo }
+  | { type: 'result'; id: number; ok: true; value: unknown }
+  | { type: 'result'; id: number; ok: false; error: ErrorInfo };
+
+export interface ReaderInit {
+  dir: string;
+  /** 測試用的關卡：Int32Array(2)，[0] 是 0 時每讀完一段就停住，[1] 是 1 表示正停在一段讀到一半。 */
+  gate?: SharedArrayBuffer | undefined;
+}
+
+export interface ReadRequest {
+  type: 'read';
+  id: number;
+  query: BarQuery;
+  maxRows: number;
+  chunkRows: number;
+  /** Int32Array(1)：主執行緒把 [0] 設成 1 就是取消，下一段之前停下。 */
+  cancel: SharedArrayBuffer;
+}
+
+export type ReaderResponse =
+  | { type: 'ready' }
+  | { type: 'read-result'; id: number; bars: Bar[]; truncated: boolean; cancelled: boolean; chunks: number }
+  | { type: 'read-error'; id: number; error: ErrorInfo }
+  /** 讀取的交易結束、連線放掉之後送（測試看）。 */
+  | { type: 'released'; id: number; openConnections: number };
+
+/** 錯誤送回主執行緒時只帶名稱、代碼與訊息（log 模組再遮蔽一次）。 */
+export function errorInfo(error: unknown): ErrorInfo {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    return { name: error.name, code: typeof code === 'string' ? code : undefined, message: error.message };
+  }
+  return { name: 'Error', message: String(error) };
+}
+
+export class StorageError extends Error {
+  readonly code: string | undefined;
+  constructor(info: ErrorInfo) {
+    super(info.message);
+    this.name = info.name;
+    this.code = info.code;
+  }
+}
