@@ -178,6 +178,7 @@ describe('測試資料的位置', () => {
     ['modules/chart/src/__tests__/bars.json', 'modules/chart/src/__tests__/'],
     ['tests/notes.md', 'tests/'],
     ['tests/fixtures', 'tests/'],
+    ['packages/x/Tests/q.json', 'packages/x/Tests/'],
   ];
   for (const [path, dir] of blocked) test(`擋下 ${path}，說要搬到 ${dir}fixtures/`, () => assert.deepEqual(where(path), [`測試資料只放 ${dir}fixtures/`]));
   const allowed = ['packages/model/tests/encode.test.ts', 'packages/model/tests/fixtures/day.json', 'tests/test_probe.py', 'tests/README.md',
@@ -192,6 +193,9 @@ describe('測試資料的第一行：產生器、種子與參數', () => {
     ['tests/fixtures/day.txt', '# generator: adapters/sim/fixtures.ts seed: 7 params: {"instruments":3}\nSIM:0001 100\n'],
     ['packages/model/tests/fixtures/day.json', '{"fixture": {"generator": "adapters/sim/fixtures.ts", "seed": 7, "params": {}}, "trades": []}\n'],
     ['tests/fixtures/a.csv.txt', '// generator=tools/gen.mjs seed=1 params=none\n'],
+    ['tests/fixtures/b.txt', '# generator: tools/gen.py seed: 2 params: {}\n'],
+    ['tests/fixtures/README.md', '# 這個資料夾\n\n每個檔由產生器輸出。\n'],
+    ['packages/x/Tests/Fixtures/c.txt', '# generator: g.ts seed: 3 params: {}\n'],
   ];
   for (const [path, text] of good) test(`放行 ${path}`, () => assert.deepEqual(findings(path, text), []));
   const bad = [

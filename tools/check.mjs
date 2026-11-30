@@ -2,7 +2,7 @@
 // 用法：
 //   node tools/check.mjs            看整個 repo（git 追蹤的檔，內容讀工作樹；CI 用）
 //   node tools/check.mjs --staged   只看暫存區（這次 commit 的內容；.githooks/pre-commit 與 pre-merge-commit 用）
-// 查四件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
+// 查五件事，擋下時寫出哪個檔、哪一行、怎麼修，以 exit code 1 結束：
 //   1. 資訊外流：金鑰、個資、伺服器位址、私人字詞、不能進 repo 的檔（規則在 tools/leak-scan.mjs，D-002）。
 //      --staged 只掃這次 commit 新增或改到的檔，而且一定要有私人字詞清單；看整個 repo 時有清單才比對私人字詞（CI 沒有清單）。
 //   2. 還沒填的空格：數「待填」記號的個數。SETUP.md 還在時只報數字、不擋；SETUP.md 刪掉之後還有空格就擋。

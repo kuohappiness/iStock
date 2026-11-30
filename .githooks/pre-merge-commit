@@ -1,5 +1,5 @@
 #!/bin/sh
 # git merge 自己做出 merge commit 時不跑 pre-commit，改跑這支：檢查和 pre-commit 一樣（docs/decisions/D-002.md）。
 # 合併時狀態板的三節衝突：解完跑一次 node tools/status-board.mjs。
-node tools/status-board.mjs --check || exit 1
+node tools/status-board.mjs --check --staged || exit 1
 exec node tools/check.mjs --staged

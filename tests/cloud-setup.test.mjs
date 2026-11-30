@@ -145,7 +145,7 @@ describe('cloud-setup：抄過去的 hook 什麼時候跳過', () => {
 
 // 0-1（docs/tasks/skeleton.md 第 0 段）：開場裝 Node 26 與 pnpm，用假的下載來源（file:// 的壓縮檔）測。
 describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', { skip: process.platform === 'win32' }, () => {
-  const toolchainOf = (dirs, { nodeHash, pnpmHash } = {}) => {
+  const toolchainOf = (dirs, { nodeHash, pnpmHash, slowPnpm } = {}) => {
     const make = (name, files) => {
       const src = join(dirs.repo, '..', `${name}-src`);
       for (const [path, text] of Object.entries(files)) {
@@ -158,7 +158,7 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
     };
     const calls = join(dirs.repo, '..', 'pnpm-calls.txt');
     const node = make('node', { 'bin/node': '#!/bin/sh\necho v26.0.0\n' });
-    const pnpm = make('pnpm', { pnpm: `#!/bin/sh\necho "$*" >> '${calls}'\n` });
+    const pnpm = make('pnpm', { pnpm: `#!/bin/sh\n${slowPnpm ? 'sleep 20\n' : ''}echo "$*" >> '${calls}'\n` });
     const platform = `${process.platform}-${process.arch}`;
     const file = (spec, hash, bin) => ({ [platform]: { ...spec, sha256: hash?.(spec.sha256) ?? spec.sha256, strip: 1, bin } });
     mkdirSync(join(dirs.repo, 'tools'), { recursive: true });
@@ -171,10 +171,10 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
     writeFileSync(join(dirs.repo, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\npackages:\n\n  x@1.0.0:\n    resolution: {integrity: sha512-AAAA}\n");
     return { calls };
   };
-  const start = (dirs) => {
+  const start = (dirs, extra = {}) => {
     const envFile = join(dirs.home, 'claude-env.sh');
     const result = spawnSync(process.execPath, [join(dirs.repo, '.claude', 'hooks', 'cloud-setup.mjs')], {
-      cwd: dirs.repo, encoding: 'utf8', env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, CLAUDE_ENV_FILE: envFile },
+      cwd: dirs.repo, encoding: 'utf8', env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, CLAUDE_ENV_FILE: envFile, ...extra },
     });
     assert.equal(result.status, 0, result.stderr);
     return { context: JSON.parse(result.stdout).hookSpecificOutput.additionalContext, envFile };
@@ -194,6 +194,18 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
     // 再開一次 session：沿用、不重複寫 PATH。
     assert.match(start(dirs).context, /node 26\.0\.0 已裝好，沿用；pnpm 12\.0\.0 已裝好，沿用/);
     assert.equal(readFileSync(envFile, 'utf8'), `${line}\n`);
+  });
+
+  test('整支有時間預算：pnpm install 超過剩下的時間就停下來、說逾時，前面幾步的說明照樣在，結束在 0', () => {
+    const dirs = setup('toolchain-slow');
+    const { calls } = toolchainOf(dirs, { slowPnpm: true });
+    const began = Date.now();
+    const { context } = start(dirs, { ISTOCK_SETUP_BUDGET_MS: '8000' });
+    assert.ok(Date.now() - began < 15_000, '不能等假的 pnpm 睡完 20 秒');
+    assert.match(context, /Claude hook 已接到/);
+    assert.match(context, /pnpm 12\.0\.0 下載、核對雜湊後裝好/);
+    assert.match(context, /pnpm install --frozen-lockfile 這步逾時/);
+    assert.equal(existsSync(calls), false);
   });
 
   for (const [name, hashes] of [['node', { nodeHash: flip }], ['pnpm', { pnpmHash: flip }]]) {

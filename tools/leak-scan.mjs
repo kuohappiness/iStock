@@ -275,9 +275,10 @@ const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
  */
 function testPlace(path) {
   const parts = path.split('/');
-  const at = parts.findIndex((part, index) => TEST_DIRS.has(part) && index < parts.length - 1);
+  // 不分大小寫：Windows 與 macOS 上 Tests/ 和 tests/ 是同一個資料夾。
+  const at = parts.findIndex((part, index) => TEST_DIRS.has(part.toLowerCase()) && index < parts.length - 1);
   if (at < 0) return undefined;
-  return { dir: `${parts.slice(0, at + 1).join('/')}/`, fixture: parts[at + 1] === 'fixtures' && parts.length > at + 2 };
+  return { dir: `${parts.slice(0, at + 1).join('/')}/`, fixture: parts[at + 1].toLowerCase() === 'fixtures' && parts.length > at + 2 };
 }
 
 /**
@@ -287,7 +288,7 @@ function testPlace(path) {
  * 照著重新產生、逐字比對在第 1 段和產生器一起做（docs/tasks/skeleton.md）。
  */
 const FIXTURE_HEADER = [
-  /\bgenerator["']?\s*[:=]\s*["']?[\w@-][\w@./-]*\.(?:mjs|cjs|js|mts|cts|ts)\b/,
+  /\bgenerator["']?\s*[:=]\s*["']?[\w@-][\w@./-]*\.(?:mjs|cjs|js|mts|cts|ts|py)\b/,
   /\bseed["']?\s*[:=]\s*["']?\d+/,
   /\bparams["']?\s*[:=]/,
 ];
@@ -369,7 +370,7 @@ export function checkFile({ path, bytes, mode, words }) {
     return { findings };
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (testPlace(path)?.fixture) {
+  if (testPlace(path)?.fixture && posix.basename(path) !== 'README.md') {
     if (bytes.length > FIXTURE_MAX) add(`測試資料超過 ${FIXTURE_MAX / 1024} KB`, '改成更小的自編資料');
     const first = text.split('\n', 1)[0];
     if (!FIXTURE_HEADER.every((pattern) => pattern.test(first))) {

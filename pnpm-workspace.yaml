@@ -7,7 +7,8 @@ packages:
   - modules/*
   - adapters/*
 
-# 套件安裝時的腳本（preinstall、install、postinstall）一律不跑。真的要跑的逐一列在這裡（套件名稱: true），旁邊寫為什麼。
+# 套件安裝時的腳本（preinstall、install、postinstall）一律不跑。真的要跑的逐一列在這裡（套件名稱: true，本機路徑的套件要寫成
+# 名稱@file:路徑: true），旁邊寫為什麼。
 # 沒列的套件有腳本時 pnpm install 直接失敗（ERR_PNPM_IGNORED_BUILDS），不是默默略過。
 allowBuilds: {}
 

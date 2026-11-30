@@ -1,6 +1,8 @@
 // 狀態板：從入口的狀態行整份產生 docs/roadmap.md 的三節（模板來源 growth/tasks.md 的做法；這份由 iStock 自己維護，docs/workflow.md〈路線〉）。
 // 用法：node tools/status-board.mjs           重寫 docs/roadmap.md 的〈現在在哪裡〉〈等觸發點〉〈已完成〉
-//       node tools/status-board.mjs --check   只比對、不寫檔：對不上或狀態行格式不對時 exit 1（給 pre-commit 與 CI）
+//       node tools/status-board.mjs --check   只比對、不寫檔：對不上或狀態行格式不對時 exit 1（給 CI）
+//       node tools/status-board.mjs --check --staged   比的是暫存區的 roadmap 與入口（給 pre-commit 與 pre-merge-commit：
+//                                             忘了 git add roadmap 時擋下，工作樹裡沒 stage 的草稿不影響）
 // 入口是 docs/tasks/、docs/plans/ 第一層的 .md（README.md 除外）。每份的第一個非空行是一級標題（工作的名稱），
 // 下一個非空行是狀態行，兩種寫法：
 //   狀態：<狀態值>｜下一步：<一句>｜等誰：<值>
@@ -119,19 +121,46 @@ export function replaceSections(roadmap, sections) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '\n');
 }
 
+/** 工作樹的檔：list(dir) 列出資料夾第一層的檔名，read(path) 讀檔（讀不到時是 undefined）。 */
+function worktree(root) {
+  return {
+    list: (dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)) : []),
+    read: (path) => { try { return readFileSync(join(root, path), 'utf8'); } catch { return undefined; } },
+  };
+}
+
+/** 暫存區的檔（--staged）：和 tools/check.mjs --staged 一樣，從 git 的 index 讀，不讀工作樹。 */
+function staged(root) {
+  const git = (args, input) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], { cwd: root, input, maxBuffer: 1 << 28 });
+  const entries = new Map();
+  for (const line of git(['ls-files', '-s', '-z', '--', 'docs']).toString('utf8').split('\0').filter(Boolean)) {
+    const tab = line.indexOf('\t');
+    entries.set(line.slice(tab + 1), line.slice(0, tab).split(' ')[1]);
+  }
+  return {
+    list: (dir) => [...entries.keys()].filter((path) => posix.dirname(path) === dir).map((path) => posix.basename(path)),
+    read: (path) => (entries.has(path) ? git(['cat-file', 'blob', entries.get(path)]).toString('utf8') : undefined),
+  };
+}
+
 /** root：repo 根目錄；today：〈已完成〉新的一列用的日期（測試可以指定）。 */
 export function main(args, root = process.cwd(), today = localToday()) {
-  const check = args.includes('--check');
-  const before = readFileSync(join(root, ROADMAP), 'utf8');
+  const fromIndex = args.includes('--staged');
+  const check = args.includes('--check') || fromIndex;
+  const files = fromIndex ? staged(root) : worktree(root);
+  const before = files.read(ROADMAP);
+  if (before === undefined) {
+    console.error(`${fromIndex ? '暫存區裡' : ''}找不到 ${ROADMAP}`);
+    return 1;
+  }
   const dates = existingDates(before);
   const entries = [];
   const problems = [];
   for (const dir of SOURCES) {
-    if (!existsSync(join(root, dir))) continue;
-    for (const name of readdirSync(join(root, dir)).sort()) {
+    for (const name of files.list(dir).sort()) {
       if (!name.endsWith('.md') || name === 'README.md') continue;
       const file = `${dir}/${name}`;
-      const entry = parseEntry(readFileSync(join(root, file), 'utf8'));
+      const entry = parseEntry(files.read(file) ?? '');
       if (entry.error) {
         problems.push(`${file}：${entry.error}`);
         continue;
@@ -155,7 +184,8 @@ export function main(args, root = process.cwd(), today = localToday()) {
   }
   if (check) {
     if (after === before) return 0;
-    console.error(`${ROADMAP} 的狀態板和入口的狀態行對不上：跑 node tools/status-board.mjs，再 git add ${ROADMAP}`);
+    const where = fromIndex ? '（暫存區）' : '';
+    console.error(`${ROADMAP} 的狀態板和入口的狀態行對不上${where}：跑 node tools/status-board.mjs，再 git add ${ROADMAP}`);
     return 1;
   }
   if (after !== before) writeFileSync(join(root, ROADMAP), after);

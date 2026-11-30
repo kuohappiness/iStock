@@ -129,35 +129,53 @@ test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
   assert.match(missing.stderr, /少了 〈等觸發點〉/);
 });
 
-test('pre-commit 擋下：改了入口的狀態行、沒重跑工具；重跑之後放行', { skip: process.platform === 'win32' }, () => {
+test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了卻忘了 git add roadmap 都擋；add 之後放行；工作樹裡沒 stage 的草稿不影響', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = repo();
-  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit']) {
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
-  put('docs/roadmap.md', ROADMAP);
-  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n');
-  const commit = () => spawnSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', '-c', 'core.hooksPath=.githooks', 'commit', '-q', '-m', 'x'], {
-    cwd: root, encoding: 'utf8', env: { ...env, CLAUDE_CODE_REMOTE: '' },
-  });
-  git(['add', '--', '.']);
-  const blocked = commit();
-  assert.notEqual(blocked.status, 0);
-  assert.match(blocked.stderr, /狀態板和入口的狀態行對不上/);
-  assert.equal(main([], root, '2026-01-10'), 0);
-  git(['add', '--', 'docs/roadmap.md']);
   // 清單是空的也要有（commit 時缺清單就擋）：用工作樹裡的檔，就是使用者電腦上的情況。
   put('.local/private-words.txt', '# 測試用的空清單\n');
-  const passed = commit();
-  assert.equal(passed.status, 0, passed.stderr);
+  put('docs/roadmap.md', ROADMAP);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n');
+  git(['add', '--', 'tools', '.githooks', 'docs']);
+  const hook = (name) => spawnSync('sh', [join('.githooks', name)], { cwd: root, encoding: 'utf8', env: { ...env, CLAUDE_CODE_REMOTE: '' } });
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const blocked = hook(name);
+    assert.notEqual(blocked.status, 0, `${name}：沒重跑工具`);
+    assert.match(blocked.stderr, /狀態板和入口的狀態行對不上（暫存區）/);
+  }
+  assert.equal(main([], root, '2026-01-10'), 0);
+  for (const name of ['pre-commit', 'pre-merge-commit']) assert.notEqual(hook(name).status, 0, `${name}：重跑了、沒 git add roadmap`);
+  git(['add', '--', 'docs/roadmap.md']);
+  for (const name of ['pre-commit', 'pre-merge-commit']) assert.equal(hook(name).status, 0, `${name}：${hook(name).stderr}`);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n還在寫的草稿，狀態行還沒寫\n');
+  for (const name of ['pre-commit', 'pre-merge-commit']) assert.equal(hook(name).status, 0, `${name}：沒 stage 的草稿不該擋`);
+  // 真的 git commit 也走同一條路。
+  const commit = spawnSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', '-c', 'core.hooksPath=.githooks', 'commit', '-q', '-m', 'x'], {
+    cwd: root, encoding: 'utf8', env: { ...env, CLAUDE_CODE_REMOTE: '' },
+  });
+  assert.equal(commit.status, 0, commit.stderr);
 });
 
-test('CI 跑 --check，每個 job 都在 gate 的 needs 裡', () => {
+test('CI 與 git hook 的守護：status-board、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
-  assert.match(workflow, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
-  const jobs = [...workflow.split(/^jobs:\n/m)[1].matchAll(/^ {2}([\w-]+):$/gm)].map((match) => match[1]);
+  const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
+  assert.match(jobs.check, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
+  assert.match(jobs.check, /^ {6}- run: pnpm install --frozen-lockfile$/m);
+  assert.match(jobs.check, /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m);
+  assert.match(jobs.history, /^ {6}- run: node tools\/leak-scan\.mjs --history$/m);
+  assert.match(jobs.history, /^ {10}fetch-depth: 0$/m);
+  for (const job of ['check', 'node22']) assert.match(jobs[job], /^ {6}- run: node --test tests\/\*\.test\.mjs$/m, job);
+  for (const [, ref] of workflow.matchAll(/^\s*- uses: (\S+)/gm)) assert.match(ref, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, ref);
   const needs = /^ {4}needs: \[(.+)\]$/m.exec(workflow)?.[1].split(',').map((name) => name.trim());
-  assert.deepEqual(needs, jobs.filter((job) => job !== 'gate'));
+  assert.deepEqual(needs, Object.keys(jobs).filter((job) => job !== 'gate'));
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const text = readFileSync(join(REPO, '.githooks', name), 'utf8');
+    assert.match(text, /^node tools\/status-board\.mjs --check --staged \|\| exit 1$/m, name);
+    assert.match(text, /^exec node tools\/check\.mjs --staged$/m, name);
+  }
 });
 
 test('現在的 repo 通過 --check', () => {

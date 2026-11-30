@@ -20,6 +20,11 @@ if (process.env.CLAUDE_CODE_REMOTE !== 'true') process.exit(0);
 const setupScript = process.argv.includes('--setup-script');
 const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const notes = [];
+// 整支的時間預算：session 開場的 hook 在 .claude/settings.json 設 180 秒，逾時會被整支砍掉、什麼都沒說，所以留 30 秒給前後；
+// setup script 沒有這個時限。下載、解開、pnpm install 都用剩下的時間當時限，不夠就不做那一步並說出來。
+// ISTOCK_SETUP_BUDGET_MS 只能縮短（測試用）。
+const budget = Math.min(setupScript ? 900_000 : 150_000, Number(process.env.ISTOCK_SETUP_BUDGET_MS) || Infinity);
+const deadline = Date.now() + budget;
 
 try {
   execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
@@ -105,7 +110,7 @@ await (async () => {
   const bins = {};
   for (const name of ['node', 'pnpm']) {
     try {
-      const result = toolchain.install(name);
+      const result = toolchain.install(name, { deadline });
       bins[name] = result.bin;
       notes.push(result.note);
     } catch (e) {
@@ -135,14 +140,17 @@ await (async () => {
   if (state === 'no-lockfile') return notes.push('pnpm install 沒有跑：repo 裡沒有 pnpm-lock.yaml');
   if (state === 'no-packages') return notes.push('pnpm install 不用跑：鎖檔裡沒有套件');
   if (state === 'current') return notes.push('pnpm install 不用跑：裝好的套件和鎖檔一樣');
+  const left = deadline - Date.now();
+  if (left < 5_000) return notes.push('pnpm install --frozen-lockfile 沒有跑：時間不夠，請手動跑一次');
   try {
     execFileSync(`${bins.pnpm}/pnpm`, ['install', '--frozen-lockfile'], {
-      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, env: { ...process.env, PATH: `${path}:${process.env.PATH ?? ''}` },
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: left, env: { ...process.env, PATH: `${path}:${process.env.PATH ?? ''}` },
     });
     notes.push('pnpm install --frozen-lockfile 裝好了');
   } catch (e) {
+    if (e.code === 'ETIMEDOUT') return notes.push('pnpm install --frozen-lockfile 這步逾時，請手動跑一次');
     const output = `${e.stdout ?? ''}${e.stderr ?? ''}`.trim().split('\n').filter((line) => /ERR_PNPM|Error|error/.test(line)).slice(-3).join(' ');
-    notes.push(`pnpm install --frozen-lockfile 這步失敗：${output || e.message.split('\n')[0]}`);
+    notes.push(`pnpm install --frozen-lockfile 這步失敗：${output || `exit ${e.status}`}`);
   }
 })();
 

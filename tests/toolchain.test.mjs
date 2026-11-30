@@ -1,6 +1,7 @@
 // tools/toolchain.mjs、pnpm 的套件安全設定與 tools/check.mjs 的鎖檔比對的測試（docs/tasks/skeleton.md 第 0 段的 0-1～0-3）。
 // 執行：node --test tests/*.test.mjs
-// 0-2 要真的 pnpm：用 tools/toolchain.mjs 裝好的那個（雲端開場與 CI 都會裝）。找不到時，CI 上算失敗，其他地方略過並寫原因。
+// 0-2 要真的 pnpm：用 tools/toolchain.mjs 裝好的那個（雲端開場與 CI 的 check 都會裝）。找不到時略過並寫原因；
+// 環境變數 ISTOCK_REQUIRE_TOOLCHAIN=1（CI 的 check）時算失敗。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -67,6 +68,33 @@ describe('toolchain：下載、核對雜湊才安裝', { skip: process.platform 
     assert.deepEqual(readdirSync(join(home, '.cache', 'istock', 'toolchain')), []);
   });
 
+  test('解開後沒有主程式（壓縮檔的層數變了）：不安裝，不會被當成裝好', () => {
+    const dir = tempDir('nomain');
+    const home = join(dir, 'home');
+    const toolchain = { pnpm: entry('9.9.9', fakeArchive(dir, 'pnpm', { 'package/pnpm': '#!/bin/sh\n' }), '.') };
+    assert.throws(() => install('pnpm', { toolchain, home }), /解開後找不到主程式，沒有安裝/);
+    assert.equal(installedBin('pnpm', { toolchain, home }), undefined);
+    assert.deepEqual(readdirSync(join(home, '.cache', 'istock', 'toolchain')), []);
+  });
+
+  test('時間不夠：不開始下載，說時間不夠', () => {
+    const dir = tempDir('late');
+    const home = join(dir, 'home');
+    const toolchain = { node: entry('1.0.0', fakeArchive(dir, 'node', { 'bin/node': '#!/bin/sh\n' }), 'bin') };
+    assert.throws(() => install('node', { toolchain, home, deadline: Date.now() + 1_000 }), /node 1\.0\.0 沒有下載：時間不夠/);
+    assert.equal(installedBin('node', { toolchain, home }), undefined);
+  });
+
+  test('下載失敗：訊息說是哪一步，不帶指令列與本機路徑', () => {
+    const home = join(tempDir('fail'), 'home');
+    const toolchain = { node: entry('1.0.0', { url: 'file:///nonexistent/node.tar.gz', sha256: '0'.repeat(64) }, 'bin') };
+    assert.throws(() => install('node', { toolchain, home }), (error) => {
+      assert.match(error.message, /^下載 node 1\.0\.0 失敗：/);
+      assert.equal(error.message.includes(home), false, error.message);
+      return true;
+    });
+  });
+
   test('這個平台沒有檔、雜湊格式不對：丟出錯誤，不下載', () => {
     const home = join(tempDir('spec'), 'home');
     assert.throws(() => install('node', { toolchain: { node: { version: '1', files: {} } }, home }), /沒有 node 在 .+ 的檔/);
@@ -90,6 +118,19 @@ describe('toolchain：下載、核對雜湊才安裝', { skip: process.platform 
   });
 });
 
+test('repo 的 pnpm-workspace.yaml：套件安全設定的值（D-004 第 8 點；改了要先和使用者談）', () => {
+  const text = readFileSync(join(REPO, 'pnpm-workspace.yaml'), 'utf8');
+  const value = (name) => new RegExp(`^${name}: (.+)$`, 'm').exec(text)?.[1];
+  assert.equal(value('allowBuilds'), '{}', '要跑安裝腳本的套件逐一列，列之前先問');
+  assert.ok(Number(value('minimumReleaseAge')) >= 7 * 24 * 60, '發佈滿 7 天（分鐘）');
+  assert.equal(value('minimumReleaseAgeIgnoreMissingTime'), 'false');
+  assert.equal(value('trustPolicy'), 'no-downgrade');
+  assert.equal(value('blockExoticSubdeps'), 'true');
+  assert.equal(value('engineStrict'), 'true');
+  assert.equal(value('savePrefix'), "''");
+  assert.doesNotMatch(text, /^(?:dangerouslyAllowAllBuilds|minimumReleaseAgeExclude|trustPolicyExclude):/m, '例外要逐一列、寫為什麼，這個測試跟著改');
+});
+
 describe('installState：裝好的套件和鎖檔比內容', () => {
   const LOCK = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      x:\n        specifier: 1.0.0\n        version: 1.0.0\n\npackages:\n\n  x@1.0.0:\n    resolution: {integrity: sha512-AAAA}\n";
   const ENV = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies: {}\n\n---\n";
@@ -109,6 +150,8 @@ describe('installState：裝好的套件和鎖檔比內容', () => {
   test('鎖檔改了：stale', () => assert.equal(installState({ root: root(LOCK), lockfile: ENV + LOCK.replace('1.0.0:', '1.0.1:') }), 'stale'));
   test('從沒裝過：有套件是 not-installed，沒有套件是 no-packages', () => {
     assert.equal(installState({ root: root(), lockfile: ENV + LOCK }), 'not-installed');
+    const linksOnly = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  packages/a:\n    dependencies:\n      b:\n        specifier: workspace:*\n        version: link:../b\n\n  packages/b: {}\n";
+    assert.equal(installState({ root: root(), lockfile: linksOnly }), 'not-installed', '只有 workspace 之間的相依也要裝，pnpm 才會建連結');
     assert.equal(installState({ root: root(), lockfile: `${ENV}lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n` }), 'no-packages');
   });
   test('沒有鎖檔：no-lockfile', () => assert.equal(installState({ root: root() }), 'no-lockfile'));
@@ -171,7 +214,7 @@ describe('check.mjs：鎖檔和裝好的套件對不上就擋（0-3）', { skip:
 const pnpmBin = (() => { try { return installedBin('pnpm'); } catch { return undefined; } })();
 const nodeBin = (() => { try { return installedBin('node'); } catch { return undefined; } })();
 const noPnpm = !pnpmBin || !nodeBin ? 'tools/toolchain.mjs 還沒裝 Node 26 與 pnpm（node tools/toolchain.mjs install node pnpm）' : false;
-if (noPnpm && process.env.CI) test('CI 上一定要有 tools/toolchain.mjs 裝好的 pnpm', () => assert.fail(noPnpm));
+if (noPnpm && process.env.ISTOCK_REQUIRE_TOOLCHAIN === '1') test('這裡一定要有 tools/toolchain.mjs 裝好的 Node 與 pnpm', () => assert.fail(noPnpm));
 
 describe('pnpm：repo 的設定不跑套件安裝時的腳本（0-2）', { skip: noPnpm }, () => {
   const workspace = (deps) => {
