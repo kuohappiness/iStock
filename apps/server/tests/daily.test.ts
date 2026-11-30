@@ -112,5 +112,29 @@ test('日 K：資料庫裡有不完整的 1 分 K 時標成不完整；寫好之
   await h.stop();
 });
 
+test('收盤後 K 線歷史的次數用完：沒補到的那幾檔各記一行、今天不再試（不會每分鐘一行）', async (t) => {
+  const events: { event: string; fields?: Record<string, unknown> }[] = [];
+  const note = (event: string, fields?: Record<string, unknown>) => { events.push({ event, ...(fields ? { fields } : {}) }); };
+  const log = { info: note, warn: note, error: (event: string) => note(event), flush: async () => {}, close: async () => {} };
+  // 09:30 才啟動：自選股的 3 檔都從 09:00 缺，盤中不補（沒在看），收盤後補；一天只准查 1 次。
+  const h = await startHarness({ dir: tempDir(t), start: at('09:30:00'), core: { log, schedulerLimits: { historyPerDay: 1 } } });
+  const ids = h.sim.market.instruments.slice(8, 11).map((i) => i.id);
+  h.core.setDemand('d1', 'watchlist', ids);
+  await h.settle();
+  await h.advance(at('14:10:00'), 10_000_000);
+  await h.settle();
+  const gaveUp = () => events.filter((e) => e.event === 'core.backfill-gave-up');
+  const skipped = () => events.filter((e) => e.event === 'core.backfill-skipped');
+  assert.equal(h.adapterCalls.filter((c) => c.kind === 'history').length, 1, '只查了 1 次');
+  assert.deepEqual(gaveUp().map((e) => e.fields?.instrument).sort(), ids.filter((id) => h.core.bars.pending(id)).sort(), '沒補到的那幾檔各一行，帶是哪一檔');
+  assert.equal(gaveUp().length, 2);
+  const before = skipped().length;
+  await h.advance(at('15:10:00'), 10_000_000);
+  await h.settle();
+  assert.equal(skipped().length, before, '之後不再每分鐘試一次、記一行');
+  assert.equal(gaveUp().length, 2);
+  await h.stop();
+});
+
 /** 第 8 檔在 2026-12-01 整天的日 K（模擬行情的預設種子）。 */
 const DAILY_8 = { open: 9700, high: 9780, low: 9520, close: 9670, volume: 28_385_000, turnover: 2_740_106_900 };

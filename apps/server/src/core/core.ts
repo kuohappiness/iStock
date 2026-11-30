@@ -364,7 +364,7 @@ export function createCore(options: CoreOptions): Core {
         if (afterClose && (outcome.ok || outcome.reason === 'failed')) {
           const tries = (afterCloseTries.get(instrument) ?? 0) + 1;
           afterCloseTries.set(instrument, tries);
-          if (tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { tries });
+          if (tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { instrument, tries });
         }
         if (outcome.ok) {
           const replaced = bars.applyHistory(range, outcome.value);
@@ -373,10 +373,14 @@ export function createCore(options: CoreOptions): Core {
           if (bars.pending(instrument)) retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
         } else if (outcome.reason === 'backfillUsed') {
           noIntraday.add(instrument);
+        } else if (afterClose && outcome.reason === 'budget') {
+          // 收盤後今天的次數或流量用完了：今天不會再有（隔一個交易日帳才歸零），不再試，只記一行。缺口留著。
+          afterCloseTries.set(instrument, AFTER_CLOSE_TRIES);
+          log?.warn('core.backfill-gave-up', { instrument, reason: outcome.reason, code: outcome.code });
         } else {
-          if (outcome.reason === 'budget' && !afterClose) noIntraday.add(instrument);
+          if (outcome.reason === 'budget') noIntraday.add(instrument);
           retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
-          log?.warn('core.backfill-skipped', { reason: outcome.reason, code: outcome.code, intraday: !afterClose });
+          log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
         }
       }).finally(() => backfilling.delete(instrument));
     }
