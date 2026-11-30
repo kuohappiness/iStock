@@ -222,6 +222,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     },
 
     request<T>(request: QueryRequest<T>): Promise<QueryOutcome<T>> {
+      // 停掉之後進來的不排隊（不會再有人送它），直接回失敗：等它的人（例如關機時還在刷新的快照）才結束得了。
+      if (stopped) return Promise.resolve({ ok: false, reason: 'failed', code: 'stopped' });
       const same = inflight.get(request.key);
       if (same) return same as Promise<QueryOutcome<T>>;
       const generic = request as unknown as QueryRequest<unknown>;
@@ -254,6 +256,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       usedBytes: usage?.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },
+    /** 停掉：排著的與之後進來的都回失敗（code 是 stopped）；已經送出去的照樣等來源回。 */
     stop() {
       stopped = true;
       if (timer !== undefined) timers.clearTimeout(timer);

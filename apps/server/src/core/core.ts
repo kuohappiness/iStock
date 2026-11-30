@@ -34,6 +34,19 @@ const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
 const HISTORY_BYTES = 270 * 250;
 /** 💡 快照推給裝置，每檔每秒最多 4 次。 */
 const SNAPSHOT_FLUSH_MICROS = 250_000;
+/** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
+const STOP_WAIT_MS = 5_000;
+
+/** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
+async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  try {
+    return await Promise.race([promise.then(() => true, () => true), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type MarketState = 'normal' | 'closed' | 'unknown' | 'sourceDown';
 
@@ -431,10 +444,14 @@ export function createCore(options: CoreOptions): Core {
       stopped = true;
       if (tickTimer) clearInterval(tickTimer);
       adapter.stop();
+      // 排程器先停：排著的與之後進來的查詢都回失敗，刷新到一半的快照與換日就不再等新的查詢。
       scheduler?.stop();
-      if (rolling) await rolling.catch(() => {});
-      await snapshots.idle().catch(() => {});
-      await subscriptions.stop();
+      // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
+      const waits: [string, () => Promise<unknown> | undefined][] = [['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['subscriptions', () => subscriptions.stop()]];
+      for (const [what, start] of waits) {
+        const promise = start();
+        if (promise && !(await waitAtMost(promise, STOP_WAIT_MS))) log?.warn('core.stop-timeout', { what });
+      }
       await storage.close();
       log?.info('core.stopped');
     },
