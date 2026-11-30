@@ -3,6 +3,7 @@
 // Node 找套件時會一路往上層資料夾找，根目錄裝的套件模組也引用得到，所以不靠 pnpm 擋，這裡自己比對每個引用。
 // 不依賴 TypeScript 編譯器的程式介面：自己寫一個小的掃描器，跳過註解、字串、樣板字串與正規表示式，找出
 // import … from、import '…'、export … from、import(…)、require(…)、import x = require(…) 的對象。
+// package.json 的相依也看值（別名、link:、file: 這類寫法能用一個沒問題的名稱連到別的套件），workspace 的套件名稱都要 @istock/ 開頭。
 // 💡 Node 的內建模組（node: 開頭）：轉接器（只跑在伺服器）與每個模組的 tests/ 可以用，畫面與運算模組不行；一律要寫 node: 開頭。
 // 只用 Node 內建的模組，Node 20 以上直接跑，不用裝套件。
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -158,6 +159,25 @@ export function moduleDirs(root) {
 }
 
 const posixPath = (path) => path.split(sep).join('/');
+const DEPENDENCY_KEYS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+
+/** workspace 的每個套件都用 @istock/ 開頭：模組才不能用別的名稱相依到別的 workspace 套件。 */
+function nameProblems(where, pkg) {
+  return typeof pkg.name === 'string' && pkg.name.startsWith('@istock/') ? [] : [`${where}: 套件名稱要用 @istock/ 開頭：${pkg.name ?? '（沒寫）'}`];
+}
+
+/**
+ * 相依的值也要看，不只看名稱：pnpm 的別名（workspace:@istock/model@*、npm:x@1）、link:、file:、git 與網址，
+ * 都能用一個沒問題的名稱連到 @istock/model、apps/server 或別的模組。
+ * @istock/sdk 只准寫 workspace:*；外部套件只准寫登錄處的版本範圍（沒有「xx:」開頭、沒有 /）。
+ */
+function dependencyProblem(name, value) {
+  if (name.startsWith('@istock/') && name !== '@istock/sdk') return `模組只能相依 @istock/sdk，不能相依 ${name}`;
+  if (typeof value !== 'string') return `${name} 的版本要寫成文字`;
+  if (name === '@istock/sdk') return value === 'workspace:*' ? undefined : `@istock/sdk 要寫成 workspace:*，現在是 ${value}`;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.includes('/')) return `${name} 只能寫登錄處的版本範圍，不能用 workspace:、link:、file:、npm: 的別名、git 或網址：${value}`;
+  return undefined;
+}
 
 /**
  * 檢查整個 repo 的模組邊界。
@@ -165,14 +185,26 @@ const posixPath = (path) => path.split(sep).join('/');
  */
 export function checkBoundary(root) {
   const problems = [];
+  for (const group of ['apps', 'packages']) {
+    const base = join(root, group);
+    if (!existsSync(base)) continue;
+    for (const name of readdirSync(base).sort()) {
+      const pkgPath = join(base, name, 'package.json');
+      if (existsSync(pkgPath)) problems.push(...nameProblems(posixPath(relative(root, pkgPath)), JSON.parse(readFileSync(pkgPath, 'utf8'))));
+    }
+  }
   for (const { group, dir } of moduleDirs(root)) {
     const rel = (path) => posixPath(relative(root, path));
     const pkgPath = join(dir, 'package.json');
     if (!existsSync(pkgPath)) { problems.push(`${rel(dir)}: 模組資料夾要有自己的 package.json`); continue; }
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-    const listed = new Set(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].flatMap((key) => Object.keys(pkg[key] ?? {})));
-    for (const name of listed) {
-      if (name.startsWith('@istock/') && name !== '@istock/sdk') problems.push(`${rel(pkgPath)}: 模組只能相依 @istock/sdk，不能相依 ${name}`);
+    problems.push(...nameProblems(rel(pkgPath), pkg));
+    const listed = new Set(DEPENDENCY_KEYS.flatMap((key) => Object.keys(pkg[key] ?? {})));
+    for (const key of DEPENDENCY_KEYS) {
+      for (const [name, value] of Object.entries(pkg[key] ?? {})) {
+        const problem = dependencyProblem(name, value);
+        if (problem) problems.push(`${rel(pkgPath)}: ${problem}`);
+      }
     }
     for (const file of listFiles(dir)) {
       const inTests = posixPath(relative(dir, file)).split('/').some((part) => ['tests', 'test', '__tests__'].includes(part));

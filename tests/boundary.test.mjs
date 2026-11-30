@@ -60,6 +60,42 @@ describe('擋下的引用：寫出檔名與那一行', () => {
     const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({ dependencies: { '@istock/model': 'workspace:*' } }) }));
     assert.ok(problems.some((p) => /modules\/a\/package\.json: 模組只能相依 @istock\/sdk/.test(p)), problems.join('\n'));
   });
+  test('相依用別名或路徑連到別的套件：workspace: 的別名、link:、file:、npm: 的別名、git、網址（S1）', () => {
+    const deps = {
+      m: 'workspace:@istock/model@*', srv: 'link:../../apps/server', bb: 'file:../b', z: 'npm:zod@4.6.7',
+      g: 'github:someone/x', u: 'https://example.com/x.tgz', h: 'someone/x', w: 'workspace:*',
+    };
+    const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({ name: '@istock/a', dependencies: { '@istock/sdk': 'workspace:*', ...deps } }) })).join('\n');
+    for (const name of Object.keys(deps)) assert.match(problems, new RegExp(`modules/a/package\\.json: ${name} 只能寫登錄處的版本範圍`), name);
+  });
+  test('@istock/sdk 用別名或不是 workspace:*；套件名稱不是 @istock/ 開頭（模組與 apps、packages 都查）', () => {
+    const problems = checkBoundary(fakeRepo({
+      'modules/a/package.json': JSON.stringify({ name: '@istock/a', dependencies: { '@istock/sdk': 'workspace:@istock/model@*' } }),
+      'modules/b/package.json': JSON.stringify({ name: 'b', dependencies: { '@istock/sdk': 'workspace:*' } }),
+      'packages/p/package.json': JSON.stringify({ name: 'plain' }),
+    })).join('\n');
+    assert.match(problems, /modules\/a\/package\.json: @istock\/sdk 要寫成 workspace:\*/);
+    assert.match(problems, /modules\/b\/package\.json: 套件名稱要用 @istock\/ 開頭：b/);
+    assert.match(problems, /packages\/p\/package\.json: 套件名稱要用 @istock\/ 開頭：plain/);
+  });
+  test('名稱開頭一樣的另一個模組（modules/a 引用 modules/ab）', () => {
+    const problems = checkBoundary(fakeRepo({ 'modules/ab/package.json': JSON.stringify({ name: '@istock/ab' }), 'modules/a/src/index.ts': "import '../../ab/x.ts';\n" }));
+    assert.ok(problems.some((p) => /modules\/a\/src\/index\.ts:1: 引用跑出自己的資料夾/.test(p)), problems.join('\n'));
+  });
+  test('Windows 的絕對路徑與 file: 網址', () => {
+    const problems = problemsFor("import 'C:\\\\x\\\\y.js';\nimport 'file:///etc/x.js';\nimport 'D:/x.js';\n").join('\n');
+    for (const line of [1, 2, 3]) assert.match(problems, new RegExp(`index\\.ts:${line}: 不能用絕對路徑`), String(line));
+  });
+  test('模組沒有自己的 package.json', () => {
+    const root = fakeRepo({ 'modules/c/src/index.ts': 'export {};\n' });
+    assert.ok(checkBoundary(root).includes('modules/c: 模組資料夾要有自己的 package.json'));
+  });
+  test('.mjs、.cjs、.jsx、.tsx 也掃', () => {
+    for (const ext of ['mjs', 'cjs', 'jsx', 'tsx', 'js', 'mts', 'cts']) {
+      const problems = problemsFor("import '@istock/model';\n", `modules/a/src/x.${ext}`);
+      assert.ok(problems.some((p) => p.startsWith(`modules/a/src/x.${ext}:1: `)), ext);
+    }
+  });
   test('@istock/sdk 沒列在自己的 package.json', () => {
     const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({}), 'modules/a/src/index.ts': "import '@istock/sdk';\n" }));
     assert.ok(problems.some((p) => /@istock\/sdk 要列在自己的 package\.json/.test(p)), problems.join('\n'));
