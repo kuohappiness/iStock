@@ -1,10 +1,11 @@
 // pnpm test：產品程式的測試（docs/tasks/skeleton.md 第 1 段起）。
 // 先自己找出 repo 裡每個 .test.ts（node_modules、.git、.local、dist 以外，子資料夾也算），再整批交給 node --test：
+// - 路徑有樣式用的字元或是符號連結就失敗：node --test 不一定會跑到那個檔；
 // - 一個都找不到就失敗：樣式寫錯或在別的作業系統上對不上時，node --test 跑 0 個測試也會 exit 0，CI 會是假的綠燈；
 // - 不靠萬用字元的樣式：放進子資料夾或新的 modules/*/tests/ 的測試不會被漏掉。
 // 用法：node tools/run-tests.mjs [--root <資料夾>]（--root 給測試用，預設是這個 repo）
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,7 +19,7 @@ function testFiles(root) {
       if (SKIP_DIRS.has(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && entry.name.endsWith('.test.ts')) out.push(path);
+      else if (entry.name.endsWith('.test.ts')) out.push(path);
     }
   };
   walk(root);
@@ -28,11 +29,17 @@ function testFiles(root) {
 const rootAt = process.argv.indexOf('--root');
 const root = rootAt >= 0 ? resolve(process.argv[rootAt + 1] ?? '.') : REPO;
 const files = testFiles(root);
-if (files.length === 0) {
+// node --test 把參數當成樣式：路徑裡有 * ? [ ] { } ( ) ! 時，列出來的檔可能沒有真的跑（0 個測試也 exit 0）。
+const rel = (f) => relative(root, f).split(sep).join('/');
+const odd = files.filter((f) => /[*?[\]{}()!]/.test(rel(f)) || lstatSync(f).isSymbolicLink());
+if (odd.length) {
+  console.error(`測試檔的路徑不能有 * ? [ ] { } ( ) !，也不能是符號連結（node --test 不一定會跑到）：${odd.map(rel).join('、')}`);
+  process.exitCode = 1;
+} else if (files.length === 0) {
   console.error('找不到任何 .test.ts：測試沒有跑，算失敗（tools/run-tests.mjs）');
   process.exitCode = 1;
 } else {
-  console.error(`測試檔 ${files.length} 個：${files.map((f) => relative(root, f).split(sep).join('/')).join('、')}`);
+  console.error(`測試檔 ${files.length} 個：${files.map(rel).join('、')}`);
   // 從別的 node --test 裡叫起來時（tests/run-tests.test.mjs），NODE_TEST_CONTEXT 會讓這一層把結果交給外層、自己 exit 0：拿掉它。
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
