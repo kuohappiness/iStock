@@ -316,6 +316,30 @@ test('3-8 讀用量逾時之後才回的結果不用；照保守的預算會被�
   assert.equal(ran, 0, '停掉之後沒有送出去');
 });
 
+test('3-8 換日時前一天的讀用量（查完在背景讀的）還沒回來：等它回來之後另外讀一次，新的一天用新讀到的', async () => {
+  const reads: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000_000, remainingBytes: 100_000_000 - bytes } });
+  const s = setup({}, { queryTimeoutMs: 30_000 }, memoryHalts(), { usage: () => new Promise((resolve) => reads.push(resolve)) });
+  const started = s.scheduler.start();
+  await s.run(1);
+  reads.shift()!(used(0));
+  await started;
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const last = s.snapshot([ids[0]!]);
+  await s.run(1);
+  assert.equal((await last).ok, true);
+  assert.equal(reads.length, 1, '查完在背景讀用量，還沒回來');
+  const rolled = s.scheduler.newTradingDay('2026-12-02');
+  await s.run(1);
+  // 回來的是前一天的用量（快用完了）：不當成新的一天的。
+  reads.shift()!(used(99_900_000));
+  await s.run(1);
+  assert.equal(reads.length, 1, '換日另外讀一次');
+  reads.shift()!(used(0));
+  await rolled;
+  assert.equal(s.scheduler.status().usedBytes, 0);
+});
+
 test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;

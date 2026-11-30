@@ -352,7 +352,9 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
         await options.halts.clear();
       }
       try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
-      // 來源每個交易日早上重新計算流量：重新讀一次。
+      // 來源每個交易日早上重新計算流量：重新讀一次。前一天還在讀的那一次（查完在背景讀的）先等它結束（最多到逾時），
+      // 它回來的是前一天的用量，不當成新的一天的。
+      if (usageReading) await usageReading;
       usage = undefined;
       await readUsage();
     },
