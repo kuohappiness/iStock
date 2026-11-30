@@ -175,3 +175,31 @@ test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本�
   assert.equal(m.limit, 4);
   assert.equal(adapter.active.size, 4);
 });
+
+test('3-7 用途的優先順序：正在看的先於自選股（就算自選股那一檔比較近用過），最近看過的先於預先載入', async () => {
+  const { m, adapter, advance } = manager(2);
+  // 先看 SIM:X，之後另一台裝置看過自選股裡的 SIM:W00（比較近），又換走。
+  m.setDemand('d1', 'viewing', ['SIM:X']);
+  advance(1_000_000);
+  m.setDemand('d2', 'viewing', ['SIM:W00']);
+  advance(1_000_000);
+  m.setDemand('d2', 'viewing', []);
+  m.setWatchlistOrder(['SIM:W00']);
+  m.setDemand('watchlist', 'watchlist', ['SIM:W00']);
+  await m.settled();
+  assert.deepEqual([...adapter.active].sort(), ['SIM:X|book', 'SIM:X|trade'], '額度 2 給正在看的那一檔');
+
+  const next = manager(2);
+  // 預先載入的那一檔比較近看過，但最近看過的排在前面。
+  next.m.setDemand('d1', 'viewing', ['SIM:R']);
+  next.advance(1_000_000);
+  next.m.setDemand('d1', 'viewing', ['SIM:P']);
+  next.advance(1_000_000);
+  next.m.setDemand('d1', 'viewing', []);
+  next.m.setDemand('d1', 'recent', ['SIM:R']);
+  next.m.setDemand('d1', 'preload', ['SIM:P']);
+  next.advance(400_000_000);
+  next.m.tick();
+  await next.m.settled();
+  assert.deepEqual([...next.adapter.active].sort(), ['SIM:R|book', 'SIM:R|trade']);
+});

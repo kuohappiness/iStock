@@ -42,6 +42,21 @@ test('3a-4 五檔比成交早到、時間比較晚：之後到的成交照樣算
   assert.equal(s.get(ID)!.last, 10500);
 });
 
+test('3a-4 試撮與零股、盤後的成交與五檔不算進快照的成交價、量與最佳買賣價', () => {
+  const s = store();
+  s.applyTrade(trade(at('10:00:00'), 10000, 1000, 1000));
+  s.applyBook(book(at('10:00:00') + 1, 9990, 10010));
+  s.applyTrade({ ...trade(at('10:00:01'), 10500, 2000, 3000), trial: true });
+  s.applyTrade({ ...trade(at('10:00:02'), 10600, 7, 1007), session: 'oddlot' });
+  s.applyBook({ ...book(at('10:00:03'), 10400, 10450), trial: true });
+  s.applyBook({ ...book(at('10:00:04'), 10300, 10350), session: 'oddlot' });
+  const snap = s.get(ID)!;
+  assert.deepEqual(
+    { last: snap.last, volume: snap.volume, high: snap.high, bid: snap.bidPrice, ask: snap.askPrice },
+    { last: 10000, volume: 1000, high: 10000, bid: 9990, ask: 10010 },
+  );
+});
+
 test('3a-4 刷新回來的快照比即時的舊：不用，即時的價格不會被蓋回舊的', async () => {
   const old: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 9000, volume: 500 };
   const s = store([old]);

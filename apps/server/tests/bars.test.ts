@@ -279,6 +279,8 @@ test('3-4 10:00:30 停掉之後沒再開始：收盤時從 10:00 那一根（標
   s.liveStopped(ID, t('10:00:30'));
   s.tick(t('14:00:02'));
   assert.deepEqual(gaps, [{ from: t('10:00:00'), to: t('13:29:00') }]);
+  assert.equal(s.bars(ID).find((b) => b.start === t('10:00:00'))?.incomplete, true, '停掉時形成中的那一根標成不完整');
+  assert.equal(s.bars(ID).find((b) => b.start === t('09:00:00'))?.incomplete, undefined, '之前收完的那一根不動');
   s.liveStarted(ID, t('15:00:00'));
   assert.equal(gaps.length, 1, '盤後再開始收：這一段已經記過了');
 });
@@ -324,4 +326,20 @@ test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算�
   assert.deepEqual(resolved, [{ from: t('09:00:00'), to: t('09:02:00') }]);
   assert.equal(s.pending(ID), undefined);
   assert.equal(s.bars(ID).find((b) => b.start === t('09:02:00'))?.incomplete, undefined);
+  // 換上歷史 K 之後才到的那一分鐘的成交：正式的那一根還是歷史 K，即時合成的那一份照樣更新。
+  s.trade(trade('09:02:58', 12000, 300));
+  assert.deepEqual(pick(s.bars(ID).find((b) => b.start === t('09:02:00'))!), pick(historyBar('09:02:00', 10000, 2500)));
+  assert.equal(s.liveBars(ID).find((b) => b.start === t('09:02:00'))?.high, 12000);
+});
+
+test('3-4 補的時候來源的歷史 K 回空，但今天有成交：當成來源出問題，停掉查詢（D-005）', async (tt) => {
+  const h = await startHarness({ dir: tempDir(tt), start: at('09:04:30') });
+  const id = h.sim.market.instruments[0]!.id;
+  h.sim.historyBars = async () => ({ ok: true, value: [] });
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  assert.ok((h.core.snapshots.get(id)?.volume ?? 0) > 0, '這一檔今天有成交');
+  const halted = await h.waitFor(() => h.core.scheduler.halted);
+  assert.equal(halted, true);
+  await h.stop();
 });

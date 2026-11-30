@@ -2,7 +2,8 @@
 // 兩個測試用的關卡（protocol.ts）：寫入的關卡停住寫入的背景執行緒（缺口還沒記進資料庫），讀取的關卡讓讀取停在一段讀到一半。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,7 +22,19 @@ const rows = (from: number, to: number): BarRow[] => Array.from({ length: to - f
 const query = { instrument: ID, interval: '1m' as const, from: 0, to: Number.MAX_SAFE_INTEGER };
 /** 讀出來的和寫進去的比：只看資料，不看收到的時間與流水號。 */
 const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
-const gate = () => { const buffer = new SharedArrayBuffer(8); const view = new Int32Array(buffer); return { buffer, view, open() { Atomics.store(view, 0, 1); Atomics.notify(view, 0); }, close() { Atomics.store(view, 0, 0); } }; };
+const gate = () => {
+  const buffer = new SharedArrayBuffer(8);
+  const view = new Int32Array(buffer);
+  return {
+    buffer, view,
+    open() { Atomics.store(view, 0, 1); Atomics.notify(view, 0); },
+    close() { Atomics.store(view, 0, 0); },
+    /** 再放 n 個訊息過去就關上（只有寫入的背景執行緒認得）。 */
+    pass(n: number) { Atomics.store(view, 0, -n); Atomics.notify(view, 0); },
+    /** 背景執行緒停在關卡前面。 */
+    waiting: () => Atomics.load(view, 1) === 1,
+  };
+};
 const until = async (cond: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!cond()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 2)); }
@@ -170,6 +183,43 @@ test('3-9 「缺口補好了」和補上的 K 棒在同一個交易寫：K 棒�
   await again.flush();
   assert.deepEqual(await again.openGaps(), []);
   assert.equal((await again.readBars(query)).bars.length, 4);
+});
+
+test('3-9 佇列滿了丟掉一段：那一段的缺口比之後的 K 棒先寫（K 棒寫進去、缺口還沒記的時候當掉，那一段就沒人知道要補）', async (t) => {
+  const dir = tempDir(t);
+  const writer = gate();
+  writer.open();
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, maxQueue: 4, writerGate: writer.buffer });
+  storage.enqueueBars(rows(0, 4));
+  await storage.flush();
+  writer.close();
+  // 佇列只放得下 4 列：4～7 排著，8～11 丟掉。
+  storage.enqueueBars(rows(4, 12));
+  assert.equal(storage.stats().dropped, 4);
+  // 只放一個訊息過去：該先寫的是缺口。
+  writer.pass(1);
+  void storage.flush().catch(() => {});
+  await until(() => writer.waiting());
+  await storage.kill();
+
+  const again = await openTestStorage({ dir });
+  assert.deepEqual((await again.openGaps()).map((g) => [g.from, g.to, g.reason]), [[minuteBar(8).start, minuteBar(11).start, 'queue']]);
+  assert.equal((await again.readBars(query)).bars.length, 4, '之後的那一批還沒寫');
+});
+
+test('3-9 market.sqlite 的格式版本比程式新：拒絕啟動，檔的雜湊沒變', async (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, 'market.sqlite');
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('format', '99');");
+  db.close();
+  const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
+  await assert.rejects(openStorage({ dir }), (error: Error & { code?: string }) => error.code === 'FORMAT_TOO_NEW');
+  assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), hash);
+  // 拒絕之後鎖放掉了：換成新的檔可以開。
+  rmSync(path);
+  const storage = await openTestStorage({ dir });
+  await storage.close();
 });
 
 /** 另一條連線鎖住 market.sqlite（像別的程式鎖著檔）：寫入的背景執行緒等不到鎖就失敗。 */

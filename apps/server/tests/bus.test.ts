@@ -129,3 +129,19 @@ test('3-5 換日時，裝置佇列裡前一天還沒送出的一律丟掉', asyn
   assert.ok(items.some((i) => i.type === 'reset'));
   await h.stop();
 });
+
+test('3-6 一台裝置佇列裡的逐筆滿了：那一台溢出（之後什麼都收不到、通知呼叫的人斷線），不默默丟掉；別台照樣收', () => {
+  const bus = createBus();
+  let overflows = 0;
+  const slow = bus.attach({ maxEvents: 3, onOverflow: () => { overflows++; } });
+  const other = bus.attach();
+  for (const c of [slow, other]) c.subscribe('trade|SIM:A|regular');
+  for (let i = 0; i < 5; i++) bus.publish(trade('SIM:A', i));
+  assert.equal(overflows, 1);
+  assert.equal(slow.overflowed, true);
+  assert.deepEqual(slow.take(), [], '溢出之後佇列清掉，不送少了幾筆的資料');
+  bus.publish(trade('SIM:A', 9));
+  assert.deepEqual(slow.take(), []);
+  assert.equal(overflows, 1, '只通知一次');
+  assert.deepEqual(data(other.take()).map((d) => d.seq), [1, 2, 3, 4, 5, 6]);
+});

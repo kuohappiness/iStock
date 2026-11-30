@@ -4,7 +4,8 @@
 // - 「缺口補好了」跟著補上的 K 棒那一批送來，在同一個交易裡、K 棒之後寫：中間被強制結束時兩個都沒寫，重開之後還會再補。
 // - 💡 每分鐘對兩個檔做一次被動的回收（wal_checkpoint(PASSIVE)）。
 // - 備份不在這裡做：另一個背景執行緒用自己的唯讀連線做（backup-worker.ts），這裡照樣寫。
-// - 測試用的關卡（gate）：關著的時候停在下一個訊息之前，不處理任何訊息（測「缺口還沒記進資料庫就被強制結束」）。
+// - 測試用的關卡（gate）：關著（0）的時候停在下一個訊息之前，不處理任何訊息（測「缺口還沒記進資料庫就被強制結束」）；
+//   1 是開著；-n 是再放 n 個訊息過去就關上（測「哪一個先寫」）。
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,7 +21,10 @@ const gate = init.gate ? new Int32Array(init.gate) : undefined;
 
 async function waitGate() {
   if (!gate) return;
-  while (Atomics.load(gate, 0) === 0) {
+  for (;;) {
+    const value = Atomics.load(gate, 0);
+    if (value < 0) { Atomics.store(gate, 0, value + 1); break; }
+    if (value !== 0) break;
     Atomics.store(gate, 1, 1);
     const waiting = Atomics.waitAsync(gate, 0, 0, 1000);
     if (waiting.async) await waiting.value;
