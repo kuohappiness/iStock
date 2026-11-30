@@ -32,13 +32,13 @@
   - `.githooks/pre-commit` 與 `pre-merge-commit`：`node tools/check.mjs --staged`，只看暫存區裡這次改到的檔。
   - `.githooks/commit-msg`：commit 訊息、作者與 committer 的信箱（只准 noreply）、分支名稱。
   - CI 的 `history`：`node tools/leak-scan.mjs --history` 用完整的 clone 掃 HEAD 走得到的每個 commit（先加後刪的也算）；淺層 clone 直接失敗。CI 沒有私人字詞清單，只比對格式的規則。
-  - 測試資料：任何一層叫 `tests/`、`test/`、`__tests__/` 的資料夾裡，只放測試程式、`README.md` 與 `fixtures/`；`fixtures/` 的檔第一行寫產生器、種子與參數（寫法見 `tools/leak-scan.mjs` 的 `FIXTURE_HEADER`）。
+  - 測試資料：任何一層叫 `tests/`、`test/`、`__tests__/` 的資料夾裡，只放測試程式、`README.md` 與 `fixtures/`；`fixtures/` 的檔第一行寫產生器、種子與參數（寫法見 `tools/leak-scan.mjs` 的 `FIXTURE_HEADER`）。測試程式每個檔最多 128 KB、一行最多 1,000 個字，大段的資料放 `fixtures/`。
   - 敘述句（誰在用、幾個人、在哪裡開戶）偵測器抓不到：push 前、開 PR 或改 PR 文字前照 `leak-read` skill 請沒參與的 AI 讀一次。
   - `.githooks/pre-push`：這次要推的每個 commit 的檔、檔名、訊息、作者、分支與標籤名稱；先加後刪的內容與 merge 進來的 commit 一樣掃。標籤一層一層往下看，標籤或 ref 直接指到的檔與資料夾也掃。`git send-pack`、`git http-push` 不跑 pre-push，Claude 的 hook 擋下常見的寫法（直接叫 `git-send-pack` 這類內部程式的沒擋，見 [backlog〈已知的限制〉](../backlog.md#已知的限制)）。
   - 私人字詞清單：使用者的電腦放 `.local/private-words.txt`，雲端是環境變數 `LEAK_SCAN_WORDS`（用 `tools/private-words.html` 產生）。只有使用者能建；一行一個字，`#` 開頭的行、行尾空一格再接 `#` 的部分是註解；`git worktree add` 開的工作樹用主要工作樹的清單。`node tools/leak-scan.mjs --words-status` 看找不找得到。找不到清單時一律擋（D-002 第 6 點）：commit、push、gh 與 GitHub 工具送出文字都擋下，session 開場也會說；只有看整個 repo 的 `node tools/check.mjs`（CI 沒有清單）照樣跑完。環境變數的值帶著算雜湊的金鑰，拿到整串就能猜字驗證，要當密碼看：偵測器照格式（`v1:` 加 22 個字的金鑰）擋下，不進檔案、commit 訊息與 PR 文字。
   - 擋錯了的軟規則，在程式檔的同一行寫 `leak-ok: 理由` 放行；Markdown、commit 訊息、分支名稱與 PR 文字不接受，改寫法。
-- CI（`.github/workflows/check.yml`）：只在 push 跑；用到的 action 固定到 commit 的雜湊。`check` 用 Node 26 與 pnpm 先 `pnpm install --frozen-lockfile` 再跑上面的檢查與測試，`history` 掃整段歷史，`node22` 用 Node 22 再跑一次測試（沒裝 pnpm，用真的 pnpm 的會略過）與 Claude 的 hook 的差異測試（見〈Claude 的 hook〉），`windows` 在 Windows 的執行機跑 `pnpm test`、`pnpm check`，再用 `git archive` 匯出、只裝正式的套件，跑伺服器的自我檢查；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。新的 job 都要加進 `gate` 的 `needs`（`tests/status-board.test.mjs` 會查）。
-- 產品程式（骨架第 1 段起，`pnpm install --frozen-lockfile` 之後）：`pnpm typecheck`（TypeScript 7，只檢查不輸出）、`pnpm test`（`apps/`、`packages/`、`adapters/` 底下 `tests/` 的 `.test.ts`，CI 在 UTC、Asia/Taipei、America/New_York 三個時區各跑一次）、`pnpm check`（`tools/workspace-check.mjs`：模組邊界、每份 `manifest.json` 與進入點的匯出、`fixtures/` 照檔頭的產生器重新產生逐字比對；`pnpm fixtures:write` 照產生器重寫）。
+- CI（`.github/workflows/check.yml`）：只在 push 跑；用到的 action 固定到 commit 的雜湊。`check` 用 Node 26 與 pnpm 先 `pnpm install --frozen-lockfile` 再跑上面的檢查與測試，`history` 掃整段歷史，`node22` 用 Node 22 再跑一次測試（沒裝 pnpm，用真的 pnpm 的會略過）與 Claude 的 hook 的差異測試（見〈Claude 的 hook〉），`windows` 在 Windows 的執行機跑 `pnpm test`、`pnpm check`，再用 `git archive` 匯出、只裝正式的套件，跑伺服器的自我檢查與量測的探針；每個 job 都有 `timeout-minutes`，沒有 `continue-on-error`（`tests/status-board.test.mjs` 會查）；最後一關叫 `gate`，`main` 的保護規則要它綠燈才合得進去。新的 job 都要加進 `gate` 的 `needs`（`tests/status-board.test.mjs` 會查）。
+- 產品程式（骨架第 1 段起，`pnpm install --frozen-lockfile` 之後）：`pnpm typecheck`（TypeScript 7，只檢查不輸出）、`pnpm test`（`tools/run-tests.mjs`：repo 裡 `node_modules` 以外每個 `.test.ts`，一個都找不到就失敗；CI 在 UTC、Asia/Taipei、America/New_York 三個時區各跑一次）、`pnpm check`（`tools/workspace-check.mjs`：模組邊界、每份 `manifest.json` 與進入點的匯出、`adapters/*` 才能是轉接器、`fixtures/` 照檔頭的產生器重新產生逐字比對；`pnpm fixtures:write` 照產生器重寫；不認得的參數 exit 2）。
 - `node --test tests/*.test.mjs`：hook 與檢查程式的測試，CI 也跑。改到 `.claude/hooks/`、`tools/` 時先跑。
 - Claude 的 hook（`.claude/settings.json`）：見下一節〈Claude 的 hook〉。
 
