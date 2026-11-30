@@ -158,7 +158,7 @@ test('findImports 找得到每種寫法，跳過註解與字串', () => {
   assert.equal(findImports("import(\n  'p11'\n);")[0].line, 2);
 });
 
-// 只有某個作業系統才有的程式集中在 src/platform/（docs/tasks/skeleton.md〈共同規則〉、D-006 提議）。
+// 只有某個作業系統才有的程式集中在 src/platform/（docs/tasks/skeleton.md〈共同規則〉）。
 describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
   const cases = [
     ['process.platform', "if (process.platform === 'win32') {}", /process\.platform/],

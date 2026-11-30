@@ -87,7 +87,7 @@ test('3-8 每日的流量只用來源回報的上限的兩成：超過預算的�
     if (!o.ok) { assert.equal(o.code, 'dailyBytes'); refused++; }
   }
   const usage = await s.adapter.usage();
-  assert.ok(usage.ok && usage.value.bytes <= 2_000 + 500, `用了 ${usage.ok && usage.value.bytes} 位元組`);
+  assert.ok(usage.ok && usage.value.bytes <= 2_000, `用了 ${usage.ok && usage.value.bytes} 位元組`);
   assert.ok(refused > 0);
   assert.ok(!s.results.includes('empty'));
 });

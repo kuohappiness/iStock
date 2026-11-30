@@ -10,7 +10,6 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { createBus } from '../src/core/bus.ts';
-import { openStorage } from '../src/storage/storage.ts';
 import { at, DAY, ohlcv, openTestStorage, startHarness, tempDir } from './harness.ts';
 
 const ID = 'SIM:A001';
@@ -214,7 +213,7 @@ test('3-9 market.sqlite 的格式版本比程式新：拒絕啟動，檔的雜�
   db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('format', '99');");
   db.close();
   const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
-  await assert.rejects(openStorage({ dir }), (error: Error & { code?: string }) => error.code === 'FORMAT_TOO_NEW');
+  await assert.rejects(openTestStorage({ dir }), (error: Error & { code?: string }) => error.code === 'FORMAT_TOO_NEW');
   assert.equal(createHash('sha256').update(readFileSync(path)).digest('hex'), hash);
   // 拒絕之後鎖放掉了：換成新的檔可以開。
   rmSync(path);
@@ -274,7 +273,7 @@ test('3-9 一批寫入一直失敗：試到上限就照「丟掉」那條路，�
 test('3-9 同一個資料夾已經有伺服器在用：第二個拒絕啟動；正常關掉、或被強制結束之後可以再開', async (t) => {
   const dir = tempDir(t);
   const first = await openTestStorage({ dir });
-  await assert.rejects(openStorage({ dir }), (error: { code?: string }) => error.code === 'LOCKED');
+  await assert.rejects(openTestStorage({ dir }), (error: { code?: string }) => error.code === 'LOCKED');
   await Promise.all([first.close(), first.close()]);
   const second = await openTestStorage({ dir });
   await second.kill();

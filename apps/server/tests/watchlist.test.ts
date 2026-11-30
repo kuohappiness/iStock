@@ -11,7 +11,6 @@ import { FormatTooNewError } from '../src/storage/format.ts';
 import { LIMITS, OP_RETENTION_MICROS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
 import type { CommandEnvelope, UserdataStore, Watchlist, WatchlistChange, WatchlistCommand, WatchlistGroup } from '../src/storage/userdata-db.ts';
 import type { UserdataFixture } from '../src/storage/userdata-fixtures.ts';
-import { openStorage } from '../src/storage/storage.ts';
 import { createWatchlistService } from '../src/core/watchlist.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -279,7 +278,7 @@ test('3-13 檔的格式版本比程式新時拒絕啟動，檔的雜湊沒變', 
   db.close();
   const hash = sha256(path);
   await assert.rejects(openUserdata(path, { now }), FormatTooNewError);
-  await assert.rejects(openStorage({ dir }), (error: Error & { code?: string }) => error.code === 'FORMAT_TOO_NEW');
+  await assert.rejects(openTestStorage({ dir }), (error: Error & { code?: string }) => error.code === 'FORMAT_TOO_NEW');
   assert.equal(sha256(path), hash);
   assert.equal(existsSync(join(dir, 'backups')), false);
 });
