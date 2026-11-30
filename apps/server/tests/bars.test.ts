@@ -306,6 +306,111 @@ test('3-4 伺服器重開之後沒再收這一檔：收盤時從水位的下一�
   }
 });
 
+test('3-4 停掉時保留最早缺資料的那一分鐘：還在等第一筆就停、停了兩次、重開後第一筆之前就停', () => {
+  // 09:04:30 開始收（09:00 起缺）→ 09:10 停 → 09:12 再開始 → 09:15:10 第一筆：缺口從 09:00 起。
+  const a = synthWithGaps();
+  a.s.liveStarted(ID, t('09:04:30'));
+  a.s.liveStopped(ID, t('09:10:00'));
+  a.s.liveStarted(ID, t('09:12:00'));
+  a.s.trade(trade('09:15:10', 10000, 1000));
+  assert.deepEqual(a.gaps, [{ from: t('09:00:00'), to: t('09:15:00') }]);
+  // 同上，但停了之後沒再開始：收盤時從 09:00 起。
+  const b = synthWithGaps();
+  b.s.liveStarted(ID, t('09:04:30'));
+  b.s.liveStopped(ID, t('09:10:00'));
+  b.s.tick(t('14:00:02'));
+  assert.deepEqual(b.gaps, [{ from: t('09:00:00'), to: t('13:29:00') }]);
+  // 10:04:20 來源斷線 → 10:06:30 斷線中又被退訂 → 10:30 再開始 → 10:31 第一筆：缺口從 10:04 起。
+  const c = synthWithGaps();
+  c.s.liveStarted(ID, t('08:55:00'));
+  c.s.trade(trade('09:00:05', 10000, 1000));
+  c.s.trade(trade('10:03:10', 10000, 1000));
+  c.s.tick(t('10:04:03'));
+  c.s.liveStopped(ID, t('10:04:20'));
+  c.s.liveStopped(ID, t('10:06:30'));
+  c.s.liveStarted(ID, t('10:30:00'));
+  c.s.trade(trade('10:31:00', 10000, 1000));
+  assert.deepEqual(c.gaps, [{ from: t('10:04:00'), to: t('10:31:00') }]);
+  // 重開、水位 09:30 → 10:00 開始收 → 10:02 第一筆之前就停 → 收盤：從 09:31 起。
+  const d = synthWithGaps();
+  d.s.resumeAfter(ID, t('09:30:00'));
+  d.s.liveStarted(ID, t('10:00:00'));
+  d.s.liveStopped(ID, t('10:02:00'));
+  d.s.tick(t('14:00:02'));
+  assert.deepEqual(d.gaps, [{ from: t('09:31:00'), to: t('13:29:00') }]);
+});
+
+test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一個有成交的分鐘，不是即時收齊了，就是在記下的缺口裡（或重開前已經寫進去）', () => {
+  const r = rng(20261130);
+  const SEC = 1_000_000;
+  const MIN = 60 * SEC;
+  const open = t('09:00:00');
+  const last = t('13:29:00');
+  let checked = 0;
+  for (let k = 0; k < 500; k++) {
+    // 來源那一天真的成交：每一檔的冷熱不同，有的分鐘沒有成交。
+    const density = 1 + r(9);
+    const truth: Trade[] = [];
+    for (let m = open; m <= last; m += MIN) {
+      if (r(10) >= density) continue;
+      for (let i = 1 + r(3); i > 0; i--) truth.push({ ...trade('09:00:00', 10000 + r(50), 1 + r(9)), ts: m + r(60) * SEC });
+    }
+    truth.sort((x, y) => x.ts - y.ts);
+    // 伺服器重開（三分之一）：重開前已經寫到 lastStart 那一根，之後的事件都在重開之後。
+    const restart = r(3) === 0 ? open + r(240) * MIN + r(60) * SEC : undefined;
+    const lastStart = restart === undefined ? undefined : open + r(Math.floor((restart - open) / MIN) + 1) * MIN - MIN;
+    // 開始收與停的事件：有時幾秒之內接著發生（還在等第一筆就停、停了兩次），有時隔幾十分鐘。
+    const events: { at: number; kind: 'start' | 'stop' }[] = [];
+    let when = restart ?? t('08:50:00') + r(280) * MIN;
+    for (let n = 1 + r(6); n > 0; n--) {
+      when += r(2) === 0 ? r(90) * SEC + 500_000 : r(120) * MIN + 500_000;
+      if (when > t('14:10:00')) break;
+      events.push({ at: when, kind: r(2) === 0 ? 'start' : 'stop' });
+    }
+    // 核心只對訂著的那幾檔送「停」：第一次開始之前的停不會發生。
+    while (events[0]?.kind === 'stop') events.shift();
+    // 沒開始收過、重開前也沒寫過今天的：這一檔核心不管。
+    if (events.length === 0 && (lastStart === undefined || lastStart < open)) continue;
+
+    const { s, gaps } = synthWithGaps();
+    if (lastStart !== undefined && lastStart >= open) s.resumeAfter(ID, lastStart);
+    let receiving = false;
+    let next = 0;
+    const deliverUntil = (until: number) => {
+      for (; next < truth.length && truth[next]!.ts < until; next++) {
+        if (receiving && (restart === undefined || truth[next]!.ts >= restart)) s.trade(truth[next]!);
+      }
+    };
+    for (const e of events) {
+      deliverUntil(e.at);
+      s.tick(e.at);
+      if (e.kind === 'start') { s.liveStarted(ID, e.at); receiving = true; } else { s.liveStopped(ID, e.at); receiving = false; }
+    }
+    deliverUntil(t('14:10:00'));
+    s.tick(t('14:10:00'));
+
+    const byStart = new Map(s.bars(ID).map((b) => [b.start, b]));
+    const volume = new Map<number, number>();
+    for (const x of truth) volume.set(minuteBarStart(x, 'SIM')!, (volume.get(minuteBarStart(x, 'SIM')!) ?? 0) + x.size);
+    for (const [minute, v] of volume) {
+      if (lastStart !== undefined && minute <= lastStart) continue;
+      const bar = byStart.get(minute);
+      if (bar && !bar.incomplete && bar.volume === v) continue;
+      const covered = gaps.some((g) => g.from <= minute && minute <= g.to);
+      const story = JSON.stringify({ k, restart, lastStart, events, gaps });
+      assert.ok(covered, `${new Date(minute / 1000).toISOString()} 有成交卻沒收齊也沒記成缺口：${story}`);
+    }
+    checked++;
+  }
+  assert.ok(checked > 300, `檢查了 ${checked} 種`);
+});
+
+/** 測試用的亂數：固定種子，只用整數運算。 */
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return (n: number) => { s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return s % n; };
+}
+
 test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
   const { s, resolved } = synthWithGaps();
   s.liveStarted(ID, t('09:02:30'));

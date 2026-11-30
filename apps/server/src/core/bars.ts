@@ -167,11 +167,13 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     st.closed = true;
     const last = lastBucket(st.venue);
     const end = barEnd(st.venue, last);
-    let from: Micros | undefined;
-    if (st.awaiting !== undefined) from = st.awaiting;
+    // 三個來源取最早的（不是哪個有就用哪個：重開之後才停的，缺口要從水位算）。
+    const known: Micros[] = [];
+    if (st.awaiting !== undefined) known.push(st.awaiting);
     // 停掉時形成中的那一根標了不完整（收盤前最後一根到 14:00 才收完），從那一根開始補。
-    else if (st.stoppedAt !== undefined && st.stoppedAt < end) from = Math.min(minuteFloor(st.stoppedAt), last);
-    else if (st.resumeFrom !== undefined && st.resumeFrom <= last) from = st.resumeFrom;
+    if (st.stoppedAt !== undefined && st.stoppedAt < end) known.push(Math.min(minuteFloor(st.stoppedAt), last));
+    if (st.resumeFrom !== undefined && st.resumeFrom <= last) known.push(st.resumeFrom);
+    const from = known.length > 0 ? Math.min(...known) : undefined;
     st.awaiting = undefined;
     st.resumeFrom = undefined;
     // 之後再開始收（例如盤後又看這一檔）時，從最後一根之後算：這一段已經記成缺口了。
@@ -239,7 +241,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       if (day === undefined) return;
       const st = state(instrument);
       const open = sessionOpen(st.venue);
-      const from = Math.max(st.stoppedAt ?? st.resumeFrom ?? open, open);
+      const known = [st.stoppedAt, st.resumeFrom, st.awaiting].filter((v): v is Micros => v !== undefined);
+      const from = Math.max(known.length > 0 ? Math.min(...known) : open, open);
       st.stoppedAt = undefined;
       st.resumeFrom = undefined;
       if (at <= from || localParts(at, st.venue).day !== day) return;
@@ -259,7 +262,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     liveStopped(instrument, at) {
       if (day === undefined) return;
       const st = state(instrument);
-      st.stoppedAt = at;
+      // 保留最早缺資料的那一分鐘：還在等第一筆就停了（缺口從等的那一分鐘算）、停了兩次（斷線中又退訂）都不能蓋掉前面的。
+      st.stoppedAt = Math.min(at, st.stoppedAt ?? at, st.awaiting ?? at);
       st.awaiting = undefined;
       for (const w of st.live.values()) {
         if (w.final || w.incomplete) continue;
