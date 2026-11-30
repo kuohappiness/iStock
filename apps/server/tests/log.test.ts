@@ -150,14 +150,16 @@ test('log：本機的名字（資料夾、家目錄、使用者名稱、電腦�
     const out = redactText(message, [], identities);
     assert.deepEqual(left(out), [], out.replaceAll(user, '<名>'));
   }
+  // 交進來的是 \ 的寫法，訊息裡是 / 的（或反過來）也換。
+  assert.deepEqual(left(redactText(`rename ${[disk, 'iStock', 'x'].join('/')} failed`, [], [[disk, 'iStock'].join('\\')])), []);
   // 經過 log 寫進檔案的也一樣；太短的名字（2 個字以下）不換，免得把一般的字也換掉。
   const dir = tempDir(t);
   const logger = createLogger({ dir, now: () => NOW, identities: [...identities, 'ab'] });
-  for (const message of messages) logger.error('storage.open-failed', Object.assign(new Error(message), { code: 'EIO' }), { note: 'tab ok' });
+  for (const message of messages) logger.error('storage.open-failed', Object.assign(new Error(message), { code: 'EIO' }), { note: 'ab ok' });
   await logger.close();
   const text = readFileSync(join(dir, logFileName(NOW)), 'utf8');
   assert.deepEqual(left(text), []);
-  assert.ok(text.includes('tab ok'), '短的名字不換');
+  assert.ok(text.includes('ab ok'), '短的名字不換');
 });
 
 test('log 寫不進去（今天的檔名被資料夾佔住）：伺服器不會結束，改成只印到標準輸出', async (t) => {
