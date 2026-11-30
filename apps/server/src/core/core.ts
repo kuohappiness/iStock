@@ -414,9 +414,9 @@ export function createCore(options: CoreOptions): Core {
         storage.resolveGaps([{ instrument, interval: '1d', tradingDay: day, from: bar.start, to: bar.start, reason: 'queue' }]);
         bus.publish(bar);
       })().catch((error: unknown) => {
-        // 讀不到：今天不再試（不然每次 tick 都再試一次），留給 30 天的回補。
-        dailyWritten.add(instrument);
-        log?.error('core.daily-failed', error);
+        // 讀不到：今天不再試（不然每次 tick 都再試一次），留給 30 天的回補。換日了就不記（新的一天照樣寫）。
+        if (tradingDay === day) dailyWritten.add(instrument);
+        log?.error('core.daily-failed', error, { instrument });
       }).finally(() => dailyWriting.delete(instrument));
     }
   };
