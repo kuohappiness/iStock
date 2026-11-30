@@ -356,6 +356,9 @@ test('3-4 「訂到了」回來之前、停掉之後才收到的成交不合成�
   s.tick(t('10:30:00'));
   s.liveStopped(ID, t('10:30:00'));
   s.trade(trade('10:40:00', 12000, 3000));
+  // 停掉之前就在收的那一分鐘，晚到的成交照樣算進去（晚到的次數加 1）。
+  s.trade(trade('10:01:30', 10150, 500));
+  assert.deepEqual([s.bars(ID)[1]!.volume, s.lateCount], [1500, 1]);
   s.tick(t('14:00:02'));
   assert.deepEqual(s.bars(ID).map((b) => b.start), [t('10:00:00'), t('10:01:00')]);
   assert.deepEqual(gaps.at(-1), { from: t('10:30:00'), to: t('13:29:00') });
