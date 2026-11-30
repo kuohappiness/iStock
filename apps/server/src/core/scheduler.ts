@@ -12,6 +12,8 @@
 //   （💡 500 MB）算，之後每次要送之前、隔 💡 60 秒以上就再讀一次。
 // - 每次查詢 💡 30 秒沒回就逾時：等它的人拿到失敗（timeout），同樣的請求可以再送。轉接器沒有取消，原本的呼叫照樣跑到底；
 //   晚到的結果丟掉，只看它是不是「超過限制」或該有資料卻是空的（是的話照樣停掉）。流量在送出時就記在帳上，晚到也不會少算。
+// - 讀用量也最多等同樣久：沒回就當成這一次讀不到（照上一次讀到的，或最低一級），晚到的丟掉。查詢的結果不等讀用量（送完在背景讀）：
+//   兩份帳取大的，自己記的已經含這一次。
 // 短時間窗用系統時鐘（來源的限制是真實的時間）；交易日用行情時鐘（由呼叫的人給）。
 import type { AdapterResult, InstrumentId, Micros, SourceUsage, TradingDay } from '@istock/sdk';
 import type { LedgerRecord } from '../storage/userdata-db.ts';
@@ -168,16 +170,24 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   const usedBytes = () => Math.max((usage?.bytes ?? 0) + reserved, ledger.bytes);
 
   const readUsage = () => {
-    usageReading ??= (async () => {
+    usageReading ??= new Promise<void>((resolve) => {
       usageReadAt = options.systemNow();
-      try {
-        const result = await options.usage();
+      let done = false;
+      const finish = () => { if (done) return false; done = true; timers.clearTimeout(handle); resolve(); return true; };
+      const handle = timers.setTimeout(() => {
+        if (finish()) options.log?.warn('scheduler.usage-timeout', { source: options.source });
+      }, limits.queryTimeoutMs);
+      options.usage().then((result) => {
+        if (done) return;
         if (result.ok) usage = result.value;
         else options.log?.warn('scheduler.usage-failed', { source: options.source, code: result.error.code });
-      } catch (error) {
+        finish();
+      }, (error: unknown) => {
+        if (done) return;
         options.log?.warn('scheduler.usage-failed', { source: options.source, error });
-      }
-    })().finally(() => { usageReading = undefined; });
+        finish();
+      });
+    }).finally(() => { usageReading = undefined; });
     return usageReading;
   };
 
@@ -231,7 +241,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     } finally {
       reserved -= request.estimateBytes;
     }
-    await readUsage();
+    void readUsage();
     if (!result.ok) {
       if (result.error.code === 'rateLimited') await halt('rateLimited');
       return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code };
@@ -311,10 +321,18 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       if (same) return same as Promise<QueryOutcome<T>>;
       const generic = request as unknown as QueryRequest<unknown>;
       const promise = (async (): Promise<QueryOutcome<unknown>> => {
-        // 用量讀不到、又隔夠久了：先讀一次再判斷（不然預算用完之後一直拒絕、也一直不會再讀）。
-        if (usageDue()) await readUsage();
-        if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
-        const problem = dailyProblem(generic);
+        let problem = dailyProblem(generic);
+        if (usageDue()) {
+          // 用量讀不到、又隔夠久了：再讀一次。照保守的預算會被拒絕的，等讀完再判斷（不然預算用完之後一直拒絕、也一直不會再讀）；
+          // 其餘的不等（讀用量卡住時，查詢不跟著慢）。
+          if (problem && !problem.ok && problem.code === 'dailyBytes') {
+            await readUsage();
+            if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
+            problem = dailyProblem(generic);
+          } else {
+            void readUsage();
+          }
+        }
         if (problem) return problem;
         // 沒有等用量時，到這裡都是同步的：排隊的順序和呼叫的順序一樣。
         return new Promise<QueryOutcome<unknown>>((resolve) => { queue.push({ request: generic, resolve }); pump(); });

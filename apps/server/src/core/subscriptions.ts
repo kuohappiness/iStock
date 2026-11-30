@@ -8,8 +8,11 @@
 // - 訂閱失敗（斷線之類）：那一個 💡 1 秒後再試，每失敗一次等兩倍，最多 💡 60 秒；等的這段時間不佔額度，那一檔是快照模式。
 // - 退訂先送完再送訂閱：來源先收到訂閱、還沒收到退訂時會回額度用完。
 // - 來源回報額度用完而調低的額度，💡 10 分鐘後回到原本的（再被拒絕就再調低）：一次誤判不會讓額度一直變小。
-import type { Adapter, InstrumentId, LiveKind, Micros } from '@istock/sdk';
+// - 訂閱與退訂各等來源回應最多 💡 10 秒（系統時鐘）。轉接器沒有取消，原本的呼叫照樣跑到底：
+//   退訂沒回就當成退了（之後的訂閱不再等它）；訂閱沒回就當成失敗（照上面的退避再試），晚到的「訂到了」照「已經不要了」那條路處理。
+import type { Adapter, AdapterResult, InstrumentId, LiveKind, Micros } from '@istock/sdk';
 import type { Logger } from './log.ts';
+import { realTimers } from './scheduler.ts';
 import type { Timers } from './scheduler.ts';
 
 export type Purpose = 'viewing' | 'watchlist' | 'recent' | 'preload';
@@ -77,9 +80,11 @@ const unitKey = (instrument: InstrumentId, kind: LiveKind) => `${instrument}|${k
 const RETRY_FIRST_MICROS = 1_000_000;
 const RETRY_MAX_MICROS = 60_000_000;
 const QUOTA_RESTORE_MICROS = 10 * 60 * 1_000_000;
+const CALL_TIMEOUT_MS = 10_000;
 
 export function createSubscriptionManager(options: SubscriptionManagerOptions): SubscriptionManager {
   const retention = options.retentionMicros ?? 5 * 60 * 1_000_000;
+  const timers = options.timers ?? realTimers;
   /** 說明書與使用者的設定；limit 是現在用的（來源回報額度用完時暫時調低）。 */
   let baseLimit = options.limit;
   let limit = options.limit;
@@ -105,6 +110,16 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     void promise.finally(() => inflight.delete(promise));
     return promise;
   };
+
+  /** 來源在 CALL_TIMEOUT_MS 內回了就用它的結果，不然用 fallback 的（原本的呼叫照樣跑，晚到的由呼叫的人另外處理）。 */
+  const within = <T>(call: Promise<T>, fallback: () => T): Promise<T> => new Promise<T>((resolve, reject) => {
+    let done = false;
+    const handle = timers.setTimeout(() => { if (!done) { done = true; resolve(fallback()); } }, CALL_TIMEOUT_MS);
+    call.then(
+      (value) => { timers.clearTimeout(handle); if (!done) { done = true; resolve(value); } },
+      (error: unknown) => { timers.clearTimeout(handle); if (!done) { done = true; reject(error); } },
+    );
+  });
 
   /** 每個 (商品, 種類) 現在的需求：最高的優先順序。 */
   const wanted = () => {
@@ -145,7 +160,9 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   const unsubscribe = (unit: Unit) => {
     units.delete(unitKey(unit.instrument, unit.kind));
     const wasActive = unit.state === 'active';
-    const done = track(options.adapter.unsubscribe(unit.instrument, unit.kind)).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument: unit.instrument, kind: unit.kind }));
+    const call = options.adapter.unsubscribe(unit.instrument, unit.kind).catch((error: unknown) => options.log?.error('subscriptions.unsubscribe-failed', error, { instrument: unit.instrument, kind: unit.kind }));
+    // 退訂沒回：當成退了，之後的訂閱不再等它（關機也不會一直等）。
+    const done = track(within(call, () => { options.log?.warn('subscriptions.unsubscribe-timeout', { instrument: unit.instrument, kind: unit.kind }); }));
     unsubscribing.add(done);
     void done.finally(() => unsubscribing.delete(done));
     if (wasActive) options.events.onStopped(unit.instrument, unit.kind);
@@ -160,9 +177,23 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       const failures = (retries.get(key)?.failures ?? 0) + 1;
       retries.set(key, { at: options.systemNow() + Math.min(RETRY_MAX_MICROS, RETRY_FIRST_MICROS * 2 ** (failures - 1)), failures });
     };
+    /** 送出訂閱，最多等 CALL_TIMEOUT_MS；沒回當成失敗（來源沒有回應，和斷線一樣退避再試）。 */
+    const send = (): Promise<AdapterResult<void>> => {
+      let timedOut = false;
+      const call = options.adapter.subscribe(instrument, kind);
+      // 逾時之後才回「訂到了」：沒人要這一個（又要了的話新的那一個在等自己的回應）就退掉。
+      call.then((late) => {
+        if (timedOut && late.ok && !units.has(key)) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
+      }, () => {});
+      return within(call, () => {
+        timedOut = true;
+        options.log?.warn('subscriptions.subscribe-timeout', { instrument, kind });
+        return { ok: false, error: { code: 'disconnected', message: 'no answer' } };
+      });
+    };
     // 退訂先送完（來源先收到訂閱會回額度用完）。
     const before = [...unsubscribing];
-    const sending = before.length ? Promise.allSettled(before).then(() => options.adapter.subscribe(instrument, kind)) : options.adapter.subscribe(instrument, kind);
+    const sending = before.length ? Promise.allSettled(before).then(send) : send();
     track(sending).then((result) => {
       if (units.get(key) !== unit) {
         // 等回應的時候已經不要了：訂到的話馬上退掉。又要了（換走又換回來，新的那一個在等自己的回應）就不退：

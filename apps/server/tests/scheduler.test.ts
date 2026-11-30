@@ -252,6 +252,35 @@ test('3-8 查詢 30 秒沒回就逾時：等的人拿到 timeout、同樣的請�
   void second;
 });
 
+test('3-8 讀來源的用量卡住不回：啟動等到逾時就往下走（照保守的預算）；查詢的結果不用等讀用量', async () => {
+  let hang = true;
+  let reads = 0;
+  const s = setup({}, { queryTimeoutMs: 30_000, usageRetryMs: 60_000, fallbackLimitBytes: 10_000 }, memoryHalts(), {
+    usage: (real) => { reads++; return hang ? new Promise(() => {}) : real(); },
+  });
+  let started = false;
+  void s.scheduler.start().then(() => { started = true; });
+  await s.run(299, 100);
+  assert.equal(started, false, '29.9 秒還在等');
+  await s.run(2, 100);
+  assert.equal(started, true, '30 秒逾時就往下走');
+  assert.equal(s.scheduler.status().budgetBytes, 2_000, '照官方最低一級的兩成');
+  // 查詢送出去、來源馬上回：送完之後讀用量又卡住，結果照樣馬上拿到。
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  await s.run(600, 100);
+  const outcome = s.snapshot([ids[0]!]);
+  await s.run(2, 100);
+  assert.equal(await Promise.race([outcome.then((o) => (o.ok ? 'ok' : o.code)), new Promise((r) => setImmediate(() => r('waiting')))]), 'ok');
+  assert.ok(reads >= 2, '送完照樣讀一次用量');
+  // 讀用量恢復：之後照樣讀得到。
+  hang = false;
+  await s.run(700, 100);
+  const later = s.snapshot([ids[1]!]);
+  await s.run(2, 100);
+  assert.equal((await later).ok, true);
+  assert.notEqual(s.scheduler.status().limitBytes, undefined, '讀到了來源的上限');
+});
+
 test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;

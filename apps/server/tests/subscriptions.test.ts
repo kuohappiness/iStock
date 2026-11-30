@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AdapterResult, LiveKind } from '@istock/sdk';
 import { createSubscriptionManager } from '../src/core/subscriptions.ts';
-import { at, startHarness, tempDir } from './harness.ts';
+import { at, manualTimers, startHarness, tempDir } from './harness.ts';
 
 function fakeAdapter(options: { quota?: number; failing?: () => boolean } = {}) {
   const active = new Set<string>();
@@ -182,6 +182,75 @@ test('3-7 訂閱的回應比換檔慢：換走又換回來時，晚到的那一�
   await m.settled();
   assert.equal(m.mode('SIM:A001'), 'realtime');
   assert.deepEqual([...active], ['SIM:A001|trade'], `來源那邊也訂著（送出的順序 ${calls.join(' ')}）`);
+});
+
+/** 來源的呼叫可以卡住不回：hang 裡的那幾個（"+代號" 或 "-代號"）一直不回，其餘馬上回。 */
+function stuckAdapter(hang: Set<string>) {
+  const calls: string[] = [];
+  const active = new Set<string>();
+  const never = new Promise<never>(() => {});
+  return {
+    calls, active, hang,
+    subscribe(instrument: string, kind: LiveKind): Promise<AdapterResult<void>> {
+      calls.push(`+${instrument}`);
+      if (hang.has(`+${instrument}`)) return never;
+      active.add(`${instrument}|${kind}`);
+      return Promise.resolve({ ok: true, value: undefined });
+    },
+    unsubscribe(instrument: string, kind: LiveKind): Promise<void> {
+      calls.push(`-${instrument}`);
+      if (hang.has(`-${instrument}`)) return never;
+      active.delete(`${instrument}|${kind}`);
+      return Promise.resolve();
+    },
+  };
+}
+
+function timedManager(adapter: ReturnType<typeof stuckAdapter>) {
+  let now = 1_000_000_000;
+  const timers = manualTimers(() => now);
+  const m = createSubscriptionManager({ adapter, limit: 1, systemNow: () => now, timers, retentionMicros: 0, events: { onStarted() {}, onStopped() {} } });
+  const step = async (micros: number) => {
+    now += micros;
+    timers.fire();
+    m.tick();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { m, step };
+}
+
+test('3-7 退訂一直沒有回應：等 10 秒就照樣送新的訂閱，之後的訂閱不會一直卡住', async () => {
+  const adapter = stuckAdapter(new Set(['-SIM:A001']));
+  const { m, step } = timedManager(adapter);
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await step(0);
+  m.setDemand('d1', 'watchlist', ['SIM:B001']);
+  await step(9_000_000);
+  assert.deepEqual(adapter.calls, ['+SIM:A001', '-SIM:A001'], '10 秒內照樣等退訂的回應');
+  await step(1_000_000);
+  assert.deepEqual(adapter.calls, ['+SIM:A001', '-SIM:A001', '+SIM:B001']);
+  assert.equal(m.mode('SIM:B001'), 'realtime');
+  // 之後換檔不用再等那一個。
+  m.setDemand('d1', 'watchlist', ['SIM:C001']);
+  await step(0);
+  assert.equal(m.mode('SIM:C001'), 'realtime');
+  assert.equal(await Promise.race([m.stop().then(() => 'done'), step(10_000_000).then(() => 'stuck')]), 'done', '關機也不會一直等');
+});
+
+test('3-7 訂閱一直沒有回應：10 秒後當成失敗，那一檔是快照模式、不佔額度，之後再試', async () => {
+  const adapter = stuckAdapter(new Set(['+SIM:A001']));
+  const { m, step } = timedManager(adapter);
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await step(9_000_000);
+  assert.deepEqual(m.units().map((u) => u.state), ['pending']);
+  await step(1_000_000);
+  assert.deepEqual(m.units(), [], '不再等它、不佔額度');
+  assert.equal(m.mode('SIM:A001'), 'snapshot');
+  // 來源恢復：再試的時候訂到。
+  adapter.hang.clear();
+  await step(1_000_000);
+  assert.equal(m.mode('SIM:A001'), 'realtime');
+  assert.deepEqual(adapter.calls, ['+SIM:A001', '+SIM:A001']);
 });
 
 test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本的', async () => {
