@@ -122,6 +122,20 @@ describe('指令本身（W1）：有問題就 exit 1、不認得的參數 exit 2
     const result = run(['fixtures', '--root', root]);
     assert.equal(result.status, 0, result.stderr);
   });
+  test('產生器留下沒接住的 Promise 拒絕：算沒通過；換掉 process.exit 也一樣', () => {
+    for (const prefix of ["Promise.reject(new Error('沒接住'));\n", 'process.exit = () => {};\nprocess.exitCode = 0;\nsetTimeout(() => Promise.reject(new Error("晚到")), 0);\n']) {
+      const root = fakeRepo({ 'gen/make.mjs': `${prefix}${GENERATOR}`, 'tests/fixtures/a.txt': good(2, 2) });
+      const result = run(['fixtures', '--root', root]);
+      assert.equal(result.status, 1, `${prefix}\n${result.stderr}`);
+    }
+  });
+  test('問題很多時接管線也全部印出來', () => {
+    const files = { 'gen/make.mjs': GENERATOR };
+    for (let i = 0; i < 1500; i++) files[`tests/fixtures/f${i}.txt`] = 'row\n';
+    const result = run(['fixtures', '--root', fakeRepo(files)]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim().split('\n').length, 1501);
+  });
   test('經符號連結的路徑執行也照樣查', { skip: process.platform === 'win32' }, () => {
     const link = join(fakeRepo({}), 'link');
     symlinkSync(REPO, link);
@@ -170,6 +184,15 @@ describe('說明書：過定義、進入點的匯出對得上（1-4 的 repo 部
     const problems = (await checkManifests(root)).join('\n');
     assert.match(problems, /adapters\/notadapter\/manifest\.json: adapters\/ 底下的要是轉接器/);
     assert.match(problems, /modules\/relay\/manifest\.json: 轉接器（provides\.adapter）要放在 adapters\//);
+  });
+  test('不帶子指令時說明書也查（只有說明書錯的 repo exit 1）', () => {
+    const root = fakeRepo({
+      'modules/m/package.json': JSON.stringify({ name: '@istock/m', dependencies: { '@istock/sdk': 'workspace:*' } }),
+      'modules/m/manifest.json': manifest({ id: 'Bad' }),
+    });
+    const result = run(['--root', root]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /modules\/m\/manifest\.json: id：/);
   });
   test('進入點在模組的資料夾以外（檔真的存在）', async () => {
     for (const server of ['../b/index.mjs', 'src/../../b/index.mjs']) {
