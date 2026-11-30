@@ -11,7 +11,8 @@
     "test": "node tools/run-tests.mjs",
     "check": "node tools/workspace-check.mjs",
     "fixtures:check": "node tools/workspace-check.mjs fixtures",
-    "fixtures:write": "node tools/workspace-check.mjs fixtures --write"
+    "fixtures:write": "node tools/workspace-check.mjs fixtures --write",
+    "perf:server": "node apps/server/src/probe.ts --snapshot && node apps/server/src/storage-probe.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
