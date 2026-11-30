@@ -265,6 +265,9 @@ const BLOCKED_NAME = /^(?:\.env(?!\.example$).*|\.envrc|\.npmrc|\.pypirc|\.netrc
 const BINARY_DIRS = { 'assets/icons/': ['png', 'ico', 'gif', 'webp'], 'assets/fonts/': ['woff', 'woff2', 'ttf', 'otf'] };
 const BINARY_MAX = 300 * 1024;
 const FIXTURE_MAX = 64 * 1024;
+/** 測試程式裡寫死的資料的上限：整個檔與一行。大段的資料放 fixtures/，由產生器產生（D-002 第 7 點 C 批）。 */
+const TEST_CODE_MAX = 128 * 1024;
+const TEST_LINE_MAX = 1000;
 const TEXT_MAX = 1024 * 1024;
 const TEST_CODE = /\.(?:mjs|cjs|js|mts|cts|ts|tsx|jsx|py)$/i;
 /** 測試的資料夾：任何一層叫 tests、test、__tests__ 的資料夾（每個套件自己的 tests/ 也算）。 */
@@ -370,7 +373,13 @@ export function checkFile({ path, bytes, mode, words }) {
     return { findings };
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  if (testPlace(path)?.fixture && posix.basename(path) !== 'README.md') {
+  const place = testPlace(path);
+  if (place && !place.fixture && TEST_CODE.test(path)) {
+    if (bytes.length > TEST_CODE_MAX) add(`測試程式超過 ${TEST_CODE_MAX / 1024} KB`, `大段的資料改由產生器產生，放 ${place.dir}fixtures/`);
+    const long = text.split('\n').findIndex((line) => line.length > TEST_LINE_MAX);
+    if (long >= 0) add(`測試程式第 ${long + 1} 行超過 ${TEST_LINE_MAX} 個字`, `大段的資料改由產生器產生，放 ${place.dir}fixtures/`);
+  }
+  if (place?.fixture && posix.basename(path) !== 'README.md') {
     if (bytes.length > FIXTURE_MAX) add(`測試資料超過 ${FIXTURE_MAX / 1024} KB`, '改成更小的自編資料');
     const first = text.split('\n', 1)[0];
     if (!FIXTURE_HEADER.every((pattern) => pattern.test(first))) {
