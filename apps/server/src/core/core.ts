@@ -463,11 +463,16 @@ export function createCore(options: CoreOptions): Core {
     async start() {
       const now = clock.now();
       log?.info('core.start', { bootId: bus.bootId, source: adapter.source });
+      // 每一步之後看一次：啟動到一半就關機時（收到結束的訊號），stop() 做完之後不再往下（不再啟動轉接器、不裝計時器）。
       await rollover(calendar.tradingDayAt(venue, now), now);
+      if (stopped) return;
       await resume();
+      if (stopped) return;
       await watchlist.load();
+      if (stopped) return;
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
       await snapshots.refresh(now);
+      if (stopped) return;
       adapter.start();
       if (options.autoTick) {
         tickTimer = setInterval(() => { void tick().catch((error: unknown) => log?.error('core.tick-failed', error)); }, 50);
