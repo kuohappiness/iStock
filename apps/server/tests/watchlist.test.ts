@@ -120,7 +120,7 @@ test('3-13 加到不存在的群組、商品代碼的格式不對、超過上限
   const { db, store, run } = await fresh(t);
   run({ op: 'createGroup', groupId: 'g1', name: '自選' });
   for (let i = 1; i < LIMITS.groups; i++) run({ op: 'createGroup', groupId: `g${i + 1}`, name: `群組 ${i + 1}` });
-  for (let i = 0; i < LIMITS.itemsPerGroup; i++) run({ op: 'add', groupId: 'g1', instrument: `TWSE:${1000 + i}` });
+  for (let i = 0; i < LIMITS.itemsPerGroup; i++) run({ op: 'add', groupId: 'g1', instrument: `SIM:Q${String(i).padStart(4, '0')}` });
   const before = store.getWatchlist();
   const cases: [WatchlistCommand, string][] = [
     [{ op: 'add', groupId: 'nope', instrument: 'SIM:A001' }, 'unknownGroup'],
@@ -178,7 +178,7 @@ test('3-13 滿額的清單（50 個群組 × 500 檔）用 GET /api/watchlist �
   const { db, store } = await open(dir);
   for (let g = 0; g < LIMITS.groups; g++) {
     store.apply({ opId: `c${g}`, deviceId: 'dev', command: { op: 'createGroup', groupId: `g${g}`, name: `群組 ${g}` } }, now());
-    for (let i = 0; i < LIMITS.itemsPerGroup; i++) store.apply({ opId: `a${g}x${i}`, deviceId: 'dev', command: { op: 'add', groupId: `g${g}`, instrument: `TWSE:${1000 + i}` } }, now());
+    for (let i = 0; i < LIMITS.itemsPerGroup; i++) store.apply({ opId: `a${g}x${i}`, deviceId: 'dev', command: { op: 'add', groupId: `g${g}`, instrument: `SIM:Q${String(i).padStart(4, '0')}` } }, now());
   }
   db.close();
   const storage = await openTestStorage({ dir });

@@ -49,10 +49,8 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
   // 照指令維護一份簡單的清單，產生的 revision 才對得上。
   const groups: { id: string; name: string; revision: number; items: string[] }[] = [];
   let groupsRevision = 0;
-  const symbol = () => {
-    const venue = r.pick(['SIM', 'TWSE', 'TPEX'] as const);
-    return venue === 'SIM' ? `SIM:A${String(r.int(999) + 1).padStart(3, '0')}` : `${venue}:${1000 + r.int(9000)}${r.next() < 0.1 ? 'L' : ''}`;
-  };
+  // 代號一律用模擬行情的 SIM:（自編、不存在的代號；D-002 第 7 點 C 批，pnpm check 的 codes 會查）。
+  const symbol = () => `SIM:${r.pick(['A', 'B', 'Z'] as const)}${String(r.int(999) + 1).padStart(3, '0')}${r.next() < 0.1 ? 'L' : ''}`;
   const name = (i: number) => {
     if (!params.unicode) return `群組 ${i + 1}`;
     if (i === 0) return '長'.repeat(LIMITS.nameLength);

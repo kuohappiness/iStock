@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFixtures, checkManifests, fixtureFiles } from '../tools/workspace-check.mjs';
+import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles } from '../tools/workspace-check.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOL = join(REPO, 'tools/workspace-check.mjs');
@@ -85,6 +85,39 @@ describe('測試資料：照第一行的產生器重新產生、逐字比對（1
     if (!existsSync(join(REPO, 'node_modules/.pnpm'))) return; // 產生器是 TypeScript、引用 workspace 的套件，要先 pnpm install
     assert.deepEqual(await checkFixtures(REPO), []);
     assert.ok(fixtureFiles(REPO).length >= 1);
+  });
+});
+
+describe('測試資料夾裡不准有真的市場的股票代號（D-002 第 7 點 C 批）', () => {
+  // 例子的代號在執行時才接起來（這個檔本身也在測試資料夾裡），用的是字母、不是真的代號的樣子。
+  const tw = (symbol) => ['TWSE', symbol].join(':');
+  const tp = (symbol) => ['TPEX', symbol].join(':');
+  test('每一層的測試資料夾、fixtures、各種副檔名都查；寫出檔名與行號', () => {
+    const root = fakeRepo({
+      'apps/x/tests/a.test.ts': `const ok = 'SIM:A001';\nconst bad = '${tw('QQ01')}';\n`,
+      'apps/x/tests/fixtures/f.json': `{"i":"${tp('ZZ02')}"}\n`,
+      'packages/y/test/deep/b.mjs': `x('${tw('Q9')}')\n`,
+      'z/__tests__/c.txt': `${tp('QZ03L')}\n`,
+    });
+    assert.deepEqual(checkTestCodes(root).map((p) => p.split(':').slice(0, 2).join(':')), [
+      'apps/x/tests/a.test.ts:2', 'apps/x/tests/fixtures/f.json:1', 'packages/y/test/deep/b.mjs:1', 'z/__tests__/c.txt:1',
+    ]);
+  });
+  test('0000 開頭的自編代號、SIM:、測試資料夾以外的檔都放行；一行兩個只報一次', () => {
+    const root = fakeRepo({
+      'apps/x/tests/a.test.ts': `parse('${tw('00000X')}'); parse('${tp('0000AB')}');\n`,
+      'apps/x/src/venues.ts': `const TWSE = '${tw('QQ01')}';\n`,
+      'apps/x/tests/b.test.ts': `['${tw('QQ01')}', '${tw('QQ02')}']\n`,
+    });
+    assert.deepEqual(checkTestCodes(root).map((p) => p.split(':').slice(0, 2).join(':')), ['apps/x/tests/b.test.ts:1']);
+  });
+  test('指令：codes 有問題時 exit 1，repo 本身通過', () => {
+    const root = fakeRepo({ 'tests/a.test.mjs': `'${tw('QQ01')}'\n` });
+    const bad = run(['codes', '--root', root]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /tests\/a\.test\.mjs:1: 測試裡的 TWSE、TPEX 代號/);
+    const repo = run(['codes']);
+    assert.equal(repo.status, 0, repo.stderr);
   });
 });
 

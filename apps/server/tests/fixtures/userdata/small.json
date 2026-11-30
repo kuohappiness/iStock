@@ -2,26 +2,26 @@
 "commands":[
 {"opId":"op-2-1","deviceId":"dev-2-2","command":{"op":"createGroup","groupId":"g2x0","name":"群組 1"}},
 {"opId":"op-2-2","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x0","instrument":"SIM:A286"}},
-{"opId":"op-2-3","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x0","instrument":"TPEX:6677"}},
-{"opId":"op-2-4","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x0","instrument":"TPEX:2026"}},
-{"opId":"op-2-5","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x0","instrument":"TWSE:8514"}},
-{"opId":"op-2-6","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x0","instrument":"TPEX:4300"}},
-{"opId":"op-2-7","deviceId":"dev-2-2","command":{"op":"createGroup","groupId":"g2x1","name":"群組 2"}},
-{"opId":"op-2-8","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A128"}},
-{"opId":"op-2-9","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A940"}},
-{"opId":"op-2-10","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x1","instrument":"TWSE:9895"}},
-{"opId":"op-2-11","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x1","instrument":"TWSE:1473"}},
-{"opId":"op-2-12","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A960"}},
-{"opId":"op-2-13","deviceId":"dev-2-1","command":{"op":"createGroup","groupId":"g2x2","name":"群組 3"}},
-{"opId":"op-2-14","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"TPEX:1652"}},
-{"opId":"op-2-15","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x2","instrument":"SIM:A678"}},
-{"opId":"op-2-16","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x2","instrument":"TPEX:9204"}},
-{"opId":"op-2-17","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"TPEX:1640"}},
-{"opId":"op-2-18","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x2","instrument":"TPEX:6774"}}
+{"opId":"op-2-3","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x0","instrument":"SIM:B499"}},
+{"opId":"op-2-4","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x0","instrument":"SIM:A786"}},
+{"opId":"op-2-5","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x0","instrument":"SIM:Z581"}},
+{"opId":"op-2-6","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x0","instrument":"SIM:B971L"}},
+{"opId":"op-2-7","deviceId":"dev-2-1","command":{"op":"createGroup","groupId":"g2x1","name":"群組 2"}},
+{"opId":"op-2-8","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A192L"}},
+{"opId":"op-2-9","deviceId":"dev-2-1","command":{"op":"add","groupId":"g2x1","instrument":"SIM:B635"}},
+{"opId":"op-2-10","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x1","instrument":"SIM:B348L"}},
+{"opId":"op-2-11","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A058"}},
+{"opId":"op-2-12","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x1","instrument":"SIM:A982L"}},
+{"opId":"op-2-13","deviceId":"dev-2-2","command":{"op":"createGroup","groupId":"g2x2","name":"群組 3"}},
+{"opId":"op-2-14","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:A678L"}},
+{"opId":"op-2-15","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:Z827"}},
+{"opId":"op-2-16","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:A714"}},
+{"opId":"op-2-17","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:B524L"}},
+{"opId":"op-2-18","deviceId":"dev-2-2","command":{"op":"add","groupId":"g2x2","instrument":"SIM:Z548"}}
 ],
 "devices":[
-{"id":"dev-2-1","label":"裝置 1","keyHash":"d9d68c50e7ed725904f35070ccdeeb6e35a59fb6f0344758890749d42ac6646b","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
-{"id":"dev-2-2","label":"裝置 2","keyHash":"65d879fd4215b505bbc8a54953a61b30bbf9a11d94f2079484b7d86c8211dc72","createdAt":1796000001000000}
+{"id":"dev-2-1","label":"裝置 1","keyHash":"ed725904f35070ccdeeb6e35a59fb6f0344758890749d42ac6646b65d879fd42","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
+{"id":"dev-2-2","label":"裝置 2","keyHash":"15b505bbc8a54953a61b30bbf9a11d94f2079484b7d86c8211dc723a95759185","createdAt":1796000001000000}
 ],
 "halts":[
 {"source":"sim","tradingDay":"2026-12-01","reason":"rateLimited","haltedAt":1796000000000005}
