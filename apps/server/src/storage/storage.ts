@@ -3,11 +3,14 @@
 // - K 棒先排在這裡，💡 每 1 秒送一批去寫（一次只有一批在寫）。
 // - 排著的超過 💡 10,000 列：多出來的那一段先把「哪一段沒寫」送去記成缺口（訊息照順序處理，比之後的 K 棒先寫），再丟掉，
 //   之後從來源回補（onDropped 告訴核心）。被強制結束、缺口還沒寫進去時，重開後從水位補回來。
+// - 一批寫入失敗（磁碟滿、檔被別的程式鎖住）：下一次照順序再送同一批，💡 試 3 次還是失敗就照「丟掉」那條路：記缺口、告訴核心去補。
+//   等鎖的時間 💡 5 秒（busy_timeout）。
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { Worker } from 'node:worker_threads';
 import type { Bar, Micros } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, Watermark } from './market-db.ts';
 import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
 import type { ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
 import type { Logger } from '../core/log.ts';
@@ -26,6 +29,10 @@ export interface StorageOptions {
   maxQueue?: number;
   /** 💡 多久做一次被動的 WAL 回收（毫秒），預設 60,000。 */
   checkpointEveryMs?: number;
+  /** 💡 檔被別的連線鎖住時等多久（毫秒），預設 5,000。 */
+  busyTimeoutMs?: number;
+  /** 💡 一批 K 棒寫入失敗時最多試幾次（之後照「丟掉」那條路記缺口），預設 3。 */
+  writeTries?: number;
   /** 💡 一次最多讀幾列，預設 50,000。 */
   readMaxRows?: number;
   /** 一段讀幾列，預設 1,000。 */
@@ -107,20 +114,26 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   const flushEveryMs = options.flushEveryMs ?? 1000;
   const maxQueue = options.maxQueue ?? 10_000;
   const systemNow = options.systemNow ?? (() => Date.now() * 1000);
+  const busyTimeoutMs = options.busyTimeoutMs ?? 5_000;
+  const writeTries = options.writeTries ?? 3;
+  // 同一個資料夾同時只讓一個伺服器用（lock.ts）。
+  const lock = lockDir(options.dir);
   const writer = new Worker(workerUrl('writer-worker.ts'), {
-    workerData: { dir: options.dir, checkpointEveryMs: options.checkpointEveryMs ?? 60_000, gate: options.writerGate },
+    workerData: { dir: options.dir, checkpointEveryMs: options.checkpointEveryMs ?? 60_000, busyTimeoutMs, gate: options.writerGate },
   });
   try {
     await waitReady(writer);
   } catch (error) {
     await writer.terminate();
+    lock.release();
     throw error;
   }
-  const reader = new Worker(workerUrl('reader-worker.ts'), { workerData: { dir: options.dir, gate: options.readerGate } });
+  const reader = new Worker(workerUrl('reader-worker.ts'), { workerData: { dir: options.dir, busyTimeoutMs, gate: options.readerGate } });
   try {
     await waitReady(reader);
   } catch (error) {
     await Promise.all([writer.terminate(), reader.terminate()]);
+    lock.release();
     throw error;
   }
 
@@ -129,6 +142,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   const reads = new Map<number, { resolve: (value: ReadResult) => void; reject: (error: Error) => void }>();
   let readerConnections = 0;
   let closed = false;
+  let closing: Promise<void> | undefined;
   let crashed: Error | undefined;
 
   const failAll = (error: Error) => {
@@ -183,9 +197,22 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   const droppedGaps = new Map<string, GapRecord>();
   let droppedSinceLog = 0;
 
-  const recordGaps = (gaps: readonly GapRecord[]) => {
+  /** 照資料流合進還沒送去記的缺口。 */
+  const mergeDropped = (gaps: readonly GapRecord[]) => {
+    for (const gap of gaps) {
+      const key = `${gap.instrument}|${gap.interval}|${gap.tradingDay}`;
+      const merged = droppedGaps.get(key);
+      droppedGaps.set(key, merged ? { ...merged, from: Math.min(merged.from, gap.from), to: Math.max(merged.to, gap.to) } : { ...gap });
+    }
+  };
+
+  /** 記缺口；dropped 是丟掉的那幾段：記不進去的話留著，下一批之前再記一次。 */
+  const recordGaps = (gaps: readonly GapRecord[], dropped = false) => {
     if (!gaps.length) return;
-    request<number>({ type: 'gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => options.log?.error('storage.gap-failed', error));
+    request<number>({ type: 'gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => {
+      options.log?.error('storage.gap-failed', error);
+      if (dropped && !closed && !crashed) mergeDropped(gaps);
+    });
   };
 
   /** 把丟掉的缺口送去記：寫入的背景執行緒照順序處理，所以比之後送的 K 棒（與補好的紀錄）先寫。 */
@@ -195,9 +222,22 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       droppedSinceLog = 0;
     }
     if (!droppedGaps.size) return;
-    recordGaps([...droppedGaps.values()]);
+    recordGaps([...droppedGaps.values()], true);
     droppedGaps.clear();
   };
+
+  /** 丟掉這幾列：正式的那一份記成缺口（下一批之前送去記）、告訴核心去補。 */
+  const drop = (rows: readonly BarRow[]) => {
+    dropped += rows.length;
+    droppedSinceLog += rows.length;
+    const gaps = gapsOf(rows);
+    mergeDropped(gaps);
+    if (gaps.length) for (const listener of droppedListeners) listener(gaps);
+    return gaps;
+  };
+
+  /** 同一批連續失敗的次數。 */
+  let failures = 0;
 
   const sendBatch = (): Promise<void> => {
     if (inflight) return inflight;
@@ -209,8 +249,23 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     resolves = [];
     writing = rows.length;
     inflight = request<number>({ type: 'bars', rows, resolves: resolved, now: systemNow() }).then(
-      () => { written += rows.length; },
-      (error: unknown) => { options.log?.error('storage.write-failed', error, { rows: rows.length }); },
+      () => { written += rows.length; failures = 0; },
+      (error: unknown) => {
+        failures++;
+        if (failures < writeTries && !crashed) {
+          // 照順序放回最前面，下一次再送。
+          options.log?.warn('storage.write-retry', { rows: rows.length, failures, error });
+          queue = [...rows, ...queue];
+          resolves = [...resolved, ...resolves];
+          return;
+        }
+        options.log?.error('storage.write-failed', error, { rows: rows.length, failures });
+        failures = 0;
+        const gaps = drop(rows);
+        // 補好的紀錄：補上的 K 棒在這一批丟掉了的不算補好（缺口還開著）；其餘的跟下一批再送。
+        const overlaps = (r: GapRecord) => gaps.some((g) => g.instrument === r.instrument && g.interval === r.interval && g.tradingDay === r.tradingDay && g.from <= r.to && r.from <= g.to);
+        resolves = [...resolved.filter((r) => !overlaps(r)), ...resolves];
+      },
     ).finally(() => { writing = 0; inflight = undefined; });
     return inflight;
   };
@@ -249,19 +304,9 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       if (closed) return;
       const room = Math.max(0, maxQueue - queue.length - writing);
       if (rows.length <= room) { queue.push(...rows); return; }
-      const keep = rows.slice(0, room);
-      const drop = rows.slice(room);
-      queue.push(...keep);
-      dropped += drop.length;
-      droppedSinceLog += drop.length;
+      queue.push(...rows.slice(0, room));
       // 先記「哪一段沒寫」（下一批 K 棒之前送去記），再丟掉那一段。
-      const gaps = gapsOf(drop);
-      for (const gap of gaps) {
-        const key = `${gap.instrument}|${gap.interval}|${gap.tradingDay}`;
-        const merged = droppedGaps.get(key);
-        droppedGaps.set(key, merged ? { ...merged, from: Math.min(merged.from, gap.from), to: Math.max(merged.to, gap.to) } : gap);
-      }
-      if (gaps.length) for (const listener of droppedListeners) listener(gaps);
+      drop(rows.slice(room));
     },
     recordGaps(gaps) {
       postDroppedGaps();
@@ -296,20 +341,30 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     },
     stats: () => ({ queued: queue.length, writing, written, dropped }),
     get readerConnections() { return readerConnections; },
-    async close() {
-      if (closed) return;
-      clearInterval(timer);
-      while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
-      const done = request<void>({ type: 'close' });
-      closed = true;
-      await done;
-      await Promise.all([writer.terminate(), reader.terminate()]);
+    close() {
+      // 同時被呼叫兩次也只關一次（第二次等第一次做完）。
+      closing ??= (async () => {
+        if (closed) return;
+        clearInterval(timer);
+        try {
+          while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
+          const done = request<void>({ type: 'close' });
+          closed = true;
+          await done;
+        } finally {
+          closed = true;
+          await Promise.all([writer.terminate(), reader.terminate()]);
+          lock.release();
+        }
+      })();
+      return closing;
     },
     async kill() {
       closed = true;
       clearInterval(timer);
       failAll(new Error('儲存被強制結束'));
       await Promise.all([writer.terminate(), reader.terminate()]);
+      lock.abandon();
     },
   };
 }

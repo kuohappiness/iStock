@@ -32,8 +32,9 @@ let market: DatabaseSync;
 let userdataDb: DatabaseSync;
 try {
   market = new DatabaseSync(join(init.dir, 'market.sqlite'));
+  market.exec(`PRAGMA busy_timeout = ${Math.trunc(init.busyTimeoutMs)}`);
   initMarket(market);
-  ({ db: userdataDb } = await openUserdata(join(init.dir, 'userdata.sqlite'), { now: () => Date.now() * 1000 }));
+  ({ db: userdataDb } = await openUserdata(join(init.dir, 'userdata.sqlite'), { now: () => Date.now() * 1000, busyTimeoutMs: init.busyTimeoutMs }));
 } catch (error) {
   post({ type: 'init-error', error: errorInfo(error) });
   process.exit(0);

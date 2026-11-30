@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { createBus } from '../src/core/bus.ts';
+import { openStorage } from '../src/storage/storage.ts';
 import { at, DAY, ohlcv, openTestStorage, startHarness, tempDir } from './harness.ts';
 
 const ID = 'SIM:A001';
@@ -158,6 +159,67 @@ test('3-9 「缺口補好了」和補上的 K 棒在同一個交易寫：K 棒�
   await again.flush();
   assert.deepEqual(await again.openGaps(), []);
   assert.equal((await again.readBars(query)).bars.length, 4);
+});
+
+/** 另一條連線鎖住 market.sqlite（像別的程式鎖著檔）：寫入的背景執行緒等不到鎖就失敗。 */
+function lockMarket(dir: string) {
+  const db = new DatabaseSync(join(dir, 'market.sqlite'));
+  db.exec('BEGIN EXCLUSIVE');
+  let held = true;
+  return { release() { if (held) { held = false; db.exec('COMMIT'); db.close(); } } };
+}
+
+const quietLog = () => {
+  const events: string[] = [];
+  const log = { info() {}, warn: (event: string) => { events.push(event); }, error: (event: string) => { events.push(event); }, close: async () => {} };
+  return { log: log as never, events };
+};
+
+test('3-9 一批寫入失敗（檔被鎖住）：照順序再送同一批，鎖放掉之後都寫進去，沒有缺口', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const storage = await openTestStorage({ dir, flushEveryMs: 20, busyTimeoutMs: 30, writeTries: 50, log });
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  storage.enqueueBars(rows(0, 8));
+  await until(() => events.filter((e) => e === 'storage.write-retry').length >= 2);
+  lock.release();
+  await storage.flush();
+  assert.equal((await storage.readBars(query)).bars.length, 8);
+  assert.deepEqual(await storage.openGaps(), []);
+  assert.equal(storage.stats().dropped, 0);
+});
+
+test('3-9 一批寫入一直失敗：試到上限就照「丟掉」那條路，缺口記進資料庫、告訴核心去補', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const storage = await openTestStorage({ dir, flushEveryMs: 20, busyTimeoutMs: 30, writeTries: 2, log });
+  const told: unknown[] = [];
+  storage.onDropped((gaps) => told.push(...gaps.map((g) => [g.from, g.to])));
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  storage.enqueueBars(rows(0, 8));
+  await until(() => storage.stats().dropped === 8);
+  assert.ok(events.includes('storage.write-failed'));
+  assert.deepEqual(told, [[minuteBar(0).start, minuteBar(7).start]]);
+  lock.release();
+  // 缺口記不進去（還鎖著）的那幾次留著，鎖放掉之後記進去。
+  let gaps = await storage.openGaps();
+  for (const end = Date.now() + 5_000; !gaps.length && Date.now() < end; gaps = await storage.openGaps()) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(gaps.map((g) => [g.from, g.to, g.reason]), [[minuteBar(0).start, minuteBar(7).start, 'queue']]);
+  assert.equal((await storage.readBars(query)).bars.length, 0);
+});
+
+test('3-9 同一個資料夾已經有伺服器在用：第二個拒絕啟動；正常關掉、或被強制結束之後可以再開', async (t) => {
+  const dir = tempDir(t);
+  const first = await openTestStorage({ dir });
+  await assert.rejects(openStorage({ dir }), (error: { code?: string }) => error.code === 'LOCKED');
+  await Promise.all([first.close(), first.close()]);
+  const second = await openTestStorage({ dir });
+  await second.kill();
+  // 被強制結束（鎖檔留著，拿鎖的已經不在了）：接手。
+  const third = await openTestStorage({ dir });
+  await third.close();
 });
 
 test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補回來', async (t) => {

@@ -74,6 +74,8 @@ export interface OpenUserdataOptions {
   migrations?: readonly Migration[];
   /** 系統時鐘（epoch 微秒）：備份檔的名稱用。 */
   now: () => Micros;
+  /** 檔被別的連線鎖住時等多久（毫秒）。 */
+  busyTimeoutMs?: number;
 }
 
 export interface OpenedUserdata {
@@ -100,6 +102,7 @@ export async function openUserdata(path: string, options: OpenUserdataOptions): 
   }
   const db = new DatabaseSync(path);
   try {
+    if (options.busyTimeoutMs !== undefined) db.exec(`PRAGMA busy_timeout = ${Math.trunc(options.busyTimeoutMs)}`);
     const format = readFormat(db);
     if (format > target) throw new FormatTooNewError(basename(path), format, target);
     let backupPath: string | undefined;

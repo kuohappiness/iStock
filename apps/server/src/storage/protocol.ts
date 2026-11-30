@@ -6,6 +6,8 @@ import type { CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord } from './
 export interface WriterInit {
   dir: string;
   checkpointEveryMs: number;
+  /** 檔被別的連線鎖住時等多久（毫秒）。 */
+  busyTimeoutMs: number;
   /** 測試用的關卡：Int32Array(2)，[0] 是 0 時停在下一個訊息之前，[1] 是 1 表示正停著。 */
   gate?: SharedArrayBuffer | undefined;
 }
@@ -44,6 +46,7 @@ export type WriterResponse =
 
 export interface ReaderInit {
   dir: string;
+  busyTimeoutMs: number;
   /** 測試用的關卡：Int32Array(2)，[0] 是 0 時每讀完一段就停住，[1] 是 1 表示正停在一段讀到一半。 */
   gate?: SharedArrayBuffer | undefined;
 }

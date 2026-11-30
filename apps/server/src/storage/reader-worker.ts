@@ -32,6 +32,7 @@ async function read(request: ReadRequest) {
   const { query } = request;
   const table = query.live ? 'bar_live' : 'bar';
   const db = new DatabaseSync(path, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout = ${Math.trunc(init.busyTimeoutMs)}`);
   openConnections++;
   let inTransaction = false;
   try {
