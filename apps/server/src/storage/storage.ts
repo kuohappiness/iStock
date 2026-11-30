@@ -7,7 +7,7 @@
 import { Worker } from 'node:worker_threads';
 import type { Bar, Micros } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, Watermark } from './market-db.ts';
-import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { StorageError } from './protocol.ts';
 import type { ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
 import type { Logger } from '../core/log.ts';
@@ -71,6 +71,9 @@ export interface Storage {
   loadHalt(source: string): Promise<HaltRecord | undefined>;
   saveHalt(halt: HaltRecord): Promise<void>;
   clearHalt(source: string): Promise<void>;
+  /** 向來源查詢的帳（送出之前先存）。 */
+  loadLedger(source: string): Promise<LedgerRecord | undefined>;
+  saveLedger(ledger: LedgerRecord): Promise<void>;
   /** 寫入的佇列滿了丟掉的那一段（核心排進回補）。回傳取消的函式。 */
   onDropped(listener: (gaps: GapRecord[]) => void): () => void;
   stats(): StorageStats;
@@ -282,6 +285,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     loadHalt: (source) => request({ type: 'halt.load', source }),
     saveHalt: (halt) => request({ type: 'halt.save', halt }),
     clearHalt: (source) => request({ type: 'halt.clear', source }),
+    loadLedger: (source) => request({ type: 'ledger.load', source }),
+    saveLedger: (ledger) => request({ type: 'ledger.save', ledger, now: systemNow() }),
     onDropped(listener) {
       droppedListeners.add(listener);
       return () => droppedListeners.delete(listener);

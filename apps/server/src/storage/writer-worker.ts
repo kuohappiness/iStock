@@ -78,6 +78,8 @@ function handle(message: WriterRequest): unknown {
     case 'halt.load': return userdata.loadHalt(message.source);
     case 'halt.save': userdata.saveHalt(message.halt); return undefined;
     case 'halt.clear': userdata.clearHalt(message.source); return undefined;
+    case 'ledger.load': return userdata.loadLedger(message.source);
+    case 'ledger.save': userdata.saveLedger(message.ledger, message.now); return undefined;
     case 'backup': {
       // 不等備份做完就處理下一個訊息：一邊備份一邊照樣寫。
       const db = message.which === 'market' ? market : userdataDb;

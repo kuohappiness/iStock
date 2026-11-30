@@ -1,7 +1,7 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
 import type { Bar, Micros } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord } from './market-db.ts';
-import type { CommandEnvelope, DeviceRecord, HaltRecord } from './userdata-db.ts';
+import type { CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord } from './userdata-db.ts';
 
 export interface WriterInit {
   dir: string;
@@ -29,6 +29,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'halt.load'; source: string }
   | { type: 'halt.save'; halt: HaltRecord }
   | { type: 'halt.clear'; source: string }
+  | { type: 'ledger.load'; source: string }
+  | { type: 'ledger.save'; ledger: LedgerRecord; now: Micros }
   | { type: 'close' }
 );
 

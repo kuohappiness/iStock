@@ -284,6 +284,7 @@ export function createCore(options: CoreOptions): Core {
           save: (state) => storage.saveHalt(state),
           clear: () => storage.clearHalt(adapter.source),
         },
+        ledger: { load: () => storage.loadLedger(adapter.source), save: (ledger) => storage.saveLedger(ledger) },
       });
       await scheduler.start();
     }

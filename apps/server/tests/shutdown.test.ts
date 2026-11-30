@@ -8,8 +8,16 @@ const within = <T>(promise: Promise<T>, ms: number) => Promise.race([
   new Promise<'stuck'>((resolve) => { const t = setTimeout(() => resolve('stuck'), ms); t.unref(); }),
 ]);
 
+/** 等到條件成立（最多 ms 毫秒）。 */
+async function until(cond: () => boolean, ms = 5_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 2));
+  return cond();
+}
+
 test('全市場快照刷新到一半時關機：stop() 做完，之後的批次不再查', async (t) => {
-  const h = await startHarness({ dir: tempDir(t), start: at('09:00:00'), sim: { instruments: 1600 } });
+  // 08:40 啟動時刷新一次；08:45 離上一次不到 20 分鐘跳過，09:05 才是下一次。
+  const h = await startHarness({ dir: tempDir(t), start: at('08:40:00'), sim: { instruments: 1600 } });
   await h.settle();
   await h.advance(at('09:04:58'), 2_000_000);
   await h.settle();
@@ -17,7 +25,9 @@ test('全市場快照刷新到一半時關機：stop() 做完，之後的批次�
   // 09:05 是排好的刷新時間：1,600 檔分 4 批，第一批送出去之後收到結束的訊號。
   h.clock.set(at('09:05:00'));
   await h.core.tick();
-  assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '第一批送出去了');
+  // 刷新先把時間記進查詢的帳（背景執行緒寫完）才送第一批。
+  assert.ok(await until(() => h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before >= 1), '第一批送出去了');
+  assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '只送了第一批');
   assert.equal(await within(h.core.stop(), 10_000), 'done');
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '停掉之後不再查下一批');
   assert.equal(h.core.scheduler.status().queued, 0);

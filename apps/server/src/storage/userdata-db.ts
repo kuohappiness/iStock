@@ -53,6 +53,12 @@ CREATE TABLE source_halt (
   reason TEXT NOT NULL,
   halted_at INTEGER NOT NULL
 );
+CREATE TABLE query_ledger (
+  source TEXT PRIMARY KEY,
+  trading_day TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 INSERT INTO meta (key, value) VALUES ('groups_revision', '0');
 `;
 
@@ -243,6 +249,26 @@ export interface HaltRecord {
   haltedAt: Micros;
 }
 
+/**
+ * 向一個來源查詢的帳（docs/tasks/skeleton.md 3a 第 5 點）：送出之前先存，重開伺服器之後照樣算（清掉行情也不會不見，D-005）。
+ * 只存當天的；換到新的交易日就重來。
+ */
+export interface LedgerRecord {
+  source: string;
+  tradingDay: TradingDay;
+  /** 自己記的：今天送出去的查詢估計的流量合計（位元組）。 */
+  bytes: number;
+  /** 今天送出去的 K 線歷史的次數、全部的次數。 */
+  history: number;
+  sent: number;
+  /** 盤中補過 K 棒的那幾檔與次數。 */
+  backfills: Record<string, number>;
+  /** 最近送出去的時間（系統時鐘，epoch 微秒）：短時間窗用。 */
+  recent: Micros[];
+  /** 全市場快照上一次開始刷新的時間（行情時鐘）。 */
+  snapshotAt?: Micros | undefined;
+}
+
 export interface DeviceRecord {
   id: string;
   label: string;
@@ -268,6 +294,8 @@ export interface UserdataStore {
   loadHalt(source: string): HaltRecord | undefined;
   saveHalt(halt: HaltRecord): void;
   clearHalt(source: string): void;
+  loadLedger(source: string): LedgerRecord | undefined;
+  saveLedger(ledger: LedgerRecord, now: Micros): void;
 }
 
 export function userdataStore(db: DatabaseSync): UserdataStore {
@@ -301,6 +329,9 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     saveHalt: db.prepare(`INSERT INTO source_halt (source, trading_day, reason, halted_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (source) DO UPDATE SET trading_day = excluded.trading_day, reason = excluded.reason, halted_at = excluded.halted_at`),
     clearHalt: db.prepare('DELETE FROM source_halt WHERE source = ?'),
+    loadLedger: db.prepare('SELECT trading_day, value FROM query_ledger WHERE source = ?'),
+    saveLedger: db.prepare(`INSERT INTO query_ledger (source, trading_day, value, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (source) DO UPDATE SET trading_day = excluded.trading_day, value = excluded.value, updated_at = excluded.updated_at`),
   };
 
   const groupsRevision = () => Number((q.groupsRevision.get() as { value: string }).value);
@@ -447,5 +478,25 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     },
     saveHalt(halt) { q.saveHalt.run(halt.source, halt.tradingDay, halt.reason, halt.haltedAt); },
     clearHalt(source) { q.clearHalt.run(source); },
+
+    loadLedger(source) {
+      const row = q.loadLedger.get(source) as { trading_day: string; value: string } | undefined;
+      if (!row) return undefined;
+      let value: Partial<LedgerRecord>;
+      try { value = JSON.parse(row.value) as Partial<LedgerRecord>; } catch { return undefined; }
+      const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
+      const backfills: Record<string, number> = {};
+      for (const [k, v] of Object.entries(value.backfills ?? {})) backfills[k] = count(v);
+      const ledger: LedgerRecord = {
+        source, tradingDay: row.trading_day, bytes: count(value.bytes), history: count(value.history), sent: count(value.sent), backfills,
+        recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
+      };
+      if (typeof value.snapshotAt === 'number') ledger.snapshotAt = value.snapshotAt;
+      return ledger;
+    },
+    saveLedger(ledger, now) {
+      const { source, tradingDay, ...value } = ledger;
+      q.saveLedger.run(source, tradingDay, JSON.stringify(value), now);
+    },
   };
 }

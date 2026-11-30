@@ -115,6 +115,8 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
     systemNow,
     timers,
     ...options.core,
+    // 手動的時鐘一步就走好幾秒、不等查詢回來；查詢的逾時照測試的時鐘算會在查詢回來前就到。逾時的測試自己給。
+    schedulerLimits: { queryTimeoutMs: 24 * 3600_000, ...options.core?.schedulerLimits },
   });
   running.set(options.dir, [...(running.get(options.dir) ?? []), () => core.stop()]);
   await core.start();

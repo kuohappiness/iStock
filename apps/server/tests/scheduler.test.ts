@@ -3,18 +3,29 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import type { ManualClock, SimAdapterConfig } from '@istock/adapter-sim';
-import type { Bar, Snapshot } from '@istock/sdk';
-import { createScheduler } from '../src/core/scheduler.ts';
-import type { HaltStore, SchedulerLimits } from '../src/core/scheduler.ts';
+import type { AdapterResult, Bar, Snapshot, SourceUsage } from '@istock/sdk';
+import { createScheduler, memoryLedger } from '../src/core/scheduler.ts';
+import type { HaltStore, LedgerStore, SchedulerLimits } from '../src/core/scheduler.ts';
 import type { Storage } from '../src/storage/storage.ts';
-import { at, DAY, manualTimers, openTestStorage, tempDir } from './harness.ts';
+import { at, DAY, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
 
-function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts()) {
+interface Extra {
+  ledger?: LedgerStore;
+  /** 換掉讀用量的方法（預設問模擬行情）。 */
+  usage?: (adapterUsage: () => Promise<AdapterResult<SourceUsage>>) => Promise<AdapterResult<SourceUsage>>;
+  start?: string;
+}
+
+function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts(), extra: Extra = {}) {
   const clock = createClock({ kind: 'manual', day: DAY }) as ManualClock;
-  clock.set(at('10:00:00'));
+  clock.set(at(extra.start ?? '10:00:00'));
   const adapter = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: 30, ...sim }, clock, emit() {}, systemNow: () => clock.now() / 1000 });
   const timers = manualTimers(() => clock.now());
-  const scheduler = createScheduler({ source: 'sim', limits, systemNow: () => clock.now(), timers, tradingDay: DAY, usage: () => adapter.usage(), halts });
+  const usage = () => (extra.usage ? extra.usage(() => adapter.usage()) : adapter.usage());
+  const scheduler = createScheduler({
+    source: 'sim', limits, systemNow: () => clock.now(), timers, tradingDay: DAY, usage, halts,
+    ...(extra.ledger ? { ledger: extra.ledger } : {}),
+  });
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
   const sentAt: number[] = [];
@@ -130,4 +141,137 @@ test('3-8 盤中同一檔第二次回補被擋下', async () => {
   await s.run(2);
   assert.deepEqual(await second, { ok: false, reason: 'backfillUsed' });
   assert.equal(s.results.length, 1);
+});
+
+test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流量接著算，不會多查', async (t) => {
+  const dir = tempDir(t);
+  const ledgerOf = (st: Storage): LedgerStore => ({ load: () => st.loadLedger('sim'), save: (l) => st.saveLedger(l) });
+  let storage = await openTestStorage({ dir });
+  const first = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  await first.scheduler.start();
+  const ids = first.adapter.market.instruments.map((i) => i.id);
+  const sent = [first.history(ids[0]!), first.history(ids[1]!)];
+  await first.run(5);
+  assert.deepEqual((await Promise.all(sent)).map((o) => o.ok), [true, true]);
+  assert.deepEqual(
+    { history: first.scheduler.status().historyToday, sent: first.scheduler.status().sentToday, bytes: first.scheduler.status().ledgerBytes },
+    { history: 2, sent: 2, bytes: 2000 },
+  );
+  first.scheduler.stop();
+  await storage.close();
+
+  // 重開：模擬行情的計數從 0 開始（就像來源那邊還沒更新），排程器照自己存的帳算。
+  storage = await openTestStorage({ dir });
+  const again = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  await again.scheduler.start();
+  assert.deepEqual(
+    { history: again.scheduler.status().historyToday, sent: again.scheduler.status().sentToday, bytes: again.scheduler.status().ledgerBytes },
+    { history: 2, sent: 2, bytes: 2000 },
+  );
+  const more = [again.history(ids[2]!), again.history(ids[3]!), again.history(ids[4]!)];
+  await again.run(5);
+  const outcomes = await Promise.all(more);
+  assert.deepEqual(outcomes.map((o) => (o.ok ? 'ok' : o.code)), ['ok', 'historyPerDay', 'historyPerDay'], '重開前的 2 次照樣算：一天 3 次');
+  assert.equal(again.results.length, 1);
+  again.scheduler.stop();
+  // 隔一個交易日：帳歸零（存起來的也一樣）。
+  await again.scheduler.newTradingDay('2026-12-02');
+  const saved = await storage.loadLedger('sim');
+  assert.deepEqual({ day: saved?.tradingDay, history: saved?.history, bytes: saved?.bytes }, { day: '2026-12-02', history: 0, bytes: 0 });
+  await storage.close();
+});
+
+test('3-8 來源的用量讀不到：上限照官方最低一級算兩成，隔 60 秒再讀；讀到了改用來源的', async () => {
+  let reads = 0;
+  let failing = true;
+  const s = setup({ limits: { limitBytes: 50_000 } }, { windowCount: 50, fallbackLimitBytes: 10_000 }, memoryHalts(), {
+    usage: async (real) => { reads++; return failing ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(); },
+  });
+  await s.scheduler.start();
+  assert.equal(reads, 1);
+  assert.deepEqual({ limit: s.scheduler.status().limitBytes, budget: s.scheduler.status().budgetBytes }, { limit: undefined, budget: 2_000 }, '來源的上限不知道；預算照 10,000 的兩成');
+  // 每次 300 位元組（一檔）：預算 2,000 最多 6 次。
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const outcomes = [];
+  for (let i = 0; i < 10; i++) { const o = s.snapshot([ids[i]!]); await s.run(1); outcomes.push(await o); }
+  assert.deepEqual(outcomes.map((o) => (o.ok ? 'ok' : o.code)), [...Array(6).fill('ok'), ...Array(4).fill('dailyBytes')]);
+  assert.equal(s.results.length, 6);
+  // 每次送完都讀一次（失敗），讀不到的時候 60 秒內不再因為要送而多讀。
+  const afterSends = reads;
+  failing = false;
+  await s.run(10, 1000);
+  s.snapshot([ids[20]!]);
+  await s.run(1);
+  assert.equal(reads, afterSends, '60 秒還沒到不讀');
+  await s.run(60, 1000);
+  const later = s.snapshot([ids[21]!]);
+  await s.run(2);
+  assert.ok(reads > afterSends, '隔 60 秒再讀一次');
+  assert.equal(s.scheduler.status().limitBytes, 50_000, '讀到了改用來源回報的上限');
+  assert.equal((await later).ok, true, '預算變成 10,000');
+});
+
+test('3-8 來源回報的已用沒更新：照自己記的帳停在兩成', async () => {
+  // 來源一直回「用了 0」，上限 10,000：自己記的帳每次加 300，到 2,000 就停。
+  const s = setup({}, { windowCount: 50 }, memoryHalts(), {
+    usage: async () => ({ ok: true, value: { connections: 1, bytes: 0, limitBytes: 10_000, remainingBytes: 10_000 } }),
+  });
+  await s.scheduler.start();
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const outcomes = [];
+  for (let i = 0; i < 10; i++) { const o = s.snapshot([ids[i]!]); await s.run(1); outcomes.push(await o); }
+  assert.deepEqual(outcomes.map((o) => (o.ok ? 'ok' : o.code)), [...Array(6).fill('ok'), ...Array(4).fill('dailyBytes')]);
+  assert.equal(s.scheduler.status().ledgerBytes, 1_800);
+});
+
+test('3-8 查詢 30 秒沒回就逾時：等的人拿到 timeout、同樣的請求可以再送；晚到的「超過限制」照樣停掉', async () => {
+  const s = setup({}, { queryTimeoutMs: 30_000 });
+  await s.scheduler.start();
+  let release!: (r: AdapterResult<Snapshot[]>) => void;
+  let runs = 0;
+  const stuck = () => s.scheduler.request<Snapshot[]>({
+    kind: 'snapshot', key: 'snapshot|stuck', estimateBytes: 300, expectData: true, isEmpty: (v) => v.length === 0,
+    run: () => { runs++; return new Promise((resolve) => { release = resolve; }); },
+  });
+  const first = stuck();
+  await s.run(1, 100);
+  const releaseFirst = release;
+  await s.run(298, 100);
+  assert.equal(await Promise.race([first.then(() => 'done'), new Promise((r) => setImmediate(() => r('waiting')))]), 'waiting', '29.9 秒還在等');
+  await s.run(2, 100);
+  assert.deepEqual(await first, { ok: false, reason: 'failed', code: 'timeout' });
+  const second = stuck();
+  await s.run(1);
+  assert.equal(runs, 2, '同樣的請求再送一次');
+  // 第一次的結果晚到，是「超過限制」：當天停掉。
+  releaseFirst({ ok: false, error: { code: 'rateLimited', message: 'test' } });
+  await s.run(2);
+  assert.equal(s.scheduler.halted, true);
+  release({ ok: true, value: [] });
+  await s.run(2);
+  void second;
+});
+
+test('3-8 伺服器一直重開也不會一直刷新全市場快照：離上一次（重開之前的也算）不到 20 分鐘的跳過', async (t) => {
+  const dir = tempDir(t);
+  const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  const h = await startHarness({ dir, start: at('09:04:00') });
+  await h.settle();
+  assert.equal(refreshes(h), 1, '啟動時刷新一次');
+  await h.advance(at('09:06:00'), 10_000_000);
+  await h.settle();
+  assert.equal(refreshes(h), 1, '09:05 離上一次 1 分鐘：跳過');
+  await h.stop();
+  for (const start of ['09:10:00', '09:15:00', '09:20:00']) {
+    const again = await startHarness({ dir, start: at(start) });
+    await again.settle();
+    assert.equal(refreshes(again), 0, `${start} 重開：不刷新`);
+    if (start !== '09:20:00') await again.stop();
+    else {
+      await again.advance(at('09:35:00'), 10_000_000);
+      await again.settle();
+      assert.equal(refreshes(again), 1, '09:35 照排好的刷新');
+      await again.stop();
+    }
+  }
 });

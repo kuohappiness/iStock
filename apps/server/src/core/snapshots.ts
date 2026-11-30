@@ -5,6 +5,8 @@
 // - 每一檔帶資料時間（ts）：刷新回來的比手上那一檔的資料舊就不用，晚到的快照不會把即時的價格蓋回舊的。
 // - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
 // - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
+// - 兩次刷新至少隔 💡 20 分鐘（行情時鐘；開盤前 08:45 與開盤後 09:05 剛好隔 20 分鐘）。上一次刷新的時間存在查詢的帳上，
+//   伺服器重開（例如服務一直重啟）也不會一開就再查一次；太近的那個時段跳過。
 import { localToMicros } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
@@ -14,6 +16,8 @@ import type { Logger } from './log.ts';
 export const SNAPSHOT_BATCH = 500;
 /** 估計一檔快照的流量（位元組）；真的用量看來源回報的。 */
 const BYTES_PER_SNAPSHOT = 300;
+/** 兩次刷新至少隔多久（行情時鐘，微秒）。 */
+export const MIN_REFRESH_GAP = 20 * 60 * 1_000_000;
 
 /**
  * 一個交易日裡排好的刷新時間（台北時間）：💡 08:45 開盤前、09:05 開盤後、09:35 起每 30 分鐘到 13:05、13:45 收盤後。
@@ -50,7 +54,7 @@ export interface SnapshotStore {
   flush(): void;
   /** 行情時鐘走到 now：排好的刷新時間到了就刷新一次（同時只跑一次）。 */
   tick(now: Micros): void;
-  /** 立刻刷新整個市場一次（啟動時還沒有任何快照），算在 now 所在的時段裡。回傳刷新了幾檔；預算不夠或停掉時是 0。 */
+  /** 立刻刷新整個市場一次（啟動時還沒有任何快照），算在 now 所在的時段裡。回傳刷新了幾檔；預算不夠、停掉或上一次太近時是 0。 */
   refresh(now: Micros): Promise<number>;
   get(instrument: InstrumentId): Snapshot | undefined;
   all(): Snapshot[];
@@ -85,9 +89,17 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     dirty.add(snapshot.instrument);
   };
 
-  const refresh = (): Promise<number> => {
+  /** 上一次刷新（含重開之前的）離現在不到 MIN_REFRESH_GAP。 */
+  const tooSoon = (now: Micros) => {
+    const last = options.scheduler.lastSnapshotRefresh;
+    return last !== undefined && last <= now && now - last < MIN_REFRESH_GAP;
+  };
+
+  const refresh = (now: Micros): Promise<number> => {
     if (running) return running;
     running = (async () => {
+      // 先記下這一次（存進帳）再查：查到一半被強制結束，重開也算刷新過。
+      await options.scheduler.markSnapshotRefresh(now);
       const list = instruments.length ? instruments : [...snapshots.keys()];
       let count = 0;
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
@@ -171,13 +183,15 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       for (const slot of slots) if (slot <= now) due = slot;
       if (due > doneSlot) {
         doneSlot = due;
-        void refresh();
+        if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { last: options.scheduler.lastSnapshotRefresh }); return; }
+        void refresh(now);
       }
     },
     refresh(now) {
       // 這一次算在現在這個時段裡：之後不會馬上又刷一次。
       if (tradingDay !== undefined) for (const slot of refreshSlots(options.venue, tradingDay)) if (slot <= now && slot > doneSlot) doneSlot = slot;
-      return refresh();
+      if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { last: options.scheduler.lastSnapshotRefresh }); return Promise.resolve(0); }
+      return refresh(now);
     },
     get: (instrument) => snapshots.get(instrument),
     all: () => [...snapshots.values()],
