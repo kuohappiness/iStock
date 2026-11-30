@@ -68,6 +68,11 @@ export interface Harness {
   advance(to: Micros, stepMicros?: number): Promise<void>;
   /** 等背景的查詢與寫入都做完。 */
   settle(): Promise<void>;
+  /**
+   * 回補、日 K 在背景做，回來之後的 tick 才往下：時鐘一秒一秒走，直到 check 成立（最多 ms 毫秒的真實時間）。
+   * 機器忙的時候（例如同時跑很多測試）也等得到，不靠「走幾步應該夠了」。
+   */
+  waitFor(check: () => Promise<boolean> | boolean, ms?: number): Promise<boolean>;
   stop(): Promise<void>;
 }
 
@@ -128,15 +133,25 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
     }
     await storage.flush();
   };
+  const advance = async (to: Micros, step = 1_000_000) => {
+    while (clock.now() < to) {
+      clock.set(Math.min(to, clock.now() + step));
+      sim.pump();
+      timers.fire();
+      await core.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   return {
-    core, sim, clock, storage, dir: options.dir, adapterCalls, settle, inject: (data) => inject(data),
-    async advance(to, step = 1_000_000) {
-      while (clock.now() < to) {
-        clock.set(Math.min(to, clock.now() + step));
-        sim.pump();
-        timers.fire();
-        await core.tick();
-        await new Promise((resolve) => setImmediate(resolve));
+    core, sim, clock, storage, dir: options.dir, adapterCalls, settle, advance, inject: (data) => inject(data),
+    async waitFor(check, ms = 15_000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        await settle();
+        if (await check()) return true;
+        if (Date.now() > end) return false;
+        await advance(clock.now() + 1_000_000);
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
     },
     stop: () => core.stop(),

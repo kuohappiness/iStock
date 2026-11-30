@@ -91,7 +91,8 @@ test('3-9 讀取停在一段讀到一半時，主執行緒照樣送出下一筆�
   reader.open();
   const result = await reading;
   assert.equal(result.cancelled, true);
-  await until(() => storage.readerConnections === 0);
+  // 結果在連線放掉之後才回：不用等。
+  assert.equal(storage.readerConnections, 0);
   assert.equal((await storage.checkpoint('market', 'TRUNCATE')).busy, 0, '交易結束、連線放掉之後 WAL 回收得了');
   await storage.close();
 });
@@ -128,7 +129,7 @@ test('3-9 佇列超過上限：缺口先記進資料庫，之後從來源補回'
   const gaps = await h.storage.openGaps();
   assert.ok(gaps.some((g) => g.reason === 'queue' && g.instrument === id), '缺口記進資料庫');
   await h.advance(at('14:05:00'), 10_000_000);
-  await h.settle();
+  await h.waitFor(async () => (await h.storage.openGaps()).length === 0);
   const stored = await h.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
   assert.deepEqual(ohlcv(stored.bars), reference, '盤後從來源補回');
   assert.deepEqual(await h.storage.openGaps(), []);
@@ -247,9 +248,9 @@ test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補�
   again.core.setDemand('d1', 'viewing', [id]);
   await again.settle();
   await again.advance(at('14:05:00'), 10_000_000);
-  await again.settle();
-  const stored = await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
-  assert.deepEqual(ohlcv(stored.bars), reference);
+  const read = async () => ohlcv((await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') })).bars);
+  await again.waitFor(async () => JSON.stringify(await read()) === JSON.stringify(reference));
+  assert.deepEqual(await read(), reference);
   await again.stop();
 });
 
@@ -280,8 +281,8 @@ test('3-9 伺服器停著時刪掉 market.sqlite 再開：自選股、配對過�
   // 自選股的那一檔照樣訂；收盤後才開始的，整天等歷史 K。
   await again.settle();
   await again.advance(at('14:12:00'), 5_000_000);
-  await again.settle();
-  const stored = await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
-  assert.deepEqual(ohlcv(stored.bars), reference);
+  const read = async () => ohlcv((await again.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') })).bars);
+  await again.waitFor(async () => (await read()).length === reference.length);
+  assert.deepEqual(await read(), reference);
   await again.stop();
 });

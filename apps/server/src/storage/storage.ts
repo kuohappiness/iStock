@@ -6,13 +6,14 @@
 // - 一批寫入失敗（磁碟滿、檔被別的程式鎖住）：下一次照順序再送同一批，💡 試 3 次還是失敗就照「丟掉」那條路：記缺口、告訴核心去補。
 //   等鎖的時間 💡 5 秒（busy_timeout）。
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
+import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { Bar, Micros } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, Watermark } from './market-db.ts';
 import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
-import type { ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
+import type { BackupResponse, ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
 import type { Logger } from '../core/log.ts';
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -84,7 +85,7 @@ export interface Storage {
   /** 寫入的佇列滿了丟掉的那一段（核心排進回補）。回傳取消的函式。 */
   onDropped(listener: (gaps: GapRecord[]) => void): () => void;
   stats(): StorageStats;
-  /** 讀取的背景執行緒上次放掉連線之後，還開著幾條（測試看）。 */
+  /** 還沒讀完的讀取：每一個最多開著一條連線，連線放掉之後才算讀完。 */
   readonly readerConnections: number;
   /** 正常關機：排著的都寫完再關。 */
   close(): Promise<void>;
@@ -139,8 +140,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
 
   let nextId = 1;
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  const reads = new Map<number, { resolve: (value: ReadResult) => void; reject: (error: Error) => void }>();
-  let readerConnections = 0;
+  /** 還沒讀完的（每一個最多開著一條連線；連線放掉之後才算讀完）。 */
+  const reads = new Map<number, { bars: Bar[]; resolve: (value: ReadResult) => void; reject: (error: Error) => void }>();
   let closed = false;
   let closing: Promise<void> | undefined;
   let crashed: Error | undefined;
@@ -164,13 +165,13 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   writer.on('error', (error: Error) => { options.log?.error('storage.writer-crashed', error); failAll(error); });
   writer.on('exit', () => { if (!closed) failAll(new Error('寫入的背景執行緒結束了')); });
   reader.on('message', (message: ReaderResponse) => {
-    if (message.type === 'released') { readerConnections = message.openConnections; return; }
-    if (message.type !== 'read-result' && message.type !== 'read-error') return;
+    if (message.type !== 'read-chunk' && message.type !== 'read-result' && message.type !== 'read-error') return;
     const r = reads.get(message.id);
     if (!r) return;
+    if (message.type === 'read-chunk') { for (const bar of message.bars) r.bars.push(bar); return; }
     reads.delete(message.id);
     if (message.type === 'read-error') r.reject(new StorageError(message.error));
-    else r.resolve({ bars: message.bars, truncated: message.truncated, cancelled: message.cancelled });
+    else r.resolve({ bars: message.cancelled ? [] : r.bars, truncated: message.truncated, cancelled: message.cancelled });
   });
   reader.on('error', (error: Error) => { options.log?.error('storage.reader-crashed', error); });
 
@@ -293,7 +294,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel };
     return new Promise<ReadResult>((resolve, reject) => {
       if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true }); return; }
-      reads.set(id, { resolve, reject });
+      reads.set(id, { bars: [], resolve, reject });
       signal?.addEventListener('abort', () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); }, { once: true });
       reader.postMessage(message);
     });
@@ -322,7 +323,19 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     watermarks: () => request({ type: 'watermarks' }),
     openGaps: () => request({ type: 'open-gaps' }),
     readBars: (query, readOptions) => readerRequest(query, readOptions?.signal),
-    backup: (which, dest) => request({ type: 'backup', which, dest }),
+    backup(which, dest) {
+      if (crashed) return Promise.reject(crashed);
+      const path = join(options.dir, which === 'market' ? 'market.sqlite' : 'userdata.sqlite');
+      const worker = new Worker(workerUrl('backup-worker.ts'), { workerData: { path, dest, busyTimeoutMs } });
+      return new Promise<void>((resolve, reject) => {
+        worker.once('message', (message: BackupResponse) => {
+          if (message.type === 'backup-done') resolve();
+          else reject(new StorageError(message.error));
+        });
+        worker.once('error', reject);
+        worker.once('exit', () => reject(new Error('備份的背景執行緒結束了')));
+      }).finally(() => { void worker.terminate(); });
+    },
     checkpoint: (which, mode) => request({ type: 'checkpoint', which, mode }),
     journalMode: (which) => request({ type: 'journal-mode', which }),
     getWatchlist: () => request({ type: 'watchlist.get' }),
@@ -340,7 +353,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       return () => droppedListeners.delete(listener);
     },
     stats: () => ({ queued: queue.length, writing, written, dropped }),
-    get readerConnections() { return readerConnections; },
+    get readerConnections() { return reads.size; },
     close() {
       // 同時被呼叫兩次也只關一次（第二次等第一次做完）。
       closing ??= (async () => {

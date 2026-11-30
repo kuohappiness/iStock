@@ -22,7 +22,6 @@ export type WriterRequest = { id: number } & (
   | { type: 'open-gaps' }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
-  | { type: 'backup'; which: Which; dest: string }
   | { type: 'watchlist.get' }
   | { type: 'watchlist.apply'; envelope: CommandEnvelope; now: Micros }
   | { type: 'device.add'; device: DeviceRecord }
@@ -44,6 +43,14 @@ export type WriterResponse =
   | { type: 'result'; id: number; ok: true; value: unknown }
   | { type: 'result'; id: number; ok: false; error: ErrorInfo };
 
+export interface BackupInit {
+  path: string;
+  dest: string;
+  busyTimeoutMs: number;
+}
+
+export type BackupResponse = { type: 'backup-done' } | { type: 'backup-error'; error: ErrorInfo };
+
 export interface ReaderInit {
   dir: string;
   busyTimeoutMs: number;
@@ -63,10 +70,11 @@ export interface ReadRequest {
 
 export type ReaderResponse =
   | { type: 'ready' }
-  | { type: 'read-result'; id: number; bars: Bar[]; truncated: boolean; cancelled: boolean; chunks: number }
-  | { type: 'read-error'; id: number; error: ErrorInfo }
-  /** 讀取的交易結束、連線放掉之後送（測試看）。 */
-  | { type: 'released'; id: number; openConnections: number };
+  /** 讀到的一段（照順序）。 */
+  | { type: 'read-chunk'; id: number; bars: Bar[] }
+  /** 讀完了：交易結束、連線放掉之後才送。 */
+  | { type: 'read-result'; id: number; truncated: boolean; cancelled: boolean; chunks: number }
+  | { type: 'read-error'; id: number; error: ErrorInfo };
 
 /** 錯誤送回主執行緒時只帶名稱、代碼與訊息（log 模組再遮蔽一次）。 */
 export function errorInfo(error: unknown): ErrorInfo {

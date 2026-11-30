@@ -194,7 +194,7 @@ test('3-4 在 09:04:30 啟動：回補之後和沒有中斷的那一次一樣；
   assert.equal(handoff?.incomplete, true, '交接分鐘標成不完整');
   assert.deepEqual(h.core.bars.pending(id) && [h.core.bars.pending(id)!.from, h.core.bars.pending(id)!.to], [at('09:00:00'), at('09:04:00')]);
   await h.advance(at('14:05:00'), 2_000_000);
-  await h.settle();
+  await h.waitFor(async () => !h.core.bars.pending(id) && (await h.storage.openGaps()).length === 0);
   assert.deepEqual(ohlcv(h.core.bars.bars(id)), reference, '回補之後當天的 1 分 K 一樣（量沒有重複算）');
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'history').length, 1);
   const stored = await h.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('14:00:00') });
@@ -235,7 +235,7 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
   const gaps = await h.storage.openGaps();
   assert.deepEqual(gaps.map((g) => [g.instrument, g.from, g.to, g.reason]), [[ids[1], at('10:00:00'), at('10:03:00'), 'handoff']]);
   await h.advance(at('14:05:00'), 2_000_000);
-  await h.settle();
+  await h.waitFor(async () => ids.every((id) => !h.core.bars.pending(id)) && (await h.storage.openGaps()).length === 0);
   for (const [i, id] of ids.entries()) assert.deepEqual(ohlcv(h.core.bars.bars(id)), reference[i], id);
   assert.deepEqual(await h.storage.openGaps(), [], '盤後補好，缺口記成已補');
   await h.stop();

@@ -30,15 +30,10 @@ async function storedDaily(h: Harness, instrument: string): Promise<Bar[]> {
   return (await h.storage.readBars({ instrument, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars;
 }
 
-/** 回補與日 K 都在背景做（回補回來之後的 tick 才合日 K）：時鐘一秒一秒走，等日 K 寫進資料庫，最多 5 秒。 */
+/** 回補與日 K 都在背景做（回補回來之後的 tick 才合日 K）：等日 K 寫進資料庫。 */
 async function waitDaily(h: Harness, instrument: string): Promise<Bar[]> {
-  const end = Date.now() + 5_000;
-  for (;;) {
-    const daily = await storedDaily(h, instrument);
-    if (daily.length || Date.now() > end) return daily;
-    await h.advance(h.clock.now() + 1_000_000);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await h.waitFor(async () => (await storedDaily(h, instrument)).length > 0);
+  return storedDaily(h, instrument);
 }
 
 const pick = (b: Bar) => ({ open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, turnover: b.turnover });

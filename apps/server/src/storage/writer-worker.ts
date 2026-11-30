@@ -3,11 +3,11 @@
 // - 缺口（寫入的佇列滿了丟掉的那一段）比之後的 K 棒先送來，照順序先記進資料庫。
 // - 「缺口補好了」跟著補上的 K 棒那一批送來，在同一個交易裡、K 棒之後寫：中間被強制結束時兩個都沒寫，重開之後還會再補。
 // - 💡 每分鐘對兩個檔做一次被動的回收（wal_checkpoint(PASSIVE)）。
-// - 備份用 SQLite 的備份功能，一邊備份一邊照樣寫（備份分很多步做，中間會讓出這個執行緒）。
+// - 備份不在這裡做：另一個背景執行緒用自己的唯讀連線做（backup-worker.ts），這裡照樣寫。
 // - 測試用的關卡（gate）：關著的時候停在下一個訊息之前，不處理任何訊息（測「缺口還沒記進資料庫就被強制結束」）。
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { initMarket, marketWriter, openGaps, readWatermarks } from './market-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
@@ -49,8 +49,6 @@ const checkpoint = setInterval(() => {
   } catch { /* 下一次再做 */ }
 }, init.checkpointEveryMs);
 
-const backups = new Set<Promise<unknown>>();
-
 function handle(message: WriterRequest): unknown {
   switch (message.type) {
     case 'bars': writer.writeBars(message.rows, message.resolves, message.now); return message.rows.length;
@@ -81,23 +79,10 @@ function handle(message: WriterRequest): unknown {
     case 'halt.clear': userdata.clearHalt(message.source); return undefined;
     case 'ledger.load': return userdata.loadLedger(message.source);
     case 'ledger.save': userdata.saveLedger(message.ledger, message.now); return undefined;
-    case 'backup': {
-      // 不等備份做完就處理下一個訊息：一邊備份一邊照樣寫。
-      const db = message.which === 'market' ? market : userdataDb;
-      const id = message.id;
-      const running = backup(db, message.dest).then(
-        () => post({ type: 'result', id, ok: true, value: undefined }),
-        (error: unknown) => post({ type: 'result', id, ok: false, error: errorInfo(error) }),
-      );
-      backups.add(running);
-      void running.finally(() => backups.delete(running));
-      return BACKUP_STARTED;
-    }
     case 'close': return undefined;
   }
 }
 
-const BACKUP_STARTED = Symbol('backup');
 const queue: WriterRequest[] = [];
 let draining = false;
 
@@ -108,7 +93,6 @@ async function drain() {
     await waitGate();
     const message = queue.shift()!;
     if (message.type === 'close') {
-      await Promise.allSettled([...backups]);
       clearInterval(checkpoint);
       try { market.exec('PRAGMA wal_checkpoint(PASSIVE)'); } catch { /* 關掉時 SQLite 自己會做 */ }
       market.close();
@@ -119,7 +103,7 @@ async function drain() {
     }
     try {
       const value = handle(message);
-      if (value !== BACKUP_STARTED) post({ type: 'result', id: message.id, ok: true, value });
+      post({ type: 'result', id: message.id, ok: true, value });
     } catch (error) {
       post({ type: 'result', id: message.id, ok: false, error: errorInfo(error) });
     }
