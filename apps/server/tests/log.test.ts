@@ -2,7 +2,7 @@
 // 走過錯誤的路徑之後，log 檔裡都找不到（docs/tasks/skeleton.md 3a 第 7 點）。假的金鑰在執行時拼出來，repo 裡沒有長得像金鑰的字串。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addDays, localTextToMicros } from '@istock/model';
@@ -60,4 +60,42 @@ test('log 一天一個檔，留 14 天', async (t) => {
   assert.equal(existsSync(old), false);
   assert.equal(existsSync(kept), true);
   assert.equal(existsSync(join(dir, 'istock-2026-12-01.log')), true);
+});
+
+test('log：Windows 路徑（中間有空白）、各種價格與數量的寫法、使用者取的名字、金鑰的大小寫與十六進位都不進 log', async (t) => {
+  const dir = tempDir(t);
+  const apiKey = ['Fk', 'Q7', 'mX', '2v', 'Lp', '9w', 'Rz', '4T'].join('');
+  // 自編的路徑：使用者名稱中間有空白，只遮前一半的話後一半會留下來。
+  const winPath = ['C:', 'Users', 'Test Person', 'AppData', 'Local', 'iStock', 'userdata.sqlite'].join('\\');
+  const logger = createLogger({ dir, now: () => NOW, secrets: () => [apiKey] });
+  logger.error('a.win-path', new Error(`EPERM: operation not permitted, open '${winPath}'`));
+  logger.error('a.zh', new Error('成交價 97531 張數 86420 不合理；現價 75.31、成交量 642 張、1,357 股、24.68 元'));
+  logger.error('a.fields-text', new Error('bad row {"total_volume":13579,"buy_price":24.68} Close=97531 avg_price 75.31, cumVolume 8642 ohlc 1111/2222/3333/4444 at 5555@6666'));
+  logger.info('a.fields', { value: 97531, shares: 86420, px: 75.31, label: '測試用的裝置名稱', deviceLabel: '測試用的另一個名稱', name: '測試用的群組名稱' });
+  logger.info('a.secret-forms', { note: `${apiKey.toUpperCase()} ${apiKey.toLowerCase()} ${Buffer.from(apiKey).toString('hex')} ${Buffer.from(apiKey).toString('hex').toUpperCase()}` });
+  await logger.close();
+  const text = readFileSync(join(dir, logFileName(NOW)), 'utf8');
+  const forbidden = [
+    'Test Person', 'Person', 'AppData', 'userdata.sqlite',
+    '97531', '86420', '75.31', '642', '1,357', '24.68', '13579', '8642', '1111', '2222', '3333', '4444', '5555', '6666',
+    '測試用的裝置名稱', '測試用的另一個名稱', '測試用的群組名稱',
+    apiKey.toUpperCase(), apiKey.toLowerCase(), Buffer.from(apiKey).toString('hex'), Buffer.from(apiKey).toString('hex').toUpperCase(),
+  ];
+  for (const value of forbidden) assert.ok(!text.includes(value), `log 裡有不該有的：${value.slice(0, 3)}…`);
+  const lines = text.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.equal(lines.length, 5, '每一行都還是讀得懂的 JSON');
+  assert.equal((lines[0]!.error as { message: string }).message, "EPERM: operation not permitted, open '<路徑>'");
+});
+
+test('log 寫不進去（今天的檔名被資料夾佔住）：伺服器不會結束，改成只印到標準輸出', async (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, logFileName(NOW)));
+  const echoed: string[] = [];
+  const logger = createLogger({ dir, now: () => NOW, echo: (line) => echoed.push(line) });
+  logger.info('core.start', { bootId: 'abcd' });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  logger.info('core.after', { ok: true });
+  await logger.close();
+  assert.ok(echoed.some((line) => line.includes('log.write-failed')), '寫不進去有印出來');
+  assert.ok(echoed.some((line) => line.includes('core.after')), '之後的照樣印到標準輸出');
 });

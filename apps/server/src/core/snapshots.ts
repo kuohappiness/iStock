@@ -194,14 +194,14 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       for (const slot of slots) if (slot <= now) due = slot;
       if (due > doneSlot) {
         doneSlot = due;
-        if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { last: options.scheduler.lastSnapshotRefresh }); return; }
+        if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { refreshedAt: options.scheduler.lastSnapshotRefresh }); return; }
         void refresh(now);
       }
     },
     refresh(now) {
       // 這一次算在現在這個時段裡：之後不會馬上又刷一次。
       if (tradingDay !== undefined) for (const slot of refreshSlots(options.venue, tradingDay)) if (slot <= now && slot > doneSlot) doneSlot = slot;
-      if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { last: options.scheduler.lastSnapshotRefresh }); return Promise.resolve(0); }
+      if (tooSoon(now)) { options.log?.info('snapshots.refresh-too-soon', { refreshedAt: options.scheduler.lastSnapshotRefresh }); return Promise.resolve(0); }
       return refresh(now);
     },
     get: (instrument) => snapshots.get(instrument),

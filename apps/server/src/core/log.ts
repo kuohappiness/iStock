@@ -3,7 +3,10 @@
 // - 寫出去之前遮蔽：保管處裡的每一個值、幾個值用「:」接起來的寫法（shioaji 的認證是「金鑰:密鑰」）、它們的 base64 與網址編碼；
 //   金鑰的樣式沿用 tools/leak-scan.mjs 的規則（同一套規則只寫一份）。
 // - 不寫：請求與對來源的請求的標頭、網址（整個換掉：`?` 之後的部分可能有金鑰，主機可能是私人網路的網址）、配對碼、裝置的鑰匙、
-//   推播的端點、信箱、價格與數量。欄位名稱在下面的 DROP 裡的，值一律換成 <不記>。
+//   推播的端點、信箱、價格與數量、使用者取的名字（裝置的名稱、群組名稱）。欄位名稱在下面的 DROP 裡的，值一律換成 <不記>。
+// - 文字裡的 Windows 路徑（C:\…，中間有空白也一樣）整段換掉；價格、數量的寫法（price=、total_volume:、avg_price 48.2、
+//   4835@12000、成交價 4835、12 張）的數字換掉。
+// - log 檔寫不進去（磁碟滿、權限）：那一天不再寫檔、只印到標準輸出，伺服器照樣跑。
 // - 錯誤只記名稱、代碼與遮蔽過的訊息，不記堆疊（堆疊裡的路徑可能有使用者名稱）。
 // 事件名稱是程式裡寫死的字（例如 storage.gap），不接受外面來的文字。
 import { createWriteStream, mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -55,6 +58,10 @@ const DROP = new Set([
   'credentials', 'pairing', 'endpoint', 'endpoints', 'subscription', 'p256dh',
   // 信箱、帳號
   'email', 'mail', 'login', 'account', 'accounts',
+  // 使用者取的名字（裝置的名稱、群組名稱）
+  'label', 'labels', 'name', 'names', 'nickname', 'title',
+  // 價格與數量的其他寫法
+  'px', 'vol', 'shares', 'lots', 'cost', 'balance', 'pnl', 'value', 'values',
 ]);
 const DROP_WHOLE = new Set(['limitup', 'limitdown']);
 
@@ -66,9 +73,10 @@ function dropKey(key: string): boolean {
 const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
 const b64url = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
 
-/** 一個值會出現在 log 裡的各種寫法：原樣、網址編碼、base64（標準與網址用的，含不含補位的 =）。 */
+/** 一個值會出現在 log 裡的各種寫法：原樣、全大寫與全小寫、網址編碼、base64（標準與網址用的，含不含補位的 =）、十六進位。 */
 function forms(value: string): string[] {
-  const out = new Set([value, encodeURIComponent(value), b64(value), b64(value).replace(/=+$/, ''), b64url(value)]);
+  const hex = Buffer.from(value, 'utf8').toString('hex');
+  const out = new Set([value, value.toUpperCase(), value.toLowerCase(), encodeURIComponent(value), b64(value), b64(value).replace(/=+$/, ''), b64url(value), hex, hex.toUpperCase()]);
   return [...out];
 }
 
@@ -86,14 +94,22 @@ function secretForms(secrets: readonly string[]): string[] {
 const URL_LIKE = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]*/gi;
 const PATH_QUERY = /(\/[^\s?"'<>`]*)\?[^\s"'<>`]*/g;
 const EMAIL = /[\w.%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
-/** 文字裡「價格 4835」「size=3000」這種寫法的數字。 */
-const NUMBER_AFTER = /\b(price|size|volume|qty|quantity|amount|turnover|open|high|low|close|last|bid|ask)(["']?\s*[:=]\s*|\s+)-?\d[\d.,]*/gi;
+/** Windows 的路徑（C:\ 或 C:/ 開頭）：到引號、角括號或換行為止整段換掉（使用者名稱裡可能有空白）。 */
+const WINDOWS_PATH = /\b[A-Za-z]:[\\/][^"'<>|\r\n]*/g;
+/** 文字裡「price=4835」「total_volume:12345」「avg_price 48.2」「ohlc 4810/4840」這種寫法的數字（欄位名稱含這些字就算）。 */
+const NUMBER_AFTER = /\b(\w*?(?:price|size|volume|vol|qty|quantity|amount|turnover|open|high|low|close|last|bid|ask|ohlc|px|shares)\w*)(["']?\s*[:=]\s*|\s+)-?\d+(?:[.,/]\d+)*/gi;
+/** 「4835@12000」：價格 @ 數量。 */
+const PRICE_AT = /-?\d+(?:[.,]\d+)*@-?\d+(?:[.,]\d+)*/g;
+/** 中文的寫法：「成交價 4835」「成交量 12」「張數 12」與「12 張」「1000 股」「48.35 元」。 */
+const ZH_NUMBER_AFTER = /(價|量|張數|股數|金額|成交值)(\s*[:：=]?\s*)-?\d+(?:[.,]\d+)*/g;
+const ZH_NUMBER_BEFORE = /-?\d+(?:[.,]\d+)*(\s*)(張|股|元)/g;
 
 /** 遮蔽一段文字：保管處的值、網址、信箱、價格與數量，再一個字一個字用 tools/leak-scan.mjs 的規則看。 */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const form of secretForms(secrets)) out = out.split(form).join(MASK);
-  out = out.replace(URL_LIKE, '<網址>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>').replace(NUMBER_AFTER, `$1$2${OMIT}`);
+  out = out.replace(URL_LIKE, '<網址>').replace(WINDOWS_PATH, '<路徑>').replace(PATH_QUERY, `$1?${OMIT}`).replace(EMAIL, '<信箱>')
+    .replace(NUMBER_AFTER, `$1$2${OMIT}`).replace(PRICE_AT, OMIT).replace(ZH_NUMBER_AFTER, `$1$2${OMIT}`).replace(ZH_NUMBER_BEFORE, `${OMIT}$1$2`);
   return out.split(/(\s+)/).map((token) => (token.trim() && scanText(token, { kind: 'message' }).length ? MASK : token)).join('');
 }
 
@@ -127,6 +143,8 @@ export function createLogger(options: LoggerOptions): Logger {
   let day: string | undefined;
   let stream: WriteStream | undefined;
   let closed = false;
+  /** 寫不進去的那一天：不再開檔（隔天再試）。 */
+  let brokenDay: string | undefined;
 
   /** 留 retention 天：檔名的日期比今天早 retention 天以上的刪掉。 */
   const prune = (today: string) => {
@@ -137,13 +155,21 @@ export function createLogger(options: LoggerOptions): Logger {
     }
   };
 
-  const streamFor = (ts: Micros) => {
+  const streamFor = (ts: Micros): WriteStream | undefined => {
     const today = localParts(ts, 'TWSE').day;
+    if (brokenDay === today) return undefined;
     if (today !== day || !stream) {
       stream?.end();
       day = today;
-      stream = createWriteStream(join(options.dir, `istock-${today}.log`), { flags: 'a' });
-      prune(today);
+      const opened = createWriteStream(join(options.dir, `istock-${today}.log`), { flags: 'a' });
+      // 寫不進去（磁碟滿、權限、檔名被資料夾佔住）：沒接的話整個程序會結束。這一天改成只印到標準輸出。
+      opened.on('error', (error: NodeJS.ErrnoException) => {
+        brokenDay = today;
+        if (stream === opened) stream = undefined;
+        options.echo?.(JSON.stringify({ level: 'error', event: 'log.write-failed', code: typeof error.code === 'string' ? error.code : 'unknown' }));
+      });
+      stream = opened;
+      try { prune(today); } catch { /* 下一次換日再刪 */ }
     }
     return stream;
   };
@@ -157,7 +183,7 @@ export function createLogger(options: LoggerOptions): Logger {
     for (const [key, value] of Object.entries(cleaned)) if (!(key in record)) record[key] = value;
     if (error !== undefined) record.error = clean(error instanceof Error ? error : { message: String(error) }, list, 1);
     const line = JSON.stringify(record);
-    streamFor(ts).write(`${line}\n`);
+    streamFor(ts)?.write(`${line}\n`);
     options.echo?.(line);
   };
 
