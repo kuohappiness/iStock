@@ -298,6 +298,20 @@ test('3-9 帶著「補好了」的那一批一直寫不進去：試到上限就�
   assert.equal(await within(storage.close(), 5_000), 'done');
 });
 
+test('3-9 交接時記的缺口記不進去（檔被鎖住）：留著，下一批之前再記一次', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const storage = await openTestStorage({ dir, flushEveryMs: 20, busyTimeoutMs: 30, log });
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  storage.recordGaps([handoffGap]);
+  await until(() => events.includes('storage.gap-failed'));
+  lock.release();
+  let gaps = await storage.openGaps();
+  for (const end = Date.now() + 5_000; !gaps.length && Date.now() < end; gaps = await storage.openGaps()) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(gaps.map((g) => [g.from, g.to]), [[handoffGap.from, handoffGap.to]]);
+});
+
 test('3-9 寫入的背景執行緒當掉：通知一次；排著的 K 棒與「補好了」放掉，close() 會結束', async (t) => {
   const dir = tempDir(t);
   // log 超過 200 行就丟錯：關機那條路要是一直在同一圈裡轉（計時器沒機會跑），測試照樣會結束、會失敗，不會卡住。

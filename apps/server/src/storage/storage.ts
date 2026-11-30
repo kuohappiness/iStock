@@ -214,7 +214,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
 
   /** 補好的缺口：跟著下一批 K 棒送（補上的 K 棒在這一批或之前的批），在同一個交易裡、K 棒之後寫。 */
   let resolves: GapRecord[] = [];
-  /** 丟掉、還沒送去記的缺口：每條資料流合成一段（佇列一直滿時，不會每丟一次就多一列缺口）。 */
+  /** 還沒送去記的缺口（丟掉的那幾段、記不進去要再記的）：每條資料流合成一段（佇列一直滿時，不會每丟一次就多一列缺口）。 */
   const droppedGaps = new Map<string, GapRecord>();
   let droppedSinceLog = 0;
 
@@ -227,12 +227,12 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     }
   };
 
-  /** 記缺口；dropped 是丟掉的那幾段：記不進去的話留著，下一批之前再記一次。 */
-  const recordGaps = (gaps: readonly GapRecord[], dropped = false) => {
+  /** 記缺口：記不進去的話留著，下一批之前再記一次（丟掉的那幾段與交接時發現的都一樣：缺口先記再丟）。 */
+  const recordGaps = (gaps: readonly GapRecord[]) => {
     if (!gaps.length) return;
     request<number>({ type: 'gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => {
       options.log?.error('storage.gap-failed', error);
-      if (dropped && !closed && !crashed) mergeDropped(gaps);
+      if (!closed && !crashed) mergeDropped(gaps);
     });
   };
 
@@ -243,7 +243,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       droppedSinceLog = 0;
     }
     if (!droppedGaps.size) return;
-    recordGaps([...droppedGaps.values()], true);
+    recordGaps([...droppedGaps.values()]);
     droppedGaps.clear();
   };
 
