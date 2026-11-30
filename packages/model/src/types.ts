@@ -1,0 +1,145 @@
+// 標準資料模型的型別（docs/plans/core-formats.md 1.6、2.1～2.7）。草案期間每種資料的格式版本 v 都是 0。
+// 價格是整數（實際價格 × 10^priceDecimals）、數量是股、金額是元、時間點是 epoch 微秒（草案 1.2～1.5）。
+// 沒有值的欄位就不放（例如還沒成交的 last），不用 0 代替。
+
+/** 時間點：從 Unix epoch 起算的微秒數（草案 1.5）。 */
+export type Micros = number;
+/** 交易所時區的日期，寫成 YYYY-MM-DD。 */
+export type TradingDay = string;
+/** 商品代碼，寫成「市場:代號」，例如 SIM:A001（草案 1.1）。 */
+export type InstrumentId = string;
+
+export type Venue = 'TWSE' | 'TPEX' | 'TAIFEX' | 'SIM';
+export type Session = 'regular' | 'oddlot' | 'fixed';
+
+/** 每一筆標準資料都有的欄位（草案 1.6）。 */
+export interface Common {
+  /** 這個類型的格式版本；草案期間是 0。 */
+  v: 0;
+  /** 產生它的轉接器，核心算出來的寫 core。 */
+  source: string;
+  /** 在來源端發生的時間點；不是事件的，是資料的更新時間。 */
+  ts: Micros;
+  /** 伺服器收到的時間點。 */
+  recvTs?: Micros;
+  /** 核心替每條資料流編的流水號（推播的資料才有）。 */
+  seq?: number;
+}
+
+export interface Instrument extends Common {
+  type: 'instrument';
+  instrument: InstrumentId;
+  symbol: string;
+  venue: Venue;
+  name: string;
+  kind: 'stock' | 'etf' | 'warrant' | 'index' | 'future' | 'option' | 'other';
+  currency: string;
+  priceDecimals: number;
+  lotSize: number;
+  tickRule: string;
+  industry?: string;
+}
+
+export interface InstrumentDay extends Common {
+  type: 'instrumentDay';
+  instrument: InstrumentId;
+  tradingDay: TradingDay;
+  referencePrice: number;
+  limitUp?: number;
+  limitDown?: number;
+  dayTrade?: 'both' | 'buyFirst' | 'none';
+  attention?: boolean;
+  disposition?: boolean;
+  matchIntervalMin?: number;
+  suspended?: boolean;
+}
+
+export interface Trade extends Common {
+  type: 'trade';
+  instrument: InstrumentId;
+  price: number;
+  size: number;
+  side: 'buy' | 'sell' | 'unknown';
+  /** 不寫就是 regular。 */
+  session?: Session;
+  cumVolume?: number;
+  cumTurnover?: number;
+  cumBuyVolume?: number;
+  cumSellVolume?: number;
+  trial?: boolean;
+  srcSeq?: string;
+}
+
+/**
+ * 五檔的一檔。💡 試撮時的市價單那一檔沒有價格：不放 price（草案 7.10 待實測，骨架的模擬行情先這樣表示）。
+ */
+export interface BookLevel {
+  price?: number;
+  size: number;
+}
+
+export interface Book extends Common {
+  type: 'book';
+  instrument: InstrumentId;
+  /** 買方，價格最高的在第一個；沒有掛單就比較短或是空的。 */
+  bids: BookLevel[];
+  /** 賣方，價格最低的在第一個。 */
+  asks: BookLevel[];
+  session?: Session;
+  trial?: boolean;
+}
+
+export interface Bar extends Common {
+  type: 'bar';
+  instrument: InstrumentId;
+  /** 週期：數字加單位（m、d、w、mo），例如 1m、5m、1d。 */
+  interval: string;
+  /** 這一根的開始時間。 */
+  start: Micros;
+  tradingDay: TradingDay;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  turnover?: number;
+  /** true 是已經收完的一根。 */
+  final: boolean;
+  adjusted?: boolean;
+  session?: Session;
+}
+
+export interface Snapshot extends Common {
+  type: 'snapshot';
+  instrument: InstrumentId;
+  tradingDay: TradingDay;
+  referencePrice: number;
+  last?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  volume: number;
+  turnover?: number;
+  bidPrice?: number;
+  bidSize?: number;
+  askPrice?: number;
+  askSize?: number;
+}
+
+export type MarketPhase = 'preopen' | 'openingAuction' | 'continuous' | 'closingAuction' | 'closed';
+
+export interface SourceStatus extends Common {
+  type: 'sourceStatus';
+  venue: Venue;
+  state: 'connected' | 'reconnecting' | 'down';
+  phase?: MarketPhase;
+  usage?: Record<string, number>;
+}
+
+export type MarketData = Instrument | InstrumentDay | Trade | Book | Bar | Snapshot | SourceStatus;
+
+/** 換算時遇到的問題：交給呼叫的人決定要不要記下來（第 3 段的 log 模組之前，model 不寫 log）。 */
+export interface Warning {
+  code: string;
+  message: string;
+}
