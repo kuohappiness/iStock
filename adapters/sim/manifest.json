@@ -1,0 +1,33 @@
+{
+  "manifest": 0,
+  "id": "istock.adapter-sim",
+  "name": "模擬行情",
+  "version": "0.1.0",
+  "core": ">=0 <1",
+  "runsOn": ["server"],
+  "process": "shared",
+  "activation": ["startup"],
+  "provides": {
+    "adapter": {
+      "source": "sim",
+      "venues": ["SIM"],
+      "quotas": {
+        "subscriptions": { "max": 20, "scope": "login" }
+      },
+      "capabilities": [
+        { "name": "realtime.trade", "uses": { "subscriptions": 1 } },
+        { "name": "realtime.book", "uses": { "subscriptions": 1 } },
+        { "name": "snapshot.market" },
+        { "name": "history.bar", "intervals": ["1m", "1d"], "earliest": "2024-01-01" },
+        { "name": "instrument.list" },
+        { "name": "account.read" }
+      ],
+      "credentials": []
+    },
+    "settings": [
+      { "id": "seed", "type": "integer", "default": 1, "scope": "user", "title": "亂數種子" },
+      { "id": "subscriptionLimit", "type": "integer", "default": 20, "scope": "user", "title": "模擬的訂閱上限" }
+    ]
+  },
+  "entry": { "server": "src/index.ts" }
+}

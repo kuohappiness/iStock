@@ -1,0 +1,242 @@
+// 模擬行情的轉接器：照 @istock/sdk 的 Adapter 介面，產生的格式和真的轉接器一樣（docs/plans/core-formats.md 第 5 節）。
+// 資料都是行情時鐘的函式：時鐘走到哪裡，就把那之前的資料推出去（pump）；同一個種子、設定與時間，推出去的一模一樣。
+// 用設定打開的情境：斷線再重連、訂閱超過額度、快照與歷史回「超過限制」或空的結果（docs/tasks/skeleton.md 第 1 段）。
+import { addDays, daysBetween, isTradingDayText, localParts, localToMicros, MICROS_PER_SECOND } from '@istock/sdk';
+import type { Adapter, AdapterErrorCode, AdapterResult, Bar, HistoryBarRequest, InstrumentId, LiveKind, MarketClock, MarketData, MarketPhase, Micros, Snapshot, SourceStatus, SourceUsage, TradingDay } from '@istock/sdk';
+import { applyTrade, createMarket, dayBar, emptyState, toSnapshot } from './market.ts';
+import type { Market, SimConfig, SimEvent, SnapshotState } from './market.ts';
+import { FIRST_DAY, isSimTradingDay } from './universe.ts';
+import type { SimInstrument } from './universe.ts';
+
+export interface SimAdapterConfig extends SimConfig {
+  /** 模擬的訂閱上限（成交、五檔各算一個）。 */
+  subscriptionLimit: number;
+  /** 每個交易日在這個時間（台北時間 HH:MM:SS）斷線，seconds 秒後重連；斷線期間的資料收不到。 */
+  disconnect?: { at: string; seconds: number };
+  snapshotResult?: 'ok' | 'rateLimited' | 'empty';
+  historyResult?: 'ok' | 'rateLimited' | 'empty';
+}
+
+export const DEFAULT_CONFIG: SimAdapterConfig = { seed: 1, instruments: 2000, scenario: 'normal', subscriptionLimit: 20 };
+
+export interface SimAdapter extends Adapter {
+  readonly clock: MarketClock;
+  readonly market: Market;
+  /** 把時鐘走到的地方之前的資料推出去；不是手動的時鐘時，start() 之後每 50 毫秒自己跑一次。 */
+  pump(): void;
+}
+
+/** 永豐的每日流量最低一級是 500 MB（docs/tasks/skeleton.md〈永豐的使用限制〉）。 */
+const LIMIT_BYTES = 500 * 1024 * 1024;
+const HISTORY_MAX_DAYS = 30;
+
+const err = <T>(code: AdapterErrorCode, message: string): AdapterResult<T> => ({ ok: false, error: { code, message } });
+
+interface Subscription {
+  instrument: SimInstrument;
+  kinds: Set<LiveKind>;
+  day: TradingDay | undefined;
+  iterator: Generator<SimEvent> | undefined;
+  next: SimEvent | undefined;
+  /** 訂閱之前的資料不推。 */
+  skipThrough: Micros;
+}
+
+/** 某個時間點市場的階段（模擬行情一律照上市股票的時間）。 */
+function phaseAt(ts: Micros): MarketPhase {
+  const { day, microsOfDay } = localParts(ts, 'SIM');
+  if (!isSimTradingDay(day)) return 'closed';
+  const minute = Math.floor(microsOfDay / (60 * MICROS_PER_SECOND));
+  if (minute < 8 * 60) return 'closed';
+  if (minute < 8 * 60 + 30) return 'preopen';
+  if (minute < 9 * 60) return 'openingAuction';
+  if (minute < 13 * 60 + 25) return 'continuous';
+  if (minute < 13 * 60 + 30) return 'closingAuction';
+  return 'closed';
+}
+
+export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void }): SimAdapter {
+  const { config, clock, emit } = options;
+  const market = createMarket(config);
+  const subscriptions = new Map<InstrumentId, Subscription>();
+  const snapshotCache = new Map<InstrumentId, { day: TradingDay; iterator: Generator<SimEvent>; next: SimEvent | undefined; state: SnapshotState }>();
+  let lastNow = -Infinity;
+  let bytes = 0;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  const disconnectWindow = (day: TradingDay): [Micros, Micros] | undefined => {
+    if (!config.disconnect) return undefined;
+    const m = /^(\d{2}):(\d{2}):(\d{2})$/.exec(config.disconnect.at);
+    if (!m) throw new Error(`斷線的時間要寫成 HH:MM:SS：${config.disconnect.at}`);
+    const from = localToMicros('SIM', day, Number(m[1]), Number(m[2]), Number(m[3]));
+    return [from, from + config.disconnect.seconds * MICROS_PER_SECOND];
+  };
+  const isDropped = (ts: Micros) => {
+    const window = disconnectWindow(localParts(ts, 'SIM').day);
+    return window !== undefined && ts >= window[0] && ts < window[1];
+  };
+  const stateAt = (ts: Micros): SourceStatus['state'] => {
+    const window = disconnectWindow(localParts(ts, 'SIM').day);
+    if (!window || ts < window[0] || ts >= window[1]) return 'connected';
+    return ts < window[0] + MICROS_PER_SECOND ? 'down' : 'reconnecting';
+  };
+  const subscriptionCount = () => [...subscriptions.values()].reduce((n, s) => n + s.kinds.size, 0);
+  const status = (ts: Micros): SourceStatus => ({
+    type: 'sourceStatus', v: 0, source: 'sim', ts, venue: 'SIM', state: stateAt(ts), phase: phaseAt(ts),
+    usage: { subscriptions: subscriptionCount() },
+  });
+
+  /** (from, to] 之間狀態會變的時間點：每天的階段分界、斷線與重連。 */
+  function statusChanges(from: Micros, to: Micros): Micros[] {
+    const out: Micros[] = [];
+    let day = localParts(from, 'SIM').day;
+    const lastDay = localParts(to, 'SIM').day;
+    for (let guard = 0; day <= lastDay && guard < 400; guard++) {
+      const marks = [[0, 0], [8, 0], [8, 30], [9, 0], [13, 25], [13, 30]].map(([h, m]) => localToMicros('SIM', day, h!, m!));
+      const window = disconnectWindow(day);
+      if (window) marks.push(window[0], window[0] + MICROS_PER_SECOND, window[1]);
+      for (const ts of marks) if (ts > from && ts <= to) out.push(ts);
+      day = addDays(day, 1);
+    }
+    return out.sort((a, b) => a - b);
+  }
+
+  function ensureDay(sub: Subscription, day: TradingDay) {
+    if (sub.day === day) return;
+    sub.day = day;
+    sub.iterator = isSimTradingDay(day) ? market.dayEvents(sub.instrument, day) : undefined;
+    sub.next = sub.iterator?.next().value ?? undefined;
+    while (sub.next && sub.next.ts <= sub.skipThrough) sub.next = sub.iterator!.next().value ?? undefined;
+  }
+
+  function pump() {
+    const now = clock.now();
+    if (now < lastNow) {
+      // 手動的時鐘往回撥：重新開始，不推重複的資料。
+      for (const sub of subscriptions.values()) { sub.day = undefined; sub.skipThrough = now; }
+      lastNow = now;
+      return;
+    }
+    const out: MarketData[] = [];
+    if (lastNow === -Infinity) out.push(status(now));
+    else for (const ts of statusChanges(lastNow, now)) out.push(status(ts));
+    const day = localParts(now, 'SIM').day;
+    for (const id of [...subscriptions.keys()].sort()) {
+      const sub = subscriptions.get(id)!;
+      ensureDay(sub, day);
+      while (sub.next && sub.next.ts <= now) {
+        const event = sub.next;
+        sub.next = sub.iterator!.next().value ?? undefined;
+        if (sub.kinds.has(event.type) && !isDropped(event.ts)) out.push(event);
+      }
+    }
+    lastNow = now;
+    out.sort((a, b) => a.ts - b.ts);
+    for (const data of out) emit(data);
+  }
+
+  function snapshotOf(inst: SimInstrument, now: Micros): Snapshot | undefined {
+    let day = localParts(now, 'SIM').day;
+    let until = now;
+    if (!isSimTradingDay(day) || day < FIRST_DAY) {
+      // 非交易日：上一個交易日收盤後的快照。
+      do day = addDays(day, -1); while (!isSimTradingDay(day) && day >= FIRST_DAY);
+      if (day < FIRST_DAY) return undefined;
+      until = localToMicros('SIM', day, 23, 59, 59);
+    }
+    let cache = snapshotCache.get(inst.id);
+    if (!cache || cache.day !== day || cache.state.ts > until) {
+      const iterator = market.dayEvents(inst, day, { books: false });
+      cache = { day, iterator, next: iterator.next().value ?? undefined, state: emptyState(localToMicros('SIM', day, 8, 0)) };
+      snapshotCache.set(inst.id, cache);
+    }
+    while (cache.next && cache.next.ts <= until) {
+      if (cache.next.type === 'trade') applyTrade(cache.state, cache.next);
+      cache.next = cache.iterator.next().value ?? undefined;
+    }
+    return toSnapshot(market, inst, market.plan(inst, day), cache.state);
+  }
+
+  const counted = <T>(value: T): AdapterResult<T> => {
+    bytes += JSON.stringify(value).length;
+    return { ok: true, value };
+  };
+
+  function historyBars(request: HistoryBarRequest): AdapterResult<Bar[]> {
+    if (config.historyResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+    if (config.historyResult === 'empty') return { ok: true, value: [] };
+    const inst = market.find(request.instrument);
+    if (!inst) return err('unknownInstrument', `沒有這檔：${request.instrument}`);
+    if (request.interval !== '1m' && request.interval !== '1d') return err('notSupported', `模擬行情的歷史 K 只有 1m 與 1d：${request.interval}`);
+    if (!isTradingDayText(request.start) || !isTradingDayText(request.end) || request.end < request.start) return err('invalidRequest', '日期要寫成 YYYY-MM-DD，而且 start 不晚於 end');
+    if (daysBetween(request.start, request.end) >= HISTORY_MAX_DAYS) return err('rangeTooLong', `一次最多 ${HISTORY_MAX_DAYS} 天`);
+    const now = clock.now();
+    const today = localParts(now, 'SIM').day;
+    const bars: Bar[] = [];
+    for (let day = request.start < FIRST_DAY ? FIRST_DAY : request.start; day <= request.end && day <= today; day = addDays(day, 1)) {
+      if (!isSimTradingDay(day)) continue;
+      if (request.interval === '1m') {
+        for (const bar of market.minuteBars(inst, day)) if (day < today || (bar.ts <= now && bar.start + 60 * MICROS_PER_SECOND <= now)) bars.push({ ...bar, source: 'sim' });
+      } else if (day < today || now >= market.closeAt(market.plan(inst, day))) {
+        const bar = dayBar(market, inst, day);
+        if (bar) bars.push(bar);
+      }
+    }
+    return counted(bars);
+  }
+
+  return {
+    source: 'sim',
+    clock,
+    market,
+    pump,
+    start() {
+      if (clock.kind === 'manual' || timer) return;
+      timer = setInterval(pump, 50);
+      timer.unref?.();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = undefined;
+    },
+    subscribe(instrument, kind) {
+      const inst = market.find(instrument);
+      if (!inst) return err('unknownInstrument', `沒有這檔：${instrument}`);
+      const sub = subscriptions.get(instrument);
+      if (sub?.kinds.has(kind)) return { ok: true, value: undefined };
+      if (subscriptionCount() >= config.subscriptionLimit) return err('quotaExceeded', `模擬的訂閱上限是 ${config.subscriptionLimit}`);
+      const now = clock.now();
+      if (sub) sub.kinds.add(kind);
+      else subscriptions.set(instrument, { instrument: inst, kinds: new Set([kind]), skipThrough: Math.max(now, lastNow), day: undefined, iterator: undefined, next: undefined });
+      return { ok: true, value: undefined };
+    },
+    unsubscribe(instrument, kind) {
+      const sub = subscriptions.get(instrument);
+      if (!sub) return;
+      sub.kinds.delete(kind);
+      if (!sub.kinds.size) subscriptions.delete(instrument);
+    },
+    instruments() {
+      const now = clock.now();
+      let day = localParts(now, 'SIM').day;
+      while (!isSimTradingDay(day)) day = addDays(day, 1);
+      return counted(market.instrumentRecords(day, now));
+    },
+    snapshots(ids) {
+      if (config.snapshotResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+      if (config.snapshotResult === 'empty') return { ok: true, value: [] };
+      const now = clock.now();
+      const list: SimInstrument[] = [];
+      for (const id of ids ?? market.instruments.map((i) => i.id)) {
+        const inst = market.find(id);
+        if (!inst) return err('unknownInstrument', `沒有這檔：${id}`);
+        list.push(inst);
+      }
+      return counted(list.map((inst) => snapshotOf(inst, now)).filter((s): s is Snapshot => s !== undefined));
+    },
+    historyBars,
+    usage(): AdapterResult<SourceUsage> {
+      return { ok: true, value: { connections: 1, bytes, limitBytes: LIMIT_BYTES, remainingBytes: Math.max(0, LIMIT_BYTES - bytes) } };
+    },
+  };
+}
