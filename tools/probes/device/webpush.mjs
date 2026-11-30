@@ -38,17 +38,20 @@ export function vapidAuthorization({ endpoint, keys, sub, nowSeconds = Math.floo
   return `vapid t=${header}.${payload}.${b64url(signature)}, k=${b64url(keys.publicKey)}`;
 }
 
+const MAX_PLAINTEXT = 4096 - 86 - 1 - 16;
+
 const hmac = (key, data) => createHmac('sha256', key).update(data).digest();
 
 /**
  * 照 RFC 8291 加密一則推播的內容，回傳整個要送出的 body（aes128gcm 的檔頭加一個記錄）。
  * uaPublic、authSecret 來自瀏覽器的訂閱（keys.p256dh、keys.auth）。salt 與伺服器這次用的 ECDH 私鑰可以指定（測試用 RFC 的例子），
- * 沒指定就隨機產生。內容加上結尾的 0x02 之後要放得進一個 4096 位元組的記錄。
+ * 沒指定就隨機產生。整個 body 不超過 4096 位元組（推播服務保證收的大小，RFC 8030 第 7.2 節）：
+ * 檔頭 86（salt 16、記錄大小 4、金鑰長度 1、公鑰 65）＋內容＋結尾的 0x02＋驗證碼 16，所以內容最多 3993 位元組。
  */
 export function encryptPayload({ plaintext, uaPublic, authSecret, salt = randomBytes(16), asPrivate }) {
   const content = Buffer.from(plaintext);
   const recordSize = 4096;
-  if (content.length + 1 + 16 > recordSize) throw new Error('推播的內容太長');
+  if (content.length > MAX_PLAINTEXT) throw new Error('推播的內容太長');
   if (uaPublic.length !== 65 || uaPublic[0] !== 4) throw new Error('p256dh 不是 65 個位元組的 P-256 公鑰');
   if (authSecret.length !== 16) throw new Error('auth 不是 16 個位元組');
   if (salt.length !== 16) throw new Error('salt 不是 16 個位元組');

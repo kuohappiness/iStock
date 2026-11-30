@@ -59,7 +59,9 @@ describe('網頁推播的加密與簽名', () => {
     const ok = { plaintext: 'x', uaPublic: b(RFC.uaPublic), authSecret: Buffer.alloc(16) };
     assert.throws(() => encryptPayload({ ...ok, authSecret: Buffer.alloc(15) }), /auth/);
     assert.throws(() => encryptPayload({ ...ok, uaPublic: Buffer.alloc(65) }), /p256dh/);
-    assert.throws(() => encryptPayload({ ...ok, plaintext: 'x'.repeat(4080) }), /太長/);
+    // 整個 body 不超過推播服務保證收的 4096 位元組：檔頭 86 + 內容 + 結尾 1 + 驗證碼 16，內容最多 3993。
+    assert.equal(encryptPayload({ ...ok, plaintext: 'x'.repeat(3993) }).length, 4096);
+    assert.throws(() => encryptPayload({ ...ok, plaintext: 'x'.repeat(3994) }), /太長/);
   });
 
   test('VAPID：公鑰是 65 個位元組，JWT 用那把公鑰驗得過，aud 是推播服務的來源、exp 在 24 小時內', () => {
