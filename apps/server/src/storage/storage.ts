@@ -177,6 +177,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   let inflight: Promise<void> | undefined;
   const droppedListeners = new Set<(gaps: GapRecord[]) => void>();
 
+  /** 補好的缺口：跟著下一批 K 棒送（補上的 K 棒在這一批或之前的批），在同一個交易裡、K 棒之後寫。 */
+  let resolves: GapRecord[] = [];
   /** 丟掉、還沒送去記的缺口：每條資料流合成一段（佇列一直滿時，不會每丟一次就多一列缺口）。 */
   const droppedGaps = new Map<string, GapRecord>();
   let droppedSinceLog = 0;
@@ -200,11 +202,13 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   const sendBatch = (): Promise<void> => {
     if (inflight) return inflight;
     postDroppedGaps();
-    if (!queue.length) return Promise.resolve();
+    if (!queue.length && !resolves.length) return Promise.resolve();
     const rows = queue;
+    const resolved = resolves;
     queue = [];
+    resolves = [];
     writing = rows.length;
-    inflight = request<number>({ type: 'bars', rows }).then(
+    inflight = request<number>({ type: 'bars', rows, resolves: resolved, now: systemNow() }).then(
       () => { written += rows.length; },
       (error: unknown) => { options.log?.error('storage.write-failed', error, { rows: rows.length }); },
     ).finally(() => { writing = 0; inflight = undefined; });
@@ -264,12 +268,11 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
       recordGaps(gaps);
     },
     resolveGaps(gaps) {
-      if (!gaps.length) return;
-      postDroppedGaps();
-      request<number>({ type: 'resolve-gaps', gaps: [...gaps], now: systemNow() }).catch((error: unknown) => options.log?.error('storage.gap-failed', error));
+      if (closed) return;
+      resolves.push(...gaps);
     },
     async flush() {
-      while (queue.length || inflight || droppedGaps.size) await sendBatch();
+      while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
     },
     watermarks: () => request({ type: 'watermarks' }),
     openGaps: () => request({ type: 'open-gaps' }),
@@ -296,7 +299,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     async close() {
       if (closed) return;
       clearInterval(timer);
-      while (queue.length || inflight || droppedGaps.size) await sendBatch();
+      while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
       const done = request<void>({ type: 'close' });
       closed = true;
       await done;

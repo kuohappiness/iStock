@@ -134,6 +134,32 @@ test('3-9 佇列超過上限：缺口先記進資料庫，之後從來源補回'
   await h.stop();
 });
 
+test('3-9 「缺口補好了」和補上的 K 棒在同一個交易寫：K 棒還沒寫就被強制結束，缺口還開著，重開後照樣補', async (t) => {
+  const dir = tempDir(t);
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000 });
+  const gap = { instrument: ID, interval: '1m', tradingDay: DAY, from: minuteBar(0).start, to: minuteBar(3).start, reason: 'handoff' as const };
+  storage.recordGaps([gap]);
+  await storage.flush();
+  // 補上的 K 棒排著（每批的間隔設很長，還沒送去寫），接著記補好。
+  storage.enqueueBars(rows(0, 4));
+  storage.resolveGaps([gap]);
+  // 給背景執行緒時間：補好的紀錄要是先送去了，這段時間裡就會寫進去。
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await storage.kill();
+
+  const again = await openTestStorage({ dir });
+  assert.deepEqual(
+    { open: (await again.openGaps()).map((g) => [g.from, g.to]), bars: (await again.readBars(query)).bars.length },
+    { open: [[gap.from, gap.to]], bars: 0 },
+    '兩個都沒寫：缺口還開著',
+  );
+  again.enqueueBars(rows(0, 4));
+  again.resolveGaps([gap]);
+  await again.flush();
+  assert.deepEqual(await again.openGaps(), []);
+  assert.equal((await again.readBars(query)).bars.length, 4);
+});
+
 test('3-9 缺口還沒記進資料庫之前強制結束：重開後從水位補回來', async (t) => {
   const dir = tempDir(t);
   const writer = gate();

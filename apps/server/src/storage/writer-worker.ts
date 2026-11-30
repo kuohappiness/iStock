@@ -1,6 +1,7 @@
 // 寫入的背景執行緒（docs/tasks/skeleton.md 3a 第 6 點）：開 market.sqlite 與 userdata.sqlite 的讀寫連線，主執行緒送來的訊息照順序一個一個做。
 // - K 棒由主執行緒成批送來（💡 每 1 秒一批），一批在同一個交易裡寫，水位跟著寫。
 // - 缺口（寫入的佇列滿了丟掉的那一段）比之後的 K 棒先送來，照順序先記進資料庫。
+// - 「缺口補好了」跟著補上的 K 棒那一批送來，在同一個交易裡、K 棒之後寫：中間被強制結束時兩個都沒寫，重開之後還會再補。
 // - 💡 每分鐘對兩個檔做一次被動的回收（wal_checkpoint(PASSIVE)）。
 // - 備份用 SQLite 的備份功能，一邊備份一邊照樣寫（備份分很多步做，中間會讓出這個執行緒）。
 // - 測試用的關卡（gate）：關著的時候停在下一個訊息之前，不處理任何訊息（測「缺口還沒記進資料庫就被強制結束」）。
@@ -51,9 +52,8 @@ const backups = new Set<Promise<unknown>>();
 
 function handle(message: WriterRequest): unknown {
   switch (message.type) {
-    case 'bars': writer.writeBars(message.rows); return message.rows.length;
+    case 'bars': writer.writeBars(message.rows, message.resolves, message.now); return message.rows.length;
     case 'gaps': writer.recordGaps(message.gaps, message.now); return message.gaps.length;
-    case 'resolve-gaps': writer.resolveGaps(message.gaps, message.now); return message.gaps.length;
     case 'watermarks': return readWatermarks(market);
     case 'open-gaps': return openGaps(market);
     case 'checkpoint': {

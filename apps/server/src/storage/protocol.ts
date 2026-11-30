@@ -13,9 +13,9 @@ export interface WriterInit {
 type Which = 'market' | 'userdata';
 
 export type WriterRequest = { id: number } & (
-  | { type: 'bars'; rows: BarRow[] }
+  /** 一批 K 棒；resolves 是這一批（含之前的）寫進去之後才算補好的缺口：和 K 棒在同一個交易裡、K 棒之後寫。 */
+  | { type: 'bars'; rows: BarRow[]; resolves: GapRecord[]; now: Micros }
   | { type: 'gaps'; gaps: GapRecord[]; now: Micros }
-  | { type: 'resolve-gaps'; gaps: GapRecord[]; now: Micros }
   | { type: 'watermarks' }
   | { type: 'open-gaps' }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }

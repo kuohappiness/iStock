@@ -94,10 +94,9 @@ export function initMarket(db: DatabaseSync): void {
 }
 
 export interface MarketWriter {
-  /** 一批 K 棒與水位在同一個交易裡寫。 */
-  writeBars(rows: readonly BarRow[]): void;
+  /** 一批 K 棒與水位在同一個交易裡寫；resolves（補好的缺口）在同一個交易裡、K 棒之後寫。 */
+  writeBars(rows: readonly BarRow[], resolves?: readonly GapRecord[], now?: Micros): void;
   recordGaps(gaps: readonly GapRecord[], now: Micros): void;
-  resolveGaps(gaps: readonly GapRecord[], now: Micros): void;
 }
 
 export function marketWriter(db: DatabaseSync): MarketWriter {
@@ -120,7 +119,7 @@ export function marketWriter(db: DatabaseSync): MarketWriter {
   const resolve = db.prepare(`UPDATE gap SET resolved_at = ? WHERE resolved_at IS NULL AND instrument = ? AND interval = ? AND trading_day = ?
     AND from_start >= ? AND to_start <= ?`);
   return {
-    writeBars(rows) {
+    writeBars(rows, resolves = [], now = 0) {
       inTransaction(db, () => {
         for (const { table, bar: b } of rows) {
           if (!b.final) continue;
@@ -131,13 +130,11 @@ export function marketWriter(db: DatabaseSync): MarketWriter {
             live.run(b.instrument, b.interval, b.start, b.tradingDay, b.ts, b.open, b.high, b.low, b.close, b.volume, b.turnover ?? null, b.incomplete ? 1 : 0);
           }
         }
+        for (const g of resolves) resolve.run(now, g.instrument, g.interval, g.tradingDay, g.from, g.to);
       });
     },
     recordGaps(gaps, now) {
       inTransaction(db, () => { for (const g of gaps) gap.run(g.instrument, g.interval, g.tradingDay, g.from, g.to, g.reason, now); });
-    },
-    resolveGaps(gaps, now) {
-      inTransaction(db, () => { for (const g of gaps) resolve.run(now, g.instrument, g.interval, g.tradingDay, g.from, g.to); });
     },
   };
 }
