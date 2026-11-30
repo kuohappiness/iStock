@@ -318,10 +318,17 @@ function makeRepo({ words = [j('王小', '明')] } = {}) {
   ok(['config', 'user.name', 'Test']);
   ok(['config', 'user.email', j('noreply', '@', 'anthropic.com')]);
   ok(['remote', 'add', 'origin', remote]);
-  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
     mkdirSync(join(work, path, '..'), { recursive: true });
     cpSync(join(REPO, path), join(work, path));
   }
+  // pre-commit 也查狀態板：給一份沒有入口、三節都空的 roadmap。
+  mkdirSync(join(work, 'docs'));
+  writeFileSync(join(work, 'docs', 'roadmap.md'), [
+    '# 開發現況', '', '## 現在在哪裡', '', '| 工作 | 狀態 | 下一步 | 等誰 | 入口 |', '|---|---|---|---|---|', '',
+    '## 等觸發點', '', '| 工作 | 觸發點 | 入口 |', '|---|---|---|', '',
+    '## 已完成', '', '最新的在最上面，由 `node tools/status-board.mjs` 產生。', '', '| 日期 | 工作 |', '|---|---|', '',
+  ].join('\n'));
   for (const hook of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit']) chmodSync(join(work, '.githooks', hook), 0o755);
   writeFileSync(join(work, '.gitignore'), '.local/\n');
   ok(['add', '.']);

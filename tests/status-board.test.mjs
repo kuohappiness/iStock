@@ -1,0 +1,166 @@
+// tools/status-board.mjs 的測試（docs/tasks/skeleton.md 第 0 段的 0-4）：狀態行進對的一節、相對連結改成從 roadmap 出發、
+// 〈已完成〉的日期第一次產生後沿用；狀態行和 roadmap 對不上時 --check 失敗，pre-commit 與 CI 都擋；現在的 repo 通過。
+// 前兩個測試照模板來源（Essence 的 tools/tests/project-starter-growth.test.ts）改寫成 JavaScript。
+// 執行：node --test tests/*.test.mjs
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { main } from '../tools/status-board.mjs';
+
+const REPO = fileURLToPath(new URL('..', import.meta.url));
+const TOOL = join(REPO, 'tools', 'status-board.mjs');
+const temps = [];
+after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+
+/** 暫存的 git repo；put 寫檔，commit 時用固定的日期。 */
+function repo() {
+  const root = mkdtempSync(join(tmpdir(), 'status-board-'));
+  temps.push(root);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, '.gitconfig-test'), GIT_CONFIG_NOSYSTEM: '1' };
+  for (const key of Object.keys(env)) if (key.toUpperCase().startsWith('GIT_') && !['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'].includes(key)) delete env[key];
+  const git = (args, date) => execFileSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', ...args], {
+    cwd: root, encoding: 'utf8', env: date ? { ...env, GIT_AUTHOR_DATE: `${date}T12:00:00Z`, GIT_COMMITTER_DATE: `${date}T12:00:00Z` } : env,
+  });
+  git(['init', '-q', '-b', 'main']);
+  const put = (path, text) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const commit = (paths, date) => {
+    git(['add', '--', ...paths]);
+    git(['commit', '-q', '-m', 'x'], date);
+  };
+  const tool = (...args) => spawnSync(process.execPath, [TOOL, ...args], { cwd: root, env, encoding: 'utf8' });
+  return { root, env, git, put, commit, tool };
+}
+
+const ROADMAP = [
+  '# 開發現況', '', '開工只讀〈現在在哪裡〉。', '',
+  '## 現在在哪裡', '', '| 工作 | 狀態 | 下一步 | 等誰 | 入口 |', '|---|---|---|---|---|', '',
+  '## 等觸發點', '', '| 工作 | 觸發點 | 入口 |', '|---|---|---|', '',
+  '## 已完成', '', '最新的在最上面，由 `node tools/status-board.mjs` 產生。', '', '| 日期 | 工作 |', '|---|---|', '',
+  '## 更早的已完成', '', '手寫的舊列，工具不動。', '',
+].join('\n');
+const EXPECTED_TOP = [
+  '# 開發現況', '', '開工只讀〈現在在哪裡〉。', '',
+  '## 現在在哪裡', '', '| 工作 | 狀態 | 下一步 | 等誰 | 入口 |', '|---|---|---|---|---|', '| 登入畫面 | 實作中 | 寫測試 | AI | [入口](tasks/a-login.md) |', '',
+  '## 等觸發點', '', '| 工作 | 觸發點 | 入口 |', '|---|---|---|', '| 匯出 | 有人要匯出時 | [入口](tasks/b-export.md) |', '',
+  '## 已完成', '', '最新的在最上面，由 `node tools/status-board.mjs` 產生。', '', '| 日期 | 工作 |', '|---|---|',
+];
+const EXPECTED_BOTTOM = ['', '## 更早的已完成', '', '手寫的舊列，工具不動。', ''];
+const SETUP_ROW = '| 2026-01-10 | **初始設定**：三步設定做完（已合併，[入口](tasks/c-setup.md)） |';
+
+test('三種狀態各進對的一節，相對連結改成從 roadmap 出發；〈已完成〉的日期第一次產生後沿用，跨日 commit、淺層 clone 都不變；--check 對不上時失敗', (t) => {
+  const { root, put, commit, tool } = repo();
+  const errors = t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'log', () => {});
+  const roadmap = () => readFileSync(join(root, 'docs/roadmap.md'), 'utf8');
+  put('docs/roadmap.md', ROADMAP);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n\n來自：x\n');
+  put('docs/tasks/b-export.md', '# 匯出\n\n狀態：等觸發點｜下一步：有人要匯出時｜等誰：—\n');
+  put('docs/tasks/c-setup.md', '# 初始設定\n\n狀態：已合併｜完成：三步設定做完｜等誰：—\n');
+  put('docs/plans/d-pricing.md', '# 價格方案\n\n狀態：討論中｜下一步：比較三種方案，見 [草稿](d-pricing-draft.md#比較)｜等誰：使用者\n');
+  put('docs/tasks/README.md', '# 任務\n\n沒有狀態行也不算。\n');
+
+  assert.equal(main(['--check'], root, '2026-01-10'), 1, '還沒跑工具，--check 要失敗');
+  assert.match(String(errors.mock.calls.at(-1)?.arguments[0]), /對不上：跑 node tools\/status-board\.mjs/);
+  assert.equal(roadmap(), ROADMAP, '--check 不寫檔');
+  assert.equal(main([], root, '2026-01-10'), 0);
+  assert.equal(roadmap(), [
+    ...EXPECTED_TOP.slice(0, 8), '| 價格方案 | 討論中 | 比較三種方案，見 [草稿](plans/d-pricing-draft.md#比較) | 使用者 | [入口](plans/d-pricing.md) |',
+    '| 登入畫面 | 實作中 | 寫測試 | AI | [入口](tasks/a-login.md) |', '',
+    ...EXPECTED_TOP.slice(10), SETUP_ROW, ...EXPECTED_BOTTOM,
+  ].join('\n'));
+  commit(['docs'], '2026-01-10');
+
+  // 跨日結案：1 月 20 日改狀態、重產，1 月 21 日才 commit，1 月 22 日再檢查。
+  put('docs/plans/d-pricing.md', '# 價格方案\n\n狀態：已結案 → [D-002](../decisions/D-002.md)｜完成：談成決定，見 [D-002](../decisions/D-002.md)｜等誰：—\n');
+  assert.equal(main(['--check'], root, '2026-01-20'), 1, '狀態改了還沒重產，--check 要失敗');
+  assert.equal(main([], root, '2026-01-20'), 0);
+  const expected = [
+    ...EXPECTED_TOP,
+    '| 2026-01-20 | **價格方案**：談成決定，見 [D-002](decisions/D-002.md)（已結案 → [D-002](decisions/D-002.md)，[入口](plans/d-pricing.md)） |',
+    SETUP_ROW, ...EXPECTED_BOTTOM,
+  ].join('\n');
+  assert.equal(roadmap(), expected, '舊的一列沿用 1 月 10 日，新結案的用產生那天');
+  commit(['docs'], '2026-01-21');
+  assert.equal(main(['--check'], root, '2026-01-22'), 0, 'commit 之後、隔天再檢查都通過');
+  assert.equal(main([], root, '2026-01-22'), 0);
+  assert.equal(roadmap(), expected, '重跑不再改');
+
+  // 淺層 clone（actions/checkout 預設深度 1）也通過，因為日期不從 git 歷史來。
+  const shallow = join(root, 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', pathToFileURL(root).href, shallow], { stdio: 'ignore' });
+  const cloned = spawnSync(process.execPath, [TOOL, '--check'], { cwd: shallow, encoding: 'utf8' });
+  assert.equal(cloned.status, 0, cloned.stderr);
+  assert.equal(tool('--check').status, 0, '從命令列跑也通過');
+});
+
+test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
+  const { root, put, tool } = repo();
+  put('docs/roadmap.md', ROADMAP);
+  const cases = [
+    ['# 甲\n\n狀態：實作中｜下一步：寫｜等誰：AI｜多一欄\n', /剛好三欄/],
+    ['# 甲\n\n狀態：快好了｜下一步：寫｜等誰：AI\n', /狀態值「快好了」不認得/],
+    ['# 甲\n\n狀態：進行中｜下一步：寫｜等誰：AI\n', /狀態值「進行中」不認得/],
+    ['# 甲\n\n狀態：💡 草案｜下一步：寫｜等誰：AI\n', /狀態值「💡 草案」不認得/],
+    ['# 甲\n\n狀態：已合併｜下一步：寫｜等誰：—\n', /結束的第二欄寫「完成：/],
+    ['# 甲\n\n狀態：實作中｜下一步：｜等誰：AI\n', /「下一步」不能空/],
+    ['# 甲\n\n狀態：等觸發點｜下一步：有人要時｜等誰：AI\n', /等觸發點的「等誰」寫「—」/],
+    ['# 甲\n\n狀態：暫停｜下一步：寫｜等誰：AI\n', /狀態值「暫停」不認得/],
+    ['# 甲\n\n沒有狀態行\n', /標題下第一個非空行要是狀態行/],
+    ['沒有標題\n', /一級標題/],
+  ];
+  for (const [text, expected] of cases) {
+    put('docs/tasks/bad.md', text);
+    const result = tool();
+    assert.equal(result.status, 1, text);
+    assert.match(result.stderr, new RegExp(`docs/tasks/bad\\.md：.*${expected.source}`), text);
+  }
+  assert.equal(readFileSync(join(root, 'docs/roadmap.md'), 'utf8'), ROADMAP);
+  put('docs/roadmap.md', '# 開發現況\n\n## 現在在哪裡\n\n## 已完成\n');
+  put('docs/tasks/bad.md', '# 甲\n\n狀態：實作中｜下一步：寫｜等誰：AI\n');
+  const missing = tool();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /少了 〈等觸發點〉/);
+});
+
+test('pre-commit 擋下：改了入口的狀態行、沒重跑工具；重跑之後放行', { skip: process.platform === 'win32' }, () => {
+  const { root, env, git, put } = repo();
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit']) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    cpSync(join(REPO, path), join(root, path));
+  }
+  put('docs/roadmap.md', ROADMAP);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n');
+  const commit = () => spawnSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', '-c', 'core.hooksPath=.githooks', 'commit', '-q', '-m', 'x'], {
+    cwd: root, encoding: 'utf8', env: { ...env, CLAUDE_CODE_REMOTE: '' },
+  });
+  git(['add', '--', '.']);
+  const blocked = commit();
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /狀態板和入口的狀態行對不上/);
+  assert.equal(main([], root, '2026-01-10'), 0);
+  git(['add', '--', 'docs/roadmap.md']);
+  // 清單是空的也要有（commit 時缺清單就擋）：用工作樹裡的檔，就是使用者電腦上的情況。
+  put('.local/private-words.txt', '# 測試用的空清單\n');
+  const passed = commit();
+  assert.equal(passed.status, 0, passed.stderr);
+});
+
+test('CI 跑 --check，每個 job 都在 gate 的 needs 裡', () => {
+  const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
+  assert.match(workflow, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
+  const jobs = [...workflow.split(/^jobs:\n/m)[1].matchAll(/^ {2}([\w-]+):$/gm)].map((match) => match[1]);
+  const needs = /^ {4}needs: \[(.+)\]$/m.exec(workflow)?.[1].split(',').map((name) => name.trim());
+  assert.deepEqual(needs, jobs.filter((job) => job !== 'gate'));
+});
+
+test('現在的 repo 通過 --check', () => {
+  const result = spawnSync(process.execPath, [TOOL, '--check'], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});

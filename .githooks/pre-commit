@@ -1,4 +1,6 @@
 #!/bin/sh
-# 提交前的檢查：資訊外流（金鑰、個資、私人字詞、不能進 repo 的檔）、還沒填的空格、連到不存在的檔、git hook 的執行權限
-# （docs/agents/quality.md〈檢查指令〉、docs/decisions/D-002.md）。沒通過就修到通過，不用 --no-verify 跳過。
+# 提交前的檢查：資訊外流（金鑰、個資、私人字詞、不能進 repo 的檔）、還沒填的空格、連到不存在的檔、git hook 的執行權限、
+# 鎖檔和裝好的套件、狀態板和入口的狀態行（docs/agents/quality.md〈檢查指令〉、docs/decisions/D-002.md）。
+# 沒通過就修到通過，不用 --no-verify 跳過。
+node tools/status-board.mjs --check || exit 1
 exec node tools/check.mjs --staged

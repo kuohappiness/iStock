@@ -27,6 +27,7 @@ jobs:
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: node tools/check.mjs
+      - run: node tools/status-board.mjs --check
       - run: node --test tests/*.test.mjs
         env:
           CI: 'true'
