@@ -1,0 +1,77 @@
+// 全市場快照（docs/tasks/skeleton.md 3a 第 4 點）：即時的成交與五檔怎麼更新快照、刷新回來的舊資料不蓋掉即時的、推給裝置每秒最多 4 次。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Book, InstrumentDay, Snapshot, Trade } from '@istock/sdk';
+import { createSnapshotStore } from '../src/core/snapshots.ts';
+import type { Scheduler } from '../src/core/scheduler.ts';
+import { at, DAY, startHarness, tempDir } from './harness.ts';
+
+const ID = 'SIM:T1';
+const day: InstrumentDay = { type: 'instrumentDay', v: 0, instrument: ID, source: 'test', ts: 0, tradingDay: DAY, referencePrice: 10000 };
+const trade = (ts: number, price: number, size: number, cumVolume: number): Trade => ({ type: 'trade', v: 0, instrument: ID, source: 'test', ts, price, size, side: 'unknown', cumVolume });
+const book = (ts: number, bid: number, ask: number): Book => ({ type: 'book', v: 0, instrument: ID, source: 'test', ts, bids: [{ price: bid, size: 5000 }], asks: [{ price: ask, size: 3000 }] });
+
+/** 快照的倉庫；刷新時來源回 refreshed（經過一個什麼都放行的排程器）。 */
+function store(refreshed: Snapshot[] = []) {
+  const scheduler = {
+    lastSnapshotRefresh: undefined,
+    async markSnapshotRefresh() {},
+    async request(request: { run(): Promise<{ ok: true; value: unknown } | { ok: false }> }) { return request.run(); },
+  } as unknown as Scheduler;
+  const s = createSnapshotStore({
+    source: 'test', venue: 'SIM', scheduler, publish() {}, onVersion() {},
+    adapter: { snapshots: async () => ({ ok: true, value: refreshed }) },
+  });
+  s.reset(DAY, [day]);
+  s.setInstruments([ID]);
+  return s;
+}
+
+test('3a-4 五檔比成交早到、時間比較晚：之後到的成交照樣算進快照（成交與五檔各比各的時間）', () => {
+  const s = store();
+  s.applyTrade(trade(at('10:00:00'), 10000, 1000, 1000));
+  s.applyBook(book(at('10:00:00') + 30_000, 9990, 10010));
+  s.applyTrade(trade(at('10:00:00') + 10_000, 10500, 2000, 3000));
+  const snap = s.get(ID)!;
+  assert.deepEqual(
+    { last: snap.last, volume: snap.volume, high: snap.high, bid: snap.bidPrice, ask: snap.askPrice, ts: snap.ts },
+    { last: 10500, volume: 3000, high: 10500, bid: 9990, ask: 10010, ts: at('10:00:00') + 30_000 },
+  );
+  // 比上一筆成交還早的成交不用（晚到的舊成交不會把價格改回去）。
+  s.applyTrade(trade(at('10:00:00') + 5_000, 9000, 1, 1001));
+  assert.equal(s.get(ID)!.last, 10500);
+});
+
+test('3a-4 刷新回來的快照比即時的舊：不用，即時的價格不會被蓋回舊的', async () => {
+  const old: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000, last: 9000, volume: 500 };
+  const s = store([old]);
+  s.applyTrade(trade(at('10:00:05'), 10100, 1000, 1000));
+  assert.equal(await s.refresh(at('10:00:06')), 0);
+  assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10100, volume: 1000 });
+  // 比即時的新的照樣用。
+  const fresh = store([{ ...old, ts: at('10:00:10'), last: 10200, volume: 4000 }]);
+  fresh.applyTrade(trade(at('10:00:05'), 10100, 1000, 1000));
+  assert.equal(await fresh.refresh(at('10:00:11')), 1);
+  assert.deepEqual({ last: fresh.get(ID)!.last, volume: fresh.get(ID)!.volume }, { last: 10200, volume: 4000 });
+});
+
+test('3a-4 一檔的快照推給裝置每秒最多 4 次：2 秒裡來了 200 筆成交，快照最多推 9 次', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
+  const id = h.sim.market.instruments[0]!.id;
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('09:00:00'), 1_000_000);
+  const device = h.core.bus.attach();
+  device.subscribe(`snapshot|${id}|regular`);
+  device.take();
+  const price = h.core.snapshots.get(id)!.referencePrice;
+  // 每 10 毫秒一筆（像轉接器推來的），共 2 秒；裝置每 10 毫秒就來拿（裝置的佇列裡同一檔的快照只留最新的一份）。
+  let pushed = 0;
+  for (let i = 0; i < 200; i++) {
+    await h.advance(h.clock.now() + 10_000, 10_000);
+    h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: h.clock.now(), price: price + (i % 5), size: 1000, side: 'unknown' });
+    pushed += device.take().filter((item) => item.type === 'data' && item.data.type === 'snapshot').length;
+  }
+  assert.ok(pushed >= 4 && pushed <= 9, `快照推了 ${pushed} 次`);
+  await h.stop();
+});

@@ -3,6 +3,7 @@
 // - 全市場的那一份照官方的提醒少量查（〈永豐的使用限制〉）：開盤前、開盤後各一次，盤中最多 💡 每 30 分鐘一次，收盤後一次；
 //   每次照 500 檔一批，都經過查詢的排程（預算算出來更少就照預算）。刷新之後送一則「快照有新版」。
 // - 每一檔帶資料時間（ts）：刷新回來的比手上那一檔的資料舊就不用，晚到的快照不會把即時的價格蓋回舊的。
+//   成交與五檔各自比自己上一筆的時間（五檔比成交早到、時間比較晚時，之後到的成交照樣算進去）；快照的 ts 是兩者裡晚的。
 // - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
 // - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
 // - 兩次刷新至少隔 💡 20 分鐘（行情時鐘；開盤前 08:45 與開盤後 09:05 剛好隔 20 分鐘）。上一次刷新的時間存在查詢的帳上，
@@ -66,6 +67,9 @@ export interface SnapshotStore {
 
 export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStore {
   const snapshots = new Map<InstrumentId, Snapshot>();
+  /** 每一檔最後一筆即時成交、五檔的時間（快照只有一個 ts）。 */
+  const tradeTs = new Map<InstrumentId, Micros>();
+  const bookTs = new Map<InstrumentId, Micros>();
   const references = new Map<InstrumentId, number>();
   const dirty = new Set<InstrumentId>();
   let instruments: InstrumentId[] = [];
@@ -135,6 +139,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     reset(day, days) {
       tradingDay = day;
       snapshots.clear();
+      tradeTs.clear();
+      bookTs.clear();
       dirty.clear();
       references.clear();
       doneSlot = -Infinity;
@@ -146,9 +152,12 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     applyTrade(trade) {
       if (trade.trial || (trade.session ?? 'regular') !== 'regular') return;
       const current = base(trade.instrument, trade.ts);
-      if (!current || trade.ts < current.ts) return;
+      if (!current || trade.ts < (tradeTs.get(trade.instrument) ?? -Infinity)) return;
+      // 刷新回來的快照比這一筆新：這一筆已經算在裡面了。
+      if (current.source !== 'core' && trade.ts < current.ts) return;
+      tradeTs.set(trade.instrument, trade.ts);
       const next: Snapshot = {
-        ...current, source: 'core', ts: trade.ts, last: trade.price,
+        ...current, source: 'core', ts: Math.max(current.ts, trade.ts), last: trade.price,
         open: current.open ?? trade.price,
         high: Math.max(current.high ?? trade.price, trade.price),
         low: Math.min(current.low ?? trade.price, trade.price),
@@ -160,8 +169,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     applyBook(book) {
       if (book.trial || (book.session ?? 'regular') !== 'regular') return;
       const current = base(book.instrument, book.ts);
-      if (!current || book.ts < current.ts) return;
-      const next: Snapshot = { ...current, source: 'core', ts: book.ts };
+      if (!current || book.ts < (bookTs.get(book.instrument) ?? -Infinity)) return;
+      if (current.source !== 'core' && book.ts < current.ts) return;
+      bookTs.set(book.instrument, book.ts);
+      const next: Snapshot = { ...current, source: 'core', ts: Math.max(current.ts, book.ts) };
       delete next.bidPrice; delete next.bidSize; delete next.askPrice; delete next.askSize;
       const bid = book.bids[0];
       const ask = book.asks[0];
