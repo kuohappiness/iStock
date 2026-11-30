@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light;
+  --fg: #0f172a;
+  --muted: #475569;
+  --line: #cbd5e1;
+  --bg: #f8fafc;
+  --accent: #1d4ed8;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: max(12px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  font: 16px/1.5 -apple-system, system-ui, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+}
+h1 { font-size: 1.3rem; margin: 0 0 4px; }
+h2 { font-size: 1.05rem; margin: 0 0 6px; }
+section { border-top: 1px solid var(--line); padding: 14px 0; }
+.note { color: var(--muted); font-size: 0.9rem; margin: 0 0 8px; }
+.out { min-height: 1.5em; margin: 8px 0 0; white-space: pre-line; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+button {
+  font: inherit;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--accent);
+  touch-action: manipulation;
+}
+button:active { background: #dbeafe; }
+.tap { width: 100%; padding: 28px 0; font-size: 1.2rem; margin-top: 6px; }
+.dock { height: 420px; border: 1px solid var(--line); }
+/* iPad：面板放大到接近整個畫面，手感比較接近產品的滿版（第 2 段獨立查核 N9）。 */
+@media (min-width: 700px) { .dock { height: 70vh; } }
+.err { color: #b91c1c; }
+[hidden] { display: none !important; }
+.panel { padding: 12px; height: 100%; overflow: auto; }

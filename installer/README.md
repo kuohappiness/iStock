@@ -1,0 +1,85 @@
+# 安裝說明（第一版：Tailscale）
+
+狀態：骨架第 2 段寫的第一版，只有 Tailscale 的部分；實際照做過、改正之後才算數（第 2 段的實機關卡）。正式的安裝檔與安裝精靈在開放給別人之前做（[backlog〈待處理〉](../docs/backlog.md#待處理)）。
+
+iStock 的伺服器裝在自己的 Windows 電腦上，iPhone、iPad 經 Tailscale（一種只有自己的裝置進得來的私人網路）連回去。伺服器只聽這台電腦自己（`127.0.0.1`），由 Tailscale 的 `serve` 功能替它加上 HTTPS、只轉給私人網路裡的裝置；不對家裡的網路開任何埠，也不開到網際網路上（[D-004](../docs/decisions/D-004.md) 第 7 點）。
+
+每個人用自己的 Tailscale 帳號、裝在自己的電腦上（[D-003](../docs/decisions/D-003.md)）。免費方案限非商業使用。
+
+Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改版），照意思找；找不到時把畫面上看到的字回報，這份跟著改。
+
+**不要把這幾個指令的輸出貼給 AI、貼進文件或截圖**：`tailscale status`、`tailscale serve`（包括 `serve status`）、`tailscale funnel status`、`tailscale whois`、`tailscale cert`。它們會印出電腦名稱、私人網路的網址、登入的信箱。要 AI 幫忙確認時，用 repo 裡只印結構或只印成功與否的工具（`tools/probes/device/serve-shape.mjs`、`serve.mjs`），或用自己的話描述看到什麼。
+
+## 1. 伺服器那台電腦裝 Tailscale
+
+1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝，用自己的帳號登入。只認官方網域，網路上有假冒的下載站。
+2. 登入後，右下角的系統匣有 Tailscale 的圖示。
+
+**做完會看到**：系統匣的 Tailscale 圖示顯示已連線；瀏覽器開 Tailscale 的管理頁面（login.tailscale.com/admin），「Machines」列出這台電腦。
+
+## 2. 改名稱：電腦名稱與私人網路的網域都不能有個人資訊
+
+**為什麼**：之後開 HTTPS 時，Tailscale 會替這台電腦申請憑證，「電腦名稱.私人網路的網域」會**永久寫進公開的憑證紀錄**，任何人都查得到、刪不掉。電腦名稱常常是「某某的筆電」，所以一定要先改。
+
+1. 管理頁面的「Machines」→ 這台電腦右邊的「⋯」→「Edit machine name」：關掉「Auto-generate from OS hostname」，改成不含任何人名、公司、地點的名稱，例如 `istock-server`。
+2. 管理頁面的「DNS」→ 看「Tailnet name」（私人網路的網域，結尾是 `.ts.net`）。預設是 `tail` 加一串英數字，不含個人資訊；如果想換，用「Rename tailnet」選系統隨機產生的名稱。**開 HTTPS 之後就不要再換**：換了舊的網址會失效，舊名稱也已經寫進公開的憑證紀錄。
+
+**做完會看到**：「Machines」裡這台電腦的名稱是新的；電腦名稱與網域都沒有人名、信箱、公司或地點。
+
+## 3. 打開 MagicDNS 與 HTTPS
+
+1. 管理頁面的「DNS」→ 確認「MagicDNS」是開的（新帳號預設開）。
+2. 同一頁的「HTTPS Certificates」→「Enable HTTPS」。**做這步之前，第 2 步一定要先做完**。
+
+**做完會看到**：「DNS」頁面的 HTTPS 顯示已啟用。
+
+## 4. 存取規則：只准自己的裝置連到伺服器
+
+**為什麼**：預設的規則讓私人網路裡所有裝置互相連；之後如果邀請別人加入，他們就連得到伺服器。
+
+1. 管理頁面的「Access controls」（存取規則，一份 JSON 格式的設定）。
+2. 把原本「全部都准」的那條（`"src": ["*"]`、`"dst": ["*"]` 那種）換成下面這條：每個人只能連到自己的裝置。
+
+    ```json
+    "grants": [
+      { "src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"] }
+    ]
+    ```
+
+    舊格式的檔案用的是 `"acls"`，同樣的意思寫成 `{ "action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:self:*"] }`；兩種擇一，不要同時留著「全部都准」那條。
+3. 存檔。
+4. 不要把伺服器那台電腦「分享」（Machines → ⋯ → Share）給別人：Tailscale 的說明寫這條規則不擋經分享邀請進來的人。
+
+**做完會看到**：存檔成功、沒有錯誤；「Machines」裡伺服器那台電腦沒有標著已分享；iPhone 照樣連得到伺服器（第 7 步之後試）。
+
+## 5. 拿掉 Funnel 的權限
+
+**為什麼**：Funnel 會把電腦上的服務公開到整個網際網路，iStock 永遠不用它。拿掉權限後，就算有人在這台電腦上打錯指令也開不起來。
+
+1. 還在「Access controls」，找 `"nodeAttrs"` 那一段。
+2. 如果有一條裡面寫著 `"attr": ["funnel"]`（有時和別的屬性寫在同一個陣列裡），把 `"funnel"` 拿掉；整條只剩 `funnel` 的就整條刪掉。沒有這段就不用動。
+3. 存檔。
+
+**做完會看到**：存取規則裡找不到 `funnel` 這個字。你自己在伺服器那台電腦的命令提示字元跑 `tailscale funnel status`，顯示沒有任何服務經 Funnel 公開（輸出可能帶網址，自己看就好）。
+
+## 6. 伺服器那台電腦：無人值守模式、金鑰不過期
+
+1. 系統匣的 Tailscale 圖示按右鍵 →「Preferences」→「Run unattended」→ 確認「Yes」。這樣開機就連上、登出 Windows 也不斷。
+2. 管理頁面的「Machines」→ 這台電腦的「⋯」→「Disable key expiry」：不然大約半年後要重新登入，伺服器會突然連不到。
+
+**做完會看到**：系統匣的「Preferences」裡「Run unattended」打勾；「Machines」裡這台電腦標著「Expiry disabled」。
+
+## 7. iPhone、iPad 裝 Tailscale，打開 VPN On Demand
+
+1. App Store 裝 Tailscale，用**同一個**帳號登入，允許加入 VPN 設定。
+2. Tailscale App 裡點右上角自己的頭像 →「VPN On Demand」→ 打開，Wi-Fi 與行動網路都選「Always」（一直連著）。重開機、更新之後會自己連回。
+3. 同一台裝置同時只能有一個 VPN App 用 On Demand；有別的 VPN App 開著 On Demand 時要先關掉。
+
+**做完會看到**：iPhone 右上角（或控制中心）有 VPN 的標示；Tailscale App 的清單裡看得到伺服器那台電腦，點進去有它的完整網址（`名稱.私人網路的網域`）。
+
+## 8. 確認
+
+- 你自己在伺服器那台電腦跑 `tailscale serve status`：還沒有任何轉送（第 2 段的探針會用 `tools/probes/device/serve.mjs` 加一個 8443 埠的，用完拿掉）。
+- iPhone 關掉 Wi-Fi、只用行動網路時，Tailscale 照樣是連著的。
+
+之後的版本會加上：iStock 伺服器怎麼安裝成 Windows 服務、筆電「闔上蓋子時」改成不睡眠、券商行情金鑰的申請與權限核對、在主畫面 App 裡配對裝置。
