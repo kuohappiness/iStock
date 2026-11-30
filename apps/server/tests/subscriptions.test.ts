@@ -151,6 +151,39 @@ test('3-7 換一檔時先退訂、退訂有回應了才送新的訂閱（來源�
   assert.deepEqual(order, ['+SIM:A001|trade', '-SIM:A001|trade', '-SIM:A001|trade 有回應', '+SIM:B001|trade']);
 });
 
+test('3-7 訂閱的回應比換檔慢：換走又換回來時，晚到的那一次不會把又要的那一檔退掉', async () => {
+  // 來源收到就處理（訂到、退掉），只是第一次訂 A 的回應晚到。
+  const active = new Set<string>();
+  const calls: string[] = [];
+  let releaseFirst!: () => void;
+  let first = true;
+  const adapter = {
+    subscribe(instrument: string, kind: LiveKind): Promise<AdapterResult<void>> {
+      calls.push(`+${instrument}`);
+      active.add(`${instrument}|${kind}`);
+      if (instrument === 'SIM:A001' && first) {
+        first = false;
+        return new Promise((resolve) => { releaseFirst = () => resolve({ ok: true, value: undefined }); });
+      }
+      return Promise.resolve({ ok: true, value: undefined });
+    },
+    async unsubscribe(instrument: string, kind: LiveKind) {
+      calls.push(`-${instrument}`);
+      active.delete(`${instrument}|${kind}`);
+    },
+  };
+  const m = createSubscriptionManager({ adapter, limit: 1, systemNow: () => 0, retentionMicros: 0, events: { onStarted() {}, onStopped() {} } });
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  m.setDemand('d1', 'watchlist', ['SIM:B001']);
+  await new Promise((resolve) => setImmediate(resolve));
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFirst();
+  await m.settled();
+  assert.equal(m.mode('SIM:A001'), 'realtime');
+  assert.deepEqual([...active], ['SIM:A001|trade'], `來源那邊也訂著（送出的順序 ${calls.join(' ')}）`);
+});
+
 test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本的', async () => {
   let sourceQuota = 2;
   const adapter = fakeAdapter();

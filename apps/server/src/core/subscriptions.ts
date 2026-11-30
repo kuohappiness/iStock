@@ -165,8 +165,9 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     const sending = before.length ? Promise.allSettled(before).then(() => options.adapter.subscribe(instrument, kind)) : options.adapter.subscribe(instrument, kind);
     track(sending).then((result) => {
       if (units.get(key) !== unit) {
-        // 等回應的時候已經不要了：訂到的話馬上退掉。
-        if (result.ok) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
+        // 等回應的時候已經不要了：訂到的話馬上退掉。又要了（換走又換回來，新的那一個在等自己的回應）就不退：
+        // 不然來源那邊被退掉，這裡卻以為訂著。
+        if (result.ok && !units.has(key)) track(options.adapter.unsubscribe(instrument, kind)).catch(() => {});
         return;
       }
       if (result.ok) {
