@@ -84,6 +84,8 @@ export interface Storage {
   saveLedger(ledger: LedgerRecord): Promise<void>;
   /** 寫入的佇列滿了丟掉的那一段（核心排進回補）。回傳取消的函式。 */
   onDropped(listener: (gaps: GapRecord[]) => void): () => void;
+  /** 背景執行緒當掉了（不是 close／kill）：之後的寫入與讀取都會失敗，伺服器該結束、讓服務管理員重開。只通知一次。 */
+  onCrash(listener: (error: Error) => void): () => void;
   stats(): StorageStats;
   /** 還沒讀完的讀取：每一個最多開著一條連線，連線放掉之後才算讀完。 */
   readonly readerConnections: number;
@@ -146,12 +148,15 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   let closing: Promise<void> | undefined;
   let crashed: Error | undefined;
 
+  const crashListeners = new Set<(error: Error) => void>();
   const failAll = (error: Error) => {
+    const first = crashed === undefined;
     crashed ??= error;
     for (const p of pending.values()) p.reject(error);
     pending.clear();
     for (const r of reads.values()) r.reject(error);
     reads.clear();
+    if (first && !closed) for (const listener of crashListeners) listener(error);
   };
 
   writer.on('message', (message: WriterResponse) => {
@@ -173,7 +178,9 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     if (message.type === 'read-error') r.reject(new StorageError(message.error));
     else r.resolve({ bars: message.cancelled ? [] : r.bars, truncated: message.truncated, cancelled: message.cancelled });
   });
-  reader.on('error', (error: Error) => { options.log?.error('storage.reader-crashed', error); });
+  // 讀取的背景執行緒當掉：等著的讀取都失敗（不然一直等），之後的讀取也失敗。
+  reader.on('error', (error: Error) => { options.log?.error('storage.reader-crashed', error); failAll(error); });
+  reader.on('exit', () => { if (!closed) failAll(new Error('讀取的背景執行緒結束了')); });
 
   const request = <T>(message: DistributiveOmit<WriterRequest, 'id'>): Promise<T> => {
     if (crashed) return Promise.reject(crashed);
@@ -256,8 +263,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
         if (failures < writeTries && !crashed) {
           // 照順序放回最前面，下一次再送。
           options.log?.warn('storage.write-retry', { rows: rows.length, failures, error });
-          queue = [...rows, ...queue];
-          resolves = [...resolved, ...resolves];
+          queue = rows.concat(queue);
+          resolves = resolved.concat(resolves);
           return;
         }
         options.log?.error('storage.write-failed', error, { rows: rows.length, failures });
@@ -292,6 +299,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     const cancel = new SharedArrayBuffer(4);
     const flag = new Int32Array(cancel);
     const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel };
+    if (crashed) return Promise.reject(crashed);
     return new Promise<ReadResult>((resolve, reject) => {
       if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true }); return; }
       reads.set(id, { bars: [], resolve, reject });
@@ -304,8 +312,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     enqueueBars(rows) {
       if (closed) return;
       const room = Math.max(0, maxQueue - queue.length - writing);
-      if (rows.length <= room) { queue.push(...rows); return; }
-      queue.push(...rows.slice(0, room));
+      if (rows.length <= room) { for (const row of rows) queue.push(row); return; }
+      for (const row of rows.slice(0, room)) queue.push(row);
       // 先記「哪一段沒寫」（下一批 K 棒之前送去記），再丟掉那一段。
       drop(rows.slice(room));
     },
@@ -315,7 +323,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     },
     resolveGaps(gaps) {
       if (closed) return;
-      resolves.push(...gaps);
+      for (const gap of gaps) resolves.push(gap);
     },
     async flush() {
       while (queue.length || resolves.length || inflight || droppedGaps.size) await sendBatch();
@@ -351,6 +359,10 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     onDropped(listener) {
       droppedListeners.add(listener);
       return () => droppedListeners.delete(listener);
+    },
+    onCrash(listener) {
+      crashListeners.add(listener);
+      return () => crashListeners.delete(listener);
     },
     stats: () => ({ queued: queue.length, writing, written, dropped }),
     get readerConnections() { return reads.size; },

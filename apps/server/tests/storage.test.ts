@@ -97,6 +97,16 @@ test('3-9 讀取停在一段讀到一半時，主執行緒照樣送出下一筆�
   await storage.close();
 });
 
+test('3-9 一次排很多列（200,000）：不會因為列太多出錯，照樣寫完', async (t) => {
+  const dir = tempDir(t);
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, maxQueue: 300_000 });
+  const many: BarRow[] = Array.from({ length: 200_000 }, (_, i) => ({ table: 'bar', bar: minuteBar(i) }));
+  storage.enqueueBars(many);
+  await storage.flush();
+  assert.equal(storage.stats().written, 200_000);
+  await storage.close();
+});
+
 test('3-9 一次最多讀 50,000 列（這裡設小）', async (t) => {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir, readMaxRows: 100 });

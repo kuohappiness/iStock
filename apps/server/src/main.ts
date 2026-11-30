@@ -80,9 +80,6 @@ async function serve() {
     log,
     autoTick: true,
   });
-  await core.start();
-  log.info('server.ready', { platform: platform.name, clock: clockKind, tradingDay: core.tradingDay });
-
   let stopping: Promise<void> | undefined;
   const shutdown = (reason: string) => {
     stopping ??= (async () => {
@@ -93,7 +90,23 @@ async function serve() {
     })();
     return stopping;
   };
+  // 啟動之前就接好：啟動到一半收到結束的訊號也照樣正常關機。
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
   process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+  // 儲存的背景執行緒當掉：K 棒與自選股都寫不進去了，結束（不是 0），讓服務管理員重開。
+  storage.onCrash((error) => {
+    log.error('server.storage-crashed', error);
+    process.exitCode = 1;
+    void shutdown('storage-crashed');
+  });
+  try {
+    await core.start();
+  } catch (error) {
+    log.error('server.start-failed', error);
+    process.exitCode = 1;
+    await shutdown('start-failed');
+    return;
+  }
+  log.info('server.ready', { platform: platform.name, clock: clockKind, tradingDay: core.tradingDay });
   if (runFor !== undefined) setTimeout(() => { void shutdown('run-for'); }, runFor * 1000);
 }

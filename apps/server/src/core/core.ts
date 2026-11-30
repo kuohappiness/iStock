@@ -491,7 +491,8 @@ export function createCore(options: CoreOptions): Core {
         const promise = start();
         if (promise && !(await waitAtMost(promise, STOP_WAIT_MS))) log?.warn('core.stop-timeout', { what });
       }
-      await storage.close();
+      // 背景執行緒當掉之後關不乾淨：照樣往下（log 寫一行）。
+      await storage.close().catch((error: unknown) => log?.error('core.storage-close-failed', error));
       log?.info('core.stopped');
     },
   };
