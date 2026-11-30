@@ -11,6 +11,7 @@
 | `server.mjs` | 探針伺服器：只聽 `127.0.0.1`，提供頁面、推播、cookie、結果的 API、WebSocket 回音、大下載 |
 | `webpush.mjs` | 網頁推播的 VAPID 簽名與內容加密（RFC 8291、8292），只用 `node:crypto` |
 | `websocket.mjs` | 最小的 WebSocket 伺服器端，只做回音 |
+| `serve.mjs` | 代跑 `tailscale serve`，接上或拿掉 8443 埠的轉送；不轉印 tailscale 的輸出（成功時它會印出完整的私人網址） |
 | `serve-shape.mjs` | 印 `tailscale serve status --json` 的欄位結構（只有名稱與型別） |
 | `page/` | 探針頁、service worker、樣式 |
 
@@ -21,10 +22,10 @@ dockview-core 從 `apps/web` 裝好的套件讀，和產品同一個版本。npm
 前提：Tailscale 照 [installer/README.md](../../../installer/README.md) 設好；repo 在這台電腦上，Node 22 以上，跑過 `pnpm install --frozen-lockfile`。
 
 1. 開探針：`node tools/probes/device/server.mjs`（預設埠 8787，`--port` 可以換）。
-2. 接上 Tailscale：`tailscale serve --bg --https=8443 http://127.0.0.1:8787`。探針用 8443，產品之後用 443：埠不同就是不同的網站，探針的 service worker、推播訂閱與 cookie 不會混進產品。
+2. 接上 Tailscale：另開一個視窗跑 `node tools/probes/device/serve.mjs on`（探針換了埠就加 `--port N`）。不要直接打 `tailscale serve …`：成功時它會印出這台電腦的完整私人網址，AI 會看到。探針用 8443，產品之後用 443：埠不同就是不同的網站，探針的 service worker、推播訂閱與 cookie 不會混進產品。
 3. 記下 Tailscale 設定的結構：`node tools/probes/device/serve-shape.mjs`（只印欄位名稱與型別，鍵裡的網址換成 `<主機:埠>`）。
 4. iPhone、iPad 用 Safari 開 `https://<伺服器的完整網址>:8443`：完整網址是「名稱.私人網路的網域」，在 Tailscale App 點那台電腦就看得到（只寫名稱沒有 HTTPS 憑證）。照頁面的順序做，最後按「把這頁量到的數字送回探針」。
-5. 做完：Ctrl+C 停掉探針，`tailscale serve --https=8443 off` 拿掉轉送。
+5. 做完：Ctrl+C 停掉探針，`node tools/probes/device/serve.mjs off` 拿掉轉送。
 
 探針印出來的只有：標頭的名稱、`Host` 的分類（本機、Tailscale 的網址、其他）與埠、`Sec-Fetch-Site` 的值、cookie 是幾點幾分設的、推播服務回的狀態碼、裝置送回來的列舉值與數字。不印主機名稱、登入的信箱、推播的網址與金鑰。
 

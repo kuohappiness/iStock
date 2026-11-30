@@ -6,13 +6,15 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { connect } from 'node:net';
-import { dirname, join } from 'node:path';
-import { describe, test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { keyLabel, shapeOf } from '../tools/probes/device/serve-shape.mjs';
+import { describeResult, runTailscale, serveArgs } from '../tools/probes/device/serve.mjs';
 import { checkReport, checkSubscription, formatReport, headerNames, hostKind, loadDockview, solidPng, startProbeServer } from '../tools/probes/device/server.mjs';
 import { encryptPayload, generateVapidKeys, sendPush, vapidAuthorization, vapidKeysFromPrivate } from '../tools/probes/device/webpush.mjs';
 import { acceptValue, frame, MAX_MESSAGE, parseFrame } from '../tools/probes/device/websocket.mjs';
@@ -270,6 +272,65 @@ describe('log 只印分類與名稱', () => {
     assert.equal(png.toString('latin1', 12, 16), 'IHDR');
     assert.equal(png.readUInt32BE(16), 180);
     assert.equal(png.readUInt32BE(20), 180);
+  });
+});
+
+// ── 代跑 tailscale serve ────────────────────────────────────────────────
+
+describe('代跑 tailscale serve：不轉印 tailscale 的輸出', () => {
+  const tool = join(REPO, 'tools/probes/device/serve.mjs');
+  const temps = [];
+  after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+
+  /** 在暫存資料夾放一支假的 tailscale：記下參數，印出帶私人網址的字，照 exitCode 結束。 */
+  function fakeTailscale(exitCode) {
+    const dir = mkdtempSync(join(tmpdir(), 'istock-fake-ts-'));
+    temps.push(dir);
+    const argsFile = join(dir, 'args.txt');
+    const url = `https://${TAILNET_HOST}/`;
+    writeFileSync(join(dir, 'tailscale'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\necho 'Available within your tailnet: ${url}'\necho '${url}' >&2\nexit ${exitCode}\n`);
+    chmodSync(join(dir, 'tailscale'), 0o755);
+    const run = (...args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } });
+    return { run, args: () => readFileSync(argsFile, 'utf8').trim().split('\n') };
+  }
+
+  test('參數：on 轉到本機的探針，off 拿掉 8443 埠', () => {
+    assert.deepEqual(serveArgs('on'), ['serve', '--bg', '--https=8443', 'http://127.0.0.1:8787']);
+    assert.deepEqual(serveArgs('on', 9000), ['serve', '--bg', '--https=8443', 'http://127.0.0.1:9000']);
+    assert.deepEqual(serveArgs('off'), ['serve', '--https=8443', 'off']);
+  });
+
+  test('成功與失敗都只印自己的一行，tailscale 印的網址不出現', { skip: process.platform === 'win32' && '假的 tailscale 是 sh 腳本' }, () => {
+    const ok = fakeTailscale(0);
+    const on = ok.run('on', '--port', '9000');
+    assert.equal(on.status, 0, on.stderr);
+    assert.deepEqual(ok.args(), ['serve', '--bg', '--https=8443', 'http://127.0.0.1:9000']);
+    assert.match(on.stdout, /接上 8443 埠的轉送：成功/);
+    assert.equal((on.stdout + on.stderr).includes('ts.net'), false);
+
+    const bad = fakeTailscale(3);
+    const off = bad.run('off');
+    assert.equal(off.status, 1);
+    assert.deepEqual(bad.args(), ['serve', '--https=8443', 'off']);
+    assert.match(off.stderr, /以 3 結束/);
+    assert.equal((off.stdout + off.stderr).includes('ts.net'), false);
+  });
+
+  test('卡住時到時限就停掉，說明要先開 HTTPS；找不到指令時說要先裝', () => {
+    const slow = runTailscale([], { command: process.execPath, prefix: ['-e', 'setTimeout(() => {}, 20000)'], timeoutMs: 300 });
+    assert.deepEqual(slow, { ok: false, reason: 'timeout' });
+    assert.match(describeResult('on', slow), /第 3 步/);
+    const missing = runTailscale([], { command: 'istock-no-such-command' });
+    assert.deepEqual(missing, { ok: false, reason: 'missing' });
+    assert.match(describeResult('on', missing), /第 1 步/);
+  });
+
+  test('指令：動作或埠不對時 exit 2，不執行 tailscale', () => {
+    for (const args of [[], ['up'], ['on', '--port', '80'], ['on', '--port'], ['off', '--port', '9000']]) {
+      const result = spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', env: { ...process.env, PATH: '' } });
+      assert.equal(result.status, 2, args.join(' '));
+      assert.match(result.stderr, /^用法/);
+    }
   });
 });
 
@@ -599,6 +660,17 @@ describe('用指令列啟動的探針', { skip: noDockviewInstalled() }, () => {
       assert.equal(text.includes(REPO), false, text);
       assert.equal(text.includes('made-up-text'), false, text);
       assert.doesNotMatch(text, /\n\s+at |file:\/\//);
+    } finally {
+      probe.child.kill();
+    }
+  });
+
+  test('啟動訊息叫人用 serve.mjs 接上 Tailscale，不給會印網址的 tailscale 指令', async () => {
+    const probe = await startCli();
+    try {
+      assert.ok(await waitFor(() => probe.output().includes('serve.mjs off')), probe.output());
+      assert.match(probe.output(), new RegExp(`serve\\.mjs on --port ${probe.port}`));
+      assert.doesNotMatch(probe.output(), /tailscale serve/);
     } finally {
       probe.child.kill();
     }

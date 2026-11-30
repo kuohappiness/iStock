@@ -582,8 +582,10 @@ async function main(argv) {
     const dockview = loadDockview();
     probe = await startProbeServer({ port, dockview });
     console.log(`[探針] 在 127.0.0.1:${probe.port} 等著（dockview-core ${dockview.version}）。`);
-    console.log(`[探針] 接上 Tailscale：tailscale serve --bg --https=8443 http://127.0.0.1:${probe.port}`);
-    console.log('[探針] 做完：Ctrl+C 停掉這支，再跑 tailscale serve --https=8443 off');
+    // 不直接給 tailscale 的指令：它成功時會印出這台電腦的完整私人網址，serve.mjs 代跑、不轉印（獨立查核 M1）。
+    const portArg = probe.port === DEFAULT_PORT ? '' : ` --port ${probe.port}`;
+    console.log(`[探針] 接上 Tailscale：另開一個視窗跑 node tools/probes/device/serve.mjs on${portArg}`);
+    console.log('[探針] 做完：Ctrl+C 停掉這支，再跑 node tools/probes/device/serve.mjs off');
   } catch (error) {
     // 只印我們自己寫的訊息與錯誤代碼：Node 的訊息可能帶著本機路徑。
     const own = ['NO_DOCKVIEW', 'DOCKVIEW_VERSION', 'DOCKVIEW_CSS', 'BAD_PORT'].includes(error?.code);

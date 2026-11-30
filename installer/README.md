@@ -8,6 +8,8 @@ iStock 的伺服器裝在自己的 Windows 電腦上，iPhone、iPad 經 Tailsca
 
 Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改版），照意思找；找不到時把畫面上看到的字回報，這份跟著改。
 
+**不要把這幾個指令的輸出貼給 AI、貼進文件或截圖**：`tailscale status`、`tailscale serve`（包括 `serve status`）、`tailscale funnel status`、`tailscale whois`、`tailscale cert`。它們會印出電腦名稱、私人網路的網址、登入的信箱。要 AI 幫忙確認時，用 repo 裡只印結構或只印成功與否的工具（`tools/probes/device/serve-shape.mjs`、`serve.mjs`），或用自己的話描述看到什麼。
+
 ## 1. 伺服器那台電腦裝 Tailscale
 
 1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝，用自己的帳號登入。只認官方網域，網路上有假冒的下載站。
@@ -57,7 +59,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 2. 如果有一條裡面寫著 `"attr": ["funnel"]`（有時和別的屬性寫在同一個陣列裡），把 `"funnel"` 拿掉；整條只剩 `funnel` 的就整條刪掉。沒有這段就不用動。
 3. 存檔。
 
-**做完會看到**：存取規則裡找不到 `funnel` 這個字。伺服器那台電腦的命令提示字元跑 `tailscale funnel status`，顯示沒有任何服務經 Funnel 公開。
+**做完會看到**：存取規則裡找不到 `funnel` 這個字。你自己在伺服器那台電腦的命令提示字元跑 `tailscale funnel status`，顯示沒有任何服務經 Funnel 公開（輸出可能帶網址，自己看就好）。
 
 ## 6. 伺服器那台電腦：無人值守模式、金鑰不過期
 
@@ -76,7 +78,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ## 8. 確認
 
-- 伺服器那台電腦跑 `tailscale serve status`：還沒有任何轉送（第 2 段的探針會加一個 8443 埠的，用完拿掉）。
+- 你自己在伺服器那台電腦跑 `tailscale serve status`：還沒有任何轉送（第 2 段的探針會用 `tools/probes/device/serve.mjs` 加一個 8443 埠的，用完拿掉）。
 - iPhone 關掉 Wi-Fi、只用行動網路時，Tailscale 照樣是連著的。
 
 之後的版本會加上：iStock 伺服器怎麼安裝成 Windows 服務、筆電「闔上蓋子時」改成不睡眠、券商行情金鑰的申請與權限核對、在主畫面 App 裡配對裝置。
