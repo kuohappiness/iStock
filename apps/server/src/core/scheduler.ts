@@ -122,7 +122,7 @@ export interface Scheduler {
   /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
   readonly lastSnapshotSlot: Micros | undefined;
   /** 記下這一個時段刷新過了（存進帳）。 */
-  markSnapshotSlot(slot: Micros): Promise<void>;
+  markSnapshotSlot(slot: Micros | undefined): Promise<void>;
   stop(): void;
 }
 

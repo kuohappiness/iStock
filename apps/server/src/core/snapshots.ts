@@ -10,8 +10,10 @@
 // - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
 // - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
 // - 每個時段最多刷新一次：排好的時段到了就刷新；啟動時刷新一次，算在剛過去的那個時段（還沒到 08:45 的算在當天的開頭）。
-//   刷新過哪個時段存在查詢的帳上，伺服器重開（例如服務一直重啟）也不會同一個時段再查一次；那時先用 market.sqlite 裡
+//   刷新過哪個時段存在查詢的帳上（送出之前就記），伺服器重開（例如服務一直重啟）也不會同一個時段再查一次；那時先用 market.sqlite 裡
 //   最後一次刷新回來的那一份（每次刷新後存）。所以一天最多 12 次（啟動那一次加上 11 個時段），重開幾次都一樣。
+// - 來源回失敗（斷線、逾時、預算不夠；不含關機）：帳退回上一個時段，重開時同一個時段再查；這一次執行裡不馬上重查（等下一個時段）。
+//   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45 各再試一次（拿到了就不用），不然要等到隔天開盤前。
 import { localToMicros } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
@@ -31,6 +33,11 @@ export function refreshSlots(venue: Venue, day: TradingDay): Micros[] {
   for (let minute = 9 * 60 + 35; minute <= 13 * 60 + 5; minute += 30) slots.push(at(Math.floor(minute / 60), minute % 60));
   slots.push(at(13, 45));
   return slots;
+}
+
+/** 收盤後那一份（13:45）沒拿到時才用的時段：💡 14:15、14:45。 */
+export function backupSlots(venue: Venue, day: TradingDay): Micros[] {
+  return [localToMicros(venue, day, 14, 15), localToMicros(venue, day, 14, 45)];
 }
 
 export interface SnapshotStoreOptions {
@@ -84,10 +91,16 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
 
-  /** now 所在的時段：排好的時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
+  /** 這一天的時段：收盤後那一份還沒拿到（帳上還沒記到收盤後的時段）時，加上備用的時段。 */
+  const slots = (): Micros[] => {
+    const list = refreshSlots(options.venue, tradingDay!);
+    const closing = list.at(-1)!;
+    return (options.scheduler.lastSnapshotSlot ?? -Infinity) >= closing ? list : [...list, ...backupSlots(options.venue, tradingDay!)];
+  };
+  /** now 所在的時段：時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
   const slotOf = (now: Micros): Micros => {
     let slot = localToMicros(options.venue, tradingDay!, 0, 0);
-    for (const s of refreshSlots(options.venue, tradingDay!)) if (s <= now) slot = s;
+    for (const s of slots()) if (s <= now) slot = s;
     return slot;
   };
   /** 這個時段刷新過了（這一次執行的，或存在帳上的：重開之前的）。 */
@@ -141,9 +154,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     doneSlot = Math.max(doneSlot, slot);
     running = (async () => {
       // 先記下這個時段（存進帳）再查：查到一半被強制結束，重開也算刷新過。
+      const previous = options.scheduler.lastSnapshotSlot;
       await options.scheduler.markSnapshotSlot(slot);
       const list = instruments.length ? instruments : [...snapshots.keys()];
       let count = 0;
+      let failed = false;
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
@@ -152,6 +167,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         });
         if (!outcome.ok) {
           options.log?.warn('snapshots.refresh-skipped', { reason: outcome.reason, code: outcome.code, done: count });
+          // 來源回失敗（不是關機）：帳退回上一個時段（重開時再查；收盤後那一份還有備用的時段）。
+          failed = outcome.code !== 'stopped';
           break;
         }
         for (const incoming of outcome.value) {
@@ -160,6 +177,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           count++;
         }
       }
+      if (failed && options.scheduler.lastSnapshotSlot === slot) await options.scheduler.markSnapshotSlot(previous);
       if (count) {
         version++;
         refreshCount++;
@@ -238,7 +256,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     tick(now) {
       if (tradingDay === undefined || running) return;
       let due: Micros | undefined;
-      for (const slot of refreshSlots(options.venue, tradingDay)) if (slot <= now) due = slot;
+      for (const slot of slots()) if (slot <= now) due = slot;
       if (due !== undefined && !slotDone(due)) void refresh(due);
     },
     refresh(now) {

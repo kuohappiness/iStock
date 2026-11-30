@@ -91,6 +91,54 @@ test('3a-4 全市場快照的每個時段都刷新：08:00 啟動（tick 的時�
   await close.stop();
 });
 
+test('3a-4 收盤後（13:45）那一次查失敗：14:15 再試一次拿到收盤的，拿到了 14:45 就不再查；失敗之後重開，同一個時段會再查', async (t) => {
+  const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  const closing = (h: Awaited<ReturnType<typeof startHarness>>, index: number) => {
+    const minutes = h.sim.market.minuteBars(h.sim.market.instruments[index]!, DAY);
+    return { last: minutes.at(-1)!.close, volume: minutes.reduce((sum, m) => sum + m.volume, 0) };
+  };
+  const pick = (h: Awaited<ReturnType<typeof startHarness>>, index: number) => {
+    const snap = h.core.snapshots.get(h.sim.market.instruments[index]!.id)!;
+    return { last: snap.last, volume: snap.volume };
+  };
+  const failOnce = (h: Awaited<ReturnType<typeof startHarness>>) => {
+    const real = h.sim.snapshots.bind(h.sim);
+    h.sim.snapshots = async (ids) => { h.sim.snapshots = real; return { ok: false, error: { code: 'disconnected', message: 'test' } }; };
+  };
+
+  const dir = tempDir(t);
+  const h = await startHarness({ dir, start: at('13:00:00') });
+  await h.settle();
+  await h.advance(at('13:44:50'), 10_000_000);
+  failOnce(h);
+  await h.advance(at('13:46:00'), 10_000_000);
+  await h.settle();
+  const failed = refreshes(h);
+  assert.notDeepEqual(pick(h, 8), closing(h, 8), '13:45 那一次沒拿到');
+  await h.advance(at('14:16:00'), 10_000_000);
+  await h.settle();
+  assert.equal(refreshes(h), failed + 1, '14:15 再試一次');
+  assert.deepEqual(pick(h, 8), closing(h, 8), '拿到收盤的價量');
+  await h.advance(at('15:00:00'), 10_000_000);
+  await h.settle();
+  assert.equal(refreshes(h), failed + 1, '拿到了，14:45 不再查');
+  await h.stop();
+
+  // 13:45 那一次失敗、13:50 重開：同一個時段再查一次。
+  const dir2 = tempDir(t);
+  const first = await startHarness({ dir: dir2, start: at('13:40:00') });
+  await first.settle();
+  failOnce(first);
+  await first.advance(at('13:46:00'), 10_000_000);
+  await first.settle();
+  await first.stop();
+  const again = await startHarness({ dir: dir2, start: at('13:50:00') });
+  await again.settle();
+  assert.equal(refreshes(again), 1, '重開時再查');
+  assert.deepEqual(pick(again, 8), closing(again, 8));
+  await again.stop();
+});
+
 test('3a-4 重開之後才開始看的那一檔：開盤價、最高最低用存起來的與之後刷新回來的合起來', async (t) => {
   const dir = tempDir(t);
   const index = 8;
