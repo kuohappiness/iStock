@@ -28,10 +28,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node tools/check.mjs
       - run: node tools/status-board.mjs --check
-      # 這個 job 裝了 pnpm：用真的 pnpm 的測試（0-2）一定要跑，找不到 pnpm 就算失敗，不是略過。
+      # 這個 job 裝了 pnpm 與套件：用真的 pnpm 的測試（0-2）與說明書的檢查一定要跑，找不到就算失敗，不是略過。
       - run: node --test tests/*.test.mjs
         env:
           ISTOCK_REQUIRE_TOOLCHAIN: '1'
+      # 產品程式（docs/tasks/skeleton.md 第 1 段起）：型別檢查、模組邊界與說明書與測試資料、各套件的測試。
+      # 測試在三個時區各跑一次：結果不能受執行環境的時區影響（〈共同規則〉）。
+      - run: pnpm typecheck
+      - run: pnpm check
+      - run: |
+          for tz in UTC Asia/Taipei America/New_York; do
+            echo "TZ=$tz"
+            TZ=$tz pnpm test
+          done
 
   # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
   # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
@@ -60,8 +69,42 @@ jobs:
       - run: node tools/hook-fuzz/bash-diff.mjs
       - run: node tools/hook-fuzz/git-diff.mjs
 
+  # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。
+  # 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）與 pnpm check，
+  # 再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（沒有原本的工作樹）、只裝正式的套件，
+  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查。最後量模擬行情的記憶體（只印數字、不擋）。
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: node --version && pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm check
+      - name: 乾淨的部署與自我檢查
+        run: |
+          deploy="$RUNNER_TEMP/istock-deploy"
+          mkdir -p "$deploy"
+          git archive HEAD | tar -x -C "$deploy"
+          cd "$deploy"
+          pnpm install --frozen-lockfile --prod
+          node apps/server/src/main.ts --self-check
+      - name: 量測：模擬行情一般情境一整天的時間與記憶體（不擋）
+        run: node apps/server/src/probe.ts --snapshot
+        continue-on-error: true
+
   gate:
-    needs: [check, history, node22]
+    needs: [check, history, node22, windows]
     if: always()
     runs-on: ubuntu-latest
     steps:
