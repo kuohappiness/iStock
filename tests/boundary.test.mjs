@@ -65,8 +65,18 @@ describe('擋下的引用：寫出檔名與那一行', () => {
       m: 'workspace:@istock/model@*', srv: 'link:../../apps/server', bb: 'file:../b', z: 'npm:zod@4.6.7',
       g: 'github:someone/x', u: 'https://example.com/x.tgz', h: 'someone/x', w: 'workspace:*',
     };
-    const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({ name: '@istock/a', dependencies: { '@istock/sdk': 'workspace:*', ...deps } }) })).join('\n');
-    for (const name of Object.keys(deps)) assert.match(problems, new RegExp(`modules/a/package\\.json: ${name} 只能寫登錄處的版本範圍`), name);
+    const more = { back: '..\\..\\packages\\model', rel: '../b', dot: './x', home: '~/x', tar: 'x.tgz', tar2: '1.0.0.tgz', cat: 'catalog:', empty: '' };
+    for (const key of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const all = { ...deps, ...more };
+      const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({ name: '@istock/a', dependencies: { '@istock/sdk': 'workspace:*' }, [key]: all }) })).join('\n');
+      for (const name of Object.keys(all)) assert.match(problems, new RegExp(`modules/a/package\\.json: ${name} 只能寫登錄處的版本範圍`), `${key}.${name}`);
+    }
+  });
+  test('登錄處的版本範圍照常通過', () => {
+    const ranges = ['1.2.3', '^1.2.3', '~1.2', '>=1 <2', '1.x', '*', 'latest', '1.2.3 - 2.0.0', '^1 || ^2', '1.0.0-beta.1', '=1.2.3', 'x', '>1.0.0+build.5'];
+    const deps = Object.fromEntries(ranges.map((range, i) => [`p${i}`, range]));
+    const problems = checkBoundary(fakeRepo({ 'modules/a/package.json': JSON.stringify({ name: '@istock/a', dependencies: { '@istock/sdk': 'workspace:*', listed: '1.0.0', ...deps } }) }));
+    assert.deepEqual(problems, []);
   });
   test('@istock/sdk 用別名或不是 workspace:*；套件名稱不是 @istock/ 開頭（模組與 apps、packages 都查）', () => {
     const problems = checkBoundary(fakeRepo({

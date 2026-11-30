@@ -159,6 +159,8 @@ export function moduleDirs(root) {
 }
 
 const posixPath = (path) => path.split(sep).join('/');
+const REGISTRY_RANGE = /^(?:[0-9^~<>=*]|[xX](?=$|[.\s]))[0-9A-Za-z.*^~<>=|+ -]*$/;
+const TARBALL = /\.(?:tgz|tar|gz|zip)$/i;
 const DEPENDENCY_KEYS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 
 /** workspace 的每個套件都用 @istock/ 開頭：模組才不能用別的名稱相依到別的 workspace 套件。 */
@@ -169,13 +171,14 @@ function nameProblems(where, pkg) {
 /**
  * 相依的值也要看，不只看名稱：pnpm 的別名（workspace:@istock/model@*、npm:x@1）、link:、file:、git 與網址，
  * 都能用一個沒問題的名稱連到 @istock/model、apps/server 或別的模組。
- * @istock/sdk 只准寫 workspace:*；外部套件只准寫登錄處的版本範圍（沒有「xx:」開頭、沒有 /）。
+ * @istock/sdk 只准寫 workspace:*；外部套件只准寫登錄處的版本範圍：用白名單（數字、^ ~ < > = * x、|| 與空白、
+ * 預發行的 -、+ 與英數字，或 latest），反斜線的相對路徑這類沒想到的寫法也擋得住。
  */
 function dependencyProblem(name, value) {
   if (name.startsWith('@istock/') && name !== '@istock/sdk') return `模組只能相依 @istock/sdk，不能相依 ${name}`;
   if (typeof value !== 'string') return `${name} 的版本要寫成文字`;
   if (name === '@istock/sdk') return value === 'workspace:*' ? undefined : `@istock/sdk 要寫成 workspace:*，現在是 ${value}`;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.includes('/')) return `${name} 只能寫登錄處的版本範圍，不能用 workspace:、link:、file:、npm: 的別名、git 或網址：${value}`;
+  if (!((REGISTRY_RANGE.test(value) && !TARBALL.test(value)) || value === 'latest')) return `${name} 只能寫登錄處的版本範圍，不能用 workspace:、link:、file:、npm: 的別名、git 或網址：${value}`;
   return undefined;
 }
 
