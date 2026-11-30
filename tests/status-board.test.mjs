@@ -4,7 +4,7 @@
 // 執行：node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -98,6 +98,16 @@ test('三種狀態各進對的一節，相對連結改成從 roadmap 出發；�
   const cloned = spawnSync(process.execPath, [TOOL, '--check'], { cwd: shallow, encoding: 'utf8' });
   assert.equal(cloned.status, 0, cloned.stderr);
   assert.equal(tool('--check').status, 0, '從命令列跑也通過');
+});
+
+test('經符號連結的路徑執行也照樣查（--check 對不上時 exit 1）', { skip: process.platform === 'win32' }, () => {
+  const { root, env, put } = repo();
+  put('docs/roadmap.md', ROADMAP);
+  put('docs/tasks/a-login.md', '# 登入畫面\n\n狀態：實作中｜下一步：寫測試｜等誰：AI\n');
+  const link = join(root, 'link-to-repo');
+  symlinkSync(REPO, link);
+  const result = spawnSync(process.execPath, [join(link, 'tools', 'status-board.mjs'), '--check'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
 });
 
 test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
