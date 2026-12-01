@@ -11,6 +11,9 @@
 import { randomBytes } from 'node:crypto';
 import type { MarketData } from '@istock/model';
 
+/** 每條逐筆的資料流保留幾筆給重連的裝置補（💡）。 */
+export const DEFAULT_RETAIN = 2000;
+
 export interface Delivery {
   type: 'data';
   stream: string;
@@ -126,7 +129,7 @@ export interface BusOptions {
 
 export function createBus(options: BusOptions = {}): Bus {
   const bootId = options.bootId ?? randomBytes(4).toString('hex');
-  const retain = Math.max(1, options.retain ?? 2000);
+  const retain = Math.max(1, options.retain ?? DEFAULT_RETAIN);
   const rings = new Map<string, Ring>();
   const latestOf = new Map<string, Delivery>();
   let counter = 0;
@@ -308,7 +311,8 @@ export function createBus(options: BusOptions = {}): Bus {
       const s = states.get(stream);
       if (!s || s.generation !== generation || !Number.isSafeInteger(afterSeq) || afterSeq < 0 || afterSeq > s.seq) return { ok: false };
       if (afterSeq === s.seq) return { ok: true, items: [] };
-      const kept = rings.get(stream)?.all() ?? [];
+      // 只看這個世代的（換世代時保留區已經清掉；這裡再擋一次，不跨世代接起來）。
+      const kept = (rings.get(stream)?.all() ?? []).filter((d) => d.generation === generation);
       const first = kept[0];
       // afterSeq 的下一筆要還留著。
       if (!first || first.seq > afterSeq + 1) return { ok: false };

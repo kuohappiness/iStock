@@ -15,6 +15,9 @@
 import { realTimers } from '../core/scheduler.ts';
 import type { Timers } from '../core/scheduler.ts';
 
+/** 多久查一次（💡）。 */
+export const FUNNEL_INTERVAL_MS = 30_000;
+
 export type ServeQuery =
   | { kind: 'ok'; stdout: string }
   | { kind: 'missing' }
@@ -123,7 +126,7 @@ export interface FunnelGuard {
 
 export function createFunnelGuard(options: FunnelGuardOptions): FunnelGuard {
   const maxFailures = options.maxFailures ?? 2;
-  const intervalMs = options.intervalMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? FUNNEL_INTERVAL_MS;
   const timers = options.timers ?? realTimers;
   let state: FunnelState = { serving: false, reason: 'checking' };
   let failures = 0;

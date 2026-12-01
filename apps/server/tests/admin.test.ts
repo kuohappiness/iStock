@@ -1,6 +1,7 @@
 // 第 4 段 4b 第 2 點：管理通道與 istock-admin。互相確認、名稱被佔住、只有自己讀寫得到的 socket 與通行碼的檔、
 // 有真的來源開著時模擬行情的控制被拒。istock-admin 用真的程序跑（金鑰從標準輸入給）。
 import { test } from 'node:test';
+import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -9,11 +10,12 @@ import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectAdmin, NotServerError } from '../src/admin/client.ts';
+import { HANDSHAKE_MS, proof } from '../src/admin/protocol.ts';
 import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
-import { startServer } from './server-harness.ts';
+import { startServer, until } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
@@ -204,4 +206,74 @@ test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也
   await assert.rejects(admin.call('mark-closed', { day, venue: '../../x' }), /市場只能是這台伺服器的市場/);
   await assert.rejects(admin.call('mark-closed', { day: '2026/12/02' }), /YYYY-MM-DD/);
   assert.deepEqual(await s.storage.closedDays(), []);
+});
+
+/** 原始的管理通道連線：送出去的每一行由測試決定，收到的每一行記下來。 */
+function rawAdmin(endpoint: string) {
+  const socket = connect(endpoint);
+  const lines: Record<string, unknown>[] = [];
+  let buffer = '';
+  let closed = false;
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk: string) => {
+    buffer += chunk;
+    for (let at; (at = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(at + 1)) lines.push(JSON.parse(buffer.slice(0, at)) as Record<string, unknown>);
+  });
+  const done = new Promise<void>((resolve) => socket.on('close', () => { closed = true; resolve(); }));
+  socket.on('error', () => undefined);
+  const send = (...messages: unknown[]) => socket.write(messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
+  return { socket, lines, done, send, isClosed: () => closed };
+}
+const hexNonce = () => randomBytes(32).toString('hex');
+
+test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的隨機數、照規定的算法；原樣送回去（反射）與重播都斷線、什麼都沒做', async (t) => {
+  const s = await startServer(t);
+  const key = passcodeOf(s);
+
+  // 伺服器的回應是照「server」這一邊算的，綁著這次的兩個隨機數。
+  const good = rawAdmin(s.admin.endpoint);
+  const cn = hexNonce();
+  good.send({ t: 'hello', v: 1, nonce: cn });
+  await until(() => good.lines.length >= 1);
+  const challenge = good.lines[0]!;
+  const sn = String(challenge.nonce);
+  assert.equal(challenge.proof, proof(key, 'server', cn, sn));
+  const auth = { t: 'auth', proof: proof(key, 'client', cn, sn) };
+  good.send(auth, { id: 1, cmd: 'secrets' });
+  await until(() => good.lines.length >= 3);
+  assert.ok(good.lines.some((l) => l.id === 1), '真的那一次指令有回應');
+
+  // 反射：把伺服器的回應原樣當成自己的送回去。
+  const before = s.devices.secrets().length;
+  const reflect = rawAdmin(s.admin.endpoint);
+  reflect.send({ t: 'hello', v: 1, nonce: hexNonce() });
+  await until(() => reflect.lines.length >= 1);
+  reflect.send({ t: 'auth', proof: reflect.lines[0]!.proof }, { id: 1, cmd: 'pair' });
+  await reflect.done;
+  assert.equal(reflect.lines.length, 1, '反射：除了第一則什麼都沒回');
+  assert.equal(s.devices.secrets().length, before, '反射：沒有產生配對碼');
+
+  // 重播：錄到的 hello 與 auth 換一條連線原樣送。伺服器這次的隨機數不一樣，錄到的 auth 不算數。
+  const replay = rawAdmin(s.admin.endpoint);
+  replay.send({ t: 'hello', v: 1, nonce: cn });
+  await until(() => replay.lines.length >= 1);
+  assert.notEqual(replay.lines[0]!.nonce, sn, '伺服器的隨機數每次不同');
+  replay.send(auth, { id: 1, cmd: 'pair' });
+  await replay.done;
+  assert.equal(replay.lines.length, 1, '重播：除了第一則什麼都沒回');
+  assert.equal(s.devices.secrets().length, before, '重播：沒有產生配對碼');
+  good.socket.destroy();
+});
+
+test(`管理通道：互相確認有時限（${HANDSHAKE_MS / 1000} 秒不說話就斷）；通行碼每次啟動都換（R1-S10）`, async (t) => {
+  const dir = tempDir(t);
+  const s = await startServer(t, { dir });
+  const first = readFileSync(s.admin.keyFile, 'utf8');
+  const idle = rawAdmin(s.admin.endpoint);
+  const started = Date.now();
+  await idle.done;
+  assert.ok(Date.now() - started >= HANDSHAKE_MS - 200, '時限到了才斷');
+  await s.stop('test');
+  const again = await startServer(t, { dir });
+  assert.notEqual(readFileSync(again.admin.keyFile, 'utf8'), first);
 });

@@ -118,3 +118,25 @@ test('4-5 撤銷的裝置：排著的通知取消、沒有送出；轉址與 410
   assert.deepEqual(sent, ['b', 'b', 'c']);
   assert.deepEqual(deleted, ['https://web.push.apple.com/c']);
 });
+
+test('4-5 正在送的那一則：查訂閱的時候那台被撤銷，就不送（R1-S10）', async () => {
+  const subs: PushSubscriptionRecord[] = [{ deviceId: 'a', endpoint: 'https://web.push.apple.com/a', p256dh: KEYS.p256dh, auth: KEYS.auth, createdAt: 0 }];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const sent: string[] = [];
+  const service = createPushService({
+    storage: {
+      pushSubscriptions: async (id?: string) => { await gate; return subs.filter((s) => id === undefined || s.deviceId === id); },
+      deletePushSubscription: async () => true,
+      savePushSubscription: async () => true,
+    },
+    transport: async (subscription) => { sent.push(subscription.deviceId); return 'sent'; },
+    systemNow: () => 0,
+  });
+  service.enqueue([{ deviceId: 'a', body: new Uint8Array(1), headers: {} }]);
+  assert.equal(service.queued, 0, '已經拿出來在送');
+  service.cancelDevices(['a']);
+  release();
+  await service.idle();
+  assert.deepEqual(sent, []);
+});

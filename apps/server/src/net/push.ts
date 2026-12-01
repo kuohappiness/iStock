@@ -57,7 +57,7 @@ export interface PushJob {
 
 export interface PushServiceOptions {
   storage: Pick<Storage, 'savePushSubscription' | 'deletePushSubscription' | 'pushSubscriptions'>;
-  /** 沒有就不送（第 5 段之前）：排著的照樣排，撤銷時照樣取消。 */
+  /** 沒有就不送（第 5 段之前）：排進來的直接丟掉。 */
   transport?: PushTransport | undefined;
   systemNow: () => number;
   log?: Logger | undefined;

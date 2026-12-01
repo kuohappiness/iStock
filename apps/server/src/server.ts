@@ -35,6 +35,8 @@ import type { Adapter, MarketClock, MarketData, Micros, Venue } from '@istock/sd
 
 /** 私人網路的網址（主機名稱，或「主機:埠」）。 */
 const HOST = /^(?=.{1,253}(?::\d{1,5})?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/;
+/** 查一次 `tailscale serve status --json` 最多等多久（💡）。 */
+export const DEFAULT_FUNNEL_TIMEOUT_MS = 5000;
 export const PRIVATE_HOST_SETTING = 'private_host';
 
 /** Funnel 的檢查擋下的原因（istock-admin status 印的）。 */
@@ -196,7 +198,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   let http: DeviceServer | undefined;
   const funnel = createFunnelGuard({
-    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? 5000 }),
+    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS }),
     port: () => http?.port ?? options.port,
     realSource: () => realSource,
     systemNow,

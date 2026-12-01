@@ -196,3 +196,30 @@ test('裝置的名稱照 User-Agent 產生（不帶使用者打的字）；Safar
   assert.equal(deviceLabel('<script>alert(1)</script>', false), '其他裝置 瀏覽器');
   assert.equal(deviceLabel(undefined, false), '其他裝置 瀏覽器');
 });
+
+test('經過整個伺服器：撤銷、全部撤銷都通知推播取消那幾台的通知（R1-S10）', async (t) => {
+  const s = await startServer(t);
+  const a = await s.pair();
+  const b = await s.pair();
+  const cancelled: string[][] = [];
+  const original = s.push.cancelDevices.bind(s.push);
+  s.push.cancelDevices = (ids) => { cancelled.push([...ids]); original(ids); };
+  await s.devices.revoke(a.deviceId);
+  await s.devices.revokeAll();
+  assert.deepEqual(cancelled, [[a.deviceId], [b.deviceId]]);
+});
+
+test('經過整個伺服器：保管處的值、配對碼、輸錯的配對碼都不會出現在 log（R1-S10）', async (t) => {
+  const s = await startServer(t);
+  const secret = 'Vx7Qm2Lp9Rt4Wn8Ks3'; // leak-ok: 自編的假值，測 log 有沒有遮掉
+  await s.vault.set('sim.token', secret);
+  const { code } = s.devices.createPairingCode();
+  // 輸錯的碼：和對的只差最後一個字（常見的打錯）。
+  const wrong = code.slice(0, -1) + (code.endsWith(CODE_ALPHABET[0]!) ? CODE_ALPHABET[1]! : CODE_ALPHABET[0]!);
+  assert.equal((await pairWith(s, wrong)).status, 400);
+  s.log.error('test.leak', new Error(`vault ${secret} code ${code}`), { note: `${secret}/${code}` });
+  await s.log.flush();
+  const text = readdirSync(join(s.dir, 'logs')).map((f) => readFileSync(join(s.dir, 'logs', f), 'utf8')).join('\n');
+  assert.ok(text.includes('test.leak'));
+  for (const needle of [secret, code, wrong]) assert.ok(!text.includes(needle), `log 裡有 ${needle.slice(0, 3)}…`);
+});

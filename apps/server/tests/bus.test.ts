@@ -169,5 +169,11 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset', '換了世代');
   const fresh = bus.stream(stream)!.generation;
   assert.deepEqual(seqs(bus.replay(stream, fresh, 0)), [], '新的世代從 0 開始');
+  // 新的世代的成交：補的只有新的世代的，舊的世代留下的不混進來（R1-S10 的 B3）。
+  bus.publish(trade('SIM:A', 1));
+  bus.publish(trade('SIM:A', 2));
+  const replayed = bus.replay(stream, fresh, 0);
+  assert.deepEqual(seqs(replayed), [1, 2]);
+  assert.ok(replayed.ok && replayed.items.every((d) => d.generation === fresh));
   assert.equal(bus.latest('bar|SIM:A|regular|1m'), undefined);
 });
