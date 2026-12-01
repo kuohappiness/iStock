@@ -60,11 +60,11 @@ export async function openTestStorage(options: StorageOptions): Promise<Storage>
 
 /**
  * 等一件事最多 ms 毫秒（真實時間）：等不到就丟出寫著 what 的錯誤。程式改壞了、等的事不會發生時，測試馬上說出在等什麼，
- * 不是一直等到整個測試的 2 分鐘逾時、看不出原因（第 4 段第一輪審查 R1-S10）。
+ * 不是一直等到整個測試的 2 分鐘逾時、看不出原因（第 4 段第一輪審查 R1-S10）。what 可以是函式：逾時那一刻才算，寫進當時收到了什麼。
  */
-export async function within<T>(promise: Promise<T>, what: string, ms = 10_000): Promise<T> {
+export async function within<T>(promise: Promise<T>, what: string | (() => string), ms = 10_000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}：${ms / 1000} 秒內沒有等到`)), ms); });
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${typeof what === 'function' ? what() : what}：${ms / 1000} 秒內沒有等到`)), ms); });
   try {
     return await Promise.race([promise, late]);
   } finally {

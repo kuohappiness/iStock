@@ -275,7 +275,7 @@ export function wsConnect(port: number, options: { path?: string; headers?: Reco
         });
       },
       closed,
-      waitClosed: (what, ms = 5000) => within(closed, `${what}（收到的：${JSON.stringify(client.messages.map((m) => m.type))}）`, ms),
+      waitClosed: (what, ms = 5000) => within(closed, () => `${what}（收到的：${JSON.stringify(client.messages.map((m) => m.type))}）`, ms),
       get pongs() { return pongs; },
       closeCode: () => closeCode,
       isClosed: () => closedFlag,

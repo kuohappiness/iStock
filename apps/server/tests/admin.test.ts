@@ -236,7 +236,7 @@ function rawAdmin(endpoint: string) {
   socket.on('error', () => undefined);
   const send = (...messages: unknown[]) => socket.write(messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
   /** 等伺服器斷線，最多 ms 毫秒：沒斷就丟出寫著 what 與收到哪些訊息的錯誤，不是等到整個測試逾時（R1-S10）。 */
-  const waitDone = (what: string, ms = 5000) => within(done, `${what}（收到的：${JSON.stringify(lines.map((l) => l.t ?? l.id))}）`, ms);
+  const waitDone = (what: string, ms = HANDSHAKE_MS / 2) => within(done, () => `${what}（收到的：${JSON.stringify(lines.map((l) => l.t ?? l.id))}）`, ms);
   return { socket, lines, waitDone, send, isClosed: () => closed };
 }
 const hexNonce = () => randomBytes(32).toString('hex');
