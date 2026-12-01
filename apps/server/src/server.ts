@@ -168,8 +168,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     storage, quota: options.quota, log, systemNow, timers, autoTick: options.autoTick ?? true,
     ...options.core,
   });
-  // 轉接器有自己的時鐘的是模擬行情；真的來源沒有（sdk 的 Adapter.clock）。
-  const realSource = core.adapter.clock === undefined;
+  // 轉接器自己宣告是模擬的才算模擬行情；沒宣告的一律當成真的來源（sdk 的 Adapter.simulated；R1-S7）。
+  const realSource = core.adapter.simulated !== true;
 
   try {
     if (options.vault === 'memory') {

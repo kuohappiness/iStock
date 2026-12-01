@@ -49,7 +49,7 @@ export interface TestServerOptions {
   start?: Micros;
   /** 換掉 `tailscale serve status --json`：預設是「沒裝」。 */
   query?: (port: number) => Promise<ServeQuery> | ServeQuery;
-  /** 有一個假的真來源開著（轉接器沒有自己的時鐘）。 */
+  /** 有一個假的真來源開著（轉接器沒宣告 simulated）。 */
   realSource?: boolean;
   sessionLimits?: Partial<SessionLimits>;
   sim?: Partial<SimAdapterConfig>;
@@ -86,9 +86,9 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
     createAdapter(emit) {
       sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: 40, subscriptionLimit: 200, ...options.sim }, clock, emit, systemNow: () => clock.now() / 1000 });
       if (!options.realSource) return sim;
-      // 假的真來源：同一個模擬行情，但轉接器沒有自己的時鐘。
+      // 假的真來源：同一個模擬行情（連時鐘都在），只是沒宣告 simulated。伺服器只看這個宣告（R1-S7）。
       const real = Object.create(sim) as SimAdapter;
-      Object.defineProperty(real, 'clock', { value: undefined });
+      Object.defineProperty(real, 'simulated', { value: undefined });
       return real;
     },
     venue: 'SIM',

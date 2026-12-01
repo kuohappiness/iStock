@@ -224,6 +224,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
 
   return {
     source: 'sim',
+    simulated: true,
     clock,
     market,
     pump,
