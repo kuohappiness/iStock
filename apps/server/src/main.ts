@@ -7,7 +7,7 @@
 //   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的）；
 //   --vault memory 用只放在記憶體的保管處（只開模擬行情時才准）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機。
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
-//   --instruments 模擬的檔數；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
+//   --instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,7 @@ import { createCalendar, holidayTables } from './core/calendar.ts';
 import { runServer } from './server.ts';
 
 export const DEFAULT_PORT = 8700;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--web-root <資料夾>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -42,6 +42,7 @@ try {
       'start-at': { type: 'string' },
       'sim-disconnect': { type: 'string' },
       instruments: { type: 'string' },
+      scenario: { type: 'string' },
       'web-root': { type: 'string' },
     },
   }));
@@ -72,6 +73,8 @@ async function serve(): Promise<number> {
   const day = typeof values.day === 'string' ? values.day : undefined;
   const startAt = typeof values['start-at'] === 'string' ? values['start-at'] : undefined;
   const instruments = typeof values.instruments === 'string' ? Number(values.instruments) : DEFAULT_CONFIG.instruments;
+  const scenario = typeof values.scenario === 'string' ? values.scenario : DEFAULT_CONFIG.scenario;
+  if (scenario !== 'normal' && scenario !== 'stress') { console.error(USAGE); return 2; }
   let disconnect: { at: string; seconds: number } | undefined;
   if (typeof values['sim-disconnect'] === 'string') {
     const m = /^(\d{2}:\d{2}:\d{2})\/(\d{1,5})$/.exec(values['sim-disconnect']);
@@ -98,7 +101,7 @@ async function serve(): Promise<number> {
     dataDir: dataDir.dir,
     platform,
     clock,
-    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
+    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
     venue: 'SIM',
     calendar: createCalendar(holidayTables()),
     quota: DEFAULT_CONFIG.subscriptionLimit,
