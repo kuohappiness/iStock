@@ -121,6 +121,9 @@ export class DataCenter implements DeviceData {
       this.#info.set(info.instrument, info);
       this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
     }
+    // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
+    for (const id of this.#quotes.keys()) this.#dirty.add(id);
+    this.#schedule();
     await this.#options.cache?.validated(Date.now()).catch(() => undefined);
   }
 

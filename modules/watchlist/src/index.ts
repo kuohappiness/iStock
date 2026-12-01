@@ -11,6 +11,7 @@ export const PRELOAD_DELAY_MS = 100;
 interface Row {
   id: InstrumentId;
   tr: HTMLTableRowElement;
+  name: HTMLTableCellElement;
   last: HTMLTableCellElement;
   diff: HTMLTableCellElement;
   pct: HTMLTableCellElement;
@@ -88,6 +89,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const q = context.data.quote(row.id);
     const decimals = q?.priceDecimals ?? 2;
     const c = change(q?.last, q?.referencePrice);
+    // 名稱：商品清單比自選股晚到時（開 App 時連不上、之後才連上），列先建好、名稱之後才有（第三輪審查 R3-M1）
+    setText(row.name, q?.name ?? '');
     setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
     setData(row.last, 'value', q?.last === undefined ? '' : String(q.last));
     setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
@@ -119,8 +122,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       const cell = (cls = '') => { const td = document.createElement('td'); td.className = cls; tr.append(td); return td; };
       const q = context.data.quote(id);
       cell('wl-symbol').textContent = id.split(':')[1] ?? id;
-      cell('wl-name').textContent = q?.name ?? '';
-      const row: Row = { id, tr, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flip: false };
+      const name = cell('wl-name');
+      name.textContent = q?.name ?? '';
+      const row: Row = { id, tr, name, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flip: false };
       tr.addEventListener('pointerup', (e) => { if (e.button === 0) choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); });
       tr.addEventListener('pointerenter', () => schedulePreload(id));
       tr.addEventListener('pointerleave', () => clearTimeout(preloadTimer));
