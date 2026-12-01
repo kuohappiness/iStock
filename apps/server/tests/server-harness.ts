@@ -66,7 +66,8 @@ export interface TestServerOptions {
 export async function startServer(t: { after(fn: () => Promise<void>): void }, options: TestServerOptions = {}): Promise<TestServer> {
   let running: RunningServer | undefined;
   // 先登記關機，再開資料夾：after 照登記的順序跑，關好了才刪資料夾。
-  t.after(async () => { await running?.stop('test-end'); });
+  // 關機也有時限：卡住時寫出在等伺服器關機，不是等到整個測試的時限、只看到 after hook 失敗。
+  t.after(async () => { if (running) await within(running.stop('test-end'), '測試結束時伺服器關機', 20_000); });
   const dir = options.dir ?? tempDir(t);
   const clock = createClock({ kind: 'manual', day: '2026-12-01' }) as ManualClock;
   clock.set(options.start ?? at('09:00:00'));
@@ -130,6 +131,7 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
   };
   const server: TestServer = Object.assign(Object.create(running) as RunningServer, {
     dir, clock, sim, signals, advance, fire, host, origin: `http://${host}`,
+    stop: (...args: Parameters<RunningServer['stop']>) => within(running!.stop(...args), '伺服器關機', 20_000),
     async settle() {
       for (let i = 0; i < 5; i++) {
         await running!.core.subscriptions.settled();
