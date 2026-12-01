@@ -466,13 +466,22 @@ test('一種用途的上限：重訂已經訂著的不算新的一檔，不會�
   const { cookie } = await s.pair();
   const ws = await connected(s, cookie);
   const [a, b, c] = [4, 5, 6].map((i) => s.sim.market.instruments[i]!.id);
+  await s.settle();
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
+  ws.send({ type: 'ping', t: 0 });
+  await ws.waitFor((m) => m.type === 'pong' && m.t === 0);
+  const before = ws.messages.length;
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
+  ws.send({ type: 'ping', t: 1 });
+  await ws.waitFor((m) => m.type === 'pong' && m.t === 1);
+  // 重訂已經訂著的：那幾條不再送一次 subscribed 與最新一筆（裝置不會收到重複的）。
+  const again = ws.messages.slice(before).filter((m) => m.type === 'subscribed' || m.type === 'data');
+  assert.deepEqual(again.map((m) => m.type === 'data' ? `data ${String(m.stream)}` : 'subscribed'), [], '重訂之後沒有重送');
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [b] });
   // 別的用途各自算：preload 也可以訂 2 檔。
   ws.send({ type: 'subscribe', purpose: 'preload', instruments: [b, c] });
-  ws.send({ type: 'ping', t: 1 });
-  await ws.waitFor((m) => m.type === 'pong');
+  ws.send({ type: 'ping', t: 2 });
+  await ws.waitFor((m) => m.type === 'pong' && m.t === 2);
   assert.deepEqual(ws.messages.filter((m) => m.type === 'error'), [], '沒有被拒');
   // 真的多一檔才拒絕。
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [c] });
