@@ -61,6 +61,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm build:web
+      # 打包的輸出沒有伺服器位址、本機路徑這類（4-14 的後半）
+      - run: node tools/scan-build.mjs apps/web/dist
       - run: pnpm e2e
 
   # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
