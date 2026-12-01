@@ -158,40 +158,72 @@ test('沒連線時換日，回來之後週 K 重拿、和重新整理後的一�
   await sameAsReload('SIM:A001', '1w');
 });
 
-test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一份（第二輪審查 R2-S2）', async () => {
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
-  await waitChart('SIM:A001', '1m');
-  await page.waitForTimeout(2000);
+/** 扣住下一則 1 分 K 的回應：伺服器已經回了（那一刻的資料），放行之前頁面拿不到。 */
+async function holdNextMinuteResponse(): Promise<{ held: () => number; release: () => Promise<void> }> {
   let armed = true;
   let held = 0;
-  let release!: () => void;
-  const gate = new Promise<void>((r) => { release = r; });
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
   await page.route('**/api/bars*', async (route) => {
     if (armed && route.request().url().includes('interval=1m')) {
       armed = false;
       held++;
-      const response = await route.fetch(); // 伺服器已經回了（斷線前的資料），扣到重新連上之後才給頁面
+      const response = await route.fetch();
       await gate;
       await route.fulfill({ response });
       return;
     }
     await route.continue();
   });
+  return {
+    held: () => held,
+    release: async () => { open(); await page.waitForTimeout(1500); await page.unroute('**/api/bars*'); },
+  };
+}
+
+test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一份（第二輪審查 R2-S2）', async () => {
+  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await waitChart('SIM:A001', '1m');
+  await page.waitForTimeout(2000);
+  const hold = await holdNextMinuteResponse();
   try {
     await page.locator(`${KL} button[data-mode="5m"]`).click(); // 5 分 K 要更多天：記憶體裡的不夠，重新拿 1 分 K（被扣住）
     await page.waitForTimeout(300);
     await page.locator(`${KL} button[data-mode="1d"]`).click();
     await waitChart('SIM:A001', '1d');
-    assert.equal(held, 1, '扣住了一則 1 分 K 的回應');
+    assert.equal(hold.held(), 1, '扣住了一則 1 分 K 的回應');
     await server.admin('sim.drop');
     await server.admin('sim.clock', { action: 'jump', ts: at('09:15:10', '2026-12-04') });
     await page.waitForSelector('.status[data-device="open"]', { timeout: 15_000 });
     await page.waitForTimeout(2500);
-    release();
-    await page.waitForTimeout(1500);
   } finally {
-    release();
-    await page.unroute('**/api/bars*');
+    await hold.release();
+  }
+  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await waitChart('SIM:A001', '1m');
+  await page.waitForTimeout(1500);
+  await sameAsReload('SIM:A001', '1m');
+});
+
+test('斷線中發出的分 K 請求，重新連上之後才回來：也不留（第三輪審查 R3-S4）', async () => {
+  await page.waitForTimeout(2000);
+  await setHidden(true); // 在背景不重連，斷線的狀態留得住
+  await server.admin('sim.drop');
+  await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
+  const hold = await holdNextMinuteResponse();
+  try {
+    await page.locator(`${KL} button[data-mode="5m"]`).click(); // 斷線中切到要重拿分 K 的週期（記憶體斷線時已經丟掉），請求被扣住
+    await page.waitForTimeout(500);
+    assert.equal(hold.held(), 1, '斷線中發出一則 1 分 K 的請求');
+    await page.locator(`${KL} button[data-mode="1d"]`).click(); // 切走：連上時不會重拿分 K
+    await waitChart('SIM:A001', '1d');
+    await server.admin('sim.clock', { action: 'jump', ts: at('09:25:10', '2026-12-04') });
+    await page.waitForTimeout(2000);
+    await setHidden(false);
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+    await page.waitForTimeout(2500);
+  } finally {
+    await hold.release();
   }
   await page.locator(`${KL} button[data-mode="1m"]`).click();
   await waitChart('SIM:A001', '1m');

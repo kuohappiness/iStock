@@ -64,8 +64,8 @@ export class DataCenter implements DeviceData {
   /** 訂閱中、記憶體裡還沒有分 K 的那幾檔，這條連線上推來的 1 分 K 先放這裡（同一根只留最新的）；從伺服器拿到後併進去。 */
   readonly #minutePushed = new Map<InstrumentId, Bar[]>();
   /**
-   * 分 K 的「接續」編號：斷線、換日時整體加一，一檔退訂時那一檔加一。拿分 K 的請求跨過了這些（回應到的時候編號變了），
-   * 中間的推播沒收到，那一份不留在記憶體（第二輪審查 R2-S2）。
+   * 分 K 的「接續」編號：斷線、連上、換日時整體加一，一檔退訂時那一檔加一。拿分 K 的請求跨過了這些（回應到的時候編號變了），
+   * 中間的推播沒收到，那一份不留在記憶體（第二輪審查 R2-S2；連上也加：第三輪 R3-S4）。
    */
   #minuteEpoch = 0;
   readonly #minuteGen = new Map<InstrumentId, number>();
@@ -184,6 +184,8 @@ export class DataCenter implements DeviceData {
     void this.#loadWatchlist().catch(() => undefined);
     void this.#reloadSnapshots().catch(() => undefined);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經丟掉），開著的分 K 圖重新拿。
+    // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
+    this.#minuteEpoch++;
     this.#stale('minute');
   }
 
