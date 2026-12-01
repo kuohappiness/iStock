@@ -73,6 +73,8 @@ export interface SubscriptionManager {
   readonly limit: number;
   /** 保留時間到了的退訂。 */
   tick(): void;
+  /** 換日：來源拒絕過的（沒有這一檔）清掉，重新試（商品資料每天更新：新上市的、昨天暫時查不到的）。 */
+  newDay(): void;
   /** 等還在送的訂閱與退訂都有回應（測試用）。 */
   settled(): Promise<void>;
   /** 關機：全部退訂（保留中的也是），之後不再訂；等退訂都有回應。 */
@@ -102,7 +104,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   const lastUsed = new Map<InstrumentId, Micros>();
   let watchlistIndex = new Map<InstrumentId, number>();
   const units = new Map<string, Unit>();
-  /** 轉接器拒絕過的（沒有這一檔）：這次開機不再重試（商品資料每天更新，第 6 段接真的來源時改成換日清掉）。 */
+  /** 轉接器拒絕過的（沒有這一檔）：當天不再重試，換日清掉（newDay）。 */
   const rejected = new Set<InstrumentId>();
   const modes = new Map<InstrumentId, Mode>();
   const inflight = new Set<Promise<unknown>>();
@@ -303,6 +305,11 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       recompute();
     },
     get limit() { return limit; },
+    newDay() {
+      if (!rejected.size) return;
+      rejected.clear();
+      recompute();
+    },
     tick() {
       const now = options.systemNow();
       if (loweredAt !== undefined && now - loweredAt >= QUOTA_RESTORE_MICROS) {

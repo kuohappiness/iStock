@@ -392,3 +392,25 @@ test('3-7 用途的優先順序：正在看的先於自選股（就算自選股�
   await next.m.settled();
   assert.deepEqual([...next.adapter.active].sort(), ['SIM:R|book', 'SIM:R|trade']);
 });
+
+test('3-7 來源說「沒有這一檔」的當天不再訂，換日之後再試一次（backlog N7）', async () => {
+  const adapter = fakeAdapter();
+  const missing = new Set(['SIM:GONE']);
+  const subscribe = adapter.subscribe;
+  adapter.subscribe = async (instrument: string, kind: LiveKind) => {
+    if (missing.has(instrument)) { adapter.calls.push(`+${instrument}|${kind}`); return { ok: false, error: { code: 'unknownInstrument', message: 'no' } }; }
+    return subscribe(instrument, kind);
+  };
+  const { m } = manager(20, adapter);
+  m.setDemand('d1', 'watchlist', ['SIM:GONE']);
+  await m.settled();
+  const first = adapter.calls.length;
+  assert.ok(first >= 1);
+  m.setDemand('d1', 'watchlist', ['SIM:GONE', 'SIM:A001']);
+  await m.settled();
+  assert.equal(adapter.calls.filter((c) => c.startsWith('+SIM:GONE')).length, first, '當天不再訂');
+  missing.clear();
+  m.newDay();
+  await m.settled();
+  assert.ok(adapter.active.has('SIM:GONE|trade'), '換日之後訂到了');
+});

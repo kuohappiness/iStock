@@ -371,6 +371,7 @@ export function createCore(options: CoreOptions): Core {
     backfilling.clear();
     retryAt.clear();
     noIntraday.clear();
+    subscriptions.newDay();
     closingDay = undefined;
     dailyTodo.clear();
     dailyStalls = 0;
