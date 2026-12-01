@@ -253,3 +253,37 @@ test('6a 金鑰：不用認證的 /health、/info 不帶；canSend() 是 false �
   assert.equal(fake.requests.length, count, '一個都沒送');
   assert.ok((await gated.get('/api/v1/info')).ok, '不用認證的照送');
 });
+
+test('6a 重送訂閱時有一個失敗：留在重連中、照間隔再送那一個，全部成功才說連上了；來源拒絕的不再送', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00' });
+  const ids = fake.sim.market.instruments.slice(0, 3).map((i) => sinopacId(fake, i.id));
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  for (const id of ids) assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  fake.restart();
+  fake.failNext('/api/v1/stream/subscribe', 503);
+  received.length = 0;
+  await until(() => fake.subscribed.size === 2);
+  await new Promise((r) => setTimeout(r, 50));
+  const states = () => received.filter((d) => d.type === 'sourceStatus' && d.venue === 'TWSE').map((d) => d.type === 'sourceStatus' && d.state);
+  assert.ok(!states().includes('connected'), '有一個沒送成功：還不說連上了');
+  await until(() => states().includes('connected'));
+  assert.equal(fake.subscribed.size, 3, '1 秒後再送那一個');
+  const subscribeCalls = fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  assert.equal(subscribeCalls, 3 + 3 + 1, '第一次 3、重送 3、再送失敗的 1');
+  assert.equal(adapter.warnings.get('resubscribe.failed'), 1);
+
+  fake.restart();
+  fake.failNext('/api/v1/stream/subscribe', 400, 'SUBSCRIPTION_LIMIT');
+  received.length = 0;
+  await until(() => states().includes('connected'));
+  assert.equal(fake.subscribed.size, 2, '超過上限的那一個不再送');
+  assert.equal(adapter.warnings.get('resubscribe.rejected'), 1);
+});
+
+test('6a 清單回 404：訂閱回 disconnected，不是「不認得這一檔」', async (t) => {
+  const { fake, adapter } = await setup(t);
+  fake.failNext('/api/v1/data/contracts', 404, 'NOT_FOUND');
+  const result = await adapter.subscribe(sinopacId(fake, fake.sim.market.instruments[0]!.id), 'trade');
+  assert.equal(!result.ok && result.error.code, 'disconnected');
+});

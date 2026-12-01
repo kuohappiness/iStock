@@ -1,7 +1,8 @@
 // 永豐的轉接器（docs/tasks/skeleton.md 6a 第 3 點）：連本機的 `shioaji` 程式，把它的格式換成標準格式（wire.ts）。
 // - 訂閱之前先讀 GET /api/v1/info（不用認證）確認模式是預期的那一個（simulation 欄位）；不是就不訂、狀態寫出來（mode）。
 //   SSE 斷線重連之後再確認一次；模式不對或連不到時不開 SSE，照重連的間隔再試。
-// - SSE 連上（回應 200）之後，把訂著的重新送一次（`shioaji` 重啟會忘掉），送完才告訴核心「連上了」。
+// - SSE 連上（回應 200）之後，把訂著的重新送一次（`shioaji` 重啟會忘掉），全部送成功才告訴核心「連上了」；
+//   送失敗的照重連的間隔再送（狀態留在重連中），來源明確拒絕的（不認得、超過上限）不再送、記在 warnings。
 // - 商品清單：核心同一天重開時不會再呼叫 instruments()（用存下來的），所以訂閱、快照、歷史要用到時，清單是空的就先讀一次。
 // - 快照每次最多 500 檔、歷史只查 1 分 K（一次最多 30 天）；兩種都由核心的排程器排（這裡不自己重試）。
 // - 即時資料從一條 SSE 收（tick_stk、bidask_stk）；斷了照 💡 1、2、4…最多 30 秒再連，狀態用 sourceStatus 告訴核心。
@@ -74,6 +75,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   let modeChecking: Promise<ModeCheck> | undefined;
   let closeStream: (() => void) | undefined;
   let reconnectTimer: unknown;
+  let resubscribeTimer: unknown;
   let reconnectMs = RECONNECT_FIRST_MS;
   let running = false;
 
@@ -124,7 +126,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const ensureKnown = async (): Promise<{ ok: true } | { ok: false; error: AdapterError }> => {
     if (known.size > 0) return { ok: true };
     const result = await load();
-    if (!result.ok) return result;
+    // 清單讀不到不是那一檔的問題：回 disconnected（不然 404 會變成「不認得這一檔」、整天不再訂）；超過限制照實回。
+    if (!result.ok) return result.error.code === 'rateLimited' ? result : fail('disconnected', 'contract list unavailable');
     return known.size > 0 ? { ok: true } : fail('disconnected', 'empty contract list');
   };
 
@@ -136,13 +139,25 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const ref = (k: Known): WireContractRef => ({ security_type: 'STK', exchange: k.exchange, code: k.code });
   const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ ...ref(k), quote_type: kind === 'trade' ? 'tick' : 'bidask', intraday_odd: false });
 
-  /** SSE 連上之後把訂著的重送；送不出去的記在 warnings（計數）。 */
-  const resubscribe = async () => {
-    for (const { k, kind } of [...subs.values()]) {
-      if (!running) return;
-      const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
-      if (!result.ok) note([{ code: 'resubscribe.failed', message: '' }]);
+  /** 重送這幾個（送的當下已經退訂的跳過）；回傳還要再送的。 */
+  const resubscribe = async (keys: readonly string[]): Promise<string[]> => {
+    const failed: string[] = [];
+    for (const key of keys) {
+      if (!running) return failed;
+      const entry = subs.get(key);
+      if (!entry) continue;
+      const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
+      if (result.ok) continue;
+      const code = adapterError(result.error).error.code;
+      if (code === 'unknownInstrument' || code === 'quotaExceeded' || code === 'invalidRequest') {
+        subs.delete(key);
+        note([{ code: 'resubscribe.rejected', message: '' }]);
+      } else {
+        failed.push(key);
+        note([{ code: 'resubscribe.failed', message: '' }]);
+      }
     }
+    return failed;
   };
 
   const onEvent = (event: { event: string; data: string }) => {
@@ -180,19 +195,27 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       retry();
       return;
     }
-    let open = false;
-    closeStream = client.stream('/api/v1/stream/data', (event) => {
+    const settle = (stream: () => void, keys: readonly string[]) => {
+      void resubscribe(keys).then((failed) => {
+        if (!running || closeStream !== stream) return;
+        if (failed.length === 0) { reconnectMs = RECONNECT_FIRST_MS; status('connected'); return; }
+        status('reconnecting');
+        const wait = reconnectMs;
+        reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2);
+        resubscribeTimer = timers.setTimeout(() => { resubscribeTimer = undefined; settle(stream, failed); }, wait);
+      });
+    };
+    const stream: () => void = client.stream('/api/v1/stream/data', (event) => {
       if (reconnectMs !== RECONNECT_FIRST_MS) reconnectMs = RECONNECT_FIRST_MS;
       onEvent(event);
     }, () => {
-      closeStream = undefined;
+      if (closeStream === stream) closeStream = undefined;
+      if (resubscribeTimer !== undefined) { timers.clearTimeout(resubscribeTimer); resubscribeTimer = undefined; }
       if (!running) return;
       status('reconnecting');
       retry();
-    }, () => {
-      open = true;
-      void resubscribe().then(() => { if (running && open && closeStream) status('connected'); });
-    });
+    }, () => settle(stream, [...subs.keys()]));
+    closeStream = stream;
   };
 
   return {
@@ -208,6 +231,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     stop() {
       running = false;
       if (reconnectTimer !== undefined) timers.clearTimeout(reconnectTimer);
+      if (resubscribeTimer !== undefined) timers.clearTimeout(resubscribeTimer);
+      reconnectTimer = undefined;
+      resubscribeTimer = undefined;
       closeStream?.();
       closeStream = undefined;
     },
