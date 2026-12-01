@@ -170,7 +170,18 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const historical = i >= 0 && i < bars.length - 1 && bars[i]!.start === updated.start;
     if (i >= 0 && bars[i]!.start === updated.start) bars[i] = updated;
     else if (i === bars.length - 1) bars.push(updated);
-    else return; // 比畫的範圍還早，不畫
+    else if (i < 0) return; // 比畫的範圍還早，不畫
+    else {
+      // 中間缺的一根比後面的晚到（例如行情時鐘跳過一段時，前幾分鐘收好的 K 棒比形成中的那一根晚推來）：
+      // 圖表的 update 只能改最後一根或已經有的，插不進中間，所以插進去整段重畫；不捲動，使用者看的位置留著。
+      bars.splice(i + 1, 0, updated);
+      candles.setData(bars.map((x) => toCandle(x, id)));
+      volume.setData(bars.map((x) => toVolume(x, id)));
+      status.textContent = '';
+      label();
+      scheduleMa();
+      return;
+    }
     candles.update(toCandle(updated, id), historical);
     volume.update(toVolume(updated, id), historical);
     status.textContent = '';
