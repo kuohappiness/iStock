@@ -3,8 +3,8 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { decodeSnapshots } from '@istock/sdk';
-import type { Snapshot } from '@istock/sdk';
+import { decodeSnapshots, summarizePerf } from '@istock/sdk';
+import type { PerfGroup, PerfReport, Snapshot } from '@istock/sdk';
 import { addToWatchlist, at, DESKTOP, klineLabel, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
@@ -61,6 +61,11 @@ test('5-2 自選股 100 檔在跳動；行情時鐘停住後，每一列和伺�
   await page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] [data-testid=quote-last]')?.getAttribute('data-value') !== '', null, { timeout: 15_000 });
   const first = await quoteLast.getAttribute('data-value');
   await page.waitForFunction((v) => document.querySelector('[data-panel="quote"][data-link="A"] [data-testid=quote-last]')?.getAttribute('data-value') !== v, first, { timeout: 30_000 });
+  // 自選股的列也在跳：正在看的那一列的量會變（審查 R1-S5）
+  const volumeOf = () => page.evaluate(() => document.querySelector('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"] td:nth-child(6)')?.getAttribute('data-value'));
+  const volume = await volumeOf();
+  assert.ok(volume, '自選股那一列有量');
+  await page.waitForFunction((v) => document.querySelector('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"] td:nth-child(6)')?.getAttribute('data-value') !== v, volume, { timeout: 30_000 });
 
   const paused = await server.pause();
   try {
@@ -239,6 +244,8 @@ test('5-9 資料是不是活的：來源斷線時上方顯示、價格變灰；�
   await server.admin('sim.snapshots', { result: 'rateLimited' });
   await server.admin('sim.clock', { action: 'jump', ts: at('11:21:00') });
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="watchlist"][data-link="A"] tr.stale[data-from="snapshot"]').length > 50, null, { timeout: 40_000 });
+  // 先確認有即時訂閱的列（重連之後也是：審查 R1-M1），再確認它們不灰
+  assert.ok(await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-from="live"]').count() > 0, '有即時訂閱的列');
   assert.equal(await page.locator('[data-panel="watchlist"][data-link="A"] tr.stale[data-from="live"]').count(), 0);
   await server.admin('sim.snapshots', { result: 'ok' });
 });
@@ -281,13 +288,19 @@ test('5-13 效能紀錄頁、下載的 JSON 與 istock-admin perf 一致；JSON 
   assert.equal(report.switches.length, 10);
   assert.deepEqual(report.switches.slice(6).map((s) => s.condition.source), ['network', 'network', 'network', 'network']);
   assert.ok(report.switches.every((s) => s.condition.auto));
-  const table = await page.locator('[data-testid=perf-table] tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.getAttribute('data-key'), Number(tr.children[1]!.textContent)] as const));
+  const table = await page.locator('[data-testid=perf-table] tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent)));
   await page.getByTestId('upload').click();
   await page.waitForSelector('text=上傳了');
-  const out = (await server.admin('perf')) as { switches: number; summary: { key: string; total: number }[] }[];
+  const out = (await server.admin('perf')) as { switches: number; summary: PerfGroup[] }[];
   assert.equal(out.length, 1);
   assert.equal(out[0]!.switches, 10);
-  assert.deepEqual(out[0]!.summary.map((g) => [g.key, g.total]), table);
+  // 三邊的數字一樣（不只次數；審查 R1-S5）：伺服器印的和下載的 JSON 算出來的一樣，頁面上每一格照固定的格式寫同一組數字
+  assert.deepEqual(out[0]!.summary, summarizePerf(JSON.parse(text) as PerfReport));
+  const ms = (v: number) => v.toFixed(1);
+  const cell = (st: PerfGroup['price']) => (st ? `${ms(st.median)} / ${ms(st.p95)} / ${ms(st.max)}` : '—');
+  const pct = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
+  assert.ok(out[0]!.summary.length > 0);
+  assert.deepEqual(table, out[0]!.summary.map((g) => [g.key, String(g.total), pct(g.interruptedRatio), cell(g.price), pct(g.nextFrameRatio), cell(g.chart), cell(g.chartFirst)]));
   await page.goto('/#/');
 });
 
