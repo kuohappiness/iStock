@@ -93,6 +93,7 @@ test('單一檔的快照：壞掉的百分比編碼是 400、不認得的代碼�
 test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（R1-M3）', async (t) => {
   // 一份夠大的 K 線歷史：裝置收到第一段就停下不讀，這時切斷。要比本機連線兩端的緩衝區加起來大很多。
   // 伺服器一次整份交出去的時候，Windows 上切斷之前整份就到了（CI 抓到的）；所以主體改成分段送（`http.ts` 的 sendBody）。
+  // 43 MB 是為了看得到「還在伺服器手上的不送」這個機制，不是真實的大小：預設上限的一份（約 3.6 MB）切斷之前多半已經整份交給作業系統。
   const ROWS = 600_000; // 約 43 MB
   const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: ROWS } } });
   for (let k = 0; k < ROWS; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }

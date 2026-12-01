@@ -14,6 +14,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝，用自己的帳號登入。只認官方網域，網路上有假冒的下載站。
 2. 登入後，右下角的系統匣有 Tailscale 的圖示。
+3. 安裝的位置用預設的（`Program Files` 底下）：iStock 只在那裡找 Tailscale，不照 PATH 找（PATH 前面可能被放了別的同名程式）。裝在別的地方的話，啟動伺服器時加 `--tailscale <tailscale.exe 的完整路徑>`。
 
 **做完會看到**：系統匣的 Tailscale 圖示顯示已連線；瀏覽器開 Tailscale 的管理頁面（login.tailscale.com/admin），「Machines」列出這台電腦。
 
