@@ -290,7 +290,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     for (let at = 0; at < bytes.byteLength; at += BODY_CHUNK_BYTES) {
       if (res.destroyed) return;
       const more = res.write(bytes.subarray(at, Math.min(at + BODY_CHUNK_BYTES, bytes.byteLength)));
-      if (false && !more) await new Promise<void>((resolve) => { const done = () => { res.off('drain', done); res.off('close', done); resolve(); }; res.once('drain', done); res.once('close', done); });
+      if (!more) await new Promise<void>((resolve) => { const done = () => { res.off('drain', done); res.off('close', done); resolve(); }; res.once('drain', done); res.once('close', done); });
     }
     if (!res.destroyed) res.end();
   };
