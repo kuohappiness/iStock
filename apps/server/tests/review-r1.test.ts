@@ -58,7 +58,8 @@ test('WebSocket：握手的版本不是 13、key 格式不對都不升級；框�
   for (const headers of [{ 'Sec-WebSocket-Version': '12' }, { 'Sec-WebSocket-Key': 'short' }, { 'Sec-WebSocket-Key': undefined }]) {
     const ws = await wsConnect(s.port, { headers: { Cookie: cookie, ...headers } });
     assert.notEqual(ws.status, 101, JSON.stringify(headers));
-    ws.close();
+    // 拒絕之後伺服器自己關掉連線（不然沒有鑰匙的人每連一次就留一條開著的）。
+    await ws.waitClosed(`握手被拒（${JSON.stringify(headers)}）之後伺服器關掉連線`);
   }
   const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });
   await ws.waitFor((m) => m.type === 'hello');
