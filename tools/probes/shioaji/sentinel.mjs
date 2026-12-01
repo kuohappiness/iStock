@@ -111,7 +111,6 @@ if (healthy) {
 spawnSync(binary.path, ['server', 'stop'], { cwd: dirs.work, env, timeout: 15_000, windowsHide: true });
 spawnSync(join(system32, 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
 await new Promise((r) => setTimeout(r, 1_000));
-spawnSync(join(system32, 'netsh.exe'), ['advfirewall', 'firewall', 'delete', 'rule', `name=${rule}`]);
 
 // 找哨兵：原樣、base64（金鑰、密鑰各自，與「金鑰:密鑰」）、網址編碼。
 const needles = [];
@@ -148,6 +147,50 @@ step('sentinel stdout', { found: count(Buffer.concat(stdout)) });
 step('sentinel stderr', { found: count(Buffer.concat(stderr)) });
 for (const name of ['logs', 'home', 'work', 'temp']) step(`sentinel ${name}`, scanDir(dirs[name]));
 step('env file in work dir', readdirSync(dirs.work).some((name) => name === '.env') ? 'yes' : 'no');
+
+// 它為什麼停下來：輸出與 log 的最後幾行（哨兵換成記號；這裡的值都是假的，執行機用完就丟）。
+const redact = (text) => {
+  let outText = text;
+  for (const needle of new Set(needles)) outText = outText.split(needle).join('<SENTINEL>');
+  return outText.split(/\r?\n/).filter(Boolean).slice(-25).join('\n');
+};
+console.log(`--- stdout ---\n${redact(Buffer.concat(stdout).toString('utf8'))}`);
+console.log(`--- stderr ---\n${redact(Buffer.concat(stderr).toString('utf8'))}`);
+for (const name of readdirSync(dirs.logs)) {
+  try { console.log(`--- log ---\n${redact(readFileSync(join(dirs.logs, name), 'utf8'))}`); } catch { /* 讀不到 */ }
+}
+
+// 第二次：不給金鑰、不加 --auth，只看沒登入時它聽不聽、給不給 /openapi.json（給的話存下來）。
+if (!healthy) {
+  const plain = { ...env, SJ_HTTP_AUTH: 'false' };
+  delete plain.SJ_API_KEY;
+  delete plain.SJ_SEC_KEY;
+  const second = spawn(binary.path, ['server', 'start', '--no-open'], { cwd: dirs.work, env: plain, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const out2 = [];
+  second.stdout.on('data', (c) => out2.push(c));
+  second.stderr.on('data', (c) => out2.push(c));
+  let exited2;
+  second.on('exit', (code) => { exited2 = code; });
+  let up = false;
+  for (let i = 0; i < 60 && exited2 === undefined; i++) {
+    if ((await request('/api/v1/health', {}, 1_000)).status > 0) { up = true; break; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  step('without keys: listening', up ? 'yes' : `no (exited ${exited2 ?? 'still running'})`);
+  if (up) {
+    const info = await request('/api/v1/info');
+    step('without keys: info', { status: info.status, shape: shape(info.body) });
+    const open = await request('/openapi.json');
+    step('without keys: openapi', { status: open.status, bytes: open.body?.length ?? 0 });
+    if (open.status === 200) {
+      writeFileSync(join(out, 'openapi.json'), open.body);
+      console.log(`OPENAPI-GZIP-BASE64 ${gzipSync(open.body).toString('base64')}`);
+    }
+  }
+  spawnSync(join(system32, 'taskkill.exe'), ['/PID', String(second.pid), '/T', '/F'], { windowsHide: true });
+  console.log(`--- second run output ---\n${redact(Buffer.concat(out2).toString('utf8'))}`);
+}
+spawnSync(join(system32, 'netsh.exe'), ['advfirewall', 'firewall', 'delete', 'rule', `name=${rule}`]);
 
 writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
 console.log('done');
