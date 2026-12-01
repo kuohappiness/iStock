@@ -258,6 +258,16 @@ test('配對碼與鑰匙的亂數：2,000 個配對碼的每一個位置都用�
   const positions = Array.from({ length: 8 }, () => new Set<string>());
   for (let i = 0; i < 2000; i++) [...registry.createPairingCode().code].forEach((ch, at) => positions[at]!.add(ch));
   positions.forEach((set, at) => assert.equal(set.size, CODE_ALPHABET.length, `配對碼的第 ${at + 1} 個字只用到 ${set.size} 種`));
+  // 位置之間不互相照抄：2,000 個幾乎都不一樣（31 的 8 次方種裡抽 2,000 個，重複兩對以上的機率約 10 的負 12 次方），
+  // 任兩個位置的組合至少 600 種（各自獨立時平均約 760 種、標準差約 7；照抄的只有 31 種）。
+  const codes = Array.from({ length: 2000 }, () => registry.createPairingCode().code);
+  assert.ok(new Set(codes).size >= 1999, `2,000 個配對碼只有 ${new Set(codes).size} 種`);
+  for (let i = 0; i < 8; i++) {
+    for (let j = i + 1; j < 8; j++) {
+      const pairs = new Set(codes.map((c) => c[i]! + c[j]!)).size;
+      assert.ok(pairs >= 600, `配對碼第 ${i + 1} 與第 ${j + 1} 個字的組合只有 ${pairs} 種`);
+    }
+  }
   // 鑰匙：32 個位元組的 base64url（43 個字）。前 42 個字每個位置 300 個樣本，64 種字裡少於 50 種的機率小到可以不管。
   const keys = new Set<string>();
   for (let i = 0; i < 300; i++) {
@@ -265,6 +275,9 @@ test('配對碼與鑰匙的亂數：2,000 個配對碼的每一個位置都用�
     const outcome = await registry.pair(code, 'Windows Chrome');
     assert.ok(outcome.ok);
     keys.add(outcome.key);
+    const bytes = Buffer.from(outcome.key, 'base64url');
+    assert.equal(bytes.length, 32);
+    assert.ok(!bytes.subarray(0, 16).equals(bytes.subarray(16)), '鑰匙的前後半一樣');
   }
   assert.equal(keys.size, 300, '鑰匙互不相同');
   for (let at = 0; at < 42; at++) {
