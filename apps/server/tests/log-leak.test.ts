@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tempDir } from './harness.ts';
+import { tempDir, within } from './harness.ts';
 import { request, wsConnect } from './server-harness.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
@@ -17,13 +17,15 @@ const TOKEN = 'qtok8H2kLmN4pQ7rS1vX'; // leak-ok: 測試用的假值，確認 lo
 const EMAIL = 'someone@example.com';
 
 function cli(args: string[], input = ''): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    // 最多等 30 秒：伺服器不回指令時 istock-admin 會一直等，寫出跑的是哪個指令，不是等到整個測試逾時。
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`istock-admin ${args[0] ?? ''}：30 秒內沒有結束（標準錯誤：${stderr.slice(-200)}）`)); }, 30_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
 }
@@ -69,10 +71,10 @@ test('4-7 log、標準輸出與標準錯誤裡找不到金鑰、信箱、token=�
   ws.send({ type: 'subscribe', purpose: SECRET, instruments: [EMAIL] });
   ws.send({ type: 'watchlist.command', opId: SECRET, command: { op: 'createGroup', groupId: 'g', name: SECRET } });
   ws.sendFrame(1, Buffer.from(`not json ${SECRET}`));
-  await ws.closed;
+  await ws.waitClosed('看不懂的 JSON 讓連線斷掉');
   assert.equal((await cli(['status', '--data-dir', dir])).code, 0);
 
-  assert.equal(await exited, 0, stderr);
+  assert.equal(await within(exited, '伺服器跑完 --run-for 的 8 秒自己結束', 30_000), 0, stderr);
   const logs = readdirSync(join(dir, 'logs')).map((f) => readFileSync(join(dir, 'logs', f), 'utf8')).join('\n');
   assert.ok(logs.includes('"server.stopped"'), '正常關機、log 寫完');
   assert.ok(logs.includes('"devices.paired"') && logs.includes('"admin.command"'), 'log 有記事件');

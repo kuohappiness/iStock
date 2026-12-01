@@ -177,3 +177,58 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   assert.ok(replayed.ok && replayed.items.every((d) => d.generation === fresh));
   assert.equal(bus.latest('bar|SIM:A|regular|1m'), undefined);
 });
+
+test('退訂：佇列裡那條還沒送的丟掉（別條與控制訊息照樣送、順序不變），之後的資料也不再進來（第 4 段第一輪審查 R1-S10）', () => {
+  const bus = createBus({ bootId: 'b3' });
+  const c = bus.attach();
+  const a = 'trade|SIM:A|regular';
+  const b = 'trade|SIM:B|regular';
+  c.subscribe(a);
+  c.subscribe(b);
+  bus.publish(trade('SIM:A', 1));
+  bus.publish(trade('SIM:B', 2));
+  bus.broadcast('snapshot.version', { version: 7 });
+  bus.publish(trade('SIM:A', 3));
+  bus.publish(trade('SIM:B', 4));
+  assert.equal(c.events, 4);
+  c.unsubscribe(a);
+  assert.equal(c.subscribed(a), false);
+  assert.equal(c.events, 2, '退掉的那條不再算在佇列的逐筆裡');
+  assert.equal(c.size, 3);
+  bus.publish(trade('SIM:A', 5));
+  bus.publish(trade('SIM:B', 6));
+  const items = c.take();
+  assert.deepEqual(items.map((i) => (i.type === 'data' ? [i.stream, i.data.ts] : [i.type])), [[b, 2], ['control'], [b, 4], [b, 6]]);
+  // 另一台還訂著 A：照樣收得到（退訂只影響自己）。
+  const other = bus.attach();
+  other.subscribe(a);
+  bus.publish(trade('SIM:A', 7));
+  assert.deepEqual(data(other.take()).map((d) => d.data.ts), [7]);
+  assert.deepEqual(c.take(), []);
+});
+
+test('佇列的筆數：拿走的逐筆從筆數扣掉、只留最新的那一種被蓋掉時不重複扣（第 4 段補測的第一輪審查）', () => {
+  const bus = createBus();
+  // 先排一筆、之後每來一筆拿一筆：佇列一直留著一筆（從來沒有清空），累計送了上限的兩倍也不溢出。
+  let overflows = 0;
+  const c = bus.attach({ maxEvents: 5, onOverflow: () => { overflows++; } });
+  c.subscribe('trade|SIM:A|regular');
+  bus.publish(trade('SIM:A', 0));
+  for (let i = 1; i <= 10; i++) {
+    bus.publish(trade('SIM:A', i));
+    assert.deepEqual(data(c.take(1)).map((d) => d.data.ts), [i - 1]);
+  }
+  assert.equal(overflows, 0);
+  assert.equal(c.events, 1);
+  // 只留最新的那一種（這裡用控制訊息）已經被拿走之後再來一則：大小照實算，新的那則照樣送到。
+  const d = bus.attach();
+  d.subscribe('trade|SIM:A|regular');
+  bus.broadcast('snapshot.version', { version: 1 });
+  bus.publish(trade('SIM:A', 20));
+  bus.publish(trade('SIM:A', 21));
+  assert.equal(d.take(1)[0]!.type, 'control');
+  bus.broadcast('snapshot.version', { version: 2 });
+  assert.equal(d.size, 3);
+  assert.deepEqual(d.take().map((i) => (i.type === 'data' ? i.data.ts : i.type)), [20, 21, 'control']);
+  assert.equal(d.size, 0);
+});

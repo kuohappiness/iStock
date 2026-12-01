@@ -2,10 +2,8 @@
 // 回應都帶安全標頭，大小有上限。對真的伺服器（runServer）用真的 127.0.0.1 連線測。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { request, startServer, wsConnect } from './server-harness.ts';
-import { connectAdmin } from '../src/admin/client.ts';
+import { connectTestAdmin, request, startServer, wsConnect } from './server-harness.ts';
 import { SECURITY_HEADERS } from '../src/net/http.ts';
 
 const KEYED = [
@@ -177,7 +175,7 @@ test('4-14 私人網路的網址：沒設定時用那個網址連進來是 421�
   const privateHost = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
   const via = (host: string) => request(s.port, { path: '/api/snapshot', headers: { Host: host, Cookie: cookie } });
   assert.equal((await via(privateHost)).status, 421);
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   assert.match(String((await admin.call('status') as Record<string, unknown>).privateHost), /還沒設定.*set-host/);
   await assert.rejects(admin.call('set-host', { host: 'https://example-host.example.ts.net/' }), /格式不對/); // leak-ok: 自編的測試主機名稱

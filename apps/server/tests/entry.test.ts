@@ -15,7 +15,7 @@ import { currentPlatform } from '../src/platform/index.ts';
 import { openStorage } from '../src/storage/storage.ts';
 import { localIdentities, runServer } from '../src/server.ts';
 import type { ServerOptions } from '../src/server.ts';
-import { at, manualTimers, tempDir } from './harness.ts';
+import { at, manualTimers, tempDir, within } from './harness.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 
@@ -60,7 +60,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     const outcome = await runServer(o);
     assert.ok(outcome.ok);
     o.signals.emit(signal);
-    assert.equal(await outcome.server.done, 0);
+    assert.equal(await within(outcome.server.done, `${signal} 之後伺服器關機`), 0);
     const log = events(dir);
     assert.deepEqual(log.filter((e) => e.event === 'server.stopping').map((e) => e.reason), [signal]);
     assert.ok(log.some((e) => e.event === 'server.stopped'));
@@ -116,7 +116,7 @@ test('儲存的背景執行緒當掉：伺服器關機、結束代碼 1（讓服
   // 測試用的關卡給一個太短的緩衝區：背景執行緒處理寫入時存取超出範圍、整個當掉（storage.test.ts 同樣的做法）。
   const o = options(dir, { storage: { flushEveryMs: 5, writerGate: new SharedArrayBuffer(4) } });
   const outcome = await runServer(o);
-  const code = outcome.ok ? await outcome.server.done : outcome.code;
+  const code = outcome.ok ? await within(outcome.server.done, '背景執行緒當掉之後伺服器關機') : outcome.code;
   assert.equal(code, 1);
   const log = events(dir);
   assert.ok(log.some((e) => e.event === 'server.storage-crashed'), JSON.stringify(log.map((e) => e.event)));

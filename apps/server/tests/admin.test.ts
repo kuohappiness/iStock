@@ -15,7 +15,7 @@ import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
-import { startServer, until } from './server-harness.ts';
+import { connectTestAdmin, startServer, waitUntil, within } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
@@ -26,13 +26,15 @@ const passcodeOf = (s: TestServer) => Buffer.from(readFileSync(s.admin.keyFile, 
 
 /** 跑 istock-admin（真的程序）；input 從標準輸入給。 */
 function cli(args: string[], input = ''): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    // 最多等 30 秒：伺服器不回指令時 istock-admin 會一直等，寫出跑的是哪個指令，不是等到整個測試逾時。
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`istock-admin ${args[0] ?? ''}：30 秒內沒有結束（標準錯誤：${stderr.slice(-200)}）`)); }, 30_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
 }
@@ -53,14 +55,15 @@ async function squat(endpoint: string): Promise<{ server: Server; received: () =
 
 test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下指令、錯的回應、亂碼都斷線）', async (t) => {
   const s = await startServer(t);
-  const raw = (lines: string[]) => new Promise<string>((resolve) => {
+  // 不對的連線馬上斷，不是等到互相確認的時限（HANDSHAKE_MS）才斷：給一半的時間。
+  const raw = (lines: string[]) => within(new Promise<string>((resolve) => {
     const socket = connect(s.admin.endpoint);
     let got = '';
     socket.on('data', (d: Buffer) => { got += d.toString(); });
     socket.on('close', () => resolve(got));
     socket.on('error', () => undefined);
     socket.once('connect', () => { for (const line of lines) socket.write(`${line}\n`); });
-  });
+  }), `送 ${lines.length} 行之後伺服器馬上斷線`, HANDSHAKE_MS / 2);
   const before = s.devices.secrets();
   assert.equal(await raw([JSON.stringify({ id: 1, cmd: 'pair', args: {} })]), '', '沒有 hello 直接下指令');
   const afterHello = await raw([JSON.stringify({ t: 'hello', v: 1, nonce: 'c'.repeat(64) }), JSON.stringify({ t: 'auth', proof: 'd'.repeat(64) }), JSON.stringify({ id: 1, cmd: 'pair' })]);
@@ -71,7 +74,7 @@ test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下�
   // 錯的通行碼（像舊的檔）：伺服器的 challenge 對不上，用戶端停下。
   await assert.rejects(connectAdmin(s.admin.endpoint, Buffer.alloc(32, 7)), NotServerError);
   // 對的通行碼：可以下指令；不認得的指令被拒。
-  const admin = await connectAdmin(s.admin.endpoint, passcodeOf(s));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const pair = await admin.call('pair') as { code: string };
   assert.match(pair.code, /^[A-Z2-9]{8}$/);
@@ -166,11 +169,11 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
 test('4-6 有一個假的真來源開著時，模擬行情的控制指令被拒；只開模擬行情時可以用', async (t) => {
   const real = await startServer(t, { realSource: true });
   assert.equal(real.realSource, true);
-  const admin = await connectAdmin(real.admin.endpoint, passcodeOf(real));
+  const admin = await connectTestAdmin(real);
   t.after(() => admin.close());
   for (const cmd of ['sim.hold', 'sim.drop', 'sim.sessions']) await assert.rejects(admin.call(cmd, { on: true }), /真的來源/, cmd);
   const sim = await startServer(t);
-  const simAdmin = await connectAdmin(sim.admin.endpoint, passcodeOf(sim));
+  const simAdmin = await connectTestAdmin(sim);
   t.after(() => simAdmin.close());
   assert.deepEqual(await simAdmin.call('sim.hold', { on: true }), { sessions: 0 });
   // 只放在記憶體的保管處：有真的來源時不准。
@@ -193,7 +196,7 @@ test('4-6 Linux 的舊 socket：有人在聽就是被佔住；被強制結束留
 test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也刪掉）；別的市場、格式不對的日期拒絕（R1-S8）', async (t) => {
   const calendar = createCalendar(holidayTables({ simHolidays: [] }));
   const s = await startServer(t, { server: { calendar } });
-  const admin = await connectAdmin(s.admin.endpoint, passcodeOf(s));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const day = '2026-12-02';
   assert.equal(calendar.isTradingDay('SIM', day), true);
@@ -204,6 +207,15 @@ test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也
   assert.equal(calendar.isTradingDay('SIM', day), true);
   assert.deepEqual(await s.storage.closedDays(), []);
   assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: false });
+  // 兩天都標記、取消其中一天：另一天的標記留著（記憶體與資料庫都是：R2-N2）。
+  const next = '2026-12-03';
+  await admin.call('mark-closed', { day });
+  await admin.call('mark-closed', { day: next });
+  assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: true });
+  assert.equal(calendar.isTradingDay('SIM', day), true);
+  assert.equal(calendar.isTradingDay('SIM', next), false, '另一天還是休市');
+  assert.deepEqual((await s.storage.closedDays()).map((d) => d.tradingDay), [next]);
+  assert.deepEqual(await admin.call('unmark-closed', { day: next }), { unmarked: true });
   await assert.rejects(admin.call('mark-closed', { day, venue: '../../x' }), /市場只能是這台伺服器的市場/);
   await assert.rejects(admin.call('mark-closed', { day: '2026/12/02' }), /YYYY-MM-DD/);
   assert.deepEqual(await s.storage.closedDays(), []);
@@ -223,9 +235,33 @@ function rawAdmin(endpoint: string) {
   const done = new Promise<void>((resolve) => socket.on('close', () => { closed = true; resolve(); }));
   socket.on('error', () => undefined);
   const send = (...messages: unknown[]) => socket.write(messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
-  return { socket, lines, done, send, isClosed: () => closed };
+  /** 等伺服器斷線，最多 ms 毫秒：沒斷就丟出寫著 what 與收到哪些訊息的錯誤，不是等到整個測試逾時（R1-S10）。 */
+  const waitDone = (what: string, ms = HANDSHAKE_MS / 2) => within(done, () => `${what}（收到的：${JSON.stringify(lines.map((l) => l.t ?? l.id))}）`, ms);
+  return { socket, lines, waitDone, send, isClosed: () => closed };
 }
 const hexNonce = () => randomBytes(32).toString('hex');
+
+test('管理通道：確認通過之後送來的 JSON 不是物件（null、[]、1、"x"、true）馬上斷線、沒有回應', async (t) => {
+  const s = await startServer(t);
+  const key = passcodeOf(s);
+  // 要在確認通過之後送：當成第一行送的話，就算不檢查，也會因為不是 hello 被斷線，看不出差別（第二輪審查）。
+  for (const line of ['null', '[]', '1', '"x"', 'true']) {
+    const raw = rawAdmin(s.admin.endpoint);
+    const cn = hexNonce();
+    raw.send({ t: 'hello', v: 1, nonce: cn });
+    await waitUntil(() => raw.lines.length >= 1, `${line}：收到 challenge`);
+    const sn = String(raw.lines[0]!.nonce);
+    raw.send({ t: 'auth', proof: createHmac('sha256', key).update(`istock-admin/client|${cn}|${sn}`).digest('hex') });
+    await waitUntil(() => raw.lines.length >= 2, `${line}：收到 ready`);
+    raw.socket.write(`${line}\n`);
+    await raw.waitDone(`確認通過之後送 ${line}：伺服器斷線`);
+    assert.equal(raw.lines.length, 2, `${line}：沒有回應`);
+  }
+  // 伺服器沒有因此出錯：之後的指令照常。
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  assert.ok(await admin.call('status'));
+});
 
 test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的隨機數、照規定的算法；原樣送回去（反射）與重播都斷線、什麼都沒做', async (t) => {
   const s = await startServer(t);
@@ -235,7 +271,7 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   const good = rawAdmin(s.admin.endpoint);
   const cn = hexNonce();
   good.send({ t: 'hello', v: 1, nonce: cn });
-  await until(() => good.lines.length >= 1);
+  await waitUntil(() => good.lines.length >= 1, '收到 challenge');
   const challenge = good.lines[0]!;
   const sn = String(challenge.nonce);
   // 預期值照規格的算法在這裡自己算，不呼叫產品的 proof()：算法改了兩邊一起變就看不出來（R2-S6）。
@@ -244,26 +280,26 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   assert.notEqual(expected('server'), expected('client'), '兩個方向的回應不一樣');
   const auth = { t: 'auth', proof: expected('client') };
   good.send(auth, { id: 1, cmd: 'secrets' });
-  await until(() => good.lines.length >= 3);
+  await waitUntil(() => good.lines.length >= 3, '收到 ready 與指令的結果');
   assert.ok(good.lines.some((l) => l.id === 1), '真的那一次指令有回應');
 
   // 反射：把伺服器的回應原樣當成自己的送回去。
   const before = s.devices.secrets().length;
   const reflect = rawAdmin(s.admin.endpoint);
   reflect.send({ t: 'hello', v: 1, nonce: hexNonce() });
-  await until(() => reflect.lines.length >= 1);
+  await waitUntil(() => reflect.lines.length >= 1, '反射：收到 challenge');
   reflect.send({ t: 'auth', proof: reflect.lines[0]!.proof }, { id: 1, cmd: 'pair' });
-  await reflect.done;
+  await reflect.waitDone('反射：伺服器斷線');
   assert.equal(reflect.lines.length, 1, '反射：除了第一則什麼都沒回');
   assert.equal(s.devices.secrets().length, before, '反射：沒有產生配對碼');
 
   // 重播：錄到的 hello 與 auth 換一條連線原樣送。伺服器這次的隨機數不一樣，錄到的 auth 不算數。
   const replay = rawAdmin(s.admin.endpoint);
   replay.send({ t: 'hello', v: 1, nonce: cn });
-  await until(() => replay.lines.length >= 1);
+  await waitUntil(() => replay.lines.length >= 1, '重播：收到 challenge');
   assert.notEqual(replay.lines[0]!.nonce, sn, '伺服器的隨機數每次不同');
   replay.send(auth, { id: 1, cmd: 'pair' });
-  await replay.done;
+  await replay.waitDone('重播：伺服器斷線');
   assert.equal(replay.lines.length, 1, '重播：除了第一則什麼都沒回');
   assert.equal(s.devices.secrets().length, before, '重播：沒有產生配對碼');
   good.socket.destroy();
@@ -275,7 +311,7 @@ test('管理通道：hello 之後不送 auth、直接下指令（一個或兩個
   for (const commands of [[{ id: 1, cmd: 'pair' }], [{ id: 1, cmd: 'pair' }, { id: 2, cmd: 'pair' }]]) {
     const raw = rawAdmin(s.admin.endpoint);
     raw.send({ t: 'hello', v: 1, nonce: hexNonce() }, ...commands);
-    await raw.done;
+    await raw.waitDone(`hello 之後直接下 ${commands.length} 個指令：伺服器斷線`);
     assert.equal(raw.lines.length, 1, `${commands.length} 個指令：除了 challenge 什麼都沒回`);
     assert.equal(raw.lines[0]!.t, 'challenge');
     assert.equal(s.devices.secrets().length, before, `${commands.length} 個指令：沒有產生配對碼`);
@@ -283,7 +319,7 @@ test('管理通道：hello 之後不送 auth、直接下指令（一個或兩個
   // 確認階段只收 auth，連 ready 都還沒有，別的訊息一律斷線。
   const other = rawAdmin(s.admin.endpoint);
   other.send({ t: 'hello', v: 1, nonce: hexNonce() }, { t: 'ready' }, { id: 1, cmd: 'pair' });
-  await other.done;
+  await other.waitDone('確認階段送 ready：伺服器斷線');
   assert.equal(other.lines.length, 1);
   assert.equal(s.devices.secrets().length, before);
 });
@@ -294,7 +330,7 @@ test(`管理通道：互相確認有時限（${HANDSHAKE_MS / 1000} 秒不說話
   const first = readFileSync(s.admin.keyFile, 'utf8');
   const idle = rawAdmin(s.admin.endpoint);
   const started = Date.now();
-  await idle.done;
+  await idle.waitDone(`${HANDSHAKE_MS / 1000} 秒不說話：伺服器斷線`, HANDSHAKE_MS + 5000);
   assert.ok(Date.now() - started >= HANDSHAKE_MS - 200, '時限到了才斷');
   await s.stop('test');
   const again = await startServer(t, { dir });
