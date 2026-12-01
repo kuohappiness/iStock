@@ -70,8 +70,6 @@ test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下�
   assert.match(afterHello, /"t":"challenge"/);
   assert.doesNotMatch(afterHello, /"ready"|"result"|"code"/, '錯的回應之後沒有 ready、沒有結果');
   assert.equal(await raw(['not json']), '');
-  // JSON 看得懂、但不是物件：一樣馬上斷線（之後的指令照常，伺服器沒有因此出錯）。
-  for (const line of ['null', '[]', '1', '"x"', 'true']) assert.equal(await raw([line]), '', `JSON 不是物件：${line}`);
   assert.deepEqual(s.devices.secrets(), before, '沒有產生配對碼');
   // 錯的通行碼（像舊的檔）：伺服器的 challenge 對不上，用戶端停下。
   await assert.rejects(connectAdmin(s.admin.endpoint, Buffer.alloc(32, 7)), NotServerError);
@@ -242,6 +240,28 @@ function rawAdmin(endpoint: string) {
   return { socket, lines, waitDone, send, isClosed: () => closed };
 }
 const hexNonce = () => randomBytes(32).toString('hex');
+
+test('管理通道：確認通過之後送來的 JSON 不是物件（null、[]、1、"x"、true）馬上斷線、沒有回應', async (t) => {
+  const s = await startServer(t);
+  const key = passcodeOf(s);
+  // 要在確認通過之後送：當成第一行送的話，就算不檢查，也會因為不是 hello 被斷線，看不出差別（第二輪審查）。
+  for (const line of ['null', '[]', '1', '"x"', 'true']) {
+    const raw = rawAdmin(s.admin.endpoint);
+    const cn = hexNonce();
+    raw.send({ t: 'hello', v: 1, nonce: cn });
+    await waitUntil(() => raw.lines.length >= 1, `${line}：收到 challenge`);
+    const sn = String(raw.lines[0]!.nonce);
+    raw.send({ t: 'auth', proof: createHmac('sha256', key).update(`istock-admin/client|${cn}|${sn}`).digest('hex') });
+    await waitUntil(() => raw.lines.length >= 2, `${line}：收到 ready`);
+    raw.socket.write(`${line}\n`);
+    await raw.waitDone(`確認通過之後送 ${line}：伺服器斷線`);
+    assert.equal(raw.lines.length, 2, `${line}：沒有回應`);
+  }
+  // 伺服器沒有因此出錯：之後的指令照常。
+  const admin = await connectTestAdmin(s);
+  t.after(() => admin.close());
+  assert.ok(await admin.call('status'));
+});
 
 test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的隨機數、照規定的算法；原樣送回去（反射）與重播都斷線、什麼都沒做', async (t) => {
   const s = await startServer(t);
