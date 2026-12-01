@@ -204,7 +204,7 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
   for (const [name, text] of codeLike) test(`放行（像程式）：${name}`, () => assert.deepEqual(rules(text), []));
 
   // 第二輪審查 R2-S1：上面那一個固定的值剛好擋得下；換成亂數的前後半（固定的種子），設定檔裡一個都不能漏。
-  test('設定檔裡沒引號的值：13 種字插在亂數英數字的任何位置，一律擋（R2-S1）', () => {
+  test('設定檔裡沒引號的值：15 種字插在亂數英數字的開頭、中間或結尾（位置 0～16），一律擋（R2-S1、R3-S2）', () => {
     const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
     const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
     const forms = [(v) => j('api_key: ', v), (v) => j('secret_key = ', v), (v) => j('      - DB_PASSWORD=', v)];
@@ -215,7 +215,7 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
         const bytes = createHash('sha512').update(`r2s1-${char}-${n}`).digest();
         let value = '';
         for (let k = 0; k < 16; k++) value += alphabet[bytes[k] % alphabet.length];
-        const at = 1 + (bytes[20] % 15);
+        const at = bytes[20] % 17;
         value = value.slice(0, at) + char + value.slice(at);
         const form = forms[n % forms.length];
         const path = paths[n % paths.length];
@@ -245,6 +245,43 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
     });
   }
 
+  // 第三輪審查 R3-M1：「英文字＋一段數字」的值後面接收尾的標點、開頭接 ! 或 ( 的全英文字，在程式、Markdown、訊息裡也擋。
+  // 句尾的 .（Taipei2024.）還漏：已經推上去的測試把字串切在 . 後面，擋了會讓歷史檢查失敗（記在 backlog）。
+  test('程式與文字裡：名稱樣子的值後面接收尾的標點、開頭接 ! 或 (，擋（R3-M1）', () => {
+    const missed = [];
+    const values = [j('Taipei', '2024'), j('abcdefgh', '12345678'), j('Stock', 'Monkey77')];
+    const shapes = [...[')', ']', '}', '）', '。', '、', '」', ':', '：'].flatMap((tail) => values.map((v) => v + tail)), j('!Welcome', 'TaipeiCity'), j('(Welcome', 'TaipeiCity'), j('!!Welcome', 'TaipeiCity')];
+    for (const value of shapes) {
+      for (const path of ['src/x.ts', 'docs/x.md', undefined]) {
+        for (const text of [j('db_password: ', value), j('(token: ', value)]) {
+          if (!rules(text, { path }).includes('assigned-secret')) missed.push(`${path} ${text}`);
+        }
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+
+  // 第三輪審查 R3-S1：只有設定檔才一律當成值；程式與文件不算。
+  test('哪些檔算設定檔（R3-S1）', () => {
+    const value = j('api_key: Summer.', 'Winter24x');
+    for (const path of ['config/x.yaml', 'compose.yaml', 'docker-compose.override.yml', 'Dockerfile', 'Dockerfile.dev', 'api.Dockerfile', '.ENV.LOCAL', 'prod.env', '.npmrc', 'x.yaml.j2', 'config\\.npmrc', 'app.properties', 'x.toml']) {
+      assert.ok(rules(value, { path }).includes('assigned-secret'), `${path} 是設定檔`);
+    }
+    const code = j('const apiKey = process.', 'env.API_KEY;');
+    for (const path of ['env.ts', 'env.d.ts', 'src/env.mjs', 'compose.ts', 'composer.json', 'Dockerfile.md', 'docs/compose.md', 'dockerfile-lint.ts', 'yaml.ts']) {
+      assert.deepEqual(rules(code, { path }), [], `${path} 是程式或文件`);
+      assert.deepEqual(rules(value, { path }), [], `${path} 照「像不像程式」判斷`);
+    }
+  });
+  test('設定檔裡放行：ini 的 %(名稱)s、指到檔的路徑、yaml 的參照（只在 yaml）、環境變數的代入（R3-S1、R3-S2）', () => {
+    assert.deepEqual(rules(j('password = %(db_', 'password)s'), { path: 'settings.ini' }), []);
+    assert.deepEqual(rules(j('ssl_certificate_key: /etc/nginx/ssl/', 'server.key'), { path: 'nginx.yaml' }), []);
+    assert.deepEqual(rules(j('password: *default', '_password'), { path: 'config/x.yaml' }), []);
+    assert.deepEqual(rules(j('DB_PASSWORD: $MYSQL_', 'ROOT_PASSWORD'), { path: 'docker-compose.yml' }), []);
+    assert.ok(rules(j('password = *default', '_password'), { path: 'settings.ini' }).includes('assigned-secret'), 'ini 沒有參照');
+    assert.ok(rules(j('api_key: $RP4dp8vA2', 'B4GiVxF'), { path: 'config/x.yaml' }).includes('assigned-secret'), '$ 開頭的亂數不是代入');
+  });
+
   // 第二輪審查 R2-S2：這些常見的程式寫法放行（第一輪的修正一度誤擋）。
   const codeLike2 = [
     j('    this.password = this.#pass', 'word;'),
@@ -266,6 +303,7 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
     j('  password = user.password', 'Hash!;'),
     j('  const secret = Buffer.from(process.env.SEC', 'RET!, "hex");'),
     j('  // key = keys[0]）才放行；值裡有特殊字元的照樣擋'),
+    j('  const token = match?.', '[1];'),
   ];
   for (const text of codeLike2) test(`放行（像程式，R2-S2）：${text.trim()}`, () => assert.deepEqual(rules(text, { path: 'src/x.ts' }), []));
 

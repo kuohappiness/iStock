@@ -151,11 +151,17 @@ function secretName(name) {
 }
 /** 值裡有佔位或代入的寫法（<名稱>、${…}、{{…}}、%NAME%、$NAME）：是範本或引用，不是寫死的值。 */
 const PLACEHOLDER_PART = /<[^<>]*>|\$\{|\{\{|%[A-Za-z_]\w*%|(?<![\w$])\$[A-Za-z_]\w*/;
+const PLACEHOLDER_CONFIG = /<[^<>]*>|\$\{|\{\{|%[A-Za-z_]\w*%|(?<![\w$])\$[A-Z_][A-Z0-9_]*(?!\w)/;
 function secretValue(value, quoted, name, config = false) {
-  if (value.length < 8 || PLACEHOLDER_PART.test(value) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(value)) return false;
+  // 設定檔裡 $ 開頭的代入只認環境變數的樣子（$NAME、$NAME/…）：$Zq8Lm2 這種是值（R3-S2）。
+  const placeholder = config && !quoted ? PLACEHOLDER_CONFIG : PLACEHOLDER_PART;
+  if (value.length < 8 || placeholder.test(value) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(value)) return false;
   if (/example|placeholder|changeme|your[-_]|dummy|fake|sample|redacted|replace[-_]?me|todo|xxx/i.test(value)) return false;
-  // yaml 的參照（*名稱）：值在別的地方。
-  if (!quoted && /^\*[A-Za-z_][\w-]*$/.test(value) && codeName(value.slice(1).replace(/-/g, '_'))) return false;
+  // yaml 的參照（*名稱，只有 yaml 與 compose 才有：R3-S2）與 ini 的代入（%(名稱)s：R3-S1）：值在別的地方。
+  if (!quoted && config !== 'other' && /^\*[a-z_][a-z0-9_-]*$/.test(value) && codeName(value.slice(1).replace(/-/g, '_'))) return false;
+  if (!quoted && /^%\(\w+\)s$/.test(value)) return false;
+  // 路徑（兩段以上、最後一段有副檔名：/etc/ssl/server.key）：指到檔，不是值本身（R3-S1）。
+  if (!quoted && /^(?:\/[\w.-]+)+\/[\w-]+\.[A-Za-z]{1,8}$/.test(value)) return false;
   // 設定檔（yaml、ini、properties、toml、compose…）裡沒有引號的值一律是值：那裡沒有程式（R2-S1）。
   // 其他的（程式、Markdown、commit 訊息與 PR 文字）：長得像程式（token: accessToken、key = item.id、apiKey = getKey(name)、
   // key = keys[0]）才放行；值裡有特殊字元但不是這種樣子的照樣擋（R1-S6、R2-M1）。
@@ -183,11 +189,14 @@ function codeInside(inside) {
 function looksLikeCode(text) {
   // 正規表示式（/…/旗標，可以再接 .test(…)；值讀到逗號就停的話沒關，看有沒有 base64 不會有的 [](){}\^$|?*）與兩段以上的路徑；
   // 其他 / 開頭的是值（base64 每 64 個有 1 個 / 開頭：R2-M1）。
-  if (/^\/.*[[\](){}\\^$|?*]/.test(text) || /^\/(?:[^/\\\s]|\\.)+\/[dgimsuyv]*(?:\.[A-Za-z_$][\w$]*\(.*)?[;,)]*$/.test(text) || /^(?:\/[\w.-]+){2,}\/?[;,)]*$/.test(text)) return true;
-  if (text.startsWith('...') || /^%\(\w+\)s$/.test(text)) return true;
+  if (/^\/.*[[\](){}\\$*]/.test(text) || /^\/(?:[^/\\\s]|\\.)+\/[dgimsuyv]*(?:\.[A-Za-z_$][\w$]*\(.*)?[;,)]*$/.test(text)) return true;
+  if (text.startsWith('...')) return true;
   // 開頭的 !、!!、(、[...、{...（!!options.token、(options.key ?? fallback)、[...tokens].pop()：R2-S2）。
   let value = text.replace(/^(?:!+|\(+)/, '');
-  if (/^[[{]\.\.\./.test(value)) return true;
+  const spread = /^(?:\[\.\.\.([A-Za-z_$][\w$]*)\]|\{\.\.\.([A-Za-z_$][\w$]*)\})/.exec(value);
+  if (spread) return codeName(spread[1] ?? spread[2]);
+  // 開頭的 !、( 拿掉之後，要有屬性、呼叫或索引才算程式；只剩一個名稱的（!WelcomeTaipei）是值（R3-M1）。
+  if (value !== text && !/[.([]/.test(value)) return false;
   // TypeScript 的非 null 斷言：後面接著 .、[、( 的（vault!.names()），或一串屬性與呼叫最後的（a.b!、f(x)!）。
   // 只有一個名稱加 ! 的（Welcome!）是值（R2-M1）。
   value = value.replace(/([\w$)\]])!(?=[.[(])/g, '$1');
@@ -195,7 +204,8 @@ function looksLikeCode(text) {
   const first = /^[A-Za-z_$][\w$]*/.exec(value)?.[0];
   if (!first) return false;
   let rest = value.slice(first.length);
-  if (!rest) return /^[A-Za-z_$]+$/.test(first);
+  // 一個名稱後面只剩收尾的標點（Taipei2024)、Taipei2024。）：照「只有一個名稱」判斷，全是英文字才算程式（R3-M1）。
+  if (!rest || /^(?:[;,)\]}]+(?:$|[^\x00-\x7f])|[、。」』】])/.test(rest)) return /^[A-Za-z_$]+$/.test(first);
   if (!codeName(first)) return false;
   const closer = { '[': ']', '(': ')', '<': '>' };
   while (rest) {
@@ -209,7 +219,9 @@ function looksLikeCode(text) {
     // 運算式後面只剩標點（;、,、:、)、]、}，之後可以接註解裡的中文：全形的標點掃之前已經轉成半形）、讀到引號停下的半截屬性（a.）、
     // 或沒有半形的中文標點（、。」）：前面那一串就是程式。標點後面接英數字（abcDe)Xv7Tn4）、名稱後面直接接中文字（Hunter密碼123）
     // 是值（R2-S1、R2-M1）。
-    if (!(open in closer)) return /^(?:[;,:)\]}]+(?:$|[^\x00-\x7f])|\??\.$|[、。」』】])/.test(rest);
+    // ?.[、?.( 是可選的索引與呼叫（match?.[1]：R3-N2）。
+    if (/^\?\.[[(]/.test(rest)) { rest = rest.slice(2); continue; }
+    if (!(open in closer)) return /^(?:[;,)\]}]+(?:$|[^\x00-\x7f])|\??\.$|[、。」』】])/.test(rest);
     const end = rest.indexOf(closer[open]);
     const inside = rest.slice(1, end < 0 ? undefined : end);
     if (!codeInside(inside)) return false;
@@ -266,10 +278,18 @@ const clean = (line) => line.normalize('NFKC').replace(/\p{Cf}/gu, '');
 
 /** 一行裡命中的規則與欄位。 */
 /** 設定檔：沒有引號的值一律當成值（裡面沒有程式）。 */
+/**
+ * 設定檔：沒有引號的值一律當成值（裡面沒有程式）。回傳 'yaml'（yaml，含 compose 的檔：認得參照 *名稱）、'other' 或 false。
+ * 範本的尾巴（.j2、.tmpl、.example、.sample、.dist）去掉再認。程式與文件（env.ts、compose.ts、Dockerfile.md）不算（R3-S1）。
+ */
 function isConfigFile(path) {
   if (!path) return false;
-  const base = posix.basename(path.replace(/\\/g, '/')).toLowerCase();
-  return /\.(?:ya?ml|ini|properties|toml|conf|cfg|cnf)$/.test(base) || /^(?:docker-)?compose[\w.-]*$/.test(base) || /^dockerfile/.test(base) || /^\.?env(?:\.|$)/.test(base);
+  const base = posix.basename(path.replace(/\\/g, '/')).toLowerCase().replace(/(?:\.(?:j2|jinja2?|tmpl|tpl|example|sample|dist|template))+$/, '');
+  if (/\.ya?ml$/.test(base)) return 'yaml';
+  if (/\.(?:ini|properties|toml|conf|cfg|cnf|tfvars|service|env)$/.test(base)) return 'other';
+  if (/^\.(?:env(?:\.[\w-]+)*|envrc|npmrc|pypirc)$/.test(base)) return 'other';
+  if (/^(?:dockerfile|containerfile)(?:\.[\w-]+)?$/.test(base) && !/\.(?:[cm]?[jt]sx?|md|py)$/.test(base) || /\.dockerfile$/.test(base)) return 'other';
+  return false;
 }
 function scanLine(line, { path, words }) {
   const config = isConfigFile(path);
