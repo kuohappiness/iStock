@@ -129,7 +129,7 @@ jobs:
         run: node apps/server/src/probe.ts --snapshot
 
   gate:
-    needs: [check, history, node22, windows, web]
+    needs: [check, web, history, node22, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
