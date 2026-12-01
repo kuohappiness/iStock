@@ -1,5 +1,6 @@
 // 量測（docs/tasks/skeleton.md 第 3 段〈量測〉）：每秒寫 1,000 根、同時有人讀 K 線歷史時，主執行緒的事件迴圈延遲（monitorEventLoopDelay，
 // 解析度 1 毫秒）的 p99，和沒有讀寫時比；壓力情境（寫入的佇列一直滿）下的記憶體；全市場快照一次用多少流量、預算允許一天刷新幾次。
+// 第 4 段：一次讀 50,000 列 K 線歷史時，主執行緒的最大延遲（一般的讀法、直接產生二進位的讀法；backlog 技術債，目標不超過 20 毫秒）。
 // 結果只有數字，寫進規格的〈結果〉；不擋 CI。資料寫在系統的暫存資料夾，跑完就刪。
 // 用法：node apps/server/src/storage-probe.ts [--seconds 10]
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -55,6 +56,29 @@ try {
   for (let i = 0; i < 50; i++) for (let m = 0; m < 270; m++) seed.push({ table: 'bar', bar: bar(i, m) });
   for (let k = 0; k < seed.length; k += 5_000) storage.enqueueBars(seed.slice(k, k + 5_000));
   await storage.flush();
+
+  // 一次讀 50,000 列：一檔 50,000 根，讀的時候沒有別的事，看讀取本身讓主執行緒停多久。
+  const big: BarRow[] = [];
+  for (let m = 0; m < 50_000; m++) big.push({ table: 'bar', bar: { ...bar(0, m), instrument: 'SIM:BIG0' } });
+  // 佇列最多 1 萬列：一段一段寫完再排下一段。
+  for (let k = 0; k < big.length; k += 5_000) { storage.enqueueBars(big.slice(k, k + 5_000)); await storage.flush(); }
+  const bigQuery = { instrument: 'SIM:BIG0', interval: '1m' as const, from: 0, to: Number.MAX_SAFE_INTEGER };
+  for (const [label, read] of [
+    ['一般的讀法（一段一段結構化複製）', async () => (await storage.readBars(bigQuery)).bars.length],
+    ['直接產生二進位（可轉移的 ArrayBuffer）', async () => (await storage.readBarsEncoded(bigQuery)).rows],
+  ] as const) {
+    let worst = 0;
+    let rows = 0;
+    for (let round = 0; round < 5; round++) {
+      const delay = monitorEventLoopDelay({ resolution: 1 });
+      delay.enable();
+      rows = await read();
+      await sleep(5);
+      delay.disable();
+      worst = Math.max(worst, delay.max);
+    }
+    console.log(`一次讀 ${rows.toLocaleString('en-US')} 列，${label}：五次裡主執行緒的最大延遲 ${ms(worst)}（目標不超過 20 毫秒）`);
+  }
 
   let written = 0;
   let reads = 0;
