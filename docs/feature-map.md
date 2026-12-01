@@ -126,4 +126,4 @@
 | 套件與工具鏈的固定版本 | 已完成 | M1 | — | 骨架第 0 段 |
 | Windows 的 CI | 已完成 | M1 | — | 骨架第 1 段 |
 | 狀態板 | 已完成 | — | — | `tools/status-board.mjs` |
-| 專案總覽網頁 | 進行中 | — | — | [規格](tasks/project-dashboard.md) |
+| 專案總覽網頁 | 已完成 | — | — | [規格](tasks/project-dashboard.md) |
