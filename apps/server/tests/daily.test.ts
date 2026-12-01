@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { at, DAY, startHarness, tempDir } from './harness.ts';
+import { at, DAY, openTestStorage, startHarness, tempDir } from './harness.ts';
 import type { Harness } from './harness.ts';
 
 /** 模擬行情這一檔整天的 1 分 K，逐根加起來的日 K。 */
@@ -132,6 +132,62 @@ test('日 K：一直寫不進去（每一根都被丟掉）：連續 3 輪之後
   const open = new Set((await h.storage.openGaps()).filter((g) => g.interval === '1d').map((g) => g.instrument));
   assert.equal(open.size, tradedIndexes(h).length, '每一檔的日 K 缺口都留著');
   await h.stop();
+});
+
+/** 等到條件成立（真的時間，最多 ms 毫秒；不推時鐘、不等刷新做完）。 */
+async function until(cond: () => boolean, ms = 10_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+  return cond();
+}
+
+test('日 K：收盤後那一份的查詢還在路上時正常關機，回應在關機等的時間裡回來：日 K 照樣寫完', async (t) => {
+  const dir = tempDir(t);
+  const h = await startHarness({ dir, start: at('13:40:00') });
+  await h.settle();
+  const real = h.sim.snapshots.bind(h.sim);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let sent = false;
+  h.sim.snapshots = async (ids) => { sent = true; await gate; return real(ids); };
+  await h.advance(at('13:45:10'), 5_000_000);
+  assert.ok(await until(() => sent), '收盤後那一份送出去了');
+  const stopping = h.core.stop();
+  release();
+  await stopping;
+  const storage = await openTestStorage({ dir });
+  const from = localToMicros('SIM', DAY);
+  let written = 0;
+  for (const inst of h.sim.market.instruments) {
+    written += (await storage.readBars({ instrument: inst.id, interval: '1d', from, to: from + 24 * 3600 * 1_000_000 })).bars.length;
+  }
+  assert.equal(written, tradedIndexes(h).length, '每一檔都寫進去了');
+});
+
+test('日 K：超過 1,000 檔分好幾批寫，第一批在寫的時候正常關機：剩下的批照樣寫完', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), sim: { instruments: 1200 } });
+  await h.settle();
+  let queued = 0;
+  const enqueue = h.storage.enqueueBars.bind(h.storage);
+  h.storage.enqueueBars = (rows) => { queued += rows.filter((r) => r.bar.interval === '1d').length; enqueue(rows); };
+  const flush = h.storage.flush.bind(h.storage);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  h.storage.flush = async () => {
+    if (queued > 0 && !held) { held = true; await gate; }
+    return flush();
+  };
+  await h.advance(at('13:45:10'), 5_000_000);
+  assert.ok(await until(() => held, 60_000), '第一批排進去了');
+  assert.equal(queued, 1000, '一批 1,000 根');
+  const stopping = h.core.stop();
+  release();
+  await stopping;
+  const traded = h.core.snapshots.all().filter((s) => s.tradingDay === DAY && s.volume > 0).length;
+  assert.ok(traded > 1000);
+  assert.equal(queued, traded, '剩下的批也排進去了');
+  assert.equal(h.storage.stats().written, traded, '都寫進去了');
 });
 
 test('收盤後 K 線歷史的次數用完：沒補到的那幾檔各記一行、今天不再試（不會每分鐘一行）', async (t) => {

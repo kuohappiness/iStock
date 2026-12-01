@@ -7,7 +7,8 @@
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
 // - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15、14:45）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
-//   換日之後那一份就沒了，前一天沒寫進去的缺口留著。查完之後、寫進去之前被強制結束的那一天沒有日 K（重開不再查）。
+//   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
+//   被強制結束的那一天沒有日 K（重開不再查）。
 import { AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId } from '@istock/model';
 import type { Adapter, Bar, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
@@ -418,17 +419,18 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 把還沒寫進去的日 K 寫進去（同時只有一輪）：💡 每 1,000 根一批，每批等寫完再排下一批（全市場的不會一次塞滿寫入的佇列）。
-   * 被丟掉的那幾根會回到 dailyTodo，下一個 tick 再寫一輪。
+   * 被丟掉的那幾根會回到 dailyTodo，下一個 tick 再寫一輪。正常關機時照樣開始、照樣寫完（stop() 等這一輪；帳上那個時段已經記成
+   * 查過，重開不會再查，這時不寫就沒有了）。
    */
   const writeDaily = () => {
-    if (dailyRunning || !dailyTodo.size || closingDay === undefined || stopped) return;
+    if (dailyRunning || !dailyTodo.size || closingDay === undefined) return;
     const day = closingDay;
     dailyRunning = (async () => {
       const list = [...dailyTodo].sort();
       dailyTodo.clear();
       let written = 0;
       for (let i = 0; i < list.length; i += DAILY_BATCH) {
-        if (stopped || closingDay !== day) return;
+        if (closingDay !== day) return;
         const rows: BarRow[] = [];
         for (const instrument of list.slice(i, i + DAILY_BATCH)) {
           const bar = dailyBar(instrument, day);
