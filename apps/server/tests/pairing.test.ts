@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODE_ALPHABET, COOKIE_MAX_AGE, cookieFor, createDeviceRegistry, deviceLabel } from '../src/net/devices.ts';
 import type { DeviceRecord } from '../src/storage/userdata-db.ts';
+import { tempDir } from './harness.ts';
 import { request, startServer, until, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -225,3 +226,49 @@ test('經過整個伺服器：保管處的值、配對碼、輸錯的配對碼�
   for (const needle of [secret, code, wrong]) assert.ok(!text.includes(needle), `log 裡有 ${needle.slice(0, 3)}…`);
 });
 
+test('最後連上的時間存進資料庫：重開伺服器之後 400 天照最後一次連上算，不是照配對的那天（R1-S10）', async (t) => {
+  const dir = tempDir(t);
+  const s = await startServer(t, { dir });
+  const pairedAt = s.clock.now();
+  const { cookie, deviceId } = await s.pair();
+  // 隔天連上一次：最後連上的時間變成隔天。
+  s.clock.set(pairedAt + DAY);
+  assert.deepEqual((await snapshot(s, cookie)).headers['set-cookie']?.length, 1, '隔天第一次重設期限');
+  await s.stop('test');
+  const again = await startServer(t, { dir });
+  assert.equal(again.devices.list().find((d) => d.id === deviceId)?.lastSeenAt, pairedAt + DAY, '重開之後讀回隔天的時間');
+  // 配對之後 400 天（最後一次連上之後 399 天）：照最後一次連上算，還能用。
+  again.clock.set(pairedAt + 400 * DAY);
+  assert.equal((await snapshot(again, cookie)).status, 200);
+});
+
+test('配對碼與鑰匙的亂數：2,000 個配對碼的每一個位置都用到全部 31 個字；300 把鑰匙互不相同、每個位置都有很多種字（R1-S10）', async () => {
+  const records: DeviceRecord[] = [];
+  const registry = createDeviceRegistry({
+    storage: {
+      addDevice: async (record) => { records.push(record); },
+      listDevices: async () => records,
+      revokeDevice: async () => true,
+      revokeAllDevices: async () => [],
+      touchDevice: async () => undefined,
+    },
+    systemNow: () => 1,
+  });
+  // 配對碼：每個位置 2,000 個樣本，31 個字裡少一個的機率小到可以不管（31 × (30/31)^2000 約 10 的負 27 次方）。
+  const positions = Array.from({ length: 8 }, () => new Set<string>());
+  for (let i = 0; i < 2000; i++) [...registry.createPairingCode().code].forEach((ch, at) => positions[at]!.add(ch));
+  positions.forEach((set, at) => assert.equal(set.size, CODE_ALPHABET.length, `配對碼的第 ${at + 1} 個字只用到 ${set.size} 種`));
+  // 鑰匙：32 個位元組的 base64url（43 個字）。前 42 個字每個位置 300 個樣本，64 種字裡少於 50 種的機率小到可以不管。
+  const keys = new Set<string>();
+  for (let i = 0; i < 300; i++) {
+    const { code } = registry.createPairingCode();
+    const outcome = await registry.pair(code, 'Windows Chrome');
+    assert.ok(outcome.ok);
+    keys.add(outcome.key);
+  }
+  assert.equal(keys.size, 300, '鑰匙互不相同');
+  for (let at = 0; at < 42; at++) {
+    const seen = new Set([...keys].map((k) => k[at]));
+    assert.ok(seen.size >= 50, `鑰匙的第 ${at + 1} 個字只有 ${seen.size} 種`);
+  }
+});

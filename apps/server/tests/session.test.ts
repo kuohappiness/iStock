@@ -426,3 +426,65 @@ test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所
 });
 
 
+// ---- 第 4 段第一輪審查 R1-S10、第二輪 R2-N2：改壞了沒有測試在看的地方 ----
+
+test('新訂的「狀態」資料流（快照、五檔、K 棒）：subscribed 之後馬上先送最新的一筆，不等下一筆（R1-S10）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  s.core.setDemand('keeper', 'viewing', [id]);
+  await s.settle();
+  await s.advance(10_000);
+  await s.settle();
+  const streams = [`snapshot|${id}|regular`, `book|${id}|regular`, `bar|${id}|regular|1m`];
+  const latest = streams.map((stream) => s.core.bus.latest(stream));
+  for (const [i, l] of latest.entries()) assert.ok(l, `${streams[i]} 已經有資料`);
+  const ws = await connected(s, cookie);
+  // 之後時鐘不走：沒有新的資料，收到的只能是訂的時候先送的那一筆。
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [id] });
+  for (const [i, stream] of streams.entries()) {
+    const m = await ws.waitFor((x) => x.type === 'data' && x.stream === stream);
+    assert.equal((m.data as { seq: number }).seq, latest[i]!.seq, `${stream} 是最新的那一筆`);
+    assert.equal(m.generation, latest[i]!.generation);
+  }
+  checkOrder(ws.messages);
+  assert.equal(dataOf(ws, `trade|${id}|regular`).length, 0, '逐筆不補舊的（沒帶 resume）');
+  ws.close();
+});
+
+test('WebSocket 關閉：裝置不回關閉框時伺服器 1 秒後直接切斷；送出關閉框之後收到的框一律不處理（R1-S10）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const demanded: string[] = [];
+  const setDemand = s.core.setDemand.bind(s.core);
+  s.core.setDemand = (device, purpose, instruments) => { if (instruments.length > 0) demanded.push(device); setDemand(device, purpose, instruments); };
+  const subscribeFrame = Buffer.from(JSON.stringify({ type: 'subscribe', purpose: 'viewing', instruments: [id] }));
+
+  // 伺服器先關（裝置送了二進位）：裝置不回關閉框、自己這邊也不關，之後還一直送訂閱。
+  const ws = await wsConnect(s.port, { headers: { Cookie: cookie }, answerClose: false });
+  await ws.waitFor((m) => m.type === 'hello');
+  ws.sendFrame(2, Buffer.from([1]));
+  await waitUntil(() => ws.closeCode() !== undefined, '收到伺服器的關閉框');
+  assert.equal(ws.closeCode(), 1003);
+  const sentAt = Date.now();
+  const keepSending = setInterval(() => { if (!ws.isClosed()) ws.sendFrame(1, subscribeFrame); }, 50);
+  t.after(() => clearInterval(keepSending));
+  await ws.waitClosed('裝置不回關閉框：伺服器 1 秒後切斷', 3000);
+  clearInterval(keepSending);
+  assert.ok(Date.now() - sentAt < 2500, `${Date.now() - sentAt} 毫秒才切斷`);
+  assert.deepEqual(demanded, [], '關閉框之後送來的訂閱沒有處理');
+
+  // 裝置先關：關閉框和一則訂閱在同一段送到，關閉框後面的那則不處理。
+  const ws2 = await wsConnect(s.port, { headers: { Cookie: cookie } });
+  await ws2.waitFor((m) => m.type === 'hello');
+  const frames: Buffer[] = [];
+  const capture = ws2.socket.write.bind(ws2.socket);
+  ws2.socket.write = ((chunk: Buffer) => { frames.push(Buffer.from(chunk)); return true; }) as typeof ws2.socket.write;
+  ws2.sendFrame(8, Buffer.from([0x03, 0xe8]));
+  ws2.sendFrame(1, subscribeFrame);
+  ws2.socket.write = capture;
+  ws2.socket.write(Buffer.concat(frames));
+  assert.equal(await ws2.waitClosed('裝置送了關閉框'), 1000, '伺服器照抄關閉代碼');
+  assert.deepEqual(demanded, [], '同一段裡關閉框後面的訂閱沒有處理');
+});

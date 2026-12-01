@@ -9,6 +9,7 @@ import { decodeBars, decodeSnapshots } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
 import { at, request, startServer, until } from './server-harness.ts';
+import type { TestServer } from './server-harness.ts';
 
 const ID = 'SIM:A001';
 const minuteBar = (i: number): Bar => ({
@@ -17,6 +18,39 @@ const minuteBar = (i: number): Bar => ({
 });
 const rows = (n: number): BarRow[] => Array.from({ length: n }, (_, i) => ({ table: 'bar', bar: minuteBar(i) }));
 const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
+
+/**
+ * 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。最多等 60 秒：伺服器卡住時寫出是哪一個下載。
+ */
+const download = (s: TestServer, path: string, cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve, reject) => {
+  const timer = setTimeout(() => { req.destroy(); reject(new Error(`下載 ${path} 60 秒內沒有結束`)); }, 60_000);
+  const req = httpRequest({ host: '127.0.0.1', port: s.port, path, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+    let received = 0;
+    res.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+      if (received === chunk.length) { res.pause(); void onFirst().then(() => res.resume()); }
+    });
+    res.on('close', () => { clearTimeout(timer); resolve({ complete: res.complete, received }); });
+    res.on('error', () => undefined);
+  });
+  req.on('error', () => undefined);
+  req.end();
+});
+
+/** 整份下載一次當基準，再各下載一次：收到第一段時撤銷那台、或 Funnel 擋下（cutAll），剩下的不能送到。 */
+async function cutHalfway(s: TestServer, path: string, minBytes: number) {
+  const whole = await download(s, path, (await s.pair()).cookie, async () => undefined);
+  assert.ok(whole.complete && whole.received > minBytes, `整份 ${whole.received} 位元組`);
+  for (const cut of ['revoke', 'funnel'] as const) {
+    const { cookie, deviceId } = await s.pair();
+    const result = await download(s, path, cookie, async () => {
+      if (cut === 'revoke') await s.devices.revoke(deviceId);
+      else s.http.cutAll();
+    });
+    assert.equal(result.complete, false, `${cut}：回應沒有送完`);
+    assert.ok(result.received < whole.received, `${cut}：收到 ${result.received} / ${whole.received}`);
+  }
+}
 
 test('4-10 K 線歷史的二進位解回來和資料庫一樣；超過上限時標出來；參數不對是 400', async (t) => {
   const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: 200 } } });
@@ -97,31 +131,21 @@ test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不�
   const ROWS = 600_000; // 約 43 MB
   const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: ROWS } } });
   for (let k = 0; k < ROWS; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }
-  /** 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。 */
-  const download = (cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve) => {
-    const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
-      let received = 0;
-      res.on('data', (chunk: Buffer) => {
-        received += chunk.length;
-        if (received === chunk.length) { res.pause(); void onFirst().then(() => res.resume()); }
-      });
-      res.on('close', () => resolve({ complete: res.complete, received }));
-      res.on('error', () => undefined);
-    });
-    req.on('error', () => undefined);
-    req.end();
-  });
-  const whole = await download((await s.pair()).cookie, async () => undefined);
-  assert.ok(whole.complete && whole.received > 40_000_000, `整份 ${whole.received} 位元組`);
-  for (const cut of ['revoke', 'funnel'] as const) {
-    const { cookie, deviceId } = await s.pair();
-    const result = await download(cookie, async () => {
-      if (cut === 'revoke') await s.devices.revoke(deviceId);
-      else s.http.cutAll();
-    });
-    assert.equal(result.complete, false, `${cut}：回應沒有送完`);
-    assert.ok(result.received < whole.received, `${cut}：收到 ${result.received} / ${whole.received}`);
-  }
+  await cutHalfway(s, `/api/bars?instrument=${ID}&interval=1m`, 40_000_000);
+});
+
+test('4-10 快照送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（快照也登記成正在送的回應：R1-S10）', async (t) => {
+  // 和上一個測試一樣要夠大（約 44 MB）：把整個市場的快照換成 38 萬檔（同一筆換代碼）。
+  // 只有 Windows 的 CI 看得到的兩種改壞（切斷時不送 RST、主體一次整份交出去不等 drain）也靠這兩個測試擋：
+  // 在 Linux 上改那兩段，這裡照樣通過，要看 Windows 的 CI（第 4 段第二輪審查 R2-N2）。
+  const s = await startServer(t, { start: at('09:30:00') });
+  await s.settle();
+  await s.advance(5_000);
+  const one = s.core.snapshots.all()[0];
+  assert.ok(one, '有一筆快照');
+  const many = Array.from({ length: 380_000 }, (_, i) => ({ ...one, instrument: `SIM:${String(i).padStart(6, '0')}` }));
+  s.core.snapshots.all = () => many;
+  await cutHalfway(s, '/api/snapshot', 40_000_000);
 });
 
 test('4-10 讀取還停在關卡時撤銷那台：回應不送、讀取停下', async (t) => {

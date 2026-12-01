@@ -177,3 +177,32 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   assert.ok(replayed.ok && replayed.items.every((d) => d.generation === fresh));
   assert.equal(bus.latest('bar|SIM:A|regular|1m'), undefined);
 });
+
+test('退訂：佇列裡那條還沒送的丟掉（別條與控制訊息照樣送、順序不變），之後的資料也不再進來（第 4 段第一輪審查 R1-S10）', () => {
+  const bus = createBus({ bootId: 'b3' });
+  const c = bus.attach();
+  const a = 'trade|SIM:A|regular';
+  const b = 'trade|SIM:B|regular';
+  c.subscribe(a);
+  c.subscribe(b);
+  bus.publish(trade('SIM:A', 1));
+  bus.publish(trade('SIM:B', 2));
+  bus.broadcast('snapshot.version', { version: 7 });
+  bus.publish(trade('SIM:A', 3));
+  bus.publish(trade('SIM:B', 4));
+  assert.equal(c.events, 4);
+  c.unsubscribe(a);
+  assert.equal(c.subscribed(a), false);
+  assert.equal(c.events, 2, '退掉的那條不再算在佇列的逐筆裡');
+  assert.equal(c.size, 3);
+  bus.publish(trade('SIM:A', 5));
+  bus.publish(trade('SIM:B', 6));
+  const items = c.take();
+  assert.deepEqual(items.map((i) => (i.type === 'data' ? [i.stream, i.data.ts] : [i.type])), [[b, 2], ['control'], [b, 4], [b, 6]]);
+  // 另一台還訂著 A：照樣收得到（退訂只影響自己）。
+  const other = bus.attach();
+  other.subscribe(a);
+  bus.publish(trade('SIM:A', 7));
+  assert.deepEqual(data(other.take()).map((d) => d.data.ts), [7]);
+  assert.deepEqual(c.take(), []);
+});
