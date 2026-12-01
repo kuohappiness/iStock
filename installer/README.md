@@ -1,6 +1,6 @@
 # 安裝說明（第一版：Tailscale）
 
-狀態：骨架第 2 段寫的第一版，只有 Tailscale 的部分；實際照做過、改正之後才算數（第 2 段的實機關卡）。正式的安裝檔與安裝精靈在開放給別人之前做（[backlog〈待處理〉](../docs/backlog.md#待處理)）。
+狀態：骨架第 2 段寫的第一版是 Tailscale 的部分，第 7 段加上第 10 步（啟動伺服器與配對）；實際照做過、改正之後才算數（第 2 段的實機關卡）。正式的安裝檔與安裝精靈在開放給別人之前做（[backlog〈待處理〉](../docs/backlog.md#待處理)）。
 
 iStock 的伺服器裝在自己的 Windows 電腦上，iPhone、iPad 經 Tailscale（一種只有自己的裝置進得來的私人網路）連回去。伺服器只聽這台電腦自己（`127.0.0.1`），由 Tailscale 的 `serve` 功能替它加上 HTTPS、只轉給私人網路裡的裝置；不對家裡的網路開任何埠，也不開到網際網路上（[D-004](../docs/decisions/D-004.md) 第 7 點）。
 
@@ -104,4 +104,17 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 - 你自己在伺服器那台電腦跑 `tailscale serve status`：還沒有任何轉送（第 2 段的探針會用 `tools/probes/device/serve.mjs` 加一個 8443 埠的，用完拿掉）。
 - iPhone 關掉 Wi-Fi、只用行動網路時，Tailscale 照樣是連著的。
 
-之後的版本會加上：iStock 伺服器怎麼安裝成 Windows 服務、筆電「闔上蓋子時」改成不睡眠、券商行情金鑰的申請與權限核對、在主畫面 App 裡配對裝置。
+## 10. 啟動 iStock 伺服器、接上 Tailscale、配對（骨架第 7 段，模擬行情）
+
+這一步還是開發用的跑法：伺服器從 repo 直接跑、用模擬行情，關掉視窗就停。正式的安裝檔之後才做。指令都在 repo 的根目錄跑；AI 的每一次指令是新的 shell，所以每一步都是單獨一個指令。
+
+1. 裝固定版本的 Node、pnpm 與套件：`node tools/probes/device/prepare.mjs`。輸出帶本機的資料夾路徑，這支會丟掉，只印成功或失敗。**做完會看到**：`pnpm install：完成`。
+2. 打包網頁 App：`pnpm build:web`。**做完會看到**：結束代碼 0（輸出的路徑不用看）。
+3. 啟動伺服器：`node apps/server/src/main.ts --clock session`（一直跑；AI 用背景執行，或另開一個視窗）。它只聽 `127.0.0.1:8700`。量 100 檔同時跳動時，停掉再用 `--scenario stress` 重開。**做完會看到**：`pnpm istock-admin status` 印出伺服器的狀態。
+4. 接上 Tailscale：`node tools/probes/device/serve.mjs on --product`（443 埠轉到 `127.0.0.1:8700`）。不要直接打 `tailscale serve …`：成功時它會印出完整的私人網址。**做完會看到**：`接上 443 埠的轉送：成功`。
+5. 設私人網路的網址（**使用者自己做**，AI 不經手）：在自己開的 PowerShell 視窗跑 `pnpm istock-admin set-host`，輸入「名稱.私人網路的網域」（Tailscale App 裡點這台電腦看得到；打字時不顯示）。伺服器只收這個網址來的請求。**做完會看到**：`pnpm istock-admin status` 的私人網路的網址是「已設定」。
+6. 配對：`pnpm istock-admin pair` 印出 8 碼的配對碼（5 分鐘內有效、只能用一次）。iPhone、iPad 用 Safari 開 `https://名稱.私人網路的網域`（不用打埠），分享 →「加入主畫面」，從主畫面的圖示打開，輸入配對碼。每台裝置要各自一組配對碼。**做完會看到**：主畫面 App 出現看盤的版面；`pnpm istock-admin devices` 多一台。
+7. 安全檢查：`pnpm istock-admin doctor`。**做完會看到**：每一項都是「通過」，包括「從這台電腦的區網與私人網路位址連不上伺服器」「log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值」與「Funnel 的檢查」。
+8. 用完：伺服器的視窗按 Ctrl+C；`node tools/probes/device/serve.mjs off --product`。**做完會看到**：`拿掉 443 埠的轉送：成功`。
+
+之後的版本會加上：iStock 伺服器怎麼安裝成 Windows 服務、筆電「闔上蓋子時」改成不睡眠、券商行情金鑰的申請與權限核對。
