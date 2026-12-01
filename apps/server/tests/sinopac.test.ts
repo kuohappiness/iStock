@@ -18,7 +18,7 @@ async function setup(t: { after(fn: () => Promise<void> | void): void }, options
   const received: MarketData[] = [];
   const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
   const adapter = createSinopacAdapter({ client, expectSimulation: options.expectSimulation ?? true, emit: (d) => received.push(d), systemNow: () => fake.clock.now() });
-  t.after(async () => { adapter.stop(); await fake.close(); });
+  t.after(async () => { adapter.stop(); await fake.close(); assert.deepEqual(fake.violations, [], '6-2 沒有清單外的請求'); });
   return { fake, adapter, received };
 }
 

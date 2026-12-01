@@ -629,7 +629,7 @@
 
 實機關卡（證據是 `doctor`、`check-secrets` 的結果與伺服器的計數）：
 
-- **8-1** `shioaji`：雜湊和 repo 裡寫的一樣；只聽 `127.0.0.1` 的指定埠；沒帶認證的 HTTP 與 SSE 請求被拒；帶著別的網站的 `Origin` 的請求被拒；工作資料夾沒有 `.env`；它預設的 log 位置（使用者資料夾裡）與預設的暫存位置都沒有新的檔；子程序的環境變數就是列出來的那幾個；`/api/v1/info` 的模式是預期的那一個；沒有上傳任何應用程式（它的應用程式不用認證就能打開，又和它的介面同一個網站）。
+- **8-1** `shioaji`：雜湊和 repo 裡寫的一樣；只聽 `127.0.0.1` 的指定埠；沒帶認證的 HTTP 與 SSE 請求被拒；帶著別的網站的 `Origin` 的請求被拒；工作資料夾沒有 `.env`；它預設的 log 位置（使用者資料夾裡）與預設的暫存位置都沒有新的檔；子程序的環境變數就是列出來的那幾個；`/api/v1/info` 的模式是預期的那一個；沒有上傳任何應用程式（它的應用程式不用認證就能打開，又和它的介面同一個網站）。轉接器的 `canSend` 接上：程序在跑、而且聽那個埠的是自己啟動的那一個（程序編號對得上）才送帶金鑰的請求（6a 審查）。手動跑 `shioaji` 時不轉存、不貼它的輸出（標準錯誤有金鑰的前 10 個字，〈平台事實〉）。
 - **8-2** `istock-admin check-secrets`：由服務從保管處讀出金鑰，在服務讀得到的地方找（log、資料夾的保管處以外、`shioaji` 的 log 與暫存、6b 哨兵測試找到的位置）；使用者帳號那邊的地方（repo 的工作樹、PowerShell 的指令歷史檔、所有程序的命令列）由 `istock-admin` 用服務給的加鹽雜湊一段一段比對，金鑰本身不離開服務。只印找到幾處：0；有沒讀到的位置就印「沒掃完」和個數，不算通過。
 - **8-3** 保管處、資料夾、`SJ_HOME_PATH`、錄行情的資料夾：權限用 SID 比對（中文的 Windows 印出來的帳號名稱會翻譯），只有服務帳號、SYSTEM 與 Administrators；通行碼的檔另外加使用者的帳號；用使用者的帳號讀這幾個地方都被拒絕。
 - **8-4** 盤中：伺服器從當天的快照取成交量最大的 100 檔當自選股（不用使用者自己的清單），每一個訂閱都收到來源的確認；正在看的那檔收到了五檔與逐筆，自選股裡至少有一檔收到了逐筆。
@@ -762,7 +762,7 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | Windows 上開著的檔與資料庫所在的資料夾刪不掉（`EPERM`）；`node:test` 的 `t.after` 照登記的順序跑 | 第 4 段的 CI | GitHub 的 Windows 執行機（2026-12-01） | 測試的暫存資料夾在刪之前先關掉伺服器與資料庫（`harness.ts` 的 `closeBeforeRemoving`） |
 | Windows 上一次 `write` 整份大的回應（13 MB、43 MB 都試過），切斷之前整份就到了裝置那邊；只送 RST 也一樣（原因推測是作業系統整份收下、Node 當成送完，沒有直接看到） | 第 4 段的 CI：R1-M3 的測試在 5dac563、f7feea9、e2f3ddb 失敗，6d84ab4 分段送之後通過 | GitHub 的 Windows 執行機（2026-12-01） | 資料回應的主體每次 💡 64 KB、等 drain（`net/http.ts` 的 `sendBody`）。Windows 本機連線的緩衝區實際多大沒量（只知道比 43 MB 小） |
 | Windows 的 `fs.openSync` 沒有 `O_NOFOLLOW`：指到不存在的地方的連結照樣跟過去建檔 | 第 4 段的 CI（`recorder.test.ts`） | GitHub 的 Windows 執行機（2026-12-01） | 錄行情開檔前先 `lstat`，那個位置有任何東西（連結也算）就拒絕 |
-| `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試（`tools/probes/shioaji/sentinel.mjs`）、8-1 | GitHub 的 Windows 執行機（2026-12-02）、使用者的電腦 | 1.8.0：金鑰不是 base58 的在登入前就拒絕；是 base58 的照常去登入，登入失敗（防火牆擋下）就結束，沒有在聽。啟動時會先連 `sinotrade.github.io` 與 `gitlab.io` 拿網站的資訊。log 寫在 `SJ_LOG_DIR/server-<埠>/` 底下。假金鑰在標準輸出、標準錯誤、log、`SJ_HOME_PATH`、工作與暫存資料夾都是 0 處（原樣、base64、網址編碼、任何 8 字的片段），工作資料夾沒有 `.env`。沒登入就結束，所以 `--auth`、`Origin`、`/openapi.json` 要等 8-1 登入之後看 |
+| `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試（`tools/probes/shioaji/sentinel.mjs`）、8-1 | GitHub 的 Windows 執行機（2026-12-02）、使用者的電腦 | 1.8.0：金鑰不是 base58 的在登入前就拒絕；是 base58 的照常去登入，登入失敗（防火牆擋下）就結束，沒有在聽。啟動時會先連 `sinotrade.github.io` 與 `gitlab.io` 拿網站的資訊。log 寫在 `SJ_LOG_DIR/server-<埠>/` 底下。**標準錯誤會印出金鑰的前 10 個字**（連行情主機時的用戶端名稱 `PYAPI/<金鑰前 10 字>/…`）；完整的金鑰與密鑰（原樣、base64、網址編碼）在標準輸出、標準錯誤、log、`SJ_HOME_PATH`、工作與暫存資料夾都是 0 處，log、`SJ_HOME_PATH`、工作與暫存資料夾也沒有任何 8 字的片段，工作資料夾沒有 `.env`。所以伺服器不接它的輸出（`stdio: 'ignore'`，`adapters/sinopac/tests/process.test.ts` 有斷言），第 8 段在使用者的電腦上手動跑它時也不轉存、不貼它的輸出。沒登入就結束，所以 `--auth`、`Origin`、`/openapi.json` 要等 8-1 登入之後看 |
 | Windows 的 Node（libuv）開子程序時，環境變數裡沒有的幾個（`HOMEDRIVE`、`HOMEPATH`、`LOGONSERVER`、`PATH`、`SYSTEMDRIVE`、`SYSTEMROOT`、`USERDOMAIN`、`USERNAME`、`USERPROFILE`、`WINDIR`）會從父程序補上 | 6-4 的測試：子程序把自己的環境變數全部寫出來 | GitHub 的 Windows 執行機（2026-12-02） | `shioaji` 的環境自己給 `USERPROFILE`、`HOMEDRIVE`、`HOMEPATH`、`PATH`（指到它自己的資料夾與 System32）；其餘補的不是祕密，照補 |
 | 伺服器用服務帳號跑、資料夾只有它讀得到時，使用者自己的帳號拿不到那個資料夾的真正位置（`realpath` 是 `EPERM`），但給了讀的權限的檔（通行碼）直接讀得到（略過中間各層的權限檢查是 Windows 預設給所有人的） | 6-6：一般帳號讀 A 的檔、跑 `istock-admin` | GitHub 的 Windows 執行機（2026-12-02） | `istock-admin` 拿不到時用上一層的真正位置接上資料夾的名稱 |
 | Node 的 `server.listen({ path, readableAll, writableAll })` 在 Windows 上把具名管道開給所有帳號讀寫；不設時別的帳號只能讀、連不進來 | Node 的文件；6-6 | 文件、GitHub 的 Windows 執行機（2026-12-02） | 伺服器給了 `--operator-sid` 時才開；沒有通行碼的帳號照樣過不了互相確認 |
@@ -1388,7 +1388,7 @@ backlog〈技術債〉「接真的來源之前要修的三個邊」那一列（�
 | 必過 | 結果 |
 |---|---|
 | 6-6 服務帳號 | `installer/dev-service.ps1`：WinSW 2.12.0（固定版本、核對雜湊）註冊服務，再用 `sc config` 換成虛擬服務帳號（`NT SERVICE\<名稱>`，沒有密碼）。執行機上兩個服務 A、B（`tools/probes/service/accounts.ps1`）：伺服器以 `NT SERVICE\<名稱>` 執行；A 的保管處重開之後解得開、檔沒變；A 的保管處放到 B，B 解不開、自己停下（log 有 `server.vault-failed`）；執行機的管理員帳號也解不開；一般帳號讀不到 A 的資料夾、保管處、行情的資料庫、log，讀得到 A 的通行碼（A 有 `--operator-sid`），讀不到 B 的（4-6 的 Windows 部分）；保持清醒的要求出現在 `powercfg /requests` 的 SYSTEM 一欄。一般帳號用 `istock-admin status` 管得了 A（結束代碼 0，印出狀態）；B 的回「找不到通行碼，或這個帳號讀不到它」。和預期不一樣的：0 項 |
-| 6-7 哨兵 | `tools/probes/shioaji/sentinel.mjs`：假金鑰用 base58、44 字（不是 base58 的它在登入前就拒絕）。它照常走到登入（被防火牆擋下，連不到永豐），登入失敗就結束。標準輸出、標準錯誤、`SJ_LOG_DIR`、`SJ_HOME_PATH`、工作與暫存資料夾裡，哨兵的原樣、base64、網址編碼都是 0 處，金鑰或密鑰任何連續 8 個字的片段也是 0 處；工作資料夾沒有 `.env`。沒登入就結束，所以 `--auth` 擋不擋、`/openapi.json` 拿不拿得到，在 6b 量不到，移到第 8 段的握手（8-1） |
+| 6-7 哨兵 | `tools/probes/shioaji/sentinel.mjs`：假金鑰用 base58、44 字（不是 base58 的它在登入前就拒絕）。它照常走到登入（被防火牆擋下，連不到永豐），登入失敗就結束。標準輸出、標準錯誤、`SJ_LOG_DIR`、`SJ_HOME_PATH`、工作與暫存資料夾裡，哨兵的原樣、base64、網址編碼都是 0 處，但**標準錯誤印出金鑰的前 10 個字**（用戶端名稱 `PYAPI/<金鑰前 10 字>/…`）；log、`SJ_HOME_PATH`、工作與暫存資料夾沒有任何 8 字的片段，工作資料夾沒有 `.env`。伺服器本來就不接它的輸出（`stdio: 'ignore'`，加了斷言）；第 8 段手動跑它時不轉存、不貼輸出。哨兵改成 32 個位元組編成 base58，每次都走得到登入。沒登入就結束，所以 `--auth` 擋不擋、`/openapi.json` 拿不拿得到，在 6b 量不到，移到第 8 段的握手（8-1） |
 | 6-7 台新 SDK | `tools/probes/taishin/sdk.mjs`：Node.js 的 SDK 是下載頁上的 `taishin-sdk-1.0.2.tgz`（另外四個是 Python 的 wheel），11.3 MB，SHA-256 `35d6acf4c9d068db01b02b5d5c185ac697f82104b801a5378f0a01aa2221bffa`。裡面附好四個平台編譯好的原生模組（含 `win32-x64-msvc`），沒有安裝時要跑的腳本、不用編譯；相依 `@fugle/marketdata`（`^1.4.2`）。用 pnpm 裝進空的資料夾（約 27 MB），不登入時 `import` 載得進來 |
 
 - **保持清醒**（D-004 第 1 點）：交易日的 💡 08:30～13:45（行情時鐘）向 Windows 要求不睡眠，時間到就放掉（`apps/server/src/core/keep-awake.ts`）。做法是一個常駐的 PowerShell（Windows 內建的 5.1）呼叫 `SetThreadExecutionState` 之後等標準輸入，伺服器關掉標準輸入時它結束、要求跟著失效，伺服器當掉也不會留著。這個 PowerShell 的記憶體算進第 8 段的量測。
@@ -1411,3 +1411,18 @@ backlog〈技術債〉「接真的來源之前要修的三個邊」那一列（�
 - 要真的來源才看得出來的，移到第 8 段：盤後一次查 30 天的回補、額度調低之後再被拒絕會不會被限制帳號、`--tailscale` 有真的來源時拒絕（轉接器還沒接上伺服器）、寫著「第 6 段接真的來源」的六列（第 6 段只接假的）。
 - 換日時清掉來源拒絕過的商品（backlog N7）這次做了（`apps/server/tests/subscriptions.test.ts`）。
 - 之後再做：gh 的差異測試（backlog 很長的那一列，這次改了 gh 的規則，觸發點已到）、偵測器剩下的幾種寫法。
+
+#### 審查（2026-12-02）
+
+一輪獨立審查看整個第 6 段，找到六個重大的，都修了：
+
+| 問題 | 怎麼修 | 測試 |
+|---|---|---|
+| 核心同一天重開時不再讀商品清單，轉接器的清單是空的：訂閱失敗、快照回空的（會被當成流量用完、停掉當天的查詢）、歷史查不到 | 要用時清單是空的就先讀一次（同時好幾個只讀一次）；讀不到回 `disconnected`；指定的商品一個都不認得時回錯誤，不回空的 | `apps/server/tests/sinopac.test.ts` |
+| `shioaji` 重啟會忘掉訂閱，重連之後沒重送；SSE 還沒連上就說「連上了」，模式不對也開 SSE | SSE 連上（回應 200）之後重送訂著的，送完才說連上了；模式不對或連不到時不開 SSE | 同上（假的 `shioaji` 加了 `restart()`） |
+| 一天重啟 5 次之後就停在失敗，伺服器不重開就不會恢復 | 每 10 分鐘看一次日期，隔天自己再啟動 | `adapters/sinopac/tests/process.test.ts` |
+| `dev-service.ps1`：`%ProgramData%\iStock` 與底下放 WinSW 與服務設定的資料夾照 ProgramData 預設讓一般帳號建檔，別人放進去的 DLL 會被服務載入 | 這幾個資料夾擁有者設成 Administrators、拿掉繼承，只有 SYSTEM 與 Administrators 寫得進去；已經存在、擁有者不對的就停下。直接跑 repo 程式的限制寫在檔頭與 backlog | 執行機的探針：一般帳號在這幾個資料夾建不了檔 |
+| 上面 6-7 原本寫標準錯誤裡金鑰的片段是 0 處，看錯了：它會印出金鑰的前 10 個字 | 更正 6-7 與〈平台事實〉；伺服器本來就不接它的輸出，加斷言；哨兵改成每次都走得到登入 | `adapters/sinopac/tests/process.test.ts`、探針 |
+| 金鑰會送給任何聽那個埠的程式（`shioaji` 還沒起來、別的程式先佔了埠時） | 不用認證的 `/health`、`/info` 不帶金鑰；不跟著轉址走；加 `canSend`，第 8 段接上「程序在跑、聽那個埠的是自己啟動的那一個」（寫進 8-1） | `apps/server/tests/sinopac.test.ts` |
+
+其餘少見的情況記進 backlog（來源寫「骨架第 6 段的審查」），照各列的觸發點做。
