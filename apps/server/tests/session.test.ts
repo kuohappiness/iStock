@@ -352,7 +352,7 @@ test('WebSocket 的上限：一則訊息超過 1,024 段（空的接續框也算
   const frag = await connected(s, cookie);
   send(frag, 1025);
   // 自己帶時限：上限被改大時，這裡是「沒關掉」而不是等到整個測試逾時。
-  const closed = await Promise.race([frag.closed, delay(5000).then(() => '5 秒內沒有關掉')]);
+  const closed = await Promise.race([frag.closed, delay(5000, undefined, { ref: false }).then(() => '5 秒內沒有關掉')]);
   assert.equal(closed, 1009);
 
   // 裝置不讀、一直送 ping：回的 pong 塞在伺服器那邊，超過上限就斷，不無限排隊。
