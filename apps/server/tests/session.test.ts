@@ -626,4 +626,10 @@ test('WebSocket 關閉：裝置不回關閉框時伺服器 1 秒後直接切斷�
   ws2.socket.write(Buffer.concat(frames));
   assert.equal(await ws2.waitClosed('裝置送了關閉框'), 1000, '伺服器照抄關閉代碼');
   assert.deepEqual(demanded, [], '同一段裡關閉框後面的訂閱沒有處理');
+
+  // 對照：同樣的訂閱在正常的連線上會被處理，上面的「沒有處理」不是因為記錄的方式沒接上。
+  const ws3 = await connected(s, cookie);
+  ws3.sendFrame(1, subscribeFrame);
+  await waitUntil(() => demanded.length > 0, '對照：正常的連線送同樣的訂閱有處理');
+  ws3.close();
 });
