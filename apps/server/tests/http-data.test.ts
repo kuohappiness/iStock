@@ -20,27 +20,34 @@ const rows = (n: number): BarRow[] => Array.from({ length: n }, (_, i) => ({ tab
 const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
 
 /**
- * 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。最多等 60 秒：伺服器卡住時寫出是哪一個下載。
+ * 下載一次（自己一條連線）；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。reset 是連線收到 RST
+ * （ECONNRESET），不是一般的關閉。最多等 60 秒：伺服器卡住時寫出是哪一個下載。
  */
-const download = (s: TestServer, path: string, cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve, reject) => {
+const download = (s: TestServer, path: string, cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number; reset: boolean }>((resolve, reject) => {
   const timer = setTimeout(() => { req.destroy(); reject(new Error(`下載 ${path} 60 秒內沒有結束`)); }, 60_000);
-  const req = httpRequest({ host: '127.0.0.1', port: s.port, path, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+  let reset = false;
+  const req = httpRequest({ host: '127.0.0.1', port: s.port, path, agent: false, headers: { Host: s.host, Cookie: cookie } }, (res) => {
     let received = 0;
     res.on('data', (chunk: Buffer) => {
       received += chunk.length;
       if (received === chunk.length) { res.pause(); void onFirst().then(() => res.resume()); }
     });
-    res.on('close', () => { clearTimeout(timer); resolve({ complete: res.complete, received }); });
+    res.on('close', () => { clearTimeout(timer); resolve({ complete: res.complete, received, reset }); });
     res.on('error', () => undefined);
   });
+  req.on('socket', (socket) => socket.on('error', (error: NodeJS.ErrnoException) => { if (error.code === 'ECONNRESET') reset = true; }));
   req.on('error', () => undefined);
   req.end();
 });
 
-/** 整份下載一次當基準，再各下載一次：收到第一段時撤銷那台、或 Funnel 擋下（cutAll），剩下的不能送到。 */
+/**
+ * 整份下載一次當基準，再各下載一次：收到第一段時撤銷那台、或 Funnel 擋下（cutAll），剩下的不能送到。
+ * 切斷要送 RST：一般的關閉會把已經交給作業系統的那一段（本機連線上有好幾 MB）照樣送完（第 4 段第二輪審查 R2-N2）。
+ */
 async function cutHalfway(s: TestServer, path: string, minBytes: number) {
   const whole = await download(s, path, (await s.pair()).cookie, async () => undefined);
   assert.ok(whole.complete && whole.received > minBytes, `整份 ${whole.received} 位元組`);
+  assert.equal(whole.reset, false);
   for (const cut of ['revoke', 'funnel'] as const) {
     const { cookie, deviceId } = await s.pair();
     const result = await download(s, path, cookie, async () => {
@@ -48,6 +55,7 @@ async function cutHalfway(s: TestServer, path: string, minBytes: number) {
       else s.http.cutAll();
     });
     assert.equal(result.complete, false, `${cut}：回應沒有送完`);
+    assert.equal(result.reset, true, `${cut}：連線用 RST 切斷，不是一般的關閉`);
     assert.ok(result.received < whole.received, `${cut}：收到 ${result.received} / ${whole.received}`);
   }
 }
@@ -136,8 +144,8 @@ test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不�
 
 test('4-10 快照送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（快照也登記成正在送的回應：R1-S10）', async (t) => {
   // 和上一個測試一樣要夠大（約 44 MB）：把整個市場的快照換成 38 萬檔（同一筆換代碼）。
-  // 只有 Windows 的 CI 看得到的兩種改壞（切斷時不送 RST、主體一次整份交出去不等 drain）也靠這兩個測試擋：
-  // 在 Linux 上改那兩段，這裡照樣通過，要看 Windows 的 CI（第 4 段第二輪審查 R2-N2）。
+  // 主體一次整份交出去、不等 drain 的改壞只有 Windows 的 CI 看得到（Windows 整份收下、Node 當成送完了）：
+  // 在 Linux 上改那一段，這裡照樣通過，要看 Windows 的 CI（第 4 段第二輪審查 R2-N2）。
   const s = await startServer(t, { start: at('09:30:00') });
   await s.settle();
   await s.advance(5_000);
