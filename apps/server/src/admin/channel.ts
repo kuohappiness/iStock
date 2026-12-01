@@ -114,19 +114,22 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
       rmSync(keyFile, { force: true });
       // 資料夾已經只有自己進得去（Linux 0700；Windows 的權限照資料夾繼承），寫好之後檔本身再設一次。
       writeFileSync(keyFile, passcode.toString('hex'), { flag: 'wx' });
-      platform.restrictFile(keyFile);
-      server = createServer(serve);
+      // 之後任何一步失敗（設權限、聽、保護端點）都把通行碼的檔刪掉、不留著在聽的端點：權限沒設好的通行碼不能留在磁碟上。
       try {
+        platform.restrictFile(keyFile);
+        server = createServer(serve);
         await new Promise<void>((resolve, reject) => {
           server!.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE' || error.code === 'EACCES' ? new AdminChannelBusyError() : error));
           server!.listen(endpoint, () => resolve());
         });
+        platform.secureEndpoint(endpoint);
       } catch (error) {
+        const listening = server?.listening ? server : undefined;
         server = undefined;
+        if (listening) await new Promise<void>((resolve) => listening.close(() => resolve()));
         rmSync(keyFile, { force: true });
         throw error;
       }
-      platform.secureEndpoint(endpoint);
     },
     async close() {
       for (const socket of sockets) socket.destroy();

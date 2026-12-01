@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
@@ -119,6 +119,17 @@ test('4-6 先佔住管理通道名稱的假伺服器：istock-admin 確認失敗
   // 名稱被佔住：真的伺服器拒絕啟動。
   await assert.rejects(startServer(t, { dir }), /沒有啟動（代碼 1）/);
 });
+
+for (const step of ['restrictFile', 'secureEndpoint'] as const) {
+  test(`管理通道開到一半失敗（${step} 丟錯）：伺服器不啟動、通行碼的檔刪掉、名稱沒有人在聽`, async (t) => {
+    const dir = tempDir(t);
+    await assert.rejects(startServer(t, { dir, platform: { [step]: () => { throw new Error(`${step} broke`); } } }), /沒有啟動（代碼 1）/);
+    assert.equal(existsSync(adminKeyFile(dir)), false, '通行碼的檔留著');
+    // 名稱沒被佔住：同一個資料夾的伺服器照常啟動。
+    const s = await startServer(t, { dir });
+    assert.ok(existsSync(s.admin.keyFile));
+  });
+}
 
 test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印出來的沒有金鑰與網址；伺服器沒在跑時說清楚', async (t) => {
   const s = await startServer(t);
