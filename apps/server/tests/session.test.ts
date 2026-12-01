@@ -154,6 +154,98 @@ test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒
   second.close();
 });
 
+test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 reset、連線不斷；放得下的照樣補（R1-M2）', async (t) => {
+  // 上限 24 KB：預算 12 KB，一則逐筆約 300 多位元組，一條補不了幾十筆。
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 24 * 1024, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ids = [4, 5, 6].map((i) => s.sim.market.instruments[i]!.id);
+  const streams = ids.map((id) => `trade|${id}|regular`);
+  const first = await connected(s, cookie);
+  first.send({ type: 'subscribe', purpose: 'viewing', instruments: ids });
+  await s.settle();
+  await s.advance(10_000);
+  await until(() => streams.every((st) => dataOf(first, st).length > 0));
+  const positions = checkOrder(first.messages);
+  first.close();
+  await first.closed;
+  s.core.setDemand('keeper', 'viewing', ids);
+  // 斷線的時候漏了很多筆：三條加起來遠超過預算。
+  await s.advance(180_000);
+  const missed = streams.map((st, i) => s.core.bus.stream(st)!.seq - positions.get(st)!.seq);
+  assert.ok(missed.every((n) => n > 0));
+
+  const second = await connected(s, cookie);
+  second.send({ type: 'resume', purpose: 'viewing', instruments: ids, streams: streams.map((stream) => ({ stream, ...positions.get(stream)! })) });
+  await s.settle();
+  await s.advance(5_000);
+  await until(() => streams.every((st) => dataOf(second, st).length > 0 || second.messages.some((m) => m.type === 'reset' && m.stream === st)));
+  assert.equal(second.isClosed(), false, '連線沒被斷掉');
+  checkOrder(second.messages, positions);
+  const resets = streams.filter((st) => second.messages.some((m) => m.type === 'reset' && m.stream === st));
+  assert.ok(resets.length > 0, '放不下的改送 reset');
+  for (const st of streams) {
+    if (resets.includes(st)) continue;
+    // 補了的那一條從斷線的位置一筆不漏地接上（checkOrder 已經驗連續）。
+    assert.equal((dataOf(second, st)[0]!.data as { seq: number }).seq, positions.get(st)!.seq + 1);
+  }
+  // 再過一段時間：每一條都照常收到新資料。
+  const before = streams.map((st) => dataOf(second, st).length);
+  await s.advance(20_000);
+  await until(() => streams.every((st, i) => dataOf(second, st).length > before[i]!));
+  checkOrder(second.messages, positions);
+  second.close();
+});
+
+test('一種用途超過上限的 subscribe 整則拒絕：原本訂著的不動（R1-S3）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxInstruments: 2, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const [a, b, c] = [4, 5, 6].map((i) => s.sim.market.instruments[i]!.id);
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
+  await s.settle();
+  const session = s.http.sessions()[0]!;
+  const streams = session.stats().streams;
+  assert.ok(streams > 0);
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [b, c] });
+  await ws.waitFor((m) => m.type === 'error' && m.code === 'tooMany');
+  // 再送一則不改什麼的訂閱：會重算要收哪些資料流。原本的 a、b 都還在。
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a] });
+  await s.settle();
+  assert.equal(session.stats().streams, streams);
+  await s.advance(10_000);
+  await until(() => dataOf(ws, `trade|${b}|regular`).length > 0);
+  assert.equal(dataOf(ws, `trade|${c}|regular`).length, 0);
+  ws.close();
+});
+
+test('退訂時「先送的」佇列裡那條還沒送的一起丟掉：同一條連線退訂之後再 resume 不重複（R1-S4）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  s.core.setDemand('keeper', 'viewing', [id]);
+  await s.settle();
+  await s.advance(10_000);
+  const from = { generation: s.core.bus.stream(stream)!.generation, seq: 0 };
+  await s.advance(10_000);
+  const ws = await connected(s, cookie);
+  const session = s.http.sessions()[0]!;
+  session.hold(true);
+  const resume = { type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, ...from }] };
+  ws.send(resume);
+  await until(() => session.stats().frontBytes > 0);
+  ws.send({ type: 'unsubscribe', purpose: 'viewing', instruments: [id] });
+  await until(() => session.stats().streams === 0);
+  assert.equal(session.stats().frontBytes, 0, '退掉的那條還沒送的丟掉了');
+  ws.send(resume);
+  await until(() => session.stats().streams > 0);
+  session.hold(false);
+  const total = s.core.bus.stream(stream)!.seq;
+  await until(() => dataOf(ws, stream).length >= total);
+  checkOrder(ws.messages, new Map([[stream, from]]));
+  ws.close();
+});
+
 test('4-9 超出範圍的 resume（世代不同、流水號比現在還新）收到 reset，之後的資料是新的世代', async (t) => {
   const s = await startServer(t, { start: at('09:30:00') });
   const { cookie } = await s.pair();

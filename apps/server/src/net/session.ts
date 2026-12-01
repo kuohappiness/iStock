@@ -5,7 +5,7 @@
 //   {type:'subscribed', streams:[{stream, generation, seq}]}    新訂的資料流目前的世代與流水號（在那個世代的第一筆資料之前）
 //   {type:'data', stream, generation, data}                    標準資料（data.seq 是流水號）
 //   {type:'reset', stream, generation, seq}                     補不回來了：裝置清掉這條、從 seq 之後接（逐筆面板標一個缺口）。
-//                                                               換世代時 seq 是 0；resume 補不回來（超出保留範圍、世代不同）時是目前的流水號
+//                                                               換世代時 seq 是 0；resume 補不回來（超出保留範圍、世代不同、要補的加起來超過上限的一半）時是目前的流水號
 //   {type:'snapshot.version', version}、{type:'mode', instrument, mode}、{type:'market.state', state}
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
 //   {type:'ping', t}、{type:'pong', t}、{type:'error', code, message}
@@ -104,7 +104,8 @@ export function createSession(options: SessionOptions): DeviceSession {
   let closed = false;
   let held = false;
   let lastHeard = now();
-  const front: string[] = [];
+  /** 「先送的」佇列：每一則記下屬於哪條資料流（退訂時一起丟掉）。 */
+  const front: { text: string; bytes: number; stream?: string }[] = [];
   let frontBytes = 0;
   /** 每種用途要的那幾檔。 */
   const wants = new Map<string, Set<InstrumentId>>();
@@ -124,9 +125,18 @@ export function createSession(options: SessionOptions): DeviceSession {
     return JSON.stringify({ ...(item.message as Record<string, unknown>), type });
   };
 
-  const pushFront = (text: string) => {
-    front.push(text);
-    frontBytes += Buffer.byteLength(text);
+  const pushFront = (text: string, stream?: string) => {
+    const bytes = Buffer.byteLength(text);
+    front.push({ text, bytes, ...(stream ? { stream } : {}) });
+    frontBytes += bytes;
+  };
+  /** 退掉的資料流在「先送的」佇列裡還沒送的丟掉：之後再訂、再補時不會重複。 */
+  const dropFront = (stream: string) => {
+    for (let i = front.length - 1; i >= 0; i--) {
+      if (front[i]!.stream !== stream) continue;
+      frontBytes -= front[i]!.bytes;
+      front.splice(i, 1);
+    }
   };
 
   const tooMuch = () => frontBytes + ws.bufferedBytes > limits.maxBytes;
@@ -138,9 +148,9 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (held) return;
     while (!closed && ws.open && !ws.needsDrain && ws.bufferedBytes < limits.highWaterBytes) {
       if (front.length) {
-        const text = front.shift()!;
-        frontBytes -= Buffer.byteLength(text);
-        ws.send(text);
+        const entry = front.shift()!;
+        frontBytes -= entry.bytes;
+        ws.send(entry.text);
         continue;
       }
       const items = consumer.take(64);
@@ -183,20 +193,26 @@ export function createSession(options: SessionOptions): DeviceSession {
       if (isEventStream(stream) && from) {
         const replay = core.bus.replay(stream, from.generation, from.seq);
         if (replay.ok) {
-          for (const delivery of replay.items) pushFront(serialize(delivery));
-          continue;
+          // 補的那一段放得下才補：加起來超過預算（上限的一半）的那幾條改送 reset，不然一筆都沒送就超過上限、
+          // 斷線，裝置帶同樣的 resume 重連又一樣（第 4 段第一輪審查 R1-M2）。
+          const texts = replay.items.map((delivery) => serialize(delivery));
+          const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+          if (frontBytes + bytes <= limits.maxBytes / 2) {
+            for (const text of texts) pushFront(text, stream);
+            continue;
+          }
         }
-        pushFront(JSON.stringify({ type: 'reset', stream, generation: state.generation, seq: state.seq }));
+        pushFront(JSON.stringify({ type: 'reset', stream, generation: state.generation, seq: state.seq }), stream);
         continue;
       }
-      pushFront(JSON.stringify({ type: 'subscribed', streams: [{ stream, generation: state.generation, seq: state.seq }] }));
+      pushFront(JSON.stringify({ type: 'subscribed', streams: [{ stream, generation: state.generation, seq: state.seq }] }), stream);
       if (!isEventStream(stream)) {
         const latest: Delivery | undefined = core.bus.latest(stream);
-        if (latest && latest.generation === state.generation) pushFront(serialize(latest));
+        if (latest && latest.generation === state.generation) pushFront(serialize(latest), stream);
       }
     }
-    // 不再要的資料流：退掉（佇列裡那幾條還沒送的一起丟掉）。
-    for (const stream of streamsOf()) if (!wanted.has(stream)) { consumer.unsubscribe(stream); subscribedStreams.delete(stream); }
+    // 不再要的資料流：退掉（兩個佇列裡那幾條還沒送的一起丟掉）。
+    for (const stream of streamsOf()) if (!wanted.has(stream)) { consumer.unsubscribe(stream); dropFront(stream); subscribedStreams.delete(stream); }
     for (const stream of wanted) subscribedStreams.add(stream);
   };
   const readInstruments = (value: unknown): InstrumentId[] | undefined => {
@@ -219,14 +235,14 @@ export function createSession(options: SessionOptions): DeviceSession {
     }
     let set = wants.get(purpose);
     if (!set) { set = new Set(); wants.set(purpose, set); }
+    // 超過上限就整則拒絕、原本訂著的不動（先算加了之後的大小，不先改再退：R1-S3）。
+    if (add && new Set([...set, ...instruments]).size > limits.maxInstruments) {
+      error('tooMany', `一種用途最多 ${limits.maxInstruments} 檔`);
+      return;
+    }
     for (const id of instruments) {
       if (add) set.add(id);
       else set.delete(id);
-    }
-    if (add && set.size > limits.maxInstruments) {
-      for (const id of instruments) set.delete(id);
-      error('tooMany', `一種用途最多 ${limits.maxInstruments} 檔`);
-      return;
     }
     applyDemand(purpose);
     syncStreams(resumeFrom);
