@@ -51,7 +51,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     cache = await Cache.open(deviceId);
     if (expired(await cache.validatedAt(), Date.now())) {
       cache.close();
-      await deleteAllCaches();
+      await deleteAllCaches([deviceId]);
       cache = await Cache.open(deviceId);
     }
   } catch {

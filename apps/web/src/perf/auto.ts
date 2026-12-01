@@ -15,12 +15,14 @@ export async function autoSwitch(recorder: PerfRecorder, times: number, options:
     target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
     // 💡 30 秒沒有紀錄（切換沒開始）就停下來；按「停止」也馬上停
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort = () => {};
     const outcome = await Promise.race([
       finished.then(() => 'done' as const),
       new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), 30_000); }),
-      new Promise<'aborted'>((resolve) => options.signal?.addEventListener('abort', () => resolve('aborted'), { once: true })),
+      new Promise<'aborted'>((resolve) => { onAbort = () => resolve('aborted'); options.signal?.addEventListener('abort', onAbort, { once: true }); }),
     ]);
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
     if (outcome === 'aborted') break;
     if (outcome === 'timeout') throw new Error('切換沒有開始（30 秒沒有新的紀錄），自動切換停下來');
     done++;
