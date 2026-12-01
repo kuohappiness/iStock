@@ -178,7 +178,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     scheduleMa();
   };
 
-  async function load(painted?: Promise<void>): Promise<void> {
+  /** keepView：資料重拿（連上之後、換日、新的除權息）時不捲回最新，使用者拉回去看的位置留著（第二輪審查 R2-N1）。 */
+  async function load(painted?: Promise<void>, keepView = false): Promise<void> {
     const id = current;
     if (!id) return;
     const my = ++token;
@@ -212,7 +213,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     label();
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
-    chart.timeScale().scrollToRealTime();
+    if (!keepView) chart.timeScale().scrollToRealTime();
     void drawMa();
   }
 
@@ -220,7 +221,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 拿不到的那一次（R1-S2）也在連上之後重試：圖是空的，任何週期都重拿。
   const offStale = context.data.onStale((scope) => {
     if (!current) return;
-    if (scope === 'all' || isMinuteMode(chosen) || shown === '') void load();
+    if (scope === 'all' || isMinuteMode(chosen) || shown === '') void load(undefined, true);
   });
 
   return {
@@ -230,7 +231,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offBar();
       offAction();
       offBar = context.data.onBar(id, onBar);
-      offAction = context.data.onAction(id, () => { if (chosen.adjusted) void load(); });
+      offAction = context.data.onAction(id, () => { if (chosen.adjusted) void load(undefined, true); });
       // 換了一檔：資料先開始拿，畫圖等價格那個畫面畫出來（主要資訊先出）。只換週期時不用等。
       void load(afterPaint());
     },
