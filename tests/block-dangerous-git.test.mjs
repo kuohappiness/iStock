@@ -1423,3 +1423,30 @@ describe('block-dangerous-git：gh api 的變數、查詢檔與 -R', () => {
     assert.doesNotMatch(message, /請使用者自己在終端機執行/);
   });
 });
+
+describe('骨架第 6 段 6c：gh 在使用者電腦上的兩個缺口（backlog 技術債）', () => {
+  const base = mkdtempSync(join(tmpdir(), 'istock-6c-'));
+  after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo');
+  mkdirSync(repo);
+  execFileSync('git', ['init', '-q', repo]);
+
+  test('gh 會順便推分支的指令和 git push 一樣先查 core.hooksPath；只讀的不查', () => {
+    const unset = () => '這個 repo 的 core.hooksPath 沒有設定';
+    for (const command of ['gh pr create --fill', 'gh pr new', 'gh repo create x --source . --push', 'gh repo sync', 'gh pr merge 5 --squash --delete-branch', 'gh pr merge 5 -d', 'gh pr checkout 5']) {
+      const found = findProblems(command, { cwd: repo, repoCheck: unset, words: WORDS });
+      assert.ok(found.some((p) => p.includes('core.hooksPath')), command);
+    }
+    for (const command of ['gh pr view 5', 'gh pr merge 5 --squash', 'gh repo view', 'gh repo create x --private']) {
+      const found = findProblems(command, { cwd: repo, repoCheck: unset, words: WORDS });
+      assert.equal(found.some((p) => p.includes('core.hooksPath')), false, command);
+    }
+  });
+
+  test('gh 的清單照 gh 執行的資料夾找：Claude Code 開在 repo 的上一層、cd 進 repo 再送', () => {
+    const asked = [];
+    const words = (dir) => { asked.push(dir); return WORDS(); };
+    assert.deepEqual(findProblems('cd repo && gh pr comment 5 -b ok', { cwd: base, repoCheck: noRepoCheck, words }), []);
+    assert.deepEqual(asked, [repo]);
+  });
+});
