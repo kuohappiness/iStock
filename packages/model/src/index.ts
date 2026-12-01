@@ -5,3 +5,5 @@ export * from './price.ts';
 export * from './time.ts';
 export * from './bars.ts';
 export * from './binary.ts';
+export * from './adjust.ts';
+export * from './perf.ts';
