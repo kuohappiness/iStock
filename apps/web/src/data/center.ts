@@ -61,8 +61,14 @@ export class DataCenter implements DeviceData {
    * 退訂、斷線、換日都丟掉，下次從伺服器重拿（第一輪審查 R1-M2、R1-S4）。
    */
   readonly #minute = new Map<InstrumentId, MinuteMemory>();
-  /** 訂閱中、記憶體裡還沒有分 K 的那幾檔，這條連線上推來的 1 分 K 先放這裡；從伺服器拿到後併進去（拿之前、拿的時候推來的都不漏）。 */
+  /** 訂閱中、記憶體裡還沒有分 K 的那幾檔，這條連線上推來的 1 分 K 先放這裡（同一根只留最新的）；從伺服器拿到後併進去。 */
   readonly #minutePushed = new Map<InstrumentId, Bar[]>();
+  /**
+   * 分 K 的「接續」編號：斷線、換日時整體加一，一檔退訂時那一檔加一。拿分 K 的請求跨過了這些（回應到的時候編號變了），
+   * 中間的推播沒收到，那一份不留在記憶體（第二輪審查 R2-S2）。
+   */
+  #minuteEpoch = 0;
+  readonly #minuteGen = new Map<InstrumentId, number>();
   readonly #staleListeners = new Set<(scope: StaleScope) => void>();
   readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
@@ -108,7 +114,7 @@ export class DataCenter implements DeviceData {
 
   async #loadInstruments(): Promise<void> {
     const res = await api.instruments();
-    this.#tradingDay = res.tradingDay ?? this.#tradingDay;
+    if (res.tradingDay) this.#advanceDay(res.tradingDay);
     this.#info.clear();
     this.#bySymbol.clear();
     for (const info of res.instruments) {
@@ -134,7 +140,7 @@ export class DataCenter implements DeviceData {
 
   #applySnapshot(s: Snapshot): void {
     if (this.#tradingDay !== undefined && s.tradingDay < this.#tradingDay) return;
-    if (s.tradingDay > (this.#tradingDay ?? '')) this.#tradingDay = s.tradingDay;
+    this.#advanceDay(s.tradingDay);
     const q = this.#quote(s.instrument);
     if (applySnapshot(q, s)) this.#changed(s.instrument);
   }
@@ -157,7 +163,7 @@ export class DataCenter implements DeviceData {
     const next = { ...this.#state, ...patch };
     if (next.device === this.#state.device && next.source === this.#state.source && next.market === this.#state.market) return;
     this.#state = next;
-    if (patch.device === 'closed') { this.#live.clear(); this.#minute.clear(); this.#minutePushed.clear(); }
+    if (patch.device === 'closed') { this.#live.clear(); this.#minute.clear(); this.#minutePushed.clear(); this.#minuteEpoch++; }
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     this.#schedule();
     for (const fn of this.#connectionListeners) fn(next);
@@ -185,12 +191,36 @@ export class DataCenter implements DeviceData {
     for (const fn of this.#staleListeners) fn(scope);
   }
 
+  /**
+   * 交易日往前換（改 #tradingDay 的唯一入口：商品清單、快照、hello、tradingDay 四個地方都走這裡；第二輪審查 R2-M1）。
+   * 第一次知道交易日時只記下來。換日時：分 K 的記憶體丟掉（新的一天先到的 1 分 K 留著：伺服器換日要先做幾件事才送 tradingDay，
+   * 新的一天的成交可能先到），開著的圖全部重拿。報價的開高低收量帶著自己的交易日，昨天的不會組成今天的 K 棒（state.ts）。
+   * 回傳是不是換了日。
+   */
+  #advanceDay(day: TradingDay): boolean {
+    const before = this.#tradingDay;
+    if (before !== undefined && day <= before) return false;
+    this.#tradingDay = day;
+    if (before === undefined) return false;
+    this.#minuteEpoch++;
+    for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
+    this.#minute.clear();
+    for (const [id, pushed] of this.#minutePushed) {
+      const today = pushed.filter((b) => b.tradingDay >= day);
+      if (today.length) this.#minutePushed.set(id, today);
+      else this.#minutePushed.delete(id);
+    }
+    this.#stale('all');
+    return true;
+  }
+
   #onMessage(m: ServerMessage): void {
     this.traffic.messages++;
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
-        if (m.tradingDay && m.tradingDay !== this.#tradingDay) { this.#tradingDay = m.tradingDay; void this.#loadInstruments().catch(() => undefined); }
+        // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）
+        if (m.tradingDay && this.#advanceDay(m.tradingDay)) { void this.#loadInstruments().catch(() => undefined); void this.#reloadSnapshots().catch(() => undefined); }
         this.#setState({ device: 'open', source: m.source, market: m.market });
         return;
       case 'pong': if (typeof m.t === 'number') this.clock.pong(m.t, m.now); return;
@@ -216,19 +246,10 @@ export class DataCenter implements DeviceData {
         if (m.version !== this.#snapshotVersion) { this.#snapshotVersion = m.version; void this.#reloadSnapshots().catch(() => undefined); }
         return;
       case 'tradingDay':
-        this.#tradingDay = m.tradingDay;
-        // 伺服器換日要先做幾件事才送這則，新的一天的成交可能已經先到了：新的一天的 1 分 K 留著（併進之後拿的），其他的丟掉。
-        for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
-        this.#minute.clear();
-        for (const [id, pushed] of this.#minutePushed) {
-          const today = pushed.filter((b) => b.tradingDay >= m.tradingDay);
-          if (today.length) this.#minutePushed.set(id, today);
-          else this.#minutePushed.delete(id);
+        if (this.#advanceDay(m.tradingDay)) {
+          void this.#loadInstruments().catch(() => undefined);
+          void this.#reloadSnapshots().catch(() => undefined);
         }
-        void this.#loadInstruments().catch(() => undefined);
-        void this.#reloadSnapshots().catch(() => undefined);
-        // 換日：昨天那一根只在形成中的日 K 裡，今天的分 K 從頭開始；開著的圖重新拿（第一輪審查 R1-M2）。
-        this.#stale('all');
         return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
@@ -282,8 +303,9 @@ export class DataCenter implements DeviceData {
         const memory = this.#minute.get(bar.instrument);
         if (memory) upsertBar(memory.bars, bar);
         else if (this.#wanted(bar.instrument)) {
+          // 伺服器每筆成交都推一次形成中的那一根：同一根只留最新的（一檔一天最多約 270 根；第二輪審查 R2-S1）
           const pushed = this.#minutePushed.get(bar.instrument);
-          if (pushed) pushed.push(bar);
+          if (pushed) upsertBar(pushed, bar);
           else this.#minutePushed.set(bar.instrument, [bar]);
         }
         for (const fn of this.#barListeners.get(bar.instrument) ?? []) fn(bar);
@@ -321,8 +343,17 @@ export class DataCenter implements DeviceData {
     if (recentAdded.length) this.#connection.send({ type: 'subscribe', purpose: 'recent', instruments: recentAdded });
     if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'viewing', instruments: removed });
     if (recentRemoved.length) this.#connection.send({ type: 'unsubscribe', purpose: 'recent', instruments: [...new Set(recentRemoved)] });
-    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#minute.delete(id); this.#minutePushed.delete(id); this.#changed(id); }
+    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#dropMinute(id); this.#changed(id); }
   }
+
+  /** 退訂了：之後收不到這一檔的 1 分 K，記憶體裡的丟掉，正在拿的那一份也不留。 */
+  #dropMinute(id: InstrumentId): void {
+    this.#minute.delete(id);
+    this.#minutePushed.delete(id);
+    this.#minuteGen.set(id, (this.#minuteGen.get(id) ?? 0) + 1);
+  }
+
+  #minuteToken(id: InstrumentId): string { return `${this.#minuteEpoch}:${this.#minuteGen.get(id) ?? 0}`; }
 
   preload(id: InstrumentId): void {
     if (!this.#info.has(id)) return;
@@ -334,7 +365,7 @@ export class DataCenter implements DeviceData {
     this.#connection.send({ type: 'subscribe', purpose: 'preload', instruments: [id] });
     if (dropped.length) {
       this.#connection.send({ type: 'unsubscribe', purpose: 'preload', instruments: dropped });
-      for (const x of dropped) if (!this.#wanted(x)) { this.#live.delete(x); this.#minute.delete(x); this.#minutePushed.delete(x); }
+      for (const x of dropped) if (!this.#wanted(x)) { this.#live.delete(x); this.#dropMinute(x); }
     }
   }
 
@@ -511,15 +542,16 @@ export class DataCenter implements DeviceData {
     // 💡 交易日換成日曆天：多抓一些（連假），再由 buildSeries 留最後 N 個交易日。
     const fromDay = addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10));
     const from = this.#dayStart(id, fromDay);
+    const token = this.#minuteToken(id);
     const res = await api.bars(id, '1m', from);
     const memory: MinuteMemory = { bars: res.bars, days, tradingDay: today };
     // 推來的 1 分 K 比拿到的新（同一根以推來的為準）：手上原本的、與這條連線上推來還沒放進記憶體的都併進去。
     const pushed = this.#minutePushed.get(id) ?? [];
     for (const b of [...(this.#minute.get(id)?.bars ?? []), ...pushed]) if (b.tradingDay <= today) upsertBar(memory.bars, b);
-    // 沒有即時訂閱的（拿的時候已經退訂、或斷線了、換日了）不留：之後收不到推播，記憶體裡的會不完整。
-    if (this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
+    // 拿的這段時間裡斷過線、換過日、退訂過（編號變了），或現在沒有即時訂閱的不留：中間的推播沒收到，記憶體裡的會不完整。
+    if (token === this.#minuteToken(id) && this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
       this.#minute.set(id, memory);
-      if (this.#minutePushed.get(id) === pushed) this.#minutePushed.delete(id);
+      this.#minutePushed.delete(id);
     }
     return { memory, origin: 'network' };
   }
