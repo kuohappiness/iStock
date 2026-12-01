@@ -1,0 +1,272 @@
+// 第 4 段 4a 第 4 點：WebSocket 的第 0 版協定。先後順序、送不出去（測試控制的背壓）、補拿與 reset、上限、自選股、ping。
+// 對真的伺服器用真的連線測；時鐘與計時器是手動的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { at, startServer, until, wsConnect } from './server-harness.ts';
+import type { TestServer, WsClient } from './server-harness.ts';
+
+type Message = Record<string, unknown>;
+type Position = { generation: string; seq: number };
+
+/**
+ * 每條資料流的先後順序：資料之前一定有那個世代的 subscribed 或 reset；資料的世代一定是目前的世代（不跨世代接起來）；
+ * 逐筆一筆不少、不重複（流水號連續），狀態的流水號只往前。start 是 resume 帶的位置。回傳每條最後的位置。
+ */
+function checkOrder(messages: readonly Message[], start: ReadonlyMap<string, Position> = new Map()): Map<string, Position> {
+  const current = new Map<string, Position>([...start].map(([k, v]) => [k, { ...v }]));
+  for (const m of messages) {
+    if (m.type === 'subscribed') for (const e of m.streams as (Position & { stream: string })[]) current.set(e.stream, { generation: e.generation, seq: e.seq });
+    if (m.type === 'reset') current.set(m.stream as string, { generation: m.generation as string, seq: m.seq as number });
+    if (m.type !== 'data') continue;
+    const stream = m.stream as string;
+    const seq = (m.data as { seq: number }).seq;
+    const at = current.get(stream);
+    assert.ok(at, `${stream} 的資料在 subscribed／reset 之前`);
+    assert.equal(m.generation, at.generation, `${stream} 跨世代`);
+    if (stream.startsWith('trade|')) assert.equal(seq, at.seq + 1, `${stream} 的流水號不連續（${at.seq} → ${seq}）`);
+    else assert.ok(seq >= at.seq, `${stream} 的流水號倒退`);
+    at.seq = seq;
+  }
+  return current;
+}
+
+const dataOf = (ws: WsClient, stream: string) => ws.messages.filter((m) => m.type === 'data' && m.stream === stream);
+
+async function connected(s: TestServer, cookie: string, autoPong = true) {
+  const ws = await wsConnect(s.port, { headers: { Cookie: cookie }, autoPong });
+  assert.equal(ws.status, 101);
+  await ws.waitFor((m) => m.type === 'hello');
+  return ws;
+}
+
+async function subscribe(s: TestServer, ws: WsClient, instrument: string, extra: Message = {}) {
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [instrument], ...extra });
+  await ws.waitFor((m) => m.type === 'subscribed' && (m.streams as { stream: string }[]).some((e) => e.stream === `trade|${instrument}|regular`) || m.type === 'data');
+  await s.settle();
+}
+
+test('4a 先後順序：hello 是第一則；每條資料流的 subscribed 在那個世代的第一筆資料之前；逐筆的流水號連續', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  assert.equal(ws.messages[0]!.type, 'hello');
+  const id = s.sim.market.instruments[4]!.id;
+  await subscribe(s, ws, id);
+  await s.advance(60_000);
+  await until(() => dataOf(ws, `trade|${id}|regular`).length > 3);
+  checkOrder(ws.messages);
+  assert.ok(dataOf(ws, `trade|${id}|regular`).length > 3, '收到成交');
+  assert.ok(dataOf(ws, `bar|${id}|regular|1m`).length > 0, '收到 K 棒');
+  // 看不懂的商品、太多檔、不認得的用途：error，不斷線。
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: ['bad id'] });
+  ws.send({ type: 'subscribe', purpose: 'nope', instruments: [id] });
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: Array.from({ length: 201 }, (_, i) => `SIM:${String(i).padStart(4, '0')}`) });
+  ws.send({ type: 'whatever' });
+  assert.ok(await until(() => ws.messages.filter((m) => m.type === 'error').length === 4));
+  assert.equal(ws.isClosed(), false);
+  ws.close();
+});
+
+test('4-9 送不出去：暫停讀取時每條「狀態」只留最新一筆、收完的 K 棒都在、逐筆一筆不少；恢復後照順序送完', async (t) => {
+  // 停住時裝置收不到 ping、也回不了：這個測試不看「多久沒收到訊息」。
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const id = s.sim.market.instruments[4]!.id;
+  await subscribe(s, ws, id);
+  await s.advance(5_000);
+  const session = s.http.sessions()[0]!;
+  await until(() => session.stats().queued === 0);
+  const before = ws.messages.length;
+  session.hold(true);
+  await s.advance(5 * 60_000);
+  const stats = session.stats();
+  assert.ok(stats.events > 0, '逐筆排在佇列裡');
+  session.hold(false);
+  await until(() => session.stats().queued === 0);
+  await until(() => ws.messages.length >= before + stats.queued);
+  const after = ws.messages.slice(before);
+  checkOrder(ws.messages);
+  assert.equal(after.filter((m) => m.type === 'data' && (m.stream as string).startsWith('trade|')).length, stats.events, '逐筆一筆不少');
+  assert.equal(after.filter((m) => m.stream === `snapshot|${id}|regular`).length, 1, '快照只留最新一筆');
+  assert.ok(after.filter((m) => m.stream === `book|${id}|regular`).length <= 1, '五檔只留最新一筆');
+  const starts = after.filter((m) => m.stream === `bar|${id}|regular|1m`).map((m) => (m.data as { start: number }).start);
+  assert.equal(new Set(starts).size, starts.length, '每根 K 棒一筆');
+  for (let minute = 31; minute <= 34; minute++) assert.ok(starts.includes(at(`09:${minute}:00`)), `09:${minute} 的 K 棒在`);
+  ws.close();
+});
+
+test('4-9 佇列到上限（逐筆的筆數、或沒送出的位元組）時連線被斷掉（1013），不默默丟掉', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxEvents: 5, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const id = s.sim.market.instruments[4]!.id;
+  await subscribe(s, ws, id);
+  s.http.sessions()[0]!.hold(true);
+  await s.advance(5 * 60_000);
+  assert.equal(await ws.closed, 1013);
+  assert.equal(s.http.sessions().length, 0);
+
+  const small = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 4096 } });
+  const other = await small.pair();
+  const ws2 = await connected(small, other.cookie);
+  small.http.sessions()[0]!.hold(true);
+  // 「先送的」佇列（subscribed、最新的一筆、補的那一段）超過 4 KB：一次訂 40 檔。
+  ws2.send({ type: 'subscribe', purpose: 'viewing', instruments: small.sim.market.instruments.slice(0, 40).map((i) => i.id) });
+  assert.equal(await ws2.closed, 1013);
+});
+
+test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒有重複；補的時候到的新成交排在後面', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  const first = await connected(s, cookie);
+  await subscribe(s, first, id);
+  await s.advance(30_000);
+  await until(() => dataOf(first, stream).length > 2);
+  const positions = checkOrder(first.messages);
+  const last = positions.get(stream)!;
+  first.close();
+  await first.closed;
+  // 斷線的時候：還有別的裝置要這一檔（不然退訂），成交照樣進匯流排。
+  s.core.setDemand('keeper', 'viewing', [id]);
+  await s.advance(30_000);
+  const missed = s.core.bus.stream(stream)!.seq - last.seq;
+  assert.ok(missed > 0, '斷線時有成交');
+
+  const second = await connected(s, cookie);
+  const session = s.http.sessions().find((x) => x.stats().streams === 0)!;
+  session.hold(true);
+  second.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, generation: last.generation, seq: last.seq }] });
+  await until(() => session.stats().streams > 0);
+  // 補的那一段排好之後、送出去之前，又到了新的成交。
+  await s.advance(20_000);
+  const newer = s.core.bus.stream(stream)!.seq - last.seq - missed;
+  assert.ok(newer > 0, '補的時候到了新的成交');
+  session.hold(false);
+  await until(() => dataOf(second, stream).length >= missed + newer);
+  checkOrder(second.messages, new Map([[stream, last]]));
+  const seqs = dataOf(second, stream).map((m) => (m.data as { seq: number }).seq);
+  assert.deepEqual(seqs, Array.from({ length: missed + newer }, (_, i) => last.seq + 1 + i), '補的在前、新的在後，不重複不漏');
+  assert.ok(!second.messages.some((m) => m.type === 'reset'));
+  second.close();
+});
+
+test('4-9 超出範圍的 resume（世代不同、流水號比現在還新）收到 reset，之後的資料是新的世代', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  s.core.setDemand('keeper', 'viewing', [id]);
+  await s.settle();
+  await s.advance(20_000);
+  const now = s.core.bus.stream(stream)!;
+  for (const from of [{ generation: 'ffffffff.1', seq: 1 }, { generation: now.generation, seq: now.seq + 100 }, { generation: now.generation, seq: -1 }]) {
+    const ws = await connected(s, cookie);
+    ws.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, ...from }] });
+    const reset = await ws.waitFor((m) => m.type === 'reset' && m.stream === stream);
+    assert.equal(reset.generation, now.generation);
+    await s.advance(10_000);
+    checkOrder(ws.messages);
+    ws.close();
+  }
+});
+
+test('4-9 四種換世代（保留時間過了又重訂、來源斷線後重連、換日、伺服器重開）都收到 reset，從來不會跨世代接起來', async (t) => {
+  // 時鐘一步走 60 秒（裝置的 pong 來不及在下一步之前到）：這個測試不看「多久沒收到訊息」。
+  const s = await startServer(t, { start: at('10:28:00'), sim: { disconnect: { at: '10:30:30', seconds: 60 } }, core: { retentionMicros: 60_000_000 }, sessionLimits: { silenceMs: 48 * 3600_000 } });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  const ws = await connected(s, cookie);
+  await subscribe(s, ws, id);
+  await s.advance(60_000);
+  const g1 = checkOrder(ws.messages).get(stream)!;
+  // 保留時間過了又重訂：同一條連線退訂、等過保留時間再訂，拿到新的世代；用舊的位置 resume 是 reset。
+  ws.send({ type: 'unsubscribe', purpose: 'viewing', instruments: [id] });
+  await s.advance(2 * 60_000, 2000);
+  await s.settle();
+  ws.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, generation: g1.generation, seq: g1.seq }] });
+  const reset1 = await ws.waitFor((m) => m.type === 'reset' && m.stream === stream && m.generation !== g1.generation);
+  // 來源斷線後重連（10:30:30 起 60 秒）：開著的連線收到 reset。
+  await s.advance(3 * 60_000, 2000);
+  await ws.waitFor((m) => m.type === 'reset' && m.stream === stream && m.generation !== reset1.generation);
+  // 換日（隔天 08:00）：收到 reset。
+  const beforeRoll = ws.messages.filter((m) => m.type === 'reset').length;
+  s.clock.set(at('13:40:00'));
+  await s.advance(at('08:00:30', '2026-12-02') - s.clock.now() > 0 ? (at('08:00:30', '2026-12-02') - s.clock.now()) / 1000 : 0, 60_000);
+  await s.settle();
+  assert.ok(ws.messages.filter((m) => m.type === 'reset').length > beforeRoll, '換日收到 reset');
+  assert.equal(ws.isClosed(), false);
+  await s.advance(at('09:01:00', '2026-12-02') - s.clock.now() > 0 ? (at('09:01:00', '2026-12-02') - s.clock.now()) / 1000 : 0, 5000);
+  const last = checkOrder(ws.messages).get(stream)!;
+  ws.close();
+  await ws.closed;
+  // 伺服器重開：用重開前的位置 resume 是 reset。
+  const dir = s.dir;
+  await s.stop('test');
+  const again = await startServer(t, { dir, start: at('09:02:00', '2026-12-02') });
+  const ws2 = await connected(again, cookie);
+  ws2.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, generation: last.generation, seq: last.seq }] });
+  const reset4 = await ws2.waitFor((m) => m.type === 'reset' && m.stream === stream);
+  assert.notEqual((reset4.generation as string).split('.')[0], last.generation.split('.')[0]);
+  await again.advance(10_000);
+  checkOrder(ws2.messages);
+  ws2.close();
+});
+
+test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷）、二進位、沒有遮罩、看不懂的 JSON、不合法的 UTF-8 都讓連線斷掉', async (t) => {
+  const s = await startServer(t);
+  const { cookie } = await s.pair();
+  const cases: [string, (ws: WsClient) => void, number][] = [
+    ['超過 64 KB', (ws) => ws.sendFrame(1, Buffer.alloc(64 * 1024 + 1, 0x20)), 1009],
+    ['宣告超過、還沒送完', (ws) => ws.sendFrame(1, Buffer.alloc(10, 0x20), { declaredLength: 1 << 20 }), 1009],
+    ['分段加起來超過', (ws) => { ws.sendFrame(1, Buffer.alloc(40 * 1024, 0x20), { fin: false }); ws.sendFrame(0, Buffer.alloc(40 * 1024, 0x20)); }, 1009],
+    ['二進位', (ws) => ws.sendFrame(2, Buffer.from([1, 2, 3])), 1003],
+    ['沒有遮罩', (ws) => ws.sendFrame(1, Buffer.from('{}'), { mask: false }), 1002],
+    ['看不懂的 JSON', (ws) => ws.sendFrame(1, Buffer.from('not json')), 1008],
+    ['不合法的 UTF-8', (ws) => ws.sendFrame(1, Buffer.from([0x7b, 0xff, 0x7d])), 1007],
+    ['控制框太長', (ws) => ws.sendFrame(9, randomBytes(126)), 1002],
+  ];
+  for (const [what, send, code] of cases) {
+    const ws = await connected(s, cookie);
+    send(ws);
+    assert.equal(await ws.closed, code, what);
+  }
+  // 64 KB 以內照常。
+  const ok = await connected(s, cookie);
+  ok.send({ type: 'ping', t: 1, pad: 'x'.repeat(60 * 1024) });
+  assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1 });
+  ok.close();
+});
+
+test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所有連著的裝置；ping 有回應，30 秒沒收到任何訊息就斷線', async (t) => {
+  const s = await startServer(t);
+  const a = await s.pair();
+  const b = await s.pair();
+  const wsA = await connected(s, a.cookie, false);
+  const wsB = await connected(s, b.cookie, false);
+  const id = s.sim.market.instruments[2]!.id;
+  const groupId = 'g-test';
+  wsA.send({ type: 'watchlist.command', opId: 'op-0', command: { op: 'createGroup', groupId, name: '測試' } });
+  await wsA.waitFor((m) => m.type === 'watchlist.result' && m.opId === 'op-0');
+  wsA.send({ type: 'watchlist.command', opId: 'op-1', command: { op: 'add', groupId, instrument: id } });
+  const result = await wsA.waitFor((m) => m.type === 'watchlist.result' && m.opId === 'op-1');
+  assert.equal(result.opId, 'op-1');
+  assert.equal((result.result as { ok: boolean }).ok, true, JSON.stringify(result));
+  await wsB.waitFor((m) => m.type === 'watchlist.change');
+  // ping：每 15 秒一次；裝置一直沒回，30 秒就斷線。
+  wsA.send({ type: 'ping', t: 42 });
+  assert.deepEqual(await wsA.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 42 });
+  await s.advance(15_000);
+  await wsB.waitFor((m) => m.type === 'ping');
+  wsB.send({ type: 'pong', t: 0 });
+  await s.advance(15_000);
+  await s.advance(15_000);
+  assert.equal(await wsA.closed, 1001, '30 秒沒收到 A 的訊息');
+  assert.equal(wsB.isClosed(), false, 'B 有回，還開著');
+  wsB.close();
+});
+

@@ -252,6 +252,44 @@ test('3-9 一批寫入失敗（檔被鎖住）：照順序再送同一批，鎖�
   assert.equal(storage.stats().dropped, 0);
 });
 
+test('3-9 一批寫入失敗：重送的那一批排在送出去之後才排進來的前面（同一根 K 棒，後來的版本不會被舊的蓋掉）', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const writer = gate();
+  writer.open();
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, busyTimeoutMs: 30, writeTries: 50, log, writerGate: writer.buffer });
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  // 舊的版本送出去（背景執行緒停在關卡前、還沒寫），這時新的版本排進來；放行之後舊的那一批寫失敗、放回佇列。
+  writer.close();
+  storage.enqueueBars([{ table: 'bar', bar: minuteBar(0, { volume: 1 }) }]);
+  const first = storage.flush();
+  await until(writer.waiting);
+  storage.enqueueBars([{ table: 'bar', bar: minuteBar(0, { volume: 2 }) }]);
+  writer.open();
+  await until(() => events.includes('storage.write-retry'));
+  lock.release();
+  await first;
+  await storage.flush();
+  const read = await storage.readBars(query);
+  assert.deepEqual(read.bars.map((b) => b.volume), [2], '舊的那一批先寫、新的後寫');
+});
+
+test('3-9 寫入有設 busy_timeout：檔被別的連線短暫鎖住（比等待的上限短）時，等一下就寫進去，不算失敗', async (t) => {
+  const dir = tempDir(t);
+  const { log, events } = quietLog();
+  const storage = await openTestStorage({ dir, flushEveryMs: 3_600_000, busyTimeoutMs: 5_000, log });
+  const lock = lockMarket(dir);
+  t.after(() => lock.release());
+  storage.enqueueBars(rows(0, 4));
+  const flushing = storage.flush();
+  await new Promise((r) => setTimeout(r, 150));
+  lock.release();
+  await flushing;
+  assert.deepEqual(events.filter((e) => e.startsWith('storage.write')), [], '沒有重試、沒有失敗');
+  assert.equal((await storage.readBars(query)).bars.length, 4);
+});
+
 test('3-9 一批寫入一直失敗：試到上限就照「丟掉」那條路，缺口記進資料庫、告訴核心去補', async (t) => {
   const dir = tempDir(t);
   const { log, events } = quietLog();

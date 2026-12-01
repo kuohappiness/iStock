@@ -1,0 +1,108 @@
+// 第 4 段 4-10：K 線歷史與快照的二進位（草案 6.4）解回來和資料庫、記憶體裡的一樣；請求中途取消，伺服器停止送出、
+// 背景執行緒的讀取停下（log 記一筆取消）；撤銷之後拿不到。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { join } from 'node:path';
+import { decodeBars, decodeSnapshots } from '@istock/model';
+import type { Bar } from '@istock/model';
+import type { BarRow } from '../src/storage/market-db.ts';
+import { at, request, startServer, until } from './server-harness.ts';
+
+const ID = 'SIM:A001';
+const minuteBar = (i: number): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source: 'core', ts: at('09:00:00') + i * 60_000_000 + 59_000_000, interval: '1m',
+  start: at('09:00:00') + i * 60_000_000, tradingDay: '2026-12-01', open: 100 + i, high: 110 + i, low: 90 + i, close: 105 + i, volume: 1000 + i, turnover: 100_000 + i, final: true,
+});
+const rows = (n: number): BarRow[] => Array.from({ length: n }, (_, i) => ({ table: 'bar', bar: minuteBar(i) }));
+const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
+
+test('4-10 K 線歷史的二進位解回來和資料庫一樣；超過上限時標出來；參數不對是 400', async (t) => {
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: 200 } } });
+  const { cookie } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  const query = { instrument: ID, interval: '1m' as const, from: at('09:10:00'), to: at('10:00:00') };
+  const res = await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m&from=${query.from}&to=${query.to}`, headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['content-type'], 'application/octet-stream');
+  assert.equal(res.headers['x-istock-truncated'], '0');
+  const fromDb = await s.storage.readBars(query);
+  assert.ok(fromDb.bars.length > 40);
+  assert.deepEqual(plain(decodeBars(new Uint8Array(res.body))), plain(fromDb.bars));
+  const all = await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Cookie: cookie } });
+  assert.equal(all.headers['x-istock-truncated'], '1');
+  assert.equal(decodeBars(new Uint8Array(all.body)).length, 200);
+  for (const q of ['', `instrument=${ID}&interval=5m`, 'instrument=bad%20id&interval=1m', `instrument=${ID}&from=10&to=1`, `instrument=${ID}&from=abc`]) {
+    assert.equal((await request(s.port, { path: `/api/bars?${q}`, headers: { Cookie: cookie } })).status, 400, q);
+  }
+});
+
+test('4-10 快照（整個市場、單一檔）的二進位解回來和伺服器記憶體裡的一樣；沒有這一檔是 404', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  await s.settle();
+  await s.advance(5_000);
+  const inMemory = s.core.snapshots.all();
+  assert.ok(inMemory.length > 0);
+  const res = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(decodeSnapshots(new Uint8Array(res.body)), inMemory);
+  const one = inMemory[3]!;
+  const single = await request(s.port, { path: `/api/snapshot/${encodeURIComponent(one.instrument)}`, headers: { Cookie: cookie } });
+  assert.deepEqual(decodeSnapshots(new Uint8Array(single.body)), [one]);
+  assert.equal((await request(s.port, { path: '/api/snapshot/SIM:ZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('4-10 請求中途取消：伺服器停止送出、背景執行緒的讀取停下，log 記一筆取消；撤銷之後拿不到', async (t) => {
+  const gate = new SharedArrayBuffer(8);
+  const view = new Int32Array(gate);
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readChunkRows: 50, readerGate: gate } } });
+  const { cookie, deviceId } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  // 送出請求；讀取停在第一段之後（關卡），用戶端放棄。
+  const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } });
+  let gotResponse = false;
+  req.on('response', () => { gotResponse = true; });
+  req.on('error', () => undefined);
+  req.end();
+  assert.ok(await until(() => Atomics.load(view, 1) === 1), '讀取停在關卡');
+  req.destroy();
+  await new Promise((r) => setTimeout(r, 50));
+  Atomics.store(view, 0, 1);
+  Atomics.notify(view, 0);
+  assert.ok(await until(() => s.storage.readerConnections === 0), '讀取停下、連線放掉');
+  assert.equal(gotResponse, false, '沒有送出回應');
+  const logs = () => readdirSync(join(s.dir, 'logs')).map((f) => readFileSync(join(s.dir, 'logs', f), 'utf8')).join('');
+  assert.ok(await until(async () => { await s.log.flush(); return logs().includes('"http.bars-cancelled"'); }), 'log 記一筆取消');
+  // 撤銷之後拿不到。
+  await s.devices.revoke(deviceId);
+  assert.equal((await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Cookie: cookie } })).status, 401);
+  assert.equal((await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 401);
+});
+
+test('4-10 正在送的資料回應：撤銷那台時中止（還沒送完的不送）', async (t) => {
+  const gate = new SharedArrayBuffer(8);
+  const view = new Int32Array(gate);
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readChunkRows: 50, readerGate: gate } } });
+  const { cookie, deviceId } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  const outcome = new Promise<string>((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+      res.on('data', () => undefined);
+      res.on('end', () => resolve(`回應 ${res.statusCode}`));
+      res.on('error', () => resolve('中止'));
+    });
+    req.on('error', () => resolve('中止'));
+    req.end();
+  });
+  assert.ok(await until(() => Atomics.load(view, 1) === 1));
+  await s.devices.revoke(deviceId);
+  Atomics.store(view, 0, 1);
+  Atomics.notify(view, 0);
+  assert.equal(await outcome, '中止');
+  assert.ok(await until(() => s.storage.readerConnections === 0));
+});
