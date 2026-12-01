@@ -16,10 +16,17 @@ export function currentSid(): string {
   return cachedSid;
 }
 
-/** 拿掉繼承的權限，只給自己、SYSTEM、Administrators 完全控制（資料夾的話，裡面新建的檔也照這樣繼承）。 */
-export function restrict(path: string, dir: boolean): void {
+/** 只收 SID 的寫法（S-1-5-21-…）：icacls 的參數不會被當成別的東西。 */
+export const isSid = (value: string): boolean => /^S-1-\d+(-\d+){1,14}$/.test(value);
+
+/** 拿掉繼承的權限，只給自己、SYSTEM、Administrators 完全控制（資料夾的話，裡面新建的檔也照這樣繼承）；readers 只給讀。 */
+export function restrict(path: string, dir: boolean, readers: readonly string[] = []): void {
+  for (const sid of readers) if (!isSid(sid)) throw new Error('讀的帳號要寫成 SID');
   const inherit = dir ? '(OI)(CI)' : '';
-  const grants = [currentSid(), SYSTEM, ADMINISTRATORS].flatMap((sid) => ['/grant:r', `*${sid}:${inherit}F`]);
+  const grants = [
+    ...[currentSid(), SYSTEM, ADMINISTRATORS].flatMap((sid) => ['/grant:r', `*${sid}:${inherit}F`]),
+    ...readers.flatMap((sid) => ['/grant:r', `*${sid}:${inherit}R`]),
+  ];
   execFileSync(system32('icacls.exe'), [path, '/inheritance:r', ...grants], { windowsHide: true, stdio: 'ignore' });
 }
 
@@ -32,8 +39,8 @@ export function accessSids(path: string): string[] {
   return [...new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
 }
 
-/** 只有自己、SYSTEM、Administrators：多出來的帳號有幾個。 */
-export function extraSids(path: string): number {
-  const allowed = new Set([currentSid(), SYSTEM, ADMINISTRATORS]);
+/** 只有自己、SYSTEM、Administrators（與給了的 readers）：多出來的帳號有幾個。 */
+export function extraSids(path: string, readers: readonly string[] = []): number {
+  const allowed = new Set([currentSid(), SYSTEM, ADMINISTRATORS, ...readers]);
   return accessSids(path).filter((sid) => !allowed.has(sid)).length;
 }

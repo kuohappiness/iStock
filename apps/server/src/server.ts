@@ -14,6 +14,8 @@ import type { Timers } from './core/scheduler.ts';
 import type { TradingCalendar } from './core/calendar.ts';
 import { AdminChannelBusyError, AdminError, createAdminChannel } from './admin/channel.ts';
 import type { AdminChannel, AdminCommand } from './admin/channel.ts';
+import { createKeepAwake } from './core/keep-awake.ts';
+import type { KeepAwake } from './core/keep-awake.ts';
 import { createDeviceRegistry } from './net/devices.ts';
 import type { DeviceRegistry } from './net/devices.ts';
 import { createFunnelGuard } from './net/funnel.ts';
@@ -99,6 +101,13 @@ export interface ServerOptions {
   runForMs?: number | undefined;
   /** 核心是不是自己跑 tick（測試不開，手動呼叫）。 */
   autoTick?: boolean;
+  /**
+   * 使用者自己的帳號（Windows 的 SID）：伺服器用服務帳號跑時，這些帳號讀得到管理通道的通行碼、連得上管理通道（6b）。
+   * 沒給時只有伺服器自己的帳號（與 SYSTEM、Administrators）。
+   */
+  operators?: readonly string[];
+  /** 盤中要求作業系統不睡眠（6b）。進入點開，測試不開。 */
+  keepAwake?: boolean;
   /** 核心的其他設定（測試：保留時間、查詢的逾時）。 */
   core?: Partial<Omit<CoreOptions, 'createAdapter' | 'clock' | 'venue' | 'calendar' | 'storage' | 'quota' | 'log' | 'systemNow' | 'timers' | 'autoTick'>>;
 }
@@ -272,7 +281,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       const checks = [
         { name: '對裝置的連線只聽 127.0.0.1', ok: (() => { const a = http?.server.address(); return Boolean(a && typeof a === 'object' && a.address === '127.0.0.1'); })(), detail: '' },
         { name: '管理通道的資料夾只有自己讀寫得到', ...options.platform.checkPrivate(join(options.dataDir, 'admin'), 'dir') },
-        { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file') },
+        { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
         { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket') },
         { name: 'Funnel 的檢查', ok: funnel.state.serving, detail: status().funnel },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
@@ -379,7 +388,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return { venue: options.venue, day: args.day };
   }
 
-  const admin = createAdminChannel({ dataDir: options.dataDir, platform: options.platform, commands, log });
+  const admin = createAdminChannel({ dataDir: options.dataDir, platform: options.platform, commands, log, readers: options.operators ?? [] });
   try {
     await admin.listen();
   } catch (error) {
@@ -387,7 +396,9 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return fail('server.admin-failed', error);
   }
 
+  let keepAwake: KeepAwake | undefined;
   const stopAll = async () => {
+    keepAwake?.stop();
     funnel.stop();
     await http?.close().catch((error: unknown) => log.error('server.http-close-failed', error));
     await admin.close().catch((error: unknown) => log.error('server.admin-close-failed', error));
@@ -481,6 +492,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return { ok: false, code: exitCode, stoppedEarly: true };
   }
 
+  if (options.keepAwake) {
+    keepAwake = createKeepAwake({
+      venue: options.venue, calendar: options.calendar, now: () => options.clock.now(), hold: () => options.platform.keepAwake(), timers, log,
+    });
+  }
   log.info('server.ready', { platform: options.platform.name, port: deviceServer.port, realSource, tradingDay: core.tradingDay });
   if (options.runForMs !== undefined) timers.setTimeout(() => { void shutdown('run-for'); }, options.runForMs);
 

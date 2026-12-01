@@ -25,7 +25,10 @@ export const linux: Platform = {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
   },
-  restrictFile(path) { chmodSync(path, 0o600); },
+  restrictFile(path, readers) {
+    if (readers?.length) throw new Error('Linux 不支援另外給讀的帳號');
+    chmodSync(path, 0o600);
+  },
   async clearStaleEndpoint(endpoint) {
     if (!existsSync(endpoint)) return 'clear';
     if (!lstatSync(endpoint).isSocket()) return 'busy';
@@ -52,4 +55,7 @@ export const linux: Platform = {
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? 'tailscale', timeoutMs),
 
   createVault: () => createRefusingVault(),
+
+  // 雲端開發與 CI 不睡眠；「Linux 部署」之後再看（systemd-inhibit）。
+  keepAwake: () => ({ release() {}, onExit() {} }),
 };
