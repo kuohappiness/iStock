@@ -23,11 +23,16 @@ const SECRET = `s-${randomBytes(8).toString('hex')}`;
 
 function setup(t: { after(fn: () => void | Promise<void>): void }) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-sj-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  // 先結束子程序再刪資料夾（Windows 上子程序的工作資料夾還在用時刪不掉）：測試把停的動作放進 stops，不另外掛 after。
+  const stops: (() => void)[] = [];
+  t.after(() => {
+    for (const stop of stops) stop();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
   const binaryPath = join(dir, 'shioaji-fake');
   writeFileSync(binaryPath, 'not really a program');
   const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binaryPath)) };
-  return { dir, binaryPath, pin };
+  return { dir, binaryPath, pin, stops };
 }
 
 function manualTimers() {
@@ -59,7 +64,7 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
       return child;
     },
   }));
-  t.after(() => proc.stop());
+  s.stops.push(() => proc.stop());
   proc.start();
   assert.equal(proc.state.kind, 'running');
   assert.deepEqual(calls, [{ file: s.binaryPath, args: ['server', 'start', '--auth', '--no-open'] }]);
@@ -149,7 +154,7 @@ test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指�
   const platform = currentPlatform();
   const sleeper = () => {
     const kid = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-    t.after(() => { try { kid.kill('SIGKILL'); } catch { /* 已經結束 */ } });
+    s.stops.push(() => { try { kid.kill('SIGKILL'); } catch { /* 已經結束 */ } });
     return kid;
   };
   const exited = (kid: ChildProcess) => new Promise<boolean>((resolve) => {
