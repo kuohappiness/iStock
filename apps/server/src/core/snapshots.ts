@@ -210,13 +210,21 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       references.clear();
       doneSlot = -Infinity;
       for (const d of days) if (d.tradingDay === day) references.set(d.instrument, d.referencePrice);
+      // 第一個時段（08:45）之前也有東西可以顯示：每一檔先放一份只有參考價的快照（量是 0、沒有成交價），資料時間是商品資料的時間。
+      // 之後刷新回來的、即時的成交都比它新，照上面的規則蓋掉（backlog「每天 08:00～08:45 沒有全市場快照」）。
+      for (const d of days) {
+        if (d.tradingDay !== day) continue;
+        snapshots.set(d.instrument, { type: 'snapshot', v: 0, instrument: d.instrument, source: options.source, ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
+      }
     },
     setInstruments(list) {
       instruments = [...list];
     },
     restore(list) {
       for (const snapshot of list) {
-        if (snapshot.tradingDay !== tradingDay || snapshots.has(snapshot.instrument)) continue;
+        // 換日時放的「只有參考價」的那一份比存起來的舊，照樣換成存起來的。
+        const existing = snapshots.get(snapshot.instrument);
+        if (snapshot.tradingDay !== tradingDay || (existing && existing.ts >= snapshot.ts)) continue;
         snapshots.set(snapshot.instrument, snapshot);
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);

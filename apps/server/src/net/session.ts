@@ -7,6 +7,8 @@
 //   {type:'reset', stream, generation, seq}                     補不回來了：裝置清掉這條、從 seq 之後接（逐筆面板標一個缺口）。
 //                                                               換世代時 seq 是 0；resume 補不回來（超出保留範圍、世代不同、要補的加起來超過上限的一半）時是目前的流水號
 //   {type:'snapshot.version', version}、{type:'mode', instrument, mode}、{type:'market.state', state}
+//   {type:'tradingDay', tradingDay}                             換日了：裝置重新拿全市場快照
+//   {type:'corporateAction', action}                            換日時看出來的除權息（草案 2.10）：裝置更新還原權息的 K 線
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
 //   {type:'ping', t}、{type:'pong', t}、{type:'error', code, message}
 // 裝置→伺服器：
