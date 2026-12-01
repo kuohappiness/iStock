@@ -56,11 +56,12 @@ test('5-2 自選股 100 檔在跳動；行情時鐘停住後，每一列和伺�
   await addToWatchlist(page, symbols(100));
   assert.equal(await page.locator('[data-panel="watchlist"][data-link="A"] tbody tr').count(), 100);
   for (const id of ['SIM:A001', 'SIM:A002']) touched.add(id);
-  // 有在跳：A 群組看的那一檔的成交價幾秒內會變
-  const quoteLast = panel('quote').getByTestId('quote-last');
+  // 有在跳：A 群組看的那一檔，報價面板的量與資料時間幾秒內會變。
+  // 不等成交價：模擬行情裡同一個價可以撐 45 秒以上（A001 在 10:00:04～10:00:49 都是同一價），等價變會偶爾逾時；量與時間每一筆成交都會變。
   await page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] [data-testid=quote-last]')?.getAttribute('data-value') !== '', null, { timeout: 15_000 });
-  const first = await quoteLast.getAttribute('data-value');
-  await page.waitForFunction((v) => document.querySelector('[data-panel="quote"][data-link="A"] [data-testid=quote-last]')?.getAttribute('data-value') !== v, first, { timeout: 30_000 });
+  const quoteGrid = () => page.evaluate(() => document.querySelector('[data-panel="quote"][data-link="A"] .qt-grid')?.textContent ?? '');
+  const first = await quoteGrid();
+  await page.waitForFunction((v) => (document.querySelector('[data-panel="quote"][data-link="A"] .qt-grid')?.textContent ?? '') !== v, first, { timeout: 30_000 });
   // 自選股的列也在跳：正在看的那一列的量會變（審查 R1-S5）
   const volumeOf = () => page.evaluate(() => document.querySelector('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"] td:nth-child(6)')?.getAttribute('data-value'));
   const volume = await volumeOf();
