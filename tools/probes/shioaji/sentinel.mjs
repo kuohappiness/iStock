@@ -1,5 +1,5 @@
 // `shioaji` 程式的哨兵測試（docs/tasks/skeleton.md 6b、6-7）：只在 GitHub 的 Windows 執行機上跑（.github/workflows/probes.yml）。
-// 用自編的假金鑰（哨兵）啟動鎖定版本的程式，Windows 防火牆擋掉它對外的連線（不讓它真的連到永豐），然後：
+// 用每次隨機產生的假金鑰（哨兵）啟動鎖定版本的程式，Windows 防火牆擋掉它對外的連線（不讓它真的連到永豐），然後：
 // - 在它的標準輸出、標準錯誤、SJ_LOG_DIR、SJ_HOME_PATH、工作資料夾與暫存資料夾裡找哨兵（原樣、base64、網址編碼），每一處記找到幾個；
 // - 記下它在沒登入時給不給 /openapi.json、/api/v1/health、/api/v1/info，--auth 擋不擋沒帶認證的 HTTP 與 SSE，帶別的網站的 Origin 時怎樣；
 // - /openapi.json 拿得到就存下來（給假的 shioaji 核對；只有路徑與欄位的名稱、型別），印出摘要。
@@ -36,7 +36,10 @@ const fw = spawnSync(join(system32, 'netsh.exe'), ['advfirewall', 'firewall', 'a
 step('firewall', fw.status === 0 ? 'outbound blocked' : `failed (${fw.status})`);
 if (fw.status !== 0) process.exit(1);
 
-const sentinel = { key: `ISTOCKSENTINELKEY${randomBytes(12).toString('hex')}`, secret: `ISTOCKSENTINELSEC${randomBytes(12).toString('hex')}` };
+// 金鑰與密鑰要是 base58 的字（不然它在登入之前就拒絕，走不到會寫 log 與暫存的地方：第一次跑的結果），每次隨機產生 44 字。
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; // leak-ok: base58 的字母表，不是金鑰
+const base58 = (n) => Array.from(randomBytes(n), (b) => BASE58[b % 58]).join('');
+const sentinel = { key: base58(44), secret: base58(44) };
 const port = 18000 + Math.floor(Math.random() * 1000);
 const origin = `http://127.0.0.1:${port}`;
 const env = {
@@ -160,36 +163,6 @@ for (const name of readdirSync(dirs.logs)) {
   try { console.log(`--- log ---\n${redact(readFileSync(join(dirs.logs, name), 'utf8'))}`); } catch { /* 讀不到 */ }
 }
 
-// 第二次：不給金鑰、不加 --auth，只看沒登入時它聽不聽、給不給 /openapi.json（給的話存下來）。
-if (!healthy) {
-  const plain = { ...env, SJ_HTTP_AUTH: 'false' };
-  delete plain.SJ_API_KEY;
-  delete plain.SJ_SEC_KEY;
-  const second = spawn(binary.path, ['server', 'start', '--no-open'], { cwd: dirs.work, env: plain, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  const out2 = [];
-  second.stdout.on('data', (c) => out2.push(c));
-  second.stderr.on('data', (c) => out2.push(c));
-  let exited2;
-  second.on('exit', (code) => { exited2 = code; });
-  let up = false;
-  for (let i = 0; i < 60 && exited2 === undefined; i++) {
-    if ((await request('/api/v1/health', {}, 1_000)).status > 0) { up = true; break; }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  step('without keys: listening', up ? 'yes' : `no (exited ${exited2 ?? 'still running'})`);
-  if (up) {
-    const info = await request('/api/v1/info');
-    step('without keys: info', { status: info.status, shape: shape(info.body) });
-    const open = await request('/openapi.json');
-    step('without keys: openapi', { status: open.status, bytes: open.body?.length ?? 0 });
-    if (open.status === 200) {
-      writeFileSync(join(out, 'openapi.json'), open.body);
-      console.log(`OPENAPI-GZIP-BASE64 ${gzipSync(open.body).toString('base64')}`);
-    }
-  }
-  spawnSync(join(system32, 'taskkill.exe'), ['/PID', String(second.pid), '/T', '/F'], { windowsHide: true });
-  console.log(`--- second run output ---\n${redact(Buffer.concat(out2).toString('utf8'))}`);
-}
 spawnSync(join(system32, 'netsh.exe'), ['advfirewall', 'firewall', 'delete', 'rule', `name=${rule}`]);
 
 writeFileSync(join(out, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
