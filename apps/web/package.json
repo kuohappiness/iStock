@@ -4,6 +4,12 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "dockview-core": "8.9.1"
+    "dockview-core": "8.9.1",
+    "lightweight-charts": "5.3.0",
+    "svelte": "5.59.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "vite": "8.3.8"
   }
 }

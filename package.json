@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.6",
+    "playwright": "1.63.0",
     "typescript": "7.0.2"
   }
 }
