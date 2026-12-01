@@ -1,0 +1,9 @@
+{
+  // 網頁 App 的端對端測試（pnpm typecheck 的第三段）：在 Node 跑、傳進頁面的函式要 DOM，所以兩種型別都有。
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": ["node"]
+  },
+  "include": ["."]
+}

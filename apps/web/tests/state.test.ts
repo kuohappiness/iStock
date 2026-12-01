@@ -1,0 +1,136 @@
+// 裝置上資料中心的純函式（docs/tasks/skeleton.md 5a 第 2 點）：行情時鐘、快照與成交合起來（5-8）、資料是不是活的（5-9）、逐筆的缺口（5-7）。
+// 預期值都是寫死的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { localToMicros } from '@istock/sdk';
+import type { ConnectionState, Snapshot, Trade } from '@istock/sdk';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
+
+const ID = 'SIM:A001';
+const at = (time: string) => {
+  const [h, m, s] = time.split(':').map(Number) as [number, number, number];
+  return localToMicros('SIM', '2026-12-01', h, m, s);
+};
+const snapshot = (ts: number, last: number, extra: Partial<Snapshot> = {}): Snapshot => ({
+  type: 'snapshot', v: 0, source: 'core', ts, instrument: ID, tradingDay: '2026-12-01', referencePrice: 10000,
+  last, open: 9900, high: 10100, low: 9800, volume: 500, ...extra,
+});
+const trade = (ts: number, price: number, extra: Partial<Trade> = {}): Trade => ({
+  type: 'trade', v: 0, source: 'sim', ts, instrument: ID, price, size: 2, side: 'buy', ...extra,
+});
+
+test('行情時鐘：hello 之後照單調時鐘往前走；pong 補上一半的來回時間；太久或負的來回時間不用', () => {
+  let mono = 1000;
+  const clock = new ClockEstimate(() => mono, () => 42);
+  assert.equal(clock.now(), 42, '還沒連上過用備用的時鐘');
+  clock.hello(5_000_000);
+  mono += 250;
+  assert.equal(clock.now(), 5_250_000);
+  assert.equal(clock.rttMs(), null);
+  const sent = mono;
+  mono += 40;
+  clock.pong(sent, 9_000_000);
+  assert.equal(clock.rttMs(), 40);
+  assert.equal(clock.now(), 9_020_000, '加上來回時間的一半（20 毫秒）');
+  // 下一次 hello 用量過的來回時間補
+  clock.hello(20_000_000);
+  assert.equal(clock.now(), 20_020_000);
+  // 6 秒的來回時間不用
+  const late = mono;
+  mono += 6000;
+  clock.pong(late, 1);
+  assert.equal(clock.rttMs(), 40);
+  assert.equal(clock.now(), 26_020_000);
+});
+
+test('5-8 快照晚到：先有即時成交，再來資料時間比較舊的快照，價格不變；新的快照照用', () => {
+  const q = emptyQuote(ID);
+  assert.equal(applySnapshot(q, snapshot(at('09:30:00'), 9980)), true);
+  assert.equal(applyTrade(q, trade(at('10:00:05'), 10050, { cumVolume: 520 })), true);
+  assert.equal(applySnapshot(q, snapshot(at('10:00:00'), 9990)), false);
+  assert.deepEqual([q.last, q.volume, q.fromSnapshot, q.dataTs], [10050, 520, false, at('10:00:05')]);
+  // 手上沒有參考價時，舊的快照補參考價、不動價格
+  const r = emptyQuote(ID);
+  applyTrade(r, trade(at('10:00:05'), 10050));
+  assert.equal(applySnapshot(r, snapshot(at('10:00:00'), 9990, { referencePrice: 9950 })), true);
+  assert.deepEqual([r.referencePrice, r.last], [9950, 10050]);
+  // 比較新的快照蓋過去
+  assert.equal(applySnapshot(q, snapshot(at('10:30:00'), 10010, { volume: 600 })), true);
+  assert.deepEqual([q.last, q.volume, q.fromSnapshot], [10010, 600, true]);
+});
+
+test('成交：開高低與量跟著改；沒有累計量時自己加；試撮只改成交價與標記；重送的舊成交不用', () => {
+  const q = emptyQuote(ID);
+  applyTrade(q, trade(at('09:00:01'), 10000));
+  applyTrade(q, trade(at('09:00:02'), 10100));
+  applyTrade(q, trade(at('09:00:03'), 9950));
+  assert.deepEqual([q.open, q.high, q.low, q.last, q.volume], [10000, 10100, 9950, 9950, 6]);
+  assert.equal(applyTrade(q, trade(at('09:00:02'), 12000)), false);
+  applyTrade(q, trade(at('13:25:01'), 10500, { trial: true }));
+  assert.deepEqual([q.high, q.last, q.volume, q.trial], [10100, 10500, 6, true]);
+  applyTrade(q, trade(at('13:30:00'), 10020, { cumVolume: 900 }));
+  assert.deepEqual([q.last, q.volume, q.trial], [10020, 900, false]);
+});
+
+const open: ConnectionState = { device: 'open', source: 'connected', market: 'normal' };
+const live = (connection: ConnectionState, input: Partial<Parameters<typeof isLive>[1]>) =>
+  isLive(connection, { instrument: ID, subscribed: false, dataTs: at('10:00:00'), refreshedAt: undefined, now: at('10:10:00'), ...input });
+
+test('5-9 資料是不是活的：裝置或來源斷線就灰；有訂閱的不看多久沒成交；只有快照的超過刷新間隔 2 倍才灰', () => {
+  assert.equal(live({ ...open, device: 'closed' }, { subscribed: true }), false);
+  assert.equal(live({ ...open, source: 'down' }, { subscribed: true }), false);
+  assert.equal(live({ ...open, source: 'reconnecting' }, { subscribed: true }), false);
+  assert.equal(live({ ...open, market: 'sourceDown' }, { subscribed: true }), false);
+  assert.equal(live({ ...open, source: null }, { subscribed: true }), true, '伺服器沒回報來源狀態不算斷線');
+  // 有即時訂閱、兩小時沒成交：不灰
+  assert.equal(live(open, { subscribed: true, dataTs: at('08:00:00'), now: at('10:00:00') }), true);
+  // 只有快照：60 分鐘整還算活的，多一微秒就灰
+  assert.equal(live(open, { dataTs: at('09:00:00'), now: at('10:00:00') }), true);
+  assert.equal(live(open, { dataTs: at('09:00:00'), now: at('10:00:00') + 1 }), false);
+  // 伺服器最近刷新過（那一檔很久沒成交）：不灰
+  assert.equal(live(open, { dataTs: at('08:30:00'), refreshedAt: at('09:30:00'), now: at('10:00:00') + 1 }), true);
+  // 快照不會再刷新的時段（收盤後、08:45 以前）與休市：不灰
+  assert.equal(live(open, { dataTs: at('09:00:00'), now: at('14:30:00') }), true);
+  assert.equal(live(open, { dataTs: undefined, now: at('08:00:00') }), true);
+  assert.equal(live({ ...open, market: 'closed' }, { dataTs: at('09:00:00'), now: at('12:00:00') }), true);
+  // 沒有任何資料、在刷新時段：灰
+  assert.equal(live(open, { dataTs: undefined, now: at('10:00:00') }), false);
+});
+
+test('toQuote：沒有即時訂閱的價格標成快照的', () => {
+  const q = emptyQuote(ID);
+  applyTrade(q, trade(at('10:00:05'), 10050));
+  assert.equal(toQuote(q, { name: '模擬一', priceDecimals: 2 }, true, false).fromSnapshot, true);
+  const quote = toQuote(q, { name: '模擬一', priceDecimals: 2 }, true, true);
+  assert.deepEqual([quote.fromSnapshot, quote.name, quote.last, quote.ts], [false, '模擬一', 10050, at('10:00:05')]);
+  assert.equal(toQuote(q, undefined, false, true).name, ID);
+});
+
+test('5-7 逐筆：同一個世代的重送不加；換世代或 reset 標一個缺口；超過上限丟最舊的、缺口跟著移', () => {
+  const tape = emptyTape();
+  const t = (seq: number) => trade(at('10:00:00') + seq, 10000 + seq, { seq });
+  startTape(tape, 'g1', 0);
+  assert.equal(addTrade(tape, 'g1', t(1)), true);
+  assert.equal(addTrade(tape, 'g1', t(2)), true);
+  assert.equal(addTrade(tape, 'g1', t(2)), false, '重送的');
+  assert.equal(addTrade(tape, 'g1', t(1)), false);
+  // 重連後同一個世代、接得上：沒有缺口
+  startTape(tape, 'g1', 2);
+  addTrade(tape, 'g1', t(3));
+  assert.deepEqual(tape.gaps, []);
+  // 換世代：缺口在第 3 筆之後
+  startTape(tape, 'g2', 0);
+  addTrade(tape, 'g2', t(1));
+  assert.deepEqual(tape.gaps, [3]);
+  // reset：再標一個；同一個位置不重複標
+  resetTape(tape, 'g2', 10);
+  resetTape(tape, 'g2', 11);
+  assert.deepEqual(tape.gaps, [3, 4]);
+  assert.equal(addTrade(tape, 'g2', t(11)), false, 'reset 之後只接 seq 以後的');
+  assert.equal(addTrade(tape, 'g2', t(12)), true);
+  // 上限：丟最舊的，缺口位置一起往前移，移到開頭以前的拿掉
+  for (let seq = 13; seq < 13 + TAPE_LIMIT - 2; seq++) addTrade(tape, 'g2', t(seq));
+  assert.equal(tape.trades.length, TAPE_LIMIT);
+  assert.deepEqual(tape.gaps, [1], '丟了 3 筆：位置 3 的缺口到了開頭、拿掉；位置 4 的變成 1');
+  assert.deepEqual([tape.trades[0]!.seq, tape.trades[1]!.seq], [1, 12]);
+});
