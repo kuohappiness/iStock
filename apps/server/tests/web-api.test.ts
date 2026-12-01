@@ -6,9 +6,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERF_FORMAT } from '@istock/model';
 import type { PerfReport } from '@istock/model';
-import { connectAdmin } from '../src/admin/client.ts';
 import { PUSH_TEST_DELAY_MS } from '../src/server.ts';
-import { at, request, startServer, waitUntil, wsConnect } from './server-harness.ts';
+import { at, connectTestAdmin, request, startServer, waitUntil, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const json = (s: TestServer, cookie: string, path: string, method = 'GET', body?: unknown) =>
@@ -81,7 +80,7 @@ test('5-13 效能紀錄：上傳存成一台一份；格式不對、帶了文字
   assert.doesNotMatch(readFileSync(join(s.dir, 'perf', `${deviceId}.json`), 'utf8'), /SIM:/);
   // 太大是 413。
   assert.equal((await json(s, cookie, '/api/perf', 'POST', 'x'.repeat(1024 * 1024 + 1))).status, 413);
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const out = await admin.call('perf') as { device: string; switches: number; summary: { key: string; total: number; price: { median: number; p95: number } }[] }[];
   assert.equal(out.length, 1);
@@ -96,12 +95,12 @@ test('5-13 效能紀錄：上傳存成一台一份；格式不對、帶了文字
 
 test('模擬行情的時鐘控制（sim.clock）：只在模擬行情的時候能用；不是 session 時鐘就拒絕', async (t) => {
   const s = await startServer(t);
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   // 測試的伺服器用的是手動的時鐘：不能停、不能跳。
   await assert.rejects(admin.call('sim.clock', { action: 'pause' }), /不能控制/);
   const real = await startServer(t, { realSource: true });
-  const realAdmin = await connectAdmin(real.admin.endpoint, Buffer.from(readFileSync(real.admin.keyFile, 'utf8'), 'hex'));
+  const realAdmin = await connectTestAdmin(real);
   t.after(() => realAdmin.close());
   await assert.rejects(realAdmin.call('sim.clock', { action: 'pause' }), /真的來源/);
 });
@@ -140,7 +139,7 @@ test('5-9 快照刷新的時段：/api/snapshot 的標頭與 snapshot.version �
   await s.settle();
   const v = await ws.waitFor((m) => m.type === 'snapshot.version');
   assert.equal(v.refreshedAt, at('09:05:00'));
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   assert.deepEqual(await admin.call('sim.snapshots', { result: 'rateLimited' }), { result: 'rateLimited' });
   await s.advance(31 * 60_000, 5000);

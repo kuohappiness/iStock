@@ -7,9 +7,8 @@ import { join } from 'node:path';
 import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { connectAdmin } from '../src/admin/client.ts';
 import { tempDir } from './harness.ts';
-import { request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
+import { connectTestAdmin, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
 
 const PORT = 8700;
 const HOST = 'example-host.example.ts.net:443'; // leak-ok: 自編的測試主機名稱
@@ -102,7 +101,7 @@ test('4-2 整個伺服器接假的 tailscale：只有 HTTPS 轉送時照常；Fu
   });
   port = s.port;
   const { cookie } = await s.pair();
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const allBlocked = async (what: string) => {
     for (const path of ['/', '/api/snapshot', '/api/watchlist']) assert.equal((await request(port, { path, headers: { Cookie: cookie } })).status, 503, `${what} ${path}`);
@@ -154,7 +153,7 @@ test('4-2 找不到 tailscale 指令：只開模擬行情時照常、狀態寫�
   assert.deepEqual({ serving: sim.funnel.state.serving, mode: sim.funnel.state.mode }, { serving: true, mode: 'no-tailscale' });
   const { cookie } = await sim.pair();
   assert.equal((await request(sim.port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 200);
-  const simAdmin = await connectAdmin(sim.admin.endpoint, Buffer.from(readFileSync(sim.admin.keyFile, 'utf8'), 'hex'));
+  const simAdmin = await connectTestAdmin(sim);
   t.after(() => simAdmin.close());
   assert.equal((await simAdmin.call('status') as Record<string, unknown>).funnel, '沒有 Tailscale');
 
@@ -162,7 +161,7 @@ test('4-2 找不到 tailscale 指令：只開模擬行情時照常、狀態寫�
   assert.equal(real.funnel.state.serving, false);
   assert.equal((await request(real.port, { path: '/' })).status, 503);
   assert.equal((await request(real.port, { method: 'POST', path: '/api/pair', body: '{}' })).status, 503);
-  const realAdmin = await connectAdmin(real.admin.endpoint, Buffer.from(readFileSync(real.admin.keyFile, 'utf8'), 'hex'));
+  const realAdmin = await connectTestAdmin(real);
   t.after(() => realAdmin.close());
   assert.match(String((await realAdmin.call('status') as Record<string, unknown>).funnel), /找不到 Tailscale/);
 });

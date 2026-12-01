@@ -1,12 +1,10 @@
 // 第 4 段第一輪審查 R1-S10：改壞之後沒有測試失敗的地方，各補一個（配對碼、cookie、Host、Funnel、WebSocket、斷線時退掉需求）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { connectAdmin } from '../src/admin/client.ts';
 import { createFunnelGuard } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
-import { at, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
+import { at, connectTestAdmin, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
 
 const PORT = 8700;
 
@@ -34,7 +32,7 @@ test('cookie：同名的有兩個時一律不收（其中一個是對的鑰匙�
 test('Host：私人網路的網址大小寫不同也認得', async (t) => {
   const s = await startServer(t);
   const { cookie } = await s.pair();
-  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const host = 'example-host.example.ts.net'; // leak-ok: 自編的測試主機名稱
   await admin.call('set-host', { host });

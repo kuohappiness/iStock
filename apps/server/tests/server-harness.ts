@@ -2,12 +2,15 @@
 // 再用真的 127.0.0.1 連線送 HTTP 與 WebSocket（自己寫的最小用戶端：標頭與每一個位元組都由測試決定）。
 // 資料夾是每個測試自己的暫存資料夾。
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import type { Socket } from 'node:net';
 import type { Micros } from '@istock/sdk';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
+import { connectAdmin } from '../src/admin/client.ts';
+import type { AdminClient } from '../src/admin/client.ts';
 import type { ManualClock, SimAdapter, SimAdapterConfig } from '@istock/adapter-sim';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
@@ -144,6 +147,18 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
     },
   }) as TestServer;
   return server;
+}
+
+/**
+ * 連測試伺服器的管理通道（用它自己的通行碼）。每個指令最多等 ms 毫秒（預設 10 秒）的結果：伺服器不回時寫出是哪個指令，
+ * 不是等到整個測試逾時（第 4 段補測的第一輪審查）。
+ */
+export async function connectTestAdmin(s: { admin: { endpoint: string; keyFile: string } }, ms = 10_000): Promise<AdminClient> {
+  const client = await within(connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex')), '管理通道的互相確認', ms);
+  return {
+    call: (cmd, args) => within(client.call(cmd, args), `管理通道指令 ${cmd} 的結果`, ms),
+    close: () => client.close(),
+  };
 }
 
 export interface Response {

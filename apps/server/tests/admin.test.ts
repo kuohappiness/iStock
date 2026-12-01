@@ -15,7 +15,7 @@ import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
-import { startServer, waitUntil, within } from './server-harness.ts';
+import { connectTestAdmin, startServer, waitUntil, within } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
@@ -26,13 +26,15 @@ const passcodeOf = (s: TestServer) => Buffer.from(readFileSync(s.admin.keyFile, 
 
 /** 跑 istock-admin（真的程序）；input 從標準輸入給。 */
 function cli(args: string[], input = ''): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    // 最多等 30 秒：伺服器不回指令時 istock-admin 會一直等，寫出跑的是哪個指令，不是等到整個測試逾時。
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`istock-admin ${args[0] ?? ''}：30 秒內沒有結束（標準錯誤：${stderr.slice(-200)}）`)); }, 30_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
 }
@@ -72,7 +74,7 @@ test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下�
   // 錯的通行碼（像舊的檔）：伺服器的 challenge 對不上，用戶端停下。
   await assert.rejects(connectAdmin(s.admin.endpoint, Buffer.alloc(32, 7)), NotServerError);
   // 對的通行碼：可以下指令；不認得的指令被拒。
-  const admin = await connectAdmin(s.admin.endpoint, passcodeOf(s));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const pair = await admin.call('pair') as { code: string };
   assert.match(pair.code, /^[A-Z2-9]{8}$/);
@@ -167,11 +169,11 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
 test('4-6 有一個假的真來源開著時，模擬行情的控制指令被拒；只開模擬行情時可以用', async (t) => {
   const real = await startServer(t, { realSource: true });
   assert.equal(real.realSource, true);
-  const admin = await connectAdmin(real.admin.endpoint, passcodeOf(real));
+  const admin = await connectTestAdmin(real);
   t.after(() => admin.close());
   for (const cmd of ['sim.hold', 'sim.drop', 'sim.sessions']) await assert.rejects(admin.call(cmd, { on: true }), /真的來源/, cmd);
   const sim = await startServer(t);
-  const simAdmin = await connectAdmin(sim.admin.endpoint, passcodeOf(sim));
+  const simAdmin = await connectTestAdmin(sim);
   t.after(() => simAdmin.close());
   assert.deepEqual(await simAdmin.call('sim.hold', { on: true }), { sessions: 0 });
   // 只放在記憶體的保管處：有真的來源時不准。
@@ -194,7 +196,7 @@ test('4-6 Linux 的舊 socket：有人在聽就是被佔住；被強制結束留
 test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也刪掉）；別的市場、格式不對的日期拒絕（R1-S8）', async (t) => {
   const calendar = createCalendar(holidayTables({ simHolidays: [] }));
   const s = await startServer(t, { server: { calendar } });
-  const admin = await connectAdmin(s.admin.endpoint, passcodeOf(s));
+  const admin = await connectTestAdmin(s);
   t.after(() => admin.close());
   const day = '2026-12-02';
   assert.equal(calendar.isTradingDay('SIM', day), true);
