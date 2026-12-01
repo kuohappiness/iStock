@@ -36,10 +36,17 @@ const fw = spawnSync(join(system32, 'netsh.exe'), ['advfirewall', 'firewall', 'a
 step('firewall', fw.status === 0 ? 'outbound blocked' : `failed (${fw.status})`);
 if (fw.status !== 0) process.exit(1);
 
-// 金鑰與密鑰要是 base58 的字（不然它在登入之前就拒絕，走不到會寫 log 與暫存的地方：第一次跑的結果），每次隨機產生 44 字。
+// 金鑰與密鑰要是 32 個位元組編成的 base58（不是 base58 的、或解開不是 32 個位元組的，它在登入之前就拒絕，
+// 走不到會寫 log 與暫存的地方：前幾次跑的結果）。每次隨機產生 32 個位元組再編碼，一定走得到登入。
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; // leak-ok: base58 的字母表，不是金鑰
-const base58 = (n) => Array.from(randomBytes(n), (b) => BASE58[b % 58]).join('');
-const sentinel = { key: base58(44), secret: base58(44) };
+const base58 = (bytes) => {
+  let n = BigInt(`0x${bytes.toString('hex')}`);
+  let out = '';
+  while (n > 0n) { out = BASE58[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of bytes) { if (b !== 0) break; out = `1${out}`; }
+  return out;
+};
+const sentinel = { key: base58(randomBytes(32)), secret: base58(randomBytes(32)) };
 const port = 18000 + Math.floor(Math.random() * 1000);
 const origin = `http://127.0.0.1:${port}`;
 const env = {
