@@ -54,6 +54,22 @@ async function setHidden(hidden: boolean): Promise<void> {
 /** 換日真的處理完：裝置換日時會重新拿商品清單（center.ts 的 #advanceDay 之後）。在跳時鐘之前叫，跳完 await 它。 */
 const dayHandled = () => page.waitForRequest((r) => new URL(r.url()).pathname === '/api/instruments', { timeout: 40_000 });
 
+/** A001 的日 K 從伺服器拿到的大小（位元組）：用頁面裡的 fetch（帶這台裝置的 cookie）。 */
+const dailyBytes = () => page.evaluate(async () => (await (await fetch('/api/bars?instrument=SIM%3AA001&interval=1d&from=0')).arrayBuffer()).byteLength);
+
+/** 跳到那一天收盤後，等伺服器把那一天的日 K 寫好（收盤後那一份全市場快照查完才寫；沒寫好就換日的話那一天就沒有日 K）。
+ *  不等固定時間：CPU 忙的時候 3 秒不夠（第四輪審查 R4-S4）。 */
+async function closeDay(day: string): Promise<void> {
+  const before = await dailyBytes();
+  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00', day) });
+  const deadline = Date.now() + 30_000;
+  while ((await dailyBytes()) <= before) {
+    assert.ok(Date.now() < deadline, `${day} 的日 K 30 秒內沒寫好`);
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(1000);
+}
+
 /** 時鐘停住，開著的圖和重新整理後的一樣；之後時鐘照走。 */
 async function sameAsReload(instrument: string, interval: string): Promise<void> {
   await server.pause();
@@ -118,8 +134,7 @@ test('重新連上（斷線期間行情走了幾分鐘）：分 K 補上；正�
 
 test('換日（圖一直開著、連線沒斷）：分 K 換成新的一天，和重新整理後的一樣', async () => {
   await waitChart('SIM:A001', '1m');
-  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00') });
-  await page.waitForTimeout(3000);
+  await closeDay('2026-12-01');
   const handled = dayHandled();
   await server.admin('sim.clock', { action: 'jump', ts: at('09:04:10', '2026-12-02') });
   await handled;
@@ -134,17 +149,18 @@ test('換日（圖一直開著、連線沒斷）：分 K 換成新的一天，�
 test('背景分頁、連線沒斷、開盤前換日：日 K 不多一根用昨天的報價組的「今天」（第二輪審查 R2-M2）', async () => {
   await page.locator(`${KL} button[data-mode="1d"]`).click();
   await waitChart('SIM:A001', '1d');
-  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00', '2026-12-02') });
-  await page.waitForTimeout(3000);
+  await closeDay('2026-12-02');
   await setHidden(true);
   const handled = dayHandled();
   await server.admin('sim.clock', { action: 'jump', ts: at('08:10:00', '2026-12-03') });
   await handled;
   await page.waitForTimeout(3000);
-  assert.ok(Number((await chart()).lastStart) < at('00:00:00', '2026-12-03'), '開盤前最後一根是昨天');
+  const before = await chart();
+  assert.ok(before.bars > 0 && Number(before.lastStart) < at('00:00:00', '2026-12-03'), `開盤前最後一根是昨天（${before.bars} 根）`);
   await setHidden(false);
   await page.waitForTimeout(3000);
-  assert.ok(Number((await chart()).lastStart) < at('00:00:00', '2026-12-03'), '回到前景、快照更新之後還是昨天');
+  const after = await chart();
+  assert.ok(after.bars > 0 && Number(after.lastStart) < at('00:00:00', '2026-12-03'), `回到前景、快照更新之後還是昨天（${after.bars} 根）`);
   await sameAsReload('SIM:A001', '1d');
 });
 
@@ -156,8 +172,7 @@ test('沒連線時換日，回來之後週 K 重拿、和重新整理後的一�
   await setHidden(true);
   await server.admin('sim.drop');
   await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
-  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00', '2026-12-03') });
-  await page.waitForTimeout(3000);
+  await closeDay('2026-12-03');
   await server.admin('sim.clock', { action: 'jump', ts: at('09:04:10', '2026-12-04') });
   await page.waitForTimeout(3000);
   const handled = dayHandled();
