@@ -365,7 +365,16 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
 
   const cutWhere = (match: (deviceId: string) => boolean, code: number) => {
     for (const session of [...sessions.values()]) if (match(session.deviceId)) session.close(code);
-    for (const [res, deviceId] of [...inflight]) if (match(deviceId)) { res.destroy(); inflight.delete(res); }
+    for (const [res, deviceId] of [...inflight]) if (match(deviceId)) { reset(res); inflight.delete(res); }
+  };
+  /**
+   * 切斷正在送的回應：送 RST，不是一般的關閉。一般的關閉會把已經交給作業系統的那一段照樣送完
+   * （Windows 上整份回應一次就交出去了，第一輪審查 R1-M3 的測試在 Windows 的 CI 抓到）。
+   */
+  const reset = (res: ServerResponse) => {
+    const socket = res.socket;
+    if (socket && !socket.destroyed) socket.resetAndDestroy();
+    res.destroy();
   };
 
   return {
