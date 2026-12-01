@@ -259,7 +259,7 @@ test('配對碼與鑰匙的亂數：2,000 個配對碼的每一個位置都用�
   for (let i = 0; i < 2000; i++) [...registry.createPairingCode().code].forEach((ch, at) => positions[at]!.add(ch));
   positions.forEach((set, at) => assert.equal(set.size, CODE_ALPHABET.length, `配對碼的第 ${at + 1} 個字只用到 ${set.size} 種`));
   // 位置之間不互相照抄：2,000 個幾乎都不一樣（31 的 8 次方種裡抽 2,000 個，重複兩對以上的機率約 10 的負 12 次方），
-  // 任兩個位置的組合至少 600 種（各自獨立時平均約 760 種、標準差約 7；照抄的只有 31 種）。
+  // 任兩個位置的組合至少 600 種（各自獨立時平均約 841 種、標準差約 9；照抄的只有 31 種）。
   const codes = Array.from({ length: 2000 }, () => registry.createPairingCode().code);
   assert.ok(new Set(codes).size >= 1999, `2,000 個配對碼只有 ${new Set(codes).size} 種`);
   for (let i = 0; i < 8; i++) {
