@@ -231,3 +231,45 @@ test('收盤後 K 線歷史的次數用完：沒補到的那幾檔各記一行�
 
 /** 第 8 檔在 2026-12-01 整天的日 K（模擬行情的預設種子）。 */
 const DAILY_8 = { open: 9700, high: 9780, low: 9520, close: 9670, volume: 28_385_000, turnover: 2_740_106_900 };
+
+test('日 K（R4-S2）：收盤後那一份查到一半時正常關機，重開之後備用的時段照樣再查，當天有日 K', async (t) => {
+  const dir = tempDir(t);
+  const first = await startHarness({ dir, start: at('13:40:00') });
+  await first.settle();
+  // 13:45 的那一次一直不回（查詢卡住）：正常關機時還在等。
+  first.sim.snapshots = () => new Promise(() => {});
+  await first.advance(at('13:46:00'), 10_000_000);
+  // 等那一次真的送出去（送出之前就關機的，帳會退回去，是另一條已經測過的路）。
+  const sent = () => first.adapterCalls.filter((c) => c.kind === 'snapshots').length === 2;
+  for (let i = 0; i < 1000 && !sent(); i++) await new Promise((resolve) => setTimeout(resolve, 2));
+  assert.ok(sent(), '13:45 那一次送出去了');
+  await first.stop();
+
+  const again = await startHarness({ dir, start: at('13:50:00') });
+  await again.settle();
+  assert.deepEqual(await allDaily(again), [], '13:45 的時段帳上記過了，重開不再查');
+  await again.advance(at('14:16:00'), 10_000_000);
+  assert.ok(await again.waitFor(async () => (await allDaily(again)).length === tradedIndexes(again).length), '14:15 的備用時段拿到了');
+  await again.stop();
+});
+
+test('日 K（R4-S2）：14:45 之後才啟動、啟動那一次失敗：之後還有備用的時段（到當天 23:45），拿到了就寫', async (t) => {
+  let failing = true;
+  const h = await startHarness({
+    dir: tempDir(t), start: at('15:00:00'),
+    onAdapter(sim) {
+      const real = sim.snapshots.bind(sim);
+      sim.snapshots = async (ids) => (failing ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(ids));
+    },
+  });
+  await h.settle();
+  assert.deepEqual(await allDaily(h), [], '啟動那一次失敗');
+  failing = false;
+  await h.advance(at('15:50:00'), 10_000_000);
+  assert.ok(await h.waitFor(async () => (await allDaily(h)).length === tradedIndexes(h).length), '15:45 的備用時段拿到了');
+  const calls = h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  await h.advance(at('17:00:00'), 60_000_000);
+  await h.settle();
+  assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length, calls, '拿到了之後備用的時段不再查');
+  await h.stop();
+});
