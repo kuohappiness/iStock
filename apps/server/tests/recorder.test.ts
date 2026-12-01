@@ -2,7 +2,7 @@
 // git worktree 開的另一個工作樹）一律拒絕，而且沒有產生任何檔。repo 是測試自己的暫存資料夾（有 .git）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openRecording, recordingPath, RecordingPathError } from '../src/recording/recorder.ts';
 import { currentPlatform } from '../src/platform/index.ts';
@@ -31,7 +31,8 @@ test('4-8 寫在 .local/recordings/ 底下：建好資料夾、開新檔（只�
   const rec = openRecording(repo, 'day-1/raw.jsonl', platform);
   rec.write('{"a":1}');
   rec.close();
-  const file = join(repo, LOCAL, 'recordings', 'day-1', 'raw.jsonl');
+  // 回傳的是真正的位置（Windows 的暫存資料夾是短檔名 RUNNER~1，真正的位置是長檔名）。
+  const file = join(realpathSync.native(repo), LOCAL, 'recordings', 'day-1', 'raw.jsonl');
   assert.equal(rec.path, file);
   assert.equal(readFileSync(file, 'utf8'), '{"a":1}\n');
   if (platform.name === 'linux') {
@@ -94,5 +95,13 @@ test('4-8 recordings 底下是另一個工作樹（git worktree 開的，.git �
   const { repo: repo2 } = fakeRepo(t);
   mkdirSync(join(repo2, LOCAL, 'recordings', '.git'), { recursive: true });
   assert.throws(() => recordingPath(repo2, 'x.jsonl', platform), RecordingPathError);
+  // .local 本身是另一個 repo（資料夾）或工作樹（檔）也一樣（R1-S9）。
+  const { repo: repo3 } = fakeRepo(t);
+  mkdirSync(join(repo3, LOCAL, '.git'), { recursive: true });
+  assert.throws(() => openRecording(repo3, 'x.jsonl', platform), RecordingPathError, '.local/.git 是資料夾');
+  const { repo: repo4 } = fakeRepo(t);
+  mkdirSync(join(repo4, LOCAL), { recursive: true });
+  writeFileSync(join(repo4, LOCAL, '.git'), 'gitdir: ../.git/worktrees/local\n');
+  assert.throws(() => openRecording(repo4, 'day/x.jsonl', platform), RecordingPathError, '.local/.git 是檔');
   assert.deepEqual(filesUnder(base).filter((f) => !f.endsWith('.git')), []);
 });

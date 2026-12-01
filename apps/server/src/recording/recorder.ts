@@ -4,7 +4,7 @@
 // 拒絕（不產生任何檔）：
 // - 名稱不是一段段的英數字、點、底線、連字號（含 `..`、絕對路徑、反斜線）。
 // - `.local` 或 `recordings` 是符號連結（或目錄連結點），或真正的位置不在 repo 的 `.local/recordings/`。
-// - 從 recordings/ 往下的任何一層是符號連結，或有 `.git`（裡面是另一個工作樹，例如 `git worktree add` 開在這裡：檔可能被那邊提交）。
+// - 從 recordings/ 往下的任何一層是符號連結；`.local`、recordings/ 或往下的任何一層有 `.git`（另一個工作樹或 repo，例如 `git worktree add` 開在這裡：檔可能被那邊提交）。
 // - 檔已經存在（不覆蓋），或檔本身是符號連結。
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, writeSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -46,10 +46,10 @@ export function recordingPath(repoRoot: string, name: string, platform: Platform
       mkdirSync(current);
     }
   }
-  // recordings/ 本身與往下的每一層都不能有 .git（另一個工作樹）。
+  // .local 本身、recordings/ 與往下的每一層都不能有 .git（另一個工作樹或 repo：R1-S9）。
   for (let dir = current; ; dir = resolve(dir, '..')) {
     if (existsSync(join(dir, '.git'))) throw new RecordingPathError('路徑在另一個 git 工作樹裡');
-    if (platform.pathKey(dir) === platform.pathKey(root)) break;
+    if (platform.pathKey(dir) === platform.pathKey(local)) break;
   }
   const file = join(current, parts.at(-1)!);
   const rel = relative(root, file);
@@ -66,6 +66,8 @@ export interface Recording {
 /** 開一個新的錄行情的檔（不覆蓋、不跟著連結走），一行一筆。 */
 export function openRecording(repoRoot: string, name: string, platform: Platform): Recording {
   const path = recordingPath(repoRoot, name, platform);
+  // 已經有東西（含指到不存在的地方的連結：existsSync 看不到它）就拒絕。Windows 沒有 O_NOFOLLOW，靠這一道擋。
+  if (lstatSync(path, { throwIfNoEntry: false })) throw new RecordingPathError('檔已經存在或是連結');
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   let fd: number;
   try {
