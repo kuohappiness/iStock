@@ -15,7 +15,7 @@
 //   {type:'resume', purpose, instruments, streams:[{stream, generation, seq}]}
 //       重連後用：和 subscribe 一樣，另外帶每條逐筆資料流最後收到的流水號。世代相同、還在保留範圍內的從下一筆補，否則送 reset。
 //       resume 和訂閱是同一則訊息：分成兩則的話，兩則之間到的新成交會排在補的前面。
-//       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。裝置收到流水號不大於自己最後一筆的逐筆一律丟掉
+//       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
 //   {type:'watchlist.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //
