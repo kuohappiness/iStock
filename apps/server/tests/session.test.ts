@@ -475,39 +475,41 @@ test('一種用途的上限：重訂已經訂著的不算新的一檔，不會�
 });
 
 test('resume 補的預算是上限的一半、幾條加起來算：第一條放得下照樣補，加上第二條超過就改送 reset（R2-N2）', async (t) => {
-  // 上限 64 KB、預算 32 KB。每條要補的約 22 KB：一條放得下；兩條加起來約 44 KB，超過預算、但沒超過整個上限，
-  // 所以「預算改成整個上限」「每條各算不累計」這兩種改壞都會讓第二條也補（這個測試就失敗）。
-  const MAX = 64 * 1024;
-  const TARGET = 22 * 1024;
+  // 上限 128 KB、預算 64 KB。第一條要補的約 56 KB（上限的 0.44）、第二條約 14 KB（0.11）：第一條放得下；
+  // 兩條加起來約 70 KB（0.55），超過預算。預算改成上限的 0.4 第一條就放不下，改成 0.66、整個上限，或每條各算不累計，
+  // 第二條就會補：這幾種改壞都讓這個測試失敗（第一輪審查：原本兩條各 22 KB，只把預算夾在 0.35～0.69 之間）。
+  const MAX = 128 * 1024;
   const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: MAX, silenceMs: 3600_000 } });
   const { cookie } = await s.pair();
   const ids = [4, 5].map((i) => s.sim.market.instruments[i]!.id).sort();
   const streams = ids.map((id) => `trade|${id}|regular`);
+  const targets = [Math.round(0.44 * MAX), Math.round(0.11 * MAX)];
   s.core.setDemand('keeper', 'viewing', ids);
   await s.settle();
-  // 保留的成交要夠補 22 KB（每條一筆約 300 多位元組）。
-  for (let i = 0; i < 30 && !streams.every((st) => retainedBytes(st) > TARGET + 4096); i++) await s.advance(30_000);
+  // 保留的成交要夠補（每條一筆約 300 多位元組）。
+  for (let i = 0; i < 60 && !streams.every((st, k) => retainedBytes(st) > targets[k]! + 4096); i++) await s.advance(30_000);
   function retainedBytes(stream: string) {
     const now = s.core.bus.stream(stream);
     const replay = now && s.core.bus.replay(stream, now.generation, 0);
     return replay?.ok ? replay.items.reduce((sum, d) => sum + dataBytes(d), 0) : 0;
   }
-  // 每條從「後面加起來剛好超過 22 KB」的那一筆開始補。
+  // 每條從「後面加起來剛好超過目標」的那一筆開始補。
   const from = new Map<string, Position>();
   const sizes: number[] = [];
-  for (const stream of streams) {
+  streams.forEach((stream, k) => {
     const now = s.core.bus.stream(stream)!;
     const replay = s.core.bus.replay(stream, now.generation, 0);
     assert.ok(replay.ok, `${stream} 從頭補得到（保留的還沒被擠掉）`);
     let bytes = 0;
     let at = replay.items.length;
-    while (at > 0 && bytes < TARGET) bytes += dataBytes(replay.items[--at]!);
+    while (at > 0 && bytes < targets[k]!) bytes += dataBytes(replay.items[--at]!);
     from.set(stream, { generation: now.generation, seq: replay.items[at]!.seq - 1 });
     sizes.push(bytes);
-  }
-  // 前提：一條放得下預算、兩條加起來超過預算但放得下整個上限（其他先送的訊息只有幾 KB）。
-  assert.ok(sizes.every((n) => n + 8 * 1024 <= MAX / 2), `每條 ${sizes.join('、')} 位元組，各自放得下`);
-  assert.ok(sizes[0]! + sizes[1]! > MAX / 2 && sizes[0]! + sizes[1]! + 8 * 1024 <= MAX, `兩條 ${sizes[0]! + sizes[1]!} 位元組`);
+  });
+  // 前提：第一條加上其他先送的訊息（幾 KB）放得下預算、超過上限的 0.4；兩條加起來超過預算、不到上限的 0.66。
+  const [s1, s2] = sizes as [number, number];
+  assert.ok(s1 > 0.4 * MAX && s1 + 6 * 1024 <= MAX / 2, `第一條 ${s1} 位元組`);
+  assert.ok(s1 + s2 > MAX / 2 && s1 + s2 + 6 * 1024 < 0.66 * MAX, `兩條 ${s1 + s2} 位元組`);
 
   const ws = await connected(s, cookie);
   ws.send({ type: 'resume', purpose: 'viewing', instruments: ids, streams: streams.map((stream) => ({ stream, ...from.get(stream)! })) });
