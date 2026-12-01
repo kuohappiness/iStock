@@ -14,10 +14,11 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.local']);
 const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 
 /**
- * 一段程式裡的引用：{ spec, line } 是寫成字串的對象；{ dynamic: true, line } 是 import(變數) 或 require(變數) 這種看不出對象的。
+ * 把一段程式切成字（識別字與關鍵字）、標點與字串，跳過註解；數字一律寫成 0，正規表示式寫成 /re/。
  * @param {string} text
+ * @returns {{ kind: 'word' | 'punct' | 'string', value: string, line: number }[]}
  */
-export function findImports(text) {
+export function tokenize(text) {
   /** @type {{ kind: 'word' | 'punct' | 'string', value: string, line: number }[]} */
   const tokens = [];
   let i = 0;
@@ -109,7 +110,15 @@ export function findImports(text) {
     tokens.push({ kind: 'punct', value: c, line });
     i++;
   }
+  return tokens;
+}
 
+/**
+ * 一段程式裡的引用：{ spec, line } 是寫成字串的對象；{ dynamic: true, line } 是 import(變數) 或 require(變數) 這種看不出對象的。
+ * @param {string} text
+ */
+export function findImports(text) {
+  const tokens = tokenize(text);
   /** @type {({ spec: string, line: number } | { dynamic: true, line: number })[]} */
   const found = [];
   for (let k = 0; k < tokens.length; k++) {
@@ -229,6 +238,99 @@ export function checkBoundary(root) {
         } else if (!listed.has(packageName(spec))) {
           problems.push(`${where}: ${packageName(spec)} 沒列在 ${rel(pkgPath)}（Node 的內建模組要寫成 node: 開頭）`);
         }
+      }
+    }
+  }
+  return problems;
+}
+
+// ── 只有某個作業系統才有的程式集中在 src/platform/（docs/tasks/skeleton.md〈共同規則〉）──────────────────────
+// apps/server、packages/*、adapters/*、modules/* 的 src/ 裡，platform/ 以外不准直接判斷作業系統、讀只有某個系統才有的
+// 環境變數、呼叫只有某個系統才有的工具或改檔案的權限位元；要用的寫成 platform/<平台>/ 的實作，其他程式只引用 platform/ 的介面。
+// 測試資料夾不管（測試要照平台挑例子，例如 Windows 才有的目錄連結點）。apps/web 跑在裝置的瀏覽器上，不管。
+
+/** 只有某個作業系統才有的工具與介面（寫在字串裡的，例如要執行的程式名稱）。 */
+const PLATFORM_STRINGS = /\b(?:powershell|pwsh|icacls|powercfg|winsw|cmd\.exe|reg\.exe|sc\.exe|schtasks|wmic|takeown|setthreadexecutionstate|protecteddata|cryptprotectdata|cryptunprotectdata|dpapi|launchctl|systemctl|loginctl|caffeinate)\b|\\\\[.?]\\pipe\\|^\/proc(?:\/|$)|\/proc\//i;
+/** 只有某個作業系統才有的環境變數。 */
+const PLATFORM_ENV = /^(?:LOCALAPPDATA|APPDATA|PROGRAMDATA|ALLUSERSPROFILE|USERPROFILE|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|XDG_[A-Z_]+)$/i;
+/** 改檔案權限位元的函式。 */
+const CHMOD = new Set(['chmod', 'chmodSync', 'fchmod', 'fchmodSync', 'lchmod', 'lchmodSync']);
+/** node:os 裡判斷作業系統的函式。 */
+const OS_PROBES = new Set(['platform', 'type', 'release', 'version', 'machine']);
+
+/**
+ * 一段程式裡判斷作業系統、只有某個系統才有的東西。
+ * @param {string} text
+ * @returns {{ line: number, what: string }[]}
+ */
+export function findPlatformUses(text) {
+  const tokens = tokenize(text);
+  const found = [];
+  /** 引用 node:os 時取的名稱（import os from、import * as os from、const os = require('node:os')）。 */
+  const osNames = new Set();
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.kind === 'string' && (t.value === 'node:os' || t.value === 'os')) {
+      // 往回找這個引用的 import 子句或 require 的變數名稱。
+      let j = k - 1;
+      if (tokens[j]?.value === 'from') {
+        for (j = k - 2; j >= 0 && tokens[j].value !== 'import' && tokens[j].value !== ';'; j--) {
+          const w = tokens[j];
+          if (w.kind !== 'word' || w.value === 'type' || w.value === 'as') continue;
+          // import { platform as p }：引用的名稱是 platform（擋下）；import * as os、import os：之後的 os.platform() 擋下。
+          if (tokens[j - 1]?.value !== 'as' && OS_PROBES.has(w.value)) found.push({ line: w.line, what: `從 node:os 引用 ${w.value}` });
+          else osNames.add(w.value);
+        }
+      } else if (tokens[j]?.value === '(' && tokens[j - 1]?.value === 'require' && tokens[j - 2]?.value === '=' && tokens[j - 3]?.kind === 'word') {
+        osNames.add(tokens[j - 3].value);
+      }
+      continue;
+    }
+    if (t.kind === 'string') {
+      if (PLATFORM_STRINGS.test(t.value)) found.push({ line: t.line, what: '呼叫只有某個作業系統才有的工具或介面' });
+      else if (PLATFORM_ENV.test(t.value)) found.push({ line: t.line, what: `讀只有某個作業系統才有的環境變數 ${t.value}` });
+      continue;
+    }
+    if (t.kind !== 'word') continue;
+    const prev = tokens[k - 1];
+    const memberOf = prev?.value === '.' ? tokens[k - 2] : undefined;
+    if (t.value === 'platform' && memberOf?.value === 'process') found.push({ line: t.line, what: '直接判斷作業系統（process.platform）' });
+    else if (memberOf?.kind === 'word' && osNames.has(memberOf.value) && OS_PROBES.has(t.value)) found.push({ line: t.line, what: `直接判斷作業系統（${memberOf.value}.${t.value}）` });
+    else if (CHMOD.has(t.value)) found.push({ line: t.line, what: `改檔案的權限位元（${t.value}）` });
+    else if (t.value === 'mode' && tokens[k + 1]?.value === ':' && tokens[k + 2]?.value === '0' && tokens[k + 2]?.kind === 'word') found.push({ line: t.line, what: '設檔案的權限位元（mode）' });
+    else if (PLATFORM_ENV.test(t.value) && (memberOf?.value === 'env' || prev?.value === '.')) found.push({ line: t.line, what: `讀只有某個作業系統才有的環境變數 ${t.value}` });
+  }
+  return found;
+}
+
+/** 要守「平台的程式集中在 platform/」的資料夾：每個套件的 src/（apps/web 除外）。 */
+function platformScopes(root) {
+  const out = [];
+  for (const group of ['apps', 'packages', 'adapters', 'modules']) {
+    const base = join(root, group);
+    if (!existsSync(base)) continue;
+    for (const name of readdirSync(base).sort()) {
+      if (group === 'apps' && name === 'web') continue;
+      const src = join(base, name, 'src');
+      if (existsSync(src) && statSync(src).isDirectory()) out.push(src);
+    }
+  }
+  return out;
+}
+
+/**
+ * 檢查 platform/ 以外有沒有只有某個作業系統才有的程式。
+ * @returns {string[]} 每個問題一行：「檔名:行: 說明」
+ */
+export function checkPlatform(root) {
+  const problems = [];
+  for (const src of platformScopes(root)) {
+    for (const file of listFiles(src)) {
+      const parts = posixPath(relative(src, file)).split('/');
+      if (parts[0] === 'platform') continue;
+      if (parts.some((part) => ['tests', 'test', '__tests__'].includes(part))) continue;
+      for (const use of findPlatformUses(readFileSync(file, 'utf8'))) {
+        problems.push(`${posixPath(relative(root, file))}:${use.line}: ${use.what}：只有某個作業系統才有的程式要寫在 src/platform/<平台>/，這裡只引用 platform/ 的介面`);
       }
     }
   }

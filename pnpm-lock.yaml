@@ -206,6 +206,9 @@ importers:
       '@istock/model':
         specifier: workspace:*
         version: link:../../packages/model
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
 
   apps/web:
     dependencies:

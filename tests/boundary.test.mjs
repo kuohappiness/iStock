@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkBoundary, findImports } from '../tools/boundary.mjs';
+import { checkBoundary, checkPlatform, findImports, findPlatformUses } from '../tools/boundary.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const temps = [];
@@ -156,4 +156,57 @@ test('findImports 找得到每種寫法，跳過註解與字串', () => {
   ].join('\n');
   assert.deepEqual(findImports(text).map((f) => f.spec), ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11']);
   assert.equal(findImports("import(\n  'p11'\n);")[0].line, 2);
+});
+
+// 只有某個作業系統才有的程式集中在 src/platform/（docs/tasks/skeleton.md〈共同規則〉）。
+describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
+  const cases = [
+    ['process.platform', "if (process.platform === 'win32') {}", /process\.platform/],
+    ['node:os 的 platform()', "import os from 'node:os';\nos.platform();", /os\.platform/],
+    ['import * as os 的 type()', "import * as os from 'node:os';\nconst t = os.type();", /os\.type/],
+    ['直接引用 platform', "import { platform } from 'node:os';", /引用 platform/],
+    ['改名引用 platform', "import { homedir, platform as p } from 'node:os';", /引用 platform/],
+    ['require 的 os.release()', "const os = require('os');\nos.release();", /os\.release/],
+    ['呼叫 powershell', "spawn('powershell', ['-c', 'x']);", /只有某個作業系統才有的工具/],
+    ['讀 LOCALAPPDATA', 'const p = process.env.LOCALAPPDATA;', /LOCALAPPDATA/],
+    ["讀 env['APPDATA']", "const p = process.env['APPDATA'];", /APPDATA/],
+    ['讀 XDG_DATA_HOME', 'const x = env.XDG_DATA_HOME;', /XDG_DATA_HOME/],
+    ['chmodSync', 'fs.chmodSync(f, 0o600);', /chmodSync/],
+    ['mode: 0o600', 'writeFileSync(f, d, { mode: 0o600 });', /mode/],
+    ['/proc', "readFileSync('/proc/meminfo');", /只有某個作業系統才有的工具/],
+    ['具名管道', "connect('\\\\\\\\.\\\\pipe\\\\x');", /只有某個作業系統才有的工具/],
+  ];
+  for (const [name, text, expected] of cases) {
+    test(name, () => {
+      const found = findPlatformUses(text);
+      assert.ok(found.some((f) => expected.test(f.what)), JSON.stringify(found));
+    });
+  }
+  test('照常通過：homedir、自己的 platform 變數、註解與字串裡的字、一般的 mode', () => {
+    for (const text of [
+      "import { homedir } from 'node:os';\nhomedir();",
+      "const platform = 'web';\nconst x = obj.platform;",
+      '// process.platform in a comment',
+      "const s = 'the process.platform word';",
+      "const mode = 'fast'; const o = { mode: 'x' };",
+    ]) assert.deepEqual(findPlatformUses(text), [], text);
+  });
+});
+
+test('checkPlatform：platform/ 與測試資料夾可以寫，其他地方擋下並寫出檔名與那一行；apps/web 不管', () => {
+  const root = fakeRepo({
+    'apps/server/src/platform/windows/index.ts': "export const dir = (env) => env.LOCALAPPDATA;\nif (process.platform === 'win32') {}\n",
+    'apps/server/src/core/x.ts': "export {};\nconst win = process.platform === 'win32';\n",
+    'apps/server/tests/x.test.ts': "if (process.platform === 'win32') {}\n",
+    'packages/model/src/a.ts': "spawn('icacls');\n",
+    'apps/web/src/a.ts': "if (process.platform) {}\n",
+  });
+  const problems = checkPlatform(root);
+  assert.equal(problems.length, 2, problems.join('\n'));
+  assert.match(problems[0], /^apps\/server\/src\/core\/x\.ts:2: 直接判斷作業系統/);
+  assert.match(problems[1], /^packages\/model\/src\/a\.ts:1: /);
+});
+
+test('repo 本身守住平台的規則', () => {
+  assert.deepEqual(checkPlatform(REPO), []);
 });

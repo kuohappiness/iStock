@@ -236,6 +236,7 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 | `volume` | 股 | 是 | 成交量 | `Volume`，單位待實測 | `volume`，單位待實測 |
 | `turnover` | 元 | 否 | 成交值 | `Amount` | 歷史 K 的 `turnover` |
 | `final` | 真假 | 是 | `true` 是已經收完的一根；`false` 是還在形成中，之後會再送同一個 `start` 的一筆蓋掉它 | 歷史 K 都是 `true` | 推播的最新一根是 `false` |
+| `incomplete` | 真假 | 否 | 只有後半段的成交：伺服器盤中才開始收、或斷線後重連的那一分鐘（「交接分鐘」），之後用歷史 K 的那一根換掉（[骨架的規格第 3 段](../tasks/skeleton.md#第-3-段核心服務)）；完整的不寫 | 不會有 | 不會有 |
 | `adjusted` | 真假 | 否 | 是不是還原除權息的價格；不寫就是沒還原 | 沒有還原 | 歷史 K 的 `adjusted` 參數 |
 | `session` | 列舉 | 否 | 同逐筆；零股的 K 棒是另一條序列 | 沒有 | `type` 是 `ODDLOT` |
 
@@ -672,7 +673,7 @@ MACD（運算模組）的例子：
 
 ### 6.5 存檔的格式
 
-- **行情資料**：表格照第 2 節的欄位，價格、數量、時間一樣存整數。例如 K 棒一張表，`instrument`、`interval`、`start` 一起當主鍵，加上 `open`、`high`、`low`、`close`、`volume`、`turnover`、`adjusted`；只存收完的 K 棒（`final` 為真），還在形成中的只放在記憶體。裝置上的 IndexedDB 存日 K 也用同樣的鍵。伺服器的行情放在 `market.sqlite`，使用者的資料放在另一個檔 `userdata.sqlite`（[D-005](../decisions/D-005.md)）。
+- **行情資料**：表格照第 2 節的欄位，價格、數量、時間一樣存整數。例如 K 棒一張表，`instrument`、`interval`、`start` 一起當主鍵，加上 `open`、`high`、`low`、`close`、`volume`、`turnover`、`adjusted`；只存收完的 K 棒（`final` 為真），還在形成中的只放在記憶體；另外記 `source` 與 `incomplete`。即時合成的 1 分 K 另存一張同樣的表，不被歷史 K 蓋掉，接真的來源時拿來和來源的歷史 K 對照（骨架第 3 段）。裝置上的 IndexedDB 存日 K 也用同樣的鍵。伺服器的行情放在 `market.sqlite`，使用者的資料放在另一個檔 `userdata.sqlite`（[D-005](../decisions/D-005.md)）。
 - **使用者的資料**（自選股、版面、提醒設定）：屬於品質規範[高風險範圍](../agents/quality.md#高風險範圍)的「使用者資料的格式」，改壞了設定會不見。這份只定原則，表格在第 4 步做的時候設計（第一版的提案見[骨架的規格第 3 段](../tasks/skeleton.md#第-3-段核心服務)），合併前請獨立查核者看：整個檔記一個格式版本，不是每一筆各記一個（SQLite 的表格是一起升級的，每筆各記只會讓同一個檔裡有好幾種格式）；改格式時附上轉換舊資料的程式，轉換前先用 SQLite 的備份功能備份（D-004 第 5 點）。
 
 ## 7. 對照的結果與待實測

@@ -1,5 +1,6 @@
 // 量測（docs/tasks/skeleton.md 第 1 段〈量測〉與第 6 點的探針）：模擬行情一般情境一整天的資料要產生多久、用多少記憶體。
 // 結果只有數字，寫進規格的〈結果〉；不擋 CI。用法：node apps/server/src/probe.ts [--instruments 100] [--snapshot]
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { localTextToMicros } from '@istock/model';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import type { ManualClock } from '@istock/adapter-sim';
@@ -26,8 +27,8 @@ let events = 0;
 const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, subscriptionLimit: watched * 2 }, clock, emit: () => { events++; } });
 for (let i = 0; i < watched; i++) {
   const id = sim.market.instruments[i]!.id;
-  sim.subscribe(id, 'trade');
-  sim.subscribe(id, 'book');
+  await sim.subscribe(id, 'trade');
+  await sim.subscribe(id, 'book');
 }
 const t0 = performance.now();
 sim.pump();
@@ -44,8 +45,13 @@ console.log(`模擬行情一般情境一整天（${watched} 檔的成交與五�
 console.log(`記憶體：開始 rss ${mb(before.rss)}、heap ${mb(before.heapUsed)}；最高 rss ${mb(peakRss)}、heap ${mb(peakHeap)}`);
 
 if (process.argv.includes('--snapshot')) {
+  // 全市場快照在中間讓出主執行緒（第 3 段）：一邊算一邊量事件迴圈的延遲（解析度 1 毫秒，〈平台事實〉）。
+  const delay = monitorEventLoopDelay({ resolution: 1 });
+  delay.enable();
   const t1 = performance.now();
-  const result = sim.snapshots();
+  const result = await sim.snapshots();
+  delay.disable();
   sample();
   console.log(`收盤後第一次全市場快照（${result.ok ? result.value.length : 0} 檔）：${((performance.now() - t1) / 1000).toFixed(1)} 秒；最高 rss ${mb(peakRss)}`);
+  console.log(`算快照時主執行緒的事件迴圈延遲：p99 ${(delay.percentile(99) / 1e6).toFixed(1)} 毫秒、最大 ${(delay.max / 1e6).toFixed(1)} 毫秒`);
 }

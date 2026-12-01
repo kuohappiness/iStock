@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@istock/adapter-sim": "workspace:*",
-    "@istock/model": "workspace:*"
+    "@istock/model": "workspace:*",
+    "@istock/sdk": "workspace:*"
   }
 }

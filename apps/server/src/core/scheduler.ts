@@ -1,0 +1,379 @@
+// 查詢的排程（docs/tasks/skeleton.md 3a 第 5 點與〈永豐的使用限制〉）：向來源的每一次查詢（快照、歷史 K、商品資料）都經過這裡。
+// 永豐的使用規範寫明同一天多次超過限制會停用帳號與 IP，停了改不回來，所以：
+// - 送出前先在三個帳上預留：短時間窗裡的次數（💡 每 10 秒 10 次，官方 50 次）、K 線歷史一天的次數（💡 54 次，官方盤中 270 次；
+//   官方沒寫「盤中」是哪一段，照最嚴的讀：整個交易日都算）、每日流量（💡 來源回報的每日上限的兩成）。
+//   短時間窗不夠的排隊等；一天的次數或流量不夠的不送（回 budget），由呼叫的人改到之後（例如盤後）。
+// - 同樣的請求（key 相同）還在等或在送的，合併成一個。
+// - 盤中補 K 棒：每檔每天最多 💡 1 次（intradayBackfill）。
+// - 收到「超過限制」，或該有資料卻回空的結果：當天停掉向這個來源的所有查詢（即時訂閱照舊），停掉的狀態存進 userdata.sqlite
+//   （D-005：清掉行情也不會不見），重開也照樣停著，隔一個交易日才恢復。
+// - 帳在送出之前先存進 userdata.sqlite（ledger）：伺服器重開、被強制結束之後照樣算，服務一直重啟也不會多查。
+// - 每日流量看兩份帳取大的：來源回報的已用（可能晚更新）與自己記的（每次送出時加上估計值）。來源的用量讀不到時，上限照官方最低的一級
+//   （💡 500 MB）算，之後每次要送之前、隔 💡 60 秒以上就再讀一次。
+// - 每次查詢 💡 30 秒沒回就逾時：等它的人拿到失敗（timeout），同樣的請求可以再送。轉接器沒有取消，原本的呼叫照樣跑到底；
+//   晚到的結果丟掉，只看它是不是「超過限制」或該有資料卻是空的（是的話照樣停掉）。流量在送出時就記在帳上，晚到也不會少算。
+// - 讀用量也最多等同樣久：沒回就當成這一次讀不到（照上一次讀到的，或最低一級），晚到的丟掉。查詢的結果不等讀用量（送完在背景讀）：
+//   兩份帳取大的，自己記的已經含這一次。
+// 短時間窗用系統時鐘（來源的限制是真實的時間）；交易日用行情時鐘（由呼叫的人給）。
+import type { AdapterResult, InstrumentId, Micros, SourceUsage, TradingDay } from '@istock/sdk';
+import type { LedgerRecord } from '../storage/userdata-db.ts';
+import type { Logger } from './log.ts';
+
+export type QueryKind = 'snapshot' | 'history.bar' | 'instrument.list';
+
+export interface SchedulerLimits {
+  /** 短時間窗：windowSeconds 秒裡最多 windowCount 次（快照、逐筆歷史、K 線歷史合計）。 */
+  windowCount: number;
+  windowSeconds: number;
+  /** K 線歷史一天最多幾次。 */
+  historyPerDay: number;
+  /** 每日流量只用來源回報的上限的幾成。 */
+  dailyBytesFraction: number;
+  /** 盤中同一檔最多補幾次 K 棒。 */
+  intradayBackfillPerInstrument: number;
+  /** 來源的用量讀不到時，當成這個每日上限（官方最低的一級）。 */
+  fallbackLimitBytes: number;
+  /** 用量讀不到時，隔多久（毫秒，系統時鐘）再讀。 */
+  usageRetryMs: number;
+  /** 一次查詢最多等多久（毫秒）。 */
+  queryTimeoutMs: number;
+}
+
+export const DEFAULT_LIMITS: SchedulerLimits = {
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, intradayBackfillPerInstrument: 1,
+  fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
+};
+
+export interface HaltState {
+  source: string;
+  tradingDay: TradingDay;
+  reason: 'rateLimited' | 'empty';
+  /** 系統時鐘，epoch 微秒。 */
+  haltedAt: Micros;
+}
+
+export interface HaltStore {
+  load(): Promise<HaltState | undefined>;
+  save(state: HaltState): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export interface LedgerStore {
+  load(): Promise<LedgerRecord | undefined>;
+  save(ledger: LedgerRecord): Promise<void>;
+}
+
+/** 測試與沒有儲存時用：只放在記憶體。 */
+export function memoryLedger(): LedgerStore {
+  let saved: LedgerRecord | undefined;
+  return { load: async () => saved && structuredClone(saved), save: async (ledger) => { saved = structuredClone(ledger); } };
+}
+
+export interface QueryRequest<T> {
+  kind: QueryKind;
+  /** 同樣的請求用同一個 key（例如 history.bar|SIM:A001|2026-12-01）。 */
+  key: string;
+  /** 估計會用掉的流量（位元組），預留在每日的帳上。 */
+  estimateBytes: number;
+  /** 盤中補 K 棒的那一檔（每檔每天有次數上限）。 */
+  intradayBackfill?: InstrumentId;
+  /** 回空的結果算不算「該有資料卻是空的」。 */
+  expectData: boolean;
+  isEmpty(value: T): boolean;
+  run(): Promise<AdapterResult<T>>;
+}
+
+export type QueryOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: 'halted' | 'budget' | 'backfillUsed' | 'failed'; code?: string | undefined };
+
+export interface SchedulerStatus {
+  halted?: HaltState | undefined;
+  tradingDay: TradingDay;
+  historyToday: number;
+  /** 來源回報的已用、自己記的、上限與這裡用的預算。 */
+  usedBytes?: number | undefined;
+  ledgerBytes: number;
+  limitBytes?: number | undefined;
+  budgetBytes?: number | undefined;
+  queued: number;
+  sentToday: number;
+}
+
+export interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export const realTimers: Timers = {
+  setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export interface Scheduler {
+  /** 開始前讀一次停掉的狀態與用量。 */
+  start(): Promise<void>;
+  request<T>(request: QueryRequest<T>): Promise<QueryOutcome<T>>;
+  /** 換到新的交易日：前一天的帳歸零；停掉的狀態是之前的交易日的就恢復。 */
+  newTradingDay(day: TradingDay): Promise<void>;
+  status(): SchedulerStatus;
+  /** 停掉的話是 true。 */
+  readonly halted: boolean;
+  /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
+  readonly lastSnapshotSlot: Micros | undefined;
+  /** 記下這一個時段刷新過了（存進帳）。 */
+  markSnapshotSlot(slot: Micros | undefined): Promise<void>;
+  stop(): void;
+}
+
+export interface SchedulerOptions {
+  source: string;
+  limits?: Partial<SchedulerLimits>;
+  systemNow: () => Micros;
+  timers?: Timers;
+  tradingDay: TradingDay;
+  usage: () => Promise<AdapterResult<SourceUsage>>;
+  halts: HaltStore;
+  /** 帳存在哪裡；不給的話只放在記憶體（測試用）。 */
+  ledger?: LedgerStore;
+  log?: Logger | undefined;
+}
+
+interface Waiting {
+  request: QueryRequest<unknown>;
+  resolve: (outcome: QueryOutcome<unknown>) => void;
+}
+
+export function createScheduler(options: SchedulerOptions): Scheduler {
+  const limits = { ...DEFAULT_LIMITS, ...options.limits };
+  const timers = options.timers ?? realTimers;
+  const ledgerStore = options.ledger ?? memoryLedger();
+  const windowMicros = limits.windowSeconds * 1_000_000;
+  let tradingDay = options.tradingDay;
+  let halted: HaltState | undefined;
+  const fresh = (day: TradingDay): LedgerRecord => ({ source: options.source, tradingDay: day, bytes: 0, history: 0, sent: 0, backfills: {}, recent: [] });
+  let ledger = fresh(tradingDay);
+  const queue: Waiting[] = [];
+  const inflight = new Map<string, Promise<QueryOutcome<unknown>>>();
+  let usage: SourceUsage | undefined;
+  /** 上一次讀用量的時間（系統時鐘）；讀不到時隔一段時間再讀。 */
+  let usageReadAt = -Infinity;
+  let usageReading: Promise<void> | undefined;
+  /** 已經送出、還沒回來的查詢估計的流量（來源回報的已用裡還沒有）。 */
+  let reserved = 0;
+  let timer: unknown;
+  let stopped = false;
+
+  const limitBytes = () => usage?.limitBytes ?? limits.fallbackLimitBytes;
+  const budgetBytes = () => Math.floor(limitBytes() * limits.dailyBytesFraction);
+  /** 已用：來源回報的（加上還在路上的）與自己記的，取大的。 */
+  const usedBytes = () => Math.max((usage?.bytes ?? 0) + reserved, ledger.bytes);
+
+  const readUsage = () => {
+    usageReading ??= new Promise<void>((resolve) => {
+      usageReadAt = options.systemNow();
+      let done = false;
+      const finish = () => { if (done) return false; done = true; timers.clearTimeout(handle); resolve(); return true; };
+      const handle = timers.setTimeout(() => {
+        if (finish()) options.log?.warn('scheduler.usage-timeout', { source: options.source });
+      }, limits.queryTimeoutMs);
+      options.usage().then((result) => {
+        if (done) return;
+        if (result.ok) usage = result.value;
+        else options.log?.warn('scheduler.usage-failed', { source: options.source, code: result.error.code });
+        finish();
+      }, (error: unknown) => {
+        if (done) return;
+        options.log?.warn('scheduler.usage-failed', { source: options.source, error });
+        finish();
+      });
+    }).finally(() => { usageReading = undefined; });
+    return usageReading;
+  };
+
+  /** 用量讀不到、上一次讀已經隔了 usageRetryMs 以上。 */
+  const usageDue = () => !usage && !usageReading && options.systemNow() - usageReadAt >= limits.usageRetryMs * 1000;
+
+  const saveLedger = () => ledgerStore.save(structuredClone(ledger));
+
+  const halt = async (reason: HaltState['reason']) => {
+    if (halted) return;
+    halted = { source: options.source, tradingDay, reason, haltedAt: options.systemNow() };
+    options.log?.warn('scheduler.halted', { source: options.source, tradingDay, reason });
+    try { await options.halts.save(halted); } catch (error) { options.log?.error('scheduler.halt-save-failed', error, { source: options.source }); }
+    // 排著的也不送了。
+    for (const waiting of queue.splice(0)) waiting.resolve({ ok: false, reason: 'halted' });
+  };
+
+  /** 每日的帳夠不夠（一天的次數、流量）；不夠的直接回，不排隊。 */
+  const dailyProblem = (request: QueryRequest<unknown>): QueryOutcome<unknown> | undefined => {
+    if (halted) return { ok: false, reason: 'halted' };
+    if (request.kind === 'history.bar' && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
+    if (request.intradayBackfill && (ledger.backfills[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
+    if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
+    return undefined;
+  };
+
+  const pruneWindow = () => {
+    const now = options.systemNow();
+    while (ledger.recent.length && ledger.recent[0]! <= now - windowMicros) ledger.recent.shift();
+  };
+
+  /** 真的送出去，等來源回；晚於逾時才回的，結果只拿來看要不要停掉。 */
+  const execute = async (request: QueryRequest<unknown>, stamp: Micros): Promise<QueryOutcome<unknown>> => {
+    try {
+      await saveLedger();
+    } catch (error) {
+      // 帳存不進去就不送：重開之後會少算這一次。
+      options.log?.error('scheduler.ledger-save-failed', error, { source: options.source });
+      reserved -= request.estimateBytes;
+      return { ok: false, reason: 'failed', code: 'ledger' };
+    }
+    // 短時間窗照真的送出的時間算（存帳的這段時間可能已經過了一點）。
+    const at = ledger.recent.indexOf(stamp);
+    if (at >= 0) { ledger.recent[at] = Math.max(stamp, options.systemNow()); ledger.recent.sort((a, b) => a - b); }
+    let result: AdapterResult<unknown>;
+    try {
+      result = await request.run();
+    } catch (error) {
+      options.log?.error('scheduler.query-threw', error, { source: options.source, kind: request.kind });
+      result = { ok: false, error: { code: 'disconnected', message: 'query threw' } };
+    } finally {
+      reserved -= request.estimateBytes;
+    }
+    void readUsage();
+    if (!result.ok) {
+      if (result.error.code === 'rateLimited') await halt('rateLimited');
+      return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code };
+    }
+    if (request.expectData && request.isEmpty(result.value)) {
+      await halt('empty');
+      return { ok: false, reason: 'halted', code: 'empty' };
+    }
+    return { ok: true, value: result.value };
+  };
+
+  const send = (request: QueryRequest<unknown>): Promise<QueryOutcome<unknown>> => {
+    // 帳先記（同步，下一個排著的就看得到），存好了才送。
+    const stamp = options.systemNow();
+    ledger.recent.push(stamp);
+    ledger.sent++;
+    ledger.bytes += request.estimateBytes;
+    if (request.kind === 'history.bar') ledger.history++;
+    if (request.intradayBackfill) ledger.backfills[request.intradayBackfill] = (ledger.backfills[request.intradayBackfill] ?? 0) + 1;
+    reserved += request.estimateBytes;
+    return new Promise((resolve) => {
+      let settled = false;
+      const handle = timers.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        options.log?.warn('scheduler.timeout', { source: options.source, kind: request.kind });
+        resolve({ ok: false, reason: 'failed', code: 'timeout' });
+      }, limits.queryTimeoutMs);
+      void execute(request, stamp).then((outcome) => {
+        timers.clearTimeout(handle);
+        if (settled) { options.log?.info('scheduler.late-result', { source: options.source, kind: request.kind, ok: outcome.ok }); return; }
+        settled = true;
+        resolve(outcome);
+      });
+    });
+  };
+
+  /** 照順序送排著的：短時間窗滿了就等到最早那一次滑出去。 */
+  const pump = () => {
+    if (stopped) return;
+    if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
+    // 用量讀不到（照最低一級算）：隔一段時間再讀一次。
+    if (usageDue()) void readUsage();
+    while (queue.length) {
+      pruneWindow();
+      const head = queue[0]!;
+      const problem = dailyProblem(head.request);
+      if (problem) { queue.shift(); head.resolve(problem); continue; }
+      if (ledger.recent.length >= limits.windowCount) {
+        const wait = Math.max(1, Math.ceil((ledger.recent[0]! + windowMicros - options.systemNow()) / 1000));
+        timer = timers.setTimeout(() => { timer = undefined; pump(); }, wait);
+        return;
+      }
+      queue.shift();
+      void send(head.request).then(head.resolve, (error: unknown) => {
+        options.log?.error('scheduler.send-failed', error, { source: options.source });
+        head.resolve({ ok: false, reason: 'failed' });
+      });
+    }
+  };
+
+  return {
+    async start() {
+      const saved = await options.halts.load();
+      if (saved && saved.source === options.source && saved.tradingDay >= tradingDay) halted = saved;
+      else if (saved) await options.halts.clear();
+      const book = await ledgerStore.load();
+      // 同一個交易日的帳接著算（重開之前送過的照樣算）；前一天的不算。
+      if (book && book.source === options.source && book.tradingDay === tradingDay) ledger = book;
+      await readUsage();
+    },
+
+    request<T>(request: QueryRequest<T>): Promise<QueryOutcome<T>> {
+      // 停掉之後進來的不排隊（不會再有人送它），直接回失敗：等它的人（例如關機時還在刷新的快照）才結束得了。
+      if (stopped) return Promise.resolve({ ok: false, reason: 'failed', code: 'stopped' });
+      const same = inflight.get(request.key);
+      if (same) return same as Promise<QueryOutcome<T>>;
+      const generic = request as unknown as QueryRequest<unknown>;
+      const promise = (async (): Promise<QueryOutcome<unknown>> => {
+        let problem = dailyProblem(generic);
+        if (usageDue()) {
+          // 用量讀不到、又隔夠久了：再讀一次。照保守的預算會被拒絕的，等讀完再判斷（不然預算用完之後一直拒絕、也一直不會再讀）；
+          // 其餘的不等（讀用量卡住時，查詢不跟著慢）。
+          if (problem && !problem.ok && problem.code === 'dailyBytes') {
+            await readUsage();
+            if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
+            problem = dailyProblem(generic);
+          } else {
+            void readUsage();
+          }
+        }
+        if (problem) return problem;
+        // 沒有等用量時，到這裡都是同步的：排隊的順序和呼叫的順序一樣。
+        return new Promise<QueryOutcome<unknown>>((resolve) => { queue.push({ request: generic, resolve }); pump(); });
+      })();
+      const tracked = promise.finally(() => inflight.delete(request.key));
+      inflight.set(request.key, tracked);
+      return tracked as Promise<QueryOutcome<T>>;
+    },
+
+    async newTradingDay(day) {
+      if (day <= tradingDay) return;
+      tradingDay = day;
+      ledger = { ...fresh(day), recent: ledger.recent };
+      if (halted && halted.tradingDay < day) {
+        options.log?.info('scheduler.resumed', { source: options.source, tradingDay: day });
+        halted = undefined;
+        await options.halts.clear();
+      }
+      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+      // 來源每個交易日早上重新計算流量：重新讀一次。前一天還在讀的那一次（查完在背景讀的）先等它結束（最多到逾時），
+      // 它回來的是前一天的用量，不當成新的一天的。
+      if (usageReading) await usageReading;
+      usage = undefined;
+      await readUsage();
+    },
+
+    status: () => ({
+      halted, tradingDay, historyToday: ledger.history, sentToday: ledger.sent, queued: queue.length,
+      usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
+    }),
+    get halted() { return halted !== undefined; },
+    get lastSnapshotSlot() { return ledger.snapshotSlot; },
+    async markSnapshotSlot(slot) {
+      ledger.snapshotSlot = slot;
+      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+    },
+    /** 停掉：排著的與之後進來的都回失敗（code 是 stopped）；已經送出去的照樣等來源回（最多到逾時）。 */
+    stop() {
+      stopped = true;
+      if (timer !== undefined) timers.clearTimeout(timer);
+      for (const waiting of queue.splice(0)) waiting.resolve({ ok: false, reason: 'failed', code: 'stopped' });
+    },
+  };
+}

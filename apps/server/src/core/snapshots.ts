@@ -1,0 +1,286 @@
+// 全市場快照（docs/tasks/skeleton.md 3a 第 4 點、草案 2.6）。
+// - 伺服器在記憶體裡放整個市場的快照；有即時訂閱的那幾檔用逐筆更新成交價、高低與量，用五檔更新最佳一檔。
+// - 全市場的那一份照官方的提醒少量查（〈永豐的使用限制〉）：開盤前、開盤後各一次，盤中最多 💡 每 30 分鐘一次，收盤後一次；
+//   每次照 500 檔一批，都經過查詢的排程（預算算出來更少就照預算）。刷新之後送一則「快照有新版」。
+// - 每一檔帶資料時間（ts）。成交與五檔各自記著手上那幾欄的時間（即時收到的，或採用的那一份刷新的時間），各比各的：
+//   五檔比成交早到、時間比較晚時，之後到的成交照樣算進去；刷新回來的比手上的成交舊，成交價用手上的（晚到的快照不會把
+//   即時的價格蓋回舊的），比手上的五檔舊，最佳買賣價用手上的；兩樣都比手上的新就整份用刷新回來的。有一樣用手上的時，
+//   開盤價用刷新回來的、最高最低取兩邊的極值、量與成交值取大的（重開之後才開始收的那一檔，之前的高低與量在刷新回來的那一份裡）。
+//   快照的 ts 是兩者裡晚的。採用了刷新回來的成交，比那一份舊的即時成交（已經算在裡面了）晚到也不用。
+// - 不為了切換去查單一檔的快照（永豐的文件提醒盤中不要反覆用快照當即時行情）：切到沒有即時訂閱的那一檔，先用這裡的。
+// - 每一檔的快照推給裝置 💡 每秒最多 4 次：有變的先記著，flush() 時才送（核心每 250 毫秒呼叫一次）。
+// - 每個時段最多刷新一次：排好的時段到了就刷新；啟動時刷新一次，算在剛過去的那個時段（還沒到 08:45 的算在當天的開頭）。
+//   刷新過哪個時段存在查詢的帳上（送出之前就記），伺服器重開（例如服務一直重啟）也不會同一個時段再查一次；那時先用 market.sqlite 裡
+//   最後一次刷新回來的那一份（每次刷新後存）。所以查成功的那天最多 12 次（啟動那一次加上 11 個時段），重開幾次都一樣；
+//   查失敗的時段每重開一次會再查一次（帳退回去了，見下一點），有預算擋著。
+// - 查到一半沒查完（來源回失敗、逾時、預算不夠、正常關機）：帳退回上一個時段，重開時同一個時段再查；這一次執行裡不馬上重查
+//   （等下一個時段）。被強制結束時退不回去，那個時段算查過了（服務一直重啟也不會一直重查）。
+//   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45 各再試一次（拿到了就不用），不然要等到隔天開盤前。
+// - 收盤後那一份（收盤後的時段或備用的時段）整份查完時告訴核心（onClosing）：核心用它寫當天的日 K（3a 第 3 點）。
+//   沒查完的那一次不算（一部分是收盤後的、一部分還是盤中的，合不出整天）。
+import { localToMicros } from '@istock/sdk';
+import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
+import type { QueryOutcome, Scheduler } from './scheduler.ts';
+import type { Logger } from './log.ts';
+
+/** 一批最多幾檔（〈永豐的使用限制〉：一次最多 500 檔）。 */
+export const SNAPSHOT_BATCH = 500;
+/** 估計一檔快照的流量（位元組）；真的用量看來源回報的。 */
+const BYTES_PER_SNAPSHOT = 300;
+/**
+ * 一個交易日裡排好的刷新時間（台北時間）：💡 08:45 開盤前、09:05 開盤後、09:35 起每 30 分鐘到 13:05、13:45 收盤後。
+ * 一天 11 次；預算不夠的那一次跳過。
+ */
+export function refreshSlots(venue: Venue, day: TradingDay): Micros[] {
+  const at = (h: number, m: number) => localToMicros(venue, day, h, m);
+  const slots = [at(8, 45), at(9, 5)];
+  for (let minute = 9 * 60 + 35; minute <= 13 * 60 + 5; minute += 30) slots.push(at(Math.floor(minute / 60), minute % 60));
+  slots.push(at(13, 45));
+  return slots;
+}
+
+/** 收盤後那一份（13:45）沒拿到時才用的時段：💡 14:15、14:45。 */
+export function backupSlots(venue: Venue, day: TradingDay): Micros[] {
+  return [localToMicros(venue, day, 14, 15), localToMicros(venue, day, 14, 45)];
+}
+
+export interface SnapshotStoreOptions {
+  source: string;
+  venue: Venue;
+  adapter: Pick<Adapter, 'snapshots'>;
+  scheduler: Scheduler;
+  /** 有變的那一檔送進匯流排。 */
+  publish(snapshot: Snapshot): void;
+  /** 全市場的那一份有新版。 */
+  onVersion(version: number): void;
+  /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
+  persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
+  /** 收盤後那一份（收盤後的時段或備用的時段）整份查完了：手上的就是這一天收盤的價量。 */
+  onClosing?(tradingDay: TradingDay): void;
+  log?: Logger | undefined;
+}
+
+export interface SnapshotStore {
+  /** 換到這個交易日：清掉前一天的，記下每一檔的參考價。 */
+  reset(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
+  /** 全部商品的代號（刷新時照這個分批）。 */
+  setInstruments(instruments: readonly InstrumentId[]): void;
+  /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
+  restore(snapshots: readonly Snapshot[]): void;
+  applyTrade(trade: Trade): void;
+  applyBook(book: Book): void;
+  /** 把有變的送出去（每檔每秒最多 4 次由呼叫的時機決定）。 */
+  flush(): void;
+  /** 行情時鐘走到 now：排好的刷新時間到了就刷新一次（同時只跑一次）。 */
+  tick(now: Micros): void;
+  /** 啟動時刷新整個市場一次，算在 now 所在的時段裡（那個時段已經刷新過就不查）。回傳刷新了幾檔；預算不夠、停掉或不查時是 0。 */
+  refresh(now: Micros): Promise<number>;
+  get(instrument: InstrumentId): Snapshot | undefined;
+  all(): Snapshot[];
+  readonly version: number;
+  readonly refreshCount: number;
+  /** 正在刷新的那一次（測試等它）。 */
+  idle(): Promise<void>;
+}
+
+export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStore {
+  const snapshots = new Map<InstrumentId, Snapshot>();
+  /** 每一檔手上的成交、五檔那幾欄的時間：即時收到的，或採用的那一份刷新的時間（快照只有一個 ts）。 */
+  const tradeTs = new Map<InstrumentId, Micros>();
+  const bookTs = new Map<InstrumentId, Micros>();
+  const references = new Map<InstrumentId, number>();
+  const dirty = new Set<InstrumentId>();
+  let instruments: InstrumentId[] = [];
+  let tradingDay: TradingDay | undefined;
+  let version = 0;
+  let refreshCount = 0;
+  let doneSlot = -Infinity;
+  let running: Promise<number> | undefined;
+
+  /** 這一天的時段：收盤後那一份還沒拿到（帳上還沒記到收盤後的時段）時，加上備用的時段。 */
+  const slots = (): Micros[] => {
+    const list = refreshSlots(options.venue, tradingDay!);
+    const closing = list.at(-1)!;
+    return (options.scheduler.lastSnapshotSlot ?? -Infinity) >= closing ? list : [...list, ...backupSlots(options.venue, tradingDay!)];
+  };
+  /** now 所在的時段：時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
+  const slotOf = (now: Micros): Micros => {
+    let slot = localToMicros(options.venue, tradingDay!, 0, 0);
+    for (const s of slots()) if (s <= now) slot = s;
+    return slot;
+  };
+  /** 這個時段刷新過了（這一次執行的，或存在帳上的：重開之前的）。 */
+  const slotDone = (slot: Micros) => slot <= Math.max(doneSlot, options.scheduler.lastSnapshotSlot ?? -Infinity);
+
+  const BOOK_FIELDS = ['bidPrice', 'bidSize', 'askPrice', 'askSize'] as const;
+
+  /** 刷新回來的一檔和手上的合起來：成交與五檔各比各的時間（見檔頭）。 */
+  const combine = (current: Snapshot | undefined, incoming: Snapshot): Snapshot => {
+    const id = incoming.instrument;
+    const keepTrade = current !== undefined && current.last !== undefined && (tradeTs.get(id) ?? -Infinity) > incoming.ts;
+    const keepBook = current !== undefined && (bookTs.get(id) ?? -Infinity) > incoming.ts;
+    if (!keepTrade) tradeTs.set(id, incoming.ts);
+    if (!keepBook) bookTs.set(id, incoming.ts);
+    if (!current || (!keepTrade && !keepBook)) return incoming;
+    const next: Snapshot = { ...incoming, source: 'core', ts: Math.max(current.ts, incoming.ts) };
+    const open = incoming.open ?? current.open;
+    if (open !== undefined) next.open = open;
+    const high = Math.max(current.high ?? -Infinity, incoming.high ?? -Infinity);
+    if (Number.isFinite(high)) next.high = high;
+    const low = Math.min(current.low ?? Infinity, incoming.low ?? Infinity);
+    if (Number.isFinite(low)) next.low = low;
+    next.volume = Math.max(current.volume, incoming.volume);
+    if (incoming.turnover !== undefined || current.turnover !== undefined) next.turnover = Math.max(current.turnover ?? 0, incoming.turnover ?? 0);
+    if (keepTrade) next.last = current.last!;
+    if (keepBook) {
+      for (const field of BOOK_FIELDS) {
+        const value = current[field];
+        if (value === undefined) delete next[field]; else next[field] = value;
+      }
+    }
+    return next;
+  };
+
+  /** 還沒有快照的那一檔，用參考價開一份。 */
+  const base = (instrument: InstrumentId, ts: Micros): Snapshot | undefined => {
+    const existing = snapshots.get(instrument);
+    if (existing) return existing;
+    const referencePrice = references.get(instrument);
+    if (referencePrice === undefined || tradingDay === undefined) return undefined;
+    return { type: 'snapshot', v: 0, instrument, source: 'core', ts, tradingDay, referencePrice, volume: 0 };
+  };
+
+  const set = (snapshot: Snapshot) => {
+    snapshots.set(snapshot.instrument, snapshot);
+    dirty.add(snapshot.instrument);
+  };
+
+  const refresh = (slot: Micros): Promise<number> => {
+    if (running) return running;
+    doneSlot = Math.max(doneSlot, slot);
+    running = (async () => {
+      // 先記下這個時段（存進帳）再查：查到一半被強制結束，重開也算刷新過。
+      const previous = options.scheduler.lastSnapshotSlot;
+      await options.scheduler.markSnapshotSlot(slot);
+      const list = instruments.length ? instruments : [...snapshots.keys()];
+      let count = 0;
+      let failed = false;
+      for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
+        const batch = list.slice(i, i + SNAPSHOT_BATCH);
+        const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
+          kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: true,
+          isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
+        });
+        if (!outcome.ok) {
+          options.log?.warn('snapshots.refresh-skipped', { reason: outcome.reason, code: outcome.code, done: count });
+          // 沒查完：帳退回上一個時段（重開時再查；收盤後那一份還有備用的時段）。
+          failed = true;
+          break;
+        }
+        for (const incoming of outcome.value) {
+          if (incoming.tradingDay !== tradingDay) continue;
+          snapshots.set(incoming.instrument, combine(snapshots.get(incoming.instrument), incoming));
+          count++;
+        }
+      }
+      if (failed && options.scheduler.lastSnapshotSlot === slot) await options.scheduler.markSnapshotSlot(previous);
+      if (count) {
+        version++;
+        refreshCount++;
+        options.onVersion(version);
+        const day = tradingDay;
+        if (day !== undefined && options.persist) {
+          await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
+        }
+        // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
+        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) options.onClosing?.(day);
+      }
+      return count;
+    })().finally(() => { running = undefined; });
+    return running;
+  };
+
+  return {
+    reset(day, days) {
+      tradingDay = day;
+      snapshots.clear();
+      tradeTs.clear();
+      bookTs.clear();
+      dirty.clear();
+      references.clear();
+      doneSlot = -Infinity;
+      for (const d of days) if (d.tradingDay === day) references.set(d.instrument, d.referencePrice);
+    },
+    setInstruments(list) {
+      instruments = [...list];
+    },
+    restore(list) {
+      for (const snapshot of list) {
+        if (snapshot.tradingDay !== tradingDay || snapshots.has(snapshot.instrument)) continue;
+        snapshots.set(snapshot.instrument, snapshot);
+        // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
+        tradeTs.set(snapshot.instrument, snapshot.ts);
+        bookTs.set(snapshot.instrument, snapshot.ts);
+      }
+    },
+    applyTrade(trade) {
+      if (trade.trial || (trade.session ?? 'regular') !== 'regular') return;
+      const current = base(trade.instrument, trade.ts);
+      if (!current || trade.ts < (tradeTs.get(trade.instrument) ?? -Infinity)) return;
+      // 刷新回來的快照比這一筆新：這一筆已經算在裡面了。
+      if (current.source !== 'core' && trade.ts < current.ts) return;
+      tradeTs.set(trade.instrument, trade.ts);
+      const next: Snapshot = {
+        ...current, source: 'core', ts: Math.max(current.ts, trade.ts), last: trade.price,
+        open: current.open ?? trade.price,
+        high: Math.max(current.high ?? trade.price, trade.price),
+        low: Math.min(current.low ?? trade.price, trade.price),
+        volume: trade.cumVolume ?? current.volume + trade.size,
+      };
+      if (trade.cumTurnover !== undefined) next.turnover = trade.cumTurnover;
+      set(next);
+    },
+    applyBook(book) {
+      if (book.trial || (book.session ?? 'regular') !== 'regular') return;
+      const current = base(book.instrument, book.ts);
+      if (!current || book.ts < (bookTs.get(book.instrument) ?? -Infinity)) return;
+      if (current.source !== 'core' && book.ts < current.ts) return;
+      bookTs.set(book.instrument, book.ts);
+      const next: Snapshot = { ...current, source: 'core', ts: Math.max(current.ts, book.ts) };
+      delete next.bidPrice; delete next.bidSize; delete next.askPrice; delete next.askSize;
+      const bid = book.bids[0];
+      const ask = book.asks[0];
+      if (bid?.price !== undefined) { next.bidPrice = bid.price; next.bidSize = bid.size; }
+      if (ask?.price !== undefined) { next.askPrice = ask.price; next.askSize = ask.size; }
+      set(next);
+    },
+    flush() {
+      for (const instrument of dirty) {
+        const snapshot = snapshots.get(instrument);
+        if (snapshot) options.publish(snapshot);
+      }
+      dirty.clear();
+    },
+    tick(now) {
+      if (tradingDay === undefined || running) return;
+      let due: Micros | undefined;
+      for (const slot of slots()) if (slot <= now) due = slot;
+      if (due !== undefined && !slotDone(due)) void refresh(due);
+    },
+    refresh(now) {
+      if (tradingDay === undefined) return Promise.resolve(0);
+      const slot = slotOf(now);
+      if (slotDone(slot)) {
+        options.log?.info('snapshots.slot-done', { slot });
+        doneSlot = Math.max(doneSlot, slot);
+        return Promise.resolve(0);
+      }
+      return refresh(slot);
+    },
+    get: (instrument) => snapshots.get(instrument),
+    all: () => [...snapshots.values()],
+    get version() { return version; },
+    get refreshCount() { return refreshCount; },
+    async idle() { if (running) await running; },
+  };
+}

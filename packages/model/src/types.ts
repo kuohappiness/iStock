@@ -105,6 +105,11 @@ export interface Bar extends Common {
   turnover?: number;
   /** true 是已經收完的一根。 */
   final: boolean;
+  /**
+   * 只有後半段的成交（伺服器盤中才開始收、斷線後重連的那一分鐘，叫「交接分鐘」）：之後會被歷史 K 的那一根換掉
+   * （docs/tasks/skeleton.md 3a 第 3 點）。完整的不放這個欄位。
+   */
+  incomplete?: boolean;
   adjusted?: boolean;
   session?: Session;
 }

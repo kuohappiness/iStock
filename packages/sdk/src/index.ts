@@ -47,21 +47,28 @@ export interface SourceUsage {
   remainingBytes: number;
 }
 
+/**
+ * 轉接器（伺服器端）。向來源要東西的方法都是非同步的：真的來源要經過網路（永豐是本機的 shioaji 程式），
+ * 模擬行情也照這個形狀，核心才不必分兩種寫法；算得久的（模擬行情的全市場快照）在中間讓出主執行緒（docs/tasks/skeleton.md 第 3 段）。
+ */
 export interface Adapter {
   readonly source: string;
   /** 只開模擬行情時，伺服器用轉接器自己的時鐘；真的來源沒有這個欄位（伺服器用 live）。 */
   readonly clock?: MarketClock;
   start(): void;
   stop(): void;
-  /** 開始推送一檔的即時資料；推送的資料經 AdapterContext.emit 交給核心。 */
-  subscribe(instrument: InstrumentId, kind: LiveKind): AdapterResult<void>;
-  unsubscribe(instrument: InstrumentId, kind: LiveKind): void;
+  /**
+   * 開始推送一檔的即時資料；推送的資料經 AdapterContext.emit 交給核心。超過來源的額度時回 quotaExceeded。
+   * 回應之前就開始推、退訂之後又推幾筆都可以：核心只把「訂到了」之後、退訂之前收到的成交合成 K 棒。
+   */
+  subscribe(instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>>;
+  unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void>;
   /** 商品清單與當日資料（instrument.list）。 */
-  instruments(): AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>;
+  instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
   /** 快照：不給代號就是全市場（snapshot.market）。 */
-  snapshots(instruments?: readonly InstrumentId[]): AdapterResult<Snapshot[]>;
-  historyBars(request: HistoryBarRequest): AdapterResult<Bar[]>;
-  usage(): AdapterResult<SourceUsage>;
+  snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>>;
+  historyBars(request: HistoryBarRequest): Promise<AdapterResult<Bar[]>>;
+  usage(): Promise<AdapterResult<SourceUsage>>;
 }
 
 export interface AdapterContext {

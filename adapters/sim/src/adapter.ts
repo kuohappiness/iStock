@@ -5,8 +5,8 @@ import { addDays, daysBetween, isTradingDayText, localParts, localToMicros, MICR
 import type { Adapter, AdapterErrorCode, AdapterResult, Bar, HistoryBarRequest, InstrumentId, LiveKind, MarketClock, MarketData, MarketPhase, Micros, Snapshot, SourceStatus, SourceUsage, TradingDay } from '@istock/sdk';
 import { applyTrade, createMarket, dayBar, emptyState, toSnapshot } from './market.ts';
 import type { Market, SimConfig, SimEvent, SnapshotState } from './market.ts';
-import { FIRST_DAY, isSimTradingDay } from './universe.ts';
-import type { SimInstrument } from './universe.ts';
+import { FIRST_DAY } from './universe.ts';
+import type { SimCalendar, SimInstrument } from './universe.ts';
 
 export interface SimAdapterConfig extends SimConfig {
   /** 模擬的訂閱上限（成交、五檔各算一個）。 */
@@ -15,6 +15,12 @@ export interface SimAdapterConfig extends SimConfig {
   disconnect?: { at: string; seconds: number };
   snapshotResult?: 'ok' | 'rateLimited' | 'empty';
   historyResult?: 'ok' | 'rateLimited' | 'empty';
+  /**
+   * 模擬永豐的使用限制（docs/tasks/skeleton.md〈永豐的使用限制〉），測試設小一點看查詢的排程守不守得住：
+   * 快照與歷史 K 合計 windowSeconds 秒裡超過 windowCount 次、K 線歷史一天超過 historyPerDay 次，回「超過限制」；
+   * 一天的流量超過 limitBytes，查詢回空的結果。不設就是永豐的數字（流量 500 MB、次數不限）。短時間窗用系統時鐘。
+   */
+  limits?: { windowCount?: number; windowSeconds?: number; historyPerDay?: number; limitBytes?: number };
 }
 
 export const DEFAULT_CONFIG: SimAdapterConfig = { seed: 1, instruments: 2000, scenario: 'normal', subscriptionLimit: 20 };
@@ -42,10 +48,14 @@ interface Subscription {
   skipThrough: Micros;
 }
 
+/** 算全市場快照時，每算這麼久（毫秒）就讓出主執行緒一次：伺服器的事件迴圈延遲才不會跟著拉長（backlog 的技術債）。 */
+const YIELD_EVERY_MS = 8;
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** 某個時間點市場的階段（模擬行情一律照上市股票的時間）。 */
-function phaseAt(ts: Micros): MarketPhase {
+function phaseAt(calendar: SimCalendar, ts: Micros): MarketPhase {
   const { day, microsOfDay } = localParts(ts, 'SIM');
-  if (!isSimTradingDay(day)) return 'closed';
+  if (!calendar.isTradingDay(day)) return 'closed';
   const minute = Math.floor(microsOfDay / (60 * MICROS_PER_SECOND));
   if (minute < 8 * 60) return 'closed';
   if (minute < 8 * 60 + 30) return 'preopen';
@@ -55,13 +65,38 @@ function phaseAt(ts: Micros): MarketPhase {
   return 'closed';
 }
 
-export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void }): SimAdapter {
+export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void; systemNow?: () => number }): SimAdapter {
   const { config, clock, emit } = options;
   const market = createMarket(config);
+  const calendar = market.calendar;
   const subscriptions = new Map<InstrumentId, Subscription>();
   const snapshotCache = new Map<InstrumentId, { day: TradingDay; iterator: Generator<SimEvent>; next: SimEvent | undefined; state: SnapshotState }>();
   let lastNow = -Infinity;
   let bytes = 0;
+  /** 流量和 K 線歷史的次數照交易日算：來源每天早上 08:00 重新計算（〈永豐的使用限制〉）。 */
+  let countedDay: TradingDay | undefined;
+  let historyCount = 0;
+  const queries: number[] = [];
+  const systemNow = options.systemNow ?? Date.now;
+  const limitBytes = config.limits?.limitBytes ?? LIMIT_BYTES;
+  const rollCounters = () => {
+    const day = localParts(clock.now() - 8 * 3600 * MICROS_PER_SECOND, 'SIM').day;
+    if (day !== countedDay) { countedDay = day; bytes = 0; historyCount = 0; }
+  };
+  /** 快照與歷史 K 每查一次記一筆；超過限制回錯誤、流量用完回 'empty'。 */
+  const admit = (kind: 'snapshot' | 'history'): 'ok' | 'rateLimited' | 'empty' => {
+    rollCounters();
+    const limits = config.limits;
+    const now = systemNow();
+    const window = (limits?.windowSeconds ?? 10) * 1000;
+    while (queries.length && queries[0]! <= now - window) queries.shift();
+    queries.push(now);
+    if (kind === 'history') historyCount++;
+    if (limits?.windowCount !== undefined && queries.length > limits.windowCount) return 'rateLimited';
+    if (kind === 'history' && limits?.historyPerDay !== undefined && historyCount > limits.historyPerDay) return 'rateLimited';
+    if (bytes >= limitBytes) return 'empty';
+    return 'ok';
+  };
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const disconnectWindow = (day: TradingDay): [Micros, Micros] | undefined => {
@@ -82,7 +117,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   };
   const subscriptionCount = () => [...subscriptions.values()].reduce((n, s) => n + s.kinds.size, 0);
   const status = (ts: Micros): SourceStatus => ({
-    type: 'sourceStatus', v: 0, source: 'sim', ts, venue: 'SIM', state: stateAt(ts), phase: phaseAt(ts),
+    type: 'sourceStatus', v: 0, source: 'sim', ts, venue: 'SIM', state: stateAt(ts), phase: phaseAt(calendar, ts),
     usage: { subscriptions: subscriptionCount() },
   });
 
@@ -104,7 +139,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   function ensureDay(sub: Subscription, day: TradingDay) {
     if (sub.day === day) return;
     sub.day = day;
-    sub.iterator = isSimTradingDay(day) ? market.dayEvents(sub.instrument, day) : undefined;
+    sub.iterator = calendar.isTradingDay(day) ? market.dayEvents(sub.instrument, day) : undefined;
     sub.next = sub.iterator?.next().value ?? undefined;
     while (sub.next && sub.next.ts <= sub.skipThrough) sub.next = sub.iterator!.next().value ?? undefined;
   }
@@ -138,9 +173,9 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   function snapshotOf(inst: SimInstrument, now: Micros): Snapshot | undefined {
     let day = localParts(now, 'SIM').day;
     let until = now;
-    if (!isSimTradingDay(day) || day < FIRST_DAY) {
+    if (!calendar.isTradingDay(day) || day < FIRST_DAY) {
       // 非交易日：上一個交易日收盤後的快照。
-      do day = addDays(day, -1); while (!isSimTradingDay(day) && day >= FIRST_DAY);
+      do day = addDays(day, -1); while (!calendar.isTradingDay(day) && day >= FIRST_DAY);
       if (day < FIRST_DAY) return undefined;
       until = localToMicros('SIM', day, 23, 59, 59);
     }
@@ -158,13 +193,15 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
   }
 
   const counted = <T>(value: T): AdapterResult<T> => {
+    rollCounters();
     bytes += JSON.stringify(value).length;
     return { ok: true, value };
   };
 
   function historyBars(request: HistoryBarRequest): AdapterResult<Bar[]> {
-    if (config.historyResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
-    if (config.historyResult === 'empty') return { ok: true, value: [] };
+    const admitted = admit('history');
+    if (config.historyResult === 'rateLimited' || admitted === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+    if (config.historyResult === 'empty' || admitted === 'empty') return { ok: true, value: [] };
     const inst = market.find(request.instrument);
     if (!inst) return err('unknownInstrument', `沒有這檔：${request.instrument}`);
     if (request.interval !== '1m' && request.interval !== '1d') return err('notSupported', `模擬行情的歷史 K 只有 1m 與 1d：${request.interval}`);
@@ -174,7 +211,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
     const today = localParts(now, 'SIM').day;
     const bars: Bar[] = [];
     for (let day = request.start < FIRST_DAY ? FIRST_DAY : request.start; day <= request.end && day <= today; day = addDays(day, 1)) {
-      if (!isSimTradingDay(day)) continue;
+      if (!calendar.isTradingDay(day)) continue;
       if (request.interval === '1m') {
         for (const bar of market.minuteBars(inst, day)) if (day < today || (bar.ts <= now && bar.start + 60 * MICROS_PER_SECOND <= now)) bars.push({ ...bar, source: 'sim' });
       } else if (day < today || now >= market.closeAt(market.plan(inst, day))) {
@@ -199,7 +236,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       if (timer) clearInterval(timer);
       timer = undefined;
     },
-    subscribe(instrument, kind) {
+    async subscribe(instrument, kind) {
       const inst = market.find(instrument);
       if (!inst) return err('unknownInstrument', `沒有這檔：${instrument}`);
       const sub = subscriptions.get(instrument);
@@ -210,21 +247,20 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       else subscriptions.set(instrument, { instrument: inst, kinds: new Set([kind]), skipThrough: Math.max(now, lastNow), day: undefined, iterator: undefined, next: undefined });
       return { ok: true, value: undefined };
     },
-    unsubscribe(instrument, kind) {
+    async unsubscribe(instrument, kind) {
       const sub = subscriptions.get(instrument);
       if (!sub) return;
       sub.kinds.delete(kind);
       if (!sub.kinds.size) subscriptions.delete(instrument);
     },
-    instruments() {
+    async instruments() {
       const now = clock.now();
-      let day = localParts(now, 'SIM').day;
-      while (!isSimTradingDay(day)) day = addDays(day, 1);
-      return counted(market.instrumentRecords(day, now));
+      return counted(market.instrumentRecords(calendar.onOrAfter(localParts(now, 'SIM').day), now));
     },
-    snapshots(ids) {
-      if (config.snapshotResult === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
-      if (config.snapshotResult === 'empty') return { ok: true, value: [] };
+    async snapshots(ids) {
+      const admitted = admit('snapshot');
+      if (config.snapshotResult === 'rateLimited' || admitted === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
+      if (config.snapshotResult === 'empty' || admitted === 'empty') return { ok: true, value: [] };
       const now = clock.now();
       const list: SimInstrument[] = [];
       for (const id of ids ?? market.instruments.map((i) => i.id)) {
@@ -232,11 +268,22 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
         if (!inst) return err('unknownInstrument', `沒有這檔：${id}`);
         list.push(inst);
       }
-      return counted(list.map((inst) => snapshotOf(inst, now)).filter((s): s is Snapshot => s !== undefined));
+      // 第一次算一檔要把它當天的逐筆從頭跑一次（2,000 檔約 5 秒），所以每算一小段就讓出主執行緒。
+      const out: Snapshot[] = [];
+      let since = performance.now();
+      for (const inst of list) {
+        const snapshot = snapshotOf(inst, now);
+        if (snapshot) out.push(snapshot);
+        if (performance.now() - since >= YIELD_EVERY_MS) { await yieldToEventLoop(); since = performance.now(); }
+      }
+      return counted(out);
     },
-    historyBars,
-    usage(): AdapterResult<SourceUsage> {
-      return { ok: true, value: { connections: 1, bytes, limitBytes: LIMIT_BYTES, remainingBytes: Math.max(0, LIMIT_BYTES - bytes) } };
+    async historyBars(request) {
+      return historyBars(request);
+    },
+    async usage(): Promise<AdapterResult<SourceUsage>> {
+      rollCounters();
+      return { ok: true, value: { connections: 1, bytes, limitBytes, remainingBytes: Math.max(0, limitBytes - bytes) } };
     },
   };
 }

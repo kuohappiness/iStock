@@ -49,11 +49,11 @@ export async function selfCheck(): Promise<CheckResult[]> {
     return result.manifest.id;
   });
 
-  await run('模擬行情產生資料、組 1 分 K', () => {
+  await run('模擬行情產生資料、組 1 分 K', async () => {
     const clock = sim.createClock({ kind: 'manual', day: '2026-12-01' }) as sim.ManualClock;
     const out: MarketData[] = [];
     const adapter = sim.createSimAdapter({ config: { ...sim.DEFAULT_CONFIG, instruments: 50 }, clock, emit: (d) => out.push(d) });
-    for (const id of ['SIM:A001', 'SIM:A002']) if (!adapter.subscribe(id, 'trade').ok) throw new CheckFailed('訂閱失敗');
+    for (const id of ['SIM:A001', 'SIM:A002']) if (!(await adapter.subscribe(id, 'trade')).ok) throw new CheckFailed('訂閱失敗');
     clock.set(localTextToMicros('2026-12-01T09:05:00'));
     adapter.pump();
     const trades = out.filter((e): e is Trade => e.type === 'trade' && e.instrument === 'SIM:A001');
