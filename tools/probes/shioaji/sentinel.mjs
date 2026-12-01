@@ -120,18 +120,26 @@ const needles = [];
 for (const value of [sentinel.key, sentinel.secret, `${sentinel.key}:${sentinel.secret}`]) {
   needles.push(value, Buffer.from(value).toString('base64'), Buffer.from(value).toString('base64url'), encodeURIComponent(value));
 }
+// 片段：金鑰或密鑰裡任何連續 8 個字（程式可能只印前幾個字，例如拿來當連線的名稱）。
+const PART = 8;
+const parts = new Map();
+for (const [label, value] of [['key', sentinel.key], ['secret', sentinel.secret]]) {
+  for (let i = 0; i + PART <= value.length; i++) parts.set(value.slice(i, i + PART), `${label}@${i}`);
+}
+const hits = (hay, needle) => { let n = 0; let at = hay.indexOf(needle); while (at >= 0) { n++; at = hay.indexOf(needle, at + 1); } return n; };
 const count = (data) => {
   const text = data.toString('latin1');
   const wide = data.toString('utf16le');
-  let n = 0;
-  for (const needle of new Set(needles)) {
-    for (const hay of [text, wide]) { let at = hay.indexOf(needle); while (at >= 0) { n++; at = hay.indexOf(needle, at + 1); } }
-  }
-  return n;
+  let full = 0;
+  for (const needle of new Set(needles)) for (const hay of [text, wide]) full += hits(hay, needle);
+  const where = new Set();
+  for (const [needle, label] of parts) for (const hay of [text, wide]) if (hits(hay, needle) > 0) where.add(label);
+  return { full, parts: [...where].sort() };
 };
 const scanDir = (dir) => {
   let files = 0;
   let found = 0;
+  const partsSeen = new Set();
   let unreadable = 0;
   const walk = (d) => {
     let entries;
@@ -140,14 +148,14 @@ const scanDir = (dir) => {
       const path = join(d, entry.name);
       if (entry.isDirectory()) { walk(path); continue; }
       files++;
-      try { if (statSync(path).size < 200_000_000) found += count(readFileSync(path)); } catch { unreadable++; }
+      try { if (statSync(path).size < 200_000_000) { const c = count(readFileSync(path)); found += c.full; for (const p of c.parts) partsSeen.add(p); } } catch { unreadable++; }
     }
   };
   walk(dir);
-  return { files, found, unreadable };
+  return { files, found, parts: [...partsSeen].sort(), unreadable };
 };
-step('sentinel stdout', { found: count(Buffer.concat(stdout)) });
-step('sentinel stderr', { found: count(Buffer.concat(stderr)) });
+step('sentinel stdout', count(Buffer.concat(stdout)));
+step('sentinel stderr', count(Buffer.concat(stderr)));
 for (const name of ['logs', 'home', 'work', 'temp']) step(`sentinel ${name}`, scanDir(dirs[name]));
 step('env file in work dir', readdirSync(dirs.work).some((name) => name === '.env') ? 'yes' : 'no');
 
@@ -155,6 +163,7 @@ step('env file in work dir', readdirSync(dirs.work).some((name) => name === '.en
 const redact = (text) => {
   let outText = text;
   for (const needle of new Set(needles)) outText = outText.split(needle).join('<SENTINEL>');
+  for (const [needle, label] of parts) outText = outText.split(needle).join(`<PART ${label}>`);
   return outText.split(/\r?\n/).filter(Boolean).slice(-25).join('\n');
 };
 console.log(`--- stdout ---\n${redact(Buffer.concat(stdout).toString('utf8'))}`);
