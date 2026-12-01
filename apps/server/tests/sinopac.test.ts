@@ -179,3 +179,77 @@ test('6-3 盤中的回補每檔每天最多一次，都在預算之內', async (
   assert.ok(status.budgetBytes !== undefined && status.ledgerBytes <= status.budgetBytes, '在預算之內');
   assert.equal(status.historyToday, 1);
 });
+
+const until = async (check: () => boolean, rounds = 300) => { for (let i = 0; i < rounds && !check(); i++) await new Promise((r) => setTimeout(r, 10)); };
+
+test('6a 核心同一天重開、沒呼叫 instruments()：訂閱、快照、歷史照樣用（清單是空的就先讀一次，同時好幾個只讀一次）', async (t) => {
+  const { fake, adapter } = await setup(t);
+  const ids = fake.sim.market.instruments.slice(0, 3).map((i) => sinopacId(fake, i.id));
+  const [snaps, bars] = await Promise.all([
+    adapter.snapshots(ids),
+    adapter.historyBars({ instrument: ids[1]!, interval: '1m', start: DAY, end: DAY }),
+  ]);
+  assert.ok(snaps.ok && snaps.value.length === 3, '快照三檔');
+  assert.ok(bars.ok && bars.value.length > 0, '歷史 K');
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/data/contracts').length, 1, '清單只讀一次');
+  assert.deepEqual(await adapter.subscribe(ids[2]!, 'trade'), { ok: true, value: undefined });
+});
+
+test('6a 指定的商品一個都不認得：快照回錯誤，不回空的（空的會被當成流量用完）', async (t) => {
+  const { adapter } = await setup(t);
+  const result = await adapter.snapshots(['TWSE:00009999']);
+  assert.equal(result.ok, false);
+  assert.equal(!result.ok && result.error.code, 'unknownInstrument');
+});
+
+test('6a 清單讀不到：快照與訂閱回 disconnected，不回空的', async (t) => {
+  const { fake, adapter } = await setup(t);
+  fake.failNext('/api/v1/data/contracts', 500);
+  const result = await adapter.snapshots();
+  assert.equal(!result.ok && result.error.code, 'disconnected');
+});
+
+test('6a shioaji 重啟（SSE 斷、訂閱忘掉）：重新連上之後把訂著的重送，送完才告訴核心連上了，成交照樣收到', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00' });
+  const id = sinopacId(fake, fake.sim.market.instruments[2]!.id);
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  assert.deepEqual(await adapter.subscribe(id, 'trade'), { ok: true, value: undefined });
+  const other = sinopacId(fake, fake.sim.market.instruments[3]!.id);
+  assert.ok((await adapter.subscribe(other, 'book')).ok);
+  await adapter.unsubscribe(other, 'book');
+  fake.restart();
+  assert.equal(fake.subscribed.size, 0);
+  const before = received.filter((d) => d.type === 'sourceStatus' && d.state === 'connected').length;
+  await until(() => received.filter((d) => d.type === 'sourceStatus' && d.state === 'connected').length > before);
+  assert.deepEqual([...fake.subscribed], [`${id.split(':')[1]}|tick`], '重送訂著的，取消過的不送');
+  received.length = 0;
+  fake.advance(at('09:40:00'));
+  await until(() => received.some((d) => d.type === 'trade'));
+  assert.ok(received.some((d) => d.type === 'trade'), '重啟之後照樣收到成交');
+});
+
+test('6a 模式不對：不開 SSE、不說連上了', async (t) => {
+  const { fake, adapter, received } = await setup(t, { simulation: true, expectSimulation: false });
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus'));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/data').length, 0);
+  assert.ok(received.every((d) => d.type !== 'sourceStatus' || d.state === 'down'));
+});
+
+test('6a 金鑰：不用認證的 /health、/info 不帶；canSend() 是 false 時帶金鑰的請求不送', async (t) => {
+  const { fake, adapter } = await setup(t);
+  assert.ok((await adapter.instruments()).ok);
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth });
+  assert.ok((await client.get('/api/v1/health')).ok);
+  await adapter.subscribe(sinopacId(fake, fake.sim.market.instruments[0]!.id), 'trade');
+  for (const r of fake.requests) assert.equal(r.authorized, r.path !== '/api/v1/health' && r.path !== '/api/v1/info', r.path);
+  const gated = createShioajiClient({ port: fake.port, auth: () => fake.auth, canSend: () => false });
+  const count = fake.requests.length;
+  assert.equal((await gated.get('/api/v1/auth/usage')).ok, false);
+  const closed = await new Promise((resolve) => gated.stream('/api/v1/stream/data', () => {}, resolve));
+  assert.deepEqual(closed, { kind: 'network' });
+  assert.equal(fake.requests.length, count, '一個都沒送');
+  assert.ok((await gated.get('/api/v1/info')).ok, '不用認證的照送');
+});

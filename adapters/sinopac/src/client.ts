@@ -2,7 +2,8 @@
 // - 只呼叫允許清單（wire.ts 的 ALLOWED）裡的「方法加路徑」；清單外的在送出之前就拒絕（不送）。
 // - 認證是每個請求的標頭放「金鑰:密鑰」（〈平台事實〉）：請求的標頭一律不寫進 log，錯誤也不帶請求的內容與回應的內文
 //   （只帶狀態碼與路徑）。
-// - 只連 127.0.0.1。
+// - 只連 127.0.0.1。不用認證的 /api/v1/health、/api/v1/info 不帶金鑰（程式還沒起來時，佔住那個埠的別的程式拿不到）；
+//   帶金鑰的請求在 canSend() 是 false 時不送（第 8 段接上程序的狀態：不是 running 就不送）。不跟著轉址走。
 import { isAllowed } from './wire.ts';
 
 export type ClientError =
@@ -19,35 +20,42 @@ export interface ShioajiClientOptions {
   /** 「金鑰:密鑰」；只在請求的標頭裡。 */
   auth: () => string;
   timeoutMs?: number;
+  /** 帶金鑰的請求送不送（第 8 段接 `shioaji` 程序的狀態與「聽那個埠的是自己啟動的那一個」）；預設一律送。 */
+  canSend?: () => boolean;
   /** 測試換掉；預設是全域的 fetch。 */
   fetch?: typeof fetch;
 }
+
+/** 不用認證的路徑：不帶金鑰。 */
+const PUBLIC = new Set(['/api/v1/health', '/api/v1/info']);
 
 export interface SseEvent { event: string; data: string }
 
 export interface ShioajiClient {
   get<T>(path: string, query?: Record<string, string | number>): Promise<ClientResult<T>>;
   post<T>(path: string, body: unknown): Promise<ClientResult<T>>;
-  /** 打開 SSE：每個事件呼叫 onEvent；連線斷了呼叫 onClose。回傳關掉它的函式。 */
-  stream(path: string, onEvent: (event: SseEvent) => void, onClose: (error?: ClientError) => void): () => void;
+  /** 打開 SSE：連上（回應 200）時呼叫 onOpen，每個事件呼叫 onEvent；連線斷了呼叫 onClose。回傳關掉它的函式。 */
+  stream(path: string, onEvent: (event: SseEvent) => void, onClose: (error?: ClientError) => void, onOpen?: () => void): () => void;
 }
 
 export function createShioajiClient(options: ShioajiClientOptions): ShioajiClient {
   const base = `http://127.0.0.1:${options.port}`;
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 30_000;
-  const headers = (json: boolean): Record<string, string> => ({
-    Authorization: `Bearer ${options.auth()}`,
+  const canSend = options.canSend ?? (() => true);
+  const headers = (json: boolean, path: string): Record<string, string> => ({
+    ...(PUBLIC.has(path) ? {} : { Authorization: `Bearer ${options.auth()}` }),
     Accept: json ? 'application/json' : 'text/event-stream',
     ...(json ? { 'Content-Type': 'application/json' } : {}),
   });
 
   const call = async <T>(method: 'GET' | 'POST', path: string, url: string, body?: unknown): Promise<ClientResult<T>> => {
     if (!isAllowed(method, path)) return { ok: false, error: { kind: 'refused' } };
+    if (!PUBLIC.has(path) && !canSend()) return { ok: false, error: { kind: 'network' } };
     let response: Response;
     try {
       response = await doFetch(url, {
-        method, headers: headers(true), signal: AbortSignal.timeout(timeoutMs),
+        method, headers: headers(true, path), redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (error) {
@@ -72,20 +80,22 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     post(path, body) {
       return call('POST', path, `${base}${path}`, body);
     },
-    stream(path, onEvent, onClose) {
+    stream(path, onEvent, onClose, onOpen) {
       const controller = new AbortController();
       if (!isAllowed('GET', path)) { queueMicrotask(() => onClose({ kind: 'refused' })); return () => {}; }
+      if (!canSend()) { queueMicrotask(() => onClose({ kind: 'network' })); return () => {}; }
       let closed = false;
       const finish = (error?: ClientError) => { if (!closed) { closed = true; onClose(error); } };
       void (async () => {
         let response: Response;
         try {
-          response = await doFetch(`${base}${path}`, { method: 'GET', headers: headers(false), signal: controller.signal });
+          response = await doFetch(`${base}${path}`, { method: 'GET', headers: headers(false, path), redirect: 'error', signal: controller.signal });
         } catch {
           finish(controller.signal.aborted ? undefined : { kind: 'network' });
           return;
         }
         if (!response.ok || !response.body) { finish({ kind: 'http', status: response.status }); return; }
+        if (!closed) onOpen?.();
         const decoder = new TextDecoder();
         let buffer = '';
         let event = 'message';

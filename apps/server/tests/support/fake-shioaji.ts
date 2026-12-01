@@ -23,8 +23,8 @@ export interface FakeShioaji {
   auth: string;
   sim: SimAdapter;
   clock: ManualClock;
-  /** 收到的每個請求（方法與路徑）。 */
-  requests: { method: string; path: string }[];
+  /** 收到的每個請求（方法、路徑、有沒有帶認證的標頭）。 */
+  requests: { method: string; path: string; authorized: boolean }[];
   /** 不在允許清單裡的請求。 */
   violations: { method: string; path: string }[];
   /** 現在訂著的（代號|tick 或 bidask）。 */
@@ -43,6 +43,8 @@ export interface FakeShioaji {
   send(event: string, data: unknown): void;
   /** 斷掉所有 SSE 連線。 */
   dropStreams(): void;
+  /** 像程式重啟：斷掉 SSE、忘掉訂閱。 */
+  restart(): void;
   close(): Promise<void>;
 }
 
@@ -112,7 +114,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const method = req.method ?? 'GET';
     const path = url.pathname;
-    requests.push({ method, path });
+    requests.push({ method, path, authorized: req.headers.authorization !== undefined });
     if (!ALLOWED.some(([m, p]) => m === method && p === path)) { violations.push({ method, path }); json(res, 404, { code: 'NOT_FOUND' }); return; }
     if (path !== '/api/v1/health' && path !== '/api/v1/info' && req.headers.authorization !== `Bearer ${auth}`) { json(res, 401, { code: 'UNAUTHORIZED' }); return; }
     const failure = fails.get(path);
@@ -211,6 +213,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     advance(now) { clock.set(now); sim.pump(); },
     send,
     dropStreams() { for (const res of streams) res.destroy(); streams.clear(); },
+    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); },
     async close() {
       for (const res of streams) res.destroy();
       streams.clear();

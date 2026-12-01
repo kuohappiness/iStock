@@ -1,6 +1,8 @@
 // 永豐的轉接器（docs/tasks/skeleton.md 6a 第 3 點）：連本機的 `shioaji` 程式，把它的格式換成標準格式（wire.ts）。
 // - 訂閱之前先讀 GET /api/v1/info（不用認證）確認模式是預期的那一個（simulation 欄位）；不是就不訂、狀態寫出來（mode）。
-//   SSE 斷線重連之後再確認一次。
+//   SSE 斷線重連之後再確認一次；模式不對或連不到時不開 SSE，照重連的間隔再試。
+// - SSE 連上（回應 200）之後，把訂著的重新送一次（`shioaji` 重啟會忘掉），送完才告訴核心「連上了」。
+// - 商品清單：核心同一天重開時不會再呼叫 instruments()（用存下來的），所以訂閱、快照、歷史要用到時，清單是空的就先讀一次。
 // - 快照每次最多 500 檔、歷史只查 1 分 K（一次最多 30 天）；兩種都由核心的排程器排（這裡不自己重試）。
 // - 即時資料從一條 SSE 收（tick_stk、bidask_stk）；斷了照 💡 1、2、4…最多 30 秒再連，狀態用 sourceStatus 告訴核心。
 // - 換算有問題的那一筆不送，記在 warnings（計數，不帶內容）。
@@ -64,6 +66,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   };
   const known = new Map<string, Known>();
+  /** 訂著的（商品|種類）：SSE 重新連上時重送。 */
+  const subs = new Map<string, { k: Known; kind: LiveKind }>();
+  let loading: Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> | undefined;
   const warnings = new Map<string, number>();
   let mode: ModeCheck = 'unknown';
   let modeChecking: Promise<ModeCheck> | undefined;
@@ -88,12 +93,57 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     return modeChecking;
   };
 
+  const loadContracts = async (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => {
+    const contracts: WireContract[] = [];
+    for (let page = 1; ; page++) {
+      const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', page, page_size: CONTRACT_PAGE });
+      if (!result.ok) return adapterError(result.error);
+      contracts.push(...result.value.contracts);
+      if (result.value.contracts.length < CONTRACT_PAGE || contracts.length >= result.value.total) break;
+    }
+    const ts = options.systemNow();
+    const instruments: Instrument[] = [];
+    const days: InstrumentDay[] = [];
+    known.clear();
+    for (const c of contracts) {
+      const converted = toInstrument(c, ts);
+      note(converted.warnings);
+      instruments.push(converted.instrument);
+      if (!converted.day) continue;
+      days.push(converted.day);
+      known.set(c.code, { exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
+    }
+    return { ok: true, value: { instruments, days } };
+  };
+  /** 同時好幾個呼叫只讀一次。 */
+  const load = () => {
+    loading ??= loadContracts().finally(() => { loading = undefined; });
+    return loading;
+  };
+  /** 清單是空的就先讀；讀不到回錯誤。 */
+  const ensureKnown = async (): Promise<{ ok: true } | { ok: false; error: AdapterError }> => {
+    if (known.size > 0) return { ok: true };
+    const result = await load();
+    if (!result.ok) return result;
+    return known.size > 0 ? { ok: true } : fail('disconnected', 'empty contract list');
+  };
+
   const lookup = (instrument: InstrumentId): Known | undefined => {
     const { venue, symbol } = parseInstrumentId(instrument);
     const k = known.get(symbol);
     return k && exchangeOf(venue) === k.exchange ? k : undefined;
   };
   const ref = (k: Known): WireContractRef => ({ security_type: 'STK', exchange: k.exchange, code: k.code });
+  const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ ...ref(k), quote_type: kind === 'trade' ? 'tick' : 'bidask', intraday_odd: false });
+
+  /** SSE 連上之後把訂著的重送；送不出去的記在 warnings（計數）。 */
+  const resubscribe = async () => {
+    for (const { k, kind } of [...subs.values()]) {
+      if (!running) return;
+      const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
+      if (!result.ok) note([{ code: 'resubscribe.failed', message: '' }]);
+    }
+  };
 
   const onEvent = (event: { event: string; data: string }) => {
     let value: unknown;
@@ -116,20 +166,33 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     }
   };
 
-  const connect = () => {
+  const retry = () => {
     if (!running) return;
+    const wait = reconnectMs;
+    reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2);
+    reconnectTimer = timers.setTimeout(() => { reconnectTimer = undefined; void checkMode().then(connect); }, wait);
+  };
+  const connect = (checked: ModeCheck) => {
+    if (!running || closeStream) return;
+    if (checked !== 'ok') {
+      // 模式不對時 checkMode 已經告訴核心 down；連不到時是重連中。
+      if (checked === 'unreachable') status('reconnecting');
+      retry();
+      return;
+    }
+    let open = false;
     closeStream = client.stream('/api/v1/stream/data', (event) => {
       if (reconnectMs !== RECONNECT_FIRST_MS) reconnectMs = RECONNECT_FIRST_MS;
       onEvent(event);
-    }, (error) => {
+    }, () => {
       closeStream = undefined;
       if (!running) return;
       status('reconnecting');
-      const wait = reconnectMs;
-      reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2);
-      reconnectTimer = timers.setTimeout(() => { reconnectTimer = undefined; void checkMode().then(connect); }, wait);
+      retry();
+    }, () => {
+      open = true;
+      void resubscribe().then(() => { if (running && open && closeStream) status('connected'); });
     });
-    status('connected');
   };
 
   return {
@@ -151,44 +214,32 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
 
     async subscribe(instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> {
       if (mode !== 'ok' && (await checkMode()) !== 'ok') return fail(mode === 'mismatch' ? 'notSupported' : 'disconnected', `mode ${mode}`);
+      const ready = await ensureKnown();
+      if (!ready.ok) return ready;
       const k = lookup(instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
-      const body: WireSubscribe = { ...ref(k), quote_type: kind === 'trade' ? 'tick' : 'bidask', intraday_odd: false };
-      const result = await client.post<unknown>('/api/v1/stream/subscribe', body);
-      return result.ok ? { ok: true, value: undefined } : adapterError(result.error);
+      const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
+      if (!result.ok) return adapterError(result.error);
+      subs.set(`${instrument}|${kind}`, { k, kind });
+      return { ok: true, value: undefined };
     },
     async unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void> {
+      subs.delete(`${instrument}|${kind}`);
       const k = lookup(instrument);
       if (!k) return;
-      const body: WireSubscribe = { ...ref(k), quote_type: kind === 'trade' ? 'tick' : 'bidask', intraday_odd: false };
-      await client.post<unknown>('/api/v1/stream/unsubscribe', body);
+      await client.post<unknown>('/api/v1/stream/unsubscribe', subscribeBody(k, kind));
     },
 
-    async instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
-      const contracts: WireContract[] = [];
-      for (let page = 1; ; page++) {
-        const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', page, page_size: CONTRACT_PAGE });
-        if (!result.ok) return adapterError(result.error);
-        contracts.push(...result.value.contracts);
-        if (result.value.contracts.length < CONTRACT_PAGE || contracts.length >= result.value.total) break;
-      }
-      const ts = options.systemNow();
-      const instruments: Instrument[] = [];
-      const days: InstrumentDay[] = [];
-      known.clear();
-      for (const c of contracts) {
-        const converted = toInstrument(c, ts);
-        note(converted.warnings);
-        instruments.push(converted.instrument);
-        if (!converted.day) continue;
-        days.push(converted.day);
-        known.set(c.code, { exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
-      }
-      return { ok: true, value: { instruments, days } };
+    instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
+      return load();
     },
 
     async snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>> {
+      const ready = await ensureKnown();
+      if (!ready.ok) return ready;
       const targets = instruments ? instruments.map(lookup).filter((k): k is Known => k !== undefined) : [...known.values()];
+      // 指定了商品卻一個都不認得：回錯誤，不回空的（空的結果會被當成每日流量用完、停掉當天的查詢）。
+      if (instruments && instruments.length > 0 && targets.length === 0) return fail('unknownInstrument', 'not in the contract list');
       const out: Snapshot[] = [];
       for (let i = 0; i < targets.length; i += SNAPSHOT_MAX) {
         const batch = targets.slice(i, i + SNAPSHOT_MAX);
@@ -214,6 +265,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const span = (Date.parse(`${request.end}T00:00:00Z`) - Date.parse(`${request.start}T00:00:00Z`)) / 86_400_000 + 1;
       if (!(span >= 1)) return fail('invalidRequest', 'start after end');
       if (span > KBARS_MAX_DAYS) return fail('rangeTooLong', `at most ${KBARS_MAX_DAYS} days`);
+      const ready = await ensureKnown();
+      if (!ready.ok) return ready;
       const k = lookup(request.instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
       const body: WireKBarsRequest = { security_type: 'STK', code: k.code, start: request.start, end: request.end };
