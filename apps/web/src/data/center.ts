@@ -191,6 +191,8 @@ export class DataCenter implements DeviceData {
         if (type === 'trade' && id) {
           resetTape(this.#tape(id), m.generation, m.seq);
           this.#positions.set(m.stream, { stream: m.stream, generation: m.generation, seq: m.seq });
+          // reset 也表示訂上了（只是中間補不回來）
+          if (this.#wanted(id)) this.#live.add(id);
           this.#changed(id);
         }
         return;

@@ -18,6 +18,7 @@
 //   {type:'resume', purpose, instruments, streams:[{stream, generation, seq}]}
 //       重連後用：和 subscribe 一樣，另外帶每條逐筆資料流最後收到的流水號。世代相同、還在保留範圍內的從下一筆補，否則送 reset。
 //       resume 和訂閱是同一則訊息：分成兩則的話，兩則之間到的新成交會排在補的前面。
+//       補得回來的那幾條，補的那一段之後送 subscribed（位置是補到的最後一筆；一筆都沒漏的也送），補不回來的送 reset。
 //       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
 //   {type:'watchlist.command', opId, command}、{type:'ping', t}、{type:'pong', t}
@@ -208,6 +209,9 @@ export function createSession(options: SessionOptions): DeviceSession {
           const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
           if (frontBytes + bytes <= limits.maxBytes / 2) {
             for (const text of texts) pushFront(text, stream);
+            // 補完再送一則 subscribed（位置就是補到的那一筆）：裝置靠它知道這條訂上了。斷線期間一筆都沒有的那一條，
+            // 不送的話裝置什麼都收不到，會一直當成只有快照（第 5 段第一輪審查 R1-M1）。
+            pushFront(JSON.stringify({ type: 'subscribed', streams: [{ stream, generation: state.generation, seq: state.seq }] }), stream);
             continue;
           }
         }
