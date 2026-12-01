@@ -8,7 +8,7 @@ import { PERF_FORMAT } from '@istock/model';
 import type { PerfReport } from '@istock/model';
 import { connectAdmin } from '../src/admin/client.ts';
 import { PUSH_TEST_DELAY_MS } from '../src/server.ts';
-import { request, startServer } from './server-harness.ts';
+import { at, request, startServer, until, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const json = (s: TestServer, cookie: string, path: string, method = 'GET', body?: unknown) =>
@@ -104,4 +104,67 @@ test('模擬行情的時鐘控制（sim.clock）：只在模擬行情的時候�
   const realAdmin = await connectAdmin(real.admin.endpoint, Buffer.from(readFileSync(real.admin.keyFile, 'utf8'), 'hex'));
   t.after(() => realAdmin.close());
   await assert.rejects(realAdmin.call('sim.clock', { action: 'pause' }), /真的來源/);
+});
+
+test('5a 商品清單：名稱與小數位數；連上 WebSocket 時 hello 帶來源與市場的狀態，來源斷線時推 source', async (t) => {
+  const s = await startServer(t, { start: at('10:29:50'), sim: { disconnect: { at: '10:30:00', seconds: 30 } } });
+  const { cookie } = await s.pair();
+  const list = JSON.parse((await json(s, cookie, '/api/instruments')).body.toString()) as { tradingDay: string; instruments: { instrument: string; name: string; priceDecimals: number }[] };
+  assert.equal(list.tradingDay, '2026-12-01');
+  assert.equal(list.instruments.length, 40);
+  const a1 = list.instruments.find((i) => i.instrument === 'SIM:A001')!;
+  assert.deepEqual(Object.keys(a1).sort(), ['instrument', 'kind', 'name', 'priceDecimals', 'symbol', 'tickRule']);
+  assert.equal(a1.priceDecimals, 2);
+  assert.ok(a1.name.length > 0);
+  const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });
+  const hello = await ws.waitFor((m) => m.type === 'hello');
+  // 模擬行情一開始不回報來源的狀態（斷線時才有）：還沒回報是 null，裝置照「市場正常」顯示。
+  assert.deepEqual([hello.source, hello.market], [null, 'normal']);
+  await s.advance(15_000);
+  const down = await ws.waitFor((m) => m.type === 'source' && m.state !== 'connected');
+  await s.advance(40_000);
+  assert.ok(ws.messages.indexOf(down) < ws.messages.findLastIndex((m) => m.type === 'source' && m.state === 'connected'), '斷線之後又推了 connected');
+  ws.close();
+});
+
+test('5-9 快照刷新的時段：/api/snapshot 的標頭與 snapshot.version 帶最近一次成功的時段；快照查詢失敗（sim.snapshots）時不前進', async (t) => {
+  const s = await startServer(t, { start: at('09:00:00') });
+  const { cookie } = await s.pair();
+  await s.settle();
+  await until(() => s.core.snapshots.refreshedAt !== undefined);
+  const first = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
+  assert.equal(first.headers['x-istock-refreshed-at'], String(at('08:45:00')));
+  const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });
+  await ws.waitFor((m) => m.type === 'hello');
+  await s.advance(5 * 60_000 + 1000, 5000);
+  await s.settle();
+  const v = await ws.waitFor((m) => m.type === 'snapshot.version');
+  assert.equal(v.refreshedAt, at('09:05:00'));
+  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  t.after(() => admin.close());
+  assert.deepEqual(await admin.call('sim.snapshots', { result: 'rateLimited' }), { result: 'rateLimited' });
+  await s.advance(31 * 60_000, 5000);
+  await s.settle();
+  assert.equal(s.core.snapshots.refreshedAt, at('09:05:00'), '09:35 那一次失敗：還是 09:05');
+  await assert.rejects(admin.call('sim.snapshots', { result: 'bad' }), /result/);
+  ws.close();
+});
+
+test('來源混在一起時：/api/bars 與 /api/snapshot 照樣回（交給裝置的 source 寫 core）', async (t) => {
+  const s = await startServer(t, { start: at('10:00:00') });
+  const { cookie } = await s.pair();
+  const bar = (start: number, source: string) => ({ type: 'bar' as const, v: 0 as const, instrument: 'SIM:A001', source, interval: '1m', start, ts: start + 59_000_000, tradingDay: '2026-11-30', open: 100, high: 100, low: 100, close: 100, volume: 1, final: true });
+  s.storage.enqueueBars([{ table: 'bar', bar: bar(at('09:00:00', '2026-11-30'), 'sim') }, { table: 'bar', bar: bar(at('09:01:00', '2026-11-30'), 'core') }]);
+  await s.storage.flush();
+  const res = await request(s.port, { path: `/api/bars?instrument=SIM:A001&interval=1m&from=${at('00:00:00', '2026-11-30')}`, headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  const { decodeBars, decodeSnapshots } = await import('@istock/model');
+  const bars = decodeBars(new Uint8Array(res.body));
+  assert.deepEqual(bars.map((b) => b.source), ['core', 'core']);
+  // 快照：有的檔成交過（核心合的），有的只有刷新回來的。
+  await s.advance(30_000);
+  await s.settle();
+  const snap = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
+  assert.equal(snap.status, 200);
+  assert.equal(decodeSnapshots(new Uint8Array(snap.body)).length, 40);
 });

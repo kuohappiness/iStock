@@ -116,6 +116,8 @@ export interface Core {
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   mode(instrument: InstrumentId): Mode | undefined;
   instrument(id: InstrumentId): Instrument | undefined;
+  /** 這個交易日的商品清單（GET /api/instruments）。 */
+  instrumentList(): Instrument[];
   status(): CoreStatus;
   /** 正常關機：停掉轉接器與計時器，排著的 K 棒都寫完再關儲存。 */
   stop(): Promise<void>;
@@ -225,6 +227,8 @@ export function createCore(options: CoreOptions): Core {
         const previous = sourceState;
         sourceState = data.state;
         bus.publish(data);
+        // 裝置上方顯示來源的狀態（docs/tasks/skeleton.md 5a 第 2 點）：變了才推。連上時的那一份在 hello 裡。
+        if (previous !== data.state) bus.broadcast('source', { state: data.state });
         if (previous === 'connected' && data.state !== 'connected') {
           log?.warn('core.source-down', { source: data.source, state: data.state });
           for (const instrument of activeTrades()) bars.liveStopped(instrument, data.ts);
@@ -260,7 +264,7 @@ export function createCore(options: CoreOptions): Core {
     },
     onVersion(version) {
       if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
-      bus.broadcast('snapshot.version', { version });
+      bus.broadcast('snapshot.version', { version, refreshedAt: snapshots.refreshedAt ?? null });
     },
     log,
   });
@@ -582,6 +586,7 @@ export function createCore(options: CoreOptions): Core {
     },
     mode: (instrument) => subscriptions.mode(instrument),
     instrument: (id) => instruments.get(id),
+    instrumentList: () => [...instruments.values()],
 
     status: () => ({
       bootId: bus.bootId, tradingDay, market: marketState, source: sourceState, scheduler: scheduler?.status(),

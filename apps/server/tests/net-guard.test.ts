@@ -15,6 +15,7 @@ const KEYED = [
   ['GET', '/api/watchlist'],
   ['GET', '/api/actions?instrument=SIM:0001'],
   ['GET', '/api/push/key'],
+  ['GET', '/api/instruments'],
   ['POST', '/api/push/test'],
   ['POST', '/api/push/subscribe'],
   ['POST', '/api/push/unsubscribe'],

@@ -70,7 +70,10 @@ async function read(request: ReadRequest) {
     }
     outcome = { type: 'read-result', id: request.id, truncated, cancelled, chunks, rows };
     if (request.encoded && !cancelled) {
-      const encoded = encodeBars(all);
+      // 同一段裡有幾個來源（歷史回補的、伺服器自己合成的）時，交給裝置的那份 source 一律寫 core（伺服器合起來的）：
+      // 二進位的格式一批只有一個 source，裝置也用不到每一根的來源。
+      const mixed = all.some((b) => b.source !== all[0]!.source);
+      const encoded = encodeBars(mixed ? all.map((b) => ({ ...b, source: 'core' })) : all);
       // 編碼的結果自己佔一整個 ArrayBuffer 時直接轉移；不然複製一份剛好大小的再轉移。
       const own = encoded.byteOffset === 0 && encoded.byteLength === encoded.buffer.byteLength ? encoded.buffer as ArrayBuffer : encoded.slice().buffer;
       outcome.bytes = own;

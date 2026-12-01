@@ -357,6 +357,14 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       } else if (args.action !== 'status') throw new AdminError('action 只能是 pause、resume、jump、status');
       return { now: clock.now(), paused: clock.paused };
     }),
+    // 之後的快照查詢失敗或恢復（5-9：只有快照的那幾檔變舊）。
+    'sim.snapshots': simOnly((args) => {
+      if (args.result !== 'ok' && args.result !== 'rateLimited' && args.result !== 'empty') throw new AdminError('result 只能是 ok、rateLimited、empty');
+      const adapter = core.adapter as { setSnapshotResult?: (r: 'ok' | 'rateLimited' | 'empty') => void };
+      if (!adapter.setSnapshotResult) throw new AdminError('這個來源不能控制');
+      adapter.setSnapshotResult(args.result);
+      return { result: args.result };
+    }),
     'sim.drop': simOnly(() => {
       const n = http?.sessions().length ?? 0;
       http?.cutAll();

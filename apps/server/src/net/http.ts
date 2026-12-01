@@ -3,7 +3,7 @@
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
 // | `POST /api/pair`                                             | 不用 |
-// | `GET /api/bars`、`GET /api/actions`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
+// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
 // | 其他所有路徑                                                 | 要：沒有鑰匙一律 401，不透露哪些路徑存在 |
 //
 // 每個請求先過同一道檢查，順序固定：
@@ -107,6 +107,7 @@ export function routeOf(method: string, path: string): Route {
   if (method === 'POST' && path === '/api/pair') return { name: 'pair', access: 'public' };
   if (read && path === '/api/bars') return { name: 'bars', access: 'device' };
   if (read && path === '/api/actions') return { name: 'actions', access: 'device' };
+  if (read && path === '/api/instruments') return { name: 'instruments', access: 'device' };
   if (read && path === '/api/snapshot') return { name: 'snapshot', access: 'device' };
   if (read && /^\/api\/snapshot\/[^/]+$/.test(path)) return { name: 'snapshot-one', access: 'device' };
   if (read && path === '/api/watchlist') return { name: 'watchlist', access: 'device' };
@@ -318,7 +319,12 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     const deviceId = auth.device.id;
     switch (route.name) {
       case 'bars': await bars(req, res, url, deviceId, extra); return;
-      case 'snapshot': binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, extra); return;
+      case 'snapshot': {
+        // 最近一次刷新成功的時段：裝置判斷只有快照的那幾檔是不是太舊（5a 第 2 點）。
+        const at = core.snapshots.refreshedAt;
+        binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, at === undefined ? extra : { ...extra, 'X-Istock-Refreshed-At': String(at) });
+        return;
+      }
       case 'snapshot-one': {
         let id: string | undefined;
         // 壞掉的百分比編碼是 400，不是 500（R1-N1）。
@@ -329,6 +335,12 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
+      case 'instruments': {
+        // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
+        const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));
+        json(res, 200, { tradingDay: core.tradingDay ?? null, instruments }, extra);
+        return;
+      }
       case 'actions': {
         // 一檔的除權息（草案 2.10）：裝置和日 K 一起拿，存在 IndexedDB（docs/tasks/skeleton.md 5b）。一檔一年幾筆，用 JSON。
         const instrument = url.searchParams.get('instrument');

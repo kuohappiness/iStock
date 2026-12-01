@@ -331,7 +331,7 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
   // 64 KB 以內照常。
   const ok = await connected(s, cookie);
   ok.send({ type: 'ping', t: 1, pad: 'x'.repeat(60 * 1024) });
-  assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1 });
+  assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1, now: s.clock.now() });
   ok.close();
 });
 
@@ -387,7 +387,7 @@ test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所
   await wsB.waitFor((m) => m.type === 'watchlist.change');
   // ping：每 15 秒一次；裝置一直沒回，30 秒就斷線。
   wsA.send({ type: 'ping', t: 42 });
-  assert.deepEqual(await wsA.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 42 });
+  assert.deepEqual(await wsA.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 42, now: s.clock.now() }, 'pong 帶行情時鐘');
   await s.advance(15_000);
   await wsB.waitFor((m) => m.type === 'ping');
   wsB.send({ type: 'pong', t: 0 });
