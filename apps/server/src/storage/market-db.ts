@@ -8,11 +8,13 @@
 //   只留最新的一天。
 // - snapshot_cache：最後一次全市場快照刷新回來的那一份（每次刷新後存）。伺服器在同一個時段裡重開時不再查，先用這一份。
 //   只留最新的一天。
+// - corporate_action：除權息與其他價格調整（草案 2.10；格式 2 加的）。同一檔同一天只留一筆；還原權息的 K 線圖要用
+//   （docs/tasks/skeleton.md 5b）。可以重抓：伺服器換日時從參考價看出來，以前的由歷史資料的來源補（第一版）。
 import type { DatabaseSync } from 'node:sqlite';
-import type { Bar, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import type { Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
-export const MARKET_FORMAT = 1;
+export const MARKET_FORMAT = 2;
 
 const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -78,6 +80,20 @@ CREATE TABLE snapshot_cache (
 );
 `;
 
+/** 格式 2：除權息與其他價格調整。 */
+const SCHEMA_2 = `
+CREATE TABLE corporate_action (
+  instrument TEXT NOT NULL,
+  trading_day TEXT NOT NULL,
+  prev_close INTEGER NOT NULL,
+  reference_price INTEGER NOT NULL,
+  kind TEXT,
+  source TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  PRIMARY KEY (instrument, trading_day)
+) WITHOUT ROWID;
+`;
+
 export interface GapRecord {
   instrument: InstrumentId;
   interval: string;
@@ -102,7 +118,14 @@ export function initMarket(db: DatabaseSync): void {
   if (format === 0) {
     inTransaction(db, () => {
       db.exec(SCHEMA);
+      db.exec(SCHEMA_2);
       db.prepare("INSERT INTO meta (key, value) VALUES ('format', ?)").run(String(MARKET_FORMAT));
+    });
+  } else if (format === 1) {
+    // 格式 1 → 2：只加一張表，原本的資料不動（market.sqlite 可以重抓，不另外備份：D-005）。
+    inTransaction(db, () => {
+      db.exec(SCHEMA_2);
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'format'").run(String(MARKET_FORMAT));
     });
   }
 }
@@ -237,4 +260,44 @@ export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay): I
   } catch {
     return undefined;
   }
+}
+
+// ---- 除權息與其他價格調整（格式 2）----
+
+const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
+
+/** 存事件：同一檔同一天只留一筆，後到的蓋掉先到的（草案 2.10：歷史資料的來源給的那一筆蓋掉從參考價看出來的）。 */
+export function saveCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): number {
+  const upsert = db.prepare(`INSERT INTO corporate_action (instrument, trading_day, prev_close, reference_price, kind, source, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (instrument, trading_day) DO UPDATE SET prev_close = excluded.prev_close, reference_price = excluded.reference_price,
+      kind = excluded.kind, source = excluded.source, ts = excluded.ts`);
+  inTransaction(db, () => {
+    for (const a of actions) upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts);
+  });
+  return actions.length;
+}
+
+/** 一檔的所有事件（照日期排好）。 */
+export function loadCorporateActions(db: DatabaseSync, instrument: InstrumentId): CorporateAction[] {
+  return (db.prepare('SELECT instrument, trading_day, prev_close, reference_price, kind, source, ts FROM corporate_action WHERE instrument = ? ORDER BY trading_day').all(instrument) as Record<string, unknown>[])
+    .map((r) => {
+      const action: CorporateAction = {
+        type: 'corporateAction', v: 0, instrument: String(r.instrument), source: String(r.source), ts: Number(r.ts),
+        tradingDay: String(r.trading_day), prevClose: Number(r.prev_close), referencePrice: Number(r.reference_price),
+      };
+      if (typeof r.kind === 'string' && KINDS.has(r.kind)) action.kind = r.kind as NonNullable<CorporateAction['kind']>;
+      return action;
+    });
+}
+
+export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
+
+/** 每一檔在 before 之前（不含）最後一根日 K 的收盤：換日時看參考價有沒有變（伺服器剛啟動、記憶體裡沒有前一天的快照時用）。 */
+export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose[] {
+  return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM bar b
+    JOIN (SELECT instrument, max(start) AS start FROM bar WHERE interval = '1d' AND trading_day < ? GROUP BY instrument) m
+      ON b.instrument = m.instrument AND b.start = m.start
+    WHERE b.interval = '1d'`).all(before) as { instrument: string; trading_day: string; close: number }[])
+    .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));
 }

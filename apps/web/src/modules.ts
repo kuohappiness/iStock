@@ -1,0 +1,72 @@
+// 模組的收集與載入（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：打包時收集每個模組的說明書（manifest.json，一起打進主程式），
+// 程式照 activation 用 import() 載入：面板在使用者打開它時、運算模組在第一次用到時。沒打開的面板不下載、也不執行（5-12）。
+// 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
+import type { IndicatorFunction, PanelFactory } from '@istock/sdk';
+
+interface ManifestJson {
+  id: string;
+  name: string;
+  runsOn: string[];
+  activation: string[];
+  provides: {
+    panels?: { id: string; title: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
+    indicators?: { id: string; title: string; params: { id: string; default: number | string | boolean }[] }[];
+  };
+  entry: { device?: string };
+}
+
+const manifests = import.meta.glob<ManifestJson>('../../../modules/*/manifest.json', { eager: true, import: 'default' });
+const entries = import.meta.glob<Record<string, unknown>>('../../../modules/*/src/index.ts');
+const styles = import.meta.glob('../../../modules/*/src/style.css');
+
+export interface PanelType {
+  /** 面板的種類（說明書裡的面板 id，例如 kline）。 */
+  id: string;
+  title: string;
+  linkable: boolean;
+  devices: readonly string[];
+  module: string;
+}
+
+interface Loaded { dir: string; manifest: ManifestJson }
+
+const modules: Loaded[] = Object.entries(manifests).map(([path, manifest]) => ({ dir: path.slice(0, -'/manifest.json'.length), manifest }));
+
+export const panelTypes: readonly PanelType[] = modules.flatMap(({ manifest }) =>
+  manifest.runsOn.includes('device') ? (manifest.provides.panels ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
+
+const entryOf = (m: Loaded) => {
+  const rel = (m.manifest.entry.device ?? '').replace(/^\.\//, '');
+  return entries[`${m.dir}/${rel}`];
+};
+
+const cache = new Map<string, Promise<Record<string, unknown>>>();
+function load(m: Loaded): Promise<Record<string, unknown>> {
+  let p = cache.get(m.manifest.id);
+  if (!p) {
+    const entry = entryOf(m);
+    if (!entry) return Promise.reject(new Error(`${m.manifest.id} 沒有裝置的進入點`));
+    const style = styles[`${m.dir}/src/style.css`];
+    p = Promise.all([entry(), style ? style() : undefined]).then(([exports]) => exports);
+    cache.set(m.manifest.id, p);
+  }
+  return p;
+}
+
+export async function loadPanel(panelId: string): Promise<PanelFactory<HTMLElement>> {
+  const m = modules.find((x) => x.manifest.activation.includes(`panel:${panelId}`));
+  if (!m) throw new Error(`沒有提供 ${panelId} 面板的模組`);
+  const exports = await load(m);
+  const factory = (exports.panels as Record<string, PanelFactory<HTMLElement>> | undefined)?.[panelId];
+  if (!factory) throw new Error(`${m.manifest.id} 沒有匯出 ${panelId}`);
+  return factory;
+}
+
+export async function loadIndicator(id: string): Promise<IndicatorFunction> {
+  const m = modules.find((x) => x.manifest.activation.includes(`indicator:${id}`) && x.manifest.runsOn.includes('device'));
+  if (!m) throw new Error(`沒有提供 ${id} 指標的模組`);
+  const exports = await load(m);
+  const fn = (exports.indicators as Record<string, IndicatorFunction> | undefined)?.[id];
+  if (!fn) throw new Error(`${m.manifest.id} 沒有匯出 ${id}`);
+  return fn;
+}

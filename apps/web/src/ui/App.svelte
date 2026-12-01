@@ -1,0 +1,91 @@
+<!-- 外框：上方的狀態列（連線、來源、市場的狀態一直顯示，5a 第 2 點）、看盤的版面與其他頁面（用網址的 # 切換）。 -->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { ConnectionState } from '@istock/sdk';
+  import type { DataCenter } from '../data/center.ts';
+  import type { Links } from '../links.ts';
+  import type { PerfRecorder } from '../perf/recorder.ts';
+  import { connectionText } from '../status.ts';
+  import { panelTypes } from '../modules.ts';
+  import { LINK_GROUPS } from '../links.ts';
+  import PerfPage from './PerfPage.svelte';
+  import Settings from './Settings.svelte';
+  import About from './About.svelte';
+
+  let { center, recorder, links, phone }: { center: DataCenter; recorder: PerfRecorder; links: Links; phone: boolean } = $props();
+  let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
+  let route = $state(location.hash || '#/');
+  let board: HTMLDivElement;
+  let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
+  let resetLayout: (() => void) | undefined = $state();
+  let newType = $state('');
+  let newLink = $state('A');
+  const status = $derived(connectionText(state));
+
+  onMount(() => {
+    state = center.connection();
+    const off = center.onConnection((s) => { state = s; });
+    const onHash = () => { route = location.hash || '#/'; };
+    window.addEventListener('hashchange', onHash);
+    const deps = { center, links, recorder };
+    let dispose = () => {};
+    if (phone) {
+      import('../layout/phone.ts').then((m) => { const layout = m.createPhone(board, deps); dispose = layout.dispose; });
+    } else {
+      import('../layout/desktop.ts').then((m) => {
+        const layout = m.createDesktop(board, deps);
+        addPanel = layout.addPanel;
+        resetLayout = layout.reset;
+        dispose = layout.dispose;
+      });
+    }
+    return () => { off(); window.removeEventListener('hashchange', onHash); dispose(); };
+  });
+
+  function add() {
+    if (!newType || !addPanel) return;
+    const type = panelTypes.find((p) => p.id === newType);
+    addPanel(newType, type?.linkable ? newLink : null);
+    newType = '';
+  }
+</script>
+
+<div class="app" data-route={route}>
+  <header class="topbar">
+    <a class="brand" href="#/">iStock</a>
+    <span class="status" role="status" aria-label="連線狀態" data-device={state.device} data-source={state.source ?? 'unknown'}>
+      {#each status as item}
+        <span class={`pill ${item.tone}`} data-kind={item.kind}>{item.text}</span>
+      {/each}
+    </span>
+    <nav class="nav">
+      <a href="#/" aria-current={route === '#/' ? 'page' : undefined}>看盤</a>
+      <a href="#/perf" aria-current={route === '#/perf' ? 'page' : undefined}>效能紀錄</a>
+      <a href="#/settings" aria-current={route === '#/settings' ? 'page' : undefined}>設定</a>
+      <a href="#/about" aria-current={route === '#/about' ? 'page' : undefined}>關於</a>
+    </nav>
+    {#if addPanel && route === '#/'}
+      <span class="add-panel">
+        <select bind:value={newType} aria-label="新增面板">
+          <option value="">＋ 面板</option>
+          {#each panelTypes.filter((p) => p.devices.includes('desktop')) as p}
+            <option value={p.id}>{p.title}</option>
+          {/each}
+        </select>
+        <select bind:value={newLink} aria-label="連動群組">
+          {#each LINK_GROUPS as g}<option value={g}>群組 {g}</option>{/each}
+        </select>
+        <button type="button" onclick={add} disabled={!newType}>加入</button>
+        <button type="button" onclick={() => resetLayout?.()}>預設版面</button>
+      </span>
+    {/if}
+  </header>
+  <main class="board" bind:this={board} hidden={route !== '#/'}></main>
+  {#if route === '#/perf'}
+    <PerfPage {center} {recorder} />
+  {:else if route === '#/settings'}
+    <Settings />
+  {:else if route === '#/about'}
+    <About />
+  {/if}
+</div>

@@ -8,8 +8,8 @@
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { Bar, Micros, Snapshot, TradingDay } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord, InstrumentCache, Watermark } from './market-db.ts';
+import type { Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, Watermark } from './market-db.ts';
 import type { Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
@@ -80,6 +80,11 @@ export interface Storage {
   /** 最後一次刷新回來的全市場快照（market.sqlite 只留最新的一天）。 */
   saveSnapshots(tradingDay: TradingDay, value: Snapshot[]): Promise<void>;
   loadSnapshots(tradingDay: TradingDay): Promise<Snapshot[]>;
+  /** 除權息與其他價格調整（同一檔同一天只留一筆，後到的蓋掉先到的）。 */
+  saveCorporateActions(actions: readonly CorporateAction[]): Promise<number>;
+  loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
+  /** 每一檔在 before 之前最後一根日 K 的收盤。 */
+  lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
   /**
    * 讀 K 線歷史、在背景執行緒直接編成草案 6.4 的二進位（送給裝置用）：主執行緒只收一個可轉移的 ArrayBuffer，不再轉換一次。
@@ -383,6 +388,9 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     openGaps: () => request({ type: 'open-gaps' }),
     saveInstruments: (tradingDay, value) => request({ type: 'instruments.save', tradingDay, value, now: systemNow() }),
     loadInstruments: (tradingDay) => request({ type: 'instruments.load', tradingDay }),
+    saveCorporateActions: (actions) => request({ type: 'actions.save', actions: [...actions] }),
+    loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
+    lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
     saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
     loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),
     readBars: async (query, readOptions) => {

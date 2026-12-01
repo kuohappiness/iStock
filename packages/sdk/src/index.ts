@@ -4,6 +4,8 @@
 import type { Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
+export * from './display.ts';
+export * from './frame.ts';
 
 export const SDK_VERSION = 0;
 
@@ -108,12 +110,119 @@ export type IndicatorFunction = (input: SeriesInput, params: ParamValues) => Rec
 export type ConditionFunction = (input: SeriesInput, params: ParamValues) => Uint8Array;
 
 // ── 畫面模組（裝置）────────────────────────────────────────────────
+// 主程式給一塊畫面（element）與裝置上的資料中心（data），模組自己畫（D-004 第 3 點）。高頻的資料不經過框架的狀態：
+// 面板向資料中心登記「哪幾檔變了就叫我」，資料中心每個畫面（requestAnimationFrame）合併通知一次，面板自己改那幾格。
+// 型別不綁 DOM：SDK 也給伺服器用，伺服器的型別檢查沒有 DOM；裝置的面板寫 PanelFactory<HTMLElement>。
 
-/** 主程式交給面板的東西。介面不綁框架：主程式給一塊畫面，模組自己畫（D-004 第 3 點）。 */
-export interface PanelContext {
-  /** 裝置上是一個 HTMLElement；型別在第 5 段接上網頁 App 時定。 */
-  readonly element: object;
+/** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
+export interface Quote {
+  instrument: InstrumentId;
+  name: string;
+  priceDecimals: number;
+  referencePrice: number | undefined;
+  last: number | undefined;
+  open: number | undefined;
+  high: number | undefined;
+  low: number | undefined;
+  volume: number | undefined;
+  /** 資料時間（最後一筆成交，或快照的時間）。 */
+  ts: Micros | undefined;
+  /** 價格來自快照（沒有即時訂閱）：畫面標出是幾點幾分的。 */
+  fromSnapshot: boolean;
+  /** 資料是不是活的（docs/tasks/skeleton.md 5a 第 2 點）：false 時價格變灰。 */
+  live: boolean;
+  /** 試撮。 */
+  trial: boolean;
+}
+
+/** 一段逐筆成交，加上缺口的位置（收到 reset 的地方）。 */
+export interface TradeTape {
+  trades: readonly Trade[];
+  /** trades 裡這些位置的前面有缺口（補不回來）。 */
+  gaps: readonly number[];
+}
+
+export type ChartInterval = '1m' | '5m' | '60m' | '1d' | '1w' | '1mo';
+/** onStale 的範圍：minute 是分 K（連上之後），all 是全部的週期（換日之後）。 */
+export type StaleScope = 'minute' | 'all';
+export type DataOrigin = 'memory' | 'idb' | 'network';
+
+export interface SeriesResult {
+  bars: Bar[];
+  /** 這次的資料從哪裡來（效能紀錄用；資料中心自己記，不從時間猜）。 */
+  origin: DataOrigin;
+}
+
+export interface ConnectionState {
+  /** 裝置和伺服器：connecting、open、closed（closed 時有 retryAt）。 */
+  device: 'connecting' | 'open' | 'closed';
+  /** 來源：null 是伺服器沒回報。 */
+  source: 'connected' | 'reconnecting' | 'down' | null;
+  market: string | null;
+}
+
+/** 裝置上的資料中心給面板的介面。 */
+export interface DeviceData {
+  /** 行情時鐘（用伺服器的 hello、pong 推算）。 */
+  now(): Micros;
+  quote(instrument: InstrumentId): Quote | undefined;
+  book(instrument: InstrumentId): Book | undefined;
+  tape(instrument: InstrumentId): TradeTape;
+  /** 這幾檔的報價、五檔、逐筆有變動時（每個畫面最多一次）叫 listener，帶變動的那幾檔。回傳取消登記的函式。 */
+  watch(instruments: readonly InstrumentId[], listener: (changed: ReadonlySet<InstrumentId>) => void): () => void;
+  /** 連線、來源、市場的狀態變了。 */
+  onConnection(listener: (state: ConnectionState) => void): () => void;
+  connection(): ConnectionState;
+  /** 一個週期的 K 棒（預設範圍；日、週、月可以還原）。分 K 不還原。 */
+  series(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult>;
+  /** 有一根變了（1 分 K 的推播、今天形成中的日 K）：listener 收到那一根 1 分 K 或日 K，用 barFor 換成圖上的週期。 */
+  onBar(instrument: InstrumentId, listener: (bar: Bar) => void): () => void;
+  /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期；還原的週、月照樣乘因子（事件在這一週、這個月的中間時）。 */
+  barFor(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, at: Micros): Bar | undefined;
+  /** 已經拿到的 K 線可能少了一段：連上之後（分 K）、換日之後（全部）。開著的那種圖重新拿一次。 */
+  onStale(listener: (scope: StaleScope) => void): () => void;
+  /** 有新的除權息事件（還原的圖要重畫）。 */
+  onAction(instrument: InstrumentId, listener: () => void): () => void;
+  /** 運算模組（照說明書的 activation 載入）。 */
+  indicator(id: string): Promise<IndicatorFunction>;
+}
+
+/** 自選股（群組與每一檔）。 */
+export interface WatchlistGroupView { id: string; name: string; items: readonly InstrumentId[] }
+
+export interface WatchlistAccess {
+  groups(): readonly WatchlistGroupView[];
+  onChange(listener: () => void): () => void;
+  /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因）。 */
+  add(groupId: string | undefined, symbolOrId: string): Promise<{ ok: boolean; reason?: string }>;
+  remove(groupId: string, instrument: InstrumentId): Promise<{ ok: boolean; reason?: string }>;
+}
+
+/** 效能紀錄的掛勾（docs/tasks/skeleton.md 5c 第 1 點）：面板在寫進畫面的那一刻回報。 */
+export interface PerfHooks {
+  /** 開始一次切換（K 線圖換週期時；換股票由主程式的 select 開始）。 */
+  begin(instrument: InstrumentId, input: SwitchInput): void;
+  /** 報價面板把這一檔的價格寫進畫面了（在 requestAnimationFrame 回呼裡呼叫；at 是那個回呼開始時的 performance.now()）。 */
+  priceWritten(instrument: InstrumentId, dataTs: Micros | undefined, at: number): void;
+  /** K 線圖呼叫 setData 了（預設範圍的全部 K 棒）。 */
+  chartSet(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, origin: DataOrigin): void;
+}
+
+/** 使用者的輸入（效能紀錄用）：觸發切換的事件的時間與種類。 */
+export interface SwitchInput { timeStamp: number; kind: 'key' | 'pointer' | 'auto'; repeat: boolean }
+
+export interface PanelContext<Element = object> {
+  readonly element: Element;
   readonly phase: () => MarketPhase | undefined;
+  readonly data: DeviceData;
+  readonly watchlist: WatchlistAccess;
+  readonly perf: PerfHooks;
+  /** 這個面板在哪個連動群組（null 是不連動）。 */
+  readonly link: string | null;
+  /** 讓同一個連動群組的面板都換成這一檔（自選股用）。 */
+  select(instrument: InstrumentId, input: SwitchInput): void;
+  /** 先抓那一檔的 K 線、用「預先載入」的用途訂閱（滑鼠停住或方向鍵移到那一列 100 毫秒後）。 */
+  preload(instrument: InstrumentId): void;
 }
 
 export interface Panel {
@@ -123,4 +232,4 @@ export interface Panel {
   dispose(): void;
 }
 
-export type PanelFactory = (context: PanelContext) => Panel;
+export type PanelFactory<Element = object> = (context: PanelContext<Element>) => Panel;

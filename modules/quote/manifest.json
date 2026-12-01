@@ -1,0 +1,20 @@
+{
+  "manifest": 0,
+  "id": "istock.quote",
+  "name": "報價",
+  "version": "0.1.0",
+  "description": "一檔的名稱、成交價、漲跌、漲跌幅、開高低、量與資料時間",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:quote"],
+  "requires": [
+    { "type": "snapshot", "v": 0, "mode": "snapshot" },
+    { "type": "trade", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "quote", "title": "報價", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}

@@ -46,6 +46,27 @@ jobs:
             TZ=$tz pnpm test
           done
 
+  # 網頁 App 的端對端測試（docs/tasks/skeleton.md 第 5 段的必過）：打包網頁 App，真的伺服器加固定種子的模擬行情，Playwright 的 Chromium。
+  # 瀏覽器照 package.json 寫死的 playwright 版本下載（下載的檔沒有雜湊比對：這個 job 沒有密鑰、權杖只讀；審查 R1-N6）；測試只連 127.0.0.1。
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm build:web
+      # 打包的輸出沒有伺服器位址、本機路徑這類（4-14 的後半）
+      - run: node tools/scan-build.mjs apps/web/dist
+      - run: pnpm e2e
+
   # 整段歷史的外流檢查（D-002 第 7 點 C 批）：每個 commit 新增或改到的檔、訊息與作者，先加後刪的也掃得到。
   # CI 沒有私人字詞清單，只比對格式的規則；私人字詞由 push 前的 pre-push 擋。
   history:
@@ -110,7 +131,7 @@ jobs:
         run: node apps/server/src/probe.ts --snapshot
 
   gate:
-    needs: [check, history, node22, windows]
+    needs: [check, web, history, node22, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

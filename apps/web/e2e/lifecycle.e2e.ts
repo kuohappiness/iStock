@@ -1,0 +1,174 @@
+// 網頁 App 的端對端測試（docs/tasks/skeleton.md 第 5 段的必過）：伺服器重開、關掉、撤銷配對、快取期限與手機的版面。
+// 測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+
+before(async () => {
+  server = await startServer({
+    instruments: 20, startAt: '10:00',
+    history: { ids: ['SIM:A001', 'SIM:A002'], from: '2026-06-01', to: '2026-11-30', minuteDays: 5 },
+  });
+  browser = await launchBrowser();
+});
+after(async () => {
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const panel = (p: Page, type: string, link = 'A') => p.locator(`[data-panel="${type}"][data-link="${link}"]`);
+
+/** 這台裝置的 IndexedDB：每個資料庫的名稱與日 K 存了幾檔。 */
+const idbState = (p: Page) => p.evaluate(async () => {
+  const out: { name: string; daily: number }[] = [];
+  for (const info of await indexedDB.databases()) {
+    if (!info.name?.startsWith('istock-cache-')) continue;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open(info.name!); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const count = db.objectStoreNames.contains('daily')
+      ? await new Promise<number>((resolve) => { const r = db.transaction('daily').objectStore('daily').count(); r.onsuccess = () => resolve(r.result); })
+      : 0;
+    db.close();
+    out.push({ name: info.name, daily: count });
+  }
+  return out;
+});
+
+test('準備：配對、加自選股、看過 A001 與 A002 的日 K（存進 IndexedDB）', async () => {
+  ({ context, page, errors } = await pairedPage(browser, server, DESKTOP));
+  await addToWatchlist(page, symbols(5));
+  await page.waitForFunction(() => /SIM:A001 .*，\d+ 根$/.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
+  await panel(page, 'watchlist').locator('[data-keys]').focus();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => /SIM:A002 .*，\d+ 根$/.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(async () => {
+    for (const info of await indexedDB.databases()) if (info.name?.startsWith('istock-cache-')) return true;
+    return false;
+  });
+  await page.waitForTimeout(500);
+  const state = await idbState(page);
+  assert.equal(state.length, 1);
+  assert.ok(state[0]!.daily >= 2, `日 K 存了 ${state[0]!.daily} 檔`);
+});
+
+test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () => {
+  await panel(page, 'trades').locator('tbody tr[data-ts]').first().waitFor({ timeout: 15_000 });
+  await server.stop();
+  await page.waitForSelector('.status[data-device="closed"], .status[data-device="connecting"]', { timeout: 15_000 });
+  await server.restart('10:05');
+  await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+  await panel(page, 'trades').locator('tr[data-gap]').first().waitFor({ timeout: 15_000 });
+});
+
+test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上；Cache Storage 只有外殼與用過的模組', async () => {
+  await server.stop();
+  await page.reload();
+  await page.waitForSelector('.topbar .status', { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector('.status')?.getAttribute('data-device') !== 'open');
+  assert.match(await page.locator('.status').textContent() ?? '', /連不上|斷線|連線中/);
+  const cached = await page.evaluate(async () => {
+    const out: Record<string, string[]> = {};
+    for (const name of await caches.keys()) out[name] = (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname);
+    return out;
+  });
+  const names = Object.keys(cached).sort();
+  assert.equal(names.length, 2, names.join(','));
+  assert.match(names[0]!, /^modules$/);
+  assert.match(names[1]!, /^shell-/);
+  const all = Object.values(cached).flat();
+  assert.ok(all.includes('/'));
+  for (const path of all) assert.match(path, /^\/$|^\/manifest\.webmanifest$|^\/icons\/|^\/assets\//, `不該快取：${path}`);
+  assert.ok(cached.modules!.some((p) => /mod-kline-chart/.test(p)), '用過的模組在快取裡');
+  // 連上之後商品清單的回應晚 2.5 秒才給：自選股與快照先到、列先建好，名稱之後才有（第四輪審查 R4-S3：CPU 不忙時清單常常先到，測不到這個順序）
+  await page.route('**/api/instruments', async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 2500));
+    await route.fulfill({ response });
+  });
+  try {
+    await server.restart('10:10');
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+    // 開 App 時連不上、之後才連上：商品清單補拿（第三輪審查 R3-M1：名稱不是代碼、用代號加得進去）
+    await page.waitForFunction(() => /模擬一號/.test(document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]')?.textContent ?? ''), null, { timeout: 15_000 });
+  } finally {
+    await page.unroute('**/api/instruments');
+  }
+  await addToWatchlist(page, ['A006']);
+});
+
+test('5-10 14 天沒有通過伺服器的驗證：伺服器連不上時開 App（時鐘往後撥 15 天），快取被清掉', async () => {
+  assert.ok((await idbState(page)).some((s) => s.daily > 0), '開始前有快取');
+  await server.stop();
+  try {
+    const later = await context.newPage();
+    // 只撥裝置的時鐘（Date.now 與 new Date()），計時器照真的時間走
+    await later.addInitScript((offset) => {
+      const RealDate = Date;
+      const realNow = RealDate.now;
+      class Shifted extends RealDate {
+        constructor(...args: unknown[]) { if (args.length) super(...(args as [number])); else super(realNow() + offset); }
+        static override now() { return realNow() + offset; }
+      }
+      globalThis.Date = Shifted as DateConstructor;
+    }, 15 * 24 * 3600_000);
+    await later.goto('/');
+    await later.waitForSelector('.topbar .status', { timeout: 10_000 });
+    await later.waitForTimeout(1000);
+    const state = await idbState(later);
+    assert.ok(state.every((s) => s.daily === 0), JSON.stringify(state));
+    await later.close();
+  } finally {
+    await server.restart('10:15');
+  }
+  await page.reload();
+  await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+});
+
+test('5-10 撤銷配對：回到配對頁，IndexedDB 與裝置上存的東西清空', async () => {
+  // 重新看一次 A001，讓 IndexedDB 有東西
+  await page.waitForFunction(() => /，\d+ 根$/.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
+  const deviceId = await page.evaluate(() => localStorage.getItem('istock.device'));
+  assert.ok(deviceId);
+  await server.admin('revoke', { id: deviceId });
+  await page.waitForSelector('#pair-code', { timeout: 40_000 });
+  const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('istock.')));
+  assert.deepEqual(keys, []);
+  assert.deepEqual(await idbState(page), []);
+  assert.equal(await page.locator('.kl-chart').count(), 0);
+});
+
+test('5-15 手機的畫面大小：單欄，點自選股的一列滑到個股頁', async () => {
+  const phone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
+  try {
+    const p = phone.page;
+    assert.equal(await p.locator('.board.phone').count(), 1);
+    assert.equal(await p.locator('.dv-dockview, .dockview-theme-dark').count(), 0, '手機沒有多面板');
+    await addToWatchlist(p, ['A001', 'A002', 'A003']);
+    const stock = p.locator('section.phone-stock');
+    const inView = () => stock.evaluate((el) => { const r = el.getBoundingClientRect(); return Math.abs(r.left) < 2; });
+    assert.equal(await inView(), false, '一開始在自選股頁');
+    await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"]').tap();
+    await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-stock')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
+    await p.waitForFunction(() => document.querySelector('.phone-quote .qt-symbol')?.textContent === 'A003');
+    await p.waitForFunction(() => /SIM:A003 .*，\d+ 根$/.test(document.querySelector('.phone-kline .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
+    await p.locator('.phone-back').tap();
+    await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-page')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
+    assert.deepEqual(phone.errors, []);
+  } finally {
+    await phone.context.close();
+  }
+});
+
+test('執行時沒有錯誤', () => {
+  assert.deepEqual(errors, []);
+});

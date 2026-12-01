@@ -1,0 +1,85 @@
+// 對伺服器的 HTTP（docs/tasks/skeleton.md 4a 的表）。裝置的鑰匙在 HttpOnly 的 cookie 裡，程式碰不到，也不需要碰。
+// 任何一個要鑰匙的請求回 401：這台裝置的配對已經撤銷（或鑰匙失效），交給 onUnauthorized（清掉快取、回配對頁，5-10）。
+import { decodeBars, decodeSnapshots } from '@istock/sdk';
+import type { ActionsResponse, Bar, InstrumentId, InstrumentsResponse, Micros, Snapshot, Watchlist } from '@istock/sdk';
+
+export class Unauthorized extends Error {
+  constructor() { super('這台裝置的配對已經失效'); }
+}
+
+/** 連不上伺服器（網路斷了、伺服器關了）。 */
+export class Offline extends Error {
+  constructor() { super('連不上伺服器'); }
+}
+
+let onUnauthorized: () => void = () => undefined;
+export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn; };
+
+/** 這次的請求數（效能紀錄的「同一檔在日與還原日之間切換不發出新的網路請求」用）。 */
+export const requestCount = { value: 0 };
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  requestCount.value++;
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+  } catch {
+    throw new Offline();
+  }
+  if (res.status === 401) {
+    onUnauthorized();
+    throw new Unauthorized();
+  }
+  return res;
+}
+
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await call(path, init);
+  if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export async function pair(code: string, standalone: boolean): Promise<{ ok: boolean; deviceId?: string }> {
+  let res: Response;
+  try {
+    res = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, standalone }), credentials: 'same-origin' });
+  } catch {
+    throw new Offline();
+  }
+  if (res.status === 400) return { ok: false };
+  if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
+  return (await res.json()) as { ok: boolean; deviceId?: string };
+}
+
+export const instruments = () => json<InstrumentsResponse>('/api/instruments');
+export const watchlist = () => json<Watchlist>('/api/watchlist');
+export const actions = (instrument: InstrumentId) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`);
+
+export async function snapshots(): Promise<{ snapshots: Snapshot[]; refreshedAt: Micros | undefined }> {
+  const res = await call('/api/snapshot');
+  if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
+  const header = res.headers.get('X-Istock-Refreshed-At');
+  return { snapshots: decodeSnapshots(new Uint8Array(await res.arrayBuffer())), refreshedAt: header ? Number(header) : undefined };
+}
+
+export async function bars(instrument: InstrumentId, interval: '1m' | '1d', from: Micros, signal?: AbortSignal): Promise<{ bars: Bar[]; bytes: Uint8Array; truncated: boolean }> {
+  const res = await call(`/api/bars?instrument=${encodeURIComponent(instrument)}&interval=${interval}&from=${from}`, signal ? { signal } : {});
+  if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return { bars: decodeBars(bytes), bytes, truncated: res.headers.get('X-Istock-Truncated') === '1' };
+}
+
+export const pushKey = () => json<{ enabled: boolean; publicKey?: string }>('/api/push/key');
+export const pushTest = () => json<{ ok: boolean }>('/api/push/test', { method: 'POST' });
+export async function pushSubscribe(subscription: PushSubscriptionJSON): Promise<boolean> {
+  const res = await call('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(subscription) });
+  return res.ok;
+}
+export async function pushUnsubscribe(endpoint: string): Promise<boolean> {
+  const res = await call('/api/push/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint }) });
+  return res.ok;
+}
+export async function uploadPerf(report: unknown): Promise<boolean> {
+  const res = await call('/api/perf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report) });
+  return res.ok;
+}

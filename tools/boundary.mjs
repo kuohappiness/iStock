@@ -2,7 +2,8 @@
 // 自己資料夾裡的檔、@istock/sdk，以及自己的 package.json 列出的外部套件。
 // Node 找套件時會一路往上層資料夾找，根目錄裝的套件模組也引用得到，所以不靠 pnpm 擋，這裡自己比對每個引用。
 // 不依賴 TypeScript 編譯器的程式介面：自己寫一個小的掃描器，跳過註解、字串、樣板字串與正規表示式，找出
-// import … from、import '…'、export … from、import(…)、require(…)、import x = require(…) 的對象。
+// import … from、import '…'、export … from、import(…)、require(…)、import x = require(…) 的對象，
+// 以及會載入別的檔的 import.meta.glob(…)、import.meta.resolve(…)、require.resolve(…)、new Worker(…)、new URL(…, import.meta.url)。
 // package.json 的相依也看值（別名、link:、file: 這類寫法能用一個沒問題的名稱連到別的套件），workspace 的套件名稱都要 @istock/ 開頭。
 // 💡 Node 的內建模組（node: 開頭）：轉接器（只跑在伺服器）與每個模組的 tests/ 可以用，畫面與運算模組不行；一律要寫 node: 開頭。
 // 只用 Node 內建的模組，Node 20 以上直接跑，不用裝套件。
@@ -131,15 +132,60 @@ export function findImports(text) {
     } else if (t.value === 'import' && !memberAccess && tokens[k + 1]?.kind === 'string') {
       found.push({ spec: tokens[k + 1].value, line: tokens[k + 1].line });
     } else if ((t.value === 'import' || t.value === 'require') && !memberAccess && tokens[k + 1]?.value === '(') {
-      const arg = tokens[k + 2];
-      const close = tokens[k + 3];
-      if (arg?.kind === 'string' && (close?.value === ')' || close?.value === ',')) found.push({ spec: arg.value, line: arg.line });
-      else found.push({ dynamic: true, line: t.line });
+      literalArg(k + 2, t.line);
+    } else if (!memberAccess && isChain(k, ['import', '.', 'meta', '.', 'glob', '('])) {
+      // Vite 的 import.meta.glob('樣式' 或 ['樣式', …], 選項)：每個樣式照引用的對象查
+      const first = tokens[k + 6];
+      if (first?.value === '[') {
+        let j = k + 7;
+        while (tokens[j]?.kind === 'string' && (tokens[j + 1]?.value === ',' || tokens[j + 1]?.value === ']')) {
+          found.push({ spec: tokens[j].value, line: tokens[j].line });
+          j += tokens[j + 1].value === ',' ? 2 : 1;
+          if (tokens[j]?.value === ']') break;
+        }
+        if (tokens[j]?.value !== ']') found.push({ dynamic: true, line: t.line });
+      } else literalArg(k + 6, t.line);
+    } else if (!memberAccess && (isChain(k, ['import', '.', 'meta', '.', 'resolve', '(']) || isChain(k, ['require', '.', 'resolve', '(']))) {
+      literalArg(k + (t.value === 'import' ? 6 : 4), t.line);
+    } else if (t.value === 'new' && (tokens[k + 1]?.value === 'Worker' || tokens[k + 1]?.value === 'SharedWorker') && tokens[k + 2]?.value === '(') {
+      // new Worker('檔')；new Worker(new URL('檔', import.meta.url)) 由下面的 new URL 那一條查
+      if (!(tokens[k + 3]?.value === 'new' && tokens[k + 4]?.value === 'URL')) literalArg(k + 3, t.line);
+    } else if (t.value === 'new' && tokens[k + 1]?.value === 'URL' && tokens[k + 2]?.value === '(') {
+      // new URL(檔, import.meta.url) 是相對這個檔的位置（Vite 會打包、Node 會讀）；第二個參數是別的就不是引用
+      const end = closing(k + 2);
+      const baseIsModule = end > 0 && isChain(end - 6, [',', 'import', '.', 'meta', '.', 'url']);
+      if (baseIsModule) {
+        const arg = tokens[k + 3];
+        if (arg?.kind === 'string' && end - 6 === k + 4) found.push({ spec: arg.value, line: arg.line });
+        else found.push({ dynamic: true, line: t.line });
+      }
     }
   }
   return found;
+
+  function isChain(at, values) {
+    return values.every((v, i) => tokens[at + i]?.value === v && (tokens[at + i].kind !== 'string'));
+  }
+  /** 括號 tokens[open] 對應的右括號的位置；沒有就是 -1。 */
+  function closing(open) {
+    let depth = 0;
+    for (let j = open; j < tokens.length; j++) {
+      if (tokens[j].kind !== 'punct') continue;
+      if (tokens[j].value === '(') depth++;
+      else if (tokens[j].value === ')' && --depth === 0) return j;
+    }
+    return -1;
+  }
+  /** 呼叫的第一個參數要是字面的字串（後面接 ) 或 ,），不然算看不出對象。 */
+  function literalArg(at, line) {
+    const arg = tokens[at];
+    const close = tokens[at + 1];
+    if (arg?.kind === 'string' && (close?.value === ')' || close?.value === ',')) found.push({ spec: arg.value, line: arg.line });
+    else found.push({ dynamic: true, line });
+  }
 }
 
+const TEST_DIRS = ['tests', 'test', '__tests__'];
 const packageName = (spec) => (spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
 
 function listFiles(dir) {
@@ -219,7 +265,7 @@ export function checkBoundary(root) {
       }
     }
     for (const file of listFiles(dir)) {
-      const inTests = posixPath(relative(dir, file)).split('/').some((part) => ['tests', 'test', '__tests__'].includes(part));
+      const inTests = posixPath(relative(dir, file)).split('/').some((part) => TEST_DIRS.includes(part));
       for (const found of findImports(readFileSync(file, 'utf8'))) {
         const where = `${rel(file)}:${found.line}`;
         if ('dynamic' in found) { problems.push(`${where}: 引用的對象要寫成字面的字串，檢查才看得到`); continue; }
@@ -227,6 +273,8 @@ export function checkBoundary(root) {
         if (spec.startsWith('.')) {
           const target = resolve(dirname(file), spec);
           if (target !== dir && !target.startsWith(dir + sep)) problems.push(`${where}: 引用跑出自己的資料夾：${spec}`);
+          // 測試資料夾以外的檔不能引用測試資料夾（不然可以經測試的檔借用 node: 的內建模組）
+          else if (!inTests && posixPath(relative(dir, target)).split('/').some((part) => TEST_DIRS.includes(part))) problems.push(`${where}: 測試資料夾以外的檔不能引用測試資料夾：${spec}`);
         } else if (spec.startsWith('/') || /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith('file:')) {
           problems.push(`${where}: 不能用絕對路徑引用：${spec}`);
         } else if (spec.startsWith('node:')) {

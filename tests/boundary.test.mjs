@@ -45,6 +45,16 @@ describe('擋下的引用：寫出檔名與那一行', () => {
     ['絕對路徑', "import '/etc/x.js';\n", /:1: 不能用絕對路徑/],
     ['畫面與運算模組用 Node 的內建模組', "import { readFileSync } from 'node:fs';\n", /:1: 畫面與運算模組不能用 Node 的內建模組/],
     ['不帶 node: 的內建模組', "import fs from 'fs';\n", /:1: fs 沒列/],
+    ['import.meta.glob 跑出自己的資料夾', "const m = import.meta.glob('../../b/src/*.ts');\n", /:1: 引用跑出自己的資料夾/],
+    ['import.meta.glob 的陣列裡有一個跑出去', "\nconst m = import.meta.glob(['./x/*.ts', '../../b/*.ts'], { eager: true });\n", /:2: 引用跑出自己的資料夾：\.\.\/\.\.\/b/],
+    ['import.meta.glob 的樣式是變數', "const p = './*.ts';\nimport.meta.glob(p);\n", /:2: 引用的對象要寫成字面的字串/],
+    ['import.meta.resolve 沒列的套件', "const u = import.meta.resolve('rootonly');\n", /:1: rootonly 沒列/],
+    ['require.resolve 別的模組', "require.resolve('@istock/b');\n", /:1: 模組只能引用 @istock\/sdk/],
+    ['new Worker 跑出自己的資料夾', "new Worker('../../b/w.js');\n", /:1: 引用跑出自己的資料夾/],
+    ['new Worker(new URL(…, import.meta.url)) 跑出自己的資料夾', "new Worker(new URL('../../b/w.ts', import.meta.url), { type: 'module' });\n", /:1: 引用跑出自己的資料夾/],
+    ['new URL(變數, import.meta.url)', "const f = 'x';\nconst u = new URL(f, import.meta.url);\n", /:2: 引用的對象要寫成字面的字串/],
+    ['new URL 讀別的模組的檔', "readFile(new URL('../../b/data.json', import.meta.url));\n", /:1: 引用跑出自己的資料夾/],
+    ['測試資料夾以外引用測試資料夾', "import { fs } from '../tests/helper.ts';\n", /:1: 測試資料夾以外的檔不能引用測試資料夾/],
   ];
   for (const [name, text, expected] of cases) {
     test(name, () => {
@@ -126,6 +136,10 @@ test('只引用自己的檔、@istock/sdk 與自己列出的套件的通過；�
       "const re = /from '@istock\\/b'/;",
       "const fromValue = { from: 'x' }.from;",
       "console.log(import.meta.url, Array.from('ab'));",
+      "const styles = import.meta.glob(['./style.css', './themes/*.css']);",
+      "const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });",
+      "const link = new URL('/api/x', location.origin);",
+      "const page = new URL(location.href);",
       '',
     ].join('\n'),
     'modules/a/tests/a.test.ts': "import { test } from 'node:test';\nimport '../src/index.ts';\n",

@@ -30,6 +30,8 @@ export interface SimAdapter extends Adapter {
   readonly market: Market;
   /** 把時鐘走到的地方之前的資料推出去；不是手動的時鐘時，start() 之後每 50 毫秒自己跑一次。 */
   pump(): void;
+  /** 之後的快照查詢回什麼（測試用：讓刷新失敗，裝置上只有快照的那幾檔變舊，docs/tasks/skeleton.md 5-9）。 */
+  setSnapshotResult(result: 'ok' | 'rateLimited' | 'empty'): void;
 }
 
 /** 永豐的每日流量最低一級是 500 MB（docs/tasks/skeleton.md〈永豐的使用限制〉）。 */
@@ -228,6 +230,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
     clock,
     market,
     pump,
+    setSnapshotResult(result) { config.snapshotResult = result; },
     start() {
       if (clock.kind === 'manual' || timer) return;
       timer = setInterval(pump, 50);

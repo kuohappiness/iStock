@@ -28,9 +28,13 @@ import { openStorage } from './storage/storage.ts';
 import type { Storage, StorageOptions } from './storage/storage.ts';
 import { createMemoryVault, isVaultName, isVaultValue } from './vault/vault.ts';
 import type { Vault } from './vault/vault.ts';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir, hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { isTradingDayText } from '@istock/model';
+import { isTradingDayText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isSessionClock } from '@istock/adapter-sim';
+import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
+import type { VapidKeys } from './net/webpush.ts';
 import type { Adapter, MarketClock, MarketData, Micros, Venue } from '@istock/sdk';
 
 /** 私人網路的網址（主機名稱，或「主機:埠」）。 */
@@ -38,6 +42,9 @@ const HOST = /^(?=.{1,253}(?::\d{1,5})?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:
 /** 查一次 `tailscale serve status --json` 最多等多久（💡）。 */
 export const DEFAULT_FUNNEL_TIMEOUT_MS = 5000;
 export const PRIVATE_HOST_SETTING = 'private_host';
+/** 「10 秒後送一則測試通知」（5c 第 4 點）：💡 10 秒，內容是固定的一句話，不帶任何行情。 */
+export const PUSH_TEST_DELAY_MS = 10_000;
+export const TEST_NOTIFICATION = { title: 'iStock', body: '這是一則測試通知。' } as const;
 
 /** Funnel 的檢查擋下的原因（istock-admin status 印的）。 */
 const BLOCKED: Record<FunnelReason, string> = {
@@ -186,7 +193,24 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   }
 
   devices = createDeviceRegistry({ storage, systemNow, log });
-  const push = createPushService({ storage, systemNow, log });
+  // 推播的 VAPID 金鑰（5c 第 4 點）：存在保管處，第一次啟動時產生。保管處存不了（Linux 一律拒絕）時推播關閉，其他照常。
+  let vapid: VapidKeys | undefined;
+  try {
+    let raw = vault.get(VAPID_VAULT_NAME);
+    if (raw === undefined && vault.kind !== 'refuse') {
+      raw = newVapidPrivate();
+      await vault.set(VAPID_VAULT_NAME, raw);
+    }
+    if (raw !== undefined) vapid = vapidKeysFromPrivate(Buffer.from(raw, 'base64url'));
+  } catch (error) {
+    log.error('server.vapid-failed', error);
+  }
+  log.info('server.push', { enabled: vapid !== undefined });
+  const push = createPushService({ storage, systemNow, log, transport: vapid ? webPushTransport({ keys: vapid, nowSeconds: () => Math.floor(systemNow() / 1_000_000) }) : undefined });
+  /** 排著的測試通知（每台最多一則）。 */
+  const pushTests = new Map<string, unknown>();
+  /** 效能紀錄（5c 第 1 點）：每台裝置最新上傳的那一份，存成資料夾裡的 JSON 檔，給 istock-admin perf 印。 */
+  const perfDir = join(options.dataDir, 'perf');
   let privateHost: string | undefined;
   try {
     for (const day of await storage.closedDays()) options.calendar.markClosed(day.venue as Venue, day.tradingDay);
@@ -213,6 +237,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   devices.onRevoke((ids) => {
     http?.cut(ids);
     push.cancelDevices(ids);
+    // 排著還沒送的測試通知也取消（4b：撤銷之後不再送它新的通知）。
+    for (const id of ids) {
+      const handle = pushTests.get(id);
+      if (handle !== undefined) { timers.clearTimeout(handle); pushTests.delete(id); }
+    }
   });
 
   const simOnly = (fn: AdminCommand): AdminCommand => (args) => {
@@ -280,6 +309,18 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { saved: true };
     },
     secrets: () => ({ names: vault!.names() }),
+    // 裝置上傳的效能紀錄：每台最新的那一份的摘要（和裝置的效能紀錄頁用同一份程式算，5-13）。不帶股票代號（上傳時檢查過）。
+    perf: async () => {
+      const list = await readdir(perfDir).catch(() => [] as string[]);
+      const out = [];
+      for (const name of list.filter((n) => /^[0-9a-f]{1,64}\.json$/.test(n)).sort()) {
+        let report;
+        try { report = parsePerfReport(JSON.parse(await readFile(join(perfDir, name), 'utf8'))); } catch { continue; }
+        if (!report) continue;
+        out.push({ device: name.slice(0, -5), frameMs: report.frameMs, switches: report.switches.length, frames: report.frames, summary: summarizePerf(report) });
+      }
+      return out;
+    },
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
       const { venue, day } = closedDayArgs(args);
@@ -304,6 +345,26 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { sessions: held };
     }),
     'sim.sessions': simOnly(() => (http?.sessions() ?? []).map((s) => ({ id: s.id, ...s.stats() }))),
+    // 行情時鐘的控制（只開模擬行情、時鐘可以控制時）：停住、恢復、往後跳到某個時間（epoch 微秒）。
+    'sim.clock': simOnly((args) => {
+      const clock = options.clock;
+      if (!isSessionClock(clock)) throw new AdminError('這個行情時鐘不能控制');
+      if (args.action === 'pause') clock.pause();
+      else if (args.action === 'resume') clock.resume();
+      else if (args.action === 'jump') {
+        if (typeof args.ts !== 'number') throw new AdminError('要給 ts（epoch 微秒）');
+        try { clock.jumpTo(args.ts); } catch { throw new AdminError('只能往後跳'); }
+      } else if (args.action !== 'status') throw new AdminError('action 只能是 pause、resume、jump、status');
+      return { now: clock.now(), paused: clock.paused };
+    }),
+    // 之後的快照查詢失敗或恢復（5-9：只有快照的那幾檔變舊）。
+    'sim.snapshots': simOnly((args) => {
+      if (args.result !== 'ok' && args.result !== 'rateLimited' && args.result !== 'empty') throw new AdminError('result 只能是 ok、rateLimited、empty');
+      const adapter = core.adapter as { setSnapshotResult?: (r: 'ok' | 'rateLimited' | 'empty') => void };
+      if (!adapter.setSnapshotResult) throw new AdminError('這個來源不能控制');
+      adapter.setSnapshotResult(args.result);
+      return { result: args.result };
+    }),
     'sim.drop': simOnly(() => {
       const n = http?.sessions().length ?? 0;
       http?.cutAll();
@@ -376,6 +437,28 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     privateHost: () => privateHost,
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
+    pushInfo: {
+      publicKey: () => vapid?.publicKey.toString('base64url'),
+      // 💡 10 秒後送一則固定的測試通知（不帶任何行情）；同一台排著的那一則還沒送就不再排。
+      test(deviceId) {
+        if (!vapid || pushTests.has(deviceId)) return false;
+        pushTests.set(deviceId, timers.setTimeout(() => {
+          pushTests.delete(deviceId);
+          push.enqueue([{ deviceId, payload: Buffer.from(JSON.stringify(TEST_NOTIFICATION)) }]);
+        }, PUSH_TEST_DELAY_MS));
+        return true;
+      },
+    },
+    perf: {
+      async save(deviceId, body) {
+        const report = parsePerfReport(body);
+        if (!report || !/^[0-9a-f]{1,64}$/.test(deviceId)) return false;
+        await mkdir(perfDir, { recursive: true });
+        await writeFile(join(perfDir, `${deviceId}.json`), JSON.stringify(report));
+        log.info('server.perf-saved', { switches: report.switches.length });
+        return true;
+      },
+    },
     ...(options.sessionLimits ? { sessionLimits: options.sessionLimits } : {}),
   });
   try {

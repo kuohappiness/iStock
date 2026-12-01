@@ -170,29 +170,9 @@ export async function openUserdata(path: string, options: OpenUserdataOptions): 
 
 // ---- 自選股 ----
 
-export interface WatchlistGroup {
-  id: string;
-  name: string;
-  position: number;
-  revision: number;
-  items: InstrumentId[];
-}
-
-export interface Watchlist {
-  format: number;
-  /** 群組的增刪、排序每做一次加 1。 */
-  groupsRevision: number;
-  groups: WatchlistGroup[];
-}
-
-export type WatchlistCommand =
-  | { op: 'add'; groupId: string; instrument: InstrumentId }
-  | { op: 'remove'; groupId: string; instrument: InstrumentId }
-  | { op: 'reorder'; groupId: string; revision: number; instruments: InstrumentId[] }
-  | { op: 'createGroup'; groupId: string; name: string }
-  | { op: 'renameGroup'; groupId: string; revision: number; name: string }
-  | { op: 'deleteGroup'; groupId: string }
-  | { op: 'reorderGroups'; revision: number; groupIds: string[] };
+// 自選股的形狀和網頁 App 共用（packages/model/src/protocol.ts）。
+import type { RejectCode, Watchlist, WatchlistChange, WatchlistCommand, WatchlistGroup } from '@istock/model';
+export type { Watchlist, WatchlistChange, WatchlistCommand, WatchlistGroup } from '@istock/model';
 
 export interface CommandEnvelope {
   opId: string;
@@ -200,26 +180,13 @@ export interface CommandEnvelope {
   command: WatchlistCommand;
 }
 
-export type RejectCode =
-  | 'badOpId' | 'badCommand' | 'unknownGroup' | 'groupExists' | 'badInstrument' | 'badName'
-  | 'tooManyGroups' | 'tooManyItems' | 'staleRevision' | 'notSameItems';
-
-export type CommandResult =
-  | { ok: true; changedGroups: string[]; deletedGroups: string[]; groupsRevision: number }
-  | { ok: false; code: RejectCode };
+import type { CommandResult } from '@istock/model';
+export type { CommandResult, RejectCode } from '@istock/model';
 
 export interface Applied {
   result: CommandResult;
   /** 這個 op_id 之前做過：回的是原本的結果，什麼都沒改，不用再推給裝置。 */
   repeated: boolean;
-}
-
-/** 推給所有連著的裝置的變動：改過的群組整個給、刪掉的給 id、群組的順序整份給。 */
-export interface WatchlistChange {
-  groupsRevision: number;
-  order: string[];
-  groups: WatchlistGroup[];
-  deleted: string[];
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;

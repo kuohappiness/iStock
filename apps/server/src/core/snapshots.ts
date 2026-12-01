@@ -78,6 +78,8 @@ export interface SnapshotStore {
   get(instrument: InstrumentId): Snapshot | undefined;
   all(): Snapshot[];
   readonly version: number;
+  /** 最近一次刷新成功的那個時段（行情時鐘）；重開之後還沒刷新過是 undefined。裝置用它判斷只有快照的那幾檔多舊（5a）。 */
+  readonly refreshedAt: Micros | undefined;
   readonly refreshCount: number;
   /** 正在刷新的那一次（測試等它）。 */
   idle(): Promise<void>;
@@ -93,6 +95,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let instruments: InstrumentId[] = [];
   let tradingDay: TradingDay | undefined;
   let version = 0;
+  let refreshedAt: Micros | undefined;
   let refreshCount = 0;
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
@@ -121,7 +124,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     const keepBook = current !== undefined && (bookTs.get(id) ?? -Infinity) > incoming.ts;
     if (!keepTrade) tradeTs.set(id, incoming.ts);
     if (!keepBook) bookTs.set(id, incoming.ts);
-    if (!current || (!keepTrade && !keepBook)) return incoming;
+    // 手上的快照一律寫 source: core（核心合起來的）：全市場的快照一批只能有一個 source（二進位的格式）。
+    if (!current || (!keepTrade && !keepBook)) return { ...incoming, source: 'core' };
     const next: Snapshot = { ...incoming, source: 'core', ts: Math.max(current.ts, incoming.ts) };
     const open = incoming.open ?? current.open;
     if (open !== undefined) next.open = open;
@@ -186,6 +190,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       if (failed && options.scheduler.lastSnapshotSlot === slot) await options.scheduler.markSnapshotSlot(previous);
       if (count) {
         version++;
+        if (!failed) refreshedAt = Math.max(refreshedAt ?? slot, slot);
         refreshCount++;
         options.onVersion(version);
         const day = tradingDay;
@@ -210,14 +215,22 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       references.clear();
       doneSlot = -Infinity;
       for (const d of days) if (d.tradingDay === day) references.set(d.instrument, d.referencePrice);
+      // 第一個時段（08:45）之前也有東西可以顯示：每一檔先放一份只有參考價的快照（量是 0、沒有成交價），資料時間是商品資料的時間。
+      // 之後刷新回來的、即時的成交都比它新，照上面的規則蓋掉（backlog「每天 08:00～08:45 沒有全市場快照」）。
+      for (const d of days) {
+        if (d.tradingDay !== day) continue;
+        snapshots.set(d.instrument, { type: 'snapshot', v: 0, instrument: d.instrument, source: 'core', ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
+      }
     },
     setInstruments(list) {
       instruments = [...list];
     },
     restore(list) {
       for (const snapshot of list) {
-        if (snapshot.tradingDay !== tradingDay || snapshots.has(snapshot.instrument)) continue;
-        snapshots.set(snapshot.instrument, snapshot);
+        // 換日時放的「只有參考價」的那一份比存起來的舊，照樣換成存起來的。
+        const existing = snapshots.get(snapshot.instrument);
+        if (snapshot.tradingDay !== tradingDay || (existing && existing.ts >= snapshot.ts)) continue;
+        snapshots.set(snapshot.instrument, { ...snapshot, source: 'core' });
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);
         bookTs.set(snapshot.instrument, snapshot.ts);
@@ -280,6 +293,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     get: (instrument) => snapshots.get(instrument),
     all: () => [...snapshots.values()],
     get version() { return version; },
+    get refreshedAt() { return refreshedAt; },
     get refreshCount() { return refreshCount; },
     async idle() { if (running) await running; },
   };

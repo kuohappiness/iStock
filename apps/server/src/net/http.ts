@@ -3,7 +3,7 @@
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
 // | `POST /api/pair`                                             | 不用 |
-// | `GET /api/bars`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`/ws`、`POST /api/push/*` | 要 |
+// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
 // | 其他所有路徑                                                 | 要：沒有鑰匙一律 401，不透露哪些路徑存在 |
 //
 // 每個請求先過同一道檢查，順序固定：
@@ -46,7 +46,7 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
-export const LIMITS = { pairBody: 1024, pushBody: 4096, wsMessage: 64 * 1024 } as const;
+export const LIMITS = { pairBody: 1024, pushBody: 4096, wsMessage: 64 * 1024, perfBody: 1024 * 1024 } as const;
 
 const INTERVALS = new Set<string>(['1m', '1d']);
 const STATIC_TYPES: Record<string, string> = {
@@ -60,7 +60,7 @@ const PLACEHOLDER_SHELL = '<!doctype html><meta charset="utf-8"><title>iStock</t
 export interface DeviceServerOptions {
   port: number;
   core: Core;
-  storage: Pick<Storage, 'readBarsEncoded'>;
+  storage: Pick<Storage, 'readBarsEncoded' | 'loadCorporateActions'>;
   devices: DeviceRegistry;
   push: PushService;
   funnel: Pick<FunnelGuard, 'state'>;
@@ -69,6 +69,13 @@ export interface DeviceServerOptions {
   marketNow: () => Micros;
   /** 網頁 App 打包好的資料夾（第 5 段）；沒有就用簡單的外殼。 */
   webRoot?: string | undefined;
+  /** 推播：VAPID 的公鑰（base64url；推播關閉時是 undefined）與「10 秒後送一則測試通知」（5c 第 4 點）。 */
+  pushInfo?: {
+    publicKey(): string | undefined;
+    test(deviceId: string): boolean;
+  };
+  /** 裝置上傳的效能紀錄（5c 第 1 點）：存起來給 istock-admin perf 印。回 false 是內容不對。 */
+  perf?: { save(deviceId: string, body: unknown): Promise<boolean> };
   log?: Logger | undefined;
   sessionLimits?: Partial<SessionLimits>;
   timers?: Timers;
@@ -99,12 +106,17 @@ export function routeOf(method: string, path: string): Route {
   if (read && /^\/(?:assets|icons)\/[A-Za-z0-9._-]+$/.test(path) && !path.includes('..')) return { name: 'shell', access: 'public' };
   if (method === 'POST' && path === '/api/pair') return { name: 'pair', access: 'public' };
   if (read && path === '/api/bars') return { name: 'bars', access: 'device' };
+  if (read && path === '/api/actions') return { name: 'actions', access: 'device' };
+  if (read && path === '/api/instruments') return { name: 'instruments', access: 'device' };
   if (read && path === '/api/snapshot') return { name: 'snapshot', access: 'device' };
   if (read && /^\/api\/snapshot\/[^/]+$/.test(path)) return { name: 'snapshot-one', access: 'device' };
   if (read && path === '/api/watchlist') return { name: 'watchlist', access: 'device' };
   if (method === 'GET' && path === '/ws') return { name: 'ws', access: 'device' };
   if (method === 'POST' && path === '/api/push/subscribe') return { name: 'push-subscribe', access: 'device' };
   if (method === 'POST' && path === '/api/push/unsubscribe') return { name: 'push-unsubscribe', access: 'device' };
+  if (read && path === '/api/push/key') return { name: 'push-key', access: 'device' };
+  if (method === 'POST' && path === '/api/push/test') return { name: 'push-test', access: 'device' };
+  if (method === 'POST' && path === '/api/perf') return { name: 'perf', access: 'device' };
   return { name: 'unknown', access: 'device' };
 }
 
@@ -307,7 +319,12 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     const deviceId = auth.device.id;
     switch (route.name) {
       case 'bars': await bars(req, res, url, deviceId, extra); return;
-      case 'snapshot': binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, extra); return;
+      case 'snapshot': {
+        // 最近一次刷新成功的時段：裝置判斷只有快照的那幾檔是不是太舊（5a 第 2 點）。
+        const at = core.snapshots.refreshedAt;
+        binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, at === undefined ? extra : { ...extra, 'X-Istock-Refreshed-At': String(at) });
+        return;
+      }
       case 'snapshot-one': {
         let id: string | undefined;
         // 壞掉的百分比編碼是 400，不是 500（R1-N1）。
@@ -318,6 +335,19 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
+      case 'instruments': {
+        // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
+        const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));
+        json(res, 200, { tradingDay: core.tradingDay ?? null, instruments }, extra);
+        return;
+      }
+      case 'actions': {
+        // 一檔的除權息（草案 2.10）：裝置和日 K 一起拿，存在 IndexedDB（docs/tasks/skeleton.md 5b）。一檔一年幾筆，用 JSON。
+        const instrument = url.searchParams.get('instrument');
+        if (!isValidInstrument(instrument)) { plain(res, 400, extra); return; }
+        json(res, 200, { actions: await options.storage.loadCorporateActions(instrument) }, extra);
+        return;
+      }
       case 'push-subscribe': {
         const body = await readBody(req, LIMITS.pushBody);
         if (!body) { plain(res, 413, extra); req.resume(); return; }
@@ -330,6 +360,23 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         if (!body) { plain(res, 413, extra); req.resume(); return; }
         const parsed = parseJson(body) as { endpoint?: unknown } | undefined;
         json(res, 200, { ok: await options.push.unsubscribe(deviceId, parsed?.endpoint) }, extra);
+        return;
+      }
+      case 'push-key': {
+        const key = options.pushInfo?.publicKey();
+        json(res, 200, key ? { enabled: true, publicKey: key } : { enabled: false }, extra);
+        return;
+      }
+      case 'push-test': {
+        req.resume();
+        json(res, 200, { ok: options.pushInfo?.test(deviceId) ?? false }, extra);
+        return;
+      }
+      case 'perf': {
+        const body = await readBody(req, LIMITS.perfBody);
+        if (!body) { plain(res, 413, extra); req.resume(); return; }
+        const ok = (await options.perf?.save(deviceId, parseJson(body))) ?? false;
+        json(res, ok ? 200 : 400, { ok }, extra);
         return;
       }
       default:

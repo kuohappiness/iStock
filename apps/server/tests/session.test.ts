@@ -152,6 +152,34 @@ test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒
   const seqs = dataOf(second, stream).map((m) => (m.data as { seq: number }).seq);
   assert.deepEqual(seqs, Array.from({ length: missed + newer }, (_, i) => last.seq + 1 + i), '補的在前、新的在後，不重複不漏');
   assert.ok(!second.messages.some((m) => m.type === 'reset'));
+  // 補完之後有一則 subscribed，位置是補到的最後一筆，排在新的成交前面（裝置靠它知道訂上了：第 5 段第一輪審查 R1-M1）
+  const streamMessages = second.messages.filter((m) => m.stream === stream || (m.type === 'subscribed' && (m.streams as { stream: string }[]).some((e) => e.stream === stream)));
+  const where = streamMessages.findIndex((m) => m.type === 'subscribed');
+  assert.equal(where, missed, 'subscribed 在補的那一段之後、新的之前');
+  assert.deepEqual((streamMessages[where]!.streams as { stream: string; seq: number }[]).find((e) => e.stream === stream)!.seq, last.seq + missed);
+  second.close();
+});
+
+test('重連時 resume、斷線期間一筆成交都沒有：照樣收到 subscribed（第 5 段第一輪審查 R1-M1）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `trade|${id}|regular`;
+  const first = await connected(s, cookie);
+  await subscribe(s, first, id);
+  await s.advance(30_000);
+  await until(() => dataOf(first, stream).length > 0);
+  const last = checkOrder(first.messages).get(stream)!;
+  first.close();
+  await first.closed;
+  s.core.setDemand('keeper', 'viewing', [id]);
+  await s.settle();
+  assert.equal(s.core.bus.stream(stream)!.seq, last.seq, '斷線期間沒有成交');
+  const second = await connected(s, cookie);
+  second.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, generation: last.generation, seq: last.seq }] });
+  const m = await second.waitFor((x) => x.type === 'subscribed' && (x.streams as { stream: string }[]).some((e) => e.stream === stream));
+  assert.deepEqual((m.streams as { stream: string; generation: string; seq: number }[]).find((e) => e.stream === stream), { stream, generation: last.generation, seq: last.seq });
+  assert.equal(dataOf(second, stream).length, 0);
   second.close();
 });
 
@@ -331,7 +359,7 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
   // 64 KB 以內照常。
   const ok = await connected(s, cookie);
   ok.send({ type: 'ping', t: 1, pad: 'x'.repeat(60 * 1024) });
-  assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1 });
+  assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1, now: s.clock.now() });
   ok.close();
 });
 
@@ -387,7 +415,7 @@ test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所
   await wsB.waitFor((m) => m.type === 'watchlist.change');
   // ping：每 15 秒一次；裝置一直沒回，30 秒就斷線。
   wsA.send({ type: 'ping', t: 42 });
-  assert.deepEqual(await wsA.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 42 });
+  assert.deepEqual(await wsA.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 42, now: s.clock.now() }, 'pong 帶行情時鐘');
   await s.advance(15_000);
   await wsB.waitFor((m) => m.type === 'ping');
   wsB.send({ type: 'pong', t: 0 });

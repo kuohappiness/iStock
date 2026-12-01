@@ -1,0 +1,186 @@
+// 網頁 App 的端對端測試共用（docs/tasks/skeleton.md 第 5 段的 5-1～5-22）：真的伺服器（apps/server/src/main.ts，另一個程序）、
+// 固定種子的模擬行情、Playwright 的 Chromium。伺服器的資料夾是每次自己的暫存資料夾；行情時鐘用管理通道控制（sim.clock）。
+// 先跑 pnpm build:web：伺服器送的是 apps/web/dist。
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
+import { localToMicros } from '@istock/sdk';
+import type { InstrumentId, Micros, Trade } from '@istock/sdk';
+import { createMarket, DEFAULT_CONFIG } from '../../../adapters/sim/src/index.ts';
+import { connectAdmin } from '../../server/src/admin/client.ts';
+import type { AdminClient } from '../../server/src/admin/client.ts';
+import { adminKeyFile } from '../../server/src/admin/channel.ts';
+import { currentPlatform } from '../../server/src/platform/index.ts';
+import { seed } from '../../server/src/sim-seed.ts';
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+const MAIN = join(REPO, 'apps/server/src/main.ts');
+export const DIST = join(REPO, 'apps/web/dist');
+
+export const DAY = '2026-12-01';
+export const SEED = DEFAULT_CONFIG.seed;
+export const at = (time: string, day = DAY): Micros => {
+  const [h, m, s] = time.split(':').map(Number) as [number, number, number];
+  return localToMicros('SIM', day, h, m, s ?? 0);
+};
+
+export async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const address = s.address();
+      s.close(() => (typeof address === 'object' && address ? resolve(address.port) : reject(new Error('拿不到埠'))));
+    });
+  });
+}
+
+export interface ServerOptions {
+  instruments?: number;
+  startAt?: string;
+  day?: string;
+  /** 寫歷史 K 線的那幾檔（sim-seed）。 */
+  history?: { ids: InstrumentId[]; from: string; to: string; minuteDays?: number };
+  extraArgs?: string[];
+}
+
+export interface E2EServer {
+  dir: string;
+  port: number;
+  origin: string;
+  instruments: number;
+  admin(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
+  /** 停住行情時鐘，回傳停住的時間。 */
+  pause(): Promise<Micros>;
+  resume(): Promise<void>;
+  /** 關掉伺服器（資料夾留著，restart 可以再開）。 */
+  stop(): Promise<void>;
+  /** 關掉再開（同一個資料夾與埠）；行情時鐘從 startAt 開始（HH:MM[:SS]）。 */
+  restart(startAt: string): Promise<void>;
+  output(): string;
+  /** 伺服器程序的編號（量測用）。 */
+  pid(): number | undefined;
+  /** 全部收掉、刪資料夾。 */
+  dispose(): Promise<void>;
+}
+
+export async function startServer(options: ServerOptions = {}): Promise<E2EServer> {
+  if (!existsSync(join(DIST, 'index.html'))) throw new Error('先跑 pnpm build:web');
+  const dir = mkdtempSync(join(tmpdir(), 'istock-e2e-'));
+  const instruments = options.instruments ?? 100;
+  if (options.history) {
+    await seed({ dir, ids: options.history.ids, from: options.history.from, to: options.history.to, minuteDays: options.history.minuteDays ?? 10, seed: SEED, instruments });
+  }
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  let child: ChildProcess | undefined;
+  let log = '';
+  let client: AdminClient | undefined;
+  const args = (startAt: string) => [MAIN, '--data-dir', dir, '--vault', 'memory', '--port', String(port), '--day', options.day ?? DAY,
+    '--start-at', startAt, '--instruments', String(instruments), '--web-root', DIST, ...(options.extraArgs ?? [])];
+
+  const launch = async (args: string[]) => {
+    const proc = spawn(process.execPath, args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = proc;
+    proc.stdout!.on('data', (d: Buffer) => { log += d.toString('utf8'); });
+    proc.stderr!.on('data', (d: Buffer) => { log += d.toString('utf8'); });
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      if (proc.exitCode !== null) throw new Error(`伺服器結束了（${proc.exitCode}）：\n${log}`);
+      try {
+        const res = await fetch(`${origin}/`);
+        if (res.ok) break;
+      } catch { /* 還沒好 */ }
+      if (Date.now() > deadline) throw new Error(`伺服器 20 秒沒起來：\n${log}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    client = await connectAdmin(currentPlatform().adminEndpoint(dir), Buffer.from(readFileSync(adminKeyFile(dir), 'utf8').trim(), 'hex'));
+  };
+  const stop = async () => {
+    client?.close();
+    client = undefined;
+    const proc = child;
+    child = undefined;
+    if (!proc || proc.exitCode !== null) return;
+    const exited = new Promise((r) => proc.once('exit', r));
+    proc.kill('SIGTERM');
+    const timer = setTimeout(() => proc.kill('SIGKILL'), 10_000);
+    await exited;
+    clearTimeout(timer);
+  };
+  await launch(args(options.startAt ?? '10:00'));
+  const admin = async (cmd: string, args: Record<string, unknown> = {}) => {
+    if (!client) throw new Error('伺服器沒有在跑');
+    return client.call(cmd, args);
+  };
+  return {
+    dir, port, origin, instruments, admin,
+    pause: async () => ((await admin('sim.clock', { action: 'pause' })) as { now: Micros }).now,
+    resume: async () => { await admin('sim.clock', { action: 'resume' }); },
+    stop,
+    restart: async (startAt) => {
+      await stop();
+      await launch(args(startAt));
+    },
+    output: () => log,
+    pid: () => child?.pid,
+    dispose: async () => {
+      await stop();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** 模擬行情的逐筆（和伺服器用同一個種子重新產生）：某一檔某一天，ts 在 [from, to] 之間的成交。 */
+export function simTrades(instruments: number, id: InstrumentId, from: Micros, to: Micros, day = DAY): Trade[] {
+  const market = createMarket({ ...DEFAULT_CONFIG, seed: SEED, instruments, corporateActions: true });
+  const inst = market.find(id);
+  if (!inst) throw new Error(`沒有這一檔：${id}`);
+  const out: Trade[] = [];
+  for (const e of market.dayEvents(inst, day, { books: false })) {
+    if (e.type !== 'trade') continue;
+    if (e.ts > to) break;
+    if (e.ts >= from) out.push(e);
+  }
+  return out;
+}
+
+export async function launchBrowser(): Promise<Browser> {
+  return chromium.launch();
+}
+
+export const DESKTOP: BrowserContextOptions = { viewport: { width: 1400, height: 850 } };
+
+/** 開一個新的瀏覽器環境、配對；回傳停在看盤畫面的頁面。 */
+export async function pairedPage(browser: Browser, server: E2EServer, options: BrowserContextOptions = DESKTOP): Promise<{ context: BrowserContext; page: Page; errors: string[] }> {
+  const context = await browser.newContext({ ...options, baseURL: server.origin });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/');
+  await page.waitForSelector('#pair-code');
+  const { code } = (await server.admin('pair')) as { code: string };
+  await page.fill('#pair-code', code);
+  await page.click('button[type=submit]');
+  await page.waitForSelector('[data-panel="watchlist"] .wl-add input', { timeout: 15_000 });
+  return { context, page, errors };
+}
+
+/** 從自選股的輸入框加幾檔（一次貼進去）。 */
+export async function addToWatchlist(page: Page, symbols: string[]): Promise<void> {
+  const input = page.locator('[data-panel="watchlist"][data-link="A"] .wl-add input').first();
+  await input.fill(symbols.join(' '));
+  await input.press('Enter');
+  const last = symbols.at(-1)!;
+  await page.waitForSelector(`[data-panel="watchlist"] tr[data-instrument="SIM:${last}"]`, { timeout: 30_000 });
+}
+
+export const klineLabel = (page: Page, link = 'A') => page.locator(`[data-panel="kline"][data-link="${link}"] .kl-chart`).getAttribute('aria-label');
+
+export const symbols = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `A${String(from + i).padStart(3, '0')}`);

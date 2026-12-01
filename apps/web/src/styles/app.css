@@ -1,0 +1,69 @@
+/* 外殼的樣式。CSP 只准 style-src 'self'：樣式一律寫在 CSS 檔，不用 <style> 也不用 style 屬性（程式用 el.style 設的可以）。 */
+:root {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --panel: #161a20;
+  --line: #262b33;
+  --text: #e6e8eb;
+  --muted: #8b929c;
+  /* 台股的習慣：紅漲綠跌。 */
+  --up: #ef4b4b;
+  --down: #25b073;
+  --flat: #d0d3d8;
+  --stale: #6a707a;
+  --accent: #4c8dff;
+  --warn: #e0a43a;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  font-size: 14px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+body { overscroll-behavior: none; }
+#app { height: 100%; }
+a { color: var(--accent); }
+button, select, input { font: inherit; color: var(--text); background: #20252d; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button:disabled { opacity: 0.5; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 6px 12px; padding-top: max(6px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+.brand { font-weight: 700; color: var(--text); text-decoration: none; }
+.status { display: flex; gap: 6px; }
+.pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); }
+.pill.ok { color: var(--down); }
+.pill.warn { color: var(--warn); }
+.pill.bad { color: #fff; background: #a33; border-color: #a33; }
+.nav { display: flex; gap: 10px; margin-left: auto; }
+.nav a { color: var(--muted); text-decoration: none; }
+.nav a[aria-current="page"] { color: var(--text); }
+.add-panel { display: flex; gap: 6px; }
+.board { flex: 1; min-height: 0; position: relative; }
+.board[hidden] { display: none; }
+.dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }
+.page { padding: 16px; overflow: auto; flex: 1; }
+.page h1 { font-size: 20px; margin: 0 0 12px; }
+.page h2 { font-size: 16px; margin: 16px 0 8px; }
+.hint { color: var(--muted); }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.controls input[type="number"] { width: 80px; }
+.perf-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.perf-table th, .perf-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
+.pair { max-width: 420px; margin: 10vh auto; padding: 24px; }
+.pair form { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+.pair input { letter-spacing: 0.2em; text-transform: uppercase; width: 12em; }
+.error { color: var(--up); }
+body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
+
+/* 手機：單欄，左右滑動（scroll-snap）。 */
+.board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+.phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
+.phone-back { align-self: flex-start; margin: 6px; }
+.phone-watchlist { flex: 1; }
+.phone-quote { flex: 0 0 auto; }
+.phone-kline { flex: 0 0 320px; }
+.phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
+
+/* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
+.num { font-variant-numeric: tabular-nums; text-align: right; }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.flat { color: var(--flat); }
+.stale, .stale .up, .stale .down, .stale .flat { color: var(--stale) !important; }

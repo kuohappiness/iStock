@@ -141,6 +141,24 @@ export interface SourceStatus extends Common {
   usage?: Record<string, number>;
 }
 
+/**
+ * 除權息與其他價格調整（草案 2.10）：某一檔某一天的參考價不等於前一個有成交的交易日的收盤價。
+ * 還原因子 = referencePrice ÷ prevClose，用的時候才除；存的是兩個整數。
+ */
+export interface CorporateAction extends Common {
+  type: 'corporateAction';
+  instrument: InstrumentId;
+  /** 事件那一天：除權息交易日，或減資、變更面額之後恢復買賣的第一天。 */
+  tradingDay: TradingDay;
+  /** 前一個有成交的交易日的收盤價。 */
+  prevClose: number;
+  /** 那一天的參考價。 */
+  referencePrice: number;
+  /** 只從參考價看出來、不知道原因的不寫。 */
+  kind?: 'dividend' | 'capitalReduction' | 'parValue';
+}
+
+/** 即時推播的資料（經過匯流排）。除權息（CorporateAction）不在這裡：它跟著日 K 一起查，換日看出來的用控制訊息送。 */
 export type MarketData = Instrument | InstrumentDay | Trade | Book | Bar | Snapshot | SourceStatus;
 
 /** 換算時遇到的問題：交給呼叫的人決定要不要記下來（第 3 段的 log 模組之前，model 不寫 log）。 */

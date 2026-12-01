@@ -1,0 +1,7 @@
+.tr { overflow: auto; padding: 0 8px; }
+.tr-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.tr-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 400; text-align: left; padding: 3px 6px; }
+.tr-table th.num { text-align: right; }
+.tr-table td { padding: 2px 6px; }
+.tr-gap td { text-align: center; color: var(--warn); font-size: 12px; }
+.tr-empty { color: var(--muted); }

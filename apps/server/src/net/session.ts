@@ -1,20 +1,24 @@
 // 一台裝置的一條 WebSocket：第 0 版的協定（docs/tasks/skeleton.md 4a 第 4 點；💡 JSON，D-004 第 7 點）。
 //
 // 伺服器→裝置：
-//   {type:'hello', protocol, tradingDay, now}                  連上時第一則；now 是行情時鐘（裝置用它算資料多舊）
+//   {type:'hello', protocol, tradingDay, now, source, market}  連上時第一則；now 是行情時鐘（裝置用它算資料多舊）；source、market 是來源與市場的狀態
+//   {type:'source', state}                                      來源的狀態變了（connected、reconnecting、down）
 //   {type:'subscribed', streams:[{stream, generation, seq}]}    新訂的資料流目前的世代與流水號（在那個世代的第一筆資料之前）
 //   {type:'data', stream, generation, data}                    標準資料（data.seq 是流水號）
 //   {type:'reset', stream, generation, seq}                     補不回來了：裝置清掉這條、從 seq 之後接（逐筆面板標一個缺口）。
 //                                                               換世代時 seq 是 0；resume 補不回來（超出保留範圍、世代不同、要補的加起來超過上限的一半）時是目前的流水號
-//   {type:'snapshot.version', version}、{type:'mode', instrument, mode}、{type:'market.state', state}
+//   {type:'snapshot.version', version, refreshedAt}、{type:'mode', instrument, mode}、{type:'market.state', state}
+//   {type:'tradingDay', tradingDay}                             換日了：裝置重新拿全市場快照
+//   {type:'corporateAction', action}                            換日時看出來的除權息（草案 2.10）：裝置更新還原權息的 K 線
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
-//   {type:'ping', t}、{type:'pong', t}、{type:'error', code, message}
+//   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
 //   {type:'unsubscribe', purpose, instruments}
 //   {type:'resume', purpose, instruments, streams:[{stream, generation, seq}]}
 //       重連後用：和 subscribe 一樣，另外帶每條逐筆資料流最後收到的流水號。世代相同、還在保留範圍內的從下一筆補，否則送 reset。
 //       resume 和訂閱是同一則訊息：分成兩則的話，兩則之間到的新成交會排在補的前面。
+//       補得回來的那幾條，補的那一段之後送 subscribed（位置是補到的最後一筆；一筆都沒漏的也送），補不回來的送 reset。
 //       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
 //   {type:'watchlist.command', opId, command}、{type:'ping', t}、{type:'pong', t}
@@ -62,6 +66,8 @@ export interface SessionCore {
   readonly bus: Bus;
   readonly watchlist: Pick<WatchlistService, 'apply'>;
   readonly tradingDay: TradingDay | undefined;
+  /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
+  status?(): { source: string | undefined; market: string };
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   removeDevice(device: string): void;
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
@@ -203,6 +209,9 @@ export function createSession(options: SessionOptions): DeviceSession {
           const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
           if (frontBytes + bytes <= limits.maxBytes / 2) {
             for (const text of texts) pushFront(text, stream);
+            // 補完再送一則 subscribed（位置就是補到的那一筆）：裝置靠它知道這條訂上了。斷線期間一筆都沒有的那一條，
+            // 不送的話裝置什麼都收不到，會一直當成只有快照（第 5 段第一輪審查 R1-M1）。
+            pushFront(JSON.stringify({ type: 'subscribed', streams: [{ stream, generation: state.generation, seq: state.seq }] }), stream);
             continue;
           }
         }
@@ -283,7 +292,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'resume': onSubscribe(m, true); return;
       case 'unsubscribe': onSubscribe(m, false); return;
       case 'watchlist.command': void onWatchlist(m); return;
-      case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null }); return;
+      case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;
       default: error('badMessage', '不認得的訊息類型');
     }
@@ -321,7 +330,8 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   ws.onClose(() => finish());
 
-  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow() });
+  const state = core.status?.();
+  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null });
 
   return {
     id: options.id,

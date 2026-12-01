@@ -1,0 +1,19 @@
+{
+  "manifest": 0,
+  "id": "istock.trades",
+  "name": "逐筆",
+  "version": "0.1.0",
+  "description": "最近的成交；補不回來的地方標出缺口",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:trades"],
+  "requires": [
+    { "type": "trade", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "trades", "title": "逐筆", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}

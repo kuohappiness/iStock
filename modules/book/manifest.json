@@ -1,0 +1,19 @@
+{
+  "manifest": 0,
+  "id": "istock.book",
+  "name": "五檔",
+  "version": "0.1.0",
+  "description": "最佳五檔買賣價量；試撮時標出來",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:book"],
+  "requires": [
+    { "type": "book", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "book", "title": "五檔", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}
