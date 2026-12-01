@@ -197,6 +197,32 @@ test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一�
   await sameAsReload('SIM:A001', '1m');
 });
 
+test('伺服器換日做到一半時開 App（商品清單已經帶新的一天）：換日完成的通知到了照樣重拿（第三輪審查 R3-S1）', async () => {
+  // 伺服器換日時交易日先換，商品清單、快照之後才換，最後才送 tradingDay；這中間開 App 的裝置先從商品清單知道新的一天。
+  // 模擬行情的換日是一瞬間，卡不進去，所以改商品清單的回應來做出這個狀態。
+  let armed = true;
+  await page.route('**/api/instruments', async (route) => {
+    if (!armed) { await route.continue(); return; }
+    armed = false;
+    const response = await route.fetch();
+    const body = await response.json() as { tradingDay: string };
+    body.tradingDay = '2026-12-07';
+    await route.fulfill({ response, json: body });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+    await page.waitForTimeout(2000);
+    assert.equal(armed, false, '開 App 時拿到的商品清單帶新的一天');
+  } finally {
+    await page.unroute('**/api/instruments');
+  }
+  const handled = dayHandled();
+  const snapshot = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/snapshot', { timeout: 40_000 });
+  await server.admin('sim.clock', { action: 'jump', ts: at('08:10:00', '2026-12-07') });
+  await Promise.all([handled, snapshot]);
+});
+
 test('執行時沒有錯誤', () => {
   assert.deepEqual(errors, []);
 });

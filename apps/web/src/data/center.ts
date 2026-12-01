@@ -251,7 +251,10 @@ export class DataCenter implements DeviceData {
         if (m.version !== this.#snapshotVersion) { this.#snapshotVersion = m.version; void this.#reloadSnapshots().catch(() => undefined); }
         return;
       case 'tradingDay':
-        if (this.#advanceDay(m.tradingDay)) {
+        // 伺服器換日做完了：重拿商品清單與快照。不看是不是這一則才換的日：伺服器換日做到一半時（交易日先換、清單與快照後換）
+        // 連上的裝置，已經從商品清單、hello 或快照知道新的一天，手上的清單與快照還是前一天的（第三輪審查 R3-S1）。
+        this.#advanceDay(m.tradingDay);
+        if (m.tradingDay === this.#tradingDay) {
           void this.#loadInstruments().catch(() => undefined);
           void this.#reloadSnapshots().catch(() => undefined);
         }
