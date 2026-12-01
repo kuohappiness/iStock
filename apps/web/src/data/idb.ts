@@ -35,9 +35,11 @@ const done = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => {
 export const databaseName = (deviceId: string) => `${PREFIX}${deviceId}`;
 
 /** 刪掉這個網站所有的快取資料庫（撤銷、過期、換配對時）。 */
-export async function deleteAllCaches(): Promise<void> {
-  const list = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
-  for (const db of list) if (db.name?.startsWith(PREFIX)) await promised(indexedDB.deleteDatabase(db.name)).catch(() => undefined);
+/** 刪掉這台裝置上 iStock 的快取資料庫：列得出來的全部，加上這幾個裝置的（瀏覽器沒有 indexedDB.databases() 時也刪得到；審查 R1-N1）。 */
+export async function deleteAllCaches(deviceIds: readonly string[] = []): Promise<void> {
+  const list = typeof indexedDB.databases === 'function' ? await indexedDB.databases().catch(() => []) : [];
+  const names = new Set([...list.flatMap((db) => (db.name?.startsWith(PREFIX) ? [db.name] : [])), ...deviceIds.map(databaseName)]);
+  for (const name of names) await promised(indexedDB.deleteDatabase(name)).catch(() => undefined);
 }
 
 export class Cache {

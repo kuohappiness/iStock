@@ -22,10 +22,13 @@ const KEEP_ON_UNPAIR = new Set<string>();
 
 /** 清掉裝置上這個 App 存的一切（撤銷、換配對）：IndexedDB、localStorage（版面、選的股票、效能紀錄）。 */
 export async function forgetDevice(): Promise<void> {
+  let deviceId: string | null = null;
+  try { deviceId = localStorage.getItem(DEVICE_KEY); } catch { /* 沒有 localStorage */ }
+  await deleteAllCaches(deviceId ? [deviceId] : []).catch(() => undefined);
+  // localStorage 最後清：刪資料庫的這段時間裡畫面還可能寫進去（例如連動群組、效能紀錄），先清的話會被寫回、帶到下一次配對（審查 R1-N1）。
   try {
     for (const key of Object.keys(localStorage)) if (key.startsWith('istock.') && !KEEP_ON_UNPAIR.has(key)) localStorage.removeItem(key);
   } catch { /* 沒有 localStorage */ }
-  await deleteAllCaches().catch(() => undefined);
 }
 
 function registerServiceWorker(): void {
