@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { connectAdmin, NotServerError } from '../src/admin/client.ts';
 import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
+import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
 import { startServer } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
@@ -184,4 +185,23 @@ test('4-6 Linux 的舊 socket：有人在聽就是被佔住；被強制結束留
   spawnSync(process.execPath, ['-e', "require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))", stale]);
   assert.ok(statSync(stale).isSocket(), '強制結束留下了 socket 檔');
   assert.equal(await platform.clearStaleEndpoint(stale), 'clear');
+});
+
+test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也刪掉）；別的市場、格式不對的日期拒絕（R1-S8）', async (t) => {
+  const calendar = createCalendar(holidayTables({ simHolidays: [] }));
+  const s = await startServer(t, { server: { calendar } });
+  const admin = await connectAdmin(s.admin.endpoint, passcodeOf(s));
+  t.after(() => admin.close());
+  const day = '2026-12-02';
+  assert.equal(calendar.isTradingDay('SIM', day), true);
+  await admin.call('mark-closed', { day });
+  assert.equal(calendar.isTradingDay('SIM', day), false);
+  assert.deepEqual((await s.storage.closedDays()).map((d) => d.tradingDay), [day]);
+  assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: true });
+  assert.equal(calendar.isTradingDay('SIM', day), true);
+  assert.deepEqual(await s.storage.closedDays(), []);
+  assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: false });
+  await assert.rejects(admin.call('mark-closed', { day, venue: '../../x' }), /市場只能是這台伺服器的市場/);
+  await assert.rejects(admin.call('mark-closed', { day: '2026/12/02' }), /YYYY-MM-DD/);
+  assert.deepEqual(await s.storage.closedDays(), []);
 });

@@ -21,7 +21,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   clear-host           清掉私人網路的網址
   set-secret <名稱>    存一把金鑰進保管處（接著從鍵盤輸入，不顯示）
   secrets              保管處裡有哪些名稱（不印值）
-  mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）`;
+  mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
+  unmark-closed <日期> 取消休市的標記（標錯了的時候）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -91,8 +92,9 @@ async function main(): Promise<number> {
       request = { cmd: 'revoke', args: { id: rest[0] } };
       break;
     case 'mark-closed':
+    case 'unmark-closed':
       if (!rest[0]) { console.error(USAGE); return 2; }
-      request = { cmd: 'mark-closed', args: { day: rest[0] } };
+      request = { cmd: command, args: { day: rest[0] } };
       break;
     case 'set-host':
     case 'set-secret':
@@ -179,6 +181,7 @@ function print(command: string, result: unknown) {
     'clear-host': () => '清掉了',
     'set-secret': () => '存好了',
     'mark-closed': () => '標好了',
+    'unmark-closed': (r) => (r.unmarked ? '取消了' : '那一天本來就沒有標記'),
   };
   console.log(messages[command]?.(result as Record<string, unknown>) ?? '完成');
 }

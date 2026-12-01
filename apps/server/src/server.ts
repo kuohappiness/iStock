@@ -278,13 +278,17 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { saved: true };
     },
     secrets: () => ({ names: vault!.names() }),
+    // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
-      const day = args.day;
-      const venue = typeof args.venue === 'string' ? args.venue : options.venue;
-      if (typeof day !== 'string' || !isTradingDayText(day)) throw new AdminError('日期要寫成 YYYY-MM-DD');
-      options.calendar.markClosed(venue as Venue, day);
+      const { venue, day } = closedDayArgs(args);
+      options.calendar.markClosed(venue, day);
       await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
       return { marked: true };
+    },
+    'unmark-closed': async (args) => {
+      const { venue, day } = closedDayArgs(args);
+      options.calendar.unmarkClosed(venue, day);
+      return { unmarked: await storage.unmarkClosed(venue, day) };
     },
     'sim.hold': simOnly((args) => {
       const on = args.on !== false;
@@ -304,6 +308,13 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { dropped: n };
     }),
   };
+
+  /** mark-closed、unmark-closed 的參數。 */
+  function closedDayArgs(args: Record<string, unknown>): { venue: Venue; day: string } {
+    if (args.venue !== undefined && args.venue !== options.venue) throw new AdminError('市場只能是這台伺服器的市場');
+    if (typeof args.day !== 'string' || !isTradingDayText(args.day)) throw new AdminError('日期要寫成 YYYY-MM-DD');
+    return { venue: options.venue, day: args.day };
+  }
 
   const admin = createAdminChannel({ dataDir: options.dataDir, platform: options.platform, commands, log });
   try {

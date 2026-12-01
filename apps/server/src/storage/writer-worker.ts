@@ -88,6 +88,7 @@ function handle(message: WriterRequest): unknown {
     case 'setting.set': userdata.setSetting(message.key, message.value, message.now); return undefined;
     case 'closed.list': return userdata.closedDays();
     case 'closed.mark': userdata.markClosed(message.day); return undefined;
+    case 'closed.unmark': return userdata.unmarkClosed(message.venue, message.tradingDay);
     case 'push.list': return userdata.pushSubscriptions(message.deviceId);
     case 'push.save': return userdata.savePushSubscription(message.subscription);
     case 'push.delete': return userdata.deletePushSubscription(message.endpoint);

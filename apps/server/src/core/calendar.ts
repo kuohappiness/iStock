@@ -20,6 +20,8 @@ export interface TradingCalendar {
   isTradingDay(venue: Venue, day: TradingDay): boolean | undefined;
   /** 使用者在管理通道標記這一天休市。 */
   markClosed(venue: Venue, day: TradingDay): void;
+  /** 取消使用者的標記（標錯了）。表上的休市日不受影響。 */
+  unmarkClosed(venue: Venue, day: TradingDay): void;
   /** 某個時間點的「目前的交易日」：最近一個已經過了 08:00 的交易日（或不知道的日子）。 */
   tradingDayAt(venue: Venue, ts: Micros): TradingDay;
   /** 某個時間點市場的階段；休市日一整天都是 closed。 */
@@ -45,6 +47,9 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
       let set = marked.get(venue);
       if (!set) { set = new Set(); marked.set(venue, set); }
       set.add(day);
+    },
+    unmarkClosed(venue, day) {
+      marked.get(venue)?.delete(day);
     },
     tradingDayAt(venue, ts) {
       let day = localParts(ts, venue).day;

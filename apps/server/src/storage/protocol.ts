@@ -37,6 +37,7 @@ export type WriterRequest = { id: number } & (
   | { type: 'setting.set'; key: string; value: string | undefined; now: Micros }
   | { type: 'closed.list' }
   | { type: 'closed.mark'; day: ClosedDay }
+  | { type: 'closed.unmark'; venue: string; tradingDay: string }
   | { type: 'push.list'; deviceId?: string | undefined }
   | { type: 'push.save'; subscription: PushSubscriptionRecord }
   | { type: 'push.delete'; endpoint: string }

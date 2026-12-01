@@ -353,6 +353,8 @@ export interface UserdataStore {
   setSetting(key: string, value: string | undefined, now: Micros): void;
   closedDays(): ClosedDay[];
   markClosed(day: ClosedDay): void;
+  /** 取消標記；回傳有沒有那一筆。 */
+  unmarkClosed(venue: string, tradingDay: string): boolean;
   pushSubscriptions(deviceId?: string): PushSubscriptionRecord[];
   /** 同一個端點再存一次就換成這一台、這一組鑰匙；裝置已經撤銷或不存在就回 false。 */
   savePushSubscription(subscription: PushSubscriptionRecord): boolean;
@@ -399,6 +401,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     deleteSetting: db.prepare('DELETE FROM setting WHERE key = ?'),
     closedDays: db.prepare('SELECT venue, trading_day, marked_at FROM market_closed ORDER BY venue, trading_day'),
     markClosed: db.prepare('INSERT INTO market_closed (venue, trading_day, marked_at) VALUES (?, ?, ?) ON CONFLICT (venue, trading_day) DO NOTHING'),
+    unmarkClosed: db.prepare('DELETE FROM market_closed WHERE venue = ? AND trading_day = ?'),
     pushAll: db.prepare('SELECT device_id, endpoint, p256dh, auth, created_at FROM push_subscription ORDER BY created_at, endpoint'),
     pushOfDevice: db.prepare('SELECT device_id, endpoint, p256dh, auth, created_at FROM push_subscription WHERE device_id = ? ORDER BY created_at, endpoint'),
     savePush: db.prepare(`INSERT INTO push_subscription (endpoint, device_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
@@ -575,6 +578,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         .map((r) => ({ venue: r.venue, tradingDay: r.trading_day, markedAt: Number(r.marked_at) }));
     },
     markClosed(day) { q.markClosed.run(day.venue, day.tradingDay, day.markedAt); },
+    unmarkClosed(venue, tradingDay) { return Number(q.unmarkClosed.run(venue, tradingDay).changes) > 0; },
     pushSubscriptions(deviceId) {
       const rows = (deviceId === undefined ? q.pushAll.all() : q.pushOfDevice.all(deviceId)) as Record<string, unknown>[];
       return rows.map((r) => ({ deviceId: String(r.device_id), endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth), createdAt: Number(r.created_at) }));

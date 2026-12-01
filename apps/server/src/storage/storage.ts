@@ -100,6 +100,8 @@ export interface Storage {
   setSetting(key: string, value: string | undefined): Promise<void>;
   closedDays(): Promise<ClosedDay[]>;
   markClosed(day: ClosedDay): Promise<void>;
+  /** 取消標記；回傳有沒有那一筆。 */
+  unmarkClosed(venue: string, tradingDay: string): Promise<boolean>;
   pushSubscriptions(deviceId?: string): Promise<PushSubscriptionRecord[]>;
   savePushSubscription(subscription: PushSubscriptionRecord): Promise<boolean>;
   deletePushSubscription(endpoint: string): Promise<boolean>;
@@ -418,6 +420,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     setSetting: (key, value) => request({ type: 'setting.set', key, value, now: systemNow() }),
     closedDays: () => request({ type: 'closed.list' }),
     markClosed: (day) => request({ type: 'closed.mark', day }),
+    unmarkClosed: (venue, tradingDay) => request({ type: 'closed.unmark', venue, tradingDay }),
     pushSubscriptions: (deviceId) => request({ type: 'push.list', deviceId }),
     savePushSubscription: (subscription) => request({ type: 'push.save', subscription }),
     deletePushSubscription: (endpoint) => request({ type: 'push.delete', endpoint }),
