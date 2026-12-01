@@ -5,6 +5,7 @@
 // - 保管處的檔（JSON）只存加密過的 base64，權限只有伺服器的帳號、SYSTEM、Administrators。
 // - 太慢或被防毒軟體擋，改用小輔助程式（D-004 第 1 點），介面不變。
 import { spawn } from 'node:child_process';
+import { powershellExe } from './system.ts';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isVaultName, isVaultValue, VaultRefusedError } from '../../vault/vault.ts';
 import type { Vault } from '../../vault/vault.ts';
@@ -34,7 +35,7 @@ export interface DpapiHooks {
 /** 一次加密或解開好幾個值（base64 進、base64 出，順序一樣）。 */
 export async function runDpapi(mode: 'Protect' | 'Unprotect', inputs: readonly string[], hooks: DpapiHooks = {}): Promise<string[]> {
   if (!inputs.length) return [];
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded(SCRIPT(mode))], {
+  const child = spawn(powershellExe(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded(SCRIPT(mode))], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const out: Buffer[] = [];

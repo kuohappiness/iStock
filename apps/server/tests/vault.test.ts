@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { currentPlatform } from '../src/platform/index.ts';
+import { powershellExe } from '../src/platform/windows/system.ts';
 import { createMemoryVault, isVaultName, isVaultValue } from '../src/vault/vault.ts';
 import { tempDir } from './harness.ts';
 
@@ -45,7 +46,7 @@ test('4-13 Windows：用假的帳密加密再解開得回來；呼叫的當下�
   const [sealed] = await runDpapi('Protect', [plain], {
     // PowerShell 已經啟動、值還沒送進去：列出這台電腦上所有程序的命令列。
     async beforeInput() {
-      listed = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 << 20 });
+      listed = execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 << 20 });
     },
   });
   assert.ok(listed.length > 0, '列得到命令列');
