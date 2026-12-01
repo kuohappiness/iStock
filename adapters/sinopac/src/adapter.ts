@@ -124,7 +124,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     }, (error) => {
       closeStream = undefined;
       if (!running) return;
-      status(error ? 'reconnecting' : 'reconnecting');
+      status('reconnecting');
       const wait = reconnectMs;
       reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2);
       reconnectTimer = timers.setTimeout(() => { reconnectTimer = undefined; void checkMode().then(connect); }, wait);

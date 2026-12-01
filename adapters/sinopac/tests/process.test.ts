@@ -70,9 +70,10 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
     SJ_API_KEY: KEY, SJ_SEC_KEY: SECRET, SJ_HTTP_ADDR: '127.0.0.1:18123', SJ_HTTP_AUTH: 'true', SJ_HTTP_CORS: 'false', SJ_PRODUCTION: 'false',
     SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'false',
   };
-  // Windows 的 Node 會自己補 SYSTEMROOT 這類幾個（大小寫不同）：只看不分大小寫之後多出來的。
+  // Windows 的 Node（libuv）會從伺服器的環境補這幾個（不是祕密；會影響檔案位置與找程式的，baseEnv 自己給）：只看補的以外多出來的。
+  const libuvAdds = process.platform === 'win32' ? ['LOGONSERVER', 'SYSTEMDRIVE', 'USERDOMAIN', 'USERNAME', 'WINDIR'] : [];
   const extra = Object.keys(seen.env).filter((k) => !Object.keys(expected).some((e) => e.toUpperCase() === k.toUpperCase()));
-  assert.deepEqual(extra.filter((k) => k.toUpperCase() !== 'SYSTEMROOT'), []);
+  assert.deepEqual(extra.filter((k) => !libuvAdds.includes(k.toUpperCase())), []);
   for (const [k, v] of Object.entries(expected)) assert.equal(seen.env[k], v, k);
   assert.deepEqual(seen.args, [...SHIOAJI_ARGS]);
   // 金鑰只在子程序的環境變數裡：不在參數、不在狀態檔。
