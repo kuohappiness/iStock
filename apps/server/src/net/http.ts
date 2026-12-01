@@ -438,7 +438,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     const socket = res.socket;
     // 只有 TCP 送得出 RST；別種連線（之後改聽別種端點時）照一般的關閉，不丟錯（R2-N6）。
     if (socket && !socket.destroyed) {
-      try { socket.resetAndDestroy(); } catch { socket.destroy(); }
+      socket.destroy();
     }
     res.destroy();
   };
