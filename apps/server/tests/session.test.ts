@@ -570,7 +570,9 @@ test('WebSocket 的 ping：送不出去（背壓）但還沒到上限時照常�
   const payload = Buffer.alloc(125, 1);
   let sent = 0;
   let probes = 0;
-  for (let round = 0; round < 400 && session.stats().frontBytes === 0 && !ws.isClosed(); round++) {
+  // 最多送 20 秒（真實時間）：機器快慢不同，數輪數的話慢的機器可能還沒塞住就停了。
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && session.stats().frontBytes === 0 && !ws.isClosed()) {
     for (let i = 0; i < 200; i++) { ws.sendFrame(0x9, payload); sent++; }
     await new Promise((resolve) => setTimeout(resolve, 5));
     session.sendControl({ type: 'probe' });
