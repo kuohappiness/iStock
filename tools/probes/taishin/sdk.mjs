@@ -19,7 +19,8 @@ step('download page', page.status);
 const html = await page.text();
 const links = [...new Set([...html.matchAll(/href="([^"]+?\.(?:zip|tgz|tar\.gz|whl))"/gi)].map((m) => new URL(m[1], PAGE).href))];
 step('archive links', links);
-const picked = links.filter((l) => /node|javascript|(^|[^a-z])js([^a-z]|$)/i.test(basename(l)) && !/\.whl$/i.test(l));
+// Python 的是 .whl；npm 的套件檔是 .tgz（2026-12-01 下載頁上是 taishin-sdk-1.0.2.tgz）。
+const picked = links.filter((l) => /\.tgz$/i.test(l) || (/node|javascript|(^|[^a-z])js([^a-z]|$)/i.test(basename(l)) && !/\.whl$/i.test(l)));
 step('node archives', picked);
 if (!picked.length) process.exit(0);
 
@@ -44,6 +45,7 @@ for (const [i, url] of picked.entries()) {
   // 壓縮檔裡再包的 .tgz（npm 的套件檔）也打開看。
   for (const inner of walk(x).filter((f) => /\.(tgz|tar\.gz)$/i.test(f))) extract(inner, `${inner}.x`);
   const files = walk(x).map((f) => relative(x, f).replaceAll('\\', '/'));
+  const isTarball = /\.tgz$/i.test(file);
   step(`[${i}] files`, files.length);
   step(`[${i}] native`, files.filter((f) => /\.node$|binding\.gyp$|\.(dll|so|dylib)$/i.test(f)));
   const packages = files.filter((f) => /(^|\/)package\.json$/.test(f) && !f.includes('node_modules/'));
@@ -61,7 +63,7 @@ for (const [i, url] of picked.entries()) {
   }
 
   // 裝進空的部署資料夾：有 .tgz 就裝它，沒有就裝最上層的套件資料夾。
-  const target = tarballs[0] ? join(x, tarballs[0]) : packages[0] ? join(x, packages[0], '..') : undefined;
+  const target = isTarball ? file : tarballs[0] ? join(x, tarballs[0]) : packages[0] ? join(x, packages[0], '..') : undefined;
   if (!target) continue;
   const deploy = join(base, 'deploy');
   mkdirSync(deploy, { recursive: true });
