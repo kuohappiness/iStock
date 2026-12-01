@@ -30,10 +30,10 @@ after(async () => {
 const KL = '[data-panel="kline"][data-link="A"]';
 const row = (symbol: string) => page.locator(`[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:${symbol}"]`);
 
-/** 圖上畫的：哪一檔、哪個週期、幾根、最後一根的 start。 */
+/** 圖上畫的：哪一檔、哪個週期、幾根、第一根與最後一根的 start。 */
 const chart = () => page.evaluate((sel) => {
   const h = document.querySelector(`${sel} .kl-chart`) as HTMLElement | null;
-  return { instrument: h?.dataset.instrument, interval: h?.dataset.interval, bars: Number(h?.dataset.bars), lastStart: h?.dataset.lastStart };
+  return { instrument: h?.dataset.instrument, interval: h?.dataset.interval, bars: Number(h?.dataset.bars), firstStart: h?.dataset.firstStart, lastStart: h?.dataset.lastStart };
 }, KL);
 
 async function waitChart(instrument: string, interval: string): Promise<void> {
@@ -136,7 +136,7 @@ test('背景分頁、連線沒斷、開盤前換日：日 K 不多一根用昨�
   await sameAsReload('SIM:A001', '1d');
 });
 
-test('沒連線時換日，回來之後週 K 和重新整理後的一樣（第二輪審查 R2-M1）', async () => {
+test('沒連線時換日，回來之後週 K 重拿、和重新整理後的一樣（第二輪審查 R2-M1）', async () => {
   await page.locator(`${KL} button[data-mode="1w"]`).click();
   await waitChart('SIM:A001', '1w');
   await server.admin('sim.clock', { action: 'jump', ts: at('10:00:00', '2026-12-03') });
@@ -149,9 +149,11 @@ test('沒連線時換日，回來之後週 K 和重新整理後的一樣（第�
   await server.admin('sim.clock', { action: 'jump', ts: at('09:04:10', '2026-12-04') });
   await page.waitForTimeout(3000);
   const handled = dayHandled();
+  // 開著的週 K 圖有重拿（第三輪審查 R3-S2：12/03 與 12/04 在同一週，只比根數與頭尾分不出圖有沒有重拿，所以直接看請求）
+  const reloaded = page.waitForRequest((r) => { const u = new URL(r.url()); return u.pathname === '/api/bars' && u.searchParams.get('interval') === '1d'; }, { timeout: 40_000 });
   await setHidden(false);
   await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
-  await handled;
+  await Promise.all([handled, reloaded]);
   await page.waitForTimeout(3000);
   await sameAsReload('SIM:A001', '1w');
 });
