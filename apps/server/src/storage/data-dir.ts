@@ -75,3 +75,26 @@ export function prepareDataDir(options: { configured?: string | undefined; env: 
   }
   return checkDataDir(first.dir, options.platform);
 }
+
+/**
+ * istock-admin 用的資料夾：伺服器用服務帳號跑時，使用者自己的帳號讀不到它的資料夾（EPERM），拿不到那一層的真正位置，
+ * 就用上一層的真正位置接上資料夾的名稱（6b）。istock-admin 不在裡面寫東西，不必看工作樹；管道的名稱照這個位置算，
+ * 和伺服器算的不一樣時只是連不上。
+ */
+export function checkAdminDataDir(dir: string, platform: Platform): DataDirResult {
+  const checked = checkDataDir(dir, platform);
+  if (checked.ok || !isAbsolute(dir)) return checked;
+  try {
+    realish(dir);
+    return checked;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code !== 'EPERM' && code !== 'EACCES') return checked;
+    try {
+      const full = resolve(dir);
+      return { ok: true, dir: join(realish(dirname(full)), basename(full)) };
+    } catch {
+      return checked;
+    }
+  }
+}

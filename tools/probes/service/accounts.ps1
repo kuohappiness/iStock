@@ -117,7 +117,7 @@ try {
     Step 'user reads A pass-code (operator)' $u.keyA 'yes'
     Step 'user reads B pass-code (not operator)' $u.keyB 'no'
     Step 'user istock-admin status on A (exit code)' $u.adminA 0
-    Step 'user istock-admin status on B (exit code)' $u.adminB 1
+    Step 'user istock-admin status on B fails' ($u.adminB -ne 0) $true
     Write-Host "--- istock-admin on A ---`n$($u.adminAOut)`n--- istock-admin on B ---`n$($u.adminBOut)"
   } catch {
     Step 'as-user could not run' $_.Exception.GetType().Name

@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Continue'
 function Try-List([string]$Path) { try { [void][IO.Directory]::GetFileSystemEntries($Path); 'yes' } catch { 'no' } }
 function Try-Read([string]$Path) { try { [void][IO.File]::ReadAllBytes($Path); 'yes' } catch { 'no' } }
 function Admin([string]$Data) {
+  # 錯誤訊息是 UTF-8 的中文：PowerShell 5.1 照系統的字碼頁讀會變亂碼，先改成 UTF-8。
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
   $text = & $Node (Join-Path $Repo 'apps\server\src\admin-cli.ts') status --data-dir $Data 2>&1 | Out-String
   return @{ code = $LASTEXITCODE; text = $text }
 }
