@@ -53,6 +53,7 @@ async function squat(endpoint: string): Promise<{ server: Server; received: () =
 
 test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下指令、錯的回應、亂碼都斷線）', async (t) => {
   const s = await startServer(t);
+  // 不對的連線馬上斷，不是等到互相確認的時限（HANDSHAKE_MS）才斷：給一半的時間。
   const raw = (lines: string[]) => within(new Promise<string>((resolve) => {
     const socket = connect(s.admin.endpoint);
     let got = '';
@@ -60,7 +61,7 @@ test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下�
     socket.on('close', () => resolve(got));
     socket.on('error', () => undefined);
     socket.once('connect', () => { for (const line of lines) socket.write(`${line}\n`); });
-  }), `送 ${lines.length} 行之後伺服器斷線`);
+  }), `送 ${lines.length} 行之後伺服器馬上斷線`, HANDSHAKE_MS / 2);
   const before = s.devices.secrets();
   assert.equal(await raw([JSON.stringify({ id: 1, cmd: 'pair', args: {} })]), '', '沒有 hello 直接下指令');
   const afterHello = await raw([JSON.stringify({ t: 'hello', v: 1, nonce: 'c'.repeat(64) }), JSON.stringify({ t: 'auth', proof: 'd'.repeat(64) }), JSON.stringify({ id: 1, cmd: 'pair' })]);
