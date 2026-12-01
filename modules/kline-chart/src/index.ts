@@ -206,6 +206,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     decimals = context.data.quote(id)?.priceDecimals ?? 2;
     bars = result.bars;
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
+    // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
+    const sameView = shown === `${id}|${modeKey(want)}`;
     shown = `${id}|${modeKey(want)}`;
     candles.setData(bars.map((b) => toCandle(b, id)));
     volume.setData(bars.map((b) => toVolume(b, id)));
@@ -213,7 +215,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     label();
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
-    if (!keepView) chart.timeScale().scrollToRealTime();
+    if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
     void drawMa();
   }
 
