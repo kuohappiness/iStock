@@ -130,13 +130,15 @@ export function createSession(options: SessionOptions): DeviceSession {
     front.push({ text, bytes, ...(stream ? { stream } : {}) });
     frontBytes += bytes;
   };
-  /** 退掉的資料流在「先送的」佇列裡還沒送的丟掉：之後再訂、再補時不會重複。 */
-  const dropFront = (stream: string) => {
-    for (let i = front.length - 1; i >= 0; i--) {
-      if (front[i]!.stream !== stream) continue;
-      frontBytes -= front[i]!.bytes;
-      front.splice(i, 1);
+  /** 退掉的資料流在「先送的」佇列裡還沒送的丟掉：之後再訂、再補時不會重複。一次退好幾條也只掃一遍（R2-N1）。 */
+  const dropFront = (streams: ReadonlySet<string>) => {
+    if (streams.size === 0) return;
+    let kept = 0;
+    for (const item of front) {
+      if (item.stream !== undefined && streams.has(item.stream)) frontBytes -= item.bytes;
+      else front[kept++] = item;
     }
+    front.length = kept;
   };
 
   const tooMuch = () => frontBytes + ws.bufferedBytes > limits.maxBytes;
@@ -212,7 +214,9 @@ export function createSession(options: SessionOptions): DeviceSession {
       }
     }
     // 不再要的資料流：退掉（兩個佇列裡那幾條還沒送的一起丟掉）。
-    for (const stream of streamsOf()) if (!wanted.has(stream)) { consumer.unsubscribe(stream); dropFront(stream); subscribedStreams.delete(stream); }
+    const dropped = new Set<string>();
+    for (const stream of streamsOf()) if (!wanted.has(stream)) { consumer.unsubscribe(stream); dropped.add(stream); subscribedStreams.delete(stream); }
+    dropFront(dropped);
     for (const stream of wanted) subscribedStreams.add(stream);
   };
   const readInstruments = (value: unknown): InstrumentId[] | undefined => {
