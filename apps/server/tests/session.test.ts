@@ -348,6 +348,8 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
     ['二進位', (ws) => ws.sendFrame(2, Buffer.from([1, 2, 3])), 1003],
     ['沒有遮罩', (ws) => ws.sendFrame(1, Buffer.from('{}'), { mask: false }), 1002],
     ['看不懂的 JSON', (ws) => ws.sendFrame(1, Buffer.from('not json')), 1008],
+    // JSON 看得懂、但不是物件（第一輪審查：拿掉 null 的檢查，送 null 會讓整個伺服器關機）。
+    ...['null', '[]', '1', '"x"', 'true'].map((text): [string, (ws: WsClient) => void, number] => [`JSON 不是物件：${text}`, (ws) => ws.sendFrame(1, Buffer.from(text)), 1008]),
     ['不合法的 UTF-8', (ws) => ws.sendFrame(1, Buffer.from([0x7b, 0xff, 0x7d])), 1007],
     ['控制框太長', (ws) => ws.sendFrame(9, randomBytes(126)), 1002],
   ];

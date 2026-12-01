@@ -70,6 +70,8 @@ test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下�
   assert.match(afterHello, /"t":"challenge"/);
   assert.doesNotMatch(afterHello, /"ready"|"result"|"code"/, '錯的回應之後沒有 ready、沒有結果');
   assert.equal(await raw(['not json']), '');
+  // JSON 看得懂、但不是物件：一樣馬上斷線（之後的指令照常，伺服器沒有因此出錯）。
+  for (const line of ['null', '[]', '1', '"x"', 'true']) assert.equal(await raw([line]), '', `JSON 不是物件：${line}`);
   assert.deepEqual(s.devices.secrets(), before, '沒有產生配對碼');
   // 錯的通行碼（像舊的檔）：伺服器的 challenge 對不上，用戶端停下。
   await assert.rejects(connectAdmin(s.admin.endpoint, Buffer.alloc(32, 7)), NotServerError);
