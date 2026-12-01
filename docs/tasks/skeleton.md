@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：第 4 段（連線、配對與安全）的 PR 審查、合併；之後第 5 段；第 2 段的 iPad（2-4、2-5）之後另一次補｜等誰：AI
+狀態：實作中｜下一步：第 5 段（網頁 App 與畫面模組）的 PR 審查、合併；之後第 6 段；第 2 段的 iPad（2-4、2-5）之後另一次補｜等誰：AI
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -762,8 +762,10 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | Windows 上一次 `write` 整份大的回應（13 MB、43 MB 都試過），切斷之前整份就到了裝置那邊；只送 RST 也一樣（原因推測是作業系統整份收下、Node 當成送完，沒有直接看到） | 第 4 段的 CI：R1-M3 的測試在 5dac563、f7feea9、e2f3ddb 失敗，6d84ab4 分段送之後通過 | GitHub 的 Windows 執行機（2026-12-01） | 資料回應的主體每次 💡 64 KB、等 drain（`net/http.ts` 的 `sendBody`）。Windows 本機連線的緩衝區實際多大沒量（只知道比 43 MB 小） |
 | Windows 的 `fs.openSync` 沒有 `O_NOFOLLOW`：指到不存在的地方的連結照樣跟過去建檔 | 第 4 段的 CI（`recorder.test.ts`） | GitHub 的 Windows 執行機（2026-12-01） | 錄行情開檔前先 `lstat`，那個位置有任何東西（連結也算）就拒絕 |
 | `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試、8-1 | Windows 的執行機、使用者的電腦 | 待驗（第 6、8 段） |
-| npm 上的 `dockview-core` 8.9.1 沒有附 CSS 檔：ESM 版（`dist/package/main.esm.mjs`）不含樣式，CSS 只在 UMD 版（`dist/dockview-core.js`）裡用程式插一個 `<style>`；套件沒有其他相依 | 讀裝好的套件的檔案清單與 `package.json` 的 `files` | 雲端，pnpm 12.23.0（2026-11-30） | 探針從 UMD 版抽出那段 CSS 另外提供，頁面的 CSP 才不必准行內樣式；第 5 段照同一個做法，或換到有附 CSS 檔的版本 |
+| npm 上的 `dockview-core` 8.9.1 沒有附 CSS 檔：ESM 版（`dist/package/main.esm.mjs`）不含樣式，CSS 只在 UMD 版（`dist/dockview-core.js`）裡用程式插一個 `<style>`；套件沒有其他相依 | 讀裝好的套件的檔案清單與 `package.json` 的 `files` | 雲端，pnpm 12.23.0（2026-11-30） | 探針從 UMD 版抽出那段 CSS 另外提供，頁面的 CSP 才不必准行內樣式；第 5 段照同一個做法，打包時抽（`apps/web/vite.config.ts` 的 `istock-dockview-css`） |
 | `dockview-core` 8.9.1 的拖拉：預設的 `dndStrategy: 'auto'` 用 HTML5 拖放處理滑鼠、用 pointer 事件處理觸控與筆；觸控按住 250 毫秒後移動 5 像素（或沒等就移動超過 8 像素）開始拖，停住 500 毫秒不動會變成長按（取消拖拉）；頁面要求是粗略指標（`pointer: coarse`）時滑鼠也改用 pointer 事件 | 讀套件的原始碼；Playwright 用 iPad 的裝置設定送觸控事件，把一個分頁拖到另一組的中間 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 觸控：按住 300 毫秒再拖，合併成功、`onDidMovePanel` 觸發；按住 700 毫秒再拖不會開始。滑鼠：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`，沒拖成（測試工具的限制或設定，第 5 段寫 e2e 時再查）。iPad 上的手感待驗（2-5） |
+| `scrollIntoView({ block: 'nearest' })` 除了最近的捲軸，外面每一層能捲的容器也跟著捲，左右的方向也會捲 | 5-15：手機版面點自選股的一列，選到的那一列捲進畫面時，整個左右滑的版面被捲回自選股那一頁 | 雲端，Playwright 1.63.0 的 Chromium（2026-12-01）；Safari 待驗（標準的行為，預期相同） | 面板裡要捲時只設自己捲軸的 `scrollTop`，不用 `scrollIntoView` |
+| IndexedDB 的 `deleteDatabase` 在別的分頁還開著那個資料庫時會一直等；那個分頁收到 `versionchange`，自己關掉之後刪除才繼續 | 5-10：一個分頁開著，另一個分頁發現快取過期要刪掉全部 | 雲端，Playwright 1.63.0 的 Chromium（2026-12-01） | 打開資料庫時接 `versionchange` 就關掉（`apps/web/src/data/idb.ts`），之後那個分頁的讀寫當成沒有快取 |
 | `tailscale serve` 的指令：`tailscale serve --bg --https=<埠> <目標>` 在背景加一個 HTTPS 轉送，`tailscale serve --https=<埠> off` 拿掉；`tailscale serve status --json` 印出的是 `ipn.ServeConfig`：`TCP`（鍵是埠）、`Web`（鍵是「主機:埠」）、`Services`、`AllowFunnel`（鍵是「主機:埠」）、`Foreground`（鍵是 session 代碼） | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`、`ipn/serve.go`（main 分支） | 雲端（2026-11-30） | 鍵本身就是私人網路的網址，所以 `serve-shape.mjs` 把動態的鍵換成標籤；使用者的 Windows 電腦上實際印出 `{"TCP":{"<埠>":{"HTTPS":"boolean"}},"Web":{"<主機:埠>":{"Handlers":{"<路徑>":{"Proxy":"string"}}}}}`，沒有 `AllowFunnel`；拿掉轉送後是 `{}`（2026-12-01） |
 | `tailscale serve --bg …` 設定成功時印出「Available within your tailnet:」與完整的私人網址（`https://電腦名稱.私人網路的網域:埠/`）；私人網路還沒開 HTTPS 時先問控制端，要等就印一個網址等人去按，不必等就印完說明直接以 0 結束、什麼都沒設；`tailscale status`、`serve status`（不加 `--json`）、`funnel status`、`whois`、`cert` 也印電腦名稱、網址或信箱 | 讀 Tailscale 的原始碼 `cmd/tailscale/cli/serve_v2.go`（`messageForPort`） | 第 2 段獨立查核（2026-11-30） | AI 不直接執行這些指令：探針用 `tools/probes/device/serve.mjs` 代跑、輸出丟掉、限時 30 秒，結束代碼是 0 也再讀一次 `serve status --json` 確認轉送真的在；`installer/README.md` 開頭寫明這些輸出不貼給 AI；實機那一次 AI 也沒看原文（只看結束代碼與讀回的設定）。電腦上的 Tailscale 被按過中斷連線（`BackendState` 是 `Stopped`）時，`serve` 以 1 結束（2026-12-01） |
 | cookie 只看主機、不看埠（RFC 6265 第 8.5 節），`__Host-` 開頭也一樣：一個埠設的 cookie，瀏覽器也送給同一個主機的其他埠；service worker 與推播訂閱照來源分（含埠） | 第 2 段獨立查核：Playwright 的 Chromium 在一個埠設 `__Host-` cookie，開同一主機另一個埠的伺服器時照樣送過去 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 探針的 cookie 只留一小時、收尾時清掉；產品的裝置鑰匙見 4b；Safari 待驗（標準行為，預期相同） |
@@ -1193,3 +1195,87 @@ Fable 5.2 high 獨立審查（沒參與實作），只看第二輪之後的修�
 | R3-N4 | `.catch` 與 RST 的退路現在走不到，審查用探針確認行為正確；不另外加測試 |
 | R3-N5 `dropFront` 留下的順序沒有測試 | 記進 backlog 的補測那一列 |
 | R3-N6 | 框的上限那個測試的計時器不再留著；〈11. 平台事實〉那一列的原因寫成推測；安裝說明併進第 1 點。管理通道的兩個測試在改壞時是等到逾時才失敗，已經在 backlog |
+
+### 第 5 段
+
+驗過的 commit：見 PR 的最後一個 commit（雲端 Linux，Node 26.13.1；`pnpm test` 在三個時區各跑一次；瀏覽器的測試用 Playwright 1.63.0 的 Chromium）。5a、5b、5c 放在同一個 PR，commit 照層次分：相依、資料模型與 SDK、伺服器、畫面模組、網頁 App、測試找到的修正、測試與 CI、工具。
+
+- 網頁 App：`apps/web`（Svelte 5 加 Vite 8）。外殼只有狀態列、版面與幾個頁面（配對、效能紀錄、設定、關於）；裝置上的資料中心在 `src/data/`（`center.ts` 接 WebSocket 與 HTTP，`state.ts`、`series.ts` 是不碰 DOM 的純函式，Node 的測試直接跑）；版面在 `src/layout/`（電腦與 iPad 用 dockview-core，手機單欄左右滑）。
+- 畫面模組：`modules/watchlist`、`quote`、`book`、`trades`、`kline-chart`，均線用第 1 段的 `modules/indicator-ma`。模組只引用 `@istock/sdk`，拿到一塊畫面與 `PanelContext` 自己畫；樣式放在模組的 `src/style.css`，由外殼打包時收集；進入點最上層不碰 DOM，`pnpm check` 在 Node 裡載入得了。
+- 伺服器這段加的：商品清單（`/api/instruments`）、`hello` 帶來源與市場的狀態、來源的狀態變了就推給裝置、`pong` 帶行情時鐘、快照記下最近一次刷新成功的時段（`X-Istock-Refreshed-At` 與 `snapshot.version`）、推播的加密與測試通知、效能紀錄的上傳與 `istock-admin perf`、只開模擬行情時的行情時鐘與快照控制（`sim.clock`、`sim.snapshots`）、`--scenario stress`。
+- 模擬行情的歷史：`apps/server/src/sim-seed.ts` 把模擬行情算出來的日 K、1 分 K 與除權息寫進資料夾（測試與量測用）。真的來源的前幾天要靠盤後回補，還沒做（backlog）。
+
+| 必過 | 結果 |
+|---|---|
+| 5-1 | 通過：`apps/web/e2e/app.e2e.ts`。沒配對時出現配對頁；用管理通道的配對碼配對後，預設的六個面板（群組 A 的自選股、K 線、報價、五檔、逐筆，群組 B 的報價）都出現 |
+| 5-2 | 通過：`app.e2e.ts`。一次貼上 100 檔；報價面板的成交價在跳；行情時鐘停住後，有即時訂閱的列（2～9 列）和用同一個種子重新產生的最後一筆成交（價、累計量）一樣，其他列和伺服器的 `/api/snapshot` 一樣，每一列都有漲跌 |
+| 5-3 | 通過：`app.e2e.ts`。方向鍵往下：群組 A 的報價、五檔（5 列）、逐筆、K 線圖的無障礙標籤都換成新的一檔；群組 B 的報價不動 |
+| 5-4 | 通過：`app.e2e.ts`。在有歷史的 5 檔之間切 20 次，每次標籤都換、根數都在；canvas 上做的記號還在（同一個畫面元素） |
+| 5-5 | 通過（Node）：`modules/indicator-ma/tests/ma.test.ts` 寫死的 K 棒算出寫死的均線，前面的是 `NaN`。瀏覽器裡用的是同一份程式打包進去的，Chromium 與 Node 都是 V8；在瀏覽器裡實際算一次、逐位元比對沒做（backlog〈技術債〉） |
+| 5-6 | 通過：`app.e2e.ts` 讀 K 線圖自己的資料（`series.data()`，寫在圖的 `data-first-time`）：1 分 K 的第一根是台北 09:00，交給圖表的時間是 09:00 的 UTC 表示。晚到的成交改同一個 `start` 那一根：`apps/web/tests/series.test.ts`（`upsertBar`）；圖表那邊的 `update(…, historical)` 沒有瀏覽器的測試 |
+| 5-7 | 通過：`app.e2e.ts` 用 `sim.drop` 切斷所有連線，裝置重連帶 `resume`：逐筆面板的成交（時間、價、量）和用同一個種子重新產生的那一段一模一樣，沒有缺口的標記。`lifecycle.e2e.ts` 關掉伺服器再開（換世代）：逐筆面板標出缺口。`state.test.ts` 釘住重送、換世代、`reset` 與上限 |
+| 5-8 | 通過：`apps/web/tests/state.test.ts`。先有即時成交、再來資料時間比較舊的快照，價格與量不變；手上沒有參考價時舊的快照只補參考價 |
+| 5-9 | 通過：`app.e2e.ts`。模擬行情照設定斷線 20 秒：上方的來源狀態變成斷線、報價變灰並寫「資料不是即時的」，恢復後不灰；快照刷新失敗（`sim.snapshots rateLimited`）、行情時鐘跳過 2 倍的刷新間隔：只有快照的列變灰（超過 50 列），有即時訂閱的列不灰。「有即時訂閱、很久沒成交的不灰」與邊界（剛好 60 分鐘、刷新過、收盤後）在 `state.test.ts` |
+| 5-10 | 通過：`lifecycle.e2e.ts`。撤銷後約 2 秒回到配對頁，`istock.` 開頭的裝置資料與 IndexedDB 都清空、畫面上沒有 K 線圖；裝置的時鐘往後撥 15 天、伺服器連不上時開 App：IndexedDB 的日 K 清空 |
+| 5-11 | 通過：`lifecycle.e2e.ts`。伺服器關掉後重新載入：外殼出來、上方顯示連不上；Cache Storage 只有 `shell-<版本>` 與 `modules` 兩個，裡面只有 `/`、manifest、圖示與 `/assets/` 底下的檔，用過的 K 線模組在裡面，沒有任何 `/api/` 的回應 |
+| 5-12 | 通過：`app.e2e.ts`。關掉逐筆面板、重新載入：網路紀錄裡沒有逐筆模組的檔（K 線的有）；從「＋ 面板」加回來之後才下載 |
+| 5-13 | 通過：`app.e2e.ts`。自動切換 6 次、打開「這次不用快取」再 4 次：下載的 JSON 有 10 筆、後 4 筆的情況都是網路、全部標成自動、沒有股票代號；頁面上每種情況的次數和上傳後 `istock-admin perf` 印的一樣（三者用同一個 `summarizePerf`） |
+| 5-14 | 通過：`app.e2e.ts`。K 線面板裡沒有任何連結；關於頁的外部連結都有 `rel="noreferrer"` |
+| 5-15 | 通過：`lifecycle.e2e.ts`（Playwright 的 iPhone 13 設定）。單欄、沒有多面板；點自選股的一列滑到個股頁，報價與 K 線是那一檔；「‹ 自選股」滑回來。這個測試抓到一個錯：自選股把選到的那一列捲進畫面時，把整個左右滑的版面也捲回自選股那一頁（下面〈11. 平台事實〉），改成只捲自選股自己的捲軸 |
+| 5-16 | 通過：`app.e2e.ts` 記下裝置收到的每一則訊息：有 `trade` 的只有看過的、最近看過的與預先載入的（不超過 9 檔），自選股裡標成「快照」的列有 50 列以上（快照走 HTTP） |
+| 5-17 | 通過：`apps/server/tests/webpush.test.ts`，和 RFC 8291 第 5 節的例子逐位元組相同 |
+| 5-18 | 沒在瀏覽器跑：裝置那邊「公鑰換了就重新訂閱」（`src/push.ts`）沒有自動測試，伺服器那邊的公鑰與訂閱的端點有測試（`web-api.test.ts`）。真的推播在第 7 段的 iPhone 上驗（backlog〈技術債〉） |
+| 5-19 | 通過（Node）：`packages/model/tests/adjust.test.ts`，兩個事件與減資的例子都是手算寫死的。瀏覽器裡逐位元比對同 5-5 |
+| 5-20 | 通過（Node）：`adjust.test.ts`（週一休市、跨月、除息在週三的還原週 K、形成中的日 K）；`series.test.ts` 另外從裝置組序列的那一層再驗一次（預設範圍、還原、形成中的日 K 改了這一週與這個月跟著改） |
+| 5-21 | 通過：`app.e2e.ts`。週期選單有日、還原日、週、還原週、月、還原月，分 K 沒有還原；在六個之間切 20 次，每次標籤寫出週期、是不是還原與根數，canvas 還是同一個；同一檔在日與還原日之間切 4 次，沒有任何 `/api/` 請求 |
+| 5-22 | 伺服器那一半通過：`apps/server/tests/corporate-actions.test.ts`（換日時看出事件、存起來、推給裝置；沒事件的不記；前一天沒成交時比更早那一天的收盤）。裝置那一半（收到事件後還原日 K 以前的價格全部換新、當天那一根原始與還原一樣）沒有瀏覽器的測試：要讓行情時鐘跨過換日，`sim.clock` 只能在同一天裡跳（backlog〈技術債〉） |
+
+另外的測試：`app.e2e.ts` 的「逐筆只插入新的列」（有新的成交時，原本的列還是同一個元素）；`apps/web/tests/state.test.ts`（行情時鐘的推算、成交與快照合起來、資料是不是活的、逐筆的缺口）、`series.test.ts`（預設範圍、1 分 K 的插入、形成中的日 K、分 K 的合併）；`apps/server/tests/web-api.test.ts`（商品清單、來源狀態、刷新時間、推播的公鑰與測試通知、效能紀錄的上傳與上限、行情時鐘的控制只在模擬行情）；`tests/scan-build.test.mjs`、`tests/boundary.test.mjs` 加的幾種寫法。
+
+同一次帶上的技術債：「打包出來的網頁 App 裡沒有私人網路的網域」做完（`tools/scan-build.mjs`，CI 的 `web` job 打包後掃一次）；「模組邊界的檢查還沒看幾種會載入別的檔的寫法」做完（`import.meta.glob`、`import.meta.resolve`、`require.resolve`、`new Worker`、`new URL(…, import.meta.url)`、測試資料夾以外引用測試資料夾；畫面模組的進入點在 Node 載入得了，靠「最上層不碰 DOM、樣式另外放」，`pnpm check` 照樣載入每個進入點）；「每天 08:00～08:45 沒有全市場快照」做完（換日時每一檔先放一份只有參考價的快照）；「伺服器位址執行時才輸入」網頁 App 這一半做完（只用相對網址）。
+
+實作者自己選的做法（💡，審查時可以改）：
+
+- 畫面模組不綁 Svelte：`PanelFactory` 拿到一個 DOM 元素自己畫，Svelte 只用在外殼。模組換框架或不用框架都不影響外殼；高頻的更新本來就不經過 Svelte 的狀態（D-004 第 3 點）。
+- dockview-core 的 CSS：打包時從套件的 UMD 版抽出那段 CSS，當成一個 CSS 檔（`vite.config.ts` 的 `istock-dockview-css`），頁面的 CSP 不必准行內樣式。
+- 打包的檔名：外殼 `app-<雜湊>.js`、每個模組 `mod-<資料夾>-<雜湊>.js`、多面板的版面 `desktop-<雜湊>.js`（手機不下載）。service worker 由打包時產生，預先快取的清單是外殼的入口與它靜態引用的檔；模組的檔第一次用到才放進 `modules` 快取，超過 200 個檔整個清掉。
+- 群組 B 用自選股的第二檔，自選股不到兩檔時先不選（不和 A 選同一檔）。
+- 自選股的輸入框可以一次貼好幾檔（空白、逗號、頓號分開），沒加進去的留在輸入框。
+- 手機版面：畫面寬度小於 700 CSS 像素；兩頁（自選股、個股），用 CSS 的 scroll-snap 左右滑。
+- 預先載入：滑鼠停在一列、或方向鍵停在一列 100 毫秒後，先抓同一個方向的下一列；最近看過的留 5 檔、預先載入的留 2 檔。
+- 逐筆在記憶體裡每檔留 200 筆、畫面上畫 100 筆。
+- 切換個股時價格先出（藍圖第 6 節第 7 點）：報價在按下去的下一個畫面寫進去；K 線圖與逐筆等那個畫面畫出來（SDK 的 `afterPaint()`）再畫。只換週期不等。代價是記憶體裡有資料時 K 線完整晚了約 40 毫秒（下面〈量測〉）。
+- 逐筆每一筆成交的列做一次就留著，有新的成交只插入新的列、拿掉超出的。
+- 自選股的閃色用兩組一樣的動畫輪流（換了動畫名稱就重新開始），不讀 `offsetWidth` 逼瀏覽器馬上排版。
+- 效能紀錄：切換後 15 秒還沒畫完算沒畫完（例如 K 線圖不在畫面上）；紀錄最多留 3,000 筆。
+- 伺服器存的快照一律寫 `source: 'core'`（核心合成的），同一批快照與 K 棒混了來源時編碼會失敗（測試寫進 `web-api.test.ts`）。
+- 端對端測試用 `node:test` 加 Playwright 的程式介面（不另外裝 `@playwright/test`），伺服器是另一個程序（真的 `main.ts`），資料夾每次新開；`pnpm e2e` 跑，CI 的 `web` job 先打包、掃外流、再跑。
+- 打包的輸出的外流檢查略過「寫死的金鑰」與「很亂的長字串」兩條：壓縮過的第三方程式幾乎每一行都命中，而且原始碼已經擋過；其他規則照擋。
+
+量測（`node apps/web/e2e/measure.ts`；雲端 Linux、沒有顯示卡的 headless Chromium；只是參考，不擋合併。規格的目標是第 7 段在舊的裝置上量，這裡的數字不拿來判斷達標）：
+
+- 外殼第一次載入的程式（壓縮後）：40 KB（2 個檔）。用到才下載的：多面板的版面 91 KB（dockview 的程式 81 KB 加樣式 10 KB，手機不下載）、K 線模組 55 KB，其他模組各 1～3 KB。
+- 自動切換（CPU 降速 4 倍、壓力情境、20 檔有歷史；正常畫面間隔 16.7 毫秒）。第一次量完找到三個慢點，修完再量一次，括號裡是修之前：
+
+| 情況 | 次數 | 趕上下一個畫面 | 價格延遲 中位數／p95（毫秒） | K 線完整（第二個回呼）中位數／p95 | 第一個回呼 中位數／p95 |
+|---|---|---|---|---|---|
+| 記憶體 | 212 | 67%（4%） | 20／67（62／119） | 184／291（144／220） | 121／217 |
+| IndexedDB | 5 | 60% | 16／34 | 172／289 | 104／204 |
+| 網路 | 103 | 59% | 21／64 | 442／665（615／981） | 369／571 |
+| 網路（限速：來回 150 毫秒、1.6 Mbps） | 100 | 48% | 26／54 | 1,219／1,414（1,347／1,602） | 1,154／1,332 |
+
+  沒畫完（被下一次蓋掉）的都是 0%。IndexedDB 只有 5 次：照順序切時預先載入先把下一檔讀進記憶體，只有重新打開後的第一次算 IndexedDB（backlog〈技術債〉）。「K 線完整」寫的是程式寫進畫面的時間，螢幕真的顯示通常再加一個畫面（約 17 毫秒）。
+
+- 同一檔在日與還原日之間切 40 次（522 根日 K：模擬行情的歷史從 2024 年起，不是規格的 2,500 根）：K 線完整的中位數，日 131 毫秒、還原日 122 毫秒，量不出差別。還原的計算另外在 Node 量（不降速）：2,500 根日 K、20 個事件，還原 0.21 毫秒、還原後合成月 K 0.33 毫秒（原始的月 K 0.13 毫秒），降速 4 倍也只有一兩毫秒。
+- 壓力情境 60 秒（每檔每秒 10 筆成交、10 筆五檔，裝置訂了約 9 檔）：每秒收到 128 則訊息、49 KB；掉格的比例 72%（79%）、最長的一格 185 毫秒（226）、超過 50 毫秒的長任務 494 次（540）。同一個情境不降速 CPU：10 秒內沒有一格超過 50 毫秒，最長 38 毫秒。降速 4 倍時主執行緒的時間大多是樣式、排版與繪圖（沒有顯示卡，繪圖是軟體算的）；其中自選股的閃色動畫最重：把動畫關掉（減少動態效果的設定）10 秒畫出的畫面從 257 格變 394 格、超過 50 毫秒的從 71 格變 31 格（💡 第 7 段在裝置上掉格的話，先改閃色的做法，backlog）。
+- 找到的三個慢點與修法（各一個 commit）：自選股的閃色每一列都讀 `offsetWidth` 逼瀏覽器馬上排版，佔主執行緒約五分之一；逐筆每次整段重做 100 列；記憶體裡有資料時，K 線圖的 `setData` 和按鍵在同一個工作裡，價格那個畫面要等它（上面 💡）。
+- 伺服器（只有 Node 與模擬行情；2,000 檔、壓力情境、一台裝置連著、自選股 50 檔，10 分鐘，每 10 秒取樣）：記憶體最大 289 MB（開始 262 MB、結束 264 MB），CPU 平均是一個核心的 2.2%。
+
+沒做到的（照實寫）：
+
+- 5-18 的瀏覽器那一半、5-22 的裝置那一半、5-5 與 5-19 在瀏覽器裡逐位元比對：上面的表寫了原因，記進 backlog〈技術債〉。
+- dockview 用滑鼠拖拉面板沒有瀏覽器的測試：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`（第 2 段記下的），這段沒再查。觸控的拖拉在第 2 段的探針驗過。
+- `.svelte` 檔沒有型別檢查：TypeScript 7 還沒有能用的 `svelte-check`。元件只放外框與排版，邏輯都在 `.ts`（`pnpm typecheck` 的第二、三段檢查 `apps/web` 與端對端測試）。
+- iPad 的版面和電腦一樣（dockview），沒在 iPad 上試；第 2 段的 iPad 還沒補（backlog）。
+- backlog 裡兩列第 4 段的補測（改壞沒有測試在看的那些）觸發點到了（這段改到 `net/session.ts`、`net/http.ts`），沒放進這個 PR：都是伺服器那邊的測試，和網頁 App 無關，放進來會讓這個 PR 大到難審。觸發點改成「第 5 段的 PR 合併之後馬上做」。
+- 盤後回補前幾天（「一次查 30 天」）沒做：模擬行情用 `sim-seed.ts` 寫歷史，真的來源要等第 6 段（backlog 那一列的觸發點改成第 6 段）。
