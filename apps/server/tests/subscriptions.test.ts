@@ -322,6 +322,24 @@ test('3-7 訂閱逾時之後：回應晚到（訂到了／失敗）或一直不�
   }
 });
 
+test('3-7 訂閱還在等回應時換走又換回來，新的那一次在逾時之前就訂到了：第一次逾時的時候不再退訂（不會把新的那一個退掉）', async () => {
+  const source = orderedSource();
+  const { m, step } = timedManager(source as unknown as ReturnType<typeof stuckAdapter>);
+  source.plan.push({ ok: true, respond: 'never' });
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await step(1_000_000);
+  m.setDemand('d1', 'watchlist', []);
+  await step(1_000_000);
+  m.setDemand('d1', 'watchlist', ['SIM:A001']);
+  await step(0);
+  assert.equal(m.mode('SIM:A001'), 'realtime');
+  // 第一次的訂閱到這時逾時。
+  await step(9_000_000);
+  assert.deepEqual(source.calls, ['+SIM:A001', '-SIM:A001', '+SIM:A001']);
+  assert.deepEqual([...source.active], ['SIM:A001|trade'], '來源那邊還訂著');
+  assert.equal(m.mode('SIM:A001'), 'realtime');
+});
+
 test('3-7 來源回報額度用完而調低的額度，10 分鐘後回到原本的', async () => {
   let sourceQuota = 2;
   const adapter = fakeAdapter();

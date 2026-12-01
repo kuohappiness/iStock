@@ -101,6 +101,38 @@ test('3a-4 刷新時成交與五檔各比各的時間：手上只有五檔比較
   assert.deepEqual({ last: s.get(ID)!.last, volume: s.get(ID)!.volume }, { last: 10250, volume: 10000 });
 });
 
+test('3a-4 只收成交的那一檔：刷新回來的比手上的成交舊、比手上的五檔新時，成交價用手上的、最佳買賣價用刷新回來的', async () => {
+  const refreshed: Snapshot = {
+    type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:03'), tradingDay: DAY, referencePrice: 10000,
+    last: 10000, open: 9950, high: 10100, low: 9900, volume: 900, bidPrice: 9990, bidSize: 7000, askPrice: 10010, askSize: 8000,
+  };
+  const s = store([refreshed]);
+  s.applyBook(book(at('09:59:00'), 9900, 9950));
+  s.applyTrade(trade(at('10:00:05'), 10050, 1000, 1000));
+  assert.equal(await s.refresh(at('10:00:06')), 1);
+  const got = s.get(ID)!;
+  assert.deepEqual(
+    { last: got.last, bidPrice: got.bidPrice, bidSize: got.bidSize, askPrice: got.askPrice, askSize: got.askSize },
+    { last: 10050, bidPrice: 9990, bidSize: 7000, askPrice: 10010, askSize: 8000 },
+  );
+});
+
+test('3a-4 手上的五檔比刷新回來的新、只有買的那一邊：賣的那一邊不留刷新回來的（不會新的買價配舊的賣價）', async () => {
+  const refreshed: Snapshot = {
+    type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:03'), tradingDay: DAY, referencePrice: 10000,
+    last: 10000, open: 9950, high: 10100, low: 9900, volume: 900, bidPrice: 9990, bidSize: 7000, askPrice: 10010, askSize: 8000,
+  };
+  const s = store([refreshed]);
+  const onlyBids: Book = { type: 'book', v: 0, instrument: ID, source: 'test', ts: at('10:00:05'), bids: [{ price: 9980, size: 2000 }], asks: [] };
+  s.applyBook(onlyBids);
+  assert.equal(await s.refresh(at('10:00:06')), 1);
+  const got = s.get(ID)!;
+  assert.deepEqual(
+    { bidPrice: got.bidPrice, bidSize: got.bidSize, askPrice: got.askPrice, askSize: got.askSize, last: got.last },
+    { bidPrice: 9980, bidSize: 2000, askPrice: undefined, askSize: undefined, last: 10000 },
+  );
+});
+
 test('3a-3 收盤後那一份整份查完才告訴核心（寫日 K）：盤中的時段、查到一半失敗的那一次都不算，備用時段查完了才算', async () => {
   const ids = Array.from({ length: SNAPSHOT_BATCH + 1 }, (_, i) => `SIM:C${String(i).padStart(4, '0')}`);
   const scheduler = {

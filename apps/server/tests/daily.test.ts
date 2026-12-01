@@ -59,6 +59,8 @@ test('日 K：收盤後那一份快照查完，當天有成交的每一檔都寫
   const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
   await h.settle();
   const id = h.sim.market.instruments[8]!.id;
+  const device = h.core.bus.attach();
+  device.subscribe(`bar|${id}|regular|1d`);
   await h.advance(at('13:44:50'), 10_000_000);
   await h.settle();
   assert.deepEqual(await allDaily(h), [], '13:45 之前不寫');
@@ -70,6 +72,8 @@ test('日 K：收盤後那一份快照查完，當天有成交的每一檔都寫
   assert.deepEqual(pick(daily[0]!), DAILY_8);
   assert.equal(daily[0]!.final, true);
   assert.equal(daily[0]!.incomplete, undefined);
+  const pushed = device.take().flatMap((item) => (item.type === 'data' && item.data.type === 'bar' ? [item.data] : []));
+  assert.deepEqual(pushed.map(pick), [DAILY_8], '日 K 也推給看著那一檔的裝置');
   const traded = tradedIndexes(h);
   assert.ok(traded.length > 30, '模擬行情大部分的商品這一天有成交');
   for (const [index, inst] of h.sim.market.instruments.entries()) {
@@ -92,6 +96,17 @@ test('日 K：收盤後那一份沒查完時不寫（不用盤中的那一份）
   assert.deepEqual(pick(daily[0]!), expectedDaily(h, 8));
   assert.equal((await allDaily(h)).length, tradedIndexes(h).length);
   await h.stop();
+
+  // 13:45、14:15 都沒拿到：14:45 再試一次。
+  const twice = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await twice.settle();
+  failSnapshots(twice, 2);
+  await twice.advance(at('14:40:00'), 10_000_000);
+  await twice.settle();
+  assert.deepEqual(await allDaily(twice), [], '13:45、14:15 都沒拿到');
+  await twice.advance(at('14:46:00'), 10_000_000);
+  assert.ok(await twice.waitFor(async () => (await allDaily(twice)).length === tradedIndexes(twice).length), '14:45 拿到了才寫');
+  await twice.stop();
 
   const never = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
   await never.settle();
