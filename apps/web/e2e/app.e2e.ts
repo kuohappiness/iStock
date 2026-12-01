@@ -207,14 +207,24 @@ test('5-7 逐筆：伺服器切斷連線再重連，逐筆和用同一個種子�
   assert.equal(await panel('trades').locator('tr[data-gap]').count(), 0, '同一個世代接得上，沒有缺口');
 });
 
+test('逐筆有新的成交時只插入新的列，舊的列還是同一個元素（不整段重做）', async () => {
+  const top = panel('trades').locator('tbody tr[data-ts]').first();
+  const ts = Number(await top.getAttribute('data-ts'));
+  await top.evaluate((tr) => { (tr as HTMLElement & { e2eKeep?: boolean }).e2eKeep = true; });
+  await page.waitForFunction((before) => Number(document.querySelector('[data-panel="trades"][data-link="A"] tbody tr[data-ts]')?.getAttribute('data-ts')) > before, ts, { timeout: 90_000, polling: 200 });
+  const kept = await panel('trades').locator('tbody tr[data-ts]').evaluateAll((trs) => trs.findIndex((tr) => (tr as HTMLElement & { e2eKeep?: boolean }).e2eKeep));
+  assert.ok(kept > 0, `原本最上面那一列 ${kept}`);
+});
+
 test('5-16 WebSocket 的資料流：trade 只出現在看過的、最近看過的與預先載入的', async () => {
   const tradeIds = new Set(frames.filter((f) => f.type === 'data' && f.data?.type === 'trade').map((f) => f.data!.instrument!));
-  const snapshotIds = new Set(frames.filter((f) => f.type === 'data' && f.data?.type === 'snapshot').map((f) => f.data!.instrument!));
   assert.ok(tradeIds.size >= 1);
   // 預先載入的是方向鍵停的那一列的下一列：在 A001～A006 之間
   for (const id of tradeIds) assert.ok(touched.has(id) || /^SIM:A00[1-6]$/.test(id), `${id} 不該有 trade`);
   assert.ok(tradeIds.size <= 9, `有 trade 的檔數 ${tradeIds.size}`);
-  void snapshotIds;
+  // 只在自選股裡的那幾檔只有快照（快照走 HTTP，不在 WebSocket 裡）：自選股的列標成「快照」的有 50 列以上
+  const fromSnapshot = await panel('watchlist').locator('tr[data-from="snapshot"]').count();
+  assert.ok(fromSnapshot >= 50, `只有快照的列 ${fromSnapshot}`);
 });
 
 test('5-9 資料是不是活的：來源斷線時上方顯示、價格變灰；只有快照、超過刷新間隔 2 倍的那檔變灰', async () => {
