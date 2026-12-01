@@ -362,6 +362,10 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
   const ok = await connected(s, cookie);
   ok.send({ type: 'ping', t: 1, pad: 'x'.repeat(60 * 1024) });
   assert.deepEqual(await ok.waitFor((m) => m.type === 'pong'), { type: 'pong', t: 1, now: s.clock.now() });
+  // 上限是一則訊息的，不是整條連線累計的：同一條連線再送三則 30 KB（加起來超過 64 KB）照常。
+  for (let i = 2; i <= 4; i++) ok.send({ type: 'ping', t: i, pad: 'x'.repeat(30_000) });
+  await ok.waitFor((m) => m.type === 'pong' && m.t === 4);
+  assert.equal(ok.isClosed(), false);
   ok.close();
 });
 
