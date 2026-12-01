@@ -466,10 +466,14 @@ test('一種用途的上限：重訂已經訂著的不算新的一檔，不會�
   const { cookie } = await s.pair();
   const ws = await connected(s, cookie);
   const [a, b, c] = [4, 5, 6].map((i) => s.sim.market.instruments[i]!.id);
+  // 先有人訂著、時間往前走：快照、五檔、K 棒都有最新的一筆，重訂時才有東西可以重送（第二輪審查）。
+  s.core.setDemand('keeper', 'viewing', [a!, b!]);
   await s.settle();
+  await s.advance(60_000);
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
   ws.send({ type: 'ping', t: 0 });
   await ws.waitFor((m) => m.type === 'pong' && m.t === 0);
+  assert.ok(ws.messages.some((m) => m.type === 'data'), '前提：第一次訂閱有收到最新一筆');
   const before = ws.messages.length;
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
   ws.send({ type: 'ping', t: 1 });
