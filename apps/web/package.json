@@ -3,9 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
   "dependencies": {
+    "@istock/sdk": "workspace:*",
     "dockview-core": "8.9.1",
-    "lightweight-charts": "5.3.0",
     "svelte": "5.59.1"
   },
   "devDependencies": {
