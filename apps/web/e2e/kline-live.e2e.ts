@@ -1,5 +1,7 @@
 // 網頁 App 的端對端測試：K 線與「是不是即時」在斷線重連、離開再回來、換日之後還是對的（第 5 段第一輪審查 R1-M1、R1-M2）。
 // 做法：行情時鐘停住之後，開著的圖（根數、最後一根的 start）和同一個時間重新整理（從伺服器重新拿）的一樣。
+// 基準可靠的前提：`/api/bars` 不含形成中的那一根，重新整理後的圖靠訂閱時推來的最新一筆補上；推播漏了的話兩邊都會不一樣。
+// 只比根數與頭尾：某一根的數值是舊的（例如停在斷線當時）抓不到，圖上每一根的數值在 DOM 讀不到。
 // 測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,6 +43,17 @@ async function waitChart(instrument: string, interval: string): Promise<void> {
   }, [KL, instrument, interval] as const, { timeout: 15_000 });
 }
 
+/** 模擬分頁進背景、回前景（連線在背景時不重連）。 */
+async function setHidden(hidden: boolean): Promise<void> {
+  await page.evaluate((h) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+/** 換日真的處理完：裝置換日時會重新拿商品清單（center.ts 的 #advanceDay 之後）。在跳時鐘之前叫，跳完 await 它。 */
+const dayHandled = () => page.waitForRequest((r) => new URL(r.url()).pathname === '/api/instruments', { timeout: 40_000 });
+
 /** 時鐘停住，開著的圖和重新整理後的一樣；之後時鐘照走。 */
 async function sameAsReload(instrument: string, interval: string): Promise<void> {
   await server.pause();
@@ -68,6 +81,8 @@ test('分 K 看著、離開（退出最近看過）再回來：中間那幾分�
   // 看別的 9 檔：A001 擠出最近看過（5 檔）與預先載入（2 檔）
   for (const s of symbols(9, 2)) { await row(s).click(); await waitChart(`SIM:${s}`, '1m'); await page.waitForTimeout(200); }
   await page.mouse.move(1300, 800);
+  // 確認 A001 真的退出了即時訂閱（之後最近看過的檔數改了，這條才不會靜靜地空過）
+  await page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"][data-from="snapshot"]', { timeout: 15_000 });
   await server.admin('sim.clock', { action: 'jump', ts: at('10:15:10') });
   await page.waitForTimeout(2000);
   await row('A001').click();
@@ -89,16 +104,97 @@ test('重新連上（斷線期間行情走了幾分鐘）：分 K 補上；正�
   await sameAsReload('SIM:A001', '1m');
 });
 
-test('換日（圖一直開著）：分 K 換成新的一天，和重新整理後的一樣', async () => {
+test('換日（圖一直開著、連線沒斷）：分 K 換成新的一天，和重新整理後的一樣', async () => {
   await waitChart('SIM:A001', '1m');
   await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00') });
   await page.waitForTimeout(3000);
+  const handled = dayHandled();
   await server.admin('sim.clock', { action: 'jump', ts: at('09:04:10', '2026-12-02') });
-  await page.waitForFunction(() => /，\d+ 根$/.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''));
-  await page.waitForTimeout(4000);
+  await handled;
+  // 換日處理完之後行情再走 2 分鐘：這段只有換日之後重新接上的圖才收得到（第二輪審查 R2-M3：之前這條在換日處理完之前就讀了）
+  await page.waitForTimeout(2000);
+  await server.admin('sim.clock', { action: 'jump', ts: at('09:06:10', '2026-12-02') });
+  await page.waitForTimeout(3000);
+  assert.ok(Number((await chart()).lastStart) >= at('09:06:00', '2026-12-02'), '開著的圖接到換日之後的 K 棒');
   await sameAsReload('SIM:A001', '1m');
-  const { lastStart } = await chart();
-  assert.ok(Number(lastStart) >= at('09:00:00', '2026-12-02'), '最後一根是新的一天');
+});
+
+test('背景分頁、連線沒斷、開盤前換日：日 K 不多一根用昨天的報價組的「今天」（第二輪審查 R2-M2）', async () => {
+  await page.locator(`${KL} button[data-mode="1d"]`).click();
+  await waitChart('SIM:A001', '1d');
+  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00', '2026-12-02') });
+  await page.waitForTimeout(3000);
+  await setHidden(true);
+  const handled = dayHandled();
+  await server.admin('sim.clock', { action: 'jump', ts: at('08:10:00', '2026-12-03') });
+  await handled;
+  await page.waitForTimeout(3000);
+  assert.ok(Number((await chart()).lastStart) < at('00:00:00', '2026-12-03'), '開盤前最後一根是昨天');
+  await setHidden(false);
+  await page.waitForTimeout(3000);
+  assert.ok(Number((await chart()).lastStart) < at('00:00:00', '2026-12-03'), '回到前景、快照更新之後還是昨天');
+  await sameAsReload('SIM:A001', '1d');
+});
+
+test('沒連線時換日，回來之後週 K 和重新整理後的一樣（第二輪審查 R2-M1）', async () => {
+  await page.locator(`${KL} button[data-mode="1w"]`).click();
+  await waitChart('SIM:A001', '1w');
+  await server.admin('sim.clock', { action: 'jump', ts: at('10:00:00', '2026-12-03') });
+  await page.waitForTimeout(3000);
+  await setHidden(true);
+  await server.admin('sim.drop');
+  await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
+  await server.admin('sim.clock', { action: 'jump', ts: at('14:40:00', '2026-12-03') });
+  await page.waitForTimeout(3000);
+  await server.admin('sim.clock', { action: 'jump', ts: at('09:04:10', '2026-12-04') });
+  await page.waitForTimeout(3000);
+  const handled = dayHandled();
+  await setHidden(false);
+  await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+  await handled;
+  await page.waitForTimeout(3000);
+  await sameAsReload('SIM:A001', '1w');
+});
+
+test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一份（第二輪審查 R2-S2）', async () => {
+  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await waitChart('SIM:A001', '1m');
+  await page.waitForTimeout(2000);
+  let armed = true;
+  let held = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route('**/api/bars*', async (route) => {
+    if (armed && route.request().url().includes('interval=1m')) {
+      armed = false;
+      held++;
+      const response = await route.fetch(); // 伺服器已經回了（斷線前的資料），扣到重新連上之後才給頁面
+      await gate;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await page.locator(`${KL} button[data-mode="5m"]`).click(); // 5 分 K 要更多天：記憶體裡的不夠，重新拿 1 分 K（被扣住）
+    await page.waitForTimeout(300);
+    await page.locator(`${KL} button[data-mode="1d"]`).click();
+    await waitChart('SIM:A001', '1d');
+    assert.equal(held, 1, '扣住了一則 1 分 K 的回應');
+    await server.admin('sim.drop');
+    await server.admin('sim.clock', { action: 'jump', ts: at('09:15:10', '2026-12-04') });
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 15_000 });
+    await page.waitForTimeout(2500);
+    release();
+    await page.waitForTimeout(1500);
+  } finally {
+    release();
+    await page.unroute('**/api/bars*');
+  }
+  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await waitChart('SIM:A001', '1m');
+  await page.waitForTimeout(1500);
+  await sameAsReload('SIM:A001', '1m');
 });
 
 test('執行時沒有錯誤', () => {
