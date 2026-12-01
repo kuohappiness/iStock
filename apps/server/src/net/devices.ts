@@ -129,6 +129,9 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
     }
   };
 
+  /** 按過幾次全部撤銷：配對存檔的時候有人按了，那一台也算撤銷。 */
+  let revokeAllRound = 0;
+
   return {
     async load() {
       byHash.clear();
@@ -167,8 +170,16 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
       // 用過就作廢（就算之後存檔失敗）。
       code = undefined;
       const key = randomBytes(32).toString('base64url');
-      const record: DeviceRecord = { id: randomBytes(9).toString('base64url'), label, keyHash: hashKey(key), createdAt: now, lastSeenAt: now };
+      // 代號用十六進位：base64url 有 1/64 的機會以 `-` 開頭，istock-admin revoke 會把它當成選項（R1-S2）。
+      const record: DeviceRecord = { id: randomBytes(9).toString('hex'), label, keyHash: hashKey(key), createdAt: now, lastSeenAt: now };
+      const round = revokeAllRound;
       await storage.addDevice(record);
+      if (round !== revokeAllRound) {
+        // 存檔的時候按了全部撤銷：資料庫裡這一台已經跟著撤銷（寫入照順序），記憶體也一樣，不給鑰匙（R1-S1）。
+        all.set(record.id, { ...record, revokedAt: systemNow() });
+        log?.info('devices.pair-rejected', { reason: 'revoked-all' });
+        return { ok: false };
+      }
       all.set(record.id, record);
       byHash.set(Buffer.from(record.keyHash).toString('hex'), record);
       log?.info('devices.paired', { device: record.id });
@@ -206,6 +217,9 @@ export function createDeviceRegistry(options: DeviceRegistryOptions): DeviceRegi
     },
 
     async revokeAll() {
+      // 還有效的配對碼一起作廢；正在存檔的那一台由 pair 看 revokeAllRound 撤銷（R1-S1）。
+      code = undefined;
+      revokeAllRound++;
       const at = systemNow();
       const ids = [...all.values()].filter((r) => r.revokedAt === undefined).map((r) => r.id);
       dropFromMemory(ids, at);

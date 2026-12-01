@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CODE_ALPHABET, COOKIE_MAX_AGE, cookieFor, deviceLabel } from '../src/net/devices.ts';
+import { CODE_ALPHABET, COOKIE_MAX_AGE, cookieFor, createDeviceRegistry, deviceLabel } from '../src/net/devices.ts';
+import type { DeviceRecord } from '../src/storage/userdata-db.ts';
 import { request, startServer, until, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -138,6 +139,52 @@ test('4-5 全部撤銷：每台都 401、WebSocket 都斷線；重開伺服器�
   const again = await startServer(t, { dir });
   for (const d of devices) assert.equal((await snapshot(again, d.cookie)).status, 401, '重開之後');
   assert.ok(await until(() => again.devices.list().every((d) => d.revokedAt !== undefined)));
+});
+
+test('全部撤銷：還有效的配對碼作廢；配對存檔到一半時按了全部撤銷，那一台也撤銷、不給鑰匙（R1-S1）', async () => {
+  // 照真的儲存的做法：寫入一個接一個照順序做。存裝置的那一筆停在關卡，等放行。
+  const rows = new Map<string, DeviceRecord>();
+  let chain: Promise<unknown> = Promise.resolve();
+  const inOrder = <T>(fn: () => T | Promise<T>): Promise<T> => { const next = chain.then(fn); chain = next.catch(() => undefined); return next; };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let adding!: () => void;
+  const reachedAdd = new Promise<void>((resolve) => { adding = resolve; });
+  let block = false;
+  const storage = {
+    addDevice: (r: DeviceRecord) => inOrder(async () => { if (block) { adding(); await gate; } rows.set(r.id, { ...r }); }),
+    listDevices: async () => [...rows.values()],
+    revokeDevice: (id: string, at: number) => inOrder(() => { const r = rows.get(id); if (r) r.revokedAt = at; }),
+    revokeAllDevices: (at: number) => inOrder(() => { for (const r of rows.values()) r.revokedAt ??= at; }),
+    touchDevice: async () => undefined,
+  };
+  const now = 1_000_000;
+  const devices = createDeviceRegistry({ storage: storage as never, systemNow: () => now });
+
+  // 配對碼：全部撤銷之後就不能用。
+  const first = devices.createPairingCode();
+  await devices.revokeAll();
+  assert.equal((await devices.pair(first.code, 'x')).ok, false, '全部撤銷之後舊的配對碼不能用');
+
+  // 存檔到一半按全部撤銷。
+  block = true;
+  const second = devices.createPairingCode();
+  const pairing = devices.pair(second.code, 'x');
+  await reachedAdd;
+  const revoking = devices.revokeAll();
+  release();
+  const [paired] = await Promise.all([pairing, revoking]);
+  assert.equal(paired.ok, false, '不給鑰匙');
+  assert.ok(devices.list().every((d) => d.revokedAt !== undefined), '記憶體裡也撤銷了');
+  assert.ok([...rows.values()].every((r) => r.revokedAt !== undefined), '資料庫裡撤銷了');
+});
+
+test('裝置的代號是十六進位，不會以 - 開頭（istock-admin revoke 才不會把它當成選項：R1-S2）', async (t) => {
+  const s = await startServer(t);
+  for (let i = 0; i < 20; i++) {
+    const { deviceId } = await s.pair();
+    assert.match(deviceId, /^[0-9a-f]{18}$/);
+  }
 });
 
 test('裝置的名稱照 User-Agent 產生（不帶使用者打的字）；Safari 與主畫面 App 分得出來', () => {
