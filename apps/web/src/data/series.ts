@@ -54,12 +54,12 @@ export function upsertBar(bars: Bar[], bar: Bar): void {
 }
 
 /** 今天形成中的日 K（由報價組）。沒有成交（量是 0、沒有成交價）就沒有。 */
-export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'last' | 'volume' | 'dataTs'>): Bar | undefined {
-  if (q.last === undefined || q.open === undefined || q.high === undefined || q.low === undefined || !q.volume) return undefined;
+export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'close' | 'volume' | 'dataTs'>): Bar | undefined {
+  if (q.close === undefined || q.open === undefined || q.high === undefined || q.low === undefined || !q.volume) return undefined;
   const venue = parseInstrumentId(instrument).venue;
   return {
     type: 'bar', v: 0, source: 'core', instrument, interval: '1d', start: localToMicros(venue, day), tradingDay: day, ts: q.dataTs ?? localToMicros(venue, day),
-    open: q.open, high: q.high, low: q.low, close: q.last, volume: q.volume, final: false,
+    open: q.open, high: q.high, low: q.low, close: q.close, volume: q.volume, final: false,
   };
 }
 

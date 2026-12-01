@@ -67,9 +67,10 @@ test('成交：開高低與量跟著改；沒有累計量時自己加；試撮�
   assert.deepEqual([q.open, q.high, q.low, q.last, q.volume], [10000, 10100, 9950, 9950, 6]);
   assert.equal(applyTrade(q, trade(at('09:00:02'), 12000)), false);
   applyTrade(q, trade(at('13:25:01'), 10500, { trial: true }));
-  assert.deepEqual([q.high, q.last, q.volume, q.trial], [10100, 10500, 6, true]);
+  // 試撮價可以超出今天的最高：K 線用的收盤價（close）停在最後一筆真的成交（審查 R1-S3）
+  assert.deepEqual([q.high, q.last, q.close, q.volume, q.trial], [10100, 10500, 9950, 6, true]);
   applyTrade(q, trade(at('13:30:00'), 10020, { cumVolume: 900 }));
-  assert.deepEqual([q.last, q.volume, q.trial], [10020, 900, false]);
+  assert.deepEqual([q.last, q.close, q.volume, q.trial], [10020, 10020, 900, false]);
 });
 
 const open: ConnectionState = { device: 'open', source: 'connected', market: 'normal' };

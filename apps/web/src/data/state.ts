@@ -49,6 +49,8 @@ export interface QuoteState {
   instrument: InstrumentId;
   referencePrice: number | undefined;
   last: number | undefined;
+  /** 最後一筆真的成交價（不算試撮）：K 線形成中的那一根用它當收盤價（試撮價可能超出今天的最高、最低）。 */
+  close: number | undefined;
   open: number | undefined;
   high: number | undefined;
   low: number | undefined;
@@ -62,7 +64,7 @@ export interface QuoteState {
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
-  instrument, referencePrice: undefined, last: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
+  instrument, referencePrice: undefined, last: undefined, close: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
   dataTs: undefined, fromSnapshot: true, trial: false, book: undefined,
 });
 
@@ -74,6 +76,7 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   }
   q.referencePrice = s.referencePrice;
   q.last = s.last;
+  q.close = s.last;
   q.open = s.open;
   q.high = s.high;
   q.low = s.low;
@@ -92,6 +95,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   q.last = t.price;
   q.trial = t.trial === true;
   if (t.trial) return true;
+  q.close = t.price;
   q.open ??= t.price;
   q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
   q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);

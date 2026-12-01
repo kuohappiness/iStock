@@ -39,12 +39,12 @@ test('5-6 晚到的成交：改的是同一個 start 的那一根，不是最後
 });
 
 test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經有今天的就用伺服器的', () => {
-  const quote = { open: 100, high: 110, low: 95, last: 105, volume: 30, dataTs: localToMicros('SIM', '2026-12-01', 10) };
+  const quote = { open: 100, high: 110, low: 95, close: 105, volume: 30, dataTs: localToMicros('SIM', '2026-12-01', 10) };
   const forming = formingDaily(ID, '2026-12-01', quote)!;
   assert.deepEqual([forming.interval, forming.start, forming.open, forming.high, forming.low, forming.close, forming.volume, forming.final],
     ['1d', localToMicros('SIM', '2026-12-01'), 100, 110, 95, 105, 30, false]);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }), undefined);
-  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, last: undefined }), undefined);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, close: undefined }), undefined);
   const history = [daily('2026-11-27', 90), daily('2026-11-30', 95)];
   assert.deepEqual(withForming(history, forming).map((b) => b.close), [90, 95, 105]);
   assert.deepEqual(withForming([...history, daily('2026-12-01', 104)], forming).map((b) => b.close), [90, 95, 104]);
@@ -79,12 +79,12 @@ test('5-20 buildSeries：日 K 近 2 年；週 K 由（還原的）日 K 合；�
   const week = wk.find((b) => b.tradingDay === '2026-11-23')!;
   assert.deepEqual([week.open, week.close], [80, 100]);
   // 形成中的日 K
-  const today = formingDaily(ID, '2026-12-01', { open: 210, high: 230, low: 205, last: 220, volume: 7, dataTs: localToMicros('SIM', '2026-12-01', 10) });
+  const today = formingDaily(ID, '2026-12-01', { open: 210, high: 230, low: 205, close: 220, volume: 7, dataTs: localToMicros('SIM', '2026-12-01', 10) });
   const w1 = buildSeries({ ...input, interval: '1w', daily: withForming(history, today) }).at(-1)!;
   assert.deepEqual([w1.tradingDay, w1.open, w1.high, w1.close, w1.volume], ['2026-11-30', 200, 230, 220, 17]);
   const m1 = buildSeries({ ...input, interval: '1mo', daily: withForming(history, today) }).at(-1)!;
   assert.deepEqual([m1.tradingDay, m1.close, m1.volume], ['2026-12-01', 220, 7]);
-  const later = formingDaily(ID, '2026-12-01', { open: 210, high: 240, low: 205, last: 238, volume: 9, dataTs: localToMicros('SIM', '2026-12-01', 11) });
+  const later = formingDaily(ID, '2026-12-01', { open: 210, high: 240, low: 205, close: 238, volume: 9, dataTs: localToMicros('SIM', '2026-12-01', 11) });
   const w2 = buildSeries({ ...input, interval: '1w', daily: withForming(history, later) }).at(-1)!;
   assert.deepEqual([w2.high, w2.close, w2.volume], [240, 238, 19]);
 });
