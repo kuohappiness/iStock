@@ -16,7 +16,14 @@ interface Row {
   pct: HTMLTableCellElement;
   volume: HTMLTableCellElement;
   lastValue: number | undefined;
+  /** 閃色輪到哪一組（見 update）。 */
+  flip: boolean;
 }
+
+const FLASH = ['flash-up-0', 'flash-up-1', 'flash-down-0', 'flash-down-1'];
+/** 字或屬性沒變就不寫：寫一樣的字也算改了畫面，瀏覽器要重新算樣式與排版。 */
+const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
+const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
 const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -81,20 +88,22 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const q = context.data.quote(row.id);
     const decimals = q?.priceDecimals ?? 2;
     const c = change(q?.last, q?.referencePrice);
-    row.last.textContent = q?.last === undefined ? '—' : formatPrice(q.last, decimals);
-    row.last.dataset.value = q?.last === undefined ? '' : String(q.last);
-    row.diff.textContent = c ? formatChange(c.diff, decimals) : '—';
-    row.pct.textContent = c ? formatPct(c.pct) : '—';
-    row.volume.textContent = formatLots(q?.volume);
-    row.volume.dataset.value = q?.volume === undefined ? '' : String(q.volume);
+    setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
+    setData(row.last, 'value', q?.last === undefined ? '' : String(q.last));
+    setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
+    setText(row.pct, c ? formatPct(c.pct) : '—');
+    setText(row.volume, formatLots(q?.volume));
+    setData(row.volume, 'value', q?.volume === undefined ? '' : String(q.volume));
     const dir = c?.direction ?? 'flat';
     for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
     row.tr.classList.toggle('stale', q !== undefined && !q.live);
-    row.tr.dataset.from = q?.fromSnapshot === false ? 'live' : 'snapshot';
+    setData(row.tr, 'from', q?.fromSnapshot === false ? 'live' : 'snapshot');
     if (flash && q?.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
-      const cls = q.last > row.lastValue ? 'flash-up' : 'flash-down';
-      row.tr.classList.remove('flash-up', 'flash-down');
-      void row.tr.offsetWidth; // 重新開始動畫
+      // 重新開始動畫：兩組一樣的動畫輪流用（換了動畫名稱就重新開始）。不用「拿掉再讀 offsetWidth」：每一列都逼瀏覽器馬上排版，
+      // 壓力情境、CPU 降速 4 倍時佔了五分之一的時間（第 5 段的量測）。
+      row.flip = !row.flip;
+      const cls = `${q.last > row.lastValue ? 'flash-up' : 'flash-down'}-${row.flip ? 1 : 0}`;
+      row.tr.classList.remove(...FLASH);
       row.tr.classList.add(cls);
     }
     row.lastValue = q?.last;
@@ -111,7 +120,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       const q = context.data.quote(id);
       cell('wl-symbol').textContent = id.split(':')[1] ?? id;
       cell('wl-name').textContent = q?.name ?? '';
-      const row: Row = { id, tr, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined };
+      const row: Row = { id, tr, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flip: false };
       tr.addEventListener('pointerup', (e) => { if (e.button === 0) choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); });
       tr.addEventListener('pointerenter', () => schedulePreload(id));
       tr.addEventListener('pointerleave', () => clearTimeout(preloadTimer));

@@ -15,8 +15,13 @@
 .wl-table tr.selected { background: #1f2a3d; }
 .wl-name { color: var(--muted); max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .wl-empty { color: var(--muted); padding: 12px; }
-.wl-table tr.flash-up { animation: wl-flash-up 0.6s ease-out; }
-.wl-table tr.flash-down { animation: wl-flash-down 0.6s ease-out; }
-@keyframes wl-flash-up { from { background: rgba(239, 75, 75, 0.25); } to { background: transparent; } }
-@keyframes wl-flash-down { from { background: rgba(37, 176, 115, 0.25); } to { background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .wl-table tr.flash-up, .wl-table tr.flash-down { animation: none; } }
+/* 兩組一樣的動畫輪流用：換了動畫名稱就重新開始，不必逼瀏覽器馬上排版 */
+.wl-table tr.flash-up-0 { animation: wl-flash-up-0 0.6s ease-out; }
+.wl-table tr.flash-up-1 { animation: wl-flash-up-1 0.6s ease-out; }
+.wl-table tr.flash-down-0 { animation: wl-flash-down-0 0.6s ease-out; }
+.wl-table tr.flash-down-1 { animation: wl-flash-down-1 0.6s ease-out; }
+@keyframes wl-flash-up-0 { from { background: rgba(239, 75, 75, 0.25); } to { background: transparent; } }
+@keyframes wl-flash-up-1 { from { background: rgba(239, 75, 75, 0.25); } to { background: transparent; } }
+@keyframes wl-flash-down-0 { from { background: rgba(37, 176, 115, 0.25); } to { background: transparent; } }
+@keyframes wl-flash-down-1 { from { background: rgba(37, 176, 115, 0.25); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .wl-table tr[class*='flash-'] { animation: none; } }
