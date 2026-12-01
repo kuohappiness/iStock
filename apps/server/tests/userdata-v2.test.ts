@@ -10,7 +10,7 @@ import { decodeBars } from '@istock/model';
 import type { Bar } from '@istock/model';
 import { FormatTooNewError } from '../src/storage/format.ts';
 import { MIGRATIONS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
-import { at, DAY, openTestStorage, tempDir } from './harness.ts';
+import { at, closeBeforeRemoving, DAY, openTestStorage, tempDir } from './harness.ts';
 
 const now = () => 1_796_100_000_000_000;
 const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -31,7 +31,7 @@ test('第 1 版的檔升到第 2 版：升級前有備份，自選股與裝置�
   v1.db.close();
 
   const opened = await openUserdata(path, { now });
-  t.after(() => opened.db.close());
+  closeBeforeRemoving(dir, async () => opened.db.close());
   assert.equal(opened.upgradedFrom, 1);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   const store = userdataStore(opened.db);
@@ -44,7 +44,7 @@ test('第 1 版的檔升到第 2 版：升級前有備份，自選股與裝置�
 test('設定：存、改、刪；休市日：重複標記不改原本的時間', async (t) => {
   const dir = tempDir(t);
   const { db } = await openUserdata(join(dir, 'userdata.sqlite'), { now });
-  t.after(() => db.close());
+  closeBeforeRemoving(dir, async () => db.close());
   const store = userdataStore(db);
   assert.equal(store.getSetting('private_host'), undefined);
   store.setSetting('private_host', 'a.example.test', now());
@@ -65,7 +65,7 @@ test('設定：存、改、刪；休市日：重複標記不改原本的時間',
 test('推播訂閱：撤銷裝置時同一個交易刪掉；全部撤銷每一台都刪；撤銷了的裝置不能再存', async (t) => {
   const dir = tempDir(t);
   const { db } = await openUserdata(join(dir, 'userdata.sqlite'), { now });
-  t.after(() => db.close());
+  closeBeforeRemoving(dir, async () => db.close());
   const store = userdataStore(db);
   for (const id of ['d1', 'd2', 'd3']) store.addDevice(device(id));
   assert.equal(store.savePushSubscription(sub('d1', 1)), true);
@@ -87,7 +87,7 @@ test('推播訂閱：撤銷裝置時同一個交易刪掉；全部撤銷每一�
 test('推播訂閱：同一個端點再存一次就換成新的那台與鑰匙；刪掉一個', async (t) => {
   const dir = tempDir(t);
   const { db } = await openUserdata(join(dir, 'userdata.sqlite'), { now });
-  t.after(() => db.close());
+  closeBeforeRemoving(dir, async () => db.close());
   const store = userdataStore(db);
   store.addDevice(device('d1'));
   store.addDevice(device('d2'));
@@ -101,7 +101,7 @@ test('推播訂閱：同一個端點再存一次就換成新的那台與鑰匙�
 test('技術債：群組名稱有落單的代理字元就拒絕，什麼都沒改', async (t) => {
   const dir = tempDir(t);
   const { db } = await openUserdata(join(dir, 'userdata.sqlite'), { now });
-  t.after(() => db.close());
+  closeBeforeRemoving(dir, async () => db.close());
   const store = userdataStore(db);
   const lone = `觀察${String.fromCharCode(0xd83d)}`;
   const result = store.apply({ opId: 'op1', deviceId: 'd1', command: { op: 'createGroup', groupId: 'g1', name: lone } }, now());

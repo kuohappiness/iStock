@@ -17,7 +17,7 @@ import type { Platform } from '../src/platform/index.ts';
 import { runServer } from '../src/server.ts';
 import type { RunningServer, ServerOptions } from '../src/server.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
-import { at, manualTimers, tempDir } from './harness.ts';
+import { at, closeBeforeRemoving, manualTimers, tempDir } from './harness.ts';
 
 export { at };
 
@@ -109,6 +109,7 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
   });
   if (!outcome.ok) throw new Error(`伺服器沒有啟動（代碼 ${outcome.code}）`);
   running = outcome.server;
+  closeBeforeRemoving(dir, () => outcome.server.stop('test-end'));
   port = running.port;
   // 照實際的埠再查一次（runServer 也查了，這裡確定是照最新的假回應）。
   await running.funnel.check();
