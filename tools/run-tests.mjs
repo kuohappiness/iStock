@@ -43,6 +43,7 @@ if (odd.length) {
   // 從別的 node --test 裡叫起來時（tests/run-tests.test.mjs），NODE_TEST_CONTEXT 會讓這一層把結果交給外層、自己 exit 0：拿掉它。
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ['--test', ...files.map((f) => relative(root, f))], { cwd: root, stdio: 'inherit', env });
+  // 每個測試最多 2 分鐘：卡住的測試（等一個永遠不來的事件）變成失敗、印出是哪一個，不會一直等到 CI 的 job 被取消、什麼都看不到。
+  const result = spawnSync(process.execPath, ['--test', '--test-timeout=120000', ...files.map((f) => relative(root, f))], { cwd: root, stdio: 'inherit', env });
   process.exitCode = result.status ?? 1;
 }

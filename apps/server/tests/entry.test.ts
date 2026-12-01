@@ -98,7 +98,8 @@ test('啟動到一半（核心在等來源）收到訊號：照正常關機，�
     return adapter;
   };
   const running = runServer(o);
-  await atSnapshots;
+  // 沒走到快照就結束（例如管理通道開不起來）時直接失敗，不要一直等。
+  await Promise.race([atSnapshots, running.then((outcome) => { throw new Error(`沒走到快照就結束：${JSON.stringify(outcome)}`); })]);
   o.signals.emit('SIGINT');
   release();
   const outcome = await running;
