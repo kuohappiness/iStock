@@ -1,0 +1,168 @@
+// 第 4 段 4a 第 2 點：Funnel 的第二道檢查。判斷照第 2 段記下的 `tailscale serve status --json` 欄位結構；
+// 整個伺服器接一支假的 tailscale 指令（node 跑的小程式，輸出由測試寫進控制檔），看擋下時所有請求 503、開著的 WebSocket 被關掉。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
+import type { ServeQuery } from '../src/net/funnel.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { connectAdmin } from '../src/admin/client.ts';
+import { tempDir } from './harness.ts';
+import { request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
+
+const PORT = 8700;
+const HOST = 'example-host.example.ts.net:443'; // leak-ok: 自編的測試主機名稱
+const web = (handlers: Record<string, unknown>, host = HOST) => ({ Web: { [host]: { Handlers: handlers } } });
+
+test('判斷：只有轉到伺服器的 HTTPS 轉送是照常；空的是「沒有轉送」', () => {
+  assert.deepEqual(judgeServeStatus(serveJson(PORT), PORT), { ok: true, mode: 'serve' });
+  assert.deepEqual(judgeServeStatus(JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Proxy: `http://localhost:${PORT}/` } }) }), PORT), { ok: true, mode: 'serve' });
+  assert.deepEqual(judgeServeStatus('{}', PORT), { ok: true, mode: 'none' });
+  assert.deepEqual(judgeServeStatus(serveJson(PORT, { AllowFunnel: { [HOST]: false } }), PORT), { ok: true, mode: 'serve' });
+  // Services 是另一個主機名稱（cookie 不共用），不看。
+  assert.deepEqual(judgeServeStatus(serveJson(PORT, { Services: { 'svc:other': { TCP: { '443': { HTTPS: true } } } } }), PORT), { ok: true, mode: 'serve' });
+});
+
+test('判斷：Funnel、TCP 轉送、別的服務、看不懂都擋下（根層與前景的 serve 都看）', () => {
+  const cases: [string, string][] = [
+    [serveJson(PORT, { AllowFunnel: { [HOST]: true } }), 'funnel'],
+    [serveJson(PORT, { AllowFunnel: { [HOST]: 'yes' } }), 'funnel'],
+    [serveJson(PORT, { AllowFunnel: true }), 'funnel'],
+    [JSON.stringify({ Foreground: { abc: { AllowFunnel: { [HOST]: true }, ...web({ '/': { Proxy: `http://127.0.0.1:${PORT}` } }) } } }), 'funnel'],
+    [JSON.stringify({ TCP: { '443': { TCPForward: `127.0.0.1:${PORT}` } } }), 'tcp'],
+    [JSON.stringify({ TCP: { '443': { TCPForward: `127.0.0.1:${PORT}`, TerminateTLS: 'example-host' } } }), 'tcp'],
+    [JSON.stringify({ Foreground: { abc: { TCP: { '10000': { TCPForward: '127.0.0.1:22' } } } } }), 'tcp'],
+    [JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Proxy: 'http://127.0.0.1:9999' } }) }), 'other-service'],
+    [JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Proxy: `http://127.0.0.1:${PORT}` }, '/other': { Proxy: 'http://127.0.0.1:3000' } }) }), 'other-service'],
+    [JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Text: 'hello' } }) }), 'other-service'],
+    [JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Path: '/srv' } }) }), 'other-service'],
+    [JSON.stringify({ TCP: { '80': { HTTP: true } }, ...web({ '/': { Proxy: `http://127.0.0.1:${PORT}` } }) }), 'other-service'],
+    [JSON.stringify({ ...JSON.parse(serveJson(PORT)), ...web({ '/': { Proxy: 'http://127.0.0.1:8443' } }, 'example-host.example.ts.net:8443') }), 'other-service'], // leak-ok: 自編的測試主機名稱
+    ['not json', 'unreadable'],
+    ['[]', 'unreadable'],
+    ['null', 'unreadable'],
+    [JSON.stringify({ Unknown: {} }), 'unreadable'],
+    [JSON.stringify({ TCP: { '443': { HTTPS: true, NewField: 1 } } }), 'unreadable'],
+    [JSON.stringify({ TCP: [] }), 'unreadable'],
+    [JSON.stringify({ Web: { [HOST]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${PORT}`, Extra: 1 } } } } }), 'unreadable'],
+    [JSON.stringify({ Foreground: [] }), 'unreadable'],
+  ];
+  for (const [stdout, reason] of cases) assert.deepEqual(judgeServeStatus(stdout, PORT), { ok: false, reason }, stdout);
+});
+
+test('檢查的狀態：還沒查完是擋；逾時與看不懂馬上擋；指令失敗連續超過 2 次才擋；找不到指令看有沒有真的來源', async () => {
+  let next: ServeQuery = { kind: 'ok', stdout: serveJson(PORT) };
+  let real = false;
+  const changes: boolean[] = [];
+  const guard = createFunnelGuard({ query: async () => next, port: () => PORT, realSource: () => real, systemNow: () => 1, onChange: (s) => changes.push(s.serving) });
+  assert.deepEqual(guard.state, { serving: false, reason: 'checking' });
+  assert.equal((await guard.check()).serving, true);
+  next = { kind: 'failed' };
+  assert.equal((await guard.check()).serving, true, '第 1 次失敗');
+  assert.equal((await guard.check()).serving, true, '第 2 次失敗');
+  assert.deepEqual({ ...(await guard.check()), checkedAt: 0 }, { serving: false, reason: 'failed', checkedAt: 0 });
+  next = { kind: 'ok', stdout: serveJson(PORT) };
+  assert.equal((await guard.check()).serving, true);
+  next = { kind: 'timeout' };
+  assert.equal((await guard.check()).reason, 'timeout');
+  next = { kind: 'missing' };
+  assert.deepEqual({ ...(await guard.check()), checkedAt: 0 }, { serving: true, mode: 'no-tailscale', checkedAt: 0 });
+  real = true;
+  assert.equal((await guard.check()).reason, 'no-tailscale');
+  assert.deepEqual(changes, [true, false, true, false, true, false]);
+  // 第一次就失敗：仍是「還沒查完」，照樣擋。
+  const fresh = createFunnelGuard({ query: async () => ({ kind: 'failed' }), port: () => PORT, realSource: () => false, systemNow: () => 1 });
+  assert.equal((await fresh.check()).serving, false);
+  assert.equal(fresh.state.reason, 'checking');
+});
+
+/** 假的 tailscale 指令：照控制檔回（stdout、結束代碼、睡多久）。 */
+function fakeTailscale(dir: string) {
+  const script = join(dir, 'fake-tailscale.mjs');
+  const control = join(dir, 'fake-tailscale.json');
+  writeFileSync(script, [
+    "import { readFileSync } from 'node:fs';",
+    'const c = JSON.parse(readFileSync(process.argv[2], "utf8"));',
+    'if (process.argv.slice(3).join(" ") !== "serve status --json") process.exit(9);',
+    'setTimeout(() => { process.stdout.write(c.stdout ?? ""); process.exitCode = c.code ?? 0; }, c.sleepMs ?? 0);',
+  ].join('\n'));
+  const set = (value: { stdout?: string; code?: number; sleepMs?: number }) => writeFileSync(control, JSON.stringify(value));
+  return { command: [process.execPath, script, control], set };
+}
+
+test('4-2 整個伺服器接假的 tailscale：只有 HTTPS 轉送時照常；Funnel、TCP 轉送、逾時、看不懂、從沒有變成有，所有請求 503、開著的 WebSocket 1 秒內關掉', async (t) => {
+  const dir = tempDir(t);
+  const fake = fakeTailscale(dir);
+  let port = 0;
+  fake.set({ stdout: '{}' });
+  const s = await startServer(t, {
+    platform: { queryServe: currentPlatform().queryServe },
+    server: { tailscaleCommand: fake.command, funnelTimeoutMs: 1500 },
+  });
+  port = s.port;
+  const { cookie } = await s.pair();
+  const admin = await connectAdmin(s.admin.endpoint, Buffer.from(readFileSync(s.admin.keyFile, 'utf8'), 'hex'));
+  t.after(() => admin.close());
+  const allBlocked = async (what: string) => {
+    for (const path of ['/', '/api/snapshot', '/api/watchlist']) assert.equal((await request(port, { path, headers: { Cookie: cookie } })).status, 503, `${what} ${path}`);
+    assert.equal((await request(port, { method: 'POST', path: '/api/pair', body: '{"code":"ZZZZZZZZ"}' })).status, 503, `${what} 配對`);
+    assert.equal((await wsConnect(port, { headers: { Cookie: cookie } })).status, 503, `${what} WebSocket`);
+  };
+  const scenarios: [string, { stdout?: string; code?: number; sleepMs?: number }, RegExp][] = [
+    ['Funnel', { stdout: serveJson(port, { AllowFunnel: { [HOST]: true } }) }, /Funnel/],
+    ['TCP 轉送', { stdout: JSON.stringify({ TCP: { '443': { TCPForward: `127.0.0.1:${port}` } } }) }, /TCP 轉送/],
+    ['逾時', { stdout: serveJson(port), sleepMs: 5000 }, /逾時/],
+    ['看不懂', { stdout: 'garbage' }, /看不懂/],
+    ['別的服務', { stdout: JSON.stringify({ TCP: { '443': { HTTPS: true } }, ...web({ '/': { Proxy: 'http://127.0.0.1:3000' } }) }) }, /別的服務/],
+  ];
+  assert.equal((await s.funnel.check()).mode, 'none', '一開始沒有轉送');
+  for (const [what, response, reason] of scenarios) {
+    fake.set({ stdout: serveJson(port) });
+    assert.equal((await s.funnel.check()).serving, true, `${what} 之前照常`);
+    assert.equal((await request(port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 200);
+    const ws = await wsConnect(port, { headers: { Cookie: cookie } });
+    assert.equal(ws.status, 101);
+    await ws.waitFor((m) => m.type === 'hello');
+    fake.set(response);
+    await s.funnel.check();
+    const closedAt = Date.now();
+    const code = await ws.closed;
+    assert.ok(Date.now() - closedAt < 1000, `${what}：1 秒內關掉`);
+    assert.equal(code, 1013, what);
+    await allBlocked(what);
+    assert.match(String((await admin.call('status') as Record<string, unknown>).funnel), reason, what);
+  }
+  // 指令失敗（結束代碼不是 0）：連續兩次照常，第三次擋。
+  fake.set({ stdout: serveJson(port) });
+  await s.funnel.check();
+  fake.set({ code: 1 });
+  await s.funnel.check();
+  await s.funnel.check();
+  assert.equal((await request(port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 200);
+  await s.funnel.check();
+  await allBlocked('連續失敗');
+  // 每 30 秒自己查一次（手動的計時器）：恢復照常。
+  fake.set({ stdout: serveJson(port) });
+  await s.advance(30_000);
+  assert.ok(await until(() => s.funnel.state.serving), '下一次定時的檢查恢復照常');
+});
+
+test('4-2 找不到 tailscale 指令：只開模擬行情時照常、狀態寫出來；有真的來源開著時 503', async (t) => {
+  const missing = [join(tempDir(t), 'no-such-tailscale')];
+  const sim = await startServer(t, { platform: { queryServe: currentPlatform().queryServe }, server: { tailscaleCommand: missing } });
+  assert.deepEqual({ serving: sim.funnel.state.serving, mode: sim.funnel.state.mode }, { serving: true, mode: 'no-tailscale' });
+  const { cookie } = await sim.pair();
+  assert.equal((await request(sim.port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 200);
+  const simAdmin = await connectAdmin(sim.admin.endpoint, Buffer.from(readFileSync(sim.admin.keyFile, 'utf8'), 'hex'));
+  t.after(() => simAdmin.close());
+  assert.equal((await simAdmin.call('status') as Record<string, unknown>).funnel, '沒有 Tailscale');
+
+  const real = await startServer(t, { realSource: true, platform: { queryServe: currentPlatform().queryServe }, server: { tailscaleCommand: missing } });
+  assert.equal(real.funnel.state.serving, false);
+  assert.equal((await request(real.port, { path: '/' })).status, 503);
+  assert.equal((await request(real.port, { method: 'POST', path: '/api/pair', body: '{}' })).status, 503);
+  const realAdmin = await connectAdmin(real.admin.endpoint, Buffer.from(readFileSync(real.admin.keyFile, 'utf8'), 'hex'));
+  t.after(() => realAdmin.close());
+  assert.match(String((await realAdmin.call('status') as Record<string, unknown>).funnel), /找不到 Tailscale/);
+});

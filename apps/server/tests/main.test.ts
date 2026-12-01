@@ -14,13 +14,14 @@ test('跑幾秒之後正常關機：log 一行一筆、兩個資料庫都建好�
   const base = mkdtempSync(join(tmpdir(), 'istock-main-'));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const dir = join(base, 'server');
-  const result = spawnSync(process.execPath, [MAIN, '--data-dir', dir, '--clock', 'fast', '--speed', '60', '--run-for', '2'], { encoding: 'utf8', timeout: 60_000 });
+  const result = spawnSync(process.execPath, [MAIN, '--data-dir', dir, '--port', '0', '--clock', 'fast', '--speed', '60', '--run-for', '2'], { encoding: 'utf8', timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(join(dir, 'market.sqlite')) && existsSync(join(dir, 'userdata.sqlite')));
   const logs = readdirSync(join(dir, 'logs'));
   assert.equal(logs.length, 1);
   const events = readFileSync(join(dir, 'logs', logs[0]!), 'utf8').trim().split('\n').map((line) => (JSON.parse(line) as { event: string }).event);
   for (const event of ['core.start', 'server.ready', 'server.stopping', 'core.stopped', 'server.stopped']) assert.ok(events.includes(event), event);
+  assert.ok(!existsSync(join(dir, 'admin', 'admin.key')), '關機時刪掉管理通道的通行碼');
   assert.ok(!result.stdout.includes(base), '畫面上不印資料夾的路徑');
 });
 
@@ -34,7 +35,9 @@ test('資料夾在這個 repo 的工作樹裡（.local/ 以外）：拒絕啟動
 });
 
 test('參數不對時印用法', () => {
-  const result = spawnSync(process.execPath, [MAIN, '--clock', 'live'], { encoding: 'utf8', timeout: 30_000 });
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /用法/);
+  for (const args of [['--clock', 'live'], ['--port', '70000'], ['--port', 'abc'], ['--vault', 'disk'], ['--unknown']]) {
+    const result = spawnSync(process.execPath, [MAIN, ...args], { encoding: 'utf8', timeout: 30_000 });
+    assert.equal(result.status, 2, args.join(' '));
+    assert.match(result.stderr, /用法/);
+  }
 });

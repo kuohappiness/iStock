@@ -145,3 +145,35 @@ test('3-6 一台裝置佇列裡的逐筆滿了：那一台溢出（之後什麼�
   assert.equal(overflows, 1, '只通知一次');
   assert.deepEqual(data(other.take()).map((d) => d.seq), [1, 2, 3, 4, 5, 6]);
 });
+
+test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍、世代不同、流水號比現在還新都補不了；換世代清掉保留的', () => {
+  const bus = createBus({ bootId: 'b2', retain: 5 });
+  const stream = 'trade|SIM:A|regular';
+  for (let i = 1; i <= 8; i++) bus.publish(trade('SIM:A', i));
+  const generation = bus.stream(stream)!.generation;
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  assert.deepEqual(seqs(bus.replay(stream, generation, 8)), [], '沒有漏掉的');
+  assert.deepEqual(seqs(bus.replay(stream, generation, 6)), [7, 8]);
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [4, 5, 6, 7, 8], '下一筆（4）剛好還留著');
+  assert.equal(seqs(bus.replay(stream, generation, 2)), 'reset', '第 3 筆已經不在保留範圍');
+  assert.equal(seqs(bus.replay(stream, 'b2.99', 6)), 'reset', '世代不同');
+  assert.equal(seqs(bus.replay(stream, generation, 9)), 'reset', '比現在還新');
+  assert.equal(seqs(bus.replay(stream, generation, -1)), 'reset');
+  assert.equal(seqs(bus.replay(stream, generation, 1.5)), 'reset');
+  assert.equal(seqs(bus.replay('trade|SIM:B|regular', generation, 0)), 'reset', '沒有這條');
+  // 狀態的資料流不保留，只留最新一筆。
+  bus.publish(bar('SIM:A', 60, false, 1));
+  bus.publish(bar('SIM:A', 60, false, 2));
+  assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).volume, 2);
+  bus.renew([stream, 'bar|SIM:A|regular|1m']);
+  assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset', '換了世代');
+  const fresh = bus.stream(stream)!.generation;
+  assert.deepEqual(seqs(bus.replay(stream, fresh, 0)), [], '新的世代從 0 開始');
+  // 新的世代的成交：補的只有新的世代的，舊的世代留下的不混進來（R1-S10 的 B3）。
+  bus.publish(trade('SIM:A', 1));
+  bus.publish(trade('SIM:A', 2));
+  const replayed = bus.replay(stream, fresh, 0);
+  assert.deepEqual(seqs(replayed), [1, 2]);
+  assert.ok(replayed.ok && replayed.items.every((d) => d.generation === fresh));
+  assert.equal(bus.latest('bar|SIM:A|regular|1m'), undefined);
+});

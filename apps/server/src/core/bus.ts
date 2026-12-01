@@ -6,8 +6,13 @@
 // - 換世代時，每台裝置佇列裡舊世代還沒送出的資料一律丟掉，接著排一則 reset（第 4 段的協定照這個送）。
 // - 佇列：「狀態」每條資料流只留最新一筆（K 棒照 start：收完的每一根都留著）；逐筆成交（事件）一筆都不丟，
 //   超過上限就把整個佇列清掉、標成溢出，交給呼叫的人斷線（第 4 段：裝置重連後照流水號補拿）。
+// - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它）。
+//   換世代時兩者都清掉。
 import { randomBytes } from 'node:crypto';
 import type { MarketData } from '@istock/model';
+
+/** 每條逐筆的資料流保留幾筆給重連的裝置補（💡）。 */
+export const DEFAULT_RETAIN = 2000;
 
 export interface Delivery {
   type: 'data';
@@ -73,8 +78,17 @@ export interface Consumer {
   detach(): void;
 }
 
+export type Replay = { ok: true; items: Delivery[] } | { ok: false };
+
 export interface Bus {
   readonly bootId: string;
+  /**
+   * 逐筆的資料流從 afterSeq 之後補：世代相同、而且 afterSeq 之後的每一筆都還留著才補（可能是空的：沒有漏掉的）；
+   * 否則 ok 是 false（呼叫的人送 reset）。
+   */
+  replay(stream: string, generation: string, afterSeq: number): Replay;
+  /** 狀態的資料流最新的一筆（這個世代的）。 */
+  latest(stream: string): Delivery | undefined;
   /** 編流水號、送進每台收這條資料流的裝置的佇列；回傳編好號的那一筆。 */
   publish(data: MarketData): Delivery;
   /** 換世代：流水號從 1 重新開始，裝置佇列裡這幾條資料流舊世代的資料丟掉、排一則 reset。回傳換了的資料流。 */
@@ -87,8 +101,37 @@ export interface Bus {
   attach(options?: ConsumerOptions): Consumer;
 }
 
-export function createBus(options: { bootId?: string } = {}): Bus {
+/** 環狀的保留區：最近的 capacity 筆。 */
+class Ring {
+  #items: (Delivery | undefined)[];
+  #next = 0;
+  #size = 0;
+  constructor(capacity: number) { this.#items = new Array(capacity); }
+  push(item: Delivery) {
+    this.#items[this.#next] = item;
+    this.#next = (this.#next + 1) % this.#items.length;
+    this.#size = Math.min(this.#size + 1, this.#items.length);
+  }
+  /** 照順序拿出所有留著的。 */
+  all(): Delivery[] {
+    const out: Delivery[] = [];
+    const cap = this.#items.length;
+    for (let i = 0; i < this.#size; i++) out.push(this.#items[(this.#next - this.#size + i + cap) % cap]!);
+    return out;
+  }
+}
+
+export interface BusOptions {
+  bootId?: string;
+  /** 💡 每條逐筆的資料流保留幾筆給補拿，預設 2,000。 */
+  retain?: number;
+}
+
+export function createBus(options: BusOptions = {}): Bus {
   const bootId = options.bootId ?? randomBytes(4).toString('hex');
+  const retain = Math.max(1, options.retain ?? DEFAULT_RETAIN);
+  const rings = new Map<string, Ring>();
+  const latestOf = new Map<string, Delivery>();
   let counter = 0;
   const nextGeneration = () => `${bootId}.${++counter}`;
   const states = new Map<string, StreamState>();
@@ -238,7 +281,11 @@ export function createBus(options: { bootId?: string } = {}): Bus {
 
   const renew = (streams: Iterable<string>) => {
     const list = [...new Set(streams)];
-    for (const key of list) states.set(key, { generation: nextGeneration(), seq: 0 });
+    for (const key of list) {
+      states.set(key, { generation: nextGeneration(), seq: 0 });
+      rings.delete(key);
+      latestOf.delete(key);
+    }
     for (const consumer of consumers) consumer.renewed(list);
     return list;
   };
@@ -250,9 +297,28 @@ export function createBus(options: { bootId?: string } = {}): Bus {
       const s = state(stream);
       s.seq++;
       const delivery: Delivery = { type: 'data', stream, generation: s.generation, seq: s.seq, data: { ...data, seq: s.seq } };
+      if (isEvent(data)) {
+        let ring = rings.get(stream);
+        if (!ring) { ring = new Ring(retain); rings.set(stream, ring); }
+        ring.push(delivery);
+      } else {
+        latestOf.set(stream, delivery);
+      }
       for (const consumer of listeners.get(stream) ?? []) consumer.push(delivery);
       return delivery;
     },
+    replay(stream, generation, afterSeq) {
+      const s = states.get(stream);
+      if (!s || s.generation !== generation || !Number.isSafeInteger(afterSeq) || afterSeq < 0 || afterSeq > s.seq) return { ok: false };
+      if (afterSeq === s.seq) return { ok: true, items: [] };
+      // 只看這個世代的（換世代時保留區已經清掉；這裡再擋一次，不跨世代接起來）。
+      const kept = (rings.get(stream)?.all() ?? []).filter((d) => d.generation === generation);
+      const first = kept[0];
+      // afterSeq 的下一筆要還留著。
+      if (!first || first.seq > afterSeq + 1) return { ok: false };
+      return { ok: true, items: kept.filter((d) => d.seq > afterSeq) };
+    },
+    latest: (stream) => latestOf.get(stream),
     renew,
     renewWhere: (match) => renew([...states.keys()].filter(match)),
     stream: (key) => {

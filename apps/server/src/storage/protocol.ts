@@ -1,7 +1,7 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
 import type { Bar, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache } from './market-db.ts';
-import type { CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord } from './userdata-db.ts';
+import type { ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
 export interface WriterInit {
   dir: string;
@@ -31,6 +31,16 @@ export type WriterRequest = { id: number } & (
   | { type: 'device.add'; device: DeviceRecord }
   | { type: 'device.list' }
   | { type: 'device.revoke'; deviceId: string; at: Micros }
+  | { type: 'device.revoke-all'; at: Micros }
+  | { type: 'device.touch'; deviceId: string; at: Micros }
+  | { type: 'setting.get'; key: string }
+  | { type: 'setting.set'; key: string; value: string | undefined; now: Micros }
+  | { type: 'closed.list' }
+  | { type: 'closed.mark'; day: ClosedDay }
+  | { type: 'closed.unmark'; venue: string; tradingDay: string }
+  | { type: 'push.list'; deviceId?: string | undefined }
+  | { type: 'push.save'; subscription: PushSubscriptionRecord }
+  | { type: 'push.delete'; endpoint: string }
   | { type: 'halt.load'; source: string }
   | { type: 'halt.save'; halt: HaltRecord }
   | { type: 'halt.clear'; source: string }
@@ -70,6 +80,8 @@ export interface ReadRequest {
   chunkRows: number;
   /** Int32Array(1)：主執行緒把 [0] 設成 1 就是取消，下一段之前停下。 */
   cancel: SharedArrayBuffer;
+  /** 直接編成草案 6.4 的二進位、整包用可轉移的 ArrayBuffer 送回（送給裝置的 K 線歷史），不一段一段送 Bar。 */
+  encoded?: boolean;
 }
 
 export type ReaderResponse =
@@ -77,7 +89,7 @@ export type ReaderResponse =
   /** 讀到的一段（照順序）。 */
   | { type: 'read-chunk'; id: number; bars: Bar[] }
   /** 讀完了：交易結束、連線放掉之後才送。 */
-  | { type: 'read-result'; id: number; truncated: boolean; cancelled: boolean; chunks: number }
+  | { type: 'read-result'; id: number; truncated: boolean; cancelled: boolean; chunks: number; rows: number; bytes?: ArrayBuffer | undefined }
   | { type: 'read-error'; id: number; error: ErrorInfo };
 
 /** 錯誤送回主執行緒時只帶名稱、代碼與訊息（log 模組再遮蔽一次）。 */

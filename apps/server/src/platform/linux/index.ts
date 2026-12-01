@@ -1,6 +1,13 @@
 // Linux（雲端開發與 CI）。保管處一律拒絕存真的帳密（第 4 段 4b 第 3 點）；「Linux 部署」之後才做，要明確的設定才打開。
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { connect } from 'node:net';
 import { posix } from 'node:path';
+import { createRefusingVault } from '../../vault/vault.ts';
+import { runServeStatus } from '../shared.ts';
 import type { Platform } from '../types.ts';
+
+const mode = (path: string) => statSync(path).mode & 0o777;
+const octal = (n: number) => n.toString(8).padStart(4, '0');
 
 export const linux: Platform = {
   name: 'linux',
@@ -12,4 +19,37 @@ export const linux: Platform = {
     return posix.join(home, '.local', 'share', 'istock');
   },
   pathKey: (path) => posix.normalize(path),
+
+  adminEndpoint: (dataDir) => posix.join(dataDir, 'admin', 'admin.sock'),
+  preparePrivateDir(dir) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  },
+  restrictFile(path) { chmodSync(path, 0o600); },
+  async clearStaleEndpoint(endpoint) {
+    if (!existsSync(endpoint)) return 'clear';
+    if (!lstatSync(endpoint).isSocket()) return 'busy';
+    const alive = await new Promise<boolean>((resolve) => {
+      const socket = connect(endpoint);
+      socket.once('connect', () => { socket.destroy(); resolve(true); });
+      socket.once('error', () => resolve(false));
+    });
+    if (alive) return 'busy';
+    rmSync(endpoint, { force: true });
+    return 'clear';
+  },
+  secureEndpoint(endpoint) { chmodSync(endpoint, 0o600); },
+  checkPrivate(path, kind) {
+    try {
+      const want = kind === 'dir' ? 0o700 : 0o600;
+      const got = mode(path);
+      return { ok: got === want, detail: `權限 ${octal(got)}（要 ${octal(want)}）` };
+    } catch (error) {
+      return { ok: false, detail: `讀不到（${(error as NodeJS.ErrnoException).code ?? '不明的錯誤'}）` };
+    }
+  },
+
+  queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? 'tailscale', timeoutMs),
+
+  createVault: () => createRefusingVault(),
 };

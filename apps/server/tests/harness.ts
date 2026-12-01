@@ -22,6 +22,14 @@ const running = new Map<string, (() => Promise<void>)[]>();
 /** 測試結束時關核心與儲存最多等多久：關機卡住（程式改壞了）時測試照樣失敗、寫出原因，不是一直卡著沒有訊息。 */
 const CLEANUP_LIMIT_MS = 30_000;
 
+/**
+ * 刪資料夾之前要先關掉的東西（伺服器、資料庫）。t.after 照登記的順序跑：資料夾在測試一開始就登記刪除，之後才開的
+ * （例如同一個資料夾重開的伺服器）要在這裡登記，不然 Windows 刪不掉還開著的檔（EPERM）。
+ */
+export function closeBeforeRemoving(dir: string, stop: () => Promise<void>): void {
+  running.set(dir, [...(running.get(dir) ?? []), stop]);
+}
+
 export function tempDir(t?: { after(fn: () => Promise<void>): void }): string {
   const dir = mkdtempSync(join(tmpdir(), 'istock-test-'));
   t?.after(async () => {

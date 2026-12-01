@@ -1,0 +1,304 @@
+// 第 4 段的測試共用：把整個伺服器（server.ts 的 runServer）用模擬行情、手動的時鐘與計時器跑起來，
+// 再用真的 127.0.0.1 連線送 HTTP 與 WebSocket（自己寫的最小用戶端：標頭與每一個位元組都由測試決定）。
+// 資料夾是每個測試自己的暫存資料夾。
+import { EventEmitter } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
+import type { Socket } from 'node:net';
+import type { Micros } from '@istock/sdk';
+import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
+import type { ManualClock, SimAdapter, SimAdapterConfig } from '@istock/adapter-sim';
+import { createCalendar, holidayTables } from '../src/core/calendar.ts';
+import type { ServeQuery } from '../src/net/funnel.ts';
+import type { SessionLimits } from '../src/net/session.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import type { Platform } from '../src/platform/index.ts';
+import { runServer } from '../src/server.ts';
+import type { RunningServer, ServerOptions } from '../src/server.ts';
+import { createMemoryVault } from '../src/vault/vault.ts';
+import { at, closeBeforeRemoving, manualTimers, tempDir } from './harness.ts';
+
+export { at };
+
+/** 只有 HTTPS 轉送、目標是 port 的 `tailscale serve status --json`（第 2 段記下的欄位結構，主機是假的）。 */
+export const serveJson = (port: number, extra: Record<string, unknown> = {}) => JSON.stringify({
+  TCP: { '443': { HTTPS: true } },
+  Web: { 'example-host.example.ts.net:443': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } }, // leak-ok: 自編的測試主機名稱
+  ...extra,
+});
+
+export interface TestServer extends RunningServer {
+  dir: string;
+  clock: ManualClock;
+  sim: SimAdapter;
+  signals: EventEmitter;
+  /** 時鐘往前走 ms 毫秒（每一秒推資料、跑計時器與 tick）。 */
+  advance(ms: number, stepMs?: number): Promise<void>;
+  /** 等背景的訂閱與快照的查詢做完。 */
+  settle(): Promise<void>;
+  /** 讓計時器照現在的時鐘跑一次（不走時鐘）。 */
+  fire(): void;
+  /** 配對一台裝置，回 Cookie 標頭要帶的字串。 */
+  pair(userAgent?: string): Promise<{ cookie: string; deviceId: string; setCookie: string }>;
+  host: string;
+  origin: string;
+}
+
+export interface TestServerOptions {
+  start?: Micros;
+  /** 換掉 `tailscale serve status --json`：預設是「沒裝」。 */
+  query?: (port: number) => Promise<ServeQuery> | ServeQuery;
+  /** 有一個假的真來源開著（轉接器沒宣告 simulated）。 */
+  realSource?: boolean;
+  sessionLimits?: Partial<SessionLimits>;
+  sim?: Partial<SimAdapterConfig>;
+  platform?: Partial<Platform>;
+  server?: Partial<ServerOptions>;
+  core?: ServerOptions['core'];
+  /** 資料夾（預設新開一個暫存資料夾）。 */
+  dir?: string;
+}
+
+export async function startServer(t: { after(fn: () => Promise<void>): void }, options: TestServerOptions = {}): Promise<TestServer> {
+  let running: RunningServer | undefined;
+  // 先登記關機，再開資料夾：after 照登記的順序跑，關好了才刪資料夾。
+  t.after(async () => { await running?.stop('test-end'); });
+  const dir = options.dir ?? tempDir(t);
+  const clock = createClock({ kind: 'manual', day: '2026-12-01' }) as ManualClock;
+  clock.set(options.start ?? at('09:00:00'));
+  const systemNow = () => clock.now();
+  const timers = manualTimers(systemNow);
+  const signals = new EventEmitter();
+  let sim!: SimAdapter;
+  let port = 0;
+  const base = currentPlatform();
+  const platform: Platform = {
+    ...base,
+    queryServe: async () => (options.query ? options.query(port) : { kind: 'missing' }),
+    ...(options.realSource ? { createVault: () => createMemoryVault() } : {}),
+    ...options.platform,
+  };
+  const outcome = await runServer({
+    dataDir: dir,
+    platform,
+    clock,
+    createAdapter(emit) {
+      sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: 40, subscriptionLimit: 200, ...options.sim }, clock, emit, systemNow: () => clock.now() / 1000 });
+      if (!options.realSource) return sim;
+      // 假的真來源：同一個模擬行情（連時鐘都在），只是沒宣告 simulated。伺服器只看這個宣告（R1-S7）。
+      const real = Object.create(sim) as SimAdapter;
+      Object.defineProperty(real, 'simulated', { value: undefined });
+      return real;
+    },
+    venue: 'SIM',
+    calendar: createCalendar(holidayTables({ simHolidays: [] })),
+    quota: 200,
+    port: 0,
+    identities: [],
+    vault: options.realSource ? 'platform' : 'memory',
+    signals,
+    systemNow,
+    timers,
+    autoTick: false,
+    storage: { flushEveryMs: 5 },
+    // 手動的時鐘一步就走好幾秒、不等查詢回來：查詢的逾時照測試的時鐘算會在查詢回來前就到（harness.ts 同樣的做法）。
+    core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000 }, ...options.core },
+    ...(options.sessionLimits ? { sessionLimits: options.sessionLimits } : {}),
+    ...options.server,
+  });
+  if (!outcome.ok) throw new Error(`伺服器沒有啟動（代碼 ${outcome.code}）`);
+  running = outcome.server;
+  closeBeforeRemoving(dir, () => outcome.server.stop('test-end'));
+  port = running.port;
+  // 照實際的埠再查一次（runServer 也查了，這裡確定是照最新的假回應）。
+  await running.funnel.check();
+  const host = `127.0.0.1:${port}`;
+  const fire = () => timers.fire();
+  const advance = async (ms: number, stepMs = 1000) => {
+    const end = clock.now() + ms * 1000;
+    while (clock.now() < end) {
+      clock.set(Math.min(end, clock.now() + stepMs * 1000));
+      sim.pump();
+      timers.fire();
+      await running!.core.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const server: TestServer = Object.assign(Object.create(running) as RunningServer, {
+    dir, clock, sim, signals, advance, fire, host, origin: `http://${host}`,
+    async settle() {
+      for (let i = 0; i < 5; i++) {
+        await running!.core.subscriptions.settled();
+        await running!.core.snapshots.idle();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
+    async pair(userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36') {
+      const { code } = running!.devices.createPairingCode();
+      const res = await request(port, { method: 'POST', path: '/api/pair', headers: { 'Content-Type': 'application/json', 'User-Agent': userAgent, Origin: `http://${host}` }, body: JSON.stringify({ code }) });
+      if (res.status !== 200) throw new Error(`配對失敗：${res.status}`);
+      const setCookie = String(res.headers['set-cookie']?.[0] ?? '');
+      const cookie = setCookie.split(';')[0]!;
+      return { cookie, setCookie, deviceId: (JSON.parse(res.body.toString('utf8')) as { deviceId: string }).deviceId };
+    },
+  }) as TestServer;
+  return server;
+}
+
+export interface Response {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}
+
+/** 送一個 HTTP 請求到 127.0.0.1（Host 預設是 127.0.0.1:<埠>，可以換）。 */
+export function request(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string | Buffer }): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path, headers: { Host: `127.0.0.1:${port}`, ...options.headers } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(options.body);
+  });
+}
+
+export interface WsClient {
+  /** 握手的狀態碼（101 是成功）。 */
+  status: number;
+  /** 握手回應的標頭（小寫）。 */
+  headers: Record<string, string>;
+  /** 收到的訊息（已經解成 JSON）。 */
+  messages: Record<string, unknown>[];
+  socket: Socket;
+  send(message: unknown): void;
+  /** 送一個自己組的框（測試違反協定的情況）。 */
+  sendFrame(opcode: number, payload: Buffer, options?: { fin?: boolean; mask?: boolean; declaredLength?: number }): void;
+  /** 等到有一則符合的訊息（從頭找起，含已經收到的）。 */
+  waitFor(match: (message: Record<string, unknown>) => boolean, ms?: number): Promise<Record<string, unknown>>;
+  /** 連線關掉時 resolve（伺服器送的關閉代碼；沒有關閉框就是 undefined）。 */
+  closed: Promise<number | undefined>;
+  isClosed(): boolean;
+  /** 停止讀（作業系統的緩衝區會滿：背壓）。 */
+  pause(): void;
+  resume(): void;
+  close(): void;
+}
+
+/** 連 WebSocket：自己組握手，標頭由測試決定（預設帶 127.0.0.1 的 Host 與 Origin）。預設自動回 ping。 */
+export function wsConnect(port: number, options: { path?: string; headers?: Record<string, string | undefined>; autoPong?: boolean } = {}): Promise<WsClient> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1');
+    const key = randomBytes(16).toString('base64');
+    const defaults: Record<string, string | undefined> = {
+      Host: `127.0.0.1:${port}`, Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13', Origin: `http://127.0.0.1:${port}`,
+    };
+    const merged = { ...defaults, ...options.headers };
+    const lines = [`GET ${options.path ?? '/ws'} HTTP/1.1`, ...Object.entries(merged).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${v}`)];
+    socket.write(`${lines.join('\r\n')}\r\n\r\n`);
+    let buffer = Buffer.alloc(0);
+    let handshake = true;
+    let closeCode: number | undefined;
+    let closedFlag = false;
+    let resolveClosed!: (code: number | undefined) => void;
+    const closed = new Promise<number | undefined>((r) => { resolveClosed = r; });
+    const waiters = new Set<() => void>();
+    const client: WsClient = {
+      status: 0,
+      headers: {},
+      messages: [],
+      socket,
+      send(message) { client.sendFrame(1, Buffer.from(JSON.stringify(message))); },
+      sendFrame(opcode, payload, frameOptions = {}) {
+        const fin = frameOptions.fin ?? true;
+        const mask = frameOptions.mask ?? true;
+        const length = frameOptions.declaredLength ?? payload.length;
+        const head: number[] = [(fin ? 0x80 : 0) | opcode];
+        const m = mask ? 0x80 : 0;
+        if (length < 126) head.push(m | length);
+        else if (length < 65536) head.push(m | 126, length >> 8, length & 255);
+        else { head.push(m | 127); const big = Buffer.alloc(8); big.writeBigUInt64BE(BigInt(length)); head.push(...big); }
+        const maskKey = randomBytes(4);
+        const body = Buffer.from(payload);
+        if (mask) for (let i = 0; i < body.length; i++) body[i] = body[i]! ^ maskKey[i % 4]!;
+        socket.write(Buffer.concat([Buffer.from(head), mask ? maskKey : Buffer.alloc(0), body]));
+      },
+      waitFor(match, ms = 5000) {
+        return new Promise((res, rej) => {
+          const check = () => {
+            const found = client.messages.find(match);
+            if (found) { waiters.delete(check); clearTimeout(timer); res(found); return true; }
+            return false;
+          };
+          const timer = setTimeout(() => { waiters.delete(check); rej(new Error(`等不到訊息；收到的：${JSON.stringify(client.messages.map((m) => m.type))}`)); }, ms);
+          if (!check()) waiters.add(check);
+        });
+      },
+      closed,
+      isClosed: () => closedFlag,
+      pause: () => socket.pause(),
+      resume: () => socket.resume(),
+      close() { client.sendFrame(8, Buffer.from([0x03, 0xe8])); socket.end(); },
+    };
+    const parseFrames = () => {
+      for (;;) {
+        if (buffer.length < 2) return;
+        const opcode = buffer[0]! & 0x0f;
+        let length = buffer[1]! & 0x7f;
+        let offset = 2;
+        if (length === 126) { if (buffer.length < 4) return; length = buffer.readUInt16BE(2); offset = 4; }
+        else if (length === 127) { if (buffer.length < 10) return; length = Number(buffer.readBigUInt64BE(2)); offset = 10; }
+        if (buffer.length < offset + length) return;
+        const payload = buffer.subarray(offset, offset + length);
+        buffer = buffer.subarray(offset + length);
+        if (opcode === 1) {
+          const message = JSON.parse(payload.toString('utf8')) as Record<string, unknown>;
+          client.messages.push(message);
+          // 像真的裝置一樣回 ping（不然 30 秒沒收到訊息就被斷線）。
+          if (message.type === 'ping' && options.autoPong !== false && !socket.writableEnded) client.send({ type: 'pong', t: message.t });
+          for (const w of [...waiters]) w();
+        } else if (opcode === 8) {
+          closeCode = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
+          socket.end();
+        }
+      }
+    };
+    socket.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (handshake) {
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const head = buffer.subarray(0, end).toString('latin1').split('\r\n');
+        client.status = Number(head[0]!.split(' ')[1]);
+        for (const line of head.slice(1)) {
+          const i = line.indexOf(':');
+          client.headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+        }
+        buffer = buffer.subarray(end + 4);
+        handshake = false;
+        resolve(client);
+        if (client.status !== 101) return;
+      }
+      parseFrames();
+    });
+    socket.on('error', (error) => { if (handshake) reject(error); });
+    socket.on('close', () => {
+      closedFlag = true;
+      if (handshake) { handshake = false; client.status = 0; resolve(client); }
+      resolveClosed(closeCode);
+    });
+  });
+}
+
+/** 等到條件成立（最多 ms 毫秒的真實時間）。 */
+export async function until(cond: () => boolean | Promise<boolean>, ms = 5000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await cond()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return cond();
+}

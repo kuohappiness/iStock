@@ -15,8 +15,10 @@ export function readFormat(db: DatabaseSync): number {
   const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
   if (!table) return 0;
   const row = db.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string } | undefined;
-  const format = row ? Number(row.value) : 0;
-  if (!Number.isSafeInteger(format) || format < 0) throw new Error(`格式版本看不懂：${row?.value}`);
+  if (!row) return 0;
+  // 空字串、空白、小數這類寫法都看不懂（Number('') 是 0，不能當成第 0 版去升級）：拒絕啟動。
+  const format = /^\d{1,9}$/.test(row.value) ? Number(row.value) : NaN;
+  if (!Number.isSafeInteger(format)) throw new Error('格式版本看不懂：meta 的 format 不是整數');
   return format;
 }
 

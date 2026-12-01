@@ -12,7 +12,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ## 1. 伺服器那台電腦裝 Tailscale
 
-1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝，用自己的帳號登入。只認官方網域，網路上有假冒的下載站。
+1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝在預設的位置（`Program Files` 底下），用自己的帳號登入。只認官方網域，網路上有假冒的下載站。iStock 只在預設的位置找 Tailscale，不照 PATH 找（PATH 前面可能被放了別的同名程式）；裝在別的地方的話，啟動伺服器時加 `--tailscale <tailscale.exe 的完整路徑>`。
 2. 登入後，右下角的系統匣有 Tailscale 的圖示。
 
 **做完會看到**：系統匣的 Tailscale 圖示顯示已連線；瀏覽器開 Tailscale 的管理頁面（login.tailscale.com/admin），「Machines」列出這台電腦。
@@ -89,7 +89,17 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 **做完會看到**：iPhone 右上角（或控制中心）有 VPN 的標示；Tailscale App 的清單裡看得到伺服器那台電腦，點進去有它的完整網址（`名稱.私人網路的網域`）。
 
-## 8. 確認
+## 8. 伺服器那台電腦的 `tailscale serve` 只轉給 iStock
+
+**為什麼**：瀏覽器的 cookie 只看主機、不看埠。同一台電腦經 `tailscale serve` 的其他埠或其他路徑開的服務，也收得到裝置的鑰匙，也能替這台電腦設 cookie。
+
+1. 伺服器那台電腦除了 iStock，不用 `tailscale serve` 開別的服務（其他埠、其他路徑都不要）。第 2 段的探針用的 8443 埠，用完照說明拿掉。
+2. 不用 `tailscale cert` 拿這台電腦的憑證給別的程式用。
+3. iStock 每 30 秒查一次 `tailscale serve status --json`（輸出不寫進 log）：查到別的轉送、Funnel 或 TCP 轉送時，配對與資料一律停掉，等拿掉之後下一次查詢自動恢復。
+
+**做完會看到**：`pnpm istock-admin status` 的「轉送」一行是「有 HTTPS 轉送、沒有 Funnel」；有別的轉送時寫「這台電腦用 tailscale serve 開了別的服務」。
+
+## 9. 確認
 
 - 你自己在伺服器那台電腦跑 `tailscale serve status`：還沒有任何轉送（第 2 段的探針會用 `tools/probes/device/serve.mjs` 加一個 8443 埠的，用完拿掉）。
 - iPhone 關掉 Wi-Fi、只用行動網路時，Tailscale 照樣是連著的。

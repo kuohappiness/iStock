@@ -1,0 +1,339 @@
+// 一台裝置的一條 WebSocket：第 0 版的協定（docs/tasks/skeleton.md 4a 第 4 點；💡 JSON，D-004 第 7 點）。
+//
+// 伺服器→裝置：
+//   {type:'hello', protocol, tradingDay, now}                  連上時第一則；now 是行情時鐘（裝置用它算資料多舊）
+//   {type:'subscribed', streams:[{stream, generation, seq}]}    新訂的資料流目前的世代與流水號（在那個世代的第一筆資料之前）
+//   {type:'data', stream, generation, data}                    標準資料（data.seq 是流水號）
+//   {type:'reset', stream, generation, seq}                     補不回來了：裝置清掉這條、從 seq 之後接（逐筆面板標一個缺口）。
+//                                                               換世代時 seq 是 0；resume 補不回來（超出保留範圍、世代不同、要補的加起來超過上限的一半）時是目前的流水號
+//   {type:'snapshot.version', version}、{type:'mode', instrument, mode}、{type:'market.state', state}
+//   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
+//   {type:'ping', t}、{type:'pong', t}、{type:'error', code, message}
+// 裝置→伺服器：
+//   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
+//   {type:'unsubscribe', purpose, instruments}
+//   {type:'resume', purpose, instruments, streams:[{stream, generation, seq}]}
+//       重連後用：和 subscribe 一樣，另外帶每條逐筆資料流最後收到的流水號。世代相同、還在保留範圍內的從下一筆補，否則送 reset。
+//       resume 和訂閱是同一則訊息：分成兩則的話，兩則之間到的新成交會排在補的前面。
+//       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
+//       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
+//   {type:'watchlist.command', opId, command}、{type:'ping', t}、{type:'pong', t}
+//
+// 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
+// 「先送的」另外排一個佇列（subscribed、狀態最新的一筆、補的那一段），一律比匯流排的佇列先送；匯流排的佇列在訂下去之後才收新資料。
+//
+// 送不出去：只有作業系統的緩衝區沒滿、而且這邊的緩衝區少於 💡 64 KB 時才拿下一批。逐筆的佇列超過 💡 10,000 筆、或還沒送出的位元組
+// 超過 💡 4 MB 就斷線（裝置重連後用 resume 補）。「狀態」由匯流排的佇列只留最新一筆。
+// 💡 每 15 秒送一次 ping；30 秒沒收到裝置的任何訊息就斷線。
+import type { InstrumentId, Micros, TradingDay } from '@istock/model';
+import type { Bus, Delivery, QueueItem } from '../core/bus.ts';
+import type { Logger } from '../core/log.ts';
+import type { Timers } from '../core/scheduler.ts';
+import { realTimers } from '../core/scheduler.ts';
+import type { Purpose } from '../core/subscriptions.ts';
+import type { WatchlistService } from '../core/watchlist.ts';
+import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
+import { isValidInstrument } from '../storage/userdata-db.ts';
+import { CLOSE } from './websocket.ts';
+import type { WebSocketConnection } from './websocket.ts';
+
+export const PROTOCOL_VERSION = 0;
+
+export interface SessionLimits {
+  /** 💡 佇列裡最多幾筆逐筆成交。 */
+  maxEvents: number;
+  /** 💡 還沒送出的位元組上限（「先送的」佇列加上這邊的緩衝區）。 */
+  maxBytes: number;
+  /** 💡 這邊的緩衝區少於這個才拿下一批。 */
+  highWaterBytes: number;
+  /** 💡 一則訊息最多幾檔。 */
+  maxInstruments: number;
+  /** 💡 ping 的間隔與多久沒收到訊息就斷線（毫秒）。 */
+  pingMs: number;
+  silenceMs: number;
+}
+
+export const DEFAULT_SESSION_LIMITS: SessionLimits = {
+  maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, pingMs: 15_000, silenceMs: 30_000,
+};
+
+/** 會話要用到的核心的部分。 */
+export interface SessionCore {
+  readonly bus: Bus;
+  readonly watchlist: Pick<WatchlistService, 'apply'>;
+  readonly tradingDay: TradingDay | undefined;
+  setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
+  removeDevice(device: string): void;
+  streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
+  instrument(id: InstrumentId): unknown;
+}
+
+export interface SessionOptions {
+  /** 這條連線在核心裡的名字（需求照連線分）。 */
+  id: string;
+  deviceId: string;
+  ws: WebSocketConnection;
+  core: SessionCore;
+  marketNow: () => Micros;
+  /** 系統時鐘（毫秒）：ping 用。 */
+  now?: () => number;
+  timers?: Timers;
+  limits?: Partial<SessionLimits>;
+  log?: Logger | undefined;
+  onClose?: () => void;
+}
+
+export interface DeviceSession {
+  readonly id: string;
+  readonly deviceId: string;
+  /** 匯流排的佇列有幾筆、幾筆逐筆成交，「先送的」佇列有幾個位元組（測試與狀態用）。 */
+  stats(): { queued: number; events: number; frontBytes: number; streams: number; held: boolean };
+  /** 只開模擬行情時的控制：停住或恢復送出（測試的背壓）。 */
+  hold(on: boolean): void;
+  /** 推一則控制訊息（例如自選股變了）。 */
+  sendControl(message: Record<string, unknown>): void;
+  close(code?: number): void;
+}
+
+const PURPOSES = new Set(['viewing', 'recent', 'preload', 'watchlist']);
+const isEventStream = (stream: string) => stream.startsWith('trade|');
+
+export function createSession(options: SessionOptions): DeviceSession {
+  const { ws, core, log } = options;
+  const limits = { ...DEFAULT_SESSION_LIMITS, ...options.limits };
+  const timers = options.timers ?? realTimers;
+  const now = options.now ?? Date.now;
+  let closed = false;
+  let held = false;
+  let lastHeard = now();
+  /** 「先送的」佇列：每一則記下屬於哪條資料流（退訂時一起丟掉）。 */
+  const front: { text: string; bytes: number; stream?: string }[] = [];
+  let frontBytes = 0;
+  /** 每種用途要的那幾檔。 */
+  const wants = new Map<string, Set<InstrumentId>>();
+  const consumer = core.bus.attach({
+    maxEvents: limits.maxEvents,
+    onReadable: () => pump(),
+    onOverflow: () => {
+      log?.warn('session.overflow', { session: options.id });
+      close(CLOSE.tryAgain);
+    },
+  });
+
+  const serialize = (item: QueueItem): string => {
+    if (item.type === 'data') return JSON.stringify({ type: 'data', stream: item.stream, generation: item.generation, data: item.data });
+    if (item.type === 'reset') return JSON.stringify({ type: 'reset', stream: item.stream, generation: item.generation, seq: 0 });
+    const type = item.key.split('|')[0];
+    return JSON.stringify({ ...(item.message as Record<string, unknown>), type });
+  };
+
+  const pushFront = (text: string, stream?: string) => {
+    const bytes = Buffer.byteLength(text);
+    front.push({ text, bytes, ...(stream ? { stream } : {}) });
+    frontBytes += bytes;
+  };
+  /** 退掉的資料流在「先送的」佇列裡還沒送的丟掉：之後再訂、再補時不會重複。一次退好幾條也只掃一遍（R2-N1）。 */
+  const dropFront = (streams: ReadonlySet<string>) => {
+    if (streams.size === 0) return;
+    let kept = 0;
+    for (const item of front) {
+      if (item.stream !== undefined && streams.has(item.stream)) frontBytes -= item.bytes;
+      else front[kept++] = item;
+    }
+    front.length = kept;
+  };
+
+  const tooMuch = () => frontBytes + ws.bufferedBytes > limits.maxBytes;
+
+  function pump() {
+    if (closed || !ws.open) return;
+    // 停住（測試的背壓）時照樣看上限：「先送的」佇列一直長大也要斷線。
+    if (tooMuch()) { log?.warn('session.overflow', { session: options.id, bytes: true }); close(CLOSE.tryAgain); return; }
+    if (held) return;
+    while (!closed && ws.open && !ws.needsDrain && ws.bufferedBytes < limits.highWaterBytes) {
+      if (front.length) {
+        const entry = front.shift()!;
+        frontBytes -= entry.bytes;
+        ws.send(entry.text);
+        continue;
+      }
+      const items = consumer.take(64);
+      if (!items.length) break;
+      for (const item of items) ws.send(serialize(item));
+    }
+  }
+
+  ws.onDrain(() => pump());
+
+  const send = (message: Record<string, unknown>) => {
+    pushFront(JSON.stringify(message));
+    pump();
+  };
+  const error = (code: string, message: string) => send({ type: 'error', code, message });
+
+  /** 現在要收的資料流。 */
+  const wantedStreams = () => {
+    const out = new Set<string>();
+    for (const [purpose, set] of wants) for (const instrument of set) for (const stream of core.streamsFor(purpose as Purpose, instrument)) out.add(stream);
+    return out;
+  };
+
+  const applyDemand = (purpose: string) => {
+    if (purpose === 'watchlist') return;
+    core.setDemand(options.id, purpose as Purpose, [...(wants.get(purpose) ?? [])]);
+  };
+
+  /** 已經訂下去的資料流。 */
+  const subscribedStreams = new Set<string>();
+  const streamsOf = () => [...subscribedStreams];
+
+  /** 訂新的資料流（resume 帶的那幾條照流水號補）。 */
+  const syncStreams = (resumeFrom: Map<string, { generation: string; seq: number }>) => {
+    const wanted = wantedStreams();
+    for (const stream of [...wanted].sort()) {
+      if (consumer.subscribed(stream)) continue;
+      const from = resumeFrom.get(stream);
+      const state = consumer.subscribe(stream);
+      if (isEventStream(stream) && from) {
+        const replay = core.bus.replay(stream, from.generation, from.seq);
+        if (replay.ok) {
+          // 補的那一段放得下才補：加起來超過預算（上限的一半）的那幾條改送 reset，不然一筆都沒送就超過上限、
+          // 斷線，裝置帶同樣的 resume 重連又一樣（第 4 段第一輪審查 R1-M2）。
+          const texts = replay.items.map((delivery) => serialize(delivery));
+          const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+          if (frontBytes + bytes <= limits.maxBytes / 2) {
+            for (const text of texts) pushFront(text, stream);
+            continue;
+          }
+        }
+        pushFront(JSON.stringify({ type: 'reset', stream, generation: state.generation, seq: state.seq }), stream);
+        continue;
+      }
+      pushFront(JSON.stringify({ type: 'subscribed', streams: [{ stream, generation: state.generation, seq: state.seq }] }), stream);
+      if (!isEventStream(stream)) {
+        const latest: Delivery | undefined = core.bus.latest(stream);
+        if (latest && latest.generation === state.generation) pushFront(serialize(latest), stream);
+      }
+    }
+    // 不再要的資料流：退掉（兩個佇列裡那幾條還沒送的一起丟掉）。
+    const dropped = new Set<string>();
+    for (const stream of streamsOf()) if (!wanted.has(stream)) { consumer.unsubscribe(stream); dropped.add(stream); subscribedStreams.delete(stream); }
+    dropFront(dropped);
+    for (const stream of wanted) subscribedStreams.add(stream);
+  };
+  const readInstruments = (value: unknown): InstrumentId[] | undefined => {
+    if (!Array.isArray(value) || value.length > limits.maxInstruments) return undefined;
+    if (!value.every((id) => isValidInstrument(id))) return undefined;
+    return [...new Set(value as InstrumentId[])].filter((id) => core.instrument(id) !== undefined);
+  };
+
+  const onSubscribe = (message: Record<string, unknown>, add: boolean) => {
+    const purpose = message.purpose;
+    const instruments = readInstruments(message.instruments);
+    if (typeof purpose !== 'string' || !PURPOSES.has(purpose) || !instruments) { error('badMessage', 'subscribe 的格式不對'); return; }
+    const resumeFrom = new Map<string, { generation: string; seq: number }>();
+    if (message.type === 'resume') {
+      if (!Array.isArray(message.streams) || message.streams.length > limits.maxInstruments * 4) { error('badMessage', 'resume 的格式不對'); return; }
+      for (const entry of message.streams as unknown[]) {
+        const e = entry as { stream?: unknown; generation?: unknown; seq?: unknown };
+        if (typeof e?.stream === 'string' && typeof e.generation === 'string' && Number.isSafeInteger(e.seq)) resumeFrom.set(e.stream, { generation: e.generation, seq: e.seq as number });
+      }
+    }
+    let set = wants.get(purpose);
+    if (!set) { set = new Set(); wants.set(purpose, set); }
+    // 超過上限就整則拒絕、原本訂著的不動（先算加了之後的大小，不先改再退：R1-S3）。
+    if (add && new Set([...set, ...instruments]).size > limits.maxInstruments) {
+      error('tooMany', `一種用途最多 ${limits.maxInstruments} 檔`);
+      return;
+    }
+    for (const id of instruments) {
+      if (add) set.add(id);
+      else set.delete(id);
+    }
+    applyDemand(purpose);
+    syncStreams(resumeFrom);
+    pump();
+  };
+
+  const onWatchlist = async (message: Record<string, unknown>) => {
+    const opId = message.opId;
+    let result: CommandResult;
+    try {
+      result = await core.watchlist.apply({ opId: opId as string, deviceId: options.deviceId, command: message.command as never });
+    } catch (e) {
+      log?.error('session.watchlist-failed', e);
+      if (!closed) error('internal', '自選股的指令沒做成，請重試');
+      return;
+    }
+    if (!closed) send({ type: 'watchlist.result', opId: typeof opId === 'string' ? opId : null, result });
+  };
+
+  ws.onMessage((text) => {
+    lastHeard = now();
+    let message: unknown;
+    try { message = JSON.parse(text); } catch { message = undefined; }
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+      error('badMessage', '看不懂的訊息');
+      close(CLOSE.policy);
+      return;
+    }
+    const m = message as Record<string, unknown>;
+    switch (m.type) {
+      case 'subscribe':
+      case 'resume': onSubscribe(m, true); return;
+      case 'unsubscribe': onSubscribe(m, false); return;
+      case 'watchlist.command': void onWatchlist(m); return;
+      case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null }); return;
+      case 'pong': return;
+      default: error('badMessage', '不認得的訊息類型');
+    }
+  });
+
+  let pingTimer: unknown;
+  const ping = () => {
+    if (closed) return;
+    if (now() - lastHeard >= limits.silenceMs) {
+      log?.info('session.silent', { session: options.id });
+      close(CLOSE.goingAway);
+      return;
+    }
+    send({ type: 'ping', t: now() });
+    pingTimer = timers.setTimeout(ping, limits.pingMs);
+  };
+  pingTimer = timers.setTimeout(ping, limits.pingMs);
+
+  function close(code: number = CLOSE.normal) {
+    if (closed) return;
+    ws.close(code);
+    finish();
+  }
+
+  function finish() {
+    if (closed) return;
+    closed = true;
+    timers.clearTimeout(pingTimer);
+    consumer.detach();
+    core.removeDevice(options.id);
+    front.length = 0;
+    frontBytes = 0;
+    options.onClose?.();
+  }
+
+  ws.onClose(() => finish());
+
+  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow() });
+
+  return {
+    id: options.id,
+    deviceId: options.deviceId,
+    stats: () => ({ queued: consumer.size, events: consumer.events, frontBytes, streams: subscribedStreams.size, held }),
+    hold(on) {
+      held = on;
+      if (!on) pump();
+    },
+    sendControl: (message) => send(message),
+    close,
+  };
+}
+
+export type { WatchlistChange };

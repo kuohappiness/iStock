@@ -53,6 +53,11 @@ export interface SourceUsage {
  */
 export interface Adapter {
   readonly source: string;
+  /**
+   * 模擬的資料（不是真的行情）才寫 true。沒寫的一律當成真的來源：伺服器據此決定沒有 Tailscale 時要不要停、
+   * 准不准只放在記憶體的保管處、准不准模擬行情的控制指令。
+   */
+  readonly simulated?: true;
   /** 只開模擬行情時，伺服器用轉接器自己的時鐘；真的來源沒有這個欄位（伺服器用 live）。 */
   readonly clock?: MarketClock;
   start(): void;

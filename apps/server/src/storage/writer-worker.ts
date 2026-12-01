@@ -82,6 +82,16 @@ function handle(message: WriterRequest): unknown {
     case 'device.add': userdata.addDevice(message.device); return undefined;
     case 'device.list': return userdata.listDevices();
     case 'device.revoke': return userdata.revokeDevice(message.deviceId, message.at);
+    case 'device.revoke-all': return userdata.revokeAllDevices(message.at);
+    case 'device.touch': userdata.touchDevice(message.deviceId, message.at); return undefined;
+    case 'setting.get': return userdata.getSetting(message.key);
+    case 'setting.set': userdata.setSetting(message.key, message.value, message.now); return undefined;
+    case 'closed.list': return userdata.closedDays();
+    case 'closed.mark': userdata.markClosed(message.day); return undefined;
+    case 'closed.unmark': return userdata.unmarkClosed(message.venue, message.tradingDay);
+    case 'push.list': return userdata.pushSubscriptions(message.deviceId);
+    case 'push.save': return userdata.savePushSubscription(message.subscription);
+    case 'push.delete': return userdata.deletePushSubscription(message.endpoint);
     case 'halt.load': return userdata.loadHalt(message.source);
     case 'halt.save': userdata.saveHalt(message.halt); return undefined;
     case 'halt.clear': userdata.clearHalt(message.source); return undefined;

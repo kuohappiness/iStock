@@ -1,0 +1,149 @@
+// 第 4 段 4-10：K 線歷史與快照的二進位（草案 6.4）解回來和資料庫、記憶體裡的一樣；請求中途取消，伺服器停止送出、
+// 背景執行緒的讀取停下（log 記一筆取消）；撤銷之後拿不到。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { join } from 'node:path';
+import { decodeBars, decodeSnapshots } from '@istock/model';
+import type { Bar } from '@istock/model';
+import type { BarRow } from '../src/storage/market-db.ts';
+import { at, request, startServer, until } from './server-harness.ts';
+
+const ID = 'SIM:A001';
+const minuteBar = (i: number): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source: 'core', ts: at('09:00:00') + i * 60_000_000 + 59_000_000, interval: '1m',
+  start: at('09:00:00') + i * 60_000_000, tradingDay: '2026-12-01', open: 100 + i, high: 110 + i, low: 90 + i, close: 105 + i, volume: 1000 + i, turnover: 100_000 + i, final: true,
+});
+const rows = (n: number): BarRow[] => Array.from({ length: n }, (_, i) => ({ table: 'bar', bar: minuteBar(i) }));
+const plain = (bars: readonly Bar[]) => bars.map(({ recvTs: _r, seq: _s, ...rest }) => rest);
+
+test('4-10 K 線歷史的二進位解回來和資料庫一樣；超過上限時標出來；參數不對是 400', async (t) => {
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: 200 } } });
+  const { cookie } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  const query = { instrument: ID, interval: '1m' as const, from: at('09:10:00'), to: at('10:00:00') };
+  const res = await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m&from=${query.from}&to=${query.to}`, headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['content-type'], 'application/octet-stream');
+  assert.equal(res.headers['x-istock-truncated'], '0');
+  const fromDb = await s.storage.readBars(query);
+  assert.ok(fromDb.bars.length > 40);
+  assert.deepEqual(plain(decodeBars(new Uint8Array(res.body))), plain(fromDb.bars));
+  const all = await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Cookie: cookie } });
+  assert.equal(all.headers['x-istock-truncated'], '1');
+  assert.equal(decodeBars(new Uint8Array(all.body)).length, 200);
+  for (const q of ['', `instrument=${ID}&interval=5m`, 'instrument=bad%20id&interval=1m', `instrument=${ID}&from=10&to=1`, `instrument=${ID}&from=abc`]) {
+    assert.equal((await request(s.port, { path: `/api/bars?${q}`, headers: { Cookie: cookie } })).status, 400, q);
+  }
+});
+
+test('4-10 快照（整個市場、單一檔）的二進位解回來和伺服器記憶體裡的一樣；沒有這一檔是 404', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  await s.settle();
+  await s.advance(5_000);
+  const inMemory = s.core.snapshots.all();
+  assert.ok(inMemory.length > 0);
+  const res = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(decodeSnapshots(new Uint8Array(res.body)), inMemory);
+  const one = inMemory[3]!;
+  const single = await request(s.port, { path: `/api/snapshot/${encodeURIComponent(one.instrument)}`, headers: { Cookie: cookie } });
+  assert.deepEqual(decodeSnapshots(new Uint8Array(single.body)), [one]);
+  assert.equal((await request(s.port, { path: '/api/snapshot/SIM:ZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('4-10 請求中途取消：伺服器停止送出、背景執行緒的讀取停下，log 記一筆取消；撤銷之後拿不到', async (t) => {
+  const gate = new SharedArrayBuffer(8);
+  const view = new Int32Array(gate);
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readChunkRows: 50, readerGate: gate } } });
+  const { cookie, deviceId } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  // 送出請求；讀取停在第一段之後（關卡），用戶端放棄。
+  const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } });
+  let gotResponse = false;
+  req.on('response', () => { gotResponse = true; });
+  req.on('error', () => undefined);
+  req.end();
+  assert.ok(await until(() => Atomics.load(view, 1) === 1), '讀取停在關卡');
+  req.destroy();
+  await new Promise((r) => setTimeout(r, 50));
+  Atomics.store(view, 0, 1);
+  Atomics.notify(view, 0);
+  assert.ok(await until(() => s.storage.readerConnections === 0), '讀取停下、連線放掉');
+  assert.equal(gotResponse, false, '沒有送出回應');
+  const logs = () => readdirSync(join(s.dir, 'logs')).map((f) => readFileSync(join(s.dir, 'logs', f), 'utf8')).join('');
+  assert.ok(await until(async () => { await s.log.flush(); return logs().includes('"http.bars-cancelled"'); }), 'log 記一筆取消');
+  // 撤銷之後拿不到。
+  await s.devices.revoke(deviceId);
+  assert.equal((await request(s.port, { path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Cookie: cookie } })).status, 401);
+  assert.equal((await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 401);
+});
+
+test('單一檔的快照：壞掉的百分比編碼是 400、不認得的代碼是 404（R1-N1）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  for (const path of ['/api/snapshot/%zz', '/api/snapshot/%E0%A4%A']) assert.equal((await request(s.port, { path, headers: { Cookie: cookie } })).status, 400, path);
+  assert.equal((await request(s.port, { path: '/api/snapshot/SIM%3AZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（R1-M3）', async (t) => {
+  // 一份夠大的 K 線歷史：裝置收到第一段就停下不讀，這時切斷。要比本機連線兩端的緩衝區加起來大很多。
+  // 伺服器一次整份交出去的時候，Windows 上切斷之前整份就到了（CI 抓到的）；所以主體改成分段送（`http.ts` 的 sendBody）。
+  // 43 MB 是為了看得到「還在伺服器手上的不送」這個機制，不是真實的大小：預設上限的一份（約 3.6 MB）切斷之前多半已經整份交給作業系統。
+  const ROWS = 600_000; // 約 43 MB
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: ROWS } } });
+  for (let k = 0; k < ROWS; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }
+  /** 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。 */
+  const download = (cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+      let received = 0;
+      res.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        if (received === chunk.length) { res.pause(); void onFirst().then(() => res.resume()); }
+      });
+      res.on('close', () => resolve({ complete: res.complete, received }));
+      res.on('error', () => undefined);
+    });
+    req.on('error', () => undefined);
+    req.end();
+  });
+  const whole = await download((await s.pair()).cookie, async () => undefined);
+  assert.ok(whole.complete && whole.received > 40_000_000, `整份 ${whole.received} 位元組`);
+  for (const cut of ['revoke', 'funnel'] as const) {
+    const { cookie, deviceId } = await s.pair();
+    const result = await download(cookie, async () => {
+      if (cut === 'revoke') await s.devices.revoke(deviceId);
+      else s.http.cutAll();
+    });
+    assert.equal(result.complete, false, `${cut}：回應沒有送完`);
+    assert.ok(result.received < whole.received, `${cut}：收到 ${result.received} / ${whole.received}`);
+  }
+});
+
+test('4-10 讀取還停在關卡時撤銷那台：回應不送、讀取停下', async (t) => {
+  const gate = new SharedArrayBuffer(8);
+  const view = new Int32Array(gate);
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readChunkRows: 50, readerGate: gate } } });
+  const { cookie, deviceId } = await s.pair();
+  s.storage.enqueueBars(rows(270));
+  await s.storage.flush();
+  const outcome = new Promise<string>((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+      res.on('data', () => undefined);
+      res.on('end', () => resolve(`回應 ${res.statusCode}`));
+      res.on('error', () => resolve('中止'));
+    });
+    req.on('error', () => resolve('中止'));
+    req.end();
+  });
+  assert.ok(await until(() => Atomics.load(view, 1) === 1));
+  await s.devices.revoke(deviceId);
+  Atomics.store(view, 0, 1);
+  Atomics.notify(view, 0);
+  assert.equal(await outcome, '中止');
+  assert.ok(await until(() => s.storage.readerConnections === 0));
+});

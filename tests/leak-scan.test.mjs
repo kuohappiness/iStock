@@ -3,6 +3,7 @@
 // 這個檔本身也會被提交前的檢查掃到：像金鑰、身分證字號、email、路徑的字串一律在執行時才組出來（j(...)），不寫成字面。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +136,190 @@ describe('規則：放行', () => {
     ['英文轉成的 base64（熵不夠）', 'Q2xhdWRlIGlzIGFuIEFJIGFzc2lzdGFudCBtYWRlIGJ5IEFudGhyb3BpYzEy'],
   ];
   for (const [name, text] of cases) test(name, () => assert.deepEqual(rules(text), []));
+});
+
+/** 「指定式金鑰與高熵字串的漏擋」那一列（backlog 技術債；骨架第 4 段 4c、4-16）的例子：以前漏掉，現在都要擋下。 */
+describe('規則：以前漏掉的金鑰（4c）', () => {
+  const blocked = [
+    ['值有 $', j('password = "Pa$$', 'w0rd!x9"')],
+    ['值有 % 與 *', j('apiKey: "ab%cd*', 'ef12gh"')],
+    ['值有括號', j('secret = "(ab12)', '[cd34]{ef}"')],
+    ['值有 <', j('token: "ab<cd', '12efgh"')],
+    ['值有空白', j('API_SECRET = "abc 123 ', 'def 456"')],
+    ['值有逗號', j('accessToken = "abc,123', ',def,456"')],
+    ['值有分號', j("client_secret: 'abc;123", ";def;456'")],
+    ['.env 的值有 $ 與括號（沒有引號）', j('DB_PASSWORD=Pa$$', 'w0rd(1)')],
+    ['.env 加 export', j('export SECRET_KEY=ab*cd', '%12[x]')],
+    ['名稱後面接數字', j('API_KEY_2="abcd', '1234efgh"')],
+    ['名稱後面接環境', j('SECRET_KEY_PROD=abcd', '1234efgh')],
+    ['token_value', j('token_value: "abcd', '1234efgh"')],
+    ['DB_PASS', j('DB_PASS=hunter2', 'hunter2')],
+    ['passphrase', j('passphrase = "correct horse ', 'battery staple"')],
+    ['網址裡的 ?token=', j('https://api.example.com/v1/quote?token=abcd', '1234efgh')],
+    ['網址裡的 &api_key=', j('fetch("https://api.example.com/x?a=1&api_key=abcd', '1234efgh")')],
+    ['網址裡的 &sig=', j('https://cdn.example.com/f?exp=1&sig=Zx9Qw7', 'Er5Ty3Ab')],
+  ];
+  for (const [name, text] of blocked) test(name, () => assert.ok(rules(text).includes('assigned-secret'), JSON.stringify(rules(text))));
+
+  const allowed = [
+    ['範本的佔位', j('API_KEY = "<', 'your key>"')],
+    ['代入的寫法', j('const secret = `Bearer ${', 'token}`')],
+    ['GitHub Actions', j('token: "${{ secrets.', 'GITHUB_TOKEN }}"')],
+    ['環境變數的引用', j('API_KEY=$', 'OTHER_API_KEY')],
+    ['Windows 的環境變數', j('password = "%', 'DB_PASSWORD%"')],
+    ['程式把字串拆開接起來', j(`token = "', 'ab12', 'cd34`, '"')],
+    ['Markdown 的程式碼裡只有名稱', j('網址裡的 `token=`、配對碼與裝置的鑰匙。（說明）')],
+    ['網址裡的佔位', j('https://api.example.com/x?token=<', 'token>')],
+    ['網址裡不是金鑰的參數', j('https://example.com/search?q=abcd', '1234efgh&page=2')],
+    ['名稱的最後一段不是金鑰也不是修飾', j('key_name: "watchlist-sort-order', '-2026"')],
+    ['程式的呼叫（.env 以外沒有引號）', j('apiKey = keys[', '0]')],
+    ['測試的程式碼字串', j("const PASS = \"import { test } from 'node:test';\\n", '";')],
+  ];
+  for (const [name, text] of allowed) test(`放行：${name}`, () => assert.deepEqual(rules(text), []));
+
+  // 第 4 段第一輪審查 R1-S6：yaml、ini、docker-compose 沒有引號的值，含特殊字元時也要擋（以前看到這些字就當成程式）。
+  // 13 種字 × 3 種寫法一起驗；同時，像程式的寫法（屬性、呼叫、索引、型別、正規表示式）照樣放行。
+  test('沒引號的值含特殊字元：yaml、ini、compose 的寫法都擋（R1-S6）', () => {
+    const forms = [(v) => j('api_key: ', v), (v) => j('secret_key = ', v), (v) => j('      - DB_PASSWORD=', v)];
+    const missed = [];
+    for (const char of ['$', '%', '*', '(', ')', '[', ']', '{', '}', '<', '>', '.', '&']) {
+      const value = j('Zq8Lm2', char, 'Xv7Tn4Rb9Kc3');
+      for (const [i, form] of forms.entries()) for (const path of ['config/x.yaml', 'docker-compose.yml', 'settings.ini']) {
+        if (!rules(form(value), { path }).includes('assigned-secret')) missed.push(`${i}:${char}:${path}`);
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+  const codeLike = [
+    ['屬性', j('secret_key = settings.', 'SECRET_KEY')],
+    ['可選的屬性與呼叫', j('const token = opts?.', 'auth?.token')],
+    ['環境變數', j('api_key = os.environ[', '"API_KEY"]')],
+    ['非 null 斷言', j('secrets: vault!.', 'names().length,')],
+    ['型別', j('token: Promise<', 'string>;')],
+    ['正規表示式', j('const TOKEN = /[A-Za-z0-9]', '{40,}/g;')],
+    ['yaml 的參照', j('password: *default', '_password')],
+    ['展開', j('apiKey: ...', 'defaults')],
+    ['名稱帶一段數字', j('token = oauth2Client.', 'credentials.token')],
+  ];
+  for (const [name, text] of codeLike) test(`放行（像程式）：${name}`, () => assert.deepEqual(rules(text), []));
+
+  // 第二輪審查 R2-S1：上面那一個固定的值剛好擋得下；換成亂數的前後半（固定的種子），設定檔裡一個都不能漏。
+  test('設定檔裡沒引號的值：15 種字插在亂數英數字的開頭、中間或結尾（位置 0～16），一律擋（R2-S1、R3-S2）', () => {
+    const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+    const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
+    const forms = [(v) => j('api_key: ', v), (v) => j('secret_key = ', v), (v) => j('      - DB_PASSWORD=', v)];
+    const paths = ['config/x.yaml', 'docker-compose.yml', 'settings.ini', 'app.properties', 'Dockerfile', '.env.production'];
+    const missed = [];
+    for (const char of ['$', '%', '*', '(', ')', '[', ']', '{', '}', '<', '>', '.', '&', '!', '/']) {
+      for (let n = 0; n < 60; n++) {
+        const bytes = createHash('sha512').update(`r2s1-${char}-${n}`).digest();
+        let value = '';
+        for (let k = 0; k < 16; k++) value += alphabet[bytes[k] % alphabet.length];
+        const at = bytes[20] % 17;
+        value = value.slice(0, at) + char + value.slice(at);
+        const form = forms[n % forms.length];
+        const path = paths[n % paths.length];
+        if (!rules(form(value), { path }).includes('assigned-secret')) missed.push(`${path} ${char}`);
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+
+  // 第二輪審查 R2-M1：程式、Markdown、commit 訊息與 PR 文字裡（還在用「像不像程式」判斷的地方），這幾種值也要擋。
+  const notCode = [
+    ['全英文字結尾一個 !', j('SuperSecret', 'Password!')],
+    ['名稱後面直接接中文字', j('Hunter', '密碼', '12345678')],
+    ['只有一個 / 開頭', j('/x8Lm2Xv7', 'Tn4Rb9Kc3Zq+a=')],
+    ['& 開頭', j('&Hunter2', 'Hunter2')],
+    ['名稱接 ) 再接英數字', j('abcDe)', 'Xv7Tn4Rb9Kc3')],
+    ['( 裡面不像程式', j('Summer(', 'Xv7-Tn4Rb9Kc3')],
+    ['. 後面不像名稱', j('Summer.', 'Xv7Tn4Rb9Kc3')],
+  ];
+  for (const [name, value] of notCode) {
+    test(`程式與文字裡沒引號的值：${name}，擋（R2-M1、R2-S1）`, () => {
+      for (const path of ['src/x.ts', 'docs/x.md', undefined]) {
+        for (const text of [j('db_password: ', value), j('secret_key = ', value)]) {
+          assert.ok(rules(text, { path }).includes('assigned-secret'), `${path} ${text}`);
+        }
+      }
+    });
+  }
+
+  // 第三輪審查 R3-M1：「英文字＋一段數字」的值後面接收尾的標點、開頭接 ! 或 ( 的全英文字，在程式、Markdown、訊息裡也擋。
+  // 句尾的 .（Taipei2024.）還漏：已經推上去的測試把字串切在 . 後面，擋了會讓歷史檢查失敗（記在 backlog）。
+  test('程式與文字裡：名稱樣子的值後面接收尾的標點、開頭接 ! 或 (，擋（R3-M1）', () => {
+    const missed = [];
+    const values = [j('Taipei', '2024'), j('abcdefgh', '12345678'), j('Stock', 'Monkey77')];
+    const shapes = [...[')', ']', '}', '）', '。', '、', '」', ':', '：'].flatMap((tail) => values.map((v) => v + tail)), j('!Welcome', 'TaipeiCity'), j('(Welcome', 'TaipeiCity'), j('!!Welcome', 'TaipeiCity')];
+    for (const value of shapes) {
+      for (const path of ['src/x.ts', 'docs/x.md', undefined]) {
+        for (const text of [j('db_password: ', value), j('(token: ', value)]) {
+          if (!rules(text, { path }).includes('assigned-secret')) missed.push(`${path} ${text}`);
+        }
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+
+  // 第三輪審查 R3-S1：只有設定檔才一律當成值；程式與文件不算。
+  test('哪些檔算設定檔（R3-S1）', () => {
+    const value = j('api_key: Summer.', 'Winter24x');
+    for (const path of ['config/x.yaml', 'compose.yaml', 'docker-compose.override.yml', 'Dockerfile', 'Dockerfile.dev', 'api.Dockerfile', '.ENV.LOCAL', 'prod.env', '.npmrc', 'x.yaml.j2', 'config\\.npmrc', 'app.properties', 'x.toml']) {
+      assert.ok(rules(value, { path }).includes('assigned-secret'), `${path} 是設定檔`);
+    }
+    const code = j('const apiKey = process.', 'env.API_KEY;');
+    for (const path of ['env.ts', 'env.d.ts', 'src/env.mjs', 'compose.ts', 'composer.json', 'Dockerfile.md', 'docs/compose.md', 'dockerfile-lint.ts', 'yaml.ts']) {
+      assert.deepEqual(rules(code, { path }), [], `${path} 是程式或文件`);
+      assert.deepEqual(rules(value, { path }), [], `${path} 照「像不像程式」判斷`);
+    }
+  });
+  test('設定檔裡放行：ini 的 %(名稱)s、指到檔的路徑、yaml 的參照（只在 yaml）、環境變數的代入（R3-S1、R3-S2）', () => {
+    assert.deepEqual(rules(j('password = %(db_', 'password)s'), { path: 'settings.ini' }), []);
+    assert.deepEqual(rules(j('ssl_certificate_key: /etc/nginx/ssl/', 'server.key'), { path: 'nginx.yaml' }), []);
+    assert.deepEqual(rules(j('password: *default', '_password'), { path: 'config/x.yaml' }), []);
+    assert.deepEqual(rules(j('DB_PASSWORD: $MYSQL_', 'ROOT_PASSWORD'), { path: 'docker-compose.yml' }), []);
+    assert.ok(rules(j('password = *default', '_password'), { path: 'settings.ini' }).includes('assigned-secret'), 'ini 沒有參照');
+    assert.ok(rules(j('api_key: $RP4dp8vA2', 'B4GiVxF'), { path: 'config/x.yaml' }).includes('assigned-secret'), '$ 開頭的亂數不是代入');
+  });
+
+  // 第二輪審查 R2-S2：這些常見的程式寫法放行（第一輪的修正一度誤擋）。
+  const codeLike2 = [
+    j('    this.password = this.#pass', 'word;'),
+    j('    const token = this.#access', 'Token;'),
+    j('  const apiKey = sha256(', 'input);'),
+    j('  const secret = sha512(', 'password + salt);'),
+    j('  const privateKey = ed25519.utils.', 'randomPrivateKey();'),
+    j('  subscription = { key: keys.p256', 'dh, auth: keys.auth };'),
+    j('  const token = hs256.', 'sign(payload);'),
+    j('  const secretKey = (options.session', 'Key ?? defaultKey);'),
+    j('  const hasToken = !!options.access', 'Token;'),
+    j('  const secret = !config.secret', 'Required;'),
+    j('  const key = utils.sha256', 'Hex(input);'),
+    j('  const key = rsa2048.', 'generate();'),
+    j('  key = x509.load', '_pem(data)'),
+    j('  token = [...tokens].', 'pop();'),
+    j('  secret = {...defaults}.', 'secretValue;'),
+    j('  secret = keys[0x10]', ''),
+    j('  password = user.password', 'Hash!;'),
+    j('  const secret = Buffer.from(process.env.SEC', 'RET!, "hex");'),
+    j('  // key = keys[0]）才放行；值裡有特殊字元的照樣擋'),
+    j('  const token = match?.', '[1];'),
+  ];
+  for (const text of codeLike2) test(`放行（像程式，R2-S2）：${text.trim()}`, () => assert.deepEqual(rules(text, { path: 'src/x.ts' }), []));
+
+  test('隨機的 40 字假金鑰：2,000 個裡漏掉的不超過 2 個（原本約 0.5%，也就是約 10 個）', () => {
+    const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+    const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
+    let missed = 0;
+    for (let n = 0; n < 2000; n++) {
+      // 每個假金鑰由編號的 SHA-512 決定（每次一樣）；每個位元組取 62 的餘數。
+      const bytes = createHash('sha512').update(`fake-key-${n}`).digest();
+      let key = '';
+      for (let k = 0; k < 40; k++) key += alphabet[bytes[k] % alphabet.length];
+      if (!rules(j('const k = "', key, '"')).includes('entropy')) missed++;
+    }
+    assert.ok(missed <= 2, `漏掉 ${missed} 個`);
+  });
 });
 
 describe('leak-ok', () => {
