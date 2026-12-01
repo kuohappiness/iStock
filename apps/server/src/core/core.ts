@@ -306,6 +306,9 @@ export function createCore(options: CoreOptions): Core {
     // 換世代：裝置佇列裡前一天還沒送出的一律丟掉。
     if (!first) bus.renewWhere(() => true);
     bars.reset(day);
+    // 訂著的那幾檔：K 棒從現在開始收（盤中才開始的有交接）。清掉之後馬上開始：之後的幾件事要等（換日拖到開盤之後時，
+    // 中間收到的成交不會被丟掉），而且其中一件丟錯時也不會整天都沒在收。
+    for (const instrument of activeTrades()) bars.liveStarted(instrument, now);
     backfilling.clear();
     retryAt.clear();
     noIntraday.clear();
@@ -334,8 +337,6 @@ export function createCore(options: CoreOptions): Core {
     // 同一個時段裡重開：先用存起來的那一份（這個時段不再查）。
     snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
     if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
-    // 訂著的那幾檔：K 棒從現在開始收（盤中才開始的有交接）。
-    for (const instrument of activeTrades()) bars.liveStarted(instrument, now);
   };
 
   /** 重開：水位與還沒補好的缺口帶回來。 */
