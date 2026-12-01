@@ -91,6 +91,9 @@ test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上�
   assert.ok(cached.modules!.some((p) => /mod-kline-chart/.test(p)), '用過的模組在快取裡');
   await server.restart('10:10');
   await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+  // 開 App 時連不上、之後才連上：商品清單補拿（第三輪審查 R3-M1：名稱不是代碼、用代號加得進去）
+  await page.waitForFunction(() => /模擬一號/.test(document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]')?.textContent ?? ''), null, { timeout: 15_000 });
+  await addToWatchlist(page, ['A006']);
 });
 
 test('5-10 14 天沒有通過伺服器的驗證：伺服器連不上時開 App（時鐘往後撥 15 天），快取被清掉', async () => {

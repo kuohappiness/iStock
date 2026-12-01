@@ -219,8 +219,13 @@ export class DataCenter implements DeviceData {
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
-        // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）
-        if (m.tradingDay && this.#advanceDay(m.tradingDay)) { void this.#loadInstruments().catch(() => undefined); void this.#reloadSnapshots().catch(() => undefined); }
+        {
+          // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
+          // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。
+          const changed = m.tradingDay ? this.#advanceDay(m.tradingDay) : false;
+          if (changed || this.#info.size === 0) void this.#loadInstruments().catch(() => undefined);
+          if (changed) void this.#reloadSnapshots().catch(() => undefined);
+        }
         this.#setState({ device: 'open', source: m.source, market: m.market });
         return;
       case 'pong': if (typeof m.t === 'number') this.clock.pong(m.t, m.now); return;
