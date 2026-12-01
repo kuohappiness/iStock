@@ -7,9 +7,9 @@ import type { ConnectionState, Snapshot, Trade } from '@istock/sdk';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
 
 const ID = 'SIM:A001';
-const at = (time: string) => {
+const at = (time: string, day = '2026-12-01') => {
   const [h, m, s] = time.split(':').map(Number) as [number, number, number];
-  return localToMicros('SIM', '2026-12-01', h, m, s);
+  return localToMicros('SIM', day, h, m, s);
 };
 const snapshot = (ts: number, last: number, extra: Partial<Snapshot> = {}): Snapshot => ({
   type: 'snapshot', v: 0, source: 'core', ts, instrument: ID, tradingDay: '2026-12-01', referencePrice: 10000,
@@ -71,6 +71,9 @@ test('成交：開高低與量跟著改；沒有累計量時自己加；試撮�
   assert.deepEqual([q.high, q.last, q.close, q.volume, q.trial], [10100, 10500, 9950, 6, true]);
   applyTrade(q, trade(at('13:30:00'), 10020, { cumVolume: 900 }));
   assert.deepEqual([q.last, q.close, q.volume, q.trial], [10020, 10020, 900, false]);
+  // 隔天的第一筆：昨天的開高低量不混進來（第二輪審查 R2-M2）
+  applyTrade(q, trade(at('09:00:01', '2026-12-02'), 9900, { cumVolume: 3 }));
+  assert.deepEqual([q.day, q.open, q.high, q.low, q.close, q.volume], ['2026-12-02', 9900, 9900, 9900, 9900, 3]);
 });
 
 const open: ConnectionState = { device: 'open', source: 'connected', market: 'normal' };

@@ -3,7 +3,7 @@
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
 import { localParts, parseInstrumentId } from '@istock/sdk';
-import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, Trade } from '@istock/sdk';
+import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
 
@@ -51,6 +51,8 @@ export interface QuoteState {
   last: number | undefined;
   /** 最後一筆真的成交價（不算試撮）：K 線形成中的那一根用它當收盤價（試撮價可能超出今天的最高、最低）。 */
   close: number | undefined;
+  /** 開高低收量是哪一個交易日的：換日之後、新的一天的快照或成交到之前，昨天的不能組成今天的 K 棒（第二輪審查 R2-M2）。 */
+  day: TradingDay | undefined;
   open: number | undefined;
   high: number | undefined;
   low: number | undefined;
@@ -64,7 +66,7 @@ export interface QuoteState {
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
-  instrument, referencePrice: undefined, last: undefined, close: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
+  instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
   dataTs: undefined, fromSnapshot: true, trial: false, book: undefined,
 });
 
@@ -77,6 +79,7 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.referencePrice = s.referencePrice;
   q.last = s.last;
   q.close = s.last;
+  q.day = s.tradingDay;
   q.open = s.open;
   q.high = s.high;
   q.low = s.low;
@@ -92,6 +95,12 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
   q.fromSnapshot = false;
+  // 新的一天的第一筆（含試撮）：昨天的開高低收量不接著用（台股沒有夜盤，成交時間的日期就是交易日）
+  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
+  if (q.day !== day) {
+    q.day = day;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+  }
   q.last = t.price;
   q.trial = t.trial === true;
   if (t.trial) return true;
