@@ -42,3 +42,5 @@ desktop.ini
 
 # 打包的輸出（Vite，第 5 段起）
 dist/
+# 專案總覽的 Pages 產生到這裡（.github/workflows/pages.yml）
+_site/

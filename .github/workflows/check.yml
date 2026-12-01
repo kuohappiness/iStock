@@ -30,6 +30,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node tools/check.mjs
       - run: node tools/status-board.mjs --check
+      # 專案總覽（D-006）：分支上真的產生一次網頁（含格式檢查與讀狀態行），不等合併後 Pages 才失敗。
+      - run: node tools/project-dashboard/build.mjs --out "$RUNNER_TEMP/project-dashboard"
       # 這個 job 裝了 pnpm 與套件：用真的 pnpm 的測試（0-2）與說明書的檢查一定要跑，找不到就算失敗，不是略過。
       - run: node --test tests/*.test.mjs
         env:

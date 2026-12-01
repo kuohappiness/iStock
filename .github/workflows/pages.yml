@@ -1,0 +1,48 @@
+name: Pages
+# 專案總覽（docs/decisions/D-006.md）：每次合併到 main，從 docs/feature-map.md 產生網頁、發佈到 GitHub Pages。
+# 網頁是公開的，內容只來自 repo 裡已經公開、過了提交前檢查的文件；不放任何 secret。
+# 用到的 action 都固定到 commit 的雜湊（後面註明版本）：標籤可以被改指到別的 commit，雜湊不行（D-004 第 8 點）。
+# 不在 PR 的分支上跑：分支上的檢查由 check.yml 的 check 真的產生一次網頁，再加測試。
+on:
+  push:
+    branches: [main]
+
+# 預設什麼權限都不給，每個 job 自己要：產生網頁的只讀 repo，發佈的只能寫 Pages、不碰 repo 的程式。
+permissions: {}
+
+# 同一時間只發佈一次；後面的等前面的發佈完，不取消（取消到一半的發佈可能留下舊版）。
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 和 check.yml 同一支工具：用 tools/toolchain.json 寫死的 SHA-256 核對再裝 Node 26。
+      - run: node tools/toolchain.mjs install node >> "$GITHUB_PATH"
+      - run: node tools/project-dashboard/build.mjs --out _site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    # github-pages 環境要設成只准 main 發佈（docs/tasks/project-dashboard.md〈平台事實〉，待驗）。
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

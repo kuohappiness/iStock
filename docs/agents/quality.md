@@ -26,6 +26,7 @@
 ## 檢查指令
 
 - `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限、鎖檔和裝好的套件（`pnpm-lock.yaml` 和 `node_modules/.pnpm/lock.yaml` 比內容，對不上就要 `pnpm install --frozen-lockfile`；從沒裝過只提醒）。不用安裝套件，Node 20 以上直接跑。
+- `node tools/project-dashboard/build.mjs`：從 `docs/feature-map.md` 產生專案總覽的網頁（[D-006](../decisions/D-006.md)），`--check` 只檢查格式。CI 的 `check` 在分支上產生一次；`.github/workflows/pages.yml` 只在 `main` 跑：`build` 只讀 repo，`deploy` 只有 `pages: write` 與 `id-token: write`、不 checkout，由 `tests/project-dashboard.test.mjs` 守住觸發條件、權限與雜湊。
 - `node tools/status-board.mjs --check`：pre-commit 與 CI 都跑。`docs/roadmap.md` 的三節和入口的狀態行對不上就擋（[workflow.md〈每類文件〉](../workflow.md#每類文件)）。
 - 套件（[D-004](../decisions/D-004.md) 第 8 點）：Node 26 與 pnpm 的版本、網址、SHA-256 寫在 `tools/toolchain.json`，`node tools/toolchain.mjs install node pnpm` 下載、核對雜湊才裝進 `~/.cache/istock/toolchain/`；雲端開場與 CI 都用它，雲端開場接著 `pnpm install --frozen-lockfile`。套件的安全設定（安裝時的腳本不跑、發佈滿 7 天才裝、可信程度不准降、間接相依只准來自登錄處、Node 版本不合不裝）寫在 `pnpm-workspace.yaml`；`tests/toolchain.test.mjs` 用真的 pnpm 驗安裝時的腳本不跑、設定名稱都認得，其餘的值用靜態斷言守住（發佈天數的實際效果在〈平台事實〉用探針看過）。
 - 資訊外流的規則都在 `tools/leak-scan.mjs`（[D-002](../decisions/D-002.md)），git hook 與 Claude 的 hook 共用：
@@ -114,7 +115,6 @@
 
 ## 里程碑
 
-1. **能動的骨架**：一家行情來源用使用者自己的帳戶接上自架的伺服器，自選股與個股頁看得到即時報價，並量到切換個股的速度（目標：下一個畫面就出價格，150 毫秒內 K 線完整；待驗證）。
-2. **第一版**：產品藍圖〈第一版內建功能〉的六件事，在 Windows、iPhone、iPad 都能用。
+里程碑的定義、順序與各自的功能寫在[功能地圖〈里程碑〉](../feature-map.md#里程碑)（[D-006](../decisions/D-006.md)）。第一個里程碑「能動的骨架」的速度目標：下一個畫面就出價格，150 毫秒內 K 線完整（待驗證）。
 
 里程碑完成時照 code-quality 的 `milestone.md` 做回顧與安全檢查。
