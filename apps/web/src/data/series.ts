@@ -97,3 +97,11 @@ export function buildSeries(input: SeriesInputData): Bar[] {
   // 週、月：先合再切，切在期間的開頭（第一根是完整的一週或一個月）。
   return mergeDailyBars(daily, interval).filter((b) => b.tradingDay >= from);
 }
+
+/**
+ * 日、週、月最新的那一根（今天形成中的日 K 變了時，圖要更新的那一根）。和 buildSeries 走同一條路、只算最後 💡 31 個交易日：
+ * 還原時，事件在這一週、這個月的中間，前幾天照樣乘因子（只有日 K 的最新一根因子一定是 1；第一輪審查 R1-M3）。
+ */
+export function latestPeriodBar(input: Omit<SeriesInputData, 'minute'>): Bar | undefined {
+  return buildSeries({ ...input, daily: input.daily.slice(-31), minute: [] }).at(-1);
+}

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, formingDaily, lastTradingDays, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, formingDaily, lastTradingDays, latestPeriodBar, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -87,4 +87,25 @@ test('5-20 buildSeries：日 K 近 2 年；週 K 由（還原的）日 K 合；�
   const later = formingDaily(ID, '2026-12-01', { open: 210, high: 240, low: 205, close: 238, volume: 9, dataTs: localToMicros('SIM', '2026-12-01', 11) });
   const w2 = buildSeries({ ...input, interval: '1w', daily: withForming(history, later) }).at(-1)!;
   assert.deepEqual([w2.high, w2.close, w2.volume], [240, 238, 19]);
+});
+
+test('最新的那一根（即時更新用）：除息在週三、今天週四形成中，還原週 K 與還原月 K 的最後一根和整段算的一樣、不是原始的（審查 R1-M3）', () => {
+  // 週一 11/30、週二 12/1 沒事件；週三 12/2 除息（前一天收盤 100、參考價 95）；週四 12/3 形成中
+  const history = [daily('2026-11-27', 98), daily('2026-11-30', 99, { open: 99, high: 103 }), daily('2026-12-01', 100, { open: 101, high: 102 }), daily('2026-12-02', 96, { open: 95, high: 97 })];
+  const actions = [{ type: 'corporateAction' as const, v: 0 as const, source: 'core', ts: localToMicros('SIM', '2026-12-02'), instrument: ID, tradingDay: '2026-12-02', prevClose: 100, referencePrice: 95 }];
+  const today = formingDaily(ID, '2026-12-03', { open: 96, high: 96, low: 94, close: 96, volume: 5, dataTs: localToMicros('SIM', '2026-12-03', 10) });
+  const all = withForming(history, today);
+  const base = { instrument: ID, actions, today: '2026-12-03', daily: all };
+  for (const interval of ['1w', '1mo'] as const) {
+    const full = buildSeries({ ...base, interval, adjusted: true, minute: [] }).at(-1)!;
+    const latest = latestPeriodBar({ ...base, interval, adjusted: true })!;
+    assert.deepEqual(latest, full, interval);
+    // 寫死的預期值：週 K 的高是週一的 103 乘 0.95 = 97.85（原始 103）；12 月的月 K 從週二起，高是 12/1 的 102 乘 0.95 = 96.9 與 12/2 的 97 取大（原始 102）
+    assert.equal(latest.high, interval === '1w' ? 97.85 : 97, interval);
+    assert.notEqual(latestPeriodBar({ ...base, interval, adjusted: false })!.high, latest.high, `${interval} 原始的不一樣`);
+  }
+  // 日 K：最新一根的因子是 1，還原與原始一樣
+  const ohlcv = (b: Bar | undefined) => b && [b.open, b.high, b.low, b.close, b.volume];
+  assert.deepEqual(ohlcv(latestPeriodBar({ ...base, interval: '1d', adjusted: true })), [96, 96, 94, 96, 5]);
+  assert.deepEqual(ohlcv(latestPeriodBar({ ...base, interval: '1d', adjusted: false })), [96, 96, 94, 96, 5]);
 });
