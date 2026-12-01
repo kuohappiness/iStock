@@ -749,13 +749,17 @@ CI 跑量測以外的全部，每個 job 都加進 `gate`。
 | 主執行緒卡住時，輸入事件裡寫進畫面的動作仍排在第一個 rAF 回呼之前，回呼收到的時間參數比輸入還早 | 先佔住主執行緒 150 毫秒再按鍵 | 雲端，Playwright 1.63.0 的 Chromium（獨立查核，2026-11-30） | 寫入在輸入後 131 毫秒才發生，卻仍在第一個回呼之前：所以效能紀錄用回呼裡的 `performance.now()` 量；Safari 待驗（第 2 段） |
 | Lightweight Charts 5.3.0：`setData` 時就排好自己的 rAF；`attributionLogo` 預設開著，連結帶著網頁的主機與路徑；時間一律當成 UTC 顯示 | 讀套件的原始碼；官方文件〈Time zones〉 | 獨立查核、Codex 審查（2026-11-30） | 照 5b 與 5c 的寫法 |
 | `tailscale serve` 用 HTTP 轉進來時保留 `Host`、經 Funnel 進來的加 `Tailscale-Funnel-Request: ?1`、使用者自己帶的同名標頭被拿掉；用 TCP 轉送開 Funnel 時沒有任何標頭；`Tailscale-User-Login` 在標了標籤的裝置與分享進來的節點不一定有 | 讀 Tailscale 的原始碼 `ipn/ipnlocal/serve.go` 與官方文件 | 獨立查核、Codex 審查（2026-11-30） | 照 4a 的兩道檢查；實機待驗（2-1、7-1） |
-| Windows 的具名管道預設另外給所有人與匿名帳號讀取權；Node（libuv）用預設的安全屬性建管道 | 微軟的〈Named Pipe Security and Access Rights〉、Node 的 issue 47086 | 文件（2026-11-30） | 所以管理通道兩邊互相確認（4b）。讀 libuv 的原始碼（`src/win/pipe.c`，第 4 段）：建第一個管道時帶 `FILE_FLAG_FIRST_PIPE_INSTANCE`（名稱被佔住時 `listen` 失敗），但沒有 `PIPE_REJECT_REMOTE_CLIENTS`，Node 也沒有選項可以設：拒絕別台電腦的連線做不到，靠互相確認（別台電腦讀不到通行碼的檔）。名稱被佔住時拒絕啟動，Windows 的執行機看 4-6（CI） |
+| Windows 的具名管道預設另外給所有人與匿名帳號讀取權；Node（libuv）用預設的安全屬性建管道 | 微軟的〈Named Pipe Security and Access Rights〉、Node 的 issue 47086 | 文件（2026-11-30） | 所以管理通道兩邊互相確認（4b）。讀 libuv 的原始碼（`src/win/pipe.c`，第 4 段）：建第一個管道時帶 `FILE_FLAG_FIRST_PIPE_INSTANCE`（名稱被佔住時 `listen` 失敗），但沒有 `PIPE_REJECT_REMOTE_CLIENTS`，Node 也沒有選項可以設：拒絕別台電腦的連線做不到，靠互相確認（別台電腦讀不到通行碼的檔）。名稱被佔住時拒絕啟動：Windows 的 CI 通過（4-6，第 4 段） |
 | `monitorEventLoopDelay` 預設的解析度是 10 毫秒，閒著時就量到 10 毫秒上下 | 閒著量一次，解析度 10 與 1 各一次 | 雲端，Node 22.23.5（獨立查核，2026-11-30） | 量測時把解析度設成 1 毫秒，和沒有讀寫時比 |
 | 雲端已裝的 Playwright 是 1.63.0（npm 上最新是 1.65.1），只有 Chromium、沒有 WebKit；GitHub 的執行機要另外裝瀏覽器與系統套件 | 看已裝的版本與瀏覽器；Playwright 的 CI 說明 | 雲端（2026-11-30） | `@playwright/test` 固定在 1.63.0；Safari 的行為只能在第 2、7 段的實機驗 |
 | `shioaji-cli` 1.8.0 是單一的原生程式，執行時在 `/openapi.json` 提供 OpenAPI 文件，預設是模擬模式；`--auth` 的認證是 `Authorization: Bearer <金鑰>:<密鑰>`；認得的環境變數除了金鑰、模式、位址、log，還有 CORS 與允許的來源、公開 HTTPS 憑證（ACME）、代理伺服器、憑證檔、Unix socket、AI 代理（`SJ_AGENT_HARNESS`）；`SJ_HOME_PATH` 放登入的暫存、商品資料與快取；路徑裡有下單、上傳應用程式、AI 代理 | 讀 PyPI 上的說明與 Linux 版程式裡的文字（沒有執行） | 雲端（2026-11-30） | 照第 6 段：環境變數一個一個給、允許清單比對方法加路徑、請求標頭不寫 log；實際行為待驗（6b、8-1） |
 | 永豐的 HTTP 與 SSE 格式和 Python 套件不同：時間是不帶時區的台北時間文字（小數的位數不固定）；快照的價格是數字，SSE 的價格是文字、日期與時間分成兩欄；K 線歷史的欄位名稱首字大寫、標在結束的時間；歷史 K 只收日期、一次最多 30 天；逐筆歷史有 14:30 的盤後定價成交；`/api/v1/health`、`/api/v1/info` 不用認證，上傳的應用程式也不用；有幾個環境變數找不到時改讀 `BIND_ADDR`、`ENABLE_CORS` 這種通用名稱 | 在使用者的電腦上讀官方文件與官方 repo 的參考文件（沒有登入、沒有執行） | 文件（2026-11-30） | 照第 3、6 段；以鎖定版本執行時的 `/openapi.json` 為準（第 8 段的握手） |
 | iOS 17.2 起，加到主畫面時把 Safari 的 cookie 複製一份，之後兩邊各存各的 | Codex 審查引用的 WebKit〈Safari 17.2〉說明；探針的兩種順序（2-2） | 文件（2026-11-30）；iPhone、iOS 27（2026-12-01） | 實機通過：先在 Safari 設再加到主畫面，主畫面 App 看得到 Safari 那個、自己的沒有；加到主畫面之後各自清掉、各自設，兩邊都看不到對方的。iPad 待驗 |
-| PowerShell 5.1 的 DPAPI；`SetThreadExecutionState` 出現在 `powercfg /requests`；服務帳號之間 DPAPI 解不開；WinSW 支不支援虛擬服務帳號 | 4-13、6-6 | Windows 的執行機 | 待驗（第 4、6 段） |
+| PowerShell 5.1 的 DPAPI；`SetThreadExecutionState` 出現在 `powercfg /requests`；服務帳號之間 DPAPI 解不開；WinSW 支不支援虛擬服務帳號 | 4-13、6-6 | Windows 的執行機 | DPAPI 用 PowerShell 5.1 加密再解開、值從標準輸入給、命令列找不到：通過（4-13，第 4 段的 CI）。其餘待驗（第 6 段） |
+| Windows 上照名稱找執行檔，會先找到 PATH（與目前的資料夾）裡同名的：GitHub 的 Windows 執行機用 Git Bash 跑，Git for Windows 自己帶的 `whoami` 排在 `System32` 前面 | 第 4 段的 CI：`whoami /user` 失敗（`extra operand`） | GitHub 的 Windows 執行機（2026-12-01） | 系統工具一律用 `%SystemRoot%\System32` 底下的完整路徑（`platform/windows/system.ts`）；`tailscale` 只找 Program Files 那一份 |
+| Windows 的暫存資料夾給的是短檔名（`RUNNER~1`），同一個資料夾用 `realpath` 拿到的是長檔名 | 第 4 段的 CI：伺服器與 `istock-admin` 算出不同的管道名稱 | GitHub 的 Windows 執行機（2026-12-01） | 管道的名稱與錄行情的路徑都用 `realpathSync.native` 之後的路徑算 |
+| Windows 上開著的檔與資料庫所在的資料夾刪不掉（`EPERM`）；`node:test` 的 `t.after` 照登記的順序跑 | 第 4 段的 CI | GitHub 的 Windows 執行機（2026-12-01） | 測試的暫存資料夾在刪之前先關掉伺服器與資料庫（`harness.ts` 的 `closeBeforeRemoving`） |
+| Windows 的 `fs.openSync` 沒有 `O_NOFOLLOW`：指到不存在的地方的連結照樣跟過去建檔 | 第 4 段的 CI（`recorder.test.ts`） | GitHub 的 Windows 執行機（2026-12-01） | 錄行情開檔前先 `lstat`，那個位置有任何東西（連結也算）就拒絕 |
 | `shioaji` 的 `--auth` 擋下沒認證的 HTTP 與 SSE、`Origin` 的檢查有效；假金鑰會不會出現在它的輸出與暫存 | 6b 的哨兵測試、8-1 | Windows 的執行機、使用者的電腦 | 待驗（第 6、8 段） |
 | npm 上的 `dockview-core` 8.9.1 沒有附 CSS 檔：ESM 版（`dist/package/main.esm.mjs`）不含樣式，CSS 只在 UMD 版（`dist/dockview-core.js`）裡用程式插一個 `<style>`；套件沒有其他相依 | 讀裝好的套件的檔案清單與 `package.json` 的 `files` | 雲端，pnpm 12.23.0（2026-11-30） | 探針從 UMD 版抽出那段 CSS 另外提供，頁面的 CSP 才不必准行內樣式；第 5 段照同一個做法，或換到有附 CSS 檔的版本 |
 | `dockview-core` 8.9.1 的拖拉：預設的 `dndStrategy: 'auto'` 用 HTML5 拖放處理滑鼠、用 pointer 事件處理觸控與筆；觸控按住 250 毫秒後移動 5 像素（或沒等就移動超過 8 像素）開始拖，停住 500 毫秒不動會變成長按（取消拖拉）；頁面要求是粗略指標（`pointer: coarse`）時滑鼠也改用 pointer 事件 | 讀套件的原始碼；Playwright 用 iPad 的裝置設定送觸控事件，把一個分頁拖到另一組的中間 | 雲端，Playwright 1.63.0 的 Chromium（2026-11-30） | 觸控：按住 300 毫秒再拖，合併成功、`onDidMovePanel` 觸發；按住 700 毫秒再拖不會開始。滑鼠：Playwright 的 HTML5 拖放有 `dragstart`、`dragover` 卻沒有 `drop`，沒拖成（測試工具的限制或設定，第 5 段寫 e2e 時再查）。iPad 上的手感待驗（2-5） |
@@ -1086,16 +1090,16 @@ PR：[#27](https://github.com/kuohappiness/iStock/pull/27)，使用者同意（�
 | 4-1 | 通過：`net-guard.test.ts`。沒有鑰匙時表上「要」的每一列、推播與效能紀錄的路徑、不存在的路徑、`/assets/../api/snapshot` 都是 401，內容只有 `401`；錯的鑰匙、格式不對、同名的兩個 cookie 也是；WebSocket 握手 401；外殼與配對照常、沒有資料 |
 | 4-2 | 通過：`net-guard.test.ts`、`funnel.test.ts`。帶 `Tailscale-Funnel-Request`（`?1`、空的、`0`、`false`）時鑰匙有效也一樣，HTTP 與 WebSocket 都是 403。判斷照第 2 段記下的欄位結構寫，21 種寫法各一個例子。假的 tailscale 指令（node 跑的小程式）接上整個伺服器：只有 HTTPS 轉送時照常；Funnel、TCP 轉送、逾時、看不懂、別的服務，各自讓外殼、資料、配對、WebSocket 都 503，開著的 WebSocket 在那次查詢後 1 秒內以 1013 關掉，`istock-admin status` 寫出原因；指令失敗連續兩次照常、第三次擋；下一次定時的查詢恢復照常。有假的真來源開著而找不到指令時 503；只開模擬行情時照常、狀態寫「沒有 Tailscale」 |
 | 4-3 | 通過：`net-guard.test.ts`。`Host` 不在清單 421；WebSocket 沒帶 `Origin`、`null`、別的網站、別的埠、`https` 的本機都拒絕；不是 GET、帶別的網站的 `Origin` 是 403；`Sec-Fetch-Site` 是 `cross-site`、`same-site` 時要鑰匙的路徑、不存在的路徑、POST 與 WebSocket 都 403，外殼照常；`same-origin`、`none` 與沒帶的進到鑰匙的檢查。另一個測試釘住檢查的順序 |
-| 4-4 | 通過（Linux）：`bind.test.ts`。聽的位址是 `127.0.0.1`；從 `::1`、`127.0.0.2` 與容器的外部網卡連都連不上。Windows 看 CI |
+| 4-4 | 通過（Linux 與 Windows 的 CI）：`bind.test.ts`。聽的位址是 `127.0.0.1`；從 `::1`、`127.0.0.2` 與容器的外部網卡連都連不上 |
 | 4-5 | 通過：`pairing.test.ts`、`push.test.ts`。產生了新的、用過的、過期的（差 1 微秒還可以）、錯第 5 次的碼都不能用，錯 4 次之後對的照樣能用；cookie 一字不差；配對那天與同一天第二次不重設，隔天第一次（HTTP 與 WebSocket 的握手）重設一次；399 天沒用還可以、400 天就 401；資料庫的檔（含 `-wal`）裡找不到鑰匙（base64 與原始位元組都找）；撤銷後那台的 WebSocket 1 秒內以 1008 斷線、之後 HTTP 與 WebSocket 都 401、推播訂閱刪掉，別台照常；撤銷時離線的那台 401；全部撤銷每台都斷線、401，重開伺服器之後照樣 401；排著的通知在撤銷時取消、沒有送出 |
-| 4-6 | 通過（Linux）：`admin.test.ts`。socket 0600、資料夾 0700、通行碼的檔 0600，關機時刪掉；沒有 hello 直接下指令、錯的回應、亂碼都斷線，什麼都沒做；錯的通行碼時 `istock-admin` 停下；先佔住名稱的假伺服器：`istock-admin` 的 `set-secret`、`pair`、`status`、`set-host` 都停下，假伺服器收到的只有 hello，找不到金鑰、通行碼（十六進位、base64、原始位元組）與網址；名稱被佔住時真的伺服器不啟動；有假的真來源開著時 `sim.hold`、`sim.drop`、`sim.sessions` 被拒，只放在記憶體的保管處也不准。Windows 看 CI：名稱被佔住、資料夾與通行碼的檔只有自己、SYSTEM、Administrators。另一個本機帳號實際去讀、去連的那一半沒做（下面〈沒做到的〉） |
+| 4-6 | 通過（Linux）：`admin.test.ts`。socket 0600、資料夾 0700、通行碼的檔 0600，關機時刪掉；沒有 hello 直接下指令、錯的回應、亂碼都斷線，什麼都沒做；錯的通行碼時 `istock-admin` 停下；先佔住名稱的假伺服器：`istock-admin` 的 `set-secret`、`pair`、`status`、`set-host` 都停下，假伺服器收到的只有 hello，找不到金鑰、通行碼（十六進位、base64、原始位元組）與網址；名稱被佔住時真的伺服器不啟動；有假的真來源開著時 `sim.hold`、`sim.drop`、`sim.sessions` 被拒，只放在記憶體的保管處也不准。Windows 的 CI 通過：名稱被佔住時不啟動、資料夾與通行碼的檔只有自己、SYSTEM、Administrators。第一輪審查之後另外釘住：把伺服器的回應原樣送回去（反射）、重播錄到的整段、伺服器的回應綁 `istock-admin` 的隨機數、互相確認 5 秒的時限、通行碼每次啟動換、寫完通行碼之後才失敗也會刪掉那個檔。另一個本機帳號實際去讀、去連的那一半沒做（下面〈沒做到的〉） |
 | 4-7 | 通過：`log-leak.test.ts`。真的伺服器與 `istock-admin` 程序：保管處的金鑰、`Tailscale-User-Login` 等身分標頭、網址裡的 token 參數、Cookie 裡的金鑰、錯的配對碼、壞掉的 JSON 與 WebSocket 訊息走過一輪，再產生配對碼、完成配對；log 檔、標準輸出、標準錯誤裡都找不到金鑰、信箱、token 參數、配對碼、裝置的鑰匙、通行碼與名字 |
-| 4-8 | 通過：`recorder.test.ts`。`..`、絕對路徑、反斜線、空的、`.` 都拒絕；`.local`、`recordings`、中間的資料夾、檔本身是連結都拒絕；`recordings` 底下是 `git worktree` 開的工作樹（`.git` 是檔）、`recordings` 本身有 `.git` 都拒絕；每一種都沒有產生檔（連結指到的地方也沒有）；不覆蓋已經有的檔 |
+| 4-8 | 通過：`recorder.test.ts`。`..`、絕對路徑、反斜線、空的、`.` 都拒絕；`.local`、`recordings`、中間的資料夾、檔本身是連結都拒絕；`recordings` 底下是 `git worktree` 開的工作樹（`.git` 是檔）、`recordings` 本身、`.local` 本身有 `.git`（資料夾或檔）都拒絕；每一種都沒有產生檔（連結指到的地方也沒有）；不覆蓋已經有的檔 |
 | 4-9 | 通過：`session.test.ts`、`bus.test.ts`。一個檢查函式看每一則：資料之前一定有那個世代的 `subscribed` 或 `reset`、資料的世代一定是目前的、逐筆的流水號連續。停住送出 5 分鐘（測試控制的背壓）：逐筆一筆不少、快照與五檔各一筆、每一分鐘的 K 棒各一根；逐筆超過上限、「先送的」佇列超過位元組的上限都以 1013 斷線；斷線時有成交，重連帶 `resume`，補的那一段在前、補的時候到的新成交在後，不重複不漏；世代不同、流水號比現在還新、負的都收到 `reset`；保留範圍外的在匯流排的測試（保留 5 筆）；四種換世代（保留時間過了又重訂、來源斷線後重連、換日、伺服器重開）都收到 `reset`，之後的資料不跨世代 |
-| 4-10 | 通過：`http-data.test.ts`。K 線歷史的二進位解回來和資料庫讀的一樣，超過上限時 `X-Istock-Truncated: 1`；整個市場、單一檔的快照解回來和伺服器記憶體裡的一樣；讀取停在關卡時用戶端放棄：沒有送出回應、背景執行緒的讀取停下、連線放掉，log 記一筆 `http.bars-cancelled`；正在送的時候撤銷那台：回應中止；撤銷後 401 |
+| 4-10 | 通過：`http-data.test.ts`。K 線歷史的二進位解回來和資料庫讀的一樣，超過上限時 `X-Istock-Truncated: 1`；整個市場、單一檔的快照解回來和伺服器記憶體裡的一樣；讀取停在關卡時用戶端放棄：沒有送出回應、背景執行緒的讀取停下、連線放掉，log 記一筆 `http.bars-cancelled`；主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（第一輪審查 R1-M3 修的，原本會送完）；讀取還停在關卡時撤銷：回應不送、讀取停下；撤銷後 401 |
 | 4-11 | 通過：`net-guard.test.ts`、`session.test.ts`。超過 1 KB 的 `POST /api/pair`（宣告的長度、或分段送）413；裝置送來超過 64 KB（含宣告超過還沒送完、分段加起來超過）1009；二進位 1003、沒有遮罩 1002、控制框太長 1002、看不懂的 JSON 1008、不合法的 UTF-8 1007；64 KB 以內照常 |
 | 4-12 | 通過：`net-guard.test.ts`。外殼、資料、錯誤的回應與 WebSocket 的握手都帶三個安全標頭；CSP 是 `default-src 'self'`、`connect-src 'self'`，沒有 `unsafe-inline`；資料與錯誤的回應帶 `no-store` |
-| 4-13 | Windows 的執行機，看 CI：`vault.test.ts` 用假的帳密加密再解開；PowerShell 已經啟動、值還沒送進去時列出所有程序的命令列，找不到假帳密；保管處的檔沒有明文、權限只有自己、SYSTEM、Administrators，另一個實例讀回來一樣。Linux 的保管處拒絕、不留檔 |
+| 4-13 | 通過（Windows 的 CI）：`vault.test.ts` 用假的帳密加密再解開；PowerShell 已經啟動、值還沒送進去時列出所有程序的命令列，找不到假帳密；保管處的檔沒有明文、權限只有自己、SYSTEM、Administrators，另一個實例讀回來一樣。Linux 的保管處拒絕、不留檔 |
 | 4-14 | 通過：`net-guard.test.ts`。沒設定時用私人網址連進來 421、`istock-admin status` 提示用 `set-host`；設定之後 HTTP、WebSocket、配對都照常；清掉又是 421。repo 由偵測器擋；打包的輸出在第 5 段才有，記進 backlog〈技術債〉 |
 | 4-15 | 通過：`push.test.ts`。不在已知推播網域的、`http://`、帶帳密、別的埠、IP、太長的都拒絕，伺服器沒有對它送出任何請求（本機的假服務收到 0 個）、也沒存；送的時候回 307 就當失敗，轉去的地方沒收到請求；404、410 是訂閱沒了；帶 60 秒的 TTL；只能取消自己的訂閱 |
 | 4-16 | 通過：`tests/leak-scan.test.mjs`（4c 那一組）。以前漏掉的 17 種寫法擋下、12 種該放的放行；2,000 個隨機的 40 字金鑰最多漏 2 個（以前約 0.5%，現在約 0.04%）；repo 的 156 個檔與 238 個 commit 的歷史都沒有誤擋 |
@@ -1126,3 +1130,29 @@ PR：[#27](https://github.com/kuohappiness/iStock/pull/27)，使用者同意（�
 - 4-14 的打包輸出：第 5 段才有（backlog〈技術債〉）。
 - 儲存的背景執行緒在伺服器跑起來之後才當掉的情況，測試的關卡做不出來，只測了啟動時就當掉的（backlog〈技術債〉）。
 - 逐筆的保留區每條 2,000 筆，訂到 200 檔時可能佔幾十 MB，第 8 段在基準機上量（backlog〈技術債〉）。
+
+Windows 的 CI：b4823bb 起通過（262 個測試，260 個通過、2 個只在 Linux 跑的跳過），4-4、4-6、4-13 都在裡面。之前沒過的原因與修法在下面 R1-M1 與〈11. 平台事實〉。
+
+#### 第一輪審查（2026-12-01）
+
+Fable 5.2 xhigh 獨立審查（沒參與實作），看 b2d2fcb：合併前要修 3 項、建議修 10 項、可以不改 8 項，加上 153 種改壞的檢驗與幾十支探針。處理：
+
+| 發現 | 怎麼處理 |
+|---|---|
+| R1-M1 Windows 上照名稱找系統工具（`whoami`、`icacls`、`powershell.exe`），Git Bash 自己帶的 `whoami` 排在前面，管理通道起不來；CI 的 Windows 沒過 | 一律用 `System32` 底下的完整路徑；`tailscale` 只找 Program Files 那一份，找不到就當沒裝，不照 PATH 找。修的時候另外查到三件 Windows 才有的事（〈11. 平台事實〉）：暫存資料夾是短檔名，管道的名稱改用真正的路徑算；測試收尾時伺服器與資料庫要先關，資料夾才刪得掉；沒有 `O_NOFOLLOW`，錄行情開檔前先看那個位置有沒有東西（連結也算）。卡住的測試 2 分鐘就失敗、印出細節 |
+| R1-M2 `resume` 要補的那一段超過 4 MB 時，每次重連都 1013 斷線、補不回來 | 補之前先算大小，放不下的那幾條直接送 `reset`（`session.test.ts`） |
+| R1-M3 K 線歷史的回應送到一半時，撤銷與 Funnel 擋下都不會中止它 | 回應送完（`close`）才從「正在送的」拿掉，和快照的寫法一樣；兩條路各有測試（`http-data.test.ts`），原本名實不符的測試改名 |
+| R1-S1 全部撤銷蓋不到正在配對的那一台，也不作廢還有效的配對碼 | 全部撤銷時清掉配對碼；配對寫完資料庫之後看「全部撤銷過幾次」，變了就把剛加的那台也撤銷（`pairing.test.ts`） |
+| R1-S2 代號以 `-` 開頭的裝置（每 64 台 1 台）用 `istock-admin revoke` 撤銷不了 | 代號改成十六進位 |
+| R1-S3 一種用途超過 200 檔時，原本訂著的也被默默拿掉 | 先算加了之後的大小，超過就整則拒絕，不動原本的 |
+| R1-S4 同一條連線上退訂之後再 `resume`，逐筆重複 | 退訂時把「先送的」佇列裡那條資料流還沒送的一起清掉 |
+| R1-S5 WebSocket 空的接續框不限個數；背壓時照樣回 ping | 一則訊息最多 1,024 個框（超過 1009）；送出的還沒消化超過上限時不回 pong、以 1013 斷線 |
+| R1-S6 偵測器：沒有引號的值只要含特殊字元就放行 | 沒有引號時只有「讀起來像程式」（屬性存取、函式呼叫、型別參數、變數展開這幾種寫法）才放行；13 種字 × 3 種寫法 × 3 種路徑都擋，9 種程式的寫法照樣放行（`tests/leak-scan.test.mjs`）。值裡有空白的還漏，記進 backlog |
+| R1-S7 「是不是真的來源」看轉接器有沒有自己的時鐘 | 轉接器自己宣告 `simulated: true`，只有模擬行情宣告，沒宣告的一律當真的來源 |
+| R1-S8 `mark-closed` 沒有反悔的指令，市場的名稱不檢查 | 加 `istock-admin unmark-closed`；兩個指令都只收伺服器自己的市場 |
+| R1-S9 錄行情：`.local` 本身是另一個 git 工作樹或 repo 時沒擋 | 往上查 `.git` 查到 `.local` 為止；資料夾與檔兩種各一個測試 |
+| R1-S10 153 種改壞裡 32 種沒有測試擋下 | 補了 25 種：管理通道（反射、重播、回應綁隨機數、時限、通行碼每次換）、換世代之後不補舊世代的（`bus.test.ts`）、撤銷到推播的接線與送到一半被撤銷、log 的遮蔽經過整個伺服器、規格的 💡 預設值（`defaults.test.ts`）、新的配對碼錯誤次數歸零、同名的兩個 cookie、Host 的大小寫、Funnel 查成功就歸零、WebSocket 的 RSV 與握手、斷線退掉需求（`review-r1.test.ts`）；每一個都另外改壞程式確認會失敗。其餘 7 種與「等到逾時才抓到」的 13 種記進 backlog〈技術債〉 |
+| R1-N1 壞的百分比編碼回 500 | 改回 400 |
+| R1-N3 `tailscale serve status --json` 印 `null` 時當成看不懂 | 不改（偏嚴，只影響很舊的版本；哪一版改成 `{}` 待驗） |
+| R1-N4、N5、N6、N8 | 記進 backlog〈技術債〉：服務帳號讀通行碼（6b）、保管處的檔壞了時的訊息（第 7 段）、偵測器原本就漏的寫法、有真的來源時拒絕 `--tailscale`（第 6 段） |
+| R1-N2、N7 | 不改（走不到或只影響外觀；配對碼可以被同網路的裝置弄到作廢是規格本身的性質，照規格的前提，私人網路上只有使用者自己的裝置） |
