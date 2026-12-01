@@ -1,0 +1,201 @@
+// 6-4 管理 `shioaji` 程序：啟動參數、只給列出來的環境變數、金鑰只在子程序、工作資料夾沒有 `.env`、當掉時照間隔重啟、
+// 超過每天的次數就停、上一次留下來的程序被清掉、記下的編號指到別的程式時不結束它。6-5 雜湊對不上時不啟動。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sha256 } from '../src/binary.ts';
+import type { ShioajiPin } from '../src/pins.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { buildEnv, createShioajiProcess, SHIOAJI_ARGS } from '../src/process.ts';
+import type { ShioajiProcessOptions, ShioajiState } from '../src/process.ts';
+
+const ENV_DUMP = fileURLToPath(new URL('./support/env-dump.ts', import.meta.url));
+// 每次隨機產生的假值（只看它出現在哪裡）。
+const KEY = `k-${randomBytes(8).toString('hex')}`;
+const SECRET = `s-${randomBytes(8).toString('hex')}`;
+
+function setup(t: { after(fn: () => void | Promise<void>): void }) {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-sj-'));
+  // 先結束子程序再刪資料夾（Windows 上子程序的工作資料夾還在用時刪不掉）：測試把停的動作放進 stops，不另外掛 after。
+  const stops: (() => void)[] = [];
+  t.after(() => {
+    for (const stop of stops) stop();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const binaryPath = join(dir, 'shioaji-fake');
+  writeFileSync(binaryPath, 'not really a program');
+  const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binaryPath)) };
+  return { dir, binaryPath, pin, stops };
+}
+
+function manualTimers() {
+  const due: { ms: number; fn: () => void }[] = [];
+  return { due, setTimeout: (fn: () => void, ms: number) => { due.push({ ms, fn }); return due.length; }, clearTimeout() { due.length = 0; } };
+}
+
+const baseOptions = (s: ReturnType<typeof setup>, over: Partial<ShioajiProcessOptions> = {}): ShioajiProcessOptions => ({
+  pin: s.pin, binaryPath: s.binaryPath, workDir: join(s.dir, 'work'), stateFile: join(s.dir, 'state.json'),
+  env: { port: 18123, credentials: { apiKey: KEY, secretKey: SECRET }, production: false, homeDir: join(s.dir, 'home'), logDir: join(s.dir, 'logs'), platformEnv: currentPlatform().baseEnv(join(s.dir, 'home')) },
+  platform: currentPlatform(), today: () => '2026-12-01',
+  ...over,
+});
+
+test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 的指定埠；子程序的環境變數就是列出來的那幾個，伺服器設的不會帶過去', async (t) => {
+  const s = setup(t);
+  const dump = join(s.dir, 'dump.json');
+  // 伺服器的環境裡剛好有這些（shioaji 找不到自己的名稱時會改讀的常見名稱）：子程序裡不能有。
+  const planted = { SJ_HTTP_CORS_ORIGINS: '*', BIND_ADDR: '0.0.0.0:80', ENABLE_CORS: 'true', SJ_PROXY: 'http://proxy.invalid', HTTPS_PROXY: 'http://proxy.invalid' };
+  Object.assign(process.env, planted);
+  t.after(() => { for (const key of Object.keys(planted)) delete process.env[key]; });
+  const calls: { file: string; args: readonly string[] }[] = [];
+  const children: ChildProcess[] = [];
+  const proc = createShioajiProcess(baseOptions(s, {
+    spawn(file, args, options) {
+      calls.push({ file, args });
+      const child = nodeSpawn(process.execPath, [ENV_DUMP, ...args, dump], options);
+      children.push(child);
+      return child;
+    },
+  }));
+  s.stops.push(() => proc.stop());
+  proc.start();
+  assert.equal(proc.state.kind, 'running');
+  assert.deepEqual(calls, [{ file: s.binaryPath, args: ['server', 'start', '--auth', '--no-open'] }]);
+  for (let i = 0; i < 200 && !existsSync(dump); i++) await new Promise((r) => setTimeout(r, 25));
+  const seen = JSON.parse(readFileSync(dump, 'utf8')) as { env: Record<string, string>; args: string[] };
+  const expected: Record<string, string> = {
+    ...currentPlatform().baseEnv(join(s.dir, 'home')),
+    SJ_API_KEY: KEY, SJ_SEC_KEY: SECRET, SJ_HTTP_ADDR: '127.0.0.1:18123', SJ_HTTP_AUTH: 'true', SJ_HTTP_CORS: 'false', SJ_PRODUCTION: 'false',
+    SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'false',
+  };
+  // Windows 的 Node（libuv）會從伺服器的環境補這幾個（不是祕密；會影響檔案位置與找程式的，baseEnv 自己給）：只看補的以外多出來的。
+  const libuvAdds = process.platform === 'win32' ? ['LOGONSERVER', 'SYSTEMDRIVE', 'USERDOMAIN', 'USERNAME', 'WINDIR'] : [];
+  const extra = Object.keys(seen.env).filter((k) => !Object.keys(expected).some((e) => e.toUpperCase() === k.toUpperCase()));
+  assert.deepEqual(extra.filter((k) => !libuvAdds.includes(k.toUpperCase())), []);
+  for (const [k, v] of Object.entries(expected)) assert.equal(seen.env[k], v, k);
+  assert.deepEqual(seen.args, [...SHIOAJI_ARGS]);
+  // 金鑰只在子程序的環境變數裡：不在參數、不在狀態檔。
+  const state = readFileSync(join(s.dir, 'state.json'), 'utf8');
+  assert.equal(state.includes(KEY) || state.includes(SECRET), false);
+  assert.equal(calls.some((c) => c.args.some((a) => a.includes(KEY) || a.includes(SECRET))), false);
+});
+
+test('6-4 埠是 8080 或不是合法的埠：不啟動', () => {
+  for (const port of [8080, 0, 70_000, 1.5]) {
+    assert.throws(() => buildEnv({ port, credentials: { apiKey: 'a', secretKey: 'b' }, production: false, homeDir: 'h', logDir: 'l', platformEnv: {} }));
+  }
+});
+
+test('6-4 工作資料夾有 .env、6-5 程式的雜湊對不上：不啟動，狀態寫出來', (t) => {
+  const s = setup(t);
+  let spawned = 0;
+  const spawn = () => { spawned++; return new EventEmitter() as unknown as ChildProcess; };
+  const work = join(s.dir, 'work');
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, '.env'), 'X=1');
+  const again = createShioajiProcess(baseOptions(s, { spawn }));
+  again.start();
+  assert.deepEqual(again.state, { kind: 'failed', reason: 'envFile' });
+  assert.equal(spawned, 0);
+  rmSync(join(work, '.env'));
+  writeFileSync(s.binaryPath, 'swapped');
+  const tampered = createShioajiProcess(baseOptions(s, { spawn }));
+  tampered.start();
+  assert.deepEqual(tampered.state, { kind: 'failed', reason: 'binaryHash' });
+  assert.equal(spawned, 0);
+});
+
+test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超過就停；隔天重新算', (t) => {
+  const s = setup(t);
+  const timers = manualTimers();
+  let day = '2026-12-01';
+  const kids: EventEmitter[] = [];
+  const states: ShioajiState[] = [];
+  const stdio: unknown[] = [];
+  const spawn = (_file: string, _args: readonly string[], opts: SpawnOptions) => {
+    stdio.push(opts.stdio);
+    const kid = Object.assign(new EventEmitter(), { pid: 4242 + kids.length, exitCode: null });
+    kids.push(kid);
+    return kid as unknown as ChildProcess;
+  };
+  const options = baseOptions(s, { spawn, timers, today: () => day, onState: (st) => states.push(st), platform: { processInfo: () => undefined, kill() {} } });
+  const proc = createShioajiProcess(options);
+  proc.start();
+  const waits: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    kids.at(-1)!.emit('exit', 1);
+    if (proc.state.kind !== 'restarting') break;
+    waits.push(proc.state.inMs);
+    timers.due.shift()!.fn();
+  }
+  assert.deepEqual(waits, [5_000, 10_000, 20_000, 40_000, 80_000]);
+  assert.deepEqual(proc.state, { kind: 'failed', reason: 'tooManyRestarts' });
+  assert.equal(kids.length, 6, '第一次加上重啟 5 次');
+  // 同一個（伺服器沒重開）：每 10 分鐘看一次日期，隔天自己再啟動、重新算。
+  assert.equal(timers.due.length, 1, '排了看日期的計時');
+  assert.equal(timers.due[0]!.ms, 600_000);
+  timers.due.shift()!.fn();
+  assert.equal(kids.length, 6, '同一天不啟動');
+  day = '2026-12-02';
+  timers.due.shift()!.fn();
+  assert.equal(kids.length, 7, '隔天自己啟動');
+  assert.equal(proc.state.kind, 'running');
+  kids.at(-1)!.emit('exit', 1);
+  assert.deepEqual(proc.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
+  timers.due.length = 0;
+  void proc.stop();
+  day = '2026-12-01';
+  writeFileSync(options.stateFile, JSON.stringify({ day, restarts: 5 }));
+  // 伺服器重開：同一天照樣算（存在狀態檔）。
+  const restarted = createShioajiProcess(options);
+  restarted.start();
+  kids.at(-1)!.emit('exit', 1);
+  assert.deepEqual(restarted.state, { kind: 'failed', reason: 'tooManyRestarts' });
+  // 隔天重新算。
+  day = '2026-12-02';
+  const nextDay = createShioajiProcess(options);
+  nextDay.start();
+  kids.at(-1)!.emit('exit', 1);
+  assert.deepEqual(nextDay.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
+  // 它的輸出不接（標準錯誤會印出金鑰的前 10 個字：〈平台事實〉）。
+  assert.ok(stdio.length > 0 && stdio.every((v) => v === 'ignore'), '每次啟動都是 stdio: ignore');
+});
+
+test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指到別的程式（啟動時間或路徑對不上）時不結束它', async (t) => {
+  const s = setup(t);
+  const platform = currentPlatform();
+  const sleeper = () => {
+    const kid = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    s.stops.push(() => { try { kid.kill('SIGKILL'); } catch { /* 已經結束 */ } });
+    return kid;
+  };
+  const exited = (kid: ChildProcess) => new Promise<boolean>((resolve) => {
+    if (kid.exitCode !== null || kid.signalCode !== null) { resolve(true); return; }
+    const timer = setTimeout(() => resolve(false), 5_000);
+    kid.once('exit', () => { clearTimeout(timer); resolve(true); });
+  });
+  const noSpawn = () => Object.assign(new EventEmitter(), { pid: undefined, exitCode: null }) as unknown as ChildProcess;
+
+  const stale = sleeper();
+  const info = await (async () => { for (let i = 0; i < 100; i++) { const got = platform.processInfo(stale.pid!); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } return undefined; })();
+  assert.ok(info, '讀得到那個程序的啟動時間與路徑');
+  writeFileSync(join(s.dir, 'state.json'), JSON.stringify({ pid: stale.pid, startedAt: info.startedAt, path: info.path }));
+  createShioajiProcess(baseOptions(s, { spawn: noSpawn })).start();
+  assert.equal(await exited(stale), true, '三個都對得上：結束它');
+
+  for (const wrong of [{ startedAt: 'another start time' }, { path: join(s.dir, 'another-program') }]) {
+    const other = sleeper();
+    const live = await (async () => { for (let i = 0; i < 100; i++) { const got = platform.processInfo(other.pid!); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } return undefined; })();
+    writeFileSync(join(s.dir, 'state.json'), JSON.stringify({ pid: other.pid, startedAt: live!.startedAt, path: live!.path, ...wrong }));
+    createShioajiProcess(baseOptions(s, { spawn: noSpawn })).start();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(other.exitCode === null && other.signalCode === null, true, `${Object.keys(wrong)[0]} 對不上：不結束它`);
+  }
+});

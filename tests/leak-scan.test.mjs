@@ -4,12 +4,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFile, checkIdent, checkPath, hashWordList, loadWords, parseWordList, scanText } from '../tools/leak-scan.mjs';
+import { checkFile, checkIdent, checkPath, hashWordList, loadWords, parseWordList, repoTop, scanText } from '../tools/leak-scan.mjs';
 
 const j = (...parts) => parts.join('');
 const rules = (text, options) => [...new Set(scanText(text, { path: 'src/a.mjs', ...options }).map((finding) => finding.rule))];
@@ -823,4 +823,49 @@ describe('缺私人字詞清單就擋（D-002 第 6 點）', () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, MISSING);
   });
+});
+
+test('repoTop：repo 裡的子資料夾回最上層；不是 repo 回 undefined（6c：清單照指令所在的 repo 找）', () => {
+  const base = mkdtempSync(join(tmpdir(), 'istock-top-'));
+  try {
+    const repo = join(base, 'repo');
+    mkdirSync(join(repo, 'sub'), { recursive: true });
+    execFileSync('git', ['init', '-q', repo]);
+    assert.equal(realpathSync(repoTop(join(repo, 'sub'))), realpathSync(repo));
+    assert.equal(repoTop(base), undefined);
+    assert.equal(repoTop(undefined), undefined);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+describe('骨架第 6 段 6c：「名稱 = 值」以外設金鑰的寫法（第 4 段 R1-N6、R1-S6）', () => {
+  const value = j('Zq8Lm2', 'Xv7Tn4Rb9Kc3');
+  const blocked = [
+    ['PowerShell 的 $env:', j('$env:SJ_API_KEY = "', value, '"'), 'scripts/x.ps1'],
+    ['PowerShell 的 $env:（沒有空白）', j('$env:SJ_SEC_KEY="', value, '"'), 'scripts/x.ps1'],
+    ['Set-Item Env:', j('Set-Item Env:SJ_API_KEY "', value, '"'), 'scripts/x.ps1'],
+    ['Set-Item -Path Env: -Value', j('Set-Item -Path Env:API_TOKEN -Value "', value, '"'), 'scripts/x.ps1'],
+    ['[Environment]::SetEnvironmentVariable', j('[Environment]::SetEnvironmentVariable("SJ_SEC_KEY", "', value, '", "User")'), 'scripts/x.ps1'],
+    ['setx', j('setx SJ_API_KEY "', value, '"'), 'docs/x.md'],
+    ['setx 沒有引號', j('setx /m DB_PASS', 'WORD ', value), 'docs/x.md'],
+    ['命令列的 --api-key 值', j('shioaji server start --api-key ', value), 'docs/x.md'],
+    ['TypeScript 的型別標註', j('const apiKey: string = "', value, '";'), 'src/x.ts'],
+    ['Python 的型別標註', j('api_key: str = "', value, '"'), 'src/x.py'],
+    ['可選的型別與聯集', j('let token?: string | undefined = "', value, '"'), 'src/x.ts'],
+  ];
+  for (const [name, text, path] of blocked) test(`擋下：${name}`, () => assert.ok(rules(text, { path }).includes('assigned-secret'), text));
+  const allowed = [
+    ['$env: 讀環境變數', '$key = $env:SJ_API_KEY', 'scripts/x.ps1'],
+    ['$env: 指到別的變數', '$env:SJ_API_KEY = $plainKey', 'scripts/x.ps1'],
+    ['setx 佔位符', 'setx SJ_API_KEY "<你的金鑰>"', 'docs/x.md'],
+    ['--api-key 接環境變數', 'shioaji server start --api-key $SJ_API_KEY', 'docs/x.md'],
+    ['--token 接下一個參數', 'tool --token --verbose', 'docs/x.md'],
+    ['--password-file 是檔名', 'tool --password-file secrets/pw.txt', 'docs/x.md'],
+    ['型別標註接呼叫', 'const apiKey: string = readKey(config);', 'src/x.ts'],
+    ['型別標註接屬性', 'const token: string | undefined = options.auth?.token;', 'src/x.ts'],
+    ['比較不是指定', 'if (token: string == other) {}', 'src/x.ts'],
+    ['物件的箭頭函式', 'const keys: Record<string, string> = {};', 'src/x.ts'],
+  ];
+  for (const [name, text, path] of allowed) test(`放行：${name}`, () => assert.deepEqual(rules(text, { path }), []));
 });

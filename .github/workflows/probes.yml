@@ -1,0 +1,63 @@
+name: Probes
+# 骨架第 6 段 6b 的探針（docs/tasks/skeleton.md）：在 GitHub 的 Windows 執行機上跑一次，結果寫進規格的〈平台事實〉。
+# 不在 gate 裡（不擋合併）：只在探針的程式或鎖定的版本改了時跑。執行機用完就丟，不碰使用者的電腦。
+# 用到的 action 都固定到 commit 的雜湊（後面註明版本）。
+on:
+  push:
+    paths:
+      - tools/probes/shioaji/**
+      - adapters/sinopac/src/pins.ts
+      - adapters/sinopac/src/binary.ts
+      - .github/workflows/probes.yml
+      - installer/dev-service.ps1
+      - tools/probes/service/**
+      - tools/probes/taishin/**
+      - apps/server/src/platform/windows/**
+      - apps/server/src/core/keep-awake.ts
+      - apps/server/src/admin/**
+
+permissions:
+  contents: read
+
+jobs:
+  shioaji-sentinel:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - run: node tools/probes/shioaji/sentinel.mjs "$RUNNER_TEMP/shioaji-probe"
+
+  # 6-6 服務帳號：兩個虛擬服務帳號的伺服器、一個一般帳號，看 DPAPI、權限、保持清醒（tools/probes/service/accounts.ps1）。
+  service-accounts:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+        shell: bash
+      - run: pnpm install --frozen-lockfile
+        shell: bash
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/probes/service/accounts.ps1 -Out "$env:RUNNER_TEMP\service-probe"
+        shell: pwsh
+
+  # 6-7 台新 Nova 的 Node.js SDK：原生模組、安裝腳本、不登入時載不載得進來（tools/probes/taishin/sdk.mjs）。
+  taishin-sdk:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+      - run: node tools/probes/taishin/sdk.mjs "$RUNNER_TEMP/taishin-probe"

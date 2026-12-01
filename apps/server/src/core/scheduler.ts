@@ -123,6 +123,9 @@ export interface Scheduler {
   readonly lastSnapshotSlot: Micros | undefined;
   /** 記下這一個時段刷新過了（存進帳）。 */
   markSnapshotSlot(slot: Micros | undefined): Promise<void>;
+  /** 收盤後那一份全市場快照整份拿到了（存在帳上；換日歸零）。 */
+  readonly closingFetched: boolean;
+  markClosingFetched(): Promise<void>;
   stop(): void;
 }
 
@@ -367,6 +370,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     async markSnapshotSlot(slot) {
       ledger.snapshotSlot = slot;
+      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+    },
+    get closingFetched() { return ledger.closingFetched === true; },
+    async markClosingFetched() {
+      ledger.closingFetched = true;
       try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
     },
     /** 停掉：排著的與之後進來的都回失敗（code 是 stopped）；已經送出去的照樣等來源回（最多到逾時）。 */

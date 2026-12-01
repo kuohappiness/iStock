@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
+import { describe, loadWords, repoTop, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 import { parse, UNKNOWN } from './shell-words.mjs';
 import {
   WORD_BRACES, WORD_ENV_GONE, WORD_ENV_SHOWN, WORD_GLOB_CWD, WORD_HINTS, WORD_INDIRECT, WORD_LIST, assignProblem, builtinProblem, codeProblems, isEnvironFile,
@@ -309,16 +309,34 @@ function inspectGit(words, state, report, gitDirHere = false) {
   }
   if (['commit', 'merge', 'pull', 'push'].includes(sub)) {
     if (otherRepo) report(selfFix(`commit、merge、pull、push 不搭配 --git-dir、--work-tree 或 GIT_DIR、GIT_WORK_TREE：看不出用的是哪個 repo 的設定，提交前的檢查可能不會跑。先 cd 到那個 repo 再做`));
-    // 這段指令走過的每個資料夾都查（hook 收到的資料夾、每個 cd 的目的地、這次的 -C）：括號、管線、if 裡的 cd 不一定生效，
-    // cd 也可能失敗，追不準真正的位置，就每個可能的位置都查。cd 後面是變數時，查得到的只有之前走過的資料夾。
-    const dirs = new Set(state.visited);
-    if (dir !== undefined) dirs.add(dir);
-    for (const candidate of dirs) {
-      if (!state.checked.has(candidate)) state.checked.set(candidate, state.repoCheck(candidate));
-      const problem = state.checked.get(candidate);
-      if (problem) report(selfFix(problem));
-    }
+    requireHooks(state, dir, report);
   }
+}
+
+/**
+ * 這段指令走過的每個資料夾都查 core.hooksPath（hook 收到的資料夾、每個 cd 的目的地、這次的 -C）：括號、管線、if 裡的 cd 不一定生效，
+ * cd 也可能失敗，追不準真正的位置，就每個可能的位置都查。cd 後面是變數時，查得到的只有之前走過的資料夾。
+ */
+function requireHooks(state, dir, report) {
+  const dirs = new Set(state.visited);
+  if (dir !== undefined) dirs.add(dir);
+  for (const candidate of dirs) {
+    if (!state.checked.has(candidate)) state.checked.set(candidate, state.repoCheck(candidate));
+    const problem = state.checked.get(candidate);
+    if (problem) report(selfFix(problem));
+  }
+}
+
+/** gh 會順便推分支（或改遠端分支）的指令：和 git push 一樣先查 core.hooksPath（新 clone 沒設時提醒）。 */
+function ghPushes(words) {
+  const sub = words[1];
+  const action = ghAction(words, 2);
+  const has = (...flags) => words.some((w) => flags.includes(w) || flags.some((f) => f.startsWith('--') && w.startsWith(`${f}=`)));
+  if (sub === 'pr' && ['create', 'new', 'checkout', 'co'].includes(action)) return true;
+  if (sub === 'pr' && action === 'merge' && has('--delete-branch', '-d')) return true;
+  if (sub === 'repo' && action === 'create' && has('--push')) return true;
+  if (sub === 'repo' && action === 'sync') return true;
+  return false;
 }
 
 /** -C 與 cd 的資料夾；裡面有變數或指令替換時不知道，回傳 undefined。 */
@@ -411,7 +429,7 @@ const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{0-9@*]|%[A-Za
  * gh api 的 GET 與 graphql 的查詢（不是 mutation）只讀，不掃；graphql 的 query 欄位本來就用 $owner 這類變數，不算看不到。
  */
 function inspectGhText(words, state, report) {
-  const loaded = state.words();
+  const loaded = state.words(state.cwd);
   if (!loaded.matcher) return report(wordsProblem(loaded));
   const api = words[1] === 'api';
   const textFlags = api ? GH_API_TEXT_FLAGS : GH_TEXT_FLAGS;
@@ -461,6 +479,7 @@ function inspectGhText(words, state, report) {
 function inspectGh(words, state, report) {
   const sub = words[1];
   const action = ghAction(words, 2);
+  if (ghPushes(words)) requireHooks(state, state.cwd, report);
   // xargs 把輸入接成參數：送出的文字、子指令、gh api 的 -X 都可能從輸入來。看得出只讀的才放行。
   if (state.fromXargs && !(sub !== 'api' && sub && action && (GH_READ.has(action) || GH_READ.has(sub)))) {
     return report(selfFix('gh 經過 xargs 執行，參數從輸入來，看不到送出的內容，沒辦法做外流檢查：把參數直接寫出來，一次送一個'));
@@ -1053,14 +1072,19 @@ export function checkRepoHooks(dir) {
 /**
  * 檢查一段指令，回傳擋下的原因（沒有就是空陣列）。
  * @param {string} command
- * @param {{ mode?: 'bash' | 'pwsh', cwd?: string, repoCheck?: (dir: string) => string | undefined, words?: () => object }} options
- *   words 回傳 leak-scan.mjs 的 loadWords 結果，gh 要送文字時才找清單
+ * @param {{ mode?: 'bash' | 'pwsh', cwd?: string, repoCheck?: (dir: string) => string | undefined, words?: (dir?: string) => object }} options
+ *   words 回傳 leak-scan.mjs 的 loadWords 結果，gh 要送文字時才找清單；dir 是 gh 執行的資料夾（不知道時 undefined）
  */
-export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repoCheck = checkRepoHooks, words = () => loadWords({ root: process.env.CLAUDE_PROJECT_DIR || cwd }) } = {}) {
+export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repoCheck = checkRepoHooks, words = (dir) => loadWords({ root: repoTop(dir ?? cwd) ?? (process.env.CLAUDE_PROJECT_DIR || cwd) }) } = {}) {
   const problems = [];
   const report = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
-  let loaded;
-  const state = { cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck, words: () => (loaded ??= words()), changes: [], reads: [] };
+  // 清單照 gh 執行的資料夾所在的 repo 找（Claude Code 開在 repo 的上一層時，專案資料夾裡沒有清單）；同一個資料夾只找一次。
+  const loaded = new Map();
+  const state = {
+    cwd, visited: [cwd], checked: new Map(), gitDirEnv: false, repoCheck,
+    words: (dir) => { const key = dir ?? ''; if (!loaded.has(key)) loaded.set(key, words(dir)); return loaded.get(key); },
+    changes: [], reads: [],
+  };
   inspectScript(command, mode, state, 0, report);
   // gh 要送出的檔：同一段指令裡有別的指令可能改到它（前後都算：迴圈、背景執行分不出先後），hook 讀到的不一定是送出的內容。
   for (const read of state.reads) {

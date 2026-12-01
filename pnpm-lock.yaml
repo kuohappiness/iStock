@@ -201,11 +201,20 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  adapters/sinopac:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   apps/server:
     dependencies:
       '@istock/adapter-sim':
         specifier: workspace:*
         version: link:../../adapters/sim
+      '@istock/adapter-sinopac':
+        specifier: workspace:*
+        version: link:../../adapters/sinopac
       '@istock/model':
         specifier: workspace:*
         version: link:../../packages/model

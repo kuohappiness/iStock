@@ -278,6 +278,8 @@ export interface LedgerRecord {
   recent: Micros[];
   /** 全市場快照最後一次刷新算在哪一個時段（那個時段開始的時間，行情時鐘）。 */
   snapshotSlot?: Micros | undefined;
+  /** 收盤後那一份全市場快照整份拿到了（和「哪個時段試過」分開記：試過、沒拿到的，備用的時段照樣再查）。 */
+  closingFetched?: boolean | undefined;
 }
 
 export interface DeviceRecord {
@@ -579,6 +581,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
       if (typeof value.snapshotSlot === 'number') ledger.snapshotSlot = value.snapshotSlot;
+      if (value.closingFetched === true) ledger.closingFetched = true;
       return ledger;
     },
     saveLedger(ledger, now) {

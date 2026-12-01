@@ -7,7 +7,7 @@
 // - 私人字詞清單（.local/private-words.txt）只由使用者建、使用者改：AI 用改檔工具寫它一律擋下，免得拿空清單代替。
 // matcher 是不錨定的正規式，可能多比對到別的工具；這裡再判斷一次，不相干的直接放行。
 // 讀不懂輸入或檢查本身出錯時擋下，不放行（hook-entry.mjs 以 exit code 2 結束，stderr 的訊息會回給 Claude）。只用 Node 內建的模組。
-import { describe, loadWords, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
+import { describe, loadWords, repoTop, scanText, wordsProblem } from '../../tools/leak-scan.mjs';
 
 const HOOKS = '：提交前的檢查沒通過就修到通過，跳過或關掉它，等於讓金鑰、個人資訊直接進公開的 repo';
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -33,7 +33,7 @@ function strings(value, field = '', out = []) {
  * @param {{ tool_name?: string, tool_input?: Record<string, unknown>, cwd?: string }} input
  * @param {{ words?: () => object }} options words 回傳 leak-scan.mjs 的 loadWords 結果；要用到時才找清單
  */
-export function findProblems(input, { words = () => loadWords({ root: process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd() }) } = {}) {
+export function findProblems(input, { words = () => loadWords({ root: repoTop(input?.cwd) ?? (process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd()) }) } = {}) {
   const name = String(input?.tool_name ?? '');
   const toolInput = input?.tool_input ?? {};
   const problems = [];

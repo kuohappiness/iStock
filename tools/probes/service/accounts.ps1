@@ -1,0 +1,142 @@
+﻿# 6b 服務帳號的探針（docs/tasks/skeleton.md 6-6）：只在 GitHub 的 Windows 執行機上跑（用完就丟），不在使用者的電腦上跑。
+# 用 installer/dev-service.ps1 註冊兩個用不同虛擬服務帳號跑的伺服器 A、B，另外建一個一般帳號（代表使用者），看：
+# - DPAPI：A 存的保管處，A 重開之後解得開；B 與執行機的帳號解不開。
+# - 權限：一般帳號讀不到 A 的資料夾（保管處、行情的資料庫、log）；讀得到 A 的通行碼（A 有 --operator-sid）、用 istock-admin 管得了 A；
+#   B 沒給，讀不到也管不了（第 4 段 4-6 的 Windows 部分）。
+# - 盤中保持清醒的要求出現在 powercfg /requests。
+# 印出來的只有「是、否」與結束代碼；一般帳號的密碼是當場產生的亂數，不印、用完就刪帳號。
+param([Parameter(Mandatory = $true)][string]$Out)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+
+$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$Dev = Join-Path $Repo 'installer\dev-service.ps1'
+$Base = Join-Path $env:ProgramData 'iStock'
+$A = 'istock-probe-a'
+$B = 'istock-probe-b'
+$DataA = Join-Path $Base "data\$A"
+$DataB = Join-Path $Base "data\$B"
+$UserOut = Join-Path $env:SystemDrive 'istock-probe-user'
+$Node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+$Powercfg = Join-Path $env:SystemRoot 'System32\powercfg.exe'
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+
+$result = [ordered]@{}
+$expect = [ordered]@{}
+function Step([string]$Name, $Value, $Expected = $null) {
+  $result[$Name] = $Value
+  if ($null -ne $Expected) { $expect[$Name] = $Expected }
+  Write-Host ("{0}: {1}" -f $Name, (ConvertTo-Json $Value -Compress -Depth 4))
+}
+function Wait-For([scriptblock]$Check, [int]$Seconds) {
+  $end = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $end) { if (& $Check) { return $true }; Start-Sleep -Milliseconds 500 }
+  return [bool](& $Check)
+}
+function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+function KeyReady([string]$Data) { Test-Path -LiteralPath (Join-Path $Data 'admin\admin.key') }
+function Has-Event([string]$Data, [string]$Event) {
+  $dir = Join-Path $Data 'logs'
+  if (-not (Test-Path -LiteralPath $dir)) { return $false }
+  return [bool](Get-ChildItem -LiteralPath $dir -Filter '*.log' | Select-String -SimpleMatch "`"$Event`"" -Quiet)
+}
+
+# ── 一般帳號（代表使用者）──
+$bytes = New-Object byte[] 24
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$secure = ConvertTo-SecureString ([Convert]::ToBase64String($bytes) + 'aA1!') -AsPlainText -Force
+$bytes = $null
+$user = New-LocalUser -Name 'istockprobe' -Password $secure -PasswordNeverExpires -AccountNeverExpires
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member 'istockprobe'
+$cred = New-Object Management.Automation.PSCredential('istockprobe', $secure)
+$sid = $user.SID.Value
+
+try {
+  & $Dev -Name $A -Port 8711 -OperatorSid $sid -NoRestart -ServerArgs @('--day', '2026-12-01', '--start-at', '09:00')
+  & $Dev -Name $B -Port 8712 -NoOperator -NoRestart -ServerArgs @('--day', '2026-12-01', '--start-at', '09:00')
+
+  # ── A 啟動 ──
+  Start-Service $A
+  Step 'A started (admin.key within 120 s)' (Wait-For { KeyReady $DataA } 120) $true
+  $svc = Get-CimInstance Win32_Service -Filter "Name='$A'"
+  Step 'A service account' $svc.StartName "NT SERVICE\$A"
+  $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($svc.ProcessId)" | Where-Object { $_.Name -eq 'node.exe' } | Select-Object -First 1
+  $owner = if ($child) { Invoke-CimMethod -InputObject $child -MethodName GetOwner } else { $null }
+  Step 'A node runs as' $(if ($owner) { "$($owner.Domain)\$($owner.User)" } else { 'not found' }) "NT SERVICE\$A"
+
+  # ── 保持清醒 ──
+  $held = Wait-For { (& $Powercfg /requests | Out-String) -match 'powershell\.exe' } 60
+  Step 'keep-awake request in powercfg /requests' $held $true
+  $section = ((& $Powercfg /requests | Out-String) -split "`r?`n`r?`n" | Where-Object { $_ -match '^SYSTEM:' }) -join ''
+  Write-Host "--- powercfg /requests (SYSTEM) ---`n$section"
+
+  # ── DPAPI ──
+  $vaultA = Join-Path $DataA 'vault.json'
+  Step 'A vault file exists' (Test-Path -LiteralPath $vaultA) $true
+  $before = Hash $vaultA
+  Restart-Service $A -Force
+  Step 'A running again after restart' (Wait-For { (Get-Service $A).Status -eq 'Running' -and (KeyReady $DataA) } 120) $true
+  Start-Sleep -Seconds 5
+  Step 'A still running 5 s later' ((Get-Service $A).Status -eq 'Running') $true
+  Step 'A vault unchanged (decrypted, not regenerated)' ((Hash $vaultA) -eq $before) $true
+  Step 'A log has server.vault-failed' (Has-Event $DataA 'server.vault-failed') $false
+
+  Add-Type -AssemblyName System.Security
+  $entries = (Get-Content -LiteralPath $vaultA -Raw | ConvertFrom-Json).entries
+  $first = ($entries | Get-Member -MemberType NoteProperty | Select-Object -First 1).Name
+  $adminDecrypts = try { [void][Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($entries.$first), $null, 'CurrentUser'); $true } catch { $false }
+  Step 'runner admin account decrypts A vault' $adminDecrypts $false
+
+  Start-Service $B
+  Step 'B started' (Wait-For { KeyReady $DataB } 120) $true
+  Stop-Service $B -Force
+  Copy-Item -LiteralPath $vaultA -Destination (Join-Path $DataB 'vault.json') -Force
+  Start-Service $B -ErrorAction SilentlyContinue
+  Step 'B with A vault stops by itself' (Wait-For { (Get-Service $B).Status -eq 'Stopped' } 90) $true
+  Step 'B log has server.vault-failed' (Has-Event $DataB 'server.vault-failed') $true
+  Remove-Item -LiteralPath (Join-Path $DataB 'vault.json') -Force
+  Start-Service $B
+  Step 'B started with its own vault' (Wait-For { KeyReady $DataB } 120) $true
+
+  # ── 一般帳號 ──
+  New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
+  & (Join-Path $env:SystemRoot 'System32\icacls.exe') $UserOut '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  # 執行機的 node 裝在管理員帳號的資料夾裡（使用者的電腦上 node 在使用者自己讀得到的地方）：給一般帳號讀與執行。
+  & (Join-Path $env:SystemRoot 'System32\icacls.exe') (Split-Path -Parent $Node) '/grant' "*${sid}:(OI)(CI)RX" '/C' '/Q' | Out-Null
+  $asUser = Join-Path $PSScriptRoot 'as-user.ps1'
+  $userResult = Join-Path $UserOut 'result.json'
+  try {
+    $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Credential $cred -LoadUserProfile -WorkingDirectory $UserOut -Wait -PassThru -WindowStyle Hidden `
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asUser`"", '-Out', "`"$userResult`"", '-DataA', "`"$DataA`"", '-DataB', "`"$DataB`"", '-Repo', "`"$Repo`"", '-Node', "`"$Node`"", '-Base', "`"$Base`"", '-ServiceA', "`"$(Join-Path $Base "service\$A")`"")
+    Step 'as-user exit code' $p.ExitCode 0
+    $u = Get-Content -LiteralPath $userResult -Raw | ConvertFrom-Json
+    Step 'user lists A data dir' $u.listA 'no'
+    Step 'user reads A vault' $u.vaultA 'no'
+    Step 'user reads A market database' $u.marketA 'no'
+    Step 'user lists A logs' $u.logsA 'no'
+    Step 'user reads A pass-code (operator)' $u.keyA 'yes'
+    Step 'user reads B pass-code (not operator)' $u.keyB 'no'
+    Step 'user creates a file in iStock base dir' $u.writeBase 'no'
+    Step 'user creates a file in iStock tools dir' $u.writeTools 'no'
+    Step 'user creates a file in A service dir' $u.writeServiceA 'no'
+    Step 'user istock-admin status on A (exit code)' $u.adminA 0
+    Step 'user istock-admin status on B fails' ($u.adminB -ne 0) $true
+    Write-Host "--- istock-admin on A ---`n$($u.adminAOut)`n--- istock-admin on B ---`n$($u.adminBOut)"
+  } catch {
+    Step 'as-user could not run' $_.Exception.GetType().Name
+  }
+} finally {
+  foreach ($name in @($A, $B)) {
+    $logs = Join-Path $Base "service\$name\logs"
+    if (Test-Path -LiteralPath $logs) {
+      foreach ($f in Get-ChildItem -LiteralPath $logs -Filter '*.log') { Write-Host "--- $name $($f.Name) (tail) ---"; Get-Content -LiteralPath $f.FullName -Tail 15 | Write-Host }
+    }
+    try { & $Dev -Name $name -Uninstall } catch { Write-Host "uninstall $name failed: $($_.Exception.GetType().Name)" }
+  }
+  Remove-LocalUser -Name 'istockprobe' -ErrorAction SilentlyContinue
+}
+
+$mismatch = @($expect.Keys | Where-Object { (ConvertTo-Json $result[$_] -Compress) -ne (ConvertTo-Json $expect[$_] -Compress) })
+Write-Host "--- differs from the expectation: $($mismatch.Count) ---"
+foreach ($k in $mismatch) { Write-Host "$k : got $(ConvertTo-Json $result[$k] -Compress), expected $(ConvertTo-Json $expect[$k] -Compress)" }
+$result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Out 'result.json') -Encoding UTF8

@@ -15,7 +15,9 @@
 //   查失敗的時段每重開一次會再查一次（帳退回去了，見下一點），有預算擋著。
 // - 查到一半沒查完（來源回失敗、逾時、預算不夠、正常關機）：帳退回上一個時段，重開時同一個時段再查；這一次執行裡不馬上重查
 //   （等下一個時段）。被強制結束時退不回去，那個時段算查過了（服務一直重啟也不會一直重查）。
-//   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45 各再試一次（拿到了就不用），不然要等到隔天開盤前。
+//   收盤後那一份（13:45）沒拿到時，💡 14:15、14:45，之後每小時的 45 分到 23:45 再試（拿到了就不用）。「收盤後那一份拿到了」
+//   和「這個時段試過」分開記在帳上：查詢卡住時正常關機（帳上留著 13:45 試過）、14:45 之後才啟動而啟動那一次失敗，之後照樣有時段
+//   再查（第 3 段第四輪審查 R4-S2）。只排到當天的 23:45：過了午夜，來源的那一份是不是還是前一天收盤的不確定。
 // - 收盤後那一份（收盤後的時段或備用的時段）整份查完時告訴核心（onClosing）：核心用它寫當天的日 K（3a 第 3 點）。
 //   沒查完的那一次不算（一部分是收盤後的、一部分還是盤中的，合不出整天）。
 import { localToMicros } from '@istock/sdk';
@@ -39,9 +41,11 @@ export function refreshSlots(venue: Venue, day: TradingDay): Micros[] {
   return slots;
 }
 
-/** 收盤後那一份（13:45）沒拿到時才用的時段：💡 14:15、14:45。 */
+/** 收盤後那一份（13:45）沒拿到時才用的時段：💡 14:15、14:45，之後每小時的 45 分到 23:45。 */
 export function backupSlots(venue: Venue, day: TradingDay): Micros[] {
-  return [localToMicros(venue, day, 14, 15), localToMicros(venue, day, 14, 45)];
+  const slots = [localToMicros(venue, day, 14, 15)];
+  for (let hour = 14; hour <= 23; hour++) slots.push(localToMicros(venue, day, hour, 45));
+  return slots;
 }
 
 export interface SnapshotStoreOptions {
@@ -55,8 +59,11 @@ export interface SnapshotStoreOptions {
   onVersion(version: number): void;
   /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
   persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
-  /** 收盤後那一份（收盤後的時段或備用的時段）整份查完了：手上的就是這一天收盤的價量。 */
-  onClosing?(tradingDay: TradingDay): void;
+  /**
+   * 收盤後那一份（收盤後的時段或備用的時段）整份查完了：returned 那幾檔手上的就是這一天收盤的價量。來源少回的那幾檔
+   * 不在裡面（手上的是盤中的，不能當收盤的寫；第 3 段第四輪審查 R4-S3）。
+   */
+  onClosing?(tradingDay: TradingDay, returned: ReadonlySet<InstrumentId>): void;
   log?: Logger | undefined;
 }
 
@@ -100,11 +107,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
 
-  /** 這一天的時段：收盤後那一份還沒拿到（帳上還沒記到收盤後的時段）時，加上備用的時段。 */
+  /** 這一天的時段：收盤後那一份還沒拿到（帳上沒記「拿到了」）時，加上備用的時段。 */
   const slots = (): Micros[] => {
     const list = refreshSlots(options.venue, tradingDay!);
-    const closing = list.at(-1)!;
-    return (options.scheduler.lastSnapshotSlot ?? -Infinity) >= closing ? list : [...list, ...backupSlots(options.venue, tradingDay!)];
+    return options.scheduler.closingFetched ? list : [...list, ...backupSlots(options.venue, tradingDay!)];
   };
   /** now 所在的時段：時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
   const slotOf = (now: Micros): Micros => {
@@ -169,6 +175,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       const list = instruments.length ? instruments : [...snapshots.keys()];
       let count = 0;
       let failed = false;
+      const returned = new Set<InstrumentId>();
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
@@ -184,6 +191,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         for (const incoming of outcome.value) {
           if (incoming.tradingDay !== tradingDay) continue;
           snapshots.set(incoming.instrument, combine(snapshots.get(incoming.instrument), incoming));
+          returned.add(incoming.instrument);
           count++;
         }
       }
@@ -198,7 +206,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
         }
         // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
-        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) options.onClosing?.(day);
+        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) {
+          await options.scheduler.markClosingFetched();
+          options.onClosing?.(day, returned);
+        }
       }
       return count;
     })().finally(() => { running = undefined; });

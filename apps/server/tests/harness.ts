@@ -117,6 +117,8 @@ export interface HarnessOptions {
   holidays?: string[];
   /** 啟動前在儲存裡先做的事（例如先放一個停掉的狀態）。 */
   beforeStart?: (storage: Storage) => Promise<void>;
+  /** 轉接器建好、核心啟動之前（例如讓啟動時的那一次刷新失敗）。 */
+  onAdapter?: (sim: SimAdapter) => void;
 }
 
 export async function startHarness(options: HarnessOptions): Promise<Harness> {
@@ -141,6 +143,7 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
       wrapped.unsubscribe = (instrument, kind) => { adapterCalls.push({ kind: 'unsubscribe', instrument }); return sim.unsubscribe(instrument, kind); };
       wrapped.snapshots = (ids) => { adapterCalls.push({ kind: 'snapshots' }); return sim.snapshots(ids); };
       wrapped.historyBars = (request) => { adapterCalls.push({ kind: 'history', instrument: request.instrument }); return sim.historyBars(request); };
+      options.onAdapter?.(sim);
       return wrapped;
     },
     clock,

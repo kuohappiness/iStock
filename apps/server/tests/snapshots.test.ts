@@ -16,6 +16,8 @@ function store(refreshed: Snapshot[] = []) {
   const scheduler = {
     lastSnapshotSlot: undefined,
     async markSnapshotSlot() {},
+    closingFetched: false,
+    async markClosingFetched() {},
     async request(request: { run(): Promise<{ ok: true; value: unknown } | { ok: false }> }) { return request.run(); },
   } as unknown as Scheduler;
   const s = createSnapshotStore({
@@ -138,6 +140,8 @@ test('3a-3 收盤後那一份整份查完才告訴核心（寫日 K）：盤中�
   const scheduler = {
     lastSnapshotSlot: undefined,
     async markSnapshotSlot() {},
+    closingFetched: false,
+    async markClosingFetched() {},
     async request(request: { run(): Promise<unknown> }) { return request.run(); },
   } as unknown as Scheduler;
   let failSecond = false;

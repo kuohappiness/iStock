@@ -25,14 +25,17 @@ export interface Platform {
   adminEndpoint(dataDir: string): string;
   /** 建只有自己讀寫得到的資料夾（Linux 0700；Windows 拿掉繼承，只給自己、SYSTEM、Administrators）。 */
   preparePrivateDir(dir: string): void;
-  /** 檔案只有自己（與 SYSTEM、Administrators）讀寫得到。 */
-  restrictFile(path: string): void;
+  /**
+   * 檔案只有自己（與 SYSTEM、Administrators）讀寫得到。readers 是另外只給「讀」的帳號（Windows 的 SID）：
+   * 伺服器用服務帳號跑時，使用者自己的帳號要讀得到管理通道的通行碼（6b）。Linux 不支援，給了就丟出錯誤。
+   */
+  restrictFile(path: string, readers?: readonly string[]): void;
   /** 聽之前：前一次留下、已經沒人在聽的 socket 檔刪掉（Linux）；有人在聽是 busy。 */
   clearStaleEndpoint(endpoint: string): Promise<'clear' | 'busy'>;
   /** 聽了之後（Linux 把 socket 設成 0600）。 */
   secureEndpoint(endpoint: string): void;
-  /** doctor 用：這個檔或資料夾是不是只有自己（與 SYSTEM、Administrators）讀寫得到。 */
-  checkPrivate(path: string, kind: 'file' | 'dir' | 'socket'): PrivateCheck;
+  /** doctor 用：這個檔或資料夾是不是只有自己（與 SYSTEM、Administrators，和給了的 readers）讀寫得到。 */
+  checkPrivate(path: string, kind: 'file' | 'dir' | 'socket', readers?: readonly string[]): PrivateCheck;
 
   // ── Funnel 的檢查（4a 第 2 點）──
   /** 跑一次 `tailscale serve status --json`；command 給了就用它（測試用的假指令，可以是「程式＋前面的參數」）。輸出不交給 log。 */
@@ -41,4 +44,15 @@ export interface Platform {
   // ── 帳密保管處（4b 第 3 點）──
   /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密。file 是保管處的檔。 */
   createVault(file: string): Vault;
+
+  // ── 保持清醒（6b；D-004 第 1 點）──
+  /** 向作業系統要求不睡眠，回傳放掉的函式。Windows 是一個常駐的 PowerShell 程序；Linux 什麼都不做。 */
+  keepAwake(): KeepAwakeHold;
+}
+
+export interface KeepAwakeHold {
+  /** 放掉（重複呼叫沒關係）。 */
+  release(): void;
+  /** 要求的程序自己結束了（例如被結束）：交給呼叫的人決定要不要再要一次。 */
+  onExit(listener: () => void): void;
 }

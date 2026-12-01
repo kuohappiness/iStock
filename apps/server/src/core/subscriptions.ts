@@ -54,6 +54,8 @@ interface Unit {
   state: UnitState;
   /** 沒人要之後，保留到這個時間（系統時鐘）。 */
   retainUntil?: Micros | undefined;
+  /** 訂閱送出去了（排在退訂後面等的還沒送）。 */
+  sent?: boolean;
 }
 
 export interface SubscriptionManager {
@@ -71,6 +73,8 @@ export interface SubscriptionManager {
   readonly limit: number;
   /** 保留時間到了的退訂。 */
   tick(): void;
+  /** 換日：來源拒絕過的（沒有這一檔）清掉，重新試（商品資料每天更新：新上市的、昨天暫時查不到的）。 */
+  newDay(): void;
   /** 等還在送的訂閱與退訂都有回應（測試用）。 */
   settled(): Promise<void>;
   /** 關機：全部退訂（保留中的也是），之後不再訂；等退訂都有回應。 */
@@ -100,7 +104,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   const lastUsed = new Map<InstrumentId, Micros>();
   let watchlistIndex = new Map<InstrumentId, number>();
   const units = new Map<string, Unit>();
-  /** 轉接器拒絕過的（沒有這一檔）：這次開機不再重試（商品資料每天更新，第 6 段接真的來源時改成換日清掉）。 */
+  /** 轉接器拒絕過的（沒有這一檔）：當天不再重試，換日清掉（newDay）。 */
   const rejected = new Set<InstrumentId>();
   const modes = new Map<InstrumentId, Mode>();
   const inflight = new Set<Promise<unknown>>();
@@ -168,7 +172,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
 
   const unsubscribe = (unit: Unit) => {
     units.delete(unitKey(unit.instrument, unit.kind));
-    sendUnsubscribe(unit.instrument, unit.kind);
+    // 還排在退訂後面、沒送出去的訂閱：不用退（輪到它時也不送，見 subscribe）。
+    if (unit.sent !== false) sendUnsubscribe(unit.instrument, unit.kind);
     if (unit.state === 'active') options.events.onStopped(unit.instrument, unit.kind);
   };
 
@@ -183,6 +188,9 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     };
     /** 送出訂閱，最多等 CALL_TIMEOUT_MS；沒回當成失敗（來源沒有回應，和斷線一樣退避再試）。 */
     const send = (): Promise<AdapterResult<void>> => {
+      // 排在退訂後面等的時候已經不要了：不送（第 3 段第四輪審查 R4-S5；送出去的話來源那邊會多一個沒人管的訂閱，佔掉額度）。
+      if (units.get(key) !== unit) return Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'not wanted' } });
+      unit.sent = true;
       let timedOut = false;
       const call = options.adapter.subscribe(instrument, kind);
       // 保險：逾時之後才回「訂到了」，又沒人要這一個（又要了的話新的那一個在等自己的回應）就再退一次。
@@ -199,6 +207,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     };
     // 退訂先送完（來源先收到訂閱會回額度用完）。
     const before = [...unsubscribing];
+    if (before.length) unit.sent = false;
     const sending = before.length ? Promise.allSettled(before).then(send) : send();
     track(sending).then((result) => {
       if (units.get(key) !== unit) {
@@ -296,6 +305,11 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       recompute();
     },
     get limit() { return limit; },
+    newDay() {
+      if (!rejected.size) return;
+      rejected.clear();
+      recompute();
+    },
     tick() {
       const now = options.systemNow();
       if (loweredAt !== undefined && now - loweredAt >= QUOTA_RESTORE_MICROS) {
