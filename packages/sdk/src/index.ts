@@ -5,6 +5,7 @@ import type { Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, Ma
 
 export * from '@istock/model';
 export * from './display.ts';
+export * from './frame.ts';
 
 export const SDK_VERSION = 0;
 

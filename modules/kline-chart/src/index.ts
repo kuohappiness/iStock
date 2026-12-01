@@ -8,7 +8,7 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, Time, UTCTimestamp } from 'lightweight-charts';
-import { chartTime } from '@istock/sdk';
+import { afterPaint, chartTime } from '@istock/sdk';
 import type { Bar, ChartInterval, InstrumentId, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
@@ -104,6 +104,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let current: InstrumentId | undefined;
   let token = 0;
   let bars: Bar[] = [];
+  /** 圖上現在畫的是哪一檔、哪個週期（換檔或換週期、新的資料還沒到時，跳動的 K 棒不能改到舊的圖）。 */
+  let shown = '';
   let decimals = 2;
   let offBar = () => {};
   let offAction = () => {};
@@ -156,7 +158,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   const onBar = (b: Bar) => {
     const id = current;
-    if (!id || !bars.length) return;
+    if (!id || !bars.length || shown !== `${id}|${modeKey(chosen)}`) return;
     const minute = chosen.interval.endsWith('m') && chosen.interval !== '1mo';
     if (minute !== (b.interval === '1m')) return;
     const updated = context.data.barFor(id, chosen.interval, b.start);
@@ -174,7 +176,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     scheduleMa();
   };
 
-  async function load(): Promise<void> {
+  async function load(painted?: Promise<void>): Promise<void> {
     const id = current;
     if (!id) return;
     const my = ++token;
@@ -188,10 +190,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void error;
       return;
     }
+    if (painted) await painted;
     if (my !== token) return; // 已經換成別的了（被蓋掉）
     decimals = context.data.quote(id)?.priceDecimals ?? 2;
     bars = result.bars;
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
+    shown = `${id}|${modeKey(want)}`;
     candles.setData(bars.map((b) => toCandle(b, id)));
     volume.setData(bars.map((b) => toVolume(b, id)));
     chart.timeScale().applyOptions({ timeVisible: want.interval.endsWith('m') && want.interval !== '1mo', secondsVisible: false });
@@ -210,7 +214,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offAction();
       offBar = context.data.onBar(id, onBar);
       offAction = context.data.onAction(id, () => { if (chosen.adjusted) void load(); });
-      void load();
+      // 換了一檔：資料先開始拿，畫圖等價格那個畫面畫出來（主要資訊先出）。只換週期時不用等。
+      void load(afterPaint());
     },
     dispose() {
       offBar();

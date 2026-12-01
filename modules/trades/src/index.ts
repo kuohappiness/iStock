@@ -1,6 +1,6 @@
 // 逐筆面板（docs/tasks/skeleton.md 5b）：最近的成交，新的在上；收到 reset（補不回來）的地方標出缺口。
 // 有變動時一個畫面最多更新一次，只插入新的列、拿掉超出的（💡 最多 100 列）。
-import { formatClock, formatPrice } from '@istock/sdk';
+import { afterPaint, formatClock, formatPrice } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory, Trade } from '@istock/sdk';
 
 export const SHOWN = 100;
@@ -89,8 +89,13 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
       made = new WeakMap();
       gapRows = new WeakMap();
       unwatch();
-      unwatch = context.data.watch([id], () => render());
-      schedule();
+      // 逐筆是次要的面板：換了一檔，等價格那個畫面畫出來再畫（主要資訊先出）。
+      unwatch = () => {};
+      void afterPaint().then(() => {
+        if (current !== id) return;
+        unwatch = context.data.watch([id], () => render());
+        schedule();
+      });
     },
     dispose() { unwatch(); cancelAnimationFrame(frame); root.replaceChildren(); },
   };
