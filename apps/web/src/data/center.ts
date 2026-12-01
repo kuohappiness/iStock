@@ -108,7 +108,7 @@ export class DataCenter implements DeviceData {
       this.#info.set(info.instrument, info);
       this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
     }
-    await this.#options.cache?.validated(Date.now());
+    await this.#options.cache?.validated(Date.now()).catch(() => undefined);
   }
 
   async #loadWatchlist(): Promise<void> {

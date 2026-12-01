@@ -90,6 +90,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const dir = c?.direction ?? 'flat';
     for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
     row.tr.classList.toggle('stale', q !== undefined && !q.live);
+    row.tr.dataset.from = q?.fromSnapshot === false ? 'live' : 'snapshot';
     if (flash && q?.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
       const cls = q.last > row.lastValue ? 'flash-up' : 'flash-down';
       row.tr.classList.remove('flash-up', 'flash-down');
@@ -130,7 +131,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       r.tr.classList.toggle('selected', on);
       if (on) r.tr.setAttribute('aria-selected', 'true'); else r.tr.removeAttribute('aria-selected');
     }
-    rows.find((r) => r.id === selected)?.tr.scrollIntoView({ block: 'nearest' });
+    // 只捲自選股自己的捲軸（上下）：用 scrollIntoView 的話，外面能左右捲的版面（手機的單欄）也會被捲回自選股這一頁。
+    const tr = rows.find((r) => r.id === selected)?.tr;
+    if (tr) {
+      const top = tr.offsetTop - (table.tHead?.offsetHeight ?? 0);
+      const bottom = tr.offsetTop + tr.offsetHeight;
+      if (top < scroller.scrollTop) scroller.scrollTop = top;
+      else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight;
+    }
   };
 
   const schedulePreload = (id: InstrumentId) => {
@@ -160,15 +168,24 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = input.value.trim();
-    if (!text) return;
+    // 一次可以貼好幾檔（空白、逗號或頓號分開），照順序一檔一檔加；沒加進去的留在輸入框裡。
+    const codes = input.value.split(/[\s,，、]+/).filter(Boolean);
+    if (!codes.length) return;
     addButton.disabled = true;
     note.textContent = '';
-    void context.watchlist.add(groupId, text).then((r) => {
+    void (async () => {
+      const failed: string[] = [];
+      let reason: string | undefined;
+      for (const code of codes) {
+        const r = await context.watchlist.add(groupId, code);
+        if (r.ok) continue;
+        failed.push(code);
+        reason ??= r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : (r.reason ?? '沒有加進去');
+      }
       addButton.disabled = false;
-      if (r.ok) input.value = '';
-      else note.textContent = r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : (r.reason ?? '沒有加進去');
-    });
+      input.value = failed.join(' ');
+      if (reason) note.textContent = failed.length > 1 ? `${reason}（${failed.length} 檔沒加進去）` : reason;
+    })();
   });
 
   const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); });

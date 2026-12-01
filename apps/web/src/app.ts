@@ -80,11 +80,11 @@ export async function boot(target: HTMLElement): Promise<void> {
   const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
   mount(App, { target, props: { center, recorder, links, phone } });
   await center.start();
-  // 群組還沒選過股票：用自選股的第一檔（B 用第二檔）。自選股是空的時候，加了第一檔再選。
+  // 群組還沒選過股票：A 用自選股的第一檔、B 用第二檔。自選股還不夠的時候，加了再選（B 不和 A 選同一檔）。
   const ensure = () => {
     const items = center.watchlist.groups()[0]?.items ?? [];
     links.ensure('A', items[0]);
-    links.ensure('B', items[1] ?? items[0]);
+    links.ensure('B', items[1]);
   };
   ensure();
   center.watchlist.onChange(ensure);

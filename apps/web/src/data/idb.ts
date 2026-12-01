@@ -51,7 +51,10 @@ export class Cache {
       db.createObjectStore('daily', { keyPath: 'instrument' });
       db.createObjectStore('meta');
     };
-    return new Cache(await promised(request));
+    const db = await promised(request);
+    // 別的分頁要刪掉這個資料庫（過期、撤銷、換配對）：這邊馬上關掉，不擋住它。之後這邊的讀寫都會失敗（呼叫的地方當成沒有快取）。
+    db.onversionchange = () => db.close();
+    return new Cache(db);
   }
 
   close(): void { this.#db.close(); }
