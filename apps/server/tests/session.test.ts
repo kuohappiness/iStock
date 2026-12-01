@@ -1,6 +1,7 @@
 // 第 4 段 4a 第 4 點：WebSocket 的第 0 版協定。先後順序、送不出去（測試控制的背壓）、補拿與 reset、上限、自選股、ping。
 // 對真的伺服器用真的連線測；時鐘與計時器是手動的。
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { at, startServer, until, wsConnect } from './server-harness.ts';
@@ -337,18 +338,22 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
 test('WebSocket 的上限：一則訊息超過 1,024 段（空的接續框也算）用 1009 關掉；送不出去的超過上限時不再回 pong、關掉連線（R1-S5）', async (t) => {
   const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 64 * 1024, silenceMs: 3600_000 } });
   const { cookie } = await s.pair();
-  const frag = await connected(s, cookie);
-  frag.sendFrame(1, Buffer.from('{'), { fin: false });
-  for (let i = 0; i < 1_100; i++) frag.sendFrame(0, Buffer.alloc(0), { fin: false });
-  assert.equal(await frag.closed, 1009);
-  // 1,000 段以內的照常。
-  const ok = await connected(s, cookie);
+  // 剛好 1,024 段（第一段、1,022 個空的接續框、最後一段）照常；1,025 段用 1009 關掉（R2-N2：釘住邊界）。
   const text = JSON.stringify({ type: 'ping', t: 1 });
-  ok.sendFrame(1, Buffer.from(text.slice(0, 1)), { fin: false });
-  for (let i = 1; i < text.length - 1; i++) ok.sendFrame(0, Buffer.from(text[i]!), { fin: false });
-  ok.sendFrame(0, Buffer.from(text.slice(-1)), { fin: true });
+  const send = (ws: Awaited<ReturnType<typeof connected>>, frames: number) => {
+    ws.sendFrame(1, Buffer.from(text.slice(0, 1)), { fin: false });
+    for (let i = 0; i < frames - 2; i++) ws.sendFrame(0, Buffer.alloc(0), { fin: false });
+    ws.sendFrame(0, Buffer.from(text.slice(1)), { fin: true });
+  };
+  const ok = await connected(s, cookie);
+  send(ok, 1024);
   await ok.waitFor((m) => m.type === 'pong');
   ok.close();
+  const frag = await connected(s, cookie);
+  send(frag, 1025);
+  // 自己帶時限：上限被改大時，這裡是「沒關掉」而不是等到整個測試逾時。
+  const closed = await Promise.race([frag.closed, delay(5000).then(() => '5 秒內沒有關掉')]);
+  assert.equal(closed, 1009);
 
   // 裝置不讀、一直送 ping：回的 pong 塞在伺服器那邊，超過上限就斷，不無限排隊。
   const flood = await connected(s, cookie);

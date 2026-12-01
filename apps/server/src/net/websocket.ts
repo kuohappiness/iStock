@@ -12,7 +12,7 @@ import type { Duplex } from 'node:stream';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const CLOSE_WAIT_MS = 1000;
-const MAX_FRAGMENTS = 1024;
+export const MAX_FRAGMENTS = 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 export const CLOSE = {

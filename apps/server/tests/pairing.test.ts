@@ -175,6 +175,7 @@ test('全部撤銷：還有效的配對碼作廢；配對存檔到一半時按�
   release();
   const [paired] = await Promise.all([pairing, revoking]);
   assert.equal(paired.ok, false, '不給鑰匙');
+  assert.equal(devices.list().length, 1, '剛配對的那一台在記憶體的名單裡（R2-N2：空的名單不算過）');
   assert.ok(devices.list().every((d) => d.revokedAt !== undefined), '記憶體裡也撤銷了');
   assert.ok([...rows.values()].every((r) => r.revokedAt !== undefined), '資料庫裡撤銷了');
 });

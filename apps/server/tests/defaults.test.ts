@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { DEFAULT_RETAIN } from '../src/core/bus.ts';
 import { FUNNEL_INTERVAL_MS } from '../src/net/funnel.ts';
 import { COOKIE_MAX_AGE } from '../src/net/devices.ts';
-import { LIMITS } from '../src/net/http.ts';
+import { BODY_CHUNK_BYTES, LIMITS } from '../src/net/http.ts';
+import { MAX_FRAGMENTS } from '../src/net/websocket.ts';
 import { PUSH_TTL_SECONDS } from '../src/net/push.ts';
 import { DEFAULT_SESSION_LIMITS } from '../src/net/session.ts';
 import { HANDSHAKE_MS, MAX_LINE } from '../src/admin/protocol.ts';
@@ -18,6 +19,8 @@ test('連線的預設值和規格一樣', () => {
   );
   assert.equal(DEFAULT_RETAIN, 2000);
   assert.deepEqual({ ...LIMITS }, { pairBody: 1024, pushBody: 4096, wsMessage: 64 * 1024 });
+  assert.equal(MAX_FRAGMENTS, 1024);
+  assert.equal(BODY_CHUNK_BYTES, 64 * 1024);
 });
 
 test('Funnel 的檢查、推播、cookie、管理通道的預設值和規格一樣', () => {
