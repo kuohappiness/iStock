@@ -36,6 +36,8 @@ import { createSession, DEFAULT_SESSION_LIMITS } from './session.ts';
 import type { DeviceSession, SessionLimits } from './session.ts';
 import { CLOSE, handshakeResponse, isWebSocketRequest, WebSocketConnection } from './websocket.ts';
 
+/** 資料回應的主體一次交出去多少（💡）。 */
+const BODY_CHUNK_BYTES = 64 * 1024;
 /** 每個回應都帶的安全標頭（4-12）。 */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'",
@@ -250,8 +252,8 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       if (res.destroyed) return;
-      res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'X-Istock-Truncated': result.truncated ? '1' : '0' });
-      res.end(req.method === 'HEAD' ? undefined : result.bytes);
+      res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'Content-Length': String(result.bytes.byteLength), 'X-Istock-Truncated': result.truncated ? '1' : '0' });
+      await sendBody(res, req.method === 'HEAD' ? undefined : result.bytes);
     } catch (error) {
       log?.error('http.bars-failed', error);
       plain(res, 500, extra);
@@ -263,8 +265,22 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
   const binary = (req: IncomingMessage, res: ServerResponse, bytes: Uint8Array, deviceId: string, extra: Record<string, string>) => {
     inflight.set(res, deviceId);
     res.on('close', () => inflight.delete(res));
-    res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream' });
-    res.end(req.method === 'HEAD' ? undefined : bytes);
+    res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.byteLength) });
+    void sendBody(res, req.method === 'HEAD' ? undefined : bytes);
+  };
+
+  /**
+   * 主體分段送，送出去的還沒消化完就等（drain）：沒送的留在伺服器自己手上，撤銷與 Funnel 擋下時切得斷。
+   * 一次整份交給作業系統的話，Windows 會整份收下、Node 當成送完了，切斷時已經不在「正在送的」裡（R1-M3 在 Windows 的 CI 抓到）。
+   */
+  const sendBody = async (res: ServerResponse, bytes: Uint8Array | undefined) => {
+    if (!bytes) { res.end(); return; }
+    for (let at = 0; at < bytes.byteLength; at += BODY_CHUNK_BYTES) {
+      if (res.destroyed) return;
+      const more = res.write(bytes.subarray(at, Math.min(at + BODY_CHUNK_BYTES, bytes.byteLength)));
+      if (!more) await new Promise<void>((resolve) => { const done = () => { res.off('drain', done); res.off('close', done); resolve(); }; res.once('drain', done); res.once('close', done); });
+    }
+    if (!res.destroyed) res.end();
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
