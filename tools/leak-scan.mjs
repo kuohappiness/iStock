@@ -131,23 +131,61 @@ function allowedIp(octets) {
     || (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113);
 }
 
-/** 指定式金鑰：名稱的最後一段是 key、secret、token、passw…、person_id，右邊是 8 字以上的值。 */
-const ASSIGN = /([A-Za-z_][\w.-]*)["']?\s*(?:=|:|=>|:=)\s*(["'`]?)([^\s"'`,;]+)/g;
+/**
+ * 指定式金鑰：名稱裡有 key、secret、token、pass…、person_id 這一段（後面只接 2、prod、value 這類修飾），右邊是 8 字以上的值。
+ * 值有引號時取到對應的引號為止（中間的空白、逗號、分號、`$ % * ( ) [ ] { } <` 都算值的一部分）；沒有引號時，
+ * .env 那種一行一個「NAME=值」的取到空白為止，程式裡的取到空白或標點為止（`token: accessToken` 這類是程式，不是值）。
+ */
+const ASSIGN_NAME = /([A-Za-z_][\w.-]*)["']?\s*(?:=|:|=>|:=)\s*/g;
+const ENV_LINE = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=/;
+/** 名稱最後面的修飾：API_KEY_2、SECRET_KEY_PROD、token_value。 */
+const NAME_QUALIFIER = /^(?:\d+|v\d+|prod|production|dev|development|test|testing|staging|stage|live|sandbox|value|val|b64|base64|hex|raw|old|new)$/;
 function secretName(name) {
   const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]+/).filter(Boolean);
-  const last = parts.at(-1) ?? '';
-  return /^(?:api|secret|private|access|auth)?(?:key|secret|token)s?$/.test(last) || last.startsWith('passw') || last === 'pwd'
-    || last === 'personid' || (last === 'id' && parts.at(-2) === 'person');
+  let end = parts.length;
+  while (end > 1 && NAME_QUALIFIER.test(parts[end - 1])) end--;
+  const last = parts[end - 1] ?? '';
+  return /^(?:api|secret|private|access|auth|client|refresh|bearer|session)?(?:key|secret|token)s?$/.test(last)
+    || last.startsWith('passw') || last === 'pass' || last === 'passphrase' || last === 'pwd'
+    || last === 'personid' || (last === 'id' && parts[end - 2] === 'person');
 }
+/** 值裡有佔位或代入的寫法（<名稱>、${…}、{{…}}、%NAME%、$NAME）：是範本或引用，不是寫死的值。 */
+const PLACEHOLDER_PART = /<[^<>]*>|\$\{|\{\{|%[A-Za-z_]\w*%|(?<![\w$])\$[A-Za-z_]\w*/;
 function secretValue(value, quoted, name) {
-  if (value.length < 8 || isPlaceholder(value) || /[()*]/.test(value)) return false;
+  if (value.length < 8 || PLACEHOLDER_PART.test(value) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(value)) return false;
   if (/example|placeholder|changeme|your[-_]|dummy|fake|sample|redacted|replace[-_]?me|todo|xxx/i.test(value)) return false;
-  // 沒有引號、長得像程式裡的名稱（token: accessToken、key = item.id）：是程式，不是值。
-  if (!quoted && (/\./.test(value) || /^[A-Za-z_$][A-Za-z_$]*$/.test(value))) return false;
-  return /\d/.test(value) || value.length >= 16 || /passw|pwd/i.test(name);
+  // 沒有引號、長得像程式（token: accessToken、key = item.id、apiKey = getKey(name)、key = keys[0]）：是程式，不是值。
+  if (!quoted && (/[.()[\]{}<>*%$]/.test(value) || /^[A-Za-z_$][A-Za-z_$]*$/.test(value))) return false;
+  return /\d/.test(value) || value.length >= 16 || /pass|pwd/i.test(name);
 }
+/** 從 at 開始讀一個值：有引號的讀到對應的引號（反斜線跳脫的不算；一行裡沒有對應的引號就讀到空白），回傳值、有沒有引號、讀到哪裡。 */
+function readValue(line, at, envLine) {
+  const quote = line[at];
+  if (quote === '"' || quote === "'" || quote === '`') {
+    for (let i = at + 1; i < line.length; i++) {
+      if (line[i] === '\\') { i++; continue; }
+      if (line[i] !== quote) continue;
+      const value = line.slice(at + 1, i);
+      // 裡面還有別種引號：多半是程式把字串拆開接起來（'a', 'b' 這種），照沒有引號的讀法讀到第一個標點為止。
+      if (!/["'`]/.test(value)) return { value, quoted: true, end: i + 1 };
+      break;
+    }
+    const rest = /^[^\s"'`]*/.exec(line.slice(at + 1))[0];
+    return { value: rest, quoted: true, end: at + 1 + rest.length };
+  }
+  const value = (envLine ? /^\S*/ : /^[^\s"'`,;]*/).exec(line.slice(at))[0];
+  return { value, quoted: envLine && value.length > 0, end: at + value.length };
+}
+/** 網址查詢字串裡的金鑰：?token=…、&api_key=…、&sig=…。 */
+const QUERY_SECRET = /[?&]([A-Za-z_][\w.-]*)=([^&#\s"'`<>]+)/g;
+const QUERY_NAMES = new Set(['sig', 'signature', 'auth', 'code', 'access_token', 'id_token', 'refresh_token', 'client_secret']);
 
-/** 高熵字串：40 字以上、大小寫與數字都有、每個字的熵 4.4 以上。 */
+const decodeURIComponentSafe = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
+
+/**
+ * 高熵字串：40 字以上，每個字的熵夠高。大小寫與數字三種都有時，未滿 48 字要 4.2 以上、48 字以上要 4.4 以上；
+ * 只有其中兩種時（隨機的 40 字約千分之一沒有數字）要 4.6 以上。隨機的 40 字假金鑰約萬分之四漏掉（原本約 0.5%）。
+ */
 const LONG_TOKEN = /[A-Za-z0-9+/=_-]{40,}/g;
 function entropy(text) {
   const counts = new Map();
@@ -193,16 +231,31 @@ function scanLine(line, { path, words }) {
     if (octets.every((part) => part <= 255) && !allowedIp(octets)) hit('server', match.index);
   }
   for (const match of line.matchAll(PRIVATE_DOMAIN)) hit('server', match.index);
-  for (const match of line.matchAll(ASSIGN)) {
-    if (secretName(match[1]) && secretValue(match[3], Boolean(match[2]), match[1])) hit('assigned-secret', match.index);
+  // .env 那種一行一個「NAME=值」的：只有行首那一個名稱的值讀到空白為止。
+  const envNameAt = ENV_LINE.test(line) ? /^\s*(?:export\s+)?/.exec(line)[0].length : -1;
+  ASSIGN_NAME.lastIndex = 0;
+  for (let match; (match = ASSIGN_NAME.exec(line));) {
+    const opener = line[match.index - 1];
+    // `token=` 這種名稱在引號或 Markdown 的程式碼裡、等號後面緊接著收尾的引號：沒有值。
+    if (/["'`]/.test(opener ?? '') && line[ASSIGN_NAME.lastIndex] === opener && match[0][match[1].length] !== opener) continue;
+    const { value, quoted, end } = readValue(line, ASSIGN_NAME.lastIndex, match.index === envNameAt);
+    if (secretName(match[1]) && secretValue(value, quoted, match[1])) hit('assigned-secret', match.index);
+    // 值本身不再當成名稱找（和整段讀過去一樣）；網址的查詢字串另外看。
+    ASSIGN_NAME.lastIndex = Math.max(end, ASSIGN_NAME.lastIndex);
+  }
+  for (const match of line.matchAll(QUERY_SECRET)) {
+    const name = match[1].toLowerCase();
+    if ((secretName(match[1]) || QUERY_NAMES.has(name)) && secretValue(decodeURIComponentSafe(match[2]), true, match[1])) hit('assigned-secret', match.index);
   }
   if (!LOCKFILES.has(posix.basename(path ?? '').toLowerCase())) {
     // claude.ai 的連結（對話、文件的編號）不算。
     const skip = [...line.matchAll(/https?:\/\/claude\.ai\/\S*/g)].map((url) => [url.index, url.index + url[0].length]);
     for (const match of line.matchAll(LONG_TOKEN)) {
       const token = match[0];
-      if (!/[A-Z]/.test(token) || !/[a-z]/.test(token) || !/\d/.test(token)) continue;
-      if (/^sha(?:256|384|512)-/.test(token) || entropy(token) < 4.4) continue;
+      const kinds = [/[A-Z]/, /[a-z]/, /\d/].filter((re) => re.test(token)).length;
+      if (kinds < 2 || /^sha(?:256|384|512)-/.test(token)) continue;
+      const bits = entropy(token);
+      if (kinds === 2 ? bits < 4.6 : bits < (token.length < 48 ? 4.2 : 4.4)) continue;
       if (skip.some(([start, end]) => match.index >= start && match.index < end)) continue;
       hit('entropy', match.index);
     }

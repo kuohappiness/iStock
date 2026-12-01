@@ -3,6 +3,7 @@
 // 這個檔本身也會被提交前的檢查掃到：像金鑰、身分證字號、email、路徑的字串一律在執行時才組出來（j(...)），不寫成字面。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +136,60 @@ describe('規則：放行', () => {
     ['英文轉成的 base64（熵不夠）', 'Q2xhdWRlIGlzIGFuIEFJIGFzc2lzdGFudCBtYWRlIGJ5IEFudGhyb3BpYzEy'],
   ];
   for (const [name, text] of cases) test(name, () => assert.deepEqual(rules(text), []));
+});
+
+/** 「指定式金鑰與高熵字串的漏擋」那一列（backlog 技術債；骨架第 4 段 4c、4-16）的例子：以前漏掉，現在都要擋下。 */
+describe('規則：以前漏掉的金鑰（4c）', () => {
+  const blocked = [
+    ['值有 $', j('password = "Pa$$', 'w0rd!x9"')],
+    ['值有 % 與 *', j('apiKey: "ab%cd*', 'ef12gh"')],
+    ['值有括號', j('secret = "(ab12)', '[cd34]{ef}"')],
+    ['值有 <', j('token: "ab<cd', '12efgh"')],
+    ['值有空白', j('API_SECRET = "abc 123 ', 'def 456"')],
+    ['值有逗號', j('accessToken = "abc,123', ',def,456"')],
+    ['值有分號', j("client_secret: 'abc;123", ";def;456'")],
+    ['.env 的值有 $ 與括號（沒有引號）', j('DB_PASSWORD=Pa$$', 'w0rd(1)')],
+    ['.env 加 export', j('export SECRET_KEY=ab*cd', '%12[x]')],
+    ['名稱後面接數字', j('API_KEY_2="abcd', '1234efgh"')],
+    ['名稱後面接環境', j('SECRET_KEY_PROD=abcd', '1234efgh')],
+    ['token_value', j('token_value: "abcd', '1234efgh"')],
+    ['DB_PASS', j('DB_PASS=hunter2', 'hunter2')],
+    ['passphrase', j('passphrase = "correct horse ', 'battery staple"')],
+    ['網址裡的 ?token=', j('https://api.example.com/v1/quote?token=abcd', '1234efgh')],
+    ['網址裡的 &api_key=', j('fetch("https://api.example.com/x?a=1&api_key=abcd', '1234efgh")')],
+    ['網址裡的 &sig=', j('https://cdn.example.com/f?exp=1&sig=Zx9Qw7', 'Er5Ty3Ab')],
+  ];
+  for (const [name, text] of blocked) test(name, () => assert.ok(rules(text).includes('assigned-secret'), JSON.stringify(rules(text))));
+
+  const allowed = [
+    ['範本的佔位', j('API_KEY = "<', 'your key>"')],
+    ['代入的寫法', j('const secret = `Bearer ${', 'token}`')],
+    ['GitHub Actions', j('token: "${{ secrets.', 'GITHUB_TOKEN }}"')],
+    ['環境變數的引用', j('API_KEY=$', 'OTHER_API_KEY')],
+    ['Windows 的環境變數', j('password = "%', 'DB_PASSWORD%"')],
+    ['程式把字串拆開接起來', j(`token = "', 'ab12', 'cd34`, '"')],
+    ['Markdown 的程式碼裡只有名稱', j('網址裡的 `token=`、配對碼與裝置的鑰匙。（說明）')],
+    ['網址裡的佔位', j('https://api.example.com/x?token=<', 'token>')],
+    ['網址裡不是金鑰的參數', j('https://example.com/search?q=abcd', '1234efgh&page=2')],
+    ['名稱的最後一段不是金鑰也不是修飾', j('key_name: "watchlist-sort-order', '-2026"')],
+    ['程式的呼叫（.env 以外沒有引號）', j('apiKey = keys[', '0]')],
+    ['測試的程式碼字串', j("const PASS = \"import { test } from 'node:test';\\n", '";')],
+  ];
+  for (const [name, text] of allowed) test(`放行：${name}`, () => assert.deepEqual(rules(text), []));
+
+  test('隨機的 40 字假金鑰：2,000 個裡漏掉的不超過 2 個（原本約 0.5%，也就是約 10 個）', () => {
+    const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+    const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
+    let missed = 0;
+    for (let n = 0; n < 2000; n++) {
+      // 每個假金鑰由編號的 SHA-512 決定（每次一樣）；每個位元組取 62 的餘數。
+      const bytes = createHash('sha512').update(`fake-key-${n}`).digest();
+      let key = '';
+      for (let k = 0; k < 40; k++) key += alphabet[bytes[k] % alphabet.length];
+      if (!rules(j('const k = "', key, '"')).includes('entropy')) missed++;
+    }
+    assert.ok(missed <= 2, `漏掉 ${missed} 個`);
+  });
 });
 
 describe('leak-ok', () => {
