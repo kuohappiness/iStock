@@ -37,7 +37,7 @@ import type { DeviceSession, SessionLimits } from './session.ts';
 import { CLOSE, handshakeResponse, isWebSocketRequest, WebSocketConnection } from './websocket.ts';
 
 /** 資料回應的主體一次交出去多少（💡）。 */
-const BODY_CHUNK_BYTES = 64 * 1024;
+export const BODY_CHUNK_BYTES = 64 * 1024;
 /** 每個回應都帶的安全標頭（4-12）。 */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'",
@@ -266,7 +266,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     inflight.set(res, deviceId);
     res.on('close', () => inflight.delete(res));
     res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.byteLength) });
-    void sendBody(res, req.method === 'HEAD' ? undefined : bytes);
+    sendBody(res, req.method === 'HEAD' ? undefined : bytes).catch((error: unknown) => { log?.error('http.send-failed', error); res.destroy(); });
   };
 
   /**
@@ -389,7 +389,10 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
    */
   const reset = (res: ServerResponse) => {
     const socket = res.socket;
-    if (socket && !socket.destroyed) socket.resetAndDestroy();
+    // 只有 TCP 送得出 RST；別種連線（之後改聽別種端點時）照一般的關閉，不丟錯（R2-N6）。
+    if (socket && !socket.destroyed) {
+      try { socket.resetAndDestroy(); } catch { socket.destroy(); }
+    }
     res.destroy();
   };
 
