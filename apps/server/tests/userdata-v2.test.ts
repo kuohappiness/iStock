@@ -60,6 +60,16 @@ test('設定：存、改、刪；休市日：重複標記不改原本的時間',
     { venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 },
     { venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 5 },
   ]);
+  // 取消只刪那個市場的那一天：同一天別的市場、同一個市場別的日子都留著（R2-N2）。
+  store.markClosed({ venue: 'SIM', tradingDay: '2026-12-02', markedAt: 8 });
+  store.markClosed({ venue: 'TWSE', tradingDay: '2026-12-03', markedAt: 8 });
+  assert.equal(store.unmarkClosed('TWSE', '2026-12-02'), true);
+  assert.equal(store.unmarkClosed('TWSE', '2026-12-02'), false);
+  assert.deepEqual(store.closedDays(), [
+    { venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 },
+    { venue: 'SIM', tradingDay: '2026-12-02', markedAt: 8 },
+    { venue: 'TWSE', tradingDay: '2026-12-03', markedAt: 8 },
+  ]);
 });
 
 test('推播訂閱：撤銷裝置時同一個交易刪掉；全部撤銷每一台都刪；撤銷了的裝置不能再存', async (t) => {

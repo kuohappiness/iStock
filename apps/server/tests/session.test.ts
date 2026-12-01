@@ -428,6 +428,9 @@ test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所
 
 // ---- 第 4 段第一輪審查 R1-S10、第二輪 R2-N2：改壞了沒有測試在看的地方 ----
 
+/** 一則 data 訊息送出去的位元組（協定的格式：{type:'data', stream, generation, data}）。 */
+const dataBytes = (d: { stream: string; generation: string; data: unknown }) => Buffer.byteLength(JSON.stringify({ type: 'data', stream: d.stream, generation: d.generation, data: d.data }));
+
 test('新訂的「狀態」資料流（快照、五檔、K 棒）：subscribed 之後馬上先送最新的一筆，不等下一筆（R1-S10）', async (t) => {
   const s = await startServer(t, { start: at('09:30:00') });
   const { cookie } = await s.pair();
@@ -449,6 +452,138 @@ test('新訂的「狀態」資料流（快照、五檔、K 棒）：subscribed �
   }
   checkOrder(ws.messages);
   assert.equal(dataOf(ws, `trade|${id}|regular`).length, 0, '逐筆不補舊的（沒帶 resume）');
+  ws.close();
+});
+
+test('一種用途的上限：重訂已經訂著的不算新的一檔，不會被拒（R2-N2）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxInstruments: 2, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const [a, b, c] = [4, 5, 6].map((i) => s.sim.market.instruments[i]!.id);
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [a, b] });
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [b] });
+  // 別的用途各自算：preload 也可以訂 2 檔。
+  ws.send({ type: 'subscribe', purpose: 'preload', instruments: [b, c] });
+  ws.send({ type: 'ping', t: 1 });
+  await ws.waitFor((m) => m.type === 'pong');
+  assert.deepEqual(ws.messages.filter((m) => m.type === 'error'), [], '沒有被拒');
+  // 真的多一檔才拒絕。
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [c] });
+  await ws.waitFor((m) => m.type === 'error' && m.code === 'tooMany');
+  ws.close();
+});
+
+test('resume 補的預算是上限的一半、幾條加起來算：第一條放得下照樣補，加上第二條超過就改送 reset（R2-N2）', async (t) => {
+  // 上限 64 KB、預算 32 KB。每條要補的約 22 KB：一條放得下；兩條加起來約 44 KB，超過預算、但沒超過整個上限，
+  // 所以「預算改成整個上限」「每條各算不累計」這兩種改壞都會讓第二條也補（這個測試就失敗）。
+  const MAX = 64 * 1024;
+  const TARGET = 22 * 1024;
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: MAX, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ids = [4, 5].map((i) => s.sim.market.instruments[i]!.id).sort();
+  const streams = ids.map((id) => `trade|${id}|regular`);
+  s.core.setDemand('keeper', 'viewing', ids);
+  await s.settle();
+  // 保留的成交要夠補 22 KB（每條一筆約 300 多位元組）。
+  for (let i = 0; i < 30 && !streams.every((st) => retainedBytes(st) > TARGET + 4096); i++) await s.advance(30_000);
+  function retainedBytes(stream: string) {
+    const now = s.core.bus.stream(stream);
+    const replay = now && s.core.bus.replay(stream, now.generation, 0);
+    return replay?.ok ? replay.items.reduce((sum, d) => sum + dataBytes(d), 0) : 0;
+  }
+  // 每條從「後面加起來剛好超過 22 KB」的那一筆開始補。
+  const from = new Map<string, Position>();
+  const sizes: number[] = [];
+  for (const stream of streams) {
+    const now = s.core.bus.stream(stream)!;
+    const replay = s.core.bus.replay(stream, now.generation, 0);
+    assert.ok(replay.ok, `${stream} 從頭補得到（保留的還沒被擠掉）`);
+    let bytes = 0;
+    let at = replay.items.length;
+    while (at > 0 && bytes < TARGET) bytes += dataBytes(replay.items[--at]!);
+    from.set(stream, { generation: now.generation, seq: replay.items[at]!.seq - 1 });
+    sizes.push(bytes);
+  }
+  // 前提：一條放得下預算、兩條加起來超過預算但放得下整個上限（其他先送的訊息只有幾 KB）。
+  assert.ok(sizes.every((n) => n + 8 * 1024 <= MAX / 2), `每條 ${sizes.join('、')} 位元組，各自放得下`);
+  assert.ok(sizes[0]! + sizes[1]! > MAX / 2 && sizes[0]! + sizes[1]! + 8 * 1024 <= MAX, `兩條 ${sizes[0]! + sizes[1]!} 位元組`);
+
+  const ws = await connected(s, cookie);
+  ws.send({ type: 'resume', purpose: 'viewing', instruments: ids, streams: streams.map((stream) => ({ stream, ...from.get(stream)! })) });
+  const [first, second] = streams as [string, string];
+  const end = (stream: string) => s.core.bus.stream(stream)!.seq;
+  await ws.waitFor((m) => m.type === 'subscribed' && (m.streams as { stream: string }[]).some((e) => e.stream === first));
+  await ws.waitFor((m) => m.type === 'reset' && m.stream === second);
+  checkOrder(ws.messages, from);
+  assert.deepEqual(dataOf(ws, first).map((m) => (m.data as { seq: number }).seq), Array.from({ length: end(first) - from.get(first)!.seq }, (_, i) => from.get(first)!.seq + 1 + i), '第一條整段補齊');
+  assert.equal(dataOf(ws, second).length, 0, '第二條沒有補');
+  const reset = ws.messages.find((m) => m.type === 'reset' && m.stream === second)!;
+  assert.equal(reset.seq, end(second), 'reset 帶目前的流水號');
+  assert.equal(ws.isClosed(), false);
+  ws.close();
+});
+
+test('退訂其中一條：「先送的」佇列只丟那一條的，別條與不屬於資料流的（pong）留著、順序不變，位元組照實扣（R2-N2）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const [a, b] = [4, 5].map((i) => s.sim.market.instruments[i]!.id).sort() as [string, string];
+  const [sa, sb] = [`trade|${a}|regular`, `trade|${b}|regular`];
+  s.core.setDemand('keeper', 'viewing', [a, b]);
+  await s.settle();
+  await s.advance(10_000);
+  const from = new Map<string, Position>([sa, sb].map((st) => [st, { generation: s.core.bus.stream(st)!.generation, seq: 0 }]));
+  await s.advance(10_000);
+  const total = s.core.bus.stream(sb)!.seq;
+  assert.ok(total > 0 && s.core.bus.stream(sa)!.seq > 0, '兩條都有成交');
+  const ws = await connected(s, cookie);
+  const session = s.http.sessions()[0]!;
+  session.hold(true);
+  ws.send({ type: 'resume', purpose: 'viewing', instruments: [a, b], streams: [sa, sb].map((stream) => ({ stream, ...from.get(stream)! })) });
+  ws.send({ type: 'ping', t: 7 });
+  await waitUntil(() => session.stats().streams === 8, '兩檔的 8 條資料流都訂下去');
+  ws.send({ type: 'unsubscribe', purpose: 'viewing', instruments: [a] });
+  await waitUntil(() => session.stats().streams === 4, '退掉 a 的 4 條');
+  session.hold(false);
+  await waitUntil(() => dataOf(ws, sb).length >= total && ws.messages.some((m) => m.type === 'pong'), 'b 補的成交與 pong 都收到');
+  // a 的什麼都沒送（補的、subscribed、最新一筆都丟了）。
+  const mentionsA = (m: Message) => String(m.stream ?? '').includes(`|${a}|`) || (m.type === 'subscribed' && (m.streams as { stream: string }[]).some((e) => e.stream.includes(`|${a}|`)));
+  assert.deepEqual(ws.messages.filter(mentionsA), [], 'a 的都丟掉了');
+  // b 的照順序一筆不少；pong 在 b 補的那一段之後（排的順序沒變）。
+  checkOrder(ws.messages, new Map([[sb, from.get(sb)!]]));
+  assert.deepEqual(dataOf(ws, sb).map((m) => (m.data as { seq: number }).seq), Array.from({ length: total }, (_, i) => i + 1));
+  const lastB = ws.messages.lastIndexOf(dataOf(ws, sb).at(-1)!);
+  assert.ok(ws.messages.findIndex((m) => m.type === 'pong') > lastB, 'pong 照原本的位置，在 b 補的那一段之後');
+  await waitUntil(() => session.stats().frontBytes === 0, '送完之後「先送的」佇列的位元組歸零（丟掉的那幾則照實扣掉）');
+  ws.close();
+});
+
+test('WebSocket 的 ping：送不出去（背壓）但還沒到上限時照常回 pong，不斷線（R2-N2）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const ws = await connected(s, cookie);
+  const session = s.http.sessions()[0]!;
+  ws.pause();
+  // 一直送 ping、自己不讀：伺服器回的 pong 塞住。每送一批就排一則控制訊息，排不出去（留在「先送的」佇列）就是背壓了。
+  const payload = Buffer.alloc(125, 1);
+  let sent = 0;
+  let probes = 0;
+  for (let round = 0; round < 400 && session.stats().frontBytes === 0 && !ws.isClosed(); round++) {
+    for (let i = 0; i < 200; i++) { ws.sendFrame(0x9, payload); sent++; }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    session.sendControl({ type: 'probe' });
+    probes++;
+  }
+  assert.ok(session.stats().frontBytes > 0, '伺服器那邊送不出去了');
+  assert.equal(ws.isClosed(), false, '背壓還沒到上限：沒斷線');
+  // 背壓中再送幾個 ping。
+  for (let i = 0; i < 10; i++) { ws.sendFrame(0x9, payload); sent++; }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  ws.resume();
+  await waitUntil(() => ws.pongs === sent || ws.isClosed(), `收到 ${sent} 個 pong`, 15_000);
+  assert.equal(ws.closeCode(), undefined, '伺服器沒有送關閉框');
+  assert.equal(ws.pongs, sent, '每個 ping 都回了 pong');
+  await waitUntil(() => ws.messages.filter((m) => m.type === 'probe').length === probes, '排著的控制訊息都送到');
   ws.close();
 });
 

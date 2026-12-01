@@ -204,6 +204,15 @@ test('休市日：mark-closed 標記、unmark-closed 取消（資料庫裡的也
   assert.equal(calendar.isTradingDay('SIM', day), true);
   assert.deepEqual(await s.storage.closedDays(), []);
   assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: false });
+  // 兩天都標記、取消其中一天：另一天的標記留著（記憶體與資料庫都是：R2-N2）。
+  const next = '2026-12-03';
+  await admin.call('mark-closed', { day });
+  await admin.call('mark-closed', { day: next });
+  assert.deepEqual(await admin.call('unmark-closed', { day }), { unmarked: true });
+  assert.equal(calendar.isTradingDay('SIM', day), true);
+  assert.equal(calendar.isTradingDay('SIM', next), false, '另一天還是休市');
+  assert.deepEqual((await s.storage.closedDays()).map((d) => d.tradingDay), [next]);
+  assert.deepEqual(await admin.call('unmark-closed', { day: next }), { unmarked: true });
   await assert.rejects(admin.call('mark-closed', { day, venue: '../../x' }), /市場只能是這台伺服器的市場/);
   await assert.rejects(admin.call('mark-closed', { day: '2026/12/02' }), /YYYY-MM-DD/);
   assert.deepEqual(await s.storage.closedDays(), []);
