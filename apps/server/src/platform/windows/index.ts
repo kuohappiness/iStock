@@ -1,17 +1,24 @@
 // Windows（第一階段：伺服器裝成 Windows 服務）。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { runServeStatus } from '../shared.ts';
 import type { Platform } from '../types.ts';
 import { extraSids, restrict } from './acl.ts';
 import { createDpapiVault } from './vault.ts';
 
-/** Tailscale 的 Windows 版預設裝在 Program Files；安裝程式也會把它加進 PATH。 */
+/** 資料夾的真正位置（長檔名）；還不存在時用正規化過的寫法。 */
+const realPath = (dir: string): string => {
+  try { return realpathSync.native(dir); } catch { return win32.resolve(dir); }
+};
+
+/**
+ * Tailscale 的 Windows 版裝在 Program Files。只用那一份：不照 PATH 找，不然排在前面的假 tailscale.exe 回一句「沒有轉送」，
+ * 查 TCP 轉送與別的服務的那一道就失效了（第 4 段第一輪審查 R1-M1）。不在那裡就當成沒裝（空字串）。
+ */
 function tailscaleCommand(): string {
-  const base = process.env.ProgramFiles;
-  const installed = base ? win32.join(base, 'Tailscale', 'tailscale.exe') : undefined;
-  return installed && existsSync(installed) ? installed : 'tailscale.exe';
+  const installed = win32.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe');
+  return existsSync(installed) ? installed : '';
 }
 
 export const windows: Platform = {
@@ -25,7 +32,8 @@ export const windows: Platform = {
   pathKey: (path) => win32.normalize(path).toLowerCase(),
 
   // 具名管道的名稱由資料夾算出來（同一台電腦上不同資料夾的伺服器不會撞名）；名稱本身不帶路徑與使用者名稱。
-  adminEndpoint: (dataDir) => `\\\\.\\pipe\\istock-admin-${createHash('sha256').update(win32.normalize(dataDir).toLowerCase()).digest('hex').slice(0, 16)}`,
+  // 名稱照資料夾的真正位置算：同一個資料夾的短檔名（RUNNER~1）與長檔名、大小寫不同的寫法，伺服器與 istock-admin 算出同一個名稱。
+  adminEndpoint: (dataDir) => `\\\\.\\pipe\\istock-admin-${createHash('sha256').update(realPath(dataDir).toLowerCase()).digest('hex').slice(0, 16)}`,
   preparePrivateDir(dir) {
     mkdirSync(dir, { recursive: true });
     restrict(dir, true);
