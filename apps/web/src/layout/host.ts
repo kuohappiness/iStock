@@ -1,0 +1,55 @@
+// 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
+// 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
+import { mount, unmount } from 'svelte';
+import type { PanelContext } from '@istock/sdk';
+import type { DataCenter } from '../data/center.ts';
+import type { Links } from '../links.ts';
+import { loadPanel } from '../modules.ts';
+import type { PerfRecorder } from '../perf/recorder.ts';
+import PanelFrame from '../ui/PanelFrame.svelte';
+
+export interface HostDeps {
+  center: DataCenter;
+  links: Links;
+  recorder: PerfRecorder;
+}
+
+export interface MountedPanel { dispose(): void }
+
+export function mountPanel(target: HTMLElement, type: string, link: string | null, deps: HostDeps): MountedPanel {
+  const start = (element: HTMLDivElement) => {
+    let cleanup = () => {};
+    let disposed = false;
+    element.dataset.panel = type;
+    if (link) element.dataset.link = link;
+    loadPanel(type).then((factory) => {
+      if (disposed) return;
+      const context: PanelContext<HTMLElement> = {
+        element,
+        phase: () => undefined,
+        data: deps.center,
+        watchlist: deps.center.watchlist,
+        link,
+        perf: {
+          begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
+          priceWritten: (instrument, ts, at) => deps.recorder.priceWritten(instrument, ts, at),
+          chartSet: (instrument, interval, adjusted, origin) => {
+            deps.recorder.current = { interval, adjusted };
+            deps.recorder.chartSet(instrument, interval, adjusted, origin);
+          },
+        },
+        select: (instrument, input) => { if (link) deps.links.select(link, instrument, input); },
+        preload: (instrument) => deps.center.preload(instrument),
+      };
+      const panel = factory(context);
+      const detach = link ? deps.links.attach(link, panel) : () => {};
+      cleanup = () => { detach(); panel.dispose(); };
+    }).catch((error: unknown) => {
+      element.textContent = '這個面板載入失敗，重新整理再試一次。';
+      console.error(error);
+    });
+    return () => { disposed = true; cleanup(); };
+  };
+  const component = mount(PanelFrame, { target, props: { start } });
+  return { dispose: () => { void unmount(component); } };
+}

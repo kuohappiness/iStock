@@ -1,0 +1,13 @@
+{
+  // 網頁 App 與畫面模組的型別檢查（pnpm typecheck 的第二段）：有 DOM、沒有 Node。根目錄的 tsconfig.json 不含這些檔。
+  // .svelte 檔不在這裡檢查（TypeScript 7 還沒有 svelte-check 能用）：元件只放外框與排版，邏輯寫在 .ts。
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": ["vite/client"],
+    "module": "esnext",
+    "moduleResolution": "bundler"
+  },
+  "include": ["src", "vite-env.d.ts", "../../modules/watchlist/src", "../../modules/quote/src", "../../modules/book/src", "../../modules/trades/src", "../../modules/kline-chart/src", "../../modules/indicator-ma/src"],
+  "exclude": ["src/sw-template.js"]
+}

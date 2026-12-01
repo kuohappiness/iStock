@@ -7,7 +7,8 @@
     "node": ">=26.13.1 <27"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json",
+    "build:web": "pnpm --filter @istock/web build",
     "test": "node tools/run-tests.mjs",
     "check": "node tools/workspace-check.mjs",
     "istock-admin": "node apps/server/src/admin-cli.ts",

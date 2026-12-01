@@ -1,0 +1,93 @@
+// 網頁 App 的開機（docs/tasks/skeleton.md 5a）：
+// 1. 註冊 service worker（外殼的離線快取）。
+// 2. 沒配對過（裝置上沒有配對的 id）→ 配對頁。
+// 3. 打開這個配對的 IndexedDB；💡 14 天沒有通過伺服器的驗證就先清掉全部快取（D-004 第 6 點、5-10）。
+// 4. 資料中心開始（商品清單、自選股、快照、WebSocket），掛上版面：寬的畫面用多面板，窄的（手機）用單欄。
+// 任何要鑰匙的請求回 401（配對撤銷）：清掉 IndexedDB 與裝置上存的東西，重新載入（記憶體也一起清掉）→ 配對頁。
+import { mount } from 'svelte';
+import { DataCenter } from './data/center.ts';
+import { Cache, deleteAllCaches, expired } from './data/idb.ts';
+import { Links } from './links.ts';
+import { loadIndicator } from './modules.ts';
+import { PerfRecorder } from './perf/recorder.ts';
+import { resubscribeIfKeyChanged } from './push.ts';
+import App from './ui/App.svelte';
+import Pair from './ui/Pair.svelte';
+
+export const DEVICE_KEY = 'istock.device';
+/** 💡 畫面寬度小於這個（CSS 像素）用手機的單欄版面。 */
+export const PHONE_MAX_WIDTH = 700;
+
+const KEEP_ON_UNPAIR = new Set<string>();
+
+/** 清掉裝置上這個 App 存的一切（撤銷、換配對）：IndexedDB、localStorage（版面、選的股票、效能紀錄）。 */
+export async function forgetDevice(): Promise<void> {
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith('istock.') && !KEEP_ON_UNPAIR.has(key)) localStorage.removeItem(key);
+  } catch { /* 沒有 localStorage */ }
+  await deleteAllCaches().catch(() => undefined);
+}
+
+function registerServiceWorker(): void {
+  if (!('serviceWorker' in navigator) || import.meta.env.DEV) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error: unknown) => console.warn('service worker 註冊失敗', error));
+}
+
+export async function boot(target: HTMLElement): Promise<void> {
+  registerServiceWorker();
+  let deviceId: string | null = null;
+  try { deviceId = localStorage.getItem(DEVICE_KEY); } catch { /* 當成沒配對 */ }
+  if (!deviceId) {
+    await deleteAllCaches().catch(() => undefined);
+    mount(Pair, { target, props: { onPaired: (id: string) => { try { localStorage.setItem(DEVICE_KEY, id); } catch { /* 下次要重新配對 */ } location.replace('/'); } } });
+    return;
+  }
+
+  let cache: Cache | undefined;
+  try {
+    cache = await Cache.open(deviceId);
+    if (expired(await cache.validatedAt(), Date.now())) {
+      cache.close();
+      await deleteAllCaches();
+      cache = await Cache.open(deviceId);
+    }
+  } catch {
+    cache = undefined; // 沒有 IndexedDB（隱私模式）：只用記憶體
+  }
+
+  let unpairing = false;
+  const center = new DataCenter({
+    cache,
+    loadIndicator,
+    onUnauthorized: () => {
+      if (unpairing) return;
+      unpairing = true;
+      center.stop();
+      cache?.close();
+      void forgetDevice().finally(() => location.replace('/'));
+    },
+    onIncompatible: () => { document.body.dataset.incompatible = '1'; },
+  });
+  const recorder = new PerfRecorder({
+    marketNow: () => center.now(),
+    rttMs: () => center.rttMs(),
+    takeFromBackground: () => { const v = center.fromBackground; center.fromBackground = false; return v; },
+  });
+  const links = new Links({
+    onViewing: (ids) => center.setViewing(ids),
+    onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
+  });
+  const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
+  mount(App, { target, props: { center, recorder, links, phone } });
+  await center.start();
+  // 群組還沒選過股票：用自選股的第一檔（B 用第二檔）。自選股是空的時候，加了第一檔再選。
+  const ensure = () => {
+    const items = center.watchlist.groups()[0]?.items ?? [];
+    links.ensure('A', items[0]);
+    links.ensure('B', items[1] ?? items[0]);
+  };
+  ensure();
+  center.watchlist.onChange(ensure);
+  void resubscribeIfKeyChanged().catch(() => undefined);
+  window.dispatchEvent(new Event('istock:ready'));
+}

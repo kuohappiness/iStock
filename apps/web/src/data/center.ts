@@ -1,0 +1,535 @@
+// 裝置上的資料中心（docs/tasks/skeleton.md 5a 第 2 點）：一條 WebSocket、記憶體裡的整個市場的快照、IndexedDB 的日 K。
+// 面板只透過這裡拿資料（SDK 的 DeviceData），不自己連伺服器。
+// - 開 App 時用 /api/snapshot 載入整個市場的快照，之後用推播更新；收到 snapshot.version 時在前景才重新拿（在背景就等切回來）。
+// - 每次畫面更新（requestAnimationFrame）合併處理一次，只通知有變動的面板（watch 的那幾檔有變才叫）。
+// - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
+// - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
+// - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
+import { addDays, bucketStart, encodeBars, localParts, localToMicros, mergeBars, parseInstrumentId, parseInterval } from '@istock/sdk';
+import type {
+  Bar, Book, ChartInterval, ConnectionState, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
+  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess,
+  WatchlistChange, WatchlistCommand, WatchlistGroupView,
+} from '@istock/sdk';
+import * as api from './api.ts';
+import { Connection } from './connection.ts';
+import type { Cache } from './idb.ts';
+import { DAILY_FETCH_YEARS, MINUTE_DAYS, buildSeries, formingDaily, isMinute, upsertBar, withForming, yearsBefore } from './series.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
+import type { QuoteState, TapeState } from './state.ts';
+
+/** 💡 最近看過的留幾檔用 recent 的用途訂著（切回來時馬上有即時資料）。 */
+export const RECENT_SUBSCRIBED = 5;
+/** 💡 預先載入的同時最多幾檔。 */
+export const PRELOAD_SUBSCRIBED = 2;
+
+interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: TradingDay }
+interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay }
+
+export interface CenterOptions {
+  cache: Cache | undefined;
+  loadIndicator(id: string): Promise<IndicatorFunction>;
+  /** 收到 401（撤銷）。 */
+  onUnauthorized(): void;
+  onIncompatible(): void;
+}
+
+export class DataCenter implements DeviceData {
+  readonly clock = new ClockEstimate(() => performance.now(), () => Date.now() * 1000);
+  readonly #options: CenterOptions;
+  readonly #connection: Connection;
+  #state: ConnectionState = { device: 'connecting', source: null, market: null };
+  #tradingDay: TradingDay | undefined;
+  #refreshedAt: Micros | undefined;
+  #snapshotVersion = 0;
+  #pendingSnapshot = false;
+  readonly #info = new Map<InstrumentId, InstrumentInfo>();
+  readonly #bySymbol = new Map<string, InstrumentId>();
+  readonly #quotes = new Map<InstrumentId, QuoteState>();
+  readonly #tapes = new Map<InstrumentId, TapeState>();
+  /** 逐筆資料流最後收到的世代與流水號（resume 用）。 */
+  readonly #positions = new Map<string, StreamPosition>();
+  /** 有即時訂閱（伺服器回了 trade 的 subscribed）的那幾檔。 */
+  readonly #live = new Set<InstrumentId>();
+  readonly #wants: Record<Exclude<Purpose, 'watchlist'>, InstrumentId[]> = { viewing: [], recent: [], preload: [] };
+  #watchlist: Watchlist = { format: 0, groupsRevision: 0, groups: [] };
+  #watchlistIds = new Set<InstrumentId>();
+  readonly #daily = new Map<InstrumentId, DailyMemory>();
+  readonly #dailyLoading = new Map<InstrumentId, Promise<{ memory: DailyMemory; origin: DataOrigin }>>();
+  readonly #minute = new Map<InstrumentId, MinuteMemory>();
+  readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
+  readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
+  readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
+  readonly #actionListeners = new Map<InstrumentId, Set<() => void>>();
+  readonly #watchlistListeners = new Set<() => void>();
+  readonly #pendingOps = new Map<string, (result: { ok: boolean; reason?: string }) => void>();
+  readonly #dirty = new Set<InstrumentId>();
+  #frame = 0;
+  /** 這次不用快取（效能紀錄頁的開關：量沒資料的情況）。 */
+  bypassCache = false;
+  /** 剛從背景切回來（效能紀錄的情況；第一次切換用掉）。 */
+  fromBackground = false;
+  /** 下載的位元組與訊息數（量測：一台裝置每秒收到幾則訊息、幾 KB）。 */
+  readonly traffic = { messages: 0, bytes: 0 };
+
+  constructor(options: CenterOptions) {
+    this.#options = options;
+    api.setUnauthorizedHandler(options.onUnauthorized);
+    this.#connection = new Connection({
+      onOpen: () => this.#onOpen(),
+      onMessage: (m) => this.#onMessage(m),
+      onClose: () => this.#setState({ device: 'closed' }),
+      onIncompatible: options.onIncompatible,
+    }, () => performance.now());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') { this.fromBackground = true; return; }
+      if (this.#pendingSnapshot) void this.#reloadSnapshots();
+    });
+    // 只有快照的那幾檔會隨時間變舊：💡 每 30 秒重新判斷一次（畫面上是灰的或不是）。
+    setInterval(() => { for (const id of this.#quotes.keys()) this.#dirty.add(id); this.#schedule(); }, 30_000);
+  }
+
+  // ---- 開始 ----
+
+  /** 拿商品清單、自選股與快照，再連 WebSocket。連不上時照樣回來（畫面顯示連不上）。 */
+  async start(): Promise<void> {
+    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots()]);
+    this.#connection.start();
+  }
+
+  get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+
+  async #loadInstruments(): Promise<void> {
+    const res = await api.instruments();
+    this.#tradingDay = res.tradingDay ?? this.#tradingDay;
+    this.#info.clear();
+    this.#bySymbol.clear();
+    for (const info of res.instruments) {
+      this.#info.set(info.instrument, info);
+      this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+    }
+    await this.#options.cache?.validated(Date.now());
+  }
+
+  async #loadWatchlist(): Promise<void> {
+    this.#watchlist = await api.watchlist();
+    this.#watchlistChanged();
+  }
+
+  async #reloadSnapshots(): Promise<void> {
+    if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
+    this.#pendingSnapshot = false;
+    const { snapshots, refreshedAt } = await api.snapshots();
+    if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
+    for (const s of snapshots) this.#applySnapshot(s);
+    this.#schedule();
+  }
+
+  #applySnapshot(s: Snapshot): void {
+    if (this.#tradingDay !== undefined && s.tradingDay < this.#tradingDay) return;
+    if (s.tradingDay > (this.#tradingDay ?? '')) this.#tradingDay = s.tradingDay;
+    const q = this.#quote(s.instrument);
+    if (applySnapshot(q, s)) this.#changed(s.instrument);
+  }
+
+  #quote(id: InstrumentId): QuoteState {
+    let q = this.#quotes.get(id);
+    if (!q) { q = emptyQuote(id); this.#quotes.set(id, q); }
+    return q;
+  }
+
+  #tape(id: InstrumentId): TapeState {
+    let t = this.#tapes.get(id);
+    if (!t) { t = emptyTape(); this.#tapes.set(id, t); }
+    return t;
+  }
+
+  // ---- 連線 ----
+
+  #setState(patch: Partial<ConnectionState>): void {
+    const next = { ...this.#state, ...patch };
+    if (next.device === this.#state.device && next.source === this.#state.source && next.market === this.#state.market) return;
+    this.#state = next;
+    if (patch.device === 'closed') this.#live.clear();
+    for (const id of this.#quotes.keys()) this.#dirty.add(id);
+    this.#schedule();
+    for (const fn of this.#connectionListeners) fn(next);
+  }
+
+  #onOpen(): void {
+    // 新的連線：每種用途送 resume（帶逐筆最後收到的流水號），自選股用 subscribe；再重新拿自選股與快照。
+    for (const purpose of ['viewing', 'recent', 'preload'] as const) {
+      const instruments = this.#wants[purpose];
+      if (!instruments.length) continue;
+      const streams = instruments.flatMap((id) => {
+        const position = this.#positions.get(`trade|${id}|regular`);
+        return position ? [position] : [];
+      });
+      this.#connection.send({ type: 'resume', purpose, instruments: [...instruments], streams });
+    }
+    this.#sendWatchlistSubscription();
+    void this.#loadWatchlist().catch(() => undefined);
+    void this.#reloadSnapshots().catch(() => undefined);
+  }
+
+  #onMessage(m: ServerMessage): void {
+    this.traffic.messages++;
+    switch (m.type) {
+      case 'hello':
+        this.clock.hello(m.now);
+        if (m.tradingDay && m.tradingDay !== this.#tradingDay) { this.#tradingDay = m.tradingDay; void this.#loadInstruments().catch(() => undefined); }
+        this.#setState({ device: 'open', source: m.source, market: m.market });
+        return;
+      case 'pong': if (typeof m.t === 'number') this.clock.pong(m.t, m.now); return;
+      case 'source': this.#setState({ source: m.state }); return;
+      case 'market.state': this.#setState({ market: m.state }); return;
+      case 'subscribed':
+        for (const s of m.streams) this.#subscribed(s);
+        return;
+      case 'reset': {
+        const [type, id] = m.stream.split('|');
+        if (type === 'trade' && id) {
+          resetTape(this.#tape(id), m.generation, m.seq);
+          this.#positions.set(m.stream, { stream: m.stream, generation: m.generation, seq: m.seq });
+          this.#changed(id);
+        }
+        return;
+      }
+      case 'data': this.#onData(m.stream, m.generation, m.data); return;
+      case 'snapshot.version':
+        if (m.refreshedAt !== null) this.#refreshedAt = Math.max(this.#refreshedAt ?? m.refreshedAt, m.refreshedAt);
+        if (m.version !== this.#snapshotVersion) { this.#snapshotVersion = m.version; void this.#reloadSnapshots().catch(() => undefined); }
+        return;
+      case 'tradingDay':
+        this.#tradingDay = m.tradingDay;
+        this.#minute.clear();
+        void this.#loadInstruments().catch(() => undefined);
+        void this.#reloadSnapshots().catch(() => undefined);
+        return;
+      case 'corporateAction': void this.#addAction(m.action); return;
+      case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
+      case 'watchlist.result': {
+        const done = this.#pendingOps.get(m.opId);
+        this.#pendingOps.delete(m.opId);
+        done?.(m.result.ok ? { ok: true } : { ok: false, reason: m.result.code });
+        return;
+      }
+      default:
+    }
+  }
+
+  #subscribed(s: StreamPosition): void {
+    const [type, id] = s.stream.split('|');
+    if (!id) return;
+    if (type === 'trade') {
+      startTape(this.#tape(id), s.generation, s.seq);
+      this.#positions.set(s.stream, s);
+      if (this.#wanted(id)) this.#live.add(id);
+      this.#changed(id);
+    }
+  }
+
+  #wanted(id: InstrumentId): boolean {
+    return this.#wants.viewing.includes(id) || this.#wants.recent.includes(id) || this.#wants.preload.includes(id);
+  }
+
+  #onData(stream: string, generation: string, data: Trade | Book | Bar | Snapshot | { type: string }): void {
+    switch (data.type) {
+      case 'trade': {
+        const t = data as Trade;
+        const tape = this.#tape(t.instrument);
+        if (!addTrade(tape, generation, t)) return;
+        this.#positions.set(stream, { stream, generation, seq: t.seq ?? 0 });
+        applyTrade(this.#quote(t.instrument), t);
+        this.#changed(t.instrument);
+        this.#formingChanged(t.instrument);
+        return;
+      }
+      case 'book': {
+        const b = data as Book;
+        this.#quote(b.instrument).book = b;
+        this.#changed(b.instrument);
+        return;
+      }
+      case 'snapshot': this.#applySnapshot(data as Snapshot); this.#formingChanged((data as Snapshot).instrument); return;
+      case 'bar': {
+        const bar = data as Bar;
+        if (bar.interval !== '1m') return;
+        const memory = this.#minute.get(bar.instrument);
+        if (memory) upsertBar(memory.bars, bar);
+        for (const fn of this.#barListeners.get(bar.instrument) ?? []) fn(bar);
+        return;
+      }
+      default:
+    }
+  }
+
+  #formingChanged(id: InstrumentId): void {
+    const listeners = this.#barListeners.get(id);
+    if (!listeners?.size || this.#tradingDay === undefined) return;
+    const forming = formingDaily(id, this.#tradingDay, this.#quote(id));
+    if (forming) for (const fn of listeners) fn(forming);
+  }
+
+  // ---- 訂閱 ----
+
+  /** 連動群組選的那幾檔（viewing）。舊的移到 recent。 */
+  setViewing(ids: readonly InstrumentId[]): void {
+    const next = [...new Set(ids)];
+    const before = this.#wants.viewing;
+    const removed = before.filter((id) => !next.includes(id));
+    const added = next.filter((id) => !before.includes(id));
+    if (!removed.length && !added.length) return;
+    this.#wants.viewing = next;
+    if (added.length) this.#connection.send({ type: 'subscribe', purpose: 'viewing', instruments: added });
+    // 剛看過的放進 recent（最多 5 檔），擠出去的退訂。
+    let recent = [...removed, ...this.#wants.recent.filter((id) => !removed.includes(id))].filter((id) => !next.includes(id));
+    const dropped = recent.slice(RECENT_SUBSCRIBED);
+    recent = recent.slice(0, RECENT_SUBSCRIBED);
+    const recentAdded = recent.filter((id) => !this.#wants.recent.includes(id));
+    const recentRemoved = [...this.#wants.recent.filter((id) => !recent.includes(id)), ...dropped.filter((id) => this.#wants.recent.includes(id))];
+    this.#wants.recent = recent;
+    if (recentAdded.length) this.#connection.send({ type: 'subscribe', purpose: 'recent', instruments: recentAdded });
+    if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'viewing', instruments: removed });
+    if (recentRemoved.length) this.#connection.send({ type: 'unsubscribe', purpose: 'recent', instruments: [...new Set(recentRemoved)] });
+    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#changed(id); }
+  }
+
+  preload(id: InstrumentId): void {
+    if (!this.#info.has(id)) return;
+    void this.#loadDaily(id).catch(() => undefined);
+    if (this.#wanted(id)) return;
+    const list = [id, ...this.#wants.preload].slice(0, PRELOAD_SUBSCRIBED);
+    const dropped = this.#wants.preload.filter((x) => !list.includes(x));
+    this.#wants.preload = list;
+    this.#connection.send({ type: 'subscribe', purpose: 'preload', instruments: [id] });
+    if (dropped.length) {
+      this.#connection.send({ type: 'unsubscribe', purpose: 'preload', instruments: dropped });
+      for (const x of dropped) if (!this.#wanted(x)) this.#live.delete(x);
+    }
+  }
+
+  #sendWatchlistSubscription(): void {
+    const ids = [...this.#watchlistIds].slice(0, 200);
+    if (ids.length) this.#connection.send({ type: 'subscribe', purpose: 'watchlist', instruments: ids });
+  }
+
+  // ---- 自選股 ----
+
+  #watchlistChanged(): void {
+    const before = this.#watchlistIds;
+    this.#watchlistIds = new Set(this.#watchlist.groups.flatMap((g) => g.items));
+    const removed = [...before].filter((id) => !this.#watchlistIds.has(id));
+    const added = [...this.#watchlistIds].filter((id) => !before.has(id));
+    if (added.length) this.#connection.send({ type: 'subscribe', purpose: 'watchlist', instruments: added.slice(0, 200) });
+    if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'watchlist', instruments: removed.slice(0, 200) });
+    for (const fn of this.#watchlistListeners) fn();
+  }
+
+  #applyWatchlistChange(change: WatchlistChange): void {
+    if (change.groupsRevision < this.#watchlist.groupsRevision) return;
+    const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
+    for (const id of change.deleted) byId.delete(id);
+    for (const g of change.groups) byId.set(g.id, g);
+    this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])) };
+    this.#watchlistChanged();
+  }
+
+  readonly watchlist: WatchlistAccess = {
+    groups: (): WatchlistGroupView[] => this.#watchlist.groups.map((g) => ({ id: g.id, name: g.name, items: g.items })),
+    onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
+    add: async (groupId, text) => {
+      const id = this.resolve(text);
+      if (!id) return { ok: false, reason: '找不到這個代號' };
+      let group = groupId ?? this.#watchlist.groups[0]?.id;
+      if (!group) {
+        group = `g${Math.random().toString(36).slice(2, 10)}`;
+        const created = await this.#command({ op: 'createGroup', groupId: group, name: '自選股' });
+        if (!created.ok) return created;
+      }
+      return this.#command({ op: 'add', groupId: group, instrument: id });
+    },
+    remove: (groupId, instrument) => this.#command({ op: 'remove', groupId, instrument }),
+  };
+
+  /** 使用者打的代號（或完整的代碼）換成商品代碼。 */
+  resolve(text: string): InstrumentId | undefined {
+    const t = text.trim();
+    if (this.#info.has(t)) return t;
+    return this.#bySymbol.get(t.toUpperCase());
+  }
+
+  #command(command: WatchlistCommand): Promise<{ ok: boolean; reason?: string }> {
+    const opId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      if (!this.#connection.send({ type: 'watchlist.command', opId, command })) { resolve({ ok: false, reason: '沒有連上伺服器' }); return; }
+      const timer = setTimeout(() => { this.#pendingOps.delete(opId); resolve({ ok: false, reason: '伺服器沒有回應' }); }, 10_000);
+      this.#pendingOps.set(opId, (r) => { clearTimeout(timer); resolve(r); });
+    });
+  }
+
+  // ---- 給面板的（DeviceData）----
+
+  now(): Micros { return this.clock.now(); }
+  connection(): ConnectionState { return this.#state; }
+  info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id); }
+  rttMs(): number | null { return this.clock.rttMs(); }
+
+  quote(id: InstrumentId): Quote | undefined {
+    const q = this.#quotes.get(id);
+    if (!q) return undefined;
+    const subscribed = this.#live.has(id);
+    const live = isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
+    return toQuote(q, this.#info.get(id), live, subscribed);
+  }
+
+  book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }
+
+  tape(id: InstrumentId): TradeTape {
+    const t = this.#tapes.get(id);
+    return t ? { trades: t.trades, gaps: t.gaps } : { trades: [], gaps: [] };
+  }
+
+  watch(ids: readonly InstrumentId[], fn: (changed: ReadonlySet<InstrumentId>) => void): () => void {
+    const entry = { ids: new Set(ids), fn };
+    this.#watchers.add(entry);
+    return () => this.#watchers.delete(entry);
+  }
+
+  onConnection(fn: (state: ConnectionState) => void): () => void {
+    this.#connectionListeners.add(fn);
+    return () => this.#connectionListeners.delete(fn);
+  }
+
+  onBar(id: InstrumentId, fn: (bar: Bar) => void): () => void {
+    let set = this.#barListeners.get(id);
+    if (!set) { set = new Set(); this.#barListeners.set(id, set); }
+    set.add(fn);
+    return () => set.delete(fn);
+  }
+
+  onAction(id: InstrumentId, fn: () => void): () => void {
+    let set = this.#actionListeners.get(id);
+    if (!set) { set = new Set(); this.#actionListeners.set(id, set); }
+    set.add(fn);
+    return () => set.delete(fn);
+  }
+
+  indicator(id: string): Promise<IndicatorFunction> { return this.#options.loadIndicator(id); }
+
+  #changed(id: InstrumentId): void {
+    this.#dirty.add(id);
+    this.#schedule();
+  }
+
+  #schedule(): void {
+    if (this.#frame) return;
+    this.#frame = requestAnimationFrame(() => {
+      this.#frame = 0;
+      if (!this.#dirty.size) return;
+      const dirty = new Set(this.#dirty);
+      this.#dirty.clear();
+      for (const w of this.#watchers) {
+        let hit: Set<InstrumentId> | undefined;
+        for (const id of dirty) if (w.ids.has(id)) (hit ??= new Set()).add(id);
+        if (hit) w.fn(hit);
+      }
+    });
+  }
+
+  // ---- K 線 ----
+
+  async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult> {
+    const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
+    if (isMinute(interval)) {
+      const { memory, origin } = await this.#loadMinute(id, MINUTE_DAYS[interval]);
+      return { bars: buildSeries({ instrument: id, interval, adjusted: false, daily: [], actions: [], minute: memory.bars, today }), origin };
+    }
+    const { memory, origin } = await this.#loadDaily(id);
+    const daily = withForming(memory.bars, formingDaily(id, today, this.#quote(id)));
+    void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
+    return { bars: buildSeries({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }), origin };
+  }
+
+  /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月的還原：最新的那一段在所有事件之後，因子是 1。 */
+  barFor(id: InstrumentId, interval: ChartInterval, at: Micros): Bar | undefined {
+    const venue = parseInstrumentId(id).venue;
+    if (isMinute(interval)) {
+      const bars = this.#minute.get(id)?.bars;
+      if (!bars) return undefined;
+      if (interval === '1m') return bars.find((b) => b.start === at);
+      const start = bucketStart(at, parseInterval(interval), venue);
+      const inBucket = bars.filter((b) => bucketStart(b.start, parseInterval(interval), venue) === start);
+      return inBucket.length ? mergeBars(inBucket, interval)[0] : undefined;
+    }
+    const today = this.#tradingDay;
+    const memory = this.#daily.get(id);
+    if (!today || !memory) return undefined;
+    const forming = formingDaily(id, today, this.#quote(id));
+    if (interval === '1d') return forming;
+    const daily = withForming(memory.bars, forming);
+    const last = buildSeries({ instrument: id, interval, adjusted: false, daily: daily.slice(-31), actions: [], minute: [], today }).at(-1);
+    return last;
+  }
+
+  async #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
+    const today = this.#tradingDay ?? '';
+    const have = this.#minute.get(id);
+    if (!this.bypassCache && have && have.tradingDay === today && have.days >= days) return { memory: have, origin: 'memory' };
+    // 💡 交易日換成日曆天：多抓一些（連假），再由 buildSeries 留最後 N 個交易日。
+    const fromDay = addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10));
+    const from = this.#dayStart(id, fromDay);
+    const res = await api.bars(id, '1m', from);
+    const memory: MinuteMemory = { bars: res.bars, days, tradingDay: today };
+    // 拿的時候已經推過來的 1 分 K（訂閱中的那一檔）併進去。
+    for (const b of have?.bars ?? []) if (b.start >= (res.bars.at(-1)?.start ?? Infinity)) upsertBar(memory.bars, b);
+    this.#minute.set(id, memory);
+    return { memory, origin: 'network' };
+  }
+
+  #dayStart(id: InstrumentId, day: TradingDay): Micros {
+    return localToMicros(parseInstrumentId(id).venue, day);
+  }
+
+  #loadDaily(id: InstrumentId): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
+    const today = this.#tradingDay ?? '';
+    const have = this.#daily.get(id);
+    if (!this.bypassCache && have && have.tradingDay === today) return Promise.resolve({ memory: have, origin: 'memory' });
+    const loading = this.#dailyLoading.get(id);
+    if (loading && !this.bypassCache) return loading;
+    const task = (async () => {
+      const cache = this.bypassCache ? undefined : this.#options.cache;
+      const stored = await cache?.get(id).catch(() => undefined);
+      if (stored && stored.tradingDay === today) {
+        const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
+        this.#daily.set(id, memory);
+        return { memory, origin: 'idb' as const };
+      }
+      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年）。除權息整份重拿（一檔一年幾筆）。
+      const base = stored ?? (this.bypassCache ? undefined : have);
+      const fromDay = base?.bars.length ? base.bars.at(-1)!.tradingDay : yearsBefore(today, DAILY_FETCH_YEARS);
+      const [res, actions] = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
+      const merged = base?.bars.length ? [...base.bars.filter((b) => b.tradingDay < fromDay), ...res.bars] : res.bars;
+      const memory = { bars: merged, actions: actions.actions, tradingDay: today };
+      this.#daily.set(id, memory);
+      if (this.#options.cache) {
+        await this.#options.cache.put({ instrument: id, bytes: encodeBars(merged), actions: actions.actions, tradingDay: today, lastUsed: Date.now() }).catch(() => undefined);
+        void this.#options.cache.evict(this.#watchlistIds, Date.now()).catch(() => undefined);
+      }
+      return { memory, origin: 'network' as const };
+    })().finally(() => this.#dailyLoading.delete(id));
+    this.#dailyLoading.set(id, task);
+    return task;
+  }
+
+  async #addAction(action: CorporateAction): Promise<void> {
+    const memory = this.#daily.get(action.instrument);
+    if (memory) {
+      memory.actions = [...memory.actions.filter((a) => a.tradingDay !== action.tradingDay), action].sort((a, b) => (a.tradingDay < b.tradingDay ? -1 : 1));
+      await this.#options.cache?.putActions(action.instrument, memory.actions).catch(() => undefined);
+    }
+    for (const fn of this.#actionListeners.get(action.instrument) ?? []) fn();
+  }
+
+  stop(): void { this.#connection.stop(); }
+}
