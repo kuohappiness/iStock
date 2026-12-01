@@ -1,7 +1,7 @@
 // 第 4 段 4b 第 2 點：管理通道與 istock-admin。互相確認、名稱被佔住、只有自己讀寫得到的 socket 與通行碼的檔、
 // 有真的來源開著時模擬行情的控制被拒。istock-admin 用真的程序跑（金鑰從標準輸入給）。
 import { test } from 'node:test';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectAdmin, NotServerError } from '../src/admin/client.ts';
-import { HANDSHAKE_MS, proof } from '../src/admin/protocol.ts';
+import { HANDSHAKE_MS } from '../src/admin/protocol.ts';
 import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
@@ -237,8 +237,11 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   await until(() => good.lines.length >= 1);
   const challenge = good.lines[0]!;
   const sn = String(challenge.nonce);
-  assert.equal(challenge.proof, proof(key, 'server', cn, sn));
-  const auth = { t: 'auth', proof: proof(key, 'client', cn, sn) };
+  // 預期值照規格的算法在這裡自己算，不呼叫產品的 proof()：算法改了兩邊一起變就看不出來（R2-S6）。
+  const expected = (role: string) => createHmac('sha256', key).update(`istock-admin/${role}|${cn}|${sn}`).digest('hex');
+  assert.equal(challenge.proof, expected('server'));
+  assert.notEqual(expected('server'), expected('client'), '兩個方向的回應不一樣');
+  const auth = { t: 'auth', proof: expected('client') };
   good.send(auth, { id: 1, cmd: 'secrets' });
   await until(() => good.lines.length >= 3);
   assert.ok(good.lines.some((l) => l.id === 1), '真的那一次指令有回應');
@@ -263,6 +266,25 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   assert.equal(replay.lines.length, 1, '重播：除了第一則什麼都沒回');
   assert.equal(s.devices.secrets().length, before, '重播：沒有產生配對碼');
   good.socket.destroy();
+});
+
+test('管理通道：hello 之後不送 auth、直接下指令（一個或兩個）：斷線、沒有 ready、什麼都沒做（R2-S6）', async (t) => {
+  const s = await startServer(t);
+  const before = s.devices.secrets().length;
+  for (const commands of [[{ id: 1, cmd: 'pair' }], [{ id: 1, cmd: 'pair' }, { id: 2, cmd: 'pair' }]]) {
+    const raw = rawAdmin(s.admin.endpoint);
+    raw.send({ t: 'hello', v: 1, nonce: hexNonce() }, ...commands);
+    await raw.done;
+    assert.equal(raw.lines.length, 1, `${commands.length} 個指令：除了 challenge 什麼都沒回`);
+    assert.equal(raw.lines[0]!.t, 'challenge');
+    assert.equal(s.devices.secrets().length, before, `${commands.length} 個指令：沒有產生配對碼`);
+  }
+  // 確認階段只收 auth，連 ready 都還沒有，別的訊息一律斷線。
+  const other = rawAdmin(s.admin.endpoint);
+  other.send({ t: 'hello', v: 1, nonce: hexNonce() }, { t: 'ready' }, { id: 1, cmd: 'pair' });
+  await other.done;
+  assert.equal(other.lines.length, 1);
+  assert.equal(s.devices.secrets().length, before);
 });
 
 test(`管理通道：互相確認有時限（${HANDSHAKE_MS / 1000} 秒不說話就斷）；通行碼每次啟動都換（R1-S10）`, async (t) => {
