@@ -239,7 +239,9 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     const controller = new AbortController();
     const onGone = () => { if (!res.writableFinished) controller.abort(); };
     res.on('close', onGone);
+    // 整個回應送完（close）才算不在送：end() 只是交出去，主體可能還在送，撤銷與 Funnel 擋下時要中止得到（R1-M3）。
     inflight.set(res, deviceId);
+    res.once('close', () => inflight.delete(res));
     try {
       const result = await options.storage.readBarsEncoded({ instrument: instrument as InstrumentId, interval: interval as '1m' | '1d', from, to }, { signal: controller.signal });
       if (result.cancelled || !result.bytes) {
@@ -255,7 +257,6 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       plain(res, 500, extra);
     } finally {
       res.off('close', onGone);
-      inflight.delete(res);
     }
   };
 
@@ -292,7 +293,9 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       case 'bars': await bars(req, res, url, deviceId, extra); return;
       case 'snapshot': binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, extra); return;
       case 'snapshot-one': {
-        const id = decodeURIComponent(path.slice('/api/snapshot/'.length));
+        let id: string | undefined;
+        // 壞掉的百分比編碼是 400，不是 500（R1-N1）。
+        try { id = decodeURIComponent(path.slice('/api/snapshot/'.length)); } catch { plain(res, 400, extra); return; }
         const one = isValidInstrument(id) ? core.snapshots.get(id) : undefined;
         if (!one) { plain(res, 404, extra); return; }
         binary(req, res, encodeSnapshots([one]), deviceId, extra);

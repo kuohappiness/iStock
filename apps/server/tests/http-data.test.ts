@@ -83,7 +83,45 @@ test('4-10 請求中途取消：伺服器停止送出、背景執行緒的讀取
   assert.equal((await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } })).status, 401);
 });
 
-test('4-10 正在送的資料回應：撤銷那台時中止（還沒送完的不送）', async (t) => {
+test('單一檔的快照：壞掉的百分比編碼是 400、不認得的代碼是 404（R1-N1）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  for (const path of ['/api/snapshot/%zz', '/api/snapshot/%E0%A4%A']) assert.equal((await request(s.port, { path, headers: { Cookie: cookie } })).status, 400, path);
+  assert.equal((await request(s.port, { path: '/api/snapshot/SIM%3AZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（R1-M3）', async (t) => {
+  // 一份夠大的 K 線歷史（十幾 MB，比本機連線的緩衝區大很多）：裝置收到第一段就停下不讀，這時切斷。
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: 180_000 } } });
+  for (let k = 0; k < 180_000; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }
+  /** 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。 */
+  const download = (cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
+      let received = 0;
+      res.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        if (received === chunk.length) { res.pause(); void onFirst().then(() => res.resume()); }
+      });
+      res.on('close', () => resolve({ complete: res.complete, received }));
+      res.on('error', () => undefined);
+    });
+    req.on('error', () => undefined);
+    req.end();
+  });
+  const whole = await download((await s.pair()).cookie, async () => undefined);
+  assert.ok(whole.complete && whole.received > 10_000_000, `整份 ${whole.received} 位元組`);
+  for (const cut of ['revoke', 'funnel'] as const) {
+    const { cookie, deviceId } = await s.pair();
+    const result = await download(cookie, async () => {
+      if (cut === 'revoke') await s.devices.revoke(deviceId);
+      else s.http.cutAll();
+    });
+    assert.equal(result.complete, false, `${cut}：回應沒有送完`);
+    assert.ok(result.received < whole.received, `${cut}：收到 ${result.received} / ${whole.received}`);
+  }
+});
+
+test('4-10 讀取還停在關卡時撤銷那台：回應不送、讀取停下', async (t) => {
   const gate = new SharedArrayBuffer(8);
   const view = new Int32Array(gate);
   const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readChunkRows: 50, readerGate: gate } } });
