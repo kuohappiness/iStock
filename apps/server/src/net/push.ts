@@ -1,4 +1,4 @@
-// 推播的訂閱與送出的佇列（docs/tasks/skeleton.md 4b 第 1 點；送出的加密與 VAPID 在第 5 段第 4 點）。
+// 推播的訂閱與送出的佇列（docs/tasks/skeleton.md 4b 第 1 點；送出的加密與 VAPID 在 webpush.ts，第 5 段 5c 第 4 點）。
 // - 端點只收已知推播服務的 HTTPS 網址（💡 Apple、Google、Mozilla、Microsoft 的推播網域），不准帳密、不准別的埠、不准 IP。
 //   不然網站能把任意網址交給伺服器，讓伺服器替它送請求。被拒絕的端點不存、伺服器不對它送任何請求。
 // - 送的時候不跟著轉址走（redirect: manual）：回 3xx 就當失敗、刪掉那個訂閱；404、410 表示訂閱沒了，也刪掉。
@@ -28,36 +28,18 @@ const isKey = (value: unknown, min: number, max: number): value is string => typ
 
 export type SendOutcome = 'sent' | 'gone' | 'redirect' | 'failed';
 
-/** 送一則已經加密好的通知（第 5 段接上 RFC 8291 的加密與 VAPID）。 */
-export type PushTransport = (subscription: PushSubscriptionRecord, body: Uint8Array, headers: Record<string, string>) => Promise<SendOutcome>;
-
-/** 用 fetch 送：不跟著轉址走。 */
-export function fetchTransport(fetchImpl: typeof fetch = fetch): PushTransport {
-  return async (subscription, body, headers) => {
-    if (!isPushEndpoint(subscription.endpoint)) return 'failed';
-    let response: Response;
-    try {
-      response = await fetchImpl(subscription.endpoint, { method: 'POST', body, headers: { ...headers, TTL: String(PUSH_TTL_SECONDS) }, redirect: 'manual' });
-    } catch {
-      return 'failed';
-    }
-    await response.body?.cancel().catch(() => undefined);
-    if (response.status >= 300 && response.status < 400) return 'redirect';
-    if (response.type === 'opaqueredirect') return 'redirect';
-    if (response.status === 404 || response.status === 410) return 'gone';
-    return response.ok ? 'sent' : 'failed';
-  };
-}
+/** 送一則通知給一個訂閱：加密（RFC 8291）、簽 VAPID、送出（webpush.ts 的 webPushTransport）。payload 是還沒加密的內容。 */
+export type PushTransport = (subscription: PushSubscriptionRecord, payload: Uint8Array) => Promise<SendOutcome>;
 
 export interface PushJob {
   deviceId: string;
-  body: Uint8Array;
-  headers: Record<string, string>;
+  /** 還沒加密的內容（每個訂閱各自加密）。 */
+  payload: Uint8Array;
 }
 
 export interface PushServiceOptions {
   storage: Pick<Storage, 'savePushSubscription' | 'deletePushSubscription' | 'pushSubscriptions'>;
-  /** 沒有就不送（第 5 段之前）：排進來的直接丟掉。 */
+  /** 沒有就不送（保管處存不了 VAPID 的金鑰時，例如 Linux）：排進來的直接丟掉。 */
   transport?: PushTransport | undefined;
   systemNow: () => number;
   log?: Logger | undefined;
@@ -68,7 +50,7 @@ export type SubscribeResult = { ok: true } | { ok: false; code: 'badSubscription
 export interface PushService {
   subscribe(deviceId: string, body: unknown): Promise<SubscribeResult>;
   unsubscribe(deviceId: string, endpoint: unknown): Promise<boolean>;
-  /** 排一則通知給這幾台（內容已經加密好）。 */
+  /** 排一則通知給這幾台（內容還沒加密，送的時候每個訂閱各自加密）。 */
   enqueue(jobs: readonly PushJob[]): void;
   /** 這幾台還沒送出的通知全部取消。 */
   cancelDevices(ids: readonly string[]): void;
@@ -91,7 +73,7 @@ export function createPushService(options: PushServiceOptions): PushService {
       for (const subscription of subscriptions) {
         // 送之前那台被撤銷了：取消的時候已經從佇列拿掉；這裡再看一次佇列外的那一則。
         if (cancelled.has(job.deviceId)) break;
-        const outcome = await options.transport(subscription, job.body, job.headers);
+        const outcome = await options.transport(subscription, job.payload);
         if (outcome === 'gone' || outcome === 'redirect') {
           await storage.deletePushSubscription(subscription.endpoint).catch(() => false);
           log?.warn('push.subscription-dropped', { outcome });

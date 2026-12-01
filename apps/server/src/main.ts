@@ -6,7 +6,12 @@
 //   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast 選行情時鐘、--speed 快轉的倍數；
 //   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的）；
 //   --vault memory 用只放在記憶體的保管處（只開模擬行情時才准）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機。
+//   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
+//   --instruments 模擬的檔數；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { isTradingDayText } from '@istock/model';
 import { parseArgs } from 'node:util';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import { selfCheck } from './self-check.ts';
@@ -16,7 +21,9 @@ import { createCalendar, holidayTables } from './core/calendar.ts';
 import { runServer } from './server.ts';
 
 export const DEFAULT_PORT = 8700;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--web-root <資料夾>]';
+/** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
+const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
 let values: Record<string, string | boolean | undefined>;
 try {
@@ -31,6 +38,11 @@ try {
       'run-for': { type: 'string' },
       vault: { type: 'string' },
       tailscale: { type: 'string' },
+      day: { type: 'string' },
+      'start-at': { type: 'string' },
+      'sim-disconnect': { type: 'string' },
+      instruments: { type: 'string' },
+      'web-root': { type: 'string' },
     },
   }));
 } catch {
@@ -57,6 +69,17 @@ async function serve(): Promise<number> {
   const runFor = typeof values['run-for'] === 'string' ? Number(values['run-for']) : undefined;
   const port = typeof values.port === 'string' && /^\d{1,5}$/.test(values.port) ? Number(values.port) : values.port === undefined ? DEFAULT_PORT : -1;
   if ((speed !== undefined && !(speed > 0)) || !Number.isSafeInteger(seed) || (runFor !== undefined && !(runFor > 0)) || !(port >= 0 && port <= 65535)) { console.error(USAGE); return 2; }
+  const day = typeof values.day === 'string' ? values.day : undefined;
+  const startAt = typeof values['start-at'] === 'string' ? values['start-at'] : undefined;
+  const instruments = typeof values.instruments === 'string' ? Number(values.instruments) : DEFAULT_CONFIG.instruments;
+  let disconnect: { at: string; seconds: number } | undefined;
+  if (typeof values['sim-disconnect'] === 'string') {
+    const m = /^(\d{2}:\d{2}:\d{2})\/(\d{1,5})$/.exec(values['sim-disconnect']);
+    if (!m) { console.error(USAGE); return 2; }
+    disconnect = { at: m[1]!, seconds: Number(m[2]) };
+  }
+  if ((day !== undefined && !isTradingDayText(day)) || !Number.isSafeInteger(instruments) || instruments < 1 || instruments > 9999) { console.error(USAGE); return 2; }
+  const webRoot = typeof values['web-root'] === 'string' ? values['web-root'] : existsSync(DEFAULT_WEB_ROOT) ? DEFAULT_WEB_ROOT : undefined;
 
   const platform = currentPlatform();
   const dataDir = prepareDataDir({ configured: typeof values['data-dir'] === 'string' ? values['data-dir'] : undefined, env: process.env, home: homedir(), platform });
@@ -64,12 +87,18 @@ async function serve(): Promise<number> {
     console.error(`資料夾不能用：${dataDir.reason}`);
     return 2;
   }
-  const clock = createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }) });
+  let clock;
+  try {
+    clock = createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
+  } catch {
+    console.error(USAGE);
+    return 2;
+  }
   const outcome = await runServer({
     dataDir: dataDir.dir,
     platform,
     clock,
-    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed }, clock, emit }),
+    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
     venue: 'SIM',
     calendar: createCalendar(holidayTables()),
     quota: DEFAULT_CONFIG.subscriptionLimit,
@@ -79,6 +108,7 @@ async function serve(): Promise<number> {
     tailscaleCommand: typeof values.tailscale === 'string' ? values.tailscale : undefined,
     echo: (line) => console.log(line),
     runForMs: runFor === undefined ? undefined : runFor * 1000,
+    webRoot,
   });
   if (!outcome.ok) return outcome.code;
   return outcome.server.done;

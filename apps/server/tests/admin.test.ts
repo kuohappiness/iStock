@@ -146,10 +146,11 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
   assert.equal((await cli(['set-secret', 'source.key', SECRET, '--data-dir', s.dir])).code, 2, '值不准放在命令列');
   const secret = await cli(['set-secret', 'source.key', '--data-dir', s.dir], `${SECRET}\n`);
   assert.equal(secret.code, 0, secret.stderr);
-  assert.deepEqual(s.vault.names(), ['source.key']);
+  // push.vapid-key 是伺服器第一次啟動時自己產生的推播金鑰（5c 第 4 點）。
+  assert.deepEqual(s.vault.names(), ['push.vapid-key', 'source.key']);
   assert.equal(s.vault.get('source.key'), SECRET);
   const names = await cli(['secrets', '--data-dir', s.dir]);
-  assert.equal(names.stdout.trim(), 'source.key');
+  assert.equal(names.stdout.trim(), 'push.vapid-key\nsource.key');
   for (const r of [status, host, secret, names]) assert.ok(!(r.stdout + r.stderr).includes(SECRET));
   const pair = await cli(['pair', '--data-dir', s.dir]);
   assert.match(pair.stdout, /配對碼：[A-Z2-9]{8}/);

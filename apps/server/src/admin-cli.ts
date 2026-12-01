@@ -9,6 +9,9 @@ import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
 import { currentPlatform } from './platform/index.ts';
 import { checkDataDir } from './storage/data-dir.ts';
+import type { FrameStats, PerfGroup } from '@istock/model';
+
+interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
 
 const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   status               伺服器的狀態（能不能服務、配對了幾台、私人網路的網址設了沒）
@@ -22,7 +25,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   set-secret <名稱>    存一把金鑰進保管處（接著從鍵盤輸入，不顯示）
   secrets              保管處裡有哪些名稱（不印值）
   mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
-  unmark-closed <日期> 取消休市的標記（標錯了的時候）`;
+  unmark-closed <日期> 取消休市的標記（標錯了的時候）
+  perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -63,7 +67,7 @@ async function readHidden(prompt: string): Promise<string> {
 async function main(): Promise<number> {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' } } });
+    parsed = parseArgs({ allowPositionals: true, options: { 'data-dir': { type: 'string' }, json: { type: 'boolean' } } });
   } catch {
     console.error(USAGE);
     return 2;
@@ -84,7 +88,7 @@ async function main(): Promise<number> {
 
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
-    case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets':
+    case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
       request = { cmd: command };
       break;
     case 'revoke':
@@ -128,7 +132,8 @@ async function main(): Promise<number> {
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     const result = await client.call(request.cmd, request.args);
-    print(command, result);
+    if (command === 'perf' && parsed.values.json) console.log(JSON.stringify(result));
+    else print(command, result);
     return command === 'doctor' && Array.isArray(result) && result.some((r) => !(r as { ok: boolean }).ok) ? 1 : 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : '指令失敗');
@@ -166,6 +171,18 @@ function print(command: string, result: unknown) {
     for (const [key, value] of Object.entries(result)) {
       const shown = typeof value === 'boolean' ? (value ? '可以' : '不行') : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
       console.log(`${labels[key] ?? key}：${shown}`);
+    }
+    return;
+  }
+  if (command === 'perf' && Array.isArray(result)) {
+    if (!result.length) { console.log('還沒有裝置上傳效能紀錄'); return; }
+    const ms = (v: number | undefined) => (v === undefined ? '—' : `${v.toFixed(1)}`);
+    for (const r of result as PerfUpload[]) {
+      console.log(`裝置 ${r.device}｜正常畫面間隔 ${ms(r.frameMs)} 毫秒｜切換 ${r.switches} 次${r.frames ? `｜掉格 ${r.frames.dropped}、最長一格 ${ms(r.frames.longestMs)} 毫秒` : ''}`);
+      for (const g of r.summary) {
+        const stat = (label: string, s: { count: number; median: number; p95: number; max: number } | null) => (s ? `${label} 中位數 ${ms(s.median)}、p95 ${ms(s.p95)}、最大 ${ms(s.max)}` : `${label} —`);
+        console.log(`  ${g.key}｜${g.total} 次（沒畫完 ${(g.interruptedRatio * 100).toFixed(1)}%）｜${stat('價格', g.price)}｜${stat('K 線完整', g.chart)}｜趕上下一個畫面 ${g.nextFrameRatio === null ? '—' : `${(g.nextFrameRatio * 100).toFixed(1)}%`}`);
+      }
     }
     return;
   }
