@@ -151,12 +151,15 @@ function secretName(name) {
 }
 /** 值裡有佔位或代入的寫法（<名稱>、${…}、{{…}}、%NAME%、$NAME）：是範本或引用，不是寫死的值。 */
 const PLACEHOLDER_PART = /<[^<>]*>|\$\{|\{\{|%[A-Za-z_]\w*%|(?<![\w$])\$[A-Za-z_]\w*/;
-function secretValue(value, quoted, name) {
+function secretValue(value, quoted, name, config = false) {
   if (value.length < 8 || PLACEHOLDER_PART.test(value) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(value)) return false;
   if (/example|placeholder|changeme|your[-_]|dummy|fake|sample|redacted|replace[-_]?me|todo|xxx/i.test(value)) return false;
-  // 沒有引號、長得像程式（token: accessToken、key = item.id、apiKey = getKey(name)、key = keys[0]）：是程式，不是值。
-  // 只看「整個值是一串名稱接屬性、呼叫、索引」：值裡有特殊字元但不是這種樣子的（yaml、ini 沒引號的密碼）照樣擋（R1-S6）。
-  if (!quoted && looksLikeCode(value)) return false;
+  // yaml 的參照（*名稱）：值在別的地方。
+  if (!quoted && /^\*[A-Za-z_][\w-]*$/.test(value) && codeName(value.slice(1).replace(/-/g, '_'))) return false;
+  // 設定檔（yaml、ini、properties、toml、compose…）裡沒有引號的值一律是值：那裡沒有程式（R2-S1）。
+  // 其他的（程式、Markdown、commit 訊息與 PR 文字）：長得像程式（token: accessToken、key = item.id、apiKey = getKey(name)、
+  // key = keys[0]）才放行；值裡有特殊字元但不是這種樣子的照樣擋（R1-S6、R2-M1）。
+  if (!quoted && !config && looksLikeCode(value)) return false;
   return /\d/.test(value) || value.length >= 16 || /pass|pwd/i.test(name);
 }
 /**
@@ -164,9 +167,13 @@ function secretValue(value, quoted, name) {
  * 亂數的值（Zq8Lm2、hunter2hunter2）數字分好幾段或很多個。
  */
 function codeName(name) {
-  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return false;
-  const groups = name.match(/\d+/g) ?? [];
-  return groups.length <= 1 && (groups[0]?.length ?? 0) <= 2;
+  if (!/^#?[A-Za-z_$][\w$]*$/.test(name)) return false;
+  // 數字只有一段（sha256、ed25519、p256dh、x509 是常見的名稱：R2-S2）；分好幾段的是亂數。
+  return (name.match(/\d+/g) ?? []).length <= 1;
+}
+/** 括號裡的東西：每一段（用標點與空白分開）都是名稱、數字或 0x 開頭的十六進位。 */
+function codeInside(inside) {
+  return inside.split(/[^\w$#]+/).filter(Boolean).every((part) => codeName(part) || /^\d+$/.test(part) || /^0x[0-9a-f]+$/i.test(part));
 }
 /**
  * 沒有引號的值是不是程式：一個名稱，後面接著 .名稱、?.名稱、[…]、(…)、<…>（最後一個可以還沒關，值讀到空白或引號就停了）；
@@ -174,9 +181,17 @@ function codeName(name) {
  * 另外：正規表示式（/ 開頭）、展開或省略（... 開頭）、yaml 的參照（*名稱、&名稱）、Python 的 %(名稱)s。
  */
 function looksLikeCode(text) {
-  if (text.startsWith('/') || text.startsWith('...') || /^[*&][A-Za-z_][\w-]*$/.test(text) || /^%\(\w+\)s$/.test(text)) return true;
-  // TypeScript 的非 null 斷言（vault!.names()）不算。
-  const value = text.replace(/([\w$)\]])!(?=[.[(]|$)/g, '$1');
+  // 正規表示式（/…/旗標，可以再接 .test(…)；值讀到逗號就停的話沒關，看有沒有 base64 不會有的 [](){}\^$|?*）與兩段以上的路徑；
+  // 其他 / 開頭的是值（base64 每 64 個有 1 個 / 開頭：R2-M1）。
+  if (/^\/.*[[\](){}\\^$|?*]/.test(text) || /^\/(?:[^/\\\s]|\\.)+\/[dgimsuyv]*(?:\.[A-Za-z_$][\w$]*\(.*)?[;,)]*$/.test(text) || /^(?:\/[\w.-]+){2,}\/?[;,)]*$/.test(text)) return true;
+  if (text.startsWith('...') || /^%\(\w+\)s$/.test(text)) return true;
+  // 開頭的 !、!!、(、[...、{...（!!options.token、(options.key ?? fallback)、[...tokens].pop()：R2-S2）。
+  let value = text.replace(/^(?:!+|\(+)/, '');
+  if (/^[[{]\.\.\./.test(value)) return true;
+  // TypeScript 的非 null 斷言：後面接著 .、[、( 的（vault!.names()），或一串屬性與呼叫最後的（a.b!、f(x)!）。
+  // 只有一個名稱加 ! 的（Welcome!）是值（R2-M1）。
+  value = value.replace(/([\w$)\]])!(?=[.[(])/g, '$1');
+  if (/[.)\]]/.test(value)) value = value.replace(/([\w$)\]])!(?=[;,)]*$)/, '$1');
   const first = /^[A-Za-z_$][\w$]*/.exec(value)?.[0];
   if (!first) return false;
   let rest = value.slice(first.length);
@@ -184,18 +199,20 @@ function looksLikeCode(text) {
   if (!codeName(first)) return false;
   const closer = { '[': ']', '(': ')', '<': '>' };
   while (rest) {
-    const dot = /^\??\.([A-Za-z_$][\w$]*)/.exec(rest);
+    const dot = /^\??\.(#?[A-Za-z_$][\w$]*)/.exec(rest);
     if (dot) {
       if (!codeName(dot[1])) return false;
       rest = rest.slice(dot[0].length);
       continue;
     }
     const open = rest[0];
-    // 運算式後面的標點（;、,、)、]、}）、讀到引號停下的半截屬性（a.）或全形字（註解裡的、）：前面那一串就是程式。
-    if (!(open in closer)) return /^(?:[;,)\]}]|\??\.$|[^\x00-\x7f])/.test(rest);
+    // 運算式後面只剩標點（;、,、:、)、]、}，之後可以接註解裡的中文：全形的標點掃之前已經轉成半形）、讀到引號停下的半截屬性（a.）、
+    // 或沒有半形的中文標點（、。」）：前面那一串就是程式。標點後面接英數字（abcDe)Xv7Tn4）、名稱後面直接接中文字（Hunter密碼123）
+    // 是值（R2-S1、R2-M1）。
+    if (!(open in closer)) return /^(?:[;,:)\]}]+(?:$|[^\x00-\x7f])|\??\.$|[、。」』】])/.test(rest);
     const end = rest.indexOf(closer[open]);
     const inside = rest.slice(1, end < 0 ? undefined : end);
-    if (/^[A-Za-z0-9]+$/.test(inside) && !/^\d+$/.test(inside) && !codeName(inside)) return false;
+    if (!codeInside(inside)) return false;
     if (end < 0) return true;
     rest = rest.slice(end + 1);
   }
@@ -248,7 +265,14 @@ const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.loc
 const clean = (line) => line.normalize('NFKC').replace(/\p{Cf}/gu, '');
 
 /** 一行裡命中的規則與欄位。 */
+/** 設定檔：沒有引號的值一律當成值（裡面沒有程式）。 */
+function isConfigFile(path) {
+  if (!path) return false;
+  const base = posix.basename(path.replace(/\\/g, '/')).toLowerCase();
+  return /\.(?:ya?ml|ini|properties|toml|conf|cfg|cnf)$/.test(base) || /^(?:docker-)?compose[\w.-]*$/.test(base) || /^dockerfile/.test(base) || /^\.?env(?:\.|$)/.test(base);
+}
 function scanLine(line, { path, words }) {
+  const config = isConfigFile(path);
   const hits = [];
   const hit = (rule, index) => hits.push({ rule, col: index + 1 });
   if (PEM.test(line)) hit('private-key', line.search(PEM));
@@ -282,7 +306,7 @@ function scanLine(line, { path, words }) {
     // `token=` 這種名稱在引號或 Markdown 的程式碼裡、等號後面緊接著收尾的引號：沒有值。
     if (/["'`]/.test(opener ?? '') && line[ASSIGN_NAME.lastIndex] === opener && match[0][match[1].length] !== opener) continue;
     const { value, quoted, end } = readValue(line, ASSIGN_NAME.lastIndex, match.index === envNameAt);
-    if (secretName(match[1]) && secretValue(value, quoted, match[1])) hit('assigned-secret', match.index);
+    if (secretName(match[1]) && secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
     // 值本身不再當成名稱找（和整段讀過去一樣）；網址的查詢字串另外看。
     ASSIGN_NAME.lastIndex = Math.max(end, ASSIGN_NAME.lastIndex);
   }

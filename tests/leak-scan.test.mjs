@@ -203,6 +203,72 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
   ];
   for (const [name, text] of codeLike) test(`放行（像程式）：${name}`, () => assert.deepEqual(rules(text), []));
 
+  // 第二輪審查 R2-S1：上面那一個固定的值剛好擋得下；換成亂數的前後半（固定的種子），設定檔裡一個都不能漏。
+  test('設定檔裡沒引號的值：13 種字插在亂數英數字的任何位置，一律擋（R2-S1）', () => {
+    const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+    const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
+    const forms = [(v) => j('api_key: ', v), (v) => j('secret_key = ', v), (v) => j('      - DB_PASSWORD=', v)];
+    const paths = ['config/x.yaml', 'docker-compose.yml', 'settings.ini', 'app.properties', 'Dockerfile', '.env.production'];
+    const missed = [];
+    for (const char of ['$', '%', '*', '(', ')', '[', ']', '{', '}', '<', '>', '.', '&', '!', '/']) {
+      for (let n = 0; n < 60; n++) {
+        const bytes = createHash('sha512').update(`r2s1-${char}-${n}`).digest();
+        let value = '';
+        for (let k = 0; k < 16; k++) value += alphabet[bytes[k] % alphabet.length];
+        const at = 1 + (bytes[20] % 15);
+        value = value.slice(0, at) + char + value.slice(at);
+        const form = forms[n % forms.length];
+        const path = paths[n % paths.length];
+        if (!rules(form(value), { path }).includes('assigned-secret')) missed.push(`${path} ${char}`);
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+
+  // 第二輪審查 R2-M1：程式、Markdown、commit 訊息與 PR 文字裡（還在用「像不像程式」判斷的地方），這幾種值也要擋。
+  const notCode = [
+    ['全英文字結尾一個 !', j('SuperSecret', 'Password!')],
+    ['名稱後面直接接中文字', j('Hunter', '密碼', '12345678')],
+    ['只有一個 / 開頭', j('/x8Lm2Xv7', 'Tn4Rb9Kc3Zq+a=')],
+    ['& 開頭', j('&Hunter2', 'Hunter2')],
+    ['名稱接 ) 再接英數字', j('abcDe)', 'Xv7Tn4Rb9Kc3')],
+    ['( 裡面不像程式', j('Summer(', 'Xv7-Tn4Rb9Kc3')],
+    ['. 後面不像名稱', j('Summer.', 'Xv7Tn4Rb9Kc3')],
+  ];
+  for (const [name, value] of notCode) {
+    test(`程式與文字裡沒引號的值：${name}，擋（R2-M1、R2-S1）`, () => {
+      for (const path of ['src/x.ts', 'docs/x.md', undefined]) {
+        for (const text of [j('db_password: ', value), j('secret_key = ', value)]) {
+          assert.ok(rules(text, { path }).includes('assigned-secret'), `${path} ${text}`);
+        }
+      }
+    });
+  }
+
+  // 第二輪審查 R2-S2：這些常見的程式寫法放行（第一輪的修正一度誤擋）。
+  const codeLike2 = [
+    j('    this.password = this.#pass', 'word;'),
+    j('    const token = this.#access', 'Token;'),
+    j('  const apiKey = sha256(', 'input);'),
+    j('  const secret = sha512(', 'password + salt);'),
+    j('  const privateKey = ed25519.utils.', 'randomPrivateKey();'),
+    j('  subscription = { key: keys.p256', 'dh, auth: keys.auth };'),
+    j('  const token = hs256.', 'sign(payload);'),
+    j('  const secretKey = (options.session', 'Key ?? defaultKey);'),
+    j('  const hasToken = !!options.access', 'Token;'),
+    j('  const secret = !config.secret', 'Required;'),
+    j('  const key = utils.sha256', 'Hex(input);'),
+    j('  const key = rsa2048.', 'generate();'),
+    j('  key = x509.load', '_pem(data)'),
+    j('  token = [...tokens].', 'pop();'),
+    j('  secret = {...defaults}.', 'secretValue;'),
+    j('  secret = keys[0x10]', ''),
+    j('  password = user.password', 'Hash!;'),
+    j('  const secret = Buffer.from(process.env.SEC', 'RET!, "hex");'),
+    j('  // key = keys[0]）才放行；值裡有特殊字元的照樣擋'),
+  ];
+  for (const text of codeLike2) test(`放行（像程式，R2-S2）：${text.trim()}`, () => assert.deepEqual(rules(text, { path: 'src/x.ts' }), []));
+
   test('隨機的 40 字假金鑰：2,000 個裡漏掉的不超過 2 個（原本約 0.5%，也就是約 10 個）', () => {
     const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
     const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');
