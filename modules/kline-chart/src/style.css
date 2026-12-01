@@ -1,0 +1,8 @@
+.kl { display: flex; flex-direction: column; }
+.kl-bar { display: flex; gap: 4px; padding: 4px 6px; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--line); }
+.kl-bar button { padding: 2px 8px; font-size: 12px; }
+.kl-bar button[aria-pressed="true"] { border-color: var(--accent); color: #fff; }
+.kl-ma { display: flex; gap: 4px; align-items: center; margin-left: 8px; font-size: 12px; color: var(--muted); }
+.kl-ma input[type="number"] { width: 4.5em; padding: 1px 4px; }
+.kl-chart { flex: 1; min-height: 0; position: relative; }
+.kl-status { position: absolute; color: var(--muted); padding: 4px 8px; pointer-events: none; }

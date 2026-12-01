@@ -1,0 +1,22 @@
+.wl { display: flex; flex-direction: column; }
+.wl-head { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.wl-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.wl-tabs button[aria-selected="true"] { border-color: var(--accent); }
+.wl-add { display: flex; gap: 6px; align-items: center; }
+.wl-add input { width: 8em; }
+.wl-note { color: var(--warn); font-size: 12px; }
+.wl-scroll { flex: 1; overflow: auto; outline: none; }
+.wl-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+.wl-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.wl-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 400; text-align: left; padding: 4px 6px; }
+.wl-table th.num { text-align: right; }
+.wl-table td { padding: 4px 6px; border-bottom: 1px solid #1d2128; white-space: nowrap; }
+.wl-table tr { cursor: pointer; }
+.wl-table tr.selected { background: #1f2a3d; }
+.wl-name { color: var(--muted); max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+.wl-empty { color: var(--muted); padding: 12px; }
+.wl-table tr.flash-up { animation: wl-flash-up 0.6s ease-out; }
+.wl-table tr.flash-down { animation: wl-flash-down 0.6s ease-out; }
+@keyframes wl-flash-up { from { background: rgba(239, 75, 75, 0.25); } to { background: transparent; } }
+@keyframes wl-flash-down { from { background: rgba(37, 176, 115, 0.25); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .wl-table tr.flash-up, .wl-table tr.flash-down { animation: none; } }

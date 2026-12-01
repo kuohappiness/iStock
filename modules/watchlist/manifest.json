@@ -1,0 +1,20 @@
+{
+  "manifest": 0,
+  "id": "istock.watchlist",
+  "name": "自選股",
+  "version": "0.1.0",
+  "description": "自選股的群組與每一檔的即時報價；上下鍵或點一下切換同一個連動群組的個股",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:watchlist"],
+  "requires": [
+    { "type": "snapshot", "v": 0, "mode": "snapshot" },
+    { "type": "trade", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "watchlist", "title": "自選股", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}
