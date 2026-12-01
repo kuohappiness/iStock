@@ -143,6 +143,8 @@ export interface TradeTape {
 }
 
 export type ChartInterval = '1m' | '5m' | '60m' | '1d' | '1w' | '1mo';
+/** onStale 的範圍：minute 是分 K（連上之後），all 是全部的週期（換日之後）。 */
+export type StaleScope = 'minute' | 'all';
 export type DataOrigin = 'memory' | 'idb' | 'network';
 
 export interface SeriesResult {
@@ -175,8 +177,10 @@ export interface DeviceData {
   series(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult>;
   /** 有一根變了（1 分 K 的推播、今天形成中的日 K）：listener 收到那一根 1 分 K 或日 K，用 barFor 換成圖上的週期。 */
   onBar(instrument: InstrumentId, listener: (bar: Bar) => void): () => void;
-  /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期（還原的最新一段因子是 1，原始與還原一樣）。 */
-  barFor(instrument: InstrumentId, interval: ChartInterval, at: Micros): Bar | undefined;
+  /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期；還原的週、月照樣乘因子（事件在這一週、這個月的中間時）。 */
+  barFor(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, at: Micros): Bar | undefined;
+  /** 已經拿到的 K 線可能少了一段：連上之後（分 K）、換日之後（全部）。開著的那種圖重新拿一次。 */
+  onStale(listener: (scope: StaleScope) => void): () => void;
   /** 有新的除權息事件（還原的圖要重畫）。 */
   onAction(instrument: InstrumentId, listener: () => void): () => void;
   /** 運算模組（照說明書的 activation 載入）。 */

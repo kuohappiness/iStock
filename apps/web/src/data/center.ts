@@ -8,13 +8,13 @@
 import { addDays, bucketStart, encodeBars, localParts, localToMicros, mergeBars, parseInstrumentId, parseInterval } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
-  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess,
+  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import type { Cache } from './idb.ts';
-import { DAILY_FETCH_YEARS, MINUTE_DAYS, buildSeries, formingDaily, isMinute, upsertBar, withForming, yearsBefore } from './series.ts';
+import { DAILY_FETCH_YEARS, MINUTE_DAYS, buildSeries, formingDaily, isMinute, latestPeriodBar, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -56,7 +56,14 @@ export class DataCenter implements DeviceData {
   #watchlistIds = new Set<InstrumentId>();
   readonly #daily = new Map<InstrumentId, DailyMemory>();
   readonly #dailyLoading = new Map<InstrumentId, Promise<{ memory: DailyMemory; origin: DataOrigin }>>();
+  /**
+   * 分 K 只留有即時訂閱的那幾檔，而且只在連線一直沒斷的時候算完整：1 分 K 的推播只在訂閱中、連線著的時候有，
+   * 退訂、斷線、換日都丟掉，下次從伺服器重拿（第一輪審查 R1-M2、R1-S4）。
+   */
   readonly #minute = new Map<InstrumentId, MinuteMemory>();
+  /** 訂閱中、記憶體裡還沒有分 K 的那幾檔，這條連線上推來的 1 分 K 先放這裡；從伺服器拿到後併進去（拿之前、拿的時候推來的都不漏）。 */
+  readonly #minutePushed = new Map<InstrumentId, Bar[]>();
+  readonly #staleListeners = new Set<(scope: StaleScope) => void>();
   readonly #watchers = new Set<{ ids: ReadonlySet<InstrumentId>; fn: (changed: ReadonlySet<InstrumentId>) => void }>();
   readonly #connectionListeners = new Set<(state: ConnectionState) => void>();
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
@@ -150,7 +157,7 @@ export class DataCenter implements DeviceData {
     const next = { ...this.#state, ...patch };
     if (next.device === this.#state.device && next.source === this.#state.source && next.market === this.#state.market) return;
     this.#state = next;
-    if (patch.device === 'closed') this.#live.clear();
+    if (patch.device === 'closed') { this.#live.clear(); this.#minute.clear(); this.#minutePushed.clear(); }
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     this.#schedule();
     for (const fn of this.#connectionListeners) fn(next);
@@ -170,6 +177,12 @@ export class DataCenter implements DeviceData {
     this.#sendWatchlistSubscription();
     void this.#loadWatchlist().catch(() => undefined);
     void this.#reloadSnapshots().catch(() => undefined);
+    // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經丟掉），開著的分 K 圖重新拿。
+    this.#stale('minute');
+  }
+
+  #stale(scope: StaleScope): void {
+    for (const fn of this.#staleListeners) fn(scope);
   }
 
   #onMessage(m: ServerMessage): void {
@@ -204,9 +217,18 @@ export class DataCenter implements DeviceData {
         return;
       case 'tradingDay':
         this.#tradingDay = m.tradingDay;
+        // 伺服器換日要先做幾件事才送這則，新的一天的成交可能已經先到了：新的一天的 1 分 K 留著（併進之後拿的），其他的丟掉。
+        for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
         this.#minute.clear();
+        for (const [id, pushed] of this.#minutePushed) {
+          const today = pushed.filter((b) => b.tradingDay >= m.tradingDay);
+          if (today.length) this.#minutePushed.set(id, today);
+          else this.#minutePushed.delete(id);
+        }
         void this.#loadInstruments().catch(() => undefined);
         void this.#reloadSnapshots().catch(() => undefined);
+        // 換日：昨天那一根只在形成中的日 K 裡，今天的分 K 從頭開始；開著的圖重新拿（第一輪審查 R1-M2）。
+        this.#stale('all');
         return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
@@ -259,6 +281,11 @@ export class DataCenter implements DeviceData {
         if (bar.interval !== '1m') return;
         const memory = this.#minute.get(bar.instrument);
         if (memory) upsertBar(memory.bars, bar);
+        else if (this.#wanted(bar.instrument)) {
+          const pushed = this.#minutePushed.get(bar.instrument);
+          if (pushed) pushed.push(bar);
+          else this.#minutePushed.set(bar.instrument, [bar]);
+        }
         for (const fn of this.#barListeners.get(bar.instrument) ?? []) fn(bar);
         return;
       }
@@ -294,7 +321,7 @@ export class DataCenter implements DeviceData {
     if (recentAdded.length) this.#connection.send({ type: 'subscribe', purpose: 'recent', instruments: recentAdded });
     if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'viewing', instruments: removed });
     if (recentRemoved.length) this.#connection.send({ type: 'unsubscribe', purpose: 'recent', instruments: [...new Set(recentRemoved)] });
-    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#changed(id); }
+    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#minute.delete(id); this.#minutePushed.delete(id); this.#changed(id); }
   }
 
   preload(id: InstrumentId): void {
@@ -307,7 +334,7 @@ export class DataCenter implements DeviceData {
     this.#connection.send({ type: 'subscribe', purpose: 'preload', instruments: [id] });
     if (dropped.length) {
       this.#connection.send({ type: 'unsubscribe', purpose: 'preload', instruments: dropped });
-      for (const x of dropped) if (!this.#wanted(x)) this.#live.delete(x);
+      for (const x of dropped) if (!this.#wanted(x)) { this.#live.delete(x); this.#minute.delete(x); this.#minutePushed.delete(x); }
     }
   }
 
@@ -410,6 +437,11 @@ export class DataCenter implements DeviceData {
     return () => set.delete(fn);
   }
 
+  onStale(fn: (scope: StaleScope) => void): () => void {
+    this.#staleListeners.add(fn);
+    return () => this.#staleListeners.delete(fn);
+  }
+
   onAction(id: InstrumentId, fn: () => void): () => void {
     let set = this.#actionListeners.get(id);
     if (!set) { set = new Set(); this.#actionListeners.set(id, set); }
@@ -453,8 +485,8 @@ export class DataCenter implements DeviceData {
     return { bars: buildSeries({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }), origin };
   }
 
-  /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月的還原：最新的那一段在所有事件之後，因子是 1。 */
-  barFor(id: InstrumentId, interval: ChartInterval, at: Micros): Bar | undefined {
+  /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月和 series() 走同一條路（latestPeriodBar）。 */
+  barFor(id: InstrumentId, interval: ChartInterval, adjusted: boolean, at: Micros): Bar | undefined {
     const venue = parseInstrumentId(id).venue;
     if (isMinute(interval)) {
       const bars = this.#minute.get(id)?.bars;
@@ -468,10 +500,8 @@ export class DataCenter implements DeviceData {
     const memory = this.#daily.get(id);
     if (!today || !memory) return undefined;
     const forming = formingDaily(id, today, this.#quote(id));
-    if (interval === '1d') return forming;
-    const daily = withForming(memory.bars, forming);
-    const last = buildSeries({ instrument: id, interval, adjusted: false, daily: daily.slice(-31), actions: [], minute: [], today }).at(-1);
-    return last;
+    if (!forming) return undefined;
+    return latestPeriodBar({ instrument: id, interval, adjusted, daily: withForming(memory.bars, forming), actions: memory.actions, today });
   }
 
   async #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
@@ -483,9 +513,14 @@ export class DataCenter implements DeviceData {
     const from = this.#dayStart(id, fromDay);
     const res = await api.bars(id, '1m', from);
     const memory: MinuteMemory = { bars: res.bars, days, tradingDay: today };
-    // 拿的時候已經推過來的 1 分 K（訂閱中的那一檔）併進去。
-    for (const b of have?.bars ?? []) if (b.start >= (res.bars.at(-1)?.start ?? Infinity)) upsertBar(memory.bars, b);
-    this.#minute.set(id, memory);
+    // 推來的 1 分 K 比拿到的新（同一根以推來的為準）：手上原本的、與這條連線上推來還沒放進記憶體的都併進去。
+    const pushed = this.#minutePushed.get(id) ?? [];
+    for (const b of [...(this.#minute.get(id)?.bars ?? []), ...pushed]) if (b.tradingDay <= today) upsertBar(memory.bars, b);
+    // 沒有即時訂閱的（拿的時候已經退訂、或斷線了、換日了）不留：之後收不到推播，記憶體裡的會不完整。
+    if (this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
+      this.#minute.set(id, memory);
+      if (this.#minutePushed.get(id) === pushed) this.#minutePushed.delete(id);
+    }
     return { memory, origin: 'network' };
   }
 

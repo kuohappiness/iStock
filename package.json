@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/web/e2e/tsconfig.json",
     "build:web": "pnpm --filter @istock/web build",
-    "e2e": "node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts",
+    "e2e": "node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts apps/web/e2e/kline-live.e2e.ts",
     "test": "node tools/run-tests.mjs",
     "check": "node tools/workspace-check.mjs",
     "istock-admin": "node apps/server/src/admin-cli.ts",

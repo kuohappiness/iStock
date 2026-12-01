@@ -32,6 +32,7 @@ const UP = '#ef4b4b';
 const DOWN = '#25b073';
 
 const modeKey = (m: Pick<ChartMode, 'interval' | 'adjusted'>) => `${m.interval}${m.adjusted ? '+adj' : ''}`;
+const isMinuteMode = (m: Pick<ChartMode, 'interval'>) => m.interval === '1m' || m.interval === '5m' || m.interval === '60m';
 
 const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -158,10 +159,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   const onBar = (b: Bar) => {
     const id = current;
-    if (!id || !bars.length || shown !== `${id}|${modeKey(chosen)}`) return;
-    const minute = chosen.interval.endsWith('m') && chosen.interval !== '1mo';
-    if (minute !== (b.interval === '1m')) return;
-    const updated = context.data.barFor(id, chosen.interval, b.start);
+    // 載入時是 0 根的圖（新上市、伺服器第一天用）也要接：第一根到了就畫（審查 R1-S1）
+    if (!id || shown !== `${id}|${modeKey(chosen)}`) return;
+    if (isMinuteMode(chosen) !== (b.interval === '1m')) return;
+    const updated = context.data.barFor(id, chosen.interval, chosen.adjusted, b.start);
     if (!updated) return;
     // 在已經畫的序列裡找同一個 start 的那一根（晚到的成交改到的可能不是最後一根）。
     let i = bars.length - 1;
@@ -172,6 +173,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     else return; // 比畫的範圍還早，不畫
     candles.update(toCandle(updated, id), historical);
     volume.update(toVolume(updated, id), historical);
+    status.textContent = '';
     label();
     scheduleMa();
   };
@@ -186,8 +188,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     try {
       result = await context.data.series(id, want.interval, want.adjusted);
     } catch (error) {
-      if (my === token) status.textContent = '拿不到 K 線（連不上伺服器？）';
       void error;
+      if (my !== token) return;
+      // 圖上不留前一檔（或前一個週期）的 K 線：報價是新的、圖是舊的容易看錯。重新連上時會再拿一次（onStale；審查 R1-S2）。
+      bars = [];
+      shown = '';
+      candles.setData([]);
+      volume.setData([]);
+      ma.setData([]);
+      label();
+      status.textContent = '拿不到 K 線（連不上伺服器？）';
       return;
     }
     if (painted) await painted;
@@ -206,6 +216,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     void drawMa();
   }
 
+  // 連上之後（分 K）、換日之後（全部），手上的 K 線可能少了一段：重新拿（資料中心已經丟掉不完整的那份；審查 R1-M2）。
+  // 拿不到的那一次（R1-S2）也在連上之後重試：圖是空的，任何週期都重拿。
+  const offStale = context.data.onStale((scope) => {
+    if (!current) return;
+    if (scope === 'all' || isMinuteMode(chosen) || shown === '') void load();
+  });
+
   return {
     setInstrument(id) {
       if (id === current) return;
@@ -220,6 +237,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     dispose() {
       offBar();
       offAction();
+      offStale();
       cancelAnimationFrame(maFrame);
       token++;
       chart.remove();
