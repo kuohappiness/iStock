@@ -182,7 +182,7 @@ test('重連時 resume、斷線期間一筆成交都沒有：照樣收到 subscr
   second.close();
 });
 
-test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 reset、連線不斷；放得下的照樣補（R1-M2）', async (t) => {
+test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 reset、連線不斷，之後每條都跟上最新的成交（R1-M2）', async (t) => {
   // 上限 24 KB：預算 12 KB，一則逐筆約 300 多位元組，一條補不了幾十筆。
   const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 24 * 1024, silenceMs: 3600_000 } });
   const { cookie } = await s.pair();
