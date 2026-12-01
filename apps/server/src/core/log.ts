@@ -95,16 +95,27 @@ function secretForms(secrets: readonly string[]): string[] {
   return [...out].filter((f) => f.length > 4).sort((x, y) => y.length - x.length);
 }
 
-/** 本機的名字照字面換掉：不分大小寫，`\` 與 `/` 兩種寫法，前後不是英文字母或數字（不換掉別的字的一部分）；2 個字以下的不換。 */
+/**
+ * 本機的名字照字面換掉：不分大小寫，`\` 與 `/` 兩種寫法。3 個字以上的，前後不是英文字母或數字就換（不換掉別的字的一部分）；
+ * 2 個字以下的（例如兩個字的中文名字）只換夾在路徑分隔符之間的（不把一般的字也換掉）。名字換掉之後，路徑與網址的規則就認不出
+ * 那是路徑或網址，所以後面那一截一起換：接著路徑分隔符的到引號、角括號或換行為止（私人的資料夾、檔名，可能有空白）；
+ * 接著 `:` 或 `?` 的到空白為止（網址的主機是本機時的連接埠、路徑與查詢字串）。在網址與路徑的規則之前換：名字裡有撇號時，
+ * 那兩個規則會停在撇號，把名字切成兩半。
+ */
 function identityPattern(identities: readonly string[]): RegExp | undefined {
-  const forms = new Set<string>();
+  const long = new Set<string>();
+  const short = new Set<string>();
   for (const value of identities) {
-    if (typeof value !== 'string' || value.trim().length < 3) continue;
-    for (const form of [value, value.replaceAll('\\', '/'), value.replaceAll('/', '\\')]) forms.add(form);
+    if (typeof value !== 'string' || !value.trim()) continue;
+    const target = value.trim().length < 3 ? short : long;
+    for (const form of [value, value.replaceAll('\\', '/'), value.replaceAll('/', '\\')]) target.add(form);
   }
-  if (forms.size === 0) return undefined;
-  const alternatives = [...forms].sort((a, b) => b.length - a.length).map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return new RegExp(`(?<![A-Za-z0-9])(?:${alternatives.join('|')})(?![A-Za-z0-9])`, 'gi');
+  const alternatives = (set: Set<string>) => [...set].sort((a, b) => b.length - a.length).map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const tail = String.raw`(?:[\\/][^"'<>|\r\n]*|[:?][^\s"'<>]*)?`;
+  const parts: string[] = [];
+  if (long.size) parts.push(`(?<![A-Za-z0-9])(?:${alternatives(long)})(?![A-Za-z0-9])${tail}`);
+  if (short.size) parts.push(String.raw`(?<=[\\/])(?:${alternatives(short)})(?=[\\/"'\s]|$)` + tail);
+  return parts.length ? new RegExp(parts.join('|'), 'gi') : undefined;
 }
 
 const URL_LIKE = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]*/gi;

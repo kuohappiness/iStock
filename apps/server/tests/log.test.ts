@@ -162,6 +162,42 @@ test('log：本機的名字（資料夾、家目錄、使用者名稱、電腦�
   assert.ok(text.includes('ab ok'), '短的名字不換');
 });
 
+test('log：本機的名字後面那一截（私人的資料夾、檔名）、主機是本機的網址的連接埠與查詢字串都不留下：每一種寫法 × 每一種名字', () => {
+  // 自編的名字與私人的字，在執行時拼出來。
+  const folder = ['Priv', 'Folder', '42'].join('');
+  const file = ['cert', 'file', '77'].join('');
+  const code = ['48', '15', '16'].join('');
+  const host = ['ws', '-lab', '07'].join('');
+  const users = [['O', "'", 'Tes', 'ter'].join(''), ['甲', '乙'].join('')];
+  const win = (...parts: string[]) => parts.join('\\');
+  const unix = (...parts: string[]) => ['', ...parts].join('/');
+  let checked = 0;
+  for (const user of users) {
+    const identities = [user, host];
+    const shapes = [
+      `ENOENT: open '${win('C:', 'Users', user, folder, `${file}.pfx`)}'`,
+      `EACCES: permission denied, mkdir ${win('', 'Users', user, folder, file)}`,
+      `EPERM: rename ${win('..', '..', 'Users', user, folder, file)}`,
+      `unable to open database file: ${win('C:', 'Users', user, folder, 'market.sqlite')}`,
+      `ENOENT: open '${unix('home', user, folder, file)}'`,
+      `unable to open database file: ${unix('media', user, folder, file)} (14)`,
+      `Cannot find module 'file://${unix('C:', 'Users', user, folder, `${file}.ts`)}'`,
+      `EBUSY: open '${win('', '', host, folder, 'market.sqlite')}'`,
+      `fetch failed: http://${host}:5173?code=${code}`,
+      `fetch failed: http://${host}:5173/pair?code=${code}`,
+    ];
+    if (user.length >= 3) shapes.push(`EPERM: rename ${win(user, folder, file)}`);
+    for (const message of shapes) {
+      const out = redactText(message, [], identities).toLowerCase();
+      for (const word of [user, host, folder, file, code]) assert.ok(!out.includes(word.toLowerCase()), `${out.replaceAll(user.toLowerCase(), '<名>')}`);
+      checked++;
+    }
+  }
+  assert.equal(checked, 21);
+  // 2 個字的名字不在路徑裡時不換（一般的字）。
+  assert.equal(redactText(`${['甲', '乙'].join('')} ok`, [], [['甲', '乙'].join('')]), `${['甲', '乙'].join('')} ok`);
+});
+
 test('log 寫不進去（今天的檔名被資料夾佔住）：伺服器不會結束，改成只印到標準輸出', async (t) => {
   const dir = tempDir(t);
   mkdirSync(join(dir, logFileName(NOW)));
