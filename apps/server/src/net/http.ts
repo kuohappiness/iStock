@@ -32,7 +32,7 @@ import type { DeviceInfo, DeviceRegistry } from './devices.ts';
 import { cookieFor, deviceLabel } from './devices.ts';
 import type { FunnelGuard } from './funnel.ts';
 import type { PushService } from './push.ts';
-import { createSession } from './session.ts';
+import { createSession, DEFAULT_SESSION_LIMITS } from './session.ts';
 import type { DeviceSession, SessionLimits } from './session.ts';
 import { CLOSE, handshakeResponse, isWebSocketRequest, WebSocketConnection } from './websocket.ts';
 
@@ -336,7 +336,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     if (!auth) { reject(socket, 401); return; }
     if (path !== '/ws' || !isWebSocketRequest(req)) { reject(socket, path === '/ws' ? 400 : 404); return; }
     socket.write(handshakeResponse(req, { ...SECURITY_HEADERS, ...NO_STORE, ...(auth.setCookie ? { 'Set-Cookie': auth.setCookie } : {}) }));
-    const ws = new WebSocketConnection(socket, head, { maxMessageBytes: LIMITS.wsMessage });
+    const ws = new WebSocketConnection(socket, head, { maxMessageBytes: LIMITS.wsMessage, maxBufferedBytes: options.sessionLimits?.maxBytes ?? DEFAULT_SESSION_LIMITS.maxBytes });
     const id = `ws-${nextSession++}`;
     const session = createSession({
       id, deviceId: auth.device.id, ws, core, marketNow: options.marketNow, log,

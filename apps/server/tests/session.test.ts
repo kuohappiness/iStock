@@ -334,6 +334,37 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
   ok.close();
 });
 
+test('WebSocket 的上限：一則訊息超過 1,024 段（空的接續框也算）用 1009 關掉；送不出去的超過上限時不再回 pong、關掉連線（R1-S5）', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 64 * 1024, silenceMs: 3600_000 } });
+  const { cookie } = await s.pair();
+  const frag = await connected(s, cookie);
+  frag.sendFrame(1, Buffer.from('{'), { fin: false });
+  for (let i = 0; i < 1_100; i++) frag.sendFrame(0, Buffer.alloc(0), { fin: false });
+  assert.equal(await frag.closed, 1009);
+  // 1,000 段以內的照常。
+  const ok = await connected(s, cookie);
+  const text = JSON.stringify({ type: 'ping', t: 1 });
+  ok.sendFrame(1, Buffer.from(text.slice(0, 1)), { fin: false });
+  for (let i = 1; i < text.length - 1; i++) ok.sendFrame(0, Buffer.from(text[i]!), { fin: false });
+  ok.sendFrame(0, Buffer.from(text.slice(-1)), { fin: true });
+  await ok.waitFor((m) => m.type === 'pong');
+  ok.close();
+
+  // 裝置不讀、一直送 ping：回的 pong 塞在伺服器那邊，超過上限就斷，不無限排隊。
+  const flood = await connected(s, cookie);
+  flood.pause();
+  const before = s.http.sessions().length;
+  const payload = Buffer.alloc(125, 1);
+  for (let round = 0; round < 400 && s.http.sessions().length === before; round++) {
+    for (let i = 0; i < 500; i++) flood.sendFrame(0x9, payload);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(await until(() => s.http.sessions().length < before, 10_000), '連線被關掉');
+  // 關閉框排在塞住的 pong 後面送不到，1 秒後直接切斷：裝置那邊只看到連線斷了。
+  flood.resume();
+  await flood.closed;
+});
+
 test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所有連著的裝置；ping 有回應，30 秒沒收到任何訊息就斷線', async (t) => {
   const s = await startServer(t);
   const a = await s.pair();

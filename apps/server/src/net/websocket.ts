@@ -2,6 +2,8 @@
 // - 只收文字訊息（JSON）；裝置送來的一則訊息（含分段接起來的）超過上限（💡 64 KB）就用 1009 關掉，宣告的長度一超過就關，不先收完。
 // - 裝置送來的框一定要有遮罩、不准用擴充（RSV 位元）；控制框（關閉、ping、pong）不能分段、不超過 125 位元組；違反就用 1002 關掉。
 // - 二進位訊息用 1003 關掉；文字不是合法的 UTF-8 用 1007 關掉。
+// - 一則訊息最多 💡 1,024 段（空的接續框也算），超過用 1009 關掉；回 pong 之前看送不出去的位元組，超過上限用 1013 關掉
+//   （不然一台裝置可以送空框或 ping 一直撐大伺服器的記憶體：第 4 段第一輪審查 R1-S5）。
 // - 送出去的不分段、不遮罩。送不出去（作業系統的緩衝區滿了）時，送的那一邊看 bufferedBytes 與 onDrain 決定要不要再拿下一筆。
 // - 關閉：送出關閉框、結束寫入；對方 💡 1 秒內沒有關，就直接切斷。
 import { createHash } from 'node:crypto';
@@ -10,6 +12,7 @@ import type { Duplex } from 'node:stream';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const CLOSE_WAIT_MS = 1000;
+const MAX_FRAGMENTS = 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 export const CLOSE = {
@@ -53,11 +56,14 @@ export function handshakeResponse(req: IncomingMessage, headers: Readonly<Record
 export interface WebSocketOptions {
   /** 裝置送來的一則訊息最多幾個位元組（💡 64 KB）。 */
   maxMessageBytes: number;
+  /** 送不出去的位元組超過這個數就不再回 pong、直接關（和裝置的連線的上限一樣，💡 4 MB）。 */
+  maxBufferedBytes: number;
 }
 
 export class WebSocketConnection {
   readonly #socket: Duplex;
   readonly #max: number;
+  readonly #maxBuffered: number;
   #buffer: Buffer = Buffer.alloc(0);
   #fragments: Buffer[] = [];
   #fragmentBytes = 0;
@@ -72,6 +78,7 @@ export class WebSocketConnection {
   constructor(socket: Duplex, head: Buffer, options: WebSocketOptions) {
     this.#socket = socket;
     this.#max = options.maxMessageBytes;
+    this.#maxBuffered = options.maxBufferedBytes;
     socket.on('data', (chunk: Buffer) => this.#receive(chunk));
     socket.on('drain', () => this.#onDrain?.());
     socket.on('error', () => this.#finish());
@@ -192,13 +199,17 @@ export class WebSocketConnection {
         this.close(code === 1005 || code === 1006 || code === 1015 ? CLOSE.normal : code);
         return;
       }
-      case 0x9: this.#write(0xa, payload); return;
+      case 0x9:
+        if (this.bufferedBytes > this.#maxBuffered) { this.#fail(CLOSE.tryAgain); return; }
+        this.#write(0xa, payload);
+        return;
       case 0xa: return;
       case 0x2: this.#fail(CLOSE.unsupported); return;
       case 0x1:
       case 0x0: {
         if (opcode === 0x1 && this.#fragments.length) return this.#fail(CLOSE.protocolError);
         if (opcode === 0x0 && !this.#fragments.length) return this.#fail(CLOSE.protocolError);
+        if (this.#fragments.length >= MAX_FRAGMENTS) return this.#fail(CLOSE.tooBig);
         this.#fragments.push(payload);
         this.#fragmentBytes += payload.length;
         if (!fin) return;
