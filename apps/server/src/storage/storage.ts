@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { Bar, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache, Watermark } from './market-db.ts';
-import type { Applied, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import type { Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
 import type { BackupResponse, ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
@@ -50,6 +50,13 @@ export interface ReadResult {
   cancelled: boolean;
 }
 
+export interface EncodedReadResult {
+  bytes: Uint8Array | undefined;
+  rows: number;
+  truncated: boolean;
+  cancelled: boolean;
+}
+
 export interface StorageStats {
   /** 排著、還沒送去寫的列數。 */
   queued: number;
@@ -74,6 +81,11 @@ export interface Storage {
   saveSnapshots(tradingDay: TradingDay, value: Snapshot[]): Promise<void>;
   loadSnapshots(tradingDay: TradingDay): Promise<Snapshot[]>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
+  /**
+   * 讀 K 線歷史、在背景執行緒直接編成草案 6.4 的二進位（送給裝置用）：主執行緒只收一個可轉移的 ArrayBuffer，不再轉換一次。
+   * 取消時 bytes 是 undefined。
+   */
+  readBarsEncoded(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<EncodedReadResult>;
   backup(which: 'market' | 'userdata', dest: string): Promise<void>;
   checkpoint(which: 'market' | 'userdata', mode: 'PASSIVE' | 'TRUNCATE'): Promise<{ busy: number; log: number; checkpointed: number }>;
   journalMode(which: 'market' | 'userdata'): Promise<string>;
@@ -82,6 +94,15 @@ export interface Storage {
   addDevice(device: DeviceRecord): Promise<void>;
   listDevices(): Promise<DeviceRecord[]>;
   revokeDevice(id: string, at: Micros): Promise<boolean>;
+  revokeAllDevices(at: Micros): Promise<string[]>;
+  touchDevice(id: string, at: Micros): Promise<void>;
+  getSetting(key: string): Promise<string | undefined>;
+  setSetting(key: string, value: string | undefined): Promise<void>;
+  closedDays(): Promise<ClosedDay[]>;
+  markClosed(day: ClosedDay): Promise<void>;
+  pushSubscriptions(deviceId?: string): Promise<PushSubscriptionRecord[]>;
+  savePushSubscription(subscription: PushSubscriptionRecord): Promise<boolean>;
+  deletePushSubscription(endpoint: string): Promise<boolean>;
   loadHalt(source: string): Promise<HaltRecord | undefined>;
   saveHalt(halt: HaltRecord): Promise<void>;
   clearHalt(source: string): Promise<void>;
@@ -149,7 +170,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
   let nextId = 1;
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   /** 還沒讀完的（每一個最多開著一條連線；連線放掉之後才算讀完）。 */
-  const reads = new Map<number, { bars: Bar[]; resolve: (value: ReadResult) => void; reject: (error: Error) => void }>();
+  const reads = new Map<number, { bars: Bar[]; resolve: (value: ReadResult & { rows: number; bytes?: ArrayBuffer | undefined }) => void; reject: (error: Error) => void }>();
   let closed = false;
   let closing: Promise<void> | undefined;
   let crashed: Error | undefined;
@@ -188,7 +209,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     if (message.type === 'read-chunk') { for (const bar of message.bars) r.bars.push(bar); return; }
     reads.delete(message.id);
     if (message.type === 'read-error') r.reject(new StorageError(message.error));
-    else r.resolve({ bars: message.cancelled ? [] : r.bars, truncated: message.truncated, cancelled: message.cancelled });
+    else r.resolve({ bars: message.cancelled ? [] : r.bars, truncated: message.truncated, cancelled: message.cancelled, rows: message.rows, bytes: message.bytes });
   });
   // 讀取的背景執行緒當掉：等著的讀取都失敗（不然一直等），之後的讀取也失敗。
   reader.on('error', (error: Error) => { options.log?.error('storage.reader-crashed', error); failAll(error); });
@@ -319,15 +340,15 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     return [...byStream.values()];
   };
 
-  const readerRequest = (query: BarQuery, signal?: AbortSignal): Promise<ReadResult> => {
+  const readerRequest = (query: BarQuery, signal?: AbortSignal, encoded = false): Promise<ReadResult & { rows: number; bytes?: ArrayBuffer | undefined }> => {
     const id = nextId++;
     const cancel = new SharedArrayBuffer(4);
     const flag = new Int32Array(cancel);
-    const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel };
+    const message: ReadRequest = { type: 'read', id, query, maxRows: options.readMaxRows ?? 50_000, chunkRows: options.readChunkRows ?? 1000, cancel, encoded };
     if (crashed) return Promise.reject(crashed);
     if (closed) return Promise.reject(closedError());
-    return new Promise<ReadResult>((resolve, reject) => {
-      if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true }); return; }
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { resolve({ bars: [], truncated: false, cancelled: true, rows: 0 }); return; }
       reads.set(id, { bars: [], resolve, reject });
       signal?.addEventListener('abort', () => { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); }, { once: true });
       reader.postMessage(message);
@@ -362,7 +383,14 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     loadInstruments: (tradingDay) => request({ type: 'instruments.load', tradingDay }),
     saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
     loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),
-    readBars: (query, readOptions) => readerRequest(query, readOptions?.signal),
+    readBars: async (query, readOptions) => {
+      const { bars, truncated, cancelled } = await readerRequest(query, readOptions?.signal);
+      return { bars, truncated, cancelled };
+    },
+    readBarsEncoded: async (query, readOptions) => {
+      const { rows, bytes, truncated, cancelled } = await readerRequest(query, readOptions?.signal, true);
+      return { rows, truncated, cancelled, bytes: !cancelled && bytes ? new Uint8Array(bytes) : undefined };
+    },
     backup(which, dest) {
       if (crashed) return Promise.reject(crashed);
       if (closed) return Promise.reject(closedError());
@@ -384,6 +412,15 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     addDevice: (device) => request({ type: 'device.add', device }),
     listDevices: () => request({ type: 'device.list' }),
     revokeDevice: (id, at) => request({ type: 'device.revoke', deviceId: id, at }),
+    revokeAllDevices: (at) => request({ type: 'device.revoke-all', at }),
+    touchDevice: (id, at) => request({ type: 'device.touch', deviceId: id, at }),
+    getSetting: (key) => request({ type: 'setting.get', key }),
+    setSetting: (key, value) => request({ type: 'setting.set', key, value, now: systemNow() }),
+    closedDays: () => request({ type: 'closed.list' }),
+    markClosed: (day) => request({ type: 'closed.mark', day }),
+    pushSubscriptions: (deviceId) => request({ type: 'push.list', deviceId }),
+    savePushSubscription: (subscription) => request({ type: 'push.save', subscription }),
+    deletePushSubscription: (endpoint) => request({ type: 'push.delete', endpoint }),
     loadHalt: (source) => request({ type: 'halt.load', source }),
     saveHalt: (halt) => request({ type: 'halt.save', halt }),
     clearHalt: (source) => request({ type: 'halt.clear', source }),

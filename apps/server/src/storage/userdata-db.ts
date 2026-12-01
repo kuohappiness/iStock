@@ -1,4 +1,5 @@
 // userdata.sqlite：自選股、配對過的裝置、當天停掉查詢的狀態（D-005；docs/tasks/skeleton.md 3b；草案 6.5）。重抓不回來，要一起寫的放在這個檔。
+// 第 2 版（骨架第 4 段）加上：設定（私人網路的網址）、使用者標記的休市日、裝置的推播訂閱（撤銷裝置時同一個交易刪掉）。
 // 只在寫入的背景執行緒裡開（writer-worker.ts）；測試直接呼叫這裡的函式。
 // - 格式版本記在整個檔一個（meta 的 format）。開啟時比程式新就拒絕、不動那個檔（先用唯讀的連線看）；要升級時先用 SQLite 的備份功能備份，
 //   再在一個交易裡轉換，失敗就整個退回，原本的檔不變（D-004 第 5 點）。
@@ -6,7 +7,7 @@
 // - 排序與改名帶 revision，舊了就拒絕；群組的增刪與排序看整份清單的 revision（meta 的 groups_revision，規格的表格之外加的）。
 // - 上限 💡 50 個群組、每個群組 500 檔、名稱 50 個字；被拒絕的指令什麼都不改。
 // - 裝置的名稱（label）、鑰匙的雜湊都不寫進 log（log 模組也會擋）。
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { parseInstrumentId } from '@istock/model';
@@ -65,8 +66,27 @@ INSERT INTO meta (key, value) VALUES ('groups_revision', '0');
 /** 一個升級：第 n 個把第 n 版轉成第 n+1 版（在同一個交易裡跑）。 */
 export type Migration = (db: DatabaseSync) => void;
 
-/** 第 0 版（全新的檔）建出第 1 版的表格。 */
-export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1)];
+/** 第 2 版（骨架第 4 段）：設定、使用者標記的休市日、推播訂閱。 */
+const SCHEMA_V2 = `
+CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE market_closed (
+  venue TEXT NOT NULL,
+  trading_day TEXT NOT NULL,
+  marked_at INTEGER NOT NULL,
+  PRIMARY KEY (venue, trading_day)
+);
+CREATE TABLE push_subscription (
+  endpoint TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX push_subscription_device ON push_subscription (device_id);
+`;
+
+/** 第 0 版（全新的檔）建出第 1 版的表格；第 1 版升第 2 版。 */
+export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2)];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 
 export interface OpenUserdataOptions {
@@ -85,6 +105,28 @@ export interface OpenedUserdata {
   upgradedFrom?: number | undefined;
 }
 
+/**
+ * 用唯讀的連線看格式版本。WAL 模式的檔，唯讀的連線也會建出 -wal 與 -shm：原本都沒有的話，看完時 -wal 是空的、
+ * -shm 只是共用的索引，就刪掉（格式比程式新而拒絕啟動時，不在別人的檔旁邊留東西）。呼叫的人已經鎖住整個資料夾
+ * （lock.ts），沒有別的連線在用這兩個檔。-wal 不是空的就兩個都留著。
+ */
+export function probeFormat(path: string): number {
+  const wal = `${path}-wal`;
+  const shm = `${path}-shm`;
+  const leftBefore = existsSync(wal) || existsSync(shm);
+  const probe = new DatabaseSync(path, { readOnly: true });
+  try {
+    return readFormat(probe);
+  } finally {
+    probe.close();
+    if (!leftBefore) {
+      try {
+        if (!existsSync(wal) || statSync(wal).size === 0) for (const file of [wal, shm]) rmSync(file, { force: true });
+      } catch { /* 刪不掉就留著：下次開檔時 SQLite 照常用 */ }
+    }
+  }
+}
+
 const stamp = (micros: Micros) => new Date(Math.floor(micros / 1000)).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
 /**
@@ -95,9 +137,7 @@ export async function openUserdata(path: string, options: OpenUserdataOptions): 
   const migrations = options.migrations ?? MIGRATIONS;
   const target = migrations.length;
   if (existsSync(path)) {
-    const probe = new DatabaseSync(path, { readOnly: true });
-    let format: number;
-    try { format = readFormat(probe); } finally { probe.close(); }
+    const format = probeFormat(path);
     if (format > target) throw new FormatTooNewError(basename(path), format, target);
   }
   const db = new DatabaseSync(path);
@@ -201,7 +241,8 @@ export function isValidInstrument(value: unknown): value is InstrumentId {
 }
 
 function isValidName(value: unknown): value is string {
-  if (typeof value !== 'string' || CONTROL.test(value) || value.trim() !== value) return false;
+  // 落單的代理字元（UTF-16 的半個字）進資料庫會變成 U+FFFD：在這裡就拒絕。
+  if (typeof value !== 'string' || !value.isWellFormed() || CONTROL.test(value) || value.trim() !== value) return false;
   const length = [...value].length;
   return length >= 1 && length <= LIMITS.nameLength;
 }
@@ -282,6 +323,16 @@ export interface DeviceRecord {
   revokedAt?: Micros | undefined;
 }
 
+export interface ClosedDay { venue: string; tradingDay: TradingDay; markedAt: Micros }
+
+export interface PushSubscriptionRecord {
+  deviceId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  createdAt: Micros;
+}
+
 export interface UserdataStore {
   getWatchlist(): Watchlist;
   /** 做一個指令（同一個 op_id 只做一次）。 */
@@ -292,8 +343,20 @@ export interface UserdataStore {
   pruneOps(now: Micros): number;
   addDevice(device: DeviceRecord): void;
   listDevices(): DeviceRecord[];
+  /** 撤銷（推播訂閱同一個交易刪掉）；已經撤銷的不改原本的時間。 */
   revokeDevice(id: string, at: Micros): boolean;
+  /** 全部撤銷；回傳這次撤銷的 id。 */
+  revokeAllDevices(at: Micros): string[];
   touchDevice(id: string, at: Micros): void;
+  getSetting(key: string): string | undefined;
+  /** value 是 undefined 就刪掉。 */
+  setSetting(key: string, value: string | undefined, now: Micros): void;
+  closedDays(): ClosedDay[];
+  markClosed(day: ClosedDay): void;
+  pushSubscriptions(deviceId?: string): PushSubscriptionRecord[];
+  /** 同一個端點再存一次就換成這一台、這一組鑰匙；裝置已經撤銷或不存在就回 false。 */
+  savePushSubscription(subscription: PushSubscriptionRecord): boolean;
+  deletePushSubscription(endpoint: string): boolean;
   loadHalt(source: string): HaltRecord | undefined;
   saveHalt(halt: HaltRecord): void;
   clearHalt(source: string): void;
@@ -328,6 +391,19 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     devices: db.prepare('SELECT id, label, key_hash, created_at, last_seen_at, revoked_at FROM device ORDER BY created_at, id'),
     revoke: db.prepare('UPDATE device SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'),
     touch: db.prepare('UPDATE device SET last_seen_at = ? WHERE id = ?'),
+    activeDevices: db.prepare('SELECT id FROM device WHERE revoked_at IS NULL ORDER BY created_at, id'),
+    deviceActive: db.prepare('SELECT 1 FROM device WHERE id = ? AND revoked_at IS NULL'),
+    deletePushOfDevice: db.prepare('DELETE FROM push_subscription WHERE device_id = ?'),
+    getSetting: db.prepare('SELECT value FROM setting WHERE key = ?'),
+    setSetting: db.prepare('INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'),
+    deleteSetting: db.prepare('DELETE FROM setting WHERE key = ?'),
+    closedDays: db.prepare('SELECT venue, trading_day, marked_at FROM market_closed ORDER BY venue, trading_day'),
+    markClosed: db.prepare('INSERT INTO market_closed (venue, trading_day, marked_at) VALUES (?, ?, ?) ON CONFLICT (venue, trading_day) DO NOTHING'),
+    pushAll: db.prepare('SELECT device_id, endpoint, p256dh, auth, created_at FROM push_subscription ORDER BY created_at, endpoint'),
+    pushOfDevice: db.prepare('SELECT device_id, endpoint, p256dh, auth, created_at FROM push_subscription WHERE device_id = ? ORDER BY created_at, endpoint'),
+    savePush: db.prepare(`INSERT INTO push_subscription (endpoint, device_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (endpoint) DO UPDATE SET device_id = excluded.device_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at`),
+    deletePush: db.prepare('DELETE FROM push_subscription WHERE endpoint = ?'),
     loadHalt: db.prepare('SELECT source, trading_day, reason, halted_at FROM source_halt WHERE source = ?'),
     saveHalt: db.prepare(`INSERT INTO source_halt (source, trading_day, reason, halted_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (source) DO UPDATE SET trading_day = excluded.trading_day, reason = excluded.reason, halted_at = excluded.halted_at`),
@@ -472,8 +548,45 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         return device;
       });
     },
-    revokeDevice: (id, at) => Number(q.revoke.run(at, id).changes) > 0,
+    revokeDevice(id, at) {
+      return inTransaction(db, () => {
+        q.deletePushOfDevice.run(id);
+        return Number(q.revoke.run(at, id).changes) > 0;
+      });
+    },
+    revokeAllDevices(at) {
+      return inTransaction(db, () => {
+        const ids = (q.activeDevices.all() as { id: string }[]).map((r) => r.id);
+        for (const id of ids) { q.deletePushOfDevice.run(id); q.revoke.run(at, id); }
+        return ids;
+      });
+    },
     touchDevice(id, at) { q.touch.run(at, id); },
+    getSetting(key) {
+      const row = q.getSetting.get(key) as { value: string } | undefined;
+      return row?.value;
+    },
+    setSetting(key, value, now) {
+      if (value === undefined) q.deleteSetting.run(key);
+      else q.setSetting.run(key, value, now);
+    },
+    closedDays() {
+      return (q.closedDays.all() as { venue: string; trading_day: string; marked_at: number }[])
+        .map((r) => ({ venue: r.venue, tradingDay: r.trading_day, markedAt: Number(r.marked_at) }));
+    },
+    markClosed(day) { q.markClosed.run(day.venue, day.tradingDay, day.markedAt); },
+    pushSubscriptions(deviceId) {
+      const rows = (deviceId === undefined ? q.pushAll.all() : q.pushOfDevice.all(deviceId)) as Record<string, unknown>[];
+      return rows.map((r) => ({ deviceId: String(r.device_id), endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth), createdAt: Number(r.created_at) }));
+    },
+    savePushSubscription(sub) {
+      return inTransaction(db, () => {
+        if (!q.deviceActive.get(sub.deviceId)) return false;
+        q.savePush.run(sub.endpoint, sub.deviceId, sub.p256dh, sub.auth, sub.createdAt);
+        return true;
+      });
+    },
+    deletePushSubscription: (endpoint) => Number(q.deletePush.run(endpoint).changes) > 0,
 
     loadHalt(source) {
       const row = q.loadHalt.get(source) as { source: string; trading_day: string; reason: string; halted_at: number } | undefined;
