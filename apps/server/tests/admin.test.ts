@@ -15,7 +15,7 @@ import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
-import { startServer, until } from './server-harness.ts';
+import { startServer, waitUntil, within } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
@@ -53,14 +53,14 @@ async function squat(endpoint: string): Promise<{ server: Server; received: () =
 
 test('4-6 互相確認：沒通過的連線什麼指令都不能下（直接下指令、錯的回應、亂碼都斷線）', async (t) => {
   const s = await startServer(t);
-  const raw = (lines: string[]) => new Promise<string>((resolve) => {
+  const raw = (lines: string[]) => within(new Promise<string>((resolve) => {
     const socket = connect(s.admin.endpoint);
     let got = '';
     socket.on('data', (d: Buffer) => { got += d.toString(); });
     socket.on('close', () => resolve(got));
     socket.on('error', () => undefined);
     socket.once('connect', () => { for (const line of lines) socket.write(`${line}\n`); });
-  });
+  }), `送 ${lines.length} 行之後伺服器斷線`);
   const before = s.devices.secrets();
   assert.equal(await raw([JSON.stringify({ id: 1, cmd: 'pair', args: {} })]), '', '沒有 hello 直接下指令');
   const afterHello = await raw([JSON.stringify({ t: 'hello', v: 1, nonce: 'c'.repeat(64) }), JSON.stringify({ t: 'auth', proof: 'd'.repeat(64) }), JSON.stringify({ id: 1, cmd: 'pair' })]);
@@ -223,7 +223,9 @@ function rawAdmin(endpoint: string) {
   const done = new Promise<void>((resolve) => socket.on('close', () => { closed = true; resolve(); }));
   socket.on('error', () => undefined);
   const send = (...messages: unknown[]) => socket.write(messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
-  return { socket, lines, done, send, isClosed: () => closed };
+  /** 等伺服器斷線，最多 ms 毫秒：沒斷就丟出寫著 what 與收到哪些訊息的錯誤，不是等到整個測試逾時（R1-S10）。 */
+  const waitDone = (what: string, ms = 5000) => within(done, `${what}（收到的：${JSON.stringify(lines.map((l) => l.t ?? l.id))}）`, ms);
+  return { socket, lines, waitDone, send, isClosed: () => closed };
 }
 const hexNonce = () => randomBytes(32).toString('hex');
 
@@ -235,7 +237,7 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   const good = rawAdmin(s.admin.endpoint);
   const cn = hexNonce();
   good.send({ t: 'hello', v: 1, nonce: cn });
-  await until(() => good.lines.length >= 1);
+  await waitUntil(() => good.lines.length >= 1, '收到 challenge');
   const challenge = good.lines[0]!;
   const sn = String(challenge.nonce);
   // 預期值照規格的算法在這裡自己算，不呼叫產品的 proof()：算法改了兩邊一起變就看不出來（R2-S6）。
@@ -244,26 +246,26 @@ test('管理通道的互相確認（R1-S10）：伺服器的回應綁雙方的�
   assert.notEqual(expected('server'), expected('client'), '兩個方向的回應不一樣');
   const auth = { t: 'auth', proof: expected('client') };
   good.send(auth, { id: 1, cmd: 'secrets' });
-  await until(() => good.lines.length >= 3);
+  await waitUntil(() => good.lines.length >= 3, '收到 ready 與指令的結果');
   assert.ok(good.lines.some((l) => l.id === 1), '真的那一次指令有回應');
 
   // 反射：把伺服器的回應原樣當成自己的送回去。
   const before = s.devices.secrets().length;
   const reflect = rawAdmin(s.admin.endpoint);
   reflect.send({ t: 'hello', v: 1, nonce: hexNonce() });
-  await until(() => reflect.lines.length >= 1);
+  await waitUntil(() => reflect.lines.length >= 1, '反射：收到 challenge');
   reflect.send({ t: 'auth', proof: reflect.lines[0]!.proof }, { id: 1, cmd: 'pair' });
-  await reflect.done;
+  await reflect.waitDone('反射：伺服器斷線');
   assert.equal(reflect.lines.length, 1, '反射：除了第一則什麼都沒回');
   assert.equal(s.devices.secrets().length, before, '反射：沒有產生配對碼');
 
   // 重播：錄到的 hello 與 auth 換一條連線原樣送。伺服器這次的隨機數不一樣，錄到的 auth 不算數。
   const replay = rawAdmin(s.admin.endpoint);
   replay.send({ t: 'hello', v: 1, nonce: cn });
-  await until(() => replay.lines.length >= 1);
+  await waitUntil(() => replay.lines.length >= 1, '重播：收到 challenge');
   assert.notEqual(replay.lines[0]!.nonce, sn, '伺服器的隨機數每次不同');
   replay.send(auth, { id: 1, cmd: 'pair' });
-  await replay.done;
+  await replay.waitDone('重播：伺服器斷線');
   assert.equal(replay.lines.length, 1, '重播：除了第一則什麼都沒回');
   assert.equal(s.devices.secrets().length, before, '重播：沒有產生配對碼');
   good.socket.destroy();
@@ -275,7 +277,7 @@ test('管理通道：hello 之後不送 auth、直接下指令（一個或兩個
   for (const commands of [[{ id: 1, cmd: 'pair' }], [{ id: 1, cmd: 'pair' }, { id: 2, cmd: 'pair' }]]) {
     const raw = rawAdmin(s.admin.endpoint);
     raw.send({ t: 'hello', v: 1, nonce: hexNonce() }, ...commands);
-    await raw.done;
+    await raw.waitDone(`hello 之後直接下 ${commands.length} 個指令：伺服器斷線`);
     assert.equal(raw.lines.length, 1, `${commands.length} 個指令：除了 challenge 什麼都沒回`);
     assert.equal(raw.lines[0]!.t, 'challenge');
     assert.equal(s.devices.secrets().length, before, `${commands.length} 個指令：沒有產生配對碼`);
@@ -283,7 +285,7 @@ test('管理通道：hello 之後不送 auth、直接下指令（一個或兩個
   // 確認階段只收 auth，連 ready 都還沒有，別的訊息一律斷線。
   const other = rawAdmin(s.admin.endpoint);
   other.send({ t: 'hello', v: 1, nonce: hexNonce() }, { t: 'ready' }, { id: 1, cmd: 'pair' });
-  await other.done;
+  await other.waitDone('確認階段送 ready：伺服器斷線');
   assert.equal(other.lines.length, 1);
   assert.equal(s.devices.secrets().length, before);
 });
@@ -294,7 +296,7 @@ test(`管理通道：互相確認有時限（${HANDSHAKE_MS / 1000} 秒不說話
   const first = readFileSync(s.admin.keyFile, 'utf8');
   const idle = rawAdmin(s.admin.endpoint);
   const started = Date.now();
-  await idle.done;
+  await idle.waitDone(`${HANDSHAKE_MS / 1000} 秒不說話：伺服器斷線`, HANDSHAKE_MS + 5000);
   assert.ok(Date.now() - started >= HANDSHAKE_MS - 200, '時限到了才斷');
   await s.stop('test');
   const again = await startServer(t, { dir });

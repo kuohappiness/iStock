@@ -108,7 +108,7 @@ test('4-5 撤銷：那台 1 秒內斷線、之後 401、推播訂閱刪掉；其
   await wsB.waitFor((m) => m.type === 'hello');
   const startedAt = Date.now();
   await s.devices.revoke(a.deviceId);
-  assert.equal(await wsA.closed, 1008);
+  assert.equal(await wsA.waitClosed('撤銷的那台斷線'), 1008);
   assert.ok(Date.now() - startedAt < 1000, '1 秒內斷線');
   assert.equal((await snapshot(s, a.cookie)).status, 401);
   assert.equal((await wsConnect(s.port, { headers: { Cookie: a.cookie } })).status, 401);
@@ -132,7 +132,7 @@ test('4-5 全部撤銷：每台都 401、WebSocket 都斷線；重開伺服器�
   const sockets = await Promise.all(devices.map((d) => wsConnect(s.port, { headers: { Cookie: d.cookie } })));
   await Promise.all(sockets.map((ws) => ws.waitFor((m) => m.type === 'hello')));
   assert.equal((await s.devices.revokeAll()).length, 3);
-  assert.deepEqual(await Promise.all(sockets.map((ws) => ws.closed)), [1008, 1008, 1008]);
+  assert.deepEqual(await Promise.all(sockets.map((ws, i) => ws.waitClosed(`全部撤銷：第 ${i + 1} 台斷線`))), [1008, 1008, 1008]);
   for (const d of devices) assert.equal((await snapshot(s, d.cookie)).status, 401);
   const dir = s.dir;
   await s.stop('test');
@@ -224,3 +224,4 @@ test('經過整個伺服器：保管處的值、配對碼、輸錯的配對碼�
   assert.ok(text.includes('test.leak'));
   for (const needle of [secret, code, wrong]) assert.ok(!text.includes(needle), `log 裡有 ${needle.slice(0, 3)}…`);
 });
+

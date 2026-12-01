@@ -8,7 +8,7 @@ import { PERF_FORMAT } from '@istock/model';
 import type { PerfReport } from '@istock/model';
 import { connectAdmin } from '../src/admin/client.ts';
 import { PUSH_TEST_DELAY_MS } from '../src/server.ts';
-import { at, request, startServer, until, wsConnect } from './server-harness.ts';
+import { at, request, startServer, waitUntil, wsConnect } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
 const json = (s: TestServer, cookie: string, path: string, method = 'GET', body?: unknown) =>
@@ -131,7 +131,7 @@ test('5-9 快照刷新的時段：/api/snapshot 的標頭與 snapshot.version �
   const s = await startServer(t, { start: at('09:00:00') });
   const { cookie } = await s.pair();
   await s.settle();
-  await until(() => s.core.snapshots.refreshedAt !== undefined);
+  await waitUntil(() => s.core.snapshots.refreshedAt !== undefined, '第一次快照刷新完成');
   const first = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
   assert.equal(first.headers['x-istock-refreshed-at'], String(at('08:45:00')));
   const ws = await wsConnect(s.port, { headers: { Cookie: cookie } });

@@ -69,7 +69,7 @@ test('4-7 log、標準輸出與標準錯誤裡找不到金鑰、信箱、token=�
   ws.send({ type: 'subscribe', purpose: SECRET, instruments: [EMAIL] });
   ws.send({ type: 'watchlist.command', opId: SECRET, command: { op: 'createGroup', groupId: 'g', name: SECRET } });
   ws.sendFrame(1, Buffer.from(`not json ${SECRET}`));
-  await ws.closed;
+  await ws.waitClosed('看不懂的 JSON 讓連線斷掉');
   assert.equal((await cli(['status', '--data-dir', dir])).code, 0);
 
   assert.equal(await exited, 0, stderr);

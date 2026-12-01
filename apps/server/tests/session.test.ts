@@ -1,10 +1,9 @@
 // 第 4 段 4a 第 4 點：WebSocket 的第 0 版協定。先後順序、送不出去（測試控制的背壓）、補拿與 reset、上限、自選股、ping。
 // 對真的伺服器用真的連線測；時鐘與計時器是手動的。
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { at, startServer, until, wsConnect } from './server-harness.ts';
+import { at, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
 import type { TestServer, WsClient } from './server-harness.ts';
 
 type Message = Record<string, unknown>;
@@ -55,7 +54,7 @@ test('4a 先後順序：hello 是第一則；每條資料流的 subscribed 在�
   const id = s.sim.market.instruments[4]!.id;
   await subscribe(s, ws, id);
   await s.advance(60_000);
-  await until(() => dataOf(ws, `trade|${id}|regular`).length > 3);
+  await waitUntil(() => dataOf(ws, `trade|${id}|regular`).length > 3, '收到 4 筆以上的成交');
   checkOrder(ws.messages);
   assert.ok(dataOf(ws, `trade|${id}|regular`).length > 3, '收到成交');
   assert.ok(dataOf(ws, `bar|${id}|regular|1m`).length > 0, '收到 K 棒');
@@ -78,15 +77,15 @@ test('4-9 送不出去：暫停讀取時每條「狀態」只留最新一筆、�
   await subscribe(s, ws, id);
   await s.advance(5_000);
   const session = s.http.sessions()[0]!;
-  await until(() => session.stats().queued === 0);
+  await waitUntil(() => session.stats().queued === 0, '暫停之前佇列送完');
   const before = ws.messages.length;
   session.hold(true);
   await s.advance(5 * 60_000);
   const stats = session.stats();
   assert.ok(stats.events > 0, '逐筆排在佇列裡');
   session.hold(false);
-  await until(() => session.stats().queued === 0);
-  await until(() => ws.messages.length >= before + stats.queued);
+  await waitUntil(() => session.stats().queued === 0, '恢復之後佇列送完');
+  await waitUntil(() => ws.messages.length >= before + stats.queued, '恢復之後收到排著的每一則');
   const after = ws.messages.slice(before);
   checkOrder(ws.messages);
   assert.equal(after.filter((m) => m.type === 'data' && (m.stream as string).startsWith('trade|')).length, stats.events, '逐筆一筆不少');
@@ -106,7 +105,7 @@ test('4-9 佇列到上限（逐筆的筆數、或沒送出的位元組）時連�
   await subscribe(s, ws, id);
   s.http.sessions()[0]!.hold(true);
   await s.advance(5 * 60_000);
-  assert.equal(await ws.closed, 1013);
+  assert.equal(await ws.waitClosed('逐筆超過上限時斷線'), 1013);
   assert.equal(s.http.sessions().length, 0);
 
   const small = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxBytes: 4096 } });
@@ -115,7 +114,7 @@ test('4-9 佇列到上限（逐筆的筆數、或沒送出的位元組）時連�
   small.http.sessions()[0]!.hold(true);
   // 「先送的」佇列（subscribed、最新的一筆、補的那一段）超過 4 KB：一次訂 40 檔。
   ws2.send({ type: 'subscribe', purpose: 'viewing', instruments: small.sim.market.instruments.slice(0, 40).map((i) => i.id) });
-  assert.equal(await ws2.closed, 1013);
+  assert.equal(await ws2.waitClosed('沒送出的位元組超過上限時斷線'), 1013);
 });
 
 test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒有重複；補的時候到的新成交排在後面', async (t) => {
@@ -126,11 +125,11 @@ test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒
   const first = await connected(s, cookie);
   await subscribe(s, first, id);
   await s.advance(30_000);
-  await until(() => dataOf(first, stream).length > 2);
+  await waitUntil(() => dataOf(first, stream).length > 2, '斷線之前收到 3 筆以上的成交');
   const positions = checkOrder(first.messages);
   const last = positions.get(stream)!;
   first.close();
-  await first.closed;
+  await first.waitClosed('裝置關掉連線');
   // 斷線的時候：還有別的裝置要這一檔（不然退訂），成交照樣進匯流排。
   s.core.setDemand('keeper', 'viewing', [id]);
   await s.advance(30_000);
@@ -141,13 +140,13 @@ test('4-9 重連時帶 resume：世代相同、在保留範圍內的補齊、沒
   const session = s.http.sessions().find((x) => x.stats().streams === 0)!;
   session.hold(true);
   second.send({ type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, generation: last.generation, seq: last.seq }] });
-  await until(() => session.stats().streams > 0);
+  await waitUntil(() => session.stats().streams > 0, 'resume 訂下去');
   // 補的那一段排好之後、送出去之前，又到了新的成交。
   await s.advance(20_000);
   const newer = s.core.bus.stream(stream)!.seq - last.seq - missed;
   assert.ok(newer > 0, '補的時候到了新的成交');
   session.hold(false);
-  await until(() => dataOf(second, stream).length >= missed + newer);
+  await waitUntil(() => dataOf(second, stream).length >= missed + newer, '補的與新的成交都收到');
   checkOrder(second.messages, new Map([[stream, last]]));
   const seqs = dataOf(second, stream).map((m) => (m.data as { seq: number }).seq);
   assert.deepEqual(seqs, Array.from({ length: missed + newer }, (_, i) => last.seq + 1 + i), '補的在前、新的在後，不重複不漏');
@@ -168,10 +167,10 @@ test('重連時 resume、斷線期間一筆成交都沒有：照樣收到 subscr
   const first = await connected(s, cookie);
   await subscribe(s, first, id);
   await s.advance(30_000);
-  await until(() => dataOf(first, stream).length > 0);
+  await waitUntil(() => dataOf(first, stream).length > 0, '斷線之前收到成交');
   const last = checkOrder(first.messages).get(stream)!;
   first.close();
-  await first.closed;
+  await first.waitClosed('裝置關掉連線');
   s.core.setDemand('keeper', 'viewing', [id]);
   await s.settle();
   assert.equal(s.core.bus.stream(stream)!.seq, last.seq, '斷線期間沒有成交');
@@ -193,10 +192,10 @@ test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 
   first.send({ type: 'subscribe', purpose: 'viewing', instruments: ids });
   await s.settle();
   await s.advance(10_000);
-  await until(() => streams.every((st) => dataOf(first, st).length > 0));
+  await waitUntil(() => streams.every((st) => dataOf(first, st).length > 0), '三檔都收到成交');
   const positions = checkOrder(first.messages);
   first.close();
-  await first.closed;
+  await first.waitClosed('裝置關掉連線');
   s.core.setDemand('keeper', 'viewing', ids);
   // 斷線的時候漏了很多筆：三條加起來遠超過預算。
   await s.advance(180_000);
@@ -207,7 +206,7 @@ test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 
   second.send({ type: 'resume', purpose: 'viewing', instruments: ids, streams: streams.map((stream) => ({ stream, ...positions.get(stream)! })) });
   await s.settle();
   await s.advance(5_000);
-  await until(() => streams.every((st) => dataOf(second, st).length > 0 || second.messages.some((m) => m.type === 'reset' && m.stream === st)));
+  await waitUntil(() => streams.every((st) => dataOf(second, st).length > 0 || second.messages.some((m) => m.type === 'reset' && m.stream === st)), '每一條補了或收到 reset');
   assert.equal(second.isClosed(), false, '連線沒被斷掉');
   checkOrder(second.messages, positions);
   const resets = streams.filter((st) => second.messages.some((m) => m.type === 'reset' && m.stream === st));
@@ -217,10 +216,11 @@ test('4-9 要補的加起來超過上限的一半：放不下的那幾條改送 
     // 補了的那一條從斷線的位置一筆不漏地接上（checkOrder 已經驗連續）。
     assert.equal((dataOf(second, st)[0]!.data as { seq: number }).seq, positions.get(st)!.seq + 1);
   }
-  // 再過一段時間：每一條都照常收到新資料。
-  const before = streams.map((st) => dataOf(second, st).length);
+  // 再過一段時間：每一條都照常收到新資料，跟上匯流排的最新一筆（模擬行情有的檔 20 秒只成交一兩筆，不看筆數）。
   await s.advance(20_000);
-  await until(() => streams.every((st, i) => dataOf(second, st).length > before[i]!));
+  const lastSeq = (st: string) => (dataOf(second, st).at(-1)?.data as { seq: number } | undefined)?.seq;
+  assert.ok(streams.every((st, i) => s.core.bus.stream(st)!.seq > positions.get(st)!.seq + missed[i]!), '斷線之後每一條都有新的成交');
+  await waitUntil(() => streams.every((st) => lastSeq(st) === s.core.bus.stream(st)!.seq), '每一條都收到匯流排上最新的成交');
   checkOrder(second.messages, positions);
   second.close();
 });
@@ -242,7 +242,7 @@ test('一種用途超過上限的 subscribe 整則拒絕：原本訂著的不動
   await s.settle();
   assert.equal(session.stats().streams, streams);
   await s.advance(10_000);
-  await until(() => dataOf(ws, `trade|${b}|regular`).length > 0);
+  await waitUntil(() => dataOf(ws, `trade|${b}|regular`).length > 0, '原本訂著的 b 照樣收到成交');
   assert.equal(dataOf(ws, `trade|${c}|regular`).length, 0);
   ws.close();
 });
@@ -262,15 +262,15 @@ test('退訂時「先送的」佇列裡那條還沒送的一起丟掉：同一�
   session.hold(true);
   const resume = { type: 'resume', purpose: 'viewing', instruments: [id], streams: [{ stream, ...from }] };
   ws.send(resume);
-  await until(() => session.stats().frontBytes > 0);
+  await waitUntil(() => session.stats().frontBytes > 0, '補的那一段排進「先送的」佇列');
   ws.send({ type: 'unsubscribe', purpose: 'viewing', instruments: [id] });
-  await until(() => session.stats().streams === 0);
+  await waitUntil(() => session.stats().streams === 0, '退訂生效');
   assert.equal(session.stats().frontBytes, 0, '退掉的那條還沒送的丟掉了');
   ws.send(resume);
-  await until(() => session.stats().streams > 0);
+  await waitUntil(() => session.stats().streams > 0, '再 resume 訂下去');
   session.hold(false);
   const total = s.core.bus.stream(stream)!.seq;
-  await until(() => dataOf(ws, stream).length >= total);
+  await waitUntil(() => dataOf(ws, stream).length >= total, '補的成交都收到');
   checkOrder(ws.messages, new Map([[stream, from]]));
   ws.close();
 });
@@ -324,7 +324,7 @@ test('4-9 四種換世代（保留時間過了又重訂、來源斷線後重連�
   await s.advance(at('09:01:00', '2026-12-02') - s.clock.now() > 0 ? (at('09:01:00', '2026-12-02') - s.clock.now()) / 1000 : 0, 5000);
   const last = checkOrder(ws.messages).get(stream)!;
   ws.close();
-  await ws.closed;
+  await ws.waitClosed('裝置關掉連線');
   // 伺服器重開：用重開前的位置 resume 是 reset。
   const dir = s.dir;
   await s.stop('test');
@@ -354,7 +354,7 @@ test('4-11 裝置送來超過 64 KB 的訊息（宣告的長度一超過就斷�
   for (const [what, send, code] of cases) {
     const ws = await connected(s, cookie);
     send(ws);
-    assert.equal(await ws.closed, code, what);
+    assert.equal(await ws.waitClosed(what), code, what);
   }
   // 64 KB 以內照常。
   const ok = await connected(s, cookie);
@@ -380,8 +380,7 @@ test('WebSocket 的上限：一則訊息超過 1,024 段（空的接續框也算
   const frag = await connected(s, cookie);
   send(frag, 1025);
   // 自己帶時限：上限被改大時，這裡是「沒關掉」而不是等到整個測試逾時。
-  const closed = await Promise.race([frag.closed, delay(5000, undefined, { ref: false }).then(() => '5 秒內沒有關掉')]);
-  assert.equal(closed, 1009);
+  assert.equal(await frag.waitClosed('1,025 段的訊息'), 1009);
 
   // 裝置不讀、一直送 ping：回的 pong 塞在伺服器那邊，超過上限就斷，不無限排隊。
   const flood = await connected(s, cookie);
@@ -395,7 +394,7 @@ test('WebSocket 的上限：一則訊息超過 1,024 段（空的接續框也算
   assert.ok(await until(() => s.http.sessions().length < before, 10_000), '連線被關掉');
   // 關閉框排在塞住的 pong 後面送不到，1 秒後直接切斷：裝置那邊只看到連線斷了。
   flood.resume();
-  await flood.closed;
+  await flood.waitClosed('塞住的連線被切斷');
 });
 
 test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所有連著的裝置；ping 有回應，30 秒沒收到任何訊息就斷線', async (t) => {
@@ -421,8 +420,9 @@ test('自選股：WebSocket 的指令帶 op_id 回結果，改好之後推給所
   wsB.send({ type: 'pong', t: 0 });
   await s.advance(15_000);
   await s.advance(15_000);
-  assert.equal(await wsA.closed, 1001, '30 秒沒收到 A 的訊息');
+  assert.equal(await wsA.waitClosed('30 秒沒收到 A 的訊息'), 1001, '30 秒沒收到 A 的訊息');
   assert.equal(wsB.isClosed(), false, 'B 有回，還開著');
   wsB.close();
 });
+
 

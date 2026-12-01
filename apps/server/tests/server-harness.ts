@@ -17,9 +17,9 @@ import type { Platform } from '../src/platform/index.ts';
 import { runServer } from '../src/server.ts';
 import type { RunningServer, ServerOptions } from '../src/server.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
-import { at, closeBeforeRemoving, manualTimers, tempDir } from './harness.ts';
+import { at, closeBeforeRemoving, manualTimers, tempDir, within } from './harness.ts';
 
-export { at };
+export { at, within };
 
 /** 只有 HTTPS 轉送、目標是 port 的 `tailscale serve status --json`（第 2 段記下的欄位結構，主機是假的）。 */
 export const serveJson = (port: number, extra: Record<string, unknown> = {}) => JSON.stringify({
@@ -152,16 +152,26 @@ export interface Response {
   body: Buffer;
 }
 
-/** 送一個 HTTP 請求到 127.0.0.1（Host 預設是 127.0.0.1:<埠>，可以換）。 */
-export function request(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string | Buffer }): Promise<Response> {
+/**
+ * 送一個 HTTP 請求到 127.0.0.1（Host 預設是 127.0.0.1:<埠>，可以換）。最多等 timeoutMs（預設 15 秒）：伺服器不回應時
+ * 失敗、寫出是哪一個請求，不是等到整個測試逾時（R1-S10）。
+ */
+export function request(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number }): Promise<Response> {
+  const method = options.method ?? 'GET';
+  const ms = options.timeoutMs ?? 15_000;
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path, headers: { Host: `127.0.0.1:${port}`, ...options.headers } }, (res) => {
+    const timer = setTimeout(() => {
+      req.destroy();
+      reject(new Error(`${method} ${options.path.split('?')[0]}：${ms / 1000} 秒內沒有收完回應`));
+    }, ms);
+    const done = <T>(fn: (value: T) => void) => (value: T) => { clearTimeout(timer); fn(value); };
+    const req = httpRequest({ host: '127.0.0.1', port, method, path: options.path, headers: { Host: `127.0.0.1:${port}`, ...options.headers } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
-      res.on('error', reject);
+      res.on('end', done(() => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
+      res.on('error', done(reject));
     });
-    req.on('error', reject);
+    req.on('error', done(reject));
     req.end(options.body);
   });
 }
@@ -179,8 +189,14 @@ export interface WsClient {
   sendFrame(opcode: number, payload: Buffer, options?: { fin?: boolean; mask?: boolean; declaredLength?: number }): void;
   /** 等到有一則符合的訊息（從頭找起，含已經收到的）。 */
   waitFor(match: (message: Record<string, unknown>) => boolean, ms?: number): Promise<Record<string, unknown>>;
-  /** 連線關掉時 resolve（伺服器送的關閉代碼；沒有關閉框就是 undefined）。 */
+  /** 連線關掉時 resolve（伺服器送的關閉代碼；沒有關閉框就是 undefined）。測試裡用 waitClosed（有時限）。 */
   closed: Promise<number | undefined>;
+  /** 等連線關掉，最多 ms 毫秒（預設 5 秒）：沒關掉就丟出寫著 what 與收到哪些訊息的錯誤。 */
+  waitClosed(what: string, ms?: number): Promise<number | undefined>;
+  /** 收到的 WebSocket pong 框（回應 sendFrame(9, …) 的 ping）有幾個。 */
+  readonly pongs: number;
+  /** 收到伺服器的關閉框了（關閉代碼；還沒收到是 undefined）。 */
+  closeCode(): number | undefined;
   isClosed(): boolean;
   /** 停止讀（作業系統的緩衝區會滿：背壓）。 */
   pause(): void;
@@ -188,10 +204,15 @@ export interface WsClient {
   close(): void;
 }
 
-/** 連 WebSocket：自己組握手，標頭由測試決定（預設帶 127.0.0.1 的 Host 與 Origin）。預設自動回 ping。 */
-export function wsConnect(port: number, options: { path?: string; headers?: Record<string, string | undefined>; autoPong?: boolean } = {}): Promise<WsClient> {
+/**
+ * 連 WebSocket：自己組握手，標頭由測試決定（預設帶 127.0.0.1 的 Host 與 Origin）。預設自動回 ping。
+ * answerClose: false 時收到關閉框不回、也不關自己這一邊（測試「對方不回關閉框」）。握手最多等 10 秒。
+ */
+export function wsConnect(port: number, options: { path?: string; headers?: Record<string, string | undefined>; autoPong?: boolean; answerClose?: boolean } = {}): Promise<WsClient> {
   return new Promise((resolve, reject) => {
-    const socket = connect(port, '127.0.0.1');
+    const answerClose = options.answerClose !== false;
+    const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: !answerClose });
+    const handshakeTimer = setTimeout(() => { socket.destroy(); reject(new Error('WebSocket 的握手 10 秒內沒有回應')); }, 10_000);
     const key = randomBytes(16).toString('base64');
     const defaults: Record<string, string | undefined> = {
       Host: `127.0.0.1:${port}`, Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13', Origin: `http://127.0.0.1:${port}`,
@@ -206,6 +227,7 @@ export function wsConnect(port: number, options: { path?: string; headers?: Reco
     let resolveClosed!: (code: number | undefined) => void;
     const closed = new Promise<number | undefined>((r) => { resolveClosed = r; });
     const waiters = new Set<() => void>();
+    let pongs = 0;
     const client: WsClient = {
       status: 0,
       headers: {},
@@ -238,6 +260,9 @@ export function wsConnect(port: number, options: { path?: string; headers?: Reco
         });
       },
       closed,
+      waitClosed: (what, ms = 5000) => within(closed, `${what}（收到的：${JSON.stringify(client.messages.map((m) => m.type))}）`, ms),
+      get pongs() { return pongs; },
+      closeCode: () => closeCode,
       isClosed: () => closedFlag,
       pause: () => socket.pause(),
       resume: () => socket.resume(),
@@ -262,7 +287,9 @@ export function wsConnect(port: number, options: { path?: string; headers?: Reco
           for (const w of [...waiters]) w();
         } else if (opcode === 8) {
           closeCode = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
-          socket.end();
+          if (answerClose) socket.end();
+        } else if (opcode === 0xa) {
+          pongs++;
         }
       }
     };
@@ -279,21 +306,27 @@ export function wsConnect(port: number, options: { path?: string; headers?: Reco
         }
         buffer = buffer.subarray(end + 4);
         handshake = false;
+        clearTimeout(handshakeTimer);
         resolve(client);
         if (client.status !== 101) return;
       }
       parseFrames();
     });
-    socket.on('error', (error) => { if (handshake) reject(error); });
+    socket.on('error', (error) => { if (handshake) { clearTimeout(handshakeTimer); reject(error); } });
     socket.on('close', () => {
       closedFlag = true;
-      if (handshake) { handshake = false; client.status = 0; resolve(client); }
+      if (handshake) { handshake = false; clearTimeout(handshakeTimer); client.status = 0; resolve(client); }
       resolveClosed(closeCode);
     });
   });
 }
 
-/** 等到條件成立（最多 ms 毫秒的真實時間）。 */
+/** 等到條件成立（最多 ms 毫秒的真實時間）；等不到就丟出寫著 what 的錯誤。 */
+export async function waitUntil(cond: () => boolean | Promise<boolean>, what: string, ms = 5000): Promise<void> {
+  if (!(await until(cond, ms))) throw new Error(`${what}：${ms / 1000} 秒內沒有等到`);
+}
+
+/** 等到條件成立（最多 ms 毫秒的真實時間）；回傳成立了沒有，呼叫的人自己斷言（或用 waitUntil）。 */
 export async function until(cond: () => boolean | Promise<boolean>, ms = 5000): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {

@@ -127,7 +127,7 @@ test('4-2 整個伺服器接假的 tailscale：只有 HTTPS 轉送時照常；Fu
     fake.set(response);
     await s.funnel.check();
     const closedAt = Date.now();
-    const code = await ws.closed;
+    const code = await ws.waitClosed(`${what}：開著的 WebSocket 被關掉`);
     assert.ok(Date.now() - closedAt < 1000, `${what}：1 秒內關掉`);
     assert.equal(code, 1013, what);
     await allBlocked(what);

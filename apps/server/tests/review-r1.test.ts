@@ -69,7 +69,7 @@ test('WebSocket：握手的版本不是 13、key 格式不對都不升級；框�
   const mask = randomBytes(4);
   const body = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]!));
   ws.socket.write(Buffer.concat([Buffer.from([0x80 | 0x40 | 0x1, 0x80 | payload.length]), mask, body]));
-  assert.equal(await ws.closed, 1002);
+  assert.equal(await ws.waitClosed('帶 RSV 位元的框'), 1002);
 });
 
 test('斷線時退掉那條連線向核心要的資料（不佔住來源的訂閱額度）', async (t) => {
@@ -86,6 +86,6 @@ test('斷線時退掉那條連線向核心要的資料（不佔住來源的訂�
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [s.sim.market.instruments[4]!.id] });
   assert.ok(await until(() => demanded.length > 0));
   ws.close();
-  await ws.closed;
+  await ws.waitClosed('裝置關掉連線');
   assert.ok(await until(() => removed.includes(demanded[0]!)), '斷線後那條連線的需求退掉');
 });
