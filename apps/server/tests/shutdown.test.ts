@@ -28,13 +28,20 @@ test('全市場快照刷新到一半時關機：stop() 做完，之後的批次�
   await h.settle();
   const before = h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
   const slotBefore = h.core.scheduler.lastSnapshotSlot;
-  // 09:05 是排好的刷新時間：1,600 檔分 4 批，第一批送出去之後收到結束的訊號。
+  // 09:05 是排好的刷新時間：1,600 檔分 4 批，第一批送出去之後收到結束的訊號。第一批的回應等關機開始了才回來
+  // （不然機器忙的時候，第一批回來、第二批送出去了才輪到測試看）。
+  const real = h.sim.snapshots.bind(h.sim);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  h.sim.snapshots = async (ids) => { await gate; return real(ids); };
   h.clock.set(at('09:05:00'));
   await h.core.tick();
   // 刷新先把時間記進查詢的帳（背景執行緒寫完）才送第一批。
   assert.ok(await until(() => h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before >= 1), '第一批送出去了');
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '只送了第一批');
-  assert.equal(await within(h.core.stop(), 10_000), 'done');
+  const stopping = within(h.core.stop(), 10_000);
+  release();
+  assert.equal(await stopping, 'done');
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1, '停掉之後不再查下一批');
   assert.equal(h.core.scheduler.status().queued, 0);
   assert.equal(h.core.scheduler.lastSnapshotSlot, slotBefore, '沒查完：帳退回上一個時段，重開時 09:05 這個時段再查');

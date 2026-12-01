@@ -109,6 +109,9 @@ test('3a-4 收盤後（13:45）那一次查失敗：14:15 再試一次拿到收�
   const dir = tempDir(t);
   const h = await startHarness({ dir, start: at('13:00:00') });
   await h.settle();
+  // 13:05 那一次先等它做完：時鐘一步 10 秒地走、不等刷新，它要是到收盤後才送出去，拿到的就已經是收盤的價量。
+  await h.advance(at('13:05:10'), 10_000_000);
+  await h.settle();
   await h.advance(at('13:44:50'), 10_000_000);
   failOnce(h);
   await h.advance(at('13:46:00'), 10_000_000);
