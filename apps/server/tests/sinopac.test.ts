@@ -1,0 +1,181 @@
+// 6a 永豐的轉接器對假的 `shioaji`（tests/support/fake-shioaji.ts，資料用模擬行情產生、換成它的格式）：
+// 6-1 轉出來的每一筆都是有效的標準格式、和模擬行情原本的一樣；6-2 整套跑完假的 shioaji 沒收到清單外的請求；
+// 6-3 假的 shioaji 回一次「超過限制」或空的結果，當天就停掉所有查詢；盤中的回補每檔每天最多一次。另外：模式不對不訂。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createShioajiClient, createSinopacAdapter } from '@istock/adapter-sinopac';
+import type { SinopacAdapter } from '@istock/adapter-sinopac';
+import { isOnTick, tickRule } from '@istock/sdk';
+import type { Bar, MarketData, Snapshot, Trade } from '@istock/sdk';
+import { createScheduler } from '../src/core/scheduler.ts';
+import type { HaltStore } from '../src/core/scheduler.ts';
+import { at, DAY, manualTimers } from './harness.ts';
+import { startFakeShioaji } from './support/fake-shioaji.ts';
+import type { FakeShioaji } from './support/fake-shioaji.ts';
+
+async function setup(t: { after(fn: () => Promise<void> | void): void }, options: { simulation?: boolean; expectSimulation?: boolean; start?: string } = {}) {
+  const fake = await startFakeShioaji({ start: at(options.start ?? '10:00:00'), day: DAY, instruments: 12, simulation: options.simulation ?? true });
+  const received: MarketData[] = [];
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
+  const adapter = createSinopacAdapter({ client, expectSimulation: options.expectSimulation ?? true, emit: (d) => received.push(d), systemNow: () => fake.clock.now() });
+  t.after(async () => { adapter.stop(); await fake.close(); });
+  return { fake, adapter, received };
+}
+
+/** 標準格式的共同檢查：價格是落在升降單位上的正整數、數量是整數、時間是安全的整數。 */
+function checkData(item: Trade | Snapshot | Bar) {
+  const rule = tickRule(item.instrument.split(':')[1]!.startsWith('00') ? 'tw-etf' : 'tw-stock');
+  const prices = item.type === 'trade' ? [item.price] : item.type === 'bar' ? [item.open, item.high, item.low, item.close]
+    : [item.last, item.open, item.high, item.low, item.bidPrice, item.askPrice].filter((p): p is number => p !== undefined);
+  for (const p of prices) assert.ok(isOnTick(rule, p), `${item.type} 價格 ${p}`);
+  assert.ok(Number.isSafeInteger(item.ts) && item.ts > 0);
+  const volume = item.type === 'trade' ? item.size : item.volume;
+  assert.ok(Number.isSafeInteger(volume) && volume >= 0);
+  assert.match(item.instrument, /^(TWSE|TPEX):[A-Z0-9]+$/);
+}
+
+const sinopacId = (fake: FakeShioaji, simId: string) => {
+  const index = fake.sim.market.instruments.findIndex((i) => i.id === simId) + 1;
+  return `${index % 2 === 1 ? 'TWSE' : 'TPEX'}:${simId.slice(4)}`;
+};
+
+test('6-1 對假的 shioaji：商品資料、快照、歷史 1 分 K 換回來和模擬行情原本的一樣，每一筆都是有效的標準格式', async (t) => {
+  const { fake, adapter } = await setup(t);
+  const list = await adapter.instruments();
+  assert.ok(list.ok);
+  const sim = await fake.sim.instruments();
+  assert.ok(sim.ok);
+  assert.equal(list.value.instruments.length, sim.value.instruments.length);
+  assert.deepEqual(list.value.days.map((d) => d.referencePrice), sim.value.days.map((d) => d.referencePrice));
+  assert.ok(list.value.instruments.some((i) => i.venue === 'TPEX') && list.value.instruments.some((i) => i.venue === 'TWSE'), '上市、上櫃都有');
+
+  fake.advance(at('11:00:00'));
+  const ids = sim.value.instruments.map((i) => i.instrument);
+  const snaps = await adapter.snapshots(ids.map((id) => sinopacId(fake, id)));
+  const simSnaps = await fake.sim.snapshots(ids);
+  assert.ok(snaps.ok && simSnaps.ok);
+  assert.equal(snaps.value.length, simSnaps.value.length);
+  for (const [i, s] of snaps.value.entries()) {
+    checkData(s);
+    const original: Snapshot = simSnaps.value[i]!;
+    assert.deepEqual(
+      { ts: s.ts, last: s.last, volume: s.volume, high: s.high, bid: s.bidPrice, day: s.tradingDay },
+      { ts: original.ts, last: original.last, volume: original.volume, high: original.high, bid: original.bidPrice, day: original.tradingDay },
+    );
+  }
+
+  const first = ids[0]!;
+  const bars = await adapter.historyBars({ instrument: sinopacId(fake, first), interval: '1m', start: DAY, end: DAY });
+  const simBars = await fake.sim.historyBars({ instrument: first, interval: '1m', start: DAY, end: DAY });
+  assert.ok(bars.ok && simBars.ok);
+  assert.ok(bars.value.length > 0);
+  for (const b of bars.value) checkData(b);
+  assert.deepEqual(bars.value.map((b) => [b.start, b.open, b.high, b.low, b.close, b.volume]), simBars.value.map((b) => [b.start, b.open, b.high, b.low, b.close, b.volume]));
+  assert.deepEqual([...adapter.warnings], [], '沒有換算的警告');
+});
+
+test('6-1 SSE：訂到之後收到的成交與五檔換成標準格式，和模擬行情推的一樣；斷線之後重連、狀態告訴核心', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00' });
+  assert.ok((await adapter.instruments()).ok);
+  const simId = fake.sim.market.instruments[2]!.id;
+  const id = sinopacId(fake, simId);
+  adapter.start();
+  for (let i = 0; i < 100 && !received.some((d) => d.type === 'sourceStatus'); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(await adapter.subscribe(id, 'trade'), { ok: true, value: undefined });
+  assert.deepEqual(await adapter.subscribe(id, 'book'), { ok: true, value: undefined });
+  fake.advance(at('09:40:00'));
+  for (let i = 0; i < 200 && !received.some((d) => d.type === 'trade'); i++) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 100));
+  const trades = received.filter((d): d is Trade => d.type === 'trade');
+  assert.ok(trades.length > 0, '收到成交');
+  for (const tr of trades) { checkData(tr); assert.equal(tr.instrument, id); }
+  assert.ok(received.some((d) => d.type === 'book'), '收到五檔');
+
+  fake.dropStreams();
+  for (let i = 0; i < 300 && !received.some((d) => d.type === 'sourceStatus' && d.state === 'reconnecting'); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(received.some((d) => d.type === 'sourceStatus' && d.state === 'reconnecting'), '斷線時告訴核心');
+  const before = received.filter((d) => d.type === 'sourceStatus' && d.state === 'connected').length;
+  for (let i = 0; i < 300 && received.filter((d) => d.type === 'sourceStatus' && d.state === 'connected').length === before; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(received.filter((d) => d.type === 'sourceStatus' && d.state === 'connected').length > before, '1 秒後重連');
+});
+
+test('6a 模式不是預期的那一個（例如要正式卻是模擬）：不訂閱、狀態寫出來', async (t) => {
+  const { fake, adapter } = await setup(t, { simulation: true, expectSimulation: false });
+  assert.ok((await adapter.instruments()).ok);
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  const result = await adapter.subscribe(id, 'trade');
+  assert.equal(result.ok, false);
+  assert.equal(adapter.mode, 'mismatch');
+  assert.equal(fake.subscribed.size, 0);
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
+});
+
+test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
+  const { fake, adapter } = await setup(t);
+  assert.ok((await adapter.instruments()).ok);
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  adapter.start();
+  await adapter.subscribe(id, 'trade');
+  await adapter.unsubscribe(id, 'trade');
+  await adapter.snapshots([id]);
+  await adapter.historyBars({ instrument: id, interval: '1m', start: DAY, end: DAY });
+  await adapter.usage();
+  const client = createShioajiClient({ port: fake.port, auth: () => fake.auth });
+  const count = fake.requests.length;
+  assert.deepEqual(await client.post('/api/v1/order/place_order', {}), { ok: false, error: { kind: 'refused' } });
+  assert.deepEqual(await client.get('/api/v1/apps'), { ok: false, error: { kind: 'refused' } });
+  assert.equal(fake.requests.length, count, '清單外的沒有送出');
+  assert.deepEqual(fake.violations, []);
+});
+
+function memoryHalts(): HaltStore {
+  let saved: unknown;
+  return { load: async () => saved as never, save: async (s) => { saved = s; }, clear: async () => { saved = undefined; } };
+}
+
+async function scheduled(t: { after(fn: () => Promise<void> | void): void }) {
+  const s = await setup(t);
+  assert.ok((await s.adapter.instruments()).ok);
+  const timers = manualTimers(() => s.fake.clock.now());
+  const scheduler = createScheduler({ source: 'sinopac', systemNow: () => s.fake.clock.now(), timers, tradingDay: DAY, usage: () => s.adapter.usage(), halts: memoryHalts() });
+  await scheduler.start();
+  const ids = s.fake.sim.market.instruments.map((i) => sinopacId(s.fake, i.id));
+  const snapshot = (adapter: SinopacAdapter, list: string[]) => scheduler.request<Snapshot[]>({
+    kind: 'snapshot', key: `snapshot|${list.join(',')}`, estimateBytes: 300 * list.length, expectData: true, isEmpty: (v) => v.length === 0, run: () => adapter.snapshots(list),
+  });
+  const history = (adapter: SinopacAdapter, id: string, backfill = false) => scheduler.request<Bar[]>({
+    kind: 'history.bar', key: `history.bar|${id}|${DAY}`, estimateBytes: 20_000, expectData: true, isEmpty: (v) => v.length === 0,
+    ...(backfill ? { intradayBackfill: id } : {}), run: () => adapter.historyBars({ instrument: id, interval: '1m', start: DAY, end: DAY }),
+  });
+  return { ...s, scheduler, ids, snapshot, history };
+}
+
+test('6-3 假的 shioaji 回一次「超過限制」：當天停掉所有查詢（快照、歷史 K 都不再送）', async (t) => {
+  const s = await scheduled(t);
+  s.fake.failNext('/api/v1/data/snapshots', 429, 'RATE_LIMITED');
+  const outcome = await s.snapshot(s.adapter, [s.ids[0]!]);
+  assert.equal(outcome.ok, false);
+  assert.equal(s.scheduler.halted, true);
+  const sent = s.fake.requests.filter((r) => r.path.startsWith('/api/v1/data/')).length;
+  assert.deepEqual(await s.history(s.adapter, s.ids[1]!), { ok: false, reason: 'halted' });
+  assert.deepEqual(await s.snapshot(s.adapter, [s.ids[2]!]), { ok: false, reason: 'halted' });
+  assert.equal(s.fake.requests.filter((r) => r.path.startsWith('/api/v1/data/')).length, sent, '停掉之後一個都沒送');
+});
+
+test('6-3 假的 shioaji 回一次空的結果（每日流量用完時的樣子）：當天停掉所有查詢', async (t) => {
+  const s = await scheduled(t);
+  s.fake.emptyNext('/api/v1/data/kbars');
+  assert.equal((await s.history(s.adapter, s.ids[0]!)).ok, false);
+  assert.equal(s.scheduler.halted, true);
+  assert.deepEqual(await s.snapshot(s.adapter, [s.ids[1]!]), { ok: false, reason: 'halted' });
+});
+
+test('6-3 盤中的回補每檔每天最多一次，都在預算之內', async (t) => {
+  const s = await scheduled(t);
+  assert.equal((await s.history(s.adapter, s.ids[0]!, true)).ok, true);
+  assert.deepEqual(await s.history(s.adapter, s.ids[0]!, true), { ok: false, reason: 'backfillUsed' });
+  assert.equal(s.fake.requests.filter((r) => r.path === '/api/v1/data/kbars').length, 1);
+  const status = s.scheduler.status();
+  assert.ok(status.budgetBytes !== undefined && status.ledgerBytes <= status.budgetBytes, '在預算之內');
+  assert.equal(status.historyToday, 1);
+});
