@@ -91,9 +91,11 @@ test('單一檔的快照：壞掉的百分比編碼是 400、不認得的代碼�
 });
 
 test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不送（R1-M3）', async (t) => {
-  // 一份夠大的 K 線歷史（十幾 MB，比本機連線的緩衝區大很多）：裝置收到第一段就停下不讀，這時切斷。
-  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: 180_000 } } });
-  for (let k = 0; k < 180_000; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }
+  // 一份夠大的 K 線歷史：裝置收到第一段就停下不讀，這時切斷。要比本機連線兩端的緩衝區加起來大很多：
+  // Windows 的本機連線，收的那一端一次就收得下約 16 MB（13 MB 的時候整份在切斷之前就到了，CI 抓到的）。
+  const ROWS = 600_000; // 約 43 MB
+  const s = await startServer(t, { start: at('08:30:00'), server: { storage: { flushEveryMs: 5, readMaxRows: ROWS } } });
+  for (let k = 0; k < ROWS; k += 5_000) { s.storage.enqueueBars(Array.from({ length: 5_000 }, (_, i) => ({ table: 'bar' as const, bar: minuteBar(k + i) }))); await s.storage.flush(); }
   /** 下載一次；onFirst 在收到第一段、裝置停下不讀時呼叫，回來之後裝置再開始讀。 */
   const download = (cookie: string, onFirst: () => Promise<void>) => new Promise<{ complete: boolean; received: number }>((resolve) => {
     const req = httpRequest({ host: '127.0.0.1', port: s.port, path: `/api/bars?instrument=${ID}&interval=1m`, headers: { Host: s.host, Cookie: cookie } }, (res) => {
@@ -109,7 +111,7 @@ test('4-10 主體送到一半時撤銷那台、或 Funnel 擋下：剩下的不�
     req.end();
   });
   const whole = await download((await s.pair()).cookie, async () => undefined);
-  assert.ok(whole.complete && whole.received > 10_000_000, `整份 ${whole.received} 位元組`);
+  assert.ok(whole.complete && whole.received > 40_000_000, `整份 ${whole.received} 位元組`);
   for (const cut of ['revoke', 'funnel'] as const) {
     const { cookie, deviceId } = await s.pair();
     const result = await download(cookie, async () => {
