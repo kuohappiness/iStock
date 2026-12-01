@@ -177,6 +177,32 @@ describe('規則：以前漏掉的金鑰（4c）', () => {
   ];
   for (const [name, text] of allowed) test(`放行：${name}`, () => assert.deepEqual(rules(text), []));
 
+  // 第 4 段第一輪審查 R1-S6：yaml、ini、docker-compose 沒有引號的值，含特殊字元時也要擋（以前看到這些字就當成程式）。
+  // 13 種字 × 3 種寫法一起驗；同時，像程式的寫法（屬性、呼叫、索引、型別、正規表示式）照樣放行。
+  test('沒引號的值含特殊字元：yaml、ini、compose 的寫法都擋（R1-S6）', () => {
+    const forms = [(v) => j('api_key: ', v), (v) => j('secret_key = ', v), (v) => j('      - DB_PASSWORD=', v)];
+    const missed = [];
+    for (const char of ['$', '%', '*', '(', ')', '[', ']', '{', '}', '<', '>', '.', '&']) {
+      const value = j('Zq8Lm2', char, 'Xv7Tn4Rb9Kc3');
+      for (const [i, form] of forms.entries()) for (const path of ['config/x.yaml', 'docker-compose.yml', 'settings.ini']) {
+        if (!rules(form(value), { path }).includes('assigned-secret')) missed.push(`${i}:${char}:${path}`);
+      }
+    }
+    assert.deepEqual(missed, []);
+  });
+  const codeLike = [
+    ['屬性', j('secret_key = settings.', 'SECRET_KEY')],
+    ['可選的屬性與呼叫', j('const token = opts?.', 'auth?.token')],
+    ['環境變數', j('api_key = os.environ[', '"API_KEY"]')],
+    ['非 null 斷言', j('secrets: vault!.', 'names().length,')],
+    ['型別', j('token: Promise<', 'string>;')],
+    ['正規表示式', j('const TOKEN = /[A-Za-z0-9]', '{40,}/g;')],
+    ['yaml 的參照', j('password: *default', '_password')],
+    ['展開', j('apiKey: ...', 'defaults')],
+    ['名稱帶一段數字', j('token = oauth2Client.', 'credentials.token')],
+  ];
+  for (const [name, text] of codeLike) test(`放行（像程式）：${name}`, () => assert.deepEqual(rules(text), []));
+
   test('隨機的 40 字假金鑰：2,000 個裡漏掉的不超過 2 個（原本約 0.5%，也就是約 10 個）', () => {
     const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
     const alphabet = range('A', 'Z') + range('a', 'z') + range('0', '9');

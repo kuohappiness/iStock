@@ -155,8 +155,51 @@ function secretValue(value, quoted, name) {
   if (value.length < 8 || PLACEHOLDER_PART.test(value) || /^(?:x+|\.+|…+|\*+|_+|-+)$/i.test(value)) return false;
   if (/example|placeholder|changeme|your[-_]|dummy|fake|sample|redacted|replace[-_]?me|todo|xxx/i.test(value)) return false;
   // 沒有引號、長得像程式（token: accessToken、key = item.id、apiKey = getKey(name)、key = keys[0]）：是程式，不是值。
-  if (!quoted && (/[.()[\]{}<>*%$]/.test(value) || /^[A-Za-z_$][A-Za-z_$]*$/.test(value))) return false;
+  // 只看「整個值是一串名稱接屬性、呼叫、索引」：值裡有特殊字元但不是這種樣子的（yaml、ini 沒引號的密碼）照樣擋（R1-S6）。
+  if (!quoted && looksLikeCode(value)) return false;
   return /\d/.test(value) || value.length >= 16 || /pass|pwd/i.test(name);
+}
+/**
+ * 程式裡的名稱：英文字開頭，數字只有一段、最多 2 個（API_KEY_2、oauth2Client、v1、base64）。
+ * 亂數的值（Zq8Lm2、hunter2hunter2）數字分好幾段或很多個。
+ */
+function codeName(name) {
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return false;
+  const groups = name.match(/\d+/g) ?? [];
+  return groups.length <= 1 && (groups[0]?.length ?? 0) <= 2;
+}
+/**
+ * 沒有引號的值是不是程式：一個名稱，後面接著 .名稱、?.名稱、[…]、(…)、<…>（最後一個可以還沒關，值讀到空白或引號就停了）；
+ * 括號裡只有英數字的話也要像名稱（Pa5sW(rd9Xk2 這種是值）。只有一個名稱時照舊：全是英文字才算程式（hunter2 是值）。
+ * 另外：正規表示式（/ 開頭）、展開或省略（... 開頭）、yaml 的參照（*名稱、&名稱）、Python 的 %(名稱)s。
+ */
+function looksLikeCode(text) {
+  if (text.startsWith('/') || text.startsWith('...') || /^[*&][A-Za-z_][\w-]*$/.test(text) || /^%\(\w+\)s$/.test(text)) return true;
+  // TypeScript 的非 null 斷言（vault!.names()）不算。
+  const value = text.replace(/([\w$)\]])!(?=[.[(]|$)/g, '$1');
+  const first = /^[A-Za-z_$][\w$]*/.exec(value)?.[0];
+  if (!first) return false;
+  let rest = value.slice(first.length);
+  if (!rest) return /^[A-Za-z_$]+$/.test(first);
+  if (!codeName(first)) return false;
+  const closer = { '[': ']', '(': ')', '<': '>' };
+  while (rest) {
+    const dot = /^\??\.([A-Za-z_$][\w$]*)/.exec(rest);
+    if (dot) {
+      if (!codeName(dot[1])) return false;
+      rest = rest.slice(dot[0].length);
+      continue;
+    }
+    const open = rest[0];
+    // 運算式後面的標點（;、,、)、]、}）、讀到引號停下的半截屬性（a.）或全形字（註解裡的、）：前面那一串就是程式。
+    if (!(open in closer)) return /^(?:[;,)\]}]|\??\.$|[^\x00-\x7f])/.test(rest);
+    const end = rest.indexOf(closer[open]);
+    const inside = rest.slice(1, end < 0 ? undefined : end);
+    if (/^[A-Za-z0-9]+$/.test(inside) && !/^\d+$/.test(inside) && !codeName(inside)) return false;
+    if (end < 0) return true;
+    rest = rest.slice(end + 1);
+  }
+  return true;
 }
 /** 從 at 開始讀一個值：有引號的讀到對應的引號（反斜線跳脫的不算；一行裡沒有對應的引號就讀到空白），回傳值、有沒有引號、讀到哪裡。 */
 function readValue(line, at, envLine) {
