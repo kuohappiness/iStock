@@ -101,6 +101,8 @@ try {
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
   & (Join-Path $env:SystemRoot 'System32\icacls.exe') $UserOut '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  # 執行機的 node 裝在管理員帳號的資料夾裡（使用者的電腦上 node 在使用者自己讀得到的地方）：給一般帳號讀與執行。
+  & (Join-Path $env:SystemRoot 'System32\icacls.exe') (Split-Path -Parent $Node) '/grant' "*${sid}:(OI)(CI)RX" '/C' '/Q' | Out-Null
   $asUser = Join-Path $PSScriptRoot 'as-user.ps1'
   $userResult = Join-Path $UserOut 'result.json'
   try {
