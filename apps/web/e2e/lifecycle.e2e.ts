@@ -89,10 +89,20 @@ test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上�
   assert.ok(all.includes('/'));
   for (const path of all) assert.match(path, /^\/$|^\/manifest\.webmanifest$|^\/icons\/|^\/assets\//, `不該快取：${path}`);
   assert.ok(cached.modules!.some((p) => /mod-kline-chart/.test(p)), '用過的模組在快取裡');
-  await server.restart('10:10');
-  await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
-  // 開 App 時連不上、之後才連上：商品清單補拿（第三輪審查 R3-M1：名稱不是代碼、用代號加得進去）
-  await page.waitForFunction(() => /模擬一號/.test(document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]')?.textContent ?? ''), null, { timeout: 15_000 });
+  // 連上之後商品清單的回應晚 2.5 秒才給：自選股與快照先到、列先建好，名稱之後才有（第四輪審查 R4-S3：CPU 不忙時清單常常先到，測不到這個順序）
+  await page.route('**/api/instruments', async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 2500));
+    await route.fulfill({ response });
+  });
+  try {
+    await server.restart('10:10');
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
+    // 開 App 時連不上、之後才連上：商品清單補拿（第三輪審查 R3-M1：名稱不是代碼、用代號加得進去）
+    await page.waitForFunction(() => /模擬一號/.test(document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]')?.textContent ?? ''), null, { timeout: 15_000 });
+  } finally {
+    await page.unroute('**/api/instruments');
+  }
   await addToWatchlist(page, ['A006']);
 });
 
