@@ -1,0 +1,137 @@
+// 管理通道的伺服器那一邊（docs/tasks/skeleton.md 4b 第 2 點）。Linux 用只有自己讀寫得到的 Unix socket（0600，放在 0700 的資料夾）；
+// Windows 用具名管道。伺服器要當第一個建立那個名稱的：被別的程式先佔住就拒絕啟動並說原因。
+// 沒通過互相確認（protocol.ts）的連線，什麼指令都不能下。指令的參數與結果不寫進 log（裡面可能有金鑰與配對碼）。
+import { randomBytes } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import type { Server, Socket } from 'node:net';
+import { join } from 'node:path';
+import type { Logger } from '../core/log.ts';
+import type { Platform } from '../platform/index.ts';
+import { HANDSHAKE_MS, isNonce, lines, newNonce, proof, sameProof, writeLine } from './protocol.ts';
+
+export type AdminCommand = (args: Record<string, unknown>) => Promise<unknown> | unknown;
+
+export class AdminChannelBusyError extends Error {
+  readonly code = 'ADMIN_BUSY';
+  constructor() {
+    super('管理通道的名稱已經有程式在用（另一個伺服器在跑，或有別的程式先佔住）：伺服器不啟動');
+    this.name = 'AdminChannelBusyError';
+  }
+}
+
+/** 使用者看得懂的錯誤（指令被拒絕的原因）；其他錯誤只回「指令失敗」。 */
+export class AdminError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AdminError';
+  }
+}
+
+export interface AdminChannelOptions {
+  dataDir: string;
+  platform: Platform;
+  commands: Readonly<Record<string, AdminCommand>>;
+  log?: Logger | undefined;
+}
+
+export interface AdminChannel {
+  readonly endpoint: string;
+  /** 通行碼的檔。 */
+  readonly keyFile: string;
+  listen(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export const adminDir = (dataDir: string) => join(dataDir, 'admin');
+export const adminKeyFile = (dataDir: string) => join(adminDir(dataDir), 'admin.key');
+
+export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
+  const { platform, log } = options;
+  const endpoint = platform.adminEndpoint(options.dataDir);
+  const keyFile = adminKeyFile(options.dataDir);
+  let passcode: Buffer | undefined;
+  let server: Server | undefined;
+  const sockets = new Set<Socket>();
+
+  const serve = (socket: Socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    const key = passcode!;
+    let stage: 'hello' | 'auth' | 'ready' = 'hello';
+    let clientNonce = '';
+    let serverNonce = '';
+    const timer = setTimeout(() => { if (stage !== 'ready') socket.destroy(); }, HANDSHAKE_MS);
+    timer.unref();
+    const bad = () => socket.destroy();
+    lines(socket, (message) => {
+      if (stage === 'hello') {
+        if (message.t !== 'hello' || message.v !== 1 || !isNonce(message.nonce)) return bad();
+        clientNonce = message.nonce;
+        serverNonce = newNonce();
+        stage = 'auth';
+        writeLine(socket, { t: 'challenge', nonce: serverNonce, proof: proof(key, 'server', clientNonce, serverNonce) });
+        return;
+      }
+      if (stage === 'auth') {
+        if (message.t !== 'auth' || !sameProof(message.proof, proof(key, 'client', clientNonce, serverNonce))) {
+          log?.warn('admin.auth-failed');
+          return bad();
+        }
+        stage = 'ready';
+        clearTimeout(timer);
+        writeLine(socket, { t: 'ready' });
+        return;
+      }
+      const id = message.id;
+      const cmd = message.cmd;
+      const handler = typeof cmd === 'string' && Object.hasOwn(options.commands, cmd) ? options.commands[cmd] : undefined;
+      if (!handler) { writeLine(socket, { id, ok: false, error: '不認得的指令' }); return; }
+      const args = typeof message.args === 'object' && message.args !== null && !Array.isArray(message.args) ? message.args as Record<string, unknown> : {};
+      log?.info('admin.command', { cmd });
+      Promise.resolve().then(() => handler(args)).then(
+        (result) => writeLine(socket, { id, ok: true, result }),
+        (error: unknown) => {
+          if (error instanceof AdminError) writeLine(socket, { id, ok: false, error: error.message });
+          else {
+            log?.error('admin.command-failed', error, { cmd });
+            writeLine(socket, { id, ok: false, error: '指令失敗（伺服器的 log 有原因）' });
+          }
+        },
+      );
+    }, bad);
+  };
+
+  return {
+    endpoint,
+    keyFile,
+    async listen() {
+      platform.preparePrivateDir(adminDir(options.dataDir));
+      if ((await platform.clearStaleEndpoint(endpoint)) === 'busy') throw new AdminChannelBusyError();
+      // 每次啟動換一組通行碼。
+      passcode = randomBytes(32);
+      rmSync(keyFile, { force: true });
+      // 資料夾已經只有自己進得去（Linux 0700；Windows 的權限照資料夾繼承），寫好之後檔本身再設一次。
+      writeFileSync(keyFile, passcode.toString('hex'), { flag: 'wx' });
+      platform.restrictFile(keyFile);
+      server = createServer(serve);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server!.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE' || error.code === 'EACCES' ? new AdminChannelBusyError() : error));
+          server!.listen(endpoint, () => resolve());
+        });
+      } catch (error) {
+        server = undefined;
+        rmSync(keyFile, { force: true });
+        throw error;
+      }
+      platform.secureEndpoint(endpoint);
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+      rmSync(keyFile, { force: true });
+    },
+  };
+}
