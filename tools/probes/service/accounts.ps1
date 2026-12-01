@@ -107,7 +107,7 @@ try {
   $userResult = Join-Path $UserOut 'result.json'
   try {
     $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Credential $cred -LoadUserProfile -WorkingDirectory $UserOut -Wait -PassThru -WindowStyle Hidden `
-      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asUser`"", '-Out', "`"$userResult`"", '-DataA', "`"$DataA`"", '-DataB', "`"$DataB`"", '-Repo', "`"$Repo`"", '-Node', "`"$Node`"")
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asUser`"", '-Out', "`"$userResult`"", '-DataA', "`"$DataA`"", '-DataB', "`"$DataB`"", '-Repo', "`"$Repo`"", '-Node', "`"$Node`"", '-Base', "`"$Base`"", '-ServiceA', "`"$(Join-Path $Base "service\$A")`"")
     Step 'as-user exit code' $p.ExitCode 0
     $u = Get-Content -LiteralPath $userResult -Raw | ConvertFrom-Json
     Step 'user lists A data dir' $u.listA 'no'
@@ -116,6 +116,9 @@ try {
     Step 'user lists A logs' $u.logsA 'no'
     Step 'user reads A pass-code (operator)' $u.keyA 'yes'
     Step 'user reads B pass-code (not operator)' $u.keyB 'no'
+    Step 'user creates a file in iStock base dir' $u.writeBase 'no'
+    Step 'user creates a file in iStock tools dir' $u.writeTools 'no'
+    Step 'user creates a file in A service dir' $u.writeServiceA 'no'
     Step 'user istock-admin status on A (exit code)' $u.adminA 0
     Step 'user istock-admin status on B fails' ($u.adminB -ne 0) $true
     Write-Host "--- istock-admin on A ---`n$($u.adminAOut)`n--- istock-admin on B ---`n$($u.adminBOut)"

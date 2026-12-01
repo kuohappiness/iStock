@@ -10,9 +10,14 @@
 # 2. 用 WinSW 註冊服務，再把服務的帳號換成虛擬服務帳號（Windows 自己管的帳號，沒有密碼可以外洩）。
 # 3. 資料夾（保管處、行情的資料庫、shioaji 的登入暫存都在這裡）只有這個服務帳號、SYSTEM、Administrators 進得去。
 #    服務的 log 資料夾也一樣。repo 與 node 給服務帳號讀與執行。
+#    %ProgramData%\iStock 與底下的 tools、service（放 WinSW 與服務的設定）只有 SYSTEM、Administrators 寫得進去
+#    （ProgramData 預設讓一般帳號建檔，別人放進去的 DLL 會被服務載入）；已經存在、擁有者不是這兩個的資料夾就停下。
 # 4. 伺服器帶 --operator-sid：執行這支腳本的帳號讀得到管理通道的通行碼，可以用 istock-admin 管它。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
+#
+# ⚠ 開發用的限制：服務直接跑 repo 裡的程式與使用者裝的 node，這兩個資料夾使用者自己的帳號改得動，
+#   所以能用使用者的帳號改程式的人，就能用服務帳號執行程式、讀到保管處。正式的安裝檔把程式複製到只有系統管理員能改的地方（backlog）。
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][ValidatePattern('^istock[a-z0-9-]{0,30}$')][string]$Name,
@@ -38,6 +43,7 @@ $Icacls = Join-Path $System32 'icacls.exe'
 $Sc = Join-Path $System32 'sc.exe'
 $SYSTEM = '*S-1-5-18'
 $ADMINS = '*S-1-5-32-544'
+$USERS = '*S-1-5-32-545'
 
 function Assert-Admin {
   $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -64,11 +70,28 @@ function Get-Winsw([string]$Dir) {
   return $cached
 }
 
-# 只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
-function Set-Private([string]$Path, [string]$Account) {
-  New-Item -ItemType Directory -Force -Path $Path | Out-Null
-  Invoke-Checked $Icacls @($Path, '/inheritance:r', '/grant:r', "${SYSTEM}:(OI)(CI)F", '/grant:r', "${ADMINS}:(OI)(CI)F", '/grant:r', "${Account}:(OI)(CI)M")
+# 已經存在的資料夾：擁有者要是 SYSTEM 或 Administrators（不是的話可能是別的帳號先建好、自己留了權限）。
+function Assert-Owner([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne 'S-1-5-18' -and $owner -ne 'S-1-5-32-544') { throw "$Path 已經存在，擁有者不是 SYSTEM 或 Administrators：可能是別的帳號先建的，檢查之後刪掉再跑" }
 }
+
+# 建資料夾、擁有者設成 Administrators、拿掉繼承，再給列出來的權限。
+function Set-Acl-Only([string]$Path, [string[]]$Grants) {
+  Assert-Owner $Path
+  New-Item -ItemType Directory -Force -Path $Path | Out-Null
+  Invoke-Checked $Icacls @($Path, '/setowner', $ADMINS)
+  $arguments = @($Path, '/inheritance:r')
+  foreach ($g in $Grants) { $arguments += @('/grant:r', $g) }
+  Invoke-Checked $Icacls $arguments
+}
+
+# 只有 SYSTEM、Administrators 寫得進去，其他帳號只能讀（放 WinSW 與服務設定的地方）。
+function Set-Locked([string]$Path) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${USERS}:(OI)(CI)RX") }
+
+# 只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
+function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") }
 
 Assert-Admin
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -96,7 +119,9 @@ if ($NoOperator) { $OperatorSid = '' }
 elseif (-not $OperatorSid) { $OperatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
 if ($OperatorSid -and $OperatorSid -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }
 
-New-Item -ItemType Directory -Force -Path $ServiceDir | Out-Null
+# 先鎖上一層，底下新建的跟著繼承；已經存在的各自查擁有者、鎖起來。
+Set-Locked $Base
+foreach ($dir in @((Join-Path $Base 'tools'), (Join-Path $Base 'service'), (Join-Path $Base 'data'), $ServiceDir)) { Set-Locked $dir }
 $winsw = Get-Winsw (Join-Path $Base 'tools')
 Copy-Item -LiteralPath $winsw -Destination $Exe -Force
 if ((Get-Sha256 $Exe) -ne $WinswSha256) { throw 'WinSW 的雜湊對不上：不使用' }

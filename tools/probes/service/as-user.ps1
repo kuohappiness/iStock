@@ -1,8 +1,12 @@
 ﻿# accounts.ps1 用一般帳號（代表使用者）跑的那一半：試讀 A、B 的檔，用 istock-admin 連。只寫「是、否」與結束代碼。
-param([string]$Out, [string]$DataA, [string]$DataB, [string]$Repo, [string]$Node)
+param([string]$Out, [string]$DataA, [string]$DataB, [string]$Repo, [string]$Node, [string]$Base, [string]$ServiceA)
 $ErrorActionPreference = 'Continue'
 function Try-List([string]$Path) { try { [void][IO.Directory]::GetFileSystemEntries($Path); 'yes' } catch { 'no' } }
 function Try-Read([string]$Path) { try { [void][IO.File]::ReadAllBytes($Path); 'yes' } catch { 'no' } }
+function Try-Create([string]$Dir) {
+  $path = Join-Path $Dir 'probe-planted.dll'
+  try { [IO.File]::WriteAllBytes($path, [byte[]]@(0)); Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; 'yes' } catch { 'no' }
+}
 function Admin([string]$Data) {
   # 錯誤訊息是 UTF-8 的中文：PowerShell 5.1 照系統的字碼頁讀會變亂碼，先改成 UTF-8。
   [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -18,6 +22,9 @@ $b = Admin $DataB
   logsA = Try-List (Join-Path $DataA 'logs')
   keyA = Try-Read (Join-Path $DataA 'admin\admin.key')
   keyB = Try-Read (Join-Path $DataB 'admin\admin.key')
+  writeBase = Try-Create $Base
+  writeTools = Try-Create (Join-Path $Base 'tools')
+  writeServiceA = Try-Create $ServiceA
   adminA = $a.code
   adminAOut = $a.text
   adminB = $b.code
