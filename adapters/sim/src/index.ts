@@ -9,13 +9,14 @@ export const adapter: AdapterFactory = {
     const seed = Number(context.settings.seed ?? DEFAULT_CONFIG.seed);
     const subscriptionLimit = Number(context.settings.subscriptionLimit ?? DEFAULT_CONFIG.subscriptionLimit);
     if (!Number.isSafeInteger(seed) || !Number.isSafeInteger(subscriptionLimit) || subscriptionLimit < 1) throw new Error('模擬行情的 seed 與 subscriptionLimit 要是整數');
-    return createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, subscriptionLimit }, clock: createClock({ kind: 'session' }), emit: context.emit });
+    return createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, subscriptionLimit, corporateActions: true }, clock: createClock({ kind: 'session' }), emit: context.emit });
   },
 };
 
 export { createSimAdapter, DEFAULT_CONFIG } from './adapter.ts';
 export type { SimAdapter, SimAdapterConfig } from './adapter.ts';
 export { createClock } from './clock.ts';
-export type { ClockOptions, ManualClock } from './clock.ts';
+export type { ClockOptions, ManualClock, SessionClock } from './clock.ts';
+export { isSessionClock } from './clock.ts';
 export { createMarket } from './market.ts';
 export type { DayPlan, Market, SimConfig, SimEvent } from './market.ts';

@@ -5,10 +5,10 @@
 // 2. 當天的逐筆與五檔（dayEvents）：開盤前試撮 → 09:00 開盤 → 盤中每分鐘幾筆到幾十筆、往收盤價靠過去 →
 //    13:25 起收盤前試撮 → 13:30 收盤（偶爾延到 13:33）→ 14:30 盤後定價。
 // 3. 歷史 K：當天的逐筆用 @istock/model 的切法組成 1 分 K、再合成日 K，所以「歷史」和「用即時逐筆合成的」一定一樣。
-import { addTicks, barsFromTrades, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
-import type { Bar, Book, BookLevel, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TickRule, Trade, TradingDay } from '@istock/sdk';
+import { addDays, addTicks, barsFromTrades, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
+import type { Bar, Book, BookLevel, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TickRule, Trade, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
-import { buildUniverse, createSimCalendar } from './universe.ts';
+import { buildUniverse, createSimCalendar, FIRST_DAY as FIRST_DAY_OF_HISTORY } from './universe.ts';
 import type { SimCalendar, SimInstrument } from './universe.ts';
 
 export interface SimConfig {
@@ -21,6 +21,23 @@ export interface SimConfig {
   force?: { day: TradingDay; lockedLimitUp?: readonly InstrumentId[]; delayedClose?: readonly InstrumentId[] };
   /** 休市日（星期一到五裡的）：那天沒有任何資料（docs/tasks/skeleton.md 3-12）。不設就只看星期。 */
   holidays?: readonly TradingDay[];
+  /**
+   * 除權息與減資（docs/tasks/skeleton.md 5b，草案 2.10）：打開時，事件那天的參考價照證交所的公式從前一天的收盤價算。
+   * 💡 每檔每年 1 次除息（7～9 月），約三分之一的檔同時配股，約五十分之一的檔在 2025 年減資一次。不設就沒有（第 1 段的雜湊不變）。
+   */
+  corporateActions?: boolean;
+}
+
+/** 一個事件的內容：現金股利（價格的單位，和價格一樣是整數）、配股率與減資的比例（千分之幾）。 */
+export interface SimAction {
+  day: TradingDay;
+  kind: 'dividend' | 'capitalReduction';
+  /** 每股現金股利（實際價格 × 10^decimals）。 */
+  cash: number;
+  /** 無償配股率，千分之幾（100 是每股配 0.1 股）。 */
+  stockPerMille: number;
+  /** 減資的比例，千分之幾（減資彌補虧損，不退錢）。 */
+  reductionPerMille: number;
 }
 
 export interface DayPlan {
@@ -73,6 +90,8 @@ export interface Market {
   instrumentRecords(day: TradingDay, ts: Micros): { instruments: Instrument[]; days: InstrumentDay[] };
   /** 一天的 1 分 K（照 @istock/model 的切法，從當天的逐筆組出來）。 */
   minuteBars(instrument: SimInstrument, day: TradingDay): Bar[];
+  /** from～to（含）之間的除權息與減資；沒打開 corporateActions 時是空的。 */
+  corporateActions(instrument: SimInstrument, from: TradingDay, to: TradingDay): CorporateAction[];
 }
 
 export function createMarket(config: SimConfig): Market {
@@ -81,6 +100,46 @@ export function createMarket(config: SimConfig): Market {
   const byId = new Map(instruments.map((i) => [i.id, i]));
   /** 每檔的收盤，第 n 個是第 n 個交易日的（從 2024-01-01 起）。 */
   const closes = new Map<InstrumentId, number[]>();
+
+  /** 這一年的事件（照日期排好）。事件的日子是交易日：先挑日曆上的一天，再往後找第一個交易日。 */
+  const yearActions = new Map<string, SimAction[]>();
+  function actionsOfYear(inst: SimInstrument, year: number): SimAction[] {
+    const key = `${inst.symbol}|${year}`;
+    let list = yearActions.get(key);
+    if (list) return list;
+    list = [];
+    if (config.corporateActions) {
+      const r = rngFor(config.seed, inst.symbol, year, 'actions');
+      const dividendDay = calendar.onOrAfter(addDays(`${year}-07-01`, r.int(80)));
+      // 現金股利是 2024 年價格的 1%～6%（取到升降單位：最小 0.01）；三分之一的檔另外配股 2%～10%。
+      const cash = Math.max(1, roundDiv(inst.basePrice * r.range(10, 60), 1000));
+      const stock = r.chance(1, 3) ? r.range(20, 100) : 0;
+      if (dividendDay.startsWith(String(year))) list.push({ day: dividendDay, kind: 'dividend', cash, stockPerMille: stock, reductionPerMille: 0 });
+      // 減資：約五十分之一的檔，2025 年 3～4 月一次，減 20%～50%。
+      if (year === 2025 && rngFor(config.seed, inst.symbol, 'reduction').chance(1, 50)) {
+        const rr = rngFor(config.seed, inst.symbol, 'reduction-detail');
+        const reductionDay = calendar.onOrAfter(addDays('2025-03-01', rr.int(50)));
+        list.push({ day: reductionDay, kind: 'capitalReduction', cash: 0, stockPerMille: 0, reductionPerMille: rr.range(200, 500) });
+      }
+      list.sort((a, b) => (a.day < b.day ? -1 : 1));
+    }
+    yearActions.set(key, list);
+    return list;
+  }
+  const actionOn = (inst: SimInstrument, day: TradingDay): SimAction | undefined => actionsOfYear(inst, Number(day.slice(0, 4))).find((a) => a.day === day);
+
+  /**
+   * 參考價（證交所的公式）：除權息是 (前一天收盤 − 現金股利) ÷ (1 + 配股率)；減資彌補虧損是 前一天收盤 ÷ (1 − 減資比例)。
+   * 算出來取到升降單位（四捨五入），不會小於一個升降單位。沒有事件時就是前一天的收盤價。
+   */
+  function referenceAfter(inst: SimInstrument, day: TradingDay, prevClose: number): number {
+    const action = config.corporateActions ? actionOn(inst, day) : undefined;
+    if (!action) return prevClose;
+    let raw: number;
+    if (action.kind === 'dividend') raw = ((prevClose - action.cash) * 1000) / (1000 + action.stockPerMille);
+    else raw = (prevClose * 1000) / (1000 - action.reductionPerMille);
+    return roundNearest(inst.rule, Math.max(1, Math.round(raw)));
+  }
 
   const forced = (list: readonly InstrumentId[] | undefined, inst: SimInstrument, day: TradingDay) =>
     config.force?.day === day && (list ?? []).includes(inst.id);
@@ -110,10 +169,11 @@ export function createMarket(config: SimConfig): Market {
     if (!list) { list = []; closes.set(inst.id, list); }
     while (list.length < ordinal) {
       const n = list.length;
-      const reference = n === 0 ? inst.basePrice : list[n - 1]!;
-      list.push(planFor(inst, calendar.fromOrdinal(n), reference).close);
+      const d = calendar.fromOrdinal(n);
+      const reference = n === 0 ? inst.basePrice : referenceAfter(inst, d, list[n - 1]!);
+      list.push(planFor(inst, d, reference).close);
     }
-    return planFor(inst, day, ordinal === 0 ? inst.basePrice : list[ordinal - 1]!);
+    return planFor(inst, day, ordinal === 0 ? inst.basePrice : referenceAfter(inst, day, list[ordinal - 1]!));
   }
 
   const closeAt = (p: DayPlan) => localToMicros(VENUE, p.day, 13, p.delayed ? 33 : 30);
@@ -274,8 +334,37 @@ export function createMarket(config: SimConfig): Market {
     return { instruments: list, days };
   }
 
+  function corporateActions(inst: SimInstrument, from: TradingDay, to: TradingDay): CorporateAction[] {
+    const out: CorporateAction[] = [];
+    if (!config.corporateActions) return out;
+    const lo = from < FIRST_DAY_OF_HISTORY ? FIRST_DAY_OF_HISTORY : from;
+    for (let year = Number(lo.slice(0, 4)); year <= Number(to.slice(0, 4)); year++) {
+      for (const action of actionsOfYear(inst, year)) {
+        if (action.day < lo || action.day > to || !calendar.isTradingDay(action.day)) continue;
+        const ordinal = calendar.ordinal(action.day);
+        if (ordinal === 0) continue;
+        const prevClose = plan(inst, calendar.fromOrdinal(ordinal - 1)).close;
+        const p = plan(inst, action.day);
+        out.push({
+          type: 'corporateAction', v: 0, instrument: inst.id, source: SOURCE, ts: localToMicros(VENUE, action.day, 8, 0),
+          tradingDay: action.day, prevClose, referencePrice: p.referencePrice, kind: action.kind,
+        });
+      }
+    }
+    return out;
+  }
+
   const bookAfter = (inst: SimInstrument, p: DayPlan, ts: Micros, price: number, side: Trade['side']) => makeBook(inst, p, ts, price, side, false);
-  return { config, instruments, calendar, find: (id) => byId.get(id), plan, dayEvents, bookAfter, closeAt, instrumentRecords, minuteBars };
+  return { config, instruments, calendar, find: (id) => byId.get(id), plan, dayEvents, bookAfter, closeAt, instrumentRecords, minuteBars, corporateActions };
+}
+
+/** 取到最近的升降單位（剛好一半往上）。 */
+function roundNearest(rule: TickRule, price: number): number {
+  const tick = rule.bands.reduce((t, b) => (price >= b.from ? b.tick : t), 1);
+  const rest = price % tick;
+  const down = price - rest;
+  const rounded = rest * 2 >= tick ? down + tick : down;
+  return Math.max(tick, rounded);
 }
 
 function roundTo(rule: TickRule, price: number, direction: 'down' | 'up'): number {
