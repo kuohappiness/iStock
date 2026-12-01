@@ -1,4 +1,10 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(**/.local/private-words.*)",
+      "Read(**/.local/private-words*/**)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {

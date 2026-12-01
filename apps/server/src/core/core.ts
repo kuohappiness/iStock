@@ -5,7 +5,7 @@
 // - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
-// - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15、14:45）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
+// - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
 //   被強制結束的那一天沒有日 K（重開不再查）。
@@ -255,11 +255,17 @@ export function createCore(options: CoreOptions): Core {
     get scheduler() { return scheduler!; },
     publish: (snapshot) => bus.publish(snapshot),
     persist: (day, list) => storage.saveSnapshots(day, list),
-    onClosing(day) {
+    onClosing(day, returned) {
       if (day !== tradingDay) return;
       closingDay = day;
       dailyStalls = 0;
-      for (const snapshot of snapshots.all()) if (snapshot.tradingDay === day && snapshot.volume > 0) dailyTodo.add(snapshot.instrument);
+      // 只寫這一次有回來的那幾檔：少回的那一檔手上是盤中的價量（R4-S3）。
+      let missing = 0;
+      for (const snapshot of snapshots.all()) {
+        if (snapshot.tradingDay !== day || snapshot.volume <= 0) continue;
+        if (returned.has(snapshot.instrument)) dailyTodo.add(snapshot.instrument); else missing++;
+      }
+      if (missing) log?.warn('core.daily-missing', { instruments: missing });
       writeDaily();
     },
     onVersion(version) {
@@ -365,6 +371,7 @@ export function createCore(options: CoreOptions): Core {
     backfilling.clear();
     retryAt.clear();
     noIntraday.clear();
+    subscriptions.newDay();
     closingDay = undefined;
     dailyTodo.clear();
     dailyStalls = 0;

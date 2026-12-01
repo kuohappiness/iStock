@@ -248,6 +248,20 @@ function readValue(line, at, envLine) {
   const value = (envLine ? /^\S*/ : /^[^\s"'`,;]*/).exec(line.slice(at))[0];
   return { value, quoted: envLine && value.length > 0, end: at + value.length };
 }
+/**
+ * 「名稱 = 值」以外設定金鑰的寫法（第 4 段第一輪審查 R1-N6；骨架第 6 段 6c）：每個樣式比對到值的前面，名稱在第 1 組。
+ * PowerShell 的 $env:NAME = 值、Set-Item Env:NAME 值、[Environment]::SetEnvironmentVariable("NAME", 值)；cmd 的 setx NAME 值；
+ * 命令列的 --api-key 值（空白隔開；--api-key=值 原本就擋）；帶型別標註的 const apiKey: string = 值、api_key: str = 值。
+ */
+const EXTRA_ASSIGN = [
+  /\$env:([A-Za-z_]\w*)\s*=\s*/gi,
+  /\b(?:Set-Item|New-Item)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
+  /\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']([A-Za-z_]\w*)["']\s*,\s*/gi,
+  /\bsetx(?:\.exe)?\s+(?:\/m\s+)?([A-Za-z_]\w*)\s+/gi,
+  /(?<![\w-])--([A-Za-z][\w-]*)\s+(?=[^-\s])/g,
+  /([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,
+];
+
 /** 網址查詢字串裡的金鑰：?token=…、&api_key=…、&sig=…。 */
 const QUERY_SECRET = /[?&]([A-Za-z_][\w.-]*)=([^&#\s"'`<>]+)/g;
 const QUERY_NAMES = new Set(['sig', 'signature', 'auth', 'code', 'access_token', 'id_token', 'refresh_token', 'client_secret']);
@@ -329,6 +343,13 @@ function scanLine(line, { path, words }) {
     if (secretName(match[1]) && secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
     // 值本身不再當成名稱找（和整段讀過去一樣）；網址的查詢字串另外看。
     ASSIGN_NAME.lastIndex = Math.max(end, ASSIGN_NAME.lastIndex);
+  }
+  for (const re of EXTRA_ASSIGN) {
+    for (const match of line.matchAll(re)) {
+      if (!secretName(match[1])) continue;
+      const { value, quoted } = readValue(line, match.index + match[0].length, false);
+      if (secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
+    }
   }
   for (const match of line.matchAll(QUERY_SECRET)) {
     const name = match[1].toLowerCase();
@@ -660,6 +681,12 @@ function wordsFile(root) {
   if (basename(common) !== '.git') return undefined;
   const main = join(dirname(common), WORDS_FILE);
   return existsSync(main) ? { path: main, source: `主要工作樹的 ${WORDS_FILE}` } : undefined;
+}
+
+/** 這個資料夾所在的 git 工作樹的最上層；不是 repo、git 找不到時 undefined。 */
+export function repoTop(dir) {
+  if (!dir) return undefined;
+  try { return git(['rev-parse', '--show-toplevel'], { cwd: dir, timeout: 10_000 }).toString('utf8').trim() || undefined; } catch { return undefined; }
 }
 
 /** 怎麼建私人字詞清單。這一步只有使用者能做。 */

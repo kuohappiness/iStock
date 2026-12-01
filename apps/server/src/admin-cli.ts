@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
 import { currentPlatform } from './platform/index.ts';
-import { checkDataDir } from './storage/data-dir.ts';
+import { checkAdminDataDir } from './storage/data-dir.ts';
 import type { FrameStats, PerfGroup } from '@istock/model';
 
 interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
@@ -83,7 +83,7 @@ async function main(): Promise<number> {
     console.error('找不到伺服器的資料夾：用 --data-dir 指定');
     return 2;
   }
-  const checked = checkDataDir(dir, platform);
+  const checked = checkAdminDataDir(dir, platform);
   if (!checked.ok) { console.error(`資料夾不能用：${checked.reason}`); return 2; }
 
   let request: { cmd: string; args?: Record<string, unknown> };

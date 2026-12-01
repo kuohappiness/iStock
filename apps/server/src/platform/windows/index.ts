@@ -6,6 +6,7 @@ import { runServeStatus } from '../shared.ts';
 import type { Platform } from '../types.ts';
 import { extraSids, restrict } from './acl.ts';
 import { createDpapiVault } from './vault.ts';
+import { keepAwake } from './keep-awake.ts';
 
 /** 資料夾的真正位置（長檔名）；還不存在時用正規化過的寫法。 */
 const realPath = (dir: string): string => {
@@ -38,15 +39,15 @@ export const windows: Platform = {
     mkdirSync(dir, { recursive: true });
     restrict(dir, true);
   },
-  restrictFile: (path) => restrict(path, false),
+  restrictFile: (path, readers) => restrict(path, false, readers),
   // 具名管道在伺服器結束時就沒了，沒有留下的檔。被別的程式先佔住時，伺服器 listen 會失敗（libuv 用 FILE_FLAG_FIRST_PIPE_INSTANCE）。
   clearStaleEndpoint: async () => 'clear',
   // Node 不能設具名管道的權限（libuv 用預設的安全屬性）：靠管理通道的互相確認（4b 第 2 點）。
   secureEndpoint() { /* 見上 */ },
-  checkPrivate(path, kind) {
+  checkPrivate(path, kind, readers) {
     if (kind === 'socket') return { ok: true, detail: '具名管道用預設的權限，由互相確認保護' };
     try {
-      const extra = extraSids(path);
+      const extra = extraSids(path, readers);
       return { ok: extra === 0, detail: extra === 0 ? '只有自己、SYSTEM、Administrators' : `另外還有 ${extra} 個帳號讀得到` };
     } catch {
       return { ok: false, detail: '讀不到權限' };
@@ -56,4 +57,6 @@ export const windows: Platform = {
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? tailscaleCommand(), timeoutMs),
 
   createVault: (file) => createDpapiVault(file),
+
+  keepAwake,
 };
