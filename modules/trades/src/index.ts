@@ -35,6 +35,9 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
       const t = trades[i]!;
       const tr = document.createElement('tr');
       tr.dataset.seq = String(t.seq ?? '');
+      tr.dataset.ts = String(t.ts);
+      tr.dataset.price = String(t.price);
+      tr.dataset.size = String(t.size);
       if (t.side !== 'unknown') tr.className = t.side === 'buy' ? 'up' : 'down';
       const time = document.createElement('td');
       time.textContent = formatClock(t.ts, id, true);

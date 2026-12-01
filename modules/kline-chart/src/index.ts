@@ -123,6 +123,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     holder.dataset.interval = chosen.interval;
     holder.dataset.adjusted = String(chosen.adjusted);
     holder.dataset.bars = String(bars.length);
+    // 交給圖表的時間（讀回圖表自己的資料，5-6）：第一根與最後一根的 start（epoch 微秒）與圖上的時間（秒）。
+    const data = candles.data();
+    holder.dataset.firstStart = bars[0] ? String(bars[0].start) : '';
+    holder.dataset.firstTime = data[0] ? String(data[0].time) : '';
+    holder.dataset.lastStart = bars.at(-1) ? String(bars.at(-1)!.start) : '';
+    holder.dataset.lastTime = data.at(-1) ? String(data.at(-1)!.time) : '';
   };
 
   const drawMa = async () => {
