@@ -9,6 +9,11 @@ on:
       - adapters/sinopac/src/pins.ts
       - adapters/sinopac/src/binary.ts
       - .github/workflows/probes.yml
+      - installer/dev-service.ps1
+      - tools/probes/service/**
+      - apps/server/src/platform/windows/**
+      - apps/server/src/core/keep-awake.ts
+      - apps/server/src/admin/**
 
 permissions:
   contents: read
@@ -26,3 +31,18 @@ jobs:
           persist-credentials: false
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
       - run: node tools/probes/shioaji/sentinel.mjs "$RUNNER_TEMP/shioaji-probe"
+
+  # 6-6 服務帳號：兩個虛擬服務帳號的伺服器、一個一般帳號，看 DPAPI、權限、保持清醒（tools/probes/service/accounts.ps1）。
+  service-accounts:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+        shell: bash
+      - run: pnpm install --frozen-lockfile
+        shell: bash
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/probes/service/accounts.ps1 -Out "$env:RUNNER_TEMP\service-probe"
+        shell: pwsh
