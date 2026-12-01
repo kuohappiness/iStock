@@ -150,6 +150,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     ma.setData(data);
   };
   const scheduleMa = () => { if (!maFrame) maFrame = requestAnimationFrame(() => void drawMa()); };
+  let redrawFrame = 0;
+  const redraw = () => {
+    redrawFrame = 0;
+    const id = current;
+    if (!id) return;
+    candles.setData(bars.map((x) => toCandle(x, id)));
+    volume.setData(bars.map((x) => toVolume(x, id)));
+    status.textContent = '';
+    label();
+    scheduleMa();
+  };
+  const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
+  const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
 
   maBox.addEventListener('change', () => { maOn = maBox.checked; save(); void drawMa(); });
   maPeriod.addEventListener('change', () => {
@@ -170,18 +183,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const historical = i >= 0 && i < bars.length - 1 && bars[i]!.start === updated.start;
     if (i >= 0 && bars[i]!.start === updated.start) bars[i] = updated;
     else if (i === bars.length - 1) bars.push(updated);
-    else if (i < 0) return; // 比畫的範圍還早，不畫
     else {
-      // 中間缺的一根比後面的晚到（例如行情時鐘跳過一段時，前幾分鐘收好的 K 棒比形成中的那一根晚推來）：
-      // 圖表的 update 只能改最後一根或已經有的，插不進中間，所以插進去整段重畫；不捲動，使用者看的位置留著。
+      // 比後面的晚到、圖上還沒有的一根（伺服器盤中向來源回補今天前面的 1 分 K 時一根一根推來，也可能比圖上第一根還早）：
+      // 圖表的 update 只能改最後一根或已經有的，插不進去，所以插進 bars、下一個畫面整段重畫一次（回補一次推來幾百根，
+      // 合成一次重畫；第四輪審查 R4-S1、R4-S2）。不捲動，使用者看的位置留著。
       bars.splice(i + 1, 0, updated);
-      candles.setData(bars.map((x) => toCandle(x, id)));
-      volume.setData(bars.map((x) => toVolume(x, id)));
-      status.textContent = '';
-      label();
-      scheduleMa();
+      scheduleRedraw();
       return;
     }
+    if (redrawFrame) { scheduleRedraw(); return; } // 整段重畫還沒做：圖表裡還沒有插進去的那幾根，改 bars 就好
     candles.update(toCandle(updated, id), historical);
     volume.update(toVolume(updated, id), historical);
     status.textContent = '';
@@ -203,6 +213,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void error;
       if (my !== token) return;
       // 圖上不留前一檔（或前一個週期）的 K 線：報價是新的、圖是舊的容易看錯。重新連上時會再拿一次（onStale；審查 R1-S2）。
+      cancelRedraw();
       bars = [];
       shown = '';
       candles.setData([]);
@@ -215,6 +226,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (painted) await painted;
     if (my !== token) return; // 已經換成別的了（被蓋掉）
     decimals = context.data.quote(id)?.priceDecimals ?? 2;
+    cancelRedraw();
     bars = result.bars;
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
@@ -253,6 +265,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offAction();
       offStale();
       cancelAnimationFrame(maFrame);
+      cancelRedraw();
       token++;
       chart.remove();
       root.replaceChildren();

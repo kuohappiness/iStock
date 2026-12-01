@@ -72,6 +72,18 @@ async function sameAsReload(instrument: string, interval: string): Promise<void>
   }
 }
 
+test('盤中才開始看的那一檔：伺服器回補今天前面的 1 分 K（一根一根推來、比圖上的早），開著的圖畫上去（第四輪審查 R4-S1）', async () => {
+  await row('A001').click();
+  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await waitChart('SIM:A001', '1m');
+  // 伺服器沒有這一檔的歷史：圖一開始只有開 App 之後的幾根；行情走到下一分鐘時伺服器向來源回補 09:00 起的 1 分 K
+  await server.admin('sim.clock', { action: 'jump', ts: at('10:01:10') });
+  await page.waitForFunction((sel) => Number((document.querySelector(`${sel} .kl-chart`) as HTMLElement | null)?.dataset.bars) >= 60, KL, { timeout: 20_000 });
+  // 回補推的是舊的幾根，伺服器記的「最新一筆」也變成舊的；等下一筆成交再推一次形成中的那一根，重新整理的基準才有它（backlog〈已知的限制〉）
+  await page.waitForTimeout(2000);
+  await sameAsReload('SIM:A001', '1m');
+});
+
 test('分 K 看著、離開（退出最近看過）再回來：中間那幾分鐘有補', async () => {
   await row('A001').click();
   await page.locator(`${KL} button[data-mode="1m"]`).click();
