@@ -59,8 +59,11 @@ export interface SnapshotStoreOptions {
   onVersion(version: number): void;
   /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
   persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
-  /** 收盤後那一份（收盤後的時段或備用的時段）整份查完了：手上的就是這一天收盤的價量。 */
-  onClosing?(tradingDay: TradingDay): void;
+  /**
+   * 收盤後那一份（收盤後的時段或備用的時段）整份查完了：returned 那幾檔手上的就是這一天收盤的價量。來源少回的那幾檔
+   * 不在裡面（手上的是盤中的，不能當收盤的寫；第 3 段第四輪審查 R4-S3）。
+   */
+  onClosing?(tradingDay: TradingDay, returned: ReadonlySet<InstrumentId>): void;
   log?: Logger | undefined;
 }
 
@@ -172,6 +175,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       const list = instruments.length ? instruments : [...snapshots.keys()];
       let count = 0;
       let failed = false;
+      const returned = new Set<InstrumentId>();
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
@@ -187,6 +191,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         for (const incoming of outcome.value) {
           if (incoming.tradingDay !== tradingDay) continue;
           snapshots.set(incoming.instrument, combine(snapshots.get(incoming.instrument), incoming));
+          returned.add(incoming.instrument);
           count++;
         }
       }
@@ -203,7 +208,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
         if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) {
           await options.scheduler.markClosingFetched();
-          options.onClosing?.(day);
+          options.onClosing?.(day, returned);
         }
       }
       return count;

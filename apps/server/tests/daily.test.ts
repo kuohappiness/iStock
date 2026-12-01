@@ -273,3 +273,24 @@ test('日 K（R4-S2）：14:45 之後才啟動、啟動那一次失敗：之後�
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length, calls, '拿到了之後備用的時段不再查');
   await h.stop();
 });
+
+test('日 K（R4-S3）：收盤後那一份每一批都回成功、但少回幾檔：只寫這一次有回來的那幾檔，少回的那一檔不用盤中的價量寫', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('09:00:00') });
+  await h.settle();
+  const traded = tradedIndexes(h);
+  const missing = h.sim.market.instruments[traded[0]!]!.id;
+  // 盤中看著少回的那一檔：手上有它盤中的價量。
+  h.core.setDemand('d1', 'viewing', [missing]);
+  await h.advance(at('13:40:00'), 10_000_000);
+  await h.settle();
+  assert.ok((h.core.snapshots.get(missing)?.volume ?? 0) > 0, '盤中有成交');
+  const real = h.sim.snapshots.bind(h.sim);
+  h.sim.snapshots = async (ids) => {
+    const result = await real(ids);
+    return result.ok ? { ok: true, value: result.value.filter((s) => s.instrument !== missing) } : result;
+  };
+  await h.advance(at('13:46:00'), 10_000_000);
+  assert.ok(await h.waitFor(async () => (await allDaily(h)).length === traded.length - 1), '有回來的那幾檔都寫了');
+  assert.deepEqual(await storedDaily(h, missing), [], '少回的那一檔不寫');
+  await h.stop();
+});

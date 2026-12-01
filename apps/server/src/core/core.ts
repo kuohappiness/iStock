@@ -255,11 +255,17 @@ export function createCore(options: CoreOptions): Core {
     get scheduler() { return scheduler!; },
     publish: (snapshot) => bus.publish(snapshot),
     persist: (day, list) => storage.saveSnapshots(day, list),
-    onClosing(day) {
+    onClosing(day, returned) {
       if (day !== tradingDay) return;
       closingDay = day;
       dailyStalls = 0;
-      for (const snapshot of snapshots.all()) if (snapshot.tradingDay === day && snapshot.volume > 0) dailyTodo.add(snapshot.instrument);
+      // 只寫這一次有回來的那幾檔：少回的那一檔手上是盤中的價量（R4-S3）。
+      let missing = 0;
+      for (const snapshot of snapshots.all()) {
+        if (snapshot.tradingDay !== day || snapshot.volume <= 0) continue;
+        if (returned.has(snapshot.instrument)) dailyTodo.add(snapshot.instrument); else missing++;
+      }
+      if (missing) log?.warn('core.daily-missing', { instruments: missing });
       writeDaily();
     },
     onVersion(version) {
