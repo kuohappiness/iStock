@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -118,7 +118,9 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   let day = '2026-12-01';
   const kids: EventEmitter[] = [];
   const states: ShioajiState[] = [];
-  const spawn = () => {
+  const stdio: unknown[] = [];
+  const spawn = (_file: string, _args: readonly string[], opts: SpawnOptions) => {
+    stdio.push(opts.stdio);
     const kid = Object.assign(new EventEmitter(), { pid: 4242 + kids.length, exitCode: null });
     kids.push(kid);
     return kid as unknown as ChildProcess;
@@ -136,6 +138,21 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   assert.deepEqual(waits, [5_000, 10_000, 20_000, 40_000, 80_000]);
   assert.deepEqual(proc.state, { kind: 'failed', reason: 'tooManyRestarts' });
   assert.equal(kids.length, 6, '第一次加上重啟 5 次');
+  // 同一個（伺服器沒重開）：每 10 分鐘看一次日期，隔天自己再啟動、重新算。
+  assert.equal(timers.due.length, 1, '排了看日期的計時');
+  assert.equal(timers.due[0]!.ms, 600_000);
+  timers.due.shift()!.fn();
+  assert.equal(kids.length, 6, '同一天不啟動');
+  day = '2026-12-02';
+  timers.due.shift()!.fn();
+  assert.equal(kids.length, 7, '隔天自己啟動');
+  assert.equal(proc.state.kind, 'running');
+  kids.at(-1)!.emit('exit', 1);
+  assert.deepEqual(proc.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
+  timers.due.length = 0;
+  void proc.stop();
+  day = '2026-12-01';
+  writeFileSync(options.stateFile, JSON.stringify({ day, restarts: 5 }));
   // 伺服器重開：同一天照樣算（存在狀態檔）。
   const restarted = createShioajiProcess(options);
   restarted.start();
@@ -147,6 +164,8 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   nextDay.start();
   kids.at(-1)!.emit('exit', 1);
   assert.deepEqual(nextDay.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
+  // 它的輸出不接（標準錯誤會印出金鑰的前 10 個字：〈平台事實〉）。
+  assert.ok(stdio.length > 0 && stdio.every((v) => v === 'ignore'), '每次啟動都是 stdio: ignore');
 });
 
 test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指到別的程式（啟動時間或路徑對不上）時不結束它', async (t) => {

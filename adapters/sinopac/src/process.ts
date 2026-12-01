@@ -4,11 +4,11 @@
 // - 環境變數一個一個列出來給，不繼承伺服器的（buildEnv）：這個程式還認得 CORS、公開的 HTTPS 憑證、代理伺服器、憑證檔、
 //   Unix socket、AI 代理之類的設定，有幾項找不到時還會改讀 BIND_ADDR、ENABLE_CORS 這種很常見的名稱（〈平台事實〉），
 //   電腦上剛好有設就會被打開。金鑰只在這個子程序的環境變數裡，不寫進檔案、參數與 log。
-// - 當掉時重啟：💡 從 5 秒起每次加倍，一天（系統時鐘的台北日期）最多 5 次（永豐有登入次數與連線數的限制）；超過就停下、狀態寫出來。
-//   次數存在狀態檔，伺服器重開也照算。
+// - 當掉時重啟：💡 從 5 秒起每次加倍，一天（系統時鐘的台北日期）最多 5 次（永豐有登入次數與連線數的限制）；超過就停下、狀態寫出來，
+//   之後每 10 分鐘看一次日期，到了隔天自己再啟動（伺服器不用重開）。次數存在狀態檔，伺服器重開也照算。
 // - 伺服器啟動時清掉上一次留下來的：狀態檔記著程序編號、啟動時間與程式的路徑，三個都和現在那個編號的程序對得上才結束它，
 //   編號被別的程式重用時不會殺錯。
-// - 子程序的輸出不讀、不寫 log（可能帶著認證的內容：6b 的哨兵測試看它會印什麼）。
+// - 子程序的輸出不接（stdio: ignore）、不寫 log：6b 的哨兵測試看到它的標準錯誤會印出金鑰的前 10 個字（〈平台事實〉）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,6 +21,7 @@ export const SHIOAJI_ARGS: readonly string[] = ['server', 'start', '--auth', '--
 const DEFAULT_PORT = 8080;
 const FIRST_BACKOFF_MS = 5_000;
 const MAX_RESTARTS_PER_DAY = 5;
+const DAY_CHECK_MS = 10 * 60_000;
 
 export interface ShioajiCredentials {
   apiKey: string;
@@ -170,6 +171,16 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       options.log?.warn('sinopac.restart-limit', { restarts });
       writeState({ day, restarts });
       setState({ kind: 'failed', reason: 'tooManyRestarts' });
+      const waitForNextDay = () => {
+        restartTimer = timers.setTimeout(() => {
+          restartTimer = undefined;
+          if (stopping) return;
+          if (options.today() === day) { waitForNextDay(); return; }
+          options.log?.info('sinopac.new-day-restart');
+          launch();
+        }, DAY_CHECK_MS);
+      };
+      waitForNextDay();
       return;
     }
     const inMs = FIRST_BACKOFF_MS * 2 ** restarts;
