@@ -1,0 +1,222 @@
+// 永豐的來源接上伺服器（docs/tasks/skeleton.md 第 8 段、8-1）：把 `shioaji` 程序（process.ts）、連它的用戶端（client.ts）
+// 與轉接器（adapter.ts）接成伺服器用的一個 Adapter。
+// - 金鑰從伺服器的保管處拿（secret()），只放進 `shioaji` 子程序的環境變數與每個請求的標頭；沒有金鑰就不啟動、狀態寫成 noKey。
+// - 程式：每次啟動前拿固定版本、核對雜湊（binary.ts）。放程式、工作資料夾、狀態檔的 programDir 與放它的登入暫存與 log 的
+//   privateDir，由伺服器先建好、權限只給伺服器的帳號（這裡不設權限）。
+// - canSend（6a 審查、8-1）：程序在跑，而且聽那個埠的全部都是自己啟動的那一個程序、只聽 127.0.0.1，才送帶金鑰的請求。
+//   程序每次（重新）啟動都重新確認；確認之前、或埠被別的程式佔住時一律不送。
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { join } from 'node:path';
+import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
+import { createSinopacAdapter } from './adapter.ts';
+import type { SinopacAdapter } from './adapter.ts';
+import { ensureBinary, verifyBinary } from './binary.ts';
+import type { BinaryResult } from './binary.ts';
+import { createShioajiClient } from './client.ts';
+import type { ShioajiClient } from './client.ts';
+import { SHIOAJI_PINS } from './pins.ts';
+import type { ShioajiPin } from './pins.ts';
+import { buildEnv, createShioajiProcess } from './process.ts';
+import type { ShioajiEnvOptions, ShioajiProcess, ShioajiState } from './process.ts';
+import { currentPlatform } from './platform/index.ts';
+import type { Listener, SinopacPlatform } from './platform/index.ts';
+import { SOURCE } from './wire.ts';
+
+/** 保管處裡的名稱（istock-admin set-secret 用這兩個名稱存）。 */
+export const SINOPAC_SECRETS = { apiKey: 'sinopac.api-key', secretKey: 'sinopac.secret-key' } as const; // leak-ok: 保管處裡的名稱，不是金鑰
+/** 💡 shioaji 聽的埠（伺服器對裝置是 8700）。 */
+export const DEFAULT_SHIOAJI_PORT = 8701;
+const LISTENER_POLL_MS = 500;
+const LISTENER_POLL_MAX = 120;
+
+export type SourceState =
+  | { kind: 'idle' }
+  | { kind: 'noKey' }
+  | { kind: 'binary'; reason: Exclude<BinaryResult, { ok: true }>['reason'] }
+  | { kind: 'process'; process: ShioajiState };
+
+export type ListenerCheck =
+  | { kind: 'waiting' }
+  | { kind: 'ok'; pid: number }
+  /** 有別的程序在聽、或自己的那一個聽在 127.0.0.1 以外。 */
+  | { kind: 'other'; listeners: number; foreign: number; notLoopback: number }
+  | { kind: 'unreadable' }
+  | { kind: 'timeout' };
+
+export interface SinopacSourceOptions {
+  emit(data: MarketData): void;
+  systemNow(): Micros;
+  /** 從伺服器的保管處讀。 */
+  secret(name: string): string | undefined;
+  /** 放程式（bin/）、工作資料夾（work/）與狀態檔的資料夾。 */
+  programDir: string;
+  /** 放 SJ_HOME_PATH（home/）與 SJ_LOG_DIR（logs/）的資料夾：只有伺服器的帳號讀得到。 */
+  privateDir: string;
+  port?: number;
+  /** 正式模式（第 8 段接行情）；false 是模擬模式（握手時看模擬模式有沒有行情）。 */
+  production: boolean;
+  /** 系統時鐘的台北日期（重啟次數照這個算）。 */
+  today(): string;
+  platform?: SinopacPlatform;
+  pin?: ShioajiPin;
+  log?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
+  /** SSE 的原樣事件（錄行情）。 */
+  onRaw?(event: { event: string; data: string }): void;
+  /** 測試換掉。 */
+  download?: (url: string) => Promise<Uint8Array>;
+  spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+  fetch?: typeof fetch;
+  listenerPollMs?: number;
+}
+
+export interface SinopacSource extends Adapter {
+  readonly state: SourceState;
+  readonly listener: ListenerCheck;
+  readonly adapter: SinopacAdapter;
+  readonly client: ShioajiClient;
+  readonly port: number;
+  readonly dirs: { bin: string; work: string; home: string; logs: string };
+  /** 資料夾裡的程式和鎖定的雜湊一樣（8-1）。 */
+  binaryOk(): boolean;
+  /** 子程序的環境變數的名稱（不含值；8-1）。 */
+  envNames(): string[];
+  /** 再查一次聽那個埠的（8-1 的檢查用；不改 canSend 的結果）。 */
+  listeners(): Promise<Listener[] | undefined>;
+  /** 程序與 SSE 都停掉，等程序結束。 */
+  close(): Promise<void>;
+}
+
+export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
+  const platform = options.platform ?? currentPlatform();
+  const pin = options.pin ?? SHIOAJI_PINS[platform.target];
+  const port = options.port ?? DEFAULT_SHIOAJI_PORT;
+  const pollMs = options.listenerPollMs ?? LISTENER_POLL_MS;
+  const dirs = {
+    bin: join(options.programDir, 'bin'),
+    work: join(options.programDir, 'work'),
+    home: join(options.privateDir, 'home'),
+    logs: join(options.privateDir, 'logs'),
+  };
+  let state: SourceState = { kind: 'idle' };
+  let listener: ListenerCheck = { kind: 'waiting' };
+  let proc: ShioajiProcess | undefined;
+  let credentials: { apiKey: string; secretKey: string } | undefined;
+  let running = false;
+  /** 每次程序啟動加一：舊的確認不會蓋掉新的。 */
+  let generation = 0;
+
+  const envOptions = (): ShioajiEnvOptions => ({
+    port, production: options.production, homeDir: dirs.home, logDir: dirs.logs, platformEnv: platform.baseEnv(dirs.home),
+    credentials: credentials ?? { apiKey: '', secretKey: '' },
+  });
+
+  const canSend = () => running && proc?.state.kind === 'running' && listener.kind === 'ok' && listener.pid === proc.state.pid;
+  const client = createShioajiClient({
+    port, auth: () => (credentials ? `${credentials.apiKey}:${credentials.secretKey}` : ''), canSend,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
+  const adapter = createSinopacAdapter({
+    client, expectSimulation: !options.production, emit: options.emit, systemNow: options.systemNow,
+    ...(options.onRaw ? { onRaw: options.onRaw } : {}),
+  });
+
+  const down = () => {
+    for (const venue of ['TWSE', 'TPEX'] as const) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state: 'down' });
+  };
+
+  /** 程序起來之後，等它聽埠，確認聽的全部是它、只在 127.0.0.1。 */
+  const verify = async (pid: number, gen: number) => {
+    for (let i = 0; i < LISTENER_POLL_MAX; i++) {
+      if (!running || gen !== generation) return;
+      const list = await platform.listeners(port);
+      if (!running || gen !== generation) return;
+      if (list === undefined) {
+        listener = { kind: 'unreadable' };
+      } else if (list.length > 0) {
+        const foreign = list.filter((l) => l.pid !== pid).length;
+        const notLoopback = list.filter((l) => l.address !== '127.0.0.1').length;
+        if (foreign === 0 && notLoopback === 0) {
+          listener = { kind: 'ok', pid };
+          options.log?.info('sinopac.listener-ok');
+          return;
+        }
+        listener = { kind: 'other', listeners: list.length, foreign, notLoopback };
+      }
+      await new Promise((resolve) => { const t = setTimeout(resolve, pollMs); t.unref?.(); });
+    }
+    if (gen === generation && listener.kind === 'waiting') listener = { kind: 'timeout' };
+    options.log?.warn('sinopac.listener-failed', { result: listener.kind });
+  };
+
+  const onState = (next: ShioajiState) => {
+    state = { kind: 'process', process: next };
+    generation++;
+    listener = { kind: 'waiting' };
+    if (next.kind === 'running') void verify(next.pid, generation);
+    if (next.kind === 'failed') down();
+  };
+
+  const start = async () => {
+    const apiKey = options.secret(SINOPAC_SECRETS.apiKey);
+    const secretKey = options.secret(SINOPAC_SECRETS.secretKey);
+    if (!apiKey || !secretKey) {
+      state = { kind: 'noKey' };
+      options.log?.warn('sinopac.no-key');
+      down();
+      return;
+    }
+    credentials = { apiKey, secretKey };
+    const binary = await ensureBinary({ pin, dir: dirs.bin, ...(options.download ? { download: options.download } : {}) });
+    if (!running) return;
+    if (!binary.ok) {
+      state = { kind: 'binary', reason: binary.reason };
+      options.log?.warn('sinopac.binary-failed', { reason: binary.reason });
+      down();
+      return;
+    }
+    proc = createShioajiProcess({
+      pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
+      env: envOptions(), platform, today: options.today, onState,
+      ...(options.spawn ? { spawn: options.spawn } : {}),
+      ...(options.log ? { log: options.log } : {}),
+    });
+    proc.start();
+    adapter.start();
+  };
+
+  return {
+    source: SOURCE,
+    get state() { return state; },
+    get listener() { return listener; },
+    adapter,
+    client,
+    port,
+    dirs,
+    binaryOk: () => verifyBinary(join(dirs.bin, pin.fileName), pin),
+    envNames: () => Object.keys(buildEnv(envOptions())).sort(),
+    listeners: () => platform.listeners(port),
+    start() {
+      if (running) return;
+      running = true;
+      void start().catch(() => { state = { kind: 'binary', reason: 'download' }; down(); });
+    },
+    stop() {
+      running = false;
+      generation++;
+      adapter.stop();
+      void proc?.stop();
+    },
+    async close() {
+      running = false;
+      generation++;
+      adapter.stop();
+      await proc?.stop();
+    },
+    subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
+    unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
+    instruments: (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => adapter.instruments(),
+    snapshots: (instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>> => adapter.snapshots(instruments),
+    historyBars: (request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => adapter.historyBars(request),
+    usage: (): Promise<AdapterResult<SourceUsage>> => adapter.usage(),
+  };
+}

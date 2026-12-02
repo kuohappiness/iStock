@@ -1,0 +1,146 @@
+// 握手（docs/tasks/skeleton.md 第 8 段「先做」第 4 點）：轉接器與假的 `shioaji` 以為的格式（wire.ts），
+// 和真的程式在 /openapi.json 給的格式比，差在哪裡。只比允許清單裡的路徑；只回路徑與欄位的名稱、型別（不回例子與說明文字）。
+// SSE 的事件內容不在 OpenAPI 文件裡：看錄下來的檔（recording-summary）。
+import { ALLOWED } from './wire.ts';
+
+type Shape = 'string' | 'number' | 'integer' | 'boolean' | readonly [Shape] | { readonly [field: string]: Shape };
+
+const contractRef = { security_type: 'string', exchange: 'string', code: 'string' } as const;
+
+/** 回應（200 的 application/json）與請求的內文，照 wire.ts 的型別寫。 */
+export const EXPECTED: Readonly<Record<string, { request?: Shape; response?: Shape }>> = {
+  'GET /api/v1/info': { response: { simulation: 'boolean' } },
+  'GET /api/v1/auth/usage': { response: { connections: 'integer', bytes: 'integer', limit_bytes: 'integer', remaining_bytes: 'integer' } },
+  'GET /api/v1/data/contracts': {
+    response: {
+      contracts: [{ code: 'string', name: 'string', exchange: 'string', unit: 'number', reference: 'number', limit_up: 'number', limit_down: 'number', update_date: 'string' }],
+      total: 'integer', page: 'integer', page_size: 'integer',
+    },
+  },
+  'POST /api/v1/data/snapshots': {
+    request: { contracts: [contractRef] },
+    response: {
+      snapshots: [{
+        ts: 'string', code: 'string', exchange: 'string', open: 'number', high: 'number', low: 'number', close: 'number', tick_type: 'string',
+        change_price: 'number', change_rate: 'number', change_type: 'string', average_price: 'number', volume: 'number', total_volume: 'number',
+        amount: 'number', total_amount: 'number', yesterday_volume: 'number', buy_price: 'number', buy_volume: 'number', sell_price: 'number',
+        sell_volume: 'number', volume_ratio: 'number',
+      }],
+    },
+  },
+  'POST /api/v1/data/kbars': {
+    request: { security_type: 'string', code: 'string', start: 'string', end: 'string' },
+    response: { ts: ['string'], Open: ['number'], High: ['number'], Low: ['number'], Close: ['number'], Volume: ['number'], Amount: ['number'] },
+  },
+  'POST /api/v1/stream/subscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
+  'POST /api/v1/stream/unsubscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
+};
+
+export interface ApiDifference {
+  /** 「方法 路徑」 */
+  where: string;
+  part: 'path' | 'request' | 'response';
+  /** 欄位的位置（例如 snapshots[].close）；整條路徑沒有時是空的。 */
+  field: string;
+  kind: 'missing' | 'type' | 'extra';
+  expected?: string;
+  actual?: string;
+}
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** OpenAPI 的 schema 換成好比較的樣子：解開 $ref、allOf 合併、anyOf/oneOf 去掉 null 那一個（只剩一個時）。 */
+function resolve(doc: Json, schema: unknown, depth = 0): Json | undefined {
+  if (!isObject(schema) || depth > 20) return undefined;
+  if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) {
+    let node: unknown = doc;
+    for (const part of schema.$ref.slice(2).split('/')) node = isObject(node) ? node[part.replaceAll('~1', '/').replaceAll('~0', '~')] : undefined;
+    return resolve(doc, node, depth + 1);
+  }
+  if (Array.isArray(schema.allOf)) {
+    const merged: Json = { type: 'object', properties: {} };
+    for (const part of schema.allOf) {
+      const r = resolve(doc, part, depth + 1);
+      if (r && isObject(r.properties)) Object.assign(merged.properties as Json, r.properties);
+    }
+    return merged;
+  }
+  for (const key of ['anyOf', 'oneOf'] as const) {
+    const list = schema[key];
+    if (Array.isArray(list)) {
+      const real = list.filter((s) => !(isObject(s) && s.type === 'null'));
+      if (real.length === 1) return resolve(doc, real[0], depth + 1);
+    }
+  }
+  return schema;
+}
+
+const typeName = (s: Json | undefined): string => {
+  if (!s) return '（沒寫）';
+  if (Array.isArray(s.type)) return s.type.filter((t) => t !== 'null').join('|');
+  return typeof s.type === 'string' ? s.type : isObject(s.properties) ? 'object' : '（沒寫）';
+};
+
+function compare(doc: Json, expected: Shape, actual: Json | undefined, where: string, part: 'request' | 'response', field: string, out: ApiDifference[]) {
+  const actualType = typeName(actual);
+  if (typeof expected === 'string') {
+    const ok = actualType === expected || (expected === 'number' && actualType === 'integer') || (expected === 'integer' && actualType === 'number');
+    if (!ok) out.push({ where, part, field, kind: 'type', expected, actual: actualType });
+    return;
+  }
+  if (Array.isArray(expected)) {
+    if (actualType !== 'array') { out.push({ where, part, field, kind: 'type', expected: 'array', actual: actualType }); return; }
+    compare(doc, expected[0] as Shape, resolve(doc, actual!.items), where, part, `${field}[]`, out);
+    return;
+  }
+  const props = actual && isObject(actual.properties) ? actual.properties : undefined;
+  if (!props) { out.push({ where, part, field: field || '（整個）', kind: 'type', expected: 'object', actual: actualType }); return; }
+  const shape = expected as Record<string, Shape>;
+  for (const [name, sub] of Object.entries(shape)) {
+    const path = field ? `${field}.${name}` : name;
+    if (!(name in props)) { out.push({ where, part, field: path, kind: 'missing', expected: describe(sub) }); continue; }
+    compare(doc, sub, resolve(doc, props[name]), where, part, path, out);
+  }
+  for (const name of Object.keys(props)) {
+    if (!(name in shape)) out.push({ where, part, field: field ? `${field}.${name}` : name, kind: 'extra', actual: typeName(resolve(doc, props[name])) });
+  }
+}
+
+const describe = (s: Shape): string => (typeof s === 'string' ? s : Array.isArray(s) ? 'array' : 'object');
+
+/** 真的程式的 /openapi.json 和 EXPECTED 的差異。允許清單裡沒寫格式的（health、SSE）只看路徑在不在。 */
+export function diffOpenApi(doc: unknown): ApiDifference[] {
+  const out: ApiDifference[] = [];
+  if (!isObject(doc) || !isObject(doc.paths)) return [{ where: '/openapi.json', part: 'path', field: '', kind: 'type', expected: 'OpenAPI', actual: '看不懂' }];
+  const paths = doc.paths;
+  for (const [method, path] of ALLOWED) {
+    if (path === '/openapi.json') continue;
+    const where = `${method} ${path}`;
+    const item = paths[path];
+    const op = isObject(item) ? item[method.toLowerCase()] : undefined;
+    if (!isObject(op)) { out.push({ where, part: 'path', field: '', kind: 'missing' }); continue; }
+    const expected = EXPECTED[where];
+    if (!expected) continue;
+    if (expected.request) {
+      const body = isObject(op.requestBody) ? resolve(doc, op.requestBody) : undefined;
+      const content = body && isObject(body.content) ? body.content['application/json'] : undefined;
+      compare(doc, expected.request, isObject(content) ? resolve(doc, content.schema) : undefined, where, 'request', '', out);
+    }
+    if (expected.response) {
+      const responses = isObject(op.responses) ? op.responses : {};
+      const ok = resolve(doc, responses['200'] ?? responses['201']);
+      const content = ok && isObject(ok.content) ? ok.content['application/json'] : undefined;
+      compare(doc, expected.response, isObject(content) ? resolve(doc, content.schema) : undefined, where, 'response', '', out);
+    }
+  }
+  return out;
+}
+
+/** 文件裡有、允許清單沒有的路徑的個數（下單、上傳應用程式之類；只印個數與有沒有這幾類，不呼叫）。 */
+export function otherPaths(doc: unknown): { count: number; upload: number; order: number } {
+  if (!isObject(doc) || !isObject(doc.paths)) return { count: 0, upload: 0, order: 0 };
+  const allowed = new Set(ALLOWED.map(([, p]) => p));
+  const others = Object.keys(doc.paths).filter((p) => !allowed.has(p));
+  return { count: others.length, upload: others.filter((p) => /app|upload/i.test(p)).length, order: others.filter((p) => /order/i.test(p)).length };
+}

@@ -7,6 +7,12 @@ export interface ProcessInfo {
   path: string;
 }
 
+/** 聽某個 TCP 埠的一個 socket：誰（程序編號）聽在哪個位址。 */
+export interface Listener {
+  pid: number;
+  address: string;
+}
+
 export interface SinopacPlatform {
   /** 要用哪一個平台的 `shioaji` 程式。 */
   readonly target: ShioajiTarget;
@@ -18,4 +24,6 @@ export interface SinopacPlatform {
   kill(pid: number): void;
   /** 子程序執行需要的最少幾個環境變數（暫存資料夾放在 homeDir 裡）。 */
   baseEnv(homeDir: string): Record<string, string>;
+  /** 正在聽這個 TCP 埠的 socket（8-1：聽那個埠的是不是自己啟動的那一個、是不是只聽 127.0.0.1）。查不到是 undefined。 */
+  listeners(port: number): Promise<Listener[] | undefined>;
 }
