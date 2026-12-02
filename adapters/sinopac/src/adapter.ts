@@ -33,6 +33,8 @@ export interface SinopacAdapterOptions {
   expectSimulation: boolean;
   emit(data: MarketData): void;
   systemNow: () => Micros;
+  /** SSE 收到的每一個事件的原樣（第 8 段錄行情用；換算之前）。 */
+  onRaw?(event: { event: string; data: string }): void;
   timers?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
 }
 
@@ -207,6 +209,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     };
     const stream: () => void = client.stream('/api/v1/stream/data', (event) => {
       if (reconnectMs !== RECONNECT_FIRST_MS) reconnectMs = RECONNECT_FIRST_MS;
+      options.onRaw?.(event);
       onEvent(event);
     }, () => {
       if (closeStream === stream) closeStream = undefined;

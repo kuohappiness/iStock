@@ -48,6 +48,8 @@ export interface Platform {
   // ── 保持清醒（6b；D-004 第 1 點）──
   /** 向作業系統要求不睡眠，回傳放掉的函式。Windows 是一個常駐的 PowerShell 程序；Linux 什麼都不做。 */
   keepAwake(): KeepAwakeHold;
+  /** 第 8 段的量測與 check-secrets。 */
+  readonly measure: MeasurePlatform;
 }
 
 export interface KeepAwakeHold {
@@ -55,4 +57,30 @@ export interface KeepAwakeHold {
   release(): void;
   /** 要求的程序自己結束了（例如被結束）：交給呼叫的人決定要不要再要一次。 */
   onExit(listener: () => void): void;
+}
+
+/** 一個程序的私人工作集與累計的 CPU 時間（第 8 段的量測）。 */
+export interface ProcessSample {
+  pid: number;
+  /** 私人工作集（位元組；工作管理員「記憶體」那一欄） */
+  privateBytes: number;
+  /** 用掉的 CPU 時間（毫秒，累計） */
+  cpuMs: number;
+}
+
+export interface Sampler {
+  /** root 與它往下所有的子程序（不含取樣器自己）；samplerBytes 是取樣器自己的私人工作集（有的話）。 */
+  sample(root: number): Promise<{ list: ProcessSample[]; samplerBytes?: number } | undefined>;
+  close(): void;
+}
+
+/** 第 8 段的量測與 check-secrets 要用的、只有某個作業系統才有的東西。 */
+export interface MeasurePlatform {
+  sampler(): Sampler;
+  /** PowerShell（PSReadLine）的指令歷史檔所在的資料夾。 */
+  historyDirs(): string[];
+  /** 程式預設放 log 與設定的資料夾（check-source 看 shioaji 有沒有在那裡留下新檔）。 */
+  appDataDirs(): string[];
+  /** 所有程序的命令列（讀不到的程序不算）；整個讀不到回 undefined。 */
+  commandLines(): Promise<string[] | undefined>;
 }

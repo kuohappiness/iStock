@@ -1,11 +1,11 @@
 // 永豐行情（istock.adapter-sinopac）的進入點（docs/tasks/skeleton.md 6a）。轉接器不直接連永豐：它連本機的 `shioaji` 程式（HTTP 與 SSE）。
-// 伺服器怎麼把金鑰交給它、怎麼啟動 `shioaji` 程序，第 8 段接真的來源時接上；接上之前用說明書建立時直接拒絕
-// （伺服器不會以為有一個真的來源）。測試直接用 createSinopacAdapter 與 createShioajiClient。
+// 伺服器用 createSinopacSource（source.ts）接上：金鑰從保管處拿、自己啟動 `shioaji` 程序（第 8 段）。
+// 說明書的 create() 拿不到保管處，所以照樣拒絕（伺服器不經過它）。
 import type { AdapterFactory } from '@istock/sdk';
 
 export const adapter: AdapterFactory = {
   create() {
-    throw new Error('永豐的轉接器要等第 8 段接上伺服器（金鑰與 shioaji 程序）才能從說明書建立');
+    throw new Error('永豐的轉接器要用 createSinopacSource 建立（要保管處的金鑰與 shioaji 程序）');
   },
 };
 
@@ -14,6 +14,12 @@ export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
 export { createShioajiClient } from './client.ts';
 export type { ClientError, ClientResult, ShioajiClient, ShioajiClientOptions } from './client.ts';
+export { diffOpenApi, EXPECTED, otherPaths } from './expected.ts';
+export type { ApiDifference } from './expected.ts';
+export { currentPlatform as sinopacPlatform } from './platform/index.ts';
+export type { Listener, SinopacPlatform } from './platform/index.ts';
+export { createSinopacSource, DEFAULT_SHIOAJI_PORT, SINOPAC_SECRETS } from './source.ts';
+export type { ListenerCheck, SinopacSource, SinopacSourceOptions, SourceState } from './source.ts';
 export { SHIOAJI_PINS, SHIOAJI_VERSION } from './pins.ts';
 export type { ShioajiPin, ShioajiTarget } from './pins.ts';
 export { buildEnv, createShioajiProcess, SHIOAJI_ARGS } from './process.ts';

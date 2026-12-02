@@ -13,7 +13,7 @@ import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-s
 import type { ManualClock, SimAdapter } from '@istock/adapter-sim';
 import { microsToLocalText, MICROS_PER_MINUTE, formatPrice } from '@istock/sdk';
 import type { Book, MarketData, Trade } from '@istock/sdk';
-import { ALLOWED } from '@istock/adapter-sinopac';
+import { ALLOWED, EXPECTED } from '@istock/adapter-sinopac';
 
 const LOT = 1000;
 
@@ -190,6 +190,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         json(res, 200, { ok: true });
         return;
       }
+      case '/openapi.json': json(res, 200, openApiFromExpected()); return;
       case '/api/v1/stream/data': {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.write(': connected\n\n');
@@ -220,4 +221,23 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+/** 照轉接器以為的格式（adapters/sinopac 的 EXPECTED）寫一份 OpenAPI 文件：真的程式的文件拿到之前，握手的比對用它驗「一樣時沒有差異」。 */
+export function openApiFromExpected(): unknown {
+  type Shape = string | readonly unknown[] | Record<string, unknown>;
+  const toSchema = (shape: Shape): unknown => {
+    if (typeof shape === 'string') return { type: shape };
+    if (Array.isArray(shape)) return { type: 'array', items: toSchema(shape[0] as Shape) };
+    return { type: 'object', properties: Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, toSchema(v as Shape)])) };
+  };
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const [method, path] of ALLOWED) {
+    const e = EXPECTED[`${method} ${path}`];
+    const op: Record<string, unknown> = {};
+    if (e?.request) op.requestBody = { content: { 'application/json': { schema: toSchema(e.request as Shape) } } };
+    if (e?.response) op.responses = { '200': { content: { 'application/json': { schema: toSchema(e.response as Shape) } } } };
+    (paths[path] ??= {})[method.toLowerCase()] = op;
+  }
+  return { openapi: '3.1.0', paths };
 }

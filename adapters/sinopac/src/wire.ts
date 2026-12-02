@@ -26,6 +26,8 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['POST', '/api/v1/stream/subscribe'],
   ['POST', '/api/v1/stream/unsubscribe'],
   ['GET', '/api/v1/stream/data'],
+  // 握手時存下它的介面說明（第 8 段）。
+  ['GET', '/openapi.json'],
 ];
 export const isAllowed = (method: string, path: string): boolean => ALLOWED.some(([m, p]) => m === method && p === path);
 

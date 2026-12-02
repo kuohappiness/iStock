@@ -91,8 +91,8 @@ test('啟動到一半（核心在等來源）收到訊號：照正常關機，�
   const atSnapshots = new Promise<void>((resolve) => { reached = resolve; });
   const o = options(dir);
   const create = o.createAdapter;
-  o.createAdapter = (emit) => {
-    const adapter = create(emit);
+  o.createAdapter = (emit, host) => {
+    const adapter = create(emit, host);
     const real = adapter.snapshots.bind(adapter);
     adapter.snapshots = async (ids) => { reached(); await waiting; return real(ids); };
     return adapter;

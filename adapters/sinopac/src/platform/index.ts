@@ -3,7 +3,7 @@ import { linux } from './linux/index.ts';
 import { windows } from './windows/index.ts';
 import type { SinopacPlatform } from './types.ts';
 
-export type { ProcessInfo, SinopacPlatform } from './types.ts';
+export type { Listener, ProcessInfo, SinopacPlatform } from './types.ts';
 export { linux, windows };
 
 export const currentPlatform = (): SinopacPlatform => (process.platform === 'win32' ? windows : linux);

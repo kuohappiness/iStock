@@ -5,6 +5,7 @@ import { posix } from 'node:path';
 import { createRefusingVault } from '../../vault/vault.ts';
 import { runServeStatus } from '../shared.ts';
 import type { Platform } from '../types.ts';
+import { linuxMeasure } from './measure.ts';
 
 const mode = (path: string) => statSync(path).mode & 0o777;
 const octal = (n: number) => n.toString(8).padStart(4, '0');
@@ -58,4 +59,5 @@ export const linux: Platform = {
 
   // 雲端開發與 CI 不睡眠；「Linux 部署」之後再看（systemd-inhibit）。
   keepAwake: () => ({ release() {}, onExit() {} }),
+  measure: linuxMeasure,
 };

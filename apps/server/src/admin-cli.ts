@@ -2,14 +2,21 @@
 // 經管理通道連到正在跑的伺服器：先確認對方是真的伺服器（互相確認），才送任何東西。
 // - 金鑰與私人網路的網址只從鍵盤或標準輸入讀（打字時不顯示），不放命令列參數、不讀環境變數：命令列會被別的程式與指令歷史看到。
 // - 印出來的只有「通過、沒通過」、數字、裝置的代號與種類；配對碼只印在這裡（伺服器的 log 沒有）。不印路徑、網址、金鑰。
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WINDOW } from './admin/secret-scan.ts';
+import { scanUserSide } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
 import { currentPlatform } from './platform/index.ts';
 import { checkAdminDataDir } from './storage/data-dir.ts';
 import type { FrameStats, PerfGroup } from '@istock/model';
+
+/** repo 的根（check-secrets 掃它的工作樹）。 */
+const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
 
@@ -26,7 +33,18 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   secrets              保管處裡有哪些名稱（不印值）
   mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
   unmark-closed <日期> 取消休市的標記（標錯了的時候）
-  perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值`;
+  perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值
+接永豐時（第 8 段；只印通過與否、數字、欄位的名稱與型別）：
+  check-source         shioaji 的檢查（8-1）與資料夾的權限（8-3）
+  check-secrets        找金鑰的片段：服務那邊與這個帳號這邊（repo、終端機的指令歷史、程序的命令列）（8-2）
+  openapi              存下 shioaji 的介面說明，印它和轉接器以為的格式差在哪裡（握手）
+  recording-summary <檔名>  錄下來的推播的摘要（欄位、型別、狀態的值、單位、時區、延遲）
+  usage                來源報的今天的用量
+  snapshot-cost        查一次全市場快照，印用掉多少流量（8-7）
+  watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
+  watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
+  compare-bars         即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對（收盤後；8-5）。第一次開始，之後再打一次看結果
+  resources [日期]     資源取樣的摘要（伺服器要加 --measure；量測、8-8）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -89,7 +107,18 @@ async function main(): Promise<number> {
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
+    case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
       request = { cmd: command };
+      break;
+    case 'recording-summary':
+      if (!rest[0]) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { name: rest[0] } };
+      break;
+    case 'watch-top':
+      request = { cmd: command, args: rest[0] ? { n: Number(rest[0]) } : {} };
+      break;
+    case 'resources':
+      request = { cmd: command, args: rest[0] ? { day: rest[0] } : {} };
       break;
     case 'revoke':
       if (!rest[0]) { console.error(USAGE); return 2; }
@@ -132,6 +161,8 @@ async function main(): Promise<number> {
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     const result = await client.call(request.cmd, request.args);
+    if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform, client);
+    if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
     if (command === 'perf' && parsed.values.json) console.log(JSON.stringify(result));
     else print(command, result);
     return command === 'doctor' && Array.isArray(result) && result.some((r) => !(r as { ok: boolean }).ok) ? 1 : 0;
@@ -141,6 +172,54 @@ async function main(): Promise<number> {
   } finally {
     client.close();
   }
+}
+
+interface Check { name: string; ok: boolean; detail: string }
+
+function printChecks(checks: readonly Check[]): number {
+  for (const r of checks) console.log(`${r.ok ? '通過' : '沒通過'}｜${r.name}${r.detail ? `｜${r.detail}` : ''}`);
+  const failed = checks.filter((r) => !r.ok).length;
+  console.log(failed ? `沒通過：${failed} 項` : `全部通過：${checks.length} 項`);
+  return failed ? 1 : 0;
+}
+
+/** 8-3：用這個帳號（使用者的）讀伺服器的資料夾、保管處、shioaji 的資料夾、錄行情的資料夾，都要被拒絕。 */
+function unreadable(dataDir: string): Check[] {
+  const targets: [string, string, 'dir' | 'file'][] = [
+    ['伺服器的資料夾', dataDir, 'dir'], ['保管處', join(dataDir, 'vault.json'), 'file'], ['shioaji 的資料夾', join(dataDir, 'shioaji'), 'dir'],
+    ['錄行情的資料夾', join(REPO_ROOT, '.local', 'recordings'), 'dir'],
+  ];
+  return targets.map(([name, path, kind]) => {
+    if (name === '錄行情的資料夾' && !existsSync(path)) return { name: `這個帳號讀不到${name}`, ok: true, detail: '還沒有' };
+    try {
+      if (kind === 'dir') readdirSync(path); else readFileSync(path);
+      return { name: `這個帳號讀不到${name}`, ok: false, detail: '讀得到' };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return { name: `這個帳號讀不到${name}`, ok: code === 'EACCES' || code === 'EPERM', detail: code ?? '' };
+    }
+  });
+}
+
+interface SecretsResult { found: number; files: number; unread: number; window: number; serviceLog: boolean }
+
+/**
+ * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。只印個數。
+ * 讀不到的位置、一個檔都沒掃到、一個程序的命令列都沒讀到，都不算通過。
+ */
+async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>, client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
+  if (server.window !== WINDOW) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
+  const user = await scanUserSide(REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches, platform.measure);
+  console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
+  console.log(`這個帳號這邊：掃了 ${user.files} 個檔、${user.processes} 個程序的命令列，找到 ${user.found} 處${user.unread ? `；${user.unread} 個位置讀不到` : ''}`);
+  const found = server.found + user.found;
+  const unread = server.unread + user.unread;
+  const empty = server.files === 0 || user.files === 0 || user.processes === 0;
+  if (unread) console.log(`沒掃完：${unread} 個位置讀不到（不算通過）`);
+  if (empty) console.log('沒掃完：有一邊一個檔或一個程序都沒讀到（不算通過）');
+  const ok = found === 0 && unread === 0 && !empty;
+  console.log(ok ? '通過：0 處' : found ? `沒通過：找到 ${found} 處` : '沒通過：沒掃完');
+  return ok ? 0 : 1;
 }
 
 function print(command: string, result: unknown) {
@@ -200,7 +279,10 @@ function print(command: string, result: unknown) {
     'mark-closed': () => '標好了',
     'unmark-closed': (r) => (r.unmarked ? '取消了' : '那一天本來就沒有標記'),
   };
-  console.log(messages[command]?.(result as Record<string, unknown>) ?? '完成');
+  const message = messages[command];
+  if (message) { console.log(message(result as Record<string, unknown>)); return; }
+  // 第 8 段的指令：伺服器那邊就只回數字、欄位的名稱與型別，照 JSON 印。
+  console.log(JSON.stringify(result, null, 2));
 }
 
 process.exitCode = await main();

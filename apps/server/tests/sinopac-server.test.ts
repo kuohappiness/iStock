@@ -1,0 +1,109 @@
+// 第 8 段：永豐的來源接上伺服器（src/sources/sinopac.ts），對假的 `shioaji`（tests/support/fake-shioaji.ts）。
+// 「shioaji 程序」是一支什麼都不做的 node（真的 HTTP 是假的 shioaji 在同一個測試程序裡聽）；聽埠的程序換成那支 node 的編號，
+// 讓 canSend 照真的流程確認過才送。驗：金鑰從保管處拿、check-source（8-1、8-3 在這台電腦做得到的部分）、
+// openapi（握手：格式一樣時沒有差異）、check-secrets 服務那邊（8-2）、usage。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
+import type { MarketData } from '@istock/sdk';
+import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
+import type { Core } from '../src/core/core.ts';
+import type { Logger } from '../src/core/log.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { createSinopacServer } from '../src/sources/sinopac.ts';
+import { createMemoryVault } from '../src/vault/vault.ts';
+import { at, DAY } from './harness.ts';
+import { startFakeShioaji } from './support/fake-shioaji.ts';
+
+const quietLog: Logger = { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} };
+
+async function until(fn: () => boolean, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
+}
+
+async function setup(t: { after(fn: () => void | Promise<void>): void }) {
+  const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
+  const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
+  const repo = mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
+  currentPlatform().preparePrivateDir(dir);
+  mkdirSync(join(dir, 'shioaji'), { mode: 0o700 });
+  currentPlatform().preparePrivateDir(join(dir, 'shioaji'));
+  mkdirSync(join(dir, 'shioaji', 'bin'));
+  const binary = join(dir, 'shioaji', 'bin', 'shioaji-fake');
+  writeFileSync(binary, 'not really a program');
+  const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binary)) };
+  let childPid: number | undefined;
+  const platform: SinopacPlatform = { ...sinopacPlatform(), listeners: async () => (childPid ? [{ pid: childPid, address: '127.0.0.1' }] : []) };
+  const [apiKey, secretKey] = fake.auth.split(':') as [string, string];
+  const vault = createMemoryVault();
+  await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
+  await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
+  const server = createSinopacServer({
+    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: { home: repo, temp: dir },
+    source: {
+      pin, platform, listenerPollMs: 20,
+      spawn: (_file, _args, options) => { const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); childPid = c.pid; return c; },
+    },
+  });
+  const emitted: MarketData[] = [];
+  const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
+  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0 });
+  t.after(async () => {
+    adapter.stop();
+    await server.source?.close();
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    rmSync(repo, { recursive: true, force: true });
+    assert.deepEqual(fake.violations, [], '沒有清單外的請求');
+  });
+  adapter.start();
+  await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
+  return { fake, dir, server, commands, apiKey, secretKey, emitted };
+}
+
+test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
+  const { fake, commands } = await setup(t);
+  const usage = await commands['usage']!({});
+  assert.ok(usage && typeof (usage as { remainingBytes: unknown }).remainingBytes === 'number');
+  assert.ok(fake.requests.some((r) => r.path === '/api/v1/auth/usage' && r.authorized));
+  const checks = await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[];
+  const byName = (prefix: string) => checks.find((c) => c.name.startsWith(prefix));
+  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
+    assert.equal(byName(name)?.ok, true, `${name}：${byName(name)?.detail}`);
+  }
+  // 印出來的不帶金鑰。
+  const text = JSON.stringify(checks);
+  assert.ok(!text.includes(fake.auth.split(':')[0]!) && !text.includes(fake.auth.split(':')[1]!));
+});
+
+test('握手：存下 /openapi.json，和轉接器以為的格式一樣時沒有差異', async (t) => {
+  const { dir, commands } = await setup(t);
+  const result = await commands['openapi']!({}) as { differences: unknown[]; others: { count: number } };
+  assert.deepEqual(result.differences, []);
+  assert.equal(result.others.count, 0);
+  assert.ok(JSON.parse(readFileSync(join(dir, 'shioaji', 'openapi.json'), 'utf8')).paths);
+});
+
+test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到；回的結果裡沒有金鑰的片段；check-secrets-tokens 只回位置', async (t) => {
+  const { dir, commands, apiKey } = await setup(t);
+  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; window: number };
+  assert.equal(clean.found, 0);
+  assert.equal(clean.unread, 0);
+  assert.equal(clean.window, 10);
+  assert.ok(clean.files > 0);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  writeFileSync(join(dir, 'logs', 'leak.log'), `PYAPI/${apiKey.slice(0, 10)}/x\n`);
+  const leaked = await commands['check-secrets']!({}) as { found: number };
+  assert.equal(leaked.found, 1);
+  const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${apiKey.slice(2, 14)}yy`, 'abcdefghijklmnop'] }) as { matches: number[] };
+  assert.deepEqual(got, { matches: [1] });
+  await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: 'not-a-list' }));
+  const text = JSON.stringify([clean, got]);
+  for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
+});

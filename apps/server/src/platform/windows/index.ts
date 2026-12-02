@@ -7,6 +7,7 @@ import type { Platform } from '../types.ts';
 import { extraSids, restrict } from './acl.ts';
 import { createDpapiVault } from './vault.ts';
 import { keepAwake } from './keep-awake.ts';
+import { windowsMeasure } from './measure.ts';
 
 /** 資料夾的真正位置（長檔名）；還不存在時用正規化過的寫法。 */
 const realPath = (dir: string): string => {
@@ -59,4 +60,5 @@ export const windows: Platform = {
   createVault: (file) => createDpapiVault(file),
 
   keepAwake,
+  measure: windowsMeasure,
 };

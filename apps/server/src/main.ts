@@ -9,7 +9,11 @@
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
 //   --operator-sid（Windows，可以給好幾次）伺服器用服務帳號跑時，使用者自己的帳號：讀得到管理通道的通行碼、連得上（6b，installer/dev-service.ps1 會給）。
 //   盤中（交易日 08:30～13:45，照行情時鐘）向作業系統要求不睡眠（6b）。
-//   --subscription-limit 模擬行情的訂閱上限（💡 預設 20；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
+//   --source sinopac 接永豐的真行情（第 8 段，sources/sinopac.ts）：行情時鐘跟系統時間，保管處只能用 platform（金鑰由使用者
+//   自己用 istock-admin set-secret 輸入），模擬行情的參數都不准給。--sinopac-simulation 用 shioaji 的模擬模式（握手時看一下）；
+//   --record <名稱> 把原始推播錄進 .local/recordings/；--measure 每 10 秒取樣資源、收盤前存即時合成的 1 分 K；
+//   --service-log-dir 服務管理員接伺服器輸出的 log 資料夾（check-secrets 也掃它）。這四個只有接永豐時才准。
+//   --subscription-limit 訂閱上限（模擬行情 💡 預設 20、永豐預設 200；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -21,9 +25,17 @@ import { currentPlatform } from './platform/index.ts';
 import { prepareDataDir } from './storage/data-dir.ts';
 import { createCalendar, holidayTables } from './core/calendar.ts';
 import { runServer } from './server.ts';
+import type { ServerOptions } from './server.ts';
+import { createSinopacServer } from './sources/sinopac.ts';
 
 export const DEFAULT_PORT = 8700;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>]';
+/** 接永豐時的訂閱上限（D-004：200 個）。 */
+const SINOPAC_SUBSCRIPTION_LIMIT = 200;
+/** 只有模擬行情用的參數。 */
+const SIM_ONLY = ['clock', 'speed', 'seed', 'day', 'start-at', 'sim-disconnect', 'instruments', 'scenario'] as const;
+/** 只有接永豐時用的參數。 */
+const SINOPAC_ONLY = ['sinopac-simulation', 'record', 'measure', 'service-log-dir'] as const;
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -48,6 +60,11 @@ try {
       'web-root': { type: 'string' },
       'operator-sid': { type: 'string', multiple: true },
       'subscription-limit': { type: 'string' },
+      source: { type: 'string' },
+      'sinopac-simulation': { type: 'boolean' },
+      record: { type: 'string' },
+      measure: { type: 'boolean' },
+      'service-log-dir': { type: 'string' },
     },
   }));
 } catch {
@@ -66,6 +83,12 @@ if (values['self-check']) {
 }
 
 async function serve(): Promise<number> {
+  const sourceKind = typeof values.source === 'string' ? values.source : 'sim';
+  if (sourceKind !== 'sim' && sourceKind !== 'sinopac') { console.error(USAGE); return 2; }
+  const sinopac = sourceKind === 'sinopac';
+  const wrong = (sinopac ? SIM_ONLY : SINOPAC_ONLY).filter((name) => values[name] !== undefined);
+  if (wrong.length) { console.error(`${USAGE}\n${sinopac ? '接永豐時不能給模擬行情的參數' : '這幾個參數只有 --source sinopac 時才能給'}：${wrong.map((n) => `--${n}`).join(' ')}`); return 2; }
+  if (sinopac && values.vault === 'memory') { console.error(`${USAGE}\n接永豐時保管處只能用 platform`); return 2; }
   const clockKind = typeof values.clock === 'string' ? values.clock : 'session';
   const vault = typeof values.vault === 'string' ? values.vault : 'platform';
   if ((clockKind !== 'session' && clockKind !== 'fast') || (vault !== 'platform' && vault !== 'memory')) { console.error(USAGE); return 2; }
@@ -77,7 +100,7 @@ async function serve(): Promise<number> {
   const day = typeof values.day === 'string' ? values.day : undefined;
   const startAt = typeof values['start-at'] === 'string' ? values['start-at'] : undefined;
   const instruments = typeof values.instruments === 'string' ? Number(values.instruments) : DEFAULT_CONFIG.instruments;
-  const subscriptionLimit = typeof values['subscription-limit'] === 'string' ? Number(values['subscription-limit']) : DEFAULT_CONFIG.subscriptionLimit;
+  const subscriptionLimit = typeof values['subscription-limit'] === 'string' ? Number(values['subscription-limit']) : sinopac ? SINOPAC_SUBSCRIPTION_LIMIT : DEFAULT_CONFIG.subscriptionLimit;
   if (!Number.isSafeInteger(subscriptionLimit) || subscriptionLimit < 1 || subscriptionLimit > 1000) { console.error(USAGE); return 2; }
   const scenario = typeof values.scenario === 'string' ? values.scenario : DEFAULT_CONFIG.scenario;
   if (scenario !== 'normal' && scenario !== 'stress') { console.error(USAGE); return 2; }
@@ -102,17 +125,30 @@ async function serve(): Promise<number> {
   }
   let clock;
   try {
-    clock = createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
+    clock = sinopac ? createClock({ kind: 'live' }) : createClock({ kind: clockKind, ...(speed === undefined ? {} : { speed }), ...(day === undefined ? {} : { day }), ...(startAt === undefined ? {} : { startAt }) });
   } catch {
     console.error(USAGE);
     return 2;
+  }
+  let source: Pick<ServerOptions, 'createAdapter' | 'commands' | 'venue'>;
+  if (sinopac) {
+    const server = createSinopacServer({
+      dataDir: dataDir.dir,
+      platform,
+      production: values['sinopac-simulation'] !== true,
+      record: typeof values.record === 'string' ? values.record : undefined,
+      measure: values.measure === true,
+      serviceLogDir: typeof values['service-log-dir'] === 'string' ? values['service-log-dir'] : undefined,
+    });
+    source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => server.commands(host), venue: 'TWSE' };
+  } else {
+    source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };
   }
   const outcome = await runServer({
     dataDir: dataDir.dir,
     platform,
     clock,
-    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
-    venue: 'SIM',
+    ...source,
     calendar: createCalendar(holidayTables()),
     quota: subscriptionLimit,
     port,
