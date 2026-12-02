@@ -68,6 +68,7 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
   proc.start();
   assert.equal(proc.state.kind, 'running');
   assert.deepEqual(calls, [{ file: s.binaryPath, args: ['server', 'start', '--auth', '--no-open'] }]);
+  for (const dir of [join(s.dir, 'home'), join(s.dir, 'home', 'temp'), join(s.dir, 'logs')]) assert.ok(existsSync(dir), `啟動前建好 ${dir}`);
   for (let i = 0; i < 200 && !existsSync(dump); i++) await new Promise((r) => setTimeout(r, 25));
   const seen = JSON.parse(readFileSync(dump, 'utf8')) as { env: Record<string, string>; args: string[] };
   const expected: Record<string, string> = {

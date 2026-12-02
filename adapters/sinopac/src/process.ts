@@ -251,7 +251,8 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   return {
     start() {
       stopping = false;
-      mkdirSync(options.workDir, { recursive: true });
+      // shioaji 自己不建這幾個資料夾（暫存資料夾在 Windows 指到 homeDir\\temp）：沒有的話一啟動就可能結束（backlog ⑤）。
+      for (const dir of [options.workDir, options.env.homeDir, join(options.env.homeDir, 'temp'), options.env.logDir]) mkdirSync(dir, { recursive: true });
       cleanupStale();
       launch();
     },
