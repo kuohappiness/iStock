@@ -80,6 +80,8 @@ export class DataCenter implements DeviceData {
   #frame = 0;
   /** 這次不用快取（效能紀錄頁的開關：量沒資料的情況）。 */
   bypassCache = false;
+  /** 略過記憶體、從 IndexedDB 讀日 K（效能紀錄頁的開關：自動切換照順序切時，預先載入會先把下一檔放進記憶體，量不到 IndexedDB）。 */
+  skipMemory = false;
   /** 剛從背景切回來（效能紀錄的情況；第一次切換用掉）。 */
   fromBackground = false;
   /** 下載的位元組與訊息數（量測：一台裝置每秒收到幾則訊息、幾 KB）。 */
@@ -576,9 +578,9 @@ export class DataCenter implements DeviceData {
   #loadDaily(id: InstrumentId): Promise<{ memory: DailyMemory; origin: DataOrigin }> {
     const today = this.#tradingDay ?? '';
     const have = this.#daily.get(id);
-    if (!this.bypassCache && have && have.tradingDay === today) return Promise.resolve({ memory: have, origin: 'memory' });
+    if (!this.bypassCache && !this.skipMemory && have && have.tradingDay === today) return Promise.resolve({ memory: have, origin: 'memory' });
     const loading = this.#dailyLoading.get(id);
-    if (loading && !this.bypassCache) return loading;
+    if (loading && !this.bypassCache && !this.skipMemory) return loading;
     const task = (async () => {
       const cache = this.bypassCache ? undefined : this.#options.cache;
       const stored = await cache?.get(id).catch(() => undefined);

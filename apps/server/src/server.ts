@@ -31,7 +31,9 @@ import type { Storage, StorageOptions } from './storage/storage.ts';
 import { createMemoryVault, isVaultName, isVaultValue } from './vault/vault.ts';
 import type { Vault } from './vault/vault.ts';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir, hostname, userInfo } from 'node:os';
+import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
+import { connect } from 'node:net';
+import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
 import { isTradingDayText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
@@ -275,10 +277,18 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     };
   };
 
+  /** 這次啟動之後發過的配對碼（doctor 掃 log 用；只在記憶體）。 */
+  const issuedCodes = new Set<string>();
   const commands: Record<string, AdminCommand> = {
     status,
-    doctor: () => {
+    doctor: async () => {
+      const port = (() => { const a = http?.server.address(); return a && typeof a === 'object' ? a.port : undefined; })();
+      const lan = port === undefined ? { ok: false, detail: '對裝置的連線沒開' } : await lanUnreachable(port);
+      await log.flush();
+      const logs = await scanLogs(join(options.dataDir, 'logs'), [...issuedCodes, ...vault!.names().map((n) => vault!.get(n)).filter((v): v is string => typeof v === 'string')]);
       const checks = [
+        { name: '從這台電腦的區網與私人網路位址連不上伺服器（只有 tailscale serve 轉得進來）', ...lan },
+        { name: 'log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值', ...logs },
         { name: '對裝置的連線只聽 127.0.0.1', ok: (() => { const a = http?.server.address(); return Boolean(a && typeof a === 'object' && a.address === '127.0.0.1'); })(), detail: '' },
         { name: '管理通道的資料夾只有自己讀寫得到', ...options.platform.checkPrivate(join(options.dataDir, 'admin'), 'dir') },
         { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
@@ -289,7 +299,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       ];
       return checks.map((c) => ({ name: c.name, ok: c.ok, detail: c.detail }));
     },
-    pair: () => devices!.createPairingCode(),
+    pair: () => { const created = devices!.createPairingCode(); issuedCodes.add(created.code); return created; },
     devices: () => devices!.list().map((d) => ({ id: d.id, label: d.label, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt ?? null, revoked: d.revokedAt !== undefined })),
     revoke: async (args) => {
       if (typeof args.id !== 'string') throw new AdminError('要給裝置的 id');
@@ -509,4 +519,35 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       done,
     },
   };
+}
+
+/** 7-1：這台電腦每一個不是本機迴路的位址（區網、Tailscale）連伺服器的埠，都要連不上。只印個數，不印位址。 */
+async function lanUnreachable(port: number): Promise<{ ok: boolean; detail: string }> {
+  const addresses = Object.values(networkInterfaces()).flat().filter((a) => a && !a.internal).map((a) => a!.address);
+  if (!addresses.length) return { ok: false, detail: '這台電腦沒有區網的位址，沒試到' };
+  const reached = await Promise.all(addresses.map((address) => new Promise<boolean>((resolve) => {
+    const socket = connect({ host: address, port, timeout: 1_000 });
+    const done = (ok: boolean) => { socket.destroy(); resolve(ok); };
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  })));
+  const count = reached.filter(Boolean).length;
+  return { ok: count === 0, detail: count === 0 ? `試了 ${addresses.length} 個位址，都連不上` : `${addresses.length} 個位址裡有 ${count} 個連得上` };
+}
+
+/** 7-2：掃 log 的每一個檔：信箱與金鑰的樣式（tools/leak-scan.mjs 的規則）、發過的配對碼、保管處的值。只印找到幾處，不印內容。 */
+async function scanLogs(dir: string, secrets: readonly string[]): Promise<{ ok: boolean; detail: string }> {
+  let names: string[];
+  try { names = (await readdir(dir)).filter((n) => n.endsWith('.log')); } catch { return { ok: false, detail: '讀不到 log 的資料夾，沒掃完' }; }
+  let found = 0;
+  let unread = 0;
+  for (const name of names) {
+    let text: string;
+    try { text = await readFile(join(dir, name), 'utf8'); } catch { unread++; continue; }
+    found += scanText(text, { kind: 'message' }).length;
+    for (const value of secrets) if (value.length >= 6) found += text.split(value).length - 1;
+  }
+  if (unread) return { ok: false, detail: `${unread} 個檔讀不到，沒掃完；找到 ${found} 處` };
+  return { ok: found === 0, detail: `掃了 ${names.length} 個檔，找到 ${found} 處` };
 }

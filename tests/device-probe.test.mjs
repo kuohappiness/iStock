@@ -376,6 +376,24 @@ process.exit(behavior.exit);
     assert.deepEqual(serveArgs('off'), ['serve', '--https=8443', 'off']);
   });
 
+  test('--product：產品的伺服器，443 埠轉到 127.0.0.1:8700；讀回 443 那條才算接上，拿掉也看 443', () => {
+    const status = { TCP: { 443: { HTTPS: true } }, Web: { [TAILNET_HOST.replace(':8443', ':443')]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8700' } } } } };
+    const fake = fakeTailscale({ exit: 0, status });
+    const on = fake.run('on', '--product');
+    assert.equal(on.status, 0, on.stderr);
+    assert.deepEqual(fake.calls(), [['--bg', '--https=443', 'http://127.0.0.1:8700'], ['status', '--json']]);
+    assert.match(on.stdout, /接上 443 埠的轉送：成功/);
+    assert.doesNotMatch(on.stdout, /網址:443/);
+    noLeak(on);
+    const probeOnly = fakeTailscale({ exit: 0, status: forward(8700) });
+    assert.equal(probeOnly.run('on', '--product').status, 1, '只有 8443 那條不算接上');
+    const still = fakeTailscale({ exit: 0, status });
+    const off = still.run('off', '--product');
+    assert.equal(off.status, 1);
+    assert.match(off.stderr, /443 埠的轉送還在/);
+    noLeak(off);
+  });
+
   test('設定裡讀得到轉送才算接上；tailscale 印的網址一個字都不出現', () => {
     const fake = fakeTailscale({ exit: 0, status: forward(9000) });
     const on = fake.run('on', '--port', '9000');
