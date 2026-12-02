@@ -271,7 +271,7 @@ test('5-12 沒打開的面板不下載它的程式；打開後才有', async () 
   assert.ok(urls.some((u) => /mod-trades/.test(u)), '打開後才下載');
 });
 
-test('5-13 效能紀錄頁、下載的 JSON 與 istock-admin perf 一致；JSON 沒有股票代號；不用快取時每一筆都是網路', async () => {
+test('5-13 效能紀錄頁、下載的 JSON 與 istock-admin perf 一致；JSON 沒有股票代號；不用快取時每一筆都是網路、略過記憶體時每一筆都是 IndexedDB', async () => {
   await page.goto('/#/perf');
   await page.click('button:has-text("清除")');
   await page.getByTestId('auto-times').fill('6');
@@ -282,19 +282,26 @@ test('5-13 效能紀錄頁、下載的 JSON 與 istock-admin perf 一致；JSON 
   await page.getByTestId('auto-run').click();
   await page.waitForFunction(() => location.hash === '#/perf' && document.querySelector('[data-testid=perf-total]')?.textContent === '10', null, { timeout: 120_000 });
   await page.getByTestId('no-cache').uncheck();
+  // 略過記憶體：前面切過、存進 IndexedDB 的，每一筆都從 IndexedDB 讀（backlog：自動切換量不到 IndexedDB）
+  await page.getByTestId('skip-memory').check();
+  await page.getByTestId('auto-times').fill('4');
+  await page.getByTestId('auto-run').click();
+  await page.waitForFunction(() => location.hash === '#/perf' && document.querySelector('[data-testid=perf-total]')?.textContent === '14', null, { timeout: 120_000 });
+  await page.getByTestId('skip-memory').uncheck();
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("下載 JSON")')]);
   const text = await (await download.createReadStream()).toArray().then((chunks) => Buffer.concat(chunks as Buffer[]).toString('utf8'));
   assert.doesNotMatch(text, /SIM:|A0\d\d/);
   const report = JSON.parse(text) as { switches: { condition: { source: string; auto: boolean } }[] };
-  assert.equal(report.switches.length, 10);
-  assert.deepEqual(report.switches.slice(6).map((s) => s.condition.source), ['network', 'network', 'network', 'network']);
+  assert.equal(report.switches.length, 14);
+  assert.deepEqual(report.switches.slice(6, 10).map((s) => s.condition.source), ['network', 'network', 'network', 'network']);
+  assert.deepEqual(report.switches.slice(10).map((s) => s.condition.source), ['idb', 'idb', 'idb', 'idb']);
   assert.ok(report.switches.every((s) => s.condition.auto));
   const table = await page.locator('[data-testid=perf-table] tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent)));
   await page.getByTestId('upload').click();
   await page.waitForSelector('text=上傳了');
   const out = (await server.admin('perf')) as { switches: number; summary: PerfGroup[] }[];
   assert.equal(out.length, 1);
-  assert.equal(out[0]!.switches, 10);
+  assert.equal(out[0]!.switches, 14);
   // 三邊的數字一樣（不只次數；審查 R1-S5）：伺服器印的和下載的 JSON 算出來的一樣，頁面上每一格照固定的格式寫同一組數字
   assert.deepEqual(out[0]!.summary, summarizePerf(JSON.parse(text) as PerfReport));
   const ms = (v: number) => v.toFixed(1);

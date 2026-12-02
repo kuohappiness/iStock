@@ -160,6 +160,17 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
   const doctor = await cli(['doctor', '--data-dir', s.dir]);
   assert.match(doctor.stdout, /通過｜對裝置的連線只聽 127\.0\.0\.1/);
   assert.ok(!doctor.stdout.includes(s.dir), '不印路徑');
+  // 7-1、7-2：區網的位址連不上（伺服器只聽 127.0.0.1）；log 是乾淨的。
+  assert.match(doctor.stdout, /通過｜從這台電腦的區網與私人網路位址連不上伺服器/);
+  assert.match(doctor.stdout, /通過｜log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值/);
+  // log 裡混進配對碼、保管處的值、信箱：doctor 只印找到幾處，不印內容。
+  const code = /配對碼：([A-Z2-9]{8})/.exec(pair.stdout)![1]!;
+  const fake = [['someone', 'made-up-mail.net'].join('@'), SECRET, code].map((x) => JSON.stringify({ e: 'test', x })).join('\n'); // 信箱在執行時組（偵測器擋整段的信箱）
+  writeFileSync(join(s.dir, 'logs', 'istock-2000-01-01.log'), `${fake}\n`);
+  const dirty = await cli(['doctor', '--data-dir', s.dir]);
+  assert.equal(dirty.code, 1);
+  assert.match(dirty.stdout, /沒通過｜log 裡沒有[^\n]*找到 [3-9] 處/);
+  for (const x of ['someone@', SECRET, code]) assert.ok(!dirty.stdout.includes(x));
   await s.stop('test');
   const stopped = await cli(['status', '--data-dir', s.dir]);
   assert.equal(stopped.code, 1);

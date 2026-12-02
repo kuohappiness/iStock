@@ -18,6 +18,7 @@
   let running = $state(false);
   let progress = $state('');
   let noCache = $state(false);
+  let skipMemory = $state(false);
   let cellular = $state(false);
   let message = $state('');
   let abort: AbortController | undefined;
@@ -31,6 +32,7 @@
   };
   onMount(() => {
     noCache = center.bypassCache;
+    skipMemory = center.skipMemory;
     cellular = recorder.cellular;
     refresh();
     return recorder.onChange(refresh);
@@ -85,6 +87,7 @@
     {#if frames}掉格 {frames.dropped} 格、最長一格 {ms(frames.longestMs)} 毫秒、長任務 {frames.longTasks ?? '—'} 次。{/if}</p>
   <div class="controls">
     <label><input type="checkbox" bind:checked={noCache} onchange={() => { center.bypassCache = noCache; }} data-testid="no-cache" /> 這次不用快取</label>
+    <label><input type="checkbox" bind:checked={skipMemory} onchange={() => { center.skipMemory = skipMemory; }} data-testid="skip-memory" /> 略過記憶體（量 IndexedDB）</label>
     <label><input type="checkbox" bind:checked={cellular} onchange={() => { recorder.cellular = cellular; }} /> 現在用行動網路</label>
     <button type="button" onclick={calibrate} disabled={running}>量正常畫面間隔</button>
     <label>自動切換 <input type="number" min="1" max="1000" bind:value={times} data-testid="auto-times" /> 次</label>
