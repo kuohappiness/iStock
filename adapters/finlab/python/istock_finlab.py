@@ -53,6 +53,13 @@ def classify(error):
         return "quota"
     if "auth" in name or "login" in name or "token" in name:
         return "auth"
+    try:  # 套件自己的下載錯誤（SignedDownloadTimeout 之類）繼承 requests 的例外，模組卻是 finlab.exceptions
+        import requests
+
+        if isinstance(error, requests.RequestException):
+            return "network"
+    except ImportError:
+        pass
     if isinstance(error, (ImportError, AttributeError, TypeError)) and not module.startswith("urllib"):
         return "package"
     if isinstance(error, (ConnectionError, TimeoutError)) or "urllib" in module or "requests" in module or "http" in name:

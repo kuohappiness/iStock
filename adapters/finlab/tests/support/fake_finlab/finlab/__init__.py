@@ -27,7 +27,7 @@ def record(**values):
 
 
 def misbehave():
-    """spec 的 misbehave：leak（把憑證印到標準輸出與標準錯誤）、quota、network、hang、crash。"""
+    """spec 的 misbehave：leak（把憑證印到標準輸出與標準錯誤）、quota、auth、network、hang、crash。"""
     what = spec().get("misbehave")
     if what == "leak":
         secret = os.environ.get("FINLAB_REFRESH_TOKEN", "")
@@ -36,6 +36,9 @@ def misbehave():
     elif what == "quota":
         from finlab.exceptions import QuotaExceededError
         raise QuotaExceededError("Daily download quota exceeded " + os.environ.get("FINLAB_API_KEY", ""))
+    elif what == "auth":
+        from finlab.exceptions import AuthError
+        raise AuthError("token expired")
     elif what == "network":
         raise ConnectionError("connection reset " + os.environ.get("FINLAB_REFRESH_TOKEN", ""))
     elif what == "hang":

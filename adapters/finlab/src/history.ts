@@ -5,10 +5,10 @@
 // - 一次只有一個子程序（補資料與登入共用）；伺服器結束時一起結束。
 // - 狀態只記數字與種類（不記股票代號、不記訊息的原文），存在 market.sqlite 的設定（finlab.status）。
 import { spawn as defaultSpawn } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Bar, CorporateAction, Instrument, InstrumentId, Micros, TradingDay } from '@istock/sdk';
-import { addDays, localParts, MICROS_PER_MINUTE } from '@istock/sdk';
+import { addDays, localParts, localToMicros, MICROS_PER_MINUTE } from '@istock/sdk';
 import type { InstrumentRef } from './convert.ts';
 import { actionFromMessage, barsFromMessage, codeMap } from './convert.ts';
 import { FINLAB_VERSION, PYTHON_VERSION, UV_VERSION } from './pins.ts';
@@ -95,8 +95,8 @@ export interface FinlabHistoryOptions {
   instruments(): readonly Instrument[];
   log: HistoryLogger;
   systemNow(): Micros;
-  /** 裝好 Python 執行環境（測試換成假的）。 */
-  ensureRuntime(): Promise<RuntimeResult>;
+  /** 裝好 Python 執行環境（測試換成假的）；signal 在伺服器結束時取消。 */
+  ensureRuntime(signal: AbortSignal): Promise<RuntimeResult>;
   /** 給子程序的額外環境變數（測試：假的 finlab 套件的位置）。 */
   extraEnv?: Record<string, string>;
   spawn?: RunHelperOptions['spawn'];
@@ -139,6 +139,21 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
   let timer: unknown;
   let kill: (() => void) | undefined;
   let login: { url: Promise<string>; done: Promise<string> } | undefined;
+  const abort = new AbortController();
+
+  /** 裝 Python；丟出例外（Windows 上檔被佔住之類）也只回失敗的種類。 */
+  const runtimeReady = async (): Promise<RuntimeResult> => {
+    try { return await options.ensureRuntime(abort.signal); } catch { return { ok: false, reason: 'other' }; }
+  };
+  /** 刪資料夾：Windows 上子程序剛結束時檔可能還被佔著，多試幾次；刪不掉也不影響結果（下次啟動與登入前再清）。 */
+  const removeDir = (dir: string) => {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { options.log.warn('finlab.cleanup-failed', {}); }
+  };
+  /** 登入用過的暫時家目錄（裡面可能有套件存的登入結果）。 */
+  const removeLoginHomes = () => {
+    if (!existsSync(options.root)) return;
+    for (const name of readdirSync(options.root)) if (name.startsWith('login-')) removeDir(join(options.root, name));
+  };
 
   const credentials = () => {
     const values = { refreshToken: options.secret(FINLAB_SECRETS.refreshToken), sessionId: options.secret(FINLAB_SECRETS.sessionId), apiKey: options.secret(FINLAB_SECRETS.apiKey) };
@@ -157,15 +172,16 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
   /** 現在該不該跑、從哪一天起拿。 */
   const due = (s: Saved): { full: boolean } | undefined => {
     const now = options.systemNow();
-    if (s.lastRunAt !== undefined && s.lastResult !== 'ok') {
+    if (s.lastRunAt !== undefined && s.lastResult !== undefined && s.lastResult !== 'ok') {
       const wait = s.lastResult === 'auth' ? AUTH_RETRY_US : RETRY_US;
       if (now - s.lastRunAt < wait) return undefined;
     }
     if (!s.fullDone) return { full: true };
+    // 上次成功早於「最近一個已經過去的 20:00」就補：只在白天開的電腦每天開機時補，20:00 那次失敗、過午夜才成功的隔天照樣補。
     const { day, microsOfDay } = localParts(now, 'TWSE');
-    const last = s.lastSuccessAt === undefined ? undefined : localParts(s.lastSuccessAt, 'TWSE').day;
-    if (last === undefined || last < addDays(day, -1)) return { full: false };
-    if (last < day && microsOfDay >= runAt * MICROS_PER_MINUTE) return { full: false };
+    const runDay = microsOfDay >= runAt * MICROS_PER_MINUTE ? day : addDays(day, -1);
+    const lastPoint = localToMicros('TWSE', runDay, Math.floor(runAt / 60), runAt % 60);
+    if (s.lastSuccessAt === undefined || s.lastSuccessAt < lastPoint) return { full: false };
     return undefined;
   };
 
@@ -174,7 +190,13 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     if (!creds) return { result: 'noCredentials' };
     const saved = await load();
     const startedAt = options.systemNow();
-    const runtime = await options.ensureRuntime();
+    const codes = codeMap(options.instruments(), FINLAB_VENUES);
+    // 商品清單還沒拿到（查詢失敗、剛開機）：全部的代號都會被當成清單外的而丟掉，卻記成補齊做完。不跑，1 小時後再試。
+    if (codes.size === 0) {
+      await save({ ...saved, lastResult: 'noInstruments', lastRunAt: startedAt });
+      return { result: 'noInstruments' };
+    }
+    const runtime = await runtimeReady();
     if (!runtime.ok) {
       await save({ ...saved, lastResult: `runtime-${runtime.reason}`, lastRunAt: startedAt });
       options.log.warn('finlab.runtime-failed', { reason: runtime.reason });
@@ -182,7 +204,6 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     }
     if (runtime.installed) options.log.info('finlab.runtime-installed', { uv: UV_VERSION, python: PYTHON_VERSION, finlab: FINLAB_VERSION });
     const since = full || !saved.lastDay ? undefined : addDays(saved.lastDay, -OVERLAP_DAYS);
-    const codes = codeMap(options.instruments(), FINLAB_VENUES);
     const cutoff = today();
     const counts: FinlabRunCounts = { instruments: 0, bars: 0, events: 0, unknownCodes: 0, offTick: 0, skipped: 0, replacedBars: 0, mismatchedEvents: 0, checked: 0, checkFailed: 0 };
     const unknown = new Set<string>();
@@ -206,10 +227,12 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     mkdirSync(paths.cache, { recursive: true });
     options.log.info('finlab.sync-start', { full, since: since ?? null, instruments: codes.size });
     const outcome = await helper({
+      python: runtime.python,
       input: { job: 'sync', credentials: creds, cacheDir: paths.cache, ...(since ? { since } : {}), check: full },
       home: paths.home,
       timeoutMs: options.syncTimeoutMs ?? (full ? 60 : 20) * 60_000,
       onMessage: async (m) => {
+        if (stopped) return 'stop';
         if (m.type === 'bars') {
           const r = ref(m.code);
           if (!r) return;
@@ -254,7 +277,7 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     if (result === 'ok') {
       next.lastSuccessAt = finishedAt;
       if (lastDay && (!saved.lastDay || lastDay > saved.lastDay)) next.lastDay = lastDay;
-      if (full) next.fullDone = true;
+      if (full && counts.instruments > 0) next.fullDone = true;
     }
     await save(next);
     options.log.info('finlab.sync-end', { result, full, ...counts, stderrBytes: outcome.stderrBytes });
@@ -273,14 +296,12 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     }
   };
 
-  const helper = async (h: { input: Record<string, unknown>; home: string; timeoutMs: number; onMessage: RunHelperOptions['onMessage'] }): Promise<HelperOutcome> => {
-    const runtime = await options.ensureRuntime();
-    if (!runtime.ok) return { kind: 'error', error: `runtime-${runtime.reason}`, stderrBytes: 0 };
+  const helper = async (h: { python: string; input: Record<string, unknown>; home: string; timeoutMs: number; onMessage: RunHelperOptions['onMessage'] }): Promise<HelperOutcome> => {
     let child: { kill(): boolean } | undefined;
     kill = () => { child?.kill(); };
     try {
       return await runHelper({
-        python: runtime.python, script: options.script, env: env(h.home), input: h.input, timeoutMs: h.timeoutMs, onMessage: h.onMessage,
+        python: h.python, script: options.script, env: env(h.home), input: h.input, timeoutMs: h.timeoutMs, onMessage: h.onMessage,
         spawn: (command, args, spawnOptions) => {
           const spawned = (options.spawn ?? defaultSpawn)(command, args, spawnOptions);
           child = spawned;
@@ -318,10 +339,12 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
   return {
     start() {
       if (timer !== undefined || stopped) return;
+      removeLoginHomes();
       timer = setTimer(() => { void tick(); }, 60_000);
     },
     async stop() {
       stopped = true;
+      abort.abort();
       if (timer !== undefined) clearTimer(timer);
       timer = undefined;
       kill?.();
@@ -353,33 +376,54 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
       url.catch(() => undefined);
       const loginHome = join(options.root, `login-${options.systemNow()}`);
       const done = exclusive('login', async () => {
-        rmSync(loginHome, { recursive: true, force: true });
         let result = 'noCredentials';
+        // 任何例外（裝 Python、刪資料夾、存保管處）都只變成結果的種類：等網址的那一邊一定會結束，不會有沒人接的拒絕。
         try {
-          const outcome = await helper({
-            input: { job: 'login' }, home: loginHome, timeoutMs: options.loginTimeoutMs ?? 6 * 60_000,
-            onMessage: async (m) => {
-              if (m.type === 'loginUrl' && typeof m.url === 'string' && /^https:\/\/[^\s]{1,2000}$/.test(m.url)) { gotUrl(m.url); return; }
-              if (m.type === 'credentials') {
-                const values = [m.refreshToken, m.sessionId, m.apiKey];
-                if (!values.every((v) => typeof v === 'string' && v.length > 0 && v.length <= 4096)) { result = 'package'; return 'stop'; }
-                await options.setSecret(FINLAB_SECRETS.refreshToken, m.refreshToken as string);
-                await options.setSecret(FINLAB_SECRETS.sessionId, m.sessionId as string);
-                await options.setSecret(FINLAB_SECRETS.apiKey, m.apiKey as string);
-                result = 'ok';
-                return 'stop';
-              }
-              return undefined;
-            },
-          });
-          if (result !== 'ok' && result !== 'package') result = outcome.kind === 'error' ? outcome.error : outcome.kind;
+          removeLoginHomes();
+          const runtime = await runtimeReady();
+          if (!runtime.ok) {
+            result = `runtime-${runtime.reason}`;
+          } else {
+            const outcome = await helper({
+              python: runtime.python, input: { job: 'login' }, home: loginHome, timeoutMs: options.loginTimeoutMs ?? 6 * 60_000,
+              onMessage: async (m) => {
+                if (stopped) return 'stop';
+                if (m.type === 'loginUrl' && typeof m.url === 'string' && /^https:\/\/[^\s]{1,2000}$/.test(m.url)) { gotUrl(m.url); return undefined; }
+                if (m.type === 'credentials') {
+                  const values = [m.refreshToken, m.sessionId, m.apiKey];
+                  if (!values.every((v) => typeof v === 'string' && v.length > 0 && v.length <= 4096)) { result = 'package'; return 'stop'; }
+                  await options.setSecret(FINLAB_SECRETS.refreshToken, m.refreshToken as string);
+                  await options.setSecret(FINLAB_SECRETS.sessionId, m.sessionId as string);
+                  await options.setSecret(FINLAB_SECRETS.apiKey, m.apiKey as string);
+                  result = 'ok';
+                  return 'stop';
+                }
+                return undefined;
+              },
+            });
+            if (result !== 'ok' && result !== 'package') result = outcome.kind === 'error' ? outcome.error : outcome.kind;
+          }
+        } catch {
+          if (result !== 'ok') result = 'other';
         } finally {
-          rmSync(loginHome, { recursive: true, force: true });
+          removeDir(loginHome);
         }
         failUrl(result);
+        if (result === 'ok') {
+          // 重新登入成功：之前「登入失敗、24 小時後再試」的等待取消，排程馬上看一次。
+          try {
+            const saved = await load();
+            if (saved.lastResult === 'auth') { delete saved.lastResult; await save(saved); }
+          } catch { /* 下一次照樣會看 */ }
+          if (timer !== undefined && !stopped) {
+            clearTimer(timer);
+            timer = setTimer(() => { void tick(); }, 5_000);
+          }
+        }
         options.log.info('finlab.login-end', { result });
         return result;
       });
+      done?.catch(() => undefined);
       if (!done) throw new Error(running ? 'busy' : 'stopped');
       login = { url, done };
       try {

@@ -4,3 +4,7 @@ class FinlabError(Exception):
 
 class QuotaExceededError(FinlabError, RuntimeError):
     pass
+
+
+class AuthError(FinlabError):
+    pass

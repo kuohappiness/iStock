@@ -6,9 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ensureRuntime, ensureUv, finlabLinux, finlabWindows, runtimePaths, sha256, UV_PINS, verifyUv } from '../src/index.ts';
+import { ensureRuntime, ensureUv, finlabLinux, finlabWindows, runCommand, runtimePaths, sha256, UV_PINS, verifyUv } from '../src/index.ts';
 import type { FinlabPlatform, RunCommand, UvPin } from '../src/index.ts';
-import { tempDir } from './support/fake.ts';
+import { helperEnv, SYSTEM_PYTHON, tempDir } from './support/fake.ts';
 import { makeZip } from './support/zip.ts';
 
 const PROGRAM = new TextEncoder().encode('fake uv program '.repeat(100));
@@ -56,9 +56,9 @@ test('uv：資料夾裡那一支被換掉就不用它，重新下載對的那一
   const dir = tempDir(t);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'uv'), 'tampered');
-  assert.equal(verifyUv(join(dir, 'uv'), pin()), false);
+  assert.equal(await verifyUv(join(dir, 'uv'), pin()), false);
   assert.equal((await ensureUv({ pin: pin(), dir, platform, download: async () => WHEEL })).ok, true);
-  assert.equal(verifyUv(join(dir, 'uv'), pin()), true);
+  assert.equal(await verifyUv(join(dir, 'uv'), pin()), true);
 });
 
 /** 假的「跑指令」：記下指令與環境變數；venv 那一步做出 python 那個檔。fail 是要失敗的那一步。 */
@@ -120,4 +120,19 @@ test('執行環境：照順序跑三步、環境變數是列好的；記號檔�
     assert.deepEqual(await runtime(root, lockFile, fakeRun(step).run), { ok: false, reason: step });
     assert.equal(existsSync(runtimePaths(root).stamp), false, step);
   }
+});
+
+test('跑指令：回結束代碼、輸出寫進檔；被取消（伺服器結束、逾時走同一條路）就結束它、回 -1（審查第 5 條）', async (t) => {
+  const dir = tempDir(t);
+  const output = join(dir, 'out.txt');
+  const env = helperEnv(join(dir, 'home'), {});
+  assert.equal(await runCommand(SYSTEM_PYTHON, ['-c', 'import sys; print("hello"); sys.exit(3)'], env, output), 3);
+  assert.match(readFileSync(output, 'utf8'), /hello/);
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = runCommand(SYSTEM_PYTHON, ['-c', 'import time; time.sleep(60)'], env, output, controller.signal);
+  setTimeout(() => controller.abort(), 200);
+  assert.equal(await pending, -1);
+  assert.ok(Date.now() - started < 10_000);
+  assert.equal(await runCommand(SYSTEM_PYTHON, ['-c', 'pass'], env, output, controller.signal), -1, '已經取消的不再啟動');
 });

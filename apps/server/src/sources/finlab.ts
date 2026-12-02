@@ -32,7 +32,7 @@ export function finlabCommands(host: CommandHost, options: FinlabServerOptions =
     instruments: () => host.core.instrumentList(),
     log: host.log,
     systemNow: () => Date.now() * 1000,
-    ensureRuntime: () => ensureRuntime({ root, lockFile: fileURLToPath(LOCK_FILE), platform }),
+    ensureRuntime: (signal) => ensureRuntime({ root, lockFile: fileURLToPath(LOCK_FILE), platform, signal }),
     ...options.overrides,
   });
   if (options.autoStart !== false) history.start();

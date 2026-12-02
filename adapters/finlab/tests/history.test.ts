@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Bar, CorporateAction, Micros } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
@@ -222,4 +222,57 @@ test('登入：回登入網址，三樣憑證存進保管處；暫時的家目�
   assert.deepEqual(await failed.history.loginStart(), { url: 'https://login.example.invalid/cli?s=fake' });
   assert.equal((await failed.history.loginWait()).result, 'auth');
   assert.equal(failed.secrets.size, 0);
+});
+
+test('商品清單還沒拿到：不啟動子程序、不記成補齊做完（審查第 1 條）', async (t) => {
+  const s = setup(t, { over: { instruments: () => [] } });
+  assert.deepEqual(await s.history.sync(), { result: 'noInstruments' });
+  assert.equal(s.spawns.length, 0);
+  const status = await s.history.status();
+  assert.equal(status.fullDone, false);
+  assert.equal(status.lastResult, 'noInstruments');
+});
+
+test('只在白天開的電腦：前一天早上補過，今天早上開機照樣補（不是隔天才補）（審查第 6 條）', async (t) => {
+  const s = setup(t);
+  s.clock.now = taipei('2026-11-05', 9, 0);
+  assert.equal((await s.history.sync()).result, 'ok');
+  s.history.start();
+  s.clock.now = taipei('2026-11-05', 11, 0);
+  await s.fire();
+  assert.equal(s.spawns.length, 1, '當天早上補過，20:00 前不再跑');
+  s.clock.now = taipei('2026-11-06', 9, 0);
+  await s.fire();
+  assert.equal(s.spawns.length, 2, '昨天 20:00 之後還沒補過');
+});
+
+test('裝 Python 時丟出例外：補資料回 runtime-other；登入不會一直等、也沒有沒人接的拒絕（審查第 2 條）', async (t) => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  const s = setup(t, { secrets: {}, over: { ensureRuntime: async () => { throw new Error('EBUSY'); } } });
+  await assert.rejects(s.history.loginStart(), /runtime-other/);
+  assert.deepEqual(await s.history.loginWait(), { result: 'runtime-other' });
+  const withCreds = setup(t, { over: { ensureRuntime: async () => { throw new Error('EPERM'); } } });
+  assert.equal((await withCreds.history.sync()).result, 'runtime-other');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(unhandled, []);
+});
+
+test('登入失敗後重新登入成功：取消 24 小時的等待，排程 5 秒後就看；啟動時清掉殘留的登入資料夾（審查第 3、9 條）', async (t) => {
+  const session = { refresh_token: 'again-refresh-xyz', session_id: 'again-session-xyz', api_key: 'again-apikey-xyz' }; // leak-ok: 測試用的假值
+  const s = setup(t, { spec: sampleSpec({ misbehave: 'auth', login: { session } }) });
+  mkdirSync(join(s.root, 'login-123', '.finlab'), { recursive: true });
+  writeFileSync(join(s.root, 'login-123', '.finlab', 'left.json'), '{}');
+  assert.equal((await s.history.sync()).result, 'auth');
+  s.history.start();
+  assert.equal(existsSync(join(s.root, 'login-123')), false);
+  await s.history.loginStart();
+  assert.deepEqual(await s.history.loginWait(), { result: 'ok' });
+  assert.equal((await s.history.status()).lastResult, undefined);
+  assert.equal(s.timers.at(-1)?.ms, 5_000);
+  s.setSpec(sampleSpec());
+  await s.fire();
+  assert.equal(s.spawns.length, 3, '補資料、登入，再補資料');
 });

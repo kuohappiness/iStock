@@ -4,7 +4,7 @@
 // - 先寫到暫存檔、核對過再改名，下載到一半中斷不會留下一支半截的程式。
 // wheel 是 zip：只用 Node 內建的 zlib 解開需要的那一個檔（不另外加套件）。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import type { UvPin } from './pins.ts';
@@ -52,17 +52,21 @@ export const defaultDownload = async (url: string): Promise<Uint8Array> => {
   return new Uint8Array(await response.arrayBuffer());
 };
 
-/** 程式在、而且雜湊和鎖定的一樣。 */
-export function verifyUv(path: string, pin: UvPin): boolean {
+/** 程式在、而且雜湊和鎖定的一樣。一塊一塊讀著算（uv 有幾十 MB，一次讀進來算會讓伺服器卡一下）。 */
+export async function verifyUv(path: string, pin: UvPin): Promise<boolean> {
   if (!existsSync(path)) return false;
-  try { return sha256(readFileSync(path)) === pin.binarySha256; } catch { return false; }
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+    return hash.digest('hex') === pin.binarySha256;
+  } catch { return false; }
 }
 
 /** 資料夾裡已經有、而且雜湊對得上的那一支：回它的路徑；沒有或對不上時下載、核對、放進去。 */
 export async function ensureUv(options: { pin: UvPin; dir: string; platform: FinlabPlatform; download?: (url: string) => Promise<Uint8Array> }): Promise<UvResult> {
   const { pin, dir } = options;
   const path = join(dir, pin.fileName);
-  if (verifyUv(path, pin)) return { ok: true, path };
+  if (await verifyUv(path, pin)) return { ok: true, path };
   let wheel: Uint8Array;
   try { wheel = await (options.download ?? defaultDownload)(pin.url); } catch { return { ok: false, reason: 'download' }; }
   if (sha256(wheel) !== pin.wheelSha256) return { ok: false, reason: 'wheelHash' };
@@ -76,5 +80,5 @@ export async function ensureUv(options: { pin: UvPin; dir: string; platform: Fin
   writeFileSync(temp, binary);
   options.platform.makeExecutable(temp);
   renameSync(temp, path);
-  return verifyUv(path, pin) ? { ok: true, path } : { ok: false, reason: 'binaryHash' };
+  return (await verifyUv(path, pin)) ? { ok: true, path } : { ok: false, reason: 'binaryHash' };
 }

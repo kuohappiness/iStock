@@ -32,15 +32,19 @@ export function runtimePaths(root: string): RuntimePaths {
   };
 }
 
-export type RuntimeFailure = 'download' | 'wheelHash' | 'notInWheel' | 'binaryHash' | 'python' | 'venv' | 'packages';
+export type RuntimeFailure = 'download' | 'wheelHash' | 'notInWheel' | 'binaryHash' | 'python' | 'venv' | 'packages' | 'other';
 export type RuntimeResult = { ok: true; python: string; installed: boolean } | { ok: false; reason: RuntimeFailure };
 
-/** 跑一個指令，回結束代碼；輸出接到 output（測試換成假的）。 */
-export type RunCommand = (command: string, args: readonly string[], env: Record<string, string>, output: string) => Promise<number>;
+/** 跑一個指令，回結束代碼（逾時、被取消、啟動不了都是 -1）；輸出接到 output（測試換成假的）。 */
+export type RunCommand = (command: string, args: readonly string[], env: Record<string, string>, output: string, signal?: AbortSignal) => Promise<number>;
 
-export const runCommand: RunCommand = (command, args, env, output) => new Promise((resolve) => {
+/** 一個步驟最多等多久（💡 30 分鐘：下載 Python 與套件約幾百 MB）；卡在網路時結束它，不讓排程一直是「在跑」。 */
+export const STEP_TIMEOUT_MS = 30 * 60_000;
+
+export const runCommand: RunCommand = (command, args, env, output, signal) => new Promise((resolve) => {
+  if (signal?.aborted) { resolve(-1); return; }
   const out = createWriteStream(output, { flags: 'a' });
-  let child;
+  let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, [...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   } catch {
@@ -48,10 +52,22 @@ export const runCommand: RunCommand = (command, args, env, output) => new Promis
     resolve(-1);
     return;
   }
+  let settled = false;
+  const done = (code: number) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    out.end();
+    resolve(code);
+  };
+  const abort = () => { child.kill(); done(-1); };
+  const timer = setTimeout(abort, STEP_TIMEOUT_MS);
+  signal?.addEventListener('abort', abort, { once: true });
   child.stdout?.pipe(out, { end: false });
   child.stderr?.pipe(out, { end: false });
-  child.on('error', () => { out.end(); resolve(-1); });
-  child.on('close', (code) => { out.end(); resolve(code ?? -1); });
+  child.on('error', () => done(-1));
+  child.on('close', (code) => done(code ?? -1));
 });
 
 export interface EnsureRuntimeOptions {
@@ -60,6 +76,8 @@ export interface EnsureRuntimeOptions {
   platform: FinlabPlatform;
   download?: (url: string) => Promise<Uint8Array>;
   run?: RunCommand;
+  /** 伺服器結束時取消（正在跑的那一步跟著結束）。 */
+  signal?: AbortSignal;
   /** 測試：換掉鎖定的 uv（預設 UV_PINS 裡這個平台的那一個）。 */
   uvPin?: UvPin;
 }
@@ -83,11 +101,13 @@ export async function ensureRuntime(options: EnsureRuntimeOptions): Promise<Runt
   const env = {
     ...options.platform.baseEnv(p.home),
     UV_CACHE_DIR: p.uvCache, UV_PYTHON_INSTALL_DIR: p.pythonDir, UV_NO_CONFIG: '1', UV_PYTHON_PREFERENCE: 'only-managed', UV_NO_PROGRESS: '1',
+    // 不在家目錄放 python 的執行檔、不寫 Windows 的登錄檔（不動電腦上原本的 Python）。
+    UV_PYTHON_INSTALL_BIN: '0', UV_PYTHON_INSTALL_REGISTRY: '0',
   };
-  if (await run(uv.path, ['python', 'install', PYTHON_VERSION], env, p.output) !== 0) return { ok: false, reason: 'python' };
+  if (await run(uv.path, ['python', 'install', PYTHON_VERSION], env, p.output, options.signal) !== 0) return { ok: false, reason: 'python' };
   rmSync(p.venv, { recursive: true, force: true });
-  if (await run(uv.path, ['venv', p.venv, '--python', PYTHON_VERSION], env, p.output) !== 0) return { ok: false, reason: 'venv' };
-  if (await run(uv.path, ['pip', 'sync', '--require-hashes', '--python', python, options.lockFile], env, p.output) !== 0) return { ok: false, reason: 'packages' };
+  if (await run(uv.path, ['venv', p.venv, '--python', PYTHON_VERSION], env, p.output, options.signal) !== 0) return { ok: false, reason: 'venv' };
+  if (await run(uv.path, ['pip', 'sync', '--require-hashes', '--python', python, options.lockFile], env, p.output, options.signal) !== 0) return { ok: false, reason: 'packages' };
   writeFileSync(p.stamp, stamp);
   return { ok: true, python, installed: true };
 }

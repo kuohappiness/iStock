@@ -29,7 +29,7 @@ export function tempDir(t: { after(fn: () => void): void }, prefix = 'istock-fin
 export interface RawTable { days: string[]; columns: string[]; values: Record<string, (number | null)[]> }
 export interface FakeSpec {
   tables: Record<string, RawTable>;
-  misbehave?: 'leak' | 'quota' | 'network' | 'hang' | 'crash';
+  misbehave?: 'leak' | 'quota' | 'auth' | 'network' | 'hang' | 'crash';
   login?: { ok?: boolean; session?: Record<string, string> };
 }
 
