@@ -79,6 +79,8 @@ export interface MeasurePlatform {
   sampler(): Sampler;
   /** PowerShell（PSReadLine）的指令歷史檔所在的資料夾。 */
   historyDirs(): string[];
+  /** 程式預設放 log 與設定的資料夾（check-source 看 shioaji 有沒有在那裡留下新檔）。 */
+  appDataDirs(): string[];
   /** 所有程序的命令列（讀不到的程序不算）；整個讀不到回 undefined。 */
   commandLines(): Promise<string[] | undefined>;
 }

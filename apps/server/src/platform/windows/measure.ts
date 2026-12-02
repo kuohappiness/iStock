@@ -32,8 +32,11 @@ function windowsSampler(): Sampler {
   let waiting: ((line: string | undefined) => void) | undefined;
   const ensure = () => {
     if (child && child.exitCode === null) return child;
-    const c = spawn(powershell(), ['-NoProfile', '-NonInteractive', '-Command', SAMPLER_SCRIPT], { windowsHide: true });
+    const c = spawn(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SAMPLER_SCRIPT], { windowsHide: true });
     child = c;
+    // 沒接 error 的話，PowerShell 起不來或寫進已經結束的程序時，整個伺服器會結束。
+    c.on('error', () => { if (child === c) child = undefined; const w = waiting; waiting = undefined; w?.(undefined); });
+    c.stdin.on('error', () => {});
     createInterface({ input: c.stdout }).on('line', (line) => { const w = waiting; waiting = undefined; w?.(line); });
     c.once('exit', () => { if (child === c) child = undefined; const w = waiting; waiting = undefined; w?.(undefined); });
     c.stderr.resume();
@@ -51,6 +54,8 @@ function windowsSampler(): Sampler {
           if (line === undefined) { resolve(undefined); return; }
           try {
             const value = JSON.parse(line) as { l?: { i: number; w?: number | null; c?: number }[]; s?: number | null };
+            // 讀不到私人工作集（效能計數器的權限）時當成取樣失敗，不寫成 0。
+            if (!value.l?.length || value.l.some((p) => typeof p.w !== 'number' || typeof p.c !== 'number')) { resolve(undefined); return; }
             resolve({ list: (value.l ?? []).map((p) => ({ pid: p.i, privateBytes: p.w ?? 0, cpuMs: p.c ?? 0 })), ...(typeof value.s === 'number' ? { samplerBytes: value.s } : {}) });
           } catch { resolve(undefined); }
         };
@@ -67,10 +72,11 @@ export const windowsMeasure: MeasurePlatform = {
     const appData = process.env['APPDATA'];
     return appData ? [win32.join(appData, 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine')] : [];
   },
+  appDataDirs: () => [process.env['APPDATA'], process.env['LOCALAPPDATA']].filter((d): d is string => Boolean(d)),
   commandLines() {
     const script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }';
     return new Promise((resolve) => {
-      execFile(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }, (error, out) => resolve(error ? undefined : out.split(/\r?\n/)));
+      execFile(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }, (error, out) => resolve(error ? undefined : out.split(/\r?\n/)));
     });
   },
 };

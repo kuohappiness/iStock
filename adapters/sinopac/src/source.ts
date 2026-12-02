@@ -27,7 +27,11 @@ export const SINOPAC_SECRETS = { apiKey: 'sinopac.api-key', secretKey: 'sinopac.
 /** 💡 shioaji 聽的埠（伺服器對裝置是 8700）。 */
 export const DEFAULT_SHIOAJI_PORT = 8701;
 const LISTENER_POLL_MS = 500;
-const LISTENER_POLL_MAX = 120;
+/** 前 120 次每 pollMs 查一次，之後還沒確認就改成每 10 秒查一次（程序還在跑就不放棄）。 */
+const LISTENER_POLL_FAST = 120;
+const LISTENER_POLL_SLOW_MS = 10_000;
+/** 沒有金鑰時每 10 秒再看一次保管處（第一次啟動一定還沒有金鑰：伺服器要在跑才能 set-secret）。 */
+const KEY_RETRY_MS = 10_000;
 
 export type SourceState =
   | { kind: 'idle' }
@@ -78,6 +82,8 @@ export interface SinopacSource extends Adapter {
   readonly dirs: { bin: string; work: string; home: string; logs: string };
   /** 資料夾裡的程式和鎖定的雜湊一樣（8-1）。 */
   binaryOk(): boolean;
+  /** 平台另外給的那幾個環境變數的名稱。 */
+  baseEnvNames(): string[];
   /** 子程序的環境變數的名稱（不含值；8-1）。 */
   envNames(): string[];
   /** 再查一次聽那個埠的（8-1 的檢查用；不改 canSend 的結果）。 */
@@ -126,7 +132,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
 
   /** 程序起來之後，等它聽埠，確認聽的全部是它、只在 127.0.0.1。 */
   const verify = async (pid: number, gen: number) => {
-    for (let i = 0; i < LISTENER_POLL_MAX; i++) {
+    for (let i = 0; ; i++) {
       if (!running || gen !== generation) return;
       const list = await platform.listeners(port);
       if (!running || gen !== generation) return;
@@ -142,10 +148,12 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
         }
         listener = { kind: 'other', listeners: list.length, foreign, notLoopback };
       }
-      await new Promise((resolve) => { const t = setTimeout(resolve, pollMs); t.unref?.(); });
+      if (i === LISTENER_POLL_FAST) {
+        if (listener.kind === 'waiting') listener = { kind: 'timeout' };
+        options.log?.warn('sinopac.listener-slow', { result: listener.kind });
+      }
+      await new Promise((resolve) => { const t = setTimeout(resolve, i < LISTENER_POLL_FAST ? pollMs : LISTENER_POLL_SLOW_MS); t.unref?.(); });
     }
-    if (gen === generation && listener.kind === 'waiting') listener = { kind: 'timeout' };
-    options.log?.warn('sinopac.listener-failed', { result: listener.kind });
   };
 
   const onState = (next: ShioajiState) => {
@@ -156,13 +164,15 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     if (next.kind === 'failed') down();
   };
 
-  const start = async () => {
+  const failed = () => { state = { kind: 'binary', reason: 'download' }; down(); };
+  const start = async (): Promise<void> => {
     const apiKey = options.secret(SINOPAC_SECRETS.apiKey);
     const secretKey = options.secret(SINOPAC_SECRETS.secretKey);
     if (!apiKey || !secretKey) {
+      if (state.kind !== 'noKey') { options.log?.warn('sinopac.no-key'); down(); }
       state = { kind: 'noKey' };
-      options.log?.warn('sinopac.no-key');
-      down();
+      const t = setTimeout(() => { if (running && state.kind === 'noKey') void start().catch(failed); }, KEY_RETRY_MS);
+      t.unref?.();
       return;
     }
     credentials = { apiKey, secretKey };
@@ -193,12 +203,13 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     port,
     dirs,
     binaryOk: () => verifyBinary(join(dirs.bin, pin.fileName), pin),
+    baseEnvNames: () => Object.keys(platform.baseEnv(dirs.home)),
     envNames: () => Object.keys(buildEnv(envOptions())).sort(),
     listeners: () => platform.listeners(port),
     start() {
       if (running) return;
       running = true;
-      void start().catch(() => { state = { kind: 'binary', reason: 'download' }; down(); });
+      void start().catch(failed);
     },
     stop() {
       running = false;

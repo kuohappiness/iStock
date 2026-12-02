@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diffOpenApi, otherPaths } from '@istock/adapter-sinopac';
 import type { Bar } from '@istock/sdk';
-import { countIn, fragments, hashedMatcher, hashFragment, newSalt, plainMatcher, scanPaths, variants, WINDOW } from '../src/admin/secret-scan.ts';
+import { countIn, fragments, plainMatcher, scanPaths, tokenMatches, tokensIn, TOKEN_MAX, variants, WINDOW } from '../src/admin/secret-scan.ts';
 import { scanUserSide } from '../src/admin/user-scan.ts';
-import { summarizeRecording } from '../src/recording/summary.ts';
+import { currentPlatform } from '../src/platform/index.ts';
+import { createRecordingSummarizer, summarizeRecording } from '../src/recording/summary.ts';
 import { summarizeResources } from '../src/sources/resources.ts';
 import type { ResourceRow } from '../src/sources/resources.ts';
 import { compareBars, newBarTotals } from '../src/sources/sinopac.ts';
@@ -37,17 +38,21 @@ test('8-2 片段：金鑰的前 10 個字、中間任何 10 個字、base64 與�
   assert.ok(variants(KEY).every((v) => v.length >= WINDOW));
 });
 
-test('8-2 加鹽的雜湊：和直接比對的結果一樣；換一個鹽就對不上', () => {
-  const set = fragments([KEY]);
-  const salt = newSalt();
-  const hashes = new Set([...set].map((f) => hashFragment(salt, f)));
-  const text = `log line ${KEY.slice(3, 15)} end`;
-  assert.equal(countIn(text, hashedMatcher(salt, hashes)), countIn(text, plainMatcher(set)));
-  assert.equal(countIn(text, hashedMatcher(newSalt(), hashes)), 0);
-  assert.ok(![...hashes].some((h) => h.includes(KEY.slice(0, WINDOW))));
+test('8-2 字段：使用者那邊只送像金鑰的字段，服務比對；太長的切成重疊的幾段，跨段的片段也對得上；UTF-16 去掉 NUL 也送', () => {
+  const match = plainMatcher(fragments([KEY]));
+  const tokens = tokensIn(`log line ${KEY.slice(3, 15)} end`);
+  assert.ok(tokens.some((t) => tokenMatches(t, match)));
+  assert.ok(!tokensIn('short words only here').some((t) => tokenMatches(t, match)));
+  const long = 'a'.repeat(TOKEN_MAX - 5) + KEY.slice(0, 12) + 'b'.repeat(TOKEN_MAX);
+  const parts = tokensIn(long);
+  assert.ok(parts.every((t) => t.length <= TOKEN_MAX));
+  assert.ok(parts.some((t) => tokenMatches(t, match)), '跨過切點的片段在重疊的那段裡');
+  const utf16 = Buffer.from(`set ${KEY} x`, 'utf16le').toString('latin1');
+  assert.ok(tokensIn(utf16).some((t) => tokenMatches(t, match)));
+  assert.equal(countIn(utf16, match), 1);
 });
 
-test('8-2 掃檔：大檔分段也找得到跨段的；讀不到的檔算沒讀到；略過的不算', (t) => {
+test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒讀到（optional 的不算）；略過的不算', async (t) => {
   const dir = tempDirFor(t);
   const big = Buffer.alloc(9 * 1024 * 1024, 0x20);
   big.write(KEY.slice(0, 12), 8 * 1024 * 1024 - 5, 'latin1');
@@ -55,8 +60,11 @@ test('8-2 掃檔：大檔分段也找得到跨段的；讀不到的檔算沒讀�
   mkdirSync(join(dir, 'skip'));
   writeFileSync(join(dir, 'skip', 'a.log'), KEY);
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
-  const result = scanPaths([dir], plainMatcher(fragments([KEY])), (p) => p.endsWith('skip'));
-  assert.deepEqual(result, { found: 1, files: 2, unread: 0 });
+  const match = plainMatcher(fragments([KEY]));
+  const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
+  assert.deepEqual(result, { found: 1, files: 2, unread: 1 }, '不存在的位置算沒讀到');
+  const optional = await scanPaths([join(dir, 'gone')], () => 0, { optional: () => true });
+  assert.deepEqual(optional, { found: 0, files: 0, unread: 0 });
 });
 
 test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令列；node_modules、.git、錄行情的資料夾不掃；命令列讀不到算沒掃完', async (t) => {
@@ -70,12 +78,14 @@ test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令�
   writeFileSync(join(repo, '.local', 'recordings', 'r.ndjson'), KEY);
   writeFileSync(join(repo, 'notes.txt'), `pasted ${KEY.slice(0, 10)}`);
   writeFileSync(join(history, 'ConsoleHost_history.txt'), `set-secret ${KEY}`);
-  const salt = newSalt();
-  const match = hashedMatcher(salt, new Set([...fragments([KEY])].map((f) => hashFragment(salt, f))));
-  const got = await scanUserSide(repo, match, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`] });
+  const match = plainMatcher(fragments([KEY]));
+  let sent = '';
+  const ask = async (tokens: string[]) => { sent += tokens.join('\n'); return tokens.flatMap((t, i) => (tokenMatches(t, match) ? [i] : [])); };
+  const got = await scanUserSide(repo, ask, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`] });
   assert.deepEqual(got, { found: 3, files: 2, unread: 0, processes: 2 });
-  const blind = await scanUserSide(repo, match, { historyDirs: () => [], commandLines: async () => undefined });
+  const blind = await scanUserSide(repo, ask, { historyDirs: () => [], commandLines: async () => undefined });
   assert.equal(blind.unread, 1);
+  assert.ok(!sent.includes('node a.js'), '只送像金鑰的字段，不送整行');
 });
 
 test('recording-summary：欄位與型別、狀態的值、量的單位、時區與延遲；不回代號與價格', () => {
@@ -105,31 +115,36 @@ test('recording-summary：欄位與型別、狀態的值、量的單位、時區
   for (const secretish of ['2330', '2317', '1015', '210.5']) assert.ok(!text.includes(secretish), `不回 ${secretish}`);
 });
 
-test('8-8 資源的摘要：閒著與在用分開、一個核心的百分比、盤中超過 30 秒的空白', () => {
+test('8-8 資源的摘要：閒著與在用分開（只算盤中）、一個核心的百分比、盤中超過 30 秒的空白、取樣失敗的筆數', () => {
   // 台北 09:00:00 = 01:00:00Z。
   const t0 = Date.UTC(2026, 11, 2, 1, 0, 0);
   const row = (s: number, devices: number, serverMb: number, cpuMs: number): ResourceRow => ({
     t: t0 + s * 1000, devices, server: { pid: 1, privateBytes: serverMb * 1024 * 1024, cpuMs }, shioaji: { pid: 2, privateBytes: 50 * 1024 * 1024, cpuMs: 0 },
     others: { count: 1, privateBytes: 10 * 1024 * 1024, cpuMs: 0 },
   });
-  const rows = [row(0, 0, 40, 0), row(10, 0, 42, 50), row(20, 1, 60, 250), row(90, 1, 61, 300)];
+  const failed: ResourceRow = { t: t0 + 95_000, devices: 1, others: { count: 0, privateBytes: 0, cpuMs: 0 }, failed: true };
+  // 07:00 那一筆（還沒開盤）只算進整天的記憶體，不算進閒著與 CPU。
+  const rows = [row(-7200, 0, 100, 0), row(0, 0, 40, 0), row(10, 0, 42, 50), row(20, 1, 60, 250), row(90, 1, 61, 300), failed];
   const s = summarizeResources(rows, 4);
   assert.deepEqual(s.periods.idle.totalMb, { max: 102, avg: 101, n: 2 });
   assert.deepEqual(s.periods.idle.cpuCorePct, { avg: 0.5, p95: 0.5 });
   assert.deepEqual(s.periods.inUse.cpuCorePct, { avg: 2, p95: 2 }, '20→90 秒超過 30 秒，那一段不算');
-  assert.deepEqual(s.gaps, { count: 1, longestSeconds: 70, firstInSession: '09:00:00', lastInSession: '09:01:30' });
+  assert.deepEqual(s.gaps, { count: 1, longestSeconds: 70, firstInSession: '09:00:00', lastInSession: '09:01:35' });
+  assert.equal(s.failed, 1);
+  assert.equal(s.samples, 6);
+  assert.deepEqual({ max: s.allDayTotalMb?.max, n: s.allDayTotalMb?.n }, { max: 160, n: 5 });
 });
 
-test('8-5 逐根比對：一樣的、缺的、多的、價格與量不同的分開算；量差 1000 倍、差一分鐘、13:25 以後的線索', () => {
+test('8-5 逐根比對：一樣的、缺的、多的、價格與量不同的分開算；訂到之前與斷線那幾段的缺不算進比例；量差 1000 倍、差一分鐘、13:25 以後的線索', () => {
   const m = (hh: number, mm: number) => Date.UTC(2026, 11, 2, hh - 8, mm) * 1000;
   const bar = (start: number, close: number, volume: number): Bar => ({ type: 'bar', v: 0, instrument: 'TWSE:0000', interval: '1m', start, open: close, high: close, low: close, close, volume, final: true } as Bar);
-  const history = [bar(m(9, 0), 100, 5000), bar(m(9, 1), 101, 2000), bar(m(9, 2), 102, 3000), bar(m(13, 29), 103, 9000), bar(m(9, 5), 105, 1000)];
+  const history = [bar(m(8, 59), 99, 100), bar(m(9, 0), 100, 5000), bar(m(9, 1), 101, 2000), bar(m(9, 2), 102, 3000), bar(m(13, 29), 103, 9000), bar(m(9, 5), 105, 1000)];
   const live = [bar(m(9, 0), 100, 5000), bar(m(9, 1), 101, 2), bar(m(9, 3), 102, 3000), bar(m(9, 5), 104, 1000), bar(m(9, 10), 110, 1000)];
   const totals = newBarTotals();
-  compareBars(live, history, totals);
+  compareBars(live, history, totals, [[m(9, 2) + 1_000_000, m(9, 2) + 5_000_000]]);
   assert.deepEqual({ ...totals, sameRatio: Math.round(totals.sameRatio * 100) }, {
-    same: 1, missing: 2, extra: 2, priceDiff: 1, volumeDiff: 1,
-    hints: { afterClose: 1, volumeThousand: 1, shiftedMinute: 0 }, sameRatio: 14,
+    same: 1, missing: 3, extra: 2, priceDiff: 1, volumeDiff: 1, beforeLive: 1, duringOutage: 1,
+    hints: { afterClose: 1, volumeThousand: 1, shiftedMinute: 0 }, sameRatio: 17,
   });
 });
 
@@ -155,4 +170,29 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
     'limit_bytes|type|integer|string', 'remaining_bytes|missing|integer|',
   ]);
   assert.deepEqual(otherPaths(doc), { count: 1, upload: 0, order: 1 });
+});
+
+test('recording-summary 一行一行加：和一次給全部的結果一樣', () => {
+  const r = Date.UTC(2026, 11, 2, 1, 0, 1) * 1000;
+  const lines = [0, 1, 2].map((i) => JSON.stringify({ r: r + i, e: 'tick_stk', d: JSON.stringify({ date: '2026/12/02', time: '09:00:00.5', volume: i * 1000 }) }));
+  const s = createRecordingSummarizer();
+  for (const line of lines) s.add(line);
+  assert.deepEqual(s.result(), summarizeRecording(lines));
+});
+
+test('8-8 這台電腦的取樣與命令列：真的跑（各作業系統的 CI 各跑自己的那一版）', { timeout: 120_000 }, async () => {
+  const measure = currentPlatform().measure;
+  const sampler = measure.sampler();
+  try {
+    const got = await sampler.sample(process.pid);
+    assert.ok(got, '取樣沒有回');
+    const me = got.list.find((p) => p.pid === process.pid);
+    assert.ok(me && me.privateBytes > 0 && me.cpuMs >= 0, JSON.stringify(got.list.slice(0, 3)));
+    const again = await sampler.sample(process.pid);
+    assert.ok(again, '第二次也要回（常駐的那一個）');
+  } finally {
+    sampler.close();
+  }
+  const lines = await measure.commandLines();
+  assert.ok(lines && lines.some((l) => l.includes('node')), '命令列讀得到自己');
 });

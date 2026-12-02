@@ -38,7 +38,7 @@ export const windows: SinopacPlatform = {
     const script = `@(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { @{ p = [int]$_.OwningProcess; a = [string]$_.LocalAddress } }) | ConvertTo-Json -Compress`;
     // 非同步執行：伺服器在等 shioaji 聽埠時會查好幾次，不能卡住主執行緒。
     const stdout = await new Promise<string | undefined>((resolve) => {
-      execFile(powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (error, out) => resolve(error ? undefined : out));
+      execFile(powershell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (error, out) => resolve(error ? undefined : out));
     });
     if (stdout === undefined) return undefined;
     const text = stdout.trim();

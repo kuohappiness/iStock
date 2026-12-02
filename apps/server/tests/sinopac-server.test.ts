@@ -45,7 +45,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
   await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
   const server = createSinopacServer({
-    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo,
+    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: { home: repo, temp: dir },
     source: {
       pin, platform, listenerPollMs: 20,
       spawn: (_file, _args, options) => { const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); childPid = c.pid; return c; },
@@ -74,7 +74,7 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.ok(fake.requests.some((r) => r.path === '/api/v1/auth/usage' && r.authorized));
   const checks = await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[];
   const byName = (prefix: string) => checks.find((c) => c.name.startsWith(prefix));
-  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾沒有 .env', '子程序的環境變數', '/api/v1/info 的模式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
+  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
     assert.equal(byName(name)?.ok, true, `${name}：${byName(name)?.detail}`);
   }
   // 印出來的不帶金鑰。
@@ -90,16 +90,20 @@ test('握手：存下 /openapi.json，和轉接器以為的格式一樣時沒有
   assert.ok(JSON.parse(readFileSync(join(dir, 'shioaji', 'openapi.json'), 'utf8')).paths);
 });
 
-test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到；回的雜湊裡沒有金鑰的片段', async (t) => {
+test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到；回的結果裡沒有金鑰的片段；check-secrets-tokens 只回位置', async (t) => {
   const { dir, commands, apiKey } = await setup(t);
-  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; hashes: string[]; salt: string; window: number };
+  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; window: number };
   assert.equal(clean.found, 0);
+  assert.equal(clean.unread, 0);
   assert.equal(clean.window, 10);
-  assert.ok(clean.hashes.length > 0);
+  assert.ok(clean.files > 0);
   mkdirSync(join(dir, 'logs'), { recursive: true });
   writeFileSync(join(dir, 'logs', 'leak.log'), `PYAPI/${apiKey.slice(0, 10)}/x\n`);
   const leaked = await commands['check-secrets']!({}) as { found: number };
   assert.equal(leaked.found, 1);
-  const text = JSON.stringify(clean);
+  const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${apiKey.slice(2, 14)}yy`, 'abcdefghijklmnop'] }) as { matches: number[] };
+  assert.deepEqual(got, { matches: [1] });
+  await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: 'not-a-list' }));
+  const text = JSON.stringify([clean, got]);
   for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
 });

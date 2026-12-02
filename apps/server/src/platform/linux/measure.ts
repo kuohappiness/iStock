@@ -41,6 +41,7 @@ function linuxSampler(): Sampler {
 export const linuxMeasure: MeasurePlatform = {
   sampler: linuxSampler,
   historyDirs: () => [join(homedir(), '.local', 'share', 'powershell', 'PSReadLine')],
+  appDataDirs: () => [join(homedir(), '.cache'), join(homedir(), '.config')],
   async commandLines() {
     try {
       const out: string[] = [];

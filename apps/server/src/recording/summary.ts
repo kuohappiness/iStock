@@ -10,6 +10,8 @@ import { localTextToMicros } from '@istock/sdk';
 
 /** 會回值的欄位：只有狀態與種類，沒有代號、價格與量。 */
 export const ENUM_FIELDS = new Set(['tick_type', 'simtrade', 'intraday_odd', 'suspend', 'exchange', 'security_type', 'quote_type', 'chg_type', 'change_type', 'type']);
+/** 一種事件最多回幾個欄位名稱。 */
+const MAX_FIELDS = 60;
 const VOLUME_FIELDS = new Set(['volume', 'total_volume', 'bid_volume', 'ask_volume', 'diff_bid_vol', 'diff_ask_vol']);
 /** 值長得像代號、價格的不回（ENUM 的欄位也要過這一關）。 */
 const SAFE_VALUE = /^(true|false|null|-?\d{1,2}|[A-Za-z_]{1,12})$/;
@@ -52,17 +54,18 @@ const bump = (map: Record<string, number>, key: string) => { map[key] = (map[key
 
 const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))]!;
 
-export function summarizeRecording(lines: Iterable<string>): RecordingSummary {
+/** 一行一行加進去（錄下來的檔很大：不整個讀進記憶體），最後 result()。 */
+export function createRecordingSummarizer(): { add(line: string): void; result(): RecordingSummary } {
   const out: RecordingSummary = { lines: 0, bad: 0, first: null, last: null, events: {} };
   const latencies = new Map<string, number[]>();
   const volumeCounts = new Map<string, Map<string, { thousands: number; zero: number; n: number }>>();
-  for (const line of lines) {
-    if (!line.trim()) continue;
+  const add = (line: string): void => {
+    if (!line.trim()) return;
     out.lines++;
     let rec: { r?: unknown; e?: unknown; d?: unknown };
     let data: unknown;
-    try { rec = JSON.parse(line) as typeof rec; data = JSON.parse(String(rec.d)); } catch { out.bad++; continue; }
-    if (typeof rec.r !== 'number' || typeof rec.e !== 'string' || typeof data !== 'object' || data === null || Array.isArray(data)) { out.bad++; continue; }
+    try { rec = JSON.parse(line) as typeof rec; data = JSON.parse(String(rec.d)); } catch { out.bad++; return; }
+    if (typeof rec.r !== 'number' || typeof rec.e !== 'string' || typeof data !== 'object' || data === null || Array.isArray(data)) { out.bad++; return; }
     const event = /^[\w.-]{1,40}$/.test(rec.e) ? rec.e : '（名稱看不懂）';
     out.first ??= rec.r;
     out.last = rec.r;
@@ -70,7 +73,9 @@ export function summarizeRecording(lines: Iterable<string>): RecordingSummary {
     summary.count++;
     const record = data as Record<string, unknown>;
     for (const [field, value] of Object.entries(record)) {
-      const name = /^[\w.-]{1,40}$/.test(field) ? field : '（名稱看不懂）';
+      let name = /^[\w.-]{1,40}$/.test(field) ? field : '（名稱看不懂）';
+      // 欄位名稱太多種（例如用代號當欄位名稱）時合併，名稱本身可能就是代號。
+      if (!(name in summary.fields) && Object.keys(summary.fields).length >= MAX_FIELDS) name = '（其他欄位）';
       bump((summary.fields[name] ??= {}), typeOf(value));
       if (ENUM_FIELDS.has(name)) {
         const text = String(value);
@@ -98,16 +103,25 @@ export function summarizeRecording(lines: Iterable<string>): RecordingSummary {
         list.push((rec.r - ts) / 1000);
       } catch { /* 格式不對：小數位數那一欄看得出來 */ }
     }
-  }
-  for (const [event, list] of latencies) {
-    const t = out.events[event]?.time;
-    if (!t || !list.length) continue;
-    list.sort((a, b) => a - b);
-    t.latencyMs = { median: quantile(list, 0.5), p95: quantile(list, 0.95), n: list.length };
-  }
-  for (const [event, byField] of volumeCounts) {
-    const s = out.events[event]!;
-    for (const [field, c] of byField) s.volume[field] = { thousands: c.n ? c.thousands / c.n : 0, zero: c.n ? c.zero / c.n : 0, n: c.n };
-  }
-  return out;
+  };
+  const result = (): RecordingSummary => {
+    for (const [event, list] of latencies) {
+      const t = out.events[event]?.time;
+      if (!t || !list.length) continue;
+      list.sort((a, b) => a - b);
+      t.latencyMs = { median: quantile(list, 0.5), p95: quantile(list, 0.95), n: list.length };
+    }
+    for (const [event, byField] of volumeCounts) {
+      const s = out.events[event]!;
+      for (const [field, c] of byField) s.volume[field] = { thousands: c.n ? c.thousands / c.n : 0, zero: c.n ? c.zero / c.n : 0, n: c.n };
+    }
+    return out;
+  };
+  return { add, result };
+}
+
+export function summarizeRecording(lines: Iterable<string>): RecordingSummary {
+  const s = createRecordingSummarizer();
+  for (const line of lines) s.add(line);
+  return s.result();
 }

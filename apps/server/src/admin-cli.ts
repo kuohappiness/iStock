@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hashedMatcher, WINDOW } from './admin/secret-scan.ts';
+import { WINDOW } from './admin/secret-scan.ts';
 import { scanUserSide } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
@@ -161,7 +161,7 @@ async function main(): Promise<number> {
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
     const result = await client.call(request.cmd, request.args);
-    if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform);
+    if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform, client);
     if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
     if (command === 'perf' && parsed.values.json) console.log(JSON.stringify(result));
     else print(command, result);
@@ -201,19 +201,25 @@ function unreadable(dataDir: string): Check[] {
   });
 }
 
-interface SecretsResult { found: number; files: number; unread: number; salt: string; window: number; hashes: string[] }
+interface SecretsResult { found: number; files: number; unread: number; window: number; serviceLog: boolean }
 
-/** 8-2：服務那邊的結果，加上這個帳號這邊用加鹽的雜湊掃的。只印個數。 */
-async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>): Promise<number> {
+/**
+ * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。只印個數。
+ * 讀不到的位置、一個檔都沒掃到、一個程序的命令列都沒讀到，都不算通過。
+ */
+async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>, client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
   if (server.window !== WINDOW) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
-  const user = await scanUserSide(REPO_ROOT, hashedMatcher(server.salt, new Set(server.hashes)), platform.measure);
-  console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}`);
+  const user = await scanUserSide(REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches, platform.measure);
+  console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
   console.log(`這個帳號這邊：掃了 ${user.files} 個檔、${user.processes} 個程序的命令列，找到 ${user.found} 處${user.unread ? `；${user.unread} 個位置讀不到` : ''}`);
   const found = server.found + user.found;
   const unread = server.unread + user.unread;
+  const empty = server.files === 0 || user.files === 0 || user.processes === 0;
   if (unread) console.log(`沒掃完：${unread} 個位置讀不到（不算通過）`);
-  console.log(found === 0 && unread === 0 ? '通過：0 處' : `沒通過：找到 ${found} 處`);
-  return found === 0 && unread === 0 ? 0 : 1;
+  if (empty) console.log('沒掃完：有一邊一個檔或一個程序都沒讀到（不算通過）');
+  const ok = found === 0 && unread === 0 && !empty;
+  console.log(ok ? '通過：0 處' : found ? `沒通過：找到 ${found} 處` : '沒通過：沒掃完');
+  return ok ? 0 : 1;
 }
 
 function print(command: string, result: unknown) {

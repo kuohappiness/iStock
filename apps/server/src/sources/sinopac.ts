@@ -9,14 +9,18 @@
 // - check-source（8-1、8-3）：程式的雜湊、聽埠的是自己啟動的那一個而且只在 127.0.0.1、沒帶認證的 HTTP 與 SSE 被拒、
 //   別的網站的 Origin 拿不到允許、工作資料夾沒有 .env、預設的 log 與暫存位置沒有新的檔、子程序的環境變數的名稱、模式、
 //   資料夾的權限（SID 比對）。
-// - check-secrets（8-2）：服務那邊讀得到的地方找金鑰的片段；回加鹽的雜湊給 istock-admin 掃使用者那邊。
+// - check-secrets（8-2）：服務那邊讀得到的地方找金鑰的片段（伺服器的資料夾、錄行情的資料夾、服務帳號的家目錄與暫存、
+//   服務管理員的 log）。check-secrets-tokens：istock-admin 送來使用者那邊的字段，這裡比對、只回哪幾段對得上
+//   （金鑰、片段與雜湊都不離開服務）。都是非同步、檔與檔之間讓出主執行緒；還是建議收盤後跑。
 // - openapi（握手）：存下 /openapi.json，回它和轉接器以為的格式差在哪裡。
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
-// - compare-bars（8-5）：即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對。
+// - compare-bars（8-5）：即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對。即時那一份先存一份到 measure/（重開之後還能比）；
+//   還沒訂到之前、來源斷線那幾段的分開算，相同的比例只算兩邊都該有的時段。
 // - resources（量測、8-8）：讀 resources.ts 取樣的檔算摘要。
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,11 +29,11 @@ import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, MarketData } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
-import { fragments, hashFragment, newSalt, plainMatcher, scanPaths, WINDOW } from '../admin/secret-scan.ts';
+import { countIn, fragments, plainMatcher, scanPaths, TOKEN_MAX, tokenMatches, WINDOW } from '../admin/secret-scan.ts';
 import type { Platform } from '../platform/index.ts';
 import { openRecording, recordingPath } from '../recording/recorder.ts';
 import type { Recording } from '../recording/recorder.ts';
-import { summarizeRecording } from '../recording/summary.ts';
+import { createRecordingSummarizer } from '../recording/summary.ts';
 import type { AdapterHost, CommandHost } from '../server.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import type { ResourceRow } from './resources.ts';
@@ -38,6 +42,8 @@ import type { ResourceRow } from './resources.ts';
 export const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const HISTORY_BYTES = 270 * 250;
 const MEASURE_DEVICE = 'measure.top';
+/** 給 shioaji 的環境變數（adapters/sinopac 的 buildEnv）；另外加平台的 baseEnv。 */
+const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS'];
 
 export interface SinopacServerOptions {
   dataDir: string;
@@ -45,8 +51,12 @@ export interface SinopacServerOptions {
   /** 正式模式（接行情）；false 是模擬模式（握手時看一下模擬模式有沒有行情）。 */
   production: boolean;
   port?: number;
-  /** 錄行情的檔名（.local/recordings/ 底下）；不給就不錄。 */
+  /** 錄行情的檔名（.local/recordings/ 底下，自動加上啟動的時間，重開不會撞名）；不給就不錄。 */
   record?: string | undefined;
+  /** 服務管理員（WinSW）接伺服器輸出的 log 資料夾：check-secrets 也掃它。 */
+  serviceLogDir?: string | undefined;
+  /** check-secrets 掃的家目錄與暫存資料夾（測試用；預設是服務帳號的 homedir() 與 tmpdir()）。 */
+  scanRoots?: { home: string; temp: string };
   /** 每 10 秒取樣資源（第 8 段的量測）。 */
   measure?: boolean;
   repoRoot?: string;
@@ -77,6 +87,10 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   const seen = { tick: new Set<string>(), bidask: new Set<string>() };
   let startedAt = 0;
   let monitor: { stop(): void } | undefined;
+  let recordingName: string | undefined;
+  /** 來源不是「連上了」的時段（系統時鐘，微秒）：8-5 分開算這幾段缺的 K 棒。 */
+  const outages: [number, number][] = [];
+  let downSince: number | undefined = 0;
 
   const prepare = () => {
     if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); options.platform.preparePrivateDir(dir); }
@@ -87,13 +101,35 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
     dir,
     createAdapter(emit, host) {
       prepare();
-      if (options.record) recording = openRecording(repoRoot, options.record, options.platform);
+      if (options.record) {
+        // 檔名加上啟動的時間（台北），同一天重開也不會撞名（撞名的話伺服器起不來）。開不了就不錄、照常啟動。
+        const stamp = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+        recordingName = `${options.record}-${stamp}.ndjson`;
+        try { recording = openRecording(repoRoot, recordingName, options.platform); } catch (error) {
+          host.log.warn('sinopac.recording-failed', { reason: error instanceof Error ? error.name : 'unknown' });
+          recordingName = undefined;
+        }
+      }
+      const track = (data: MarketData) => {
+        if (data.type === 'sourceStatus') {
+          if (data.state === 'connected' && downSince !== undefined) { outages.push([downSince, systemNow()]); downSince = undefined; }
+          else if (data.state !== 'connected' && downSince === undefined) downSince = systemNow();
+        }
+        emit(data);
+      };
       source = createSinopacSource({
-        emit, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
+        emit: track, systemNow, secret: host.secret, programDir: dir, privateDir: dir, production: options.production,
         today: () => taipeiDay(), log: host.log,
         ...(options.port === undefined ? {} : { port: options.port }),
         onRaw: (event) => {
-          recording?.write(JSON.stringify({ r: systemNow(), e: event.event, d: event.data }));
+          if (recording) {
+            // 寫不進去（磁碟滿、檔被鎖）就不錄了，不能擋住行情。
+            try { recording.write(JSON.stringify({ r: systemNow(), e: event.event, d: event.data })); } catch {
+              host.log.warn('sinopac.recording-write-failed');
+              try { recording.close(); } catch { /* 已經壞了 */ }
+              recording = undefined;
+            }
+          }
           const code = /"code"\s*:\s*"([^"]{1,20})"/.exec(event.data)?.[1];
           if (code && event.event === 'tick_stk') seen.tick.add(code);
           if (code && event.event === 'bidask_stk') seen.bidask.add(code);
@@ -123,8 +159,34 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         });
       }
       const need = (): SinopacSource => { if (!source) throw new AdminError('永豐的來源還沒建立'); return source; };
+      /** 保管處裡所有值的片段（只在伺服器裡）。 */
+      const matcher = () => {
+        const vault = host.vault();
+        if (![SINOPAC_SECRETS.apiKey, SINOPAC_SECRETS.secretKey].every((n) => vault.get(n))) throw new AdminError('保管處裡沒有永豐的金鑰：先用 set-secret 存');
+        return plainMatcher(fragments(vault.names().map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string' && v.length >= WINDOW)));
+      };
 
       const compareJob: { running: boolean; done: number; total: number; result?: unknown } = { running: false, done: 0, total: 0 };
+      const measureDir = join(options.dataDir, 'measure');
+      const liveFile = (day: string) => join(measureDir, `live-bars-${day}.json`);
+      /** 即時合成的那一份存一份（只在記憶體，重開就沒了）：收盤後自動存（--measure 時），compare-bars 也先存。 */
+      const saveLive = (day: string) => {
+        const all: Record<string, Bar[]> = {};
+        for (const id of host.core.bars.instruments()) all[id] = host.core.bars.liveBars(id);
+        if (!Object.values(all).some((b) => b.length)) return;
+        mkdirSync(measureDir, { recursive: true });
+        writeFileSync(liveFile(day), JSON.stringify({ outages: [...outages, ...(downSince === undefined ? [] : [[downSince, systemNow()]])], bars: all }));
+      };
+      if (options.measure) {
+        let savedFor: string | undefined;
+        const timer = setInterval(() => {
+          const day = host.core.tradingDay;
+          const minutes = (Math.floor(Date.now() / 60_000) + 8 * 60) % (24 * 60);
+          if (!day || savedFor === day || minutes < 13 * 60 + 40) return;
+          try { saveLive(day); savedFor = day; } catch { /* 下一分鐘再試 */ }
+        }, 60_000);
+        timer.unref?.();
+      }
 
       return {
         'check-source': async () => {
@@ -152,11 +214,13 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             checks.push({ name: '別的網站的 Origin 拿不到允許（CORS）', ok: origin !== undefined && (origin.status >= 400 || !origin.allowed), detail: origin ? `HTTP ${origin.status}，${origin.allowed ? '有' : '沒有'}允許的標頭` : '連不上' });
           }
           checks.push({ name: '工作資料夾沒有 .env', ok: !existsSync(join(s.dirs.work, '.env')), detail: '' });
-          const stray = newFiles([homedir(), tmpdir()], startedAt);
+          const stray = newFiles([homedir(), ...options.platform.measure.appDataDirs(), tmpdir()], startedAt);
           checks.push({ name: '預設的 log 與暫存位置沒有 shioaji 的新檔', ok: stray === 0, detail: `${stray} 個` });
+          // 給子程序的環境變數的名稱（不是讀實際的子程序：那一部分是 6-4 的單元測試）。集合相等：多一個也不過。
           const names = s.envNames();
-          const expected = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS'];
-          checks.push({ name: '子程序的環境變數就是列出來的那幾個', ok: expected.every((n) => names.includes(n)), detail: names.join(',') });
+          const expected = new Set([...ENV_NAMES, ...s.baseEnvNames()]);
+          const same = names.length === expected.size && names.every((n) => expected.has(n));
+          checks.push({ name: '給子程序的環境變數就是列出來的那幾個（實際的子程序看單元測試 6-4）', ok: same, detail: names.join(',') });
           checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}`, ok: s.adapter.mode === 'ok', detail: s.adapter.mode });
           // 8-3：權限用 SID 比對（platform.checkPrivate）。
           const recordings = join(repoRoot, '.local', 'recordings');
@@ -170,15 +234,29 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           return checks;
         },
 
-        'check-secrets': () => {
-          const vault = host.vault();
-          const secrets = vault.names().map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string' && v.length >= WINDOW);
-          if (![SINOPAC_SECRETS.apiKey, SINOPAC_SECRETS.secretKey].every((n) => vault.get(n))) throw new AdminError('保管處裡沒有永豐的金鑰：先用 set-secret 存');
-          const set = fragments(secrets);
+        'check-secrets': async () => {
+          const match = matcher();
           const vaultFile = join(options.dataDir, 'vault.json');
-          const result = scanPaths([options.dataDir, join(repoRoot, '.local', 'recordings'), tmpdir()], plainMatcher(set), (path) => path === vaultFile || path.startsWith(`${vaultFile}.`));
-          const salt = newSalt();
-          return { ...result, salt, window: WINDOW, hashes: [...set].map((f) => hashFragment(salt, f)) };
+          const recordings = join(repoRoot, '.local', 'recordings');
+          const home = options.scanRoots?.home ?? homedir();
+          const temp = options.scanRoots?.temp ?? tmpdir();
+          const optional = new Set([recordings, temp]);
+          const result = await scanPaths(
+            [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])],
+            (text) => countIn(text, match),
+            { skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`), optional: (path) => optional.has(path) },
+          );
+          return { ...result, window: WINDOW, serviceLog: options.serviceLogDir !== undefined };
+        },
+
+        // istock-admin 送來使用者那邊的字段（去掉重複的），回對得上的那幾個的位置。
+        'check-secrets-tokens': (args) => {
+          const tokens = args.tokens;
+          if (!Array.isArray(tokens) || tokens.length > 10_000 || !tokens.every((t) => typeof t === 'string' && t.length <= TOKEN_MAX)) throw new AdminError('字段的格式不對');
+          const match = matcher();
+          const matches: number[] = [];
+          (tokens as string[]).forEach((t, i) => { if (tokenMatches(t, match)) matches.push(i); });
+          return { matches };
         },
 
         openapi: async () => {
@@ -189,12 +267,15 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           return { differences: diffOpenApi(got.value), others: otherPaths(got.value) };
         },
 
-        'recording-summary': (args) => {
+        'recording-summary': async (args) => {
           if (typeof args.name !== 'string') throw new AdminError('要給錄下來的檔名');
           let path: string;
           try { path = recordingPath(repoRoot, args.name, options.platform); } catch (error) { throw new AdminError(error instanceof Error ? error.message : '檔名不對'); }
           if (!existsSync(path)) throw new AdminError('沒有這個檔');
-          return summarizeRecording(readFileSync(path, 'utf8').split('\n'));
+          // 一行一行讀（一整個盤中可能好幾百 MB，不整個讀進記憶體）。
+          const summarizer = createRecordingSummarizer();
+          for await (const line of createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity })) summarizer.add(line);
+          return summarizer.result();
         },
 
         usage: async () => {
@@ -236,16 +317,22 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             trade: { active: count('trade', 'active'), pending: count('trade', 'pending') },
             book: { active: count('book', 'active'), pending: count('book', 'pending') },
             receivedTick: seen.tick.size, receivedBidAsk: seen.bidask.size,
+            recording: recordingName ?? null,
           };
         },
 
-        'compare-bars': () => {
+        'compare-bars': (args) => {
           if (compareJob.running) return { running: true, done: compareJob.done, total: compareJob.total };
-          if (compareJob.result) { const r = compareJob.result; compareJob.result = undefined; return r; }
+          // 結果留著（再打一次還看得到）；要重跑給 again。
+          if (compareJob.result && args.again !== true) return compareJob.result;
           const s = need();
           const day = host.core.tradingDay;
           if (!day) throw new AdminError('還沒有交易日');
-          const ids = host.core.bars.instruments();
+          // 記憶體裡有就先存一份；沒有（重開過）就讀存下來的那一份。
+          try { saveLive(day); } catch { /* 存不了照樣比 */ }
+          let saved: { outages: [number, number][]; bars: Record<string, Bar[]> };
+          try { saved = JSON.parse(readFileSync(liveFile(day), 'utf8')) as typeof saved; } catch { throw new AdminError('沒有即時合成的 1 分 K（伺服器在盤中重開過、也沒存到）'); }
+          const ids = Object.keys(saved.bars).filter((id) => saved.bars[id]!.length > 0);
           compareJob.running = true;
           compareJob.done = 0;
           compareJob.total = ids.length;
@@ -257,7 +344,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
                 kind: 'history.bar', key: `measure.compare|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
                 isEmpty: (v) => v.length === 0, run: () => s.historyBars({ instrument: id, interval: '1m', start: day, end: day }),
               });
-              if (outcome.ok) compareBars(host.core.bars.liveBars(id), outcome.value, totals); else failed++;
+              if (outcome.ok) compareBars(saved.bars[id]!, outcome.value, totals, saved.outages); else failed++;
               compareJob.done++;
             }
             compareJob.result = { day, instruments: ids.length, failed, ...totals };
@@ -268,7 +355,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         resources: (args) => {
           const day = typeof args.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.day) ? args.day : taipeiDay();
-          const file = join(options.dataDir, 'measure', `resources-${day}.ndjson`);
+          const file = join(measureDir, `resources-${day}.ndjson`);
           if (!existsSync(file)) throw new AdminError('那一天沒有取樣（伺服器要加 --measure）');
           const rows: ResourceRow[] = [];
           for (const line of readFileSync(file, 'utf8').split('\n')) { if (line.trim()) { try { rows.push(JSON.parse(line) as ResourceRow); } catch { /* 寫到一半的那一行 */ } } }
@@ -336,19 +423,24 @@ export interface BarTotals {
   /** 兩邊都有但不一樣：價格不同、量不同 */
   priceDiff: number;
   volumeDiff: number;
+  /** 缺的裡面，在第一根即時 K 之前（還沒訂到）、來源斷線那幾段的：不算進 sameRatio */
+  beforeLive: number;
+  duringOutage: number;
   /** 不一樣的原因的線索：13:25 以後的、量差 1000 倍的、往前或往後一分鐘就對得上的 */
   hints: { afterClose: number; volumeThousand: number; shiftedMinute: number };
-  /** same ÷ 永豐與即時合成的聯集 */
+  /** same ÷（永豐與即時合成的聯集 − beforeLive − duringOutage） */
   sameRatio: number;
 }
 
-export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, sameRatio: 0 });
+export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, beforeLive: 0, duringOutage: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, sameRatio: 0 });
 
 const MINUTE = 60_000_000;
 const sameBar = (a: Bar, b: Bar) => a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume;
 
 /** 逐根比對一檔（8-5）：照 start 對齊，結果加進 totals。 */
-export function compareBars(live: readonly Bar[], history: readonly Bar[], totals: BarTotals): void {
+export function compareBars(live: readonly Bar[], history: readonly Bar[], totals: BarTotals, outages: readonly (readonly [number, number])[] = []): void {
+  const firstLive = live.length ? Math.min(...live.map((b) => b.start)) : Infinity;
+  const inOutage = (start: number) => outages.some(([a, b]) => start < b && start + MINUTE > a);
   const liveBy = new Map(live.map((b) => [b.start, b]));
   const histBy = new Map(history.map((b) => [b.start, b]));
   const late = (start: number) => { const d = new Date(start / 1000 + 8 * 3_600_000); return d.getUTCHours() * 60 + d.getUTCMinutes() >= 13 * 60 + 25; };
@@ -356,7 +448,9 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
     const l = liveBy.get(h.start);
     if (!l) {
       totals.missing++;
-      if (late(h.start)) totals.hints.afterClose++;
+      if (h.start < firstLive) totals.beforeLive++;
+      else if (inOutage(h.start)) totals.duringOutage++;
+      else if (late(h.start)) totals.hints.afterClose++;
       continue;
     }
     if (sameBar(l, h)) { totals.same++; continue; }
@@ -368,7 +462,7 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
     if (shifted && sameBar(shifted, h)) totals.hints.shiftedMinute++;
   }
   for (const l of live) if (!histBy.has(l.start)) { totals.extra++; if (late(l.start)) totals.hints.afterClose++; }
-  const union = totals.same + totals.missing + totals.extra + totals.priceDiff + totals.volumeDiff;
+  const union = totals.same + totals.missing + totals.extra + totals.priceDiff + totals.volumeDiff - totals.beforeLive - totals.duringOutage;
   totals.sameRatio = union ? totals.same / union : 0;
 }
 

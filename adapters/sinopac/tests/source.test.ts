@@ -58,7 +58,8 @@ async function until(fn: () => boolean, ms = 10_000) {
 test('8-1 canSend：聽埠的確認是自己啟動的那一個、只在 127.0.0.1 之後，帶金鑰的請求才送出去', async (t) => {
   const { source, readRequests } = await setup(t);
   source.start();
-  await until(() => source.listener.kind === 'ok');
+  // Windows 每查一次要開一個 PowerShell（第一次載入模組要好幾秒）：等久一點；沒等到時印出卡在哪裡。
+  await until(() => source.listener.kind === 'ok', 60_000).catch((error: unknown) => { throw new Error(`${(error as Error).message}：${JSON.stringify({ state: source.state, listener: source.listener })}`); });
   const usage = await source.usage();
   assert.ok(usage.ok, '確認之後送得出去');
   const authed = readRequests().filter((r) => r.auth).map((r) => r.path);

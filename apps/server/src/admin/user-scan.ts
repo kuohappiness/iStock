@@ -1,30 +1,50 @@
 // check-secrets 在使用者的帳號那邊掃的位置（docs/tasks/skeleton.md 8-2）：repo 的工作樹、PowerShell 的指令歷史檔、
-// 所有程序的命令列。比對用伺服器給的加鹽雜湊（secret-scan.ts 的 hashedMatcher），金鑰不在這個程序裡。
-// 印出來的只有個數（istock-admin），路徑與內容都不印。
-import { existsSync } from 'node:fs';
+// 所有程序的命令列。這個程序裡沒有金鑰：把文字裡像金鑰的字段（secret-scan.ts 的 tokensIn）收起來、去掉重複，
+// 分批經管理通道交給服務比對（ask），服務只回哪幾段對得上。印出來的只有個數（istock-admin），路徑與內容都不印。
 import { join } from 'node:path';
 import type { MeasurePlatform } from '../platform/index.ts';
-import { countIn, scanPaths } from './secret-scan.ts';
-import type { Matcher, ScanResult } from './secret-scan.ts';
+import { scanPaths, tokensIn } from './secret-scan.ts';
+import type { ScanResult } from './secret-scan.ts';
 
 /** 工作樹裡不掃的：.git（物件是壓縮過的，掃了也找不到）、套件、錄行情的資料夾（只有服務的帳號讀得到，由服務那邊掃）。 */
 const SKIP = new Set(['.git', 'node_modules']);
+/** 一批送幾個字的字段（管理通道一行最多 64 KB，JSON 還要跳脫）。 */
+const BATCH_CHARS = 40_000;
 
 export interface UserScanResult extends ScanResult {
   /** 讀了幾個程序的命令列。 */
   processes: number;
 }
 
-export async function scanUserSide(repoRoot: string, match: Matcher, platform: Pick<MeasurePlatform, 'historyDirs' | 'commandLines'>): Promise<UserScanResult> {
+/** 服務那邊比對：給一批字段，回對得上的那幾個的位置（從 0 算）。 */
+export type AskService = (tokens: string[]) => Promise<number[]>;
+
+export async function scanUserSide(repoRoot: string, ask: AskService, platform: Pick<MeasurePlatform, 'historyDirs' | 'commandLines'>): Promise<UserScanResult> {
+  const counts = new Map<string, number>();
+  const collect = (text: string) => { for (const t of tokensIn(text)) counts.set(t, (counts.get(t) ?? 0) + 1); return 0; };
   const recordings = join(repoRoot, '.local', 'recordings');
-  const files = scanPaths(
-    [repoRoot, ...platform.historyDirs().filter((d) => existsSync(d))],
-    match,
-    (path) => path === recordings || SKIP.has(path.split(/[\\/]/).at(-1) ?? ''),
-  );
+  const history = platform.historyDirs();
+  const files = await scanPaths([repoRoot, ...history], collect, {
+    skip: (path) => path === recordings || SKIP.has(path.split(/[\\/]/).at(-1) ?? ''),
+    optional: (path) => history.includes(path),
+  });
   const lines = await platform.commandLines();
-  if (lines === undefined) return { ...files, unread: files.unread + 1, processes: 0 };
-  let found = files.found;
-  for (const line of lines) found += countIn(line, match);
-  return { ...files, found, processes: lines.filter((l) => l.trim()).length };
+  const processes = lines?.filter((l) => l.trim()).length ?? 0;
+  for (const line of lines ?? []) collect(line);
+  let found = 0;
+  let batch: string[] = [];
+  let size = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    for (const i of await ask(batch)) found += counts.get(batch[i]!) ?? 0;
+    batch = [];
+    size = 0;
+  };
+  for (const token of counts.keys()) {
+    if (size + token.length > BATCH_CHARS) await flush();
+    batch.push(token);
+    size += token.length + 3;
+  }
+  await flush();
+  return { found, files: files.files, unread: files.unread + (lines === undefined ? 1 : 0), processes };
 }
