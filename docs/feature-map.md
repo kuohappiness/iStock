@@ -90,6 +90,7 @@
 | 自寫指標 | 未開始 | — | — | 一律在背景執行緒、不給網路與帳務（[優化計畫](plans/shioaji-pro-optimization.md) C2） |
 | 行情回放 | 未開始 | — | — | 用第 8 段開始錄的行情（[優化計畫](plans/shioaji-pro-optimization.md) C5） |
 | 畫線與買賣點標註 | 構想 | — | — | [backlog](backlog.md#待處理) |
+| 策略模組：自己的策略接上來，盤中提醒 | 構想 | — | — | 只提醒、不下單；通知走到價提醒的推播（[backlog](backlog.md#待處理)） |
 | 選股掃描 | 未開始 | — | — | |
 | 籌碼與盤後 | 未開始 | — | — | 融資券、借券、處置股先查 `shioaji` 的端點（[優化計畫](plans/shioaji-pro-optimization.md) C4） |
 | 交易紀錄 | 未開始 | — | — | 保存過去的交易紀錄與目前的庫存，盤中算損益；含一鍵遮住金額的隱私模式（[優化計畫](plans/shioaji-pro-optimization.md) C6） |
