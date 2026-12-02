@@ -16,6 +16,7 @@
 
 | 工作 | 觸發點 | 入口 |
 |---|---|---|
+| 參考 Shioaji Pro 的優化計畫 | 2026-12-07 每週額度重置後，照〈第一步〉逐點評估輸給 Shioaji Pro 或還沒證明贏的地方 | [入口](plans/shioaji-pro-optimization.md) |
 
 ## 已完成
 
