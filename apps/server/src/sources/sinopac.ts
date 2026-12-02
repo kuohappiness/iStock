@@ -43,7 +43,7 @@ export const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 const HISTORY_BYTES = 270 * 250;
 const MEASURE_DEVICE = 'measure.top';
 /** 給 shioaji 的環境變數（adapters/sinopac 的 buildEnv）；另外加平台的 baseEnv。 */
-const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS'];
+const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'RUST_LOG'];
 
 export interface SinopacServerOptions {
   dataDir: string;

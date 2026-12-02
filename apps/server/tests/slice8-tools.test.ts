@@ -169,7 +169,8 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   assert.deepEqual(diffs.filter((d) => d.where === 'GET /api/v1/auth/usage').map((d) => `${d.field}|${d.kind}|${d.expected ?? ''}|${d.actual ?? ''}`), [
     'limit_bytes|type|integer|string', 'remaining_bytes|missing|integer|',
   ]);
-  assert.deepEqual(otherPaths(doc), { count: 1, upload: 0, order: 1 });
+  assert.deepEqual(otherPaths(doc), { count: 1, upload: 0, order: 1, watched: [] });
+  assert.deepEqual(otherPaths({ paths: { ...doc.paths, '/api/v1/data/scanner': {}, '/api/v1/x': {} } }).watched, ['/api/v1/data/scanner']);
 });
 
 test('recording-summary 一行一行加：和一次給全部的結果一樣', () => {

@@ -138,9 +138,18 @@ export function diffOpenApi(doc: unknown): ApiDifference[] {
 }
 
 /** 文件裡有、允許清單沒有的路徑的個數（下單、上傳應用程式之類；只印個數與有沒有這幾類，不呼叫）。 */
-export function otherPaths(doc: unknown): { count: number; upload: number; order: number } {
-  if (!isObject(doc) || !isObject(doc.paths)) return { count: 0, upload: 0, order: 0 };
+/** 之後的模組可能用得到、握手時記下有沒有的路徑（只記錄，不加進允許清單；Shioaji Pro 的程式裡看到的）。 */
+export const WATCH_PATHS = [
+  '/api/v1/data/scanner', '/api/v1/data/index_components', '/api/v1/stream/subscribe/kbars', '/api/v1/data/credit_enquire',
+  '/api/v1/data/short_stock_sources', '/api/v1/data/regulatory_punish', '/api/v1/monitor/metrics', '/api/v1/monitor/subscriptions', '/api/v1/watchlist',
+] as const;
+
+export function otherPaths(doc: unknown): { count: number; upload: number; order: number; watched: string[] } {
+  if (!isObject(doc) || !isObject(doc.paths)) return { count: 0, upload: 0, order: 0, watched: [] };
   const allowed = new Set(ALLOWED.map(([, p]) => p));
   const others = Object.keys(doc.paths).filter((p) => !allowed.has(p));
-  return { count: others.length, upload: others.filter((p) => /app|upload/i.test(p)).length, order: others.filter((p) => /order/i.test(p)).length };
+  return {
+    count: others.length, upload: others.filter((p) => /app|upload/i.test(p)).length, order: others.filter((p) => /order/i.test(p)).length,
+    watched: WATCH_PATHS.filter((p) => others.includes(p)),
+  };
 }

@@ -43,6 +43,8 @@ export interface FakeShioaji {
   send(event: string, data: unknown): void;
   /** 斷掉所有 SSE 連線。 */
   dropStreams(): void;
+  /** 送一個只有註解的心跳（shioaji 約每 30 秒一次）。 */
+  heartbeat(): void;
   /** 像程式重啟：斷掉 SSE、忘掉訂閱。 */
   restart(): void;
   close(): Promise<void>;
@@ -214,6 +216,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     advance(now) { clock.set(now); sim.pump(); },
     send,
     dropStreams() { for (const res of streams) res.destroy(); streams.clear(); },
+    heartbeat() { for (const res of streams) res.write(': ping\n\n'); },
     restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); },
     async close() {
       for (const res of streams) res.destroy();
