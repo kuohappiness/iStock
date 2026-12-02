@@ -27,6 +27,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'actions.save'; actions: CorporateAction[] }
   | { type: 'actions.load'; instrument: InstrumentId }
   | { type: 'daily.last-closes'; before: TradingDay }
+  | { type: 'history.bars'; bars: Bar[] }
+  | { type: 'history.actions'; actions: CorporateAction[] }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

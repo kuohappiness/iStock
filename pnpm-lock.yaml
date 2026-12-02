@@ -195,6 +195,12 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  adapters/finlab:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   adapters/sim:
     dependencies:
       '@istock/sdk':
@@ -209,6 +215,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@istock/adapter-finlab':
+        specifier: workspace:*
+        version: link:../../adapters/finlab
       '@istock/adapter-sim':
         specifier: workspace:*
         version: link:../../adapters/sim

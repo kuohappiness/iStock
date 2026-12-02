@@ -8,11 +8,13 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FINLAB_SECRETS } from '@istock/adapter-finlab';
 import { sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
 import type { Core } from '../src/core/core.ts';
+import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createSinopacServer } from '../src/sources/sinopac.ts';
@@ -53,7 +55,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0 });
+  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: () => undefined });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();
@@ -64,7 +66,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   });
   adapter.start();
   await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
-  return { fake, dir, server, commands, apiKey, secretKey, emitted };
+  return { fake, dir, server, commands, apiKey, secretKey, emitted, vault };
 }
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
@@ -106,4 +108,15 @@ test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到
   await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: 'not-a-list' }));
   const text = JSON.stringify([clean, got]);
   for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
+});
+
+test('F-6 check-secrets 也找 FinLab 的憑證：保管處裡的每一樣都比對，留在 finlab/ 裡的一份找得到', async (t) => {
+  const { dir, commands, vault } = await setup(t);
+  const token = 'finlab-refresh-token-for-test-0123456789'; // leak-ok: 測試用的假值
+  await vault.set(FINLAB_SECRETS.refreshToken, token);
+  assert.equal((await commands['check-secrets']!({}) as { found: number }).found, 0);
+  mkdirSync(join(dir, 'finlab', 'home', '.finlab'), { recursive: true });
+  writeFileSync(join(dir, 'finlab', 'home', '.finlab', 'left-over.json'), JSON.stringify({ refresh_token: token }));
+  const found = await commands['check-secrets']!({}) as { found: number };
+  assert.equal(found.found, 1);
 });

@@ -1,4 +1,5 @@
 // Windows（第一階段：伺服器裝成 Windows 服務）。
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
@@ -58,6 +59,18 @@ export const windows: Platform = {
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? tailscaleCommand(), timeoutMs),
 
   createVault: (file) => createDpapiVault(file),
+  // rundll32 的 FileProtocolHandler 照預設的瀏覽器打開；網址當成一個參數給、不經過 cmd（網址裡的 & 不會被當成指令）。
+  openUrl(url) {
+    if (!/^https:\/\/[^\s"]+$/.test(url)) return false;
+    try {
+      const child = spawn(win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on('error', () => undefined);
+      child.unref();
+      return true;
+    } catch {
+      return false;
+    }
+  },
 
   keepAwake,
   measure: windowsMeasure,

@@ -85,6 +85,10 @@ export interface Storage {
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
   /** 每一檔在 before 之前最後一根日 K 的收盤。 */
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
+  /** 歷史資料的來源（FinLab）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
+  importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number }>;
+  /** 歷史資料的來源的事件：蓋掉伺服器從參考價看出來的（草案 2.10）；mismatched 是參考價不一樣的筆數。 */
+  importCorporateActions(actions: readonly CorporateAction[]): Promise<{ saved: number; mismatched: number }>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
   /**
    * 讀 K 線歷史、在背景執行緒直接編成草案 6.4 的二進位（送給裝置用）：主執行緒只收一個可轉移的 ArrayBuffer，不再轉換一次。
@@ -391,6 +395,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     saveCorporateActions: (actions) => request({ type: 'actions.save', actions: [...actions] }),
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
     lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
+    importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
+    importCorporateActions: (actions) => request({ type: 'history.actions', actions: [...actions] }),
     saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
     loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),
     readBars: async (query, readOptions) => {

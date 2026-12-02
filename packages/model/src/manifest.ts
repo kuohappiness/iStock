@@ -13,7 +13,7 @@ const ENTRY_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.(?:ts|js|mjs)$/;
 
 export const CAPABILITIES = [
   'realtime.trade', 'realtime.book', 'realtime.bar', 'snapshot.market', 'snapshot.list', 'history.bar', 'history.trade',
-  'instrument.list', 'account.read', 'order.place',
+  'instrument.list', 'history.corporateAction', 'account.read', 'order.place',
 ] as const;
 /** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
 export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;

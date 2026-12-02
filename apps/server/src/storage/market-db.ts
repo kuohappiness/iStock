@@ -266,12 +266,16 @@ export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay): I
 
 const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
 
-/** 存事件：同一檔同一天只留一筆，後到的蓋掉先到的（草案 2.10：歷史資料的來源給的那一筆蓋掉從參考價看出來的）。 */
+/**
+ * 存事件：同一檔同一天只留一筆，後到的蓋掉先到的，只有一個例外：伺服器從參考價看出來的（source 是 core）不蓋掉
+ * 歷史資料的來源給的那一筆（草案 2.10：來源給的那一筆蓋掉從參考價看出來的，反過來不行）。
+ */
 export function saveCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): number {
   const upsert = db.prepare(`INSERT INTO corporate_action (instrument, trading_day, prev_close, reference_price, kind, source, ts)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (instrument, trading_day) DO UPDATE SET prev_close = excluded.prev_close, reference_price = excluded.reference_price,
-      kind = excluded.kind, source = excluded.source, ts = excluded.ts`);
+      kind = excluded.kind, source = excluded.source, ts = excluded.ts
+    WHERE excluded.source <> 'core' OR corporate_action.source = 'core'`);
   inTransaction(db, () => {
     for (const a of actions) upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts);
   });
@@ -300,4 +304,46 @@ export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose
       ON b.instrument = m.instrument AND b.start = m.start
     WHERE b.interval = '1d'`).all(before) as { instrument: string; trading_day: string; close: number }[])
     .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));
+}
+
+// ---- 歷史資料的來源（FinLab：docs/tasks/finlab-adapter.md 3.5）----
+
+/** 寫一批日 K（同一根就蓋掉，水位跟著往前）；replaced 是蓋掉別的來源、開高低收量又不一樣的根數。 */
+export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { written: number; replaced: number } {
+  const existing = db.prepare('SELECT source, open, high, low, close, volume FROM bar WHERE instrument = ? AND interval = ? AND start = ?');
+  const upsert = db.prepare(`INSERT INTO bar (instrument, interval, start, trading_day, ts, open, high, low, close, volume, turnover, adjusted, source, incomplete)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
+    ON CONFLICT (instrument, interval, start) DO UPDATE SET trading_day = excluded.trading_day, ts = excluded.ts, open = excluded.open,
+      high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume, turnover = excluded.turnover,
+      adjusted = 0, source = excluded.source, incomplete = 0`);
+  const watermark = db.prepare(`INSERT INTO watermark (instrument, interval, last_start) VALUES (?, ?, ?)
+    ON CONFLICT (instrument, interval) DO UPDATE SET last_start = max(last_start, excluded.last_start)`);
+  let written = 0;
+  let replaced = 0;
+  inTransaction(db, () => {
+    for (const b of bars) {
+      if (b.interval !== '1d' || !b.final) continue;
+      const old = existing.get(b.instrument, b.interval, b.start) as Record<string, unknown> | undefined;
+      if (old && old.source !== b.source && (Number(old.open) !== b.open || Number(old.high) !== b.high || Number(old.low) !== b.low
+        || Number(old.close) !== b.close || Number(old.volume) !== b.volume)) replaced++;
+      upsert.run(b.instrument, b.interval, b.start, b.tradingDay, b.ts, b.open, b.high, b.low, b.close, b.volume, b.turnover ?? null, b.source);
+      watermark.run(b.instrument, b.interval, b.start);
+      written++;
+    }
+  });
+  return { written, replaced };
+}
+
+/** 寫歷史資料的來源給的事件；mismatched 是蓋掉伺服器從參考價看出來的（source 是 core）、參考價又不一樣的筆數。 */
+export function importCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): { saved: number; mismatched: number } {
+  const existing = db.prepare('SELECT source, reference_price FROM corporate_action WHERE instrument = ? AND trading_day = ?');
+  let mismatched = 0;
+  const checked: CorporateAction[] = [];
+  for (const a of actions) {
+    if (a.source === 'core') continue;
+    const old = existing.get(a.instrument, a.tradingDay) as Record<string, unknown> | undefined;
+    if (old && old.source === 'core' && Number(old.reference_price) !== a.referencePrice) mismatched++;
+    checked.push(a);
+  }
+  return { saved: saveCorporateActions(db, checked), mismatched };
 }

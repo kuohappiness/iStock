@@ -1,0 +1,47 @@
+// FinLab 的日 K 與事件寫進資料庫（docs/tasks/finlab-adapter.md 3.5、F-3、F-4）：
+// - 日 K 蓋掉伺服器自己從快照存的那一根；內容不一樣的才算 replaced；同一批再寫一次結果不變（冪等）。
+// - FinLab 的事件蓋掉伺服器從參考價看出來的（core），參考價不一樣的算 mismatched；反過來 core 不蓋掉 FinLab 的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { localToMicros } from '@istock/sdk';
+import type { Bar, CorporateAction } from '@istock/sdk';
+import { openTestStorage, tempDir } from './harness.ts';
+
+const ID = 'TWSE:000033';
+const day = (tradingDay: string, close: number, source: string, extra: Partial<Bar> = {}): Bar => ({
+  type: 'bar', v: 0, instrument: ID, source, interval: '1d', ts: localToMicros('TWSE', tradingDay, 13, 30), start: localToMicros('TWSE', tradingDay),
+  tradingDay, open: close, high: close + 100, low: close - 100, close, volume: 1000, final: true, ...extra,
+});
+const action = (tradingDay: string, prevClose: number, referencePrice: number, source: string): CorporateAction => ({
+  type: 'corporateAction', v: 0, instrument: ID, source, ts: 1, tradingDay, prevClose, referencePrice, kind: 'dividend',
+});
+const read = async (storage: Awaited<ReturnType<typeof openTestStorage>>) =>
+  (await storage.readBars({ instrument: ID, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars.map((b) => [b.tradingDay, b.close, b.source]);
+
+test('FinLab 的日 K 蓋掉伺服器自己存的那一根；內容一樣的不算 replaced，同一批再寫一次結果不變', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  storage.enqueueBars([{ table: 'bar', bar: day('2026-11-02', 100_000, 'core') }, { table: 'bar', bar: day('2026-11-03', 101_000, 'core') }]);
+  await storage.flush();
+  const batch = [day('2026-11-02', 100_000, 'finlab'), day('2026-11-03', 101_500, 'finlab'), day('2026-11-04', 102_000, 'finlab')];
+  assert.deepEqual(await storage.importDailyBars(batch), { written: 3, replaced: 1 });
+  const after = await read(storage);
+  assert.deepEqual(after, [['2026-11-02', 100_000, 'finlab'], ['2026-11-03', 101_500, 'finlab'], ['2026-11-04', 102_000, 'finlab']]);
+  // 同一批再寫一次：都是 FinLab 自己的，不算 replaced，內容不變。
+  assert.deepEqual(await storage.importDailyBars(batch), { written: 3, replaced: 0 });
+  assert.deepEqual(await read(storage), after);
+  // 不是日 K、還沒收完的不寫。
+  assert.deepEqual(await storage.importDailyBars([day('2026-11-05', 1, 'finlab', { final: false }), day('2026-11-05', 1, 'finlab', { interval: '1m' })]), { written: 0, replaced: 0 });
+});
+
+test('FinLab 的事件蓋掉伺服器看出來的（參考價不一樣的算 mismatched）；之後伺服器看出來的不蓋掉 FinLab 的', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  await storage.saveCorporateActions([action('2026-09-17', 100_000, 96_000, 'core'), action('2026-10-15', 100_000, 97_000, 'core')]);
+  const got = await storage.importCorporateActions([action('2026-09-17', 100_000, 96_000, 'finlab'), action('2026-10-15', 100_000, 96_500, 'finlab'), action('2026-11-20', 100_000, 98_000, 'finlab')]);
+  assert.deepEqual(got, { saved: 3, mismatched: 1 });
+  await storage.saveCorporateActions([action('2026-10-15', 100_000, 90_000, 'core')]);
+  const stored = await storage.loadCorporateActions(ID);
+  assert.deepEqual(stored.map((a) => [a.tradingDay, a.referencePrice, a.source]), [['2026-09-17', 96_000, 'finlab'], ['2026-10-15', 96_500, 'finlab'], ['2026-11-20', 98_000, 'finlab']]);
+  // 歷史資料的來源那邊送 core 的不收（只有伺服器自己能寫 core）。
+  assert.deepEqual(await storage.importCorporateActions([action('2026-12-01', 1, 1, 'core')]), { saved: 0, mismatched: 0 });
+  assert.equal((await storage.loadCorporateActions(ID)).length, 3);
+});

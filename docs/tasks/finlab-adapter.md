@@ -1,6 +1,6 @@
 # FinLab 轉接器：多年日 K 與除權息
 
-狀態：規劃中｜下一步：照〈分段〉做 F1～F4（雲端）｜等誰：AI
+狀態：待審｜下一步：F1～F4 的 PR 合併後，F5 在使用者的電腦上握手｜等誰：使用者（同意合併）
 
 來自：[backlog〈行情來源與資料服務〉](../backlog.md#行情來源與資料服務開工前要確認的事)（使用者 2026-12-01 選「FinLab 為主、公開資料備援」）、骨架第 8 段的討論串（使用者 2026-12-02 要求先做）
 
@@ -145,4 +145,21 @@ FinLab 的套件是 GPL-3.0。我們的 `istock_finlab.py` 會載入它，和核
 
 ## 結果
 
-（F1～F5 做完寫在這裡。）
+### F1～F4（雲端，2026-12-03）
+
+程式在 `adapters/finlab/`（鎖版本、子程序、轉換、排程）與 `apps/server/src/sources/finlab.ts`（接進伺服器、管理指令）；資料庫多了 `importDailyBars`、`importCorporateActions`，伺服器從參考價看出來的事件不再蓋掉 FinLab 的。
+
+必過的測試（`pnpm test`，雲端 Linux；Windows 由 CI 跑）：
+
+| 編號 | 測試 | 結果 |
+|---|---|---|
+| F-1 | `adapters/finlab/tests/runtime.test.ts`：uv 的 wheel 或程式的雜湊不對、wheel 裡沒有、下載失敗都不裝；記號檔、鎖檔變了重裝、哪一步失敗回哪一步；`history.test.ts`：裝不起來時狀態寫 `runtime-種類` | 過。鎖檔裡套件的雜湊對不上由 uv 的 `--require-hashes` 擋，雲端裝不了真的 Python（連不上 GitHub 的下載），F5 驗 |
+| F-2 | `helper.test.ts`（真的 `istock_finlab.py`、電腦上的 Python、假的 `finlab` 套件）、`convert.test.ts`、`history.test.ts`：有空值、整天休市、一檔中間沒成交；存的日 K 和寫死的答案一樣；不在小數位數上的不存、次數對 | 過 |
+| F-3 | `history.test.ts`（除權息、減資各兩筆）、`apps/server/tests/finlab-import.test.ts`（伺服器先看出來、參考價不同時留 FinLab 的、對不上加 1；之後伺服器看出來的不蓋掉） | 過 |
+| F-4 | `finlab-import.test.ts`（伺服器存的那天被蓋掉、內容不同才算）、`convert.test.ts` 與 `history.test.ts`（今天那一根不收） | 過 |
+| F-5 | `history.test.ts`：之後從上次最後一天往前 7 天起拿，事件只送那之後的；同一天跑兩次結果一樣 | 過 |
+| F-6 | `helper.test.ts`、`history.test.ts`：憑證到了套件那邊，啟動參數與環境變數沒有；套件故意印出憑證，訊息、log、狀態、存的設定都沒有；`sinopac-server.test.ts`：`check-secrets` 找得到留在 `finlab/` 的一份 | 過 |
+| F-7 | `helper.test.ts`、`history.test.ts`：當掉、卡住都有結局（逾時、伺服器結束時一起結束）；失敗後 1 小時再試 | 過 |
+| F-8 | 雲端量了主執行緒的單位成本：一檔十八年（4,500 天）的一行解析加轉換約 9 毫秒，一批 5 萬根送去寫約 10 毫秒，都在一個畫面內 | 待驗：F5 在基準機上補齊時量即時推播的延遲（[技術債](../backlog.md#技術債)） |
+
+和規格不同的地方：子程序用 `python -s`（不讀使用者的套件），不用 `-I`：`-I` 連測試要的 `PYTHONPATH` 也不讀；環境變數本來就是一個一個列出來給的。
