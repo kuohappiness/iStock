@@ -9,7 +9,7 @@
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
 //   --operator-sid（Windows，可以給好幾次）伺服器用服務帳號跑時，使用者自己的帳號：讀得到管理通道的通行碼、連得上（6b，installer/dev-service.ps1 會給）。
 //   盤中（交易日 08:30～13:45，照行情時鐘）向作業系統要求不睡眠（6b）。
-//   --instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
+//   --subscription-limit 模擬行情的訂閱上限（💡 預設 20；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +23,7 @@ import { createCalendar, holidayTables } from './core/calendar.ts';
 import { runServer } from './server.ts';
 
 export const DEFAULT_PORT = 8700;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -47,6 +47,7 @@ try {
       scenario: { type: 'string' },
       'web-root': { type: 'string' },
       'operator-sid': { type: 'string', multiple: true },
+      'subscription-limit': { type: 'string' },
     },
   }));
 } catch {
@@ -76,6 +77,8 @@ async function serve(): Promise<number> {
   const day = typeof values.day === 'string' ? values.day : undefined;
   const startAt = typeof values['start-at'] === 'string' ? values['start-at'] : undefined;
   const instruments = typeof values.instruments === 'string' ? Number(values.instruments) : DEFAULT_CONFIG.instruments;
+  const subscriptionLimit = typeof values['subscription-limit'] === 'string' ? Number(values['subscription-limit']) : DEFAULT_CONFIG.subscriptionLimit;
+  if (!Number.isSafeInteger(subscriptionLimit) || subscriptionLimit < 1 || subscriptionLimit > 1000) { console.error(USAGE); return 2; }
   const scenario = typeof values.scenario === 'string' ? values.scenario : DEFAULT_CONFIG.scenario;
   if (scenario !== 'normal' && scenario !== 'stress') { console.error(USAGE); return 2; }
   let disconnect: { at: string; seconds: number } | undefined;
@@ -108,10 +111,10 @@ async function serve(): Promise<number> {
     dataDir: dataDir.dir,
     platform,
     clock,
-    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
+    createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }),
     venue: 'SIM',
     calendar: createCalendar(holidayTables()),
-    quota: DEFAULT_CONFIG.subscriptionLimit,
+    quota: subscriptionLimit,
     port,
     vault,
     signals: process,
