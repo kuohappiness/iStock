@@ -35,7 +35,7 @@ test('資料夾在這個 repo 的工作樹裡（.local/ 以外）：拒絕啟動
 });
 
 test('參數不對時印用法', () => {
-  for (const args of [['--clock', 'live'], ['--port', '70000'], ['--port', 'abc'], ['--vault', 'disk'], ['--unknown'], ['--operator-sid', 'Users'], ['--operator-sid', 'S-1-5-32-545']]) {
+  for (const args of [['--clock', 'live'], ['--port', '70000'], ['--port', 'abc'], ['--vault', 'disk'], ['--unknown'], ['--operator-sid', 'Users'], ['--operator-sid', 'S-1-5-32-545'], ['--source', 'other'], ['--source', 'sinopac', '--clock', 'fast'], ['--source', 'sinopac', '--vault', 'memory'], ['--record', 'day1'], ['--measure']]) {
     const result = spawnSync(process.execPath, [MAIN, ...args], { encoding: 'utf8', timeout: 30_000 });
     assert.equal(result.status, 2, args.join(' '));
     assert.match(result.stderr, /用法/);

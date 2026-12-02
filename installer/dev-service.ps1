@@ -13,6 +13,7 @@
 #    %ProgramData%\iStock 與底下的 tools、service（放 WinSW 與服務的設定）只有 SYSTEM、Administrators 寫得進去
 #    （ProgramData 預設讓一般帳號建檔，別人放進去的 DLL 會被服務載入）；已經存在、擁有者不是這兩個的資料夾就停下。
 # 4. 伺服器帶 --operator-sid：執行這支腳本的帳號讀得到管理通道的通行碼，可以用 istock-admin 管它。
+# 5. 接永豐（-ServerArgs 有 --source sinopac）時加 --service-log-dir；有 --record 時建好 repo 的錄行情資料夾、只給服務帳號。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -134,6 +135,8 @@ foreach ($a in $ServerArgs) {
   if ($a -notmatch '^[A-Za-z0-9:._/-]+$') { throw "伺服器的參數只收英數字與 :._/-：$a" }
   $arguments += $a
 }
+# 接永豐（第 8 段）時，check-secrets 也掃服務的 log 資料夾（WinSW 把伺服器的輸出寫在那裡）。
+if ($ServerArgs -contains 'sinopac') { $arguments += @('--service-log-dir', "`"$(Join-Path $ServiceDir 'logs')`"") }
 $failure = if ($NoRestart) { 'none' } else { 'restart' }
 $startMode = if ($AutoStart) { 'Automatic' } else { 'Manual' }
 $xml = @"
@@ -159,6 +162,9 @@ Invoke-Checked $Sc @('config', $Name, 'obj=', $Account)
 
 Set-Private $DataDir $Account
 Set-Private (Join-Path $ServiceDir 'logs') $Account
+# 錄行情的資料夾（第 8 段的 --record）：服務帳號在 repo 裡只能讀，先建好、只給服務帳號。
+# 之前用自己的帳號錄過、資料夾已經在的話會停下（擁有者不對）：裡面的檔搬走、資料夾刪掉再跑。
+if ($ServerArgs -contains '--record') { Set-Private (Join-Path (Join-Path $Repo '.local') 'recordings') $Account }
 foreach ($path in @($Repo, $NodeDir)) { Invoke-Checked $Icacls @($path, '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q') }
 
 Write-Host "已註冊服務 $Name（帳號 $Account，埠 $Port）。"
