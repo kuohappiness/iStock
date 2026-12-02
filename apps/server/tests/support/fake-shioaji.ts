@@ -30,7 +30,7 @@ export interface FakeShioaji {
   /** 現在訂著的（代號|tick 或 bidask）。 */
   subscribed: Set<string>;
   /** 下一次這個路徑回這個狀態碼（與代碼）。 */
-  failNext(path: string, status: number, code?: string): void;
+  failNext(path: string, status: number, code?: string | number): void;
   /** 下一次這個路徑回空的結果。 */
   emptyNext(path: string): void;
   /** 模擬模式（/api/v1/info 的 simulation）。 */
@@ -63,7 +63,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const clock = createClock({ kind: 'manual', day: options.day }) as ManualClock;
   clock.set(options.start);
   const streams = new Set<ServerResponse>();
-  const fails = new Map<string, { status: number; code?: string | undefined }>();
+  const fails = new Map<string, { status: number; code?: string | number | undefined }>();
   const empties = new Set<string>();
   const subscribed = new Set<string>();
   const requests: FakeShioaji['requests'] = [];

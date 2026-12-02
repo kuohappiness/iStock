@@ -350,4 +350,12 @@ test('真的格式（第 8 段握手）：清單只有代號、名稱與參考�
   fake.failNext('/api/v1/data/contracts/{code}/info', 429);
   const limited = await adapter.instruments();
   assert.equal(!limited.ok && limited.error.code, 'disconnected', '不回「超過限制」（會停掉當天的查詢）');
+  // 錯誤說明寫出是哪一步、HTTP 狀態碼與 1.8.0 的數字代碼（status 印得出原因，不帶回應的訊息）。
+  fake.failNext('/api/v1/data/contracts', 500, 1234);
+  const broken = await adapter.instruments();
+  assert.deepEqual(!broken.ok && broken.error, { code: 'disconnected', message: 'contract list: HTTP 500 code 1234' });
+  fake.failNext('/api/v1/data/contracts/{code}/info', 503);
+  const infoBroken = await adapter.instruments();
+  assert.equal(!infoBroken.ok && infoBroken.error.message, 'contract info: HTTP 503 code ERROR');
+  assert.ok(!JSON.stringify([broken, infoBroken]).includes('test'), '回應的訊息不帶出來');
 });
