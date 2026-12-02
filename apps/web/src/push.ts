@@ -62,6 +62,9 @@ export async function resubscribeIfKeyChanged(): Promise<'unchanged' | 'resubscr
 }
 
 export async function sendTestPush(): Promise<string> {
+  // 這台還沒訂閱時伺服器沒有對象可送，測試通知會靜靜丟掉：先提醒開啟（第 7 段 iPhone 實機）。
+  const reg = supported() ? await registration() : undefined;
+  if (!(await reg?.pushManager.getSubscription())) return '這台還沒開啟通知：先按「開啟通知」並允許，再送測試通知。';
   const result = await api.pushTest().catch(() => undefined);
   if (!result) return '連不上伺服器。';
   return result.ok ? '10 秒後會收到一則測試通知（App 在背景時才看得到）。' : '已經排了一則還沒送，或伺服器沒有開啟推播。';
