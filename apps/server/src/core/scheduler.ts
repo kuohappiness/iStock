@@ -85,7 +85,7 @@ export interface QueryRequest<T> {
 
 export type QueryOutcome<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: 'halted' | 'budget' | 'backfillUsed' | 'failed'; code?: string | undefined };
+  | { ok: false; reason: 'halted' | 'budget' | 'backfillUsed' | 'failed'; code?: string | undefined; message?: string | undefined };
 
 export interface SchedulerStatus {
   halted?: HaltState | undefined;
@@ -247,7 +247,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     void readUsage();
     if (!result.ok) {
       if (result.error.code === 'rateLimited') await halt('rateLimited');
-      return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code };
+      // message 是轉接器的錯誤說明（例如 HTTP 的狀態碼），不帶請求與回應的內容：status 印出來好查原因（第 8 段握手）。
+      return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code, message: result.error.message.slice(0, 80) };
     }
     if (request.expectData && request.isEmpty(result.value)) {
       await halt('empty');

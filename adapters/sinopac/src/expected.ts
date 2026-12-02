@@ -66,11 +66,11 @@ function resolve(doc: Json, schema: unknown, depth = 0): Json | undefined {
     return resolve(doc, node, depth + 1);
   }
   if (Array.isArray(schema.allOf)) {
+    const parts = schema.allOf.map((part) => resolve(doc, part, depth + 1)).filter((r): r is Json => r !== undefined);
+    // 沒有一部分有欄位：是「型別 + 說明」的寫法（例如 allOf[{$ref 到 enum 字串}, {description}]），合成一個，不當成物件。
+    if (!parts.some((r) => isObject(r.properties))) return Object.assign({}, ...parts) as Json;
     const merged: Json = { type: 'object', properties: {} };
-    for (const part of schema.allOf) {
-      const r = resolve(doc, part, depth + 1);
-      if (r && isObject(r.properties)) Object.assign(merged.properties as Json, r.properties);
-    }
+    for (const r of parts) if (isObject(r.properties)) Object.assign(merged.properties as Json, r.properties);
     return merged;
   }
   for (const key of ['anyOf', 'oneOf'] as const) {

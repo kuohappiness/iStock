@@ -294,7 +294,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       connections: http?.sessions().length ?? 0,
       tradingDay: s.tradingDay ?? null,
       market: s.market,
-      instruments: s.instruments ? `${s.instruments} 檔` : `還沒有${s.instrumentsFailure ? `（上次查不到：${s.instrumentsFailure.reason}${s.instrumentsFailure.code ? `／${s.instrumentsFailure.code}` : ''}，會自己再查）` : ''}`,
+      instruments: s.instruments ? `${s.instruments} 檔` : `還沒有${s.instrumentsFailure ? `（上次查不到：${s.instrumentsFailure.reason}${s.instrumentsFailure.code ? `／${s.instrumentsFailure.code}` : ''}${s.instrumentsFailure.message ? `／${s.instrumentsFailure.message}` : ''}，會自己再查）` : ''}`,
       queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
       vault: vault!.kind,
       secrets: vault!.names().length,

@@ -23,7 +23,7 @@
 import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSinopacSource, diffOpenApi, otherPaths, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
@@ -40,6 +40,21 @@ import { startResourceMonitor, summarizeResources } from './resources.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
+/**
+ * check-secrets 不掃的：
+ * - FinLab 從網路裝下來的套件（uv 的快取、Python 的 site-packages）：第一次握手時保管處裡 FinLab 的一個值在套件自己的程式碼裡對得上，
+ *   那是套件裡本來就公開的值，不是外洩；這兩處只放下載的套件，伺服器不寫東西進去。
+ * - 服務帳號家目錄的登錄檔（NTUSER.DAT、UsrClass.dat 與它們的 .LOG1、.LOG2）：作業系統載入時鎖住，讀不到，不是漏掃。
+ */
+export function skipInScan(path: string, finlabDir: string): boolean {
+  const rel = relative(finlabDir, path);
+  if (!rel.startsWith('..') && !isAbsolute(rel)) {
+    const parts = rel.split(/[\\/]/);
+    if (parts[0] === 'uv-cache' || parts.includes('site-packages')) return true;
+  }
+  return /^(ntuser|usrclass)\.dat/i.test(basename(path));
+}
+
 export const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const HISTORY_BYTES = 270 * 250;
 const MEASURE_DEVICE = 'measure.top';
@@ -253,10 +268,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const home = options.scanRoots?.home ?? homedir();
           const temp = options.scanRoots?.temp ?? tmpdir();
           const optional = new Set([recordings, temp]);
+          const finlab = join(options.dataDir, 'finlab');
           const result = await scanPaths(
             [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])],
             (text) => countIn(text, match),
-            { skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`), optional: (path) => optional.has(path) },
+            { skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
           );
           // 位置用名稱代替完整路徑（服務帳號的家目錄等不印出來）；相對路徑與處數讓人知道是哪個檔，不含內容。
           const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
@@ -297,7 +313,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         usage: async () => {
           const got = await need().usage();
-          if (!got.ok) throw new AdminError(`查不到用量（${got.error.code}）`);
+          if (!got.ok) throw new AdminError(`查不到用量（${got.error.code}／${got.error.message.slice(0, 80)}）`);
           return got.value;
         },
 

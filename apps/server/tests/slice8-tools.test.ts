@@ -177,13 +177,14 @@ test('握手：好幾種裡選一種（oneOf）時，選欄位最像的那一個
   const tw = { allOf: [schema({ datetime: { type: 'string' }, code: { type: 'string' } }), schema({ region: { type: 'string' } })] };
   const us = schema({ symbol: { type: 'string' }, region: { type: 'string' } });
   const combo = schema({ legs: { type: 'array', items: schema({ code: { type: 'string' } }) } });
-  const ref = schema({ code: { type: 'string' }, exchange: { type: 'string' }, security_type: { type: 'string' } });
-  const doc = { paths: { '/api/v1/data/snapshots': { post: {
+  // 真的文件裡 exchange、security_type 是 allOf[{$ref 到 enum 字串}, {只有說明}]：要當成字串，不是物件。
+  const ref = schema({ code: { type: 'string' }, exchange: { allOf: [{ $ref: '#/components/schemas/Exchange' }, { description: 'TSE, OTC' }] }, security_type: { allOf: [{ type: 'string', enum: ['STK'] }, { description: 'type' }] } });
+  const doc = { components: { schemas: { Exchange: { type: 'string', enum: ['TSE', 'OTC'] } } }, paths: { '/api/v1/data/snapshots': { post: {
     requestBody: { content: { 'application/json': { schema: schema({ contracts: { type: 'array', items: { oneOf: [combo, ref] } } }) } } },
     responses: { '200': { content: { 'application/json': { schema: { type: 'array', items: { oneOf: [tw, us] } } } } } },
   } } } };
   const diffs = diffOpenApi(doc).filter((d) => d.where === 'POST /api/v1/data/snapshots');
-  assert.deepEqual(diffs.filter((d) => d.part === 'request'), [], '一般商品那一種對得上');
+  assert.deepEqual(diffs.filter((d) => d.part === 'request'), [], '一般商品那一種對得上（allOf 的字串 enum 也對得上）');
   assert.ok(diffs.some((d) => d.part === 'response' && d.field === '[].open' && d.kind === 'missing'), '選了台股那一種，少的照樣列出來');
   assert.ok(!diffs.some((d) => d.field === '[].symbol'), '沒有選美股那一種');
 });
