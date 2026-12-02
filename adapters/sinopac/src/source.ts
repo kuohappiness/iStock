@@ -90,6 +90,8 @@ export interface SinopacSource extends Adapter {
   listeners(): Promise<Listener[] | undefined>;
   /** 程序與 SSE 都停掉，等程序結束。 */
   close(): Promise<void>;
+  /** 使用者要求：今天的重啟次數歸零、沒在跑就馬上啟動（例如金鑰生效了）；沒有金鑰時再讀一次保管處。 */
+  restartProcess(): void;
 }
 
 export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
@@ -216,6 +218,11 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       generation++;
       adapter.stop();
       void proc?.stop();
+    },
+    restartProcess() {
+      if (!running) return;
+      if (proc) { proc.restart(); return; }
+      if (state.kind === 'noKey' || state.kind === 'binary') void start().catch(failed);
     },
     async close() {
       running = false;

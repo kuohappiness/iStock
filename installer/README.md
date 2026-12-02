@@ -132,8 +132,10 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
    `powershell -ExecutionPolicy Bypass -Command "& .\installer\dev-service.ps1 -Name istock -ServerArgs @('--source','sinopac','--record','day1','--measure')"`。
    Windows 會跳出確認的視窗。`--record` 把原始推播錄進 repo 的 `.local\recordings\`（只有服務帳號讀得到）；之前用自己的帳號錄過、那個資料夾已經在的話，腳本會停下，把裡面的檔搬走、資料夾刪掉再跑。
    **做完會看到**：「已註冊服務 istock」與一行「管它：pnpm istock-admin status --data-dir "…"」。之後每個 `istock-admin` 指令都加這個 `--data-dir`（下面寫成 `<資料夾>`）。
-5. 啟動：同一個系統管理員的視窗跑 `Start-Service istock`。伺服器第一次啟動時下載固定版本的 `shioaji`、核對雜湊。**做完會看到**：`pnpm istock-admin status --data-dir <資料夾>` 印出伺服器的狀態；還沒有金鑰，來源是等待的狀態。
-6. 輸入金鑰（**使用者自己做**，AI 不經手、不看）：在自己的視窗跑 `pnpm istock-admin set-secret sinopac.api-key --data-dir <資料夾>`，貼上 API Key（畫面不顯示）；再跑一次 `set-secret sinopac.secret-key`，貼上 Secret Key。不要手動跑 `shioaji`、不要貼它的輸出（它的錯誤訊息會印出金鑰的前 10 個字）。**做完會看到**：兩次都是「存好了」；`pnpm istock-admin secrets --data-dir <資料夾>` 列出這兩個名稱（不印值）；約 10 秒內伺服器拿到金鑰、啟動 `shioaji`。
+5. 啟動：同一個系統管理員的視窗跑 `Start-Service istock`。伺服器第一次啟動時下載固定版本的 `shioaji`、核對雜湊。**做完會看到**：`pnpm istock-admin status --data-dir <資料夾>` 印出伺服器的狀態（「行情：有真的來源」，還沒有金鑰所以「能不能服務：不行」）；`pnpm istock-admin source --data-dir <資料夾>` 的 `state.kind` 是 `noKey`（等金鑰）。
+6. 輸入金鑰（**使用者自己做**，AI 不經手、不看）：在自己的視窗跑 `pnpm istock-admin set-secret sinopac.api-key --data-dir <資料夾>`，貼上 API Key（畫面不顯示）；再跑一次 `set-secret sinopac.secret-key`，貼上 Secret Key。不要手動跑 `shioaji`、不要貼它的輸出（它的錯誤訊息會印出金鑰的前 10 個字）。**做完會看到**：兩次都是「存好了」；`pnpm istock-admin secrets --data-dir <資料夾>` 列出這兩個名稱（不印值）；約 10 秒內伺服器拿到金鑰、啟動 `shioaji`，`source` 的 `state.process.kind` 是 `running`、`listener` 是 `ok`。
+    - 金鑰在申請後的下一個交易日才生效（第三方教學的說法），生效前登入會被拒。`source` 寫 `restarting` 或 `failed`（`tooManyRestarts`）時，看 `lastExit`：`kinds` 是結束原因的種類（`login` 登入、`network` 網路、`port` 埠被占用、`permission` 權限、`crash` 當掉），`codes` 是錯誤代碼，都不含原文與金鑰。shioaji 一天最多自己重啟 5 次，次數存在檔裡，重開服務也照算。
+    - 金鑰生效之後再試：`pnpm istock-admin source-restart --data-dir <資料夾>`（今天的次數歸零、馬上啟動）。**做完會看到**：印出 `"requested": true`，約 10 秒後 `source` 是 `running`。
 7. 握手（不必盤中，約 15 分鐘）：依序跑 `openapi`、`check-source`、`check-secrets`（都加 `--data-dir <資料夾>`）。**做完會看到**：`openapi` 印出的 `differences` 是空的 `[]`（不是空的就先停在這裡，回報給 AI）；`check-source` 每一項都是「通過」；`check-secrets` 最後一行是「通過：0 處」。
 8. 讓 iPhone、iPad 連到這個伺服器：照第 10 步的 4～7 點（接上 443 的轉送、`set-host`、配對、`doctor`），每個指令都加 `--data-dir <資料夾>`。服務的資料夾是新的，裝置要重新配對。
 9. 交易日要做的量測照 [skeleton.md 第 8 段](../docs/tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)，AI 會一步一步給指令。
