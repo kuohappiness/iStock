@@ -52,7 +52,7 @@ const origin = `http://127.0.0.1:${port}`;
 const env = {
   SJ_API_KEY: sentinel.key, SJ_SEC_KEY: sentinel.secret,
   SJ_HTTP_ADDR: `127.0.0.1:${port}`, SJ_HTTP_AUTH: 'true', SJ_HTTP_CORS: 'false', SJ_PRODUCTION: 'false',
-  SJ_LOG_DIR: dirs.logs, SJ_HOME_PATH: dirs.home, SJ_AGENT_HARNESS: 'false',
+  SJ_LOG_DIR: dirs.logs, SJ_HOME_PATH: dirs.home, SJ_AGENT_HARNESS: 'off',
   SystemRoot: process.env.SystemRoot ?? 'C:\\Windows', TEMP: dirs.temp, TMP: dirs.temp,
 };
 const stdout = [];
