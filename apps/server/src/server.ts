@@ -71,11 +71,28 @@ export interface SignalSource {
   once(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
 }
 
+/** 建轉接器時伺服器給的（第 8 段：真的來源的金鑰從保管處拿；保管處在核心啟動之前載入）。 */
+export interface AdapterHost {
+  secret(name: string): string | undefined;
+  log: Logger;
+}
+
+/** 另外加的管理指令（第 8 段：永豐的來源的檢查與量測）拿得到的。 */
+export interface CommandHost {
+  core: Core;
+  vault(): Vault;
+  log: Logger;
+  /** 連著的裝置有幾個。 */
+  connections(): number;
+}
+
 export interface ServerOptions {
   dataDir: string;
   platform: Platform;
   clock: MarketClock;
-  createAdapter(emit: (data: MarketData) => void): Adapter;
+  createAdapter(emit: (data: MarketData) => void, host: AdapterHost): Adapter;
+  /** 另外加的管理指令（名稱不能和內建的重複）。 */
+  commands?(host: CommandHost): Record<string, AdminCommand>;
   venue: Venue;
   calendar: TradingCalendar;
   quota: number;
@@ -182,7 +199,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   if (requested !== undefined) return earlyStop();
 
   const core = createCore({
-    createAdapter: options.createAdapter, clock: options.clock, venue: options.venue, calendar: options.calendar,
+    createAdapter: (emit) => options.createAdapter(emit, { secret: (name) => vault?.get(name), log }), clock: options.clock, venue: options.venue, calendar: options.calendar,
     storage, quota: options.quota, log, systemNow, timers, autoTick: options.autoTick ?? true,
     ...options.core,
   });
@@ -380,6 +397,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { dropped: n };
     }),
   };
+  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0 }) ?? {})) {
+    if (name in commands) throw new Error(`管理指令的名稱重複：${name}`);
+    commands[name] = fn;
+  }
 
   /** mark-closed、unmark-closed 的參數。 */
   function closedDayArgs(args: Record<string, unknown>): { venue: Venue; day: string } {

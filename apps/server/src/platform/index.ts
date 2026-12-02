@@ -4,7 +4,7 @@ import { linux } from './linux/index.ts';
 import { windows } from './windows/index.ts';
 import type { Platform } from './types.ts';
 
-export type { Platform } from './types.ts';
+export type { MeasurePlatform, Platform, ProcessSample, Sampler } from './types.ts';
 export { linux, windows };
 
 export const currentPlatform = (): Platform => (process.platform === 'win32' ? windows : linux);
