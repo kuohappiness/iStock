@@ -307,8 +307,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       await client.post<unknown>('/api/v1/stream/unsubscribe', subscribeBody(k, kind));
     },
 
-    instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
-      return load();
+    async instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
+      const result = await load();
+      // 空的清單是 shioaji 還在登入、還沒下載好商品資料：回「還沒連上」讓核心等一下再查；回空的會讓排程器整天停掉查詢。
+      if (result.ok && result.value.instruments.length === 0) return fail('disconnected', 'empty contract list');
+      return result;
     },
 
     async snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>> {

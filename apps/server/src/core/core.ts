@@ -50,6 +50,9 @@ const DAILY_TRIES = 3;
 const SNAPSHOT_FLUSH_MICROS = 250_000;
 /** 關機時等每一件事最多幾毫秒（真實時間）：等不到就往下做，排著的 K 棒照樣寫完、儲存照樣關。 */
 const STOP_WAIT_MS = 5_000;
+/** 商品清單查不到時，多久再查（毫秒；每次加倍，最多 5 分鐘）。 */
+const INSTRUMENTS_RETRY_MS = 30_000;
+const INSTRUMENTS_RETRY_MAX_MS = 300_000;
 
 /** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
 async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
@@ -73,6 +76,10 @@ export interface CoreStatus {
   lateBars: number;
   storage: StorageStats;
   snapshotRefreshes: number;
+  /** 商品清單有幾檔（0 是還沒查到）。 */
+  instruments: number;
+  /** 商品清單最後一次查不到的原因；查到了就沒有。 */
+  instrumentsFailure: { reason: string; code: string | undefined } | undefined;
 }
 
 export interface CoreOptions {
@@ -134,6 +141,11 @@ export function createCore(options: CoreOptions): Core {
   let days: InstrumentDay[] = [];
   let tradingDay: TradingDay | undefined;
   let scheduler: Scheduler | undefined;
+  /** 商品清單最後一次查不到的原因（查到了就清掉；status 印出來）。 */
+  let instrumentsFailure: { reason: string; code: string | undefined } | undefined;
+  let instrumentsRetryMs = INSTRUMENTS_RETRY_MS;
+  let nextInstrumentsAt = 0;
+  let instrumentsRetrying: Promise<void> | undefined;
   let sourceState: SourceStatus['state'] | undefined;
   let marketSeen = false;
   let marketState: MarketState = 'normal';
@@ -301,15 +313,37 @@ export function createCore(options: CoreOptions): Core {
         run: () => adapter.instruments(),
       });
       if (!outcome.ok) {
-        log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code });
+        log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code, retryInMs: instrumentsRetryMs });
+        instrumentsFailure = { reason: outcome.reason, code: outcome.code };
         return;
       }
+      instrumentsFailure = undefined;
       value = { instruments: outcome.value.instruments, days: outcome.value.days.filter((d) => d.tradingDay === day) };
       // 參考價是空的（來源還沒換成這一天的）不存：重開時再查一次，不整天沿用沒有參考價的那一份。
       if (value.days.length) storage.saveInstruments(day, value).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     }
     for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
     days = value.days;
+  };
+
+  /**
+   * 開機時來源常常還沒起來（shioaji 要登入、下載商品資料）：清單查不到就隔一段時間再查（30 秒起、加倍、最多 5 分鐘），
+   * 查到了把快照換成這一份並告訴連著的裝置，不再整天沒有清單（8-1 實測）。
+   */
+  const retryInstruments = async (day: TradingDay) => {
+    await loadInstruments(day);
+    if (stopped || tradingDay !== day) return;
+    if (!instruments.size) {
+      instrumentsRetryMs = Math.min(instrumentsRetryMs * 2, INSTRUMENTS_RETRY_MAX_MS);
+      nextInstrumentsAt = systemNow() + instrumentsRetryMs * 1000;
+      return;
+    }
+    log?.info('core.instruments-loaded', { instruments: instruments.size });
+    snapshots.reset(day, days);
+    snapshots.setInstruments([...instruments.keys()].sort());
+    snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
+    bus.broadcast('tradingDay', { tradingDay: day });
+    await snapshots.refresh(clock.now());
   };
 
   /** day 之前的那個交易日（表上明確寫休市的跳過；週末由行事曆判斷）。 */
@@ -546,6 +580,13 @@ export function createCore(options: CoreOptions): Core {
     subscriptions.tick();
     const system = systemNow();
     if (system - lastSnapshotFlush >= SNAPSHOT_FLUSH_MICROS) { snapshots.flush(); lastSnapshotFlush = system; }
+    if (!instruments.size && !instrumentsRetrying && system >= nextInstrumentsAt) {
+      const day = tradingDay;
+      nextInstrumentsAt = system + instrumentsRetryMs * 1000;
+      instrumentsRetrying = retryInstruments(day)
+        .catch((error: unknown) => log?.error('core.instruments-retry-failed', error))
+        .finally(() => { instrumentsRetrying = undefined; });
+    }
     backfill(now);
     writeDaily();
     updateMarketState(now);
@@ -597,6 +638,7 @@ export function createCore(options: CoreOptions): Core {
 
     status: () => ({
       bootId: bus.bootId, tradingDay, market: marketState, source: sourceState, scheduler: scheduler?.status(),
+      instruments: instruments.size, instrumentsFailure,
       lateBars: bars.lateCount, storage: storage.stats(), snapshotRefreshes: snapshots.refreshCount,
     }),
 

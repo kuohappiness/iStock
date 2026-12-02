@@ -6,7 +6,7 @@
 //   送給服務，服務回哪幾段對得上。金鑰、片段與它們的雜湊都不離開服務（審查：給雜湊的話可以離線猜回整把）。
 // - 掃檔是非同步的，檔與檔之間讓出主執行緒（伺服器裡跑時推播不停）。
 import { closeSync, lstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 /** 片段的長度：比 `shioaji` 印出來的前 10 個字短就抓不到，所以就是 10。 */
 export const WINDOW = 10;
@@ -102,6 +102,10 @@ export interface ScanResult {
   files: number;
   /** 讀不到的位置的個數（最上層的位置是連結、讀不到的檔或資料夾）。 */
   unread: number;
+  /** 找到的在哪裡：第幾個位置（照傳進來的順序，從 0 起）、在它底下的相對路徑、幾處（不含內容）。 */
+  hits: { root: number; path: string; count: number }[];
+  /** 讀不到的在哪裡（同上）。 */
+  unreadPaths: { root: number; path: string }[];
 }
 
 export interface ScanOptions {
@@ -113,7 +117,10 @@ export interface ScanOptions {
 
 /** 掃好幾個位置（檔或資料夾，資料夾往下全部）。不跟著連結走；一個位置在另一個位置裡面時只掃一次。 */
 export async function scanPaths(paths: readonly string[], onText: (text: string) => number | Promise<number>, options: ScanOptions = {}): Promise<ScanResult> {
-  const result: ScanResult = { found: 0, files: 0, unread: 0 };
+  const result: ScanResult = { found: 0, files: 0, unread: 0, hits: [], unreadPaths: [] };
+  let root = 0;
+  const where = (path: string) => ({ root, path: relative(resolve(paths[root]!), resolve(path)) || '.' });
+  const missed = (path: string) => { result.unread++; result.unreadPaths.push(where(path)); };
   const skip = options.skip ?? (() => false);
   const seen = new Set<string>();
   const visit = async (path: string, top: boolean) => {
@@ -121,19 +128,24 @@ export async function scanPaths(paths: readonly string[], onText: (text: string)
     if (seen.has(key) || skip(path)) return;
     seen.add(key);
     let stat;
-    try { stat = lstatSync(path, { throwIfNoEntry: false }); } catch { result.unread++; return; }
-    if (!stat) { if (top && !options.optional?.(path)) result.unread++; return; }
-    if (stat.isSymbolicLink()) { if (top) result.unread++; return; }
+    try { stat = lstatSync(path, { throwIfNoEntry: false }); } catch { missed(path); return; }
+    if (!stat) { if (top && !options.optional?.(path)) missed(path); return; }
+    if (stat.isSymbolicLink()) { if (top) missed(path); return; }
     if (stat.isDirectory()) {
       let names: string[];
-      try { names = readdirSync(path); } catch { result.unread++; return; }
+      try { names = readdirSync(path); } catch { missed(path); return; }
       for (const name of names) await visit(join(path, name), false);
       return;
     }
     if (!stat.isFile()) return;
-    try { result.found += await readInChunks(path, onText); result.files++; } catch { result.unread++; }
+    try {
+      const count = await readInChunks(path, onText);
+      result.found += count;
+      result.files++;
+      if (count) result.hits.push({ ...where(path), count });
+    } catch { missed(path); }
     await new Promise((r) => setImmediate(r));
   };
-  for (const path of paths) await visit(path, true);
+  for (; root < paths.length; root++) await visit(paths[root]!, true);
   return result;
 }

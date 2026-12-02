@@ -167,6 +167,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
 
   const refresh = (slot: Micros): Promise<number> => {
     if (running) return running;
+    // 還沒有商品清單（來源還沒起來）：什麼都查不到，這個時段不算刷新過，清單到了再查。
+    if (!instruments.length && !snapshots.size) return Promise.resolve(0);
     doneSlot = Math.max(doneSlot, slot);
     running = (async () => {
       // 先記下這個時段（存進帳）再查：查到一半被強制結束，重開也算刷新過。
