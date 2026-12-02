@@ -13,11 +13,12 @@ import { at, DAY, manualTimers } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 import type { FakeShioaji } from './support/fake-shioaji.ts';
 
-async function setup(t: { after(fn: () => Promise<void> | void): void }, options: { simulation?: boolean; expectSimulation?: boolean; start?: string } = {}) {
+async function setup(t: { after(fn: () => Promise<void> | void): void }, options: { simulation?: boolean; expectSimulation?: boolean; start?: string; silenceMs?: number; subscribeLimit?: { perWindow: number; windowMs: number } } = {}) {
   const fake = await startFakeShioaji({ start: at(options.start ?? '10:00:00'), day: DAY, instruments: 12, simulation: options.simulation ?? true });
   const received: MarketData[] = [];
   const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
-  const adapter = createSinopacAdapter({ client, expectSimulation: options.expectSimulation ?? true, emit: (d) => received.push(d), systemNow: () => fake.clock.now() });
+  const adapter = createSinopacAdapter({ client, expectSimulation: options.expectSimulation ?? true, emit: (d) => received.push(d), systemNow: () => fake.clock.now(),
+    ...(options.silenceMs ? { silenceMs: options.silenceMs } : {}), ...(options.subscribeLimit ? { subscribeLimit: options.subscribeLimit } : {}) });
   t.after(async () => { adapter.stop(); await fake.close(); assert.deepEqual(fake.violations, [], '6-2 沒有清單外的請求'); });
   return { fake, adapter, received };
 }
@@ -286,4 +287,40 @@ test('6a 清單回 404：訂閱回 disconnected，不是「不認得這一檔」
   fake.failNext('/api/v1/data/contracts', 404, 'NOT_FOUND');
   const result = await adapter.subscribe(sinopacId(fake, fake.sim.market.instruments[0]!.id), 'trade');
   assert.equal(!result.ok && result.error.code, 'disconnected');
+});
+
+test('握手前的缺口①：看過心跳之後，串流沉默太久就自己斷掉重連；沒看過心跳不重連（收盤後沒成交不算斷線）', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', silenceMs: 300 });
+  const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(streams(), 1, '還沒看過心跳：不因為沉默重連');
+  fake.heartbeat();
+  await until(() => streams() === 2);
+  assert.equal(streams(), 2, '看過心跳之後沉默超過時間：重連');
+  assert.equal(adapter.warnings.get('sse.silent'), 1);
+  assert.ok(received.some((d) => d.type === 'sourceStatus' && d.state === 'reconnecting'));
+  const before = streams();
+  for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 100)); fake.heartbeat(); }
+  assert.equal(streams(), before, '心跳一直來：不重連');
+});
+
+test('握手前的缺口②：訂閱與重送訂閱照限速送（每個時間窗最多幾個），全部送完才說連上了', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', subscribeLimit: { perWindow: 2, windowMs: 400 } });
+  const ids = fake.sim.market.instruments.slice(0, 3).map((i) => sinopacId(fake, i.id));
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  const started = Date.now();
+  for (const id of ids) assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  assert.ok(Date.now() - started >= 350, '第 3 個等到下一個時間窗');
+  await new Promise((r) => setTimeout(r, 450));
+  fake.restart();
+  received.length = 0;
+  await until(() => fake.subscribed.size === 2);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(fake.subscribed.size, 2, '重送也限速：第 3 個還沒送');
+  assert.ok(!received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  assert.equal(fake.subscribed.size, 3);
 });

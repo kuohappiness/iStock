@@ -24,6 +24,11 @@ const CONTRACT_PAGE = 500;
 const KBARS_MAX_DAYS = 30;
 const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
+/** 串流多久沒收到任何東西就當成斷了、重連（shioaji 約每 30 秒送一次心跳；Shioaji Pro 用 75 秒）。 */
+export const SILENCE_MS = 75_000;
+/** 訂閱與退訂的請求：每 SUBSCRIBE_WINDOW_MS 最多 SUBSCRIBE_PER_WINDOW 個（永豐有請求頻率的限制；Shioaji Pro 重送時每 5 秒 40 個）。 */
+export const SUBSCRIBE_PER_WINDOW = 40;
+export const SUBSCRIBE_WINDOW_MS = 5_000;
 
 export type ModeCheck = 'unknown' | 'ok' | 'mismatch' | 'unreachable';
 
@@ -36,6 +41,9 @@ export interface SinopacAdapterOptions {
   /** SSE 收到的每一個事件的原樣（第 8 段錄行情用；換算之前）。 */
   onRaw?(event: { event: string; data: string }): void;
   timers?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
+  /** 測試換掉：沉默多久重連、訂閱的限速。 */
+  silenceMs?: number;
+  subscribeLimit?: { perWindow: number; windowMs: number };
 }
 
 export interface SinopacAdapter extends Adapter {
@@ -68,6 +76,20 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
     clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   };
+  // 訂閱與退訂共用的限速：超過就排隊等前面的過了時間窗。
+  const limit = options.subscribeLimit ?? { perWindow: SUBSCRIBE_PER_WINDOW, windowMs: SUBSCRIBE_WINDOW_MS };
+  let inWindow = 0;
+  const waiting: (() => void)[] = [];
+  const take = (go: () => void) => {
+    inWindow++;
+    timers.setTimeout(() => { inWindow--; const next = waiting.shift(); if (next) take(next); }, limit.windowMs);
+    go();
+  };
+  const slot = () => new Promise<void>((resolve) => { if (inWindow < limit.perWindow) take(resolve); else waiting.push(resolve); });
+  const silenceMs = options.silenceMs ?? SILENCE_MS;
+  /** 看過心跳（同一條串流上第二段沒有成交與五檔的）之後才開沉默偵測：沒有心跳的話，收盤後沒成交會一直被當成斷線。 */
+  let heartbeatSeen = false;
+  let silenceTimer: unknown;
   const known = new Map<string, Known>();
   /** 訂著的（商品|種類）：SSE 重新連上時重送。 */
   const subs = new Map<string, { k: Known; kind: LiveKind }>();
@@ -146,6 +168,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const failed: string[] = [];
     for (const key of keys) {
       if (!running) return failed;
+      if (!subs.has(key)) continue;
+      await slot();
+      if (!running) return failed;
       const entry = subs.get(key);
       if (!entry) continue;
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(entry.k, entry.kind));
@@ -207,17 +232,36 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         resubscribeTimer = timers.setTimeout(() => { resubscribeTimer = undefined; settle(stream, failed); }, wait);
       });
     };
+    let marketInChunk = false;
+    let quietChunks = 0;
+    const clearSilence = () => { if (silenceTimer !== undefined) { timers.clearTimeout(silenceTimer); silenceTimer = undefined; } };
+    const armSilence = () => {
+      clearSilence();
+      if (!heartbeatSeen) return;
+      silenceTimer = timers.setTimeout(() => {
+        silenceTimer = undefined;
+        if (closeStream !== stream) return;
+        note([{ code: 'sse.silent', message: '' }]);
+        stream();
+      }, silenceMs);
+    };
     const stream: () => void = client.stream('/api/v1/stream/data', (event) => {
       if (reconnectMs !== RECONNECT_FIRST_MS) reconnectMs = RECONNECT_FIRST_MS;
+      if (event.event === SSE_TICK || event.event === SSE_BIDASK) marketInChunk = true;
       options.onRaw?.(event);
       onEvent(event);
     }, () => {
+      clearSilence();
       if (closeStream === stream) closeStream = undefined;
       if (resubscribeTimer !== undefined) { timers.clearTimeout(resubscribeTimer); resubscribeTimer = undefined; }
       if (!running) return;
       status('reconnecting');
       retry();
-    }, () => settle(stream, [...subs.keys()]));
+    }, () => { armSilence(); settle(stream, [...subs.keys()]); }, () => {
+      if (!marketInChunk && ++quietChunks >= 2) heartbeatSeen = true;
+      marketInChunk = false;
+      armSilence();
+    });
     closeStream = stream;
   };
 
@@ -235,6 +279,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       running = false;
       if (reconnectTimer !== undefined) timers.clearTimeout(reconnectTimer);
       if (resubscribeTimer !== undefined) timers.clearTimeout(resubscribeTimer);
+      if (silenceTimer !== undefined) timers.clearTimeout(silenceTimer);
+      silenceTimer = undefined;
       reconnectTimer = undefined;
       resubscribeTimer = undefined;
       closeStream?.();
@@ -247,6 +293,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!ready.ok) return ready;
       const k = lookup(instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
+      await slot();
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
       if (!result.ok) return adapterError(result.error);
       subs.set(`${instrument}|${kind}`, { k, kind });
@@ -256,6 +303,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       subs.delete(`${instrument}|${kind}`);
       const k = lookup(instrument);
       if (!k) return;
+      await slot();
       await client.post<unknown>('/api/v1/stream/unsubscribe', subscribeBody(k, kind));
     },
 

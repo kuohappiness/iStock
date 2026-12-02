@@ -35,7 +35,8 @@ export interface ShioajiClient {
   get<T>(path: string, query?: Record<string, string | number>): Promise<ClientResult<T>>;
   post<T>(path: string, body: unknown): Promise<ClientResult<T>>;
   /** 打開 SSE：連上（回應 200）時呼叫 onOpen，每個事件呼叫 onEvent；連線斷了呼叫 onClose。回傳關掉它的函式。 */
-  stream(path: string, onEvent: (event: SseEvent) => void, onClose: (error?: ClientError) => void, onOpen?: () => void): () => void;
+  /** onChunk：每收到一段（含只有註解的心跳）呼叫一次，給沉默偵測用。 */
+  stream(path: string, onEvent: (event: SseEvent) => void, onClose: (error?: ClientError) => void, onOpen?: () => void, onChunk?: () => void): () => void;
 }
 
 export function createShioajiClient(options: ShioajiClientOptions): ShioajiClient {
@@ -80,7 +81,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     post(path, body) {
       return call('POST', path, `${base}${path}`, body);
     },
-    stream(path, onEvent, onClose, onOpen) {
+    stream(path, onEvent, onClose, onOpen, onChunk) {
       const controller = new AbortController();
       if (!isAllowed('GET', path)) { queueMicrotask(() => onClose({ kind: 'refused' })); return () => {}; }
       if (!canSend()) { queueMicrotask(() => onClose({ kind: 'network' })); return () => {}; }
@@ -121,6 +122,7 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
                 else if (field === 'data') data.push(value);
               }
             }
+            if (!closed) onChunk?.();
           }
           finish(controller.signal.aborted ? undefined : { kind: 'network' });
         } catch {
