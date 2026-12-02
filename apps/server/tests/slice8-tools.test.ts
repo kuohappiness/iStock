@@ -62,9 +62,9 @@ test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒�
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
   const match = plainMatcher(fragments([KEY]));
   const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
-  assert.deepEqual(result, { found: 1, files: 2, unread: 1 }, '不存在的位置算沒讀到');
+  assert.deepEqual(result, { found: 1, files: 2, unread: 1, hits: [{ root: 0, path: 'big.bin', count: 1 }], unreadPaths: [{ root: 1, path: '.' }] }, '不存在的位置算沒讀到；找到的與讀不到的報出在哪裡（不含內容）');
   const optional = await scanPaths([join(dir, 'gone')], () => 0, { optional: () => true });
-  assert.deepEqual(optional, { found: 0, files: 0, unread: 0 });
+  assert.deepEqual(optional, { found: 0, files: 0, unread: 0, hits: [], unreadPaths: [] });
 });
 
 test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令列；node_modules、.git、錄行情的資料夾不掃；命令列讀不到算沒掃完', async (t) => {
@@ -82,7 +82,7 @@ test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令�
   let sent = '';
   const ask = async (tokens: string[]) => { sent += tokens.join('\n'); return tokens.flatMap((t, i) => (tokenMatches(t, match) ? [i] : [])); };
   const got = await scanUserSide(repo, ask, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`] });
-  assert.deepEqual(got, { found: 3, files: 2, unread: 0, processes: 2 });
+  assert.deepEqual(got, { found: 3, files: 2, unread: 0, processes: 2, hits: [], unreadPaths: [] });
   const blind = await scanUserSide(repo, ask, { historyDirs: () => [], commandLines: async () => undefined });
   assert.equal(blind.unread, 1);
   assert.ok(!sent.includes('node a.js'), '只送像金鑰的字段，不送整行');

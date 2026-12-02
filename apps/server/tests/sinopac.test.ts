@@ -324,3 +324,13 @@ test('握手前的缺口②：訂閱與重送訂閱照限速送（每個時間�
   await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
   assert.equal(fake.subscribed.size, 3);
 });
+
+test('商品清單是空的（shioaji 還在登入）：回「還沒連上」，不回空的清單（排程器才不會整天停掉查詢）', async (t) => {
+  const { fake, adapter } = await setup(t);
+  fake.emptyNext('/api/v1/data/contracts');
+  const first = await adapter.instruments();
+  assert.equal(first.ok, false);
+  assert.equal(!first.ok && first.error.code, 'disconnected');
+  const second = await adapter.instruments();
+  assert.ok(second.ok && second.value.instruments.length > 0, '下一次就查到了');
+});

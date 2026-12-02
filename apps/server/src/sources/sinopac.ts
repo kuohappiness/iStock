@@ -258,7 +258,10 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             (text) => countIn(text, match),
             { skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`), optional: (path) => optional.has(path) },
           );
-          return { ...result, window: WINDOW, serviceLog: options.serviceLogDir !== undefined };
+          // 位置用名稱代替完整路徑（服務帳號的家目錄等不印出來）；相對路徑與處數讓人知道是哪個檔，不含內容。
+          const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
+          const label = <T extends { root: number }>(x: T) => { const { root, ...rest } = x; return { at: names[root] ?? String(root), ...rest }; };
+          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), window: WINDOW, serviceLog: options.serviceLogDir !== undefined };
         },
 
         // istock-admin 送來使用者那邊的字段（去掉重複的），回對得上的那幾個的位置。

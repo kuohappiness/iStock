@@ -46,5 +46,6 @@ export async function scanUserSide(repoRoot: string, ask: AskService, platform: 
     size += token.length + 3;
   }
   await flush();
-  return { found, files: files.files, unread: files.unread + (lines === undefined ? 1 : 0), processes };
+  // 字段送給服務一起比對，回來的只有命中的字段：這邊不知道是哪個檔，hits 留空（找到時看 found）。
+  return { found, files: files.files, unread: files.unread + (lines === undefined ? 1 : 0), processes, hits: [], unreadPaths: files.unreadPaths };
 }
