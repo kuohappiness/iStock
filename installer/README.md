@@ -110,10 +110,12 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 1. 裝固定版本的 Node、pnpm 與套件：`node tools/probes/device/prepare.mjs`。輸出帶本機的資料夾路徑，這支會丟掉，只印成功或失敗。**做完會看到**：`pnpm install：完成`。
 2. 打包網頁 App：`pnpm build:web`。**做完會看到**：結束代碼 0（輸出的路徑不用看）。
-3. 啟動伺服器：`node apps/server/src/main.ts --clock session`（一直跑；AI 用背景執行，或另開一個視窗）。它只聽 `127.0.0.1:8700`。量 100 檔同時跳動時，停掉再用 `--scenario stress` 重開。**做完會看到**：`pnpm istock-admin status` 印出伺服器的狀態。
+3. 啟動伺服器：`node apps/server/src/main.ts --clock session --start-at 09:00`（一直跑；AI 用背景執行，或另開一個視窗）。它只聽 `127.0.0.1:8700`。模擬行情的時鐘每次啟動都從開盤前的 08:30 開始，`--start-at 09:00` 讓它一開就是盤中。量 100 檔同時跳動時，停掉再加 `--scenario stress --subscription-limit 120` 重開（模擬的訂閱上限預設 20 檔）。**做完會看到**：`pnpm istock-admin status` 印出伺服器的狀態。
+    - 這台電腦預設的 Node 不是 26 版時，`pnpm` 與 `node` 要用第 1 點裝好的那一份：自己開的 PowerShell 視窗先跑 `$env:Path = ((node --input-type=module -e "import { installedBin } from './tools/toolchain.mjs'; for (const n of ['node','pnpm']) console.log(installedBin(n))") -join ';') + ';' + $env:Path`。
+    - 伺服器是 AI 從 Claude 桌面 App 裡啟動的話，Windows 會把它的資料夾轉存到 App 自己的位置；自己的視窗跑 `istock-admin` 時加 `--data-dir "$env:LOCALAPPDATA\Packages\<Claude App 的資料夾名稱>\LocalCache\Local\iStock"`（AI 會給完整的那一行），不然會看到「伺服器沒在跑」。
 4. 接上 Tailscale：`node tools/probes/device/serve.mjs on --product`（443 埠轉到 `127.0.0.1:8700`）。不要直接打 `tailscale serve …`：成功時它會印出完整的私人網址。**做完會看到**：`接上 443 埠的轉送：成功`。
-5. 設私人網路的網址（**使用者自己做**，AI 不經手）：在自己開的 PowerShell 視窗跑 `pnpm istock-admin set-host`，輸入「名稱.私人網路的網域」（Tailscale App 裡點這台電腦看得到；打字時不顯示）。伺服器只收這個網址來的請求。**做完會看到**：`pnpm istock-admin status` 的私人網路的網址是「已設定」。
-6. 配對：`pnpm istock-admin pair` 印出 8 碼的配對碼（5 分鐘內有效、只能用一次）。iPhone、iPad 用 Safari 開 `https://名稱.私人網路的網域`（不用打埠），分享 →「加入主畫面」，從主畫面的圖示打開，輸入配對碼。每台裝置要各自一組配對碼。**做完會看到**：主畫面 App 出現看盤的版面；`pnpm istock-admin devices` 多一台。
+5. 設私人網路的網址（**使用者自己做**，AI 不經手）：在自己開的 PowerShell 視窗跑下面這行，它把 Tailscale 給這台電腦的完整名稱直接交給 `set-host`，不用手打（手打錯一個字，裝置會看到 421）：`(tailscale status --json | ConvertFrom-Json).Self.DNSName.TrimEnd('.') | pnpm istock-admin set-host`。伺服器只收這個網址來的請求。**做完會看到**：「存好了」；`pnpm istock-admin status` 的私人網路的網址是「已設定」。
+6. 配對：`pnpm istock-admin pair` 印出 8 碼的配對碼（5 分鐘內有效、只能用一次）。iPhone、iPad 用 Safari 開 `https://名稱.私人網路的網域`（不用打埠），分享 →「加入主畫面」，從主畫面的圖示打開，輸入配對碼。每台裝置要各自一組配對碼；Safari 與主畫面 App 也各要一組（在 Safari 配對過，加到主畫面之後還是要再配對一次）。**做完會看到**：主畫面 App 出現看盤的版面；`pnpm istock-admin devices` 多一台。自選股一開始是空的，在自選股面板下方的輸入框貼上幾個代號（模擬行情是 `A001 A002 …`，空白隔開）。
 7. 安全檢查：`pnpm istock-admin doctor`。**做完會看到**：每一項都是「通過」，包括「從這台電腦的區網與私人網路位址連不上伺服器」「log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值」與「Funnel 的檢查」。
 8. 用完：伺服器的視窗按 Ctrl+C；`node tools/probes/device/serve.mjs off --product`。**做完會看到**：`拿掉 443 埠的轉送：成功`。
 
