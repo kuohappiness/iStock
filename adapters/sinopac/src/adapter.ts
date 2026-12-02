@@ -60,6 +60,9 @@ interface Known { exchange: WireExchange; code: string; lotSize: number; tickRul
 
 const fail = (code: AdapterError['code'], message: string): { ok: false; error: AdapterError } => ({ ok: false, error: { code, message } });
 
+/** 錯誤說明前面加上是哪一步（status 印得出是清單還是每一檔的資料查不到）。 */
+const withStep = (step: string, e: { ok: false; error: AdapterError }): { ok: false; error: AdapterError } => ({ ok: false, error: { ...e.error, message: `${step}: ${e.error.message}` } });
+
 /** HTTP 的錯誤換成轉接器的錯誤（不帶請求與回應的內容）。 */
 function adapterError(error: ClientError): { ok: false; error: AdapterError } {
   if (error.kind === 'http') {
@@ -67,7 +70,7 @@ function adapterError(error: ClientError): { ok: false; error: AdapterError } {
     if (error.code === 'SUBSCRIPTION_LIMIT') return fail('quotaExceeded', 'subscription limit');
     if (error.status === 404 || error.code === 'CONTRACT_NOT_FOUND') return fail('unknownInstrument', 'unknown contract');
     if (error.status === 400 || error.status === 422) return fail('invalidRequest', `HTTP ${error.status}`);
-    return fail('disconnected', `HTTP ${error.status}`);
+    return fail('disconnected', `HTTP ${error.status}${error.code ? ` code ${error.code}` : ''}`);
   }
   if (error.kind === 'refused') return fail('notSupported', 'not on the allow list');
   return fail('disconnected', error.kind);
@@ -126,7 +129,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const contracts: (WireContractBase & { exchange: WireExchange })[] = [];
     for (let page = 1; ; page++) {
       const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', page, page_size: CONTRACT_PAGE });
-      if (!result.ok) return adapterError(result.error);
+      if (!result.ok) return withStep('contract list', adapterError(result.error));
       const got = result.value.contracts;
       // 只留上市、上櫃（興櫃等其他市場之後再說）。
       for (const c of got) if ((c.exchange === 'TSE' || c.exchange === 'OTC') && /^[A-Za-z0-9]+$/.test(c.code)) contracts.push(c as WireContractBase & { exchange: WireExchange });
@@ -148,7 +151,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         if (mapped.error.code === 'unknownInstrument') { note([{ code: 'contract.info-missing', message: '' }]); continue; }
         // 一檔一檔查碰到頻率限制：回「還沒連上」讓核心過一陣子再查，不回「超過限制」（那會停掉當天全部的查詢）。
         if (mapped.error.code === 'rateLimited') { note([{ code: 'contract.info-rate-limited', message: '' }]); failure = fail('disconnected', 'contract info rate limited'); continue; }
-        failure = mapped;
+        failure = withStep('contract info', mapped);
       }
     };
     await Promise.all(Array.from({ length: Math.min(INFO_CONCURRENCY, contracts.length) }, worker));

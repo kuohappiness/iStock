@@ -67,7 +67,12 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     if (!response.ok) {
       // 錯誤的內文只取一個代碼欄位（不帶訊息：訊息可能把請求的內容帶回來）。
       let code: string | undefined;
-      try { const value = JSON.parse(text) as { code?: unknown }; if (typeof value.code === 'string' && /^[\w.-]{1,40}$/.test(value.code)) code = value.code; } catch { /* 不是 JSON */ }
+      // 1.8.0 的 ErrorResponse 的 code 是數字（uint32）：數字也收，換成文字。
+      try {
+        const value = JSON.parse(text) as { code?: unknown };
+        if (typeof value.code === 'number' && Number.isSafeInteger(value.code)) code = String(value.code);
+        else if (typeof value.code === 'string' && /^[\w.-]{1,40}$/.test(value.code)) code = value.code;
+      } catch { /* 不是 JSON */ }
       return { ok: false, error: { kind: 'http', status: response.status, code } };
     }
     try { return { ok: true, value: JSON.parse(text) as T }; } catch { return { ok: false, error: { kind: 'format' } }; }
