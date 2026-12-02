@@ -334,3 +334,20 @@ test('商品清單是空的（shioaji 還在登入）：回「還沒連上」，
   const second = await adapter.instruments();
   assert.ok(second.ok && second.value.instruments.length > 0, '下一次就查到了');
 });
+
+test('真的格式（第 8 段握手）：清單只有代號、名稱與參考價一檔一檔查；興櫃跳過；一檔查不到跳過那一檔；碰到頻率限制回「還沒連上」', async (t) => {
+  const { fake, adapter } = await setup(t);
+  const list = await adapter.instruments();
+  assert.ok(list.ok);
+  assert.equal(list.value.instruments.length, 12, '興櫃的那一檔沒有放進來');
+  assert.ok(list.value.instruments.every((i) => i.name && i.name !== i.symbol), '名稱從商品資料來');
+  const infoCalls = fake.requests.filter((r) => r.path.endsWith('/info')).length;
+  assert.equal(infoCalls, 12);
+  fake.failNext('/api/v1/data/contracts/{code}/info', 404, 'CONTRACT_NOT_FOUND');
+  const missing = await adapter.instruments();
+  assert.ok(missing.ok);
+  assert.equal(missing.value.instruments.length, 11, '查不到的那一檔跳過');
+  fake.failNext('/api/v1/data/contracts/{code}/info', 429);
+  const limited = await adapter.instruments();
+  assert.equal(!limited.ok && limited.error.code, 'disconnected', '不回「超過限制」（會停掉當天的查詢）');
+});

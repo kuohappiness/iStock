@@ -4,6 +4,7 @@
 // - SSE 連上（回應 200）之後，把訂著的重新送一次（`shioaji` 重啟會忘掉），全部送成功才告訴核心「連上了」；
 //   送失敗的照重連的間隔再送（狀態留在重連中），來源明確拒絕的（不認得、超過上限）不再送、記在 warnings。
 // - 商品清單：核心同一天重開時不會再呼叫 instruments()（用存下來的），所以訂閱、快照、歷史要用到時，清單是空的就先讀一次。
+//   清單只有代號與市場：名稱、參考價、漲跌停要一檔一檔查 /contracts/{code}/info（同時 8 個）。
 // - 快照每次最多 500 檔、歷史只查 1 分 K（一次最多 30 天）；兩種都由核心的排程器排（這裡不自己重試）。
 // - 即時資料從一條 SSE 收（tick_stk、bidask_stk）；斷了照 💡 1、2、4…最多 30 秒再連，狀態用 sourceStatus 告訴核心。
 // - 換算有問題的那一筆不送，記在 warnings（計數，不帶內容）。
@@ -14,13 +15,15 @@ import {
   SOURCE, SSE_BIDASK, SSE_TICK, exchangeOf, toBars, toBook, toInstrument, toSnapshot, toTrade, toUsage,
 } from './wire.ts';
 import type {
-  Warning, WireBidAsk, WireContract, WireContractRef, WireContractsPage, WireExchange, WireInfo, WireKBars, WireKBarsRequest,
-  WireSnapshotsResponse, WireSubscribe, WireTick, WireUsage,
+  Warning, WireBidAsk, WireContractBase, WireContractInfo, WireContractRef, WireContractsPage, WireExchange, WireInfo, WireKBars, WireKBarsRequest,
+  WireSnapshot, WireSubscribe, WireTick, WireUsage,
 } from './wire.ts';
 import { parseInstrumentId } from '@istock/sdk';
 
 export const SNAPSHOT_MAX = 500;
 const CONTRACT_PAGE = 500;
+/** 商品資料一檔一檔查，同時最多幾個（待握手時看會不會碰到請求頻率的限制）。 */
+const INFO_CONCURRENCY = 8;
 const KBARS_MAX_DAYS = 30;
 const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -120,25 +123,50 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   };
 
   const loadContracts = async (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => {
-    const contracts: WireContract[] = [];
+    const contracts: (WireContractBase & { exchange: WireExchange })[] = [];
     for (let page = 1; ; page++) {
       const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', page, page_size: CONTRACT_PAGE });
       if (!result.ok) return adapterError(result.error);
-      contracts.push(...result.value.contracts);
-      if (result.value.contracts.length < CONTRACT_PAGE || contracts.length >= result.value.total) break;
+      const got = result.value.contracts;
+      // 只留上市、上櫃（興櫃等其他市場之後再說）。
+      for (const c of got) if ((c.exchange === 'TSE' || c.exchange === 'OTC') && /^[A-Za-z0-9]+$/.test(c.code)) contracts.push(c as WireContractBase & { exchange: WireExchange });
+      const maxPage = result.value.max_page ?? undefined;
+      if (got.length < CONTRACT_PAGE || (maxPage !== undefined && page >= maxPage) || page * CONTRACT_PAGE >= result.value.total) break;
     }
+    // 名稱、參考價、漲跌停、單位在每一檔的商品資料裡（清單沒有）：同時查幾個，一個查不到就整份算失敗（核心會再查）。
+    const infos: (WireContractInfo | undefined)[] = new Array(contracts.length);
+    let next = 0;
+    let failure: { ok: false; error: AdapterError } | undefined;
+    const worker = async () => {
+      while (!failure && next < contracts.length) {
+        const i = next++;
+        const c = contracts[i]!;
+        const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${c.code}/info`, { security_type: 'STK', exchange: c.exchange });
+        if (result.ok) { infos[i] = result.value; continue; }
+        // 單一檔不認得（下市之類）跳過；其他錯誤整份停下。
+        const mapped = adapterError(result.error);
+        if (mapped.error.code === 'unknownInstrument') { note([{ code: 'contract.info-missing', message: '' }]); continue; }
+        // 一檔一檔查碰到頻率限制：回「還沒連上」讓核心過一陣子再查，不回「超過限制」（那會停掉當天全部的查詢）。
+        if (mapped.error.code === 'rateLimited') { note([{ code: 'contract.info-rate-limited', message: '' }]); failure = fail('disconnected', 'contract info rate limited'); continue; }
+        failure = mapped;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(INFO_CONCURRENCY, contracts.length) }, worker));
+    if (failure) return failure;
     const ts = options.systemNow();
     const instruments: Instrument[] = [];
     const days: InstrumentDay[] = [];
     known.clear();
-    for (const c of contracts) {
-      const converted = toInstrument(c, ts);
+    contracts.forEach((c, i) => {
+      const info = infos[i];
+      if (!info) return;
+      const converted = toInstrument(info, c.exchange, ts);
       note(converted.warnings);
       instruments.push(converted.instrument);
-      if (!converted.day) continue;
+      if (!converted.day) return;
       days.push(converted.day);
       known.set(c.code, { exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
-    }
+    });
     return { ok: true, value: { instruments, days } };
   };
   /** 同時好幾個呼叫只讀一次。 */
@@ -161,7 +189,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     return k && exchangeOf(venue) === k.exchange ? k : undefined;
   };
   const ref = (k: Known): WireContractRef => ({ security_type: 'STK', exchange: k.exchange, code: k.code });
-  const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ ...ref(k), quote_type: kind === 'trade' ? 'tick' : 'bidask', intraday_odd: false });
+  const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ ...ref(k), quote_type: kind === 'trade' ? 'Tick' : 'BidAsk', intraday_odd: false });
 
   /** 重送這幾個（送的當下已經退訂的跳過）；回傳還要再送的。 */
   const resubscribe = async (keys: readonly string[]): Promise<string[]> => {
@@ -323,10 +351,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const out: Snapshot[] = [];
       for (let i = 0; i < targets.length; i += SNAPSHOT_MAX) {
         const batch = targets.slice(i, i + SNAPSHOT_MAX);
-        const result = await client.post<WireSnapshotsResponse>('/api/v1/data/snapshots', { contracts: batch.map(ref) });
+        const result = await client.post<WireSnapshot[]>('/api/v1/data/snapshots', { contracts: batch.map(ref) });
         if (!result.ok) return adapterError(result.error);
+        if (!Array.isArray(result.value)) { note([{ code: 'snapshot.shape', message: '' }]); return fail('disconnected', 'snapshot response is not a list'); }
         const list: Warning[] = [];
-        for (const s of result.value.snapshots) {
+        for (const s of result.value) {
+          if (s.region !== undefined && s.region !== 'TW') continue;
           const k = known.get(s.code);
           if (!k) continue;
           // 快照沒有交易日的欄位：照它的時間算（休市日的表沒排到的休市日，回的是前一天收盤的，就算成前一天）。
@@ -349,7 +379,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!ready.ok) return ready;
       const k = lookup(request.instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
-      const body: WireKBarsRequest = { security_type: 'STK', code: k.code, start: request.start, end: request.end };
+      const body: WireKBarsRequest = { contract: ref(k), start: request.start, end: request.end };
       const result = await client.post<WireKBars>('/api/v1/data/kbars', body);
       if (!result.ok) return adapterError(result.error);
       const list: Warning[] = [];

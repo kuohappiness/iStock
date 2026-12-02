@@ -50,7 +50,7 @@ test('6-1 SSE 的五檔：文字價格、張換成股；量是 0 的那一檔不
 
 test('6-1 快照：數字的價格、總量是張；沒有成交的（close 是 0）沒有成交價', () => {
   const s: WireSnapshot = {
-    ts: '2026-12-01 13:30:00.000000', code: '000012', exchange: 'TSE', open: 48, high: 48.5, low: 47.9, close: 48.35, tick_type: 'Buy', change_price: 0.35,
+    datetime: '2026-12-01 13:30:00.000000', code: '000012', exchange: 'TSE', open: 48, high: 48.5, low: 47.9, close: 48.35, tick_type: 'Buy', change_price: 0.35,
     change_rate: 0.73, change_type: 'Up', average_price: 48.2, volume: 3, total_volume: 1200, amount: 145050, total_amount: 57_840_000, yesterday_volume: 900,
     buy_price: 48.3, buy_volume: 15, sell_price: 48.35, sell_volume: 8, volume_ratio: 1.33,
   };
@@ -63,8 +63,15 @@ test('6-1 快照：數字的價格、總量是張；沒有成交的（close 是 
   assert.equal(quiet.volume, 0);
 });
 
+test('時間：不帶時區的當成台北時間；帶 +08:00 或 Z 的照它的時區', () => {
+  assert.equal(wireTime('2026-12-01 09:00:00'), NINE);
+  assert.equal(wireTime('2026-12-01T09:00:00+08:00'), NINE);
+  assert.equal(wireTime('2026-12-01T01:00:00Z'), NINE);
+  assert.equal(wireTime('不是時間'), undefined);
+});
+
 test('6-1 歷史 1 分 K：標在結束的時間（09:01）換成開始（09:00）；張換成股；各欄長度不一樣時整批不用', () => {
-  const k = { ts: ['2026-12-01 09:01:00', '2026-12-01 09:02:00'], Open: [48, 48.35], High: [48.5, 48.4], Low: [47.9, 48.3], Close: [48.35, 48.3], Volume: [12, 3], Amount: [580_000, 145_000] };
+  const k = { datetime: ['2026-12-01 09:01:00', '2026-12-01 09:02:00'], Open: [48, 48.35], High: [48.5, 48.4], Low: [47.9, 48.3], Close: [48.35, 48.3], Volume: [12, 3], Amount: [580_000, 145_000] };
   const bars = toBars('TWSE:000012', 'tw-stock', k, 1000, () => '2026-12-01', []);
   assert.deepEqual(bars.map((b) => [b.start, b.open, b.high, b.low, b.close, b.volume, b.turnover, b.final]), [
     [NINE, 4800, 4850, 4790, 4835, 12_000, 580_000, true],
@@ -78,6 +85,9 @@ test('6-1 歷史 1 分 K：標在結束的時間（09:01）換成開始（09:00�
 test('6-2 允許清單：行情、商品資料與用量；下單、上傳應用程式、AI 代理的路徑都不在裡面', () => {
   assert.equal(isAllowed('POST', '/api/v1/data/snapshots'), true);
   assert.equal(isAllowed('GET', '/api/v1/data/snapshots'), false, '方法也要對');
+  assert.equal(isAllowed('GET', '/api/v1/data/contracts/000012/info'), true, '一檔的商品資料');
+  assert.equal(isAllowed('GET', '/api/v1/data/contracts/00../info'), false, '代號只能是英數字');
+  assert.equal(isAllowed('GET', '/api/v1/data/contracts/000012/info/x'), false);
   for (const path of ['/api/v1/order/place_order', '/api/v1/apps', '/api/v1/agent/harness', '/api/v1/auth/login', '/api/v1/portfolio/account_balance']) {
     assert.equal(isAllowed('POST', path) || isAllowed('GET', path), false, path);
   }

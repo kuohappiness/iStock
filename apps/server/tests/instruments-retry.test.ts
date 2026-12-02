@@ -23,8 +23,9 @@ test('商品清單開機時查不到：隔一段時間自己再查，查到了�
   assert.equal(h.core.status().instrumentsFailure?.code, 'disconnected');
   assert.equal(h.core.snapshots.all().length, 0);
   // 第一次 tick 馬上再查（還是失敗），之後 30 秒、60 秒
-  await h.advance(at('10:00:10'));
-  await h.settle();
+  // 再查是在背景（先讀儲存、再問來源）：等它真的問了，不靠固定的時間（CI 的機器忙時比較慢）。
+  await h.advance(at('10:00:01'));
+  assert.ok(await h.waitFor(() => calls >= 2, 15_000), '第一次 tick 之後再查一次');
   assert.equal(calls, 2);
   assert.equal(h.core.instrumentList().length, 0);
   await h.advance(at('10:00:35'));

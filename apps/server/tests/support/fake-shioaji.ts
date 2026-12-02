@@ -13,7 +13,7 @@ import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-s
 import type { ManualClock, SimAdapter } from '@istock/adapter-sim';
 import { microsToLocalText, MICROS_PER_MINUTE, formatPrice } from '@istock/sdk';
 import type { Book, MarketData, Trade } from '@istock/sdk';
-import { ALLOWED, EXPECTED } from '@istock/adapter-sinopac';
+import { ALLOWED, EXPECTED, isAllowed } from '@istock/adapter-sinopac';
 
 const LOT = 1000;
 
@@ -117,11 +117,28 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const method = req.method ?? 'GET';
     const path = url.pathname;
     requests.push({ method, path, authorized: req.headers.authorization !== undefined });
-    if (!ALLOWED.some(([m, p]) => m === method && p === path)) { violations.push({ method, path }); json(res, 404, { code: 'NOT_FOUND' }); return; }
+    if (!isAllowed(method, path)) { violations.push({ method, path }); json(res, 404, { code: 'NOT_FOUND' }); return; }
     if (path !== '/api/v1/health' && path !== '/api/v1/info' && req.headers.authorization !== `Bearer ${auth}`) { json(res, 401, { code: 'UNAUTHORIZED' }); return; }
-    const failure = fails.get(path);
-    if (failure) { fails.delete(path); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
-    const empty = empties.delete(path);
+    // 一檔的商品資料：路徑裡有代號，失敗與空的照統一的名稱登記（/api/v1/data/contracts/{code}/info）。
+    const info = /^\/api\/v1\/data\/contracts\/([A-Za-z0-9]+)\/info$/.exec(path);
+    const route = info ? '/api/v1/data/contracts/{code}/info' : path;
+    const failure = fails.get(route);
+    if (failure) { fails.delete(route); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
+    const empty = empties.delete(route);
+    if (info) {
+      const code = info[1]!;
+      const list = await sim.instruments();
+      if (!list.ok) { json(res, 500, {}); return; }
+      const inst = list.value.instruments.find((i) => i.symbol === code);
+      if (!inst) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
+      const d = list.value.days.find((x) => x.instrument === inst.instrument);
+      json(res, 200, {
+        code, exchange: exchangeFor(indexOf.get(code) ?? 1), region: 'TW', security_type: 'STK', dataset: 'TW/STK', name: inst.name, category: '24', unit: LOT,
+        reference: price(d?.referencePrice) ?? null, limit_up: price(d?.limitUp) ?? null, limit_down: price(d?.limitDown) ?? null,
+        update_date: (d?.tradingDay ?? options.day).replaceAll('-', '/'), day_trade: 'Yes', margin_shortable: false, sbl_shortable: false, below_ref_shortable: false,
+      });
+      return;
+    }
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
     switch (path) {
       case '/api/v1/health': json(res, 200, { status: 'ok' }); return;
@@ -137,41 +154,34 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         const size = Number(url.searchParams.get('page_size') ?? '500');
         const list = await sim.instruments();
         if (!list.ok) { json(res, 500, {}); return; }
-        const days = new Map(list.value.days.map((d) => [d.instrument, d]));
-        const all = empty ? [] : list.value.instruments.map((inst) => {
-          const d = days.get(inst.instrument);
-          return {
-            code: inst.symbol, symbol: `${exchangeFor(indexOf.get(inst.symbol) ?? 1)}${inst.symbol}`, name: inst.name,
-            exchange: exchangeFor(indexOf.get(inst.symbol) ?? 1), category: '24', unit: LOT,
-            reference: price(d?.referencePrice), limit_up: price(d?.limitUp), limit_down: price(d?.limitDown),
-            update_date: (d?.tradingDay ?? options.day).replaceAll('-', '/'), day_trade: 'Yes',
-          };
-        });
-        json(res, 200, { contracts: all.slice((page - 1) * size, page * size), total: all.length, page, page_size: size });
+        // 真的清單只有代號與市場（名稱、參考價在 /contracts/{code}/info）；另外放一檔興櫃的，轉接器要跳過。
+        const all = empty ? [] : [
+          ...list.value.instruments.map((inst) => ({ code: inst.symbol, exchange: exchangeFor(indexOf.get(inst.symbol) ?? 1), region: 'TW', security_type: 'STK', target_code: null })),
+          { code: '7777', exchange: 'OES', region: 'TW', security_type: 'STK', target_code: null },
+        ];
+        json(res, 200, { contracts: all.slice((page - 1) * size, page * size), region: 'TW', security_type: 'STK', total: all.length, page, page_size: size, max_page: Math.max(1, Math.ceil(all.length / size)) });
         return;
       }
       case '/api/v1/data/snapshots': {
         const refs = (body.contracts as { code: string }[] | undefined) ?? [];
         const result = await sim.snapshots(refs.map((r) => `SIM:${r.code}`));
         if (!result.ok) { json(res, result.error.code === 'rateLimited' ? 429 : 500, { code: result.error.code }); return; }
-        json(res, 200, {
-          snapshots: empty ? [] : result.value.map((s) => ({
-            ts: timeText(s.ts), code: codeOf(s.instrument), exchange: exchangeFor(indexOf.get(codeOf(s.instrument)) ?? 1),
+        json(res, 200, (empty ? [] : result.value).map((s) => ({
+            region: 'TW', datetime: timeText(s.ts), code: codeOf(s.instrument), exchange: exchangeFor(indexOf.get(codeOf(s.instrument)) ?? 1),
             open: price(s.open), high: price(s.high), low: price(s.low), close: price(s.last), tick_type: 'None',
             change_price: s.last === undefined ? 0 : (s.last - s.referencePrice) / 100, change_rate: 0, change_type: 'Unchanged', average_price: 0,
             volume: 0, total_volume: s.volume / LOT, amount: 0, total_amount: s.turnover ?? 0, yesterday_volume: 0,
             buy_price: price(s.bidPrice), buy_volume: (s.bidSize ?? 0) / LOT, sell_price: price(s.askPrice), sell_volume: (s.askSize ?? 0) / LOT, volume_ratio: 0,
-          })),
-        });
+          })));
         return;
       }
       case '/api/v1/data/kbars': {
-        const code = String(body.code);
+        const code = String((body.contract as { code?: string } | undefined)?.code);
         const result = await sim.historyBars({ instrument: `SIM:${code}`, interval: '1m', start: String(body.start), end: String(body.end) });
         if (!result.ok) { json(res, result.error.code === 'rangeTooLong' ? 400 : 500, { code: result.error.code }); return; }
         const bars = empty ? [] : result.value;
         json(res, 200, {
-          ts: bars.map((b) => timeText(b.start + MICROS_PER_MINUTE)), Open: bars.map((b) => b.open / 100), High: bars.map((b) => b.high / 100),
+          datetime: bars.map((b) => timeText(b.start + MICROS_PER_MINUTE)), Open: bars.map((b) => b.open / 100), High: bars.map((b) => b.high / 100),
           Low: bars.map((b) => b.low / 100), Close: bars.map((b) => b.close / 100), Volume: bars.map((b) => b.volume / LOT), Amount: bars.map((b) => b.turnover ?? 0),
         });
         return;
@@ -179,7 +189,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       case '/api/v1/stream/subscribe':
       case '/api/v1/stream/unsubscribe': {
         const code = String(body.code);
-        const key = `${code}|${body.quote_type === 'bidask' ? 'bidask' : 'tick'}`;
+        if (body.quote_type !== 'Tick' && body.quote_type !== 'BidAsk') { json(res, 422, { code: 422, message: 'quote_type', details: {} }); return; }
+        const key = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}`;
         if (!indexOf.has(code)) { json(res, 404, { code: 'CONTRACT_NOT_FOUND' }); return; }
         if (path.endsWith('/subscribe')) {
           if (!subscribed.has(key) && subscribed.size >= fake.quota) { json(res, 400, { code: 'SUBSCRIPTION_LIMIT' }); return; }
@@ -189,7 +200,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
           subscribed.delete(key);
           if (![...subscribed].some((k) => k.startsWith(`${code}|`))) await sim.unsubscribe(`SIM:${code}`, key.endsWith('tick') ? 'trade' : 'book');
         }
-        json(res, 200, { ok: true });
+        json(res, 200, { success: true, message: 'ok', subscription: body });
         return;
       }
       case '/openapi.json': json(res, 200, openApiFromExpected()); return;

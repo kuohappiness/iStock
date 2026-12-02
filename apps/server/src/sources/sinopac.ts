@@ -279,7 +279,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const got = await s.client.get<unknown>('/openapi.json');
           if (!got.ok) throw new AdminError(`拿不到 /openapi.json（${got.error.kind}${got.error.kind === 'http' ? ` ${got.error.status}` : ''}）`);
           writeFileSync(join(dir, 'openapi.json'), JSON.stringify(got.value));
-          return { differences: diffOpenApi(got.value), others: otherPaths(got.value) };
+          // 轉接器用不到的多出來的欄位另外列（不算差異）：真的文件常常比轉接器讀的多。
+          const all = diffOpenApi(got.value);
+          return { differences: all.filter((d) => d.kind !== 'extra'), extra: all.filter((d) => d.kind === 'extra').map((d) => `${d.where} ${d.part} ${d.field}`), others: otherPaths(got.value) };
         },
 
         'recording-summary': async (args) => {

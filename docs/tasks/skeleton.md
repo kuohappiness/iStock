@@ -1567,3 +1567,11 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
 - `istock-admin` 加 `check-source`（8-1、8-3）、`check-secrets`（8-2）、`openapi`（握手）、`recording-summary`、`usage`、`snapshot-cost`（8-7）、`watch-top`、`watch-status`（8-4）、`compare-bars`（8-5）、`resources`（量測、8-8）。
 - 第一輪審查 25 條：重大與應改的 13 條改完，其中 `check-secrets` 從「服務給加鹽雜湊」改成「使用者那邊送字段、服務比對」（8-2 的寫法跟著改）；發生機率低的 9 條記在 [backlog 的技術債](../backlog.md#技術債)，之後再審。
 - 安裝說明第 11 步照程式寫好，標「待驗證」：第一次在基準機上走過之後照實際結果改正。
+
+#### 握手第一次（2026-12-03）
+
+- `shioaji` 在服務帳號下啟動、登入成功；8-1 的 `check-source` 20 項全部通過。
+- 先修了兩個一啟動就結束的原因：`shioaji` 的家目錄、暫存與 log 資料夾要先建好；`SJ_AGENT_HARNESS` 只認 `off`、`production`、`all`（原本給 `false`）。新的 `istock-admin source` 看得到結束的種類與錯誤代碼（不含原文）。
+- `openapi` 有 31 項差異：商品清單只有代號與市場（名稱、參考價、漲跌停在 `/api/v1/data/contracts/{code}/info`，一檔一檔查）；快照回陣列、時間欄位是 `datetime`；歷史 K 的請求包在 `contract` 裡、回應的時間欄位是 `datetime`；訂閱的 `quote_type` 是 `Tick`、`BidAsk`。轉接器與假的 `shioaji` 照真的格式改了；SSE 推播的事件內容不在文件裡，盤中錄下來核對。待驗證：一檔一檔查商品資料（同時 8 個）會不會碰到請求頻率的限制、要多久。
+- 核心只在開機查一次商品清單、查不到整天不再查；空的清單會讓排程器停掉當天的查詢：改成自己再查、空的清單回「還沒連上」，`status` 印出清單筆數與查詢有沒有被停掉。
+- 8-2 的 `check-secrets`：服務那邊找到 4 處金鑰的片段（使用者那邊 0 處），工具改成報出在哪個檔（不印內容）之後再查。
