@@ -102,7 +102,9 @@ test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態�
     const id = s.adapter.market.instruments[0]!.id;
     const first = s.history(id);
     await s.run(2);
-    assert.deepEqual(await first, { ok: false, reason: 'halted', code: result === 'empty' ? 'empty' : 'rateLimited' });
+    const got = await first;
+    assert.deepEqual(got.ok ? got : { ok: got.ok, reason: got.reason, code: got.code }, { ok: false, reason: 'halted', code: result === 'empty' ? 'empty' : 'rateLimited' });
+    if (!got.ok && result !== 'empty') assert.equal(got.message, '模擬的「超過限制」', '轉接器的錯誤說明帶出來');
     assert.equal(s.scheduler.status().halted?.reason, result);
     const calls = s.results.length;
     const again = s.history(s.adapter.market.instruments[1]!.id);

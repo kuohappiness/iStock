@@ -239,16 +239,19 @@ function unreadable(dataDir: string): Check[] {
   });
 }
 
-interface SecretsResult { found: number; files: number; unread: number; window: number; serviceLog: boolean }
+interface SecretsResult { found: number; files: number; unread: number; window: number; serviceLog: boolean; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
 
 /**
- * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。只印個數。
+ * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。印個數，服務那邊的另外印位置與相對路徑（不印內容）。
  * 讀不到的位置、一個檔都沒掃到、一個程序的命令列都沒讀到，都不算通過。
  */
 async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>, client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
   if (server.window !== WINDOW) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
   const user = await scanUserSide(REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches, platform.measure);
   console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
+  // 在哪裡：位置的名稱、底下的相對路徑與處數（不含內容）。
+  for (const h of server.hits ?? []) console.log(`  找到｜${h.at}｜${h.path}｜${h.count} 處`);
+  for (const u of server.unreadPaths ?? []) console.log(`  讀不到｜${u.at}｜${u.path}`);
   console.log(`這個帳號這邊：掃了 ${user.files} 個檔、${user.processes} 個程序的命令列，找到 ${user.found} 處${user.unread ? `；${user.unread} 個位置讀不到` : ''}`);
   const found = server.found + user.found;
   const unread = server.unread + user.unread;

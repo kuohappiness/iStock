@@ -79,7 +79,7 @@ export interface CoreStatus {
   /** 商品清單有幾檔（0 是還沒查到）。 */
   instruments: number;
   /** 商品清單最後一次查不到的原因；查到了就沒有。 */
-  instrumentsFailure: { reason: string; code: string | undefined } | undefined;
+  instrumentsFailure: { reason: string; code: string | undefined; message?: string | undefined } | undefined;
 }
 
 export interface CoreOptions {
@@ -142,7 +142,7 @@ export function createCore(options: CoreOptions): Core {
   let tradingDay: TradingDay | undefined;
   let scheduler: Scheduler | undefined;
   /** 商品清單最後一次查不到的原因（查到了就清掉；status 印出來）。 */
-  let instrumentsFailure: { reason: string; code: string | undefined } | undefined;
+  let instrumentsFailure: { reason: string; code: string | undefined; message?: string | undefined } | undefined;
   let instrumentsRetryMs = INSTRUMENTS_RETRY_MS;
   let nextInstrumentsAt = 0;
   let instrumentsRetrying: Promise<void> | undefined;
@@ -313,8 +313,8 @@ export function createCore(options: CoreOptions): Core {
         run: () => adapter.instruments(),
       });
       if (!outcome.ok) {
-        log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code, retryInMs: instrumentsRetryMs });
-        instrumentsFailure = { reason: outcome.reason, code: outcome.code };
+        log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code, message: outcome.message, retryInMs: instrumentsRetryMs });
+        instrumentsFailure = { reason: outcome.reason, code: outcome.code, message: outcome.message };
         return;
       }
       instrumentsFailure = undefined;

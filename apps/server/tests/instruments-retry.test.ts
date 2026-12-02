@@ -21,6 +21,7 @@ test('商品清單開機時查不到：隔一段時間自己再查，查到了�
   assert.equal(h.core.instrumentList().length, 0, '開機時查不到');
   assert.equal(h.core.status().instruments, 0);
   assert.equal(h.core.status().instrumentsFailure?.code, 'disconnected');
+  assert.equal(h.core.status().instrumentsFailure?.message, 'not ready', '轉接器的錯誤說明（例如 HTTP 的狀態碼）也帶出來，status 印得出原因');
   assert.equal(h.core.snapshots.all().length, 0);
   // 第一次 tick 馬上再查（還是失敗），之後 30 秒、60 秒
   // 再查是在背景（先讀儲存、再問來源）：等它真的問了，不靠固定的時間（CI 的機器忙時比較慢）。

@@ -17,7 +17,7 @@ import type { Core } from '../src/core/core.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { createSinopacServer } from '../src/sources/sinopac.ts';
+import { createSinopacServer, skipInScan } from '../src/sources/sinopac.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { at, DAY } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
@@ -124,4 +124,23 @@ test('F-6 check-secrets 也找 FinLab 的憑證：保管處裡的每一樣都比
   writeFileSync(join(dir, 'finlab', 'home', '.finlab', 'left-over.json'), JSON.stringify({ refresh_token: token }));
   const found = await commands['check-secrets']!({}) as { found: number };
   assert.equal(found.found, 1);
+  // 下載下來的套件（site-packages、uv 的快取）不掃：套件裡本來就公開的值會對得上（第一次握手）。
+  for (const sub of [['venv', 'Lib', 'site-packages', 'finlab', 'cli'], ['uv-cache', 'archive-v0', 'x', 'finlab', 'cli']]) {
+    mkdirSync(join(dir, 'finlab', ...sub), { recursive: true });
+    writeFileSync(join(dir, 'finlab', ...sub, 'login.py'), `KEY = "${token}"\n`);
+  }
+  const skipped = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
+  assert.equal(skipped.found, 1);
+  assert.deepEqual(skipped.hits, [{ at: '資料夾', path: join('finlab', 'home', '.finlab', 'left-over.json'), count: 1 }]);
+});
+
+test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {
+  const finlab = join('data', 'finlab');
+  assert.ok(skipInScan(join(finlab, 'uv-cache'), finlab));
+  assert.ok(skipInScan(join(finlab, 'venv', 'Lib', 'site-packages', 'finlab'), finlab));
+  assert.ok(!skipInScan(join(finlab, 'venv'), finlab));
+  assert.ok(!skipInScan(join(finlab, 'home', '.finlab', 'x.json'), finlab));
+  assert.ok(!skipInScan(join('data', 'other', 'site-packages'), finlab), 'FinLab 以外的不跳過');
+  for (const name of ['NTUSER.DAT', 'ntuser.dat.LOG1', 'UsrClass.dat', 'UsrClass.dat.LOG2']) assert.ok(skipInScan(join('home', name), finlab), name);
+  assert.ok(!skipInScan(join('home', 'notes.dat'), finlab));
 });
