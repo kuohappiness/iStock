@@ -46,7 +46,11 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
   compare-bars         即時合成的 1 分 K 和永豐的歷史 1 分 K 逐根比對（收盤後；8-5）。第一次開始，之後再打一次看結果
-  resources [日期]     資源取樣的摘要（伺服器要加 --measure；量測、8-8）`;
+  resources [日期]     資源取樣的摘要（伺服器要加 --measure；量測、8-8）
+FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證與股票代號）：
+  finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
+  finlab-status        上次補資料的時間、結果、檔數、K 棒數、事件數、對不上的次數
+  finlab-sync [full]   現在就補一次（full：從頭補齊）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -110,7 +114,16 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
+    case 'finlab-status':
       request = { cmd: command };
+      break;
+    case 'finlab-sync':
+      if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { full: rest[0] === 'full' } };
+      break;
+    case 'finlab-login':
+      if (rest.length) { console.error(USAGE); return 2; }
+      request = { cmd: 'finlab-login-start' };
       break;
     case 'recording-summary':
       if (!rest[0]) { console.error(USAGE); return 2; }
@@ -162,6 +175,7 @@ async function main(): Promise<number> {
     // 先確認對方是真的伺服器，才讀要送的值。
     if (command === 'set-host') request.args = { host: await readHidden('私人網路的網址（不顯示）：') };
     if (command === 'set-secret') request.args = { ...request.args, value: await readHidden('金鑰的值（不顯示）：') };
+    if (command === 'finlab-login') return await finlabLogin(client, platform);
     const result = await client.call(request.cmd, request.args);
     if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform, client);
     if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
@@ -177,6 +191,28 @@ async function main(): Promise<number> {
 }
 
 interface Check { name: string; ok: boolean; detail: string }
+
+const LOGIN_RESULTS: Record<string, string> = {
+  ok: 'FinLab 登入成功，憑證已經存進保管處',
+  auth: 'FinLab 沒有登入成功（被拒絕或逾時）',
+  timeout: '等太久，登入頁已經失效：再跑一次 finlab-login',
+  package: 'FinLab 的套件回的格式和預期的不一樣（套件可能改版了）',
+  network: '連不上 FinLab',
+};
+
+/** 登入 FinLab：伺服器開始登入、回登入網址，這裡用瀏覽器打開，再等伺服器說結果（憑證不經過這個視窗）。 */
+async function finlabLogin(client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }, platform: { openUrl(url: string): boolean }): Promise<number> {
+  const started = await client.call('finlab-login-start') as { url?: unknown };
+  if (typeof started.url !== 'string') { console.error('伺服器沒有回登入網址'); return 1; }
+  const opened = platform.openUrl(started.url);
+  console.log(opened ? '已經在瀏覽器打開 FinLab 的登入頁，登入後回到這裡。' : '請把下面的網址貼到瀏覽器，登入後回到這裡：');
+  console.log(started.url);
+  console.log('等登入完成（最多 6 分鐘）…');
+  const done = await client.call('finlab-login-wait') as { result?: unknown };
+  const result = typeof done.result === 'string' ? done.result : 'other';
+  console.log(LOGIN_RESULTS[result] ?? `沒有登入成功（${result}）`);
+  return result === 'ok' ? 0 : 1;
+}
 
 function printChecks(checks: readonly Check[]): number {
   for (const r of checks) console.log(`${r.ok ? '通過' : '沒通過'}｜${r.name}${r.detail ? `｜${r.detail}` : ''}`);
@@ -242,6 +278,21 @@ function print(command: string, result: unknown) {
     for (const d of result as { id: string; label: string; createdAt: number; lastSeenAt: number | null; revoked: boolean }[]) {
       console.log(`${d.id}｜${d.label}｜配對 ${fmtTime(d.createdAt)}｜最後連線 ${fmtTime(d.lastSeenAt)}${d.revoked ? '｜已撤銷' : ''}`);
     }
+    return;
+  }
+  if (command === 'finlab-status' && result && typeof result === 'object') {
+    const r = result as Record<string, unknown>;
+    const c = (r.counts ?? {}) as Record<string, unknown>;
+    const v = (r.versions ?? {}) as Record<string, unknown>;
+    console.log(`憑證：${r.credentials ? '有' : '沒有（先跑 finlab-login）'}`);
+    console.log(`正在跑：${r.running ?? '沒有'}`);
+    console.log(`上次：${fmtTime(r.lastRunAt)}｜結果 ${r.lastResult ?? '—'}｜花 ${typeof r.durationMs === 'number' ? Math.round(r.durationMs / 1000) : '—'} 秒`);
+    console.log(`上次成功：${fmtTime(r.lastSuccessAt)}｜資料到 ${r.lastDay ?? '—'}｜從頭補齊過：${r.fullDone ? '是' : '還沒'}`);
+    console.log(`檔數 ${c.instruments ?? '—'}｜日 K ${c.bars ?? '—'} 根｜事件 ${c.events ?? '—'} 筆｜清單裡沒有的代號 ${c.unknownCodes ?? '—'} 個`);
+    console.log(`沒收的（價格不在小數位數上、欄位壞掉）${c.offTick ?? '—'}｜FinLab 缺開高低的天數 ${c.skipped ?? '—'}`);
+    console.log(`蓋掉伺服器自己存、又不一樣的日 K ${c.replacedBars ?? '—'} 根｜參考價對不上的事件 ${c.mismatchedEvents ?? '—'} 筆`);
+    console.log(`核對還原：${c.checked ?? '—'} 檔，差超過 0.5% 的 ${c.checkFailed ?? '—'} 檔`);
+    console.log(`版本：uv ${v.uv ?? '—'}｜Python ${v.python ?? '—'}｜finlab ${v.finlab ?? '—'}`);
     return;
   }
   if (command === 'status' && result && typeof result === 'object') {

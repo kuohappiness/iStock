@@ -1,4 +1,5 @@
 // Linux（雲端開發與 CI）。保管處一律拒絕存真的帳密（第 4 段 4b 第 3 點）；「Linux 部署」之後才做，要明確的設定才打開。
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { posix } from 'node:path';
@@ -56,6 +57,17 @@ export const linux: Platform = {
   queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? 'tailscale', timeoutMs),
 
   createVault: () => createRefusingVault(),
+  openUrl(url) {
+    if (!/^https:\/\/[^\s"]+$/.test(url) || !process.env.DISPLAY) return false;
+    try {
+      const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+      child.on('error', () => undefined);
+      child.unref();
+      return true;
+    } catch {
+      return false;
+    }
+  },
 
   // 雲端開發與 CI 不睡眠；「Linux 部署」之後再看（systemd-inhibit）。
   keepAwake: () => ({ release() {}, onExit() {} }),

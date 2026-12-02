@@ -36,6 +36,8 @@ export interface Platform {
   secureEndpoint(endpoint: string): void;
   /** doctor 用：這個檔或資料夾是不是只有自己（與 SYSTEM、Administrators，和給了的 readers）讀寫得到。 */
   checkPrivate(path: string, kind: 'file' | 'dir' | 'socket', readers?: readonly string[]): PrivateCheck;
+  /** 在使用者的瀏覽器打開一個 https 網址（istock-admin finlab-login 用）；打不開回 false，呼叫的人改請使用者自己複製。 */
+  openUrl(url: string): boolean;
 
   // ── Funnel 的檢查（4a 第 2 點）──
   /** 跑一次 `tailscale serve status --json`；command 給了就用它（測試用的假指令，可以是「程式＋前面的參數」）。輸出不交給 log。 */

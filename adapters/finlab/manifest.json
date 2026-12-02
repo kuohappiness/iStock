@@ -1,0 +1,42 @@
+{
+  "manifest": 0,
+  "id": "istock.adapter-finlab",
+  "name": "FinLab 歷史行情",
+  "version": "0.1.0",
+  "description": "多年的日 K 與除權息、減資（docs/tasks/finlab-adapter.md）。每個人用自己的 FinLab 帳號，資料只給這一份伺服器用。",
+  "core": ">=0 <1",
+  "runsOn": ["server"],
+  "process": "separate",
+  "activation": ["startup"],
+  "provides": {
+    "adapter": {
+      "source": "finlab",
+      "venues": ["TWSE", "TPEX"],
+      "quotas": {
+        "dailyBytes": { "reported": false }
+      },
+      "capabilities": [
+        { "name": "history.bar", "intervals": ["1d"], "earliest": "2007-04-23" },
+        { "name": "history.corporateAction" }
+      ],
+      "credentials": [
+        { "name": "refreshToken", "title": "FinLab 的 refresh token", "for": ["*"] },
+        { "name": "sessionId", "title": "FinLab 的 session id", "for": ["*"] },
+        { "name": "apiKey", "title": "FinLab 的 api key", "for": ["*"] }
+      ]
+    }
+  },
+  "permissions": [
+    "network:finlab.finance",
+    "network:finlab.tw",
+    "network:securetoken.googleapis.com",
+    "network:storage.googleapis.com",
+    "network:files.pythonhosted.org",
+    "network:pypi.org",
+    "network:github.com",
+    "credentials:refreshToken",
+    "credentials:sessionId",
+    "credentials:apiKey"
+  ],
+  "entry": { "server": "src/index.ts" }
+}
