@@ -6,6 +6,7 @@
 // 建立時權限只給伺服器的帳號（platform.preparePrivateDir）。錄行情寫進 repo 的 .local/recordings/（recorder.ts）。
 //
 // 指令：
+// - source、source-restart：來源的狀態（含 shioaji 為什麼結束的種類，不含原文）；再試一次（今天的重啟次數歸零）。
 // - check-source（8-1、8-3）：程式的雜湊、聽埠的是自己啟動的那一個而且只在 127.0.0.1、沒帶認證的 HTTP 與 SSE 被拒、
 //   別的網站的 Origin 拿不到允許、工作資料夾沒有 .env、預設的 log 與暫存位置沒有新的檔、子程序的環境變數的名稱、模式、
 //   資料夾的權限（SID 比對）。
@@ -189,6 +190,17 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       }
 
       return {
+        // 來源現在怎樣：等金鑰、程式的問題、shioaji 在跑／重啟中／停了（原因、結束代碼、輸出裡的種類與錯誤代碼）、聽埠的確認。
+        source: () => {
+          const s = need();
+          return { state: s.state, listener: s.listener.kind, adapter: s.adapter.mode };
+        },
+        // 使用者要求再試（例如金鑰生效了）：今天的重啟次數歸零、馬上啟動。
+        'source-restart': () => {
+          need().restartProcess();
+          return { requested: true };
+        },
+
         'check-source': async () => {
           const s = need();
           const checks: { name: string; ok: boolean; detail: string }[] = [];

@@ -71,6 +71,11 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
   const { fake, commands } = await setup(t);
+  const status = await commands['source']!({}) as { state: { kind: string; process?: { kind: string } }; listener: string; adapter: string };
+  assert.equal(status.state.kind, 'process');
+  assert.equal(status.state.process?.kind, 'running');
+  assert.equal(status.listener, 'ok');
+  assert.deepEqual(await commands['source-restart']!({}), { requested: true }, '在跑的時候要求再試：只把次數歸零，不另外啟動');
   const usage = await commands['usage']!({});
   assert.ok(usage && typeof (usage as { remainingBytes: unknown }).remainingBytes === 'number');
   assert.ok(fake.requests.some((r) => r.path === '/api/v1/auth/usage' && r.authorized));
