@@ -58,7 +58,8 @@ export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
     SJ_PRODUCTION: options.production ? 'true' : 'false',
     SJ_LOG_DIR: options.logDir,
     SJ_HOME_PATH: options.homeDir,
-    SJ_AGENT_HARNESS: 'false',
+    // 官方只認 off、production、all（Sinotrade/Shioaji 的 references/AGENT_HARNESS.md〈Effective modes〉）；寫 'false' 會一啟動就結束（8-1 實測）。
+    SJ_AGENT_HARNESS: 'off',
     // 只留警告以上：SJ_HTTP_LOG=false 從 1.7.2 起沒有作用，info 的 log 一天可以長到約 100 MB（待握手時驗）。
     RUST_LOG: 'warn',
   };

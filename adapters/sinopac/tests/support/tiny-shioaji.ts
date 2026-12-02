@@ -4,6 +4,12 @@ import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 const file = process.argv.at(-1)!;
+// 和真的一樣：SJ_AGENT_HARNESS 只認 off、production、all，其他值一啟動就結束（8-1 實測過 'false'）。
+const harness = process.env['SJ_AGENT_HARNESS'];
+if (harness !== undefined && !['off', 'production', 'all'].includes(harness)) {
+  process.stderr.write('error: invalid value for SJ_AGENT_HARNESS\n');
+  process.exit(1);
+}
 const [host, port] = (process.env['SJ_HTTP_ADDR'] ?? '').split(':');
 createServer((req, res) => {
   appendFileSync(file, `${JSON.stringify({ path: req.url, auth: req.headers.authorization !== undefined })}\n`);
