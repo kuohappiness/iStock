@@ -10,6 +10,7 @@
 |---|---|---|---|---|
 | 核心格式草案：標準資料模型與模組說明書 | 規劃中 | 第 4 步的骨架用它跑過、量過速度，改好再寫成決定 | AI（第 4 步） | [入口](plans/core-formats.md) |
 | 產品願景與架構藍圖 | 規劃中 | 第 4 步「能動的骨架」照[規格](tasks/skeleton.md)開工 | AI | [入口](plans/product-vision.md) |
+| FinLab 轉接器：多年日 K 與除權息 | 規劃中 | 照〈分段〉做 F1～F4（雲端） | AI | [入口](tasks/finlab-adapter.md) |
 | 第一個里程碑：能動的骨架 | 實作中 | 第 8 段 | AI | [入口](tasks/skeleton.md) |
 
 ## 等觸發點

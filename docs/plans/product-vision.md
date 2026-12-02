@@ -68,7 +68,7 @@
 
 ### FinLab 模組群
 
-[FinLab](https://finlab-docs.pages.dev/en/details/get_data/) 適合盤後、選股、回測，但不提供盤中即時行情。官方文件列出的資料以日、月、季為單位，且只有 Python 套件，所以 FinLab 模組跑在伺服器上。
+[FinLab](https://doc.finlab.tw/) 適合盤後、選股、回測，但不提供盤中即時行情。官方文件列出的資料以日、月、季為單位，且只有 Python 套件，所以 FinLab 模組跑在伺服器上。
 
 | 模組 | 用到的 FinLab 資源 | 在畫面上看到什麼 |
 | --- | --- | --- |
@@ -83,7 +83,7 @@
 要注意的地方：
 
 - 官方文件寫明免費用戶不含最近的資料，要最新資料需 VIP 方案。
-- 每日下載額度只在第三方整理中看到（免費 500MB、VIP 5000MB），官方頁面未列。伺服器先把資料存在本機，每天只下載更新的部分。
+- 每日下載額度：免費 500 MB、VIP 5,000 MB，台北時間早上 8 點重置（官方套件的錯誤訊息，[references](../references/finlab/README.md#額度與快取)）。伺服器先把資料存在本機，每天只下載更新的部分。
 - 帳號共用與資料轉發的條款還沒讀到，確認前 FinLab 模組一律用每位使用者自己的帳號，不共用。
 - 官方文件沒有提到券商分點資料，之後需要時再查完整資料目錄。
 
@@ -157,7 +157,7 @@
 | [台新 Core](https://mlapi.tssco.com.tw/web_api/service/home) | 50 檔（另一份官方文件寫 500） | 未確認 | 1 個月 | 有 | 有 | Python、C#；只支援 Windows | 不建議，伺服器受限於 Windows |
 | [富邦 Neo](https://www.fbs.com.tw/TradeAPI/en/docs/market-data/rate-limit/) | 每連線 300 個訂閱、最多 7 條連線 | 快照 300 次/分 | 有 | 有 | 有 | Python、Node.js、C# | 備選；訂閱額度大 |
 | [富果](https://developer.fugle.tw/pricing) | 免費 5 個；月費 1,499 元 300 個；月費 2,999 元 2,000 個 | 有（付費方案） | 2010 年起 | 期權 | 無 | 任何語言（WebSocket、REST） | 備選；一人一帳號，要付費 |
-| [FinLab](https://finlab-docs.pages.dev/en/details/get_data/) | 無盤中即時 | 無 | 日頻，VIP 含最新資料 | 未確認 | 可接永豐 | Python | 盤後、基本面、選股、回測 |
+| [FinLab](https://doc.finlab.tw/) | 無盤中即時 | 無 | 日頻，VIP 含最新資料 | 未確認 | 可接永豐 | Python | 盤後、基本面、選股、回測 |
 
 各券商的 API 都需要該券商的帳戶。「訂閱數」通常是「股票數 × 頻道數」：同一檔要成交加五檔就用掉 2 個。上市櫃將近 2,000 檔，沒辦法全部即時推播，所以分兩層：自選股走即時推播，全市場排行與掃描走快照。
 
@@ -285,7 +285,7 @@
 - [台新證券 API 雙平台（Core 與 Nova 比較）](https://www.tssco.com.tw/zip/20241204095312/index.html)、[台新數位 API 專區](https://mlapi.tssco.com.tw/web_api/service/home)、[台新證券報價 API 暨下單 API 服務目錄書](https://mlapi.tssco.com.tw/web_api/service/document/api-service-doc)
 - [富邦 Neo API 行情限制](https://www.fbs.com.tw/TradeAPI/en/docs/market-data/rate-limit/)
 - [富果方案及價格](https://developer.fugle.tw/pricing)、[富果行情使用規範](https://developer.fugle.tw/docs/data/intro/)
-- [FinLab 資料取得說明](https://finlab-docs.pages.dev/en/details/get_data/)、[FinLab 資料 API 參考](https://finlab-docs.pages.dev/reference/data/)
+- [FinLab 官方文件](https://doc.finlab.tw/)（2026-12 從 `finlab-docs.pages.dev` 搬過去）、[我們讀套件查到的事實](../references/finlab/README.md)
 - [證券商受理投資人使用應用程式介面（API）服務作業規範](https://twse-regulation.twse.com.tw/m/LawContent.aspx?FID=FL077394)、[臺灣證券交易所交易資訊使用管理辦法](https://twse-regulation.twse.com.tw/m/LawContent.aspx?FID=FL007129)
 - 架構參考的連結列在第 4 節的表格裡。
 
