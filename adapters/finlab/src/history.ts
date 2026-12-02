@@ -177,7 +177,7 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
       if (now - s.lastRunAt < wait) return undefined;
     }
     if (!s.fullDone) return { full: true };
-    // 上次成功早於「最近一個已經過去的 20:00」就補：只在白天開的電腦每天開機時補，20:00 那次失敗、過午夜才成功的隔天照樣補。
+    // 上次成功早於「最近一個已經過去的 20:00」就補：20:00 時沒開機的電腦下次開機就補，20:00 那次失敗、過午夜才成功的隔天照樣補。
     const { day, microsOfDay } = localParts(now, 'TWSE');
     const runDay = microsOfDay >= runAt * MICROS_PER_MINUTE ? day : addDays(day, -1);
     const lastPoint = localToMicros('TWSE', runDay, Math.floor(runAt / 60), runAt % 60);

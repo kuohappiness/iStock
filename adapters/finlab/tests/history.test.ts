@@ -233,7 +233,7 @@ test('商品清單還沒拿到：不啟動子程序、不記成補齊做完（�
   assert.equal(status.lastResult, 'noInstruments');
 });
 
-test('只在白天開的電腦：前一天早上補過，今天早上開機照樣補（不是隔天才補）（審查第 6 條）', async (t) => {
+test('20:00 時沒開機：前一天早上補過，今天早上開機照樣補（不是隔天才補）（審查第 6 條）', async (t) => {
   const s = setup(t);
   s.clock.now = taipei('2026-11-05', 9, 0);
   assert.equal((await s.history.sync()).result, 'ok');
