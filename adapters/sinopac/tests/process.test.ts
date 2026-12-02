@@ -130,13 +130,13 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   proc.start();
   const waits: number[] = [];
   for (let i = 0; i < 6; i++) {
-    kids.at(-1)!.emit('exit', 1);
+    kids.at(-1)!.emit('close', 1, null);
     if (proc.state.kind !== 'restarting') break;
     waits.push(proc.state.inMs);
     timers.due.shift()!.fn();
   }
   assert.deepEqual(waits, [5_000, 10_000, 20_000, 40_000, 80_000]);
-  assert.deepEqual(proc.state, { kind: 'failed', reason: 'tooManyRestarts' });
+  assert.deepEqual(proc.state, { kind: 'failed', reason: 'tooManyRestarts', lastExit: { code: 1, signal: null, kinds: [], codes: [] } });
   assert.equal(kids.length, 6, '第一次加上重啟 5 次');
   // 同一個（伺服器沒重開）：每 10 分鐘看一次日期，隔天自己再啟動、重新算。
   assert.equal(timers.due.length, 1, '排了看日期的計時');
@@ -147,8 +147,8 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   timers.due.shift()!.fn();
   assert.equal(kids.length, 7, '隔天自己啟動');
   assert.equal(proc.state.kind, 'running');
-  kids.at(-1)!.emit('exit', 1);
-  assert.deepEqual(proc.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
+  kids.at(-1)!.emit('close', 1, null);
+  assert.deepEqual(proc.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1, lastExit: { code: 1, signal: null, kinds: [], codes: [] } });
   timers.due.length = 0;
   void proc.stop();
   day = '2026-12-01';
@@ -156,16 +156,16 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   // 伺服器重開：同一天照樣算（存在狀態檔）。
   const restarted = createShioajiProcess(options);
   restarted.start();
-  kids.at(-1)!.emit('exit', 1);
-  assert.deepEqual(restarted.state, { kind: 'failed', reason: 'tooManyRestarts' });
+  kids.at(-1)!.emit('close', 1, null);
+  assert.deepEqual(restarted.state, { kind: 'failed', reason: 'tooManyRestarts', lastExit: { code: 1, signal: null, kinds: [], codes: [] } });
   // 隔天重新算。
   day = '2026-12-02';
   const nextDay = createShioajiProcess(options);
   nextDay.start();
-  kids.at(-1)!.emit('exit', 1);
-  assert.deepEqual(nextDay.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1 });
-  // 它的輸出不接（標準錯誤會印出金鑰的前 10 個字：〈平台事實〉）。
-  assert.ok(stdio.length > 0 && stdio.every((v) => v === 'ignore'), '每次啟動都是 stdio: ignore');
+  kids.at(-1)!.emit('close', 1, null);
+  assert.deepEqual(nextDay.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1, lastExit: { code: 1, signal: null, kinds: [], codes: [] } });
+  // 輸入不接；輸出只在記憶體裡抽種類（標準錯誤會印出金鑰的前 10 個字：〈平台事實〉）。
+  assert.ok(stdio.length > 0 && stdio.every((v) => JSON.stringify(v) === '["ignore","pipe","pipe"]'));
 });
 
 test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指到別的程式（啟動時間或路徑對不上）時不結束它', async (t) => {
@@ -198,4 +198,33 @@ test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指�
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(other.exitCode === null && other.signalCode === null, true, `${Object.keys(wrong)[0]} 對不上：不結束它`);
   }
+});
+
+test('第 8 段：shioaji 結束時從輸出抽出種類與錯誤代碼，原文與金鑰都不留；restart() 把今天的次數歸零、馬上再啟動', async (t) => {
+  const s = setup(t);
+  const timers = manualTimers();
+  const logs: string[] = [];
+  const log = { info: (e: string, f?: Record<string, unknown>) => logs.push(JSON.stringify([e, f])), warn: (e: string, f?: Record<string, unknown>) => logs.push(JSON.stringify([e, f])) };
+  let launches = 0;
+  // 假的 shioaji：照真的那樣在標準錯誤印出用戶端名稱（帶金鑰的前幾個字）與登入失敗，然後結束。
+  const script = `process.stderr.write('client PYAPI/' + process.env.SJ_API_KEY.slice(0, 10) + ' login failed: LOGIN_REJECTED\\n'); process.stdout.write('starting ' + process.env.SJ_SEC_KEY + '\\n'); process.exit(3);`;
+  const options = baseOptions(s, {
+    timers, log, platform: { processInfo: () => undefined, kill() {} },
+    spawn(_file, _args, opts) { launches++; return nodeSpawn(process.execPath, ['-e', script], opts); },
+  });
+  const proc = createShioajiProcess(options);
+  s.stops.push(() => proc.stop());
+  proc.start();
+  for (let i = 0; i < 200 && proc.state.kind !== 'restarting'; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(proc.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1, lastExit: { code: 3, signal: null, kinds: ['login'], codes: ['LOGIN_REJECTED'] } });
+  const text = JSON.stringify([proc.state, logs]);
+  for (const secret of [KEY, SECRET]) for (let i = 0; i + 6 <= secret.length; i++) assert.ok(!text.includes(secret.slice(i, i + 6)), '狀態與 log 裡沒有金鑰的片段');
+  assert.ok(!text.includes('PYAPI'), '原文不留');
+  // 用光今天的次數之後，使用者要求再試：次數歸零、馬上啟動。
+  writeFileSync(options.stateFile, JSON.stringify({ day: '2026-12-01', restarts: 5 }));
+  timers.due.length = 0;
+  const before = launches;
+  proc.restart();
+  assert.equal(launches, before + 1, '馬上啟動');
+  assert.equal(JSON.parse(readFileSync(options.stateFile, 'utf8')).restarts, 0);
 });

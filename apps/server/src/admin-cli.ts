@@ -35,6 +35,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   unmark-closed <日期> 取消休市的標記（標錯了的時候）
   perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值
 接永豐時（第 8 段；只印通過與否、數字、欄位的名稱與型別）：
+  source               來源的狀態：等金鑰、shioaji 在跑或停了（為什麼結束的種類與錯誤代碼，不印原文）
+  source-restart       再試一次：今天的重啟次數歸零、馬上啟動 shioaji（例如金鑰生效了）
   check-source         shioaji 的檢查（8-1）與資料夾的權限（8-3）
   check-secrets        找金鑰的片段：服務那邊與這個帳號這邊（repo、終端機的指令歷史、程序的命令列）（8-2）
   openapi              存下 shioaji 的介面說明，印它和轉接器以為的格式差在哪裡（握手）
@@ -107,7 +109,7 @@ async function main(): Promise<number> {
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
-    case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
+    case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
       request = { cmd: command };
       break;
     case 'recording-summary':

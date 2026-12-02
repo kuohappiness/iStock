@@ -8,7 +8,10 @@
 //   之後每 10 分鐘看一次日期，到了隔天自己再啟動（伺服器不用重開）。次數存在狀態檔，伺服器重開也照算。
 // - 伺服器啟動時清掉上一次留下來的：狀態檔記著程序編號、啟動時間與程式的路徑，三個都和現在那個編號的程序對得上才結束它，
 //   編號被別的程式重用時不會殺錯。
-// - 子程序的輸出不接（stdio: ignore）、不寫 log：6b 的哨兵測試看到它的標準錯誤會印出金鑰的前 10 個字（〈平台事實〉）。
+// - 子程序的輸出不存、不寫 log、不轉給任何地方：6b 的哨兵測試看到它的標準錯誤會印出金鑰的前 10 個字（〈平台事實〉）。
+//   只在記憶體裡一行一行比對，抽出「為什麼結束」的種類（登入、網路、埠、權限、當掉）與全大寫加底線的錯誤代碼
+//   （金鑰沒有底線；和金鑰重疊的代碼也丟掉），連同結束代碼放進狀態與 log（第 8 段握手：不然看不出為什麼一直結束）。
+// - restart()：使用者用 istock-admin 要求時，把今天的重啟次數歸零、馬上再啟動（例如金鑰生效了）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -61,12 +64,45 @@ export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
   };
 }
 
+/** 程序結束時抽出來的：結束代碼、輸出裡出現過的種類與錯誤代碼（不含原文）。 */
+export interface ExitInfo {
+  code: number | null;
+  signal: string | null;
+  kinds: string[];
+  codes: string[];
+}
+
 export type ShioajiState =
   | { kind: 'stopped' }
   | { kind: 'starting' }
   | { kind: 'running'; pid: number }
-  | { kind: 'restarting'; inMs: number; restartsToday: number }
-  | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'spawn' };
+  | { kind: 'restarting'; inMs: number; restartsToday: number; lastExit?: ExitInfo }
+  | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'spawn'; lastExit?: ExitInfo };
+
+/** 輸出的一行屬於哪幾種（看意思的關鍵字；不存原文）。 */
+const KINDS: readonly [string, RegExp][] = [
+  ['login', /login|log in|unauthori[sz]ed|forbidden|\b40[13]\b|api.?key|secret|credential|token|sign/i],
+  ['network', /connect|timed? ?out|dns|resolve|network|unreachable|refused|tls|certificate|proxy/i],
+  ['port', /address already in use|already in use|\bbind\b|10048/i],
+  ['permission', /permission denied|access is denied|eacces|eperm/i],
+  ['crash', /panic|panicked|stack overflow|segmentation/i],
+];
+const CODE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g;
+const MAX_CODES = 8;
+const MAX_LINE = 4096;
+
+/** 一行輸出抽出種類與代碼，加進 info（secrets 裡有的片段不收）。 */
+export function classifyLine(line: string, secrets: readonly string[], info: { kinds: Set<string>; codes: Set<string> }): void {
+  let matched = false;
+  for (const [kind, re] of KINDS) if (re.test(line)) { info.kinds.add(kind); matched = true; }
+  if (!matched && /error|fail|fatal/i.test(line)) info.kinds.add('other');
+  for (const m of line.matchAll(CODE)) {
+    const code = m[0];
+    if (code.length > 40 || info.codes.size >= MAX_CODES) continue;
+    if (secrets.some((s) => s && (s.includes(code) || code.includes(s)))) continue;
+    info.codes.add(code);
+  }
+}
 
 interface StateFile {
   pid?: number;
@@ -100,6 +136,8 @@ export interface ShioajiProcess {
   start(): void;
   /** 結束它（不再重啟），清掉狀態檔的程序編號。 */
   stop(): Promise<void>;
+  /** 今天的重啟次數歸零，沒在跑就馬上啟動（使用者要求時）。 */
+  restart(): void;
   readonly state: ShioajiState;
 }
 
@@ -113,6 +151,9 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   let child: ChildProcess | undefined;
   let restartTimer: unknown;
   let stopping = false;
+  let output = { kinds: new Set<string>(), codes: new Set<string>() };
+  let lastExit: ExitInfo | undefined;
+  const secrets = () => [options.env.credentials.apiKey, options.env.credentials.secretKey];
 
   const setState = (next: ShioajiState) => { state = next; options.onState?.(next); };
 
@@ -148,14 +189,28 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     setState({ kind: 'starting' });
     let proc: ChildProcess;
     try {
-      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: 'ignore', windowsHide: true });
+      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch {
       setState({ kind: 'failed', reason: 'spawn' });
       return;
     }
     child = proc;
-    proc.once('error', () => { if (child === proc) onExit(); });
-    proc.once('exit', () => { if (child === proc) onExit(); });
+    output = { kinds: new Set(), codes: new Set() };
+    const seen = output;
+    for (const stream of [proc.stdout, proc.stderr]) {
+      if (!stream) continue;
+      let carry = '';
+      stream.on('data', (chunk: Buffer) => {
+        const lines = (carry + chunk.toString('utf8')).split(/\r?\n/);
+        carry = (lines.pop() ?? '').slice(-MAX_LINE);
+        for (const line of lines) classifyLine(line.slice(0, MAX_LINE), secrets(), seen);
+      });
+      stream.on('end', () => { if (carry) classifyLine(carry, secrets(), seen); carry = ''; });
+      stream.on('error', () => {});
+    }
+    proc.once('error', () => { if (child === proc) onExit(null, null); });
+    // 'close' 在輸出都讀完之後才來（'exit' 可能比最後一段輸出早到），種類才收得全。
+    proc.once('close', (code: number | null, signal: string | null) => { if (child === proc) onExit(code, signal); });
     const pid = proc.pid;
     if (pid === undefined) return;
     const info = options.platform.processInfo(pid);
@@ -163,16 +218,17 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     setState({ kind: 'running', pid });
   };
 
-  const onExit = () => {
+  const onExit = (code: number | null, signal: string | null) => {
     child = undefined;
+    lastExit = { code: typeof code === 'number' ? code : null, signal: typeof signal === 'string' ? signal : null, kinds: [...output.kinds].sort(), codes: [...output.codes].sort() };
     if (stopping) return;
     const saved = readState();
     const day = options.today();
     const restarts = saved.day === day ? (saved.restarts ?? 0) : 0;
     if (restarts >= MAX_RESTARTS_PER_DAY) {
-      options.log?.warn('sinopac.restart-limit', { restarts });
+      options.log?.warn('sinopac.restart-limit', { restarts, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
       writeState({ day, restarts });
-      setState({ kind: 'failed', reason: 'tooManyRestarts' });
+      setState({ kind: 'failed', reason: 'tooManyRestarts', lastExit });
       const waitForNextDay = () => {
         restartTimer = timers.setTimeout(() => {
           restartTimer = undefined;
@@ -187,8 +243,8 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     }
     const inMs = FIRST_BACKOFF_MS * 2 ** restarts;
     writeState({ day, restarts: restarts + 1 });
-    options.log?.warn('sinopac.exited', { restartInMs: inMs, restartsToday: restarts + 1 });
-    setState({ kind: 'restarting', inMs, restartsToday: restarts + 1 });
+    options.log?.warn('sinopac.exited', { restartInMs: inMs, restartsToday: restarts + 1, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
+    setState({ kind: 'restarting', inMs, restartsToday: restarts + 1, lastExit });
     restartTimer = timers.setTimeout(() => { restartTimer = undefined; launch(); }, inMs);
   };
 
@@ -212,6 +268,14 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       const { pid: _pid, startedAt: _s, path: _p, ...rest } = readState();
       if (existsSync(options.stateFile)) writeState(rest);
       setState({ kind: 'stopped' });
+    },
+    restart() {
+      stopping = false;
+      if (restartTimer !== undefined) { timers.clearTimeout(restartTimer); restartTimer = undefined; }
+      const { restarts: _r, ...rest } = readState();
+      writeState({ ...rest, day: options.today(), restarts: 0 });
+      options.log?.info('sinopac.restart-requested');
+      if (!child) launch();
     },
     get state() { return state; },
   };
