@@ -162,7 +162,7 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   };
   const diffs = diffOpenApi(doc);
   assert.deepEqual(diffs.filter((d) => d.where !== 'GET /api/v1/auth/usage' && d.where !== 'GET /api/v1/info').map((d) => `${d.where}|${d.kind}`).sort(), [
-    'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
+    'GET /api/v1/data/contracts/{code}/info|missing', 'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
     'POST /api/v1/stream/subscribe|missing', 'POST /api/v1/stream/unsubscribe|missing',
   ]);
   assert.deepEqual(diffs.filter((d) => d.where === 'GET /api/v1/info'), [{ where: 'GET /api/v1/info', part: 'response', field: 'version', kind: 'extra', actual: 'string' }]);
@@ -171,6 +171,21 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   ]);
   assert.deepEqual(otherPaths(doc), { count: 1, upload: 0, order: 1, watched: [] });
   assert.deepEqual(otherPaths({ paths: { ...doc.paths, '/api/v1/data/scanner': {}, '/api/v1/x': {} } }).watched, ['/api/v1/data/scanner']);
+});
+
+test('握手：好幾種裡選一種（oneOf）時，選欄位最像的那一個比（台股與美股的快照、一般與組合的商品）', () => {
+  const tw = { allOf: [schema({ datetime: { type: 'string' }, code: { type: 'string' } }), schema({ region: { type: 'string' } })] };
+  const us = schema({ symbol: { type: 'string' }, region: { type: 'string' } });
+  const combo = schema({ legs: { type: 'array', items: schema({ code: { type: 'string' } }) } });
+  const ref = schema({ code: { type: 'string' }, exchange: { type: 'string' }, security_type: { type: 'string' } });
+  const doc = { paths: { '/api/v1/data/snapshots': { post: {
+    requestBody: { content: { 'application/json': { schema: schema({ contracts: { type: 'array', items: { oneOf: [combo, ref] } } }) } } },
+    responses: { '200': { content: { 'application/json': { schema: { type: 'array', items: { oneOf: [tw, us] } } } } } },
+  } } } };
+  const diffs = diffOpenApi(doc).filter((d) => d.where === 'POST /api/v1/data/snapshots');
+  assert.deepEqual(diffs.filter((d) => d.part === 'request'), [], '一般商品那一種對得上');
+  assert.ok(diffs.some((d) => d.part === 'response' && d.field === '[].open' && d.kind === 'missing'), '選了台股那一種，少的照樣列出來');
+  assert.ok(!diffs.some((d) => d.field === '[].symbol'), '沒有選美股那一種');
 });
 
 test('recording-summary 一行一行加：和一次給全部的結果一樣', () => {

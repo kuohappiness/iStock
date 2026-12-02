@@ -7,30 +7,37 @@ type Shape = 'string' | 'number' | 'integer' | 'boolean' | readonly [Shape] | { 
 
 const contractRef = { security_type: 'string', exchange: 'string', code: 'string' } as const;
 
-/** 回應（200 的 application/json）與請求的內文，照 wire.ts 的型別寫。 */
+/**
+ * 回應（200 的 application/json）與請求的內文，照 wire.ts 的型別寫（第 8 段握手時照真的 `shioaji` 1.8.0 改過）。
+ * 只列轉接器會讀或會送的欄位；真的文件多出來的欄位會列成 extra，那些不影響轉接器。
+ */
 export const EXPECTED: Readonly<Record<string, { request?: Shape; response?: Shape }>> = {
   'GET /api/v1/info': { response: { simulation: 'boolean' } },
   'GET /api/v1/auth/usage': { response: { connections: 'integer', bytes: 'integer', limit_bytes: 'integer', remaining_bytes: 'integer' } },
   'GET /api/v1/data/contracts': {
     response: {
-      contracts: [{ code: 'string', name: 'string', exchange: 'string', unit: 'number', reference: 'number', limit_up: 'number', limit_down: 'number', update_date: 'string' }],
-      total: 'integer', page: 'integer', page_size: 'integer',
+      contracts: [{ code: 'string', exchange: 'string', region: 'string', security_type: 'string', target_code: 'string' }],
+      region: 'string', security_type: 'string', total: 'integer', page: 'integer', page_size: 'integer', max_page: 'integer',
+    },
+  },
+  'GET /api/v1/data/contracts/{code}/info': {
+    response: {
+      code: 'string', exchange: 'string', dataset: 'string', name: 'string', category: 'string', unit: 'number', reference: 'number',
+      limit_up: 'number', limit_down: 'number', update_date: 'string', day_trade: 'string',
     },
   },
   'POST /api/v1/data/snapshots': {
     request: { contracts: [contractRef] },
-    response: {
-      snapshots: [{
-        ts: 'string', code: 'string', exchange: 'string', open: 'number', high: 'number', low: 'number', close: 'number', tick_type: 'string',
-        change_price: 'number', change_rate: 'number', change_type: 'string', average_price: 'number', volume: 'number', total_volume: 'number',
-        amount: 'number', total_amount: 'number', yesterday_volume: 'number', buy_price: 'number', buy_volume: 'number', sell_price: 'number',
-        sell_volume: 'number', volume_ratio: 'number',
-      }],
-    },
+    response: [{
+      region: 'string', datetime: 'string', code: 'string', exchange: 'string', open: 'number', high: 'number', low: 'number', close: 'number', tick_type: 'string',
+      change_price: 'number', change_rate: 'number', change_type: 'string', average_price: 'number', volume: 'number', total_volume: 'number',
+      amount: 'number', total_amount: 'number', yesterday_volume: 'number', buy_price: 'number', buy_volume: 'number', sell_price: 'number',
+      sell_volume: 'number', volume_ratio: 'number',
+    }],
   },
   'POST /api/v1/data/kbars': {
-    request: { security_type: 'string', code: 'string', start: 'string', end: 'string' },
-    response: { ts: ['string'], Open: ['number'], High: ['number'], Low: ['number'], Close: ['number'], Volume: ['number'], Amount: ['number'] },
+    request: { contract: contractRef, start: 'string', end: 'string' },
+    response: { datetime: ['string'], Open: ['number'], High: ['number'], Low: ['number'], Close: ['number'], Volume: ['number'], Amount: ['number'] },
   },
   'POST /api/v1/stream/subscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
   'POST /api/v1/stream/unsubscribe': { request: { ...contractRef, quote_type: 'string', intraday_odd: 'boolean' } },
@@ -82,7 +89,25 @@ const typeName = (s: Json | undefined): string => {
   return typeof s.type === 'string' ? s.type : isObject(s.properties) ? 'object' : '（沒寫）';
 };
 
-function compare(doc: Json, expected: Shape, actual: Json | undefined, where: string, part: 'request' | 'response', field: string, out: ApiDifference[]) {
+/** 好幾種裡選一種（oneOf／anyOf 不只一個時，例如台股與美股的快照、一般與組合的商品）：選欄位和預期的最像的那一個。 */
+function pick(doc: Json, expected: Shape, actual: Json | undefined): Json | undefined {
+  if (!actual) return actual;
+  const list = Array.isArray(actual.oneOf) ? actual.oneOf : Array.isArray(actual.anyOf) ? actual.anyOf : undefined;
+  if (!list || typeof expected === 'string' || Array.isArray(expected)) return actual;
+  const names = Object.keys(expected as Record<string, Shape>);
+  let best: Json | undefined;
+  let score = -1;
+  for (const option of list) {
+    const r = resolve(doc, option);
+    const props = r && isObject(r.properties) ? r.properties : {};
+    const s = names.filter((n) => n in props).length;
+    if (s > score) { best = r; score = s; }
+  }
+  return best ?? actual;
+}
+
+function compare(doc: Json, expected: Shape, input: Json | undefined, where: string, part: 'request' | 'response', field: string, out: ApiDifference[]) {
+  const actual = pick(doc, expected, input);
   const actualType = typeName(actual);
   if (typeof expected === 'string') {
     const ok = actualType === expected || (expected === 'number' && actualType === 'integer') || (expected === 'integer' && actualType === 'number');

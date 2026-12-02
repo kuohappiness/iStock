@@ -1,8 +1,7 @@
 // `shioaji` 程式的 HTTP 與 SSE 格式，和換成標準格式的換算（docs/tasks/skeleton.md 6a 第 1～3 點；草案各欄的「永豐」）。
 //
-// ⚠ 欄位名稱與形狀還沒和鎖定版本的 /openapi.json 核對過：6b 在 Windows 的執行機上跑過，它沒登入就不聽（假金鑰登不進去就結束），
-//   所以 /openapi.json 要等第 8 段在使用者的電腦上登入之後拿（握手）。這裡照官方說明與程式裡的型別名稱寫
-//   （Python 套件的 _core.pyi、程式裡的 SnapshotData 22 欄、UsageOut 4 欄、KBarsRequest 4 欄、TickSTKv1、BidAskSTKv1），
+// HTTP 的格式照第 8 段握手時真的 `shioaji` 1.8.0 給的 /openapi.json 改過（商品清單、商品資料、快照、歷史 K、訂閱）。
+// ⚠ SSE 推播的事件內容不在 OpenAPI 文件裡，還是照官方說明與程式裡的型別名稱寫（TickSTKv1、BidAskSTKv1）：盤中錄下來核對。
 //   格式只寫在這一個檔：核對出不一樣時只改這裡與假的 shioaji（tests/support/fake-shioaji.ts），轉接器的其他部分不動。
 //
 // 換算（草案 1.2～1.5、2.3、2.4、2.6、7.11）：
@@ -21,6 +20,8 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['GET', '/api/v1/info'],
   ['GET', '/api/v1/auth/usage'],
   ['GET', '/api/v1/data/contracts'],
+  // 商品清單沒有名稱與參考價：一檔一檔查這一條（{code} 只能是英數字）。
+  ['GET', '/api/v1/data/contracts/{code}/info'],
   ['POST', '/api/v1/data/snapshots'],
   ['POST', '/api/v1/data/kbars'],
   ['POST', '/api/v1/stream/subscribe'],
@@ -29,7 +30,9 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   // 握手時存下它的介面說明（第 8 段）。
   ['GET', '/openapi.json'],
 ];
-export const isAllowed = (method: string, path: string): boolean => ALLOWED.some(([m, p]) => m === method && p === path);
+const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, '[A-Za-z0-9]+')}$`);
+const PATTERNS = ALLOWED.map(([m, p]) => [m, pattern(p)] as const);
+export const isAllowed = (method: string, path: string): boolean => PATTERNS.some(([m, p]) => m === method && p.test(path));
 
 // ── 形狀 ─────────────────────────────────────────────────────────────
 
@@ -38,27 +41,31 @@ export type WireExchange = 'TSE' | 'OTC';
 export interface WireInfo { version?: string; simulation: boolean }
 export interface WireUsage { connections: number; bytes: number; limit_bytes: number; remaining_bytes: number }
 
-/** 商品資料（股票）：每頁 page_size 筆。 */
-export interface WireContract {
+/** 商品清單的一筆（只有代號與市場；名稱、參考價在 /contracts/{code}/info）。exchange 也可能是興櫃（OES）等，轉接器只留 TSE、OTC。 */
+export interface WireContractBase { code: string; exchange: string; region?: string; security_type?: string; target_code?: string | null }
+export interface WireContractsPage { contracts: WireContractBase[]; total: number; page?: number | null; page_size?: number | null; max_page?: number | null }
+
+/** 一檔的商品資料（股票是 dataset "TW/STK"；可以是 null 的照實寫）。 */
+export interface WireContractInfo {
   code: string;
-  symbol?: string;
-  name: string;
-  exchange: WireExchange;
-  category?: string;
-  unit: number;
-  reference: number;
-  limit_up: number;
-  limit_down: number;
-  update_date: string;
-  day_trade?: string;
+  exchange: string;
+  dataset?: string;
+  name?: string | null;
+  category?: string | null;
+  unit?: number | null;
+  reference?: number | null;
+  limit_up?: number | null;
+  limit_down?: number | null;
+  update_date?: string | null;
+  day_trade?: string | null;
 }
-export interface WireContractsPage { contracts: WireContract[]; total: number; page: number; page_size: number }
 
 export interface WireContractRef { security_type: 'STK'; exchange: WireExchange; code: string }
 
-/** 快照（數字的價格；量是張）。 */
+/** 快照（數字的價格；量是張）。回應是這個的陣列；region 沒有或是 TW 的是台股。 */
 export interface WireSnapshot {
-  ts: string;
+  datetime: string;
+  region?: string;
   code: string;
   exchange: WireExchange;
   open: number;
@@ -81,13 +88,12 @@ export interface WireSnapshot {
   sell_volume: number;
   volume_ratio: number;
 }
-export interface WireSnapshotsResponse { snapshots: WireSnapshot[] }
+export interface WireKBarsRequest { contract: WireContractRef; start: TradingDay; end: TradingDay }
+/** 歷史 K：一欄一個陣列，欄位名稱首字大寫，datetime 是 K 棒結束的台北時間文字；量是張。 */
+export interface WireKBars { datetime: string[]; Open: number[]; High: number[]; Low: number[]; Close: number[]; Volume: number[]; Amount: number[] }
 
-export interface WireKBarsRequest { security_type: 'STK'; code: string; start: TradingDay; end: TradingDay }
-/** 歷史 K：一欄一個陣列，欄位名稱首字大寫，ts 是 K 棒結束的台北時間文字；量是張。 */
-export interface WireKBars { ts: string[]; Open: number[]; High: number[]; Low: number[]; Close: number[]; Volume: number[]; Amount: number[] }
-
-export interface WireSubscribe { security_type: 'STK'; exchange: WireExchange; code: string; quote_type: 'tick' | 'bidask'; intraday_odd: boolean }
+/** 訂閱與退訂：一次一檔一種；quote_type 是官方的列舉（Tick、BidAsk…）。 */
+export interface WireSubscribe { security_type: 'STK'; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk'; intraday_odd: boolean }
 
 /** SSE 的成交（事件名稱 tick_stk）：價格是文字，日期與時間分成兩欄。 */
 export interface WireTick {
@@ -133,9 +139,19 @@ export const instrumentId = (exchange: WireExchange, code: string): InstrumentId
 
 export interface Warning { code: string; message: string }
 
-/** 台北時間文字 → epoch 微秒；格式不對時回 undefined（記警告由呼叫的人決定）。 */
+/** 台北時間文字 → epoch 微秒；帶時區（Z 或 +08:00）的照它的時區。格式不對時回 undefined（記警告由呼叫的人決定）。 */
 export function wireTime(text: string): Micros | undefined {
-  try { return localTextToMicros(text, 'TWSE'); } catch { return undefined; }
+  const zone = /^(.*?)(Z|[+-]\d{2}:?\d{2})$/.exec(text.trim());
+  try {
+    if (!zone) return localTextToMicros(text, 'TWSE');
+    const local = localTextToMicros(zone[1]!, 'TWSE');
+    if (zone[2] === 'Z') return local + 8 * 3_600_000_000;
+    const sign = zone[2]!.startsWith('-') ? -1 : 1;
+    const digits = zone[2]!.slice(1).replace(':', '');
+    const offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2)));
+    // 台北是 +08:00：時區不是 +08:00 的，差多少調多少。
+    return local - (offsetMinutes - 480) * 60_000_000;
+  } catch { return undefined; }
 }
 
 /** 台股的 ETF 代號是 00 開頭（骨架只分這兩種；其他種類之後照商品資料的 category 再分）。 */
@@ -151,24 +167,25 @@ export function wirePrice(input: string | number | undefined, rule: string, warn
 /** 張 → 股（盤中零股本來就是股）。 */
 export const wireShares = (volume: number, lotSize: number, oddLot = false): number => (oddLot ? volume : volume * lotSize);
 
-export function toInstrument(c: WireContract, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
+export function toInstrument(c: WireContractInfo, exchange: WireExchange, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
   const warnings: Warning[] = [];
-  const id = instrumentId(c.exchange, c.code);
+  const id = instrumentId(exchange, c.code);
   const rule = tickRuleFor(c.code);
+  const unit = c.unit ?? 0;
   const instrument: Instrument = {
-    type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: c.code, venue: venueOf(c.exchange), name: c.name,
-    kind: rule === 'tw-etf' ? 'etf' : 'stock', currency: 'TWD', priceDecimals: 2, lotSize: c.unit > 0 ? c.unit : 1000, tickRule: rule,
+    type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: c.code, venue: venueOf(exchange), name: c.name ?? c.code,
+    kind: rule === 'tw-etf' ? 'etf' : 'stock', currency: 'TWD', priceDecimals: 2, lotSize: unit > 0 ? unit : 1000, tickRule: rule,
   };
   if (c.category) instrument.industry = c.category;
-  const tradingDay = c.update_date.replaceAll('/', '-');
-  const reference = wirePrice(c.reference, rule, warnings);
+  const tradingDay = (c.update_date ?? '').slice(0, 10).replaceAll('/', '-');
+  const reference = wirePrice(c.reference ?? undefined, rule, warnings);
   if (reference === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(tradingDay)) {
     warnings.push({ code: 'contract.invalid', message: '商品資料沒有參考價或日期' });
     return { instrument, day: undefined, warnings };
   }
   const day: InstrumentDay = { type: 'instrumentDay', v: 0, source: SOURCE, ts, instrument: id, tradingDay, referencePrice: reference };
-  const up = wirePrice(c.limit_up, rule, warnings);
-  const down = wirePrice(c.limit_down, rule, warnings);
+  const up = wirePrice(c.limit_up ?? undefined, rule, warnings);
+  const down = wirePrice(c.limit_down ?? undefined, rule, warnings);
   if (up !== undefined) day.limitUp = up;
   if (down !== undefined) day.limitDown = down;
   if (c.day_trade === 'Yes') day.dayTrade = 'both';
@@ -178,10 +195,11 @@ export function toInstrument(c: WireContract, ts: Micros): { instrument: Instrum
 }
 
 export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePrice: number, lotSize: number, rule: string, warnings: Warning[]): Snapshot | undefined {
-  const ts = wireTime(s.ts);
+  const ts = wireTime(s.datetime);
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '快照的時間格式不對' }); return undefined; }
+  const exchange = s.exchange === 'OTC' ? 'OTC' : 'TSE';
   const snap: Snapshot = {
-    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: instrumentId(s.exchange, s.code), tradingDay, referencePrice,
+    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: instrumentId(exchange, s.code), tradingDay, referencePrice,
     volume: wireShares(s.total_volume, lotSize),
   };
   const set = (field: 'last' | 'open' | 'high' | 'low' | 'bidPrice' | 'askPrice', value: number) => {
@@ -200,15 +218,15 @@ export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePri
   return snap;
 }
 
-/** 歷史 1 分 K：ts 是結束的時間，換成開始（減一分鐘）。tradingDay 由呼叫的人照開始的時間算。 */
+/** 歷史 1 分 K：datetime 是結束的時間，換成開始（減一分鐘）。tradingDay 由呼叫的人照開始的時間算。 */
 export function toBars(instrument: InstrumentId, rule: string, k: WireKBars, lotSize: number, dayOf: (ts: Micros) => TradingDay, warnings: Warning[]): Bar[] {
   const out: Bar[] = [];
-  const n = k.ts.length;
+  const n = k.datetime.length;
   for (const column of [k.Open, k.High, k.Low, k.Close, k.Volume]) {
     if (column.length !== n) { warnings.push({ code: 'kbars.shape', message: '歷史 K 各欄的長度不一樣' }); return []; }
   }
   for (let i = 0; i < n; i++) {
-    const end = wireTime(k.ts[i]!);
+    const end = wireTime(k.datetime[i]!);
     if (end === undefined) { warnings.push({ code: 'time.invalid', message: '歷史 K 的時間格式不對' }); continue; }
     const start = end - MICROS_PER_MINUTE;
     const open = wirePrice(k.Open[i], rule, warnings);
