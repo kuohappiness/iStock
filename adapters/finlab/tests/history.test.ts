@@ -88,6 +88,8 @@ test('第一次從頭補齊：日 K 與事件寫進去、今天那一根不收�
   ]);
   // 000011 的還原收盤價和事件算的一樣；000022 故意給錯的（見 support/fake.ts）。
   assert.deepEqual(result.counts, { instruments: 2, bars: 3, events: 4, unknownCodes: 1, offTick: 1, skipped: 1, replacedBars: 0, mismatchedEvents: 0, checked: 2, checkFailed: 1, checkDetail: { finlabFlat: 0, inverted: 0, oursHigher: 1, under2pct: 0, under10pct: 0, over10pct: 1 } });
+  // 差最多的那幾檔：只有 000022（減資在最早那天，不算進中間的事件）。
+  assert.deepEqual(await s.history.checkWorst(), [{ instrument: 'TPEX:000022', day: '2026-11-03', ours: 1, finlab: 0.5, events: [] }]);
   const status = await s.history.status();
   assert.equal(status.lastResult, 'ok');
   assert.equal(status.lastDay, '2026-11-05');
