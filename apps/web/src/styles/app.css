@@ -23,6 +23,9 @@ body { overscroll-behavior: none; }
 a { color: var(--accent); }
 button, select, input { font: inherit; color: var(--text); background: #20252d; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
 button:disabled { opacity: 0.5; }
+/* iPhone、iPad 的 Safari 在點進字小於 16px 的輸入框時會自動放大整頁，之後不會縮回去：右邊的價格刻度、報價的數字被切到畫面外
+   （第 8 段 iPhone 實機：K 線圖最右邊只露出最新價標籤的一小截，看起來像一根固定的 K 棒）。觸控的裝置輸入框一律 16px。 */
+@media (pointer: coarse) { input, select, textarea { font-size: 16px; } }
 /* 狀態列用 black（不透明）：內容從狀態列下面開始。black-translucent 時內容延伸到狀態列底下，頂端的按鈕貼著狀態列很難點，
    iPadOS 還會把狀態列底下那一條加上模糊的邊緣效果，頂端的字看起來是糊的（第 7 段 iPhone、iPad 實機）。
    安全區域照樣讓：橫放時左右讓出瀏海，底部讓出主畫面指示條。 */
