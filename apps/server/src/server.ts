@@ -288,7 +288,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return {
       mode: realSource ? '有真的來源' : '只開模擬行情',
       serving: f.serving,
-      funnel: f.serving ? (f.mode === 'serve' ? '有 HTTPS 轉送、沒有 Funnel' : f.mode === 'none' ? '沒有轉送（只有本機連得到）' : '沒有 Tailscale') : `擋下：${BLOCKED[f.reason ?? 'checking']}`,
+      funnel: f.serving ? (f.mode === 'serve' ? '有 HTTPS 轉送、沒有 Funnel' : f.mode === 'none' ? '沒有轉送（只有本機連得到）' : '沒有 Tailscale') : `擋下：${BLOCKED[f.reason ?? 'checking']}${f.detail ? `（${f.detail}）` : ''}`,
       privateHost: privateHost ? '已設定' : '還沒設定：用 istock-admin set-host 輸入私人網路的網址，裝置才連得進來',
       devices: devices!.list().filter((d) => d.revokedAt === undefined).length,
       connections: http?.sessions().length ?? 0,

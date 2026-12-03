@@ -22,7 +22,7 @@ export type ServeQuery =
   | { kind: 'ok'; stdout: string }
   | { kind: 'missing' }
   | { kind: 'timeout' }
-  | { kind: 'failed' };
+  | { kind: 'failed'; detail?: string | undefined };
 
 export type FunnelReason = 'funnel' | 'tcp' | 'other-service' | 'unreadable' | 'timeout' | 'failed' | 'checking' | 'no-tailscale';
 
@@ -35,6 +35,8 @@ export interface FunnelState {
   reason?: FunnelReason;
   /** 最後一次查詢的時間（系統時鐘，epoch 微秒）。 */
   checkedAt?: number;
+  /** 查詢失敗時 tailscale 錯誤輸出的最後一行（遮過，見 platform/shared.ts 的 maskServeError）。 */
+  detail?: string;
 }
 
 export type ServeVerdict = { ok: true; mode: 'serve' | 'none' } | { ok: false; reason: 'funnel' | 'tcp' | 'other-service' | 'unreadable' };
@@ -147,7 +149,7 @@ export function createFunnelGuard(options: FunnelGuardOptions): FunnelGuard {
     if (result.kind === 'failed') {
       failures++;
       // 沒超過次數：維持原本的判斷（第一次就失敗時仍是「還沒查完」，照樣擋）。
-      if (failures > maxFailures) set({ serving: false, reason: 'failed', checkedAt });
+      if (failures > maxFailures) set({ serving: false, reason: 'failed', checkedAt, ...(result.detail ? { detail: result.detail } : {}) });
       else set({ ...state, checkedAt });
       return state;
     }
