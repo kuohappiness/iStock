@@ -16,7 +16,8 @@ export function safeMessage(value: unknown): string | undefined {
     .replace(/[\w.+-]+@[\w.-]+/g, '…')
     .replace(/\b\w+:\/\/\S+/g, '…')
     // 只有英文字母的字（例如 established、LoginFailure）留著：錯誤的原因多半寫在這種字裡；金鑰至少 20 個字，整段出現就會被遮。
-    .replace(/[A-Za-z0-9+/=_-]{10,}/g, (t) => (t.length >= 20 || /[0-9+/=]/.test(t) ? '…' : t))
+    // Solace 的子代碼（SubCode(…) 裡只有英文字母的名稱，例如 LoginFailure、TimeoutWaitingForResponse）是錯誤的原因，不管多長都留著。
+    .replace(/[A-Za-z0-9+/=_-]{10,}/g, (t, at: number, all: string) => (all.slice(Math.max(0, at - 8), at) === 'SubCode(' && /^[A-Za-z]+$/.test(t)) || (t.length < 20 && !/[0-9+/=]/.test(t)) ? t : '…')
     .replace(/\d{5,}/g, '…')
     .replace(/\s+/g, ' ')
     .trim();
