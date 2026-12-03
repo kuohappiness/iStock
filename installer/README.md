@@ -95,7 +95,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 1. 伺服器那台電腦除了 iStock，不用 `tailscale serve` 開別的服務（其他埠、其他路徑都不要）。第 2 段的探針用的 8443 埠，用完照說明拿掉。
 2. 不用 `tailscale cert` 拿這台電腦的憑證給別的程式用。
-3. iStock 每 30 秒查一次 `tailscale serve status --json`（輸出不寫進 log）：查到別的轉送、Funnel 或 TCP 轉送時，配對與資料一律停掉，等拿掉之後下一次查詢自動恢復。
+3. iStock 每 30 秒查一次 `tailscale serve status --json`（輸出不寫進 log；裝成 Windows 服務時改讀 `dev-service.ps1` 建的系統排程每分鐘查到的結果，因為系統匣的 Tailscale 開著時服務帳號查不到）：查到別的轉送、Funnel 或 TCP 轉送時，配對與資料一律停掉，等拿掉之後下一次查詢自動恢復。
 
 **做完會看到**：`pnpm istock-admin status` 的「轉送」一行是「有 HTTPS 轉送、沒有 Funnel」；有別的轉送時寫「這台電腦用 tailscale serve 開了別的服務」。
 

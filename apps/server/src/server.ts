@@ -255,7 +255,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   let http: DeviceServer | undefined;
   const funnel = createFunnelGuard({
-    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS }),
+    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS, dataDir: options.dataDir }),
     port: () => http?.port ?? options.port,
     realSource: () => realSource,
     systemNow,
