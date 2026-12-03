@@ -295,6 +295,8 @@ function print(command: string, result: unknown) {
     console.log(`沒收的（價格不在小數位數上、欄位壞掉）${c.offTick ?? '—'}｜FinLab 缺開高低的天數 ${c.skipped ?? '—'}`);
     console.log(`蓋掉伺服器自己存、又不一樣的日 K ${c.replacedBars ?? '—'} 根｜參考價對不上的事件 ${c.mismatchedEvents ?? '—'} 筆`);
     console.log(`核對還原：${c.checked ?? '—'} 檔，差超過 0.5% 的 ${c.checkFailed ?? '—'} 檔`);
+    const d = c.checkDetail as Record<string, number> | undefined;
+    if (d) console.log(`  差太多的：FinLab 沒調整 ${d.finlabFlat}｜方向相反 ${d.inverted}｜我們比較高 ${d.oursHigher}｜差 2% 內 ${d.under2pct}、10% 內 ${d.under10pct}、超過 10% ${d.over10pct}`);
     console.log(`版本：uv ${v.uv ?? '—'}｜Python ${v.python ?? '—'}｜finlab ${v.finlab ?? '—'}`);
     return;
   }

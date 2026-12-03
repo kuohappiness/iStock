@@ -87,7 +87,7 @@ test('第一次從頭補齊：日 K 與事件寫進去、今天那一根不收�
     ['TPEX:000022', '2026-11-03', 5000, 6000, 'capitalReduction'], ['TWSE:000011', '2026-09-15', 8000, 10000, 'capitalReduction'], ['TWSE:000011', '2026-10-01', 9000, 9000, 'dividend'], ['TWSE:000011', '2026-11-04', 10100, 9900, 'dividend'],
   ]);
   // 000011 的還原收盤價和事件算的一樣；000022 故意給錯的（見 support/fake.ts）。
-  assert.deepEqual(result.counts, { instruments: 2, bars: 3, events: 4, unknownCodes: 1, offTick: 1, skipped: 1, replacedBars: 0, mismatchedEvents: 0, checked: 2, checkFailed: 1 });
+  assert.deepEqual(result.counts, { instruments: 2, bars: 3, events: 4, unknownCodes: 1, offTick: 1, skipped: 1, replacedBars: 0, mismatchedEvents: 0, checked: 2, checkFailed: 1, checkDetail: { finlabFlat: 0, inverted: 0, oursHigher: 1, under2pct: 0, under10pct: 0, over10pct: 1 } });
   const status = await s.history.status();
   assert.equal(status.lastResult, 'ok');
   assert.equal(status.lastDay, '2026-11-05');
