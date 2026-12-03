@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
-import { runServeStatus } from '../shared.ts';
+import { readServeStatusFiles, runServeStatus } from '../shared.ts';
 import type { Platform } from '../types.ts';
 import { extraSids, restrict } from './acl.ts';
 import { createDpapiVault } from './vault.ts';
@@ -56,7 +56,14 @@ export const windows: Platform = {
     }
   },
 
-  queryServe: ({ command, timeoutMs }) => runServeStatus(command ?? tailscaleCommand(), timeoutMs),
+  // 系統匣的 Tailscale 開著時，tailscaled 只回答 SYSTEM 與那個使用者，服務帳號會收到「Tailscale already in use」：
+  // installer/dev-service.ps1 建一個用 SYSTEM 每分鐘跑的排程，把結果寫進伺服器的資料夾，這裡讀它。沒有排程時自己跑。
+  async queryServe({ command, timeoutMs, dataDir }) {
+    if (command !== undefined) return runServeStatus(command, timeoutMs);
+    const installed = tailscaleCommand();
+    if (!installed) return { kind: 'missing' };
+    return (dataDir ? readServeStatusFiles(dataDir, Date.now()) : undefined) ?? runServeStatus(installed, timeoutMs);
+  },
 
   createVault: (file) => createDpapiVault(file),
   // rundll32 的 FileProtocolHandler 照預設的瀏覽器打開；網址當成一個參數給、不經過 cmd（網址裡的 & 不會被當成指令）。

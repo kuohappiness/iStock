@@ -40,8 +40,11 @@ export interface Platform {
   openUrl(url: string): boolean;
 
   // ── Funnel 的檢查（4a 第 2 點）──
-  /** 跑一次 `tailscale serve status --json`；command 給了就用它（測試用的假指令，可以是「程式＋前面的參數」）。輸出不交給 log。 */
-  queryServe(options: { command?: string | readonly string[] | undefined; timeoutMs: number }): Promise<ServeQuery>;
+  /**
+   * 跑一次 `tailscale serve status --json`；command 給了就用它（測試用的假指令，可以是「程式＋前面的參數」）。輸出不交給 log。
+   * dataDir 給了時（Windows）先讀系統排程寫在那裡的結果，沒有才自己跑。
+   */
+  queryServe(options: { command?: string | readonly string[] | undefined; timeoutMs: number; dataDir?: string | undefined }): Promise<ServeQuery>;
 
   // ── 帳密保管處（4b 第 3 點）──
   /** 這個平台的保管處：Windows 是 DPAPI，Linux 一律拒絕存真的帳密。file 是保管處的檔。 */

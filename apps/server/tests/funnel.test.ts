@@ -2,12 +2,12 @@
 // 整個伺服器接一支假的 tailscale 指令（node 跑的小程式，輸出由測試寫進控制檔），看擋下時所有請求 503、開著的 WebSocket 被關掉。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { maskServeError } from '../src/platform/shared.ts';
+import { maskServeError, readServeStatusFiles, SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { tempDir } from './harness.ts';
 import { connectTestAdmin, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
 
@@ -85,6 +85,25 @@ test('查詢失敗的原因（tailscale 錯誤輸出的最後一行）遮過後�
   assert.equal(maskServeError('warning\nAccess denied: watch IPN bus access denied, must be owner.'), 'Access denied: watch IPN bus access denied, must be owner.');
   assert.equal(maskServeError('failed to connect to local tailscaled at 192.0.2.1 (host.example.com) via C:\\ProgramData\\x'), 'failed to connect to local tailscaled at … … via …');
   assert.equal(maskServeError(''), undefined);
+});
+
+test('系統排程寫的結果（Windows 服務帳號被 tailscaled 拒絕時）：比較新的那個檔算數，太舊或沒有排程各自處理', (t) => {
+  const dir = tempDir(t);
+  const at = (name: string, seconds: number) => utimesSync(join(dir, name), seconds, seconds);
+  // 兩個檔都沒有：沒裝排程，呼叫的人自己跑指令。
+  assert.equal(readServeStatusFiles(dir, 1_000_000), undefined);
+  writeFileSync(join(dir, SERVE_STATUS_FILE), serveJson(PORT));
+  at(SERVE_STATUS_FILE, 1_000);
+  assert.deepEqual(readServeStatusFiles(dir, 1_060_000), { kind: 'ok', stdout: serveJson(PORT) });
+  // 之後失敗：錯誤輸出比較新，遮過後當原因。
+  writeFileSync(join(dir, SERVE_ERROR_FILE), 'getting serve config: Unauthorized: Tailscale already in use by host\\someone, pid 1234\n');
+  at(SERVE_ERROR_FILE, 1_050);
+  assert.deepEqual(readServeStatusFiles(dir, 1_060_000), { kind: 'failed', detail: 'getting serve config: Unauthorized: Tailscale already in use by … pid …' });
+  // 又成功：成功的比較新。
+  at(SERVE_STATUS_FILE, 1_055);
+  assert.equal(readServeStatusFiles(dir, 1_060_000)?.kind, 'ok');
+  // 排程停了：超過 150 秒沒更新就是失敗。
+  assert.deepEqual(readServeStatusFiles(dir, 1_206_000), { kind: 'failed', detail: '系統排程 151 秒沒有更新' });
 });
 
 /** 假的 tailscale 指令：照控制檔回（stdout、結束代碼、睡多久）。 */

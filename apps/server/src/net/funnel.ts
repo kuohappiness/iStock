@@ -11,6 +11,7 @@
 // - 查到 Funnel、TCP 轉送、別的服務、看不懂、逾時：馬上擋（配對與所有資料 503，關掉 WebSocket、中止正在送的回應）。
 //   指令失敗（結束代碼不是 0）：連續超過 💡 2 次才擋。還沒查完第一次：擋。
 // - 找不到 tailscale 指令：只開模擬行情時照常（狀態寫「沒有 Tailscale」）；有真的來源開著時擋。
+// - Windows 服務：系統匣的 Tailscale 開著時服務帳號查不到，改讀 SYSTEM 的排程每分鐘寫的結果（platform/windows、installer/dev-service.ps1）。
 // - 指令的輸出有私人網路的網址（鍵就是「主機:埠」），一律不寫進 log、不交給任何人；只回報分類的結果。
 import { realTimers } from '../core/scheduler.ts';
 import type { Timers } from '../core/scheduler.ts';
