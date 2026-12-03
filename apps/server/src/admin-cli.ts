@@ -50,7 +50,8 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
 FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證與股票代號）：
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
   finlab-status        上次補資料的時間、結果、檔數、K 棒數、事件數、對不上的次數
-  finlab-sync [full]   現在就補一次（full：從頭補齊）`;
+  finlab-sync [full]   現在就補一次（full：從頭補齊）
+  finlab-check-worst   上次從頭補齊時還原核對差最多的 20 檔與它們的事件（印股票代號；重開服務後要再 finlab-sync full）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -114,7 +115,7 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status':
+    case 'finlab-status': case 'finlab-check-worst':
       request = { cmd: command };
       break;
     case 'finlab-sync':

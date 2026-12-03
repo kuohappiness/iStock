@@ -131,6 +131,17 @@ export interface FinlabHistory {
   loginStart(): Promise<{ url: string }>;
   /** 等登入結束（成功時三樣憑證已經存進保管處）。 */
   loginWait(): Promise<{ result: string }>;
+  /** 上次從頭補齊時還原核對差最多的幾檔與它們的事件（只在記憶體，重開後要再補齊一次；只給使用者自己的管理通道）。 */
+  checkWorst(): Promise<FinlabCheckWorst[]>;
+}
+
+export interface FinlabCheckWorst {
+  instrument: InstrumentId;
+  /** 核對的起點（那一檔最早那天）。 */
+  day: TradingDay;
+  ours: number;
+  finlab: number;
+  events: { day: TradingDay; kind: string; prevClose: number; referencePrice: number }[];
 }
 
 const MINUTES = (h: number, m: number) => h * 60 + m;
@@ -139,6 +150,7 @@ const AUTH_RETRY_US = 24 * 60 * MICROS_PER_MINUTE;
 const OVERLAP_DAYS = 7;
 const BATCH_BARS = 50_000;
 const CHECK_TOLERANCE = 0.005;
+const WORST_KEPT = 20;
 
 export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistory {
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
@@ -296,8 +308,11 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     return { result, counts };
   };
 
+  let worst: { instrument: InstrumentId; day: TradingDay; ours: number; finlab: number; diff: number }[] = [];
+
   /** 我們的事件算出來的還原因子，和 FinLab 的還原收盤價 ÷ 原始收盤價（那一檔最早那天）比。 */
   const checkAdjusted = async (checks: Map<InstrumentId, { day: TradingDay; ratio: number }>, counts: FinlabRunCounts) => {
+    worst = [];
     for (const [instrument, check] of checks) {
       if (stopped) return;
       const events = await options.sink.loadCorporateActions(instrument);
@@ -307,6 +322,8 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
       const diff = Math.abs(ours / check.ratio - 1);
       if (diff <= CHECK_TOLERANCE) continue;
       counts.checkFailed++;
+      worst.push({ instrument, day: check.day, ours, finlab: check.ratio, diff: Math.abs(Math.log(ours / check.ratio)) });
+      if (worst.length > WORST_KEPT * 2) worst = worst.sort((a, b) => b.diff - a.diff).slice(0, WORST_KEPT);
       const d = counts.checkDetail ??= { finlabFlat: 0, inverted: 0, oursHigher: 0, under2pct: 0, under10pct: 0, over10pct: 0 };
       if (Math.abs(check.ratio - 1) <= CHECK_TOLERANCE) d.finlabFlat++;
       if (Math.abs(ours * check.ratio - 1) <= CHECK_TOLERANCE) d.inverted++;
@@ -456,6 +473,14 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     async loginWait() {
       if (!login) return { result: 'notStarted' };
       return { result: await login.done };
+    },
+    async checkWorst() {
+      const top = [...worst].sort((a, b) => b.diff - a.diff).slice(0, WORST_KEPT);
+      return Promise.all(top.map(async (w) => ({
+        instrument: w.instrument, day: w.day, ours: w.ours, finlab: w.finlab,
+        events: (await options.sink.loadCorporateActions(w.instrument)).filter((e) => e.tradingDay > w.day)
+          .map((e) => ({ day: e.tradingDay, kind: e.kind ?? 'unknown', prevClose: e.prevClose, referencePrice: e.referencePrice })),
+      })));
     },
   };
 }

@@ -2,6 +2,7 @@
 // 管理指令：
 // - finlab-status：上次跑的時間、結果的種類、檔數、K 棒數、事件數、各種「對不上」的次數、核對差太多的檔數、版本；不印憑證與股票代號。
 // - finlab-sync：現在就跑一次（--full 從頭補齊）。
+// - finlab-check-worst：上次從頭補齊時還原核對差最多的 20 檔與它們的事件（找核對差的原因用；印股票代號，只給使用者自己看）。
 // - finlab-login-start／finlab-login-wait：使用者那邊的 istock-admin finlab-login 用。start 回 FinLab 的登入網址（一次性，只送到使用者
 //   自己的視窗、不寫進 log），wait 等登入結束；成功時三樣憑證已經存進保管處，回的只有結果的種類。
 import { join } from 'node:path';
@@ -49,6 +50,7 @@ export function finlabCommands(host: CommandHost, options: FinlabServerOptions =
       }
     },
     'finlab-login-wait': async () => history.loginWait(),
+    'finlab-check-worst': async () => history.checkWorst(),
   };
   return { history, commands };
 }
