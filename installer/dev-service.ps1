@@ -18,7 +18,9 @@
 #    結果寫進資料夾的 serve-status.json（失敗時錯誤輸出寫 serve-status.err），伺服器讀它做 Funnel 的檢查。
 #    原因：系統匣的 Tailscale 開著時，tailscaled 只回答 SYSTEM 與那個使用者，服務帳號會收到「Tailscale already in use」。
 #    排程只跑 cmd.exe 與 tailscale.exe 這兩個系統管理員才改得動的程式，不跑 repo 裡的程式。
-#    已經裝好的服務只補這個排程：加 -ServeTask。
+# 7. 服務帳號加進 Performance Monitor Users（S-1-5-32-558）：量測的取樣（--measure）讀程序的私人工作集要讀效能計數器，
+#    Windows 只開給互動登入的使用者、這個群組與系統管理員，服務帳號不加的話每次取樣都失敗。只多給「讀效能數字」的權限。
+#    已經裝好的服務只補第 6、7 點：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -34,7 +36,7 @@ param(
   [string[]]$ServerArgs = @(),
   [switch]$NoRestart,
   [switch]$AutoStart,
-  [switch]$ServeTask,
+  [Alias('ServeTask')][switch]$Update,
   [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -118,6 +120,15 @@ function Register-ServeTask([string]$Dir) {
   Write-Host "已建排程 \iStock\$Name-tailscale（SYSTEM 每分鐘查一次 Tailscale 的轉送）。"
 }
 
+# 第 7 點。已經在群組裡就不動（不用 Get-LocalGroupMember 先查：群組裡有找不到的舊帳號時它會出錯）。
+function Add-PerfGroup([string]$Member) {
+  $group = Get-LocalGroup -SID 'S-1-5-32-558'
+  try {
+    Add-LocalGroupMember -Group $group -Member $Member -ErrorAction Stop
+    Write-Host "$Member 已加進 $($group.Name)（量測讀效能計數器用）。重開服務才生效。"
+  } catch [Microsoft.PowerShell.Commands.MemberExistsException] { }
+}
+
 Assert-Admin
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Base = Join-Path $env:ProgramData 'iStock'
@@ -125,9 +136,10 @@ $ServiceDir = Join-Path (Join-Path $Base 'service') $Name
 $Exe = Join-Path $ServiceDir "$Name.exe"
 $Account = "NT SERVICE\$Name"
 if (-not $DataDir) { $DataDir = Join-Path (Join-Path $Base 'data') $Name }
-if ($ServeTask) {
-  if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -ServeTask）" }
+if ($Update) {
+  if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
   Register-ServeTask $DataDir
+  Add-PerfGroup $Account
   return
 }
 
@@ -136,6 +148,7 @@ $NodeDir = Split-Path -Parent $Node
 
 if ($Uninstall) {
   Unregister-ScheduledTask -TaskPath '\iStock\' -TaskName "$Name-tailscale" -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-LocalGroupMember -SID 'S-1-5-32-558' -Member $Account -ErrorAction SilentlyContinue
   if (Test-Path -LiteralPath $Exe) {
     & $Exe stop | Out-Null
     & $Exe uninstall | Out-Null
@@ -198,6 +211,7 @@ Set-Private (Join-Path $ServiceDir 'logs') $Account
 if ($ServerArgs -contains '--record') { Set-Private (Join-Path (Join-Path $Repo '.local') 'recordings') $Account }
 foreach ($path in @($Repo, $NodeDir)) { Invoke-Checked $Icacls @($path, '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q') }
 Register-ServeTask $DataDir
+Add-PerfGroup $Account
 
 Write-Host "已註冊服務 $Name（帳號 $Account，埠 $Port）。"
 Write-Host "啟動：Start-Service $Name；停止：Stop-Service $Name"
