@@ -96,7 +96,7 @@ def sync(request, emit):
     for column in close.columns:
         values = {key: tables[key][column].tolist() for key in tables}
         out = {"type": "bars", "code": str(column), "days": [], "open": [], "high": [], "low": [], "close": [], "volume": [], "turnover": []}
-        first = None
+        first = last = None
         for i, day in enumerate(days):
             if _missing(values["close"][i]):
                 continue
@@ -105,6 +105,7 @@ def sync(request, emit):
                 continue
             if first is None:
                 first = i
+            last = i
             out["days"].append(day)
             for key in ("open", "high", "low", "close", "volume"):
                 out[key].append(values[key][i])
@@ -113,9 +114,13 @@ def sync(request, emit):
         if not out["days"]:
             continue
         if adjusted is not None and first is not None:
-            adj = adjusted[column].tolist()[first]
-            if not _missing(adj) and values["close"][first]:
-                out["check"] = {"day": days[first], "ratio": adj / values["close"][first]}
+            # FinLab 的還原價是以最早那天為準往後調（2026-12-03 F5 看到大多數檔最早那天的還原價等於原始價），
+            # 我們的是以最新那天為準往前調；兩邊都除以最後那天的比值，比的就只是中間事件累積的倍數，和以哪天為準無關。
+            adj = adjusted[column].tolist()
+            close_values = values["close"]
+            if not _missing(adj[first]) and not _missing(adj[last]) and close_values[first] and close_values[last] and adj[last]:
+                ratio = (adj[first] / close_values[first]) / (adj[last] / close_values[last])
+                out["check"] = {"day": days[first], "ratio": ratio}
         bars += len(out["days"])
         emit(out)
 
