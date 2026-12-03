@@ -8,10 +8,21 @@
 |---|---|
 | 規劃者 | Claude Opus 5.5，推理等級 xhigh：寫任務規格、做大的設計。最重要的題目（例如資訊安全）再請 Fable 5.2 xhigh 一起想 |
 | 實作者 | Claude Opus 5.5，在雲端做 |
-| 獨立查核者 | Fable 5.2（第二個 AI：不同的模型）：每次開一個沒參與實作的新 session，審〈高風險範圍〉的改動。第一輪用 xhigh 審整個 PR；第二輪起只審上一輪之後的修正（修正的 diff 與它碰到的地方），用 high，省審查的用量（✅ 使用者 2026-12-01 選定） |
+| 獨立查核者 | Fable 5.2（第二個 AI：不同的模型）：每次開一個沒參與實作的新 session，審〈高風險範圍〉的改動。第一輪用 xhigh 審整個 PR；第二輪起只審上一輪之後的修正（修正的 diff 與它碰到的地方），用 high，省審查的用量（✅ 使用者 2026-12-01 選定）。有環境變數 `ISTOCK_REVIEW_API_KEY`（Console 裡獨立工作區的 API 金鑰，工作區設每月花費上限）時，第二輪起的再審與 leak-read 改用 `node tools/api-review.mjs` 跑，扣 API 額度、不扣對話的用量（見下方〈用 API 金鑰審查〉）；第一輪全審、沒有金鑰（exit 3）照舊開子代理 |
 | 整合者 | Claude Opus 5.5：對照規格、核對審查的發現、合併；有程式的 PR 合併前先問使用者 |
 
 同一個 agent 檢查自己的成果不算獨立審查，所以驗收條件要先寫成能用程式判斷的句子。困難的除錯照〈卡關時的升級〉。
+
+### 用 API 金鑰審查
+
+- 只用在兩種（✅ 使用者 2026-12-03 選定）；第一輪全審照舊開子代理。模型與推理等級跟著種類固定，不能自己改：
+  - 只看修正的再審：`node tools/api-review.mjs --kind recheck --prompt-file <審查請求> --out <結果檔>`（Fable 5.2 high，單次預設 15 美元、最多 30）。
+  - leak-read：`node tools/api-review.mjs --kind leak-read --prompt-file <給讀稿者的話加檔案路徑> --out <結果檔>`（Sonnet 5.5 medium，單次預設 2 美元、最多 5）。
+- 在審查對象的 worktree 裡跑。它用 `claude --bare`：只認 API 金鑰，不會退回帳號登入；但不讀 CLAUDE.md、不跑 hook，所以工具只有 `Read`、`Grep`、`Glob`，沒有 Bash（git 的 `--output` 能寫檔、`--no-index` 能讀任何檔）；讀檔只准工作資料夾與提示檔所在的資料夾，其他地方（包括 `/proc`）一律被拒，`.local` 資料夾不准讀；skill、slash 指令與設定檔都不載入。2026-12-03 用真的 claude 探過：提示檔的資料夾讀得到，`/proc/self/status`、`/etc/hostname` 被拒。
+- 提示檔、要審的 diff 與 commit 訊息放在同一個專用的暫存資料夾（那個資料夾整個讀得到，不要放別的東西），審查請求寫出檔的路徑；第一句寫「先讀 AGENTS.md 與 docs/agents/quality.md」。
+- 失敗時結果檔會寫「沒有完成」，不留上一次的結果。exit 1（額度用完、到單次上限或 claude 出錯）看錯誤訊息；額度用完就改開子代理，並告訴使用者。
+- 金鑰只交給子程式的 `ANTHROPIC_API_KEY`，輸出裡出現就遮掉；登入用的 token 與私人字詞清單的環境變數都不交給子程式。金鑰不印出、不寫進檔案；偵測器照格式（`sk-ant-`）擋下。
+- `--budget` 改這一次最多花的美元數（不能超過種類的上限），到了就停；結束時印出約略花費，準的數字看 Console 的 Cost 頁。
 
 ## 本機或雲端
 
