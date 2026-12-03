@@ -248,7 +248,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     if (!result.ok) {
       if (result.error.code === 'rateLimited') await halt('rateLimited');
       // message 是轉接器的錯誤說明（例如 HTTP 的狀態碼），不帶請求與回應的內容：status 印出來好查原因（第 8 段握手）。
-      return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code, message: result.error.message.slice(0, 200) };
+      return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code, message: result.error.message.slice(0, 500) };
     }
     if (request.expectData && request.isEmpty(result.value)) {
       await halt('empty');

@@ -369,5 +369,5 @@ test('5xx 的錯誤訊息遮掉像金鑰、識別資料、網址、email 的字'
   assert.equal(safeMessage(`login ${fakeId} key AbCdEf0123456789xyz failed`), 'login … key … failed');
   assert.equal(safeMessage('account 9A95-1234567 at https://x.invalid/a?b=c by a.b@example.com'), 'account … at … by …');
   assert.equal(safeMessage(42), undefined);
-  assert.equal(safeMessage('x'.repeat(5) + ' ' + 'y '.repeat(100))?.length, 120);
+  assert.equal(safeMessage('x'.repeat(5) + ' ' + 'y '.repeat(300))?.length, 400);
 });
