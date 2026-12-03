@@ -23,8 +23,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const input = readFileSync(0, 'utf8');
 const key = process.env.ANTHROPIC_API_KEY;
 writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env, input }));
-if (input === 'MODE:error') { process.stdout.write(JSON.stringify({ result: 'bad ' + key, is_error: true })); process.exit(1); }
+if (input === 'MODE:is_error') { process.stdout.write(JSON.stringify({ result: 'bad ' + key, is_error: true })); process.exit(0); }
+if (input === 'MODE:exit1') { process.stdout.write(JSON.stringify({ result: 'bad ' + key, is_error: false })); process.exit(1); }
 if (input === 'MODE:nonjson') { process.stdout.write('oops ' + key); process.stderr.write('err ' + key); process.exit(1); }
+if (input === 'MODE:empty') { process.stdout.write(JSON.stringify({ subtype: 'error_max_budget_usd', is_error: false })); process.exit(0); }
+if (input === 'MODE:null') { process.stdout.write('null'); process.exit(0); }
 process.stdout.write(JSON.stringify({ result: 'OK ' + key, total_cost_usd: 1.5, num_turns: 3, is_error: false }));
 `);
 
@@ -66,6 +69,8 @@ test('金鑰只交給子程式，輸出裡遮掉；token 與私人字詞清單�
   assert.equal(s.at('--setting-sources'), '');
   for (const flag of ['--disable-slash-commands', '--strict-mcp-config']) assert.ok(s.args.includes(flag), flag);
   assert.ok(!s.args.some((a) => a.startsWith('Bash')), '不給 Bash');
+  assert.ok(!s.args.includes('--allowedTools'), '不給 --allowedTools：讀檔範圍外的一律被拒');
+  assert.equal(s.at('--add-dir'), dir, '只多開提示檔所在的資料夾');
   assert.equal(s.at('--disallowedTools'), 'Read(**/.local/**)');
 });
 
@@ -80,16 +85,34 @@ test('leak-read：Sonnet medium，預設 2 美元；--out 寫檔時也遮掉', (
   assert.equal(s.at('--max-budget-usd'), '2');
 });
 
-test('claude 失敗：exit 1、金鑰遮掉、結果檔不留上一次的內容', () => {
-  const out = join(dir, 'fail.md');
-  writeFileSync(out, '沒有發現\n');
-  for (const mode of ['MODE:error', 'MODE:nonjson']) {
-    const r = run(['--kind', 'recheck', '--prompt-file', prompt('fail.md', mode), '--out', out], withKey);
+const NOT_DONE = /^（審查沒有完成/;
+
+test('claude 失敗：exit 1、金鑰遮掉、結果檔寫「沒有完成」', () => {
+  const out = join(dir, 'fail-out.md');
+  for (const mode of ['MODE:is_error', 'MODE:exit1', 'MODE:nonjson', 'MODE:empty', 'MODE:null']) {
+    writeFileSync(out, '沒有發現\n');
+    const r = run(['--kind', 'recheck', '--prompt-file', prompt('fail-prompt.md', mode), '--out', out], withKey);
     assert.equal(r.code, 1, mode);
     assert.ok(!(r.stdout + r.stderr).includes(KEY), mode);
-    assert.match(r.stderr, /\[redacted\]/, mode);
-    assert.doesNotMatch(readFileSync(out, 'utf8'), /沒有發現/, mode);
+    if (!['MODE:empty', 'MODE:null'].includes(mode)) assert.match(r.stderr, /\[redacted\]/, mode);
+    assert.match(readFileSync(out, 'utf8'), NOT_DONE, mode);
   }
+});
+
+test('沒有金鑰、提示檔讀不到：結果檔也寫「沒有完成」', () => {
+  const out = join(dir, 'stale-out.md');
+  writeFileSync(out, '沒有發現\n');
+  assert.equal(run(['--kind', 'recheck', '--prompt-file', promptFile, '--out', out], baseEnv).code, 3);
+  assert.match(readFileSync(out, 'utf8'), NOT_DONE);
+  writeFileSync(out, '沒有發現\n');
+  assert.equal(run(['--kind', 'recheck', '--prompt-file', join(dir, 'missing.md'), '--out', out], withKey).code, 2);
+  assert.match(readFileSync(out, 'utf8'), NOT_DONE);
+});
+
+test('--out 和 --prompt-file 同一個檔：exit 2，提示檔不被蓋掉', () => {
+  const same = prompt('same.md', '請審');
+  assert.equal(run(['--kind', 'recheck', '--prompt-file', same, '--out', same], withKey).code, 2);
+  assert.equal(readFileSync(same, 'utf8'), '請審');
 });
 
 test('結果檔寫不進去：開跑前就停，不叫 claude', () => {

@@ -5,13 +5,15 @@
 // - 子程式只拿到白名單裡的環境變數：登入用的 OAuth token、私人字詞清單（LEAK_SCAN_WORDS）都不給。
 // - 用 claude --bare：只認 ANTHROPIC_API_KEY，不會退回用帳號登入（那樣會改扣對話的用量）。--bare 不跑 hook，所以工具鎖死成
 //   Read、Grep、Glob（--tools），不給 Bash：git diff/log/show 收 --output 能寫檔、--no-index 能讀任何檔。要審的 diff 由呼叫的人先存成檔。
+//   讀檔只准工作資料夾與提示檔所在的資料夾（--add-dir；不給 --allowedTools，其他地方一律被拒，/proc 也讀不到），
 //   .local 資料夾（私人字詞清單的檔）不准讀；skill、slash 指令、MCP、設定檔都不載入，提示檔叫不出別的模型。
 //   --bare 也不自動讀 CLAUDE.md，提示裡要叫它先讀 AGENTS.md。
 // - --budget 是這一次最多花多少美元（claude --max-budget-usd），超過就停；不給就用種類的預設，也不能超過種類的上限。
-// - --out：開跑前先寫「沒有完成」，寫不進去就不跑（不白花錢）；失敗時也不會留下上一次的結果。
+// - --out：一開始就先寫「沒有完成」（參數錯以外的任何失敗都不留上一次的結果），寫不進去就不跑；不能和 --prompt-file 同一個檔。
 // 結束碼：0 審完；2 參數錯；3 沒有金鑰（改用子代理審，照舊扣用量）；1 claude 失敗（額度用完、到上限或出錯）。
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const KEY_VAR = 'ISTOCK_REVIEW_API_KEY';
@@ -41,7 +43,10 @@ function parseArgs(argv) {
   const budget = opts.budget ?? String(kind.budget);
   if (!/^\d+(\.\d+)?$/.test(budget) || Number(budget) <= 0) return { error: '--budget 要是大於 0 的美元數' };
   if (Number(budget) > kind.maxBudget) return { error: `--budget 不能超過 ${kind.maxBudget}（${opts.kind}）` };
-  return { opts: { ...opts, model: kind.model, effort: kind.effort, budget } };
+  if (opts.out && resolve(opts.out) === resolve(opts.promptFile)) return { error: '--out 不能和 --prompt-file 同一個檔' };
+  const promptDir = dirname(resolve(opts.promptFile));
+  if (promptDir === parse(promptDir).root) return { error: '提示檔要放在專用的資料夾，不能放在根目錄（那個資料夾整個都會被讀得到）' };
+  return { opts: { ...opts, model: kind.model, effort: kind.effort, budget, promptDir } };
 }
 
 /** 子程式的環境：白名單裡的變數加上金鑰。 */
@@ -55,7 +60,7 @@ export function childEnv(env, key) {
 export function claudeArgs(opts) {
   return ['--bare', '-p', '--output-format', 'json', '--model', opts.model, '--effort', opts.effort, '--max-budget-usd', opts.budget,
     '--tools', TOOLS.join(','), '--disable-slash-commands', '--strict-mcp-config', '--setting-sources', '',
-    '--allowedTools', ...TOOLS, '--disallowedTools', 'Read(**/.local/**)'];
+    '--add-dir', opts.promptDir, '--disallowedTools', 'Read(**/.local/**)'];
 }
 
 const redact = (text, key) => (key ? String(text).split(key).join('[redacted]') : String(text));
@@ -63,14 +68,12 @@ const redact = (text, key) => (key ? String(text).split(key).join('[redacted]') 
 export function main(argv, { env = process.env, bin = 'claude', cwd = process.cwd(), prefix = [] } = {}) {
   const { opts, error } = parseArgs(argv);
   if (error) { console.error(`api-review：${error}`); return 2; }
+  try { if (opts.out) writeFileSync(opts.out, NOT_DONE); } catch (err) { console.error(`api-review：結果檔寫不進去：${err.message}`); return 2; }
   const key = (env[KEY_VAR] ?? '').trim();
   if (!key) { console.error(`api-review：沒有環境變數 ${KEY_VAR}，改用子代理審（照舊扣用量）。`); return 3; }
   if (!key.startsWith('sk-ant-')) { console.error(`api-review：${KEY_VAR} 的格式不像 API 金鑰（值不印出）。`); return 3; }
   let prompt;
-  try {
-    prompt = readFileSync(opts.promptFile, 'utf8');
-    if (opts.out) writeFileSync(opts.out, NOT_DONE);
-  } catch (err) { console.error(`api-review：${err.message}`); return 2; }
+  try { prompt = readFileSync(opts.promptFile, 'utf8'); } catch (err) { console.error(`api-review：${err.message}`); return 2; }
   const run = spawnSync(bin, [...prefix, ...claudeArgs(opts)], { cwd, env: childEnv(env, key), input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (run.error) { console.error(`api-review：叫不起 claude：${redact(run.error.message, key)}`); return 1; }
   let result;
@@ -78,10 +81,11 @@ export function main(argv, { env = process.env, bin = 'claude', cwd = process.cw
     console.error(`api-review：claude 沒有回 JSON（exit ${run.status}）：\n${redact(run.stdout, key)}\n${redact(run.stderr, key)}`);
     return 1;
   }
+  if (!result || typeof result !== 'object') { console.error(`api-review：claude 回的 JSON 不對（exit ${run.status}）。`); return 1; }
   const text = redact(result.result ?? '', key);
   const cost = typeof result.total_cost_usd === 'number' ? `${result.total_cost_usd.toFixed(2)} 美元` : '不明';
   console.error(`api-review：${opts.model} ${opts.effort}，花費約 ${cost}，${result.num_turns ?? '?'} 輪；Console 的 Cost 頁才是準的。`);
-  if (result.is_error || run.status !== 0) {
+  if (result.is_error || run.status !== 0 || !text.trim()) {
     console.error(`api-review：claude 回報失敗（exit ${run.status}）：${text}`);
     return 1;
   }
