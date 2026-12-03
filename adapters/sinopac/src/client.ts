@@ -7,7 +7,7 @@
 import { isAllowed } from './wire.ts';
 
 /**
- * 錯誤訊息只留看得出原因的字：像金鑰或識別資料的長字段（10 個字以上的英數字與 + / = _ -）、5 位以上的數字、
+ * 錯誤訊息只留看得出原因的字：像金鑰或識別資料的長字段（10 個字以上、帶數字或 + / = 的英數字段，或 20 個字以上的任何英數字段）、5 位以上的數字、
  * 網址與 email 都換成「…」，最多 400 個字（Solace 的錯誤後面有 sub_code 等細節，第 8 段握手）。
  */
 export function safeMessage(value: unknown): string | undefined {
@@ -15,7 +15,8 @@ export function safeMessage(value: unknown): string | undefined {
   const cleaned = value
     .replace(/[\w.+-]+@[\w.-]+/g, '…')
     .replace(/\b\w+:\/\/\S+/g, '…')
-    .replace(/[A-Za-z0-9+/=_-]{10,}/g, '…')
+    // 只有英文字母的字（例如 established、LoginFailure）留著：錯誤的原因多半寫在這種字裡；金鑰至少 20 個字，整段出現就會被遮。
+    .replace(/[A-Za-z0-9+/=_-]{10,}/g, (t) => (t.length >= 20 || /[0-9+/=]/.test(t) ? '…' : t))
     .replace(/\d{5,}/g, '…')
     .replace(/\s+/g, ' ')
     .trim();
