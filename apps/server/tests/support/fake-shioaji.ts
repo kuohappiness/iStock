@@ -24,7 +24,7 @@ export interface FakeShioaji {
   sim: SimAdapter;
   clock: ManualClock;
   /** 收到的每個請求（方法、路徑、有沒有帶認證的標頭）。 */
-  requests: { method: string; path: string; authorized: boolean }[];
+  requests: { method: string; path: string; authorized: boolean; query?: Record<string, string> }[];
   /** 不在允許清單裡的請求。 */
   violations: { method: string; path: string }[];
   /** 現在訂著的（代號|tick 或 bidask）。 */
@@ -116,7 +116,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const method = req.method ?? 'GET';
     const path = url.pathname;
-    requests.push({ method, path, authorized: req.headers.authorization !== undefined });
+    requests.push({ method, path, authorized: req.headers.authorization !== undefined, query: Object.fromEntries(url.searchParams) });
     if (!isAllowed(method, path)) { violations.push({ method, path }); json(res, 404, { code: 'NOT_FOUND' }); return; }
     if (path !== '/api/v1/health' && path !== '/api/v1/info' && req.headers.authorization !== `Bearer ${auth}`) { json(res, 401, { code: 'UNAUTHORIZED' }); return; }
     // 一檔的商品資料：路徑裡有代號，失敗與空的照統一的名稱登記（/api/v1/data/contracts/{code}/info）。

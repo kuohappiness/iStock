@@ -12,7 +12,7 @@ export const adapter: AdapterFactory = {
 export { createSinopacAdapter, SNAPSHOT_MAX } from './adapter.ts';
 export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter.ts';
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
-export { createShioajiClient } from './client.ts';
+export { createShioajiClient, safeMessage } from './client.ts';
 export type { ClientError, ClientResult, ShioajiClient, ShioajiClientOptions } from './client.ts';
 export { diffOpenApi, EXPECTED, otherPaths } from './expected.ts';
 export type { ApiDifference } from './expected.ts';
