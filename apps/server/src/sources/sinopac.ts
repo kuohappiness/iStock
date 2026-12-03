@@ -313,7 +313,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         usage: async () => {
           const got = await need().usage();
-          if (!got.ok) throw new AdminError(`查不到用量（${got.error.code}／${got.error.message.slice(0, 200)}）`);
+          if (!got.ok) throw new AdminError(`查不到用量（${got.error.code}／${got.error.message.slice(0, 500)}）`);
           return got.value;
         },
 

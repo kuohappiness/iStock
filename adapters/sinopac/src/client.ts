@@ -8,7 +8,7 @@ import { isAllowed } from './wire.ts';
 
 /**
  * 錯誤訊息只留看得出原因的字：像金鑰或識別資料的長字段（10 個字以上的英數字與 + / = _ -）、5 位以上的數字、
- * 網址與 email 都換成「…」，最多 120 個字。
+ * 網址與 email 都換成「…」，最多 400 個字（Solace 的錯誤後面有 sub_code 等細節，第 8 段握手）。
  */
 export function safeMessage(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -19,7 +19,7 @@ export function safeMessage(value: unknown): string | undefined {
     .replace(/\d{5,}/g, '…')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned ? cleaned.slice(0, 120) : undefined;
+  return cleaned ? cleaned.slice(0, 400) : undefined;
 }
 
 export type ClientError =
