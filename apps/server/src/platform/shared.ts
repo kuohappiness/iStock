@@ -10,12 +10,26 @@ export function runServeStatus(command: string | readonly string[], timeoutMs: n
   const [file, ...prefix] = typeof command === 'string' ? [command] : command;
   return new Promise((resolve) => {
     if (!file) { resolve({ kind: 'missing' }); return; }
-    execFile(file, [...prefix, 'serve', 'status', '--json'], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20, encoding: 'utf8' }, (error, stdout) => {
+    execFile(file, [...prefix, 'serve', 'status', '--json'], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20, encoding: 'utf8' }, (error, stdout, stderr) => {
       if (!error) { resolve({ kind: 'ok', stdout }); return; }
       const e = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
       if (e.code === 'ENOENT') resolve({ kind: 'missing' });
       else if (e.killed || e.signal === 'SIGTERM' || e.code === 'ETIMEDOUT') resolve({ kind: 'timeout' });
-      else resolve({ kind: 'failed' });
+      else resolve({ kind: 'failed', detail: maskServeError(stderr) });
     });
   });
+}
+
+/**
+ * tailscale 錯誤輸出的最後一行，只留看得出原因的字（例如服務帳號查不到時的「access denied」）：
+ * 帶數字或點的字（IP、網址、主機名稱、版本）、路徑、email 都換成「…」，最多 160 個字。
+ */
+export function maskServeError(stderr: string | undefined): string | undefined {
+  const last = String(stderr ?? '').trim().split(/\r?\n/).at(-1) ?? '';
+  const masked = last
+    .replace(/\S*[@\\/]\S*/g, '…')
+    .replace(/\S*[0-9.]\S*/g, (t) => (/^[A-Za-z]+[.,:;]?$/.test(t) ? t : '…'))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return masked ? masked.slice(0, 160) : undefined;
 }

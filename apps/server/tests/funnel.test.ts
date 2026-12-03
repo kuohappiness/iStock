@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
+import { maskServeError } from '../src/platform/shared.ts';
 import { tempDir } from './harness.ts';
 import { connectTestAdmin, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
 
@@ -74,6 +75,16 @@ test('檢查的狀態：還沒查完是擋；逾時與看不懂馬上擋；指�
   const fresh = createFunnelGuard({ query: async () => ({ kind: 'failed' }), port: () => PORT, realSource: () => false, systemNow: () => 1 });
   assert.equal((await fresh.check()).serving, false);
   assert.equal(fresh.state.reason, 'checking');
+});
+
+test('查詢失敗的原因（tailscale 錯誤輸出的最後一行）遮過後帶到狀態：status 看得出為什麼失敗', async () => {
+  const guard = createFunnelGuard({ query: async () => ({ kind: 'failed', detail: 'access denied' }), port: () => PORT, realSource: () => true, systemNow: () => 1 });
+  for (let i = 0; i < 3; i++) await guard.check();
+  assert.equal(guard.state.reason, 'failed');
+  assert.equal(guard.state.detail, 'access denied');
+  assert.equal(maskServeError('warning\nAccess denied: watch IPN bus access denied, must be owner.'), 'Access denied: watch IPN bus access denied, must be owner.');
+  assert.equal(maskServeError('failed to connect to local tailscaled at 192.0.2.1 (host.example.com) via C:\\ProgramData\\x'), 'failed to connect to local tailscaled at … … via …');
+  assert.equal(maskServeError(''), undefined);
 });
 
 /** 假的 tailscale 指令：照控制檔回（stdout、結束代碼、睡多久）。 */
