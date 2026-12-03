@@ -70,7 +70,7 @@ function adapterError(error: ClientError): { ok: false; error: AdapterError } {
     if (error.code === 'SUBSCRIPTION_LIMIT') return fail('quotaExceeded', 'subscription limit');
     if (error.status === 404 || error.code === 'CONTRACT_NOT_FOUND') return fail('unknownInstrument', 'unknown contract');
     if (error.status === 400 || error.status === 422) return fail('invalidRequest', `HTTP ${error.status}`);
-    return fail('disconnected', `HTTP ${error.status}${error.code ? ` code ${error.code}` : ''}`);
+    return fail('disconnected', `HTTP ${error.status}${error.code ? ` code ${error.code}` : ''}${error.message ? ` (${error.message})` : ''}`);
   }
   if (error.kind === 'refused') return fail('notSupported', 'not on the allow list');
   return fail('disconnected', error.kind);
@@ -128,7 +128,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const loadContracts = async (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => {
     const contracts: (WireContractBase & { exchange: WireExchange })[] = [];
     for (let page = 1; ; page++) {
-      const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', page, page_size: CONTRACT_PAGE });
+      const result = await client.get<WireContractsPage>('/api/v1/data/contracts', { security_type: 'STK', region: 'TW', page, page_size: CONTRACT_PAGE });
       if (!result.ok) return withStep('contract list', adapterError(result.error));
       const got = result.value.contracts;
       // 只留上市、上櫃（興櫃等其他市場之後再說）。
@@ -144,7 +144,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       while (!failure && next < contracts.length) {
         const i = next++;
         const c = contracts[i]!;
-        const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${c.code}/info`, { security_type: 'STK', exchange: c.exchange });
+        const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${c.code}/info`, { security_type: 'STK', region: 'TW', exchange: c.exchange });
         if (result.ok) { infos[i] = result.value; continue; }
         // 單一檔不認得（下市之類）跳過；其他錯誤整份停下。
         const mapped = adapterError(result.error);

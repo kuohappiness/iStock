@@ -1,14 +1,30 @@
 // 連本機的 `shioaji` 程式（docs/tasks/skeleton.md 6a 第 3 點、6-2）：
 // - 只呼叫允許清單（wire.ts 的 ALLOWED）裡的「方法加路徑」；清單外的在送出之前就拒絕（不送）。
 // - 認證是每個請求的標頭放「金鑰:密鑰」（〈平台事實〉）：請求的標頭一律不寫進 log，錯誤也不帶請求的內容與回應的內文
-//   （只帶狀態碼與路徑）。
+//   （只帶狀態碼與路徑；5xx 另帶遮過的錯誤訊息）。
 // - 只連 127.0.0.1。不用認證的 /api/v1/health、/api/v1/info 不帶金鑰（程式還沒起來時，佔住那個埠的別的程式拿不到）；
 //   帶金鑰的請求在 canSend() 是 false 時不送（第 8 段接上程序的狀態：不是 running 就不送）。不跟著轉址走。
 import { isAllowed } from './wire.ts';
 
+/**
+ * 錯誤訊息只留看得出原因的字：像金鑰或識別資料的長字段（10 個字以上的英數字與 + / = _ -）、5 位以上的數字、
+ * 網址與 email 都換成「…」，最多 120 個字。
+ */
+export function safeMessage(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/[\w.+-]+@[\w.-]+/g, '…')
+    .replace(/\b\w+:\/\/\S+/g, '…')
+    .replace(/[A-Za-z0-9+/=_-]{10,}/g, '…')
+    .replace(/\d{5,}/g, '…')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned ? cleaned.slice(0, 120) : undefined;
+}
+
 export type ClientError =
   | { kind: 'refused' } // 不在允許清單裡（沒有送出）
-  | { kind: 'http'; status: number; code?: string | undefined }
+  | { kind: 'http'; status: number; code?: string | undefined; message?: string | undefined }
   | { kind: 'network' }
   | { kind: 'timeout' }
   | { kind: 'format' };
@@ -65,15 +81,18 @@ export function createShioajiClient(options: ShioajiClientOptions): ShioajiClien
     let text: string;
     try { text = await response.text(); } catch { return { ok: false, error: { kind: 'network' } }; }
     if (!response.ok) {
-      // 錯誤的內文只取一個代碼欄位（不帶訊息：訊息可能把請求的內容帶回來）。
+      // 錯誤的內文只取代碼欄位；訊息只有 5xx 才帶，而且先遮過（訊息可能把請求的內容帶回來）。
       let code: string | undefined;
+      let message: string | undefined;
       // 1.8.0 的 ErrorResponse 的 code 是數字（uint32）：數字也收，換成文字。
       try {
         const value = JSON.parse(text) as { code?: unknown };
         if (typeof value.code === 'number' && Number.isSafeInteger(value.code)) code = String(value.code);
         else if (typeof value.code === 'string' && /^[\w.-]{1,40}$/.test(value.code)) code = value.code;
+        // 5xx 的訊息是 shioaji 自己哪裡出錯（第 8 段握手：清單回 500，代碼沒有更細）：遮掉後帶出來，見 safeMessage。
+        if (response.status >= 500) message = safeMessage((value as { message?: unknown }).message);
       } catch { /* 不是 JSON */ }
-      return { ok: false, error: { kind: 'http', status: response.status, code } };
+      return { ok: false, error: { kind: 'http', status: response.status, code, message } };
     }
     try { return { ok: true, value: JSON.parse(text) as T }; } catch { return { ok: false, error: { kind: 'format' } }; }
   };

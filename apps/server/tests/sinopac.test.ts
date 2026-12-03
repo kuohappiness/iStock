@@ -3,7 +3,7 @@
 // 6-3 假的 shioaji 回一次「超過限制」或空的結果，當天就停掉所有查詢；盤中的回補每檔每天最多一次。另外：模式不對不訂。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createShioajiClient, createSinopacAdapter } from '@istock/adapter-sinopac';
+import { createShioajiClient, createSinopacAdapter, safeMessage } from '@istock/adapter-sinopac';
 import type { SinopacAdapter } from '@istock/adapter-sinopac';
 import { isOnTick, tickRule } from '@istock/sdk';
 import type { Bar, MarketData, Snapshot, Trade } from '@istock/sdk';
@@ -353,9 +353,21 @@ test('真的格式（第 8 段握手）：清單只有代號、名稱與參考�
   // 錯誤說明寫出是哪一步、HTTP 狀態碼與 1.8.0 的數字代碼（status 印得出原因，不帶回應的訊息）。
   fake.failNext('/api/v1/data/contracts', 500, 1234);
   const broken = await adapter.instruments();
-  assert.deepEqual(!broken.ok && broken.error, { code: 'disconnected', message: 'contract list: HTTP 500 code 1234' });
+  assert.deepEqual(!broken.ok && broken.error, { code: 'disconnected', message: 'contract list: HTTP 500 code 1234 (test)' }, '5xx 帶遮過的訊息');
   fake.failNext('/api/v1/data/contracts/{code}/info', 503);
   const infoBroken = await adapter.instruments();
-  assert.equal(!infoBroken.ok && infoBroken.error.message, 'contract info: HTTP 503 code ERROR');
-  assert.ok(!JSON.stringify([broken, infoBroken]).includes('test'), '回應的訊息不帶出來');
+  assert.equal(!infoBroken.ok && infoBroken.error.message, 'contract info: HTTP 503 code ERROR (test)');
+  fake.failNext('/api/v1/data/contracts/{code}/info', 422);
+  const bad = await adapter.instruments();
+  assert.ok(!bad.ok && !bad.error.message.includes('test'), '4xx 的訊息不帶出來（可能把請求的內容帶回來）');
+  assert.ok(fake.requests.some((r) => r.path === '/api/v1/data/contracts' && r.query?.['region'] === 'TW'), '清單帶 region=TW');
+});
+
+test('5xx 的錯誤訊息遮掉像金鑰、識別資料、網址、email 的字', () => {
+  assert.equal(safeMessage('contracts not loaded'), 'contracts not loaded');
+  const fakeId = `Z${'0'.repeat(9)}`; // 執行時組出來的假號碼（不合檢查碼）
+  assert.equal(safeMessage(`login ${fakeId} key AbCdEf0123456789xyz failed`), 'login … key … failed');
+  assert.equal(safeMessage('account 9A95-1234567 at https://x.invalid/a?b=c by a.b@example.com'), 'account … at … by …');
+  assert.equal(safeMessage(42), undefined);
+  assert.equal(safeMessage('x'.repeat(5) + ' ' + 'y '.repeat(100))?.length, 120);
 });
