@@ -22,7 +22,7 @@ repo 是公開的，推上去就改不回來（`AGENTS.md`〈底線〉）。`too
    - 不放：私人字詞清單、環境變數的值、對話裡使用者說過的私事。讀稿的 AI 只看要公開的東西。
 2. **交給沒參與的 AI 讀**：把下面〈給讀稿者的話〉加上那幾個檔的路徑寫成一個檔。
    - 有環境變數 `ISTOCK_REVIEW_API_KEY` 時：`node tools/api-review.mjs --kind leak-read --prompt-file <那個檔> --out <結果檔>`，扣 API 額度（[docs/agents/quality.md〈用 API 金鑰審查〉](../../../docs/agents/quality.md#用-api-金鑰審查)）。
-   - 沒有（exit 3）：開一個新的子代理（Agent 工具、`general-purpose`、`model: sonnet`；不用 fork，fork 看得到這段對話），把同樣的內容交給它。
+   - 沒有金鑰（exit 3），或額度用完、出錯（exit 1）：開一個新的子代理（Agent 工具、`general-purpose`、`model: sonnet`；不用 fork，fork 看得到這段對話），把同樣的內容交給它。
 3. **處理回報**：每一條都改，改成一般的說法（「使用者」「每個人用自己的帳戶」），或在回覆使用者時寫為什麼不用改；有改就把改過的部分再讀一次。回報說「沒有發現」才 push。
 4. 結果只記一句在 PR 說明的〈檢查〉：讀了哪一段、有幾條、怎麼處理。不把抓到的句子抄進 repo、PR 或 log。
 
