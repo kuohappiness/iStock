@@ -1,37 +1,43 @@
-// 用 API 金鑰跑一次獨立審查（docs/agents/quality.md〈角色〉的獨立查核者）：扣 API 額度，不扣對話的用量。
-// 用法：node tools/api-review.mjs --prompt-file <檔> [--model claude-fable-5-2] [--effort high] [--budget 60] [--out <檔>]
+// 用 API 金鑰跑「只看修正的再審」或 leak-read（docs/agents/quality.md〈用 API 金鑰審查〉）：扣 API 額度，不扣對話的用量。
+// 用法：node tools/api-review.mjs --kind recheck|leak-read --prompt-file <檔> [--budget <美元>] [--out <檔>]
+// - 只收這兩種（使用者 2026-12-03 選定）：第一輪全審照舊開子代理。模型與推理等級跟著種類固定，不能自己改。
 // - 金鑰只從環境變數 ISTOCK_REVIEW_API_KEY 讀，只交給子程式的 ANTHROPIC_API_KEY；不印出、不寫進檔案，輸出裡出現就換成 [redacted]。
 // - 子程式只拿到白名單裡的環境變數：登入用的 OAuth token、私人字詞清單（LEAK_SCAN_WORDS）都不給。
 // - 用 claude --bare：只認 ANTHROPIC_API_KEY，不會退回用帳號登入（那樣會改扣對話的用量）；--bare 不跑 hook，
 //   所以只准讀檔與看 git 的工具，Edit、Write、網路與 .local 資料夾（私人字詞清單的檔）一律不給。--bare 也不自動讀 CLAUDE.md，提示裡要叫它先讀 AGENTS.md。
-// - --budget 是這一次最多花多少美元（claude --max-budget-usd），超過就停。
+// - --budget 是這一次最多花多少美元（claude --max-budget-usd），超過就停；不給就用種類的預設，也不能超過種類的上限。
 // 結束碼：0 審完；2 參數錯；3 沒有金鑰（改用子代理審，照舊扣用量）；1 claude 失敗。
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const KEY_VAR = 'ISTOCK_REVIEW_API_KEY';
-const DEFAULTS = { model: 'claude-fable-5-2', effort: 'high', budget: '60' };
-const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+// 每種用途的模型、推理等級、預設與最高的單次花費（美元）。
+export const KINDS = {
+  recheck: { model: 'claude-fable-5-2', effort: 'high', budget: 15, maxBudget: 30 },
+  'leak-read': { model: 'claude-sonnet-5-5', effort: 'medium', budget: 2, maxBudget: 5 },
+};
 // 子程式要的環境變數：執行、語系、暫存資料夾、經過代理與憑證才連得到 API。
 const PASS_ENV = /^(PATH|HOME|USER|LANG|LC_[A-Z]+|TZ|TMPDIR|TEMP|TMP|SYSTEMROOT|COMSPEC|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
 export const ALLOWED_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git status:*)'];
 
 function parseArgs(argv) {
-  const opts = { ...DEFAULTS };
+  const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const name = argv[i];
     const value = argv[i + 1];
-    const key = { '--prompt-file': 'promptFile', '--model': 'model', '--effort': 'effort', '--budget': 'budget', '--out': 'out' }[name];
+    const key = { '--kind': 'kind', '--prompt-file': 'promptFile', '--budget': 'budget', '--out': 'out' }[name];
     if (!key || value === undefined || value.startsWith('--')) return { error: `看不懂的參數：${name}` };
     opts[key] = value;
     i += 1;
   }
+  const kind = Object.hasOwn(KINDS, opts.kind ?? '') ? KINDS[opts.kind] : null;
+  if (!kind) return { error: `--kind 只能是 ${Object.keys(KINDS).join('、')}（第一輪全審請開子代理）` };
   if (!opts.promptFile) return { error: '要給 --prompt-file' };
-  if (!EFFORTS.has(opts.effort)) return { error: `--effort 只能是 ${[...EFFORTS].join('、')}` };
-  if (!/^\d+(\.\d+)?$/.test(opts.budget) || Number(opts.budget) <= 0) return { error: '--budget 要是大於 0 的美元數' };
-  if (!/^[a-z0-9.-]+$/.test(opts.model)) return { error: '--model 格式不對' };
-  return { opts };
+  const budget = opts.budget ?? String(kind.budget);
+  if (!/^\d+(\.\d+)?$/.test(budget) || Number(budget) <= 0) return { error: '--budget 要是大於 0 的美元數' };
+  if (Number(budget) > kind.maxBudget) return { error: `--budget 不能超過 ${kind.maxBudget}（${opts.kind}）` };
+  return { opts: { ...opts, model: kind.model, effort: kind.effort, budget } };
 }
 
 /** 子程式的環境：白名單裡的變數加上金鑰。 */
