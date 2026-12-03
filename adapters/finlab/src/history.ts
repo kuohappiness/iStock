@@ -55,6 +55,18 @@ export interface FinlabRunCounts {
   /** 核對還原：我們算的和 FinLab 的還原收盤價差超過 0.5% 的檔數（只有第一次補齊時核對）。 */
   checked: number;
   checkFailed: number;
+  /** 差太多的那些檔怎麼差（F5 找原因用；不含股票代號）。 */
+  checkDetail?: FinlabCheckDetail;
+}
+
+/** 核對還原差太多時的分布：FinLab 沒調整（比值約 1）、方向相反、我們比較高的檔數，與差的大小。 */
+export interface FinlabCheckDetail {
+  finlabFlat: number;
+  inverted: number;
+  oursHigher: number;
+  under2pct: number;
+  under10pct: number;
+  over10pct: number;
 }
 
 export interface FinlabStatus {
@@ -292,7 +304,16 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
       let ours = 1;
       for (const e of events) if (e.tradingDay > check.day && e.prevClose > 0) ours *= e.referencePrice / e.prevClose;
       counts.checked++;
-      if (Math.abs(ours / check.ratio - 1) > CHECK_TOLERANCE) counts.checkFailed++;
+      const diff = Math.abs(ours / check.ratio - 1);
+      if (diff <= CHECK_TOLERANCE) continue;
+      counts.checkFailed++;
+      const d = counts.checkDetail ??= { finlabFlat: 0, inverted: 0, oursHigher: 0, under2pct: 0, under10pct: 0, over10pct: 0 };
+      if (Math.abs(check.ratio - 1) <= CHECK_TOLERANCE) d.finlabFlat++;
+      if (Math.abs(ours * check.ratio - 1) <= CHECK_TOLERANCE) d.inverted++;
+      if (ours > check.ratio) d.oursHigher++;
+      if (diff <= 0.02) d.under2pct++;
+      else if (diff <= 0.1) d.under10pct++;
+      else d.over10pct++;
     }
   };
 
