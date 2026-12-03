@@ -368,6 +368,9 @@ test('5xx 的錯誤訊息遮掉像金鑰、識別資料、網址、email 的字'
   const fakeId = `Z${'0'.repeat(9)}`; // 執行時組出來的假號碼（不合檢查碼）
   assert.equal(safeMessage(`login ${fakeId} key AbCdEf0123456789xyz failed`), 'login … key … failed');
   assert.equal(safeMessage('account 9A95-1234567 at https://x.invalid/a?b=c by a.b@example.com'), 'account … at … by …');
-  assert.equal(safeMessage(42), undefined);
+  // 第 8 段握手：Solace 的錯誤原因寫在只有英文字母的長字裡，要留著。
+  assert.equal(safeMessage(`sub_code: SubCode(LoginFailure), error_str: "Unable to wait for session to be established"`), 'sub_code: SubCode(LoginFailure), error_str: "Unable to wait for session to be established"');
+  assert.equal(safeMessage('token abcdefghijklmnopqrstuvwxyz end'), 'token … end', '20 個字以上的英數字一律遮');
+    assert.equal(safeMessage(42), undefined);
   assert.equal(safeMessage('x'.repeat(5) + ' ' + 'y '.repeat(300))?.length, 400);
 });
