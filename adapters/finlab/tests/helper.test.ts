@@ -28,10 +28,14 @@ test('補資料：一檔一則 bars、事件、最後 done；缺收盤價的日�
   assert.equal(r.outcome.kind, 'done');
   const bars = r.messages.filter((m) => m.type === 'bars');
   assert.deepEqual(bars.map((m) => m.code), ['000011', '000022', '000099']);
-  assert.deepEqual(bars[0], {
+  // 還原比值是最早那天的比值除以最後那天的（FinLab 以最早那天為準往後調），浮點數只比到小數 12 位。
+  const { check, ...first } = bars[0] as { check: { day: string; ratio: number } };
+  assert.deepEqual(first, {
     type: 'bars', code: '000011', days: ['2026-11-02', '2026-11-04', '2026-11-05'], open: [100, 101, 99.5], high: [102, 102, 100], low: [99, 98, 99],
-    close: [101, 99, 99.5], volume: [1000, 3000, 4000], turnover: [101000, 297000, 398000], check: { day: '2026-11-02', ratio: 99 / 101 },
+    close: [101, 99, 99.5], volume: [1000, 3000, 4000], turnover: [101000, 297000, 398000],
   });
+  assert.equal(check.day, '2026-11-02');
+  assert.ok(Math.abs(check.ratio - 99 / 101) < 1e-12);
   assert.deepEqual(bars[1]?.days, ['2026-11-03', '2026-11-04', '2026-11-05']);
   assert.deepEqual(bars[1]?.check, { day: '2026-11-03', ratio: 0.5 });
   const events = r.messages.filter((m) => m.type === 'event').map((m) => [m.code, m.day, m.prevClose, m.referencePrice, m.kind]);
