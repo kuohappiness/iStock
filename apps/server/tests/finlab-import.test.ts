@@ -45,3 +45,14 @@ test('FinLab 的事件蓋掉伺服器看出來的（參考價不一樣的算 mis
   assert.deepEqual(await storage.importCorporateActions([action('2026-12-01', 1, 1, 'core')]), { saved: 0, mismatched: 0 });
   assert.equal((await storage.loadCorporateActions(ID)).length, 3);
 });
+
+test('從頭補齊前刪掉 FinLab 反推的事件（沒寫 kind 的）：事件表的與伺服器自己看出來的都不動', async (t) => {
+  const storage = await openTestStorage({ dir: tempDir(t) });
+  const noKind = (a: CorporateAction): CorporateAction => { const { kind: _drop, ...rest } = a; return rest; };
+  const derived = noKind(action('2026-09-01', 100_000, 50_000, 'finlab'));
+  await storage.saveCorporateActions([action('2026-08-01', 100_000, 96_000, 'core'), noKind(action('2026-08-15', 100_000, 90_000, 'core'))]);
+  await storage.importCorporateActions([derived, action('2026-10-01', 100_000, 97_000, 'finlab')]);
+  assert.equal(await storage.clearDerivedCorporateActions('finlab'), 1);
+  assert.deepEqual((await storage.loadCorporateActions(ID)).map((a) => [a.tradingDay, a.source]), [['2026-08-01', 'core'], ['2026-08-15', 'core'], ['2026-10-01', 'finlab']]);
+  assert.equal(await storage.clearDerivedCorporateActions('core'), 0);
+});
