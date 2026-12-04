@@ -28,6 +28,11 @@ function memorySink(): HistorySink & { bars: Map<string, Bar>; actions: Map<stri
     bars, actions, settings,
     async importDailyBars(list) { for (const b of list) bars.set(`${b.instrument}|${b.start}`, b); return { written: list.length, replaced: 0 }; },
     async importCorporateActions(list) { for (const a of list) actions.set(`${a.instrument}|${a.tradingDay}`, a); return { saved: list.length, mismatched: 0 }; },
+    async clearDerivedCorporateActions(source) {
+      let n = 0;
+      for (const [key, a] of actions) if (a.source === source && a.kind === undefined) { actions.delete(key); n++; }
+      return n;
+    },
     async loadCorporateActions(id) { return [...actions.values()].filter((a) => a.instrument === id).sort((a, b) => (a.tradingDay < b.tradingDay ? -1 : 1)); },
     async getSetting(key) { return settings.get(key); },
     async setSetting(key, value) { if (value === undefined) settings.delete(key); else settings.set(key, value); },

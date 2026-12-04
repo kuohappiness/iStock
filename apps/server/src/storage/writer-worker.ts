@@ -9,7 +9,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { importCorporateActions, importDailyBars, initMarket, lastDailyCloses, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, openGaps, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache } from './market-db.ts';
+import { clearDerivedCorporateActions, importCorporateActions, importDailyBars, initMarket, lastDailyCloses, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, openGaps, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache } from './market-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
 import { errorInfo } from './protocol.ts';
@@ -68,6 +68,7 @@ function handle(message: WriterRequest): unknown {
     case 'daily.last-closes': return lastDailyCloses(market, message.before);
     case 'history.bars': return importDailyBars(market, message.bars);
     case 'history.actions': return importCorporateActions(market, message.actions);
+    case 'history.actions.clear-derived': return clearDerivedCorporateActions(market, message.source);
     case 'checkpoint': {
       const db = message.which === 'market' ? market : userdataDb;
       const row = db.prepare(`PRAGMA wal_checkpoint(${message.mode})`).get() as { busy: number; log: number; checkpointed: number };

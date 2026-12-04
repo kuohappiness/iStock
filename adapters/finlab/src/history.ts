@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { Bar, CorporateAction, Instrument, InstrumentId, Micros, TradingDay } from '@istock/sdk';
 import { addDays, localParts, localToMicros, MICROS_PER_MINUTE } from '@istock/sdk';
 import type { InstrumentRef } from './convert.ts';
-import { actionFromMessage, barsFromMessage, codeMap } from './convert.ts';
+import { actionFromMessage, barsFromMessage, codeMap, FINLAB_SOURCE } from './convert.ts';
 import { FINLAB_VERSION, PYTHON_VERSION, UV_VERSION } from './pins.ts';
 import type { FinlabPlatform } from './platform/index.ts';
 import type { HelperOutcome, RunHelperOptions } from './runner.ts';
@@ -28,6 +28,8 @@ export interface HistorySink {
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number }>;
   /** 寫事件；mismatched 是蓋掉伺服器從參考價看出來的、而且參考價不一樣的筆數。 */
   importCorporateActions(actions: readonly CorporateAction[]): Promise<{ saved: number; mismatched: number }>;
+  /** 刪掉這個來源反推的事件（沒寫 kind 的），從頭補齊前用。 */
+  clearDerivedCorporateActions(source: string): Promise<number>;
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
   getSetting(key: string): Promise<string | undefined>;
   setSetting(key: string, value: string | undefined): Promise<void>;
@@ -230,6 +232,8 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
     }
     if (runtime.installed) options.log.info('finlab.runtime-installed', { uv: UV_VERSION, python: PYTHON_VERSION, finlab: FINLAB_VERSION });
     const since = full || !saved.lastDay ? undefined : addDays(saved.lastDay, -OVERLAP_DAYS);
+    // 從頭補齊會重新反推（F5）：先刪掉上次反推的，規則改了不會留下舊的（失敗時下次補齊再反推，1 小時後重試）。
+    if (!since) await options.sink.clearDerivedCorporateActions(FINLAB_SOURCE);
     const cutoff = today();
     const counts: FinlabRunCounts = { instruments: 0, bars: 0, events: 0, unknownCodes: 0, offTick: 0, skipped: 0, replacedBars: 0, mismatchedEvents: 0, checked: 0, checkFailed: 0 };
     const unknown = new Set<string>();
