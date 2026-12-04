@@ -105,12 +105,15 @@ test('登入：先送登入網址，成功後送三樣憑證；家目錄是給�
   assert.deepEqual(failed.outcome.kind === 'error' && failed.outcome.error, 'auth');
 });
 
-test('還原價反推事件：還原價跳了、事件表附近沒有的才補，不寫 kind；事件表附近有的（000011、000022）不重複補', async (t) => {
+test('還原價反推事件：還原價跳了、事件表附近沒有的才補，不寫 kind；事件表附近有的（000011）、倍數一樣的（000022，表上差 34 天）不重複補', async (t) => {
   const spec = sampleSpec();
   // 000099 在事件表裡拿掉，還原價在 11-04 從原始價的一半跳回一樣（像 1 拆 2 的分割）。
   spec.tables['dividend_tse:除權息前收盤價']!.values['000099 不明'] = [null, null];
   spec.tables['dividend_tse:除權息參考價']!.values['000099 不明'] = [null, null];
   spec.tables['etl:adj_close']!.values['000099'] = [null, 5, 5, 10, 10];
+  // 000022 的減資表放在 34 天前、倍數和還原價 11-04 跳的一樣（0.5）：日子差得遠，但倍數一樣，當成同一件事。
+  spec.tables['capital_reduction_otc:最後交易之收盤價格'] = { days: ['2026-10-01'], columns: ['000022 乙公司'], values: { '000022 乙公司': [50] } };
+  spec.tables['capital_reduction_otc:減資恢復買賣開始日參考價格'] = { days: ['2026-10-01'], columns: ['000022 乙公司'], values: { '000022 乙公司': [25] } };
   const r = await run(t, spec, { job: 'sync', credentials: CREDS, cacheDir: 'CACHE', check: true });
   assert.equal(r.outcome.kind, 'done');
   const events = r.messages.filter((m) => m.type === 'event' && m.kind === undefined);
