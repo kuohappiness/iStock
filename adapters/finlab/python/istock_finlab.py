@@ -81,6 +81,9 @@ def _aligned(table, reference):
 DERIVED_MIN_JUMP = 0.005
 # 事件表同一檔在這幾天內有事件，就當成同一件事（表上的日子和還原價跳的日子可能差一兩天），不另外補。
 DERIVED_NEAR_DAYS = 5
+# 倍數幾乎一樣（差 1% 內）時放寬到這幾天：F5 看到上櫃減資表的日子和還原價跳的日子差 6～90 天（表上可能不是恢復買賣那天）。
+DERIVED_SAME_FACTOR_DAYS = 120
+DERIVED_SAME_FACTOR = 0.01
 
 
 def _derived(code_days, ratios, closes):
@@ -173,7 +176,8 @@ def sync(request, emit):
             for i, day in enumerate(event_days):
                 if _missing(prev_values[i]) or _missing(ref_values[i]):
                     continue
-                table_days.setdefault(_code(column), []).append(datetime.date.fromisoformat(day))
+                if prev_values[i] > 0 and ref_values[i] > 0:
+                    table_days.setdefault(_code(column), []).append((datetime.date.fromisoformat(day), ref_values[i] / prev_values[i]))
                 if since and day < since:
                     continue
                 emit({"type": "event", "code": _code(column), "day": day, "prevClose": prev_values[i], "referencePrice": ref_values[i], "kind": kind})
@@ -184,7 +188,8 @@ def sync(request, emit):
         near = table_days.get(code, [])
         for day, prev_close, reference in found:
             d = datetime.date.fromisoformat(day)
-            if any(abs((d - t).days) <= DERIVED_NEAR_DAYS for t in near):
+            factor = reference / prev_close
+            if any(abs((d - t).days) <= DERIVED_NEAR_DAYS or (abs((d - t).days) <= DERIVED_SAME_FACTOR_DAYS and abs(math.log(factor / f)) <= DERIVED_SAME_FACTOR) for t, f in near):
                 continue
             emit({"type": "event", "code": code, "day": day, "prevClose": prev_close, "referencePrice": reference})
             events += 1
