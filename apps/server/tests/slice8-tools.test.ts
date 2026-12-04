@@ -144,8 +144,18 @@ test('8-5 逐根比對：一樣的、缺的、多的、價格與量不同的分�
   compareBars(live, history, totals, [[m(9, 2) + 1_000_000, m(9, 2) + 5_000_000]]);
   assert.deepEqual({ ...totals, sameRatio: Math.round(totals.sameRatio * 100) }, {
     same: 1, missing: 3, extra: 2, priceDiff: 1, volumeDiff: 1, beforeLive: 1, duringOutage: 1,
-    hints: { afterClose: 1, volumeThousand: 1, shiftedMinute: 0 }, sameRatio: 17,
+    hints: { afterClose: 1, volumeThousand: 1, shiftedMinute: 0 }, unexplained: { zeroVolume: 0, byHalfHour: {} }, sameRatio: 17,
   });
+});
+
+test('8-5 沒有原因的缺：永豐那一根量是 0 的另外算，照台北時間每半小時分組', () => {
+  const m = (hh: number, mm: number) => Date.UTC(2026, 11, 2, hh - 8, mm) * 1000;
+  const bar = (start: number, close: number, volume: number): Bar => ({ type: 'bar', v: 0, instrument: 'TWSE:0000', interval: '1m', start, open: close, high: close, low: close, close, volume, final: true } as Bar);
+  const live = [bar(m(9, 0), 100, 5000)];
+  const history = [bar(m(9, 0), 100, 5000), bar(m(9, 31), 100, 0), bar(m(9, 45), 101, 2000), bar(m(10, 5), 100, 0)];
+  const totals = newBarTotals();
+  compareBars(live, history, totals);
+  assert.deepEqual(totals.unexplained, { zeroVolume: 2, byHalfHour: { '09:30': 2, '10:00': 1 } });
 });
 
 const schema = (props: Record<string, unknown>) => ({ type: 'object', properties: props });

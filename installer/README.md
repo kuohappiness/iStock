@@ -121,24 +121,28 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ## 11. 接永豐的真行情：註冊成服務、輸入金鑰、握手（骨架第 8 段）
 
-> 待驗證：這一節照程式寫好，還沒在基準機上從頭走過一次；第 8 段實際做的時候，照做過的結果改正。
+> 2026-12-03～04 在基準機上走過一次（骨架第 8 段），下面照做過的結果改過。
 
 伺服器改用 Windows 服務跑（虛擬服務帳號，關掉視窗也不停），行情從永豐的 `shioaji` 來。它和第 10 步用同一個 8700 埠與 443 的轉送，兩個不能同時開。
 
 1. 先停掉第 10 步的伺服器（Ctrl+C），再跑 `node tools/probes/device/serve.mjs off --product`。**做完會看到**：`拿掉 443 埠的轉送：成功`。
 2. 申請金鑰（**使用者自己做**）：照 [sinopac-api.md](sinopac-api.md)，只勾「行情/資料」與「正式環境」，不勾「交易」「帳務」，到期日設短。申請完回永豐網站的 API 管理頁再看一次權限（D-004 第 2 點）。**做完會看到**：API 管理頁那把金鑰只有這兩種權限。
+    - 暫時的例外：`shioaji` 1.8.0 在金鑰沒有「交易」權限時，登入後會自己斷掉行情連線（`source` 是 `running`，但 `status` 的商品清單一直是「還沒有」、原因是 `disconnected`）。永豐修好之前要加勾「交易」（[backlog 技術債](../docs/backlog.md#技術債)）；下單用的憑證照樣不給。
 3. 伺服器那台電腦是筆電的話，改電源設定（**使用者自己做**，程式不替你改，D-004 第 1 點）：控制台 →「電源選項」→「選擇蓋上螢幕時的行為」，「接上電源」那一欄的「當我蓋上螢幕時」選「不執行任何動作」，按「儲存變更」。**做完會看到**：插著電闔上蓋子，Tailscale 的裝置清單裡這台電腦還是連線中。
 4. 註冊服務：在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑
-   `powershell -ExecutionPolicy Bypass -Command "& .\installer\dev-service.ps1 -Name istock -ServerArgs @('--source','sinopac','--record','day1','--measure')"`。
+   `powershell -ExecutionPolicy Bypass -Command "& .\installer\dev-service.ps1 -Name istock -AutoStart -ServerArgs @('--source','sinopac','--record','day1','--measure')"`。
+   `-AutoStart` 讓服務開機自動啟動；沒加的話電腦重開之後服務是停的，交易日早上要自己 `Start-Service istock`。腳本也會建一個用 SYSTEM 每分鐘查 Tailscale 轉送的排程，並讓服務帳號讀得到效能數字；之前裝過的服務加 `-Update` 補上，再重開服務。
    Windows 會跳出確認的視窗。`--record` 把原始推播錄進 repo 的 `.local\recordings\`（只有服務帳號讀得到）；之前用自己的帳號錄過、那個資料夾已經在的話，腳本會停下，把裡面的檔搬走、資料夾刪掉再跑。
    **做完會看到**：「已註冊服務 istock」與一行「管它：pnpm istock-admin status --data-dir "…"」。之後每個 `istock-admin` 指令都加這個 `--data-dir`（下面寫成 `<資料夾>`）。
+   `pnpm istock-admin` 叫不起來（全域的 pnpm 捷徑壞了）時，先照第 10 步第 3 點把 Node 26 接進 PATH，再用 `node apps/server/src/admin-cli.ts` 代替 `pnpm istock-admin`，後面一樣。查詢的指令用一般（不是系統管理員）的視窗跑：8-3 要確認自己的帳號讀不到服務的資料夾。
 5. 啟動：同一個系統管理員的視窗跑 `Start-Service istock`。伺服器第一次啟動時下載固定版本的 `shioaji`、核對雜湊。**做完會看到**：`pnpm istock-admin status --data-dir <資料夾>` 印出伺服器的狀態（「行情：有真的來源」，還沒有金鑰所以「能不能服務：不行」）；`pnpm istock-admin source --data-dir <資料夾>` 的 `state.kind` 是 `noKey`（等金鑰）。
 6. 輸入金鑰（**使用者自己做**，AI 不經手、不看）：在自己的視窗跑 `pnpm istock-admin set-secret sinopac.api-key --data-dir <資料夾>`，貼上 API Key（畫面不顯示）；再跑一次 `set-secret sinopac.secret-key`，貼上 Secret Key。不要手動跑 `shioaji`、不要貼它的輸出（它的錯誤訊息會印出金鑰的前 10 個字）。**做完會看到**：兩次都是「存好了」；`pnpm istock-admin secrets --data-dir <資料夾>` 列出這兩個名稱（不印值）；約 10 秒內伺服器拿到金鑰、啟動 `shioaji`，`source` 的 `state.process.kind` 是 `running`、`listener` 是 `ok`。
     - 金鑰在申請後的下一個交易日才生效（第三方教學的說法），生效前登入會被拒。`source` 寫 `restarting` 或 `failed`（`tooManyRestarts`）時，看 `lastExit`：`kinds` 是結束原因的種類（`login` 登入、`network` 網路、`port` 埠被占用、`permission` 權限、`crash` 當掉），`codes` 是錯誤代碼，都不含原文與金鑰。shioaji 一天最多自己重啟 5 次，次數存在檔裡，重開服務也照算。
     - 金鑰生效之後再試：`pnpm istock-admin source-restart --data-dir <資料夾>`（今天的次數歸零、馬上啟動）。**做完會看到**：印出 `"requested": true`，約 10 秒後 `source` 是 `running`。
 7. 握手（不必盤中，約 15 分鐘）：依序跑 `openapi`、`check-source`、`check-secrets`（都加 `--data-dir <資料夾>`）。**做完會看到**：`openapi` 印出的 `differences` 是空的 `[]`（不是空的就先停在這裡，回報給 AI；`extra` 是轉接器沒用到的多出來的欄位，不用管）；`check-source` 每一項都是「通過」；`check-secrets` 最後一行是「通過：0 處」。
 8. 讓 iPhone、iPad 連到這個伺服器：照第 10 步的 4～7 點（接上 443 的轉送、`set-host`、配對、`doctor`），每個指令都加 `--data-dir <資料夾>`。服務的資料夾是新的，裝置要重新配對。
-9. 交易日要做的量測照 [skeleton.md 第 8 段](../docs/tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)，AI 會一步一步給指令。
-10. 做完：到永豐網站作廢這次用的金鑰（**使用者自己做**）；系統管理員的視窗跑 `Stop-Service istock`。要移除服務時跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Uninstall`（資料夾不會刪，裡面有保管處）。**做完會看到**：「已移除服務 istock」。
+9. 伺服器那台電腦的時鐘要準（**使用者自己做**，一次就好）：系統管理員的 PowerShell 跑 `Set-Service w32time -StartupType Automatic`、`Start-Service w32time`、`w32tm /config /manualpeerlist:"time.windows.com,0x9" /syncfromflags:manual /update`、`w32tm /resync /force`。基準機的時間服務原本沒開，時鐘快了 1.3 秒，量出來的延遲跟著多 1.3 秒。**做完會看到**：最後一行是「命令已經成功完成」；`w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly` 印出的差在 ±0.01 秒內。
+10. 交易日要做的量測照 [skeleton.md 第 8 段](../docs/tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)，AI 會一步一步給指令。
+11. 做完：到永豐網站作廢這次用的金鑰（**使用者自己做**）；系統管理員的視窗跑 `Stop-Service istock`。要移除服務時跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Uninstall`（資料夾不會刪，裡面有保管處）。**做完會看到**：「已移除服務 istock」。
 
 正式的安裝檔（程式複製到只有系統管理員改得動的地方、開機自動啟動）之後才做。
