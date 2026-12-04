@@ -294,6 +294,7 @@ function print(command: string, result: unknown) {
     console.log(`上次成功：${fmtTime(r.lastSuccessAt)}｜資料到 ${r.lastDay ?? '—'}｜從頭補齊過：${r.fullDone ? '是' : '還沒'}`);
     console.log(`檔數 ${c.instruments ?? '—'}｜日 K ${c.bars ?? '—'} 根｜事件 ${c.events ?? '—'} 筆｜清單裡沒有的代號 ${c.unknownCodes ?? '—'} 個`);
     console.log(`沒收的（價格不在小數位數上、欄位壞掉）${c.offTick ?? '—'}｜FinLab 缺開高低的天數 ${c.skipped ?? '—'}`);
+    if (typeof c.derivedEvents === 'number') console.log(`從 FinLab 還原價反推、事件表沒有的事件 ${c.derivedEvents} 筆`);
     console.log(`蓋掉伺服器自己存、又不一樣的日 K ${c.replacedBars ?? '—'} 根｜參考價對不上的事件 ${c.mismatchedEvents ?? '—'} 筆`);
     console.log(`核對還原：${c.checked ?? '—'} 檔，差超過 0.5% 的 ${c.checkFailed ?? '—'} 檔`);
     const d = c.checkDetail as Record<string, number> | undefined;
