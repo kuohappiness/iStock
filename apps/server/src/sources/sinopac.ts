@@ -372,15 +372,17 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           void (async () => {
             const totals = newBarTotals();
             let failed = 0;
+            const failedReasons: Record<string, number> = {};
             for (const id of ids) {
               const outcome = await host.core.scheduler.request<Bar[]>({
                 kind: 'history.bar', key: `measure.compare|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
                 isEmpty: (v) => v.length === 0, run: () => s.historyBars({ instrument: id, interval: '1m', start: day, end: day }),
               });
-              if (outcome.ok) compareBars(saved.bars[id]!, outcome.value, totals, saved.outages); else failed++;
+              if (outcome.ok) compareBars(saved.bars[id]!, outcome.value, totals, saved.outages);
+              else { failed++; const why = outcome.code ?? outcome.reason; failedReasons[why] = (failedReasons[why] ?? 0) + 1; }
               compareJob.done++;
             }
-            compareJob.result = { day, instruments: ids.length, failed, ...totals };
+            compareJob.result = { day, instruments: ids.length, failed, failedReasons, ...totals };
             compareJob.running = false;
           })().catch(() => { compareJob.running = false; compareJob.result = { error: true }; });
           return { running: true, done: 0, total: ids.length };
@@ -461,11 +463,13 @@ export interface BarTotals {
   duringOutage: number;
   /** 不一樣的原因的線索：13:25 以後的、量差 1000 倍的、往前或往後一分鐘就對得上的 */
   hints: { afterClose: number; volumeThousand: number; shiftedMinute: number };
+  /** 缺的裡面沒有上面原因的：永豐那一根的量是 0 的（沒成交的分鐘補的空 K）幾根、照台北時間每半小時各幾根（找原因用） */
+  unexplained: { zeroVolume: number; byHalfHour: Record<string, number> };
   /** same ÷（永豐與即時合成的聯集 − beforeLive − duringOutage） */
   sameRatio: number;
 }
 
-export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, beforeLive: 0, duringOutage: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, sameRatio: 0 });
+export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, beforeLive: 0, duringOutage: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, unexplained: { zeroVolume: 0, byHalfHour: {} }, sameRatio: 0 });
 
 const MINUTE = 60_000_000;
 const sameBar = (a: Bar, b: Bar) => a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume;
@@ -484,6 +488,12 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
       if (h.start < firstLive) totals.beforeLive++;
       else if (inOutage(h.start)) totals.duringOutage++;
       else if (late(h.start)) totals.hints.afterClose++;
+      else {
+        if (h.volume === 0) totals.unexplained.zeroVolume++;
+        const d = new Date(h.start / 1000 + 8 * 3_600_000);
+        const slot = `${String(d.getUTCHours()).padStart(2, '0')}:${d.getUTCMinutes() < 30 ? '00' : '30'}`;
+        totals.unexplained.byHalfHour[slot] = (totals.unexplained.byHalfHour[slot] ?? 0) + 1;
+      }
       continue;
     }
     if (sameBar(l, h)) { totals.same++; continue; }
