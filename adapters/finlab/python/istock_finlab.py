@@ -7,7 +7,9 @@
 - 只用 FinLab 的 data.get、data.set_storage、data.FileStorage 與登入的 auth.browser_login、auth.get_session。
 """
 
+import datetime
 import json
+import math
 import os
 import sys
 
@@ -74,6 +76,30 @@ def _aligned(table, reference):
     return table.reindex(index=reference.index, columns=reference.columns)
 
 
+# 還原價反推事件（F5 找到的缺口）：FinLab 的事件表沒有 2011 年以前的減資、ETF 分割、變更面額，但它的還原價有算。
+# 「還原價 ÷ 原始價」在相鄰兩個有成交的日子之間跳超過這麼多，就是那天有一個調整。
+DERIVED_MIN_JUMP = 0.005
+# 事件表同一檔在這幾天內有事件，就當成同一件事（表上的日子和還原價跳的日子可能差一兩天），不另外補。
+DERIVED_NEAR_DAYS = 5
+
+
+def _derived(code_days, ratios, closes):
+    """一檔的反推事件：(那天, 前一個有成交的日子的收盤價, 參考價)。ratios、closes 只含有成交的日子。"""
+    out = []
+    for i in range(1, len(code_days)):
+        before, after = ratios[i - 1], ratios[i]
+        if before is None or after is None or before <= 0 or after <= 0:
+            continue
+        factor = before / after
+        if abs(math.log(factor)) <= DERIVED_MIN_JUMP:
+            continue
+        prev_close = closes[i - 1]
+        reference = round(prev_close * factor, 2)
+        if reference > 0:
+            out.append((code_days[i], prev_close, reference))
+    return out
+
+
 def sync(request, emit):
     from finlab import data
 
@@ -93,6 +119,7 @@ def sync(request, emit):
         adjusted = _aligned(adjusted, close)
 
     bars = skipped = 0
+    derived = {}
     for column in close.columns:
         values = {key: tables[key][column].tolist() for key in tables}
         out = {"type": "bars", "code": str(column), "days": [], "open": [], "high": [], "low": [], "close": [], "volume": [], "turnover": []}
@@ -113,6 +140,16 @@ def sync(request, emit):
             out["turnover"].append(None if _missing(turnover) else turnover)
         if not out["days"]:
             continue
+        if adjusted is not None and out["days"]:
+            adj_values = adjusted[column].tolist()
+            index = {d: i for i, d in enumerate(days)}
+            ratios = []
+            for d, c in zip(out["days"], out["close"]):
+                a = adj_values[index[d]]
+                ratios.append(None if _missing(a) or not c else a / c)
+            found = _derived(out["days"], ratios, out["close"])
+            if found:
+                derived[str(column)] = found
         if adjusted is not None and first is not None:
             # FinLab 的還原價是以最早那天為準往後調（2026-12-03 F5 看到大多數檔最早那天的還原價等於原始價），
             # 我們的是以最新那天為準往前調；兩邊都除以最後那天的比值，比的就只是中間事件累積的倍數，和以哪天為準無關。
@@ -125,6 +162,7 @@ def sync(request, emit):
         emit(out)
 
     events = 0
+    table_days = {}
     for prefix, prev_name, ref_name, kind in EVENT_TABLES:
         prev = data.get(f"{prefix}:{prev_name}")
         ref = _aligned(data.get(f"{prefix}:{ref_name}"), prev)
@@ -135,11 +173,23 @@ def sync(request, emit):
             for i, day in enumerate(event_days):
                 if _missing(prev_values[i]) or _missing(ref_values[i]):
                     continue
+                table_days.setdefault(_code(column), []).append(datetime.date.fromisoformat(day))
                 if since and day < since:
                     continue
                 emit({"type": "event", "code": _code(column), "day": day, "prevClose": prev_values[i], "referencePrice": ref_values[i], "kind": kind})
                 events += 1
-    emit({"type": "done", "bars": bars, "events": events, "skipped": skipped, "lastDay": days[-1] if days else None})
+    # 反推的事件不寫 kind（只知道價格調了、不知道原因，核心格式草案 2.10）；事件表附近有的不補。
+    derived_count = 0
+    for code, found in derived.items():
+        near = table_days.get(code, [])
+        for day, prev_close, reference in found:
+            d = datetime.date.fromisoformat(day)
+            if any(abs((d - t).days) <= DERIVED_NEAR_DAYS for t in near):
+                continue
+            emit({"type": "event", "code": code, "day": day, "prevClose": prev_close, "referencePrice": reference})
+            events += 1
+            derived_count += 1
+    emit({"type": "done", "bars": bars, "events": events, "derived": derived_count, "skipped": skipped, "lastDay": days[-1] if days else None})
 
 
 def login(request, emit):

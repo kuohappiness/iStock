@@ -43,7 +43,7 @@ test('補資料：一檔一則 bars、事件、最後 done；缺收盤價的日�
     ['000011', '2026-10-01', 90, 90, 'dividend'], ['000011', '2026-11-04', 101, 99, 'dividend'], ['000099', '2026-11-04', 10, 9, 'dividend'],
     ['000011', '2026-09-15', 80, 100, 'capitalReduction'], ['000022', '2026-11-03', 50, 60, 'capitalReduction'],
   ]);
-  assert.deepEqual(r.messages.at(-1), { type: 'done', bars: 10, events: 5, skipped: 1, lastDay: '2026-11-05' });
+  assert.deepEqual(r.messages.at(-1), { type: 'done', bars: 10, events: 5, derived: 0, skipped: 1, lastDay: '2026-11-05' });
   // 下載的資料放在指定的資料夾；憑證到了套件那邊（從標準輸入進去，子程序自己設成環境變數）。
   assert.equal(r.record.storagePath, 'CACHE');
   assert.deepEqual(r.record.finlabEnv, { FINLAB_REFRESH_TOKEN: CREDS.refreshToken, FINLAB_SESSION_ID: CREDS.sessionId, FINLAB_API_KEY: CREDS.apiKey });
@@ -103,4 +103,21 @@ test('登入：先送登入網址，成功後送三樣憑證；家目錄是給�
   assert.equal(r.record.home, join(r.dir, 'home'));
   const failed = await run(t, sampleSpec({ login: { ok: false } }), { job: 'login' });
   assert.deepEqual(failed.outcome.kind === 'error' && failed.outcome.error, 'auth');
+});
+
+test('還原價反推事件：還原價跳了、事件表附近沒有的才補，不寫 kind；事件表附近有的（000011、000022）不重複補', async (t) => {
+  const spec = sampleSpec();
+  // 000099 在事件表裡拿掉，還原價在 11-04 從原始價的一半跳回一樣（像 1 拆 2 的分割）。
+  spec.tables['dividend_tse:除權息前收盤價']!.values['000099 不明'] = [null, null];
+  spec.tables['dividend_tse:除權息參考價']!.values['000099 不明'] = [null, null];
+  spec.tables['etl:adj_close']!.values['000099'] = [null, 5, 5, 10, 10];
+  const r = await run(t, spec, { job: 'sync', credentials: CREDS, cacheDir: 'CACHE', check: true });
+  assert.equal(r.outcome.kind, 'done');
+  const events = r.messages.filter((m) => m.type === 'event' && m.kind === undefined);
+  assert.deepEqual(events, [{ type: 'event', code: '000099', day: '2026-11-04', prevClose: 10, referencePrice: 5 }]);
+  const done = r.messages.find((m) => m.type === 'done');
+  assert.equal(done?.derived, 1);
+  // 不核對（遞增）時不拿還原價，也不反推。
+  const again = await run(t, spec, { job: 'sync', credentials: CREDS, cacheDir: 'CACHE', since: '2026-11-03' });
+  assert.equal(again.messages.filter((m) => m.type === 'event' && m.kind === undefined).length, 0);
 });

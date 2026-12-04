@@ -55,6 +55,8 @@ export interface FinlabRunCounts {
   /** 核對還原：我們算的和 FinLab 的還原收盤價差超過 0.5% 的檔數（只有第一次補齊時核對）。 */
   checked: number;
   checkFailed: number;
+  /** 從 FinLab 的還原價反推、事件表沒有的事件（子程序送來的筆數，含清單外的代號；只有從頭補齊時反推）。 */
+  derivedEvents?: number;
   /** 差太多的那些檔怎麼差（F5 找原因用；不含股票代號）。 */
   checkDetail?: FinlabCheckDetail;
 }
@@ -289,6 +291,7 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
             actions = [];
           }
           if (typeof m.skipped === 'number') counts.skipped = m.skipped;
+          if (typeof m.derived === 'number' && m.derived > 0) counts.derivedEvents = m.derived;
           if (typeof m.lastDay === 'string') lastDay = m.lastDay;
         }
       },
