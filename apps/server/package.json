@@ -11,6 +11,7 @@
     "@istock/adapter-finlab": "workspace:*",
     "@istock/adapter-sim": "workspace:*",
     "@istock/adapter-sinopac": "workspace:*",
+    "@istock/adapter-twse-tpex": "workspace:*",
     "@istock/model": "workspace:*",
     "@istock/sdk": "workspace:*"
   }

@@ -12,7 +12,7 @@
 | 產品願景與架構藍圖 | 規劃中 | 第 4 步「能動的骨架」照[規格](tasks/skeleton.md)開工 | AI | [入口](plans/product-vision.md) |
 | FinLab 轉接器：多年日 K 與除權息 | 待審 | F1～F4 的 PR 合併後，F5 在使用者的電腦上握手 | 使用者（同意合併） | [入口](tasks/finlab-adapter.md) |
 | 第一個里程碑：能動的骨架 | 實作中 | 第 8 段的 8-5、8-6（下一個交易日） | 使用者（交易日跑指令） | [入口](tasks/skeleton.md) |
-| 證交所與櫃買中心的公開資料轉接器：多年日 K 與除權息 | 待審 | 使用者看過規格說繼續，做 P2（抓官方的事件與核對指令） | 使用者 | [入口](tasks/twse-tpex-adapter.md) |
+| 證交所與櫃買中心的公開資料轉接器：多年日 K 與除權息 | 實作中 | P3 在使用者的電腦上跑 `exchange-check`（使用者說繼續之後） | 使用者（說繼續） | [入口](tasks/twse-tpex-adapter.md) |
 
 ## 等觸發點
 

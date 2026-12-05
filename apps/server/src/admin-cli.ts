@@ -51,7 +51,11 @@ FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證
   finlab-login         登入 FinLab：在瀏覽器打開登入頁，登入後憑證直接存進保管處（畫面上不顯示）
   finlab-status        上次補資料的時間、結果、檔數、K 棒數、事件數、對不上的次數
   finlab-sync [full]   現在就補一次（full：從頭補齊）
-  finlab-check-worst   上次從頭補齊時還原核對差最多的 20 檔與它們的事件（印股票代號；重開服務後要再 finlab-sync full）`;
+  finlab-check-worst   上次從頭補齊時還原核對差最多的 20 檔與它們的事件（印股票代號；重開服務後要再 finlab-sync full）
+
+證交所、櫃買中心的公開資料（docs/tasks/twse-tpex-adapter.md）：
+  exchange-check [detail] [refresh]
+                       抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印代號與日子，refresh 重抓）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -117,6 +121,10 @@ async function main(): Promise<number> {
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
     case 'finlab-status': case 'finlab-check-worst':
       request = { cmd: command };
+      break;
+    case 'exchange-check':
+      if (rest.some((r) => r !== 'detail' && r !== 'refresh')) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { detail: rest.includes('detail'), refresh: rest.includes('refresh') } };
       break;
     case 'finlab-sync':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
@@ -302,6 +310,10 @@ function print(command: string, result: unknown) {
     console.log(`版本：uv ${v.uv ?? '—'}｜Python ${v.python ?? '—'}｜finlab ${v.finlab ?? '—'}`);
     return;
   }
+  if (command === 'exchange-check' && result && typeof result === 'object') {
+    printExchangeCheck(result as ExchangeCheckResult);
+    return;
+  }
   if (command === 'status' && result && typeof result === 'object') {
     const labels: Record<string, string> = {
       mode: '行情', serving: '能不能服務', funnel: '轉送', privateHost: '私人網路的網址', devices: '配對的裝置',
@@ -346,3 +358,26 @@ function print(command: string, result: unknown) {
 }
 
 process.exitCode = await main();
+
+interface ExchangeCheckResult {
+  cached: boolean;
+  reports: { report: string; result: string; rows: number; skipped: number }[];
+  official: { rows: number; unknownCodes: number; offTick: number; duplicates: number };
+  summary: Record<string, number>;
+  verdicts?: { instrument: string; category: string; before: number; after: number; days: { tradingDay: string; what: string; ours: number; official: number }[] }[];
+}
+
+function printExchangeCheck(r: ExchangeCheckResult): void {
+  const pct = (v: number) => `${(v * 100).toFixed(2)}%`;
+  console.log(`官方的事件表${r.cached ? '（今天抓過的）' : ''}：`);
+  for (const o of r.reports) console.log(`  ${o.report}：${o.result === 'ok' ? `${o.rows} 筆${o.skipped ? `，看不懂 ${o.skipped} 列` : ''}` : `沒抓完（${o.result}）`}`);
+  console.log(`  清單裡沒有的 ${r.official.unknownCodes}｜不在小數位數上 ${r.official.offTick}｜同一天重複 ${r.official.duplicates}`);
+  const s = r.summary;
+  console.log(`和 FinLab 的還原核對：${s.checked} 檔，差超過 0.5% 的 ${s.failingBefore} 檔 → 換成官方的事件後 ${s.failingAfter} 檔`);
+  console.log(`  換了就對 ${s.fixed}｜官方和我們一樣、還是對不上 ${s.same}｜不一樣、換了也對不上 ${s.differs}｜原本對、換了反而不對 ${s.broken}`);
+  console.log(`  逐筆：官方有我們沒有 ${s.officialOnly}｜我們有官方沒有 ${s.oursOnly}｜參考價不同 ${s.priceDiffers}｜一樣 ${s.agree}`);
+  for (const v of r.verdicts ?? []) {
+    console.log(`${v.instrument}｜${v.category}｜差 ${pct(v.before)} → ${pct(v.after)}`);
+    for (const d of v.days) console.log(`    ${d.tradingDay} ${d.what} 我們 ${d.ours.toFixed(4)} 官方 ${d.official.toFixed(4)}`);
+  }
+}
