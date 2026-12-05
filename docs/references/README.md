@@ -35,3 +35,4 @@
 |---|---|---|
 | [shioaji-pro-app/](shioaji-pro-app/README.md) | 永豐的開源交易終端 Shioaji Pro | 和 iStock 的逐點比較、可借的做法與事實 |
 | [finlab/](finlab/README.md) | FinLab 的 Python 套件 | 登入方式、資料表、額度與快取，給 FinLab 轉接器用 |
+| [twse-tpex/](twse-tpex/README.md) | 證交所、櫃買中心的網站 | 日 K 與事件表的網址、欄位、起始日與限制，給公開資料轉接器用 |
