@@ -16,7 +16,7 @@ test('exchange-check：沒有 FinLab 的核對結果時拒絕；有的話回各�
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   await storage.importCorporateActions([ours]);
-  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} } } as unknown as CommandHost;
+  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop() {} } as unknown as CommandHost;
   let requests = 0;
   const client = {
     now: () => 0,

@@ -55,7 +55,9 @@ FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證
 
 證交所、櫃買中心的公開資料（docs/tasks/twse-tpex-adapter.md）：
   exchange-check [detail] [refresh]
-                       抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印代號與日子，refresh 重抓）`;
+                       抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印差最多的 30 檔的代號與日子，refresh 重抓）
+  exchange-daily       在背景補齊官方的日 K（第一次約 3 小時；抓過的不再抓，重開接著抓）
+  exchange-status      日 K 補到哪裡、上次的結果、被擋的次數`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -119,7 +121,7 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status': case 'finlab-check-worst':
+    case 'finlab-status': case 'finlab-check-worst': case 'exchange-daily': case 'exchange-status':
       request = { cmd: command };
       break;
     case 'exchange-check':
@@ -308,6 +310,16 @@ function print(command: string, result: unknown) {
     const d = c.checkDetail as Record<string, number> | undefined;
     if (d) console.log(`  差太多的：FinLab 沒調整 ${d.finlabFlat}｜方向相反 ${d.inverted}｜我們比較高 ${d.oursHigher}｜差 2% 內 ${d.under2pct}、10% 內 ${d.under10pct}、超過 10% ${d.over10pct}`);
     console.log(`版本：uv ${v.uv ?? '—'}｜Python ${v.python ?? '—'}｜finlab ${v.finlab ?? '—'}`);
+    return;
+  }
+  if (command === 'exchange-status' && result && typeof result === 'object') {
+    const r = result as { running: boolean; startedAt: number | null; finishedAt: number | null; counts: Record<string, unknown> | null; venues: Record<string, Record<string, unknown>> };
+    console.log(`正在跑：${r.running ? '是' : '沒有'}｜開始 ${fmtTime(r.startedAt)}｜結束 ${fmtTime(r.finishedAt)}`);
+    for (const [v, x] of Object.entries(r.venues)) {
+      console.log(`${v}：抓過 ${x.days} 天（${x.from ?? '—'}～${x.to ?? '—'}）${x.reachedStart ? `｜到頭了（${x.reachedStart}）` : ''}${typeof x.requests === 'number' ? `｜這次開機送了 ${x.requests} 個請求、被擋 ${x.blocks} 次` : ''}`);
+    }
+    const c = r.counts;
+    if (c) console.log(`上次：${c.days} 天（休市 ${c.emptyDays}）｜寫了 ${c.bars} 根｜和原本的不一樣而蓋掉 ${c.replaced} 根｜清單外 ${c.unknownCodes}｜看不懂 ${c.offTick}｜停下來的：${JSON.stringify(c.stopped)}`);
     return;
   }
   if (command === 'exchange-check' && result && typeof result === 'object') {

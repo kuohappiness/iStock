@@ -86,7 +86,7 @@ export interface Storage {
   /** 每一檔在 before 之前最後一根日 K 的收盤。 */
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
   /** 歷史資料的來源（FinLab）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
-  importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number }>;
+  importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
   /** 歷史資料的來源的事件：蓋掉伺服器從參考價看出來的（草案 2.10）；mismatched 是參考價不一樣的筆數。 */
   importCorporateActions(actions: readonly CorporateAction[]): Promise<{ saved: number; mismatched: number }>;
   /** 刪掉這個歷史來源反推的事件（沒寫 kind 的）：從頭補齊時重新反推，換了規則不會留下舊的。回刪掉的筆數。 */
