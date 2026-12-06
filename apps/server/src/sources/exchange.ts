@@ -188,6 +188,8 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
     const out = {
       total: 0, bySource: {} as Record<string, number>, byVenue: {} as Record<string, number>, byYear: {} as Record<string, number>, kindNull: 0,
       beforeTables: 0, beforeTpexBars: 0,
+      /** 有這些事件的商品，各市場的日 K 是哪個來源給的（看交易所的日 K 有沒有寫進去）。 */
+      bars: {} as Record<string, { instruments: number; withExchangeBars: number; bySource: Record<string, number>; firstExchangeDay: string | null }>,
       rest: { noExchangeBarThatDay: 0, noExchangeBarBefore: 0, prevCloseMatches: 0, prevCloseDiffers: 0, gapDays: {} as Record<string, number>, ratio: {} as Record<string, number> },
     };
     for (const inst of host.core.instrumentList()) {
@@ -195,8 +197,14 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
       if (venue !== 'TWSE' && venue !== 'TPEX') continue;
       const ours = (await host.storage.loadCorporateActions(inst.instrument)).filter((a) => a.source !== EXCHANGE_SOURCE);
       if (!ours.length) continue;
-      const bars = (await host.storage.readBars({ instrument: inst.instrument, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars
-        .filter((b) => b.source === EXCHANGE_SOURCE).sort((a, b) => a.start - b.start);
+      const all = (await host.storage.readBars({ instrument: inst.instrument, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars;
+      const bars = all.filter((b) => b.source === EXCHANGE_SOURCE).sort((a, b) => a.start - b.start);
+      const v = (out.bars[venue] ??= { instruments: 0, withExchangeBars: 0, bySource: {}, firstExchangeDay: null });
+      v.instruments++;
+      if (bars.length) v.withExchangeBars++;
+      for (const b of all) add(v.bySource, b.source);
+      const first = bars[0]?.tradingDay;
+      if (first && (!v.firstExchangeDay || first < v.firstExchangeDay)) v.firstExchangeDay = first;
       for (const a of ours) {
         out.total++;
         add(out.bySource, a.source);
