@@ -274,10 +274,10 @@ const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
  * 同一檔同一天有好幾個來源的事件時留哪一筆（核心格式草案 2.10；docs/tasks/twse-tpex-adapter.md 3.3，使用者 2026-12-06 選交易所的參考價為準）：
  * 交易所的表 ＞ 其他歷史來源的表（有 kind）＞ 其他歷史來源反推的（沒有 kind）＞ 伺服器自己從參考價看出來的（core）。一樣高的後來的蓋掉先來的。
  */
-const actionRank = (t: string) => `(CASE WHEN ${t}.source = 'exchange' THEN 4 WHEN ${t}.source = 'core' THEN 1 WHEN ${t}.kind IS NOT NULL THEN 3 ELSE 2 END)`;
-/** 日 K：交易所 ＞ 其他歷史來源 ＞ 伺服器自己從快照存的。 */
-const barRank = (t: string) => `(CASE WHEN ${t}.source = 'exchange' THEN 3 WHEN ${t}.source = 'core' THEN 1 ELSE 2 END)`;
-const BAR_RANK: Record<string, number> = { exchange: 3, core: 1 };
+const actionRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 4 WHEN ${t}.source = 'core' THEN 1 WHEN ${t}.kind IS NOT NULL THEN 3 ELSE 2 END)`;
+/** 日 K：交易所 ＞ 其他歷史來源 ＞ 伺服器自己從快照存的。K 棒資料模組（kbars，P7）是篩過的官方資料，和交易所一樣。 */
+const barRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 3 WHEN ${t}.source = 'core' THEN 1 ELSE 2 END)`;
+const BAR_RANK: Record<string, number> = { exchange: 3, kbars: 3, core: 1 };
 const rankOfBarSource = (source: string) => BAR_RANK[source] ?? 2;
 
 export function saveCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): number {

@@ -1,6 +1,6 @@
 # 證交所與櫃買中心的公開資料轉接器：多年日 K 與除權息
 
-狀態：實作中｜下一步：P7 做 K 棒資料模組（照 3.9 收錄、匯出、每天的更新檔）｜等誰：—
+狀態：實作中｜下一步：P7 合併後在使用者的電腦上出第一個完整檔、量大小與時間；放哪裡等使用者選｜等誰：使用者（同意合併、選放哪裡）
 
 來自：[backlog〈行情來源與資料服務〉](../backlog.md#行情來源與資料服務開工前要確認的事)（使用者 2026-12-01 選「FinLab 為主、公開資料備援」）、[FinLab 轉接器〈結果〉](finlab-adapter.md#結果) F5 的還原核對（使用者 2026-12-04 要做完整的轉接器、2026-12-05 要提早開工）
 
@@ -113,6 +113,23 @@
 - 日 K：只收交易所給的那一根。只有 FinLab 有的日子（上市約 9.4 萬根，多半在停牌期間）先數清楚是什麼，P7 再定；照這個原則預設不收。
 - 事件：交易所的事件表都收。FinLab 有、官方表沒有的，前一天的收盤要等於官方的前一根日 K、參考價低於前一天收盤才收；參考價比前一天收盤高的、那一檔官方日 K 開始之前的不收。
 - 代價：上櫃 2007-04 以前與少數停牌期間沒有資料。
+
+### 3.10 資料模組的格式（P7）
+
+一個 SQLite 檔（任何語言都讀得到），價格是整數，要除以 10 的 `price_decimals` 次方；數量用股、金額用元；日子是 `YYYY-MM-DD`（台北）。
+
+| 表 | 欄位 |
+|---|---|
+| `meta` | `key`、`value`：`format`（`istock-kbars`）、`formatVersion`（現在 1）、`kind`（`full` 或 `update`）、`after`（更新檔：最早從這天之後）、`through`（最後一根日 K 的日子）、`through.TWSE`、`through.TPEX`（各市場的最後一根）、`generatedAt`、`instruments`、`bars`、`actions` |
+| `instrument` | `instrument`（`TWSE:代號`、`TPEX:代號`）、`venue`、`symbol`、`name`、`kind`、`price_decimals` |
+| `bar_1d` | `instrument`、`trading_day`、`open`、`high`、`low`、`close`、`volume`、`turnover`（原始價，沒有還原） |
+| `corporate_action` | `instrument`、`trading_day`、`prev_close`、`reference_price`、`kind`（`dividend`、`capitalReduction`、`parValue`，沒寫的是 ETF 分割之類） |
+
+- 還原：往前還原，那一天之前的價格乘上 `reference_price ÷ prev_close`（核心格式草案 2.10）。
+- 完整檔 `kbars-full-<through>.sqlite`；更新檔 `kbars-update-<through>-<序號>.sqlite` 只有各市場上一個檔的 `through.<市場>` 之後的日 K（兩個市場公布的時間不一樣，各自接），事件往前多帶 💡 30 天（同一檔同一天以後到的為準）。照 `manifest.json` 的順序套：最新的完整檔，再依序套它之後的更新檔。`manifest.json` 記每個檔的 `sha256`、大小、筆數。
+- 以前的資料若有更正，只在下一個完整檔出現；更新檔不改舊的。
+- 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）；交易所的資料正在補的時候不匯出。第一個完整檔要等第一次補齊做完再出。匯入的記成來源 `kbars`，和交易所一樣優先。
+- 檔放在資料夾的 `kbars/` 底下，只有服務讀得到；放到哪裡給其他專案抓另外做。
 
 ### 3.8 管理通道
 
@@ -243,4 +260,13 @@ P2～P5 合併後換成 main、重開服務，伺服器開機約 10 分鐘後自
 |---|---|
 | E-5 加上「---」「0.00」、成交股數 0 的列都當沒成交 | 過 |
 | `exchange-sync.test.ts`：`exchange-audit` 只數不是交易所的事件、官方表最早那天之前的另外算、不回代號 | 過 |
+
+### P7（雲端，2026-12-07）
+
+- `apps/server/src/sources/kbars.ts`：照 3.9 篩、照 3.10 匯出與匯入，背景跑、每檔之間讓出主執行緒；關機時等它停好。`market-db` 的優先順序把 `kbars` 當成交易所。
+- 審查一輪（Fable）：更新檔原本只用一個「上次到哪天」，上櫃比上市晚公布那天會永遠漏掉 → 改成每個市場各自接；交易所的資料正在補時不匯出；`kbars-status` 不回資料夾的路徑、錯誤只回自己寫的訊息或錯誤的種類。兩個小問題記進 backlog。
+
+| 測試 | 結果 |
+|---|---|
+| `apps/server/tests/kbars.test.ts`：3.9 的篩法（官方日 K 開始之前、參考價比前收高、前收對不上的不收）；匯出的檔沒有來源欄、雜湊和 manifest 一樣；交易所補完後自動出只有新日 K 的更新檔、同一次不再出；另一個伺服器匯入完整檔與更新檔後是 `kbars`、FinLab 蓋不掉；雜湊不對就不匯入；上櫃晚公布的那天下一個更新檔照樣有；交易所的資料正在補時不匯出 | 過 |
 
