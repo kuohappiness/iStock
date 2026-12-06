@@ -8,10 +8,11 @@
 //   （3.3，使用者 2026-12-06 選交易所為準）。已經在跑時回 busy。
 // - 自動：伺服器開著時每 💡 10 分鐘看一次；台北 💡 18:00 以後、上次成功早於最近一個已過的 18:00 就跑；失敗後 💡 1 小時再試。
 // - exchange-status：事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數；不印代號。
+// - exchange-audit：查「我們有、官方沒有」的事件（P6）：只回各類的筆數，不回代號。資料庫只有服務讀得到，所以在伺服器這一端算。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FinlabHistory } from '@istock/adapter-finlab';
-import { backfillDaily, createSiteClient, fetchOfficialEvents, judge, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
+import { backfillDaily, createSiteClient, EXCHANGE_SOURCE, fetchOfficialEvents, judge, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
 import type { DailyCounts, DailyProgress, FetchEventsResult, SiteClient, SiteClientOptions } from '@istock/adapter-twse-tpex';
 import type { CorporateAction, InstrumentId } from '@istock/sdk';
 import { addDays, localParts, localToMicros } from '@istock/sdk';
@@ -49,6 +50,8 @@ const EARLIEST = { TWSE: '2004-02-11', TPEX: '2004-01-02' } as const;
 const STATUS_SETTING = 'exchange.status';
 const EVENTS_OVERLAP_DAYS = 30;
 const RETRY_MS = 60 * 60_000;
+/** 上櫃的收盤行情最早有的那天（P6 在使用者的電腦上補到的）。 */
+const EXCHANGE_TPEX_BARS_FROM = '2007-01-29';
 
 export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 'checkRatios'> | undefined, options: ExchangeServerOptions = {}): Record<string, AdminCommand> {
   const dir = join(host.dataDir, 'exchange');
@@ -179,6 +182,44 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
     return { ...result, cached: false };
   };
 
+  /** 不是交易所給的事件，分類數一數（P6）。 */
+  const audit = async () => {
+    const add = (m: Record<string, number>, k: string) => { m[k] = (m[k] ?? 0) + 1; };
+    const out = {
+      total: 0, bySource: {} as Record<string, number>, byVenue: {} as Record<string, number>, byYear: {} as Record<string, number>, kindNull: 0,
+      beforeTables: 0, beforeTpexBars: 0,
+      rest: { noExchangeBarThatDay: 0, noExchangeBarBefore: 0, prevCloseMatches: 0, prevCloseDiffers: 0, gapDays: {} as Record<string, number>, ratio: {} as Record<string, number> },
+    };
+    for (const inst of host.core.instrumentList()) {
+      const venue = inst.instrument.split(':')[0];
+      if (venue !== 'TWSE' && venue !== 'TPEX') continue;
+      const ours = (await host.storage.loadCorporateActions(inst.instrument)).filter((a) => a.source !== EXCHANGE_SOURCE);
+      if (!ours.length) continue;
+      const bars = (await host.storage.readBars({ instrument: inst.instrument, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER })).bars
+        .filter((b) => b.source === EXCHANGE_SOURCE).sort((a, b) => a.start - b.start);
+      for (const a of ours) {
+        out.total++;
+        add(out.bySource, a.source);
+        add(out.byVenue, venue);
+        add(out.byYear, `${venue} ${a.tradingDay.slice(0, 4)}`);
+        if (!a.kind) out.kindNull++;
+        const earliest = REPORTS.filter((r) => r.venue === venue && (!a.kind || r.kind === a.kind)).map((r) => r.earliest).sort()[0];
+        if (earliest && a.tradingDay < earliest) { out.beforeTables++; continue; }
+        if (venue === 'TPEX' && a.tradingDay < EXCHANGE_TPEX_BARS_FROM) out.beforeTpexBars++;
+        if (!bars.some((b) => b.tradingDay === a.tradingDay)) out.rest.noExchangeBarThatDay++;
+        const prev = bars.filter((b) => b.tradingDay < a.tradingDay).at(-1);
+        if (!prev) { out.rest.noExchangeBarBefore++; } else {
+          if (prev.close === a.prevClose) out.rest.prevCloseMatches++; else out.rest.prevCloseDiffers++;
+          const gap = Math.round((localToMicros(venue, a.tradingDay) - prev.start) / 86_400_000_000);
+          add(out.rest.gapDays, gap <= 4 ? '1-4' : gap <= 14 ? '5-14' : '>14');
+        }
+        const ratio = a.referencePrice / a.prevClose;
+        add(out.rest.ratio, ratio < 0.5 ? '<0.5' : ratio < 0.9 ? '0.5-0.9' : ratio < 0.999 ? '0.9-0.999' : ratio <= 1.001 ? '≈1' : '>1');
+      }
+    }
+    return out;
+  };
+
   if (options.autoStart !== false) {
     timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
   }
@@ -212,6 +253,7 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
       }
     },
     'exchange-sync': async () => ({ result: startSync() }),
+    'exchange-audit': async () => audit(),
     'exchange-status': async () => {
       const progress = await loadProgress();
       const venues = Object.fromEntries((['TWSE', 'TPEX'] as const).map((v) => {

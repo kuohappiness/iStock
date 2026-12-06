@@ -38,11 +38,14 @@ test('E-2 收盤行情的格式變了：缺欄位名稱、不是物件、stat �
   assert.deepEqual(parseDaily('TWSE', { stat: '查詢日期大於可查詢最大日期，請重新查詢!' }), [], '還沒公布當成查無資料');
 });
 
-test('E-5 日 K：價格換整數、清單外與看不懂的記筆數、沒成交的不算；來源是 exchange', () => {
+test('E-5 日 K：價格換整數、清單外與看不懂的記筆數、沒成交的不算（--、上櫃的 ---、早年的 0.00、成交股數 0）；來源是 exchange', () => {
   const byCode = new Map([['TWSE:000011', inst('000011', 'TWSE')], ['TWSE:000013', inst('000013', 'TWSE')]]);
   const r = dailyBars('TWSE', '2026-12-04', [
     { code: '000011', open: '10.40', high: '10.60', low: '10.30', close: '10.50', volume: '1000', turnover: '10500' },
     { code: '000013', open: '--', high: '--', low: '--', close: '--', volume: '0', turnover: '0' },
+    { code: '000013', open: '---', high: '---', low: '---', close: '---', volume: '500', turnover: '0' },
+    { code: '000013', open: '0.00', high: '0.00', low: '0.00', close: '0.00', volume: '200', turnover: '0' },
+    { code: '000013', open: '0.00', high: '0.00', low: '0.00', close: '10.50', volume: '0', turnover: '0' },
     { code: '000013', open: '10.405', high: '10.60', low: '10.30', close: '10.50', volume: '1000', turnover: '' },
     { code: '000013', open: '10.40', high: '10.20', low: '10.30', close: '10.50', volume: '1000', turnover: '' },
     { code: '000099', open: '1', high: '1', low: '1', close: '1', volume: '1', turnover: '1' },

@@ -85,3 +85,17 @@ test('關機：等跑到一半的那次停好、存下「stopped」才回；之�
   assert.deepEqual([status.running, status.lastResult], [false, 'stopped']);
   assert.deepEqual(await s.commands['exchange-sync']!({}), { result: 'stopping' });
 });
+
+test('exchange-audit：只數不是交易所給的事件；官方表最早那天之前的另外算；回的東西裡沒有代號', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const s = await setup(t, clock);
+  await s.commands['exchange-sync']!({});
+  await s.settle();
+  await s.storage.importCorporateActions([
+    { type: 'corporateAction', v: 0, instrument: ID, source: 'finlab', ts: 1, tradingDay: '2003-03-03', prevClose: 10_000, referencePrice: 5_000, kind: 'capitalReduction' },
+    { type: 'corporateAction', v: 0, instrument: ID, source: 'finlab', ts: 1, tradingDay: '2026-12-07', prevClose: 9_650, referencePrice: 9_000 },
+  ]);
+  const r = await s.commands['exchange-audit']!({}) as { total: number; beforeTables: number; rest: { prevCloseMatches: number; ratio: Record<string, number> } };
+  assert.deepEqual([r.total, r.beforeTables, r.rest.prevCloseMatches, r.rest.ratio['0.9-0.999']], [2, 1, 1, 1]);
+  assert.doesNotMatch(JSON.stringify(r), /000055/);
+});

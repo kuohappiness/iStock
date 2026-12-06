@@ -85,13 +85,20 @@ export function parseDaily(venue: Venue, body: unknown): DailyRow[] {
   return out;
 }
 
+/** 沒成交的列：價格是減號（上市「--」、上櫃「---」）或空白、上櫃早年開收都是 0、成交股數是 0（P6 在使用者的電腦上看到的字樣）。 */
+function noTrade(r: DailyRow): boolean {
+  const blank = (p: string) => p === '' || /^-+$/.test(p);
+  const zero = (p: string) => /^0+(\.0+)?$/.test(p);
+  return blank(r.open) || blank(r.close) || (zero(r.open) && zero(r.close)) || /^0+$/.test(r.volume);
+}
+
 /** 一天的列換成日 K；清單外的代號與價格看不懂的各記筆數，沒成交的不算。 */
 export function dailyBars(venue: Venue, day: string, rows: readonly DailyRow[], byCode: ReadonlyMap<string, Instrument>): { bars: Bar[]; unknownCodes: number; offTick: number } {
   const bars: Bar[] = [];
   let unknownCodes = 0;
   let offTick = 0;
   for (const r of rows) {
-    if (r.close === '--' || r.close === '' || r.open === '--') continue;
+    if (noTrade(r)) continue;
     const inst = byCode.get(`${venue}:${r.code}`);
     if (!inst) { unknownCodes++; continue; }
     const d = inst.priceDecimals;

@@ -57,7 +57,8 @@ FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證
   exchange-check [detail] [refresh]
                        抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印差最多的 30 檔的代號與日子，refresh 重抓）
   exchange-sync        現在就在背景補一次：官方的事件表與日 K（第一次約 3 小時；抓過的不再抓，重開接著抓；平常每天 18:00 後自動補）
-  exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數`;
+  exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數
+  exchange-audit       官方沒有、我們有的事件分類數一數（不印代號）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -121,7 +122,7 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status': case 'finlab-check-worst': case 'exchange-sync': case 'exchange-status':
+    case 'finlab-status': case 'finlab-check-worst': case 'exchange-sync': case 'exchange-status': case 'exchange-audit':
       request = { cmd: command };
       break;
     case 'exchange-check':
