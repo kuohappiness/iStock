@@ -44,6 +44,8 @@ export interface KbarsFile {
   /** update：這天之後的日 K（不含）；full：沒有。 */
   after?: string;
   through: string;
+  /** 每個市場的最後一根日 K（兩個市場公布的時間不一樣，下一個更新檔各自從這裡接）。 */
+  throughByVenue: Record<string, string>;
   sha256: string;
   bytes: number;
   instruments: number;
@@ -82,6 +84,9 @@ export async function sha256File(path: string): Promise<string> {
 
 const yieldNow = () => new Promise<void>((r) => setImmediate(r));
 
+/** 給使用者看的錯誤（訊息裡沒有路徑）；其他的只回錯誤的種類。 */
+class KbarsError extends Error {}
+
 export interface KbarsOptions {
   /** 微秒。 */
   systemNow?: () => number;
@@ -89,6 +94,8 @@ export interface KbarsOptions {
   checkEveryMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
+  /** 交易所的資料正在補：這時候不匯出（還沒補完的日子會漏進更新檔之外）。 */
+  exchangeBusy?: () => Promise<boolean>;
 }
 
 export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Record<string, AdminCommand> {
@@ -113,7 +120,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     } catch { /* 沒有或壞了就當沒有 */ }
     return { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, updates: [] };
   };
-  const through = (m: KbarsManifest) => m.updates.at(-1)?.through ?? m.full?.through;
+  const latest = (m: KbarsManifest) => m.updates.at(-1) ?? m.full;
   const instruments = () => host.core.instrumentList().filter((i) => VENUES.has(i.venue));
 
   const background = (what: string, fn: () => Promise<unknown>): string => {
@@ -123,7 +130,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     job = { what, startedAt: now() };
     const j = job;
     current = fn().then((result) => { j.result = result; }, (error: unknown) => {
-      j.error = error instanceof Error ? error.message : 'unknown';
+      j.error = error instanceof KbarsError ? error.message : error instanceof Error ? error.name : 'unknown';
       host.log.warn('kbars.failed', { what, kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
     return 'started';
@@ -132,8 +139,12 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
   /** 匯出：full 是全部；否則從上次的檔之後。 */
   const exportPack = async (full: boolean): Promise<KbarsFile | 'nothingNew'> => {
     const manifest = loadManifest();
-    const after = full ? undefined : through(manifest);
-    if (!full && !after) throw new Error('還沒有完整檔：先跑 kbars-export full');
+    const base = full ? undefined : latest(manifest);
+    if (!full && !base) throw new KbarsError('還沒有完整檔：先跑 kbars-export full');
+    if (await options.exchangeBusy?.()) throw new KbarsError('交易所的資料正在補：補完再匯出');
+    const cutoff: Record<string, string> = { ...(base?.throughByVenue ?? {}) };
+    const byVenue: Record<string, string> = { ...cutoff };
+    const after = base ? Object.values(cutoff).sort()[0] ?? base.through : undefined;
     const list = instruments();
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `.export-${now()}.sqlite`);
@@ -142,7 +153,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     let bars = 0;
     let actions = 0;
     let used = 0;
-    let last = after ?? '';
+    let last = base?.through ?? '';
     try {
       db.exec('PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;');
       db.exec(SCHEMA);
@@ -151,19 +162,22 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       const insAction = db.prepare('INSERT INTO corporate_action VALUES (?, ?, ?, ?, ?)');
       job!.total = list.length;
       for (const [n, inst] of list.entries()) {
-        if (stopping) throw new Error('伺服器要關了');
+        if (stopping) throw new KbarsError('伺服器要關了');
         job!.done = n;
-        const readFrom = after ? localToMicros(inst.venue, addDays(after, -EVENTS_OVERLAP_DAYS - 20)) : 0;
+        const from = cutoff[inst.venue];
+        // 更新檔的事件要對官方日 K：多讀一年，停牌比較久的也對得到。
+        const readFrom = base && from ? localToMicros(inst.venue, addDays(from, -EVENTS_OVERLAP_DAYS - 366)) : 0;
         const read = await host.storage.readBars({ instrument: inst.instrument, interval: '1d', from: readFrom, to: Number.MAX_SAFE_INTEGER });
         const picked = selectForPack(read.bars, await host.storage.loadCorporateActions(inst.instrument));
-        const outBars = after ? picked.bars.filter((b) => b.tradingDay > after) : picked.bars;
-        const outActions = after ? picked.actions.filter((a) => a.tradingDay >= addDays(after, -EVENTS_OVERLAP_DAYS)) : picked.actions;
+        const outBars = base && from ? picked.bars.filter((b) => b.tradingDay > from) : picked.bars;
+        const outActions = base && from ? picked.actions.filter((a) => a.tradingDay >= addDays(from, -EVENTS_OVERLAP_DAYS)) : picked.actions;
         if (!outBars.length && !outActions.length) continue;
         db.exec('BEGIN');
         insInst.run(inst.instrument, inst.venue, inst.symbol, inst.name, inst.kind, inst.priceDecimals);
         for (const b of outBars) {
           insBar.run(inst.instrument, b.tradingDay, b.open, b.high, b.low, b.close, b.volume, b.turnover ?? null);
           if (b.tradingDay > last) last = b.tradingDay;
+          if (b.tradingDay > (byVenue[inst.venue] ?? '')) byVenue[inst.venue] = b.tradingDay;
         }
         for (const a of outActions) insAction.run(inst.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null);
         db.exec('COMMIT');
@@ -177,6 +191,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       const meta: Record<string, string> = {
         format: KBARS_FORMAT, formatVersion: String(KBARS_FORMAT_VERSION), kind: full ? 'full' : 'update', through: last, generatedAt,
         instruments: String(used), bars: String(bars), actions: String(actions), ...(after ? { after } : {}),
+        ...Object.fromEntries(Object.entries(byVenue).map(([v, d]) => [`through.${v}`, d])),
       };
       const insMeta = db.prepare('INSERT INTO meta VALUES (?, ?)');
       for (const [k, v] of Object.entries(meta)) insMeta.run(k, v);
@@ -186,10 +201,10 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       rmSync(tmp, { force: true });
       throw error;
     }
-    const name = full ? `kbars-full-${last}.sqlite` : `kbars-update-${after}-${last}.sqlite`;
+    const name = full ? `kbars-full-${last}.sqlite` : `kbars-update-${last}-${String(manifest.updates.length + 1).padStart(4, '0')}.sqlite`;
     renameSync(tmp, join(dir, name));
     const file: KbarsFile = {
-      name, kind: full ? 'full' : 'update', ...(after ? { after } : {}), through: last, sha256: await sha256File(join(dir, name)), bytes: statSync(join(dir, name)).size,
+      name, kind: full ? 'full' : 'update', ...(after ? { after } : {}), through: last, throughByVenue: byVenue, sha256: await sha256File(join(dir, name)), bytes: statSync(join(dir, name)).size,
       instruments: used, bars, actions, generatedAt: new Date(now() / 1000).toISOString(),
     };
     const next: KbarsManifest = full ? { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, full: file, updates: [] } : { ...manifest, updates: [...manifest.updates, file] };
@@ -201,12 +216,12 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
 
   /** 匯入一個完整檔或更新檔：日 K 與事件記成 kbars（和交易所一樣優先）。 */
   const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string }> => {
-    if (expected && (await sha256File(path)) !== expected.toLowerCase()) throw new Error('雜湊不對：檔案壞了或不是這個版本');
+    if (expected && (await sha256File(path)) !== expected.toLowerCase()) throw new KbarsError('雜湊不對：檔案壞了或不是這個版本');
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       const meta = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map((r) => [r.key, r.value]));
-      if (meta.format !== KBARS_FORMAT) throw new Error('不是 K 棒資料模組的檔');
-      if (Number(meta.formatVersion) > KBARS_FORMAT_VERSION) throw new Error('檔的格式比這版伺服器新：先更新伺服器');
+      if (meta.format !== KBARS_FORMAT) throw new KbarsError('不是 K 棒資料模組的檔');
+      if (Number(meta.formatVersion) > KBARS_FORMAT_VERSION) throw new KbarsError('檔的格式比這版伺服器新：先更新伺服器');
       const known = new Map(host.core.instrumentList().map((i) => [i.instrument as string, i]));
       const list = db.prepare('SELECT instrument, venue FROM instrument').all() as { instrument: string; venue: string }[];
       const barsOf = db.prepare('SELECT trading_day, open, high, low, close, volume, turnover FROM bar_1d WHERE instrument = ? ORDER BY trading_day');
@@ -215,7 +230,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       let actions = 0;
       job!.total = list.length;
       for (const [n, row] of list.entries()) {
-        if (stopping) throw new Error('伺服器要關了');
+        if (stopping) throw new KbarsError('伺服器要關了');
         job!.done = n;
         const inst = known.get(row.instrument);
         if (!inst) continue;
@@ -244,8 +259,11 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
   const tick = async () => {
     if (running || stopping || !loadManifest().full) return;
     let status: { lastResult?: string; lastSuccessAt?: number } = {};
-    try { status = JSON.parse((await host.storage.getSetting('exchange.status')) ?? '{}') as typeof status; } catch { /* 沒有就不跑 */ }
-    const checked = Number((await host.storage.getSetting(CHECKED_SETTING)) ?? 0);
+    let checked = 0;
+    try {
+      status = JSON.parse((await host.storage.getSetting('exchange.status')) ?? '{}') as typeof status;
+      checked = Number((await host.storage.getSetting(CHECKED_SETTING)) ?? 0);
+    } catch { return; }
     if (status.lastResult !== 'ok' || !status.lastSuccessAt || status.lastSuccessAt <= checked) return;
     const sync = status.lastSuccessAt;
     background('update', async () => {
@@ -266,6 +284,6 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       const sha = typeof args.sha256 === 'string' ? args.sha256 : undefined;
       return { result: background('import', () => importPack(path, sha)) };
     },
-    'kbars-status': async () => ({ running, job: job ?? null, dir, manifest: existsSync(manifestFile) ? loadManifest() : null }),
+    'kbars-status': async () => ({ running, job: job ?? null, manifest: existsSync(manifestFile) ? loadManifest() : null }),
   };
 }

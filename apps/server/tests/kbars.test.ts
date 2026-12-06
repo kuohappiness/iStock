@@ -36,12 +36,12 @@ test('selectForPack：日 K 只收官方的；別的來源的事件要對得上�
   assert.deepEqual(r.actions.map((a) => a.tradingDay), ['2020-01-06', '2020-01-09']);
 });
 
-async function server(t: TestContext, clock: { now: number }) {
+async function server(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], busy = { v: false }) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
-  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop() {} } as unknown as CommandHost;
+  const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {} } as unknown as CommandHost;
   let tick: (() => void) | undefined;
-  const commands = kbarsCommands(host, { systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
+  const commands = kbarsCommands(host, { systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {}, exchangeBusy: async () => busy.v });
   const settle = async (): Promise<unknown> => {
     for (let i = 0; i < 400; i++) {
       const s = await commands['kbars-status']!({}) as { running: boolean };
@@ -95,4 +95,25 @@ test('匯出：檔裡沒有來源欄、manifest 的雜湊對；更新檔只有�
 
   await b.commands['kbars-import']!({ path: file, sha256: '0'.repeat(64) });
   assert.match(String(((await b.settle()) as { job: { error?: string } }).job.error), /雜湊不對/);
+});
+
+test('兩個市場各自接：上櫃晚公布的那天，下一個更新檔照樣有；交易所的資料正在補時不匯出', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 20, 0) };
+  const OTC = 'TPEX:000088';
+  const otc = { ...inst, instrument: OTC, symbol: '000088', venue: 'TPEX' } as Instrument;
+  const busy = { v: false };
+  const a = await server(t, clock, [inst, otc], busy);
+  const otcBar = (day: string, close: number): Bar => ({ ...bar(day, close, 'exchange'), instrument: OTC, ts: localToMicros('TPEX', day, 13, 30), start: localToMicros('TPEX', day) });
+  await a.storage.importDailyBars([bar('2026-12-03', 10_000, 'exchange'), otcBar('2026-12-02', 5_000)]);
+  await a.commands['kbars-export']!({ full: true });
+  const f = await a.settle() as { manifest: { full: { throughByVenue: Record<string, string> } } };
+  assert.deepEqual(f.manifest.full.throughByVenue, { TWSE: '2026-12-03', TPEX: '2026-12-02' });
+  await a.storage.importDailyBars([otcBar('2026-12-03', 5_100)]);
+  busy.v = true;
+  await a.commands['kbars-export']!({});
+  assert.match(String(((await a.settle()) as { job: { error?: string } }).job.error), /正在補/);
+  busy.v = false;
+  await a.commands['kbars-export']!({});
+  const u = await a.settle() as { manifest: { updates: { bars: number; throughByVenue: Record<string, string> }[] } };
+  assert.deepEqual(u.manifest.updates.map((x) => [x.bars, x.throughByVenue.TPEX]), [[1, '2026-12-03']]);
 });

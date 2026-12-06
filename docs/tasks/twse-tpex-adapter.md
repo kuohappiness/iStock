@@ -120,15 +120,15 @@
 
 | 表 | 欄位 |
 |---|---|
-| `meta` | `key`、`value`：`format`（`istock-kbars`）、`formatVersion`（現在 1）、`kind`（`full` 或 `update`）、`after`（更新檔：這天之後）、`through`（最後一根日 K 的日子）、`generatedAt`、`instruments`、`bars`、`actions` |
+| `meta` | `key`、`value`：`format`（`istock-kbars`）、`formatVersion`（現在 1）、`kind`（`full` 或 `update`）、`after`（更新檔：最早從這天之後）、`through`（最後一根日 K 的日子）、`through.TWSE`、`through.TPEX`（各市場的最後一根）、`generatedAt`、`instruments`、`bars`、`actions` |
 | `instrument` | `instrument`（`TWSE:代號`、`TPEX:代號`）、`venue`、`symbol`、`name`、`kind`、`price_decimals` |
 | `bar_1d` | `instrument`、`trading_day`、`open`、`high`、`low`、`close`、`volume`、`turnover`（原始價，沒有還原） |
 | `corporate_action` | `instrument`、`trading_day`、`prev_close`、`reference_price`、`kind`（`dividend`、`capitalReduction`、`parValue`，沒寫的是 ETF 分割之類） |
 
 - 還原：往前還原，那一天之前的價格乘上 `reference_price ÷ prev_close`（核心格式草案 2.10）。
-- 完整檔 `kbars-full-<through>.sqlite`；更新檔 `kbars-update-<after>-<through>.sqlite` 只有 `after` 之後的日 K，事件往前多帶 💡 30 天（同一檔同一天以後到的為準）。照 `manifest.json` 的順序套：最新的完整檔，再依序套它之後的更新檔。`manifest.json` 記每個檔的 `sha256`、大小、筆數。
+- 完整檔 `kbars-full-<through>.sqlite`；更新檔 `kbars-update-<through>-<序號>.sqlite` 只有各市場上一個檔的 `through.<市場>` 之後的日 K（兩個市場公布的時間不一樣，各自接），事件往前多帶 💡 30 天（同一檔同一天以後到的為準）。照 `manifest.json` 的順序套：最新的完整檔，再依序套它之後的更新檔。`manifest.json` 記每個檔的 `sha256`、大小、筆數。
 - 以前的資料若有更正，只在下一個完整檔出現；更新檔不改舊的。
-- 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）。匯入的記成來源 `kbars`，和交易所一樣優先。
+- 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）；交易所的資料正在補的時候不匯出。第一個完整檔要等第一次補齊做完再出。匯入的記成來源 `kbars`，和交易所一樣優先。
 - 檔放在資料夾的 `kbars/` 底下，只有服務讀得到；放到哪裡給其他專案抓另外做。
 
 ### 3.8 管理通道
@@ -264,8 +264,9 @@ P2～P5 合併後換成 main、重開服務，伺服器開機約 10 分鐘後自
 ### P7（雲端，2026-12-07）
 
 - `apps/server/src/sources/kbars.ts`：照 3.9 篩、照 3.10 匯出與匯入，背景跑、每檔之間讓出主執行緒；關機時等它停好。`market-db` 的優先順序把 `kbars` 當成交易所。
+- 審查一輪（Fable）：更新檔原本只用一個「上次到哪天」，上櫃比上市晚公布那天會永遠漏掉 → 改成每個市場各自接；交易所的資料正在補時不匯出；`kbars-status` 不回資料夾的路徑、錯誤只回自己寫的訊息或錯誤的種類。兩個小問題記進 backlog。
 
 | 測試 | 結果 |
 |---|---|
-| `apps/server/tests/kbars.test.ts`：3.9 的篩法（官方日 K 開始之前、參考價比前收高、前收對不上的不收）；匯出的檔沒有來源欄、雜湊和 manifest 一樣；交易所補完後自動出只有新日 K 的更新檔、同一次不再出；另一個伺服器匯入完整檔與更新檔後是 `kbars`、FinLab 蓋不掉；雜湊不對就不匯入 | 過 |
+| `apps/server/tests/kbars.test.ts`：3.9 的篩法（官方日 K 開始之前、參考價比前收高、前收對不上的不收）；匯出的檔沒有來源欄、雜湊和 manifest 一樣；交易所補完後自動出只有新日 K 的更新檔、同一次不再出；另一個伺服器匯入完整檔與更新檔後是 `kbars`、FinLab 蓋不掉；雜湊不對就不匯入；上櫃晚公布的那天下一個更新檔照樣有；交易所的資料正在補時不匯出 | 過 |
 
