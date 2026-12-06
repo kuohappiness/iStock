@@ -27,6 +27,7 @@ import { createCalendar, holidayTables } from './core/calendar.ts';
 import { runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
+import { exchangeCommands } from './sources/exchange.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 
 export const DEFAULT_PORT = 8700;
@@ -142,7 +143,10 @@ async function serve(): Promise<number> {
       serviceLogDir: typeof values['service-log-dir'] === 'string' ? values['service-log-dir'] : undefined,
     });
     // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
-    source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => ({ ...server.commands(host), ...finlabCommands(host).commands }), venue: 'TWSE' };
+    source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
+      const finlab = finlabCommands(host);
+      return { ...server.commands(host), ...finlab.commands, ...exchangeCommands(host, finlab.history) };
+    }, venue: 'TWSE' };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };
   }

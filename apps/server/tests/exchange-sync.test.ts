@@ -1,0 +1,87 @@
+// P5（docs/tasks/twse-tpex-adapter.md 3.5、3.6）：exchange-sync 把官方的事件與日 K 寫進 market.sqlite；之後的事件只從上次抓到的那天往前 30 天抓；
+// 自動排程在 18:00 以後、上次成功早於最近一個已過的 18:00 才跑。
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Instrument } from '@istock/sdk';
+import { localToMicros } from '@istock/sdk';
+import { exchangeCommands } from '../src/sources/exchange.ts';
+import type { CommandHost } from '../src/server.ts';
+import { openTestStorage, tempDir } from './harness.ts';
+
+const ID = 'TWSE:000055';
+const inst = { type: 'instrument', v: 0, ts: 0, instrument: ID, symbol: '000055', venue: 'TWSE', name: '000055', kind: 'stock', currency: 'TWD', priceDecimals: 2, lotSize: 1000, tickRule: 'TW' } as Instrument;
+const fields = ['證券代號', '證券名稱', '成交股數', '成交筆數', '成交金額', '開盤價', '最高價', '最低價', '收盤價'];
+
+async function setup(t: TestContext, clock: { now: number }) {
+  const dir = tempDir(t);
+  const storage = await openTestStorage({ dir });
+  const stopHooks: (() => Promise<void> | void)[] = [];
+  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop(fn: () => Promise<void> | void) { stopHooks.push(fn); } } as unknown as CommandHost;
+  const urls: string[] = [];
+  const client = {
+    now: () => 0,
+    sleep: async () => {},
+    fetch: async (url: string) => {
+      urls.push(url);
+      let body: unknown = url.includes('twse') ? { stat: '很抱歉，沒有符合條件的資料!' } : { tables: [{ data: [] }] };
+      if (url.includes('TWT49U') && url.includes('startDate=2026')) body = { stat: 'OK', data: [['115/12/01', '000055', '甲', '100.00', '95.00']] };
+      if (url.includes('MI_INDEX') && url.includes('date=20261204')) body = { stat: 'OK', tables: [{ fields, data: [['000055', '甲', '1000', '1', '96000', '96.00', '97.00', '95.00', '96.50']] }] };
+      return { status: 200, text: async () => JSON.stringify(body) };
+    },
+  };
+  let tick: (() => void) | undefined;
+  const commands = exchangeCommands(host, undefined, { client, systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
+  const settle = async () => { for (let i = 0; i < 200; i++) { if (!((await commands['exchange-status']!({})) as { running: boolean }).running) return; await new Promise((r) => setTimeout(r, 5)); } };
+  return { storage, commands, urls, settle, tick: () => tick?.(), stop: async () => { for (const h of stopHooks) await h(); } };
+}
+
+test('exchange-sync：官方的事件與日 K 寫進去（來源 exchange）；第二次的事件只從上次那天往前 30 天抓', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const s = await setup(t, clock);
+  assert.deepEqual(await s.commands['exchange-sync']!({}), { result: 'started' });
+  await s.settle();
+  const actions = await s.storage.loadCorporateActions(ID);
+  assert.deepEqual(actions.map((a) => [a.tradingDay, a.prevClose, a.referencePrice, a.kind, a.source]), [['2026-12-01', 10_000, 9_500, 'dividend', 'exchange']]);
+  const bars = await s.storage.readBars({ instrument: ID, interval: '1d', from: 0, to: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(bars.bars.map((b) => [b.tradingDay, b.close, b.source]), [['2026-12-04', 9_650, 'exchange']]);
+  const status = await s.commands['exchange-status']!({}) as { lastResult: string; eventsThrough: string };
+  assert.deepEqual([status.lastResult, status.eventsThrough], ['ok', '2026-12-04']);
+  assert.ok(s.urls.some((u) => u.includes('TWT49U') && u.includes('startDate=20030505')), '第一次從最早抓');
+
+  s.urls.length = 0;
+  clock.now = localToMicros('TWSE', '2026-12-07', 19, 0);
+  await s.commands['exchange-sync']!({});
+  await s.settle();
+  const eventUrls = s.urls.filter((u) => u.includes('TWT49U'));
+  assert.deepEqual(eventUrls.map((u) => /startDate=(\d+)/.exec(u)?.[1]), ['20261104'], '從上次那天往前 30 天');
+  assert.ok(!s.urls.some((u) => u.includes('MI_INDEX') && u.includes('date=20261204')), '抓過的日 K 不再抓');
+});
+
+test('自動排程：還沒成功過就跑；成功之後同一個 18:00 之前不再跑；過了下一個 18:00 再跑', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const s = await setup(t, clock);
+  s.tick();
+  await new Promise((r) => setTimeout(r, 20));
+  await s.settle();
+  const first = s.urls.length;
+  assert.ok(first > 0, '還沒成功過就跑');
+  clock.now = localToMicros('TWSE', '2026-12-05', 17, 0);
+  s.tick();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.urls.length, first, '同一個 18:00 之前不再跑');
+  clock.now = localToMicros('TWSE', '2026-12-05', 18, 30);
+  s.tick();
+  await new Promise((r) => setTimeout(r, 20));
+  await s.settle();
+  assert.ok(s.urls.length > first, '過了下一個 18:00 再跑');
+});
+
+test('關機：等跑到一半的那次停好、存下「stopped」才回；之後不再開新的', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const s = await setup(t, clock);
+  await s.commands['exchange-sync']!({});
+  await s.stop();
+  const status = await s.commands['exchange-status']!({}) as { running: boolean; lastResult: string };
+  assert.deepEqual([status.running, status.lastResult], [false, 'stopped']);
+  assert.deepEqual(await s.commands['exchange-sync']!({}), { result: 'stopping' });
+});

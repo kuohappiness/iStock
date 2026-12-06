@@ -137,6 +137,8 @@ export interface FinlabHistory {
   loginWait(): Promise<{ result: string }>;
   /** 上次從頭補齊時還原核對差最多的幾檔與它們的事件（只在記憶體，重開後要再補齊一次；只給使用者自己的管理通道）。 */
   checkWorst(): Promise<FinlabCheckWorst[]>;
+  /** 上次從頭補齊時每一檔 FinLab 的還原倍數（最早那天 ÷ 最後那天；只在記憶體）：公開資料的裁判用（docs/tasks/twse-tpex-adapter.md 3.7）。 */
+  checkRatios(): ReadonlyMap<InstrumentId, { day: TradingDay; ratio: number }>;
 }
 
 export interface FinlabCheckWorst {
@@ -316,10 +318,12 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
   };
 
   let worst: { instrument: InstrumentId; day: TradingDay; ours: number; finlab: number; diff: number }[] = [];
+  let lastChecks: ReadonlyMap<InstrumentId, { day: TradingDay; ratio: number }> = new Map();
 
   /** 我們的事件算出來的還原因子，和 FinLab 的還原收盤價 ÷ 原始收盤價（那一檔最早那天）比。 */
   const checkAdjusted = async (checks: Map<InstrumentId, { day: TradingDay; ratio: number }>, counts: FinlabRunCounts) => {
     worst = [];
+    lastChecks = checks;
     for (const [instrument, check] of checks) {
       if (stopped) return;
       const events = await options.sink.loadCorporateActions(instrument);
@@ -481,6 +485,7 @@ export function createFinlabHistory(options: FinlabHistoryOptions): FinlabHistor
       if (!login) return { result: 'notStarted' };
       return { result: await login.done };
     },
+    checkRatios: () => lastChecks,
     async checkWorst() {
       const top = [...worst].sort((a, b) => b.diff - a.diff).slice(0, WORST_KEPT);
       return Promise.all(top.map(async (w) => ({

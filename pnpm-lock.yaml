@@ -213,6 +213,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  adapters/twse-tpex:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   apps/server:
     dependencies:
       '@istock/adapter-finlab':
@@ -224,6 +230,9 @@ importers:
       '@istock/adapter-sinopac':
         specifier: workspace:*
         version: link:../../adapters/sinopac
+      '@istock/adapter-twse-tpex':
+        specifier: workspace:*
+        version: link:../../adapters/twse-tpex
       '@istock/model':
         specifier: workspace:*
         version: link:../../packages/model
