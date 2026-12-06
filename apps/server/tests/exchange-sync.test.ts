@@ -95,7 +95,8 @@ test('exchange-audit：只數不是交易所給的事件；官方表最早那天
     { type: 'corporateAction', v: 0, instrument: ID, source: 'finlab', ts: 1, tradingDay: '2003-03-03', prevClose: 10_000, referencePrice: 5_000, kind: 'capitalReduction' },
     { type: 'corporateAction', v: 0, instrument: ID, source: 'finlab', ts: 1, tradingDay: '2026-12-07', prevClose: 9_650, referencePrice: 9_000 },
   ]);
-  const r = await s.commands['exchange-audit']!({}) as { total: number; beforeTables: number; rest: { prevCloseMatches: number; ratio: Record<string, number> } };
+  const r = await s.commands['exchange-audit']!({}) as { total: number; beforeTables: number; rest: { prevCloseMatches: number; ratio: Record<string, number> }; bars: Record<string, unknown> };
   assert.deepEqual([r.total, r.beforeTables, r.rest.prevCloseMatches, r.rest.ratio['0.9-0.999']], [2, 1, 1, 1]);
+  assert.deepEqual(r.bars, { TWSE: { instruments: 1, withExchangeBars: 1, bySource: { exchange: 1 }, firstExchangeDay: '2026-12-04' } });
   assert.doesNotMatch(JSON.stringify(r), /000055/);
 });
