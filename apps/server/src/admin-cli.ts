@@ -56,8 +56,8 @@ FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證
 證交所、櫃買中心的公開資料（docs/tasks/twse-tpex-adapter.md）：
   exchange-check [detail] [refresh]
                        抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印差最多的 30 檔的代號與日子，refresh 重抓）
-  exchange-daily       在背景補齊官方的日 K（第一次約 3 小時；抓過的不再抓，重開接著抓）
-  exchange-status      日 K 補到哪裡、上次的結果、被擋的次數`;
+  exchange-sync        現在就在背景補一次：官方的事件表與日 K（第一次約 3 小時；抓過的不再抓，重開接著抓；平常每天 18:00 後自動補）
+  exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -121,7 +121,7 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status': case 'finlab-check-worst': case 'exchange-daily': case 'exchange-status':
+    case 'finlab-status': case 'finlab-check-worst': case 'exchange-sync': case 'exchange-status':
       request = { cmd: command };
       break;
     case 'exchange-check':
@@ -313,8 +313,12 @@ function print(command: string, result: unknown) {
     return;
   }
   if (command === 'exchange-status' && result && typeof result === 'object') {
-    const r = result as { running: boolean; startedAt: number | null; finishedAt: number | null; counts: Record<string, unknown> | null; venues: Record<string, Record<string, unknown>> };
+    const r = result as { running: boolean; startedAt: number | null; finishedAt: number | null; counts: Record<string, unknown> | null; venues: Record<string, Record<string, unknown>>;
+      lastResult?: string; lastSuccessAt?: number; eventsThrough?: string; events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] } };
     console.log(`正在跑：${r.running ? '是' : '沒有'}｜開始 ${fmtTime(r.startedAt)}｜結束 ${fmtTime(r.finishedAt)}`);
+    console.log(`上次的結果：${r.lastResult ?? '—'}｜上次成功 ${fmtTime(r.lastSuccessAt)}｜事件表抓到 ${r.eventsThrough ?? '—'}`);
+    const e = r.events;
+    if (e) console.log(`事件：官方 ${e.rows} 筆｜寫進去 ${e.saved}｜蓋掉伺服器自己看出來、參考價又不一樣的 ${e.mismatched}｜清單外 ${e.unknownCodes}｜看不懂 ${e.offTick}${e.failed.length ? `｜沒抓完：${e.failed.join('、')}` : ''}`);
     for (const [v, x] of Object.entries(r.venues)) {
       console.log(`${v}：抓過 ${x.days} 天（${x.from ?? '—'}～${x.to ?? '—'}）${x.reachedStart ? `｜到頭了（${x.reachedStart}）` : ''}${typeof x.requests === 'number' ? `｜這次開機送了 ${x.requests} 個請求、被擋 ${x.blocks} 次` : ''}`);
     }

@@ -3,16 +3,18 @@
 // - exchange-check：抓官方的事件表（同一天抓過就用存下來的；refresh 重抓），和現在存的事件、FinLab 上次從頭補齊的還原倍數比。
 //   印各類的檔數；detail 才印代號與日子（只給使用者自己的視窗，不寫 log）。要先在同一次開機裡跑過 finlab-sync full。
 //   detail 只回差最多的 💡 30 檔（管理通道一行有上限）。
-// - exchange-daily：在背景補齊官方的日 K（P4）：從最近一個收完的交易日往回抓，抓過的不再抓，重開接著抓；寫進 market.sqlite，
-//   交易所的蓋掉 FinLab 與伺服器自己存的（3.3，使用者 2026-12-06 選交易所為準）。已經在跑時回 busy。
-// - exchange-status：日 K 補到哪裡、上次的結果、被擋的次數；不印代號。
+// - exchange-sync：現在就在背景補一次（P5）：先抓官方的事件表（第一次從最早，之後從上次抓到的那天往前 💡 30 天），寫進 market.sqlite；
+//   再補官方的日 K（P4）：從最近一個收完的交易日往回抓，抓過的不再抓，重開接著抓。交易所的蓋掉 FinLab 與伺服器自己存的
+//   （3.3，使用者 2026-12-06 選交易所為準）。已經在跑時回 busy。
+// - 自動：伺服器開著時每 💡 10 分鐘看一次；台北 💡 18:00 以後、上次成功早於最近一個已過的 18:00 就跑；失敗後 💡 1 小時再試。
+// - exchange-status：事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數；不印代號。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FinlabHistory } from '@istock/adapter-finlab';
 import { backfillDaily, createSiteClient, fetchOfficialEvents, judge, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
 import type { DailyCounts, DailyProgress, FetchEventsResult, SiteClient, SiteClientOptions } from '@istock/adapter-twse-tpex';
 import type { CorporateAction, InstrumentId } from '@istock/sdk';
-import { addDays, localParts } from '@istock/sdk';
+import { addDays, localParts, localToMicros } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
@@ -22,6 +24,20 @@ export interface ExchangeServerOptions {
   client?: SiteClientOptions;
   /** 微秒。 */
   systemNow?: () => number;
+  /** 自動排程（測試不開，用 exchange-sync 手動跑）。 */
+  autoStart?: boolean;
+  checkEveryMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+}
+
+interface SyncStatus {
+  lastRunAt?: number;
+  lastResult?: string;
+  lastSuccessAt?: number;
+  /** 事件表抓到哪一天（下次從這天往前 30 天起抓）。 */
+  eventsThrough?: string;
+  events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] };
 }
 
 const CACHE_VERSION = 1;
@@ -30,6 +46,9 @@ const PROGRESS_SETTING = 'exchange.daily';
 /** 每天幾點以後當天的收盤行情算公布了（台北；💡 18:00，P6 查）。 */
 const PUBLISHED_HOUR = 18;
 const EARLIEST = { TWSE: '2004-02-11', TPEX: '2004-01-02' } as const;
+const STATUS_SETTING = 'exchange.status';
+const EVENTS_OVERLAP_DAYS = 30;
+const RETRY_MS = 60 * 60_000;
 
 export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 'checkRatios'> | undefined, options: ExchangeServerOptions = {}): Record<string, AdminCommand> {
   const dir = join(host.dataDir, 'exchange');
@@ -39,7 +58,21 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
   let client: SiteClient | undefined;
   const siteClient = () => (client ??= createSiteClient(options.client));
   let daily: { running: boolean; startedAt?: number; finishedAt?: number; counts?: DailyCounts; stop: boolean } = { running: false, stop: false };
-  host.onStop(() => { daily.stop = true; });
+  let timer: unknown;
+  host.onStop(() => {
+    daily.stop = true;
+    if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
+  });
+  const loadStatus = async (): Promise<SyncStatus> => {
+    try { return JSON.parse((await host.storage.getSetting(STATUS_SETTING)) ?? '{}') as SyncStatus; } catch { return {}; }
+  };
+  const hasMarket = () => host.core.instrumentList().some((i) => i.instrument.startsWith('TWSE:') || i.instrument.startsWith('TPEX:'));
+  /** 最近一個已過的 18:00（微秒）。 */
+  const lastPublish = (): number => {
+    const t = localParts(now(), 'TWSE');
+    const today = localToMicros('TWSE', t.day, PUBLISHED_HOUR);
+    return now() >= today ? today : localToMicros('TWSE', addDays(t.day, -1), PUBLISHED_HOUR);
+  };
 
   const loadProgress = async (): Promise<DailyProgress> => {
     try {
@@ -48,6 +81,59 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
     } catch {
       return { done: {}, reachedStart: {} };
     }
+  };
+
+  /** 官方的事件表寫進 market.sqlite。 */
+  const syncEvents = async (status: SyncStatus): Promise<boolean> => {
+    const today = localParts(now(), 'TWSE').day;
+    const from = status.eventsThrough ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
+    const fetched = await fetchOfficialEvents(siteClient(), { today, ...(from ? { from } : {}) });
+    const failed = fetched.reports.filter((r) => r.result !== 'ok').map((r) => `${r.report}:${r.result}`);
+    const converted = toCorporateActions(fetched.rows, host.core.instrumentList());
+    const actions = [...converted.actions.values()].flat();
+    const r = actions.length ? await host.storage.importCorporateActions(actions) : { saved: 0, mismatched: 0 };
+    status.events = { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, unknownCodes: converted.unknownCodes, offTick: converted.offTick, failed };
+    if (!failed.length) status.eventsThrough = today;
+    host.log.info('exchange.events', { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, failed: failed.length });
+    return failed.length === 0;
+  };
+
+  const runSync = async () => {
+    const status = await loadStatus();
+    status.lastRunAt = now();
+    let ok = false;
+    try {
+      ok = await syncEvents(status);
+      if (!daily.stop) {
+        await runDaily();
+        ok = ok && Object.keys(daily.counts?.stopped ?? {}).length === 0 && !daily.stop;
+      }
+    } catch (error) {
+      host.log.warn('exchange.sync-failed', { kind: error instanceof Error ? error.name : 'unknown' });
+      ok = false;
+    } finally {
+      status.lastResult = ok ? 'ok' : daily.stop ? 'stopped' : 'failed';
+      if (ok) status.lastSuccessAt = now();
+      await host.storage.setSetting(STATUS_SETTING, JSON.stringify(status));
+      daily.running = false;
+      daily.finishedAt = now();
+    }
+  };
+
+  const startSync = (): string => {
+    if (daily.running) return 'busy';
+    if (!hasMarket()) return 'noInstruments';
+    daily = { running: true, startedAt: now(), stop: false };
+    void runSync();
+    return 'started';
+  };
+
+  const tick = async () => {
+    if (daily.running || !hasMarket()) return;
+    const status = await loadStatus();
+    const due = (status.lastSuccessAt ?? 0) < lastPublish();
+    const waiting = status.lastResult && status.lastResult !== 'ok' && status.lastRunAt !== undefined && now() - status.lastRunAt < RETRY_MS * 1000;
+    if (due && !waiting) startSync();
   };
 
   const runDaily = async () => {
@@ -63,8 +149,6 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
       });
     } finally {
       await host.storage.setSetting(PROGRESS_SETTING, JSON.stringify(progress));
-      daily.running = false;
-      daily.finishedAt = now();
       host.log.info('exchange.daily-end', { ...(daily.counts ?? {}) });
     }
   };
@@ -85,6 +169,10 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
     host.log.info('exchange.fetch', { reports: result.reports.length, rows: result.rows.length, failed: result.reports.filter((r) => r.result !== 'ok').length });
     return { ...result, cached: false };
   };
+
+  if (options.autoStart !== false) {
+    timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
+  }
 
   return {
     'exchange-check': async (args) => {
@@ -114,20 +202,15 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
         running = false;
       }
     },
-    'exchange-daily': async () => {
-      if (daily.running) return { result: 'busy' };
-      if (!host.core.instrumentList().some((i) => i.instrument.startsWith('TWSE:') || i.instrument.startsWith('TPEX:'))) return { result: 'noInstruments' };
-      daily = { running: true, startedAt: now(), stop: false };
-      void runDaily().catch((error: unknown) => host.log.warn('exchange.daily-failed', { kind: error instanceof Error ? error.name : 'unknown' }));
-      return { result: 'started' };
-    },
+    'exchange-sync': async () => ({ result: startSync() }),
     'exchange-status': async () => {
       const progress = await loadProgress();
       const venues = Object.fromEntries((['TWSE', 'TPEX'] as const).map((v) => {
         const done = [...(progress.done[v] ?? [])].sort();
         return [v, { days: done.length, from: done[0] ?? null, to: done.at(-1) ?? null, reachedStart: progress.reachedStart[v] ?? null, ...(client ? client.state(v) : {}) }];
       }));
-      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues };
+      const status = await loadStatus();
+      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues, ...status };
     },
   };
 }

@@ -28,9 +28,9 @@ test('exchange-check：沒有 FinLab 的核對結果時拒絕；有的話回各�
     },
   };
   const systemNow = () => localToMicros('TWSE', '2026-12-05', 20, 0);
-  await assert.rejects(async () => exchangeCommands(host, undefined, { client, systemNow })['exchange-check']!({}), /finlab-sync full/);
+  await assert.rejects(async () => exchangeCommands(host, undefined, { client, systemNow, autoStart: false })['exchange-check']!({}), /finlab-sync full/);
   const finlab = { checkRatios: () => new Map([[ID, { day: '2019-01-02', ratio: 0.45 }]]) };
-  const cmd = exchangeCommands(host, finlab, { client, systemNow })['exchange-check']!;
+  const cmd = exchangeCommands(host, finlab, { client, systemNow, autoStart: false })['exchange-check']!;
   const result = await cmd({}) as { summary: Record<string, number>; cached: boolean };
   assert.equal(result.cached, false);
   assert.deepEqual([result.summary.failingBefore, result.summary.failingAfter, result.summary.fixed, result.summary.officialOnly], [1, 0, 1, 1]);
