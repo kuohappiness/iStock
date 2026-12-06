@@ -13,6 +13,8 @@ import { addDays, localToMicros } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
+import { createPublisher, isRepoName, PublishError } from './kbars-publish.ts';
+import type { PublishFetch } from './kbars-publish.ts';
 
 /** 匯入資料模組時記的來源：和交易所一樣優先（market-db 的 barRank、actionRank）。 */
 export const KBARS_SOURCE = 'kbars';
@@ -96,7 +98,14 @@ export interface KbarsOptions {
   clearTimer?: (timer: unknown) => void;
   /** 交易所的資料正在補：這時候不匯出（還沒補完的日子會漏進更新檔之外）。 */
   exchangeBusy?: () => Promise<boolean>;
+  /** 測試：假的 GitHub。 */
+  publishFetch?: PublishFetch;
 }
+
+/** 放在哪個私人 repo（owner/name），與上傳過的檔名。 */
+const REPO_SETTING = 'kbars.repo';
+const PUBLISHED_SETTING = 'kbars.published';
+const TOKEN_NAME = 'github.kbars-token';
 
 export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Record<string, AdminCommand> {
   const dir = join(host.dataDir, 'kbars');
@@ -130,7 +139,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     job = { what, startedAt: now() };
     const j = job;
     current = fn().then((result) => { j.result = result; }, (error: unknown) => {
-      j.error = error instanceof KbarsError ? error.message : error instanceof Error ? error.name : 'unknown';
+      j.error = error instanceof KbarsError || error instanceof PublishError ? error.message : error instanceof Error ? error.name : 'unknown';
       host.log.warn('kbars.failed', { what, kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
     return 'started';
@@ -255,6 +264,38 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     }
   };
 
+  /** 還沒上傳的檔與最新的 manifest 放上私人 repo；沒設 repo 或金鑰就不做。 */
+  const publishPending = async (): Promise<{ uploaded: number; skipped?: string }> => {
+    const repo = await host.storage.getSetting(REPO_SETTING);
+    const token = host.vault().get(TOKEN_NAME);
+    if (!repo) return { uploaded: 0, skipped: 'noRepo' };
+    if (!token) return { uploaded: 0, skipped: 'noToken' };
+    const m = loadManifest();
+    const files = [...(m.full ? [m.full] : []), ...m.updates];
+    if (!files.length) return { uploaded: 0, skipped: 'nothingExported' };
+    const done = new Set<string>(JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]);
+    const pub = createPublisher({ token, repo, ...(options.publishFetch ? { fetch: options.publishFetch } : {}) });
+    let uploaded = 0;
+    for (const f of files) {
+      if (done.has(f.name)) continue;
+      if (stopping) throw new KbarsError('伺服器要關了');
+      if (!existsSync(join(dir, f.name))) throw new KbarsError(`找不到要上傳的檔 ${f.name}`);
+      const note = `${f.kind === 'full' ? '完整檔' : '更新檔'}｜到 ${f.through}｜${f.bars} 根日 K、${f.actions} 筆事件｜sha256 ${f.sha256}`;
+      if ((await pub.publishFile(join(dir, f.name), f.name, note)) === 'uploaded') uploaded++;
+      done.add(f.name);
+      await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...done]));
+    }
+    await pub.publishManifest(JSON.stringify(m, null, 2));
+    host.log.info('kbars.published', { uploaded });
+    return { uploaded };
+  };
+  const exportAndPublish = async (full: boolean) => {
+    const file = await exportPack(full);
+    if (full) await host.storage.setSetting(PUBLISHED_SETTING, undefined);
+    const published = await publishPending().catch((error: unknown) => ({ uploaded: 0, failed: error instanceof KbarsError || error instanceof PublishError ? error.message : error instanceof Error ? error.name : 'unknown' }));
+    return { file, published };
+  };
+
   /** 交易所的資料每成功補完一次（有完整檔之後），就試著出一個更新檔；沒有新的日 K 就不出。 */
   const tick = async () => {
     if (running || stopping || !loadManifest().full) return;
@@ -267,7 +308,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     if (status.lastResult !== 'ok' || !status.lastSuccessAt || status.lastSuccessAt <= checked) return;
     const sync = status.lastSuccessAt;
     background('update', async () => {
-      const r = await exportPack(false);
+      const r = await exportAndPublish(false);
       await host.storage.setSetting(CHECKED_SETTING, String(sync));
       return r;
     });
@@ -277,13 +318,25 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
   }
 
   return {
-    'kbars-export': async (args) => ({ result: background(args.full === true ? 'full' : 'update', () => exportPack(args.full === true)) }),
+    'kbars-export': async (args) => ({ result: background(args.full === true ? 'full' : 'update', () => exportAndPublish(args.full === true)) }),
+    'kbars-publish': async (args) => {
+      if (args.repo !== undefined) {
+        if (!isRepoName(args.repo)) throw new AdminError('repo 的寫法是 帳號/名稱');
+        await host.storage.setSetting(REPO_SETTING, args.repo);
+      }
+      if (!host.vault().get(TOKEN_NAME)) throw new AdminError(`保管處沒有 ${TOKEN_NAME}：先跑 istock-admin set-secret ${TOKEN_NAME}`);
+      return { result: background('publish', publishPending) };
+    },
     'kbars-import': async (args) => {
       const path = typeof args.path === 'string' ? args.path : '';
       if (!path || !existsSync(path)) throw new AdminError('找不到這個檔（服務的帳號要讀得到）');
       const sha = typeof args.sha256 === 'string' ? args.sha256 : undefined;
       return { result: background('import', () => importPack(path, sha)) };
     },
-    'kbars-status': async () => ({ running, job: job ?? null, manifest: existsSync(manifestFile) ? loadManifest() : null }),
+    'kbars-status': async () => ({
+      running, job: job ?? null,
+      publish: { repo: (await host.storage.getSetting(REPO_SETTING)) ?? null, token: host.vault().get(TOKEN_NAME) !== undefined, files: (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).length },
+      manifest: existsSync(manifestFile) ? loadManifest() : null,
+    }),
   };
 }

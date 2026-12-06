@@ -129,7 +129,8 @@
 - 完整檔 `kbars-full-<through>.sqlite`；更新檔 `kbars-update-<through>-<序號>.sqlite` 只有各市場上一個檔的 `through.<市場>` 之後的日 K（兩個市場公布的時間不一樣，各自接），事件往前多帶 💡 30 天（同一檔同一天以後到的為準）。照 `manifest.json` 的順序套：最新的完整檔，再依序套它之後的更新檔。`manifest.json` 記每個檔的 `sha256`、大小、筆數。
 - 以前的資料若有更正，只在下一個完整檔出現；更新檔不改舊的。
 - 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）；交易所的資料正在補的時候不匯出。第一個完整檔要等第一次補齊做完再出。匯入的記成來源 `kbars`，和交易所一樣優先。
-- 檔放在資料夾的 `kbars/` 底下，只有服務讀得到；放到哪裡給其他專案抓另外做。
+- 檔放在資料夾的 `kbars/` 底下，只有服務讀得到。
+- 放上私人 GitHub repo（✅ 使用者 2026-12-07 選）：`istock-admin set-secret github.kbars-token` 存金鑰（fine-grained，只給那個 repo 的 Contents 讀寫），`kbars-publish <帳號/repo>` 第一次設定並上傳；之後每次匯出完自己上傳。每個檔一個 release（tag 是檔名去掉 `.sqlite`），tag `manifest` 的 release 放最新的 `manifest.json`。repo 是空的時先放一個 README。其他專案用一把只能讀那個 repo 的金鑰，先抓 `manifest.json` 再照順序抓檔、核對 `sha256`。
 
 ### 3.8 管理通道
 
@@ -269,4 +270,5 @@ P2～P5 合併後換成 main、重開服務，伺服器開機約 10 分鐘後自
 | 測試 | 結果 |
 |---|---|
 | `apps/server/tests/kbars.test.ts`：3.9 的篩法（官方日 K 開始之前、參考價比前收高、前收對不上的不收）；匯出的檔沒有來源欄、雜湊和 manifest 一樣；交易所補完後自動出只有新日 K 的更新檔、同一次不再出；另一個伺服器匯入完整檔與更新檔後是 `kbars`、FinLab 蓋不掉；雜湊不對就不匯入；上櫃晚公布的那天下一個更新檔照樣有；交易所的資料正在補時不匯出 | 過 |
+- `kbars-publish.ts`：放上私人 repo（每個檔一個 release、manifest 換掉舊的、空的 repo 先放 README）；`kbars.test.ts` 加一個假 GitHub 的測試（上傳過的不再傳、金鑰只在 Authorization）。
 

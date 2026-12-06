@@ -64,7 +64,9 @@ K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對
   kbars-export [full]  在背景匯出到資料夾的 kbars/：full 是完整檔，不加是上次之後的更新檔（交易所的資料每天補完後也會自己出）
   kbars-import <檔> [sha256]
                        在背景匯入一個完整檔或更新檔（服務的帳號要讀得到那個檔；給 sha256 就先核對）
-  kbars-status         匯出、匯入跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）`;
+  kbars-publish [帳號/repo]
+                       把還沒上傳的檔與 manifest 放上私人 repo（第一次給 repo；金鑰先用 set-secret github.kbars-token 存）；之後每次匯出完自己上傳
+  kbars-status         匯出、匯入、上傳跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -138,6 +140,10 @@ async function main(): Promise<number> {
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { full: rest[0] === 'full' } };
+      break;
+    case 'kbars-publish':
+      if (rest.length > 1) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] ? { repo: rest[0] } : {} };
       break;
     case 'kbars-import':
       if (rest.length < 1 || rest.length > 2 || (rest[1] !== undefined && !/^[0-9a-fA-F]{64}$/.test(rest[1]))) { console.error(USAGE); return 2; }
