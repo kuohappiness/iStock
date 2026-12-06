@@ -28,6 +28,7 @@ import { runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { exchangeCommands } from './sources/exchange.ts';
+import { kbarsCommands } from './sources/kbars.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 
 export const DEFAULT_PORT = 8700;
@@ -145,7 +146,7 @@ async function serve(): Promise<number> {
     // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
     source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
       const finlab = finlabCommands(host);
-      return { ...server.commands(host), ...finlab.commands, ...exchangeCommands(host, finlab.history) };
+      return { ...server.commands(host), ...finlab.commands, ...exchangeCommands(host, finlab.history), ...kbarsCommands(host) };
     }, venue: 'TWSE' };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };

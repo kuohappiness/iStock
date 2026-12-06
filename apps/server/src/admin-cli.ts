@@ -4,7 +4,7 @@
 // - 印出來的只有「通過、沒通過」、數字、裝置的代號與種類；配對碼只印在這裡（伺服器的 log 沒有）。不印路徑、網址、金鑰。
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WINDOW } from './admin/secret-scan.ts';
 import { scanUserSide } from './admin/user-scan.ts';
@@ -58,7 +58,13 @@ FinLab 的多年日 K 與除權息（docs/tasks/finlab-adapter.md；不印憑證
                        抓官方的事件表，和 FinLab 的還原核對比，印各類的檔數（先跑 finlab-sync full；detail 印差最多的 30 檔的代號與日子，refresh 重抓）
   exchange-sync        現在就在背景補一次：官方的事件表與日 K（第一次約 3 小時；抓過的不再抓，重開接著抓；平常每天 18:00 後自動補）
   exchange-status      事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數
-  exchange-audit       官方沒有、我們有的事件分類數一數（不印代號）`;
+  exchange-audit       官方沒有、我們有的事件分類數一數（不印代號）
+
+K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對得上官方的，檔裡沒有來源欄）：
+  kbars-export [full]  在背景匯出到資料夾的 kbars/：full 是完整檔，不加是上次之後的更新檔（交易所的資料每天補完後也會自己出）
+  kbars-import <檔> [sha256]
+                       在背景匯入一個完整檔或更新檔（服務的帳號要讀得到那個檔；給 sha256 就先核對）
+  kbars-status         匯出、匯入跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -122,12 +128,20 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status': case 'finlab-check-worst': case 'exchange-sync': case 'exchange-status': case 'exchange-audit':
+    case 'finlab-status': case 'finlab-check-worst': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status':
       request = { cmd: command };
       break;
     case 'exchange-check':
       if (rest.some((r) => r !== 'detail' && r !== 'refresh')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { detail: rest.includes('detail'), refresh: rest.includes('refresh') } };
+      break;
+    case 'kbars-export':
+      if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { full: rest[0] === 'full' } };
+      break;
+    case 'kbars-import':
+      if (rest.length < 1 || rest.length > 2 || (rest[1] !== undefined && !/^[0-9a-fA-F]{64}$/.test(rest[1]))) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { path: resolve(rest[0]!), ...(rest[1] ? { sha256: rest[1] } : {}) } };
       break;
     case 'finlab-sync':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
