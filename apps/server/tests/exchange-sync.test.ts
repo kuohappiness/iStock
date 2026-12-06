@@ -15,7 +15,8 @@ const fields = ['證券代號', '證券名稱', '成交股數', '成交筆數', 
 async function setup(t: TestContext, clock: { now: number }) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
-  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop() {} } as unknown as CommandHost;
+  const stopHooks: (() => Promise<void> | void)[] = [];
+  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop(fn: () => Promise<void> | void) { stopHooks.push(fn); } } as unknown as CommandHost;
   const urls: string[] = [];
   const client = {
     now: () => 0,
@@ -31,7 +32,7 @@ async function setup(t: TestContext, clock: { now: number }) {
   let tick: (() => void) | undefined;
   const commands = exchangeCommands(host, undefined, { client, systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
   const settle = async () => { for (let i = 0; i < 200; i++) { if (!((await commands['exchange-status']!({})) as { running: boolean }).running) return; await new Promise((r) => setTimeout(r, 5)); } };
-  return { storage, commands, urls, settle, tick: () => tick?.() };
+  return { storage, commands, urls, settle, tick: () => tick?.(), stop: async () => { for (const h of stopHooks) await h(); } };
 }
 
 test('exchange-sync：官方的事件與日 K 寫進去（來源 exchange）；第二次的事件只從上次那天往前 30 天抓', async (t) => {
@@ -73,4 +74,14 @@ test('自動排程：還沒成功過就跑；成功之後同一個 18:00 之前�
   await new Promise((r) => setTimeout(r, 20));
   await s.settle();
   assert.ok(s.urls.length > first, '過了下一個 18:00 再跑');
+});
+
+test('關機：等跑到一半的那次停好、存下「stopped」才回；之後不再開新的', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 19, 0) };
+  const s = await setup(t, clock);
+  await s.commands['exchange-sync']!({});
+  await s.stop();
+  const status = await s.commands['exchange-status']!({}) as { running: boolean; lastResult: string };
+  assert.deepEqual([status.running, status.lastResult], [false, 'stopped']);
+  assert.deepEqual(await s.commands['exchange-sync']!({}), { result: 'stopping' });
 });

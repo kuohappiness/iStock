@@ -59,9 +59,14 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
   const siteClient = () => (client ??= createSiteClient(options.client));
   let daily: { running: boolean; startedAt?: number; finishedAt?: number; counts?: DailyCounts; stop: boolean } = { running: false, stop: false };
   let timer: unknown;
-  host.onStop(() => {
+  let stopping = false;
+  let current: Promise<void> | undefined;
+  // 關機時等跑到一半的那次停好、存完進度，才讓伺服器關資料庫。
+  host.onStop(async () => {
+    stopping = true;
     daily.stop = true;
     if (timer !== undefined) (options.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>)))(timer);
+    await current;
   });
   const loadStatus = async (): Promise<SyncStatus> => {
     try { return JSON.parse((await host.storage.getSetting(STATUS_SETTING)) ?? '{}') as SyncStatus; } catch { return {}; }
@@ -106,15 +111,18 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
       ok = await syncEvents(status);
       if (!daily.stop) {
         await runDaily();
-        ok = ok && Object.keys(daily.counts?.stopped ?? {}).length === 0 && !daily.stop;
+        ok = ok && Object.keys(daily.counts?.stopped ?? {}).length === 0;
       }
+      ok = ok && !daily.stop;
     } catch (error) {
       host.log.warn('exchange.sync-failed', { kind: error instanceof Error ? error.name : 'unknown' });
       ok = false;
     } finally {
       status.lastResult = ok ? 'ok' : daily.stop ? 'stopped' : 'failed';
       if (ok) status.lastSuccessAt = now();
-      await host.storage.setSetting(STATUS_SETTING, JSON.stringify(status));
+      try { await host.storage.setSetting(STATUS_SETTING, JSON.stringify(status)); } catch (error) {
+        host.log.warn('exchange.status-save-failed', { kind: error instanceof Error ? error.name : 'unknown' });
+      }
       daily.running = false;
       daily.finishedAt = now();
     }
@@ -122,14 +130,15 @@ export function exchangeCommands(host: CommandHost, finlab: Pick<FinlabHistory, 
 
   const startSync = (): string => {
     if (daily.running) return 'busy';
+    if (stopping) return 'stopping';
     if (!hasMarket()) return 'noInstruments';
     daily = { running: true, startedAt: now(), stop: false };
-    void runSync();
+    current = runSync().catch((error: unknown) => host.log.warn('exchange.sync-failed', { kind: error instanceof Error ? error.name : 'unknown' }));
     return 'started';
   };
 
   const tick = async () => {
-    if (daily.running || !hasMarket()) return;
+    if (stopping || daily.running || !hasMarket()) return;
     const status = await loadStatus();
     const due = (status.lastSuccessAt ?? 0) < lastPublish();
     const waiting = status.lastResult && status.lastResult !== 'ok' && status.lastRunAt !== undefined && now() - status.lastRunAt < RETRY_MS * 1000;
