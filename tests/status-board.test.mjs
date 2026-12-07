@@ -173,6 +173,7 @@ test('CI 與 git hook 的守護：status-board、history、pnpm install 都在�
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
   assert.match(jobs.check, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
+  assert.match(jobs.check, /^ {6}- run: node tools\/feature-map-sync\.mjs$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm install --frozen-lockfile$/m);
   assert.match(jobs.check, /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m);
   assert.match(jobs.history, /^ {6}- run: node tools\/leak-scan\.mjs --history$/m);
