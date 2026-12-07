@@ -56,6 +56,14 @@ async function waitChart(panel: Locator, mode: string, instrument?: string): Pro
   return Number(/，(\d+) 根$/.exec(label)![1]);
 }
 
+/** 模擬分頁進背景、回前景（在背景時斷線不重連）。 */
+async function setHidden(hidden: boolean): Promise<void> {
+  await page.evaluate((h) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
 /** 記下送出去的 1 分 K 請求（分 K 都從 1 分 K 合）。 */
 function minuteRequests(): { list: URL[]; stop(): void } {
   const list: URL[] = [];
@@ -68,23 +76,26 @@ function minuteRequests(): { list: URL[]; stop(): void } {
 }
 
 /** 扣住某一檔的 1 分 K 回應：伺服器已經回了，放行之前頁面拿不到。 */
-async function holdMinute(instrument: string): Promise<{ held: () => number; release: () => Promise<void> }> {
+async function holdMinute(instrument: string): Promise<{ held: () => number; ready: () => number; release: () => Promise<void> }> {
   let held = 0;
+  let ready = 0;
   let open!: () => void;
   const gate = new Promise<void>((r) => { open = r; });
   const handler = async (route: Route) => {
     const u = new URL(route.request().url());
     if (u.searchParams.get('interval') === '1m' && u.searchParams.get('instrument') === instrument) {
       held++;
-      const response = await route.fetch();
+      // 伺服器那邊斷掉的（例如 sim.drop 時正在拿）就讓頁面也拿不到
+      const response = await route.fetch().catch(() => undefined);
+      if (response) ready++;
       await gate;
-      await route.fulfill({ response });
+      await (response ? route.fulfill({ response }) : route.abort()).catch(() => undefined);
       return;
     }
     await route.continue();
   };
   await page.route('**/api/bars*', handler);
-  return { held: () => held, release: async () => { open(); await page.waitForTimeout(500); await page.unroute('**/api/bars*', handler); } };
+  return { held: () => held, ready: () => ready, release: async () => { open(); await page.waitForTimeout(500); await page.unroute('**/api/bars*', handler); } };
 }
 
 test('B1-1-1、B1-1-2 週期選單有 1～60 分與自訂；自訂 0、241、2.5、空白不接受並寫出原因，7 合出 7 分 K', async () => {
@@ -147,6 +158,18 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   await waitChart(kline(), '2m', 'SIM:A001');
   await chooseMode(kline(), '10m');
   await waitChart(kline(), '10m', 'SIM:A001');
+  await page.keyboard.press('1');
+  await waitChart(kline(), '1m', 'SIM:A001');
+  // 「更多」裡點正在看的那個（不重建、選單收起來）、勾一下均線（焦點在勾選框）之後也一樣
+  await kline().locator('.kl-more-toggle').click();
+  await kline().locator('[data-more-mode="1m"]').click();
+  assert.ok(!(await kline().locator('.kl-more').isVisible()));
+  await page.keyboard.press('2');
+  await waitChart(kline(), '2m', 'SIM:A001');
+  await kline().locator('.kl-ma input[type=checkbox]').click();
+  await page.keyboard.press('3');
+  await waitChart(kline(), '3m', 'SIM:A001');
+  await kline().locator('.kl-ma input[type=checkbox]').click();
   await page.keyboard.press('1');
   await waitChart(kline(), '1m', 'SIM:A001');
 });
@@ -310,6 +333,54 @@ test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請�
   await waitChart(klines().nth(1), '2m');
   const pinned = await page.evaluate(() => (JSON.parse(localStorage.getItem('istock.kline') ?? '{}') as { pinned?: string[] }).pinned ?? []);
   assert.ok(pinned.includes('30m'), `另一個面板切週期之後釘選還在（${pinned.join('、')}）`);
+});
+
+test('兩個面板 1 分與 15 分疊著拿、拿到一半斷線又連上、行情往前走了：1 分 K 和重新整理後的一樣', async () => {
+  const [one, fifteen] = [klines().nth(1), klines().nth(0)];
+  await chooseMode(fifteen, '1d');
+  await waitChart(fifteen, '1d');
+  await chooseMode(one, '1d');
+  await waitChart(one, '1d');
+  await row('A005').click();
+  await waitChart(one, '1d', 'SIM:A005');
+  // A005 還沒拿過分 K：先切 1 分（整份 5 天的請求扣住），再切 15 分（要多的那幾天，等 1 分那一份）
+  const hold = await holdMinute('SIM:A005');
+  try {
+    await chooseMode(one, '1m');
+    await until(async () => hold.ready(), (n) => n === 1, 'A005 的 1 分 K 從伺服器拿到');
+    await chooseMode(fifteen, '15m');
+    await page.waitForTimeout(300);
+    assert.equal(hold.held(), 1, '15 分在等 1 分那一份，還沒發請求');
+    // 斷線（在背景不重連），斷線期間行情走了 20 分鐘。這條沒能重現「推來的中間有缺、疊上去蓋掉完整那份」：把修法改回去也會過（backlog 技術債）
+    await setHidden(true);
+    await server.admin('sim.drop');
+    await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
+    const now = await server.pause();
+    await server.admin('sim.clock', { action: 'jump', ts: now + 20 * 60_000_000 });
+    await server.resume();
+    await setHidden(false);
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+    // 等連上之後推來幾筆，再放行（在 5 秒內：連上之後要的那一次還在等扣住的這份）
+    await page.waitForTimeout(1500);
+  } finally {
+    await hold.release();
+  }
+  await waitChart(one, '1m', 'SIM:A005');
+  await waitChart(fifteen, '15m', 'SIM:A005');
+  await page.waitForTimeout(2000);
+  const read = () => one.locator('.kl-chart').evaluate((h: HTMLElement) => ({ bars: h.dataset.bars, first: h.dataset.firstStart, last: h.dataset.lastStart }));
+  await server.pause();
+  try {
+    await page.waitForTimeout(1500);
+    const open = await read();
+    await page.reload();
+    await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+    await waitChart(one, '1m', 'SIM:A005');
+    await page.waitForTimeout(1500);
+    assert.deepEqual(open, await read(), '開著的 1 分 K 和重新整理後的一樣（中間沒缺）');
+  } finally {
+    await server.resume();
+  }
 });
 
 test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設', async () => {

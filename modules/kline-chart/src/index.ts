@@ -130,14 +130,23 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     void load();
   };
 
+  /**
+   * 選了週期之後焦點要留在這個面板裡：點的是正在看的週期（不重建）、選單收起來藏住了按鈕、或瀏覽器點按鈕本來就不給焦點
+   * （Safari），焦點都會掉到 <body>，快捷鍵就收不到。這幾種情況把焦點放到圖上。
+   */
+  const keepFocus = () => {
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || !root.contains(a) || (more.hidden && more.contains(a))) holder.focus({ preventScroll: true });
+  };
+
   const modeButton = (m: ChartMode, attr: 'mode' | 'moreMode') => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = m.label;
     b.dataset[attr] = modeKey(m);
     b.setAttribute('aria-pressed', String(modeKey(m) === modeKey(chosen)));
-    b.addEventListener('pointerup', (e) => { if (e.button === 0) { closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); } });
-    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat }); } });
+    b.addEventListener('pointerup', (e) => { if (e.button === 0) { closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); keepFocus(); } });
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat }); keepFocus(); } });
     return b;
   };
 
@@ -182,12 +191,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     customInput.removeAttribute('aria-invalid');
     closeMore();
     choose(minuteMode(parsed.minutes), { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
+    keepFocus();
   });
   const closeMore = () => { more.hidden = true; moreButton.setAttribute('aria-expanded', 'false'); };
   moreButton.addEventListener('click', () => {
     more.hidden = !more.hidden;
     moreButton.setAttribute('aria-expanded', String(!more.hidden));
-    if (!more.hidden) { customError.textContent = ''; renderMore(); }
+    if (!more.hidden) { customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
   });
 
   const renderMore = () => {
@@ -253,7 +263,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
     const target = e.target as HTMLElement | null;
-    if (target && (target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+    // 打字用的才算輸入框：勾了「均線」之後焦點在勾選框上，快捷鍵照樣要有用
+    if (target && (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'))) return;
     const next = modeForKey(e.key, chosen);
     if (!next) return;
     e.preventDefault();
