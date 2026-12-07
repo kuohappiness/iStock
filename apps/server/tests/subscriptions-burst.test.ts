@@ -52,7 +52,7 @@ async function run(n: number, purpose: 'watchlist' | 'viewing', responseMs: numb
     },
     stream() { return () => {}; },
   };
-  const adapter = createSinopacAdapter({ client, expectSimulation: true, emit: () => {}, systemNow: () => nowMs * 1000, timers });
+  const adapter = createSinopacAdapter({ client: client as unknown as Parameters<typeof createSinopacAdapter>[0]["client"], expectSimulation: true, emit: () => {}, systemNow: () => nowMs * 1000, timers });
   const warns: Record<string, number> = {};
   const manager = createSubscriptionManager({
     adapter, limit: 200, systemNow: () => nowMs * 1000, timers,
