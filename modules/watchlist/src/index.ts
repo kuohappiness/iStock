@@ -1,9 +1,12 @@
 // 自選股面板（docs/tasks/skeleton.md 5a 第 3 點）：群組切換；每一列是代號、名稱、成交價、漲跌、漲跌幅、量；變動時輕微閃色；
 // 上下鍵或點一下，切換同一個連動群組的個股。滑鼠停在某一列、或用方向鍵移到某一列 💡 100 毫秒後預先載入（下一列）。
+// 多群組（第一批 3b）：「編輯」時可以新增、改名、排序、刪除群組（groups.ts），每一列多出拖曳的把手與移除鈕；滑鼠直接拖列也能排序（drag.ts）。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
 import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
+import { rowDrag } from './drag.ts';
+import { createGroupTools, reasonText } from './groups.ts';
 
 /** 💡 停住多久才預先載入。 */
 export const PRELOAD_DELAY_MS = 100;
@@ -31,9 +34,17 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   root.classList.add('wl');
   const head = document.createElement('div');
   head.className = 'wl-head';
+  const bar = document.createElement('div');
+  bar.className = 'wl-bar';
   const tabs = document.createElement('div');
   tabs.className = 'wl-tabs';
   tabs.setAttribute('role', 'tablist');
+  const editButton = document.createElement('button');
+  editButton.type = 'button';
+  editButton.className = 'wl-edit';
+  editButton.textContent = '編輯';
+  editButton.setAttribute('aria-pressed', 'false');
+  bar.append(tabs, editButton);
   const form = document.createElement('form');
   form.className = 'wl-add';
   const input = document.createElement('input');
@@ -47,7 +58,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   note.className = 'wl-note';
   note.setAttribute('role', 'status');
   form.append(input, addButton, note);
-  head.append(tabs, form);
+  const tools = createGroupTools(context, {
+    current: () => groupId,
+    show: (id) => { groupId = id; context.watchlist.setCurrent(id); renderTabs(); renderRows(); },
+    say: (text) => { note.textContent = text; },
+  });
+  head.append(bar, tools.manager, form, tools.banner);
   const scroller = document.createElement('div');
   scroller.className = 'wl-scroll';
   scroller.tabIndex = 0;
@@ -55,7 +71,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   scroller.setAttribute('aria-label', '自選股（上下鍵切換）');
   const table = document.createElement('table');
   table.className = 'wl-table';
-  table.innerHTML = '<thead><tr><th>代號</th><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th><th class="num">量</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>代號</th><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th><th class="num">量</th><th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th></tr></thead>';
   const body = document.createElement('tbody');
   table.append(body);
   const empty = document.createElement('p');
@@ -65,6 +81,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   root.append(head, scroller);
 
   let groupId: string | undefined;
+  /** 畫這些列的時候群組是哪一版（拖曳排序時帶回去）。 */
+  let groupRevision = 0;
+  let editing = false;
+  /** 正在拖的時候清單變了：放開之後再重畫。 */
+  let renderLater = false;
   let rows: Row[] = [];
   let selected: InstrumentId | undefined;
   let unwatch = () => {};
@@ -83,6 +104,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); renderTabs(); renderRows(); });
       return b;
     }));
+    tools.render();
   };
 
   const update = (row: Row, flash: boolean) => {
@@ -113,8 +135,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   };
 
   const renderRows = () => {
+    if (drag.active()) { renderLater = true; return; }
     unwatch();
     const group = context.watchlist.groups().find((g) => g.id === groupId);
+    groupRevision = group?.revision ?? 0;
     const ids = group ? [...group.items] : [];
     rows = ids.map((id) => {
       const tr = document.createElement('tr');
@@ -125,7 +149,24 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       const name = cell('wl-name');
       name.textContent = q?.name ?? '';
       const row: Row = { id, tr, name, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flip: false };
-      tr.addEventListener('pointerup', (e) => { if (e.button === 0) choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); });
+      const handle = cell('wl-edit-cell wl-handle');
+      handle.textContent = '≡';
+      handle.setAttribute('aria-label', `拖曳排序 ${id.split(':')[1] ?? id}`);
+      const removeCell = cell('wl-edit-cell');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'wl-remove';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `從這個群組移除 ${id.split(':')[1] ?? id}`);
+      remove.addEventListener('click', () => {
+        if (!groupId) return;
+        void context.watchlist.remove(groupId, id).then((r) => { note.textContent = r.ok ? '' : reasonText(r.reason); });
+      });
+      removeCell.append(remove);
+      tr.addEventListener('pointerup', (e) => {
+        if (e.button !== 0 || (e.target as Element).closest('.wl-edit-cell')) return;
+        choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
+      });
       tr.addEventListener('pointerenter', () => schedulePreload(id));
       tr.addEventListener('pointerleave', () => clearTimeout(preloadTimer));
       update(row, false);
@@ -201,6 +242,35 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     })();
   });
 
+  // 拖曳排序：把手（編輯時）馬上開始拖；滑鼠在列上移動超過門檻才開始（沒超過的是點一下切換個股）。
+  const drag = rowDrag({
+    body,
+    scroller,
+    mode: (e) => ((e.target as Element).closest('.wl-handle') ? (editing ? 'now' : false) : e.pointerType === 'mouse' ? 'threshold' : false),
+    onDrop: (order) => {
+      if (!groupId) return;
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
+      const target = groupId;
+      void context.watchlist.reorder(target, groupRevision, order).then((r) => {
+        note.textContent = r.ok ? '' : reasonText(r.reason);
+        if (!r.ok && groupId === target) renderRows(); // 被擋：照最新的清單畫回去
+      });
+      if (renderLater) { renderLater = false; renderRows(); }
+    },
+  });
+  // 放開了但順序沒變（或取消）：拖的時候錯過的重畫補上
+  body.addEventListener('pointerup', () => { queueMicrotask(() => { if (renderLater && !drag.active()) { renderLater = false; renderRows(); } }); });
+  body.addEventListener('pointercancel', () => { queueMicrotask(() => { if (renderLater && !drag.active()) { renderLater = false; renderRows(); } }); });
+
+  editButton.addEventListener('click', () => {
+    editing = !editing;
+    root.classList.toggle('editing', editing);
+    editButton.textContent = editing ? '完成' : '編輯';
+    editButton.setAttribute('aria-pressed', String(editing));
+    if (editing) tools.render();
+  });
+
   const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); });
   renderTabs();
   renderRows();
@@ -213,6 +283,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     dispose() {
       unwatch();
       offWatchlist();
+      drag.dispose();
+      tools.dispose();
       clearTimeout(preloadTimer);
       root.replaceChildren();
     },

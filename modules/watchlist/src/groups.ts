@@ -1,0 +1,218 @@
+// 自選股群組的管理（docs/tasks/first-release-batch1.md 3b）：「編輯」時出現的群組清單（改名、往前往後移、刪除、新增），
+// 與刪除的確認、10 秒復原的提示列。伺服器的指令在主程式（WatchlistAccess）；這裡只畫畫面、把使用者看到的那一版 revision 帶回去。
+// - 刪除要再確認一次，寫出群組名稱與裡面有幾檔；確認之後群組先藏起來，10 秒內可以復原（主程式等 10 秒才送）。
+// - 另一台裝置在這之間改過那個群組（加了一檔），伺服器擋下來：寫出現在有幾檔，請使用者再確認一次。
+// - 兩台同時改（改名、排序），後到的被擋：主程式已經拿了最新的清單，這裡寫「已被另一台裝置更新」。
+import type { GroupDeletion, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
+
+/** 被拒絕的原因，寫給人看的。 */
+export function reasonText(reason: string | undefined): string {
+  switch (reason) {
+    case 'staleRevision':
+    case 'notSameItems':
+    case 'unknownGroup': return '已被另一台裝置更新，畫面是最新的了，請再試一次';
+    case 'tooManyGroups': return '群組太多了（最多 50 個）';
+    case 'badName': return '名稱要 1～50 個字';
+    case 'groupExists': return '這個群組已經有了，請再試一次';
+    default: return reason ?? '沒有改成';
+  }
+}
+
+export interface GroupToolsHooks {
+  /** 這個面板現在看的群組。 */
+  current(): string | undefined;
+  /** 切到這個群組（新增之後、復原之後）。 */
+  show(groupId: string): void;
+  /** 在面板上方寫一句話（空字串是清掉）。 */
+  say(text: string): void;
+}
+
+export interface GroupTools {
+  /** 群組清單（只在編輯時看得到）。 */
+  readonly manager: HTMLElement;
+  /** 刪除的確認與復原的提示列。 */
+  readonly banner: HTMLElement;
+  /** 清單變了：重畫群組清單（正在打字的名稱不動）。 */
+  render(): void;
+  /** 問要不要刪除這個群組。 */
+  askDelete(group: WatchlistGroupView): void;
+  /** 面板關掉：等著的刪除現在送。 */
+  dispose(): void;
+}
+
+interface GroupRow { li: HTMLLIElement; name: HTMLInputElement; count: HTMLSpanElement; up: HTMLButtonElement; down: HTMLButtonElement }
+
+const button = (text: string, label?: string) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  if (label) b.setAttribute('aria-label', label);
+  return b;
+};
+
+export function createGroupTools(context: PanelContext<HTMLElement>, hooks: GroupToolsHooks): GroupTools {
+  const access = context.watchlist;
+  const manager = document.createElement('div');
+  manager.className = 'wl-groups';
+  const list = document.createElement('ul');
+  list.className = 'wl-group-list';
+  list.setAttribute('aria-label', '群組');
+  const createForm = document.createElement('form');
+  createForm.className = 'wl-new-group';
+  const createInput = document.createElement('input');
+  createInput.placeholder = '新群組的名稱';
+  createInput.setAttribute('aria-label', '新群組的名稱');
+  createInput.maxLength = 50;
+  createInput.autocomplete = 'off';
+  const createButton = document.createElement('button');
+  createButton.type = 'submit';
+  createButton.textContent = '新增群組';
+  createForm.append(createInput, createButton);
+  manager.append(list, createForm);
+
+  const banner = document.createElement('div');
+  banner.className = 'wl-banner';
+  banner.setAttribute('role', 'status');
+  banner.hidden = true;
+
+  const rows = new Map<string, GroupRow>();
+  let pending: { deletion: GroupDeletion; group: WatchlistGroupView } | undefined;
+
+  const run = async (work: Promise<WatchlistResult>) => {
+    const r = await work;
+    hooks.say(r.ok ? '' : reasonText(r.reason));
+    return r;
+  };
+
+  const move = (id: string, step: number) => {
+    const ids = access.groups().map((g) => g.id);
+    const i = ids.indexOf(id);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+    void run(access.reorderGroups(access.groupsRevision(), ids));
+  };
+
+  const rowFor = (g: WatchlistGroupView): GroupRow => {
+    let row = rows.get(g.id);
+    if (row) return row;
+    const li = document.createElement('li');
+    li.className = 'wl-group';
+    li.dataset.group = g.id;
+    const name = document.createElement('input');
+    name.className = 'wl-group-name';
+    name.maxLength = 50;
+    name.autocomplete = 'off';
+    name.setAttribute('aria-label', '群組名稱');
+    // 改名帶的是開始改的時候看到的那一版：改到一半另一台改了這個群組，送出去會被擋、不會蓋掉
+    name.addEventListener('focus', () => { name.dataset.revision = String(access.groups().find((x) => x.id === g.id)?.revision ?? ''); });
+    name.addEventListener('change', () => {
+      const now = access.groups().find((x) => x.id === g.id);
+      const value = name.value.trim();
+      if (!now || value === now.name) { name.value = now?.name ?? name.value; return; }
+      if (!value) { name.value = now.name; hooks.say('名稱不能是空的'); return; }
+      const revision = name.dataset.revision ? Number(name.dataset.revision) : now.revision;
+      void run(access.renameGroup(g.id, revision, value)).then((r) => { if (!r.ok) name.value = access.groups().find((x) => x.id === g.id)?.name ?? value; });
+    });
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); name.blur(); } });
+    const count = document.createElement('span');
+    count.className = 'wl-group-count';
+    const up = button('↑', '往前移');
+    up.addEventListener('click', () => move(g.id, -1));
+    const down = button('↓', '往後移');
+    down.addEventListener('click', () => move(g.id, 1));
+    const remove = button('刪除', `刪除群組`);
+    remove.className = 'wl-group-delete';
+    remove.addEventListener('click', () => { const now = access.groups().find((x) => x.id === g.id); if (now) askDelete(now); });
+    li.append(name, count, up, down, remove);
+    row = { li, name, count, up, down };
+    rows.set(g.id, row);
+    return row;
+  };
+
+  const render = () => {
+    const groups = access.groups();
+    const seen = new Set<string>();
+    const ordered = groups.map((g, i) => {
+      seen.add(g.id);
+      const row = rowFor(g);
+      if (document.activeElement !== row.name) row.name.value = g.name;
+      row.count.textContent = `${g.items.length} 檔`;
+      row.up.disabled = i === 0;
+      row.down.disabled = i === groups.length - 1;
+      return row.li;
+    });
+    for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
+    const same = list.children.length === ordered.length && ordered.every((li, i) => list.children[i] === li);
+    if (!same) list.replaceChildren(...ordered);
+  };
+
+  createForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const value = createInput.value.trim();
+    if (!value) { hooks.say('名稱不能是空的'); return; }
+    createButton.disabled = true;
+    void run(access.createGroup(value)).then((r) => {
+      createButton.disabled = false;
+      if (r.ok && 'groupId' in r && typeof r.groupId === 'string') { createInput.value = ''; hooks.show(r.groupId); }
+    });
+  });
+
+  // ---- 刪除：確認、10 秒復原 ----
+
+  const showBanner = (text: string, actions: HTMLButtonElement[], tone: 'ask' | 'undo' | 'warn') => {
+    const p = document.createElement('span');
+    p.className = 'wl-banner-text';
+    p.textContent = text;
+    banner.replaceChildren(p, ...actions);
+    banner.dataset.tone = tone;
+    banner.hidden = false;
+  };
+  const hideBanner = () => { banner.hidden = true; banner.replaceChildren(); };
+
+  function askDelete(group: WatchlistGroupView, again = false): void {
+    if (pending) { hooks.say('上一個群組還在等著刪除，等它好了再刪'); return; }
+    const count = group.items.length;
+    const what = count ? `裡面的 ${count} 檔會一起刪掉。` : '這個群組是空的。';
+    const text = again ? `「${group.name}」剛被另一台裝置改過，現在有 ${count} 檔。還要刪除嗎？` : `刪除群組「${group.name}」？${what}`;
+    const yes = button('刪除');
+    yes.className = 'wl-confirm-delete';
+    const no = button('取消');
+    yes.addEventListener('click', () => confirmDelete(group));
+    no.addEventListener('click', hideBanner);
+    showBanner(text, [yes, no], 'ask');
+    yes.focus({ preventScroll: true });
+  }
+
+  const confirmDelete = (group: WatchlistGroupView) => {
+    const deletion = access.deleteGroup(group.id, group.revision);
+    pending = { deletion, group };
+    const undo = button('復原');
+    undo.className = 'wl-undo';
+    undo.addEventListener('click', () => {
+      if (deletion.undo()) { hideBanner(); hooks.show(group.id); } else hooks.say('已經送出去了，復原不了');
+    });
+    showBanner(`已刪除「${group.name}」`, [undo], 'undo');
+    void deletion.outcome.then((outcome) => {
+      if (pending?.deletion === deletion) pending = undefined;
+      if (!outcome.sent) return; // 復原了
+      if (outcome.ok) { hideBanner(); return; }
+      if (outcome.reason === 'staleRevision') {
+        // 主程式已經拿了最新的清單：照現在的檔數再問一次
+        const now = access.groups().find((g) => g.id === group.id);
+        if (now) { askDelete(now, true); return; }
+      }
+      const ok = button('知道了');
+      ok.addEventListener('click', hideBanner);
+      showBanner(`沒有刪掉「${group.name}」：${reasonText(outcome.reason)}`, [ok], 'warn');
+    });
+  };
+
+  return {
+    manager,
+    banner,
+    render,
+    askDelete: (group) => askDelete(group),
+    dispose: () => { pending?.deletion.sendNow(); },
+  };
+}

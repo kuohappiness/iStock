@@ -25,3 +25,28 @@
 @keyframes wl-flash-down-0 { from { background: var(--flash-down); } to { background: transparent; } }
 @keyframes wl-flash-down-1 { from { background: var(--flash-down); } to { background: transparent; } }
 @media (prefers-reduced-motion: reduce) { .wl-table tr[class*='flash-'] { animation: none; } }
+/* 多群組（第一批 3b）：編輯時才出現群組清單、把手與移除鈕；編輯時藏起漲跌、幅度、量，手機也放得下把手。 */
+.wl-bar { display: flex; gap: var(--space-sm); align-items: flex-start; }
+.wl-bar .wl-tabs { flex: 1; min-width: 0; }
+.wl-edit[aria-pressed="true"] { border-color: var(--accent); }
+.wl-groups { display: none; flex-direction: column; gap: var(--space-sm); }
+.wl.editing .wl-groups { display: flex; }
+.wl-group-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xs); }
+.wl-group { display: flex; gap: var(--space-sm); align-items: center; }
+.wl-group-name { flex: 1; min-width: 0; }
+.wl-group-count { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+.wl-new-group { display: flex; gap: var(--space-sm); }
+.wl-new-group input { flex: 1; min-width: 0; }
+.wl-banner { display: flex; gap: var(--space-sm); align-items: center; flex-wrap: wrap; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--control-bg); }
+.wl-banner[hidden] { display: none; }
+.wl-banner[data-tone="ask"], .wl-banner[data-tone="warn"] { border-color: var(--warn); }
+.wl-banner-text { flex: 1; min-width: 0; }
+.wl-edit-cell { display: none; }
+.wl.editing .wl-edit-cell { display: table-cell; }
+.wl.editing .wl-table th:nth-child(n+4):nth-child(-n+6), .wl.editing .wl-table td:nth-child(n+4):nth-child(-n+6) { display: none; }
+.wl-handle { cursor: grab; touch-action: none; text-align: center; color: var(--muted); user-select: none; -webkit-user-select: none; }
+.wl-remove { padding: var(--space-3xs) var(--space-md); }
+.wl-table tbody { user-select: none; -webkit-user-select: none; }
+.wl-table tr.dragging { background: var(--selected-bg); opacity: 0.85; }
+.wl-dragging, .wl-dragging tr { cursor: grabbing; }
+.wl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
