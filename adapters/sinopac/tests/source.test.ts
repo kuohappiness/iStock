@@ -14,7 +14,7 @@ import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { SinopacPlatform } from '../src/platform/index.ts';
-import { createSinopacSource, SINOPAC_SECRETS } from '../src/source.ts';
+import { createSinopacSource, proxyWouldIntercept, SINOPAC_SECRETS } from '../src/source.ts';
 import type { SinopacSourceOptions } from '../src/source.ts';
 
 const TINY = fileURLToPath(new URL('./support/tiny-shioaji.ts', import.meta.url));
@@ -130,4 +130,26 @@ test('補審 N2：等金鑰時連按幾次 source-restart、或 stop 後馬上 s
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(spawned(), 2);
   assert.equal(alive.size, 1, '舊的結束了才開新的');
+});
+
+test('補審 N3：代理設定會把往 127.0.0.1 的請求送給代理時不啟動（不下載、不送金鑰）；NO_PROXY 有 127.0.0.1 或 * 就照常', async (t) => {
+  const env = (vars: Record<string, string>) => (name: string) => vars[name];
+  const proxy = { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://proxy.invalid:3128' };
+  assert.equal(proxyWouldIntercept(env(proxy)), true);
+  assert.equal(proxyWouldIntercept(env({ HTTP_PROXY: 'http://proxy.invalid:3128' }), ['--use-env-proxy']), true);
+  assert.equal(proxyWouldIntercept(env({ http_proxy: 'http://p.invalid', NODE_OPTIONS: '--max-old-space-size=512 --use-env-proxy' })), true);
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: 'localhost,example.com' })), true, 'localhost 不算涵蓋 127.0.0.1');
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: 'localhost, 127.0.0.1' })), false);
+  assert.equal(proxyWouldIntercept(env({ ...proxy, no_proxy: '*' })), false);
+  assert.equal(proxyWouldIntercept(env({ HTTP_PROXY: 'http://proxy.invalid' })), false, '沒開照環境變數走代理');
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NODE_USE_ENV_PROXY: '0' })), false);
+  assert.equal(proxyWouldIntercept(env({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.invalid' })), false, '只有 HTTPS 的代理管不到 http://127.0.0.1');
+
+  let downloads = 0;
+  const { source, emitted, spawned } = await setup(t, { readEnv: env(proxy), execArgv: [], download: async () => { downloads++; return new Uint8Array(); } });
+  source.start();
+  await until(() => source.state.kind === 'proxy');
+  assert.equal(spawned(), 0);
+  assert.equal(downloads, 0);
+  assert.ok(emitted.some((d) => d.type === 'sourceStatus' && d.state === 'down'));
 });

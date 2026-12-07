@@ -25,7 +25,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSinopacSource, diffOpenApi, otherPaths, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { createSinopacSource, diffOpenApi, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, MarketData } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
@@ -220,6 +220,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const s = need();
           const checks: { name: string; ok: boolean; detail: string }[] = [];
           checks.push({ name: 'shioaji 程式的雜湊和 repo 寫的一樣', ok: s.binaryOk(), detail: '' });
+          checks.push({ name: '伺服器的代理設定不會把往 127.0.0.1 的請求（帶金鑰）送給代理', ok: !proxyWouldIntercept((name) => process.env[name], process.execArgv), detail: '' });
           const running = s.state.kind === 'process' && s.state.process.kind === 'running' ? s.state.process.pid : undefined;
           checks.push({ name: 'shioaji 在跑', ok: running !== undefined, detail: running === undefined ? describeState(s) : '' });
           const list = await s.listeners();
@@ -405,6 +406,7 @@ function describeState(s: SinopacSource): string {
   const st = s.state;
   if (st.kind === 'process') return st.process.kind === 'failed' ? `停了：${st.process.reason}` : st.process.kind;
   if (st.kind === 'binary') return `程式：${st.reason}`;
+  if (st.kind === 'proxy') return '有代理設定會攔下 127.0.0.1（NO_PROXY 加 127.0.0.1，或拿掉 NODE_USE_ENV_PROXY）';
   return st.kind;
 }
 

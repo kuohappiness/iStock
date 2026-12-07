@@ -36,8 +36,26 @@ const KEY_RETRY_MS = 10_000;
 export type SourceState =
   | { kind: 'idle' }
   | { kind: 'noKey' }
+  /** 伺服器的環境有代理設定、會把往 127.0.0.1 的請求（帶著金鑰）送給代理：不啟動（補審 N3）。 */
+  | { kind: 'proxy' }
   | { kind: 'binary'; reason: Exclude<BinaryResult, { ok: true }>['reason'] }
   | { kind: 'process'; process: ShioajiState };
+
+/** 讀一個環境變數（只讀需要的那幾個，不把整個環境傳來傳去）。 */
+export type EnvReader = (name: string) => string | undefined;
+
+/**
+ * Node 開了「照環境變數走代理」（NODE_USE_ENV_PROXY 或 --use-env-proxy）、有 HTTP 的代理、NO_PROXY 又沒涵蓋 127.0.0.1 時，
+ * fetch 會把往 shioaji 的請求連同 Authorization（金鑰與密鑰）送給代理。只認寫明的 127.0.0.1 與 *（其他寫法當成沒涵蓋，往安全的方向錯）。
+ */
+export function proxyWouldIntercept(read: EnvReader, execArgv: readonly string[] = []): boolean {
+  const flag = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
+  const enabled = flag(read('NODE_USE_ENV_PROXY')) || execArgv.includes('--use-env-proxy') || /(^|\s)--use-env-proxy(\s|=|$)/.test(read('NODE_OPTIONS') ?? '');
+  const proxy = read('HTTP_PROXY') || read('http_proxy');
+  if (!enabled || !proxy) return false;
+  const noProxy = `${read('NO_PROXY') ?? ''},${read('no_proxy') ?? ''}`.split(/[\s,]+/).map((e) => e.trim().toLowerCase().replace(/:\d+$/, '')).filter(Boolean);
+  return !noProxy.some((e) => e === '*' || e === '127.0.0.1');
+}
 
 export type ListenerCheck =
   | { kind: 'waiting' }
@@ -71,6 +89,9 @@ export interface SinopacSourceOptions {
   spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   fetch?: typeof fetch;
   listenerPollMs?: number;
+  /** 測試換掉：讀伺服器的環境變數與啟動參數（看代理設定）。 */
+  readEnv?: EnvReader;
+  execArgv?: readonly string[];
 }
 
 export interface SinopacSource extends Adapter {
@@ -172,7 +193,13 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   /** 上一個程序管理還在結束：新的等它結束再開，不會同時有兩個 shioaji。 */
   let stopping: Promise<void> | undefined;
   const startOnce = (): Promise<void> => (starting ??= start().catch(failed).finally(() => { starting = undefined; }));
+  const proxied = () => proxyWouldIntercept(options.readEnv ?? ((name) => process.env[name]), options.execArgv ?? process.execArgv);
   const start = async (): Promise<void> => {
+    if (proxied()) {
+      if (state.kind !== 'proxy') { options.log?.warn('sinopac.proxy-configured'); down(); }
+      state = { kind: 'proxy' };
+      return;
+    }
     const apiKey = options.secret(SINOPAC_SECRETS.apiKey);
     const secretKey = options.secret(SINOPAC_SECRETS.secretKey);
     if (!apiKey || !secretKey) {
@@ -229,7 +256,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     restartProcess() {
       if (!running) return;
       if (proc) { proc.restart(); return; }
-      if (state.kind === 'noKey' || state.kind === 'binary') void startOnce();
+      if (state.kind === 'noKey' || state.kind === 'binary' || state.kind === 'proxy') void startOnce();
     },
     async close() {
       running = false;
