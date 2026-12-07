@@ -857,6 +857,9 @@ describe('骨架第 6 段 6c：「名稱 = 值」以外設金鑰的寫法（第 
     ['補審 N8：Set-Content Env:', j('Set-Content Env:SJ_SEC_KEY "', value, '"'), 'scripts/x.ps1'],
     ['補審 N8：Set-Item 值寫在前面', j('Set-Item -Value "', value, '" -Path Env:SJ_API_KEY'), 'scripts/x.ps1'],
     ['補審 N8：Authorization: Bearer', j('Authorization: Bearer ', value), 'docs/x.md'],
+    ['補審 N8 的再審：物件裡的 Authorization', j('const headers = { "Authorization": "Bearer ', value, '" };'), 'src/x.ts'],
+    ['補審 N8 的再審：單引號的值', j("fetch(url, { headers: { Authorization: 'Bearer ", value, "' } });"), 'src/x.ts'],
+    ['補審 N8 的再審：headers.set', j("headers.set('Authorization', 'Bearer ", value, "');"), 'src/x.ts'],
     ['Dockerfile 的 ENV 名稱 值（backlog 技術債）', j('ENV SJ_API_KEY ', value), 'Dockerfile'],
     ['補審 N8：curl -H 的 Bearer', j('curl -H "Authorization: Bearer ', value, '" http://127.0.0.1:8700/'), 'docs/x.md'],
   ];
@@ -874,6 +877,8 @@ describe('骨架第 6 段 6c：「名稱 = 值」以外設金鑰的寫法（第 
     ['Dockerfile 的 ENV 接代入', 'ENV SJ_API_KEY $' + '{SJ_API_KEY}', 'Dockerfile'],
     ['Dockerfile 的 ENV 不是金鑰的名稱', j('ENV BUILD_LABEL ', value), 'Dockerfile'],
     ['補審 N8：Bearer 接代入', 'Authorization: `Bearer ${options.auth()}`', 'src/x.ts'],
+    ['補審 N8 的再審：Bearer 後面接變數', "headers.set('Authorization', 'Bearer ' + accessToken);", 'src/x.ts'],
+    ['補審 N8 的再審：單層大括號的範本', 'Authorization: Bearer {personal_access_token}', 'docs/x.md'],
     ['補審 N8：Bearer 佔位符', 'Authorization: Bearer <金鑰>:<密鑰>', 'docs/x.md'],
     ['補審 N8：Set-Item 值寫在前面但不是金鑰的名稱', j('Set-Item -Value "', value, '" -Path Env:PATH_EXTRA'), 'scripts/x.ps1'],
     ['物件的箭頭函式', 'const keys: Record<string, string> = {};', 'src/x.ts'],
@@ -886,4 +891,18 @@ test('補審 129：帶型別標註的樣式遇到一行 30 萬字的英數字串
   const started = Date.now();
   rules(line, { path: 'src/x.ts' });
   assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+});
+
+test('補審 129 的再審：沒有引號的 30 萬字一行（英數、連字號、點夾在中間）也 1 秒內掃完（原本約 108 秒）', () => {
+  for (const line of ['ab1'.repeat(100_000), 'a-'.repeat(150_000), '1a.'.repeat(100_000)]) {
+    const started = Date.now();
+    rules(line, { path: 'src/x.ts' });
+    assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+  }
+});
+
+test('補審 129 的再審：名稱前面接數字或連字號的照樣擋（--api-key=、9abc 的 abc）', () => {
+  const value = ['Zq', '7Lm', 'P2x', 'Vb9', 'Rk4'].join('');
+  assert.notDeepEqual(rules(`run --api-key=${value}`, { path: 'src/x.sh' }), []);
+  assert.notDeepEqual(rules(`const x = 1; 9api_key = "${value}"`, { path: 'src/x.ts' }), []);
 });
