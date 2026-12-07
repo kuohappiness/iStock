@@ -223,8 +223,12 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     return file;
   };
 
-  /** 匯入一個完整檔或更新檔：日 K 與事件記成 kbars（和交易所一樣優先）。 */
-  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string }> => {
+  /**
+   * 匯入一個完整檔或更新檔：日 K 與事件記成 kbars（和交易所一樣優先，但只補洞：已經有的交易所或 kbars 不蓋）。
+   * 寫之前先看整個檔：日期的寫法、價格是整數、小數位數與市場和這邊的商品清單一樣；有一處不對整個檔不收。
+   * 這邊的清單沒有的商品略過，筆數回報出來。
+   */
+  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string; skippedInstruments: number; skippedBars: number }> => {
     if (expected && (await sha256File(path)) !== expected.toLowerCase()) throw new KbarsError('雜湊不對：檔案壞了或不是這個版本');
     const db = new DatabaseSync(path, { readOnly: true });
     try {
@@ -232,7 +236,20 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       if (meta.format !== KBARS_FORMAT) throw new KbarsError('不是 K 棒資料模組的檔');
       if (Number(meta.formatVersion) > KBARS_FORMAT_VERSION) throw new KbarsError('檔的格式比這版伺服器新：先更新伺服器');
       const known = new Map(host.core.instrumentList().map((i) => [i.instrument as string, i]));
-      const list = db.prepare('SELECT instrument, venue FROM instrument').all() as { instrument: string; venue: string }[];
+      const list = db.prepare('SELECT instrument, venue, price_decimals FROM instrument').all() as { instrument: string; venue: string; price_decimals: number }[];
+      const day = "GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'";
+      const badRows = (db.prepare(`SELECT
+        (SELECT count(*) FROM bar_1d WHERE NOT (trading_day ${day}) OR typeof(open) <> 'integer' OR typeof(high) <> 'integer' OR typeof(low) <> 'integer'
+          OR typeof(close) <> 'integer' OR typeof(volume) <> 'integer' OR NOT (turnover IS NULL OR typeof(turnover) = 'integer')) +
+        (SELECT count(*) FROM corporate_action WHERE NOT (trading_day ${day}) OR typeof(prev_close) <> 'integer' OR typeof(reference_price) <> 'integer') +
+        (SELECT count(*) FROM bar_1d WHERE instrument NOT IN (SELECT instrument FROM instrument)) +
+        (SELECT count(*) FROM corporate_action WHERE instrument NOT IN (SELECT instrument FROM instrument)) AS n`).get() as { n: number }).n;
+      if (badRows) throw new KbarsError(`檔裡有 ${badRows} 筆格式不對（日期、價格或商品）：整個檔不收`);
+      const mismatched = list.filter((r) => { const i = known.get(r.instrument); return i && (i.venue !== r.venue || i.priceDecimals !== Number(r.price_decimals)); }).length;
+      if (mismatched) throw new KbarsError(`檔裡有 ${mismatched} 檔的市場或小數位數和這邊的商品清單不一樣：整個檔不收`);
+      let skippedInstruments = 0;
+      let skippedBars = 0;
+      const countBars = db.prepare('SELECT count(*) AS n FROM bar_1d WHERE instrument = ?');
       const barsOf = db.prepare('SELECT trading_day, open, high, low, close, volume, turnover FROM bar_1d WHERE instrument = ? ORDER BY trading_day');
       const actionsOf = db.prepare('SELECT trading_day, prev_close, reference_price, kind FROM corporate_action WHERE instrument = ?');
       let bars = 0;
@@ -242,7 +259,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
         if (stopping) throw new KbarsError('伺服器要關了');
         job!.done = n;
         const inst = known.get(row.instrument);
-        if (!inst) continue;
+        if (!inst) { skippedInstruments++; skippedBars += (countBars.get(row.instrument) as { n: number }).n; continue; }
         const outBars = (barsOf.all(row.instrument) as Record<string, number | string | null>[]).map((r): Bar => ({
           type: 'bar', v: 0, instrument: inst.instrument, source: KBARS_SOURCE, interval: '1d', tradingDay: String(r.trading_day),
           ts: localToMicros(inst.venue, String(r.trading_day), 13, 30), start: localToMicros(inst.venue, String(r.trading_day)),
@@ -257,8 +274,8 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
         if (outActions.length) actions += (await host.storage.importCorporateActions(outActions)).saved;
         await yieldNow();
       }
-      host.log.info('kbars.imported', { bars, actions });
-      return { bars, actions, through: meta.through ?? '' };
+      host.log.info('kbars.imported', { bars, actions, skippedInstruments, skippedBars });
+      return { bars, actions, through: meta.through ?? '', skippedInstruments, skippedBars };
     } finally {
       db.close();
     }
