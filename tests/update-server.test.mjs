@@ -1,0 +1,187 @@
+// tools/update-server.mjs：伺服器那台的一鍵更新（D-008 第 6 點）。
+// git 照真的跑（暫存資料夾裡一個當 origin 的 repo 和一份 clone）；pnpm 與重開服務換成記下指令的假的。
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { inTradingHours, plan, update } from '../tools/update-server.mjs';
+
+const temps = [];
+after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' }).trim();
+
+/** origin（一般的 repo，在 main 上提交）與一份 clone（伺服器那台）。 */
+function repos() {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-update-'));
+  temps.push(dir);
+  const origin = join(dir, 'origin');
+  mkdirSync(origin);
+  git(origin, 'init', '-q', '-b', 'main');
+  write(origin, 'README.md', 'v1\n');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-q', '-m', 'v1');
+  const clone = join(dir, 'clone');
+  git(dir, 'clone', '-q', origin, clone);
+  return { origin, clone };
+}
+
+function write(repo, file, text) {
+  mkdirSync(dirname(join(repo, file)), { recursive: true });
+  writeFileSync(join(repo, file), text);
+}
+
+function release(origin, files) {
+  for (const [file, text] of Object.entries(files)) write(origin, file, text);
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-q', '-m', 'release');
+  return git(origin, 'rev-parse', 'HEAD');
+}
+
+/** 假的 run：記下每個指令，回傳 code。 */
+function recorder(code = 0) {
+  const calls = [];
+  return { calls, run: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return code; } };
+}
+
+const AFTER_CLOSE = new Date('2026-12-08T10:00:00Z'); // 台北 18:00，週二
+const MIDDAY = new Date('2026-12-08T02:00:00Z'); // 台北 10:00，週二
+const quiet = () => {};
+
+test('plan：照改到的檔決定步驟', () => {
+  assert.deepEqual(plan(['docs/roadmap.md', 'tools/leak-scan.mjs']), { install: false, buildWeb: false, restart: false });
+  assert.deepEqual(plan(['apps/web/src/app.ts']), { install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['modules/kline-chart/src/index.ts']), { install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['assets/icons/icon-192.png']), { install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['apps/server/src/main.ts']), { install: false, buildWeb: false, restart: true });
+  assert.deepEqual(plan(['adapters/sinopac/src/index.ts']), { install: false, buildWeb: false, restart: true });
+  assert.deepEqual(plan(['packages/model/src/index.ts']), { install: false, buildWeb: true, restart: true });
+  assert.deepEqual(plan(['pnpm-lock.yaml']), { install: true, buildWeb: true, restart: true });
+  assert.deepEqual(plan(['apps/web/package.json']), { install: true, buildWeb: true, restart: true });
+  assert.deepEqual(plan([]), { install: false, buildWeb: false, restart: false });
+});
+
+test('inTradingHours：台北時間週一到週五 08:30～13:45', () => {
+  assert.equal(inTradingHours(new Date('2026-12-08T00:29:00Z')), false); // 週二 08:29
+  assert.equal(inTradingHours(new Date('2026-12-08T00:30:00Z')), true); // 週二 08:30
+  assert.equal(inTradingHours(MIDDAY), true);
+  assert.equal(inTradingHours(new Date('2026-12-08T05:44:00Z')), true); // 週二 13:44
+  assert.equal(inTradingHours(new Date('2026-12-08T05:45:00Z')), false); // 週二 13:45
+  assert.equal(inTradingHours(AFTER_CLOSE), false);
+  assert.equal(inTradingHours(new Date('2026-12-06T02:00:00Z')), false); // 週日 10:00
+  assert.equal(inTradingHours(new Date('2026-12-07T16:30:00Z')), false); // 週二 00:30（UTC 還是週一）
+});
+
+test('已經是最新：什麼都不跑', async () => {
+  const { clone } = repos();
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, run: fake.run, log: quiet });
+  assert.equal(result.status, 'latest');
+  assert.deepEqual(fake.calls, []);
+});
+
+test('收盤後：拉新版、裝套件、打包、在 Windows 上重開服務', async () => {
+  const { origin, clone } = repos();
+  const head = release(origin, { 'pnpm-lock.yaml': 'lock\n', 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, ask: () => assert.fail('收盤後不用問'), log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), head);
+  assert.equal(fake.calls.length, 3);
+  assert.equal(fake.calls[0], 'pnpm install --frozen-lockfile');
+  assert.equal(fake.calls[1], 'pnpm build:web');
+  assert.match(fake.calls[2], /^powershell\.exe .*-Verb RunAs .*Restart-Service -Name istock/);
+});
+
+test('只改網頁 App：打包，不重開服務', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/web/src/app.ts': 'x\n' });
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: MIDDAY, platform: 'win32', run: fake.run, ask: () => assert.fail('不重開就不用問'), log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.deepEqual(fake.calls, ['pnpm build:web']);
+});
+
+test('盤中要重開、使用者說不要：整個不更新（不拉、不跑）', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const before = git(clone, 'rev-parse', 'HEAD');
+  const fake = recorder();
+  const asked = [];
+  const result = await update({ cwd: clone, now: MIDDAY, platform: 'win32', run: fake.run, ask: async (q) => { asked.push(q); return false; }, log: quiet });
+  assert.equal(result.status, 'postponed');
+  assert.equal(asked.length, 1);
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+  assert.deepEqual(fake.calls, []);
+});
+
+test('盤中加 --yes：不問，照樣重開', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: MIDDAY, platform: 'win32', yes: true, run: fake.run, ask: () => assert.fail('--yes 不問'), log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.equal(fake.calls.length, 1);
+});
+
+test('重開失敗（確認視窗按否、服務起不來）：回報失敗', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'adapters/sim/src/index.ts': 'x\n' });
+  const fake = recorder(1);
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet });
+  assert.equal(result.status, 'failed');
+});
+
+test('不是 Windows：不重開，請使用者自己重開', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const lines = [];
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'linux', run: fake.run, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'updated');
+  assert.deepEqual(fake.calls, []);
+  assert.ok(lines.some((l) => l.includes('Restart-Service istock')));
+});
+
+test('有沒提交的修改、不在 main、本機多了 commit、服務名稱不對：拒絕，什麼都不動', async () => {
+  const cases = [
+    (clone) => write(clone, 'README.md', 'local edit\n'),
+    (clone) => git(clone, 'switch', '-q', '-c', 'other'),
+    (clone) => { write(clone, 'local.txt', 'x\n'); git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'local'); },
+  ];
+  for (const prepare of cases) {
+    const { origin, clone } = repos();
+    release(origin, { 'apps/server/src/main.ts': 'x\n' });
+    prepare(clone);
+    const before = git(clone, 'rev-parse', 'HEAD');
+    const fake = recorder();
+    const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet });
+    assert.equal(result.status, 'refused');
+    assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+    assert.deepEqual(fake.calls, []);
+  }
+  const { clone } = repos();
+  assert.equal((await update({ cwd: clone, service: 'istock; Stop-Computer', log: quiet })).status, 'refused');
+});
+
+test('沒追蹤的檔不算改動（例如錄行情的資料夾）', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'docs/a.md': 'x\n' });
+  write(clone, '.local/recordings/a.bin', 'x');
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, run: recorder().run, log: quiet });
+  assert.equal(result.status, 'updated');
+});
+
+test('--dry-run：只印步驟，不拉', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/web/src/app.ts': 'x\n' });
+  const before = git(clone, 'rev-parse', 'HEAD');
+  const fake = recorder();
+  const result = await update({ cwd: clone, dryRun: true, run: fake.run, log: quiet });
+  assert.equal(result.status, 'dry-run');
+  assert.deepEqual(result.steps, { install: false, buildWeb: true, restart: false });
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+  assert.deepEqual(fake.calls, []);
+});
