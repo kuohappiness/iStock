@@ -26,6 +26,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
     if (link) element.dataset.link = link;
     loadPanel(type).then((factory) => {
       if (disposed) return;
+      let panel: ReturnType<typeof factory> | undefined;
       try {
         const context: PanelContext<HTMLElement> = {
           element,
@@ -45,18 +46,22 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           select: (instrument, input) => { if (link) deps.links.select(link, instrument, input); },
           preload: (instrument) => deps.center.preload(instrument),
         };
-        const panel = factory(context);
+        panel = factory(context);
         const detach = link ? deps.links.attach(link, panel) : () => {};
-        cleanup = () => { detach(); panel.dispose(); };
+        const built = panel;
+        cleanup = () => { detach(); built.dispose(); };
       } catch (error) {
-        // 面板建立時丟錯：建到一半的東西模組沒機會收，只能寫出來請使用者重新載入。
+        // 面板建立時丟錯：建好了才出錯的（換成群組選的那一檔時丟錯）收掉，不留在連動群組裡；
+        // 建到一半的東西模組沒機會收，只能寫出來請使用者重新載入。
         console.error('面板建立失敗', type, error);
+        try { panel?.dispose(); } catch (e) { console.error('面板收不掉', type, e); }
         if (!disposed) showLoadError(element, 'start', '這個面板');
       }
     }, (error: unknown) => {
-      // 白畫面保護（第一批第 2 段）：模組的檔下載失敗，寫自己的說法與重新載入的按鈕；瀏覽器的錯誤訊息帶完整的網址，不顯示。
+      // 白畫面保護（第一批第 2 段）：模組的檔下載失敗、載入時就丟錯、或沒有這種面板，寫自己的說法與重新載入的按鈕；
+      // 瀏覽器的錯誤訊息帶完整的網址，不顯示。
       console.error('面板載入失敗', type, error);
-      if (!disposed) showLoadError(element, 'download', '這個面板');
+      if (!disposed) showLoadError(element, 'load', '這個面板');
     });
     return () => { disposed = true; cleanup(); };
   };

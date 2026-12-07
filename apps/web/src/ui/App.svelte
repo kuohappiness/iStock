@@ -38,7 +38,7 @@
       if (!closed) showLoadError(board, kind, '看盤的版面');
     };
     const start = <T,>(load: Promise<T>, build: (m: T) => void) => {
-      load.then((m) => { if (closed) return; try { build(m); } catch (error) { failed('start')(error); } }, failed('download'));
+      load.then((m) => { if (closed) return; try { build(m); } catch (error) { failed('start')(error); } }, failed('load'));
     };
     if (phone) {
       start(import('../layout/phone.ts'), (m) => { const layout = m.createPhone(board, deps); dispose = layout.dispose; });

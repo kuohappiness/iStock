@@ -151,6 +151,7 @@ test('B1-2-4 開機卡住（IndexedDB 一直不回應）：畫面掛不上去，
     await page.goto('/');
     await page.locator('#boot-error').waitFor({ state: 'visible', timeout: 15_000 });
     assert.equal(await page.locator('#app').evaluate((el) => el.childElementCount), 0);
+    assert.match(await page.locator('#boot-error').innerText(), /程式沒有載入完成/, '是 8 秒後出現的那一種，不是出錯時馬上出現的');
     assertNoSecrets(await visibleText(page));
   } finally {
     await context.close();
@@ -165,8 +166,16 @@ test('B1-2-4 畫面掛上去之前有一個無關的錯誤、之後照樣開機�
       const response = await route.fetch();
       await route.fulfill({ response, body: `${await response.text()}\nPromise.reject(new Error('無關的錯誤'));\n` });
     });
+    // 記下錯誤畫面有沒有出現過：確定走的是「先出現、畫面掛上去才收回去」這條路。
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        const box = document.getElementById('boot-error');
+        if (box && box.classList.contains('boot-error-now') && !box.hidden) (window as unknown as { shown: boolean }).shown = true;
+      }).observe(document, { subtree: true, attributes: true, childList: true });
+    });
     await page.goto('/');
     await page.locator('#pair-code').waitFor();
+    assert.equal(await page.evaluate(() => (window as unknown as { shown?: boolean }).shown), true, '錯誤畫面先出現過');
     await page.waitForTimeout(300);
     assert.equal(await page.locator('#boot-error').isVisible(), false);
     assert.ok(await page.locator('#pair-code').isVisible());
@@ -182,7 +191,7 @@ test('B1-2-4 看盤的版面的檔下載失敗：看盤區寫出錯誤與重新�
     await page.reload();
     const failed = page.locator('.board .panel-error');
     await failed.waitFor({ timeout: 15_000 });
-    assert.match(await failed.innerText(), /看盤的版面的程式下載失敗/);
+    assert.match(await failed.innerText(), /看盤的版面的程式載入失敗/);
     assert.ok(await failed.getByRole('button', { name: '重新載入' }).isVisible());
     assert.ok(await page.locator('.topbar').isVisible());
     assertNoSecrets(await visibleText(page), (await context.cookies()).map((c) => c.value).filter((v) => v.length >= 8));
@@ -201,7 +210,8 @@ test('B1-2-4 一個模組的檔下載失敗：那個面板寫出錯誤與重新�
     const failed = page.locator('[data-panel="quote"] .panel-error');
     await failed.first().waitFor({ timeout: 15_000 });
     assert.equal(await failed.count(), await page.locator('[data-panel="quote"]').count(), '每個報價面板都寫出來');
-    assert.match(await failed.first().innerText(), /這個面板的程式下載失敗/);
+    assert.match(await failed.first().innerText(), /這個面板的程式載入失敗/);
+    assert.equal(await failed.first().getAttribute('data-failure'), 'load');
     assert.ok(await failed.first().getByRole('button', { name: '重新載入' }).isVisible());
     await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor();
     assert.equal(await page.locator('#boot-error').isVisible(), false, '畫面已經掛上去，不蓋掉整個畫面');
@@ -211,6 +221,34 @@ test('B1-2-4 一個模組的檔下載失敗：那個面板寫出錯誤與重新�
     await page.locator('[data-panel="quote"].qt').first().waitFor({ timeout: 15_000 });
     assert.equal(await page.locator('.panel-error').count(), 0);
     assert.deepEqual(errors.filter((e) => !/mod-quote|dynamically imported module|Failed to fetch/i.test(e)), []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('B1-2-4 模組的檔下載到了、建立面板時丟錯：那個面板寫「出了錯」，不是下載失敗；其他面板照常', async () => {
+  const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block' });
+  try {
+    let replaced = 0;
+    // 報價面板建立到一半丟錯（模組的檔照常載入，工廠函式跑到一半）。
+    await page.route('**/assets/mod-quote-*.js', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/(["'`])qt-title\1/, () => {
+        replaced++;
+        return '(()=>{throw new Error("建立到一半")})()';
+      });
+      await route.fulfill({ response, body });
+    });
+    await page.reload();
+    const failed = page.locator('[data-panel="quote"] .panel-error');
+    await failed.first().waitFor({ timeout: 15_000 });
+    assert.equal(replaced, 1, '換到了建立面板時用的那一行');
+    assert.equal(await failed.first().getAttribute('data-failure'), 'start');
+    assert.match(await failed.first().innerText(), /這個面板出了錯/);
+    assert.doesNotMatch(await failed.first().innerText(), /建立到一半/, '不顯示程式的錯誤訊息');
+    assert.equal(await page.locator('[data-panel="quote"] .qt-name').count(), 0, '建到一半的東西清掉');
+    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor();
+    assert.equal(await page.locator('#boot-error').isVisible(), false);
   } finally {
     await context.close();
   }
