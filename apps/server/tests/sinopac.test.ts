@@ -13,12 +13,12 @@ import { at, DAY, manualTimers } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 import type { FakeShioaji } from './support/fake-shioaji.ts';
 
-async function setup(t: { after(fn: () => Promise<void> | void): void }, options: { simulation?: boolean; expectSimulation?: boolean; start?: string; silenceMs?: number; subscribeLimit?: { perWindow: number; windowMs: number } } = {}) {
+async function setup(t: { after(fn: () => Promise<void> | void): void }, options: { simulation?: boolean; expectSimulation?: boolean; start?: string; silenceMs?: number; healthMs?: number; subscribeLimit?: { perWindow: number; windowMs: number } } = {}) {
   const fake = await startFakeShioaji({ start: at(options.start ?? '10:00:00'), day: DAY, instruments: 12, simulation: options.simulation ?? true });
   const received: MarketData[] = [];
   const client = createShioajiClient({ port: fake.port, auth: () => fake.auth, timeoutMs: 5_000 });
   const adapter = createSinopacAdapter({ client, expectSimulation: options.expectSimulation ?? true, emit: (d) => received.push(d), systemNow: () => fake.clock.now(),
-    ...(options.silenceMs ? { silenceMs: options.silenceMs } : {}), ...(options.subscribeLimit ? { subscribeLimit: options.subscribeLimit } : {}) });
+    ...(options.silenceMs ? { silenceMs: options.silenceMs } : {}), ...(options.healthMs ? { healthMs: options.healthMs } : {}), ...(options.subscribeLimit ? { subscribeLimit: options.subscribeLimit } : {}) });
   t.after(async () => { adapter.stop(); await fake.close(); assert.deepEqual(fake.violations, [], '6-2 沒有清單外的請求'); });
   return { fake, adapter, received };
 }
@@ -304,6 +304,25 @@ test('握手前的缺口①：看過心跳之後，串流沉默太久就自己�
   const before = streams();
   for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 100)); fake.heartbeat(); }
   assert.equal(streams(), before, '心跳一直來：不重連');
+});
+
+test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時告訴核心重連中，恢復後重開串流、重送訂閱再說連上', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', healthMs: 100 });
+  const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
+  const last = () => received.filter((d) => d.type === 'sourceStatus').at(-1) as { state: string } | undefined;
+  adapter.start();
+  await until(() => last()?.state === 'connected');
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  fake.recovering = true;
+  await until(() => last()?.state === 'reconnecting');
+  assert.equal(adapter.warnings.get('upstream.recovering'), 1);
+  const before = streams();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(last()?.state, 'reconnecting', '恢復之前一直是重連中');
+  fake.recovering = false;
+  await until(() => streams() > before && last()?.state === 'connected');
+  assert.ok(fake.subscribed.size > 0, '重開串流後重送了訂閱');
 });
 
 test('握手前的缺口②：訂閱與重送訂閱照限速送（每個時間窗最多幾個），全部送完才說連上了', async (t) => {
