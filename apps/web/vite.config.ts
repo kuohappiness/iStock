@@ -17,6 +17,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '../..');
 const ICONS = join(REPO, 'assets/icons');
 
+/** 安裝到主畫面時的底色：讀樣式變數的 --bg（顏色只定在 src/styles/tokens.css，第一批第 2 段）。 */
+function tokenColor(name: string): string {
+  const match = new RegExp(`${name}:\\s*([^;]+);`).exec(readFileSync(join(HERE, 'src/styles/tokens.css'), 'utf8'));
+  if (!match) throw new Error(`tokens.css 沒有 ${name}`);
+  return match[1]!.trim();
+}
+
 /** 模組的檔名：modules/<資料夾>/… → mod-<資料夾>。 */
 function moduleName(id: string | null | undefined): string | undefined {
   if (!id) return undefined;
@@ -57,7 +64,7 @@ function shellPlugin(): Plugin {
         type: 'asset', fileName: 'manifest.webmanifest',
         source: JSON.stringify({
           name: 'iStock', short_name: 'iStock', start_url: '/', scope: '/', display: 'standalone',
-          background_color: '#0f1115', theme_color: '#0f1115',
+          background_color: tokenColor('--bg'), theme_color: tokenColor('--bg'),
           icons: [
             { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
             { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
