@@ -146,7 +146,7 @@ async function serve(): Promise<number> {
     // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
     source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
       const finlab = finlabCommands(host);
-      const exchange = exchangeCommands(host, finlab.history);
+      const exchange = exchangeCommands(host);
       const exchangeBusy = async () => ((await exchange['exchange-status']!({})) as { running: boolean }).running;
       return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbarsCommands(host, { exchangeBusy }) };
     }, venue: 'TWSE' };

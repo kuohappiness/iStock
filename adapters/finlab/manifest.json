@@ -3,7 +3,7 @@
   "id": "istock.adapter-finlab",
   "name": "FinLab 歷史行情",
   "version": "0.1.0",
-  "description": "多年的日 K 與除權息、減資（docs/tasks/finlab-adapter.md）。每個人用自己的 FinLab 帳號，資料只給這一份伺服器用。",
+  "description": "FinLab 的登入與 Python 執行環境（docs/tasks/finlab-adapter.md）。2026-12-07 起不再補日 K 與除權息（改由交易所的資料與 K 棒資料模組提供），之後的 FinLab 模組群接在這裡。每個人用自己的 FinLab 帳號。",
   "core": ">=0 <1",
   "runsOn": ["server"],
   "process": "separate",

@@ -30,7 +30,7 @@ async function setup(t: TestContext, clock: { now: number }) {
     },
   };
   let tick: (() => void) | undefined;
-  const commands = exchangeCommands(host, undefined, { client, systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
+  const commands = exchangeCommands(host, { client, systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
   const settle = async () => { for (let i = 0; i < 200; i++) { if (!((await commands['exchange-status']!({})) as { running: boolean }).running) return; await new Promise((r) => setTimeout(r, 5)); } };
   return { storage, commands, urls, settle, tick: () => tick?.(), stop: async () => { for (const h of stopHooks) await h(); } };
 }

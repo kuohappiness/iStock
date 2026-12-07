@@ -29,7 +29,6 @@ export type WriterRequest = { id: number } & (
   | { type: 'daily.last-closes'; before: TradingDay }
   | { type: 'history.bars'; bars: Bar[] }
   | { type: 'history.actions'; actions: CorporateAction[] }
-  | { type: 'history.actions.clear-derived'; source: string }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }
   | { type: 'journal-mode'; which: Which }
   | { type: 'watchlist.get' }

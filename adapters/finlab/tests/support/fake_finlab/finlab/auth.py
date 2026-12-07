@@ -2,7 +2,7 @@ import json
 import os
 import webbrowser
 
-from finlab import record, spec
+from finlab import misbehave, record, spec
 
 CREDENTIALS_DIR = os.path.expanduser("~/.finlab")
 
@@ -11,6 +11,7 @@ def browser_login():
     s = spec().get("login", {})
     webbrowser.open("https://login.example.invalid/cli?s=fake")
     record(home=os.path.expanduser("~"))
+    misbehave()
     if not s.get("ok", True):
         return False
     os.makedirs(CREDENTIALS_DIR, exist_ok=True)
