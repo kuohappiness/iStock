@@ -5,6 +5,9 @@
 // - 兩台同時改（改名、排序），後到的被擋：主程式已經拿了最新的清單，這裡寫「已被另一台裝置更新」。
 import type { GroupDeletion, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
 
+/** 主程式回的「送出去了、沒等到回應」。 */
+const NO_REPLY = '伺服器沒有回應';
+
 /** 被拒絕的原因，寫給人看的。 */
 export function reasonText(reason: string | undefined): string {
   switch (reason) {
@@ -190,23 +193,22 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
   const hideBanner = () => { banner.hidden = true; banner.replaceChildren(); bannerFor = undefined; };
 
   function askDelete(group: WatchlistGroupView, again = false): void {
-    // 上一個還在等 10 秒：現在就送出去，不用等它（一次清好幾個群組時不必每個等 10 秒；審查 m8）
-    if (pending) { pending.deletion.sendNow(); pending = undefined; }
     const count = group.items.length;
     const what = count ? `裡面的 ${count} 檔會一起刪掉。` : '這個群組是空的。';
-    const text = again ? `「${group.name}」剛被另一台裝置改過，現在有 ${count} 檔。還要刪除嗎？` : `刪除群組「${group.name}」？${what}`;
+    let text = again ? `「${group.name}」剛被另一台裝置改過，現在有 ${count} 檔。還要刪除嗎？` : `刪除群組「${group.name}」？${what}`;
+    // 上一個還在等 10 秒：按下這一次的「刪除」時才送出去（一次清好幾個群組時不必每個等 10 秒；審查 m8）。按取消的話上一個照樣可以復原（再審）。
+    const before = pending && pending.group.id !== group.id ? pending : undefined;
+    if (before) text += `（「${before.group.name}」就不能復原了）`;
     const yes = button('刪除');
     yes.className = 'wl-confirm-delete';
     const no = button('取消');
-    yes.addEventListener('click', () => confirmDelete(group));
-    no.addEventListener('click', hideBanner);
+    yes.addEventListener('click', () => { if (before && pending === before) before.deletion.sendNow(); confirmDelete(group); });
+    no.addEventListener('click', () => { if (pending) showUndo(pending.deletion, pending.group); else hideBanner(); });
     showBanner(text, [yes, no], 'ask');
     yes.focus({ preventScroll: true });
   }
 
-  const confirmDelete = (group: WatchlistGroupView) => {
-    const deletion = access.deleteGroup(group.id, group.revision);
-    pending = { deletion, group };
+  const showUndo = (deletion: GroupDeletion, group: WatchlistGroupView) => {
     const undo = button('復原');
     undo.className = 'wl-undo';
     undo.addEventListener('click', () => {
@@ -214,12 +216,29 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     });
     showBanner(`已刪除「${group.name}」`, [undo], 'undo');
     bannerFor = deletion;
+  };
+
+  const confirmDelete = (group: WatchlistGroupView) => {
+    const deletion = access.deleteGroup(group.id, group.revision);
+    pending = { deletion, group };
+    showUndo(deletion, group);
     void deletion.outcome.then((outcome) => {
       if (pending?.deletion === deletion) pending = undefined;
       if (!outcome.sent) return; // 復原了
       const mine = bannerFor === deletion;
       if (outcome.ok) { if (mine) hideBanner(); return; }
-      if (!mine) { hooks.say(`沒有刪掉「${group.name}」：${reasonText(outcome.reason)}`); return; }
+      // 送出去了、沒等到回應，重拿清單也拿不到：不知道刪了沒（再審）
+      const unsure = outcome.reason === NO_REPLY;
+      const message = unsure
+        ? `不確定有沒有刪掉「${group.name}」：伺服器沒有回應。連上之後以清單為準`
+        : outcome.reason === 'staleRevision'
+          ? `「${group.name}」剛被另一台裝置改過，沒有刪掉；要刪的話請再按一次刪除`
+          : `沒有刪掉「${group.name}」：${reasonText(outcome.reason)}`;
+      if (!mine) {
+        // 提示列在問別的群組：這一次的結果寫在面板上方。被擋的群組照樣回到清單上，看得到現在的檔數
+        hooks.say(message);
+        return;
+      }
       if (outcome.reason === 'staleRevision') {
         // 主程式已經拿了最新的清單：照現在的檔數再問一次
         const now = access.groups().find((g) => g.id === group.id);
@@ -227,7 +246,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       }
       const ok = button('知道了');
       ok.addEventListener('click', hideBanner);
-      showBanner(`沒有刪掉「${group.name}」：${reasonText(outcome.reason)}`, [ok], 'warn');
+      showBanner(message, [ok], 'warn');
     });
   };
 
