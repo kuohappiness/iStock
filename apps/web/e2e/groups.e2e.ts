@@ -15,6 +15,8 @@ let a: { context: BrowserContext; page: Page; errors: string[] };
 let b: { context: BrowserContext; page: Page; errors: string[] };
 /** 第二台現在收不收得到伺服器推的自選股變動。 */
 let bHearsChanges = true;
+/** 第二台現在收不收得到自己指令的結果（扣住時連變動也扣住：模擬送出去之後連線就斷了）。 */
+let bHearsReplies = true;
 const held: string[] = [];
 
 before(async () => {
@@ -26,7 +28,8 @@ before(async () => {
   await b.page.routeWebSocket('**/ws', (ws) => {
     const upstream = ws.connectToServer();
     upstream.onMessage((m) => {
-      if (typeof m === 'string' && m.includes('"watchlist.change"') && !bHearsChanges) { held.push(m); return; }
+      if (typeof m === 'string' && m.includes('"watchlist.change"') && (!bHearsChanges || !bHearsReplies)) { held.push(m); return; }
+      if (typeof m === 'string' && m.includes('"watchlist.result"') && !bHearsReplies) { held.push(m); return; }
       ws.send(m);
     });
     ws.onMessage((m) => upstream.send(m));
@@ -261,6 +264,133 @@ test('編輯時的把手與移除鈕：把手拖曳排序、移除一檔', async
   await wl(page).locator('tr[data-instrument="SIM:A030"] .wl-remove').click();
   await until(() => serverList(page), (l) => !l[0]!.items.includes('SIM:A030'), '移除 A030');
   assert.deepEqual(await rowsOf(page), ['SIM:A031', 'SIM:A012', 'SIM:A010', 'SIM:A011']);
+  await edit(page, false);
+});
+
+test('B1-3-6 改名帶的是開始改的時候那一版：改到一半另一台加了一檔（這台也收到了），送出去還是被擋', async () => {
+  const { page } = a;
+  await until(() => tabNames(b.page), (t) => same(t, ['長線', '自選股']), '另一台跟上');
+  await edit(b.page, true);
+  const bName = (await groupItem(b.page, '自選股')).locator('input');
+  await bName.focus();
+  await wl(page).locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
+  await addToWatchlist(page, ['A032']);
+  await until(async () => (await groupItem(b.page, '自選股')).locator('.wl-group-count').textContent(), (t) => t === '6 檔', '另一台收到變動');
+  await bName.fill('趁亂改名');
+  await bName.press('Enter');
+  await until(() => note(b.page).textContent(), (t) => /已被另一台裝置更新/.test(t ?? ''), '改名被擋');
+  assert.ok((await serverList(page)).some((g) => g.name === '自選股'));
+  await edit(b.page, false);
+});
+
+test('滑鼠拖到表格外面放開（最後一列下面、別的面板上）：照放開的位置存好，不會卡住，之後還拖得動；點一下照常切換', async () => {
+  const { page } = a;
+  await createGroup(page, '短');
+  await addToWatchlist(page, ['A040', 'A041', 'A042']);
+  await edit(page, false);
+  const box = async (id: string) => (await wl(page).locator(`tr[data-instrument="${id}"]`).boundingBox())!;
+  // 拖 A040 到最後一列下面 60 px 放開
+  let src = await box('SIM:A040');
+  let last = await box('SIM:A042');
+  await page.mouse.move(src.x + 20, src.y + src.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(src.x + 20, last.y + last.height + 60, { steps: 10 });
+  await page.mouse.up();
+  await until(() => serverList(page), (l) => same(l.find((g) => g.name === '短')?.items, ['SIM:A041', 'SIM:A042', 'SIM:A040']), '拖到最後面');
+  assert.equal(await wl(page).locator('tr.dragging').count(), 0, '沒有卡在拖曳中');
+  // 不按鍵把滑鼠移回清單：不會跟著跑
+  await page.mouse.move(src.x + 20, src.y + 5, { steps: 5 });
+  assert.deepEqual(await rowsOf(page), ['SIM:A041', 'SIM:A042', 'SIM:A040']);
+  // 再拖一次，放在 K 線圖上
+  src = await box('SIM:A042');
+  const chart = (await page.locator('[data-panel="kline"][data-link="A"]').boundingBox())!;
+  await page.mouse.move(src.x + 20, src.y + src.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(src.x + 20, src.y - 40, { steps: 6 });
+  await page.mouse.move(chart.x + 100, chart.y + 100, { steps: 6 });
+  await page.mouse.up();
+  await until(() => serverList(page), (l) => same(l.find((g) => g.name === '短')?.items, ['SIM:A042', 'SIM:A041', 'SIM:A040']), '放在別的面板上也照放開前的位置');
+  assert.equal(await wl(page).locator('tr.dragging').count(), 0);
+  // 點一下照常切換個股
+  await wl(page).locator('tr[data-instrument="SIM:A041"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] .qt-symbol')?.textContent === 'A041');
+});
+
+test('按下去沒拖、移到表頭放開：之後滑鼠經過清單不會自己開始拖，順序不變', async () => {
+  const { page } = a;
+  const before = await rowsOf(page);
+  const first = (await wl(page).locator('tbody tr').first().boundingBox())!;
+  await page.mouse.move(first.x + 20, first.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 20, first.y - 2, { steps: 2 });
+  await page.mouse.up();
+  const third = (await wl(page).locator('tbody tr').nth(2).boundingBox())!;
+  await page.mouse.move(third.x + 20, third.y + third.height / 2, { steps: 6 });
+  await page.mouse.click(third.x + 20, third.y + third.height / 2);
+  await page.waitForTimeout(500);
+  assert.deepEqual(await rowsOf(page), before);
+  assert.deepEqual((await serverList(page)).find((g) => g.name === '短')?.items, before);
+});
+
+test('長清單捲到下面拖曳、移除：捲動的位置不變（不會跳回選取的那一列）', async () => {
+  const { page } = a;
+  await createGroup(page, '長清單');
+  await addToWatchlist(page, symbols(30));
+  await edit(page, false);
+  await wl(page).locator('tr[data-instrument="SIM:A001"]').click();
+  const scroller = wl(page).locator('.wl-scroll');
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  assert.ok(top > 100, `要捲得動（${top}）`);
+  await mouseDrag(page, 'SIM:A030', 'SIM:A029');
+  await until(() => serverList(page), (l) => l.find((g) => g.name === '長清單')?.items.at(-2) === 'SIM:A030', '伺服器的順序');
+  await page.waitForTimeout(300);
+  assert.ok(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top) <= 2, '拖完沒被捲走');
+  await edit(page, true);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const top2 = await scroller.evaluate((el) => el.scrollTop);
+  await wl(page).locator('tr[data-instrument="SIM:A028"] .wl-remove').click();
+  await until(() => serverList(page), (l) => !l.find((g) => g.name === '長清單')!.items.includes('SIM:A028'), '移除');
+  await page.waitForTimeout(300);
+  assert.ok(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top2) <= 40, '移除之後沒被捲回上面');
+  await edit(page, false);
+});
+
+test('B1-3-5 刪除送出去之後沒等到回應（像是切到背景、連線斷了）：重拿清單，伺服器刪掉了就當成刪掉，不寫「沒有刪掉」', async () => {
+  const p = b.page;
+  await until(() => tabNames(p), (t) => t.includes('短'), '另一台看到「短」');
+  await edit(p, true);
+  await (await groupItem(p, '短')).getByRole('button', { name: '刪除群組' }).click();
+  await banner(p).getByRole('button', { name: '刪除' }).click();
+  bHearsReplies = false;
+  await setHidden(p, true);
+  await setHidden(p, false);
+  await until(() => serverList(p), (l) => !l.some((g) => g.name === '短'), '伺服器刪掉', 5_000);
+  await p.waitForTimeout(11_000); // 等指令的 10 秒逾時
+  bHearsReplies = true;
+  held.length = 0;
+  await until(() => banner(p).isHidden(), (h) => h, '提示收起來');
+  assert.ok(!(await tabNames(p)).includes('短'), '群組沒有又出現');
+  assert.doesNotMatch(await note(p).textContent() ?? '', /沒有刪掉/);
+  await edit(p, false);
+});
+
+test('等著刪除的時候排序別的群組，再按復原：群組回到原本的位置', async () => {
+  const { page } = a;
+  await until(() => tabNames(page), (t) => same(t, ['長線', '自選股', '長清單']), '三個群組');
+  await edit(page, true);
+  await (await groupItem(page, '長線')).getByRole('button', { name: '刪除群組' }).click();
+  await banner(page).getByRole('button', { name: '刪除' }).click();
+  await until(() => tabNames(page), (t) => same(t, ['自選股', '長清單']), '藏起來');
+  await (await groupItem(page, '長清單')).getByRole('button', { name: '往前移' }).click();
+  await until(() => tabNames(page), (t) => same(t, ['長清單', '自選股']), '排好');
+  // 鍵盤按的話焦點留在清單裡（不是掉到最外面）
+  await (await groupItem(page, '長清單')).getByRole('button', { name: '往後移' }).focus();
+  await page.keyboard.press('Enter');
+  await until(() => tabNames(page), (t) => same(t, ['自選股', '長清單']), '鍵盤排好');
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-group') !== null), true, '焦點還在群組清單裡');
+  await banner(page).getByRole('button', { name: '復原' }).click();
+  await until(() => tabNames(page), (t) => same(t, ['長線', '自選股', '長清單']), '復原之後在原本的位置');
   await edit(page, false);
 });
 
