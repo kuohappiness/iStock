@@ -313,10 +313,11 @@ function print(command: string, result: unknown) {
   }
   if (command === 'exchange-status' && result && typeof result === 'object') {
     const r = result as { running: boolean; startedAt: number | null; finishedAt: number | null; counts: Record<string, unknown> | null; venues: Record<string, Record<string, unknown>>;
-      lastResult?: string; lastSuccessAt?: number; eventsThrough?: string; events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] } };
+      last: { lastResult?: string; lastSuccessAt?: number; eventsThrough?: string; events?: { rows: number; saved: number; mismatched: number; unknownCodes: number; offTick: number; failed: string[] } } };
+    const last = r.last ?? {};
     console.log(`正在跑：${r.running ? '是' : '沒有'}｜開始 ${fmtTime(r.startedAt)}｜結束 ${fmtTime(r.finishedAt)}`);
-    console.log(`上次的結果：${r.lastResult ?? '—'}｜上次成功 ${fmtTime(r.lastSuccessAt)}｜事件表抓到 ${r.eventsThrough ?? '—'}`);
-    const e = r.events;
+    console.log(`上次的結果：${last.lastResult ?? '—'}｜上次成功 ${fmtTime(last.lastSuccessAt)}｜事件表抓到 ${last.eventsThrough ?? '—'}`);
+    const e = last.events;
     if (e) console.log(`事件：官方 ${e.rows} 筆｜寫進去 ${e.saved}｜蓋掉伺服器自己看出來、參考價又不一樣的 ${e.mismatched}｜清單外 ${e.unknownCodes}｜看不懂 ${e.offTick}${e.failed.length ? `｜沒抓完：${e.failed.join('、')}` : ''}`);
     for (const [v, x] of Object.entries(r.venues)) {
       console.log(`${v}：抓過 ${x.days} 天（${x.from ?? '—'}～${x.to ?? '—'}）${x.reachedStart ? `｜到頭了（${x.reachedStart}）` : ''}${typeof x.requests === 'number' ? `｜這次開機送了 ${x.requests} 個請求、被擋 ${x.blocks} 次` : ''}`);
