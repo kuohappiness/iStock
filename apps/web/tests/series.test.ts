@@ -2,9 +2,9 @@
 // 預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localToMicros } from '@istock/sdk';
+import { bucketStart, localToMicros, mergeBars } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, formingDaily, lastTradingDays, latestPeriodBar, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -110,4 +110,93 @@ test('最新的那一根（即時更新用）：除息在週三、今天週四�
   const ohlcv = (b: Bar | undefined) => b && [b.open, b.high, b.low, b.close, b.volume];
   assert.deepEqual(ohlcv(latestPeriodBar({ ...base, interval: '1d', adjusted: true })), [96, 96, 94, 96, 5]);
   assert.deepEqual(ohlcv(latestPeriodBar({ ...base, interval: '1d', adjusted: false })), [96, 96, 94, 96, 5]);
+});
+
+// ---- 第一版第一批第 1 段：分 K 快速切換（docs/tasks/first-release-batch1.md） ----
+
+test('B1-1-1 分 K：寫死的 1 分 K 合出 2 分、3 分、15 分；09:00 開盤是第一根；最後一根含 13:29（13:30 收盤的成交在裡面）；跨日不併', () => {
+  // 11/30 的 09:00～09:05、13:25～13:29；12/01 的 09:00
+  const day1 = [
+    ...[0, 1, 2, 3, 4, 5].map((m) => minute('2026-11-30', 9, m, 100 + m)),
+    ...[25, 26, 27, 28, 29].map((m) => minute('2026-11-30', 13, m, 200 + m)),
+  ];
+  const bars = [...day1, minute('2026-12-01', 9, 0, 300)];
+  const build = (interval: '2m' | '3m' | '15m') =>
+    buildSeries({ instrument: ID, interval, adjusted: false, daily: [], actions: [], minute: bars, today: '2026-12-01' });
+  const hm = (b: Bar) => { const d = new Date(b.start / 1000 + 8 * 3600_000); return `${b.tradingDay} ${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
+  const two = build('2m');
+  assert.deepEqual(two.map(hm), ['2026-11-30 9:00', '2026-11-30 9:02', '2026-11-30 9:04', '2026-11-30 13:24', '2026-11-30 13:26', '2026-11-30 13:28', '2026-12-01 9:00']);
+  assert.deepEqual(two.map((b) => [b.open, b.close, b.volume]), [[100, 101, 2], [102, 103, 2], [104, 105, 2], [225, 225, 1], [226, 227, 2], [228, 229, 2], [300, 300, 1]]);
+  const three = build('3m');
+  assert.deepEqual(three.map(hm), ['2026-11-30 9:00', '2026-11-30 9:03', '2026-11-30 13:24', '2026-11-30 13:27', '2026-12-01 9:00']);
+  assert.deepEqual(three.map((b) => b.close), [102, 105, 226, 229, 300]);
+  const fifteen = build('15m');
+  assert.deepEqual(fifteen.map(hm), ['2026-11-30 9:00', '2026-11-30 13:15', '2026-12-01 9:00']);
+  assert.deepEqual(fifteen.map((b) => [b.open, b.high, b.low, b.close, b.volume]), [[100, 105, 100, 105, 6], [225, 229, 225, 229, 5], [300, 300, 300, 300, 1]]);
+  for (const b of [...two, ...three, ...fifteen]) assert.equal(b.interval === '2m' || b.interval === '3m' || b.interval === '15m', true);
+});
+
+test('B1-1-2 自訂的 7 分 K 合得出來（從 09:00 起每 7 分一根）', () => {
+  const bars = Array.from({ length: 15 }, (_, i) => minute('2026-12-01', 9, i, 100 + i));
+  const seven = buildSeries({ instrument: ID, interval: '7m', adjusted: false, daily: [], actions: [], minute: bars, today: '2026-12-01' });
+  assert.deepEqual(seven.map((b) => [b.open, b.close, b.volume]), [[100, 106, 7], [107, 113, 7], [114, 114, 1]]);
+});
+
+test('分 K 的天數分三級：不到 5 分 5 天、5 分到不到 60 分 20 天、60 分以上 60 天；寫法不對就丟錯', () => {
+  assert.deepEqual(['1m', '2m', '3m', '4m'].map((i) => minuteDays(i as '1m')), [5, 5, 5, 5]);
+  assert.deepEqual(['5m', '10m', '15m', '30m', '59m'].map((i) => minuteDays(i as '1m')), [20, 20, 20, 20, 20]);
+  assert.deepEqual(['60m', '120m', '240m'].map((i) => minuteDays(i as '1m')), [60, 60, 60]);
+  assert.throws(() => minuteDays('241m' as '1m'));
+  assert.throws(() => minuteDays('0m' as '1m'));
+});
+
+test('isMinute：1～240 的整數分鐘才是分 K；1mo、1d、2.5m、07m 不是', () => {
+  for (const i of ['1m', '7m', '240m']) assert.equal(isMinute(i as '1m'), true, i);
+  for (const i of ['1mo', '1d', '1w', '2.5m', '07m', '0m', '241m', '-1m']) assert.equal(isMinute(i as '1m'), false, i);
+});
+
+test('B1-1-7 rangeByStart：60 個交易日的 1 分 K，找一桶讀陣列的次數不超過 2·log₂n＋4；結果和整檔掃一樣', () => {
+  const days: string[] = [];
+  for (let d = new Date(Date.UTC(2026, 8, 1)); days.length < 60; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
+  }
+  const bars: Bar[] = days.flatMap((day) => Array.from({ length: 270 }, (_, i) => minute(day, 9 + Math.floor(i / 60), i % 60, 100)));
+  let reads = 0;
+  const counted = new Proxy(bars, { get(target, key, receiver) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
+  const from = localToMicros('SIM', days[37]!, 10, 15);
+  const to = from + 15 * 60_000_000;
+  const [i, j] = rangeByStart(counted, from, to);
+  const n = bars.length;
+  assert.ok(reads <= 2 * Math.log2(n) + 4, `讀了 ${reads} 次（n=${n}）`);
+  const scan = bars.flatMap((b, k) => (b.start >= from && b.start < to ? [k] : []));
+  assert.deepEqual([i, j], [scan[0], scan.at(-1)! + 1]);
+  assert.deepEqual(rangeByStart(bars, to + 365 * 86_400_000_000, to + 366 * 86_400_000_000), [n, n], '找不到時是空的一段');
+  assert.deepEqual(rangeByStart([], from, to), [0, 0]);
+});
+
+test('B1-1-7 minuteBarAt（資料中心的 barFor）：收到一根 1 分 K 找那一桶，讀陣列的次數不超過 2·log₂n＋4 加那一桶的根數；結果和舊的全掃一樣', () => {
+  const days: string[] = [];
+  for (let d = new Date(Date.UTC(2026, 8, 1)); days.length < 60; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
+  }
+  const bars: Bar[] = days.flatMap((day) => Array.from({ length: 270 }, (_, i) => minute(day, 9 + Math.floor(i / 60), i % 60, 100 + (i % 7), 1 + (i % 3))));
+  const n = bars.length;
+  const at = localToMicros('SIM', days[37]!, 10, 22);
+  for (const [interval, size] of [['15m', 15], ['60m', 60], ['7m', 7]] as const) {
+    let reads = 0;
+    const counted = new Proxy(bars, { get(target, key, receiver) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
+    const got = minuteBarAt(counted, interval, at, 'SIM')!;
+    assert.ok(reads <= 2 * Math.log2(n) + 4 + size, `${interval} 讀了 ${reads} 次（n=${n}）`);
+    // 舊的做法：整檔掃，每一根算一次桶子
+    const count = Number.parseInt(interval, 10);
+    const start = bucketStart(at, { count, unit: 'm' }, 'SIM');
+    const old = mergeBars(bars.filter((b) => bucketStart(b.start, { count, unit: 'm' }, 'SIM') === start), interval)[0];
+    assert.deepEqual(got, old, interval);
+  }
+  // 寫死的例子：10:15～10:29 那一根 15 分 K
+  const bar = minuteBarAt(bars, '15m', at, 'SIM')!;
+  assert.equal(bar.start, localToMicros('SIM', days[37]!, 10, 15));
+  assert.deepEqual([bar.open, bar.high, bar.low, bar.close], [100 + (75 % 7), 106, 100, 100 + (89 % 7)]);
+  assert.equal(minuteBarAt(bars, '1m', at, 'SIM'), bars.find((b) => b.start === at));
+  assert.equal(minuteBarAt(bars, '1m', at + 1, 'SIM'), undefined, '1 分 K 要剛好對上');
 });

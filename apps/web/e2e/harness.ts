@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Locator, Page } from 'playwright';
 import { localToMicros } from '@istock/sdk';
 import type { InstrumentId, Micros, Trade } from '@istock/sdk';
 import { createMarket, DEFAULT_CONFIG } from '../../../adapters/sim/src/index.ts';
@@ -179,6 +179,15 @@ export async function addToWatchlist(page: Page, symbols: string[]): Promise<voi
   await input.press('Enter');
   const last = symbols.at(-1)!;
   await page.waitForSelector(`[data-panel="watchlist"] tr[data-instrument="SIM:${last}"]`, { timeout: 30_000 });
+}
+
+/** 在 K 線面板選一個週期（例如 5m、1d+adj）：工具列上有就直接點，沒有就打開「更多」再點（第一批第 1 段）。 */
+export async function chooseMode(kline: Locator, mode: string): Promise<void> {
+  const shown = kline.locator(`.kl-bar > button[data-mode="${mode}"]`);
+  if (await shown.count()) { await shown.click(); return; }
+  const toggle = kline.locator('.kl-more-toggle');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await kline.locator(`[data-more-mode="${mode}"]`).click();
 }
 
 export const klineLabel = (page: Page, link = 'A') => page.locator(`[data-panel="kline"][data-link="${link}"] .kl-chart`).getAttribute('aria-label');

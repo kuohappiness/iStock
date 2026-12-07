@@ -1,21 +1,55 @@
 // K 線圖要的序列（docs/tasks/skeleton.md 5b），不碰 DOM、不碰網路，Node 的測試直接跑。
-// - 伺服器只有 1 分 K 與日 K：5 分、60 分由 1 分 K 合；週、月由日 K 合（還原的由還原過的日 K 合）。
+// - 伺服器只有 1 分 K 與日 K：其他分 K（2 分、15 分、自訂的 N 分）由 1 分 K 合；週、月由日 K 合（還原的由還原過的日 K 合）。
 // - 今天形成中的日 K 由報價（快照與即時成交）組：開高低收量；伺服器的日 K 在收盤後才寫，今天那一根以報價為準。
-// - 每個週期的預設範圍（💡）：1 分 K 近 5 個交易日、5 分 K 近 20 個、60 分 K 近 60 個、日 K 近 2 年、週 K 近 5 年、月 K 近 10 年。
-import { addDays, adjustDailyBars, localToMicros, mergeBars, mergeDailyBars, parseInstrumentId } from '@istock/sdk';
-import type { Bar, ChartInterval, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
+// - 每個週期的預設範圍（💡，docs/tasks/first-release-batch1.md 第 1 段）：分 K 不到 5 分的近 5 個交易日、5 分到不到 60 分的近 20 個、
+//   60 分以上的近 60 個；日 K 近 2 年、週 K 近 5 年、月 K 近 10 年。
+import { addDays, adjustDailyBars, bucketStart, localToMicros, mergeBars, mergeDailyBars, MICROS_PER_MINUTE, minutesOf, parseInstrumentId } from '@istock/sdk';
+import type { Bar, ChartInterval, CorporateAction, InstrumentId, Micros, MinuteInterval, TradingDay, Venue } from '@istock/sdk';
 import type { QuoteState } from './state.ts';
 
-/** 分 K 的預設範圍（交易日數）。 */
-export const MINUTE_DAYS: Readonly<Record<'1m' | '5m' | '60m', number>> = { '1m': 5, '5m': 20, '60m': 60 };
+/** 分 K 的預設範圍（交易日數）：天數分三級，同一級的週期之間切換不用再拿資料。 */
+export function minuteDays(interval: MinuteInterval): number {
+  const n = minutesOf(interval);
+  if (n === undefined) throw new Error(`分 K 的週期寫法不對：${interval}`);
+  return n < 5 ? 5 : n < 60 ? 20 : 60;
+}
 /** 日、週、月的預設範圍（年）。 */
 export const DAILY_YEARS: Readonly<Record<'1d' | '1w' | '1mo', number>> = { '1d': 2, '1w': 5, '1mo': 10 };
 /** 日 K 抓多久（最長的月 K 要 10 年）。 */
 export const DAILY_FETCH_YEARS = 10;
-/** 分 K 抓多少個交易日（最長的 60 分 K 要 60 個）。 */
-export const MINUTE_FETCH_DAYS = 60;
+export const isMinute = (interval: ChartInterval): interval is MinuteInterval => minutesOf(interval) !== undefined;
 
-export const isMinute = (interval: ChartInterval): interval is '1m' | '5m' | '60m' => interval.endsWith('m') && interval !== '1mo';
+/**
+ * 排好的 K 棒裡 start 在 [from, to) 的那一段（二分找頭尾，不從頭掃；第 5 段第四輪審查 R4-N5、第一批 B1-1-7）。
+ * 回傳 [開始的位置, 結束的位置)。
+ */
+export function rangeByStart(bars: readonly Bar[], from: Micros, to: Micros): [number, number] {
+  const lower = (x: Micros) => {
+    let lo = 0;
+    let hi = bars.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (bars[mid]!.start < x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const i = lower(from);
+  return [i, Math.max(i, lower(to))];
+}
+
+/**
+ * 排好的 1 分 K 裡，at 所在的那一根 N 分 K（資料中心的 barFor：收到一根 1 分 K 就叫一次）。二分找那一桶，不整檔掃（B1-1-7）。
+ */
+export function minuteBarAt(bars: readonly Bar[], interval: MinuteInterval, at: Micros, venue: Venue): Bar | undefined {
+  const n = minutesOf(interval);
+  if (n === undefined) return undefined;
+  const start = n === 1 ? at : bucketStart(at, { count: n, unit: 'm' }, venue);
+  const [i, j] = rangeByStart(bars, start, start + n * MICROS_PER_MINUTE);
+  if (i === j) return undefined;
+  if (n === 1) return bars[i]!.start === at ? bars[i] : undefined;
+  return mergeBars(bars.slice(i, j), interval)[0];
+}
 
 /** 日期往前 years 年（同月同日；2/29 往前到 2/28）。 */
 export function yearsBefore(day: TradingDay, years: number): TradingDay {
@@ -88,7 +122,7 @@ export interface SeriesInputData {
 export function buildSeries(input: SeriesInputData): Bar[] {
   const { interval } = input;
   if (isMinute(interval)) {
-    const minute = lastTradingDays(input.minute, MINUTE_DAYS[interval]);
+    const minute = lastTradingDays(input.minute, minuteDays(interval));
     return interval === '1m' ? minute : mergeBars(minute, interval);
   }
   const from = yearsBefore(input.today, DAILY_YEARS[interval]);

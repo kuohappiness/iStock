@@ -147,7 +147,9 @@ export interface TradeTape {
   gaps: readonly number[];
 }
 
-export type ChartInterval = '1m' | '5m' | '60m' | '1d' | '1w' | '1mo';
+/** 分 K 的週期：1～240 的整數分鐘加 m（1m、2m、15m…；第一版第一批第 1 段）。寫法用 minutesOf()（@istock/model）檢查。 */
+export type MinuteInterval = `${number}m`;
+export type ChartInterval = MinuteInterval | '1d' | '1w' | '1mo';
 /** onStale 的範圍：minute 是分 K（連上之後），all 是全部的週期（換日之後）。 */
 export type StaleScope = 'minute' | 'all';
 export type DataOrigin = 'memory' | 'idb' | 'network';
@@ -224,6 +226,8 @@ export interface PanelContext<Element = object> {
   readonly perf: PerfHooks;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
+  /** 這個面板在版面裡的名稱：存這個面板自己的設定用（例如 K 線圖的週期）；版面存起來再打開還是同一個。 */
+  readonly key: string;
   /** 讓同一個連動群組的面板都換成這一檔（自選股用）。 */
   select(instrument: InstrumentId, input: SwitchInput): void;
   /** 先抓那一檔的 K 線、用「預先載入」的用途訂閱（滑鼠停住或方向鍵移到那一列 100 毫秒後）。 */

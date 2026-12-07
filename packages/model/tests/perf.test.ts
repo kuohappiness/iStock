@@ -40,6 +40,9 @@ test('上傳的紀錄：只收數字、真假與固定的字；多的欄位、�
   assert.deepEqual(parsePerfReport(good), good);
   assert.equal(parsePerfReport({ ...good, switches: [{ ...sw(3, 50), instrument: 'SIM:A001' }] }), undefined);
   assert.equal(parsePerfReport({ ...good, switches: [sw(3, 50, {}, { interval: 'SIM:A001' })] }), undefined);
+  // 週期：1～240 分與日、週、月（第一批第 1 段）；其他的不收
+  for (const interval of ['2m', '7m', '240m', '1w', '1mo']) assert.ok(parsePerfReport({ ...good, switches: [sw(3, 50, {}, { interval })] }), interval);
+  for (const interval of ['0m', '02m', '241m', '2.5m', '1y']) assert.equal(parsePerfReport({ ...good, switches: [sw(3, 50, {}, { interval })] }), undefined, interval);
   assert.equal(parsePerfReport({ ...good, note: 'x' }), undefined);
   assert.equal(parsePerfReport({ ...good, frameMs: 0 }), undefined);
   assert.equal(parsePerfReport({ ...good, switches: [{ ...sw(3, 50), priceMs: '3' }] }), undefined);

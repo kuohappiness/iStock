@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { decodeSnapshots, summarizePerf } from '@istock/sdk';
 import type { PerfGroup, PerfReport, Snapshot } from '@istock/sdk';
-import { addToWatchlist, at, DESKTOP, klineLabel, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
+import { addToWatchlist, at, chooseMode, DESKTOP, klineLabel, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const HISTORY = symbols(5);
@@ -149,17 +149,20 @@ test('5-4、5-21 切換 20 次 K 線圖還是同一個 canvas；六個日週月�
   assert.ok(await sameCanvas(), '20 次切換後還是同一個 canvas');
   assert.ok(labels.size >= 5);
 
-  const buttons = await panel('kline').locator('button[data-mode]').evaluateAll((bs) => bs.map((b) => [b.getAttribute('data-mode'), b.textContent]));
-  for (const mode of ['1d', '1d+adj', '1w', '1w+adj', '1mo', '1mo+adj']) assert.ok(buttons.some(([m]) => m === mode), `有 ${mode}`);
-  for (const [m] of buttons) if (m!.startsWith('1m') && !m!.startsWith('1mo') || m!.startsWith('5m') || m!.startsWith('60m')) assert.ok(!m!.includes('+adj'), `分 K 沒有還原：${m}`);
+  // 全部的週期在「更多」裡（工具列只露出釘選的；第一批第 1 段）
+  await panel('kline').locator('.kl-more-toggle').click();
+  const buttons = await panel('kline').locator('[data-more-mode]').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-more-mode')!));
+  await panel('kline').locator('.kl-more-toggle').click();
+  for (const mode of ['1d', '1d+adj', '1w', '1w+adj', '1mo', '1mo+adj']) assert.ok(buttons.includes(mode), `有 ${mode}`);
+  for (const m of buttons) if (/^\d+m(\+|$)/.test(m)) assert.ok(!m.includes('+adj'), `分 K 沒有還原：${m}`);
   const modes = ['1d', '1d+adj', '1w', '1w+adj', '1mo', '1mo+adj'];
   const expected: Record<string, RegExp> = {
     '1d': /，日，\d+ 根$/, '1d+adj': /，還原日（還原權息），\d+ 根$/, '1w': /，週，\d+ 根$/, '1w+adj': /，還原週（還原權息），\d+ 根$/, '1mo': /，月，\d+ 根$/, '1mo+adj': /，還原月（還原權息），\d+ 根$/,
   };
   for (let i = 0; i < 20; i++) {
     const mode = modes[i % modes.length]!;
-    if (await panel('kline').locator(`button[data-mode="${mode}"]`).getAttribute('aria-pressed') === 'true') continue;
-    await panel('kline').locator(`button[data-mode="${mode}"]`).click();
+    if (await panel('kline').locator(`.kl-bar > button[data-mode="${mode}"][aria-pressed="true"]`).count()) continue;
+    await chooseMode(panel('kline'), mode);
     const label = await waitLabel(expected[mode]!);
     assert.match(label, expected[mode]!);
   }
@@ -169,7 +172,7 @@ test('5-4、5-21 切換 20 次 K 線圖還是同一個 canvas；六個日週月�
   const onRequest = (r: { url(): string }) => { if (r.url().includes('/api/')) requests.push(r.url()); };
   page.on('request', onRequest);
   for (const mode of ['1d', '1d+adj', '1d', '1d+adj']) {
-    await panel('kline').locator(`button[data-mode="${mode}"]`).click();
+    await chooseMode(panel('kline'), mode);
     await waitLabel(expected[mode]!);
   }
   page.off('request', onRequest);
@@ -177,7 +180,7 @@ test('5-4、5-21 切換 20 次 K 線圖還是同一個 canvas；六個日週月�
 });
 
 test('5-6 圖表的時間：台北 09:00 那一根交給圖表的是 09:00 的 UTC 表示', async () => {
-  await panel('kline').locator('button[data-mode="1m"]').click();
+  await chooseMode(panel('kline'), '1m');
   await waitLabel(/，1分，\d+ 根$/);
   const chart = panel('kline').locator('.kl-chart');
   const [firstStart, firstTime] = await Promise.all([chart.getAttribute('data-first-start'), chart.getAttribute('data-first-time')]);
@@ -185,7 +188,7 @@ test('5-6 圖表的時間：台北 09:00 那一根交給圖表的是 09:00 的 U
   const taipei = new Date(start / 1000 + 8 * 3600_000);
   assert.deepEqual([taipei.getUTCHours(), taipei.getUTCMinutes()], [9, 0], '1 分 K 的第一根是 09:00');
   assert.equal(Number(firstTime), Date.UTC(taipei.getUTCFullYear(), taipei.getUTCMonth(), taipei.getUTCDate(), 9, 0) / 1000);
-  await panel('kline').locator('button[data-mode="1d"]').click();
+  await chooseMode(panel('kline'), '1d');
   await waitLabel(/，日，\d+ 根$/);
 });
 

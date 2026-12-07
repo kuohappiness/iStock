@@ -33,7 +33,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
         element: el,
         init: (parameters) => {
           const params = parameters.params as Partial<Params>;
-          mounted = mountPanel(el, options.name, params.link ?? null, deps);
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps);
         },
         dispose: () => mounted?.dispose(),
       };

@@ -1,5 +1,9 @@
-// K 線圖面板（docs/tasks/skeleton.md 5b）：Lightweight Charts v5。
-// - 週期選單直接列出 1 分、5 分、60 分與日、還原日、週、還原週、月、還原月，一次就切到；分 K 沒有還原。
+// K 線圖面板（docs/tasks/skeleton.md 5b、docs/tasks/first-release-batch1.md 第 1 段）：Lightweight Charts v5。
+// - 週期：分 K 有 1、2、3、5、10、15、30、60 分與自訂（1～240 分）；日、週、月各有原始與還原權息。分 K 沒有還原。
+// - 工具列只露出釘選的幾個週期（💡 預設 1、2、5、15、60 分與日、還原日），其他的收在「更多」；在「更多」裡點 ☆ 釘選或拿掉，
+//   存在裝置上。不用長按：長按在 iPhone 上會變成選字，也不容易發現（實作者自己選的做法）。正在看的週期沒有釘選時，也暫時露出來。
+// - 鍵盤：焦點在這個面板裡（不在輸入框）時，1、2、3、5、0（60 分）切分 K，D、W、M 切日、週、月，A 在原始與還原之間切。
+// - 每個面板各記各的週期（PanelContext.key）；新的面板用這台裝置最後選的。
 // - 切換個股與週期都只換資料、不重建圖表（藍圖第 6 節第 5 點；5-4、5-21 檢查 canvas 還是同一個畫面元素）。
 // - 可以疊均線（運算模組 istock.indicator-ma，💡 預設 20 根），用圖上畫的那一條序列算：還原的圖疊的是還原價的均線。
 // - 建圖時把 layout.attributionLogo 設成 false：預設是開的，點了會把網頁的網址送給 TradingView（〈平台事實〉）；
@@ -8,16 +12,17 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, Time, UTCTimestamp } from 'lightweight-charts';
-import { afterPaint, chartTime } from '@istock/sdk';
-import type { Bar, ChartInterval, InstrumentId, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
+import type { Bar, ChartInterval, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
 
-/** 週期選單（💡 日、週、月各有原始與還原，直接列出來）。 */
+/** 分 K 的固定週期（💡）。 */
+export const MINUTE_CHOICES: readonly number[] = [1, 2, 3, 5, 10, 15, 30, 60];
+const minuteMode = (n: number): ChartMode => ({ interval: `${n}m` as MinuteInterval, adjusted: false, label: `${n}分` });
+/** 全部的固定週期：分 K，與日、週、月各有原始與還原。 */
 export const MODES: readonly ChartMode[] = [
-  { interval: '1m', adjusted: false, label: '1分' },
-  { interval: '5m', adjusted: false, label: '5分' },
-  { interval: '60m', adjusted: false, label: '60分' },
+  ...MINUTE_CHOICES.map(minuteMode),
   { interval: '1d', adjusted: false, label: '日' },
   { interval: '1d', adjusted: true, label: '還原日' },
   { interval: '1w', adjusted: false, label: '週' },
@@ -25,14 +30,61 @@ export const MODES: readonly ChartMode[] = [
   { interval: '1mo', adjusted: false, label: '月' },
   { interval: '1mo', adjusted: true, label: '還原月' },
 ];
+/** 💡 預設釘選在工具列上的週期。 */
+export const DEFAULT_PINNED: readonly string[] = ['1m', '2m', '5m', '15m', '60m', '1d', '1d+adj'];
 export const DEFAULT_MA = 20;
+/** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
 const KEY = 'istock.kline';
+/** 每個面板各自的週期（PanelContext.key → 週期），💡 最多留 20 個（最久沒用的先丟）。 */
+const PANEL_STORE = 'istock.kline.panels';
+const PANELS_MAX = 20;
 
 const UP = '#ef4b4b';
 const DOWN = '#25b073';
 
-const modeKey = (m: Pick<ChartMode, 'interval' | 'adjusted'>) => `${m.interval}${m.adjusted ? '+adj' : ''}`;
-const isMinuteMode = (m: Pick<ChartMode, 'interval'>) => m.interval === '1m' || m.interval === '5m' || m.interval === '60m';
+export const modeKey = (m: Pick<ChartMode, 'interval' | 'adjusted'>) => `${m.interval}${m.adjusted ? '+adj' : ''}`;
+const isMinuteMode = (m: Pick<ChartMode, 'interval'>) => minutesOf(m.interval) !== undefined;
+
+/** 存起來的週期（例如 2m、1d+adj、自訂的 7m）換回週期；看不懂的回 undefined。 */
+export function modeFromKey(key: string | undefined): ChartMode | undefined {
+  if (!key) return undefined;
+  const fixed = MODES.find((m) => modeKey(m) === key);
+  if (fixed) return fixed;
+  const n = minutesOf(key);
+  return n === undefined ? undefined : minuteMode(n);
+}
+
+/** 自訂的分鐘數：1～240 的整數；不對時回傳原因。 */
+export function parseCustomMinutes(text: string): { ok: true; minutes: number } | { ok: false; reason: string } {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return { ok: false, reason: `要 1～${MAX_MINUTE_INTERVAL} 的整數分鐘` };
+  const n = Number(t);
+  if (n < 1 || n > MAX_MINUTE_INTERVAL) return { ok: false, reason: `要 1～${MAX_MINUTE_INTERVAL} 的整數分鐘` };
+  return { ok: true, minutes: n };
+}
+
+/** 鍵盤的快捷鍵（💡）：數字切分 K，D、W、M 切日、週、月（照現在是不是還原），A 在原始與還原之間切。 */
+export function modeForKey(key: string, current: ChartMode): ChartMode | undefined {
+  const minutes: Record<string, number> = { '1': 1, '2': 2, '3': 3, '5': 5, '0': 60 };
+  if (key in minutes) return minuteMode(minutes[key]!);
+  const k = key.toLowerCase();
+  const daily: Record<string, ChartInterval> = { d: '1d', w: '1w', m: '1mo' };
+  const adjusted = !isMinuteMode(current) && current.adjusted;
+  if (k in daily) return modeFromKey(modeKey({ interval: daily[k]!, adjusted }));
+  if (k === 'a' && !isMinuteMode(current)) return modeFromKey(modeKey({ interval: current.interval, adjusted: !current.adjusted }));
+  return undefined;
+}
+
+interface DeviceSettings { chosen?: string; ma?: boolean; period?: number; pinned?: string[] }
+type PanelSettings = Record<string, { chosen: string; used: number }>;
+/** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
+const readJson = <T extends object>(key: string, fallback: T): T => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as T : fallback;
+  } catch { return fallback; }
+};
+const writeJson = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 存不了也照常 */ } };
 
 const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -44,35 +96,134 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const holder = document.createElement('div');
   holder.className = 'kl-chart';
   holder.setAttribute('role', 'img');
+  // 點圖就把焦點放到這個面板，快捷鍵才收得到（不會跑到別的面板）。
+  holder.tabIndex = 0;
   const status = document.createElement('div');
   status.className = 'kl-status';
   root.append(bar, holder, status);
 
-  let saved: { chosen?: string; ma?: boolean; period?: number } = {};
-  try { saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as typeof saved; } catch { /* 用預設 */ }
-  let chosen: ChartMode = MODES.find((m) => modeKey(m) === saved.chosen) ?? MODES[3]!;
-  let maOn = saved.ma ?? true;
-  let period = saved.period && saved.period >= 1 && saved.period <= 400 ? saved.period : DEFAULT_MA;
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ chosen: modeKey(chosen), ma: maOn, period })); } catch { /* 存不了也照常 */ } };
+  const device = readJson<DeviceSettings>(KEY, {});
+  const panels = readJson<PanelSettings>(PANEL_STORE, {});
+  const panelChosen = panels[context.key]?.chosen;
+  let chosen: ChartMode = modeFromKey(typeof panelChosen === 'string' ? panelChosen : undefined) ?? modeFromKey(typeof device.chosen === 'string' ? device.chosen : undefined) ?? MODES.find((m) => modeKey(m) === '1d')!;
+  let maOn = device.ma ?? true;
+  let period = device.period && device.period >= 1 && device.period <= 400 ? device.period : DEFAULT_MA;
+  const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
+  let pinned: string[] = readPinned(device);
+  /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
+  const save = (patch: DeviceSettings) => {
+    writeJson(KEY, { ...readJson<DeviceSettings>(KEY, {}), ...patch });
+    if (patch.chosen === undefined) return;
+    const all = readJson<PanelSettings>(PANEL_STORE, {});
+    all[context.key] = { chosen: patch.chosen, used: Date.now() };
+    const keep = Object.entries(all).filter(([, v]) => typeof v === 'object' && v !== null && Number.isFinite(v.used))
+      .sort((a, b) => b[1].used - a[1].used).slice(0, PANELS_MAX);
+    writeJson(PANEL_STORE, Object.fromEntries(keep));
+  };
 
-  const buttons = MODES.map((m) => {
+  const choose = (m: ChartMode, input: SwitchInput) => {
+    if (modeKey(m) === modeKey(chosen)) return;
+    chosen = m;
+    save({ chosen: modeKey(chosen) });
+    renderBar();
+    if (current) context.perf.begin(current, input);
+    void load();
+  };
+
+  /**
+   * 選了週期之後焦點要留在這個面板裡：點的是正在看的週期（不重建）、選單收起來藏住了按鈕、或瀏覽器點按鈕本來就不給焦點
+   * （Safari），焦點都會掉到 <body>，快捷鍵就收不到。這幾種情況把焦點放到圖上。
+   */
+  const keepFocus = () => {
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || !root.contains(a) || (more.hidden && more.contains(a))) holder.focus({ preventScroll: true });
+  };
+
+  const modeButton = (m: ChartMode, attr: 'mode' | 'moreMode') => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = m.label;
-    b.dataset.mode = modeKey(m);
-    const choose = (input: SwitchInput) => {
-      if (modeKey(m) === modeKey(chosen)) return;
-      chosen = m;
-      save();
-      markButtons();
-      if (current) context.perf.begin(current, input);
-      void load();
-    };
-    b.addEventListener('pointerup', (e) => { if (e.button === 0) choose({ timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); });
-    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose({ timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat }); } });
-    bar.append(b);
+    b.dataset[attr] = modeKey(m);
+    b.setAttribute('aria-pressed', String(modeKey(m) === modeKey(chosen)));
+    b.addEventListener('pointerup', (e) => { if (e.button === 0) { closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false }); keepFocus(); } });
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeMore(); choose(m, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat }); keepFocus(); } });
     return b;
+  };
+
+  // 「更多」：全部的週期（每個旁邊一顆 ☆ 釘選）與自訂。
+  const moreButton = document.createElement('button');
+  moreButton.type = 'button';
+  moreButton.className = 'kl-more-toggle';
+  moreButton.textContent = '更多';
+  moreButton.setAttribute('aria-expanded', 'false');
+  const more = document.createElement('div');
+  more.className = 'kl-more';
+  more.hidden = true;
+  // 不是會擋住畫面其他地方的對話框，是一組展開的按鈕：用 group，「更多」按鈕的 aria-expanded 說開著沒有。
+  more.setAttribute('role', 'group');
+  more.setAttribute('aria-label', '更多週期');
+  more.id = `kl-more-${context.key}`;
+  moreButton.setAttribute('aria-controls', more.id);
+  const moreList = document.createElement('div');
+  moreList.className = 'kl-more-list';
+  const custom = document.createElement('form');
+  custom.className = 'kl-custom';
+  const customInput = document.createElement('input');
+  customInput.type = 'text';
+  customInput.inputMode = 'numeric';
+  customInput.setAttribute('aria-label', '自訂分鐘數');
+  customInput.placeholder = `1～${MAX_MINUTE_INTERVAL}`;
+  const customGo = document.createElement('button');
+  customGo.type = 'submit';
+  customGo.textContent = '確定';
+  const customError = document.createElement('div');
+  customError.className = 'kl-custom-error';
+  customError.setAttribute('role', 'status');
+  customError.id = `kl-custom-error-${context.key}`;
+  customInput.setAttribute('aria-describedby', customError.id);
+  custom.append('自訂 ', customInput, ' 分 ', customGo, customError);
+  more.append(moreList, custom);
+  custom.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const parsed = parseCustomMinutes(customInput.value);
+    if (!parsed.ok) { customError.textContent = parsed.reason; customInput.setAttribute('aria-invalid', 'true'); return; }
+    customError.textContent = '';
+    customInput.removeAttribute('aria-invalid');
+    closeMore();
+    choose(minuteMode(parsed.minutes), { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
+    keepFocus();
   });
+  const closeMore = () => { more.hidden = true; moreButton.setAttribute('aria-expanded', 'false'); };
+  moreButton.addEventListener('click', () => {
+    more.hidden = !more.hidden;
+    moreButton.setAttribute('aria-expanded', String(!more.hidden));
+    if (!more.hidden) { customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
+  });
+
+  const renderMore = () => {
+    moreList.replaceChildren(...MODES.map((m) => {
+      const row = document.createElement('div');
+      row.className = 'kl-more-row';
+      const pin = document.createElement('button');
+      pin.type = 'button';
+      pin.className = 'kl-pin';
+      const on = pinned.includes(modeKey(m));
+      pin.textContent = on ? '★' : '☆';
+      pin.dataset.pin = modeKey(m);
+      pin.setAttribute('aria-pressed', String(on));
+      pin.setAttribute('aria-label', `${on ? '拿掉釘選' : '釘選'}：${m.label}`);
+      pin.addEventListener('click', () => {
+        // 照裝置上最新的釘選改（另一個 K 線面板可能剛改過）
+        const latest = readPinned(readJson<DeviceSettings>(KEY, {}));
+        pinned = on ? latest.filter((k) => k !== modeKey(m)) : MODES.map(modeKey).filter((k) => k === modeKey(m) || latest.includes(k));
+        save({ pinned });
+        renderBar();
+      });
+      row.append(modeButton(m, 'moreMode'), pin);
+      return row;
+    }));
+  };
+
   const maLabel = document.createElement('label');
   maLabel.className = 'kl-ma';
   const maBox = document.createElement('input');
@@ -85,9 +236,40 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   maPeriod.value = String(period);
   maPeriod.setAttribute('aria-label', '均線的根數');
   maLabel.append(maBox, ' 均線 ', maPeriod);
-  bar.append(maLabel);
-  const markButtons = () => { for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.mode === modeKey(chosen))); };
-  markButtons();
+
+  /** 工具列：釘選的週期（照 MODES 的順序），正在看的沒釘選就接在後面，再來是「更多」與均線。 */
+  // 重建按鈕時焦點不能掉到 <body>：快捷鍵掛在這個面板上，焦點掉了就收不到（點一下「日」再按 2 要有用）。
+  const renderBar = () => {
+    const active = document.activeElement;
+    const was = active instanceof HTMLElement && bar.contains(active) ? active : null;
+    const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
+    if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
+    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, maLabel);
+    if (!more.hidden) renderMore();
+    if (!was || document.activeElement === was) return;
+    const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
+    const target = sameAs('data-mode', was.dataset.mode ?? was.dataset.moreMode) ?? sameAs('data-pin', was.dataset.pin) ?? was;
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== target) holder.focus({ preventScroll: true });
+  };
+  renderBar();
+
+  // 點「更多」以外的地方就收起來。
+  const onOutside = (e: PointerEvent) => { if (!more.hidden && !more.contains(e.target as Node) && !moreButton.contains(e.target as Node)) closeMore(); };
+  document.addEventListener('pointerdown', onOutside);
+
+  // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
+  root.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+    if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
+    const target = e.target as HTMLElement | null;
+    // 打字用的才算輸入框：勾了「均線」之後焦點在勾選框上，快捷鍵照樣要有用
+    if (target && (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'))) return;
+    const next = modeForKey(e.key, chosen);
+    if (!next) return;
+    e.preventDefault();
+    choose(next, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
+  });
 
   const chart: IChartApi = createChart(holder, {
     autoSize: true,
@@ -164,10 +346,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
   const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
 
-  maBox.addEventListener('change', () => { maOn = maBox.checked; save(); void drawMa(); });
+  maBox.addEventListener('change', () => { maOn = maBox.checked; save({ ma: maOn }); void drawMa(); });
   maPeriod.addEventListener('change', () => {
     const v = Math.round(Number(maPeriod.value));
-    if (v >= 1 && v <= 400) { period = v; save(); void drawMa(); } else maPeriod.value = String(period);
+    if (v >= 1 && v <= 400) { period = v; save({ period }); void drawMa(); } else maPeriod.value = String(period);
   });
 
   const onBar = (b: Bar) => {
@@ -261,6 +443,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void load(afterPaint());
     },
     dispose() {
+      document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();
       offStale();

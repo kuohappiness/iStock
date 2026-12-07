@@ -60,7 +60,7 @@
 | 自選股：迷你走勢圖、列備註、拖曳排序 | 未開始 | — | — | [優化計畫](plans/shioaji-pro-optimization.md) A4；拖曳排序與只在真的成交時閃排進[第一批的規格](tasks/first-release-batch1.md) |
 | 個股頁：K 線、均線、五檔、逐筆 | 已完成 | M1 | — | [骨架第 5 段](tasks/skeleton.md#第-5-段網頁-app-與畫面模組)（5b） |
 | K 線的日、週、月切換成還原權息 | 進行中 | M1 | — | [骨架](tasks/skeleton.md)用模擬行情驗算法與切換（5b）；多年的資料靠行情來源那兩列 |
-| K 線週期快速切換：1、2、5 分等分 K | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 1 段）；骨架的 K 線先做固定幾種週期 |
+| K 線週期快速切換：1、2、5 分等分 K | 已完成 | M2 | — | [第一批的規格第 1 段](tasks/first-release-batch1.md#第-1-段分-k-快速切換查詢紀律)：1～60 分與自訂、快捷鍵、每個面板各記各的週期；同時的分 K 請求合併、重新連上只補尾巴 |
 | 個股頁：分時走勢、內外盤比、分價量表 | 未開始 | M2 | — | 第二批；分價量表見 [優化計畫](plans/shioaji-pro-optimization.md) B3 |
 | 大盤：加權、櫃買指數與類股漲跌 | 未開始 | M2 | — | 第二批；參考 Shioaji Pro 的市場脈動、產業熱力圖、盤中雷達（[優化計畫](plans/shioaji-pro-optimization.md) B1） |
 | 全市場排行 | 未開始 | M2 | — | 第二批；用全市場快照定期更新，`shioaji` 的排行查詢用得了就改用它（[優化計畫](plans/shioaji-pro-optimization.md) B2） |
