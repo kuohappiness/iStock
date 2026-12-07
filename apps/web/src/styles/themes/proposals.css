@@ -24,8 +24,8 @@
   --flat: #c6cfdc;
   --limit-up: #ff6169;
   --limit-down: #33c488;
-  --on-limit: #ffffff;
-  --stale: #8290a6;
+  --on-limit: #000000;
+  --stale: #8694a9;
   --flash-up: rgba(255, 97, 105, 0.22);
   --flash-down: rgba(51, 196, 136, 0.22);
   --chart-bg: #0a1020;
@@ -38,6 +38,7 @@
   --chart-volume-down: rgba(51, 196, 136, 0.45);
   --chart-ma: #e8b04f;
   --font-num: var(--font-ui);
+  --chart-font: var(--font-ui); --chart-font-size: 12px;
   --fs-base: 14px; --fs-sm: 12px; --fs-md: 16px; --fs-lg: 20px; --fs-price: 30px;
   --weight-strong: 600; --weight-bold: 700;
   --cell-pad-y: 5px; --cell-pad-x: 8px;
@@ -66,7 +67,7 @@
   --limit-up: #cc1f2d;
   --limit-down: #08703f;
   --on-limit: #ffffff;
-  --stale: #6a7380;
+  --stale: #616976;
   --flash-up: rgba(204, 31, 45, 0.16);
   --flash-down: rgba(8, 112, 63, 0.16);
   --chart-bg: #ffffff;
@@ -79,6 +80,7 @@
   --chart-volume-down: rgba(8, 112, 63, 0.4);
   --chart-ma: #c27c00;
   --font-num: var(--font-ui);
+  --chart-font: var(--font-ui); --chart-font-size: 12px;
   --fs-base: 14px; --fs-sm: 12px; --fs-md: 16px; --fs-lg: 20px; --fs-price: 30px;
   --weight-strong: 600; --weight-bold: 700;
   --cell-pad-y: 5px; --cell-pad-x: 8px;
@@ -106,8 +108,8 @@
   --flat: #e6e6e6;
   --limit-up: #ff4040;
   --limit-down: #1fd17a;
-  --on-limit: #ffffff;
-  --stale: #7c7c7c;
+  --on-limit: #000000;
+  --stale: #8c8c8c;
   --flash-up: rgba(255, 64, 64, 0.3);
   --flash-down: rgba(31, 209, 122, 0.3);
   --chart-bg: #000000;
@@ -120,6 +122,7 @@
   --chart-volume-down: rgba(31, 209, 122, 0.5);
   --chart-ma: #f2b33d;
   --font-num: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Roboto Mono", monospace;
+  --chart-font: var(--font-num); --chart-font-size: 12px;
   --fs-base: 13px; --fs-sm: 12px; --fs-md: 15px; --fs-lg: 18px; --fs-price: 26px;
   --weight-strong: 600; --weight-bold: 700;
   --cell-pad-y: 3px; --cell-pad-x: 6px;
@@ -148,7 +151,7 @@
   --limit-up: #d00000;
   --limit-down: #00703a;
   --on-limit: #ffffff;
-  --stale: #737373;
+  --stale: #6c6c6c;
   --flash-up: rgba(208, 0, 0, 0.18);
   --flash-down: rgba(0, 112, 58, 0.18);
   --chart-bg: #ffffff;
@@ -161,6 +164,7 @@
   --chart-volume-down: rgba(0, 112, 58, 0.45);
   --chart-ma: #b07000;
   --font-num: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Roboto Mono", monospace;
+  --chart-font: var(--font-num); --chart-font-size: 12px;
   --fs-base: 13px; --fs-sm: 12px; --fs-md: 15px; --fs-lg: 18px; --fs-price: 26px;
   --weight-strong: 600; --weight-bold: 700;
   --cell-pad-y: 3px; --cell-pad-x: 6px;
@@ -188,8 +192,8 @@
   --flat: #dcdfe4;
   --limit-up: #ff6b6b;
   --limit-down: #3ccf84;
-  --on-limit: #ffffff;
-  --stale: #888e98;
+  --on-limit: #000000;
+  --stale: #979ca5;
   --flash-up: rgba(255, 107, 107, 0.22);
   --flash-down: rgba(60, 207, 132, 0.22);
   --chart-bg: #17191d;
@@ -202,6 +206,7 @@
   --chart-volume-down: rgba(60, 207, 132, 0.45);
   --chart-ma: #f5bd52;
   --font-num: var(--font-ui);
+  --chart-font: var(--font-ui); --chart-font-size: 14px;
   --fs-base: 16px; --fs-sm: 13px; --fs-md: 18px; --fs-lg: 22px; --fs-price: 36px;
   --weight-strong: 700; --weight-bold: 800;
   --cell-pad-y: 8px; --cell-pad-x: 10px;
@@ -230,7 +235,7 @@
   --limit-up: #c3262a;
   --limit-down: #17743f;
   --on-limit: #ffffff;
-  --stale: #736c62;
+  --stale: #6c665c;
   --flash-up: rgba(195, 38, 42, 0.16);
   --flash-down: rgba(23, 116, 63, 0.16);
   --chart-bg: #fffdf8;
@@ -243,6 +248,7 @@
   --chart-volume-down: rgba(23, 116, 63, 0.4);
   --chart-ma: #b06b00;
   --font-num: var(--font-ui);
+  --chart-font: var(--font-ui); --chart-font-size: 14px;
   --fs-base: 16px; --fs-sm: 13px; --fs-md: 18px; --fs-lg: 22px; --fs-price: 36px;
   --weight-strong: 700; --weight-bold: 800;
   --cell-pad-y: 8px; --cell-pad-x: 10px;
