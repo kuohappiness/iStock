@@ -8,7 +8,7 @@
 .wl-scroll { flex: 1; overflow: auto; outline: none; }
 .wl-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
 .wl-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.wl-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 400; text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); }
+.wl-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); }
 .wl-table th.num { text-align: right; }
 .wl-table td { padding: var(--cell-pad-y) var(--cell-pad-x); border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
 .wl-table tr { cursor: pointer; }

@@ -1,6 +1,6 @@
 .tr { overflow: auto; padding: 0 var(--space-md); }
 .tr-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.tr-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 400; text-align: left; padding: calc(var(--cell-pad-y) - 1px) var(--cell-pad-x); }
+.tr-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: var(--weight-normal); text-align: left; padding: calc(var(--cell-pad-y) - 1px) var(--cell-pad-x); }
 .tr-table th.num { text-align: right; }
 .tr-table td { padding: calc(var(--cell-pad-y) - 2px) var(--cell-pad-x); }
 .tr-gap td { text-align: center; color: var(--warn); font-size: var(--fs-sm); }

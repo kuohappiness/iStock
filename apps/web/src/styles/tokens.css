@@ -42,10 +42,14 @@
   --chart-volume-up: rgba(239, 75, 75, 0.45);
   --chart-volume-down: rgba(37, 176, 115, 0.45);
   --chart-ma: #e0a43a;
+  /* 圖表刻度的字：預設照圖表套件原本的字型與 12px。 */
+  --chart-font: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+  --chart-font-size: 12px;
 
   /* 字型：數字一律用等寬數字（font-variant-numeric: tabular-nums），上下對齊。 */
   --font-ui: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   --font-num: var(--font-ui);
+  --weight-normal: 400;
   --weight-strong: 600;
   --weight-bold: 700;
 

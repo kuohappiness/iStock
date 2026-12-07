@@ -1,7 +1,7 @@
 .bk { padding: var(--space-sm) var(--space-md); overflow: auto; }
 .bk-status { color: var(--warn); font-size: var(--fs-sm); min-height: 1.2em; }
 .bk-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.bk-table th { color: var(--muted); font-weight: 400; padding: var(--space-3xs) var(--cell-pad-x); }
+.bk-table th { color: var(--muted); font-weight: var(--weight-normal); padding: var(--space-3xs) var(--cell-pad-x); }
 .bk-table td { padding: calc(var(--cell-pad-y) - 1px) var(--cell-pad-x); }
 .bk-table td.bid:nth-child(2) { color: var(--up); }
 .bk-table td.ask:nth-child(3) { color: var(--down); }
