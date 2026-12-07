@@ -47,6 +47,31 @@ button:disabled { opacity: 0.5; }
 .update-banner { position: fixed; z-index: 1000; top: calc(env(safe-area-inset-top) + var(--space-sm)); left: 50%; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: var(--radius-pill); padding: var(--space-sm) var(--space-xl); white-space: nowrap; }
 body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
 
+/* 代號搜尋的指令列（apps/web/src/palette.ts）：蓋在畫面上方；手機貼著上緣，留位置給鍵盤。 */
+.search-open { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.search-key { font-family: var(--font-ui); font-size: var(--fs-sm); color: var(--muted); }
+@media (pointer: coarse) { .search-key { display: none; } }
+.palette { width: min(560px, calc(100vw - 2 * var(--space-xl))); max-height: 70vh; margin: 10vh auto auto; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); flex-direction: column; overflow: hidden; }
+.palette[open] { display: flex; }
+.palette::backdrop { background: var(--backdrop); }
+.pl-input { margin: var(--space-md); padding: var(--space-sm) var(--space-md); }
+.pl-caption { margin: 0; padding: 0 var(--space-lg) var(--space-xs); color: var(--muted); font-size: var(--fs-sm); }
+.pl-caption[hidden] { display: none; }
+.pl-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; }
+.pl-list li { display: flex; align-items: center; gap: var(--space-lg); padding: var(--space-xs) var(--space-lg); cursor: pointer; }
+.pl-list li[aria-selected="true"] { background: var(--selected-bg); }
+.pl-symbol { font-family: var(--font-num); font-variant-numeric: tabular-nums; min-width: 4.5em; }
+.pl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-kind { color: var(--muted); font-size: var(--fs-sm); }
+.pl-add { padding: var(--space-3xs) var(--space-md); }
+.pl-foot { display: flex; align-items: center; gap: var(--space-lg); flex-wrap: wrap; padding: var(--space-sm) var(--space-lg); border-top: 1px solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
+.pl-group { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.pl-note { margin: 0; padding: 0 var(--space-lg) var(--space-sm); font-size: var(--fs-sm); }
+.pl-note:empty { display: none; }
+.pl-note[data-tone="warn"] { color: var(--warn); }
+@media (pointer: coarse) { .pl-keys { display: none; } }
+@media (max-width: 700px) { .palette { width: calc(100vw - 2 * var(--space-sm)); margin-top: calc(env(safe-area-inset-top) + var(--space-sm)); max-height: 55dvh; } }
+
 /* 手機：單欄，左右滑動（scroll-snap）。 */
 .board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
 .phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
