@@ -53,16 +53,21 @@ function dockviewCss(): Plugin {
 function shellPlugin(): Plugin {
   return {
     name: 'istock-shell',
-    generateBundle(_options, bundle) {
+    // 排在最後（post）：index.html 是 Vite 在 generateBundle 才放進打包結果的，版本要算到它的內容。
+    generateBundle: { order: 'post', handler(_options, bundle) {
+      /** 這裡自己放進去的檔的內容（emitFile 之後不一定馬上看得到）。 */
+      const emitted = new Map<string, string | Uint8Array>();
+      const emit = (fileName: string, source: string | Uint8Array) => {
+        this.emitFile({ type: 'asset', fileName, source });
+        emitted.set(fileName, source);
+      };
       // 圖示。
       const icons: string[] = [];
       for (const name of readdirSync(ICONS).filter((n) => n.endsWith('.png')).sort()) {
-        this.emitFile({ type: 'asset', fileName: `icons/${name}`, source: readFileSync(join(ICONS, name)) });
+        emit(`icons/${name}`, readFileSync(join(ICONS, name)));
         icons.push(`/icons/${name}`);
       }
-      this.emitFile({
-        type: 'asset', fileName: 'manifest.webmanifest',
-        source: JSON.stringify({
+      emit('manifest.webmanifest', JSON.stringify({
           name: 'iStock', short_name: 'iStock', start_url: '/', scope: '/', display: 'standalone',
           background_color: tokenColor('--bg'), theme_color: tokenColor('--bg'),
           icons: [
@@ -70,8 +75,7 @@ function shellPlugin(): Plugin {
             { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
             { src: '/icons/icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           ],
-        }, null, 2),
-      });
+        }, null, 2));
       // 外殼：主程式與它靜態引用的檔（不含動態載入的模組）。
       const shell = new Set<string>();
       const walk = (fileName: string) => {
@@ -84,13 +88,22 @@ function shellPlugin(): Plugin {
       };
       for (const item of Object.values(bundle)) if (item.type === 'chunk' && item.isEntry) walk(item.fileName);
       const precache = ['/', '/manifest.webmanifest', ...[...shell].sort().map((f) => `/${f}`), ...icons];
-      const version = createHash('sha256').update(precache.join('\n')).digest('hex').slice(0, 16);
+      // 版本照外殼每個檔的內容算（不只檔名）：只改 index.html 或圖示時，版本也要換，裝置才會換新的外殼（backlog 已知的限制 R1-N5）。
+      const hash = createHash('sha256');
+      for (const path of precache) {
+        const fileName = path === '/' ? 'index.html' : path.slice(1);
+        const item = bundle[fileName];
+        const content = emitted.get(fileName) ?? (item?.type === 'chunk' ? item.code : item?.source);
+        if (content === undefined) throw new Error(`外殼的檔不在打包結果裡：${path}`);
+        hash.update(path).update('\0').update(content).update('\0');
+      }
+      const version = hash.digest('hex').slice(0, 16);
       const template = readFileSync(join(HERE, 'src/sw-template.js'), 'utf8');
       this.emitFile({
         type: 'asset', fileName: 'sw.js',
         source: template.replace('/*__VERSION__*/', JSON.stringify(version)).replace('/*__PRECACHE__*/', JSON.stringify(precache)),
       });
-    },
+    } },
   };
 }
 

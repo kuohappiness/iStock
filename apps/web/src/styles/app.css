@@ -43,6 +43,8 @@ button:disabled { opacity: 0.5; }
 .pair form { display: flex; gap: var(--space-md); align-items: center; margin-top: var(--space-2xl); }
 .pair input { letter-spacing: 0.2em; text-transform: uppercase; width: 12em; }
 .error { color: var(--up); }
+/* 有新版本的提示（update.ts）：蓋在上方列的正中間，點了重新載入。 */
+.update-banner { position: fixed; z-index: 1000; top: calc(env(safe-area-inset-top) + var(--space-sm)); left: 50%; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: var(--radius-pill); padding: var(--space-sm) var(--space-xl); white-space: nowrap; }
 body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
 
 /* 代號搜尋的指令列（apps/web/src/palette.ts）：蓋在畫面上方；手機貼著上緣，留位置給鍵盤。 */

@@ -48,6 +48,8 @@ export interface ServerOptions {
   /** 寫歷史 K 線的那幾檔（sim-seed）。 */
   history?: { ids: InstrumentId[]; from: string; to: string; minuteDays?: number };
   extraArgs?: string[];
+  /** 網頁 App 的資料夾（預設 apps/web/dist）；伺服器每個請求都從這裡讀，換掉裡面的檔就是換新版。 */
+  webRoot?: string;
 }
 
 export interface E2EServer {
@@ -83,7 +85,7 @@ export async function startServer(options: ServerOptions = {}): Promise<E2EServe
   let log = '';
   let client: AdminClient | undefined;
   const args = (startAt: string) => [MAIN, '--data-dir', dir, '--vault', 'memory', '--port', String(port), '--day', options.day ?? DAY,
-    '--start-at', startAt, '--instruments', String(instruments), '--web-root', DIST, ...(options.extraArgs ?? [])];
+    '--start-at', startAt, '--instruments', String(instruments), '--web-root', options.webRoot ?? DIST, ...(options.extraArgs ?? [])];
 
   const launch = async (args: string[]) => {
     const proc = spawn(process.execPath, args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
