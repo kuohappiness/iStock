@@ -25,7 +25,8 @@ export type WatchlistCommand =
   | { op: 'reorder'; groupId: string; revision: number; instruments: InstrumentId[] }
   | { op: 'createGroup'; groupId: string; name: string }
   | { op: 'renameGroup'; groupId: string; revision: number; name: string }
-  | { op: 'deleteGroup'; groupId: string }
+  /** revision 是使用者確認刪除時看到的那一版：之後另一台加減過股票、改過名，就擋下來（第一批 3b）。 */
+  | { op: 'deleteGroup'; groupId: string; revision: number }
   | { op: 'reorderGroups'; revision: number; groupIds: string[] };
 
 export type RejectCode =

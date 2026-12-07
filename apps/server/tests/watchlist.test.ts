@@ -140,13 +140,29 @@ test('3-13 刪群組：其他群組的位置重新編過，裡面的項目也真
   for (const id of ['g1', 'g2', 'g3']) run({ op: 'createGroup', groupId: id, name: `群組 ${id}` });
   run({ op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
   run({ op: 'add', groupId: 'g1', instrument: 'SIM:A002' });
-  run({ op: 'deleteGroup', groupId: 'g1' });
+  run({ op: 'deleteGroup', groupId: 'g1', revision: 2 });
   assert.deepEqual(store.getWatchlist().groups.map((g) => [g.id, g.position]), [['g2', 0], ['g3', 1]]);
   run({ op: 'createGroup', groupId: 'g4', name: '群組 g4' });
   run({ op: 'createGroup', groupId: 'g1', name: '群組 g1' });
   const list = store.getWatchlist();
   assert.deepEqual(list.groups.map((g) => [g.id, g.position, g.items]), [['g2', 0, []], ['g3', 1, []], ['g4', 2, []], ['g1', 3, []]]);
   assert.equal(list.groupsRevision, 6);
+  db.close();
+});
+
+test('B1-3-5 刪群組帶的 revision 舊了（另一台剛加了一檔）就擋下來，群組與裡面的股票都還在；沒帶 revision 的當成格式不對', async (t) => {
+  const { db, store, run } = await fresh(t);
+  run({ op: 'createGroup', groupId: 'g1', name: '自選' });
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A001' });
+  const seen = store.getWatchlist().groups[0]!.revision;
+  run({ op: 'add', groupId: 'g1', instrument: 'SIM:A002' });
+  const before = store.getWatchlist();
+  assert.deepEqual(run({ op: 'deleteGroup', groupId: 'g1', revision: seen }).result, { ok: false, code: 'staleRevision' });
+  assert.deepEqual(run({ op: 'deleteGroup', groupId: 'g1' } as unknown as WatchlistCommand).result, { ok: false, code: 'badCommand' });
+  assert.deepEqual(run({ op: 'deleteGroup', groupId: 'g1', revision: -1 }).result, { ok: false, code: 'badCommand' });
+  assert.deepEqual(store.getWatchlist(), before);
+  assert.equal(run({ op: 'deleteGroup', groupId: 'g1', revision: seen + 1 }).result.ok, true);
+  assert.deepEqual(store.getWatchlist().groups, []);
   db.close();
 });
 

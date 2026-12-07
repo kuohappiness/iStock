@@ -144,7 +144,7 @@
 {"opId":"op-4-142","deviceId":"dev-4-2","command":{"op":"remove","groupId":"g4x5","instrument":"SIM:A750"}},
 {"opId":"op-4-143","deviceId":"dev-4-1","command":{"op":"reorder","groupId":"g4x5","revision":21,"instruments":["SIM:B346","SIM:A586","SIM:A108","SIM:A008","SIM:B571","SIM:Z731","SIM:A472","SIM:B845L","SIM:Z137","SIM:A782L","SIM:B308","SIM:B084","SIM:Z234","SIM:Z223","SIM:A730","SIM:Z947L","SIM:A615","SIM:Z210","SIM:Z073"]}},
 {"opId":"op-4-144","deviceId":"dev-4-2","command":{"op":"renameGroup","groupId":"g4x5","revision":22,"name":"群組 6（改）"}},
-{"opId":"op-4-145","deviceId":"dev-4-2","command":{"op":"deleteGroup","groupId":"g4x5"}},
+{"opId":"op-4-145","deviceId":"dev-4-2","command":{"op":"deleteGroup","groupId":"g4x5","revision":23}},
 {"opId":"op-4-146","deviceId":"dev-4-2","command":{"op":"reorderGroups","revision":7,"groupIds":["g4x4","g4x3","g4x2","g4x1","g4x0"]}}
 ],
 "expected":{"groupsRevision":8,"groups":[

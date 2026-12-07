@@ -4,7 +4,7 @@
 // - 格式版本記在整個檔一個（meta 的 format）。開啟時比程式新就拒絕、不動那個檔（先用唯讀的連線看）；要升級時先用 SQLite 的備份功能備份，
 //   再在一個交易裡轉換，失敗就整個退回，原本的檔不變（D-004 第 5 點）。
 // - 自選股的正本在伺服器。每個指令帶 op_id：收過的照原本的結果回、不再做一次；做指令與記 op_id 在同一個交易裡。watchlist_op 💡 留 7 天。
-// - 排序與改名帶 revision，舊了就拒絕；群組的增刪與排序看整份清單的 revision（meta 的 groups_revision，規格的表格之外加的）。
+// - 排序、改名與刪除群組帶那個群組的 revision，舊了就拒絕（刪除的 revision 是第一批 3b 加的：另一台剛加進去的股票不會跟著不見）；群組的增刪與排序看整份清單的 revision（meta 的 groups_revision，規格的表格之外加的）。
 // - 上限 💡 50 個群組、每個群組 500 檔、名稱 50 個字；被拒絕的指令什麼都不改。
 // - 裝置的名稱（label）、鑰匙的雜湊都不寫進 log（log 模組也會擋）。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -234,7 +234,7 @@ function checkShape(command: unknown): RejectCode | undefined {
       if (!isValidId(c.groupId) || (c.op === 'renameGroup' && !isRevision(c.revision))) return 'badCommand';
       return isValidName(c.name) ? undefined : 'badName';
     case 'deleteGroup':
-      return isValidId(c.groupId) ? undefined : 'badCommand';
+      return isValidId(c.groupId) && isRevision(c.revision) ? undefined : 'badCommand';
     case 'reorderGroups':
       return isRevision(c.revision) && isStringArray(c.groupIds, LIMITS.groups) ? undefined : 'badCommand';
     default:
@@ -444,7 +444,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         return { changed: [group.id], deleted: [] };
       }
       case 'deleteGroup': {
-        requireGroup(command.groupId);
+        const group = requireGroup(command.groupId);
+        if (command.revision !== group.revision) throw new Reject('staleRevision');
         q.deleteGroup.run(command.groupId);
         renumberGroups(currentGroupIds());
         q.bumpGroupsRevision.run();
