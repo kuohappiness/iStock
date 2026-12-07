@@ -295,10 +295,12 @@ export function saveCorporateActions(db: DatabaseSync, actions: readonly Corpora
     ON CONFLICT (instrument, trading_day) DO UPDATE SET prev_close = excluded.prev_close, reference_price = excluded.reference_price,
       kind = excluded.kind, source = excluded.source, ts = excluded.ts
     WHERE ${overrides(actionRank, 'corporate_action')}`);
+  let changed = 0;
   inTransaction(db, () => {
-    for (const a of actions) upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts);
+    for (const a of actions) changed += Number(upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts).changes);
   });
-  return actions.length;
+  // 真的寫進去（新增或蓋掉）的筆數；比較不優先、被擋下的不算。
+  return changed;
 }
 
 /** 一檔的所有事件（照日期排好）。 */

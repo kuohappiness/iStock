@@ -200,6 +200,8 @@ test('只補洞：kbars 不蓋已經有的交易所或 kbars（舊的資料包�
   await storage.importCorporateActions([action('2026-12-03', 9_100, 2, 'kbars')]);
   assert.deepEqual((await storage.loadCorporateActions(ID)).map((a) => [a.tradingDay, a.referencePrice, a.source]),
     [['2026-12-01', 9_500, 'exchange'], ['2026-12-02', 9_450, 'kbars'], ['2026-12-03', 9_000, 'kbars']]);
+  assert.deepEqual(await storage.importCorporateActions([action('2026-12-03', 9_100, 8_900, 'exchange', 'dividend')]), { saved: 1, mismatched: 0 }, '交易所的事件蓋得掉 kbars');
+  assert.deepEqual((await storage.loadCorporateActions(ID)).at(-1)!.source, 'exchange');
 });
 
 /** 自己做一個資料包（照匯出的格式），測匯入時檔的檢查。 */
@@ -213,7 +215,8 @@ function pack(t: TestContext, edit: (db: DatabaseSync) => void): string {
     INSERT INTO meta VALUES ('format', 'istock-kbars'), ('formatVersion', '1'), ('through', '2026-12-02');
     INSERT INTO instrument VALUES ('${ID}', 'TWSE', '000077', '甲', 'stock', 2), ('TWSE:000099', 'TWSE', '000099', '乙', 'stock', 2);
     INSERT INTO bar_1d VALUES ('${ID}', '2026-12-01', 10000, 10000, 10000, 10000, 1000, NULL), ('${ID}', '2026-12-02', 9000, 9000, 9000, 9000, 1000, NULL),
-      ('TWSE:000099', '2026-12-01', 500, 500, 500, 500, 1000, NULL);`);
+      ('TWSE:000099', '2026-12-01', 500, 500, 500, 500, 1000, NULL);
+    INSERT INTO corporate_action VALUES ('${ID}', '2026-12-02', 10000, 9000, 'dividend'), ('TWSE:000099', '2026-12-01', 600, 500, NULL);`);
   edit(db);
   db.close();
   return file;
@@ -223,13 +226,22 @@ test('匯入的檢查：清單外的商品略過並回報筆數；日期、價�
   const clock = { now: localToMicros('TWSE', '2026-12-04', 20, 0) };
   const s = await server(t, clock);
   await s.commands['kbars-import']!({ path: pack(t, () => {}) });
-  const ok = await s.settle() as { job: { result: { bars: number; skippedInstruments: number; skippedBars: number } } };
-  assert.deepEqual([ok.job.result.bars, ok.job.result.skippedInstruments, ok.job.result.skippedBars], [2, 1, 1]);
+  const ok = await s.settle() as { job: { result: { bars: number; actions: number; skippedInstruments: number; skippedBars: number; skippedActions: number } } };
+  assert.deepEqual([ok.job.result.bars, ok.job.result.actions, ok.job.result.skippedInstruments, ok.job.result.skippedBars, ok.job.result.skippedActions], [2, 1, 1, 1, 1]);
+  await s.commands['kbars-import']!({ path: pack(t, () => {}) });
+  const again = await s.settle() as { job: { result: { bars: number; actions: number } } };
+  assert.deepEqual([again.job.result.bars, again.job.result.actions], [0, 0], '同一個檔再匯入一次：真的寫進去的是 0');
 
   const bad: [string, (db: DatabaseSync) => void, RegExp][] = [
     ['日期的寫法', (db) => db.exec(`UPDATE bar_1d SET trading_day = '2026/12/03' WHERE trading_day = '2026-12-02'`), /格式不對/],
     ['價格不是整數', (db) => db.exec(`UPDATE bar_1d SET close = 90.5 WHERE trading_day = '2026-12-02'`), /格式不對/],
     ['事件的日期', (db) => db.exec(`INSERT INTO corporate_action VALUES ('${ID}', '20261202', 10000, 9000, NULL)`), /格式不對/],
+    ['不存在的日子', (db) => db.exec(`UPDATE bar_1d SET trading_day = '2026-02-31' WHERE trading_day = '2026-12-02'`), /格式不對/],
+    ['最高比收盤低', (db) => db.exec(`UPDATE bar_1d SET high = 8000 WHERE trading_day = '2026-12-02' AND instrument = '${ID}'`), /格式不對/],
+    ['量是負的', (db) => db.exec(`UPDATE bar_1d SET volume = -1 WHERE trading_day = '2026-12-02' AND instrument = '${ID}'`), /格式不對/],
+    ['前收是 0', (db) => db.exec(`UPDATE corporate_action SET prev_close = 0 WHERE instrument = '${ID}'`), /格式不對/],
+    ['清單外的商品也要對', (db) => db.exec(`UPDATE bar_1d SET low = 900 WHERE instrument = 'TWSE:000099'`), /格式不對/],
+    ['事件的商品不在檔的清單', (db) => db.exec(`INSERT INTO corporate_action VALUES ('TWSE:000066', '2026-12-01', 1, 1, NULL)`), /格式不對/],
     ['日 K 的商品不在檔的清單', (db) => db.exec(`INSERT INTO bar_1d VALUES ('TWSE:000066', '2026-12-01', 1, 1, 1, 1, 1, NULL)`), /格式不對/],
     ['小數位數不一樣', (db) => db.exec(`UPDATE instrument SET price_decimals = 3 WHERE instrument = '${ID}'`), /小數位數/],
     ['市場不一樣', (db) => db.exec(`UPDATE instrument SET venue = 'TPEX' WHERE instrument = '${ID}'`), /市場/],

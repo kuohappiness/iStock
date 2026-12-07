@@ -9,7 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSy
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { Bar, CorporateAction } from '@istock/sdk';
-import { addDays, localToMicros } from '@istock/sdk';
+import { addDays, isTradingDayText, localToMicros } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
@@ -225,10 +225,10 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
 
   /**
    * 匯入一個完整檔或更新檔：日 K 與事件記成 kbars（和交易所一樣優先，但只補洞：已經有的交易所或 kbars 不蓋）。
-   * 寫之前先看整個檔：日期的寫法、價格是整數、小數位數與市場和這邊的商品清單一樣；有一處不對整個檔不收。
-   * 這邊的清單沒有的商品略過，筆數回報出來。
+   * 寫之前先看整個檔：日期是真的日子、價格是整數而且開高低收對得上、小數位數與市場和這邊的商品清單一樣、每一列都屬於檔裡的某一檔；
+   * 有一處不對整個檔不收。這邊的清單沒有的商品略過，檔數與筆數回報出來。回報的 bars、actions 是真的寫進去的筆數。
    */
-  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string; skippedInstruments: number; skippedBars: number }> => {
+  const importPack = async (path: string, expected?: string): Promise<{ bars: number; actions: number; through: string; skippedInstruments: number; skippedBars: number; skippedActions: number }> => {
     if (expected && (await sha256File(path)) !== expected.toLowerCase()) throw new KbarsError('雜湊不對：檔案壞了或不是這個版本');
     const db = new DatabaseSync(path, { readOnly: true });
     try {
@@ -237,29 +237,47 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       if (Number(meta.formatVersion) > KBARS_FORMAT_VERSION) throw new KbarsError('檔的格式比這版伺服器新：先更新伺服器');
       const known = new Map(host.core.instrumentList().map((i) => [i.instrument as string, i]));
       const list = db.prepare('SELECT instrument, venue, price_decimals FROM instrument').all() as { instrument: string; venue: string; price_decimals: number }[];
-      const day = "GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'";
-      const badRows = (db.prepare(`SELECT
-        (SELECT count(*) FROM bar_1d WHERE NOT (trading_day ${day}) OR typeof(open) <> 'integer' OR typeof(high) <> 'integer' OR typeof(low) <> 'integer'
-          OR typeof(close) <> 'integer' OR typeof(volume) <> 'integer' OR NOT (turnover IS NULL OR typeof(turnover) = 'integer')) +
-        (SELECT count(*) FROM corporate_action WHERE NOT (trading_day ${day}) OR typeof(prev_close) <> 'integer' OR typeof(reference_price) <> 'integer') +
-        (SELECT count(*) FROM bar_1d WHERE instrument NOT IN (SELECT instrument FROM instrument)) +
-        (SELECT count(*) FROM corporate_action WHERE instrument NOT IN (SELECT instrument FROM instrument)) AS n`).get() as { n: number }).n;
-      if (badRows) throw new KbarsError(`檔裡有 ${badRows} 筆格式不對（日期、價格或商品）：整個檔不收`);
       const mismatched = list.filter((r) => { const i = known.get(r.instrument); return i && (i.venue !== r.venue || i.priceDecimals !== Number(r.price_decimals)); }).length;
       if (mismatched) throw new KbarsError(`檔裡有 ${mismatched} 檔的市場或小數位數和這邊的商品清單不一樣：整個檔不收`);
+      // 寫之前一檔一檔看完整個檔（中間讓出主執行緒，完整檔有幾百萬根）：有一處不對就整個檔不收。
+      const int = (c: string) => `typeof(${c}) <> 'integer'`;
+      const badBars = db.prepare(`SELECT count(*) AS n FROM bar_1d WHERE instrument = ? AND (
+        ${int('open')} OR ${int('high')} OR ${int('low')} OR ${int('close')} OR ${int('volume')} OR (turnover IS NOT NULL AND (${int('turnover')} OR turnover < 0))
+        OR low < 0 OR volume < 0 OR high < max(open, close) OR low > min(open, close))`);
+      const badActions = db.prepare(`SELECT count(*) AS n FROM corporate_action WHERE instrument = ? AND (${int('prev_close')} OR ${int('reference_price')} OR prev_close <= 0 OR reference_price < 0)`);
+      const daysOf = db.prepare('SELECT trading_day AS d FROM bar_1d WHERE instrument = ? UNION SELECT trading_day FROM corporate_action WHERE instrument = ?');
+      const countBars = db.prepare('SELECT count(*) AS n FROM bar_1d WHERE instrument = ?');
+      const countActions = db.prepare('SELECT count(*) AS n FROM corporate_action WHERE instrument = ?');
+      const count = (q: typeof countBars, id: string) => (q.get(id) as { n: number }).n;
+      let listedBars = 0;
+      let listedActions = 0;
+      let badRows = 0;
+      job!.total = list.length * 2;
+      for (const [n, row] of list.entries()) {
+        if (stopping) throw new KbarsError('伺服器要關了');
+        job!.done = n;
+        badRows += count(badBars, row.instrument) + count(badActions, row.instrument);
+        badRows += (daysOf.all(row.instrument, row.instrument) as { d: unknown }[]).filter((r) => typeof r.d !== 'string' || !isTradingDayText(r.d)).length;
+        listedBars += count(countBars, row.instrument);
+        listedActions += count(countActions, row.instrument);
+        if (n % 10 === 9) await yieldNow();
+      }
+      // 不屬於清單裡任何一檔的列（一檔一檔看不到）：總數對不上就是有。
+      const totals = db.prepare('SELECT (SELECT count(*) FROM bar_1d) AS b, (SELECT count(*) FROM corporate_action) AS a').get() as { b: number; a: number };
+      badRows += totals.b - listedBars + totals.a - listedActions;
+      if (badRows) throw new KbarsError(`檔裡有 ${badRows} 筆格式不對（日期、價格或商品）：整個檔不收`);
       let skippedInstruments = 0;
       let skippedBars = 0;
-      const countBars = db.prepare('SELECT count(*) AS n FROM bar_1d WHERE instrument = ?');
+      let skippedActions = 0;
       const barsOf = db.prepare('SELECT trading_day, open, high, low, close, volume, turnover FROM bar_1d WHERE instrument = ? ORDER BY trading_day');
       const actionsOf = db.prepare('SELECT trading_day, prev_close, reference_price, kind FROM corporate_action WHERE instrument = ?');
       let bars = 0;
       let actions = 0;
-      job!.total = list.length;
       for (const [n, row] of list.entries()) {
         if (stopping) throw new KbarsError('伺服器要關了');
-        job!.done = n;
+        job!.done = list.length + n;
         const inst = known.get(row.instrument);
-        if (!inst) { skippedInstruments++; skippedBars += (countBars.get(row.instrument) as { n: number }).n; continue; }
+        if (!inst) { skippedInstruments++; skippedBars += count(countBars, row.instrument); skippedActions += count(countActions, row.instrument); continue; }
         const outBars = (barsOf.all(row.instrument) as Record<string, number | string | null>[]).map((r): Bar => ({
           type: 'bar', v: 0, instrument: inst.instrument, source: KBARS_SOURCE, interval: '1d', tradingDay: String(r.trading_day),
           ts: localToMicros(inst.venue, String(r.trading_day), 13, 30), start: localToMicros(inst.venue, String(r.trading_day)),
@@ -274,8 +292,8 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
         if (outActions.length) actions += (await host.storage.importCorporateActions(outActions)).saved;
         await yieldNow();
       }
-      host.log.info('kbars.imported', { bars, actions, skippedInstruments, skippedBars });
-      return { bars, actions, through: meta.through ?? '', skippedInstruments, skippedBars };
+      host.log.info('kbars.imported', { bars, actions, skippedInstruments, skippedBars, skippedActions });
+      return { bars, actions, through: meta.through ?? '', skippedInstruments, skippedBars, skippedActions };
     } finally {
       db.close();
     }
