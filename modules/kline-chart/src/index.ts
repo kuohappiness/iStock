@@ -77,8 +77,12 @@ export function modeForKey(key: string, current: ChartMode): ChartMode | undefin
 
 interface DeviceSettings { chosen?: string; ma?: boolean; period?: number; pinned?: string[] }
 type PanelSettings = Record<string, { chosen: string; used: number }>;
-const readJson = <T>(key: string, fallback: T): T => {
-  try { return (JSON.parse(localStorage.getItem(key) ?? 'null') as T | null) ?? fallback; } catch { return fallback; }
+/** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
+const readJson = <T extends object>(key: string, fallback: T): T => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as T : fallback;
+  } catch { return fallback; }
 };
 const writeJson = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 存不了也照常 */ } };
 
@@ -100,24 +104,27 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   const device = readJson<DeviceSettings>(KEY, {});
   const panels = readJson<PanelSettings>(PANEL_STORE, {});
-  let chosen: ChartMode = modeFromKey(panels[context.key]?.chosen) ?? modeFromKey(device.chosen) ?? MODES.find((m) => modeKey(m) === '1d')!;
+  const panelChosen = panels[context.key]?.chosen;
+  let chosen: ChartMode = modeFromKey(typeof panelChosen === 'string' ? panelChosen : undefined) ?? modeFromKey(typeof device.chosen === 'string' ? device.chosen : undefined) ?? MODES.find((m) => modeKey(m) === '1d')!;
   let maOn = device.ma ?? true;
   let period = device.period && device.period >= 1 && device.period <= 400 ? device.period : DEFAULT_MA;
-  let pinned: string[] = Array.isArray(device.pinned) ? device.pinned.filter((k) => modeFromKey(k)) : [...DEFAULT_PINNED];
-  const save = () => {
-    // 寫之前重讀一次：同一台裝置的其他 K 線面板也在寫這兩個鍵。
-    const latest = readJson<DeviceSettings>(KEY, {});
-    writeJson(KEY, { ...latest, chosen: modeKey(chosen), ma: maOn, period, pinned });
+  const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
+  let pinned: string[] = readPinned(device);
+  /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
+  const save = (patch: DeviceSettings) => {
+    writeJson(KEY, { ...readJson<DeviceSettings>(KEY, {}), ...patch });
+    if (patch.chosen === undefined) return;
     const all = readJson<PanelSettings>(PANEL_STORE, {});
-    all[context.key] = { chosen: modeKey(chosen), used: Date.now() };
-    const keep = Object.entries(all).sort((a, b) => b[1].used - a[1].used).slice(0, PANELS_MAX);
+    all[context.key] = { chosen: patch.chosen, used: Date.now() };
+    const keep = Object.entries(all).filter(([, v]) => typeof v === 'object' && v !== null && Number.isFinite(v.used))
+      .sort((a, b) => b[1].used - a[1].used).slice(0, PANELS_MAX);
     writeJson(PANEL_STORE, Object.fromEntries(keep));
   };
 
   const choose = (m: ChartMode, input: SwitchInput) => {
     if (modeKey(m) === modeKey(chosen)) return;
     chosen = m;
-    save();
+    save({ chosen: modeKey(chosen) });
     renderBar();
     if (current) context.perf.begin(current, input);
     void load();
@@ -143,8 +150,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const more = document.createElement('div');
   more.className = 'kl-more';
   more.hidden = true;
-  more.setAttribute('role', 'dialog');
+  // 不是會擋住畫面其他地方的對話框，是一組展開的按鈕：用 group，「更多」按鈕的 aria-expanded 說開著沒有。
+  more.setAttribute('role', 'group');
   more.setAttribute('aria-label', '更多週期');
+  more.id = `kl-more-${context.key}`;
+  moreButton.setAttribute('aria-controls', more.id);
   const moreList = document.createElement('div');
   moreList.className = 'kl-more-list';
   const custom = document.createElement('form');
@@ -160,13 +170,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const customError = document.createElement('div');
   customError.className = 'kl-custom-error';
   customError.setAttribute('role', 'status');
+  customError.id = `kl-custom-error-${context.key}`;
+  customInput.setAttribute('aria-describedby', customError.id);
   custom.append('自訂 ', customInput, ' 分 ', customGo, customError);
   more.append(moreList, custom);
   custom.addEventListener('submit', (e) => {
     e.preventDefault();
     const parsed = parseCustomMinutes(customInput.value);
-    if (!parsed.ok) { customError.textContent = parsed.reason; return; }
+    if (!parsed.ok) { customError.textContent = parsed.reason; customInput.setAttribute('aria-invalid', 'true'); return; }
     customError.textContent = '';
+    customInput.removeAttribute('aria-invalid');
     closeMore();
     choose(minuteMode(parsed.minutes), { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
   });
@@ -190,10 +203,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       pin.setAttribute('aria-pressed', String(on));
       pin.setAttribute('aria-label', `${on ? '拿掉釘選' : '釘選'}：${m.label}`);
       pin.addEventListener('click', () => {
-        pinned = on ? pinned.filter((k) => k !== modeKey(m)) : MODES.map(modeKey).filter((k) => k === modeKey(m) || pinned.includes(k));
-        save();
+        // 照裝置上最新的釘選改（另一個 K 線面板可能剛改過）
+        const latest = readPinned(readJson<DeviceSettings>(KEY, {}));
+        pinned = on ? latest.filter((k) => k !== modeKey(m)) : MODES.map(modeKey).filter((k) => k === modeKey(m) || latest.includes(k));
+        save({ pinned });
         renderBar();
-        renderMore();
       });
       row.append(modeButton(m, 'moreMode'), pin);
       return row;
@@ -214,11 +228,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   maLabel.append(maBox, ' 均線 ', maPeriod);
 
   /** 工具列：釘選的週期（照 MODES 的順序），正在看的沒釘選就接在後面，再來是「更多」與均線。 */
+  // 重建按鈕時焦點不能掉到 <body>：快捷鍵掛在這個面板上，焦點掉了就收不到（點一下「日」再按 2 要有用）。
   const renderBar = () => {
+    const active = document.activeElement;
+    const was = active instanceof HTMLElement && bar.contains(active) ? active : null;
     const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
     if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
     bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, maLabel);
     if (!more.hidden) renderMore();
+    if (!was || document.activeElement === was) return;
+    const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
+    const target = sameAs('data-mode', was.dataset.mode ?? was.dataset.moreMode) ?? sameAs('data-pin', was.dataset.pin) ?? was;
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== target) holder.focus({ preventScroll: true });
   };
   renderBar();
 
@@ -228,7 +250,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
     const target = e.target as HTMLElement | null;
     if (target && (target.closest('input, textarea, select, [contenteditable="true"]'))) return;
@@ -313,10 +335,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
   const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
 
-  maBox.addEventListener('change', () => { maOn = maBox.checked; save(); void drawMa(); });
+  maBox.addEventListener('change', () => { maOn = maBox.checked; save({ ma: maOn }); void drawMa(); });
   maPeriod.addEventListener('change', () => {
     const v = Math.round(Number(maPeriod.value));
-    if (v >= 1 && v <= 400) { period = v; save(); void drawMa(); } else maPeriod.value = String(period);
+    if (v >= 1 && v <= 400) { period = v; save({ period }); void drawMa(); } else maPeriod.value = String(period);
   });
 
   const onBar = (b: Bar) => {

@@ -140,6 +140,15 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   assert.equal(await kline().locator('.kl-chart').getAttribute('data-interval'), '1m', '焦點在輸入框時沒切');
   await kline().locator('.kl-ma input[type=number]').fill('20');
   await kline().locator('.kl-ma input[type=number]').press('Tab');
+  // 用滑鼠點工具列或「更多」裡的週期之後（按鈕重建了），焦點還在面板裡，快捷鍵照樣有用
+  await kline().locator('.kl-bar > button[data-mode="1d"]').click();
+  await waitChart(kline(), '1d', 'SIM:A001');
+  await page.keyboard.press('2');
+  await waitChart(kline(), '2m', 'SIM:A001');
+  await chooseMode(kline(), '10m');
+  await waitChart(kline(), '10m', 'SIM:A001');
+  await page.keyboard.press('1');
+  await waitChart(kline(), '1m', 'SIM:A001');
 });
 
 test('B1-1-4 在 8 種分 K、日、還原日之間切 30 次還是同一個 canvas；同一級之間切、從 20 天切到 5 天的都不發新的請求', async () => {
@@ -291,6 +300,16 @@ test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請�
   await until(async () => klines().count(), (n) => n === 2, '兩個 K 線面板');
   await waitChart(klines().nth(0), '15m');
   await waitChart(klines().nth(1), '1m');
+
+  // 一個面板釘選、另一個面板之後切週期：釘選不被蓋回去
+  await klines().nth(0).locator('.kl-more-toggle').click();
+  await klines().nth(0).locator('[data-pin="30m"]').click();
+  assert.equal(await klines().nth(0).locator('.kl-bar > button[data-mode="30m"]').count(), 1, '釘選之後露在工具列上');
+  await klines().nth(0).locator('.kl-more-toggle').click();
+  await chooseMode(klines().nth(1), '2m');
+  await waitChart(klines().nth(1), '2m');
+  const pinned = await page.evaluate(() => (JSON.parse(localStorage.getItem('istock.kline') ?? '{}') as { pinned?: string[] }).pinned ?? []);
+  assert.ok(pinned.includes('30m'), `另一個面板切週期之後釘選還在（${pinned.join('、')}）`);
 });
 
 test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設', async () => {

@@ -3,8 +3,8 @@
 // - 今天形成中的日 K 由報價（快照與即時成交）組：開高低收量；伺服器的日 K 在收盤後才寫，今天那一根以報價為準。
 // - 每個週期的預設範圍（💡，docs/tasks/first-release-batch1.md 第 1 段）：分 K 不到 5 分的近 5 個交易日、5 分到不到 60 分的近 20 個、
 //   60 分以上的近 60 個；日 K 近 2 年、週 K 近 5 年、月 K 近 10 年。
-import { addDays, adjustDailyBars, localToMicros, mergeBars, mergeDailyBars, minutesOf, parseInstrumentId } from '@istock/sdk';
-import type { Bar, ChartInterval, CorporateAction, InstrumentId, Micros, MinuteInterval, TradingDay } from '@istock/sdk';
+import { addDays, adjustDailyBars, bucketStart, localToMicros, mergeBars, mergeDailyBars, MICROS_PER_MINUTE, minutesOf, parseInstrumentId } from '@istock/sdk';
+import type { Bar, ChartInterval, CorporateAction, InstrumentId, Micros, MinuteInterval, TradingDay, Venue } from '@istock/sdk';
 import type { QuoteState } from './state.ts';
 
 /** 分 K 的預設範圍（交易日數）：天數分三級，同一級的週期之間切換不用再拿資料。 */
@@ -36,6 +36,19 @@ export function rangeByStart(bars: readonly Bar[], from: Micros, to: Micros): [n
   };
   const i = lower(from);
   return [i, Math.max(i, lower(to))];
+}
+
+/**
+ * 排好的 1 分 K 裡，at 所在的那一根 N 分 K（資料中心的 barFor：收到一根 1 分 K 就叫一次）。二分找那一桶，不整檔掃（B1-1-7）。
+ */
+export function minuteBarAt(bars: readonly Bar[], interval: MinuteInterval, at: Micros, venue: Venue): Bar | undefined {
+  const n = minutesOf(interval);
+  if (n === undefined) return undefined;
+  const start = n === 1 ? at : bucketStart(at, { count: n, unit: 'm' }, venue);
+  const [i, j] = rangeByStart(bars, start, start + n * MICROS_PER_MINUTE);
+  if (i === j) return undefined;
+  if (n === 1) return bars[i]!.start === at ? bars[i] : undefined;
+  return mergeBars(bars.slice(i, j), interval)[0];
 }
 
 /** 日期往前 years 年（同月同日；2/29 往前到 2/28）。 */

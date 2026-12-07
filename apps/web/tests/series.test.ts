@@ -2,9 +2,9 @@
 // 預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localToMicros } from '@istock/sdk';
+import { bucketStart, localToMicros, mergeBars } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -172,4 +172,31 @@ test('B1-1-7 rangeByStart：60 個交易日的 1 分 K，找一桶讀陣列的�
   assert.deepEqual([i, j], [scan[0], scan.at(-1)! + 1]);
   assert.deepEqual(rangeByStart(bars, to + 365 * 86_400_000_000, to + 366 * 86_400_000_000), [n, n], '找不到時是空的一段');
   assert.deepEqual(rangeByStart([], from, to), [0, 0]);
+});
+
+test('B1-1-7 minuteBarAt（資料中心的 barFor）：收到一根 1 分 K 找那一桶，讀陣列的次數不超過 2·log₂n＋4 加那一桶的根數；結果和舊的全掃一樣', () => {
+  const days: string[] = [];
+  for (let d = new Date(Date.UTC(2026, 8, 1)); days.length < 60; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
+  }
+  const bars: Bar[] = days.flatMap((day) => Array.from({ length: 270 }, (_, i) => minute(day, 9 + Math.floor(i / 60), i % 60, 100 + (i % 7), 1 + (i % 3))));
+  const n = bars.length;
+  const at = localToMicros('SIM', days[37]!, 10, 22);
+  for (const [interval, size] of [['15m', 15], ['60m', 60], ['7m', 7]] as const) {
+    let reads = 0;
+    const counted = new Proxy(bars, { get(target, key, receiver) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
+    const got = minuteBarAt(counted, interval, at, 'SIM')!;
+    assert.ok(reads <= 2 * Math.log2(n) + 4 + size, `${interval} 讀了 ${reads} 次（n=${n}）`);
+    // 舊的做法：整檔掃，每一根算一次桶子
+    const count = Number.parseInt(interval, 10);
+    const start = bucketStart(at, { count, unit: 'm' }, 'SIM');
+    const old = mergeBars(bars.filter((b) => bucketStart(b.start, { count, unit: 'm' }, 'SIM') === start), interval)[0];
+    assert.deepEqual(got, old, interval);
+  }
+  // 寫死的例子：10:15～10:29 那一根 15 分 K
+  const bar = minuteBarAt(bars, '15m', at, 'SIM')!;
+  assert.equal(bar.start, localToMicros('SIM', days[37]!, 10, 15));
+  assert.deepEqual([bar.open, bar.high, bar.low, bar.close], [100 + (75 % 7), 106, 100, 100 + (89 % 7)]);
+  assert.equal(minuteBarAt(bars, '1m', at, 'SIM'), bars.find((b) => b.start === at));
+  assert.equal(minuteBarAt(bars, '1m', at + 1, 'SIM'), undefined, '1 分 K 要剛好對上');
 });
