@@ -81,7 +81,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   root.append(head, scroller);
 
   let groupId: string | undefined;
-  /** 畫這些列的時候群組是哪一版（拖曳排序時帶回去）。 */
+  /** 畫面上這些列是哪個群組、哪一版（拖曳排序、移除用這個，不用會變的 groupId；審查 S1）。 */
+  let rowsGroup: string | undefined;
   let groupRevision = 0;
   let editing = false;
   /** 正在拖的時候清單變了：放開之後再重畫。 */
@@ -101,7 +102,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
-      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); renderTabs(); renderRows(); });
+      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); renderTabs(); scroller.scrollTop = 0; renderRows(); });
       return b;
     }));
     tools.render();
@@ -138,6 +139,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (drag.active()) { renderLater = true; return; }
     unwatch();
     const group = context.watchlist.groups().find((g) => g.id === groupId);
+    rowsGroup = group?.id;
     groupRevision = group?.revision ?? 0;
     const ids = group ? [...group.items] : [];
     rows = ids.map((id) => {
@@ -158,9 +160,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       remove.className = 'wl-remove';
       remove.textContent = '×';
       remove.setAttribute('aria-label', `從這個群組移除 ${id.split(':')[1] ?? id}`);
+      const owner = group?.id;
       remove.addEventListener('click', () => {
-        if (!groupId) return;
-        void context.watchlist.remove(groupId, id).then((r) => { note.textContent = r.ok ? '' : reasonText(r.reason); });
+        if (!owner) return;
+        void context.watchlist.remove(owner, id).then((r) => { note.textContent = r.ok ? '' : reasonText(r.reason); });
       });
       removeCell.append(remove);
       tr.addEventListener('pointerup', (e) => {
@@ -174,19 +177,20 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     });
     body.replaceChildren(...rows.map((r) => r.tr));
     empty.hidden = rows.length > 0;
-    highlight();
+    // 重畫（排序、移除、另一台的變動）只更新選取的樣式、不捲動：整理長清單時不會每動一次就被捲回選取的那一列（審查 M2）
+    highlight(false);
     const byId = new Map(rows.map((r) => [r.id, r]));
     unwatch = context.data.watch(ids, (changed) => { for (const id of changed) { const r = byId.get(id); if (r) update(r, true); } });
   };
 
-  const highlight = () => {
+  const highlight = (scroll: boolean) => {
     for (const r of rows) {
       const on = r.id === selected;
       r.tr.classList.toggle('selected', on);
       if (on) r.tr.setAttribute('aria-selected', 'true'); else r.tr.removeAttribute('aria-selected');
     }
     // 只捲自選股自己的捲軸（上下）：用 scrollIntoView 的話，外面能左右捲的版面（手機的單欄）也會被捲回自選股這一頁。
-    const tr = rows.find((r) => r.id === selected)?.tr;
+    const tr = scroll ? rows.find((r) => r.id === selected)?.tr : undefined;
     if (tr) {
       const top = tr.offsetTop - (table.tHead?.offsetHeight ?? 0);
       const bottom = tr.offsetTop + tr.offsetHeight;
@@ -227,11 +231,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (!codes.length) return;
     addButton.disabled = true;
     note.textContent = '';
+    // 加進按下去時看的那個群組：加到一半切了群組、那個群組被藏起來，剩下的不會跑到別的群組（審查 m6）
+    const target = groupId;
     void (async () => {
       const failed: string[] = [];
       let reason: string | undefined;
       for (const code of codes) {
-        const r = await context.watchlist.add(groupId, code);
+        if (target && !context.watchlist.groups().some((g) => g.id === target)) { failed.push(code); reason ??= '這個群組不在了'; continue; }
+        const r = await context.watchlist.add(target, code);
         if (r.ok) continue;
         failed.push(code);
         reason ??= r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : r.reason === 'duplicate' ? '已經在這個群組裡' : (r.reason ?? '沒有加進去');
@@ -248,20 +255,18 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     scroller,
     mode: (e) => ((e.target as Element).closest('.wl-handle') ? (editing ? 'now' : false) : e.pointerType === 'mouse' ? 'threshold' : false),
     onDrop: (order) => {
-      if (!groupId) return;
+      const target = rowsGroup;
+      if (!target) return;
       const byId = new Map(rows.map((r) => [r.id, r]));
       rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
-      const target = groupId;
       void context.watchlist.reorder(target, groupRevision, order).then((r) => {
         note.textContent = r.ok ? '' : reasonText(r.reason);
-        if (!r.ok && groupId === target) renderRows(); // 被擋：照最新的清單畫回去
+        if (!r.ok && rowsGroup === target) renderRows(); // 被擋：照最新的清單畫回去
       });
-      if (renderLater) { renderLater = false; renderRows(); }
     },
+    // 手勢結束（有沒有改順序都一樣）：拖的時候錯過的重畫補上
+    onEnd: () => { if (renderLater) { renderLater = false; renderRows(); } },
   });
-  // 放開了但順序沒變（或取消）：拖的時候錯過的重畫補上
-  body.addEventListener('pointerup', () => { queueMicrotask(() => { if (renderLater && !drag.active()) { renderLater = false; renderRows(); } }); });
-  body.addEventListener('pointercancel', () => { queueMicrotask(() => { if (renderLater && !drag.active()) { renderLater = false; renderRows(); } }); });
 
   editButton.addEventListener('click', () => {
     editing = !editing;
@@ -278,7 +283,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   return {
     setInstrument(id) {
       selected = id;
-      highlight();
+      highlight(true);
     },
     dispose() {
       unwatch();
