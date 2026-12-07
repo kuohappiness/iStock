@@ -237,7 +237,7 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.equal(scripts.test, 'node tools/run-tests.mjs');
   assert.equal(scripts.check, 'node tools/workspace-check.mjs');
   assert.equal(scripts.typecheck, 'tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/web/e2e/tsconfig.json');
-  assert.equal(scripts.e2e, 'node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts apps/web/e2e/kline-live.e2e.ts');
+  assert.equal(scripts.e2e, 'node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts apps/web/e2e/kline-live.e2e.ts apps/web/e2e/kline-intervals.e2e.ts');
   // web（骨架第 5 段）：打包、掃打包的輸出、瀏覽器測試都在，順序不能換。
   const web = [...jobs.web.matchAll(/^ {6}- run: (.+)$/gm)].map((m) => m[1]);
   assert.deepEqual(web, ['node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"', 'pnpm install --frozen-lockfile', 'pnpm exec playwright install --with-deps chromium', 'pnpm build:web', 'node tools/scan-build.mjs apps/web/dist', 'pnpm e2e']);
