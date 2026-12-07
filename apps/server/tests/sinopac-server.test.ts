@@ -17,7 +17,7 @@ import type { Core } from '../src/core/core.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { createSinopacServer, skipInScan } from '../src/sources/sinopac.ts';
+import { countApps, createSinopacServer, skipInScan } from '../src/sources/sinopac.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
 import { at, DAY } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
@@ -41,6 +41,9 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   writeFileSync(binary, 'not really a program');
   const pin: ShioajiPin = { url: '', wheelSha256: '', member: '', fileName: 'shioaji-fake', binarySha256: sha256(readFileSync(binary)) };
   let childPid: number | undefined;
+  let logouts = 0;
+  const stopHooks: (() => Promise<void> | void)[] = [];
+  const stoppedHooks: (() => Promise<void> | void)[] = [];
   const platform: SinopacPlatform = { ...sinopacPlatform(), listeners: async () => (childPid ? [{ pid: childPid, address: '127.0.0.1' }] : []) };
   const [apiKey, secretKey] = fake.auth.split(':') as [string, string];
   const vault = createMemoryVault();
@@ -50,12 +53,16 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
     dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: { home: repo, temp: dir },
     source: {
       pin, platform, listenerPollMs: 20,
-      spawn: (_file, _args, options) => { const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); childPid = c.pid; return c; },
+      // 停下時的登出（utils token clean --all）馬上結束；其他的是一直跑的 shioaji。
+      spawn: (_file, args, options) => {
+        if (args[0] === 'utils') { logouts++; return nodeSpawn(process.execPath, ['-e', ''], options); }
+        const c = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); childPid = c.pid; return c;
+      },
     },
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: () => undefined });
+  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();
@@ -66,7 +73,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   });
   adapter.start();
   await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
-  return { fake, dir, server, commands, apiKey, secretKey, emitted, vault };
+  return { fake, dir, server, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
 }
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
@@ -81,12 +88,29 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.ok(fake.requests.some((r) => r.path === '/api/v1/auth/usage' && r.authorized));
   const checks = await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[];
   const byName = (prefix: string) => checks.find((c) => c.name.startsWith(prefix));
-  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
+  for (const name of ['shioaji 程式的雜湊', 'shioaji 在跑', '聽那個埠的全部是自己啟動的', '帶金鑰的請求可以送', '沒帶認證的 HTTP', '沒帶認證的 SSE', '別的網站的 Origin', '工作資料夾與上層的資料夾都沒有 .env', '給子程序的環境變數', '/api/v1/info 的模式', 'shioaji 上沒有上傳的網頁程式', '權限：伺服器的資料夾', '權限：shioaji 的資料夾']) {
     assert.equal(byName(name)?.ok, true, `${name}：${byName(name)?.detail}`);
   }
   // 印出來的不帶金鑰。
   const text = JSON.stringify(checks);
   assert.ok(!text.includes(fake.auth.split(':')[0]!) && !text.includes(fake.auth.split(':')[1]!));
+  // 8-1 補做：有上傳的網頁程式、查不到、看不懂回應都不過。
+  const appsCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('shioaji 上沒有上傳的網頁程式'));
+  fake.apps = ['dash'];
+  assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '1 個' });
+  fake.apps = [{ name: 'dash' }];
+  assert.equal((await appsCheck())?.ok, false);
+  fake.apps = [];
+  fake.failNext('/api/v1/apps', 404);
+  assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
+});
+
+test('8-1 補做：GET /api/v1/apps 只認 { apps: [名稱…] }，其他格式看不懂（不當成 0 個）', () => {
+  assert.equal(countApps({ apps: [] }), 0);
+  assert.equal(countApps({ apps: ['a', 'b'] }), 2);
+  for (const value of [[], ['a'], null, 'x', {}, { apps: {} }, { apps: [{}] }, { total: 2, apps: [] }, { dash: [] }, { apps: [], errors: [] }, { data: { apps: ['a'] } }]) {
+    assert.equal(countApps(value), undefined, JSON.stringify(value));
+  }
 });
 
 test('握手：存下 /openapi.json，和轉接器以為的格式一樣時沒有差異', async (t) => {
@@ -143,4 +167,14 @@ test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的�
   assert.ok(!skipInScan(join('data', 'other', 'site-packages'), finlab), 'FinLab 以外的不跳過');
   for (const name of ['NTUSER.DAT', 'ntuser.dat.LOG1', 'UsrClass.dat', 'UsrClass.dat.LOG2']) assert.ok(skipInScan(join('home', name), finlab), name);
   assert.ok(!skipInScan(join('home', 'notes.dat'), finlab));
+});
+
+test('8-1 補做：伺服器停下時，核心停下之後（不是之前）才停來源、等 shioaji 結束、登出一次', async (t) => {
+  const { server, logouts, stopHooks, stoppedHooks } = await setup(t);
+  for (const hook of stopHooks) await hook();
+  assert.equal(logouts(), 0, '核心停之前不登出');
+  for (const hook of stoppedHooks) await hook();
+  assert.equal(logouts(), 1);
+  assert.equal(await server.source?.close(), 'ok', '之後再叫一次拿到同一個結果，不會再登出');
+  assert.equal(logouts(), 1);
 });

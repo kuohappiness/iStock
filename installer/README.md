@@ -131,8 +131,8 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 3. 伺服器那台電腦是筆電的話，改電源設定（**使用者自己做**，程式不替你改，D-004 第 1 點）。伺服器只在盤中要求不睡，13:45 之後放掉；收盤後的快照與 14:00 的盤後回補要幾分鐘，所以「接上電源」時的「睡眠」也設成「永不」或 30 分鐘以上（第 6 段補審 126③）。控制台 →「電源選項」→「選擇蓋上螢幕時的行為」，「接上電源」那一欄的「當我蓋上螢幕時」選「不執行任何動作」，按「儲存變更」。**做完會看到**：插著電闔上蓋子，Tailscale 的裝置清單裡這台電腦還是連線中。
 4. 註冊服務：在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑
    `powershell -ExecutionPolicy Bypass -Command "& .\installer\dev-service.ps1 -Name istock -AutoStart -ServerArgs @('--source','sinopac','--record','day1','--measure')"`。
-   `-AutoStart` 讓服務開機自動啟動；沒加的話電腦重開之後服務是停的，交易日早上要自己 `Start-Service istock`。腳本也會建一個用 SYSTEM 每分鐘查 Tailscale 轉送的排程，並讓服務帳號讀得到效能數字；之前裝過的服務加 `-Update` 補上，再重開服務。
-   Windows 會跳出確認的視窗。`--record` 把原始推播錄進 repo 的 `.local\recordings\`（只有服務帳號讀得到）；之前用自己的帳號錄過、那個資料夾已經在的話，腳本會停下，把裡面的檔搬走、資料夾刪掉再跑。
+   `-AutoStart` 讓服務開機自動啟動；沒加的話電腦重開之後服務是停的，交易日早上要自己 `Start-Service istock`。腳本也會建一個用 SYSTEM 每分鐘查 Tailscale 轉送的排程，並讓服務帳號讀得到效能數字；之前裝過的服務加 `-Update` 補上（也會把服務的停止時限改成 30 秒，重開服務後生效），再重開服務。
+   Windows 會跳出確認的視窗。`--record` 把原始推播錄進 repo 的 `.local\recordings\`（只有服務帳號讀得到）；之前用自己的帳號錄過、那個資料夾已經在的話，腳本會停下，照訊息連同裡面的檔改擁有者再跑（不要刪，裡面是錄好的行情）。
    **做完會看到**：「已註冊服務 istock」與一行「管它：pnpm istock-admin status --data-dir "…"」。之後每個 `istock-admin` 指令都加這個 `--data-dir`（下面寫成 `<資料夾>`）。
    `pnpm istock-admin` 叫不起來（全域的 pnpm 捷徑壞了）時，先照第 10 步第 3 點把 Node 26 接進 PATH，再用 `node apps/server/src/admin-cli.ts` 代替 `pnpm istock-admin`，後面一樣。查詢的指令用一般（不是系統管理員）的視窗跑：8-3 要確認自己的帳號讀不到服務的資料夾。
 5. 啟動：同一個系統管理員的視窗跑 `Start-Service istock`。還沒有金鑰，所以先不下載 `shioaji`；第 6 步存好金鑰、跑 `source-restart` 之後才下載固定版本、核對雜湊（第一次要幾秒到幾十秒，`source` 這時還是 `noKey`，不用再按一次）。**做完會看到**：`pnpm istock-admin status --data-dir <資料夾>` 印出伺服器的狀態（「行情：有真的來源」，還沒有金鑰所以「能不能服務：不行」）；`pnpm istock-admin source --data-dir <資料夾>` 的 `state.kind` 是 `noKey`（等金鑰）。
@@ -143,6 +143,6 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 8. 讓 iPhone、iPad 連到這個伺服器：照第 10 步的 4～7 點（接上 443 的轉送、`set-host`、配對、`doctor`），每個指令都加 `--data-dir <資料夾>`。服務的資料夾是新的，裝置要重新配對。
 9. 伺服器那台電腦的時鐘要準（**使用者自己做**，一次就好）：系統管理員的 PowerShell 跑 `Set-Service w32time -StartupType Automatic`、`Start-Service w32time`、`w32tm /config /manualpeerlist:"time.windows.com,0x9" /syncfromflags:manual /update`、`w32tm /resync /force`。基準機的時間服務原本沒開，時鐘快了 1.3 秒，量出來的延遲跟著多 1.3 秒。**做完會看到**：最後一行是「命令已經成功完成」；`w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly` 印出的差在 ±0.01 秒內。
 10. 交易日要做的量測照 [skeleton.md 第 8 段](../docs/tasks/skeleton.md#第-8-段接真的來源永豐的轉接器在基準機上量)，AI 會一步一步給指令。
-11. 做完：到永豐網站作廢這次用的金鑰（**使用者自己做**）；系統管理員的視窗跑 `Stop-Service istock`。要移除服務時跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Uninstall`（資料夾不會刪，裡面有保管處）。**做完會看到**：「已移除服務 istock」。
+11. 做完：先在系統管理員的視窗跑 `Stop-Service istock`（伺服器停下時會請 `shioaji` 向永豐登出、清掉登入暫存，要用還有效的金鑰），再到永豐網站作廢這次用的金鑰（**使用者自己做**）。要移除服務時跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Uninstall`（資料夾不會刪，裡面有保管處）。**做完會看到**：「已移除服務 istock」。
 
 正式的安裝檔（程式複製到只有系統管理員改得動的地方、開機自動啟動）之後才做。

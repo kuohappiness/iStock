@@ -29,6 +29,8 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['GET', '/api/v1/stream/data'],
   // 握手時存下它的介面說明（第 8 段）。
   ['GET', '/openapi.json'],
+  // 8-1：check-source 看有沒有上傳的網頁程式（只列出，不上傳、不刪）。
+  ['GET', '/api/v1/apps'],
 ];
 const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, '[A-Za-z0-9]+')}$`);
 const PATTERNS = ALLOWED.map(([m, p]) => [m, pattern(p)] as const);

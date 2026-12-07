@@ -8,8 +8,8 @@
 // 指令：
 // - source、source-restart：來源的狀態（含 shioaji 為什麼結束的種類，不含原文）；再試一次（今天的重啟次數歸零）。
 // - check-source（8-1、8-3）：程式的雜湊、聽埠的是自己啟動的那一個而且只在 127.0.0.1、沒帶認證的 HTTP 與 SSE 被拒、
-//   別的網站的 Origin 拿不到允許、工作資料夾沒有 .env、預設的 log 與暫存位置沒有新的檔、子程序的環境變數的名稱、模式、
-//   資料夾的權限（SID 比對）。
+//   別的網站的 Origin 拿不到允許、工作資料夾與上層的資料夾都沒有 .env、預設的 log 與暫存位置沒有新的檔、子程序的環境變數的名稱、模式、
+//   沒有上傳的網頁程式、資料夾的權限（SID 比對）。
 // - check-secrets（8-2）：服務那邊讀得到的地方找金鑰的片段（伺服器的資料夾、錄行情的資料夾、服務帳號的家目錄與暫存、
 //   服務管理員的 log）。check-secrets-tokens：istock-admin 送來使用者那邊的字段，這裡比對、只回哪幾段對得上
 //   （金鑰、片段與雜湊都不離開服務）。都是非同步、檔與檔之間讓出主執行緒；還是建議收盤後跑。
@@ -25,7 +25,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSinopacSource, diffOpenApi, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { createSinopacSource, diffOpenApi, findDotEnv, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, MarketData } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
@@ -175,6 +175,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         });
       }
       const need = (): SinopacSource => { if (!source) throw new AdminError('永豐的來源還沒建立'); return source; };
+      // 伺服器正常停下：核心停下（來源停了、資料庫關了）之後，等 shioaji 結束，再請它向永豐登出、清掉登入暫存（8-1 補做）。
+      // 排在核心之後：登出要連外網，不讓它擋住資料庫正常關，核心停之前來源也不會被當成還連著、白送查詢。
+      host.onStopped(async () => { await source?.close(); });
       /** 保管處裡所有值的片段（只在伺服器裡）。 */
       const matcher = () => {
         const vault = host.vault();
@@ -241,7 +244,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const origin = await rawCors(`${base}/api/v1/info`);
             checks.push({ name: '別的網站的 Origin 拿不到允許（CORS）', ok: origin !== undefined && (origin.status >= 400 || !origin.allowed), detail: origin ? `HTTP ${origin.status}，${origin.allowed ? '有' : '沒有'}允許的標頭` : '連不上' });
           }
-          checks.push({ name: '工作資料夾沒有 .env', ok: !existsSync(join(s.dirs.work, '.env')), detail: '' });
+          const dotEnv = findDotEnv(s.dirs.work);
+          checks.push({ name: '工作資料夾與上層的資料夾都沒有 .env（shioaji 會往上找）', ok: dotEnv === undefined, detail: dotEnv ? '有（路徑不印出來）' : '' });
           const stray = newFiles([homedir(), ...options.platform.measure.appDataDirs(), tmpdir()], startedAt);
           checks.push({ name: '預設的 log 與暫存位置沒有 shioaji 的新檔', ok: stray === 0, detail: `${stray} 個` });
           // 給子程序的環境變數的名稱（不是讀實際的子程序：那一部分是 6-4 的單元測試）。集合相等：多一個也不過。
@@ -250,6 +254,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const same = names.length === expected.size && names.every((n) => expected.has(n));
           checks.push({ name: '給子程序的環境變數就是列出來的那幾個（實際的子程序看單元測試 6-4）', ok: same, detail: names.join(',') });
           checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}`, ok: s.adapter.mode === 'ok', detail: s.adapter.mode });
+          // 8-1：上傳的網頁程式不用金鑰就打得開、又和它的介面同一個網站，等於繞過金鑰：一個都不能有（伺服器自己不會上傳）。
+          const apps = await s.client.get<unknown>('/api/v1/apps');
+          const appCount = apps.ok ? countApps(apps.value) : undefined;
+          checks.push({
+            name: 'shioaji 上沒有上傳的網頁程式',
+            ok: appCount === 0,
+            detail: apps.ok ? (appCount === undefined ? '看不懂回應（預期 { apps: [名稱…] }）' : `${appCount} 個`) : `查不到：${apps.error.kind === 'http' ? `HTTP ${apps.error.status}` : apps.error.kind}`,
+          });
           // 8-3：權限用 SID 比對（platform.checkPrivate）。
           const recordings = join(repoRoot, '.local', 'recordings');
           for (const [name, path, kind] of [
@@ -400,6 +412,18 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
     },
   };
+}
+
+/**
+ * GET /api/v1/apps 回的程式個數。1.8.0 回 `{ apps: string[] }`（它內嵌的儀表板這樣讀：`e.apps??[]`，每一項拿去組 `/apps/<名稱>/`）。
+ * 只認這個格式：多了別的欄位、apps 不是字串的陣列都回 undefined（看不懂就不通過，不當成 0 個）。
+ */
+export function countApps(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value);
+  const apps = (value as { apps?: unknown }).apps;
+  if (keys.length !== 1 || !Array.isArray(apps) || !apps.every((a) => typeof a === 'string')) return undefined;
+  return apps.length;
 }
 
 function describeState(s: SinopacSource): string {

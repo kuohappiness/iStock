@@ -88,7 +88,10 @@ test('6-2 允許清單：行情、商品資料與用量；下單、上傳應用�
   assert.equal(isAllowed('GET', '/api/v1/data/contracts/000012/info'), true, '一檔的商品資料');
   assert.equal(isAllowed('GET', '/api/v1/data/contracts/00../info'), false, '代號只能是英數字');
   assert.equal(isAllowed('GET', '/api/v1/data/contracts/000012/info/x'), false);
-  for (const path of ['/api/v1/order/place_order', '/api/v1/apps', '/api/v1/agent/harness', '/api/v1/auth/login', '/api/v1/portfolio/account_balance']) {
+  for (const path of ['/api/v1/order/place_order', '/api/v1/apps/dash', '/api/v1/agent/harness', '/api/v1/auth/login', '/api/v1/portfolio/account_balance']) {
     assert.equal(isAllowed('POST', path) || isAllowed('GET', path), false, path);
   }
+  // 8-1：只能列出上傳的網頁程式，不能上傳（POST）。
+  assert.equal(isAllowed('GET', '/api/v1/apps'), true);
+  assert.equal(isAllowed('POST', '/api/v1/apps'), false);
 });
