@@ -167,13 +167,18 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   };
 
   const failed = () => { state = { kind: 'binary', reason: 'download' }; down(); };
+  /** 正在跑的那一次 start()：等金鑰的計時器、source-restart、stop 後馬上 start 同時來時只跑一次（補審 N2）。 */
+  let starting: Promise<void> | undefined;
+  /** 上一個程序管理還在結束：新的等它結束再開，不會同時有兩個 shioaji。 */
+  let stopping: Promise<void> | undefined;
+  const startOnce = (): Promise<void> => (starting ??= start().catch(failed).finally(() => { starting = undefined; }));
   const start = async (): Promise<void> => {
     const apiKey = options.secret(SINOPAC_SECRETS.apiKey);
     const secretKey = options.secret(SINOPAC_SECRETS.secretKey);
     if (!apiKey || !secretKey) {
       if (state.kind !== 'noKey') { options.log?.warn('sinopac.no-key'); down(); }
       state = { kind: 'noKey' };
-      const t = setTimeout(() => { if (running && state.kind === 'noKey') void start().catch(failed); }, KEY_RETRY_MS);
+      const t = setTimeout(() => { if (running && state.kind === 'noKey') void startOnce(); }, KEY_RETRY_MS);
       t.unref?.();
       return;
     }
@@ -186,6 +191,8 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       down();
       return;
     }
+    await stopping;
+    if (!running || proc) return;
     proc = createShioajiProcess({
       pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
       env: envOptions(), platform, today: options.today, onState,
@@ -211,24 +218,25 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     start() {
       if (running) return;
       running = true;
-      void start().catch(failed);
+      void startOnce();
     },
     stop() {
       running = false;
       generation++;
       adapter.stop();
-      void proc?.stop();
+      if (proc) { const ending = proc.stop(); stopping = ending.finally(() => { if (stopping === ending) stopping = undefined; }); proc = undefined; }
     },
     restartProcess() {
       if (!running) return;
       if (proc) { proc.restart(); return; }
-      if (state.kind === 'noKey' || state.kind === 'binary') void start().catch(failed);
+      if (state.kind === 'noKey' || state.kind === 'binary') void startOnce();
     },
     async close() {
       running = false;
       generation++;
       adapter.stop();
-      await proc?.stop();
+      if (proc) { const ending = proc.stop(); proc = undefined; await ending; }
+      await stopping;
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),

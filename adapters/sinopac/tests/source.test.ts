@@ -100,3 +100,34 @@ test('程式的雜湊對不上：不啟動，狀態寫成 binary', async (t) => 
   assert.deepEqual(source.state, { kind: 'binary', reason: 'wheelHash' });
 });
 
+
+test('補審 N2：等金鑰時連按幾次 source-restart、或 stop 後馬上 start，都只有一個 shioaji', async (t) => {
+  const secrets: Record<string, string> = {};
+  const alive = new Set<number>();
+  let count = 0;
+  const spawned = () => count;
+  const { source } = await setup(t, {
+    spawn: (_file, _args, options) => {
+      count++;
+      const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+      if (child.pid) { alive.add(child.pid); const pid = child.pid; child.once('exit', () => alive.delete(pid)); }
+      return child;
+    },
+  }, secrets);
+  source.start();
+  await until(() => source.state.kind === 'noKey');
+  secrets[SINOPAC_SECRETS.apiKey] = KEY;
+  secrets[SINOPAC_SECRETS.secretKey] = SECRET;
+  source.restartProcess();
+  source.restartProcess();
+  source.restartProcess();
+  await until(() => spawned() >= 1);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(spawned(), 1, '同時來的 start 只跑一次');
+  source.stop();
+  source.start();
+  await until(() => spawned() >= 2);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(spawned(), 2);
+  assert.equal(alive.size, 1, '舊的結束了才開新的');
+});
