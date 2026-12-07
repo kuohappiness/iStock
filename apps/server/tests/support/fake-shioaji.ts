@@ -37,8 +37,8 @@ export interface FakeShioaji {
   simulation: boolean;
   /** 訂閱的上限（超過回 SUBSCRIPTION_LIMIT）。 */
   quota: number;
-  /** 上傳的網頁程式的名稱（GET /api/v1/apps 列出來的）。 */
-  apps: string[];
+  /** 上傳的網頁程式（GET /api/v1/apps 回 { apps }；1.8.0 內嵌的儀表板讀 `e.apps??[]`，每一項是名稱）。測試可以放別的格式。 */
+  apps: unknown[];
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
   advance(now: number): void;
   /** 直接送一個 SSE 事件（測試寫死的例子）。 */
@@ -101,7 +101,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, apps: [] as string[] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, apps: [] as unknown[] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -226,7 +226,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     get quota() { return fake.quota; },
     set quota(value: number) { fake.quota = value; },
     get apps() { return fake.apps; },
-    set apps(value: string[]) { fake.apps = value; },
+    set apps(value: unknown[]) { fake.apps = value; },
     failNext(path, status, code) { fails.set(path, { status, code }); },
     emptyNext(path) { empties.add(path); },
     advance(now) { clock.set(now); sim.pump(); },

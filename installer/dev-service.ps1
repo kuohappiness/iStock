@@ -147,8 +147,20 @@ $ServiceDir = Join-Path (Join-Path $Base 'service') $Name
 $Exe = Join-Path $ServiceDir "$Name.exe"
 $Account = "NT SERVICE\$Name"
 if (-not $DataDir) { $DataDir = Join-Path (Join-Path $Base 'data') $Name }
+# 服務停下時給伺服器的時間：停 shioaji 之後還要向永豐登出（最多 6 秒，8-1 補做）。
+$StopTimeout = '30 sec'
 if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
+  # 之前註冊的服務設定檔是 15 秒：只改這一個值（WinSW 下次啟動服務時才讀）。
+  $Xml = Join-Path $ServiceDir "$Name.xml"
+  if (Test-Path -LiteralPath $Xml) {
+    $text = [IO.File]::ReadAllText($Xml)
+    $next = $text -replace '<stoptimeout>[^<]*</stoptimeout>', "<stoptimeout>$StopTimeout</stoptimeout>"
+    if ($next -ne $text) {
+      [IO.File]::WriteAllText($Xml, $next, (New-Object Text.UTF8Encoding($false)))
+      Write-Host "服務的停止時限改成 ${StopTimeout}：重新啟動服務（Restart-Service ${Name}）之後生效"
+    }
+  }
   Register-ServeTask $DataDir
   Add-PerfGroup $Account
   return
@@ -203,7 +215,7 @@ $xml = @"
   <arguments>$(& $esc ($arguments -join ' '))</arguments>
   <workingdirectory>$(& $esc $DataDir)</workingdirectory>
   <startmode>$startMode</startmode>
-  <stoptimeout>30 sec</stoptimeout>
+  <stoptimeout>$StopTimeout</stoptimeout>
   <onfailure action="$failure" delay="10 sec"/>
   <logpath>$(& $esc (Join-Path $ServiceDir 'logs'))</logpath>
   <log mode="roll-by-size"><sizeThreshold>1024</sizeThreshold><keepFiles>3</keepFiles></log>

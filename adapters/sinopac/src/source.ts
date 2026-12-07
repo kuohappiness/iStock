@@ -8,7 +8,6 @@
 // - 伺服器正常停下（close()）時，程序結束之後跑 `shioaji utils token clean --all`：先向永豐登出、再清掉登入暫存（8-1 補做）。
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
 import { createSinopacAdapter } from './adapter.ts';
@@ -19,7 +18,7 @@ import { createShioajiClient } from './client.ts';
 import type { ShioajiClient } from './client.ts';
 import { SHIOAJI_PINS } from './pins.ts';
 import type { ShioajiPin } from './pins.ts';
-import { buildEnv, createShioajiProcess } from './process.ts';
+import { buildEnv, createShioajiProcess, findDotEnv } from './process.ts';
 import type { ShioajiEnvOptions, ShioajiProcess, ShioajiState } from './process.ts';
 import { currentPlatform } from './platform/index.ts';
 import type { Listener, SinopacPlatform } from './platform/index.ts';
@@ -35,7 +34,7 @@ const LISTENER_POLL_FAST = 120;
 const LISTENER_POLL_SLOW_MS = 10_000;
 /** 沒有金鑰時每 10 秒再看一次保管處（第一次啟動一定還沒有金鑰：伺服器要在跑才能 set-secret）。 */
 const KEY_RETRY_MS = 10_000;
-/** 停下時的登出最多等 6 秒（服務的 WinSW 等 30 秒；向永豐登出通常一秒內）。 */
+/** 停下時的登出最多等 6 秒（服務的 WinSW 等 30 秒；實際要多久待實機量，log 的 ms）。 */
 const LOGOUT_TIMEOUT_MS = 6_000;
 /** 登出並清掉登入暫存（`shioaji utils token clean --help`：--all 會先向永豐登出）。金鑰只放環境變數，不放參數。 */
 export const LOGOUT_ARGS = ['utils', 'token', 'clean', '--all'] as const;
@@ -106,7 +105,10 @@ export interface SinopacSourceOptions {
   logoutTimeoutMs?: number;
 }
 
-/** 停下時登出的結果：沒跑（這次沒啟動過程式、或程式不對）、成功、失敗（結束碼不是 0）、逾時（停掉它）。 */
+/**
+ * 停下時登出的結果：沒跑（這次沒拿到金鑰與程式；或程式的雜湊不對、有 `.env`，這兩種記 warn）、
+ * 成功（結束碼是 0；它向永豐登出失敗時可能照樣清掉本機的暫存、回 0）、失敗（結束碼不是 0、叫不起來）、逾時（停掉它）。
+ */
 export type LogoutResult = 'skipped' | 'ok' | 'failed' | 'timeout';
 
 export interface SinopacSource extends Adapter {
@@ -145,8 +147,10 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let listener: ListenerCheck = { kind: 'waiting' };
   let proc: ShioajiProcess | undefined;
   let credentials: { apiKey: string; secretKey: string } | undefined;
-  /** 這次啟動過的程式（停下時用同一支登出）。 */
+  /** 這次拿到金鑰、準備啟動的程式（停下時用同一支登出；一天的啟動次數用完、沒真的啟動時也算，順便清掉上次留下的暫存）。 */
   let launched: string | undefined;
+  /** close() 之後不再啟動；同時叫兩次 close() 用同一個。 */
+  let closing: Promise<LogoutResult> | undefined;
   let running = false;
   /** 每次程序啟動加一：舊的確認不會蓋掉新的。 */
   let generation = 0;
@@ -254,8 +258,12 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   const logout = async (): Promise<LogoutResult> => {
     const binaryPath = launched;
     launched = undefined;
-    if (!binaryPath || !credentials || !verifyBinary(binaryPath, pin) || existsSync(join(dirs.work, '.env'))) return 'skipped';
+    if (!binaryPath || !credentials) return 'skipped';
+    const why = !verifyBinary(binaryPath, pin) ? 'binaryHash' : findDotEnv(dirs.work) ? 'envFile' : undefined;
+    // 啟動過卻不登出：登入暫存會留著，記一行看得到。
+    if (why) { options.log?.warn('sinopac.logout', { result: 'skipped', reason: why }); return 'skipped'; }
     const spawn = options.spawn ?? nodeSpawn;
+    const began = Date.now();
     let child: ChildProcess;
     try {
       child = spawn(binaryPath, LOGOUT_ARGS, { cwd: dirs.work, env: buildEnv(envOptions()), stdio: 'ignore', windowsHide: true });
@@ -268,8 +276,9 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       child.once('error', () => { clearTimeout(timer); resolve('failed'); });
       child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0 ? 'ok' : 'failed'); });
     });
-    if (result === 'ok') options.log?.info('sinopac.logout', { result });
-    else options.log?.warn('sinopac.logout', { result });
+    const fields = { result, ms: Date.now() - began };
+    if (result === 'ok') options.log?.info('sinopac.logout', fields);
+    else options.log?.warn('sinopac.logout', fields);
     return result;
   };
 
@@ -286,7 +295,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     envNames: () => Object.keys(buildEnv(envOptions())).sort(),
     listeners: () => platform.listeners(port),
     start() {
-      if (running) return;
+      if (running || closing) return;
       running = true;
       void startOnce();
     },
@@ -308,13 +317,17 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       // 沒有程序管理（沒金鑰、程式有問題、代理、或 stop 之後）：照頭來一次。
       void startOnce();
     },
-    async close() {
-      running = false;
-      generation++;
-      adapter.stop();
-      if (proc) { const ending = proc.stop(); proc = undefined; await ending; }
-      await stopping;
-      return logout();
+    close() {
+      closing ??= (async () => {
+        running = false;
+        generation++;
+        adapter.stop();
+        // 結束失敗（例如狀態檔寫不進去）也照樣往下登出，和 stop() 一樣。
+        if (proc) { const ending = proc.stop().catch(() => {}); proc = undefined; await ending; }
+        await stopping;
+        return logout();
+      })();
+      return closing;
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),

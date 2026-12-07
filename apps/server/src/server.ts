@@ -91,6 +91,8 @@ export interface CommandHost {
   dataDir: string;
   /** 伺服器關機時、核心停下之前要做的（例如結束背景的子程序）。 */
   onStop(fn: () => Promise<void> | void): void;
+  /** 伺服器關機時、核心停下（來源停了、資料庫關了）之後、log 關掉之前要做的（例如向來源登出）。 */
+  onStopped(fn: () => Promise<void> | void): void;
 }
 
 export interface ServerOptions {
@@ -303,6 +305,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   /** 關機時、核心停下之前要做的（另外加的指令登記的）。 */
   const stopHooks: (() => Promise<void> | void)[] = [];
+  /** 關機時、核心停下之後要做的。 */
+  const stoppedHooks: (() => Promise<void> | void)[] = [];
   /** 這次啟動之後發過的配對碼（doctor 掃 log 用；只在記憶體）。 */
   const issuedCodes = new Set<string>();
   const commands: Record<string, AdminCommand> = {
@@ -416,7 +420,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       return { dropped: n };
     }),
   };
-  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, onStop: (fn) => { stopHooks.push(fn); } }) ?? {})) {
+  for (const [name, fn] of Object.entries(options.commands?.({ core, vault: () => vault!, log, connections: () => http?.sessions().length ?? 0, storage, dataDir: options.dataDir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } }) ?? {})) {
     if (name in commands) throw new Error(`管理指令的名稱重複：${name}`);
     commands[name] = fn;
   }
@@ -453,6 +457,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       await stopAll();
       for (const hook of stopHooks) await Promise.resolve().then(hook).catch((error: unknown) => log.error('server.stop-hook-failed', error));
       await core.stop();
+      for (const hook of stoppedHooks) await Promise.resolve().then(hook).catch((error: unknown) => log.error('server.stop-hook-failed', error));
       log.info('server.stopped', { written: core.status().storage.written });
       await log.close();
       resolveDone(exitCode);

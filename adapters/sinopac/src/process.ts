@@ -1,5 +1,5 @@
 // 管理 `shioaji` 程序（docs/tasks/skeleton.md 6a 第 4 點、6-4；D-004 第 2 點）。
-// - 每次啟動前核對程式的雜湊（6-5）；工作資料夾有 `.env` 就不啟動（它會讀工作資料夾的 `.env`）。
+// - 每次啟動前核對程式的雜湊（6-5）；工作資料夾或任何一層上層資料夾有 `.env` 就不啟動（它會往上找、讀第一個找到的 `.env`）。
 // - 啟動參數：`server start --auth --no-open`；只聽 127.0.0.1 的指定埠（不是 8080），用 SJ_HTTP_ADDR 給。
 // - 環境變數一個一個列出來給，不繼承伺服器的（buildEnv）：這個程式還認得 CORS、公開的 HTTPS 憑證、代理伺服器、憑證檔、
 //   Unix socket、AI 代理之類的設定，有幾項找不到時還會改讀 BIND_ADDR、ENABLE_CORS 這種很常見的名稱（〈平台事實〉），
@@ -15,12 +15,24 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { verifyBinary } from './binary.ts';
 import type { ShioajiPin } from './pins.ts';
 import type { ProcessInfo, SinopacPlatform } from './platform/types.ts';
 
 export const SHIOAJI_ARGS: readonly string[] = ['server', 'start', '--auth', '--no-open'];
+
+/**
+ * `shioaji` 從工作資料夾一路往上找 `.env`、讀第一個找到的（1.8.0 的 Linux 版重現過：上兩層的 `.env` 也會讀進去；
+ * 已經給的環境變數不會被蓋掉，沒給的都塞得進去，例如代理與憑證）。回第一個找到的路徑，沒有就是 undefined。
+ */
+export function findDotEnv(workDir: string): string | undefined {
+  for (let dir = resolve(workDir); ; dir = dirname(dir)) {
+    const file = join(dir, '.env');
+    if (existsSync(file)) return file;
+    if (dirname(dir) === dir) return undefined;
+  }
+}
 const DEFAULT_PORT = 8080;
 const FIRST_BACKOFF_MS = 5_000;
 const MAX_RESTARTS_PER_DAY = 5;
@@ -193,7 +205,7 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   const launch = () => {
     if (stopping) return;
     if (!verifyBinary(options.binaryPath, options.pin)) { setState({ kind: 'failed', reason: 'binaryHash' }); return; }
-    if (existsSync(join(options.workDir, '.env'))) { setState({ kind: 'failed', reason: 'envFile' }); return; }
+    if (findDotEnv(options.workDir)) { setState({ kind: 'failed', reason: 'envFile' }); return; }
     setState({ kind: 'starting' });
     let proc: ChildProcess;
     try {
