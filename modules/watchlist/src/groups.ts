@@ -77,6 +77,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
 
   const rows = new Map<string, GroupRow>();
   let pending: { deletion: GroupDeletion; group: WatchlistGroupView } | undefined;
+  /** 提示列現在是哪一次刪除的（上一次的結果晚到時不蓋掉這一次的）。 */
+  let bannerFor: GroupDeletion | undefined;
 
   const run = async (work: Promise<WatchlistResult>) => {
     const r = await work;
@@ -138,13 +140,29 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
-      row.up.disabled = i === 0;
-      row.down.disabled = i === groups.length - 1;
+      // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
+      const upOff = i === 0;
+      const downOff = i === groups.length - 1;
+      // 先把會變成能按的打開，才移得過去（移到還是不能按的按鈕上不會有作用）
+      if (!upOff) row.up.disabled = false;
+      if (!downOff) row.down.disabled = false;
+      if (upOff && document.activeElement === row.up && !downOff) row.down.focus();
+      if (downOff && document.activeElement === row.down && !upOff) row.up.focus();
+      row.up.disabled = upOff;
+      row.down.disabled = downOff;
       return row.li;
     });
     for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
-    const same = list.children.length === ordered.length && ordered.every((li, i) => list.children[i] === li);
-    if (!same) list.replaceChildren(...ordered);
+    // 照新的順序排：只搬沒有焦點的那幾列。搬到有焦點的那一列會讓它失焦（鍵盤按往前移之後焦點掉到最外面、改名打到一半被送出；審查 m7）。
+    for (const child of [...list.children]) if (!ordered.includes(child as HTMLLIElement)) child.remove();
+    const focused = ordered.find((li) => li.contains(document.activeElement));
+    for (let i = 0; i < ordered.length; i++) {
+      for (let guard = 0; list.children[i] !== ordered[i] && guard <= ordered.length; guard++) {
+        const here = list.children[i];
+        if (ordered[i] !== focused) list.insertBefore(ordered[i]!, here ?? null);
+        else if (here) list.append(here); // 有焦點的那一列要往前：把擋在前面的搬到後面
+      }
+    }
   };
 
   createForm.addEventListener('submit', (e) => {
@@ -167,11 +185,13 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     banner.replaceChildren(p, ...actions);
     banner.dataset.tone = tone;
     banner.hidden = false;
+    bannerFor = undefined;
   };
-  const hideBanner = () => { banner.hidden = true; banner.replaceChildren(); };
+  const hideBanner = () => { banner.hidden = true; banner.replaceChildren(); bannerFor = undefined; };
 
   function askDelete(group: WatchlistGroupView, again = false): void {
-    if (pending) { hooks.say('上一個群組還在等著刪除，等它好了再刪'); return; }
+    // 上一個還在等 10 秒：現在就送出去，不用等它（一次清好幾個群組時不必每個等 10 秒；審查 m8）
+    if (pending) { pending.deletion.sendNow(); pending = undefined; }
     const count = group.items.length;
     const what = count ? `裡面的 ${count} 檔會一起刪掉。` : '這個群組是空的。';
     const text = again ? `「${group.name}」剛被另一台裝置改過，現在有 ${count} 檔。還要刪除嗎？` : `刪除群組「${group.name}」？${what}`;
@@ -193,10 +213,13 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       if (deletion.undo()) { hideBanner(); hooks.show(group.id); } else hooks.say('已經送出去了，復原不了');
     });
     showBanner(`已刪除「${group.name}」`, [undo], 'undo');
+    bannerFor = deletion;
     void deletion.outcome.then((outcome) => {
       if (pending?.deletion === deletion) pending = undefined;
       if (!outcome.sent) return; // 復原了
-      if (outcome.ok) { hideBanner(); return; }
+      const mine = bannerFor === deletion;
+      if (outcome.ok) { if (mine) hideBanner(); return; }
+      if (!mine) { hooks.say(`沒有刪掉「${group.name}」：${reasonText(outcome.reason)}`); return; }
       if (outcome.reason === 'staleRevision') {
         // 主程式已經拿了最新的清單：照現在的檔數再問一次
         const now = access.groups().find((g) => g.id === group.id);
