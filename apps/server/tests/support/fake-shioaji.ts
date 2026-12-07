@@ -47,6 +47,8 @@ export interface FakeShioaji {
   dropStreams(): void;
   /** 送一個只有註解的心跳（shioaji 約每 30 秒一次）。 */
   heartbeat(): void;
+  /** health 的 session_recovering（shioaji 和永豐的連線在恢復中；本機的 SSE 不斷）。 */
+  recovering: boolean;
   /** 像程式重啟：斷掉 SSE、忘掉訂閱。 */
   restart(): void;
   close(): Promise<void>;
@@ -101,7 +103,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, apps: [] as unknown[] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -143,7 +145,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
     switch (path) {
-      case '/api/v1/health': json(res, 200, { status: 'ok' }); return;
+      case '/api/v1/health': json(res, 200, { status: 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 }); return;
       case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation }); return;
       case '/api/v1/apps': json(res, 200, { apps: fake.apps }); return;
       case '/api/v1/auth/usage': {
@@ -225,6 +227,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set simulation(value: boolean) { fake.simulation = value; },
     get quota() { return fake.quota; },
     set quota(value: number) { fake.quota = value; },
+    get recovering() { return fake.recovering; },
+    set recovering(value: boolean) { fake.recovering = value; },
     get apps() { return fake.apps; },
     set apps(value: unknown[]) { fake.apps = value; },
     failNext(path, status, code) { fails.set(path, { status, code }); },

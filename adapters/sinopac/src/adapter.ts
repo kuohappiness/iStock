@@ -29,6 +29,9 @@ const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 /** 串流多久沒收到任何東西就當成斷了、重連（shioaji 約每 30 秒送一次心跳；Shioaji Pro 用 75 秒）。 */
 export const SILENCE_MS = 75_000;
+/** 多久問一次 shioaji 的 /api/v1/health（不用金鑰）：它和永豐的連線斷了時 `session_recovering` 是 true（2026-12-07 在基準機上關掉網路，5 秒內就變 true）。
+ *  本機的 SSE 不會斷、心跳照樣來，所以沉默偵測看不出來。 */
+export const HEALTH_MS = 5_000;
 /** 訂閱與退訂的請求：每 SUBSCRIBE_WINDOW_MS 最多 SUBSCRIBE_PER_WINDOW 個（永豐有請求頻率的限制；Shioaji Pro 重送時每 5 秒 40 個）。 */
 export const SUBSCRIBE_PER_WINDOW = 40;
 export const SUBSCRIBE_WINDOW_MS = 5_000;
@@ -46,6 +49,8 @@ export interface SinopacAdapterOptions {
   timers?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
   /** 測試換掉：沉默多久重連、訂閱的限速。 */
   silenceMs?: number;
+  /** 測試換掉：多久問一次 health。 */
+  healthMs?: number;
   subscribeLimit?: { perWindow: number; windowMs: number };
 }
 
@@ -113,9 +118,15 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   let resubscribeTimer: unknown;
   let reconnectMs = RECONNECT_FIRST_MS;
   let running = false;
+  /** shioaji 說它和永豐的連線在恢復中（health 的 session_recovering）。 */
+  let upstreamDown = false;
+  let healthTimer: unknown;
+  const healthMs = options.healthMs ?? HEALTH_MS;
 
   const note = (list: Warning[]) => { for (const w of list) warnings.set(w.code, (warnings.get(w.code) ?? 0) + 1); };
   const status = (state: 'connected' | 'reconnecting' | 'down') => {
+    // shioaji 還在恢復和永豐的連線時，本機的 SSE 接好了也不算連上。
+    if (state === 'connected' && upstreamDown) return;
     for (const venue of ['TWSE', 'TPEX'] as const) options.emit({ type: 'sourceStatus', v: 0, source: SOURCE, ts: options.systemNow(), venue, state });
   };
 
@@ -301,6 +312,27 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     closeStream = stream;
   };
 
+  // shioaji 和永豐斷線時，本機的 SSE 不斷、心跳照樣來：問 health 才知道。恢復中 → reconnecting；恢復了 → 重開 SSE（重送訂閱，
+  // 全部送完才說 connected），核心照「斷線」處理交接分鐘與缺口。問不到 health 不改狀態（程序本身的死活由 source.ts 管）。
+  const checkHealth = async () => {
+    healthTimer = undefined;
+    if (!running) return;
+    const health = await client.get<{ session_recovering?: unknown }>('/api/v1/health');
+    if (running && health.ok && typeof health.value.session_recovering === 'boolean') {
+      const recovering = health.value.session_recovering;
+      if (recovering && !upstreamDown) {
+        upstreamDown = true;
+        note([{ code: 'upstream.recovering', message: '' }]);
+        status('reconnecting');
+      } else if (!recovering && upstreamDown) {
+        upstreamDown = false;
+        if (closeStream) closeStream();
+        else if (reconnectTimer === undefined) void checkMode().then(connect);
+      }
+    }
+    if (running) healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
+  };
+
   return {
     source: SOURCE,
     get mode() { return mode; },
@@ -310,6 +342,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (running) return;
       running = true;
       void checkMode().then(connect);
+      healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
     },
     stop() {
       running = false;
@@ -317,6 +350,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (resubscribeTimer !== undefined) timers.clearTimeout(resubscribeTimer);
       if (silenceTimer !== undefined) timers.clearTimeout(silenceTimer);
       silenceTimer = undefined;
+      if (healthTimer !== undefined) timers.clearTimeout(healthTimer);
+      healthTimer = undefined;
+      upstreamDown = false;
       reconnectTimer = undefined;
       resubscribeTimer = undefined;
       closeStream?.();

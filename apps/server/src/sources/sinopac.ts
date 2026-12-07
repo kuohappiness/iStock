@@ -495,13 +495,17 @@ export interface BarTotals {
   duringOutage: number;
   /** 不一樣的原因的線索：13:25 以後的、量差 1000 倍的、往前或往後一分鐘就對得上的 */
   hints: { afterClose: number; volumeThousand: number; shiftedMinute: number };
-  /** 缺的裡面沒有上面原因的：永豐那一根的量是 0 的（沒成交的分鐘補的空 K）幾根、照台北時間每半小時各幾根（找原因用） */
-  unexplained: { zeroVolume: number; byHalfHour: Record<string, number> };
-  /** same ÷（永豐與即時合成的聯集 − beforeLive − duringOutage） */
+  /** 缺的裡面，永豐那一根的量是 0 的：沒有成交的分鐘永豐補一根空 K、即時合成的不補（格式不同，不是資料錯）。不算進 sameRatio */
+  noTrade: number;
+  /** 不一樣的裡面，即時合成的那一根是交接分鐘（訂到、重開、斷線後第一筆成交那一分鐘，只收到半分鐘）。不算進 sameRatio */
+  handover: number;
+  /** 缺的裡面沒有上面任何原因的，照台北時間每半小時各幾根（找原因用） */
+  unexplained: { byHalfHour: Record<string, number> };
+  /** same ÷（永豐與即時合成的聯集 − beforeLive − duringOutage − noTrade − handover） */
   sameRatio: number;
 }
 
-export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, beforeLive: 0, duringOutage: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, unexplained: { zeroVolume: 0, byHalfHour: {} }, sameRatio: 0 });
+export const newBarTotals = (): BarTotals => ({ same: 0, missing: 0, extra: 0, priceDiff: 0, volumeDiff: 0, beforeLive: 0, duringOutage: 0, hints: { afterClose: 0, volumeThousand: 0, shiftedMinute: 0 }, noTrade: 0, handover: 0, unexplained: { byHalfHour: {} }, sameRatio: 0 });
 
 const MINUTE = 60_000_000;
 const sameBar = (a: Bar, b: Bar) => a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume;
@@ -520,8 +524,8 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
       if (h.start < firstLive) totals.beforeLive++;
       else if (inOutage(h.start)) totals.duringOutage++;
       else if (late(h.start)) totals.hints.afterClose++;
+      else if (h.volume === 0) totals.noTrade++;
       else {
-        if (h.volume === 0) totals.unexplained.zeroVolume++;
         const d = new Date(h.start / 1000 + 8 * 3_600_000);
         const slot = `${String(d.getUTCHours()).padStart(2, '0')}:${d.getUTCMinutes() < 30 ? '00' : '30'}`;
         totals.unexplained.byHalfHour[slot] = (totals.unexplained.byHalfHour[slot] ?? 0) + 1;
@@ -529,6 +533,7 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
       continue;
     }
     if (sameBar(l, h)) { totals.same++; continue; }
+    if (l.incomplete) { totals.handover++; continue; }
     const priceSame = l.open === h.open && l.high === h.high && l.low === h.low && l.close === h.close;
     if (!priceSame) totals.priceDiff++; else totals.volumeDiff++;
     if (late(h.start)) totals.hints.afterClose++;
@@ -537,7 +542,7 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
     if (shifted && sameBar(shifted, h)) totals.hints.shiftedMinute++;
   }
   for (const l of live) if (!histBy.has(l.start)) { totals.extra++; if (late(l.start)) totals.hints.afterClose++; }
-  const union = totals.same + totals.missing + totals.extra + totals.priceDiff + totals.volumeDiff - totals.beforeLive - totals.duringOutage;
+  const union = totals.same + totals.missing + totals.extra + totals.priceDiff + totals.volumeDiff - totals.beforeLive - totals.duringOutage - totals.noTrade;
   totals.sameRatio = union ? totals.same / union : 0;
 }
 
