@@ -32,6 +32,8 @@ export const MODES: readonly ChartMode[] = [
 ];
 /** 💡 預設釘選在工具列上的週期。 */
 export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj'];
+/** 拿 K 線失敗時再試前等的時間（毫秒）；試完還不行才寫「拿不到 K 線」。 */
+const LOAD_RETRY_MS = [500, 2000];
 export const DEFAULT_MA = 20;
 /** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
 const KEY = 'istock.kline';
@@ -389,21 +391,31 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     status.textContent = '';
     const want = chosen;
     let result;
-    try {
-      result = await context.data.series(id, want.interval, want.adjusted);
-    } catch (error) {
-      void error;
-      if (my !== token) return;
-      // 圖上不留前一檔（或前一個週期）的 K 線：報價是新的、圖是舊的容易看錯。重新連上時會再拿一次（onStale；審查 R1-S2）。
-      cancelRedraw();
-      bars = [];
-      shown = '';
-      candles.setData([]);
-      volume.setData([]);
-      ma.setData([]);
-      label();
-      status.textContent = '拿不到 K 線（連不上伺服器？）';
-      return;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await context.data.series(id, want.interval, want.adjusted);
+        break;
+      } catch (error) {
+        void error;
+        if (my !== token) return;
+        // 圖上不留前一檔（或前一個週期）的 K 線：報價是新的、圖是舊的容易看錯。重新連上時會再拿一次（onStale；審查 R1-S2）。
+        cancelRedraw();
+        bars = [];
+        shown = '';
+        candles.setData([]);
+        volume.setData([]);
+        ma.setData([]);
+        label();
+        // 剛好失敗的那一次（iPhone 從主畫面剛打開、私人網路還在接上時，第一個請求可能送不到）先自己再試，都不行才寫拿不到：
+        // WebSocket 沒斷時沒有「連上之後」的重拿（onStale），不再試就要使用者自己再點一次。
+        const wait = LOAD_RETRY_MS[attempt];
+        if (wait === undefined) {
+          status.textContent = '拿不到 K 線（連不上伺服器？）';
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (my !== token) return;
+      }
     }
     if (painted) await painted;
     if (my !== token) return; // 已經換成別的了（被蓋掉）

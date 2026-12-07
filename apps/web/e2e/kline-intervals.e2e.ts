@@ -279,6 +279,35 @@ test('重新連上只補最後一根之後的（往前 5 分鐘）；重新整�
   assert.equal(whole.length, 1, `重新整理只整份拿一次（${reload.list.map((u) => u.searchParams.get('from')).join('、')}）`);
 });
 
+test('拿 K 線的請求剛好失敗（iPhone 剛打開、私人網路還在接）時自己再試，不停在「拿不到 K 線」', async () => {
+  await chooseMode(kline(), '1w+adj');
+  await waitChart(kline(), '1w+adj');
+  await addToWatchlist(page, ['A012']);
+  let failing = true;
+  let aborted = 0;
+  const handler = async (route: Route) => {
+    if (failing) { aborted++; await route.abort('internetdisconnected'); } else await route.continue();
+  };
+  await page.route('**/api/actions?instrument=SIM%3AA012', handler);
+  try {
+    await row('A012').click();
+    await until(async () => aborted, (n) => n > 0, '第一個請求被擋下');
+    const retried = page.waitForResponse((r) => r.url().includes('/api/actions?instrument=SIM%3AA012') && r.ok(), { timeout: 10_000 });
+    setTimeout(() => { failing = false; }, 200);
+    await retried;
+    await waitChart(kline(), '1w+adj', 'SIM:A012');
+    await page.waitForTimeout(300);
+    assert.ok(!(await kline().locator('.kl-status').textContent())?.includes('拿不到'), '沒有留下「拿不到 K 線」');
+  } finally {
+    await page.unroute('**/api/actions?instrument=SIM%3AA012', handler);
+  }
+  await row('A001').click();
+  await waitChart(kline(), '1w+adj', 'SIM:A001');
+  // 後面新開的面板用這台裝置最後選的週期：放回 1 分
+  await chooseMode(kline(), '1m');
+  await waitChart(kline(), '1m', 'SIM:A001');
+});
+
 test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請求、跨級只補多的那段；重新整理後各自還是原本的週期', async () => {
   // 先點左下的報價 B，讓新的面板加在那一組（不蓋住原本的 K 線圖）
   await page.locator('[data-panel="quote"][data-link="B"]').click();
