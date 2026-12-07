@@ -13,8 +13,11 @@ export const MANIFEST_TAG = 'manifest';
 
 export class PublishError extends Error {}
 
+interface Asset { id: number; name: string; state?: string; size?: number }
+interface Release { id: number; body?: string | null; assets: Asset[] }
+
 export function isRepoName(repo: unknown): repo is string {
-  return typeof repo === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo);
+  return typeof repo === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo) && !/\/\.{1,2}$/.test(repo);
 }
 
 export function createPublisher(input: { fetch?: PublishFetch; token: string; repo: string }) {
@@ -29,8 +32,11 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
   };
   const repoUrl = `${API}/repos/${input.repo}`;
 
-  /** 空的 repo 先放一個 README（release 要有 commit 才能打 tag）。 */
+  /** 空的 repo 先放一個 README（release 要有 commit 才能打 tag）。一個 publisher 只看一次。 */
+  let committed = false;
   const ensureCommit = async () => {
+    if (committed) return;
+    committed = true;
     const r = await fetch(`${repoUrl}/commits?per_page=1`, { method: 'GET', headers: headers() });
     if (r.status === 200) return;
     if (r.status !== 409) throw new PublishError(`GitHub 回 ${r.status}`);
@@ -38,14 +44,14 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
     await call('PUT', `${repoUrl}/contents/README.md`, { message: 'Add README', content: Buffer.from(text).toString('base64') });
   };
 
-  const releaseByTag = async (tag: string): Promise<{ id: number; assets: { id: number; name: string }[] } | undefined> => {
+  const releaseByTag = async (tag: string): Promise<Release | undefined> => {
     const r = await fetch(`${repoUrl}/releases/tags/${encodeURIComponent(tag)}`, { method: 'GET', headers: headers() });
     if (r.status === 404) return undefined;
     if (r.status !== 200) throw new PublishError(`GitHub 回 ${r.status}`);
-    return r.json() as Promise<{ id: number; assets: { id: number; name: string }[] }>;
+    return r.json() as Promise<Release>;
   };
   const release = async (tag: string, body: string) => (await releaseByTag(tag))
-    ?? (await call('POST', `${repoUrl}/releases`, { tag_name: tag, name: tag, body, make_latest: 'false' }) as { id: number; assets: { id: number; name: string }[] });
+    ?? (await call('POST', `${repoUrl}/releases`, { tag_name: tag, name: tag, body, make_latest: 'false' }) as Release);
 
   const upload = async (releaseId: number, name: string, body: unknown, bytes: number, type: string) => {
     const r = await fetch(`${UPLOADS}/repos/${input.repo}/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`, {
@@ -55,21 +61,35 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
   };
 
   return {
-    /** 放一個資料檔（已經有同名的附件就跳過）。 */
-    async publishFile(path: string, name: string, note: string): Promise<'uploaded' | 'exists'> {
+    /**
+     * 放一個資料檔。同名的附件傳完了、大小一樣、release 的說明有同一個 sha256 才跳過；
+     * 傳到一半斷掉的、或同名但內容不一樣的（例如同一天重出完整檔）刪掉重傳。
+     */
+    async publishFile(path: string, name: string, note: string, sha256: string): Promise<'uploaded' | 'exists'> {
       await ensureCommit();
-      const rel = await release(name.replace(/\.sqlite$/, ''), note);
-      if (rel.assets.some((a) => a.name === name)) return 'exists';
-      await upload(rel.id, name, Readable.toWeb(createReadStream(path)), statSync(path).size, 'application/vnd.sqlite3');
+      const tag = name.replace(/\.sqlite$/, '');
+      const rel = await release(tag, note);
+      const bytes = statSync(path).size;
+      const old = rel.assets.find((a) => a.name === name);
+      if (old && old.state === 'uploaded' && old.size === bytes && (rel.body ?? '').includes(sha256)) return 'exists';
+      if (old) await call('DELETE', `${repoUrl}/releases/assets/${old.id}`, undefined, [204]);
+      if (!(rel.body ?? '').includes(sha256)) await call('PATCH', `${repoUrl}/releases/${rel.id}`, { body: note });
+      await upload(rel.id, name, Readable.toWeb(createReadStream(path)), bytes, 'application/vnd.sqlite3');
       return 'uploaded';
     },
     /** 換掉 manifest.json。 */
     async publishManifest(json: string): Promise<void> {
       await ensureCommit();
       const rel = await release(MANIFEST_TAG, '最新的清單：照順序套完整檔與它之後的更新檔。');
-      for (const a of rel.assets.filter((x) => x.name === 'manifest.json')) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
+      // 先傳新的（另一個名字），傳好了才刪舊的、改名：傳失敗時舊的 manifest 還在。
+      for (const a of rel.assets.filter((x) => x.name === 'manifest.json.new')) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
       const bytes = Buffer.from(json);
-      await upload(rel.id, 'manifest.json', bytes, bytes.length, 'application/json');
+      await upload(rel.id, 'manifest.json.new', bytes, bytes.length, 'application/json');
+      const fresh = (await releaseByTag(MANIFEST_TAG))?.assets ?? [];
+      for (const a of fresh.filter((x) => x.name === 'manifest.json')) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
+      const added = fresh.find((x) => x.name === 'manifest.json.new');
+      if (!added) throw new PublishError('上傳的 manifest 不見了');
+      await call('PATCH', `${repoUrl}/releases/assets/${added.id}`, { name: 'manifest.json' });
     },
   };
 }

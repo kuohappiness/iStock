@@ -281,7 +281,7 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
       if (stopping) throw new KbarsError('伺服器要關了');
       if (!existsSync(join(dir, f.name))) throw new KbarsError(`找不到要上傳的檔 ${f.name}`);
       const note = `${f.kind === 'full' ? '完整檔' : '更新檔'}｜到 ${f.through}｜${f.bars} 根日 K、${f.actions} 筆事件｜sha256 ${f.sha256}`;
-      if ((await pub.publishFile(join(dir, f.name), f.name, note)) === 'uploaded') uploaded++;
+      if ((await pub.publishFile(join(dir, f.name), f.name, note, f.sha256)) === 'uploaded') uploaded++;
       done.add(f.name);
       await host.storage.setSetting(PUBLISHED_SETTING, JSON.stringify([...done]));
     }
@@ -322,6 +322,8 @@ export function kbarsCommands(host: CommandHost, options: KbarsOptions = {}): Re
     'kbars-publish': async (args) => {
       if (args.repo !== undefined) {
         if (!isRepoName(args.repo)) throw new AdminError('repo 的寫法是 帳號/名稱');
+        // 換了 repo：上傳過的清單作廢，新的 repo 從頭傳。
+        if ((await host.storage.getSetting(REPO_SETTING)) !== args.repo) await host.storage.setSetting(PUBLISHED_SETTING, undefined);
         await host.storage.setSetting(REPO_SETTING, args.repo);
       }
       if (!host.vault().get(TOKEN_NAME)) throw new AdminError(`保管處沒有 ${TOKEN_NAME}：先跑 istock-admin set-secret ${TOKEN_NAME}`);

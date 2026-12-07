@@ -123,7 +123,8 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
   const clock = { now: localToMicros('TWSE', '2026-12-04', 20, 0) };
   const calls: string[] = [];
   let empty = true;
-  const assets: Record<string, { id: number; name: string }[]> = {};
+  const assets: Record<string, { id: number; name: string; state: string; size: number }[]> = {};
+  const bodies: Record<string, string> = {};
   let nextId = 1;
   const fakeGitHub: PublishFetch = async (url, init) => {
     const u = new URL(url);
@@ -134,17 +135,24 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
     if (u.pathname.endsWith('/commits')) return reply(empty ? 409 : 200, []);
     if (u.pathname.endsWith('/contents/README.md')) { empty = false; return reply(201); }
     const tag = /\/releases\/tags\/(.+)$/.exec(u.pathname)?.[1];
-    if (tag) return assets[tag] ? reply(200, { id: Number(Object.keys(assets).indexOf(tag) + 1), assets: assets[tag] }) : reply(404);
+    if (tag) return assets[tag] ? reply(200, { id: Number(Object.keys(assets).indexOf(tag) + 1), body: bodies[tag], assets: assets[tag] }) : reply(404);
     if (init.method === 'POST' && u.pathname.endsWith('/releases')) {
-      const name = (JSON.parse(String(init.body)) as { tag_name: string }).tag_name;
+      const req = JSON.parse(String(init.body)) as { tag_name: string; body: string };
+      const name = req.tag_name;
       assets[name] = [];
-      return reply(201, { id: Object.keys(assets).indexOf(name) + 1, assets: [] });
+      bodies[name] = req.body;
+      return reply(201, { id: Object.keys(assets).indexOf(name) + 1, body: req.body, assets: [] });
     }
     if (u.hostname === 'uploads.github.com') {
       const id = Number(/releases\/(\d+)\/assets/.exec(u.pathname)?.[1]);
       const tagOf = Object.keys(assets)[id - 1]!;
-      assets[tagOf]!.push({ id: nextId++, name: u.searchParams.get('name')! });
+      assets[tagOf]!.push({ id: nextId++, name: u.searchParams.get('name')!, state: 'uploaded', size: Number(init.headers['Content-Length']) });
       return reply(201);
+    }
+    if (init.method === 'PATCH' && u.pathname.includes('/releases/assets/')) {
+      const id = Number(u.pathname.split('/').at(-1));
+      for (const k of Object.keys(assets)) for (const x of assets[k]!) if (x.id === id) x.name = (JSON.parse(String(init.body)) as { name: string }).name;
+      return reply(200);
     }
     if (init.method === 'DELETE') {
       const id = Number(u.pathname.split('/').at(-1));
@@ -168,4 +176,11 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
   assert.deepEqual([s2.job.result.uploaded, s2.publish.files], [0, 1], '上傳過的不再傳');
   assert.ok(calls.some((c) => c.startsWith('DELETE')), '舊的 manifest 換掉');
   assert.deepEqual(assets.manifest!.map((x) => x.name), ['manifest.json']);
+  // 傳到一半斷掉的附件：刪掉重傳。
+  assets['kbars-full-2026-12-03']![0]!.state = 'starter';
+  await a.storage.setSetting('kbars.published', undefined);
+  await a.commands['kbars-publish']!({});
+  const s3 = await a.settle() as { job: { result: { uploaded: number } } };
+  assert.equal(s3.job.result.uploaded, 1);
+  assert.deepEqual(assets['kbars-full-2026-12-03']!.map((x) => x.state), ['uploaded']);
 });

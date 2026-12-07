@@ -271,4 +271,5 @@ P2～P5 合併後換成 main、重開服務，伺服器開機約 10 分鐘後自
 |---|---|
 | `apps/server/tests/kbars.test.ts`：3.9 的篩法（官方日 K 開始之前、參考價比前收高、前收對不上的不收）；匯出的檔沒有來源欄、雜湊和 manifest 一樣；交易所補完後自動出只有新日 K 的更新檔、同一次不再出；另一個伺服器匯入完整檔與更新檔後是 `kbars`、FinLab 蓋不掉；雜湊不對就不匯入；上櫃晚公布的那天下一個更新檔照樣有；交易所的資料正在補時不匯出 | 過 |
 - `kbars-publish.ts`：放上私人 repo（每個檔一個 release、manifest 換掉舊的、空的 repo 先放 README）；`kbars.test.ts` 加一個假 GitHub 的測試（上傳過的不再傳、金鑰只在 Authorization）。
+- 上傳的審查一輪（Fable）：同名附件原本一律當傳過 → 改成傳完、大小一樣、sha256 一樣才跳過，傳到一半斷掉的刪掉重傳；換了 repo 從頭傳；manifest 先傳新的、再刪舊的改名，傳失敗時舊的還在。金鑰只在 Authorization、只送到設定的 repo，沒有問題。
 
