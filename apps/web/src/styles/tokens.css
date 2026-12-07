@@ -18,6 +18,8 @@
   --accent: #4c8dff;
   --warn: #e0a43a;
   --danger-bg: #a33;
+  /* 指令列（代號搜尋）後面蓋住畫面的那一層：跟著底色走，主題不用另外定。 */
+  --backdrop: color-mix(in srgb, var(--bg) 70%, transparent);
   --on-danger: #fff;
 
   /* 漲跌：用語意的名字。台股慣例漲紅跌綠；美股模組或使用者自訂要漲綠跌紅，只換這幾個。 */

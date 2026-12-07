@@ -9,6 +9,8 @@
   import { panelTypes } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
+  import { createPalette, shortcutLabel, trackActiveLink } from '../palette.ts';
+  import type { Palette } from '../palette.ts';
   import type { LoadFailure } from '../load-error.ts';
   import PerfPage from './PerfPage.svelte';
   import Settings from './Settings.svelte';
@@ -22,6 +24,7 @@
   let resetLayout: (() => void) | undefined = $state();
   let newType = $state('');
   let newLink = $state('A');
+  let palette: Palette | undefined;
   const status = $derived(connectionText(state));
 
   onMount(() => {
@@ -30,6 +33,19 @@
     const onHash = () => { route = location.hash || '#/'; };
     window.addEventListener('hashchange', onHash);
     const deps = { center, links, recorder };
+    // 代號搜尋（第一批 3a）：選了就切那個連動群組（手機只有 A）；在別的頁面選的，先回看盤。
+    const active = trackActiveLink(board);
+    const linkNow = () => (phone ? 'A' : active.get());
+    palette = createPalette({
+      instruments: () => center.instruments(),
+      info: (id) => center.info(id),
+      watchlist: center.watchlist,
+      activeLink: linkNow,
+      select: (id, input) => {
+        if ((location.hash || '#/') !== '#/') location.hash = '#/';
+        links.select(linkNow(), id, input);
+      },
+    });
     let dispose = () => {};
     // 版面的程式第一次用到才下載：下載失敗、建立時出錯，都在看盤區寫出來，不留一片空白（白畫面保護，第一批第 2 段）。
     let closed = false;
@@ -50,7 +66,7 @@
         dispose = layout.dispose;
       });
     }
-    return () => { closed = true; off(); window.removeEventListener('hashchange', onHash); dispose(); };
+    return () => { closed = true; off(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
   function add() {
@@ -70,6 +86,7 @@
       {/each}
     </span>
     <nav class="nav">
+      <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號" aria-keyshortcuts="Control+K Meta+K">搜尋<kbd class="search-key">{shortcutLabel()}</kbd></button>
       <a href="#/" aria-current={route === '#/' ? 'page' : undefined}>看盤</a>
       <a href="#/perf" aria-current={route === '#/perf' ? 'page' : undefined}>效能紀錄</a>
       <a href="#/settings" aria-current={route === '#/settings' ? 'page' : undefined}>設定</a>

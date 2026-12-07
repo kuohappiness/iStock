@@ -200,7 +200,11 @@ export interface WatchlistGroupView { id: string; name: string; items: readonly 
 export interface WatchlistAccess {
   groups(): readonly WatchlistGroupView[];
   onChange(listener: () => void): () => void;
-  /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因）。 */
+  /** 目前看的群組：最後一個自選股面板切到的（代號搜尋「加進自選股」的預設）；沒切過或那個群組不在了，是第一個群組。 */
+  current(): string | undefined;
+  /** 自選股面板切到哪個群組時告訴主程式。 */
+  setCurrent(groupId: string): void;
+  /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
   add(groupId: string | undefined, symbolOrId: string): Promise<{ ok: boolean; reason?: string }>;
   remove(groupId: string, instrument: InstrumentId): Promise<{ ok: boolean; reason?: string }>;
 }

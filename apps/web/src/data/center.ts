@@ -53,6 +53,10 @@ export class DataCenter implements DeviceData {
   #pendingSnapshot = false;
   readonly #info = new Map<InstrumentId, InstrumentInfo>();
   readonly #bySymbol = new Map<string, InstrumentId>();
+  /** 商品清單（代號搜尋用）：重新拿到時換成新的陣列，搜尋看陣列換了才重建索引。 */
+  #instrumentList: readonly InstrumentInfo[] = [];
+  /** 目前看的自選股群組（最後一個自選股面板切到的）。 */
+  #currentGroup: string | undefined;
   readonly #quotes = new Map<InstrumentId, QuoteState>();
   readonly #tapes = new Map<InstrumentId, TapeState>();
   /** 逐筆資料流最後收到的世代與流水號（resume 用）。 */
@@ -134,6 +138,7 @@ export class DataCenter implements DeviceData {
     if (res.tradingDay) this.#advanceDay(res.tradingDay);
     this.#info.clear();
     this.#bySymbol.clear();
+    this.#instrumentList = res.instruments;
     for (const info of res.instruments) {
       this.#info.set(info.instrument, info);
       this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
@@ -436,10 +441,14 @@ export class DataCenter implements DeviceData {
   readonly watchlist: WatchlistAccess = {
     groups: (): WatchlistGroupView[] => this.#watchlist.groups.map((g) => ({ id: g.id, name: g.name, items: g.items })),
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
+    current: () => (this.#watchlist.groups.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : this.#watchlist.groups[0]?.id),
+    setCurrent: (groupId) => { this.#currentGroup = groupId; },
     add: async (groupId, text) => {
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.#watchlist.groups[0]?.id;
+      // 已經在那個群組裡：伺服器會當成做過了（不重複加），這裡先擋下來，畫面才寫得出「已經在裡面」。
+      if (group && this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: false, reason: 'duplicate' };
       if (!group) {
         group = `g${Math.random().toString(36).slice(2, 10)}`;
         const created = await this.#command({ op: 'createGroup', groupId: group, name: '自選股' });
@@ -471,6 +480,7 @@ export class DataCenter implements DeviceData {
   now(): Micros { return this.clock.now(); }
   connection(): ConnectionState { return this.#state; }
   info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id); }
+  instruments(): readonly InstrumentInfo[] { return this.#instrumentList; }
   rttMs(): number | null { return this.clock.rttMs(); }
 
   quote(id: InstrumentId): Quote | undefined {

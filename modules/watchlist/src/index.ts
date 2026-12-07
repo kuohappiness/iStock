@@ -73,14 +73,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   const renderTabs = () => {
     const groups = context.watchlist.groups();
-    if (!groups.some((g) => g.id === groupId)) groupId = groups[0]?.id;
+    if (!groups.some((g) => g.id === groupId)) groupId = context.watchlist.current() ?? groups[0]?.id;
     tabs.replaceChildren(...groups.map((g) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
-      b.addEventListener('click', () => { groupId = g.id; renderTabs(); renderRows(); });
+      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); renderTabs(); renderRows(); });
       return b;
     }));
   };
@@ -193,7 +193,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         const r = await context.watchlist.add(groupId, code);
         if (r.ok) continue;
         failed.push(code);
-        reason ??= r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : (r.reason ?? '沒有加進去');
+        reason ??= r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : r.reason === 'duplicate' ? '已經在這個群組裡' : (r.reason ?? '沒有加進去');
       }
       addButton.disabled = false;
       input.value = failed.join(' ');
