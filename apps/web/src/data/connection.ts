@@ -1,9 +1,10 @@
 // 裝置的一條 WebSocket（docs/tasks/skeleton.md 4a 第 4 點、5a 第 2 點）。
 // - 斷線後重連：💡 1 秒起每次加倍、最多 30 秒，加上隨機的 0～50%；頁面在背景時不重試，切回前景、網路恢復時馬上重連。
 // - 握手失敗（連不上就關了）時問一次伺服器：回 401 就是配對撤銷了（api.ts 交給 onUnauthorized）。
-// - 協定的版本和這個 App 不同：重新載入一次（拿新版的外殼）；載入過還是不同就停下，顯示要更新。
+// - 協定的版本和這個 App 不同：先拿到新版的外殼（update.ts），再重新載入一次；載入過還是不同就停下，顯示要更新。
 // - 💡 每 10 秒送一次 ping：量來回時間、校正行情時鐘；伺服器 30 秒沒收到訊息會斷線。
 import type { DeviceMessage, ServerMessage } from '@istock/sdk';
+import { takeNewShell } from '../update.ts';
 import * as api from './api.ts';
 
 export const PROTOCOL_VERSION = 0;
@@ -122,7 +123,7 @@ export class Connection {
     this.stop();
     if (!reloaded) {
       try { sessionStorage.setItem(RELOAD_FLAG, '1'); } catch { /* 照樣重新載入 */ }
-      location.reload();
+      void takeNewShell().finally(() => location.reload());
       return;
     }
     this.#events.onIncompatible();
