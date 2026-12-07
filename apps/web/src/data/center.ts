@@ -8,11 +8,12 @@
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
-  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess,
+  Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
+import { PendingDeletes } from './pending-delete.ts';
 import type { Cache } from './idb.ts';
 import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
@@ -116,9 +117,11 @@ export class DataCenter implements DeviceData {
       onIncompatible: options.onIncompatible,
     }, () => performance.now());
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') { this.fromBackground = true; return; }
+      if (document.visibilityState === 'hidden') { this.fromBackground = true; this.#pendingDeletes.flushAll(); return; }
       if (this.#pendingSnapshot) void this.#reloadSnapshots();
     });
+    // 關掉分頁、離開這一頁：等著刪除的群組現在送（送不送得出去看瀏覽器；沒送出去的群組還在，往安全的那邊錯）
+    window.addEventListener('pagehide', () => this.#pendingDeletes.flushAll());
     // 只有快照的那幾檔會隨時間變舊：💡 每 30 秒重新判斷一次（畫面上是灰的或不是）。
     setInterval(() => { for (const id of this.#quotes.keys()) this.#dirty.add(id); this.#schedule(); }, 30_000);
   }
@@ -438,26 +441,66 @@ export class DataCenter implements DeviceData {
     this.#watchlistChanged();
   }
 
+  /** 刪除群組的 10 秒復原（第一批 3b）：確認之後先藏起來，時間到、離開那一頁或切到背景才送。 */
+  readonly #pendingDeletes = new PendingDeletes(async (groupId, revision) => {
+    const r = await this.#watchlistCommand({ op: 'deleteGroup', groupId, revision });
+    // 伺服器推的變動通常比結果先到；沒先到的話這裡先拿掉，群組不會在回應到的那一刻又閃出來一下。
+    if (r.ok && this.#watchlist.groups.some((g) => g.id === groupId)) {
+      this.#watchlist = { ...this.#watchlist, groups: this.#watchlist.groups.filter((g) => g.id !== groupId) };
+      this.#watchlistChanged();
+    }
+    return r;
+  }, () => { for (const fn of this.#watchlistListeners) fn(); });
+
+  /** 等著刪除的群組現在就送（離開看盤的頁面時，主程式叫這個）。 */
+  flushGroupDeletes(): void { this.#pendingDeletes.flushAll(); }
+
   readonly watchlist: WatchlistAccess = {
-    groups: (): WatchlistGroupView[] => this.#watchlist.groups.map((g) => ({ id: g.id, name: g.name, items: g.items })),
+    groups: (): WatchlistGroupView[] => this.#watchlist.groups
+      .filter((g) => !this.#pendingDeletes.hidden(g.id))
+      .map((g) => ({ id: g.id, name: g.name, revision: g.revision, items: g.items })),
+    groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
-    current: () => (this.#watchlist.groups.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : this.#watchlist.groups[0]?.id),
+    current: () => {
+      const visible = this.watchlist.groups();
+      return visible.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
+    },
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
     add: async (groupId, text) => {
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };
-      let group = groupId ?? this.#watchlist.groups[0]?.id;
+      let group = groupId ?? this.watchlist.groups()[0]?.id;
       // 已經在那個群組裡：伺服器會當成做過了（不重複加），這裡先擋下來，畫面才寫得出「已經在裡面」。
       if (group && this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: false, reason: 'duplicate' };
       if (!group) {
-        group = `g${Math.random().toString(36).slice(2, 10)}`;
-        const created = await this.#command({ op: 'createGroup', groupId: group, name: '自選股' });
-        if (!created.ok) return created;
+        const created = await this.watchlist.createGroup('自選股');
+        if (!created.ok || !created.groupId) return created;
+        group = created.groupId;
       }
-      return this.#command({ op: 'add', groupId: group, instrument: id });
+      return this.#watchlistCommand({ op: 'add', groupId: group, instrument: id });
     },
-    remove: (groupId, instrument) => this.#command({ op: 'remove', groupId, instrument }),
+    remove: (groupId, instrument) => this.#watchlistCommand({ op: 'remove', groupId, instrument }),
+    createGroup: async (name) => {
+      const groupId = `g${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      const r = await this.#watchlistCommand({ op: 'createGroup', groupId, name: name.trim() });
+      return r.ok ? { ...r, groupId } : r;
+    },
+    renameGroup: (groupId, revision, name) => this.#watchlistCommand({ op: 'renameGroup', groupId, revision, name: name.trim() }),
+    reorder: (groupId, revision, instruments) => this.#watchlistCommand({ op: 'reorder', groupId, revision, instruments: [...instruments] }),
+    reorderGroups: (revision, groupIds) => {
+      // 等著刪除的群組在伺服器上還在：排在最後一起送，伺服器才認得是同一組群組。
+      const hidden = this.#watchlist.groups.map((g) => g.id).filter((id) => this.#pendingDeletes.hidden(id) && !groupIds.includes(id));
+      return this.#watchlistCommand({ op: 'reorderGroups', revision, groupIds: [...groupIds, ...hidden] });
+    },
+    deleteGroup: (groupId, revision) => this.#pendingDeletes.schedule(groupId, revision),
   };
+
+  /** 送一個自選股的指令；被拒絕成 staleRevision（另一台剛改過）時先重新拿一份清單才回來，畫面重畫就是最新的。 */
+  async #watchlistCommand(command: WatchlistCommand): Promise<WatchlistResult> {
+    const r = await this.#command(command);
+    if (!r.ok && r.reason === 'staleRevision') await this.#loadWatchlist().catch(() => undefined);
+    return r;
+  }
 
   /** 使用者打的代號（或完整的代碼）換成商品代碼。 */
   resolve(text: string): InstrumentId | undefined {
@@ -466,7 +509,7 @@ export class DataCenter implements DeviceData {
     return this.#bySymbol.get(t.toUpperCase());
   }
 
-  #command(command: WatchlistCommand): Promise<{ ok: boolean; reason?: string }> {
+  #command(command: WatchlistCommand): Promise<WatchlistResult> {
     const opId = crypto.randomUUID();
     return new Promise((resolve) => {
       if (!this.#connection.send({ type: 'watchlist.command', opId, command })) { resolve({ ok: false, reason: '沒有連上伺服器' }); return; }

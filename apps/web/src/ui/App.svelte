@@ -30,7 +30,8 @@
   onMount(() => {
     state = center.connection();
     const off = center.onConnection((s) => { state = s; });
-    const onHash = () => { route = location.hash || '#/'; };
+    // 離開看盤的頁面：等著刪除的群組現在送（第一批 3b）
+    const onHash = () => { route = location.hash || '#/'; if (route !== '#/') center.flushGroupDeletes(); };
     window.addEventListener('hashchange', onHash);
     const deps = { center, links, recorder };
     // 代號搜尋（第一批 3a）：選了就切那個連動群組（手機只有 A）；在別的頁面選的，先回看盤。
