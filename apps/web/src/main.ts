@@ -2,8 +2,11 @@
 import { showFailure } from './guard.ts';
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/themes/proposals.css';
 import { boot } from './app.ts';
+import { applySavedTheme } from './theme.ts';
 
+applySavedTheme();
 
 boot(document.getElementById('app')!).catch((error: unknown) => {
   console.error('開機失敗', error);
