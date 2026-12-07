@@ -105,3 +105,13 @@ test('6-6 Windows：通行碼這類的檔可以另外給一個帳號讀；doctor
   assert.equal(platform.checkPrivate(file, 'file').ok, false, '沒說要給的帳號讀得到：算沒通過');
   assert.throws(() => platform.restrictFile(file, ['Users']), /SID/);
 });
+
+test('補審 126①：Windows 的保持清醒起不來（找不到 PowerShell：只有 error、沒有 exit）也通知「結束了」，只通知一次', { skip: process.platform === 'win32' ? '這台有 PowerShell' : false }, async () => {
+  const { keepAwake } = await import('../src/platform/windows/keep-awake.ts');
+  const hold = keepAwake();
+  let ended = 0;
+  hold.onExit(() => { ended++; });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(ended, 1);
+  hold.release();
+});

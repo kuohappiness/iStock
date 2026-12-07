@@ -21,8 +21,12 @@ export function keepAwake(): KeepAwakeHold {
   });
   let released = false;
   const listeners: (() => void)[] = [];
-  child.once('exit', () => { if (!released) for (const fn of listeners) fn(); });
-  child.once('error', () => { /* 起不來時 exit 也會來（或不來）：呼叫的人看 onExit */ });
+  // 起不來（找不到 PowerShell、權限）時只有 error 與 close、沒有 exit：兩種都當成結束，只通知一次（補審 126①；
+  // 不然核心以為還握著，整天不再要求）。
+  let ended = false;
+  const end = () => { if (ended) return; ended = true; if (!released) for (const fn of listeners) fn(); };
+  child.once('exit', end);
+  child.once('error', end);
   child.stdin?.on('error', () => { /* 它先結束了 */ });
   return {
     release() {
