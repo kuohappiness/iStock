@@ -137,7 +137,7 @@
 | 逐點評估輸給 Shioaji Pro 的地方 | 未開始 | — | — | 排在 2026-12-07 之後；外觀、到價提醒、查詢紀律、代號搜尋四項跟[第一批的規格](tasks/first-release-batch1.md)一起比；照[優化計畫](plans/shioaji-pro-optimization.md)〈第一步〉，[評估](references/shioaji-pro-app/evaluation.md)見參考資料 |
 | 套件與工具鏈的固定版本 | 已完成 | M1 | — | [骨架第 0 段](tasks/skeleton.md#第-0-段寫產品程式前的準備) |
 | Windows 的 CI | 已完成 | M1 | — | [骨架第 1 段](tasks/skeleton.md#第-1-段套件的骨架標準資料模型模擬行情) |
-| 伺服器一鍵更新（開發期間） | 已完成 | — | — | `pnpm istock-update`：拉新版，照改到的檔裝套件、打包網頁 App、重開服務，盤中要重開先問（[D-008](decisions/D-008.md) 第 6 點、[安裝說明第 12 步](../installer/README.md#12-更新到新版開發期間)） |
+| 伺服器一鍵更新（開發期間） | 已完成 | — | — | 點兩下 `installer/istock-update.cmd`（可以放成桌面捷徑）或跑 `pnpm istock-update`：拉新版，照改到的檔裝套件、打包網頁 App、重開服務，盤中要重開先問（[D-008](decisions/D-008.md) 第 6 點、[安裝說明第 12 步](../installer/README.md#12-更新到新版開發期間)） |
 | 狀態板 | 已完成 | — | — | `tools/status-board.mjs` |
 | 專案總覽網頁 | 已完成 | — | — | [規格](tasks/project-dashboard.md) |
 | 功能地圖同步檢查 | 已完成 | — | — | `tools/feature-map-sync.mjs`：功能地圖每列的狀態和管它的規格（入口的狀態行或那一節的狀態行）對不上時 CI 失敗；起因是骨架第 5 段合併時漏改這裡 |

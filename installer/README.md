@@ -147,11 +147,9 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ## 12. 更新到新版（開發期間）
 
-伺服器直接跑 repo 裡的程式，不會自己更新（正式的自動更新在開放給其他人之前做，[D-008](../docs/decisions/D-008.md)）。有新版時，在 repo 的資料夾、用平常跑 `pnpm istock-admin` 的那種視窗（一般的，不是系統管理員）跑：
+伺服器直接跑 repo 裡的程式，不會自己更新（正式的自動更新在開放給其他人之前做，[D-008](../docs/decisions/D-008.md)）。有新版時，在檔案總管點兩下 repo 裡的 `installer\istock-update.cmd`。它會把固定版本的 Node 與 pnpm 接上，再跑 `pnpm istock-update`，做完停在視窗上讓你看結果，按任意鍵關掉。要放在桌面：對這個檔按右鍵 →「傳送到」→「桌面 (建立捷徑)」，之後點兩下桌面的捷徑就好（第一次要先照平常的方式 `git pull` 一次，repo 裡才有這個檔）。
 
-```powershell
-pnpm istock-update
-```
+用指令也可以：在 repo 的資料夾、用平常跑 `pnpm istock-admin` 的那種視窗（一般的，不是系統管理員）跑 `pnpm istock-update`。
 
 它會拉新版，照改到的檔決定要不要裝套件、打包網頁 App、重開服務。只改網頁 App 時不重開服務；要重開時 Windows 會跳出一次確認的視窗，按「是」。盤中（台北時間週一到週五 08:30～13:45）要重開時會先問，答 `n` 就整個不更新，收盤後再跑。repo 裡有自己改過、還沒提交的檔，或不在 `main` 分支時，它會停下、什麼都不動。服務名稱不是 `istock` 時加 `--service <名稱>`；`--dry-run` 只印要做的步驟。
 

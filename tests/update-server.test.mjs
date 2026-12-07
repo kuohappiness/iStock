@@ -1,11 +1,12 @@
 // tools/update-server.mjs：伺服器那台的一鍵更新（D-008 第 6 點）。
 // git 照真的跑（暫存資料夾裡一個當 origin 的 repo 和一份 clone）；pnpm 與重開服務換成記下指令的假的。
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { inTradingHours, plan, update } from '../tools/update-server.mjs';
 
 const temps = [];
@@ -184,4 +185,12 @@ test('--dry-run：只印步驟，不拉', async () => {
   assert.deepEqual(result.steps, { install: false, buildWeb: true, restart: false });
   assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
   assert.deepEqual(fake.calls, []);
+});
+
+test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到 pnpm istock-update', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
+  // CI 取出的是 PR 的合併結果（不在 main 分支），所以工具停在「只在 main 上做」，不會去抓、也不動 repo。
+  // 在 main 上跑時會停在「已經是最新版」或印出要做的步驟（--dry-run 不拉、不跑）。pause 讀到空的輸入就結束。
+  const result = spawnSync('cmd.exe', ['/d', '/c', join(repo, 'installer', 'istock-update.cmd'), '--dry-run'], { cwd: repo, encoding: 'utf8', input: '\r\n', timeout: 120_000 });
+  assert.match(result.stdout, /一鍵更新只在 main 上做|已經是最新版|有新版/, `${result.stdout}\n${result.stderr}`);
 });
