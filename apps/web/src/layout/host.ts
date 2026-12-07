@@ -47,8 +47,20 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
       const detach = link ? deps.links.attach(link, panel) : () => {};
       cleanup = () => { detach(); panel.dispose(); };
     }).catch((error: unknown) => {
-      element.textContent = '這個面板載入失敗，重新整理再試一次。';
-      console.error(error);
+      // 白畫面保護（第一批第 2 段）：寫自己的說法與重新載入的按鈕；瀏覽器的錯誤訊息帶完整的網址，不顯示。
+      if (disposed) return;
+      const box = document.createElement('div');
+      box.className = 'panel-error';
+      box.setAttribute('role', 'alert');
+      const text = document.createElement('p');
+      text.textContent = '這個面板的程式下載失敗，可能是網路不穩或伺服器剛更新過。';
+      const reload = document.createElement('button');
+      reload.type = 'button';
+      reload.textContent = '重新載入';
+      reload.addEventListener('click', () => location.reload());
+      box.append(text, reload);
+      element.replaceChildren(box);
+      console.error('面板載入失敗', type, error);
     });
     return () => { disposed = true; cleanup(); };
   };
