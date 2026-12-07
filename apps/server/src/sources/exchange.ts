@@ -88,11 +88,13 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
     const today = localParts(now(), 'TWSE').day;
     const list = host.core.instrumentList();
     const known = new Set(list.map((i) => i.instrument as string));
-    let unknown: Record<string, string> = {};
-    try { unknown = JSON.parse((await host.storage.getSetting(UNKNOWN_SETTING)) ?? '{}') as Record<string, string>; } catch { /* 壞了就當沒有 */ }
-    const nowKnown = Object.entries(unknown).filter(([key]) => known.has(key)).map(([, day]) => day).sort();
-    let from = status.eventsThrough ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
+    // 還沒有這張表（這個功能之前就同步過的資料庫）或壞了：這一次從最早抓，把表建起來。
+    let unknown: Record<string, string> | undefined;
+    try { unknown = JSON.parse((await host.storage.getSetting(UNKNOWN_SETTING)) ?? 'null') as Record<string, string> | undefined ?? undefined; } catch { /* 壞了就重建 */ }
+    const nowKnown = Object.entries(unknown ?? {}).filter(([key]) => known.has(key)).map(([, day]) => day).sort();
+    let from = status.eventsThrough && unknown ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
     if (from && nowKnown[0] && nowKnown[0] < from) from = nowKnown[0];
+    unknown ??= {};
     const fetched = await fetchOfficialEvents(siteClient(), { today, ...(from ? { from } : {}) });
     const failed = fetched.reports.filter((r) => r.result !== 'ok').map((r) => `${r.report}:${r.result}`);
     const converted = toCorporateActions(fetched.rows, list);
@@ -100,11 +102,11 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
       const key = `${row.venue}:${row.code}`;
       if (!known.has(key) && (!unknown[key] || row.tradingDay < unknown[key]!)) unknown[key] = row.tradingDay;
     }
-    // 沒抓完的話，清單新有的那幾檔留著，下次再從最早那天抓。
-    if (!failed.length) for (const key of Object.keys(unknown)) if (known.has(key)) delete unknown[key];
-    await host.storage.setSetting(UNKNOWN_SETTING, JSON.stringify(unknown));
     const actions = [...converted.actions.values()].flat();
     const r = actions.length ? await host.storage.importCorporateActions(actions) : { saved: 0, mismatched: 0 };
+    // 事件寫進去之後才把清單新有的那幾檔劃掉；沒抓完的留著，下次再從最早那天抓。
+    if (!failed.length) for (const key of Object.keys(unknown)) if (known.has(key)) delete unknown[key];
+    await host.storage.setSetting(UNKNOWN_SETTING, JSON.stringify(unknown));
     status.events = { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, unknownCodes: converted.unknownCodes, offTick: converted.offTick, failed };
     if (!failed.length) status.eventsThrough = today;
     host.log.info('exchange.events', { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, failed: failed.length });
