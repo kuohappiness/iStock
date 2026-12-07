@@ -1,6 +1,6 @@
 // K 線圖面板（docs/tasks/skeleton.md 5b、docs/tasks/first-release-batch1.md 第 1 段）：Lightweight Charts v5。
 // - 週期：分 K 有 1、2、3、5、10、15、30、60 分與自訂（1～240 分）；日、週、月各有原始與還原權息。分 K 沒有還原。
-// - 工具列只露出釘選的幾個週期（💡 預設 1、2、5、15、60 分與日、還原日），其他的收在「更多」；在「更多」裡點 ☆ 釘選或拿掉，
+// - 工具列只露出釘選的幾個週期（預設 2 分、5 分與還原日），其他的收在「更多」；在「更多」裡點 ☆ 釘選或拿掉，
 //   存在裝置上。不用長按：長按在 iPhone 上會變成選字，也不容易發現（實作者自己選的做法）。正在看的週期沒有釘選時，也暫時露出來。
 // - 鍵盤：焦點在這個面板裡（不在輸入框）時，1、2、3、5、0（60 分）切分 K，D、W、M 切日、週、月，A 在原始與還原之間切。
 // - 每個面板各記各的週期（PanelContext.key）；新的面板用這台裝置最後選的。
@@ -31,7 +31,7 @@ export const MODES: readonly ChartMode[] = [
   { interval: '1mo', adjusted: true, label: '還原月' },
 ];
 /** 💡 預設釘選在工具列上的週期。 */
-export const DEFAULT_PINNED: readonly string[] = ['1m', '2m', '5m', '15m', '60m', '1d', '1d+adj'];
+export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj'];
 export const DEFAULT_MA = 20;
 /** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
 const KEY = 'istock.kline';

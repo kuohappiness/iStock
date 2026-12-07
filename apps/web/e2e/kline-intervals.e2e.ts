@@ -152,8 +152,8 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   await kline().locator('.kl-ma input[type=number]').fill('20');
   await kline().locator('.kl-ma input[type=number]').press('Tab');
   // 用滑鼠點工具列或「更多」裡的週期之後（按鈕重建了），焦點還在面板裡，快捷鍵照樣有用
-  await kline().locator('.kl-bar > button[data-mode="1d"]').click();
-  await waitChart(kline(), '1d', 'SIM:A001');
+  await kline().locator('.kl-bar > button[data-mode="5m"]').click();
+  await waitChart(kline(), '5m', 'SIM:A001');
   await page.keyboard.press('2');
   await waitChart(kline(), '2m', 'SIM:A001');
   await chooseMode(kline(), '10m');
