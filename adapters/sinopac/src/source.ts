@@ -272,7 +272,8 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       return 'failed';
     }
     const result = await new Promise<LogoutResult>((resolve) => {
-      const timer = setTimeout(() => { child.kill(); resolve('timeout'); }, options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS);
+      // 逾時就強制結束（它的環境變數帶著金鑰，不留著）。
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS);
       child.once('error', () => { clearTimeout(timer); resolve('failed'); });
       child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0 ? 'ok' : 'failed'); });
     });

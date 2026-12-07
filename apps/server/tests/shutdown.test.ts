@@ -1,12 +1,15 @@
 // 關機（docs/tasks/skeleton.md 3a 第 6 點「正常關機時先寫完」）：刷新全市場快照到一半、來源一直不回時，關機照樣做完、儲存照樣關。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { MarketData } from '@istock/sdk';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import type { ManualClock, SimAdapter } from '@istock/adapter-sim';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { createCore } from '../src/core/core.ts';
 import { at, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
+import { startServer } from './server-harness.ts';
 
 const within = <T>(promise: Promise<T>, ms: number) => Promise.race([
   promise.then(() => 'done' as const),
@@ -91,4 +94,25 @@ test('啟動到一半（還在等啟動時的快照刷新）就關機：stop() �
   assert.equal(await within(stopping, 10_000), 'done');
   assert.equal(await within(started, 10_000), 'done');
   assert.deepEqual(order, ['adapter.stop'], 'stop() 之後沒有再啟動轉接器');
+});
+
+test('8-1 補做：關機的順序是 onStop 的 hook → 核心停下 → onStopped 的 hook → 關 log；hook 丟錯也照樣做完', async (t) => {
+  const dir = tempDir(t);
+  const s = await startServer(t, {
+    dir,
+    server: {
+      commands: (host) => {
+        host.onStop(() => { host.log.info('test.before-core'); });
+        host.onStopped(() => { host.log.info('test.after-core'); });
+        host.onStopped(() => { throw new Error('boom'); });
+        host.onStopped(() => { host.log.info('test.after-error'); });
+        return {};
+      },
+    },
+  });
+  await s.stop('test');
+  const events = readdirSync(join(dir, 'logs')).flatMap((f) => readFileSync(join(dir, 'logs', f), 'utf8').trim().split('\n')).filter(Boolean)
+    .map((line) => (JSON.parse(line) as { event: string }).event)
+    .filter((e) => ['test.before-core', 'core.stopped', 'test.after-core', 'server.stop-hook-failed', 'test.after-error', 'server.stopped'].includes(e));
+  assert.deepEqual(events, ['test.before-core', 'core.stopped', 'test.after-core', 'server.stop-hook-failed', 'test.after-error', 'server.stopped']);
 });

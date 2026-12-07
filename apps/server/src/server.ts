@@ -456,7 +456,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       log.info('server.stopping', { reason });
       await stopAll();
       for (const hook of stopHooks) await Promise.resolve().then(hook).catch((error: unknown) => log.error('server.stop-hook-failed', error));
-      await core.stop();
+      // 核心停的時候丟錯也照樣往下：核心之後的 hook（向來源登出）與關 log 還要做。
+      await core.stop().catch((error: unknown) => log.error('server.core-stop-failed', error));
       for (const hook of stoppedHooks) await Promise.resolve().then(hook).catch((error: unknown) => log.error('server.stop-hook-failed', error));
       log.info('server.stopped', { written: core.status().storage.written });
       await log.close();

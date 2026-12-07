@@ -20,7 +20,7 @@
 #    排程只跑 cmd.exe 與 tailscale.exe 這兩個系統管理員才改得動的程式，不跑 repo 裡的程式。
 # 7. 服務帳號加進 Performance Monitor Users（S-1-5-32-558）：量測的取樣（--measure）讀程序的私人工作集要讀效能計數器，
 #    Windows 只開給互動登入的使用者、這個群組與系統管理員，服務帳號不加的話每次取樣都失敗。只多給「讀效能數字」的權限。
-#    已經裝好的服務只補第 6、7 點：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
+#    已經裝好的服務只補第 6、7 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -156,11 +156,12 @@ if ($Update) {
   if (Test-Path -LiteralPath $Xml) {
     $text = [IO.File]::ReadAllText($Xml)
     $next = $text -replace '<stoptimeout>[^<]*</stoptimeout>', "<stoptimeout>$StopTimeout</stoptimeout>"
-    if ($next -ne $text) {
+    if ($text -notmatch '<stoptimeout>') { Write-Warning "$Xml 裡沒有 stoptimeout：停止時限沒改，先 -Uninstall 再重新註冊" }
+    elseif ($next -cne $text) {
       [IO.File]::WriteAllText($Xml, $next, (New-Object Text.UTF8Encoding($false)))
       Write-Host "服務的停止時限改成 ${StopTimeout}：重新啟動服務（Restart-Service ${Name}）之後生效"
     }
-  }
+  } else { Write-Warning "找不到 $Xml：停止時限沒改" }
   Register-ServeTask $DataDir
   Add-PerfGroup $Account
   return

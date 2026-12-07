@@ -240,7 +240,8 @@ test('8-1 補做：登出的結束碼不是 0 是 failed；卡住時最多等設
   await until(() => stuck.source.listener.kind === 'ok', 60_000);
   const started = Date.now();
   assert.equal(await stuck.source.close(), 'timeout');
-  assert.ok(Date.now() - started < 6_000);
+  // 用的是設定的 200 毫秒，不是預設的 6 秒（上限放寬，慢的執行機上結束 shioaji 也要時間）。
+  assert.ok(Date.now() - started < 5_500);
   const child = stuck.logouts[0]!.child;
   await until(() => child.exitCode !== null || child.signalCode !== null, 5_000);
 });
