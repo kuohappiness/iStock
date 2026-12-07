@@ -172,7 +172,7 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   };
   const diffs = diffOpenApi(doc);
   assert.deepEqual(diffs.filter((d) => d.where !== 'GET /api/v1/auth/usage' && d.where !== 'GET /api/v1/info').map((d) => `${d.where}|${d.kind}`).sort(), [
-    'GET /api/v1/data/contracts/{code}/info|missing', 'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
+    'GET /api/v1/apps|missing', 'GET /api/v1/data/contracts/{code}/info|missing', 'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
     'POST /api/v1/stream/subscribe|missing', 'POST /api/v1/stream/unsubscribe|missing',
   ]);
   assert.deepEqual(diffs.filter((d) => d.where === 'GET /api/v1/info'), [{ where: 'GET /api/v1/info', part: 'response', field: 'version', kind: 'extra', actual: 'string' }]);

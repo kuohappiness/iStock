@@ -203,7 +203,7 @@ $xml = @"
   <arguments>$(& $esc ($arguments -join ' '))</arguments>
   <workingdirectory>$(& $esc $DataDir)</workingdirectory>
   <startmode>$startMode</startmode>
-  <stoptimeout>15 sec</stoptimeout>
+  <stoptimeout>30 sec</stoptimeout>
   <onfailure action="$failure" delay="10 sec"/>
   <logpath>$(& $esc (Join-Path $ServiceDir 'logs'))</logpath>
   <log mode="roll-by-size"><sizeThreshold>1024</sizeThreshold><keepFiles>3</keepFiles></log>

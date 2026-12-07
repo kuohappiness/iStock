@@ -175,6 +175,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         });
       }
       const need = (): SinopacSource => { if (!source) throw new AdminError('永豐的來源還沒建立'); return source; };
+      // 伺服器正常停下：在核心停之前先停來源、等 shioaji 結束，再請它向永豐登出、清掉登入暫存（8-1 補做）。
+      host.onStop(async () => { await source?.close(); });
       /** 保管處裡所有值的片段（只在伺服器裡）。 */
       const matcher = () => {
         const vault = host.vault();
@@ -250,6 +252,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const same = names.length === expected.size && names.every((n) => expected.has(n));
           checks.push({ name: '給子程序的環境變數就是列出來的那幾個（實際的子程序看單元測試 6-4）', ok: same, detail: names.join(',') });
           checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}`, ok: s.adapter.mode === 'ok', detail: s.adapter.mode });
+          // 8-1：上傳的網頁程式不用金鑰就打得開、又和它的介面同一個網站，等於繞過金鑰：一個都不能有（伺服器自己不會上傳）。
+          const apps = await s.client.get<unknown>('/api/v1/apps');
+          const appCount = apps.ok ? countApps(apps.value) : undefined;
+          checks.push({
+            name: 'shioaji 上沒有上傳的網頁程式',
+            ok: appCount === 0,
+            detail: apps.ok ? (appCount === undefined ? '看不懂回應（跑 openapi 看格式）' : `${appCount} 個`) : `查不到：${apps.error.kind === 'http' ? `HTTP ${apps.error.status}` : apps.error.kind}`,
+          });
           // 8-3：權限用 SID 比對（platform.checkPrivate）。
           const recordings = join(repoRoot, '.local', 'recordings');
           for (const [name, path, kind] of [
@@ -400,6 +410,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
     },
   };
+}
+
+/** GET /api/v1/apps 回的程式個數：陣列，或欄位是陣列的物件（1.8.0 的 AppsListOut 只有一個欄位）；看不懂回 undefined。 */
+export function countApps(value: unknown): number | undefined {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value !== 'object' || value === null) return undefined;
+  const lists = Object.values(value).filter(Array.isArray);
+  return lists.length === 0 ? undefined : lists.reduce((sum, list) => sum + list.length, 0);
 }
 
 function describeState(s: SinopacSource): string {

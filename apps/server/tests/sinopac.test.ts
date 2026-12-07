@@ -124,7 +124,7 @@ test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑�
   const client = createShioajiClient({ port: fake.port, auth: () => fake.auth });
   const count = fake.requests.length;
   assert.deepEqual(await client.post('/api/v1/order/place_order', {}), { ok: false, error: { kind: 'refused' } });
-  assert.deepEqual(await client.get('/api/v1/apps'), { ok: false, error: { kind: 'refused' } });
+  assert.deepEqual(await client.post('/api/v1/apps', {}), { ok: false, error: { kind: 'refused' } });
   assert.equal(fake.requests.length, count, '清單外的沒有送出');
   assert.deepEqual(fake.violations, []);
 });

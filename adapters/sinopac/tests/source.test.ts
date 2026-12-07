@@ -14,7 +14,7 @@ import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { SinopacPlatform } from '../src/platform/index.ts';
-import { createSinopacSource, proxyWouldIntercept, SINOPAC_SECRETS } from '../src/source.ts';
+import { createSinopacSource, LOGOUT_ARGS, proxyWouldIntercept, SINOPAC_SECRETS } from '../src/source.ts';
 import type { SinopacSourceOptions } from '../src/source.ts';
 
 const TINY = fileURLToPath(new URL('./support/tiny-shioaji.ts', import.meta.url));
@@ -38,16 +38,21 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, over: P
   const port = await freePort();
   const emitted: MarketData[] = [];
   let spawned = 0;
+  const logouts: { args: string[]; envNames: string[]; stdio: unknown }[] = [];
   const source = createSinopacSource({
     emit: (d) => emitted.push(d), systemNow: () => Date.now() * 1000, secret: (name) => secrets[name],
     programDir, privateDir: join(dir, 'private'), port, production: false, today: () => '2026-12-02', pin,
-    spawn: (_file, _args, options) => { spawned++; return nodeSpawn(process.execPath, [TINY, requests], options); },
+    spawn: (_file, args, options) => {
+      // 停下時的登出：記下參數與環境變數的名稱（不記值），馬上結束。
+      if (args[0] === 'utils') { logouts.push({ args: [...args], envNames: Object.keys(options.env ?? {}), stdio: options.stdio }); return nodeSpawn(process.execPath, ['-e', ''], options); }
+      spawned++; return nodeSpawn(process.execPath, [TINY, requests], options);
+    },
     listenerPollMs: 50,
     ...over,
   });
   t.after(async () => { await source.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   const readRequests = () => (existsSync(requests) ? readFileSync(requests, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { path: string; auth: boolean }) : []);
-  return { source, emitted, readRequests, spawned: () => spawned, port };
+  return { source, emitted, readRequests, spawned: () => spawned, port, logouts };
 }
 
 async function until(fn: () => boolean, ms = 10_000) {
@@ -107,7 +112,8 @@ test('補審 N2：等金鑰時連按幾次 source-restart、或 stop 後馬上 s
   let count = 0;
   const spawned = () => count;
   const { source } = await setup(t, {
-    spawn: (_file, _args, options) => {
+    spawn: (_file, args, options) => {
+      if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], options);
       count++;
       const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
       if (child.pid) { alive.add(child.pid); const pid = child.pid; child.once('exit', () => alive.delete(pid)); }
@@ -161,7 +167,10 @@ test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰�
   const secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: KEY, [SINOPAC_SECRETS.secretKey]: SECRET };
   let count = 0;
   const { source } = await setup(t, {
-    spawn: (_file, _args, options) => { count++; return nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); },
+    spawn: (_file, args, options) => {
+      if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], options);
+      count++; return nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+    },
   }, secrets);
   source.start();
   await until(() => source.state.kind === 'process' && source.state.process.kind === 'running');
@@ -174,4 +183,34 @@ test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰�
   secrets[SINOPAC_SECRETS.apiKey] = KEY;
   source.restartProcess();
   await until(() => count === 2);
+});
+
+test('8-1 補做：正常停下（close）時，程序結束之後用同一支程式登出並清掉登入暫存；金鑰只在環境變數、輸出不接', async (t) => {
+  const { source, logouts } = await setup(t);
+  source.start();
+  await until(() => source.listener.kind === 'ok', 60_000);
+  assert.equal(await source.close(), 'ok');
+  assert.deepEqual(logouts.map((l) => l.args), [[...LOGOUT_ARGS]]);
+  assert.ok(logouts[0]!.envNames.includes('SJ_API_KEY') && logouts[0]!.envNames.includes('SJ_SEC_KEY') && logouts[0]!.envNames.includes('SJ_HOME_PATH'));
+  assert.ok(!logouts[0]!.args.some((a) => a.includes(KEY) || a.includes(SECRET)), '金鑰不放參數');
+  assert.equal(logouts[0]!.stdio, 'ignore');
+  assert.equal(await source.close(), 'skipped', '已經登出過的不再跑');
+});
+
+test('8-1 補做：沒啟動過程式（沒金鑰）時停下不登出；登出卡住時最多等設定的時間就停掉它', async (t) => {
+  const { source, logouts } = await setup(t, {}, {});
+  source.start();
+  await until(() => source.state.kind === 'noKey');
+  assert.equal(await source.close(), 'skipped');
+  assert.deepEqual(logouts, []);
+
+  const { source: stuck } = await setup(t, {
+    logoutTimeoutMs: 200,
+    spawn: (_file, _args, options) => nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options),
+  });
+  stuck.start();
+  await until(() => stuck.state.kind === 'process' && stuck.state.process.kind === 'running');
+  const started = Date.now();
+  assert.equal(await stuck.close(), 'timeout');
+  assert.ok(Date.now() - started < 6_000);
 });
