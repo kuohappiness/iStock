@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles } from '../tools/workspace-check.mjs';
+import { checkColors } from '../tools/color-check.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOL = join(REPO, 'tools/workspace-check.mjs');
@@ -117,6 +118,84 @@ describe('測試資料夾裡不准有真的市場的股票代號（D-002 第 7 �
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /tests\/a\.test\.mjs:1: 測試裡的 TWSE、TPEX 代號/);
     const repo = run(['codes']);
+    assert.equal(repo.status, 0, repo.stderr);
+  });
+});
+
+describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變數', () => {
+  const where = (root) => checkColors(root).map((p) => p.split(':').slice(0, 2).join(':'));
+  test('每一種寫法都擋：CSS 屬性值的色碼與顏色函式、顏色名稱，TypeScript 整個字串是色碼或有顏色函式，Svelte 的 <style> 與 style="…"', () => {
+    const root = fakeRepo({
+      'apps/web/src/a.css': '.a { color: #abc; }\n.b { color: #abcd; }\n.c { background: #aabbcc; }\n.d { background: #aabbccdd; }\n',
+      'apps/web/src/b.css': '.a { color: rgb(1, 2, 3); }\n.b { color: rgba(1, 2, 3, 0.5); }\n.c { color: hsl(1 2% 3%); }\n.d { color: hsla(1, 2%, 3%, 0.4); }\n.e { color: oklch(0.5 0.1 20); }\n.f { color: color(display-p3 1 0 0); }\n',
+      'modules/m/src/style.css': '.a { color: red; }\n.b { border: 1px solid White; }\n.c {\n  --x: #fff;\n}\n',
+      'modules/m/src/index.ts': "const a = '#ef4b4b';\nconst b = \"#fff\";\nconst c = `rgba(1,2,3,0.4)`;\nconst d = 'hsl(1 2% 3%)';\n",
+      'apps/web/src/ui/X.svelte': '<script lang="ts">\n  const c = \'#123456\';\n</script>\n<div style="color: blue"></div>\n<style>\n  .a { color: #fff; }\n</style>\n',
+    });
+    assert.deepEqual(where(root), [
+      'apps/web/src/a.css:1', 'apps/web/src/a.css:2', 'apps/web/src/a.css:3', 'apps/web/src/a.css:4',
+      'apps/web/src/b.css:1', 'apps/web/src/b.css:2', 'apps/web/src/b.css:3', 'apps/web/src/b.css:4', 'apps/web/src/b.css:5', 'apps/web/src/b.css:6',
+      'apps/web/src/ui/X.svelte:6', 'apps/web/src/ui/X.svelte:2', 'apps/web/src/ui/X.svelte:4',
+      'modules/m/src/index.ts:1', 'modules/m/src/index.ts:2', 'modules/m/src/index.ts:3', 'modules/m/src/index.ts:4',
+      'modules/m/src/style.css:1', 'modules/m/src/style.css:2', 'modules/m/src/style.css:4',
+    ]);
+  });
+  test('審查補的寫法也擋：Svelte 的 style:、style 裡的 {…}、fill；hwb、lab、lch、oklab；系統顏色；url(data:…;…) 後面的色碼；樣板字串 ${…} 裡的字串；註解裡的引號不吃掉後面的字串', () => {
+    const root = fakeRepo({
+      'apps/web/src/ui/Y.svelte': '<div style:color="red"></div>\n<div style="color: {up ? \'#f00\' : \'#0f0\'}"></div>\n<svg><path fill="red"></path></svg>\n<p class={on ? \'#123456\' : \'\'}></p>\n',
+      'apps/web/src/c.css': '.a { color: hwb(1 2% 3%); }\n.b { color: lab(50% 1 2); }\n.c { color: lch(50% 1 2); }\n.d { color: oklab(0.5 0.1 0.1); }\n.e { color: Canvas; }\n.f { background: url(data:image/png;base64,AAAA) #fff; }\n',
+      'modules/m/src/a.ts': "/* it's */ const a = '#fff';\n// 一個反引號 `\nconst b = '#abc';\nconst c = `${up ? '#f00' : 'x'}`;\n",
+    });
+    assert.deepEqual(where(root), [
+      'apps/web/src/c.css:1', 'apps/web/src/c.css:2', 'apps/web/src/c.css:3', 'apps/web/src/c.css:4', 'apps/web/src/c.css:5', 'apps/web/src/c.css:6',
+      'apps/web/src/ui/Y.svelte:1', 'apps/web/src/ui/Y.svelte:2', 'apps/web/src/ui/Y.svelte:2', 'apps/web/src/ui/Y.svelte:3', 'apps/web/src/ui/Y.svelte:4',
+      'modules/m/src/a.ts:1', 'modules/m/src/a.ts:3', 'modules/m/src/a.ts:4',
+    ]);
+  });
+  test('第二輪審查補的：Svelte 其他屬性整個值是色碼、巢狀 {…} 裡的字串；正規表示式裡的 /* 與 // 不當註解；-webkit- 與 filter 的顏色名稱', () => {
+    const root = fakeRepo({
+      'apps/web/src/ui/Z.svelte': '<input type="color" value="#ef4b4b">\n<Foo upColor="#ef4b4b" />\n<p>{fn(\'#fff\', { a: 1 })}</p>\n<a href="#add">x</a> <!-- \'#fff\' -->\n',
+      'modules/m/src/b.ts': "const a = /\\/*$/;\nconst b = '#fff';\nconst c = /^https?:\\/\\//.test(u) ? '#000' : '';\nconst d = x / 2; const e = '#abc';\n",
+      'apps/web/src/d.css': '.a { -webkit-text-fill-color: red; }\n.b { -webkit-tap-highlight-color: black; }\n.c { filter: drop-shadow(0 0 2px red); }\n',
+    });
+    assert.deepEqual(where(root), [
+      'apps/web/src/d.css:1', 'apps/web/src/d.css:2', 'apps/web/src/d.css:3',
+      'apps/web/src/ui/Z.svelte:1', 'apps/web/src/ui/Z.svelte:2', 'apps/web/src/ui/Z.svelte:3',
+      'modules/m/src/b.ts:2', 'modules/m/src/b.ts:3', 'modules/m/src/b.ts:4',
+    ]);
+  });
+  test('不擋：顏色名稱出現在不吃顏色的屬性（font-family: Tan、grid-area: gold、animation-name: pink）；註解裡的色碼', () => {
+    const root = fakeRepo({
+      'apps/web/src/a.css': '.a { font-family: Tan, serif; grid-area: gold; animation-name: pink; }\n',
+      'modules/m/src/a.ts': "// 原本是 '#0f1115'\n/* '#fff' */\nconst ok = 1;\n",
+    });
+    assert.deepEqual(where(root), []);
+  });
+  test('不擋：選擇器（#add、:hover）、transparent、currentColor、inherit、變數、字串裡夾著的 # 加數字、字型名稱、註解', () => {
+    const root = fakeRepo({
+      'apps/web/src/a.css': '/* 原本是 #0f1115，紅色 red */\n#add, a:hover, .x:not(#abc) { color: var(--up); background: transparent; border-color: currentColor; outline-color: inherit; }\n.f { font-family: "Red Hat", serif; animation: wl-flash-red-0 1s; }\n',
+      'modules/m/src/index.ts': "const label = `第 #12 筆`;\nconst id = 'SIM:#A1';\nconst css = 'var(--up)';\nconst sel = '#pair-code';\n",
+      'apps/web/src/ui/X.svelte': '<div class="red" style="color: var(--up)"></div>\n',
+    });
+    assert.deepEqual(where(root), []);
+  });
+  test('變數定義檔、測試與量測的資料夾、外殼與模組以外的檔都放行', () => {
+    const root = fakeRepo({
+      'apps/web/src/styles/tokens.css': ':root { --up: #ef4b4b; }\n',
+      'apps/web/src/styles/themes/a.css': '[data-theme="a"] { --up: red; }\n',
+      'apps/web/e2e/a.e2e.ts': "const c = '#ef4b4b';\n",
+      'modules/m/tests/a.test.ts': "const c = '#ef4b4b';\n",
+      'apps/server/src/a.ts': "const c = '#ef4b4b';\n",
+      'apps/web/node_modules/x/a.css': '.a { color: red; }\n',
+    });
+    assert.deepEqual(where(root), []);
+  });
+  test('指令：colors 有問題時 exit 1、寫出檔名與行號；repo 本身通過', () => {
+    const root = fakeRepo({ 'modules/m/src/style.css': '.a {\n  color: #fff;\n}\n' });
+    const bad = run(['colors', '--root', root]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /modules\/m\/src\/style\.css:2: color 寫死了顏色 #fff/);
+    const repo = run(['colors']);
     assert.equal(repo.status, 0, repo.stderr);
   });
 });

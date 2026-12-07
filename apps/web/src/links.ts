@@ -39,7 +39,8 @@ export class Links {
     if (!set) { set = new Set(); this.#panels.set(group, set); }
     set.add(panel);
     const id = this.#current[group];
-    if (id !== undefined) panel.setInstrument(id);
+    // 換成群組選的那一檔時丟錯：不留在群組裡（呼叫的人會寫出錯誤），之後換股票才不會每次都在它這裡斷掉。
+    if (id !== undefined) try { panel.setInstrument(id); } catch (error) { set.delete(panel); throw error; }
     this.#publish();
     return () => { set.delete(panel); this.#publish(); };
   }
@@ -50,7 +51,10 @@ export class Links {
     if (input) this.#onBegin(instrument, input);
     this.#current[group] = instrument;
     try { localStorage.setItem(KEY, JSON.stringify(this.#current)); } catch { /* 存不了也照常 */ }
-    for (const panel of this.#panels.get(group) ?? []) panel.setInstrument(instrument);
+    for (const panel of this.#panels.get(group) ?? []) {
+      // 一個面板丟錯，同一群組其他的面板照樣換。
+      try { panel.setInstrument(instrument); } catch (error) { console.error('面板換不了股票', error); }
+    }
     this.#publish();
   }
 

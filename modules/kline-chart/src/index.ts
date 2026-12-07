@@ -10,7 +10,7 @@
 //   作者與連結放在關於頁（D-004 第 4 點）。圖的外框帶無障礙標籤：商品、週期、是不是還原與根數。
 // - 一根收完之後晚到的成交改的是同一個 start 的那一根（historicalUpdate），不是最後一根（5-6）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
-import { CandlestickSeries, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
+import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
@@ -39,8 +39,25 @@ const KEY = 'istock.kline';
 const PANEL_STORE = 'istock.kline.panels';
 const PANELS_MAX = 20;
 
-const UP = '#ef4b4b';
-const DOWN = '#25b073';
+/** 圖表的顏色與字：Lightweight Charts 不吃 CSS 變數，從樣式變數（apps/web/src/styles/tokens.css 的 --chart-*）讀出來交給它（第一批第 2 段）。 */
+export interface ChartStyle {
+  background: string; text: string; grid: string; border: string;
+  up: string; down: string; volumeUp: string; volumeDown: string; ma: string;
+  font: string; fontSize: string;
+}
+const STYLE_VARS: Record<keyof ChartStyle, string> = {
+  background: '--chart-bg', text: '--chart-text', grid: '--chart-grid', border: '--chart-border',
+  up: '--chart-up', down: '--chart-down', volumeUp: '--chart-volume-up', volumeDown: '--chart-volume-down', ma: '--chart-ma',
+  font: '--chart-font', fontSize: '--chart-font-size',
+};
+export function readChartStyle(element: Element): ChartStyle {
+  const style = getComputedStyle(element);
+  const out = {} as ChartStyle;
+  for (const [key, name] of Object.entries(STYLE_VARS) as [keyof ChartStyle, string][]) out[key] = style.getPropertyValue(name).trim();
+  return out;
+}
+/** 字級的變數（例如 12px）換成圖表要的數字；讀不懂的用圖表的預設 12。 */
+const pixels = (value: string) => { const n = Number.parseFloat(value); return Number.isFinite(n) && n > 0 ? n : 12; };
 
 export const modeKey = (m: Pick<ChartMode, 'interval' | 'adjusted'>) => `${m.interval}${m.adjusted ? '+adj' : ''}`;
 const isMinuteMode = (m: Pick<ChartMode, 'interval'>) => minutesOf(m.interval) !== undefined;
@@ -271,18 +288,30 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     choose(next, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
   });
 
+  let colors = readChartStyle(root);
   const chart: IChartApi = createChart(holder, {
     autoSize: true,
-    layout: { attributionLogo: false, background: { color: '#0f1115' }, textColor: '#b8bec7' },
-    grid: { vertLines: { color: '#1b1f26' }, horzLines: { color: '#1b1f26' } },
-    rightPriceScale: { borderColor: '#262b33' },
-    timeScale: { borderColor: '#262b33', rightOffset: 4 },
+    layout: { attributionLogo: false },
+    timeScale: { rightOffset: 4 },
     crosshair: { mode: CrosshairMode.Normal },
   });
-  const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, { upColor: UP, downColor: DOWN, borderUpColor: UP, borderDownColor: DOWN, wickUpColor: UP, wickDownColor: DOWN });
+  const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
   const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-  const ma: ISeriesApi<'Line'> = chart.addSeries(LineSeries, { color: '#e0a43a', lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+  const ma: ISeriesApi<'Line'> = chart.addSeries(LineSeries, { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+  /** 把顏色與字交給圖表（建好時與換主題時；換主題不重建圖表，canvas 還是同一個）。 */
+  const paint = () => {
+    const c = colors;
+    chart.applyOptions({
+      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: pixels(c.fontSize) },
+      grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+      rightPriceScale: { borderColor: c.border },
+      timeScale: { borderColor: c.border },
+    });
+    candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
+    ma.applyOptions({ color: c.ma });
+  };
+  paint();
 
   let current: InstrumentId | undefined;
   let token = 0;
@@ -298,7 +327,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const scale = 10 ** decimals;
     return { time: chartTime(b.start, id) as UTCTimestamp, open: b.open / scale, high: b.high / scale, low: b.low / scale, close: b.close / scale };
   };
-  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({ time: chartTime(b.start, id) as UTCTimestamp, value: b.volume, color: b.close >= b.open ? 'rgba(239,75,75,0.45)' : 'rgba(37,176,115,0.45)' });
+  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({ time: chartTime(b.start, id) as UTCTimestamp, value: b.volume, color: b.close >= b.open ? colors.volumeUp : colors.volumeDown });
 
   const label = () => {
     const id = current ?? '';
@@ -315,6 +344,29 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     holder.dataset.lastStart = bars.at(-1) ? String(bars.at(-1)!.start) : '';
     holder.dataset.lastTime = data.at(-1) ? String(data.at(-1)!.time) : '';
   };
+  /** 交給圖表的顏色（讀回圖表自己的設定，第一批 B1-2-2、B1-2-3 用）。 */
+  const showColors = () => {
+    const o = chart.options();
+    const s = candles.options();
+    const background = o.layout.background;
+    const volumes = new Set(volume.data().map((d) => (d as HistogramData<Time>).color ?? ''));
+    holder.dataset.colors = JSON.stringify({
+      background: background.type === ColorType.Solid ? background.color : '', text: o.layout.textColor, font: o.layout.fontFamily, fontSize: o.layout.fontSize,
+      grid: [o.grid.vertLines.color, o.grid.horzLines.color], border: [o.rightPriceScale.borderColor, o.timeScale.borderColor],
+      candles: [s.upColor, s.downColor, s.borderUpColor, s.borderDownColor, s.wickUpColor, s.wickDownColor],
+      volume: [...volumes].sort(), ma: ma.options().color,
+    });
+  };
+  // 換主題：外殼改 <html data-theme>；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。
+  const themeWatcher = new MutationObserver(() => {
+    colors = readChartStyle(root);
+    paint();
+    const id = current;
+    if (id && shown.startsWith(`${id}|`)) volume.setData(bars.map((b) => toVolume(b, id)));
+    showColors();
+  });
+  themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  showColors();
 
   const drawMa = async () => {
     maFrame = 0;
@@ -422,6 +474,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
     void drawMa();
+    showColors(); // 給測試讀的，放在量測（chartSet）之後
   }
 
   // 連上之後（分 K）、換日之後（全部），手上的 K 線可能少了一段：重新拿（資料中心已經丟掉不完整的那份；審查 R1-M2）。
@@ -443,6 +496,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void load(afterPaint());
     },
     dispose() {
+      themeWatcher.disconnect();
       document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();

@@ -1,0 +1,87 @@
+/* 樣式變數（docs/tasks/first-release-batch1.md 第 2 段）：畫面上的顏色、字型、字級、間距、圓角、動畫時間都在這裡定，
+   外殼與模組的樣式只讀變數，不直接寫色碼（pnpm check 擋，這個檔與 themes/ 除外）。
+   這裡是預設的樣子（骨架的畫面）；主題在 themes/ 底下，用 <html data-theme="…"> 換。
+   K 線圖這類不吃 CSS 變數的，啟動時與 data-theme 變的時候從這裡讀出顏色。 */
+:root {
+  color-scheme: dark;
+
+  /* 底色、線與文字 */
+  --bg: #0f1115;
+  --panel: #161a20;
+  --line: #262b33;
+  --line-soft: #1d2128;
+  --text: #e6e8eb;
+  --text-strong: #fff;
+  --muted: #8b929c;
+  --control-bg: #20252d;
+  --selected-bg: #1f2a3d;
+  --accent: #4c8dff;
+  --warn: #e0a43a;
+  --danger-bg: #a33;
+  --on-danger: #fff;
+
+  /* 漲跌：用語意的名字。台股慣例漲紅跌綠；美股模組或使用者自訂要漲綠跌紅，只換這幾個。 */
+  --up: #ef4b4b;
+  --down: #25b073;
+  --flat: #d0d3d8;
+  --limit-up: #ef4b4b;
+  --limit-down: #25b073;
+  --on-limit: #fff;
+  --stale: #6a707a;
+  /* 閃色：成交價跳動時的底色，動畫從這個顏色淡到透明。 */
+  --flash-up: rgba(239, 75, 75, 0.25);
+  --flash-down: rgba(37, 176, 115, 0.25);
+
+  /* K 線圖（Lightweight Charts，由模組讀出來交給圖表）。 */
+  --chart-bg: #0f1115;
+  --chart-text: #b8bec7;
+  --chart-grid: #1b1f26;
+  --chart-border: #262b33;
+  --chart-up: #ef4b4b;
+  --chart-down: #25b073;
+  --chart-volume-up: rgba(239, 75, 75, 0.45);
+  --chart-volume-down: rgba(37, 176, 115, 0.45);
+  --chart-ma: #e0a43a;
+  /* 圖表刻度的字：預設照圖表套件原本的字型與 12px。 */
+  --chart-font: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+  --chart-font-size: 12px;
+
+  /* 字型：數字一律用等寬數字（font-variant-numeric: tabular-nums），上下對齊。 */
+  --font-ui: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --font-num: var(--font-ui);
+  --weight-normal: 400;
+  --weight-strong: 600;
+  --weight-bold: 700;
+
+  /* 字級 */
+  --fs-base: 14px;
+  --fs-sm: 12px;
+  --fs-md: 16px;
+  --fs-lg: 20px;
+  --fs-price: 28px;
+  /* iPhone、iPad 的 Safari 點進字小於 16px 的輸入框會放大整頁（app.css 的說明）：主題不能把它改小。 */
+  --fs-touch-input: 16px;
+
+  /* 間距 */
+  --space-hair: 1px;
+  --space-3xs: 2px;
+  --space-2xs: 3px;
+  --space-xs: 4px;
+  --space-sm: 6px;
+  --space-md: 8px;
+  --space-lg: 10px;
+  --space-xl: 12px;
+  --space-2xl: 16px;
+  --space-3xl: 24px;
+  /* 表格的一格（自選股、五檔、逐筆）：主題用這兩個調疏密。 */
+  --cell-pad-y: 4px;
+  --cell-pad-x: 6px;
+
+  /* 圓角 */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-pill: 999px;
+
+  /* 動畫時間 */
+  --flash-duration: 0.6s;
+}

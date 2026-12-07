@@ -1,59 +1,46 @@
-/* 外殼的樣式。CSP 只准 style-src 'self'：樣式一律寫在 CSS 檔，不用 <style> 也不用 style 屬性（程式用 el.style 設的可以）。 */
+/* 外殼的樣式；顏色、字級、間距這些只讀 tokens.css 的變數（第一批第 2 段）。CSP 只准 style-src 'self'：樣式一律寫在 CSS 檔，不用 <style> 也不用 style 屬性（程式用 el.style 設的可以）。 */
 :root {
-  color-scheme: dark;
-  --bg: #0f1115;
-  --panel: #161a20;
-  --line: #262b33;
-  --text: #e6e8eb;
-  --muted: #8b929c;
-  /* 台股的習慣：紅漲綠跌。 */
-  --up: #ef4b4b;
-  --down: #25b073;
-  --flat: #d0d3d8;
-  --stale: #6a707a;
-  --accent: #4c8dff;
-  --warn: #e0a43a;
-  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
-  font-size: 14px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 body { overscroll-behavior: none; }
 #app { height: 100%; }
 a { color: var(--accent); }
-button, select, input { font: inherit; color: var(--text); background: #20252d; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button, select, input { font: inherit; color: var(--text); background: var(--control-bg); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-xs) var(--space-lg); }
 button:disabled { opacity: 0.5; }
 /* iPhone、iPad 的 Safari 在點進字小於 16px 的輸入框時會自動放大整頁，之後不會縮回去：右邊的價格刻度、報價的數字被切到畫面外
    （第 8 段 iPhone 實機：K 線圖最右邊只露出最新價標籤的一小截，看起來像一根固定的 K 棒）。觸控的裝置輸入框一律 16px。 */
-@media (pointer: coarse) { input, select, textarea { font-size: 16px; } }
+@media (pointer: coarse) { input, select, textarea { font-size: var(--fs-touch-input); } }
 /* 狀態列用 black（不透明）：內容從狀態列下面開始。black-translucent 時內容延伸到狀態列底下，頂端的按鈕貼著狀態列很難點，
    iPadOS 還會把狀態列底下那一條加上模糊的邊緣效果，頂端的字看起來是糊的（第 7 段 iPhone、iPad 實機）。
    安全區域照樣讓：橫放時左右讓出瀏海，底部讓出主畫面指示條。 */
 .app { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding-bottom: env(safe-area-inset-bottom); }
-.topbar { display: flex; align-items: center; gap: 12px; padding: 6px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)); padding-top: calc(env(safe-area-inset-top) + 6px); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.brand { font-weight: 700; color: var(--text); text-decoration: none; }
-.status { display: flex; gap: 6px; }
-.pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); }
+.topbar { display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-sm) max(var(--space-xl), env(safe-area-inset-right)) var(--space-sm) max(var(--space-xl), env(safe-area-inset-left)); padding-top: calc(env(safe-area-inset-top) + var(--space-sm)); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+.brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
+.status { display: flex; gap: var(--space-sm); }
+.pill { padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line); }
 .pill.ok { color: var(--down); }
 .pill.warn { color: var(--warn); }
-.pill.bad { color: #fff; background: #a33; border-color: #a33; }
-.nav { display: flex; gap: 10px; margin-left: auto; }
+.pill.bad { color: var(--on-danger); background: var(--danger-bg); border-color: var(--danger-bg); }
+.nav { display: flex; gap: var(--space-lg); margin-left: auto; }
 .nav a { color: var(--muted); text-decoration: none; }
 .nav a[aria-current="page"] { color: var(--text); }
-.add-panel { display: flex; gap: 6px; }
+.add-panel { display: flex; gap: var(--space-sm); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
 .dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }
-.page { padding: 16px; overflow: auto; flex: 1; }
-.page h1 { font-size: 20px; margin: 0 0 12px; }
-.page h2 { font-size: 16px; margin: 16px 0 8px; }
+.page { padding: var(--space-2xl); overflow: auto; flex: 1; }
+.page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
+.page h2 { font-size: var(--fs-md); margin: var(--space-2xl) 0 var(--space-md); }
 .hint { color: var(--muted); }
-.controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.controls { display: flex; gap: var(--space-md); flex-wrap: wrap; align-items: center; margin-bottom: var(--space-xl); }
 .controls input[type="number"] { width: 80px; }
-.perf-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.perf-table th, .perf-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
-.pair { max-width: 420px; margin: 10vh auto; padding: 24px; }
-.pair form { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+.perf-table { border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.perf-table th, .perf-table td { border: 1px solid var(--line); padding: var(--space-xs) var(--space-md); text-align: left; }
+.pair { max-width: 420px; margin: 10vh auto; padding: var(--space-3xl); }
+.pair form { display: flex; gap: var(--space-md); align-items: center; margin-top: var(--space-2xl); }
 .pair input { letter-spacing: 0.2em; text-transform: uppercase; width: 12em; }
 .error { color: var(--up); }
 body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
@@ -61,15 +48,29 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 /* 手機：單欄，左右滑動（scroll-snap）。 */
 .board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
 .phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
-.phone-back { align-self: flex-start; margin: 6px; }
+.phone-back { align-self: flex-start; margin: var(--space-sm); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 320px; }
 .phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
-.num { font-variant-numeric: tabular-nums; text-align: right; }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }
 .up { color: var(--up); }
 .down { color: var(--down); }
 .flat { color: var(--flat); }
 .stale, .stale .up, .stale .down, .stale .flat { color: var(--stale) !important; }
+
+/* 白畫面保護（apps/web/src/guard.ts）：畫面 8 秒還沒掛上去才出現（正常開機時早就藏起來了）；
+   主程式跑了但畫面還沒掛上去就出錯時，加 boot-error-now 馬上出現。 */
+.boot-error { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-md); padding: var(--space-3xl); text-align: center; background: var(--bg); color: var(--text); opacity: 0; visibility: hidden; animation: boot-error-show 0s linear 8s forwards; }
+.boot-error[hidden] { display: none; }
+.boot-error.boot-error-now { animation: none; opacity: 1; visibility: visible; }
+.boot-error p { margin: 0; }
+.boot-error-title { font-size: var(--fs-lg); font-weight: var(--weight-bold); }
+.boot-error-text { color: var(--muted); max-width: 28em; }
+.boot-error-reload { margin-top: var(--space-md); padding: var(--space-sm) var(--space-2xl); border: 1px solid var(--accent); border-radius: var(--radius-sm); text-decoration: none; }
+@keyframes boot-error-show { to { opacity: 1; visibility: visible; } }
+
+/* 面板的模組載不起來（apps/web/src/layout/host.ts）。 */
+.panel-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); padding: var(--space-xl); color: var(--muted); }
