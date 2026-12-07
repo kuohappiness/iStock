@@ -65,7 +65,7 @@
 | 大盤：加權、櫃買指數與類股漲跌 | 未開始 | M2 | — | 第二批；參考 Shioaji Pro 的市場脈動、產業熱力圖、盤中雷達（[優化計畫](plans/shioaji-pro-optimization.md) B1） |
 | 全市場排行 | 未開始 | M2 | — | 第二批；用全市場快照定期更新，`shioaji` 的排行查詢用得了就改用它（[優化計畫](plans/shioaji-pro-optimization.md) B2） |
 | 到價提醒 | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 4 段）；推播在 iPhone、iPad 上驗過收得到（骨架第 2 段） |
-| 代號搜尋 | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 3 段）：把股票加進自選股要用到；做成 ⌘K 指令列，支援中文名（[優化計畫](plans/shioaji-pro-optimization.md) A2） |
+| 代號搜尋 | 已完成 | M2 | — | [第一批的規格 3a](tasks/first-release-batch1.md#3a-代號搜尋)：⌘K、Ctrl+K 或點上方的「搜尋」打開指令列；代號、中文名都搜得到，選了切過去或加進自選股，最近選過的 10 檔（[優化計畫](plans/shioaji-pro-optimization.md) A2） |
 | 版面：多面板、連動群組 | 已完成 | M1 | — | [骨架第 5 段](tasks/skeleton.md#第-5-段網頁-app-與畫面模組)：電腦與 iPad 的多面板、手機單欄、兩個連動群組；產品的版面在 iPad 上拖拉的手感在第 7 段驗 |
 | 版面：命名儲存、預設版面、鎖定商品、彈出視窗 | 未開始 | — | — | [優化計畫](plans/shioaji-pro-optimization.md) A5 |
 | 效能紀錄頁 | 已完成 | M1 | — | [骨架第 5 段](tasks/skeleton.md#第-5-段網頁-app-與畫面模組)（5c），量切換個股的速度；第 7、8 段用它量 |
