@@ -92,6 +92,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     go();
   };
   const slot = () => new Promise<void>((resolve) => { if (inWindow < limit.perWindow) take(resolve); else waiting.push(resolve); });
+  /**
+   * 新的訂閱最多排一個時間窗（等不到 SUBSCRIBE_WINDOW_MS）：再後面的直接回「太快了」，核心照退避再試。
+   * 不然排在後面的等超過核心的 10 秒，核心當成逾時補送退訂，原本的訂閱照樣送出去，一次訂上百個時訂了又退、退了又訂。
+   */
+  const subscribeSlot = (): Promise<void> | undefined => (inWindow < limit.perWindow || waiting.length < limit.perWindow ? slot() : undefined);
   const silenceMs = options.silenceMs ?? SILENCE_MS;
   /** 看過心跳（同一條串流上第二段沒有成交與五檔的）之後才開沉默偵測：沒有心跳的話，收盤後沒成交會一直被當成斷線。 */
   let heartbeatSeen = false;
@@ -324,7 +329,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!ready.ok) return ready;
       const k = lookup(instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
-      await slot();
+      const turn = subscribeSlot();
+      if (!turn) return fail('rateLimited', 'subscribe queue full');
+      await turn;
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
       if (!result.ok) return adapterError(result.error);
       subs.set(`${instrument}|${kind}`, { k, kind });
@@ -333,7 +340,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     async unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void> {
       subs.delete(`${instrument}|${kind}`);
       const k = lookup(instrument);
-      if (!k) return;
+      // 停了（關機）：shioaji 跟著結束，不用一個一個退（排在限速後面只會讓關機多等）。
+      if (!k || !running) return;
       await slot();
       await client.post<unknown>('/api/v1/stream/unsubscribe', subscribeBody(k, kind));
     },

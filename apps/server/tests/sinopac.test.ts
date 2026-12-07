@@ -325,6 +325,23 @@ test('握手前的缺口②：訂閱與重送訂閱照限速送（每個時間�
   assert.equal(fake.subscribed.size, 3);
 });
 
+test('補審 N1：新的訂閱最多排一個時間窗，再後面的馬上回「太快了」（核心退避再試），不排到核心逾時；停了之後退訂不送', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00', subscribeLimit: { perWindow: 2, windowMs: 400 } });
+  const ids = fake.sim.market.instruments.slice(0, 5).map((i) => sinopacId(fake, i.id));
+  adapter.start();
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  const started = Date.now();
+  const results = await Promise.all(ids.map(async (id) => ({ result: await adapter.subscribe(id, 'trade'), ms: Date.now() - started })));
+  assert.deepEqual(results.map((r) => r.result.ok ? 'ok' : r.result.error.code), ['ok', 'ok', 'ok', 'ok', 'rateLimited']);
+  assert.ok(results[4]!.ms < 200, '排不下的馬上回');
+  assert.equal(fake.subscribed.size, 4);
+  adapter.stop();
+  const before = Date.now();
+  for (const id of ids.slice(0, 4)) await adapter.unsubscribe(id, 'trade');
+  assert.ok(Date.now() - before < 200, '停了之後退訂馬上回、不排隊');
+  assert.equal(fake.subscribed.size, 4, '停了之後不送退訂');
+});
+
 test('商品清單是空的（shioaji 還在登入）：回「還沒連上」，不回空的清單（排程器才不會整天停掉查詢）', async (t) => {
   const { fake, adapter } = await setup(t);
   fake.emptyNext('/api/v1/data/contracts');

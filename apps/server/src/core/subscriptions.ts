@@ -233,7 +233,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
           rejected.add(instrument);
         } else {
           backOff();
-          options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
+          // 轉接器的限速排滿了（一次訂上百個時是正常的）：照樣退避再試，不記 log。
+          if (result.error.code !== 'rateLimited') options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
         }
       }
       recompute();
