@@ -8,7 +8,7 @@ const keys = (list: readonly { interval: string; adjusted: boolean }[]) => list.
 test('B1-1-1 週期選單：1、2、3、5、10、15、30、60 分，與日、還原日、週、還原週、月、還原月；分 K 沒有還原', () => {
   assert.deepEqual(keys(MODES), ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '60m', '1d', '1d+adj', '1w', '1w+adj', '1mo', '1mo+adj']);
   assert.deepEqual(MODES.map((m) => m.label), ['1分', '2分', '3分', '5分', '10分', '15分', '30分', '60分', '日', '還原日', '週', '還原週', '月', '還原月']);
-  assert.deepEqual(DEFAULT_PINNED, ['1m', '2m', '5m', '15m', '60m', '1d', '1d+adj']);
+  assert.deepEqual(DEFAULT_PINNED, ['2m', '5m', '1d+adj']);
 });
 
 test('B1-1-2 自訂：0、241、2.5、空白、負數都不接受並寫出原因；7、240、1 接受', () => {
