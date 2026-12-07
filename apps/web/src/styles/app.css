@@ -61,8 +61,8 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .flat { color: var(--flat); }
 .stale, .stale .up, .stale .down, .stale .flat { color: var(--stale) !important; }
 
-/* 白畫面保護（apps/web/src/guard.ts）：主程式沒跑起來時等 8 秒才出現（正常開機時主程式早就把它藏起來了）；
-   主程式跑了但畫面掛不上去時，加 boot-error-now 馬上出現。 */
+/* 白畫面保護（apps/web/src/guard.ts）：畫面 8 秒還沒掛上去才出現（正常開機時早就藏起來了）；
+   主程式跑了但畫面還沒掛上去就出錯時，加 boot-error-now 馬上出現。 */
 .boot-error { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-md); padding: var(--space-3xl); text-align: center; background: var(--bg); color: var(--text); opacity: 0; visibility: hidden; animation: boot-error-show 0s linear 8s forwards; }
 .boot-error[hidden] { display: none; }
 .boot-error.boot-error-now { animation: none; opacity: 1; visibility: visible; }

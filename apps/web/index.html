@@ -17,10 +17,10 @@
   </head>
   <body>
     <div id="app"></div>
-    <!-- 白畫面保護（apps/web/src/guard.ts）：主程式沒跑起來時，等 8 秒出現；主程式一跑就藏起來。 -->
+    <!-- 白畫面保護（apps/web/src/guard.ts）：畫面 8 秒還沒掛上去就出現；掛上去就藏起來。 -->
     <div id="boot-error" class="boot-error" role="alert">
       <p class="boot-error-title">iStock 打不開</p>
-      <p class="boot-error-text">程式沒有載入。可能是網路太慢、瀏覽器太舊，或伺服器剛更新過。</p>
+      <p class="boot-error-text">程式沒有載入完成。可能是網路太慢、瀏覽器太舊，或伺服器剛更新過。</p>
       <a class="boot-error-reload" href="/">重新載入</a>
     </div>
   </body>
