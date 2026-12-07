@@ -17,7 +17,7 @@
 | 編號 | 里程碑 | 完成的樣子 | 狀態 | 入口 |
 |---|---|---|---|---|
 | M1 | 能動的骨架 | 一家行情來源用自己的帳戶接上自架的伺服器，自選股與個股頁看得到即時報價，並量到切換個股的速度 | 進行中 | [骨架的規格](tasks/skeleton.md) |
-| M2 | 第一版 | [藍圖〈第一版內建功能〉](plans/product-vision.md#2-第一版內建功能)的六件事，在 Windows、iPhone、iPad 都能用 | 進行中 | — |
+| M2 | 第一版 | [藍圖〈第一版內建功能〉](plans/product-vision.md#2-第一版內建功能)的六件事，在 Windows、iPhone、iPad 都能用 | 進行中 | [第一批的規格](tasks/first-release-batch1.md) |
 
 ## 核心服務
 
@@ -55,20 +55,20 @@
 |---|---|---|---|---|
 | 外殼與資料中心 | 已完成 | M1 | — | [骨架第 5 段](tasks/skeleton.md#第-5-段網頁-app-與畫面模組)（5a） |
 | 自選股表格與即時報價 | 已完成 | M1 | — | 骨架第 5 段（5a） |
-| 自選股多群組 | 未開始 | M2 | — | 第一批 |
-| 自選股：迷你走勢圖、列備註、拖曳排序 | 未開始 | — | — | [優化計畫](plans/shioaji-pro-optimization.md) A4 |
+| 自選股多群組 | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 3 段） |
+| 自選股：迷你走勢圖、列備註、拖曳排序 | 未開始 | — | — | [優化計畫](plans/shioaji-pro-optimization.md) A4；拖曳排序與只在真的成交時閃排進[第一批的規格](tasks/first-release-batch1.md) |
 | 個股頁：K 線、均線、五檔、逐筆 | 已完成 | M1 | — | 骨架第 5 段（5b） |
 | K 線的日、週、月切換成還原權息 | 進行中 | M1 | — | 骨架用模擬行情驗算法與切換（5b）；多年的資料靠行情來源那兩列 |
-| K 線週期快速切換：1、2、5 分等分 K | 未開始 | M2 | — | 第一批；骨架的 K 線先做固定幾種週期 |
+| K 線週期快速切換：1、2、5 分等分 K | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 1 段）；骨架的 K 線先做固定幾種週期 |
 | 個股頁：分時走勢、內外盤比、分價量表 | 未開始 | M2 | — | 第二批；分價量表見 [優化計畫](plans/shioaji-pro-optimization.md) B3 |
 | 大盤：加權、櫃買指數與類股漲跌 | 未開始 | M2 | — | 第二批；參考 Shioaji Pro 的市場脈動、產業熱力圖、盤中雷達（[優化計畫](plans/shioaji-pro-optimization.md) B1） |
 | 全市場排行 | 未開始 | M2 | — | 第二批；用全市場快照定期更新，`shioaji` 的排行查詢用得了就改用它（[優化計畫](plans/shioaji-pro-optimization.md) B2） |
-| 到價提醒 | 未開始 | M2 | — | 第一批；推播在 iPhone、iPad 上驗過收得到（骨架第 2 段） |
-| 代號搜尋 | 未開始 | M2 | — | 第一批：把股票加進自選股要用到；做成 ⌘K 指令列，支援中文名（[優化計畫](plans/shioaji-pro-optimization.md) A2） |
+| 到價提醒 | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 4 段）；推播在 iPhone、iPad 上驗過收得到（骨架第 2 段） |
+| 代號搜尋 | 未開始 | M2 | — | 第一批（[第一批的規格](tasks/first-release-batch1.md)第 3 段）：把股票加進自選股要用到；做成 ⌘K 指令列，支援中文名（[優化計畫](plans/shioaji-pro-optimization.md) A2） |
 | 版面：多面板、連動群組 | 已完成 | M1 | — | 骨架第 5 段：電腦與 iPad 的多面板、手機單欄、兩個連動群組；產品的版面在 iPad 上拖拉的手感在第 7 段驗 |
 | 版面：命名儲存、預設版面、鎖定商品、彈出視窗 | 未開始 | — | — | [優化計畫](plans/shioaji-pro-optimization.md) A5 |
 | 效能紀錄頁 | 已完成 | M1 | — | 骨架第 5 段（5c），量切換個股的速度；第 7、8 段用它量 |
-| 樣式模組：預設的畫面設計（配色、字型、閃色、深淺色）與使用者自訂 | 未開始 | M2 | — | 第一批先做預設的畫面設計，骨架量過速度之後做；使用者自訂配色與樣式還是構想，沒排時程（[backlog](backlog.md#待處理)） |
+| 樣式模組：預設的畫面設計（配色、字型、閃色、深淺色）與使用者自訂 | 未開始 | M2 | — | 第一批先做預設的畫面設計（[第一批的規格](tasks/first-release-batch1.md)第 2、5 段），骨架量過速度之後做；使用者自訂配色與樣式還是構想，沒排時程（[backlog](backlog.md#待處理)） |
 
 ## 裝置與量測
 
@@ -132,7 +132,7 @@
 | 提交與推送前的資訊外流檢查 | 已完成 | — | — | [D-002](decisions/D-002.md) 的 B1、B2 |
 | 資訊外流檢查的 C 批 | 進行中 | — | — | 跟著產品程式做，記在 [backlog 的技術債](backlog.md#技術債) |
 | 補審骨架延後的少見情況 | 已完成 | — | — | 2026-12-07：用 Fable xhigh 把第 6 段完整審一次，修掉新發現與觸發點已到的延後項目（含 K 棒匯入與 `exchange-sync` 的補審）；剩下的照觸發點留在 [backlog 的技術債](backlog.md#技術債)，機率極低的移到〈已知的限制〉 |
-| 逐點評估輸給 Shioaji Pro 的地方 | 未開始 | — | — | 排在 2026-12-07 之後；照[優化計畫](plans/shioaji-pro-optimization.md)〈第一步〉，[評估](references/shioaji-pro-app/evaluation.md)見參考資料 |
+| 逐點評估輸給 Shioaji Pro 的地方 | 未開始 | — | — | 排在 2026-12-07 之後；外觀、到價提醒、查詢紀律、代號搜尋四項跟[第一批的規格](tasks/first-release-batch1.md)一起比；照[優化計畫](plans/shioaji-pro-optimization.md)〈第一步〉，[評估](references/shioaji-pro-app/evaluation.md)見參考資料 |
 | 套件與工具鏈的固定版本 | 已完成 | M1 | — | 骨架第 0 段 |
 | Windows 的 CI | 已完成 | M1 | — | 骨架第 1 段 |
 | 狀態板 | 已完成 | — | — | `tools/status-board.mjs` |
