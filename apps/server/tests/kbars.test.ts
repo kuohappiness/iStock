@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { Bar, CorporateAction, Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
 import { kbarsCommands, selectForPack, sha256File } from '../src/sources/kbars.ts';
+import type { PublishFetch } from '../src/sources/kbars-publish.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -36,12 +37,12 @@ test('selectForPack：日 K 只收官方的；別的來源的事件要對得上�
   assert.deepEqual(r.actions.map((a) => a.tradingDay), ['2020-01-06', '2020-01-09']);
 });
 
-async function server(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], busy = { v: false }) {
+async function server(t: TestContext, clock: { now: number }, list: Instrument[] = [inst], busy = { v: false }, publishFetch?: PublishFetch, secrets: Record<string, string> = {}) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
-  const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {} } as unknown as CommandHost;
+  const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
   let tick: (() => void) | undefined;
-  const commands = kbarsCommands(host, { systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {}, exchangeBusy: async () => busy.v });
+  const commands = kbarsCommands(host, { systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {}, exchangeBusy: async () => busy.v, ...(publishFetch ? { publishFetch } : {}) });
   const settle = async (): Promise<unknown> => {
     for (let i = 0; i < 400; i++) {
       const s = await commands['kbars-status']!({}) as { running: boolean };
@@ -116,4 +117,70 @@ test('兩個市場各自接：上櫃晚公布的那天，下一個更新檔照�
   await a.commands['kbars-export']!({});
   const u = await a.settle() as { manifest: { updates: { bars: number; throughByVenue: Record<string, string> }[] } };
   assert.deepEqual(u.manifest.updates.map((x) => [x.bars, x.throughByVenue.TPEX]), [[1, '2026-12-03']]);
+});
+
+test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過的不再傳；manifest 換掉舊的；金鑰只放在 Authorization', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-04', 20, 0) };
+  const calls: string[] = [];
+  let empty = true;
+  const assets: Record<string, { id: number; name: string; state: string; size: number }[]> = {};
+  const bodies: Record<string, string> = {};
+  let nextId = 1;
+  const fakeGitHub: PublishFetch = async (url, init) => {
+    const u = new URL(url);
+    calls.push(`${init.method} ${u.pathname}${u.search}`);
+    assert.equal(init.headers.Authorization, 'Bearer 0000-token');
+    assert.doesNotMatch(url, /0000-token/);
+    const reply = (status: number, body: unknown = {}) => ({ status, json: async () => body, text: async () => JSON.stringify(body) });
+    if (u.pathname.endsWith('/commits')) return reply(empty ? 409 : 200, []);
+    if (u.pathname.endsWith('/contents/README.md')) { empty = false; return reply(201); }
+    const tag = /\/releases\/tags\/(.+)$/.exec(u.pathname)?.[1];
+    if (tag) return assets[tag] ? reply(200, { id: Number(Object.keys(assets).indexOf(tag) + 1), body: bodies[tag], assets: assets[tag] }) : reply(404);
+    if (init.method === 'POST' && u.pathname.endsWith('/releases')) {
+      const req = JSON.parse(String(init.body)) as { tag_name: string; body: string };
+      const name = req.tag_name;
+      assets[name] = [];
+      bodies[name] = req.body;
+      return reply(201, { id: Object.keys(assets).indexOf(name) + 1, body: req.body, assets: [] });
+    }
+    if (u.hostname === 'uploads.github.com') {
+      const id = Number(/releases\/(\d+)\/assets/.exec(u.pathname)?.[1]);
+      const tagOf = Object.keys(assets)[id - 1]!;
+      assets[tagOf]!.push({ id: nextId++, name: u.searchParams.get('name')!, state: 'uploaded', size: Number(init.headers['Content-Length']) });
+      return reply(201);
+    }
+    if (init.method === 'PATCH' && u.pathname.includes('/releases/assets/')) {
+      const id = Number(u.pathname.split('/').at(-1));
+      for (const k of Object.keys(assets)) for (const x of assets[k]!) if (x.id === id) x.name = (JSON.parse(String(init.body)) as { name: string }).name;
+      return reply(200);
+    }
+    if (init.method === 'DELETE') {
+      const id = Number(u.pathname.split('/').at(-1));
+      for (const k of Object.keys(assets)) assets[k] = assets[k]!.filter((a) => a.id !== id);
+      return reply(204);
+    }
+    return reply(500);
+  };
+  const a = await server(t, clock, [inst], { v: false }, fakeGitHub, { 'github.kbars-token': '0000-token' }); // leak-ok: 測試用的假金鑰
+  await a.storage.importDailyBars([bar('2026-12-03', 10_000, 'exchange')]);
+  await assert.rejects(async () => a.commands['kbars-publish']!({ repo: 'not a repo' }), /帳號\/名稱/);
+  await a.storage.setSetting('kbars.repo', 'owner0000/kbar-module');
+  await a.commands['kbars-export']!({ full: true });
+  const s1 = await a.settle() as { job: { result: { published: { uploaded: number } } } };
+  assert.equal(s1.job.result.published.uploaded, 1);
+  assert.ok(calls.includes('PUT /repos/owner0000/kbar-module/contents/README.md'), '空的 repo 先放 README'); // leak-ok: 測試用的假 repo 路徑
+  assert.deepEqual(Object.keys(assets), ['kbars-full-2026-12-03', 'manifest']);
+  calls.length = 0;
+  await a.commands['kbars-publish']!({});
+  const s2 = await a.settle() as { job: { result: { uploaded: number } }; publish: { files: number } };
+  assert.deepEqual([s2.job.result.uploaded, s2.publish.files], [0, 1], '上傳過的不再傳');
+  assert.ok(calls.some((c) => c.startsWith('DELETE')), '舊的 manifest 換掉');
+  assert.deepEqual(assets.manifest!.map((x) => x.name), ['manifest.json']);
+  // 傳到一半斷掉的附件：刪掉重傳。
+  assets['kbars-full-2026-12-03']![0]!.state = 'starter';
+  await a.storage.setSetting('kbars.published', undefined);
+  await a.commands['kbars-publish']!({});
+  const s3 = await a.settle() as { job: { result: { uploaded: number } } };
+  assert.equal(s3.job.result.uploaded, 1);
+  assert.deepEqual(assets['kbars-full-2026-12-03']!.map((x) => x.state), ['uploaded']);
 });
