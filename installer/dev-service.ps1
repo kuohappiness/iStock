@@ -41,6 +41,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
+# Tab 補完路徑會在尾端加反斜線：服務設定裡 "…\" 會把收尾的引號跳脫掉（第 6 段補審 N11）。
+if ($DataDir) { $DataDir = $DataDir.TrimEnd('\', '/') }
 
 # WinSW 2.12.0（https://github.com/winsw/winsw/releases/tag/v2.12.0 的 WinSW-x64.exe；2026-12-01 下載時記下的雜湊）。
 $WinswVersion = '2.12.0'
@@ -83,7 +85,7 @@ function Get-Winsw([string]$Dir) {
 function Assert-Owner([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne 'S-1-5-18' -and $owner -ne 'S-1-5-32-544') { throw "$Path 已經存在，擁有者不是 SYSTEM 或 Administrators：可能是別的帳號先建的，檢查之後刪掉再跑" }
+  if ($owner -ne 'S-1-5-18' -and $owner -ne 'S-1-5-32-544') { throw "$Path 已經存在，擁有者不是 SYSTEM 或 Administrators（可能是別的帳號先建的）。裡面可能有資料，不要刪：確認是你自己建的之後，在系統管理員的 PowerShell 跑 icacls `"$Path`" /setowner *S-1-5-32-544 改擁有者，再跑一次這支腳本" }
 }
 
 # 建資料夾、擁有者設成 Administrators、拿掉繼承，再給列出來的權限。
