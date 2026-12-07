@@ -330,7 +330,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const k = lookup(instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
       const turn = subscribeSlot();
-      if (!turn) return fail('rateLimited', 'subscribe queue full');
+      // 自己的限速排滿了（不是來源拒絕）：告訴核心一個時間窗之後再試，不算來源出錯。
+      if (!turn) return { ok: false, error: { code: 'rateLimited', message: 'subscribe queue full', retryAfterMs: limit.windowMs } };
       await turn;
       const result = await client.post<unknown>('/api/v1/stream/subscribe', subscribeBody(k, kind));
       if (!result.ok) return adapterError(result.error);

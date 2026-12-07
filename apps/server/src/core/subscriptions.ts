@@ -231,10 +231,13 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
           loweredAt = options.systemNow();
         } else if (result.error.code === 'unknownInstrument') {
           rejected.add(instrument);
+        } else if (result.error.retryAfterMs !== undefined) {
+          // 轉接器自己的限速排滿了（一次訂上百個時是正常的）：照它說的時間再試，不加失敗次數、不記 log。
+          // 不然來源剛恢復時（失敗次數已經很高）每一波都要等到 60 秒（第 6 段補審的再審）。
+          retries.set(key, { at: options.systemNow() + Math.max(0, result.error.retryAfterMs) * 1000, failures: retries.get(key)?.failures ?? 0 });
         } else {
           backOff();
-          // 轉接器的限速排滿了（一次訂上百個時是正常的）：照樣退避再試，不記 log。
-          if (result.error.code !== 'rateLimited') options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
+          options.log?.warn('subscriptions.subscribe-failed', { instrument, kind, code: result.error.code, retryInMs: Math.round((retries.get(key)!.at - options.systemNow()) / 1000) });
         }
       }
       recompute();
