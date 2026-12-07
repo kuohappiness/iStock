@@ -135,10 +135,29 @@ describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變
     assert.deepEqual(where(root), [
       'apps/web/src/a.css:1', 'apps/web/src/a.css:2', 'apps/web/src/a.css:3', 'apps/web/src/a.css:4',
       'apps/web/src/b.css:1', 'apps/web/src/b.css:2', 'apps/web/src/b.css:3', 'apps/web/src/b.css:4', 'apps/web/src/b.css:5', 'apps/web/src/b.css:6',
-      'apps/web/src/ui/X.svelte:6', 'apps/web/src/ui/X.svelte:4', 'apps/web/src/ui/X.svelte:2',
+      'apps/web/src/ui/X.svelte:6', 'apps/web/src/ui/X.svelte:2', 'apps/web/src/ui/X.svelte:4',
       'modules/m/src/index.ts:1', 'modules/m/src/index.ts:2', 'modules/m/src/index.ts:3', 'modules/m/src/index.ts:4',
       'modules/m/src/style.css:1', 'modules/m/src/style.css:2', 'modules/m/src/style.css:4',
     ]);
+  });
+  test('審查補的寫法也擋：Svelte 的 style:、style 裡的 {…}、fill；hwb、lab、lch、oklab；系統顏色；url(data:…;…) 後面的色碼；樣板字串 ${…} 裡的字串；註解裡的引號不吃掉後面的字串', () => {
+    const root = fakeRepo({
+      'apps/web/src/ui/Y.svelte': '<div style:color="red"></div>\n<div style="color: {up ? \'#f00\' : \'#0f0\'}"></div>\n<svg><path fill="red"></path></svg>\n<p class={on ? \'#123456\' : \'\'}></p>\n',
+      'apps/web/src/c.css': '.a { color: hwb(1 2% 3%); }\n.b { color: lab(50% 1 2); }\n.c { color: lch(50% 1 2); }\n.d { color: oklab(0.5 0.1 0.1); }\n.e { color: Canvas; }\n.f { background: url(data:image/png;base64,AAAA) #fff; }\n',
+      'modules/m/src/a.ts': "/* it's */ const a = '#fff';\n// 一個反引號 `\nconst b = '#abc';\nconst c = `${up ? '#f00' : 'x'}`;\n",
+    });
+    assert.deepEqual(where(root), [
+      'apps/web/src/c.css:1', 'apps/web/src/c.css:2', 'apps/web/src/c.css:3', 'apps/web/src/c.css:4', 'apps/web/src/c.css:5', 'apps/web/src/c.css:6',
+      'apps/web/src/ui/Y.svelte:1', 'apps/web/src/ui/Y.svelte:2', 'apps/web/src/ui/Y.svelte:2', 'apps/web/src/ui/Y.svelte:3', 'apps/web/src/ui/Y.svelte:4',
+      'modules/m/src/a.ts:1', 'modules/m/src/a.ts:3', 'modules/m/src/a.ts:4',
+    ]);
+  });
+  test('不擋：顏色名稱出現在不吃顏色的屬性（font-family: Tan、grid-area: gold、animation-name: pink）；註解裡的色碼', () => {
+    const root = fakeRepo({
+      'apps/web/src/a.css': '.a { font-family: Tan, serif; grid-area: gold; animation-name: pink; }\n',
+      'modules/m/src/a.ts': "// 原本是 '#0f1115'\n/* '#fff' */\nconst ok = 1;\n",
+    });
+    assert.deepEqual(where(root), []);
   });
   test('不擋：選擇器（#add、:hover）、transparent、currentColor、inherit、變數、字串裡夾著的 # 加數字、字型名稱、註解', () => {
     const root = fakeRepo({
