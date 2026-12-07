@@ -141,6 +141,9 @@ test('補審 N3：代理設定會把往 127.0.0.1 的請求送給代理時不啟
   assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: 'localhost,example.com' })), true, 'localhost 不算涵蓋 127.0.0.1');
   assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: 'localhost, 127.0.0.1' })), false);
   assert.equal(proxyWouldIntercept(env({ ...proxy, no_proxy: '*' })), false);
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: '127.0.0.1:3000' })), true, '帶埠號的只排除那個埠');
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: '127.0.0.1', no_proxy: '' })), true, '大小寫兩個都設：每一個都要涵蓋');
+  assert.equal(proxyWouldIntercept(env({ ...proxy, NO_PROXY: '127.0.0.1', no_proxy: 'localhost,127.0.0.1' })), false);
   assert.equal(proxyWouldIntercept(env({ HTTP_PROXY: 'http://proxy.invalid' })), false, '沒開照環境變數走代理');
   assert.equal(proxyWouldIntercept(env({ ...proxy, NODE_USE_ENV_PROXY: '0' })), false);
   assert.equal(proxyWouldIntercept(env({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.invalid' })), false, '只有 HTTPS 的代理管不到 http://127.0.0.1');
@@ -152,4 +155,23 @@ test('補審 N3：代理設定會把往 127.0.0.1 的請求送給代理時不啟
   assert.equal(spawned(), 0);
   assert.equal(downloads, 0);
   assert.ok(emitted.some((d) => d.type === 'sourceStatus' && d.state === 'down'));
+});
+
+test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰時，舊程序的「停了」不蓋掉狀態，source-restart 救得回來', async (t) => {
+  const secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: KEY, [SINOPAC_SECRETS.secretKey]: SECRET };
+  let count = 0;
+  const { source } = await setup(t, {
+    spawn: (_file, _args, options) => { count++; return nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); },
+  }, secrets);
+  source.start();
+  await until(() => source.state.kind === 'process' && source.state.process.kind === 'running');
+  delete secrets[SINOPAC_SECRETS.apiKey];
+  source.stop();
+  source.start();
+  await until(() => source.state.kind === 'noKey');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(source.state.kind, 'noKey', '舊的程序結束了也不蓋掉');
+  secrets[SINOPAC_SECRETS.apiKey] = KEY;
+  source.restartProcess();
+  await until(() => count === 2);
 });

@@ -53,8 +53,11 @@ export function proxyWouldIntercept(read: EnvReader, execArgv: readonly string[]
   const enabled = flag(read('NODE_USE_ENV_PROXY')) || execArgv.includes('--use-env-proxy') || /(^|\s)--use-env-proxy(\s|=|$)/.test(read('NODE_OPTIONS') ?? '');
   const proxy = read('HTTP_PROXY') || read('http_proxy');
   if (!enabled || !proxy) return false;
-  const noProxy = `${read('NO_PROXY') ?? ''},${read('no_proxy') ?? ''}`.split(/[\s,]+/).map((e) => e.trim().toLowerCase().replace(/:\d+$/, '')).filter(Boolean);
-  return !noProxy.some((e) => e === '*' || e === '127.0.0.1');
+  // 大小寫兩個都設時，Node 用哪一個依平台與版本而定：有設的每一個都要涵蓋才算。
+  // 帶埠號的（127.0.0.1:3000）只排除那個埠，不算涵蓋（shioaji 的埠可以改）。
+  const covers = (value: string) => value.split(/[\s,]+/).map((e) => e.trim().toLowerCase()).some((e) => e === '*' || e === '127.0.0.1');
+  const lists = [read('NO_PROXY'), read('no_proxy')].filter((v): v is string => v !== undefined);
+  return lists.length === 0 || !lists.every(covers);
 }
 
 export type ListenerCheck =
@@ -220,12 +223,14 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     }
     await stopping;
     if (!running || proc) return;
-    proc = createShioajiProcess({
+    // 被換掉的程序管理（stop 之後還在結束的那一個）的狀態通知不算：不然它的「stopped」會蓋掉新的狀態。
+    const created: ShioajiProcess = createShioajiProcess({
       pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
-      env: envOptions(), platform, today: options.today, onState,
+      env: envOptions(), platform, today: options.today, onState: (next) => { if (proc === created) onState(next); },
       ...(options.spawn ? { spawn: options.spawn } : {}),
       ...(options.log ? { log: options.log } : {}),
     });
+    proc = created;
     proc.start();
     adapter.start();
   };
@@ -251,12 +256,19 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       running = false;
       generation++;
       adapter.stop();
-      if (proc) { const ending = proc.stop(); stopping = ending.finally(() => { if (stopping === ending) stopping = undefined; }); proc = undefined; }
+      if (proc) {
+        // 結束失敗（例如狀態檔寫不進去）也算結束了：不然之後每次 start 都卡在這裡。
+        const ending = proc.stop().catch(() => {});
+        stopping = ending;
+        void ending.then(() => { if (stopping === ending) stopping = undefined; });
+        proc = undefined;
+      }
     },
     restartProcess() {
       if (!running) return;
       if (proc) { proc.restart(); return; }
-      if (state.kind === 'noKey' || state.kind === 'binary' || state.kind === 'proxy') void startOnce();
+      // 沒有程序管理（沒金鑰、程式有問題、代理、或 stop 之後）：照頭來一次。
+      void startOnce();
     },
     async close() {
       running = false;
