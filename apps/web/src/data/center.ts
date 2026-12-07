@@ -19,6 +19,11 @@ import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
+/** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
+const NO_REPLY = '伺服器沒有回應';
+/** 被拒絕成這幾種，表示手上的清單舊了：重拿一份（審查 M3）。 */
+const REFETCH_ON = new Set(['staleRevision', 'unknownGroup', 'notSameItems', 'groupExists']);
+
 /** 💡 最近看過的留幾檔用 recent 的用途訂著（切回來時馬上有即時資料）。 */
 export const RECENT_SUBSCRIBED = 5;
 /** 💡 預先載入的同時最多幾檔。 */
@@ -152,9 +157,19 @@ export class DataCenter implements DeviceData {
     await this.#options.cache?.validated(Date.now()).catch(() => undefined);
   }
 
+  /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
+  #watchlistPushes = 0;
+
+  /** 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。 */
   async #loadWatchlist(): Promise<void> {
-    this.#watchlist = await api.watchlist();
-    this.#watchlistChanged();
+    for (let attempt = 0; ; attempt++) {
+      const seen = this.#watchlistPushes;
+      const list = await api.watchlist();
+      if (seen !== this.#watchlistPushes && attempt < 2) continue;
+      this.#watchlist = list;
+      this.#watchlistChanged();
+      return;
+    }
   }
 
   async #reloadSnapshots(): Promise<void> {
@@ -433,6 +448,7 @@ export class DataCenter implements DeviceData {
   }
 
   #applyWatchlistChange(change: WatchlistChange): void {
+    this.#watchlistPushes++;
     if (change.groupsRevision < this.#watchlist.groupsRevision) return;
     const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
     for (const id of change.deleted) byId.delete(id);
@@ -443,7 +459,14 @@ export class DataCenter implements DeviceData {
 
   /** 刪除群組的 10 秒復原（第一批 3b）：確認之後先藏起來，時間到、離開那一頁或切到背景才送。 */
   readonly #pendingDeletes = new PendingDeletes(async (groupId, revision) => {
-    const r = await this.#watchlistCommand({ op: 'deleteGroup', groupId, revision });
+    let r = await this.#watchlistCommand({ op: 'deleteGroup', groupId, revision });
+    // 送出去了但沒等到回應（切到背景、連線斷了）：不知道刪了沒。重拿清單，群組已經不在就是刪掉了（審查 M3）。
+    if (!r.ok && r.reason === NO_REPLY) {
+      try {
+        await this.#loadWatchlist();
+        if (!this.#watchlist.groups.some((g) => g.id === groupId)) r = { ok: true };
+      } catch { /* 拿不到：照「沒有回應」寫，群組還在畫面上，往安全的那邊錯 */ }
+    }
     // 伺服器推的變動通常比結果先到；沒先到的話這裡先拿掉，群組不會在回應到的那一刻又閃出來一下。
     if (r.ok && this.#watchlist.groups.some((g) => g.id === groupId)) {
       this.#watchlist = { ...this.#watchlist, groups: this.#watchlist.groups.filter((g) => g.id !== groupId) };
@@ -488,17 +511,18 @@ export class DataCenter implements DeviceData {
     renameGroup: (groupId, revision, name) => this.#watchlistCommand({ op: 'renameGroup', groupId, revision, name: name.trim() }),
     reorder: (groupId, revision, instruments) => this.#watchlistCommand({ op: 'reorder', groupId, revision, instruments: [...instruments] }),
     reorderGroups: (revision, groupIds) => {
-      // 等著刪除的群組在伺服器上還在：排在最後一起送，伺服器才認得是同一組群組。
-      const hidden = this.#watchlist.groups.map((g) => g.id).filter((id) => this.#pendingDeletes.hidden(id) && !groupIds.includes(id));
-      return this.#watchlistCommand({ op: 'reorderGroups', revision, groupIds: [...groupIds, ...hidden] });
+      // 等著刪除的群組在伺服器上還在：留在原本的位置一起送，伺服器才認得是同一組群組，復原之後也回到原本的位置（審查 m3）。
+      const visible = [...groupIds];
+      const full = this.#watchlist.groups.map((g) => g.id).flatMap((id) => (this.#pendingDeletes.hidden(id) && !groupIds.includes(id) ? [id] : visible.length ? [visible.shift()!] : []));
+      return this.#watchlistCommand({ op: 'reorderGroups', revision, groupIds: [...full, ...visible] });
     },
     deleteGroup: (groupId, revision) => this.#pendingDeletes.schedule(groupId, revision),
   };
 
-  /** 送一個自選股的指令；被拒絕成 staleRevision（另一台剛改過）時先重新拿一份清單才回來，畫面重畫就是最新的。 */
+  /** 送一個自選股的指令；被拒絕成手上的清單已經舊了的那幾種（staleRevision 這類：另一台剛改過）時，先重新拿一份清單才回來，畫面重畫就是最新的。 */
   async #watchlistCommand(command: WatchlistCommand): Promise<WatchlistResult> {
     const r = await this.#command(command);
-    if (!r.ok && r.reason === 'staleRevision') await this.#loadWatchlist().catch(() => undefined);
+    if (!r.ok && r.reason !== undefined && REFETCH_ON.has(r.reason)) await this.#loadWatchlist().catch(() => undefined);
     return r;
   }
 
@@ -513,7 +537,7 @@ export class DataCenter implements DeviceData {
     const opId = crypto.randomUUID();
     return new Promise((resolve) => {
       if (!this.#connection.send({ type: 'watchlist.command', opId, command })) { resolve({ ok: false, reason: '沒有連上伺服器' }); return; }
-      const timer = setTimeout(() => { this.#pendingOps.delete(opId); resolve({ ok: false, reason: '伺服器沒有回應' }); }, 10_000);
+      const timer = setTimeout(() => { this.#pendingOps.delete(opId); resolve({ ok: false, reason: NO_REPLY }); }, 10_000);
       this.#pendingOps.set(opId, (r) => { clearTimeout(timer); resolve(r); });
     });
   }

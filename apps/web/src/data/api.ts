@@ -52,7 +52,8 @@ export async function pair(code: string, standalone: boolean): Promise<{ ok: boo
 }
 
 export const instruments = () => json<InstrumentsResponse>('/api/instruments');
-export const watchlist = () => json<Watchlist>('/api/watchlist');
+/** 💡 10 秒拿不到就當成連不上（被擋之後重拿清單時，網路卡住也不會一直等；審查 m10）。 */
+export const watchlist = () => json<Watchlist>('/api/watchlist', { signal: AbortSignal.timeout(10_000) });
 export const actions = (instrument: InstrumentId) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`);
 
 export async function snapshots(): Promise<{ snapshots: Snapshot[]; refreshedAt: Micros | undefined }> {
