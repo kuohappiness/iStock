@@ -22,6 +22,9 @@ export interface DesktopLayout {
 }
 
 export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayout {
+  // 外框的高度有小數（例如 Windows 的字型讓上方列高 42.5 像素）時，dockview 把版面四捨五入、比外框多半個像素，
+  // 整頁撐出捲軸；Windows 的捲軸佔寬度，版面縮一圈、捲軸消失又放大，一直來回跳。超出的半個像素切掉。
+  element.style.overflow = 'hidden';
   const api = createDockview(element, {
     theme: themeDark,
     disableFloatingGroups: true,

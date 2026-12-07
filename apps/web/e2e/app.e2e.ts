@@ -2,6 +2,7 @@
 // 跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { decodeSnapshots, summarizePerf } from '@istock/sdk';
 import type { PerfGroup, PerfReport, Snapshot } from '@istock/sdk';
@@ -313,6 +314,34 @@ test('5-13 效能紀錄頁、下載的 JSON 與 istock-admin perf 一致；JSON 
   assert.ok(out[0]!.summary.length > 0);
   assert.deepEqual(table, out[0]!.summary.map((g) => [g.key, String(g.total), pct(g.interruptedRatio), cell(g.price), pct(g.nextFrameRatio), cell(g.chart), cell(g.chartFirst)]));
   await page.goto('/#/');
+});
+
+test('電腦的版面高度有半個像素時不會一直跳（Windows 的捲軸佔寬度；Playwright 預設不畫捲軸，另開一個畫捲軸的）', async () => {
+  const scrolling = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
+  try {
+    const { context: own, page: p } = await pairedPage(scrolling, server, DESKTOP);
+    // Windows 的字型讓上方列高 42.5 像素，下面的看盤版面跟著多出半個像素
+    await p.evaluate(() => Object.assign((document.querySelector('.topbar') as HTMLElement).style, { height: '42.5px', boxSizing: 'border-box', flexWrap: 'nowrap' }));
+    const seen = await p.evaluate(() => new Promise<{ sizes: string[]; scrollbar: boolean }>((resolve) => {
+      const board = document.querySelector('.board') as HTMLElement;
+      const sizes = new Set<string>();
+      let scrollbar = false;
+      const look = () => {
+        sizes.add(`${board.clientWidth}x${board.clientHeight}`);
+        const root = document.documentElement;
+        if (root.scrollHeight > root.clientHeight || root.scrollWidth > root.clientWidth || innerWidth !== root.clientWidth) scrollbar = true;
+      };
+      const ro = new ResizeObserver(look);
+      ro.observe(board);
+      const timer = setInterval(look, 16);
+      setTimeout(() => { ro.disconnect(); clearInterval(timer); look(); resolve({ sizes: [...sizes], scrollbar }); }, 1500);
+    }));
+    assert.equal(seen.sizes.length, 1, `版面大小在 ${seen.sizes.join('、')} 之間跳`);
+    assert.equal(seen.scrollbar, false, '整頁出現捲軸');
+    await own.close();
+  } finally {
+    await scrolling.close();
+  }
 });
 
 test('執行時沒有錯誤', () => {
