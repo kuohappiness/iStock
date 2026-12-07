@@ -1,5 +1,5 @@
 // 網頁 App 的開機（docs/tasks/skeleton.md 5a）：
-// 1. 註冊 service worker（外殼的離線快取）。
+// 1. 註冊 service worker（外殼的離線快取）；有新版時上方出現「點一下更新」（update.ts）。
 // 2. 沒配對過（裝置上沒有配對的 id）→ 配對頁。
 // 3. 打開這個配對的 IndexedDB；💡 14 天沒有通過伺服器的驗證就先清掉全部快取（D-004 第 6 點、5-10）。
 // 4. 資料中心開始（商品清單、自選股、快照、WebSocket），掛上版面：寬的畫面用多面板，窄的（手機）用單欄。
@@ -14,6 +14,7 @@ import { resubscribeIfKeyChanged } from './push.ts';
 import { THEME_KEY } from './theme.ts';
 import App from './ui/App.svelte';
 import Pair from './ui/Pair.svelte';
+import { watchForUpdates } from './update.ts';
 
 export const DEVICE_KEY = 'istock.device';
 /** 💡 畫面寬度小於這個（CSS 像素）用手機的單欄版面。 */
@@ -36,6 +37,7 @@ export async function forgetDevice(): Promise<void> {
 function registerServiceWorker(): void {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return;
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error: unknown) => console.warn('service worker 註冊失敗', error));
+  watchForUpdates();
 }
 
 export async function boot(target: HTMLElement): Promise<void> {
