@@ -307,7 +307,11 @@ test('滑鼠拖到表格外面放開（最後一列下面、別的面板上）�
   await page.mouse.move(src.x + 20, src.y + src.height / 2);
   await page.mouse.down();
   await page.mouse.move(src.x + 20, src.y - 40, { steps: 6 });
-  await page.mouse.move(chart.x + 100, chart.y + 100, { steps: 6 });
+  // 放開的位置：K 線圖上、高度在第一列的中線上面（拖的那一列放到第一個）
+  const firstRow = (await wl(page).locator('tbody tr').first().boundingBox())!;
+  const dropY = firstRow.y + 2;
+  assert.ok(dropY > chart.y && dropY < chart.y + chart.height && chart.x + 100 < chart.x + chart.width, 'K 線圖要在第一列的旁邊');
+  await page.mouse.move(chart.x + 100, dropY, { steps: 6 });
   await page.mouse.up();
   await until(() => serverList(page), (l) => same(l.find((g) => g.name === '短')?.items, ['SIM:A042', 'SIM:A041', 'SIM:A040']), '放在別的面板上也照放開前的位置');
   assert.equal(await wl(page).locator('tr.dragging').count(), 0);
@@ -330,6 +334,18 @@ test('按下去沒拖、移到表頭放開：之後滑鼠經過清單不會自�
   await page.waitForTimeout(500);
   assert.deepEqual(await rowsOf(page), before);
   assert.deepEqual((await serverList(page)).find((g) => g.name === '短')?.items, before);
+  // 拖到一半，滑鼠的鍵在瀏覽器外面放開（收不到放開的事件）：下一次移動看到鍵已經放開，就當成放開
+  await page.evaluate(() => window.addEventListener('pointerdown', (e) => { (window as unknown as { pid: number }).pid = e.pointerId; }, { once: true, capture: true }));
+  await page.mouse.move(first.x + 20, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(first.x + 20, third.y + third.height / 2 + 4, { steps: 6 });
+  assert.equal(await wl(page).locator('tr.dragging').count(), 1, '拖曳開始了');
+  await page.evaluate((y) => window.dispatchEvent(new PointerEvent('pointermove', { pointerId: (window as unknown as { pid: number }).pid, pointerType: 'mouse', buttons: 0, clientY: y, bubbles: true })), third.y + third.height / 2 + 4);
+  assert.equal(await wl(page).locator('tr.dragging').count(), 0, '當成放開了');
+  const moved = await rowsOf(page);
+  assert.notDeepEqual(moved, before);
+  await until(() => serverList(page), (l) => same(l.find((g) => g.name === '短')?.items, moved), '照放開的位置存好');
+  await page.mouse.up();
 });
 
 test('長清單捲到下面拖曳、移除：捲動的位置不變（不會跳回選取的那一列）', async () => {
@@ -391,6 +407,33 @@ test('等著刪除的時候排序別的群組，再按復原：群組回到原�
   assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-group') !== null), true, '焦點還在群組清單裡');
   await banner(page).getByRole('button', { name: '復原' }).click();
   await until(() => tabNames(page), (t) => same(t, ['長線', '自選股', '長清單']), '復原之後在原本的位置');
+  await edit(page, false);
+});
+
+test('一個刪除還在等 10 秒時問刪別的群組：按取消，前一個還能復原；按刪除，前一個馬上送出', async () => {
+  const { page } = a;
+  await createGroup(page, '甲');
+  await createGroup(page, '乙');
+  await (await groupItem(page, '甲')).getByRole('button', { name: '刪除群組' }).click();
+  await banner(page).getByRole('button', { name: '刪除' }).click();
+  const confirmedAt = Date.now();
+  await until(() => tabNames(page), (t) => !t.includes('甲'), '甲藏起來');
+  // 問刪乙：寫出甲就不能復原了；按取消，甲的復原回來，伺服器還有甲
+  await (await groupItem(page, '乙')).getByRole('button', { name: '刪除群組' }).click();
+  assert.match((await banner(page).textContent()) ?? '', /「甲」就不能復原了/);
+  await banner(page).getByRole('button', { name: '取消' }).click();
+  await banner(page).getByRole('button', { name: '復原' }).waitFor();
+  assert.ok((await serverList(page)).some((g) => g.name === '甲'), '取消之後甲還沒送');
+  // 再問一次、按刪除：甲馬上送出（不等原本的 10 秒），乙等著、可以復原
+  await (await groupItem(page, '乙')).getByRole('button', { name: '刪除群組' }).click();
+  await banner(page).getByRole('button', { name: '刪除' }).click();
+  await until(() => serverList(page), (l) => !l.some((g) => g.name === '甲'), '甲送出去了', 3_000);
+  assert.ok(Date.now() - confirmedAt < 9_000, '是按刪除乙時送的，不是 10 秒到了');
+  assert.ok((await serverList(page)).some((g) => g.name === '乙'), '乙還在等');
+  await banner(page).getByRole('button', { name: '復原' }).click();
+  await until(() => tabNames(page), (t) => t.includes('乙'), '乙復原了');
+  await page.waitForTimeout(500);
+  assert.ok((await serverList(page)).some((g) => g.name === '乙'));
   await edit(page, false);
 });
 
