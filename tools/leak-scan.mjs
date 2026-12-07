@@ -255,12 +255,19 @@ function readValue(line, at, envLine) {
  */
 const EXTRA_ASSIGN = [
   /\$env:([A-Za-z_]\w*)\s*=\s*/gi,
-  /\b(?:Set-Item|New-Item)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
+  /\$\{env:([A-Za-z_]\w*)\}\s*=\s*/gi,
+  /\b(?:Set-Item|New-Item|Set-Content|Add-Content)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
   /\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']([A-Za-z_]\w*)["']\s*,\s*/gi,
   /\bsetx(?:\.exe)?\s+(?:\/m\s+)?([A-Za-z_]\w*)\s+/gi,
   /(?<![\w-])--([A-Za-z][\w-]*)\s+(?=[^-\s])/g,
-  /([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,
+  // 名稱前面不是字元（(?<!\w)）：一行很長的英數字不會從每個位置重試，免得變成平方時間（第 6 段補審 129）。
+  /(?<!\w)([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,
 ];
+/** 值寫在名稱前面的：Set-Item -Value 值 -Path Env:NAME（第 6 段補審 N8）。比對到值的前面，名稱在值後面另外看。 */
+const VALUE_FIRST = /\b(?:Set-Item|New-Item|Set-Content|Add-Content)\s+-Value\s+/gi;
+const VALUE_FIRST_NAME = /^\s+-Path\s+Env:\\?([A-Za-z_]\w*)/i;
+/** HTTP 的認證標頭（Authorization: Bearer 值；curl -H 也是）：值就是金鑰，不看名稱（第 6 段補審 N8）。 */
+const AUTH_HEADER = /\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+/gi;
 
 /** 網址查詢字串裡的金鑰：?token=…、&api_key=…、&sig=…。 */
 const QUERY_SECRET = /[?&]([A-Za-z_][\w.-]*)=([^&#\s"'`<>]+)/g;
@@ -350,6 +357,15 @@ function scanLine(line, { path, words }) {
       const { value, quoted } = readValue(line, match.index + match[0].length, false);
       if (secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
     }
+  }
+  for (const match of line.matchAll(VALUE_FIRST)) {
+    const { value, quoted, end } = readValue(line, match.index + match[0].length, false);
+    const name = VALUE_FIRST_NAME.exec(line.slice(end));
+    if (name && secretName(name[1]) && secretValue(value, quoted, name[1], config)) hit('assigned-secret', match.index);
+  }
+  for (const match of line.matchAll(AUTH_HEADER)) {
+    const { value, quoted } = readValue(line, match.index + match[0].length, false);
+    if (secretValue(value, quoted, 'authorization', config)) hit('assigned-secret', match.index);
   }
   for (const match of line.matchAll(QUERY_SECRET)) {
     const name = match[1].toLowerCase();
