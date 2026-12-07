@@ -5,6 +5,8 @@
 //   privateDir，由伺服器先建好、權限只給伺服器的帳號（這裡不設權限）。
 // - canSend（6a 審查、8-1）：程序在跑，而且聽那個埠的全部都是自己啟動的那一個程序、只聽 127.0.0.1，才送帶金鑰的請求。
 //   程序每次（重新）啟動都重新確認；確認之前、或埠被別的程式佔住時一律不送。
+// - 伺服器正常停下（close()）時，程序結束之後跑 `shioaji utils token clean --all`：先向永豐登出、再清掉登入暫存（8-1 補做）。
+import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
 import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
@@ -16,7 +18,7 @@ import { createShioajiClient } from './client.ts';
 import type { ShioajiClient } from './client.ts';
 import { SHIOAJI_PINS } from './pins.ts';
 import type { ShioajiPin } from './pins.ts';
-import { buildEnv, createShioajiProcess } from './process.ts';
+import { buildEnv, createShioajiProcess, findDotEnv } from './process.ts';
 import type { ShioajiEnvOptions, ShioajiProcess, ShioajiState } from './process.ts';
 import { currentPlatform } from './platform/index.ts';
 import type { Listener, SinopacPlatform } from './platform/index.ts';
@@ -32,6 +34,10 @@ const LISTENER_POLL_FAST = 120;
 const LISTENER_POLL_SLOW_MS = 10_000;
 /** 沒有金鑰時每 10 秒再看一次保管處（第一次啟動一定還沒有金鑰：伺服器要在跑才能 set-secret）。 */
 const KEY_RETRY_MS = 10_000;
+/** 停下時的登出最多等 6 秒（服務的 WinSW 等 30 秒；實際要多久待實機量，log 的 ms）。 */
+const LOGOUT_TIMEOUT_MS = 6_000;
+/** 登出並清掉登入暫存（`shioaji utils token clean --help`：--all 會先向永豐登出）。金鑰只放環境變數，不放參數。 */
+export const LOGOUT_ARGS = ['utils', 'token', 'clean', '--all'] as const;
 
 export type SourceState =
   | { kind: 'idle' }
@@ -95,7 +101,15 @@ export interface SinopacSourceOptions {
   /** 測試換掉：讀伺服器的環境變數與啟動參數（看代理設定）。 */
   readEnv?: EnvReader;
   execArgv?: readonly string[];
+  /** 測試換掉：停下時登出最多等多久。 */
+  logoutTimeoutMs?: number;
 }
+
+/**
+ * 停下時登出的結果：沒跑（這次沒拿到金鑰與程式；或程式的雜湊不對、有 `.env`，這兩種記 warn）、
+ * 成功（結束碼是 0；它向永豐登出失敗時可能照樣清掉本機的暫存、回 0）、失敗（結束碼不是 0、叫不起來）、逾時（停掉它）。
+ */
+export type LogoutResult = 'skipped' | 'ok' | 'failed' | 'timeout';
 
 export interface SinopacSource extends Adapter {
   readonly state: SourceState;
@@ -112,8 +126,8 @@ export interface SinopacSource extends Adapter {
   envNames(): string[];
   /** 再查一次聽那個埠的（8-1 的檢查用；不改 canSend 的結果）。 */
   listeners(): Promise<Listener[] | undefined>;
-  /** 程序與 SSE 都停掉，等程序結束。 */
-  close(): Promise<void>;
+  /** 程序與 SSE 都停掉，等程序結束；這次啟動過程式的話，再請它向永豐登出、清掉登入暫存。 */
+  close(): Promise<LogoutResult>;
   /** 使用者要求：今天的重啟次數歸零、沒在跑就馬上啟動（例如金鑰生效了）；沒有金鑰時再讀一次保管處。 */
   restartProcess(): void;
 }
@@ -133,6 +147,10 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let listener: ListenerCheck = { kind: 'waiting' };
   let proc: ShioajiProcess | undefined;
   let credentials: { apiKey: string; secretKey: string } | undefined;
+  /** 這次拿到金鑰、準備啟動的程式（停下時用同一支登出；一天的啟動次數用完、沒真的啟動時也算，順便清掉上次留下的暫存）。 */
+  let launched: string | undefined;
+  /** close() 之後不再啟動；同時叫兩次 close() 用同一個。 */
+  let closing: Promise<LogoutResult> | undefined;
   let running = false;
   /** 每次程序啟動加一：舊的確認不會蓋掉新的。 */
   let generation = 0;
@@ -231,8 +249,38 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       ...(options.log ? { log: options.log } : {}),
     });
     proc = created;
+    launched = binary.path;
     proc.start();
     adapter.start();
+  };
+
+  /** 程序結束之後：用同一支程式、同一組環境變數登出並清掉登入暫存。輸出不接（標準錯誤會印金鑰的前 10 個字）。 */
+  const logout = async (): Promise<LogoutResult> => {
+    const binaryPath = launched;
+    launched = undefined;
+    if (!binaryPath || !credentials) return 'skipped';
+    const why = !verifyBinary(binaryPath, pin) ? 'binaryHash' : findDotEnv(dirs.work) ? 'envFile' : undefined;
+    // 啟動過卻不登出：登入暫存會留著，記一行看得到。
+    if (why) { options.log?.warn('sinopac.logout', { result: 'skipped', reason: why }); return 'skipped'; }
+    const spawn = options.spawn ?? nodeSpawn;
+    const began = Date.now();
+    let child: ChildProcess;
+    try {
+      child = spawn(binaryPath, LOGOUT_ARGS, { cwd: dirs.work, env: buildEnv(envOptions()), stdio: 'ignore', windowsHide: true });
+    } catch {
+      options.log?.warn('sinopac.logout', { result: 'failed' });
+      return 'failed';
+    }
+    const result = await new Promise<LogoutResult>((resolve) => {
+      // 逾時就強制結束（它的環境變數帶著金鑰，不留著）。
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS);
+      child.once('error', () => { clearTimeout(timer); resolve('failed'); });
+      child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0 ? 'ok' : 'failed'); });
+    });
+    const fields = { result, ms: Date.now() - began };
+    if (result === 'ok') options.log?.info('sinopac.logout', fields);
+    else options.log?.warn('sinopac.logout', fields);
+    return result;
   };
 
   return {
@@ -248,7 +296,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     envNames: () => Object.keys(buildEnv(envOptions())).sort(),
     listeners: () => platform.listeners(port),
     start() {
-      if (running) return;
+      if (running || closing) return;
       running = true;
       void startOnce();
     },
@@ -270,12 +318,17 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       // 沒有程序管理（沒金鑰、程式有問題、代理、或 stop 之後）：照頭來一次。
       void startOnce();
     },
-    async close() {
-      running = false;
-      generation++;
-      adapter.stop();
-      if (proc) { const ending = proc.stop(); proc = undefined; await ending; }
-      await stopping;
+    close() {
+      closing ??= (async () => {
+        running = false;
+        generation++;
+        adapter.stop();
+        // 結束失敗（例如狀態檔寫不進去）也照樣往下登出，和 stop() 一樣。
+        if (proc) { const ending = proc.stop().catch(() => {}); proc = undefined; await ending; }
+        await stopping;
+        return logout();
+      })();
+      return closing;
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),

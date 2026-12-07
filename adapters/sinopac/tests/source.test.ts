@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -14,6 +15,7 @@ import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import type { SinopacPlatform } from '../src/platform/index.ts';
+import { findDotEnv } from '../src/process.ts';
 import { createSinopacSource, proxyWouldIntercept, SINOPAC_SECRETS } from '../src/source.ts';
 import type { SinopacSourceOptions } from '../src/source.ts';
 
@@ -38,16 +40,33 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, over: P
   const port = await freePort();
   const emitted: MarketData[] = [];
   let spawned = 0;
+  /** 停下時的登出：程式、參數、工作資料夾、環境變數的名稱（不記值）、輸出怎麼接、那時主程序還在不在。 */
+  const logouts: { file: string; args: string[]; cwd: unknown; envNames: string[]; stdio: unknown; mainAlive: boolean; child: ChildProcess }[] = [];
+  const mains = new Set<ChildProcess>();
+  /** 登出的子程序跑的程式（預設馬上結束、結束碼 0）。 */
+  const logoutCode = { script: '' };
+  const warnings: { event: string; fields?: Record<string, unknown> }[] = [];
   const source = createSinopacSource({
     emit: (d) => emitted.push(d), systemNow: () => Date.now() * 1000, secret: (name) => secrets[name],
     programDir, privateDir: join(dir, 'private'), port, production: false, today: () => '2026-12-02', pin,
-    spawn: (_file, _args, options) => { spawned++; return nodeSpawn(process.execPath, [TINY, requests], options); },
+    spawn: (file, args, options) => {
+      if (args[0] === 'utils') {
+        const child = nodeSpawn(process.execPath, ['-e', logoutCode.script], options);
+        logouts.push({ file, args: [...args], cwd: options.cwd, envNames: Object.keys(options.env ?? {}).sort(), stdio: options.stdio, mainAlive: [...mains].some((c) => c.exitCode === null && c.signalCode === null), child });
+        return child;
+      }
+      spawned++;
+      const child = nodeSpawn(process.execPath, [TINY, requests], options);
+      mains.add(child);
+      return child;
+    },
+    log: { info() {}, warn: (event, fields) => { warnings.push({ event, ...(fields ? { fields } : {}) }); } },
     listenerPollMs: 50,
     ...over,
   });
   t.after(async () => { await source.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   const readRequests = () => (existsSync(requests) ? readFileSync(requests, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { path: string; auth: boolean }) : []);
-  return { source, emitted, readRequests, spawned: () => spawned, port };
+  return { source, emitted, readRequests, spawned: () => spawned, port, logouts, logoutCode, warnings, programDir, binary };
 }
 
 async function until(fn: () => boolean, ms = 10_000) {
@@ -107,7 +126,8 @@ test('補審 N2：等金鑰時連按幾次 source-restart、或 stop 後馬上 s
   let count = 0;
   const spawned = () => count;
   const { source } = await setup(t, {
-    spawn: (_file, _args, options) => {
+    spawn: (_file, args, options) => {
+      if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], options);
       count++;
       const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
       if (child.pid) { alive.add(child.pid); const pid = child.pid; child.once('exit', () => alive.delete(pid)); }
@@ -161,7 +181,10 @@ test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰�
   const secrets: Record<string, string> = { [SINOPAC_SECRETS.apiKey]: KEY, [SINOPAC_SECRETS.secretKey]: SECRET };
   let count = 0;
   const { source } = await setup(t, {
-    spawn: (_file, _args, options) => { count++; return nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options); },
+    spawn: (_file, args, options) => {
+      if (args[0] === 'utils') return nodeSpawn(process.execPath, ['-e', ''], options);
+      count++; return nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+    },
   }, secrets);
   source.start();
   await until(() => source.state.kind === 'process' && source.state.process.kind === 'running');
@@ -174,4 +197,97 @@ test('補審 N2 的再審：stop 後馬上 start、新的那次停在沒金鑰�
   secrets[SINOPAC_SECRETS.apiKey] = KEY;
   source.restartProcess();
   await until(() => count === 2);
+});
+
+test('8-1 補做：正常停下（close）時，shioaji 結束之後用核對過的同一支程式登出並清掉登入暫存；金鑰只在環境變數、不繼承伺服器的、輸出不接', async (t) => {
+  process.env['ISTOCK_TEST_PLANTED'] = 'x';
+  t.after(() => { delete process.env['ISTOCK_TEST_PLANTED']; });
+  const { source, logouts, programDir, binary, spawned } = await setup(t);
+  source.start();
+  await until(() => source.listener.kind === 'ok', 60_000);
+  const [first, second] = [source.close(), source.close()];
+  assert.equal(first, second, '同時叫兩次是同一個');
+  assert.equal(await first, 'ok');
+  assert.equal(logouts.length, 1);
+  const call = logouts[0]!;
+  // `shioaji utils token clean --help`：--all 是「Remove all tokens (calls logout on server first)」。
+  assert.deepEqual(call.args, ['utils', 'token', 'clean', '--all']);
+  assert.equal(call.file, binary);
+  assert.equal(call.cwd, join(programDir, 'work'));
+  assert.equal(call.mainAlive, false, 'shioaji 結束之後才登出');
+  assert.deepEqual(call.envNames, [...source.envNames()].sort(), '和 shioaji 同一組，不繼承伺服器的');
+  assert.ok(!call.envNames.includes('ISTOCK_TEST_PLANTED'));
+  assert.ok(call.envNames.includes('SJ_API_KEY') && call.envNames.includes('SJ_SEC_KEY') && call.envNames.includes('SJ_HOME_PATH'));
+  assert.ok(!call.args.some((a) => a.includes(KEY) || a.includes(SECRET)), '金鑰不放參數');
+  assert.equal(call.stdio, 'ignore');
+  const before = spawned();
+  source.start();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(spawned(), before, 'close 之後不再啟動');
+  assert.equal(logouts.length, 1);
+});
+
+test('8-1 補做：登出的結束碼不是 0 是 failed；卡住時最多等設定的時間就停掉它', async (t) => {
+  const failing = await setup(t);
+  failing.logoutCode.script = 'process.exit(3)';
+  failing.source.start();
+  await until(() => failing.source.listener.kind === 'ok', 60_000);
+  assert.equal(await failing.source.close(), 'failed');
+
+  const stuck = await setup(t, { logoutTimeoutMs: 200 });
+  stuck.logoutCode.script = 'setInterval(() => {}, 1000)';
+  stuck.source.start();
+  await until(() => stuck.source.listener.kind === 'ok', 60_000);
+  const started = Date.now();
+  assert.equal(await stuck.source.close(), 'timeout');
+  // 用的是設定的 200 毫秒，不是預設的 6 秒（上限放寬，慢的執行機上結束 shioaji 也要時間）。
+  assert.ok(Date.now() - started < 5_500);
+  const child = stuck.logouts[0]!.child;
+  await until(() => child.exitCode !== null || child.signalCode !== null, 5_000);
+});
+
+test('8-1 補做：沒金鑰不登出；啟動之後出現 .env 或程式被換掉時不登出、記一行 warn；停 shioaji 失敗也照樣登出', async (t) => {
+  const none = await setup(t, {}, {});
+  none.source.start();
+  await until(() => none.source.state.kind === 'noKey');
+  assert.equal(await none.source.close(), 'skipped');
+  assert.deepEqual(none.logouts, []);
+
+  for (const reason of ['envFile', 'binaryHash'] as const) {
+    const s = await setup(t);
+    s.source.start();
+    await until(() => s.source.listener.kind === 'ok', 60_000);
+    if (reason === 'envFile') writeFileSync(join(s.programDir, '.env'), 'SJ_PROXY=http://proxy.invalid\n');
+    else writeFileSync(s.binary, 'changed');
+    assert.equal(await s.source.close(), 'skipped');
+    assert.deepEqual(s.logouts, []);
+    assert.deepEqual(s.warnings.filter((w) => w.event === 'sinopac.logout'), [{ event: 'sinopac.logout', fields: { result: 'skipped', reason } }]);
+  }
+
+  const broken = await setup(t);
+  broken.source.start();
+  await until(() => broken.source.listener.kind === 'ok', 60_000);
+  // 狀態檔寫不進去（磁碟滿、被別的程式開著）：停的時候丟錯也要往下登出。
+  const stateFile = join(broken.programDir, 'shioaji-state.json');
+  rmSync(stateFile, { force: true });
+  mkdirSync(stateFile);
+  assert.equal(await broken.source.close(), 'ok');
+  assert.equal(broken.logouts.length, 1);
+});
+
+test('shioaji 會往上找 .env：工作資料夾的上層有 .env 也不啟動', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'istock-dotenv-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = join(root, 'a', 'b', 'work');
+  mkdirSync(work, { recursive: true });
+  assert.equal(findDotEnv(work), undefined);
+  writeFileSync(join(root, 'a', '.env'), 'SJ_PROXY=http://proxy.invalid\n');
+  assert.equal(findDotEnv(work), join(root, 'a', '.env'));
+
+  const s = await setup(t);
+  writeFileSync(join(s.programDir, '.env'), 'SJ_PROXY=http://proxy.invalid\n');
+  s.source.start();
+  await until(() => s.source.state.kind === 'process' && s.source.state.process.kind === 'failed');
+  assert.deepEqual(s.source.state, { kind: 'process', process: { kind: 'failed', reason: 'envFile' } });
+  assert.equal(s.spawned(), 0);
 });
