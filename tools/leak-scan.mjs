@@ -259,6 +259,8 @@ const EXTRA_ASSIGN = [
   /\b(?:Set-Item|New-Item|Set-Content|Add-Content)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
   /\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']([A-Za-z_]\w*)["']\s*,\s*/gi,
   /\bsetx(?:\.exe)?\s+(?:\/m\s+)?([A-Za-z_]\w*)\s+/gi,
+  // Dockerfile 的 ENV NAME 值（名稱與值用空白隔開；ENV NAME=值 原本就擋）。
+  /^\s*ENV\s+([A-Za-z_]\w*)\s+(?=[^\s=])/g,
   /(?<![\w-])--([A-Za-z][\w-]*)\s+(?=[^-\s])/g,
   // 名稱前面不是字元（(?<!\w)）：一行很長的英數字不會從每個位置重試，免得變成平方時間（第 6 段補審 129）。
   /(?<!\w)([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,

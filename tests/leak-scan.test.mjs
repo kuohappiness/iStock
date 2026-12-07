@@ -857,6 +857,7 @@ describe('骨架第 6 段 6c：「名稱 = 值」以外設金鑰的寫法（第 
     ['補審 N8：Set-Content Env:', j('Set-Content Env:SJ_SEC_KEY "', value, '"'), 'scripts/x.ps1'],
     ['補審 N8：Set-Item 值寫在前面', j('Set-Item -Value "', value, '" -Path Env:SJ_API_KEY'), 'scripts/x.ps1'],
     ['補審 N8：Authorization: Bearer', j('Authorization: Bearer ', value), 'docs/x.md'],
+    ['Dockerfile 的 ENV 名稱 值（backlog 技術債）', j('ENV SJ_API_KEY ', value), 'Dockerfile'],
     ['補審 N8：curl -H 的 Bearer', j('curl -H "Authorization: Bearer ', value, '" http://127.0.0.1:8700/'), 'docs/x.md'],
   ];
   for (const [name, text, path] of blocked) test(`擋下：${name}`, () => assert.ok(rules(text, { path }).includes('assigned-secret'), text));
@@ -870,6 +871,8 @@ describe('骨架第 6 段 6c：「名稱 = 值」以外設金鑰的寫法（第 
     ['型別標註接呼叫', 'const apiKey: string = readKey(config);', 'src/x.ts'],
     ['型別標註接屬性', 'const token: string | undefined = options.auth?.token;', 'src/x.ts'],
     ['比較不是指定', 'if (token: string == other) {}', 'src/x.ts'],
+    ['Dockerfile 的 ENV 接代入', 'ENV SJ_API_KEY $' + '{SJ_API_KEY}', 'Dockerfile'],
+    ['Dockerfile 的 ENV 不是金鑰的名稱', j('ENV BUILD_LABEL ', value), 'Dockerfile'],
     ['補審 N8：Bearer 接代入', 'Authorization: `Bearer ${options.auth()}`', 'src/x.ts'],
     ['補審 N8：Bearer 佔位符', 'Authorization: Bearer <金鑰>:<密鑰>', 'docs/x.md'],
     ['補審 N8：Set-Item 值寫在前面但不是金鑰的名稱', j('Set-Item -Value "', value, '" -Path Env:PATH_EXTRA'), 'scripts/x.ps1'],
