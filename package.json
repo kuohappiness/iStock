@@ -9,10 +9,11 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/web/e2e/tsconfig.json",
     "build:web": "pnpm --filter @istock/web build",
-    "e2e": "node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts apps/web/e2e/kline-live.e2e.ts apps/web/e2e/kline-intervals.e2e.ts apps/web/e2e/styles.e2e.ts apps/web/e2e/search.e2e.ts apps/web/e2e/groups.e2e.ts",
+    "e2e": "node --test --test-concurrency=1 apps/web/e2e/app.e2e.ts apps/web/e2e/lifecycle.e2e.ts apps/web/e2e/kline-live.e2e.ts apps/web/e2e/kline-intervals.e2e.ts apps/web/e2e/styles.e2e.ts apps/web/e2e/update.e2e.ts apps/web/e2e/search.e2e.ts apps/web/e2e/groups.e2e.ts",
     "test": "node tools/run-tests.mjs",
     "check": "node tools/workspace-check.mjs",
     "istock-admin": "node apps/server/src/admin-cli.ts",
+    "istock-update": "node tools/update-server.mjs",
     "fixtures:check": "node tools/workspace-check.mjs fixtures",
     "fixtures:write": "node tools/workspace-check.mjs fixtures --write",
     "perf:server": "node apps/server/src/probe.ts --snapshot && node apps/server/src/storage-probe.ts"
