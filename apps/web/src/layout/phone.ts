@@ -26,7 +26,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps): PhoneLayout {
     const div = document.createElement('div');
     div.className = `phone-slot ${className}`;
     parent.append(div);
-    mounted.push(mountPanel(div, type, 'A', deps));
+    mounted.push(mountPanel(div, type, 'A', `phone-${type}`, deps));
   };
   slot(list, 'watchlist', 'phone-watchlist');
   slot(stock, 'quote', 'phone-quote');

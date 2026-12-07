@@ -16,7 +16,8 @@ export interface HostDeps {
 
 export interface MountedPanel { dispose(): void }
 
-export function mountPanel(target: HTMLElement, type: string, link: string | null, deps: HostDeps): MountedPanel {
+/** 最後一個參數是這個面板在版面裡的名稱（PanelContext.key，面板存自己的設定用）。 */
+export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps): MountedPanel {
   const start = (element: HTMLDivElement) => {
     let cleanup = () => {};
     let disposed = false;
@@ -30,6 +31,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         data: deps.center,
         watchlist: deps.center.watchlist,
         link,
+        key,
         perf: {
           begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
           priceWritten: (instrument, ts, at) => deps.recorder.priceWritten(instrument, ts, at),

@@ -13,7 +13,7 @@ import { gzipSync } from 'node:zlib';
 import type { Page } from 'playwright';
 import { adjustDailyBars, localToMicros, mergeDailyBars, summarizePerf } from '@istock/sdk';
 import type { Bar, CorporateAction, PerfReport } from '@istock/sdk';
-import { addToWatchlist, DESKTOP, DIST, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, chooseMode, DESKTOP, DIST, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 
 const { values } = parseArgs({ options: { 'server-minutes': { type: 'string' } } });
 const serverMinutes = Number(values['server-minutes'] ?? 10);
@@ -84,7 +84,7 @@ async function measureApp(): Promise<void> {
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     const kline = page.locator('[data-panel="kline"][data-link="A"]');
     for (let i = 0; i < 41; i++) {
-      await kline.locator(`button[data-mode="${i % 2 ? '1d+adj' : '1d'}"]`).click();
+      await chooseMode(kline, i % 2 ? '1d+adj' : '1d');
       await page.waitForTimeout(400);
     }
     const adj = await report(page);

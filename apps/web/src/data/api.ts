@@ -62,8 +62,10 @@ export async function snapshots(): Promise<{ snapshots: Snapshot[]; refreshedAt:
   return { snapshots: decodeSnapshots(new Uint8Array(await res.arrayBuffer())), refreshedAt: header ? Number(header) : undefined };
 }
 
-export async function bars(instrument: InstrumentId, interval: '1m' | '1d', from: Micros, signal?: AbortSignal): Promise<{ bars: Bar[]; bytes: Uint8Array; truncated: boolean }> {
-  const res = await call(`/api/bars?instrument=${encodeURIComponent(instrument)}&interval=${interval}&from=${from}`, signal ? { signal } : {});
+/** K 線歷史：start 從 from（含）到 to（不含）的；不給 to 就到最新（伺服器 reader-worker.ts 的 start >= ? AND start < ?）。 */
+export async function bars(instrument: InstrumentId, interval: '1m' | '1d', from: Micros, to?: Micros, signal?: AbortSignal): Promise<{ bars: Bar[]; bytes: Uint8Array; truncated: boolean }> {
+  const range = to === undefined ? `from=${from}` : `from=${from}&to=${to}`;
+  const res = await call(`/api/bars?instrument=${encodeURIComponent(instrument)}&interval=${interval}&${range}`, signal ? { signal } : {});
   if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   return { bars: decodeBars(bytes), bytes, truncated: res.headers.get('X-Istock-Truncated') === '1' };

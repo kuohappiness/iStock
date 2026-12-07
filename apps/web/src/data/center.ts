@@ -5,7 +5,7 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, bucketStart, encodeBars, localParts, localToMicros, mergeBars, parseInstrumentId, parseInterval } from '@istock/sdk';
+import { addDays, bucketStart, encodeBars, localParts, localToMicros, mergeBars, MICROS_PER_MINUTE, minutesOf, parseInstrumentId } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess,
@@ -14,7 +14,7 @@ import type {
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import type { Cache } from './idb.ts';
-import { DAILY_FETCH_YEARS, MINUTE_DAYS, buildSeries, formingDaily, isMinute, latestPeriodBar, upsertBar, withForming, yearsBefore } from './series.ts';
+import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -24,7 +24,11 @@ export const RECENT_SUBSCRIBED = 5;
 export const PRELOAD_SUBSCRIBED = 2;
 
 interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: TradingDay }
-interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay }
+/** from：向伺服器拿的起點（含），比它早的不在手上。 */
+interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay; from: Micros }
+interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; promise: Promise<MinuteMemory> }
+/** 💡 斷線後重新連上，從手上最後一根往前這麼多再拿一次（收完之後晚到的成交改的是前面幾根；第一批第 1 段）。 */
+export const MINUTE_TAIL_MARGIN = 5 * MICROS_PER_MINUTE;
 
 export interface CenterOptions {
   cache: Cache | undefined;
@@ -63,6 +67,13 @@ export class DataCenter implements DeviceData {
   readonly #minute = new Map<InstrumentId, MinuteMemory>();
   /** 訂閱中、記憶體裡還沒有分 K 的那幾檔，這條連線上推來的 1 分 K 先放這裡（同一根只留最新的）；從伺服器拿到後併進去。 */
   readonly #minutePushed = new Map<InstrumentId, Bar[]>();
+  /** 正在向伺服器拿分 K 的（同一檔同時的請求共用一個：天數同一級的直接等它，要更多天的只拿多出來的那段；第一批 B1-1-5）。 */
+  readonly #minuteLoading = new Map<InstrumentId, MinuteLoading>();
+  /**
+   * 斷線時手上的分 K（與拿的這段時間裡斷過線、連上過而不留的那一份）：之後的推播沒收到，不算完整，不直接拿來畫；
+   * 下一次要這一檔時，從最後一根往前 MINUTE_TAIL_MARGIN 拿到最新的併進去，不整份重拿（backlog 技術債「分 K 重拿的流量」）。退訂、換日就丟掉。
+   */
+  readonly #minuteStale = new Map<InstrumentId, MinuteMemory>();
   /**
    * 分 K 的「接續」編號：斷線、連上、換日時整體加一，一檔退訂時那一檔加一。拿分 K 的請求跨過了這些（回應到的時候編號變了），
    * 中間的推播沒收到，那一份不留在記憶體（第二輪審查 R2-S2；連上也加：第三輪 R3-S4）。
@@ -168,7 +179,13 @@ export class DataCenter implements DeviceData {
     const next = { ...this.#state, ...patch };
     if (next.device === this.#state.device && next.source === this.#state.source && next.market === this.#state.market) return;
     this.#state = next;
-    if (patch.device === 'closed') { this.#live.clear(); this.#minute.clear(); this.#minutePushed.clear(); this.#minuteEpoch++; }
+    if (patch.device === 'closed') {
+      this.#live.clear();
+      for (const [id, memory] of this.#minute) this.#minuteStale.set(id, memory);
+      this.#minute.clear();
+      this.#minutePushed.clear();
+      this.#minuteEpoch++;
+    }
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     this.#schedule();
     for (const fn of this.#connectionListeners) fn(next);
@@ -188,7 +205,7 @@ export class DataCenter implements DeviceData {
     this.#sendWatchlistSubscription();
     void this.#loadWatchlist().catch(() => undefined);
     void this.#reloadSnapshots().catch(() => undefined);
-    // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經丟掉），開著的分 K 圖重新拿。
+    // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
     this.#minuteEpoch++;
     this.#stale('minute');
@@ -212,6 +229,7 @@ export class DataCenter implements DeviceData {
     this.#minuteEpoch++;
     for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
     this.#minute.clear();
+    this.#minuteStale.clear();
     for (const [id, pushed] of this.#minutePushed) {
       const today = pushed.filter((b) => b.tradingDay >= day);
       if (today.length) this.#minutePushed.set(id, today);
@@ -365,6 +383,7 @@ export class DataCenter implements DeviceData {
   #dropMinute(id: InstrumentId): void {
     this.#minute.delete(id);
     this.#minutePushed.delete(id);
+    this.#minuteStale.delete(id);
     this.#minuteGen.set(id, (this.#minuteGen.get(id) ?? 0) + 1);
   }
 
@@ -522,7 +541,7 @@ export class DataCenter implements DeviceData {
   async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult> {
     const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
     if (isMinute(interval)) {
-      const { memory, origin } = await this.#loadMinute(id, MINUTE_DAYS[interval]);
+      const { memory, origin } = await this.#loadMinute(id, minuteDays(interval));
       return { bars: buildSeries({ instrument: id, interval, adjusted: false, daily: [], actions: [], minute: memory.bars, today }), origin };
     }
     const { memory, origin } = await this.#loadDaily(id);
@@ -537,10 +556,13 @@ export class DataCenter implements DeviceData {
     if (isMinute(interval)) {
       const bars = this.#minute.get(id)?.bars;
       if (!bars) return undefined;
-      if (interval === '1m') return bars.find((b) => b.start === at);
-      const start = bucketStart(at, parseInterval(interval), venue);
-      const inBucket = bars.filter((b) => bucketStart(b.start, parseInterval(interval), venue) === start);
-      return inBucket.length ? mergeBars(inBucket, interval)[0] : undefined;
+      // 二分找那一桶（1 分 K 是排好的；不每收到一根就整檔掃一次，backlog 技術債 R4-N5、第一批 B1-1-7）。
+      const n = minutesOf(interval)!;
+      const start = n === 1 ? at : bucketStart(at, { count: n, unit: 'm' }, venue);
+      const [i, j] = rangeByStart(bars, start, start + n * MICROS_PER_MINUTE);
+      if (i === j) return undefined;
+      if (n === 1) return bars[i]!.start === at ? bars[i] : undefined;
+      return mergeBars(bars.slice(i, j), interval)[0];
     }
     const today = this.#tradingDay;
     const memory = this.#daily.get(id);
@@ -550,25 +572,73 @@ export class DataCenter implements DeviceData {
     return latestPeriodBar({ instrument: id, interval, adjusted, daily: withForming(memory.bars, forming), actions: memory.actions, today });
   }
 
-  async #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
+  /**
+   * 分 K 的記憶體：手上的夠就直接用；同一檔正在拿的天數夠就等它；不夠的只拿缺的那段（較早的那幾天、或斷線之後的尾巴），
+   * 和手上的、這條連線上推來的併在一起。拿的這段時間裡斷過線、換過日、退訂過的照舊不留（見 #minuteEpoch）。
+   */
+  #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
     const today = this.#tradingDay ?? '';
+    const fresh = !this.bypassCache;
     const have = this.#minute.get(id);
-    if (!this.bypassCache && have && have.tradingDay === today && have.days >= days) return { memory: have, origin: 'memory' };
-    // 💡 交易日換成日曆天：多抓一些（連假），再由 buildSeries 留最後 N 個交易日。
-    const fromDay = addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10));
-    const from = this.#dayStart(id, fromDay);
+    if (fresh && have && have.tradingDay === today && have.days >= days) return Promise.resolve({ memory: have, origin: 'memory' });
     const token = this.#minuteToken(id);
-    const res = await api.bars(id, '1m', from);
-    const memory: MinuteMemory = { bars: res.bars, days, tradingDay: today };
-    // 推來的 1 分 K 比拿到的新（同一根以推來的為準）：手上原本的、與這條連線上推來還沒放進記憶體的都併進去。
-    const pushed = this.#minutePushed.get(id) ?? [];
-    for (const b of [...(this.#minute.get(id)?.bars ?? []), ...pushed]) if (b.tradingDay <= today) upsertBar(memory.bars, b);
-    // 拿的這段時間裡斷過線、換過日、退訂過（編號變了），或現在沒有即時訂閱的不留：中間的推播沒收到，記憶體裡的會不完整。
-    if (token === this.#minuteToken(id) && this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
-      this.#minute.set(id, memory);
-      this.#minutePushed.delete(id);
+    const loading = this.#minuteLoading.get(id);
+    const reusable = fresh && loading && loading.tradingDay === today && loading.token === token ? loading : undefined;
+    if (reusable && reusable.days >= days) return reusable.promise.then((memory) => ({ memory, origin: 'network' as const }));
+    const run = async (): Promise<MinuteMemory> => {
+      let base: MinuteMemory | undefined;
+      if (fresh) {
+        if (have && have.tradingDay === today) base = have;
+        else if (reusable) base = await reusable.promise.catch(() => undefined);
+        else {
+          // 斷線、連上之前就在拿的那一份（例如重新整理時圖先拿，連上之後又要一次）：等它拿完，它會放進 #minuteStale，這裡只補尾巴。
+          if (loading && loading.tradingDay === today) await loading.promise.catch(() => undefined);
+          base = await this.#refillStale(id, today);
+        }
+      }
+      // 💡 交易日換成日曆天：多抓一些（連假），再由 buildSeries 留最後 N 個交易日。
+      const from = this.#dayStart(id, addDays(today || localParts(this.now(), parseInstrumentId(id).venue).day, -Math.ceil(days * 1.6 + 10)));
+      let bars: Bar[];
+      if (base && base.from <= from) bars = base.bars.slice();
+      else if (base) {
+        const res = await api.bars(id, '1m', from, base.from);
+        bars = [...res.bars.filter((b) => b.start < base.from), ...base.bars];
+      } else bars = (await api.bars(id, '1m', from)).bars;
+      // fetched：只有拿到的（到拿的那一刻為止是完整的）；memory 再併進推來的。
+      const fetched: MinuteMemory = { bars, days: Math.max(days, base?.days ?? 0), tradingDay: today, from: Math.min(from, base?.from ?? from) };
+      const memory: MinuteMemory = { ...fetched, bars: bars.slice() };
+      // 推來的 1 分 K 比拿到的新（同一根以推來的為準）：手上原本的、與這條連線上推來還沒放進記憶體的都併進去。
+      const pushed = this.#minutePushed.get(id) ?? [];
+      for (const b of [...(this.#minute.get(id)?.bars ?? []), ...pushed]) if (b.tradingDay <= today) upsertBar(memory.bars, b);
+      // 拿的這段時間裡斷過線、換過日、退訂過（編號變了），或現在沒有即時訂閱的不留：中間的推播沒收到，記憶體裡的會不完整。
+      if (token === this.#minuteToken(id) && this.#wanted(id) && this.#state.device === 'open' && this.#tradingDay === today) {
+        this.#minute.set(id, memory);
+        this.#minutePushed.delete(id);
+      } else if (!this.#minute.has(id) && this.#wanted(id) && this.#tradingDay === today && fetched.bars.length) {
+        // 拿到的到那一刻為止是完整的，缺的只有之後的推播：先放著，下一次要這一檔時只補尾巴（例如重新整理時圖先拿、連上之後又要一次）。
+        // 放的是沒併推播的那一份：推來的可能是斷線之後才接上的，中間有缺，併進去的話尾巴從那裡算會漏掉中間那段。
+        this.#minuteStale.set(id, fetched);
+      }
+      return memory;
+    };
+    const entry: MinuteLoading = { days: Math.max(days, reusable?.days ?? 0), tradingDay: today, token, promise: run() };
+    if (fresh) {
+      this.#minuteLoading.set(id, entry);
+      void entry.promise.catch(() => undefined).finally(() => { if (this.#minuteLoading.get(id) === entry) this.#minuteLoading.delete(id); });
     }
-    return { memory, origin: 'network' };
+    return entry.promise.then((memory) => ({ memory, origin: 'network' as const }));
+  }
+
+  /** 斷線時留下的分 K：同一個交易日的，從最後一根往前 MINUTE_TAIL_MARGIN 拿到最新的，換掉手上那一段（第一批第 1 段）。 */
+  async #refillStale(id: InstrumentId, today: TradingDay): Promise<MinuteMemory | undefined> {
+    const stale = this.#minuteStale.get(id);
+    if (!stale) return undefined;
+    this.#minuteStale.delete(id);
+    if (stale.tradingDay !== today) return undefined;
+    const last = stale.bars.at(-1);
+    const tail = Math.max(stale.from, last ? last.start - MINUTE_TAIL_MARGIN : stale.from);
+    const res = await api.bars(id, '1m', tail);
+    return { bars: [...stale.bars.filter((b) => b.start < tail), ...res.bars], days: stale.days, tradingDay: today, from: stale.from };
   }
 
   #dayStart(id: InstrumentId, day: TradingDay): Micros {

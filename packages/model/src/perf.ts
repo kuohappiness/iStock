@@ -4,6 +4,8 @@
 // - 統計：p95 用最近排名法（排序後取第 ⌈0.95 × n⌉ 個），中位數一樣用最近排名法（第 ⌈0.5 × n⌉ 個），都是實際量到的某一筆。
 // - p95 只算畫完的；被下一次切換蓋掉、沒有畫完的另外算比例，兩個數字一起報。
 
+import { minutesOf } from './bars.ts';
+
 export const PERF_FORMAT = 0;
 
 export type DataSource = 'memory' | 'idb' | 'network';
@@ -123,7 +125,8 @@ export function summarizePerf(report: Pick<PerfReport, 'frameMs' | 'switches'>):
 
 const SOURCES = new Set(['memory', 'idb', 'network']);
 const INPUTS = new Set(['key', 'pointer', 'auto']);
-const INTERVALS = new Set(['1m', '5m', '60m', '1d', '1w', '1mo']);
+/** 週期：畫面上的分 K（1～240 分）與日、週、月。 */
+const isInterval = (v: unknown): boolean => typeof v === 'string' && (minutesOf(v) !== undefined || ['1d', '1w', '1mo'].includes(v));
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const numOrNull = (v: unknown): v is number | null => v === null || isNum(v);
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
@@ -148,7 +151,7 @@ export function parsePerfReport(value: unknown): PerfReport | undefined {
     const c = s.condition as Record<string, unknown> | null;
     if (typeof c !== 'object' || c === null) return undefined;
     if (Object.keys(c).some((k) => !['source', 'interval', 'adjusted', 'fromBackground', 'cellular', 'auto', 'rttMs'].includes(k))) return undefined;
-    if (!SOURCES.has(c.source as string) || !INTERVALS.has(c.interval as string) || !isBool(c.adjusted) || !isBool(c.fromBackground) || !isBool(c.cellular) || !isBool(c.auto) || !numOrNull(c.rttMs)) return undefined;
+    if (!SOURCES.has(c.source as string) || !isInterval(c.interval) || !isBool(c.adjusted) || !isBool(c.fromBackground) || !isBool(c.cellular) || !isBool(c.auto) || !numOrNull(c.rttMs)) return undefined;
     if (!INPUTS.has(s.input as string) || !isBool(s.repeat) || !isBool(s.interrupted)) return undefined;
     if (!numOrNull(s.priceMs) || !numOrNull(s.dataAgeMs) || !numOrNull(s.chart1Ms) || !numOrNull(s.chart2Ms)) return undefined;
     switches.push({

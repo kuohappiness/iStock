@@ -3,7 +3,7 @@
   "id": "istock.kline-chart",
   "name": "K 線圖",
   "version": "0.1.0",
-  "description": "1 分、5 分、60 分與日、週、月 K 線（日、週、月可以還原權息），可以疊均線",
+  "description": "分 K（1、2、3、5、10、15、30、60 分與自訂）與日、週、月 K 線（日、週、月可以還原權息），可以疊均線",
   "core": ">=0 <1",
   "runsOn": ["device"],
   "activation": ["panel:kline"],

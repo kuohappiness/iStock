@@ -6,7 +6,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, at, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -90,7 +90,7 @@ async function sameAsReload(instrument: string, interval: string): Promise<void>
 
 test('盤中才開始看的那一檔：伺服器回補今天前面的 1 分 K（一根一根推來、比圖上的早），開著的圖畫上去（第四輪審查 R4-S1）', async () => {
   await row('A001').click();
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await chooseMode(page.locator(KL), '1m');
   await waitChart('SIM:A001', '1m');
   // 伺服器沒有這一檔的歷史：圖一開始只有開 App 之後的幾根；行情走到下一分鐘時伺服器向來源回補 09:00 起的 1 分 K
   await server.admin('sim.clock', { action: 'jump', ts: at('10:01:10') });
@@ -102,7 +102,7 @@ test('盤中才開始看的那一檔：伺服器回補今天前面的 1 分 K（
 
 test('分 K 看著、離開（退出最近看過）再回來：中間那幾分鐘有補', async () => {
   await row('A001').click();
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await chooseMode(page.locator(KL), '1m');
   await waitChart('SIM:A001', '1m');
   await server.admin('sim.clock', { action: 'jump', ts: at('10:03:10') });
   await page.waitForTimeout(2000);
@@ -147,7 +147,7 @@ test('換日（圖一直開著、連線沒斷）：分 K 換成新的一天，�
 });
 
 test('背景分頁、連線沒斷、開盤前換日：日 K 不多一根用昨天的報價組的「今天」（第二輪審查 R2-M2）', async () => {
-  await page.locator(`${KL} button[data-mode="1d"]`).click();
+  await chooseMode(page.locator(KL), '1d');
   await waitChart('SIM:A001', '1d');
   await closeDay('2026-12-02');
   await setHidden(true);
@@ -165,7 +165,7 @@ test('背景分頁、連線沒斷、開盤前換日：日 K 不多一根用昨�
 });
 
 test('沒連線時換日，回來之後週 K 重拿、和重新整理後的一樣（第二輪審查 R2-M1）', async () => {
-  await page.locator(`${KL} button[data-mode="1w"]`).click();
+  await chooseMode(page.locator(KL), '1w');
   await waitChart('SIM:A001', '1w');
   await server.admin('sim.clock', { action: 'jump', ts: at('10:00:00', '2026-12-03') });
   await page.waitForTimeout(3000);
@@ -209,14 +209,14 @@ async function holdNextMinuteResponse(): Promise<{ held: () => number; release: 
 }
 
 test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一份（第二輪審查 R2-S2）', async () => {
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await chooseMode(page.locator(KL), '1m');
   await waitChart('SIM:A001', '1m');
   await page.waitForTimeout(2000);
   const hold = await holdNextMinuteResponse();
   try {
-    await page.locator(`${KL} button[data-mode="5m"]`).click(); // 5 分 K 要更多天：記憶體裡的不夠，重新拿 1 分 K（被扣住）
+    await chooseMode(page.locator(KL), '5m'); // 5 分 K 要更多天：記憶體裡的不夠，重新拿 1 分 K（被扣住）
     await page.waitForTimeout(300);
-    await page.locator(`${KL} button[data-mode="1d"]`).click();
+    await chooseMode(page.locator(KL), '1d');
     await waitChart('SIM:A001', '1d');
     assert.equal(hold.held(), 1, '扣住了一則 1 分 K 的回應');
     await server.admin('sim.drop');
@@ -226,7 +226,7 @@ test('分 K 的回應在斷線又連上之後才到：不留下有缺的那一�
   } finally {
     await hold.release();
   }
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await chooseMode(page.locator(KL), '1m');
   await waitChart('SIM:A001', '1m');
   await page.waitForTimeout(1500);
   await sameAsReload('SIM:A001', '1m');
@@ -239,10 +239,10 @@ test('斷線中發出的分 K 請求，重新連上之後才回來：也不留�
   await page.waitForSelector('.status:not([data-device="open"])', { timeout: 15_000 });
   const hold = await holdNextMinuteResponse();
   try {
-    await page.locator(`${KL} button[data-mode="5m"]`).click(); // 斷線中切到要重拿分 K 的週期（記憶體斷線時已經丟掉），請求被扣住
+    await chooseMode(page.locator(KL), '5m'); // 斷線中切到要重拿分 K 的週期（斷線時手上的不算完整，要補拿），請求被扣住
     await page.waitForTimeout(500);
     assert.equal(hold.held(), 1, '斷線中發出一則 1 分 K 的請求');
-    await page.locator(`${KL} button[data-mode="1d"]`).click(); // 切走：連上時不會重拿分 K
+    await chooseMode(page.locator(KL), '1d'); // 切走：連上時不會重拿分 K
     await waitChart('SIM:A001', '1d');
     await server.admin('sim.clock', { action: 'jump', ts: at('09:25:10', '2026-12-04') });
     await page.waitForTimeout(2000);
@@ -252,7 +252,7 @@ test('斷線中發出的分 K 請求，重新連上之後才回來：也不留�
   } finally {
     await hold.release();
   }
-  await page.locator(`${KL} button[data-mode="1m"]`).click();
+  await chooseMode(page.locator(KL), '1m');
   await waitChart('SIM:A001', '1m');
   await page.waitForTimeout(1500);
   await sameAsReload('SIM:A001', '1m');

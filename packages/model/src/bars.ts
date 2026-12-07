@@ -24,6 +24,16 @@ export function parseInterval(text: string): Interval {
   return { count: Number(m[1]), unit: m[2] as Interval['unit'] };
 }
 
+/** 畫面上分 K 最長的週期（分鐘；第一版第一批第 1 段）。 */
+export const MAX_MINUTE_INTERVAL = 240;
+/** 畫面上分 K 的分鐘數；不是分 K、或寫法不對（0、小數、前面補 0、超過 240）回 undefined。 */
+export function minutesOf(interval: string): number | undefined {
+  const m = /^([1-9]\d{0,2})m$/.exec(interval);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return n <= MAX_MINUTE_INTERVAL ? n : undefined;
+}
+
 /**
  * 一筆逐筆成交屬於哪一根 1 分 K（start）；不放進 K 棒的（試撮、盤後定價、開盤前、14:00 以後）回 undefined。
  */
