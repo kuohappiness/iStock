@@ -2,7 +2,9 @@
 // 用法（在 repo 的資料夾，先接好 toolchain 的 PATH）：pnpm istock-update [--service <服務名稱>] [--yes] [--dry-run]
 // 做的事：
 // 1. 只在 main 分支、追蹤的檔沒有改動時做；不然停下、什麼都不動（不碰使用者自己的修改）。
-// 2. 抓 origin 的 main，看這次改到哪些檔，決定要做哪幾步（plan()）：
+// 2. 抓 origin 的 main，看「上次做完的那一版」到最新版改到哪些檔，決定要做哪幾步（plan()）。
+//    上次做完的那一版記在 .git/istock-update.json（每份 clone 自己一份，不進 repo）；中間有人手動 git pull 也照樣補做。
+//    沒有紀錄（第一次用）或紀錄不在新版的歷史裡時，三步都做。全部做完才記下新的這一版，失敗了下次再補：
 //    - 套件的清單改了 → pnpm install --frozen-lockfile
 //    - 網頁 App 用到的檔改了 → pnpm build:web（伺服器每個請求都從打包結果讀，不用重開；開著的 App 會出現「點一下更新」）
 //    - 伺服器用到的檔改了 → 重開 Windows 服務（要系統管理員：跳出一次 Windows 的確認視窗）
@@ -12,8 +14,8 @@
 // --yes：盤中也不問，直接重開。--dry-run：只印要做的步驟，不拉、不跑。
 // 只用 Node 內建的模組。
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -50,6 +52,25 @@ function git(cwd, args) {
   return result.stdout.trim();
 }
 
+const ALL_STEPS = { install: true, buildWeb: true, restart: true };
+
+/** 記錄檔的位置：.git 資料夾裡（git rev-parse --git-dir 照 cwd 算）。 */
+function stateFile(cwd) {
+  return join(resolve(cwd, git(cwd, ['rev-parse', '--git-dir'])), 'istock-update.json');
+}
+
+/** 上次全部做完的那一版；沒有紀錄或讀不懂就是 undefined。 */
+function lastApplied(cwd) {
+  const file = stateFile(cwd);
+  if (!existsSync(file)) return undefined;
+  try {
+    const applied = JSON.parse(readFileSync(file, 'utf8')).applied;
+    return typeof applied === 'string' && /^[0-9a-f]{40,64}$/.test(applied) ? applied : undefined;
+  } catch { return undefined; }
+}
+
+const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd }).status === 0;
+
 /** Windows：用系統管理員身分重開服務（跳出 Windows 的確認視窗），回傳服務現在是不是在跑。 */
 function restartWindowsService(name, run) {
   const inner = `Restart-Service -Name ${name}`;
@@ -79,22 +100,25 @@ export async function update({
   git(cwd, ['fetch', '--quiet', 'origin', 'main']);
   const from = git(cwd, ['rev-parse', 'HEAD']);
   const to = git(cwd, ['rev-parse', 'FETCH_HEAD']);
-  if (from === to) { log('已經是最新版。'); return { status: 'latest' }; }
-  if (git(cwd, ['merge-base', from, to]) !== from) {
+  if (!isAncestor(cwd, from, to)) {
     log('本機的 main 有 origin 沒有的 commit，沒辦法直接快轉；先自己看一下（git log origin/main..main）。');
     return { status: 'refused' };
   }
-  const files = git(cwd, ['diff', '--name-only', from, to]).split('\n').filter(Boolean);
-  const steps = plan(files);
-  log(`有新版：${files.length} 個檔改了。要做：${[
-    '拉新版', steps.install && '裝套件', steps.buildWeb && '打包網頁 App', steps.restart && '重開伺服器',
-  ].filter(Boolean).join('、')}。`);
+  const applied = lastApplied(cwd);
+  if (applied === to) { log('已經是最新版。'); return { status: 'latest' }; }
+  const known = applied !== undefined && isAncestor(cwd, applied, to);
+  const files = known ? git(cwd, ['diff', '--name-only', applied, to]).split('\n').filter(Boolean) : [];
+  const steps = known ? plan(files) : ALL_STEPS;
+  const todo = [from !== to && '拉新版', steps.install && '裝套件', steps.buildWeb && '打包網頁 App', steps.restart && '重開伺服器'].filter(Boolean);
+  log(known
+    ? `有新版：從上次更新到現在 ${files.length} 個檔改了。要做：${todo.join('、') || '不用做什麼'}。`
+    : `第一次用一鍵更新（或找不到上次更新到哪一版），全部做一次：${todo.join('、')}。`);
   if (dryRun) return { status: 'dry-run', files, steps };
   if (steps.restart && inTradingHours(now) && !yes) {
     const ok = await ask('現在是盤中，重開伺服器時行情會斷幾秒。現在更新嗎？(y/N) ');
     if (!ok) { log('沒有更新。收盤後再跑一次 pnpm istock-update。'); return { status: 'postponed', files, steps }; }
   }
-  git(cwd, ['merge', '--ff-only', '--quiet', to]);
+  if (from !== to) git(cwd, ['merge', '--ff-only', '--quiet', to]);
   if (steps.install && run('pnpm', ['install', '--frozen-lockfile'], cwd) !== 0) {
     log('裝套件失敗。新版的程式已經拉下來了，伺服器還在跑舊的；修好再跑 pnpm install --frozen-lockfile。');
     return { status: 'failed', files, steps };
@@ -111,6 +135,7 @@ export async function update({
       return { status: 'failed', files, steps };
     }
   }
+  writeFileSync(stateFile(cwd), `${JSON.stringify({ applied: to, at: now.toISOString() })}\n`);
   log(`更新好了。${steps.buildWeb ? '手機、平板上開著的 App 切回來時會出現「有新版本，點一下更新」。' : ''}`);
   return { status: 'updated', files, steps };
 }
