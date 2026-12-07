@@ -93,7 +93,7 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
     }
     if (groups.length > 1) {
       const gone = groups.splice(r.int(groups.length), 1)[0]!;
-      push({ op: 'deleteGroup', groupId: gone.id });
+      push({ op: 'deleteGroup', groupId: gone.id, revision: gone.revision });
       groupsRevision++;
       push({ op: 'reorderGroups', revision: groupsRevision, groupIds: [...groups].reverse().map((g) => g.id) });
       groups.reverse();

@@ -194,19 +194,42 @@ export interface DeviceData {
   indicator(id: string): Promise<IndicatorFunction>;
 }
 
-/** 自選股（群組與每一檔）。 */
-export interface WatchlistGroupView { id: string; name: string; items: readonly InstrumentId[] }
+/** 自選股（群組與每一檔）。revision 是那個群組的版本（加減股票、排序、改名各加 1），改名、排序、刪除時照畫面看到的那一版帶回去。 */
+export interface WatchlistGroupView { id: string; name: string; revision: number; items: readonly InstrumentId[] }
+
+/** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
+export interface WatchlistResult { ok: boolean; reason?: string }
+
+/** 刪除群組要等 10 秒才送（第一批 3b）：這段時間群組藏起來，undo() 復原。 */
+export interface GroupDeletion {
+  /** 還沒送出去才復原得了；回傳有沒有復原。 */
+  undo(): boolean;
+  /** 不等 10 秒，現在就送（面板關掉時）。 */
+  sendNow(): void;
+  /** sent 是指令有沒有送出去；按了復原的 reason 是 undone。 */
+  readonly outcome: Promise<WatchlistResult & { sent: boolean }>;
+}
 
 export interface WatchlistAccess {
+  /** 群組（等著刪除的不列）。 */
   groups(): readonly WatchlistGroupView[];
+  /** 群組的增刪、排序的版本（排序群組時帶回去）。 */
+  groupsRevision(): number;
   onChange(listener: () => void): () => void;
   /** 目前看的群組：最後一個自選股面板切到的（代號搜尋「加進自選股」的預設）；沒切過或那個群組不在了，是第一個群組。 */
   current(): string | undefined;
   /** 自選股面板切到哪個群組時告訴主程式。 */
   setCurrent(groupId: string): void;
   /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
-  add(groupId: string | undefined, symbolOrId: string): Promise<{ ok: boolean; reason?: string }>;
-  remove(groupId: string, instrument: InstrumentId): Promise<{ ok: boolean; reason?: string }>;
+  add(groupId: string | undefined, symbolOrId: string): Promise<WatchlistResult>;
+  remove(groupId: string, instrument: InstrumentId): Promise<WatchlistResult>;
+  /** 以下幾個被拒絕成 staleRevision（另一台裝置剛改過）時，主程式先重新拿一份清單才回傳：畫面重畫就是最新的。 */
+  createGroup(name: string): Promise<WatchlistResult & { groupId?: string }>;
+  renameGroup(groupId: string, revision: number, name: string): Promise<WatchlistResult>;
+  reorder(groupId: string, revision: number, instruments: readonly InstrumentId[]): Promise<WatchlistResult>;
+  reorderGroups(revision: number, groupIds: readonly string[]): Promise<WatchlistResult>;
+  /** 確認刪除之後呼叫：群組先藏起來，10 秒後、離開那一頁或切到背景時才送。 */
+  deleteGroup(groupId: string, revision: number): GroupDeletion;
 }
 
 /** 效能紀錄的掛勾（docs/tasks/skeleton.md 5c 第 1 點）：面板在寫進畫面的那一刻回報。 */
