@@ -152,6 +152,18 @@ describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變
       'modules/m/src/a.ts:1', 'modules/m/src/a.ts:3', 'modules/m/src/a.ts:4',
     ]);
   });
+  test('第二輪審查補的：Svelte 其他屬性整個值是色碼、巢狀 {…} 裡的字串；正規表示式裡的 /* 與 // 不當註解；-webkit- 與 filter 的顏色名稱', () => {
+    const root = fakeRepo({
+      'apps/web/src/ui/Z.svelte': '<input type="color" value="#ef4b4b">\n<Foo upColor="#ef4b4b" />\n<p>{fn(\'#fff\', { a: 1 })}</p>\n<a href="#add">x</a> <!-- \'#fff\' -->\n',
+      'modules/m/src/b.ts': "const a = /\\/*$/;\nconst b = '#fff';\nconst c = /^https?:\\/\\//.test(u) ? '#000' : '';\nconst d = x / 2; const e = '#abc';\n",
+      'apps/web/src/d.css': '.a { -webkit-text-fill-color: red; }\n.b { -webkit-tap-highlight-color: black; }\n.c { filter: drop-shadow(0 0 2px red); }\n',
+    });
+    assert.deepEqual(where(root), [
+      'apps/web/src/d.css:1', 'apps/web/src/d.css:2', 'apps/web/src/d.css:3',
+      'apps/web/src/ui/Z.svelte:1', 'apps/web/src/ui/Z.svelte:2', 'apps/web/src/ui/Z.svelte:3',
+      'modules/m/src/b.ts:2', 'modules/m/src/b.ts:3', 'modules/m/src/b.ts:4',
+    ]);
+  });
   test('不擋：顏色名稱出現在不吃顏色的屬性（font-family: Tan、grid-area: gold、animation-name: pink）；註解裡的色碼', () => {
     const root = fakeRepo({
       'apps/web/src/a.css': '.a { font-family: Tan, serif; grid-area: gold; animation-name: pink; }\n',

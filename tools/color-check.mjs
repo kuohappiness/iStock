@@ -5,7 +5,8 @@
 //     rgb( rgba( hsl( hsla( hwb( lab( lch( oklab( oklch( color(；吃顏色的屬性（color、background、border、fill⋯與自訂變數）的值裡的顏色名稱
 //     （red、white 這類，含 Canvas、ButtonFace 這類系統顏色）。
 //   - TypeScript（與 Svelte 的程式、{…} 裡的運算式）的字串：整個字串就是 # 加 3、4、6、8 位十六進位，或字串裡有 rgb( 這類寫法。
-//     字串裡夾著 # 加數字的（例如「第 #12 筆」）不擋；註解不看。
+//     字串裡夾著 # 加數字的（例如「第 #12 筆」）不擋；註解與正規表示式不看。
+//   - Svelte 標記裡其他屬性（value=、自訂元件的 upColor= 這類）整個值是色碼或有 rgb( 這類寫法；href、id 這類放錨點的屬性不算。
 //     已知擋不到：程式裡組出來的 '1px solid ' + 色碼、el.style.color = 'red' 這種顏色名稱（規格只要求整個字串）。
 // 不擋：選擇器（#add、:hover）、transparent、currentColor、inherit；變數定義檔（apps/web/src/styles/tokens.css 與 apps/web/src/styles/themes/）；
 // 測試與量測的資料夾（e2e、tests：不是畫面，要寫顏色來比對）；node_modules、dist。
@@ -37,7 +38,7 @@ snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white 
 canvas canvastext linktext visitedtext activetext buttonface buttontext buttonborder field fieldtext highlight highlighttext
 selecteditem selecteditemtext mark marktext graytext accentcolor accentcolortext`.split(/\s+/));
 /** 吃顏色的屬性：顏色名稱只在這些屬性的值裡算（font-family: Tan、grid-area: gold 這類不算）。自訂變數（--x）也算。 */
-const COLOR_PROPERTY = /^(?:--|(?:-webkit-)?(?:color|background|border|outline|fill|stroke|stop-color|flood-color|lighting-color|caret-color|accent-color|column-rule|text-decoration|text-emphasis|box-shadow|text-shadow|scrollbar-color))/i;
+const COLOR_PROPERTY = /^(?:--|(?:-(?:webkit|moz|ms)-)?(?:color|background|border|outline|fill|stroke|stop-color|flood-color|lighting-color|caret-color|accent-color|column-rule|text-decoration|text-emphasis|text-fill-color|text-stroke|tap-highlight-color|box-shadow|text-shadow|scrollbar-color|filter|backdrop-filter|mask))/i;
 
 /** CSS 的一個屬性值有沒有寫死的顏色；有的話回傳是哪一種。字串（字型名稱這類）先拿掉。 */
 export function colorInCssValue(value, property = 'color') {
@@ -81,6 +82,9 @@ export function cssDeclarations(css, firstLine = 1) {
   return out;
 }
 
+/** 後面接 / 時，那個 / 是正規表示式的開頭的字。 */
+const REGEX_AFTER = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
+
 /** TypeScript 的字串：一個一個字讀，跳過註解；樣板字串的 ${…} 裡面照樣找字串。回傳 [起點, 字串（含引號）]。 */
 export function stringLiterals(code) {
   const out = [];
@@ -96,10 +100,30 @@ export function stringLiterals(code) {
       i++;
     }
   };
+  let prev = ''; // 上一個不是空白的字（字串與註解以外），用來分辨 / 是除號還是正規表示式的開頭
+  let word = ''; // 上一個字是英文字時，那整個字（return /x/ 這類）
   while (i < code.length) {
     const ch = code[i];
     if (ch === '/' && code[i + 1] === '/') { while (i < code.length && code[i] !== '\n') i++; continue; }
     if (ch === '/' && code[i + 1] === '*') { const end = code.indexOf('*/', i + 2); i = end < 0 ? code.length : end + 2; continue; }
+    if (ch === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || REGEX_AFTER.has(word))) {
+      // 正規表示式：讀到沒跳脫、不在 […] 裡的 /，不看裡面（/\/*$/ 裡的 /* 不是註解）。
+      let klass = false;
+      for (i++; i < code.length && code[i] !== '\n'; i++) {
+        if (code[i] === '\\') { i++; continue; }
+        if (code[i] === '[') klass = true;
+        else if (code[i] === ']') klass = false;
+        else if (code[i] === '/' && !klass) break;
+      }
+      i++;
+      prev = '/'; word = '';
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      if (/[\w$]/.test(ch)) word = /[\w$]/.test(prev) ? word + ch : ch;
+      else word = '';
+      prev = ch;
+    }
     if (ch === "'" || ch === '"') {
       const start = i++;
       while (i < code.length && code[i] !== ch && code[i] !== '\n') i += code[i] === '\\' ? 2 : 1;
@@ -121,6 +145,38 @@ export function colorStrings(code, firstLine = 1) {
   for (const [index, literal] of stringLiterals(code)) {
     const inner = literal.slice(1, -1);
     if (WHOLE_HEX.test(inner.trim()) || FUNCTION.test(inner)) out.push([firstLine + lineOf(code, index) - 1, literal]);
+  }
+  return out;
+}
+
+/** Svelte 標記裡會被當成顏色的屬性（除了 style）。 */
+const COLOR_ATTRIBUTE = /^(?:style:.+|fill|stroke|color|stop-color|flood-color|lighting-color)$/;
+
+/** 值是錨點或元素名稱的屬性（href="#add" 不是顏色）。 */
+const LINK_ATTRIBUTE = /^(?:href|xlink:href|id|for|name|aria-[\w-]+)$/;
+
+/** text[from] 是 {：回傳對應的 } 之後的位置（中間的引號與巢狀的 {…} 照算）。 */
+function expressionEnd(text, from) {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === '\\') i++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return i + 1;
+  }
+  return text.length;
+}
+
+/** 標記裡最外層的 {…}：回傳 [裡面的起點, 裡面的程式]。 */
+function expressions(text) {
+  const out = [];
+  for (let i = text.indexOf('{'); i >= 0; i = text.indexOf('{', i)) {
+    const end = expressionEnd(text, i);
+    out.push([i + 1, text.slice(i + 1, end - 1)]);
+    i = end;
   }
   return out;
 }
@@ -158,22 +214,31 @@ export function checkColorText(path, text) {
       ts(m[1], lineOf(text, m.index + m[0].indexOf('>') + 1));
       rest = rest.slice(0, m.index) + blank(m[0]) + rest.slice(m.index + m[0].length);
     }
-    // 標記裡的屬性：style="…"、style:屬性="…"、fill="…" 這類。值裡的 {…} 先拿出來當程式看，剩下的當 CSS 的值看。
-    const markup = rest;
-    for (const m of markup.matchAll(/\s(style(?::[a-zA-Z-]+)?|fill|stroke|color|stop-color|flood-color|lighting-color)\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/g)) {
-      const line = lineOf(markup, m.index + 1);
+    // 標記：HTML 註解不看；屬性一個一個讀（值是 "…"、'…' 或 {…}），剩下的 {…} 是程式的運算式。
+    rest = rest.replace(/<!--[\s\S]*?-->/g, blank);
+    const ATTR = /\s([a-zA-Z_:][\w:.-]*)\s*=\s*(?=["'{])/g;
+    let m;
+    while ((m = ATTR.exec(rest))) {
       const name = m[1];
-      let raw = m[2];
-      if (raw.startsWith('{')) { ts(raw.slice(1, -1), line); continue; }
-      raw = raw.slice(1, -1);
-      for (const e of raw.matchAll(/\{([^}]*)\}/g)) ts(e[1], line);
-      const plain = raw.replace(/\{[^}]*\}/g, ' ');
-      if (name === 'style') css(`${plain};`, line);
-      else value(line, name === 'color' ? 'color' : name.startsWith('style:') ? name.slice(6) : name, plain);
-      rest = rest.slice(0, m.index) + blank(m[0]) + rest.slice(m.index + m[0].length);
+      const from = m.index + m[0].length;
+      const close = rest[from] === '{' ? expressionEnd(rest, from) : rest.indexOf(rest[from], from + 1) + 1;
+      const to = close > from ? close : rest.length;
+      const raw = rest.slice(from, to);
+      const line = lineOf(rest, m.index + 1);
+      let plain = raw.slice(1, -1);
+      for (const [at, code] of expressions(raw)) {
+        ts(code, lineOf(rest, from + at));
+        plain = plain.slice(0, at - 2) + ' '.repeat(code.length + 2) + plain.slice(at + code.length);
+      }
+      if (!raw.startsWith('{')) {
+        if (name === 'style') css(`${plain};`, line);
+        else if (COLOR_ATTRIBUTE.test(name)) value(line, name.startsWith('style:') ? name.slice(6) : name, plain);
+        else if (!LINK_ATTRIBUTE.test(name) && (WHOLE_HEX.test(plain.trim()) || FUNCTION.test(plain))) problems.push(`${path}:${line}: 屬性 ${name} 寫死了顏色 ${plain.trim().slice(0, 40)}，改從樣式變數讀`);
+      }
+      rest = rest.slice(0, from) + blank(raw) + rest.slice(to);
+      ATTR.lastIndex = to;
     }
-    // 其他標記裡的 {…}：程式的運算式。
-    for (const m of rest.matchAll(/\{([^{}]*)\}/g)) ts(m[1], lineOf(rest, m.index));
+    for (const [at, code] of expressions(rest)) ts(code, lineOf(rest, at));
   }
   return problems;
 }
