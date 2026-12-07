@@ -87,6 +87,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   let editing = false;
   /** 正在拖的時候清單變了：放開之後再重畫。 */
   let renderLater = false;
+  let disposed = false;
   let rows: Row[] = [];
   let selected: InstrumentId | undefined;
   let unwatch = () => {};
@@ -265,7 +266,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       });
     },
     // 手勢結束（有沒有改順序都一樣）：拖的時候錯過的重畫補上
-    onEnd: () => { if (renderLater) { renderLater = false; renderRows(); } },
+    onEnd: () => { if (renderLater && !disposed) { renderLater = false; renderRows(); } },
   });
 
   editButton.addEventListener('click', () => {
@@ -286,6 +287,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       highlight(true);
     },
     dispose() {
+      disposed = true;
+      // 拖到一半關掉：放開時不要再重畫（會重新訂報價，之後沒人退；再審）
+      renderLater = false;
       unwatch();
       offWatchlist();
       drag.dispose();
