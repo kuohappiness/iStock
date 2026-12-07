@@ -272,24 +272,35 @@ const KINDS = new Set(['dividend', 'capitalReduction', 'parValue']);
  */
 /**
  * 同一檔同一天有好幾個來源的事件時留哪一筆（核心格式草案 2.10；docs/tasks/twse-tpex-adapter.md 3.3，使用者 2026-12-06 選交易所的參考價為準）：
- * 交易所的表 ＞ 其他歷史來源的表（有 kind）＞ 其他歷史來源反推的（沒有 kind）＞ 伺服器自己從參考價看出來的（core）。一樣高的後來的蓋掉先來的。
+ * 交易所的表 ＞ 其他歷史來源的表（有 kind）＞ 其他歷史來源反推的（沒有 kind）＞ 伺服器自己從參考價看出來的（core）。一樣高的後來的蓋掉先來的，
+ * 只有 K 棒資料模組（kbars）例外：它只補洞，不蓋一樣高的（見 FILL_ONLY）。
  */
 const actionRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 4 WHEN ${t}.source = 'core' THEN 1 WHEN ${t}.kind IS NOT NULL THEN 3 ELSE 2 END)`;
 /** 日 K：交易所 ＞ 其他歷史來源 ＞ 伺服器自己從快照存的。K 棒資料模組（kbars，P7）是篩過的官方資料，和交易所一樣。 */
 const barRank = (t: string) => `(CASE WHEN ${t}.source IN ('exchange', 'kbars') THEN 3 WHEN ${t}.source = 'core' THEN 1 ELSE 2 END)`;
 const BAR_RANK: Record<string, number> = { exchange: 3, kbars: 3, core: 1 };
 const rankOfBarSource = (source: string) => BAR_RANK[source] ?? 2;
+/**
+ * 只補洞的來源：K 棒資料模組的資料包可能比資料庫裡的舊（匯入一個舊的完整檔），所以一樣高的不蓋，
+ * 只蓋比較不優先的；更正一律由交易所的同步來（交易所蓋得掉 kbars）。
+ */
+const FILL_ONLY = 'kbars';
+/** excluded（要寫的）蓋得掉 t（已經有的）：比較優先，或一樣高而且不是只補洞的來源。 */
+const overrides = (rank: (t: string) => string, t: string) =>
+  `(${rank('excluded')} > ${rank(t)} OR (${rank('excluded')} = ${rank(t)} AND excluded.source <> '${FILL_ONLY}'))`;
 
 export function saveCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): number {
   const upsert = db.prepare(`INSERT INTO corporate_action (instrument, trading_day, prev_close, reference_price, kind, source, ts)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (instrument, trading_day) DO UPDATE SET prev_close = excluded.prev_close, reference_price = excluded.reference_price,
       kind = excluded.kind, source = excluded.source, ts = excluded.ts
-    WHERE ${actionRank('excluded')} >= ${actionRank('corporate_action')}`);
+    WHERE ${overrides(actionRank, 'corporate_action')}`);
+  let changed = 0;
   inTransaction(db, () => {
-    for (const a of actions) upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts);
+    for (const a of actions) changed += Number(upsert.run(a.instrument, a.tradingDay, a.prevClose, a.referencePrice, a.kind ?? null, a.source, a.ts).changes);
   });
-  return actions.length;
+  // 真的寫進去（新增或蓋掉）的筆數；比較不優先、被擋下的不算。
+  return changed;
 }
 
 /** 一檔的所有事件（照日期排好）。 */
@@ -320,7 +331,7 @@ export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose
 
 /**
  * 寫一批日 K（同一根就蓋掉，水位跟著往前）；replaced 是蓋掉別的來源、開高低收量又不一樣的根數。
- * 已經有比較優先的來源（barRank）的那一根不蓋，不算 written；kept 是這種、而且內容不一樣的根數。
+ * 已經有比較優先的來源（barRank）的那一根不蓋（只補洞的 kbars 連一樣高的也不蓋），不算 written；kept 是這種、而且內容不一樣的根數。
  */
 export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { written: number; replaced: number; kept: number } {
   const existing = db.prepare('SELECT source, open, high, low, close, volume FROM bar WHERE instrument = ? AND interval = ? AND start = ?');
@@ -329,7 +340,7 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
     ON CONFLICT (instrument, interval, start) DO UPDATE SET trading_day = excluded.trading_day, ts = excluded.ts, open = excluded.open,
       high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume, turnover = excluded.turnover,
       adjusted = 0, source = excluded.source, incomplete = 0
-    WHERE ${barRank('excluded')} >= ${barRank('bar')}`);
+    WHERE ${overrides(barRank, 'bar')}`);
   const watermark = db.prepare(`INSERT INTO watermark (instrument, interval, last_start) VALUES (?, ?, ?)
     ON CONFLICT (instrument, interval) DO UPDATE SET last_start = max(last_start, excluded.last_start)`);
   let written = 0;
@@ -341,7 +352,8 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
       const old = existing.get(b.instrument, b.interval, b.start) as Record<string, unknown> | undefined;
       const differs = !!old && old.source !== b.source && (Number(old.open) !== b.open || Number(old.high) !== b.high || Number(old.low) !== b.low
         || Number(old.close) !== b.close || Number(old.volume) !== b.volume);
-      if (old && rankOfBarSource(String(old.source)) > rankOfBarSource(b.source)) {
+      const oldRank = old ? rankOfBarSource(String(old.source)) : 0;
+      if (old && (oldRank > rankOfBarSource(b.source) || (oldRank === rankOfBarSource(b.source) && b.source === FILL_ONLY))) {
         if (differs) kept++;
         continue;
       }

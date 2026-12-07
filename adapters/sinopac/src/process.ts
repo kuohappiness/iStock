@@ -24,6 +24,11 @@ export const SHIOAJI_ARGS: readonly string[] = ['server', 'start', '--auth', '--
 const DEFAULT_PORT = 8080;
 const FIRST_BACKOFF_MS = 5_000;
 const MAX_RESTARTS_PER_DAY = 5;
+/**
+ * 伺服器每次啟動（start）也是一次 shioaji 登入：伺服器一直當掉重開（WinSW 失敗後 10 秒重開、沒有上限）時，
+ * 一天最多啟動這麼多次，超過就停到隔天或使用者跑 source-restart（永豐一天的登入有上限、反覆登入可能被停用；補審 N4）。
+ */
+const MAX_STARTS_PER_DAY = 20;
 const DAY_CHECK_MS = 10 * 60_000;
 
 export interface ShioajiCredentials {
@@ -78,7 +83,7 @@ export type ShioajiState =
   | { kind: 'starting' }
   | { kind: 'running'; pid: number }
   | { kind: 'restarting'; inMs: number; restartsToday: number; lastExit?: ExitInfo }
-  | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'spawn'; lastExit?: ExitInfo };
+  | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'tooManyStarts' | 'spawn'; lastExit?: ExitInfo };
 
 /** 輸出的一行屬於哪幾種（看意思的關鍵字；不存原文）。 */
 const KINDS: readonly [string, RegExp][] = [
@@ -112,6 +117,8 @@ interface StateFile {
   /** 重啟的次數算在哪一天（系統時鐘的台北日期）。 */
   day?: string;
   restarts?: number;
+  /** 這一天伺服器啟動 shioaji 幾次（不含當掉後的重啟）。 */
+  starts?: number;
 }
 
 export interface ShioajiProcessOptions {
@@ -219,31 +226,38 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     setState({ kind: 'running', pid });
   };
 
+  /** 每 10 分鐘看一次日期，隔天自己再啟動（伺服器沒重開時）。 */
+  const waitForNextDay = (day: string) => {
+    restartTimer = timers.setTimeout(() => {
+      restartTimer = undefined;
+      if (stopping) return;
+      if (options.today() !== day) {
+        options.log?.info('sinopac.new-day-restart');
+        launch();
+        return;
+      }
+      waitForNextDay(day);
+    }, DAY_CHECK_MS);
+  };
+  /** 今天的次數（換了一天就從 0 算）。 */
+  const todayCounts = (saved: StateFile, day: string) => (saved.day === day ? { restarts: saved.restarts ?? 0, starts: saved.starts ?? 0 } : { restarts: 0, starts: 0 });
+
   const onExit = (code: number | null, signal: string | null) => {
     child = undefined;
     lastExit = { code: typeof code === 'number' ? code : null, signal: typeof signal === 'string' ? signal : null, kinds: [...output.kinds].sort(), codes: [...output.codes].sort() };
     if (stopping) return;
     const saved = readState();
     const day = options.today();
-    const restarts = saved.day === day ? (saved.restarts ?? 0) : 0;
+    const { restarts, starts } = todayCounts(saved, day);
     if (restarts >= MAX_RESTARTS_PER_DAY) {
       options.log?.warn('sinopac.restart-limit', { restarts, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
-      writeState({ day, restarts });
+      writeState({ day, restarts, starts });
       setState({ kind: 'failed', reason: 'tooManyRestarts', lastExit });
-      const waitForNextDay = () => {
-        restartTimer = timers.setTimeout(() => {
-          restartTimer = undefined;
-          if (stopping) return;
-          if (options.today() === day) { waitForNextDay(); return; }
-          options.log?.info('sinopac.new-day-restart');
-          launch();
-        }, DAY_CHECK_MS);
-      };
-      waitForNextDay();
+      waitForNextDay(day);
       return;
     }
     const inMs = FIRST_BACKOFF_MS * 2 ** restarts;
-    writeState({ day, restarts: restarts + 1 });
+    writeState({ day, restarts: restarts + 1, starts });
     options.log?.warn('sinopac.exited', { restartInMs: inMs, restartsToday: restarts + 1, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
     setState({ kind: 'restarting', inMs, restartsToday: restarts + 1, lastExit });
     restartTimer = timers.setTimeout(() => { restartTimer = undefined; launch(); }, inMs);
@@ -255,6 +269,16 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       // shioaji 自己不建這幾個資料夾（暫存資料夾在 Windows 指到 homeDir\\temp）：沒有的話一啟動就可能結束（backlog ⑤）。
       for (const dir of [options.workDir, options.env.homeDir, join(options.env.homeDir, 'temp'), options.env.logDir]) mkdirSync(dir, { recursive: true });
       cleanupStale();
+      const saved = readState();
+      const day = options.today();
+      const counts = todayCounts(saved, day);
+      if (counts.starts >= MAX_STARTS_PER_DAY) {
+        options.log?.warn('sinopac.start-limit', { starts: counts.starts });
+        setState({ kind: 'failed', reason: 'tooManyStarts' });
+        waitForNextDay(day);
+        return;
+      }
+      writeState({ ...saved, day, restarts: counts.restarts, starts: counts.starts + 1 });
       launch();
     },
     async stop() {
@@ -262,20 +286,25 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       if (restartTimer !== undefined) timers.clearTimeout(restartTimer);
       const proc = child;
       child = undefined;
+      let exitedInTime = true;
       if (proc && proc.exitCode === null && proc.pid !== undefined) {
-        const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()));
+        let wait: ReturnType<typeof setTimeout> | undefined;
+        const exited = new Promise<boolean>((resolve) => proc.once('exit', () => resolve(true)));
         options.platform.kill(proc.pid);
-        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+        exitedInTime = await Promise.race([exited, new Promise<boolean>((resolve) => { wait = setTimeout(() => resolve(false), 5_000); })]);
+        // 保底的計時取消：不然關機時 Node 要多等 5 秒才結束（補審 N9）。
+        clearTimeout(wait);
       }
+      // 5 秒內沒結束：紀錄留著，下次啟動時照 pid、啟動時間、路徑找到它清掉。
       const { pid: _pid, startedAt: _s, path: _p, ...rest } = readState();
-      if (existsSync(options.stateFile)) writeState(rest);
+      if (exitedInTime && existsSync(options.stateFile)) writeState(rest);
       setState({ kind: 'stopped' });
     },
     restart() {
       stopping = false;
       if (restartTimer !== undefined) { timers.clearTimeout(restartTimer); restartTimer = undefined; }
-      const { restarts: _r, ...rest } = readState();
-      writeState({ ...rest, day: options.today(), restarts: 0 });
+      const { restarts: _r, starts: _s, ...rest } = readState();
+      writeState({ ...rest, day: options.today(), restarts: 0, starts: 0 });
       options.log?.info('sinopac.restart-requested');
       if (!child) launch();
     },

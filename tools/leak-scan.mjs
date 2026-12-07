@@ -136,7 +136,7 @@ function allowedIp(octets) {
  * 值有引號時取到對應的引號為止（中間的空白、逗號、分號、`$ % * ( ) [ ] { } <` 都算值的一部分）；沒有引號時，
  * .env 那種一行一個「NAME=值」的取到空白為止，程式裡的取到空白或標點為止（`token: accessToken` 這類是程式，不是值）。
  */
-const ASSIGN_NAME = /([A-Za-z_][\w.-]*)["']?\s*(?:=|:|=>|:=)\s*/g;
+const ASSIGN_NAME = /(?<![\w.-])[\d.-]*([A-Za-z_][\w.-]*)["']?\s*(?:=|:|=>|:=)\s*/g;
 const ENV_LINE = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=/;
 /** 名稱最後面的修飾：API_KEY_2、SECRET_KEY_PROD、token_value。 */
 const NAME_QUALIFIER = /^(?:\d+|v\d+|prod|production|dev|development|test|testing|staging|stage|live|sandbox|value|val|b64|base64|hex|raw|old|new)$/;
@@ -255,12 +255,24 @@ function readValue(line, at, envLine) {
  */
 const EXTRA_ASSIGN = [
   /\$env:([A-Za-z_]\w*)\s*=\s*/gi,
-  /\b(?:Set-Item|New-Item)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
+  /\$\{env:([A-Za-z_]\w*)\}\s*=\s*/gi,
+  /\b(?:Set-Item|New-Item|Set-Content|Add-Content)\s+(?:-Path\s+)?Env:\\?([A-Za-z_]\w*)\s+(?:-Value\s+)?/gi,
   /\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']([A-Za-z_]\w*)["']\s*,\s*/gi,
   /\bsetx(?:\.exe)?\s+(?:\/m\s+)?([A-Za-z_]\w*)\s+/gi,
+  // Dockerfile 的 ENV NAME 值（名稱與值用空白隔開；ENV NAME=值 原本就擋）。
+  /^\s*ENV\s+([A-Za-z_]\w*)\s+(?=[^\s=])/g,
   /(?<![\w-])--([A-Za-z][\w-]*)\s+(?=[^-\s])/g,
-  /([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,
+  // 名稱前面不是字元（(?<!\w)）：一行很長的英數字不會從每個位置重試，免得變成平方時間（第 6 段補審 129）。
+  /(?<!\w)([A-Za-z_]\w*)\??\s*:\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?(?:\s*\|\s*[A-Za-z_][\w.]*(?:<[^<>=]*>|\[[^\]=]*\])?)*\s*=(?![=>])\s*/g,
 ];
+/** 值寫在名稱前面的：Set-Item -Value 值 -Path Env:NAME（第 6 段補審 N8）。比對到值的前面，名稱在值後面另外看。 */
+const VALUE_FIRST = /\b(?:Set-Item|New-Item|Set-Content|Add-Content)\s+-Value\s+/gi;
+const VALUE_FIRST_NAME = /^\s+-Path\s+Env:\\?([A-Za-z_]\w*)/i;
+/**
+ * HTTP 的認證標頭：Authorization: Bearer 值、curl -H、物件裡的 "Authorization": "Bearer 值"、headers.set('Authorization', 'Bearer 值')。
+ * 值就是金鑰，不看名稱（第 6 段補審 N8 與它的再審）。值是單層大括號的範本（{personal_access_token}）不算。
+ */
+const AUTH_HEADER = /\bAuthorization["']?\s*:\s*["']?(?:Bearer|Basic|Token)\s+|\b(?:set|append)\(\s*["']Authorization["']\s*,\s*["'](?:Bearer|Basic|Token)\s+/gi;
 
 /** 網址查詢字串裡的金鑰：?token=…、&api_key=…、&sig=…。 */
 const QUERY_SECRET = /[?&]([A-Za-z_][\w.-]*)=([^&#\s"'`<>]+)/g;
@@ -336,11 +348,14 @@ function scanLine(line, { path, words }) {
   const envNameAt = ENV_LINE.test(line) ? /^\s*(?:export\s+)?/.exec(line)[0].length : -1;
   ASSIGN_NAME.lastIndex = 0;
   for (let match; (match = ASSIGN_NAME.exec(line));) {
-    const opener = line[match.index - 1];
+    // 名稱前面的數字、點、連字號（--api-key=）不算名稱；at 是名稱開頭的位置。
+    const skip = match[0].indexOf(match[1]);
+    const at = match.index + skip;
+    const opener = line[at - 1];
     // `token=` 這種名稱在引號或 Markdown 的程式碼裡、等號後面緊接著收尾的引號：沒有值。
-    if (/["'`]/.test(opener ?? '') && line[ASSIGN_NAME.lastIndex] === opener && match[0][match[1].length] !== opener) continue;
-    const { value, quoted, end } = readValue(line, ASSIGN_NAME.lastIndex, match.index === envNameAt);
-    if (secretName(match[1]) && secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
+    if (/["'`]/.test(opener ?? '') && line[ASSIGN_NAME.lastIndex] === opener && match[0][skip + match[1].length] !== opener) continue;
+    const { value, quoted, end } = readValue(line, ASSIGN_NAME.lastIndex, at === envNameAt);
+    if (secretName(match[1]) && secretValue(value, quoted, match[1], config)) hit('assigned-secret', at);
     // 值本身不再當成名稱找（和整段讀過去一樣）；網址的查詢字串另外看。
     ASSIGN_NAME.lastIndex = Math.max(end, ASSIGN_NAME.lastIndex);
   }
@@ -350,6 +365,15 @@ function scanLine(line, { path, words }) {
       const { value, quoted } = readValue(line, match.index + match[0].length, false);
       if (secretValue(value, quoted, match[1], config)) hit('assigned-secret', match.index);
     }
+  }
+  for (const match of line.matchAll(VALUE_FIRST)) {
+    const { value, quoted, end } = readValue(line, match.index + match[0].length, false);
+    const name = VALUE_FIRST_NAME.exec(line.slice(end));
+    if (name && secretName(name[1]) && secretValue(value, quoted, name[1], config)) hit('assigned-secret', match.index);
+  }
+  for (const match of line.matchAll(AUTH_HEADER)) {
+    const { value, quoted } = readValue(line, match.index + match[0].length, false);
+    if (!/^\{[\w.-]+\}$/.test(value) && secretValue(value, quoted, 'authorization', config)) hit('assigned-secret', match.index);
   }
   for (const match of line.matchAll(QUERY_SECRET)) {
     const name = match[1].toLowerCase();

@@ -229,3 +229,50 @@ test('第 8 段：shioaji 結束時從輸出抽出種類與錯誤代碼，原文
   assert.equal(launches, before + 1, '馬上啟動');
   assert.equal(JSON.parse(readFileSync(options.stateFile, 'utf8')).restarts, 0);
 });
+
+test('補審 N4：伺服器每次啟動也記進當天的次數，一天超過 20 次就停（不登入），隔天或 source-restart 才再開', (t) => {
+  const s = setup(t);
+  const timers = manualTimers();
+  let day = '2026-12-01';
+  let spawned = 0;
+  const spawn = () => { spawned++; return Object.assign(new EventEmitter(), { pid: 5000 + spawned, exitCode: null }) as unknown as ChildProcess; };
+  const options = baseOptions(s, { spawn, timers, today: () => day, platform: { processInfo: () => undefined, kill() {} } });
+  for (let i = 0; i < 20; i++) createShioajiProcess(options).start();
+  assert.equal(spawned, 20);
+  assert.equal((JSON.parse(readFileSync(options.stateFile, 'utf8')) as { starts: number }).starts, 20);
+  const limited = createShioajiProcess(options);
+  limited.start();
+  assert.equal(spawned, 20, '第 21 次不啟動');
+  assert.deepEqual(limited.state, { kind: 'failed', reason: 'tooManyStarts' });
+  assert.equal(timers.due.at(-1)!.ms, 600_000, '排了看日期的計時');
+  day = '2026-12-02';
+  timers.due.at(-1)!.fn();
+  assert.equal(spawned, 21, '隔天自己啟動');
+  // source-restart：次數歸零。
+  day = '2026-12-01';
+  writeFileSync(options.stateFile, JSON.stringify({ day, starts: 20 }));
+  const again = createShioajiProcess(options);
+  again.start();
+  assert.equal(again.state.kind, 'failed');
+  again.restart();
+  assert.equal(spawned, 22);
+  assert.equal(again.state.kind, 'running');
+});
+
+test('補審 N9：停的時候程序 5 秒內沒結束，狀態檔的紀錄留著（下次啟動清得到）；有結束時 stop 馬上回、不多等 5 秒', async (t) => {
+  const s = setup(t);
+  const stuck = Object.assign(new EventEmitter(), { pid: 7001, exitCode: null });
+  const proc = createShioajiProcess(baseOptions(s, { spawn: () => stuck as unknown as ChildProcess, platform: { processInfo: () => ({ startedAt: 'x', path: s.binaryPath }), kill() {} } }));
+  proc.start();
+  await proc.stop();
+  assert.equal((JSON.parse(readFileSync(join(s.dir, 'state.json'), 'utf8')) as { pid?: number }).pid, 7001, '沒結束：紀錄留著');
+
+  const s2 = setup(t);
+  const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const quick = createShioajiProcess(baseOptions(s2, { spawn: () => child }));
+  quick.start();
+  const started = Date.now();
+  await quick.stop();
+  assert.ok(Date.now() - started < 3_000);
+  assert.equal((JSON.parse(readFileSync(join(s2.dir, 'state.json'), 'utf8')) as { pid?: number }).pid, undefined, '結束了：紀錄清掉');
+});

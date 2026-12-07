@@ -41,6 +41,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
+# Tab 補完路徑會在尾端加反斜線：服務設定裡 "…\" 會把收尾的引號跳脫掉（第 6 段補審 N11）。
+if ($DataDir) {
+  $DataDir = $DataDir.TrimEnd('\', '/')
+  # 磁碟根目錄（D:\）去掉尾端會變成 D:（那個磁碟的「目前資料夾」），而且整個磁碟不該只給服務帳號：不收（補審再審 11）。
+  if ($DataDir -eq '' -or $DataDir -match '^[A-Za-z]:$') { throw '-DataDir 不能是磁碟的根目錄：給一個資料夾，例如 D:\istock-data' }
+}
 
 # WinSW 2.12.0（https://github.com/winsw/winsw/releases/tag/v2.12.0 的 WinSW-x64.exe；2026-12-01 下載時記下的雜湊）。
 $WinswVersion = '2.12.0'
@@ -80,15 +86,20 @@ function Get-Winsw([string]$Dir) {
 }
 
 # 已經存在的資料夾：擁有者要是 SYSTEM 或 Administrators（不是的話可能是別的帳號先建好、自己留了權限）。
-function Assert-Owner([string]$Path) {
+# 放程式的資料夾（-Data 沒加）：別人可能先放了會被載入的檔，檢查後刪掉重建。
+# 放資料的資料夾（-Data）：裡面可能有保管處與錄好的行情，不要刪；看過裡面之後連同裡面的檔一起改擁有者（補審再審 5）。
+function Assert-Owner([string]$Path, [switch]$Data) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne 'S-1-5-18' -and $owner -ne 'S-1-5-32-544') { throw "$Path 已經存在，擁有者不是 SYSTEM 或 Administrators：可能是別的帳號先建的，檢查之後刪掉再跑" }
+  if ($owner -eq 'S-1-5-18' -or $owner -eq 'S-1-5-32-544') { return }
+  $why = "$Path 已經存在，擁有者不是 SYSTEM 或 Administrators（可能是別的帳號先建的）。"
+  if ($Data) { throw "${why}裡面可能有資料，不要刪：先看裡面有沒有不認得的檔，確認是你自己建的之後，在系統管理員的 PowerShell 跑 icacls `"$Path`" /setowner *S-1-5-32-544 /T 改擁有者（連同裡面的檔），再跑一次這支腳本" }
+  throw "${why}這是放程式的資料夾，別人先放進去的檔可能會被執行：看過裡面、把要留的檔搬走，刪掉這個資料夾再跑一次這支腳本"
 }
 
 # 建資料夾、擁有者設成 Administrators、拿掉繼承，再給列出來的權限。
-function Set-Acl-Only([string]$Path, [string[]]$Grants) {
-  Assert-Owner $Path
+function Set-Acl-Only([string]$Path, [string[]]$Grants, [switch]$Data) {
+  Assert-Owner $Path -Data:$Data
   New-Item -ItemType Directory -Force -Path $Path | Out-Null
   Invoke-Checked $Icacls @($Path, '/setowner', $ADMINS)
   $arguments = @($Path, '/inheritance:r')
@@ -100,7 +111,7 @@ function Set-Acl-Only([string]$Path, [string[]]$Grants) {
 function Set-Locked([string]$Path) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${USERS}:(OI)(CI)RX") }
 
 # 只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
-function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") }
+function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") -Data }
 
 # 第 6 點的排程。輸出先寫到 .tmp 再改名（伺服器不會讀到寫一半的）；成功與失敗各寫一個檔，伺服器看哪個比較新。
 function Register-ServeTask([string]$Dir) {
@@ -207,7 +218,7 @@ Invoke-Checked $Sc @('config', $Name, 'obj=', $Account)
 Set-Private $DataDir $Account
 Set-Private (Join-Path $ServiceDir 'logs') $Account
 # 錄行情的資料夾（第 8 段的 --record）：服務帳號在 repo 裡只能讀，先建好、只給服務帳號。
-# 之前用自己的帳號錄過、資料夾已經在的話會停下（擁有者不對）：裡面的檔搬走、資料夾刪掉再跑。
+# 之前用自己的帳號錄過、資料夾已經在的話會停下（擁有者不對），訊息會說怎麼連同裡面的檔改擁有者。
 if ($ServerArgs -contains '--record') { Set-Private (Join-Path (Join-Path $Repo '.local') 'recordings') $Account }
 foreach ($path in @($Repo, $NodeDir)) { Invoke-Checked $Icacls @($path, '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q') }
 Register-ServeTask $DataDir

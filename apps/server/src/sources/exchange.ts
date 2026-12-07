@@ -4,7 +4,7 @@
 //   再補官方的日 K（P4）：從最近一個收完的交易日往回抓，抓過的不再抓，重開接著抓。交易所的蓋掉 FinLab 與伺服器自己存的
 //   （3.3，使用者 2026-12-06 選交易所為準）。已經在跑時回 busy。
 // - 自動：伺服器開著時每 💡 10 分鐘看一次；台北 💡 18:00 以後、上次成功早於最近一個已過的 18:00 就跑；失敗後 💡 1 小時再試。
-// - exchange-status：事件抓到哪天、日 K 補到哪裡、上次的結果、被擋的次數；不印代號。
+// - exchange-status：事件抓到哪天、日 K 補到哪裡、上次的結果（存下來的放在 last 底下）、被擋的次數；不印代號。
 // - exchange-audit：查「我們有、官方沒有」的事件（P6）：只回各類的筆數，不回代號。資料庫只有服務讀得到，所以在伺服器這一端算。
 import { backfillDaily, createSiteClient, EXCHANGE_SOURCE, fetchOfficialEvents, REPORTS, toCorporateActions } from '@istock/adapter-twse-tpex';
 import type { DailyCounts, DailyProgress, SiteClient, SiteClientOptions } from '@istock/adapter-twse-tpex';
@@ -34,6 +34,11 @@ interface SyncStatus {
 }
 
 const PROGRESS_SETTING = 'exchange.daily';
+/**
+ * 事件表裡商品清單沒有的代號（市場:代號 → 最早那天）。之後清單有了（例如那天清單沒載完整），下一次從最早那天重抓，
+ * 不然「抓到哪天」已經往前，30 天前的那幾筆不會再抓。只存在服務的資料庫，不印出來。
+ */
+const UNKNOWN_SETTING = 'exchange.eventsUnknown';
 /** 每天幾點以後當天的收盤行情算公布了（台北；💡 18:00，P6 查）。 */
 const PUBLISHED_HOUR = 18;
 const EARLIEST = { TWSE: '2004-02-11', TPEX: '2004-01-02' } as const;
@@ -81,12 +86,27 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
   /** 官方的事件表寫進 market.sqlite。 */
   const syncEvents = async (status: SyncStatus): Promise<boolean> => {
     const today = localParts(now(), 'TWSE').day;
-    const from = status.eventsThrough ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
+    const list = host.core.instrumentList();
+    const known = new Set(list.map((i) => i.instrument as string));
+    // 還沒有這張表（這個功能之前就同步過的資料庫）或壞了：這一次從最早抓，把表建起來。
+    let unknown: Record<string, string> | undefined;
+    try { unknown = JSON.parse((await host.storage.getSetting(UNKNOWN_SETTING)) ?? 'null') as Record<string, string> | undefined ?? undefined; } catch { /* 壞了就重建 */ }
+    const nowKnown = Object.entries(unknown ?? {}).filter(([key]) => known.has(key)).map(([, day]) => day).sort();
+    let from = status.eventsThrough && unknown ? addDays(status.eventsThrough, -EVENTS_OVERLAP_DAYS) : undefined;
+    if (from && nowKnown[0] && nowKnown[0] < from) from = nowKnown[0];
+    unknown ??= {};
     const fetched = await fetchOfficialEvents(siteClient(), { today, ...(from ? { from } : {}) });
     const failed = fetched.reports.filter((r) => r.result !== 'ok').map((r) => `${r.report}:${r.result}`);
-    const converted = toCorporateActions(fetched.rows, host.core.instrumentList());
+    const converted = toCorporateActions(fetched.rows, list);
+    for (const row of fetched.rows) {
+      const key = `${row.venue}:${row.code}`;
+      if (!known.has(key) && (!unknown[key] || row.tradingDay < unknown[key]!)) unknown[key] = row.tradingDay;
+    }
     const actions = [...converted.actions.values()].flat();
     const r = actions.length ? await host.storage.importCorporateActions(actions) : { saved: 0, mismatched: 0 };
+    // 事件寫進去之後才把清單新有的那幾檔劃掉；沒抓完的留著，下次再從最早那天抓。
+    if (!failed.length) for (const key of Object.keys(unknown)) if (known.has(key)) delete unknown[key];
+    await host.storage.setSetting(UNKNOWN_SETTING, JSON.stringify(unknown));
     status.events = { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, unknownCodes: converted.unknownCodes, offTick: converted.offTick, failed };
     if (!failed.length) status.eventsThrough = today;
     host.log.info('exchange.events', { rows: fetched.rows.length, saved: r.saved, mismatched: r.mismatched, failed: failed.length });
@@ -211,8 +231,8 @@ export function exchangeCommands(host: CommandHost, options: ExchangeServerOptio
         const done = [...(progress.done[v] ?? [])].sort();
         return [v, { days: done.length, from: done[0] ?? null, to: done.at(-1) ?? null, reachedStart: progress.reachedStart[v] ?? null, ...(client ? client.state(v) : {}) }];
       }));
-      const status = await loadStatus();
-      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues, ...status };
+      // 存下來的狀態另放一層：欄位撞名時不會蓋掉即時的 running、counts。
+      return { running: daily.running, startedAt: daily.startedAt ?? null, finishedAt: daily.finishedAt ?? null, counts: daily.counts ?? null, venues, last: await loadStatus() };
     },
   };
 }

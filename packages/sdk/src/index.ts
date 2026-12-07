@@ -26,7 +26,12 @@ export type AdapterErrorCode =
   | 'notSupported'
   | 'disconnected';
 
-export interface AdapterError { code: AdapterErrorCode; message: string }
+export interface AdapterError {
+  code: AdapterErrorCode;
+  message: string;
+  /** 轉接器自己知道多久之後再試就好（例如自己的限速排滿了）：呼叫的人照這個時間再試，不當成來源出錯、不加長退避。 */
+  retryAfterMs?: number;
+}
 
 /** 轉接器的回應：成功帶值，失敗帶原因；不丟出例外，呼叫的人一定要處理失敗。 */
 export type AdapterResult<T> = { ok: true; value: T } | { ok: false; error: AdapterError };

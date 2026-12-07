@@ -36,8 +36,29 @@ const KEY_RETRY_MS = 10_000;
 export type SourceState =
   | { kind: 'idle' }
   | { kind: 'noKey' }
+  /** 伺服器的環境有代理設定、會把往 127.0.0.1 的請求（帶著金鑰）送給代理：不啟動（補審 N3）。 */
+  | { kind: 'proxy' }
   | { kind: 'binary'; reason: Exclude<BinaryResult, { ok: true }>['reason'] }
   | { kind: 'process'; process: ShioajiState };
+
+/** 讀一個環境變數（只讀需要的那幾個，不把整個環境傳來傳去）。 */
+export type EnvReader = (name: string) => string | undefined;
+
+/**
+ * Node 開了「照環境變數走代理」（NODE_USE_ENV_PROXY 或 --use-env-proxy）、有 HTTP 的代理、NO_PROXY 又沒涵蓋 127.0.0.1 時，
+ * fetch 會把往 shioaji 的請求連同 Authorization（金鑰與密鑰）送給代理。只認寫明的 127.0.0.1 與 *（其他寫法當成沒涵蓋，往安全的方向錯）。
+ */
+export function proxyWouldIntercept(read: EnvReader, execArgv: readonly string[] = []): boolean {
+  const flag = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
+  const enabled = flag(read('NODE_USE_ENV_PROXY')) || execArgv.includes('--use-env-proxy') || /(^|\s)--use-env-proxy(\s|=|$)/.test(read('NODE_OPTIONS') ?? '');
+  const proxy = read('HTTP_PROXY') || read('http_proxy');
+  if (!enabled || !proxy) return false;
+  // 大小寫兩個都設時，Node 用哪一個依平台與版本而定：有設的每一個都要涵蓋才算。
+  // 帶埠號的（127.0.0.1:3000）只排除那個埠，不算涵蓋（shioaji 的埠可以改）。
+  const covers = (value: string) => value.split(/[\s,]+/).map((e) => e.trim().toLowerCase()).some((e) => e === '*' || e === '127.0.0.1');
+  const lists = [read('NO_PROXY'), read('no_proxy')].filter((v): v is string => v !== undefined);
+  return lists.length === 0 || !lists.every(covers);
+}
 
 export type ListenerCheck =
   | { kind: 'waiting' }
@@ -71,6 +92,9 @@ export interface SinopacSourceOptions {
   spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   fetch?: typeof fetch;
   listenerPollMs?: number;
+  /** 測試換掉：讀伺服器的環境變數與啟動參數（看代理設定）。 */
+  readEnv?: EnvReader;
+  execArgv?: readonly string[];
 }
 
 export interface SinopacSource extends Adapter {
@@ -167,13 +191,24 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   };
 
   const failed = () => { state = { kind: 'binary', reason: 'download' }; down(); };
+  /** 正在跑的那一次 start()：等金鑰的計時器、source-restart、stop 後馬上 start 同時來時只跑一次（補審 N2）。 */
+  let starting: Promise<void> | undefined;
+  /** 上一個程序管理還在結束：新的等它結束再開，不會同時有兩個 shioaji。 */
+  let stopping: Promise<void> | undefined;
+  const startOnce = (): Promise<void> => (starting ??= start().catch(failed).finally(() => { starting = undefined; }));
+  const proxied = () => proxyWouldIntercept(options.readEnv ?? ((name) => process.env[name]), options.execArgv ?? process.execArgv);
   const start = async (): Promise<void> => {
+    if (proxied()) {
+      if (state.kind !== 'proxy') { options.log?.warn('sinopac.proxy-configured'); down(); }
+      state = { kind: 'proxy' };
+      return;
+    }
     const apiKey = options.secret(SINOPAC_SECRETS.apiKey);
     const secretKey = options.secret(SINOPAC_SECRETS.secretKey);
     if (!apiKey || !secretKey) {
       if (state.kind !== 'noKey') { options.log?.warn('sinopac.no-key'); down(); }
       state = { kind: 'noKey' };
-      const t = setTimeout(() => { if (running && state.kind === 'noKey') void start().catch(failed); }, KEY_RETRY_MS);
+      const t = setTimeout(() => { if (running && state.kind === 'noKey') void startOnce(); }, KEY_RETRY_MS);
       t.unref?.();
       return;
     }
@@ -186,12 +221,16 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       down();
       return;
     }
-    proc = createShioajiProcess({
+    await stopping;
+    if (!running || proc) return;
+    // 被換掉的程序管理（stop 之後還在結束的那一個）的狀態通知不算：不然它的「stopped」會蓋掉新的狀態。
+    const created: ShioajiProcess = createShioajiProcess({
       pin, binaryPath: binary.path, workDir: dirs.work, stateFile: join(options.programDir, 'shioaji-state.json'),
-      env: envOptions(), platform, today: options.today, onState,
+      env: envOptions(), platform, today: options.today, onState: (next) => { if (proc === created) onState(next); },
       ...(options.spawn ? { spawn: options.spawn } : {}),
       ...(options.log ? { log: options.log } : {}),
     });
+    proc = created;
     proc.start();
     adapter.start();
   };
@@ -211,24 +250,32 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     start() {
       if (running) return;
       running = true;
-      void start().catch(failed);
+      void startOnce();
     },
     stop() {
       running = false;
       generation++;
       adapter.stop();
-      void proc?.stop();
+      if (proc) {
+        // 結束失敗（例如狀態檔寫不進去）也算結束了：不然之後每次 start 都卡在這裡。
+        const ending = proc.stop().catch(() => {});
+        stopping = ending;
+        void ending.then(() => { if (stopping === ending) stopping = undefined; });
+        proc = undefined;
+      }
     },
     restartProcess() {
       if (!running) return;
       if (proc) { proc.restart(); return; }
-      if (state.kind === 'noKey' || state.kind === 'binary') void start().catch(failed);
+      // 沒有程序管理（沒金鑰、程式有問題、代理、或 stop 之後）：照頭來一次。
+      void startOnce();
     },
     async close() {
       running = false;
       generation++;
       adapter.stop();
-      await proc?.stop();
+      if (proc) { const ending = proc.stop(); proc = undefined; await ending; }
+      await stopping;
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
