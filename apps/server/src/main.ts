@@ -144,8 +144,9 @@ async function serve(): Promise<number> {
       serviceLogDir: typeof values['service-log-dir'] === 'string' ? values['service-log-dir'] : undefined,
     });
     // FinLab 的多年日 K 與除權息只接真的來源（商品清單的市場要是 TWSE、TPEX）；保管處沒有 FinLab 的憑證時什麼都不做。
+    // 不自動排程（2026-12-07）：歷史日 K 改由交易所的資料與 K 棒資料模組提供，FinLab 只在手動 finlab-sync（例如 exchange-check 要核對）時跑。
     source = { createAdapter: (emit, host) => server.createAdapter(emit, host), commands: (host) => {
-      const finlab = finlabCommands(host);
+      const finlab = finlabCommands(host, { autoStart: false });
       const exchange = exchangeCommands(host, finlab.history);
       const exchangeBusy = async () => ((await exchange['exchange-status']!({})) as { running: boolean }).running;
       return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbarsCommands(host, { exchangeBusy }) };
