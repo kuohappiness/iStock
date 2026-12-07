@@ -8,6 +8,8 @@
   import { connectionText } from '../status.ts';
   import { panelTypes } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
+  import { showLoadError } from '../load-error.ts';
+  import type { LoadFailure } from '../load-error.ts';
   import PerfPage from './PerfPage.svelte';
   import Settings from './Settings.svelte';
   import About from './About.svelte';
@@ -29,17 +31,26 @@
     window.addEventListener('hashchange', onHash);
     const deps = { center, links, recorder };
     let dispose = () => {};
+    // 版面的程式第一次用到才下載：下載失敗、建立時出錯，都在看盤區寫出來，不留一片空白（白畫面保護，第一批第 2 段）。
+    let closed = false;
+    const failed = (kind: LoadFailure) => (error: unknown) => {
+      console.error('版面載入失敗', error);
+      if (!closed) showLoadError(board, kind, '看盤的版面');
+    };
+    const start = <T,>(load: Promise<T>, build: (m: T) => void) => {
+      load.then((m) => { if (closed) return; try { build(m); } catch (error) { failed('start')(error); } }, failed('download'));
+    };
     if (phone) {
-      import('../layout/phone.ts').then((m) => { const layout = m.createPhone(board, deps); dispose = layout.dispose; });
+      start(import('../layout/phone.ts'), (m) => { const layout = m.createPhone(board, deps); dispose = layout.dispose; });
     } else {
-      import('../layout/desktop.ts').then((m) => {
+      start(import('../layout/desktop.ts'), (m) => {
         const layout = m.createDesktop(board, deps);
         addPanel = layout.addPanel;
         resetLayout = layout.reset;
         dispose = layout.dispose;
       });
     }
-    return () => { off(); window.removeEventListener('hashchange', onHash); dispose(); };
+    return () => { closed = true; off(); window.removeEventListener('hashchange', onHash); dispose(); };
   });
 
   function add() {
