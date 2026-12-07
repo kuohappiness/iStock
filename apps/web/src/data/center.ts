@@ -465,8 +465,10 @@ export class DataCenter implements DeviceData {
       try {
         await this.#loadWatchlist();
         if (!this.#watchlist.groups.some((g) => g.id === groupId)) r = { ok: true };
-      } catch { /* 拿不到：照「沒有回應」寫，群組還在畫面上，往安全的那邊錯 */ }
+      } catch { /* 拿不到：照「沒有回應」回，畫面寫「不確定有沒有刪掉」，群組還在畫面上，往安全的那邊錯 */ }
     }
+    // 另一台先刪掉了（伺服器不認得這個群組；#watchlistCommand 已經重拿過清單）：要的結果一樣，當成刪掉了
+    if (!r.ok && r.reason === 'unknownGroup' && !this.#watchlist.groups.some((g) => g.id === groupId)) r = { ok: true };
     // 伺服器推的變動通常比結果先到；沒先到的話這裡先拿掉，群組不會在回應到的那一刻又閃出來一下。
     if (r.ok && this.#watchlist.groups.some((g) => g.id === groupId)) {
       this.#watchlist = { ...this.#watchlist, groups: this.#watchlist.groups.filter((g) => g.id !== groupId) };
