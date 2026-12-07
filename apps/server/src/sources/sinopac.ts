@@ -404,7 +404,13 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
 function describeState(s: SinopacSource): string {
   const st = s.state;
-  if (st.kind === 'process') return st.process.kind === 'failed' ? `停了：${st.process.reason}` : st.process.kind;
+  if (st.kind === 'process') {
+    if (st.process.kind !== 'failed') return st.process.kind;
+    const reason = st.process.reason;
+    // 今天啟動或重啟太多次：隔天自動再試；查明原因後也可以跑 source-restart 馬上再試（每一次都是一次登入）。
+    if (reason === 'tooManyStarts' || reason === 'tooManyRestarts') return `停了：${reason}（隔天自動再試；查明原因後可跑 source-restart）`;
+    return `停了：${reason}`;
+  }
   if (st.kind === 'binary') return `程式：${st.reason}`;
   if (st.kind === 'proxy') return '有代理設定會攔下 127.0.0.1（NO_PROXY 加 127.0.0.1，或拿掉 NODE_USE_ENV_PROXY）';
   return st.kind;
