@@ -1,11 +1,14 @@
-"""假的 finlab 套件（測試用）：照 FAKE_FINLAB_SPEC 指的 JSON 回寫死的表，照 FAKE_FINLAB_RECORD 記下它看到的環境。
+"""假的 finlab 套件（測試用）：照 FAKE_FINLAB_SPEC 指的 JSON 決定登入的結果，照 FAKE_FINLAB_RECORD 記下它看到的環境。
 
-只做 istock_finlab.py 用到的那幾個函式；表是很小的仿 DataFrame（index、columns、[欄].tolist()）。
+只做 istock_finlab.py 用到的那幾個函式（auth.browser_login、auth.get_session）。
 """
 import json
 import os
 import sys
 import time
+
+# 套件自己印出來、或放進錯誤訊息的「憑證」（假的值）：不能出現在送回伺服器的訊息裡。
+LEAKED = "leaked-fake-credential-0123456789"  # leak-ok: 測試用的假值
 
 
 def spec():
@@ -30,17 +33,16 @@ def misbehave():
     """spec 的 misbehave：leak（把憑證印到標準輸出與標準錯誤）、quota、auth、network、hang、crash。"""
     what = spec().get("misbehave")
     if what == "leak":
-        secret = os.environ.get("FINLAB_REFRESH_TOKEN", "")
-        print("refresh token: " + secret)
-        sys.stderr.write("api key: " + os.environ.get("FINLAB_API_KEY", "") + "\n")  # leak-ok: 測試用，印的是假的值
+        print("refresh token: " + LEAKED)
+        sys.stderr.write("api key: " + LEAKED + "\n")
     elif what == "quota":
         from finlab.exceptions import QuotaExceededError
-        raise QuotaExceededError("Daily download quota exceeded " + os.environ.get("FINLAB_API_KEY", ""))
+        raise QuotaExceededError("Daily download quota exceeded " + LEAKED)
     elif what == "auth":
         from finlab.exceptions import AuthError
         raise AuthError("token expired")
     elif what == "network":
-        raise ConnectionError("connection reset " + os.environ.get("FINLAB_REFRESH_TOKEN", ""))
+        raise ConnectionError("connection reset " + LEAKED)
     elif what == "hang":
         time.sleep(3600)
     elif what == "crash":

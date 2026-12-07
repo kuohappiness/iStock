@@ -1,5 +1,5 @@
 // 證交所與櫃買中心的公開資料（istock.adapter-twse-tpex）的進入點（docs/tasks/twse-tpex-adapter.md）。
-// 不是即時行情的來源：伺服器用 fetchOfficialEvents（events.ts）與 judge（check.ts）接上，說明書的 create() 照樣拒絕。
+// 不是即時行情的來源：伺服器用 fetchOfficialEvents（events.ts）與 backfillDaily 接上，說明書的 create() 照樣拒絕。
 import type { AdapterFactory } from '@istock/sdk';
 
 export const adapter: AdapterFactory = {
@@ -8,8 +8,6 @@ export const adapter: AdapterFactory = {
   },
 };
 
-export { CHECK_TOLERANCE, cumulative, judge } from './check.ts';
-export type { Category, CheckSummary, Coverage, DayDiff, FinlabRatio, InstrumentVerdict } from './check.ts';
 export { BlockedError, createSiteClient, MIN_GAP_MS, NetworkError, USER_AGENT } from './client.ts';
 export type { FetchLike, SiteClient, SiteClientOptions, SiteState } from './client.ts';
 export { EXCHANGE_SOURCE, fetchOfficialEvents, toCorporateActions, yearChunks } from './events.ts';

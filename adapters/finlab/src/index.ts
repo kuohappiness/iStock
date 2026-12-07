@@ -1,17 +1,16 @@
-// FinLab（istock.adapter-finlab）的進入點（docs/tasks/finlab-adapter.md）：多年的日 K 與除權息、減資，給伺服器的歷史資料用。
-// 不是即時行情的來源：伺服器用 createFinlabHistory（history.ts）接上，說明書的 create() 照樣拒絕。
+// FinLab（istock.adapter-finlab）的進入點（docs/tasks/finlab-adapter.md）：FinLab 的登入與 Python 執行環境，給之後的 FinLab 模組群用。
+// 2026-12-07 起不再補日 K 與除權息（歷史日 K 改由交易所的資料與 K 棒資料模組提供）。
+// 不是即時行情的來源：伺服器用 createFinlabAccount（account.ts）接上，說明書的 create() 照樣拒絕。
 import type { AdapterFactory } from '@istock/sdk';
 
 export const adapter: AdapterFactory = {
   create() {
-    throw new Error('FinLab 的轉接器要用 createFinlabHistory 建立（要保管處的憑證與 Python 子程序）');
+    throw new Error('FinLab 的轉接器要用 createFinlabAccount 建立（要保管處的憑證與 Python 子程序）');
   },
 };
 
-export { actionFromMessage, barsFromMessage, codeMap, FINLAB_SOURCE, toPrice } from './convert.ts';
-export type { BarsResult, InstrumentRef } from './convert.ts';
-export { createFinlabHistory, FINLAB_SECRETS, FINLAB_VENUES, STATUS_SETTING } from './history.ts';
-export type { FinlabHistory, FinlabHistoryOptions, FinlabRunCounts, FinlabStatus, HistoryLogger, HistorySink } from './history.ts';
+export { createFinlabAccount, FINLAB_SECRETS } from './account.ts';
+export type { AccountLogger, FinlabAccount, FinlabAccountOptions, FinlabAccountStatus } from './account.ts';
 export { FINLAB_VERSION, PYTHON_VERSION, UV_PINS, UV_VERSION } from './pins.ts';
 export type { UvPin, UvTarget } from './pins.ts';
 export { currentPlatform as finlabPlatform, linux as finlabLinux, windows as finlabWindows } from './platform/index.ts';

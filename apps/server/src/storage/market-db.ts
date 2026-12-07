@@ -355,12 +355,6 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
 }
 
 /** 寫歷史資料的來源給的事件；mismatched 是蓋掉伺服器從參考價看出來的（source 是 core）、參考價又不一樣的筆數。 */
-/** 歷史來源反推的事件（kind 是空的）全部刪掉；伺服器自己看出來的（source 是 core）不動。 */
-export function clearDerivedCorporateActions(db: DatabaseSync, source: string): number {
-  if (source === 'core') return 0;
-  return Number(db.prepare('DELETE FROM corporate_action WHERE source = ? AND kind IS NULL').run(source).changes);
-}
-
 export function importCorporateActions(db: DatabaseSync, actions: readonly CorporateAction[]): { saved: number; mismatched: number } {
   const existing = db.prepare('SELECT source, reference_price FROM corporate_action WHERE instrument = ? AND trading_day = ?');
   let mismatched = 0;
