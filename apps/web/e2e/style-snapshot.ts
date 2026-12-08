@@ -1,11 +1,11 @@
 // 第一批第 2 段（docs/tasks/first-release-batch1.md）的 B1-2-2 與設計提案的截圖。不是測試：寫出一份 JSON（與截圖），比對另外做。
-// 用法：pnpm build:web && node apps/web/e2e/style-snapshot.ts --out <檔.json> [--shots <資料夾>] [--theme <主題>]
+// 用法：pnpm build:web && node apps/web/e2e/style-snapshot.ts --out <檔.json> [--shots <資料夾>] [--theme dark|light]
 //       node apps/web/e2e/style-snapshot.ts --compare <之前.json> <之後.json>   逐項比，印出不同的；有不同就 exit 1
 // - 模擬行情固定的畫面，三種版面（電腦、iPad、iPhone）：配對頁、看盤（K 線圖的「更多」打開）、設定、關於。
 //   每個畫面元素記下算出來的樣式（顏色、字型、字級、間距、圓角、動畫時間），元素用在畫面裡的位置（標籤與第幾個）當名字；
 //   K 線圖交給圖表的顏色讀 .kl-chart 的 data-colors（第 2 段起才有；舊版沒有時記 null）。
 // - 換變數前、後各跑一次，兩份 JSON 逐項比（B1-2-2）；不比像素（canvas 與字型的算繪會時好時壞）。
-// - --shots 給了就每個版面截一張看盤的畫面（設計提案用；截圖只放專案的檔案夾，不進 repo）。--theme 給了就先在設定頁選那個主題。
+// - --shots 給了就每個版面截一張看盤的畫面（設計提案用；截圖只放專案的檔案夾，不進 repo）。--theme 給了就先在設定頁〈外觀〉固定深色或淺色（第 5 段起；第 2 段時是選三套提案之一）。
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -85,9 +85,9 @@ async function dump(page: Page): Promise<Record<string, Record<string, string>>>
 
 const chartColors = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.kl-chart')].map((el) => el.dataset.colors ?? null));
 
-async function setTheme(page: Page, theme: string): Promise<void> {
+async function setTheme(page: Page, mode: string): Promise<void> {
   await page.goto('/#/settings');
-  await page.locator('[data-testid="theme"]').selectOption(theme);
+  await page.getByTestId('appearance-mode').selectOption(mode);
   await page.goto('/#/');
 }
 

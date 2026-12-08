@@ -1,14 +1,37 @@
-<!-- 設定頁（docs/tasks/skeleton.md 5c 第 4 點）：推播的開關與「10 秒後送一則測試通知」；外觀（第一批第 2 段的設計提案試看）。 -->
+<!-- 設定頁（docs/tasks/skeleton.md 5c 第 4 點）：推播的開關與「10 秒後送一則測試通知」；
+     外觀（第一批第 5 段第 3、5 點）：深淺色、主題、漲跌對調、字型字級、疏密、圓角、閃色、每個顏色，改了畫面馬上跟著變。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS, UNUSED_TOKENS } from '@istock/sdk';
+  import type { ThemeToken } from '@istock/sdk';
   import { pushStatus, enablePush, sendTestPush } from '../push.ts';
-  import { THEMES, currentTheme, setTheme } from '../theme.ts';
-  let theme = $state(currentTheme());
+  import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
+  import type { Appearance, FontChoice, Mode } from '../appearance.ts';
+  import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
+
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
 
-  onMount(() => { void refresh(); });
+  // 外觀：theme.ts 是唯一的來源；這裡收到變動就整份重讀（系統切深淺色、另一個分頁改的也一樣）。
+  let look = $state(appearance());
+  let theme = $state(activeTheme());
+  let droppedCount = $state(dropped());
+  const refreshLook = () => { look = appearance(); theme = activeTheme(); droppedCount = dropped(); };
+  const values = $derived(computeTokens(theme, look));
+  const problems = $derived(contrastProblems(values));
+  const darkThemes = themes().filter((t) => t.scheme === 'dark');
+  const lightThemes = themes().filter((t) => t.scheme === 'light');
+  const themePx = (t: ThemeToken) => Number.parseFloat(theme.tokens[t] ?? TOKEN_DEFAULTS[t] ?? '');
+  const label = (t: ThemeToken) => TOKEN_LABELS[t] ?? t;
+  const pickers = COLOR_TOKENS.filter((t) => !UNUSED_TOKENS.includes(t));
+  /** 閃色的長短（秒）：主題可能寫成 0.4s 或 400ms。 */
+  const seconds = (v: string) => { const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(v); return m ? Number(m[1]) / (m[2] === 'ms' ? 1000 : 1) : 0; };
+
+  onMount(() => {
+    void refresh();
+    return onAppearance(refreshLook);
+  });
 
   async function refresh() { status = await pushStatus(); }
   async function enable() {
@@ -22,6 +45,23 @@
     message = await sendTestPush();
     busy = false;
   }
+
+  const change = (fn: (a: Appearance) => void) => setAppearance(fn);
+  const numberOf = (e: Event) => Number((e.currentTarget as HTMLInputElement).value);
+  /** 改一個顏色：漲跌對調時存到對面那一個（storedToken），畫面上看到的就是改的這一個。 */
+  function setColor(token: ThemeToken, hex: string, alpha: number) {
+    const value = joinColor(hex, alpha);
+    if (!value) return;
+    const id = theme.id;
+    change((a) => {
+      const key = storedToken(a, token);
+      a.colors[id] = { ...a.colors[id], [key]: value };
+    });
+  }
+  const colorOf = (token: ThemeToken) => splitColor(parseColor(values[token] ?? ''));
+  const scheme = (m: Mode) => change((a) => { a.mode = m; });
+  const font = (key: 'fontUi' | 'fontNum', v: FontChoice) => change((a) => { a[key] = v; });
+  const percent = (n: number) => `${Math.round(n * 100)}%`;
 </script>
 
 <main class="page settings">
@@ -34,13 +74,79 @@
     {#if message}<p role="status">{message}</p>{/if}
     <p class="hint">iPhone、iPad 要先把 iStock 加到主畫面、從主畫面打開，才收得到通知。</p>
   </section>
-  <section>
+  <section class="look" data-testid="appearance">
     <h2>外觀</h2>
-    <label>設計：
-      <select data-testid="theme" bind:value={theme} onchange={() => setTheme(theme)}>
-        {#each THEMES as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
+    {#if droppedCount > 0}
+      <p class="look-warn" role="status" data-testid="appearance-dropped">存著的外觀設定有 {droppedCount} 項讀不懂，已經略過，其他照用。</p>
+    {/if}
+    <div class="look-grid">
+      <label for="look-mode">深淺色</label>
+      <select id="look-mode" data-testid="appearance-mode" value={look.mode} onchange={(e) => scheme((e.currentTarget as HTMLSelectElement).value as Mode)}>
+        <option value="system">跟著系統</option>
+        <option value="dark">固定深色</option>
+        <option value="light">固定淺色</option>
       </select>
-    </label>
-    <p class="hint">三套設計提案（深色、淺色各一）先在這裡試看；挑好一套之後，那套會變成預設，其他的拿掉。只存在這台裝置上。</p>
+      <label for="look-dark">深色用的主題</label>
+      <select id="look-dark" data-testid="appearance-dark" value={look.dark} onchange={(e) => change((a) => { a.dark = (e.currentTarget as HTMLSelectElement).value; })}>
+        {#each darkThemes as t (t.id)}<option value={t.id}>{t.title}</option>{/each}
+      </select>
+      <label for="look-light">淺色用的主題</label>
+      <select id="look-light" data-testid="appearance-light" value={look.light} onchange={(e) => change((a) => { a.light = (e.currentTarget as HTMLSelectElement).value; })}>
+        {#each lightThemes as t (t.id)}<option value={t.id}>{t.title}</option>{/each}
+      </select>
+    </div>
+    <p class="hint">現在用的是「<span data-testid="appearance-theme">{theme.title}</span>」。下面改的顏色只改這個主題；字級、疏密、圓角、閃色、字型與漲跌對調是這台裝置一份。設定只存在這台裝置上。</p>
+
+    <h3>漲跌顏色</h3>
+    <button type="button" data-testid="appearance-swap" aria-pressed={look.swap} onclick={() => change((a) => { a.swap = !a.swap; })}>
+      {look.swap ? '現在是漲綠跌紅，按一下換回漲紅跌綠' : '現在是漲紅跌綠，按一下換成漲綠跌紅'}
+    </button>
+
+    <h3>字與間距</h3>
+    <div class="look-grid">
+      <label for="look-scale">整體字級</label>
+      <span class="look-range"><input id="look-scale" data-testid="appearance-scale" type="range" min={LIMITS.scale.min} max={LIMITS.scale.max} step={LIMITS.scale.step} value={look.scale} oninput={(e) => { const v = numberOf(e); change((a) => { a.scale = v; }); }} /><output>{percent(look.scale)}</output></span>
+      <label for="look-price">價格的字級</label>
+      <span class="look-range"><input id="look-price" data-testid="appearance-price" type="range" min={LIMITS.price.min} max={LIMITS.price.max} step={LIMITS.price.step} value={look.price ?? Math.round(themePx('--fs-price') * look.scale)} oninput={(e) => { const v = numberOf(e); change((a) => { a.price = v; }); }} /><output>{look.price === undefined ? '跟著整體' : `${look.price}px`}</output>{#if look.price !== undefined}<button type="button" class="look-small" data-testid="appearance-price-follow" onclick={() => change((a) => { delete a.price; })}>跟著整體</button>{/if}</span>
+      <label for="look-density">表格疏密</label>
+      <span class="look-range"><input id="look-density" data-testid="appearance-density" type="range" min={LIMITS.density.min} max={LIMITS.density.max} step={LIMITS.density.step} value={look.density} oninput={(e) => { const v = numberOf(e); change((a) => { a.density = v; }); }} /><output>{look.density < 1 ? '緊' : look.density > 1 ? '鬆' : '標準'}（{percent(look.density)}）</output></span>
+      <label for="look-radius">圓角</label>
+      <span class="look-range"><input id="look-radius" data-testid="appearance-radius" type="range" min={LIMITS.radius.min} max={LIMITS.radius.max} step={LIMITS.radius.step} value={look.radius ?? themePx('--radius-sm')} oninput={(e) => { const v = numberOf(e); change((a) => { a.radius = v; }); }} /><output>{look.radius ?? themePx('--radius-sm')}px</output></span>
+      <label for="look-flash">閃色的長短</label>
+      <span class="look-range"><input id="look-flash" data-testid="appearance-flash" type="range" min={LIMITS.flash.min} max={LIMITS.flash.max} step={LIMITS.flash.step} value={look.flash ?? seconds(values['--flash-duration'])} oninput={(e) => { const v = numberOf(e); change((a) => { a.flash = v; }); }} /><output>{seconds(values['--flash-duration']) === 0 ? '不閃' : `${seconds(values['--flash-duration'])} 秒`}</output></span>
+      <label for="look-font-ui">介面字型</label>
+      <select id="look-font-ui" data-testid="appearance-font-ui" value={look.fontUi} onchange={(e) => font('fontUi', (e.currentTarget as HTMLSelectElement).value as FontChoice)}>
+        <option value="theme">照主題</option>
+        <option value="system">系統字型</option>
+        <option value="mono">等寬字型</option>
+      </select>
+      <label for="look-font-num">數字字型</label>
+      <select id="look-font-num" data-testid="appearance-font-num" value={look.fontNum} onchange={(e) => font('fontNum', (e.currentTarget as HTMLSelectElement).value as FontChoice)}>
+        <option value="theme">照主題</option>
+        <option value="system">和介面一樣</option>
+        <option value="mono">等寬字型</option>
+      </select>
+    </div>
+
+    <h3>顏色</h3>
+    {#if problems.length}
+      <ul class="look-warn" data-testid="appearance-contrast">
+        {#each problems as p (`${p.pair.text}|${p.pair.back}|${p.pair.under ?? ''}`)}
+          <li>「{label(p.pair.text)}」在「{label(p.pair.back)}」{p.pair.under ? `（疊在「${label(p.pair.under)}」上）` : ''}上的對比只有 {p.ratio.toFixed(1)}:1，低於建議的 4.5:1，字可能看不清楚。</li>
+        {/each}
+      </ul>
+    {/if}
+    <div class="look-colors">
+      {#each pickers as t (t)}
+        {@const c = colorOf(t)}
+        <div class="look-color" data-token={t}>
+          <label for={`look-c${t}`}>{label(t)}</label>
+          <input id={`look-c${t}`} type="color" value={c.hex} oninput={(e) => setColor(t, (e.currentTarget as HTMLInputElement).value, c.alpha)} />
+          <input type="range" min="0" max="1" step="0.05" value={c.alpha} aria-label={`${label(t)}的不透明度`} oninput={(e) => setColor(t, c.hex, numberOf(e))} />
+          <output>{percent(c.alpha)}</output>
+        </div>
+      {/each}
+    </div>
+    <p><button type="button" data-testid="appearance-reset" onclick={resetTheme}>回到這個主題的原樣</button></p>
   </section>
 </main>

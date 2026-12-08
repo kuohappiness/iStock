@@ -3,6 +3,7 @@
 // 只有伺服器與 CI 用（pnpm check、核心載入模組時）：裝置的程式不引用這個檔，打包不會帶到 Zod（@istock/model 的主入口不引用它）。
 // 💡 說明書不准有不認得的欄位（拼錯的欄位名稱馬上被擋），和標準資料「不認得的選填欄位略過」不同。
 import { z } from 'zod';
+import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
 
 const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const LOCAL_ID = /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$/;
@@ -39,6 +40,8 @@ const setting = z.strictObject({
   id: localId, type: z.enum(['integer', 'number', 'boolean', 'string', 'interval', 'color']),
   default: z.union([z.number(), z.string(), z.boolean()]), scope: z.enum(['device', 'user']), title,
 });
+// 主題（第一批第 5 段）：只有資料、沒有程式；tokens 是「樣式變數 → 值」，能設哪些、值的寫法見 theme.ts。
+const theme = z.strictObject({ id: localId, title, scheme: z.enum(['dark', 'light']), tokens: z.record(z.string(), z.string()) });
 const dataType = z.strictObject({ type: z.string().regex(/^[a-z0-9.-]+\/[A-Za-z][A-Za-z0-9]*$/, '寫成「模組 id/名稱」'), v: z.int().min(0), doc: z.string().optional() });
 
 const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });
@@ -58,6 +61,8 @@ const adapter = z.strictObject({
   credentials: z.array(z.strictObject({ name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/), title, for: z.array(z.string().min(1)).min(1) })),
 });
 
+const KIND_TEXT = { color: '顏色', length: '長度（px）', font: '字型', time: '時間（s、ms）', weight: '字重（100～900）' } as const;
+
 export const manifestSchema = z.strictObject({
   manifest: z.literal(0),
   id: z.string().regex(ID, '要用小寫英文、數字、- 與 .，例如 istock.kline-chart'),
@@ -75,6 +80,7 @@ export const manifestSchema = z.strictObject({
     commands: z.array(command).optional(),
     settings: z.array(setting).optional(),
     dataTypes: z.array(dataType).optional(),
+    themes: z.array(theme).optional(),
     adapter: adapter.optional(),
   }),
   permissions: z.array(z.string().regex(PERMISSION, '不認得的權限')).optional(),
@@ -83,8 +89,10 @@ export const manifestSchema = z.strictObject({
 }).superRefine((m, ctx) => {
   const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
   const isAdapter = m.provides.adapter !== undefined;
+  // 只提供主題的模組是純資料：不用進入點（主程式打包時讀說明書就套得上，開機不必多下載一個檔）。
+  const onlyData = Object.entries(m.provides).every(([kind, v]) => v === undefined || kind === 'themes');
   for (const side of ['device', 'server'] as const) {
-    if (m.runsOn.includes(side) && !m.entry[side]) add(['entry', side], `runsOn 有 ${side}，entry 要有 ${side}`);
+    if (m.runsOn.includes(side) && !m.entry[side] && !onlyData) add(['entry', side], `runsOn 有 ${side}，entry 要有 ${side}`);
     if (!m.runsOn.includes(side) && m.entry[side]) add(['entry', side], `runsOn 沒有 ${side}，entry 不能有 ${side}`);
   }
   if (new Set(m.runsOn).size !== m.runsOn.length) add(['runsOn'], '重複');
@@ -104,8 +112,21 @@ export const manifestSchema = z.strictObject({
     else if (!credentialNames.has(p.slice('credentials:'.length))) add(['permissions', i], `provides.adapter.credentials 沒有 ${p.slice('credentials:'.length)}`);
   });
   if (new Set(m.permissions ?? []).size !== (m.permissions ?? []).length) add(['permissions'], '重複');
+  if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
+  if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
+  m.provides.themes?.forEach((t, i) => {
+    for (const [name, value] of Object.entries(t.tokens)) {
+      if (!isThemeToken(name)) add(['provides', 'themes', i, 'tokens', name], '不認得的樣式變數（能設的見 packages/model/src/theme.ts 的 THEME_TOKENS）');
+      else if (!tokenValueOk(THEME_TOKENS[name], value)) add(['provides', 'themes', i, 'tokens', name], `值不是${KIND_TEXT[THEME_TOKENS[name]]}：${value.slice(0, 40)}`);
+    }
+    const missing = COLOR_TOKENS.filter((c) => !Object.hasOwn(t.tokens, c));
+    if (missing.length) add(['provides', 'themes', i, 'tokens'], `主題要給齊所有顏色，少了 ${missing.join('、')}`);
+    const loops = unresolvedVars(Object.fromEntries(Object.entries(t.tokens).filter(([name]) => isThemeToken(name))));
+    if (loops.length) add(['provides', 'themes', i, 'tokens'], `var() 繞圈或指到沒有值的變數：${loops.join('、')}`);
+  });
+  if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
-  for (const kind of ['panels', 'indicators', 'conditions', 'commands', 'settings'] as const) {
+  for (const kind of ['panels', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();
     (m.provides[kind] ?? []).forEach((item, i) => {
       if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);

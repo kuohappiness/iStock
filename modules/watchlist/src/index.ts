@@ -1,4 +1,4 @@
-// 自選股面板（docs/tasks/skeleton.md 5a 第 3 點）：群組切換；每一列是代號、名稱、成交價、漲跌、漲跌幅、量；變動時輕微閃色；
+// 自選股面板（docs/tasks/skeleton.md 5a 第 3 點）：群組切換；每一列是代號、名稱、成交價、漲跌、漲跌幅、量；真的成交、成交價變了時閃一下成交價那一格；
 // 上下鍵或點一下，切換同一個連動群組的個股。滑鼠停在某一列、或用方向鍵移到某一列 💡 100 毫秒後預先載入（下一列）。
 // 多群組（第一批 3b）：「編輯」時可以新增、改名、排序、刪除群組（groups.ts），每一列多出拖曳的把手與移除鈕；滑鼠直接拖列也能排序（drag.ts）。
 // 設提醒（第一批 4d 第 1 點）：電腦在列上按右鍵、手機與 iPad 長按 💡 0.5 秒，跳出選單，選了打開主程式的設提醒視窗。
@@ -24,11 +24,16 @@ interface Row {
   pct: HTMLTableCellElement;
   volume: HTMLTableCellElement;
   lastValue: number | undefined;
-  /** 閃色輪到哪一組（見 update）。 */
-  flip: boolean;
+  /** 閃色到什麼時候拿掉（performance.now()；0 是沒在閃）。 */
+  flashUntil: number;
 }
 
-const FLASH = ['flash-up-0', 'flash-up-1', 'flash-down-0', 'flash-down-1'];
+/** 閃色的長短：樣式變數 --flash-duration（主題與使用者自訂），寫成 0.4s 或 400ms；讀不懂的當 0（不閃）。 */
+export function flashMs(value: string): number {
+  const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(value);
+  if (!m) return 0;
+  return Math.min(5000, Number(m[1]) * (m[2] === 's' ? 1000 : 1));
+}
 /** 字或屬性沒變就不寫：寫一樣的字也算改了畫面，瀏覽器要重新算樣式與排版。 */
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
@@ -97,6 +102,35 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   let unwatch = () => {};
   let preloadTimer: ReturnType<typeof setTimeout> | undefined;
   let lastDirection = 1;
+  // 閃色的長短跟著樣式變數：外殼換主題、使用者自訂時改 <html> 的 data-theme 與 style，那時才重讀（不在每一筆成交時讀樣式）。
+  // 系統設了「減少動態效果」就不閃。
+  const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : undefined;
+  const readFlash = () => (motion?.matches ? 0 : flashMs(getComputedStyle(document.documentElement).getPropertyValue('--flash-duration')));
+  const onMotion = () => { flashFor = readFlash(); };
+  motion?.addEventListener('change', onMotion);
+  let flashFor = readFlash();
+  const flashing = new Set<Row>();
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopFlash = (row: Row) => { row.last.classList.remove('flash-up', 'flash-down'); row.flashUntil = 0; flashing.delete(row); };
+  /** 時間到的拿掉；還有在閃的，排到最早到期的那一個。 */
+  const sweepFlash = () => {
+    flashTimer = undefined;
+    const now = performance.now();
+    let next = Infinity;
+    for (const row of flashing) {
+      if (row.flashUntil <= now + 4) stopFlash(row);
+      else next = Math.min(next, row.flashUntil);
+    }
+    if (next !== Infinity) flashTimer = setTimeout(sweepFlash, next - now);
+  };
+  // 分頁或 App 在背景時畫面不更新，回來時先畫的是背景期間累積的變化，不是剛成交：回到前景的 0.5 秒內不閃
+  // （第二、三輪審查；iPhone 回前景時積著的訊息可能分好幾個畫面才處理完，用一段時間而不是只擋第一批）。
+  const QUIET_AFTER_VISIBLE_MS = 500;
+  let quietUntil = 0;
+  const onVisibility = () => { if (!document.hidden) quietUntil = performance.now() + QUIET_AFTER_VISIBLE_MS; };
+  document.addEventListener('visibilitychange', onVisibility);
+  const themeWatcher = new MutationObserver(() => { flashFor = readFlash(); });
+  themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
 
   const renderTabs = () => {
     const groups = context.watchlist.groups();
@@ -129,13 +163,16 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
     row.tr.classList.toggle('stale', q !== undefined && !q.live);
     setData(row.tr, 'from', q?.fromSnapshot === false ? 'live' : 'snapshot');
-    if (flash && q?.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
-      // 重新開始動畫：兩組一樣的動畫輪流用（換了動畫名稱就重新開始）。不用「拿掉再讀 offsetWidth」：每一列都逼瀏覽器馬上排版，
-      // 壓力情境、CPU 降速 4 倍時佔了五分之一的時間（第 5 段的量測）。
-      row.flip = !row.flip;
-      const cls = `${q.last > row.lastValue ? 'flash-up' : 'flash-down'}-${row.flip ? 1 : 0}`;
-      row.tr.classList.remove(...FLASH);
-      row.tr.classList.add(cls);
+    // 閃色（第一批第 5 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、重新連上時重拿的整份，不是試撮）、
+    // 成交價變了時，只閃成交價那一格。自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）；
+    // 換一次 class、到時間一起拿掉，不做每一格都要重算的背景動畫（backlog 技術債「自選股的閃色動畫在慢的裝置上最重」）。
+    if (flash && flashFor > 0 && q?.live && q.streamed && !q.trial && q.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
+      const up = q.last > row.lastValue;
+      row.last.classList.toggle('flash-up', up);
+      row.last.classList.toggle('flash-down', !up);
+      row.flashUntil = performance.now() + flashFor;
+      flashing.add(row);
+      if (flashTimer === undefined) flashTimer = setTimeout(sweepFlash, flashFor);
     }
     row.lastValue = q?.last;
   };
@@ -143,6 +180,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const renderRows = () => {
     if (drag.active()) { renderLater = true; return; }
     unwatch();
+    for (const r of flashing) stopFlash(r);
     const group = context.watchlist.groups().find((g) => g.id === groupId);
     rowsGroup = group?.id;
     groupRevision = group?.revision ?? 0;
@@ -155,7 +193,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       cell('wl-symbol').textContent = id.split(':')[1] ?? id;
       const name = cell('wl-name');
       name.textContent = q?.name ?? '';
-      const row: Row = { id, tr, name, last: cell('num'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flip: false };
+      const row: Row = { id, tr, name, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
       const handle = cell('wl-edit-cell wl-handle');
       handle.textContent = '≡';
       handle.setAttribute('aria-label', `拖曳排序 ${id.split(':')[1] ?? id}`);
@@ -198,7 +236,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 重畫（排序、移除、另一台的變動）只更新選取的樣式、不捲動：整理長清單時不會每動一次就被捲回選取的那一列（審查 M2）
     highlight(false);
     const byId = new Map(rows.map((r) => [r.id, r]));
-    unwatch = context.data.watch(ids, (changed) => { for (const id of changed) { const r = byId.get(id); if (r) update(r, true); } });
+    unwatch = context.data.watch(ids, (changed) => {
+      const flash = !document.hidden && performance.now() >= quietUntil;
+      for (const id of changed) { const r = byId.get(id); if (r) update(r, flash); }
+    });
   };
 
   // ---- 右鍵、長按的選單 ----
@@ -378,6 +419,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       renderLater = false;
       unwatch();
       offWatchlist();
+      themeWatcher.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+      motion?.removeEventListener('change', onMotion);
+      clearTimeout(flashTimer);
       drag.dispose();
       tools.dispose();
       clearTimeout(preloadTimer);

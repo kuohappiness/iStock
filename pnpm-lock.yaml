@@ -292,6 +292,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  modules/theme-pro: {}
+
   modules/trades:
     dependencies:
       '@istock/sdk':

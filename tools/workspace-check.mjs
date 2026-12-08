@@ -48,6 +48,8 @@ export async function checkManifests(root) {
     if (group === 'adapters' && !isAdapter) { problems.push(`${rel(file)}: adapters/ 底下的要是轉接器（說明書要有 provides.adapter）`); continue; }
     if (group === 'modules' && isAdapter) { problems.push(`${rel(file)}: 轉接器（provides.adapter）要放在 adapters/，不能放在 modules/`); continue; }
     for (const side of result.manifest.runsOn) {
+      // 只提供主題的模組沒有進入點（說明書的定義已經擋了其他種類缺進入點的）
+      if (result.manifest.entry[side] === undefined) continue;
       const entry = resolve(dir, result.manifest.entry[side]);
       if (!entry.startsWith(dir + sep) || !existsSync(entry)) { problems.push(`${rel(file)}: entry.${side} 的檔不在模組的資料夾裡：${result.manifest.entry[side]}`); continue; }
       let exports;
