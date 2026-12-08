@@ -12,6 +12,8 @@ const log = (...a: unknown[]) => console.error(new Date().toISOString().slice(11
 const report = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('istock.perf') ?? 'null') as unknown) as Promise<PerfReport>;
 const ONE = [{ indicator: 'ma', params: { period: 20 } }];
 const SIX = [5, 20, 60, 89, 240].map((period) => ({ indicator: 'ma', params: { period } })).concat([{ indicator: 'ema', params: { period: 169 } }]);
+/** 日 K 的線存在這一筆（模組 id/名稱）。 */
+const daily = 'istock.kline-chart/lines.1d';
 const CHEAP = [2, 3, 4, 5, 6, 7].map((period) => ({ indicator: 'ma', params: { period } }));
 
 const server = await startServer({ instruments: 100, startAt: '09:30', history: { ids: IDS.map((s) => `SIM:${s}`), from: '2016-01-01', to: '2026-11-30', minuteDays: 3 }, extraArgs: ['--scenario', 'stress'] });
@@ -32,7 +34,19 @@ try {
   for (const [name, lines] of (process.argv.includes('--cheap') ? [['一條', ONE], ['六條短的', CHEAP], ['六條', SIX]] : [['一條', ONE], ['六條', SIX], ['一條（再一次）', ONE], ['六條（再一次）', SIX]]) as [string, typeof ONE][]) {
     log(name);
     await page.goto('/#/');
-    await page.evaluate((v) => { localStorage.removeItem('istock.perf'); localStorage.setItem('istock.kline.lines', JSON.stringify({ '1d': v })); }, lines);
+    // 日 K 的線存在跟著人走的設定（docs/tasks/ma-lines.md 3.8）：開一條自己的 WebSocket 送 setting.put，等伺服器回結果
+    await page.evaluate(({ v, name }) => new Promise<void>((resolve, reject) => {
+      localStorage.removeItem('istock.perf');
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'setting.put', opId: 'measure', key: name, value: v }));
+      ws.onmessage = (e) => {
+        const m = JSON.parse(String(e.data)) as { type: string; opId?: string; result?: { ok: boolean } };
+        if (m.type !== 'setting.result' || m.opId !== 'measure') return;
+        ws.close();
+        if (m.result?.ok) resolve(); else reject(new Error(JSON.stringify(m.result)));
+      };
+      ws.onerror = () => reject(new Error('連不上 WebSocket'));
+    }), { v: lines, name: daily });
     await page.reload();
     await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
