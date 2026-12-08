@@ -62,8 +62,9 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
 
   return {
     /**
-     * 放一個資料檔。同名的附件傳完了、大小一樣、release 的說明有同一個 sha256 才跳過；
-     * 傳到一半斷掉的、或同名但內容不一樣的（例如同一天重出完整檔）刪掉重傳。
+     * 放一個資料檔。同名的附件傳完了、大小一樣、release 的說明有同一個 sha256 才跳過。
+     * 同名但內容不一樣的（1 分 K 當月每天重出、同一天重出完整檔）：先用另一個名字傳新的，傳好了才刪舊的、改名，
+     * 傳到一半斷掉時 repo 上的 manifest 指的檔還在。說明最後才換成新的 sha256（中途停掉，下一次會重傳）。
      */
     async publishFile(path: string, name: string, note: string, sha256: string): Promise<'uploaded' | 'exists'> {
       await ensureCommit();
@@ -72,9 +73,20 @@ export function createPublisher(input: { fetch?: PublishFetch; token: string; re
       const bytes = statSync(path).size;
       const old = rel.assets.find((a) => a.name === name);
       if (old && old.state === 'uploaded' && old.size === bytes && (rel.body ?? '').includes(sha256)) return 'exists';
-      if (old) await call('DELETE', `${repoUrl}/releases/assets/${old.id}`, undefined, [204]);
+      const staging = `${name}.new`;
+      for (const a of rel.assets.filter((x) => x.name === staging)) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
+      if (!old || old.state !== 'uploaded') {
+        if (old) await call('DELETE', `${repoUrl}/releases/assets/${old.id}`, undefined, [204]);
+        await upload(rel.id, name, Readable.toWeb(createReadStream(path)), bytes, 'application/vnd.sqlite3');
+      } else {
+        await upload(rel.id, staging, Readable.toWeb(createReadStream(path)), bytes, 'application/vnd.sqlite3');
+        const fresh = (await releaseByTag(tag))?.assets ?? [];
+        const added = fresh.find((x) => x.name === staging);
+        if (!added) throw new PublishError('上傳的檔不見了');
+        for (const a of fresh.filter((x) => x.name === name)) await call('DELETE', `${repoUrl}/releases/assets/${a.id}`, undefined, [204]);
+        await call('PATCH', `${repoUrl}/releases/assets/${added.id}`, { name });
+      }
       if (!(rel.body ?? '').includes(sha256)) await call('PATCH', `${repoUrl}/releases/${rel.id}`, { body: note });
-      await upload(rel.id, name, Readable.toWeb(createReadStream(path)), bytes, 'application/vnd.sqlite3');
       return 'uploaded';
     },
     /** 換掉 manifest.json。 */

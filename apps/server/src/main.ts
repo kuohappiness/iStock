@@ -28,7 +28,8 @@ import { runServer } from './server.ts';
 import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { exchangeCommands } from './sources/exchange.ts';
-import { kbarsCommands } from './sources/kbars.ts';
+import { createKbars } from './sources/kbars.ts';
+import { minuteCollector } from './sources/minute.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 
 export const DEFAULT_PORT = 8700;
@@ -148,7 +149,16 @@ async function serve(): Promise<number> {
       const finlab = finlabCommands(host);
       const exchange = exchangeCommands(host);
       const exchangeBusy = async () => ((await exchange['exchange-status']!({})) as { running: boolean }).running;
-      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbarsCommands(host, { exchangeBusy }) };
+      // 全市場 1 分 K（docs/tasks/minute-kbars.md）：收集與 K 棒資料模組的匯出不同時跑。
+      const kbarsRef: { busy?: () => boolean } = {};
+      const minute = minuteCollector(host, {
+        historyBars: (request) => server.source?.historyBars(request) ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
+        usage: () => server.source?.usage() ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
+        exportBusy: () => kbarsRef.busy?.() ?? false,
+      });
+      const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() });
+      kbarsRef.busy = kbars.busy;
+      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands };
     }, venue: 'TWSE' };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };

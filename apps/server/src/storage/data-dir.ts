@@ -9,7 +9,7 @@ import type { Platform } from '../platform/index.ts';
 export type DataDirResult = { ok: true; dir: string } | { ok: false; reason: string };
 
 /** 路徑的真正位置：存在的最深那一層換成真正的路徑（解開符號連結與目錄連結點），還不存在的部分照原樣接上。 */
-function realish(path: string): string {
+export function realish(path: string): string {
   let current = resolve(path);
   const rest: string[] = [];
   while (!existsSync(current)) {
@@ -28,7 +28,7 @@ const inside = (platform: Platform, child: string, parent: string) => {
 };
 
 /** 往上找每一層有沒有 .git（資料夾，或 git worktree 留下的檔）：有的話，那一層就是工作樹的根。 */
-function workTreeRoots(path: string): string[] {
+export function workTreeRoots(path: string): string[] {
   const roots: string[] = [];
   for (let current = path; ; current = dirname(current)) {
     if (existsSync(join(current, '.git'))) roots.push(current);
