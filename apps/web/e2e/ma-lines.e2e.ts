@@ -312,3 +312,23 @@ test('均線面板：改了根數直接按「藏」兩個都算數；按 Enter �
   await waitLines(k, ['MA20']);
   assert.deepEqual(errors, []);
 });
+
+test('MA-3 同一個版面的兩個 K 線面板看同一個週期是同一組：一個改了另一個跟著換', async () => {
+  await page.locator('[data-panel="quote"][data-link="B"]').click();
+  await page.selectOption('select[aria-label="新增面板"]', 'kline');
+  await page.selectOption('select[aria-label="連動群組"]', 'A');
+  await page.click('.add-panel button:has-text("加入")');
+  const both = page.locator('[data-panel="kline"][data-link="A"]');
+  await until(() => both.count(), (n) => n === 2, '兩個 K 線面板');
+  const [a, b] = [both.nth(0), both.nth(1)];
+  for (const p of [a, b]) { await chooseMode(p, '1mo'); await waitMode(p, '1mo'); }
+  await waitLines(a, ['MA20']);
+  await waitLines(b, ['MA20']);
+  await openLines(a);
+  await setLine(a, 0, 'ema', 12);
+  await waitLines(a, ['EMA12']);
+  await waitLines(b, ['EMA12']);
+  await a.locator('.kl-line-reset').click();
+  await waitLines(b, ['MA20']);
+  assert.deepEqual(errors, []);
+});
