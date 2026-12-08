@@ -15,7 +15,7 @@
 .wl-table tr.selected { background: var(--selected-bg); }
 /* 選中的那一列左邊一條重點色；滑鼠滑過的列淡淡地亮一點 */
 .wl-table tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
-@media (hover: hover) { .wl-table tbody tr:not(.selected):hover { background: var(--control-bg); } }
+@media (hover: hover) { .wl-table tbody tr:not(.selected):not(.dragging):hover { background: var(--control-bg); } }
 .wl-symbol { color: var(--muted); }
 .wl-name { color: var(--text); max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .wl-empty { color: var(--muted); padding: var(--space-xl); }

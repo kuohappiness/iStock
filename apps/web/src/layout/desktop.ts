@@ -60,8 +60,10 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const quoteB = add('quote', 'B', { referencePanel: watchlist, direction: 'below' });
     add('alerts', 'A', { referencePanel: quoteB, direction: 'within' });
     quoteB.api.setActive();
-    watchlist.api.setSize({ width: 380 });
-    quote.api.setSize({ width: 300 });
+    // 窄的畫面（iPad 直放）不用固定寬度，K 線才留得下空間
+    const width = element.clientWidth;
+    watchlist.api.setSize({ width: Math.min(380, Math.round(width * 0.3)) });
+    quote.api.setSize({ width: Math.min(300, Math.round(width * 0.25)) });
   };
 
   let restored = false;

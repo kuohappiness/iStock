@@ -14,7 +14,8 @@ button:disabled { opacity: 0.5; }
 button { border-color: var(--line-soft); cursor: pointer; transition: border-color 0.12s, background-color 0.12s; }
 button:disabled { cursor: default; }
 @media (hover: hover) { button:not(:disabled):hover { border-color: var(--line); background: color-mix(in srgb, var(--control-bg) 88%, var(--text)); } }
-input:focus, select:focus { outline: none; border-color: var(--accent); }
+/* 打字的輸入框與下拉選單：點進去用邊框變色代替外框；勾選框、拉桿、取色器沒有邊框可變，保留下面的焦點框 */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]):focus, select:focus { outline: none; border-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input::placeholder { color: var(--muted); }
 /* iPhone、iPad 的 Safari 在點進字小於 16px 的輸入框時會自動放大整頁，之後不會縮回去：右邊的價格刻度、報價的數字被切到畫面外
@@ -79,7 +80,7 @@ input::placeholder { color: var(--muted); }
 .pv-grid { stroke: var(--chart-grid); stroke-width: 1; }
 .pv-border { stroke: var(--chart-border); stroke-width: 1; }
 /* SVG 跟著寬度縮放，字級乘上 --pv-k 抵掉（LookPreview 量寬度） */
-.pv-axis { fill: var(--chart-text); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * var(--pv-k, 1)); }
+.pv-axis { text-anchor: end; fill: var(--chart-text); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * var(--pv-k, 1)); }
 .pv-candle-up { fill: var(--chart-up); stroke: var(--chart-up); }
 .pv-candle-down { fill: var(--chart-down); stroke: var(--chart-down); }
 .pv-vol-up { fill: var(--chart-volume-up); }
@@ -89,7 +90,8 @@ input::placeholder { color: var(--muted); }
   .look-body { grid-template-columns: minmax(0, 1fr); }
   .look-preview { order: -1; top: 0; background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
   .look-preview[open] .pv { max-height: 45dvh; }
-  /* 預覽打開時擋住上面 45%：鍵盤移到下一個設定時，捲到預覽下面才看得到 */
+  /* 預覽停在上面會擋住（收起來時是它的標題、打開時約 45%）：鍵盤移到下一個設定時，捲到預覽下面才看得到 */
+  .settings { scroll-padding-top: 3em; }
   .settings:has(.look-preview[open]) { scroll-padding-top: calc(45dvh + 4em); }
   /* 手機上排成兩欄：自選股一整列，下面左邊報價與五檔、右邊 K 線，盡量一眼看完 */
   .pv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }

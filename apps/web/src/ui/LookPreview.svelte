@@ -25,19 +25,22 @@
     [604, 606, 598, 600, 50], [600, 605, 599, 604, 38], [604, 612, 603, 610, 72], [610, 613, 606, 607, 41],
     [607, 610, 602, 604, 36], [604, 614, 603, 612, 66],
   ];
-  const W = 280, H = 120, VOL = 28, AXIS = 44, STEP = (W - AXIS) / bars.length;
+  const W = 280, H = 120, VOL = 28;
   const hi = Math.max(...bars.map((b) => b[1])) + 2, lo = Math.min(...bars.map((b) => b[2])) - 2;
   const y = (p: number) => ((hi - p) / (hi - lo)) * (H - VOL - 8) + 4;
   const maxVol = Math.max(...bars.map((b) => b[4]));
   const ma = bars.map((_, i) => { const s = bars.slice(Math.max(0, i - 4), i + 1); return s.reduce((n, b) => n + b[3], 0) / s.length; });
-  const maPath = ma.map((v, i) => `${i ? 'L' : 'M'}${(i + 0.5) * STEP} ${y(v)}`).join(' ');
   const ticks = [lo + 3, (hi + lo) / 2, hi - 3].map((p) => Math.round(p));
 
   // 閃色：每 2 秒讓範例一的成交價閃一次（漲、跌輪流），長短照設定
   let flash = $state('');
   let up = true;
-  // 座標軸的字：SVG 會跟著寬度縮放，用 --pv-k 抵掉，字級才和真的 K 線一樣
+  // 座標軸：SVG 會跟著寬度縮放，字級用 --pv-k 抵掉（和真的 K 線一樣大），軸的寬度也照實際的 44 像素算（最多佔四成），窄的時候字才不被切掉
   let chartWidth = $state(W);
+  const k = $derived(chartWidth > 0 ? W / chartWidth : 1);
+  const AXIS = $derived(Math.min(W * 0.4, 44 * k));
+  const STEP = $derived((W - AXIS) / bars.length);
+  const maPath = $derived(ma.map((v, i) => `${i ? 'L' : 'M'}${(i + 0.5) * STEP} ${y(v)}`).join(' '));
   onMount(() => {
     void loadStyles(['istock.watchlist', 'istock.quote', 'istock.book']);
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -81,11 +84,11 @@
       </tbody>
     </table>
   </div>
-  <svg class="pv-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="K 線預覽" data-testid="preview-chart" bind:clientWidth={chartWidth} style:--pv-k={chartWidth > 0 ? W / chartWidth : 1}>
+  <svg class="pv-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="K 線預覽" data-testid="preview-chart" bind:clientWidth={chartWidth} style:--pv-k={k}>
     <rect class="pv-chart-bg" x="0" y="0" width={W} height={H} />
     {#each ticks as t (t)}
       <line class="pv-grid" x1="0" x2={W - AXIS} y1={y(t)} y2={y(t)} />
-      <text class="pv-axis" x={W - AXIS + 4} y={y(t) + 4}>{t}</text>
+      <text class="pv-axis" x={W - 2 * k} y={y(t) + 4 * k}>{t}</text>
     {/each}
     <line class="pv-border" x1={W - AXIS} x2={W - AXIS} y1="0" y2={H} />
     {#each bars as [o, h, l, c, v], i (i)}
