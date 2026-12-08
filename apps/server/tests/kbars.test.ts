@@ -172,17 +172,19 @@ test('上傳：空的 repo 先放 README；每個檔一個 release、上傳過�
   assert.deepEqual(Object.keys(assets), ['kbars-full-2026-12-03', 'manifest']);
   calls.length = 0;
   await a.commands['kbars-publish']!({});
-  const s2 = await a.settle() as { job: { result: { uploaded: number } }; publish: { files: number } };
-  assert.deepEqual([s2.job.result.uploaded, s2.publish.files], [0, 1], '上傳過的不再傳');
-  assert.ok(calls.some((c) => c.startsWith('DELETE')), '舊的 manifest 換掉');
+  const s2 = await a.settle() as { job: { result: { published: { uploaded: number } } }; publish: { files: number } };
+  assert.deepEqual([s2.job.result.published.uploaded, s2.publish.files], [0, 1], '上傳過的不再傳');
+  assert.ok(!calls.some((c) => c.startsWith('DELETE')), 'manifest 沒變：不重傳');
   assert.deepEqual(assets.manifest!.map((x) => x.name), ['manifest.json']);
   // 傳到一半斷掉的附件：刪掉重傳。
   assets['kbars-full-2026-12-03']![0]!.state = 'starter';
   await a.storage.setSetting('kbars.published', undefined);
   await a.commands['kbars-publish']!({});
-  const s3 = await a.settle() as { job: { result: { uploaded: number } } };
-  assert.equal(s3.job.result.uploaded, 1);
+  calls.length = 0;
+  const s3 = await a.settle() as { job: { result: { published: { uploaded: number } } } };
+  assert.equal(s3.job.result.published.uploaded, 1);
   assert.deepEqual(assets['kbars-full-2026-12-03']!.map((x) => x.state), ['uploaded']);
+  assert.deepEqual(assets.manifest!.map((x) => x.name), ['manifest.json'], '有檔重傳：manifest 換掉舊的');
 });
 
 test('只補洞：kbars 不蓋已經有的交易所或 kbars（舊的資料包蓋不掉新的），交易所蓋得掉 kbars；事件也一樣', async (t) => {

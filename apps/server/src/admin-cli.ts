@@ -64,7 +64,18 @@ K 棒資料模組（docs/tasks/twse-tpex-adapter.md 3.10；只收官方有或對
                        在背景匯入一個完整檔或更新檔（服務的帳號要讀得到那個檔；給 sha256 就先核對）
   kbars-publish [帳號/repo]
                        把還沒上傳的檔與 manifest 放上私人 repo（第一次給 repo；金鑰先用 set-secret github.kbars-token 存）；之後每次匯出完自己上傳
-  kbars-status         匯出、匯入、上傳跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）`;
+  kbars-status         匯出、匯入、上傳、同步跑到哪裡，manifest（每個檔的版本、雜湊、大小、筆數）
+  kbars-minute-export [YYYY-MM]
+                       在背景重出要重出的 1 分 K 月份（給月份就連那個月一起），再同步、上傳（收集完平常會自己出）
+  kbars-mirror <資料夾|off>
+                       出檔之後先同步一份到這個資料夾，再上傳（資料夾要已經存在、服務的帳號寫得進去、不在 git 的工作樹裡）
+
+全市場 1 分 K（docs/tasks/minute-kbars.md；收盤後 14:30 到隔天 07:30 收當天的、再往前回補，流量只用兩成的九成）：
+  minute-run [最多幾個請求]
+                       現在就在背景跑一輪（14:30 到隔天 07:30 才能跑；給數字就最多送這麼多個請求）
+  minute-auto <on|off> 每天收盤後自動跑（預設關著：第一次先手動跑、看過數字再打開）
+  minute-status        上一輪做了什麼、每檔每天真正的流量、回補做到哪一段、來源最早到哪一天、今天的用量
+  minute-reset         回補的進度從頭來（已經有的不重查；清掉記下的「來源最早的日子」）`;
 
 // 用這台電腦的時區（sv-SE 的寫法是 YYYY-MM-DD HH:MM）。
 const LOCAL = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -128,12 +139,29 @@ async function main(): Promise<number> {
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings': case 'alert-outages':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
-    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status':
+    case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset':
       request = { cmd: command };
       break;
     case 'kbars-export':
       if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== 'full')) { console.error(USAGE); return 2; }
       request = { cmd: command, args: { full: rest[0] === 'full' } };
+      break;
+    case 'minute-run':
+      if (rest.length > 1 || (rest[0] !== undefined && !/^[1-9]\d{0,5}$/.test(rest[0]))) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] ? { max: Number(rest[0]) } : {} };
+      break;
+    case 'minute-auto':
+      if (rest.length !== 1 || (rest[0] !== 'on' && rest[0] !== 'off')) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: { on: rest[0] === 'on' } };
+      break;
+    case 'kbars-minute-export':
+      if (rest.length > 1 || (rest[0] !== undefined && !/^\d{4}-\d{2}$/.test(rest[0]))) { console.error(USAGE); return 2; }
+      request = { cmd: command, args: rest[0] ? { month: rest[0] } : {} };
+      break;
+    case 'kbars-mirror':
+      if (rest.length !== 1) { console.error(USAGE); return 2; }
+      // 服務那邊檢查：路徑照原樣送（不換成這個帳號的目前資料夾底下），相對路徑會被拒絕。
+      request = { cmd: command, args: { dir: rest[0] } };
       break;
     case 'kbars-publish':
       if (rest.length > 1) { console.error(USAGE); return 2; }

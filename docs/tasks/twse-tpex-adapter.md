@@ -132,6 +132,7 @@
 - 以前的資料若有更正，只在下一個完整檔出現；更新檔不改舊的。
 - 伺服器：`istock-admin kbars-export [full]`、`kbars-import <檔> [sha256]`、`kbars-status`；完整檔出過之後，交易所的資料每補完一次就自己試著出更新檔（沒有新的日 K 就不出）；交易所的資料正在補的時候不匯出。第一個完整檔要等第一次補齊做完再出。匯入的記成來源 `kbars`，和交易所一樣優先。
 - 檔放在資料夾的 `kbars/` 底下，只有服務讀得到。
+- 1 分 K 也放進同一個資料模組：一個月一個檔，`manifest.json` 多一段 `minute`；格式與收什麼見 [1 分 K 的規格 3.7](minute-kbars.md#37-k-棒資料模組的-1-分-k)，同步到使用者的資料夾見 3.8。
 - 放上私人 GitHub repo（✅ 使用者 2026-12-07 選）：`istock-admin set-secret github.kbars-token` 存金鑰（fine-grained，只給那個 repo 的 Contents 讀寫），`kbars-publish <帳號/repo>` 第一次設定並上傳；之後每次匯出完自己上傳。每個檔一個 release（tag 是檔名去掉 `.sqlite`），tag `manifest` 的 release 放最新的 `manifest.json`。repo 是空的時先放一個 README。其他專案用一把只能讀那個 repo 的金鑰，先抓 `manifest.json` 再照順序抓檔、核對 `sha256`。
 
 ### 3.8 管理通道

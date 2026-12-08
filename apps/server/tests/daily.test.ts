@@ -205,12 +205,14 @@ test('日 K：超過 1,000 檔分好幾批寫，第一批在寫的時候正常�
   assert.equal(h.storage.stats().written, traded, '都寫進去了');
 });
 
-test('收盤後 K 線歷史的次數用完：沒補到的那幾檔各記一行、今天不再試（不會每分鐘一行）', async (t) => {
+test('收盤後每日流量用完：沒補到的那幾檔各記一行、今天不再試（不會每分鐘一行）', async (t) => {
   const events: { event: string; fields?: Record<string, unknown> }[] = [];
   const note = (event: string, fields?: Record<string, unknown>) => { events.push({ event, ...(fields ? { fields } : {}) }); };
   const log = { info: note, warn: note, error: (event: string) => note(event), flush: async () => {}, close: async () => {} };
-  // 09:30 才啟動：自選股的 3 檔都從 09:00 缺，盤中不補（沒在看），收盤後補；一天只准查 1 次。
-  const h = await startHarness({ dir: tempDir(t), start: at('09:30:00'), core: { log, schedulerLimits: { historyPerDay: 1 } } });
+  // 09:30 才啟動：自選股的 3 檔都從 09:00 缺，盤中不補（沒在看），收盤後補。收盤後的 K 線歷史不算一天的次數
+  // （docs/tasks/minute-kbars.md 3.1），這裡用每日流量擋：到 14:00 帳上是 2,120,000（商品清單與快照估的），
+  // 預算 2,200,000 只放得下 1 次歷史 K（估 67,500）。
+  const h = await startHarness({ dir: tempDir(t), start: at('09:30:00'), core: { log, schedulerLimits: { historyPerDay: 1, dailyBytesFraction: 2_200_000 / 524_288_000 } } });
   const ids = h.sim.market.instruments.slice(8, 11).map((i) => i.id);
   h.core.setDemand('d1', 'watchlist', ids);
   await h.settle();
