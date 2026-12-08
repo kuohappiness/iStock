@@ -12,6 +12,7 @@
 //   {type:'corporateAction', action}                            換日時看出來的除權息（草案 2.10）：裝置更新還原權息的 K 線
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
 //   {type:'alert.result', opId, result}、{type:'alert.change', change}、{type:'alert.event', event}   到價提醒（第一批 4a）
+//   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
@@ -23,6 +24,7 @@
 //       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
 //   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
+//   {type:'alert.received', now, rtt, receipts:[{eventId, at}]}   手機收到推播的時間（4b，B1-4-10）
 //
 // 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
 // 「先送的」另外排一個佇列（subscribed、狀態最新的一筆、補的那一段），一律比匯流排的佇列先送；匯流排的佇列在訂下去之後才收新資料。
@@ -68,7 +70,7 @@ export const DEFAULT_SESSION_LIMITS: SessionLimits = {
 export interface SessionCore {
   readonly bus: Bus;
   readonly watchlist: Pick<WatchlistService, 'apply'>;
-  readonly alerts?: Pick<AlertService, 'apply'>;
+  readonly alerts?: Pick<AlertService, 'apply'> & Partial<Pick<AlertService, 'received'>>;
   readonly tradingDay: TradingDay | undefined;
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
   status?(): { source: string | undefined; market: string };
@@ -295,6 +297,25 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (!closed) send({ type: 'alert.result', opId: typeof opId === 'string' ? opId : null, result });
   };
 
+  /**
+   * 手機收到推播的時間（B1-4-10）：裝置的時間換成伺服器的系統時鐘。收到這則的時間減掉「裝置送出時 − 收到推播時」，
+   * 再減掉單程的網路時間（最近一次 ping 來回的一半）。格式不對、時間不合理的整則不收（量測用，不回錯）。
+   */
+  const onReceived = (message: Record<string, unknown>) => {
+    const { now: deviceNow, rtt, receipts } = message;
+    if (!core.alerts?.received || typeof deviceNow !== 'number' || !Number.isFinite(deviceNow) || !Array.isArray(receipts) || receipts.length > 100) return;
+    const oneWay = typeof rtt === 'number' && rtt >= 0 && rtt <= 5_000 ? rtt / 2 : 0;
+    const here = now();
+    for (const receipt of receipts as unknown[]) {
+      if (typeof receipt !== 'object' || receipt === null) continue;
+      const { eventId, at } = receipt as Record<string, unknown>;
+      if (!Number.isSafeInteger(eventId) || typeof at !== 'number' || !Number.isFinite(at)) continue;
+      const ago = deviceNow - at;
+      if (ago < 0 || ago > 24 * 3600 * 1000) continue;
+      core.alerts.received(options.deviceId, eventId as number, Math.round((here - ago - oneWay) * 1000));
+    }
+  };
+
   ws.onMessage((text) => {
     lastHeard = now();
     let message: unknown;
@@ -311,6 +332,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'unsubscribe': onSubscribe(m, false); return;
       case 'watchlist.command': void onWatchlist(m); return;
       case 'alert.command': void onAlert(m); return;
+      case 'alert.received': onReceived(m); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;
       default: error('badMessage', '不認得的訊息類型');

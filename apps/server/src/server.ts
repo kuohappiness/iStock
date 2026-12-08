@@ -23,7 +23,8 @@ import type { FunnelGuard, FunnelReason } from './net/funnel.ts';
 import { createDeviceServer } from './net/http.ts';
 import type { DeviceServer } from './net/http.ts';
 import { createPushService } from './net/push.ts';
-import type { PushService } from './net/push.ts';
+import type { PushService, PushTransport } from './net/push.ts';
+import type { DeliveryDevice } from './core/alerts.ts';
 import type { SessionLimits } from './net/session.ts';
 import type { Platform } from './platform/index.ts';
 import { openStorage } from './storage/storage.ts';
@@ -122,6 +123,8 @@ export interface ServerOptions {
   /** 查一次 `tailscale serve status --json` 最多等多久（💡 5 秒；測試設短）。 */
   funnelTimeoutMs?: number;
   sessionLimits?: Partial<SessionLimits>;
+  /** 推播送出的那一段（測試用的假推播服務；沒有就用 webpush.ts）。 */
+  pushTransport?: PushTransport;
   webRoot?: string | undefined;
   /** 跑幾毫秒之後自己正常關機（CI 與量測）。 */
   runForMs?: number | undefined;
@@ -241,7 +244,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     log.error('server.vapid-failed', error);
   }
   log.info('server.push', { enabled: vapid !== undefined });
-  const push = createPushService({ storage, systemNow, log, transport: vapid ? webPushTransport({ keys: vapid, nowSeconds: () => Math.floor(systemNow() / 1_000_000) }) : undefined });
+  const push = createPushService({ storage, systemNow, log, timers, transport: options.pushTransport ?? (vapid ? webPushTransport({ keys: vapid, nowSeconds: () => Math.floor(systemNow() / 1_000_000) }) : undefined) });
   /** 排著的測試通知（每台最多一則）。 */
   const pushTests = new Map<string, unknown>();
   /** 效能紀錄（5c 第 1 點）：每台裝置最新上傳的那一份，存成資料夾裡的 JSON 檔，給 istock-admin perf 印。 */
@@ -370,6 +373,18 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       }
       return out;
     },
+    // 到價提醒各段的時間（第一批 B1-4-10，第 6 段實機量測用）：每則每台幾毫秒，不帶價位與成交價。
+    'alert-timings': () => {
+      const ms = (from: number | undefined, to: number | undefined) => (from === undefined || to === undefined ? null : Math.round((to - from) / 100) / 10);
+      return core.alerts.timings().map((t) => ({
+        alert: t.alertId, instrument: t.instrument,
+        tradeToReceived: ms(t.tradeTs, t.recvTs), receivedToJudged: ms(t.recvTs, t.judgedAt),
+        devices: t.devices.map((d) => ({
+          device: d.deviceId, judgedToHanded: ms(t.judgedAt, d.handedAt), handedToResponded: ms(d.handedAt, d.respondedAt),
+          respondedToPhone: ms(d.respondedAt, d.receivedAt), tradeToPhone: ms(t.tradeTs, d.receivedAt),
+        })),
+      }));
+    },
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
       const { venue, day } = closedDayArgs(args);
@@ -444,6 +459,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   const stopAll = async () => {
     keepAwake?.stop();
     funnel.stop();
+    // 等著重送的推播放棄（到價提醒的紀錄留在「待送」，重開時 5 分鐘內的補送）。
+    push.close();
     await http?.close().catch((error: unknown) => log.error('server.http-close-failed', error));
     await admin.close().catch((error: unknown) => log.error('server.admin-close-failed', error));
   };
@@ -539,13 +556,19 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   core.alerts.onEvent((event) => {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.event', event });
   });
+  core.alerts.onMode((snapshotMode) => {
+    for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.mode', snapshotMode });
+  });
   try {
-    await core.alerts.start(async (payload) => {
+    // 每台各自送、提醒排在一般通知前面；送不出去的重送到 retryUntil（4b 第 3 點，push.ts）。
+    await core.alerts.start(async (payload, retryUntil) => {
       const ids = [...new Set((await storage.pushSubscriptions()).map((s) => s.deviceId))];
-      if (!ids.length) return 'failed';
       const body = Buffer.from(JSON.stringify(payload));
-      const results = await Promise.all(ids.map((deviceId) => new Promise<boolean>((resolve) => push.enqueue([{ deviceId, payload: body, done: resolve }]))));
-      return results.some(Boolean) ? 'sent' : 'failed';
+      const devices = await Promise.all(ids.map((deviceId) => new Promise<DeliveryDevice>((resolve) => push.enqueue([{
+        deviceId, payload: body, priority: 'alert', retryUntil,
+        done: (result) => resolve({ deviceId, sent: result.sent, ...(result.aborted ? { aborted: true } : {}), ...(result.handedAt === undefined ? {} : { handedAt: result.handedAt }), ...(result.respondedAt === undefined ? {} : { respondedAt: result.respondedAt }) }),
+      }]))));
+      return { sent: devices.some((d) => d.sent), aborted: devices.some((d) => d.aborted), devices };
     });
   } catch (error) {
     log.error('server.alerts-start-failed', error);

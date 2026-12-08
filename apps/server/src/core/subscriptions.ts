@@ -1,7 +1,8 @@
 // 訂閱與額度（docs/tasks/skeleton.md 3a 第 2 點）。
 // - 每種用途向來源訂什麼：自選股的每一列只訂成交（裝置只收那一檔的快照）；正在看的、最近看過的、預先載入的訂成交與五檔。
 // - 同一檔不管幾台裝置要，向來源只訂一次；最後一台不要了，保留 💡 5 分鐘（系統時鐘）再退訂。保留期間又有人要，不重訂、不換世代。
-// - 額度以向來源訂的個數算（成交與五檔各算一個）。照優先順序分：正在看的、自選股、最近看過的、預先載入，最後是保留中的。
+// - 到價提醒（第一批 4b 第 1 點）：伺服器自己持有的「提醒」用途，不屬於任何裝置、沒人看也不退訂，只訂成交。
+// - 額度以向來源訂的個數算（成交與五檔各算一個）。照優先順序分：正在看的、提醒、自選股、最近看過的、預先載入，最後是保留中的。
 //   同一類裡最近用過的先拿，同樣久的照自選股的順序；不夠時從最低的一類裡最久沒用的開始退，正在看的不會被比它低的擠掉。
 // - 額度取說明書的 quotas、使用者的設定（只能調小）與轉接器執行時回報的（訂閱被拒絕 quotaExceeded 時，以當時訂到的個數為準）。
 // - 拿不到即時訂閱的那一檔是「快照」模式：畫面用快照並標出來（第 5 段）。
@@ -16,12 +17,12 @@ import type { Logger } from './log.ts';
 import { realTimers } from './scheduler.ts';
 import type { Timers } from './scheduler.ts';
 
-export type Purpose = 'viewing' | 'watchlist' | 'recent' | 'preload';
-export const PURPOSES: readonly Purpose[] = ['viewing', 'watchlist', 'recent', 'preload'];
-const RANK: Record<Purpose, number> = { viewing: 0, watchlist: 1, recent: 2, preload: 3 };
-const RETAINED_RANK = 4;
+export type Purpose = 'viewing' | 'alert' | 'watchlist' | 'recent' | 'preload';
+export const PURPOSES: readonly Purpose[] = ['viewing', 'alert', 'watchlist', 'recent', 'preload'];
+const RANK: Record<Purpose, number> = { viewing: 0, alert: 1, watchlist: 2, recent: 3, preload: 4 };
+const RETAINED_RANK = 5;
 /** 用途要向來源訂哪些。 */
-export const KINDS_FOR: Record<Purpose, readonly LiveKind[]> = { viewing: ['trade', 'book'], watchlist: ['trade'], recent: ['trade', 'book'], preload: ['trade', 'book'] };
+export const KINDS_FOR: Record<Purpose, readonly LiveKind[]> = { viewing: ['trade', 'book'], alert: ['trade'], watchlist: ['trade'], recent: ['trade', 'book'], preload: ['trade', 'book'] };
 
 export type Mode = 'realtime' | 'snapshot';
 
@@ -71,6 +72,8 @@ export interface SubscriptionManager {
   /** 額度變了（使用者改設定、轉接器回報）。 */
   setLimit(limit: number): void;
   readonly limit: number;
+  /** 說明書與使用者設定的額度（來源回報額度用完時暫時調低的不算；提醒最多佔它的五成）。 */
+  readonly baseLimit: number;
   /** 保留時間到了的退訂。 */
   tick(): void;
   /** 換日：來源拒絕過的（沒有這一檔）清掉，重新試（商品資料每天更新：新上市的、昨天暫時查不到的）。 */
@@ -309,6 +312,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       recompute();
     },
     get limit() { return limit; },
+    get baseLimit() { return baseLimit; },
     newDay() {
       if (!rejected.size) return;
       rejected.clear();

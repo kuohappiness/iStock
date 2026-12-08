@@ -14,6 +14,7 @@ import type {
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
+import { takeReceipts } from './receipts.ts';
 import type { Cache } from './idb.ts';
 import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
@@ -266,6 +267,16 @@ export class DataCenter implements DeviceData {
     return true;
   }
 
+  /** 這次連上之後還沒交回手機收到推播的時間。 */
+  #receiptsDue = false;
+
+  async #sendReceipts(): Promise<void> {
+    const receipts = await takeReceipts().catch(() => []);
+    if (!receipts.length) return;
+    const rtt = this.clock.rttMs();
+    this.#connection.send({ type: 'alert.received', now: Date.now(), ...(rtt === null ? {} : { rtt }), receipts });
+  }
+
   #onMessage(m: ServerMessage): void {
     this.traffic.messages++;
     switch (m.type) {
@@ -279,8 +290,13 @@ export class DataCenter implements DeviceData {
           if (changed) void this.#reloadSnapshots().catch(() => undefined);
         }
         this.#setState({ device: 'open', source: m.source, market: m.market });
+        this.#receiptsDue = true;
         return;
-      case 'pong': if (typeof m.t === 'number') this.clock.pong(m.t, m.now); return;
+      case 'pong':
+        if (typeof m.t === 'number') this.clock.pong(m.t, m.now);
+        // 連上之後第一次量到來回時間：交回手機收到推播的時間（B1-4-10；伺服器用來回時間的一半換算）。
+        if (this.#receiptsDue) { this.#receiptsDue = false; void this.#sendReceipts(); }
+        return;
       case 'source': this.#setState({ source: m.state }); return;
       case 'market.state': this.#setState({ market: m.state }); return;
       case 'subscribed':

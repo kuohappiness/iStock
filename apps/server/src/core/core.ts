@@ -13,7 +13,7 @@
 //   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天收盤後的快照；
 //   伺服器剛啟動（記憶體裡沒有）時看資料庫最後一根日 K，那一根要正好是前一個交易日的，不然不知道中間有沒有漏掉，不記
 //   （以前的事件由歷史資料的來源補，第一版）。前一天沒有成交時，比的是更早那一根有成交的日 K。
-import { addDays, AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId } from '@istock/model';
+import { addDays, AFTER_CLOSE_LIMIT, countsForAlert, localParts, localToMicros, parseInstrumentId } from '@istock/model';
 import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
 import type { BarSynthesizer, GapRange } from './bars.ts';
@@ -36,6 +36,8 @@ import type { BarRow, GapRecord } from '../storage/market-db.ts';
 
 /** 自選股的需求用這個名字記（整份清單一份，不分裝置）。 */
 const WATCHLIST_DEVICE = 'watchlist';
+/** 到價提醒的訂閱（第一批 4b 第 1 點）：伺服器自己持有，不屬於任何裝置。 */
+const ALERTS_DEVICE = 'alerts';
 /** 💡 交易日到這個時間（台北時間）都沒有開盤的資料，狀態是「市場狀態不明」。 */
 const NO_DATA_MINUTE = 9 * 60 + 10;
 /** 回補失敗之後隔多久再試（系統時鐘，微秒）。 */
@@ -288,6 +290,8 @@ export function createCore(options: CoreOptions): Core {
     },
     onVersion(version) {
       if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
+      // 用快照的那幾檔的提醒照當天最高、最低價判斷（4b 第 2 點）。
+      alerts.onSnapshots();
       bus.broadcast('snapshot.version', { version, refreshedAt: snapshots.refreshedAt ?? null });
     },
     log,
@@ -314,7 +318,12 @@ export function createCore(options: CoreOptions): Core {
       instrument: (id) => instruments.get(id),
       instrumentDay: (id) => dayOf.get(id),
       snapshot: (id) => snapshots.get(id),
+      mode: (id) => subscriptions.mode(id),
+      // 盤中而且來源連著（「改用快照」只在這時計時；來源斷線歸 4c）。
+      watching: () => sourceState === 'connected' && countsForAlert({ ts: clock.now(), trial: false, session: 'regular' }, venue),
     },
+    quota: () => subscriptions.baseLimit,
+    onInstruments: (list) => { if (!stopped) subscriptions.setDemand(ALERTS_DEVICE, 'alert', list); },
   });
 
   const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
@@ -602,6 +611,7 @@ export function createCore(options: CoreOptions): Core {
     bars.tick(now);
     snapshots.tick(now);
     subscriptions.tick();
+    alerts.tick();
     const system = systemNow();
     if (system - lastSnapshotFlush >= SNAPSHOT_FLUSH_MICROS) { snapshots.flush(); lastSnapshotFlush = system; }
     if (!instruments.size && !instrumentsRetrying && system >= nextInstrumentsAt) {

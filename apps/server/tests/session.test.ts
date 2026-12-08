@@ -683,3 +683,50 @@ test('到價提醒（第一批 4a）：WebSocket 的指令帶 op_id 回結果、
   wsA.close();
   wsB.close();
 });
+
+test('到價提醒（第一批 4b）：觸發的推播帶紀錄的編號、tag、個股頁的網址；手機交回收到的時間換成伺服器的時鐘，各段的時間照順序（B1-4-10）', async (t) => {
+  const delivered: { deviceId: string; payload: Record<string, unknown> }[] = [];
+  const s = await startServer(t, {
+    server: {
+      pushTransport: async (subscription, payload) => {
+        delivered.push({ deviceId: subscription.deviceId, payload: JSON.parse(Buffer.from(payload).toString('utf8')) as Record<string, unknown> });
+        return 'sent';
+      },
+    },
+  });
+  const a = await s.pair();
+  const keys = { p256dh: 'B'.repeat(87), auth: 'C'.repeat(22) };
+  const sub = await request(s.port, { method: 'POST', path: '/api/push/subscribe', headers: { Cookie: a.cookie }, body: JSON.stringify({ endpoint: 'https://web.push.apple.com/phone', keys }) });
+  assert.equal(sub.status, 200);
+  const ws = await connected(s, a.cookie, false);
+  const id = s.sim.market.instruments[2]!.id;
+  const reference = s.core.snapshots.get(id)!.referencePrice;
+  const level = reference + 1_000_000; // 碰不到的價位：成交由測試直接交給提醒
+  ws.send({ type: 'alert.command', opId: 'op-1', command: { op: 'create', alertId: 'a1', instrument: id, condition: 'price.gte', value: level, daily: false } });
+  const created = await ws.waitFor((m) => m.type === 'alert.result' && m.opId === 'op-1');
+  const result = created.result as { ok: boolean; alert?: { value: number }; notes?: string[] };
+  assert.ok(result.ok && !result.notes?.includes('noPushDevice'), JSON.stringify(result));
+  const value = result.alert!.value;
+  const ts = s.clock.now();
+  s.clock.set(ts + 300_000);
+  s.core.alerts.onTrade({ type: 'trade', v: 0, source: 'sim', ts, recvTs: ts + 200_000, instrument: id, price: value, size: 1, side: 'buy' });
+  await s.core.alerts.idle();
+  const event = (await ws.waitFor((m) => m.type === 'alert.event')).event as { id: number };
+  assert.equal(delivered.length, 1);
+  const payload = delivered[0]!.payload;
+  assert.equal(payload.kind, 'alert');
+  assert.equal(payload.eventId, event.id);
+  assert.equal(payload.tag, `alert:a1:${s.core.tradingDay}`);
+  assert.equal(payload.url, `/?instrument=${encodeURIComponent(id)}`);
+  // 手機在送出這則的 2 秒前收到推播（裝置的時鐘和伺服器差多少都沒關係），ping 來回 100 毫秒。
+  s.clock.set(ts + 5_000_000);
+  ws.send({ type: 'alert.received', now: 9_000_000, rtt: 100, receipts: [{ eventId: event.id, at: 8_998_000 }, { eventId: 'x', at: 1 }] });
+  await waitUntil(() => s.core.alerts.timings()[0]?.devices[0]?.receivedAt !== undefined, '收到的時間交回了');
+  const timing = s.core.alerts.timings()[0]!;
+  const device = timing.devices[0]!;
+  assert.equal(device.deviceId, a.deviceId);
+  assert.equal(device.receivedAt, ts + 5_000_000 - 2_000_000 - 50_000);
+  const order = [timing.tradeTs!, timing.recvTs, timing.judgedAt, device.handedAt!, device.respondedAt!, device.receivedAt!];
+  assert.deepEqual([...order].sort((x, y) => x - y), order, JSON.stringify(order));
+  ws.close();
+});

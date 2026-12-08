@@ -34,6 +34,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   mark-closed <日期>   把某一天標成休市（YYYY-MM-DD）
   unmark-closed <日期> 取消休市的標記（標錯了的時候）
   perf [--json]        裝置上傳的效能紀錄（每台最新的一份）：每種情況的次數、中位數、p95、最大值
+  alert-timings        到價提醒最近幾則各段的時間（毫秒）：成交到收到、判斷、交給推播服務、推播服務回應、手機收到
 接永豐時（第 8 段；只印通過與否、數字、欄位的名稱與型別）：
   source               來源的狀態：等金鑰、shioaji 在跑或停了（為什麼結束的種類與錯誤代碼，不印原文）
   source-restart       再試一次：今天的重啟次數歸零、馬上啟動 shioaji（例如金鑰生效了）
@@ -124,7 +125,7 @@ async function main(): Promise<number> {
 
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
-    case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf':
+    case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings':
     case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
     case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status':
       request = { cmd: command };

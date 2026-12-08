@@ -6,6 +6,8 @@ const VERSION = /*__VERSION__*/;
 const PRECACHE = /*__PRECACHE__*/;
 const SHELL = `shell-${VERSION}`;
 const MODULES = 'modules';
+/** 手機收到推播的時間（第一批 B1-4-10）：放在快取裡，App 下次連上時交回伺服器（data/receipts.ts）。 */
+const RECEIPTS = 'push-receipts';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting()));
@@ -13,7 +15,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    for (const name of await caches.keys()) if (name !== SHELL && name !== MODULES) await caches.delete(name);
+    for (const name of await caches.keys()) if (name !== SHELL && name !== MODULES && name !== RECEIPTS) await caches.delete(name);
     // 模組的快取只留這一版還用得到的不容易判斷（模組的檔名帶雜湊、舊的不會再被要）：💡 超過 200 個檔時整個清掉，用到再抓。
     const modules = await caches.open(MODULES);
     if ((await modules.keys()).length > 200) await caches.delete(MODULES);
@@ -46,18 +48,37 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
-// 推播：內容是伺服器加密送來的 JSON（{title, body}，第 5 段只有測試通知，不帶行情）。
+// 推播：內容是伺服器加密送來的 JSON（{title, body}；到價提醒另有 tag、url、eventId，第一批 4b）。
+// - tag 一樣的合成一則（重送、補送不會出現兩則）。
+// - 帶 eventId 的記下收到的時間（裝置的時鐘，毫秒），App 下次連上時交回伺服器換算（B1-4-10）。
 self.addEventListener('push', (event) => {
   let message = { title: 'iStock', body: '' };
   try { message = { ...message, ...event.data.json() }; } catch { /* 用預設的字 */ }
-  event.waitUntil(self.registration.showNotification(String(message.title), { body: String(message.body), icon: '/icons/icon-192.png' }));
+  const receivedAt = Date.now();
+  const options = { body: String(message.body), icon: '/icons/icon-192.png', data: { url: safeUrl(message.url) } };
+  if (typeof message.tag === 'string' && message.tag) options.tag = message.tag;
+  const jobs = [self.registration.showNotification(String(message.title), options)];
+  if (Number.isSafeInteger(message.eventId) && message.eventId >= 0) {
+    jobs.push(caches.open(RECEIPTS).then((cache) => cache.put(`/receipts/${message.eventId}`, new Response(String(receivedAt)))).catch(() => undefined));
+  }
+  event.waitUntil(Promise.all(jobs));
 });
 
+/** 只開這個 App 裡的路徑（/ 開頭、不是 //），其他的一律開首頁。 */
+function safeUrl(value) {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && value.length <= 512 ? value : '/';
+}
+
+// 點通知：App 開著就切過去、告訴它要看哪一頁（那一檔的個股頁由第 4d 段接上）；沒開就打開那個網址。
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const url = safeUrl(event.notification.data && event.notification.data.url);
   event.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (list.length) return list[0].focus();
-    return self.clients.openWindow('/');
+    if (list.length) {
+      list[0].postMessage({ type: 'open', url });
+      return list[0].focus();
+    }
+    return self.clients.openWindow(url);
   })());
 });
