@@ -324,9 +324,11 @@ export interface LedgerRecord {
   tradingDay: TradingDay;
   /** 自己記的：今天送出去的查詢估計的流量合計（位元組）。 */
   bytes: number;
-  /** 今天送出去的 K 線歷史的次數、全部的次數。 */
+  /** 今天送出去的 K 線歷史的次數（收盤以前的）、全部的次數。 */
   history: number;
   sent: number;
+  /** 收盤後送出去的 K 線歷史的次數（不算進一天的上限，docs/tasks/minute-kbars.md 3.1）。 */
+  historyAfterClose?: number;
   /** 盤中補過 K 棒的那幾檔與次數。 */
   backfills: Record<string, number>;
   /** 最近送出去的時間（系統時鐘，epoch 微秒）：短時間窗用。 */
@@ -691,6 +693,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         source, tradingDay: row.trading_day, bytes: count(value.bytes), history: count(value.history), sent: count(value.sent), backfills,
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
+      if (value.historyAfterClose !== undefined) ledger.historyAfterClose = count(value.historyAfterClose);
       if (typeof value.snapshotSlot === 'number') ledger.snapshotSlot = value.snapshotSlot;
       if (value.closingFetched === true) ledger.closingFetched = true;
       return ledger;

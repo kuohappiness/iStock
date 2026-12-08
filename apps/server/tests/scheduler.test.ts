@@ -14,6 +14,7 @@ interface Extra {
   /** 換掉讀用量的方法（預設問模擬行情）。 */
   usage?: (adapterUsage: () => Promise<AdapterResult<SourceUsage>>) => Promise<AdapterResult<SourceUsage>>;
   start?: string;
+  afterClose?: () => boolean;
 }
 
 function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts(), extra: Extra = {}) {
@@ -25,6 +26,7 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
   const scheduler = createScheduler({
     source: 'sim', limits, systemNow: () => clock.now(), timers, tradingDay: DAY, usage, halts,
     ...(extra.ledger ? { ledger: extra.ledger } : {}),
+    ...(extra.afterClose ? { afterClose: extra.afterClose } : {}),
   });
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
@@ -72,6 +74,21 @@ test('3-8 一連串查詢不會超過短時間窗、盤中的次數與每日的�
   for (const t0 of s.sentAt) assert.ok(s.sentAt.filter((t) => t >= t0 && t < t0 + 10_000_000).length <= 3, String(s.sentAt));
   assert.ok(s.sentAt.at(-1)! - s.sentAt[0]! >= 10_000_000, '第 4 次等到短時間窗滑過去才送');
   assert.equal(s.results.length, 5);
+});
+
+test('minute 3.1 收盤後送出的 K 線歷史不算一天的次數：14:00 以前照舊，之後照樣送（每日流量照算），兩個次數分開記', async () => {
+  const closed = { v: false };
+  const s = setup({}, { windowCount: 50, historyPerDay: 2 }, memoryHalts(), { afterClose: () => closed.v });
+  await s.scheduler.start();
+  const ids = s.adapter.market.instruments.slice(0, 6).map((i) => i.id);
+  const ask = async (id: string) => { const o = s.history(id); await s.run(5); return o; };
+  const before = [await ask(ids[0]!), await ask(ids[1]!), await ask(ids[2]!)];
+  assert.deepEqual(before.map((o) => (o.ok ? 'ok' : o.code)), ['ok', 'ok', 'historyPerDay']);
+  closed.v = true;
+  const after = [await ask(ids[3]!), await ask(ids[4]!), await ask(ids[5]!)];
+  assert.deepEqual(after.map((o) => (o.ok ? 'ok' : o.code)), ['ok', 'ok', 'ok'], '收盤後不受一天 2 次限制');
+  const status = s.scheduler.status();
+  assert.deepEqual([status.historyToday, status.historyAfterClose, status.ledgerBytes], [2, 3, 5_000]);
 });
 
 test('3-8 每日的流量只用來源回報的上限的兩成：超過預算的不送', async () => {

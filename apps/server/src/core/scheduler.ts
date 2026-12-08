@@ -1,7 +1,7 @@
 // 查詢的排程（docs/tasks/skeleton.md 3a 第 5 點與〈永豐的使用限制〉）：向來源的每一次查詢（快照、歷史 K、商品資料）都經過這裡。
 // 永豐的使用規範寫明同一天多次超過限制會停用帳號與 IP，停了改不回來，所以：
 // - 送出前先在三個帳上預留：短時間窗裡的次數（💡 每 10 秒 10 次，官方 50 次）、K 線歷史一天的次數（💡 54 次，官方盤中 270 次；
-//   官方沒寫「盤中」是哪一段，照最嚴的讀：整個交易日都算）、每日流量（💡 來源回報的每日上限的兩成）。
+//   只算 14:00 以前送出的，收盤後不算：使用者 2026-12-08 選，docs/tasks/minute-kbars.md 3.1）、每日流量（💡 來源回報的每日上限的兩成）。
 //   短時間窗不夠的排隊等；一天的次數或流量不夠的不送（回 budget），由呼叫的人改到之後（例如盤後）。
 // - 同樣的請求（key 相同）還在等或在送的，合併成一個。
 // - 盤中補 K 棒：每檔每天最多 💡 1 次（intradayBackfill）。
@@ -25,7 +25,7 @@ export interface SchedulerLimits {
   /** 短時間窗：windowSeconds 秒裡最多 windowCount 次（快照、逐筆歷史、K 線歷史合計）。 */
   windowCount: number;
   windowSeconds: number;
-  /** K 線歷史一天最多幾次。 */
+  /** K 線歷史一天最多幾次（只算收盤以前送出的，見 SchedulerOptions.afterClose）。 */
   historyPerDay: number;
   /** 每日流量只用來源回報的上限的幾成。 */
   dailyBytesFraction: number;
@@ -91,6 +91,8 @@ export interface SchedulerStatus {
   halted?: HaltState | undefined;
   tradingDay: TradingDay;
   historyToday: number;
+  /** 收盤後送出的 K 線歷史（不算進 historyPerDay）。 */
+  historyAfterClose: number;
   /** 來源回報的已用、自己記的、上限與這裡用的預算。 */
   usedBytes?: number | undefined;
   ledgerBytes: number;
@@ -140,6 +142,11 @@ export interface SchedulerOptions {
   /** 帳存在哪裡；不給的話只放在記憶體（測試用）。 */
   ledger?: LedgerStore;
   log?: Logger | undefined;
+  /**
+   * 現在是不是已經收盤（台北 14:00 以後，到換日為止）：收盤後送出的 K 線歷史不算進 historyPerDay，只受短時間窗與每日流量限制
+   * （docs/tasks/minute-kbars.md 3.1）。沒給的話整天都算（測試與舊的行為）。
+   */
+  afterClose?: () => boolean;
 }
 
 interface Waiting {
@@ -149,6 +156,7 @@ interface Waiting {
 
 export function createScheduler(options: SchedulerOptions): Scheduler {
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
+  const afterClose = options.afterClose ?? (() => false);
   const timers = options.timers ?? realTimers;
   const ledgerStore = options.ledger ?? memoryLedger();
   const windowMicros = limits.windowSeconds * 1_000_000;
@@ -211,7 +219,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   /** 每日的帳夠不夠（一天的次數、流量）；不夠的直接回，不排隊。 */
   const dailyProblem = (request: QueryRequest<unknown>): QueryOutcome<unknown> | undefined => {
     if (halted) return { ok: false, reason: 'halted' };
-    if (request.kind === 'history.bar' && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
+    if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
     if (request.intradayBackfill && (ledger.backfills[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
     if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
     return undefined;
@@ -263,7 +271,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     ledger.recent.push(stamp);
     ledger.sent++;
     ledger.bytes += request.estimateBytes;
-    if (request.kind === 'history.bar') ledger.history++;
+    if (request.kind === 'history.bar') {
+      if (afterClose()) ledger.historyAfterClose = (ledger.historyAfterClose ?? 0) + 1;
+      else ledger.history++;
+    }
     if (request.intradayBackfill) ledger.backfills[request.intradayBackfill] = (ledger.backfills[request.intradayBackfill] ?? 0) + 1;
     reserved += request.estimateBytes;
     return new Promise((resolve) => {
@@ -364,7 +375,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     },
 
     status: () => ({
-      halted, tradingDay, historyToday: ledger.history, sentToday: ledger.sent, queued: queue.length,
+      halted, tradingDay, historyToday: ledger.history, historyAfterClose: ledger.historyAfterClose ?? 0, sentToday: ledger.sent, queued: queue.length,
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },

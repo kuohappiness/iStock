@@ -478,6 +478,8 @@ export function createCore(options: CoreOptions): Core {
     else {
       scheduler = createScheduler({
         source: adapter.source, systemNow, timers, tradingDay: day, usage: () => adapter.usage(), log,
+        // 收盤後（台北 14:00 起、到換日為止）的 K 線歷史不算一天的次數（docs/tasks/minute-kbars.md 3.1）。
+        afterClose: () => tradingDay !== undefined && clock.now() >= sessionAt(tradingDay, AFTER_CLOSE_LIMIT),
         ...(options.schedulerLimits ? { limits: options.schedulerLimits } : {}),
         halts: {
           load: () => storage.loadHalt(adapter.source),
