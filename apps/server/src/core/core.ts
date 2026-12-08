@@ -29,6 +29,8 @@ import { createSubscriptionManager } from './subscriptions.ts';
 import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
+import { createAlertService } from './alerts.ts';
+import type { AlertService } from './alerts.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
 import type { BarRow, GapRecord } from '../storage/market-db.ts';
 
@@ -110,6 +112,8 @@ export interface Core {
   readonly snapshots: SnapshotStore;
   readonly subscriptions: SubscriptionManager;
   readonly watchlist: WatchlistService;
+  /** 到價提醒（第一批第 4 段）。 */
+  readonly alerts: AlertService;
   /** start() 之後才有。 */
   readonly scheduler: Scheduler;
   readonly tradingDay: TradingDay | undefined;
@@ -230,6 +234,8 @@ export function createCore(options: CoreOptions): Core {
         bus.publish(data);
         bars.trade(data);
         snapshots.applyTrade(data);
+        // 到價提醒在收到成交的那一刻判斷（快照的高低已經含這一筆，補查的基準用）。
+        alerts.onTrade(data);
         break;
       case 'book':
         bus.publish(data);
@@ -297,6 +303,20 @@ export function createCore(options: CoreOptions): Core {
     },
   });
 
+  /** 當天每一檔的參考價與漲跌停（到價提醒用）。 */
+  let dayOf = new Map<InstrumentId, InstrumentDay>();
+  const alerts: AlertService = createAlertService({
+    storage,
+    systemNow,
+    log,
+    market: {
+      tradingDay: () => tradingDay,
+      instrument: (id) => instruments.get(id),
+      instrumentDay: (id) => dayOf.get(id),
+      snapshot: (id) => snapshots.get(id),
+    },
+  });
+
   const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
 
   /**
@@ -324,6 +344,7 @@ export function createCore(options: CoreOptions): Core {
     }
     for (const instrument of value.instruments) instruments.set(instrument.instrument, instrument);
     days = value.days;
+    dayOf = new Map(days.map((d) => [d.instrument, d]));
   };
 
   /**
@@ -343,6 +364,7 @@ export function createCore(options: CoreOptions): Core {
     snapshots.setInstruments([...instruments.keys()].sort());
     snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
     bus.broadcast('tradingDay', { tradingDay: day });
+    alerts.onDay(day);
     await snapshots.refresh(clock.now());
   };
 
@@ -432,6 +454,8 @@ export function createCore(options: CoreOptions): Core {
     // 同一個時段裡重開：先用存起來的那一份（這個時段不再查）。
     snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
     if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
+    // 到價提醒：漲跌幅照今天的參考價換算、每天重新啟用的重新定邊（啟動時提醒還沒讀進來，start() 讀完再做一次）。
+    alerts.onDay(day);
     // 告訴連著的裝置換日了：重新拿全市場快照（換日之後每一檔先是只有參考價的那一份）。
     if (!first) bus.broadcast('tradingDay', { tradingDay: day });
   };
@@ -593,7 +617,7 @@ export function createCore(options: CoreOptions): Core {
   };
 
   return {
-    bus, bars, snapshots, subscriptions, watchlist,
+    bus, bars, snapshots, subscriptions, watchlist, alerts,
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return tradingDay; },
@@ -608,6 +632,9 @@ export function createCore(options: CoreOptions): Core {
       if (stopped) return;
       await watchlist.load();
       if (stopped) return;
+      await alerts.load();
+      if (stopped) return;
+      if (tradingDay !== undefined) alerts.onDay(tradingDay);
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
       await snapshots.refresh(now);
       if (stopped) return;
@@ -651,7 +678,7 @@ export function createCore(options: CoreOptions): Core {
       scheduler?.stop();
       // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
       const waits: [string, () => Promise<unknown> | undefined][] = [
-        ['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['daily', () => dailyRunning], ['subscriptions', () => subscriptions.stop()],
+        ['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['alerts', () => alerts.idle()], ['daily', () => dailyRunning], ['subscriptions', () => subscriptions.stop()],
       ];
       for (const [what, start] of waits) {
         const promise = start();

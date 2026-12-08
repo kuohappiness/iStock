@@ -532,6 +532,24 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   core.watchlist.onChange((change) => {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'watchlist.change', change });
   });
+  // 到價提醒（第一批 4a）：設定改了、多了紀錄，推給所有連著的裝置；觸發的推播送給每一台訂了推播的裝置，任何一台送到就是已送。
+  core.alerts.onChange((change) => {
+    for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.change', change });
+  });
+  core.alerts.onEvent((event) => {
+    for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.event', event });
+  });
+  try {
+    await core.alerts.start(async (payload) => {
+      const ids = [...new Set((await storage.pushSubscriptions()).map((s) => s.deviceId))];
+      if (!ids.length) return 'failed';
+      const body = Buffer.from(JSON.stringify(payload));
+      const results = await Promise.all(ids.map((deviceId) => new Promise<boolean>((resolve) => push.enqueue([{ deviceId, payload: body, done: resolve }]))));
+      return results.some(Boolean) ? 'sent' : 'failed';
+    });
+  } catch (error) {
+    log.error('server.alerts-start-failed', error);
+  }
   // 用系統挑的埠（測試）：聽好之後照實際的埠再查一次。
   if (options.port === 0) await funnel.check();
   if (stopping) {

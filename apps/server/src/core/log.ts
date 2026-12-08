@@ -54,7 +54,7 @@ const EVENT = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/i;
 const DROP = new Set([
   // 價格與數量
   'price', 'prices', 'size', 'sizes', 'volume', 'volumes', 'qty', 'quantity', 'quantities', 'amount', 'amounts', 'turnover',
-  'open', 'high', 'low', 'close', 'last', 'bid', 'bids', 'ask', 'asks', 'ohlc',
+  'open', 'high', 'low', 'close', 'last', 'bid', 'bids', 'ask', 'asks', 'ohlc', 'level', 'levels',
   // 標頭、網址的查詢字串、內容
   'header', 'headers', 'query', 'search', 'body', 'cookie', 'cookies', 'authorization', 'auth',
   // 金鑰、密碼、配對碼、裝置的鑰匙、推播

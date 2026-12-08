@@ -11,6 +11,7 @@
 //   {type:'tradingDay', tradingDay}                             換日了：裝置重新拿全市場快照
 //   {type:'corporateAction', action}                            換日時看出來的除權息（草案 2.10）：裝置更新還原權息的 K 線
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
+//   {type:'alert.result', opId, result}、{type:'alert.change', change}、{type:'alert.event', event}   到價提醒（第一批 4a）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
@@ -21,7 +22,7 @@
 //       補得回來的那幾條，補的那一段之後送 subscribed（位置是補到的最後一筆；一筆都沒漏的也送），補不回來的送 reset。
 //       resume 只用在新的連線；同一條連線上退訂之後再訂，用 subscribe。同一個世代裡，裝置收到流水號不大於自己最後一筆的逐筆一律丟掉（換世代時流水號從 0 重算）
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
-//   {type:'watchlist.command', opId, command}、{type:'ping', t}、{type:'pong', t}
+//   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //
 // 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
 // 「先送的」另外排一個佇列（subscribed、狀態最新的一筆、補的那一段），一律比匯流排的佇列先送；匯流排的佇列在訂下去之後才收新資料。
@@ -36,6 +37,8 @@ import type { Timers } from '../core/scheduler.ts';
 import { realTimers } from '../core/scheduler.ts';
 import type { Purpose } from '../core/subscriptions.ts';
 import type { WatchlistService } from '../core/watchlist.ts';
+import type { AlertService } from '../core/alerts.ts';
+import type { AlertResult } from '@istock/model';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
 import { CLOSE } from './websocket.ts';
@@ -65,6 +68,7 @@ export const DEFAULT_SESSION_LIMITS: SessionLimits = {
 export interface SessionCore {
   readonly bus: Bus;
   readonly watchlist: Pick<WatchlistService, 'apply'>;
+  readonly alerts?: Pick<AlertService, 'apply'>;
   readonly tradingDay: TradingDay | undefined;
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
   status?(): { source: string | undefined; market: string };
@@ -277,6 +281,20 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (!closed) send({ type: 'watchlist.result', opId: typeof opId === 'string' ? opId : null, result });
   };
 
+  const onAlert = async (message: Record<string, unknown>) => {
+    const opId = message.opId;
+    let result: AlertResult;
+    try {
+      if (!core.alerts) throw new Error('沒有到價提醒');
+      result = await core.alerts.apply({ opId: opId as string, deviceId: options.deviceId, command: message.command as never });
+    } catch (e) {
+      log?.error('session.alert-failed', e);
+      if (!closed) error('internal', '提醒的指令沒做成，請重試');
+      return;
+    }
+    if (!closed) send({ type: 'alert.result', opId: typeof opId === 'string' ? opId : null, result });
+  };
+
   ws.onMessage((text) => {
     lastHeard = now();
     let message: unknown;
@@ -292,6 +310,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'resume': onSubscribe(m, true); return;
       case 'unsubscribe': onSubscribe(m, false); return;
       case 'watchlist.command': void onWatchlist(m); return;
+      case 'alert.command': void onAlert(m); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;
       default: error('badMessage', '不認得的訊息類型');
