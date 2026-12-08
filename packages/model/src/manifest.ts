@@ -144,7 +144,7 @@ export const manifestSchema = z.strictObject({
     const names = ind.warmup.match(/[A-Za-z][A-Za-z0-9]*/g) ?? [];
     const badName = names.find((name) => { const p = params.get(name); return !p || (p.type !== 'integer' && p.type !== 'number'); });
     if (badName) add(warmupAt, `不是數字參數：${badName}（參數 id 有 - 的不能用在暖機的算式裡）`);
-    else if (evaluateWarmup(ind.warmup, Object.fromEntries(ind.params.map((p) => [p.id, p.default]))) === undefined) add(warmupAt, '算式寫不懂：只能寫數字、數字參數、+ - * / 與括號（例如 period - 1、period * 5）');
+    else if (!Number.isFinite(evaluateWarmup(ind.warmup, Object.fromEntries(ind.params.map((p) => [p.id, p.default]))) ?? Number.NaN)) add(warmupAt, '算式寫不懂或算不出數字（例如除以 0）：只能寫數字、數字參數、+ - * / 與括號（例如 period - 1、period * 5）');
     const seen = new Set<string>();
     ind.defaults?.forEach((d, j) => {
       const at = ['provides', 'indicators', i, 'defaults', j];

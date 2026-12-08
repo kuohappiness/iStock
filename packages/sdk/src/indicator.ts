@@ -1,4 +1,4 @@
-// 指標的說明（裝置上的模組說明書讀出來的那一段，給 K 線圖這類畫面列出能疊的指標；docs/tasks/ma-lines.md 3.1、3.2）與暖機根數。
+// 指標的說明（裝置上的模組說明書讀出來的那一段，給 K 線圖這類畫面列出能疊的指標；docs/tasks/ma-lines.md 3.1、3.2）。暖機根數的算式在 @istock/model 的 warmup.ts（這裡經 index.ts 轉出）。
 import type { ParamValues } from './index.ts';
 
 export interface IndicatorParam {
