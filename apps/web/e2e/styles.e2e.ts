@@ -343,7 +343,7 @@ async function recordFlashes(page: Page): Promise<void> {
         const states = [...between, after];
         const at = open.get(el);
         const flashingNow = /\bflash-/.test(after);
-        const push = (cls: string, off?: number) => w.flashes.push({ tag: el.tagName, cls, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now, off });
+        const push = (cls: string, off?: number) => w.flashes.push({ tag: el.tagName, cls, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now, ...(off === undefined ? {} : { off }) });
         if (at !== undefined) {
           if (!flashingNow) { w.flashes[at]!.off = now; open.delete(el); }
         } else if (flashingNow) {
