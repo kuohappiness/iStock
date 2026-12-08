@@ -339,10 +339,12 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
 
 /**
  * 同 importDailyBars，給定週期（歷史的 1 分 K：docs/tasks/minute-kbars.md 3.4）。其他週期的、沒收完的略過。
- * replaceCore（只用在 1 分 K）：bars 是來源整天的結果，那幾天伺服器自己合成的（core）先全部刪掉，來源沒有的那幾分鐘才不會留著。
+ * replaceCore（只用在 1 分 K）：bars 是來源整天的結果，那幾天伺服器自己合成的（core）先全部刪掉，來源沒有的那幾分鐘才不會留著；
+ * 但合成的有成交、來源卻沒有的那一天不刪（來源還不完整）。
  */
 export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interval: '1d' | '1m', options: { replaceCore?: boolean } = {}): { written: number; replaced: number; kept: number } {
   const dropCore = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = ? AND trading_day = ? AND source = 'core'`);
+  const coreTraded = db.prepare(`SELECT start FROM bar WHERE instrument = ? AND interval = ? AND trading_day = ? AND source = 'core' AND volume > 0`);
   const existing = db.prepare('SELECT source, open, high, low, close, volume FROM bar WHERE instrument = ? AND interval = ? AND start = ?');
   const upsert = db.prepare(`INSERT INTO bar (instrument, interval, start, trading_day, ts, open, high, low, close, volume, turnover, adjusted, source, incomplete)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
@@ -357,8 +359,21 @@ export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interv
   let kept = 0;
   inTransaction(db, () => {
     if (options.replaceCore && interval === '1m') {
-      const days = new Set(bars.filter((b) => b.interval === interval && b.final && b.source !== 'core').map((b) => `${b.instrument}\u0000${b.tradingDay}`));
-      for (const key of days) { const [instrument, day] = key.split('\u0000'); dropCore.run(instrument!, interval, day!); }
+      const byDay = new Map<string, Set<number>>();
+      for (const b of bars) {
+        if (b.interval !== interval || !b.final || b.source === 'core') continue;
+        const key = `${b.instrument}\u0000${b.tradingDay}`;
+        let set = byDay.get(key);
+        if (!set) byDay.set(key, (set = new Set()));
+        set.add(b.start);
+      }
+      for (const [key, starts] of byDay) {
+        const [instrument, day] = key.split('\u0000');
+        // 合成的有成交、來源卻沒有那一分鐘：來源的結果還不完整（和核心補缺口同一個判斷），合成的留著、那一天之後再查。
+        const traded = coreTraded.all(instrument!, interval, day!) as { start: number }[];
+        if (traded.some((r) => !starts.has(Number(r.start)))) continue;
+        dropCore.run(instrument!, interval, day!);
+      }
     }
     for (const b of bars) {
       if (b.interval !== interval || !b.final) continue;

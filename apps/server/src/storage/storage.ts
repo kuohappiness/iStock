@@ -89,7 +89,8 @@ export interface Storage {
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
   /**
    * 歷史的 1 分 K（docs/tasks/minute-kbars.md 3.4）：規則同 importDailyBars（蓋掉伺服器自己合成的，不蓋比較優先的）。
-   * replaceCore：這些是來源整天的結果，那幾天伺服器自己合成、來源沒有的那幾分鐘也刪掉（那一天之後就只有來源的）。
+   * replaceCore：這些是來源整天的結果，那幾天伺服器自己合成、來源沒有的那幾分鐘也刪掉（那一天之後就只有來源的）；
+   * 合成的有成交、來源卻沒有那一分鐘的那一天不刪（來源還不完整）。
    */
   importMinuteBars(bars: readonly Bar[], options?: { replaceCore?: boolean }): Promise<{ written: number; replaced: number; kept: number }>;
   /** market.sqlite 裡跟著行情一起的進度（D-005 第 1 點：刪掉 market.sqlite 就跟著不見，重抓）。key 不能是 format。 */

@@ -32,6 +32,8 @@ const EMPTY_STREAK = 20;
 const TODAY_EMPTY_STREAK = 5;
 /** 💡 連續幾個請求失敗（斷線、逾時）就停這一輪，下一個 10 分鐘再試（不把預算記光）。 */
 const FAIL_STREAK = 5;
+/** 💡 有失敗的段最多再看幾輪。 */
+const RETRY_TRIES = 3;
 /** 💡 每一輪至少再看最近幾段。 */
 const RECENT_WINDOWS = 2;
 
@@ -49,8 +51,8 @@ export interface BackfillState {
   windowsDone: number;
   /** 上一次「最近那幾段」整個看完時的昨天：下一輪從昨天那一段往前看到這一天那一段（伺服器關了很久也不漏）。 */
   recentThrough?: TradingDay;
-  /** 做過、但有幾檔查失敗的段（那一段的第一天）：之後每一輪再看一次，沒有失敗了才拿掉。 */
-  retry?: TradingDay[];
+  /** 做過、但有幾檔查失敗的段：之後每一輪再看一次，沒有失敗了才拿掉；再看了 💡 3 輪還有失敗的放掉（一直回錯的那一檔不卡住回補）。 */
+  retry?: { start: TradingDay; tries: number }[];
 }
 
 export interface CostState { bytes: number; stockDays: number }
@@ -114,6 +116,7 @@ export interface MinuteCollector {
  * - stopping、time：伺服器要關、過了 07:30。
  * - sourceFailed：連續幾個請求失敗（斷線、逾時）。
  * - noUsage：讀不到來源的用量（3.2：讀不到就停）。
+ * 對照驗不了（noControl：那一天沒有有成交的快照，例如平日的休市日）等下一個晚上。
  */
 const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noUsage']);
 
@@ -232,23 +235,24 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
     /**
      * 確認來源還好好的：查一次最近一個交易日成交量最大的那一檔（那一天收完了才查）。這一天一定有資料，回空就照排程的規則停掉當天的查詢。
-     * 驗不了（還沒收完、沒有快照）也當成不好。
+     * 好好的回 undefined；不然回停下的原因：sourceEmpty（對照也是空的）、noControl（驗不了：還沒收完、沒有有成交的快照）、
+     * 查失敗的原因（逾時、斷線：照失敗算）或預算、次數用完。
      */
-    const control = async (): Promise<boolean> => {
-      if (!day || !settled(day)) return false;
+    const control = async (): Promise<string | undefined> => {
+      if (!day || !settled(day)) return 'noControl';
       const top = ranked().find(({ i }) => { const s = host.core.snapshots.get(i.instrument); return !!s && s.tradingDay === day && s.volume > 0; })?.i.instrument;
-      if (!top) return false;
+      if (!top) return 'noControl';
+      const why = stopWhy(dayBytes(cost));
+      if (why) return why;
       report.controls++;
       const r = await pull(top, day, day, 1, true);
-      if ('failed' in r || r.bars === 0) return false;
+      if ('failed' in r) return r.stop ? (r.failed === 'empty' ? 'sourceEmpty' : r.failed) : 'sourceFailed';
+      if (r.bars === 0) return 'sourceEmpty';
       emptyRun = 0;
-      return true;
+      return undefined;
     };
     /** 該有資料卻是空的：連續 limit 個就查一次對照；對照有資料就接著做，沒有就回傳停下的原因。 */
-    const afterEmpty = async (limit: number): Promise<string | undefined> => {
-      if (++emptyRun < limit) return undefined;
-      return (await control()) ? undefined : 'sourceEmpty';
-    };
+    const afterEmpty = async (limit: number): Promise<string | undefined> => (++emptyRun < limit ? undefined : control());
 
     try {
       // 當天的（3.4）：收盤那一份快照裡有成交的每一檔。
@@ -300,6 +304,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         let hasData = false;
         let anyTraded = false;
         let failed = 0;
+        // 連續失敗只在同一段裡算：一直回錯的那一檔散在好幾段時，不會每一輪都停在前面。
+        failStreak = 0;
         for (const { i } of ranked()) {
           const q = quickStop();
           if (q) return { result: q, failed };
@@ -331,36 +337,43 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
             // 這一段到現在沒有任何一檔有資料：照成交量排前面的 20 檔都空，再確認來源好好的，就是到了來源最早的日子。
             emptyRun++;
             if (windowEmpty < EMPTY_STREAK) continue;
-            return { result: (await control()) ? 'earliest' : 'sourceEmpty', failed };
+            return { result: (await control()) ?? 'earliest', failed };
           }
           const e = await afterEmpty(EMPTY_STREAK);
           if (e) return { result: e, failed };
         }
         // 最後幾個是空的：推進之前先確認來源好好的（不然超過流量時回的空會被當成這一段做完）。
-        if (emptyRun > 0 && !(await control())) return { result: 'sourceEmpty', failed };
+        if (emptyRun > 0) {
+          const bad = await control();
+          if (bad) return { result: bad, failed };
+        }
         return { result: anyTraded ? 'done' : 'noDaily', failed };
       };
       const STOPS_WINDOW = (r: string) => r !== 'done' && r !== 'noDaily' && r !== 'earliest';
-      const noteRetry = (start: TradingDay, failed: number) => {
-        const set = new Set(state.retry ?? []);
-        if (failed) set.add(start); else set.delete(start);
-        state.retry = [...set].sort().reverse();
+      /** 這一段有沒有失敗的：有就記著之後再看（再看的算一輪），沒有就拿掉；看了 RETRY_TRIES 輪還有就放掉。 */
+      const noteRetry = (start: TradingDay, failed: number, retried: boolean) => {
+        const old = (state.retry ?? []).find((r) => r.start === start);
+        const rest = (state.retry ?? []).filter((r) => r.start !== start);
+        const tries = (old?.tries ?? 0) + (retried ? 1 : 0);
+        if (failed && tries < RETRY_TRIES) rest.push({ start, tries });
+        else if (failed) host.log.warn('minute.retry-gave-up', { failed });
+        state.retry = rest.sort((a, b) => (a.start < b.start ? 1 : -1));
         if (!state.retry.length) delete state.retry;
       };
 
       for (const win of recent) {
         const { result, failed } = await doWindow(win);
         if (STOPS_WINDOW(result)) { report.stopped = result; return; }
-        noteRetry(win.start, failed);
+        noteRetry(win.start, failed, false);
       }
       state.recentThrough = yesterday;
       await saveBackfill(state);
 
-      for (const start of [...(state.retry ?? [])]) {
+      for (const { start } of [...(state.retry ?? [])]) {
         if (recent.some((w) => w.start === start)) continue;
         const { result, failed } = await doWindow(windowOf(start));
         if (STOPS_WINDOW(result)) { report.stopped = result; return; }
-        noteRetry(start, failed);
+        noteRetry(start, failed, true);
         await saveBackfill(state);
       }
 
@@ -374,7 +387,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
           break;
         }
         if (result !== 'done') { report.stopped = result; return; }
-        noteRetry(win.start, failed);
+        noteRetry(win.start, failed, false);
         state.windowsDone++;
         state.cursor = previousWindow(win.start).start;
         await saveBackfill(state);
@@ -403,7 +416,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     if (running || stopping || !inWindow() || options.exportBusy?.()) return;
     if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
     const night = localParts(now() - MINUTE_START * 60_000_000, 'TWSE').day;
-    if (doneFor === night || running || stopping) return;
+    // 讀設定的那一下，匯出可能剛開始：再看一次。
+    if (doneFor === night || running || stopping || options.exportBusy?.()) return;
     if (start() !== 'started') return;
     void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
   };

@@ -140,9 +140,9 @@ test('dayComplete：有來源的、沒有伺服器自己合成的就算有了（
 
 test('3.4 收盤後存當天全市場：有成交的每一檔查一次，沒成交的不查；已經有整天的不重查；寫過的月份記成要重出；伺服器自己合成的整天換掉', async (t) => {
   const s = await setup(t, { day: '2026-12-08', volumes: { [A]: 5000, [B]: 3000, [C]: 0 }, has: (_id, d) => d >= '2026-12-08' });
-  // B 已經有整天的歷史 K；A 只有伺服器自己合成的那幾根，還多一根來源沒有的 11:11。
+  // B 已經有整天的歷史 K；A 只有伺服器自己合成的那幾根，還多一根來源沒有的 11:11（量 0）。
   await s.storage.importMinuteBars(dayBars(B, '2026-12-08'));
-  const extra = { ...dayBars(A, '2026-12-08', 'core')[0]!, start: localToMicros('TWSE', '2026-12-08', 11, 11) };
+  const extra = { ...dayBars(A, '2026-12-08', 'core')[0]!, start: localToMicros('TWSE', '2026-12-08', 11, 11), volume: 0 };
   s.storage.enqueueBars([...dayBars(A, '2026-12-08', 'core'), extra].map((bar) => ({ table: 'bar', bar })));
   await s.storage.flush();
   const st = await s.runOnce();
@@ -152,6 +152,18 @@ test('3.4 收盤後存當天全市場：有成交的每一檔查一次，沒成�
   const got = await s.storage.readBars({ instrument: A, interval: '1m', from: localToMicros('TWSE', '2026-12-08'), to: localToMicros('TWSE', '2026-12-09') });
   assert.deepEqual(got.bars.map((b) => b.source), ['sinopac', 'sinopac', 'sinopac'], '伺服器自己合成的被換掉，來源沒有的那一分鐘也刪掉');
   assert.deepEqual(await minuteDirty(s.storage), ['2026-12']);
+});
+
+test('3.4 來源的結果少了合成的有成交的那一分鐘：合成的留著、那一天不算有了，下一輪再查', async (t) => {
+  const s = await setup(t, { day: '2026-12-08', list: [A], has: (_id, d) => d >= '2026-12-08' });
+  const traded = { ...dayBars(A, '2026-12-08', 'core')[0]!, start: localToMicros('TWSE', '2026-12-08', 11, 11) };
+  s.storage.enqueueBars([...dayBars(A, '2026-12-08', 'core'), traded].map((bar) => ({ table: 'bar', bar })));
+  await s.storage.flush();
+  await s.runOnce();
+  const got = await s.storage.readBars({ instrument: A, interval: '1m', from: localToMicros('TWSE', '2026-12-08'), to: localToMicros('TWSE', '2026-12-09') });
+  assert.ok(got.bars.some((b) => b.source === 'core' && b.start === traded.start), '合成的 11:11 留著');
+  await s.runOnce();
+  assert.equal(s.requests.filter((r) => r.start === '2026-12-08' && r.end === '2026-12-08').length, 2, '下一輪再查');
 });
 
 test('3.4 當天的那一輪：一檔冷門的查到空的不停，照樣做；回補的進度存在 market.sqlite', async (t) => {
@@ -263,6 +275,17 @@ test('查失敗的段記下來之後再看；連續 5 個失敗就停這一輪�
   down.clock.now += 10 * 60_000_000;
   await down.fireTick();
   assert.equal(down.requests.length, 10, '下一個 10 分鐘再試');
+});
+
+test('一檔對舊的區間一直回錯：不停在那裡，有失敗的段再看 3 輪就放掉（不卡住回補）', async (t) => {
+  const list = ids(3, '00009');
+  const s = await setup(t, { day: '2026-12-08', list, dailyFrom: '2026-10-01', fail: (r) => r.instrument === list[0] && r.start !== r.end });
+  const st = await s.runOnce();
+  assert.equal(st.last.stopped, 'noDaily', '每一段只失敗一個，不算連續失敗');
+  assert.equal(st.backfill.cursor, '2026-09-16');
+  assert.equal(st.backfill.retry, 5, '最近兩段與往前的三段都記著');
+  for (let n = 0; n < 3; n++) await s.runOnce();
+  assert.equal((await s.status()).backfill.retry, 2, '往前的三段看了 3 輪放掉；最近兩段每一輪本來就會看');
 });
 
 test('3.2 讀不到來源的用量就停（不只靠自己記的帳）', async (t) => {
