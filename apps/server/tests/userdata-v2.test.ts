@@ -17,8 +17,8 @@ const sha256 = (path: string) => createHash('sha256').update(readFileSync(path))
 const device = (id: string) => ({ id, label: 'iOS Safari', keyHash: createHash('sha256').update(id).digest(), createdAt: now() });
 const sub = (deviceId: string, n: number) => ({ deviceId, endpoint: `https://web.push.apple.com/sub-${n}`, p256dh: `p${n}`, auth: `a${n}`, createdAt: now() + n });
 
-test('第 2 版：格式版本是 2', () => {
-  assert.equal(USERDATA_FORMAT, 2);
+test('第 2 版起：格式版本至少是 2（第 3 版的測試在 alerts.test.ts）', () => {
+  assert.ok(USERDATA_FORMAT >= 2);
 });
 
 test('第 1 版的檔升到第 2 版：升級前有備份，自選股與裝置都還在，新的表格可以用', async (t) => {

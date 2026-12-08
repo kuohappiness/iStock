@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { at, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
+import { at, request, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
 import type { TestServer, WsClient } from './server-harness.ts';
 
 type Message = Record<string, unknown>;
@@ -651,4 +651,35 @@ test('WebSocket 關閉：裝置不回關閉框時伺服器 1 秒後直接切斷�
   ws3.sendFrame(1, subscribeFrame);
   await waitUntil(() => demanded.length > 0, '對照：正常的連線送同樣的訂閱有處理');
   ws3.close();
+});
+
+test('到價提醒（第一批 4a）：WebSocket 的指令帶 op_id 回結果、推給所有連著的裝置；GET /api/alerts 拿得到', async (t) => {
+  const s = await startServer(t);
+  const a = await s.pair();
+  const b = await s.pair();
+  const wsA = await connected(s, a.cookie, false);
+  const wsB = await connected(s, b.cookie, false);
+  const id = s.sim.market.instruments[2]!.id;
+  // 漲幅 9%：模擬行情一開始碰不到。
+  const command = { op: 'create', alertId: 'alert-1', instrument: id, condition: 'change.gte', value: 900, daily: true };
+  wsA.send({ type: 'alert.command', opId: 'op-a1', command });
+  const result = await wsA.waitFor((m) => m.type === 'alert.result' && m.opId === 'op-a1');
+  assert.equal((result.result as { ok: boolean }).ok, true, JSON.stringify(result));
+  const change = await wsB.waitFor((m) => m.type === 'alert.change');
+  assert.deepEqual((change.change as { alerts: { id: string }[] }).alerts.map((x) => x.id), ['alert-1']);
+  // 同一個 op_id 再送一次：回一樣的結果，不再推一次變動。
+  wsA.send({ type: 'alert.command', opId: 'op-a1', command });
+  const again = await wsA.waitFor((m) => m.type === 'alert.result' && m.opId === 'op-a1' && m !== result);
+  assert.deepEqual(again.result, result.result);
+  const response = await request(s.port, { path: '/api/alerts', headers: { Cookie: a.cookie } });
+  assert.equal(response.status, 200);
+  const body = JSON.parse(response.body.toString()) as { alerts: { id: string; instrument: string }[]; events: unknown[] };
+  assert.deepEqual(body.alerts.map((x) => [x.id, x.instrument]), [['alert-1', id]]);
+  assert.deepEqual(body.events, []);
+  // 壞掉的指令：回拒絕的原因，連線不斷。
+  wsA.send({ type: 'alert.command', opId: 'op-a2', command: { op: 'delete', alertId: 'alert-1', revision: 9 } });
+  const stale = await wsA.waitFor((m) => m.type === 'alert.result' && m.opId === 'op-a2');
+  assert.deepEqual(stale.result, { ok: false, code: 'staleRevision' });
+  wsA.close();
+  wsB.close();
 });

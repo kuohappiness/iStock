@@ -8,9 +8,9 @@
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, Watermark } from './market-db.ts';
-import type { Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
 import type { BackupResponse, ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
@@ -120,6 +120,15 @@ export interface Storage {
   /** 向來源查詢的帳（送出之前先存）。 */
   loadLedger(source: string): Promise<LedgerRecord | undefined>;
   saveLedger(ledger: LedgerRecord): Promise<void>;
+  /** 到價提醒（第一批 4a；說明見 userdata-db.ts）。 */
+  loadAlerts(): Promise<AlertRecord[]>;
+  alertOp(opId: string): Promise<AlertResult | undefined>;
+  commitAlert(commit: AlertCommit): Promise<void>;
+  saveAlertState(alert: AlertRecord): Promise<void>;
+  recordAlertEvent(event: Omit<AlertEvent, 'id'>, alert?: AlertRecord): Promise<number>;
+  setAlertEventPush(id: number, push: AlertPushState): Promise<void>;
+  alertEvents(since: Micros, limit: number): Promise<AlertEvent[]>;
+  pendingAlertEvents(): Promise<AlertEvent[]>;
   /** 寫入的佇列滿了丟掉的那一段（核心排進回補）。回傳取消的函式。 */
   onDropped(listener: (gaps: GapRecord[]) => void): () => void;
   /** 背景執行緒當掉了（不是 close／kill）：之後的寫入與讀取都會失敗，伺服器該結束、讓服務管理員重開。只通知一次。 */
@@ -443,6 +452,14 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     clearHalt: (source) => request({ type: 'halt.clear', source }),
     loadLedger: (source) => request({ type: 'ledger.load', source }),
     saveLedger: (ledger) => request({ type: 'ledger.save', ledger, now: systemNow() }),
+    loadAlerts: () => request({ type: 'alerts.load' }),
+    alertOp: (opId) => request({ type: 'alerts.op', opId }),
+    commitAlert: (commit) => request({ type: 'alerts.commit', commit, now: systemNow() }),
+    saveAlertState: (alert) => request({ type: 'alerts.state', alert }),
+    recordAlertEvent: (event, alert) => request({ type: 'alerts.event', event, alert, now: systemNow() }),
+    setAlertEventPush: (eventId, push) => request({ type: 'alerts.event-push', eventId, push }),
+    alertEvents: (since, limit) => request({ type: 'alerts.events', since, limit }),
+    pendingAlertEvents: () => request({ type: 'alerts.pending' }),
     onDropped(listener) {
       droppedListeners.add(listener);
       return () => droppedListeners.delete(listener);

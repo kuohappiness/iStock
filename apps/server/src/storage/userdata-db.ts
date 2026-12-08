@@ -7,6 +7,10 @@
 // - 排序、改名與刪除群組帶那個群組的 revision，舊了就拒絕（刪除的 revision 是第一批 3b 加的：另一台剛加進去的股票不會跟著不見）；群組的增刪與排序看整份清單的 revision（meta 的 groups_revision，規格的表格之外加的）。
 // - 上限 💡 50 個群組、每個群組 500 檔、名稱 50 個字；被拒絕的指令什麼都不改。
 // - 裝置的名稱（label）、鑰匙的雜湊都不寫進 log（log 模組也會擋）。
+// 第 3 版（第一批第 4 段 4a）加上到價提醒：提醒的設定（alert）與紀錄（alert_event）。提醒的指令和自選股一樣帶 op_id，
+// 做過的記在同一張 watchlist_op（加上「alert:」前綴，和自選股的 op_id 分開）。判斷與定邊在核心（core/alerts.ts），這裡只存：
+// - 邊、最後觸發的交易日與補查的基準只在變的時候寫（不是每筆成交）；觸發時在同一個交易裡寫紀錄（推播待送）與停用。
+// - 紀錄留 💡 90 天（用系統時鐘算，寫紀錄時順便刪更舊的）。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -85,8 +89,58 @@ CREATE TABLE push_subscription (
 CREATE INDEX push_subscription_device ON push_subscription (device_id);
 `;
 
-/** 第 0 版（全新的檔）建出第 1 版的表格；第 1 版升第 2 版。 */
-export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2)];
+/**
+ * 第 3 版（第一批第 4 段 4a）：到價提醒的設定與紀錄。
+ * - alert：side 是 pending／met／unknown；level、level_day 是漲跌幅換算的當天價位；base_* 是補查的基準（4c）：
+ *   邊變成「還沒到」那一刻的交易日與當天已知的最高、最低價。
+ * - alert_event：kind 是 trigger／unsure／noBackfill；late 是 no／late／unknown；via 是 trade／snapshot／backfill；
+ *   push 是 pending／sent／failed／none。提醒刪掉之後紀錄留著（商品、條件、價位抄一份在紀錄裡）。
+ */
+const SCHEMA_V3 = `
+CREATE TABLE alert (
+  id TEXT PRIMARY KEY,
+  instrument TEXT NOT NULL,
+  condition TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  enabled INTEGER NOT NULL,
+  daily INTEGER NOT NULL,
+  side TEXT NOT NULL,
+  level INTEGER,
+  level_day TEXT,
+  last_triggered_day TEXT,
+  last_unsure_day TEXT,
+  base_day TEXT,
+  base_high INTEGER,
+  base_low INTEGER,
+  revision INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE alert_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  alert_id TEXT,
+  instrument TEXT,
+  condition TEXT,
+  value INTEGER,
+  level INTEGER,
+  trading_day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  trade_ts INTEGER,
+  price INTEGER,
+  recv_ts INTEGER NOT NULL,
+  late TEXT NOT NULL,
+  via TEXT NOT NULL,
+  gap_from INTEGER,
+  gap_to INTEGER,
+  push TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX alert_event_created ON alert_event (created_at);
+CREATE INDEX alert_event_push ON alert_event (push) WHERE push = 'pending';
+`;
+
+/** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
+export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3)];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 
 export interface OpenUserdataOptions {
@@ -182,6 +236,7 @@ export interface CommandEnvelope {
 
 import type { CommandResult } from '@istock/model';
 export type { CommandResult, RejectCode } from '@istock/model';
+import type { Alert, AlertEvent, AlertPushState, AlertResult } from '@istock/model';
 
 export interface Applied {
   result: CommandResult;
@@ -302,6 +357,29 @@ export interface PushSubscriptionRecord {
   createdAt: Micros;
 }
 
+/** 存在資料庫的一條提醒：裝置看到的那些，加上只有伺服器用的。 */
+export interface AlertRecord extends Alert {
+  /** 「判斷不了」最後標的交易日（同一條一天只標一次，4c）。 */
+  lastUnsureDay?: TradingDay;
+  /** 補查的基準（4c）：邊變成「還沒到」那一刻的交易日與當天已知的最高、最低價（還沒有高低就沒有）。 */
+  baseDay?: TradingDay;
+  baseHigh?: number;
+  baseLow?: number;
+}
+
+/** 提醒的指令做好之後要存的：結果（op_id 收過的照這個回），加上新的那一條或刪掉的 id。 */
+export interface AlertCommit {
+  opId: string;
+  deviceId: string;
+  result: AlertResult;
+  upsert?: AlertRecord | undefined;
+  deleteId?: string | undefined;
+}
+
+export const ALERT_LIMITS = { alerts: 200 } as const;
+/** 💡 紀錄留 90 天（系統時鐘）。 */
+export const ALERT_EVENT_RETENTION_MICROS = 90 * 24 * 3600 * 1_000_000;
+
 export interface UserdataStore {
   getWatchlist(): Watchlist;
   /** 做一個指令（同一個 op_id 只做一次）。 */
@@ -333,6 +411,20 @@ export interface UserdataStore {
   clearHalt(source: string): void;
   loadLedger(source: string): LedgerRecord | undefined;
   saveLedger(ledger: LedgerRecord, now: Micros): void;
+  loadAlerts(): AlertRecord[];
+  /** 這個 op_id 做過的提醒指令的結果（沒做過是 undefined）。 */
+  alertOp(opId: string): AlertResult | undefined;
+  /** 在一個交易裡記 op_id 的結果、存或刪那一條（被拒絕的只記結果）。 */
+  commitAlert(commit: AlertCommit, now: Micros): void;
+  /** 邊、價位、補查的基準、啟用與否變了：只改已經有的那一條（刪掉的不會因為晚到的寫入又出現）。 */
+  saveAlertState(alert: AlertRecord): void;
+  /** 寫一筆紀錄；有 alert 的話同一個交易改那一條（觸發時停用、記下最後觸發的交易日）。回傳紀錄的 id。順便刪 90 天以前的。 */
+  recordAlertEvent(event: Omit<AlertEvent, 'id'>, alert: AlertRecord | undefined, now: Micros): number;
+  setAlertEventPush(id: number, push: AlertPushState): void;
+  /** 最近的紀錄（createdAt 不早於 since，新的在前）。 */
+  alertEvents(since: Micros, limit: number): AlertEvent[];
+  /** 推播還在「待送」的紀錄（伺服器在寫好紀錄之後、送出之前停掉的）。 */
+  pendingAlertEvents(): AlertEvent[];
 }
 
 export function userdataStore(db: DatabaseSync): UserdataStore {
@@ -381,6 +473,24 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       ON CONFLICT (source) DO UPDATE SET trading_day = excluded.trading_day, reason = excluded.reason, halted_at = excluded.halted_at`),
     clearHalt: db.prepare('DELETE FROM source_halt WHERE source = ?'),
     loadLedger: db.prepare('SELECT trading_day, value FROM query_ledger WHERE source = ?'),
+    alerts: db.prepare('SELECT * FROM alert ORDER BY created_at, id'),
+    alertCount: db.prepare('SELECT count(*) AS n FROM alert'),
+    alertExists: db.prepare('SELECT 1 FROM alert WHERE id = ?'),
+    upsertAlert: db.prepare(`INSERT INTO alert (id, instrument, condition, value, enabled, daily, side, level, level_day, last_triggered_day, last_unsure_day,
+      base_day, base_high, base_low, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET instrument = excluded.instrument, condition = excluded.condition, value = excluded.value, enabled = excluded.enabled,
+      daily = excluded.daily, side = excluded.side, level = excluded.level, level_day = excluded.level_day, last_triggered_day = excluded.last_triggered_day,
+      last_unsure_day = excluded.last_unsure_day, base_day = excluded.base_day, base_high = excluded.base_high, base_low = excluded.base_low,
+      revision = excluded.revision, updated_at = excluded.updated_at`),
+    updateAlertState: db.prepare(`UPDATE alert SET enabled = ?, side = ?, level = ?, level_day = ?, last_triggered_day = ?, last_unsure_day = ?,
+      base_day = ?, base_high = ?, base_low = ?, revision = ?, updated_at = ? WHERE id = ?`),
+    deleteAlert: db.prepare('DELETE FROM alert WHERE id = ?'),
+    insertEvent: db.prepare(`INSERT INTO alert_event (alert_id, instrument, condition, value, level, trading_day, kind, trade_ts, price, recv_ts, late, via, gap_from, gap_to, push, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    pruneEvents: db.prepare('DELETE FROM alert_event WHERE created_at < ?'),
+    setEventPush: db.prepare('UPDATE alert_event SET push = ? WHERE id = ?'),
+    events: db.prepare('SELECT * FROM alert_event WHERE created_at >= ? ORDER BY id DESC LIMIT ?'),
+    pendingEvents: db.prepare("SELECT * FROM alert_event WHERE push = 'pending' ORDER BY id"),
     saveLedger: db.prepare(`INSERT INTO query_ledger (source, trading_day, value, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (source) DO UPDATE SET trading_day = excluded.trading_day, value = excluded.value, updated_at = excluded.updated_at`),
   };
@@ -589,5 +699,79 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       const { source, tradingDay, ...value } = ledger;
       q.saveLedger.run(source, tradingDay, JSON.stringify(value), now);
     },
+
+    loadAlerts: () => (q.alerts.all() as Record<string, unknown>[]).map(alertFromRow),
+    alertOp(opId) {
+      const done = q.op.get(alertOpKey(opId)) as { result: string } | undefined;
+      return done ? JSON.parse(done.result) as AlertResult : undefined;
+    },
+    commitAlert(commit, now) {
+      inTransaction(db, () => {
+        if (commit.upsert) {
+          if (!q.alertExists.get(commit.upsert.id) && Number((q.alertCount.get() as { n: number }).n) >= ALERT_LIMITS.alerts) throw new Error('提醒超過上限');
+          upsert(commit.upsert);
+        }
+        if (commit.deleteId !== undefined) q.deleteAlert.run(commit.deleteId);
+        q.insertOp.run(alertOpKey(commit.opId), commit.deviceId, JSON.stringify(commit.result), now);
+      });
+    },
+    saveAlertState(alert) { updateState(alert); },
+    recordAlertEvent(event, alert, now) {
+      return inTransaction(db, () => {
+        if (alert) updateState(alert);
+        const id = Number(q.insertEvent.run(
+          event.alertId ?? null, event.instrument ?? null, event.condition ?? null, event.value ?? null, event.level ?? null, event.tradingDay, event.kind,
+          event.tradeTs ?? null, event.price ?? null, event.recvTs, event.late, event.via, event.gapFrom ?? null, event.gapTo ?? null, event.push, event.createdAt,
+        ).lastInsertRowid);
+        q.pruneEvents.run(now - ALERT_EVENT_RETENTION_MICROS);
+        return id;
+      });
+    },
+    setAlertEventPush(id, push) { q.setEventPush.run(push, id); },
+    alertEvents: (since, limit) => (q.events.all(since, limit) as Record<string, unknown>[]).map(eventFromRow),
+    pendingAlertEvents: () => (q.pendingEvents.all() as Record<string, unknown>[]).map(eventFromRow),
   };
+
+  function upsert(a: AlertRecord) {
+    q.upsertAlert.run(a.id, a.instrument, a.condition, a.value, a.enabled ? 1 : 0, a.daily ? 1 : 0, a.side, a.level ?? null, a.levelDay ?? null,
+      a.lastTriggeredDay ?? null, a.lastUnsureDay ?? null, a.baseDay ?? null, a.baseHigh ?? null, a.baseLow ?? null, a.revision, a.createdAt, a.updatedAt);
+  }
+  function updateState(a: AlertRecord) {
+    q.updateAlertState.run(a.enabled ? 1 : 0, a.side, a.level ?? null, a.levelDay ?? null, a.lastTriggeredDay ?? null, a.lastUnsureDay ?? null,
+      a.baseDay ?? null, a.baseHigh ?? null, a.baseLow ?? null, a.revision, a.updatedAt, a.id);
+  }
+}
+
+/** 提醒的 op_id 在 watchlist_op 裡加上前綴：裝置的 op_id 只有英數與 _ -，加了「alert:」就不會和自選股的撞。 */
+const alertOpKey = (opId: string) => `alert:${opId}`;
+
+const num = (v: unknown) => (v === null || v === undefined ? undefined : Number(v));
+const str = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
+
+/** 資料庫的一列 → 一條提醒；沒有值的欄位不放。 */
+function alertFromRow(r: Record<string, unknown>): AlertRecord {
+  const a: AlertRecord = {
+    id: String(r.id), instrument: String(r.instrument), condition: String(r.condition) as AlertRecord['condition'], value: Number(r.value),
+    enabled: Number(r.enabled) === 1, daily: Number(r.daily) === 1, side: String(r.side) as AlertRecord['side'],
+    revision: Number(r.revision), createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  };
+  const optional: [keyof AlertRecord, unknown][] = [
+    ['level', num(r.level)], ['levelDay', str(r.level_day)], ['lastTriggeredDay', str(r.last_triggered_day)], ['lastUnsureDay', str(r.last_unsure_day)],
+    ['baseDay', str(r.base_day)], ['baseHigh', num(r.base_high)], ['baseLow', num(r.base_low)],
+  ];
+  for (const [key, value] of optional) if (value !== undefined) (a as unknown as Record<string, unknown>)[key] = value;
+  return a;
+}
+
+function eventFromRow(r: Record<string, unknown>): AlertEvent {
+  const e: AlertEvent = {
+    id: Number(r.id), tradingDay: String(r.trading_day), kind: String(r.kind) as AlertEvent['kind'], recvTs: Number(r.recv_ts),
+    late: String(r.late) as AlertEvent['late'], via: String(r.via) as AlertEvent['via'], push: String(r.push) as AlertEvent['push'], createdAt: Number(r.created_at),
+  };
+  const optional: [keyof AlertEvent, unknown][] = [
+    ['alertId', str(r.alert_id)], ['instrument', str(r.instrument)], ['condition', str(r.condition)], ['value', num(r.value)], ['level', num(r.level)],
+    ['tradeTs', num(r.trade_ts)], ['price', num(r.price)], ['gapFrom', num(r.gap_from)], ['gapTo', num(r.gap_to)],
+  ];
+  for (const [key, value] of optional) if (value !== undefined) (e as unknown as Record<string, unknown>)[key] = value;
+  return e;
 }

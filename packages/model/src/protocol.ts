@@ -1,5 +1,6 @@
 // 裝置與伺服器之間的訊息與 JSON 回應的形狀（docs/tasks/skeleton.md 4a 第 4 點、第 5 段）。伺服器（apps/server/src/net/session.ts）
 // 與網頁 App 共用這一份，兩邊的欄位才不會各寫各的。只有型別，沒有程式。
+import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
@@ -45,6 +46,96 @@ export interface WatchlistChange {
   deleted: string[];
 }
 
+// ---- 到價提醒（伺服器存在 userdata.sqlite，第一批第 4 段）----
+
+/** 一條提醒（伺服器與裝置看到的一樣）。value：價格的條件是整數價，漲跌幅的是萬分之一（bp）。 */
+export interface Alert {
+  id: string;
+  instrument: InstrumentId;
+  condition: AlertCondition;
+  value: number;
+  enabled: boolean;
+  /** 每個交易日重新啟用（沒勾的觸發一次就停用）。 */
+  daily: boolean;
+  /** 價格目前在條件的哪一邊。 */
+  side: AlertSide;
+  /** 今天實際判斷的價位：價格的條件就是 value；漲跌幅的是照今天的參考價換算的，還沒有參考價時沒有這個欄位。 */
+  level?: number;
+  /** level 是哪一個交易日換算的（漲跌幅的才有）。 */
+  levelDay?: TradingDay;
+  /** 最後一次觸發的交易日。 */
+  lastTriggeredDay?: TradingDay;
+  revision: number;
+  createdAt: Micros;
+  updatedAt: Micros;
+}
+
+export type AlertCommand =
+  /** ifMet：設定的當下已經到了，使用者看過「現在已經是這個價位，還要設嗎」還是要設。 */
+  | { op: 'create'; alertId: string; instrument: InstrumentId; condition: AlertCondition; value: number; daily: boolean; ifMet?: boolean }
+  /** 改價位、每天重新啟用或啟用與否；value 或 enabled 有給就照設定時的規則重新定邊。 */
+  | { op: 'update'; alertId: string; revision: number; value?: number; daily?: boolean; enabled?: boolean; ifMet?: boolean }
+  | { op: 'delete'; alertId: string; revision: number };
+
+export type AlertRejectCode =
+  | 'badOpId' | 'badCommand' | 'badInstrument' | 'badValue' | 'unknownAlert' | 'alertExists' | 'staleRevision'
+  | 'tooManyAlerts' | 'alreadyMet';
+
+/** 設定成功時一起回的提示：price 對齊過升降單位、今天碰不到、邊還不知道、等今天的參考價。 */
+export type AlertNote = 'aligned' | 'unreachable' | 'unknownSide' | 'waitingReference';
+
+export type AlertResult =
+  | { ok: true; alert?: Alert; deleted?: string; notes: AlertNote[] }
+  /** alreadyMet 時帶著現在的價格（畫面問「還要設嗎」用）。 */
+  | { ok: false; code: AlertRejectCode; price?: number };
+
+/** 提醒的紀錄：觸發，或補查時判斷不了、沒補查到（4c）。 */
+export type AlertEventKind = 'trigger' | 'unsure' | 'noBackfill';
+/** 是否晚到：no 準時、late 晚到（中斷期間碰到、用快照判斷）、unknown 判斷不了。 */
+export type AlertLateness = 'no' | 'late' | 'unknown';
+export type AlertVia = 'trade' | 'snapshot' | 'backfill';
+/** 推播的狀態，以這一則整體算（任何一台送到就是 sent）；none 是不推的紀錄。 */
+export type AlertPushState = 'pending' | 'sent' | 'failed' | 'none';
+
+export interface AlertEvent {
+  id: number;
+  /** 哪一條（沒補查到這種整段的紀錄沒有）。 */
+  alertId?: string;
+  instrument?: InstrumentId;
+  condition?: AlertCondition;
+  /** 使用者設的值（價格或萬分之一）：提醒之後被刪掉、改過，紀錄照樣寫得出條件。 */
+  value?: number;
+  /** 那一刻的價位。 */
+  level?: number;
+  tradingDay: TradingDay;
+  kind: AlertEventKind;
+  /** 觸發的那一筆成交的時間與價格；只看得出「中斷期間碰過」的沒有時間。 */
+  tradeTs?: Micros;
+  price?: number;
+  /** 伺服器收到（判斷）的時間。 */
+  recvTs: Micros;
+  late: AlertLateness;
+  via: AlertVia;
+  /** 中斷的時段（晚到、判斷不了、沒補查到才有）。 */
+  gapFrom?: Micros;
+  gapTo?: Micros;
+  push: AlertPushState;
+  createdAt: Micros;
+}
+
+/** GET /api/alerts：全部提醒，加上最近 7 天的紀錄（新的在前）。 */
+export interface AlertsResponse {
+  tradingDay: TradingDay | null;
+  alerts: Alert[];
+  events: AlertEvent[];
+}
+
+/** 推給所有連著的裝置：改過的提醒整條給、刪掉的給 id。 */
+export interface AlertChange {
+  alerts: Alert[];
+  deleted: string[];
+}
+
 // ---- HTTP 的 JSON 回應 ----
 
 /** GET /api/instruments 的一檔：畫面要的名稱與價格的小數位數（不含當日的參考價，參考價在快照裡）。 */
@@ -82,6 +173,9 @@ export type ServerMessage =
   | { type: 'corporateAction'; action: CorporateAction }
   | { type: 'watchlist.result'; opId: string; result: CommandResult }
   | { type: 'watchlist.change'; change: WatchlistChange }
+  | { type: 'alert.result'; opId: string | null; result: AlertResult }
+  | { type: 'alert.change'; change: AlertChange }
+  | { type: 'alert.event'; event: AlertEvent }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
@@ -90,4 +184,5 @@ export type DeviceMessage =
   | { type: 'subscribe' | 'unsubscribe'; purpose: Purpose; instruments: InstrumentId[] }
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
+  | { type: 'alert.command'; opId: string; command: AlertCommand }
   | { type: 'ping' | 'pong'; t: number };

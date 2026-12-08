@@ -8,3 +8,4 @@ export * from './bars.ts';
 export * from './binary.ts';
 export * from './adjust.ts';
 export * from './perf.ts';
+export * from './alert.ts';

@@ -102,6 +102,14 @@ function handle(message: WriterRequest): unknown {
     case 'halt.clear': userdata.clearHalt(message.source); return undefined;
     case 'ledger.load': return userdata.loadLedger(message.source);
     case 'ledger.save': userdata.saveLedger(message.ledger, message.now); return undefined;
+    case 'alerts.load': return userdata.loadAlerts();
+    case 'alerts.op': return userdata.alertOp(message.opId);
+    case 'alerts.commit': userdata.pruneOps(message.now); userdata.commitAlert(message.commit, message.now); return undefined;
+    case 'alerts.state': userdata.saveAlertState(message.alert); return undefined;
+    case 'alerts.event': return userdata.recordAlertEvent(message.event, message.alert, message.now);
+    case 'alerts.event-push': userdata.setAlertEventPush(message.eventId, message.push); return undefined;
+    case 'alerts.events': return userdata.alertEvents(message.since, message.limit);
+    case 'alerts.pending': return userdata.pendingAlertEvents();
     case 'close': return undefined;
   }
 }

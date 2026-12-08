@@ -35,6 +35,8 @@ export interface PushJob {
   deviceId: string;
   /** 還沒加密的內容（每個訂閱各自加密）。 */
   payload: Uint8Array;
+  /** 送完（或取消、沒得送）之後告訴呼叫的人：這台任何一個訂閱送到就是 true（到價提醒記推播的狀態用）。 */
+  done?: (sent: boolean) => void;
 }
 
 export interface PushServiceOptions {
@@ -65,21 +67,31 @@ export function createPushService(options: PushServiceOptions): PushService {
   let running: Promise<void> | undefined;
   const cancelled = new Set<string>();
 
+  const finish = (job: PushJob, sent: boolean) => {
+    try { job.done?.(sent); } catch (error) { log?.error('push.done-failed', error); }
+  };
+
   const drain = async () => {
     while (queue.length) {
       const job = queue.shift()!;
-      if (!options.transport) continue;
-      const subscriptions = await storage.pushSubscriptions(job.deviceId).catch(() => []);
-      for (const subscription of subscriptions) {
-        // 送之前那台被撤銷了：取消的時候已經從佇列拿掉；這裡再看一次佇列外的那一則。
-        if (cancelled.has(job.deviceId)) break;
-        const outcome = await options.transport(subscription, job.payload);
-        if (outcome === 'gone' || outcome === 'redirect') {
-          await storage.deletePushSubscription(subscription.endpoint).catch(() => false);
-          log?.warn('push.subscription-dropped', { outcome });
-        } else if (outcome === 'failed') {
-          log?.warn('push.send-failed');
+      let sent = false;
+      try {
+        if (!options.transport) continue;
+        const subscriptions = await storage.pushSubscriptions(job.deviceId).catch(() => []);
+        for (const subscription of subscriptions) {
+          // 送之前那台被撤銷了：取消的時候已經從佇列拿掉；這裡再看一次佇列外的那一則。
+          if (cancelled.has(job.deviceId)) break;
+          const outcome = await options.transport(subscription, job.payload);
+          if (outcome === 'sent') sent = true;
+          if (outcome === 'gone' || outcome === 'redirect') {
+            await storage.deletePushSubscription(subscription.endpoint).catch(() => false);
+            log?.warn('push.subscription-dropped', { outcome });
+          } else if (outcome === 'failed') {
+            log?.warn('push.send-failed');
+          }
         }
+      } finally {
+        finish(job, sent);
       }
     }
   };
@@ -116,7 +128,9 @@ export function createPushService(options: PushServiceOptions): PushService {
     cancelDevices(ids) {
       const set = new Set(ids);
       for (const id of ids) cancelled.add(id);
+      const removed = queue.filter((job) => set.has(job.deviceId));
       queue = queue.filter((job) => !set.has(job.deviceId));
+      for (const job of removed) finish(job, false);
     },
     get queued() { return queue.length; },
     async idle() { while (running) await running; },
