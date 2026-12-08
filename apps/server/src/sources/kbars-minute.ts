@@ -5,13 +5,13 @@
 // - 沒有成交的分鐘（來源補的量 0 的 K）不放。
 // - 內容和上一次出的一樣（內容的雜湊相同）就不換檔（不重傳）。
 import { createHash } from 'node:crypto';
-import { renameSync, rmSync, statSync } from 'node:fs';
+import { renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Bar, Instrument, TradingDay } from '@istock/sdk';
 import { addDays, isTradingDayText, localParts, localToMicros } from '@istock/sdk';
 import type { Storage } from '../storage/storage.ts';
-import { sha256File } from './kbars-mirror.ts';
+import { removeFile, sha256File } from './kbars-mirror.ts';
 
 export const MINUTE_FORMAT = 'istock-kbars-1m';
 export const MINUTE_FORMAT_VERSION = 1;
@@ -89,7 +89,7 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
   const { storage, month } = input;
   const today = localParts(input.now, 'TWSE').day;
   const tmp = join(input.dir, `.export-1m-${month}-${input.now}.sqlite`);
-  rmSync(tmp, { force: true });
+  removeFile(tmp);
   const db = new DatabaseSync(tmp);
   const content = createHash('sha256');
   let bars = 0;
@@ -148,7 +148,7 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
     const contentSha256 = content.digest('hex');
     if (!bars || (input.previous && input.previous.contentSha256 === contentSha256 && input.previous.excludedDays === excluded)) {
       db.close();
-      rmSync(tmp, { force: true });
+      removeFile(tmp);
       return { unchanged: !!bars, pending };
     }
     const generatedAt = new Date(input.now / 1000).toISOString();
@@ -167,7 +167,7 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
     };
   } catch (error) {
     try { db.close(); } catch { /* 已經關了 */ }
-    rmSync(tmp, { force: true });
+    removeFile(tmp);
     throw error;
   }
 }
