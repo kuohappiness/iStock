@@ -302,7 +302,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     lines = next ?? defaultLines(infos, group);
     renderLines();
     if (current && warmupFor(lines, infos) > warmRequested && !isMinuteMode(chosen)) void load(undefined, true);
-    else void drawLines();
+    else void drawAll();
   };
   const infoOf = (id: string) => overlayInfos.find((x) => x.id === id);
   const paramsFor = (info: IndicatorInfo, keep: Line['params']): Line['params'] =>
@@ -555,9 +555,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   });
 
   let drawToken = 0;
+  /**
+   * 盤中跳動時只有最後幾根變了：只把那幾根的點交給圖表（update），不整條重設（setData 六條線在降速 4 倍時多掉約兩成的格；
+   * docs/tasks/ma-lines.md 第 6 節）。指標是照時間往前算的（第 i 根只用到第 i 根以前），前面的點不會變。
+   * tailFrom 是這次變了的第一根（bars 的位置）；undefined 是整條重畫（換線、換資料、換主題）。
+   */
+  let tailFrom: number | undefined;
+  let fullPending = true;
   /** 照這個週期的線重算、重畫（暖機的 K 棒接在前面一起算，只畫範圍裡的）。 */
   const drawLines = async () => {
     linesFrame = 0;
+    const tail = fullPending ? undefined : tailFrom;
+    fullPending = false;
+    tailFrom = undefined;
     const my = ++drawToken;
     const id = current;
     const want = lines;
@@ -570,7 +580,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     };
     if (!id || bars.length === 0) { clear(); return; }
     const fns = await Promise.all(want.map((line) => (line.hidden ? undefined : context.data.indicator(line.indicator).catch(() => undefined))));
-    if (my !== drawToken || id !== current) return;
+    if (my !== drawToken || id !== current) {
+      // 整條重畫被後來的蓋掉（後來的可能只畫尾巴）：下一個畫面再整條畫一次
+      if (tail === undefined) scheduleLines();
+      return;
+    }
     const all = warm.length ? [...warm, ...bars] : bars;
     const skip = all.length - bars.length;
     const n = all.length;
@@ -583,6 +597,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       bars.forEach((b, i) => { const v = out[skip + i]!; if (!Number.isNaN(v)) data.push({ time: chartTime(b.start, id) as UTCTimestamp, value: v }); });
       return data;
     };
+    /** 交給圖表：整條，或只有 tail 以後的那幾個點。 */
+    const put = (target: ISeriesApi<'Line'>, out: Float64Array) => {
+      if (tail === undefined) { target.setData(toData(out)); return; }
+      for (let i = tail; i < bars.length; i++) {
+        const v = out[skip + i]!;
+        if (!Number.isNaN(v)) target.update({ time: chartTime(bars[i]!.start, id) as UTCTimestamp, value: v }, i < bars.length - 1);
+      }
+    };
     let extraUsed = 0;
     want.forEach((line, k) => {
       const fn = fns[k];
@@ -593,7 +615,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       info.outputs.forEach((o, j) => {
         const series = out[o.id];
         if (j === 0) {
-          slot.setData(series ? toData(series) : []);
+          if (series) put(slot, series);
+          else slot.setData([]);
           if (series) values.push({ n: k, label: lineLabel(line, infos), values: series.subarray(skip) });
           return;
         }
@@ -602,7 +625,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         if (!e) { e = { series: chart.addSeries(LineSeries, lineOptions), line: k }; extra.push(e); }
         e.line = k;
         e.series.applyOptions({ color: lineColor(colors, k) });
-        e.series.setData(toData(series));
+        put(e.series, series);
         extraUsed++;
       });
     });
@@ -616,7 +639,25 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       return { label: x.label, firstIndex: first, first: first < 0 ? null : x.values[first], last: x.values.at(-1) ?? null };
     }));
   };
-  const scheduleLines = () => { if (!linesFrame) linesFrame = requestAnimationFrame(() => void drawLines()); };
+  const drawAll = () => { fullPending = true; return drawLines(); };
+  /** 盤中跳動時線最多隔這麼久更新一次（💡 毫秒）：多條線每個畫面都更新，降速 4 倍時掉格明顯變多；線本來就動得慢，看不出差別。 */
+  const TAIL_EVERY_MS = 250;
+  let lastTail = 0;
+  let tailTimer: ReturnType<typeof setTimeout> | undefined;
+  /** from：只有這一根以後變了（盤中跳動）；不給是整條重畫（下一個畫面就畫）。 */
+  const scheduleLines = (from?: number) => {
+    if (from === undefined) fullPending = true;
+    else tailFrom = Math.min(tailFrom ?? from, from);
+    if (linesFrame) return;
+    const wait = fullPending ? 0 : lastTail + TAIL_EVERY_MS - performance.now();
+    if (wait <= 0) {
+      clearTimeout(tailTimer);
+      tailTimer = undefined;
+      linesFrame = requestAnimationFrame(() => { if (!fullPending) lastTail = performance.now(); void drawLines(); });
+    } else if (!tailTimer) {
+      tailTimer = setTimeout(() => { tailTimer = undefined; scheduleLines(tailFrom); }, wait);
+    }
+  };
   let redrawFrame = 0;
   const redraw = () => {
     redrawFrame = 0;
@@ -658,7 +699,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     volume.update(toVolume(updated, id), historical);
     status.textContent = '';
     label();
-    scheduleLines();
+    scheduleLines(i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1);
   };
 
   /** keepView：資料重拿（連上之後、換日、新的除權息）時不捲回最新，使用者拉回去看的位置留著（第二輪審查 R2-N1）。 */
@@ -685,7 +726,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         candles.setData([]);
         volume.setData([]);
         warm = [];
-        void drawLines();
+        void drawAll();
         label();
         // 剛好失敗的那一次（iPhone 從主畫面剛打開、私人網路還在接上時，第一個請求可能送不到）先自己再試，都不行才寫拿不到：
         // WebSocket 沒斷時沒有「連上之後」的重拿（onStale），不再試就要使用者自己再點一次。
@@ -717,7 +758,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
-    void drawLines();
+    void drawAll();
     showColors(); // 給測試讀的，放在量測（chartSet）之後
   }
 
@@ -746,6 +787,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offAction();
       offStale();
       cancelAnimationFrame(linesFrame);
+      clearTimeout(tailTimer);
       drawToken++;
       cancelRedraw();
       token++;
