@@ -110,13 +110,17 @@ test('B1-5-2（計算）：存檔被改壞，壞的那幾項丟掉、其他照�
     assert.equal(r.dropped, 1, bad);
   }
   assert.deepEqual(parseAppearance(null), { value: look(), dropped: 0 });
+  // 自訂的顏色不收 var()：指到自己、漲跌互指會在瀏覽器裡失效（第二輪審查的小 2）
+  const loop = parseAppearance(JSON.stringify({ colors: { [DEFAULT_DARK]: { '--bg': 'var(--bg)', '--up': 'var(--down)', '--down': 'var(--up)', '--text': '#ffffff' } } }), () => true);
+  assert.deepEqual(loop.value.colors, { [DEFAULT_DARK]: { '--text': '#ffffff' } });
+  assert.equal(loop.dropped, 3);
 });
 
 test('值的寫法：帶 ;、{、url( 這類的一律不收；每一種變數只收自己那一種', () => {
-  for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'rgb(1, 2, 3)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
+  for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'rgb(1, 2, 3)', 'rgba(1,2,3,.5)', 'rgb(1 2 3)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
   for (const v of ['red;', 'url(x)', 'rgb(calc(1) 2 3)', '#ggg', 'var(--fs-base)', 'var(--nope)', 'expression(1)', '#fff}body{', '<b>', 'image(x)', '#fff !important',
     // 對比與取色器讀不懂的寫法也不收（審查 M3、小 1）
-    'hsl(120deg 50% 50%)', 'rgb()', 'rgb(,,,)', 'rgb(1 2)', 'rgb(999 0 0)', 'rgb(1 2 3 / 2)', 'color(srgb 1 0 0)', 'red', 'var(--up, red)']) assert.ok(!tokenValueOk('color', v), v);
+    'hsl(120deg 50% 50%)', 'rgb()', 'rgb(,,,)', 'rgb(1 2)', 'rgb(999 0 0)', 'rgb(1 2 3 / 2)', 'rgb(1 2 3, 0.5)', 'rgb(1, 2, 3 / 0.5)', 'rgb(1, 2 3)', 'color(srgb 1 0 0)', 'red', 'var(--up, red)']) assert.ok(!tokenValueOk('color', v), v);
   assert.ok(tokenValueOk('length', '13px'));
   assert.ok(!tokenValueOk('length', '13em'));
   assert.ok(tokenValueOk('time', '0.4s') && tokenValueOk('time', '0s') && tokenValueOk('time', '300ms'));

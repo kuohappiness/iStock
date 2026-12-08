@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
 import type { ConnectionState, Snapshot, Trade } from '@istock/sdk';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, TAPE_LIMIT, toQuote } from '../src/data/state.ts';
 
 const ID = 'SIM:A001';
 const at = (time: string, day = '2026-12-01') => {
@@ -137,4 +137,14 @@ test('5-7 逐筆：同一個世代的重送不加；換世代或 reset 標一個
   assert.equal(tape.trades.length, TAPE_LIMIT);
   assert.deepEqual(tape.gaps, [1], '丟了 3 筆：位置 3 的缺口到了開頭、拿掉；位置 4 的變成 1');
   assert.deepEqual([tape.trades[0]!.seq, tape.trades[1]!.seq], [1, 12]);
+});
+
+test('第 5 段（閃色）：訂閱時補送的最新一份快照不算剛發生的，之後推來的才算', () => {
+  const at = { stream: 'snapshot|A001|regular', generation: 'g1', seq: 10 };
+  assert.equal(freshSnapshot(at, 'g1', 10), false, '訂上時補送的那一份');
+  assert.equal(freshSnapshot(at, 'g1', 9), false);
+  assert.equal(freshSnapshot(at, 'g1', 11), true, '之後推來的');
+  assert.equal(freshSnapshot(at, 'g2', 3), true, '換了世代（伺服器重開）流水號重新算');
+  assert.equal(freshSnapshot(undefined, 'g1', 1), true, '還沒收到 subscribed');
+  assert.equal(freshSnapshot(at, 'g1', undefined), true);
 });

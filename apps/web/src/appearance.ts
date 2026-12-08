@@ -2,7 +2,7 @@
 // 不碰 DOM（Node 的測試直接用）；讀存檔、套到畫面上在 theme.ts。
 // 自訂存在每台裝置上（istock.appearance，撤銷配對時不清）：顏色照主題各存各的（深色、淺色各調各的），
 // 漲跌對調、字級、疏密、圓角、閃色、字型是整台裝置一份（跟著系統切深淺色時不會一邊大一邊小）。
-import { COLOR_TOKENS, FONT_SIZE_TOKENS, isThemeToken, resolveVar, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, unresolvedVars, UP_DOWN_PAIRS } from '@istock/sdk';
+import { COLOR_TOKENS, FONT_SIZE_TOKENS, isThemeToken, parseColor, resolveVar, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, unresolvedVars, UP_DOWN_PAIRS } from '@istock/sdk';
 import type { ThemeToken } from '@istock/sdk';
 
 export interface ThemeDef {
@@ -32,7 +32,11 @@ export function collectThemes(manifests: Iterable<ThemeManifest>, isColor: (valu
       for (const [name, value] of Object.entries(t.tokens ?? {})) {
         if (isThemeToken(name) && tokenValueOk(THEME_TOKENS[name], value) && (THEME_TOKENS[name] !== 'color' || isColor(value))) tokens[name] = value;
       }
-      if (COLOR_TOKENS.some((c) => tokens[c] === undefined) || unresolvedVars(tokens).length || (t.scheme !== 'dark' && t.scheme !== 'light')) continue;
+      if (COLOR_TOKENS.some((c) => tokens[c] === undefined) || unresolvedVars(tokens).length || (t.scheme !== 'dark' && t.scheme !== 'light')) {
+        // 設定頁不會列出它：留一行給寫主題的人查（只有模組與主題的 id）
+        if (typeof console !== 'undefined') console.warn('主題不收（少顏色、值寫法不對或 var() 繞圈）', `${m.id}/${t.id}`);
+        continue;
+      }
       out.push({ id: `${m.id}/${t.id}`, title: t.title, scheme: t.scheme, tokens });
     }
   }
@@ -125,7 +129,8 @@ export function parseAppearance(raw: string | null, isColor: (value: string) => 
         if (!id(theme) || typeof set !== 'object' || set === null || Array.isArray(set)) { dropped++; continue; }
         const keep: Record<string, string> = {};
         for (const [name, v] of Object.entries(set)) {
-          if (isThemeToken(name) && THEME_TOKENS[name] === 'color' && tokenValueOk('color', v) && isColor(v as string)) keep[name] = v as string;
+          // 自訂的顏色只收實際的值（取色器只寫 #rrggbb[aa]）：var() 會繞圈或互指，瀏覽器裡失效（第二輪審查的小 2）
+          if (isThemeToken(name) && THEME_TOKENS[name] === 'color' && tokenValueOk('color', v) && parseColor(v as string) !== undefined && isColor(v as string)) keep[name] = v as string;
           else dropped++;
         }
         if (Object.keys(keep).length) value.colors[theme] = keep;

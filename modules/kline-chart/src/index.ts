@@ -351,12 +351,18 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const o = chart.options();
     const s = candles.options();
     const background = o.layout.background;
-    const volumes = new Set(volume.data().map((d) => (d as HistogramData<Time>).color ?? ''));
+    // 成交量：一根漲的、一根跌的各是什麼顏色（不是顏色的集合：漲跌對調後集合一樣，測不出有沒有重設每一根；第二輪審查的小 4）
+    const data = volume.data() as HistogramData<Time>[];
+    const volumeOf = (rising: boolean) => {
+      if (data.length !== bars.length) return '';
+      const i = bars.findIndex((b) => (b.close >= b.open) === rising);
+      return i < 0 ? '' : data[i]!.color ?? '';
+    };
     holder.dataset.colors = JSON.stringify({
       background: background.type === ColorType.Solid ? background.color : '', text: o.layout.textColor, font: o.layout.fontFamily, fontSize: o.layout.fontSize,
       grid: [o.grid.vertLines.color, o.grid.horzLines.color], border: [o.rightPriceScale.borderColor, o.timeScale.borderColor],
       candles: [s.upColor, s.downColor, s.borderUpColor, s.borderDownColor, s.wickUpColor, s.wickDownColor],
-      volume: [...volumes].sort(), ma: ma.options().color,
+      volume: [volumeOf(true), volumeOf(false)], ma: ma.options().color,
     });
   };
   // 換主題、使用者自訂（第一批第 5 段）：外殼改 <html> 的 data-theme 與 style（樣式變數）；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。

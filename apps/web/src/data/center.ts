@@ -18,7 +18,7 @@ import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
 import type { Cache } from './idb.ts';
 import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, isLive, resetTape, startTape, toQuote } from './state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
 /** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
@@ -69,6 +69,8 @@ export class DataCenter implements DeviceData {
   readonly #tapes = new Map<InstrumentId, TapeState>();
   /** 逐筆資料流最後收到的世代與流水號（resume 用）。 */
   readonly #positions = new Map<string, StreamPosition>();
+  /** 快照資料流訂上時的位置：之後推來、流水號不大於它的是訂閱時補送的那一份（freshSnapshot）。 */
+  readonly #snapshotSubscribed = new Map<string, StreamPosition>();
   /** 有即時訂閱（伺服器回了 trade 的 subscribed）的那幾檔。 */
   readonly #live = new Set<InstrumentId>();
   readonly #wants: Record<Exclude<Purpose, 'watchlist'>, InstrumentId[]> = { viewing: [], recent: [], preload: [] };
@@ -191,7 +193,7 @@ export class DataCenter implements DeviceData {
     this.#schedule();
   }
 
-  /** streamed：即時推來的（WebSocket），不是重新拿整份（HTTP）。 */
+  /** streamed：即時推來的（WebSocket）、剛發生的；重新拿的整份（HTTP）與訂閱時補送的那一份不算。 */
   #applySnapshot(s: Snapshot, streamed: boolean): void {
     if (this.#tradingDay !== undefined && s.tradingDay < this.#tradingDay) return;
     this.#advanceDay(s.tradingDay);
@@ -359,6 +361,7 @@ export class DataCenter implements DeviceData {
   #subscribed(s: StreamPosition): void {
     const [type, id] = s.stream.split('|');
     if (!id) return;
+    if (type === 'snapshot') this.#snapshotSubscribed.set(s.stream, s);
     if (type === 'trade') {
       startTape(this.#tape(id), s.generation, s.seq);
       this.#positions.set(s.stream, s);
@@ -390,7 +393,12 @@ export class DataCenter implements DeviceData {
         this.#changed(b.instrument);
         return;
       }
-      case 'snapshot': this.#applySnapshot(data as Snapshot, true); this.#formingChanged((data as Snapshot).instrument); return;
+      case 'snapshot': {
+        const s = data as Snapshot;
+        this.#applySnapshot(s, freshSnapshot(this.#snapshotSubscribed.get(stream), generation, s.seq));
+        this.#formingChanged(s.instrument);
+        return;
+      }
       case 'bar': {
         const bar = data as Bar;
         if (bar.interval !== '1m') return;

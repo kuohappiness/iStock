@@ -97,7 +97,10 @@ export function tokenValueOk(kind: TokenKind, value: unknown): boolean {
 export type Rgba = [number, number, number, number];
 
 const NUM = String.raw`(\d{1,3}(?:\.\d+)?)`;
-const RGB = new RegExp(String.raw`^rgba?\(\s*${NUM}\s*(,|\s)\s*${NUM}\s*\2\s*${NUM}\s*(?:[,/]\s*(\d*\.?\d+)(%?)\s*)?\)$`);
+const ALPHA = String.raw`(\d*\.?\d+)(%?)`;
+// 逗號分開的透明度也用逗號、空白分開的透明度用 /（CSS 的兩種寫法不能混，第二輪審查的小 3）
+const RGB_COMMA = new RegExp(String.raw`^rgba?\(\s*${NUM}\s*,\s*${NUM}\s*,\s*${NUM}\s*(?:,\s*${ALPHA}\s*)?\)$`);
+const RGB_SPACE = new RegExp(String.raw`^rgba?\(\s*${NUM}\s+${NUM}\s+${NUM}\s*(?:/\s*${ALPHA}\s*)?\)$`);
 const SRGB = /^color\(srgb\s+(\d*\.?\d+)\s+(\d*\.?\d+)\s+(\d*\.?\d+)(?:\s*\/\s*(\d*\.?\d+))?\s*\)$/;
 
 /**
@@ -114,8 +117,8 @@ export function parseColor(value: string): Rgba | undefined {
     return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
   }
   const ok = (c: Rgba): Rgba | undefined => (c.every((x) => Number.isFinite(x)) && c.slice(0, 3).every((x) => x <= 255) && c[3] <= 1 ? c : undefined);
-  const rgb = RGB.exec(v);
-  if (rgb) return ok([Number(rgb[1]), Number(rgb[3]), Number(rgb[4]), rgb[5] === undefined ? 1 : Number(rgb[5]) / (rgb[6] ? 100 : 1)]);
+  const rgb = RGB_COMMA.exec(v) ?? RGB_SPACE.exec(v);
+  if (rgb) return ok([Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4]) / (rgb[5] ? 100 : 1)]);
   const srgb = SRGB.exec(v);
   if (srgb) return ok([Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])]);
   return undefined;

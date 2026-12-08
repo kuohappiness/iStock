@@ -123,6 +123,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     }
     if (next !== Infinity) flashTimer = setTimeout(sweepFlash, next - now);
   };
+  // 分頁或 App 在背景時畫面不更新，回來的第一批是背景期間累積的變化，不是剛成交：那一批不閃（第二輪審查）。
+  let backFromHidden = false;
+  const onVisibility = () => { if (document.hidden) backFromHidden = true; };
+  document.addEventListener('visibilitychange', onVisibility);
   const themeWatcher = new MutationObserver(() => { flashFor = readFlash(); });
   themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
 
@@ -230,7 +234,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 重畫（排序、移除、另一台的變動）只更新選取的樣式、不捲動：整理長清單時不會每動一次就被捲回選取的那一列（審查 M2）
     highlight(false);
     const byId = new Map(rows.map((r) => [r.id, r]));
-    unwatch = context.data.watch(ids, (changed) => { for (const id of changed) { const r = byId.get(id); if (r) update(r, true); } });
+    unwatch = context.data.watch(ids, (changed) => {
+      const flash = !document.hidden && !backFromHidden;
+      if (!document.hidden) backFromHidden = false;
+      for (const id of changed) { const r = byId.get(id); if (r) update(r, flash); }
+    });
   };
 
   // ---- 右鍵、長按的選單 ----
@@ -411,6 +419,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       unwatch();
       offWatchlist();
       themeWatcher.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
       motion?.removeEventListener('change', onMotion);
       clearTimeout(flashTimer);
       drag.dispose();

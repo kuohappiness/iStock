@@ -17,9 +17,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '../..');
 const ICONS = join(REPO, 'assets/icons');
 
-/** 安裝到主畫面時的底色：讀樣式變數的 --bg（顏色只定在 src/styles/tokens.css，第一批第 2 段）。 */
+/**
+ * 安裝到主畫面時的底色：讀樣式變數的 --bg（顏色只定在 src/styles/tokens.css，第一批第 2 段）。
+ * 只讀第一個 :root（預設的深色）：manifest 不能照系統深淺色分，淺色那段在後面的 @media 裡（第 5 段第二輪審查的小 6）。
+ */
 function tokenColor(name: string): string {
-  const match = new RegExp(`${name}:\\s*([^;]+);`).exec(readFileSync(join(HERE, 'src/styles/tokens.css'), 'utf8'));
+  const css = readFileSync(join(HERE, 'src/styles/tokens.css'), 'utf8');
+  const root = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  const match = new RegExp(`${name}:\\s*([^;]+);`).exec(root);
   if (!match) throw new Error(`tokens.css 沒有 ${name}`);
   return match[1]!.trim();
 }
