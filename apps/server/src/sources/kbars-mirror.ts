@@ -8,7 +8,8 @@
 // - 有一個檔失敗（被別的程式開著、磁碟滿）照樣做其他的檔，但 manifest 與舊檔先不動，回報失敗，下一次再補。
 // - 錯誤訊息裡不放路徑（log 與管理通道都會看到）。
 import { createHash } from 'node:crypto';
-import { constants, copyFileSync, createReadStream, existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
+import { constants, createReadStream, existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { realish, workTreeRoots } from '../storage/data-dir.ts';
 
@@ -81,7 +82,8 @@ export async function mirrorFiles(input: {
       if (!existsSync(source)) throw new MirrorError(`找不到要同步的檔 ${f.name}`);
       // 同名的舊暫存檔或別人放的連結先刪掉（刪的是連結本身），再建一個新的：不會順著連結寫到別的地方。
       rmSync(tmp, { force: true });
-      copyFileSync(source, tmp, constants.COPYFILE_EXCL);
+      // 不擋主執行緒（月底的檔約 0.5 GB）。
+      await copyFile(source, tmp, constants.COPYFILE_EXCL);
       if ((await sha256File(tmp)) !== f.sha256) throw new MirrorError(`複製過去的 ${f.name} 雜湊不對`);
       renameSync(tmp, target);
       known[f.name] = f.sha256;
@@ -118,7 +120,6 @@ export async function mirrorFiles(input: {
       if (ours) known[entry] = input.known[entry]!;
     }
   }
-  // 留著沒刪的舊檔（keep）也照樣記著，之後不留了才刪得到。
-  for (const [name, sha] of Object.entries(input.known)) if (!names.has(name) && !(name in known) && input.keep?.(name) && existsSync(join(dest, name))) known[name] = sha;
+  // keep 留下的不再記著：之後也不會被當成「自己放的」刪掉（只會被同名的新檔換掉）。
   return { copied, removed, known, failed };
 }

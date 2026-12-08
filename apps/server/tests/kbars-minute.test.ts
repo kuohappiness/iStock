@@ -283,6 +283,29 @@ test('manifest 壞了或不見了：不當成空的（不出少了 1 分 K 的 m
   assert.deepEqual(readdirSync(mirror).sort(), before, '資料夾沒動');
 });
 
+test('整個 kbars/ 被刪掉再出完整檔：資料夾裡的 1 分 K 檔留著，之後重出別的月份也不刪', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const a = await server(t, clock);
+  await a.storage.importDailyBars([daily('2026-11-30', 1010, 995, 1002), daily('2026-12-01', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars([...dayOf('2026-11-30'), ...dayOf('2026-12-01')]);
+  const mirror = tempDir(t);
+  await a.commands['kbars-mirror']!({ dir: mirror });
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await markMinuteDirty(a.storage, ['2026-11', '2026-12']);
+  await a.commands['kbars-minute-export']!({});
+  await a.settle();
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2026-11.sqlite')) && existsSync(join(mirror, 'kbars-1m-2026-12.sqlite')));
+  rmSync(join(a.dir, 'kbars'), { recursive: true });
+  await a.commands['kbars-export']!({ full: true });
+  assert.equal(((await a.settle()) as unknown as Status).job.error, undefined);
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2026-11.sqlite')), 'manifest 沒有 1 分 K 那一段：不刪');
+  await a.commands['kbars-minute-export']!({ month: '2026-12' });
+  await a.settle();
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2026-11.sqlite')), '只重出 12 月之後，11 月的照樣留著');
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2026-12.sqlite')));
+});
+
 test('下市的（今天的清單沒有）：重出那個月時照舊放進去', async (t) => {
   const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
   const a = await server(t, clock);
