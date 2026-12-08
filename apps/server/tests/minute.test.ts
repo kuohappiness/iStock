@@ -277,7 +277,7 @@ test('查失敗的段記下來之後再看；連續 5 個失敗就停這一輪�
   assert.equal(down.requests.length, 10, '下一個 10 分鐘再試');
 });
 
-test('一檔對舊的區間一直回錯：不停在那裡，有失敗的段再看 3 輪就放掉（不卡住回補）', async (t) => {
+test('一檔對舊的區間一直回錯：不停在那裡，有失敗的段再看 3 個晚上就放掉（不卡住回補）', async (t) => {
   const list = ids(3, '00009');
   const s = await setup(t, { day: '2026-12-08', list, dailyFrom: '2026-10-01', fail: (r) => r.instrument === list[0] && r.start !== r.end });
   const st = await s.runOnce();
@@ -285,7 +285,13 @@ test('一檔對舊的區間一直回錯：不停在那裡，有失敗的段再�
   assert.equal(st.backfill.cursor, '2026-09-16');
   assert.equal(st.backfill.retry, 5, '最近兩段與往前的三段都記著');
   for (let n = 0; n < 3; n++) await s.runOnce();
-  assert.equal((await s.status()).backfill.retry, 2, '往前的三段看了 3 輪放掉；最近兩段每一輪本來就會看');
+  assert.equal((await s.status()).backfill.retry, 5, '同一個晚上跑好幾輪只算一次');
+  // 之後的三個晚上各跑一輪。
+  for (const d of ['2026-12-09', '2026-12-10', '2026-12-11']) {
+    s.clock.now = localToMicros('TWSE', d, 15, 0);
+    await s.runOnce();
+  }
+  assert.equal((await s.status()).backfill.retry, 2, '往前的三段再看了 3 個晚上放掉；最近兩段每一輪本來就會看');
 });
 
 test('3.2 讀不到來源的用量就停（不只靠自己記的帳）', async (t) => {

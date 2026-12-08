@@ -52,7 +52,7 @@ export interface BackfillState {
   /** 上一次「最近那幾段」整個看完時的昨天：下一輪從昨天那一段往前看到這一天那一段（伺服器關了很久也不漏）。 */
   recentThrough?: TradingDay;
   /** 做過、但有幾檔查失敗的段：之後每一輪再看一次，沒有失敗了才拿掉；再看了 💡 3 輪還有失敗的放掉（一直回錯的那一檔不卡住回補）。 */
-  retry?: { start: TradingDay; tries: number }[];
+  retry?: { start: TradingDay; tries: number; night?: TradingDay }[];
 }
 
 export interface CostState { bytes: number; stockDays: number }
@@ -143,6 +143,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
 
   /** 現在可以跑：收盤後到隔天早上（14:00 以前的歷史 K 一天只能查 54 次，盤中不跑：3.1）。 */
   const inWindow = () => { const m = taipeiMinute(now()); return m >= MINUTE_START || m < MINUTE_STOP; };
+  /** 哪一個晚上（14:30 起算的那一天）。 */
+  const nightOf = (micros: number) => localParts(micros - MINUTE_START * 60_000_000, 'TWSE').day;
   /** 那一天的資料收完了（當地 14:30 以後）。 */
   const settled = (day: TradingDay) => now() >= localToMicros('TWSE', day, Math.floor(MINUTE_START / 60), MINUTE_START % 60);
 
@@ -354,9 +356,12 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       const noteRetry = (start: TradingDay, failed: number, retried: boolean) => {
         const old = (state.retry ?? []).find((r) => r.start === start);
         const rest = (state.retry ?? []).filter((r) => r.start !== start);
-        const tries = (old?.tries ?? 0) + (retried ? 1 : 0);
-        if (failed && tries < RETRY_TRIES) rest.push({ start, tries });
-        else if (failed) host.log.warn('minute.retry-gave-up', { failed });
+        // 一個晚上最多算一次（來源壞了一陣子、同一晚跑好幾輪時，不一下子就放掉）。
+        const tonight = nightOf(now());
+        const counted = retried && old?.night !== tonight;
+        const tries = (old?.tries ?? 0) + (counted ? 1 : 0);
+        if (failed && tries < RETRY_TRIES) rest.push({ start, tries, ...(counted ? { night: tonight } : old?.night ? { night: old.night } : {}) });
+        else if (failed) host.log.warn('minute.retry-gave-up', { window: start, failed });
         state.retry = rest.sort((a, b) => (a.start < b.start ? 1 : -1));
         if (!state.retry.length) delete state.retry;
       };
@@ -415,7 +420,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   const tick = async () => {
     if (running || stopping || !inWindow() || options.exportBusy?.()) return;
     if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
-    const night = localParts(now() - MINUTE_START * 60_000_000, 'TWSE').day;
+    const night = nightOf(now());
     // 讀設定的那一下，匯出可能剛開始：再看一次。
     if (doneFor === night || running || stopping || options.exportBusy?.()) return;
     if (start() !== 'started') return;
