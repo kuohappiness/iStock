@@ -27,8 +27,13 @@ export interface SchedulerLimits {
   windowSeconds: number;
   /** K 線歷史一天最多幾次（只算收盤以前送出的，見 SchedulerOptions.afterClose）。 */
   historyPerDay: number;
-  /** 每日流量只用來源回報的上限的幾成。 */
+  /** 每日流量只用來源回報的上限的幾成（收盤以前）。 */
   dailyBytesFraction: number;
+  /**
+   * 收盤後（SchedulerOptions.afterClose）每日流量可以用到上限的幾成，和收盤以前用掉的合計（docs/tasks/minute-kbars.md 3.2）。
+   * 來源每個交易日早上才重新計算流量，半夜以後用的也算在同一天，不會吃掉隔天盤中的那一份。
+   */
+  afterCloseBytesFraction: number;
   /** 盤中同一檔最多補幾次 K 棒。 */
   intradayBackfillPerInstrument: number;
   /** 來源的用量讀不到時，當成這個每日上限（官方最低的一級）。 */
@@ -40,7 +45,7 @@ export interface SchedulerLimits {
 }
 
 export const DEFAULT_LIMITS: SchedulerLimits = {
-  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, intradayBackfillPerInstrument: 1,
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 1,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
 };
 
@@ -176,7 +181,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   let stopped = false;
 
   const limitBytes = () => usage?.limitBytes ?? limits.fallbackLimitBytes;
-  const budgetBytes = () => Math.floor(limitBytes() * limits.dailyBytesFraction);
+  const budgetBytes = () => Math.floor(limitBytes() * Math.max(limits.dailyBytesFraction, afterClose() ? limits.afterCloseBytesFraction : 0));
   /** 已用：來源回報的（加上還在路上的）與自己記的，取大的。 */
   const usedBytes = () => Math.max((usage?.bytes ?? 0) + reserved, ledger.bytes);
 

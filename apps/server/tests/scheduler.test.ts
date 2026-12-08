@@ -109,6 +109,29 @@ test('3-8 每日的流量只用來源回報的上限的兩成：超過預算的�
   assert.ok(!s.results.includes('empty'));
 });
 
+test('minute 3.2 收盤後每日流量可以用到五成（和收盤以前用的合計）；收盤以前照舊兩成', async () => {
+  // 每日上限 10,000 位元組：收盤以前 2,000，收盤後合計 5,000。
+  const closed = { v: false };
+  const s = setup({ limits: { limitBytes: 10_000 } }, { windowCount: 50 }, memoryHalts(), { afterClose: () => closed.v });
+  await s.scheduler.start();
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const ask = async (i: number) => { const o = s.snapshot(ids.slice(i, i + 1)); await s.run(1); return o; };
+  let i = 0;
+  while ((await ask(i++)).ok) { /* 用到兩成 */ }
+  assert.equal(s.scheduler.status().budgetBytes, 2_000);
+  const before = s.scheduler.status().ledgerBytes;
+  assert.ok(before <= 2_000);
+  closed.v = true;
+  assert.equal(s.scheduler.status().budgetBytes, 5_000);
+  let refused = 0;
+  for (let n = 0; n < 20; n++) { const o = await ask(i++); if (!o.ok) { assert.equal(o.code, 'dailyBytes'); refused++; } }
+  const used = s.scheduler.status().ledgerBytes;
+  assert.ok(used > 2_000 && used <= 5_000, `收盤後合計用了 ${used}`);
+  assert.ok(refused > 0, '到了五成就不送');
+  const usage = await s.adapter.usage();
+  assert.ok(usage.ok && usage.value.bytes <= 5_000);
+});
+
 test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態寫出來；重開之後還是停著；隔一個交易日才恢復', async (t) => {
   const dir = tempDir(t);
   for (const result of ['rateLimited', 'empty'] as const) {
