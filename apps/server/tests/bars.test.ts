@@ -479,3 +479,23 @@ test('3-4 補的時候來源的歷史 K 回空，但今天有成交：當成來�
   assert.equal(halted, true);
   await h.stop();
 });
+
+test('8-5 電腦睡著（兩次 tick 隔太久）：和斷線一樣，睡著那段記成缺口等歷史 K，醒來重新開始收（8-5 第三次）', async (tt) => {
+  const h = await startHarness({ dir: tempDir(tt), start: at('08:30:00'), core: { sleepGapMicros: 60_000_000 } });
+  const id = h.sim.market.instruments[9]!.id;
+  h.core.setDemand('d1', 'recent', [id]);
+  await h.settle();
+  await h.advance(at('10:00:00'), 2_000_000);
+  await h.settle();
+  assert.deepEqual(await h.storage.openGaps(), [], '睡著之前沒有缺口');
+  // 睡 5 分鐘：醒來先跑 tick（這段時間的成交還沒進來）。
+  h.clock.set(at('10:05:00'));
+  await h.core.tick();
+  await h.advance(at('10:08:00'), 2_000_000);
+  await h.settle();
+  // 醒來後第一筆成交所在的那一分鐘之前都記成缺口（從睡著時形成中的那一根算）。模擬行情醒來後還會把睡著那段的成交補推
+  // （真的永豐不會），所以缺口的尾巴停在補推的第一筆；沒有睡著偵測時一個缺口都沒有。
+  const gaps = await h.storage.openGaps();
+  assert.deepEqual(gaps.map((g) => [g.instrument, g.from, g.reason]), [[id, at('09:59:00'), 'handoff']]);
+  await h.stop();
+});

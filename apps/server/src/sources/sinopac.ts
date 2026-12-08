@@ -27,7 +27,8 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSinopacSource, diffOpenApi, findDotEnv, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
-import type { Adapter, Bar, MarketData } from '@istock/sdk';
+import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
+import { AFTER_CLOSE_LIMIT } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { countIn, fragments, plainMatcher, scanPaths, TOKEN_MAX, tokenMatches, WINDOW } from '../admin/secret-scan.ts';
@@ -36,6 +37,7 @@ import { openRecording, recordingPath } from '../recording/recorder.ts';
 import type { Recording } from '../recording/recorder.ts';
 import { createRecordingSummarizer } from '../recording/summary.ts';
 import type { AdapterHost, CommandHost } from '../server.ts';
+import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import type { ResourceRow } from './resources.ts';
 
@@ -92,6 +94,45 @@ export interface SinopacServer {
 
 /** 系統時鐘的台北日期。 */
 export const taipeiDay = (ms = Date.now()): string => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
+const taipeiMinutes = (ms = Date.now()): number => (Math.floor(ms / 60_000) + 8 * 60) % (24 * 60);
+
+/**
+ * 收盤後（14:00 起）核心補 K 抓回來的今天整天 1 分 K（--measure 時）：compare-bars 直接拿來比，不再向永豐重抓一次
+ * （歷史 K 一天只能查 54 次，補 K 和比對各抓一次會不夠：2026-12-08 只比到 16 檔）。存檔，重開後也還在。
+ * 14:00 以前抓的（盤中補正在看的那一檔）不是整天的，不留。
+ */
+export function createHistoryKeeper(options: { dir: string; enabled: boolean; nowMs?: () => number }) {
+  const nowMs = options.nowMs ?? Date.now;
+  const file = (day: string) => join(options.dir, `history-bars-${day}.json`);
+  const cache = new Map<string, Bar[]>();
+  let cacheDay: string | undefined;
+  const load = (day: string): ReadonlyMap<string, Bar[]> => {
+    if (cacheDay !== day) {
+      cache.clear();
+      cacheDay = day;
+      try {
+        const saved = JSON.parse(readFileSync(file(day), 'utf8')) as Record<string, Bar[]>;
+        for (const [id, bars] of Object.entries(saved)) if (Array.isArray(bars)) cache.set(id, bars);
+      } catch { /* 還沒有 */ }
+    }
+    return cache;
+  };
+  return {
+    load,
+    keep(request: HistoryBarRequest, bars: readonly Bar[]) {
+      const now = nowMs();
+      const day = taipeiDay(now);
+      if (!options.enabled || request.interval !== '1m' || request.start !== day || request.end !== day || !bars.length) return;
+      if (taipeiMinutes(now) < AFTER_CLOSE_LIMIT) return;
+      load(day);
+      cache.set(request.instrument, [...bars]);
+      try {
+        mkdirSync(options.dir, { recursive: true });
+        writeFileSync(file(day), JSON.stringify(Object.fromEntries(cache)));
+      } catch { /* 存不了就比對時再抓 */ }
+    },
+  };
+}
 
 export function createSinopacServer(options: SinopacServerOptions): SinopacServer {
   const dir = join(options.dataDir, 'shioaji');
@@ -107,7 +148,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   /** 來源不是「連上了」的時段（系統時鐘，微秒）：8-5 分開算這幾段缺的 K 棒。 */
   const outages: [number, number][] = [];
   let downSince: number | undefined = 0;
-
+  const measureDir = join(options.dataDir, 'measure');
+  const history = createHistoryKeeper({ dir: measureDir, enabled: options.measure === true });
   const prepare = () => {
     if (!existsSync(dir)) { mkdirSync(dir, { recursive: true }); options.platform.preparePrivateDir(dir); }
   };
@@ -162,7 +204,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
         instruments: () => inner.instruments(),
         snapshots: (instruments) => inner.snapshots(instruments),
-        historyBars: (request) => inner.historyBars(request),
+        historyBars: async (request) => {
+          const outcome = await inner.historyBars(request);
+          if (outcome.ok) history.keep(request, outcome.value);
+          return outcome;
+        },
         usage: () => inner.usage(),
       };
     },
@@ -186,7 +232,6 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
 
       const compareJob: { running: boolean; done: number; total: number; result?: unknown } = { running: false, done: 0, total: 0 };
-      const measureDir = join(options.dataDir, 'measure');
       const liveFile = (day: string) => join(measureDir, `live-bars-${day}.json`);
       /** 即時合成的那一份存一份（只在記憶體，重開就沒了）：收盤後自動存（--measure 時），compare-bars 也先存。 */
       const saveLive = (day: string) => {
@@ -197,6 +242,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         writeFileSync(liveFile(day), JSON.stringify({ outages: [...outages, ...(downSince === undefined ? [] : [[downSince, systemNow()]])], bars: all }));
       };
       if (options.measure) {
+        // 電腦睡著時伺服器整個停住，健康檢查也不會跑：醒來看到系統時鐘一下子跳很多，就把睡著那段記成斷線（8-5 分開算）。
+        let lastBeat = systemNow();
+        const beat = setInterval(() => {
+          const now = systemNow();
+          if (now - lastBeat >= SLEEP_GAP_MICROS) outages.push([lastBeat, now]);
+          lastBeat = now;
+        }, 2_000);
+        beat.unref?.();
         let savedFor: string | undefined;
         const timer = setInterval(() => {
           const day = host.core.tradingDay;
@@ -386,7 +439,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const totals = newBarTotals();
             let failed = 0;
             const failedReasons: Record<string, number> = {};
+            const cached = history.load(day);
+            let reused = 0;
             for (const id of ids) {
+              const hit = cached.get(id);
+              if (hit) { compareBars(saved.bars[id]!, hit, totals, saved.outages); reused++; compareJob.done++; continue; }
               const outcome = await host.core.scheduler.request<Bar[]>({
                 kind: 'history.bar', key: `measure.compare|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
                 isEmpty: (v) => v.length === 0, run: () => s.historyBars({ instrument: id, interval: '1m', start: day, end: day }),
@@ -395,7 +452,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               else { failed++; const why = outcome.code ?? outcome.reason; failedReasons[why] = (failedReasons[why] ?? 0) + 1; }
               compareJob.done++;
             }
-            compareJob.result = { day, instruments: ids.length, failed, failedReasons, ...totals };
+            compareJob.result = { day, instruments: ids.length, reused, failed, failedReasons, ...totals };
             compareJob.running = false;
           })().catch(() => { compareJob.running = false; compareJob.result = { error: true }; });
           return { running: true, done: 0, total: ids.length };
@@ -523,8 +580,9 @@ export function compareBars(live: readonly Bar[], history: readonly Bar[], total
       totals.missing++;
       if (h.start < firstLive) totals.beforeLive++;
       else if (inOutage(h.start)) totals.duringOutage++;
-      else if (late(h.start)) totals.hints.afterClose++;
+      // 量 0 先算沒成交：13:25 起的收盤集合競價那幾分鐘也是（之前先判 late，被算成缺，2026-12-08）。
       else if (h.volume === 0) totals.noTrade++;
+      else if (late(h.start)) totals.hints.afterClose++;
       else {
         const d = new Date(h.start / 1000 + 8 * 3_600_000);
         const slot = `${String(d.getUTCHours()).padStart(2, '0')}:${d.getUTCMinutes() < 30 ? '00' : '30'}`;
