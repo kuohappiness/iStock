@@ -62,7 +62,7 @@ interface Status {
   last: { stopped: string; controls: number; today: { requested: number; skipped: number; written: number; empty: number }; backfill: { requested: number; empty: number; windows: number; failed: number } };
   cost: { bytesPerStockDay: number | null; stockDays: number };
   backfill: { cursor?: string; earliest?: string; windowsDone: number; recentThrough?: string; retry: number };
-  scheduler: { ledgerBytes: number; usedBytes: number };
+  scheduler: { ledgerBytes: number; usedBytes: number; budgetBytes: number };
 }
 
 async function setup(t: TestContext, o: Setup) {
@@ -321,12 +321,13 @@ test('什麼時候跑：14:30 到隔天 07:30，手動的也一樣；自動要 m
 });
 
 test('3.2 量流量、照預算停：讀用量算出每檔每天的流量；收集只用到預算的九成', async (t) => {
-  // 上限 10,000,000：預算兩成 2,000,000，收集用到九成 1,800,000。每檔每天真正 2,000；量到之前照 67,500 估。
+  // 上限 10,000,000：收盤後的預算五成 5,000,000（3.2），收集用到九成 4,500,000。每檔每天真正 2,000；量到之前照 67,500 估。
   const s = await setup(t, { day: '2026-12-08', list: ids(60, '00002'), dailyFrom: '2026-10-01', limitBytes: 10_000_000, bytesPerDay: 2_000 });
   const st = await s.runOnce();
   assert.equal(st.last.stopped, 'budget');
   assert.equal(st.cost.bytesPerStockDay, 2_000, '量到的每檔每天');
-  assert.ok(st.scheduler.ledgerBytes <= 1_800_000, `帳上 ${st.scheduler.ledgerBytes}`);
-  assert.ok(s.used() <= 1_800_000, `用了 ${s.used()}`);
-  assert.ok(st.scheduler.ledgerBytes >= 1_700_000, `量到之後照真的流量估，用到接近九成才停：帳上 ${st.scheduler.ledgerBytes}`);
+  assert.equal(st.scheduler.budgetBytes, 5_000_000, '收盤後的預算是五成');
+  assert.ok(st.scheduler.ledgerBytes <= 4_500_000, `帳上 ${st.scheduler.ledgerBytes}`);
+  assert.ok(s.used() <= 4_500_000, `用了 ${s.used()}`);
+  assert.ok(st.scheduler.ledgerBytes >= 4_400_000, `量到之後照真的流量估，用到接近九成才停：帳上 ${st.scheduler.ledgerBytes}`);
 });
