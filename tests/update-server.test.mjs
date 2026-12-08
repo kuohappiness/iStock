@@ -2,7 +2,7 @@
 // git 照真的跑（暫存資料夾裡一個當 origin 的 repo 和一份 clone）；pnpm 與重開服務換成記下指令的假的。
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -14,8 +14,11 @@ after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: tru
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' }).trim();
 
-/** origin（一般的 repo，在 main 上提交）與一份 clone（伺服器那台）。 */
-function repos() {
+const stateFile = (clone) => join(clone, '.git', 'istock-update.json');
+const applied = (clone) => (existsSync(stateFile(clone)) ? JSON.parse(readFileSync(stateFile(clone), 'utf8')).applied : undefined);
+
+/** origin（一般的 repo，在 main 上提交）與一份 clone（伺服器那台）。recorded：clone 已經用一鍵更新更新到現在這一版（預設）。 */
+function repos({ recorded = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-update-'));
   temps.push(dir);
   const origin = join(dir, 'origin');
@@ -26,6 +29,7 @@ function repos() {
   git(origin, 'commit', '-q', '-m', 'v1');
   const clone = join(dir, 'clone');
   git(dir, 'clone', '-q', origin, clone);
+  if (recorded) writeFileSync(stateFile(clone), JSON.stringify({ applied: git(clone, 'rev-parse', 'HEAD') }));
   return { origin, clone };
 }
 
@@ -94,6 +98,52 @@ test('收盤後：拉新版、裝套件、打包、在 Windows 上重開服務',
   assert.equal(fake.calls[0], 'pnpm install --frozen-lockfile');
   assert.equal(fake.calls[1], 'pnpm build:web');
   assert.match(fake.calls[2], /^powershell\.exe .*-Verb RunAs .*Restart-Service -Name istock/);
+  assert.equal(applied(clone), head, '做完記下這一版');
+  assert.equal((await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet })).status, 'latest');
+  assert.equal(fake.calls.length, 3, '再跑一次什麼都不做');
+});
+
+test('中間手動 git pull 過：照上次記下的那一版補做（不會因為已經拉了就漏掉打包）', async () => {
+  const { origin, clone } = repos();
+  const head = release(origin, { 'apps/web/src/app.ts': 'x\n' });
+  git(clone, 'pull', '-q', '--ff-only');
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.deepEqual(fake.calls, ['pnpm build:web']);
+  assert.equal(applied(clone), head);
+});
+
+test('沒有紀錄（第一次用）：三步都做，做完記下', async () => {
+  const { origin, clone } = repos({ recorded: false });
+  const head = release(origin, { 'docs/a.md': 'x\n' });
+  git(clone, 'pull', '-q', '--ff-only');
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.equal(fake.calls.length, 3);
+  assert.equal(applied(clone), head);
+});
+
+test('紀錄壞了或不在新版的歷史裡：當成沒有紀錄，三步都做', async () => {
+  for (const content of ['not json', JSON.stringify({ applied: 'f'.repeat(40) })]) {
+    const { clone } = repos();
+    writeFileSync(stateFile(clone), content);
+    const fake = recorder();
+    assert.equal((await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet })).status, 'updated');
+    assert.equal(fake.calls.length, 3);
+  }
+});
+
+test('做到一半失敗：不記下，下次再補做', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/web/src/app.ts': 'x\n' });
+  const before = applied(clone);
+  assert.equal((await update({ cwd: clone, now: AFTER_CLOSE, run: recorder(1).run, log: quiet })).status, 'failed');
+  assert.equal(applied(clone), before);
+  const fake = recorder();
+  assert.equal((await update({ cwd: clone, now: AFTER_CLOSE, run: fake.run, log: quiet })).status, 'updated');
+  assert.deepEqual(fake.calls, ['pnpm build:web']);
 });
 
 test('只改網頁 App：打包，不重開服務', async () => {
