@@ -28,7 +28,9 @@ export type WriterRequest = { id: number } & (
   | { type: 'actions.load'; instrument: InstrumentId }
   | { type: 'daily.last-closes'; before: TradingDay }
   | { type: 'history.bars'; bars: Bar[] }
-  | { type: 'history.minute'; bars: Bar[] }
+  | { type: 'history.minute'; bars: Bar[]; replaceCore: boolean }
+  | { type: 'market.meta.get'; key: string }
+  | { type: 'market.meta.set'; key: string; value: string | undefined }
   | { type: 'minute.coverage'; instrument: InstrumentId; from: Micros; to: Micros }
   | { type: 'history.actions'; actions: CorporateAction[] }
   | { type: 'checkpoint'; which: Which; mode: 'PASSIVE' | 'TRUNCATE' }

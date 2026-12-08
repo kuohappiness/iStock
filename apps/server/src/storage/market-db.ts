@@ -337,8 +337,12 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
   return importHistoryBars(db, bars, '1d');
 }
 
-/** 同 importDailyBars，給定週期（歷史的 1 分 K：docs/tasks/minute-kbars.md 3.4）。其他週期的、沒收完的略過。 */
-export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interval: '1d' | '1m'): { written: number; replaced: number; kept: number } {
+/**
+ * 同 importDailyBars，給定週期（歷史的 1 分 K：docs/tasks/minute-kbars.md 3.4）。其他週期的、沒收完的略過。
+ * replaceCore（只用在 1 分 K）：bars 是來源整天的結果，那幾天伺服器自己合成的（core）先全部刪掉，來源沒有的那幾分鐘才不會留著。
+ */
+export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interval: '1d' | '1m', options: { replaceCore?: boolean } = {}): { written: number; replaced: number; kept: number } {
+  const dropCore = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = ? AND trading_day = ? AND source = 'core'`);
   const existing = db.prepare('SELECT source, open, high, low, close, volume FROM bar WHERE instrument = ? AND interval = ? AND start = ?');
   const upsert = db.prepare(`INSERT INTO bar (instrument, interval, start, trading_day, ts, open, high, low, close, volume, turnover, adjusted, source, incomplete)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
@@ -352,6 +356,10 @@ export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interv
   let replaced = 0;
   let kept = 0;
   inTransaction(db, () => {
+    if (options.replaceCore && interval === '1m') {
+      const days = new Set(bars.filter((b) => b.interval === interval && b.final && b.source !== 'core').map((b) => `${b.instrument}\u0000${b.tradingDay}`));
+      for (const key of days) { const [instrument, day] = key.split('\u0000'); dropCore.run(instrument!, interval, day!); }
+    }
     for (const b of bars) {
       if (b.interval !== interval || !b.final) continue;
       const old = existing.get(b.instrument, b.interval, b.start) as Record<string, unknown> | undefined;
@@ -388,8 +396,8 @@ export function importCorporateActions(db: DatabaseSync, actions: readonly Corpo
 export interface MinuteCoverage {
   /** 這段時間裡的日 K（照日期排）：official 是交易所或 K 棒資料模組的。 */
   daily: { day: TradingDay; volume: number; high: number; low: number; close: number; official: boolean }[];
-  /** 這段時間裡每一天的 1 分 K：core 是伺服器自己合成的根數，history 是其他來源（歷史 K）的根數，lastHistory 是歷史 K 最後一根的開始時間。 */
-  minute: { day: TradingDay; core: number; history: number; lastHistory: Micros | null }[];
+  /** 這段時間裡每一天的 1 分 K：core 是伺服器自己合成的根數，history 是其他來源（歷史 K）的根數。 */
+  minute: { day: TradingDay; core: number; history: number }[];
 }
 
 /** 一檔在 [from, to) 之間（K 棒的開始時間）的日 K 與每一天 1 分 K 的根數：收集 1 分 K 時決定哪幾天要查（docs/tasks/minute-kbars.md 3.4、3.5）。 */
@@ -397,9 +405,22 @@ export function minuteCoverage(db: DatabaseSync, instrument: InstrumentId, from:
   const daily = (db.prepare(`SELECT trading_day, volume, high, low, close, source FROM bar WHERE instrument = ? AND interval = '1d' AND start >= ? AND start < ? ORDER BY start`)
     .all(instrument, from, to) as Record<string, unknown>[])
     .map((r) => ({ day: String(r.trading_day), volume: Number(r.volume), high: Number(r.high), low: Number(r.low), close: Number(r.close), official: r.source === 'exchange' || r.source === 'kbars' }));
-  const minute = (db.prepare(`SELECT trading_day, sum(source = 'core') AS core, sum(source <> 'core') AS history, max(CASE WHEN source <> 'core' THEN start END) AS last_history
+  const minute = (db.prepare(`SELECT trading_day, sum(source = 'core') AS core, sum(source <> 'core') AS history
     FROM bar WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? GROUP BY trading_day ORDER BY trading_day`)
     .all(instrument, from, to) as Record<string, unknown>[])
-    .map((r) => ({ day: String(r.trading_day), core: Number(r.core), history: Number(r.history), lastHistory: r.last_history === null ? null : Number(r.last_history) }));
+    .map((r) => ({ day: String(r.trading_day), core: Number(r.core), history: Number(r.history) }));
   return { daily, minute };
+}
+
+/** market.sqlite 的 meta 表裡跟著行情一起的進度（format 是格式版本，不能讀寫）。 */
+export function getMarketMeta(db: DatabaseSync, key: string): string | undefined {
+  if (key === 'format') throw new Error('format 不能當進度讀寫');
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value;
+}
+
+export function setMarketMeta(db: DatabaseSync, key: string, value: string | undefined): void {
+  if (key === 'format') throw new Error('format 不能當進度讀寫');
+  if (value === undefined) db.prepare('DELETE FROM meta WHERE key = ?').run(key);
+  else db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
 }

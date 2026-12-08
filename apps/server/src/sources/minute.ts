@@ -1,13 +1,15 @@
 // 全市場 1 分 K（docs/tasks/minute-kbars.md）：收盤後用來源的歷史 1 分 K 把當天全市場的存下來，再用剩下的額度往前回補。
-// - 💡 台北時間 14:30 到隔天 07:30，每 10 分鐘看一次；同時只有一輪。先做當天的（3.4），再往前（3.5）。
+// - 💡 台北時間 14:30 到隔天 07:30，每 10 分鐘看一次；同時只有一輪。先做當天的（3.4），再往前（3.5）。自動收集要用 minute-auto on 打開。
 // - 每一個請求都經過核心的查詢排程（收盤後不算一天 54 次，只受短時間窗與每日流量兩成：3.1）；這裡另外只用到預算的九成（3.2）。
-// - 已經有的不重查：資料庫裡那一天有來源的 1 分 K、沒有伺服器自己合成的、而且到 13:25 以後，就算有了。
-// - 回補一次查「一檔 × 半個月」，從昨天往前；最近兩段每一輪都再看一次（伺服器關著的那幾天）。
-// - 每 20 個請求讀一次來源的用量，算出每檔每天真正的流量，之後拿來估（3.2、3.6）。
+// - 已經有的不重查：資料庫裡那一天有來源的 1 分 K、沒有伺服器自己合成的，就算有了（寫進去時那一天合成的先刪掉）。
+// - 回補一次查「一檔 × 半個月」，從昨天往前；最近幾段每一輪都再看一次（伺服器關著的那幾天），有幾檔查失敗的段之後再看。
+// - 回空的不直接相信：連續幾個空的就查一次成交量最大的那一檔確認來源好好的（3.6），不然停下。
+// - 每 20 個請求讀一次來源的用量，算出每檔每天真正的流量，之後拿來估（3.2、3.6）；讀不到用量就停。
 // - 寫過的月份記進「要重出」的清單，K 棒資料模組的匯出照它重出 1 分 K 的檔（3.7）。
-// 管理指令：minute-status、minute-run（現在就跑一輪；還沒收盤的話只做往前回補）。
-import type { AdapterResult, Bar, HistoryBarRequest, InstrumentId, SourceUsage, TradingDay, Venue } from '@istock/sdk';
+// 管理指令：minute-status、minute-run [最多幾個請求]（14:30 到隔天 07:30 才能跑）、minute-auto on|off、minute-reset（回補的進度從頭來）。
+import type { AdapterResult, Bar, HistoryBarRequest, InstrumentId, SourceUsage, TradingDay } from '@istock/sdk';
 import { addDays, localParts, localToMicros, parseInstrumentId } from '@istock/sdk';
+import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import { markMinuteDirty } from './minute-dirty.ts';
@@ -24,22 +26,31 @@ const ESTIMATE_MARGIN = 1.2;
 /** 💡 每幾個請求讀一次用量（還沒量過時 5 個就先量一次，估計值早一點換成真的）。 */
 const COST_SAMPLE_EVERY = 20;
 const COST_FIRST_SAMPLE = 5;
-/** 💡 一段裡連續幾檔「該有卻是空的」就看是不是到了來源最早的日子。 */
+/** 💡 一段裡照成交量排前面的幾檔都查到空的（這一段還沒有任何一檔有資料），就看是不是到了來源最早的日子。 */
 const EMPTY_STREAK = 20;
-/** 💡 每一輪先再看最近幾段。 */
+/** 💡 當天的那一輪連續幾檔「快照有量、查到空的」就查一次對照（冷門的商品可能真的沒有，不因為一檔就停）。 */
+const TODAY_EMPTY_STREAK = 5;
+/** 💡 連續幾個請求失敗（斷線、逾時）就停這一輪，下一個 10 分鐘再試（不把預算記光）。 */
+const FAIL_STREAK = 5;
+/** 💡 每一輪至少再看最近幾段。 */
 const RECENT_WINDOWS = 2;
-/** 💡 那一天的歷史 K 要到這個時間（當地，分鐘）以後才算整天有了。 */
-const COMPLETE_AFTER = 13 * 60 + 25;
 
-const BACKFILL_SETTING = 'minute.backfill';
+/** 回補的進度跟著資料放 market.sqlite（D-005 第 1、5 點：刪掉行情就從頭重抓）。 */
+const BACKFILL_META = 'minute.backfill';
 const COST_SETTING = 'minute.cost';
+/** 自動收集開著（minute-auto on）。第一次在使用者的電腦上手動跑過、看過數字再打開（docs/tasks/minute-kbars.md M3）。 */
+const AUTO_SETTING = 'minute.auto';
 
 export interface BackfillState {
   /** 下一段要做的那一段的第一天（往前做）。 */
   cursor?: TradingDay;
-  /** 來源最早有到哪一天（那一段的下一段的第一天）；有了就不再往前。 */
+  /** 來源最早有到哪一天（那一段的下一段的第一天）；有了就不再往前（minute-reset 清掉）。 */
   earliest?: TradingDay;
   windowsDone: number;
+  /** 上一次「最近那幾段」整個看完時的昨天：下一輪從昨天那一段往前看到這一天那一段（伺服器關了很久也不漏）。 */
+  recentThrough?: TradingDay;
+  /** 做過、但有幾檔查失敗的段（那一段的第一天）：之後每一輪再看一次，沒有失敗了才拿掉。 */
+  retry?: TradingDay[];
 }
 
 export interface CostState { bytes: number; stockDays: number }
@@ -60,10 +71,12 @@ const taipeiMinute = (micros: number) => {
   return Math.floor(microsOfDay / 60_000_000);
 };
 
-/** 這一天這一檔的 1 分 K 已經有了：有來源的、沒有伺服器自己合成的、而且到收盤（13:25 以後）。 */
-export function dayComplete(row: { core: number; history: number; lastHistory: number | null } | undefined, venue: Venue, day: TradingDay): boolean {
-  if (!row || row.core > 0 || row.history <= 0 || row.lastHistory === null) return false;
-  return row.lastHistory >= localToMicros(venue, day, Math.floor(COMPLETE_AFTER / 60), COMPLETE_AFTER % 60);
+/**
+ * 這一天這一檔的 1 分 K 已經有了：有來源的、沒有伺服器自己合成的。收集寫進去的是來源整天的結果（那幾天合成的會先刪掉），
+ * 所以不看最後一根的時間（冷門的最後一筆成交可能很早）。
+ */
+export function dayComplete(row: { core: number; history: number } | undefined): boolean {
+  return !!row && row.core === 0 && row.history > 0;
 }
 
 export interface MinuteOptions {
@@ -84,8 +97,10 @@ interface RoundReport {
   startedAt: number;
   endedAt?: number;
   stopped?: string;
-  today: { day?: TradingDay; requested: number; written: number; skipped: number; failed: number };
+  today: { day?: TradingDay; requested: number; written: number; skipped: number; empty: number; failed: number };
   backfill: { windows: number; requested: number; written: number; empty: number; failed: number };
+  /** 為了確認來源還好好的，查了幾次成交量最大的那一檔。 */
+  controls: number;
 }
 
 export interface MinuteCollector {
@@ -93,6 +108,14 @@ export interface MinuteCollector {
   /** 正在跑一輪。 */
   busy(): boolean;
 }
+
+/**
+ * 一輪停下的原因裡，這幾種下一個 10 分鐘再試；其他的（預算用完、做完、來源回空、沒有官方日 K）等下一個晚上。
+ * - stopping、time：伺服器要關、過了 07:30。
+ * - sourceFailed：連續幾個請求失敗（斷線、逾時）。
+ * - noUsage：讀不到來源的用量（3.2：讀不到就停）。
+ */
+const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noUsage']);
 
 export function minuteCollector(host: CommandHost, options: MinuteOptions): MinuteCollector {
   const now = options.systemNow ?? (() => Date.now() * 1000);
@@ -107,24 +130,35 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     await current;
   });
 
-  const readJson = async <T>(key: string, fallback: T): Promise<T> => {
-    try { return { ...fallback, ...(JSON.parse((await host.storage.getSetting(key)) ?? '{}') as T) }; } catch { return fallback; }
+  const parse = <T>(text: string | undefined, fallback: T): T => {
+    try { return { ...fallback, ...(JSON.parse(text ?? '{}') as T) }; } catch { return fallback; }
   };
-  const loadCost = () => readJson<CostState>(COST_SETTING, { bytes: 0, stockDays: 0 });
+  const loadCost = async () => parse<CostState>(await host.storage.getSetting(COST_SETTING), { bytes: 0, stockDays: 0 });
+  const loadBackfill = async () => parse<BackfillState>(await host.storage.getMarketMeta(BACKFILL_META), { windowsDone: 0 });
+  const saveBackfill = (state: BackfillState) => host.storage.setMarketMeta(BACKFILL_META, JSON.stringify(state));
   const dayBytes = (cost: CostState) => (cost.stockDays > 0 ? Math.max(1_000, Math.ceil((cost.bytes / cost.stockDays) * ESTIMATE_MARGIN)) : DEFAULT_DAY_BYTES);
 
-  /** 現在可以跑：收盤後到隔天早上。 */
+  /** 現在可以跑：收盤後到隔天早上（14:00 以前的歷史 K 一天只能查 54 次，盤中不跑：3.1）。 */
   const inWindow = () => { const m = taipeiMinute(now()); return m >= MINUTE_START || m < MINUTE_STOP; };
+  /** 那一天的資料收完了（當地 14:30 以後）。 */
+  const settled = (day: TradingDay) => now() >= localToMicros('TWSE', day, Math.floor(MINUTE_START / 60), MINUTE_START % 60);
 
-  const round = async (manual: boolean): Promise<void> => {
+  const round = async (max: number | undefined): Promise<void> => {
     const scheduler = host.core.scheduler;
-    const report: RoundReport = { startedAt: now(), today: { requested: 0, written: 0, skipped: 0, failed: 0 }, backfill: { windows: 0, requested: 0, written: 0, empty: 0, failed: 0 } };
+    const report: RoundReport = {
+      startedAt: now(), today: { requested: 0, written: 0, skipped: 0, empty: 0, failed: 0 }, backfill: { windows: 0, requested: 0, written: 0, empty: 0, failed: 0 }, controls: 0,
+    };
     last = report;
     const cost = await loadCost();
     const months = new Set<string>();
+    const day = host.core.tradingDay;
+    let sent = 0;
     let sinceSample = 0;
-    let sampleFrom: number | undefined;
     let sampleDays = 0;
+    let usageBroken = false;
+    let failStreak = 0;
+    /** 連續幾個「該有資料卻是空的」（還沒確認來源好好的）。 */
+    let emptyRun = 0;
     const readUsed = async () => { const u = await options.usage().catch(() => undefined); return u?.ok ? u.value.bytes : undefined; };
 
     /** 預算還夠不夠再送一個這麼大的。 */
@@ -135,28 +169,45 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       const used = Math.max(s.usedBytes ?? 0, s.ledgerBytes);
       return used + estimate > s.budgetBytes * BUDGET_SHARE ? 'budget' : undefined;
     };
+    /** 不用查來源就知道要停的（每一檔都看，沒東西要查時也不空轉）。 */
+    const quickStop = (): string | undefined => (stopping ? 'stopping' : !inWindow() ? 'time' : undefined);
     const stopWhy = (estimate: number): string | undefined => {
-      if (stopping) return 'stopping';
-      if (!manual && !inWindow()) return 'time';
+      const q = quickStop();
+      if (q) return q;
+      if (max !== undefined && sent >= max) return 'max';
+      if (usageBroken) return 'noUsage';
       return budgetLeft(estimate);
     };
 
-    /** 查一次、寫進去；回傳查到幾根（查失敗是 undefined）。stockDays 是這個請求涵蓋的有成交的天數（量流量用）。 */
+    let sampleFrom = await readUsed();
+    if (sampleFrom === undefined) { report.stopped = 'noUsage'; report.endedAt = now(); return; }
+
+    /**
+     * 查一次、寫進去；回傳查到幾根。stockDays 是這個請求涵蓋的有成交的天數（估流量用）。
+     * 失敗的回傳原因與要不要停這一輪（停掉了、預算不夠、連續失敗好幾次）。
+     */
     const pull = async (instrument: InstrumentId, start: TradingDay, end: TradingDay, stockDays: number, expectData: boolean): Promise<{ bars: number } | { failed: string; stop: boolean }> => {
-      if (sampleFrom === undefined) sampleFrom = await readUsed();
+      sent++;
       const outcome = await scheduler.request<Bar[]>({
         kind: 'history.bar', key: start === end ? `history.bar|${instrument}|${start}` : `minute.backfill|${instrument}|${start}|${end}`,
         estimateBytes: dayBytes(cost) * Math.max(1, stockDays), expectData,
         isEmpty: (v) => v.length === 0,
         run: () => options.historyBars({ instrument, interval: '1m', start, end }),
       });
-      // 停掉了、預算不夠：這一輪不再查。其他的失敗（逾時、來源回錯）跳過這一檔。
-      if (!outcome.ok) return { failed: outcome.code ?? outcome.reason, stop: outcome.reason === 'halted' || outcome.reason === 'budget' };
-      sampleDays += stockDays;
+      if (!outcome.ok) {
+        if (outcome.reason === 'halted' || outcome.reason === 'budget') return { failed: outcome.code ?? outcome.reason, stop: true };
+        // 其他的失敗（逾時、來源回錯）跳過這一檔；連續好幾個就是來源出了問題，停這一輪。
+        return ++failStreak >= FAIL_STREAK ? { failed: 'sourceFailed', stop: true } : { failed: outcome.code ?? outcome.reason, stop: false };
+      }
+      failStreak = 0;
+      const bars = outcome.value.filter((b) => b.instrument === instrument && b.interval === '1m' && b.tradingDay >= start && b.tradingDay <= end);
+      // 只算真的回來的天數（回空的請求很小，算進分母會把估計值拉低：3.2「偏大不偏小」）。
+      sampleDays += new Set(bars.map((b) => b.tradingDay)).size;
       if (++sinceSample >= (cost.stockDays > 0 ? COST_SAMPLE_EVERY : COST_FIRST_SAMPLE)) {
         const used = await readUsed();
+        if (used === undefined) usageBroken = true;
         // 來源的用量可能晚更新：差是 0 的不算（不然估計值變成最小，送太快）。
-        if (used !== undefined && sampleFrom !== undefined && used > sampleFrom && sampleDays > 0) {
+        else if (sampleFrom !== undefined && used > sampleFrom && sampleDays > 0) {
           cost.bytes += used - sampleFrom;
           cost.stockDays += sampleDays;
           await host.storage.setSetting(COST_SETTING, JSON.stringify(cost));
@@ -165,10 +216,11 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         sampleDays = 0;
         sampleFrom = used;
       }
-      const bars = outcome.value.filter((b) => b.instrument === instrument && b.interval === '1m' && b.tradingDay >= start && b.tradingDay <= end);
       if (bars.length) {
-        await host.storage.importMinuteBars(bars);
-        for (const b of bars) months.add(b.tradingDay.slice(0, 7));
+        // 寫之前先記「要重出」：寫到一半被強制結束，那個月照樣會重出。
+        const fresh = [...new Set(bars.map((b) => b.tradingDay.slice(0, 7)))].filter((m) => !months.has(m));
+        if (fresh.length) { for (const m of fresh) months.add(m); await markMinuteDirty(host.storage, fresh); }
+        await host.storage.importMinuteBars(bars, { replaceCore: true });
       }
       return { bars: bars.length };
     };
@@ -178,142 +230,212 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       .map((i) => ({ i, volume: host.core.snapshots.get(i.instrument)?.volume ?? 0 }))
       .sort((a, b) => b.volume - a.volume || (a.i.instrument < b.i.instrument ? -1 : 1));
 
+    /**
+     * 確認來源還好好的：查一次最近一個交易日成交量最大的那一檔（那一天收完了才查）。這一天一定有資料，回空就照排程的規則停掉當天的查詢。
+     * 驗不了（還沒收完、沒有快照）也當成不好。
+     */
+    const control = async (): Promise<boolean> => {
+      if (!day || !settled(day)) return false;
+      const top = ranked().find(({ i }) => { const s = host.core.snapshots.get(i.instrument); return !!s && s.tradingDay === day && s.volume > 0; })?.i.instrument;
+      if (!top) return false;
+      report.controls++;
+      const r = await pull(top, day, day, 1, true);
+      if ('failed' in r || r.bars === 0) return false;
+      emptyRun = 0;
+      return true;
+    };
+    /** 該有資料卻是空的：連續 limit 個就查一次對照；對照有資料就接著做，沒有就回傳停下的原因。 */
+    const afterEmpty = async (limit: number): Promise<string | undefined> => {
+      if (++emptyRun < limit) return undefined;
+      return (await control()) ? undefined : 'sourceEmpty';
+    };
+
     try {
       // 當天的（3.4）：收盤那一份快照裡有成交的每一檔。
-      const day = host.core.tradingDay;
-      if (day && now() >= localToMicros('TWSE', day, Math.floor(MINUTE_START / 60), MINUTE_START % 60)) {
+      if (day && settled(day)) {
         report.today.day = day;
         for (const { i } of ranked()) {
+          const q = quickStop();
+          if (q) { report.stopped = q; return; }
           const snap = host.core.snapshots.get(i.instrument);
           if (!snap || snap.tradingDay !== day || snap.volume <= 0) continue;
           const venue = parseInstrumentId(i.instrument).venue;
-          const from = localToMicros(venue, day);
-          const cov = await host.storage.minuteCoverage(i.instrument, from, localToMicros(venue, addDays(day, 1)));
-          if (dayComplete(cov.minute.find((m) => m.day === day), venue, day)) { report.today.skipped++; continue; }
+          const cov = await host.storage.minuteCoverage(i.instrument, localToMicros(venue, day), localToMicros(venue, addDays(day, 1)));
+          if (dayComplete(cov.minute.find((m) => m.day === day))) { report.today.skipped++; continue; }
           const why = stopWhy(dayBytes(cost));
           if (why) { report.stopped = why; return; }
           report.today.requested++;
-          const r = await pull(i.instrument, day, day, 1, true);
+          const r = await pull(i.instrument, day, day, 1, false);
           if ('failed' in r) { report.today.failed++; if (r.stop) { report.stopped = r.failed; return; } continue; }
-          report.today.written += r.bars;
+          if (r.bars > 0) { emptyRun = 0; report.today.written += r.bars; continue; }
+          report.today.empty++;
+          const e = await afterEmpty(TODAY_EMPTY_STREAK);
+          if (e) { report.stopped = e; return; }
         }
       }
 
       // 往前回補（3.5）。
       const base = day ?? localParts(now(), 'TWSE').day;
-      const state = await readJson<BackfillState>(BACKFILL_SETTING, { windowsDone: 0 });
+      const state = await loadBackfill();
       const yesterday = addDays(base, -1);
+      // 最近幾段：至少 2 段，伺服器關了很久的話一直看到上次看完的那一段。
       const recent: { start: TradingDay; end: TradingDay }[] = [];
-      let w = windowOf(yesterday);
-      for (let n = 0; n < RECENT_WINDOWS; n++) { recent.push({ start: w.start, end: w.end < yesterday ? w.end : yesterday }); w = previousWindow(w.start); }
+      for (let w = windowOf(yesterday); ; w = previousWindow(w.start)) {
+        if (recent.length && state.cursor && w.start <= state.cursor) break;
+        recent.push({ start: w.start, end: w.end < yesterday ? w.end : yesterday });
+        if (recent.length >= RECENT_WINDOWS && (!state.recentThrough || w.start <= state.recentThrough)) break;
+      }
       if (!state.cursor || state.cursor >= recent.at(-1)!.start) {
-        state.cursor = w.start;
-        await host.storage.setSetting(BACKFILL_SETTING, JSON.stringify(state));
+        state.cursor = previousWindow(recent.at(-1)!.start).start;
+        await saveBackfill(state);
       }
 
       /**
-       * 做一段；回傳 'done'（做完）、'earliest'（到了來源最早的日子）、'noDaily'（這一段沒有任何官方日 K：交易所的歷史還沒補到這裡，
-       * 或已經早於它的起點，停在這裡、下一輪再看）或停下的原因。
+       * 做一段；result 是 'done'（做完）、'earliest'（到了來源最早的日子）、'noDaily'（這一段沒有任何官方日 K：交易所的歷史還沒補到這裡，
+       * 或已經早於它的起點，停在這裡、下一輪再看）或停下的原因。failed 是查失敗、跳過的檔數（之後再看這一段）。
        */
-      const doWindow = async (win: { start: TradingDay; end: TradingDay }): Promise<string> => {
-        let streak = 0;
+      const doWindow = async (win: { start: TradingDay; end: TradingDay }): Promise<{ result: string; failed: number }> => {
+        report.backfill.windows++;
+        let windowEmpty = 0;
+        let hasData = false;
         let anyTraded = false;
+        let failed = 0;
         for (const { i } of ranked()) {
+          const q = quickStop();
+          if (q) return { result: q, failed };
           const venue = parseInstrumentId(i.instrument).venue;
           const cov = await host.storage.minuteCoverage(i.instrument, localToMicros(venue, win.start), localToMicros(venue, addDays(win.end, 1)));
           const traded = cov.daily.filter((d) => d.official && d.volume > 0).map((d) => d.day);
           if (traded.length) anyTraded = true;
           const byDay = new Map(cov.minute.map((m) => [m.day, m]));
-          const missing = traded.filter((d) => !dayComplete(byDay.get(d), venue, d));
+          const missing = traded.filter((d) => !dayComplete(byDay.get(d)));
+          if (missing.length < traded.length) hasData = true;
           if (!missing.length) continue;
           const first = missing[0]!;
           const lastDay = missing.at(-1)!;
           const stockDays = traded.filter((d) => d >= first && d <= lastDay).length;
           const why = stopWhy(dayBytes(cost) * stockDays);
-          if (why) return why;
+          if (why) return { result: why, failed };
           report.backfill.requested++;
           const r = await pull(i.instrument, first, lastDay, stockDays, false);
           if ('failed' in r) {
             report.backfill.failed++;
-            if (r.stop) return r.failed;
+            failed++;
+            if (r.stop) return { result: r.failed, failed };
             continue;
           }
-          if (r.bars > 0) { streak = 0; report.backfill.written += r.bars; continue; }
+          if (r.bars > 0) { hasData = true; emptyRun = 0; report.backfill.written += r.bars; continue; }
           report.backfill.empty++;
-          if (++streak < EMPTY_STREAK) continue;
-          // 連續好幾檔都是空的：再查一次最近一個交易日成交量最大的那一檔，有資料就是到了來源最早的日子；沒有就是來源或額度的問題。
-          const top = ranked()[0]?.i.instrument;
-          if (!top || !day) return 'emptyStreak';
-          const control = await pull(top, day, day, 1, false);
-          if ('failed' in control || control.bars === 0) return 'sourceEmpty';
-          return 'earliest';
+          windowEmpty++;
+          if (!hasData) {
+            // 這一段到現在沒有任何一檔有資料：照成交量排前面的 20 檔都空，再確認來源好好的，就是到了來源最早的日子。
+            emptyRun++;
+            if (windowEmpty < EMPTY_STREAK) continue;
+            return { result: (await control()) ? 'earliest' : 'sourceEmpty', failed };
+          }
+          const e = await afterEmpty(EMPTY_STREAK);
+          if (e) return { result: e, failed };
         }
-        return anyTraded ? 'done' : 'noDaily';
+        // 最後幾個是空的：推進之前先確認來源好好的（不然超過流量時回的空會被當成這一段做完）。
+        if (emptyRun > 0 && !(await control())) return { result: 'sourceEmpty', failed };
+        return { result: anyTraded ? 'done' : 'noDaily', failed };
+      };
+      const STOPS_WINDOW = (r: string) => r !== 'done' && r !== 'noDaily' && r !== 'earliest';
+      const noteRetry = (start: TradingDay, failed: number) => {
+        const set = new Set(state.retry ?? []);
+        if (failed) set.add(start); else set.delete(start);
+        state.retry = [...set].sort().reverse();
+        if (!state.retry.length) delete state.retry;
       };
 
       for (const win of recent) {
-        report.backfill.windows++;
-        const r = await doWindow(win);
-        if (r === 'earliest') break;
-        if (r !== 'done' && r !== 'noDaily') { report.stopped = r; return; }
+        const { result, failed } = await doWindow(win);
+        if (STOPS_WINDOW(result)) { report.stopped = result; return; }
+        noteRetry(win.start, failed);
       }
+      state.recentThrough = yesterday;
+      await saveBackfill(state);
+
+      for (const start of [...(state.retry ?? [])]) {
+        if (recent.some((w) => w.start === start)) continue;
+        const { result, failed } = await doWindow(windowOf(start));
+        if (STOPS_WINDOW(result)) { report.stopped = result; return; }
+        noteRetry(start, failed);
+        await saveBackfill(state);
+      }
+
       while (!state.earliest) {
         const win = windowOf(state.cursor);
-        report.backfill.windows++;
-        const r = await doWindow(win);
-        if (r === 'earliest') {
+        const { result, failed } = await doWindow(win);
+        if (result === 'earliest') {
           state.earliest = addDays(win.end, 1);
           host.log.info('minute.earliest', { earliest: state.earliest });
-          await host.storage.setSetting(BACKFILL_SETTING, JSON.stringify(state));
+          await saveBackfill(state);
           break;
         }
-        if (r !== 'done') { report.stopped = r; return; }
+        if (result !== 'done') { report.stopped = result; return; }
+        noteRetry(win.start, failed);
         state.windowsDone++;
         state.cursor = previousWindow(win.start).start;
-        await host.storage.setSetting(BACKFILL_SETTING, JSON.stringify(state));
+        await saveBackfill(state);
       }
       report.stopped = 'finished';
     } finally {
       report.endedAt = now();
-      if (months.size) await markMinuteDirty(host.storage, [...months]);
-      host.log.info('minute.round', { stopped: report.stopped, today: report.today.requested, backfill: report.backfill.requested, empty: report.backfill.empty });
+      host.log.info('minute.round', { stopped: report.stopped, today: report.today.requested, backfill: report.backfill.requested, empty: report.backfill.empty, controls: report.controls });
     }
   };
 
-  const start = (manual: boolean): string => {
+  const start = (max?: number): string => {
     if (running) return 'busy';
     if (stopping) return 'stopping';
     running = true;
-    current = round(manual).catch((error: unknown) => {
+    current = round(max).catch((error: unknown) => {
       if (last) last.stopped = `error:${error instanceof Error ? error.name : 'unknown'}`;
       host.log.warn('minute.failed', { kind: error instanceof Error ? error.name : 'unknown' });
     }).finally(() => { running = false; });
     return 'started';
   };
 
-  /** 有事做才開始：一輪結束的原因是時間到、伺服器要關以外的（預算用完、做完）就等下一個晚上。 */
+  /** 有事做才開始：一輪停在預算用完、做完、來源回空之後，等下一個晚上（14:30 起算）。 */
   let doneFor: string | undefined;
-  const tick = () => {
+  const tick = async () => {
     if (running || stopping || !inWindow() || options.exportBusy?.()) return;
-    // 同一個「晚上」（14:30 起算）一輪停在預算或做完之後就不再開。
+    if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
     const night = localParts(now() - MINUTE_START * 60_000_000, 'TWSE').day;
-    if (doneFor === night) return;
-    start(false);
-    void current?.then(() => { if (last?.stopped && last.stopped !== 'stopping' && last.stopped !== 'time') doneFor = night; });
+    if (doneFor === night || running || stopping) return;
+    if (start() !== 'started') return;
+    void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
   };
-  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
+  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
 
   return {
     busy: () => running,
     commands: {
-      'minute-run': async () => ({ result: options.exportBusy?.() ? 'exportBusy' : start(true) }),
+      'minute-run': async (args) => {
+        if (options.exportBusy?.()) return { result: 'exportBusy' };
+        if (!inWindow()) return { result: 'notNow', why: '14:30 到隔天 07:30 才能跑（14:00 以前的歷史 K 一天只能查 54 次，留給盤中）' };
+        const max = typeof args.max === 'number' && Number.isInteger(args.max) && args.max > 0 ? args.max : undefined;
+        return { result: start(max) };
+      },
+      'minute-auto': async (args) => {
+        if (args.on !== true && args.on !== false) throw new AdminError('要給 on 或 off');
+        await host.storage.setSetting(AUTO_SETTING, args.on ? 'on' : undefined);
+        return { result: args.on ? 'on' : 'off' };
+      },
+      'minute-reset': async () => {
+        if (running) throw new AdminError('正在跑一輪：等它停了再重設');
+        await host.storage.setMarketMeta(BACKFILL_META, undefined);
+        return { result: 'ok' };
+      },
       'minute-status': async () => {
         const cost = await loadCost();
         const s = host.core.scheduler.status();
+        const backfill = await loadBackfill();
         return {
-          running, last: last ?? null,
+          running, auto: (await host.storage.getSetting(AUTO_SETTING)) === 'on', last: last ?? null,
           cost: { bytesPerStockDay: cost.stockDays ? Math.round(cost.bytes / cost.stockDays) : null, stockDays: cost.stockDays, estimate: dayBytes(cost) },
-          backfill: await readJson<BackfillState>(BACKFILL_SETTING, { windowsDone: 0 }),
+          backfill: { ...backfill, retry: backfill.retry?.length ?? 0 },
           scheduler: { historyToday: s.historyToday, historyAfterClose: s.historyAfterClose, usedBytes: s.usedBytes ?? null, ledgerBytes: s.ledgerBytes, budgetBytes: s.budgetBytes ?? null, limitBytes: s.limitBytes ?? null },
         };
       },

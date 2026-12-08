@@ -239,8 +239,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const venue = parseInstrumentId(id).venue;
           const read = await host.storage.readBars({ instrument: id, interval: '1m', from: localToMicros(venue, day), to: localToMicros(venue, addDays(day, 1)) });
           const history = read.bars.filter((b) => b.source !== 'core');
-          const lastHistory = history.length ? history.at(-1)!.start : null;
-          return dayComplete({ core: read.bars.length - history.length, history: history.length, lastHistory }, venue, day) ? history : undefined;
+          return dayComplete({ core: read.bars.length - history.length, history: history.length }) ? history : undefined;
         } catch { return undefined; }
       };
       const liveFile = (day: string) => join(measureDir, `live-bars-${day}.json`);
