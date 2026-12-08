@@ -55,8 +55,13 @@ export interface SnapshotStoreOptions {
   scheduler: Scheduler;
   /** 有變的那一檔送進匯流排。 */
   publish(snapshot: Snapshot): void;
-  /** 全市場的那一份有新版。 */
-  onVersion(version: number): void;
+  /**
+   * 全市場的那一份有新版。fresh 是這一次有回來的那幾檔與查它的那一批送出去的時間（系統時鐘；沒給 now 時是 0）：
+   * 到價提醒用它判斷這一份有沒有包含某一段時間（4b 第 2 點）。
+   */
+  onVersion(version: number, fresh: ReadonlyMap<InstrumentId, Micros>): void;
+  /** 系統時鐘（微秒）：記下每一批送出去的時間。 */
+  now?: () => Micros;
   /** 刷新回來之後存起來（重開時用 restore 放回來）。 */
   persist?(tradingDay: TradingDay, snapshots: Snapshot[]): Promise<void>;
   /**
@@ -178,8 +183,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       let count = 0;
       let failed = false;
       const returned = new Set<InstrumentId>();
+      const fresh = new Map<InstrumentId, Micros>();
       for (let i = 0; i < list.length; i += SNAPSHOT_BATCH) {
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
+        const askedAt = options.now?.() ?? 0;
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
           kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: true,
           isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
@@ -194,6 +201,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           if (incoming.tradingDay !== tradingDay) continue;
           snapshots.set(incoming.instrument, combine(snapshots.get(incoming.instrument), incoming));
           returned.add(incoming.instrument);
+          fresh.set(incoming.instrument, askedAt);
           count++;
         }
       }
@@ -202,7 +210,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         version++;
         if (!failed) refreshedAt = Math.max(refreshedAt ?? slot, slot);
         refreshCount++;
-        options.onVersion(version);
+        options.onVersion(version, fresh);
         const day = tradingDay;
         if (day !== undefined && options.persist) {
           await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));

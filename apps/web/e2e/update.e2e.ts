@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { DESKTOP, DIST, launchBrowser, pairedPage, startServer } from './harness.ts';
 import type { E2EServer } from './harness.ts';
@@ -77,4 +78,54 @@ test('伺服器換了新版：切回前景時發現，出現提示；點了重�
   assert.deepEqual(await shellCaches(page), [shell]);
   assert.equal(await page.locator('.update-banner').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+test('到價提醒的推播（第一批 4b）：service worker 照 tag 合成一則、只開 App 裡的網址、記下收到的時間；App 連上後交回伺服器', async (t) => {
+  // 精簡版的無頭 Chromium 一律拒絕通知的權限：這一個用完整版的（新的無頭模式）。
+  const full = await chromium.launch({ channel: 'chromium' });
+  t.after(() => full.close());
+  const opened = await pairedPage(full, server, DESKTOP);
+  const page = opened.page;
+  await opened.context.grantPermissions(['notifications'], { origin: server.origin });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15_000 });
+  const cdp = await opened.context.newCDPSession(page);
+  const registration = new Promise<string>((resolve) => {
+    cdp.on('ServiceWorker.workerRegistrationUpdated', (event) => {
+      const found = event.registrations.find((r) => !r.isDeleted);
+      if (found) resolve(found.registrationId);
+    });
+  });
+  await cdp.send('ServiceWorker.enable');
+  const registrationId = await registration;
+  const deliver = (data: Record<string, unknown>) => cdp.send('ServiceWorker.deliverPushMessage', { origin: server.origin, registrationId, data: JSON.stringify(data) });
+  const shown = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ tag: n.tag, url: (n.data as { url?: string } | null)?.url ?? null })));
+  // 反斜線開頭的網址瀏覽器會解成別的網站：改開首頁。
+  await deliver({ kind: 'alert', title: 'SIM 甲', body: '漲到 10.00', tag: 'alert:a1:2026-12-01', url: '/\\evil.example/x', eventId: 42 });
+  // waitForFunction 不等非同步的條件：自己輪詢。
+  const until = async (check: () => Promise<boolean>, what: string) => {
+    const end = Date.now() + 10_000;
+    while (!(await check())) { if (Date.now() > end) throw new Error(`等不到：${what}`); await page.waitForTimeout(100); }
+  };
+  await until(async () => (await shown()).length > 0, '通知');
+  assert.deepEqual(await shown(), [{ tag: 'alert:a1:2026-12-01', url: '/' }]);
+  // 同一個 tag 的重送：還是一則，網址換成新的那一則的。
+  await deliver({ kind: 'alert', title: 'SIM 甲', body: '漲到 10.00', tag: 'alert:a1:2026-12-01', url: '/?instrument=SIM%3AA001', eventId: 42 });
+  await until(async () => (await shown())[0]?.url !== '/', '換成新的那一則');
+  assert.deepEqual(await shown(), [{ tag: 'alert:a1:2026-12-01', url: '/?instrument=SIM%3AA001' }]);
+  const receipts = () => page.evaluate(async () => ((await caches.has('push-receipts')) ? (await (await caches.open('push-receipts')).keys()).map((r) => new URL(r.url).pathname) : []));
+  assert.deepEqual(await receipts(), ['/receipts/42']);
+  // 重新連上：量到第一次來回時間之後交回，交出去就刪掉。
+  const frames: string[] = [];
+  page.on('websocket', (ws) => ws.on('framesent', (frame) => frames.push(String(frame.payload))));
+  await page.reload();
+  await page.waitForSelector('.status[data-device="open"]', { timeout: 15_000 });
+  const deadline = Date.now() + 15_000;
+  while (!frames.some((f) => f.includes('"alert.received"')) && Date.now() < deadline) await page.waitForTimeout(100);
+  const message = JSON.parse(frames.find((f) => f.includes('"alert.received"'))!) as { now: number; rtt?: number; receipts: { eventId: number; at: number }[] };
+  assert.equal(message.receipts.length, 1);
+  assert.equal(message.receipts[0]!.eventId, 42);
+  assert.ok(message.now >= message.receipts[0]!.at && message.now - message.receipts[0]!.at < 60_000);
+  assert.equal(typeof message.rtt, 'number');
+  assert.deepEqual(await receipts(), []);
+  assert.deepEqual(opened.errors, []);
 });

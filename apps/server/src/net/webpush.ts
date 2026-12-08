@@ -91,18 +91,19 @@ export function encryptPayload(options: { plaintext: Uint8Array; uaPublic: Uint8
 
 /**
  * 真的送出去的那一段：每個訂閱各自加密、簽 VAPID，用 fetch 送；不跟著轉址走（4-15），帶 TTL（4b）。
- * 加密失敗（訂閱的金鑰壞了）算 failed。
+ * 加密失敗（訂閱的金鑰壞了）、端點不合法、推播服務回 4xx（429 以外）算 rejected，不重送；
+ * 逾時、連不上、5xx、429 算 failed，帶期限的會重送（push.ts）。
  */
 export function webPushTransport(options: { keys: VapidKeys; sub?: string; nowSeconds?: () => number; fetchImpl?: typeof fetch; timeoutMs?: number }): PushTransport {
   const fetchImpl = options.fetchImpl ?? fetch;
   const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   return async (subscription: PushSubscriptionRecord, payload: Uint8Array) => {
-    if (!isPushEndpoint(subscription.endpoint)) return 'failed';
+    if (!isPushEndpoint(subscription.endpoint)) return 'rejected';
     let body: Buffer;
     try {
       body = encryptPayload({ plaintext: payload, uaPublic: fromB64url(subscription.p256dh), uaAuth: fromB64url(subscription.auth) });
     } catch {
-      return 'failed';
+      return 'rejected';
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
@@ -123,7 +124,8 @@ export function webPushTransport(options: { keys: VapidKeys; sub?: string; nowSe
       await response.body?.cancel().catch(() => undefined);
       if ((response.status >= 300 && response.status < 400) || response.type === 'opaqueredirect') return 'redirect';
       if (response.status === 404 || response.status === 410) return 'gone';
-      return response.ok ? 'sent' : 'failed';
+      if (response.ok) return 'sent';
+      return response.status >= 400 && response.status < 500 && response.status !== 429 ? 'rejected' : 'failed';
     } catch {
       return 'failed';
     } finally {

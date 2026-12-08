@@ -22,7 +22,7 @@ import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { encodeSnapshots } from '@istock/model';
-import type { InstrumentId, Micros } from '@istock/model';
+import type { AlertsResponse, InstrumentId, Micros } from '@istock/model';
 import type { Core } from '../core/core.ts';
 import type { Logger } from '../core/log.ts';
 import type { Timers } from '../core/scheduler.ts';
@@ -336,7 +336,11 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
-      case 'alerts': json(res, 200, { tradingDay: core.tradingDay ?? null, alerts: core.alerts.list(), events: await core.alerts.events() }, extra); return;
+      case 'alerts': {
+        const body: AlertsResponse = { tradingDay: core.tradingDay ?? null, alerts: core.alerts.list(), events: await core.alerts.events(), snapshotMode: core.alerts.snapshotMode() };
+        json(res, 200, body, extra);
+        return;
+      }
       case 'instruments': {
         // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
         const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));

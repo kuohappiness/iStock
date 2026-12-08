@@ -79,10 +79,12 @@ export type AlertCommand =
 
 export type AlertRejectCode =
   | 'badOpId' | 'badCommand' | 'badInstrument' | 'badValue' | 'unknownAlert' | 'alertExists' | 'staleRevision'
-  | 'tooManyAlerts' | 'alreadyMet';
+  | 'tooManyAlerts' | 'alreadyMet'
+  /** 有提醒的商品已經佔了即時訂閱額度的五成（4b 第 1 點）：新的商品不能再設。 */
+  | 'tooManyInstruments';
 
-/** 設定成功時一起回的提示：price 對齊過升降單位、今天碰不到、邊還不知道、等今天的參考價。 */
-export type AlertNote = 'aligned' | 'unreachable' | 'unknownSide' | 'waitingReference';
+/** 設定成功時一起回的提示：price 對齊過升降單位、今天碰不到、邊還不知道、等今天的參考價、沒有一台訂了推播（4b 第 5 點）。 */
+export type AlertNote = 'aligned' | 'unreachable' | 'unknownSide' | 'waitingReference' | 'noPushDevice';
 
 export type AlertResult =
   | { ok: true; alert?: Alert; deleted?: string; notes: AlertNote[] }
@@ -128,6 +130,8 @@ export interface AlertsResponse {
   tradingDay: TradingDay | null;
   alerts: Alert[];
   events: AlertEvent[];
+  /** 拿不到即時訂閱、改用快照判斷的那幾檔（4b 第 1 點；面板標出來）。 */
+  snapshotMode: InstrumentId[];
 }
 
 /** 推給所有連著的裝置：改過的提醒整條給、刪掉的給 id。 */
@@ -176,6 +180,7 @@ export type ServerMessage =
   | { type: 'alert.result'; opId: string | null; result: AlertResult }
   | { type: 'alert.change'; change: AlertChange }
   | { type: 'alert.event'; event: AlertEvent }
+  | { type: 'alert.mode'; snapshotMode: InstrumentId[] }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
@@ -185,4 +190,9 @@ export type DeviceMessage =
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
   | { type: 'alert.command'; opId: string; command: AlertCommand }
+  /**
+   * 手機收到推播的時間（B1-4-10）：service worker 在 push 事件記下的裝置時間（epoch 毫秒），連上時交回。
+   * now 是送出這則時的裝置時間、rtt 是最近一次 ping 的來回（毫秒）：伺服器用「收到這則的時間 − (now − at) − rtt/2」換成自己的時鐘。
+   */
+  | { type: 'alert.received'; now: number; rtt?: number; receipts: { eventId: number; at: number }[] }
   | { type: 'ping' | 'pong'; t: number };

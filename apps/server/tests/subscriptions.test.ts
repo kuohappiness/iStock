@@ -414,3 +414,34 @@ test('3-7 來源說「沒有這一檔」的當天不再訂，換日之後再試�
   await m.settled();
   assert.ok(adapter.active.has('SIM:GONE|trade'), '換日之後訂到了');
 });
+
+test('B1-4-5 提醒的訂閱：只設了提醒、不在自選股、沒人看的那一檔只訂成交，5 分鐘、30 分鐘後都還訂著', async () => {
+  const { m, adapter, advance } = manager(20);
+  m.setDemand('alerts', 'alert', ['SIM:AL']);
+  await m.settled();
+  assert.deepEqual(adapter.calls, ['+SIM:AL|trade']);
+  for (const minutes of [5, 25]) {
+    advance(minutes * 60_000_000);
+    m.tick();
+    await m.settled();
+    assert.deepEqual([...adapter.active], ['SIM:AL|trade'], `${minutes} 分鐘後`);
+  }
+  assert.equal(m.mode('SIM:AL'), 'realtime');
+});
+
+test('B1-4-5 額度小：正在看的不會被提醒擠掉，提醒不會被自選股擠掉', async () => {
+  const { m, adapter } = manager(3);
+  m.setWatchlistOrder(['SIM:W00']);
+  m.setDemand('watchlist', 'watchlist', ['SIM:W00']);
+  m.setDemand('alerts', 'alert', ['SIM:AL']);
+  m.setDemand('d1', 'viewing', ['SIM:X']);
+  await m.settled();
+  assert.deepEqual([...adapter.active].sort(), ['SIM:AL|trade', 'SIM:X|book', 'SIM:X|trade']);
+  assert.equal(m.mode('SIM:W00'), 'snapshot');
+  // 額度再小一個：退的是提醒（比正在看的低），不是正在看的。
+  m.setLimit(2);
+  await m.settled();
+  assert.deepEqual([...adapter.active].sort(), ['SIM:X|book', 'SIM:X|trade']);
+  assert.equal(m.mode('SIM:AL'), 'snapshot');
+  assert.equal(m.baseLimit, 2);
+});

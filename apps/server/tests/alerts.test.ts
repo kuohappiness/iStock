@@ -27,16 +27,21 @@ const INSTRUMENT: Instrument = {
   type: 'instrument', v: 0, source: 'test', ts: 0, instrument: ID, symbol: '00009', venue: 'TWSE', name: '模擬甲', kind: 'stock',
   currency: 'TWD', priceDecimals: 2, lotSize: 1000, tickRule: 'tw-stock',
 };
+/** 第二檔（只有商品資料，4b 的額度測試用）。 */
+const ID2 = 'TWSE:00007';
+const INSTRUMENT2: Instrument = { ...INSTRUMENT, instrument: ID2, symbol: '00007', name: '模擬乙' };
 
 /** 假的行情：今天的交易日、參考價、今天的成交價與高低（成交時跟著更新，和核心先更新快照再判斷一樣）。 */
 function fakeMarket() {
-  const state: { day: string; ref: number | undefined; last: number | undefined; high: number | undefined; low: number | undefined } = { day: DAY1, ref: 5000, last: undefined, high: undefined, low: undefined };
+  const state: { day: string; ref: number | undefined; last: number | undefined; high: number | undefined; low: number | undefined; mode: 'realtime' | 'snapshot' | undefined; mode2: 'realtime' | 'snapshot' | undefined; watching: boolean } = { day: DAY1, ref: 5000, last: undefined, high: undefined, low: undefined, mode: 'realtime', mode2: 'realtime', watching: true };
   return {
     state,
     newDay(day: string, ref: number | undefined) { Object.assign(state, { day, ref, last: undefined, high: undefined, low: undefined }); },
     market: {
       tradingDay: () => state.day,
-      instrument: (id: string) => (id === ID ? INSTRUMENT : undefined),
+      instrument: (id: string) => (id === ID ? INSTRUMENT : id === ID2 ? INSTRUMENT2 : undefined),
+      mode: (id: string) => (id === ID ? state.mode : id === ID2 ? state.mode2 : 'realtime' as const),
+      watching: () => state.watching,
       instrumentDay: (id: string) => (id === ID && state.ref !== undefined
         ? { type: 'instrumentDay' as const, v: 0 as const, source: 'test', ts: 0, instrument: ID, tradingDay: state.day, referencePrice: state.ref, limitUp: Math.round(state.ref * 1.1), limitDown: Math.round(state.ref * 0.9) }
         : undefined),
@@ -63,12 +68,27 @@ interface Harness {
 }
 
 let opCounter = 0;
+/** 假的推播：一台、送到了。 */
+const OK = { sent: true, devices: [{ deviceId: 'dev1', sent: true }] };
 
-async function open(dir: string, options: { market?: ReturnType<typeof fakeMarket>; clock?: { now: number }; notifier?: AlertNotifier; log?: Logger; start?: boolean } = {}): Promise<Harness> {
+interface OpenOptions {
+  market?: ReturnType<typeof fakeMarket>; clock?: { now: number }; notifier?: AlertNotifier; log?: Logger; start?: boolean;
+  quota?: number; pushDevices?: number; onInstruments?: (list: string[]) => void;
+}
+
+async function open(dir: string, options: OpenOptions = {}): Promise<Harness> {
   const market = options.market ?? fakeMarket();
   const clock = options.clock ?? { now: at('08:30:00') };
-  const storage = await openTestStorage({ dir, systemNow: () => clock.now });
-  const alerts = createAlertService({ storage, market: market.market, systemNow: () => clock.now, log: options.log });
+  const real = await openTestStorage({ dir, systemNow: () => clock.now });
+  const pushDevices = options.pushDevices;
+  const storage: Storage = pushDevices === undefined ? real : Object.assign(Object.create(real) as Storage, {
+    pushSubscriptions: async () => Array.from({ length: pushDevices }, (_, i) => ({ deviceId: `d${i}`, endpoint: `https://web.push.apple.com/${i}`, p256dh: 'x', auth: 'y', createdAt: 0 })),
+  });
+  const alerts = createAlertService({
+    storage, market: market.market, systemNow: () => clock.now, log: options.log,
+    ...(options.quota === undefined ? {} : { quota: () => options.quota! }),
+    ...(options.onInstruments ? { onInstruments: options.onInstruments } : {}),
+  });
   const sent: AlertPayload[] = [];
   const changes: AlertChange[] = [];
   const events: AlertEvent[] = [];
@@ -76,7 +96,7 @@ async function open(dir: string, options: { market?: ReturnType<typeof fakeMarke
   alerts.onEvent((e) => events.push(e));
   await alerts.load();
   alerts.onDay(market.state.day);
-  if (options.start !== false) await alerts.start(options.notifier ?? (async (payload) => { sent.push(payload); return 'sent'; }));
+  if (options.start !== false) await alerts.start(options.notifier ?? (async (payload) => { sent.push(payload); return OK; }));
   return {
     storage, alerts, sent, changes, events, market, clock,
     trade(price, hms, extra = {}) {
@@ -397,7 +417,7 @@ test('啟動時送推播的那一邊還沒接上就觸發的：接上時送一�
   assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
   h.trade(5150, '09:00:05');
   await h.alerts.idle();
-  await h.alerts.start(async (payload) => { h.sent.push(payload); return 'sent'; });
+  await h.alerts.start(async (payload) => { h.sent.push(payload); return OK; });
   await h.alerts.idle();
   assert.equal(h.sent.length, 1);
   assert.equal((await h.alerts.events())[0]!.push, 'sent');
@@ -606,7 +626,7 @@ test('啟動時讀待送失敗：照樣接上推播、送排著的，之後的�
   h.trade(5150, '09:00:05');
   await h.alerts.idle();
   h.storage.pendingAlertEvents = () => Promise.reject(new Error('讀不到'));
-  await assert.rejects(h.alerts.start(async (payload) => { h.sent.push(payload); return 'sent'; }));
+  await assert.rejects(h.alerts.start(async (payload) => { h.sent.push(payload); return OK; }));
   h.trade(5300, '09:01:00');
   await h.alerts.idle();
   assert.deepEqual(h.sent.map((p) => p.tag), [`alert:a:${DAY1}`, `alert:b:${DAY1}`]);
@@ -620,7 +640,7 @@ test('讀待送的途中觸發的（已經接上推播）：直接送，不因�
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   h.storage.pendingAlertEvents = async () => { await gate; return original(); };
-  const starting = h.alerts.start(async (payload) => { h.sent.push(payload); return 'sent'; });
+  const starting = h.alerts.start(async (payload) => { h.sent.push(payload); return OK; });
   h.trade(5150, '09:00:05');
   await within((async () => { while (!h.sent.length) await new Promise((r) => setTimeout(r, 5)); })(), '觸發的直接送');
   release();
@@ -643,4 +663,388 @@ test('觸發紀錄第一次寫不進去、第二次寫進去：紀錄一筆、�
   const events = await h.alerts.events();
   assert.deepEqual(events.map((e) => [e.alertId, e.push]), [['a', 'sent']]);
   assert.equal((await h.storage.loadAlerts())[0]!.enabled, false);
+});
+
+// ---- 4b 盯盤與推播 ----
+
+test('B1-4-5 不同商品的提醒到額度的五成：新的商品被拒絕、寫出原因；同一檔再設一條照樣可以', async (t) => {
+  const dir = tempDir(t);
+  const reported: string[][] = [];
+  const h = await open(dir, { quota: 3, onInstruments: (list) => reported.push(list) }); // 3 的五成 = 1 檔
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  const other = await h.command({ ...create('b', 'price.gte', 5200), instrument: ID2 } as AlertCommand);
+  assert.deepEqual(other, { ok: false, code: 'tooManyInstruments' });
+  assert.ok((await h.command(create('c', 'price.lte', 4800))).ok, '同一檔不算新的商品');
+  await h.alerts.idle();
+  assert.deepEqual(reported, [[ID]], '有提醒的那幾檔交給核心去訂');
+  // 一次性的兩條都觸發、停用之後：沒有提醒的商品了，新的商品可以設；核心收到空的清單。
+  h.trade(5200, '09:01:00');
+  h.trade(4800, '09:02:00');
+  await h.alerts.idle();
+  assert.deepEqual(reported.at(-1), []);
+  assert.ok((await h.command({ ...create('b2', 'price.gte', 5200), instrument: ID2 } as AlertCommand)).ok);
+  await h.alerts.idle();
+  assert.deepEqual(reported.at(-1), [ID2]);
+  // 重新啟用原本那一檔的：又超過了。
+  const a = h.alerts.list().find((x) => x.id === 'a')!;
+  assert.deepEqual(await h.command({ op: 'update', alertId: 'a', revision: a.revision, enabled: true, ifMet: true }), { ok: false, code: 'tooManyInstruments' });
+  await h.storage.close();
+});
+
+test('4b 第 5 點：設提醒時一台訂了推播的裝置都沒有，回一個警告', async (t) => {
+  const none = await open(tempDir(t), { pushDevices: 0 });
+  const r = await none.command(create('a', 'price.gte', 5200));
+  assert.ok(r.ok && r.notes.includes('noPushDevice'));
+  await none.storage.close();
+  const one = await open(tempDir(t), { pushDevices: 1 });
+  const r2 = await one.command(create('a', 'price.gte', 5200));
+  assert.ok(r2.ok && !r2.notes.includes('noPushDevice'));
+  await one.storage.close();
+});
+
+test('B1-4-5 設定之後拿不到即時訂閱：盤中、來源連著的時候 60 秒後推一則「改用快照」、標出來；接回即時再推一則；一天最多 2 次', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  const modes: string[][] = [];
+  h.alerts.onMode((list) => modes.push(list));
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  const step = async (seconds: number) => { h.clock.now += seconds * 1_000_000; h.alerts.tick(); await h.alerts.idle(); };
+  h.clock.now = at('09:10:00');
+  h.market.state.mode = 'snapshot';
+  await step(0);
+  await step(59);
+  assert.equal(h.sent.length, 0, '還不到 60 秒');
+  await step(2);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0]!.kind, 'notice');
+  assert.match(h.sent[0]!.body, /00009.*改用快照/);
+  assert.equal(h.sent[0]!.tag, `alert-mode:${DAY1}`);
+  assert.deepEqual(h.alerts.snapshotMode(), [ID]);
+  assert.deepEqual(modes, [[ID]]);
+  // 接回即時：拿掉標記、再推一則。
+  h.market.state.mode = 'realtime';
+  await step(1);
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[1]!.body, /00009.*恢復即時/);
+  assert.deepEqual(h.alerts.snapshotMode(), []);
+  // 第二次：照樣推；第三次只標出來、不推（恢復也不推）。
+  for (const round of [2, 3]) {
+    h.market.state.mode = 'snapshot';
+    await step(1);
+    await step(61);
+    assert.deepEqual(h.alerts.snapshotMode(), [ID], `第 ${round} 次標出來`);
+    h.market.state.mode = 'realtime';
+    await step(1);
+  }
+  assert.equal(h.sent.length, 4, '第三次沒推');
+  // 換日之後次數重算。
+  h.market.newDay(DAY2, 5000);
+  h.alerts.onDay(DAY2);
+  h.market.state.mode = 'snapshot';
+  h.clock.now = at('09:10:00', DAY2);
+  await step(0);
+  await step(61);
+  assert.equal(h.sent.length, 5);
+  assert.equal(h.sent[4]!.tag, `alert-mode:${DAY2}`);
+  await h.storage.close();
+});
+
+test('B1-4-5 來源整個斷線（不是盤中、來源連著）：不計時、不推「改用快照」（斷線歸 4c）', async (t) => {
+  const h = await open(tempDir(t));
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  h.market.state.mode = 'snapshot';
+  h.market.state.watching = false;
+  for (let i = 0; i < 10; i++) { h.clock.now += 10_000_000; h.alerts.tick(); }
+  await h.alerts.idle();
+  assert.equal(h.sent.length, 0);
+  assert.deepEqual(h.alerts.snapshotMode(), []);
+  // 接回來（還是快照）：從這時開始算 60 秒。
+  h.market.state.watching = true;
+  h.alerts.tick();
+  h.clock.now += 30_000_000;
+  h.alerts.tick();
+  await h.alerts.idle();
+  assert.equal(h.sent.length, 0, '接回來才 30 秒');
+  await h.storage.close();
+});
+
+test('4b 第 2 點：用快照的那幾檔每次快照照當天最高價判斷，碰到又回去的也觸發、標「快照」；設定前就碰過、沒有更高的標「判斷不了」一天一次', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  h.market.state.mode = 'snapshot';
+  // 碰到又回去：快照的最高 52.10、最新 51.00。
+  assert.ok((await h.command(create('touch', 'price.gte', 5200))).ok);
+  h.alerts.onLiveMode(ID, 'snapshot'); // 08:30 起就不是即時
+  Object.assign(h.market.state, { last: 5100, high: 5210, low: 5000 });
+  h.clock.now = at('09:30:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  const touch = h.events.find((e) => e.alertId === 'touch')!;
+  assert.equal(touch.kind, 'trigger');
+  assert.equal(touch.via, 'snapshot');
+  assert.equal(touch.late, 'late');
+  assert.equal(touch.tradeTs, undefined, '看不出幾點碰到，不編時間');
+  assert.match(h.sent.find((p) => p.tag.startsWith('alert:touch'))!.body, /快照判斷，最多晚 30 分鐘/);
+  // 設定的時候當天最高已經過價位（52.10 ≥ 52.00 的另一條），之後的快照沒有更高：判斷不了，一天只標一次、不觸發。
+  assert.ok((await h.command(create('before', 'price.gte', 5200))).ok);
+  h.clock.now = at('10:00:00');
+  h.alerts.onSnapshots();
+  Object.assign(h.market.state, { last: 5150 });
+  h.clock.now = at('10:30:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  const before = h.events.filter((e) => e.alertId === 'before');
+  assert.deepEqual([...new Set(before.map((e) => `${e.kind}/${e.late}`))], ['unsure/unknown']);
+  assert.equal(new Set(before.map((e) => e.id)).size, 1, '一天一次');
+  assert.equal(h.alerts.list().find((a) => a.id === 'before')!.enabled, true, '沒有觸發');
+  // 之後更高、碰到價位：觸發。
+  Object.assign(h.market.state, { last: 5150, high: 5220 });
+  h.clock.now = at('11:00:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.ok(h.events.some((e) => e.alertId === 'before' && e.kind === 'trigger' && e.via === 'snapshot'));
+  // 接回即時（接回之後的那一份快照補比過斷掉的那段）之後設的：即時的不看快照。
+  h.market.state.mode = 'realtime';
+  h.alerts.onLiveMode(ID, 'realtime');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.ok((await h.command(create('rt', 'price.gte', 5300))).ok);
+  Object.assign(h.market.state, { high: 5310 });
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'rt'));
+  await h.storage.close();
+});
+
+test('4b 第 2 點：即時訂閱斷了一段又接回，那段碰到又回去的，接回之後才查的快照照樣觸發；比過一次就不再看；不到 1 秒的、接回之後才設的不補比', async (t) => {
+  const h = await open(tempDir(t));
+  assert.ok((await h.command(create('gap', 'price.gte', 5200))).ok);
+  assert.ok((await h.command(create('gap2', 'price.gte', 5300))).ok);
+  h.trade(5100, '09:01:00');
+  // 09:10:00～09:10:20 斷了 20 秒（還不到推「改用快照」的 60 秒），那段碰到 52.10 又回 51.00；接回之後的即時成交都在線下。
+  h.clock.now = at('09:10:00');
+  h.alerts.onLiveMode(ID, 'snapshot');
+  h.clock.now = at('09:10:20');
+  h.alerts.onLiveMode(ID, 'realtime');
+  h.trade(5100, '09:10:21');
+  Object.assign(h.market.state, { high: 5210 });
+  // 接回之前就送出去查的那一批、沒有這一檔的那一份：都不算，記號留著。
+  h.clock.now = at('09:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('09:10:10')]]));
+  h.alerts.onSnapshots(new Map([['SIM:OTHER', at('09:30:00')]]));
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'gap'));
+  // 接回之後才查的這一份帶回那段的最高：觸發、標「快照」「晚到」。
+  h.clock.now = at('10:00:00');
+  h.alerts.onSnapshots(new Map([[ID, at('09:59:00')]]));
+  await h.alerts.idle();
+  const gap = h.events.filter((e) => e.alertId === 'gap' && e.kind === 'trigger');
+  assert.equal(gap.length > 0, true, '接回之後的快照補比到');
+  assert.equal(gap[0]!.via, 'snapshot');
+  assert.equal(gap[0]!.late, 'late');
+  // 比過一次：之後即時的高點（即時的成交已經逐筆看過）再高也不用快照比。
+  Object.assign(h.market.state, { high: 5310 });
+  h.clock.now = at('10:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('10:29:00')]]));
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'gap2'), '補比只做一次');
+
+  // 不到 1 秒（剛設好、訂閱還在等回應）：不補比。
+  assert.ok((await h.command(create('short', 'price.gte', 5400))).ok);
+  h.clock.now = at('10:40:00');
+  h.alerts.onLiveMode(ID, 'snapshot');
+  h.clock.now = at('10:40:00.500');
+  h.alerts.onLiveMode(ID, 'realtime');
+  Object.assign(h.market.state, { high: 5410 });
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'short'));
+
+  // 斷了 5 秒、接回之後才設的提醒：基準是接回之後記的，不拿斷掉那段的高點補比（那是設定之前碰的）。
+  h.clock.now = at('11:00:00');
+  h.alerts.onLiveMode(ID, 'snapshot');
+  h.clock.now = at('11:00:05');
+  h.alerts.onLiveMode(ID, 'realtime');
+  assert.ok((await h.command(create('later', 'price.gte', 5500))).ok);
+  Object.assign(h.market.state, { high: 5510 });
+  h.clock.now = at('11:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('11:29:00')]]));
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'later'));
+  await h.storage.close();
+});
+
+test('4b 第 2 點：快照判斷往下的條件、最新價已經在線的另一邊、已經到的要先離開、每天重新啟用的一天一次', async (t) => {
+  const h = await open(tempDir(t));
+  h.trade(4750, '09:01:00');
+  h.trade(4650, '09:02:00');
+  h.trade(4750, '09:03:00'); // 當天最低 46.50、現在 47.50
+  // 跌到 47.00：設定前就碰過（基準的最低 46.50），之後最新價 46.90 在線下 → 照穿越觸發。
+  assert.ok((await h.command(create('down', 'price.lte', 4700))).ok);
+  // 跌到 46.00：之後的最低 45.90 比基準低 → 觸發。
+  assert.ok((await h.command(create('low', 'price.lte', 4600, { daily: true }))).ok);
+  // 跌到 48.00：設定時已經到了（47.50 ≤ 48.00）→ 要先離開再回來。
+  assert.ok((await h.command(create('met', 'price.lte', 4800, { ifMet: true }))).ok);
+  h.market.state.mode = 'snapshot';
+  h.alerts.onLiveMode(ID, 'snapshot');
+  h.clock.now = at('09:30:00');
+  Object.assign(h.market.state, { last: 4690, low: 4650 });
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['down@4690'], '最新價在線的另一邊');
+  Object.assign(h.market.state, { last: 4700, low: 4590 });
+  h.clock.now = at('10:00:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['down@4690', 'low@4700'], '最低比基準低而且碰到價位');
+  // 每天重新啟用的今天響過了：之後再低也不再響。
+  Object.assign(h.market.state, { last: 4700, low: 4500 });
+  h.clock.now = at('10:30:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.equal(fired(h).filter((f) => f.startsWith('low')).length, 1);
+  // 已經到的那一條：最新價一直在線下，不響；離開（49.00）之後才開始看，再碰到才響。
+  assert.ok(!fired(h).some((f) => f.startsWith('met')));
+  Object.assign(h.market.state, { last: 4900, high: 4900 });
+  h.clock.now = at('11:00:00');
+  h.alerts.onSnapshots();
+  Object.assign(h.market.state, { last: 4850, low: 4450 });
+  h.clock.now = at('11:30:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.ok(fired(h).includes('met@4850'));
+  await h.storage.close();
+});
+
+test('B1-4-6 觸發的推播帶紀錄的編號，送不出去時重送到觸發後 5 分鐘；送不出去記成沒送到；關機時放棄的留在待送', async (t) => {
+  const dir = tempDir(t);
+  const calls: { payload: AlertPayload; retryUntil: number }[] = [];
+  let answer: { sent: boolean; aborted?: boolean; devices: [] } = { sent: false, devices: [] };
+  const h = await open(dir, { notifier: async (payload, retryUntil) => { calls.push({ payload, retryUntil }); return answer; } });
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  assert.ok((await h.command(create('b', 'price.lte', 4800))).ok);
+  h.trade(5200, '09:01:00');
+  await h.alerts.idle();
+  const event = h.events.find((e) => e.alertId === 'a')!;
+  assert.equal(calls[0]!.payload.eventId, event.id);
+  assert.equal(calls[0]!.retryUntil, event.createdAt + 5 * 60 * 1_000_000);
+  assert.equal((await h.alerts.events()).find((e) => e.alertId === 'a')!.push, 'failed');
+  answer = { sent: false, aborted: true, devices: [] };
+  h.trade(4800, '09:02:00');
+  await h.alerts.idle();
+  assert.equal((await h.alerts.events()).find((e) => e.alertId === 'b')!.push, 'pending', '重開時補送');
+  await h.storage.close();
+});
+
+test('B1-4-10 各段的時間都有值、照順序遞增：成交、伺服器收到、判斷完、交給推播服務、推播服務回應、手機收到', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir, {
+    notifier: async () => ({ sent: true, devices: [{ deviceId: 'phone', sent: true, handedAt: h.clock.now + 1_000, respondedAt: h.clock.now + 2_000 }] }),
+  });
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  h.trade(5200, '09:01:00');
+  await h.alerts.idle();
+  const event = h.events.find((e) => e.alertId === 'a')!;
+  h.alerts.received('phone', event.id, h.clock.now + 3_000);
+  h.alerts.received('phone', event.id, h.clock.now + 9_000); // 重複交回的不蓋掉第一次
+  h.alerts.received('phone', 999_999, h.clock.now); // 不認得的紀錄不管
+  const [timing] = h.alerts.timings();
+  const device = timing!.devices[0]!;
+  const order = [timing!.tradeTs!, timing!.recvTs, timing!.judgedAt, device.handedAt!, device.respondedAt!, device.receivedAt!];
+  assert.ok(order.every((v) => typeof v === 'number'), JSON.stringify(timing));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, JSON.stringify(order));
+  assert.ok(new Set(order).size === order.length, '每一段都遞增');
+  await h.storage.close();
+});
+
+test('B1-4-5 接上核心：只設了提醒、不在自選股、沒人看的那一檔由伺服器自己訂成交，5 分鐘、30 分鐘後都還訂著；刪掉之後才放掉', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: simAt('09:00:00') });
+  const id = 'SIM:A002';
+  const reference = h.core.snapshots.get(id)!.referencePrice;
+  const level = addTicks(tickRule(h.core.instrument(id)!.tickRule), reference, 50);
+  const r = await h.core.alerts.apply({ opId: 'o1', deviceId: 'dev1', command: { op: 'create', alertId: 'a', instrument: id, condition: 'price.gte', value: level, daily: false } });
+  assert.ok(r.ok);
+  const units = () => h.core.subscriptions.units().filter((u) => u.instrument === id).map((u) => `${u.kind}:${u.state}:${u.retained}`);
+  assert.ok(await h.waitFor(() => units().join() === 'trade:active:false'), units().join());
+  await h.advance(simAt('09:05:30'), 30_000_000);
+  assert.deepEqual(units(), ['trade:active:false'], '5 分鐘後');
+  await h.advance(simAt('09:35:30'), 60_000_000);
+  assert.deepEqual(units(), ['trade:active:false'], '30 分鐘後');
+  assert.equal(h.core.mode(id), 'realtime');
+  assert.deepEqual(h.core.alerts.snapshotMode(), []);
+  const alert = h.core.alerts.list()[0]!;
+  assert.ok((await h.core.alerts.apply({ opId: 'o2', deviceId: 'dev1', command: { op: 'delete', alertId: 'a', revision: alert.revision } })).ok);
+  assert.ok(await h.waitFor(() => units().join() === 'trade:active:true'), '沒人要了：進保留期');
+});
+
+test('4b 第 1 點：狀態通知一天共用一個 tag，內文寫現況（目前用快照的全部列出來）；盤後才接回的只拿掉標記、不推', async (t) => {
+  const h = await open(tempDir(t));
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  assert.ok((await h.command({ ...create('b', 'price.gte', 5200), instrument: ID2 } as AlertCommand)).ok);
+  const step = async (seconds: number) => { h.clock.now += seconds * 1_000_000; h.alerts.tick(); await h.alerts.idle(); };
+  h.clock.now = at('09:10:00');
+  Object.assign(h.market.state, { mode: 'snapshot', mode2: 'snapshot' });
+  await step(0);
+  await step(61);
+  assert.equal(h.sent.length, 1, '同一刻的合成一則');
+  assert.match(h.sent[0]!.body, /^00007、00009 /);
+  h.market.state.mode2 = 'realtime';
+  await step(1);
+  assert.equal(h.sent[1]!.body, '00007 的提醒恢復即時判斷；00009 仍用快照判斷');
+  // 收盤後才接回：拿掉標記、不推「恢復即時」。
+  h.market.state.watching = false;
+  h.market.state.mode = 'realtime';
+  await step(1);
+  assert.equal(h.sent.length, 2);
+  assert.deepEqual(h.alerts.snapshotMode(), []);
+  await h.storage.close();
+});
+
+test('B1-4-6 任何一台送到就記成已送、推給裝置，不等其他台重送完', async (t) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = await open(tempDir(t), {
+    notifier: async (_payload, _until, onDevice) => {
+      onDevice?.({ deviceId: 'phone', sent: true, handedAt: 1, respondedAt: 2 });
+      await gate; // 另一台還在重送
+      onDevice?.({ deviceId: 'slow', sent: false });
+      return { sent: true, devices: [{ deviceId: 'phone', sent: true, handedAt: 1, respondedAt: 2 }, { deviceId: 'slow', sent: false }] };
+    },
+  });
+  assert.ok((await h.command(create('a', 'price.gte', 5200))).ok);
+  h.trade(5200, '09:01:00');
+  // 寫進資料庫之後才推給裝置：等推的那一則（背景執行緒忙的時候會久一點）。
+  const end = Date.now() + 5_000;
+  while (!h.events.some((e) => e.push === 'sent') && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal((await h.alerts.events())[0]!.push, 'sent', '另一台還沒結束就是已送');
+  assert.ok(h.events.some((e) => e.alertId === 'a' && e.push === 'sent'));
+  release();
+  await h.alerts.idle();
+  assert.equal((await h.alerts.events())[0]!.push, 'sent');
+  assert.equal(h.events.filter((e) => e.push === 'sent').length, 1, '只推一次已送');
+  await h.storage.close();
+});
+
+test('B1-4-5 接上核心：額度被調低、拿不到即時訂閱，盤中 60 秒後標成「改用快照」；接回即時拿掉；收盤後不計時', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: simAt('09:00:00') });
+  const id = 'SIM:A003';
+  const reference = h.core.snapshots.get(id)!.referencePrice;
+  const level = addTicks(tickRule(h.core.instrument(id)!.tickRule), reference, 50);
+  const modes: string[][] = [];
+  h.core.alerts.onMode((list) => modes.push(list));
+  assert.ok((await h.core.alerts.apply({ opId: 'o1', deviceId: 'dev1', command: { op: 'create', alertId: 'a', instrument: id, condition: 'price.gte', value: level, daily: false } })).ok);
+  assert.ok(await h.waitFor(() => h.core.mode(id) === 'realtime'));
+  h.core.subscriptions.setLimit(0);
+  await h.advance(simAt('09:00:30'), 1_000_000);
+  assert.deepEqual(h.core.alerts.snapshotMode(), [], '還不到 60 秒');
+  await h.advance(simAt('09:01:30'), 1_000_000);
+  assert.deepEqual(h.core.alerts.snapshotMode(), [id]);
+  assert.deepEqual(modes.at(-1), [id]);
+  h.core.subscriptions.setLimit(200);
+  assert.ok(await h.waitFor(() => h.core.alerts.snapshotMode().length === 0), '接回即時拿掉標記');
+  // 收盤後（13:30 以後）：拿不到即時也不計時。
+  await h.advance(simAt('13:31:00'), 60_000_000);
+  h.core.subscriptions.setLimit(0);
+  await h.advance(simAt('13:35:00'), 1_000_000);
+  assert.deepEqual(h.core.alerts.snapshotMode(), []);
 });
