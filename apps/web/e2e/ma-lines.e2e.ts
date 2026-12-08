@@ -74,13 +74,23 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   assert.ok(texts.every((t) => /^\S+ \d+\.\d{2}$/.test(t)), `左上角有數值：${texts.join('、')}`);
   // 十字線指到左邊的一根：左上角換成那一根的值；移開回到最後一根（先停住行情，價格不動，比得出來）
   await server.pause();
-  const still = await legend(k);
-  const box = (await k.locator('.kl-chart').boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
-  await until(() => legend(k), (v) => JSON.stringify(v) !== JSON.stringify(still), '十字線那一根的值');
-  await page.mouse.move(box.x + box.width / 2, box.y - 40);
-  await until(() => legend(k), (v) => JSON.stringify(v) === JSON.stringify(still), '移開回到最後一根');
-  await server.resume();
+  try {
+    // 停之前最後一筆的線最多隔 250 毫秒才畫：等左上角隔 400 毫秒讀兩次都一樣
+    let still = await legend(k);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 400));
+      const again = await legend(k);
+      if (JSON.stringify(again) === JSON.stringify(still)) break;
+      still = again;
+    }
+    const box = (await k.locator('.kl-chart').boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
+    await until(() => legend(k), (v) => JSON.stringify(v) !== JSON.stringify(still), '十字線那一根的值');
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await until(() => legend(k), (v) => JSON.stringify(v) === JSON.stringify(still), '移開回到最後一根');
+  } finally {
+    await server.resume();
+  }
 
   // 5 分 K：預設 MA20，改成 EMA144、EMA169
   await chooseMode(k, '5m');

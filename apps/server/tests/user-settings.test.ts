@@ -110,3 +110,13 @@ test('經 WebSocket 存一筆：回結果、推給每一台連著的裝置（改
   wsA.close();
   wsB.close();
 });
+
+test('第 4 版的檔沒有 epoch 那一列（只有開發中的版本建過）：給固定的 v4，其他照常', async (t) => {
+  const dir = tempDir(t);
+  const opened = await openUserdata(join(dir, 'userdata.sqlite'), { now });
+  closeBeforeRemoving(dir, async () => opened.db.close());
+  opened.db.exec("DELETE FROM meta WHERE key = 'user_settings_epoch'"); // leak-ok: meta 表的列名，不是金鑰
+  const store = userdataStore(opened.db);
+  assert.equal(store.putUserSetting(fiveMin, LINES, now()).result.ok, true);
+  assert.deepEqual(store.userSettings(), { epoch: 'v4', revision: 1, items: [{ key: fiveMin, value: LINES, revision: 1 }] });
+});
