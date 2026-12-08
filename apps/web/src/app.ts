@@ -15,7 +15,7 @@ import { Links } from './links.ts';
 import { loadIndicator } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
-import { THEME_KEY } from './theme.ts';
+import { APPEARANCE_KEY } from './theme.ts';
 import App from './ui/App.svelte';
 import Pair from './ui/Pair.svelte';
 import { watchForUpdates } from './update.ts';
@@ -25,7 +25,7 @@ export const DEVICE_KEY = 'istock.device';
 export const PHONE_MAX_WIDTH = 700;
 
 /** 撤銷配對時留著的：只是這台裝置的外觀，沒有資料。 */
-const KEEP_ON_UNPAIR = new Set<string>([THEME_KEY]);
+const KEEP_ON_UNPAIR = new Set<string>([APPEARANCE_KEY]);
 
 /** 清掉裝置上這個 App 存的一切（撤銷、換配對）：IndexedDB、localStorage（版面、選的股票、效能紀錄）。 */
 export async function forgetDevice(): Promise<void> {

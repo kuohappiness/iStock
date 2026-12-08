@@ -5,15 +5,16 @@
 // - 同步：先寫暫存檔、雜湊對了才改名；manifest 一樣；我們出的舊檔刪掉，別的檔不碰；git 的工作樹裡拒絕。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Bar, Instrument } from '@istock/sdk';
 import { localToMicros } from '@istock/sdk';
 import { createKbars, sha256File } from '../src/sources/kbars.ts';
 import type { PublishFetch } from '../src/sources/kbars-publish.ts';
 import { matchesDaily } from '../src/sources/kbars-minute.ts';
-import { checkMirrorDir } from '../src/sources/kbars-mirror.ts';
+import { checkMirrorDir, mirrorFiles } from '../src/sources/kbars-mirror.ts';
 import { markMinuteDirty, minuteDirty } from '../src/sources/minute-dirty.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
@@ -365,4 +366,42 @@ test('官方日 K 還沒公布的月份：交易所又補完一次才再出，�
   assert.notEqual(third.job.startedAt, first.job.startedAt);
   assert.equal(third.job.result.minute.pending, 0);
   assert.deepEqual(await minuteDirty(a.storage), []);
+});
+
+test('中文路徑的資料夾：同步、換掉舊檔、清暫存檔與沒刪成的測試檔都不會讓程式當掉（Node 24 在 Windows 上用 rmSync 刪中文路徑會整個當掉）', async (t) => {
+  const base = tempDir(t);
+  const src = join(base, 'src');
+  const dest = join(base, '中文資料夾', 'K棒');
+  mkdirSync(src);
+  mkdirSync(dest, { recursive: true });
+  const name = 'kbars-1m-2026-11.sqlite';
+  writeFileSync(join(src, name), 'new');
+  const sha = await sha256File(join(src, name));
+  writeFileSync(join(dest, 'kbars-1m-2026-10.sqlite'), 'old');
+  writeFileSync(join(dest, `.${name}.tmp`), 'half');
+  writeFileSync(join(dest, '.istock-write-test-123'), '');
+  writeFileSync(join(dest, '筆記.txt'), 'keep');
+  try {
+    assert.equal(checkMirrorDir(dest).ok, true);
+    assert.equal(existsSync(join(dest, '.istock-write-test-123')), false, '之前沒刪成的測試檔清掉了');
+    const r = await mirrorFiles({
+      src, dest, files: [{ name, sha256: sha, bytes: 3 }], manifestJson: '{}', known: { 'kbars-1m-2026-10.sqlite': 'x' },
+    });
+    assert.deepEqual({ copied: r.copied, removed: r.removed, failed: r.failed }, { copied: 1, removed: 1, failed: [] });
+    assert.deepEqual(readdirSync(dest).sort(), [name, 'manifest.json', '筆記.txt'].sort());
+    assert.equal(readFileSync(join(dest, name), 'utf8'), 'new');
+  } finally {
+    // 測試工具最後用 rmSync 整個刪掉暫存資料夾：中文的部分先自己用 unlink、rmdir 刪。
+    for (const entry of readdirSync(dest)) unlinkSync(join(dest, entry));
+    rmdirSync(dest);
+    rmdirSync(dirname(dest));
+  }
+});
+
+test('K 棒的程式不用 rmSync 刪檔（Node 24 在 Windows 上刪中文路徑會整個當掉，nodejs/node#56049）', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const file of ['kbars.ts', 'kbars-minute.ts', 'kbars-mirror.ts']) {
+    const code = readFileSync(join(here, '..', 'src', 'sources', file), 'utf8').split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.includes('/**'));
+    assert.equal(code.some((line) => /\brmSync\s*\(/.test(line)), false, `${file} 用了 rmSync`);
+  }
 });

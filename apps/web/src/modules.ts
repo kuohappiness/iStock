@@ -2,6 +2,8 @@
 // 程式照 activation 用 import() 載入：面板在使用者打開它時、運算模組在第一次用到時。沒打開的面板不下載、也不執行（5-12）。
 // 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
 import type { IndicatorFunction, PanelFactory } from '@istock/sdk';
+import { collectThemes } from './appearance.ts';
+import type { ThemeDef } from './appearance.ts';
 
 interface ManifestJson {
   id: string;
@@ -11,6 +13,7 @@ interface ManifestJson {
   provides: {
     panels?: { id: string; title: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
     indicators?: { id: string; title: string; params: { id: string; default: number | string | boolean }[] }[];
+    themes?: { id: string; title: string; scheme: 'dark' | 'light'; tokens: Record<string, string> }[];
   };
   entry: { device?: string };
 }
@@ -34,6 +37,9 @@ const modules: Loaded[] = Object.entries(manifests).map(([path, manifest]) => ({
 
 export const panelTypes: readonly PanelType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.panels ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
+
+/** 模組提供的主題（第一批第 5 段第 4 點）：純資料，說明書打包時就在主程式裡，開機套主題不必等下載。 */
+export const themeList: readonly ThemeDef[] = collectThemes(modules.map((m) => m.manifest), (v) => typeof CSS === 'undefined' || CSS.supports('color', v));
 
 const entryOf = (m: Loaded) => {
   const rel = (m.manifest.entry.device ?? '').replace(/^\.\//, '');

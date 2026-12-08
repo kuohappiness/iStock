@@ -3,7 +3,7 @@
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
 import { localParts, parseInstrumentId } from '@istock/sdk';
-import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, Trade, TradingDay } from '@istock/sdk';
+import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
 
@@ -61,14 +61,24 @@ export interface QuoteState {
   dataTs: Micros | undefined;
   /** 價格來自快照（最後一次寫進來的是快照）。 */
   fromSnapshot: boolean;
+  /** 最後一次寫進來的是即時推來的（逐筆，或伺服器由成交算出來的快照），不是重新拿整份（開 App、重新連上）：自選股只在這種時候閃色（第一批第 5 段）。 */
+  streamed: boolean;
   trial: boolean;
   book: Book | undefined;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, trial: false, book: undefined,
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined,
 });
+
+/**
+ * 推來的快照是不是「剛發生的」（自選股的閃色看這個，第一批第 5 段第二輪審查）：(重新)訂閱時伺服器先送 subscribed
+ * （帶那條資料流現在的流水號），再補送最新的那一份；那一份的流水號不大於 subscribed 帶的，是補的、不是剛成交。
+ */
+export function freshSnapshot(subscribed: StreamPosition | undefined, generation: string, seq: number | undefined): boolean {
+  return !(subscribed && seq !== undefined && subscribed.generation === generation && seq <= subscribed.seq);
+}
 
 /** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
@@ -143,7 +153,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
-    ts: q.dataTs, fromSnapshot: !subscribed, live, trial: q.trial,
+    ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
   };
 }
 

@@ -7,7 +7,7 @@
 // 1 分 K（docs/tasks/minute-kbars.md 3.7、3.8）：一個月一個檔（kbars-minute.ts），收集寫過的月份重出；上傳之前先同步到使用者指定的資料夾
 // （kbars-mirror.ts）。管理指令：kbars-minute-export [month]、kbars-mirror <資料夾|off>。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { Bar, CorporateAction, Instrument } from '@istock/sdk';
@@ -19,7 +19,7 @@ import { createPublisher, isRepoName, PublishError } from './kbars-publish.ts';
 import type { PublishFetch } from './kbars-publish.ts';
 import { exportMinuteMonth, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError } from './kbars-minute.ts';
 import type { MinuteFile } from './kbars-minute.ts';
-import { checkMirrorDir, MirrorError, mirrorFiles, sha256File } from './kbars-mirror.ts';
+import { checkMirrorDir, MirrorError, mirrorFiles, removeFile, sha256File } from './kbars-mirror.ts';
 import { clearMinuteDirty, markMinuteDirty, minuteDirty } from './minute-dirty.ts';
 
 export { sha256File };
@@ -169,7 +169,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   };
   /** 被強制結束時留下的匯出暫存檔：開始匯出前清掉（同一時間只有一個背景工作）。 */
   const cleanStaleExports = () => {
-    try { for (const entry of readdirSync(dir)) if (STALE_EXPORT.test(entry)) rmSync(join(dir, entry), { force: true }); } catch { /* 還沒有資料夾 */ }
+    try { for (const entry of readdirSync(dir)) if (STALE_EXPORT.test(entry)) removeFile(join(dir, entry)); } catch { /* 還沒有資料夾 */ }
   };
   const saveManifest = (m: KbarsManifest) => {
     writeFileSync(`${manifestFile}.tmp`, JSON.stringify(m, null, 2));
@@ -205,7 +205,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const list = instruments();
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `.export-${now()}.sqlite`);
-    rmSync(tmp, { force: true });
+    removeFile(tmp);
     const db = new DatabaseSync(tmp);
     let bars = 0;
     let actions = 0;
@@ -243,7 +243,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         actions += outActions.length;
         await yieldNow();
       }
-      if (!full && !bars) { db.close(); rmSync(tmp, { force: true }); return 'nothingNew'; }
+      if (!full && !bars) { db.close(); removeFile(tmp); return 'nothingNew'; }
       const generatedAt = new Date(now() / 1000).toISOString();
       const meta: Record<string, string> = {
         format: KBARS_FORMAT, formatVersion: String(KBARS_FORMAT_VERSION), kind: full ? 'full' : 'update', through: last, generatedAt,
@@ -255,7 +255,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       db.close();
     } catch (error) {
       try { db.close(); } catch { /* 已經關了 */ }
-      rmSync(tmp, { force: true });
+      removeFile(tmp);
       throw error;
     }
     const name = full ? `kbars-full-${last}.sqlite` : `kbars-update-${last}-${String(manifest.updates.length + 1).padStart(4, '0')}.sqlite`;
@@ -422,7 +422,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       if (r.pending) waiting.push(month); else done.push(month);
       if (r.unchanged) { unchanged++; continue; }
       const rest = files.filter((f) => f.month !== month);
-      if (!r.file && previous) rmSync(join(dir, previous.name), { force: true });
+      if (!r.file && previous) removeFile(join(dir, previous.name));
       const next = [...rest, ...(r.file ? [r.file] : [])].sort((a, b) => (a.month < b.month ? -1 : 1));
       saveManifest({ ...manifest, minute: { formatVersion: MINUTE_FORMAT_VERSION, files: next } });
       if (r.file) { exported++; host.log.info('kbars.minute-exported', { bars: r.file.bars, instruments: r.file.instruments, excludedDays: r.file.excludedDays, bytes: r.file.bytes }); }
