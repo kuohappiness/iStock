@@ -297,7 +297,7 @@ export interface PanelContext<Element = object> {
   readonly watchlist: WatchlistAccess;
   readonly alerts: AlertAccess;
   readonly perf: PerfHooks;
-  /** 跟著人走的設定（每台裝置都一樣；只碰得到這個模組自己的；docs/tasks/ma-lines.md 3.3）。 */
+  /** 跟著人走的設定（每台裝置都一樣；只碰得到這個模組自己的；docs/tasks/ma-lines.md 3.8）。 */
   readonly settings: SettingsAccess;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;

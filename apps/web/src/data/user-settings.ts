@@ -1,8 +1,10 @@
-// 裝置上的跟著人走的設定（docs/tasks/ma-lines.md 3.3）：正本在伺服器，這裡放一份看得到的，並存一份在裝置上（開 App 時先用，不等網路）。
+// 裝置上的跟著人走的設定（docs/tasks/ma-lines.md 3.8）：正本在伺服器，這裡放一份看得到的，並存一份在裝置上（開 App 時先用，不等網路）。
 // - 開 App、重新連上時用 GET /api/settings 拿整份（load）；之後照推來的 setting.change 更新（applyChange）。
 // - 新舊照版本（伺服器每改一次加 1）：推來的比手上的舊就不套；整份比推來的舊時，推來的新增與刪除都留著（刪除記下版本，不讓舊的整份蓋回去）。
 // - 自己改的（set）馬上生效、經 WebSocket 送出去；結果回來之前以自己的為準（別台更早的改動不蓋掉），被拒絕就換回伺服器上的。
-//   沒連上時先記著，連上時（resend）再送。還沒送到伺服器就關掉 App 的，那一筆不留（💡 設定，不是交易資料）。
+//   沒連上時先記著，每次連上（resend）把還沒有結果的全部再送一次（連線看起來還在、其實已經斷了時送出去的會丟，重送一樣的值不會錯：後到的算數）。
+//   還沒有結果就關掉 App 的，那一筆不留（💡 設定，不是交易資料）。
+// - 伺服器的設定換了身分（epoch，從備份還原、重新升級）時，丟掉裝置上存的那份，照伺服器的。
 import type { DeviceMessage, UserSettingChange, UserSettingResult, UserSettings } from '@istock/sdk';
 
 export const USER_SETTINGS_STORE = 'istock.usersettings';
@@ -25,6 +27,8 @@ export class UserSettingsStore {
   /** 推來的刪除：鍵 → 版本（比它舊的整份不能把它加回來）。 */
   #deleted = new Map<string, number>();
   #revision = 0;
+  /** 這份設定是伺服器上哪一份的（UserSettings.epoch）；還沒拿到是 undefined。 */
+  #epoch: string | undefined;
   /** 自己改了、結果還沒回來的：鍵 → 最後一次送的。 */
   readonly #pending = new Map<string, { opId: string; value: unknown; sent: boolean }>();
   readonly #listeners = new Map<string, Set<() => void>>();
@@ -37,6 +41,7 @@ export class UserSettingsStore {
       const r = raw as Partial<UserSettings> | null;
       if (r && typeof r === 'object' && typeof r.revision === 'number' && Array.isArray(r.items)) {
         this.#revision = r.revision;
+        if (typeof r.epoch === 'string') this.#epoch = r.epoch;
         for (const x of r.items) if (x && typeof x.key === 'string' && typeof x.revision === 'number') this.#items.set(x.key, { value: x.value, revision: x.revision });
       }
     } catch { /* 存的壞了：當沒有，等伺服器的整份 */ }
@@ -66,14 +71,21 @@ export class UserSettingsStore {
     if (!same(before, this.get(key))) this.#notify(key);
   }
 
-  /** 連上之後：沒送出去的再送。 */
+  /** 連上之後：還沒有結果的全部再送（上一條連線送出去的可能沒到）。 */
   resend(): void {
-    for (const [key, p] of this.#pending) if (!p.sent) p.sent = this.#deps.send({ type: 'setting.put', opId: p.opId, key, value: p.value });
+    for (const [key, p] of this.#pending) p.sent = this.#deps.send({ type: 'setting.put', opId: p.opId, key, value: p.value });
   }
 
   /** 伺服器的整份。 */
   load(snapshot: UserSettings): void {
     const before = new Map([...this.#keys()].map((k) => [k, this.get(k)]));
+    if (this.#epoch !== undefined && snapshot.epoch !== this.#epoch) {
+      // 伺服器換了一份：之前存的、記下的刪除都不算數，版本從這份重新數
+      this.#items = new Map();
+      this.#deleted.clear();
+      this.#revision = 0;
+    }
+    this.#epoch = snapshot.epoch;
     const next = new Map<string, Item>();
     for (const x of snapshot.items) {
       const gone = this.#deleted.get(x.key);
@@ -126,7 +138,7 @@ export class UserSettingsStore {
   #save(): void {
     try {
       const items = [...this.#items].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, x]) => ({ key, value: x.value, revision: x.revision }));
-      this.#deps.storage?.setItem(USER_SETTINGS_STORE, JSON.stringify({ revision: this.#revision, items }));
+      this.#deps.storage?.setItem(USER_SETTINGS_STORE, JSON.stringify({ epoch: this.#epoch, revision: this.#revision, items }));
     } catch { /* 存不了也照常 */ }
   }
 }

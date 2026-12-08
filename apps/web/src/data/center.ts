@@ -120,7 +120,7 @@ export class DataCenter implements DeviceData {
   readonly traffic = { messages: 0, bytes: 0 };
   /** 到價提醒（第一批 4d）。 */
   readonly alerts: AlertStore;
-  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.3）。 */
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
   readonly userSettings: UserSettingsStore;
 
   constructor(options: CenterOptions) {
@@ -162,15 +162,25 @@ export class DataCenter implements DeviceData {
   get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
 
   /** 拿一份整份的設定；拿不到照用裝置上存的（下次連上再拿）。 */
+  #settingsLoad = 0;
   async #loadSettings(): Promise<void> {
-    try { this.userSettings.load(await api.settings()); } catch { /* 連不上：照用裝置上的 */ }
+    const mine = ++this.#settingsLoad;
+    try {
+      const snapshot = await api.settings();
+      // 連線忽斷忽連時兩次拿整份可能晚的先回來：只用最後一次的
+      if (mine === this.#settingsLoad) this.userSettings.load(snapshot);
+    } catch { /* 連不上：照用裝置上的 */ }
   }
 
   /** 給一個模組的設定（鍵前面接上模組 id，模組只碰得到自己的）。 */
   settingsFor(module: string): SettingsAccess {
     const key = (name: string) => `${module}/${name}`;
     return {
-      get: (name) => this.userSettings.get(key(name)),
+      get: (name) => {
+        // 給一份複本：模組改了拿到的物件，不會不聲不響改到存著的那份
+        const value = this.userSettings.get(key(name));
+        return value === undefined ? undefined : structuredClone(value);
+      },
       set: (name, value) => this.userSettings.set(key(name), value),
       onChange: (name, listener) => this.userSettings.onChange(key(name), listener),
     };

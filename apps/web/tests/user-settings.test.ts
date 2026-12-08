@@ -1,4 +1,4 @@
-// 裝置上的跟著人走的設定（docs/tasks/ma-lines.md 3.3）：先用裝置上存的一份、拿到伺服器的整份再換；自己改的先生效、送出去；
+// 裝置上的跟著人走的設定（docs/tasks/ma-lines.md 3.8）：先用裝置上存的一份、拿到伺服器的整份再換；自己改的先生效、送出去；
 // 推來的照版本判斷新舊；拿整份的途中推來的不會被舊的整份蓋掉；斷線時改的連上再送。預期值是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,21 +18,21 @@ function setup(cached?: unknown) {
 }
 
 test('先用裝置上存的；拿到整份就換成整份並存起來；改了的鍵通知', () => {
-  const { store, memory } = setup({ revision: 1, items: [{ key: 'a/x', value: 1, revision: 1 }] });
+  const { store, memory } = setup({ epoch: 'e1', revision: 1, items: [{ key: 'a/x', value: 1, revision: 1 }] });
   assert.equal(store.get('a/x'), 1);
   const heard: string[] = [];
   store.onChange('a/x', () => heard.push('x'));
   store.onChange('a/y', () => heard.push('y'));
-  store.load({ revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
+  store.load({ epoch: 'e1', revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
   assert.equal(store.get('a/x'), undefined, '伺服器上沒有了');
   assert.deepEqual(store.get('a/y'), [5]);
   assert.deepEqual(heard, ['x', 'y']);
-  assert.deepEqual(JSON.parse(memory.get('istock.usersettings')!), { revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
+  assert.deepEqual(JSON.parse(memory.get('istock.usersettings')!), { epoch: 'e1', revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
 });
 
 test('自己改的馬上生效、送出去；成功就記下版本；被拒絕就換回原本的', () => {
   const { store, sent } = setup();
-  store.load({ revision: 2, items: [{ key: 'a/x', value: 1, revision: 2 }] });
+  store.load({ epoch: 'e1', revision: 2, items: [{ key: 'a/x', value: 1, revision: 2 }] });
   let heard = 0;
   store.onChange('a/x', () => heard++);
   store.set('a/x', 2);
@@ -54,7 +54,7 @@ test('自己改的馬上生效、送出去；成功就記下版本；被拒絕�
 
 test('推來的照版本：舊的不套；自己改的還沒回來時，別台更早的改動不蓋掉自己的；之後更新的照套', () => {
   const { store, sent } = setup();
-  store.load({ revision: 5, items: [{ key: 'a/x', value: 'server', revision: 5 }] });
+  store.load({ epoch: 'e1', revision: 5, items: [{ key: 'a/x', value: 'server', revision: 5 }] });
   store.applyChange({ key: 'a/x', value: 'old', revision: 4 });
   assert.equal(store.get('a/x'), 'server');
   store.set('a/x', 'mine');
@@ -70,7 +70,7 @@ test('拿整份的途中推來的刪除與新增，不會被比較舊的整份�
   const { store } = setup();
   store.applyChange({ key: 'a/x', value: null, revision: 9 });
   store.applyChange({ key: 'a/y', value: 'new', revision: 10 });
-  store.load({ revision: 8, items: [{ key: 'a/x', value: 'stale', revision: 8 }] });
+  store.load({ epoch: 'e1', revision: 8, items: [{ key: 'a/x', value: 'stale', revision: 8 }] });
   assert.equal(store.get('a/x'), undefined, '刪掉的不復活');
   assert.equal(store.get('a/y'), 'new', '比整份新的留著');
 });
@@ -86,6 +86,30 @@ test('沒連上時改的先生效，連上（resend）時再送；裝置上存�
   store.resend();
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.key, 'a/x');
-  store.load({ revision: 0, items: [] });
+  store.load({ epoch: 'e1', revision: 0, items: [] });
   assert.equal(store.get('a/x'), 1, '還沒回來的留著');
+});
+
+test('伺服器換了一份（從備份還原、重新升級，版本從 0 數）：丟掉裝置上存的，自己之後改的照常生效', () => {
+  const { store, sent } = setup({ epoch: 'e1', revision: 57, items: [{ key: 'a/x', value: 'cached', revision: 57 }] });
+  assert.equal(store.get('a/x'), 'cached');
+  store.load({ epoch: 'e2', revision: 0, items: [] });
+  assert.equal(store.get('a/x'), undefined, '舊的那份不算數');
+  store.set('a/x', 'new');
+  store.result(sent[0]!.opId, { ok: true, revision: 1 });
+  assert.equal(store.get('a/x'), 'new', '版本 1 不會因為舊的 57 被當成舊的');
+  store.applyChange({ key: 'a/y', value: 'other', revision: 2 });
+  assert.equal(store.get('a/y'), 'other', '別台推來的照套');
+});
+
+test('送出去了卻沒有結果（連線其實已經斷了）：重新連上時再送一次；伺服器出錯回 internal 就換回原本的', () => {
+  const { store, sent } = setup();
+  store.load({ epoch: 'e1', revision: 1, items: [{ key: 'a/x', value: 1, revision: 1 }] });
+  store.set('a/x', 2);
+  assert.equal(sent.length, 1);
+  store.resend();
+  assert.equal(sent.length, 2, '再送一次');
+  assert.deepEqual(sent[1], sent[0], '一樣的 opId 與值');
+  store.result(sent[1]!.opId, { ok: false, code: 'internal' });
+  assert.equal(store.get('a/x'), 1);
 });
