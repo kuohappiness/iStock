@@ -257,13 +257,23 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     // 改條件的種類（價格 ↔ 漲跌幅、≥ ↔ ≤）伺服器不收：先設一條新的，成功了再刪掉舊的（不會兩條都沒了）。
     const send = async (): Promise<[AlertCommandResult, (string | undefined)?]> => {
       if (existing && existing.condition === c) return [await update(existing)];
-      const created = await deps.alerts.command({ op: 'create', alertId: newId, instrument, condition: c, value: n, daily: daily.checked, ...ifMet });
+      const create = () => deps.alerts.command({ op: 'create', alertId: newId, instrument, condition: c, value: n, daily: daily.checked, ...ifMet });
+      const created = await create();
       if (!created.ok && created.code === 'alertExists') {
-        // 前一次其實設好了、只是回應掉了（內容後來又改過）：改那一條。
+        // 前一次其實設好了、只是回應掉了（內容後來又改過）
         const made = deps.alerts.list().find((a) => a.id === newId);
-        if (!made || made.condition !== c) return [created];
-        const r = await update(made);
-        return [r, r.ok && existing ? await removeOld(existing.id, existing.revision) : undefined];
+        if (!made) return [created];
+        if (made.condition === c) {
+          // 同一種條件：改那一條
+          const r = await update(made);
+          return [r, r.ok && existing ? await removeOld(existing.id, existing.revision) : undefined];
+        }
+        // 條件的種類也換了：另設一條，前一次設好的那條（和原本的那條）刪掉（再審 5）
+        newId = crypto.randomUUID();
+        const again = await create();
+        if (!again.ok) return [again];
+        const left = await removeOld(made.id, made.revision);
+        return [again, left ?? (existing ? await removeOld(existing.id, existing.revision) : undefined)];
       }
       return [created, created.ok && existing ? await removeOld(existing.id, existing.revision) : undefined];
     };
@@ -308,6 +318,8 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   return {
     element: dialog,
     open(id, alertId) {
+      // 視窗開著時別的地方叫的（例如面板重新啟用被拒絕的回應晚到）：不換掉正在打的這一條（再審 4）。使用者自己點不到，視窗是 modal。
+      if (dialog.open) return;
       session++;
       busy = false;
       submit.disabled = false;

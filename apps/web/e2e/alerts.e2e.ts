@@ -162,13 +162,11 @@ test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗�
   await editor().waitFor({ state: 'hidden' });
   assert.equal(await items().count(), 2);
   const remove = items().nth(1).locator('.al-delete');
-  await remove.click();
+  // 連點兩下：第一下變成「確定刪除」，第二下太快（0.3 秒內）不算
+  await remove.dblclick();
   assert.equal(await remove.textContent(), '確定刪除');
-  assert.equal(await items().count(), 2, '按一次還沒刪');
-  // 連點兩下的第二下（0.3 秒內）不算
-  await remove.click();
   await page.waitForTimeout(400);
-  assert.equal(await items().count(), 2, '連點兩下不刪');
+  assert.equal(await items().count(), 2, '按一次、連點兩下都還沒刪');
   assert.equal(await remove.textContent(), '確定刪除');
   await remove.click();
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 1);
@@ -178,7 +176,8 @@ test('提醒面板：重新啟用已經到了的提醒，打開視窗問「還�
   const first = items().first();
   await first.locator('.al-toggle input').uncheck();
   await page.waitForFunction(() => document.querySelector('[data-panel="alerts"] .al-item')?.classList.contains('off'));
-  await items().first().locator('.al-toggle input').check();
+  // 用 click：伺服器拒絕之後勾選框會畫回未勾，check() 會以為沒勾上
+  await items().first().locator('.al-toggle input').click();
   await editor().waitFor({ state: 'visible' });
   assert.match(await editor().locator('.ae-title').textContent() ?? '', /改提醒：A001/);
   assert.match(await alertsPanel().locator('.al-note').textContent() ?? '', /現在已經是這個價位/);
@@ -312,6 +311,9 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     await p.evaluate(() => localStorage.setItem('istock.alerts.seen', '0'));
     await p.reload();
     await p.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
+    // 在設定頁點標記：先回看盤頁、看盤區顯示了才滑到提醒那一頁
+    await p.evaluate(() => { location.hash = '#/settings'; });
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('main.board')!).display === 'none');
     await p.locator('.alert-badge').click();
     // 提醒面板在第三頁，看得到桌面那台設的（同一份伺服器）
     await p.waitForFunction(() => Math.abs(document.querySelector('.phone-alerts')!.getBoundingClientRect().left) < 2);
@@ -362,10 +364,11 @@ test('換日之後才打開：上方的「提醒 1」點了，面板列出前一
   } finally {
     await server.resume();
   }
-  await page.waitForTimeout(1000);
   await page.locator('.alert-badge').click();
   const row = alertsPanel().locator('.al-events .al-event', { hasText: 'A002' });
   await row.waitFor({ state: 'visible' });
+  // 換日推到裝置之後，前一天的那一筆前面寫日期
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="alerts"] .al-events .al-event')].some((li) => /^12\/01 /.test(li.textContent ?? '') && li.textContent?.includes('A002')), undefined, { timeout: 15_000 });
   assert.match(await row.textContent() ?? '', new RegExp(`^12/01 \\d\\d:\\d\\d:\\d\\dA002.*成交 ${escape(formatPrice(next.price, 2))}`));
   assert.equal(await page.locator('.alert-badge').count(), 0);
 });

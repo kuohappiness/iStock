@@ -28,7 +28,8 @@ export class BoardNav {
   /** 換到那一頁：不在看盤頁就先回看盤頁。 */
   request(view: BoardView): void {
     this.#pending = view;
-    if ((location.hash || '#/') !== '#/') location.hash = '#/';
+    // 不在看盤頁：先回看盤頁，等 hashchange（畫面把看盤區顯示出來）再換（再審 1）
+    if ((location.hash || '#/') !== '#/') { location.hash = '#/'; return; }
     this.#flush();
   }
 

@@ -262,6 +262,10 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     for (const id of eventRows.keys()) if (!seenEvents.has(id)) eventRows.delete(id);
     eventsEmpty.hidden = events.length > 0 || state !== 'ready';
 
+    // 焦點在要重建的那一列（價格在價位兩邊來回時狀態會變）：重建後放回新的那一列的同一個控制項（再審 3）
+    const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement : undefined;
+    const focusRow = focused?.closest<HTMLElement>('.al-item')?.dataset.alert;
+    const focusWhat = focused?.matches('.al-toggle input') ? '.al-toggle input' : focused?.classList[0] ? `.${focused.classList[0]}` : undefined;
     const seenAlerts = new Set<string>();
     reconcile(list, alerts.map((a) => {
       seenAlerts.add(a.id);
@@ -273,6 +277,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
       return row.li;
     }));
     for (const id of alertRows.keys()) if (!seenAlerts.has(id)) { alertRows.delete(id); disarm(id); }
+    if (focused && !focused.isConnected && focusRow && focusWhat) alertRows.get(focusRow)?.li.querySelector<HTMLElement>(focusWhat)?.focus({ preventScroll: true });
     empty.hidden = alerts.length > 0 || state !== 'ready';
   };
   let frame = 0;
