@@ -240,7 +240,8 @@ test('--dry-run：只印步驟，不拉', async () => {
 test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到 pnpm istock-update', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
   // CI 取出的是 PR 的合併結果（不在 main 分支），所以工具停在「只在 main 上做」，不會去抓、也不動 repo。
-  // 在 main 上跑時會停在「已經是最新版」或印出要做的步驟（--dry-run 不拉、不跑）。pause 讀到空的輸入就結束。
+  // 在 main 上跑時會停在「已經是最新版」或印出要做的步驟（--dry-run 不拉、不跑）；CI 的乾淨取出沒有上次更新的紀錄，印的是「第一次用一鍵更新」
+  // （合併到 main 之後的檢查就是這樣，PR 時看不到）。pause 讀到空的輸入就結束。
   const result = spawnSync('cmd.exe', ['/d', '/c', join(repo, 'installer', 'istock-update.cmd'), '--dry-run'], { cwd: repo, encoding: 'utf8', input: '\r\n', timeout: 120_000 });
-  assert.match(result.stdout, /一鍵更新只在 main 上做|已經是最新版|有新版/, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /一鍵更新只在 main 上做|已經是最新版|有新版|第一次用一鍵更新/, `${result.stdout}\n${result.stderr}`);
 });

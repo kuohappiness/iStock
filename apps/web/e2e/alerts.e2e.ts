@@ -198,16 +198,28 @@ async function trigger(id: string, count: number, beforeJump: () => Promise<void
   const paused = await server.pause();
   try {
     const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
-    const before = simTrades(server.instruments, id, at('09:00:00'), paused).filter(counts);
-    const last = before.at(-1)!.price;
-    const next = simTrades(server.instruments, id, paused + 1, paused + 30 * 60_000_000).filter(counts).find((t) => t.price > last);
-    assert.ok(next, '之後 30 分鐘裡有比現在高的成交');
+    // 價位要比伺服器手上的價格高，伺服器才會當成「還沒到」、等穿越才響。伺服器的價格不一定是算出來的最後一筆
+    // （模擬行情一段一段送；CI 上偶發卡在「還是要設」）：先取最近 15 秒的最高，伺服器還是回「已經到了」就照它回的價格再往上找。
+    const recent = simTrades(server.instruments, id, Math.max(at('09:00:00'), paused - 15_000_000), paused).filter(counts);
+    assert.ok(recent.length > 0, '停住前 15 秒有成交');
+    let ceiling = Math.max(...recent.map((t) => t.price));
+    const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
     await page.locator(`[data-panel="watchlist"][data-link="A"] tr[data-instrument="${id}"]`).click({ button: 'right' });
     await page.locator('.wl-menu [role=menuitem]').click();
     await editor().waitFor({ state: 'visible' });
-    await editor().locator('.ae-value').fill(formatPrice(next.price, 2));
-    await submit();
-    await editor().waitFor({ state: 'hidden' });
+    let next: { ts: number; price: number } | undefined;
+    for (let attempt = 0; ; attempt++) {
+      next = later.find((t) => t.price > ceiling);
+      assert.ok(next, `之後 60 分鐘裡有比 ${ceiling} 高的成交`);
+      await editor().locator('.ae-value').fill(formatPrice(next.price, 2));
+      await submit();
+      if (!await isOpen()) break;
+      const message = await editor().locator('.ae-message').textContent() ?? '';
+      const shown = /現在已經是這個價位（([\d.]+)）/.exec(message)?.[1];
+      // 沒關掉、也不是「已經到了」：把視窗上的字寫進失敗的訊息
+      if (!shown || attempt >= 2) assert.fail(`視窗沒關：${await editor().locator('.ae-submit').textContent()}／${message}`);
+      ceiling = Math.max(ceiling, Math.round(Number(shown) * 100));
+    }
     await page.waitForFunction((n) => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === n, count);
     await beforeJump();
     await server.admin('sim.clock', { action: 'jump', ts: next.ts + 1_000_000 });
