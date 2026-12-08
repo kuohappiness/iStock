@@ -118,7 +118,7 @@ export interface Storage {
   touchDevice(id: string, at: Micros): Promise<void>;
   getSetting(key: string): Promise<string | undefined>;
   setSetting(key: string, value: string | undefined): Promise<void>;
-  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.3）。 */
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
   userSettings(): Promise<UserSettings>;
   /** value 是 null 就刪掉。 */
   putUserSetting(key: string, value: unknown): Promise<{ result: UserSettingResult; change?: UserSettingChange | undefined }>;

@@ -120,7 +120,7 @@ export interface Core {
   readonly snapshots: SnapshotStore;
   readonly subscriptions: SubscriptionManager;
   readonly watchlist: WatchlistService;
-  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.3）。 */
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
   readonly userSettings: UserSettingsService;
   /** 到價提醒（第一批第 4 段）。 */
   readonly alerts: AlertService;

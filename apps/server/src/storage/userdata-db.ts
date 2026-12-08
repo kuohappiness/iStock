@@ -141,8 +141,9 @@ CREATE INDEX alert_event_push ON alert_event (push) WHERE push = 'pending';
 `;
 
 /**
- * 第 4 版（docs/tasks/ma-lines.md 3.3）：跟著人走的設定。一筆是「模組 id/名稱 → JSON 值」，同一台伺服器配對的每台裝置都一樣。
+ * 第 4 版（docs/tasks/ma-lines.md 3.8）：跟著人走的設定。一筆是「模組 id/名稱 → JSON 值」，同一台伺服器配對的每台裝置都一樣。
  * revision 是整份設定的版本（meta 的 user_settings_revision，每改一次加 1），每一筆記下最後改它時的版本。刪掉就是刪那一列。
+ * user_settings_epoch 是建表時隨機產生的身分：從升級前的備份還原、再升級一次時會換，裝置看到換了就丟掉自己存的那份（版本號重新從 0 數）。
  */
 const SCHEMA_V4 = `
 CREATE TABLE user_setting (
@@ -152,6 +153,7 @@ CREATE TABLE user_setting (
   updated_at INTEGER NOT NULL
 );
 INSERT INTO meta (key, value) VALUES ('user_settings_revision', '0');
+INSERT INTO meta (key, value) VALUES ('user_settings_epoch', lower(hex(randomblob(8))));
 `;
 
 /** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
@@ -486,6 +488,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     userSettings: db.prepare('SELECT key, value, revision FROM user_setting ORDER BY key'),
     userSettingsRevision: db.prepare("SELECT value FROM meta WHERE key = 'user_settings_revision'"), // leak-ok: meta 表的列名，不是金鑰
     bumpUserSettings: db.prepare("UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'user_settings_revision'"), // leak-ok: meta 表的列名，不是金鑰
+    userSettingsEpoch: db.prepare("SELECT value FROM meta WHERE key = 'user_settings_epoch'"), // leak-ok: meta 表的列名，不是金鑰
     userSettingCount: db.prepare('SELECT count(*) AS n FROM user_setting'),
     hasUserSetting: db.prepare('SELECT 1 FROM user_setting WHERE key = ?'),
     putUserSetting: db.prepare('INSERT INTO user_setting (key, value, revision, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, revision = excluded.revision, updated_at = excluded.updated_at'),
@@ -687,7 +690,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       const revision = Number((q.userSettingsRevision.get() as { value: string }).value);
       const items = (q.userSettings.all() as { key: string; value: string; revision: number }[])
         .map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown, revision: Number(r.revision) }));
-      return { revision, items };
+      const epoch = (q.userSettingsEpoch.get() as { value: string }).value;
+      return { epoch, revision, items };
     },
     putUserSetting(key, value, now) {
       const code = checkUserSetting(key, value);

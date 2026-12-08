@@ -1,4 +1,4 @@
-// 跟著人走的設定（docs/tasks/ma-lines.md 3.3）：鍵的寫法、值的大小與數量上限。預期值是寫死的。
+// 跟著人走的設定（docs/tasks/ma-lines.md 3.8）：鍵的寫法、值的大小與數量上限。預期值是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkUserSetting, USER_SETTING_LIMITS } from '../src/user-settings.ts';
@@ -21,4 +21,16 @@ test('值：可以寫成 JSON、不超過上限；null 是刪掉', () => {
   assert.equal(checkUserSetting('a/b', 'x'.repeat(16383)), 'tooLarge');
   assert.equal(checkUserSetting('a/b', '中'.repeat(5461)), 'tooLarge', '照 UTF-8 的位元組算（5461 × 3 + 2 = 16385）');
   assert.equal(USER_SETTING_LIMITS.keys, 200);
+});
+
+test('鍵最長 128 字、值最多 32 層（太深的傳不過執行緒之間）', () => {
+  const longModule = `${'a'.repeat(126)}/b`;
+  assert.equal(longModule.length, 128);
+  assert.equal(checkUserSetting(longModule, 1), undefined);
+  assert.equal(checkUserSetting(`a${longModule}`, 1), 'badKey');
+  const nest = (n: number) => { let v: unknown = 1; for (let i = 0; i < n; i++) v = [v]; return v; };
+  assert.equal(checkUserSetting('a/b', nest(32)), undefined, '32 層');
+  assert.equal(checkUserSetting('a/b', nest(33)), 'tooLarge', '33 層');
+  assert.equal(checkUserSetting('a/b', nest(3000)), 'tooLarge', '幾千層（不到 16 KB）');
+  assert.equal(checkUserSetting('a/b', { a: { b: { c: 1 } } }), undefined);
 });

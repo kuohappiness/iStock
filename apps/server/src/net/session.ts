@@ -13,7 +13,7 @@
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
 //   {type:'alert.result', opId, result}、{type:'alert.change', change}、{type:'alert.event', event}   到價提醒（第一批 4a）
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
-//   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.3）
+//   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
@@ -295,8 +295,8 @@ export function createSession(options: SessionOptions): DeviceSession {
       result = await core.userSettings.put(message.key as string, message.value === undefined ? null : message.value);
     } catch (e) {
       log?.error('session.setting-failed', e);
-      if (!closed) error('internal', '設定沒存成，請重試');
-      return;
+      // 照樣回結果（裝置才知道這一筆沒存成，不會一直以為還在等）
+      result = { ok: false, code: 'internal' };
     }
     if (!closed) send({ type: 'setting.result', opId, result });
   };

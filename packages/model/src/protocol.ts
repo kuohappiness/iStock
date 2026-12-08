@@ -193,7 +193,7 @@ export type DeviceMessage =
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
   | { type: 'alert.command'; opId: string; command: AlertCommand }
-  /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.3）；value 是 null 是刪掉。 */
+  /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.8）；value 是 null 是刪掉。 */
   | { type: 'setting.put'; opId: string; key: string; value: unknown }
   /**
    * 手機收到推播的時間（B1-4-10）：service worker 在 push 事件記下的裝置時間（epoch 毫秒），連上時交回。

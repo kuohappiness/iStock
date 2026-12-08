@@ -1,4 +1,4 @@
-// 跟著人走的設定（docs/tasks/ma-lines.md 3.3）：userdata 第 4 版、存與讀、上限，經 WebSocket 改一筆推給其他裝置、GET /api/settings 拿整份。
+// 跟著人走的設定（docs/tasks/ma-lines.md 3.8）：userdata 第 4 版、存與讀、上限，經 WebSocket 改一筆推給其他裝置、GET /api/settings 拿整份。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -13,6 +13,8 @@ const now = () => 1_796_100_000_000_000;
 const LINES = [{ indicator: 'ema', params: { period: 144 } }, { indicator: 'ema', params: { period: 169 } }];
 const fiveMin = 'istock.kline-chart/lines.5m';
 const daily = 'istock.kline-chart/lines.1d';
+/** 拿掉 epoch（每個檔隨機的）再比。 */
+const body = ({ epoch, ...rest }: { epoch: string }) => { assert.match(epoch, /^[0-9a-f]{16}$/); return rest; };
 
 test('第 3 版的檔升到第 4 版：升級前有備份，原本的資料都在，設定從空的、版本 0 開始', async (t) => {
   const dir = tempDir(t);
@@ -26,8 +28,11 @@ test('第 3 版的檔升到第 4 版：升級前有備份，原本的資料都�
   assert.equal(opened.upgradedFrom, 3);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   const store = userdataStore(opened.db);
+  const other = await openUserdata(join(dir, 'other.sqlite'), { now });
+  assert.notEqual(userdataStore(other.db).userSettings().epoch, store.userSettings().epoch, '每個檔的 epoch 不一樣（還原再升級時會換）');
+  other.db.close();
   assert.deepEqual(store.getWatchlist().groups.map((g) => g.name), ['自選']);
-  assert.deepEqual(store.userSettings(), { revision: 0, items: [] });
+  assert.deepEqual(body(store.userSettings()), { revision: 0, items: [] });
   const backup = new DatabaseSync(opened.backupPath, { readOnly: true });
   assert.equal(backup.prepare("SELECT name FROM sqlite_master WHERE name = 'user_setting'").get(), undefined, '備份是第 3 版');
   backup.close();
@@ -43,7 +48,7 @@ test('存、改、刪：每改一次整份的版本加 1，每一筆記下最後
   });
   assert.deepEqual(store.putUserSetting(daily, [], now()).result, { ok: true, revision: 2 });
   assert.deepEqual(store.putUserSetting(fiveMin, [LINES[0]], now()).result, { ok: true, revision: 3 });
-  assert.deepEqual(store.userSettings(), {
+  assert.deepEqual(body(store.userSettings()), {
     revision: 3,
     items: [{ key: daily, value: [], revision: 2 }, { key: fiveMin, value: [LINES[0]], revision: 3 }],
   });
@@ -60,7 +65,7 @@ test('不合規定的拒絕、什麼都不改：鍵寫錯、值太大、超過 2
   const store = userdataStore(opened.db);
   assert.deepEqual(store.putUserSetting('lines', 1, now()), { result: { ok: false, code: 'badKey' } });
   assert.deepEqual(store.putUserSetting('a/b', 'x'.repeat(USER_SETTING_LIMITS.valueBytes), now()), { result: { ok: false, code: 'tooLarge' } });
-  assert.deepEqual(store.userSettings(), { revision: 0, items: [] });
+  assert.deepEqual(body(store.userSettings()), { revision: 0, items: [] });
   for (let i = 0; i < USER_SETTING_LIMITS.keys; i++) assert.ok(store.putUserSetting(`a/k${i}`, i, now()).result.ok);
   assert.deepEqual(store.putUserSetting('a/over', 1, now()), { result: { ok: false, code: 'tooMany' } });
   assert.equal(store.userSettings().revision, USER_SETTING_LIMITS.keys);
@@ -84,10 +89,14 @@ test('經 WebSocket 存一筆：回結果、推給每一台連著的裝置（改
   assert.deepEqual(await wsA.waitFor((m) => m.type === 'setting.change'), change);
   const res = await request(s.port, { path: '/api/settings', headers: { Cookie: b.cookie } });
   assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(res.body.toString()), { revision: 1, items: [{ key: fiveMin, value: LINES, revision: 1 }] });
+  assert.deepEqual(body(JSON.parse(res.body.toString())), { revision: 1, items: [{ key: fiveMin, value: LINES, revision: 1 }] });
   assert.equal((await request(s.port, { path: '/api/settings' })).status, 401, '沒配對的拿不到');
   wsA.send({ type: 'setting.put', opId: 'op-2', key: 'bad key', value: 1 });
   assert.deepEqual(await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-2'), { type: 'setting.result', opId: 'op-2', result: { ok: false, code: 'badKey' } });
+  let deep: unknown = 1;
+  for (let i = 0; i < 3000; i++) deep = [deep];
+  wsA.send({ type: 'setting.put', opId: 'op-deep', key: daily, value: deep });
+  assert.deepEqual((await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-deep')).result, { ok: false, code: 'tooLarge' }, '太深的值：回拒絕，不存');
   wsA.send({ type: 'setting.put', opId: 'op-3', key: fiveMin });
   assert.deepEqual((await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-3')).result, { ok: true, revision: 2 }, '沒帶值是刪掉');
   assert.deepEqual((await wsB.waitFor((m) => m.type === 'setting.change' && (m.change as { revision: number }).revision === 2)).change, { key: fiveMin, value: null, revision: 2 });
