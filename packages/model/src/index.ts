@@ -11,3 +11,4 @@ export * from './perf.ts';
 export * from './alert.ts';
 export * from './theme.ts';
 export * from './user-settings.ts';
+export * from './warmup.ts';

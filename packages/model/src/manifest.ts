@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { minutesOf } from './bars.ts';
 import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
+import { evaluateWarmup } from './warmup.ts';
 
 const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const LOCAL_ID = /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$/;
@@ -137,12 +138,13 @@ export const manifestSchema = z.strictObject({
   });
   m.provides.indicators?.forEach((ind, i) => {
     const params = new Map(ind.params.map((p) => [p.id, p]));
-    // 暖機是數字、數字參數與 + - * / ( ) 的算式（SDK 的 warmupBars 照這個算；寫錯會變成 0，不暖機也不報錯，所以在這裡擋）
-    if (/[^\sA-Za-z0-9.+\-*/()]/.test(ind.warmup)) add(['provides', 'indicators', i, 'warmup'], '只能寫數字、參數與 + - * / ( )');
-    for (const name of ind.warmup.match(/[A-Za-z][A-Za-z0-9]*/g) ?? []) {
-      const p = params.get(name);
-      if (!p || (p.type !== 'integer' && p.type !== 'number')) add(['provides', 'indicators', i, 'warmup'], `不是數字參數：${name}（參數 id 有 - 的不能用在暖機的算式裡）`);
-    }
+    // 暖機是數字、數字參數與 + - * / ( ) 的算式（warmup.ts；寫錯在裝置上會變成 0，不暖機也不報錯，所以在這裡擋）：
+    // 先看名稱，再用每個參數的預設值真的算一次，算不出來（語法錯）也擋。
+    const warmupAt = ['provides', 'indicators', i, 'warmup'];
+    const names = ind.warmup.match(/[A-Za-z][A-Za-z0-9]*/g) ?? [];
+    const badName = names.find((name) => { const p = params.get(name); return !p || (p.type !== 'integer' && p.type !== 'number'); });
+    if (badName) add(warmupAt, `不是數字參數：${badName}（參數 id 有 - 的不能用在暖機的算式裡）`);
+    else if (evaluateWarmup(ind.warmup, Object.fromEntries(ind.params.map((p) => [p.id, p.default]))) === undefined) add(warmupAt, '算式寫不懂：只能寫數字、數字參數、+ - * / 與括號（例如 period - 1、period * 5）');
     const seen = new Set<string>();
     ind.defaults?.forEach((d, j) => {
       const at = ['provides', 'indicators', i, 'defaults', j];

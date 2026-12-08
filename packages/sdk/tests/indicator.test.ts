@@ -1,7 +1,7 @@
 // 指標的暖機根數（docs/tasks/ma-lines.md 3.5）：說明書的 warmup 是參數的算式，例如 period - 1、slow + signal、period * 5。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { warmupBars } from '../src/indicator.ts';
+import { warmupBars } from '../src/index.ts';
 
 test('MA-4 暖機：照參數算出根數', () => {
   assert.equal(warmupBars('period - 1', { period: 20 }), 19);

@@ -178,7 +178,9 @@ test('MA-2 指標的預設：不認得的週期、沒有這個參數、種類或
 
 test('MA-2 暖機的算式：只能用數字參數與加減乘除，打錯字擋下（不然會變成不暖機）', () => {
   rejectsMa((m) => { m.provides.indicators[1].warmup = 'perod * 5'; }, 'provides.indicators.1.warmup', /不是數字參數：perod/);
-  rejectsMa((m) => { m.provides.indicators[1].warmup = 'period ^ 2'; }, 'provides.indicators.1.warmup', /只能寫數字/);
+  for (const bad of ['period ^ 2', 'period *', '(period', '5period', '-1 + period', '.5 * period']) {
+    rejectsMa((m) => { m.provides.indicators[1].warmup = bad; }, 'provides.indicators.1.warmup', /算式寫不懂/);
+  }
   const manifest = maModule();
   manifest.provides.indicators[1].warmup = '(period + 1) * 5 / 2';
   const result = checkManifest(manifest);
