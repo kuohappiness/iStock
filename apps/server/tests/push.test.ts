@@ -427,5 +427,16 @@ test('超過 4 台：送完一則的那台排到最後，不會一直插隊；�
   while (gates.length) { gates.shift()!(); await flush(); }
   await service.idle();
   assert.deepEqual(order, ['e!', 'a1', 'b1', 'c1', 'd1', 'a2', 'b2', 'c2', 'd2']);
-  assert.equal(order.length, 9);
+
+  // 5 台一般通知各 2 則：a1 送完時輪到還沒送過的 e，不是 a 的第二則。
+  order.length = 0;
+  service.enqueue(['a', 'b', 'c', 'd', 'e'].flatMap((id) => [1, 2].map((n) => ({ deviceId: id, payload: text(String(n)) }))));
+  await flush();
+  assert.deepEqual(order, ['a1', 'b1', 'c1', 'd1']);
+  gates.shift()!();
+  await flush();
+  assert.equal(order[4], 'e1');
+  while (gates.length) { gates.shift()!(); await flush(); }
+  await service.idle();
+  assert.equal(order.length, 10);
 });

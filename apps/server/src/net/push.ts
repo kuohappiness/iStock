@@ -241,8 +241,8 @@ export function createPushService(options: PushServiceOptions): PushService {
     entry.timer = timers.setTimeout(() => {
       retrying.delete(entry);
       entry.timer = undefined;
-      // 撤銷與關機時已經拿掉、結束了；這裡只是保險（還是要結束，不讓呼叫的人一直等）。
-      if (closed || revoked.has(job.deviceId)) { finish(entry, { sent: false, ...(closed ? { aborted: true } : {}) }); return; }
+      // 撤銷與關機時已經清掉計時器、結束了那一則，照理走不到；走到了也不再結束一次（done 只叫一次）。
+      if (closed || revoked.has(job.deviceId)) { log?.warn('push.retry-after-stop'); return; }
       place(entry);
       pump();
     }, delay);

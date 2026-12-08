@@ -775,7 +775,7 @@ test('到價提醒（第一批 4b）接上伺服器：推播服務一直失敗�
   ws.close();
 });
 
-test('到價提醒（第一批 4b）接上伺服器：拿不到即時訂閱 60 秒，推「改用快照」（不排在提醒前面）、推 alert.mode、/api/alerts 標出來', async (t) => {
+test('到價提醒（第一批 4b）接上伺服器：拿不到即時訂閱 60 秒，推「改用快照」、推 alert.mode、/api/alerts 標出來', async (t) => {
   const delivered: Record<string, unknown>[] = [];
   const s = await startServer(t, { server: { pushTransport: async (_sub, payload) => { delivered.push(JSON.parse(Buffer.from(payload).toString('utf8')) as Record<string, unknown>); return 'sent'; } } });
   const { a, ws, id } = await alertSetup(s);
@@ -807,4 +807,19 @@ test('到價提醒（第一批 4b）接上伺服器：關機時還在重送的�
   await waitUntil(async () => (await again.core.alerts.events())[0]?.push === 'sent', '重開後補送');
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /^alert:a1:/);
+});
+
+test('到價提醒（第一批 4b）接上伺服器：兩台裝置、一台的推播服務一直失敗，另一台送到時紀錄就是已送（不等那一台重送完）', async (t) => {
+  let blocked = '';
+  const s = await startServer(t, { server: { pushTransport: async (sub) => (sub.deviceId === blocked ? 'failed' : 'sent') } });
+  const other = await s.pair();
+  const keys = { p256dh: 'B'.repeat(87), auth: 'C'.repeat(22) };
+  await request(s.port, { method: 'POST', path: '/api/push/subscribe', headers: { Cookie: other.cookie }, body: JSON.stringify({ endpoint: 'https://web.push.apple.com/other', keys }) });
+  blocked = other.deviceId;
+  const { ws, fire } = await alertSetup(s);
+  fire();
+  await waitUntil(async () => (await s.core.alerts.events())[0]?.push === 'sent', '一台送到就是已送');
+  const timing = s.core.alerts.timings()[0]!;
+  assert.equal(timing.devices.filter((d) => d.respondedAt !== undefined).length, 1, '送到的那一台有時間');
+  ws.close();
 });

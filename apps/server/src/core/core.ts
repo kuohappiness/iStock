@@ -292,10 +292,11 @@ export function createCore(options: CoreOptions): Core {
       if (missing) log?.warn('core.daily-missing', { instruments: missing });
       writeDaily();
     },
-    onVersion(version) {
+    now: systemNow,
+    onVersion(version, fresh) {
       if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
       // 用快照的那幾檔的提醒照當天最高、最低價判斷（4b 第 2 點）。
-      alerts.onSnapshots();
+      alerts.onSnapshots(fresh);
       bus.broadcast('snapshot.version', { version, refreshedAt: snapshots.refreshedAt ?? null });
     },
     log,

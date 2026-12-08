@@ -816,9 +816,10 @@ test('4b 第 2 點：用快照的那幾檔每次快照照當天最高價判斷�
   await h.storage.close();
 });
 
-test('4b 第 2 點：即時訂閱斷了一段又接回，那段碰到又回去的，下一次快照照樣觸發；不到 1 秒的不補比', async (t) => {
+test('4b 第 2 點：即時訂閱斷了一段又接回，那段碰到又回去的，接回之後才查的快照照樣觸發；比過一次就不再看；不到 1 秒的、接回之後才設的不補比', async (t) => {
   const h = await open(tempDir(t));
   assert.ok((await h.command(create('gap', 'price.gte', 5200))).ok);
+  assert.ok((await h.command(create('gap2', 'price.gte', 5300))).ok);
   h.trade(5100, '09:01:00');
   // 09:10:00～09:10:20 斷了 20 秒（還不到推「改用快照」的 60 秒），那段碰到 52.10 又回 51.00；接回之後的即時成交都在線下。
   h.clock.now = at('09:10:00');
@@ -826,29 +827,50 @@ test('4b 第 2 點：即時訂閱斷了一段又接回，那段碰到又回去�
   h.clock.now = at('09:10:20');
   h.alerts.onLiveMode(ID, 'realtime');
   h.trade(5100, '09:10:21');
-  Object.assign(h.market.state, { high: 5210 }); // 10:00 的全市場快照帶回那段的最高
+  Object.assign(h.market.state, { high: 5210 });
+  // 接回之前就送出去查的那一批、沒有這一檔的那一份：都不算，記號留著。
+  h.clock.now = at('09:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('09:10:10')]]));
+  h.alerts.onSnapshots(new Map([['SIM:OTHER', at('09:30:00')]]));
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'gap'));
+  // 接回之後才查的這一份帶回那段的最高：觸發、標「快照」「晚到」。
   h.clock.now = at('10:00:00');
-  h.alerts.onSnapshots();
+  h.alerts.onSnapshots(new Map([[ID, at('09:59:00')]]));
   await h.alerts.idle();
   const gap = h.events.filter((e) => e.alertId === 'gap' && e.kind === 'trigger');
   assert.equal(gap.length > 0, true, '接回之後的快照補比到');
   assert.equal(gap[0]!.via, 'snapshot');
   assert.equal(gap[0]!.late, 'late');
-  // 再一份快照：比過了，不再看（提醒也已經停用）。
-  h.alerts.onSnapshots();
+  // 比過一次：之後即時的高點（即時的成交已經逐筆看過）再高也不用快照比。
+  Object.assign(h.market.state, { high: 5310 });
+  h.clock.now = at('10:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('10:29:00')]]));
   await h.alerts.idle();
-  assert.equal(new Set(h.events.filter((e) => e.alertId === 'gap').map((e) => e.id)).size, 1);
+  assert.ok(!h.events.some((e) => e.alertId === 'gap2'), '補比只做一次');
 
   // 不到 1 秒（剛設好、訂閱還在等回應）：不補比。
-  assert.ok((await h.command(create('short', 'price.gte', 5300))).ok);
-  h.clock.now = at('10:10:00');
+  assert.ok((await h.command(create('short', 'price.gte', 5400))).ok);
+  h.clock.now = at('10:40:00');
   h.alerts.onLiveMode(ID, 'snapshot');
-  h.clock.now = at('10:10:00.500');
+  h.clock.now = at('10:40:00.500');
   h.alerts.onLiveMode(ID, 'realtime');
-  Object.assign(h.market.state, { high: 5310 });
+  Object.assign(h.market.state, { high: 5410 });
   h.alerts.onSnapshots();
   await h.alerts.idle();
   assert.ok(!h.events.some((e) => e.alertId === 'short'));
+
+  // 斷了 5 秒、接回之後才設的提醒：基準是接回之後記的，不拿斷掉那段的高點補比（那是設定之前碰的）。
+  h.clock.now = at('11:00:00');
+  h.alerts.onLiveMode(ID, 'snapshot');
+  h.clock.now = at('11:00:05');
+  h.alerts.onLiveMode(ID, 'realtime');
+  assert.ok((await h.command(create('later', 'price.gte', 5500))).ok);
+  Object.assign(h.market.state, { high: 5510 });
+  h.clock.now = at('11:30:00');
+  h.alerts.onSnapshots(new Map([[ID, at('11:29:00')]]));
+  await h.alerts.idle();
+  assert.ok(!h.events.some((e) => e.alertId === 'later'));
   await h.storage.close();
 });
 

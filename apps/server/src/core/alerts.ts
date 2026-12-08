@@ -150,8 +150,8 @@ export interface AlertService {
   instruments(): InstrumentId[];
   /** 核心的 tick：看哪幾檔拿不到即時訂閱（4b 第 1 點）。 */
   tick(): void;
-  /** 快照更新了：用快照的那幾檔照當天最高、最低價判斷（4b 第 2 點）。 */
-  onSnapshots(): void;
+  /** 快照更新了：用快照的那幾檔照當天最高、最低價判斷（4b 第 2 點）。fresh 是這一份有回來的那幾檔與查的時間（沒給：全部、現在）。 */
+  onSnapshots(fresh?: ReadonlyMap<InstrumentId, Micros>): void;
   /** 核心的訂閱模式變了（記下即時訂閱斷掉的時段）。 */
   onLiveMode(instrument: InstrumentId, mode: 'realtime' | 'snapshot' | undefined): void;
   /** 改用快照判斷的那幾檔（面板標出來）。 */
@@ -206,8 +206,11 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const snapshotModeSet = new Set<InstrumentId>();
   /** 不是即時的那一刻（不管在不在盤中）。 */
   const gapSince = new Map<InstrumentId, Micros>();
-  /** 斷過、接回即時了，下一次快照還要再比一次的。 */
-  const recheck = new Set<InstrumentId>();
+  /**
+   * 斷過、接回即時了，下一份快照還要再比一次的提醒：提醒的 id → 接回的時間（那一檔在這之後才查的快照才包含斷掉的那一段）。
+   * 只記接回時還沒到的；之後邊重新變成還沒到（setBase）的拿掉：基準是之後才記的，斷掉那段的高低不能算。
+   */
+  const recheck = new Map<string, Micros>();
   /** 推過「改用快照」、還沒推「恢復即時」的。 */
   const announced = new Set<InstrumentId>();
   /** 今天推過幾次「改用快照」。 */
@@ -251,7 +254,6 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       // 沒有提醒了：斷過的時段也不用補比（之後新設的從設定那一刻的基準開始）。
       index.delete(instrument);
       gapSince.delete(instrument);
-      recheck.delete(instrument);
     }
     lastPrice.delete(instrument);
     syncInstruments();
@@ -300,6 +302,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const day = today();
     const s = todaySnapshot(record.instrument);
     if (day === undefined) { delete record.baseDay; delete record.baseHigh; delete record.baseLow; return; }
+    recheck.delete(record.id);
     record.baseDay = day;
     if (s?.high !== undefined) record.baseHigh = s.high; else delete record.baseHigh;
     if (s?.low !== undefined) record.baseLow = s.low; else delete record.baseLow;
@@ -684,7 +687,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       const since = gapSince.get(id);
       if (since === undefined) return;
       gapSince.delete(id);
-      if (now - since >= GAP_CHECK_MICROS) recheck.add(id);
+      if (now - since < GAP_CHECK_MICROS) return;
+      for (const record of index.get(id) ?? []) if (record.side === 'pending') recheck.set(record.id, now);
     } else if (!gapSince.has(id)) {
       gapSince.set(id, now);
     }
@@ -739,7 +743,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const id of [...announced]) if (!wanted.has(id)) announced.delete(id);
     for (const id of [...degradedSince.keys()]) if (!wanted.has(id)) degradedSince.delete(id);
     for (const id of [...gapSince.keys()]) if (!wanted.has(id)) gapSince.delete(id);
-    for (const id of [...recheck]) if (!wanted.has(id)) recheck.delete(id);
+    for (const id of [...recheck.keys()]) if (!alerts.get(id)?.enabled) recheck.delete(id);
     if (changed) emitMode();
     const tag = `alert-mode:${day ?? ''}`;
     const current = [...snapshotModeSet].sort();
@@ -794,7 +798,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     return changed;
   };
 
-  const onSnapshots = () => {
+  const onSnapshots = (fresh?: ReadonlyMap<InstrumentId, Micros>) => {
     const day = today();
     if (day === undefined || !market.mode) return;
     const now = systemNow();
@@ -802,15 +806,20 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const [instrument, list] of [...index]) {
       const mode = market.mode(instrument);
       noteMode(instrument, mode, now);
+      // 這一份沒有這一檔（查到一半失敗）：不看，補比的記號也留著。
+      const askedAt = fresh ? fresh.get(instrument) : now;
+      if (askedAt === undefined) continue;
       // 看的是：現在不是即時、而且已經斷了 1 秒以上的（剛設好、訂閱還在等回應的那一瞬間不算），
-      // 或接回即時之前斷過 1 秒以上、還沒比過的。
+      // 或接回即時之前斷過 1 秒以上、這一份是接回之後才查的。
       const since = gapSince.get(instrument);
       const gap = mode !== 'realtime' && since !== undefined && now - since >= GAP_CHECK_MICROS;
-      if (!gap && !recheck.has(instrument)) continue;
-      if (mode === 'realtime') recheck.delete(instrument);
       const snapshot = todaySnapshot(instrument);
       if (!snapshot || snapshot.volume <= 0) continue;
       for (const record of [...list]) {
+        const due = recheck.get(record.id);
+        const owed = due !== undefined && askedAt >= due;
+        if (!gap && !owed) continue;
+        if (owed) recheck.delete(record.id);
         const side = record.side;
         try {
           if (checkSnapshot(record, snapshot, day, 'snapshot') && record.side !== side && record.enabled) changed.push(record);
