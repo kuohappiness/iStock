@@ -297,6 +297,8 @@ export interface PanelContext<Element = object> {
   readonly watchlist: WatchlistAccess;
   readonly alerts: AlertAccess;
   readonly perf: PerfHooks;
+  /** 跟著人走的設定（每台裝置都一樣；只碰得到這個模組自己的；docs/tasks/ma-lines.md 3.3）。 */
+  readonly settings: SettingsAccess;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
   /** 這個面板在版面裡的名稱：存這個面板自己的設定用（例如 K 線圖的週期）；版面存起來再打開還是同一個。 */
@@ -315,3 +317,15 @@ export interface Panel {
 }
 
 export type PanelFactory<Element = object> = (context: PanelContext<Element>) => Panel;
+
+/**
+ * 跟著人走的設定：存在伺服器上，同一台伺服器配對的每台裝置都一樣，改了推給其他連著的裝置。名稱是 1～64 個英數字、. _ -；
+ * 值要能寫成 JSON、不超過 16 KB。沒連上時改的先生效，連上再送；兩台同時改同一筆，後到伺服器的算數。
+ */
+export interface SettingsAccess {
+  get(name: string): unknown;
+  /** undefined 是刪掉。 */
+  set(name: string, value: unknown): void;
+  /** 這一筆變了（自己改的、別台改的、連上之後拿到的）。回傳取消登記的函式。 */
+  onChange(name: string, listener: () => void): () => void;
+}

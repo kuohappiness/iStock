@@ -5,7 +5,7 @@ import type { PanelContext } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
-import { loadPanel } from '../modules.ts';
+import { loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
 
@@ -34,6 +34,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           data: deps.center,
           watchlist: deps.center.watchlist,
           alerts: deps.center.alerts,
+          settings: deps.center.settingsFor(panelTypes.find((p) => p.id === type)?.module ?? type),
           link,
           key,
           perf: {

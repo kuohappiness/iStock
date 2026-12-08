@@ -1,0 +1,91 @@
+// 裝置上的跟著人走的設定（docs/tasks/ma-lines.md 3.3）：先用裝置上存的一份、拿到伺服器的整份再換；自己改的先生效、送出去；
+// 推來的照版本判斷新舊；拿整份的途中推來的不會被舊的整份蓋掉；斷線時改的連上再送。預期值是寫死的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { UserSettingsStore } from '../src/data/user-settings.ts';
+import type { DeviceMessage } from '@istock/sdk';
+
+function setup(cached?: unknown) {
+  const sent: Extract<DeviceMessage, { type: 'setting.put' }>[] = [];
+  let open = true;
+  const memory = new Map<string, string>();
+  if (cached !== undefined) memory.set('istock.usersettings', JSON.stringify(cached));
+  const store = new UserSettingsStore({
+    send: (m) => { if (!open) return false; sent.push(m); return true; },
+    storage: { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => { memory.set(k, v); }, removeItem: (k) => { memory.delete(k); } },
+  });
+  return { store, sent, memory, setOpen: (v: boolean) => { open = v; } };
+}
+
+test('先用裝置上存的；拿到整份就換成整份並存起來；改了的鍵通知', () => {
+  const { store, memory } = setup({ revision: 1, items: [{ key: 'a/x', value: 1, revision: 1 }] });
+  assert.equal(store.get('a/x'), 1);
+  const heard: string[] = [];
+  store.onChange('a/x', () => heard.push('x'));
+  store.onChange('a/y', () => heard.push('y'));
+  store.load({ revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
+  assert.equal(store.get('a/x'), undefined, '伺服器上沒有了');
+  assert.deepEqual(store.get('a/y'), [5]);
+  assert.deepEqual(heard, ['x', 'y']);
+  assert.deepEqual(JSON.parse(memory.get('istock.usersettings')!), { revision: 3, items: [{ key: 'a/y', value: [5], revision: 3 }] });
+});
+
+test('自己改的馬上生效、送出去；成功就記下版本；被拒絕就換回原本的', () => {
+  const { store, sent } = setup();
+  store.load({ revision: 2, items: [{ key: 'a/x', value: 1, revision: 2 }] });
+  let heard = 0;
+  store.onChange('a/x', () => heard++);
+  store.set('a/x', 2);
+  assert.equal(store.get('a/x'), 2);
+  assert.equal(heard, 1);
+  assert.equal(sent.length, 1);
+  assert.deepEqual({ ...sent[0], opId: '' }, { type: 'setting.put', opId: '', key: 'a/x', value: 2 });
+  store.result(sent[0]!.opId, { ok: true, revision: 3 });
+  store.applyChange({ key: 'a/x', value: 2, revision: 3 });
+  assert.equal(heard, 1, '自己改的推回來不再通知');
+  store.set('a/x', 'x'.repeat(10));
+  store.result(sent[1]!.opId, { ok: false, code: 'tooLarge' });
+  assert.equal(store.get('a/x'), 2, '被拒絕：換回伺服器上的');
+  assert.equal(heard, 3);
+  store.set('a/x', undefined);
+  assert.equal(store.get('a/x'), undefined);
+  assert.equal(sent[2]!.value, null, '刪掉送 null');
+});
+
+test('推來的照版本：舊的不套；自己改的還沒回來時，別台更早的改動不蓋掉自己的；之後更新的照套', () => {
+  const { store, sent } = setup();
+  store.load({ revision: 5, items: [{ key: 'a/x', value: 'server', revision: 5 }] });
+  store.applyChange({ key: 'a/x', value: 'old', revision: 4 });
+  assert.equal(store.get('a/x'), 'server');
+  store.set('a/x', 'mine');
+  store.applyChange({ key: 'a/x', value: 'other-earlier', revision: 6 });
+  assert.equal(store.get('a/x'), 'mine', '自己的還沒回來：先顯示自己的');
+  store.result(sent[0]!.opId, { ok: true, revision: 7 });
+  assert.equal(store.get('a/x'), 'mine');
+  store.applyChange({ key: 'a/x', value: 'other-later', revision: 8 });
+  assert.equal(store.get('a/x'), 'other-later');
+});
+
+test('拿整份的途中推來的刪除與新增，不會被比較舊的整份蓋回去', () => {
+  const { store } = setup();
+  store.applyChange({ key: 'a/x', value: null, revision: 9 });
+  store.applyChange({ key: 'a/y', value: 'new', revision: 10 });
+  store.load({ revision: 8, items: [{ key: 'a/x', value: 'stale', revision: 8 }] });
+  assert.equal(store.get('a/x'), undefined, '刪掉的不復活');
+  assert.equal(store.get('a/y'), 'new', '比整份新的留著');
+});
+
+test('沒連上時改的先生效，連上（resend）時再送；裝置上存的壞了當沒有', () => {
+  const { store, sent, setOpen } = setup('壞掉');
+  assert.equal(store.get('a/x'), undefined);
+  setOpen(false);
+  store.set('a/x', 1);
+  assert.equal(store.get('a/x'), 1);
+  assert.equal(sent.length, 0);
+  setOpen(true);
+  store.resend();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.key, 'a/x');
+  store.load({ revision: 0, items: [] });
+  assert.equal(store.get('a/x'), 1, '還沒回來的留著');
+});

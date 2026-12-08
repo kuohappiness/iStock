@@ -7,11 +7,12 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, InstrumentInfo, Micros,
+  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
+import { UserSettingsStore } from './user-settings.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
@@ -119,6 +120,8 @@ export class DataCenter implements DeviceData {
   readonly traffic = { messages: 0, bytes: 0 };
   /** 到價提醒（第一批 4d）。 */
   readonly alerts: AlertStore;
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.3）。 */
+  readonly userSettings: UserSettingsStore;
 
   constructor(options: CenterOptions) {
     this.#options = options;
@@ -127,6 +130,9 @@ export class DataCenter implements DeviceData {
       fetch: () => api.alerts(),
       send: (opId, command) => this.#connection.send({ type: 'alert.command', opId, command }),
     });
+    let storage: Storage | undefined;
+    try { storage = localStorage; } catch { /* 沒有 localStorage：只放在記憶體 */ }
+    this.userSettings = new UserSettingsStore({ send: (m) => this.#connection.send(m), storage });
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
@@ -149,11 +155,26 @@ export class DataCenter implements DeviceData {
 
   /** 拿商品清單、自選股與快照，再連 WebSocket。連不上時照樣回來（畫面顯示連不上）。 */
   async start(): Promise<void> {
-    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load()]);
+    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
     this.#connection.start();
   }
 
   get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+
+  /** 拿一份整份的設定；拿不到照用裝置上存的（下次連上再拿）。 */
+  async #loadSettings(): Promise<void> {
+    try { this.userSettings.load(await api.settings()); } catch { /* 連不上：照用裝置上的 */ }
+  }
+
+  /** 給一個模組的設定（鍵前面接上模組 id，模組只碰得到自己的）。 */
+  settingsFor(module: string): SettingsAccess {
+    const key = (name: string) => `${module}/${name}`;
+    return {
+      get: (name) => this.userSettings.get(key(name)),
+      set: (name, value) => this.userSettings.set(key(name), value),
+      onChange: (name, listener) => this.userSettings.onChange(key(name), listener),
+    };
+  }
 
   async #loadInstruments(): Promise<void> {
     const res = await api.instruments();
@@ -246,6 +267,9 @@ export class DataCenter implements DeviceData {
     }
     this.#sendWatchlistSubscription();
     void this.#loadWatchlist().catch(() => undefined);
+    // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
+    this.userSettings.resend();
+    void this.#loadSettings();
     void this.#reloadSnapshots().catch(() => undefined);
     // 斷線期間的觸發與改動沒收到：重拿一份提醒（第一批 4d）。
     void this.alerts.load().catch(() => undefined);
@@ -350,6 +374,8 @@ export class DataCenter implements DeviceData {
       case 'alert.event': this.alerts.applyEvent(m.event); return;
       case 'alert.mode': this.alerts.applyMode(m.snapshotMode); return;
       case 'alert.result': this.alerts.applyResult(m.opId, m.result); return;
+      case 'setting.change': this.userSettings.applyChange(m.change); return;
+      case 'setting.result': this.userSettings.result(m.opId, m.result); return;
       case 'watchlist.result': {
         const done = this.#pendingOps.get(m.opId);
         this.#pendingOps.delete(m.opId);
