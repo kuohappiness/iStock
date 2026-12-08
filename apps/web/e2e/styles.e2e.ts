@@ -327,20 +327,31 @@ async function recordFlashes(page: Page): Promise<void> {
     const w = window as unknown as { flashes: { tag: string; cls: string; instrument: string; on: number; off?: number }[] };
     w.flashes = [];
     const open = new Map<Element, number>();
-    // 每一筆變動之後的 class 要從下一筆的 oldValue 讀：同一批裡閃了又馬上拿掉（重畫列）時，el.className 已經是拿掉之後的
+    // 同一批裡同一格合起來看（第三輪審查的小 1）：每一筆之後的 class 是下一筆的 oldValue，最後是現在的 class。
+    // 已經在閃的，最後沒有閃色才算結束（漲閃直接換跌閃中間那一刻沒有閃色，不拆成兩次）；
+    // 沒在閃的，最後有閃色算開始；中間閃了又拿掉（重畫列）記一筆長度 0 的。
     new MutationObserver((records) => {
       const now = performance.now();
-      for (const [i, r] of records.entries()) {
+      const byElement = new Map<Element, string[]>();
+      for (const r of records) {
         const el = r.target as Element;
-        const after = records.slice(i + 1).find((x) => x.target === el)?.oldValue ?? el.className;
-        const flashing = /\bflash-/.test(after);
+        const list = byElement.get(el);
+        if (list) list.push(r.oldValue ?? ''); else byElement.set(el, []);
+      }
+      for (const [el, between] of byElement) {
+        const after = el.className;
+        const states = [...between, after];
         const at = open.get(el);
-        if (flashing && at === undefined) {
+        const flashingNow = /\bflash-/.test(after);
+        const push = (cls: string, off?: number) => w.flashes.push({ tag: el.tagName, cls, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now, off });
+        if (at !== undefined) {
+          if (!flashingNow) { w.flashes[at]!.off = now; open.delete(el); }
+        } else if (flashingNow) {
           open.set(el, w.flashes.length);
-          w.flashes.push({ tag: el.tagName, cls: after, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now });
-        } else if (!flashing && at !== undefined) {
-          w.flashes[at]!.off = now;
-          open.delete(el);
+          push(after);
+        } else {
+          const blink = states.find((c) => /\bflash-/.test(c));
+          if (blink !== undefined) push(blink, now);
         }
       }
     }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
@@ -363,7 +374,7 @@ test('閃色：沒在看的列（沒訂逐筆、價格靠即時推來的快照�
       assert.equal(f.tag, 'TD', '只閃一格，不是整列');
       assert.match(f.cls, /\bwl-last\b/, '是成交價那一格');
       // 閃的時候價格又變了會延長（從最後一次算），所以只量下限；上限看下面停住行情之後全部拿掉（第二輪審查的小 5）
-      if (f.off !== undefined) assert.ok(f.off - f.on >= 300, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒）`);
+      if (f.off !== undefined && f.off > f.on) assert.ok(f.off - f.on >= 300, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒）`);
     }
     const ended = all.filter((f) => f.off !== undefined);
     assert.ok(ended.length >= 2, '有拿掉');
@@ -421,6 +432,8 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
         .map((tr) => [tr.getAttribute('data-instrument'), tr.querySelector('td.wl-last')?.getAttribute('data-value')])));
       await context.setOffline(true);
       await server.admin('sim.drop');
+      // 斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送）
+      await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"] tr[data-from="live"]'), undefined, { timeout: 15_000 });
       const offline = await values();
       // 斷線期間行情往後跳 2 分鐘（價格一定有幾檔變了），之後停住
       const paused = await server.pause();
@@ -429,10 +442,10 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
       await page.route('**/api/snapshot', async (route) => { await new Promise((r) => setTimeout(r, 3000)); await route.continue().catch(() => undefined); });
       await recordFlashes(page);
       await context.setOffline(false);
-      await page.waitForFunction((before) => [...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')]
-        .some((tr) => tr.querySelector('td.wl-last')?.getAttribute('data-value') !== before[tr.getAttribute('data-instrument') ?? '']), offline, { timeout: 15_000 });
+      // 接回、訂好（正在看的那一列回到即時）之後再等 1 秒
+      await page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A001"][data-from="live"]', { timeout: 15_000 });
       await page.waitForTimeout(1000);
-      const changed = Object.entries(await values()).filter(([id, v]) => offline[id] !== v).map(([id]) => id);
+      const changed = Object.entries(await values()).filter(([id, v]) => id in offline && offline[id] !== v).map(([id]) => id);
       assert.ok(changed.length >= 1, '斷線期間有列的價格變了，接回後補上');
       assert.deepEqual((await flashes(page)).filter((f) => changed.includes(f.instrument)), [], '補送的那一份不閃');
     } finally {

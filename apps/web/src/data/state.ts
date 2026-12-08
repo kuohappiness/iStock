@@ -72,7 +72,6 @@ export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined,
 });
 
-/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
 /**
  * 推來的快照是不是「剛發生的」（自選股的閃色看這個，第一批第 5 段第二輪審查）：(重新)訂閱時伺服器先送 subscribed
  * （帶那條資料流現在的流水號），再補送最新的那一份；那一份的流水號不大於 subscribed 帶的，是補的、不是剛成交。
@@ -81,6 +80,7 @@ export function freshSnapshot(subscribed: StreamPosition | undefined, generation
   return !(subscribed && seq !== undefined && subscribed.generation === generation && seq <= subscribed.seq);
 }
 
+/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   if (q.dataTs !== undefined && s.ts < q.dataTs) {
     if (q.referencePrice === undefined) { q.referencePrice = s.referencePrice; return true; }

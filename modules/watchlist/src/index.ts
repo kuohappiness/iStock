@@ -123,9 +123,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     }
     if (next !== Infinity) flashTimer = setTimeout(sweepFlash, next - now);
   };
-  // 分頁或 App 在背景時畫面不更新，回來的第一批是背景期間累積的變化，不是剛成交：那一批不閃（第二輪審查）。
-  let backFromHidden = false;
-  const onVisibility = () => { if (document.hidden) backFromHidden = true; };
+  // 分頁或 App 在背景時畫面不更新，回來時先畫的是背景期間累積的變化，不是剛成交：回到前景的 0.5 秒內不閃
+  // （第二、三輪審查；iPhone 回前景時積著的訊息可能分好幾個畫面才處理完，用一段時間而不是只擋第一批）。
+  const QUIET_AFTER_VISIBLE_MS = 500;
+  let quietUntil = 0;
+  const onVisibility = () => { if (!document.hidden) quietUntil = performance.now() + QUIET_AFTER_VISIBLE_MS; };
   document.addEventListener('visibilitychange', onVisibility);
   const themeWatcher = new MutationObserver(() => { flashFor = readFlash(); });
   themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
@@ -235,8 +237,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     highlight(false);
     const byId = new Map(rows.map((r) => [r.id, r]));
     unwatch = context.data.watch(ids, (changed) => {
-      const flash = !document.hidden && !backFromHidden;
-      if (!document.hidden) backFromHidden = false;
+      const flash = !document.hidden && performance.now() >= quietUntil;
       for (const id of changed) { const r = byId.get(id); if (r) update(r, flash); }
     });
   };
