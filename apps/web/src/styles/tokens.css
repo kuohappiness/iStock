@@ -49,6 +49,13 @@
   --chart-volume-up: rgba(255, 64, 64, 0.5);
   --chart-volume-down: rgba(31, 209, 122, 0.5);
   --chart-ma: #f2b33d;
+  --chart-ma-2: #4aa8ff;
+  --chart-ma-3: #d36bff;
+  --chart-ma-4: #e6e6e6;
+  --chart-ma-5: #ff7ac6;
+  --chart-ma-6: #3fd0e0;
+  --chart-ma-7: #a0a0a0;
+  --chart-ma-8: #8c7bff;
   --chart-font: var(--font-num);
   --chart-font-size: 12px;
 
@@ -131,5 +138,12 @@
     --chart-volume-up: rgba(208, 0, 0, 0.45);
     --chart-volume-down: rgba(0, 112, 58, 0.45);
     --chart-ma: #b07000;
+    --chart-ma-2: #0060d0;
+    --chart-ma-3: #8a2be2;
+    --chart-ma-4: #333333;
+    --chart-ma-5: #c2187a;
+    --chart-ma-6: #00838f;
+    --chart-ma-7: #707070;
+    --chart-ma-8: #4b3fd1;
   }
 }

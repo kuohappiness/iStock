@@ -23,7 +23,8 @@
           "--flash-up": "rgba(255, 64, 64, 0.3)", "--flash-down": "rgba(31, 209, 122, 0.3)", "--on-flash": "#ffffff",
           "--chart-bg": "#000000", "--chart-text": "#a8a8a8", "--chart-grid": "#141414", "--chart-border": "#262626",
           "--chart-up": "#ff4040", "--chart-down": "#1fd17a",
-          "--chart-volume-up": "rgba(255, 64, 64, 0.5)", "--chart-volume-down": "rgba(31, 209, 122, 0.5)", "--chart-ma": "#f2b33d"
+          "--chart-volume-up": "rgba(255, 64, 64, 0.5)", "--chart-volume-down": "rgba(31, 209, 122, 0.5)", "--chart-ma": "#f2b33d",
+          "--chart-ma-2": "#4aa8ff", "--chart-ma-3": "#d36bff", "--chart-ma-4": "#e6e6e6", "--chart-ma-5": "#ff7ac6", "--chart-ma-6": "#3fd0e0", "--chart-ma-7": "#a0a0a0", "--chart-ma-8": "#8c7bff"
         }
       },
       {
@@ -40,7 +41,8 @@
           "--flash-up": "rgba(208, 0, 0, 0.18)", "--flash-down": "rgba(0, 112, 58, 0.18)", "--on-flash": "#000000",
           "--chart-bg": "#ffffff", "--chart-text": "#444444", "--chart-grid": "#f0f0f0", "--chart-border": "#d0d0d0",
           "--chart-up": "#d00000", "--chart-down": "#00703a",
-          "--chart-volume-up": "rgba(208, 0, 0, 0.45)", "--chart-volume-down": "rgba(0, 112, 58, 0.45)", "--chart-ma": "#b07000"
+          "--chart-volume-up": "rgba(208, 0, 0, 0.45)", "--chart-volume-down": "rgba(0, 112, 58, 0.45)", "--chart-ma": "#b07000",
+          "--chart-ma-2": "#0060d0", "--chart-ma-3": "#8a2be2", "--chart-ma-4": "#333333", "--chart-ma-5": "#c2187a", "--chart-ma-6": "#00838f", "--chart-ma-7": "#707070", "--chart-ma-8": "#4b3fd1"
         }
       }
     ]
