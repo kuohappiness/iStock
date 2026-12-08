@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import { localTextToMicros } from '@istock/model';
 import type { AlertCommand, AlertEvent, Instrument, Micros, Trade } from '@istock/model';
 import { createAlertService, OUTAGE_NOTICES_PER_DAY, SLEEP_GAP_MICROS } from '../src/core/alerts.ts';
-import type { AlertNotifier, AlertPayload, AlertService } from '../src/core/alerts.ts';
+import type { AlertNotifier, AlertPayload, AlertService, BackfillAnswer } from '../src/core/alerts.ts';
 import { createLogger } from '../src/core/log.ts';
 import type { Logger } from '../src/core/log.ts';
 import type { Storage } from '../src/storage/storage.ts';
-import { at as simAt, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
+import { createClock, createSimAdapter } from '@istock/adapter-sim';
+import type { ManualClock } from '@istock/adapter-sim';
+import { at as simAt, DAY as SIM_DAY, DEFAULT_CONFIG, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
 import { request, startServer, waitUntil } from './server-harness.ts';
 
 const ID = 'TWSE:00009';
@@ -48,6 +50,7 @@ function fakeMarket() {
       watching: () => state.connected && state.phase === 'open',
       phase: () => state.phase,
       connected: () => state.connected,
+      openAt: () => at('09:00:00', state.day),
     },
   };
 }
@@ -82,7 +85,7 @@ interface SetupOptions {
   market?: ReturnType<typeof fakeMarket>;
   devices?: string[];
   /** 補查：沒給就用假行情現在的高低、回傳那一檔。 */
-  backfill?: (ids: string[]) => Promise<ReadonlyMap<string, Micros> | undefined>;
+  backfill?: (ids: string[]) => Promise<BackfillAnswer | undefined>;
   /** 兩次 tick 隔多久當成睡著（預設不看：測試常常一步跳到下一個時間）。 */
   sleepGapMicros?: number;
   log?: Logger;
@@ -101,7 +104,7 @@ async function setup(options: SetupOptions): Promise<Setup> {
   const backfills: string[][] = [];
   const alerts = createAlertService({
     storage, market: market.market, systemNow: () => clock.now, timers, sleepGapMicros: options.sleepGapMicros ?? 24 * 3600_000_000, log: options.log,
-    backfill: options.backfill ?? (async (ids) => { backfills.push(ids); return new Map(ids.map((id) => [id, clock.now])); }),
+    backfill: options.backfill ?? (async (ids) => { backfills.push(ids); return answerFor(ids, clock.now); }),
   });
   const notifier: AlertNotifier = async (payload, _until, onDevice, target) => {
     let ids = devices;
@@ -156,6 +159,9 @@ async function walk(s: Setup, from: string, to: string) {
   await s.alerts.idle();
 }
 
+/** 補查的回答：每一檔都有今天的資料。 */
+const answerFor = (ids: string[], askedAt: Micros): BackfillAnswer => ({ fresh: new Map(ids.map((id) => [id, askedAt])), answered: new Set(ids) });
+
 const triggers = (s: Setup) => [...new Map(s.events.filter((e) => e.kind === 'trigger').map((e) => [e.id, e])).values()];
 
 test('B1-4-8 斷線 30 秒以上推「中斷」、接回推「恢復」（同一個 tag）；中斷期間碰到又回去的，接回後補查觸發、標晚到與中斷的時段', async (t) => {
@@ -203,7 +209,7 @@ test('B1-4-8 斷線 20 秒就接回：不推，照樣補查；補查回來之前
   const s = await setup({
     dir: tempDir(t), start: at('09:00:00'),
     // 補查等測試放行才回來（第一筆成交比它早到）。
-    backfill: (ids) => { queried.push(ids); return new Promise((resolve) => { answer = () => resolve(new Map(ids.map((id) => [id, s.clock.now]))); }); },
+    backfill: (ids) => { queried.push(ids); return new Promise((resolve) => { answer = () => resolve(answerFor(ids, s.clock.now)); }); },
   });
   s.trade(5000, '09:00:00');
   await s.command(create('a', 5100));
@@ -301,7 +307,7 @@ test('B1-4-8 推播服務在中斷期間也連不上：接回後那台只收到�
   await s.storage.close();
 });
 
-test('B1-4-8 伺服器盤中強制結束再開：停著那段碰到價位的觸發、標晚到（用存起來的基準）；來源還沒連上就先等', async (t) => {
+test('B1-4-8 伺服器盤中強制結束再開：停著那段碰到價位的觸發、標晚到（用存起來的基準）；來源還沒連上就先等；接回時推一則「伺服器重開過」', async (t) => {
   const dir = tempDir(t);
   const market = fakeMarket();
   const first = await setup({ dir, start: at('09:00:00'), market });
@@ -325,7 +331,9 @@ test('B1-4-8 伺服器盤中強制結束再開：停著那段碰到價位的觸�
   assert.equal(hit.gapFrom, undefined, '停著的那段看不出從什麼時候開始');
   assert.equal(hit.gapTo, at('10:00:21'));
   assert.match(s.pushes.find((p) => p.payload.kind === 'alert')!.payload.body, /伺服器重開，到 10:00/);
-  assert.deepEqual(s.pushes.filter((p) => p.payload.kind === 'notice'), [], '不到 30 秒，不推中斷');
+  // 盤中重開：不到 30 秒也推一則「伺服器重開過」（停著的那段看不出多久）。
+  assert.deepEqual(s.titles('d1'), ['伺服器重開過，到價提醒暫停過']);
+  assert.match(s.pushes.find((p) => p.payload.kind === 'notice')!.payload.body, /暫停到 10:00；已經接回，正在補查/);
   assert.equal(s.alerts.outages()[0]!.restart, true);
   await s.storage.close();
 });
@@ -356,7 +364,7 @@ test('B1-4-8 每天重新啟用、參考價已經過線的提醒：價格先離�
 });
 
 test('B1-4-8 補查的快照 10 秒沒回：紀錄是「沒補查到」並推一則；之後才回來的不再補查', async (t) => {
-  let answer!: (value: ReadonlyMap<string, Micros> | undefined) => void;
+  let answer!: (value: BackfillAnswer | undefined) => void;
   let clockRef: { now: number } | undefined;
   const s = await setup({
     dir: tempDir(t), start: at('09:00:00'),
@@ -390,7 +398,7 @@ test('B1-4-8 補查的快照 10 秒沒回：紀錄是「沒補查到」並推一
   assert.equal((await s.alerts.events()).find((e) => e.kind === 'noBackfill')!.push, 'sent');
   assert.equal(s.alerts.outages()[0]!.backfill, 'missed');
   // 晚到的那一份：不再補查。
-  answer(new Map([[ID, clockRef.now]]));
+  answer(answerFor([ID], clockRef.now));
   await s.alerts.idle();
   assert.deepEqual(triggers(s), []);
   await s.storage.close();
@@ -409,7 +417,7 @@ test('B1-4-8 查詢停掉了（補查查不到）：馬上記「沒補查到」'
   await s.storage.close();
 });
 
-test('B1-4-8 一天第 7 段中斷只記不推，前 6 段的「恢復」都有送；換日重算', async (t) => {
+test('B1-4-8 一天第 7 段中斷只記不推，前 6 段的「恢復」都有送', async (t) => {
   const s = await setup({ dir: tempDir(t), start: at('09:00:00'), devices: ['d1'] });
   s.trade(5000, '09:00:00');
   await s.command(create('a', 5100));
@@ -462,8 +470,19 @@ test('B1-4-8 電腦睡著又醒來：斷的時候推不出去，接回時推合�
   await s.storage.close();
 });
 
-test('4c：沒有在盯的提醒不看中斷；盤前、盤後的斷線不推；盤中斷掉、過了收盤才接回的照樣推「恢復」', async (t) => {
-  const s = await setup({ dir: tempDir(t), start: at('09:00:00') });
+test('4c：沒有在盯的提醒不看中斷；盤前、盤後的斷線不算；盤中斷掉、過了收盤才接回的照樣推「恢復」', async (t) => {
+  const market = fakeMarket();
+  market.state.phase = 'pre';
+  const s = await setup({ dir: tempDir(t), start: at('08:30:00'), market });
+  await s.command(create('p', 5100));
+  s.market.state.connected = false;
+  await walk(s, '08:30:00', '08:31:00');
+  s.market.state.connected = true;
+  await s.tickAt('08:31:01');
+  assert.equal(s.alerts.outages().length, 0, '盤前不算');
+  await s.command({ op: 'delete', alertId: 'p', revision: 0 });
+  s.market.state.phase = 'open';
+  await s.tickAt('09:00:00');
   s.market.state.connected = false;
   await walk(s, '09:00:00', '09:01:00');
   assert.equal(s.alerts.outages().length, 0, '沒有提醒');
@@ -496,7 +515,7 @@ test('B1-4-9 中斷、補查、判斷不了、沒補查到的 log 裡沒有價�
   let fail = false;
   const market = fakeMarket();
   market.state.ref = 7345;
-  const s = await setup({ dir, start: at('09:00:00'), market, log, backfill: async (ids) => (fail ? undefined : new Map(ids.map((id) => [id, at('09:00:00')]))) });
+  const s = await setup({ dir, start: at('09:00:00'), market, log, backfill: async (ids) => (fail ? undefined : answerFor(ids, at('09:00:00'))) });
   s.trade(7345, '09:00:00');
   s.trade(7685, '09:00:30');
   s.trade(7345, '09:01:00');
@@ -522,6 +541,122 @@ test('B1-4-9 中斷、補查、判斷不了、沒補查到的 log 裡沒有價�
       assert.ok(!text.includes(price), `log 裡有價格 ${price}：${text}`);
     }
   }
+  await s.storage.close();
+});
+
+test('4c 補查不設最短長度：不到 1 秒的斷線也補查', async (t) => {
+  const s = await setup({ dir: tempDir(t), start: at('09:00:00') });
+  s.trade(5000, '09:00:00');
+  await s.command(create('a', 5100));
+  await s.tickAt('09:10:00');
+  s.market.state.connected = false;
+  await s.tickAt('09:10:00.050');
+  s.market.state.connected = true;
+  await s.tickAt('09:10:00.500');
+  assert.equal(s.backfills.length, 1);
+  await s.storage.close();
+});
+
+test('4c 中斷之中才設的提醒：碰到又回去的只標「判斷不了」（分不出是不是設定之前）；接回時最新價在線上的觸發', async (t) => {
+  const s = await setup({ dir: tempDir(t), start: at('09:00:00') });
+  s.trade(5000, '09:00:00');
+  await s.command(create('old', 5300));
+  await s.tickAt('09:10:00');
+  s.market.state.connected = false;
+  await walk(s, '09:10:00', '09:10:05');
+  s.market.state.high = 5150; // 09:11 碰到 51.50 又回去
+  s.market.state.last = 5050;
+  await s.command(create('a', 5100)); // 09:12 才設（手上的高低還是斷線前的）
+  await s.command(create('b', 5040, { condition: 'price.lte' }));
+  await walk(s, '09:10:06', '09:10:10');
+  s.market.state.last = 5030; // 接回時最新價已經在 b 的線下
+  s.market.state.low = 5000;
+  s.market.state.connected = true;
+  await s.tickAt('09:10:11');
+  const byAlert = (id: string) => s.events.filter((e) => e.alertId === id).map((e) => e.kind);
+  assert.ok(byAlert('a').includes('unsure') && !byAlert('a').includes('trigger'), JSON.stringify(s.events));
+  assert.ok(byAlert('b').includes('trigger'), '最新價在線上的照樣觸發');
+  assert.deepEqual(byAlert('old'), []);
+  await s.storage.close();
+});
+
+test('4c 沒補查到：一天共用一個 tag、內文寫今天幾段；來源有回、只是今天還沒成交的不算沒補查到；一天補查超過 20 次的不再查', async (t) => {
+  let mode: 'none' | 'stale' | 'ok' = 'none';
+  const queried: string[][] = [];
+  const s = await setup({
+    dir: tempDir(t), start: at('09:00:00'), devices: ['d1'],
+    backfill: async (ids) => {
+      queried.push(ids);
+      if (mode === 'none') return undefined;
+      return mode === 'stale' ? { fresh: new Map(), answered: new Set(ids) } : answerFor(ids, at('09:00:00'));
+    },
+  });
+  s.trade(5000, '09:00:00');
+  await s.command(create('a', 5100));
+  const blip = async (hms: string) => {
+    await s.tickAt(hms);
+    s.market.state.connected = false;
+    s.clock.now += 1_000_000;
+    s.alerts.tick();
+    s.market.state.connected = true;
+    s.clock.now += 1_000_000;
+    s.alerts.tick();
+    await s.alerts.idle();
+  };
+  await blip('09:10:00');
+  await blip('09:20:00');
+  const missed = s.pushes.filter((p) => p.payload.title === '中斷期間的提醒沒辦法補查');
+  assert.equal(missed.length, 2);
+  assert.ok(missed.every((p) => p.payload.tag === `alert-backfill:${DAY1}`), '一天共用一個 tag');
+  assert.match(missed[1]!.payload.body, /今天有 2 段行情中斷查不到快照（最近一段 09:20～09:20）/);
+  mode = 'stale';
+  await blip('09:30:00');
+  assert.equal(s.pushes.filter((p) => p.payload.title === '中斷期間的提醒沒辦法補查').length, 2, '今天還沒成交的：算查到了');
+  assert.equal(s.alerts.outages().at(-1)!.backfill, 'done');
+  mode = 'ok';
+  for (let i = 0; i < 20; i++) await blip(`10:${String(i).padStart(2, '0')}:00`);
+  assert.equal(queried.length, 20, '一天最多查 20 次');
+  assert.equal(s.alerts.outages().at(-1)!.backfill, 'missed');
+  await s.storage.close();
+});
+
+test('4c 睡著蓋到整個盤：盤前睡著、收盤後才醒，照樣算一段、補查、推合成的一則（從開盤算）；前一天盤中睡著、隔天盤前才醒的記前一天沒補查到', async (t) => {
+  const market = fakeMarket();
+  market.state.phase = 'pre';
+  const s = await setup({ dir: tempDir(t), start: at('08:00:00'), market, sleepGapMicros: SLEEP_GAP_MICROS });
+  await s.command(create('a', 5100));
+  await s.tickAt('08:00:00');
+  // 08:00 睡著、14:00 醒來：當天 09:00 碰過 51.50。
+  market.state.phase = 'post';
+  market.state.last = 5050;
+  market.state.high = 5150;
+  market.state.low = 5000;
+  await s.tickAt('14:00:00');
+  await walk(s, '14:00:01', '14:00:10');
+  const [o] = s.alerts.outages();
+  assert.equal(o!.from, at('09:00:00'), '從開盤算');
+  assert.equal(o!.slept, true);
+  assert.deepEqual(s.titles('d1'), ['行情曾中斷 300 分鐘']);
+  assert.equal(triggers(s).length, 1, '補查觸發');
+  // 隔天：設一條新的，盤中睡著、後天盤前才醒（換日）。
+  market.newDay(DAY2, 5000);
+  s.alerts.onDay(DAY2);
+  market.state.phase = 'open';
+  s.trade(5000, '09:00:00');
+  await s.command(create('b', 5200));
+  await s.tickAt('10:00:00', DAY2);
+  market.newDay('2026-12-03', 5000);
+  s.alerts.onDay('2026-12-03');
+  market.state.phase = 'pre';
+  await s.tickAt('08:00:00', '2026-12-03');
+  await walk(s, '08:00:01', '08:00:10');
+  const last = s.alerts.outages().at(-1)!;
+  assert.equal(last.tradingDay, DAY2, '記成前一天的一段');
+  assert.equal(last.backfill, 'missed');
+  const missed = s.events.filter((e) => e.kind === 'noBackfill');
+  assert.equal(missed.at(-1)!.tradingDay, DAY2);
+  const merged = s.pushes.filter((p) => p.payload.title.startsWith('行情曾中斷')).at(-1)!;
+  assert.doesNotMatch(merged.payload.body, /正在補查/, '跨日的不寫正在補查');
   await s.storage.close();
 });
 
@@ -582,13 +717,59 @@ test('B1-4-8 接上伺服器：推播服務在中斷期間也連不上，接回�
   assert.ok((await s.core.alerts.apply({ opId: 'o1', deviceId: one.deviceId, command: { op: 'create', alertId: 'a', instrument: id, condition: 'price.gte', value, daily: false } })).ok);
   blocked = two.deviceId;
   // 09:10:00 斷線、09:10:30 推「中斷」（那台一直重送）、09:12:00 接回。接回之後那台的推播服務才好。
-  await s.advance(5 * 60_000 + 90_000, 1000);
-  assert.deepEqual(received[one.deviceId], ['行情中斷，到價提醒暫停']);
-  await s.advance(40_000, 1000);
+  // 測試的時鐘不等推播送完：每一步都等真的送到了再走（機器忙的時候也一樣）。
+  await s.advance(5 * 60_000 + 35_000, 1000);
+  await waitUntil(() => received[one.deviceId]?.length === 1, '「中斷」送到第一台');
+  await s.advance(100_000, 1000);
+  await waitUntil(() => received[one.deviceId]?.length === 2, '「恢復」送到第一台');
   blocked = '';
   await s.advance(70_000, 1000);
-  await waitUntil(() => (received[two.deviceId]?.length ?? 0) > 0 && (received[one.deviceId]?.length ?? 0) > 1, '接回之後的通知');
+  await waitUntil(() => (received[two.deviceId]?.length ?? 0) > 0, '合成的那一則送到第二台');
   await s.advance(120_000, 1000);
   assert.deepEqual(received[one.deviceId], ['行情中斷，到價提醒暫停', '行情恢復，到價提醒繼續']);
   assert.deepEqual(received[two.deviceId], ['行情曾中斷 2 分鐘'], '不會先後收到「中斷」與「恢復」');
+});
+
+/** 模擬行情在 hms 那一刻的全市場快照（和 harness 同樣的設定）。 */
+async function simSnapshots(hms: string) {
+  const clock = createClock({ kind: 'manual', day: SIM_DAY }) as ManualClock;
+  clock.set(simAt(hms));
+  const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: 40, subscriptionLimit: 200 }, clock, emit: () => undefined, systemNow: () => clock.now() / 1000 });
+  const result = await sim.snapshots();
+  if (!result.ok) throw new Error('模擬行情的快照拿不到');
+  return new Map(result.value.map((x) => [x.instrument, x]));
+}
+
+test('B1-4-8 接上核心：伺服器盤中停掉、重開，停著那段碰到價位又回去的那一條由補查觸發、標晚到', async (t) => {
+  // 找一檔：停掉之後的最高價比停掉那一刻高、重開時已經回落（碰到又回去）。
+  const before = await simSnapshots('09:36:00');
+  const after = await simSnapshots('10:00:00');
+  let pick: { id: string; level: number } | undefined;
+  for (const [id, a] of after) {
+    const b = before.get(id);
+    if (b?.high !== undefined && a.high !== undefined && a.last !== undefined && a.high > b.high && a.last < a.high) { pick = { id, level: a.high }; break; }
+  }
+  assert.ok(pick, '模擬行情裡要有一檔停掉之後碰到又回去');
+  const dir = tempDir(t);
+  const first = await startHarness({ dir, start: simAt('09:00:00') });
+  await first.advance(simAt('09:36:00'));
+  await first.settle();
+  assert.ok((await first.core.alerts.apply({ opId: 'o1', deviceId: 'dev1', command: { op: 'create', alertId: 'a', instrument: pick.id, condition: 'price.gte', value: pick.level, daily: false } })).ok);
+  await first.core.alerts.idle();
+  await first.settle();
+  await first.stop();
+  const payloads: AlertPayload[] = [];
+  const again = await startHarness({ dir, start: simAt('10:00:00') });
+  await again.core.alerts.start(async (payload, _until, onDevice) => {
+    payloads.push(payload);
+    onDevice?.({ deviceId: 'd1', sent: true });
+    return { sent: true, devices: [{ deviceId: 'd1', sent: true }] };
+  });
+  assert.ok(await again.waitFor(async () => (await again.core.alerts.events()).some((e) => e.kind === 'trigger')), '補查觸發');
+  const hit = (await again.core.alerts.events()).find((e) => e.kind === 'trigger')!;
+  assert.equal(hit.via, 'backfill');
+  assert.equal(hit.late, 'late');
+  assert.equal(hit.gapFrom, undefined);
+  assert.equal(again.core.alerts.outages()[0]!.restart, true);
+  assert.ok(payloads.some((p) => p.title === '伺服器重開過，到價提醒暫停過'));
 });

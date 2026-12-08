@@ -107,6 +107,8 @@ export interface CoreOptions {
   autoTick?: boolean;
   /** 兩次 tick 隔多久當成電腦睡著過（到價提醒的中斷，4c）；測試的時鐘一步走很多秒時放大。 */
   sleepGapMicros?: number;
+  /** 到價提醒的補查最多等多久（毫秒；預設 10 秒）；測試的時鐘一步走好幾秒、不等真的查詢時放大。 */
+  alertBackfillTimeoutMs?: number;
 }
 
 export interface Core {
@@ -329,6 +331,7 @@ export function createCore(options: CoreOptions): Core {
       watching: () => inSession(clock.now()),
       phase: () => phaseAt(clock.now()),
       connected: () => sourceState === 'connected',
+      openAt: () => (tradingDay === undefined ? undefined : sessionAt(tradingDay, SESSION_MINUTES[venue].open)),
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
@@ -336,6 +339,7 @@ export function createCore(options: CoreOptions): Core {
     timers,
     venue,
     ...(options.sleepGapMicros === undefined ? {} : { sleepGapMicros: options.sleepGapMicros }),
+    ...(options.alertBackfillTimeoutMs === undefined ? {} : { backfillTimeoutMs: options.alertBackfillTimeoutMs }),
     onInstruments: (list) => { if (!stopped) subscriptions.setDemand(ALERTS_DEVICE, 'alert', list); },
   });
 

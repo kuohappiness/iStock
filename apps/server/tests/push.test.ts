@@ -476,3 +476,24 @@ test('第一批 4c 第 1 點 取消：同一個 key 的、等著重送的與排�
   assert.equal(results['b-other']!.sent, true, '別的 key 照送');
   assert.deepEqual(requests, ['a:down', 'b:slow', 'b:other']);
 });
+
+test('第一批 4c 第 1 點 取消：正在送的那一則被取消、那一次沒送到，就結束（標明取消），之後沒有新的請求', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  let release: (() => void) | undefined;
+  const service = createPushService({
+    storage: storageOf(subsOf('a')), systemNow: clock.systemNow, timers: clock.timers,
+    transport: async (s) => { requests.push(s.deviceId); await new Promise<void>((resolve) => { release = resolve; }); return 'failed'; },
+  });
+  let result: { sent: boolean; cancelled?: boolean } | undefined;
+  service.enqueue([{ deviceId: 'a', payload: text('down'), key: 'k1', retryUntil: 300 * 1_000_000, done: (r) => { result = r; } }]);
+  await flush();
+  assert.equal(service.inFlight, 1);
+  service.cancel('k1');
+  release!();
+  await flush();
+  assert.deepEqual(result, { sent: false, cancelled: true, attempts: 1 });
+  assert.equal(clock.pending, 0, '沒有排重送');
+  await clock.advance(400_000);
+  assert.deepEqual(requests, ['a']);
+});

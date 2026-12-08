@@ -10,7 +10,7 @@
 // - 重送：帶 retryUntil 的，送不出去（逾時、連不上、5xx、429）從上一次失敗算起 💡 5、10、20、40 秒後再送，
 //   之後每 40 秒，下一次會超過 retryUntil 就停（到價提醒是觸發後 5 分鐘）。推播服務明白拒絕（其他 4xx）的不重送。
 // - 取消（第一批 4c 第 1 點）：帶 key 的，cancel(key) 拿掉還沒開始送的、等著重送的（例如「行情中斷」還沒送到就接回了，
-//   改送合成的一則）；正在送的那一次擋不住，送到了照樣回報。
+//   改送合成的一則）；正在送的那一次擋不住，送到了照樣回報，沒送到就結束、不再重送。
 // - 端點與加密的內容不寫進 log。
 import type { Logger } from '../core/log.ts';
 import { realTimers, type Timers } from '../core/scheduler.ts';
@@ -112,6 +112,8 @@ interface Entry {
   /** 推播服務明白拒絕的端點：重送時跳過（重送時照當時的訂閱送，中間換了端點也送得到）。 */
   skip: Set<string>;
   timer?: unknown;
+  /** 正在送的時候被 cancel(key) 取消：這一次沒送到就結束，不排重送。 */
+  cancelled?: boolean;
 }
 
 export function createPushService(options: PushServiceOptions): PushService {
@@ -124,6 +126,8 @@ export function createPushService(options: PushServiceOptions): PushService {
   const busy = new Set<string>();
   /** 等著重送的。 */
   const retrying = new Set<Entry>();
+  /** 正在送的（cancel 要標記它們）。 */
+  const sending = new Set<Entry>();
   /** 撤銷過的裝置：之後不再對它開新的請求。撤銷的裝置不會再配回來（重新配對是新的裝置），所以一直留著。 */
   const revoked = new Set<string>();
   let closed = false;
@@ -182,7 +186,9 @@ export function createPushService(options: PushServiceOptions): PushService {
       queues.delete(id);
       if (queue.length) queues.set(id, queue);
       busy.add(id);
+      sending.add(entry);
       void attempt(entry).finally(() => {
+        sending.delete(entry);
         busy.delete(id);
         pump();
         checkIdle();
@@ -233,6 +239,8 @@ export function createPushService(options: PushServiceOptions): PushService {
       log?.error('push.send-error', error);
     }
     if (!sent && closed) { finish(entry, { sent: false, aborted: true }); return; }
+    // 送的途中被取消（例如行情接回了，改送合成的一則）：沒送到就結束，不再重送。
+    if (!sent && entry.cancelled) { finish(entry, { sent: false, cancelled: true }); return; }
     if (sent || !retryable || !scheduleRetry(entry)) {
       finish(entry, sent ? { sent, ...(handedAt === undefined ? {} : { handedAt }), ...(respondedAt === undefined ? {} : { respondedAt }) } : { sent: false });
     }
@@ -302,6 +310,7 @@ export function createPushService(options: PushServiceOptions): PushService {
       checkIdle();
     },
     cancel(key) {
+      for (const entry of sending) if (entry.job.key === key) entry.cancelled = true;
       for (const [id, queue] of [...queues]) {
         const keep = queue.filter((entry) => entry.job.key !== key);
         if (keep.length === queue.length) continue;
