@@ -60,7 +60,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const quoteB = add('quote', 'B', { referencePanel: watchlist, direction: 'below' });
     add('alerts', 'A', { referencePanel: quoteB, direction: 'within' });
     quoteB.api.setActive();
-    watchlist.api.setSize({ width: 340 });
+    watchlist.api.setSize({ width: 380 });
     quote.api.setSize({ width: 300 });
   };
 
