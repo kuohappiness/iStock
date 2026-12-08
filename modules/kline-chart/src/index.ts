@@ -316,34 +316,46 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     Object.fromEntries(info.params.map((p) => [p.id, Object.hasOwn(keep, p.id) && paramOk(p, keep[p.id]) ? keep[p.id]! : p.default]));
 
   /**
-   * 重建線的清單。按著清單裡的東西時先不重建（例如改了根數、直接點「藏」：輸入框失焦先存一次，
-   * 這時重建會把正要按的按鈕換掉，那一下就沒了），放開、點完之後再重建。重建後焦點放回同一列的同一個控制項，
-   * 不掉到 <body>（快捷鍵、Esc 掛在這個面板上）。
+   * 線的清單：列數、每列的種類與參數個數都沒變時（改根數、藏、別台改了值）就地改字，不重建：
+   * 改了根數直接點「藏」時，輸入框失焦先存一次，這時重建會把正要按的按鈕換掉，那一下就沒了。
+   * 要重建時（加、刪、換了參數不同的種類）焦點放回同一列的同一個控制項，不掉到 <body>（快捷鍵、Esc 掛在這個面板上）。
    */
-  let linesHeld = false;
-  let linesWanted = false;
-  let linesHoldTimer: ReturnType<typeof setTimeout> | undefined;
-  linesList.addEventListener('pointerdown', () => { linesHeld = true; clearTimeout(linesHoldTimer); }, true);
-  const releaseLines = (delay: number) => {
-    if (!linesHeld) return;
-    clearTimeout(linesHoldTimer);
-    linesHoldTimer = setTimeout(() => {
-      linesHeld = false;
-      if (linesWanted && !linesBox.hidden) renderLines();
-      linesWanted = false;
-    }, delay);
+  const numericParams = (id: string) => (infoOf(id)?.params ?? []).filter((p) => p.type === 'integer' || p.type === 'number');
+  const linesTitleText = () => `${chosen.adjusted ? chosen.label.replace('還原', '') : chosen.label} 的均線`;
+  const patchLines = (): boolean => {
+    const rows = [...linesList.querySelectorAll<HTMLElement>('.kl-line-row')];
+    if (rows.length !== lines.length) return false;
+    const same = lines.every((line, n) => {
+      const row = rows[n]!;
+      return row.querySelector('select')?.value === line.indicator && row.querySelectorAll('.kl-line-param').length === numericParams(line.indicator).length;
+    });
+    if (!same) return false;
+    linesTitle.textContent = linesTitleText();
+    lines.forEach((line, n) => {
+      const row = rows[n]!;
+      const name = lineLabel(line, infos);
+      row.querySelector<HTMLElement>('.kl-line-swatch')!.style.background = lineColor(colors, n);
+      row.querySelector('select')!.setAttribute('aria-label', `種類：${name}`);
+      const inputs = row.querySelectorAll<HTMLInputElement>('.kl-line-param');
+      numericParams(line.indicator).forEach((p, j) => {
+        const input = inputs[j]!;
+        const v = String(line.params[p.id] ?? p.default);
+        // 正在打的那一格不蓋掉（值一樣時本來就不用換）
+        if (document.activeElement !== input) input.value = v;
+        input.defaultValue = v;
+        input.setAttribute('aria-label', `${p.title ?? p.id}：${name}`);
+      });
+      const eye = row.querySelector<HTMLElement>('.kl-line-hide')!;
+      eye.textContent = line.hidden ? '顯示' : '藏';
+      eye.setAttribute('aria-pressed', String(!!line.hidden));
+      eye.setAttribute('aria-label', `${line.hidden ? '顯示' : '藏起來'}：${name}`);
+      row.querySelector<HTMLElement>('.kl-line-remove')!.setAttribute('aria-label', `刪除：${name}`);
+    });
+    return true;
   };
-  // 點完（click 之後）才放開。觸控的失焦與 click 在手指離開之後才補發，所以 pointerup 只排一個保底（💡 500 毫秒，
-  // 點 <select> 時可能收不到 click）；取消的（捲動）馬上放開。
-  const onLinesClick = () => releaseLines(0);
-  const onLinesUp = () => releaseLines(500);
-  const onLinesCancel = () => releaseLines(0);
-  document.addEventListener('click', onLinesClick, true);
-  document.addEventListener('pointerup', onLinesUp);
-  document.addEventListener('pointercancel', onLinesCancel);
   const CONTROLS = ['select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
   const renderLines = () => {
-    if (linesHeld) { linesWanted = true; return; }
+    if (patchLines()) return;
     const active = document.activeElement;
     const row = active instanceof HTMLElement && linesList.contains(active) ? active.closest<HTMLElement>('.kl-line-row') : null;
     const control = row ? CONTROLS.find((c) => active!.matches(c)) : undefined;
@@ -356,8 +368,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     target.focus({ preventScroll: true });
   };
   const paintLines = () => {
-    const mode = chosen;
-    linesTitle.textContent = `${mode.adjusted ? mode.label.replace('還原', '') : mode.label} 的均線`;
+    linesTitle.textContent = linesTitleText();
     linesList.replaceChildren(...lines.map((line, n) => {
       const row = document.createElement('div');
       row.className = 'kl-line-row';
@@ -856,10 +867,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       themeWatcher.disconnect();
       offLines();
       document.removeEventListener('pointerdown', onOutside);
-      document.removeEventListener('click', onLinesClick, true);
-      document.removeEventListener('pointerup', onLinesUp);
-      document.removeEventListener('pointercancel', onLinesCancel);
-      clearTimeout(linesHoldTimer);
       offBar();
       offAction();
       offStale();
