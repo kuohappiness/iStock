@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, Watermark } from './market-db.ts';
+import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
@@ -87,6 +87,10 @@ export interface Storage {
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
   /** 歷史資料的來源（交易所、K 棒資料模組）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
+  /** 歷史的 1 分 K（docs/tasks/minute-kbars.md 3.4）：規則同 importDailyBars（蓋掉伺服器自己合成的，不蓋比較優先的）。 */
+  importMinuteBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
+  /** 一檔在 [from, to) 之間的日 K 與每一天 1 分 K 的根數（docs/tasks/minute-kbars.md 3.5）。 */
+  minuteCoverage(instrument: InstrumentId, from: Micros, to: Micros): Promise<MinuteCoverage>;
   /** 歷史資料的來源的事件：蓋掉伺服器從參考價看出來的（草案 2.10）；mismatched 是參考價不一樣的筆數。 */
   importCorporateActions(actions: readonly CorporateAction[]): Promise<{ saved: number; mismatched: number }>;
   readBars(query: BarQuery, options?: { signal?: AbortSignal | undefined }): Promise<ReadResult>;
@@ -405,6 +409,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
     lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
+    importMinuteBars: (bars) => request({ type: 'history.minute', bars: [...bars] }),
+    minuteCoverage: (instrument, from, to) => request({ type: 'minute.coverage', instrument, from, to }),
     importCorporateActions: (actions) => request({ type: 'history.actions', actions: [...actions] }),
     saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
     loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),

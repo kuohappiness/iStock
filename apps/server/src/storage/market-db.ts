@@ -334,6 +334,11 @@ export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose
  * 已經有比較優先的來源（barRank）的那一根不蓋（只補洞的 kbars 連一樣高的也不蓋），不算 written；kept 是這種、而且內容不一樣的根數。
  */
 export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { written: number; replaced: number; kept: number } {
+  return importHistoryBars(db, bars, '1d');
+}
+
+/** 同 importDailyBars，給定週期（歷史的 1 分 K：docs/tasks/minute-kbars.md 3.4）。其他週期的、沒收完的略過。 */
+export function importHistoryBars(db: DatabaseSync, bars: readonly Bar[], interval: '1d' | '1m'): { written: number; replaced: number; kept: number } {
   const existing = db.prepare('SELECT source, open, high, low, close, volume FROM bar WHERE instrument = ? AND interval = ? AND start = ?');
   const upsert = db.prepare(`INSERT INTO bar (instrument, interval, start, trading_day, ts, open, high, low, close, volume, turnover, adjusted, source, incomplete)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
@@ -348,7 +353,7 @@ export function importDailyBars(db: DatabaseSync, bars: readonly Bar[]): { writt
   let kept = 0;
   inTransaction(db, () => {
     for (const b of bars) {
-      if (b.interval !== '1d' || !b.final) continue;
+      if (b.interval !== interval || !b.final) continue;
       const old = existing.get(b.instrument, b.interval, b.start) as Record<string, unknown> | undefined;
       const differs = !!old && old.source !== b.source && (Number(old.open) !== b.open || Number(old.high) !== b.high || Number(old.low) !== b.low
         || Number(old.close) !== b.close || Number(old.volume) !== b.volume);
@@ -378,4 +383,23 @@ export function importCorporateActions(db: DatabaseSync, actions: readonly Corpo
     checked.push(a);
   }
   return { saved: saveCorporateActions(db, checked), mismatched };
+}
+
+export interface MinuteCoverage {
+  /** 這段時間裡的日 K（照日期排）：official 是交易所或 K 棒資料模組的。 */
+  daily: { day: TradingDay; volume: number; high: number; low: number; close: number; official: boolean }[];
+  /** 這段時間裡每一天的 1 分 K：core 是伺服器自己合成的根數，history 是其他來源（歷史 K）的根數，lastHistory 是歷史 K 最後一根的開始時間。 */
+  minute: { day: TradingDay; core: number; history: number; lastHistory: Micros | null }[];
+}
+
+/** 一檔在 [from, to) 之間（K 棒的開始時間）的日 K 與每一天 1 分 K 的根數：收集 1 分 K 時決定哪幾天要查（docs/tasks/minute-kbars.md 3.4、3.5）。 */
+export function minuteCoverage(db: DatabaseSync, instrument: InstrumentId, from: Micros, to: Micros): MinuteCoverage {
+  const daily = (db.prepare(`SELECT trading_day, volume, high, low, close, source FROM bar WHERE instrument = ? AND interval = '1d' AND start >= ? AND start < ? ORDER BY start`)
+    .all(instrument, from, to) as Record<string, unknown>[])
+    .map((r) => ({ day: String(r.trading_day), volume: Number(r.volume), high: Number(r.high), low: Number(r.low), close: Number(r.close), official: r.source === 'exchange' || r.source === 'kbars' }));
+  const minute = (db.prepare(`SELECT trading_day, sum(source = 'core') AS core, sum(source <> 'core') AS history, max(CASE WHEN source <> 'core' THEN start END) AS last_history
+    FROM bar WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? GROUP BY trading_day ORDER BY trading_day`)
+    .all(instrument, from, to) as Record<string, unknown>[])
+    .map((r) => ({ day: String(r.trading_day), core: Number(r.core), history: Number(r.history), lastHistory: r.last_history === null ? null : Number(r.last_history) }));
+  return { daily, minute };
 }

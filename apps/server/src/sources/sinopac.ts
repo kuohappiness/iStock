@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { createSinopacSource, diffOpenApi, findDotEnv, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
-import { AFTER_CLOSE_LIMIT } from '@istock/model';
+import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { countIn, fragments, plainMatcher, scanPaths, TOKEN_MAX, tokenMatches, WINDOW } from '../admin/secret-scan.ts';
@@ -39,6 +39,7 @@ import { createRecordingSummarizer } from '../recording/summary.ts';
 import type { AdapterHost, CommandHost } from '../server.ts';
 import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
+import { dayComplete } from './minute.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -232,6 +233,16 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       };
 
       const compareJob: { running: boolean; done: number; total: number; result?: unknown } = { running: false, done: 0, total: 0 };
+      /** 全市場 1 分 K 的收集已經存了那一天整天的歷史 K（docs/tasks/minute-kbars.md 3.4）：比對直接用，不再向永豐查。 */
+      const storedHistory = async (id: string, day: string): Promise<Bar[] | undefined> => {
+        try {
+          const venue = parseInstrumentId(id).venue;
+          const read = await host.storage.readBars({ instrument: id, interval: '1m', from: localToMicros(venue, day), to: localToMicros(venue, addDays(day, 1)) });
+          const history = read.bars.filter((b) => b.source !== 'core');
+          const lastHistory = history.length ? history.at(-1)!.start : null;
+          return dayComplete({ core: read.bars.length - history.length, history: history.length, lastHistory }, venue, day) ? history : undefined;
+        } catch { return undefined; }
+      };
       const liveFile = (day: string) => join(measureDir, `live-bars-${day}.json`);
       /** 即時合成的那一份存一份（只在記憶體，重開就沒了）：收盤後自動存（--measure 時），compare-bars 也先存。 */
       const saveLive = (day: string) => {
@@ -442,7 +453,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const cached = history.load(day);
             let reused = 0;
             for (const id of ids) {
-              const hit = cached.get(id);
+              const hit = cached.get(id) ?? await storedHistory(id, day);
               if (hit) { compareBars(saved.bars[id]!, hit, totals, saved.outages); reused++; compareJob.done++; continue; }
               const outcome = await host.core.scheduler.request<Bar[]>({
                 kind: 'history.bar', key: `measure.compare|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
