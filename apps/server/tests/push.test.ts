@@ -440,3 +440,79 @@ test('超過 4 台：送完一則的那台排到最後，不會一直插隊；�
   await service.idle();
   assert.equal(order.length, 10);
 });
+
+test('第一批 4c 第 1 點 取消：同一個 key 的、等著重送的與排著的取消（標明取消），別的 key、別的裝置照送', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  let failA = true;
+  let hold: (() => void) | undefined;
+  const service = createPushService({
+    storage: storageOf(subsOf('a', 'b')), systemNow: clock.systemNow, timers: clock.timers, concurrency: 4,
+    transport: async (s, payload) => {
+      requests.push(`${s.deviceId}:${decode(payload)}`);
+      if (s.deviceId === 'b' && decode(payload) === 'slow') await new Promise<void>((resolve) => { hold = resolve; });
+      return s.deviceId === 'a' && failA ? 'failed' : 'sent';
+    },
+  });
+  const results: Record<string, { sent: boolean; cancelled?: boolean }> = {};
+  const done = (name: string) => (r: { sent: boolean; cancelled?: boolean }) => { results[name] = r; };
+  service.enqueue([
+    { deviceId: 'a', payload: text('down'), key: 'k1', retryUntil: 300 * 1_000_000, done: done('a-down') },
+    { deviceId: 'b', payload: text('slow'), key: 'k1', retryUntil: 300 * 1_000_000, done: done('b-slow') },
+  ]);
+  await flush();
+  service.enqueue([{ deviceId: 'b', payload: text('queued'), key: 'k1', done: done('b-queued') }, { deviceId: 'b', payload: text('other'), key: 'k2', done: done('b-other') }]);
+  await flush();
+  assert.equal(service.queued, 3, 'a 等著重送、b 排著兩則');
+  service.cancel('k1');
+  assert.deepEqual(results['a-down'], { sent: false, cancelled: true, attempts: 1 });
+  assert.deepEqual(results['b-queued'], { sent: false, cancelled: true, attempts: 0 });
+  assert.equal(results['b-slow'], undefined, '正在送的那一次擋不住');
+  assert.equal(clock.pending, 0, '重送的計時器拿掉');
+  failA = false;
+  hold!();
+  await clock.advance(400_000);
+  assert.equal(results['b-slow']!.sent, true);
+  assert.equal(results['b-other']!.sent, true, '別的 key 照送');
+  assert.deepEqual(requests, ['a:down', 'b:slow', 'b:other']);
+});
+
+test('第一批 4c 第 1 點 取消：正在送的那一則被取消、那一次沒送到，就結束（標明取消），之後沒有新的請求', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  let release: (() => void) | undefined;
+  const service = createPushService({
+    storage: storageOf(subsOf('a')), systemNow: clock.systemNow, timers: clock.timers,
+    transport: async (s) => { requests.push(s.deviceId); await new Promise<void>((resolve) => { release = resolve; }); return 'failed'; },
+  });
+  let result: { sent: boolean; cancelled?: boolean } | undefined;
+  service.enqueue([{ deviceId: 'a', payload: text('down'), key: 'k1', retryUntil: 300 * 1_000_000, done: (r) => { result = r; } }]);
+  await flush();
+  assert.equal(service.inFlight, 1);
+  service.cancel('k1');
+  release!();
+  await flush();
+  assert.deepEqual(result, { sent: false, cancelled: true, attempts: 1 });
+  assert.equal(clock.pending, 0, '沒有排重送');
+  await clock.advance(400_000);
+  assert.deepEqual(requests, ['a']);
+});
+
+test('第一批 4c 第 1 點 取消：一台有兩個訂閱、送第一個的時候取消，第二個不送', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  let release: (() => void) | undefined;
+  const subs = [...subsOf('a'), { ...subsOf('a')[0]!, endpoint: 'https://web.push.apple.com/a2' }];
+  const service = createPushService({
+    storage: storageOf(subs), systemNow: clock.systemNow, timers: clock.timers,
+    transport: async (s) => { requests.push(s.endpoint); await new Promise<void>((resolve) => { release = resolve; }); return 'failed'; },
+  });
+  let result: { sent: boolean; cancelled?: boolean } | undefined;
+  service.enqueue([{ deviceId: 'a', payload: text('down'), key: 'k1', retryUntil: 300 * 1_000_000, done: (r) => { result = r; } }]);
+  await flush();
+  service.cancel('k1');
+  release!();
+  await flush();
+  assert.deepEqual(result, { sent: false, cancelled: true, attempts: 1 });
+  assert.equal(requests.length, 1, '第二個訂閱沒有送');
+});

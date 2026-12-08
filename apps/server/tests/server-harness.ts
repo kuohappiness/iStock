@@ -107,7 +107,7 @@ export async function startServer(t: { after(fn: () => Promise<void>): void }, o
     autoTick: false,
     storage: { flushEveryMs: 5 },
     // 手動的時鐘一步就走好幾秒、不等查詢回來：查詢的逾時照測試的時鐘算會在查詢回來前就到（harness.ts 同樣的做法）。
-    core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000 }, ...options.core },
+    core: { schedulerLimits: { queryTimeoutMs: 24 * 3600_000 }, sleepGapMicros: 24 * 3600_000_000, alertBackfillTimeoutMs: 24 * 3600_000, ...options.core },
     ...(options.sessionLimits ? { sessionLimits: options.sessionLimits } : {}),
     ...options.server,
   });

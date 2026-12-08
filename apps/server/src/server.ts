@@ -36,7 +36,7 @@ import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
 import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
-import { isTradingDayText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isTradingDayText, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import type { VapidKeys } from './net/webpush.ts';
@@ -385,6 +385,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         })),
       }));
     },
+    // 到價提醒最近幾段行情中斷（4c；只有時段與推了什麼，沒有價格）。
+    'alert-outages': () => core.alerts.outages().map((o) => ({
+      day: o.tradingDay, index: o.index, from: o.restart ? null : microsToLocalText(o.from, options.venue), to: o.to === undefined ? null : microsToLocalText(o.to, options.venue),
+      seconds: o.to === undefined ? null : Math.round((o.to - o.from) / 1_000_000), restart: o.restart, slept: o.slept, pushed: o.pushed, backfill: o.backfill ?? null,
+    })),
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
       const { venue, day } = closedDayArgs(args);
@@ -562,7 +567,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   try {
     // 每台各自送、提醒排在一般通知前面（狀態通知不算提醒）；送不出去的重送到 retryUntil（4b 第 3 點，push.ts）。
     // 每一台有結果就告訴提醒那邊（任何一台送到就記成已送，不等最慢的那一台）。
-    await core.alerts.start(async (payload, retryUntil, onDevice) => {
+    // 行情中斷的通知只送給某幾台、帶 key 讓接回時取消得掉（4c 第 1 點）。
+    await core.alerts.start(async (payload, retryUntil, onDevice, target) => {
       let ids: string[];
       try {
         ids = [...new Set((await storage.pushSubscriptions()).map((s) => s.deviceId))];
@@ -570,9 +576,11 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         log.error('server.push-subscriptions-failed', error);
         return { sent: false, devices: [] };
       }
+      if (target?.only) { const only = new Set(target.only); ids = ids.filter((id) => only.has(id)); }
+      if (target?.except) { const except = new Set(target.except); ids = ids.filter((id) => !except.has(id)); }
       const body = Buffer.from(JSON.stringify(payload));
       const devices = await Promise.all(ids.map((deviceId) => new Promise<DeliveryDevice>((resolve) => push.enqueue([{
-        deviceId, payload: body, priority: payload.kind === 'alert' ? 'alert' : 'normal', retryUntil,
+        deviceId, payload: body, priority: payload.kind === 'alert' ? 'alert' : 'normal', retryUntil, ...(target?.key === undefined ? {} : { key: target.key }),
         done: (result) => {
           const device: DeliveryDevice = {
             deviceId, sent: result.sent, ...(result.aborted ? { aborted: true } : {}),
@@ -583,7 +591,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         },
       }]))));
       return { sent: devices.some((d) => d.sent), aborted: devices.some((d) => d.aborted), devices };
-    });
+    }, (key) => push.cancel(key));
   } catch (error) {
     log.error('server.alerts-start-failed', error);
   }

@@ -9,6 +9,8 @@
 //   一則逾時（webpush.ts 每則 15 秒）只卡住那一台。同一台的提醒排在其他通知前面。
 // - 重送：帶 retryUntil 的，送不出去（逾時、連不上、5xx、429）從上一次失敗算起 💡 5、10、20、40 秒後再送，
 //   之後每 40 秒，下一次會超過 retryUntil 就停（到價提醒是觸發後 5 分鐘）。推播服務明白拒絕（其他 4xx）的不重送。
+// - 取消（第一批 4c 第 1 點）：帶 key 的，cancel(key) 拿掉還沒開始送的、等著重送的（例如「行情中斷」還沒送到就接回了，
+//   改送合成的一則）；正在送的那一次擋不住，送到了照樣回報，沒送到就結束、不再重送。
 // - 端點與加密的內容不寫進 log。
 import type { Logger } from '../core/log.ts';
 import { realTimers, type Timers } from '../core/scheduler.ts';
@@ -53,6 +55,8 @@ export interface PushResult {
   attempts: number;
   /** 伺服器關閉時放棄的（不是送不出去）。 */
   aborted?: boolean;
+  /** 被 cancel(key) 取消的。 */
+  cancelled?: boolean;
 }
 
 export interface PushJob {
@@ -63,6 +67,8 @@ export interface PushJob {
   priority?: 'alert' | 'normal';
   /** 送不出去就重送，直到這個時間（systemNow，微秒）；沒有就只送一次。 */
   retryUntil?: number;
+  /** 取消用（cancel）：同一個 key 的一起取消。 */
+  key?: string;
   /** 送完（或放棄、取消、沒得送）之後告訴呼叫的人，只呼叫一次。 */
   done?: (result: PushResult) => void;
 }
@@ -87,6 +93,8 @@ export interface PushService {
   enqueue(jobs: readonly PushJob[]): void;
   /** 這幾台還沒開始送的、等著重送的全部取消，之後也不再送（撤銷配對）。 */
   cancelDevices(ids: readonly string[]): void;
+  /** 帶這個 key 的、還沒開始送的與等著重送的取消（正在送的那一次擋不住）。 */
+  cancel(key: string): void;
   /** 還沒送完的則數：排著的加上等著重送的（不含正在送的）。 */
   readonly queued: number;
   /** 正在送的則數。 */
@@ -104,6 +112,8 @@ interface Entry {
   /** 推播服務明白拒絕的端點：重送時跳過（重送時照當時的訂閱送，中間換了端點也送得到）。 */
   skip: Set<string>;
   timer?: unknown;
+  /** 正在送的時候被 cancel(key) 取消：這一次沒送到就結束，不排重送。 */
+  cancelled?: boolean;
 }
 
 export function createPushService(options: PushServiceOptions): PushService {
@@ -116,6 +126,8 @@ export function createPushService(options: PushServiceOptions): PushService {
   const busy = new Set<string>();
   /** 等著重送的。 */
   const retrying = new Set<Entry>();
+  /** 正在送的（cancel 要標記它們）。 */
+  const sending = new Set<Entry>();
   /** 撤銷過的裝置：之後不再對它開新的請求。撤銷的裝置不會再配回來（重新配對是新的裝置），所以一直留著。 */
   const revoked = new Set<string>();
   let closed = false;
@@ -174,7 +186,9 @@ export function createPushService(options: PushServiceOptions): PushService {
       queues.delete(id);
       if (queue.length) queues.set(id, queue);
       busy.add(id);
+      sending.add(entry);
       void attempt(entry).finally(() => {
+        sending.delete(entry);
         busy.delete(id);
         pump();
         checkIdle();
@@ -201,8 +215,8 @@ export function createPushService(options: PushServiceOptions): PushService {
         retryable = true;
       }
       for (const subscription of subscriptions) {
-        // 查訂閱的時候那台被撤銷了：不送（R1-S10）。
-        if (revoked.has(job.deviceId) || closed) break;
+        // 查訂閱的時候那台被撤銷了：不送（R1-S10）；被取消了（例如行情接回，改送合成的一則）也不送下一個訂閱。
+        if (revoked.has(job.deviceId) || closed || entry.cancelled) break;
         entry.attempts++;
         const handed = options.systemNow();
         const outcome = await options.transport(subscription, job.payload);
@@ -225,6 +239,8 @@ export function createPushService(options: PushServiceOptions): PushService {
       log?.error('push.send-error', error);
     }
     if (!sent && closed) { finish(entry, { sent: false, aborted: true }); return; }
+    // 送的途中被取消（例如行情接回了，改送合成的一則）：沒送到就結束，不再重送。
+    if (!sent && entry.cancelled) { finish(entry, { sent: false, cancelled: true }); return; }
     if (sent || !retryable || !scheduleRetry(entry)) {
       finish(entry, sent ? { sent, ...(handedAt === undefined ? {} : { handedAt }), ...(respondedAt === undefined ? {} : { respondedAt }) } : { sent: false });
     }
@@ -291,6 +307,23 @@ export function createPushService(options: PushServiceOptions): PushService {
         for (const entry of queue ?? []) finish(entry, { sent: false });
       }
       for (const entry of [...retrying]) if (revoked.has(entry.job.deviceId)) drop(entry);
+      checkIdle();
+    },
+    cancel(key) {
+      for (const entry of sending) if (entry.job.key === key) entry.cancelled = true;
+      for (const [id, queue] of [...queues]) {
+        const keep = queue.filter((entry) => entry.job.key !== key);
+        if (keep.length === queue.length) continue;
+        for (const entry of queue) if (entry.job.key === key) finish(entry, { sent: false, cancelled: true });
+        if (keep.length) queues.set(id, keep); else queues.delete(id);
+      }
+      for (const entry of [...retrying]) {
+        if (entry.job.key !== key) continue;
+        if (entry.timer !== undefined) timers.clearTimeout(entry.timer);
+        entry.timer = undefined;
+        retrying.delete(entry);
+        finish(entry, { sent: false, cancelled: true });
+      }
       checkIdle();
     },
     get queued() { return queuedCount(); },
