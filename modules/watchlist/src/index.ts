@@ -175,6 +175,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         if (e.button !== 0 || (e.target as Element).closest('.wl-edit-cell')) return;
         // 長按跳出了選單：放開的這一下不算點一下（不切換個股）
         if (pressed) { pressed = false; return; }
+        // 這一下是點選單外面把選單關掉的：不算點一下（審查 S9）
+        if (dismissPointer === e.pointerId) { dismissPointer = undefined; return; }
         choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
       });
       tr.addEventListener('contextmenu', (e) => {
@@ -214,11 +216,16 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   /** 這一次按下去已經長按出選單了。 */
   let pressed = false;
   let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number; pointer: number } | undefined;
+  /** 點選單外面關掉選單的那一下（放開時不切換個股）。 */
+  let dismissPointer: number | undefined;
+  /** 選單打開時自選股捲到哪裡：捲動了才關（打開前把列捲進畫面的那一下不算）。 */
+  let menuScroll = 0;
   const closeMenu = () => { menu.hidden = true; menuFor = undefined; };
   const openMenu = (id: InstrumentId, x: number, y: number) => {
     menuFor = id;
     menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
     menu.hidden = false;
+    menuScroll = scroller.scrollTop;
     // 放在按的地方，超出畫面就往回收
     const w = menu.offsetWidth;
     const h = menu.offsetHeight;
@@ -237,13 +244,23 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (press && e.pointerId === press.pointer && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelPress();
   };
   const onUp = (e: PointerEvent) => { if (press && e.pointerId === press.pointer) cancelPress(); };
-  const onOutside = (e: Event) => { if (!menu.hidden && !menu.contains(e.target as Node)) closeMenu(); };
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !menu.hidden) closeMenu(); };
+  const onOutside = (e: PointerEvent) => {
+    if (menu.hidden) { dismissPointer = undefined; return; }
+    if (!menu.contains(e.target as Node)) { dismissPointer = e.pointerId; closeMenu(); }
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || menu.hidden) return;
+    // 焦點還給自選股：上下鍵馬上能用（審查 S7）
+    const inside = menu.contains(document.activeElement);
+    closeMenu();
+    if (inside) scroller.focus({ preventScroll: true });
+  };
+  const onScroll = () => { if (!menu.hidden && Math.abs(scroller.scrollTop - menuScroll) > 4) closeMenu(); };
   window.addEventListener('pointermove', onMove, true);
   window.addEventListener('pointerup', onUp, true);
   window.addEventListener('pointercancel', onUp, true);
   window.addEventListener('pointerdown', onOutside, true);
-  window.addEventListener('scroll', closeMenu, true);
+  scroller.addEventListener('scroll', onScroll);
   window.addEventListener('keydown', onKey, true);
   menuAlert.addEventListener('click', () => {
     const id = menuFor;
@@ -369,7 +386,6 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
       window.removeEventListener('pointerdown', onOutside, true);
-      window.removeEventListener('scroll', closeMenu, true);
       window.removeEventListener('keydown', onKey, true);
       menu.remove();
       root.replaceChildren();

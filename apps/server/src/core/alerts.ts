@@ -23,7 +23,7 @@
 //   接回之後每一檔的第一筆成交觸發的也標晚到（價格是在中斷期間越過的，還是那一筆才越過，看不出來）。
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
-  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, formatBp, formatPrice, isAlertCondition, isChangeCondition,
+  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, formatPrice, isAlertCondition, isChangeCondition,
   isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
 } from '@istock/model';
 import type {

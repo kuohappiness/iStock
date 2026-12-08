@@ -1,12 +1,13 @@
 // 網頁 App 的端對端測試：第一批 4d 到價提醒的畫面（docs/tasks/first-release-batch1.md 第 4 段）。
-// 設提醒的視窗（報價面板、自選股右鍵、手機長按）、提醒面板（清單、啟用、刪除、今天觸發的）、上方的提醒標記、
-// 點通知打開個股頁（網址的 ?instrument= 與 service worker 送來的 open）。觸發用模擬行情：停住時鐘、用同一個種子算出之後的成交，
+// 設提醒的視窗（報價面板、自選股右鍵、手機長按；改價位、換條件的種類、刪除）、提醒面板（清單、啟用、重新啟用已經到的、刪除、
+// 最近觸發的）、上方的提醒標記（換日之後也看得到）、點通知打開個股頁（網址的 ?instrument= 與 service worker 送來的 open；
+// 手機冷啟動時版面和清單誰先到都要滑到個股頁）。觸發用模擬行情：停住時鐘、用同一個種子算出之後的成交，
 // 價位設在之後第一筆比現在高的成交上，再把時鐘跳過去。測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addTicks, formatPrice, tickRule } from '@istock/sdk';
+import { addTicks, alignPrice, formatPrice, tickRule } from '@istock/sdk';
 import { addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
@@ -54,40 +55,50 @@ async function submit(): Promise<void> {
   if (await isOpen() && await editor().locator('.ae-submit').textContent() === '完成') await editor().locator('.ae-submit').click();
 }
 
-test('報價面板的「設提醒」：預設填目前的成交價，＋ − 一次一檔；現在已經到了的先問「還要設嗎」；設好的出現在提醒面板', async () => {
+const rule = tickRule('tw-stock');
+const escape = (text: string) => text.replace(/[.+()]/g, (c) => `\\${c}`);
+
+test('報價面板的「設提醒」：預設填目前的成交價，＋ − 一次一檔；現在已經到了的先問「還要設嗎」；設好的出現在提醒面板；這台沒開通知有提示', async () => {
   await waitQuote('A', 'A001');
-  const last = Number(await page.locator('[data-panel="quote"][data-link="A"] [data-testid="quote-last"]').getAttribute('data-value'));
-  assert.ok(last > 0);
-  await page.locator('[data-panel="quote"][data-link="A"] .qt-alert').click();
-  await editor().waitFor({ state: 'visible' });
-  assert.match(await editor().locator('.ae-title').textContent() ?? '', /設提醒：A001/);
-  const value = editor().locator('.ae-value');
-  const shown = await value.inputValue();
-  // 成交價變得很快：預設值是打開那一刻的成交價，和剛剛讀到的差不了幾檔
-  assert.ok(Math.abs(Number(shown) * 100 - last) <= last * 0.02, `${shown} 和 ${last}`);
-  await value.fill(formatPrice(last, 2));
-  const rule = tickRule('tw-stock');
-  const below = addTicks(rule, last, -1);
-  await editor().locator('.ae-step[aria-label="多一檔"]').click();
-  assert.equal(await value.inputValue(), formatPrice(addTicks(rule, last, 1), 2), '照升降單位加一檔');
-  await editor().locator('.ae-step[aria-label="少一檔"]').click();
-  await editor().locator('.ae-step[aria-label="少一檔"]').click();
-  assert.equal(await value.inputValue(), formatPrice(below, 2));
-  // ≥ 比現在低的價位：已經到了，先問
-  await editor().locator('.ae-submit').click();
-  await editor().locator('.ae-submit', { hasText: '還是要設' }).waitFor();
-  assert.match(await editor().locator('.ae-message').textContent() ?? '', /現在已經是這個價位/);
-  await editor().locator('.ae-submit').click();
-  // 這台沒開通知：伺服器的提示寫在視窗裡，按「完成」才關
-  await editor().locator('.ae-submit', { hasText: '完成' }).waitFor();
-  assert.match(await editor().locator('.ae-message').textContent() ?? '', /還沒有一台裝置開啟通知/);
-  await editor().locator('.ae-submit').click();
-  await editor().waitFor({ state: 'hidden' });
-  await showAlertsTab();
-  await items().first().waitFor();
-  assert.equal(await items().count(), 1);
-  assert.match(await items().first().textContent() ?? '', new RegExp(`A001.*漲到 ${formatPrice(below, 2).replace('.', '\\.')}.*已經在線上`));
-  assert.equal(await page.locator('.alert-badge').count(), 0, '還沒有觸發');
+  // 停住行情：讀到的成交價到送出之間不會變（「已經到了」一定成立）
+  await server.pause();
+  try {
+    await page.waitForTimeout(300);
+    const last = Number(await page.locator('[data-panel="quote"][data-link="A"] [data-testid="quote-last"]').getAttribute('data-value'));
+    assert.ok(last > 0);
+    await page.locator('[data-panel="quote"][data-link="A"] .qt-alert').click();
+    await editor().waitFor({ state: 'visible' });
+    assert.match(await editor().locator('.ae-title').textContent() ?? '', /設提醒：A001/);
+    const value = editor().locator('.ae-value');
+    assert.equal(await value.inputValue(), formatPrice(last, 2), '預設是現在的成交價');
+    await editor().locator('.ae-step[aria-label="多一檔"]').click();
+    assert.equal(await value.inputValue(), formatPrice(addTicks(rule, last, 1), 2), '照升降單位加一檔');
+    await editor().locator('.ae-step[aria-label="少一檔"]').click();
+    await editor().locator('.ae-step[aria-label="少一檔"]').click();
+    assert.equal(await value.inputValue(), formatPrice(addTicks(rule, last, -1), 2));
+    // ≥ 比現在低很多的價位（之後的測試要用「一直是已經到了」的一條）：已經到了，先問
+    const far = alignPrice(rule, Math.round(last * 0.9));
+    await value.fill(formatPrice(far, 2));
+    await editor().locator('.ae-submit').click();
+    await editor().locator('.ae-submit', { hasText: '還是要設' }).waitFor();
+    assert.match(await editor().locator('.ae-message').textContent() ?? '', /現在已經是這個價位/);
+    await editor().locator('.ae-submit').click();
+    // 這台沒開通知：伺服器的提示寫在視窗裡，按「完成」才關
+    await editor().locator('.ae-submit', { hasText: '完成' }).waitFor();
+    assert.match(await editor().locator('.ae-message').textContent() ?? '', /還沒有一台裝置開啟通知/);
+    await editor().locator('.ae-submit').click();
+    await editor().waitFor({ state: 'hidden' });
+    await showAlertsTab();
+    await items().first().waitFor();
+    assert.equal(await items().count(), 1);
+    assert.match(await items().first().textContent() ?? '', new RegExp(`A001.*漲到 ${escape(formatPrice(far, 2))}.*價格已經到了`));
+    assert.equal(await page.locator('.alert-badge').count(), 0, '還沒有觸發');
+    // 這台沒訂推播：面板提示到設定頁開
+    assert.ok(await alertsPanel().locator('.al-hint').isVisible());
+    assert.match(await alertsPanel().locator('.al-hint').textContent() ?? '', /還沒開啟通知/);
+  } finally {
+    await server.resume();
+  }
 });
 
 test('自選股的列按右鍵：選單的「設提醒」打開那一檔的視窗；漲跌幅換算今天的價位', async () => {
@@ -98,16 +109,25 @@ test('自選股的列按右鍵：選單的「設提醒」打開那一檔的視�
   assert.match(await editor().locator('.ae-title').textContent() ?? '', /設提醒：A002/);
   await editor().locator('.ae-condition').selectOption('change.lte');
   assert.equal(await editor().locator('.ae-value').inputValue(), '3');
-  assert.match(await editor().locator('.ae-derived').textContent() ?? '', /今天的價位約 \d+\.\d\d/);
+  assert.equal(await editor().locator('.ae-value').getAttribute('aria-label'), '漲跌幅（%）');
+  assert.equal(await editor().locator('.ae-step').first().getAttribute('aria-label'), '少 0.5%');
+  const derived = /今天的價位約 (\d+\.\d\d)/.exec(await editor().locator('.ae-derived').textContent() ?? '')?.[1];
+  assert.ok(derived);
   await editor().locator('.ae-daily').check();
   await submit();
   await editor().waitFor({ state: 'hidden' });
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 2);
   const text = await items().nth(1).textContent() ?? '';
-  assert.match(text, /A002.*跌幅到 −3%（\d+\.\d\d）.*每天/);
+  // 視窗算的和伺服器算的是同一個價位
+  assert.match(text, new RegExp(`A002.*跌幅到 −3%（${escape(derived)}）.*每天`));
 });
 
-test('提醒面板：取消啟用寫「停用」、修改打開同一個視窗、刪除要按兩次', async () => {
+/** 等提醒面板第 n 列的字符合。 */
+async function waitItem(n: number, pattern: RegExp): Promise<void> {
+  await page.waitForFunction(([i, source]) => new RegExp(source).test(document.querySelectorAll('[data-panel="alerts"] .al-list .al-item')[i]?.textContent ?? ''), [n, pattern.source] as const);
+}
+
+test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗、改價位、換條件的種類；視窗與面板的刪除都要按兩次', async () => {
   const second = items().nth(1);
   await second.locator('.al-toggle input').uncheck();
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-item.off').length === 1);
@@ -116,18 +136,66 @@ test('提醒面板：取消啟用寫「停用」、修改打開同一個視窗�
   await editor().waitFor({ state: 'visible' });
   assert.match(await editor().locator('.ae-title').textContent() ?? '', /改提醒：A002/);
   assert.match(await editor().locator('.ae-message').textContent() ?? '', /停用中/);
+  // 改價位：儲存後重新啟用
+  await editor().locator('.ae-value').fill('4');
+  await submit();
+  await editor().waitFor({ state: 'hidden' });
+  await waitItem(1, /A002.*跌幅到 −4%/);
+  assert.equal(await page.locator('[data-panel="alerts"] .al-item.off').count(), 0, '儲存後重新啟用');
+  const before = await items().nth(1).getAttribute('data-alert');
+  // 換條件的種類：設一條新的、刪掉舊的，清單還是兩條
+  await items().nth(1).locator('.al-edit').click();
+  await editor().waitFor({ state: 'visible' });
+  await editor().locator('.ae-condition').selectOption('change.gte');
+  await submit();
+  await editor().waitFor({ state: 'hidden' });
+  await waitItem(1, /A002.*漲幅到 \+3%/);
+  assert.equal(await items().count(), 2);
+  assert.notEqual(await items().nth(1).getAttribute('data-alert'), before);
+  // 視窗裡的刪除：第一下變成「確定刪除」，取消就不刪
+  await items().nth(1).locator('.al-edit').click();
+  await editor().waitFor({ state: 'visible' });
+  await editor().locator('.ae-delete').click();
+  assert.equal(await editor().locator('.ae-delete').textContent(), '確定刪除');
+  assert.equal(await isOpen(), true, '按一次還沒刪');
   await editor().locator('button', { hasText: '取消' }).click();
   await editor().waitFor({ state: 'hidden' });
+  assert.equal(await items().count(), 2);
   const remove = items().nth(1).locator('.al-delete');
   await remove.click();
   assert.equal(await remove.textContent(), '確定刪除');
   assert.equal(await items().count(), 2, '按一次還沒刪');
+  // 連點兩下的第二下（0.3 秒內）不算
+  await remove.click();
+  await page.waitForTimeout(400);
+  assert.equal(await items().count(), 2, '連點兩下不刪');
+  assert.equal(await remove.textContent(), '確定刪除');
   await remove.click();
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 1);
 });
 
-test('觸發：今天觸發的出現在面板，上方出現「提醒 1」，點了打開提醒面板、標記消失；別的頁面也看得到標記', async () => {
-  const id = 'SIM:A003';
+test('提醒面板：重新啟用已經到了的提醒，打開視窗問「還要設嗎」，按了才啟用；沒改成時勾選框畫回原本的', async () => {
+  const first = items().first();
+  await first.locator('.al-toggle input').uncheck();
+  await page.waitForFunction(() => document.querySelector('[data-panel="alerts"] .al-item')?.classList.contains('off'));
+  await items().first().locator('.al-toggle input').check();
+  await editor().waitFor({ state: 'visible' });
+  assert.match(await editor().locator('.ae-title').textContent() ?? '', /改提醒：A001/);
+  assert.match(await alertsPanel().locator('.al-note').textContent() ?? '', /現在已經是這個價位/);
+  assert.equal(await items().first().locator('.al-toggle input').isChecked(), false, '伺服器沒有改成：勾選框畫回停用');
+  await editor().locator('.ae-submit').click();
+  await editor().locator('.ae-submit', { hasText: '還是要設' }).waitFor();
+  await editor().locator('.ae-submit').click();
+  // 這台沒開通知：提示寫在視窗裡，按「完成」才關
+  await editor().locator('.ae-submit', { hasText: '完成' }).waitFor();
+  await editor().locator('.ae-submit').click();
+  await editor().waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !document.querySelector('[data-panel="alerts"] .al-item')?.classList.contains('off'));
+  assert.equal(await items().first().locator('.al-toggle input').isChecked(), true);
+});
+
+/** 用自選股的右鍵設一條「漲到之後第一筆比現在高的成交」，停在 beforeJump 之後把時鐘跳過去觸發；回那一筆成交。 */
+async function trigger(id: string, count: number, beforeJump: () => Promise<void> = async () => {}): Promise<{ ts: number; price: number }> {
   const paused = await server.pause();
   try {
     const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
@@ -135,26 +203,31 @@ test('觸發：今天觸發的出現在面板，上方出現「提醒 1」，點
     const last = before.at(-1)!.price;
     const next = simTrades(server.instruments, id, paused + 1, paused + 30 * 60_000_000).filter(counts).find((t) => t.price > last);
     assert.ok(next, '之後 30 分鐘裡有比現在高的成交');
-    await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A003"]').click({ button: 'right' });
+    await page.locator(`[data-panel="watchlist"][data-link="A"] tr[data-instrument="${id}"]`).click({ button: 'right' });
     await page.locator('.wl-menu [role=menuitem]').click();
     await editor().waitFor({ state: 'visible' });
     await editor().locator('.ae-value').fill(formatPrice(next.price, 2));
     await submit();
     await editor().waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 2);
-    // 換到別的頁面等：標記在上方，哪一頁都看得到
-    await page.locator('.nav a[href="#/settings"]').click();
+    await page.waitForFunction((n) => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === n, count);
+    await beforeJump();
     await server.admin('sim.clock', { action: 'jump', ts: next.ts + 1_000_000 });
+    return next;
   } finally {
     await server.resume();
   }
+}
+
+test('觸發：最近觸發的出現在面板（成交的時間與價格），上方出現「提醒 1」，點了打開提醒面板、標記消失；別的頁面也看得到標記', async () => {
+  // 換到別的頁面等：標記在上方，哪一頁都看得到
+  const next = await trigger('SIM:A003', 2, () => page.locator('.nav a[href="#/settings"]').click());
   await page.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
   assert.equal(await page.locator('.alert-badge').textContent(), '提醒 1');
   await page.locator('.alert-badge').click();
   assert.equal(await page.evaluate(() => location.hash), '#/');
   await alertsPanel().locator('.al-events .al-event').first().waitFor({ state: 'visible' });
-  assert.match(await alertsPanel().locator('.al-title').first().textContent() ?? '', /今天觸發的（1）/);
-  assert.match(await alertsPanel().locator('.al-events').textContent() ?? '', /A003.*漲到/);
+  assert.equal(await alertsPanel().locator('.al-events .al-event').count(), 1);
+  assert.match(await alertsPanel().locator('.al-events').textContent() ?? '', new RegExp(`^\\d\\d:\\d\\d:\\d\\dA003.*漲到 ${escape(formatPrice(next.price, 2))}成交 ${escape(formatPrice(next.price, 2))}`));
   assert.equal(await page.locator('.alert-badge').count(), 0, '點過就算看過了');
   // 一次性的提醒觸發後停用
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="alerts"] .al-item')].some((li) => li.textContent?.includes('A003') && li.classList.contains('off')));
@@ -175,10 +248,12 @@ test('點通知打開個股頁：網址帶 ?instrument= 打開的切到那一檔
   });
   await waitQuote('A', 'A007');
   assert.equal(await quoteSymbol('B'), b, '群組 B 不動');
-  // 不認得的代號：不動
+  // 不認得的代號：不動（還是 A007）
   await page.goto('/?instrument=SIM:ZZZZ');
-  await page.waitForSelector('[data-panel="quote"][data-link="A"] .qt-symbol');
+  await waitQuote('A', 'A007');
   await page.waitForFunction(() => location.search === '');
+  await page.waitForTimeout(300);
+  assert.equal(await quoteSymbol('A'), 'A007');
   assert.deepEqual(errors, []);
 });
 
@@ -202,6 +277,30 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     }, { x, y });
     const stockLeft = await p.locator('.phone-stock').evaluate((el) => el.getBoundingClientRect().left);
     assert.ok(stockLeft > 0, '放開這一下不算點一下：還在自選股那一頁');
+    // 點選單外面（另一列）關掉選單：這一下不切到那一檔、不滑到個股頁
+    const other = p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A002"]');
+    await other.tap({ position: { x: 5, y: 5 } });
+    await p.locator('.wl-menu').waitFor({ state: 'hidden' });
+    await p.waitForTimeout(200);
+    assert.ok(await p.locator('.phone-stock').evaluate((el) => el.getBoundingClientRect().left) > 0, '關選單的那一下不算點一下');
+    // 按住之後手指移動超過 10 px（捲動）：不出選單
+    await row.evaluate((tr, pos) => {
+      tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 8, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
+      tr.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 8, button: 0, clientX: pos.x, clientY: pos.y + 20, isPrimary: true }));
+    }, { x, y });
+    await p.waitForTimeout(700);
+    assert.equal(await p.locator('.wl-menu').isVisible(), false, '移動了就不是長按');
+    await row.evaluate((tr, pos) => {
+      tr.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch', pointerId: 8, clientX: pos.x, clientY: pos.y + 20, isPrimary: true }));
+    }, { x, y });
+    // 再長按一次打開選單
+    await row.evaluate((tr, pos) => {
+      tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
+    }, { x, y });
+    await p.locator('.wl-menu').waitFor({ state: 'visible' });
+    await row.evaluate((tr, pos) => {
+      tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
+    }, { x, y });
     await p.locator('.wl-menu [role=menuitem]').click();
     const dialog = p.locator('dialog.alert-editor');
     await dialog.waitFor({ state: 'visible' });
@@ -218,8 +317,55 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     await p.waitForFunction(() => Math.abs(document.querySelector('.phone-alerts')!.getBoundingClientRect().left) < 2);
     await p.locator('.phone-alerts .al-list .al-item').first().waitFor({ state: 'visible' });
     assert.ok(await p.locator('.phone-alerts .al-list .al-item').count() >= 2);
+    // 個股頁右上角的「提醒 ›」也到得了提醒那一頁
+    await p.locator('.phone-alerts .phone-back').tap();
+    await p.waitForFunction(() => Math.abs(document.querySelector('.phone-stock')!.getBoundingClientRect().left) < 2);
+    await p.locator('.phone-to-alerts').tap();
+    await p.waitForFunction(() => Math.abs(document.querySelector('.phone-alerts')!.getBoundingClientRect().left) < 2);
+    // 在設定頁時看盤區藏起來（不疊在設定頁上）
+    await p.evaluate(() => { location.hash = '#/settings'; });
+    await p.waitForFunction(() => getComputedStyle(document.querySelector('main.board')!).display === 'none');
     assert.deepEqual(phone.errors, []);
   } finally {
     await phone.context.close();
   }
+});
+
+test('手機冷啟動點通知（/?instrument=）：版面比清單晚到、清單比版面晚到，都滑到那一檔的個股頁', async () => {
+  // 不用 service worker：每一個請求都經過 page.route，才能調先後
+  for (const slow of ['**/assets/phone-*.js', '**/api/instruments*']) {
+    const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
+    try {
+      const p = phone.page;
+      await p.route(slow, async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue(); });
+      await p.goto('/?instrument=SIM:A004');
+      await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A004', undefined, { timeout: 15_000 });
+      await p.waitForFunction(() => Math.abs(document.querySelector('.phone-stock')!.getBoundingClientRect().left) < 2, undefined, { timeout: 5_000 });
+      assert.equal(await p.evaluate(() => location.search), '', slow);
+      assert.deepEqual(phone.errors, [], slow);
+    } finally {
+      await phone.context.close();
+    }
+  }
+});
+
+test('換日之後才打開：上方的「提醒 1」點了，面板列出前一天觸發的那一筆（寫日期），標記消失', async () => {
+  await page.goto('/');
+  await showAlertsTab();
+  const count = await items().count();
+  const next = await trigger('SIM:A002', count + 1);
+  await page.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
+  // 伺服器換到隔天的交易日（早上 8 點之後）
+  await server.pause();
+  try {
+    await server.admin('sim.clock', { action: 'jump', ts: at('08:10:00', '2026-12-02') });
+  } finally {
+    await server.resume();
+  }
+  await page.waitForTimeout(1000);
+  await page.locator('.alert-badge').click();
+  const row = alertsPanel().locator('.al-events .al-event', { hasText: 'A002' });
+  await row.waitFor({ state: 'visible' });
+  assert.match(await row.textContent() ?? '', new RegExp(`^12/01 \\d\\d:\\d\\d:\\d\\dA002.*成交 ${escape(formatPrice(next.price, 2))}`));
+  assert.equal(await page.locator('.alert-badge').count(), 0);
 });

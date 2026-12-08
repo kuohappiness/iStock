@@ -3,11 +3,13 @@
 //   漲跌幅預設 💡 3%，− ＋ 一次 💡 0.5%。底下寫換算：價格寫和參考價差幾 %，漲跌幅寫今天換算出來的價位。
 // - 送出後伺服器回 alreadyMet（現在已經是這個價位）：先問「還要設嗎」，按了才帶 ifMet 再送一次（4a 第 2 點）。
 // - 成功時伺服器的提示（對齊過升降單位、今天碰不到、等今天的參考價、還不知道在哪一邊、沒有一台開了通知）寫在視窗裡，按「完成」才關；
-//   沒有提示的直接關。
+//   沒有提示的直接關。停在「完成」時又改了欄位，按鈕變回「儲存」，改的會存（審查 S1）。
+// - 每次打開是一回：送出後關掉、再打開別檔，前一回晚到的回應丟掉，不會落在新的視窗（審查 M5）。新設的那一條在這一回裡
+//   用同一個 alertId：回應掉了再按一次，伺服器認得是同一條，不會設出兩條（審查 M3）。
+// - 刪除和面板一樣按兩次（第一次變成「確定刪除」）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做（和代號搜尋一樣）。
-import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isUpCondition, parsePrice, tickRule } from '@istock/sdk';
+import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isUpCondition, noteText, parsePrice, rejectText, tickRule } from '@istock/sdk';
 import type { AlertAccess, AlertCommandResult, AlertCondition, InstrumentId, InstrumentInfo, Quote } from '@istock/sdk';
-import { noteText, rejectText } from './alert-text.ts';
 
 export interface AlertEditorDeps {
   info(id: InstrumentId): InstrumentInfo | undefined;
@@ -61,7 +63,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   value.className = 'ae-value';
   value.inputMode = 'decimal';
   value.autocomplete = 'off';
-  value.setAttribute('aria-label', '價位');
+  value.setAttribute('aria-label', '價格');
   const unit = document.createElement('span');
   unit.className = 'ae-unit';
   const plus = document.createElement('button');
@@ -107,6 +109,12 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   /** 設好了、在看提示：按鈕變成「完成」。 */
   let done = false;
   let busy = false;
+  /** 這是第幾回打開：回應回來時已經不是同一回的就丟掉。 */
+  let session = 0;
+  /** 這一回新設的那一條用的 alertId（重送時同一個）。 */
+  let newId = '';
+  let removeArmed: ReturnType<typeof setTimeout> | undefined;
+  let removeArmedAt = 0;
 
   const isChange = () => isChangeCondition(condition.value as AlertCondition);
   const say = (text: string, tone: 'info' | 'warn' = 'info') => { message.textContent = text; message.dataset.tone = tone; };
@@ -132,7 +140,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     const n = parsed();
     if (n === undefined) { derived.textContent = isChange() ? '漲跌幅在 0.01% 到 99% 之間' : '輸入價格'; return; }
     if (isChange()) {
-      derived.textContent = ref === undefined ? '今天的價位要等參考價' : `今天的價位約 ${formatPrice(changeLevel(rule, ref, n, isUpCondition(condition.value as AlertCondition)), decimals)}`;
+      derived.textContent = ref === undefined || ref <= 0 ? '今天的價位要等參考價' : `今天的價位約 ${formatPrice(changeLevel(rule, ref, n, isUpCondition(condition.value as AlertCondition)), decimals)}`;
     } else {
       let aligned = n;
       try { aligned = alignPrice(rule, n); } catch { /* 送出時伺服器會擋 */ }
@@ -159,17 +167,23 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     return q?.last ?? q?.referencePrice;
   };
 
+  /** 單位與按鈕的說明跟著條件換（螢幕閱讀器念的也對）。 */
+  const renderUnit = () => {
+    unit.textContent = isChange() ? '%' : '元';
+    value.setAttribute('aria-label', isChange() ? '漲跌幅（%）' : '價格');
+    minus.setAttribute('aria-label', isChange() ? `少 ${CHANGE_STEP_BP / 100}%` : '少一檔');
+    plus.setAttribute('aria-label', isChange() ? `多 ${CHANGE_STEP_BP / 100}%` : '多一檔');
+  };
+
   condition.addEventListener('change', () => {
     const v = defaultValue();
     if (v === undefined) value.value = ''; else show(v);
-    unit.textContent = isChange() ? '%' : '元';
-    minus.setAttribute('aria-label', isChange() ? `少 ${CHANGE_STEP_BP / 100}%` : '少一檔');
-    plus.setAttribute('aria-label', isChange() ? `多 ${CHANGE_STEP_BP / 100}%` : '多一檔');
+    renderUnit();
     resetFlow();
     renderDerived();
   });
   value.addEventListener('input', () => { resetFlow(); renderDerived(); });
-  daily.addEventListener('change', () => { if (!done) resetFlow(); });
+  daily.addEventListener('change', () => resetFlow());
   const stepBy = (n: number) => {
     const current = parsed() ?? defaultValue();
     if (current === undefined) return;
@@ -186,7 +200,15 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   plus.addEventListener('click', () => stepBy(1));
   cancel.addEventListener('click', () => dialog.close());
 
-  const finish = (result: AlertCommandResult) => {
+  const finish = (result: AlertCommandResult, leftover?: string) => {
+    if (result.ok && leftover) {
+      // 新的設好了、舊的沒刪掉：留在視窗說清楚（審查 S2）。
+      if (result.alert) editing = result.alert.id;
+      done = true;
+      submit.textContent = '完成';
+      say(`改好了，但原本那一條沒刪掉（${leftover}）：到提醒面板刪掉它。`, 'warn');
+      return;
+    }
     if (result.ok) {
       const aligned = result.alert && !isChangeCondition(result.alert.condition) ? formatPrice(result.alert.value, decimals) : undefined;
       const notes = result.notes.map((n) => noteText(n, aligned));
@@ -218,44 +240,93 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     if (editing && !existing) { say(rejectText('unknownAlert'), 'warn'); return; }
     busy = true;
     submit.disabled = true;
+    const mine = session;
     const ifMet = confirmMet ? { ifMet: true } : {};
-    // 改條件的種類（價格 ↔ 漲跌幅、≥ ↔ ≤）伺服器不收：刪掉舊的、設一條新的。
-    const send = async (): Promise<AlertCommandResult> => {
-      if (existing && existing.condition === c) {
-        return deps.alerts.command({ op: 'update', alertId: existing.id, revision: existing.revision, value: n, daily: daily.checked, ...(existing.enabled ? {} : { enabled: true }), ...ifMet });
+    const update = (alert: { id: string; revision: number; enabled: boolean }) =>
+      deps.alerts.command({ op: 'update', alertId: alert.id, revision: alert.revision, value: n, daily: daily.checked, ...(alert.enabled ? {} : { enabled: true }), ...ifMet });
+    /** 刪掉舊的那一條；另一台剛改過（staleRevision）就拿最新的版本再刪一次。失敗回原因。 */
+    const removeOld = async (id: string, revision: number): Promise<string | undefined> => {
+      let r = await deps.alerts.command({ op: 'delete', alertId: id, revision });
+      if (!r.ok && r.code === 'staleRevision') {
+        const latest = deps.alerts.list().find((a) => a.id === id);
+        if (!latest) return undefined;
+        r = await deps.alerts.command({ op: 'delete', alertId: id, revision: latest.revision });
       }
-      const created = await deps.alerts.command({ op: 'create', alertId: '', instrument, condition: c, value: n, daily: daily.checked, ...ifMet });
-      if (created.ok && existing) await deps.alerts.command({ op: 'delete', alertId: existing.id, revision: existing.revision });
-      return created;
+      return r.ok || r.code === 'unknownAlert' ? undefined : rejectText(r.code).replace(/[。：].*$/, '');
     };
-    void send().then(finish, () => say(rejectText(''), 'warn')).finally(() => { busy = false; submit.disabled = false; });
+    // 改條件的種類（價格 ↔ 漲跌幅、≥ ↔ ≤）伺服器不收：先設一條新的，成功了再刪掉舊的（不會兩條都沒了）。
+    const send = async (): Promise<[AlertCommandResult, (string | undefined)?]> => {
+      if (existing && existing.condition === c) return [await update(existing)];
+      const created = await deps.alerts.command({ op: 'create', alertId: newId, instrument, condition: c, value: n, daily: daily.checked, ...ifMet });
+      if (!created.ok && created.code === 'alertExists') {
+        // 前一次其實設好了、只是回應掉了（內容後來又改過）：改那一條。
+        const made = deps.alerts.list().find((a) => a.id === newId);
+        if (!made || made.condition !== c) return [created];
+        const r = await update(made);
+        return [r, r.ok && existing ? await removeOld(existing.id, existing.revision) : undefined];
+      }
+      return [created, created.ok && existing ? await removeOld(existing.id, existing.revision) : undefined];
+    };
+    void send().then(([r, leftover]) => {
+      if (mine !== session) return;
+      // 設好了：這一回之後再設（例如換條件的種類）是另一條，換一個 alertId。
+      if (r.ok) newId = crypto.randomUUID();
+      finish(r, leftover);
+    }, () => { if (mine === session) say(rejectText(''), 'warn'); })
+      .finally(() => { if (mine === session) { busy = false; submit.disabled = false; } });
   });
 
-  remove.addEventListener('click', () => {
+  const disarmRemove = () => {
+    if (removeArmed) clearTimeout(removeArmed);
+    removeArmed = undefined;
+    remove.textContent = '刪除';
+    remove.classList.remove('armed');
+  };
+  // 按兩次才刪：第一次變成「確定刪除」，3 秒沒按就變回來（和提醒面板一樣）。
+  remove.addEventListener('click', (e) => {
     const existing = editing ? deps.alerts.list().find((a) => a.id === editing) : undefined;
     if (!existing || busy) return;
+    if (!removeArmed) {
+      remove.textContent = '確定刪除';
+      remove.classList.add('armed');
+      removeArmed = setTimeout(disarmRemove, 3000);
+      removeArmedAt = e.timeStamp;
+      return;
+    }
+    // 連點兩下的第二下太快不算（💡 0.3 秒，和提醒面板一樣）
+    if (e.timeStamp - removeArmedAt < 300) return;
+    disarmRemove();
     busy = true;
+    const mine = session;
     void deps.alerts.command({ op: 'delete', alertId: existing.id, revision: existing.revision })
-      .then((r) => { if (r.ok) dialog.close(); else say(rejectText(r.code), 'warn'); })
-      .finally(() => { busy = false; });
+      .then((r) => { if (mine !== session) return; if (r.ok || r.code === 'unknownAlert') dialog.close(); else say(rejectText(r.code), 'warn'); })
+      .finally(() => { if (mine === session) busy = false; });
   });
+  // 關掉就是這一回結束了：之後才到的回應丟掉。
+  dialog.addEventListener('close', () => { session++; disarmRemove(); });
 
   return {
     element: dialog,
     open(id, alertId) {
+      session++;
+      busy = false;
+      submit.disabled = false;
+      newId = crypto.randomUUID();
+      disarmRemove();
       instrument = id;
       const info = deps.info(id);
       decimals = info?.priceDecimals ?? 2;
       rule = tickRule(info?.tickRule ?? 'tw-stock');
       const existing = alertId ? deps.alerts.list().find((a) => a.id === alertId) : undefined;
-      editing = existing?.id;
       const symbol = info?.symbol ?? id.split(':')[1] ?? id;
       title.textContent = `${existing ? '改提醒' : '設提醒'}：${symbol} ${info?.name ?? ''}`.trim();
+      dialog.setAttribute('aria-label', title.textContent);
       const q = deps.quote(id);
       const last = q?.last ?? q?.referencePrice;
-      now.textContent = last === undefined ? '目前沒有價格' : `${q?.last === undefined ? '參考價' : '成交'} ${formatPrice(last, decimals)}`;
+      // 試撮的時段 last 是試撮價（報價面板也標「試撮」）
+      now.textContent = last === undefined ? '目前沒有價格' : `${q?.last === undefined ? '參考價' : q.trial ? '試撮' : '成交'} ${formatPrice(last, decimals)}`;
       condition.value = existing?.condition ?? 'price.gte';
-      unit.textContent = isChange() ? '%' : '元';
+      renderUnit();
       daily.checked = existing?.daily ?? false;
       const v = existing?.value ?? defaultValue();
       if (v === undefined) value.value = ''; else show(v);

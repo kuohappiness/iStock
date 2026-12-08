@@ -30,6 +30,8 @@ button:disabled { opacity: 0.5; }
 .add-panel { display: flex; gap: var(--space-sm); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
+/* 只給螢幕閱讀器念的（例如上方「提醒 N」出現時）。 */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }
 .page { padding: var(--space-2xl); overflow: auto; flex: 1; }
 .page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
@@ -89,12 +91,18 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .ae-buttons { display: flex; gap: var(--space-sm); justify-content: flex-end; }
 .ae-delete { margin-right: auto; }
 .ae-delete[hidden] { display: none; }
+.ae-delete.armed { background: var(--danger-bg); color: var(--on-danger); }
+@media (pointer: coarse) { .ae-step, .ae-buttons button { min-height: 44px; min-width: 56px; } .ae-daily { width: 22px; height: 22px; } }
 @media (max-width: 700px) { .alert-editor { width: calc(100vw - 2 * var(--space-sm)); margin-top: calc(env(safe-area-inset-top) + var(--space-sm)); } .ae-value { font-size: var(--fs-touch-input); } }
 
 /* 手機：單欄，左右滑動（scroll-snap）。 */
 .board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+/* 在別的頁面（設定、關於）時看盤區要藏起來：上面那條和 .board[hidden] 一樣權重、寫在後面會蓋掉它（審查 S14） */
+.board.phone[hidden] { display: none; }
+.phone-nav { display: flex; justify-content: space-between; align-items: center; }
 .phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
 .phone-back { align-self: flex-start; margin: var(--space-sm); }
+.phone-to-alerts { margin: var(--space-sm); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 320px; }

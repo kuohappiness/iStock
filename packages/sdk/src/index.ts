@@ -4,6 +4,7 @@
 import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
+export * from './alert-text.ts';
 export * from './display.ts';
 export * from './frame.ts';
 
@@ -250,13 +251,18 @@ export interface AlertAccess {
   snapshotMode(): ReadonlySet<InstrumentId>;
   /** 伺服器現在的交易日（「今天觸發過的」用）。 */
   tradingDay(): TradingDay | undefined;
-  /** 清單、紀錄或快照模式變了。 */
+  /** 清單拿到了沒有：還在拿（loading）、拿到了（ready）、拿不到（failed，連上之後會再拿）。 */
+  state(): 'loading' | 'ready' | 'failed';
+  /** 清單、紀錄、快照模式或 state 變了。 */
   onChange(listener: () => void): () => void;
-  /** 送一個指令（create 的 alertId、op_id 由主程式產生的可以留空字串，主程式補上）。 */
+  /**
+   * 送一個指令：op_id 由主程式產生；create 的 alertId 留空字串時主程式補上。
+   * 回 noReply 之後再送一模一樣的指令，用同一個 op_id 重送（伺服器照第一次的結果回，不會重複）。
+   */
   command(command: AlertCommand): Promise<AlertCommandResult>;
   /** 打開設提醒的視窗（主程式畫的，報價、自選股、提醒面板共用）：給 alertId 是改那一條。 */
   openEditor(instrument: InstrumentId, alertId?: string): void;
-  /** 這台裝置有沒有開啟通知（iPhone 沒開時面板提示）；undefined 是還在查或不支援。 */
+  /** 這台裝置有沒有訂了推播（沒訂時面板提示）：不支援、沒訂都是 false；undefined 是主程式還沒接上。 */
   pushEnabled(): Promise<boolean | undefined>;
 }
 

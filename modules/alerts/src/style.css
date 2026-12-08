@@ -20,3 +20,12 @@
 .al-empty[hidden] { display: none; }
 .al-note { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
 .al-note:empty { display: none; }
+.al-loading { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.al-loading[hidden] { display: none; }
+/* 手指點的（手機、平板）：按鈕與勾選框放大到約 44 px 高，「修改」「刪除」隔開一點（審查 S10） */
+@media (pointer: coarse) {
+  .al-tools { gap: var(--space-md); }
+  .al-tools button, .al-add { min-height: 44px; min-width: 56px; }
+  .al-toggle { display: inline-flex; align-items: center; min-height: 44px; }
+  .al-toggle input { width: 22px; height: 22px; }
+}

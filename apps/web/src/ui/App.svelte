@@ -6,6 +6,7 @@
   import type { DataCenter } from '../data/center.ts';
   import type { Links } from '../links.ts';
   import type { PerfRecorder } from '../perf/recorder.ts';
+  import type { BoardNav } from '../layout/nav.ts';
   import { connectionText } from '../status.ts';
   import { panelTypes } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
@@ -19,13 +20,12 @@
   import Settings from './Settings.svelte';
   import About from './About.svelte';
 
-  let { center, recorder, links, phone }: { center: DataCenter; recorder: PerfRecorder; links: Links; phone: boolean } = $props();
+  let { center, recorder, links, phone, nav }: { center: DataCenter; recorder: PerfRecorder; links: Links; phone: boolean; nav: BoardNav } = $props();
   let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
   let route = $state(location.hash || '#/');
   let board: HTMLDivElement;
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
-  let showAlerts: (() => void) | undefined;
   let unseen = $state(0);
   let newType = $state('');
   let newLink = $state('A');
@@ -69,23 +69,23 @@
       load.then((m) => { if (closed) return; try { build(m); } catch (error) { failed('start')(error); } }, failed('load'));
     };
     if (phone) {
-      start(import('../layout/phone.ts'), (m) => { const layout = m.createPhone(board, deps); showAlerts = layout.showAlerts; dispose = layout.dispose; });
+      start(import('../layout/phone.ts'), (m) => { const layout = m.createPhone(board, deps, nav); nav.attach(layout); dispose = layout.dispose; });
     } else {
       start(import('../layout/desktop.ts'), (m) => {
         const layout = m.createDesktop(board, deps);
         addPanel = layout.addPanel;
         resetLayout = layout.reset;
-        showAlerts = layout.showAlerts;
+        // 桌面的個股就在群組 A 的面板上：不用換頁
+        nav.attach({ showStock: () => {}, showAlerts: layout.showAlerts });
         dispose = layout.dispose;
       });
     }
-    return () => { closed = true; off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    return () => { closed = true; nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
-  /** 點了提醒的標記：回看盤、打開提醒面板，這些算看過了。 */
+  /** 點了提醒的標記：回看盤、打開提醒面板（列出最近 7 天的全部紀錄），這些算看過了。 */
   function openAlerts() {
-    if ((location.hash || '#/') !== '#/') location.hash = '#/';
-    showAlerts?.();
+    nav.request('alerts');
     center.alerts.markSeen();
   }
 
@@ -108,6 +108,7 @@
     {#if unseen > 0}
       <button type="button" class="alert-badge" onclick={openAlerts} aria-label={`${unseen} 則還沒看過的提醒，打開提醒面板`}>提醒 {unseen}</button>
     {/if}
+    <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
     <nav class="nav">
       <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號" aria-keyshortcuts="Control+K Meta+K">搜尋<kbd class="search-key">{shortcutLabel()}</kbd></button>
       <a href="#/" aria-current={route === '#/' ? 'page' : undefined}>看盤</a>

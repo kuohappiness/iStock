@@ -1,5 +1,5 @@
-// 到價提醒的提示與拒絕原因寫給人看的話（第一批 4d；設提醒的視窗用）。不碰 DOM，單元測試也載得了。
-import type { AlertNote } from '@istock/sdk';
+// 到價提醒寫給人看的話（第一批 4d）：設提醒的視窗與提醒面板共用一份，兩邊寫的不會不一樣。純計算，不碰 DOM。
+import type { AlertNote } from '@istock/model';
 
 /** 伺服器的提示寫給人看的。 */
 export function noteText(note: AlertNote, aligned?: string): string {
@@ -15,14 +15,17 @@ export function noteText(note: AlertNote, aligned?: string): string {
 /** 拒絕的原因寫給人看的。 */
 export function rejectText(code: string): string {
   switch (code) {
-    case 'offline': return '沒有連上伺服器，等連上再設。';
-    case 'noReply': return '伺服器沒有回應，等一下再試（重送不會設兩條）。';
+    case 'offline': return '沒有連上伺服器，等連上再試。';
+    // 同一個指令再按一次用同一個 op_id 重送，伺服器照第一次的結果回（第一批 4d 審查 M3）。
+    case 'noReply': return '伺服器沒有回應：可能已經改好了，再按一次不會重複。';
     case 'badValue': return '價位不對：價格要大於 0；漲跌幅在 0.01% 到 99% 之間。';
     case 'badInstrument': return '找不到這一檔。';
     case 'tooManyAlerts': return '提醒太多了（最多 200 條）：先刪掉用不到的。';
     case 'tooManyInstruments': return '設了提醒的股票太多，即時行情的額度不夠：這一檔設不了，先刪掉別檔的提醒。';
-    case 'staleRevision': return '另一台裝置剛改過這條提醒：關掉再打開一次，看到的就是最新的。';
+    case 'staleRevision': return '另一台裝置剛改過這條提醒：已經換成最新的，看一下再按一次。';
     case 'unknownAlert': return '這條提醒已經被刪掉了。';
-    default: return '沒有設好，再試一次。';
+    case 'alertExists': return '這條提醒剛剛已經設好了。';
+    case 'alreadyMet': return '現在已經是這個價位：要先離開再回來才會響。';
+    default: return '沒有改成，再試一次。';
   }
 }

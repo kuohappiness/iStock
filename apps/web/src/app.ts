@@ -4,11 +4,13 @@
 // 3. 打開這個配對的 IndexedDB；💡 14 天沒有通過伺服器的驗證就先清掉全部快取（D-004 第 6 點、5-10）。
 // 4. 資料中心開始（商品清單、自選股、快照、WebSocket），掛上版面：寬的畫面用多面板，窄的（手機）用單欄。
 // 5. 點到價提醒的通知（第一批 4d 第 3 點）：App 沒開時打開 /?instrument=<代碼>，開著時 service worker 送 {type:'open', url}；
-//    兩種都切到那一檔的個股頁（連動群組 A；手機滑到個股那一頁）。
+//    兩種都切到那一檔的個股頁（連動群組 A；手機滑到個股那一頁）。service worker 送來的一開機就聽、先排著，商品清單到了再切；
+//    手機的版面還沒建好的話，BoardNav 記著、建好再滑（審查 M4）。
 // 任何要鑰匙的請求回 401（配對撤銷）：清掉 IndexedDB 與裝置上存的東西，重新載入（記憶體也一起清掉）→ 配對頁。
 import { mount } from 'svelte';
 import { DataCenter } from './data/center.ts';
 import { Cache, deleteAllCaches, expired } from './data/idb.ts';
+import { BoardNav } from './layout/nav.ts';
 import { Links } from './links.ts';
 import { loadIndicator } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
@@ -62,6 +64,14 @@ export async function boot(target: HTMLElement): Promise<void> {
     return;
   }
 
+  // 點通知送來的：一開機就聽，商品清單還沒到之前先排著。
+  const opens: string[] = [];
+  let openInstrument: ((url: string) => void) | undefined;
+  navigator.serviceWorker?.addEventListener('message', (event: MessageEvent<{ type?: string; url?: unknown }>) => {
+    if (event.data?.type !== 'open' || typeof event.data.url !== 'string') return;
+    if (openInstrument) openInstrument(event.data.url); else opens.push(event.data.url);
+  });
+
   let cache: Cache | undefined;
   try {
     cache = await Cache.open(deviceId);
@@ -97,7 +107,8 @@ export async function boot(target: HTMLElement): Promise<void> {
     onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
   });
   const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
-  mount(App, { target, props: { center, recorder, links, phone } });
+  const nav = new BoardNav();
+  mount(App, { target, props: { center, recorder, links, phone, nav } });
   await center.start();
   // 群組還沒選過股票：A 用自選股的第一檔、B 用第二檔。自選股還不夠的時候，加了再選（B 不和 A 選同一檔）。
   const ensure = () => {
@@ -105,20 +116,18 @@ export async function boot(target: HTMLElement): Promise<void> {
     links.ensure('A', items[0]);
     links.ensure('B', items[1]);
   };
-  // 點通知打開的：先切到那一檔，再補沒選過的群組；網址拿掉參數（重新整理不會又切一次）。
-  const openInstrument = (url: string) => {
+  // 點通知打開的：先切到那一檔、換到個股頁，再補沒選過的群組；網址拿掉參數（重新整理不會又切一次）。
+  openInstrument = (url: string) => {
     const id = instrumentFromUrl(url, (x) => center.info(x) !== undefined);
     if (!id) return;
-    if ((location.hash || '#/') !== '#/') location.hash = '#/';
     links.select('A', id, { timeStamp: performance.now(), kind: 'pointer', repeat: false });
+    nav.request('stock');
   };
   if (location.search) {
     openInstrument(location.href);
     history.replaceState(null, '', location.pathname + location.hash);
   }
-  navigator.serviceWorker?.addEventListener('message', (event: MessageEvent<{ type?: string; url?: unknown }>) => {
-    if (event.data?.type === 'open' && typeof event.data.url === 'string') openInstrument(event.data.url);
-  });
+  for (const url of opens.splice(0)) openInstrument(url);
   ensure();
   center.watchlist.onChange(ensure);
   void resubscribeIfKeyChanged().catch(() => undefined);
