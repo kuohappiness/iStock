@@ -28,6 +28,16 @@ export async function pushStatus(): Promise<string> {
   return '已開啟';
 }
 
+/** 這台有沒有訂了推播（提醒面板的提示用）：不支援、沒訂都算沒有。 */
+export async function pushEnabled(): Promise<boolean> {
+  try {
+    const reg = await registration();
+    return !!(await reg?.pushManager.getSubscription());
+  } catch {
+    return false;
+  }
+}
+
 async function subscribe(reg: ServiceWorkerRegistration, publicKey: string): Promise<boolean> {
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: toBytes(publicKey) });
   const ok = await api.pushSubscribe(sub.toJSON());

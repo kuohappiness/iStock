@@ -1,4 +1,5 @@
 // 報價面板（docs/tasks/skeleton.md 5a 第 3 點）：名稱、成交價、漲跌、漲跌幅、開高低、量、資料時間；用快照時標出是幾點幾分的。
+// 「設提醒」打開主程式的設提醒視窗（第一批 4d 第 1 點）。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
 import { change, formatChange, formatClock, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
@@ -10,6 +11,10 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const title = el('div', 'qt-title');
   const name = el('span', 'qt-name', title);
   const symbol = el('span', 'qt-symbol', title);
+  const alert = el('button', 'qt-alert', title) as HTMLButtonElement;
+  alert.type = 'button';
+  alert.textContent = '設提醒';
+  alert.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
   const priceRow = el('div', 'qt-price-row');
   const last = el('span', 'qt-last num', priceRow);
   last.setAttribute('data-testid', 'quote-last');

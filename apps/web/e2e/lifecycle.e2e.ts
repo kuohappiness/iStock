@@ -161,7 +161,7 @@ test('5-15 手機的畫面大小：單欄，點自選股的一列滑到個股頁
     await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-stock')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
     await p.waitForFunction(() => document.querySelector('.phone-quote .qt-symbol')?.textContent === 'A003');
     await p.waitForFunction(() => /SIM:A003 .*，\d+ 根$/.test(document.querySelector('.phone-kline .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
-    await p.locator('.phone-back').tap();
+    await p.locator('.phone-stock .phone-back').tap();
     await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-page')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
     assert.deepEqual(phone.errors, []);
   } finally {

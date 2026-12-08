@@ -23,7 +23,7 @@
 //   接回之後每一檔的第一筆成交觸發的也標晚到（價格是在中斷期間越過的，還是那一筆才越過，看不出來）。
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
-  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, formatBp, formatPrice, isAlertCondition, isChangeCondition,
+  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, formatBp, formatPrice, isAlertCondition, isChangeCondition,
   isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
 } from '@istock/model';
 import type {
@@ -250,17 +250,6 @@ export function alertView(record: AlertRecord): Alert {
 const clone = (record: AlertRecord): AlertRecord => ({ ...record });
 
 const isRevision = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-
-/** 條件寫成給人看的字（通知的內文、畫面共用的寫法）。 */
-export function describeCondition(alert: Pick<Alert, 'condition' | 'value'>, decimals: number, level?: number): string {
-  const fmt = (p: number) => formatPrice(p, decimals);
-  switch (alert.condition) {
-    case 'price.gte': return `漲到 ${fmt(alert.value)}`;
-    case 'price.lte': return `跌到 ${fmt(alert.value)}`;
-    case 'change.gte': return `漲幅到 +${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
-    case 'change.lte': return `跌幅到 −${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
-  }
-}
 
 export function createAlertService(options: AlertServiceOptions): AlertService {
   const { storage, market, systemNow, log } = options;

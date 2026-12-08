@@ -1,6 +1,7 @@
 // 自選股面板（docs/tasks/skeleton.md 5a 第 3 點）：群組切換；每一列是代號、名稱、成交價、漲跌、漲跌幅、量；變動時輕微閃色；
 // 上下鍵或點一下，切換同一個連動群組的個股。滑鼠停在某一列、或用方向鍵移到某一列 💡 100 毫秒後預先載入（下一列）。
 // 多群組（第一批 3b）：「編輯」時可以新增、改名、排序、刪除群組（groups.ts），每一列多出拖曳的把手與移除鈕；滑鼠直接拖列也能排序（drag.ts）。
+// 設提醒（第一批 4d 第 1 點）：電腦在列上按右鍵、手機與 iPad 長按 💡 0.5 秒，跳出選單，選了打開主程式的設提醒視窗。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
 import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
@@ -10,6 +11,9 @@ import { createGroupTools, reasonText } from './groups.ts';
 
 /** 💡 停住多久才預先載入。 */
 export const PRELOAD_DELAY_MS = 100;
+/** 💡 手指按住多久算長按（跳出設提醒的選單）、移動多少就不算。 */
+export const LONG_PRESS_MS = 500;
+const LONG_PRESS_SLOP_PX = 10;
 
 interface Row {
   id: InstrumentId;
@@ -169,7 +173,18 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       removeCell.append(remove);
       tr.addEventListener('pointerup', (e) => {
         if (e.button !== 0 || (e.target as Element).closest('.wl-edit-cell')) return;
+        // 長按跳出了選單：放開的這一下不算點一下（不切換個股）
+        if (pressed) { pressed = false; return; }
         choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
+      });
+      tr.addEventListener('contextmenu', (e) => {
+        if ((e.target as Element).closest('.wl-edit-cell')) return;
+        e.preventDefault();
+        openMenu(id, e.clientX, e.clientY);
+      });
+      tr.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' || editing || (e.target as Element).closest('.wl-edit-cell')) return;
+        startPress(id, e);
       });
       tr.addEventListener('pointerenter', () => schedulePreload(id));
       tr.addEventListener('pointerleave', () => clearTimeout(preloadTimer));
@@ -183,6 +198,60 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const byId = new Map(rows.map((r) => [r.id, r]));
     unwatch = context.data.watch(ids, (changed) => { for (const id of changed) { const r = byId.get(id); if (r) update(r, true); } });
   };
+
+  // ---- 右鍵、長按的選單 ----
+  const menu = document.createElement('div');
+  menu.className = 'wl-menu';
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
+  const menuAlert = document.createElement('button');
+  menuAlert.type = 'button';
+  menuAlert.setAttribute('role', 'menuitem');
+  menuAlert.textContent = '設提醒';
+  menu.append(menuAlert);
+  document.body.append(menu);
+  let menuFor: InstrumentId | undefined;
+  /** 這一次按下去已經長按出選單了。 */
+  let pressed = false;
+  let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number; pointer: number } | undefined;
+  const closeMenu = () => { menu.hidden = true; menuFor = undefined; };
+  const openMenu = (id: InstrumentId, x: number, y: number) => {
+    menuFor = id;
+    menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
+    menu.hidden = false;
+    // 放在按的地方，超出畫面就往回收
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    menu.style.left = `${Math.max(0, Math.min(x, innerWidth - w - 4))}px`;
+    menu.style.top = `${Math.max(0, Math.min(y, innerHeight - h - 4))}px`;
+    menuAlert.focus();
+  };
+  const cancelPress = () => { if (press) { clearTimeout(press.timer); press = undefined; } };
+  const startPress = (id: InstrumentId, e: PointerEvent) => {
+    cancelPress();
+    pressed = false;
+    const at = { x: e.clientX, y: e.clientY };
+    press = { x: at.x, y: at.y, pointer: e.pointerId, timer: setTimeout(() => { press = undefined; pressed = true; openMenu(id, at.x, at.y); }, LONG_PRESS_MS) };
+  };
+  const onMove = (e: PointerEvent) => {
+    if (press && e.pointerId === press.pointer && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelPress();
+  };
+  const onUp = (e: PointerEvent) => { if (press && e.pointerId === press.pointer) cancelPress(); };
+  const onOutside = (e: Event) => { if (!menu.hidden && !menu.contains(e.target as Node)) closeMenu(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !menu.hidden) closeMenu(); };
+  window.addEventListener('pointermove', onMove, true);
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onUp, true);
+  window.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('scroll', closeMenu, true);
+  window.addEventListener('keydown', onKey, true);
+  menuAlert.addEventListener('click', () => {
+    const id = menuFor;
+    closeMenu();
+    if (id) context.alerts.openEditor(id);
+  });
+  // 長按時不要跳出系統的選字與放大鏡（iPhone）
+  body.addEventListener('selectstart', (e) => { if (press || pressed) e.preventDefault(); });
 
   const highlight = (scroll: boolean) => {
     for (const r of rows) {
@@ -295,6 +364,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       drag.dispose();
       tools.dispose();
       clearTimeout(preloadTimer);
+      cancelPress();
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      window.removeEventListener('pointerdown', onOutside, true);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('keydown', onKey, true);
+      menu.remove();
       root.replaceChildren();
     },
   };

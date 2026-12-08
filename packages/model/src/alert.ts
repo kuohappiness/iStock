@@ -5,7 +5,7 @@
 //   一筆成交讓它從還沒到變成已經到才觸發；剛好相等算到（≥、≤）。
 // - 哪些成交算數：試撮、零股、盤後定價不算，時間照 K 棒合成同一套（minuteBarStart，草案 1.8）。
 import { minuteBarStart } from './bars.ts';
-import { roundToTick, tickSize } from './price.ts';
+import { formatPrice, roundToTick, tickSize } from './price.ts';
 import type { TickRule } from './price.ts';
 import type { Trade, Venue } from './types.ts';
 
@@ -98,4 +98,15 @@ export function formatBp(bp: number): string {
   const whole = Math.floor(bp / 100);
   const frac = String(bp % 100).padStart(2, '0').replace(/0+$/, '');
   return frac ? `${whole}.${frac}%` : `${whole}%`;
+}
+
+/** 條件寫成給人看的字（通知的內文與畫面共用）：「漲到 51.00」「漲幅到 +3%（51.50）」。level 是今天換算的價位（漲跌幅的才寫）。 */
+export function describeCondition(alert: { condition: AlertCondition; value: number }, decimals: number, level?: number): string {
+  const fmt = (p: number) => formatPrice(p, decimals);
+  switch (alert.condition) {
+    case 'price.gte': return `漲到 ${fmt(alert.value)}`;
+    case 'price.lte': return `跌到 ${fmt(alert.value)}`;
+    case 'change.gte': return `漲幅到 +${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
+    case 'change.lte': return `跌幅到 −${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
+  }
 }

@@ -1,5 +1,5 @@
 // 電腦與 iPad 的版面：dockview-core 的多面板（docs/tasks/skeleton.md 5a 第 1 點）。這一塊在用到時才載入（手機不下載）。
-// - 預設版面：左邊自選股，中間 K 線圖，右邊報價、五檔、逐筆，都在連動群組 A；右下一個群組 B 的報價（另一檔）。
+// - 預設版面：左邊自選股，中間 K 線圖，右邊報價、五檔、逐筆，都在連動群組 A；左下一個群組 B 的報價（另一檔），和到價提醒（群組 A）疊在一起。
 // - 版面存在裝置上（localStorage）；存的版面讀不回來（模組改了）就用預設的。
 import { createDockview, themeDark } from 'dockview-core';
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
@@ -17,6 +17,8 @@ const titleOf = (type: string, link: string | null) => `${panelTypes.find((p) =>
 export interface DesktopLayout {
   api: DockviewApi;
   addPanel(type: string, link: string | null): void;
+  /** 打開到價提醒的面板：版面裡有就切到它，沒有就加一個（第一批 4d 第 3 點）。 */
+  showAlerts(): void;
   reset(): void;
   dispose(): void;
 }
@@ -55,7 +57,9 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const quote = add('quote', 'A', { referencePanel: kline, direction: 'right' });
     const book = add('book', 'A', { referencePanel: quote, direction: 'below' });
     add('trades', 'A', { referencePanel: book, direction: 'below' });
-    add('quote', 'B', { referencePanel: watchlist, direction: 'below' });
+    const quoteB = add('quote', 'B', { referencePanel: watchlist, direction: 'below' });
+    add('alerts', 'A', { referencePanel: quoteB, direction: 'within' });
+    quoteB.api.setActive();
     watchlist.api.setSize({ width: 340 });
     quote.api.setSize({ width: 300 });
   };
@@ -77,6 +81,11 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   return {
     api,
     addPanel: (type, link) => { add(type, link); },
+    showAlerts: () => {
+      const existing = api.panels.find((p) => p.api.component === 'alerts');
+      if (existing) existing.api.setActive();
+      else add('alerts', 'A').api.setActive();
+    },
     reset: () => { defaults(); },
     dispose: () => { saver.dispose(); resize.disconnect(); api.dispose(); },
   };
