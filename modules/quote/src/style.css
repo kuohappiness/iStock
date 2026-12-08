@@ -3,8 +3,8 @@
 .qt-name { font-size: var(--fs-md); font-weight: var(--weight-strong); }
 .qt-symbol { color: var(--muted); }
 .qt-price-row { display: flex; gap: var(--space-xl); align-items: baseline; margin: var(--space-sm) 0 var(--space-lg); }
-.qt-last { font-size: var(--fs-price); font-weight: var(--weight-strong); }
-.qt-grid { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: var(--space-xs) var(--space-lg); margin: 0; }
+.qt-last { font-size: var(--fs-price); font-weight: var(--weight-bold); letter-spacing: -0.01em; }
+.qt-grid { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: var(--space-xs) var(--space-lg); margin: 0; padding-top: var(--space-md); border-top: 1px solid var(--line-soft); }
 .qt-grid dt { color: var(--muted); }
 .qt-grid dd { margin: 0; }
 .qt-flags { margin-top: var(--space-md); color: var(--warn); font-size: var(--fs-sm); min-height: 1em; }

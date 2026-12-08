@@ -52,6 +52,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
 
   const defaults = () => {
     api.clear();
+    // 在別的頁面重新整理時看盤區藏著、大小是 0，下面設的寬度會被吃掉：先照視窗大小排一次，顯示時再照實際大小縮放
+    if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
     const watchlist = add('watchlist', 'A');
     const kline = add('kline', 'A', { referencePanel: watchlist, direction: 'right' });
     const quote = add('quote', 'A', { referencePanel: kline, direction: 'right' });
@@ -60,8 +62,12 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const quoteB = add('quote', 'B', { referencePanel: watchlist, direction: 'below' });
     add('alerts', 'A', { referencePanel: quoteB, direction: 'within' });
     quoteB.api.setActive();
-    watchlist.api.setSize({ width: 340 });
-    quote.api.setSize({ width: 300 });
+    // 自選股 380、報價 300；畫面窄（iPad 直放）時先留 320 給 K 線，剩下的照比例分給兩邊。
+    const width = element.clientWidth || window.innerWidth;
+    const side = Math.min(680, Math.max(0, width - 320));
+    const wl = Math.round((side * 380) / 680);
+    watchlist.api.setSize({ width: wl });
+    quote.api.setSize({ width: side - wl });
   };
 
   let restored = false;

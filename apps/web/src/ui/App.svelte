@@ -102,7 +102,7 @@
     <a class="brand" href="#/">iStock</a>
     <span class="status" role="status" aria-label="連線狀態" data-device={state.device} data-source={state.source ?? 'unknown'}>
       {#each status as item}
-        <span class={`pill ${item.tone}`} data-kind={item.kind}>{item.text}</span>
+        <span class={`pill ${item.tone}`} data-kind={item.kind}><span class="pill-text">{item.text}</span></span>
       {/each}
     </span>
     {#if unseen > 0}

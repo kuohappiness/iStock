@@ -425,3 +425,80 @@ test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設',
     (all) => all.includes('30m'), '新的面板是 30 分');
   assert.deepEqual(errors, []);
 });
+
+test('K 線往左拖（看更新的）拖到最新一根就停住，右邊不留未來的空位；可以在「更多」關掉，所有 K 線面板一起換（使用者 2026-12-09）', async () => {
+  // 要兩個 K 線面板（前面的測試已經加過；單獨跑這一條時這裡加）
+  if ((await klines().count()) < 2) {
+    await page.locator('[data-panel="quote"][data-link="B"]').click();
+    await page.selectOption('select[aria-label="新增面板"]', 'kline');
+    await page.selectOption('select[aria-label="連動群組"]', 'A');
+    await page.click('.add-panel button:has-text("加入")');
+    await until(async () => klines().count(), (n) => n >= 2, '兩個 K 線面板');
+  }
+  const [one, other] = [kline(), klines().nth(1)];
+  /** 圖上最右邊的位置（K 棒的序號，可以有小數）與最後一根的序號；還沒畫好時是 NaN。 */
+  const edgeOf = (panel: Locator) => async () => {
+    const holder = panel.locator('.kl-chart');
+    const [right, bars] = [await holder.getAttribute('data-right-edge'), await holder.getAttribute('data-bars')];
+    return { right: right ? Number(right) : Number.NaN, last: bars ? Number(bars) - 1 : Number.NaN };
+  };
+  const ready = (e: { right: number; last: number }) => Number.isFinite(e.right) && e.last > 10;
+  for (const panel of [one, other]) await until(edgeOf(panel), ready, '圖上有 K 棒');
+  /** 在面板上拖三次：newer 往左拖（看更新的），older 往右拖（看更舊的）。 */
+  const drag = async (panel: Locator, to: 'newer' | 'older') => {
+    const holder = panel.locator('.kl-chart');
+    await holder.scrollIntoViewIfNeeded();
+    const box = (await holder.boundingBox())!;
+    const y = box.y + box.height * 0.4;
+    const [startX, endX] = to === 'newer' ? [0.7, 0.1] : [0.1, 0.7];
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.move(box.x + box.width * startX, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * endX, y, { steps: 10 });
+      await page.mouse.up();
+    }
+    await page.waitForTimeout(100);
+    return edgeOf(panel)();
+  };
+  const stops = (e: { right: number; last: number }, what: string) => {
+    assert.ok(e.right <= e.last + 0.5, `${what}：最右邊停在最後一根（看到 ${e.right}，最後一根 ${e.last}）`);
+    assert.ok(e.right >= e.last - 0.5, `${what}：還看得到最後一根`);
+  };
+  const lock = async (on: boolean) => {
+    await one.locator('.kl-more-toggle').click();
+    const box = one.getByTestId('kline-lock-right');
+    if ((await box.isChecked()) !== on) await box.click();
+    await one.locator('.kl-more-toggle').click();
+  };
+  /** 兩個面板都在看舊的 K 棒時切換：兩個面板都留在原處，不跳回最新一根。 */
+  const toggleKeepsPlace = async (on: boolean) => {
+    const before = [await drag(one, 'older'), await drag(other, 'older')];
+    for (const e of before) assert.ok(e.right < e.last - 3, `先拖到舊的 K 棒（看到 ${e.right}，最後一根 ${e.last}）`);
+    await lock(on);
+    await page.waitForTimeout(200);
+    const after = [await edgeOf(one)(), await edgeOf(other)()];
+    for (let i = 0; i < 2; i++) assert.ok(Math.abs(after[i]!.right - before[i]!.right) < 0.05, `切換後第 ${i + 1} 個面板留在原處（${before[i]!.right} → ${after[i]!.right}）`);
+  };
+
+  // 預設停住：兩個面板都拖不過最新一根
+  stops(await drag(one, 'newer'), '這個面板');
+  stops(await drag(other, 'newer'), '另一個面板');
+  // 關掉：兩個面板都拖得過去
+  await toggleKeepsPlace(false);
+  for (const [panel, what] of [[one, '這個面板'], [other, '另一個面板']] as const) {
+    await drag(panel, 'newer'); // 先從舊的 K 棒拖回最新一根附近
+    const free = await drag(panel, 'newer');
+    assert.ok(free.right > free.last + 10, `${what}：不停住時拖得過去（看到 ${free.right}，最後一根 ${free.last}）`);
+  }
+  // 重新整理之後還是關的
+  await page.reload();
+  for (const panel of [one, other]) await until(edgeOf(panel), ready, '重新整理後圖上有 K 棒');
+  await one.locator('.kl-more-toggle').click();
+  assert.equal(await one.getByTestId('kline-lock-right').isChecked(), false, '存在裝置上');
+  await one.locator('.kl-more-toggle').click();
+  // 再打開又停住
+  await toggleKeepsPlace(true);
+  stops(await drag(one, 'newer'), '再打開後這個面板');
+  stops(await drag(other, 'newer'), '再打開後另一個面板');
+  assert.deepEqual(errors, []);
+});
