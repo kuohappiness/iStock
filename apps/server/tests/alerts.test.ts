@@ -447,26 +447,34 @@ test('換日後第一筆看那一檔全部：昨天最後一筆在線上、今�
   assert.deepEqual(fired(h), ['a@5150', 'a@5250']);
 });
 
-test('盤後定價、比上一筆舊的成交不判斷；漲跌幅的價位還是前一天的（換日到一半）不判斷', async (t) => {
+test('盤後定價不判斷；比上一筆舊的成交只看會不會觸發；漲跌幅的價位還是前一天的（換日到一半）不判斷', async (t) => {
   const dir = tempDir(t);
   const market = fakeMarket();
   const h = await open(dir, { market });
   assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
   assert.ok((await h.command(create('c', 'change.lte', 500))).ok); // 47.50
+  assert.ok((await h.command(create('d', 'price.lte', 4900, { daily: true, ifMet: false }))).ok);
   h.trade(5000, '13:20:00');
   h.trade(5200, '14:00:00', { session: 'fixed' });
-  h.trade(5200, '13:10:00'); // 比上一筆舊
   await h.alerts.idle();
   assert.deepEqual(fired(h), []);
+  // 晚到的舊成交：唯一碰到 51.00 的那一筆，照樣觸發；新的那一筆（50.00）之後，d 的邊不被舊的價格改掉。
+  h.trade(5200, '13:10:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@5200']);
+  assert.equal(h.alerts.list().find((x) => x.id === 'd')!.side, 'pending');
+  h.trade(4900, '13:25:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@5200', 'd@4900']);
   // 換到下一個交易日、還沒叫 onDay（核心還在載入今天的參考價）：昨天的 47.50 不能用。
   market.newDay(DAY2, 4000);
   h.trade(4700, '09:00:05');
   await h.alerts.idle();
-  assert.deepEqual(fired(h), []);
+  assert.deepEqual(fired(h), ['a@5200', 'd@4900']);
   h.alerts.onDay(DAY2); // 今天的跌 5% 是 38.00
   h.trade(3800, '09:01:00');
   await h.alerts.idle();
-  assert.deepEqual(fired(h), ['c@3800']);
+  assert.deepEqual(fired(h), ['a@5200', 'd@4900', 'c@3800']);
 });
 
 test('補查的基準（4c 用）：邊變成「還沒到」時記下交易日與當天已知的高低，換日時換成新的交易日、沒有高低', async (t) => {
@@ -551,8 +559,88 @@ test('核心接線：成交進來就判斷、推出紀錄；換日時漲跌幅�
   assert.deepEqual(events.filter((e) => e.kind === 'trigger').map((e) => [e.alertId, e.price]), [['a', level]]);
   const next = addDays(SIM_DAY, 1);
   await h.advance(simAt('08:01:00', next), 60_000_000);
-  await h.waitFor(() => h.core.alerts.list().find((a) => a.id === 'c')?.levelDay === next);
+  assert.ok(await h.waitFor(() => h.core.alerts.list().find((a) => a.id === 'c')?.levelDay === next), '換日之後漲跌幅照新的參考價換算');
   const c = h.core.alerts.list().find((a) => a.id === 'c')!;
   const nextReference = h.core.snapshots.get(id)!.referencePrice;
   assert.equal(c.level, changeLevel(tickRule(info.tickRule), nextReference, 900, true));
+});
+
+test('成交時間比收到的時間晚太多（來源的時鐘錯了）：不讓之後的成交都被當成舊的', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  const ts = at('12:00:00');
+  h.alerts.onTrade({ type: 'trade', v: 0, source: 'test', ts, recvTs: at('09:00:00'), instrument: ID, price: 5000, size: 1, side: 'unknown' });
+  h.trade(5000, '09:00:30');
+  h.trade(5100, '09:01:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@5100']);
+});
+
+test('邊變了推給裝置；換日時一條算錯不擋其他條', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const h = await open(dir, { market });
+  assert.ok((await h.command(create('a', 'price.gte', 5100, { daily: true }))).ok);
+  h.trade(5150, '09:00:05');
+  h.trade(5050, '09:01:00');
+  await h.alerts.idle();
+  const last = h.changes.at(-1)!;
+  assert.deepEqual(last.alerts.map((x) => [x.id, x.side]), [['a', 'pending']]);
+  // 漲跌幅的那一條換算時丟錯（不認得的升降單位規則）：價格的那一條照樣換日。
+  market.state.ref = undefined;
+  assert.ok((await h.command(create('x', 'change.gte', 300))).ok);
+  market.newDay(DAY2, 5000);
+  const original = market.market.instrument;
+  market.market.instrument = (id: string) => (id === ID ? { ...INSTRUMENT, tickRule: 'no-such-rule' } : undefined);
+  t.after(() => { market.market.instrument = original; });
+  h.alerts.onDay(DAY2);
+  assert.equal(h.alerts.list().find((x) => x.id === 'a')!.levelDay, DAY2);
+});
+
+test('啟動時讀待送失敗：照樣接上推播、送排著的，之後的觸發也照送', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir, { start: false });
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  assert.ok((await h.command(create('b', 'price.gte', 5300))).ok);
+  h.trade(5150, '09:00:05');
+  await h.alerts.idle();
+  h.storage.pendingAlertEvents = () => Promise.reject(new Error('讀不到'));
+  await assert.rejects(h.alerts.start(async (payload) => { h.sent.push(payload); return 'sent'; }));
+  h.trade(5300, '09:01:00');
+  await h.alerts.idle();
+  assert.deepEqual(h.sent.map((p) => p.tag), [`alert:a:${DAY1}`, `alert:b:${DAY1}`]);
+});
+
+test('讀待送的途中觸發的（已經接上推播）：直接送，不因為也在待送清單裡再送一次', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir, { start: false });
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  const original = h.storage.pendingAlertEvents;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  h.storage.pendingAlertEvents = async () => { await gate; return original(); };
+  const starting = h.alerts.start(async (payload) => { h.sent.push(payload); return 'sent'; });
+  h.trade(5150, '09:00:05');
+  await within((async () => { while (!h.sent.length) await new Promise((r) => setTimeout(r, 5)); })(), '觸發的直接送');
+  release();
+  await starting;
+  await h.alerts.idle();
+  assert.equal(h.sent.length, 1);
+});
+
+test('觸發紀錄第一次寫不進去、第二次寫進去：紀錄一筆、推播送一次、結果記成已送', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  const original = h.storage.recordAlertEvent.bind(h.storage);
+  let calls = 0;
+  h.storage.recordAlertEvent = (event, alert) => (++calls === 1 ? Promise.reject(new Error('檔被鎖住')) : original(event, alert));
+  h.trade(5150, '09:00:05');
+  await h.alerts.idle();
+  assert.equal(calls, 2);
+  assert.equal(h.sent.length, 1);
+  const events = await h.alerts.events();
+  assert.deepEqual(events.map((e) => [e.alertId, e.push]), [['a', 'sent']]);
+  assert.equal((await h.storage.loadAlerts())[0]!.enabled, false);
 });

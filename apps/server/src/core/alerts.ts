@@ -28,6 +28,8 @@ export const RESEND_WITHIN_MICROS = 5 * 60 * 1_000_000;
 /** 觸發紀錄寫不進去時最多試幾次、每次多等多久（毫秒）。 */
 const RECORD_TRIES = 3;
 const RECORD_RETRY_MS = 200;
+/** 成交時間最多比收到的時間晚多少還算正常（微秒）。 */
+const FUTURE_SLACK_MICROS = 60 * 1_000_000;
 /** App 打開時拿最近幾天的紀錄。 */
 const EVENTS_DAYS = 7;
 const EVENTS_LIMIT = 200;
@@ -251,7 +253,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       }
       if (event.id >= 0) await storage.setAlertEventPush(event.id, outcome);
       if (outcome !== 'sent') log?.warn('alert.push-not-sent', { alert: event.alertId, instrument: event.instrument });
-      emitEvent({ ...event, push: outcome });
+      if (event.id >= 0) emitEvent({ ...event, push: outcome });
     };
     track(run().catch((error: unknown) => log?.error('alert.push-state-failed', error, { alert: event.alertId })));
   };
@@ -275,19 +277,36 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const snapshot = clone(record);
     track((async () => {
       // 紀錄寫不進去（磁碟滿、檔被鎖）：再試兩次；還是不行就照樣送推播（寧可沒有紀錄也不漏掉提醒），不記推播的結果。
+      // 重試時抄記憶體裡現在那一條（等的時候邊可能又變了，不拿觸發那一刻的蓋回去；刪掉了就只寫紀錄）。
       let id = -1;
       for (let attempt = 0; attempt < RECORD_TRIES && id < 0; attempt++) {
         if (attempt) await new Promise((resolve) => setTimeout(resolve, RECORD_RETRY_MS * attempt));
+        const current = attempt === 0 ? snapshot : alerts.get(record.id);
         try {
-          id = await storage.recordAlertEvent(pending, snapshot);
+          id = await storage.recordAlertEvent(pending, current && clone(current));
         } catch (error) {
           log?.error('alert.record-failed', error, { alert: record.id, attempt: attempt + 1 });
         }
       }
+      // 都失敗：停用與最後觸發的交易日至少再存一次（不然重開後一次性的又會響）。
+      if (id < 0) { const current = alerts.get(record.id); if (current) persistState(current); }
       const event: AlertEvent = { ...pending, id };
       if (id >= 0) emitEvent(event);
       send(payloadFor(snapshot, event), event);
     })());
+  };
+
+  /** 晚到的舊成交：還沒到、今天還沒響過、這一筆到了價位的，照樣觸發；之後那一檔下一筆看全部（邊不一定和最新的價格一致）。 */
+  const lateTrade = (list: readonly AlertRecord[], trade: Trade, day: TradingDay) => {
+    let fired = false;
+    for (const record of [...list]) {
+      if (!record.enabled || record.level === undefined || record.side !== 'pending' || record.lastTriggeredDay === day) continue;
+      if (isChangeCondition(record.condition) && record.levelDay !== day) continue;
+      if (!reached(record.condition, record.level, trade.price)) continue;
+      trigger(record, trade, day);
+      fired = true;
+    }
+    if (fired) lastPrice.delete(trade.instrument);
   };
 
   const onTrade = (trade: Trade) => {
@@ -295,9 +314,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (!list) return;
     const day = today();
     if (day === undefined || trade.trial || !countsForAlert(trade, venueOf(trade.instrument))) return;
-    // 比上一筆判斷過的還舊的成交（來源沒照順序送）不判斷：不然會用過時的價格換邊。
-    if (trade.ts < (lastTs.get(trade.instrument) ?? -Infinity)) return;
-    lastTs.set(trade.instrument, trade.ts);
+    // 比上一筆判斷過的還舊的成交（來源沒照順序送）：只看會不會觸發（它可能是唯一碰到價位的那一筆），不拿過時的價格換邊。
+    if (trade.ts < (lastTs.get(trade.instrument) ?? -Infinity)) { lateTrade(list, trade, day); return; }
+    // 時間比收到的時間晚太多（來源的時鐘錯了）的不記成最新的時間：不然那一檔當天之後的成交都被當成舊的。
+    if (trade.ts <= (trade.recvTs ?? systemNow()) + FUTURE_SLACK_MICROS) lastTs.set(trade.instrument, trade.ts);
     const price = trade.price;
     const previous = lastPrice.get(trade.instrument);
     lastPrice.set(trade.instrument, price);
