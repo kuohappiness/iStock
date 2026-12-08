@@ -137,8 +137,19 @@ export const manifestSchema = z.strictObject({
   });
   m.provides.indicators?.forEach((ind, i) => {
     const params = new Map(ind.params.map((p) => [p.id, p]));
+    // 暖機是數字、數字參數與 + - * / ( ) 的算式（SDK 的 warmupBars 照這個算；寫錯會變成 0，不暖機也不報錯，所以在這裡擋）
+    if (/[^\sA-Za-z0-9.+\-*/()]/.test(ind.warmup)) add(['provides', 'indicators', i, 'warmup'], '只能寫數字、參數與 + - * / ( )');
+    for (const name of ind.warmup.match(/[A-Za-z][A-Za-z0-9]*/g) ?? []) {
+      const p = params.get(name);
+      if (!p || (p.type !== 'integer' && p.type !== 'number')) add(['provides', 'indicators', i, 'warmup'], `不是數字參數：${name}（參數 id 有 - 的不能用在暖機的算式裡）`);
+    }
+    const seen = new Set<string>();
     ind.defaults?.forEach((d, j) => {
       const at = ['provides', 'indicators', i, 'defaults', j];
+      for (const v of new Set(d.intervals)) {
+        if (seen.has(v)) add([...at, 'intervals'], `${v} 在前面的預設已經寫過（只會用第一個）`);
+        seen.add(v);
+      }
       d.intervals.forEach((v, k) => { if (!defaultIntervalOk(v)) add([...at, 'intervals', k], `不認得的週期：${v}（寫 1d、1w、1mo、1～240 分如 5m，或 minute、*）`); });
       if (new Set(d.intervals).size !== d.intervals.length) add([...at, 'intervals'], '重複');
       d.lines.forEach((line, k) => {
