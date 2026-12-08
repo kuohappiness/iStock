@@ -197,21 +197,30 @@ test('B1-4-8 斷線 30 秒以上推「中斷」、接回推「恢復」（同一
   await s.storage.close();
 });
 
-test('B1-4-8 斷線 20 秒就接回：不推，照樣補查；接回之後第一筆成交越過價位的觸發標晚到，之後的不標', async (t) => {
-  const s = await setup({ dir: tempDir(t), start: at('09:00:00') });
+test('B1-4-8 斷線 20 秒就接回：不推，照樣補查；補查回來之前的第一筆成交越過價位的觸發標晚到，之後的不標；補查查到之後的第一筆不標', async (t) => {
+  let answer: (() => void) | undefined;
+  const queried: string[][] = [];
+  const s = await setup({
+    dir: tempDir(t), start: at('09:00:00'),
+    // 補查等測試放行才回來（第一筆成交比它早到）。
+    backfill: (ids) => { queried.push(ids); return new Promise((resolve) => { answer = () => resolve(new Map(ids.map((id) => [id, s.clock.now]))); }); },
+  });
   s.trade(5000, '09:00:00');
   await s.command(create('a', 5100));
   await s.command(create('b', 5200));
+  await s.command(create('c', 5300));
   await s.tickAt('09:09:59');
   s.market.state.connected = false;
   await walk(s, '09:10:00', '09:10:19');
   s.market.state.connected = true;
-  await s.tickAt('09:10:20');
+  s.clock.now = at('09:10:20');
+  s.alerts.tick();
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(s.pushes.length, 0);
-  assert.equal(s.backfills.length, 1, '短的中斷也補查');
-  assert.deepEqual(triggers(s), [], '中斷期間沒碰到');
+  assert.equal(queried.length, 1, '短的中斷也補查');
   s.trade(5150, '09:10:21');
   s.trade(5200, '09:10:22');
+  answer!();
   await s.alerts.idle();
   const [a, b] = triggers(s);
   assert.equal(a!.alertId, 'a');
@@ -222,6 +231,19 @@ test('B1-4-8 斷線 20 秒就接回：不推，照樣補查；接回之後第一
   assert.equal(b!.alertId, 'b');
   assert.equal(b!.late, 'no', '第二筆照常');
   assert.equal(s.alerts.outages()[0]!.pushed, 'none');
+  // 再斷一次，補查查到了（中斷期間沒碰到）：之後的第一筆照常。
+  s.market.state.connected = false;
+  await walk(s, '09:20:00', '09:20:10');
+  s.market.state.connected = true;
+  s.clock.now = at('09:20:11');
+  s.alerts.tick();
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  answer!();
+  await s.alerts.idle();
+  s.trade(5300, '09:20:12');
+  await s.alerts.idle();
+  const c = triggers(s).find((e) => e.alertId === 'c')!;
+  assert.equal(c.late, 'no');
   await s.storage.close();
 });
 
