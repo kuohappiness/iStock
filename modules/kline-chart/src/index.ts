@@ -315,7 +315,39 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const paramsFor = (info: IndicatorInfo, keep: Line['params']): Line['params'] =>
     Object.fromEntries(info.params.map((p) => [p.id, Object.hasOwn(keep, p.id) && paramOk(p, keep[p.id]) ? keep[p.id]! : p.default]));
 
+  /**
+   * 重建線的清單。按著清單裡的東西時先不重建（例如改了根數、直接點「藏」：輸入框失焦先存一次，
+   * 這時重建會把正要按的按鈕換掉，那一下就沒了），放開、點完之後再重建。重建後焦點放回同一列的同一個控制項，
+   * 不掉到 <body>（快捷鍵、Esc 掛在這個面板上）。
+   */
+  let linesHeld = false;
+  let linesWanted = false;
+  linesList.addEventListener('pointerdown', () => { linesHeld = true; }, true);
+  const releaseLines = () => {
+    if (!linesHeld) return;
+    setTimeout(() => {
+      linesHeld = false;
+      if (linesWanted && !linesBox.hidden) renderLines();
+      linesWanted = false;
+    }, 0);
+  };
+  document.addEventListener('pointerup', releaseLines);
+  document.addEventListener('pointercancel', releaseLines);
+  const CONTROLS = ['select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
   const renderLines = () => {
+    if (linesHeld) { linesWanted = true; return; }
+    const active = document.activeElement;
+    const row = active instanceof HTMLElement && linesList.contains(active) ? active.closest<HTMLElement>('.kl-line-row') : null;
+    const control = row ? CONTROLS.find((c) => active!.matches(c)) : undefined;
+    const paramIndex = control === '.kl-line-param' ? [...row!.querySelectorAll('.kl-line-param')].indexOf(active!) : 0;
+    paintLines();
+    if (!row || !control) return;
+    const rows = linesList.querySelectorAll<HTMLElement>('.kl-line-row');
+    const same = linesList.querySelector<HTMLElement>(`.kl-line-row[data-line="${row.dataset.line}"]`) ?? rows[rows.length - 1];
+    const target = same?.querySelectorAll<HTMLElement>(control)[paramIndex] ?? (addLine.disabled ? linesButton : addLine);
+    target.focus({ preventScroll: true });
+  };
+  const paintLines = () => {
     const mode = chosen;
     linesTitle.textContent = `${mode.adjusted ? mode.label.replace('還原', '') : mode.label} 的均線`;
     linesList.replaceChildren(...lines.map((line, n) => {
@@ -350,6 +382,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         input.inputMode = p.type === 'integer' ? 'numeric' : 'decimal';
         input.className = 'kl-line-param';
         input.value = String(line.params[p.id] ?? p.default);
+        input.defaultValue = input.value; // Esc 時換回這個，不存打到一半的
         input.setAttribute('aria-label', `${p.title ?? p.id}：${name}`);
         input.addEventListener('change', () => {
           const t = input.value.trim();
@@ -425,7 +458,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
-    if (e.key === 'Escape' && !linesBox.hidden) { closeLines(); linesButton.focus(); return; }
+    if (e.key === 'Escape' && !linesBox.hidden) {
+      // 打到一半的根數不存：換回原本的值再移開焦點（值沒變就不會觸發 change）
+      const typing = document.activeElement;
+      if (typing instanceof HTMLInputElement && typing.classList.contains('kl-line-param')) typing.value = typing.defaultValue;
+      closeLines();
+      linesButton.focus();
+      return;
+    }
     const target = e.target as HTMLElement | null;
     // 打字用的才算輸入框：勾了「均線」之後焦點在勾選框上，快捷鍵照樣要有用
     if (target && (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'))) return;
@@ -593,6 +633,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       if (tail === undefined) scheduleLines();
       return;
     }
+    // 只畫尾巴、但 K 棒的整段重畫還沒做（剛插進一根回補的）：圖表裡還沒有那幾根，update 會丟錯；重畫完會整條畫一次
+    if (tail !== undefined && redrawFrame) return;
     const all = warm.length ? [...warm, ...bars] : bars;
     const skip = all.length - bars.length;
     const n = all.length;
@@ -618,7 +660,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       const fn = fns[k];
       const info = infos.find((x) => x.id === line.indicator);
       const slot = slots[k]!;
-      if (!fn || !info) { slot.setData([]); return; }
+      if (!fn || !info) { if (tail === undefined) slot.setData([]); return; }
       const out = fn(input, line.params);
       info.outputs.forEach((o, j) => {
         const series = out[o.id];
@@ -637,14 +679,27 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         extraUsed++;
       });
     });
-    for (let k = want.length; k < slots.length; k++) slots[k]!.setData([]);
-    for (let k = extraUsed; k < extra.length; k++) extra[k]!.series.setData([]);
+    // 沒用到的只在整條重畫時清（只畫尾巴時它們本來就是空的；每清一條圖表都要整個重算一次）
+    if (tail === undefined) {
+      for (let k = want.length; k < slots.length; k++) slots[k]!.setData([]);
+      for (let k = extraUsed; k < extra.length; k++) extra[k]!.series.setData([]);
+    }
     lineValues = values;
     renderLegend();
-    // 給測試讀的（MA-4）：每條線畫出來的第一個值與最後一個值（JSON 的數字和 Float64 逐位元一樣）。
+    // 給測試讀的（MA-4、MA-7）：每條線在圖表裡的第一個值與最後一個值（從圖表讀回來，只畫尾巴畫錯了也看得出來；JSON 的數字和 Float64 逐位元一樣）。
     holder.dataset.lines = JSON.stringify(values.map((x) => {
-      const first = x.values.findIndex((v) => !Number.isNaN(v));
-      return { label: x.label, firstIndex: first, first: first < 0 ? null : x.values[first], last: x.values.at(-1) ?? null };
+      const drawn = slots[x.n]!.data() as readonly LineData<Time>[];
+      return {
+        label: x.label,
+        firstIndex: x.values.findIndex((v) => !Number.isNaN(v)),
+        first: drawn[0]?.value ?? null,
+        last: drawn.at(-1)?.value ?? null,
+        lastTime: drawn.at(-1)?.time ?? null,
+        points: drawn.length,
+        // 算出來的（和上面從圖表讀回來的比，看只畫尾巴有沒有畫對）
+        expectLast: x.values.at(-1) ?? null,
+        expectPoints: x.values.reduce((n, v) => (Number.isNaN(v) ? n : n + 1), 0),
+      };
     }));
   };
   const drawAll = () => { fullPending = true; return drawLines(); };
@@ -719,6 +774,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const want = chosen;
     // 日、週、月多要範圍以前的幾根給線暖機（分 K 不給，docs/tasks/ma-lines.md 3.5）
     const need = isMinuteMode(want) ? 0 : warmupFor(lines, infos);
+    // 開始拿就記下（拿的途中加了更長的線，看得出這次拿的不夠、要再拿一次）
+    warmRequested = need;
     let result;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -753,7 +810,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     cancelRedraw();
     bars = result.bars;
     warm = result.warmup ?? [];
-    warmRequested = need;
     pointed = undefined;
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
@@ -792,6 +848,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       themeWatcher.disconnect();
       offLines();
       document.removeEventListener('pointerdown', onOutside);
+      document.removeEventListener('pointerup', releaseLines);
+      document.removeEventListener('pointercancel', releaseLines);
       offBar();
       offAction();
       offStale();

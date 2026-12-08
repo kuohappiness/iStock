@@ -42,7 +42,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: str
   }
 }
 
-interface Drawn { label: string; firstIndex: number; first: number | null; last: number | null }
+interface Drawn { label: string; firstIndex: number; first: number | null; last: number | null; points: number; expectLast: number | null; expectPoints: number }
 const drawn = async (panel: Locator): Promise<Drawn[]> => JSON.parse(await panel.locator('.kl-chart').getAttribute('data-lines') ?? '[]');
 const legend = (panel: Locator) => panel.locator('.kl-legend-item').allTextContents();
 /** 等圖上畫的線是這幾條（照順序）。 */
@@ -72,6 +72,12 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   const texts = await legend(k);
   assert.deepEqual(texts.map((t) => t.split(' ')[0]), ['MA5', 'MA20', 'MA60'], '左上角列出三條');
   assert.ok(texts.every((t) => /^\S+ \d+\.\d{2}$/.test(t)), `左上角有數值：${texts.join('、')}`);
+  // 十字線指到左邊的一根：左上角換成那一根的值；移開回到最後一根
+  const box = (await k.locator('.kl-chart').boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
+  await until(() => legend(k), (v) => JSON.stringify(v) !== JSON.stringify(texts), '十字線那一根的值');
+  await page.mouse.move(box.x + box.width / 2, box.y - 40);
+  await until(() => legend(k), (v) => JSON.stringify(v) === JSON.stringify(texts), '移開回到最後一根');
 
   // 5 分 K：預設 MA20，改成 EMA144、EMA169
   await chooseMode(k, '5m');
@@ -269,5 +275,37 @@ test('MA-6、MA-7 換深淺色 8 條線的顏色跟著變、自訂第 3 個顏�
     }
   }
   assert.ok(await handle!.evaluate((c) => c.isConnected), '跳動不重建圖表');
+  // 只畫尾巴：圖表裡的線和算出來的一樣（最後一個值、點的數量），不多不少
+  await until(() => drawn(p), (v) => v.every((x) => x.last === x.expectLast && x.points === x.expectPoints), '圖上的線和算的一樣');
+  assert.deepEqual(errors, []);
+});
+
+test('均線面板：改了根數直接按「藏」兩個都算數；按 Enter 後焦點還在面板裡；Esc 不存打到一半的', async () => {
+  const k = kline();
+  await chooseMode(k, '1w');
+  await waitMode(k, '1w');
+  await waitLines(k, ['MA20']);
+  await openLines(k);
+  const row = k.locator('.kl-line-row[data-line="0"]');
+  await row.locator('.kl-line-param').fill('30');
+  await row.locator('.kl-line-hide').click();
+  await until(() => row.locator('.kl-line-hide').getAttribute('aria-pressed'), (v) => v === 'true', '藏起來');
+  assert.equal(await row.locator('.kl-line-param').inputValue(), '30', '根數也存了');
+  await row.locator('.kl-line-hide').click();
+  await waitLines(k, ['MA30']);
+
+  await row.locator('.kl-line-param').fill('40');
+  await row.locator('.kl-line-param').press('Enter');
+  await waitLines(k, ['MA40']);
+  assert.ok(await page.evaluate(() => document.activeElement?.classList.contains('kl-line-param')), '焦點還在根數的輸入框');
+
+  await row.locator('.kl-line-param').fill('77');
+  await row.locator('.kl-line-param').press('Escape');
+  assert.ok(await k.locator('.kl-lines').isHidden(), 'Esc 收起來');
+  await openLines(k);
+  assert.equal(await row.locator('.kl-line-param').inputValue(), '40', '打到一半的 77 沒存');
+  await waitLines(k, ['MA40']);
+  await k.locator('.kl-line-reset').click();
+  await waitLines(k, ['MA20']);
   assert.deepEqual(errors, []);
 });
