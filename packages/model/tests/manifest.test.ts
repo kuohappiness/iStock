@@ -128,4 +128,9 @@ test('B1-5-4 主題：不認得的變數、值的種類不對、少了顏色、�
   rejectsTheme((m) => { m.runsOn = ['server']; }, 'runsOn', /主題要跑在裝置上/);
   rejectsTheme((m) => { m.provides.themes[1].id = 'dark'; }, 'provides.themes.1.id', /id 重複/);
   rejectsTheme((m) => { m.provides.panels = [{ id: 'x', title: 'x', linkable: false, devices: ['phone'] }]; }, 'entry.device', /entry 要有 device/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--up'] = 'hsl(0 100% 60%)'; }, 'provides.themes.0.tokens.--up', /值不是顏色/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--bg'] = 'var(--bg)'; }, 'provides.themes.0.tokens', /繞圈/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--up'] = 'var(--down)'; m.provides.themes[0].tokens['--down'] = 'var(--up)'; }, 'provides.themes.0.tokens', /繞圈/);
+  rejectsTheme((m) => { m.provides.themes = []; }, 'provides.themes', /至少要有一個主題/);
+  rejectsTheme((m) => { m.runsOn = ['device', 'server']; }, 'runsOn', /只跑在裝置上/);
 });

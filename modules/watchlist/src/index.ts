@@ -30,7 +30,7 @@ interface Row {
 
 /** 閃色的長短：樣式變數 --flash-duration（主題與使用者自訂），寫成 0.4s 或 400ms；讀不懂的當 0（不閃）。 */
 export function flashMs(value: string): number {
-  const m = /^\s*(\d+(?:\.\d+)?)(m?s)\s*$/.exec(value);
+  const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(value);
   if (!m) return 0;
   return Math.min(5000, Number(m[1]) * (m[2] === 's' ? 1000 : 1));
 }
@@ -104,8 +104,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   let lastDirection = 1;
   // 閃色的長短跟著樣式變數：外殼換主題、使用者自訂時改 <html> 的 data-theme 與 style，那時才重讀（不在每一筆成交時讀樣式）。
   // 系統設了「減少動態效果」就不閃。
-  const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const readFlash = () => (reduceMotion ? 0 : flashMs(getComputedStyle(document.documentElement).getPropertyValue('--flash-duration')));
+  const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : undefined;
+  const readFlash = () => (motion?.matches ? 0 : flashMs(getComputedStyle(document.documentElement).getPropertyValue('--flash-duration')));
+  const onMotion = () => { flashFor = readFlash(); };
+  motion?.addEventListener('change', onMotion);
   let flashFor = readFlash();
   const flashing = new Set<Row>();
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -155,9 +157,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
     row.tr.classList.toggle('stale', q !== undefined && !q.live);
     setData(row.tr, 'from', q?.fromSnapshot === false ? 'live' : 'snapshot');
-    // 閃色（第一批第 5 段）：只在真的成交（即時、不是快照、不是試撮）、成交價變了時，只閃成交價那一格；
+    // 閃色（第一批第 5 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、重新連上時重拿的整份，不是試撮）、
+    // 成交價變了時，只閃成交價那一格。自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）；
     // 換一次 class、到時間一起拿掉，不做每一格都要重算的背景動畫（backlog 技術債「自選股的閃色動畫在慢的裝置上最重」）。
-    if (flash && flashFor > 0 && q?.live && !q.fromSnapshot && !q.trial && q.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
+    if (flash && flashFor > 0 && q?.live && q.streamed && !q.trial && q.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
       const up = q.last > row.lastValue;
       row.last.classList.toggle('flash-up', up);
       row.last.classList.toggle('flash-down', !up);
@@ -408,6 +411,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       unwatch();
       offWatchlist();
       themeWatcher.disconnect();
+      motion?.removeEventListener('change', onMotion);
       clearTimeout(flashTimer);
       drag.dispose();
       tools.dispose();

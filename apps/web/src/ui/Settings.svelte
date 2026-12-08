@@ -2,7 +2,7 @@
      外觀（第一批第 5 段第 3、5 點）：深淺色、主題、漲跌對調、字型字級、疏密、圓角、閃色、每個顏色，改了畫面馬上跟著變。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS } from '@istock/sdk';
+  import { COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS, UNUSED_TOKENS } from '@istock/sdk';
   import type { ThemeToken } from '@istock/sdk';
   import { pushStatus, enablePush, sendTestPush } from '../push.ts';
   import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
@@ -24,6 +24,9 @@
   const lightThemes = themes().filter((t) => t.scheme === 'light');
   const themePx = (t: ThemeToken) => Number.parseFloat(theme.tokens[t] ?? TOKEN_DEFAULTS[t] ?? '');
   const label = (t: ThemeToken) => TOKEN_LABELS[t] ?? t;
+  const pickers = COLOR_TOKENS.filter((t) => !UNUSED_TOKENS.includes(t));
+  /** 閃色的長短（秒）：主題可能寫成 0.4s 或 400ms。 */
+  const seconds = (v: string) => { const m = /^\s*(\d*\.?\d+)(m?s)\s*$/.exec(v); return m ? Number(m[1]) / (m[2] === 'ms' ? 1000 : 1) : 0; };
 
   onMount(() => {
     void refresh();
@@ -104,13 +107,13 @@
       <label for="look-scale">整體字級</label>
       <span class="look-range"><input id="look-scale" data-testid="appearance-scale" type="range" min={LIMITS.scale.min} max={LIMITS.scale.max} step={LIMITS.scale.step} value={look.scale} oninput={(e) => { const v = numberOf(e); change((a) => { a.scale = v; }); }} /><output>{percent(look.scale)}</output></span>
       <label for="look-price">價格的字級</label>
-      <span class="look-range"><input id="look-price" data-testid="appearance-price" type="range" min={LIMITS.price.min} max={LIMITS.price.max} step={LIMITS.price.step} value={look.price ?? Math.round(themePx('--fs-price') * look.scale)} oninput={(e) => { const v = numberOf(e); change((a) => { a.price = v; }); }} /><output>{look.price === undefined ? '跟著整體' : `${look.price}px`}</output></span>
+      <span class="look-range"><input id="look-price" data-testid="appearance-price" type="range" min={LIMITS.price.min} max={LIMITS.price.max} step={LIMITS.price.step} value={look.price ?? Math.round(themePx('--fs-price') * look.scale)} oninput={(e) => { const v = numberOf(e); change((a) => { a.price = v; }); }} /><output>{look.price === undefined ? '跟著整體' : `${look.price}px`}</output>{#if look.price !== undefined}<button type="button" class="look-small" data-testid="appearance-price-follow" onclick={() => change((a) => { delete a.price; })}>跟著整體</button>{/if}</span>
       <label for="look-density">表格疏密</label>
       <span class="look-range"><input id="look-density" data-testid="appearance-density" type="range" min={LIMITS.density.min} max={LIMITS.density.max} step={LIMITS.density.step} value={look.density} oninput={(e) => { const v = numberOf(e); change((a) => { a.density = v; }); }} /><output>{look.density < 1 ? '緊' : look.density > 1 ? '鬆' : '標準'}（{percent(look.density)}）</output></span>
       <label for="look-radius">圓角</label>
       <span class="look-range"><input id="look-radius" data-testid="appearance-radius" type="range" min={LIMITS.radius.min} max={LIMITS.radius.max} step={LIMITS.radius.step} value={look.radius ?? themePx('--radius-sm')} oninput={(e) => { const v = numberOf(e); change((a) => { a.radius = v; }); }} /><output>{look.radius ?? themePx('--radius-sm')}px</output></span>
       <label for="look-flash">閃色的長短</label>
-      <span class="look-range"><input id="look-flash" data-testid="appearance-flash" type="range" min={LIMITS.flash.min} max={LIMITS.flash.max} step={LIMITS.flash.step} value={look.flash ?? Number.parseFloat(values['--flash-duration'])} oninput={(e) => { const v = numberOf(e); change((a) => { a.flash = v; }); }} /><output>{values['--flash-duration'] === '0s' ? '不閃' : values['--flash-duration']}</output></span>
+      <span class="look-range"><input id="look-flash" data-testid="appearance-flash" type="range" min={LIMITS.flash.min} max={LIMITS.flash.max} step={LIMITS.flash.step} value={look.flash ?? seconds(values['--flash-duration'])} oninput={(e) => { const v = numberOf(e); change((a) => { a.flash = v; }); }} /><output>{seconds(values['--flash-duration']) === 0 ? '不閃' : `${seconds(values['--flash-duration'])} 秒`}</output></span>
       <label for="look-font-ui">介面字型</label>
       <select id="look-font-ui" data-testid="appearance-font-ui" value={look.fontUi} onchange={(e) => font('fontUi', (e.currentTarget as HTMLSelectElement).value as FontChoice)}>
         <option value="theme">照主題</option>
@@ -134,7 +137,7 @@
       </ul>
     {/if}
     <div class="look-colors">
-      {#each COLOR_TOKENS as t (t)}
+      {#each pickers as t (t)}
         {@const c = colorOf(t)}
         <div class="look-color" data-token={t}>
           <label for={`look-c${t}`}>{label(t)}</label>

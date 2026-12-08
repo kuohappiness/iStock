@@ -3,7 +3,7 @@
 // 只有伺服器與 CI 用（pnpm check、核心載入模組時）：裝置的程式不引用這個檔，打包不會帶到 Zod（@istock/model 的主入口不引用它）。
 // 💡 說明書不准有不認得的欄位（拼錯的欄位名稱馬上被擋），和標準資料「不認得的選填欄位略過」不同。
 import { z } from 'zod';
-import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk } from './theme.ts';
+import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
 
 const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 const LOCAL_ID = /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$/;
@@ -113,6 +113,7 @@ export const manifestSchema = z.strictObject({
   });
   if (new Set(m.permissions ?? []).size !== (m.permissions ?? []).length) add(['permissions'], '重複');
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
+  if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
   m.provides.themes?.forEach((t, i) => {
     for (const [name, value] of Object.entries(t.tokens)) {
       if (!isThemeToken(name)) add(['provides', 'themes', i, 'tokens', name], '不認得的樣式變數（能設的見 packages/model/src/theme.ts 的 THEME_TOKENS）');
@@ -120,7 +121,10 @@ export const manifestSchema = z.strictObject({
     }
     const missing = COLOR_TOKENS.filter((c) => !Object.hasOwn(t.tokens, c));
     if (missing.length) add(['provides', 'themes', i, 'tokens'], `主題要給齊所有顏色，少了 ${missing.join('、')}`);
+    const loops = unresolvedVars(Object.fromEntries(Object.entries(t.tokens).filter(([name]) => isThemeToken(name))));
+    if (loops.length) add(['provides', 'themes', i, 'tokens'], `var() 繞圈或指到沒有值的變數：${loops.join('、')}`);
   });
+  if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
   for (const kind of ['panels', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();

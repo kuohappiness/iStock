@@ -52,6 +52,9 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--chart-up': 'K 線（漲）', '--chart-down': 'K 線（跌）', '--chart-volume-up': '成交量（漲）', '--chart-volume-down': '成交量（跌）', '--chart-ma': '均線',
 };
 
+/** 設定頁不列取色器的：還沒有畫面在用（漲停、跌停的底色要等報價、自選股標漲跌停時才用得到），改了看不到變化（審查的小 5）。 */
+export const UNUSED_TOKENS: readonly ThemeToken[] = ['--limit-up', '--limit-down', '--on-limit'];
+
 /** 「漲紅跌綠 ⇄ 漲綠跌紅」一起對調的變數（五檔的買價用 --up、賣價用 --down，跟著換）。 */
 export const UP_DOWN_PAIRS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['--up', '--down'], ['--limit-up', '--limit-down'], ['--flash-up', '--flash-down'], ['--chart-up', '--chart-down'], ['--chart-volume-up', '--chart-volume-down'],
@@ -64,14 +67,16 @@ export const isThemeToken = (name: string): name is ThemeToken => Object.hasOwn(
 
 const FORBIDDEN = /[;{}<>\\@!]|\/\*|url\s*\(|expression\s*\(|image\s*\(|attr\s*\(/i;
 const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const FUNC_COLOR = /^(?:rgba?|hsla?)\(\s*[-+0-9.%\s,/a-z]*\)$/i;
-const FUNC_UNITS = /deg|turn|rad|none/gi;
 const VAR = /^var\(\s*(--[a-z0-9-]+)\s*\)$/;
 const PX = /^(\d{1,3}(?:\.\d{1,3})?)px$/;
 const TIME = /^(\d{1,4}(?:\.\d{1,3})?)(s|ms)$/;
 const FONT_ITEM = /^(?:"[\p{L}\p{N} ._-]{1,40}"|'[\p{L}\p{N} ._-]{1,40}'|-?[A-Za-z][A-Za-z0-9-]{0,40})$/u;
 
-/** 一個值的寫法對不對得上那一種（不碰 DOM；裝置上的顏色另外再用 CSS.supports 問瀏覽器）。 */
+/**
+ * 一個值的寫法對不對得上那一種（不碰 DOM；裝置上的顏色另外再用 CSS.supports 問瀏覽器）。
+ * 顏色只收 parseColor 讀得懂的（#色碼、數字的 rgb()／rgba()、transparent）與指到別的顏色的 var()：
+ * 對比提示與取色器都要讀得懂，讀不懂的等於沒檢查對比（審查 M3）。
+ */
 export function tokenValueOk(kind: TokenKind, value: unknown): boolean {
   if (typeof value !== 'string') return false;
   const v = value.trim();
@@ -79,11 +84,7 @@ export function tokenValueOk(kind: TokenKind, value: unknown): boolean {
   const ref = VAR.exec(v)?.[1];
   if (ref) return isThemeToken(ref) && THEME_TOKENS[ref] === kind;
   switch (kind) {
-    case 'color': {
-      if (HEX.test(v) || v === 'transparent') return true;
-      // 函式裡只准數字、%、逗號、斜線與角度單位（擋掉裡面夾別的函式或字）
-      return FUNC_COLOR.test(v) && !/[a-z]/i.test(v.slice(v.indexOf('(')).replace(FUNC_UNITS, ''));
-    }
+    case 'color': return !/^color\(/i.test(v) && parseColor(v) !== undefined;
     case 'length': { const n = PX.exec(v)?.[1]; return n !== undefined && Number(n) <= 999; }
     case 'time': { const m = TIME.exec(v); return !!m && (m[2] === 's' ? Number(m[1]) : Number(m[1]) / 1000) <= 5; }
     case 'weight': return /^[1-9]00$/.test(v);
@@ -95,7 +96,14 @@ export function tokenValueOk(kind: TokenKind, value: unknown): boolean {
 
 export type Rgba = [number, number, number, number];
 
-/** 讀得懂 #色碼、rgb()/rgba()（含 color(srgb …)，瀏覽器算出來的樣式會用到）；讀不懂回 undefined。 */
+const NUM = String.raw`(\d{1,3}(?:\.\d+)?)`;
+const RGB = new RegExp(String.raw`^rgba?\(\s*${NUM}\s*(,|\s)\s*${NUM}\s*\2\s*${NUM}\s*(?:[,/]\s*(\d*\.?\d+)(%?)\s*)?\)$`);
+const SRGB = /^color\(srgb\s+(\d*\.?\d+)\s+(\d*\.?\d+)\s+(\d*\.?\d+)(?:\s*\/\s*(\d*\.?\d+))?\s*\)$/;
+
+/**
+ * 讀得懂 #色碼、數字的 rgb()／rgba()（逗號或空白分開，透明度可以是 0～1 或百分比）、transparent；
+ * 另外讀 color(srgb …)（瀏覽器算出來的樣式會用到，主題與自訂不收這種寫法）。讀不懂或超出範圍的回 undefined。
+ */
 export function parseColor(value: string): Rgba | undefined {
   const v = value.trim().toLowerCase();
   if (v === 'transparent') return [0, 0, 0, 0];
@@ -105,11 +113,38 @@ export function parseColor(value: string): Rgba | undefined {
     const n = (i: number) => Number.parseInt(h.slice(i, i + 2), 16);
     return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
   }
-  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(v);
-  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4]) / (rgb[5] ? 100 : 1)];
-  const srgb = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/.exec(v);
-  if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])];
+  const ok = (c: Rgba): Rgba | undefined => (c.every((x) => Number.isFinite(x)) && c.slice(0, 3).every((x) => x <= 255) && c[3] <= 1 ? c : undefined);
+  const rgb = RGB.exec(v);
+  if (rgb) return ok([Number(rgb[1]), Number(rgb[3]), Number(rgb[4]), rgb[5] === undefined ? 1 : Number(rgb[5]) / (rgb[6] ? 100 : 1)]);
+  const srgb = SRGB.exec(v);
+  if (srgb) return ok([Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])]);
   return undefined;
+}
+
+/**
+ * 主題的 var() 能不能解開：每個變數順著 var() 走到一個實際的值，不繞回自己（審查的小 1）。
+ * tokens 是主題給的值，沒給的用 TOKEN_DEFAULTS；回傳繞圈或指到沒有值的那些變數。
+ */
+export function unresolvedVars(tokens: Readonly<Record<string, string>>): string[] {
+  const merged: Record<string, string | undefined> = { ...TOKEN_DEFAULTS, ...tokens };
+  const out: string[] = [];
+  for (const name of Object.keys(merged)) if (resolveVar(merged, name) === undefined) out.push(name);
+  return out;
+}
+
+/** 順著 var() 找到實際的值；繞圈、指到沒有值的回 undefined。 */
+export function resolveVar(values: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
+  const seen = new Set<string>();
+  let current = name;
+  for (;;) {
+    if (seen.has(current)) return undefined;
+    seen.add(current);
+    const v = values[current];
+    if (v === undefined) return undefined;
+    const ref = VAR.exec(v.trim())?.[1];
+    if (!ref) return v;
+    current = ref;
+  }
 }
 
 /** 半透明的顏色疊在不透明的底上。 */
@@ -138,7 +173,7 @@ const BACKS: ThemeToken[] = ['--bg', '--panel', '--control-bg', '--selected-bg']
 export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   ...TEXTS.flatMap((text) => BACKS.map((back) => ({ text, back }))),
   { text: '--text-strong', back: '--control-bg' }, { text: '--on-danger', back: '--danger-bg' },
-  { text: '--on-limit', back: '--limit-up' }, { text: '--on-limit', back: '--limit-down' }, { text: '--chart-text', back: '--chart-bg' },
+  { text: '--chart-text', back: '--chart-bg' },
   ...(['--flash-up', '--flash-down'] as const).flatMap((back) => (['--panel', '--selected-bg'] as const).map((under) => ({ text: '--on-flash' as const, back, under }))),
 ];
 
@@ -150,8 +185,7 @@ export interface ContrastProblem { pair: ContrastPair; ratio: number }
  */
 export function contrastProblems(values: Readonly<Record<string, string | undefined>>, min = 4.5): ContrastProblem[] {
   const color = (t: ThemeToken): Rgba | undefined => {
-    let v = values[t];
-    for (let i = 0; i < 5 && v; i++) { const ref = VAR.exec(v.trim())?.[1]; if (!ref) break; v = values[ref]; }
+    const v = resolveVar(values, t);
     return v === undefined ? undefined : parseColor(v);
   };
   const panel = color('--panel');

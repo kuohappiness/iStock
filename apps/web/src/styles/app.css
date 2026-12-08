@@ -44,6 +44,9 @@ button:disabled { opacity: 0.5; }
 .look-grid select { justify-self: start; max-width: 100%; }
 .look-range { display: flex; align-items: center; gap: var(--space-md); }
 .look-range input { flex: 1; min-width: 0; max-width: 320px; }
+/* 拉桿與勾選框用主題的重點色（不是瀏覽器預設的藍）。 */
+input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
+.look-small { padding: var(--space-3xs) var(--space-md); font-size: var(--fs-sm); }
 .look-range output { font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .look-warn { color: var(--warn); }
 ul.look-warn { padding-left: var(--space-2xl); }

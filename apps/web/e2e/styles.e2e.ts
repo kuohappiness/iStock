@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, Page } from 'playwright';
+import { decodeSnapshots, encodeSnapshots } from '@istock/sdk';
 import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
@@ -194,7 +195,8 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
     await page.goto('/#/');
     const chartSwapped = await lookOf(page);
     assert.deepEqual(chartSwapped.candles, [chart.candles[1], chart.candles[0], chart.candles[3], chart.candles[2], chart.candles[5], chart.candles[4]], 'K 線');
-    assert.deepEqual(chartSwapped.volume, chart.volume, '成交量兩種顏色對調（排序後一樣）');
+    assert.deepEqual(chartSwapped, await expected(page), '圖表拿到的就是對調後的變數（成交量漲的那一根用原本跌的顏色）');
+    assert.deepEqual(chartSwapped.volume, [swapped[8]!, swapped[9]!].sort());
     assert.deepEqual(await bookColors(), [book[1], book[0]], '五檔的買價、賣價');
     await page.goto('/#/settings');
     await page.getByTestId('appearance-swap').click();
@@ -300,6 +302,130 @@ test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面�
     } finally {
       await context.close();
     }
+  }
+});
+
+test('第 2 段試看時存的主題：選過 B 淺色的換成固定淺色，舊的鍵刪掉', async () => {
+  const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await page.evaluate(() => { localStorage.removeItem('istock.appearance'); localStorage.setItem('istock.theme', 'b-light'); });
+    await page.reload();
+    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000 });
+    assert.equal(await theme(page), 'istock.theme-pro/light');
+    assert.equal(await page.evaluate(() => localStorage.getItem('istock.theme')), null);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.appearance') ?? '{}').mode), 'light');
+  } finally {
+    await context.close();
+  }
+});
+
+// ---- 閃色（第 5 段第 2 點、審查 S1、M1）----
+
+/** 記下每一次閃色：哪個元素、哪一檔、什麼時候加上、什麼時候拿掉。 */
+async function recordFlashes(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { flashes: { tag: string; cls: string; instrument: string; on: number; off?: number }[] };
+    w.flashes = [];
+    const open = new Map<Element, number>();
+    new MutationObserver((records) => {
+      const now = performance.now();
+      for (const r of records) {
+        const el = r.target as Element;
+        const flashing = /\bflash-/.test(el.className);
+        const at = open.get(el);
+        if (flashing && at === undefined) {
+          open.set(el, w.flashes.length);
+          w.flashes.push({ tag: el.tagName, cls: el.className, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now });
+        } else if (!flashing && at !== undefined) {
+          w.flashes[at]!.off = now;
+          open.delete(el);
+        }
+      }
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  });
+}
+const flashes = (page: Page) => page.evaluate(() => (window as unknown as { flashes: { tag: string; cls: string; instrument: string; on: number; off?: number }[] }).flashes);
+
+test('閃色：沒在看的列（沒訂逐筆、價格靠即時推來的快照）也閃；只閃成交價那一格，閃色的長短之後拿掉', async () => {
+  const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await addToWatchlist(page, symbols(8));
+    await page.waitForSelector('[data-panel="watchlist"] tr[data-from="snapshot"]', { timeout: 15_000 });
+    await recordFlashes(page);
+    await page.waitForTimeout(6000);
+    const all = await flashes(page);
+    const fromSnapshot = await page.evaluate(() => [...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')].map((tr) => tr.getAttribute('data-instrument')));
+    const flashed = new Set(all.map((f) => f.instrument));
+    assert.ok([...flashed].filter((id) => fromSnapshot.includes(id)).length >= 2, `沒訂逐筆的列也閃（閃過的：${[...flashed].join('、')}）`);
+    for (const f of all) {
+      assert.equal(f.tag, 'TD', '只閃一格，不是整列');
+      assert.match(f.cls, /\bwl-last\b/, '是成交價那一格');
+      if (f.off !== undefined) assert.ok(f.off - f.on >= 300 && f.off - f.on <= 900, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒）`);
+    }
+    assert.ok(all.filter((f) => f.off !== undefined).length >= 2, '有拿掉');
+    // 時間到就拿掉、不會一直留著：超過 1 秒前開始閃的都已經拿掉
+    const now = await page.evaluate(() => performance.now());
+    assert.deepEqual((await flashes(page)).filter((f) => f.on < now - 1000 && f.off === undefined), []);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('閃色：長短設 0、系統設「減少動態效果」都不閃；開 App、重新連上時重拿的整份讓價格變了也不閃', async () => {
+  // 長短設 0
+  {
+    const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      await addToWatchlist(page, symbols(8));
+      await page.goto('/#/settings');
+      await page.getByTestId('appearance-flash').fill('0');
+      await page.goto('/#/');
+      await recordFlashes(page);
+      await page.waitForTimeout(4000);
+      assert.deepEqual(await flashes(page), [], '閃色設 0');
+    } finally {
+      await context.close();
+    }
+  }
+  // 減少動態效果
+  {
+    const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark', reducedMotion: 'reduce' });
+    try {
+      await addToWatchlist(page, symbols(8));
+      await recordFlashes(page);
+      await page.waitForTimeout(4000);
+      assert.deepEqual(await flashes(page), [], '減少動態效果');
+    } finally {
+      await context.close();
+    }
+  }
+  // 重新連上時重拿的快照（HTTP）讓價格變了：行情停著，重拿的那一份把 A003 的成交價改掉
+  const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await addToWatchlist(page, symbols(8));
+    await page.waitForTimeout(1000);
+    await server.pause();
+    await page.waitForTimeout(1000);
+    const cell = page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last').first();
+    const before = Number(await cell.getAttribute('data-value'));
+    let changed = 0;
+    await page.route('**/api/snapshot', async (route) => {
+      const response = await route.fetch();
+      const list = decodeSnapshots(new Uint8Array(await response.body()));
+      for (const s of list) if (s.instrument === 'SIM:A003') { s.last = before + 1; changed++; }
+      await route.fulfill({ response, body: Buffer.from(encodeSnapshots(list)) });
+    });
+    await recordFlashes(page);
+    await server.admin('sim.drop');
+    await page.waitForFunction((v) => document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last')?.getAttribute('data-value') === String(v), before + 1, { timeout: 15_000 });
+    assert.ok(changed >= 1, '重拿的那一份改到了');
+    await page.waitForTimeout(500);
+    assert.deepEqual((await flashes(page)).filter((f) => f.instrument === 'SIM:A003'), [], '重拿的整份讓價格變了，不閃');
+  } finally {
+    await page.unroute('**/api/snapshot');
+    await server.resume();
+    await context.close();
   }
 });
 

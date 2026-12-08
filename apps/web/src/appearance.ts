@@ -2,7 +2,7 @@
 // 不碰 DOM（Node 的測試直接用）；讀存檔、套到畫面上在 theme.ts。
 // 自訂存在每台裝置上（istock.appearance，撤銷配對時不清）：顏色照主題各存各的（深色、淺色各調各的），
 // 漲跌對調、字級、疏密、圓角、閃色、字型是整台裝置一份（跟著系統切深淺色時不會一邊大一邊小）。
-import { COLOR_TOKENS, FONT_SIZE_TOKENS, isThemeToken, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, UP_DOWN_PAIRS } from '@istock/sdk';
+import { COLOR_TOKENS, FONT_SIZE_TOKENS, isThemeToken, resolveVar, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, unresolvedVars, UP_DOWN_PAIRS } from '@istock/sdk';
 import type { ThemeToken } from '@istock/sdk';
 
 export interface ThemeDef {
@@ -20,16 +20,19 @@ interface ThemeManifest { id: string; runsOn: readonly string[]; provides: { the
 
 /**
  * 每個模組說明書的 provides.themes 收成一張清單。說明書在 pnpm check 已經檢查過；這裡照樣再擋一次
- * （不認得的變數、寫法不對的值丟掉，缺顏色的整個主題不收），一個壞的主題不會讓畫面白掉。
+ * （不認得的變數、寫法不對的值丟掉，缺顏色、var() 繞圈的整個主題不收），一個壞的主題不會讓畫面白掉。
+ * isColor 問瀏覽器這是不是顏色（裝置上用 CSS.supports）。
  */
-export function collectThemes(manifests: Iterable<ThemeManifest>): ThemeDef[] {
+export function collectThemes(manifests: Iterable<ThemeManifest>, isColor: (value: string) => boolean = () => true): ThemeDef[] {
   const out: ThemeDef[] = [];
   for (const m of manifests) {
     if (!m.runsOn.includes('device')) continue;
     for (const t of m.provides.themes ?? []) {
       const tokens: Record<string, string> = {};
-      for (const [name, value] of Object.entries(t.tokens ?? {})) if (isThemeToken(name) && tokenValueOk(THEME_TOKENS[name], value)) tokens[name] = value;
-      if (COLOR_TOKENS.some((c) => tokens[c] === undefined) || (t.scheme !== 'dark' && t.scheme !== 'light')) continue;
+      for (const [name, value] of Object.entries(t.tokens ?? {})) {
+        if (isThemeToken(name) && tokenValueOk(THEME_TOKENS[name], value) && (THEME_TOKENS[name] !== 'color' || isColor(value))) tokens[name] = value;
+      }
+      if (COLOR_TOKENS.some((c) => tokens[c] === undefined) || unresolvedVars(tokens).length || (t.scheme !== 'dark' && t.scheme !== 'light')) continue;
       out.push({ id: `${m.id}/${t.id}`, title: t.title, scheme: t.scheme, tokens });
     }
   }
@@ -154,9 +157,14 @@ const round = (n: number) => Math.round(n * 2) / 2;
 export function computeTokens(theme: ThemeDef, a: Appearance): Record<ThemeToken, string> {
   const v = { ...TOKEN_DEFAULTS, ...theme.tokens } as Record<ThemeToken, string>;
   for (const [name, value] of Object.entries(a.colors[theme.id] ?? {})) if (isThemeToken(name) && THEME_TOKENS[name] === 'color') v[name] = value;
+  // 顏色的 var() 先換成實際的值：主題寫 --chart-up: var(--up) 時，漲跌對調才不會換兩次等於沒換（審查 M2），對比與取色器也讀得懂
+  const colors = Object.fromEntries(COLOR_TOKENS.map((c) => [c, resolveVar(v, c)]));
+  for (const c of COLOR_TOKENS) if (colors[c] !== undefined) v[c] = colors[c]!;
   if (a.swap) for (const [x, y] of UP_DOWN_PAIRS) [v[x], v[y]] = [v[y], v[x]];
+  // 字型換成實際的字型清單（不用 var()）：主題寫 --font-ui: var(--font-num) 時，數字選「和介面一樣」不會兩個互指（審查的小 1）
+  const themeUi = resolveVar(v, '--font-ui') ?? SYSTEM_FONT;
   if (a.fontUi !== 'theme') v['--font-ui'] = a.fontUi === 'mono' ? MONO_FONT : SYSTEM_FONT;
-  if (a.fontNum !== 'theme') v['--font-num'] = a.fontNum === 'mono' ? MONO_FONT : 'var(--font-ui)';
+  if (a.fontNum !== 'theme') v['--font-num'] = a.fontNum === 'mono' ? MONO_FONT : a.fontUi === 'theme' ? themeUi : v['--font-ui'];
   if (a.scale !== 1) for (const t of FONT_SIZE_TOKENS) { const n = px(v[t]); if (Number.isFinite(n)) v[t] = `${round(n * a.scale)}px`; }
   if (a.price !== undefined) v['--fs-price'] = `${a.price}px`;
   if (a.density !== 1) for (const t of ['--cell-pad-y', '--cell-pad-x'] as const) { const n = px(v[t]); if (Number.isFinite(n)) v[t] = `${round(n * a.density)}px`; }

@@ -187,15 +187,16 @@ export class DataCenter implements DeviceData {
     this.#pendingSnapshot = false;
     const { snapshots, refreshedAt } = await api.snapshots();
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
-    for (const s of snapshots) this.#applySnapshot(s);
+    for (const s of snapshots) this.#applySnapshot(s, false);
     this.#schedule();
   }
 
-  #applySnapshot(s: Snapshot): void {
+  /** streamed：即時推來的（WebSocket），不是重新拿整份（HTTP）。 */
+  #applySnapshot(s: Snapshot, streamed: boolean): void {
     if (this.#tradingDay !== undefined && s.tradingDay < this.#tradingDay) return;
     this.#advanceDay(s.tradingDay);
     const q = this.#quote(s.instrument);
-    if (applySnapshot(q, s)) this.#changed(s.instrument);
+    if (applySnapshot(q, s)) { q.streamed = streamed; this.#changed(s.instrument); }
   }
 
   #quote(id: InstrumentId): QuoteState {
@@ -377,7 +378,8 @@ export class DataCenter implements DeviceData {
         const tape = this.#tape(t.instrument);
         if (!addTrade(tape, generation, t)) return;
         this.#positions.set(stream, { stream, generation, seq: t.seq ?? 0 });
-        applyTrade(this.#quote(t.instrument), t);
+        const q = this.#quote(t.instrument);
+        if (applyTrade(q, t)) q.streamed = true;
         this.#changed(t.instrument);
         this.#formingChanged(t.instrument);
         return;
@@ -388,7 +390,7 @@ export class DataCenter implements DeviceData {
         this.#changed(b.instrument);
         return;
       }
-      case 'snapshot': this.#applySnapshot(data as Snapshot); this.#formingChanged((data as Snapshot).instrument); return;
+      case 'snapshot': this.#applySnapshot(data as Snapshot, true); this.#formingChanged((data as Snapshot).instrument); return;
       case 'bar': {
         const bar = data as Bar;
         if (bar.interval !== '1m') return;

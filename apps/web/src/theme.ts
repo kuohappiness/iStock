@@ -42,8 +42,8 @@ function apply(): void {
   root.style.colorScheme = theme.scheme;
   if (root.dataset.theme !== theme.id) root.dataset.theme = theme.id;
   // 瀏覽器、iPhone 狀態列與工作切換畫面的顏色跟著底色（第 5 段第 2 點的技術債）
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta && meta.content !== values['--bg']) meta.content = values['--bg'];
+  // index.html 有深色、淺色兩個（照系統）：固定的深淺色和系統相反時，用得到的是另一個，兩個一起改
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) if (meta.content !== values['--bg']) meta.content = values['--bg'];
   for (const fn of listeners) fn();
 }
 
@@ -64,7 +64,7 @@ function load(): void {
   }
 }
 
-/** 開機時套上存著的外觀（畫面掛上去之前，才不會先閃一下預設的顏色），之後跟著系統的深淺色與別的分頁改的設定。 */
+/** 開機時套上存著的外觀（畫面掛上去之前；系統深淺色的預設 tokens.css 已經照著畫），之後跟著系統的深淺色與別的分頁改的設定。 */
 export function startAppearance(): void {
   load();
   apply();

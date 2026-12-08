@@ -39,7 +39,7 @@ export const panelTypes: readonly PanelType[] = modules.flatMap(({ manifest }) =
   manifest.runsOn.includes('device') ? (manifest.provides.panels ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
 
 /** 模組提供的主題（第一批第 5 段第 4 點）：純資料，說明書打包時就在主程式裡，開機套主題不必等下載。 */
-export const themeList: readonly ThemeDef[] = collectThemes(modules.map((m) => m.manifest));
+export const themeList: readonly ThemeDef[] = collectThemes(modules.map((m) => m.manifest), (v) => typeof CSS === 'undefined' || CSS.supports('color', v));
 
 const entryOf = (m: Loaded) => {
   const rel = (m.manifest.entry.device ?? '').replace(/^\.\//, '');

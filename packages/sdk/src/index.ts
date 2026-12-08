@@ -135,6 +135,8 @@ export interface Quote {
   ts: Micros | undefined;
   /** 價格來自快照（沒有即時訂閱）：畫面標出是幾點幾分的。 */
   fromSnapshot: boolean;
+  /** 最後一次變動是即時推來的成交（逐筆，或伺服器由成交算出來、即時推來的快照），不是開 App、重新連上時重新拿的整份。閃色這類「剛成交」的效果看這個。 */
+  streamed: boolean;
   /** 資料是不是活的（docs/tasks/skeleton.md 5a 第 2 點）：false 時價格變灰。 */
   live: boolean;
   /** 試撮。 */

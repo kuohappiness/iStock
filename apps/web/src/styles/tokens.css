@@ -91,3 +91,45 @@
   /* 動畫時間 */
   --flash-duration: 0.4s;
 }
+
+/* 系統是淺色時，程式還沒跑起來（開 App 的第一個畫面、白畫面保護）就用內建主題的淺色，不會先黑一下再變白（審查 M4）。
+   值和 modules/theme-pro 的淺色一樣（apps/web/tests/themes.test.ts 比對）；程式跑起來之後照設定（固定深色也是）用 setProperty 蓋過。 */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --panel: #ffffff;
+    --line: #d0d0d0;
+    --line-soft: #ececec;
+    --text: #000000;
+    --text-strong: #000000;
+    --muted: #555555;
+    --control-bg: #f0f0f0;
+    --selected-bg: #fff1cc;
+    --accent: #8f5a00;
+    --warn: #b34700;
+    --ok: #00703a;
+    --error: #d00000;
+    --danger-bg: #c62828;
+    --on-danger: #ffffff;
+    --up: #d00000;
+    --down: #00703a;
+    --flat: #2b2b2b;
+    --limit-up: #d00000;
+    --limit-down: #00703a;
+    --on-limit: #ffffff;
+    --stale: #6c6c6c;
+    --flash-up: rgba(208, 0, 0, 0.18);
+    --flash-down: rgba(0, 112, 58, 0.18);
+    --on-flash: #000000;
+    --chart-bg: #ffffff;
+    --chart-text: #444444;
+    --chart-grid: #f0f0f0;
+    --chart-border: #d0d0d0;
+    --chart-up: #d00000;
+    --chart-down: #00703a;
+    --chart-volume-up: rgba(208, 0, 0, 0.45);
+    --chart-volume-down: rgba(0, 112, 58, 0.45);
+    --chart-ma: #b07000;
+  }
+}

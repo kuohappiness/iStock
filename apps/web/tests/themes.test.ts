@@ -46,6 +46,11 @@ test('tokens.css 的預設 = 內建的深色主題的顏色 + TOKEN_DEFAULTS；�
   const dark = builtIn()[0]!;
   for (const t of Object.keys(THEME_TOKENS) as ThemeToken[]) assert.equal(declared.get(t), dark.tokens[t] ?? TOKEN_DEFAULTS[t], t);
   assert.match(root, /color-scheme:\s*dark;/);
+  // 系統是淺色時的那一段：就是內建的淺色主題的顏色（程式跑起來之前不會先黑一下）
+  const lightBlock = /@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([\s\S]*?)\}\s*\}/.exec(TOKENS_CSS)![1]!;
+  const light = new Map([...lightBlock.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+  assert.deepEqual(Object.fromEntries(light), builtIn()[1]!.tokens);
+  assert.match(lightBlock, /color-scheme:\s*light;/);
 });
 
 test('模組提供的主題：多一個模組就多一套（核心不用改）；壞的值丟掉、缺顏色的整套不收、伺服器的模組不算', () => {
@@ -108,8 +113,10 @@ test('B1-5-2（計算）：存檔被改壞，壞的那幾項丟掉、其他照�
 });
 
 test('值的寫法：帶 ;、{、url( 這類的一律不收；每一種變數只收自己那一種', () => {
-  for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'hsl(120deg 50% 50%)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
-  for (const v of ['red;', 'url(x)', 'rgb(calc(1) 2 3)', '#ggg', 'var(--fs-base)', 'var(--nope)', 'expression(1)', '#fff}body{', '<b>', 'image(x)', '#fff !important']) assert.ok(!tokenValueOk('color', v), v);
+  for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'rgb(1, 2, 3)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
+  for (const v of ['red;', 'url(x)', 'rgb(calc(1) 2 3)', '#ggg', 'var(--fs-base)', 'var(--nope)', 'expression(1)', '#fff}body{', '<b>', 'image(x)', '#fff !important',
+    // 對比與取色器讀不懂的寫法也不收（審查 M3、小 1）
+    'hsl(120deg 50% 50%)', 'rgb()', 'rgb(,,,)', 'rgb(1 2)', 'rgb(999 0 0)', 'rgb(1 2 3 / 2)', 'color(srgb 1 0 0)', 'red', 'var(--up, red)']) assert.ok(!tokenValueOk('color', v), v);
   assert.ok(tokenValueOk('length', '13px'));
   assert.ok(!tokenValueOk('length', '13em'));
   assert.ok(tokenValueOk('time', '0.4s') && tokenValueOk('time', '0s') && tokenValueOk('time', '300ms'));
@@ -146,7 +153,7 @@ test('字級、疏密、圓角、閃色、字型：整體縮放每一種字級�
   assert.equal(v['--radius-md'], '8px');
   assert.equal(v['--flash-duration'], '0s');
   assert.equal(v['--font-ui'], TOKEN_DEFAULTS['--font-num']);
-  assert.equal(v['--font-num'], 'var(--font-ui)');
+  assert.equal(v['--font-num'], TOKEN_DEFAULTS['--font-num'], '數字「和介面一樣」：介面選了等寬，數字也是等寬（寫成實際的字型，不用 var()）');
   assert.ok(!('--fs-touch-input' in v));
   for (const [name, value] of Object.entries(v)) assert.ok(tokenValueOk(THEME_TOKENS[name as ThemeToken], value), `${name}: ${value}`);
 });
@@ -158,4 +165,38 @@ test('取色器：#rrggbb 加透明度合成 #rrggbbaa，拆回來一樣', () =>
   assert.deepEqual(splitColor(parseColor('#ff40404d')), { hex: '#ff4040', alpha: 0.3 });
   assert.deepEqual(splitColor(parseColor('rgba(255, 64, 64, 0.3)')), { hex: '#ff4040', alpha: 0.3 });
   assert.deepEqual(splitColor(undefined), { hex: '#000000', alpha: 1 });
+});
+
+test('主題用 var() 指到成對的漲跌變數：漲跌對調照樣全部換過來（審查 M2）；字型互指不會繞圈（小 1）', () => {
+  const base = builtIn()[0]!;
+  const t = { ...base, id: 'test.var/dark', tokens: { ...base.tokens, '--chart-up': 'var(--up)', '--chart-down': 'var(--down)', '--limit-up': 'var(--up)', '--font-ui': 'var(--font-num)' } };
+  const plain = computeTokens(t, look());
+  assert.equal(plain['--chart-up'], base.tokens['--up'], '顏色的 var() 換成實際的值');
+  const swapped = computeTokens(t, look({ swap: true }));
+  assert.equal(swapped['--up'], base.tokens['--down']);
+  assert.equal(swapped['--chart-up'], base.tokens['--down'], 'K 線的漲跟著表格的漲一起換');
+  assert.equal(swapped['--limit-up'], base.tokens['--down']);
+  const fonts = computeTokens(t, look({ fontNum: 'system' }));
+  assert.equal(fonts['--font-num'], TOKEN_DEFAULTS['--font-num'], '介面照主題（指到數字字型）時，數字「和介面一樣」用主題的字型，不互指');
+  assert.ok(!/var\(/.test(fonts['--font-num']));
+});
+
+test('var() 繞圈、指到自己的主題不收；對比算得到每一組（M3）', () => {
+  const base = builtIn()[0]!;
+  const loop = { id: 'test.loop', runsOn: ['device'], provides: { themes: [
+    { id: 'self', title: '自己', scheme: 'dark' as const, tokens: { ...base.tokens, '--bg': 'var(--bg)' } },
+    { id: 'pair', title: '互指', scheme: 'dark' as const, tokens: { ...base.tokens, '--up': 'var(--down)', '--down': 'var(--up)' } },
+  ] } };
+  assert.deepEqual(collectThemes([PRO, loop]).map((x) => x.id), [DEFAULT_DARK, DEFAULT_LIGHT]);
+  // 裝置上問瀏覽器不認得的顏色：那個值丟掉，等於少一個顏色，整套不收
+  const odd = { id: 'test.odd', runsOn: ['device'], provides: { themes: [{ id: 'x', title: '怪', scheme: 'dark' as const, tokens: { ...base.tokens, '--bg': '#123456' } }] } };
+  assert.deepEqual(collectThemes([odd], (v) => v !== '#123456').map((x) => x.id), []);
+  assert.deepEqual(collectThemes([odd]).map((x) => x.id), ['test.odd/x']);
+});
+
+test('B1-5-2（計算）：寫法過得了、瀏覽器不認得的顏色也丟掉（CSS.supports 那一關）', () => {
+  const raw = JSON.stringify({ colors: { [DEFAULT_DARK]: { '--up': '#00ff00', '--down': '#00ff01' } } });
+  const { value, dropped } = parseAppearance(raw, (v) => v !== '#00ff01');
+  assert.deepEqual(value.colors, { [DEFAULT_DARK]: { '--up': '#00ff00' } });
+  assert.equal(dropped, 1);
 });

@@ -61,13 +61,15 @@ export interface QuoteState {
   dataTs: Micros | undefined;
   /** 價格來自快照（最後一次寫進來的是快照）。 */
   fromSnapshot: boolean;
+  /** 最後一次寫進來的是即時推來的（逐筆，或伺服器由成交算出來的快照），不是重新拿整份（開 App、重新連上）：自選股只在這種時候閃色（第一批第 5 段）。 */
+  streamed: boolean;
   trial: boolean;
   book: Book | undefined;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, trial: false, book: undefined,
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined,
 });
 
 /** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
@@ -143,7 +145,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
-    ts: q.dataTs, fromSnapshot: !subscribed, live, trial: q.trial,
+    ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
   };
 }
 

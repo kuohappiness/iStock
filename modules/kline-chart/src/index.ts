@@ -360,11 +360,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     });
   };
   // 換主題、使用者自訂（第一批第 5 段）：外殼改 <html> 的 data-theme 與 style（樣式變數）；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。
+  // 讀出來和上次一樣就不動（設定頁改疏密、閃色這類和圖表無關的值也會觸發）；成交量的顏色有變才重設每一根（審查的小 4）。
   const themeWatcher = new MutationObserver(() => {
-    colors = readChartStyle(root);
+    const next = readChartStyle(root);
+    if ((Object.keys(next) as (keyof ChartStyle)[]).every((k) => next[k] === colors[k])) return;
+    const volumeChanged = next.volumeUp !== colors.volumeUp || next.volumeDown !== colors.volumeDown;
+    colors = next;
     paint();
     const id = current;
-    if (id && shown.startsWith(`${id}|`)) volume.setData(bars.map((b) => toVolume(b, id)));
+    if (volumeChanged && id && shown.startsWith(`${id}|`)) volume.setData(bars.map((b) => toVolume(b, id)));
     showColors();
   });
   themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
