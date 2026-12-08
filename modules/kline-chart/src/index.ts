@@ -102,7 +102,11 @@ export function modeForKey(key: string, current: ChartMode): ChartMode | undefin
   return undefined;
 }
 
-interface DeviceSettings { chosen?: string; pinned?: string[] }
+interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean }
+/** 「拖到最新一根就停住」是整台裝置一份：一個面板改了，開著的其他 K 線面板一起換。 */
+const lockListeners = new Set<(on: boolean) => void>();
+/** 停住時右邊不留空位；不停住時照原本留 4 根的空位，可以一直往右拖。 */
+const timeScaleLock = (on: boolean) => ({ fixRightEdge: on, rightOffset: on ? 0 : 4 });
 type PanelSettings = Record<string, { chosen: string; used: number }>;
 /** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
 const readJson = <T extends object>(key: string, fallback: T): T => {
@@ -148,6 +152,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
   const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
   let pinned: string[] = readPinned(device);
+  let lockRight = device.lockRight !== false;
   /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
   const save = (patch: DeviceSettings) => {
     writeJson(KEY, { ...readJson<DeviceSettings>(KEY, {}), ...patch });
@@ -224,7 +229,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   customError.id = `kl-custom-error-${context.key}`;
   customInput.setAttribute('aria-describedby', customError.id);
   custom.append('自訂 ', customInput, ' 分 ', customGo, customError);
-  more.append(moreList, custom);
+  // 拖到最新一根要不要停住（使用者 2026-12-09：預設停住，可以改）
+  const lockLabel = document.createElement('label');
+  lockLabel.className = 'kl-lock';
+  const lockBox = document.createElement('input');
+  lockBox.type = 'checkbox';
+  lockBox.checked = lockRight;
+  lockBox.dataset.testid = 'kline-lock-right';
+  lockLabel.append(lockBox, ' 拖到最新一根就停住');
+  lockBox.addEventListener('change', () => {
+    save({ lockRight: lockBox.checked });
+    for (const fn of lockListeners) fn(lockBox.checked);
+  });
+  more.append(moreList, custom, lockLabel);
   custom.addEventListener('submit', (e) => {
     e.preventDefault();
     const parsed = parseCustomMinutes(customInput.value);
@@ -498,7 +515,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const chart: IChartApi = createChart(holder, {
     autoSize: true,
     layout: { attributionLogo: false },
-    timeScale: { rightOffset: 4 },
+    // 拖到最新一根就停住，右邊不留未來的空位（使用者 2026-12-09，「更多」裡可以關掉）：fixRightEdge 讓右邊最多到最後一根
+    timeScale: timeScaleLock(lockRight),
     crosshair: { mode: CrosshairMode.Normal },
   });
   const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
@@ -512,6 +530,18 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   legend.className = 'kl-legend';
   legend.setAttribute('aria-hidden', 'true');
   holder.append(legend);
+  // 換 rightOffset 會把畫面跳回最新一根：正在看舊的 K 棒（位置 < 0）時，換完捲回原處
+  const onLock = (on: boolean) => {
+    lockRight = on;
+    lockBox.checked = on;
+    const ts = chart.timeScale();
+    const pos = ts.scrollPosition();
+    ts.applyOptions(timeScaleLock(on));
+    if (pos < 0) ts.scrollToPosition(pos, false);
+  };
+  lockListeners.add(onLock);
+  // 最右邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根
+  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => { holder.dataset.rightEdge = range ? range.to.toFixed(2) : ''; });
   /** 把顏色與字交給圖表（建好時與換主題時；換主題不重建圖表，canvas 還是同一個）。 */
   const paint = () => {
     const c = colors;
@@ -866,6 +896,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     dispose() {
       themeWatcher.disconnect();
       offLines();
+      lockListeners.delete(onLock);
       document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();

@@ -8,8 +8,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 body { overscroll-behavior: none; }
 #app { height: 100%; }
 a { color: var(--accent); }
-button, select, input { font: inherit; color: var(--text); background: var(--control-bg); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-xs) var(--space-lg); }
+button, select, input { font: inherit; color: var(--text); background: var(--control-bg); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-xs) var(--space-lg); }
 button:disabled { opacity: 0.5; }
+/* 質感（使用者 2026-12-09「看起來很陽春」）：按鈕邊框淡一點、滑過才明顯；鍵盤的焦點用重點色的框；輸入框點進去邊框變重點色 */
+button { border-color: var(--line-soft); cursor: pointer; transition: border-color 0.12s, background-color 0.12s; }
+button:disabled { cursor: default; }
+@media (hover: hover) { button:not(:disabled):hover { border-color: var(--line); background: color-mix(in srgb, var(--control-bg) 88%, var(--text)); } }
+/* 打字的輸入框與下拉選單：點進去用邊框變色代替外框；勾選框、拉桿、取色器沒有邊框可變，保留下面的焦點框 */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]):focus, select:focus { outline: none; border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input::placeholder { color: var(--muted); }
 /* iPhone、iPad 的 Safari 在點進字小於 16px 的輸入框時會自動放大整頁，之後不會縮回去：右邊的價格刻度、報價的數字被切到畫面外
    （第 8 段 iPhone 實機：K 線圖最右邊只露出最新價標籤的一小截，看起來像一根固定的 K 棒）。觸控的裝置輸入框一律 16px。 */
 @media (pointer: coarse) { input, select, textarea { font-size: var(--fs-touch-input); } }
@@ -18,15 +26,29 @@ button:disabled { opacity: 0.5; }
    安全區域照樣讓：橫放時左右讓出瀏海，底部讓出主畫面指示條。 */
 .app { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding-bottom: env(safe-area-inset-bottom); }
 .topbar { display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-sm) max(var(--space-xl), env(safe-area-inset-right)) var(--space-sm) max(var(--space-xl), env(safe-area-inset-left)); padding-top: calc(env(safe-area-inset-top) + var(--space-sm)); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+/* iOS 26 起主畫面 App 會在頂端（狀態列下面那一條）蓋一層模糊，除非畫面最上面有一條 position: fixed 或 sticky、整個寬度、不透明的底
+   （WebKit 從頂端正中間往上找這樣的元素，找到就用它的底色、不模糊；使用者 2026-12-09 iPhone 實機：第一行字是糊的）。
+   上面那條本來就在最上面、整個寬度、底色不透明：加 sticky 就符合；外面那層不捲動，版面不會變。 */
+.topbar { position: sticky; top: 0; z-index: 10; }
 .brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
 .status { display: flex; gap: var(--space-sm); }
-.pill { padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line); }
+.pill { display: inline-flex; align-items: center; gap: var(--space-xs); padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line-soft); background: var(--control-bg); }
+/* 狀態前面一個同色的圓點：一眼看出連線好不好 */
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+/* 手機：上面那條擠成一行。正常的狀態只留圓點（字還在，螢幕閱讀器照念）；有問題的照樣寫出字 */
+@media (max-width: 600px) {
+  .topbar { gap: var(--space-md); }
+  .nav { gap: var(--space-md); }
+  .pill.ok { padding: var(--space-xs); }
+  .pill.ok .pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .pill.ok { color: var(--ok); }
 .pill.warn { color: var(--warn); }
 .pill.bad { color: var(--on-danger); background: var(--danger-bg); border-color: var(--danger-bg); }
 .nav { display: flex; gap: var(--space-lg); margin-left: auto; }
-.nav a { color: var(--muted); text-decoration: none; }
-.nav a[aria-current="page"] { color: var(--text); }
+.nav a { color: var(--muted); text-decoration: none; padding: var(--space-2xs) 0; border-bottom: 2px solid transparent; }
+.nav a:hover { color: var(--text); }
+.nav a[aria-current="page"] { color: var(--text-strong); border-bottom-color: var(--accent); }
 .add-panel { display: flex; gap: var(--space-sm); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
@@ -39,7 +61,43 @@ button:disabled { opacity: 0.5; }
 .hint { color: var(--muted); }
 /* 設定頁的外觀（第一批第 5 段） */
 .page h3 { font-size: var(--fs-base); margin: var(--space-xl) 0 var(--space-sm); }
-.look { max-width: 760px; }
+.look { max-width: 1120px; }
+/* 外觀的即時預覽（LookPreview.svelte）：寬的畫面放右邊、跟著捲動停在上面；窄的（手機）放在設定上面、停在頂端，可以收起來 */
+.look-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-2xl); align-items: start; }
+/* 停住的位置不靠負的 top（各家瀏覽器算內距的方式不同）：設定頁上方不留內距、改由第一個標題留，捲動區的頂端就是畫面頂端 */
+.settings { padding-top: 0; }
+.settings > :first-child { margin-top: var(--space-2xl); }
+.look-preview { position: sticky; top: var(--space-lg); z-index: 1; }
+.look-preview > summary { cursor: pointer; color: var(--muted); padding: var(--space-2xs) 0; }
+/* 表格與報價用面板模組自己的樣式（LookPreview 載入），這裡只管預覽的框與排版 */
+.pv { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); max-height: calc(100dvh - 8rem); overflow: auto; }
+.pv-side { display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; }
+.pv .wl-table th, .pv .bk-table th { position: static; white-space: nowrap; }
+.pv .wl-table tr { cursor: default; }
+.pv-quote.qt-price-row { flex-wrap: wrap; gap: 0 var(--space-lg); margin: 0; }
+.pv-chart { width: 100%; height: auto; display: block; border-radius: var(--radius-sm); }
+.pv-chart-bg { fill: var(--chart-bg); }
+.pv-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.pv-border { stroke: var(--chart-border); stroke-width: 1; }
+/* SVG 跟著寬度縮放，字級乘上 --pv-k 抵掉（LookPreview 量寬度） */
+.pv-axis { text-anchor: end; fill: var(--chart-text); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * var(--pv-k, 1)); }
+.pv-candle-up { fill: var(--chart-up); stroke: var(--chart-up); }
+.pv-candle-down { fill: var(--chart-down); stroke: var(--chart-down); }
+.pv-vol-up { fill: var(--chart-volume-up); }
+.pv-vol-down { fill: var(--chart-volume-down); }
+.pv-ma { fill: none; stroke: var(--chart-ma); stroke-width: 1.5; }
+@media (max-width: 900px) {
+  .look-body { grid-template-columns: minmax(0, 1fr); }
+  .look-preview { order: -1; top: 0; background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
+  .look-preview[open] .pv { max-height: 45dvh; }
+  /* 預覽停在上面會擋住（收起來時是它的標題、打開時約 45%）：鍵盤移到下一個設定時，捲到預覽下面才看得到 */
+  .settings { scroll-padding-top: 3em; }
+  .settings:has(.look-preview[open]) { scroll-padding-top: calc(45dvh + 4em); }
+  /* 手機上排成兩欄：自選股一整列，下面左邊報價與五檔、右邊 K 線，盡量一眼看完 */
+  .pv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .pv > .pv-watchlist { grid-column: 1 / -1; }
+  .pv-book .pv-size { display: none; }
+}
 .look-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-sm) var(--space-xl); align-items: center; }
 .look-grid select { justify-self: start; max-width: 100%; }
 .look-range { display: flex; align-items: center; gap: var(--space-md); }
@@ -148,6 +206,11 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
   --dv-tabs-container-scrollbar-color: var(--muted);
   --dv-paneview-active-outline-color: var(--accent);
 }
+/* 面板的分頁：正在用的那一組，選中的分頁上緣一條重點色；關閉的 × 平常淡、滑過才明顯 */
+.dv-groupview .dv-tab { padding: 0 var(--space-md); }
+.dv-groupview.dv-active-group .dv-tab.dv-active-tab { box-shadow: inset 0 2px 0 var(--accent); color: var(--text-strong); }
+.dv-groupview .dv-default-tab-action { opacity: 0.45; }
+.dv-groupview .dv-tab:hover .dv-default-tab-action, .dv-groupview .dv-active-tab .dv-default-tab-action { opacity: 1; }
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }

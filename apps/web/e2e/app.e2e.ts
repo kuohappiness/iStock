@@ -344,6 +344,38 @@ test('電腦的版面高度有半個像素時不會一直跳（Windows 的捲軸
   }
 });
 
+test('預設版面：寬的畫面自選股 380、報價 300；窄的（iPad 直放 820）K 線至少留 300；在設定頁重新整理才建立的預設版面也一樣', async () => {
+  const width = (p: Page, panel: string) => p.locator(`[data-panel="${panel}"][data-link="A"]`).first().evaluate((el) => el.getBoundingClientRect().width);
+  for (const [viewport, check] of [
+    [{ width: 1600, height: 900 }, async (p: Page) => {
+      assert.ok(Math.abs((await width(p, 'watchlist')) - 380) <= 4, `自選股約 380（${await width(p, 'watchlist')}）`);
+      assert.ok(Math.abs((await width(p, 'quote')) - 300) <= 4, `報價約 300（${await width(p, 'quote')}）`);
+    }],
+    [{ width: 820, height: 1180 }, async (p: Page) => {
+      assert.ok((await width(p, 'kline')) >= 300, `K 線至少 300（${await width(p, 'kline')}）`);
+    }],
+  ] as const) {
+    const { context: own, page: p, errors: errs } = await pairedPage(browser, server, { ...DESKTOP, viewport });
+    try {
+      await p.waitForSelector('[data-panel="kline"][data-link="A"]');
+      await check(p);
+      // 沒有存版面、在設定頁重新整理：看盤區藏著時建立的預設版面
+      await p.evaluate(() => localStorage.removeItem('istock.layout.desktop')); // leak-ok: 版面的儲存名稱，不是金鑰
+      await p.goto('/#/settings');
+      await p.reload();
+      await p.getByTestId('appearance').waitFor();
+      // 等版面在看盤區藏著時建好，再回看盤頁（不然可能變成顯示之後才建立，測不到藏著的那條路）
+      await p.waitForSelector('[data-panel="kline"][data-link="A"]', { state: 'attached' });
+      await p.goto('/#/');
+      await p.waitForSelector('[data-panel="kline"][data-link="A"]');
+      await check(p);
+      assert.deepEqual(errs, []);
+    } finally {
+      await own.close();
+    }
+  }
+});
+
 test('執行時沒有錯誤', () => {
   assert.deepEqual(errors, []);
 });

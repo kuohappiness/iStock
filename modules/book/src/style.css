@@ -1,7 +1,9 @@
 .bk { padding: var(--space-sm) var(--space-md); overflow: auto; }
-.bk-status { color: var(--warn); font-size: var(--fs-sm); min-height: 1.2em; }
+.bk-status { color: var(--muted); font-size: var(--fs-sm); min-height: 1.2em; }
+/* 試撮時那一行是提醒，用警告色（和報價面板的試撮一樣） */
+.bk.trial .bk-status { color: var(--warn); }
 .bk-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.bk-table th { color: var(--muted); font-weight: var(--weight-normal); padding: var(--space-3xs) var(--cell-pad-x); }
+.bk-table th { color: var(--muted); font-size: var(--fs-sm); font-weight: var(--weight-normal); padding: var(--space-3xs) var(--cell-pad-x); box-shadow: inset 0 -1px 0 var(--line); }
 .bk-table td { padding: calc(var(--cell-pad-y) - 1px) var(--cell-pad-x); }
 .bk-table td.bid:nth-child(2) { color: var(--up); }
 .bk-table td.ask:nth-child(3) { color: var(--down); }

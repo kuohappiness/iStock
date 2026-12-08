@@ -65,6 +65,11 @@ function load(m: Loaded): Promise<Record<string, unknown>> {
   return p;
 }
 
+/** 只載入幾個模組的樣式、不執行程式（設定頁的外觀預覽借用面板的樣式，預覽和真的面板才不會長得不一樣）。 */
+export async function loadStyles(ids: readonly string[]): Promise<void> {
+  await Promise.all(modules.filter((m) => ids.includes(m.manifest.id)).map((m) => styles[`${m.dir}/src/style.css`]?.()));
+}
+
 export async function loadPanel(panelId: string): Promise<PanelFactory<HTMLElement>> {
   const m = modules.find((x) => x.manifest.activation.includes(`panel:${panelId}`));
   if (!m) throw new Error(`沒有提供 ${panelId} 面板的模組`);

@@ -1,5 +1,6 @@
 <!-- 設定頁（docs/tasks/skeleton.md 5c 第 4 點）：推播的開關與「10 秒後送一則測試通知」；
-     外觀（第一批第 5 段第 3、5 點）：深淺色、主題、漲跌對調、字型字級、疏密、圓角、閃色、每個顏色，改了畫面馬上跟著變。 -->
+     外觀（第一批第 5 段第 3、5 點）：深淺色、主題、漲跌對調、字型字級、疏密、圓角、閃色、每個顏色，改了畫面馬上跟著變；
+     旁邊的預覽（LookPreview）用範例資料畫自選股、報價、五檔與 K 線，不用切回看盤就看得到。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { COLOR_TOKENS, contrastProblems, parseColor, TOKEN_LABELS, TOKEN_DEFAULTS, UNUSED_TOKENS } from '@istock/sdk';
@@ -8,6 +9,7 @@
   import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
   import type { Appearance, FontChoice, Mode } from '../appearance.ts';
   import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
+  import LookPreview from './LookPreview.svelte';
 
   let status = $state('檢查中…');
   let message = $state('');
@@ -79,6 +81,8 @@
     {#if droppedCount > 0}
       <p class="look-warn" role="status" data-testid="appearance-dropped">存著的外觀設定有 {droppedCount} 項讀不懂，已經略過，其他照用。</p>
     {/if}
+    <div class="look-body">
+    <div class="look-controls">
     <div class="look-grid">
       <label for="look-mode">深淺色</label>
       <select id="look-mode" data-testid="appearance-mode" value={look.mode} onchange={(e) => scheme((e.currentTarget as HTMLSelectElement).value as Mode)}>
@@ -148,5 +152,11 @@
       {/each}
     </div>
     <p><button type="button" data-testid="appearance-reset" onclick={resetTheme}>回到這個主題的原樣</button></p>
+    </div>
+    <details class="look-preview" open>
+      <summary>預覽（範例資料，不是行情）</summary>
+      <LookPreview flashMs={seconds(values['--flash-duration']) * 1000} />
+    </details>
+    </div>
   </section>
 </main>

@@ -8,12 +8,16 @@
 .wl-scroll { flex: 1; overflow: auto; outline: none; }
 .wl-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
 .wl-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.wl-table th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); }
+.wl-table th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-size: var(--fs-sm); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); box-shadow: inset 0 -1px 0 var(--line); }
 .wl-table th.num { text-align: right; }
 .wl-table td { padding: var(--cell-pad-y) var(--cell-pad-x); border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
 .wl-table tr { cursor: pointer; }
 .wl-table tr.selected { background: var(--selected-bg); }
-.wl-name { color: var(--muted); max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+/* 選中的那一列左邊一條重點色；滑鼠滑過的列淡淡地亮一點 */
+.wl-table tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+@media (hover: hover) { .wl-table tbody tr:not(.selected):not(.dragging):hover { background: var(--control-bg); } }
+.wl-symbol { color: var(--muted); }
+.wl-name { color: var(--text); max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
 .wl-empty { color: var(--muted); padding: var(--space-xl); }
 /* 閃色（第一批第 5 段）：只閃成交價那一格，換一次底色與字色、到時間拿掉（index.ts），不做動畫。字色蓋過漲跌色（閃色上的字對比另外量）。 */
 .wl-table td.flash-up { background: var(--flash-up); color: var(--on-flash); }

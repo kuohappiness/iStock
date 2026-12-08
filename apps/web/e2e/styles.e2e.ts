@@ -211,6 +211,88 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
   }
 });
 
+test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級、K 線的顏色、閃色）；捲到下面還看得到；電腦放右邊、手機放上面', async () => {
+  for (const [name, layout] of [['desktop', { ...DESKTOP }], ['iphone', { ...devices['iPhone 13'] }]] as const) {
+    const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      if (name === 'desktop') {
+        // 電腦：先把五檔面板關掉、重新整理，看盤區就不會載入五檔的樣式，預覽要自己載（loadStyles）
+        await page.locator('.dv-tab', { hasText: '五檔' }).locator('.dv-default-tab-action').click();
+        await page.waitForTimeout(500);
+        await page.reload();
+        await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
+      }
+      await page.goto('/#/settings');
+      const preview = page.getByTestId('appearance-preview');
+      await preview.waitFor();
+      // 預覽借用面板模組的樣式：五檔的表頭和真的面板一樣是小一號的字（看盤區沒有五檔面板時也是）
+      if (name === 'desktop') assert.equal(await page.locator('[data-panel="book"]').count(), 0, '電腦：看盤區沒有開著的五檔面板');
+      await page.waitForFunction(() => {
+        const th = document.querySelector('[data-testid="appearance-preview"] .bk-table th');
+        return th !== null && getComputedStyle(th).fontSize !== getComputedStyle(document.body).fontSize;
+      }, undefined, { timeout: 5000 });
+      const style = (testid: string, prop: string) => page.getByTestId(testid).evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+      const candle = () => page.locator('[data-testid="preview-chart"] rect.pv-candle-up').first().evaluate((el) => getComputedStyle(el).fill);
+      const up = await style('preview-price', 'color');
+      const size = Number.parseFloat(await style('preview-price', 'font-size'));
+      const chartUp = await candle();
+      assert.equal(chartUp, await style('preview-price', 'color'), `${name}：K 線漲的顏色預設和漲一樣`);
+      // 漲跌對調：預覽的價格變成原本跌的顏色，K 線也換
+      const down = await page.locator('[data-testid="appearance-preview"] .bk-table td.ask').first().evaluate((el) => getComputedStyle(el).color);
+      await page.getByTestId('appearance-swap').click();
+      assert.equal(await style('preview-price', 'color'), down, `${name}：對調後漲用原本跌的顏色`);
+      assert.notEqual(await candle(), chartUp, `${name}：K 線跟著換`);
+      await page.getByTestId('appearance-swap').click();
+      assert.equal(await style('preview-price', 'color'), up);
+      // 整體字級拉到 130%：預覽的價格跟著放大
+      await page.getByTestId('appearance-scale').fill('1.3');
+      assert.ok(Number.parseFloat(await style('preview-price', 'font-size')) > size * 1.2, `${name}：字級跟著變`);
+      // 閃色：預覽的範例一成交價每 2 秒閃一次，閃多久照設定（拉到 1 秒量一次）；拉到 0 就不閃
+      await page.getByTestId('appearance-flash').fill('1');
+      const flashMs = await page.getByTestId('preview-last').evaluate((el) => new Promise<number>((resolve) => {
+        let since = 0;
+        new MutationObserver(() => {
+          const on = /flash-/.test(el.className);
+          if (on && !since) since = performance.now();
+          else if (!on && since) resolve(performance.now() - since);
+        }).observe(el, { attributes: true, attributeFilter: ['class'] });
+      }));
+      assert.ok(flashMs > 800 && flashMs < 1400, `${name}：閃 1 秒（量到 ${flashMs.toFixed(0)} ms）`);
+      await page.getByTestId('appearance-flash').fill('0');
+      const flashedAtZero = await page.getByTestId('preview-last').evaluate((el) => new Promise<boolean>((resolve) => {
+        const watch = new MutationObserver(() => { if (/flash-/.test(el.className)) resolve(true); });
+        watch.observe(el, { attributes: true, attributeFilter: ['class'] });
+        setTimeout(() => { watch.disconnect(); resolve(/flash-/.test(el.className)); }, 4500);
+      }));
+      assert.equal(flashedAtZero, false, `${name}：拉到 0 就不閃`);
+      // 捲到最下面：預覽還在畫面裡（跟著停在上面）
+      await page.getByTestId('appearance-reset').scrollIntoViewIfNeeded();
+      const box = (await preview.boundingBox())!;
+      const viewport = page.viewportSize()!;
+      assert.ok(box.y >= 0 && box.y < viewport.height / 2, `${name}：捲到下面預覽還看得到（y=${box.y.toFixed(0)}）`);
+      // 收合用的標題也停在上面、沒被捲走（手機上按它把預覽收起來）
+      const summary = (await page.locator('.look-preview > summary').boundingBox())!;
+      const scroller = (await page.locator('.settings').boundingBox())!;
+      assert.ok(summary.y >= scroller.y - 0.5, `${name}：預覽的標題沒被捲走（標題 y=${summary.y.toFixed(0)}，捲動區 y=${scroller.y.toFixed(0)}）`);
+      const controls = (await page.locator('.look-controls').boundingBox())!;
+      if (name === 'desktop') assert.ok(box.x > controls.x + controls.width - 1, '電腦：預覽在設定的右邊');
+      else assert.ok(box.width > viewport.width * 0.8, '手機：預覽在上面，佔滿寬度');
+      if (name === 'desktop') {
+        // 鍵盤走到拉桿：看得到焦點框（拉桿沒有邊框可以變色）
+        await page.getByTestId('appearance-scale').focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        const ring = await page.evaluate(() => { const el = document.activeElement!; return { testid: el.getAttribute('data-testid'), outline: getComputedStyle(el).outlineStyle }; });
+        assert.deepEqual(ring, { testid: 'appearance-scale', outline: 'solid' }, '拉桿有焦點框');
+      }
+      await page.getByTestId('appearance-reset').click();
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test('B1-5-5 對比提示：把文字調成和面板底色差不多，設定頁寫出是哪兩個顏色；照樣存得了', async () => {
   const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {
