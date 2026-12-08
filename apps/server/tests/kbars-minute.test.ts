@@ -5,7 +5,7 @@
 // - 同步：先寫暫存檔、雜湊對了才改名；manifest 一樣；我們出的舊檔刪掉，別的檔不碰；git 的工作樹裡拒絕。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { Bar, Instrument } from '@istock/sdk';
@@ -35,13 +35,16 @@ const dayOf = (day: string, source = 'sinopac') => [
   minute(day, 13, 29, 1005, 1008, 1000, 1002, 1000, source),
 ];
 
-async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch) {
+async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch, auto?: { tick?: () => void }) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const secrets: Record<string, string> = publishFetch ? { 'github.kbars-token': '0000-token' } : {}; // leak-ok: 測試用的假金鑰
   const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
   const minuteBusy = { v: false };
-  const kb = createKbars(host, { systemNow: () => clock.now, autoStart: false, exchangeBusy: async () => false, minuteBusy: () => minuteBusy.v, ...(publishFetch ? { publishFetch } : {}) });
+  const kb = createKbars(host, {
+    systemNow: () => clock.now, autoStart: auto !== undefined, exchangeBusy: async () => false, minuteBusy: () => minuteBusy.v, ...(publishFetch ? { publishFetch } : {}),
+    setTimer: (fn) => { if (auto) auto.tick = fn; return 1; }, clearTimer: () => {},
+  });
   const commands = kb.commands;
   const settle = async (): Promise<Record<string, unknown>> => {
     for (let i = 0; i < 400; i++) {
@@ -141,7 +144,7 @@ test('1 分 K 正在收集時不出；檔裡的分鐘不在一天之內就整個
   assert.equal((await b.storage.readBars({ instrument: ID, interval: '1m', from: 0, to: Number.MAX_SAFE_INTEGER })).bars.length, 0);
 });
 
-test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜湊、manifest 一樣；我們出的舊檔刪掉、別的檔不碰；內容變了的 1 分 K 同一個檔名重傳', async (t) => {
+test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜湊、manifest 一樣；只刪自己上次放的舊檔、別的檔不碰；內容變了的 1 分 K 先傳新的再換掉', async (t) => {
   const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
   const uploads: string[] = [];
   /** 上傳的那一刻，同步的資料夾裡已經有那個檔（先同步再上傳）。 */
@@ -201,7 +204,12 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
   mkdirSync(join(repo, '.git'));
   mkdirSync(join(repo, 'data'));
   await assert.rejects(async () => a.commands['kbars-mirror']!({ dir: join(repo, 'data') }), /git 的工作樹/);
-  assert.equal(checkMirrorDir(join(repo, 'data'))?.includes(repo), false, '原因裡沒有路徑');
+  const refused = checkMirrorDir(join(repo, 'data'));
+  assert.equal(!refused.ok && !refused.reason.includes(repo), true, '原因裡沒有路徑');
+  // 連結放在工作樹外面、指到工作樹裡面：照真正的位置判斷。
+  const outside = tempDir(t);
+  symlinkSync(join(repo, 'data'), join(outside, 'link'), 'dir');
+  await assert.rejects(async () => a.commands['kbars-mirror']!({ dir: join(outside, 'link') }), /git 的工作樹/);
   assert.deepEqual(await a.commands['kbars-mirror']!({ dir: mirror }), { result: 'ok', sync: 'nothingExported' });
 
   await a.commands['kbars-export']!({ full: true });
@@ -212,7 +220,7 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
   const local = JSON.parse(readFileSync(join(a.dir, 'kbars', 'manifest.json'), 'utf8')) as { full: { name: string; sha256: string }; minute: { files: MinuteEntry[] } };
   assert.equal(readFileSync(join(mirror, 'manifest.json'), 'utf8'), readFileSync(join(a.dir, 'kbars', 'manifest.json'), 'utf8'), 'manifest 一樣');
   for (const f of [local.full, local.minute.files[0]!]) assert.equal(await sha256File(join(mirror, f.name)), f.sha256, f.name);
-  assert.equal(existsSync(join(mirror, 'kbars-full-2020-01-01.sqlite')), false, '我們出的舊檔刪掉');
+  assert.equal(existsSync(join(mirror, 'kbars-full-2020-01-01.sqlite')), true, '第一次同步到這個資料夾：原本就在裡面的不刪（重裝、換資料夾時不會被當成多的）');
   assert.equal(readFileSync(join(mirror, 'notes.txt'), 'utf8'), 'keep', '別的檔不碰');
   assert.deepEqual([s.mirror.set, s.mirror.files], [true, 2]);
   assert.ok(uploads.includes('kbars-1m-2026-12.sqlite'));
@@ -226,12 +234,90 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
   const s2 = await a.settle() as unknown as Status;
   const changed = s2.manifest.minute!.files[0]!;
   assert.equal(changed.bars, 4);
-  assert.deepEqual(uploads.filter((x) => x.endsWith('.sqlite')), ['kbars-1m-2026-12.sqlite'], '只重傳變了的那個月');
+  assert.deepEqual(uploads.filter((x) => x.startsWith('kbars-')), ['kbars-1m-2026-12.sqlite.new'], '只重傳變了的那個月（先用另一個名字傳新的，傳好了才換）');
   assert.equal(await sha256File(join(mirror, changed.name)), changed.sha256);
   assert.deepEqual(assets['kbars-1m-2026-12']!.map((x) => x.name), ['kbars-1m-2026-12.sqlite'], '舊的附件換掉');
   // 沒變：不重傳。
   uploads.length = 0;
   await a.commands['kbars-publish']!({});
   await a.settle();
-  assert.deepEqual(uploads.filter((x) => x.endsWith('.sqlite')), []);
+  assert.deepEqual(uploads, [], '檔與 manifest 都沒變：都不重傳');
+
+  // 新的完整檔：上次自己放的舊完整檔刪掉，原本就在的不碰。
+  const oldFull = local.full.name;
+  await a.storage.importDailyBars([daily('2026-12-03', 1010, 995, 1002)]);
+  await a.commands['kbars-export']!({ full: true });
+  const s3 = await a.settle() as unknown as Status;
+  assert.equal(s3.job.error, undefined);
+  assert.equal(existsSync(join(mirror, oldFull)), false, '自己上次放的、不在 manifest 裡了：刪掉');
+  assert.equal(existsSync(join(mirror, 'kbars-full-2020-01-01.sqlite')), true);
+  assert.equal(existsSync(join(mirror, changed.name)), true, '1 分 K 照舊');
+  assert.equal(readFileSync(join(mirror, 'notes.txt'), 'utf8'), 'keep');
+});
+
+test('manifest 壞了：不當成空的（不出少了 1 分 K 的 manifest、不刪資料夾裡的檔）；同步失敗照樣上傳', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const a = await server(t, clock);
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars(dayOf('2026-12-01'));
+  const mirror = tempDir(t);
+  await a.commands['kbars-mirror']!({ dir: mirror });
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await a.commands['kbars-minute-export']!({ month: '2026-12' });
+  await a.settle();
+  const before = readdirSync(mirror).sort();
+  assert.ok(before.includes('kbars-1m-2026-12.sqlite'));
+  writeFileSync(join(a.dir, 'kbars', 'manifest.json'), '{ 壞掉');
+  await a.commands['kbars-export']!({ full: true });
+  const s = await a.settle() as unknown as Status;
+  assert.match(String(s.job.error), /manifest\.json 壞了/);
+  assert.deepEqual(readdirSync(mirror).sort(), before, '資料夾沒動');
+  assert.equal(readFileSync(join(a.dir, 'kbars', 'manifest.json'), 'utf8'), '{ 壞掉', '不自己覆蓋');
+  await assert.rejects(async () => a.commands['kbars-minute-export']!({}), /壞了/);
+  assert.match(JSON.stringify((s as unknown as { manifest: unknown }).manifest), /壞了/);
+});
+
+test('同步時一個檔失敗：其他的照做，manifest 與舊檔先不動、下一次再補', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const a = await server(t, clock);
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars(dayOf('2026-12-01'));
+  const mirror = tempDir(t);
+  await a.commands['kbars-mirror']!({ dir: mirror });
+  // 1 分 K 的檔名在資料夾裡是一個資料夾：改名過去會失敗。
+  mkdirSync(join(mirror, 'kbars-1m-2026-12.sqlite'));
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await a.commands['kbars-minute-export']!({ month: '2026-12' });
+  const s = await a.settle() as unknown as Status;
+  assert.match(String(s.mirror.last.error), /1 個檔沒有同步成功/);
+  assert.equal((JSON.parse(readFileSync(join(mirror, 'manifest.json'), 'utf8')) as { minute?: unknown }).minute, undefined, 'manifest 先不換（還是只有日 K 的那一份）');
+  assert.ok(readdirSync(mirror).some((n) => n.startsWith('kbars-full-')), '其他的檔照做');
+  assert.equal(readdirSync(mirror).filter((n) => n.endsWith('.tmp')).length, 0, '暫存檔清掉');
+});
+
+test('官方日 K 還沒公布的月份：交易所又補完一次才再出，不每 10 分鐘整個月重出', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const auto: { tick?: () => void } = {};
+  const a = await server(t, clock, undefined, auto);
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars([...dayOf('2026-12-01'), ...dayOf('2026-12-18')]);
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await a.storage.setSetting('exchange.status', JSON.stringify({ lastResult: 'ok', lastSuccessAt: 1 }));
+  await markMinuteDirty(a.storage, ['2026-12']);
+  const fire = async () => { auto.tick!(); await new Promise((r) => setTimeout(r, 30)); return await a.settle() as unknown as Status & { job: { startedAt: number } }; };
+  const first = await fire();
+  assert.equal(first.job.result.minute.pending, 1);
+  clock.now += 10 * 60_000_000;
+  const second = await fire();
+  assert.equal(second.job.startedAt, first.job.startedAt, '交易所沒再補完：不重出');
+  await a.storage.importDailyBars([daily('2026-12-18', 1010, 995, 1002)]);
+  await a.storage.setSetting('exchange.status', JSON.stringify({ lastResult: 'ok', lastSuccessAt: 2 }));
+  clock.now += 10 * 60_000_000;
+  const third = await fire();
+  assert.notEqual(third.job.startedAt, first.job.startedAt);
+  assert.equal(third.job.result.minute.pending, 0);
+  assert.deepEqual(await minuteDirty(a.storage), []);
 });
