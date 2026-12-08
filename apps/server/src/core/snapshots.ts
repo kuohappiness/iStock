@@ -87,6 +87,11 @@ export interface SnapshotStore {
   tick(now: Micros): void;
   /** 啟動時刷新整個市場一次，算在 now 所在的時段裡（那個時段已經刷新過就不查）。回傳刷新了幾檔；預算不夠、停掉或不查時是 0。 */
   refresh(now: Micros): Promise<number>;
+  /**
+   * 只查這幾檔（到價提醒的補查，第一批 4c 第 2 點）：經過查詢的排程，回來的照同樣的規則併進來、送一則「快照有新版」。
+   * 回傳有回來的那幾檔與查的時間；沒查完（停掉、預算不夠、失敗）回 undefined。不算時段、不碰帳上的時段。
+   */
+  query(instruments: readonly InstrumentId[]): Promise<ReadonlyMap<InstrumentId, Micros> | undefined>;
   get(instrument: InstrumentId): Snapshot | undefined;
   all(): Snapshot[];
   readonly version: number;
@@ -111,6 +116,9 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let refreshCount = 0;
   let doneSlot = -Infinity;
   let running: Promise<number> | undefined;
+  /** 只查幾檔的那幾次（idle 等它們）。 */
+  const queries = new Set<Promise<unknown>>();
+  let queryCount = 0;
 
   /** 這一天的時段：收盤後那一份還沒拿到（帳上沒記「拿到了」）時，加上備用的時段。 */
   const slots = (): Micros[] => {
@@ -311,11 +319,50 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       }
       return refresh(slot);
     },
+    query(ids) {
+      const day = tradingDay;
+      if (day === undefined || !ids.length) return Promise.resolve(undefined);
+      const run = (async () => {
+        const fresh = new Map<InstrumentId, Micros>();
+        // 每一次的請求名稱都不一樣：不和之前還沒回來的那一次合併（那一次是接回之前送的）。
+        const n = ++queryCount;
+        for (let i = 0; i < ids.length; i += SNAPSHOT_BATCH) {
+          const batch = ids.slice(i, i + SNAPSHOT_BATCH);
+          const askedAt = options.now?.() ?? 0;
+          const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
+            kind: 'snapshot', key: `snapshot.query|${n}|${i}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: true,
+            isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
+          });
+          if (!outcome.ok) {
+            options.log?.warn('snapshots.query-failed', { reason: outcome.reason, code: outcome.code });
+            return undefined;
+          }
+          for (const incoming of outcome.value) {
+            if (incoming.tradingDay !== day || tradingDay !== day) continue;
+            const next = combine(snapshots.get(incoming.instrument), incoming);
+            set(next);
+            fresh.set(incoming.instrument, askedAt);
+          }
+        }
+        if (fresh.size && tradingDay === day) {
+          version++;
+          options.onVersion(version, fresh);
+          if (options.persist) await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
+        }
+        return fresh;
+      })();
+      queries.add(run);
+      void run.finally(() => queries.delete(run)).catch(() => undefined);
+      return run;
+    },
     get: (instrument) => snapshots.get(instrument),
     all: () => [...snapshots.values()],
     get version() { return version; },
     get refreshedAt() { return refreshedAt; },
     get refreshCount() { return refreshCount; },
-    async idle() { if (running) await running; },
+    async idle() {
+      if (running) await running;
+      while (queries.size) await Promise.allSettled([...queries]);
+    },
   };
 }

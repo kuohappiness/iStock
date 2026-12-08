@@ -105,6 +105,8 @@ export interface CoreOptions {
   log?: Logger | undefined;
   /** 自己每 50 毫秒跑一次 tick（測試不開，手動呼叫）。 */
   autoTick?: boolean;
+  /** 兩次 tick 隔多久當成電腦睡著過（到價提醒的中斷，4c）；測試的時鐘一步走很多秒時放大。 */
+  sleepGapMicros?: number;
 }
 
 export interface Core {
@@ -325,22 +327,31 @@ export function createCore(options: CoreOptions): Core {
       snapshot: (id) => snapshots.get(id),
       mode: (id) => subscriptions.mode(id),
       watching: () => inSession(clock.now()),
+      phase: () => phaseAt(clock.now()),
+      connected: () => sourceState === 'connected',
     },
     quota: () => subscriptions.baseLimit,
+    // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
+    backfill: (ids) => snapshots.query(ids),
+    timers,
+    venue,
+    ...(options.sleepGapMicros === undefined ? {} : { sleepGapMicros: options.sleepGapMicros }),
     onInstruments: (list) => { if (!stopped) subscriptions.setDemand(ALERTS_DEVICE, 'alert', list); },
   });
 
   const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
 
-  /** 盤中而且來源連著：今天是交易日、在開盤到收盤之間（不含盤後定價）（到價提醒的「改用快照」只在這時計時、推；來源斷線歸 4c）。 */
-  const inSession = (now: Micros) => {
-    if (sourceState !== 'connected') return false;
+  /** 今天的盤：還沒開盤、盤中（開盤到收盤，不含盤後定價）、收盤後；不是交易日（或還沒換到今天）是 undefined（到價提醒 4c）。 */
+  const phaseAt = (now: Micros): 'pre' | 'open' | 'post' | undefined => {
     const { day, microsOfDay } = localParts(now, venue);
-    if (calendar.isTradingDay(venue, day) === false || tradingDay !== day) return false;
+    if (calendar.isTradingDay(venue, day) === false || tradingDay !== day) return undefined;
     const minute = Math.floor(microsOfDay / 60_000_000);
     const { open, close } = SESSION_MINUTES[venue];
-    return minute >= open && minute < close;
+    return minute < open ? 'pre' : minute < close ? 'open' : 'post';
   };
+
+  /** 盤中而且來源連著（到價提醒的「改用快照」只在這時計時、推；來源斷線歸 4c）。 */
+  const inSession = (now: Micros) => sourceState === 'connected' && phaseAt(now) === 'open';
 
   /**
    * 當天的商品資料與參考價：market.sqlite 裡有這一天的就用（重開不再查一次；查詢停掉的那天重開也有參考價，

@@ -153,6 +153,8 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
     quota: 200,
     systemNow,
     timers,
+    // 手動的時鐘一步走好幾秒：不當成電腦睡著過（到價提醒 4c）。測睡著的自己給。
+    sleepGapMicros: 24 * 3600_000_000,
     ...options.core,
     // 手動的時鐘一步就走好幾秒、不等查詢回來；查詢的逾時照測試的時鐘算會在查詢回來前就到。逾時的測試自己給。
     schedulerLimits: { queryTimeoutMs: 24 * 3600_000, ...options.core?.schedulerLimits },

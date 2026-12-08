@@ -216,3 +216,20 @@ test('3-8 查詢停掉的那天重開：商品資料與參考價從 market.sqlit
   assert.equal(snap.referencePrice, first.sim.market.plan(first.sim.market.instruments[3]!, DAY).referencePrice);
   await again.stop();
 });
+
+test('第一批 4c 第 2 點 只查幾檔（補查）：經過查詢的排程，回來的併進快照、送新版；查詢停掉了回 undefined', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('09:30:00') });
+  await h.settle();
+  const ids = ['SIM:A001', 'SIM:A002'];
+  const before = h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
+  const version = h.core.snapshots.version;
+  const fresh = await h.core.snapshots.query(ids);
+  assert.deepEqual([...fresh!.keys()].sort(), ids);
+  assert.equal(h.adapterCalls.filter((c) => c.kind === 'snapshots').length - before, 1);
+  assert.equal(h.core.snapshots.version, version + 1, '送一則新版');
+  assert.equal(h.core.snapshots.get('SIM:A001')!.tradingDay, DAY);
+  assert.equal(await h.core.snapshots.query([]), undefined);
+  h.sim.setSnapshotResult('rateLimited');
+  assert.equal(await h.core.snapshots.query(ids), undefined, '超過限制：當天停掉');
+  assert.equal(await h.core.snapshots.query(ids), undefined, '停掉之後不再查');
+});

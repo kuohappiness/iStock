@@ -15,18 +15,26 @@
 //   接回即時再推一則；同一檔一天最多推 💡 2 次。用快照的那幾檔每次快照用當天最高、最低價判斷（onSnapshots，4c 的比法）。
 // - 推播：觸發後 💡 5 分鐘內送不出去的照 push.ts 重送；各段的時間（成交、收到、判斷完、交給推播服務、推播服務回應、手機收到）
 //   只放記憶體（B1-4-10，最近 💡 100 則）。
+// - 4c 斷線與補查（trackOutage）：盤中來源斷線、電腦睡著又醒來（兩次 tick 隔太久）、伺服器重開，都算一段中斷。
+//   斷了 💡 30 秒還沒接回推「行情中斷，提醒暫停」（一天最多 💡 6 段，之後只記不推）；接回時每台各看一次：「中斷」送到了的推「恢復」，
+//   還沒送到的取消它的重送、改送合成的一則「行情曾中斷 X 分鐘」。同一段共用一個 tag。
+//   接回後補查（recheckOutage）：還沒到的那幾檔查一次快照（💡 10 秒沒回、查詢停掉就記「沒補查到」、推一則），用當天最高、最低價
+//   和斷線那一刻記下的比（重開的用 4a 存的基準），比法和快照判斷同一套（checkSnapshot），觸發的標「晚到」與中斷的時段。
+//   接回之後每一檔的第一筆成交觸發的也標晚到（價格是在中斷期間越過的，還是那一筆才越過，看不出來）。
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
   alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, formatBp, formatPrice, isAlertCondition, isChangeCondition,
   isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
 } from '@istock/model';
 import type {
-  Alert, AlertChange, AlertCommand, AlertEvent, AlertNote, AlertResult, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay,
+  Alert, AlertChange, AlertCommand, AlertEvent, AlertNote, AlertResult, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue,
 } from '@istock/model';
 import type { Storage } from '../storage/storage.ts';
 import type { AlertRecord } from '../storage/userdata-db.ts';
 import { ALERT_LIMITS, isValidId, isValidInstrument } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
+import { realTimers } from './scheduler.ts';
+import type { Timers } from './scheduler.ts';
 
 /** 💡 重開時多久以內的「待送」補送；觸發後送不出去的也重送到這麼久（系統時鐘，微秒）。 */
 export const RESEND_WITHIN_MICROS = 5 * 60 * 1_000_000;
@@ -36,6 +44,18 @@ export const SNAPSHOT_NOTICE_MICROS = 60 * 1_000_000;
 export const SNAPSHOT_NOTICES_PER_DAY = 2;
 /** 💡 不同商品的提醒最多佔即時訂閱額度的幾成。 */
 export const ALERT_QUOTA_SHARE = 0.5;
+/** 💡 行情斷了多久還沒接回，推「行情中斷，提醒暫停」（4c 第 1 點）。 */
+export const OUTAGE_NOTICE_MICROS = 30 * 1_000_000;
+/** 💡 一天最多推幾段中斷（第 7 段起只記不推；推過「中斷」的那段一定推「恢復」）。 */
+export const OUTAGE_NOTICES_PER_DAY = 6;
+/** 💡 補查的快照多久沒回算沒補查到（毫秒）。 */
+export const BACKFILL_TIMEOUT_MS = 10_000;
+/** 💡 兩次 tick 隔了這麼久，當成電腦睡著過（核心可以改）。 */
+export const SLEEP_GAP_MICROS = 10 * 1_000_000;
+/** 💡 醒來之後等來源回報狀態多久才算接回、才推「中斷」：睡醒時來源常常還寫著連著，過幾秒才發現斷了。 */
+export const WAKE_SETTLE_MICROS = 10 * 1_000_000;
+/** 中斷的時段留最近幾段（量測用）。 */
+const OUTAGES_KEPT = 50;
 /** 💡 各段時間留最近幾則。 */
 const TIMINGS_KEPT = 100;
 /** 💡 即時訂閱斷了多久以上，才用快照補比那一段（剛設好、訂閱還在等回應的那一瞬間不算）。 */
@@ -69,11 +89,15 @@ export interface AlertMarket {
   mode?(id: InstrumentId): 'realtime' | 'snapshot' | undefined;
   /** 現在是盤中而且來源連著（「改用快照」只在這時計時）。 */
   watching?(): boolean;
+  /** 今天的盤（4c）：還沒開盤、盤中（開盤到收盤，不含盤後定價）、收盤後；不是交易日是 undefined。和 connected 都有才看中斷。 */
+  phase?(): 'pre' | 'open' | 'post' | undefined;
+  /** 行情來源連著（4c）。 */
+  connected?(): boolean;
 }
 
 /** 推播的內容（還沒加密）：標題是代號與名稱，內文是條件與觸發的價格、時間；tag 讓重送合成一則。 */
 export interface AlertPayload {
-  /** alert：一條提醒的紀錄；notice：狀態通知（改用快照、恢復即時）。 */
+  /** alert：一條提醒的紀錄；notice：狀態通知（改用快照、恢復即時、行情中斷與恢復、沒補查到）。 */
   kind: 'alert' | 'notice';
   title: string;
   body: string;
@@ -103,8 +127,34 @@ export interface AlertDelivery {
   devices: DeliveryDevice[];
 }
 
+/** 送給哪幾台（沒給：每一台訂了推播的）；key 讓之後取消得掉（4c 第 1 點）。 */
+export interface NoticeTarget {
+  only?: readonly string[];
+  except?: readonly string[];
+  key?: string;
+}
+
 /** 送出一則推播給每一台訂了推播的裝置；retryUntil 之前送不出去的重送（系統時鐘，微秒）。 */
-export type AlertNotifier = (payload: AlertPayload, retryUntil: Micros, onDevice?: (device: DeliveryDevice) => void) => Promise<AlertDelivery>;
+export type AlertNotifier = (payload: AlertPayload, retryUntil: Micros, onDevice?: (device: DeliveryDevice) => void, target?: NoticeTarget) => Promise<AlertDelivery>;
+/** 取消帶這個 key 的、還沒送出去的與等著重送的（正在送的那一次擋不住）。 */
+export type AlertCancel = (key: string) => void;
+
+/** 一段中斷（4c；只放記憶體，量測用）。時間是系統時鐘（微秒）。 */
+export interface AlertOutage {
+  tradingDay: TradingDay;
+  /** 那一天的第幾段。 */
+  index: number;
+  /** 斷掉的那一刻；伺服器重開的是重開的那一刻（停著的那段看不出從什麼時候開始）。 */
+  from: Micros;
+  to?: Micros;
+  restart: boolean;
+  /** 電腦睡著過。 */
+  slept: boolean;
+  /** none：只記不推（太短、盤後、一天第 7 段起）；notice：推了「中斷」（接回時推「恢復」或合成的一則）；merged：只推了「曾中斷」。 */
+  pushed: 'none' | 'notice' | 'merged';
+  /** 補查：done 查到了、missed 沒補查到、skipped 不用查（沒有還沒到的、換日了）。 */
+  backfill?: 'done' | 'missed' | 'skipped';
+}
 
 /** 一則提醒各段的時間（B1-4-10；只放記憶體）：成交、伺服器收到、判斷完、每台的交給推播服務、推播服務回應、手機收到。 */
 export interface AlertTiming {
@@ -126,14 +176,24 @@ export interface AlertServiceOptions {
   quota?: () => number;
   /** 有啟用的提醒的那幾檔變了（核心照它訂成交）。 */
   onInstruments?: (instruments: InstrumentId[]) => void;
+  /**
+   * 補查用（4c 第 2 點）：查這幾檔的快照、併進快照之後回傳有回來的那幾檔與查的時間；查不到（查詢停掉、預算不夠、失敗）回 undefined。
+   * 沒有就不補查（記成沒補查到）。
+   */
+  backfill?: (instruments: InstrumentId[]) => Promise<ReadonlyMap<InstrumentId, Micros> | undefined>;
+  timers?: Timers | undefined;
+  /** 通知裡的時間照這個市場的當地時間寫。 */
+  venue?: Venue;
+  /** 兩次 tick 隔多久當成睡著過（測試的時鐘一步走很多秒時放大）。 */
+  sleepGapMicros?: number;
   log?: Logger | undefined;
 }
 
 export interface AlertService {
   /** 從資料庫讀進來（啟動時，換日之後）。 */
   load(): Promise<void>;
-  /** 接上送推播的那一邊，補送重開前「待送」的（5 分鐘內）、更早的改成「沒送到」。 */
-  start(notifier: AlertNotifier): Promise<void>;
+  /** 接上送推播的那一邊，補送重開前「待送」的（5 分鐘內）、更早的改成「沒送到」。cancel 讓「中斷」還沒送到的取消得掉（4c）。 */
+  start(notifier: AlertNotifier, cancel?: AlertCancel): Promise<void>;
   list(): Alert[];
   /** 最近 7 天的紀錄（新的在前）。 */
   events(): Promise<AlertEvent[]>;
@@ -148,7 +208,7 @@ export interface AlertService {
   onEvent(listener: (event: AlertEvent) => void): () => void;
   /** 有啟用的提醒的那幾檔（4b 訂閱用）。 */
   instruments(): InstrumentId[];
-  /** 核心的 tick：看哪幾檔拿不到即時訂閱（4b 第 1 點）。 */
+  /** 核心的 tick：看行情有沒有中斷（4c 第 1 點）、哪幾檔拿不到即時訂閱（4b 第 1 點）。 */
   tick(): void;
   /** 快照更新了：用快照的那幾檔照當天最高、最低價判斷（4b 第 2 點）。fresh 是這一份有回來的那幾檔與查的時間（沒給：全部、現在）。 */
   onSnapshots(fresh?: ReadonlyMap<InstrumentId, Micros>): void;
@@ -161,6 +221,8 @@ export interface AlertService {
   received(deviceId: string, eventId: number, at: Micros): void;
   /** 最近幾則的各段時間（舊的在前）。 */
   timings(): AlertTiming[];
+  /** 最近幾段中斷（舊的在前；還沒接回的那段沒有 to）。 */
+  outages(): AlertOutage[];
   /** 等寫入與推播都做完（測試用）。 */
   idle(): Promise<void>;
 }
@@ -221,6 +283,37 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   let lastInstruments = '';
   const timings = new Map<number, AlertTiming>();
   const inflight = new Set<Promise<unknown>>();
+  const timers = options.timers ?? realTimers;
+  const venue: Venue = options.venue ?? 'TWSE';
+  const sleepGap = options.sleepGapMicros ?? SLEEP_GAP_MICROS;
+  let cancelNotice: AlertCancel | undefined;
+
+  /** 正在進行的那段中斷（4c），加上只有這裡用的：斷線那一刻記下的高低、「中斷」送到了哪幾台、醒來的時間。 */
+  interface OutageState extends AlertOutage {
+    /** 還沒到的提醒 → 斷線那一刻當天的最高（往上的條件）或最低價；補查時拿它比。 */
+    known: Map<string, number | undefined>;
+    sentTo: Set<string>;
+    wokeAt?: Micros;
+    /** 有一段在盤中（盤後才重開、才接回的不推）。 */
+    inSession: boolean;
+    /** 一天第 7 段起：只記不推。 */
+    quiet: boolean;
+  }
+  let outage: OutageState | undefined;
+  const outageLog: OutageState[] = [];
+  /** 每天第幾段、推了幾段。 */
+  const outageCount = new Map<TradingDay, number>();
+  const outageNotices = new Map<TradingDay, number>();
+  let lastTickAt: Micros | undefined;
+  let lastPhase: 'pre' | 'open' | 'post' | undefined;
+  /** 載入之後還沒看過「伺服器重開」那一段（第一次 tick 看）。 */
+  let restartPending = false;
+  /** 接回之後還沒收到第一筆成交的那幾檔：那一筆觸發的標晚到（帶著中斷的時段）。補查查到了、換日就拿掉。 */
+  const lateFirst = new Map<InstrumentId, { from?: Micros; to: Micros }>();
+  /** 正在補查的那幾檔：這段時間回來的快照不照 4b 判斷（補查用同一套比法一起做）。 */
+  const backfilling = new Set<InstrumentId>();
+  /** 補查一段一段做。 */
+  let rechecks: Promise<void> = Promise.resolve();
 
   const track = <T>(promise: Promise<T>): Promise<T> => {
     inflight.add(promise);
@@ -342,22 +435,39 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     return price;
   };
 
+  const hhmm = (ts: Micros) => microsToLocalText(ts, venue).slice(11, 16);
+  /** 中斷的時段寫成字：「09:10～09:12」；重開的看不出從什麼時候開始：「伺服器重開，到 09:12」。 */
+  const spanText = (from: Micros | undefined, to: Micros | undefined) => {
+    if (to === undefined) return '';
+    return from === undefined ? `伺服器重開，到 ${hhmm(to)}` : `${hhmm(from)}～${hhmm(to)}`;
+  };
+
   const payloadFor = (record: Pick<AlertRecord, 'id' | 'instrument' | 'condition' | 'value'>, event: AlertEvent): AlertPayload => {
     const info = market.instrument(record.instrument);
     const decimals = info?.priceDecimals ?? 2;
     const title = info ? `${info.symbol} ${info.name}` : parseInstrumentId(record.instrument).symbol;
     const parts = [describeCondition(record, decimals, event.level)];
-    if (event.kind === 'unsure') parts.push('判斷不了這段時間有沒有碰到');
+    const span = spanText(event.gapFrom, event.gapTo);
+    if (event.kind === 'unsure') parts.push(event.via === 'backfill' ? `判斷不了行情中斷（${span}）時有沒有碰到` : '判斷不了這段時間有沒有碰到');
     if (event.price !== undefined && event.via === 'trade') parts.push(`成交 ${formatPrice(event.price, decimals)}`);
     if (event.price !== undefined && event.via !== 'trade') parts.push(`現價 ${formatPrice(event.price, decimals)}`);
     if (event.tradeTs !== undefined) parts.push(microsToLocalText(event.tradeTs, venueOf(record.instrument)).slice(11, 19));
     if (event.via === 'snapshot') parts.push('快照判斷，最多晚 30 分鐘');
+    else if (event.via === 'backfill' && event.kind === 'trigger') parts.push(`行情中斷（${span}）時碰到，晚到`);
+    else if (event.late === 'late' && span) parts.push(`行情中斷（${span}）之後的第一筆，晚到`);
     else if (event.late === 'late') parts.push('晚到');
     return {
       kind: 'alert', title, body: parts.join('，'), tag: alertTag(record.id, event.tradingDay), instrument: record.instrument,
       url: `/?instrument=${encodeURIComponent(record.instrument)}`, ...(event.id >= 0 ? { eventId: event.id } : {}),
     };
   };
+
+  /** 「沒補查到」那一則（4c 第 3 點）。 */
+  const noBackfillPayload = (event: AlertEvent): AlertPayload => ({
+    kind: 'notice', title: '中斷期間的提醒沒辦法補查',
+    body: `行情中斷（${spanText(event.gapFrom, event.gapTo)}）的那段查不到快照，這段時間碰到的提醒可能漏掉`,
+    tag: `alert-backfill:${event.tradingDay}:${event.gapTo ?? event.createdAt}`, url: '/', ...(event.id >= 0 ? { eventId: event.id } : {}),
+  });
 
   /** 記下各段的時間（判斷完的那一刻）。 */
   const startTiming = (event: AlertEvent, judgedAt: Micros) => {
@@ -416,12 +526,12 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     track(run().catch((error: unknown) => log?.error('alert.push-state-failed', error, { alert: event.alertId })));
   };
 
-  /** 狀態通知（改用快照、恢復即時）：沒有紀錄，送不出去的照樣重送到 5 分鐘。 */
-  const notice = (payload: AlertPayload) => {
+  /** 狀態通知（改用快照、恢復即時、行情中斷與恢復）：沒有紀錄，送不出去的照樣重送到 5 分鐘。 */
+  const notice = (payload: AlertPayload, target?: NoticeTarget, onDevice?: (device: DeliveryDevice) => void) => {
     const deliver = notifier;
     if (!deliver) return;
-    track(deliver(payload, systemNow() + RESEND_WITHIN_MICROS).then(
-      (result) => { if (!result.sent) log?.warn('alert.notice-not-sent'); },
+    track(deliver(payload, systemNow() + RESEND_WITHIN_MICROS, onDevice, target).then(
+      (result) => { if (!result.sent && result.devices.length) log?.warn('alert.notice-not-sent'); },
       (error: unknown) => log?.error('alert.notice-failed', error),
     ));
   };
@@ -434,6 +544,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     recvTs?: Micros;
     via: AlertEvent['via'];
     late: AlertEvent['late'];
+    gapFrom?: Micros;
+    gapTo?: Micros;
   }
 
   /** 觸發：同一個交易寫紀錄、停用一次性的、記下最後觸發的交易日；寫好才送推播。判斷不了的只記下今天標過、寫紀錄、送推播。 */
@@ -454,6 +566,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       recvTs: hit.recvTs ?? now, late: hit.late, via: hit.via, push: 'pending', createdAt: now,
       ...(hit.ts === undefined ? {} : { tradeTs: hit.ts }), ...(hit.price === undefined ? {} : { price: hit.price }),
       ...(record.level === undefined ? {} : { level: record.level }),
+      ...(hit.gapFrom === undefined ? {} : { gapFrom: hit.gapFrom }), ...(hit.gapTo === undefined ? {} : { gapTo: hit.gapTo }),
     };
     log?.info(hit.kind === 'trigger' ? 'alert.triggered' : 'alert.unsure', { alert: record.id, instrument: record.instrument, via: hit.via });
     if (hit.kind === 'trigger') emitChange({ alerts: [alertView(record)], deleted: [] });
@@ -480,8 +593,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     })());
   };
 
-  const tradeHit = (trade: Trade): Hit => ({
-    kind: 'trigger', ts: trade.ts, price: trade.price, via: 'trade', late: 'no', ...(trade.recvTs === undefined ? {} : { recvTs: trade.recvTs }),
+  const tradeHit = (trade: Trade, gap?: { from?: Micros; to: Micros }): Hit => ({
+    kind: 'trigger', ts: trade.ts, price: trade.price, via: 'trade', late: gap ? 'late' : 'no', ...(trade.recvTs === undefined ? {} : { recvTs: trade.recvTs }),
+    ...(gap?.from === undefined ? {} : { gapFrom: gap.from }), ...(gap ? { gapTo: gap.to } : {}),
   });
 
   /** 晚到的舊成交：還沒到、今天還沒響過、這一筆到了價位的，照樣觸發；之後那一檔下一筆看全部（邊不一定和最新的價格一致）。 */
@@ -506,6 +620,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (trade.ts < (lastTs.get(trade.instrument) ?? -Infinity)) { lateTrade(list, trade, day); return; }
     // 時間比收到的時間晚太多（來源的時鐘錯了）的不記成最新的時間：不然那一檔當天之後的成交都被當成舊的。
     if (trade.ts <= (trade.recvTs ?? systemNow()) + FUTURE_SLACK_MICROS) lastTs.set(trade.instrument, trade.ts);
+    // 中斷接回之後的第一筆：這一筆觸發的標晚到（越過價位的可能是中斷期間）。
+    const gap = lateFirst.get(trade.instrument);
+    if (gap) lateFirst.delete(trade.instrument);
     const price = trade.price;
     const previous = lastPrice.get(trade.instrument);
     lastPrice.set(trade.instrument, price);
@@ -530,7 +647,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       if (isChangeCondition(record.condition) && record.levelDay !== day) continue;
       const result = step(record.condition, record.level, record.side, price, record.lastTriggeredDay === day);
       if (result.kind === 'same') continue;
-      if (result.kind === 'trigger') { trigger(record, tradeHit(trade), day); continue; }
+      if (result.kind === 'trigger') { trigger(record, tradeHit(trade, gap), day); continue; }
       record.side = result.side;
       if (result.side === 'pending') setBase(record);
       persistState(record);
@@ -575,6 +692,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const instrument of touched) rebuild(instrument);
     lastPrice.clear();
     lastTs.clear();
+    lateFirst.clear();
     if (touched.size) emitChange({ alerts: [...alerts.values()].filter((a) => touched.has(a.instrument)).map(alertView), deleted: [] });
   };
 
@@ -700,6 +818,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    * 「改用快照」（超過的照樣標出來）。同一天的狀態通知共用一個 tag（手機上互相蓋掉），所以內文寫的是現況：目前用快照的全部列出來。
    */
   const tick = () => {
+    trackOutage();
     if (!market.mode) return;
     const now = systemNow();
     if (now - lastModeCheck < MODE_CHECK_MICROS) return;
@@ -760,7 +879,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    * 或最新價已經在線的另一邊，就觸發並標明「快照」；記下的高點本來就碰過價位、新的又沒有更高的，看不出這段時間有沒有再碰到：
    * 標「判斷不了」（一天一次）、不觸發。比完把基準換成這一份快照的高低（下一次只看新的）。
    */
-  const checkSnapshot = (record: AlertRecord, snapshot: Snapshot, day: TradingDay, via: AlertEvent['via']): boolean => {
+  const checkSnapshot = (
+    record: AlertRecord, snapshot: Snapshot, day: TradingDay, via: AlertEvent['via'],
+    extra: { known?: { value: number | undefined }; gapFrom?: Micros; gapTo?: Micros } = {},
+  ): boolean => {
     if (!record.enabled || record.level === undefined || record.lastTriggeredDay === day) return false;
     if (isChangeCondition(record.condition) && record.levelDay !== day) return false;
     const up = isUpCondition(record.condition);
@@ -775,12 +897,15 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       persistState(record);
       return true;
     }
-    const known = record.baseDay === day ? (up ? record.baseHigh : record.baseLow) : undefined;
+    const known = extra.known ? extra.known.value : record.baseDay === day ? (up ? record.baseHigh : record.baseLow) : undefined;
     const extreme = up ? snapshot.high : snapshot.low;
     const newer = extreme !== undefined && (known === undefined || (up ? extreme > known : extreme < known));
     const hit = (newer && reached(record.condition, record.level, extreme)) || (last !== undefined && reached(record.condition, record.level, last));
     // 只看得出碰過、看不出幾點碰到：不編成交時間，價格寫快照的最新價。
-    const base = { via, late: 'late' as const, ...(last === undefined ? {} : { price: last }) };
+    const base = {
+      via, late: 'late' as const, ...(last === undefined ? {} : { price: last }),
+      ...(extra.gapFrom === undefined ? {} : { gapFrom: extra.gapFrom }), ...(extra.gapTo === undefined ? {} : { gapTo: extra.gapTo }),
+    };
     if (hit) { trigger(record, { kind: 'trigger', ...base }, day); return true; }
     let changed = false;
     if (known !== undefined && reached(record.condition, record.level, known) && record.lastUnsureDay !== day) {
@@ -806,6 +931,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const [instrument, list] of [...index]) {
       const mode = market.mode(instrument);
       noteMode(instrument, mode, now);
+      // 正在補查的：補查那邊用同一份快照一起比（標中斷的時段），這裡不看。
+      if (backfilling.has(instrument)) continue;
       // 這一份沒有這一檔（查到一半失敗）：不看，補比的記號也留著。
       const askedAt = fresh ? fresh.get(instrument) : now;
       if (askedAt === undefined) continue;
@@ -831,6 +958,202 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       lastPrice.delete(instrument);
     }
     if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
+  };
+
+  // ---- 4c 斷線與補查 ----
+
+  const outageTag = (o: AlertOutage) => `alert-outage:${o.tradingDay}:${o.index}`;
+  const outageView = (o: OutageState): AlertOutage => {
+    const { known: _k, sentTo: _s, wokeAt: _w, inSession: _i, quiet: _q, ...view } = o;
+    return { ...view };
+  };
+
+  /** 斷線那一刻當天的最高（往上的條件）或最低價：記下的基準和現在快照的取極值（基準是別天的就只看快照）。 */
+  const knownExtreme = (record: AlertRecord, day: TradingDay): number | undefined => {
+    const up = isUpCondition(record.condition);
+    const base = record.baseDay === day ? (up ? record.baseHigh : record.baseLow) : undefined;
+    const s = todaySnapshot(record.instrument);
+    const current = up ? s?.high : s?.low;
+    if (base === undefined) return current;
+    if (current === undefined) return base;
+    return up ? Math.max(base, current) : Math.min(base, current);
+  };
+
+  const startOutage = (day: TradingDay, from: Micros, now: Micros, how: { restart: boolean; slept: boolean; inSession: boolean }) => {
+    const n = (outageCount.get(day) ?? 0) + 1;
+    outageCount.set(day, n);
+    const known = new Map<string, number | undefined>();
+    // 重開的用 4a 存的基準（記憶體裡的高低是重開之後才有的）。
+    if (!how.restart) for (const list of index.values()) for (const record of list) if (record.side === 'pending') known.set(record.id, knownExtreme(record, day));
+    const o: OutageState = {
+      tradingDay: day, index: n, from, restart: how.restart, slept: how.slept, pushed: 'none', known, sentTo: new Set(), inSession: how.inSession, quiet: false,
+      ...(how.slept ? { wokeAt: now } : {}),
+    };
+    outage = o;
+    outageLog.push(o);
+    while (outageLog.length > OUTAGES_KEPT) outageLog.shift();
+    log?.warn('alert.outage-start', { index: n, restart: how.restart, slept: how.slept });
+  };
+
+  /** 斷了 30 秒還沒接回：推「行情中斷，提醒暫停」（一天最多 6 段）。記下送到了哪幾台（接回時那幾台推「恢復」）。 */
+  const announce = (o: OutageState) => {
+    if (!notifier) return;
+    const count = outageNotices.get(o.tradingDay) ?? 0;
+    if (count >= OUTAGE_NOTICES_PER_DAY) {
+      o.quiet = true;
+      log?.info('alert.outage-quiet', { index: o.index });
+      return;
+    }
+    outageNotices.set(o.tradingDay, count + 1);
+    o.pushed = 'notice';
+    const tag = outageTag(o);
+    notice(
+      { kind: 'notice', title: '行情中斷，到價提醒暫停', body: `${hhmm(o.from)} 起收不到行情，接回後會補查這段時間`, tag, url: '/' },
+      { key: tag },
+      (d) => { if (d.sent) o.sentTo.add(d.deviceId); },
+    );
+  };
+
+  /**
+   * 接回：推過「中斷」的，送到了的那幾台推「恢復」，還沒送到的取消重送、和其他台一起改送合成的一則「行情曾中斷 X 分鐘」；
+   * 沒推過、斷了 30 秒以上、有一段在盤中的（例如電腦睡著，斷的時候推不出去）也推合成的那一則（算在一天 6 段裡）。然後補查。
+   */
+  const endOutage = (o: OutageState, now: Micros) => {
+    o.to = now;
+    outage = undefined;
+    const tag = outageTag(o);
+    const minutes = Math.max(1, Math.round((now - o.from) / 60_000_000));
+    const span = `${hhmm(o.from)}～${hhmm(now)}`;
+    const merged: AlertPayload = { kind: 'notice', title: `行情曾中斷 ${minutes} 分鐘`, body: `${span} 收不到行情、到價提醒暫停；已經接回，正在補查這段時間`, tag, url: '/' };
+    if (o.pushed === 'notice') {
+      cancelNotice?.(tag);
+      const sentTo = [...o.sentTo];
+      if (sentTo.length) notice({ kind: 'notice', title: '行情恢復，到價提醒繼續', body: `中斷 ${minutes} 分鐘（${span}），正在補查這段時間`, tag, url: '/' }, { only: sentTo });
+      notice(merged, { except: sentTo });
+    } else if (!o.quiet && o.inSession && now - o.from >= OUTAGE_NOTICE_MICROS && index.size && notifier) {
+      const count = outageNotices.get(o.tradingDay) ?? 0;
+      if (count < OUTAGE_NOTICES_PER_DAY) {
+        outageNotices.set(o.tradingDay, count + 1);
+        o.pushed = 'merged';
+        notice(merged);
+      } else {
+        log?.info('alert.outage-quiet', { index: o.index });
+      }
+    }
+    log?.info('alert.outage-end', { index: o.index, seconds: Math.round((now - o.from) / 1_000_000), pushed: o.pushed, restart: o.restart });
+    if (!o.restart && now - o.from < GAP_CHECK_MICROS) { o.backfill = 'skipped'; return; }
+    // 接回之後每一檔的第一筆成交觸發的標晚到。
+    const gap = { ...(o.restart ? {} : { from: o.from }), to: now };
+    for (const id of index.keys()) lateFirst.set(id, gap);
+    const run = rechecks.then(() => recheckOutage(o));
+    rechecks = run.catch(() => undefined);
+    track(run.catch((error: unknown) => log?.error('alert.backfill-failed', error)));
+  };
+
+  /**
+   * 看行情有沒有中斷（4c 第 1 點，每次 tick）：有在盯的提醒時才看。三種開頭：
+   * - 伺服器重開：載入之後第一次看，今天已經開盤（盤中或收盤後）就算一段，從重開那一刻開始，接回時用存起來的基準補查。
+   * - 電腦睡著：兩次 tick 隔太久，前一次或這一次在盤中，從前一次開始。醒來之後 💡 10 秒內不推「中斷」、也不算接回（等來源回報）。
+   * - 盤中來源不是連著的。
+   * 來源連著（醒來的還要過了那 10 秒）就算接回。斷線之後過了收盤也等到接回才結束（推過「中斷」的一定推「恢復」）。
+   */
+  const trackOutage = () => {
+    if (!market.phase || !market.connected) return;
+    const now = systemNow();
+    const previous = lastTickAt;
+    lastTickAt = now;
+    const phase = market.phase();
+    const wasOpen = lastPhase === 'open';
+    lastPhase = phase;
+    const day = today();
+    const connected = market.connected();
+    const slept = previous !== undefined && now - previous >= sleepGap;
+    if (!outage && day !== undefined && index.size) {
+      if (restartPending && (phase === 'open' || phase === 'post')) startOutage(day, now, now, { restart: true, slept: false, inSession: phase === 'open' });
+      else if (slept && (wasOpen || phase === 'open')) startOutage(day, previous!, now, { restart: false, slept: true, inSession: true });
+      else if (phase === 'open' && !connected) startOutage(day, now, now, { restart: false, slept: false, inSession: true });
+    } else if (outage && slept) {
+      outage.slept = true;
+      outage.wokeAt = now;
+    }
+    if (day !== undefined) restartPending = false;
+    const o = outage;
+    if (!o) return;
+    if (phase === 'open') o.inSession = true;
+    const settled = o.wokeAt === undefined || now - o.wokeAt >= WAKE_SETTLE_MICROS;
+    if (connected && settled) { endOutage(o, now); return; }
+    if (o.pushed === 'none' && !o.quiet && !connected && settled && phase === 'open' && index.size && now - o.from >= OUTAGE_NOTICE_MICROS) announce(o);
+  };
+
+  /** 沒補查到：寫一筆紀錄（沒有哪一條）、推一則（4c 第 3 點）。 */
+  const noBackfill = async (o: OutageState) => {
+    const now = systemNow();
+    const pending: Omit<AlertEvent, 'id'> = {
+      tradingDay: o.tradingDay, kind: 'noBackfill', recvTs: now, late: 'unknown', via: 'backfill', push: 'pending', createdAt: now,
+      ...(o.restart ? {} : { gapFrom: o.from }), ...(o.to === undefined ? {} : { gapTo: o.to }),
+    };
+    let id = -1;
+    try { id = await storage.recordAlertEvent(pending, undefined); } catch (error) { log?.error('alert.record-failed', error, { kind: 'noBackfill' }); }
+    const event: AlertEvent = { ...pending, id };
+    if (id >= 0) emitEvent(event);
+    send(noBackfillPayload(event), event);
+  };
+
+  /**
+   * 接回後補查中斷那段（4c 第 2、3 點）：還沒到的那幾條所在的那幾檔查一次快照（💡 10 秒沒回、查詢停掉就算沒補查到），
+   * 用快照的當天最高、最低價和斷線那一刻記下的比（重開的、斷線之後才設的用存起來的基準），比法和快照判斷同一套（checkSnapshot）。
+   * 10 秒之後才回來的快照照一般的快照處理（4b），不再補查。
+   */
+  const recheckOutage = async (o: OutageState) => {
+    const eligible = (record: AlertRecord, day: TradingDay | undefined) => record.enabled && record.level !== undefined && record.side === 'pending'
+      && record.lastTriggeredDay !== day && !(isChangeCondition(record.condition) && record.levelDay !== day);
+    const day = today();
+    const list = day === o.tradingDay ? [...alerts.values()].filter((r) => eligible(r, day)) : [];
+    if (!list.length || day === undefined) { o.backfill = 'skipped'; return; }
+    const instruments = [...new Set(list.map((r) => r.instrument))].sort();
+    for (const id of instruments) backfilling.add(id);
+    let fresh: ReadonlyMap<InstrumentId, Micros> | undefined;
+    let handle: unknown;
+    try {
+      const query = options.backfill
+        ? options.backfill(instruments).catch((error: unknown) => { log?.error('alert.backfill-failed', error); return undefined; })
+        : Promise.resolve(undefined);
+      const late = new Promise<undefined>((resolve) => { handle = timers.setTimeout(() => resolve(undefined), BACKFILL_TIMEOUT_MS); });
+      fresh = await Promise.race([query, late]);
+    } finally {
+      if (handle !== undefined) timers.clearTimeout(handle);
+      for (const id of instruments) backfilling.delete(id);
+    }
+    const changed: AlertRecord[] = [];
+    if (fresh && today() === day) {
+      for (const record of list) {
+        const askedAt = fresh.get(record.instrument);
+        // 等的時候改過、刪掉、觸發了的不比（改過的是新的一條，基準是之後才記的）。
+        if (askedAt === undefined || alerts.get(record.id) !== record || !eligible(record, day)) continue;
+        const snapshot = todaySnapshot(record.instrument);
+        if (!snapshot || snapshot.volume <= 0) continue;
+        // 4b 的補比記號：這一份是接回之後才查的，一起比過了。
+        const due = recheck.get(record.id);
+        if (due !== undefined && askedAt >= due) recheck.delete(record.id);
+        const side = record.side;
+        const known = !o.restart && o.known.has(record.id) ? { known: { value: o.known.get(record.id) } } : {};
+        try {
+          const touched = checkSnapshot(record, snapshot, day, 'backfill', { ...known, ...(o.restart ? {} : { gapFrom: o.from }), ...(o.to === undefined ? {} : { gapTo: o.to }) });
+          if (touched && record.side !== side && record.enabled) changed.push(record);
+        } catch (error) {
+          log?.error('alert.backfill-check-failed', error, { alert: record.id });
+        }
+        lastPrice.delete(record.instrument);
+      }
+    }
+    if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
+    // 補查查到的那幾檔（和沒有還沒到的提醒、不用查的）：中斷期間越過的已經比過了，之後的第一筆成交不再標晚到。
+    // 沒查到的留著（接回之後第一筆越過的可能是中斷期間就到了）。
+    for (const [id, gap] of [...lateFirst]) if (gap.to === o.to && (fresh?.has(id) || !instruments.includes(id))) lateFirst.delete(id);
+    const missed = !fresh || instruments.some((id) => !fresh.has(id));
+    o.backfill = missed ? 'missed' : 'done';
+    log?.info('alert.backfill', { index: o.index, instruments: instruments.length, missed });
+    if (missed) await noBackfill(o);
   };
 
   const applyOne = async (envelope: AlertEnvelope): Promise<AlertResult> => {
@@ -876,18 +1199,23 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       lastPrice.clear();
       for (const record of await storage.loadAlerts()) alerts.set(record.id, record);
       for (const instrument of new Set([...alerts.values()].map((a) => a.instrument))) rebuild(instrument);
+      // 伺服器重開也算一段中斷（4c 第 2 點）：有在盯的提醒的話，第一次 tick 看今天開盤了沒有。
+      restartPending = index.size > 0;
       log?.info('alert.loaded', { alerts: alerts.size });
     },
 
-    async start(next) {
+    async start(next, cancel) {
       // 先接上：之後才觸發的直接送；重開前的「待送」讀出來之後，這次啟動送過的（sending）跳過，不送兩次。
       // 讀不到（儲存出錯）也照樣接上、送排著的，不會之後每次觸發都卡在 waiting。
       notifier = next;
+      cancelNotice = cancel;
       try {
         const now = systemNow();
         for (const event of await storage.pendingAlertEvents()) {
           if (sending.has(event.id) || waiting.some(([, e]) => e.id === event.id)) continue;
-          if (event.createdAt >= now - RESEND_WITHIN_MICROS && event.alertId !== undefined && event.instrument !== undefined && event.condition !== undefined) {
+          if (event.kind === 'noBackfill' && event.createdAt >= now - RESEND_WITHIN_MICROS) {
+            send(noBackfillPayload(event), event);
+          } else if (event.createdAt >= now - RESEND_WITHIN_MICROS && event.alertId !== undefined && event.instrument !== undefined && event.condition !== undefined) {
             // 寫好紀錄、還沒送出就停掉的：補送一次（同一個 tag，手機上和原本的合成一則）。
             log?.info('alert.resend', { alert: event.alertId });
             const value = event.value ?? alerts.get(event.alertId)?.value ?? event.level ?? 0;
@@ -939,6 +1267,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       if (entry) entry.receivedAt ??= at; else timing.devices.push({ deviceId, receivedAt: at });
     },
     timings: () => [...timings.values()].map((t) => ({ ...t, devices: t.devices.map((d) => ({ ...d })) })),
+    outages: () => outageLog.map(outageView),
 
     async idle() {
       await commands;
