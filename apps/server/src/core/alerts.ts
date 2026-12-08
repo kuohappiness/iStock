@@ -25,6 +25,9 @@ import type { Logger } from './log.ts';
 
 /** 💡 重開時多久以內的「待送」補送（系統時鐘，微秒）。 */
 export const RESEND_WITHIN_MICROS = 5 * 60 * 1_000_000;
+/** 觸發紀錄寫不進去時最多試幾次、每次多等多久（毫秒）。 */
+const RECORD_TRIES = 3;
+const RECORD_RETRY_MS = 200;
 /** App 打開時拿最近幾天的紀錄。 */
 const EVENTS_DAYS = 7;
 const EVENTS_LIMIT = 200;
@@ -116,6 +119,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const index = new Map<InstrumentId, AlertRecord[]>();
   /** 每一檔上一筆判斷過的成交價：設定或換日之後清掉，下一筆看那一檔全部。 */
   const lastPrice = new Map<InstrumentId, number>();
+  /** 每一檔上一筆判斷過的成交時間（比它舊的不判斷）。 */
+  const lastTs = new Map<InstrumentId, Micros>();
   const changeListeners = new Set<(change: AlertChange) => void>();
   const eventListeners = new Set<(event: AlertEvent) => void>();
   let notifier: AlertNotifier | undefined;
@@ -229,10 +234,14 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   /** 送推播的那一邊接上之前觸發的（啟動到一半）：接上時再送。 */
   const waiting: [AlertPayload, AlertEvent][] = [];
 
-  /** 送推播、記下結果（任何一台送到就是已送）。 */
+  /** 這次啟動送過（或正在送）的紀錄：重開前的「待送」不再送一次。 */
+  const sending = new Set<number>();
+
+  /** 送推播、記下結果（任何一台送到就是已送）。id 是負的：紀錄沒寫進去，照樣送、不記結果。 */
   const send = (payload: AlertPayload, event: AlertEvent) => {
     if (!notifier) { waiting.push([payload, event]); return; }
     const deliver = notifier;
+    sending.add(event.id);
     const run = async () => {
       let outcome: 'sent' | 'failed' = 'failed';
       try {
@@ -240,7 +249,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       } catch (error) {
         log?.error('alert.push-failed', error, { alert: event.alertId });
       }
-      await storage.setAlertEventPush(event.id, outcome);
+      if (event.id >= 0) await storage.setAlertEventPush(event.id, outcome);
       if (outcome !== 'sent') log?.warn('alert.push-not-sent', { alert: event.alertId, instrument: event.instrument });
       emitEvent({ ...event, push: outcome });
     };
@@ -257,18 +266,28 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     record.updatedAt = now;
     if (!record.enabled) rebuild(record.instrument);
     const pending: Omit<AlertEvent, 'id'> = {
-      alertId: record.id, instrument: record.instrument, condition: record.condition, tradingDay: day, kind: 'trigger',
+      alertId: record.id, instrument: record.instrument, condition: record.condition, value: record.value, tradingDay: day, kind: 'trigger',
       tradeTs: trade.ts, price: trade.price, recvTs: trade.recvTs ?? now, late: 'no', via: 'trade', push: 'pending', createdAt: now,
       ...(record.level === undefined ? {} : { level: record.level }),
     };
     log?.info('alert.triggered', { alert: record.id, instrument: record.instrument });
     emitChange({ alerts: [alertView(record)], deleted: [] });
     const snapshot = clone(record);
-    track(storage.recordAlertEvent(pending, snapshot).then((id) => {
+    track((async () => {
+      // 紀錄寫不進去（磁碟滿、檔被鎖）：再試兩次；還是不行就照樣送推播（寧可沒有紀錄也不漏掉提醒），不記推播的結果。
+      let id = -1;
+      for (let attempt = 0; attempt < RECORD_TRIES && id < 0; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, RECORD_RETRY_MS * attempt));
+        try {
+          id = await storage.recordAlertEvent(pending, snapshot);
+        } catch (error) {
+          log?.error('alert.record-failed', error, { alert: record.id, attempt: attempt + 1 });
+        }
+      }
       const event: AlertEvent = { ...pending, id };
-      emitEvent(event);
+      if (id >= 0) emitEvent(event);
       send(payloadFor(snapshot, event), event);
-    }).catch((error: unknown) => log?.error('alert.record-failed', error, { alert: record.id })));
+    })());
   };
 
   const onTrade = (trade: Trade) => {
@@ -276,6 +295,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (!list) return;
     const day = today();
     if (day === undefined || trade.trial || !countsForAlert(trade, venueOf(trade.instrument))) return;
+    // 比上一筆判斷過的還舊的成交（來源沒照順序送）不判斷：不然會用過時的價格換邊。
+    if (trade.ts < (lastTs.get(trade.instrument) ?? -Infinity)) return;
+    lastTs.set(trade.instrument, trade.ts);
     const price = trade.price;
     const previous = lastPrice.get(trade.instrument);
     lastPrice.set(trade.instrument, price);
@@ -293,15 +315,21 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       for (let i = start; i < list.length && list[i]!.level! <= hi; i++) candidates.push(list[i]!);
       for (const record of list) if (record.side === 'unknown' && (record.level! < lo || record.level! > hi)) candidates.push(record);
     }
+    const changed: AlertRecord[] = [];
     for (const record of candidates) {
       if (!record.enabled || record.level === undefined) continue;
+      // 漲跌幅的價位還是前一天換算的（換日到一半、還沒載入今天的參考價）：當成等今天的參考價，不判斷。
+      if (isChangeCondition(record.condition) && record.levelDay !== day) continue;
       const result = step(record.condition, record.level, record.side, price, record.lastTriggeredDay === day);
       if (result.kind === 'same') continue;
       if (result.kind === 'trigger') { trigger(record, trade, day); continue; }
       record.side = result.side;
       if (result.side === 'pending') setBase(record);
       persistState(record);
+      changed.push(record);
     }
+    // 邊變了也告訴裝置（畫面上的「已經到／還沒到」才不會停在舊的）。
+    if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
   };
 
   const onDay = (day: TradingDay) => {
@@ -310,6 +338,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const record of alerts.values()) {
       if (!record.enabled) continue;
       const before = JSON.stringify(record);
+      // 一條算錯（例如不認得的升降單位規則）不擋其他條、不讓換日或啟動失敗。
+      try {
       if (isChangeCondition(record.condition)) {
         // 漲跌幅：今天還沒換算過（或之前還沒有參考價）就照今天的參考價換算、照當時的價格定邊。
         if (record.levelDay !== day || record.level === undefined) arm(record, []);
@@ -326,6 +356,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
         if (record.side === 'pending') { record.baseDay = day; delete record.baseHigh; delete record.baseLow; }
       }
       if (record.side === 'pending' && record.baseDay !== day) { record.baseDay = day; delete record.baseHigh; delete record.baseLow; }
+      } catch (error) {
+        log?.error('alert.day-failed', error, { alert: record.id });
+      }
       if (JSON.stringify(record) !== before) {
         persistState(record);
         touched.add(record.instrument);
@@ -333,6 +366,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     }
     for (const instrument of touched) rebuild(instrument);
     lastPrice.clear();
+    lastTs.clear();
     if (touched.size) emitChange({ alerts: [...alerts.values()].filter((a) => touched.has(a.instrument)).map(alertView), deleted: [] });
   };
 
@@ -459,25 +493,27 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     },
 
     async start(next) {
-      const pending = await storage.pendingAlertEvents();
-      // 這次啟動之後才觸發、等著送的（waiting）在最後照常送，不送兩次；讀完之後才接上，中間觸發的也排進 waiting。
-      const queued = new Set(waiting.map(([, event]) => event.id));
+      // 先接上：之後才觸發的直接送；重開前的「待送」讀出來之後，這次啟動送過的（sending）跳過，不送兩次。
+      // 讀不到（儲存出錯）也照樣接上、送排著的，不會之後每次觸發都卡在 waiting。
       notifier = next;
-      const now = systemNow();
-      for (const event of pending) {
-        if (queued.has(event.id)) continue;
-        if (event.createdAt >= now - RESEND_WITHIN_MICROS && event.alertId !== undefined && event.instrument !== undefined && event.condition !== undefined) {
-          // 寫好紀錄、還沒送出就停掉的：補送一次（同一個 tag，手機上和原本的合成一則）。
-          log?.info('alert.resend', { alert: event.alertId });
-          const value = alerts.get(event.alertId)?.value ?? event.level ?? 0;
-          send(payloadFor({ id: event.alertId, instrument: event.instrument, condition: event.condition, value }, event), event);
-        } else {
-          await storage.setAlertEventPush(event.id, 'failed');
-          log?.warn('alert.resend-expired', { alert: event.alertId });
-          emitEvent({ ...event, push: 'failed' });
+      try {
+        const now = systemNow();
+        for (const event of await storage.pendingAlertEvents()) {
+          if (sending.has(event.id) || waiting.some(([, e]) => e.id === event.id)) continue;
+          if (event.createdAt >= now - RESEND_WITHIN_MICROS && event.alertId !== undefined && event.instrument !== undefined && event.condition !== undefined) {
+            // 寫好紀錄、還沒送出就停掉的：補送一次（同一個 tag，手機上和原本的合成一則）。
+            log?.info('alert.resend', { alert: event.alertId });
+            const value = event.value ?? alerts.get(event.alertId)?.value ?? event.level ?? 0;
+            send(payloadFor({ id: event.alertId, instrument: event.instrument, condition: event.condition, value }, event), event);
+          } else {
+            await storage.setAlertEventPush(event.id, 'failed');
+            log?.warn('alert.resend-expired', { alert: event.alertId });
+            emitEvent({ ...event, push: 'failed' });
+          }
         }
+      } finally {
+        for (const [payload, event] of waiting.splice(0)) send(payload, event);
       }
-      for (const [payload, event] of waiting.splice(0)) send(payload, event);
     },
 
     list: () => [...alerts.values()].map(alertView),

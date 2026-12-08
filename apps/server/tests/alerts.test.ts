@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { localTextToMicros } from '@istock/model';
+import { addDays, addTicks, changeLevel, localTextToMicros, tickRule } from '@istock/model';
 import type { AlertChange, AlertCommand, AlertEvent, AlertResult, Instrument, Trade } from '@istock/model';
 import { createAlertService } from '../src/core/alerts.ts';
 import type { AlertNotifier, AlertPayload, AlertService } from '../src/core/alerts.ts';
@@ -16,7 +16,7 @@ import type { Logger } from '../src/core/log.ts';
 import { FormatTooNewError } from '../src/storage/format.ts';
 import type { Storage } from '../src/storage/storage.ts';
 import { MIGRATIONS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
-import { closeBeforeRemoving, openTestStorage, tempDir, within } from './harness.ts';
+import { at as simAt, closeBeforeRemoving, DAY as SIM_DAY, openTestStorage, startHarness, tempDir, within } from './harness.ts';
 
 const ID = 'TWSE:00009';
 const DAY1 = '2026-12-01';
@@ -414,6 +414,10 @@ test('B1-4-9 log 裡沒有提醒的價位與觸發的價格', async (t) => {
   assert.ok((await h.command(create('a', 'price.gte', 7595))).ok);
   assert.ok((await h.command(create('b', 'price.lte', 7135))).ok);
   assert.deepEqual(await h.command(create('c', 'price.lte', 7400)), { ok: false, code: 'alreadyMet', price: 7345 });
+  assert.ok((await h.command(create('d', 'change.gte', 250))).ok); // 75.30
+  assert.ok((await h.command({ op: 'update', alertId: 'a', revision: 0, value: 7595, daily: true })).ok);
+  assert.ok((await h.command({ op: 'delete', alertId: 'd', revision: 0 })).ok);
+  assert.deepEqual(await h.command({ op: 'update', alertId: 'b', revision: 9, value: 7135 }), { ok: false, code: 'staleRevision' });
   h.trade(7600, '09:00:05');
   h.trade(7100, '09:01:00');
   await h.alerts.idle();
@@ -422,8 +426,133 @@ test('B1-4-9 log 裡沒有提醒的價位與觸發的價格', async (t) => {
   for (const line of lines) {
     const { t: _time, ...rest } = JSON.parse(line) as Record<string, unknown>;
     const text = JSON.stringify(rest);
-    for (const price of ['7595', '75.95', '7135', '71.35', '7600', '76.00', '7100', '71.00', '7345', '73.45', '7400', '74.00']) {
+    for (const price of ['7595', '75.95', '7135', '71.35', '7600', '76.00', '7100', '71.00', '7345', '73.45', '7400', '74.00', '7530', '75.30']) {
       assert.ok(!text.includes(price), `log 裡有價格 ${price}：${text}`);
     }
   }
+});
+
+test('換日後第一筆看那一檔全部：昨天最後一筆在線上、今天參考價在線下，開盤跳空到線上的照樣觸發', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const h = await open(dir, { market });
+  assert.ok((await h.command(create('a', 'price.gte', 5100, { daily: true }))).ok);
+  h.trade(5150, '09:00:05');
+  h.trade(5200, '13:29:00'); // 昨天最後一筆 52.00
+  market.newDay(DAY2, 5000); // 今天參考價 50.00（例如除息）
+  h.alerts.onDay(DAY2);
+  assert.equal(h.alerts.list()[0]!.side, 'pending');
+  h.trade(5250, '09:00:05'); // 52.00 → 52.50 之間沒有 51.00，只看兩筆之間的話會漏
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@5150', 'a@5250']);
+});
+
+test('盤後定價、比上一筆舊的成交不判斷；漲跌幅的價位還是前一天的（換日到一半）不判斷', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const h = await open(dir, { market });
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  assert.ok((await h.command(create('c', 'change.lte', 500))).ok); // 47.50
+  h.trade(5000, '13:20:00');
+  h.trade(5200, '14:00:00', { session: 'fixed' });
+  h.trade(5200, '13:10:00'); // 比上一筆舊
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+  // 換到下一個交易日、還沒叫 onDay（核心還在載入今天的參考價）：昨天的 47.50 不能用。
+  market.newDay(DAY2, 4000);
+  h.trade(4700, '09:00:05');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+  h.alerts.onDay(DAY2); // 今天的跌 5% 是 38.00
+  h.trade(3800, '09:01:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['c@3800']);
+});
+
+test('補查的基準（4c 用）：邊變成「還沒到」時記下交易日與當天已知的高低，換日時換成新的交易日、沒有高低', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const h = await open(dir, { market });
+  assert.ok((await h.command(create('a', 'price.gte', 5100, { daily: true }))).ok);
+  let stored = (await h.storage.loadAlerts())[0]!;
+  assert.deepEqual([stored.baseDay, stored.baseHigh, stored.baseLow], [DAY1, undefined, undefined]);
+  h.trade(4900, '09:00:05');
+  h.trade(5150, '09:01:00'); // 觸發
+  h.trade(5050, '09:02:00'); // 離開：基準是今天、高 51.50、低 49.00
+  await h.alerts.idle();
+  stored = (await h.storage.loadAlerts())[0]!;
+  assert.deepEqual([stored.side, stored.baseDay, stored.baseHigh, stored.baseLow], ['pending', DAY1, 5150, 4900]);
+  market.newDay(DAY2, 5050);
+  h.alerts.onDay(DAY2);
+  await h.alerts.idle();
+  stored = (await h.storage.loadAlerts())[0]!;
+  assert.deepEqual([stored.side, stored.baseDay, stored.baseHigh, stored.baseLow, stored.levelDay], ['pending', DAY2, undefined, undefined, DAY2]);
+});
+
+test('紀錄抄下使用者設的值：提醒刪掉之後補送，漲跌幅照樣寫得出條件', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const clock = { now: at('08:30:00') };
+  let stuck = false;
+  const h = await open(dir, { market, clock, notifier: () => { stuck = true; return new Promise(() => undefined); } });
+  assert.ok((await h.command(create('c', 'change.gte', 500, { daily: true }))).ok); // 52.50
+  h.trade(5250, '09:00:05');
+  await within((async () => { while (!stuck) await new Promise((r) => setTimeout(r, 5)); })(), '等觸發寫好、開始送');
+  const revision = h.alerts.list()[0]!.revision;
+  assert.ok((await h.command({ op: 'delete', alertId: 'c', revision })).ok);
+  await h.storage.kill();
+  clock.now += 60 * 1_000_000;
+  const h2 = await open(dir, { market, clock });
+  await h2.alerts.idle();
+  assert.equal(h2.sent.length, 1);
+  assert.match(h2.sent[0]!.body, /^漲幅到 \+5%（52\.50），成交 52\.50/);
+  assert.equal((await h2.alerts.events())[0]!.value, 500);
+});
+
+test('觸發紀錄寫不進去：再試；還是不行照樣送推播（不漏掉提醒）', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  assert.ok((await h.command(create('a', 'price.gte', 5100))).ok);
+  const original = h.storage.recordAlertEvent;
+  let calls = 0;
+  h.storage.recordAlertEvent = () => { calls++; return Promise.reject(new Error('磁碟滿了')); };
+  t.after(() => { h.storage.recordAlertEvent = original; });
+  h.trade(5150, '09:00:05');
+  await h.alerts.idle();
+  assert.equal(calls, 3);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0]!.tag, `alert:a:${DAY1}`);
+});
+
+test('同一個 op_id 先用在自選股的指令，再用在提醒：各算各的', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  // 自選股的指令（群組不存在，被拒絕也會記下 op_id）。
+  await h.storage.applyWatchlist({ opId: 'shared-op', deviceId: 'dev1', command: { op: 'add', groupId: 'nope', instrument: ID } }, h.clock.now);
+  const result = await h.command(create('a', 'price.gte', 5100), 'shared-op');
+  assert.ok(result.ok, JSON.stringify(result));
+});
+
+test('核心接線：成交進來就判斷、推出紀錄；換日時漲跌幅照新的參考價換算', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: simAt('08:30:00') });
+  const id = 'SIM:A001';
+  const info = h.core.instrument(id)!;
+  const reference = h.core.snapshots.get(id)!.referencePrice;
+  const level = addTicks(tickRule(info.tickRule), reference, 3);
+  const events: AlertEvent[] = [];
+  h.core.alerts.onEvent((e) => events.push(e));
+  const apply = (opId: string, command: AlertCommand) => h.core.alerts.apply({ opId, deviceId: 'dev1', command });
+  const r = await apply('o1', { op: 'create', alertId: 'a', instrument: id, condition: 'price.gte', value: level, daily: false });
+  assert.ok(r.ok && r.alert?.side === 'pending', JSON.stringify(r));
+  assert.ok((await apply('o2', { op: 'create', alertId: 'c', instrument: id, condition: 'change.gte', value: 900, daily: true })).ok);
+  await h.advance(simAt('09:00:10'), 10_000_000);
+  h.inject({ type: 'trade', v: 0, source: 'sim', ts: simAt('09:00:10'), instrument: id, price: level, size: 1000, side: 'buy' });
+  await h.core.alerts.idle();
+  assert.deepEqual(events.filter((e) => e.kind === 'trigger').map((e) => [e.alertId, e.price]), [['a', level]]);
+  const next = addDays(SIM_DAY, 1);
+  await h.advance(simAt('08:01:00', next), 60_000_000);
+  await h.waitFor(() => h.core.alerts.list().find((a) => a.id === 'c')?.levelDay === next);
+  const c = h.core.alerts.list().find((a) => a.id === 'c')!;
+  const nextReference = h.core.snapshots.get(id)!.referencePrice;
+  assert.equal(c.level, changeLevel(tickRule(info.tickRule), nextReference, 900, true));
 });

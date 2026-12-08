@@ -103,6 +103,8 @@ export interface AlertEvent {
   alertId?: string;
   instrument?: InstrumentId;
   condition?: AlertCondition;
+  /** 使用者設的值（價格或萬分之一）：提醒之後被刪掉、改過，紀錄照樣寫得出條件。 */
+  value?: number;
   /** 那一刻的價位。 */
   level?: number;
   tradingDay: TradingDay;

@@ -8,7 +8,7 @@
 // - 上限 💡 50 個群組、每個群組 500 檔、名稱 50 個字；被拒絕的指令什麼都不改。
 // - 裝置的名稱（label）、鑰匙的雜湊都不寫進 log（log 模組也會擋）。
 // 第 3 版（第一批第 4 段 4a）加上到價提醒：提醒的設定（alert）與紀錄（alert_event）。提醒的指令和自選股一樣帶 op_id，
-// 做過的記在同一張 watchlist_op（op_id 是裝置產生的亂數，兩種指令不會撞）。判斷與定邊在核心（core/alerts.ts），這裡只存：
+// 做過的記在同一張 watchlist_op（加上「alert:」前綴，和自選股的 op_id 分開）。判斷與定邊在核心（core/alerts.ts），這裡只存：
 // - 邊、最後觸發的交易日與補查的基準只在變的時候寫（不是每筆成交）；觸發時在同一個交易裡寫紀錄（推播待送）與停用。
 // - 紀錄留 💡 90 天（用系統時鐘算，寫紀錄時順便刪更舊的）。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -121,6 +121,7 @@ CREATE TABLE alert_event (
   alert_id TEXT,
   instrument TEXT,
   condition TEXT,
+  value INTEGER,
   level INTEGER,
   trading_day TEXT NOT NULL,
   kind TEXT NOT NULL,
@@ -484,8 +485,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     updateAlertState: db.prepare(`UPDATE alert SET enabled = ?, side = ?, level = ?, level_day = ?, last_triggered_day = ?, last_unsure_day = ?,
       base_day = ?, base_high = ?, base_low = ?, revision = ?, updated_at = ? WHERE id = ?`),
     deleteAlert: db.prepare('DELETE FROM alert WHERE id = ?'),
-    insertEvent: db.prepare(`INSERT INTO alert_event (alert_id, instrument, condition, level, trading_day, kind, trade_ts, price, recv_ts, late, via, gap_from, gap_to, push, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insertEvent: db.prepare(`INSERT INTO alert_event (alert_id, instrument, condition, value, level, trading_day, kind, trade_ts, price, recv_ts, late, via, gap_from, gap_to, push, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     pruneEvents: db.prepare('DELETE FROM alert_event WHERE created_at < ?'),
     setEventPush: db.prepare('UPDATE alert_event SET push = ? WHERE id = ?'),
     events: db.prepare('SELECT * FROM alert_event WHERE created_at >= ? ORDER BY id DESC LIMIT ?'),
@@ -701,7 +702,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
 
     loadAlerts: () => (q.alerts.all() as Record<string, unknown>[]).map(alertFromRow),
     alertOp(opId) {
-      const done = q.op.get(opId) as { result: string } | undefined;
+      const done = q.op.get(alertOpKey(opId)) as { result: string } | undefined;
       return done ? JSON.parse(done.result) as AlertResult : undefined;
     },
     commitAlert(commit, now) {
@@ -711,7 +712,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
           upsert(commit.upsert);
         }
         if (commit.deleteId !== undefined) q.deleteAlert.run(commit.deleteId);
-        q.insertOp.run(commit.opId, commit.deviceId, JSON.stringify(commit.result), now);
+        q.insertOp.run(alertOpKey(commit.opId), commit.deviceId, JSON.stringify(commit.result), now);
       });
     },
     saveAlertState(alert) { updateState(alert); },
@@ -719,7 +720,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       return inTransaction(db, () => {
         if (alert) updateState(alert);
         const id = Number(q.insertEvent.run(
-          event.alertId ?? null, event.instrument ?? null, event.condition ?? null, event.level ?? null, event.tradingDay, event.kind,
+          event.alertId ?? null, event.instrument ?? null, event.condition ?? null, event.value ?? null, event.level ?? null, event.tradingDay, event.kind,
           event.tradeTs ?? null, event.price ?? null, event.recvTs, event.late, event.via, event.gapFrom ?? null, event.gapTo ?? null, event.push, event.createdAt,
         ).lastInsertRowid);
         q.pruneEvents.run(now - ALERT_EVENT_RETENTION_MICROS);
@@ -740,6 +741,9 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       a.baseDay ?? null, a.baseHigh ?? null, a.baseLow ?? null, a.revision, a.updatedAt, a.id);
   }
 }
+
+/** 提醒的 op_id 在 watchlist_op 裡加上前綴：裝置的 op_id 只有英數與 _ -，加了「alert:」就不會和自選股的撞。 */
+const alertOpKey = (opId: string) => `alert:${opId}`;
 
 const num = (v: unknown) => (v === null || v === undefined ? undefined : Number(v));
 const str = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
@@ -765,7 +769,7 @@ function eventFromRow(r: Record<string, unknown>): AlertEvent {
     late: String(r.late) as AlertEvent['late'], via: String(r.via) as AlertEvent['via'], push: String(r.push) as AlertEvent['push'], createdAt: Number(r.created_at),
   };
   const optional: [keyof AlertEvent, unknown][] = [
-    ['alertId', str(r.alert_id)], ['instrument', str(r.instrument)], ['condition', str(r.condition)], ['level', num(r.level)],
+    ['alertId', str(r.alert_id)], ['instrument', str(r.instrument)], ['condition', str(r.condition)], ['value', num(r.value)], ['level', num(r.level)],
     ['tradeTs', num(r.trade_ts)], ['price', num(r.price)], ['gapFrom', num(r.gap_from)], ['gapTo', num(r.gap_to)],
   ];
   for (const [key, value] of optional) if (value !== undefined) (e as unknown as Record<string, unknown>)[key] = value;
