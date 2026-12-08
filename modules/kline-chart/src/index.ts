@@ -322,17 +322,25 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
    */
   let linesHeld = false;
   let linesWanted = false;
-  linesList.addEventListener('pointerdown', () => { linesHeld = true; }, true);
-  const releaseLines = () => {
+  let linesHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  linesList.addEventListener('pointerdown', () => { linesHeld = true; clearTimeout(linesHoldTimer); }, true);
+  const releaseLines = (delay: number) => {
     if (!linesHeld) return;
-    setTimeout(() => {
+    clearTimeout(linesHoldTimer);
+    linesHoldTimer = setTimeout(() => {
       linesHeld = false;
       if (linesWanted && !linesBox.hidden) renderLines();
       linesWanted = false;
-    }, 0);
+    }, delay);
   };
-  document.addEventListener('pointerup', releaseLines);
-  document.addEventListener('pointercancel', releaseLines);
+  // 點完（click 之後）才放開。觸控的失焦與 click 在手指離開之後才補發，所以 pointerup 只排一個保底（💡 500 毫秒，
+  // 點 <select> 時可能收不到 click）；取消的（捲動）馬上放開。
+  const onLinesClick = () => releaseLines(0);
+  const onLinesUp = () => releaseLines(500);
+  const onLinesCancel = () => releaseLines(0);
+  document.addEventListener('click', onLinesClick, true);
+  document.addEventListener('pointerup', onLinesUp);
+  document.addEventListener('pointercancel', onLinesCancel);
   const CONTROLS = ['select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
   const renderLines = () => {
     if (linesHeld) { linesWanted = true; return; }
@@ -848,8 +856,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       themeWatcher.disconnect();
       offLines();
       document.removeEventListener('pointerdown', onOutside);
-      document.removeEventListener('pointerup', releaseLines);
-      document.removeEventListener('pointercancel', releaseLines);
+      document.removeEventListener('click', onLinesClick, true);
+      document.removeEventListener('pointerup', onLinesUp);
+      document.removeEventListener('pointercancel', onLinesCancel);
+      clearTimeout(linesHoldTimer);
       offBar();
       offAction();
       offStale();

@@ -72,12 +72,15 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   const texts = await legend(k);
   assert.deepEqual(texts.map((t) => t.split(' ')[0]), ['MA5', 'MA20', 'MA60'], '左上角列出三條');
   assert.ok(texts.every((t) => /^\S+ \d+\.\d{2}$/.test(t)), `左上角有數值：${texts.join('、')}`);
-  // 十字線指到左邊的一根：左上角換成那一根的值；移開回到最後一根
+  // 十字線指到左邊的一根：左上角換成那一根的值；移開回到最後一根（先停住行情，價格不動，比得出來）
+  await server.pause();
+  const still = await legend(k);
   const box = (await k.locator('.kl-chart').boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
-  await until(() => legend(k), (v) => JSON.stringify(v) !== JSON.stringify(texts), '十字線那一根的值');
+  await until(() => legend(k), (v) => JSON.stringify(v) !== JSON.stringify(still), '十字線那一根的值');
   await page.mouse.move(box.x + box.width / 2, box.y - 40);
-  await until(() => legend(k), (v) => JSON.stringify(v) === JSON.stringify(texts), '移開回到最後一根');
+  await until(() => legend(k), (v) => JSON.stringify(v) === JSON.stringify(still), '移開回到最後一根');
+  await server.resume();
 
   // 5 分 K：預設 MA20，改成 EMA144、EMA169
   await chooseMode(k, '5m');
