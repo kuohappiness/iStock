@@ -7,7 +7,7 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
+  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
@@ -17,7 +17,7 @@ import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
 import type { Cache } from './idb.ts';
-import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
+import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -45,6 +45,8 @@ export const MINUTE_WAIT_MS = 5_000;
 export interface CenterOptions {
   cache: Cache | undefined;
   loadIndicator(id: string): Promise<IndicatorFunction>;
+  /** 裝置上能用的指標（照模組說明書）。 */
+  indicators: readonly IndicatorInfo[];
   /** 收到 401（撤銷）。 */
   onUnauthorized(): void;
   onIncompatible(): void;
@@ -640,6 +642,7 @@ export class DataCenter implements DeviceData {
   }
 
   indicator(id: string): Promise<IndicatorFunction> { return this.#options.loadIndicator(id); }
+  indicators(): readonly IndicatorInfo[] { return this.#options.indicators; }
 
   #changed(id: InstrumentId): void {
     this.#dirty.add(id);
@@ -663,7 +666,7 @@ export class DataCenter implements DeviceData {
 
   // ---- K 線 ----
 
-  async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult> {
+  async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean, warmup = 0): Promise<SeriesResult> {
     const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
     if (isMinute(interval)) {
       const { memory, origin } = await this.#loadMinute(id, minuteDays(interval));
@@ -672,7 +675,8 @@ export class DataCenter implements DeviceData {
     const { memory, origin } = await this.#loadDaily(id);
     const daily = withForming(memory.bars, formingDaily(id, today, this.#quote(id)));
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
-    return { bars: buildSeries({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }), origin };
+    const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }, warmup);
+    return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), origin };
   }
 
   /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月和 series() 走同一條路（latestPeriodBar）。 */

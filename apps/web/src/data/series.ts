@@ -120,16 +120,26 @@ export interface SeriesInputData {
 
 /** 照週期、還原與預設範圍組出要畫的 K 棒。分 K 沒有還原（adjusted 不理）。 */
 export function buildSeries(input: SeriesInputData): Bar[] {
+  return buildSeriesWithWarmup(input, 0).bars;
+}
+
+/**
+ * 和 buildSeries 一樣，另外給範圍以前最多 warmup 根（只給指標暖機、不畫；docs/tasks/ma-lines.md 3.5）。
+ * 日、週、月才有：手上本來就有 DAILY_FETCH_YEARS 年的日 K。分 K 不給（多拿要查來源）。
+ */
+export function buildSeriesWithWarmup(input: SeriesInputData, warmup: number): { bars: Bar[]; warmup: Bar[] } {
   const { interval } = input;
   if (isMinute(interval)) {
     const minute = lastTradingDays(input.minute, minuteDays(interval));
-    return interval === '1m' ? minute : mergeBars(minute, interval);
+    return { bars: interval === '1m' ? minute : mergeBars(minute, interval), warmup: [] };
   }
   const from = yearsBefore(input.today, DAILY_YEARS[interval]);
   const daily = input.adjusted ? adjustDailyBars(input.daily, input.actions) : input.daily.slice();
-  if (interval === '1d') return daily.filter((b) => b.tradingDay >= from);
   // 週、月：先合再切，切在期間的開頭（第一根是完整的一週或一個月）。
-  return mergeDailyBars(daily, interval).filter((b) => b.tradingDay >= from);
+  const all = interval === '1d' ? daily : mergeDailyBars(daily, interval);
+  let at = all.findIndex((b) => b.tradingDay >= from);
+  if (at < 0) at = all.length;
+  return { bars: all.slice(at), warmup: warmup > 0 ? all.slice(Math.max(0, at - warmup), at) : [] };
 }
 
 /**

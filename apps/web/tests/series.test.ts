@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bucketStart, localToMicros, mergeBars } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -199,4 +199,27 @@ test('B1-1-7 minuteBarAt（資料中心的 barFor）：收到一根 1 分 K 找�
   assert.deepEqual([bar.open, bar.high, bar.low, bar.close], [100 + (75 % 7), 106, 100, 100 + (89 % 7)]);
   assert.equal(minuteBarAt(bars, '1m', at, 'SIM'), bars.find((b) => b.start === at));
   assert.equal(minuteBarAt(bars, '1m', at + 1, 'SIM'), undefined, '1 分 K 要剛好對上');
+});
+
+test('MA-4 暖機：日 K 範圍以前的幾根另外給（最多到手上有的）；週 K 給範圍以前的整週；分 K 不給；0 根就沒有', () => {
+  const history = [
+    daily('2024-11-26', 40), daily('2024-11-27', 45), daily('2024-11-29', 50), daily('2024-12-02', 60),
+    daily('2026-11-23', 100), daily('2026-11-30', 200),
+  ];
+  const input = { instrument: ID, adjusted: false, actions: [], minute: [], today: '2026-12-01', daily: history } as const;
+  const d = buildSeriesWithWarmup({ ...input, interval: '1d' }, 2);
+  assert.deepEqual(d.bars.map((b) => b.tradingDay), ['2024-12-02', '2026-11-23', '2026-11-30']);
+  assert.deepEqual(d.warmup.map((b) => b.tradingDay), ['2024-11-27', '2024-11-29']);
+  assert.deepEqual(buildSeriesWithWarmup({ ...input, interval: '1d' }, 10).warmup.map((b) => b.close), [40, 45, 50]);
+  assert.deepEqual(buildSeriesWithWarmup({ ...input, interval: '1d' }, 0).warmup, []);
+  assert.deepEqual(d.bars, buildSeries({ ...input, interval: '1d' }), '畫的那一段和沒有暖機時一樣');
+  // 週 K 的範圍是 5 年：今天放到 2029-12-01，範圍從 2024-12-01 起
+  const later = { ...input, today: '2029-12-01' } as const;
+  const w = buildSeriesWithWarmup({ ...later, interval: '1w' }, 5);
+  assert.deepEqual(w.bars, buildSeries({ ...later, interval: '1w' }));
+  assert.deepEqual(w.bars.map((b) => b.close), [60, 100, 200]);
+  assert.deepEqual(w.warmup.map((b) => [b.open, b.close]), [[40, 50]], '11/26～11/29 那一週合成一根');
+  const m = buildSeriesWithWarmup({ instrument: ID, interval: '5m', adjusted: false, daily: [], actions: [], minute: [minute('2026-12-01', 9, 0, 10)], today: '2026-12-01' }, 50);
+  assert.equal(m.bars.length, 1);
+  assert.deepEqual(m.warmup, []);
 });

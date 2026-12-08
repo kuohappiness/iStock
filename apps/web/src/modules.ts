@@ -1,7 +1,7 @@
 // 模組的收集與載入（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：打包時收集每個模組的說明書（manifest.json，一起打進主程式），
 // 程式照 activation 用 import() 載入：面板在使用者打開它時、運算模組在第一次用到時。沒打開的面板不下載、也不執行（5-12）。
 // 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
-import type { IndicatorFunction, PanelFactory } from '@istock/sdk';
+import type { IndicatorFunction, IndicatorInfo, PanelFactory } from '@istock/sdk';
 import { collectThemes } from './appearance.ts';
 import type { ThemeDef } from './appearance.ts';
 
@@ -12,7 +12,7 @@ interface ManifestJson {
   activation: string[];
   provides: {
     panels?: { id: string; title: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
-    indicators?: { id: string; title: string; params: { id: string; default: number | string | boolean }[] }[];
+    indicators?: (Omit<IndicatorInfo, 'module' | 'short' | 'defaults'> & { short?: string; defaults?: IndicatorInfo['defaults'] })[];
     themes?: { id: string; title: string; scheme: 'dark' | 'light'; tokens: Record<string, string> }[];
   };
   entry: { device?: string };
@@ -37,6 +37,12 @@ const modules: Loaded[] = Object.entries(manifests).map(([path, manifest]) => ({
 
 export const panelTypes: readonly PanelType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.panels ?? []).map((p) => ({ ...p, module: manifest.id })) : []);
+
+/** 裝置上能用的指標（docs/tasks/ma-lines.md 3.1）：照說明書，模組的順序；K 線圖照這個列出能疊的線。 */
+export const indicatorList: readonly IndicatorInfo[] = modules.flatMap(({ manifest }) =>
+  manifest.runsOn.includes('device') ? (manifest.provides.indicators ?? []).map((x) => ({
+    id: x.id, title: x.title, short: x.short ?? x.title, module: manifest.id, params: x.params, outputs: x.outputs, warmup: x.warmup, defaults: x.defaults ?? [],
+  })) : []);
 
 /** 模組提供的主題（第一批第 5 段第 4 點）：純資料，說明書打包時就在主程式裡，開機套主題不必等下載。 */
 export const themeList: readonly ThemeDef[] = collectThemes(modules.map((m) => m.manifest), (v) => typeof CSS === 'undefined' || CSS.supports('color', v));
