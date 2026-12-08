@@ -57,7 +57,11 @@ export interface MirrorResult {
  * 把 src 裡的這些檔同步到 dest，最後寫 manifest.json。known 是上一次同步到同一個資料夾確認過的「檔名 → sha256」
  * （省得每次重算幾百 MB 的雜湊；不在這次 manifest 裡的，就是要刪的舊檔）。
  */
-export async function mirrorFiles(input: { src: string; dest: string; files: readonly MirrorFile[]; manifestJson: string; known: Readonly<Record<string, string>>; stopping?: () => boolean }): Promise<MirrorResult> {
+export async function mirrorFiles(input: {
+  src: string; dest: string; files: readonly MirrorFile[]; manifestJson: string; known: Readonly<Record<string, string>>; stopping?: () => boolean;
+  /** 這些就算不在 manifest 裡也不刪。 */
+  keep?: (name: string) => boolean;
+}): Promise<MirrorResult> {
   const checked = checkMirrorDir(input.dest);
   if (!checked.ok) throw new MirrorError(checked.reason);
   const dest = checked.dir;
@@ -101,13 +105,20 @@ export async function mirrorFiles(input: { src: string; dest: string; files: rea
   const names = new Set(input.files.map((f) => f.name));
   let removed = 0;
   for (const entry of readdirSync(dest)) {
-    const ours = OURS.test(entry) && !names.has(entry) && entry in input.known;
+    const ours = OURS.test(entry) && !names.has(entry) && entry in input.known && !input.keep?.(entry);
     const tmp = OUR_TMP.test(entry);
     if (!ours && !tmp) continue;
     const path = join(dest, entry);
     // 資料檔只刪一般的檔；暫存檔是一般的檔或連結都刪（刪連結本身）。
     if (ours && !isFile(path)) continue;
-    try { if (!lstatSync(path).isDirectory()) { rmSync(path, { force: true }); if (ours) removed++; } } catch { /* 下一次再刪 */ }
+    try {
+      if (!lstatSync(path).isDirectory()) { rmSync(path, { force: true }); if (ours) removed++; }
+    } catch {
+      // 刪不掉（被別的程式開著）：照樣記著，下一次再刪。
+      if (ours) known[entry] = input.known[entry]!;
+    }
   }
+  // 留著沒刪的舊檔（keep）也照樣記著，之後不留了才刪得到。
+  for (const [name, sha] of Object.entries(input.known)) if (!names.has(name) && !(name in known) && input.keep?.(name) && existsSync(join(dest, name))) known[name] = sha;
   return { copied, removed, known, failed };
 }

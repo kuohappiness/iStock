@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import type { Bar, CorporateAction } from '@istock/sdk';
+import type { Bar, CorporateAction, Instrument } from '@istock/sdk';
 import { addDays, isTradingDayText, localToMicros } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
@@ -148,7 +148,13 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   const loadManifest = (): KbarsManifest => {
     let text: string;
     try { text = readFileSync(manifestFile, 'utf8'); } catch (error) {
-      if ((error as { code?: unknown }).code === 'ENOENT') return { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, updates: [] };
+      if ((error as { code?: unknown }).code === 'ENOENT') {
+        // 不見了、資料夾裡卻還有出過的檔：一樣不當成空的（被誤刪時，下一次完整檔會少掉 1 分 K 那一段）。
+        let left = false;
+        try { left = readdirSync(dir).some((n) => /^kbars-.+\.sqlite$/.test(n)); } catch { /* 沒有資料夾 */ }
+        if (left) throw new KbarsError('kbars/manifest.json 不見了，資料夾裡卻還有出過的檔：先從同步的資料夾或私人 repo 拿回一份放回去');
+        return { format: KBARS_FORMAT, formatVersion: KBARS_FORMAT_VERSION, updates: [] };
+      }
       throw new KbarsError('讀不到 kbars/manifest.json');
     }
     try {
@@ -280,9 +286,9 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
         // 1 分 K 的檔（docs/tasks/minute-kbars.md 3.7）。
         if (Number(meta.formatVersion) > MINUTE_FORMAT_VERSION) throw new KbarsError('檔的格式比這版伺服器新：先更新伺服器');
         const known = new Map(host.core.instrumentList().map((i) => [i.instrument as string, i]));
-        const r = await importMinuteFile(db, { storage: host.storage, known, stopping: () => stopping, progress: (d, total) => { job!.done = d; job!.total = total; } });
-        // 匯回來的月份重出一次：manifest 才會有它（例如重裝之後從資料夾匯回來）。
+        // 寫之前先記「要重出」：匯到一半停掉，寫進去的照樣會重出（manifest 才會有它，例如重裝之後從資料夾匯回來）。
         if (isMonth(meta.month)) await markMinuteDirty(host.storage, [meta.month]);
+        const r = await importMinuteFile(db, { storage: host.storage, known, stopping: () => stopping, progress: (d, total) => { job!.done = d; job!.total = total; } });
         host.log.info('kbars.minute-imported', r);
         return { ...r, actions: 0, through: meta.through ?? '', skippedActions: 0 };
       }
@@ -352,6 +358,21 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     }
   };
 
+  /**
+   * 上一次出的那個月的檔裡有、今天的商品清單沒有的（下市的）：照舊放進去，重出時不會默默少掉。讀不到舊檔就算了。
+   */
+  const delisted = (previous: MinuteFile | undefined, list: readonly Instrument[]): Instrument[] => {
+    if (!previous || !existsSync(join(dir, previous.name))) return [];
+    const have = new Set(list.map((i) => i.instrument as string));
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(join(dir, previous.name), { readOnly: true });
+      return (db.prepare('SELECT instrument, venue, symbol, name, kind, price_decimals FROM instrument').all() as Record<string, string | number>[])
+        .filter((r) => !have.has(String(r.instrument)) && VENUES.has(String(r.venue)))
+        .map((r) => ({ type: 'instrument', v: 0, ts: 0, instrument: String(r.instrument), venue: String(r.venue), symbol: String(r.symbol), name: String(r.name), kind: String(r.kind), priceDecimals: Number(r.price_decimals) }) as unknown as Instrument);
+    } catch { return []; } finally { try { db?.close(); } catch { /* 已經關了 */ } }
+  };
+
   /** 交易所最後補完的時間（exchange.status 的 lastSuccessAt；沒有是 0）。 */
   const exchangeSyncedAt = async (): Promise<number> => {
     try { return Number((JSON.parse((await host.storage.getSetting('exchange.status')) ?? '{}') as { lastSuccessAt?: unknown }).lastSuccessAt) || 0; } catch { return 0; }
@@ -394,7 +415,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       const files = manifest.minute?.files ?? [];
       const previous = files.find((f) => f.month === month);
       const r = await exportMinuteMonth({
-        storage: host.storage, instruments: list, dir, month, now: now(), previous, stopping: () => stopping,
+        storage: host.storage, instruments: [...list, ...delisted(previous, list)], dir, month, now: now(), previous, stopping: () => stopping,
         progress: (d, total) => { job!.done = d; job!.total = total; },
       });
       pending += r.pending;
@@ -407,7 +428,11 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       if (r.file) { exported++; host.log.info('kbars.minute-exported', { bars: r.file.bars, instruments: r.file.instruments, excludedDays: r.file.excludedDays, bytes: r.file.bytes }); }
     }
     await clearMinuteDirty(host.storage, done);
-    await host.storage.setSetting(MINUTE_PENDING, waiting.length ? JSON.stringify({ at: syncedAt, months: waiting }) : undefined);
+    // 這次沒出到的、之前在等的月份照樣等（交易所沒再補完的話）。
+    const before = await loadPending();
+    const still = before.at === syncedAt ? before.months.filter((m) => !months.includes(m)) : [];
+    const nowWaiting = [...new Set([...still, ...waiting])].sort();
+    await host.storage.setSetting(MINUTE_PENDING, nowWaiting.length ? JSON.stringify({ at: syncedAt, months: nowWaiting }) : undefined);
     return { months: months.length, exported, unchanged, pending };
   };
 
@@ -423,19 +448,24 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const dest = await host.storage.getSetting(MIRROR_SETTING);
     if (!dest) return { skipped: 'noMirror' };
     const state = await loadMirrorState();
-    const known = state.dir === dest ? state.files : {};
+    // 用真正的位置比（同一個路徑的連結改指到別的資料夾時，不照舊的清單刪新資料夾的檔）。
+    const checked = checkMirrorDir(dest);
+    const real = checked.ok ? checked.dir : dest;
+    const known = state.dir === real ? state.files : {};
     try {
       const m = loadManifest();
       const files = [...(m.full ? [m.full] : []), ...m.updates, ...(m.minute?.files ?? [])];
-      const r = await mirrorFiles({ src: dir, dest, files, manifestJson: JSON.stringify(m, null, 2), known, stopping: () => stopping });
+      // manifest 沒有 1 分 K 那一段時，資料夾裡的 1 分 K 檔一個都不刪。
+      const keep = m.minute?.files.length ? undefined : (name: string) => name.startsWith('kbars-1m-');
+      const r = await mirrorFiles({ src: dir, dest, files, manifestJson: JSON.stringify(m, null, 2), known, stopping: () => stopping, ...(keep ? { keep } : {}) });
       if (r.failed.length) {
         // 這次沒刪舊檔：舊的照樣記著，之後成功時才刪得到。
         const why = `${r.failed.length} 個檔沒有同步成功，manifest 與舊檔先不動：${r.failed[0]}`;
-        await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: dest, files: { ...known, ...r.known }, last: { at: now(), copied: r.copied, error: why } }));
+        await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: real, files: { ...known, ...r.known }, last: { at: now(), copied: r.copied, error: why } }));
         host.log.warn('kbars.mirror-failed', { kind: 'partial', failed: r.failed.length, copied: r.copied });
         return { failed: why };
       }
-      await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: dest, files: r.known, last: { at: now(), copied: r.copied, removed: r.removed } }));
+      await host.storage.setSetting(MIRROR_STATE, JSON.stringify({ dir: real, files: r.known, last: { at: now(), copied: r.copied, removed: r.removed } }));
       host.log.info('kbars.mirrored', { copied: r.copied, removed: r.removed });
       return { copied: r.copied, removed: r.removed };
     } catch (error) {
@@ -498,6 +528,16 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     return { file, ...(await mirrorAndPublish()) };
   };
 
+  let lastRetry = 0;
+  /** 同步失敗過，或 manifest 裡有還沒上傳的檔（有設 repo 與金鑰時）。 */
+  const retryDue = async (): Promise<boolean> => {
+    if ((await host.storage.getSetting(MIRROR_SETTING)) && (await loadMirrorState()).last?.error) return true;
+    if (!(await host.storage.getSetting(REPO_SETTING)) || !host.vault().get(TOKEN_NAME)) return false;
+    const m = loadManifest();
+    const done = new Set<string>(JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]);
+    return [...(m.full ? [m.full] : []), ...m.updates].some((f) => !done.has(f.name)) || (m.minute?.files ?? []).some((f) => !done.has(`${f.name}#${f.sha256}`));
+  };
+
   /** 交易所的資料每成功補完一次（有完整檔之後），就試著出一個更新檔；沒有新的日 K 就不出。1 分 K 有要重出的月份也出。 */
   const tick = async () => {
     if (running || stopping) return;
@@ -511,7 +551,14 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const dailyDue = status.lastResult === 'ok' && !!status.lastSuccessAt && status.lastSuccessAt > checked;
     // 1 分 K：收集寫過的月份，收集沒在跑、交易所也沒在補的時候出。
     const minuteNow = !options.minuteBusy?.() && (await minuteDue().catch(() => [])).length > 0 && !(await options.exchangeBusy?.());
-    if (!dailyDue && !minuteNow) return;
+    if (!dailyDue && !minuteNow) {
+      // 上次同步或上傳沒成功：💡 每小時再試一次（不等下一次出檔）。
+      if (now() - lastRetry >= 3_600_000_000 && (await retryDue().catch(() => false)) && !running && !stopping) {
+        lastRetry = now();
+        background('publish', mirrorAndPublish);
+      }
+      return;
+    }
     if (running || stopping) return;
     const sync = status.lastSuccessAt;
     background('update', async () => {
@@ -582,7 +629,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
       return {
         running, job: job ?? null,
         publish: { repo: (await host.storage.getSetting(REPO_SETTING)) ?? null, token: host.vault().get(TOKEN_NAME) !== undefined, files: (JSON.parse((await host.storage.getSetting(PUBLISHED_SETTING)) ?? '[]') as string[]).length },
-        mirror: { set: !!dest, files: dest && mirror.dir === dest ? Object.keys(mirror.files).length : 0, last: mirror.last ?? null },
+        mirror: { set: !!dest, files: dest ? Object.keys(mirror.files).length : 0, last: mirror.last ?? null },
         minuteDirty: await minuteDirty(host.storage),
         manifest: (() => { try { return existsSync(manifestFile) ? loadManifest() : null; } catch (error) { return { error: (error as Error).message }; } })(),
         minutePending: await loadPending(),

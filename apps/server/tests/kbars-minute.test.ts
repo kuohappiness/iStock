@@ -5,7 +5,7 @@
 // - 同步：先寫暫存檔、雜湊對了才改名；manifest 一樣；我們出的舊檔刪掉，別的檔不碰；git 的工作樹裡拒絕。
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { Bar, Instrument } from '@istock/sdk';
@@ -39,7 +39,8 @@ async function server(t: TestContext, clock: { now: number }, publishFetch?: Pub
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const secrets: Record<string, string> = publishFetch ? { 'github.kbars-token': '0000-token' } : {}; // leak-ok: 測試用的假金鑰
-  const host = { dataDir: dir, storage, core: { instrumentList: () => [inst] }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
+  const list: Instrument[] = [inst];
+  const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
   const minuteBusy = { v: false };
   const kb = createKbars(host, {
     systemNow: () => clock.now, autoStart: auto !== undefined, exchangeBusy: async () => false, minuteBusy: () => minuteBusy.v, ...(publishFetch ? { publishFetch } : {}),
@@ -54,7 +55,7 @@ async function server(t: TestContext, clock: { now: number }, publishFetch?: Pub
     }
     throw new Error('沒跑完');
   };
-  return { dir, storage, commands, settle, minuteBusy };
+  return { dir, storage, commands, settle, minuteBusy, list };
 }
 
 interface MinuteEntry { name: string; month: string; sha256: string; bars: number; instruments: number; excludedDays: number; through: string }
@@ -255,7 +256,7 @@ test('同步到使用者的資料夾：先同步再上傳；兩邊檔名、雜�
   assert.equal(readFileSync(join(mirror, 'notes.txt'), 'utf8'), 'keep');
 });
 
-test('manifest 壞了：不當成空的（不出少了 1 分 K 的 manifest、不刪資料夾裡的檔）；同步失敗照樣上傳', async (t) => {
+test('manifest 壞了或不見了：不當成空的（不出少了 1 分 K 的 manifest、不刪資料夾裡的檔）', async (t) => {
   const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
   const a = await server(t, clock);
   await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
@@ -276,6 +277,27 @@ test('manifest 壞了：不當成空的（不出少了 1 分 K 的 manifest、�
   assert.equal(readFileSync(join(a.dir, 'kbars', 'manifest.json'), 'utf8'), '{ 壞掉', '不自己覆蓋');
   await assert.rejects(async () => a.commands['kbars-minute-export']!({}), /壞了/);
   assert.match(JSON.stringify((s as unknown as { manifest: unknown }).manifest), /壞了/);
+  rmSync(join(a.dir, 'kbars', 'manifest.json'));
+  await a.commands['kbars-export']!({ full: true });
+  assert.match(String(((await a.settle()) as unknown as Status).job.error), /不見了/);
+  assert.deepEqual(readdirSync(mirror).sort(), before, '資料夾沒動');
+});
+
+test('下市的（今天的清單沒有）：重出那個月時照舊放進去', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const a = await server(t, clock);
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002), daily('2026-12-02', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars(dayOf('2026-12-01'));
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await a.commands['kbars-minute-export']!({ month: '2026-12' });
+  await a.settle();
+  a.list.length = 0;
+  await a.storage.importMinuteBars(dayOf('2026-12-02'));
+  await a.commands['kbars-minute-export']!({ month: '2026-12' });
+  const s = await a.settle() as unknown as Status;
+  const f = s.manifest.minute!.files[0]!;
+  assert.deepEqual([f.instruments, f.bars], [1, 4], '還在，也收了新的那一天');
 });
 
 test('同步時一個檔失敗：其他的照做，manifest 與舊檔先不動、下一次再補', async (t) => {
