@@ -13,7 +13,7 @@
 //   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天收盤後的快照；
 //   伺服器剛啟動（記憶體裡沒有）時看資料庫最後一根日 K，那一根要正好是前一個交易日的，不然不知道中間有沒有漏掉，不記
 //   （以前的事件由歷史資料的來源補，第一版）。前一天沒有成交時，比的是更早那一根有成交的日 K。
-import { addDays, AFTER_CLOSE_LIMIT, countsForAlert, localParts, localToMicros, parseInstrumentId } from '@istock/model';
+import { addDays, AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
 import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
 import type { BarSynthesizer, GapRange } from './bars.ts';
@@ -221,7 +221,11 @@ export function createCore(options: CoreOptions): Core {
       onStopped(instrument, kind) {
         if (kind === 'trade') bars.liveStopped(instrument, clock.now());
       },
-      onMode(instrument, mode) { bus.broadcast(`mode|${instrument}`, { instrument, mode }); },
+      onMode(instrument, mode) {
+        bus.broadcast(`mode|${instrument}`, { instrument, mode });
+        // 到價提醒記下即時訂閱斷掉的時段（接回之後用快照補比那一段，4b 第 2 點）。
+        alerts.onLiveMode(instrument, mode);
+      },
     },
   });
 
@@ -319,14 +323,23 @@ export function createCore(options: CoreOptions): Core {
       instrumentDay: (id) => dayOf.get(id),
       snapshot: (id) => snapshots.get(id),
       mode: (id) => subscriptions.mode(id),
-      // 盤中而且來源連著（「改用快照」只在這時計時；來源斷線歸 4c）。
-      watching: () => sourceState === 'connected' && countsForAlert({ ts: clock.now(), trial: false, session: 'regular' }, venue),
+      watching: () => inSession(clock.now()),
     },
     quota: () => subscriptions.baseLimit,
     onInstruments: (list) => { if (!stopped) subscriptions.setDemand(ALERTS_DEVICE, 'alert', list); },
   });
 
   const sessionAt = (day: TradingDay, minute: number) => localToMicros(venue, day, Math.floor(minute / 60), minute % 60);
+
+  /** 盤中而且來源連著：今天是交易日、在開盤到收盤之間（不含盤後定價）（到價提醒的「改用快照」只在這時計時、推；來源斷線歸 4c）。 */
+  const inSession = (now: Micros) => {
+    if (sourceState !== 'connected') return false;
+    const { day, microsOfDay } = localParts(now, venue);
+    if (calendar.isTradingDay(venue, day) === false || tradingDay !== day) return false;
+    const minute = Math.floor(microsOfDay / 60_000_000);
+    const { open, close } = SESSION_MINUTES[venue];
+    return minute >= open && minute < close;
+  };
 
   /**
    * 當天的商品資料與參考價：market.sqlite 裡有這一天的就用（重開不再查一次；查詢停掉的那天重開也有參考價，

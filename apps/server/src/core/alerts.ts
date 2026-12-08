@@ -38,6 +38,8 @@ export const SNAPSHOT_NOTICES_PER_DAY = 2;
 export const ALERT_QUOTA_SHARE = 0.5;
 /** 💡 各段時間留最近幾則。 */
 const TIMINGS_KEPT = 100;
+/** 💡 即時訂閱斷了多久以上，才用快照補比那一段（剛設好、訂閱還在等回應的那一瞬間不算）。 */
+export const GAP_CHECK_MICROS = 1_000_000;
 /** 看模式的間隔（tick 每 50 毫秒一次，不用每次都看）。 */
 const MODE_CHECK_MICROS = 1_000_000;
 /** 觸發紀錄寫不進去時最多試幾次、每次多等多久（毫秒）。 */
@@ -102,7 +104,7 @@ export interface AlertDelivery {
 }
 
 /** 送出一則推播給每一台訂了推播的裝置；retryUntil 之前送不出去的重送（系統時鐘，微秒）。 */
-export type AlertNotifier = (payload: AlertPayload, retryUntil: Micros) => Promise<AlertDelivery>;
+export type AlertNotifier = (payload: AlertPayload, retryUntil: Micros, onDevice?: (device: DeliveryDevice) => void) => Promise<AlertDelivery>;
 
 /** 一則提醒各段的時間（B1-4-10；只放記憶體）：成交、伺服器收到、判斷完、每台的交給推播服務、推播服務回應、手機收到。 */
 export interface AlertTiming {
@@ -150,6 +152,8 @@ export interface AlertService {
   tick(): void;
   /** 快照更新了：用快照的那幾檔照當天最高、最低價判斷（4b 第 2 點）。 */
   onSnapshots(): void;
+  /** 核心的訂閱模式變了（記下即時訂閱斷掉的時段）。 */
+  onLiveMode(instrument: InstrumentId, mode: 'realtime' | 'snapshot' | undefined): void;
   /** 改用快照判斷的那幾檔（面板標出來）。 */
   snapshotMode(): InstrumentId[];
   onMode(listener: (snapshotMode: InstrumentId[]) => void): () => void;
@@ -200,6 +204,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const degradedSince = new Map<InstrumentId, Micros>();
   /** 改用快照判斷的（面板標出來）。 */
   const snapshotModeSet = new Set<InstrumentId>();
+  /** 不是即時的那一刻（不管在不在盤中）。 */
+  const gapSince = new Map<InstrumentId, Micros>();
+  /** 斷過、接回即時了，下一次快照還要再比一次的。 */
+  const recheck = new Set<InstrumentId>();
   /** 推過「改用快照」、還沒推「恢復即時」的。 */
   const announced = new Set<InstrumentId>();
   /** 今天推過幾次「改用快照」。 */
@@ -238,7 +246,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const rebuild = (instrument: InstrumentId) => {
     const list = [...alerts.values()].filter((a) => a.instrument === instrument && a.enabled && a.level !== undefined);
     list.sort((a, b) => a.level! - b.level! || (a.id < b.id ? -1 : 1));
-    if (list.length) index.set(instrument, list); else index.delete(instrument);
+    if (list.length) index.set(instrument, list);
+    else {
+      // 沒有提醒了：斷過的時段也不用補比（之後新設的從設定那一刻的基準開始）。
+      index.delete(instrument);
+      gapSince.delete(instrument);
+      recheck.delete(instrument);
+    }
     lastPrice.delete(instrument);
     syncInstruments();
   };
@@ -363,24 +377,35 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (!notifier) { waiting.push([payload, event]); return; }
     const deliver = notifier;
     sending.add(event.id);
+    /** 第一台送到時就記成已送、推給裝置（其他台繼續在背景重送）。 */
+    let marked: Promise<void> | undefined;
+    const onDevice = (d: DeliveryDevice) => {
+      const timing = timings.get(event.id);
+      if (timing) {
+        const entry = timing.devices.find((x) => x.deviceId === d.deviceId);
+        const times = { ...(d.handedAt === undefined ? {} : { handedAt: d.handedAt }), ...(d.respondedAt === undefined ? {} : { respondedAt: d.respondedAt }) };
+        if (entry) Object.assign(entry, times); else timing.devices.push({ deviceId: d.deviceId, ...times });
+      }
+      if (!d.sent || marked || event.id < 0) return;
+      marked = track(storage.setAlertEventPush(event.id, 'sent').then(
+        () => emitEvent({ ...event, push: 'sent' }),
+        (error: unknown) => log?.error('alert.push-state-failed', error, { alert: event.alertId }),
+      ));
+    };
     const run = async () => {
       let outcome: 'sent' | 'failed' = 'failed';
       try {
-        const delivery = await deliver(payload, event.createdAt + RESEND_WITHIN_MICROS);
+        const delivery = await deliver(payload, event.createdAt + RESEND_WITHIN_MICROS, onDevice);
+        // 通知器沒有逐台回報（測試）：照最後的結果補上。
+        for (const d of delivery.devices) onDevice(d);
+        if (marked) return;
         // 關機時放棄的：留在「待送」，重開時 5 分鐘內的補送。
         if (!delivery.sent && delivery.aborted) { log?.info('alert.push-aborted', { alert: event.alertId }); return; }
         outcome = delivery.sent ? 'sent' : 'failed';
-        const timing = timings.get(event.id);
-        if (timing) {
-          for (const d of delivery.devices) {
-            const entry = timing.devices.find((x) => x.deviceId === d.deviceId);
-            const times = { ...(d.handedAt === undefined ? {} : { handedAt: d.handedAt }), ...(d.respondedAt === undefined ? {} : { respondedAt: d.respondedAt }) };
-            if (entry) Object.assign(entry, times); else timing.devices.push({ deviceId: d.deviceId, ...times });
-          }
-        }
       } catch (error) {
         log?.error('alert.push-failed', error, { alert: event.alertId });
       }
+      if (marked) return;
       if (event.id >= 0) await storage.setAlertEventPush(event.id, outcome);
       if (outcome !== 'sent') log?.warn('alert.push-not-sent', { alert: event.alertId, instrument: event.instrument });
       if (event.id >= 0) emitEvent({ ...event, push: outcome });
@@ -651,8 +676,24 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const symbolsOf = (ids: readonly InstrumentId[]) => ids.map((id) => market.instrument(id)?.symbol ?? parseInstrumentId(id).symbol).join('、');
 
   /**
-   * 看哪幾檔拿不到即時訂閱（4b 第 1 點）：只在盤中、來源連著的時候計時（來源整個斷線歸 4c），💡 60 秒還沒有就標成「改用快照」、
-   * 推一則；接回即時時拿掉標記，推過「改用快照」的再推一則「恢復即時」。同一檔一天最多推 💡 2 次「改用快照」（超過的照樣標出來）。
+   * 一檔的即時訂閱有沒有斷過（4b 第 2 點）：不是即時的那一刻記下來；接回即時時，斷了 💡 1 秒以上的記成「下一次快照要再比一次」
+   * （那段時間碰到又回去的，接回之後的即時成交看不到）。核心的訂閱模式一變就叫（onLiveMode），tick 每秒也看一次當保險。
+   */
+  const noteMode = (id: InstrumentId, mode: 'realtime' | 'snapshot' | undefined, now: Micros) => {
+    if (mode === 'realtime') {
+      const since = gapSince.get(id);
+      if (since === undefined) return;
+      gapSince.delete(id);
+      if (now - since >= GAP_CHECK_MICROS) recheck.add(id);
+    } else if (!gapSince.has(id)) {
+      gapSince.set(id, now);
+    }
+  };
+
+  /**
+   * 看哪幾檔拿不到即時訂閱（4b 第 1 點）：只在盤中、來源連著的時候計時（來源整個斷線歸 4c、盤後不推），💡 60 秒還沒有就標成
+   * 「改用快照」、推一則；接回即時時拿掉標記，推過「改用快照」的、還在盤中的再推一則「恢復即時」。同一檔一天最多推 💡 2 次
+   * 「改用快照」（超過的照樣標出來）。同一天的狀態通知共用一個 tag（手機上互相蓋掉），所以內文寫的是現況：目前用快照的全部列出來。
    */
   const tick = () => {
     if (!market.mode) return;
@@ -674,10 +715,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const recovered: InstrumentId[] = [];
     let changed = false;
     for (const id of wanted) {
-      if (market.mode(id) === 'realtime') {
+      const mode = market.mode(id);
+      noteMode(id, mode, now);
+      if (mode === 'realtime') {
         degradedSince.delete(id);
         if (snapshotModeSet.delete(id)) changed = true;
-        if (announced.delete(id)) recovered.push(id);
+        // 盤後才接回的：只拿掉標記，不推。
+        if (announced.delete(id) && watching) recovered.push(id);
         continue;
       }
       if (!watching) { degradedSince.delete(id); continue; }
@@ -686,8 +730,6 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       if (now - since < SNAPSHOT_NOTICE_MICROS || snapshotModeSet.has(id)) continue;
       snapshotModeSet.add(id);
       changed = true;
-      // 快照模式從這裡開始：之前的高低點不算（補查的基準換成現在的）。
-      for (const record of index.get(id) ?? []) if (record.side === 'pending') { setBase(record); persistState(record); }
       const count = noticeCount.get(id) ?? 0;
       if (count < SNAPSHOT_NOTICES_PER_DAY) { noticeCount.set(id, count + 1); announced.add(id); degraded.push(id); }
       log?.warn('alert.snapshot-mode', { instrument: id });
@@ -696,13 +738,16 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const id of [...snapshotModeSet]) if (!wanted.has(id)) { snapshotModeSet.delete(id); changed = true; }
     for (const id of [...announced]) if (!wanted.has(id)) announced.delete(id);
     for (const id of [...degradedSince.keys()]) if (!wanted.has(id)) degradedSince.delete(id);
+    for (const id of [...gapSince.keys()]) if (!wanted.has(id)) gapSince.delete(id);
+    for (const id of [...recheck]) if (!wanted.has(id)) recheck.delete(id);
     if (changed) emitMode();
     const tag = `alert-mode:${day ?? ''}`;
+    const current = [...snapshotModeSet].sort();
     if (degraded.length) {
-      notice({ kind: 'notice', title: '到價提醒改用快照', body: `${symbolsOf(degraded)} 拿不到即時行情，提醒改用快照判斷，可能晚到（最多 30 分鐘）`, tag, url: '/' });
-    }
-    if (recovered.length) {
-      notice({ kind: 'notice', title: '到價提醒恢復即時', body: `${symbolsOf(recovered)} 的提醒恢復即時判斷`, tag, url: '/' });
+      notice({ kind: 'notice', title: '到價提醒改用快照', body: `${symbolsOf(current)} 拿不到即時行情，提醒改用快照判斷，可能晚到（最多 30 分鐘）`, tag, url: '/' });
+    } else if (recovered.length) {
+      const rest = current.length ? `；${symbolsOf(current)} 仍用快照判斷` : '';
+      notice({ kind: 'notice', title: current.length ? '到價提醒部分恢復即時' : '到價提醒恢復即時', body: `${symbolsOf(recovered)} 的提醒恢復即時判斷${rest}`, tag, url: '/' });
     }
   };
 
@@ -752,9 +797,17 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const onSnapshots = () => {
     const day = today();
     if (day === undefined || !market.mode) return;
+    const now = systemNow();
     const changed: AlertRecord[] = [];
     for (const [instrument, list] of [...index]) {
-      if (market.mode(instrument) === 'realtime') continue;
+      const mode = market.mode(instrument);
+      noteMode(instrument, mode, now);
+      // 看的是：現在不是即時、而且已經斷了 1 秒以上的（剛設好、訂閱還在等回應的那一瞬間不算），
+      // 或接回即時之前斷過 1 秒以上、還沒比過的。
+      const since = gapSince.get(instrument);
+      const gap = mode !== 'realtime' && since !== undefined && now - since >= GAP_CHECK_MICROS;
+      if (!gap && !recheck.has(instrument)) continue;
+      if (mode === 'realtime') recheck.delete(instrument);
       const snapshot = todaySnapshot(instrument);
       if (!snapshot || snapshot.volume <= 0) continue;
       for (const record of [...list]) {
@@ -864,6 +917,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     instruments: () => [...enabledInstruments()].sort(),
     tick,
     onSnapshots,
+    onLiveMode: (instrument, mode) => { if (index.has(instrument)) noteMode(instrument, mode, systemNow()); },
     snapshotMode: () => [...snapshotModeSet].sort(),
     onMode(listener) {
       modeListeners.add(listener);

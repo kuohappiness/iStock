@@ -560,13 +560,27 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.mode', snapshotMode });
   });
   try {
-    // 每台各自送、提醒排在一般通知前面；送不出去的重送到 retryUntil（4b 第 3 點，push.ts）。
-    await core.alerts.start(async (payload, retryUntil) => {
-      const ids = [...new Set((await storage.pushSubscriptions()).map((s) => s.deviceId))];
+    // 每台各自送、提醒排在一般通知前面（狀態通知不算提醒）；送不出去的重送到 retryUntil（4b 第 3 點，push.ts）。
+    // 每一台有結果就告訴提醒那邊（任何一台送到就記成已送，不等最慢的那一台）。
+    await core.alerts.start(async (payload, retryUntil, onDevice) => {
+      let ids: string[];
+      try {
+        ids = [...new Set((await storage.pushSubscriptions()).map((s) => s.deviceId))];
+      } catch (error) {
+        log.error('server.push-subscriptions-failed', error);
+        return { sent: false, devices: [] };
+      }
       const body = Buffer.from(JSON.stringify(payload));
       const devices = await Promise.all(ids.map((deviceId) => new Promise<DeliveryDevice>((resolve) => push.enqueue([{
-        deviceId, payload: body, priority: 'alert', retryUntil,
-        done: (result) => resolve({ deviceId, sent: result.sent, ...(result.aborted ? { aborted: true } : {}), ...(result.handedAt === undefined ? {} : { handedAt: result.handedAt }), ...(result.respondedAt === undefined ? {} : { respondedAt: result.respondedAt }) }),
+        deviceId, payload: body, priority: payload.kind === 'alert' ? 'alert' : 'normal', retryUntil,
+        done: (result) => {
+          const device: DeliveryDevice = {
+            deviceId, sent: result.sent, ...(result.aborted ? { aborted: true } : {}),
+            ...(result.handedAt === undefined ? {} : { handedAt: result.handedAt }), ...(result.respondedAt === undefined ? {} : { respondedAt: result.respondedAt }),
+          };
+          onDevice?.(device);
+          resolve(device);
+        },
       }]))));
       return { sent: devices.some((d) => d.sent), aborted: devices.some((d) => d.aborted), devices };
     });

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { at, request, startServer, until, waitUntil, wsConnect } from './server-harness.ts';
+import { tempDir } from './harness.ts';
 import type { TestServer, WsClient } from './server-harness.ts';
 
 type Message = Record<string, unknown>;
@@ -729,4 +730,81 @@ test('到價提醒（第一批 4b）：觸發的推播帶紀錄的編號、tag�
   const order = [timing.tradeTs!, timing.recvTs, timing.judgedAt, device.handedAt!, device.respondedAt!, device.receivedAt!];
   assert.deepEqual([...order].sort((x, y) => x - y), order, JSON.stringify(order));
   ws.close();
+});
+
+/** 配對一台、訂推播、連上，在一檔碰不到的價位設一條提醒（成交由測試直接交給提醒）。 */
+async function alertSetup(s: TestServer, alertId = 'a1') {
+  const a = await s.pair();
+  const sub = await request(s.port, { method: 'POST', path: '/api/push/subscribe', headers: { Cookie: a.cookie }, body: JSON.stringify({ endpoint: `https://web.push.apple.com/${a.deviceId}`, keys: { p256dh: 'B'.repeat(87), auth: 'C'.repeat(22) } }) });
+  assert.equal(sub.status, 200);
+  const ws = await connected(s, a.cookie); // 會回 pong：測試的時鐘一次走好幾十秒，不回會被當成沒聲音斷線
+  const id = s.sim.market.instruments[3]!.id;
+  const value = s.core.snapshots.get(id)!.referencePrice + 1_000_000;
+  ws.send({ type: 'alert.command', opId: `op-${alertId}`, command: { op: 'create', alertId, instrument: id, condition: 'price.gte', value, daily: false } });
+  const created = await ws.waitFor((m) => m.type === 'alert.result' && m.opId === `op-${alertId}`);
+  const result = created.result as { ok: boolean; alert: { value: number } };
+  assert.ok(result.ok, JSON.stringify(created));
+  const fire = () => {
+    const ts = s.clock.now();
+    s.core.alerts.onTrade({ type: 'trade', v: 0, source: 'sim', ts, recvTs: ts, instrument: id, price: result.alert.value, size: 1, side: 'buy' });
+  };
+  return { a, ws, id, fire };
+}
+
+test('到價提醒（第一批 4b）接上伺服器：推播服務一直失敗，照排定的間隔重送，到觸發後 5 分鐘停、紀錄是沒送到', async (t) => {
+  const tries: number[] = [];
+  let start = 0;
+  const s = await startServer(t, { server: { pushTransport: async () => { tries.push(Math.round((s.clock.now() - start) / 1_000_000)); return 'failed'; } } });
+  const { ws, fire } = await alertSetup(s);
+  start = s.clock.now();
+  fire();
+  await waitUntil(() => tries.length === 1, '第一次送');
+  await s.advance(320_000);
+  await s.core.alerts.idle();
+  // 測試的時鐘一步走 1 秒、每次重送前查訂閱要等背景執行緒，實際的間隔只會比排定的長（準確的間隔在 push.test.ts 驗）：
+  // 這裡驗接線：有重送（帶了期限）、間隔不比 5、10、20、40 秒短、到觸發後 5 分鐘就停。
+  const expected = [5, 10, 20, 40];
+  assert.equal(tries[0], 0);
+  assert.ok(tries.length >= 6, JSON.stringify(tries));
+  tries.slice(1).forEach((at, i) => assert.ok(at - tries[i]! >= expected[Math.min(i, 3)]!, JSON.stringify(tries)));
+  assert.ok(tries.at(-1)! <= 300, JSON.stringify(tries));
+  const count = tries.length;
+  await s.advance(60_000);
+  assert.equal(tries.length, count, '5 分鐘後不再送');
+  assert.equal((await s.core.alerts.events())[0]!.push, 'failed');
+  ws.close();
+});
+
+test('到價提醒（第一批 4b）接上伺服器：拿不到即時訂閱 60 秒，推「改用快照」（不排在提醒前面）、推 alert.mode、/api/alerts 標出來', async (t) => {
+  const delivered: Record<string, unknown>[] = [];
+  const s = await startServer(t, { server: { pushTransport: async (_sub, payload) => { delivered.push(JSON.parse(Buffer.from(payload).toString('utf8')) as Record<string, unknown>); return 'sent'; } } });
+  const { a, ws, id } = await alertSetup(s);
+  await s.settle();
+  s.core.subscriptions.setLimit(0);
+  await s.advance(62_000);
+  const mode = await ws.waitFor((m) => m.type === 'alert.mode');
+  assert.deepEqual(mode.snapshotMode, [id]);
+  await waitUntil(() => delivered.some((p) => p.kind === 'notice'), '改用快照的通知');
+  assert.equal(delivered.find((p) => p.kind === 'notice')!.tag, `alert-mode:${s.core.tradingDay}`);
+  const response = await request(s.port, { path: '/api/alerts', headers: { Cookie: a.cookie } });
+  assert.deepEqual((JSON.parse(response.body.toString()) as { snapshotMode: string[] }).snapshotMode, [id]);
+  ws.close();
+});
+
+test('到價提醒（第一批 4b）接上伺服器：關機時還在重送的留在待送，5 分鐘內重開補送一次', async (t) => {
+  let fail = true;
+  const sent: string[] = [];
+  const dir = tempDir(t);
+  const s = await startServer(t, { dir, server: { pushTransport: async (_sub, payload) => { if (fail) return 'failed'; sent.push(String((JSON.parse(Buffer.from(payload).toString('utf8')) as { tag: string }).tag)); return 'sent'; } } });
+  const { ws, fire } = await alertSetup(s);
+  fire();
+  await s.advance(6_000);
+  ws.close();
+  await s.stop('test');
+  fail = false;
+  const again = await startServer(t, { dir, start: s.clock.now() + 60_000_000, server: { pushTransport: async (_sub, payload) => { sent.push(String((JSON.parse(Buffer.from(payload).toString('utf8')) as { tag: string }).tag)); return 'sent'; } } });
+  await again.core.alerts.idle();
+  await waitUntil(async () => (await again.core.alerts.events())[0]?.push === 'sent', '重開後補送');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /^alert:a1:/);
 });

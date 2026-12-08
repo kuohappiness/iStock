@@ -101,8 +101,8 @@ interface Entry {
   job: PushJob;
   attempts: number;
   failures: number;
-  /** 上一次送不出去的那幾個端點（undefined：全部都要送）。 */
-  endpoints?: Set<string>;
+  /** 推播服務明白拒絕的端點：重送時跳過（重送時照當時的訂閱送，中間換了端點也送得到）。 */
+  skip: Set<string>;
   timer?: unknown;
 }
 
@@ -152,13 +152,27 @@ export function createPushService(options: PushServiceOptions): PushService {
     }
   };
 
+  /** 挑下一台：佇列頭是提醒的先；同一種裡照排進來的順序（送完一則的那台排到最後，不會一直插隊）。 */
+  const next = (): string | undefined => {
+    let normal: string | undefined;
+    for (const [id, queue] of queues) {
+      if (busy.has(id) || !queue.length) continue;
+      if (queue[0]!.job.priority === 'alert') return id;
+      normal ??= id;
+    }
+    return normal;
+  };
+
   const pump = () => {
     if (closed) return;
-    for (const [id, queue] of queues) {
-      if (busy.size >= limit) break;
-      if (busy.has(id) || !queue.length) continue;
+    while (busy.size < limit) {
+      const id = next();
+      if (id === undefined) break;
+      const queue = queues.get(id)!;
       const entry = queue.shift()!;
-      if (!queue.length) queues.delete(id);
+      // 拿掉再放回去：這台排到最後。
+      queues.delete(id);
+      if (queue.length) queues.set(id, queue);
       busy.add(id);
       void attempt(entry).finally(() => {
         busy.delete(id);
@@ -175,10 +189,17 @@ export function createPushService(options: PushServiceOptions): PushService {
     let retryable = false;
     let handedAt: number | undefined;
     let respondedAt: number | undefined;
-    const failedEndpoints = new Set<string>();
     try {
       if (!options.transport || revoked.has(job.deviceId)) { finish(entry, { sent: false }); return; }
-      const subscriptions = (await storage.pushSubscriptions(job.deviceId).catch(() => [])).filter((s) => !entry.endpoints || entry.endpoints.has(s.endpoint));
+      let subscriptions: PushSubscriptionRecord[];
+      try {
+        subscriptions = (await storage.pushSubscriptions(job.deviceId)).filter((s) => !entry.skip.has(s.endpoint));
+      } catch (error) {
+        // 資料庫一時讀不到：可以再試（推播服務本身可能好好的）。
+        log?.warn('push.subscriptions-failed');
+        subscriptions = [];
+        retryable = true;
+      }
       for (const subscription of subscriptions) {
         // 查訂閱的時候那台被撤銷了：不送（R1-S10）。
         if (revoked.has(job.deviceId) || closed) break;
@@ -193,10 +214,10 @@ export function createPushService(options: PushServiceOptions): PushService {
           await storage.deletePushSubscription(subscription.endpoint).catch(() => false);
           log?.warn('push.subscription-dropped', { outcome });
         } else if (outcome === 'rejected') {
+          entry.skip.add(subscription.endpoint);
           log?.warn('push.send-rejected');
         } else {
           retryable = true;
-          failedEndpoints.add(subscription.endpoint);
           log?.warn('push.send-failed');
         }
       }
@@ -204,24 +225,24 @@ export function createPushService(options: PushServiceOptions): PushService {
       log?.error('push.send-error', error);
     }
     if (!sent && closed) { finish(entry, { sent: false, aborted: true }); return; }
-    if (sent || !retryable || !scheduleRetry(entry, failedEndpoints)) {
+    if (sent || !retryable || !scheduleRetry(entry)) {
       finish(entry, sent ? { sent, ...(handedAt === undefined ? {} : { handedAt }), ...(respondedAt === undefined ? {} : { respondedAt }) } : { sent: false });
     }
   };
 
   /** 排下一次重送；超過期限、撤銷了、停掉了就回 false（呼叫的人記成沒送到）。 */
-  const scheduleRetry = (entry: Entry, endpoints: Set<string>) => {
+  const scheduleRetry = (entry: Entry) => {
     const { job } = entry;
     if (job.retryUntil === undefined || closed || revoked.has(job.deviceId)) return false;
     entry.failures++;
     const delay = PUSH_RETRY_DELAYS_MS[Math.min(entry.failures, PUSH_RETRY_DELAYS_MS.length) - 1]!;
     if (options.systemNow() + delay * 1000 > job.retryUntil) return false;
-    entry.endpoints = endpoints;
     retrying.add(entry);
     entry.timer = timers.setTimeout(() => {
       retrying.delete(entry);
       entry.timer = undefined;
-      if (closed || revoked.has(job.deviceId)) return;
+      // 撤銷與關機時已經拿掉、結束了；這裡只是保險（還是要結束，不讓呼叫的人一直等）。
+      if (closed || revoked.has(job.deviceId)) { finish(entry, { sent: false, ...(closed ? { aborted: true } : {}) }); return; }
       place(entry);
       pump();
     }, delay);
@@ -254,8 +275,10 @@ export function createPushService(options: PushServiceOptions): PushService {
     },
     enqueue(jobs) {
       for (const job of jobs) {
-        const entry: Entry = { job, attempts: 0, failures: 0 };
-        if (closed || revoked.has(job.deviceId) || !options.transport) { finish(entry, { sent: false }); continue; }
+        const entry: Entry = { job, attempts: 0, failures: 0, skip: new Set() };
+        // 關機途中排進來的：標成關機放棄（到價提醒的紀錄留在待送，重開時補送）。
+        if (closed) { finish(entry, { sent: false, aborted: true }); continue; }
+        if (revoked.has(job.deviceId) || !options.transport) { finish(entry, { sent: false }); continue; }
         place(entry);
       }
       pump();

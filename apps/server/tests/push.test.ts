@@ -347,3 +347,85 @@ test('關機：等著重送的放棄，結果標明是關機放棄的', async ()
   assert.deepEqual(result, { sent: false, aborted: true, attempts: 1 });
   assert.equal(clock.pending, 0);
 });
+
+test('撤銷時正在等重送的那一則：馬上結束、計時器拿掉，之後不再送', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  const service = createPushService({ storage: storageOf(subsOf('a')), transport: async (s) => { requests.push(s.deviceId); return 'failed'; }, systemNow: clock.systemNow, timers: clock.timers });
+  let result: { sent: boolean } | undefined;
+  service.enqueue([{ deviceId: 'a', payload: text('x'), retryUntil: 300 * 1_000_000, done: (r) => { result = r; } }]);
+  await clock.advance(1_000);
+  assert.equal(service.queued, 1, '等著重送');
+  service.cancelDevices(['a']);
+  assert.deepEqual(result, { sent: false, attempts: 1 });
+  assert.equal(clock.pending, 0);
+  await clock.advance(400_000);
+  assert.deepEqual(requests, ['a']);
+});
+
+test('關機：正在送的回來是失敗、排著的、關機之後才排進來的，都標明是關機放棄的', async () => {
+  const clock = fakeTimers();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const service = createPushService({ storage: storageOf(subsOf('a', 'b')), transport: async () => { await gate; return 'failed'; }, systemNow: clock.systemNow, timers: clock.timers });
+  const results: Record<string, { sent: boolean; aborted?: boolean }> = {};
+  const job = (deviceId: string, key: string) => ({ deviceId, payload: text(key), retryUntil: 300 * 1_000_000, done: (r: { sent: boolean; aborted?: boolean }) => { results[key] = r; } });
+  service.enqueue([job('a', 'flying'), job('a', 'queued')]);
+  await flush();
+  service.close();
+  assert.equal(results.queued?.aborted, true);
+  service.enqueue([job('b', 'late')]);
+  assert.equal(results.late?.aborted, true, '關機之後才排進來的');
+  release();
+  await service.idle();
+  assert.equal(results.flying?.aborted, true);
+  assert.equal(clock.pending, 0);
+});
+
+test('重送照當時的訂閱送：中間換了端點也送得到；明白拒絕的端點不再送；查訂閱一時失敗也重送', async () => {
+  const clock = fakeTimers();
+  let subs = subsOf('a');
+  let broken = true;
+  const seen: string[] = [];
+  const service = createPushService({
+    storage: {
+      pushSubscriptions: async (id?: string) => { if (broken) { broken = false; throw new Error('busy'); } return subs.filter((s) => id === undefined || s.deviceId === id); },
+      deletePushSubscription: async () => true,
+      savePushSubscription: async () => true,
+    },
+    transport: async (s) => { seen.push(s.endpoint.slice(-4)); return s.endpoint.endsWith('/new') ? 'sent' : s.endpoint.endsWith('/bad') ? 'rejected' : 'failed'; },
+    systemNow: clock.systemNow,
+    timers: clock.timers,
+  });
+  const results: { sent: boolean }[] = [];
+  service.enqueue([{ deviceId: 'a', payload: text('x'), retryUntil: 300 * 1_000_000, done: (r) => { results.push(r); } }]);
+  await flush();
+  assert.deepEqual(seen, [], '第一次查訂閱失敗：還沒送');
+  assert.equal(results.length, 0, '等著重送');
+  subs = [...subsOf('a'), { ...subsOf('a')[0]!, endpoint: 'https://web.push.apple.com/bad' }];
+  await clock.advance(5_000);
+  assert.deepEqual(seen, ['om/a', '/bad']);
+  subs = [{ ...subsOf('a')[0]!, endpoint: 'https://web.push.apple.com/new' }, { ...subsOf('a')[0]!, endpoint: 'https://web.push.apple.com/bad' }];
+  await clock.advance(10_000);
+  assert.deepEqual(seen, ['om/a', '/bad', '/new'], '換了端點送得到；拒絕過的不再送');
+  assert.equal(results[0]?.sent, true);
+});
+
+test('超過 4 台：送完一則的那台排到最後，不會一直插隊；佇列頭是提醒的先', async () => {
+  const order: string[] = [];
+  const gates: (() => void)[] = [];
+  const service = createPushService({
+    storage: storageOf(subsOf('a', 'b', 'c', 'd', 'e')),
+    transport: (s, payload) => new Promise((resolve) => { order.push(`${s.deviceId}${decode(payload)}`); gates.push(() => resolve('sent')); }),
+    systemNow: () => 0,
+  });
+  const jobs = ['a', 'b', 'c', 'd'].flatMap((id) => [1, 2].map((n) => ({ deviceId: id, payload: text(String(n)) })));
+  service.enqueue([...jobs, { deviceId: 'e', payload: text('!'), priority: 'alert' as const }]);
+  await flush();
+  assert.deepEqual(order, ['e!', 'a1', 'b1', 'c1'], '提醒先送');
+  // 照送完的順序放行：每台的第二則都排在還沒送過的 d 後面。
+  while (gates.length) { gates.shift()!(); await flush(); }
+  await service.idle();
+  assert.deepEqual(order, ['e!', 'a1', 'b1', 'c1', 'd1', 'a2', 'b2', 'c2', 'd2']);
+  assert.equal(order.length, 9);
+});

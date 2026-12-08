@@ -64,9 +64,15 @@ self.addEventListener('push', (event) => {
   event.waitUntil(Promise.all(jobs));
 });
 
-/** 只開這個 App 裡的路徑（/ 開頭、不是 //），其他的一律開首頁。 */
+/** 只開這個 App 裡的網址：照瀏覽器的解法解開（反斜線、控制字元也算進去），不是同一個來源的一律開首頁。 */
 function safeUrl(value) {
-  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && value.length <= 512 ? value : '/';
+  if (typeof value !== 'string' || !value.startsWith('/') || value.length > 512) return '/';
+  try {
+    const url = new URL(value, self.location.origin);
+    return url.origin === self.location.origin ? url.pathname + url.search + url.hash : '/';
+  } catch {
+    return '/';
+  }
 }
 
 // 點通知：App 開著就切過去、告訴它要看哪一頁（那一檔的個股頁由第 4d 段接上）；沒開就打開那個網址。
