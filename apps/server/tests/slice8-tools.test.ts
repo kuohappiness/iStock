@@ -14,7 +14,7 @@ import { currentPlatform } from '../src/platform/index.ts';
 import { createRecordingSummarizer, summarizeRecording } from '../src/recording/summary.ts';
 import { summarizeResources } from '../src/sources/resources.ts';
 import type { ResourceRow } from '../src/sources/resources.ts';
-import { compareBars, newBarTotals } from '../src/sources/sinopac.ts';
+import { compareBars, createHistoryKeeper, newBarTotals } from '../src/sources/sinopac.ts';
 
 // 每次隨機產生的假金鑰（32 個 base58 的字）。
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; // leak-ok: base58 的字母表，不是金鑰
@@ -148,18 +148,41 @@ test('8-5 逐根比對：一樣的、缺的、多的、價格與量不同的分�
   });
 });
 
-test('8-5 永豐補的量 0 空 K 與交接分鐘不算錯，也不算進比例；其餘的缺照台北時間每半小時分組', () => {
+test('8-5 永豐補的量 0 空 K（含 13:25 起收盤集合競價那幾分鐘）與交接分鐘不算錯，也不算進比例；其餘的缺照台北時間每半小時分組', () => {
   const m = (hh: number, mm: number) => Date.UTC(2026, 11, 2, hh - 8, mm) * 1000;
   const bar = (start: number, close: number, volume: number, incomplete = false): Bar => ({ type: 'bar', v: 0, instrument: 'TWSE:0000', interval: '1m', start, open: close, high: close, low: close, close, volume, final: true, ...(incomplete ? { incomplete: true } : {}) } as Bar);
   const live = [bar(m(9, 0), 100, 300, true), bar(m(9, 1), 100, 5000)];
-  const history = [bar(m(9, 0), 100, 5000), bar(m(9, 1), 100, 5000), bar(m(9, 31), 100, 0), bar(m(9, 45), 101, 2000), bar(m(10, 5), 100, 0)];
+  const history = [bar(m(9, 0), 100, 5000), bar(m(9, 1), 100, 5000), bar(m(9, 31), 100, 0), bar(m(9, 45), 101, 2000), bar(m(10, 5), 100, 0), bar(m(13, 26), 100, 0)];
   const totals = newBarTotals();
   compareBars(live, history, totals);
-  assert.equal(totals.noTrade, 2);
+  assert.equal(totals.noTrade, 3, '13:26 的量 0 也算沒成交（2026-12-08 曾先判成 13:25 以後、算進缺的）');
+  assert.equal(totals.hints.afterClose, 0);
   assert.equal(totals.handover, 1);
   assert.equal(totals.priceDiff + totals.volumeDiff, 0);
   assert.deepEqual(totals.unexplained, { byHalfHour: { '09:30': 1 } });
   assert.equal(totals.sameRatio, 0.5, '一樣 1 根 ÷（一樣 1 + 沒原因的缺 1）');
+});
+
+test('8-5 收盤後補 K 抓回的整天 1 分 K 留給 compare-bars：14:00 起、今天、1 分 K 才留；存檔，重開後也讀得到（不再重抓，2026-12-08 額度不夠）', (t) => {
+  const dir = tempDirFor(t);
+  let now = Date.UTC(2026, 11, 8, 13 - 8, 50);
+  const bars = [{ type: 'bar', instrument: 'TWSE:0000', interval: '1m', start: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 } as Bar];
+  const request = (instrument: string, day = '2026-12-08', interval = '1m') => ({ instrument: instrument as Bar['instrument'], interval, start: day, end: day });
+  const keeper = createHistoryKeeper({ dir, enabled: true, nowMs: () => now });
+  keeper.keep(request('TWSE:00001'), bars);
+  assert.equal(keeper.load('2026-12-08').size, 0, '14:00 以前（盤中補正在看的那一檔）不是整天的，不留');
+  now = Date.UTC(2026, 11, 8, 14 - 8, 1);
+  keeper.keep(request('TWSE:00001'), bars);
+  keeper.keep(request('TWSE:00002', '2026-12-05'), bars);
+  keeper.keep(request('TWSE:00003', '2026-12-08', '1d'), bars);
+  keeper.keep(request('TWSE:00004'), []);
+  assert.deepEqual([...keeper.load('2026-12-08').keys()], ['TWSE:00001']);
+  const reopened = createHistoryKeeper({ dir, enabled: true, nowMs: () => now });
+  assert.deepEqual(reopened.load('2026-12-08').get('TWSE:00001'), bars);
+  assert.equal(reopened.load('2026-12-09').size, 0);
+  const off = createHistoryKeeper({ dir: join(dir, 'off'), enabled: false, nowMs: () => now });
+  off.keep(request('TWSE:00001'), bars);
+  assert.equal(off.load('2026-12-08').size, 0, '沒加 --measure 不留');
 });
 
 const schema = (props: Record<string, unknown>) => ({ type: 'object', properties: props });

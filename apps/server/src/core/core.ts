@@ -29,7 +29,7 @@ import { createSubscriptionManager } from './subscriptions.ts';
 import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
-import { createAlertService } from './alerts.ts';
+import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
 import type { BarRow, GapRecord } from '../storage/market-db.ts';
@@ -160,6 +160,9 @@ export function createCore(options: CoreOptions): Core {
   let marketSeen = false;
   let marketState: MarketState = 'normal';
   let lastSnapshotFlush = -Infinity;
+  /** 上一次 tick 的系統時鐘與行情時鐘：兩次之間隔太久就是電腦睡著過（見 tick）。 */
+  let lastTick: { system: Micros; now: Micros } | undefined;
+  const sleepGap = options.sleepGapMicros ?? SLEEP_GAP_MICROS;
   let rolling: Promise<void> | undefined;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
@@ -632,6 +635,17 @@ export function createCore(options: CoreOptions): Core {
     if (stopped || tradingDay === undefined) return;
     if (rolling) { await rolling; return; }
     const now = clock.now();
+    // 電腦睡著過（tick 每 50 毫秒一次，系統時鐘卻一下子跳了很久）：睡著那段收不到成交，和斷線一樣處理，
+    // 停在睡著的時候、醒來重新開始收，中間記成缺口等歷史 K（8-5 第三次：睡著那段沒被當成缺口）。
+    const wall = systemNow();
+    if (lastTick && wall - lastTick.system >= sleepGap && sourceState === 'connected') {
+      log?.warn('core.clock-gap', { seconds: Math.round((wall - lastTick.system) / 1_000_000) });
+      for (const instrument of activeTrades()) {
+        bars.liveStopped(instrument, lastTick.now);
+        bars.liveStarted(instrument, now);
+      }
+    }
+    lastTick = { system: wall, now };
     const day = calendar.tradingDayAt(venue, now);
     if (day > tradingDay) {
       rolling = rollover(day, now).finally(() => { rolling = undefined; });
