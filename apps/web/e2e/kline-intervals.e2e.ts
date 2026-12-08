@@ -145,12 +145,17 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   assert.equal(await kline().locator('.kl-custom input').inputValue(), '20');
   await kline().locator('.kl-custom input').press('Escape');
   assert.ok(!(await kline().locator('.kl-more').isVisible()), 'Esc 收起選單');
-  await kline().locator('.kl-ma input[type=number]').focus();
+  await kline().locator('.kl-lines-toggle').click();
+  const firstParam = kline().locator('.kl-line-param').first();
+  const before = await firstParam.inputValue();
+  await firstParam.focus();
+  await page.keyboard.press('End');
   await page.keyboard.press('5');
   await page.waitForTimeout(500);
-  assert.equal(await kline().locator('.kl-chart').getAttribute('data-interval'), '1m', '焦點在輸入框時沒切');
-  await kline().locator('.kl-ma input[type=number]').fill('20');
-  await kline().locator('.kl-ma input[type=number]').press('Tab');
+  assert.equal(await kline().locator('.kl-chart').getAttribute('data-interval'), '1m', '焦點在均線的根數時沒切');
+  await firstParam.fill(before);
+  await firstParam.press('Escape');
+  assert.ok(!(await kline().locator('.kl-lines').isVisible()), 'Esc 收起均線');
   // 用滑鼠點工具列或「更多」裡的週期之後（按鈕重建了），焦點還在面板裡，快捷鍵照樣有用
   await kline().locator('.kl-bar > button[data-mode="5m"]').click();
   await waitChart(kline(), '5m', 'SIM:A001');
@@ -160,16 +165,18 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   await waitChart(kline(), '10m', 'SIM:A001');
   await page.keyboard.press('1');
   await waitChart(kline(), '1m', 'SIM:A001');
-  // 「更多」裡點正在看的那個（不重建、選單收起來）、勾一下均線（焦點在勾選框）之後也一樣
+  // 「更多」裡點正在看的那個（不重建、選單收起來）、點一下「均線」（焦點在按鈕）之後也一樣
   await kline().locator('.kl-more-toggle').click();
   await kline().locator('[data-more-mode="1m"]').click();
   assert.ok(!(await kline().locator('.kl-more').isVisible()));
   await page.keyboard.press('2');
   await waitChart(kline(), '2m', 'SIM:A001');
-  await kline().locator('.kl-ma input[type=checkbox]').click();
+  await kline().locator('.kl-lines-toggle').click();
+  await kline().locator('.kl-lines-toggle').click();
   await page.keyboard.press('3');
   await waitChart(kline(), '3m', 'SIM:A001');
-  await kline().locator('.kl-ma input[type=checkbox]').click();
+  await kline().locator('.kl-lines-toggle').click();
+  await kline().locator('.kl-lines-toggle').click();
   await page.keyboard.press('1');
   await waitChart(kline(), '1m', 'SIM:A001');
 });

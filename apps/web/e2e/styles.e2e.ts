@@ -23,7 +23,7 @@ after(async () => {
 });
 
 const KL = '[data-panel="kline"][data-link="A"] .kl-chart';
-interface ChartLook { background: string; text: string; grid: string[]; border: string[]; candles: string[]; volume: string[]; ma: string; font: string; fontSize: number }
+interface ChartLook { background: string; text: string; grid: string[]; border: string[]; candles: string[]; volume: string[]; ma: string; lines: string[]; font: string; fontSize: number }
 const lookOf = async (page: Page) => JSON.parse(await page.locator(KL).getAttribute('data-colors') ?? 'null') as ChartLook;
 /** 樣式變數算出來的值（給圖表的要和它一樣）。 */
 const token = (page: Page, name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
@@ -32,9 +32,11 @@ async function expected(page: Page): Promise<ChartLook> {
   const t = (name: string) => token(page, name);
   const [bg, text, grid, border, up, down, vup, vdown, ma, font, size] = await Promise.all(
     ['--chart-bg', '--chart-text', '--chart-grid', '--chart-border', '--chart-up', '--chart-down', '--chart-volume-up', '--chart-volume-down', '--chart-ma', '--chart-font', '--chart-font-size'].map(t));
+  // 8 條線的顏色（docs/tasks/ma-lines.md 3.6）
+  const lines = await Promise.all(['--chart-ma', ...Array.from({ length: 7 }, (_, i) => `--chart-ma-${i + 2}`)].map(t));
   return {
     background: bg!, text: text!, grid: [grid!, grid!], border: [border!, border!], candles: [up!, down!, up!, down!, up!, down!],
-    volume: [vup!, vdown!], ma: ma!, font: font!, fontSize: Number.parseFloat(size!),
+    volume: [vup!, vdown!], ma: ma!, lines, font: font!, fontSize: Number.parseFloat(size!),
   };
 }
 const waitBars = (page: Page) => page.waitForFunction((sel) => /，\d+ 根$/.test(document.querySelector(sel)?.getAttribute('aria-label') ?? ''), KL, { timeout: 15_000 });
