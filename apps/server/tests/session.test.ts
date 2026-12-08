@@ -759,9 +759,14 @@ test('到價提醒（第一批 4b）接上伺服器：推播服務一直失敗�
   start = s.clock.now();
   fire();
   await waitUntil(() => tries.length === 1, '第一次送');
-  await s.advance(320_000);
+  // 一秒一步，每步等推播佇列送完再走：重送前查訂閱要等背景執行緒，機器忙的時候不等，時鐘會一路走到底，
+  // 那次重送就落在 5 分鐘之後（CI 上出現過 [0,7,19,41,83,320]）。
+  for (let i = 0; i < 320; i++) {
+    await s.advance(1_000);
+    await s.push.idle();
+  }
   await s.core.alerts.idle();
-  // 測試的時鐘一步走 1 秒、每次重送前查訂閱要等背景執行緒，實際的間隔只會比排定的長（準確的間隔在 push.test.ts 驗）：
+  // 時鐘一步走 1 秒，實際的間隔只會比排定的長（準確的間隔在 push.test.ts 驗）：
   // 這裡驗接線：有重送（帶了期限）、間隔不比 5、10、20、40 秒短、到觸發後 5 分鐘就停。
   const expected = [5, 10, 20, 40];
   assert.equal(tries[0], 0);
