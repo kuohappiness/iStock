@@ -223,6 +223,12 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
       await page.goto('/#/settings');
       const preview = page.getByTestId('appearance-preview');
       await preview.waitFor();
+      // 預覽借用面板模組的樣式：五檔的表頭和真的面板一樣是小一號的字（看盤區沒有五檔面板時也是）
+      if (name === 'desktop') assert.equal(await page.locator('[data-panel="book"]').count(), 0, '電腦：看盤區沒有開著的五檔面板');
+      await page.waitForFunction(() => {
+        const th = document.querySelector('[data-testid="appearance-preview"] .bk-table th');
+        return th !== null && getComputedStyle(th).fontSize !== getComputedStyle(document.body).fontSize;
+      }, undefined, { timeout: 5000 });
       const style = (testid: string, prop: string) => page.getByTestId(testid).evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
       const candle = () => page.locator('[data-testid="preview-chart"] rect.pv-candle-up').first().evaluate((el) => getComputedStyle(el).fill);
       const up = await style('preview-price', 'color');
@@ -239,12 +245,6 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
       // 整體字級拉到 130%：預覽的價格跟著放大
       await page.getByTestId('appearance-scale').fill('1.3');
       assert.ok(Number.parseFloat(await style('preview-price', 'font-size')) > size * 1.2, `${name}：字級跟著變`);
-      // 預覽借用面板模組的樣式：五檔的表頭和真的面板一樣是小一號的字（看盤區沒有五檔面板時也是）
-      if (name === 'desktop') assert.equal(await page.locator('[data-panel="book"]').count(), 0, '電腦：看盤區沒有開著的五檔面板');
-      await page.waitForFunction(() => {
-        const th = document.querySelector('[data-testid="appearance-preview"] .bk-table th');
-        return th !== null && getComputedStyle(th).fontSize !== getComputedStyle(document.body).fontSize;
-      }, undefined, { timeout: 5000 });
       // 閃色：預覽的範例一成交價每 2 秒閃一次，閃多久照設定（拉到 1 秒量一次）；拉到 0 就不閃
       await page.getByTestId('appearance-flash').fill('1');
       const flashMs = await page.getByTestId('preview-last').evaluate((el) => new Promise<number>((resolve) => {
