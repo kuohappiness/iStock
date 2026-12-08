@@ -3,6 +3,7 @@
 // 只有伺服器與 CI 用（pnpm check、核心載入模組時）：裝置的程式不引用這個檔，打包不會帶到 Zod（@istock/model 的主入口不引用它）。
 // 💡 說明書不准有不認得的欄位（拼錯的欄位名稱馬上被擋），和標準資料「不認得的選填欄位略過」不同。
 import { z } from 'zod';
+import { minutesOf } from './bars.ts';
 import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
 
 const ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
@@ -21,6 +22,10 @@ export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
 const ACTIVATION = /^(?:startup|(?:panel|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
+/** 一個週期最多疊幾條線（docs/tasks/ma-lines.md 3.3）。 */
+export const MAX_LINES = 8;
+/** 預設的週期：分 K（1～240 分）、日週月，或 minute（全部的分 K）、*（其他沒寫到的）。 */
+const defaultIntervalOk = (v: string) => v === '*' || v === 'minute' || v === '1d' || v === '1w' || v === '1mo' || minutesOf(v) !== undefined;
 const localId = z.string().regex(LOCAL_ID, '要用英文字母開頭，只用英文、數字與 -（例如 kline、next-interval、upColor）');
 const title = z.string().min(1);
 const param = z.strictObject({
@@ -33,6 +38,12 @@ const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
   warmup: z.string().min(1),
+  // 疊在 K 線上時的簡稱（圖上寫成簡稱接參數，例如 MA20）與每個週期預設疊哪幾條（docs/tasks/ma-lines.md 3.2）。
+  short: z.string().min(1).max(6).optional(),
+  defaults: z.array(z.strictObject({
+    intervals: z.array(z.string()).min(1),
+    lines: z.array(z.record(z.string(), z.union([z.number(), z.string(), z.boolean()]))).min(1).max(MAX_LINES),
+  })).optional(),
 });
 const condition = z.strictObject({ id: localId, title, input: z.string().min(1), params: z.array(param) });
 const command = z.strictObject({ id: localId, title, keys: z.string().min(1).optional() });
@@ -123,6 +134,24 @@ export const manifestSchema = z.strictObject({
     if (missing.length) add(['provides', 'themes', i, 'tokens'], `主題要給齊所有顏色，少了 ${missing.join('、')}`);
     const loops = unresolvedVars(Object.fromEntries(Object.entries(t.tokens).filter(([name]) => isThemeToken(name))));
     if (loops.length) add(['provides', 'themes', i, 'tokens'], `var() 繞圈或指到沒有值的變數：${loops.join('、')}`);
+  });
+  m.provides.indicators?.forEach((ind, i) => {
+    const params = new Map(ind.params.map((p) => [p.id, p]));
+    ind.defaults?.forEach((d, j) => {
+      const at = ['provides', 'indicators', i, 'defaults', j];
+      d.intervals.forEach((v, k) => { if (!defaultIntervalOk(v)) add([...at, 'intervals', k], `不認得的週期：${v}（寫 1d、1w、1mo、1～240 分如 5m，或 minute、*）`); });
+      if (new Set(d.intervals).size !== d.intervals.length) add([...at, 'intervals'], '重複');
+      d.lines.forEach((line, k) => {
+        for (const [name, value] of Object.entries(line)) {
+          const p = params.get(name);
+          const where = [...at, 'lines', k, name];
+          if (!p) { add(where, `params 沒有這個參數：${name}`); continue; }
+          const typeOk = p.type === 'integer' ? Number.isInteger(value) : p.type === 'number' ? typeof value === 'number' && Number.isFinite(value) : p.type === 'boolean' ? typeof value === 'boolean' : typeof value === 'string';
+          if (!typeOk) { add(where, p.type === 'integer' ? '要是整數' : `種類要是 ${p.type}`); continue; }
+          if (typeof value === 'number' && ((p.min !== undefined && value < p.min) || (p.max !== undefined && value > p.max))) add(where, `要在 ${p.min ?? ''}～${p.max ?? ''} 之間`);
+        }
+      });
+    });
   });
   if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};

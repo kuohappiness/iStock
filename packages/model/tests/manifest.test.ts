@@ -134,3 +134,50 @@ test('B1-5-4 主題：不認得的變數、值的種類不對、少了顏色、�
   rejectsTheme((m) => { m.provides.themes = []; }, 'provides.themes', /至少要有一個主題/);
   rejectsTheme((m) => { m.runsOn = ['device', 'server']; }, 'runsOn', /只跑在裝置上/);
 });
+
+/** 均線模組自己的說明書（docs/tasks/ma-lines.md 3.2）。 */
+const maModule = () => JSON.parse(readFileSync(new URL('../../../modules/indicator-ma/manifest.json', import.meta.url), 'utf8'));
+function rejectsMa(change: (m: any) => void, path: string, message?: RegExp) {
+  const manifest = maModule();
+  change(manifest);
+  const result = checkManifest(manifest);
+  assert.equal(result.ok, false, `應該擋下（${path}）`);
+  if (result.ok) return;
+  const hit = result.errors.find((e) => e.path === path && (!message || message.test(e.message)));
+  assert.ok(hit, `錯誤要指出 ${path}，實際是 ${JSON.stringify(result.errors)}`);
+}
+
+test('MA-2 均線模組的說明書通過，ma 與 ema 都有簡稱與預設', () => {
+  const result = checkManifest(maModule());
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  if (!result.ok) return;
+  const byId = Object.fromEntries((result.manifest.provides.indicators ?? []).map((x) => [x.id, x]));
+  assert.equal(byId.ma?.short, 'MA');
+  assert.equal(byId.ema?.short, 'EMA');
+  assert.deepEqual(byId.ma?.defaults, [
+    { intervals: ['1d'], lines: [{ period: 5 }, { period: 20 }, { period: 60 }] },
+    { intervals: ['*'], lines: [{ period: 20 }] },
+  ]);
+});
+
+test('MA-2 指標的預設：不認得的週期、沒有這個參數、種類或範圍不對、超過 8 條、簡稱太長，都擋下', () => {
+  const at = 'provides.indicators.0.defaults.0';
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].intervals = ['1h']; }, `${at}.intervals.0`, /不認得的週期/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].intervals = ['241m']; }, `${at}.intervals.0`, /不認得的週期/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].intervals = ['1d', '1d']; }, `${at}.intervals`, /重複/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = [{ length: 5 }]; }, `${at}.lines.0.length`, /沒有這個參數/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = [{ period: 5.5 }]; }, `${at}.lines.0.period`, /整數/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = [{ period: '5' }]; }, `${at}.lines.0.period`, /整數/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = [{ period: 401 }]; }, `${at}.lines.0.period`, /1～400/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = [{ period: 0 }]; }, `${at}.lines.0.period`, /1～400/);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = Array.from({ length: 9 }, (_, i) => ({ period: i + 1 })); }, `${at}.lines`);
+  rejectsMa((m) => { m.provides.indicators[0].defaults[0].lines = []; }, `${at}.lines`);
+  rejectsMa((m) => { m.provides.indicators[0].short = 'MOVINGAVG'; }, 'provides.indicators.0.short');
+});
+
+test('MA-2 指標的預設：分 K 寫 minute、其他寫 *、自訂的分 K 週期都收', () => {
+  const manifest = maModule();
+  manifest.provides.indicators[1].defaults = [{ intervals: ['minute', '7m', '240m', '1w', '1mo'], lines: [{ period: 144 }, { period: 169 }] }];
+  const result = checkManifest(manifest);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+});
