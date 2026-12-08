@@ -11,6 +11,7 @@ import type {
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
+import { AlertStore } from './alerts.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
@@ -112,10 +113,16 @@ export class DataCenter implements DeviceData {
   fromBackground = false;
   /** 下載的位元組與訊息數（量測：一台裝置每秒收到幾則訊息、幾 KB）。 */
   readonly traffic = { messages: 0, bytes: 0 };
+  /** 到價提醒（第一批 4d）。 */
+  readonly alerts: AlertStore;
 
   constructor(options: CenterOptions) {
     this.#options = options;
     api.setUnauthorizedHandler(options.onUnauthorized);
+    this.alerts = new AlertStore({
+      fetch: () => api.alerts(),
+      send: (opId, command) => this.#connection.send({ type: 'alert.command', opId, command }),
+    });
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
@@ -125,6 +132,8 @@ export class DataCenter implements DeviceData {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') { this.fromBackground = true; this.#pendingDeletes.flushAll(); return; }
       if (this.#pendingSnapshot) void this.#reloadSnapshots();
+      // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
+      void this.alerts.load().catch(() => undefined);
     });
     // 關掉分頁、離開這一頁：等著刪除的群組現在送（送不送得出去看瀏覽器；沒送出去的群組還在，往安全的那邊錯）
     window.addEventListener('pagehide', () => this.#pendingDeletes.flushAll());
@@ -136,7 +145,7 @@ export class DataCenter implements DeviceData {
 
   /** 拿商品清單、自選股與快照，再連 WebSocket。連不上時照樣回來（畫面顯示連不上）。 */
   async start(): Promise<void> {
-    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots()]);
+    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load()]);
     this.#connection.start();
   }
 
@@ -233,6 +242,8 @@ export class DataCenter implements DeviceData {
     this.#sendWatchlistSubscription();
     void this.#loadWatchlist().catch(() => undefined);
     void this.#reloadSnapshots().catch(() => undefined);
+    // 斷線期間的觸發與改動沒收到：重拿一份提醒（第一批 4d）。
+    void this.alerts.load().catch(() => undefined);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
     this.#minuteEpoch++;
@@ -253,6 +264,7 @@ export class DataCenter implements DeviceData {
     const before = this.#tradingDay;
     if (before !== undefined && day <= before) return false;
     this.#tradingDay = day;
+    this.alerts.setTradingDay(day);
     if (before === undefined) return false;
     this.#minuteEpoch++;
     for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
@@ -329,6 +341,10 @@ export class DataCenter implements DeviceData {
         return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
+      case 'alert.change': this.alerts.applyChange(m.change); return;
+      case 'alert.event': this.alerts.applyEvent(m.event); return;
+      case 'alert.mode': this.alerts.applyMode(m.snapshotMode); return;
+      case 'alert.result': this.alerts.applyResult(m.opId, m.result); return;
       case 'watchlist.result': {
         const done = this.#pendingOps.get(m.opId);
         this.#pendingOps.delete(m.opId);

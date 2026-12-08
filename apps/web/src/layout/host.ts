@@ -33,6 +33,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           phase: () => undefined,
           data: deps.center,
           watchlist: deps.center.watchlist,
+          alerts: deps.center.alerts,
           link,
           key,
           perf: {

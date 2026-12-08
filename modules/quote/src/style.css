@@ -8,3 +8,4 @@
 .qt-grid dt { color: var(--muted); }
 .qt-grid dd { margin: 0; }
 .qt-flags { margin-top: var(--space-md); color: var(--warn); font-size: var(--fs-sm); min-height: 1em; }
+.qt-alert { margin-left: auto; padding: var(--space-3xs) var(--space-md); font-size: var(--fs-sm); }

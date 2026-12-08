@@ -30,6 +30,8 @@ button:disabled { opacity: 0.5; }
 .add-panel { display: flex; gap: var(--space-sm); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
+/* 只給螢幕閱讀器念的（例如上方「提醒 N」出現時）。 */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dock-panel, .panel-body { height: 100%; width: 100%; overflow: hidden; }
 .page { padding: var(--space-2xl); overflow: auto; flex: 1; }
 .page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
@@ -49,6 +51,7 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 
 /* 代號搜尋的指令列（apps/web/src/palette.ts）：蓋在畫面上方；手機貼著上緣，留位置給鍵盤。 */
 .search-open { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.alert-badge { padding: var(--space-3xs) var(--space-md); border: 1px solid var(--warn); border-radius: var(--radius-sm); background: none; color: var(--warn); font-weight: var(--weight-strong); }
 .search-key { font-family: var(--font-ui); font-size: var(--fs-sm); color: var(--muted); }
 @media (pointer: coarse) { .search-key { display: none; } }
 .palette { width: min(560px, calc(100vw - 2 * var(--space-xl))); max-height: 70vh; margin: 10vh auto auto; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); flex-direction: column; overflow: hidden; }
@@ -71,15 +74,40 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .pl-note[data-tone="warn"] { color: var(--warn); }
 @media (pointer: coarse) { .pl-keys { display: none; } }
 @media (max-width: 700px) { .palette { width: calc(100vw - 2 * var(--space-sm)); margin-top: calc(env(safe-area-inset-top) + var(--space-sm)); max-height: 55dvh; } }
+/* 設提醒的視窗（第一批 4d 第 1 點） */
+.alert-editor { width: min(420px, calc(100vw - 2 * var(--space-xl))); margin: 10vh auto auto; padding: var(--space-lg) var(--space-xl); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); }
+.alert-editor::backdrop { background: var(--backdrop); }
+.alert-editor form { display: flex; flex-direction: column; gap: var(--space-md); }
+.ae-title { margin: 0; font-size: var(--fs-md); }
+.ae-now { margin: 0; color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.ae-row { display: flex; align-items: center; gap: var(--space-sm); }
+.ae-value { width: 7em; font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }
+.ae-step { min-width: 2.5em; }
+.ae-unit { color: var(--muted); }
+.ae-derived { margin: 0; color: var(--muted); font-size: var(--fs-sm); min-height: 1em; }
+.ae-message { margin: 0; font-size: var(--fs-sm); }
+.ae-message:empty { display: none; }
+.ae-message[data-tone="warn"] { color: var(--warn); }
+.ae-buttons { display: flex; gap: var(--space-sm); justify-content: flex-end; }
+.ae-delete { margin-right: auto; }
+.ae-delete[hidden] { display: none; }
+.ae-delete.armed { background: var(--danger-bg); color: var(--on-danger); }
+@media (pointer: coarse) { .ae-step, .ae-buttons button { min-height: 44px; min-width: 56px; } .ae-daily { width: 22px; height: 22px; } }
+@media (max-width: 700px) { .alert-editor { width: calc(100vw - 2 * var(--space-sm)); margin-top: calc(env(safe-area-inset-top) + var(--space-sm)); } .ae-value { font-size: var(--fs-touch-input); } }
 
 /* 手機：單欄，左右滑動（scroll-snap）。 */
 .board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+/* 在別的頁面（設定、關於）時看盤區要藏起來：上面那條和 .board[hidden] 一樣權重、寫在後面會蓋掉它（審查 S14） */
+.board.phone[hidden] { display: none; }
+.phone-nav { display: flex; justify-content: space-between; align-items: center; }
 .phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
 .phone-back { align-self: flex-start; margin: var(--space-sm); }
+.phone-to-alerts { margin: var(--space-sm); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 320px; }
 .phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
+.phone-alerts-panel { flex: 1; }
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }

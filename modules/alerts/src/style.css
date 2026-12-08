@@ -1,0 +1,31 @@
+.al { padding: var(--space-md) var(--space-lg); overflow: auto; display: flex; flex-direction: column; gap: var(--space-sm); }
+.al-head { display: flex; gap: var(--space-md); align-items: center; }
+.al-hint { margin: 0; padding: var(--space-sm) var(--space-md); border: 1px solid var(--warn); border-radius: var(--radius-sm); color: var(--warn); font-size: var(--fs-sm); }
+.al-hint[hidden] { display: none; }
+.al-title { margin: var(--space-sm) 0 0; font-size: var(--fs-base); color: var(--muted); font-weight: var(--weight-strong); }
+.al-events, .al-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.al-event, .al-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); padding: var(--space-xs) 0; border-bottom: 1px solid var(--line-soft); }
+.al-item.off .al-main { color: var(--muted); }
+.al-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); flex: 1; min-width: 12em; }
+.al-tools { display: flex; align-items: center; gap: var(--space-sm); }
+.al-symbol { display: inline-flex; gap: var(--space-xs); align-items: baseline; padding: 0; border: none; background: none; color: inherit; cursor: pointer; font: inherit; }
+.al-code { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-weight: var(--weight-strong); }
+.al-name { color: var(--muted); }
+.al-status { color: var(--muted); font-size: var(--fs-sm); }
+.al-status.warn { color: var(--warn); }
+.al-time { color: var(--muted); }
+.al-mark { padding: 0 var(--space-xs); border: 1px solid var(--warn); border-radius: var(--radius-sm); color: var(--warn); font-size: var(--fs-sm); }
+.al-delete.armed { background: var(--danger-bg); color: var(--on-danger); }
+.al-empty { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.al-empty[hidden] { display: none; }
+.al-note { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
+.al-note:empty { display: none; }
+.al-loading { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.al-loading[hidden] { display: none; }
+/* 手指點的（手機、平板）：按鈕與勾選框放大到約 44 px 高，「修改」「刪除」隔開一點（審查 S10） */
+@media (pointer: coarse) {
+  .al-tools { gap: var(--space-md); }
+  .al-tools button, .al-add { min-height: 44px; min-width: 56px; }
+  .al-toggle { display: inline-flex; align-items: center; min-height: 44px; }
+  .al-toggle input { width: 22px; height: 22px; }
+}

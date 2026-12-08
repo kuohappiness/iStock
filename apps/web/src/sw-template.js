@@ -75,7 +75,7 @@ function safeUrl(value) {
   }
 }
 
-// 點通知：App 開著就切過去、告訴它要看哪一頁（那一檔的個股頁由第 4d 段接上）；沒開就打開那個網址。
+// 點通知：App 開著就切過去、告訴它要看哪一頁（App 切到那一檔的個股頁，app.ts）；沒開就打開那個網址。
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const url = safeUrl(event.notification.data && event.notification.data.url);

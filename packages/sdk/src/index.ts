@@ -1,9 +1,10 @@
 // 模組唯一可以引用的介面（D-004 第 8 點、docs/plans/core-formats.md 6.2），第 0 版。
 // 模組要用的標準資料型別與純計算（價格、時間、K 棒、二進位）由這裡轉出，模組不直接引用 @istock/model。
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
-import type { Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
+export * from './alert-text.ts';
 export * from './display.ts';
 export * from './frame.ts';
 
@@ -232,6 +233,39 @@ export interface WatchlistAccess {
   deleteGroup(groupId: string, revision: number): GroupDeletion;
 }
 
+/**
+ * 到價提醒的指令結果（第一批 4d）：ok 時帶伺服器回的提示（對齊過升降單位、今天碰不到、沒有一台開了通知⋯）；
+ * 失敗時 code 是伺服器的拒絕代碼，或 offline（沒連上）、noReply（10 秒沒回）。alreadyMet 帶現在的價格。
+ */
+export type AlertCommandResult =
+  | { ok: true; alert?: Alert; notes: readonly AlertNote[] }
+  | { ok: false; code: AlertRejectCode | 'offline' | 'noReply'; price?: number };
+
+/** 到價提醒（第一批 4d）：設定存在伺服器，判斷與推播都在伺服器；裝置只看、只送指令。 */
+export interface AlertAccess {
+  /** 全部提醒（伺服器的順序：建立的先後）。 */
+  list(): readonly Alert[];
+  /** 最近 7 天的紀錄，新的在前。 */
+  events(): readonly AlertEvent[];
+  /** 拿不到即時、改用快照判斷的那幾檔（面板標出來）。 */
+  snapshotMode(): ReadonlySet<InstrumentId>;
+  /** 伺服器現在的交易日（「今天觸發過的」用）。 */
+  tradingDay(): TradingDay | undefined;
+  /** 清單拿到了沒有：還在拿（loading）、拿到了（ready）、拿不到（failed，連上之後會再拿）。 */
+  state(): 'loading' | 'ready' | 'failed';
+  /** 清單、紀錄、快照模式或 state 變了。 */
+  onChange(listener: () => void): () => void;
+  /**
+   * 送一個指令：op_id 由主程式產生；create 的 alertId 留空字串時主程式補上。
+   * 回 noReply 之後再送一模一樣的指令，用同一個 op_id 重送（伺服器照第一次的結果回，不會重複）。
+   */
+  command(command: AlertCommand): Promise<AlertCommandResult>;
+  /** 打開設提醒的視窗（主程式畫的，報價、自選股、提醒面板共用）：給 alertId 是改那一條。 */
+  openEditor(instrument: InstrumentId, alertId?: string): void;
+  /** 這台裝置有沒有訂了推播（沒訂時面板提示）：不支援、沒訂都是 false；undefined 是主程式還沒接上。 */
+  pushEnabled(): Promise<boolean | undefined>;
+}
+
 /** 效能紀錄的掛勾（docs/tasks/skeleton.md 5c 第 1 點）：面板在寫進畫面的那一刻回報。 */
 export interface PerfHooks {
   /** 開始一次切換（K 線圖換週期時；換股票由主程式的 select 開始）。 */
@@ -250,6 +284,7 @@ export interface PanelContext<Element = object> {
   readonly phase: () => MarketPhase | undefined;
   readonly data: DeviceData;
   readonly watchlist: WatchlistAccess;
+  readonly alerts: AlertAccess;
   readonly perf: PerfHooks;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
