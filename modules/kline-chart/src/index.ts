@@ -16,7 +16,7 @@ import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeri
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
-import { defaultLines, lineGroup, lineLabel, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
+import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
 import type { Line } from './lines.ts';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
@@ -136,7 +136,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const infos: readonly IndicatorInfo[] = context.data.indicators();
   /** 能疊在 K 線上的指標（輸出都畫在主圖）。 */
   const overlayInfos = infos.filter((x) => x.outputs.length > 0 && x.outputs.every((o) => o.place === 'overlay'));
-  let lines: Line[] = loadLines(infos, lineGroup(chosen));
+  const settings = context.settings;
+  let lines: Line[] = loadLines(settings, infos, lineGroup(chosen));
+  /** 這個週期的線被別台（或這台的另一個面板）改了：重讀、重畫。 */
+  const onLinesChanged = () => {
+    lines = loadLines(settings, infos, lineGroup(chosen));
+    if (!linesBox.hidden) renderLines();
+    if (current && !isMinuteMode(chosen) && warmupFor(lines, infos) > warmRequested) void load(undefined, true);
+    else void drawAll();
+  };
+  let offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
   const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
   let pinned: string[] = readPinned(device);
   /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
@@ -154,7 +163,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (modeKey(m) === modeKey(chosen)) return;
     chosen = m;
     save({ chosen: modeKey(chosen) });
-    lines = loadLines(infos, lineGroup(chosen));
+    lines = loadLines(settings, infos, lineGroup(chosen));
+    offLines();
+    offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
     if (!linesBox.hidden) renderLines();
     renderBar();
     if (current) context.perf.begin(current, input);
@@ -297,12 +308,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   /** 改了這個週期的線：存起來、重畫（要的暖機變多時重拿 K 線）。 */
   const changeLines = (next: Line[] | undefined) => {
-    const group = lineGroup(chosen);
-    saveLines(group, next);
-    lines = next ?? defaultLines(infos, group);
-    renderLines();
-    if (current && warmupFor(lines, infos) > warmRequested && !isMinuteMode(chosen)) void load(undefined, true);
-    else void drawAll();
+    // 存了之後 onChange 會叫 onLinesChanged（重讀、重畫）
+    saveLines(settings, lineGroup(chosen), next);
   };
   const infoOf = (id: string) => overlayInfos.find((x) => x.id === id);
   const paramsFor = (info: IndicatorInfo, keep: Line['params']): Line['params'] =>
@@ -353,6 +360,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
             return;
           }
           linesError.textContent = '';
+          input.removeAttribute('aria-invalid');
           changeLines(lines.map((x, i) => (i === n ? { ...x, params: { ...x.params, [p.id]: v } } : x)));
         });
         row.append(input);
@@ -782,6 +790,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     },
     dispose() {
       themeWatcher.disconnect();
+      offLines();
       document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();

@@ -152,6 +152,32 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   assert.deepEqual(errors, []);
 });
 
+test('MA-3 跟著人走：另一台裝置（另外配對的）開著時，這台改了那台馬上跟著變；那台重新整理也是同一組', async () => {
+  const other = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await addToWatchlist(other.page, ['A001']);
+    await other.page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"]').click();
+    const there = kline(other.page);
+    await chooseMode(there, '5m');
+    await waitMode(there, '5m');
+    await waitLines(there, ['EMA144', 'EMA169']);
+    const here = kline();
+    await chooseMode(here, '5m');
+    await waitMode(here, '5m');
+    await openLines(here);
+    await setLine(here, 1, 'ema', 200);
+    await waitLines(there, ['EMA144', 'EMA200']);
+    await setLine(here, 1, 'ema', 169);
+    await waitLines(there, ['EMA144', 'EMA169']);
+    await other.page.reload();
+    await waitMode(kline(other.page), '5m');
+    await waitLines(kline(other.page), ['EMA144', 'EMA169']);
+    assert.deepEqual(other.errors, []);
+  } finally {
+    await other.context.close();
+  }
+});
+
 test('MA-4 日 K 的年線在畫面最左邊那根就有值，和用全部日 K 在 Node 算的逐位元一樣；分 K 不暖機', async () => {
   const k = kline();
   await chooseMode(k, '1d');

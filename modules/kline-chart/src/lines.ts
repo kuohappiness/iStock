@@ -1,12 +1,10 @@
 // K 線圖每個週期疊的線（docs/tasks/ma-lines.md 3.3）：K 線圖不認得任何一個指標，照指標說明書（IndicatorInfo）列、存、畫。
-// 這裡只有純函式與存取裝置上的設定；畫面在 index.ts。
+// 這裡只有純函式與存取跟著人走的設定（每台裝置都一樣）；畫面在 index.ts。
 import { minutesOf, warmupBars } from '@istock/sdk';
-import type { ChartInterval, IndicatorInfo, IndicatorParam, ParamValues } from '@istock/sdk';
+import type { ChartInterval, IndicatorInfo, IndicatorParam, ParamValues, SettingsAccess } from '@istock/sdk';
 
 /** 一個週期最多幾條（💡，和說明書檢查的上限一樣）。 */
 export const MAX_LINES = 8;
-/** 存在這台裝置上：週期（lineGroup）→ 那個週期的線；沒存的週期用預設。 */
-export const LINES_STORE = 'istock.kline.lines';
 
 export interface Line {
   /** 指標的 id（說明書 provides.indicators 的 id，例如 ma、ema）。 */
@@ -93,23 +91,15 @@ export function warmupFor(lines: readonly Line[], infos: readonly IndicatorInfo[
   return most;
 }
 
-type Store = Record<string, unknown>;
-const readStore = (): Store => {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(LINES_STORE) ?? 'null');
-    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Store : {};
-  } catch { return {}; }
-};
+/** 存在跟著人走的設定裡的名稱（每個週期一筆：兩台同時改不同的週期互不影響）。 */
+export const linesSetting = (group: string) => `lines.${group}`;
 
-/** 這台裝置上這個週期的線：存過就用存的，沒存過用預設。 */
-export function loadLines(infos: readonly IndicatorInfo[], group: string): Line[] {
-  return parseLines(readStore()[group], infos) ?? defaultLines(infos, group);
+/** 這個週期的線：存過就用存的，沒存過用預設。 */
+export function loadLines(settings: Pick<SettingsAccess, 'get'>, infos: readonly IndicatorInfo[], group: string): Line[] {
+  return parseLines(settings.get(linesSetting(group)), infos) ?? defaultLines(infos, group);
 }
 
-/** 存一個週期的線；undefined 是恢復預設（刪掉存的）。寫之前重讀一次，不蓋掉另一個 K 線面板剛改的別的週期。 */
-export function saveLines(group: string, lines: readonly Line[] | undefined): void {
-  const all = readStore();
-  if (lines === undefined) delete all[group];
-  else all[group] = lines;
-  try { localStorage.setItem(LINES_STORE, JSON.stringify(all)); } catch { /* 存不了也照常 */ }
+/** 存一個週期的線；undefined 是恢復預設（刪掉存的）。 */
+export function saveLines(settings: Pick<SettingsAccess, 'set'>, group: string, lines: readonly Line[] | undefined): void {
+  settings.set(linesSetting(group), lines);
 }
