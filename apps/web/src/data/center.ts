@@ -161,15 +161,20 @@ export class DataCenter implements DeviceData {
 
   get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
 
-  /** 拿一份整份的設定；拿不到照用裝置上存的（下次連上再拿）。 */
   #settingsLoad = 0;
-  async #loadSettings(): Promise<void> {
+  #settingsApplied = 0;
+  /**
+   * 拿整份（開 App、重新連上時）。連線忽斷忽連時兩次可能晚的先回來：比已經套用的那次早開始的不用。
+   * 伺服器換了一份或倒退時（load 回 true），再拿一次，補上這段時間推來、被當成舊的丟掉的。
+   */
+  async #loadSettings(again = true): Promise<void> {
     const mine = ++this.#settingsLoad;
-    try {
-      const snapshot = await api.settings();
-      // 連線忽斷忽連時兩次拿整份可能晚的先回來：只用最後一次的
-      if (mine === this.#settingsLoad) this.userSettings.load(snapshot);
-    } catch { /* 連不上：照用裝置上的 */ }
+    const knownBefore = this.userSettings.revision;
+    let snapshot;
+    try { snapshot = await api.settings(); } catch { return; /* 連不上：照用裝置上的 */ }
+    if (mine < this.#settingsApplied) return;
+    this.#settingsApplied = mine;
+    if (this.userSettings.load(snapshot, knownBefore) && again) await this.#loadSettings(false);
   }
 
   /** 給一個模組的設定（鍵前面接上模組 id，模組只碰得到自己的）。 */

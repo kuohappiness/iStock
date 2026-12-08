@@ -4,7 +4,8 @@
 // - 自己改的（set）馬上生效、經 WebSocket 送出去；結果回來之前以自己的為準（別台更早的改動不蓋掉），被拒絕就換回伺服器上的。
 //   沒連上時先記著，每次連上（resend）把還沒有結果的全部再送一次（連線看起來還在、其實已經斷了時送出去的會丟，重送一樣的值不會錯：後到的算數）。
 //   還沒有結果就關掉 App 的，那一筆不留（💡 設定，不是交易資料）。
-// - 伺服器的設定換了身分（epoch，從備份還原、重新升級）時，丟掉裝置上存的那份，照伺服器的。
+// - 伺服器的設定換了身分（epoch，從升級前的備份還原、重新升級），或同一個身分的版本倒退（從之後的備份還原）時，
+//   丟掉裝置上存的那份，照伺服器的（load 回 true，呼叫的人再拿一次整份，補上倒退那段時間推來、被丟掉的）。
 import type { DeviceMessage, UserSettingChange, UserSettingResult, UserSettings } from '@istock/sdk';
 
 export const USER_SETTINGS_STORE = 'istock.usersettings';
@@ -65,7 +66,8 @@ export class UserSettingsStore {
   set(key: string, value: unknown): void {
     const before = this.get(key);
     const opId = `s${Date.now().toString(36)}-${++this.#seq}`;
-    const v = value === undefined ? null : value;
+    // 存一份複本：模組之後改它傳進來的物件，不會改到要送、要存的值
+    const v = value === undefined ? null : structuredClone(value);
     const sent = this.#deps.send({ type: 'setting.put', opId, key, value: v });
     this.#pending.set(key, { opId, value: v, sent });
     if (!same(before, this.get(key))) this.#notify(key);
@@ -76,11 +78,18 @@ export class UserSettingsStore {
     for (const [key, p] of this.#pending) p.sent = this.#deps.send({ type: 'setting.put', opId: p.opId, key, value: p.value });
   }
 
-  /** 伺服器的整份。 */
-  load(snapshot: UserSettings): void {
+  /** 手上看過的最大版本（開始拿整份之前記下，交給 load 判斷伺服器有沒有倒退）。 */
+  get revision(): number { return this.#revision; }
+
+  /**
+   * 伺服器的整份。knownBefore 是開始拿之前的 revision：整份比它舊，表示伺服器倒退了（從備份還原），
+   * 不是「拿的途中又有新的推來」。換了一份或倒退時丟掉手上的、照這份，回 true（要再拿一次）。
+   */
+  load(snapshot: UserSettings, knownBefore?: number): boolean {
     const before = new Map([...this.#keys()].map((k) => [k, this.get(k)]));
-    if (this.#epoch !== undefined && snapshot.epoch !== this.#epoch) {
-      // 伺服器換了一份：之前存的、記下的刪除都不算數，版本從這份重新數
+    const replaced = (this.#epoch !== undefined && snapshot.epoch !== this.#epoch) || (knownBefore !== undefined && snapshot.revision < knownBefore);
+    if (replaced) {
+      // 伺服器換了一份或倒退：之前存的、記下的刪除都不算數，版本從這份重新數
       this.#items = new Map();
       this.#deleted.clear();
       this.#revision = 0;
@@ -98,6 +107,7 @@ export class UserSettingsStore {
     this.#revision = Math.max(this.#revision, snapshot.revision);
     this.#save();
     for (const key of new Set([...before.keys(), ...this.#keys()])) if (!same(before.get(key), this.get(key))) this.#notify(key);
+    return replaced;
   }
 
   /** 推來的一筆（任何一台改的，包括自己）。 */

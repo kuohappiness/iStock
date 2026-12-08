@@ -690,7 +690,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       const revision = Number((q.userSettingsRevision.get() as { value: string }).value);
       const items = (q.userSettings.all() as { key: string; value: string; revision: number }[])
         .map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown, revision: Number(r.revision) }));
-      const epoch = (q.userSettingsEpoch.get() as { value: string }).value;
+      // 沒有那一列的第 4 版檔（只有開發中的版本建過）：給一個固定的，裝置照常用
+      const epoch = (q.userSettingsEpoch.get() as { value: string } | undefined)?.value ?? 'v4';
       return { epoch, revision, items };
     },
     putUserSetting(key, value, now) {

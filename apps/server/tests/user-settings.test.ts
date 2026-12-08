@@ -97,6 +97,13 @@ test('經 WebSocket 存一筆：回結果、推給每一台連著的裝置（改
   for (let i = 0; i < 3000; i++) deep = [deep];
   wsA.send({ type: 'setting.put', opId: 'op-deep', key: daily, value: deep });
   assert.deepEqual((await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-deep')).result, { ok: false, code: 'tooLarge' }, '太深的值：回拒絕，不存');
+  // 儲存出錯：照樣回結果（internal），不推
+  const settings = s.core.userSettings!;
+  const put = settings.put;
+  settings.put = () => Promise.reject(new Error('寫不進去'));
+  wsA.send({ type: 'setting.put', opId: 'op-fail', key: daily, value: [] });
+  assert.deepEqual((await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-fail')).result, { ok: false, code: 'internal' });
+  settings.put = put;
   wsA.send({ type: 'setting.put', opId: 'op-3', key: fiveMin });
   assert.deepEqual((await wsA.waitFor((m) => m.type === 'setting.result' && m.opId === 'op-3')).result, { ok: true, revision: 2 }, '沒帶值是刪掉');
   assert.deepEqual((await wsB.waitFor((m) => m.type === 'setting.change' && (m.change as { revision: number }).revision === 2)).change, { key: fiveMin, value: null, revision: 2 });

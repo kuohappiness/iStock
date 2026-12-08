@@ -113,3 +113,29 @@ test('送出去了卻沒有結果（連線其實已經斷了）：重新連上�
   store.result(sent[1]!.opId, { ok: false, code: 'internal' });
   assert.equal(store.get('a/x'), 1);
 });
+
+test('同一個身分、版本倒退（從之後的備份還原）：開始拿之前看過的版本比整份新，丟掉手上的、照整份，回 true 要再拿一次', () => {
+  const { store, sent } = setup({ epoch: 'e1', revision: 80, items: [{ key: 'a/x', value: 'cached', revision: 80 }] });
+  const knownBefore = store.revision;
+  assert.equal(store.load({ epoch: 'e1', revision: 57, items: [{ key: 'a/y', value: 'server', revision: 50 }] }, knownBefore), true);
+  assert.equal(store.get('a/x'), undefined, '裝置上的那份不算數');
+  assert.equal(store.get('a/y'), 'server');
+  store.set('a/x', 'new');
+  store.result(sent[0]!.opId, { ok: true, revision: 58 });
+  assert.equal(store.get('a/x'), 'new', '58 不會因為舊的 80 被當成舊的');
+  // 拿的途中推來的比整份新：不是倒退，照常
+  const before = store.revision;
+  store.applyChange({ key: 'a/z', value: 'pushed', revision: 60 });
+  assert.equal(store.load({ epoch: 'e1', revision: 59, items: [] }, before), false);
+  assert.equal(store.get('a/z'), 'pushed');
+});
+
+test('改的值存一份複本：模組之後改它傳進來的物件，不影響要送與存的值', () => {
+  const { store, sent } = setup();
+  store.load({ epoch: 'e1', revision: 0, items: [] });
+  const lines = [{ period: 5 }];
+  store.set('a/x', lines);
+  lines[0]!.period = 99;
+  assert.deepEqual(store.get('a/x'), [{ period: 5 }]);
+  assert.deepEqual(sent[0]!.value, [{ period: 5 }]);
+});
