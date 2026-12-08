@@ -1,7 +1,7 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
-import type { Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import type { AlertEvent, AlertPushState, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache } from './market-db.ts';
-import type { ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
+import type { AlertCommit, AlertRecord, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
 export interface WriterInit {
   dir: string;
@@ -51,6 +51,14 @@ export type WriterRequest = { id: number } & (
   | { type: 'halt.clear'; source: string }
   | { type: 'ledger.load'; source: string }
   | { type: 'ledger.save'; ledger: LedgerRecord; now: Micros }
+  | { type: 'alerts.load' }
+  | { type: 'alerts.op'; opId: string }
+  | { type: 'alerts.commit'; commit: AlertCommit; now: Micros }
+  | { type: 'alerts.state'; alert: AlertRecord }
+  | { type: 'alerts.event'; event: Omit<AlertEvent, 'id'>; alert?: AlertRecord | undefined; now: Micros }
+  | { type: 'alerts.event-push'; eventId: number; push: AlertPushState }
+  | { type: 'alerts.events'; since: Micros; limit: number }
+  | { type: 'alerts.pending' }
   | { type: 'close' }
 );
 
