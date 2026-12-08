@@ -63,27 +63,23 @@ input::placeholder { color: var(--muted); }
 .look { max-width: 1120px; }
 /* 外觀的即時預覽（LookPreview.svelte）：寬的畫面放右邊、跟著捲動停在上面；窄的（手機）放在設定上面、停在頂端，可以收起來 */
 .look-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-2xl); align-items: start; }
-.look-preview { position: sticky; top: 0; z-index: 1; }
+/* 停住的位置不靠負的 top（各家瀏覽器算內距的方式不同）：設定頁上方不留內距、改由第一個標題留，捲動區的頂端就是畫面頂端 */
+.settings { padding-top: 0; }
+.settings > :first-child { margin-top: var(--space-2xl); }
+.look-preview { position: sticky; top: var(--space-lg); z-index: 1; }
 .look-preview > summary { cursor: pointer; color: var(--muted); padding: var(--space-2xs) 0; }
-.pv { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); }
+/* 表格與報價用面板模組自己的樣式（LookPreview 載入），這裡只管預覽的框與排版 */
+.pv { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); max-height: calc(100dvh - 8rem); overflow: auto; }
 .pv-side { display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; }
-.pv-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.pv-table th { color: var(--muted); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); white-space: nowrap; }
-.pv-table th.num, .pv-table td.num { text-align: right; }
-.pv-table td { padding: var(--cell-pad-y) var(--cell-pad-x); border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
-.pv-table tr.pv-selected { background: var(--selected-bg); }
-.pv-name { color: var(--muted); }
-.pv-table td.pv-flash-up { background: var(--flash-up); color: var(--on-flash); }
-.pv-table td.pv-flash-down { background: var(--flash-down); color: var(--on-flash); }
-.pv-quote { display: flex; flex-wrap: wrap; gap: 0 var(--space-lg); align-items: baseline; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.pv-price { font-size: var(--fs-price); font-weight: var(--weight-strong); }
-.pv-book td.pv-bid { color: var(--up); }
-.pv-book td.pv-ask { color: var(--down); }
+.pv .wl-table th, .pv .bk-table th { position: static; white-space: nowrap; }
+.pv .wl-table tr { cursor: default; }
+.pv-quote.qt-price-row { flex-wrap: wrap; gap: 0 var(--space-lg); margin: 0; }
 .pv-chart { width: 100%; height: auto; display: block; border-radius: var(--radius-sm); }
 .pv-chart-bg { fill: var(--chart-bg); }
 .pv-grid { stroke: var(--chart-grid); stroke-width: 1; }
 .pv-border { stroke: var(--chart-border); stroke-width: 1; }
-.pv-axis { fill: var(--chart-text); font-family: var(--chart-font); font-size: var(--chart-font-size); }
+/* SVG 跟著寬度縮放，字級乘上 --pv-k 抵掉（LookPreview 量寬度） */
+.pv-axis { fill: var(--chart-text); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * var(--pv-k, 1)); }
 .pv-candle-up { fill: var(--chart-up); stroke: var(--chart-up); }
 .pv-candle-down { fill: var(--chart-down); stroke: var(--chart-down); }
 .pv-vol-up { fill: var(--chart-volume-up); }
@@ -91,11 +87,13 @@ input::placeholder { color: var(--muted); }
 .pv-ma { fill: none; stroke: var(--chart-ma); stroke-width: 1.5; }
 @media (max-width: 900px) {
   .look-body { grid-template-columns: minmax(0, 1fr); }
-  .look-preview { order: -1; top: calc(-1 * var(--space-2xl)); background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
-  .look-preview[open] .pv { max-height: 45dvh; overflow: auto; }
+  .look-preview { order: -1; top: 0; background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
+  .look-preview[open] .pv { max-height: 45dvh; }
+  /* 預覽打開時擋住上面 45%：鍵盤移到下一個設定時，捲到預覽下面才看得到 */
+  .settings:has(.look-preview[open]) { scroll-padding-top: calc(45dvh + 4em); }
   /* 手機上排成兩欄：自選股一整列，下面左邊報價與五檔、右邊 K 線，盡量一眼看完 */
   .pv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
-  .pv > .pv-table { grid-column: 1 / -1; }
+  .pv > .pv-watchlist { grid-column: 1 / -1; }
   .pv-book .pv-size { display: none; }
 }
 .look-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-sm) var(--space-xl); align-items: center; }

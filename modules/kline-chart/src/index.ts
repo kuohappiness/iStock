@@ -319,7 +319,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
   const ma: ISeriesApi<'Line'> = chart.addSeries(LineSeries, { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
-  const onLock = (on: boolean) => { lockRight = on; lockBox.checked = on; chart.timeScale().applyOptions(timeScaleLock(on)); };
+  // 換 rightOffset 會把畫面跳回最新一根：正在看舊的 K 棒（位置 < 0）時，換完捲回原處
+  const onLock = (on: boolean) => {
+    lockRight = on;
+    lockBox.checked = on;
+    const ts = chart.timeScale();
+    const pos = ts.scrollPosition();
+    ts.applyOptions(timeScaleLock(on));
+    if (pos < 0) ts.scrollToPosition(pos, false);
+  };
   lockListeners.add(onLock);
   // 最右邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => { holder.dataset.rightEdge = range ? range.to.toFixed(2) : ''; });

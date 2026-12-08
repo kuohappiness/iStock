@@ -1,8 +1,9 @@
 <!-- 設定頁〈外觀〉的即時預覽（第一批第 5 段之後，使用者 2026-12-09 要的）：改設定時不用切回看盤就看得到變化。
      自選股、報價、五檔、K 線各一小塊，全部用樣式變數畫，所以和改到 <html> 上的值同一刻變；資料是寫死的範例，不是行情。
-     樣式照各面板模組的樣子另寫一份（模組的 CSS 只有那個面板打開時才載入），對不上時以模組為準。 -->
+     表格與報價借用面板模組自己的樣式（loadStyles 只載樣式、不跑模組程式），模組改樣式時預覽跟著變；K 線是 canvas 畫的，這裡用 SVG 照它的顏色變數另畫。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { loadStyles } from '../modules.ts';
 
   let { flashMs = 400 }: { flashMs?: number } = $props();
 
@@ -10,7 +11,7 @@
     { name: '範例一', last: '612.00', diff: '+8.00', pct: '+1.32%', cls: 'up' },
     { name: '範例二', last: '48.35', diff: '-0.65', pct: '-1.33%', cls: 'down' },
     { name: '範例三', last: '102.50', diff: '0.00', pct: '0.00%', cls: 'flat' },
-    { name: '範例四', last: '25.10', diff: '+0.10', pct: '+0.40%', cls: 'up stale' },
+    { name: '範例四', last: '25.10', diff: '+0.10', pct: '+0.40%', cls: 'up', stale: true },
   ];
   const book = [
     { bidSize: 152, bid: '611.00', ask: '612.00', askSize: 88 },
@@ -35,12 +36,15 @@
   // 閃色：每 2 秒讓範例一的成交價閃一次（漲、跌輪流），長短照設定
   let flash = $state('');
   let up = true;
+  // 座標軸的字：SVG 會跟著寬度縮放，用 --pv-k 抵掉，字級才和真的 K 線一樣
+  let chartWidth = $state(W);
   onMount(() => {
+    void loadStyles(['istock.watchlist', 'istock.quote', 'istock.book']);
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
     let off: ReturnType<typeof setTimeout> | undefined;
     const tick = setInterval(() => {
       if (flashMs <= 0 || motion.matches || document.hidden) return;
-      flash = up ? 'pv-flash-up' : 'pv-flash-down';
+      flash = up ? 'flash-up' : 'flash-down';
       up = !up;
       clearTimeout(off);
       off = setTimeout(() => { flash = ''; }, flashMs);
@@ -49,35 +53,35 @@
   });
 </script>
 
-<aside class="pv" data-testid="appearance-preview" aria-label="外觀預覽">
-  <table class="pv-table">
+<div class="pv" role="group" data-testid="appearance-preview" aria-label="外觀預覽">
+  <table class="wl-table pv-watchlist">
     <thead><tr><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th></tr></thead>
     <tbody>
       {#each rows as r, i (r.name)}
-        <tr class={i === 0 ? 'pv-selected' : ''}>
-          <td class="pv-name">{r.name}</td>
-          <td class={`num ${r.cls} ${i === 0 ? flash : ''}`} data-testid={i === 0 ? 'preview-last' : undefined}>{r.last}</td>
-          <td class={`num ${r.cls}`}>{r.diff}</td>
-          <td class={`num ${r.cls}`}>{r.pct}</td>
+        <tr class={[i === 0 && 'selected', r.stale && 'stale']}>
+          <td class="wl-name">{r.name}</td>
+          <td class={['num', r.cls, i === 0 && flash]} data-testid={i === 0 ? 'preview-last' : undefined}>{r.last}</td>
+          <td class={['num', r.cls]}>{r.diff}</td>
+          <td class={['num', r.cls]}>{r.pct}</td>
         </tr>
       {/each}
     </tbody>
   </table>
   <div class="pv-side">
-  <div class="pv-quote">
-    <span class="pv-price up" data-testid="preview-price">612.00</span>
-    <span class="up">+8.00</span><span class="up">+1.32%</span>
+    <div class="qt-price-row pv-quote">
+      <span class="qt-last num up" data-testid="preview-price">612.00</span>
+      <span class="num up">+8.00</span><span class="num up">+1.32%</span>
+    </div>
+    <table class="bk-table pv-book">
+      <thead><tr><th class="num pv-size">買量</th><th class="num">買價</th><th class="num">賣價</th><th class="num pv-size">賣量</th></tr></thead>
+      <tbody>
+        {#each book as b (b.bid)}
+          <tr><td class="num bid pv-size">{b.bidSize}</td><td class="num bid">{b.bid}</td><td class="num ask">{b.ask}</td><td class="num ask pv-size">{b.askSize}</td></tr>
+        {/each}
+      </tbody>
+    </table>
   </div>
-  <table class="pv-table pv-book">
-    <thead><tr><th class="num pv-size">買量</th><th class="num">買價</th><th class="num">賣價</th><th class="num pv-size">賣量</th></tr></thead>
-    <tbody>
-      {#each book as b (b.bid)}
-        <tr><td class="num pv-size">{b.bidSize}</td><td class="num pv-bid">{b.bid}</td><td class="num pv-ask">{b.ask}</td><td class="num pv-size">{b.askSize}</td></tr>
-      {/each}
-    </tbody>
-  </table>
-  </div>
-  <svg class="pv-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="K 線預覽" data-testid="preview-chart">
+  <svg class="pv-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="K 線預覽" data-testid="preview-chart" bind:clientWidth={chartWidth} style:--pv-k={chartWidth > 0 ? W / chartWidth : 1}>
     <rect class="pv-chart-bg" x="0" y="0" width={W} height={H} />
     {#each ticks as t (t)}
       <line class="pv-grid" x1="0" x2={W - AXIS} y1={y(t)} y2={y(t)} />
@@ -93,4 +97,4 @@
     {/each}
     <path class="pv-ma" d={maPath} />
   </svg>
-</aside>
+</div>
