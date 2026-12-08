@@ -497,3 +497,22 @@ test('第一批 4c 第 1 點 取消：正在送的那一則被取消、那一次
   await clock.advance(400_000);
   assert.deepEqual(requests, ['a']);
 });
+
+test('第一批 4c 第 1 點 取消：一台有兩個訂閱、送第一個的時候取消，第二個不送', async () => {
+  const clock = fakeTimers();
+  const requests: string[] = [];
+  let release: (() => void) | undefined;
+  const subs = [...subsOf('a'), { ...subsOf('a')[0]!, endpoint: 'https://web.push.apple.com/a2' }];
+  const service = createPushService({
+    storage: storageOf(subs), systemNow: clock.systemNow, timers: clock.timers,
+    transport: async (s) => { requests.push(s.endpoint); await new Promise<void>((resolve) => { release = resolve; }); return 'failed'; },
+  });
+  let result: { sent: boolean; cancelled?: boolean } | undefined;
+  service.enqueue([{ deviceId: 'a', payload: text('down'), key: 'k1', retryUntil: 300 * 1_000_000, done: (r) => { result = r; } }]);
+  await flush();
+  service.cancel('k1');
+  release!();
+  await flush();
+  assert.deepEqual(result, { sent: false, cancelled: true, attempts: 1 });
+  assert.equal(requests.length, 1, '第二個訂閱沒有送');
+});

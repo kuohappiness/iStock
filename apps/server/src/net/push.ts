@@ -215,8 +215,8 @@ export function createPushService(options: PushServiceOptions): PushService {
         retryable = true;
       }
       for (const subscription of subscriptions) {
-        // 查訂閱的時候那台被撤銷了：不送（R1-S10）。
-        if (revoked.has(job.deviceId) || closed) break;
+        // 查訂閱的時候那台被撤銷了：不送（R1-S10）；被取消了（例如行情接回，改送合成的一則）也不送下一個訂閱。
+        if (revoked.has(job.deviceId) || closed || entry.cancelled) break;
         entry.attempts++;
         const handed = options.systemNow();
         const outcome = await options.transport(subscription, job.payload);

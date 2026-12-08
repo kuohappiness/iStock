@@ -75,6 +75,7 @@ interface Setup {
   tickAt(hms: string, day?: string): Promise<void>;
   command(command: AlertCommand): Promise<void>;
   titles(device: string): string[];
+  attach(): Promise<void>;
 }
 
 let opCounter = 0;
@@ -89,6 +90,8 @@ interface SetupOptions {
   /** 兩次 tick 隔多久當成睡著（預設不看：測試常常一步跳到下一個時間）。 */
   sleepGapMicros?: number;
   log?: Logger;
+  /** 先不接上推播（核心先開始 tick 的情形）：之後由測試呼叫 attach()。 */
+  deferStart?: boolean;
 }
 
 async function setup(options: SetupOptions): Promise<Setup> {
@@ -120,8 +123,10 @@ async function setup(options: SetupOptions): Promise<Setup> {
   alerts.onEvent((e) => events.push(e));
   await alerts.load();
   alerts.onDay(market.state.day);
-  await alerts.start(notifier, (key) => cancels.push(key));
+  const attach = () => alerts.start(notifier, (key) => cancels.push(key));
+  if (!options.deferStart) await attach();
   const s: Setup = {
+    attach,
     storage, alerts, market, clock, timers, pushes, down, cancels, events, backfills,
     trade(price, hms) {
       const ts = at(hms, market.state.day);
@@ -162,6 +167,8 @@ async function walk(s: Setup, from: string, to: string) {
 /** 補查的回答：每一檔都有今天的資料。 */
 const answerFor = (ids: string[], askedAt: Micros): BackfillAnswer => ({ fresh: new Map(ids.map((id) => [id, askedAt])), answered: new Set(ids) });
 
+/** 每一筆紀錄只看最後一次（送到之後會再通知一次同一筆）。 */
+const uniqueEvents = (s: Setup) => [...new Map(s.events.map((e) => [e.id, e])).values()];
 const triggers = (s: Setup) => [...new Map(s.events.filter((e) => e.kind === 'trigger').map((e) => [e.id, e])).values()];
 
 test('B1-4-8 斷線 30 秒以上推「中斷」、接回推「恢復」（同一個 tag）；中斷期間碰到又回去的，接回後補查觸發、標晚到與中斷的時段', async (t) => {
@@ -557,26 +564,149 @@ test('4c 補查不設最短長度：不到 1 秒的斷線也補查', async (t) =
   await s.storage.close();
 });
 
-test('4c 中斷之中才設的提醒：碰到又回去的只標「判斷不了」（分不出是不是設定之前）；接回時最新價在線上的觸發', async (t) => {
+test('4c 中斷之中才設的提醒：碰到又回去的只標「判斷不了」（分不出是不是設定之前）；接回時最新價在線上的觸發；中斷之中只改「每天重新啟用」的照常補查', async (t) => {
   const s = await setup({ dir: tempDir(t), start: at('09:00:00') });
   s.trade(5000, '09:00:00');
   await s.command(create('old', 5300));
+  await s.command(create('c', 5100));
   await s.tickAt('09:10:00');
   s.market.state.connected = false;
   await walk(s, '09:10:00', '09:10:05');
-  s.market.state.high = 5150; // 09:11 碰到 51.50 又回去
+  // 斷線之中才設 a（手上的高點還是 50.00）、c 只改成每天重新啟用（基準沒重記）。
+  await s.command(create('a', 5100));
+  const c = s.alerts.list().find((x) => x.id === 'c')!;
+  await s.command({ op: 'update', alertId: 'c', revision: c.revision, daily: true });
+  s.market.state.high = 5150; // 之後碰到 51.50 又回去（a 分不出是設定之前還之後）
   s.market.state.last = 5050;
-  await s.command(create('a', 5100)); // 09:12 才設（手上的高低還是斷線前的）
   await s.command(create('b', 5040, { condition: 'price.lte' }));
   await walk(s, '09:10:06', '09:10:10');
   s.market.state.last = 5030; // 接回時最新價已經在 b 的線下
   s.market.state.low = 5000;
   s.market.state.connected = true;
   await s.tickAt('09:10:11');
-  const byAlert = (id: string) => s.events.filter((e) => e.alertId === id).map((e) => e.kind);
+  const byAlert = (id: string) => uniqueEvents(s).filter((e) => e.alertId === id).map((e) => e.kind);
   assert.ok(byAlert('a').includes('unsure') && !byAlert('a').includes('trigger'), JSON.stringify(s.events));
   assert.ok(byAlert('b').includes('trigger'), '最新價在線上的照樣觸發');
+  assert.deepEqual(byAlert('c'), ['trigger'], '只改每天重新啟用的：照存的基準補查');
   assert.deepEqual(byAlert('old'), []);
+  await s.storage.close();
+});
+
+test('4c 伺服器重開、來源還沒連上時才設的提醒：一樣只標「判斷不了」；重開前就有的照存的基準觸發', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const first = await setup({ dir, start: at('09:00:00'), market });
+  first.trade(5000, '09:00:00');
+  await first.command(create('a', 5100));
+  await first.alerts.idle();
+  await first.storage.close();
+  market.state.connected = false;
+  const s = await setup({ dir, start: at('10:00:00'), market });
+  await walk(s, '10:00:00', '10:00:05');
+  await s.command(create('n', 5100));
+  market.state.high = 5150;
+  market.state.last = 5050;
+  market.state.connected = true;
+  await s.tickAt('10:00:06');
+  const byAlert = (id: string) => uniqueEvents(s).filter((e) => e.alertId === id).map((e) => e.kind);
+  assert.deepEqual(byAlert('a'), ['trigger']);
+  assert.deepEqual(byAlert('n'), ['unsure']);
+  await s.storage.close();
+});
+
+test('4c 伺服器重開、還沒接上推播就已經接回行情：「伺服器重開過」等接上推播時送', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const first = await setup({ dir, start: at('09:00:00'), market });
+  first.trade(5000, '09:00:00');
+  await first.command(create('a', 5100));
+  await first.alerts.idle();
+  await first.storage.close();
+  const s = await setup({ dir, start: at('10:00:00'), market, deferStart: true });
+  await s.tickAt('10:00:00');
+  assert.equal(s.alerts.outages()[0]!.to, at('10:00:00'), '已經接回');
+  assert.deepEqual(s.pushes, []);
+  await s.attach();
+  await s.alerts.idle();
+  assert.deepEqual(s.titles('d1'), ['伺服器重開過，到價提醒暫停過']);
+  await s.storage.close();
+});
+
+test('4c 補查還沒回來時又斷了兩次：排著的兩段併成一次查', async (t) => {
+  const queried: string[][] = [];
+  const release: (() => void)[] = [];
+  const s = await setup({
+    dir: tempDir(t), start: at('09:00:00'),
+    backfill: (ids) => { queried.push(ids); return new Promise((resolve) => { release.push(() => resolve(answerFor(ids, at('09:00:00')))); }); },
+  });
+  s.trade(5000, '09:00:00');
+  await s.command(create('a', 5100));
+  const blip = (hms: string) => {
+    s.clock.now = at(hms);
+    s.market.state.connected = false;
+    s.alerts.tick();
+    s.clock.now += 1_000_000;
+    s.market.state.connected = true;
+    s.alerts.tick();
+  };
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  blip('09:10:00');
+  await turn();
+  assert.equal(queried.length, 1);
+  blip('09:11:00');
+  blip('09:12:00');
+  await turn();
+  assert.equal(queried.length, 1, '等第一次回來');
+  release.shift()!();
+  for (let i = 0; i < 5 && !release.length; i++) await turn();
+  assert.equal(queried.length, 2, '後面兩段併成一次');
+  release.shift()!();
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual([queried.length, release.length], [2, 0], '沒有第三次');
+  await s.alerts.idle();
+  assert.deepEqual(s.alerts.outages().map((o) => o.backfill), ['done', 'done', 'done']);
+  await s.storage.close();
+});
+
+test('4c 「沒補查到」一天只推前 6 則，之後的只記', async (t) => {
+  const s = await setup({ dir: tempDir(t), start: at('09:00:00'), devices: ['d1'], backfill: async () => undefined });
+  s.trade(5000, '09:00:00');
+  await s.command(create('a', 5100));
+  for (let i = 0; i < 8; i++) {
+    s.clock.now = at(`10:${String(i).padStart(2, '0')}:00`);
+    s.market.state.connected = false;
+    s.alerts.tick();
+    s.clock.now += 1_000_000;
+    s.market.state.connected = true;
+    s.alerts.tick();
+    await s.alerts.idle();
+  }
+  const missed = s.events.filter((e) => e.kind === 'noBackfill');
+  assert.equal(new Set(missed.map((e) => e.id)).size, 8, '每一段都有紀錄');
+  assert.equal(s.pushes.filter((p) => p.payload.title === '中斷期間的提醒沒辦法補查').length, 6);
+  await s.storage.close();
+});
+
+test('4c 前一天盤中睡著、今天開盤之後才醒：前一天那段記沒補查到，今天從開盤算一段照常補查', async (t) => {
+  const market = fakeMarket();
+  const s = await setup({ dir: tempDir(t), start: at('09:00:00'), market, sleepGapMicros: SLEEP_GAP_MICROS, devices: ['d1'] });
+  s.trade(5000, '09:00:00');
+  await s.command(create('a', 5100));
+  await s.tickAt('10:00:00');
+  // 睡到隔天 10:00：隔天 09:30 碰到 51.50 又回去。
+  market.newDay(DAY2, 5000);
+  s.alerts.onDay(DAY2);
+  market.state.last = 5050;
+  market.state.high = 5150;
+  market.state.low = 5000;
+  await s.tickAt('10:00:00', DAY2);
+  await walk(s, '10:00:01', '10:00:10');
+  const outages = s.alerts.outages();
+  assert.deepEqual(outages.map((o) => [o.tradingDay, o.backfill]), [[DAY1, 'missed'], [DAY2, 'done']]);
+  assert.equal(outages[1]!.from, at('09:00:00', DAY2), '今天那段從開盤算');
+  assert.equal(triggers(s).length, 1, '今天那段碰到的補查觸發');
+  assert.deepEqual(uniqueEvents(s).filter((e) => e.kind === 'noBackfill').map((e) => e.tradingDay), [DAY1]);
+  assert.deepEqual(s.titles('d1').filter((x) => x.startsWith('行情曾中斷')), ['行情曾中斷 60 分鐘'], '只推今天那段的合成一則');
   await s.storage.close();
 });
 
