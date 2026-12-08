@@ -27,6 +27,8 @@ import { createSnapshotStore } from './snapshots.ts';
 import type { SnapshotStore } from './snapshots.ts';
 import { createSubscriptionManager } from './subscriptions.ts';
 import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
+import { createUserSettingsService } from './user-settings.ts';
+import type { UserSettingsService } from './user-settings.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
@@ -118,6 +120,8 @@ export interface Core {
   readonly snapshots: SnapshotStore;
   readonly subscriptions: SubscriptionManager;
   readonly watchlist: WatchlistService;
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.3）。 */
+  readonly userSettings: UserSettingsService;
   /** 到價提醒（第一批第 4 段）。 */
   readonly alerts: AlertService;
   /** start() 之後才有。 */
@@ -318,6 +322,8 @@ export function createCore(options: CoreOptions): Core {
       subscriptions.setDemand(WATCHLIST_DEVICE, 'watchlist', list);
     },
   });
+
+  const userSettings = createUserSettingsService({ storage, log });
 
   /** 當天每一檔的參考價與漲跌停（到價提醒用）。 */
   let dayOf = new Map<InstrumentId, InstrumentDay>();
@@ -672,7 +678,7 @@ export function createCore(options: CoreOptions): Core {
   };
 
   return {
-    bus, bars, snapshots, subscriptions, watchlist, alerts,
+    bus, bars, snapshots, subscriptions, watchlist, userSettings, alerts,
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return tradingDay; },

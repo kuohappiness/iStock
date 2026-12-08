@@ -13,6 +13,7 @@
 //   {type:'watchlist.result', opId, result}、{type:'watchlist.change', change}
 //   {type:'alert.result', opId, result}、{type:'alert.change', change}、{type:'alert.event', event}   到價提醒（第一批 4a）
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
+//   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.3）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
@@ -25,6 +26,7 @@
 //       （同一條連線上再 resume 時，已經在路上的那一段會再補一次：第 4 段第二輪審查 R2-S4）。
 //   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //   {type:'alert.received', now, rtt, receipts:[{eventId, at}]}   手機收到推播的時間（4b，B1-4-10）
+//   {type:'setting.put', opId, key, value}   存一筆跟著人走的設定（value 是 null 是刪掉）
 //
 // 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
 // 「先送的」另外排一個佇列（subscribed、狀態最新的一筆、補的那一段），一律比匯流排的佇列先送；匯流排的佇列在訂下去之後才收新資料。
@@ -40,7 +42,8 @@ import { realTimers } from '../core/scheduler.ts';
 import type { Purpose } from '../core/subscriptions.ts';
 import type { WatchlistService } from '../core/watchlist.ts';
 import type { AlertService } from '../core/alerts.ts';
-import type { AlertResult } from '@istock/model';
+import type { AlertResult, UserSettingResult } from '@istock/model';
+import type { UserSettingsService } from '../core/user-settings.ts';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
 import { CLOSE } from './websocket.ts';
@@ -71,6 +74,7 @@ export interface SessionCore {
   readonly bus: Bus;
   readonly watchlist: Pick<WatchlistService, 'apply'>;
   readonly alerts?: Pick<AlertService, 'apply'> & Partial<Pick<AlertService, 'received'>>;
+  readonly userSettings?: Pick<UserSettingsService, 'put'>;
   readonly tradingDay: TradingDay | undefined;
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
   status?(): { source: string | undefined; market: string };
@@ -283,6 +287,20 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (!closed) send({ type: 'watchlist.result', opId: typeof opId === 'string' ? opId : null, result });
   };
 
+  const onSetting = async (message: Record<string, unknown>) => {
+    const opId = typeof message.opId === 'string' ? message.opId : null;
+    let result: UserSettingResult;
+    try {
+      if (!core.userSettings) throw new Error('沒有跟著人走的設定');
+      result = await core.userSettings.put(message.key as string, message.value === undefined ? null : message.value);
+    } catch (e) {
+      log?.error('session.setting-failed', e);
+      if (!closed) error('internal', '設定沒存成，請重試');
+      return;
+    }
+    if (!closed) send({ type: 'setting.result', opId, result });
+  };
+
   const onAlert = async (message: Record<string, unknown>) => {
     const opId = message.opId;
     let result: AlertResult;
@@ -332,6 +350,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'unsubscribe': onSubscribe(m, false); return;
       case 'watchlist.command': void onWatchlist(m); return;
       case 'alert.command': void onAlert(m); return;
+      case 'setting.put': void onSetting(m); return;
       case 'alert.received': onReceived(m); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;

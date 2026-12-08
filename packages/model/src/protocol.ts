@@ -2,6 +2,7 @@
 // 與網頁 App 共用這一份，兩邊的欄位才不會各寫各的。只有型別，沒有程式。
 import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
+import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
 
@@ -181,6 +182,8 @@ export type ServerMessage =
   | { type: 'alert.change'; change: AlertChange }
   | { type: 'alert.event'; event: AlertEvent }
   | { type: 'alert.mode'; snapshotMode: InstrumentId[] }
+  | { type: 'setting.result'; opId: string | null; result: UserSettingResult }
+  | { type: 'setting.change'; change: UserSettingChange }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
@@ -190,6 +193,8 @@ export type DeviceMessage =
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
   | { type: 'alert.command'; opId: string; command: AlertCommand }
+  /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.3）；value 是 null 是刪掉。 */
+  | { type: 'setting.put'; opId: string; key: string; value: unknown }
   /**
    * 手機收到推播的時間（B1-4-10）：service worker 在 push 事件記下的裝置時間（epoch 毫秒），連上時交回。
    * now 是送出這則時的裝置時間、rtt 是最近一次 ping 的來回（毫秒）：伺服器用「收到這則的時間 − (now − at) − rtt/2」換成自己的時鐘。

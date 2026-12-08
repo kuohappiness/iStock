@@ -11,6 +11,7 @@
 // 做過的記在同一張 watchlist_op（加上「alert:」前綴，和自選股的 op_id 分開）。判斷與定邊在核心（core/alerts.ts），這裡只存：
 // - 邊、最後觸發的交易日與補查的基準只在變的時候寫（不是每筆成交）；觸發時在同一個交易裡寫紀錄（推播待送）與停用。
 // - 紀錄留 💡 90 天（用系統時鐘算，寫紀錄時順便刪更舊的）。
+// 第 4 版（docs/tasks/ma-lines.md）加上跟著人走的設定（user_setting）：K 線每個週期的線這類，每台裝置都一樣的設定。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -139,8 +140,22 @@ CREATE INDEX alert_event_created ON alert_event (created_at);
 CREATE INDEX alert_event_push ON alert_event (push) WHERE push = 'pending';
 `;
 
+/**
+ * 第 4 版（docs/tasks/ma-lines.md 3.3）：跟著人走的設定。一筆是「模組 id/名稱 → JSON 值」，同一台伺服器配對的每台裝置都一樣。
+ * revision 是整份設定的版本（meta 的 user_settings_revision，每改一次加 1），每一筆記下最後改它時的版本。刪掉就是刪那一列。
+ */
+const SCHEMA_V4 = `
+CREATE TABLE user_setting (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO meta (key, value) VALUES ('user_settings_revision', '0');
+`;
+
 /** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
-export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3)];
+export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3), (db) => db.exec(SCHEMA_V4)];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 
 export interface OpenUserdataOptions {
@@ -237,6 +252,8 @@ export interface CommandEnvelope {
 import type { CommandResult } from '@istock/model';
 export type { CommandResult, RejectCode } from '@istock/model';
 import type { Alert, AlertEvent, AlertPushState, AlertResult } from '@istock/model';
+import { checkUserSetting, USER_SETTING_LIMITS } from '@istock/model';
+import type { UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
 
 export interface Applied {
   result: CommandResult;
@@ -400,6 +417,10 @@ export interface UserdataStore {
   getSetting(key: string): string | undefined;
   /** value 是 undefined 就刪掉。 */
   setSetting(key: string, value: string | undefined, now: Micros): void;
+  /** 跟著人走的設定（第 4 版）：全部與整份的版本。 */
+  userSettings(): UserSettings;
+  /** 存一筆（value 是 null 就刪掉）；鍵、值不合規定或超過數量上限的拒絕、什麼都不改。成功時回傳要推給其他裝置的那一筆。 */
+  putUserSetting(key: string, value: unknown, now: Micros): { result: UserSettingResult; change?: UserSettingChange | undefined };
   closedDays(): ClosedDay[];
   markClosed(day: ClosedDay): void;
   /** 取消標記；回傳有沒有那一筆。 */
@@ -462,6 +483,13 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     getSetting: db.prepare('SELECT value FROM setting WHERE key = ?'),
     setSetting: db.prepare('INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'),
     deleteSetting: db.prepare('DELETE FROM setting WHERE key = ?'),
+    userSettings: db.prepare('SELECT key, value, revision FROM user_setting ORDER BY key'),
+    userSettingsRevision: db.prepare("SELECT value FROM meta WHERE key = 'user_settings_revision'"), // leak-ok: meta 表的列名，不是金鑰
+    bumpUserSettings: db.prepare("UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'user_settings_revision'"), // leak-ok: meta 表的列名，不是金鑰
+    userSettingCount: db.prepare('SELECT count(*) AS n FROM user_setting'),
+    hasUserSetting: db.prepare('SELECT 1 FROM user_setting WHERE key = ?'),
+    putUserSetting: db.prepare('INSERT INTO user_setting (key, value, revision, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, revision = excluded.revision, updated_at = excluded.updated_at'),
+    deleteUserSetting: db.prepare('DELETE FROM user_setting WHERE key = ?'),
     closedDays: db.prepare('SELECT venue, trading_day, marked_at FROM market_closed ORDER BY venue, trading_day'),
     markClosed: db.prepare('INSERT INTO market_closed (venue, trading_day, marked_at) VALUES (?, ?, ?) ON CONFLICT (venue, trading_day) DO NOTHING'),
     unmarkClosed: db.prepare('DELETE FROM market_closed WHERE venue = ? AND trading_day = ?'),
@@ -654,6 +682,26 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     setSetting(key, value, now) {
       if (value === undefined) q.deleteSetting.run(key);
       else q.setSetting.run(key, value, now);
+    },
+    userSettings() {
+      const revision = Number((q.userSettingsRevision.get() as { value: string }).value);
+      const items = (q.userSettings.all() as { key: string; value: string; revision: number }[])
+        .map((r) => ({ key: r.key, value: JSON.parse(r.value) as unknown, revision: Number(r.revision) }));
+      return { revision, items };
+    },
+    putUserSetting(key, value, now) {
+      const code = checkUserSetting(key, value);
+      if (code) return { result: { ok: false, code } };
+      return inTransaction(db, () => {
+        if (value !== null && !q.hasUserSetting.get(key) && Number((q.userSettingCount.get() as { n: number }).n) >= USER_SETTING_LIMITS.keys) {
+          return { result: { ok: false as const, code: 'tooMany' as const } };
+        }
+        q.bumpUserSettings.run();
+        const revision = Number((q.userSettingsRevision.get() as { value: string }).value);
+        if (value === null) q.deleteUserSetting.run(key);
+        else q.putUserSetting.run(key, JSON.stringify(value), revision, now);
+        return { result: { ok: true as const, revision }, change: { key, value, revision } };
+      });
     },
     closedDays() {
       return (q.closedDays.all() as { venue: string; trading_day: string; marked_at: number }[])

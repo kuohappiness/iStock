@@ -338,7 +338,7 @@ test('B1-4-3 第 2 版的 userdata.sqlite 升到第 3 版：升級前留下備�
 
   const opened = await openUserdata(path, { now });
   closeBeforeRemoving(dir, async () => opened.db.close());
-  assert.equal(USERDATA_FORMAT, 3);
+  assert.ok(USERDATA_FORMAT >= 3);
   assert.equal(opened.upgradedFrom, 2);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   assert.deepEqual(rows(opened.db), before);
@@ -348,7 +348,7 @@ test('B1-4-3 第 2 版的 userdata.sqlite 升到第 3 版：升級前留下備�
   assert.equal((backup.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value, '2');
   assert.equal(backup.prepare("SELECT name FROM sqlite_master WHERE name = 'alert'").get(), undefined);
   backup.close();
-  opened.db.exec("UPDATE meta SET value = '4' WHERE key = 'format'");
+  opened.db.exec(`UPDATE meta SET value = '${USERDATA_FORMAT + 1}' WHERE key = 'format'`);
   opened.db.close();
   await assert.rejects(openUserdata(path, { now }), FormatTooNewError);
 });
