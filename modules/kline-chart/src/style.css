@@ -17,5 +17,6 @@
 .kl-custom { display: flex; gap: var(--space-xs); align-items: center; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--muted); }
 .kl-custom input { width: 4.5em; padding: var(--space-hair) var(--space-xs); }
 .kl-custom-error { flex-basis: 100%; color: var(--accent); }
+.kl-lock { display: flex; gap: var(--space-xs); align-items: center; font-size: var(--fs-sm); color: var(--muted); margin-top: var(--space-xs); }
 .kl-chart:focus { outline: none; }
 .kl-chart:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }

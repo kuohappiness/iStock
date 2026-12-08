@@ -39,7 +39,44 @@ button:disabled { opacity: 0.5; }
 .hint { color: var(--muted); }
 /* 設定頁的外觀（第一批第 5 段） */
 .page h3 { font-size: var(--fs-base); margin: var(--space-xl) 0 var(--space-sm); }
-.look { max-width: 760px; }
+.look { max-width: 1120px; }
+/* 外觀的即時預覽（LookPreview.svelte）：寬的畫面放右邊、跟著捲動停在上面；窄的（手機）放在設定上面、停在頂端，可以收起來 */
+.look-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-2xl); align-items: start; }
+.look-preview { position: sticky; top: 0; z-index: 1; }
+.look-preview > summary { cursor: pointer; color: var(--muted); padding: var(--space-2xs) 0; }
+.pv { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); }
+.pv-side { display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; }
+.pv-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.pv-table th { color: var(--muted); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); white-space: nowrap; }
+.pv-table th.num, .pv-table td.num { text-align: right; }
+.pv-table td { padding: var(--cell-pad-y) var(--cell-pad-x); border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+.pv-table tr.pv-selected { background: var(--selected-bg); }
+.pv-name { color: var(--muted); }
+.pv-table td.pv-flash-up { background: var(--flash-up); color: var(--on-flash); }
+.pv-table td.pv-flash-down { background: var(--flash-down); color: var(--on-flash); }
+.pv-quote { display: flex; flex-wrap: wrap; gap: 0 var(--space-lg); align-items: baseline; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.pv-price { font-size: var(--fs-price); font-weight: var(--weight-strong); }
+.pv-book td.pv-bid { color: var(--up); }
+.pv-book td.pv-ask { color: var(--down); }
+.pv-chart { width: 100%; height: auto; display: block; border-radius: var(--radius-sm); }
+.pv-chart-bg { fill: var(--chart-bg); }
+.pv-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.pv-border { stroke: var(--chart-border); stroke-width: 1; }
+.pv-axis { fill: var(--chart-text); font-family: var(--chart-font); font-size: var(--chart-font-size); }
+.pv-candle-up { fill: var(--chart-up); stroke: var(--chart-up); }
+.pv-candle-down { fill: var(--chart-down); stroke: var(--chart-down); }
+.pv-vol-up { fill: var(--chart-volume-up); }
+.pv-vol-down { fill: var(--chart-volume-down); }
+.pv-ma { fill: none; stroke: var(--chart-ma); stroke-width: 1.5; }
+@media (max-width: 900px) {
+  .look-body { grid-template-columns: minmax(0, 1fr); }
+  .look-preview { order: -1; top: calc(-1 * var(--space-2xl)); background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
+  .look-preview[open] .pv { max-height: 45dvh; overflow: auto; }
+  /* 手機上排成兩欄：自選股一整列，下面左邊報價與五檔、右邊 K 線，盡量一眼看完 */
+  .pv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .pv > .pv-table { grid-column: 1 / -1; }
+  .pv-book .pv-size { display: none; }
+}
 .look-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-sm) var(--space-xl); align-items: center; }
 .look-grid select { justify-self: start; max-width: 100%; }
 .look-range { display: flex; align-items: center; gap: var(--space-md); }

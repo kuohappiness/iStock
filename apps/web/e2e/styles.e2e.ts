@@ -209,6 +209,47 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
   }
 });
 
+test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級、K 線的顏色、閃色）；捲到下面還看得到；電腦放右邊、手機放上面', async () => {
+  for (const [name, layout] of [['desktop', { ...DESKTOP }], ['iphone', { ...devices['iPhone 13'] }]] as const) {
+    const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      await page.goto('/#/settings');
+      const preview = page.getByTestId('appearance-preview');
+      await preview.waitFor();
+      const style = (testid: string, prop: string) => page.getByTestId(testid).evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+      const candle = () => page.locator('[data-testid="preview-chart"] rect.pv-candle-up').first().evaluate((el) => getComputedStyle(el).fill);
+      const up = await style('preview-price', 'color');
+      const size = Number.parseFloat(await style('preview-price', 'font-size'));
+      const chartUp = await candle();
+      assert.equal(chartUp, await style('preview-price', 'color'), `${name}：K 線漲的顏色預設和漲一樣`);
+      // 漲跌對調：預覽的價格變成原本跌的顏色，K 線也換
+      const down = await page.locator('[data-testid="appearance-preview"] .pv-ask').first().evaluate((el) => getComputedStyle(el).color);
+      await page.getByTestId('appearance-swap').click();
+      assert.equal(await style('preview-price', 'color'), down, `${name}：對調後漲用原本跌的顏色`);
+      assert.notEqual(await candle(), chartUp, `${name}：K 線跟著換`);
+      await page.getByTestId('appearance-swap').click();
+      assert.equal(await style('preview-price', 'color'), up);
+      // 整體字級拉到 130%：預覽的價格跟著放大
+      await page.getByTestId('appearance-scale').fill('1.3');
+      assert.ok(Number.parseFloat(await style('preview-price', 'font-size')) > size * 1.2, `${name}：字級跟著變`);
+      // 閃色：預覽的範例一成交價每 2 秒閃一次
+      await page.waitForFunction(() => /pv-flash-/.test(document.querySelector('[data-testid="preview-last"]')?.className ?? ''), undefined, { timeout: 5000 });
+      // 捲到最下面：預覽還在畫面裡（跟著停在上面）
+      await page.getByTestId('appearance-reset').scrollIntoViewIfNeeded();
+      const box = (await preview.boundingBox())!;
+      const viewport = page.viewportSize()!;
+      assert.ok(box.y >= 0 && box.y < viewport.height / 2, `${name}：捲到下面預覽還看得到（y=${box.y.toFixed(0)}）`);
+      const controls = (await page.locator('.look-controls').boundingBox())!;
+      if (name === 'desktop') assert.ok(box.x > controls.x + controls.width - 1, '電腦：預覽在設定的右邊');
+      else assert.ok(box.width > viewport.width * 0.8, '手機：預覽在上面，佔滿寬度');
+      await page.getByTestId('appearance-reset').click();
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test('B1-5-5 對比提示：把文字調成和面板底色差不多，設定頁寫出是哪兩個顏色；照樣存得了', async () => {
   const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {

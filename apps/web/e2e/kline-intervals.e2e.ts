@@ -425,3 +425,43 @@ test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設',
     (all) => all.includes('30m'), '新的面板是 30 分');
   assert.deepEqual(errors, []);
 });
+
+test('K 線往左拖（看更新的）拖到最新一根就停住，右邊不留未來的空位（使用者 2026-12-09）', async () => {
+  const holder = kline().locator('.kl-chart');
+  await holder.scrollIntoViewIfNeeded();
+  const edge = async () => ({ right: Number(await holder.getAttribute('data-right-edge')), last: Number(await holder.getAttribute('data-bars')) - 1 });
+  await until(edge, (e) => Number.isFinite(e.right) && e.last > 10, '圖上有 K 棒');
+  const drag = async () => {
+    const box = (await holder.boundingBox())!;
+    const y = box.y + box.height * 0.4;
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.move(box.x + box.width * 0.7, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.1, y, { steps: 10 });
+      await page.mouse.up();
+    }
+    return edge();
+  };
+  const after = await drag();
+  assert.ok(after.right <= after.last + 0.5, `最右邊停在最後一根（看到 ${after.right}，最後一根 ${after.last}）`);
+  assert.ok(after.right >= after.last - 0.5, '還看得到最後一根');
+  // 「更多」裡關掉「拖到最新一根就停住」：可以拖過最新一根；重新整理之後還是關的；再打開又停住
+  const lock = async (on: boolean) => {
+    await kline().locator('.kl-more-toggle').click();
+    const box = kline().getByTestId('kline-lock-right');
+    if ((await box.isChecked()) !== on) await box.click();
+    await kline().locator('.kl-more-toggle').click();
+  };
+  await lock(false);
+  const free = await drag();
+  assert.ok(free.right > free.last + 2, `不停住時拖得過去（看到 ${free.right}，最後一根 ${free.last}）`);
+  await page.reload();
+  await until(edge, (e) => Number.isFinite(e.right) && e.last > 10, '重新整理後圖上有 K 棒');
+  await kline().locator('.kl-more-toggle').click();
+  assert.equal(await kline().getByTestId('kline-lock-right').isChecked(), false, '存在裝置上');
+  await kline().locator('.kl-more-toggle').click();
+  await lock(true);
+  const locked = await drag();
+  assert.ok(locked.right <= locked.last + 0.5, '再打開又停住');
+  assert.deepEqual(errors, []);
+});
