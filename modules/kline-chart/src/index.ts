@@ -359,7 +359,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       volume: [...volumes].sort(), ma: ma.options().color,
     });
   };
-  // 換主題：外殼改 <html data-theme>；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。
+  // 換主題、使用者自訂（第一批第 5 段）：外殼改 <html> 的 data-theme 與 style（樣式變數）；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。
   const themeWatcher = new MutationObserver(() => {
     colors = readChartStyle(root);
     paint();
@@ -367,7 +367,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (id && shown.startsWith(`${id}|`)) volume.setData(bars.map((b) => toVolume(b, id)));
     showColors();
   });
-  themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   showColors();
 
   const drawMa = async () => {

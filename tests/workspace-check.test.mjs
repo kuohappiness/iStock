@@ -182,7 +182,6 @@ describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變
   test('變數定義檔、測試與量測的資料夾、外殼與模組以外的檔都放行', () => {
     const root = fakeRepo({
       'apps/web/src/styles/tokens.css': ':root { --up: #ef4b4b; }\n',
-      'apps/web/src/styles/themes/a.css': '[data-theme="a"] { --up: red; }\n',
       'apps/web/e2e/a.e2e.ts': "const c = '#ef4b4b';\n",
       'modules/m/tests/a.test.ts': "const c = '#ef4b4b';\n",
       'apps/server/src/a.ts': "const c = '#ef4b4b';\n",

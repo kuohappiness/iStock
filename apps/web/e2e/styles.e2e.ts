@@ -1,8 +1,10 @@
-// 網頁 App 的端對端測試：第一批第 2 段（docs/tasks/first-release-batch1.md，樣式變數、設計提案、白畫面保護）的 B1-2-3、B1-2-4。
+// 網頁 App 的端對端測試：第一批第 2 段（docs/tasks/first-release-batch1.md，樣式變數、白畫面保護）的 B1-2-3、B1-2-4，
+// 第 5 段（套用設計、樣式自訂）的 B1-5-1、B1-5-2、B1-5-3、B1-5-5、B1-5-6（B1-5-4 與對比在 apps/web/tests/themes.test.ts、packages/model/tests/manifest.test.ts）。
 // B1-2-2（換變數前後算出來的樣式都一樣）是一次性的比對，用 apps/web/e2e/style-snapshot.ts，結果寫在規格的〈結果〉。
 // 跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { devices } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
@@ -36,47 +38,268 @@ async function expected(page: Page): Promise<ChartLook> {
 }
 const waitBars = (page: Page) => page.waitForFunction((sel) => /，\d+ 根$/.test(document.querySelector(sel)?.getAttribute('aria-label') ?? ''), KL, { timeout: 15_000 });
 
-test('B1-2-3 換主題時 K 線圖的顏色跟著變，canvas 還是同一個畫面元素；重新整理、換回來都對', async () => {
-  const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block' });
-  try {
-    await addToWatchlist(page, symbols(3));
-    await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"]').click();
-    await page.waitForFunction((sel) => /SIM:A001 .*，\d+ 根$/.test(document.querySelector(sel)?.getAttribute('aria-label') ?? ''), KL, { timeout: 15_000 });
-    const before = await lookOf(page);
-    assert.deepEqual(before, await expected(page), '預設的樣子：圖表拿到的就是變數的值（成交量漲、跌兩種）');
-    // 認得出原本的 canvas：在元素上做記號，換主題之後還找得到這個記號就是同一個元素。
-    await page.evaluate((sel) => { document.querySelectorAll(`${sel} canvas`).forEach((c) => { (c as HTMLCanvasElement & { mark?: number }).mark = 1; }); }, KL);
-    const canvases = await page.locator(`${KL} canvas`).count();
+/** 認得出原本的 canvas：在元素上做記號，之後還找得到這個記號就是同一個元素。 */
+const markCanvases = (page: Page) => page.evaluate((sel) => { document.querySelectorAll(`${sel} canvas`).forEach((c) => { (c as HTMLCanvasElement & { mark?: number }).mark = 1; }); return document.querySelectorAll(`${sel} canvas`).length; }, KL);
+const markedCanvases = (page: Page) => page.evaluate((sel) => [...document.querySelectorAll(`${sel} canvas`)].filter((c) => (c as HTMLCanvasElement & { mark?: number }).mark === 1).length, KL);
+const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme);
+async function openChart(page: Page): Promise<void> {
+  await addToWatchlist(page, symbols(3));
+  await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"]').click();
+  await page.waitForFunction((sel) => /SIM:A001 .*，\d+ 根$/.test(document.querySelector(sel)?.getAttribute('aria-label') ?? ''), KL, { timeout: 15_000 });
+}
+/** 設定頁〈外觀〉選深淺色。 */
+async function chooseScheme(page: Page, mode: 'system' | 'dark' | 'light'): Promise<void> {
+  await page.goto('/#/settings');
+  await page.getByTestId('appearance-mode').selectOption(mode);
+}
 
-    for (const theme of ['b-light', 'c-dark']) {
-      await page.goto('/#/settings');
-      await page.locator('[data-testid="theme"]').selectOption(theme);
-      await page.goto('/#/');
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
-      const now = await lookOf(page);
-      assert.deepEqual(now, await expected(page), theme);
-      assert.notEqual(now.background, before.background, `${theme} 的底色和預設不同`);
-      assert.notDeepEqual(now.volume, before.volume, `${theme} 的成交量顏色重設過`);
-      const marked = await page.evaluate((sel) => [...document.querySelectorAll(`${sel} canvas`)].filter((c) => (c as HTMLCanvasElement & { mark?: number }).mark === 1).length, KL);
-      assert.equal(marked, canvases, `${theme}：canvas 是同一批元素`);
-      assert.equal(await page.locator(`${KL} canvas`).count(), canvases);
-    }
+test('B1-2-3 與第 5 段第 3 點：固定深色、淺色、跟著系統，K 線圖的顏色跟著變，canvas 還是同一個；重新整理還在；瀏覽器的 theme-color 跟著底色', async () => {
+  const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await openChart(page);
+    assert.equal(await theme(page), 'istock.theme-pro/dark', '預設跟著系統：系統是深色');
     const dark = await lookOf(page);
-    // 重新整理之後照樣是選的主題（存在裝置上），圖表建好時就拿到那個主題的顏色
+    assert.deepEqual(dark, await expected(page), '圖表拿到的就是變數的值（成交量漲、跌兩種）');
+    assert.equal(dark.background, '#000000', '專業高密度的深色');
+    const canvases = await markCanvases(page);
+    const meta = () => page.evaluate(() => document.querySelector('meta[name="theme-color"]')?.getAttribute('content'));
+    assert.equal(await meta(), '#000000');
+
+    await chooseScheme(page, 'light');
+    await page.goto('/#/');
+    assert.equal(await theme(page), 'istock.theme-pro/light');
+    const light = await lookOf(page);
+    assert.deepEqual(light, await expected(page));
+    assert.equal(light.background, '#ffffff');
+    assert.notDeepEqual(light.volume, dark.volume, '成交量的顏色重設過');
+    assert.equal(await markedCanvases(page), canvases, 'canvas 是同一批元素');
+    assert.equal(await page.locator(`${KL} canvas`).count(), canvases);
+    assert.equal(await meta(), '#ffffff');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'light');
+
+    // 重新整理之後照樣是固定淺色（存在裝置上），圖表建好時就拿到淺色
     await page.reload();
     await waitBars(page);
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'c-dark');
-    assert.deepEqual(await lookOf(page), dark);
-    // 換回原本的樣子：顏色和一開始一樣
-    await page.goto('/#/settings');
-    await page.locator('[data-testid="theme"]').selectOption('');
+    assert.equal(await theme(page), 'istock.theme-pro/light', '系統是深色，但固定了淺色');
+    assert.deepEqual(await lookOf(page), light);
+
+    // 跟著系統：系統換成淺色、再換回深色，畫面馬上跟著換（不用重新整理）
+    await chooseScheme(page, 'system');
     await page.goto('/#/');
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), undefined);
     await waitBars(page);
-    assert.deepEqual(await lookOf(page), before);
+    assert.equal(await theme(page), 'istock.theme-pro/dark');
+    await markCanvases(page);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/light');
+    assert.deepEqual(await lookOf(page), light);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/dark');
+    assert.deepEqual(await lookOf(page), dark);
+    assert.equal(await markedCanvases(page), canvases);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
+  }
+});
+
+test('B1-5-1 自訂一個顏色、拉字級：畫面與 K 線圖馬上變（canvas 是同一個）；重新整理後還在；「回到原樣」之後和主題的一樣', async () => {
+  const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await openChart(page);
+    const before = await lookOf(page);
+    const fontBefore = await token(page, '--fs-base');
+    const canvases = await markCanvases(page);
+    await page.goto('/#/settings');
+    const started = await page.evaluate(() => performance.now());
+    await page.locator('.look-color[data-token="--chart-up"] input[type="color"]').fill('#3366ff');
+    // 改一個值到畫面變好的時間（量測，不擋合併）：從設定的值到下一個畫面
+    const changedMs = await page.evaluate((t0) => new Promise<number>((done) => requestAnimationFrame(() => done(performance.now() - t0))), started);
+    console.log(`自訂改一個顏色到下一個畫面：${changedMs.toFixed(0)} 毫秒（含 Playwright 送輸入的時間）`);
+    await page.getByTestId('appearance-scale').fill('1.3');
+    assert.equal(await token(page, '--chart-up'), '#3366ff');
+    assert.equal(await token(page, '--fs-base'), '17px');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.settings h2')!).fontSize), `${Math.round(15 * 1.3 * 2) / 2}px`, '設定頁本身的字也變大');
+    await page.goto('/#/');
+    const custom = await lookOf(page);
+    assert.deepEqual(custom, await expected(page));
+    assert.deepEqual(custom.candles, ['#3366ff', before.candles[1], '#3366ff', before.candles[3], '#3366ff', before.candles[5]]);
+    assert.equal(custom.fontSize, 15.5, 'K 線圖刻度的字跟著整體字級');
+    assert.equal(await markedCanvases(page), canvases, 'canvas 是同一批元素');
+
+    await page.reload();
+    await waitBars(page);
+    assert.deepEqual(await lookOf(page), custom, '重新整理後還在');
+    assert.equal(await token(page, '--fs-base'), '17px');
+
+    await page.goto('/#/settings');
+    await page.getByTestId('appearance-reset').click();
+    await page.goto('/#/');
+    assert.deepEqual(await lookOf(page), before, '回到原樣：和主題的一樣');
+    assert.equal(await token(page, '--fs-base'), fontBefore);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('B1-5-2 存的外觀被改壞（不是顏色、不認得的變數、帶 ; 或 url(、整份不是 JSON）：壞的丟掉、其他照用，畫面不白，設定頁寫出丟了幾項', async () => {
+  const bad = JSON.stringify({
+    mode: 'light', scale: 1.2, swap: 'yes',
+    colors: { 'istock.theme-pro/light': { '--up': '#0000ff', '--down': 'notacolor', '--bg': 'red;}html{display:none', '--text': 'url(https://example.invalid/x)', '--nope': '#fff' } },
+  });
+  for (const [raw, droppedText, applied] of [[bad, '5', true], ['{這不是 JSON', '1', false]] as const) {
+    const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      await page.evaluate((v) => localStorage.setItem('istock.appearance', v), raw);
+      await page.reload();
+      await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000 });
+      assert.equal(await page.locator('#boot-error').isVisible(), false, '畫面不白');
+      if (applied) {
+        assert.equal(await theme(page), 'istock.theme-pro/light', '好的那幾項照用（固定淺色）');
+        assert.equal(await token(page, '--up'), '#0000ff');
+        assert.equal(await token(page, '--fs-base'), '15.5px');
+        assert.equal(await token(page, '--bg'), '#ffffff', '壞的不用');
+        assert.equal(await token(page, '--text'), '#000000');
+      } else {
+        assert.equal(await theme(page), 'istock.theme-pro/dark', '整份讀不懂：全部用預設（跟著系統）');
+      }
+      await page.goto('/#/settings');
+      assert.match(await page.getByTestId('appearance-dropped').innerText(), new RegExp(`有 ${droppedText} 項讀不懂`));
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成交量、五檔的買賣價都換過來；再按一次換回原樣', async () => {
+  const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await openChart(page);
+    const names = ['--up', '--down', '--limit-up', '--limit-down', '--flash-up', '--flash-down', '--chart-up', '--chart-down', '--chart-volume-up', '--chart-volume-down'];
+    const read = () => Promise.all(names.map((n) => token(page, n)));
+    const bookColors = () => page.evaluate(() => {
+      const row = document.querySelector('[data-panel="book"][data-link="A"] .bk-table tbody tr');
+      return [row?.children[1], row?.children[2]].map((c) => (c ? getComputedStyle(c).color : ''));
+    });
+    const [base, chart, book] = [await read(), await lookOf(page), await bookColors()];
+    await page.goto('/#/settings');
+    await page.getByTestId('appearance-swap').click();
+    assert.equal(await page.getByTestId('appearance-swap').getAttribute('aria-pressed'), 'true');
+    const swapped = await read();
+    for (let i = 0; i < names.length; i += 2) {
+      assert.equal(swapped[i], base[i + 1], names[i]!);
+      assert.equal(swapped[i + 1], base[i], names[i + 1]!);
+    }
+    await page.goto('/#/');
+    const chartSwapped = await lookOf(page);
+    assert.deepEqual(chartSwapped.candles, [chart.candles[1], chart.candles[0], chart.candles[3], chart.candles[2], chart.candles[5], chart.candles[4]], 'K 線');
+    assert.deepEqual(chartSwapped.volume, chart.volume, '成交量兩種顏色對調（排序後一樣）');
+    assert.deepEqual(await bookColors(), [book[1], book[0]], '五檔的買價、賣價');
+    await page.goto('/#/settings');
+    await page.getByTestId('appearance-swap').click();
+    assert.deepEqual(await read(), base, '再按一次換回原樣');
+    await page.goto('/#/');
+    assert.deepEqual(await lookOf(page), chart);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('B1-5-5 對比提示：把文字調成和面板底色差不多，設定頁寫出是哪兩個顏色；照樣存得了', async () => {
+  const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await page.goto('/#/settings');
+    assert.equal(await page.getByTestId('appearance-contrast').count(), 0, '內建的主題沒有提示');
+    await page.locator('.look-color[data-token="--text"] input[type="color"]').fill('#1a1a1a');
+    const warn = await page.getByTestId('appearance-contrast').innerText();
+    assert.match(warn, /「文字」在「面板底色」上的對比只有 1\.\d:1/);
+    assert.equal(await token(page, '--text'), '#1a1a1a', '照樣存（使用者自己的選擇）');
+    await page.getByTestId('appearance-reset').click();
+    assert.equal(await page.getByTestId('appearance-contrast').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
+/** 一個面板裡每一段字實際畫出來的範圍（被捲動、ellipsis 裁掉的部分不算），兩兩重疊的列出來。 */
+async function overlaps(page: Page, panel: string): Promise<string[]> {
+  return page.evaluate((sel) => {
+    const out: string[] = [];
+    const root = document.querySelector(sel);
+    if (!root) return [`找不到 ${sel}`];
+    const boxes: { text: string; r: DOMRect }[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const text = n.textContent?.trim();
+      const parent = n.parentElement;
+      if (!text || !parent || parent.closest('[hidden], .wl-sr, .sr-only') || getComputedStyle(parent).visibility === 'hidden') continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      let r = range.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      // 裁到會裁字的祖先（overflow 不是 visible 的）裡
+      for (let a: Element | null = parent; a && a !== root.parentElement; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (cs.display === 'none') { r = new DOMRect(0, 0, 0, 0); break; }
+        if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+          const c = a.getBoundingClientRect();
+          const x = Math.max(r.left, c.left), y = Math.max(r.top, c.top);
+          r = new DOMRect(x, y, Math.max(0, Math.min(r.right, c.right) - x), Math.max(0, Math.min(r.bottom, c.bottom) - y));
+        }
+      }
+      if (r.width > 0 && r.height > 0) boxes.push({ text, r });
+    }
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]!.r, b = boxes[j]!.r;
+        const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        // 半個像素以內是字型的行高四捨五入，不算
+        if (w > 0.5 && h > 0.5) out.push(`「${boxes[i]!.text}」和「${boxes[j]!.text}」重疊 ${w.toFixed(1)}×${h.toFixed(1)}`);
+      }
+    }
+    if (boxes.length < 3) out.push(`${sel} 只有 ${boxes.length} 段字（畫面沒準備好？）`);
+    return out;
+  }, panel);
+}
+
+test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面的自選股、報價、五檔，字互不重疊', async () => {
+  const layouts = { desktop: { ...DESKTOP }, ipad: { ...devices['iPad Pro 11 landscape'] }, iphone: { ...devices['iPhone 13'] } };
+  for (const [name, options] of Object.entries(layouts)) {
+    const { context, page } = await pairedPage(browser, server, { ...options, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      await addToWatchlist(page, symbols(5));
+      await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').first().click();
+      await page.waitForFunction(() => document.querySelector('[data-panel="quote"] [data-testid=quote-last]')?.getAttribute('data-value') !== '', null, { timeout: 15_000 });
+      // 量法本身抓得到重疊：在報價面板放兩段疊在一起的字，要被列出來
+      await page.locator('[data-panel="quote"]').first().scrollIntoViewIfNeeded();
+      await page.evaluate(() => {
+        const q = document.querySelector('[data-panel="quote"]')!;
+        const r = q.getBoundingClientRect();
+        for (const t of ['疊一', '疊二']) { const s = document.createElement('span'); s.className = 'e2e-overlap'; s.textContent = t; Object.assign(s.style, { position: 'fixed', left: `${r.left + 4}px`, top: `${r.top + 4}px` }); q.prepend(s); }
+      });
+      const probe = await overlaps(page, '[data-panel="quote"]');
+      assert.ok(probe.some((o) => o.includes('疊一') && o.includes('疊二')), `${name}：量法抓得到重疊 ${JSON.stringify(probe)}`);
+      await page.evaluate(() => document.querySelectorAll('.e2e-overlap').forEach((e) => e.remove()));
+      for (const [scale, price] of [['1.3', '48'], ['0.85', '14']] as const) {
+        await page.goto('/#/settings');
+        await page.getByTestId('appearance-scale').fill(scale);
+        await page.getByTestId('appearance-price').fill(price);
+        await page.getByTestId('appearance-density').fill(scale === '1.3' ? '2' : '0.5');
+        await page.goto('/#/');
+        await page.waitForTimeout(300);
+        for (const panel of ['watchlist', 'quote', 'book']) {
+          const sel = `[data-panel="${panel}"]`;
+          // 手機一個面板一頁：捲到那一頁再量
+          await page.locator(sel).first().scrollIntoViewIfNeeded();
+          assert.deepEqual(await overlaps(page, sel), [], `${name} 字級 ${scale}、價格 ${price}px 的${panel}`);
+        }
+      }
+    } finally {
+      await context.close();
+    }
   }
 });
 

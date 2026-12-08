@@ -8,7 +8,7 @@
 //     字串裡夾著 # 加數字的（例如「第 #12 筆」）不擋；註解與正規表示式不看。
 //   - Svelte 標記裡其他屬性（value=、自訂元件的 upColor= 這類）整個值是色碼或有 rgb( 這類寫法；href、id 這類放錨點的屬性不算。
 //     已知擋不到：程式裡組出來的 '1px solid ' + 色碼、el.style.color = 'red' 這種顏色名稱（規格只要求整個字串）。
-// 不擋：選擇器（#add、:hover）、transparent、currentColor、inherit；變數定義檔（apps/web/src/styles/tokens.css 與 apps/web/src/styles/themes/）；
+// 不擋：選擇器（#add、:hover）、transparent、currentColor、inherit；變數定義檔（apps/web/src/styles/tokens.css；主題在模組的 manifest.json，不是這三種檔）；
 // 測試與量測的資料夾（e2e、tests：不是畫面，要寫顏色來比對）；node_modules、dist。
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
@@ -18,7 +18,6 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', 'e2e', 'tests', 'test
 const EXTENSIONS = new Set(['.css', '.svelte', '.ts']);
 /** 變數定義檔：只有這裡准寫顏色。 */
 export const DEFINITION_FILES = ['apps/web/src/styles/tokens.css'];
-export const DEFINITION_DIRS = ['apps/web/src/styles/themes/'];
 
 const HEX = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![0-9a-z_-])/i;
 const WHOLE_HEX = /^#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})$/i;
@@ -243,7 +242,7 @@ export function checkColorText(path, text) {
   return problems;
 }
 
-const isDefinition = (rel) => DEFINITION_FILES.includes(rel) || DEFINITION_DIRS.some((d) => rel.startsWith(d));
+const isDefinition = (rel) => DEFINITION_FILES.includes(rel);
 
 /** 外殼與模組的 CSS、Svelte、TypeScript 裡寫死的顏色。 */
 export function checkColors(root) {

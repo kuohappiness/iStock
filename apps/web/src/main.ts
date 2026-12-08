@@ -2,11 +2,11 @@
 import { showFailure } from './guard.ts';
 import './styles/tokens.css';
 import './styles/app.css';
-import './styles/themes/proposals.css';
 import { boot } from './app.ts';
-import { applySavedTheme } from './theme.ts';
+import { startAppearance } from './theme.ts';
 
-applySavedTheme();
+// 外觀出錯（例如存檔、主題都讀不懂）不擋開機：畫面照 tokens.css 的預設。
+try { startAppearance(); } catch (error) { console.error('外觀套用失敗', error); }
 
 boot(document.getElementById('app')!).catch((error: unknown) => {
   console.error('開機失敗', error);

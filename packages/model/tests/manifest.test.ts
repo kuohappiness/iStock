@@ -97,3 +97,35 @@ test('進入點少匯出或多匯出一個說明書裡的名稱', () => {
   assert.equal(checkEntryExports(sim.manifest, 'server', { adapter: {} })[0], undefined);
   for (const entry of checkEntryExports(manifest, 'server', {})) assert.equal(entry.path, 'entry.server');
 });
+
+// 第一批第 5 段：主題由模組提供（provides.themes，B1-5-4 的說明書檢查）。用內建主題模組的說明書改。
+const themeModule = () => JSON.parse(readFileSync(new URL('../../../modules/theme-pro/manifest.json', import.meta.url), 'utf8'));
+function rejectsTheme(change: (m: any) => void, path: string, message?: RegExp) {
+  const manifest = themeModule();
+  change(manifest);
+  const result = checkManifest(manifest);
+  assert.equal(result.ok, false, `應該擋下（${path}）`);
+  if (result.ok) return;
+  assert.ok(result.errors.some((e) => e.path === path && (!message || message.test(e.message))), `錯誤要指出 ${path}，實際是 ${JSON.stringify(result.errors)}`);
+}
+
+test('B1-5-4 主題：內建的通過；只提供主題的模組不用進入點，也不用匯出東西', () => {
+  const result = checkManifest(themeModule());
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  if (result.ok) assert.deepEqual(checkEntryExports(result.manifest, 'device', {}), []);
+});
+
+test('B1-5-4 主題：不認得的變數、值的種類不對、少了顏色、帶 ; 或 url( 的值、不在裝置上跑、id 重複，都擋下', () => {
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--nope'] = '#fff'; }, 'provides.themes.0.tokens.--nope', /不認得的樣式變數/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--fs-touch-input'] = '12px'; }, 'provides.themes.0.tokens.--fs-touch-input', /不認得/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--bg'] = '13px'; }, 'provides.themes.0.tokens.--bg', /值不是顏色/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--fs-base'] = '#fff'; }, 'provides.themes.0.tokens.--fs-base', /值不是長度/);
+  rejectsTheme((m) => { m.provides.themes[0].tokens['--flash-duration'] = '400'; }, 'provides.themes.0.tokens.--flash-duration', /值不是時間/);
+  rejectsTheme((m) => { m.provides.themes[1].tokens['--up'] = '#fff; background: url(x)'; }, 'provides.themes.1.tokens.--up', /值不是顏色/);
+  rejectsTheme((m) => { m.provides.themes[1].tokens['--font-ui'] = 'x}body{color:red'; }, 'provides.themes.1.tokens.--font-ui', /值不是字型/);
+  rejectsTheme((m) => { delete m.provides.themes[0].tokens['--chart-ma']; }, 'provides.themes.0.tokens', /少了 --chart-ma/);
+  rejectsTheme((m) => { m.provides.themes[0].scheme = 'dim'; }, 'provides.themes.0.scheme');
+  rejectsTheme((m) => { m.runsOn = ['server']; }, 'runsOn', /主題要跑在裝置上/);
+  rejectsTheme((m) => { m.provides.themes[1].id = 'dark'; }, 'provides.themes.1.id', /id 重複/);
+  rejectsTheme((m) => { m.provides.panels = [{ id: 'x', title: 'x', linkable: false, devices: ['phone'] }]; }, 'entry.device', /entry 要有 device/);
+});

@@ -21,7 +21,7 @@ button:disabled { opacity: 0.5; }
 .brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
 .status { display: flex; gap: var(--space-sm); }
 .pill { padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line); }
-.pill.ok { color: var(--down); }
+.pill.ok { color: var(--ok); }
 .pill.warn { color: var(--warn); }
 .pill.bad { color: var(--on-danger); background: var(--danger-bg); border-color: var(--danger-bg); }
 .nav { display: flex; gap: var(--space-lg); margin-left: auto; }
@@ -37,6 +37,21 @@ button:disabled { opacity: 0.5; }
 .page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
 .page h2 { font-size: var(--fs-md); margin: var(--space-2xl) 0 var(--space-md); }
 .hint { color: var(--muted); }
+/* 設定頁的外觀（第一批第 5 段） */
+.page h3 { font-size: var(--fs-base); margin: var(--space-xl) 0 var(--space-sm); }
+.look { max-width: 760px; }
+.look-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-sm) var(--space-xl); align-items: center; }
+.look-grid select { justify-self: start; max-width: 100%; }
+.look-range { display: flex; align-items: center; gap: var(--space-md); }
+.look-range input { flex: 1; min-width: 0; max-width: 320px; }
+.look-range output { font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.look-warn { color: var(--warn); }
+ul.look-warn { padding-left: var(--space-2xl); }
+.look-colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-xs) var(--space-xl); }
+.look-color { display: grid; grid-template-columns: minmax(0, 1fr) 44px 72px 3.5em; gap: var(--space-sm); align-items: center; }
+.look-color input[type="color"] { width: 44px; height: 28px; padding: 0; }
+.look-color input[type="range"] { width: 72px; padding: 0; }
+.look-color output { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }
 .controls { display: flex; gap: var(--space-md); flex-wrap: wrap; align-items: center; margin-bottom: var(--space-xl); }
 .controls input[type="number"] { width: 80px; }
 .perf-table { border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
@@ -44,7 +59,7 @@ button:disabled { opacity: 0.5; }
 .pair { max-width: 420px; margin: 10vh auto; padding: var(--space-3xl); }
 .pair form { display: flex; gap: var(--space-md); align-items: center; margin-top: var(--space-2xl); }
 .pair input { letter-spacing: 0.2em; text-transform: uppercase; width: 12em; }
-.error { color: var(--up); }
+.error { color: var(--error); }
 /* 有新版本的提示（update.ts）：蓋在上方列的正中間，點了重新載入。 */
 .update-banner { position: fixed; z-index: 1000; top: calc(env(safe-area-inset-top) + var(--space-sm)); left: 50%; transform: translateX(-50%); background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: var(--radius-pill); padding: var(--space-sm) var(--space-xl); white-space: nowrap; }
 body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
@@ -108,6 +123,28 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .phone-kline { flex: 0 0 320px; }
 .phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
 .phone-alerts-panel { flex: 1; }
+
+/* 多面板（dockview）的外框跟著主題：它自己的深色主題用 --dv-* 變數，這裡換成樣式變數（淺色主題也用它的深色主題當底；:root 讓這條比 dockview 自己的那條優先，不管誰先載入）。 */
+:root .dockview-theme-dark {
+  --dv-group-view-background-color: var(--panel);
+  --dv-tabs-and-actions-container-background-color: var(--bg);
+  --dv-tabs-and-actions-container-font-size: var(--fs-sm);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--panel);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg);
+  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
+  --dv-tab-divider-color: var(--line);
+  --dv-separator-border: var(--line);
+  --dv-paneview-header-border-color: var(--line);
+  --dv-icon-hover-background-color: var(--control-bg);
+  --dv-drag-over-background-color: var(--selected-bg);
+  --dv-tabs-container-scrollbar-color: var(--muted);
+  --dv-paneview-active-outline-color: var(--accent);
+}
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }

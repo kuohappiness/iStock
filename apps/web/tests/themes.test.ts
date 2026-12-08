@@ -1,55 +1,161 @@
-// 設計提案的文字對比（第一批第 2 段第 2 點：對比照 WCAG AA，一般文字 4.5:1）。讀 apps/web/src/styles/themes/proposals.css 的變數，
-// 每一套、每一組「字的顏色 × 底色」算對比。預設的樣子（tokens.css）是骨架原本的顏色，第 2 段要求畫面不變，第 5 段套用時一起量。
+// 主題與自訂外觀（docs/tasks/first-release-batch1.md 第 5 段）：內建主題的文字對比（WCAG AA，含閃色最濃那一刻的字）、
+// tokens.css 的預設和內建主題對得上、模組提供的主題、存檔壞掉時丟掉壞的那幾項（B1-5-2 的計算部分）、漲跌對調（B1-5-3 的計算部分）。
+// 畫面上的部分（設定頁、K 線圖、重新整理）在 apps/web/e2e/styles.e2e.ts。
+// 對比用 Node 直接算模組說明書裡的值：和瀏覽器拿到的是同一份（theme.ts 用 setProperty 原樣設上去），不必開瀏覽器。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { COLOR_TOKENS, contrast, contrastProblems, parseColor, THEME_TOKENS, TOKEN_DEFAULTS, tokenValueOk, UP_DOWN_PAIRS } from '@istock/sdk';
+import type { ThemeToken } from '@istock/sdk';
+import { collectThemes, computeTokens, DEFAULT_APPEARANCE, DEFAULT_DARK, DEFAULT_LIGHT, joinColor, parseAppearance, pickTheme, splitColor, storedToken } from '../src/appearance.ts';
+import type { Appearance } from '../src/appearance.ts';
 
-const CSS = readFileSync(new URL('../src/styles/themes/proposals.css', import.meta.url), 'utf8');
-
-/** 每一套主題的變數（只收寫成 # 色碼的）。 */
-function themes(): Map<string, Map<string, string>> {
-  const out = new Map<string, Map<string, string>>();
-  for (const m of CSS.matchAll(/\[data-theme="([^"]+)"\]\s*\{([^}]*)\}/g)) {
-    const vars = new Map<string, string>();
-    for (const v of m[2]!.matchAll(/(--[a-z-]+):\s*(#[0-9a-f]{6})\s*;/gi)) vars.set(v[1]!, v[2]!.toLowerCase());
-    out.set(m[1]!, vars);
-  }
-  return out;
-}
-
-function luminance(hex: string): number {
-  const c = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
-}
-function contrast(a: string, b: string): number {
-  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p) as [number, number];
-  return (x + 0.05) / (y + 0.05);
-}
-
-const TEXTS = ['--text', '--muted', '--up', '--down', '--flat', '--stale', '--accent', '--warn'];
-const BACKS = ['--bg', '--panel', '--control-bg', '--selected-bg'];
-const PAIRS: [string, string][] = [
-  ...TEXTS.flatMap((t) => BACKS.map((b) => [t, b] as [string, string])),
-  ['--text-strong', '--control-bg'], ['--on-danger', '--danger-bg'], ['--on-limit', '--limit-up'], ['--on-limit', '--limit-down'], ['--chart-text', '--chart-bg'],
-];
+const PRO = JSON.parse(readFileSync(new URL('../../../modules/theme-pro/manifest.json', import.meta.url), 'utf8'));
+const TOKENS_CSS = readFileSync(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
+const builtIn = () => collectThemes([PRO]);
+const look = (change: Partial<Appearance> = {}): Appearance => ({ ...DEFAULT_APPEARANCE, colors: {}, ...change });
+const hex = (h: string) => parseColor(h)!;
 
 test('對比的算法：已知的例子（黑白 21:1、同色 1:1、#767676 對白約 4.54）', () => {
-  assert.equal(Math.round(contrast('#000000', '#ffffff') * 100) / 100, 21);
-  assert.equal(contrast('#123456', '#123456'), 1);
-  assert.equal(Math.round(contrast('#767676', '#ffffff') * 100) / 100, 4.54);
+  assert.equal(Math.round(contrast(hex('#000000'), hex('#ffffff')) * 100) / 100, 21);
+  assert.equal(contrast(hex('#123456'), hex('#123456')), 1);
+  assert.equal(Math.round(contrast(hex('#767676'), hex('#ffffff')) * 100) / 100, 4.54);
 });
 
-test('三套提案的深色、淺色：每一組字的顏色 × 底色都過 4.5:1', () => {
-  const all = themes();
-  assert.deepEqual([...all.keys()].sort(), ['a-dark', 'a-light', 'b-dark', 'b-light', 'c-dark', 'c-light']);
-  const failed: string[] = [];
-  for (const [theme, vars] of all) {
-    for (const [fg, bg] of PAIRS) {
-      const a = vars.get(fg), b = vars.get(bg);
-      assert.ok(a && b, `${theme} 缺 ${fg} 或 ${bg}`);
-      const r = contrast(a, b);
-      if (r < 4.5) failed.push(`${theme} ${fg}/${bg} ${r.toFixed(2)}`);
-    }
+test('內建主題「專業高密度」的深色、淺色：每一組字 × 底都過 4.5:1，含閃色最濃那一刻的字（疊在面板與選取的列上）', () => {
+  const themes = builtIn();
+  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT]);
+  for (const t of themes) {
+    const values = computeTokens(t, look());
+    assert.deepEqual(contrastProblems(values).map((p) => `${p.pair.text}/${p.pair.back} ${p.ratio.toFixed(2)}`), [], t.id);
   }
-  assert.deepEqual(failed, []);
+  // 第 2 段的查核手算的那一組（漲色的字在閃色上約 3.9:1）：現在閃色上的字用 --on-flash，那一組照樣量得到
+  const dark = computeTokens(themes[0]!, look());
+  assert.ok(contrastProblems({ ...dark, '--on-flash': dark['--up'] }).some((p) => p.pair.text === '--on-flash' && p.pair.back === '--flash-up' && Math.abs(p.ratio - 3.9) < 0.1));
+});
+
+test('漲跌對調之後一樣過 4.5:1；每一組字與底在對比的清單裡都量得到（讀不懂的值不會被當成通過）', () => {
+  for (const t of builtIn()) assert.deepEqual(contrastProblems(computeTokens(t, look({ swap: true }))), [], t.id);
+  for (const t of builtIn()) for (const c of COLOR_TOKENS) assert.ok(parseColor(t.tokens[c]!), `${t.id} ${c} 讀得懂`);
+});
+
+test('tokens.css 的預設 = 內建的深色主題的顏色 + TOKEN_DEFAULTS；宣告的變數就是 THEME_TOKENS 加上兩個不給主題改的', () => {
+  const root = /:root\s*\{([\s\S]*?)\n\}/.exec(TOKENS_CSS)![1]!.replace(/\/\*[\s\S]*?\*\//g, '');
+  const declared = new Map([...root.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+  assert.deepEqual([...declared.keys()].sort(), [...Object.keys(THEME_TOKENS), '--backdrop', '--fs-touch-input'].sort());
+  const dark = builtIn()[0]!;
+  for (const t of Object.keys(THEME_TOKENS) as ThemeToken[]) assert.equal(declared.get(t), dark.tokens[t] ?? TOKEN_DEFAULTS[t], t);
+  assert.match(root, /color-scheme:\s*dark;/);
+});
+
+test('模組提供的主題：多一個模組就多一套（核心不用改）；壞的值丟掉、缺顏色的整套不收、伺服器的模組不算', () => {
+  const extra = {
+    id: 'test.theme-sea', runsOn: ['device'],
+    provides: { themes: [
+      { id: 'night', title: '海（深色）', scheme: 'dark' as const, tokens: { ...builtIn()[0]!.tokens, '--bg': '#001020', '--fs-base': '14px', '--nope': '#fff', '--fs-sm': 'url(x)' } },
+      { id: 'broken', title: '壞顏色', scheme: 'dark' as const, tokens: { ...builtIn()[0]!.tokens, '--up': 'url(x)' } },
+      { id: 'half', title: '少顏色', scheme: 'light' as const, tokens: { '--bg': '#ffffff' } },
+    ] },
+  };
+  const server = { ...extra, id: 'test.server', runsOn: ['server'] };
+  const themes = collectThemes([extra, PRO, server]);
+  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT, 'test.theme-sea/night'], '內建的排前面；少顏色的、顏色寫法不對的（等於少一個顏色）、伺服器的不收');
+  const sea = themes[2]!;
+  assert.equal(sea.tokens['--bg'], '#001020');
+  assert.equal(sea.tokens['--nope'], undefined);
+  assert.equal(sea.tokens['--fs-sm'], undefined, '寫法不對的丟掉（用預設）');
+  // 選了生效：深色用海
+  const a = look({ mode: 'dark', dark: 'test.theme-sea/night' });
+  assert.equal(pickTheme(themes, a, false).id, 'test.theme-sea/night');
+  assert.equal(computeTokens(pickTheme(themes, a, false), a)['--fs-base'], '14px');
+  // 選的主題拿掉了：回到內建的
+  assert.equal(pickTheme(builtIn(), a, false).id, DEFAULT_DARK);
+});
+
+test('跟著系統：系統深色用深色的主題、淺色用淺色的；固定深色、淺色不看系統', () => {
+  const themes = builtIn();
+  assert.equal(pickTheme(themes, look(), true).id, DEFAULT_DARK);
+  assert.equal(pickTheme(themes, look(), false).id, DEFAULT_LIGHT);
+  assert.equal(pickTheme(themes, look({ mode: 'dark' }), false).id, DEFAULT_DARK);
+  assert.equal(pickTheme(themes, look({ mode: 'light' }), true).id, DEFAULT_LIGHT);
+});
+
+test('B1-5-2（計算）：存檔被改壞，壞的那幾項丟掉、其他照用，數得出丟了幾項', () => {
+  const raw = JSON.stringify({
+    mode: 'light', scale: 1.2, swap: 'yes', density: 9, fontUi: 'comic', extra: 1,
+    colors: {
+      [DEFAULT_DARK]: { '--up': '#00ff00', '--down': 'not-a-color', '--bg': 'red;}body{display:none', '--text': 'url(https://example.invalid/x)', '--nope': '#fff', '--fs-base': '40px' },
+      'bad id!': { '--up': '#fff' },
+    },
+  });
+  const isColor = (v: string) => v !== 'not-a-color';
+  const { value, dropped } = parseAppearance(raw, isColor);
+  assert.equal(value.mode, 'light');
+  assert.equal(value.scale, 1.2);
+  assert.equal(value.swap, false);
+  assert.equal(value.density, 1);
+  assert.equal(value.fontUi, 'theme');
+  assert.deepEqual(value.colors, { [DEFAULT_DARK]: { '--up': '#00ff00' } });
+  // swap、density、fontUi、extra；--down、--bg、--text、--nope、--fs-base；bad id!
+  assert.equal(dropped, 10);
+  // 整份不是 JSON、不是物件：全部用預設，算丟了 1 項
+  for (const bad of ['{not json', '[1,2]', '"x"', 'null']) {
+    const r = parseAppearance(bad);
+    assert.deepEqual(r.value, look(), bad);
+    assert.equal(r.dropped, 1, bad);
+  }
+  assert.deepEqual(parseAppearance(null), { value: look(), dropped: 0 });
+});
+
+test('值的寫法：帶 ;、{、url( 這類的一律不收；每一種變數只收自己那一種', () => {
+  for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'hsl(120deg 50% 50%)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
+  for (const v of ['red;', 'url(x)', 'rgb(calc(1) 2 3)', '#ggg', 'var(--fs-base)', 'var(--nope)', 'expression(1)', '#fff}body{', '<b>', 'image(x)', '#fff !important']) assert.ok(!tokenValueOk('color', v), v);
+  assert.ok(tokenValueOk('length', '13px'));
+  assert.ok(!tokenValueOk('length', '13em'));
+  assert.ok(tokenValueOk('time', '0.4s') && tokenValueOk('time', '0s') && tokenValueOk('time', '300ms'));
+  assert.ok(!tokenValueOk('time', '60s'));
+  assert.ok(tokenValueOk('font', TOKEN_DEFAULTS['--font-ui']!));
+  assert.ok(!tokenValueOk('font', 'x; color: red'));
+  assert.ok(tokenValueOk('weight', '600') && !tokenValueOk('weight', '650'));
+});
+
+test('B1-5-3（計算）：漲跌對調換掉每一組，再對調一次回到原樣；對調時改「漲」存到原本的「跌」', () => {
+  const t = builtIn()[0]!;
+  const base = computeTokens(t, look());
+  const swapped = computeTokens(t, look({ swap: true }));
+  for (const [x, y] of UP_DOWN_PAIRS) { assert.equal(swapped[x], base[y], x); assert.equal(swapped[y], base[x], y); }
+  assert.deepEqual(computeTokens(t, look({ swap: false })), base);
+  assert.equal(storedToken({ swap: true }, '--up'), '--down');
+  assert.equal(storedToken({ swap: true }, '--chart-volume-down'), '--chart-volume-up');
+  assert.equal(storedToken({ swap: true }, '--text'), '--text');
+  assert.equal(storedToken({ swap: false }, '--up'), '--up');
+  const custom = computeTokens(t, look({ swap: true, colors: { [t.id]: { '--down': '#0000ff' } } }));
+  assert.equal(custom['--up'], '#0000ff', '畫面上的漲是改過的顏色');
+});
+
+test('字級、疏密、圓角、閃色、字型：整體縮放每一種字級，價格另外設；觸控輸入框的字級不在裡面', () => {
+  const t = builtIn()[0]!;
+  const v = computeTokens(t, look({ scale: 1.3, density: 2, radius: 6, flash: 0, fontUi: 'mono', fontNum: 'system' }));
+  assert.equal(v['--fs-base'], '17px');
+  assert.equal(v['--fs-sm'], '15.5px');
+  assert.equal(v['--chart-font-size'], '15.5px');
+  assert.equal(v['--fs-price'], '34px');
+  assert.equal(computeTokens(t, look({ scale: 1.3, price: 40 }))['--fs-price'], '40px');
+  assert.equal(v['--cell-pad-y'], '6px');
+  assert.equal(v['--radius-sm'], '6px');
+  assert.equal(v['--radius-md'], '8px');
+  assert.equal(v['--flash-duration'], '0s');
+  assert.equal(v['--font-ui'], TOKEN_DEFAULTS['--font-num']);
+  assert.equal(v['--font-num'], 'var(--font-ui)');
+  assert.ok(!('--fs-touch-input' in v));
+  for (const [name, value] of Object.entries(v)) assert.ok(tokenValueOk(THEME_TOKENS[name as ThemeToken], value), `${name}: ${value}`);
+});
+
+test('取色器：#rrggbb 加透明度合成 #rrggbbaa，拆回來一樣', () => {
+  assert.equal(joinColor('#FF4040', 1), '#ff4040');
+  assert.equal(joinColor('#ff4040', 0.3), '#ff40404d');
+  assert.equal(joinColor('red', 1), undefined);
+  assert.deepEqual(splitColor(parseColor('#ff40404d')), { hex: '#ff4040', alpha: 0.3 });
+  assert.deepEqual(splitColor(parseColor('rgba(255, 64, 64, 0.3)')), { hex: '#ff4040', alpha: 0.3 });
+  assert.deepEqual(splitColor(undefined), { hex: '#000000', alpha: 1 });
 });
