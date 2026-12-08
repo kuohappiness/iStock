@@ -364,6 +364,8 @@ test('預設版面：寬的畫面自選股 380、報價 300；窄的（iPad 直�
       await p.goto('/#/settings');
       await p.reload();
       await p.getByTestId('appearance').waitFor();
+      // 等版面在看盤區藏著時建好，再回看盤頁（不然可能變成顯示之後才建立，測不到藏著的那條路）
+      await p.waitForSelector('[data-panel="kline"][data-link="A"]', { state: 'attached' });
       await p.goto('/#/');
       await p.waitForSelector('[data-panel="kline"][data-link="A"]');
       await check(p);
