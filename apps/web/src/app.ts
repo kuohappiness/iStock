@@ -12,7 +12,7 @@ import { DataCenter } from './data/center.ts';
 import { Cache, deleteAllCaches, expired } from './data/idb.ts';
 import { BoardNav } from './layout/nav.ts';
 import { Links } from './links.ts';
-import { loadIndicator } from './modules.ts';
+import { indicatorList, loadIndicator } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
 import { APPEARANCE_KEY } from './theme.ts';
@@ -88,6 +88,7 @@ export async function boot(target: HTMLElement): Promise<void> {
   const center = new DataCenter({
     cache,
     loadIndicator,
+    indicators: indicatorList,
     onUnauthorized: () => {
       if (unpairing) return;
       unpairing = true;

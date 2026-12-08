@@ -95,6 +95,8 @@ function handle(message: WriterRequest): unknown {
     case 'device.touch': userdata.touchDevice(message.deviceId, message.at); return undefined;
     case 'setting.get': return userdata.getSetting(message.key);
     case 'setting.set': userdata.setSetting(message.key, message.value, message.now); return undefined;
+    case 'usersettings.get': return userdata.userSettings();
+    case 'usersettings.put': return userdata.putUserSetting(message.key, message.value, message.now);
     case 'closed.list': return userdata.closedDays();
     case 'closed.mark': userdata.markClosed(message.day); return undefined;
     case 'closed.unmark': return userdata.unmarkClosed(message.venue, message.tradingDay);

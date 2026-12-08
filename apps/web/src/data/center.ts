@@ -7,17 +7,18 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, InstrumentId, InstrumentInfo, Micros,
+  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   WatchlistChange, WatchlistCommand, WatchlistGroupView,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
+import { UserSettingsStore } from './user-settings.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
 import type { Cache } from './idb.ts';
-import { DAILY_FETCH_YEARS, buildSeries, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
+import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -45,6 +46,8 @@ export const MINUTE_WAIT_MS = 5_000;
 export interface CenterOptions {
   cache: Cache | undefined;
   loadIndicator(id: string): Promise<IndicatorFunction>;
+  /** 裝置上能用的指標（照模組說明書）。 */
+  indicators: readonly IndicatorInfo[];
   /** 收到 401（撤銷）。 */
   onUnauthorized(): void;
   onIncompatible(): void;
@@ -117,6 +120,8 @@ export class DataCenter implements DeviceData {
   readonly traffic = { messages: 0, bytes: 0 };
   /** 到價提醒（第一批 4d）。 */
   readonly alerts: AlertStore;
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
+  readonly userSettings: UserSettingsStore;
 
   constructor(options: CenterOptions) {
     this.#options = options;
@@ -125,6 +130,9 @@ export class DataCenter implements DeviceData {
       fetch: () => api.alerts(),
       send: (opId, command) => this.#connection.send({ type: 'alert.command', opId, command }),
     });
+    let storage: Storage | undefined;
+    try { storage = localStorage; } catch { /* 沒有 localStorage：只放在記憶體 */ }
+    this.userSettings = new UserSettingsStore({ send: (m) => this.#connection.send(m), storage });
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
@@ -147,11 +155,41 @@ export class DataCenter implements DeviceData {
 
   /** 拿商品清單、自選股與快照，再連 WebSocket。連不上時照樣回來（畫面顯示連不上）。 */
   async start(): Promise<void> {
-    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load()]);
+    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
     this.#connection.start();
   }
 
   get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+
+  #settingsLoad = 0;
+  #settingsApplied = 0;
+  /**
+   * 拿整份（開 App、重新連上時）。連線忽斷忽連時兩次可能晚的先回來：比已經套用的那次早開始的不用。
+   * 伺服器換了一份或倒退時（load 回 true），再拿一次，補上這段時間推來、被當成舊的丟掉的。
+   */
+  async #loadSettings(again = true): Promise<void> {
+    const mine = ++this.#settingsLoad;
+    const knownBefore = this.userSettings.revision;
+    let snapshot;
+    try { snapshot = await api.settings(); } catch { return; /* 連不上：照用裝置上的 */ }
+    if (mine < this.#settingsApplied) return;
+    this.#settingsApplied = mine;
+    if (this.userSettings.load(snapshot, knownBefore) && again) await this.#loadSettings(false);
+  }
+
+  /** 給一個模組的設定（鍵前面接上模組 id，模組只碰得到自己的）。 */
+  settingsFor(module: string): SettingsAccess {
+    const key = (name: string) => `${module}/${name}`;
+    return {
+      get: (name) => {
+        // 給一份複本：模組改了拿到的物件，不會不聲不響改到存著的那份
+        const value = this.userSettings.get(key(name));
+        return value === undefined ? undefined : structuredClone(value);
+      },
+      set: (name, value) => this.userSettings.set(key(name), value),
+      onChange: (name, listener) => this.userSettings.onChange(key(name), listener),
+    };
+  }
 
   async #loadInstruments(): Promise<void> {
     const res = await api.instruments();
@@ -244,6 +282,9 @@ export class DataCenter implements DeviceData {
     }
     this.#sendWatchlistSubscription();
     void this.#loadWatchlist().catch(() => undefined);
+    // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
+    this.userSettings.resend();
+    void this.#loadSettings();
     void this.#reloadSnapshots().catch(() => undefined);
     // 斷線期間的觸發與改動沒收到：重拿一份提醒（第一批 4d）。
     void this.alerts.load().catch(() => undefined);
@@ -348,6 +389,8 @@ export class DataCenter implements DeviceData {
       case 'alert.event': this.alerts.applyEvent(m.event); return;
       case 'alert.mode': this.alerts.applyMode(m.snapshotMode); return;
       case 'alert.result': this.alerts.applyResult(m.opId, m.result); return;
+      case 'setting.change': this.userSettings.applyChange(m.change); return;
+      case 'setting.result': this.userSettings.result(m.opId, m.result); return;
       case 'watchlist.result': {
         const done = this.#pendingOps.get(m.opId);
         this.#pendingOps.delete(m.opId);
@@ -640,6 +683,7 @@ export class DataCenter implements DeviceData {
   }
 
   indicator(id: string): Promise<IndicatorFunction> { return this.#options.loadIndicator(id); }
+  indicators(): readonly IndicatorInfo[] { return this.#options.indicators; }
 
   #changed(id: InstrumentId): void {
     this.#dirty.add(id);
@@ -663,7 +707,7 @@ export class DataCenter implements DeviceData {
 
   // ---- K 線 ----
 
-  async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult> {
+  async series(id: InstrumentId, interval: ChartInterval, adjusted: boolean, warmup = 0): Promise<SeriesResult> {
     const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
     if (isMinute(interval)) {
       const { memory, origin } = await this.#loadMinute(id, minuteDays(interval));
@@ -672,7 +716,8 @@ export class DataCenter implements DeviceData {
     const { memory, origin } = await this.#loadDaily(id);
     const daily = withForming(memory.bars, formingDaily(id, today, this.#quote(id)));
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
-    return { bars: buildSeries({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }), origin };
+    const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }, warmup);
+    return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), origin };
   }
 
   /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月和 series() 走同一條路（latestPeriodBar）。 */

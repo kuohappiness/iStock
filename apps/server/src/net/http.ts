@@ -3,7 +3,7 @@
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
 // | `POST /api/pair`                                             | 不用 |
-// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
+// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`GET /api/settings`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
 // | 其他所有路徑                                                 | 要：沒有鑰匙一律 401，不透露哪些路徑存在 |
 //
 // 每個請求先過同一道檢查，順序固定：
@@ -112,6 +112,7 @@ export function routeOf(method: string, path: string): Route {
   if (read && /^\/api\/snapshot\/[^/]+$/.test(path)) return { name: 'snapshot-one', access: 'device' };
   if (read && path === '/api/watchlist') return { name: 'watchlist', access: 'device' };
   if (read && path === '/api/alerts') return { name: 'alerts', access: 'device' };
+  if (read && path === '/api/settings') return { name: 'settings', access: 'device' };
   if (method === 'GET' && path === '/ws') return { name: 'ws', access: 'device' };
   if (method === 'POST' && path === '/api/push/subscribe') return { name: 'push-subscribe', access: 'device' };
   if (method === 'POST' && path === '/api/push/unsubscribe') return { name: 'push-unsubscribe', access: 'device' };
@@ -336,6 +337,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         return;
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
+      case 'settings': json(res, 200, await core.userSettings.get(), extra); return;
       case 'alerts': {
         const body: AlertsResponse = { tradingDay: core.tradingDay ?? null, alerts: core.alerts.list(), events: await core.alerts.events(), snapshotMode: core.alerts.snapshotMode() };
         json(res, 200, body, extra);

@@ -44,6 +44,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'device.touch'; deviceId: string; at: Micros }
   | { type: 'setting.get'; key: string }
   | { type: 'setting.set'; key: string; value: string | undefined; now: Micros }
+  | { type: 'usersettings.get' }
+  | { type: 'usersettings.put'; key: string; value: unknown; now: Micros }
   | { type: 'closed.list' }
   | { type: 'closed.mark'; day: ClosedDay }
   | { type: 'closed.unmark'; venue: string; tradingDay: string }

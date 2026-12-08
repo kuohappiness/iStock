@@ -8,7 +8,7 @@
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
@@ -118,6 +118,10 @@ export interface Storage {
   touchDevice(id: string, at: Micros): Promise<void>;
   getSetting(key: string): Promise<string | undefined>;
   setSetting(key: string, value: string | undefined): Promise<void>;
+  /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
+  userSettings(): Promise<UserSettings>;
+  /** value 是 null 就刪掉。 */
+  putUserSetting(key: string, value: unknown): Promise<{ result: UserSettingResult; change?: UserSettingChange | undefined }>;
   closedDays(): Promise<ClosedDay[]>;
   markClosed(day: ClosedDay): Promise<void>;
   /** 取消標記；回傳有沒有那一筆。 */
@@ -456,6 +460,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     touchDevice: (id, at) => request({ type: 'device.touch', deviceId: id, at }),
     getSetting: (key) => request({ type: 'setting.get', key }),
     setSetting: (key, value) => request({ type: 'setting.set', key, value, now: systemNow() }),
+    userSettings: () => request({ type: 'usersettings.get' }),
+    putUserSetting: (key, value) => request({ type: 'usersettings.put', key, value, now: systemNow() }),
     closedDays: () => request({ type: 'closed.list' }),
     markClosed: (day) => request({ type: 'closed.mark', day }),
     unmarkClosed: (venue, tradingDay) => request({ type: 'closed.unmark', venue, tradingDay }),

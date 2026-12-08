@@ -5,15 +5,19 @@
 // - 鍵盤：焦點在這個面板裡（不在輸入框）時，1、2、3、5、0（60 分）切分 K，D、W、M 切日、週、月，A 在原始與還原之間切。
 // - 每個面板各記各的週期（PanelContext.key）；新的面板用這台裝置最後選的。
 // - 切換個股與週期都只換資料、不重建圖表（藍圖第 6 節第 5 點；5-4、5-21 檢查 canvas 還是同一個畫面元素）。
-// - 可以疊均線（運算模組 istock.indicator-ma，💡 預設 20 根），用圖上畫的那一條序列算：還原的圖疊的是還原價的均線。
+// - 每個週期各疊一組線（docs/tasks/ma-lines.md）：能疊的指標與每個週期的預設由指標模組的說明書決定（均線模組 istock.indicator-ma
+//   給 MA、EMA），這裡不認得任何一個指標（lines.ts）。用圖上畫的那一條序列算：還原的圖疊的是還原價的均線；日、週多拿範圍以前的
+//   K 棒暖機，最左邊那根就有值（月 K 畫的是手上全部的，沒得暖機）。圖的左上角列出每條線的名稱與數值（十字線指到的那一根，沒指時是最後一根）。
 // - 建圖時把 layout.attributionLogo 設成 false：預設是開的，點了會把網頁的網址送給 TradingView（〈平台事實〉）；
 //   作者與連結放在關於頁（D-004 第 4 點）。圖的外框帶無障礙標籤：商品、週期、是不是還原與根數。
 // - 一根收完之後晚到的成交改的是同一個 start 的那一根（historicalUpdate），不是最後一根（5-6）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
-import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, Time, UTCTimestamp } from 'lightweight-charts';
+import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
-import type { Bar, ChartInterval, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
+import type { Line } from './lines.ts';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
 
@@ -34,7 +38,6 @@ export const MODES: readonly ChartMode[] = [
 export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj'];
 /** 拿 K 線失敗時再試前等的時間（毫秒）；試完還不行才寫「拿不到 K 線」。 */
 const LOAD_RETRY_MS = [500, 2000];
-export const DEFAULT_MA = 20;
 /** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
 const KEY = 'istock.kline';
 /** 每個面板各自的週期（PanelContext.key → 週期），💡 最多留 20 個（最久沒用的先丟）。 */
@@ -44,12 +47,15 @@ const PANELS_MAX = 20;
 /** 圖表的顏色與字：Lightweight Charts 不吃 CSS 變數，從樣式變數（apps/web/src/styles/tokens.css 的 --chart-*）讀出來交給它（第一批第 2 段）。 */
 export interface ChartStyle {
   background: string; text: string; grid: string; border: string;
-  up: string; down: string; volumeUp: string; volumeDown: string; ma: string;
+  up: string; down: string; volumeUp: string; volumeDown: string;
+  /** 每條線的顏色（第 1～8 條；docs/tasks/ma-lines.md 3.6）。 */
+  ma: string; ma2: string; ma3: string; ma4: string; ma5: string; ma6: string; ma7: string; ma8: string;
   font: string; fontSize: string;
 }
 const STYLE_VARS: Record<keyof ChartStyle, string> = {
   background: '--chart-bg', text: '--chart-text', grid: '--chart-grid', border: '--chart-border',
-  up: '--chart-up', down: '--chart-down', volumeUp: '--chart-volume-up', volumeDown: '--chart-volume-down', ma: '--chart-ma',
+  up: '--chart-up', down: '--chart-down', volumeUp: '--chart-volume-up', volumeDown: '--chart-volume-down',
+  ma: '--chart-ma', ma2: '--chart-ma-2', ma3: '--chart-ma-3', ma4: '--chart-ma-4', ma5: '--chart-ma-5', ma6: '--chart-ma-6', ma7: '--chart-ma-7', ma8: '--chart-ma-8',
   font: '--chart-font', fontSize: '--chart-font-size',
 };
 export function readChartStyle(element: Element): ChartStyle {
@@ -58,6 +64,8 @@ export function readChartStyle(element: Element): ChartStyle {
   for (const [key, name] of Object.entries(STYLE_VARS) as [keyof ChartStyle, string][]) out[key] = style.getPropertyValue(name).trim();
   return out;
 }
+/** 第 n 條線（從 0 數）的顏色。 */
+export const lineColor = (c: ChartStyle, n: number): string => [c.ma, c.ma2, c.ma3, c.ma4, c.ma5, c.ma6, c.ma7, c.ma8][n % MAX_LINES]!;
 /** 字級的變數（例如 12px）換成圖表要的數字；讀不懂的用圖表的預設 12。 */
 const pixels = (value: string) => { const n = Number.parseFloat(value); return Number.isFinite(n) && n > 0 ? n : 12; };
 
@@ -94,7 +102,7 @@ export function modeForKey(key: string, current: ChartMode): ChartMode | undefin
   return undefined;
 }
 
-interface DeviceSettings { chosen?: string; ma?: boolean; period?: number; pinned?: string[]; lockRight?: boolean }
+interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean }
 /** 「拖到最新一根就停住」是整台裝置一份：一個面板改了，開著的其他 K 線面板一起換。 */
 const lockListeners = new Set<(on: boolean) => void>();
 /** 停住時右邊不留空位；不停住時照原本留 4 根的空位，可以一直往右拖。 */
@@ -129,8 +137,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const panels = readJson<PanelSettings>(PANEL_STORE, {});
   const panelChosen = panels[context.key]?.chosen;
   let chosen: ChartMode = modeFromKey(typeof panelChosen === 'string' ? panelChosen : undefined) ?? modeFromKey(typeof device.chosen === 'string' ? device.chosen : undefined) ?? MODES.find((m) => modeKey(m) === '1d')!;
-  let maOn = device.ma ?? true;
-  let period = device.period && device.period >= 1 && device.period <= 400 ? device.period : DEFAULT_MA;
+  const infos: readonly IndicatorInfo[] = context.data.indicators();
+  /** 能疊在 K 線上的指標（輸出都畫在主圖）。 */
+  const overlayInfos = infos.filter((x) => x.outputs.length > 0 && x.outputs.every((o) => o.place === 'overlay'));
+  const settings = context.settings;
+  let lines: Line[] = loadLines(settings, infos, lineGroup(chosen));
+  /** 這個週期的線被別台（或這台的另一個面板）改了：重讀、重畫。 */
+  const onLinesChanged = () => {
+    lines = loadLines(settings, infos, lineGroup(chosen));
+    if (!linesBox.hidden) renderLines();
+    if (current && !isMinuteMode(chosen) && warmupFor(lines, infos) > warmRequested) void load(undefined, true);
+    else void drawAll();
+  };
+  let offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
   const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
   let pinned: string[] = readPinned(device);
   let lockRight = device.lockRight !== false;
@@ -149,6 +168,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (modeKey(m) === modeKey(chosen)) return;
     chosen = m;
     save({ chosen: modeKey(chosen) });
+    lines = loadLines(settings, infos, lineGroup(chosen));
+    offLines();
+    offLines = settings.onChange(linesSetting(lineGroup(chosen)), onLinesChanged);
+    if (!linesBox.hidden) renderLines();
     renderBar();
     if (current) context.perf.begin(current, input);
     void load();
@@ -233,7 +256,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   moreButton.addEventListener('click', () => {
     more.hidden = !more.hidden;
     moreButton.setAttribute('aria-expanded', String(!more.hidden));
-    if (!more.hidden) { customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
+    if (!more.hidden) { closeLines(); customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
   });
 
   const renderMore = () => {
@@ -260,18 +283,187 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     }));
   };
 
-  const maLabel = document.createElement('label');
-  maLabel.className = 'kl-ma';
-  const maBox = document.createElement('input');
-  maBox.type = 'checkbox';
-  maBox.checked = maOn;
-  const maPeriod = document.createElement('input');
-  maPeriod.type = 'number';
-  maPeriod.min = '1';
-  maPeriod.max = '400';
-  maPeriod.value = String(period);
-  maPeriod.setAttribute('aria-label', '均線的根數');
-  maLabel.append(maBox, ' 均線 ', maPeriod);
+  // 「均線」：這個週期的線（docs/tasks/ma-lines.md 3.7）。一列一條：顏色、種類、參數、顯示或藏起來、刪除；下面加一條、恢復預設。
+  const linesButton = document.createElement('button');
+  linesButton.type = 'button';
+  linesButton.className = 'kl-lines-toggle';
+  linesButton.textContent = '均線';
+  linesButton.setAttribute('aria-expanded', 'false');
+  const linesBox = document.createElement('div');
+  linesBox.className = 'kl-lines';
+  linesBox.hidden = true;
+  linesBox.setAttribute('role', 'group');
+  linesBox.id = `kl-lines-${context.key}`;
+  linesButton.setAttribute('aria-controls', linesBox.id);
+  const linesTitle = document.createElement('div');
+  linesTitle.className = 'kl-lines-title';
+  linesTitle.id = `kl-lines-title-${context.key}`;
+  linesBox.setAttribute('aria-labelledby', linesTitle.id);
+  const linesList = document.createElement('div');
+  linesList.className = 'kl-lines-list';
+  const linesError = document.createElement('div');
+  linesError.className = 'kl-lines-error';
+  linesError.setAttribute('role', 'status');
+  const addLine = document.createElement('button');
+  addLine.type = 'button';
+  addLine.className = 'kl-line-add';
+  addLine.textContent = '＋ 加一條';
+  const resetLines = document.createElement('button');
+  resetLines.type = 'button';
+  resetLines.className = 'kl-line-reset';
+  resetLines.textContent = '恢復預設';
+  const linesActions = document.createElement('div');
+  linesActions.className = 'kl-lines-actions';
+  linesActions.append(addLine, resetLines);
+  linesBox.append(linesTitle, linesList, linesActions, linesError);
+  const closeLines = () => { linesBox.hidden = true; linesButton.setAttribute('aria-expanded', 'false'); };
+  linesButton.addEventListener('click', () => {
+    linesBox.hidden = !linesBox.hidden;
+    linesButton.setAttribute('aria-expanded', String(!linesBox.hidden));
+    if (!linesBox.hidden) { closeMore(); linesError.textContent = ''; renderLines(); }
+  });
+
+  /** 改了這個週期的線：存起來、重畫（要的暖機變多時重拿 K 線）。 */
+  const changeLines = (next: Line[] | undefined) => {
+    // 存了之後 onChange 會叫 onLinesChanged（重讀、重畫）
+    saveLines(settings, lineGroup(chosen), next);
+  };
+  const infoOf = (id: string) => overlayInfos.find((x) => x.id === id);
+  const paramsFor = (info: IndicatorInfo, keep: Line['params']): Line['params'] =>
+    Object.fromEntries(info.params.map((p) => [p.id, Object.hasOwn(keep, p.id) && paramOk(p, keep[p.id]) ? keep[p.id]! : p.default]));
+
+  /**
+   * 線的清單：列數、每列的種類與參數個數都沒變時（改根數、藏、別台改了值）就地改字，不重建：
+   * 改了根數直接點「藏」時，輸入框失焦先存一次，這時重建會把正要按的按鈕換掉，那一下就沒了。
+   * 要重建時（加、刪、換了參數不同的種類）焦點放回同一列的同一個控制項，不掉到 <body>（快捷鍵、Esc 掛在這個面板上）。
+   */
+  const numericParams = (id: string) => (infoOf(id)?.params ?? []).filter((p) => p.type === 'integer' || p.type === 'number');
+  const linesTitleText = () => `${chosen.adjusted ? chosen.label.replace('還原', '') : chosen.label} 的均線`;
+  const patchLines = (): boolean => {
+    const rows = [...linesList.querySelectorAll<HTMLElement>('.kl-line-row')];
+    if (rows.length !== lines.length) return false;
+    const same = lines.every((line, n) => {
+      const row = rows[n]!;
+      return row.querySelector('select')?.value === line.indicator && row.querySelectorAll('.kl-line-param').length === numericParams(line.indicator).length;
+    });
+    if (!same) return false;
+    linesTitle.textContent = linesTitleText();
+    lines.forEach((line, n) => {
+      const row = rows[n]!;
+      const name = lineLabel(line, infos);
+      row.querySelector<HTMLElement>('.kl-line-swatch')!.style.background = lineColor(colors, n);
+      row.querySelector('select')!.setAttribute('aria-label', `種類：${name}`);
+      const inputs = row.querySelectorAll<HTMLInputElement>('.kl-line-param');
+      numericParams(line.indicator).forEach((p, j) => {
+        const input = inputs[j]!;
+        const v = String(line.params[p.id] ?? p.default);
+        // 正在打的那一格不蓋掉（值一樣時本來就不用換）
+        if (document.activeElement !== input) input.value = v;
+        input.defaultValue = v;
+        input.setAttribute('aria-label', `${p.title ?? p.id}：${name}`);
+      });
+      const eye = row.querySelector<HTMLElement>('.kl-line-hide')!;
+      eye.textContent = line.hidden ? '顯示' : '藏';
+      eye.setAttribute('aria-pressed', String(!!line.hidden));
+      eye.setAttribute('aria-label', `${line.hidden ? '顯示' : '藏起來'}：${name}`);
+      row.querySelector<HTMLElement>('.kl-line-remove')!.setAttribute('aria-label', `刪除：${name}`);
+    });
+    return true;
+  };
+  const CONTROLS = ['select', '.kl-line-param', '.kl-line-hide', '.kl-line-remove'];
+  const renderLines = () => {
+    if (patchLines()) return;
+    const active = document.activeElement;
+    const row = active instanceof HTMLElement && linesList.contains(active) ? active.closest<HTMLElement>('.kl-line-row') : null;
+    const control = row ? CONTROLS.find((c) => active!.matches(c)) : undefined;
+    const paramIndex = control === '.kl-line-param' ? [...row!.querySelectorAll('.kl-line-param')].indexOf(active!) : 0;
+    paintLines();
+    if (!row || !control) return;
+    const rows = linesList.querySelectorAll<HTMLElement>('.kl-line-row');
+    const same = linesList.querySelector<HTMLElement>(`.kl-line-row[data-line="${row.dataset.line}"]`) ?? rows[rows.length - 1];
+    const target = same?.querySelectorAll<HTMLElement>(control)[paramIndex] ?? (addLine.disabled ? linesButton : addLine);
+    target.focus({ preventScroll: true });
+  };
+  const paintLines = () => {
+    linesTitle.textContent = linesTitleText();
+    linesList.replaceChildren(...lines.map((line, n) => {
+      const row = document.createElement('div');
+      row.className = 'kl-line-row';
+      row.dataset.line = String(n);
+      const name = lineLabel(line, infos);
+      const swatch = document.createElement('span');
+      swatch.className = 'kl-line-swatch';
+      swatch.style.background = lineColor(colors, n);
+      const kind = document.createElement('select');
+      kind.setAttribute('aria-label', `種類：${name}`);
+      for (const info of overlayInfos) {
+        const o = document.createElement('option');
+        o.value = info.id;
+        o.textContent = info.short;
+        o.title = info.title;
+        o.selected = info.id === line.indicator;
+        kind.append(o);
+      }
+      kind.addEventListener('change', () => {
+        const info = infoOf(kind.value);
+        if (!info) return;
+        changeLines(lines.map((x, i) => (i === n ? { ...x, indicator: info.id, params: paramsFor(info, x.params) } : x)));
+      });
+      row.append(swatch, kind);
+      const info = infoOf(line.indicator);
+      for (const p of info?.params ?? []) {
+        if (p.type !== 'integer' && p.type !== 'number') continue;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.inputMode = p.type === 'integer' ? 'numeric' : 'decimal';
+        input.className = 'kl-line-param';
+        input.value = String(line.params[p.id] ?? p.default);
+        input.defaultValue = input.value; // Esc 時換回這個，不存打到一半的
+        input.setAttribute('aria-label', `${p.title ?? p.id}：${name}`);
+        input.addEventListener('change', () => {
+          const t = input.value.trim();
+          const v = t === '' ? Number.NaN : Number(t);
+          if (!paramOk(p, v)) {
+            linesError.textContent = `${p.title ?? p.id}要是 ${p.min ?? ''}～${p.max ?? ''} 的${p.type === 'integer' ? '整數' : '數字'}`;
+            input.setAttribute('aria-invalid', 'true');
+            return;
+          }
+          linesError.textContent = '';
+          input.removeAttribute('aria-invalid');
+          changeLines(lines.map((x, i) => (i === n ? { ...x, params: { ...x.params, [p.id]: v } } : x)));
+        });
+        row.append(input);
+      }
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = 'kl-line-hide';
+      eye.textContent = line.hidden ? '顯示' : '藏';
+      eye.setAttribute('aria-pressed', String(!!line.hidden));
+      eye.setAttribute('aria-label', `${line.hidden ? '顯示' : '藏起來'}：${name}`);
+      eye.addEventListener('click', () => changeLines(lines.map((x, i) => {
+        if (i !== n) return x;
+        const { hidden: _hidden, ...rest } = x;
+        return x.hidden ? rest : { ...rest, hidden: true as const };
+      })));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'kl-line-remove';
+      remove.textContent = '✕';
+      remove.setAttribute('aria-label', `刪除：${name}`);
+      remove.addEventListener('click', () => changeLines(lines.filter((_, i) => i !== n)));
+      row.append(eye, remove);
+      return row;
+    }));
+    addLine.disabled = lines.length >= MAX_LINES || overlayInfos.length === 0;
+    addLine.title = lines.length >= MAX_LINES ? `最多 ${MAX_LINES} 條` : '';
+  };
+  addLine.addEventListener('click', () => {
+    const info = overlayInfos[0];
+    if (!info || lines.length >= MAX_LINES) return;
+    changeLines([...lines, { indicator: info.id, params: paramsFor(info, {}) }]);
+    linesList.querySelector<HTMLInputElement>('.kl-line-row:last-child .kl-line-param')?.focus();
+  });
+  resetLines.addEventListener('click', () => { linesError.textContent = ''; changeLines(undefined); });
 
   /** 工具列：釘選的週期（照 MODES 的順序），正在看的沒釘選就接在後面，再來是「更多」與均線。 */
   // 重建按鈕時焦點不能掉到 <body>：快捷鍵掛在這個面板上，焦點掉了就收不到（點一下「日」再按 2 要有用）。
@@ -280,7 +472,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const was = active instanceof HTMLElement && bar.contains(active) ? active : null;
     const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
     if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
-    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, maLabel);
+    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, linesButton, linesBox);
     if (!more.hidden) renderMore();
     if (!was || document.activeElement === was) return;
     const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
@@ -291,13 +483,25 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   renderBar();
 
   // 點「更多」以外的地方就收起來。
-  const onOutside = (e: PointerEvent) => { if (!more.hidden && !more.contains(e.target as Node) && !moreButton.contains(e.target as Node)) closeMore(); };
+  const onOutside = (e: PointerEvent) => {
+    const t = e.target as Node;
+    if (!more.hidden && !more.contains(t) && !moreButton.contains(t)) closeMore();
+    if (!linesBox.hidden && !linesBox.contains(t) && !linesButton.contains(t)) closeLines();
+  };
   document.addEventListener('pointerdown', onOutside);
 
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
+    if (e.key === 'Escape' && !linesBox.hidden) {
+      // 打到一半的根數不存：換回原本的值再移開焦點（值沒變就不會觸發 change）
+      const typing = document.activeElement;
+      if (typing instanceof HTMLInputElement && typing.classList.contains('kl-line-param')) typing.value = typing.defaultValue;
+      closeLines();
+      linesButton.focus();
+      return;
+    }
     const target = e.target as HTMLElement | null;
     // 打字用的才算輸入框：勾了「均線」之後焦點在勾選框上，快捷鍵照樣要有用
     if (target && (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'))) return;
@@ -318,7 +522,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
   const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-  const ma: ISeriesApi<'Line'> = chart.addSeries(LineSeries, { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+  const lineOptions = { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false } as const;
+  /** 第 n 條線（第一條輸出）畫在 slots[n]，建圖時就建好 MAX_LINES 個（不重建圖表）；指標有第二條以上的輸出時另外加在 extra，顏色跟著那條線。 */
+  const slots: ISeriesApi<'Line'>[] = Array.from({ length: MAX_LINES }, () => chart.addSeries(LineSeries, lineOptions));
+  const extra: { series: ISeriesApi<'Line'>; line: number }[] = [];
+  const legend = document.createElement('div');
+  legend.className = 'kl-legend';
+  legend.setAttribute('aria-hidden', 'true');
+  holder.append(legend);
   // 換 rightOffset 會把畫面跳回最新一根：正在看舊的 K 棒（位置 < 0）時，換完捲回原處
   const onLock = (on: boolean) => {
     lockRight = on;
@@ -341,7 +552,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       timeScale: { borderColor: c.border },
     });
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
-    ma.applyOptions({ color: c.ma });
+    slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
+    for (const x of extra) x.series.applyOptions({ color: lineColor(c, x.line) });
   };
   paint();
 
@@ -353,7 +565,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let decimals = 2;
   let offBar = () => {};
   let offAction = () => {};
-  let maFrame = 0;
+  let linesFrame = 0;
+  /** 範圍以前、只給線暖機的 K 棒（日、週、月；load 拿的），與當時要了幾根（線改了要得更多才重拿）。 */
+  let warm: Bar[] = [];
+  let warmRequested = 0;
+  /** 每條顯示中的線算出來的值（和 bars 對齊），左上角用。 */
+  let lineValues: { n: number; label: string; values: Float64Array }[] = [];
+  /** 十字線指到的那一根（bars 的位置）；沒指時 undefined，左上角寫最後一根。 */
+  let pointed: number | undefined;
 
   const toCandle = (b: Bar, id: InstrumentId): CandlestickData<Time> => {
     const scale = 10 ** decimals;
@@ -392,7 +611,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       background: background.type === ColorType.Solid ? background.color : '', text: o.layout.textColor, font: o.layout.fontFamily, fontSize: o.layout.fontSize,
       grid: [o.grid.vertLines.color, o.grid.horzLines.color], border: [o.rightPriceScale.borderColor, o.timeScale.borderColor],
       candles: [s.upColor, s.downColor, s.borderUpColor, s.borderDownColor, s.wickUpColor, s.wickDownColor],
-      volume: [volumeOf(true), volumeOf(false)], ma: ma.options().color,
+      volume: [volumeOf(true), volumeOf(false)], ma: slots[0]!.options().color, lines: slots.map((x) => x.options().color),
     });
   };
   // 換主題、使用者自訂（第一批第 5 段）：外殼改 <html> 的 data-theme 與 style（樣式變數）；重讀變數、交給圖表，成交量的顏色跟著每一根，重設一次。
@@ -403,6 +622,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const volumeChanged = next.volumeUp !== colors.volumeUp || next.volumeDown !== colors.volumeDown;
     colors = next;
     paint();
+    renderLegend();
+    if (!linesBox.hidden) renderLines();
     const id = current;
     if (volumeChanged && id && shown.startsWith(`${id}|`)) volume.setData(bars.map((b) => toVolume(b, id)));
     showColors();
@@ -410,22 +631,145 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   showColors();
 
-  const drawMa = async () => {
-    maFrame = 0;
-    if (!maOn || !current || bars.length === 0) { ma.setData([]); return; }
+  /** 左上角：每條顯示中的線的名稱與數值（十字線指到的那一根，沒指時是最後一根），用線的顏色。 */
+  function renderLegend() {
+    const at = pointed !== undefined && pointed < bars.length ? pointed : bars.length - 1;
+    legend.replaceChildren(...lineValues.map(({ n, label: name, values }) => {
+      const item = document.createElement('span');
+      item.className = 'kl-legend-item';
+      item.style.color = lineColor(colors, n);
+      const v = at >= 0 ? values[at] : Number.NaN;
+      item.textContent = `${name} ${v !== undefined && Number.isFinite(v) ? v.toFixed(decimals) : '—'}`;
+      return item;
+    }));
+  }
+  chart.subscribeCrosshairMove((param: MouseEventParams<Time>) => {
+    const i = param.logical === undefined ? undefined : Math.round(param.logical);
+    const next = i !== undefined && i >= 0 && i < bars.length ? i : undefined;
+    if (next === pointed) return;
+    pointed = next;
+    renderLegend();
+  });
+
+  let drawToken = 0;
+  /**
+   * 盤中跳動時只有最後幾根變了：只把那幾根的點交給圖表（update），不整條重設（setData 六條線在降速 4 倍時多掉約兩成的格；
+   * docs/tasks/ma-lines.md 第 6 節）。指標是照時間往前算的（第 i 根只用到第 i 根以前），前面的點不會變。
+   * tailFrom 是這次變了的第一根（bars 的位置）；undefined 是整條重畫（換線、換資料、換主題）。
+   */
+  let tailFrom: number | undefined;
+  let fullPending = true;
+  /** 照這個週期的線重算、重畫（暖機的 K 棒接在前面一起算，只畫範圍裡的）。 */
+  const drawLines = async () => {
+    linesFrame = 0;
+    const tail = fullPending ? undefined : tailFrom;
+    fullPending = false;
+    tailFrom = undefined;
+    const my = ++drawToken;
     const id = current;
-    const compute = await context.data.indicator('ma');
-    if (id !== current) return;
-    const n = bars.length;
+    const want = lines;
+    const clear = () => {
+      for (const x of slots) x.setData([]);
+      for (const x of extra) x.series.setData([]);
+      lineValues = [];
+      renderLegend();
+      holder.dataset.lines = '[]';
+    };
+    if (!id || bars.length === 0) { clear(); return; }
+    const fns = await Promise.all(want.map((line) => (line.hidden ? undefined : context.data.indicator(line.indicator).catch(() => undefined))));
+    if (my !== drawToken || id !== current) {
+      // 整條重畫被後來的蓋掉（後來的可能只畫尾巴）：下一個畫面再整條畫一次
+      if (tail === undefined) scheduleLines();
+      return;
+    }
+    // 只畫尾巴、但 K 棒的整段重畫還沒做（剛插進一根回補的）：圖表裡還沒有那幾根，update 會丟錯；重畫完會整條畫一次
+    if (tail !== undefined && redrawFrame) return;
+    const all = warm.length ? [...warm, ...bars] : bars;
+    const skip = all.length - bars.length;
+    const n = all.length;
     const input = { start: new Float64Array(n), open: new Float64Array(n), high: new Float64Array(n), low: new Float64Array(n), close: new Float64Array(n), volume: new Float64Array(n) };
     const scale = 10 ** decimals;
-    bars.forEach((b, i) => { input.start[i] = b.start; input.open[i] = b.open / scale; input.high[i] = b.high / scale; input.low[i] = b.low / scale; input.close[i] = b.close / scale; input.volume[i] = b.volume; });
-    const out = compute(input, { period }).ma!;
-    const data: LineData<Time>[] = [];
-    bars.forEach((b, i) => { const v = out[i]!; if (!Number.isNaN(v)) data.push({ time: chartTime(b.start, id) as UTCTimestamp, value: v }); });
-    ma.setData(data);
+    all.forEach((b, i) => { input.start[i] = b.start; input.open[i] = b.open / scale; input.high[i] = b.high / scale; input.low[i] = b.low / scale; input.close[i] = b.close / scale; input.volume[i] = b.volume; });
+    const values: typeof lineValues = [];
+    const toData = (out: Float64Array) => {
+      const data: LineData<Time>[] = [];
+      bars.forEach((b, i) => { const v = out[skip + i]!; if (!Number.isNaN(v)) data.push({ time: chartTime(b.start, id) as UTCTimestamp, value: v }); });
+      return data;
+    };
+    /** 交給圖表：整條，或只有 tail 以後的那幾個點。 */
+    const put = (target: ISeriesApi<'Line'>, out: Float64Array) => {
+      if (tail === undefined) { target.setData(toData(out)); return; }
+      for (let i = tail; i < bars.length; i++) {
+        const v = out[skip + i]!;
+        if (!Number.isNaN(v)) target.update({ time: chartTime(bars[i]!.start, id) as UTCTimestamp, value: v }, i < bars.length - 1);
+      }
+    };
+    let extraUsed = 0;
+    want.forEach((line, k) => {
+      const fn = fns[k];
+      const info = infos.find((x) => x.id === line.indicator);
+      const slot = slots[k]!;
+      if (!fn || !info) { if (tail === undefined) slot.setData([]); return; }
+      const out = fn(input, line.params);
+      info.outputs.forEach((o, j) => {
+        const series = out[o.id];
+        if (j === 0) {
+          if (series) put(slot, series);
+          else slot.setData([]);
+          if (series) values.push({ n: k, label: lineLabel(line, infos), values: series.subarray(skip) });
+          return;
+        }
+        if (!series) return;
+        let e = extra[extraUsed];
+        if (!e) { e = { series: chart.addSeries(LineSeries, lineOptions), line: k }; extra.push(e); }
+        e.line = k;
+        e.series.applyOptions({ color: lineColor(colors, k) });
+        put(e.series, series);
+        extraUsed++;
+      });
+    });
+    // 沒用到的只在整條重畫時清（只畫尾巴時它們本來就是空的；每清一條圖表都要整個重算一次）
+    if (tail === undefined) {
+      for (let k = want.length; k < slots.length; k++) slots[k]!.setData([]);
+      for (let k = extraUsed; k < extra.length; k++) extra[k]!.series.setData([]);
+    }
+    lineValues = values;
+    renderLegend();
+    // 給測試讀的（MA-4、MA-7）：每條線在圖表裡的第一個值與最後一個值（從圖表讀回來，只畫尾巴畫錯了也看得出來；JSON 的數字和 Float64 逐位元一樣）。
+    holder.dataset.lines = JSON.stringify(values.map((x) => {
+      const drawn = slots[x.n]!.data() as readonly LineData<Time>[];
+      return {
+        label: x.label,
+        firstIndex: x.values.findIndex((v) => !Number.isNaN(v)),
+        first: drawn[0]?.value ?? null,
+        last: drawn.at(-1)?.value ?? null,
+        lastTime: drawn.at(-1)?.time ?? null,
+        points: drawn.length,
+        // 算出來的（和上面從圖表讀回來的比，看只畫尾巴有沒有畫對）
+        expectLast: x.values.at(-1) ?? null,
+        expectPoints: x.values.reduce((n, v) => (Number.isNaN(v) ? n : n + 1), 0),
+      };
+    }));
   };
-  const scheduleMa = () => { if (!maFrame) maFrame = requestAnimationFrame(() => void drawMa()); };
+  const drawAll = () => { fullPending = true; return drawLines(); };
+  /** 盤中跳動時線最多隔這麼久更新一次（💡 毫秒）：多條線每個畫面都更新，降速 4 倍時掉格明顯變多；線本來就動得慢，看不出差別。 */
+  const TAIL_EVERY_MS = 250;
+  let lastTail = 0;
+  let tailTimer: ReturnType<typeof setTimeout> | undefined;
+  /** from：只有這一根以後變了（盤中跳動）；不給是整條重畫（下一個畫面就畫）。 */
+  const scheduleLines = (from?: number) => {
+    if (from === undefined) fullPending = true;
+    else tailFrom = Math.min(tailFrom ?? from, from);
+    if (linesFrame) return;
+    const wait = fullPending ? 0 : lastTail + TAIL_EVERY_MS - performance.now();
+    if (wait <= 0) {
+      clearTimeout(tailTimer);
+      tailTimer = undefined;
+      linesFrame = requestAnimationFrame(() => { if (!fullPending) lastTail = performance.now(); void drawLines(); });
+    } else if (!tailTimer) {
+      tailTimer = setTimeout(() => { tailTimer = undefined; scheduleLines(tailFrom); }, wait);
+    }
+  };
   let redrawFrame = 0;
   const redraw = () => {
     redrawFrame = 0;
@@ -435,16 +779,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     volume.setData(bars.map((x) => toVolume(x, id)));
     status.textContent = '';
     label();
-    scheduleMa();
+    scheduleLines();
   };
   const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
   const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
 
-  maBox.addEventListener('change', () => { maOn = maBox.checked; save({ ma: maOn }); void drawMa(); });
-  maPeriod.addEventListener('change', () => {
-    const v = Math.round(Number(maPeriod.value));
-    if (v >= 1 && v <= 400) { period = v; save({ period }); void drawMa(); } else maPeriod.value = String(period);
-  });
 
   const onBar = (b: Bar) => {
     const id = current;
@@ -472,7 +811,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     volume.update(toVolume(updated, id), historical);
     status.textContent = '';
     label();
-    scheduleMa();
+    scheduleLines(i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1);
   };
 
   /** keepView：資料重拿（連上之後、換日、新的除權息）時不捲回最新，使用者拉回去看的位置留著（第二輪審查 R2-N1）。 */
@@ -482,10 +821,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const my = ++token;
     status.textContent = '';
     const want = chosen;
+    // 日、週、月多要範圍以前的幾根給線暖機（分 K 不給，docs/tasks/ma-lines.md 3.5）
+    const need = isMinuteMode(want) ? 0 : warmupFor(lines, infos);
+    // 開始拿就記下（拿的途中加了更長的線，看得出這次拿的不夠、要再拿一次）
+    warmRequested = need;
     let result;
     for (let attempt = 0; ; attempt++) {
       try {
-        result = await context.data.series(id, want.interval, want.adjusted);
+        result = await context.data.series(id, want.interval, want.adjusted, need);
         break;
       } catch (error) {
         void error;
@@ -496,7 +839,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         shown = '';
         candles.setData([]);
         volume.setData([]);
-        ma.setData([]);
+        warm = [];
+        void drawAll();
         label();
         // 剛好失敗的那一次（iPhone 從主畫面剛打開、私人網路還在接上時，第一個請求可能送不到）先自己再試，都不行才寫拿不到：
         // WebSocket 沒斷時沒有「連上之後」的重拿（onStale），不再試就要使用者自己再點一次。
@@ -514,6 +858,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     decimals = context.data.quote(id)?.priceDecimals ?? 2;
     cancelRedraw();
     bars = result.bars;
+    warm = result.warmup ?? [];
+    pointed = undefined;
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
     const sameView = shown === `${id}|${modeKey(want)}`;
@@ -525,7 +871,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
-    void drawMa();
+    void drawAll();
     showColors(); // 給測試讀的，放在量測（chartSet）之後
   }
 
@@ -549,12 +895,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     },
     dispose() {
       themeWatcher.disconnect();
+      offLines();
       lockListeners.delete(onLock);
       document.removeEventListener('pointerdown', onOutside);
       offBar();
       offAction();
       offStale();
-      cancelAnimationFrame(maFrame);
+      cancelAnimationFrame(linesFrame);
+      clearTimeout(tailTimer);
+      drawToken++;
       cancelRedraw();
       token++;
       chart.remove();

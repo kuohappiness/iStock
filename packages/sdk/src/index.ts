@@ -1,12 +1,14 @@
 // 模組唯一可以引用的介面（D-004 第 8 點、docs/plans/core-formats.md 6.2），第 0 版。
 // 模組要用的標準資料型別與純計算（價格、時間、K 棒、二進位）由這裡轉出，模組不直接引用 @istock/model。
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
+import type { IndicatorInfo } from './indicator.ts';
 import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
 export * from './alert-text.ts';
 export * from './display.ts';
 export * from './frame.ts';
+export * from './indicator.ts';
 
 export const SDK_VERSION = 0;
 
@@ -159,6 +161,8 @@ export type DataOrigin = 'memory' | 'idb' | 'network';
 
 export interface SeriesResult {
   bars: Bar[];
+  /** 範圍以前、只給指標暖機的那幾根（要了 warmup 才有；照時間排，接在 bars 前面）。 */
+  warmup?: Bar[];
   /** 這次的資料從哪裡來（效能紀錄用；資料中心自己記，不從時間猜）。 */
   origin: DataOrigin;
 }
@@ -183,8 +187,11 @@ export interface DeviceData {
   /** 連線、來源、市場的狀態變了。 */
   onConnection(listener: (state: ConnectionState) => void): () => void;
   connection(): ConnectionState;
-  /** 一個週期的 K 棒（預設範圍；日、週、月可以還原）。分 K 不還原。 */
-  series(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean): Promise<SeriesResult>;
+  /**
+   * 一個週期的 K 棒（預設範圍；日、週、月可以還原）。分 K 不還原。
+   * warmup：另外要範圍以前的幾根（只給指標暖機、不畫；docs/tasks/ma-lines.md 3.5），放在結果的 warmup。日、週、月才有，最多到手上有的；分 K 不給。
+   */
+  series(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, warmup?: number): Promise<SeriesResult>;
   /** 有一根變了（1 分 K 的推播、今天形成中的日 K）：listener 收到那一根 1 分 K 或日 K，用 barFor 換成圖上的週期。 */
   onBar(instrument: InstrumentId, listener: (bar: Bar) => void): () => void;
   /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期；還原的週、月照樣乘因子（事件在這一週、這個月的中間時）。 */
@@ -195,6 +202,8 @@ export interface DeviceData {
   onAction(instrument: InstrumentId, listener: () => void): () => void;
   /** 運算模組（照說明書的 activation 載入）。 */
   indicator(id: string): Promise<IndicatorFunction>;
+  /** 這台裝置上能用的指標（照模組說明書，模組的順序）。 */
+  indicators(): readonly IndicatorInfo[];
 }
 
 /** 自選股（群組與每一檔）。revision 是那個群組的版本（加減股票、排序、改名各加 1），改名、排序、刪除時照畫面看到的那一版帶回去。 */
@@ -288,6 +297,8 @@ export interface PanelContext<Element = object> {
   readonly watchlist: WatchlistAccess;
   readonly alerts: AlertAccess;
   readonly perf: PerfHooks;
+  /** 跟著人走的設定（每台裝置都一樣；只碰得到這個模組自己的；docs/tasks/ma-lines.md 3.8）。 */
+  readonly settings: SettingsAccess;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
   /** 這個面板在版面裡的名稱：存這個面板自己的設定用（例如 K 線圖的週期）；版面存起來再打開還是同一個。 */
@@ -306,3 +317,15 @@ export interface Panel {
 }
 
 export type PanelFactory<Element = object> = (context: PanelContext<Element>) => Panel;
+
+/**
+ * 跟著人走的設定：存在伺服器上，同一台伺服器配對的每台裝置都一樣，改了推給其他連著的裝置。名稱是 1～64 個英數字、. _ -；
+ * 值要能寫成 JSON、不超過 16 KB。沒連上時改的先生效，連上再送；兩台同時改同一筆，後到伺服器的算數。
+ */
+export interface SettingsAccess {
+  get(name: string): unknown;
+  /** undefined 是刪掉。 */
+  set(name: string, value: unknown): void;
+  /** 這一筆變了（自己改的、別台改的、連上之後拿到的）。回傳取消登記的函式。 */
+  onChange(name: string, listener: () => void): () => void;
+}

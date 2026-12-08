@@ -13,6 +13,8 @@ export const THEME_TOKENS = {
   '--flash-up': 'color', '--flash-down': 'color', '--on-flash': 'color',
   '--chart-bg': 'color', '--chart-text': 'color', '--chart-grid': 'color', '--chart-border': 'color', '--chart-up': 'color', '--chart-down': 'color',
   '--chart-volume-up': 'color', '--chart-volume-down': 'color', '--chart-ma': 'color',
+  // 均線第 2～8 條（第 1 條是 --chart-ma；docs/tasks/ma-lines.md 3.6）
+  '--chart-ma-2': 'color', '--chart-ma-3': 'color', '--chart-ma-4': 'color', '--chart-ma-5': 'color', '--chart-ma-6': 'color', '--chart-ma-7': 'color', '--chart-ma-8': 'color',
   '--chart-font': 'font', '--chart-font-size': 'length', '--font-ui': 'font', '--font-num': 'font',
   '--weight-normal': 'weight', '--weight-strong': 'weight', '--weight-bold': 'weight',
   '--fs-base': 'length', '--fs-sm': 'length', '--fs-md': 'length', '--fs-lg': 'length', '--fs-price': 'length',
@@ -49,7 +51,8 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--up': '漲', '--down': '跌', '--flat': '平盤', '--limit-up': '漲停', '--limit-down': '跌停', '--on-limit': '漲跌停的字', '--stale': '過時的報價',
   '--flash-up': '閃色（漲）', '--flash-down': '閃色（跌）', '--on-flash': '閃色上的字',
   '--chart-bg': 'K 線圖底色', '--chart-text': 'K 線圖刻度的字', '--chart-grid': 'K 線圖格線', '--chart-border': 'K 線圖框線',
-  '--chart-up': 'K 線（漲）', '--chart-down': 'K 線（跌）', '--chart-volume-up': '成交量（漲）', '--chart-volume-down': '成交量（跌）', '--chart-ma': '均線',
+  '--chart-up': 'K 線（漲）', '--chart-down': 'K 線（跌）', '--chart-volume-up': '成交量（漲）', '--chart-volume-down': '成交量（跌）', '--chart-ma': '均線（第 1 條）',
+  '--chart-ma-2': '均線（第 2 條）', '--chart-ma-3': '均線（第 3 條）', '--chart-ma-4': '均線（第 4 條）', '--chart-ma-5': '均線（第 5 條）', '--chart-ma-6': '均線（第 6 條）', '--chart-ma-7': '均線（第 7 條）', '--chart-ma-8': '均線（第 8 條）',
 };
 
 /** 設定頁不列取色器的：還沒有畫面在用（漲停、跌停的底色要等報價、自選股標漲跌停時才用得到），改了看不到變化（審查的小 5）。 */

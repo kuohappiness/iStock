@@ -2,25 +2,39 @@
   "manifest": 0,
   "id": "istock.indicator-ma",
   "name": "均線",
-  "version": "0.1.0",
-  "description": "簡單移動平均：最近 N 根收盤價的平均",
+  "version": "0.2.0",
+  "description": "簡單移動平均（MA）與指數移動平均（EMA），附每個週期預設疊哪幾條",
   "core": ">=0 <1",
   "runsOn": ["device", "server"],
-  "activation": ["indicator:ma"],
+  "activation": ["indicator:ma", "indicator:ema"],
   "requires": [
     { "type": "bar", "v": 0, "mode": "history" }
   ],
   "provides": {
     "indicators": [
       {
-        "id": "ma", "title": "均線", "input": "bar",
+        "id": "ma", "title": "均線", "short": "MA", "input": "bar",
         "params": [
           { "id": "period", "type": "integer", "default": 20, "min": 1, "max": 400, "title": "根數" }
         ],
         "outputs": [
           { "id": "ma", "title": "MA", "plot": "line", "place": "overlay" }
         ],
-        "warmup": "period - 1"
+        "warmup": "period - 1",
+        "defaults": [
+          { "intervals": ["1d"], "lines": [{ "period": 5 }, { "period": 20 }, { "period": 60 }] },
+          { "intervals": ["*"], "lines": [{ "period": 20 }] }
+        ]
+      },
+      {
+        "id": "ema", "title": "指數均線", "short": "EMA", "input": "bar",
+        "params": [
+          { "id": "period", "type": "integer", "default": 20, "min": 1, "max": 400, "title": "根數" }
+        ],
+        "outputs": [
+          { "id": "ema", "title": "EMA", "plot": "line", "place": "overlay" }
+        ],
+        "warmup": "period * 5"
       }
     ]
   },

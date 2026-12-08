@@ -554,6 +554,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   core.watchlist.onChange((change) => {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'watchlist.change', change });
   });
+  // 跟著人走的設定改了（任何一台）：推給所有連著的裝置，改的那一台也收到（照版本判斷是不是比手上的新；docs/tasks/ma-lines.md 3.8）。
+  core.userSettings.onChange((change) => {
+    for (const session of deviceServer.sessions()) session.sendControl({ type: 'setting.change', change });
+  });
   // 到價提醒（第一批 4a）：設定改了、多了紀錄，推給所有連著的裝置；觸發的推播送給每一台訂了推播的裝置，任何一台送到就是已送。
   core.alerts.onChange((change) => {
     for (const session of deviceServer.sessions()) session.sendControl({ type: 'alert.change', change });
