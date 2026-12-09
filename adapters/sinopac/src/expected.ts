@@ -12,7 +12,7 @@ const contractRef = { security_type: 'string', exchange: 'string', code: 'string
  * 只列轉接器會讀或會送的欄位；真的文件多出來的欄位會列成 extra，那些不影響轉接器。
  */
 export const EXPECTED: Readonly<Record<string, { request?: Shape; response?: Shape }>> = {
-  'GET /api/v1/info': { response: { simulation: 'boolean' } },
+  'GET /api/v1/info': { response: { simulation: 'boolean', agent_harness: { enabled: 'boolean', mode: 'string', bootstrap: 'string' } } },
   'GET /api/v1/auth/usage': { response: { connections: 'integer', bytes: 'integer', limit_bytes: 'integer', remaining_bytes: 'integer' } },
   'GET /api/v1/data/contracts': {
     response: {

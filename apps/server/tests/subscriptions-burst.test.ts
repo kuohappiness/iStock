@@ -37,7 +37,7 @@ async function run(n: number, purpose: 'watchlist' | 'viewing', responseMs: numb
   const later = <T>(value: T) => new Promise<T>((resolve) => { timers.setTimeout(() => resolve(value), responseMs); });
   const client = {
     get(path: string) {
-      if (path === '/api/v1/info') return Promise.resolve({ ok: true, value: { simulation: true } });
+      if (path === '/api/v1/info') return Promise.resolve({ ok: true, value: { simulation: true, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } } });
       if (path === '/api/v1/data/contracts') return Promise.resolve({ ok: true, value: { contracts: codes.map((code) => ({ code, exchange: 'TSE' })), total: n, max_page: 1 } });
       const m = /contracts\/(\w+)\/info/.exec(path);
       if (m) return Promise.resolve({ ok: true, value: { code: m[1], exchange: 'TSE', name: 'x', unit: 1000, reference: 50, limit_up: 55, limit_down: 45, update_date: '2026/12/04' } });

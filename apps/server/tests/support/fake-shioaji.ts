@@ -35,6 +35,8 @@ export interface FakeShioaji {
   emptyNext(path: string): void;
   /** 模擬模式（/api/v1/info 的 simulation）。 */
   simulation: boolean;
+  /** 下單鎖（/api/v1/info 的 agent_harness）；預設是 iStock 啟動時給的那樣（開著、mode all、one_shot_ipc）。 */
+  harness: { enabled?: boolean; mode?: string; bootstrap?: string | null } | null;
   /** 訂閱的上限（超過回 SUBSCRIPTION_LIMIT）。 */
   quota: number;
   /** 上傳的網頁程式（GET /api/v1/apps 回 { apps }；1.8.0 內嵌的儀表板讀 `e.apps??[]`，每一項是名稱）。測試可以放別的格式。 */
@@ -103,7 +105,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -146,7 +148,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
     switch (path) {
       case '/api/v1/health': json(res, 200, { status: 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 }); return;
-      case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation }); return;
+      case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
       case '/api/v1/apps': json(res, 200, { apps: fake.apps }); return;
       case '/api/v1/auth/usage': {
         const usage = await sim.usage();
@@ -225,6 +227,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     port, auth, sim, clock, requests, violations, subscribed,
     get simulation() { return fake.simulation; },
     set simulation(value: boolean) { fake.simulation = value; },
+    get harness() { return fake.harness; },
+    set harness(value) { fake.harness = value; },
     get quota() { return fake.quota; },
     set quota(value: number) { fake.quota = value; },
     get recovering() { return fake.recovering; },

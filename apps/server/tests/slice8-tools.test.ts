@@ -243,7 +243,7 @@ const schema = (props: Record<string, unknown>) => ({ type: 'object', properties
 test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；少了欄位、型別不同、多的欄位、少了路徑都列出來', () => {
   const doc = {
     openapi: '3.1.0',
-    components: { schemas: { Info: schema({ simulation: { type: 'boolean' }, version: { type: 'string' } }) } },
+    components: { schemas: { Info: schema({ simulation: { type: 'boolean' }, version: { type: 'string' }, agent_harness: schema({ enabled: { type: 'boolean' }, mode: { type: 'string' }, bootstrap: { type: 'string' } }) }) } },
     paths: {
       '/api/v1/health': { get: {} },
       '/api/v1/info': { get: { responses: { '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/Info' } } } } } } },

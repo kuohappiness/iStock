@@ -1,4 +1,4 @@
-// 測試用的「shioaji」：聽 SJ_HTTP_ADDR，/api/v1/info 回模擬模式，其他路徑回空的 JSON；
+// 測試用的「shioaji」：聽 SJ_HTTP_ADDR，/api/v1/info 回模擬模式與下單鎖的狀態，其他路徑回空的 JSON；
 // 每個請求有沒有帶認證的標頭，一行一筆附加到最後一個參數指的檔（只記路徑與有沒有，不記值）。
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -10,11 +10,32 @@ if (harness !== undefined && !['off', 'production', 'all'].includes(harness)) {
   process.stderr.write('error: invalid value for SJ_AGENT_HARNESS\n');
   process.exit(1);
 }
+const bootstrap = process.env['SJ_AGENT_HARNESS_BOOTSTRAP'];
+
+/** 照官方 AGENT_HARNESS.md 的 one_shot_ipc：標準輸入 5 秒內給「SJAHIPC1＋64 個十六進位字」接著 EOF，不然結束。 */
+function readBootstrap(): Promise<void> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    const timer = setTimeout(() => { process.stderr.write('error: agent harness IPC bootstrap timed out\n'); process.exit(1); }, 5_000);
+    process.stdin.on('data', (chunk: Buffer) => chunks.push(chunk));
+    process.stdin.on('end', () => {
+      clearTimeout(timer);
+      if (!/^SJAHIPC1[0-9a-f]{64}$/.test(Buffer.concat(chunks).toString('utf8'))) { process.stderr.write('error: invalid agent harness IPC bootstrap\n'); process.exit(1); }
+      resolve();
+    });
+  });
+}
+
+if (bootstrap === 'one_shot_ipc') await readBootstrap();
+const enforced = harness === 'all';
 const [host, port] = (process.env['SJ_HTTP_ADDR'] ?? '').split(':');
 createServer((req, res) => {
   appendFileSync(file, `${JSON.stringify({ path: req.url, auth: req.headers.authorization !== undefined })}\n`);
   res.setHeader('Content-Type', 'application/json');
-  if (req.url === '/api/v1/info') { res.end(JSON.stringify({ simulation: true })); return; }
+  if (req.url === '/api/v1/info') {
+    res.end(JSON.stringify({ simulation: true, agent_harness: { enabled: enforced, mode: harness ?? 'off', ...(bootstrap ? { bootstrap } : {}) } }));
+    return;
+  }
   if (req.url === '/api/v1/auth/usage') { res.end(JSON.stringify({ connections: 1, bytes: 10, limit_bytes: 100, remaining_bytes: 90 })); return; }
   if (req.url === '/api/v1/stream/data') { res.setHeader('Content-Type', 'text/event-stream'); res.write(': hi\n\n'); return; }
   res.end('{}');

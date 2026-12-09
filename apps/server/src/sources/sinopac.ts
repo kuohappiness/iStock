@@ -71,7 +71,7 @@ export const SECRET_CHECKS = { capacity: 60, refillMs: 60_000, runNeeds: 30 };
 /** check-secrets-tokens 一批最多幾個字（istock-admin 一批送 4 萬字以內，user-scan.ts 的 BATCH_CHARS）。 */
 const SECRET_BATCH_CHARS = 48_000;
 /** 給 shioaji 的環境變數（adapters/sinopac 的 buildEnv）；另外加平台的 baseEnv。 */
-const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'RUST_LOG'];
+const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'SJ_AGENT_HARNESS_BOOTSTRAP', 'RUST_LOG'];
 
 export interface SinopacServerOptions {
   dataDir: string;
@@ -347,7 +347,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const expected = new Set([...ENV_NAMES, ...s.baseEnvNames()]);
           const same = names.length === expected.size && names.every((n) => expected.has(n));
           checks.push({ name: '給子程序的環境變數就是列出來的那幾個（實際的子程序看單元測試 6-4）', ok: same, detail: names.join(',') });
-          checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}`, ok: s.adapter.mode === 'ok', detail: s.adapter.mode });
+          // 下單鎖（金鑰暫時有「交易」權限）：/api/v1/info 說鎖開著、模擬與正式都鎖、密鑰經標準輸入給（unlocked 就是沒開）。
+          checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}，下單鎖開著`, ok: s.adapter.mode === 'ok', detail: s.adapter.harness ? `${s.adapter.mode}（${s.adapter.harness}）` : s.adapter.mode });
           // 8-1：上傳的網頁程式不用金鑰就打得開、又和它的介面同一個網站，等於繞過金鑰：一個都不能有（伺服器自己不會上傳）。
           const apps = await s.client.get<unknown>('/api/v1/apps');
           const appCount = apps.ok ? countApps(apps.value) : undefined;
