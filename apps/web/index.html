@@ -9,7 +9,9 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <!-- 狀態列 default（不透明）：black-translucent 讓 iOS 26 起的主畫面 App 頂端一直模糊；iOS 驗證過不模糊的寫法是 default 或不寫
+         （https://github.com/rexdotsh/ios-pwa-top-blur）。主畫面圖示記著加入當時的設定，改了要刪掉圖示重新加入主畫面。 -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="iStock">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" type="image/png" href="/icons/icon-192.png">

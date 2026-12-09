@@ -293,7 +293,7 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
   }
 });
 
-test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不糊要實機看）：頂端正中間往下 4 像素點到的是一條 fixed、夠寬、不透明、和上面那條同色的窄條，更新提示出現時也是；不蓋到上面那條的字；沒有觸控螢幕的電腦沒有', async () => {
+test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不糊要實機看）：頂端正中間往下 4 像素點到的是一條 fixed、夠寬、不透明、和上面那條同色的窄條，更新提示出現時也是；不蓋到上面那條的字；沒有觸控螢幕的電腦沒有；關於頁的頂端檢查量得到', async () => {
   for (const [name, layout] of [['iphone', { ...devices['iPhone 13'] }], ['ipad', { ...devices['iPad (gen 7)'] }], ['desktop', { ...DESKTOP }]] as const) {
     const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
     try {
@@ -330,6 +330,15 @@ test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不�
         assert.ok(edge.bottom <= edge.contentTop + 0.5, `${name} ${route}：不蓋到上面那條的字（窄條到 ${edge.bottom}，字從 ${edge.contentTop}）`);
         assert.ok(edge.hit, `${name} ${route}：頂端正中間往下 4 像素點到的是窄條`);
         assert.ok(edge.hitWithBanner, `${name} ${route}：更新提示出現時，點到的還是窄條`);
+      }
+      // 關於頁的頂端檢查（實機用來分辨是哪一種情況）：模擬的瀏覽器不是主畫面 App、沒有狀態列的安全區域，頂端點到窄條
+      await page.goto('/#/about');
+      const check = page.getByTestId('top-check');
+      await check.waitFor();
+      if (name === 'desktop') assert.match(await check.innerText(), /頂端點到 沒有/, '電腦：沒有窄條');
+      else {
+        assert.equal(await check.getAttribute('data-kind'), 'browser', `${name}：不是主畫面 App`);
+        assert.match(await check.innerText(), /瀏覽器｜狀態列安全區域 0｜頂端點到 div\.top-edge/, `${name}：量到的數字`);
       }
       assert.deepEqual(errors, []);
     } finally {
