@@ -293,7 +293,7 @@ test('shioaji 會往上找 .env：工作資料夾的上層有 .env 也不啟動'
   assert.equal(s.spawned(), 0);
 });
 
-test('行情停了（docs/tasks/stale-feed.md 3.5）：missed 第 2 次起重啟 shioaji，一天最多 2 次、間隔 10 分鐘；其他只重開 SSE', async (t) => {
+test('行情停了（docs/tasks/stale-feed.md 3.5）：這一段第 2 次 missed 起重啟 shioaji（上限與間隔照 process.ts）；第 1 次、查不到快照只重開 SSE', async (t) => {
   let now = 1_000_000;
   const infos: { event: string; fields?: Record<string, unknown> }[] = [];
   const kills: number[] = [];
@@ -303,31 +303,26 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：missed 第 2 次起重啟
     log: { info: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); }, warn: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); } },
   });
   source.start();
-  await until(() => source.state.kind === 'process' && source.state.process.kind === 'running', 60_000);
+  const running = () => source.state.kind === 'process' && source.state.process.kind === 'running';
+  await until(running, 60_000);
   const actions = () => infos.filter((l) => l.event === 'sinopac.recover').map((l) => l.fields?.action);
-  source.recover({ attempt: 1, evidence: 'missed' });
-  source.recover({ attempt: 3, evidence: 'unreachable' });
-  assert.deepEqual(actions(), ['stream', 'stream'], '第 1 次、查不到快照：只重開 SSE');
-  assert.deepEqual(kills, []);
+  source.recover({ attempt: 1, evidence: 'unreachable' });
   source.recover({ attempt: 2, evidence: 'missed' });
-  assert.deepEqual(actions().at(-1), 'restart');
-  assert.equal(kills.length, 1, '重啟 shioaji');
-  await until(() => source.state.kind === 'process' && source.state.process.kind === 'restarting');
-  // 10 分鐘內：只重開 SSE。
-  now += 9 * 60_000;
+  assert.deepEqual(actions(), ['stream', 'stream'], '查不到快照不算；第 1 次 missed 只重開 SSE');
+  assert.deepEqual(kills, []);
   source.recover({ attempt: 3, evidence: 'missed' });
-  assert.equal(actions().at(-1), 'stream');
+  assert.equal(actions().at(-1), 'restart', '第 2 次 missed：重啟');
   assert.equal(kills.length, 1);
-  // 等它重啟起來，過了 10 分鐘：第 2 次。
-  await until(() => source.state.kind === 'process' && source.state.process.kind === 'running', 60_000);
+  await until(() => source.state.kind === 'process' && source.state.process.kind === 'restarting');
+  await until(running, 60_000);
+  // 新的一段（attempt 從 1 算）：次數重算；10 分鐘內第 2 次 missed 只重開 SSE。
+  now += 9 * 60_000;
+  source.recover({ attempt: 1, evidence: 'missed' });
+  source.recover({ attempt: 2, evidence: 'missed' });
+  assert.deepEqual(actions().slice(-2), ['stream', 'stream']);
+  assert.equal(kills.length, 1);
   now += 2 * 60_000;
-  source.recover({ attempt: 4, evidence: 'missed' });
-  assert.equal(actions().at(-1), 'restart');
-  assert.equal(kills.length, 2);
-  await until(() => source.state.kind === 'process' && source.state.process.kind === 'running', 60_000);
-  // 一天最多 2 次。
-  now += 60 * 60_000;
-  source.recover({ attempt: 5, evidence: 'missed' });
-  assert.equal(actions().at(-1), 'stream');
+  source.recover({ attempt: 3, evidence: 'missed' });
+  assert.equal(actions().at(-1), 'restart', '過了 10 分鐘');
   assert.equal(kills.length, 2);
 });

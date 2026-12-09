@@ -13,7 +13,8 @@
 //   （金鑰沒有底線；和金鑰重疊的代碼也丟掉），連同結束代碼放進狀態與 log（第 8 段握手：不然看不出為什麼一直結束）。
 // - restart()：使用者用 istock-admin 要求時，把今天的重啟次數歸零、馬上再啟動（例如金鑰生效了）。
 // - recycle()：行情停了、重開 SSE 也救不回來時（docs/tasks/stale-feed.md 3.5）結束正在跑的那一個，照「當掉」的路重啟，
-//   算進一天的重啟次數（次數不歸零）。
+//   算進一天的重啟次數（次數不歸零）。自己另有上限：一天 RECYCLES_PER_DAY 次、間隔 RECYCLE_GAP_MS，記在狀態檔（伺服器重開也照算）；
+//   今天的重啟只剩最後一次時不做（留給真的當掉，不讓救行情的動作把 shioaji 關到隔天）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,6 +44,9 @@ const MAX_RESTARTS_PER_DAY = 5;
  * 一天最多啟動這麼多次，超過就停到隔天或使用者跑 source-restart（永豐一天的登入有上限、反覆登入可能被停用；補審 N4）。
  */
 const MAX_STARTS_PER_DAY = 20;
+/** 💡 行情停了時自動重啟：一天最多幾次、兩次至少隔多久（docs/tasks/stale-feed.md 3.5）。 */
+export const RECYCLES_PER_DAY = 2;
+export const RECYCLE_GAP_MS = 10 * 60_000;
 const DAY_CHECK_MS = 10 * 60_000;
 
 export interface ShioajiCredentials {
@@ -133,6 +137,9 @@ interface StateFile {
   restarts?: number;
   /** 這一天伺服器啟動 shioaji 幾次（不含當掉後的重啟）。 */
   starts?: number;
+  /** 這一天行情停了自動重啟幾次、上一次的時間（毫秒）。 */
+  recycles?: number;
+  recycledAt?: number;
 }
 
 export interface ShioajiProcessOptions {
@@ -160,8 +167,8 @@ export interface ShioajiProcess {
   stop(): Promise<void>;
   /** 今天的重啟次數歸零，沒在跑就馬上啟動（使用者要求時）。 */
   restart(): void;
-  /** 結束正在跑的那一個，照當掉的路重啟（算一次重啟）；沒在跑回 false。 */
-  recycle(): boolean;
+  /** 結束正在跑的那一個，照當掉的路重啟（算一次重啟）；沒在跑、到了上限或間隔還沒到回 false。nowMs 是系統時鐘（毫秒）。 */
+  recycle(nowMs: number): boolean;
   readonly state: ShioajiState;
 }
 
@@ -257,6 +264,8 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
   };
   /** 今天的次數（換了一天就從 0 算）。 */
   const todayCounts = (saved: StateFile, day: string) => (saved.day === day ? { restarts: saved.restarts ?? 0, starts: saved.starts ?? 0 } : { restarts: 0, starts: 0 });
+  /** 同一天的自動重啟紀錄（換了一天就不帶）。 */
+  const todayRecycles = (saved: StateFile, day: string): Pick<StateFile, 'recycles' | 'recycledAt'> => (saved.day === day && saved.recycles !== undefined ? { recycles: saved.recycles, ...(saved.recycledAt === undefined ? {} : { recycledAt: saved.recycledAt }) } : {});
 
   const onExit = (code: number | null, signal: string | null) => {
     child = undefined;
@@ -267,13 +276,13 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     const { restarts, starts } = todayCounts(saved, day);
     if (restarts >= MAX_RESTARTS_PER_DAY) {
       options.log?.warn('sinopac.restart-limit', { restarts, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
-      writeState({ day, restarts, starts });
+      writeState({ day, restarts, starts, ...todayRecycles(saved, day) });
       setState({ kind: 'failed', reason: 'tooManyRestarts', lastExit });
       waitForNextDay(day);
       return;
     }
     const inMs = FIRST_BACKOFF_MS * 2 ** restarts;
-    writeState({ day, restarts: restarts + 1, starts });
+    writeState({ day, restarts: restarts + 1, starts, ...todayRecycles(saved, day) });
     options.log?.warn('sinopac.exited', { restartInMs: inMs, restartsToday: restarts + 1, exitCode: lastExit.code, kinds: lastExit.kinds, codes: lastExit.codes });
     setState({ kind: 'restarting', inMs, restartsToday: restarts + 1, lastExit });
     restartTimer = timers.setTimeout(() => { restartTimer = undefined; launch(); }, inMs);
@@ -294,7 +303,8 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
         waitForNextDay(day);
         return;
       }
-      writeState({ ...saved, day, restarts: counts.restarts, starts: counts.starts + 1 });
+      const { recycles: _rc, recycledAt: _ra, ...kept } = saved;
+      writeState({ ...kept, day, restarts: counts.restarts, starts: counts.starts + 1, ...todayRecycles(saved, day) });
       launch();
     },
     async stop() {
@@ -319,15 +329,23 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     restart() {
       stopping = false;
       if (restartTimer !== undefined) { timers.clearTimeout(restartTimer); restartTimer = undefined; }
-      const { restarts: _r, starts: _s, ...rest } = readState();
-      writeState({ ...rest, day: options.today(), restarts: 0, starts: 0 });
+      const saved = readState();
+      const { restarts: _r, starts: _s, recycles: _rc, recycledAt: _ra, ...rest } = saved;
+      const day = options.today();
+      writeState({ ...rest, day, restarts: 0, starts: 0, ...todayRecycles(saved, day) });
       options.log?.info('sinopac.restart-requested');
       if (!child) launch();
     },
-    recycle() {
+    recycle(nowMs) {
       const proc = child;
       if (stopping || !proc || proc.exitCode !== null || proc.pid === undefined) return false;
-      options.log?.warn('sinopac.recycle');
+      const saved = readState();
+      const day = options.today();
+      const { restarts } = todayCounts(saved, day);
+      const { recycles = 0, recycledAt } = todayRecycles(saved, day);
+      if (restarts >= MAX_RESTARTS_PER_DAY - 1 || recycles >= RECYCLES_PER_DAY || (recycledAt !== undefined && nowMs - recycledAt < RECYCLE_GAP_MS)) return false;
+      writeState({ ...saved, day, restarts, starts: todayCounts(saved, day).starts, recycles: recycles + 1, recycledAt: nowMs });
+      options.log?.warn('sinopac.recycle', { recyclesToday: recycles + 1 });
       options.platform.kill(proc.pid);
       return true;
     },
