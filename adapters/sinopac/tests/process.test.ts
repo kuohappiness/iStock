@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { buildEnv, createShioajiProcess, harnessBootstrap, SHIOAJI_ARGS } from '../src/process.ts';
+import { buildEnv, classifyLine, createShioajiProcess, harnessBootstrap, SHIOAJI_ARGS } from '../src/process.ts';
 import type { ShioajiProcessOptions, ShioajiState } from '../src/process.ts';
 
 const ENV_DUMP = fileURLToPath(new URL('./support/env-dump.ts', import.meta.url));
@@ -213,6 +213,36 @@ test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指�
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(other.exitCode === null && other.signalCode === null, true, `${Object.keys(wrong)[0]} 對不上：不結束它`);
   }
+});
+
+test('下單鎖的密鑰被拒的那一行算 harness，不算 login（訊息裡有 secret 字樣）', () => {
+  const info = { kinds: new Set<string>(), codes: new Set<string>() };
+  classifyLine('Error: Agent Harness IPC bootstrap requires an inherited anonymous stdin pipe containing SJAHIPC1 + 64 ASCII hex secret bytes + EOF within 5 seconds', [], info);
+  assert.deepEqual([...info.kinds], ['harness']);
+  const other = { kinds: new Set<string>(), codes: new Set<string>() };
+  classifyLine('login failed: invalid secret_key', [], other);
+  assert.deepEqual([...other.kinds], ['login']);
+});
+
+test('每次啟動（含當掉後重啟）都給一把新的下單鎖密鑰，給完就關掉標準輸入', (t) => {
+  const s = setup(t);
+  const timers = manualTimers();
+  const given: string[] = [];
+  const kids: EventEmitter[] = [];
+  const spawn = () => {
+    const stdin = Object.assign(new EventEmitter(), { end(value: string) { given.push(value); } });
+    const kid = Object.assign(new EventEmitter(), { pid: 5000 + kids.length, exitCode: null, stdin });
+    kids.push(kid);
+    return kid as unknown as ChildProcess;
+  };
+  const proc = createShioajiProcess(baseOptions(s, { spawn, timers, platform: { processInfo: () => undefined, kill() {} } }));
+  proc.start();
+  for (let i = 0; i < 2; i++) { kids.at(-1)!.emit('close', 1, null); timers.due.shift()!.fn(); }
+  assert.equal(given.length, 3);
+  for (const g of given) assert.match(g, /^SJAHIPC1[0-9a-f]{64}$/);
+  assert.equal(new Set(given).size, 3, '三次都不一樣');
+  timers.due.length = 0;
+  void proc.stop();
 });
 
 test('第 8 段：shioaji 結束時從輸出抽出種類與錯誤代碼，原文與金鑰都不留；restart() 把今天的次數歸零、馬上再啟動', async (t) => {

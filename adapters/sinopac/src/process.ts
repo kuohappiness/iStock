@@ -118,6 +118,11 @@ export type ShioajiState =
   | { kind: 'restarting'; inMs: number; restartsToday: number; lastExit?: ExitInfo }
   | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'tooManyStarts' | 'spawn'; lastExit?: ExitInfo };
 
+/**
+ * 下單鎖的密鑰出問題（格式、管道種類、逾時）的那一行：訊息裡有 secret 字樣，不先挑出來會被當成金鑰錯（login）。
+ * 這種行只算 harness（審查 F4）。
+ */
+const HARNESS_LINE = /agent.?harness|SJAHIPC/i;
 /** 輸出的一行屬於哪幾種（看意思的關鍵字；不存原文）。 */
 const KINDS: readonly [string, RegExp][] = [
   ['login', /login|log in|unauthori[sz]ed|forbidden|\b40[13]\b|api.?key|secret|credential|token|sign/i],
@@ -133,7 +138,8 @@ const MAX_LINE = 4096;
 /** 一行輸出抽出種類與代碼，加進 info（secrets 裡有的片段不收）。 */
 export function classifyLine(line: string, secrets: readonly string[], info: { kinds: Set<string>; codes: Set<string> }): void {
   let matched = false;
-  for (const [kind, re] of KINDS) if (re.test(line)) { info.kinds.add(kind); matched = true; }
+  if (HARNESS_LINE.test(line)) { info.kinds.add('harness'); matched = true; }
+  else for (const [kind, re] of KINDS) if (re.test(line)) { info.kinds.add(kind); matched = true; }
   if (!matched && /error|fail|fatal/i.test(line)) info.kinds.add('other');
   for (const m of line.matchAll(CODE)) {
     const code = m[0];
