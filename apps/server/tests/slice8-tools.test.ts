@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diffOpenApi, otherPaths } from '@istock/adapter-sinopac';
 import type { Bar } from '@istock/sdk';
-import { countIn, fragments, plainMatcher, scanPaths, tokenMatches, tokensIn, TOKEN_MAX, variants, WINDOW } from '../src/admin/secret-scan.ts';
+import { countIn, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX, variants } from '../src/admin/secret-scan.ts';
 import { scanUserSide } from '../src/admin/user-scan.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createRecordingSummarizer, summarizeRecording } from '../src/recording/summary.ts';
@@ -19,6 +19,10 @@ import { compareBars, createHistoryKeeper, newBarTotals } from '../src/sources/s
 // 每次隨機產生的假金鑰（32 個 base58 的字）。
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; // leak-ok: base58 的字母表，不是金鑰
 const KEY = [...randomBytes(32)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假金鑰
+const KEY2 = [...randomBytes(32)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假金鑰（當 secret key）
+const OTHER = [...randomBytes(40)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假值（保管處其他的值）
+/** 比對器：KEY 是 API 金鑰，KEY2 是另一把，OTHER 是保管處其他的值。 */
+const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], pieces: [`head.${OTHER}`] });
 
 function tempDirFor(t: { after(fn: () => void): void }) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8-'));
@@ -26,30 +30,57 @@ function tempDirFor(t: { after(fn: () => void): void }) {
   return dir;
 }
 
-test('8-2 片段：金鑰的前 10 個字、中間任何 10 個字、base64 與網址編碼的寫法都找得到；9 個字以下與別的字找不到', () => {
-  const match = plainMatcher(fragments([KEY]));
+test('8-2 比對的範圍：API 金鑰的開頭 10 個字、兩把金鑰任何位置連續 24 個字（原樣、base64、網址編碼）、保管處其他的值固定位置的幾段', () => {
+  const match = matcher();
   assert.equal(countIn(`client PYAPI/${KEY.slice(0, 10)}/x`, match), 1, 'shioaji 標準錯誤那種：前 10 個字');
-  assert.equal(countIn(`...${KEY.slice(7, 17)}...`, match), 1);
-  assert.equal(countIn(`Authorization: Basic ${Buffer.from(`user:${KEY}`).toString('base64')}`, match), 1, '和別的字一起編成 base64');
-  assert.equal(countIn(`x=${encodeURIComponent(`${KEY}/`)}`, match), 1);
   assert.equal(countIn(KEY.slice(0, 9), match), 0);
+  assert.equal(countIn(`...${KEY.slice(7, 17)}...`, match), 0, '開頭以外的 10 個字不算');
+  assert.equal(countIn(`...${KEY.slice(5, 28)}...`, match), 0, '23 個字不算');
+  assert.equal(countIn(`...${KEY.slice(5, 29)}...`, match), 1, '24 個字算');
+  assert.equal(countIn(`...${KEY2.slice(0, 10)}...`, match), 0, '另一把的開頭 10 個字不算');
+  assert.equal(countIn(`...${KEY2.slice(3, 27)}...`, match), 1);
+  assert.equal(countIn(`Authorization: Basic ${Buffer.from(`user:${KEY2}`).toString('base64')}`, match), 1, '和別的字一起編成 base64');
+  assert.equal(countIn(`x=${encodeURIComponent(`${KEY2}/`)}`, match), 1);
   assert.equal(countIn('AbCdEfGhIjKlMnOpQrStUvWxYz0123456789', match), 0);
   assert.equal(countIn(`${KEY} and again ${KEY}`, match), 2, '兩段各算一處');
-  assert.ok(variants(KEY).every((v) => v.length >= WINDOW));
+  // 保管處其他的值：像金鑰的那一段從頭每 24 個字切一段、最後一段對齊結尾；只比原樣。
+  assert.equal(countIn(`v=head.${OTHER}`, match), 1);
+  assert.equal(countIn(OTHER.slice(0, 24), match), 1);
+  assert.equal(countIn(OTHER.slice(16, 40), match), 1, '最後一段對齊結尾');
+  assert.equal(countIn(OTHER.slice(1, 25), match), 0, '錯開一個字不算');
+  assert.equal(countIn(OTHER.slice(0, 23), match), 0);
+  assert.equal(countIn(Buffer.from(OTHER).toString('base64'), match), 0, '其他的值不比 base64');
+  assert.ok(variants(KEY).every((v) => v.length >= 24));
 });
 
 test('8-2 字段：使用者那邊只送像金鑰的字段，服務比對；太長的切成重疊的幾段，跨段的片段也對得上；UTF-16 去掉 NUL 也送', () => {
-  const match = plainMatcher(fragments([KEY]));
-  const tokens = tokensIn(`log line ${KEY.slice(3, 15)} end`);
-  assert.ok(tokens.some((t) => tokenMatches(t, match)));
-  assert.ok(!tokensIn('short words only here').some((t) => tokenMatches(t, match)));
-  const long = 'a'.repeat(TOKEN_MAX - 5) + KEY.slice(0, 12) + 'b'.repeat(TOKEN_MAX);
+  const match = matcher();
+  const tokens = tokensIn(`log line ${KEY.slice(3, 27)} end`);
+  assert.ok(tokens.some(match));
+  assert.ok(!tokensIn('short words only here').some(match));
+  const long = 'a'.repeat(TOKEN_MAX - 12) + KEY.slice(4, 28) + 'b'.repeat(TOKEN_MAX);
   const parts = tokensIn(long);
   assert.ok(parts.every((t) => t.length <= TOKEN_MAX));
-  assert.ok(parts.some((t) => tokenMatches(t, match)), '跨過切點的片段在重疊的那段裡');
+  assert.ok(parts.some(match), '跨過切點的 24 個字在重疊的那段裡');
   const utf16 = Buffer.from(`set ${KEY} x`, 'utf16le').toString('latin1');
-  assert.ok(tokensIn(utf16).some((t) => tokenMatches(t, match)));
+  assert.ok(tokensIn(utf16).some(match));
   assert.equal(countIn(utf16, match), 1);
+});
+
+test('8-2 比對的次數：一開始有幾次，用完要等；用掉的每段時間回一次，最多回到原本的次數', () => {
+  let now = 1_000_000;
+  const budget = createCheckBudget({ capacity: 3, refillMs: 1000, nowMs: () => now });
+  assert.deepEqual([budget.take(), budget.take(), budget.take()], [{ ok: true, left: 2 }, { ok: true, left: 1 }, { ok: true, left: 0 }]);
+  assert.deepEqual(budget.take(), { ok: false, waitMs: 1000 });
+  now += 999;
+  assert.deepEqual(budget.take(), { ok: false, waitMs: 1 });
+  now += 1;
+  assert.deepEqual(budget.take(), { ok: true, left: 0 });
+  assert.deepEqual(budget.take(), { ok: false, waitMs: 1000 });
+  now += 60_500;
+  assert.deepEqual([budget.take(), budget.take(), budget.take(), budget.take()], [{ ok: true, left: 2 }, { ok: true, left: 1 }, { ok: true, left: 0 }, { ok: false, waitMs: 1000 }], '閒很久也只回到 3 次');
+  now -= 5000;
+  assert.equal(budget.take().ok, false, '時鐘往回走不多給');
 });
 
 test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒讀到（optional 的不算）；略過的不算', async (t) => {
@@ -60,7 +91,7 @@ test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒�
   mkdirSync(join(dir, 'skip'));
   writeFileSync(join(dir, 'skip', 'a.log'), KEY);
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
-  const match = plainMatcher(fragments([KEY]));
+  const match = matcher();
   const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
   assert.deepEqual(result, { found: 1, files: 2, unread: 1, hits: [{ root: 0, path: 'big.bin', count: 1 }], unreadPaths: [{ root: 1, path: '.' }] }, '不存在的位置算沒讀到；找到的與讀不到的報出在哪裡（不含內容）');
   const optional = await scanPaths([join(dir, 'gone')], () => 0, { optional: () => true });
@@ -78,9 +109,9 @@ test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令�
   writeFileSync(join(repo, '.local', 'recordings', 'r.ndjson'), KEY);
   writeFileSync(join(repo, 'notes.txt'), `pasted ${KEY.slice(0, 10)}`);
   writeFileSync(join(history, 'ConsoleHost_history.txt'), `set-secret ${KEY}`);
-  const match = plainMatcher(fragments([KEY]));
+  const match = matcher();
   let sent = '';
-  const ask = async (tokens: string[]) => { sent += tokens.join('\n'); return tokens.flatMap((t, i) => (tokenMatches(t, match) ? [i] : [])); };
+  const ask = async (tokens: string[]) => { sent += tokens.join('\n'); return tokens.flatMap((t, i) => (match(t) ? [i] : [])); };
   const got = await scanUserSide(repo, ask, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`] });
   assert.deepEqual(got, { found: 3, files: 2, unread: 0, processes: 2, hits: [], unreadPaths: [] });
   const blind = await scanUserSide(repo, ask, { historyDirs: () => [], commandLines: async () => undefined });

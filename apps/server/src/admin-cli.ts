@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WINDOW } from './admin/secret-scan.ts';
+import { SCAN_VERSION } from './admin/secret-scan.ts';
 import { scanUserSide } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
@@ -289,14 +289,14 @@ function unreadable(dataDir: string): Check[] {
   });
 }
 
-interface SecretsResult { found: number; files: number; unread: number; window: number; serviceLog: boolean; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
+interface SecretsResult { found: number; files: number; unread: number; version?: number; serviceLog: boolean; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
 
 /**
  * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。印個數，服務那邊的另外印位置與相對路徑（不印內容）。
  * 讀不到的位置、一個檔都沒掃到、一個程序的命令列都沒讀到，都不算通過。
  */
 async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>, client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
-  if (server.window !== WINDOW) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
+  if (server.version !== SCAN_VERSION) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
   const user = await scanUserSide(REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches, platform.measure);
   console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
   // 在哪裡：位置的名稱、底下的相對路徑與處數（不含內容）。
