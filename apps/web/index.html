@@ -20,6 +20,8 @@
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
+    <!-- 頂端的同色窄條（app.css 的 .top-edge，iOS 26 起的頂端模糊）：寫在 HTML 裡，程式還沒跑起來就在（https://github.com/rexdotsh/ios-pwa-top-blur 建議）。 -->
+    <div class="top-edge" aria-hidden="true"></div>
     <div id="app"></div>
     <!-- 白畫面保護（apps/web/src/guard.ts）：畫面 8 秒還沒掛上去就出現；掛上去就藏起來。 -->
     <div id="boot-error" class="boot-error" role="alert">

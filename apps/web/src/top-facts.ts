@@ -21,6 +21,10 @@ export function readTopFacts(probe: HTMLElement): TopFacts {
   return {
     standalone: matchMedia('(display-mode: standalone)').matches || nav.standalone === true,
     insetTop: Math.round(probe.getBoundingClientRect().height),
+    innerHeight: window.innerHeight,
+    screenHeight: screen.height,
+    portrait: matchMedia('(orientation: portrait)').matches,
+    statusBarStyle: document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.getAttribute('content') ?? null,
     hit: topHit(),
   };
 }

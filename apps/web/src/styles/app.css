@@ -68,8 +68,9 @@ input::placeholder { color: var(--muted); }
 .page { padding: var(--space-2xl); overflow: auto; flex: 1; }
 .page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
 .page h2 { font-size: var(--fs-md); margin: var(--space-2xl) 0 var(--space-md); }
-/* 關於頁的頂端檢查量狀態列的安全區域用（top-check.ts）：看不見、不佔寬度、不是 fixed（不讓 WebKit 找頂端元素時找到它） */
-.sa-probe { width: 0; height: env(safe-area-inset-top); visibility: hidden; overflow: hidden; }
+/* 關於頁的頂端檢查量狀態列的安全區域用（top-facts.ts）：看不見、不佔位置、不是 fixed（不讓 WebKit 找頂端元素時找到它） */
+.about { position: relative; }
+.sa-probe { position: absolute; top: 0; left: 0; width: 0; height: env(safe-area-inset-top); visibility: hidden; overflow: hidden; }
 .hint { color: var(--muted); }
 /* 設定頁的外觀（第一批第 5 段） */
 .page h3 { font-size: var(--fs-base); margin: var(--space-xl) 0 var(--space-sm); }

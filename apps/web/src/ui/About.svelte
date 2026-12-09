@@ -11,7 +11,13 @@
   // 頂端檢查（top-check.ts）：畫完之後量一次
   let probe: HTMLElement | undefined = $state();
   let facts: TopFacts | null = $state(null);
-  onMount(() => { if (probe) facts = readTopFacts(probe); });
+  onMount(() => {
+    const measure = () => { if (probe) facts = readTopFacts(probe); };
+    measure();
+    // 轉向之後重量（橫放、直放的狀態列不一樣）
+    addEventListener('resize', measure);
+    return () => removeEventListener('resize', measure);
+  });
   const verdict = $derived(facts ? topVerdict(facts) : null);
 </script>
 
@@ -22,7 +28,7 @@
   <div class="sa-probe" bind:this={probe}></div>
   {#if facts && verdict}
     <p class="hint" data-testid="top-check" data-kind={verdict.kind}>
-      頂端檢查：{facts.standalone ? '主畫面 App' : '瀏覽器'}｜狀態列安全區域 {facts.insetTop}｜頂端點到 {facts.hit ? facts.hit.label : '沒有'}<br />
+      頂端檢查：{facts.standalone ? '主畫面 App' : '瀏覽器'}｜狀態列設定 {facts.statusBarStyle ?? '沒寫'}｜安全區域 {facts.insetTop}｜高度 {facts.innerHeight}／{facts.screenHeight}｜頂端點到 {facts.hit ? facts.hit.label : '沒有'}<br />
       {verdict.text}
     </p>
   {/if}

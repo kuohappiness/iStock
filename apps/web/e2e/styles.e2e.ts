@@ -338,7 +338,7 @@ test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不�
       if (name === 'desktop') assert.match(await check.innerText(), /頂端點到 沒有/, '電腦：沒有窄條');
       else {
         assert.equal(await check.getAttribute('data-kind'), 'browser', `${name}：不是主畫面 App`);
-        assert.match(await check.innerText(), /瀏覽器｜狀態列安全區域 0｜頂端點到 div\.top-edge/, `${name}：量到的數字`);
+        assert.match(await check.innerText(), /瀏覽器｜狀態列設定 default｜安全區域 0｜高度 \d+／\d+｜頂端點到 div\.top-edge/, `${name}：量到的數字`);
       }
       assert.deepEqual(errors, []);
     } finally {
