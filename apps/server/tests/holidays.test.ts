@@ -1,8 +1,9 @@
 // 台股（上市、上櫃同一份）的休市日表（backlog 技術債「TWSE、TPEX 的休市日表還是空的」）。
-// 預期值的來源：證交所「市場開休市日期」115、116 年的表（日期與名稱逐筆抄寫），2027 全年 242 個交易日是媒體報導證交所公告的數字。
+// 預期值的來源：新聞轉載的證交所「市場開休市日期」115、116 年的表與兩次颱風臨時休市的公告；2027 全年 242 個交易日、
+// 2026 排定的 243 個交易日是報導裡證交所公告的數字（2026 再扣掉 7/10、10/23 兩次颱風）。待使用者對證交所的頁面核對。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, weekday } from '@istock/model';
+import { addDays, isTradingDayText, weekday } from '@istock/model';
 import { createCalendar, holidayTableCheck, holidayTables } from '../src/core/calendar.ts';
 import { at } from './harness.ts';
 
@@ -25,9 +26,13 @@ test('2027 年：上市、上櫃的休市日都照證交所的表，全年 242 �
   }
 });
 
-test('2026 年：還沒到的 12/25 行憲紀念日休市；7/10 颱風臨時休市也在表上', () => {
+test('2026 年：還沒到的 12/25 行憲紀念日休市；7/10、10/23 颱風臨時休市也在表上，全年 241 個交易日', () => {
   const calendar = createCalendar(holidayTables());
   for (const venue of ['TWSE', 'TPEX'] as const) {
+    let open = 0;
+    for (let day = '2026-01-01'; day <= '2026-12-31'; day = addDays(day, 1)) if (calendar.isTradingDay(venue, day)) open++;
+    assert.equal(open, 241, venue);
+    assert.equal(calendar.isTradingDay(venue, '2026-10-23'), false);
     assert.equal(calendar.isTradingDay(venue, '2026-12-25'), false);
     assert.equal(calendar.isTradingDay(venue, '2026-12-24'), true);
     assert.equal(calendar.isTradingDay(venue, '2026-12-28'), true);
@@ -47,7 +52,7 @@ test('表上的休市日都是星期一到五、沒有重複、上市上櫃一�
   assert.deepEqual(tables.TPEX, tables.TWSE);
   const days = tables.TWSE!.days;
   assert.equal(new Set(days).size, days.length);
-  for (const day of days) assert.ok(weekday(day) >= 1 && weekday(day) <= 5, day);
+  for (const day of days) assert.ok(isTradingDayText(day) && weekday(day) >= 1 && weekday(day) <= 5, day);
   for (const day of days) assert.ok(tables.TWSE!.years.includes(Number(day.slice(0, 4))), day);
   const calendar = createCalendar(tables);
   assert.equal(calendar.isTradingDay('TWSE', '2028-01-03'), undefined);

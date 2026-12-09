@@ -103,6 +103,6 @@ export function holidayTableCheck(calendar: TradingCalendar, venue: Venue, today
   const needed = Number(today.slice(5, 7)) >= NEXT_YEAR_FROM_MONTH ? [year, year + 1] : [year];
   const missing = needed.filter((y) => !calendar.coversYear(venue, y));
   return missing.length
-    ? { ok: false, detail: `表上沒有 ${missing.join('、')} 年：照證交所的公告更新 iStock（安裝說明第 14 步），更新之前的休市日用 mark-closed 標` }
+    ? { ok: false, detail: `表上沒有 ${missing.join('、')} 年：照證交所的公告更新 iStock（安裝說明〈每年更新休市日〉），更新之前的休市日用 mark-closed 標` }
     : { ok: true, detail: `有 ${needed.join('、')} 年` };
 }
