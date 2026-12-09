@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
@@ -29,7 +29,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -50,7 +50,9 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
   await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
   const server = createSinopacServer({
-    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: { home: repo, temp: dir },
+    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
+    ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
+    ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
     source: {
       pin, platform, listenerPollMs: 20,
       // 停下時的登出（utils token clean --all）馬上結束；其他的是一直跑的 shioaji。
@@ -62,7 +64,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: {} as Core, vault: () => vault, log: quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
+  const commands = server.commands({ core: {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();
@@ -73,7 +75,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }) {
   });
   adapter.start();
   await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
-  return { fake, dir, server, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
+  return { fake, dir, repo, server, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
 }
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
@@ -122,18 +124,18 @@ test('握手：存下 /openapi.json，和轉接器以為的格式一樣時沒有
 });
 
 test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到；回的結果裡沒有金鑰的片段；check-secrets-tokens 只回位置', async (t) => {
-  const { dir, commands, apiKey } = await setup(t);
-  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; window: number };
+  const { dir, commands, apiKey, secretKey } = await setup(t);
+  const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; version: number };
   assert.equal(clean.found, 0);
   assert.equal(clean.unread, 0);
-  assert.equal(clean.window, 10);
+  assert.equal(clean.version, 2);
   assert.ok(clean.files > 0);
   mkdirSync(join(dir, 'logs'), { recursive: true });
   writeFileSync(join(dir, 'logs', 'leak.log'), `PYAPI/${apiKey.slice(0, 10)}/x\n`);
   const leaked = await commands['check-secrets']!({}) as { found: number };
   assert.equal(leaked.found, 1);
-  const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${apiKey.slice(2, 14)}yy`, 'abcdefghijklmnop'] }) as { matches: number[] };
-  assert.deepEqual(got, { matches: [1] });
+  const got = await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it', `xx${secretKey}yy`, `xx${apiKey.slice(2, 14)}yy`, `xx${secretKey.slice(0, 23)}yy`, 'abcdefghijklmnop'] }) as { matches: number[] };
+  assert.deepEqual(got, { matches: [1] }, '開頭以外要連續 24 個字才算');
   await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: 'not-a-list' }));
   const text = JSON.stringify([clean, got]);
   for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
@@ -148,6 +150,9 @@ test('F-6 check-secrets 也找 FinLab 的憑證：保管處裡的每一樣都比
   writeFileSync(join(dir, 'finlab', 'home', '.finlab', 'left-over.json'), JSON.stringify({ refresh_token: token }));
   const found = await commands['check-secrets']!({}) as { found: number };
   assert.equal(found.found, 1);
+  // 保管處其他的值整段對上才算。
+  const whole = await commands['check-secrets-tokens']!({ tokens: [token, token.slice(1), token.slice(0, 24), `x${token}y`] }) as { matches: number[] };
+  assert.deepEqual(whole, { matches: [0, 3] });
   // 下載下來的套件（site-packages、uv 的快取）不掃：套件裡本來就公開的值會對得上（第一次握手）。
   for (const sub of [['venv', 'Lib', 'site-packages', 'finlab', 'cli'], ['uv-cache', 'archive-v0', 'x', 'finlab', 'cli']]) {
     mkdirSync(join(dir, 'finlab', ...sub), { recursive: true });
@@ -156,6 +161,74 @@ test('F-6 check-secrets 也找 FinLab 的憑證：保管處裡的每一樣都比
   const skipped = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
   assert.equal(skipped.found, 1);
   assert.deepEqual(skipped.hits, [{ at: '資料夾', path: join('finlab', 'home', '.finlab', 'left-over.json'), count: 1 }]);
+});
+
+test('8-2 check-secrets 與 check-secrets-tokens 合起來有次數限制，用完要等；每次記一筆 log（只有個數）', async (t) => {
+  const lines: { event: string; fields: unknown }[] = [];
+  const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); }, warn: (event, fields) => { lines.push({ event, fields }); } };
+  const { commands, apiKey } = await setup(t, { secretChecks: { capacity: 3, refillMs: 60_000, runNeeds: 2 }, log });
+  const service = await commands['check-secrets']!({}) as { files: number };
+  await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it'] });
+  await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: Array.from({ length: 49 }, () => 'x'.repeat(1000)) }), /一批的字段太多/, '一批的總字數有上限（不扣次數）');
+  await commands['check-secrets-tokens']!({ tokens: ['nothing_like_it'] });
+  await assert.rejects(async () => commands['check-secrets-tokens']!({ tokens: ['nothing_like_it'] }), /1 分鐘後再跑/);
+  await assert.rejects(async () => commands['check-secrets']!({}), /2 分鐘後再跑/, '開始一次完整的檢查要留夠次數');
+  const mine = lines.filter((l) => l.event.startsWith('sinopac.check-secrets'));
+  assert.deepEqual(mine.map((l) => l.event), ['sinopac.check-secrets', 'sinopac.check-secrets', 'sinopac.check-secrets', 'sinopac.check-secrets-limited', 'sinopac.check-secrets-limited']);
+  assert.deepEqual(mine[0]!.fields, { kind: 'service', files: service.files, found: 0, unread: 0, unchecked: 0, left: 2 });
+  assert.deepEqual(mine[2]!.fields, { kind: 'tokens', count: 1, found: 0, left: 0 });
+  assert.deepEqual(mine[3]!.fields, { kind: 'tokens' });
+  const text = JSON.stringify(mine);
+  for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
+});
+
+test('8-2 check-secrets 在錄行情的資料夾只比永豐的兩把（使用者的帳號放得進檔），其他位置也比保管處其他的值；印出沒辦法比的值的個數', async (t) => {
+  const { commands, secretKey, repo, vault, dir } = await setup(t);
+  const token = 'finlab-refresh-token-for-test-0123456789'; // leak-ok: 測試用的假值
+  await vault.set(FINLAB_SECRETS.refreshToken, token);
+  await vault.set(FINLAB_SECRETS.sessionId, 'ab:cd:ef'); // leak-ok: 測試用的假值，每段都太短
+  const recordings = join(repo, '.local', 'recordings');
+  mkdirSync(recordings, { recursive: true });
+  writeFileSync(join(recordings, 'other.txt'), `x ${token} y\n`);
+  const other = await commands['check-secrets']!({}) as { found: number; unread: number; unchecked: number };
+  assert.deepEqual({ found: other.found, unread: other.unread, unchecked: other.unchecked }, { found: 0, unread: 0, unchecked: 1 }, '錄行情的資料夾不比其他的值');
+  writeFileSync(join(recordings, 'sinopac.txt'), `x ${secretKey} y\n`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  writeFileSync(join(dir, 'logs', 'other.log'), `x ${token} y\n`);
+  const both = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
+  assert.equal(both.found, 2);
+  assert.deepEqual(both.hits, [{ at: '資料夾', path: join('logs', 'other.log'), count: 1 }, { at: '錄的行情', path: 'sinopac.txt', count: 1 }]);
+});
+
+test('8-2 check-secrets 的五個位置各自報出名稱；錄行情的資料夾是連結時算沒讀到（不通過）', async (t) => {
+  const places = ['home', 'temp', 'service-log', 'elsewhere'].map(() => mkdtempSync(join(tmpdir(), 'istock-s8place-')));
+  t.after(() => { for (const p of places) rmSync(p, { recursive: true, force: true }); });
+  const [home, temp, serviceLog, elsewhere] = places as [string, string, string, string];
+  const { commands, secretKey, repo, dir } = await setup(t, { scanRoots: { home, temp }, serviceLogDir: serviceLog });
+  for (const [where, name] of [[home, 'h.txt'], [temp, 't.txt'], [serviceLog, 's.log'], [elsewhere, 'r.txt']] as const) writeFileSync(join(where, name), `x ${secretKey} y\n`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  writeFileSync(join(dir, 'logs', 'd.log'), `x ${secretKey} y\n`);
+  mkdirSync(join(repo, '.local'), { recursive: true });
+  const recordings = join(repo, '.local', 'recordings');
+  symlinkSync(elsewhere, recordings, 'junction');
+  type Result = { found: number; files: number; unread: number; hits: { at: string; path: string; count: number }[]; unreadPaths: { at: string; path: string }[] };
+  const byAt = (r: Result) => [...r.hits].sort((x, y) => x.at.localeCompare(y.at));
+  const linked = await commands['check-secrets']!({}) as Result;
+  assert.equal(linked.found, 4);
+  assert.equal(linked.unread, 1, '錄行情的資料夾是連結：沒讀到');
+  assert.deepEqual(linked.unreadPaths, [{ at: '錄的行情', path: '.' }]);
+  assert.deepEqual(byAt(linked), byAt({ hits: [
+    { at: '資料夾', path: join('logs', 'd.log'), count: 1 }, { at: '家目錄', path: 'h.txt', count: 1 },
+    { at: '暫存', path: 't.txt', count: 1 }, { at: '服務的 log', path: 's.log', count: 1 },
+  ] } as Result));
+  rmSync(recordings, { recursive: true, force: true });
+  mkdirSync(recordings);
+  writeFileSync(join(recordings, 'r.txt'), `x ${secretKey} y\n`);
+  const real = await commands['check-secrets']!({}) as Result;
+  assert.equal(real.found, 5);
+  assert.equal(real.unread, 0);
+  assert.equal(real.files, linked.files + 1, '錄行情的資料夾的檔也算進掃了幾個檔');
+  assert.deepEqual(real.hits.filter((h) => h.at === '錄的行情'), [{ at: '錄的行情', path: 'r.txt', count: 1 }]);
 });
 
 test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {
