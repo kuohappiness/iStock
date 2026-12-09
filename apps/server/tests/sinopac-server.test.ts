@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
@@ -29,7 +29,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -50,8 +50,9 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   await vault.set(SINOPAC_SECRETS.apiKey, apiKey);
   await vault.set(SINOPAC_SECRETS.secretKey, secretKey);
   const server = createSinopacServer({
-    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: { home: repo, temp: dir },
+    dataDir: dir, platform: currentPlatform(), production: false, port: fake.port, repoRoot: repo, scanRoots: extra.scanRoots ?? { home: repo, temp: dir },
     ...(extra.secretChecks ? { secretChecks: extra.secretChecks } : {}),
+    ...(extra.serviceLogDir ? { serviceLogDir: extra.serviceLogDir } : {}),
     source: {
       pin, platform, listenerPollMs: 20,
       // 停下時的登出（utils token clean --all）馬上結束；其他的是一直跑的 shioaji。
@@ -197,6 +198,37 @@ test('8-2 check-secrets 在錄行情的資料夾只比永豐的兩把（使用�
   const both = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
   assert.equal(both.found, 2);
   assert.deepEqual(both.hits, [{ at: '資料夾', path: join('logs', 'other.log'), count: 1 }, { at: '錄的行情', path: 'sinopac.txt', count: 1 }]);
+});
+
+test('8-2 check-secrets 的五個位置各自報出名稱；錄行情的資料夾是連結時算沒讀到（不通過）', async (t) => {
+  const places = ['home', 'temp', 'service-log', 'elsewhere'].map(() => mkdtempSync(join(tmpdir(), 'istock-s8place-')));
+  t.after(() => { for (const p of places) rmSync(p, { recursive: true, force: true }); });
+  const [home, temp, serviceLog, elsewhere] = places as [string, string, string, string];
+  const { commands, secretKey, repo, dir } = await setup(t, { scanRoots: { home, temp }, serviceLogDir: serviceLog });
+  for (const [where, name] of [[home, 'h.txt'], [temp, 't.txt'], [serviceLog, 's.log'], [elsewhere, 'r.txt']] as const) writeFileSync(join(where, name), `x ${secretKey} y\n`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  writeFileSync(join(dir, 'logs', 'd.log'), `x ${secretKey} y\n`);
+  mkdirSync(join(repo, '.local'), { recursive: true });
+  const recordings = join(repo, '.local', 'recordings');
+  symlinkSync(elsewhere, recordings, 'junction');
+  type Result = { found: number; files: number; unread: number; hits: { at: string; path: string; count: number }[]; unreadPaths: { at: string; path: string }[] };
+  const byAt = (r: Result) => [...r.hits].sort((x, y) => x.at.localeCompare(y.at));
+  const linked = await commands['check-secrets']!({}) as Result;
+  assert.equal(linked.found, 4);
+  assert.equal(linked.unread, 1, '錄行情的資料夾是連結：沒讀到');
+  assert.deepEqual(linked.unreadPaths, [{ at: '錄的行情', path: '.' }]);
+  assert.deepEqual(byAt(linked), byAt({ hits: [
+    { at: '資料夾', path: join('logs', 'd.log'), count: 1 }, { at: '家目錄', path: 'h.txt', count: 1 },
+    { at: '暫存', path: 't.txt', count: 1 }, { at: '服務的 log', path: 's.log', count: 1 },
+  ] } as Result));
+  rmSync(recordings, { recursive: true, force: true });
+  mkdirSync(recordings);
+  writeFileSync(join(recordings, 'r.txt'), `x ${secretKey} y\n`);
+  const real = await commands['check-secrets']!({}) as Result;
+  assert.equal(real.found, 5);
+  assert.equal(real.unread, 0);
+  assert.equal(real.files, linked.files + 1, '錄行情的資料夾的檔也算進掃了幾個檔');
+  assert.deepEqual(real.hits.filter((h) => h.at === '錄的行情'), [{ at: '錄的行情', path: 'r.txt', count: 1 }]);
 });
 
 test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {
