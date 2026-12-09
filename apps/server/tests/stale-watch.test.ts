@@ -6,7 +6,7 @@ import type { ProbeResult, StaleEvidence } from '../src/core/stale.ts';
 
 const S = 1_000_000;
 
-function setup(options: { watching?: () => boolean } = {}) {
+function setup(options: { watching?: () => boolean; onStale?: (watch: ReturnType<typeof createStaleWatch>) => void } = {}) {
   let now = 0;
   const probes: number[] = [];
   let answer: (ids: readonly string[]) => ProbeResult = () => ({ ok: true, volumes: new Map([['SIM:A', 100]]) });
@@ -16,7 +16,7 @@ function setup(options: { watching?: () => boolean } = {}) {
     watching: options.watching ?? (() => true),
     instruments: () => ['SIM:A', 'SIM:B'],
     probe: async (ids) => { probes.push(now); return answer(ids); },
-    onStale: (evidence, attempt) => stale.push({ evidence, attempt, at: now }),
+    onStale: (evidence, attempt) => { stale.push({ evidence, attempt, at: now }); options.onStale?.(watch); },
   });
   /** 一秒一秒走到 to（秒），每一步 tick 一次並讓查詢回來。 */
   const run = async (to: number) => {
@@ -126,10 +126,41 @@ test('沒有一檔兩次都有回（空的快照、換了一批）：沒有證�
     if (call === 3) return { ok: true, volumes: new Map([['SIM:C', 500]]) };
     return { ok: true, volumes: new Map([['SIM:A', 100 + call], ['SIM:C', 400 + call]]) };
   };
-  await s.run(200);
-  // 61 基準、91 空的（沒得比，換成基準）、121 只有 C（和空的沒得比，換成基準）、151 C 是 404、不比 500 大：安靜，之後間隔才拉長。
+  await s.run(300);
+  // 61 第一份基準；91 空的（沒得比，換成基準，間隔拉長到 60）；151 只有 C（和空的沒得比，換成基準，間隔 120）；
+  // 271 C 是 404、不比 500 大：安靜，間隔 240。沒得比的時候也拉長，休市日的快照不會讓它一直每 30 秒查。
   assert.deepEqual(s.stale, []);
-  assert.deepEqual(s.seconds().slice(0, 4), [61, 91, 121, 151]);
+  assert.deepEqual(s.seconds().slice(0, 4), [61, 91, 151, 271]);
+});
+
+test('判定的當下核心改來源狀態引起的 rebase 不算：排好的下一次照舊', async () => {
+  const s = setup({ onStale: (watch) => watch.rebase() });
+  let v = 100;
+  s.answer = () => volumes(v += 10);
+  await s.run(200);
+  assert.deepEqual(s.stale.map((x) => [x.attempt, x.at / S]), [[1, 94], [2, 187]]);
+  assert.deepEqual(s.seconds(), [61, 91, 124, 184]);
+
+  const u = setup({ onStale: (watch) => watch.rebase() });
+  u.answer = () => ({ ok: false, unreachable: true });
+  await u.run(200);
+  assert.deepEqual(u.stale.map((x) => [x.evidence, x.at / S]), [['unreachable', 91]]);
+  assert.deepEqual(u.seconds().slice(0, 3), [61, 91, 121], '查不到的次數與時間表沒被清掉');
+});
+
+test('forget（新訂到一檔）：只把那一檔從基準拿掉，其他照比', async () => {
+  const s = setup();
+  let v = 100;
+  s.answer = () => volumes(v += 10);
+  await s.run(80);
+  s.watch.forget('SIM:A');
+  await s.run(100);
+  // 61 的基準只剩 B（5 → 5，沒變大）：91 安靜，不判定；A 從 91 那份起照比。
+  assert.deepEqual(s.stale, []);
+  assert.deepEqual(s.seconds(), [61, 91]);
+  await s.run(160);
+  assert.deepEqual(s.stale.map((x) => [x.evidence, x.at / S]), [['missed', 154]]);
+  s.watch.forget('SIM:Z');
 });
 
 test('rebase（新訂到一檔、睡著、來源狀態變了）：基準作廢，判定與次數留著', async () => {
@@ -170,6 +201,18 @@ test('不看的時候（收盤前試撮、沒有訂到成交）：不查；再�
   on = true;
   await s.run(400);
   assert.deepEqual(s.seconds(), [361, 391]);
+});
+
+test('還沒判定時停看一陣子：再開始看時間隔從 30 秒重來', async () => {
+  let on = true;
+  const s = setup({ watching: () => on });
+  await s.run(300);
+  assert.deepEqual(s.seconds(), [61, 91, 151, 271]);
+  on = false;
+  await s.run(400);
+  on = true;
+  await s.run(500);
+  assert.deepEqual(s.seconds().slice(4), [461, 491], '沉默 60 秒查基準、30 秒後比（不是 240）');
 });
 
 test('reset（換日、收盤後放掉）：清掉判定與次數', async () => {

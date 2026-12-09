@@ -53,8 +53,10 @@ export interface StaleWatch {
   tick(): void;
   /** 換日、收盤後放掉：清掉判定、次數與查到一半的結果；回傳原本是不是判定停了。 */
   reset(): boolean;
-  /** 兩次快照之間有別的原因收不到資料（新訂到一檔、電腦睡著、來源狀態變了）：基準與查到一半的作廢，判定與次數留著。 */
+  /** 兩次快照之間有別的原因收不到資料（電腦睡著、來源狀態變了）：基準與查到一半的作廢，判定與次數留著。判定的當下（onStale 裡）不做。 */
   rebase(): void;
+  /** 這一檔剛訂到（之前的成交本來就收不到）：只把它從基準拿掉，其他照舊。 */
+  forget(instrument: InstrumentId): void;
   /** 查到一半的那一次回來（測試用）。 */
   idle(): Promise<void>;
   readonly stale: boolean;
@@ -83,6 +85,12 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
   let stale = false;
   let attempt = 0;
   let inflight: Promise<void> | undefined;
+  /** 正在叫 onStale：那時核心改來源狀態引起的 rebase 不算（自己剛排好的下一次不作廢）。 */
+  let notifying = false;
+  const notify = (evidence: StaleEvidence, now: Micros) => {
+    notifying = true;
+    try { options.onStale(evidence, attempt, quietFor(now)); } finally { notifying = false; }
+  };
 
   const clear = () => {
     baseline = undefined;
@@ -110,7 +118,7 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       if (failures >= limits.failures && !stale) {
         stale = true;
         attempt++;
-        options.onStale('unreachable', attempt, quietFor(now));
+        notify('unreachable', now);
       }
       return;
     }
@@ -125,8 +133,13 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       common++;
       if (volume > before) { grew = true; break; }
     }
-    // 沒有基準、或沒有一檔兩次都有回：沒有證據，用這一份當基準再看。
-    if (common === 0) { nextAt = startedAt + gap; return; }
+    // 沒有基準、或沒有一檔兩次都有回：沒有證據，用這一份當基準再看。已經有基準卻又沒得比（例如休市日快照的日期都對不上、
+    // 回空的）時間隔照樣拉長，不一直每 30 秒查。
+    if (common === 0) {
+      if (previous !== undefined) gap = Math.min(gap * 2, limits.maxGapMicros);
+      nextAt = startedAt + gap;
+      return;
+    }
     if (grew) { pending = { at: now + limits.graceMicros }; return; }
     // 成交量沒變大：市場本來就安靜，間隔拉長。判定停了的話維持（不當成恢復、也不再加重）。
     gap = Math.min(gap * 2, limits.maxGapMicros);
@@ -153,6 +166,8 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       if (!options.watching()) {
         armedAt = undefined;
         clear();
+        // 還沒判定時，下一段（例如斷線又連上）從 30 秒的間隔重新開始；判定之後加倍的間隔留著。
+        if (!stale) gap = limits.probeGapMicros;
         return;
       }
       const now = options.systemNow();
@@ -167,7 +182,7 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
         attempt++;
         nextAt = now + gap;
         gap = Math.min(gap * 2, limits.maxGapMicros);
-        options.onStale('missed', attempt, quietFor(now));
+        notify('missed', now);
         return;
       }
       if (now < (nextAt ?? Math.max(lastData ?? -Infinity, armedAt) + limits.quietMicros)) return;
@@ -188,7 +203,13 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       void run.finally(() => { if (inflight === run) inflight = undefined; });
     },
 
-    rebase: clear,
+    rebase() { if (!notifying) clear(); },
+    forget(instrument) {
+      if (!baseline?.has(instrument)) return;
+      const next = new Map(baseline);
+      next.delete(instrument);
+      baseline = next;
+    },
     idle: async () => { await inflight; },
 
     reset() {
