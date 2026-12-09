@@ -4,6 +4,9 @@
 // - 判定：兩次快照之間一筆即時資料都沒收到，第二次的成交量卻比第一次大（同一檔、兩次都有回），再等寬限還是沒收到 → missed；
 //   查快照連續失敗（來源回斷線或逾時）→ unreachable。被排程器擋下（額度、當天的查詢停了）不算，拉長間隔再看。
 // - 查的過程中收到任何即時資料：這次的結果不用，從頭算。
+// - 判定之後：基準丟掉（重連的空窗本來就收不到，不算證據），重新取一份再比；成交量沒變大也不當成恢復（冷門股時串流其實還是死的），
+//   只是不再加重。真的收到資料、核心放掉（收盤後、換日）才結束。
+// - 兩次之間要有同一檔都有回（成交量有得比）才算證據：空的快照、沒有共同的那一檔，當成沒有證據，換基準再看。
 import type { InstrumentId, Micros } from '@istock/model';
 import type { Logger } from './log.ts';
 
@@ -39,8 +42,6 @@ export interface StaleWatchOptions {
   probe(ids: readonly InstrumentId[]): Promise<ProbeResult>;
   /** 判定停了：missed 每次都叫（attempt 加一）；unreachable 只在還沒判定停了時叫。quietMicros 是多久沒資料了。 */
   onStale(evidence: StaleEvidence, attempt: number, quietMicros: Micros): void;
-  /** 判定停了之後還沒收到資料，但兩次快照的成交量沒變大（市場本來就安靜）：當成恢復。 */
-  onQuiet(): void;
   limits?: Partial<StaleLimits>;
   log?: Logger | undefined;
 }
@@ -52,6 +53,10 @@ export interface StaleWatch {
   tick(): void;
   /** 換日、收盤後放掉：清掉判定、次數與查到一半的結果；回傳原本是不是判定停了。 */
   reset(): boolean;
+  /** 兩次快照之間有別的原因收不到資料（新訂到一檔、電腦睡著、來源狀態變了）：基準與查到一半的作廢，判定與次數留著。 */
+  rebase(): void;
+  /** 查到一半的那一次回來（測試用）。 */
+  idle(): Promise<void>;
   readonly stale: boolean;
   readonly attempt: number;
   readonly limits: StaleLimits;
@@ -74,14 +79,14 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
   /** 每次收到資料、放掉時加一：查到一半的結果對不上就不用。 */
   let epoch = 0;
   /** 看到成交量變大、等寬限的那一次。 */
-  let pending: { at: Micros; volumes: ReadonlyMap<InstrumentId, number> } | undefined;
+  let pending: { at: Micros } | undefined;
   let stale = false;
   let attempt = 0;
+  let inflight: Promise<void> | undefined;
 
   const clear = () => {
     baseline = undefined;
     nextAt = undefined;
-    gap = limits.probeGapMicros;
     failures = 0;
     pending = undefined;
     if (probing) { probing = false; epoch++; }
@@ -112,18 +117,18 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
     failures = 0;
     const previous = baseline;
     baseline = result.volumes;
-    if (!previous) { nextAt = startedAt + gap; return; }
+    let common = 0;
     let grew = false;
     for (const [id, volume] of result.volumes) {
-      const before = previous.get(id);
-      if (before !== undefined && volume > before) { grew = true; break; }
+      const before = previous?.get(id);
+      if (before === undefined) continue;
+      common++;
+      if (volume > before) { grew = true; break; }
     }
-    if (grew) { pending = { at: now + limits.graceMicros, volumes: result.volumes }; return; }
-    // 成交量沒變大：市場本來就安靜。判定停了的話當成恢復（次數留著，真的收到資料才歸零）。
-    if (stale) {
-      stale = false;
-      options.onQuiet();
-    }
+    // 沒有基準、或沒有一檔兩次都有回：沒有證據，用這一份當基準再看。
+    if (common === 0) { nextAt = startedAt + gap; return; }
+    if (grew) { pending = { at: now + limits.graceMicros }; return; }
+    // 成交量沒變大：市場本來就安靜，間隔拉長。判定停了的話維持（不當成恢復、也不再加重）。
     gap = Math.min(gap * 2, limits.maxGapMicros);
     nextAt = startedAt + gap;
   };
@@ -136,6 +141,7 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
     data(at) {
       lastData = at;
       if (baseline !== undefined || nextAt !== undefined || probing || pending !== undefined || failures !== 0) clear();
+      gap = limits.probeGapMicros;
       if (!stale && attempt === 0) return false;
       const was = stale;
       stale = false;
@@ -154,7 +160,8 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       if (probing) return;
       if (pending) {
         if (now < pending.at) return;
-        baseline = pending.volumes;
+        // 基準丟掉：重連的那幾秒本來就收不到，下一次比對要從重連之後的快照算。
+        baseline = undefined;
         pending = undefined;
         stale = true;
         attempt++;
@@ -173,15 +180,21 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
         probing = false;
         handle(result, now);
       };
-      options.probe(ids).then(done, (error: unknown) => {
+      const run = options.probe(ids).then(done, (error: unknown) => {
         log?.error('core.stale-probe-failed', error);
         done({ ok: false, unreachable: false });
       });
+      inflight = run;
+      void run.finally(() => { if (inflight === run) inflight = undefined; });
     },
+
+    rebase: clear,
+    idle: async () => { await inflight; },
 
     reset() {
       const was = stale;
       clear();
+      gap = limits.probeGapMicros;
       armedAt = undefined;
       stale = false;
       attempt = 0;

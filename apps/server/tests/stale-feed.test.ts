@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Logger } from '../src/core/log.ts';
-import { at, ohlcv, startHarness, tempDir } from './harness.ts';
+import { at, DAY, ohlcv, startHarness, tempDir } from './harness.ts';
 import type { Harness, HarnessOptions } from './harness.ts';
 
 interface Line { event: string; fields: Record<string, unknown> | undefined; ts: number }
@@ -92,11 +92,11 @@ test('SF-2 安靜的市場（訂的股票在那段時間本來就沒成交）：
   assert.equal(log.of('core.source-stale').length, 0, '沒有判定停了');
   assert.equal(h.sim.recoveries.length, 0);
   assert.equal(sourceOf(h), 'connected');
-  // 間隔照 30、60、120、240、300 拉長（準確的時間在 stale-watch.test.ts 用假的查詢測；這裡經過排程器，送出的時間差幾秒）。
+  // 第一次（基準）之後：30、60、120、240、300、300 秒（查詢回來才走下一步，時間是準的；一步 1 秒，容許 1 秒）。
   const gaps = probes.slice(1).map((p, i) => Math.round((p - probes[i]!) / 1e6));
-  assert.ok(gaps.length >= 5, `查了 ${probes.length} 次`);
-  assert.ok(Math.abs(gaps[0]! - 30) <= 8 && Math.abs(gaps[3]! - 240) <= 8, `間隔 ${gaps.join('、')} 秒`);
-  for (const g of gaps.slice(4)) assert.ok(g <= 308, `最多約 300 秒：${gaps.join('、')}`);
+  const expected = [30, 60, 120, 240, 300, 300];
+  assert.equal(gaps.length, expected.length, `間隔 ${gaps.join('、')} 秒`);
+  for (const [i, want] of expected.entries()) assert.ok(Math.abs(gaps[i]! - want) <= 1, `間隔 ${gaps.join('、')} 秒`);
   await h.stop();
 });
 
@@ -152,6 +152,29 @@ test('SF-5 轉接器重連後說連上了、資料還沒來：維持重連中；
   assert.equal(sourceOf(h), 'connected', '收盤後放掉');
   assert.equal(log.of('core.source-stale-end').at(-1)?.fields?.reason, 'closed');
   assert.equal(h.core.stale.stale, false);
+  await h.stop();
+});
+
+test('SF-1b 判定之後第一筆資料的時間不晚於停收的時間（例如重訂時重播最後一筆五檔）：停住那段照樣記成缺口', async (t) => {
+  const { h, ids } = await start(t, { sim: { stall: { at: '10:00:00', recoverAfter: 2 } } });
+  await h.advance(at('10:02:00'), 1_000_000);
+  assert.equal(h.core.stale.stale, true);
+  assert.equal(h.sim.recoveries.length, 1);
+  h.inject({ type: 'book', v: 0, instrument: ids[0]!, source: 'sim', ts: at('09:59:30'), bids: [], asks: [] } as never);
+  assert.equal(sourceOf(h), 'connected', '收到資料就恢復');
+  // 之後的資料照常進來（模擬行情收到第 2 次 recover 才恢復推送：這裡直接叫）。
+  h.sim.recover({ attempt: 2, evidence: 'missed' });
+  await h.advance(at('10:05:00'), 1_000_000);
+  await h.settle();
+  // 停住那幾分鐘記成缺口、盤中回補（正在看的每檔一次）：和來源的歷史 1 分 K 一樣，沒有不見或半根的。
+  const minutes = [at('10:00:00'), at('10:01:00'), at('10:02:00')];
+  for (const id of ids) {
+    const history = await h.sim.historyBars({ instrument: id, interval: '1m', start: DAY, end: DAY });
+    assert.ok(history.ok);
+    const want = ohlcv(history.value.filter((b) => minutes.includes(b.start)));
+    const got = () => ohlcv(h.core.bars.bars(id).filter((b) => minutes.includes(b.start)));
+    assert.ok(await h.waitFor(() => JSON.stringify(got()) === JSON.stringify(want)), `${id}：${JSON.stringify(got())} 應該是 ${JSON.stringify(want)}`);
+  }
   await h.stop();
 });
 

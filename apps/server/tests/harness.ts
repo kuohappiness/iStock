@@ -72,6 +72,12 @@ export async function within<T>(promise: Promise<T>, what: string | (() => strin
   }
 }
 
+/** 等 promise 最多 2 秒（真實時間）：查詢卡在手動的計時器上時不會讓測試卡住。 */
+async function idleWithin(promise: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); })]).finally(() => clearTimeout(timer));
+}
+
 /** 手動的計時器：時鐘走到了才觸發。 */
 export function manualTimers(now: () => Micros): Timers & { fire(): void } {
   let nextId = 1;
@@ -176,6 +182,8 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
       sim.pump();
       timers.fire();
       await core.tick();
+      // 行情停了的偵測查快照要經過排程器（記帳寫進資料庫，花的是真的時間）：等它回來再走下一步，時間才準（機器忙時也一樣）。
+      await idleWithin(core.stale.idle());
       await new Promise((resolve) => setImmediate(resolve));
     }
   };
