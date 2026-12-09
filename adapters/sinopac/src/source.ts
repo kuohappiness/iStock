@@ -345,9 +345,12 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       if (request.attempt <= 1) missed = 0;
       if (request.evidence === 'missed') missed++;
       if (request.evidence === 'missed' && missed >= 2 && proc) {
-        // 重啟做不成（寫狀態檔、結束程序丟錯）就退回只重開 SSE。
+        // 重啟做不成（寫狀態檔、結束程序丟錯）就退回只重開 SSE。結束程序丟錯時今天的次數已經算了一次（保守，不重試）。
+        // log 只記錯誤代碼，訊息可能帶路徑。
         let restarted = false;
-        try { restarted = proc.recycle(nowMs()); } catch { options.log?.warn('sinopac.recover', { action: 'restart-failed', attempt: request.attempt }); }
+        try { restarted = proc.recycle(nowMs()); } catch (error) {
+          options.log?.warn('sinopac.recover', { action: 'restart-failed', attempt: request.attempt, code: (error as { code?: unknown } | undefined)?.code });
+        }
         if (restarted) {
           options.log?.warn('sinopac.recover', { action: 'restart', attempt: request.attempt });
           return;
