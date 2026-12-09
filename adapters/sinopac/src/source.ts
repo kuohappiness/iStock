@@ -344,9 +344,14 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       if (!running) return;
       if (request.attempt <= 1) missed = 0;
       if (request.evidence === 'missed') missed++;
-      if (request.evidence === 'missed' && missed >= 2 && proc?.recycle(nowMs())) {
-        options.log?.warn('sinopac.recover', { action: 'restart', attempt: request.attempt });
-        return;
+      if (request.evidence === 'missed' && missed >= 2 && proc) {
+        // 重啟做不成（寫狀態檔、結束程序丟錯）就退回只重開 SSE。
+        let restarted = false;
+        try { restarted = proc.recycle(nowMs()); } catch { options.log?.warn('sinopac.recover', { action: 'restart-failed', attempt: request.attempt }); }
+        if (restarted) {
+          options.log?.warn('sinopac.recover', { action: 'restart', attempt: request.attempt });
+          return;
+        }
       }
       options.log?.info('sinopac.recover', { action: 'stream', attempt: request.attempt, evidence: request.evidence });
       adapter.recover(request);
