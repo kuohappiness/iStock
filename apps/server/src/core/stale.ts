@@ -116,6 +116,8 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       failures++;
       nextAt = startedAt + limits.probeGapMicros;
       if (failures >= limits.failures && !stale) {
+        // 判定前的基準包含重連的空窗，不能拿來比（和 missed 一樣丟掉）。
+        baseline = undefined;
         stale = true;
         attempt++;
         notify('unreachable', now);
@@ -208,7 +210,8 @@ export function createStaleWatch(options: StaleWatchOptions): StaleWatch {
       if (!baseline?.has(instrument)) return;
       const next = new Map(baseline);
       next.delete(instrument);
-      baseline = next;
+      // 拿到空的就當成沒有基準（不然下一次會被當成「有基準卻沒得比」而拉長間隔）。
+      baseline = next.size ? next : undefined;
     },
     idle: async () => { await inflight; },
 

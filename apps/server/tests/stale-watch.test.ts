@@ -148,6 +148,24 @@ test('判定的當下核心改來源狀態引起的 rebase 不算：排好的下
   assert.deepEqual(u.seconds().slice(0, 3), [61, 91, 121], '查不到的次數與時間表沒被清掉');
 });
 
+test('查不到判定之後：判定前的基準丟掉，重新取一份再比', async () => {
+  const s = setup();
+  let call = 0;
+  s.answer = () => (++call === 2 || call === 3 ? { ok: false, unreachable: true } : volumes(100 * call));
+  await s.run(200);
+  // 61 基準、91 與 121 查不到（判定）、151 重新取基準（不和 61 比）、181 變大 → 184 判定第 2 次。
+  assert.deepEqual(s.stale.map((x) => [x.evidence, x.attempt, x.at / S]), [['unreachable', 1, 121], ['missed', 2, 184]]);
+});
+
+test('forget 拿到空的：當成沒有基準，間隔不拉長', async () => {
+  const s = setup();
+  s.answer = () => ({ ok: true, volumes: new Map([['SIM:A', 100]]) });
+  await s.run(70);
+  s.watch.forget('SIM:A');
+  await s.run(130);
+  assert.deepEqual(s.seconds(), [61, 91, 121]);
+});
+
 test('forget（新訂到一檔）：只把那一檔從基準拿掉，其他照比', async () => {
   const s = setup();
   let v = 100;
@@ -163,7 +181,7 @@ test('forget（新訂到一檔）：只把那一檔從基準拿掉，其他照�
   s.watch.forget('SIM:Z');
 });
 
-test('rebase（新訂到一檔、睡著、來源狀態變了）：基準作廢，判定與次數留著', async () => {
+test('rebase（睡著、來源狀態變了）：基準作廢，判定與次數留著', async () => {
   const s = setup();
   let v = 100;
   s.answer = () => volumes(v += 10);
