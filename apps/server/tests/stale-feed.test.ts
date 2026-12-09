@@ -182,6 +182,19 @@ test('SF-1b 判定之後收到時間不晚於停收的資料（例如重訂時�
   await h.stop();
 });
 
+test('SF-1c 判定前收過一筆時間在未來的資料（壞時間）：新的資料照樣能恢復', async (t) => {
+  const { h, ids } = await start(t, { sim: { stall: { at: '10:00:00', recoverAfter: 2 } } });
+  await h.advance(at('09:59:00'), 1_000_000);
+  h.inject({ type: 'book', v: 0, instrument: ids[0]!, source: 'sim', ts: at('11:00:00'), bids: [], asks: [] } as never);
+  await h.advance(at('10:02:00'), 1_000_000);
+  assert.equal(h.core.stale.stale, true);
+  h.sim.recover({ attempt: 2, evidence: 'missed' });
+  await h.advance(at('10:02:10'), 1_000_000);
+  await h.settle();
+  assert.equal(sourceOf(h), 'connected', '停收時間封頂在判定那一刻，之後的資料算新的');
+  await h.stop();
+});
+
 test('SF-6 第一次 recover 沒用、第二次又看到漏了：attempt 是 2；第二次之後恢復', async (t) => {
   const { h, log } = await start(t, { sim: { stall: { at: '10:00:00', recoverAfter: 2 } } });
   await h.advance(at('10:06:00'), 1_000_000);

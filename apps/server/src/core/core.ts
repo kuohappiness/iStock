@@ -266,7 +266,7 @@ export function createCore(options: CoreOptions): Core {
       case 'trade':
         // 判定行情停了之後的第一筆新資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
         if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
-        lastLiveTs = Math.max(lastLiveTs ?? -Infinity, data.ts);
+        noteLive(data.ts);
         if (!data.trial && (data.session ?? 'regular') === 'regular') marketSeen = true;
         bus.publish(data);
         bars.trade(data);
@@ -276,7 +276,7 @@ export function createCore(options: CoreOptions): Core {
         break;
       case 'book':
         if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
-        lastLiveTs = Math.max(lastLiveTs ?? -Infinity, data.ts);
+        noteLive(data.ts);
         bus.publish(data);
         snapshots.applyBook(data);
         break;
@@ -333,6 +333,8 @@ export function createCore(options: CoreOptions): Core {
   /** 判定停了時最後一筆資料的時間：之後收到時間不晚於它的（重訂時重播的舊資料）照常處理，但不算恢復。 */
   let staleLastTs: Micros | undefined;
   const isFresh = (ts: Micros) => !stale.stale || staleLastTs === undefined || ts > staleLastTs;
+  /** 最後一筆資料的時間只往前走，壞的時間（不是有限的數字）不收。 */
+  const noteLive = (ts: Micros) => { if (Number.isFinite(ts)) lastLiveTs = Math.max(lastLiveTs ?? -Infinity, ts); };
 
   const isContinuous = (now: Micros) => calendar.phaseAt(venue, now) === 'continuous' && tradingDay === localParts(now, venue).day;
   let probeCount = 0;
@@ -370,9 +372,13 @@ export function createCore(options: CoreOptions): Core {
       log?.warn('core.source-stale', { source: adapter.source, evidence, attempt, quietSeconds: Math.round(quietMicros / 1_000_000) });
       // K 棒從最後一筆資料那時停收（不晚於現在）。
       const now = clock.now();
-      if (attempt === 1) staleLastTs = lastLiveTs;
+      // 封頂在現在：一筆時間在未來的資料不會讓這一段到收盤都恢復不了。
+      if (attempt === 1) staleLastTs = lastLiveTs === undefined ? undefined : Math.min(lastLiveTs, now);
       if (sourceState === 'connected') setSource(sourceStatusAt('reconnecting', Math.min(lastLiveTs ?? now, now)));
-      adapter.recover?.({ attempt, evidence });
+      // 轉接器重連時丟錯：記一行，不往上丟（查詢回來的那條路沒有人接）。
+      try { adapter.recover?.({ attempt, evidence }); } catch (error) {
+        log?.warn('core.source-recover-failed', { source: adapter.source, code: (error as { code?: unknown } | undefined)?.code });
+      }
     },
   });
 
