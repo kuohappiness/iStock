@@ -98,6 +98,7 @@
 </script>
 
 <div class="app" data-route={route}>
+  <div class="top-edge" aria-hidden="true"></div>
   <header class="topbar">
     <a class="brand" href="#/">iStock</a>
     <span class="status" role="status" aria-label="連線狀態" data-device={state.device} data-source={state.source ?? 'unknown'}>

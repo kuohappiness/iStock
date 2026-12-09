@@ -293,6 +293,39 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
   }
 });
 
+test('iPhone、iPad 頂端不糊（iOS 26 的規則）：頂端正中間往下 4 像素有一條 fixed、夠寬、不透明、和上面那條同色的窄條，不蓋到上面那條的字；電腦沒有', async () => {
+  for (const [name, layout] of [['iphone', { ...devices['iPhone 13'] }], ['ipad', { ...devices['iPad (gen 7)'] }], ['desktop', { ...DESKTOP }]] as const) {
+    const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
+    try {
+      for (const route of ['/#/', '/#/settings']) {
+        await page.goto(route);
+        await page.waitForTimeout(300);
+        const edge = await page.evaluate(() => {
+          const strip = document.querySelector('.top-edge') as HTMLElement;
+          const bar = document.querySelector('.topbar') as HTMLElement;
+          const s = getComputedStyle(strip);
+          const r = strip.getBoundingClientRect();
+          // 上面那條裡最上面的字或按鈕
+          const contentTop = Math.min(...[...bar.children].map((c) => c.getBoundingClientRect().top).filter((t) => Number.isFinite(t)));
+          const alpha = (c: string) => { const m = /rgba?\(([^)]+)\)/.exec(c); const parts = m ? m[1]!.split(',') : []; return parts.length === 4 ? Number(parts[3]) : 1; };
+          return { display: s.display, position: s.position, top: r.top, bottom: r.bottom, width: r.width, height: r.height, color: s.backgroundColor, alpha: alpha(s.backgroundColor), bar: getComputedStyle(bar).backgroundColor, contentTop, vw: document.documentElement.clientWidth };
+        });
+        if (name === 'desktop') { assert.equal(edge.display, 'none', '電腦沒有這一條'); continue; }
+        assert.equal(edge.position, 'fixed', `${name} ${route}：fixed`);
+        assert.ok(edge.top <= 0 && edge.bottom > 4, `${name} ${route}：蓋到頂端往下 4 像素（${edge.top}～${edge.bottom}）`);
+        assert.ok(edge.width >= 0.9 * (edge.vw - 8), `${name} ${route}：寬度至少九成（${edge.width}／${edge.vw}）`);
+        assert.ok(edge.height > 10, `${name} ${route}：高度超過 10 像素（${edge.height}），WebKit 直接讀底色`);
+        assert.ok(edge.alpha >= 0.75, `${name} ${route}：不透明（${edge.color}）`);
+        assert.equal(edge.color, edge.bar, `${name} ${route}：和上面那條同色，看不出來`);
+        assert.ok(edge.bottom <= edge.contentTop + 0.5, `${name} ${route}：不蓋到上面那條的字（窄條到 ${edge.bottom}，字從 ${edge.contentTop}）`);
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test('B1-5-5 對比提示：把文字調成和面板底色差不多，設定頁寫出是哪兩個顏色；照樣存得了', async () => {
   const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {
