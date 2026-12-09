@@ -72,10 +72,13 @@ export async function within<T>(promise: Promise<T>, what: string | (() => strin
   }
 }
 
-/** 等 promise 最多 2 秒（真實時間）：查詢卡在手動的計時器上時不會讓測試卡住。 */
+/** 查詢沒在時限內回來的次數（整個測試行程）：不是 0 時印一次警告，時間可能不準。 */
+let idleTimeouts = 0;
+/** 等 promise 最多 500 毫秒（真實時間）：查詢卡在手動的計時器上時不會讓測試卡住，但留下痕跡。 */
 async function idleWithin(promise: Promise<void>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); })]).finally(() => clearTimeout(timer));
+  const late = await Promise.race([promise.then(() => false), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), 500); })]).finally(() => clearTimeout(timer));
+  if (late && idleTimeouts++ === 0) process.emitWarning('行情停了的偵測：查快照 500 毫秒內沒回來，手動時鐘照樣往下走（時間可能不準）');
 }
 
 /** 手動的計時器：時鐘走到了才觸發。 */
