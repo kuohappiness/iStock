@@ -12,6 +12,8 @@
 //   只在記憶體裡一行一行比對，抽出「為什麼結束」的種類（登入、網路、埠、權限、當掉）與全大寫加底線的錯誤代碼
 //   （金鑰沒有底線；和金鑰重疊的代碼也丟掉），連同結束代碼放進狀態與 log（第 8 段握手：不然看不出為什麼一直結束）。
 // - restart()：使用者用 istock-admin 要求時，把今天的重啟次數歸零、馬上再啟動（例如金鑰生效了）。
+// - recycle()：行情停了、重開 SSE 也救不回來時（docs/tasks/stale-feed.md 3.5）結束正在跑的那一個，照「當掉」的路重啟，
+//   算進一天的重啟次數（次數不歸零）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -158,6 +160,8 @@ export interface ShioajiProcess {
   stop(): Promise<void>;
   /** 今天的重啟次數歸零，沒在跑就馬上啟動（使用者要求時）。 */
   restart(): void;
+  /** 結束正在跑的那一個，照當掉的路重啟（算一次重啟）；沒在跑回 false。 */
+  recycle(): boolean;
   readonly state: ShioajiState;
 }
 
@@ -319,6 +323,13 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
       writeState({ ...rest, day: options.today(), restarts: 0, starts: 0 });
       options.log?.info('sinopac.restart-requested');
       if (!child) launch();
+    },
+    recycle() {
+      const proc = child;
+      if (stopping || !proc || proc.exitCode !== null || proc.pid === undefined) return false;
+      options.log?.warn('sinopac.recycle');
+      options.platform.kill(proc.pid);
+      return true;
     },
     get state() { return state; },
   };

@@ -211,6 +211,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           return outcome;
         },
         usage: () => inner.usage(),
+        recover: (request) => inner.recover(request),
       };
     },
 

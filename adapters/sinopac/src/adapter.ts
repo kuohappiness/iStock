@@ -8,8 +8,10 @@
 // - 快照每次最多 500 檔、歷史只查 1 分 K（一次最多 30 天）；兩種都由核心的排程器排（這裡不自己重試）。
 // - 即時資料從一條 SSE 收（tick_stk、bidask_stk）；斷了照 💡 1、2、4…最多 30 秒再連，狀態用 sourceStatus 告訴核心。
 // - 換算有問題的那一筆不送，記在 warnings（計數，不帶內容）。
+// - recover()：核心看出行情停了卻沒斷線（docs/tasks/stale-feed.md）時叫，重開 SSE、重送訂閱（和沉默看門狗同一條路）；
+//   要不要改成重啟 shioaji 由 source.ts 決定。
 import { localParts } from '@istock/sdk';
-import type { Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
+import type { Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
 import {
   SOURCE, SSE_BIDASK, SSE_TICK, exchangeOf, toBars, toBook, toInstrument, toSnapshot, toTrade, toUsage,
@@ -59,6 +61,8 @@ export interface SinopacAdapter extends Adapter {
   readonly mode: ModeCheck;
   /** 換算有問題、沒送出的筆數（依代碼分）。 */
   readonly warnings: ReadonlyMap<string, number>;
+  /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
+  recover(request: RecoverRequest): void;
 }
 
 interface Known { exchange: WireExchange; code: string; lotSize: number; tickRule: string; referencePrice: number; tradingDay: string }
@@ -343,6 +347,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       running = true;
       void checkMode().then(connect);
       healthTimer = timers.setTimeout(() => { void checkHealth(); }, healthMs);
+    },
+    recover() {
+      if (!running) return;
+      note([{ code: 'recover.stream', message: '' }]);
+      // 關掉 SSE：關掉的處理會說重連中、照間隔重連、重送訂閱（還沒連上、正在等重連的，不用再做）。
+      closeStream?.();
     },
     stop() {
       running = false;

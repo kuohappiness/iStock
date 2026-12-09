@@ -6,10 +6,13 @@
 // - canSend（6a 審查、8-1）：程序在跑，而且聽那個埠的全部都是自己啟動的那一個程序、只聽 127.0.0.1，才送帶金鑰的請求。
 //   程序每次（重新）啟動都重新確認；確認之前、或埠被別的程式佔住時一律不送。
 // - 伺服器正常停下（close()）時，程序結束之後跑 `shioaji utils token clean --all`：先向永豐登出、再清掉登入暫存（8-1 補做）。
+// - recover()（核心看出行情停了卻沒斷線，docs/tasks/stale-feed.md 3.5）：重開 SSE、重送訂閱；證據是 missed（快照查得到、串流卻沒送來）
+//   而且這一段第 2 次起，改成重啟 shioaji：一天（台北日期）最多 RECYCLES_PER_DAY 次、兩次至少隔 RECYCLE_GAP_MS，超過就只重開 SSE。
+//   查不到快照（unreachable，多半是網路）時不重啟：登入會失敗，白白用掉一天 5 次的重啟。
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
-import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
+import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import { createSinopacAdapter } from './adapter.ts';
 import type { SinopacAdapter } from './adapter.ts';
 import { ensureBinary, verifyBinary } from './binary.ts';
@@ -38,6 +41,9 @@ const KEY_RETRY_MS = 10_000;
 const LOGOUT_TIMEOUT_MS = 6_000;
 /** 登出並清掉登入暫存（`shioaji utils token clean --help`：--all 會先向永豐登出）。金鑰只放環境變數，不放參數。 */
 export const LOGOUT_ARGS = ['utils', 'token', 'clean', '--all'] as const;
+/** 💡 行情停了時自動重啟 shioaji：一天最多幾次、兩次至少隔多久（docs/tasks/stale-feed.md 3.5）。 */
+export const RECYCLES_PER_DAY = 2;
+export const RECYCLE_GAP_MS = 10 * 60_000;
 
 export type SourceState =
   | { kind: 'idle' }
@@ -103,6 +109,8 @@ export interface SinopacSourceOptions {
   execArgv?: readonly string[];
   /** 測試換掉：停下時登出最多等多久。 */
   logoutTimeoutMs?: number;
+  /** 測試換掉：系統時鐘（毫秒；自動重啟的間隔用）。 */
+  nowMs?: () => number;
 }
 
 /**
@@ -130,6 +138,8 @@ export interface SinopacSource extends Adapter {
   close(): Promise<LogoutResult>;
   /** 使用者要求：今天的重啟次數歸零、沒在跑就馬上啟動（例如金鑰生效了）；沒有金鑰時再讀一次保管處。 */
   restartProcess(): void;
+  /** 核心看出行情停了卻沒斷線（見檔頭）。 */
+  recover(request: RecoverRequest): void;
 }
 
 export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
@@ -154,6 +164,9 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let running = false;
   /** 每次程序啟動加一：舊的確認不會蓋掉新的。 */
   let generation = 0;
+  /** 行情停了自動重啟 shioaji 的次數（照台北日期）與上一次的時間（毫秒）。 */
+  let recycled = { day: '', count: 0, at: -Infinity };
+  const nowMs = options.nowMs ?? Date.now;
 
   const envOptions = (): ShioajiEnvOptions => ({
     port, production: options.production, homeDir: dirs.home, logDir: dirs.logs, platformEnv: platform.baseEnv(dirs.home),
@@ -329,6 +342,21 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
         return logout();
       })();
       return closing;
+    },
+    recover(request) {
+      if (!running) return;
+      if (request.evidence === 'missed' && request.attempt >= 2 && proc) {
+        const day = options.today();
+        if (recycled.day !== day) recycled = { day, count: 0, at: -Infinity };
+        const now = nowMs();
+        if (recycled.count < RECYCLES_PER_DAY && now - recycled.at >= RECYCLE_GAP_MS && proc.recycle()) {
+          recycled = { day, count: recycled.count + 1, at: now };
+          options.log?.warn('sinopac.recover', { action: 'restart', attempt: request.attempt, restartsToday: recycled.count });
+          return;
+        }
+      }
+      options.log?.info('sinopac.recover', { action: 'stream', attempt: request.attempt, evidence: request.evidence });
+      adapter.recover(request);
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
