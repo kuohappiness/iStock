@@ -222,6 +222,10 @@ test('下單鎖的密鑰被拒的那一行算 harness，不算 login（訊息裡
   const other = { kinds: new Set<string>(), codes: new Set<string>() };
   classifyLine('login failed: invalid secret_key', [], other);
   assert.deepEqual([...other.kinds], ['login']);
+  // 下單鎖的模組裡當掉：harness 與 crash 都算。
+  const panic = { kinds: new Set<string>(), codes: new Set<string>() };
+  classifyLine("thread 'main' panicked at src/server/http/agent_harness/bootstrap.rs:10:5", [], panic);
+  assert.deepEqual([...panic.kinds].sort(), ['crash', 'harness']);
 });
 
 test('每次啟動（含當掉後重啟）都給一把新的下單鎖密鑰，給完就關掉標準輸入', (t) => {

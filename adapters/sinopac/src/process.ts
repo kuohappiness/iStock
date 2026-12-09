@@ -17,7 +17,7 @@
 //   今天的重啟只剩最後一次時不做（留給真的當掉，不讓救行情的動作把 shioaji 關到隔天）。
 // - 下單鎖（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）：打開官方的 Agent Harness（SJ_AGENT_HARNESS=all），密鑰走
 //   one_shot_ipc：每次啟動在記憶體產生 32 個隨機位元組，經標準輸入交給 shioaji 後就丟掉，不存、不進環境變數與 log。
-//   下單、改單、刪單與切換這個鎖的請求都要用這把密鑰簽的一次性許可，沒有人簽得出來，所以本機的 shioaji 收不了任何下單；
+//   下單、改單、刪單與切換這個鎖的請求都要用這把密鑰簽的一次性許可，沒有人簽得出來，所以這個 shioaji 應該收不了任何下單（待基準機確認）；
 //   行情、推播、查詢不受影響（官方 references/AGENT_HARNESS.md〈Protected operations〉）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -119,8 +119,8 @@ export type ShioajiState =
   | { kind: 'failed'; reason: 'binaryHash' | 'envFile' | 'tooManyRestarts' | 'tooManyStarts' | 'spawn'; lastExit?: ExitInfo };
 
 /**
- * 下單鎖的密鑰出問題（格式、管道種類、逾時）的那一行：訊息裡有 secret 字樣，不先挑出來會被當成金鑰錯（login）。
- * 這種行只算 harness（審查 F4）。
+ * 下單鎖的密鑰出問題（格式、管道種類、逾時）的那一行：訊息裡有 secret 字樣，會被當成金鑰錯（login）。
+ * 這種行算 harness、不算 login，其他種類照算（審查 F4、第 2 輪 N4）。
  */
 const HARNESS_LINE = /agent.?harness|SJAHIPC/i;
 /** 輸出的一行屬於哪幾種（看意思的關鍵字；不存原文）。 */
@@ -138,8 +138,9 @@ const MAX_LINE = 4096;
 /** 一行輸出抽出種類與代碼，加進 info（secrets 裡有的片段不收）。 */
 export function classifyLine(line: string, secrets: readonly string[], info: { kinds: Set<string>; codes: Set<string> }): void {
   let matched = false;
-  if (HARNESS_LINE.test(line)) { info.kinds.add('harness'); matched = true; }
-  else for (const [kind, re] of KINDS) if (re.test(line)) { info.kinds.add(kind); matched = true; }
+  const harness = HARNESS_LINE.test(line);
+  if (harness) { info.kinds.add('harness'); matched = true; }
+  for (const [kind, re] of KINDS) if (re.test(line) && !(harness && kind === 'login')) { info.kinds.add(kind); matched = true; }
   if (!matched && /error|fail|fatal/i.test(line)) info.kinds.add('other');
   for (const m of line.matchAll(CODE)) {
     const code = m[0];
