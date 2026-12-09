@@ -64,9 +64,12 @@ const HISTORY_BYTES = 270 * 250;
 const MEASURE_DEVICE = 'measure.top';
 /**
  * check-secrets 與 check-secrets-tokens 合起來的次數：伺服器每次啟動 60 次，用掉的每分鐘回一次。
- * 跑一次 check-secrets 是服務那邊 1 次，加上使用者那邊的字段每 4 萬字 1 次（一般十次以內）。
+ * 跑一次 check-secrets 是服務那邊 1 次，加上使用者那邊的字段每 4 萬字 1 次（一般十次以內）；
+ * check-secrets 開始時要還有 runNeeds 次以上，免得服務這邊掃完、字段送到一半就用完。
  */
-export const SECRET_CHECKS = { capacity: 60, refillMs: 60_000 };
+export const SECRET_CHECKS = { capacity: 60, refillMs: 60_000, runNeeds: 30 };
+/** check-secrets-tokens 一批最多幾個字（istock-admin 一批送 4 萬字以內，user-scan.ts 的 BATCH_CHARS）。 */
+const SECRET_BATCH_CHARS = 48_000;
 /** 給 shioaji 的環境變數（adapters/sinopac 的 buildEnv）；另外加平台的 baseEnv。 */
 const ENV_NAMES = ['SJ_API_KEY', 'SJ_SEC_KEY', 'SJ_HTTP_ADDR', 'SJ_HTTP_AUTH', 'SJ_HTTP_CORS', 'SJ_PRODUCTION', 'SJ_LOG_DIR', 'SJ_HOME_PATH', 'SJ_AGENT_HARNESS', 'RUST_LOG'];
 
@@ -83,7 +86,7 @@ export interface SinopacServerOptions {
   /** check-secrets 掃的家目錄與暫存資料夾（測試用；預設是服務帳號的 homedir() 與 tmpdir()）。 */
   scanRoots?: { home: string; temp: string };
   /** check-secrets 與 check-secrets-tokens 的次數（測試用；預設 SECRET_CHECKS）。 */
-  secretChecks?: { capacity: number; refillMs: number };
+  secretChecks?: { capacity: number; refillMs: number; runNeeds: number };
   /** 每 10 秒取樣資源（第 8 段的量測）。 */
   measure?: boolean;
   repoRoot?: string;
@@ -242,12 +245,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         if (!apiKey || !secretKey) throw new AdminError('保管處裡沒有永豐的金鑰：先用 set-secret 存');
         const others = vault.names().filter((n) => n !== SINOPAC_SECRETS.apiKey && n !== SINOPAC_SECRETS.secretKey)
           .map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
-        return createMatcher({ prefixed: [apiKey], anywhere: [secretKey], pieces: others });
+        return createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: others });
       };
-      const budget = createCheckBudget({ ...(options.secretChecks ?? SECRET_CHECKS), nowMs: () => Date.now() });
-      /** 用掉一次比對；沒有了就停下，說要等多久。 */
-      const takeCheck = (kind: string) => {
-        const got = budget.take();
+      const checks = options.secretChecks ?? SECRET_CHECKS;
+      // 不受改系統時間影響的時鐘。
+      const budget = createCheckBudget({ capacity: checks.capacity, refillMs: checks.refillMs, nowMs: () => performance.now() });
+      /** 用掉一次比對（need：要還有幾次以上才開始）；不夠就停下，說要等多久。 */
+      const takeCheck = (kind: string, need = 1) => {
+        const got = budget.take(need);
         if (!got.ok) {
           host.log.warn('sinopac.check-secrets-limited', { kind });
           throw new AdminError(`比對的次數暫時用完了：${Math.ceil(got.waitMs / 60_000)} 分鐘後再跑（重開伺服器也會重新算）`);
@@ -362,29 +367,40 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
 
         'check-secrets': async () => {
           const match = matcher();
-          const left = takeCheck('service');
+          const left = takeCheck('service', checks.runNeeds);
           const vaultFile = join(options.dataDir, 'vault.json');
           const recordings = join(repoRoot, '.local', 'recordings');
           const home = options.scanRoots?.home ?? homedir();
           const temp = options.scanRoots?.temp ?? tmpdir();
           const optional = new Set([recordings, temp]);
           const finlab = join(options.dataDir, 'finlab');
+          // 錄行情的資料夾在 repo 底下，上層使用者的帳號寫得到：只有服務的帳號能寫（掃之前與掃完各看一次）才算它的結果，
+          // 否則不掃、算沒讀到（使用者帳號放進去的檔不拿來比對）。
+          const recordingsPrivate = () => !existsSync(recordings) || options.platform.checkPrivate(recordings, 'dir').ok;
+          const before = recordingsPrivate();
           const result = await scanPaths(
             [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])],
             (text) => countIn(text, match),
-            { skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
+            { skip: (path) => (!before && path === recordings) || path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
           );
+          if (!before || !recordingsPrivate()) {
+            result.found -= result.hits.filter((h) => h.root === 1).reduce((n, h) => n + h.count, 0);
+            result.hits = result.hits.filter((h) => h.root !== 1);
+            result.unread++;
+            result.unreadPaths.push({ root: 1, path: '.' });
+          }
           // 位置用名稱代替完整路徑（服務帳號的家目錄等不印出來）；相對路徑與處數讓人知道是哪個檔，不含內容。
           const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
           const label = <T extends { root: number }>(x: T) => { const { root, ...rest } = x; return { at: names[root] ?? String(root), ...rest }; };
-          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, left });
-          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined };
+          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: match.unchecked, left });
+          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: match.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined };
         },
 
         // istock-admin 送來使用者那邊的字段（去掉重複的），回對得上的那幾個的位置。
         'check-secrets-tokens': (args) => {
           const tokens = args.tokens;
           if (!Array.isArray(tokens) || tokens.length > 10_000 || !tokens.every((t) => typeof t === 'string' && t.length <= TOKEN_MAX)) throw new AdminError('字段的格式不對');
+          if ((tokens as string[]).reduce((n, t) => n + t.length, 0) > SECRET_BATCH_CHARS) throw new AdminError('一批的字段太多');
           const match = matcher();
           const left = takeCheck('tokens');
           const matches: number[] = [];

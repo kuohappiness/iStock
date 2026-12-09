@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diffOpenApi, otherPaths } from '@istock/adapter-sinopac';
 import type { Bar } from '@istock/sdk';
-import { countIn, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX, variants } from '../src/admin/secret-scan.ts';
+import { countIn, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX } from '../src/admin/secret-scan.ts';
 import { scanUserSide } from '../src/admin/user-scan.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createRecordingSummarizer, summarizeRecording } from '../src/recording/summary.ts';
@@ -20,9 +20,12 @@ import { compareBars, createHistoryKeeper, newBarTotals } from '../src/sources/s
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; // leak-ok: base58 的字母表，不是金鑰
 const KEY = [...randomBytes(32)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假金鑰
 const KEY2 = [...randomBytes(32)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假金鑰（當 secret key）
-const OTHER = [...randomBytes(40)].map((b) => B58[b % 58]).join(''); // leak-ok: 每次隨機產生的假值（保管處其他的值）
-/** 比對器：KEY 是 API 金鑰，KEY2 是另一把，OTHER 是保管處其他的值。 */
-const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], pieces: [`head.${OTHER}`] });
+const fake = (n: number) => [...randomBytes(n)].map((b) => B58[b % 58]).join('');
+const OTHER = fake(40); // leak-ok: 每次隨機產生的假值（保管處其他的值）
+const SHORT = fake(12); // leak-ok: 同上，比較短的
+const LONG = fake(300); // leak-ok: 同上，比 256 個字長的
+/** 比對器：KEY 是 API 金鑰，KEY2 是另一把；其他的值：OTHER（前面接一段不像金鑰的字）、SHORT、LONG、每段都太短的一個。 */
+const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], whole: [`head.${OTHER}`, SHORT, LONG, 'abc:def:ghi'] });
 
 function tempDirFor(t: { after(fn: () => void): void }) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8-'));
@@ -30,7 +33,7 @@ function tempDirFor(t: { after(fn: () => void): void }) {
   return dir;
 }
 
-test('8-2 比對的範圍：API 金鑰的開頭 10 個字、兩把金鑰任何位置連續 24 個字（原樣、base64、網址編碼）、保管處其他的值固定位置的幾段', () => {
+test('8-2 比對的範圍：API 金鑰的開頭 10 個字、兩把金鑰任何位置連續 24 個字（base64 是 32 個字）、保管處其他的值整段對上才算', () => {
   const match = matcher();
   assert.equal(countIn(`client PYAPI/${KEY.slice(0, 10)}/x`, match), 1, 'shioaji 標準錯誤那種：前 10 個字');
   assert.equal(countIn(KEY.slice(0, 9), match), 0);
@@ -40,17 +43,25 @@ test('8-2 比對的範圍：API 金鑰的開頭 10 個字、兩把金鑰任何�
   assert.equal(countIn(`...${KEY2.slice(0, 10)}...`, match), 0, '另一把的開頭 10 個字不算');
   assert.equal(countIn(`...${KEY2.slice(3, 27)}...`, match), 1);
   assert.equal(countIn(`Authorization: Basic ${Buffer.from(`user:${KEY2}`).toString('base64')}`, match), 1, '和別的字一起編成 base64');
+  assert.equal(countIn(Buffer.from(KEY2.slice(0, 18)).toString('base64'), match), 0, 'base64 的 24 個字（原樣 18 個字）不算');
+  assert.equal(countIn(Buffer.from(KEY2.slice(0, 24)).toString('base64'), match), 1, 'base64 的 32 個字（原樣 24 個字）算');
   assert.equal(countIn(`x=${encodeURIComponent(`${KEY2}/`)}`, match), 1);
   assert.equal(countIn('AbCdEfGhIjKlMnOpQrStUvWxYz0123456789', match), 0);
   assert.equal(countIn(`${KEY} and again ${KEY}`, match), 2, '兩段各算一處');
-  // 保管處其他的值：像金鑰的那一段從頭每 24 個字切一段、最後一段對齊結尾；只比原樣。
+  // 保管處其他的值：像金鑰的一段整段對上才算（比 256 個字長的，從頭每 256 個字一段、最後一段對齊結尾）；只比原樣。
   assert.equal(countIn(`v=head.${OTHER}`, match), 1);
-  assert.equal(countIn(OTHER.slice(0, 24), match), 1);
-  assert.equal(countIn(OTHER.slice(16, 40), match), 1, '最後一段對齊結尾');
-  assert.equal(countIn(OTHER.slice(1, 25), match), 0, '錯開一個字不算');
-  assert.equal(countIn(OTHER.slice(0, 23), match), 0);
+  assert.equal(countIn(`x${OTHER}y`, match), 1, '前後接著別的字也算');
+  assert.equal(countIn(OTHER.slice(0, 39), match), 0, '少一個字不算');
+  assert.equal(countIn(OTHER.slice(1), match), 0);
+  assert.equal(countIn(OTHER.slice(0, 24), match), 0);
   assert.equal(countIn(Buffer.from(OTHER).toString('base64'), match), 0, '其他的值不比 base64');
-  assert.ok(variants(KEY).every((v) => v.length >= 24));
+  assert.equal(countIn(`s=${SHORT}`, match), 1, '比 24 個字短的也整段比');
+  assert.equal(countIn(SHORT.slice(0, 11), match), 0);
+  assert.equal(countIn(LONG, match), 1);
+  assert.equal(countIn(LONG.slice(0, 256), match), 1);
+  assert.equal(countIn(LONG.slice(44), match), 1, '最後一段對齊結尾');
+  assert.equal(countIn(LONG.slice(1, 257), match), 0, '錯開一個字不算');
+  assert.equal(match.unchecked, 1, '每段都不到 10 個字的值沒辦法比，報出個數');
 });
 
 test('8-2 字段：使用者那邊只送像金鑰的字段，服務比對；太長的切成重疊的幾段，跨段的片段也對得上；UTF-16 去掉 NUL 也送', () => {
@@ -58,10 +69,11 @@ test('8-2 字段：使用者那邊只送像金鑰的字段，服務比對；太�
   const tokens = tokensIn(`log line ${KEY.slice(3, 27)} end`);
   assert.ok(tokens.some(match));
   assert.ok(!tokensIn('short words only here').some(match));
-  const long = 'a'.repeat(TOKEN_MAX - 12) + KEY.slice(4, 28) + 'b'.repeat(TOKEN_MAX);
+  // 最長的比對片段是 256 個字：從切點前 255 個字開始、跨過切點一個字的，要完整出現在下一段裡。
+  const long = 'a'.repeat(TOKEN_MAX - 255) + LONG.slice(0, 256) + 'b'.repeat(TOKEN_MAX);
   const parts = tokensIn(long);
   assert.ok(parts.every((t) => t.length <= TOKEN_MAX));
-  assert.ok(parts.some(match), '跨過切點的 24 個字在重疊的那段裡');
+  assert.ok(parts.some(match), '跨過切點的片段在重疊的那段裡');
   const utf16 = Buffer.from(`set ${KEY} x`, 'utf16le').toString('latin1');
   assert.ok(tokensIn(utf16).some(match));
   assert.equal(countIn(utf16, match), 1);
@@ -81,6 +93,11 @@ test('8-2 比對的次數：一開始有幾次，用完要等；用掉的每段�
   assert.deepEqual([budget.take(), budget.take(), budget.take(), budget.take()], [{ ok: true, left: 2 }, { ok: true, left: 1 }, { ok: true, left: 0 }, { ok: false, waitMs: 1000 }], '閒很久也只回到 3 次');
   now -= 5000;
   assert.equal(budget.take().ok, false, '時鐘往回走不多給');
+  now += 125_000;
+  assert.deepEqual(budget.take(3), { ok: true, left: 2 }, '要還有 3 次以上才開始，用掉 1 次');
+  assert.deepEqual(budget.take(3), { ok: false, waitMs: 1000 });
+  assert.deepEqual(budget.take(), { ok: true, left: 1 });
+  assert.deepEqual(budget.take(3), { ok: false, waitMs: 2000 }, '等到回到 3 次');
 });
 
 test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒讀到（optional 的不算）；略過的不算', async (t) => {

@@ -1,7 +1,7 @@
 // check-secrets 的掃描（docs/tasks/skeleton.md 8-2）：在檔案與文字裡找保管處的金鑰。
-// - 比對的範圍（createMatcher）：永豐的兩把金鑰任何位置連續 MIN_RUN 個字（原樣、base64 與網址編碼三種寫法）；
-//   API 金鑰的開頭 PREFIX 個字（`shioaji` 的標準錯誤會印出這一段，〈平台事實〉）；保管處其他的值只比原樣、
-//   在固定的位置切成 MIN_RUN 個字的幾段（2026-12-09 安全檢查後縮小範圍；原本是保管處每個值任何位置的 10 個字）。
+// - 比對的範圍（createMatcher，2026-12-09 安全檢查後縮小）：永豐的兩把金鑰任何位置連續 MIN_RUN 個字（原樣、網址編碼；
+//   base64 是 MIN_RUN_B64 個字）；API 金鑰的開頭 PREFIX 個字（`shioaji` 的標準錯誤會印出這一段，〈平台事實〉）；
+//   保管處其他的值只比原樣、像金鑰的一段整段對上才算。
 //   UTF-16 的檔（Windows PowerShell 5.1 的 > 與 Out-File 預設）去掉 NUL 再比一次。
 // - 「一處」是一段連續的、像金鑰的字（英數字與 + / = % _ -）裡有對得上的。
 // - 比對一律在服務（伺服器的帳號）裡做：使用者的帳號那邊（istock-admin）只把文字裡像金鑰的字段（tokens）經管理通道
@@ -12,71 +12,88 @@ import { closeSync, lstatSync, openSync, readdirSync, readSync, statSync } from 
 import { join, relative, resolve } from 'node:path';
 
 /** API 金鑰開頭這麼多個字對得上就算：`shioaji` 的標準錯誤印出的就是這一段。 */
-export const PREFIX = 10;
-/** 開頭以外的位置至少要連續這麼多個字對得上才算。 */
-export const MIN_RUN = 24;
+const PREFIX = 10;
+/** 永豐的金鑰在開頭以外，原樣（與網址編碼）至少要連續這麼多個字對得上才算。 */
+const MIN_RUN = 24;
+/** base64 的寫法要連續這麼多個字（等於原樣的 MIN_RUN 個字）。 */
+const MIN_RUN_B64 = 32;
+/** 保管處其他的值：像金鑰的一段比這個長的，從頭每這麼多個字切一段（最後一段對齊結尾），否則整段比。 */
+const WHOLE_MAX = 256;
 /** 服務與 istock-admin 的比對規則的版本：兩邊不一樣就請使用者重開伺服器。 */
 export const SCAN_VERSION = 2;
 const TOKEN = new RegExp(`[A-Za-z0-9+/=%_-]{${PREFIX},}`, 'g');
 const CHUNK = 8 * 1024 * 1024;
-/** 送給服務的字段最長幾個字：更長的切成重疊 MIN_RUN - 1 個字的幾段（管理通道一行最多 64 KB）。 */
+/** 送給服務的字段最長幾個字：更長的切成重疊 OVERLAP 個字的幾段（管理通道一行最多 64 KB）。 */
 export const TOKEN_MAX = 1000;
+/** 切開的字段之間重疊幾個字：最長的比對片段（WHOLE_MAX）減 1，跨過切點的也在其中一段裡。 */
+export const OVERLAP = WHOLE_MAX - 1;
 
-/** 一把金鑰的幾種寫法：原樣、網址編碼、base64（三種對齊方式，去掉頭尾會受前後的字影響的部分）。 */
-export function variants(secret: string): string[] {
-  const out = new Set<string>([secret, encodeURIComponent(secret)]);
+/** 一把金鑰的幾種寫法：原樣與網址編碼（plain）、base64（三種對齊方式，去掉頭尾會受前後的字影響的部分）。 */
+export function variants(secret: string): { plain: string[]; base64: string[] } {
+  const plain = [...new Set([secret, encodeURIComponent(secret)])];
   const raw = Buffer.from(secret, 'utf8');
+  const base64 = new Set<string>();
   // 金鑰在 base64 裡的位置可能從一組（3 個位元組、4 個字）的第 0、1、2 個位元組開始：前面補 shift 個位元組來編碼，
   // 和前面的字混在一起的第一組（shift > 0 時）、和後面的字混在一起的最後一組（沒剛好湊滿 3 個位元組時）不要。
   for (let shift = 0; shift < 3; shift++) {
     const b64 = Buffer.concat([Buffer.alloc(shift), raw]).toString('base64').replace(/=+$/, '');
     const head = shift > 0 ? 4 : 0;
     const tail = (shift + raw.length) % 3 === 0 ? 0 : 4;
-    out.add(b64.slice(head, Math.max(head, b64.length - tail)));
+    base64.add(b64.slice(head, Math.max(head, b64.length - tail)));
   }
-  return [...out].filter((v) => v.length >= MIN_RUN);
+  return { plain, base64: [...base64] };
 }
 
-/** 比對器：給一段字（像金鑰的字段），回裡面有沒有對得上的。 */
-export type Matcher = (token: string) => boolean;
+/** 比對器：給一段字（像金鑰的字段），回裡面有沒有對得上的。unchecked：保管處其他的值裡，沒有任何一段比得到的個數。 */
+export interface Matcher {
+  (token: string): boolean;
+  readonly unchecked: number;
+}
 
 export interface MatchTargets {
   /** 開頭 PREFIX 個字對得上就算的（永豐的 API 金鑰）。也算進 anywhere。 */
   prefixed: readonly string[];
-  /** 任何位置連續 MIN_RUN 個字（三種寫法）對得上就算的（永豐的兩把）。 */
+  /** 任何位置連續 MIN_RUN 個字（base64 是 MIN_RUN_B64 個字）對得上就算的（永豐的兩把）。 */
   anywhere: readonly string[];
-  /** 只比原樣、在固定的位置（從頭每 MIN_RUN 個字，最後一段對齊結尾）切開的幾段（保管處其他的值）。 */
-  pieces: readonly string[];
-}
-
-/** 要找的片段：長度 PREFIX 的（只有開頭那段）與長度 MIN_RUN 的。比 MIN_RUN 短的值只比開頭（prefixed）。 */
-export function needles(targets: MatchTargets): { short: Set<string>; long: Set<string> } {
-  const short = new Set<string>();
-  const long = new Set<string>();
-  for (const key of targets.prefixed) if (key.length >= PREFIX) short.add(key.slice(0, PREFIX));
-  for (const key of [...targets.prefixed, ...targets.anywhere]) {
-    for (const v of variants(key)) for (let i = 0; i + MIN_RUN <= v.length; i++) long.add(v.slice(i, i + MIN_RUN));
-  }
-  for (const value of targets.pieces) {
-    // 只切像金鑰的字那幾段（中間有 . 之類的字，字段本來就在那裡斷開）。
-    for (const [part] of value.matchAll(TOKEN)) {
-      if (part.length < MIN_RUN) continue;
-      for (let i = 0; i + MIN_RUN <= part.length; i += MIN_RUN) long.add(part.slice(i, i + MIN_RUN));
-      long.add(part.slice(-MIN_RUN));
-    }
-  }
-  return { short, long };
+  /**
+   * 保管處其他的值：只比原樣，像金鑰的每一段（PREFIX 個字以上，中間的 . : 等字元會斷開）整段對上才算；
+   * 比 WHOLE_MAX 長的一段，從頭每 WHOLE_MAX 個字切一段、最後一段對齊結尾。
+   */
+  whole: readonly string[];
 }
 
 export function createMatcher(targets: MatchTargets): Matcher {
-  const { short, long } = needles(targets);
-  return (token) => {
-    for (let i = 0; i + PREFIX <= token.length; i++) {
-      if (short.has(token.slice(i, i + PREFIX))) return true;
-      if (i + MIN_RUN <= token.length && long.has(token.slice(i, i + MIN_RUN))) return true;
+  /** 片段的長度 → 片段。 */
+  const byLength = new Map<number, Set<string>>();
+  const add = (needle: string) => {
+    let set = byLength.get(needle.length);
+    if (!set) byLength.set(needle.length, (set = new Set()));
+    set.add(needle);
+  };
+  const windows = (v: string, n: number) => { for (let i = 0; i + n <= v.length; i++) add(v.slice(i, i + n)); };
+  for (const key of targets.prefixed) if (key.length >= PREFIX) add(key.slice(0, PREFIX));
+  for (const key of [...targets.prefixed, ...targets.anywhere]) {
+    const { plain, base64 } = variants(key);
+    for (const v of plain) windows(v, MIN_RUN);
+    for (const v of base64) windows(v, MIN_RUN_B64);
+  }
+  let unchecked = 0;
+  for (const value of targets.whole) {
+    let any = false;
+    for (const [part] of value.matchAll(TOKEN)) {
+      any = true;
+      if (part.length <= WHOLE_MAX) { add(part); continue; }
+      for (let i = 0; i + WHOLE_MAX <= part.length; i += WHOLE_MAX) add(part.slice(i, i + WHOLE_MAX));
+      add(part.slice(-WHOLE_MAX));
     }
+    if (!any) unchecked++;
+  }
+  const lengths = [...byLength.entries()].sort((x, y) => x[0] - y[0]);
+  const match = (token: string) => {
+    for (const [n, set] of lengths) for (let i = 0; i + n <= token.length; i++) if (set.has(token.slice(i, i + n))) return true;
     return false;
   };
+  return Object.assign(match, { unchecked });
 }
 
 /** 文字裡像金鑰的字段（有 NUL 的另外去掉 NUL 再切一次）；太長的切成重疊的幾段。 */
@@ -84,7 +101,7 @@ export function tokensIn(text: string): string[] {
   const out: string[] = [];
   const add = (t: string) => {
     if (t.length <= TOKEN_MAX) { out.push(t); return; }
-    for (let i = 0; i < t.length; i += TOKEN_MAX - (MIN_RUN - 1)) {
+    for (let i = 0; i < t.length; i += TOKEN_MAX - OVERLAP) {
       out.push(t.slice(i, i + TOKEN_MAX));
       if (i + TOKEN_MAX >= t.length) break;
     }
@@ -103,18 +120,18 @@ export function countIn(text: string, match: Matcher): number {
 
 /**
  * 比對的次數：一開始有 capacity 次，用掉的每 refillMs 回一次（最多回到 capacity）。伺服器重開就重新算。
- * take() 用掉一次；沒有了回要等幾毫秒。
+ * take(need) 要還有 need 次以上才用掉一次（開始一次完整的檢查時要求留夠，免得掃到一半用完）；不夠回要等幾毫秒。
  */
 export function createCheckBudget(options: { capacity: number; refillMs: number; nowMs: () => number }) {
   let left = options.capacity;
   let last = options.nowMs();
   return {
-    take(): { ok: true; left: number } | { ok: false; waitMs: number } {
+    take(need = 1): { ok: true; left: number } | { ok: false; waitMs: number } {
       const now = options.nowMs();
       const back = Math.floor((now - last) / options.refillMs);
       if (back > 0) { left = Math.min(options.capacity, left + back); last += back * options.refillMs; }
       if (left >= options.capacity) last = now; // 滿的時候不累積
-      if (left <= 0) return { ok: false, waitMs: Math.max(1, last + options.refillMs - now) };
+      if (left < need) return { ok: false, waitMs: Math.max(1, last + (need - left) * options.refillMs - now) };
       left--;
       return { ok: true, left };
     },
