@@ -21,8 +21,9 @@ input::placeholder { color: var(--muted); }
 /* iPhone、iPad 的 Safari 在點進字小於 16px 的輸入框時會自動放大整頁，之後不會縮回去：右邊的價格刻度、報價的數字被切到畫面外
    （第 8 段 iPhone 實機：K 線圖最右邊只露出最新價標籤的一小截，看起來像一根固定的 K 棒）。觸控的裝置輸入框一律 16px。 */
 @media (pointer: coarse) { input, select, textarea { font-size: var(--fs-touch-input); } }
-/* 狀態列用 black（不透明）：內容從狀態列下面開始。black-translucent 時內容延伸到狀態列底下，頂端的按鈕貼著狀態列很難點，
-   iPadOS 還會把狀態列底下那一條加上模糊的邊緣效果，頂端的字看起來是糊的（第 7 段 iPhone、iPad 實機）。
+/* 狀態列用 default（不透明，index.html）：內容從狀態列下面開始。black-translucent 時內容延伸到狀態列底下，頂端的按鈕貼著狀態列很難點，
+   iOS 26 起還會一直在頂端蓋一層模糊、CSS 擋不掉（第 7 段 iPhone、iPad 實機；2026-12-09 iPhone 實機）。
+   主畫面圖示記著加入當時的設定，改了要重新加入主畫面才會換；關於頁的「頂端檢查」看得出手機上是哪一種。
    安全區域照樣讓：橫放時左右讓出瀏海，底部讓出主畫面指示條。 */
 .app { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding-bottom: env(safe-area-inset-bottom); }
 .topbar { display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-sm) max(var(--space-xl), env(safe-area-inset-right)) var(--space-sm) max(var(--space-xl), env(safe-area-inset-left)); padding-top: calc(env(safe-area-inset-top) + var(--space-sm)); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
@@ -67,6 +68,9 @@ input::placeholder { color: var(--muted); }
 .page { padding: var(--space-2xl); overflow: auto; flex: 1; }
 .page h1 { font-size: var(--fs-lg); margin: 0 0 var(--space-xl); }
 .page h2 { font-size: var(--fs-md); margin: var(--space-2xl) 0 var(--space-md); }
+/* 關於頁的頂端檢查量狀態列的安全區域用（top-facts.ts）：看不見、不佔位置、不是 fixed（不讓 WebKit 找頂端元素時找到它） */
+.about { position: relative; }
+.sa-probe { position: absolute; top: 0; left: 0; width: 0; height: env(safe-area-inset-top); visibility: hidden; overflow: hidden; }
 .hint { color: var(--muted); }
 /* 設定頁的外觀（第一批第 5 段） */
 .page h3 { font-size: var(--fs-base); margin: var(--space-xl) 0 var(--space-sm); }
