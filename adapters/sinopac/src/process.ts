@@ -15,8 +15,13 @@
 // - recycle()：行情停了、重開 SSE 也救不回來時（docs/tasks/stale-feed.md 3.5）結束正在跑的那一個，照「當掉」的路重啟，
 //   算進一天的重啟次數（次數不歸零）。自己另有上限：一天 RECYCLES_PER_DAY 次、間隔 RECYCLE_GAP_MS，記在狀態檔（伺服器重開也照算）；
 //   今天的重啟只剩最後一次時不做（留給真的當掉，不讓救行情的動作把 shioaji 關到隔天）。
+// - 下單鎖（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）：打開官方的 Agent Harness（SJ_AGENT_HARNESS=all），密鑰走
+//   one_shot_ipc：每次啟動在記憶體產生 32 個隨機位元組，經標準輸入交給 shioaji 後就丟掉，不存、不進環境變數與 log。
+//   下單、改單、刪單與切換這個鎖的請求都要用這把密鑰簽的一次性許可，沒有人簽得出來，所以本機的 shioaji 收不了任何下單；
+//   行情、推播、查詢不受影響（官方 references/AGENT_HARNESS.md〈Protected operations〉）。
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { verifyBinary } from './binary.ts';
@@ -82,10 +87,20 @@ export function buildEnv(options: ShioajiEnvOptions): Record<string, string> {
     SJ_LOG_DIR: options.logDir,
     SJ_HOME_PATH: options.homeDir,
     // 官方只認 off、production、all（Sinotrade/Shioaji 的 references/AGENT_HARNESS.md〈Effective modes〉）；寫 'false' 會一啟動就結束（8-1 實測）。
-    SJ_AGENT_HARNESS: 'off',
+    // all：模擬與正式都鎖住下單（檔頭〈下單鎖〉）。密鑰不放環境變數（同一個帳號的程式讀得到），走標準輸入（HARNESS_BOOTSTRAP）。
+    SJ_AGENT_HARNESS: 'all',
+    SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc',
     // 只留警告以上：SJ_HTTP_LOG=false 從 1.7.2 起沒有作用，info 的 log 一天可以長到約 100 MB（待握手時驗）。
     RUST_LOG: 'warn',
   };
+}
+
+/**
+ * 下單鎖的密鑰交給 shioaji 的格式（官方 AGENT_HARNESS.md：繼承的匿名標準輸入管道，`SJAHIPC1` 加 64 個十六進位字，接著 EOF，
+ * 5 秒內給完）。每次呼叫都是新的隨機值；呼叫的人寫進管道就丟掉。
+ */
+export function harnessBootstrap(): string {
+  return `SJAHIPC1${randomBytes(32).toString('hex')}`;
 }
 
 /** 程序結束時抽出來的：結束代碼、輸出裡出現過的種類與錯誤代碼（不含原文）。 */
@@ -220,12 +235,17 @@ export function createShioajiProcess(options: ShioajiProcessOptions): ShioajiPro
     setState({ kind: 'starting' });
     let proc: ChildProcess;
     try {
-      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      proc = spawn(options.binaryPath, SHIOAJI_ARGS, { cwd: options.workDir, env: buildEnv(options.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch {
       setState({ kind: 'failed', reason: 'spawn' });
       return;
     }
     child = proc;
+    // 下單鎖的密鑰：寫進標準輸入就關掉（EOF），這裡不留。寫不進去（程序已經結束）時 shioaji 自己會因為沒拿到而結束，照當掉的路走。
+    if (proc.stdin) {
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(harnessBootstrap());
+    }
     output = { kinds: new Set(), codes: new Set() };
     const seen = output;
     for (const stream of [proc.stdout, proc.stderr]) {

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256 } from '../src/binary.ts';
 import type { ShioajiPin } from '../src/pins.ts';
 import { currentPlatform } from '../src/platform/index.ts';
-import { buildEnv, createShioajiProcess, SHIOAJI_ARGS } from '../src/process.ts';
+import { buildEnv, createShioajiProcess, harnessBootstrap, SHIOAJI_ARGS } from '../src/process.ts';
 import type { ShioajiProcessOptions, ShioajiState } from '../src/process.ts';
 
 const ENV_DUMP = fileURLToPath(new URL('./support/env-dump.ts', import.meta.url));
@@ -70,11 +70,11 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
   assert.deepEqual(calls, [{ file: s.binaryPath, args: ['server', 'start', '--auth', '--no-open'] }]);
   for (const dir of [join(s.dir, 'home'), join(s.dir, 'home', 'temp'), join(s.dir, 'logs')]) assert.ok(existsSync(dir), `啟動前建好 ${dir}`);
   for (let i = 0; i < 200 && !existsSync(dump); i++) await new Promise((r) => setTimeout(r, 25));
-  const seen = JSON.parse(readFileSync(dump, 'utf8')) as { env: Record<string, string>; args: string[] };
+  const seen = JSON.parse(readFileSync(dump, 'utf8')) as { env: Record<string, string>; args: string[]; stdin: string };
   const expected: Record<string, string> = {
     ...currentPlatform().baseEnv(join(s.dir, 'home')),
     SJ_API_KEY: KEY, SJ_SEC_KEY: SECRET, SJ_HTTP_ADDR: '127.0.0.1:18123', SJ_HTTP_AUTH: 'true', SJ_HTTP_CORS: 'false', SJ_PRODUCTION: 'false',
-    SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'off', RUST_LOG: 'warn',
+    SJ_LOG_DIR: join(s.dir, 'logs'), SJ_HOME_PATH: join(s.dir, 'home'), SJ_AGENT_HARNESS: 'all', SJ_AGENT_HARNESS_BOOTSTRAP: 'one_shot_ipc', RUST_LOG: 'warn',
   };
   // Windows 的 Node（libuv）會從伺服器的環境補這幾個（不是祕密；會影響檔案位置與找程式的，baseEnv 自己給）：只看補的以外多出來的。
   const libuvAdds = process.platform === 'win32' ? ['LOGONSERVER', 'SYSTEMDRIVE', 'USERDOMAIN', 'USERNAME', 'WINDIR'] : [];
@@ -82,10 +82,24 @@ test('6-4 啟動參數與環境變數：--auth、--no-open、只聽 127.0.0.1 �
   assert.deepEqual(extra.filter((k) => !libuvAdds.includes(k.toUpperCase())), []);
   for (const [k, v] of Object.entries(expected)) assert.equal(seen.env[k], v, k);
   assert.deepEqual(seen.args, [...SHIOAJI_ARGS]);
+  // 下單鎖的密鑰：標準輸入收到「SJAHIPC1＋64 個十六進位字」就 EOF（子程序讀到 end 才寫檔）；環境變數裡沒有密鑰。
+  assert.match(seen.stdin, /^SJAHIPC1[0-9a-f]{64}$/);
+  assert.equal(Object.keys(seen.env).some((k) => k.toUpperCase() === 'SJ_AGENT_HARNESS_SECRET'), false);
+  const harnessSecret = seen.stdin.slice('SJAHIPC1'.length);
   // 金鑰只在子程序的環境變數裡：不在參數、不在狀態檔。
   const state = readFileSync(join(s.dir, 'state.json'), 'utf8');
   assert.equal(state.includes(KEY) || state.includes(SECRET), false);
   assert.equal(calls.some((c) => c.args.some((a) => a.includes(KEY) || a.includes(SECRET))), false);
+  // 下單鎖的密鑰也不在狀態檔與參數。
+  assert.equal(state.includes(harnessSecret) || calls.some((c) => c.args.some((a) => a.includes(harnessSecret))), false);
+});
+
+test('下單鎖的密鑰每次都是新的隨機值，格式是 SJAHIPC1 加 64 個十六進位字', () => {
+  const a = harnessBootstrap();
+  const b = harnessBootstrap();
+  assert.match(a, /^SJAHIPC1[0-9a-f]{64}$/);
+  assert.match(b, /^SJAHIPC1[0-9a-f]{64}$/);
+  assert.notEqual(a, b);
 });
 
 test('6-4 埠是 8080 或不是合法的埠：不啟動', () => {
@@ -166,7 +180,7 @@ test('6-4 當掉時重啟：5、10、20、40、80 秒，一天最多 5 次，超
   kids.at(-1)!.emit('close', 1, null);
   assert.deepEqual(nextDay.state, { kind: 'restarting', inMs: 5_000, restartsToday: 1, lastExit: { code: 1, signal: null, kinds: [], codes: [] } });
   // 輸入不接；輸出只在記憶體裡抽種類（標準錯誤會印出金鑰的前 10 個字：〈平台事實〉）。
-  assert.ok(stdio.length > 0 && stdio.every((v) => JSON.stringify(v) === '["ignore","pipe","pipe"]'));
+  assert.ok(stdio.length > 0 && stdio.every((v) => JSON.stringify(v) === '["pipe","pipe","pipe"]'));
 });
 
 test('6-4 上一次留下來的程序在啟動時被清掉；記下的編號指到別的程式（啟動時間或路徑對不上）時不結束它', async (t) => {
