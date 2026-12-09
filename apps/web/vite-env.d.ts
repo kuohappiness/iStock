@@ -4,3 +4,6 @@ declare module '*.svelte' {
   const component: Component<Record<string, unknown>>;
   export default component;
 }
+
+/** 這一版的代號（vite.config.ts 的 buildId，打包時填進來）。 */
+declare const __ISTOCK_BUILD__: string;

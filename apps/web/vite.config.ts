@@ -5,6 +5,7 @@
 // - service worker（sw.js）在打包時產生：預先快取的只有外殼（index.html、主程式與它直接引用的檔、圖示）；
 //   模組的檔第一次用到時快取；/api、/ws 一律不經過快取。
 // - 圖示放在 repo 根目錄的 assets/icons/（偵測器只准二進位檔放那裡），打包時複製過去。
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -112,8 +113,29 @@ function shellPlugin(): Plugin {
   };
 }
 
+/**
+ * 這一版的代號，顯示在關於頁：手機上跑的是不是剛更新的那一版，對一下就知道（主畫面 App 的外殼是快取優先，要點「有新版本」才換）。
+ * 用 git 的短代號加打包時間（台北）；有沒提交的修改時代號後面加 +；讀不到或不像代號時只有時間。
+ * 代號進了主程式，所以每打包一次外殼的版本就不同、裝置會出現一次「有新版本」：這是刻意的，打包了就算新版。
+ */
+function buildId(): string {
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(new Date());
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true }).trim();
+  try {
+    // 這個資料夾自己就是 repo 的最上層（不是放在別的 repo 底下）才用 git 的代號
+    if (git('rev-parse', '--show-prefix') !== '') return `${time} 打包`;
+    const commit = git('rev-parse', '--short=7', 'HEAD');
+    if (!/^[0-9a-f]{7,40}$/.test(commit)) return `${time} 打包`;
+    const dirty = git('status', '--porcelain', '--untracked-files=no') !== '';
+    return `${commit}${dirty ? '+' : ''}（${time} 打包）`;
+  } catch {
+    return `${time} 打包`;
+  }
+}
+
 export default defineConfig({
   root: HERE,
+  define: { __ISTOCK_BUILD__: JSON.stringify(buildId()) },
   base: '/',
   publicDir: false,
   plugins: [svelte(), dockviewCss(), shellPlugin()],

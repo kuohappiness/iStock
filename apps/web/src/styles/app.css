@@ -26,10 +26,19 @@ input::placeholder { color: var(--muted); }
    安全區域照樣讓：橫放時左右讓出瀏海，底部讓出主畫面指示條。 */
 .app { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding-bottom: env(safe-area-inset-bottom); }
 .topbar { display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-sm) max(var(--space-xl), env(safe-area-inset-right)) var(--space-sm) max(var(--space-xl), env(safe-area-inset-left)); padding-top: calc(env(safe-area-inset-top) + var(--space-sm)); border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-/* iOS 26 起主畫面 App 會在頂端（狀態列下面那一條）蓋一層模糊，除非畫面最上面有一條 position: fixed 或 sticky、整個寬度、不透明的底
-   （WebKit 從頂端正中間往上找這樣的元素，找到就用它的底色、不模糊；使用者 2026-12-09 iPhone 實機：第一行字是糊的）。
-   上面那條本來就在最上面、整個寬度、底色不透明：加 sticky 就符合；外面那層不捲動，版面不會變。 */
-.topbar { position: sticky; top: 0; z-index: 10; }
+/* iOS 26 起主畫面 App 會在頂端蓋一層模糊（Liquid Glass 的 scroll edge effect），把上面那條的第一行字蓋糊（使用者 2026-12-09 iPhone 實機）。
+   WebKit 在畫面頂端正中間、往下約 4 像素的地方找元素，往上找第一個 position: fixed 或 sticky、寬度至少九成、不透明的，
+   找到就用它的底色補滿狀態列、不畫模糊（https://github.com/rexdotsh/ios-pwa-top-blur 整理 WebKit 的規則）。
+   上面那條改 sticky（PR #122）在 iPhone 實機沒效，原因還沒確定；改成最上面一條 fixed、和上面那條同色的窄條，蓋在它的上內距上、看不出來；
+   高度超過 10 像素，WebKit 直接讀底色、不取樣。不設 pointer-events: none：那 12 像素是內距，沒有可點的東西，命中也不必靠 WebKit 略過它。
+   只在有觸控的裝置（iPhone、iPad，接了觸控板的 iPad 也算）加；沒有觸控螢幕的電腦版面不變，觸控筆電上面那條高 6 像素。面板底色調成半透明時窄條會比上面那條濃一點（backlog）。 */
+.top-edge { display: none; }
+@media (any-pointer: coarse) {
+  .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--panel); }
+  .topbar { padding-top: calc(env(safe-area-inset-top) + 12px); }
+  /* 窄條蓋在上面：上面那條裡的焦點框往內畫，上緣才不被蓋掉 */
+  .topbar :focus-visible { outline-offset: -2px; }
+}
 .brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
 .status { display: flex; gap: var(--space-sm); }
 .pill { display: inline-flex; align-items: center; gap: var(--space-xs); padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line-soft); background: var(--control-bg); }

@@ -193,12 +193,14 @@ test('5-6 圖表的時間：台北 09:00 那一根交給圖表的是 09:00 的 U
   await waitLabel(/，日，\d+ 根$/);
 });
 
-test('5-14 圖上沒有 TradingView 的標誌連結；關於頁的連結有 rel="noreferrer"', async () => {
+test('5-14 圖上沒有 TradingView 的標誌連結；關於頁的連結有 rel="noreferrer"；關於頁有這一版的代號', async () => {
   assert.equal(await page.locator('[data-panel="kline"] a').count(), 0);
   await page.goto('/#/about');
   const links = page.locator('main.page a[href^="http"]');
   assert.ok(await links.count() >= 1);
   for (const rel of await links.evaluateAll((as) => as.map((a) => a.getAttribute('rel')))) assert.match(rel ?? '', /\bnoreferrer\b/);
+  // 這一版的代號：實機對它確認手機上是新版
+  assert.match(await page.getByTestId('build-id').innerText(), /^([0-9a-f]{7,40}\+?（)?\d{4}-\d{2}-\d{2} \d{2}:\d{2} 打包）?$/);
   await page.goto('/#/');
 });
 
