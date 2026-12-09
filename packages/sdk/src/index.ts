@@ -84,6 +84,18 @@ export interface Adapter {
   snapshots(instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>>;
   historyBars(request: HistoryBarRequest): Promise<AdapterResult<Bar[]>>;
   usage(): Promise<AdapterResult<SourceUsage>>;
+  /**
+   * 選用：核心看出行情停了（盤中訂著的卻一陣子沒資料，兩次快照之間成交量變大、或連續查不到；docs/tasks/stale-feed.md）時呼叫。
+   * 轉接器重開串流、重送訂閱；attempt 是這一段第幾次（真的收到資料才從 1 重算），可以照次數加重（例如重啟來源的程式）。
+   * 不回結果：核心等到真的收到資料才當成恢復。沒寫的轉接器照樣被標成重連中，只是不會自己重連。
+   */
+  recover?(request: RecoverRequest): void;
+}
+
+/** 核心判定行情停了的證據：missed 是快照的成交量變大、串流卻沒送來；unreachable 是連續查不到快照。 */
+export interface RecoverRequest {
+  attempt: number;
+  evidence: 'missed' | 'unreachable';
 }
 
 export interface AdapterContext {

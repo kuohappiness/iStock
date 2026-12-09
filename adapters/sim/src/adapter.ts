@@ -13,7 +13,12 @@ export interface SimAdapterConfig extends SimConfig {
   subscriptionLimit: number;
   /** 每個交易日在這個時間（台北時間 HH:MM:SS）斷線，seconds 秒後重連；斷線期間的資料收不到。 */
   disconnect?: { at: string; seconds: number };
-  snapshotResult?: 'ok' | 'rateLimited' | 'empty';
+  /**
+   * 行情停住卻沒斷線（docs/tasks/stale-feed.md，2026-12-09 的樣子）：每個交易日從這個時間（台北時間 HH:MM:SS）起成交與五檔都不推、
+   * 狀態照樣是連著，快照照常；收到第 recoverAfter 次（預設 1）recover() 之後恢復推送（之前停住的那段收不到）。
+   */
+  stall?: { at: string; recoverAfter?: number };
+  snapshotResult?: 'ok' | 'rateLimited' | 'empty' | 'disconnected';
   historyResult?: 'ok' | 'rateLimited' | 'empty';
   /**
    * 模擬永豐的使用限制（docs/tasks/skeleton.md〈永豐的使用限制〉），測試設小一點看查詢的排程守不守得住：
@@ -31,7 +36,10 @@ export interface SimAdapter extends Adapter {
   /** 把時鐘走到的地方之前的資料推出去；不是手動的時鐘時，start() 之後每 50 毫秒自己跑一次。 */
   pump(): void;
   /** 之後的快照查詢回什麼（測試用：讓刷新失敗，裝置上只有快照的那幾檔變舊，docs/tasks/skeleton.md 5-9）。 */
-  setSnapshotResult(result: 'ok' | 'rateLimited' | 'empty'): void;
+  setSnapshotResult(result: 'ok' | 'rateLimited' | 'empty' | 'disconnected'): void;
+  /** 核心呼叫 recover() 的紀錄（測試看）。 */
+  readonly recoveries: readonly { attempt: number; evidence: string; at: Micros }[];
+  recover(request: { attempt: number; evidence: 'missed' | 'unreachable' }): void;
 }
 
 /** 永豐的每日流量最低一級是 500 MB（docs/tasks/skeleton.md〈永豐的使用限制〉）。 */
@@ -108,7 +116,25 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
     const from = localToMicros('SIM', day, Number(m[1]), Number(m[2]), Number(m[3]));
     return [from, from + config.disconnect.seconds * MICROS_PER_SECOND];
   };
+  const recoveries: { attempt: number; evidence: string; at: Micros }[] = [];
+  /** 停住的那一天收到幾次 recover()、第幾次之後恢復的時間。 */
+  let stallDay: TradingDay | undefined;
+  let stallRecoveries = 0;
+  let stallEnd: Micros | undefined;
+  const stallAt = (() => {
+    if (!config.stall) return undefined;
+    const m = /^(\d{2}):(\d{2}):(\d{2})$/.exec(config.stall.at);
+    if (!m) throw new Error(`停住的時間要寫成 HH:MM:SS：${config.stall.at}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3])] as const;
+  })();
+  const stalled = (ts: Micros) => {
+    if (!stallAt) return false;
+    const day = localParts(ts, 'SIM').day;
+    if (ts < localToMicros('SIM', day, stallAt[0], stallAt[1], stallAt[2])) return false;
+    return !(stallDay === day && stallEnd !== undefined && ts >= stallEnd);
+  };
   const isDropped = (ts: Micros) => {
+    if (stalled(ts)) return true;
     const window = disconnectWindow(localParts(ts, 'SIM').day);
     return window !== undefined && ts >= window[0] && ts < window[1];
   };
@@ -231,6 +257,15 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
     market,
     pump,
     setSnapshotResult(result) { config.snapshotResult = result; },
+    recoveries,
+    recover(request) {
+      const now = clock.now();
+      recoveries.push({ ...request, at: now });
+      const day = localParts(now, 'SIM').day;
+      if (stallDay !== day) { stallDay = day; stallRecoveries = 0; stallEnd = undefined; }
+      stallRecoveries++;
+      if (config.stall && stallEnd === undefined && stallRecoveries >= (config.stall.recoverAfter ?? 1)) stallEnd = now;
+    },
     start() {
       if (clock.kind === 'manual' || timer) return;
       timer = setInterval(pump, 50);
@@ -265,6 +300,7 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       const admitted = admit('snapshot');
       if (config.snapshotResult === 'rateLimited' || admitted === 'rateLimited') return err('rateLimited', '模擬的「超過限制」');
       if (config.snapshotResult === 'empty' || admitted === 'empty') return { ok: true, value: [] };
+      if (config.snapshotResult === 'disconnected') return err('disconnected', '模擬的「連不上」');
       const now = clock.now();
       const list: SimInstrument[] = [];
       for (const id of ids ?? market.instruments.map((i) => i.id)) {
