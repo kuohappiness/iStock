@@ -141,7 +141,7 @@ export function createCheckBudget(options: { capacity: number; refillMs: number;
   };
 }
 
-/** 讀一個檔，分段交給 onText（段與段之間重疊 256 個字，跨段的也看得到；重疊造成的重複不扣，寧可多算）。回 onText 的總和。讀不到丟出錯誤。 */
+/** 讀一個檔，分段交給 onText（段與段之間重疊 2 × WHOLE_MAX 個位元組，最長的片段寫成 UTF-16 跨段也看得到；重疊造成的重複不扣，寧可多算）。回 onText 的總和。讀不到丟出錯誤。 */
 export async function readInChunks(path: string, onText: (text: string) => number | Promise<number>): Promise<number> {
   const fd = openSync(path, 'r');
   try {

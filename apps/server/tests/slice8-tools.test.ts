@@ -109,9 +109,9 @@ test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒�
   mkdirSync(join(dir, 'skip'));
   writeFileSync(join(dir, 'skip', 'a.log'), KEY);
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
-  // UTF-16 的檔：256 個字的一段是 512 個位元組，跨過讀檔的分段也找得到。
+  // UTF-16 的檔：256 個字的一段是 512 個位元組，跨過讀檔的分段也找得到（放在最壞的位置：最後一個字從分段開始、開頭在分段前 510 個位元組）。
   const wide = Buffer.alloc(9 * 1024 * 1024, 0x20);
-  wide.write(LONG.slice(0, 256), 8 * 1024 * 1024 - 300, 'utf16le');
+  wide.write(LONG.slice(0, 256), 8 * 1024 * 1024 - 510, 'utf16le');
   writeFileSync(join(dir, 'wide.bin'), wide);
   const match = matcher();
   const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
