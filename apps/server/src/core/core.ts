@@ -6,7 +6,7 @@
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
 // - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
-//   請轉接器 recover()；轉接器再說連上了也先不算，真的收到資料（或快照證明本來就安靜、收盤後放掉）才改回連著。
+//   請轉接器 recover()；轉接器再說連上了也先不算，真的收到新的資料（時間晚於判定前最後一筆的）或收盤後放掉、換日才改回連著。
 // - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
@@ -242,8 +242,8 @@ export function createCore(options: CoreOptions): Core {
         bus.renew(instrumentStreams(instrument, kind));
         if (kind === 'trade') {
           bars.liveStarted(instrument, clock.now());
-          // 訂到之前的成交本來就收不到：行情停了的偵測，基準重來。
-          stale.rebase();
+          // 訂到之前的成交本來就收不到：行情停了的偵測不比這一檔。
+          stale.forget(instrument);
         }
       },
       onStopped(instrument, kind) {
@@ -264,9 +264,9 @@ export function createCore(options: CoreOptions): Core {
     const data = { ...incoming, recvTs: systemNow() } as MarketData;
     switch (data.type) {
       case 'trade':
-        // 判定行情停了之後的第一筆即時資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
-        if (stale.data(data.recvTs!)) staleEnd('data');
-        lastLiveTs = data.ts;
+        // 判定行情停了之後的第一筆新資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
+        if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
+        lastLiveTs = Math.max(lastLiveTs ?? -Infinity, data.ts);
         if (!data.trial && (data.session ?? 'regular') === 'regular') marketSeen = true;
         bus.publish(data);
         bars.trade(data);
@@ -275,8 +275,8 @@ export function createCore(options: CoreOptions): Core {
         alerts.onTrade(data);
         break;
       case 'book':
-        if (stale.data(data.recvTs!)) staleEnd('data');
-        lastLiveTs = data.ts;
+        if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
+        lastLiveTs = Math.max(lastLiveTs ?? -Infinity, data.ts);
         bus.publish(data);
         snapshots.applyBook(data);
         break;
@@ -330,6 +330,10 @@ export function createCore(options: CoreOptions): Core {
     }
   }
 
+  /** 判定停了時最後一筆資料的時間：之後收到時間不晚於它的（重訂時重播的舊資料）照常處理，但不算恢復。 */
+  let staleLastTs: Micros | undefined;
+  const isFresh = (ts: Micros) => !stale.stale || staleLastTs === undefined || ts > staleLastTs;
+
   const isContinuous = (now: Micros) => calendar.phaseAt(venue, now) === 'continuous' && tradingDay === localParts(now, venue).day;
   let probeCount = 0;
   const stale: StaleWatch = createStaleWatch({
@@ -366,6 +370,7 @@ export function createCore(options: CoreOptions): Core {
       log?.warn('core.source-stale', { source: adapter.source, evidence, attempt, quietSeconds: Math.round(quietMicros / 1_000_000) });
       // K 棒從最後一筆資料那時停收（不晚於現在）。
       const now = clock.now();
+      if (attempt === 1) staleLastTs = lastLiveTs;
       if (sourceState === 'connected') setSource(sourceStatusAt('reconnecting', Math.min(lastLiveTs ?? now, now)));
       adapter.recover?.({ attempt, evidence });
     },
@@ -738,9 +743,10 @@ export function createCore(options: CoreOptions): Core {
     // 電腦睡著過（tick 每 50 毫秒一次，系統時鐘卻一下子跳了很久）：睡著那段收不到成交，和斷線一樣處理，
     // 停在睡著的時候、醒來重新開始收，中間記成缺口等歷史 K（8-5 第三次：睡著那段沒被當成缺口）。
     const wall = systemNow();
+    // 睡著那段收不到資料：行情停了的偵測，基準作廢（判定停了之後也一樣，不然醒來會把睡著那段的成交量當成證據）。
+    if (lastTick && wall - lastTick.system >= sleepGap) stale.rebase();
     if (lastTick && wall - lastTick.system >= sleepGap && sourceState === 'connected') {
       log?.warn('core.clock-gap', { seconds: Math.round((wall - lastTick.system) / 1_000_000) });
-      stale.rebase();
       for (const instrument of activeTrades()) {
         bars.liveStopped(instrument, lastTick.now);
         bars.liveStarted(instrument, now);

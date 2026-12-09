@@ -155,15 +155,19 @@ test('SF-5 轉接器重連後說連上了、資料還沒來：維持重連中；
   await h.stop();
 });
 
-test('SF-1b 判定之後第一筆資料的時間不晚於停收的時間（例如重訂時重播最後一筆五檔）：停住那段照樣記成缺口', async (t) => {
+test('SF-1b 判定之後收到時間不晚於停收的資料（例如重訂時重播最後一筆五檔）：不算恢復；停住那段照樣記成缺口', async (t) => {
   const { h, ids } = await start(t, { sim: { stall: { at: '10:00:00', recoverAfter: 2 } } });
   await h.advance(at('10:02:00'), 1_000_000);
   assert.equal(h.core.stale.stale, true);
   assert.equal(h.sim.recoveries.length, 1);
   h.inject({ type: 'book', v: 0, instrument: ids[0]!, source: 'sim', ts: at('09:59:30'), bids: [], asks: [] } as never);
-  assert.equal(sourceOf(h), 'connected', '收到資料就恢復');
-  // 之後的資料照常進來（模擬行情收到第 2 次 recover 才恢復推送：這裡直接叫）。
+  assert.equal(sourceOf(h), 'reconnecting', '舊的資料不算恢復');
+  assert.equal(h.core.stale.stale, true);
+  // 新的資料進來才恢復（模擬行情收到第 2 次 recover 才恢復推送：這裡直接叫）。
   h.sim.recover({ attempt: 2, evidence: 'missed' });
+  await h.advance(at('10:02:10'), 1_000_000);
+  await h.settle();
+  assert.equal(sourceOf(h), 'connected', '新的資料進來就恢復');
   await h.advance(at('10:05:00'), 1_000_000);
   await h.settle();
   // 停住那幾分鐘記成缺口、盤中回補（正在看的每檔一次）：和來源的歷史 1 分 K 一樣，沒有不見或半根的。
@@ -183,8 +187,34 @@ test('SF-6 第一次 recover 沒用、第二次又看到漏了：attempt 是 2�
   await h.advance(at('10:06:00'), 1_000_000);
   await h.settle();
   assert.deepEqual(h.sim.recoveries.map((r) => [r.attempt, r.evidence]), [[1, 'missed'], [2, 'missed']]);
+  // 判定後 30 秒重新取基準、再 60 秒比、3 秒寬限：約 93 秒（核心標重連中時沒有把排好的下一次作廢）。
+  const between = (h.sim.recoveries[1]!.at - h.sim.recoveries[0]!.at) / 1e6;
+  assert.ok(between >= 90 && between <= 96, `第二次判定隔了 ${between} 秒`);
   assert.equal(log.of('core.source-stale-end').at(-1)?.fields?.reason, 'data');
   assert.equal(sourceOf(h), 'connected');
+  await h.stop();
+});
+
+test('SF-6b 判定之後轉接器說在重連：不查；說連上了（資料還沒來）：從那時沉默 60 秒才查', async (t) => {
+  const { h, log } = await start(t, { sim: { stall: { at: '10:00:00', recoverAfter: 99 } } });
+  await h.advance(at('10:01:40'), 1_000_000);
+  await h.settle();
+  assert.equal(h.core.stale.stale, true);
+  const status = (state: string) => h.inject({ type: 'sourceStatus', v: 0, source: 'sim', ts: h.clock.now(), venue: 'SIM', state } as never);
+  status('reconnecting');
+  const before = log.of('core.stale-probe').length;
+  await h.advance(at('10:06:00'), 1_000_000);
+  await h.settle();
+  assert.equal(log.of('core.stale-probe').length, before, '轉接器還在重連：不查');
+  status('connected');
+  assert.equal(sourceOf(h), 'reconnecting', '資料還沒來，維持重連中');
+  const connectedAt = h.clock.now();
+  await h.advance(at('10:08:00'), 1_000_000);
+  await h.settle();
+  const probes = log.of('core.stale-probe').slice(before);
+  assert.ok(probes.length >= 1, '連上之後會再查');
+  const wait = (probes[0]!.ts - connectedAt) / 1e6;
+  assert.ok(wait >= 59 && wait <= 63, `連上後第一次查隔了 ${wait} 秒`);
   await h.stop();
 });
 
