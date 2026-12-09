@@ -6,10 +6,13 @@
 // - canSend（6a 審查、8-1）：程序在跑，而且聽那個埠的全部都是自己啟動的那一個程序、只聽 127.0.0.1，才送帶金鑰的請求。
 //   程序每次（重新）啟動都重新確認；確認之前、或埠被別的程式佔住時一律不送。
 // - 伺服器正常停下（close()）時，程序結束之後跑 `shioaji utils token clean --all`：先向永豐登出、再清掉登入暫存（8-1 補做）。
+// - recover()（核心看出行情停了卻沒斷線，docs/tasks/stale-feed.md 3.5）：重開 SSE、重送訂閱；這一段第 2 次 missed（快照查得到、
+//   串流卻沒送來）起改成重啟 shioaji（上限與間隔在 process.ts 的 recycle()，超過就只重開 SSE）。查不到快照（unreachable，多半是網路）
+//   不算進 missed、也不重啟：登入會失敗，白白用掉一天 5 次的重啟。
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
-import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, Snapshot, SourceUsage } from '@istock/sdk';
+import type { Adapter, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import { createSinopacAdapter } from './adapter.ts';
 import type { SinopacAdapter } from './adapter.ts';
 import { ensureBinary, verifyBinary } from './binary.ts';
@@ -103,6 +106,8 @@ export interface SinopacSourceOptions {
   execArgv?: readonly string[];
   /** 測試換掉：停下時登出最多等多久。 */
   logoutTimeoutMs?: number;
+  /** 測試換掉：系統時鐘（毫秒；自動重啟的間隔用）。 */
+  nowMs?: () => number;
 }
 
 /**
@@ -130,6 +135,8 @@ export interface SinopacSource extends Adapter {
   close(): Promise<LogoutResult>;
   /** 使用者要求：今天的重啟次數歸零、沒在跑就馬上啟動（例如金鑰生效了）；沒有金鑰時再讀一次保管處。 */
   restartProcess(): void;
+  /** 核心看出行情停了卻沒斷線（見檔頭）。 */
+  recover(request: RecoverRequest): void;
 }
 
 export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
@@ -154,6 +161,9 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
   let running = false;
   /** 每次程序啟動加一：舊的確認不會蓋掉新的。 */
   let generation = 0;
+  /** 這一段（核心的 attempt 從 1 算起）收到幾次 missed。 */
+  let missed = 0;
+  const nowMs = options.nowMs ?? Date.now;
 
   const envOptions = (): ShioajiEnvOptions => ({
     port, production: options.production, homeDir: dirs.home, logDir: dirs.logs, platformEnv: platform.baseEnv(dirs.home),
@@ -329,6 +339,25 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
         return logout();
       })();
       return closing;
+    },
+    recover(request) {
+      if (!running) return;
+      if (request.attempt <= 1) missed = 0;
+      if (request.evidence === 'missed') missed++;
+      if (request.evidence === 'missed' && missed >= 2 && proc) {
+        // 重啟做不成（寫狀態檔、結束程序丟錯）就退回只重開 SSE。結束程序丟錯時今天的次數已經算了一次（保守，不重試）。
+        // log 只記錯誤代碼，訊息可能帶路徑。
+        let restarted = false;
+        try { restarted = proc.recycle(nowMs()); } catch (error) {
+          options.log?.warn('sinopac.recover', { action: 'restart-failed', attempt: request.attempt, code: (error as { code?: unknown } | undefined)?.code });
+        }
+        if (restarted) {
+          options.log?.warn('sinopac.recover', { action: 'restart', attempt: request.attempt });
+          return;
+        }
+      }
+      options.log?.info('sinopac.recover', { action: 'stream', attempt: request.attempt, evidence: request.evidence });
+      adapter.recover(request);
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),

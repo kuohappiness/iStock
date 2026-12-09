@@ -5,6 +5,8 @@
 // - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
+// - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
+//   請轉接器 recover()；轉接器再說連上了也先不算，真的收到新的資料（時間晚於判定前最後一筆的）或收盤後放掉、換日才改回連著。
 // - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
@@ -14,7 +16,7 @@
 //   伺服器剛啟動（記憶體裡沒有）時看資料庫最後一根日 K，那一根要正好是前一個交易日的，不然不知道中間有沒有漏掉，不記
 //   （以前的事件由歷史資料的來源補，第一版）。前一天沒有成交時，比的是更早那一根有成交的日 K。
 import { addDays, AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
-import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, SourceStatus, TradingDay, Venue } from '@istock/sdk';
+import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
 import type { BarSynthesizer, GapRange } from './bars.ts';
 import { createBus } from './bus.ts';
@@ -33,6 +35,8 @@ import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
+import { createStaleWatch } from './stale.ts';
+import type { StaleLimits, StaleWatch } from './stale.ts';
 import type { Storage, StorageStats } from '../storage/storage.ts';
 import type { BarRow, GapRecord } from '../storage/market-db.ts';
 
@@ -111,6 +115,8 @@ export interface CoreOptions {
   sleepGapMicros?: number;
   /** 到價提醒的補查最多等多久（毫秒；預設 10 秒）；測試的時鐘一步走好幾秒、不等真的查詢時放大。 */
   alertBackfillTimeoutMs?: number;
+  /** 行情停了卻沒斷線的偵測（docs/tasks/stale-feed.md）的時間與數量；測試換掉。 */
+  staleLimits?: Partial<StaleLimits>;
 }
 
 export interface Core {
@@ -124,6 +130,8 @@ export interface Core {
   readonly userSettings: UserSettingsService;
   /** 到價提醒（第一批第 4 段）。 */
   readonly alerts: AlertService;
+  /** 行情停了卻沒斷線的偵測（docs/tasks/stale-feed.md）。 */
+  readonly stale: Pick<StaleWatch, 'stale' | 'attempt' | 'idle'>;
   /** start() 之後才有。 */
   readonly scheduler: Scheduler;
   readonly tradingDay: TradingDay | undefined;
@@ -160,7 +168,12 @@ export function createCore(options: CoreOptions): Core {
   let instrumentsRetryMs = INSTRUMENTS_RETRY_MS;
   let nextInstrumentsAt = 0;
   let instrumentsRetrying: Promise<void> | undefined;
+  /** 核心認定的來源狀態（裝置、到價提醒、K 棒照這個）；判定行情停了時和轉接器說的不一樣。 */
   let sourceState: SourceStatus['state'] | undefined;
+  /** 轉接器最後一次說的狀態。 */
+  let adapterState: SourceStatus['state'] | undefined;
+  /** 最後一筆即時資料的時間（行情時鐘）：判定停了時 K 棒從這裡停收。 */
+  let lastLiveTs: Micros | undefined;
   let marketSeen = false;
   let marketState: MarketState = 'normal';
   let lastSnapshotFlush = -Infinity;
@@ -227,7 +240,11 @@ export function createCore(options: CoreOptions): Core {
       onStarted(instrument, kind) {
         // 向來源新訂到：換世代（保留中接回來的不會到這裡）。
         bus.renew(instrumentStreams(instrument, kind));
-        if (kind === 'trade') bars.liveStarted(instrument, clock.now());
+        if (kind === 'trade') {
+          bars.liveStarted(instrument, clock.now());
+          // 訂到之前的成交本來就收不到：行情停了的偵測不比這一檔。
+          stale.forget(instrument);
+        }
       },
       onStopped(instrument, kind) {
         if (kind === 'trade') bars.liveStopped(instrument, clock.now());
@@ -247,6 +264,9 @@ export function createCore(options: CoreOptions): Core {
     const data = { ...incoming, recvTs: systemNow() } as MarketData;
     switch (data.type) {
       case 'trade':
+        // 判定行情停了之後的第一筆新資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
+        if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
+        noteLive(data.ts);
         if (!data.trial && (data.session ?? 'regular') === 'regular') marketSeen = true;
         bus.publish(data);
         bars.trade(data);
@@ -255,31 +275,112 @@ export function createCore(options: CoreOptions): Core {
         alerts.onTrade(data);
         break;
       case 'book':
+        if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
+        noteLive(data.ts);
         bus.publish(data);
         snapshots.applyBook(data);
         break;
       case 'sourceStatus': {
-        const previous = sourceState;
-        sourceState = data.state;
-        bus.publish(data);
-        // 裝置上方顯示來源的狀態（docs/tasks/skeleton.md 5a 第 2 點）：變了才推。連上時的那一份在 hello 裡。
-        if (previous !== data.state) bus.broadcast('source', { state: data.state });
-        if (previous === 'connected' && data.state !== 'connected') {
-          log?.warn('core.source-down', { source: data.source, state: data.state });
-          for (const instrument of activeTrades()) bars.liveStopped(instrument, data.ts);
-        } else if (previous !== undefined && previous !== 'connected' && data.state === 'connected') {
-          // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
-          log?.info('core.source-reconnected', { source: data.source });
-          const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
-          bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
-          for (const instrument of activeTrades()) bars.liveStarted(instrument, data.ts);
+        adapterState = data.state;
+        // 判定行情停了：轉接器重連之後說連上了也先不算，真的收到資料才算（docs/tasks/stale-feed.md 3.4）。
+        if (stale.stale && data.state === 'connected') {
+          log?.info('core.source-stale-held', { source: data.source });
+          break;
         }
+        setSource(data);
         break;
       }
       default:
         bus.publish(data);
     }
   };
+
+  /** 來源狀態變了：推給裝置；斷了 K 棒停收，接回來換世代、K 棒從那時開始收。 */
+  function setSource(data: SourceStatus) {
+    const previous = sourceState;
+    sourceState = data.state;
+    // 進出「連著」：行情停了的偵測，基準重來（斷線那段本來就收不到）。
+    if ((previous === 'connected') !== (data.state === 'connected')) stale.rebase();
+    bus.publish(data);
+    // 裝置上方顯示來源的狀態（docs/tasks/skeleton.md 5a 第 2 點）：變了才推。連上時的那一份在 hello 裡。
+    if (previous !== data.state) bus.broadcast('source', { state: data.state });
+    if (previous === 'connected' && data.state !== 'connected') {
+      log?.warn('core.source-down', { source: data.source, state: data.state });
+      for (const instrument of activeTrades()) bars.liveStopped(instrument, data.ts);
+    } else if (previous !== undefined && previous !== 'connected' && data.state === 'connected') {
+      // 重連：這個來源的每一檔換世代，K 棒從第一筆即時成交開始交接。
+      log?.info('core.source-reconnected', { source: data.source });
+      const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
+      bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
+      for (const instrument of activeTrades()) bars.liveStarted(instrument, data.ts);
+    }
+  }
+  /** 核心自己改來源狀態（判定行情停了、恢復）：照轉接器送來的同樣處理。 */
+  const sourceStatusAt = (state: SourceStatus['state'], ts: Micros): SourceStatus => ({ type: 'sourceStatus', v: 0, source: adapter.source, ts, venue, state });
+
+  /**
+   * 判定停了之後恢復（收到資料、收盤後放掉、換日）：轉接器說連著才改回連著。時間用現在的行情時鐘，不用那筆資料自己的時間
+   * （資料的時間不晚於停收的時間時，停住那段不會記成缺口）。到價提醒馬上看一次來源狀態：接回後第一筆觸發的才會標晚到。
+   */
+  function staleEnd(reason: 'data' | 'closed' | 'rollover') {
+    log?.info('core.source-stale-end', { source: adapter.source, reason });
+    if (adapterState === 'connected' && sourceState !== 'connected') {
+      setSource(sourceStatusAt('connected', clock.now()));
+      alerts.tick();
+    }
+  }
+
+  /** 判定停了時最後一筆資料的時間：之後收到時間不晚於它的（重訂時重播的舊資料）照常處理，但不算恢復。 */
+  let staleLastTs: Micros | undefined;
+  const isFresh = (ts: Micros) => !stale.stale || staleLastTs === undefined || ts > staleLastTs;
+  /** 最後一筆資料的時間只往前走，壞的時間（不是有限的數字）不收。 */
+  const noteLive = (ts: Micros) => { if (Number.isFinite(ts)) lastLiveTs = Math.max(lastLiveTs ?? -Infinity, ts); };
+
+  const isContinuous = (now: Micros) => calendar.phaseAt(venue, now) === 'continuous' && tradingDay === localParts(now, venue).day;
+  let probeCount = 0;
+  const stale: StaleWatch = createStaleWatch({
+    systemNow,
+    log,
+    ...(options.staleLimits ? { limits: options.staleLimits } : {}),
+    // 便宜的先看：這個每 50 毫秒跑一次。判定停了之後，轉接器自己還沒說連上（重連中）時不查、不加重，等它連上再從頭算。
+    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && isContinuous(clock.now()) && activeTrades().length > 0,
+    // 訂到成交的裡面成交量最大的幾檔（越熱門，一段時間內有成交的機會越大）。
+    instruments: () => activeTrades()
+      .map((id) => ({ id, volume: snapshots.get(id)?.volume ?? 0 }))
+      .sort((a, b) => b.volume - a.volume || (a.id < b.id ? -1 : 1))
+      .slice(0, stale.limits.instruments)
+      .map((x) => x.id),
+    async probe(ids) {
+      const day = tradingDay;
+      if (!scheduler || day === undefined) return { ok: false, unreachable: false };
+      const outcome = await scheduler.request<Snapshot[]>({
+        kind: 'snapshot', key: `stale.probe|${++probeCount}`, estimateBytes: ids.length * 300, expectData: false,
+        isEmpty: (value) => value.length === 0, run: () => adapter.snapshots(ids),
+      });
+      if (!outcome.ok) {
+        // 來源回斷線或逾時才算查不到；被排程器擋下（額度、當天停了、關機）不算。
+        const unreachable = outcome.reason === 'failed' && (outcome.code === 'disconnected' || outcome.code === 'timeout');
+        log?.info('core.stale-probe', { ok: false, reason: outcome.reason, code: outcome.code, unreachable });
+        return { ok: false, unreachable };
+      }
+      const volumes = new Map<InstrumentId, number>();
+      for (const snapshot of outcome.value) if (snapshot.tradingDay === day) volumes.set(snapshot.instrument, snapshot.volume);
+      log?.info('core.stale-probe', { ok: true, instruments: volumes.size });
+      return { ok: true, volumes };
+    },
+    onStale(evidence, attempt, quietMicros) {
+      log?.warn('core.source-stale', { source: adapter.source, evidence, attempt, quietSeconds: Math.round(quietMicros / 1_000_000) });
+      // K 棒從最後一筆資料那時停收（不晚於現在）。
+      const now = clock.now();
+      // 封頂在現在：一筆時間在未來的資料不會讓這一段到收盤都恢復不了。
+      if (attempt === 1) staleLastTs = lastLiveTs === undefined ? undefined : Math.min(lastLiveTs, now);
+      if (sourceState === 'connected') setSource(sourceStatusAt('reconnecting', Math.min(lastLiveTs ?? now, now)));
+      // 轉接器重連時丟錯：記一行，不往上丟（查詢回來的那條路沒有人接）。
+      try { adapter.recover?.({ attempt, evidence }); } catch (error) {
+        log?.warn('core.source-recover-failed', { source: adapter.source, code: (error as { code?: unknown } | undefined)?.code });
+      }
+    },
+  });
 
   adapter = options.createAdapter(onData);
 
@@ -465,6 +566,8 @@ export function createCore(options: CoreOptions): Core {
     const previous = new Map(snapshots.all().map((s) => [s.instrument, { tradingDay: s.tradingDay, volume: s.volume, last: s.last }]));
     tradingDay = day;
     log?.info('core.rollover', { tradingDay: day });
+    lastLiveTs = undefined;
+    if (stale.reset()) staleEnd('rollover');
     // 換世代：裝置佇列裡前一天還沒送出的一律丟掉。
     if (!first) bus.renewWhere(() => true);
     bars.reset(day);
@@ -646,6 +749,8 @@ export function createCore(options: CoreOptions): Core {
     // 電腦睡著過（tick 每 50 毫秒一次，系統時鐘卻一下子跳了很久）：睡著那段收不到成交，和斷線一樣處理，
     // 停在睡著的時候、醒來重新開始收，中間記成缺口等歷史 K（8-5 第三次：睡著那段沒被當成缺口）。
     const wall = systemNow();
+    // 睡著那段收不到資料：行情停了的偵測，基準作廢（判定停了之後也一樣，不然醒來會把睡著那段的成交量當成證據）。
+    if (lastTick && wall - lastTick.system >= sleepGap) stale.rebase();
     if (lastTick && wall - lastTick.system >= sleepGap && sourceState === 'connected') {
       log?.warn('core.clock-gap', { seconds: Math.round((wall - lastTick.system) / 1_000_000) });
       for (const instrument of activeTrades()) {
@@ -675,10 +780,14 @@ export function createCore(options: CoreOptions): Core {
     backfill(now);
     writeDaily();
     updateMarketState(now);
+    // 行情停了卻沒斷線（docs/tasks/stale-feed.md）：收盤前試撮之後還沒恢復就放掉（不讓「重連中」掛一整晚）。
+    const phase = calendar.phaseAt(venue, now);
+    if (stale.stale && phase !== 'continuous' && phase !== 'closingAuction' && stale.reset()) staleEnd('closed');
+    stale.tick();
   };
 
   return {
-    bus, bars, snapshots, subscriptions, watchlist, userSettings, alerts,
+    bus, bars, snapshots, subscriptions, watchlist, userSettings, alerts, stale,
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return tradingDay; },

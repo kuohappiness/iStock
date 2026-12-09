@@ -325,6 +325,26 @@ test('8-5 發現：shioaji 和永豐斷線（health 的 session_recovering）時
   assert.ok(fake.subscribed.size > 0, '重開串流後重送了訂閱');
 });
 
+test('行情停了卻沒斷線（docs/tasks/stale-feed.md 3.5）：核心叫 recover() 時重開 SSE、重送訂閱，送完再說連上了；停了之後不做事', async (t) => {
+  const { fake, adapter, received } = await setup(t, { start: '09:30:00' });
+  const streams = () => fake.requests.filter((r) => r.path === '/api/v1/stream/data').length;
+  const states = () => received.filter((d) => d.type === 'sourceStatus').map((d) => (d as { state: string }).state);
+  adapter.start();
+  await until(() => states().at(-1) === 'connected');
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  const subscribes = () => fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  const before = { streams: streams(), subscribes: subscribes(), connected: states().filter((s) => s === 'connected').length };
+  adapter.recover({ attempt: 1, evidence: 'missed' });
+  await until(() => streams() > before.streams && states().filter((s) => s === 'connected').length > before.connected);
+  assert.ok(states().includes('reconnecting'), '中間說重連中');
+  assert.ok(subscribes() > before.subscribes, '重送了訂閱');
+  assert.equal(adapter.warnings.get('recover.stream'), 1);
+  adapter.stop();
+  adapter.recover({ attempt: 2, evidence: 'missed' });
+  assert.equal(adapter.warnings.get('recover.stream'), 1, '停了之後不做事');
+});
+
 test('握手前的缺口②：訂閱與重送訂閱照限速送（每個時間窗最多幾個），全部送完才說連上了', async (t) => {
   const { fake, adapter, received } = await setup(t, { start: '09:30:00', subscribeLimit: { perWindow: 2, windowMs: 400 } });
   const ids = fake.sim.market.instruments.slice(0, 3).map((i) => sinopacId(fake, i.id));

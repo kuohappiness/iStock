@@ -292,3 +292,56 @@ test('shioaji 會往上找 .env：工作資料夾的上層有 .env 也不啟動'
   assert.deepEqual(s.source.state, { kind: 'process', process: { kind: 'failed', reason: 'envFile' } });
   assert.equal(s.spawned(), 0);
 });
+
+test('行情停了（docs/tasks/stale-feed.md 3.5）：這一段第 2 次 missed 起重啟 shioaji（上限與間隔照 process.ts）；第 1 次、查不到快照只重開 SSE', async (t) => {
+  let now = 1_000_000;
+  const infos: { event: string; fields?: Record<string, unknown> }[] = [];
+  const kills: number[] = [];
+  const platform: SinopacPlatform = { ...currentPlatform(), kill: (pid) => { kills.push(pid); try { process.kill(pid); } catch { /* 已經結束 */ } } };
+  const { source } = await setup(t, {
+    nowMs: () => now, platform,
+    log: { info: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); }, warn: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); } },
+  });
+  source.start();
+  const running = () => source.state.kind === 'process' && source.state.process.kind === 'running';
+  await until(running, 60_000);
+  const actions = () => infos.filter((l) => l.event === 'sinopac.recover').map((l) => l.fields?.action);
+  source.recover({ attempt: 1, evidence: 'unreachable' });
+  source.recover({ attempt: 2, evidence: 'missed' });
+  assert.deepEqual(actions(), ['stream', 'stream'], '查不到快照不算；第 1 次 missed 只重開 SSE');
+  assert.deepEqual(kills, []);
+  source.recover({ attempt: 3, evidence: 'missed' });
+  assert.equal(actions().at(-1), 'restart', '第 2 次 missed：重啟');
+  assert.equal(kills.length, 1);
+  await until(() => source.state.kind === 'process' && source.state.process.kind === 'restarting');
+  await until(running, 60_000);
+  // 新的一段（attempt 從 1 算）：次數重算；10 分鐘內第 2 次 missed 只重開 SSE。
+  now += 9 * 60_000;
+  source.recover({ attempt: 1, evidence: 'missed' });
+  source.recover({ attempt: 2, evidence: 'missed' });
+  assert.deepEqual(actions().slice(-2), ['stream', 'stream']);
+  assert.equal(kills.length, 1);
+  now += 2 * 60_000;
+  source.recover({ attempt: 3, evidence: 'missed' });
+  assert.equal(actions().at(-1), 'restart', '過了 10 分鐘');
+  assert.equal(kills.length, 2);
+});
+
+test('行情停了：重啟 shioaji 時丟錯（結束程序失敗）→ 退回只重開 SSE，不往上丟', async (t) => {
+  const infos: { event: string; fields?: Record<string, unknown> }[] = [];
+  // 只有重啟那一次丟錯；之後（測試結束時停掉）照常結束程序。
+  let failKill = true;
+  const platform: SinopacPlatform = { ...currentPlatform(), kill: (pid) => {
+    if (failKill) { failKill = false; throw new Error('kill failed'); }
+    try { process.kill(pid); } catch { /* 已經結束 */ }
+  } };
+  const { source } = await setup(t, {
+    nowMs: () => 1_000_000, platform,
+    log: { info: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); }, warn: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); } },
+  });
+  source.start();
+  await until(() => source.state.kind === 'process' && source.state.process.kind === 'running', 60_000);
+  source.recover({ attempt: 1, evidence: 'missed' });
+  assert.doesNotThrow(() => source.recover({ attempt: 2, evidence: 'missed' }));
+  assert.deepEqual(infos.filter((l) => l.event === 'sinopac.recover').map((l) => l.fields?.action), ['stream', 'restart-failed', 'stream']);
+});

@@ -72,6 +72,15 @@ export async function within<T>(promise: Promise<T>, what: string | (() => strin
   }
 }
 
+/** 查詢沒在時限內回來的次數（整個測試行程）：不是 0 時印一次警告，時間可能不準。 */
+let idleTimeouts = 0;
+/** 等 promise 最多 500 毫秒（真實時間）：查詢卡在手動的計時器上時不會讓測試卡住，但留下痕跡。 */
+async function idleWithin(promise: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = await Promise.race([promise.then(() => false), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), 500); })]).finally(() => clearTimeout(timer));
+  if (late && idleTimeouts++ === 0) process.emitWarning('行情停了的偵測：查快照 500 毫秒內沒回來，手動時鐘照樣往下走（時間可能不準）');
+}
+
 /** 手動的計時器：時鐘走到了才觸發。 */
 export function manualTimers(now: () => Micros): Timers & { fire(): void } {
   let nextId = 1;
@@ -176,6 +185,8 @@ export async function startHarness(options: HarnessOptions): Promise<Harness> {
       sim.pump();
       timers.fire();
       await core.tick();
+      // 行情停了的偵測查快照要經過排程器（記帳寫進資料庫，花的是真的時間）：等它回來再走下一步，時間才準（機器忙時也一樣）。
+      await idleWithin(core.stale.idle());
       await new Promise((resolve) => setImmediate(resolve));
     }
   };

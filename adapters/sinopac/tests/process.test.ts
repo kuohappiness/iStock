@@ -276,3 +276,52 @@ test('補審 N9：停的時候程序 5 秒內沒結束，狀態檔的紀錄留�
   assert.ok(Date.now() - started < 3_000);
   assert.equal((JSON.parse(readFileSync(join(s2.dir, 'state.json'), 'utf8')) as { pid?: number }).pid, undefined, '結束了：紀錄清掉');
 });
+
+test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑的那一個、照當掉的路重啟並算一次；一天 2 次、間隔 10 分鐘，記在狀態檔；重啟只剩最後一次時不做', (t) => {
+  const s = setup(t);
+  const timers = manualTimers();
+  let day = '2026-12-01';
+  const kids: (EventEmitter & { pid: number; exitCode: number | null })[] = [];
+  const killed: number[] = [];
+  const spawn = () => {
+    const kid = Object.assign(new EventEmitter(), { pid: 5000 + kids.length, exitCode: null as number | null });
+    kids.push(kid);
+    return kid as unknown as ChildProcess;
+  };
+  const options = baseOptions(s, { spawn, timers, today: () => day, platform: { processInfo: () => undefined, kill: (pid) => { killed.push(pid); } } });
+  const state = () => JSON.parse(readFileSync(options.stateFile, 'utf8')) as Record<string, number>;
+  const proc = createShioajiProcess(options);
+  assert.equal(proc.recycle(0), false, '還沒啟動');
+  proc.start();
+  const MIN = 60_000;
+  assert.equal(proc.recycle(0), true);
+  assert.deepEqual(killed, [5000]);
+  kids[0]!.emit('close', null, 'SIGTERM');
+  assert.equal(proc.state.kind, 'restarting');
+  assert.equal(state().restarts, 1, '算進今天的重啟次數');
+  assert.equal(state().recycles, 1);
+  timers.due.shift()!.fn();
+  assert.equal(kids.length, 2, '照間隔重啟');
+  assert.equal(proc.recycle(9 * MIN), false, '間隔不到 10 分鐘');
+  // 伺服器重開（新的程序管理、同一個狀態檔）：照樣算。
+  void proc.stop();
+  assert.equal(proc.recycle(20 * MIN), false, '停下之後');
+  const again = createShioajiProcess(options);
+  again.start();
+  assert.equal(again.recycle(20 * MIN), true, '第 2 次');
+  kids.at(-1)!.emit('close', null, 'SIGTERM');
+  timers.due.shift()!.fn();
+  assert.equal(again.recycle(40 * MIN), false, '一天最多 2 次（伺服器重開也照算）');
+  // 隔天重新算；但今天的重啟只剩最後一次時不做（留給真的當掉）。
+  day = '2026-12-02';
+  assert.equal(again.recycle(60 * MIN), true, '隔天重新算');
+  kids.at(-1)!.emit('close', null, 'SIGTERM');
+  timers.due.shift()!.fn();
+  void again.stop();
+  writeFileSync(options.stateFile, JSON.stringify({ day, restarts: 4 }));
+  const nearLimit = createShioajiProcess(options);
+  nearLimit.start();
+  assert.equal(nearLimit.recycle(120 * MIN), false, '今天的重啟只剩 1 次');
+  assert.equal(nearLimit.state.kind, 'running');
+  void nearLimit.stop();
+});
