@@ -181,19 +181,22 @@ test('8-2 check-secrets 與 check-secrets-tokens 合起來有次數限制，用�
   for (let i = 0; i + 10 <= apiKey.length; i++) assert.ok(!text.includes(apiKey.slice(i, i + 10)));
 });
 
-test('8-2 check-secrets 只在錄行情的資料夾只有服務的帳號能寫時才掃它；不是的話不掃、算沒讀到', async (t) => {
-  const { commands, secretKey, repo } = await setup(t);
+test('8-2 check-secrets 在錄行情的資料夾只比永豐的兩把（使用者的帳號放得進檔），其他位置也比保管處其他的值；印出沒辦法比的值的個數', async (t) => {
+  const { commands, secretKey, repo, vault, dir } = await setup(t);
+  const token = 'finlab-refresh-token-for-test-0123456789'; // leak-ok: 測試用的假值
+  await vault.set(FINLAB_SECRETS.refreshToken, token);
+  await vault.set(FINLAB_SECRETS.sessionId, 'ab:cd:ef'); // leak-ok: 測試用的假值，每段都太短
   const recordings = join(repo, '.local', 'recordings');
-  mkdirSync(recordings, { recursive: true, mode: 0o755 });
-  writeFileSync(join(recordings, 'planted.txt'), `x ${secretKey} y\n`);
-  const open = await commands['check-secrets']!({}) as { found: number; unread: number; unreadPaths: { at: string; path: string }[] };
-  assert.equal(open.found, 0, '使用者的帳號寫得到時不掃');
-  assert.equal(open.unread, 1);
-  assert.deepEqual(open.unreadPaths, [{ at: '錄的行情', path: '.' }]);
-  currentPlatform().preparePrivateDir(recordings);
-  const closed = await commands['check-secrets']!({}) as { found: number; unread: number; hits: { at: string; path: string; count: number }[] };
-  assert.equal(closed.unread, 0);
-  assert.deepEqual(closed.hits, [{ at: '錄的行情', path: 'planted.txt', count: 1 }]);
+  mkdirSync(recordings, { recursive: true });
+  writeFileSync(join(recordings, 'other.txt'), `x ${token} y\n`);
+  const other = await commands['check-secrets']!({}) as { found: number; unread: number; unchecked: number };
+  assert.deepEqual({ found: other.found, unread: other.unread, unchecked: other.unchecked }, { found: 0, unread: 0, unchecked: 1 }, '錄行情的資料夾不比其他的值');
+  writeFileSync(join(recordings, 'sinopac.txt'), `x ${secretKey} y\n`);
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  writeFileSync(join(dir, 'logs', 'other.log'), `x ${token} y\n`);
+  const both = await commands['check-secrets']!({}) as { found: number; hits: { at: string; path: string; count: number }[] };
+  assert.equal(both.found, 2);
+  assert.deepEqual(both.hits, [{ at: '資料夾', path: join('logs', 'other.log'), count: 1 }, { at: '錄的行情', path: 'sinopac.txt', count: 1 }]);
 });
 
 test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {

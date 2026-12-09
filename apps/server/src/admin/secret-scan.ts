@@ -44,7 +44,7 @@ export function variants(secret: string): { plain: string[]; base64: string[] } 
   return { plain, base64: [...base64] };
 }
 
-/** 比對器：給一段字（像金鑰的字段），回裡面有沒有對得上的。unchecked：保管處其他的值裡，沒有任何一段比得到的個數。 */
+/** 比對器：給一段字（像金鑰的字段），回裡面有沒有對得上的。unchecked：保管處其他的值裡，沒有任何一段比得到的值的個數（空的不算）。 */
 export interface Matcher {
   (token: string): boolean;
   readonly unchecked: number;
@@ -63,7 +63,7 @@ export interface MatchTargets {
 }
 
 export function createMatcher(targets: MatchTargets): Matcher {
-  /** 片段的長度 → 片段。 */
+  /** 永豐兩把的片段：長度 → 片段（只有 PREFIX、MIN_RUN、MIN_RUN_B64 三種長度）。 */
   const byLength = new Map<number, Set<string>>();
   const add = (needle: string) => {
     let set = byLength.get(needle.length);
@@ -77,21 +77,24 @@ export function createMatcher(targets: MatchTargets): Matcher {
     for (const v of plain) windows(v, MIN_RUN);
     for (const v of base64) windows(v, MIN_RUN_B64);
   }
+  /** 其他的值整段比的那幾段（個數少，直接找子字串）。 */
+  const whole = new Set<string>();
   let unchecked = 0;
   for (const value of targets.whole) {
     let any = false;
     for (const [part] of value.matchAll(TOKEN)) {
       any = true;
-      if (part.length <= WHOLE_MAX) { add(part); continue; }
-      for (let i = 0; i + WHOLE_MAX <= part.length; i += WHOLE_MAX) add(part.slice(i, i + WHOLE_MAX));
-      add(part.slice(-WHOLE_MAX));
+      if (part.length <= WHOLE_MAX) { whole.add(part); continue; }
+      for (let i = 0; i + WHOLE_MAX <= part.length; i += WHOLE_MAX) whole.add(part.slice(i, i + WHOLE_MAX));
+      whole.add(part.slice(-WHOLE_MAX));
     }
-    if (!any) unchecked++;
+    if (value && !any) unchecked++;
   }
   const lengths = [...byLength.entries()].sort((x, y) => x[0] - y[0]);
+  const wholeList = [...whole];
   const match = (token: string) => {
     for (const [n, set] of lengths) for (let i = 0; i + n <= token.length; i++) if (set.has(token.slice(i, i + n))) return true;
-    return false;
+    return wholeList.some((w) => token.includes(w));
   };
   return Object.assign(match, { unchecked });
 }
@@ -144,7 +147,8 @@ export async function readInChunks(path: string, onText: (text: string) => numbe
   try {
     const size = statSync(path).size;
     let found = 0;
-    const overlap = 256;
+    // 最長的比對片段（WHOLE_MAX 個字）在 UTF-16 裡是兩倍的位元組，跨段的也要完整落在重疊裡。
+    const overlap = 2 * WHOLE_MAX;
     const buffer = Buffer.alloc(Math.min(CHUNK, Math.max(size, 1)));
     let carry = '';
     for (let pos = 0; pos < size;) {

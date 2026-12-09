@@ -237,7 +237,10 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
       // 伺服器正常停下：核心停下（來源停了、資料庫關了）之後，等 shioaji 結束，再請它向永豐登出、清掉登入暫存（8-1 補做）。
       // 排在核心之後：登出要連外網，不讓它擋住資料庫正常關，核心停之前來源也不會被當成還連著、白送查詢。
       host.onStopped(async () => { await source?.close(); });
-      /** 比對器（只在伺服器裡）：永豐的兩把照 admin/secret-scan.ts 的規則，保管處其他的值只比固定位置的幾段。 */
+      /**
+       * 比對器（只在伺服器裡）：永豐的兩把照 admin/secret-scan.ts 的規則；full 另外整段比保管處其他的值，
+       * sinopac 只比永豐的兩把（錄行情的資料夾用：它在 repo 底下，使用者的帳號放得進檔，只會有永豐的推播）。
+       */
       const matcher = () => {
         const vault = host.vault();
         const apiKey = vault.get(SINOPAC_SECRETS.apiKey);
@@ -245,7 +248,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         if (!apiKey || !secretKey) throw new AdminError('保管處裡沒有永豐的金鑰：先用 set-secret 存');
         const others = vault.names().filter((n) => n !== SINOPAC_SECRETS.apiKey && n !== SINOPAC_SECRETS.secretKey)
           .map((n) => vault.get(n)).filter((v): v is string => typeof v === 'string');
-        return createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: others });
+        return { full: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: others }), sinopac: createMatcher({ prefixed: [apiKey], anywhere: [secretKey], whole: [] }) };
       };
       const checks = options.secretChecks ?? SECRET_CHECKS;
       // 不受改系統時間影響的時鐘。
@@ -366,7 +369,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         },
 
         'check-secrets': async () => {
-          const match = matcher();
+          const { full, sinopac } = matcher();
           const left = takeCheck('service', checks.runNeeds);
           const vaultFile = join(options.dataDir, 'vault.json');
           const recordings = join(repoRoot, '.local', 'recordings');
@@ -374,26 +377,26 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const temp = options.scanRoots?.temp ?? tmpdir();
           const optional = new Set([recordings, temp]);
           const finlab = join(options.dataDir, 'finlab');
-          // 錄行情的資料夾在 repo 底下，上層使用者的帳號寫得到：只有服務的帳號能寫（掃之前與掃完各看一次）才算它的結果，
-          // 否則不掃、算沒讀到（使用者帳號放進去的檔不拿來比對）。
-          const recordingsPrivate = () => !existsSync(recordings) || options.platform.checkPrivate(recordings, 'dir').ok;
-          const before = recordingsPrivate();
-          const result = await scanPaths(
-            [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])],
-            (text) => countIn(text, match),
-            { skip: (path) => (!before && path === recordings) || path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
+          const roots = [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])];
+          // 錄行情的資料夾（第 1 個位置）在 repo 底下，使用者的帳號放得進檔：只比永豐的兩把（sinopac）。其他位置比全部（full）。
+          const others = await scanPaths(
+            roots.filter((_, i) => i !== 1),
+            (text) => countIn(text, full),
+            // 錄行情的資料夾在別的位置底下時（測試把家目錄設成 repo）也不在這裡掃。
+            { skip: (path) => path === recordings || path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
           );
-          if (!before || !recordingsPrivate()) {
-            result.found -= result.hits.filter((h) => h.root === 1).reduce((n, h) => n + h.count, 0);
-            result.hits = result.hits.filter((h) => h.root !== 1);
-            result.unread++;
-            result.unreadPaths.push({ root: 1, path: '.' });
-          }
+          const recorded = await scanPaths([recordings], (text) => countIn(text, sinopac), { optional: (path) => optional.has(path) });
+          const at = (root: number) => (root === 0 ? 0 : root + 1);
+          const result = {
+            found: others.found + recorded.found, files: others.files + recorded.files, unread: others.unread + recorded.unread,
+            hits: [...others.hits.map((h) => ({ ...h, root: at(h.root) })), ...recorded.hits.map((h) => ({ ...h, root: 1 }))],
+            unreadPaths: [...others.unreadPaths.map((u) => ({ ...u, root: at(u.root) })), ...recorded.unreadPaths.map((u) => ({ ...u, root: 1 }))],
+          };
           // 位置用名稱代替完整路徑（服務帳號的家目錄等不印出來）；相對路徑與處數讓人知道是哪個檔，不含內容。
           const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
           const label = <T extends { root: number }>(x: T) => { const { root, ...rest } = x; return { at: names[root] ?? String(root), ...rest }; };
-          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: match.unchecked, left });
-          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: match.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined };
+          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: full.unchecked, left });
+          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined };
         },
 
         // istock-admin 送來使用者那邊的字段（去掉重複的），回對得上的那幾個的位置。
@@ -401,7 +404,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const tokens = args.tokens;
           if (!Array.isArray(tokens) || tokens.length > 10_000 || !tokens.every((t) => typeof t === 'string' && t.length <= TOKEN_MAX)) throw new AdminError('字段的格式不對');
           if ((tokens as string[]).reduce((n, t) => n + t.length, 0) > SECRET_BATCH_CHARS) throw new AdminError('一批的字段太多');
-          const match = matcher();
+          const match = matcher().full;
           const left = takeCheck('tokens');
           const matches: number[] = [];
           (tokens as string[]).forEach((t, i) => { if (match(t)) matches.push(i); });

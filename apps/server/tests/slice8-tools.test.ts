@@ -23,9 +23,9 @@ const KEY2 = [...randomBytes(32)].map((b) => B58[b % 58]).join(''); // leak-ok: 
 const fake = (n: number) => [...randomBytes(n)].map((b) => B58[b % 58]).join('');
 const OTHER = fake(40); // leak-ok: 每次隨機產生的假值（保管處其他的值）
 const SHORT = fake(12); // leak-ok: 同上，比較短的
-const LONG = fake(300); // leak-ok: 同上，比 256 個字長的
+const LONG = fake(600); // leak-ok: 同上，比 512 個字長的
 /** 比對器：KEY 是 API 金鑰，KEY2 是另一把；其他的值：OTHER（前面接一段不像金鑰的字）、SHORT、LONG、每段都太短的一個。 */
-const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], whole: [`head.${OTHER}`, SHORT, LONG, 'abc:def:ghi'] });
+const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], whole: [`head.${OTHER}`, SHORT, LONG, 'abc:def:ghi', ''] });
 
 function tempDirFor(t: { after(fn: () => void): void }) {
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8-'));
@@ -59,7 +59,8 @@ test('8-2 比對的範圍：API 金鑰的開頭 10 個字、兩把金鑰任何�
   assert.equal(countIn(SHORT.slice(0, 11), match), 0);
   assert.equal(countIn(LONG, match), 1);
   assert.equal(countIn(LONG.slice(0, 256), match), 1);
-  assert.equal(countIn(LONG.slice(44), match), 1, '最後一段對齊結尾');
+  assert.equal(countIn(LONG.slice(256, 512), match), 1, '中間那段');
+  assert.equal(countIn(LONG.slice(344), match), 1, '最後一段對齊結尾');
   assert.equal(countIn(LONG.slice(1, 257), match), 0, '錯開一個字不算');
   assert.equal(match.unchecked, 1, '每段都不到 10 個字的值沒辦法比，報出個數');
 });
@@ -108,9 +109,14 @@ test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒�
   mkdirSync(join(dir, 'skip'));
   writeFileSync(join(dir, 'skip', 'a.log'), KEY);
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
+  // UTF-16 的檔：256 個字的一段是 512 個位元組，跨過讀檔的分段也找得到。
+  const wide = Buffer.alloc(9 * 1024 * 1024, 0x20);
+  wide.write(LONG.slice(0, 256), 8 * 1024 * 1024 - 300, 'utf16le');
+  writeFileSync(join(dir, 'wide.bin'), wide);
   const match = matcher();
   const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
-  assert.deepEqual(result, { found: 1, files: 2, unread: 1, hits: [{ root: 0, path: 'big.bin', count: 1 }], unreadPaths: [{ root: 1, path: '.' }] }, '不存在的位置算沒讀到；找到的與讀不到的報出在哪裡（不含內容）');
+  result.hits.sort((x, y) => x.path.localeCompare(y.path));
+  assert.deepEqual(result, { found: 2, files: 3, unread: 1, hits: [{ root: 0, path: 'big.bin', count: 1 }, { root: 0, path: 'wide.bin', count: 1 }], unreadPaths: [{ root: 1, path: '.' }] }, '不存在的位置算沒讀到；找到的與讀不到的報出在哪裡（不含內容）');
   const optional = await scanPaths([join(dir, 'gone')], () => 0, { optional: () => true });
   assert.deepEqual(optional, { found: 0, files: 0, unread: 0, hits: [], unreadPaths: [] });
 });

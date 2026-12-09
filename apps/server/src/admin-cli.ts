@@ -303,7 +303,7 @@ async function printSecrets(server: SecretsResult, platform: ReturnType<typeof c
   for (const h of server.hits ?? []) console.log(`  找到｜${h.at}｜${h.path}｜${h.count} 處`);
   for (const u of server.unreadPaths ?? []) console.log(`  讀不到｜${u.at}｜${u.path}`);
   // 保管處裡永豐以外的值，沒有一段長到能比對的（只印個數）：那幾個值找不到，不影響通過與否。
-  if (server.unchecked) console.log(`  保管處裡有 ${server.unchecked} 個值太短、沒有比對`);
+  if (server.unchecked) console.log(`  保管處裡有 ${server.unchecked} 個值沒有任何一段比得到（每段都太短）`);
   console.log(`這個帳號這邊：掃了 ${user.files} 個檔、${user.processes} 個程序的命令列，找到 ${user.found} 處${user.unread ? `；${user.unread} 個位置讀不到` : ''}`);
   const found = server.found + user.found;
   const unread = server.unread + user.unread;
