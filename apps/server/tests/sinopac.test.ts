@@ -111,7 +111,7 @@ test('6a 模式不是預期的那一個（例如要正式卻是模擬）：不�
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
 });
 
-test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數）：不訂閱、狀態寫出來；鎖打開之後照常訂', async (t) => {
+test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數）：不訂閱、不開 SSE、狀態寫出來；鎖打開之後照常訂', async (t) => {
   const { fake, adapter } = await setup(t);
   assert.ok((await adapter.instruments()).ok);
   const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
@@ -133,6 +133,10 @@ test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數�
   fake.harness = { enabled: true, mode: 'all', bootstrap: 'from-somewhere-unknown' };
   await adapter.subscribe(id, 'trade');
   assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=other');
+  // 啟動時也看：沒鎖就不開 SSE（第 2 輪 N3）。
+  adapter.start();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/data').length, 0, '沒有打開 SSE');
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
   fake.harness = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
   assert.ok((await adapter.subscribe(id, 'trade')).ok);

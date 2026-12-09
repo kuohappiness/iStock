@@ -54,7 +54,7 @@ export function describeHarness(info: WireInfo): string {
   const h = info.agent_harness;
   if (!h) return '沒有 agent_harness';
   const pick = (value: unknown, known: readonly string[]) => (value === undefined || value === null ? 'none' : typeof value === 'string' && known.includes(value) ? value : 'other');
-  const enabled = h.enabled === true ? 'true' : h.enabled === false ? 'false' : 'none';
+  const enabled = h.enabled === true ? 'true' : h.enabled === false ? 'false' : h.enabled === undefined || h.enabled === null ? 'none' : 'other';
   return `enabled=${enabled} mode=${pick(h.mode, ['off', 'production', 'all'])} bootstrap=${pick(h.bootstrap, ['one_shot_ipc', 'environment'])}`;
 }
 
@@ -161,7 +161,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!info.ok) mode = 'unreachable';
       else if (info.value.simulation !== options.expectSimulation) mode = 'mismatch';
       else mode = harnessLocked(info.value) ? 'ok' : 'unlocked';
-      if (info.ok) harness = describeHarness(info.value);
+      // 連不到時清掉：不印上一個程序的狀態（第 2 輪 N6）。
+      harness = info.ok ? describeHarness(info.value) : '';
       if (mode === 'mismatch' || mode === 'unlocked') status('down');
       return mode;
     })().finally(() => { modeChecking = undefined; });
