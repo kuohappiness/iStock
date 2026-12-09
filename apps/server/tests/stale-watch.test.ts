@@ -156,7 +156,7 @@ test('forget（新訂到一檔）：只把那一檔從基準拿掉，其他照�
   s.watch.forget('SIM:A');
   await s.run(100);
   // 61 的基準只剩 B（5 → 5，沒變大）：91 安靜，不判定；A 從 91 那份起照比。
-  assert.deepEqual(s.stale, []);
+  assert.equal(s.stale.length, 0);
   assert.deepEqual(s.seconds(), [61, 91]);
   await s.run(160);
   assert.deepEqual(s.stale.map((x) => [x.evidence, x.at / S]), [['missed', 154]]);
