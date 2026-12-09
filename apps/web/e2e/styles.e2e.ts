@@ -293,7 +293,7 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
   }
 });
 
-test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不糊要實機看）：頂端正中間往下 4 像素點到的是一條 fixed、夠寬、不透明、和上面那條同色的窄條，更新提示出現時也是；不蓋到上面那條的字；電腦沒有', async () => {
+test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不糊要實機看）：頂端正中間往下 4 像素點到的是一條 fixed、夠寬、不透明、和上面那條同色的窄條，更新提示出現時也是；不蓋到上面那條的字；沒有觸控螢幕的電腦沒有', async () => {
   for (const [name, layout] of [['iphone', { ...devices['iPhone 13'] }], ['ipad', { ...devices['iPad (gen 7)'] }], ['desktop', { ...DESKTOP }]] as const) {
     const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
     try {
@@ -320,7 +320,7 @@ test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不�
           banner.remove();
           return { display: s.display, position: s.position, top: r.top, bottom: r.bottom, width: r.width, height: r.height, color: s.backgroundColor, alpha: alpha(s.backgroundColor), bar: getComputedStyle(bar).backgroundColor, contentTop, vw, hit: hit === strip, hitWithBanner: hitWithBanner === strip };
         });
-        if (name === 'desktop') { assert.equal(edge.display, 'none', '電腦沒有這一條'); continue; }
+        if (name === 'desktop') { assert.equal(edge.display, 'none', '沒有觸控螢幕的電腦沒有這一條'); continue; }
         assert.equal(edge.position, 'fixed', `${name} ${route}：fixed`);
         assert.ok(edge.top <= 0 && edge.bottom > 4, `${name} ${route}：蓋到頂端往下 4 像素（${edge.top}～${edge.bottom}）`);
         assert.ok(edge.width >= 0.9 * (edge.vw - 8), `${name} ${route}：寬度至少九成（${edge.width}／${edge.vw}）`);

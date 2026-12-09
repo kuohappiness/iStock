@@ -31,7 +31,7 @@ input::placeholder { color: var(--muted); }
    找到就用它的底色補滿狀態列、不畫模糊（https://github.com/rexdotsh/ios-pwa-top-blur 整理 WebKit 的規則）。
    上面那條改 sticky（PR #122）在 iPhone 實機沒效，原因還沒確定；改成最上面一條 fixed、和上面那條同色的窄條，蓋在它的上內距上、看不出來；
    高度超過 10 像素，WebKit 直接讀底色、不取樣。不設 pointer-events: none：那 12 像素是內距，沒有可點的東西，命中也不必靠 WebKit 略過它。
-   只在有觸控的裝置（iPhone、iPad，接了觸控板的 iPad 也算）加，電腦的版面不變。面板底色調成半透明時窄條會比上面那條濃一點（backlog）。 */
+   只在有觸控的裝置（iPhone、iPad，接了觸控板的 iPad 也算）加；沒有觸控螢幕的電腦版面不變，觸控筆電上面那條高 6 像素。面板底色調成半透明時窄條會比上面那條濃一點（backlog）。 */
 .top-edge { display: none; }
 @media (any-pointer: coarse) {
   .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--panel); }
