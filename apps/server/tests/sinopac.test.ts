@@ -111,6 +111,30 @@ test('6a 模式不是預期的那一個（例如要正式卻是模擬）：不�
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
 });
 
+test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數）：不訂閱、狀態寫出來；鎖打開之後照常訂', async (t) => {
+  const { fake, adapter } = await setup(t);
+  assert.ok((await adapter.instruments()).ok);
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  const unlocked = [
+    null,
+    { enabled: false, mode: 'all', bootstrap: 'one_shot_ipc' },
+    { enabled: true, mode: 'production', bootstrap: 'one_shot_ipc' },
+    { enabled: true, mode: 'all', bootstrap: 'environment' },
+    { enabled: true, mode: 'all' },
+    { mode: 'off' },
+  ];
+  for (const harness of unlocked) {
+    fake.harness = harness;
+    const result = await adapter.subscribe(id, 'trade');
+    assert.equal(result.ok, false, JSON.stringify(harness));
+    assert.equal(adapter.mode, 'unlocked', JSON.stringify(harness));
+  }
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
+  fake.harness = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
+  assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  assert.equal(adapter.mode, 'ok');
+});
+
 test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
   const { fake, adapter } = await setup(t);
   assert.ok((await adapter.instruments()).ok);

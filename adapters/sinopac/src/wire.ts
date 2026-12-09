@@ -40,7 +40,8 @@ export const isAllowed = (method: string, path: string): boolean => PATTERNS.som
 
 export type WireExchange = 'TSE' | 'OTC';
 
-export interface WireInfo { version?: string; simulation: boolean }
+/** agent_harness：官方的下單鎖（AGENT_HARNESS.md〈Execution procedure〉第 1 點列的欄位；只讀這三個）。 */
+export interface WireInfo { version?: string; simulation: boolean; agent_harness?: { enabled?: boolean; mode?: string; bootstrap?: string | null } | null }
 export interface WireUsage { connections: number; bytes: number; limit_bytes: number; remaining_bytes: number }
 
 /** 商品清單的一筆（只有代號與市場；名稱、參考價在 /contracts/{code}/info）。exchange 也可能是興櫃（OES）等，轉接器只留 TSE、OTC。 */
