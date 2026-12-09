@@ -2,7 +2,8 @@
 // - 訂閱之前先讀 GET /api/v1/info（不用認證）確認模式是預期的那一個（simulation 欄位）；不是就不訂、狀態寫出來（mode）。
 //   SSE 斷線重連之後再確認一次；模式不對或連不到時不開 SSE，照重連的間隔再試。
 //   同一個回應裡的下單鎖（agent_harness）也要是開著的（enabled、mode all、密鑰走 one_shot_ipc，process.ts 檔頭〈下單鎖〉）；
-//   沒開就當成模式不對（unlocked）：不訂、狀態寫出來。金鑰暫時有「交易」權限，鎖沒開就不用它（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）。
+//   沒開就當成模式不對（unlocked）：不訂、狀態寫出來，check-source 不過。這是提醒，不是隔離：快照、歷史 K、商品清單照送，
+//   shioaji 也照樣開著（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）。
 // - SSE 連上（回應 200）之後，把訂著的重新送一次（`shioaji` 重啟會忘掉），全部送成功才告訴核心「連上了」；
 //   送失敗的照重連的間隔再送（狀態留在重連中），來源明確拒絕的（不認得、超過上限）不再送、記在 warnings。
 // - 商品清單：核心同一天重開時不會再呼叫 instruments()（用存下來的），所以訂閱、快照、歷史要用到時，清單是空的就先讀一次。
@@ -48,6 +49,15 @@ export function harnessLocked(info: WireInfo): boolean {
   return h?.enabled === true && h.mode === 'all' && h.bootstrap === 'one_shot_ipc';
 }
 
+/** check-source 印的下單鎖狀態：只印認得的值，其他的寫 other（不把回應的原文帶出去；審查 F4）。 */
+export function describeHarness(info: WireInfo): string {
+  const h = info.agent_harness;
+  if (!h) return '沒有 agent_harness';
+  const pick = (value: unknown, known: readonly string[]) => (value === undefined || value === null ? 'none' : typeof value === 'string' && known.includes(value) ? value : 'other');
+  const enabled = h.enabled === true ? 'true' : h.enabled === false ? 'false' : 'none';
+  return `enabled=${enabled} mode=${pick(h.mode, ['off', 'production', 'all'])} bootstrap=${pick(h.bootstrap, ['one_shot_ipc', 'environment'])}`;
+}
+
 export interface SinopacAdapterOptions {
   client: ShioajiClient;
   /** 預期的模式：骨架接行情用正式模式（第 8 段），開發與測試用模擬模式。 */
@@ -67,6 +77,8 @@ export interface SinopacAdapterOptions {
 export interface SinopacAdapter extends Adapter {
   /** 最近一次確認模式的結果。 */
   readonly mode: ModeCheck;
+  /** 最近一次讀到的下單鎖狀態（describeHarness；還沒讀過是空字串）。 */
+  readonly harness: string;
   /** 換算有問題、沒送出的筆數（依代碼分）。 */
   readonly warnings: ReadonlyMap<string, number>;
   /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
@@ -124,6 +136,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   let loading: Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> | undefined;
   const warnings = new Map<string, number>();
   let mode: ModeCheck = 'unknown';
+  let harness = '';
   let modeChecking: Promise<ModeCheck> | undefined;
   let closeStream: (() => void) | undefined;
   let reconnectTimer: unknown;
@@ -148,6 +161,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!info.ok) mode = 'unreachable';
       else if (info.value.simulation !== options.expectSimulation) mode = 'mismatch';
       else mode = harnessLocked(info.value) ? 'ok' : 'unlocked';
+      if (info.ok) harness = describeHarness(info.value);
       if (mode === 'mismatch' || mode === 'unlocked') status('down');
       return mode;
     })().finally(() => { modeChecking = undefined; });
@@ -349,6 +363,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   return {
     source: SOURCE,
     get mode() { return mode; },
+    get harness() { return harness; },
     get warnings() { return warnings; },
 
     start() {

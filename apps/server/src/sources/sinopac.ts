@@ -348,7 +348,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const same = names.length === expected.size && names.every((n) => expected.has(n));
           checks.push({ name: '給子程序的環境變數就是列出來的那幾個（實際的子程序看單元測試 6-4）', ok: same, detail: names.join(',') });
           // 下單鎖（金鑰暫時有「交易」權限）：/api/v1/info 說鎖開著、模擬與正式都鎖、密鑰經標準輸入給（unlocked 就是沒開）。
-          checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}，下單鎖開著`, ok: s.adapter.mode === 'ok', detail: s.adapter.mode });
+          checks.push({ name: `/api/v1/info 的模式是${options.production ? '正式' : '模擬'}，下單鎖開著`, ok: s.adapter.mode === 'ok', detail: s.adapter.harness ? `${s.adapter.mode}（${s.adapter.harness}）` : s.adapter.mode });
           // 8-1：上傳的網頁程式不用金鑰就打得開、又和它的介面同一個網站，等於繞過金鑰：一個都不能有（伺服器自己不會上傳）。
           const apps = await s.client.get<unknown>('/api/v1/apps');
           const appCount = apps.ok ? countApps(apps.value) : undefined;

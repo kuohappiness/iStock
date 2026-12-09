@@ -129,10 +129,15 @@ test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數�
     assert.equal(result.ok, false, JSON.stringify(harness));
     assert.equal(adapter.mode, 'unlocked', JSON.stringify(harness));
   }
+  // 看得出是哪一欄不對；不認得的值不印原文。
+  fake.harness = { enabled: true, mode: 'all', bootstrap: 'from-somewhere-unknown' };
+  await adapter.subscribe(id, 'trade');
+  assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=other');
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, 0, '沒有送出訂閱');
   fake.harness = { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' };
   assert.ok((await adapter.subscribe(id, 'trade')).ok);
   assert.equal(adapter.mode, 'ok');
+  assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=one_shot_ipc');
 });
 
 test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
