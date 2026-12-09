@@ -1,5 +1,5 @@
 // 關於頁的「頂端檢查」（iPhone 頂端模糊那一串，2026-12-09）：從量到的數字判斷是哪一種情況，給使用者一句看得懂的話。
-// 數字用 iPhone 17 Pro 直放：螢幕 874 高、狀態列 62（https://github.com/rexdotsh/ios-pwa-top-blur 量到的）。
+// 數字用 https://github.com/rexdotsh/ios-pwa-top-blur 在模擬器量到的直放 iPhone：螢幕 874 高、狀態列 62。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { topVerdict, type TopFacts } from '../src/top-check.ts';
