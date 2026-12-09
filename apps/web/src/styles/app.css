@@ -29,12 +29,15 @@ input::placeholder { color: var(--muted); }
 /* iOS 26 起主畫面 App 會在頂端蓋一層模糊（Liquid Glass 的 scroll edge effect），把上面那條的第一行字蓋糊（使用者 2026-12-09 iPhone 實機）。
    WebKit 在畫面頂端正中間、往下約 4 像素的地方找元素，往上找第一個 position: fixed 或 sticky、寬度至少九成、不透明的，
    找到就用它的底色補滿狀態列、不畫模糊（https://github.com/rexdotsh/ios-pwa-top-blur 整理 WebKit 的規則）。
-   上面那條改 sticky 在實機沒效（外層不捲動，可能不算 sticky），改成最上面一條 fixed、和上面那條同色的窄條，蓋在它的上內距上、看不出來；
-   高度超過 10 像素，WebKit 直接讀底色、不取樣。只在觸控裝置（iPhone、iPad）加，電腦的版面不變。 */
+   上面那條改 sticky（PR #122）在 iPhone 實機沒效，原因還沒確定；改成最上面一條 fixed、和上面那條同色的窄條，蓋在它的上內距上、看不出來；
+   高度超過 10 像素，WebKit 直接讀底色、不取樣。不設 pointer-events: none：那 12 像素是內距，沒有可點的東西，命中也不必靠 WebKit 略過它。
+   只在有觸控的裝置（iPhone、iPad，接了觸控板的 iPad 也算）加，電腦的版面不變。面板底色調成半透明時窄條會比上面那條濃一點（backlog）。 */
 .top-edge { display: none; }
-@media (pointer: coarse) {
-  .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--panel); pointer-events: none; }
+@media (any-pointer: coarse) {
+  .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--panel); }
   .topbar { padding-top: calc(env(safe-area-inset-top) + 12px); }
+  /* 窄條蓋在上面：上面那條裡的焦點框往內畫，上緣才不被蓋掉 */
+  .topbar :focus-visible { outline-offset: -2px; }
 }
 .brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
 .status { display: flex; gap: var(--space-sm); }

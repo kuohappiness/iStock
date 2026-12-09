@@ -5,6 +5,7 @@
 // - service worker（sw.js）在打包時產生：預先快取的只有外殼（index.html、主程式與它直接引用的檔、圖示）；
 //   模組的檔第一次用到時快取；/api、/ws 一律不經過快取。
 // - 圖示放在 repo 根目錄的 assets/icons/（偵測器只准二進位檔放那裡），打包時複製過去。
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -112,8 +113,23 @@ function shellPlugin(): Plugin {
   };
 }
 
+/**
+ * 這一版的代號，顯示在關於頁：手機上跑的是不是剛更新的那一版，對一下就知道（主畫面 App 的外殼是快取優先，要點「有新版本」才換）。
+ * 用 git 的短代號加打包時間（台北）；沒有 git 時只有時間。
+ */
+function buildId(): string {
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(new Date());
+  try {
+    const commit = execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return `${commit}（${time} 打包）`;
+  } catch {
+    return `${time} 打包`;
+  }
+}
+
 export default defineConfig({
   root: HERE,
+  define: { __ISTOCK_BUILD__: JSON.stringify(buildId()) },
   base: '/',
   publicDir: false,
   plugins: [svelte(), dockviewCss(), shellPlugin()],
