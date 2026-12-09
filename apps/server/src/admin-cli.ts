@@ -22,7 +22,7 @@ interface PerfUpload { device: string; frameMs: number; switches: number; frames
 
 const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   status               伺服器的狀態（能不能服務、配對了幾台、私人網路的網址設了沒）
-  doctor               安全檢查：每一項印「通過、沒通過」
+  doctor               安全檢查與休市日的表：每一項印「通過、沒通過」
   pair                 產生配對碼（5 分鐘內有效、只能用一次）
   devices              配對過的裝置
   revoke <裝置代號>    撤銷一台裝置（馬上斷線）

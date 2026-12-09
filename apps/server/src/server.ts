@@ -11,7 +11,7 @@ import { createLogger } from './core/log.ts';
 import type { Logger } from './core/log.ts';
 import { realTimers } from './core/scheduler.ts';
 import type { Timers } from './core/scheduler.ts';
-import type { TradingCalendar } from './core/calendar.ts';
+import { holidayTableCheck, type TradingCalendar } from './core/calendar.ts';
 import { AdminChannelBusyError, AdminError, createAdminChannel } from './admin/channel.ts';
 import type { AdminChannel, AdminCommand } from './admin/channel.ts';
 import { createKeepAwake } from './core/keep-awake.ts';
@@ -36,7 +36,7 @@ import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
 import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
-import { isTradingDayText, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isTradingDayText, localParts, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import type { VapidKeys } from './net/webpush.ts';
@@ -329,6 +329,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         { name: 'Funnel 的檢查', ok: funnel.state.serving, detail: status().funnel },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
         { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
+        { name: '休市日的表有今年（12 月起也要有明年）', ...holidayTableCheck(options.calendar, options.venue, localParts(options.clock.now(), options.venue).day) },
       ];
       return checks.map((c) => ({ name: c.name, ok: c.ok, detail: c.detail }));
     },

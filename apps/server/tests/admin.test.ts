@@ -163,6 +163,7 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
   // 7-1、7-2：區網的位址連不上（伺服器只聽 127.0.0.1）；log 是乾淨的。
   assert.match(doctor.stdout, /通過｜從這台電腦的區網與私人網路位址連不上伺服器/);
   assert.match(doctor.stdout, /通過｜log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值/);
+  assert.match(doctor.stdout, /通過｜休市日的表有今年（12 月起也要有明年）/);
   // log 裡混進配對碼、保管處的值、信箱：doctor 只印找到幾處，不印內容。
   const code = /配對碼：([A-Z2-9]{8})/.exec(pair.stdout)![1]!;
   const fake = [['someone', 'made-up-mail.net'].join('@'), SECRET, code].map((x) => JSON.stringify({ e: 'test', x })).join('\n'); // 信箱在執行時組（偵測器擋整段的信箱）
