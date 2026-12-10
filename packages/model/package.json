@@ -1,6 +1,7 @@
 {
   "name": "@istock/model",
   "version": "0.0.0",
+  "description": "標準資料模型與說明書的格式：每一層之間共用的資料定義",
   "private": true,
   "type": "module",
   "exports": {

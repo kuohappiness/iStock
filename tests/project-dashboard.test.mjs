@@ -163,7 +163,10 @@ test('網頁的每個欄位塞注入字串：只有白名單的標籤與屬性�
     assert.deepEqual(map.problems, [], bad);
     for (const repoUrl of ['', 'https://github.com/o/r/blob/main']) {
       const work = [{ title: bad, status: bad, next: bad, who: bad }];
-      const html = renderPage(map, { work, builtAt: bad, commit: bad, repoUrl, sourceDir: 'docs' });
+      const item = { name: bad, path: bad, description: bad, runsOn: [bad], offers: [bad, bad], needs: [bad], uses: [bad] };
+      const modules = [{ title: bad, where: bad, module: false, note: bad, items: [item] }, { title: bad, where: '', module: true, note: '', items: [item, item] }];
+      const html = renderPage(map, { work, modules, builtAt: bad, commit: bad, repoUrl, sourceDir: 'docs' });
+      assert.match(html, /<h2>模組地圖<\/h2>/);
       const body = html.replace(/<style>[\s\S]*?<\/style>/, '<style></style>').replace(/<script>[\s\S]*?<\/script>/, '<script></script>');
       for (const tag of body.match(/<[^>]*>/g)) {
         const name = /^<\/?([!a-zA-Z][\w-]*)/.exec(tag)?.[1]?.toLowerCase();

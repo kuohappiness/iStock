@@ -144,4 +144,5 @@
 | 伺服器一鍵更新（開發期間） | 已完成 | — | — | 點兩下 `installer/istock-update.cmd`（可以放成桌面捷徑）或跑 `pnpm istock-update`：拉新版，照改到的檔裝套件、打包網頁 App、重開服務，盤中要重開先問；重開用你自己帳號的權限、不跳確認視窗，從別的裝置遠端操作電腦也能更新（[D-008](decisions/D-008.md) 第 6 點、[安裝說明第 12 步](../installer/README.md#12-更新到新版開發期間)） |
 | 狀態板 | 已完成 | — | — | `tools/status-board.mjs` |
 | 專案總覽網頁 | 已完成 | — | — | [規格](tasks/project-dashboard.md) |
+| 專案總覽的模組地圖 | 已完成 | — | — | [規格〈模組地圖〉](tasks/project-dashboard.md#模組地圖)：每次合併從各模組的說明書自動分層畫出現在有哪些模組，手機也能看 |
 | 功能地圖同步檢查 | 已完成 | — | — | `tools/feature-map-sync.mjs`：功能地圖每列的狀態和管它的規格（入口的狀態行或那一節的狀態行）對不上時 CI 失敗；起因是骨架第 5 段合併時漏改這裡 |

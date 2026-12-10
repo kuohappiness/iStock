@@ -1,6 +1,7 @@
 {
   "name": "@istock/web",
   "version": "0.0.0",
+  "description": "網頁 App 的外殼：版面、設定、配對，照說明書載入畫面模組與主題",
   "private": true,
   "type": "module",
   "scripts": {
