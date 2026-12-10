@@ -79,7 +79,7 @@
 - **私人字詞清單**：改檔工具寫清單的檔；指令裡設、換掉、拿掉或印出 `LEAK_SCAN_WORDS`、`CLAUDE_CODE_REMOTE`（`X=…`，不寫 `=` 的 `read`、`printf -v`、`for`、`let`、`((…))` 這類，`unset`、`env -u`、`env -i`、`exec -c`、`printenv`、`env`、`export -p`、`set`、`$LEAK_SCAN_WORDS`、PowerShell 的 `Env:` 與 `[Environment]::`、cmd 的 `%…%`）；用檔名、萬用字元或 `.local` 資料夾碰清單的檔（家目錄的 `~/.local` 不算）；直譯器的程式碼寫到這些或印出整個環境，一律擋。拿掉環境變數之後 git hook 會找不到清單，或改讀工作樹裡誰都寫得進去的檔；換成自編的值，git hook 就拿那份清單比對；值帶著金鑰，不印出來。這層只看得到指令裡直接寫出來的，擋的是不小心或順手的寫法：寫成腳本檔再執行、用變數拼出名稱這類刻意繞過的擋不住。看不到與會誤擋的寫法見 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
 - **commit、merge、pull、push 之前**：這段指令走過的每個資料夾（hook 收到的資料夾、每個 `cd` 的目的地、`-C`）都查 `core.hooksPath` 與 hook 的執行權限。括號、管線、`if` 裡的 `cd` 不一定生效，就每個可能的位置都查。擋下的訊息寫出是哪個 repo（家目錄寫成 `~`）。
 - **看不出內容就擋**：`gh api` 寫入時，網址、`-X` 或 graphql 的查詢是變數或指令替換，看不出寫到哪裡、寫什麼，就擋下（不是寫檔的寫入也一樣），請 Claude 把它直接寫出來。
-- **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效。
+- **出錯就擋**：讀不懂輸入、拆不開的指令、規則載入失敗或丟出錯誤，都 exit 2 擋下；hook 程式當掉或逾時靠 `onFailure: "block"`，要 Claude Code 2.1.295 以上，使用者的電腦上的版本太舊時這一條不生效（2026-12-10 使用者的電腦是 2.1.341，驗過會擋，〈平台事實〉）。
 - **專案討論串的雲端 session**：專案資料夾是 repo 的上一層，讀不到 repo 的 `.claude/settings.json`；`cloud-setup.mjs` 在 setup script 與每次 session 開場時，把 hook 抄進 `~/.claude/settings.json`。抄過去的只在專案資料夾就是這個 repo 時跳過。抄過去的指令跑的是工作樹裡的 hook 檔，工作樹切到哪個 commit 就照那個 commit 的規則：切到這些 hook 合併前的 `main`，Bash 走的是舊版、比較鬆的規則；改檔與 GitHub 工具找不到 `guard-tools.mjs`，以 exit 1 結束而被 `onFailure` 擋下，訊息是「failed; blocking because onFailure is "block"」。用 Bash 切回有 hook 的分支就好。工作樹裡連 Bash 的 hook 檔都沒有時，所有工具都被擋，Claude 自己切不回來，只能開一個新的 session。
 - **改了 hook 的設定之後**：合併後在新的雲端 session 看一次 `~/.claude/settings.json` 的副本是新的，再用一個不會造成影響、應該被擋的呼叫試一次（例如寫一個暫存資料夾裡 `.git/` 底下的檔）。
 - **改了規則之後**：除了 `node --test`，再跑（CI 的 `node22` 每次 push 也會跑）`node tools/hook-fuzz/bash-diff.mjs`（把危險的 git 指令包進各種 bash 寫法，用真的 bash 跑，約 10 秒）與 `node tools/hook-fuzz/git-diff.mjs`（commit、push 的參數用真的 git 跑，約 40 秒）。兩支都 exit 0 才算過，也就是扣掉〈已知的限制〉後漏擋 0。看到新的漏擋：修好，或寫進〈已知的限制〉並加進 `bash-diff.mjs` 的 `KNOWN`。
@@ -98,7 +98,12 @@
 | hook 逾時也擋（`onFailure`） | 暫時加一個 matcher 是 Glob、指令是 `sleep 5`、`timeout` 1 秒的 hook，再呼叫 Glob；對照組是同一個 hook 不加 `onFailure` | 雲端，Claude Code 2.1.332 | 加了：擋下（「timed out; blocking because onFailure is "block"」）；沒加：照常執行 |
 | 用寫暫存檔再改名的方式改 `~/.claude/settings.json`（`cloud-setup.mjs` 的寫法），執行中的 session 也讀得到 | 用改名的方式加上一個 matcher 是 Glob、指令是 `exit 2` 的 hook，呼叫 Glob；再用改名的方式拿掉，連續呼叫兩次 | 同上 | 加上後下一個呼叫就擋下；拿掉後第一個呼叫還被擋，第二個才照常執行（最多晚一個呼叫） |
 | 使用者設定裡的 SessionStart 複本，新 session 開場時真的會跑 | 新開一個專案討論串的雲端 session：專案資料夾（repo 的上一層）沒有 `.claude/settings.json`，看開場的說明 | 雲端，Claude Code 2.1.332（2026-11-30） | 會跑：開場的說明寫著 repo 的 3 個 Claude hook 已接在家目錄的設定、內容沒變，以及私人字詞清單的字數。內容有變時重抄由 `tests/cloud-setup.test.mjs` 測；接續舊的 session 時待驗 |
-| 使用者的 Windows 電腦、PowerShell 工具、2.1.295 以前的 Claude Code（`onFailure` 的版本要求出自 Claude Code 的 [hooks 文件](https://code.claude.com/docs/en/hooks)） | — | — | 待驗 |
+| exit 2 擋得下 Bash 與 PowerShell 工具 | 兩個工具各跑一次 `git commit --dry-run --no-verify -m probe`（放行了也只是試跑，不會做出 commit） | 使用者的 Windows 電腦，Claude Code 2.1.341，開在這個 repo 的資料夾（2026-12-10，骨架回顧的改善 5） | 都擋下，訊息「不用 --no-verify 跳過 hook…」回給 Claude |
+| exit 2 擋得下改檔工具 | Write 一個暫存資料夾裡 `.git/` 底下的檔 | 同上 | 擋下 |
+| `onFailure: "block"`：hook 以 exit 1 結束也擋 | 暫時建 `.claude/settings.local.json`（不進 git），加一個 matcher 是 Glob、指令是 `node -e "process.exit(1)"` 的 hook，再呼叫 Glob；先不加 `onFailure`，再加上 | 同上 | 沒加：照常執行；加了：擋下（「failed; blocking because onFailure is "block"」） |
+| session 中途改 `.claude/settings.local.json` 的 hook | 上一列的探針，之後刪掉那個檔 | 同上 | 改內容：最多晚一個呼叫生效。直接刪掉檔：hook 還在，連續兩次照樣擋；先把內容改成 `{}`，下一個呼叫就照常執行，之後才刪 |
+| 讀檔工具讀不到私人字詞清單（`.claude/settings.json` 的 `permissions.deny`） | 清單建好、`--words-status` 找得到之後：Read 指名 `.local/private-words.txt`，起始行設得比任何檔都長（被放行也讀不到內容）；Grep 指名那個檔、只回檔名；Glob 找 `.local/private-words*`；Grep 搜 `.local` 資料夾、只回檔名 | 同上 | Read 與指名的 Grep 被權限設定拒絕（Read：「File is in a directory that is denied by your permission settings」）；Glob 與搜資料夾的 Grep 回「沒有檔」，檔在卻被濾掉。清單還沒建時先試過一次，Read 與指名的 Grep 一樣被拒絕：權限設定照路徑比對，不看檔在不在 |
+| 2.1.295 以前的 Claude Code（`onFailure` 的版本要求出自 Claude Code 的 [hooks 文件](https://code.claude.com/docs/en/hooks)） | — | — | 沒驗：使用者的電腦上是 2.1.341 |
 
 **服務帳號 × 使用者電腦上的其他軟體**：伺服器在 Windows 服務帳號下跑，靠使用者電腦上其他軟體或系統元件的行為（裝在那台的 Tailscale、效能計數器、`shioaji` 這類），一條一列記在這裡。使用者電腦上才有的軟體，排在第一次握手（〈接新的外部來源〉）先驗；Windows 內建的，照樣先在 GitHub 的 Windows 執行機上用虛擬服務帳號驗。
 
