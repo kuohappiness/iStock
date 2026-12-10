@@ -325,7 +325,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         { name: '對裝置的連線只聽 127.0.0.1', ok: (() => { const a = http?.server.address(); return Boolean(a && typeof a === 'object' && a.address === '127.0.0.1'); })(), detail: '' },
         { name: '管理通道的資料夾只有自己讀寫得到', ...options.platform.checkPrivate(join(options.dataDir, 'admin'), 'dir') },
         { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
-        { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket') },
+        { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket', options.operators ?? []) },
         { name: 'Funnel 的檢查', ok: funnel.state.serving, detail: status().funnel },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
         { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
