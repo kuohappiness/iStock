@@ -18,7 +18,7 @@
 | 編號 | 里程碑 | 完成的樣子 | 狀態 | 入口 |
 |---|---|---|---|---|
 | M1 | 能動的骨架 | 一家行情來源用自己的帳戶接上自架的伺服器，自選股與個股頁看得到即時報價，並量到切換個股的速度 | 進行中 | [骨架的規格](tasks/skeleton.md) |
-| M2 | 第一版 | [藍圖〈第一版內建功能〉](plans/product-vision.md#2-第一版內建功能)的六件事，在 Windows、iPhone、iPad 都能用 | 進行中 | [第一批的規格](tasks/first-release-batch1.md) |
+| M2 | 第一版 | [藍圖〈第一版內建功能〉](plans/product-vision.md#2-第一版內建功能)的六件事，在 Windows、iPhone、iPad 都能用 | 進行中 | [藍圖](plans/product-vision.md)；[第一批的規格](tasks/first-release-batch1.md)已完成（2026-12-10），第二批照天天用起來缺的排 |
 
 ## 核心服務
 
