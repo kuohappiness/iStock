@@ -181,6 +181,23 @@ test('xhigh 補審：/api/v1/info 回的不是物件（null、字串、數字）
   }
 });
 
+test('再審 R2：先問到上一個程序的狀態，之後連不到：清掉，不再印上一個的', async () => {
+  const replies: unknown[] = [{ simulation: false, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } }, null];
+  const client = {
+    get: async () => ({ ok: true as const, value: replies.shift() }),
+    post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+    stream: () => () => {},
+  };
+  const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0 });
+  await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+  assert.equal(adapter.mode, 'mismatch');
+  assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=one_shot_ipc');
+  await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+  assert.equal(adapter.mode, 'unreachable');
+  assert.equal(adapter.harness, '');
+  adapter.stop();
+});
+
 test('再審 R1：/api/v1/health 回 JSON 的 null：不丟例外，照樣繼續問', async () => {
   const asked: string[] = [];
   const client = {
