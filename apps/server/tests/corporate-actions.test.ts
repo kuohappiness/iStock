@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
+import { changeLevel, tickRule } from '@istock/model';
+import type { AlertCommand } from '@istock/model';
 import { createMarket } from '@istock/adapter-sim';
 import { at, DEFAULT_CONFIG, startHarness, tempDir } from './harness.ts';
 
@@ -70,6 +72,51 @@ test('換日之後、第一個時段（08:45）之前：每一檔有一份只有
   assert.equal(s?.volume, 0);
   assert.equal(s?.last, undefined);
   assert.equal(h.core.snapshots.all().length, 12);
+  await h.stop();
+});
+
+test('換日時來源的參考價還是前一天的（一直登入著的 shioaji 08:12～08:30 才換）：10 分鐘後再查，查到了補上參考價、記除權息、告訴裝置、存起來', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM });
+  await h.advance(at('13:46:00', PREV_DAY), 5_000_000);
+  await h.waitFor(() => h.core.snapshots.get('SIM:A001')?.last === 52800);
+  const real = h.sim.instruments.bind(h.sim);
+  let calls = 0;
+  let stale = true;
+  // 來源手上的商品資料還是前一天的：清單照給，今天的參考價一筆都沒有（核心只留這一天的）。
+  h.sim.instruments = async () => { calls++; const r = await real(); return r.ok && stale ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  // 資料庫裡前一天的日 K 換成別的收盤（528.10）：看出除權息要用記憶體裡換日前的快照（528.00），不是資料庫的。
+  h.storage.enqueueBars([{ table: 'bar', bar: dailyBar('SIM:A001', PREV_DAY, 52810) }]);
+  await h.storage.flush();
+  // 每天重新啟用的漲跌幅提醒：換日時沒有參考價，等拿到才換算。
+  const apply = (opId: string, command: AlertCommand) => h.core.alerts.apply({ opId, deviceId: 'dev1', command });
+  assert.ok((await apply('o1', { op: 'create', alertId: 'c', instrument: 'SIM:A001', condition: 'change.gte', value: 900, daily: true })).ok);
+  await h.advance(at('08:00:01', EVENT_DAY), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.tradingDay, EVENT_DAY);
+  assert.equal(calls, 1, '換日查一次');
+  assert.equal(h.core.snapshots.get('SIM:A001'), undefined, '沒有今天的參考價');
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  assert.equal(h.core.alerts.list().find((a) => a.id === 'c')?.level, undefined, '沒有參考價時沒有價位');
+  await h.advance(at('08:09:00', EVENT_DAY), 60_000_000);
+  assert.equal(calls, 1, '10 分鐘內不再查');
+  stale = false;
+  const device = h.core.bus.attach();
+  await h.advance(at('08:11:00', EVENT_DAY), 60_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '08:10 再查拿到了');
+  assert.equal(calls, 2, '08:10 再查一次');
+  assert.equal(h.core.snapshots.get('SIM:A001')?.referencePrice, 50800);
+  assert.equal(h.core.snapshots.all().length, 12, '每一檔都有只有參考價的快照');
+  assert.equal(h.core.status().referencesMissing, undefined);
+  assert.ok(await h.storage.loadInstruments(EVENT_DAY), '查到了存起來');
+  await h.waitFor(async () => (await h.storage.loadCorporateActions('SIM:A001')).length > 0);
+  assert.deepEqual((await h.storage.loadCorporateActions('SIM:A001')).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 52800, 50800]], '前一天的收盤照樣用記憶體裡的');
+  const controls = device.take().flatMap((item) => (item.type === 'control' ? [item.key] : []));
+  assert.ok(controls.includes('tradingDay'), '告訴裝置重拿清單與快照');
+  assert.ok(controls.includes('corporateAction|SIM:A001'));
+  const c = h.core.alerts.list().find((a) => a.id === 'c')!;
+  assert.deepEqual({ level: c.level, levelDay: c.levelDay, side: c.side }, { level: changeLevel(tickRule(h.core.instrument('SIM:A001')!.tickRule), 50800, 900, true), levelDay: EVENT_DAY, side: 'pending' }, '漲跌幅提醒照今天的參考價換算');
+  await h.advance(at('09:30:00', EVENT_DAY), 60_000_000);
+  assert.equal(calls, 2, '拿到了就不再查');
   await h.stop();
 });
 
