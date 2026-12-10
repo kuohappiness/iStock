@@ -158,11 +158,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const checkMode = (): Promise<ModeCheck> => {
     modeChecking ??= (async () => {
       const info = await client.get<WireInfo>('/api/v1/info');
-      if (!info.ok) mode = 'unreachable';
+      // 回應不是物件（例如 JSON 的 null）當成連不到：不然下一行丟例外，沒有人接（xhigh 補審）。
+      if (!info.ok || typeof info.value !== 'object' || info.value === null) mode = 'unreachable';
       else if (info.value.simulation !== options.expectSimulation) mode = 'mismatch';
       else mode = harnessLocked(info.value) ? 'ok' : 'unlocked';
       // 連不到時清掉：不印上一個程序的狀態（第 2 輪 N6）。
-      harness = info.ok ? describeHarness(info.value) : '';
+      harness = mode === 'unreachable' || !info.ok ? '' : describeHarness(info.value);
       if (mode === 'mismatch' || mode === 'unlocked') status('down');
       return mode;
     })().finally(() => { modeChecking = undefined; });
@@ -345,8 +346,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const checkHealth = async () => {
     healthTimer = undefined;
     if (!running) return;
-    const health = await client.get<{ session_recovering?: unknown }>('/api/v1/health');
-    if (running && health.ok && typeof health.value.session_recovering === 'boolean') {
+    const health = await client.get<{ session_recovering?: unknown } | null>('/api/v1/health');
+    // 回 JSON 的 null 也不丟例外：這裡在計時器裡，丟了沒人接（再審 R1）。
+    if (running && health.ok && typeof health.value?.session_recovering === 'boolean') {
       const recovering = health.value.session_recovering;
       if (recovering && !upstreamDown) {
         upstreamDown = true;

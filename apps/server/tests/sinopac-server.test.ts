@@ -107,6 +107,16 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
 });
 
+test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  const lockCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('/api/v1/info 的模式'));
+  assert.deepEqual(await lockCheck(), { name: '/api/v1/info 的模式是模擬，下單鎖開著', ok: true, detail: 'ok（enabled=true mode=all bootstrap=one_shot_ipc）' });
+  fake.harness = { enabled: true, mode: 'production', bootstrap: 'one_shot_ipc' };
+  fake.restart();
+  await until(() => server.source?.adapter.mode === 'unlocked');
+  assert.deepEqual(await lockCheck(), { name: '/api/v1/info 的模式是模擬，下單鎖開著', ok: false, detail: 'unlocked（enabled=true mode=production bootstrap=one_shot_ipc）' });
+});
+
 test('8-1 補做：GET /api/v1/apps 只認 { apps: [名稱…] }，其他格式看不懂（不當成 0 個）', () => {
   assert.equal(countApps({ apps: [] }), 0);
   assert.equal(countApps({ apps: ['a', 'b'] }), 2);

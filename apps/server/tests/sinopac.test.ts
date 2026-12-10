@@ -121,6 +121,7 @@ test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數�
     { enabled: true, mode: 'production', bootstrap: 'one_shot_ipc' },
     { enabled: true, mode: 'all', bootstrap: 'environment' },
     { enabled: true, mode: 'all' },
+    { mode: 'all', bootstrap: 'one_shot_ipc' },
     { mode: 'off' },
   ];
   for (const harness of unlocked) {
@@ -142,6 +143,73 @@ test('下單鎖沒開（沒有、停著、只鎖正式、密鑰走環境變數�
   assert.ok((await adapter.subscribe(id, 'trade')).ok);
   assert.equal(adapter.mode, 'ok');
   assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=one_shot_ipc');
+});
+
+test('改善 3：連著的 shioaji 重啟後變成沒鎖：重連時看出來（unlocked）、告訴核心 down、不再送訂閱', async (t) => {
+  const { fake, adapter, received } = await setup(t);
+  assert.ok((await adapter.instruments()).ok);
+  const id = sinopacId(fake, fake.sim.market.instruments[0]!.id);
+  adapter.start();
+  assert.ok((await adapter.subscribe(id, 'trade')).ok);
+  for (let i = 0; i < 300 && !received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(adapter.mode, 'ok');
+  const subscribes = () => fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  const before = subscribes();
+  fake.harness = null;
+  fake.restart();
+  for (let i = 0; i < 500 && (adapter.mode as string) !== 'unlocked'; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(adapter.mode, 'unlocked');
+  for (let i = 0; i < 100 && !received.some((d) => d.type === 'sourceStatus' && d.state === 'down'); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(received.some((d) => d.type === 'sourceStatus' && d.state === 'down'), '告訴核心 down');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(subscribes(), before, '沒有重送訂閱');
+});
+
+test('xhigh 補審：/api/v1/info 回的不是物件（null、字串、數字）：當成連不到，不丟例外', async () => {
+  for (const value of [null, 'x', 3]) {
+    const client = {
+      get: async () => ({ ok: true as const, value }),
+      post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+      stream: () => () => {},
+    };
+    const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0 });
+    const result = await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+    assert.equal(result.ok, false, JSON.stringify(value));
+    assert.equal(adapter.mode, 'unreachable', JSON.stringify(value));
+    assert.equal(adapter.harness, '');
+    adapter.stop();
+  }
+});
+
+test('再審 R2：先問到上一個程序的狀態，之後連不到：清掉，不再印上一個的', async () => {
+  const replies: unknown[] = [{ simulation: false, agent_harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } }, null];
+  const client = {
+    get: async () => ({ ok: true as const, value: replies.shift() }),
+    post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+    stream: () => () => {},
+  };
+  const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0 });
+  await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+  assert.equal(adapter.mode, 'mismatch');
+  assert.equal(adapter.harness, 'enabled=true mode=all bootstrap=one_shot_ipc');
+  await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+  assert.equal(adapter.mode, 'unreachable');
+  assert.equal(adapter.harness, '');
+  adapter.stop();
+});
+
+test('再審 R1：/api/v1/health 回 JSON 的 null：不丟例外，照樣繼續問', async () => {
+  const asked: string[] = [];
+  const client = {
+    get: async (path: string) => { asked.push(path); return { ok: true as const, value: null }; },
+    post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+    stream: () => () => {},
+  };
+  const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0, healthMs: 20 });
+  adapter.start();
+  for (let i = 0; i < 100 && asked.filter((p) => p === '/api/v1/health').length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  adapter.stop();
+  assert.ok(asked.filter((p) => p === '/api/v1/health').length >= 3, '問到第三次：前兩次沒有丟例外而停下');
 });
 
 test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
