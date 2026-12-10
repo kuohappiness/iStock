@@ -75,6 +75,56 @@ test('6-1 對假的 shioaji：商品資料、快照、歷史 1 分 K 換回來�
   assert.deepEqual([...adapter.warnings], [], '沒有換算的警告');
 });
 
+test('換日審查第 5 點：shioaji 的商品資料還是前一天的（參考價、日期都是前一天）：今天有成交的快照用成交價減漲跌反推今天的參考價，不帶前一天的', async (t) => {
+  const { fake, adapter } = await setup(t);
+  const real = fake.sim.instruments.bind(fake.sim);
+  const prev = '2026-11-30';
+  // 前一天的商品資料：日期是前一天、參考價和今天的不一樣（+1 元）。
+  fake.sim.instruments = async () => {
+    const r = await real();
+    return r.ok ? { ok: true, value: { ...r.value, days: r.value.days.map((d) => ({ ...d, tradingDay: prev, referencePrice: d.referencePrice + 100 })) } } : r;
+  };
+  const list = await adapter.instruments();
+  assert.ok(list.ok && list.value.days.every((d) => d.tradingDay === prev));
+  fake.advance(at('11:00:00'));
+  const today = await real();
+  assert.ok(today.ok);
+  const ids = today.value.instruments.map((i) => i.instrument);
+  const snaps = await adapter.snapshots(ids.map((id) => sinopacId(fake, id)));
+  assert.ok(snaps.ok);
+  const traded = snaps.value.filter((s) => s.last !== undefined && s.tradingDay === DAY);
+  assert.ok(traded.length > 0);
+  for (const s of traded) {
+    const simId = ids[snaps.value.indexOf(s)]!;
+    const expected: number = today.value.days.find((d) => d.instrument === simId)!.referencePrice;
+    assert.equal(s.referencePrice, expected, s.instrument);
+  }
+
+  // 反推不出來的（今天還沒成交）標成早的那一天（商品資料的前一天），核心不收。
+  const realSnapshots = fake.sim.snapshots.bind(fake.sim);
+  fake.sim.snapshots = async (list) => {
+    const r = await realSnapshots(list);
+    return r.ok ? { ok: true, value: r.value.map((s) => { const { last: _l, open: _o, high: _h, low: _w, ...rest } = s; return { ...rest, volume: 0 }; }) } : r;
+  };
+  const before = adapter.warnings.get('snapshot.reference-stale') ?? 0;
+  const quiet = await adapter.snapshots(ids.map((id) => sinopacId(fake, id)));
+  assert.ok(quiet.ok && quiet.value.length === ids.length);
+  assert.ok(quiet.value.every((s) => s.tradingDay === prev), '沒有成交的不標成今天');
+  assert.equal(adapter.warnings.get('snapshot.reference-stale'), before + ids.length);
+
+  // 商品資料是今天的、快照是更早的（開盤前、今天還沒成交）：標快照那一天，不標成今天。
+  fake.sim.instruments = real;
+  const fresh = await adapter.instruments();
+  assert.ok(fresh.ok && fresh.value.days.every((d) => d.tradingDay === DAY));
+  fake.sim.snapshots = async (list) => {
+    const r = await realSnapshots(list);
+    return r.ok ? { ok: true, value: r.value.map((s) => { const { last: _l, ...rest } = s; return { ...rest, ts: at('13:30:00', prev), tradingDay: prev }; }) } : r;
+  };
+  const old = await adapter.snapshots(ids.map((id) => sinopacId(fake, id)));
+  assert.ok(old.ok && old.value.length === ids.length);
+  assert.ok(old.value.every((s) => s.tradingDay === prev), '前一天的快照不標成今天');
+});
+
 test('6-1 SSE：訂到之後收到的成交與五檔換成標準格式，和模擬行情推的一樣；斷線之後重連、狀態告訴核心', async (t) => {
   const { fake, adapter, received } = await setup(t, { start: '09:30:00' });
   assert.ok((await adapter.instruments()).ok);

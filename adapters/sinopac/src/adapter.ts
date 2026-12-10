@@ -17,7 +17,7 @@ import { localParts } from '@istock/sdk';
 import type { Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
 import {
-  SOURCE, SSE_BIDASK, SSE_TICK, exchangeOf, toBars, toBook, toInstrument, toSnapshot, toTrade, toUsage,
+  SOURCE, SSE_BIDASK, SSE_TICK, exchangeOf, toBars, toBook, toInstrument, toSnapshot, toTrade, toUsage, wirePrice,
 } from './wire.ts';
 import type {
   Warning, WireBidAsk, WireContractBase, WireContractInfo, WireContractRef, WireContractsPage, WireExchange, WireInfo, WireKBars, WireKBarsRequest,
@@ -448,7 +448,15 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
           const draft = toSnapshot(s, k.tradingDay, k.referencePrice, k.lotSize, k.tickRule, list);
           if (!draft) continue;
           const day = localParts(draft.ts, 'TWSE').day;
-          out.push(day === k.tradingDay ? draft : { ...draft, tradingDay: day });
+          if (day === k.tradingDay) { out.push(draft); continue; }
+          // 商品資料是別天的（一直登入著的 shioaji 每天 08:12～08:30 才換、或休市日的表沒排到的休市日）：參考價不能用那一天的。
+          // 有成交時用成交價減漲跌反推這一天的。反推不出來的標成兩個日子裡早的那一個（核心只收今天的，不會拿去用：商品資料是前一天的、
+          // 快照是今天的，標前一天；商品資料是今天的、快照是更早的（開盤前、今天還沒成交），標快照那一天）。
+          // 也不整筆丟掉：全部丟掉時回空的，會被當成流量用完、停掉當天的查詢。
+          const reference = draft.last !== undefined && Number.isFinite(s.change_price)
+            ? wirePrice(Math.round((s.close - s.change_price) * 100) / 100, k.tickRule, list) : undefined;
+          if (reference !== undefined && reference > 0) out.push({ ...draft, tradingDay: day, referencePrice: reference });
+          else { note([{ code: 'snapshot.reference-stale', message: '' }]); out.push(day < k.tradingDay ? { ...draft, tradingDay: day } : draft); }
         }
         note(list);
       }
