@@ -63,6 +63,18 @@ const STOP_WAIT_MS = 5_000;
 /** 商品清單查不到時，多久再查（毫秒；每次加倍，最多 5 分鐘）。 */
 const INSTRUMENTS_RETRY_MS = 30_000;
 const INSTRUMENTS_RETRY_MAX_MS = 300_000;
+/**
+ * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：一直登入著的 shioaji 每天 💡 08:12～08:30 才換，〈平台事實〉）：
+ * 前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止（一天最多十幾次，每次照清單的流量記帳）。
+ */
+const REFERENCES_RETRY_MS = 10 * 60_000;
+const REFERENCES_SLOW_RETRY_MS = 30 * 60_000;
+const REFERENCES_FAST_TRIES = 6;
+/** 今天的參考價至少要有來源給的（有日期的）幾成才算換好了。 */
+const REFERENCES_COMPLETE = 0.9;
+
+/** 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。 */
+type PreviousSnapshots = ReadonlyMap<InstrumentId, { tradingDay: TradingDay; volume: number; last?: number | undefined }>;
 
 /** 等 promise 最多 ms 毫秒；逾時回 false（promise 本身不會停下，結果丟掉）。 */
 async function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boolean> {
@@ -90,6 +102,8 @@ export interface CoreStatus {
   instruments: number;
   /** 商品清單最後一次查不到的原因；查到了就沒有。 */
   instrumentsFailure: { reason: string; code: string | undefined; message?: string | undefined } | undefined;
+  /** 清單有了、今天的參考價還沒拿到：再查了幾次、是不是已經不再查（收盤了）；拿到了就沒有。 */
+  referencesMissing?: { tries: number; gaveUp: boolean } | undefined;
 }
 
 export interface CoreOptions {
@@ -168,6 +182,14 @@ export function createCore(options: CoreOptions): Core {
   let instrumentsRetryMs = INSTRUMENTS_RETRY_MS;
   let nextInstrumentsAt = 0;
   let instrumentsRetrying: Promise<void> | undefined;
+  /**
+   * 今天的參考價還沒拿到（清單有了）：再查了幾次、下一次的時間（系統時鐘；Infinity 是不再查），和換日前記憶體裡的快照
+   * （拿到之後看除權息用）。拿到了、換日或清單還沒有時是 undefined。
+   */
+  let referencesPending: { day: TradingDay; tries: number; nextAt: number; previous: PreviousSnapshots } | undefined;
+  let referencesRetrying: Promise<void> | undefined;
+  /** 這一次換日前記憶體裡的快照：清單換日時查不到、之後才查到時，看除權息用。 */
+  let dayPrevious: PreviousSnapshots = new Map();
   /** 核心認定的來源狀態（裝置、到價提醒、K 棒照這個）；判定行情停了時和轉接器說的不一樣。 */
   let sourceState: SourceStatus['state'] | undefined;
   /** 轉接器最後一次說的狀態。 */
@@ -486,7 +508,14 @@ export function createCore(options: CoreOptions): Core {
         return;
       }
       instrumentsFailure = undefined;
-      value = { instruments: outcome.value.instruments, days: outcome.value.days.filter((d) => d.tradingDay === day) };
+      // 查的期間換了日：這一份是前一天的，不用（換日自己會再查）。
+      if (tradingDay !== day) return;
+      const today = outcome.value.days.filter((d) => d.tradingDay === day);
+      // 來源剛好換到一半（今天的不到有日期的九成）：當成還沒換好，不用、不存，之後再查。
+      if (today.length && today.length < outcome.value.days.length * REFERENCES_COMPLETE) {
+        log?.warn('core.references-partial', { tradingDay: day, references: today.length, dated: outcome.value.days.length });
+      }
+      value = { instruments: outcome.value.instruments, days: today.length >= outcome.value.days.length * REFERENCES_COMPLETE ? today : [] };
       // 參考價是空的（來源還沒換成這一天的）不存：重開時再查一次，不整天沿用沒有參考價的那一份。
       if (value.days.length) storage.saveInstruments(day, value).catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
     }
@@ -508,12 +537,56 @@ export function createCore(options: CoreOptions): Core {
       return;
     }
     log?.info('core.instruments-loaded', { instruments: instruments.size });
+    noteReferences(day);
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
     snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
     bus.broadcast('tradingDay', { tradingDay: day });
     alerts.onDay(day);
     await snapshots.refresh(clock.now());
+  };
+
+  /** 清單有了、今天的參考價一筆都沒有（來源的商品資料還是前一天的）：隔一陣子再查；有了就不用。 */
+  const noteReferences = (day: TradingDay) => {
+    if (!instruments.size || days.length) { referencesPending = undefined; return; }
+    referencesPending = { day, tries: 0, nextAt: systemNow() + REFERENCES_RETRY_MS * 1000, previous: dayPrevious };
+    log?.warn('core.references-missing', { tradingDay: day, tries: 0, retryInMs: REFERENCES_RETRY_MS });
+  };
+
+  /**
+   * 再查一次今天的參考價。拿到了：補上快照的參考價（已經收到的成交不動）、到價提醒照今天的參考價換算、
+   * 告訴連著的裝置重拿清單與快照，再看除權息。還是沒有：排下一次，下一次已經過了收盤就不再查（status 看得到）。
+   */
+  const retryReferences = async (pending: NonNullable<typeof referencesPending>) => {
+    const { day } = pending;
+    // 下一次從這一次開始查的時間算（查要花一點時間，不讓間隔越拖越長）。
+    const startedAt = systemNow();
+    const startedMarket = clock.now();
+    pending.tries++;
+    // 先排好下一次：這一次中途丟錯時，不會每個 tick 都再查（查詢的預算一下就用完）。
+    pending.nextAt = startedAt + REFERENCES_SLOW_RETRY_MS * 1000;
+    await loadInstruments(day);
+    if (stopped || tradingDay !== day || referencesPending !== pending) return;
+    if (!days.length) {
+      const wait = pending.tries < REFERENCES_FAST_TRIES ? REFERENCES_RETRY_MS : REFERENCES_SLOW_RETRY_MS;
+      if (startedMarket + wait * 1000 >= sessionAt(day, SESSION_MINUTES[venue].close)) {
+        pending.nextAt = Infinity;
+        log?.warn('core.references-gave-up', { tradingDay: day, tries: pending.tries });
+      } else {
+        pending.nextAt = startedAt + wait * 1000;
+        log?.warn('core.references-missing', { tradingDay: day, tries: pending.tries, retryInMs: wait });
+      }
+      return;
+    }
+    // 先把拿到的用上（同步做完，status 才不會比快照早說拿到了），再看除權息（用的是換日時記下的快照，不依賴順序）。
+    snapshots.setInstruments([...instruments.keys()].sort());
+    snapshots.setReferences(day, days);
+    alerts.onDay(day);
+    bus.broadcast('tradingDay', { tradingDay: day });
+    referencesPending = undefined;
+    dayPrevious = new Map();
+    log?.info('core.references-loaded', { tradingDay: day, tries: pending.tries, instruments: instruments.size, references: days.length });
+    await detectActions(day, pending.previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
   };
 
   /** day 之前的那個交易日（表上明確寫休市的跳過；週末由行事曆判斷）。 */
@@ -526,7 +599,7 @@ export function createCore(options: CoreOptions): Core {
   /**
    * 從參考價看出除權息（換日時，載入 instrumentDay 之後）。previous 是換日前記憶體裡的快照（前一天的）。
    */
-  const detectActions = async (day: TradingDay, previous: ReadonlyMap<InstrumentId, { tradingDay: TradingDay; volume: number; last?: number | undefined }>) => {
+  const detectActions = async (day: TradingDay, previous: PreviousSnapshots) => {
     if (!days.length) return;
     const prevDay = previousTradingDay(day);
     let fromDb: Map<InstrumentId, { tradingDay: TradingDay; close: number }> | undefined;
@@ -565,6 +638,11 @@ export function createCore(options: CoreOptions): Core {
     // 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。
     const previous = new Map(snapshots.all().map((s) => [s.instrument, { tradingDay: s.tradingDay, volume: s.volume, last: s.last }]));
     tradingDay = day;
+    dayPrevious = previous;
+    referencesPending = undefined;
+    // 前一天的參考價不留：換日那一次查詢失敗時，才看得出今天的還沒有（之後照樣再查）。
+    days = [];
+    dayOf = new Map();
     log?.info('core.rollover', { tradingDay: day });
     lastLiveTs = undefined;
     if (stale.reset()) staleEnd('rollover');
@@ -600,6 +678,7 @@ export function createCore(options: CoreOptions): Core {
       await scheduler.start();
     }
     await loadInstruments(day);
+    noteReferences(day);
     await detectActions(day, previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
@@ -777,6 +856,11 @@ export function createCore(options: CoreOptions): Core {
         .catch((error: unknown) => log?.error('core.instruments-retry-failed', error))
         .finally(() => { instrumentsRetrying = undefined; });
     }
+    if (referencesPending && !referencesRetrying && system >= referencesPending.nextAt) {
+      referencesRetrying = retryReferences(referencesPending)
+        .catch((error: unknown) => log?.error('core.references-retry-failed', error))
+        .finally(() => { referencesRetrying = undefined; });
+    }
     backfill(now);
     writeDaily();
     updateMarketState(now);
@@ -836,6 +920,7 @@ export function createCore(options: CoreOptions): Core {
     status: () => ({
       bootId: bus.bootId, tradingDay, market: marketState, source: sourceState, scheduler: scheduler?.status(),
       instruments: instruments.size, instrumentsFailure,
+      referencesMissing: referencesPending && { tries: referencesPending.tries, gaveUp: referencesPending.nextAt === Infinity },
       lateBars: bars.lateCount, storage: storage.stats(), snapshotRefreshes: snapshots.refreshCount,
     }),
 
@@ -848,7 +933,7 @@ export function createCore(options: CoreOptions): Core {
       scheduler?.stop();
       // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
       const waits: [string, () => Promise<unknown> | undefined][] = [
-        ['rollover', () => rolling], ['snapshots', () => snapshots.idle()], ['alerts', () => alerts.idle()], ['daily', () => dailyRunning], ['subscriptions', () => subscriptions.stop()],
+        ['rollover', () => rolling], ['references', () => referencesRetrying], ['snapshots', () => snapshots.idle()], ['alerts', () => alerts.idle()], ['daily', () => dailyRunning], ['subscriptions', () => subscriptions.stop()],
       ];
       for (const [what, start] of waits) {
         const promise = start();

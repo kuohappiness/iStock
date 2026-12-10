@@ -230,3 +230,111 @@ test('3-12 交易日到 09:10 沒有資料時，狀態是「市場狀態不明�
   assert.equal(down.core.status().market, 'sourceDown');
   await down.stop();
 });
+
+test('3-12 換日後來源的參考價一直沒換：前 6 次每 10 分鐘、之後每 30 分鐘再查，排到收盤以後就不再查；盤中才拿到時，已經收到的成交與量不清掉', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let calls = 0;
+  h.sim.instruments = async () => { calls++; const r = await real(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.equal(calls, 1);
+  // 每一次都等它查完再往下走（重查在背景做真的讀寫，機器忙時會晚一點回來）。
+  for (const [until, expected] of [['08:10:30', 2], ['08:20:30', 3], ['08:30:30', 4], ['08:40:30', 5], ['08:50:30', 6], ['09:00:30', 7]] as const) {
+    await h.advance(at(until, '2026-12-02'), 10_000_000);
+    assert.ok(await h.waitFor(() => calls === expected && h.core.status().referencesMissing?.tries === expected - 1), `${until} 第 ${expected - 1} 次`);
+  }
+  await h.advance(at('09:29:00', '2026-12-02'), 10_000_000);
+  assert.equal(calls, 7, '前 6 次之後隔 30 分鐘');
+  // 09:30、10:00 … 13:00 八次；13:30 已經收盤，不排。
+  for (let i = 0; i < 8; i++) {
+    const minute = 9 * 60 + 30 + i * 30;
+    await h.advance(at(`${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}:30`, '2026-12-02'), 10_000_000);
+    assert.ok(await h.waitFor(() => calls === 8 + i), `第 ${7 + i} 次`);
+  }
+  await h.advance(at('14:00:00', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing?.gaveUp === true));
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 14, gaveUp: true });
+  await h.advance(at('15:00:00', '2026-12-02'), 60_000_000);
+  assert.equal(calls, 15, '不再查');
+  await h.stop();
+
+  // 盤中才拿到：看著的那一檔手上的成交、量照舊，參考價補上。
+  const m = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  const inst = m.sim.market.instruments[8]!;
+  await m.settle();
+  const realM = m.sim.instruments.bind(m.sim);
+  let stale = true;
+  m.sim.instruments = async () => { const r = await realM(); return r.ok && stale ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  await m.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  m.core.setDemand('d1', 'viewing', [inst.id]);
+  await m.advance(at('09:59:00', '2026-12-02'), 10_000_000);
+  await m.settle();
+  const before = m.core.snapshots.get(inst.id)!;
+  assert.ok(before.volume > 0 && before.last !== undefined);
+  stale = false;
+  await m.advance(at('10:01:00', '2026-12-02'), 10_000_000);
+  assert.ok(await m.waitFor(() => m.core.status().referencesMissing === undefined));
+  const after = m.core.snapshots.get(inst.id)!;
+  assert.equal(after.referencePrice, m.sim.market.plan(inst, '2026-12-02').referencePrice);
+  assert.ok(after.volume >= before.volume, '量不清掉');
+  assert.ok(after.ts >= before.ts);
+  assert.equal(after.open, before.open, '開盤價不變');
+  assert.ok(after.high! >= before.high! && after.low! <= before.low!, '高低不變窄');
+  await m.stop();
+});
+
+test('3-12 換日那一次查清單失敗：前一天的參考價不留著當成今天的，10 分鐘後照樣再查', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let calls = 0;
+  let fail = true;
+  h.sim.instruments = async () => { calls++; return fail ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(); };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.equal(calls, 1);
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false }, '清單還在、今天的參考價沒有');
+  fail = false;
+  await h.advance(at('08:11:00', '2026-12-02'), 60_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined));
+  assert.equal(calls, 2);
+  assert.equal(h.core.snapshots.get(h.sim.market.instruments[0]!.id)?.tradingDay, '2026-12-02');
+  await h.stop();
+});
+
+test('3-12 重查剛好碰到來源換到一半（今天的參考價不到九成）：不用、不存，下一次再查；查的時候丟錯也不會每個 tick 都再查', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let calls = 0;
+  let mode: 'stale' | 'half' | 'broken' | 'ok' = 'stale';
+  h.sim.instruments = async () => {
+    calls++;
+    const r = await real();
+    if (!r.ok || mode === 'ok') return r;
+    if (mode === 'broken') return { ok: true, value: { instruments: r.value.instruments, days: undefined as never } };
+    // 一半是今天的、一半還是前一天的。
+    return { ok: true, value: { ...r.value, days: mode === 'stale' ? [] : r.value.days.map((d, i) => (i % 2 ? { ...d, tradingDay: '2026-12-01' } : d)) } };
+  };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  mode = 'half';
+  await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing?.tries === 1));
+  assert.equal(h.core.status().referencesMissing?.gaveUp, false, '換到一半不算拿到');
+  assert.equal(await h.storage.loadInstruments('2026-12-02'), undefined, '不存');
+  assert.equal(h.core.snapshots.all().length, 0);
+  mode = 'broken';
+  await h.advance(at('08:20:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => calls === 3));
+  await h.advance(at('08:25:00', '2026-12-02'), 10_000_000);
+  await h.settle();
+  assert.equal(calls, 3, '丟錯之後不連著查');
+  mode = 'ok';
+  await h.advance(at('08:51:00', '2026-12-02'), 60_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '之後照樣再查到');
+  assert.ok(await h.storage.loadInstruments('2026-12-02'));
+  await h.stop();
+});

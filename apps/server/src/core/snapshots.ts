@@ -75,6 +75,11 @@ export interface SnapshotStoreOptions {
 export interface SnapshotStore {
   /** 換到這個交易日：清掉前一天的，記下每一檔的參考價。 */
   reset(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
+  /**
+   * 換日時還沒拿到、之後才拿到的當天參考價（換日時來源的商品資料還是前一天的）：記下來；已經有快照的那幾檔只換參考價、推給裝置
+   * （手上的成交、高低與量不動，資料時間不變），還沒有的放一份只有參考價的。別的交易日的不用。
+   */
+  setReferences(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
   /** 全部商品的代號（刷新時照這個分批）。 */
   setInstruments(instruments: readonly InstrumentId[]): void;
   /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
@@ -251,6 +256,16 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       for (const d of days) {
         if (d.tradingDay !== day) continue;
         snapshots.set(d.instrument, { type: 'snapshot', v: 0, instrument: d.instrument, source: 'core', ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
+      }
+    },
+    setReferences(day, days) {
+      if (day !== tradingDay) return;
+      for (const d of days) {
+        if (d.tradingDay !== day) continue;
+        references.set(d.instrument, d.referencePrice);
+        const current = snapshots.get(d.instrument);
+        if (!current) set({ type: 'snapshot', v: 0, instrument: d.instrument, source: 'core', ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
+        else if (current.referencePrice !== d.referencePrice) set({ ...current, referencePrice: d.referencePrice });
       }
     },
     setInstruments(list) {
