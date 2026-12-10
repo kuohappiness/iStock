@@ -194,7 +194,7 @@ test('自己的帳號沒有重開的權限：改用系統管理員身分（跳�
   assert.equal(applied(clone), head);
 });
 
-test('沒有人在電腦前（從手機遠端）：不跳確認視窗；沒有權限就回報失敗、說怎麼給權限', async () => {
+test('沒有人在電腦前（遠端操作）：不跳確認視窗；沒有權限就回報失敗、說怎麼給權限', async () => {
   const { origin, clone } = repos();
   const before = applied(clone);
   release(origin, { 'apps/server/src/main.ts': 'x\n' });

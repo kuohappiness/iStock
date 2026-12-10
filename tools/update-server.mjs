@@ -13,7 +13,7 @@
 //    只更新一半的話，下次再跑時看不出伺服器還沒重開。
 // 4. 用 fast-forward 合進來（git merge --ff-only），不改寫歷史。
 // --yes：盤中也不問，直接重開。--dry-run：只印要做的步驟，不拉、不跑。
-// 沒有人在電腦前（stdin 不是終端機，例如從手機遠端操作電腦時）：不問、不跳確認視窗；盤中要重開時沒加 --yes 就不更新。
+// 沒有人在電腦前（stdin 不是終端機，例如從別的裝置遠端操作電腦時）：不問、不跳確認視窗；盤中要重開時沒加 --yes 就不更新。
 // 只用 Node 內建的模組。
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -76,7 +76,7 @@ const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor
 /**
  * Windows：重開服務，回傳服務現在是不是在跑。
  * 1. 先用自己的帳號重開：installer/dev-service.ps1 給了伺服器的管理者（--operator-sid）啟動、停止這個服務的權限，
- *    不跳視窗，從手機遠端操作電腦時也能更新。
+ *    不跳視窗，從別的裝置遠端操作電腦時也能更新。
  * 2. 沒有權限（舊的安裝沒跑過 -Update）或沒重開成功，而且有人在電腦前（prompt）：改用系統管理員身分，跳出一次 Windows 的確認視窗。
  */
 function restartWindowsService(name, run, prompt, log) {
@@ -98,7 +98,7 @@ function restartWindowsService(name, run, prompt, log) {
 /**
  * 更新一次。測試會換掉 run（執行 pnpm 與重開服務）、ask（盤中的確認）、now 與 platform；git 照真的跑。
  * interactive：有人在電腦前（指令列直接跑的時候看 stdin 是不是終端機）。沒有人時不問、不跳確認視窗：
- * 盤中要重開就要加 --yes，重開只用自己帳號的權限（從手機遠端操作電腦時）。
+ * 盤中要重開就要加 --yes，重開只用自己帳號的權限（從別的裝置遠端操作電腦時）。
  * 回傳做了什麼：{ status: 'refused' | 'latest' | 'postponed' | 'dry-run' | 'updated' | 'failed', ... }。
  */
 export async function update({
