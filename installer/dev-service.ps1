@@ -20,7 +20,11 @@
 #    排程只跑 cmd.exe 與 tailscale.exe 這兩個系統管理員才改得動的程式，不跑 repo 裡的程式。
 # 7. 服務帳號加進 Performance Monitor Users（S-1-5-32-558）：量測的取樣（--measure）讀程序的私人工作集要讀效能計數器，
 #    Windows 只開給互動登入的使用者、這個群組與系統管理員，服務帳號不加的話每次取樣都失敗。只多給「讀效能數字」的權限。
-#    已經裝好的服務只補第 6、7 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
+# 8. 伺服器的管理者（第 4 點的帳號）可以啟動、停止、查詢這個服務（不能改服務的設定與權限，也碰不到別的服務）：
+#    一鍵更新（tools/update-server.mjs）重開服務時不用跳系統管理員的確認視窗，從別的裝置遠端操作電腦時也能更新。
+#    這個帳號本來就改得動服務跑的程式（見下面的限制）；多給的只有啟動、停止這一個服務。
+#    已經裝好的服務只補第 6、7、8 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
+#    -Update 的第 8 點給服務設定裡 --operator-sid 那個帳號（沒有就不給）；-OperatorSid 可以指定別的帳號。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -131,6 +135,22 @@ function Register-ServeTask([string]$Dir) {
   Write-Host "已建排程 \iStock\$Name-tailscale（SYSTEM 每分鐘查一次 Tailscale 的轉送）。"
 }
 
+# 第 8 點：服務的權限（SDDL）裡加一條「這個帳號可以查詢設定與狀態、列出相依、啟動、停止、詢問、讀權限」
+# （CC LC SW RP WP LO RC；不含改設定的 DC、改權限的 WD、改擁有者的 WO）。加在允許清單的最後面（拒絕的條目仍在前面先比對）；
+# 這個帳號原本的條目先拿掉，重跑不會越加越多。
+function Grant-OperatorControl([string]$Sid) {
+  $sddl = (& $Sc sdshow $Name | Where-Object { $_ -match '^\s*D:' } | Select-Object -First 1)
+  if ($LASTEXITCODE -ne 0 -or -not $sddl) { throw "讀不到服務 $Name 的權限（sc.exe sdshow）" }
+  $sddl = $sddl.Trim()
+  $rest = $sddl -replace "\(A;;[A-Z]*;;;$([regex]::Escape($Sid))\)", ''
+  $ace = "(A;;CCLCSWRPWPLORC;;;$Sid)"
+  $at = $rest.IndexOf('S:')
+  $next = if ($at -ge 0) { $rest.Insert($at, $ace) } else { $rest + $ace }
+  if ($next -ceq $sddl) { return }
+  Invoke-Checked $Sc @('sdset', $Name, $next)
+  Write-Host "伺服器的管理者帳號可以重開服務 $Name 了（一鍵更新不用跳確認視窗）。"
+}
+
 # 第 7 點。已經在群組裡就不動（不用 Get-LocalGroupMember 先查：群組裡有找不到的舊帳號時它會出錯）。
 function Add-PerfGroup([string]$Member) {
   $group = Get-LocalGroup -SID 'S-1-5-32-558'
@@ -153,8 +173,11 @@ if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
   # 之前註冊的服務設定檔是 15 秒：只改這一個值（WinSW 下次啟動服務時才讀）。
   $Xml = Join-Path $ServiceDir "$Name.xml"
+  if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "沒有叫 $Name 的服務：先裝服務（不加 -Update）" }
+  $operator = $OperatorSid
   if (Test-Path -LiteralPath $Xml) {
     $text = [IO.File]::ReadAllText($Xml)
+    if (-not $operator -and $text -match '--operator-sid (S-1-5-21(-\d{1,10}){4})') { $operator = $Matches[1] }
     $next = $text -replace '<stoptimeout>[^<]*</stoptimeout>', "<stoptimeout>$StopTimeout</stoptimeout>"
     if ($text -notmatch '<stoptimeout>') { Write-Warning "$Xml 裡沒有 stoptimeout：停止時限沒改，先 -Uninstall 再重新註冊" }
     elseif ($next -cne $text) {
@@ -164,6 +187,9 @@ if ($Update) {
   } else { Write-Warning "找不到 $Xml：停止時限沒改" }
   Register-ServeTask $DataDir
   Add-PerfGroup $Account
+  if ($NoOperator) { $operator = '' }
+  if ($operator -and $operator -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }
+  if ($operator) { Grant-OperatorControl $operator } else { Write-Host "服務沒有設管理者（--operator-sid）：不給重開服務的權限" }
   return
 }
 
@@ -227,6 +253,7 @@ $xml = @"
 Invoke-Checked $Exe @('install')
 # 虛擬服務帳號：不給密碼（Windows 自己管）。
 Invoke-Checked $Sc @('config', $Name, 'obj=', $Account)
+if ($OperatorSid) { Grant-OperatorControl $OperatorSid }
 
 Set-Private $DataDir $Account
 Set-Private (Join-Path $ServiceDir 'logs') $Account

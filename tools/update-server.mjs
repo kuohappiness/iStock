@@ -7,11 +7,13 @@
 //    沒有紀錄（第一次用）或紀錄不在新版的歷史裡時，三步都做。全部做完才記下新的這一版，失敗了下次再補：
 //    - 套件的清單改了 → pnpm install --frozen-lockfile
 //    - 網頁 App 用到的檔改了 → pnpm build:web（伺服器每個請求都從打包結果讀，不用重開；開著的 App 會出現「點一下更新」）
-//    - 伺服器用到的檔改了 → 重開 Windows 服務（要系統管理員：跳出一次 Windows 的確認視窗）
+//    - 伺服器用到的檔改了 → 重開 Windows 服務：先用自己的帳號（dev-service.ps1 給了伺服器的管理者重開這個服務的權限），
+//      不行而且有人在電腦前，才改用系統管理員身分（跳出一次 Windows 的確認視窗）
 // 3. 要重開而現在是盤中（台北時間週一到週五 08:30～13:45）：先問一次；不重開就整個不更新（不拉、不打包），收盤後再跑。
 //    只更新一半的話，下次再跑時看不出伺服器還沒重開。
 // 4. 用 fast-forward 合進來（git merge --ff-only），不改寫歷史。
 // --yes：盤中也不問，直接重開。--dry-run：只印要做的步驟，不拉、不跑。
+// 沒有人在電腦前（stdin 不是終端機，例如從別的裝置遠端操作電腦時）：不問、不跳確認視窗；盤中要重開時沒加 --yes 就不更新。
 // 只用 Node 內建的模組。
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -71,23 +73,36 @@ function lastApplied(cwd) {
 
 const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd }).status === 0;
 
-/** Windows：用系統管理員身分重開服務（跳出 Windows 的確認視窗），回傳服務現在是不是在跑。 */
-function restartWindowsService(name, run) {
-  const inner = `Restart-Service -Name ${name}`;
+/**
+ * Windows：重開服務，回傳服務現在是不是在跑。
+ * 1. 先用自己的帳號重開：installer/dev-service.ps1 給了伺服器的管理者（--operator-sid）啟動、停止這個服務的權限，
+ *    不跳視窗，從別的裝置遠端操作電腦時也能更新。
+ * 2. 沒有權限（舊的安裝沒跑過 -Update）或沒重開成功，而且有人在電腦前（prompt）：改用系統管理員身分，跳出一次 Windows 的確認視窗。
+ */
+function restartWindowsService(name, run, prompt, log) {
+  const running = `if ((Get-Service -Name ${name}).Status -ne 'Running') { exit 1 }`;
+  // 沒權限時 Restart-Service 的錯誤訊息很長、看起來像壞掉：接住，只回結束代碼。
+  const direct = run('powershell.exe', ['-NoProfile', '-Command',
+    `try { Restart-Service -Name ${name} -ErrorAction Stop } catch { exit 2 }; ${running}`]);
+  if (direct === 0) return true;
+  if (!prompt) return false;
+  log('你的帳號還沒有重開這個服務的權限（或沒重開成功）：改用系統管理員身分，請在 Windows 的確認視窗按「是」。');
   // 確認視窗按「否」時 Start-Process 丟錯：Stop 讓它變成 exit 1，不會往下看到舊的服務還在跑就當成功。
   const code = run('powershell.exe', ['-NoProfile', '-Command',
     `$ErrorActionPreference = 'Stop'; ` +
-    `$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-Command','${inner}'; ` +
-    `if ($p.ExitCode -ne 0 -or (Get-Service -Name ${name}).Status -ne 'Running') { exit 1 }`]);
+    `$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-Command','Restart-Service -Name ${name}'; ` +
+    `if ($p.ExitCode -ne 0) { exit 1 }; ${running}`]);
   return code === 0;
 }
 
 /**
  * 更新一次。測試會換掉 run（執行 pnpm 與重開服務）、ask（盤中的確認）、now 與 platform；git 照真的跑。
+ * interactive：有人在電腦前（指令列直接跑的時候看 stdin 是不是終端機）。沒有人時不問、不跳確認視窗：
+ * 盤中要重開就要加 --yes，重開只用自己帳號的權限（從別的裝置遠端操作電腦時）。
  * 回傳做了什麼：{ status: 'refused' | 'latest' | 'postponed' | 'dry-run' | 'updated' | 'failed', ... }。
  */
 export async function update({
-  cwd = REPO, service = 'istock', yes = false, dryRun = false, now = new Date(), platform = process.platform,
+  cwd = REPO, service = 'istock', yes = false, dryRun = false, interactive = true, now = new Date(), platform = process.platform,
   run = defaultRun, ask = askYesNo, log = (line) => console.log(line),
 } = {}) {
   if (!SERVICE_NAME.test(service)) { log(`服務名稱不對：${service}（要是 istock 開頭的小寫英數字與 -）`); return { status: 'refused' }; }
@@ -115,6 +130,10 @@ export async function update({
     : `第一次用一鍵更新（或找不到上次更新到哪一版），全部做一次：${todo.join('、')}。`);
   if (dryRun) return { status: 'dry-run', files, steps };
   if (steps.restart && inTradingHours(now) && !yes) {
+    if (!interactive) {
+      log('現在是盤中，要重開伺服器（行情會斷幾秒），沒有更新。確定現在要更新的話加 --yes 再跑一次。');
+      return { status: 'postponed', files, steps };
+    }
     const ok = await ask('現在是盤中，重開伺服器時行情會斷幾秒。現在更新嗎？(y/N) ');
     if (!ok) { log('沒有更新。收盤後再跑一次 pnpm istock-update。'); return { status: 'postponed', files, steps }; }
   }
@@ -130,8 +149,11 @@ export async function update({
   if (steps.restart) {
     if (platform !== 'win32') {
       log(`伺服器的程式改了，請自己重開伺服器（Windows 上是系統管理員的 PowerShell：Restart-Service ${service}）。`);
-    } else if (!restartWindowsService(service, run)) {
-      log(`伺服器沒有重開成功（Windows 的確認視窗按了「否」，或服務起不來）。請用系統管理員的 PowerShell 跑 Restart-Service ${service}。`);
+    } else if (!restartWindowsService(service, run, interactive, log)) {
+      log(interactive
+        ? `伺服器沒有重開成功（Windows 的確認視窗按了「否」，或服務起不來）。請用系統管理員的 PowerShell 跑 Restart-Service ${service}。`
+        : `伺服器沒有重開成功（你的帳號沒有重開這個服務的權限，或服務起不來）。給權限：在電腦前用系統管理員的 PowerShell 跑一次 ` +
+          `installer\\dev-service.ps1 -Name ${service} -Update；或直接跑 Restart-Service ${service}。`);
       return { status: 'failed', files, steps };
     }
   }
@@ -146,7 +168,7 @@ async function askYesNo(question) {
 }
 
 function parseArgs(argv) {
-  const options = { service: 'istock', yes: false, dryRun: false };
+  const options = { service: 'istock', yes: false, dryRun: false, interactive: process.stdin.isTTY === true };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--yes') options.yes = true;
