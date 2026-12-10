@@ -346,8 +346,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const checkHealth = async () => {
     healthTimer = undefined;
     if (!running) return;
-    const health = await client.get<{ session_recovering?: unknown }>('/api/v1/health');
-    if (running && health.ok && typeof health.value.session_recovering === 'boolean') {
+    const health = await client.get<{ session_recovering?: unknown } | null>('/api/v1/health');
+    // 回 JSON 的 null 也不丟例外：這裡在計時器裡，丟了沒人接（再審 R1）。
+    if (running && health.ok && typeof health.value?.session_recovering === 'boolean') {
       const recovering = health.value.session_recovering;
       if (recovering && !upstreamDown) {
         upstreamDown = true;

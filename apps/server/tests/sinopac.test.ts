@@ -181,6 +181,20 @@ test('xhigh 補審：/api/v1/info 回的不是物件（null、字串、數字）
   }
 });
 
+test('再審 R1：/api/v1/health 回 JSON 的 null：不丟例外，照樣繼續問', async () => {
+  const asked: string[] = [];
+  const client = {
+    get: async (path: string) => { asked.push(path); return { ok: true as const, value: null }; },
+    post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+    stream: () => () => {},
+  };
+  const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0, healthMs: 20 });
+  adapter.start();
+  for (let i = 0; i < 100 && asked.filter((p) => p === '/api/v1/health').length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  adapter.stop();
+  assert.ok(asked.filter((p) => p === '/api/v1/health').length >= 3, '問到第三次：前兩次沒有丟例外而停下');
+});
+
 test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
   const { fake, adapter } = await setup(t);
   assert.ok((await adapter.instruments()).ok);
