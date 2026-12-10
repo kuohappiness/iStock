@@ -73,5 +73,7 @@ jobs:
           persist-credentials: false
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
         shell: bash
+      - run: pnpm install --frozen-lockfile
+        shell: bash
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/probes/pipe/pipe.ps1 -Out "$env:RUNNER_TEMP\pipe-probe"
         shell: pwsh

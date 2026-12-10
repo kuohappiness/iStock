@@ -35,7 +35,7 @@ export interface AdminChannelOptions {
   log?: Logger | undefined;
   /**
    * 另外讀得到通行碼、連得上的帳號（Windows 的 SID；伺服器用服務帳號跑時的使用者自己的帳號，6b）。
-   * 給了的話具名管道開給所有帳號連（Node 只能這樣設），沒有通行碼的照樣過不了互相確認。
+   * 具名管道只給這些帳號與自己、SYSTEM、Administrators（platform.secureEndpoint）。
    */
   readers?: readonly string[];
 }
@@ -125,10 +125,10 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
         server = createServer(serve);
         await new Promise<void>((resolve, reject) => {
           server!.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE' || error.code === 'EACCES' ? new AdminChannelBusyError() : error));
-          const open = (options.readers?.length ?? 0) > 0;
-          server!.listen({ path: endpoint, readableAll: open, writableAll: open }, () => resolve());
+          // 不給 readableAll、writableAll：那會開給所有帳號讀寫（W1 探針）。readers 的權限由 secureEndpoint 設。
+          server!.listen({ path: endpoint }, () => resolve());
         });
-        platform.secureEndpoint(endpoint);
+        await platform.secureEndpoint(endpoint, options.readers);
       } catch (error) {
         const listening = server?.listening ? server : undefined;
         server = undefined;

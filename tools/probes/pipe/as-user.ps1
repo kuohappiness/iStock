@@ -1,11 +1,17 @@
 ﻿# W1 探針用別的帳號跑的那一半（tools/probes/pipe/pipe.ps1 叫）。結果只寫一個短字串到 -Out。
 #   connect：當用戶端連 -Pipe（讀寫），讀第一行。
 #   create：用同一個名稱建一個管道實例；建得起來就等 -Hold 秒，有人連上就送一行 "other"。
-param([string]$Action, [string]$Pipe, [string]$Out, [int]$Hold = 0)
+#   admin：用 istock-admin 的 status 連真的伺服器（-Node、-Cli、-Data），寫結束代碼。
+param([string]$Action, [string]$Pipe, [string]$Out, [int]$Hold = 0, [string]$Node = '', [string]$Cli = '', [string]$Data = '')
 $ErrorActionPreference = 'Stop'
 $short = $Pipe -replace '^\\\\\.\\pipe\\', ''
 function Put([string]$Text) { Set-Content -LiteralPath $Out -Value $Text -Encoding ASCII }
 function Why($e) { $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }; '{0}:0x{1:x8}' -f $x.GetType().Name, $x.HResult }
+if ($Action -eq 'admin') {
+  & $Node $Cli status --data-dir $Data *> $null
+  Put ('exit:' + $LASTEXITCODE)
+  exit 0
+}
 if ($Action -eq 'connect') {
   try {
     $c = New-Object IO.Pipes.NamedPipeClientStream('.', $short, [IO.Pipes.PipeDirection]::InOut)

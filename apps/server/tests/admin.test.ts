@@ -348,3 +348,22 @@ test(`管理通道：互相確認有時限（${HANDSHAKE_MS / 1000} 秒不說話
   const again = await startServer(t, { dir });
   assert.notEqual(readFileSync(again.admin.keyFile, 'utf8'), first);
 });
+
+test('W1 管理通道的具名管道權限（SDDL）：自己、SYSTEM、Administrators 完全控制，給了的帳號讀寫，其他沒有；不是 SID 就拒絕', async () => {
+  const { pipeSddl } = await import('../src/platform/windows/pipe-acl.ts');
+  const self = 'S-1-5-80-1-2-3-4-5';
+  const user = 'S-1-5-21-1-2-3-1001';
+  assert.equal(pipeSddl(self, [user]), `D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)(A;;0x1f01ff;;;${self})(A;;0x12019f;;;${user})`);
+  assert.equal(pipeSddl(self, []), `D:P(A;;0x1f01ff;;;S-1-5-18)(A;;0x1f01ff;;;S-1-5-32-544)(A;;0x1f01ff;;;${self})`);
+  assert.throws(() => pipeSddl(self, ['WD']), /SID/);
+  assert.throws(() => pipeSddl(self, [`${user})(A;;GA;;;WD`]), /SID/);
+});
+
+test('W1 Windows：給了使用者帳號時，伺服器設好管道的權限、照常啟動，istock-admin 連得上', { skip: platform.name !== 'windows' }, async (t) => {
+  // 一般使用者的群組（S-1-5-32-545）代替使用者的帳號：只看權限設得上、自己的連線照常；別的帳號連不上由 tools/probes/pipe/ 驗。
+  const s = await startServer(t, { server: { operators: ['S-1-5-32-545'] } });
+  const status = await cli(['status', '--data-dir', s.dir]);
+  assert.equal(status.code, 0, status.stderr);
+  const doctor = await cli(['doctor', '--data-dir', s.dir]);
+  assert.match(doctor.stdout, /通過｜管理通道｜只給自己、SYSTEM、Administrators 與 1 個使用者帳號/);
+});

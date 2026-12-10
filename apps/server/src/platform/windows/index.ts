@@ -8,6 +8,7 @@ import type { Platform } from '../types.ts';
 import { extraSids, restrict } from './acl.ts';
 import { createDpapiVault } from './vault.ts';
 import { keepAwake } from './keep-awake.ts';
+import { restrictPipe } from './pipe-acl.ts';
 import { windowsMeasure } from './measure.ts';
 
 /** 資料夾的真正位置（長檔名）；還不存在時用正規化過的寫法。 */
@@ -44,10 +45,14 @@ export const windows: Platform = {
   restrictFile: (path, readers) => restrict(path, false, readers),
   // 具名管道在伺服器結束時就沒了，沒有留下的檔。被別的程式先佔住時，伺服器 listen 會失敗（libuv 用 FILE_FLAG_FIRST_PIPE_INSTANCE）。
   clearStaleEndpoint: async () => 'clear',
-  // Node 不能設具名管道的權限（libuv 用預設的安全屬性）：靠管理通道的互相確認（4b 第 2 點）。
-  secureEndpoint() { /* 見上 */ },
+  // Node 不能設具名管道的權限：沒有 readers 時用 libuv 預設的（別的帳號只讀、連不進來）；有 readers 時 pipe-acl.ts 換成只給該給的帳號。
+  async secureEndpoint(endpoint, readers) {
+    if (readers?.length) await restrictPipe(endpoint, readers);
+  },
   checkPrivate(path, kind, readers) {
-    if (kind === 'socket') return { ok: true, detail: '具名管道用預設的權限，由互相確認保護' };
+    if (kind === 'socket') {
+      return { ok: true, detail: readers?.length ? `只給自己、SYSTEM、Administrators 與 ${readers.length} 個使用者帳號` : '預設的權限：別的帳號連不進來' };
+    }
     try {
       const extra = extraSids(path, readers);
       return { ok: extra === 0, detail: extra === 0 ? '只有自己、SYSTEM、Administrators' : `另外還有 ${extra} 個帳號讀得到` };

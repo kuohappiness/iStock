@@ -32,8 +32,11 @@ export interface Platform {
   restrictFile(path: string, readers?: readonly string[]): void;
   /** 聽之前：前一次留下、已經沒人在聽的 socket 檔刪掉（Linux）；有人在聽是 busy。 */
   clearStaleEndpoint(endpoint: string): Promise<'clear' | 'busy'>;
-  /** 聽了之後（Linux 把 socket 設成 0600）。 */
-  secureEndpoint(endpoint: string): void;
+  /**
+   * 聽了之後：Linux 把 socket 設成 0600；Windows 有 readers 時把具名管道的權限換成只給自己、SYSTEM、Administrators 與 readers
+   * （別的帳號什麼都不能做；W1 探針 tools/probes/pipe/）。沒設好就丟出錯誤，伺服器不啟動。
+   */
+  secureEndpoint(endpoint: string, readers?: readonly string[]): Promise<void> | void;
   /** doctor 用：這個檔或資料夾是不是只有自己（與 SYSTEM、Administrators，和給了的 readers）讀寫得到。 */
   checkPrivate(path: string, kind: 'file' | 'dir' | 'socket', readers?: readonly string[]): PrivateCheck;
   /** 在使用者的瀏覽器打開一個 https 網址（istock-admin finlab-login 用）；打不開回 false，呼叫的人改請使用者自己複製。 */
