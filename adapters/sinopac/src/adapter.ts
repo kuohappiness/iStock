@@ -158,11 +158,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   const checkMode = (): Promise<ModeCheck> => {
     modeChecking ??= (async () => {
       const info = await client.get<WireInfo>('/api/v1/info');
-      if (!info.ok) mode = 'unreachable';
+      // 回應不是物件（例如 JSON 的 null）當成連不到：不然下一行丟例外，沒有人接（xhigh 補審）。
+      if (!info.ok || typeof info.value !== 'object' || info.value === null) mode = 'unreachable';
       else if (info.value.simulation !== options.expectSimulation) mode = 'mismatch';
       else mode = harnessLocked(info.value) ? 'ok' : 'unlocked';
       // 連不到時清掉：不印上一個程序的狀態（第 2 輪 N6）。
-      harness = info.ok ? describeHarness(info.value) : '';
+      harness = mode === 'unreachable' || !info.ok ? '' : describeHarness(info.value);
       if (mode === 'mismatch' || mode === 'unlocked') status('down');
       return mode;
     })().finally(() => { modeChecking = undefined; });

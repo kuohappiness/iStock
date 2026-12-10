@@ -157,12 +157,28 @@ test('改善 3：連著的 shioaji 重啟後變成沒鎖：重連時看出來（
   const before = subscribes();
   fake.harness = null;
   fake.restart();
-  for (let i = 0; i < 500 && adapter.mode !== 'unlocked'; i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 500 && (adapter.mode as string) !== 'unlocked'; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(adapter.mode, 'unlocked');
   for (let i = 0; i < 100 && !received.some((d) => d.type === 'sourceStatus' && d.state === 'down'); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(received.some((d) => d.type === 'sourceStatus' && d.state === 'down'), '告訴核心 down');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(subscribes(), before, '沒有重送訂閱');
+});
+
+test('xhigh 補審：/api/v1/info 回的不是物件（null、字串、數字）：當成連不到，不丟例外', async () => {
+  for (const value of [null, 'x', 3]) {
+    const client = {
+      get: async () => ({ ok: true as const, value }),
+      post: async () => ({ ok: false as const, error: { kind: 'network' as const } }),
+      stream: () => () => {},
+    };
+    const adapter = createSinopacAdapter({ client: client as never, expectSimulation: true, emit: () => {}, systemNow: () => 0 });
+    const result = await adapter.subscribe('sinopac:TSE:2330' as never, 'trade');
+    assert.equal(result.ok, false, JSON.stringify(value));
+    assert.equal(adapter.mode, 'unreachable', JSON.stringify(value));
+    assert.equal(adapter.harness, '');
+    adapter.stop();
+  }
 });
 
 test('6-2 轉接器只呼叫允許清單裡的方法加路徑：整套操作跑完，假的 shioaji 沒收到清單外的；清單外的在送出之前就拒絕', async (t) => {
