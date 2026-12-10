@@ -367,3 +367,47 @@ test('W1 Windows：給了使用者帳號時，伺服器設好管道的權限、�
   const doctor = await cli(['doctor', '--data-dir', s.dir]);
   assert.match(doctor.stdout, /通過｜管理通道｜只給自己、SYSTEM、Administrators 與 1 個使用者帳號/);
 });
+
+test('R1-1 保護端點要等一下才失敗：那段時間通行碼的檔還沒寫、連進來的連線被斷掉，伺服器馬上不啟動、不留檔', async (t) => {
+  const dir = tempDir(t);
+  const endpoint = platform.adminEndpoint(dir);
+  let keyDuringSecure: boolean | undefined;
+  let raw: Socket | undefined;
+  let rawClosed = false;
+  const started = Date.now();
+  await assert.rejects(startServer(t, {
+    dir,
+    platform: {
+      async secureEndpoint() {
+        keyDuringSecure = existsSync(adminKeyFile(dir));
+        // 等的時候有一條連線進來、送了 hello（拿不到通行碼，過不了確認）。
+        raw = connect(endpoint);
+        raw.on('error', () => undefined);
+        raw.on('close', () => { rawClosed = true; });
+        raw.resume();
+        await new Promise<void>((resolve) => raw!.once('connect', () => resolve()));
+        raw.write(`${JSON.stringify({ t: 'hello', v: 1, nonce: randomBytes(32).toString('hex') })}\n`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        throw new Error('secureEndpoint broke later');
+      },
+    },
+  }), /沒有啟動（代碼 1）/);
+  assert.equal(keyDuringSecure, false, '保護端點之前就寫了通行碼的檔');
+  assert.ok(Date.now() - started < HANDSHAKE_MS, '等到連線自己逾時才失敗');
+  assert.equal(existsSync(adminKeyFile(dir)), false, '通行碼的檔留著');
+  await waitUntil(() => rawClosed, '那條連線沒被斷掉');
+  // 名稱沒被佔住：同一個資料夾的伺服器照常啟動。
+  const s = await startServer(t, { dir });
+  assert.ok(existsSync(s.admin.keyFile));
+});
+
+test('R1-5 設不了管道權限時的分類：只回逾時、起不來、編譯、Win32 號碼、其他，不帶 PowerShell 的原文', async () => {
+  const { failureKind } = await import('../src/platform/windows/pipe-acl.ts');
+  assert.equal(failureKind({ killed: true }, ''), 'timeout');
+  assert.equal(failureKind({ code: 'ENOENT' }, ''), 'spawn');
+  assert.equal(failureKind({ code: 3 }, 'compile'), 'compile');
+  assert.equal(failureKind({ code: 4 }, 'win32:5\r\n'), 'win32:5');
+  assert.equal(failureKind({ code: 4 }, 'other'), 'other');
+  assert.equal(failureKind({ code: 1 }, 'C:\\Users\\someone\\AppData\\Local\\Temp\\x.cs(1): error'), 'unknown');
+  assert.equal(failureKind({ code: 1 }, '#< CLIXML\r\n<Objs>'), 'unknown');
+});

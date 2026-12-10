@@ -114,14 +114,13 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
     async listen() {
       platform.preparePrivateDir(adminDir(options.dataDir));
       if ((await platform.clearStaleEndpoint(endpoint)) === 'busy') throw new AdminChannelBusyError();
-      // 每次啟動換一組通行碼。
+      // 每次啟動換一組通行碼。上一次的檔先刪掉；這次的檔等端點的權限設好才寫（R1-1）：設好之前沒有人過得了互相確認，
+      // 「通行碼的檔出現」就等於管理通道可以用了。
       passcode = randomBytes(32);
       rmSync(keyFile, { force: true });
-      // 資料夾已經只有自己進得去（Linux 0700；Windows 的權限照資料夾繼承），寫好之後檔本身再設一次。
-      writeFileSync(keyFile, passcode.toString('hex'), { flag: 'wx' });
-      // 之後任何一步失敗（設權限、聽、保護端點）都把通行碼的檔刪掉、不留著在聽的端點：權限沒設好的通行碼不能留在磁碟上。
+      // 之後任何一步失敗（聽、保護端點、寫檔、設權限）都把通行碼的檔刪掉、不留著在聽的端點與已經連上的連線：
+      // 權限沒設好的通行碼不能留在磁碟上；保護端點要等 PowerShell，那段時間連進來的連線也要斷掉，不然 close 會一直等它們。
       try {
-        platform.restrictFile(keyFile, options.readers);
         server = createServer(serve);
         await new Promise<void>((resolve, reject) => {
           server!.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'EADDRINUSE' || error.code === 'EACCES' ? new AdminChannelBusyError() : error));
@@ -129,9 +128,13 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
           server!.listen({ path: endpoint }, () => resolve());
         });
         await platform.secureEndpoint(endpoint, options.readers);
+        // 資料夾已經只有自己進得去（Linux 0700；Windows 的權限照資料夾繼承），寫好之後檔本身再設一次。
+        writeFileSync(keyFile, passcode.toString('hex'), { flag: 'wx' });
+        platform.restrictFile(keyFile, options.readers);
       } catch (error) {
         const listening = server?.listening ? server : undefined;
         server = undefined;
+        for (const socket of sockets) socket.destroy();
         if (listening) await new Promise<void>((resolve) => listening.close(() => resolve()));
         rmSync(keyFile, { force: true });
         throw error;

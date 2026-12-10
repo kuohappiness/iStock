@@ -8,6 +8,8 @@ $short = $Pipe -replace '^\\\\\.\\pipe\\', ''
 function Put([string]$Text) { Set-Content -LiteralPath $Out -Value $Text -Encoding ASCII }
 function Why($e) { $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }; '{0}:0x{1:x8}' -f $x.GetType().Name, $x.HResult }
 if ($Action -eq 'admin') {
+  # PowerShell 5.1 在 Stop 下把原生程式的標準錯誤當成終止錯誤：這一步改成 Continue，才拿得到結束代碼。
+  $ErrorActionPreference = 'Continue'
   & $Node $Cli status --data-dir $Data *> $null
   Put ('exit:' + $LASTEXITCODE)
   exit 0

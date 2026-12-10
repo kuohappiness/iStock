@@ -16,6 +16,9 @@ on:
       - apps/server/src/core/keep-awake.ts
       - apps/server/src/admin/**
       - tools/probes/pipe/**
+      - apps/server/src/server.ts
+      - apps/server/src/main.ts
+      - tools/toolchain.json
 
 permissions:
   contents: read

@@ -120,6 +120,7 @@ try {
     Step 'user creates a file in iStock tools dir' $u.writeTools 'no'
     Step 'user creates a file in A service dir' $u.writeServiceA 'no'
     Step 'user istock-admin status on A (exit code)' $u.adminA 0
+    Step 'user istock-admin status on A 8 more times (exit codes)' $u.adminARepeat '0,0,0,0,0,0,0,0'
     Step 'user istock-admin status on B fails' ($u.adminB -ne 0) $true
     Step 'user restarts A service (operator)' $u.restartA 'yes'
     Step 'user restarts B service (not operator)' $u.restartB 'no'
@@ -127,7 +128,7 @@ try {
     Step 'B still running after user restart attempt' ((Get-Service $B).Status -eq 'Running') $true
     Write-Host "--- istock-admin on A ---`n$($u.adminAOut)`n--- istock-admin on B ---`n$($u.adminBOut)"
   } catch {
-    Step 'as-user could not run' $_.Exception.GetType().Name
+    Step 'as-user ran' $_.Exception.GetType().Name 'yes'
   }
 } finally {
   foreach ($name in @($A, $B)) {
@@ -144,3 +145,5 @@ $mismatch = @($expect.Keys | Where-Object { (ConvertTo-Json $result[$_] -Compres
 Write-Host "--- differs from the expectation: $($mismatch.Count) ---"
 foreach ($k in $mismatch) { Write-Host "$k : got $(ConvertTo-Json $result[$k] -Compress), expected $(ConvertTo-Json $expect[$k] -Compress)" }
 $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Out 'result.json') -Encoding UTF8
+# 和預期不同就讓 job 紅燈（R1-4）：以前只印出來，綠燈證明不了。
+if ($mismatch.Count -gt 0) { exit 1 }

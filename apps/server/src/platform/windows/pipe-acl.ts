@@ -24,6 +24,8 @@ export function pipeSddl(self: string, readers: readonly string[]): string {
 // CreateFile 打開管道會佔一個在等的實例（伺服器那邊收到一個什麼都不送的連線，5 秒後自己斷）；實例都在忙就等一下再試。
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+# 失敗時只在標準輸出寫一個分類（compile、win32:<號碼>、other），不寫原文（可能帶暫存檔的路徑）。
+try {
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -49,8 +51,8 @@ namespace IStock {
         IntPtr invalid = new IntPtr(-1);
         IntPtr handle = invalid;
         for (int i = 0; i < 20 && handle == invalid; i++) {
-          // READ_CONTROL | WRITE_DAC；OPEN_EXISTING
-          handle = CreateFileW(name, 0x60000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+          // READ_CONTROL | WRITE_DAC；OPEN_EXISTING；SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION（管道那頭不能用這個帳號的身分做事）
+          handle = CreateFileW(name, 0x60000, 0, IntPtr.Zero, 3, 0x00110000, IntPtr.Zero);
           if (handle != invalid) break;
           int error = Marshal.GetLastWin32Error();
           if (error != 231) throw new Win32Exception(error);
@@ -66,15 +68,29 @@ namespace IStock {
   }
 }
 '@
-[IStock.PipeAcl]::Set($env:ISTOCK_PIPE, $env:ISTOCK_PIPE_SDDL)
+} catch { [Console]::Out.Write('compile'); exit 3 }
+try { [IStock.PipeAcl]::Set($env:ISTOCK_PIPE, $env:ISTOCK_PIPE_SDDL) } catch {
+  $e = $_.Exception
+  while ($e.InnerException) { $e = $e.InnerException }
+  if ($e -is [ComponentModel.Win32Exception]) { [Console]::Out.Write('win32:' + $e.NativeErrorCode) } else { [Console]::Out.Write('other') }
+  exit 4
+}
 `;
 
-/** 把具名管道的權限換成 pipeSddl 那一份。失敗時丟出不帶路徑的錯誤。 */
+/** 失敗的分類：逾時、PowerShell 起不來、C# 編譯不過、Win32 錯誤（號碼）、其他。 */
+export function failureKind(error: { killed?: boolean; code?: unknown }, stdout: string): string {
+  if (error.killed) return 'timeout';
+  const kind = stdout.trim();
+  if (/^(compile|other|win32:\d{1,10})$/.test(kind)) return kind;
+  return typeof error.code === 'string' ? 'spawn' : 'unknown';
+}
+
+/** 把具名管道的權限換成 pipeSddl 那一份。失敗時丟出只帶分類的錯誤（不帶路徑與 PowerShell 的原文）。 */
 export function restrictPipe(endpoint: string, readers: readonly string[]): Promise<void> {
   const sddl = pipeSddl(currentSid(), readers);
   return new Promise((resolve, reject) => {
     execFile(powershellExe(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')], {
       windowsHide: true, timeout: 60_000, env: { ...process.env, ISTOCK_PIPE: endpoint, ISTOCK_PIPE_SDDL: sddl },
-    }, (error, _stdout, stderr) => (error ? reject(new Error('設不了管理通道的權限', { cause: String(stderr).trim().slice(-400) })) : resolve()));
+    }, (error, stdout) => (error ? reject(new Error(`設不了管理通道的權限（${failureKind(error, String(stdout))}）`)) : resolve()));
   });
 }

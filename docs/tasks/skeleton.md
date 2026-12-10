@@ -1452,7 +1452,7 @@ backlog〈技術債〉「接真的來源之前要修的三個邊」那一列（�
 | 6-7 台新 SDK | `tools/probes/taishin/sdk.mjs`：Node.js 的 SDK 是下載頁上的 `taishin-sdk-1.0.2.tgz`（另外四個是 Python 的 wheel），11.3 MB，SHA-256 `35d6acf4c9d068db01b02b5d5c185ac697f82104b801a5378f0a01aa2221bffa`。裡面附好四個平台編譯好的原生模組（含 `win32-x64-msvc`），沒有安裝時要跑的腳本、不用編譯；相依 `@fugle/marketdata`（`^1.4.2`）。用 pnpm 裝進空的資料夾（約 27 MB），不登入時 `import` 載得進來 |
 
 - **保持清醒**（D-004 第 1 點）：交易日的 💡 08:30～13:45（行情時鐘）向 Windows 要求不睡眠，時間到就放掉（`apps/server/src/core/keep-awake.ts`）。做法是一個常駐的 PowerShell（Windows 內建的 5.1）呼叫 `SetThreadExecutionState` 之後等標準輸入，伺服器關掉標準輸入時它結束、要求跟著失效，伺服器當掉也不會留著。這個 PowerShell 的記憶體算進第 8 段的量測。
-- **使用者的帳號管服務帳號的伺服器**（backlog 第 4 段 R1-N4）：伺服器的 `--operator-sid`（`dev-service.ps1` 預設給執行腳本的帳號）讓那個帳號讀得到通行碼；具名管道在給了這個參數時只給伺服器自己、SYSTEM、Administrators 與這個帳號（2026-12-10 起；原本開給所有帳號連，〈平台事實〉）。使用者的帳號讀不到伺服器的資料夾，`istock-admin` 改成用上一層的真正位置算管道的名稱。
+- **使用者的帳號管服務帳號的伺服器**（backlog 第 4 段 R1-N4）：伺服器的 `--operator-sid`（`dev-service.ps1` 預設給執行腳本的帳號）讓那個帳號讀得到通行碼；具名管道在給了這個參數時只給伺服器自己、SYSTEM、Administrators 與這個帳號（回顧的改善 4；原本開給所有帳號連，〈平台事實〉；基準機更新並重開後才生效）。使用者的帳號讀不到伺服器的資料夾，`istock-admin` 改成用上一層的真正位置算管道的名稱。
 
 #### 6c 使用者的電腦上要用的 hook（2026-12-02）
 
@@ -1749,3 +1749,9 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
    - 獨立查核：合併時只做了 Fable 5.2 high 兩輪（規則是第一輪 xhigh 審整個 PR），第 2 輪之後的三個修正沒再送審；合併後補做 xhigh 審整個 PR（46b6bb0）。沒找到程式邏輯的缺陷、也沒找到密鑰外流或讓這個 `shioaji` 收單的路；修了：說明檔換金鑰的步驟和例外矛盾、三處沒寫「更新重開後才生效」、`/api/v1/info` 回的不是物件時伺服器會結束（PR 之前就有），並補了 5 種改壞會沒人發現的測試（`check-source` 把 `unlocked` 當通過等）。這些修正再由 Fable 5.2 high 審一輪：沒有擋合併的，順手修了 `/api/v1/health` 回 JSON 的 null 時伺服器一樣會結束、連不到時清掉上一個程序的鎖狀態補測試、更新後跑 `check-source` 要等一下、說明檔另外兩處矛盾、功能地圖說過頭、到期時的做法沒算到金鑰生效要時間。Windows 那一段一樣只有反組譯，沒有實際執行。
    - Linux 還不能用（審查 F1，已重現）：Linux 版要標準輸入是 FIFO，Node 在 Linux 給的是 socket，登入成功後讀密鑰就失敗。現在只有 Windows 的基準機跑真的 `shioaji`，記進 backlog〈技術債〉，觸發點是 Linux 部署開工。
    - 已知的限制（審查 F5，靜態推斷、很少見）：讀密鑰的 5 秒時限，記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+4. 管理通道的具名管道（Windows）只給該給的帳號。
+   - 原本給了 `--operator-sid` 時（`installer/dev-service.ps1` 預設），伺服器聽管道時用 `readableAll`、`writableAll`，具名管道開給所有帳號讀寫。改成不給這兩個選項，聽了之後用 `apps/server/src/platform/windows/pipe-acl.ts` 把權限換成只給伺服器自己、SYSTEM、Administrators 與 operator 的帳號（Windows 內建的 PowerShell 5.1 以伺服器的帳號打開管道、換掉整份 DACL）。沒給 `--operator-sid` 時照舊用 libuv 預設的權限（別的帳號連不進來）。Linux 沒變。
+   - 通行碼的檔改到權限設好之後才寫：檔出現就等於管理通道可以用了。設不上權限時伺服器不啟動、通行碼的檔刪掉、已經連上的連線斷掉；錯誤只帶分類（逾時、起不來、編譯、Win32 號碼），不帶 PowerShell 的原文。
+   - W1 探針（`tools/probes/pipe/`，GitHub 的 Windows 執行機）：兩個一般帳號，operator 與第三個帳號。改之前的做法下第三個帳號連得上、也建得起同名的管道；收窄之後連不上、也建不起，operator 照樣連得上，伺服器再建二十幾個實例之後照樣適用；用真的伺服器（`main.ts --operator-sid`）再驗一次。`tools/probes/service/` 用真的虛擬服務帳號跑伺服器，operator 連續連 9 次都成功。探針和預期不同就紅燈，留著當回歸測試。
+   - 待實機：基準機更新並重開之後才生效；更新後在基準機跑 `doctor` 與幾次 `status`。
+   - 觸發點到了、這次沒帶進來的技術債：無新到期的；新記兩列（gate 裡沒有讀回管道權限的測試、拒絕從別台電腦來的連線）。

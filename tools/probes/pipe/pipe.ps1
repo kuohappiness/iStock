@@ -63,16 +63,18 @@ try {
     $ready = Join-Path $Work "ready-$mode.txt"
     $server = Start-Process -FilePath $Node -PassThru -WindowStyle Hidden -ArgumentList @("`"$(Join-Path $Here 'server.mjs')`"", "`"$pipe`"", $mode, "`"$ready`"", $op.sid)
     $servers += $server
-    if (-not (Wait-For { Test-Path -LiteralPath $ready } 90)) { Step "$mode server" 'not ready'; continue }
     $n = $mode -eq 'narrowed'
+    $d = $mode -eq 'default'
+    # 沒就緒也要算不符（R1-3）：不然 narrowed 之後帶預期值的步驟全被跳過，照樣 0 項不符。
+    if (-not (Wait-For { Test-Path -LiteralPath $ready } 90)) { Step "$mode server" 'not ready' $(if ($n) { 'ready' }); continue }
     Step "$mode server" (Get-Content -LiteralPath $ready -Raw).Trim() $(if ($n) { 'ready' })
-    Step "$mode operator connects" (Run-As $op 'connect' $pipe) $(if ($n) { 'connected:server' })
-    Step "$mode other connects" (Run-As $other 'connect' $pipe) $(if ($n) { $Denied })
+    Step "$mode operator connects" (Run-As $op 'connect' $pipe) $(if ($n) { 'connected:server' } elseif ($d) { $Denied })
+    Step "$mode other connects" (Run-As $other 'connect' $pipe) $(if ($n -or $d) { $Denied })
     $file = Join-Path $Work "create-$mode.txt"
     $p = Start-As $other 'create' $pipe $file 20
     [void](Wait-For { (Test-Path -LiteralPath $file) -or $p.HasExited } 60)
     $created = if (Test-Path -LiteralPath $file) { (Get-Content -LiteralPath $file -Raw).Trim() } else { "no-result (exit $($p.ExitCode))" }
-    Step "$mode other creates an instance" $created $(if ($n) { $Denied })
+    Step "$mode other creates an instance" $created $(if ($n -or $d) { $Denied })
     if ($created -eq 'created') {
       Step "$mode runner connects 10 times" ((& $Node (Join-Path $Here 'client.mjs') $pipe 10) -join '')
     }
@@ -80,9 +82,13 @@ try {
     if (Test-Path -LiteralPath $file) { Step "$mode other instance after" (Get-Content -LiteralPath $file -Raw).Trim() }
     # libuv 每收一個連線再建一個實例：收過好幾個連線之後，新建的實例照樣用同一份權限。
     Step "$mode runner connects 10 more times" ((& $Node (Join-Path $Here 'client.mjs') $pipe 10) -join '')
-    Step "$mode other creates an instance (later)" (Run-As $other 'create' $pipe) $(if ($n) { $Denied })
-    Step "$mode other connects (later)" (Run-As $other 'connect' $pipe) $(if ($n) { $Denied })
-    Step "$mode operator connects (later)" (Run-As $op 'connect' $pipe) $(if ($n) { 'connected:server' })
+    Step "$mode other creates an instance (later)" (Run-As $other 'create' $pipe) $(if ($n -or $d) { $Denied })
+    Step "$mode other connects (later)" (Run-As $other 'connect' $pipe) $(if ($n -or $d) { $Denied })
+    Step "$mode operator connects (later)" (Run-As $op 'connect' $pipe) $(if ($n) { 'connected:server' } elseif ($d) { $Denied })
+    # 對照組（R1-4）：同一個建實例的做法，operator（讀寫的權利裡含建實例）建得起來；open 時 other 也建得起來。
+    # 這兩個不是 created 的話，上面 other 的「拒絕」可能是建法本身壞了，不是權限擋下的。
+    Step "$mode operator creates an instance" (Run-As $op 'create' $pipe) $(if ($n) { 'created' } elseif ($d) { $Denied })
+    if ($mode -eq 'open') { $expect["$mode other creates an instance"] = 'created' }
   }
 
   # ── 真的伺服器 ──
@@ -93,7 +99,7 @@ try {
   $server = Start-Process -FilePath $Node -PassThru -WindowStyle Hidden -WorkingDirectory $Repo `
     -ArgumentList @("`"$main`"", '--data-dir', "`"$data`"", '--port', '8795', '--operator-sid', $op.sid, '--day', '2026-12-01', '--start-at', '09:00')
   $servers += $server
-  # 通行碼的檔在設好管道的權限之前就寫了：等執行機的帳號（Administrators）用 istock-admin 連得上，才算管理通道好了。
+  # 通行碼的檔在設好管道的權限之後才寫：檔出現、執行機的帳號（Administrators）用 istock-admin 連得上，就算好了。
   $ready = Wait-For { (Test-Path -LiteralPath (Join-Path $data 'admin\admin.key')) -and $(& $Node $cli status --data-dir $data *> $null; $LASTEXITCODE -eq 0) } 120
   Step 'server admin channel ready' $ready $true
   Write-Host ("server admin channel ready after {0:n1} s" -f ((Get-Date) - $started).TotalSeconds)
@@ -101,9 +107,8 @@ try {
     ([Uri](Join-Path $Repo 'apps\server\src\platform\windows\index.ts')).AbsoluteUri $data).Trim()
   $adminArgs = @('-Node', "`"$Node`"", '-Cli', "`"$cli`"", '-Data', "`"$data`"")
   Step 'server: operator istock-admin status' (Run-As $op 'admin' $pipe $adminArgs) 'exit:0'
-  $otherAdmin = Run-As $other 'admin' $pipe $adminArgs
-  Write-Host "server: other istock-admin status: $otherAdmin"
-  Step 'server: other istock-admin status fails' ($otherAdmin -ne 'exit:0') $true
+  # other 讀不到通行碼的檔，istock-admin 在連管道之前就停了：這一步驗的是通行碼檔的權限，管道由下兩步驗。
+  Step 'server: other istock-admin status (cannot read the pass-code)' (Run-As $other 'admin' $pipe $adminArgs) 'exit:1'
   Step 'server: other connects' (Run-As $other 'connect' $pipe) $Denied
   Step 'server: other creates an instance' (Run-As $other 'create' $pipe) $Denied
   Step 'server: operator istock-admin status (later)' (Run-As $op 'admin' $pipe $adminArgs) 'exit:0'

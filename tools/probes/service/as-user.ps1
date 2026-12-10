@@ -23,6 +23,9 @@ function Try-Config([string]$Name) {
 }
 $a = Admin $DataA
 $b = Admin $DataB
+# 連續連 A 8 次（R1-2）：伺服器一開始只預留幾個等著的管道實例，之後每收一個連線，服務帳號（不是管理員）要在
+# 收窄過的權限下再建一個；建不起來的話，連幾次之後就連不上。
+$repeat = @(1..8 | ForEach-Object { (Admin $DataA).code })
 $result = [ordered]@{
   listA = Try-List $DataA
   vaultA = Try-Read (Join-Path $DataA 'vault.json')
@@ -34,6 +37,7 @@ $result = [ordered]@{
   writeTools = Try-Create (Join-Path $Base 'tools')
   writeServiceA = Try-Create $ServiceA
   adminA = $a.code
+  adminARepeat = ($repeat -join ',')
   adminAOut = $a.text
   adminB = $b.code
   adminBOut = $b.text
