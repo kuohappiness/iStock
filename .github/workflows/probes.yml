@@ -15,6 +15,7 @@ on:
       - apps/server/src/platform/windows/**
       - apps/server/src/core/keep-awake.ts
       - apps/server/src/admin/**
+      - tools/probes/pipe/**
 
 permissions:
   contents: read
@@ -61,3 +62,16 @@ jobs:
           persist-credentials: false
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
       - run: node tools/probes/taishin/sdk.mjs "$RUNNER_TEMP/taishin-probe"
+
+  # W1 管理通道的具名管道：別的帳號連不連得上、建不建得起同名的實例（tools/probes/pipe/pipe.ps1）。
+  admin-pipe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
+        shell: bash
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/probes/pipe/pipe.ps1 -Out "$env:RUNNER_TEMP\pipe-probe"
+        shell: pwsh
