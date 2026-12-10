@@ -23,10 +23,7 @@ function Try-Config([string]$Name) {
 }
 $a = Admin $DataA
 $b = Admin $DataB
-$restartA = Try-Restart $NameA
-$restartB = Try-Restart $NameB
-$configA = Try-Config $NameA
-[ordered]@{
+$result = [ordered]@{
   listA = Try-List $DataA
   vaultA = Try-Read (Join-Path $DataA 'vault.json')
   marketA = Try-Read (Join-Path $DataA 'market.sqlite')
@@ -40,7 +37,9 @@ $configA = Try-Config $NameA
   adminAOut = $a.text
   adminB = $b.code
   adminBOut = $b.text
-  restartA = $restartA
-  restartB = $restartB
-  configA = $configA
-} | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
+}
+# 重開放在讀檔之後：A 重開時會重建通行碼，先重開的話上面讀 A 的通行碼會剛好讀不到。
+$result.restartA = Try-Restart $NameA
+$result.restartB = Try-Restart $NameB
+$result.configA = Try-Config $NameA
+$result | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
