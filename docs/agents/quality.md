@@ -165,4 +165,4 @@
 
 - 帶私人字詞清單掃整段歷史：先 `node tools/leak-scan.mjs --words-status` 確認找得到清單，再跑 `node tools/leak-scan.mjs --history`。CI 的 `history` 沒有清單，只比格式。
 - `pnpm audit --prod` 與 `pnpm audit`，已知漏洞的個數寫進表。
-- GitHub 的 Dependabot 警示：repo 的 Settings → Advanced Security 裡 Dependabot alerts 是開的，Security 分頁沒有還沒處理的警示（雲端用 `gh api` 讀 `dependabot/alerts`，回「disabled」就是沒開，請使用者開）。
+- GitHub 的 Dependabot 警示：repo 的 Settings → Advanced Security 裡 Dependabot alerts 是開的，Security 分頁沒有還沒處理的警示。雲端用 `gh api` 讀 `dependabot/alerts`：回「disabled」就是沒開，請使用者開；開著時雲端的權限讀不到警示（回「Resource not accessible by integration」，2026-12-10 試過），請使用者看 Security 分頁有沒有還沒處理的。
