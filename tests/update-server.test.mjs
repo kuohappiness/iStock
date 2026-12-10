@@ -294,10 +294,27 @@ test('--dry-run：只印步驟，不拉', async () => {
 });
 
 test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到 pnpm istock-update', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
+  // 在暫存資料夾自己建一份在 main 上的 repo 與 clone 來跑，PR 的檢查也走到 main 才有的路徑。
+  // 原本直接在 CI 取出的 repo 跑：PR 取出的不在 main，工具停在「只在 main 上做」，真的路徑只在合併到 main 之後才跑到
+  // （骨架回顧的建議 4：#108 之後 main 是紅的，PR 都綠，到 #114 才發現）。
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
-  // CI 取出的是 PR 的合併結果（不在 main 分支），所以工具停在「只在 main 上做」，不會去抓、也不動 repo。
-  // 在 main 上跑時會停在「已經是最新版」或印出要做的步驟（--dry-run 不拉、不跑）；CI 的乾淨取出沒有上次更新的紀錄，印的是「第一次用一鍵更新」
-  // （合併到 main 之後的檢查就是這樣，PR 時看不到）。pause 讀到空的輸入就結束。
-  const result = spawnSync('cmd.exe', ['/d', '/c', join(repo, 'installer', 'istock-update.cmd'), '--dry-run'], { cwd: repo, encoding: 'utf8', input: '\r\n', timeout: 120_000 });
-  assert.match(result.stdout, /一鍵更新只在 main 上做|已經是最新版|有新版|第一次用一鍵更新/, `${result.stdout}\n${result.stderr}`);
+  const { origin, clone } = repos({ recorded: false });
+  for (const file of ['.gitattributes', 'package.json', 'pnpm-workspace.yaml', 'installer/istock-update.cmd', 'tools/toolchain.json', 'tools/toolchain.mjs', 'tools/update-server.mjs']) {
+    write(origin, file, readFileSync(join(repo, file), 'utf8'));
+  }
+  // 拿掉 devDependencies：沒有 node_modules 時 pnpm 會先自己裝套件（伺服器那台本來就裝好了）；這裡只驗 PATH 與指令接得上。
+  const pkg = JSON.parse(readFileSync(join(origin, 'package.json'), 'utf8'));
+  delete pkg.devDependencies;
+  write(origin, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-q', '-m', 'v2');
+  git(clone, 'pull', '-q', '--ff-only');
+  // pause 讀到空的輸入就結束。--dry-run 不拉、不跑。
+  const run = () => spawnSync('cmd.exe', ['/d', '/c', join(clone, 'installer', 'istock-update.cmd'), '--dry-run'], { cwd: clone, encoding: 'utf8', input: '\r\n', timeout: 120_000 });
+  const first = run();
+  assert.match(first.stdout, /第一次用一鍵更新/, `${first.stdout}\n${first.stderr}`);
+  assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`);
+  writeFileSync(stateFile(clone), JSON.stringify({ applied: git(clone, 'rev-parse', 'HEAD') }));
+  const again = run();
+  assert.match(again.stdout, /已經是最新版/, `${again.stdout}\n${again.stderr}`);
 });

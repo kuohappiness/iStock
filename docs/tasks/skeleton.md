@@ -1759,3 +1759,13 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
    - 獨立查核：第一輪 Fable 5.2 xhigh 審整個改動，擋合併 2 項（設權限失敗時不收尾、服務帳號在收窄後再建實例沒驗到），都已修並補測試或探針；第二輪 Fable 5.2 high 只看修正，通過；之後的小修正（探針、Windows 測試、註解）沒再送審。PR #142（c2031a8）。
    - 基準機 2026-12-10 更新並重開：`doctor` 的「管理通道」一項顯示只給自己、SYSTEM、Administrators 與使用者的帳號，`status` 正常。
    - 觸發點到了、這次沒帶進來的技術債：無新到期的；新記兩列（gate 裡沒有讀回管道權限的測試、拒絕從別台電腦來的連線）。
+
+（第 5～9 項還沒做；第 10 項先做。）
+
+10. 流程的規則（回顧的建議 2、4、6，與在使用者電腦上除錯的來回）。規則都只給某類工作用，放在 `docs/agents/quality.md` 與 code-quality skill，沒動 AGENTS.md。
+    - 建議 2：[quality.md〈送審與合併〉](../agents/quality.md#送審與合併)。合併同意卡一律寫「獨立查核：做了／沒做（原因）」，做了寫模型、等級、輪數與審到哪個 commit；趕修先合併的，同一個 PR 記一列一天內補審；串的推理等級和審查用的模型是兩回事。
+    - 建議 4：[quality.md〈里程碑〉](../agents/quality.md#里程碑)每次帶私人字詞清單掃歷史、跑 `pnpm audit`、看 Dependabot 警示。2026-12-10 用 `gh api` 查，Dependabot 警示是關的，請使用者打開。「測試只在 `main` 走真的路徑」：查到的是 `tests/update-server.test.mjs` 裡 `istock-update.cmd` 那個 Windows 測試，PR 取出的不在 `main`，工具停在「只在 main 上做」；改成在暫存資料夾自己建一份在 `main` 上的 repo 與 clone，PR 的 `windows` 也走到真的路徑。通用的寫法加進 code-quality 的 `SKILL.md`〈測試〉。Windows 的 CI 用非 ASCII 加空白的路徑，排在改善 6。
+    - 建議 6：[quality.md〈接新的外部來源〉](../agents/quality.md#接新的外部來源)（先握手，清單加拔網路、睡眠、重開服務、自己的用量）；〈平台事實〉加一類「服務帳號 × 使用者電腦上的其他軟體」，先填第 8 段已知的兩列；實作者送審前用 Opus 自己改壞一輪，寫成試行，下一個里程碑回顧時看第一輪的必修有沒有變少。
+    - 在使用者電腦上除錯：[quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)，一次印足遮好的資訊。
+    - 審查清單補兩題已由改善 4 做了，這次沒動 `review.md`。
+    - 獨立查核：沒做，改的是流程文件與一個 Windows 測試，不在〈高風險範圍〉。
