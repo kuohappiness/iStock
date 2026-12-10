@@ -17,6 +17,7 @@ node tools/project-dashboard/build.mjs --source docs/feature-map.md --out _site 
 - `--repo-url`：說明欄裡的相對連結接到這個網址後面。沒給時用 GitHub Actions 的環境變數；都沒有就只顯示連結文字。不讀 `git remote`：本機的 remote 網址可能帶著帳號或代理的位址。
 - 只用 Node 內建的模組，Node 20 以上直接跑，不用安裝套件。
 - 旁邊有 `tools/status-board.mjs`（模板的狀態板）時，網頁多一節「正在做的工作」。
+- 旁邊有 `tools/module-map.mjs` 時，網頁多一節「模組地圖」：那支要匯出 `collectModuleMap(root)`，回傳 `{ layers, problems }`（格式見 `build.mjs` 的 `renderModuleMap`）；`problems` 不是空的就當格式問題，`--check` 也失敗。iStock 的那支讀自己的模組說明書，別的專案不用帶，要的話照同樣的格式自己寫。
 
 ## 功能地圖的格式
 
@@ -63,6 +64,6 @@ node tools/project-dashboard/build.mjs --source docs/feature-map.md --out _site 
 2. 複製 iStock 的 `.github/workflows/pages.yml`；Node 的安裝那一步換成那個專案自己的做法（iStock 用 `tools/toolchain.mjs` 核對雜湊）。
 3. repo 的 Settings → Pages → Source 選「GitHub Actions」。合併到預設分支後，Actions 的 Pages 跑完會給網頁的網址。
 4. CI 加一步 `node tools/project-dashboard/build.mjs --out "$RUNNER_TEMP/project-dashboard"`，分支上就真的產生一次（含格式檢查），壞了不等合併後才知道。
-5. 測試在 iStock 的 `tests/project-dashboard.test.mjs`，一起複製。「repo 的功能地圖格式正確」與「Pages 的 workflow」兩個測試讀的是 iStock 的檔，改成那個專案的；「正在做的工作」的測試要旁邊有 `tools/status-board.mjs`，沒有就拿掉。
+5. 測試在 iStock 的 `tests/project-dashboard.test.mjs`，一起複製。「repo 的功能地圖格式正確」與「Pages 的 workflow」兩個測試讀的是 iStock 的檔，改成那個專案的；「正在做的工作」的測試要旁邊有 `tools/status-board.mjs`，沒有就拿掉；`tests/module-map.test.mjs` 是 iStock 的，不用複製。
 
 第二個專案真的要用時，再考慮拆成自己的 repo。

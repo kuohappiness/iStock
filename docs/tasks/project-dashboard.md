@@ -18,7 +18,8 @@
 |---|---|
 | 功能地圖：里程碑一張表，每個群組一張功能表 | `docs/feature-map.md` |
 | 產生網頁、檢查格式（和專案無關，可以搬走） | `tools/project-dashboard/build.mjs`、同資料夾的 `README.md` |
-| 測試 | `tests/project-dashboard.test.mjs` |
+| 測試 | `tests/project-dashboard.test.mjs`、`tests/module-map.test.mjs` |
+| 模組地圖（iStock 自己的，見〈模組地圖〉） | `tools/module-map.mjs` |
 | 分支上檢查格式 | `.github/workflows/check.yml` 的 `check` 加一步 `build.mjs --check` |
 | 合併後產生並發佈 | `.github/workflows/pages.yml` |
 
@@ -39,6 +40,18 @@
 - 內容只來自 repo 裡過了提交前檢查的文件（功能地圖與入口的狀態行），工具本身不加任何資料；不讀 `git remote`（本機的 remote 網址可能帶帳號或代理的位址）。`--repo-url` 只收 https、不含 `@` 的網址。
 - 網頁不載入外部的檔；CSP 只准這頁自己的 style 與 script（雜湊）；文字一律跳脫、連結只認 http、https 與 repo 裡的相對路徑；`noindex`；不送 referrer。
 - workflow 預設沒有權限：產生網頁的 job 只能讀 repo，發佈的 job 只能寫 Pages、不拿 repo 的程式來跑；只在 `main` 跑；action 固定到 commit 的雜湊；不用任何 secret。`github-pages` 環境只准 `main` 發佈（待驗，見〈平台事實〉）。
+
+## 模組地圖
+
+狀態：已合併｜2026-12-10 加
+
+使用者想一眼看到現在有哪些模組；手寫的架構圖會和程式脫節，所以從 repo 裡的檔自動產生，每次合併跟著網頁一起重畫。
+
+- **不做**：要知道有哪些模組得翻 `modules/`、`adapters/` 的資料夾或[藍圖的分層圖](../plans/product-vision.md)，藍圖畫的是目標，不是現在有的；手機上也看不到。
+- **做法**：`tools/module-map.mjs` 讀 `modules/*`、`adapters/*` 的 `manifest.json`（名稱、跑在哪、提供什麼、要什麼資料）與 `apps/*`、`packages/*` 的 `package.json`（名稱、`description`、用到哪些 iStock 自己的套件），由上到下分成外殼、畫面模組、主題、運算模組、核心服務、轉接器、共用底層。外殼、核心服務、共用底層標成「不是模組」、畫虛線框。手機寬度不顯示每個模組的長說明，只留名稱、路徑、提供什麼與要什麼資料。
+- `build.mjs` 看到旁邊有 `module-map.mjs` 才加這一節（和「正在做的工作」一樣），工具搬到別的專案時不用帶；說明書讀不到時 `--check` 失敗，CI 在分支上就擋下。
+- 新增一個模組不用改這支：說明書寫了 `provides` 就自動分到對的層；不屬於畫面、主題、運算、轉接器的進「其他模組」。`apps/` 底下新的 app 預設當外殼。
+- 驗收：`node --test tests/module-map.test.mjs`（分層、問題回報、網頁上每個模組都在、repo 裡每個模組剛好出現一次）；P-1 的跳脫測試加上模組地圖的每個欄位；P-3 加看模組地圖：1200、390、320 寬都沒有橫向捲動、沒有主控台錯誤（2026-12-10 本機通過）。
 
 ## 驗收
 

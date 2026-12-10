@@ -1,6 +1,7 @@
 {
   "name": "@istock/sdk",
   "version": "0.0.0",
+  "description": "模組唯一可以引用的介面：轉接器、面板、指標要用的型別與共用工具",
   "private": true,
   "type": "module",
   "exports": {

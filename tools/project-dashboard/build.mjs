@@ -8,7 +8,8 @@
 //   --check     只檢查功能地圖的格式，不寫檔；有問題 exit 1（給 CI）
 // 和專案無關：專案的名稱取功能地圖的一級標題，路徑都由參數給，只用 Node 內建的模組（Node 20 以上），
 // 整個資料夾可以搬到別的專案用（見同一個資料夾的 README.md）。旁邊有 tools/status-board.mjs 時，
-// 網頁多一節「正在做的工作」（讀 docs/tasks/、docs/plans/ 入口的狀態行）。
+// 網頁多一節「正在做的工作」（讀 docs/tasks/、docs/plans/ 入口的狀態行）；旁邊有 tools/module-map.mjs 時，
+// 多一節「模組地圖」（那支讀各模組的說明書，分層列出；讀不到的說明書算格式問題，--check 也擋）。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -322,6 +323,18 @@ th{color:var(--muted);font-weight:500;border-top:0}
 a{color:var(--accent)}
 code{font-size:13px;background:var(--barbg);padding:0 4px;border-radius:4px}
 footer{margin-top:40px;color:var(--muted);font-size:12px}
+.layers{display:grid;gap:0}
+.layer.not-module{border-style:dashed;background:transparent}
+.layer-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 8px}
+.layer-name{font-weight:650;font-size:16px}
+.layer-count{margin-left:auto;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.where{color:var(--muted)}
+.arrow{text-align:center;color:var(--muted);font-size:13px;line-height:1;padding:4px 0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:8px;margin-top:10px}
+.tile{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card)}
+.tile-name{font-weight:600}
+.tile-line{color:var(--muted);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+@media (max-width:600px){.tile-desc{display:none}}
 `;
 
 // 只做狀態的篩選；沒有 JavaScript 時全部顯示。
@@ -345,7 +358,7 @@ const hash = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').dige
  * 整頁 HTML。map：parseFeatureMap 的結果；work：正在做的工作（{ title, status, next, who }，可以是空的）；
  * builtAt：產生的時間（ISO 字串）；commit：產生自哪個 commit（可以是空的）。
  */
-export function renderPage(map, { work = [], builtAt = '', commit = '', repoUrl = '', sourceDir = '' } = {}) {
+export function renderPage(map, { work = [], modules = [], builtAt = '', commit = '', repoUrl = '', sourceDir = '' } = {}) {
   const options = { repoUrl, sourceDir };
   const all = map.groups.flatMap((group) => group.features.map((feature) => ({ feature, group: group.name })));
   const overall = progressOf(all.map(({ feature }) => feature));
@@ -380,6 +393,8 @@ ${STATUSES.map((status) => `<div class="card"><div class="label"><span class="ch
     ? `<h2>正在做的工作</h2><div class="card table-wrap"><table><thead><tr><th>工作</th><th>狀態</th><th>下一步</th><th>等誰</th></tr></thead><tbody>${work.map((entry) => `<tr><td>${inline(entry.title, options)}</td><td>${escapeHtml(entry.status)}</td><td>${inline(entry.next, options)}</td><td>${escapeHtml(entry.who)}</td></tr>`).join('')}</tbody></table></div>`
     : '';
 
+  const moduleSection = modules.length ? renderModuleMap(modules) : '';
+
   const filters = `<div class="filters" role="group" aria-label="依狀態篩選"><button type="button" data-filter="all" aria-pressed="true">全部</button>${STATUSES.map((status) => `<button type="button" data-filter="${STATUS_CLASS[status]}" aria-pressed="false">${status}</button>`).join('')}</div>`;
   const csp = `default-src 'none'; style-src ${hash(STYLE)}; script-src ${hash(SCRIPT)}; img-src 'none'; base-uri 'none'; form-action 'none'`;
   const footer = [builtAt && `產生於 ${escapeHtml(builtAt)}`, commit && `commit ${escapeHtml(commit.slice(0, 7))}`].filter(Boolean).join('｜');
@@ -406,6 +421,7 @@ ${milestoneCards}
 ${later}
 </div>
 ${workSection}
+${moduleSection}
 <h2>功能地圖</h2>
 ${filters}
 <div class="groups" id="map">
@@ -417,6 +433,28 @@ ${groupCards}
 </body>
 </html>
 `;
+}
+
+/**
+ * 模組地圖一節。layers：由上到下的層（tools/module-map.mjs 的 collectModuleMap），
+ * 每層 { title, where, module, note, items: [{ name, path, description, runsOn, offers, needs, uses }] }；文字一律跳脫。
+ * 不是模組的層（外殼、核心、共用底層）畫虛線框。
+ */
+export function renderModuleMap(layers) {
+  const line = (label, list) => (list?.length ? `<div class="tile-line">${label}：${escapeHtml(list.join('、'))}</div>` : '');
+  const tile = (item) => `<li class="tile"><div class="tile-name">${escapeHtml(item.name)}</div><div class="tile-line"><code>${escapeHtml(item.path)}</code>${item.runsOn?.length ? `｜${escapeHtml(item.runsOn.join('、'))}` : ''}</div>${line('提供', item.offers)}${line('要的資料', item.needs)}${line('用到', item.uses)}${item.description ? `<div class="tile-line tile-desc">${escapeHtml(item.description)}</div>` : ''}</li>`;
+  const count = layers.filter((layer) => layer.module).reduce((sum, layer) => sum + layer.items.length, 0);
+  const cards = layers.map((layer) => {
+    const where = layer.where ? `<span class="chip where">${escapeHtml(layer.where)}</span>` : '';
+    const tag = layer.module ? '' : '<span class="chip where">不是模組</span>';
+    const note = layer.note ? `<p class="desc">${escapeHtml(layer.note)}</p>` : '';
+    return `<section class="card layer${layer.module ? '' : ' not-module'}"><div class="layer-head"><span class="layer-name">${escapeHtml(layer.title)}</span>${where}${tag}<span class="layer-count">${layer.items.length} 個</span></div>${note}<ul class="tiles">${layer.items.map(tile).join('')}</ul></section>`;
+  });
+  return `<h2>模組地圖</h2>
+<p class="meta">每次合併時從各模組的說明書自動產生，共 ${count} 個模組。由上到下：使用者看到的畫面在最上面，資料來源在最下面；虛線框的不是模組。</p>
+<div class="layers" id="modules">
+${cards.join('\n<div class="arrow" aria-hidden="true">⇅</div>\n')}
+</div>`;
 }
 
 function option(args, name) {
@@ -448,6 +486,14 @@ async function ongoingWork(root, sourceDir) {
     }
   }
   return work;
+}
+
+/** 讀旁邊的 module-map.mjs 拿模組地圖：{ layers, problems }；沒有那支就是空的。 */
+async function moduleMap(root) {
+  const tool = join(dirname(fileURLToPath(import.meta.url)), '..', 'module-map.mjs');
+  if (!existsSync(tool)) return { layers: [], problems: [] };
+  const { collectModuleMap } = await import(pathToFileURL(tool).href);
+  return collectModuleMap(root);
 }
 
 export async function main(args, root, env = process.env) {
@@ -484,6 +530,11 @@ export async function main(args, root, env = process.env) {
     console.error(`${source} 有 ${map.problems.length} 個格式問題：\n${map.problems.join('\n')}`);
     return 1;
   }
+  const modules = await moduleMap(root);
+  if (modules.problems.length) {
+    console.error(`模組地圖有 ${modules.problems.length} 個問題：\n${modules.problems.join('\n')}`);
+    return 1;
+  }
   if (args.includes('--check')) return 0;
 
   const fromEnv = repoUrl === undefined && Boolean(env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY);
@@ -501,6 +552,7 @@ export async function main(args, root, env = process.env) {
   const work = await ongoingWork(root, sourceDir);
   const html = renderPage(map, {
     work,
+    modules: modules.layers,
     builtAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
     commit,
     repoUrl: repoUrl ?? '',
