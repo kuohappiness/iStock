@@ -140,6 +140,7 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
         throw error;
       }
     },
+    // 呼叫端（server.ts）等 listen 回來才接上 close：listen 還在等的時候叫 close，通行碼的檔可能在之後才寫出來。
     async close() {
       for (const socket of sockets) socket.destroy();
       if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));

@@ -411,3 +411,11 @@ test('R1-5 設不了管道權限時的分類：只回逾時、起不來、編譯
   assert.equal(failureKind({ code: 1 }, 'C:\\Users\\someone\\AppData\\Local\\Temp\\x.cs(1): error'), 'unknown');
   assert.equal(failureKind({ code: 1 }, '#< CLIXML\r\n<Objs>'), 'unknown');
 });
+
+test('R2-3 Windows：設權限的 PowerShell 失敗時回 Win32 的號碼（不存在的管道是 2），不帶原文', { skip: platform.name !== 'windows' }, async () => {
+  const { restrictPipe } = await import('../src/platform/windows/pipe-acl.ts');
+  await assert.rejects(restrictPipe(`\\\\.\\pipe\\istock-no-such-pipe-${randomBytes(4).toString('hex')}`, ['S-1-5-32-545']), (error: Error) => {
+    assert.equal(error.message, '設不了管理通道的權限（win32:2）');
+    return true;
+  });
+});

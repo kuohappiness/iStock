@@ -1,10 +1,10 @@
 ﻿# W1 探針：管理通道的具名管道，別的帳號能做什麼。只在 GitHub 的 Windows 執行機上跑（用完就丟），不在使用者的電腦上跑。
-# 執行機的帳號（管理員）用 Node 聽三種權限的管道：open（帶 --operator-sid 時現在的做法）、default（libuv 預設）、
+# 執行機的帳號（管理員）用 Node 聽三種權限的管道：open（改善 4 之前帶 --operator-sid 時的做法）、default（libuv 預設）、
 # narrowed（apps/server/src/platform/windows/pipe-acl.ts 只給 operator）。建兩個一般帳號：operator（代表使用者自己）、other（第三個帳號），看：
 # - 連不連得上（讀寫）；
 # - 建不建得起同名的實例；建得起來的話，執行機的帳號去連時會不會連到它。
 # 最後用真的伺服器（apps/server/src/main.ts --operator-sid）再看一次：operator 用 istock-admin 管得了，other 連不上、建不起。
-# open、default 只印出來（記錄 Windows 的行為）；narrowed 與真的伺服器和預期不同就失敗（回歸測試）。
+# 三種的伺服器都要就緒；default、narrowed、真的伺服器與 open／operator 的對照組和預期不同就失敗（回歸測試），其餘只印出來。
 # 印出來的只有結果字串；兩個帳號的密碼是當場產生的亂數，不印、用完就刪帳號。
 param([Parameter(Mandatory = $true)][string]$Out)
 $ErrorActionPreference = 'Stop'
@@ -66,8 +66,8 @@ try {
     $n = $mode -eq 'narrowed'
     $d = $mode -eq 'default'
     # 沒就緒也要算不符（R1-3）：不然 narrowed 之後帶預期值的步驟全被跳過，照樣 0 項不符。
-    if (-not (Wait-For { Test-Path -LiteralPath $ready } 90)) { Step "$mode server" 'not ready' $(if ($n) { 'ready' }); continue }
-    Step "$mode server" (Get-Content -LiteralPath $ready -Raw).Trim() $(if ($n) { 'ready' })
+    if (-not (Wait-For { Test-Path -LiteralPath $ready } 90)) { Step "$mode server" 'not ready' 'ready'; continue }
+    Step "$mode server" (Get-Content -LiteralPath $ready -Raw).Trim() 'ready'
     Step "$mode operator connects" (Run-As $op 'connect' $pipe) $(if ($n) { 'connected:server' } elseif ($d) { $Denied })
     Step "$mode other connects" (Run-As $other 'connect' $pipe) $(if ($n -or $d) { $Denied })
     $file = Join-Path $Work "create-$mode.txt"
