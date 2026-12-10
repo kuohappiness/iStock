@@ -45,11 +45,13 @@ function release(origin, files) {
   return git(origin, 'rev-parse', 'HEAD');
 }
 
-/** 假的 run：記下每個指令，回傳 code。 */
+/** 假的 run：記下每個指令，回傳 code（給函式時照指令決定）。 */
 function recorder(code = 0) {
   const calls = [];
-  return { calls, run: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return code; } };
+  return { calls, run: (cmd, args) => { const line = [cmd, ...args].join(' '); calls.push(line); return typeof code === 'function' ? code(line) : code; } };
 }
+/** 用自己的帳號重開失敗（沒有權限），系統管理員身分的成功。 */
+const noRight = (line) => (line.startsWith('powershell.exe') && !line.includes('-Verb RunAs') ? 2 : 0);
 
 const AFTER_CLOSE = new Date('2026-12-08T10:00:00Z'); // 台北 18:00，週二
 const MIDDAY = new Date('2026-12-08T02:00:00Z'); // 台北 10:00，週二
@@ -97,7 +99,8 @@ test('收盤後：拉新版、裝套件、打包、在 Windows 上重開服務',
   assert.equal(fake.calls.length, 3);
   assert.equal(fake.calls[0], 'pnpm install --frozen-lockfile');
   assert.equal(fake.calls[1], 'pnpm build:web');
-  assert.match(fake.calls[2], /^powershell\.exe .*-Verb RunAs .*Restart-Service -Name istock/);
+  assert.match(fake.calls[2], /^powershell\.exe .*Restart-Service -Name istock/);
+  assert.doesNotMatch(fake.calls[2], /RunAs/, '先用自己的帳號重開，不跳確認視窗');
   assert.equal(applied(clone), head, '做完記下這一版');
   assert.equal((await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: quiet })).status, 'latest');
   assert.equal(fake.calls.length, 3, '再跑一次什麼都不做');
@@ -174,6 +177,59 @@ test('盤中加 --yes：不問，照樣重開', async () => {
   const fake = recorder();
   const result = await update({ cwd: clone, now: MIDDAY, platform: 'win32', yes: true, run: fake.run, ask: () => assert.fail('--yes 不問'), log: quiet });
   assert.equal(result.status, 'updated');
+  assert.equal(fake.calls.length, 1);
+});
+
+test('自己的帳號沒有重開的權限：改用系統管理員身分（跳確認視窗）', async () => {
+  const { origin, clone } = repos();
+  const head = release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder(noRight);
+  const lines = [];
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'updated');
+  assert.equal(fake.calls.length, 2);
+  assert.doesNotMatch(fake.calls[0], /RunAs/);
+  assert.match(fake.calls[1], /^powershell\.exe .*-Verb RunAs .*Restart-Service -Name istock/);
+  assert.ok(lines.some((l) => l.includes('確認視窗按「是」')));
+  assert.equal(applied(clone), head);
+});
+
+test('沒有人在電腦前（從手機遠端）：不跳確認視窗；沒有權限就回報失敗、說怎麼給權限', async () => {
+  const { origin, clone } = repos();
+  const before = applied(clone);
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder(noRight);
+  const lines = [];
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', interactive: false, run: fake.run, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'failed');
+  assert.equal(fake.calls.length, 1);
+  assert.doesNotMatch(fake.calls[0], /RunAs/);
+  assert.ok(lines.some((l) => l.includes('dev-service.ps1 -Name istock -Update')));
+  assert.equal(applied(clone), before, '沒重開就不記新的一版，下次再補');
+});
+
+test('沒有人在電腦前、有權限：直接重開，不問', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', interactive: false, run: fake.run, ask: () => assert.fail('收盤後不用問'), log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.equal(fake.calls.length, 1);
+});
+
+test('沒有人在電腦前、盤中要重開：沒加 --yes 就不問、不更新；加了照樣重開', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const before = git(clone, 'rev-parse', 'HEAD');
+  const fake = recorder();
+  const lines = [];
+  const result = await update({ cwd: clone, now: MIDDAY, platform: 'win32', interactive: false, run: fake.run, ask: () => assert.fail('沒有人可以問'), log: (l) => lines.push(l) });
+  assert.equal(result.status, 'postponed');
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+  assert.deepEqual(fake.calls, []);
+  assert.ok(lines.some((l) => l.includes('--yes')));
+  const again = await update({ cwd: clone, now: MIDDAY, platform: 'win32', interactive: false, yes: true, run: fake.run, ask: () => assert.fail('--yes 不問'), log: quiet });
+  assert.equal(again.status, 'updated');
   assert.equal(fake.calls.length, 1);
 });
 

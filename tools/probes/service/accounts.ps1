@@ -2,7 +2,7 @@
 # 用 installer/dev-service.ps1 註冊兩個用不同虛擬服務帳號跑的伺服器 A、B，另外建一個一般帳號（代表使用者），看：
 # - DPAPI：A 存的保管處，A 重開之後解得開；B 與執行機的帳號解不開。
 # - 權限：一般帳號讀不到 A 的資料夾（保管處、行情的資料庫、log）；讀得到 A 的通行碼（A 有 --operator-sid）、用 istock-admin 管得了 A；
-#   B 沒給，讀不到也管不了（第 4 段 4-6 的 Windows 部分）。
+#   B 沒給，讀不到也管不了（第 4 段 4-6 的 Windows 部分）。一般帳號重開得了 A 的服務、改不了 A 的服務設定，重開不了 B。
 # - 盤中保持清醒的要求出現在 powercfg /requests。
 # 印出來的只有「是、否」與結束代碼；一般帳號的密碼是當場產生的亂數，不印、用完就刪帳號。
 param([Parameter(Mandatory = $true)][string]$Out)
@@ -107,7 +107,7 @@ try {
   $userResult = Join-Path $UserOut 'result.json'
   try {
     $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Credential $cred -LoadUserProfile -WorkingDirectory $UserOut -Wait -PassThru -WindowStyle Hidden `
-      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asUser`"", '-Out', "`"$userResult`"", '-DataA', "`"$DataA`"", '-DataB', "`"$DataB`"", '-Repo', "`"$Repo`"", '-Node', "`"$Node`"", '-Base', "`"$Base`"", '-ServiceA', "`"$(Join-Path $Base "service\$A")`"")
+      -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asUser`"", '-Out', "`"$userResult`"", '-DataA', "`"$DataA`"", '-DataB', "`"$DataB`"", '-Repo', "`"$Repo`"", '-Node', "`"$Node`"", '-Base', "`"$Base`"", '-ServiceA', "`"$(Join-Path $Base "service\$A")`"", '-NameA', $A, '-NameB', $B)
     Step 'as-user exit code' $p.ExitCode 0
     $u = Get-Content -LiteralPath $userResult -Raw | ConvertFrom-Json
     Step 'user lists A data dir' $u.listA 'no'
@@ -121,6 +121,10 @@ try {
     Step 'user creates a file in A service dir' $u.writeServiceA 'no'
     Step 'user istock-admin status on A (exit code)' $u.adminA 0
     Step 'user istock-admin status on B fails' ($u.adminB -ne 0) $true
+    Step 'user restarts A service (operator)' $u.restartA 'yes'
+    Step 'user restarts B service (not operator)' $u.restartB 'no'
+    Step 'user changes A service config' $u.configA 'no'
+    Step 'B still running after user restart attempt' ((Get-Service $B).Status -eq 'Running') $true
     Write-Host "--- istock-admin on A ---`n$($u.adminAOut)`n--- istock-admin on B ---`n$($u.adminBOut)"
   } catch {
     Step 'as-user could not run' $_.Exception.GetType().Name
