@@ -12,7 +12,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 ## 1. 伺服器那台電腦裝 Tailscale
 
-1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝在預設的位置（`Program Files` 底下），用自己的帳號登入。只認官方網域，網路上有假冒的下載站。iStock 只在預設的位置找 Tailscale，不照 PATH 找（PATH 前面可能被放了別的同名程式）；裝在別的地方的話，啟動伺服器時加 `--tailscale <tailscale.exe 的完整路徑>`。
+1. 到 Tailscale 的官方網站（`tailscale.com`）下載 Windows 版，安裝在預設的位置（`Program Files` 底下），用自己的帳號登入。只認官方網域，網路上有假冒的下載站。iStock 只在預設的位置找 Tailscale，不照 PATH 找（PATH 前面可能被放了別的同名程式），也不能用參數換掉（換掉就能讓「Funnel 狀態不確定就不送」失效）；裝在別的地方的話，伺服器會說找不到 Tailscale、不送行情，要移除後裝回預設的位置。
 2. 登入後，右下角的系統匣有 Tailscale 的圖示。
 
 **做完會看到**：系統匣的 Tailscale 圖示顯示已連線；瀏覽器開 Tailscale 的管理頁面（login.tailscale.com/admin），「Machines」列出這台電腦。
@@ -154,7 +154,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 它會拉新版，照「上次用它更新到的那一版」到最新版改到的檔，決定要不要裝套件、打包網頁 App、重開服務；中間自己手動 `git pull` 過也照樣補做。第一次用時三步都做。只改網頁 App 時不重開服務；要重開時先用你自己的帳號重開，不跳視窗（服務設定給了你的帳號這個權限，見下面）；你的帳號還沒有這個權限時，Windows 會跳出一次確認的視窗，按「是」。盤中（台北時間週一到週五 08:30～13:45）要重開時會先問，答 `n` 就整個不更新，收盤後再跑。repo 裡有自己改過、還沒提交的檔，或不在 `main` 分支時，它會停下、什麼都不動。服務名稱不是 `istock` 時加 `--service <名稱>`；`--dry-run` 只印要做的步驟。
 
-**讓你的帳號能重開服務（一次就好）**：加這個功能之前註冊的服務要補一次。補了之後更新不再跳確認視窗，也能從別的裝置遠端操作這台電腦來更新。在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。給的是第 11 步註冊服務時那個管理者帳號（服務設定裡的 `--operator-sid`），只能啟動、停止、查詢這一個服務，改不了服務的設定。**做完會看到**：一行「伺服器的管理者帳號可以重開服務 istock 了」；之後用一般的視窗跑 `Restart-Service istock` 不會再說權限不足。
+**讓你的帳號能重開服務（一次就好）**：加這個功能之前註冊的服務要補一次。補了之後更新不再跳確認視窗，也能從別的裝置遠端操作這台電腦來更新。在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。給的是第 11 步註冊服務時那個管理者帳號（服務設定裡的 `--operator-sid`），只能啟動、停止、查詢這一個服務，改不了服務的設定。**做完會看到**：一行「伺服器的管理者帳號可以重開服務 istock 了」；之後用一般的視窗跑 `Restart-Service istock` 不會再說權限不足。2026-12-11 之前註冊的服務，`-Update` 也會把 Tailscale 的排程搬到新的地方（見下面〈Tailscale 排程的結果改寫到別的地方〉），跑完要馬上重開服務，所以收盤後做。
 
 **服務改用 repo 固定版本的 Node（一次就好，2026-12 之前註冊的服務）**：之前註冊的服務跑的是電腦上另外裝的 Node（例如 24 版），CI 與測試驗的是 26 版。新版的伺服器版本不對就不啟動。
 
@@ -166,6 +166,8 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 - **之後**：一鍵更新、一鍵啟動看到服務的 Node 不對（例如 repo 換了新版的 Node）時不會重開、不會啟動，舊版的伺服器照跑，並印出「服務設定裡的 Node 不對」和修法：照上面第 2 點跑一次 `-Update`，再點一次一鍵更新（它會補重開）。
 
 服務的啟動方式（手動或自動）不會變。
+
+**Tailscale 排程的結果改寫到別的地方（一次就好，2026-12-11 之前註冊的服務）**：之前的排程用 SYSTEM 寫進伺服器的資料夾，那個資料夾服務帳號改得動；新版改寫到只有系統管理員寫得進去的 `%ProgramData%\iStock\service\istock\tailscale`。一鍵更新之後（收盤後），開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`，跑完**馬上**在同一個視窗跑 `Restart-Service istock`（一鍵啟動在服務跑著時不會重開，不能用它代替）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開。**做完會看到**：一行「Tailscale 的排程改寫到 …\tailscale」；重開之後 `istock-admin doctor` 的「Tailscale 排程的結果不寫在伺服器的資料夾」是「通過」。沒補之前伺服器照常（照舊讀伺服器資料夾裡的結果），只是 `doctor` 那一項「沒通過」。補過之後要退回這之前的版本：舊版的伺服器不認得 `--serve-status-dir`、會起不來，先 `-Uninstall` 再用舊版重新註冊。
 
 **從別的裝置遠端更新**：一樣跑 `pnpm istock-update`。沒有人在電腦前時（輸入不是鍵盤的視窗）它不問、不跳確認視窗：盤中要重開時不更新，確定現在要更新就加 `--yes`；你的帳號還沒有重開的權限時回報失敗，說要先補上面那一步。
 

@@ -62,7 +62,8 @@ export const windows: Platform = {
   },
 
   // 系統匣的 Tailscale 開著時，tailscaled 只回答 SYSTEM 與那個使用者，服務帳號會收到「Tailscale already in use」：
-  // installer/dev-service.ps1 建一個用 SYSTEM 每分鐘跑的排程，把結果寫進伺服器的資料夾，這裡讀它。沒有排程時自己跑。
+  // installer/dev-service.ps1 建一個用 SYSTEM 每分鐘跑的排程，把結果寫進只有 SYSTEM 與 Administrators 寫得進去的資料夾（伺服器的 --serve-status-dir；
+  // 之前裝、還沒跑 -Update 的寫在伺服器的資料夾），這裡讀它（dataDir 是伺服器給的那一個）。沒有排程時自己跑。
   async queryServe({ command, timeoutMs, dataDir }) {
     if (command !== undefined) return runServeStatus(command, timeoutMs);
     const installed = tailscaleCommand();

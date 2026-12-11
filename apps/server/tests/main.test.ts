@@ -34,6 +34,15 @@ test('資料夾在這個 repo 的工作樹裡（.local/ 以外）：拒絕啟動
   assert.equal(existsSync(inside), false, '沒有建資料夾');
 });
 
+test('骨架回顧 S3：接真的來源時不收 --tailscale（換掉查 Funnel 的指令會讓檢查失效）；--serve-status-dir 要完整的路徑', () => {
+  const tailscale = spawnSync(process.execPath, [MAIN, '--source', 'sinopac', '--tailscale', 'node'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(tailscale.status, 2);
+  assert.match(tailscale.stderr, /接永豐時不能給模擬行情的參數：--tailscale/);
+  const relative = spawnSync(process.execPath, [MAIN, '--serve-status-dir', 'status'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(relative.status, 2);
+  assert.match(relative.stderr, /--serve-status-dir 要寫完整的路徑/);
+});
+
 test('參數不對時印用法', () => {
   for (const args of [['--clock', 'live'], ['--port', '70000'], ['--port', 'abc'], ['--vault', 'disk'], ['--unknown'], ['--operator-sid', 'Users'], ['--operator-sid', 'S-1-5-32-545'], ['--source', 'other'], ['--source', 'sinopac', '--clock', 'fast'], ['--source', 'sinopac', '--vault', 'memory'], ['--record', 'day1'], ['--measure']]) {
     const result = spawnSync(process.execPath, [MAIN, ...args], { encoding: 'utf8', timeout: 30_000 });

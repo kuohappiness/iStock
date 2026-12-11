@@ -45,7 +45,7 @@ export interface Platform {
   // ── Funnel 的檢查（4a 第 2 點）──
   /**
    * 跑一次 `tailscale serve status --json`；command 給了就用它（測試用的假指令，可以是「程式＋前面的參數」）。輸出不交給 log。
-   * dataDir 給了時（Windows）先讀系統排程寫在那裡的結果，沒有才自己跑。
+   * dataDir 給了時（Windows）先讀系統排程寫在那裡的結果，沒有才自己跑。伺服器給的是 --serve-status-dir，沒有才是伺服器的資料夾。
    */
   queryServe(options: { command?: string | readonly string[] | undefined; timeoutMs: number; dataDir?: string | undefined }): Promise<ServeQuery>;
 

@@ -15,9 +15,12 @@
 # 4. 伺服器帶 --operator-sid：執行這支腳本的帳號讀得到管理通道的通行碼，可以用 istock-admin 管它。
 # 5. 接永豐（-ServerArgs 有 --source sinopac）時加 --service-log-dir；有 --record 時建好 repo 的錄行情資料夾、只給服務帳號。
 # 6. 建一個用 SYSTEM 每分鐘跑的排程（工作排程器的 \iStock\<名稱>-tailscale）：跑 Program Files 裡的 tailscale.exe serve status --json，
-#    結果寫進資料夾的 serve-status.json（失敗時錯誤輸出寫 serve-status.err），伺服器讀它做 Funnel 的檢查。
+#    結果寫進 %ProgramData%\iStock\service\<名稱>\tailscale 的 serve-status.json（失敗時錯誤輸出寫 serve-status.err），
+#    伺服器帶 --serve-status-dir 讀它做 Funnel 的檢查。
 #    原因：系統匣的 Tailscale 開著時，tailscaled 只回答 SYSTEM 與那個使用者，服務帳號會收到「Tailscale already in use」。
 #    排程只跑 cmd.exe 與 tailscale.exe 這兩個系統管理員才改得動的程式，不跑 repo 裡的程式。
+#    寫的地方只有 SYSTEM、Administrators 寫得進去，服務帳號只能讀（骨架回顧 S5）：SYSTEM 不寫進服務帳號改得動的資料夾。
+#    之前裝的（寫在伺服器的資料夾）跑 -Update 就搬過來；資料夾裡舊的兩個檔留著不刪，伺服器帶了 --serve-status-dir 就不讀。
 # 7. 服務帳號加進 Performance Monitor Users（S-1-5-32-558）：量測的取樣（--measure）讀程序的私人工作集要讀效能計數器，
 #    Windows 只開給互動登入的使用者、這個群組與系統管理員，服務帳號不加的話每次取樣都失敗。只多給「讀效能數字」的權限。
 # 8. 伺服器的管理者（第 4 點的帳號）可以啟動、停止、查詢這個服務（不能改服務的設定與權限，也碰不到別的服務）：
@@ -123,9 +126,16 @@ function Set-Locked([string]$Path) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F",
 function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") -Data }
 
 # 第 6 點的排程。輸出先寫到 .tmp 再改名（伺服器不會讀到寫一半的）；成功與失敗各寫一個檔，伺服器看哪個比較新。
+# 寫的資料夾（$StatusDir）先建好、鎖成只有 SYSTEM、Administrators 寫得進去、服務帳號只能讀；沒裝 Tailscale 也建（伺服器的參數一律帶）。
 function Register-ServeTask([string]$Dir) {
+  Set-Acl-Only $Dir @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)RX")
   $tailscale = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-  if (-not (Test-Path -LiteralPath $tailscale)) { Write-Host "沒有 $tailscale：不建 Tailscale 的排程（伺服器自己查）"; return }
+  if (-not (Test-Path -LiteralPath $tailscale)) {
+    # 之前建過的排程拿掉：留著的話 SYSTEM 會一直把錯誤輸出寫進舊的地方（審查 S3）。
+    Unregister-ScheduledTask -TaskPath '\iStock\' -TaskName "$Name-tailscale" -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "沒有 $tailscale：不建 Tailscale 的排程（伺服器自己查）"
+    return
+  }
   if ($Dir -match '["%^&|<>]') { throw "資料夾的路徑有 cmd 的特殊字元：$Dir" }
   $out = Join-Path $Dir 'serve-status.json'
   $err = Join-Path $Dir 'serve-status.err'
@@ -214,10 +224,15 @@ if (-not $DataDir) { $DataDir = Join-Path (Join-Path $Base 'data') $Name }
 # 服務停下時給伺服器的時間：停 shioaji 之後還要向永豐登出（最多 6 秒，8-1 補做）。
 $StopTimeout = '30 sec'
 $XmlPath = Join-Path $ServiceDir "$Name.xml"
+# 第 6 點的排程寫結果的地方（在只有 SYSTEM、Administrators 寫得進去的服務資料夾底下）。
+$StatusDir = Join-Path $ServiceDir 'tailscale'
 if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
   if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "沒有叫 $Name 的服務：先裝服務（不加 -Update）" }
   $operator = $OperatorSid
+  # 服務設定裡有 --serve-status-dir 才把排程搬到新的地方：沒有的話伺服器還讀舊的地方，搬了它就一直讀到過期的結果而擋下。
+  $statusReady = $false
+  $script:MovedStatus = $false
   if (Test-Path -LiteralPath $XmlPath) {
     $Node = Get-ToolchainNode
     $oldNode = Get-ServiceNode $XmlPath
@@ -236,13 +251,23 @@ if ($Update) {
       if ($oldDir -and $oldDir -ne (Split-Path -Parent $Node) -and $oldDir -ne $Repo -and (Test-Path -LiteralPath $oldDir)) { & $Icacls $oldDir '/remove:g' $Account '/C' '/Q' | Out-Null }
       Write-Host "服務改用 repo 固定版本的 Node（$((& $Node --version).Trim())）：重新啟動服務（Restart-Service ${Name}）之後生效"
     }
+    # 第 6 點：之前裝的沒有 --serve-status-dir（排程寫在伺服器的資料夾）：加上，重開服務之後伺服器改讀新的地方。
+    if ($withNode -notmatch '--serve-status-dir') {
+      $statusArg = [Security.SecurityElement]::Escape(" --serve-status-dir `"$StatusDir`"")
+      $withNode = [regex]::Replace($withNode, '</arguments>', { param($m) "$statusArg</arguments>" })
+      $script:MovedStatus = $true
+    }
+    $statusReady = $withNode -match '--serve-status-dir'
     if ($withNode -cne $text) { [IO.File]::WriteAllText($XmlPath, $withNode, (New-Object Text.UTF8Encoding($false))) }
   } else { Write-Warning "找不到 $XmlPath：停止時限與 Node 都沒改" }
-  Register-ServeTask $DataDir
+  if ($statusReady) { Register-ServeTask $StatusDir }
+  else { Write-Warning "服務設定裡沒有 --serve-status-dir（找不到 $XmlPath 或裡面沒有 arguments）：Tailscale 的排程沒動，還寫在伺服器的資料夾；先 -Uninstall 再重新註冊" }
   Add-PerfGroup $Account
   if ($NoOperator) { $operator = '' }
   if ($operator -and $operator -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }
   if ($operator) { Grant-OperatorControl $operator } else { Write-Host "服務沒有設管理者（--operator-sid）：不給重開服務的權限" }
+  # 最後才印、用警告：夾在其他輸出中間容易漏看（第 2 輪審查建議 1）。
+  if ($script:MovedStatus -and $statusReady) { Write-Warning "Tailscale 的排程改寫到 ${StatusDir}：現在就重新啟動服務（Restart-Service ${Name}）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開" }
   return
 }
 
@@ -278,7 +303,7 @@ if ((Get-Sha256 $Exe) -ne $WinswSha256) { throw 'WinSW 的雜湊對不上：不�
 
 $esc = { param($s) [Security.SecurityElement]::Escape($s) }
 $main = Join-Path $Repo 'apps\server\src\main.ts'
-$arguments = @("`"$main`"", '--data-dir', "`"$DataDir`"", '--port', "$Port")
+$arguments = @("`"$main`"", '--data-dir', "`"$DataDir`"", '--port', "$Port", '--serve-status-dir', "`"$StatusDir`"")
 if ($OperatorSid) { $arguments += @('--operator-sid', $OperatorSid) }
 foreach ($a in $ServerArgs) {
   if ($a -notmatch '^[A-Za-z0-9:._/-]+$') { throw "伺服器的參數只收英數字與 :._/-：$a" }
@@ -316,7 +341,7 @@ Set-Private (Join-Path $ServiceDir 'logs') $Account
 # 之前用自己的帳號錄過、資料夾已經在的話會停下（擁有者不對），訊息會說怎麼連同裡面的檔改擁有者。
 if ($ServerArgs -contains '--record') { Set-Private (Join-Path (Join-Path $Repo '.local') 'recordings') $Account }
 foreach ($path in @($Repo, $NodeDir)) { Invoke-Checked $Icacls @($path, '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q') }
-Register-ServeTask $DataDir
+Register-ServeTask $StatusDir
 Add-PerfGroup $Account
 
 Write-Host "已註冊服務 $Name（帳號 $Account，埠 $Port）。"

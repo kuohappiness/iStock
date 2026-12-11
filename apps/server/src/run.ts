@@ -4,7 +4,10 @@
 // - 沒有參數：用模擬行情跑伺服器（第 3、4 段）。對裝置的 HTTP 與 WebSocket 只聽 127.0.0.1 的 --port（💡 預設 8700），
 //   由 `tailscale serve` 轉進來；管理通道給同一台電腦的 istock-admin 用。
 //   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast 選行情時鐘、--speed 快轉的倍數；
-//   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的）；
+//   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的；接真的來源時不收，骨架回顧 S3）；
+//   --serve-status-dir（Windows）讀系統排程查好的 Tailscale 轉送狀態的資料夾（installer/dev-service.ps1 給，只有 SYSTEM 與 Administrators 寫得進去）。
+//   它和 --data-dir 一樣信任啟動參數：服務的參數在只有系統管理員改得動的服務設定裡；能改參數的人本來就能換掉要跑的程式。
+//   S3 關掉的是「命令列換掉查詢的指令」這一條，不是「改得到啟動參數的人」；
 //   --vault memory 用只放在記憶體的保管處（只開模擬行情時才准）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機。
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
 //   --operator-sid（Windows，可以給好幾次）伺服器用服務帳號跑時，使用者自己的帳號：讀得到管理通道的通行碼、連得上（6b，installer/dev-service.ps1 會給）。
@@ -16,6 +19,7 @@
 //   --subscription-limit 訂閱上限（模擬行情 💡 預設 20、永豐預設 200；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTradingDayText } from '@istock/model';
 import { parseArgs } from 'node:util';
@@ -36,10 +40,11 @@ export const DEFAULT_PORT = 8700;
 /** 接永豐時的訂閱上限（D-004：200 個）。 */
 const SINOPAC_SUBSCRIPTION_LIMIT = 200;
 /** 只有模擬行情用的參數。 */
-const SIM_ONLY = ['clock', 'speed', 'seed', 'day', 'start-at', 'sim-disconnect', 'instruments', 'scenario'] as const;
+// tailscale：換掉查 Funnel 的指令就能讓「Funnel 狀態不確定就不送」失效，真的來源一律用 Program Files 那一份（骨架回顧 S3）。
+const SIM_ONLY = ['clock', 'speed', 'seed', 'day', 'start-at', 'sim-disconnect', 'instruments', 'scenario', 'tailscale'] as const;
 /** 只有接永豐時用的參數。 */
 const SINOPAC_ONLY = ['sinopac-simulation', 'record', 'measure', 'service-log-dir'] as const;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -60,6 +65,7 @@ export async function run(argv: string[]): Promise<void> {
         'run-for': { type: 'string' },
         vault: { type: 'string' },
         tailscale: { type: 'string' },
+        'serve-status-dir': { type: 'string' },
         day: { type: 'string' },
         'start-at': { type: 'string' },
         'sim-disconnect': { type: 'string' },
@@ -123,6 +129,9 @@ async function serve(): Promise<number> {
   if ((day !== undefined && !isTradingDayText(day)) || !Number.isSafeInteger(instruments) || instruments < 1 || instruments > 9999) { console.error(USAGE); return 2; }
   const webRoot = typeof values['web-root'] === 'string' ? values['web-root'] : existsSync(DEFAULT_WEB_ROOT) ? DEFAULT_WEB_ROOT : undefined;
 
+  const serveStatusDir = typeof values['serve-status-dir'] === 'string' ? values['serve-status-dir'] : undefined;
+  if (serveStatusDir !== undefined && !isAbsolute(serveStatusDir)) { console.error(`${USAGE}\n--serve-status-dir 要寫完整的路徑`); return 2; }
+
   const operators = Array.isArray(values['operator-sid']) ? values['operator-sid'] : [];
   if (operators.some((sid) => !/^S-1-5-21(-\d{1,10}){4}$/.test(sid))) { console.error(`${USAGE}\n--operator-sid 要寫成本機或網域帳號的 SID（S-1-5-21-…）`); return 2; }
 
@@ -180,6 +189,7 @@ async function serve(): Promise<number> {
     vault,
     signals: process,
     tailscaleCommand: typeof values.tailscale === 'string' ? values.tailscale : undefined,
+    serveStatusDir,
     echo: (line) => console.log(line),
     runForMs: runFor === undefined ? undefined : runFor * 1000,
     webRoot,

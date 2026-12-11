@@ -2,11 +2,12 @@
 // 整個伺服器接一支假的 tailscale 指令（node 跑的小程式，輸出由測試寫進控制檔），看擋下時所有請求 503、開著的 WebSocket 被關掉。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
+import type { Platform } from '../src/platform/index.ts';
 import { maskServeError, readServeStatusFiles, SERVE_ERROR_FILE, SERVE_STATUS_FILE } from '../src/platform/shared.ts';
 import { tempDir } from './harness.ts';
 import { connectTestAdmin, request, serveJson, startServer, until, wsConnect } from './server-harness.ts';
@@ -194,4 +195,32 @@ test('4-2 找不到 tailscale 指令：只開模擬行情時照常、狀態寫�
   const realAdmin = await connectTestAdmin(real);
   t.after(() => realAdmin.close());
   assert.match(String((await realAdmin.call('status') as Record<string, unknown>).funnel), /找不到 Tailscale/);
+});
+
+test('骨架回顧 S5：給了 --serve-status-dir 時從那裡讀系統排程的結果；沒給、伺服器的資料夾裡又有排程寫的檔，doctor 說要跑 -Update', async (t) => {
+  const statusDir = tempDir(t);
+  const asked: (string | undefined)[] = [];
+  const queryServe: Platform['queryServe'] = async (options) => { asked.push(options.dataDir); return { kind: 'missing' }; };
+  const moved = await startServer(t, { platform: { queryServe }, server: { serveStatusDir: statusDir } });
+  assert.ok(asked.length > 0 && asked.every((dir) => dir === statusDir), '讀 --serve-status-dir，不讀伺服器的資料夾');
+  writeFileSync(join(moved.dir, SERVE_STATUS_FILE), '{}');
+  const movedAdmin = await connectTestAdmin(moved);
+  t.after(() => movedAdmin.close());
+  const place = (checks: unknown) => (checks as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('Tailscale 排程的結果'));
+  assert.equal(place(await movedAdmin.call('doctor'))?.ok, true, '舊的檔留著也沒關係：伺服器不讀');
+
+  asked.length = 0;
+  const old = await startServer(t, { platform: { queryServe } });
+  assert.ok(asked.length > 0 && asked.every((dir) => dir === old.dir), '沒給：照舊讀伺服器的資料夾');
+  const oldAdmin = await connectTestAdmin(old);
+  t.after(() => oldAdmin.close());
+  assert.equal(place(await oldAdmin.call('doctor'))?.ok, true, '沒有系統排程的檔：通過');
+  writeFileSync(join(old.dir, SERVE_STATUS_FILE), '{}');
+  assert.equal(place(await oldAdmin.call('doctor'))?.ok, false, '只有成功時的檔也算');
+  rmSync(join(old.dir, SERVE_STATUS_FILE));
+  writeFileSync(join(old.dir, SERVE_ERROR_FILE), 'x');
+  const flagged = place(await oldAdmin.call('doctor'));
+  assert.equal(flagged?.ok, false);
+  assert.match(flagged?.detail ?? '', /-Update/);
+  assert.ok(!(flagged?.detail ?? '').includes(old.dir), '不印路徑');
 });
