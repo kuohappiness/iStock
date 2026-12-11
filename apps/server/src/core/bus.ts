@@ -10,8 +10,9 @@
 //   換世代時兩者都清掉。
 //   只有裝置訂過的逐筆資料流才保留（裝置訂下去的那一刻開始留）：補拿只給重連的裝置補它訂過的那幾條，沒有裝置訂過的
 //   （只為了自選股、到價提醒向來源訂的成交）留了也沒人拿。訂到 200 檔時全部都留，一筆約 340 位元組、40 萬筆約 140 MB
-//   （記憶體那一串量的，docs/tasks/results/server-memory.md）。最後一台裝置不訂了之後再留 💡 5 分鐘（系統時鐘，和向來源退訂前
-//   保留的時間一樣），之後的第一筆成交來時丟掉；再有裝置訂就從那時重新開始留，之前的位置補不了、送 reset。
+//   （記憶體那一串量的，docs/tasks/results/server-memory.md）。最後一台裝置不訂了（退訂、斷線、佇列溢出）那一刻起算，
+//   再留 💡 5 分鐘（系統時鐘，和向來源退訂前保留的時間一樣）；中間有裝置再訂就不算了。到時間就丟掉（核心每次 tick 叫 sweep，
+//   之後沒有成交、來源也退訂了一樣會丟），再有裝置訂就從那時重新開始留，之前的位置補不了、送 reset。
 import { randomBytes } from 'node:crypto';
 import type { MarketData } from '@istock/model';
 
@@ -103,6 +104,10 @@ export interface Bus {
   renew(streams: Iterable<string>): string[];
   /** 換掉符合條件的每一條已經有的資料流的世代。 */
   renewWhere(match: (stream: string) => boolean): string[];
+  /** 丟掉沒有裝置訂著超過 retainIdleMs 的保留區（核心每次 tick 叫；一秒最多真的看一次）。 */
+  sweep(): void;
+  /** 現在有幾條逐筆的資料流有保留區（測試用）。 */
+  retainedStreams(): number;
   stream(key: string): StreamState | undefined;
   streams(): string[];
   broadcast(key: string, message: unknown): void;
@@ -150,10 +155,22 @@ export function createBus(options: BusOptions = {}): Bus {
   const retainIdleMs = options.retainIdleMs ?? DEFAULT_RETAIN_IDLE_MS;
   const now = options.now ?? Date.now;
   const rings = new Map<string, Ring>();
-  /** 有裝置訂著的逐筆資料流：還沒有保留區就開一個（從這一刻開始留）。 */
+  /** 沒有裝置訂著超過 retainIdleMs（從最後一台不訂的那一刻起算）。 */
+  const expired = (ring: Ring) => ring.idleSince !== undefined && now() - ring.idleSince >= retainIdleMs;
+  /** 有裝置訂著的逐筆資料流：還沒有保留區（或已經過期）就開一個（從這一刻開始留）；有的話不再算閒置。 */
   const startRing = (stream: string) => {
-    if (isEventStream(stream) && !rings.has(stream)) rings.set(stream, new Ring(retain));
+    if (!isEventStream(stream)) return;
+    const ring = rings.get(stream);
+    if (ring && !expired(ring)) ring.idleSince = undefined;
+    else rings.set(stream, new Ring(retain));
   };
+  /** 一條資料流少了一台裝置：沒有裝置訂著了就從現在開始算閒置。 */
+  const released = (stream: string) => {
+    if (listeners.get(stream)?.size) return;
+    const ring = rings.get(stream);
+    if (ring) ring.idleSince ??= now();
+  };
+  let lastSweep = -Infinity;
   const latestOf = new Map<string, Delivery>();
   let counter = 0;
   const nextGeneration = () => `${bootId}.${++counter}`;
@@ -199,6 +216,7 @@ export function createBus(options: BusOptions = {}): Bus {
     unsubscribe(stream: string) {
       this.#streams.delete(stream);
       listeners.get(stream)?.delete(this);
+      released(stream);
       this.#drop((item) => item.type !== 'control' && item.stream === stream);
     }
 
@@ -250,7 +268,7 @@ export function createBus(options: BusOptions = {}): Bus {
 
     detach() {
       this.#detached = true;
-      for (const stream of this.#streams) listeners.get(stream)?.delete(this);
+      for (const stream of this.#streams) { listeners.get(stream)?.delete(this); released(stream); }
       this.#streams.clear();
       this.#clear();
       consumers.delete(this);
@@ -278,7 +296,7 @@ export function createBus(options: BusOptions = {}): Bus {
     #overflow() {
       this.#overflowed = true;
       this.#clear();
-      for (const stream of this.#streams) listeners.get(stream)?.delete(this);
+      for (const stream of this.#streams) { listeners.get(stream)?.delete(this); released(stream); }
       this.#options.onOverflow?.();
     }
 
@@ -327,9 +345,7 @@ export function createBus(options: BusOptions = {}): Bus {
         const ring = rings.get(stream);
         if (ring) {
           // 沒有裝置訂著超過 retainIdleMs 就丟掉（之後補不了，送 reset）；保留區要嘛每一筆都有、要嘛整個不在，不會中間缺一段。
-          if (listeners.get(stream)?.size) ring.idleSince = undefined;
-          else ring.idleSince ??= now();
-          if (ring.idleSince !== undefined && now() - ring.idleSince >= retainIdleMs) rings.delete(stream);
+          if (expired(ring)) rings.delete(stream);
           else ring.push(delivery);
         }
       } else {
@@ -342,6 +358,8 @@ export function createBus(options: BusOptions = {}): Bus {
       const s = states.get(stream);
       if (!s || s.generation !== generation || !Number.isSafeInteger(afterSeq) || afterSeq < 0 || afterSeq > s.seq) return { ok: false };
       if (afterSeq === s.seq) return { ok: true, items: [] };
+      const ring = rings.get(stream);
+      if (ring && expired(ring)) rings.delete(stream);
       // 只看這個世代的（換世代時保留區已經清掉；這裡再擋一次，不跨世代接起來）。
       const kept = (rings.get(stream)?.all() ?? []).filter((d) => d.generation === generation);
       const first = kept[0];
@@ -352,6 +370,13 @@ export function createBus(options: BusOptions = {}): Bus {
     latest: (stream) => latestOf.get(stream),
     renew,
     renewWhere: (match) => renew([...states.keys()].filter(match)),
+    sweep() {
+      const t = now();
+      if (t - lastSweep < 1000) return;
+      lastSweep = t;
+      for (const [stream, ring] of rings) if (expired(ring)) rings.delete(stream);
+    },
+    retainedStreams: () => rings.size,
     stream: (key) => {
       const s = states.get(key);
       return s && { generation: s.generation, seq: s.seq };
