@@ -37,10 +37,10 @@
 #    （--max-semi-space-size）只能在啟動 node 時給。已經裝好的服務跑 -Update 補上，之後重開服務；istock-admin status 的
 #    「省記憶體的設定」看得到有沒有生效。值要和 apps/server/src/memory-settings.ts 的 NODE_FLAGS 一樣（測試比對）。
 #    服務的環境變數 NODE_COMPILE_CACHE 指到伺服器資料夾的 cache\compile（轉好的程式存起來重用，apps/server/src/compile-cache.ts）：
-#    node 一啟動就開，連 main.ts 都不必再轉。node 比伺服器檢查資料夾還早讀寫它，所以先建好、確定路上和裡面沒有連結
-#    （符號連結、目錄連結點）、權限照伺服器資料夾繼承（另外加的拿掉）；做不到就不設這個環境變數（獨立查核第 1 點）。
-#    -Update 用 XML 讀服務設定（&amp;、直接寫的引號、屬性的順序都認得），照裡面的 --data-dir 補上或改對；舊的新生代上限
-#    不管寫在哪裡、怎麼寫都換掉。讀不懂的那一項不改、印警告（獨立查核第 4 點）。
+#    node 一啟動就開，連 main.ts 都不必再轉。node 比伺服器檢查資料夾還早讀寫它，所以先確定伺服器資料夾可信、把舊的 cache
+#    刪掉重建（裡面有連結就不刪、不設）；做不到就不設這個環境變數（Initialize-CompileCache，獨立查核第 1 點）。
+#    -Update 用 XML 讀服務設定（&amp;、直接寫的引號、屬性的順序與大小寫都認得），照 main.ts 後面的 --data-dir 補上或改對；
+#    main.ts 前面舊的新生代上限不管怎麼寫都換掉，後面給伺服器的參數不動。改完再讀一次，不對就那一項不改、印警告（獨立查核第 4 點）。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -133,79 +133,103 @@ function Set-Locked([string]$Path) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F",
 # 只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
 function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") -Data }
 
-# 第 10 點：轉好的程式存的資料夾。回傳 $true 才在服務設定放 NODE_COMPILE_CACHE。
-# 每一層與裡面每一個都不能是連結（只往下看不是連結的資料夾，不跟著連結走）；看過之後 icacls /reset 讓整個 cache 照伺服器資料夾繼承。
+# 第 10 點：轉好的程式存的資料夾（伺服器資料夾的 cache\compile）。回傳 $true 才在服務設定放 NODE_COMPILE_CACHE；任何一步失敗都是 $false。
+# node 一啟動就照環境變數讀寫它，比伺服器檢查資料夾還早，所以先在這裡確定：伺服器資料夾的擁有者是 SYSTEM 或 Administrators、
+# 本身不是連結；舊的 cache 整個刪掉，用這支腳本的帳號（系統管理員）重建，權限照伺服器資料夾繼承（只是轉好的程式，下次啟動重轉）。
+# 舊的裡面有連結（符號連結、目錄連結點）就不刪（刪的時候可能跟著連結刪到別處）、不放，印警告。伺服器啟動時還會再對一次（compile-cache.ts）。
 function Initialize-CompileCache([string]$Data) {
-  $cache = Join-Path $Data 'cache'
-  $path = $Data
-  foreach ($part in @('cache', 'compile')) {
-    $path = Join-Path $path $part
-    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $item.PSIsContainer)) {
-      Write-Warning "$path 是連結或不是資料夾：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）。看過之後刪掉它，再跑一次 -Update"
+  try {
+    $root = Get-Item -LiteralPath $Data -Force
+    $owner = (Get-Acl -LiteralPath $Data).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($owner -ne 'S-1-5-18' -and $owner -ne 'S-1-5-32-544')) {
+      Write-Warning "$Data 是連結，或擁有者不是 SYSTEM 或 Administrators：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）"
       return $false
     }
-    if (-not $item) { New-Item -ItemType Directory -Path $path | Out-Null }
-  }
-  $pending = New-Object Collections.Stack
-  $pending.Push($cache)
-  while ($pending.Count -gt 0) {
-    foreach ($child in @(Get-ChildItem -LiteralPath $pending.Pop() -Force)) {
-      if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        Write-Warning "$($child.FullName) 是連結：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）。看過之後刪掉它，再跑一次 -Update"
-        return $false
+    $cache = Join-Path $Data 'cache'
+    $item = Get-Item -LiteralPath $cache -Force -ErrorAction SilentlyContinue
+    if ($item) {
+      $pending = New-Object Collections.Stack
+      $pending.Push($item)
+      while ($pending.Count -gt 0) {
+        $current = $pending.Pop()
+        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+          Write-Warning "$($current.FullName) 是連結：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）。看過之後刪掉那個連結，再跑一次 -Update"
+          return $false
+        }
+        if ($current.PSIsContainer) { foreach ($child in @(Get-ChildItem -LiteralPath $current.FullName -Force -ErrorAction Stop)) { $pending.Push($child) } }
       }
-      if ($child.PSIsContainer) { $pending.Push($child.FullName) }
+      Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction Stop
     }
-  }
-  & $Icacls $cache '/reset' '/T' '/C' '/Q' | Out-Null
-  if ($LASTEXITCODE -ne 0) {
-    Write-Warning "$cache 的權限改不了（icacls 結束代碼 $LASTEXITCODE）：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）"
+    New-Item -ItemType Directory -Path (Join-Path $cache 'compile') -ErrorAction Stop | Out-Null
+    return $true
+  } catch {
+    Write-Warning "準備 $Data\cache 時出錯（$($_.Exception.Message)）：轉好的程式不存起來（服務設定不放 NODE_COMPILE_CACHE）"
     return $false
   }
-  return $true
 }
 
-# 服務設定裡的 NODE_COMPILE_CACHE（自己寫一行的、屬性用單或雙引號、順序不拘、空的元素或自己結束的都認）。
-$CacheEnvPattern = '[ \t]*<env\b(?=[^>]*\bname\s*=\s*["'']NODE_COMPILE_CACHE["''])[^>]*?(?:/>|>\s*</env\s*>)\r?\n?'
+# 服務設定裡的 NODE_COMPILE_CACHE（自己寫一行的、屬性用單或雙引號、順序不拘、名稱大小寫不拘、空的元素或自己結束的都認）。
+$CacheEnvPattern = '(?i)[ \t]*<env\b(?=[^>]*\bname\s*=\s*["'']NODE_COMPILE_CACHE["''])[^>]*?(?:/>|>\s*</env\s*>)\r?\n?'
+
+function Get-CacheEnvNodes($Doc) { @($Doc.SelectNodes('/service/env') | Where-Object { $_.GetAttribute('name') -ieq 'NODE_COMPILE_CACHE' }) }
 
 # 第 10 點（-Update）：改服務設定裡省記憶體的兩項，回傳 @{ Text; Changes; Warnings }。用 XML 讀，只換 arguments 與
-# NODE_COMPILE_CACHE 那兩處的文字（其餘照原樣）。$PrepareCache 收伺服器資料夾、回傳能不能放（正式跑是 Initialize-CompileCache）。
+# NODE_COMPILE_CACHE 那兩處的文字（其餘照原樣）；改完再讀一次，結果不對就那一項不改、印警告。
+# $PrepareCache 收伺服器資料夾、回傳能不能放（正式跑是 Initialize-CompileCache）。
 function Update-MemorySettings([string]$Text, [string[]]$Flags, [scriptblock]$PrepareCache) {
   $changes = @()
   $warnings = @()
-  try { $doc = [xml]$Text } catch { return @{ Text = $Text; Changes = @(); Warnings = @('服務設定讀不懂（不是 XML）：省記憶體的設定沒改，先 -Uninstall 再重新註冊') } }
-  $argsNodes = @($doc.SelectNodes('/service/arguments'))
+  $doc = try { [xml]$Text } catch { $null }
+  $argsNodes = @(if ($doc) { $doc.SelectNodes('/service/arguments') })
   if ($argsNodes.Count -ne 1 -or [regex]::Matches($Text, '<arguments>[\s\S]*?</arguments>').Count -ne 1) {
     return @{ Text = $Text; Changes = @(); Warnings = @('服務設定裡的 arguments 讀不懂：省記憶體的設定沒改，先 -Uninstall 再重新註冊') }
   }
   $old = $argsNodes[0].InnerText
-  # 拿掉舊的新生代上限（= 或空白、- 或 _ 的寫法，在哪裡都拿），這版的放最前面。
-  $rest = ([regex]::Replace($old, '(?:^|\s+)--max[-_]semi[-_]space[-_]size(?:=|\s+)\d+(?=\s|$)', '')).Trim()
-  $new = (@($Flags) + @($rest | Where-Object { $_ })) -join ' '
+  # 照 Windows 的寫法切成一個一個參數（引號裡的空白不切）；只改 main.ts 前面給 node 的，後面給伺服器的照原樣。
+  $tokens = @([regex]::Matches($old, '(?:"[^"]*"|[^\s"])+') | ForEach-Object { $_.Value })
+  $plain = @($tokens | ForEach-Object { $_.Replace('"', '') })
+  $mainAt = -1
+  for ($i = 0; $i -lt $plain.Count; $i++) { if ($plain[$i] -match '(?i)[\\/]main\.ts$') { $mainAt = $i; break } }
+  if ($mainAt -lt 0) {
+    return @{ Text = $Text; Changes = @(); Warnings = @('服務設定的參數裡找不到 main.ts：省記憶體的設定沒改，先 -Uninstall 再重新註冊') }
+  }
+  $nodeArgs = @()
+  for ($i = 0; $i -lt $mainAt; $i++) {
+    if ($plain[$i] -match '^--max[-_]semi[-_]space[-_]size$') { $i++; continue }
+    if ($plain[$i] -match '^--max[-_]semi[-_]space[-_]size=') { continue }
+    $nodeArgs += $tokens[$i]
+  }
+  $new = (@($Flags) + $nodeArgs + @($tokens[$mainAt..($tokens.Count - 1)])) -join ' '
   if ($new -cne $old) {
     $escapedArgs = [Security.SecurityElement]::Escape($new)
     $Text = [regex]::Replace($Text, '<arguments>[\s\S]*?</arguments>', { param($m) "<arguments>$escapedArgs</arguments>" })
     $changes += "省記憶體的 node 參數（$($Flags -join ' ')）"
   }
-  $data = if ($old -match '--data-dir\s+"([^"]+)"') { $Matches[1] } elseif ($old -match '--data-dir\s+([^\s"]+)') { $Matches[1] } else { $null }
+  # 伺服器資料夾：main.ts 後面最後一個 --data-dir（伺服器讀參數也是後面的算）。
+  $data = $null
+  for ($i = $mainAt + 1; $i -lt $plain.Count; $i++) {
+    if ($plain[$i] -eq '--data-dir' -and $i + 1 -lt $plain.Count) { $i++; $data = $plain[$i] }
+    elseif ($plain[$i].StartsWith('--data-dir=')) { $data = $plain[$i].Substring(11) }
+  }
   if (-not $data) { $warnings += '服務設定裡找不到 --data-dir：轉好的程式不存起來（NODE_COMPILE_CACHE 沒設）' }
   $ready = [bool]($data -and (& $PrepareCache $data))
   $expected = if ($data) { $data.TrimEnd('\') + '\cache\compile' } else { $null }
-  $existing = @($doc.SelectNodes("/service/env[@name='NODE_COMPILE_CACHE']"))
-  $good = if ($ready) { $existing.Count -eq 1 -and $existing[0].GetAttribute('value') -ceq $expected } else { $existing.Count -eq 0 }
+  $want = if ($ready) { 1 } else { 0 }
+  $existing = @(Get-CacheEnvNodes $doc)
+  $good = $existing.Count -eq $want -and (-not $ready -or $existing[0].GetAttribute('value') -ceq $expected)
   if (-not $good) {
-    $stripped = [regex]::Replace($Text, $CacheEnvPattern, '')
-    $left = try { @(([xml]$stripped).SelectNodes("/service/env[@name='NODE_COMPILE_CACHE']")).Count } catch { -1 }
-    if ($left -ne 0) { $warnings += '服務設定裡的 NODE_COMPILE_CACHE 寫法讀不懂：沒改，先 -Uninstall 再重新註冊' }
-    else {
-      $Text = $stripped
-      if ($ready) {
-        $line = "  <env name=`"NODE_COMPILE_CACHE`" value=`"$([Security.SecurityElement]::Escape($expected))`"/>`r`n"
-        $Text = [regex]::Replace($Text, '</service>', { param($m) "$line</service>" })
-        $changes += '轉好的程式存起來重用（NODE_COMPILE_CACHE）'
-      } else { $changes += '拿掉 NODE_COMPILE_CACHE（資料夾不能用，見上面的警告）' }
+    $candidate = [regex]::Replace($Text, $CacheEnvPattern, '')
+    if ($ready) {
+      $line = "  <env name=`"NODE_COMPILE_CACHE`" value=`"$([Security.SecurityElement]::Escape($expected))`"/>`r`n"
+      $candidate = [regex]::Replace($candidate, '</service\s*>', { param($m) "$line$($m.Value)" })
     }
+    $check = try { [xml]$candidate } catch { $null }
+    $after = @(if ($check) { Get-CacheEnvNodes $check })
+    $others = { param($d, $n) @($d.SelectNodes('//*')).Count - $n }
+    if ($check -and $after.Count -eq $want -and (-not $ready -or $after[0].GetAttribute('value') -ceq $expected) -and (& $others $check $after.Count) -eq (& $others $doc $existing.Count)) {
+      $Text = $candidate
+      $changes += if ($ready) { '轉好的程式存起來重用（NODE_COMPILE_CACHE）' } else { '拿掉 NODE_COMPILE_CACHE（資料夾不能用，見上面的警告）' }
+    } else { $warnings += '服務設定裡的 NODE_COMPILE_CACHE 改不好（寫法讀不懂）：沒改，先 -Uninstall 再重新註冊' }
   }
   return @{ Text = $Text; Changes = $changes; Warnings = $warnings }
 }
@@ -413,7 +437,6 @@ $xml = @"
   <executable>$(& $esc $Node)</executable>
   <arguments>$(& $esc ($arguments -join ' '))</arguments>
   <workingdirectory>$(& $esc $DataDir)</workingdirectory>
-  <env name="NODE_COMPILE_CACHE" value="$(& $esc (Join-Path $DataDir 'cache\compile'))"/>
   <startmode>$startMode</startmode>
   <stoptimeout>$StopTimeout</stoptimeout>
   <onfailure action="$failure" delay="10 sec"/>
@@ -429,9 +452,10 @@ Invoke-Checked $Sc @('config', $Name, 'obj=', $Account)
 if ($OperatorSid) { Grant-OperatorControl $OperatorSid }
 
 Set-Private $DataDir $Account
-# 第 10 點：存的資料夾不能用（例如之前留下的連結）就從服務設定拿掉 NODE_COMPILE_CACHE（服務還沒啟動過）。
-if (-not (Initialize-CompileCache $DataDir)) {
-  [IO.File]::WriteAllText($XmlPath, [regex]::Replace([IO.File]::ReadAllText($XmlPath), $CacheEnvPattern, ''), (New-Object Text.UTF8Encoding($false)))
+# 第 10 點：存的資料夾準備好了才在服務設定加 NODE_COMPILE_CACHE（服務還沒啟動過；WinSW 啟動服務時才讀設定）。
+if (Initialize-CompileCache $DataDir) {
+  $cacheEnv = "  <env name=`"NODE_COMPILE_CACHE`" value=`"$(& $esc (Join-Path $DataDir 'cache\compile'))`"/>`n"
+  [IO.File]::WriteAllText($XmlPath, [regex]::Replace([IO.File]::ReadAllText($XmlPath), '</service>', { param($m) "$cacheEnv</service>" }), (New-Object Text.UTF8Encoding($false)))
 }
 Set-Private (Join-Path $ServiceDir 'logs') $Account
 # 錄行情的資料夾（第 8 段的 --record）：服務帳號在 repo 裡只能讀，先建好、只給服務帳號。

@@ -77,9 +77,23 @@ test('存的資料夾路上有連結、或不是資料夾：不放（獨立查�
   mkdirSync(version);
   assert.equal(checkActiveCompileCache(['--data-dir', dir], version, options), undefined, '對得上');
   assert.match(checkActiveCompileCache(['--data-dir', dir], join(elsewhere, 'v0-test'), options) ?? '', /不啟動.*-Update/, '別的資料夾');
+  assert.equal(checkActiveCompileCache(['--self-check', '--data-dir', dir], version, options), undefined, '自我檢查帶著對的也放行（第二輪 8）');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], join(dir, 'other', 'compile', 'v0-test'), options) ?? '', /不啟動/, '名字不是 cache');
+  // Node 實際的路徑經過連結、真正的位置剛好是對的（第二輪 4）：看的是實際的路徑本身，不放。
+  const viaCache = join(base, 'via-data');
+  mkdirSync(join(viaCache, 'cache'), { recursive: true });
+  symlinkSync(cache, join(viaCache, 'cache', 'compile'), 'junction');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], join(viaCache, 'cache', 'compile', 'v0-test'), options) ?? '', /不啟動/, '路上的 compile 是連結');
+  // 裡面有連結（第二輪 1）：Node 開的與伺服器自己開的都不用。
+  symlinkSync(elsewhere, join(version, 'inner'), 'junction');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], version, options) ?? '', /不啟動/, '版本資料夾裡有連結');
+  assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, 'compile 裡面有連結：自己也不開');
+  rmSync(join(version, 'inner'));
+  assert.equal(compileCacheDir(['--data-dir', dir], options), cache);
   rmSync(version, { recursive: true });
   symlinkSync(elsewhere, version, 'junction');
   assert.match(checkActiveCompileCache(['--data-dir', dir], version, options) ?? '', /不啟動/, '版本資料夾是連結');
+  assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, '版本資料夾是連結：自己也不開');
 });
 
 test('服務設定的環境變數指到別的資料夾：不啟動、說原因（exit 1）', (t) => {

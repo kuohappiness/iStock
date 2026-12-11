@@ -11,7 +11,7 @@
 // - Node 自己比對每個檔的內容：程式改過的檔不會用到舊的；換了 Node 的版本會另開一個子資料夾（舊的留著，一份約 3 MB）。
 // - 開不開得成都不影響啟動：失敗就照原本的方式跑。
 import module from 'node:module';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -22,13 +22,14 @@ import { checkDataDir } from './storage/data-dir.ts';
 /** 伺服器資料夾裡放的位置。 */
 export const COMPILE_CACHE_DIR = ['cache', 'compile'] as const;
 
-/** 照啟動參數找伺服器的資料夾：已經存在、能用才回傳（不建立）。 */
-export function compileCacheDir(argv: readonly string[], options: { env: Readonly<Record<string, string | undefined>>; home: string; platform: Platform }): string | undefined {
+type Options = { env: Readonly<Record<string, string | undefined>>; home: string; platform: Platform };
+
+/** 照啟動參數找伺服器的資料夾（真正的路徑）：已經存在、能用才回傳。自我檢查（CI 在乾淨的部署上跑）不寫任何東西：skipSelfCheck 時不回傳。 */
+function serverDataDir(argv: readonly string[], options: Options, skipSelfCheck: boolean): string | undefined {
   let configured: string | undefined;
   try {
     const { values } = parseArgs({ args: [...argv], strict: false, options: { 'data-dir': { type: 'string' }, 'self-check': { type: 'boolean' } } });
-    // 自我檢查（CI 在乾淨的部署上跑）不寫任何東西。
-    if (values['self-check']) return undefined;
+    if (skipSelfCheck && values['self-check']) return undefined;
     configured = typeof values['data-dir'] === 'string' ? values['data-dir'] : undefined;
   } catch {
     return undefined;
@@ -41,54 +42,81 @@ export function compileCacheDir(argv: readonly string[], options: { env: Readonl
   }
   if (!existsSync(dir)) return undefined;
   const checked = checkDataDir(dir, options.platform);
-  if (!checked.ok) return undefined;
-  const cache = join(checked.dir, ...COMPILE_CACHE_DIR);
-  return realDirectory(checked.dir, COMPILE_CACHE_DIR, options.platform, true) ? cache : undefined;
+  return checked.ok ? checked.dir : undefined;
 }
 
-/**
- * 伺服器資料夾（已經換成真正的路徑）底下的這幾層：每一層都不是連結（Windows 的目錄連結點 lstat 也當成符號連結）、是資料夾，
- * 真正的位置就是這裡。allowMissing：還不存在的部分不算（Node 開的時候自己建）。
- */
-function realDirectory(dataDir: string, parts: readonly string[], platform: Platform, allowMissing: boolean): boolean {
-  let path = dataDir;
-  for (const part of parts) {
-    path = join(path, part);
-    let st;
-    try {
-      st = lstatSync(path);
-    } catch (error) {
-      if (allowMissing && (error as { code?: unknown }).code === 'ENOENT') return true;
-      return false;
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) return false;
-  }
+/** 不是連結（Windows 的目錄連結點 lstat 也當成符號連結）的資料夾；不存在時看 allowMissing。 */
+function plainDirectory(path: string, allowMissing: boolean): boolean | 'missing' {
   try {
-    return platform.pathKey(realpathSync.native(path)) === platform.pathKey(path);
-  } catch {
-    return false;
+    const st = lstatSync(path);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch (error) {
+    return allowMissing && (error as { code?: unknown }).code === 'ENOENT' ? 'missing' : false;
   }
 }
 
+/** 資料夾裡（一層一層往下，不跟著連結走）沒有任何連結。 */
+function noLinksInside(dir: string): boolean {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return false;
+    if (entry.isDirectory() && !noLinksInside(join(dir, entry.name))) return false;
+  }
+  return true;
+}
+
 /**
- * Node 已經開了（服務設定的環境變數，node 一啟動就開）：用的資料夾要是照參數找到的那一個（cache/compile/ 底下 Node 的版本資料夾），
- * 路上沒有連結。對不上回傳原因（main.ts 印出來、不啟動：存的程式可能被換過，已經載入的不能收回）；沒開或對得上是 undefined。
+ * 伺服器資料夾（真正的路徑）底下的 cache/compile 能不能用：cache、compile 都不是連結、真正的位置就在這裡，compile 裡面也沒有連結
+ * （Node 的版本資料夾與存的檔）。還不存在的部分不算（Node 開的時候自己建）。
  */
-export function checkActiveCompileCache(argv: readonly string[], active: string | undefined, options: { env: Readonly<Record<string, string | undefined>>; home: string; platform: Platform }): string | undefined {
+function cleanCacheTree(dataDir: string, platform: Platform): boolean {
+  const cache = join(dataDir, COMPILE_CACHE_DIR[0]);
+  const compile = join(cache, COMPILE_CACHE_DIR[1]);
+  const top = plainDirectory(cache, true);
+  if (top === 'missing') return true;
+  if (!top) return false;
+  const inner = plainDirectory(compile, true);
+  if (inner === 'missing') return true;
+  if (!inner || !noLinksInside(compile)) return false;
+  return platform.pathKey(realpathSync.native(compile)) === platform.pathKey(compile);
+}
+
+/** 照啟動參數找伺服器的資料夾裡存的位置：資料夾已經存在、能用（cleanCacheTree）才回傳（不建立）；自我檢查不回傳。 */
+export function compileCacheDir(argv: readonly string[], options: Options): string | undefined {
+  const dataDir = serverDataDir(argv, options, true);
+  if (!dataDir) return undefined;
+  try {
+    return cleanCacheTree(dataDir, options.platform) ? join(dataDir, ...COMPILE_CACHE_DIR) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const ACTIVE_PROBLEM = '轉好的程式存的資料夾（環境變數 NODE_COMPILE_CACHE）不是伺服器資料夾的 cache\\compile，或路上、裡面有連結：不啟動。'
+  + '用系統管理員身分跑一次服務安裝腳本的 -Update（會檢查並改好），再啟動服務';
+
+/**
+ * Node 已經開了（服務設定的環境變數，node 一啟動就開）：看 Node 實際用的路徑本身（cache/compile/版本資料夾）每一層都不是連結、
+ * 裡面也沒有連結，上面那一層的真正位置就是照參數找到的伺服器資料夾（Windows 的短檔名、大小寫不同的寫法換成真正的路徑再比）。
+ * 自我檢查也照樣看。對不上、或檢查本身出錯，都回傳原因（main.ts 印出來、不啟動：存的程式可能被換過，已經載入的不能收回）；
+ * 沒開或對得上是 undefined。
+ */
+export function checkActiveCompileCache(argv: readonly string[], active: string | undefined, options: Options): string | undefined {
   if (!active) return undefined;
-  const expected = compileCacheDir(argv, options);
-  let real: string | undefined;
   try {
-    // 換成真正的路徑再比（Windows 的短檔名、大小寫不同的寫法）；經過連結到別處的，真正的路徑就不一樣。
-    real = realpathSync.native(dirname(active));
+    const dataDir = serverDataDir(argv, options, false);
+    const version = active;
+    const compile = dirname(version);
+    const cache = dirname(compile);
+    const key = options.platform.pathKey;
+    const ok = dataDir !== undefined
+      && key(basename(compile)) === key(COMPILE_CACHE_DIR[1]) && key(basename(cache)) === key(COMPILE_CACHE_DIR[0])
+      && [cache, compile, version].every((p) => plainDirectory(p, false) === true)
+      && noLinksInside(version)
+      && key(realpathSync.native(dirname(cache))) === key(dataDir);
+    return ok ? undefined : ACTIVE_PROBLEM;
   } catch {
-    real = undefined;
+    return ACTIVE_PROBLEM;
   }
-  const ok = expected !== undefined && real !== undefined
-    && options.platform.pathKey(real) === options.platform.pathKey(expected)
-    && realDirectory(dirname(dirname(expected)), [...COMPILE_CACHE_DIR, basename(active)], options.platform, false);
-  return ok ? undefined
-    : '轉好的程式存的資料夾（環境變數 NODE_COMPILE_CACHE）不是伺服器資料夾的 cache\\compile，或路上有連結：不啟動。用系統管理員身分跑一次服務安裝腳本的 -Update（會檢查並改好），再啟動服務';
 }
 
 /** main.ts 啟動時對 Node 已經開的（module.getCompileCacheDir）。 */
