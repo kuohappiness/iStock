@@ -34,3 +34,19 @@
 .kl-lines-error { color: var(--accent); }
 .kl-lines-error:empty { display: none; }
 .kl-legend { position: absolute; top: var(--space-xs); left: var(--space-sm); z-index: 3; display: flex; flex-wrap: wrap; gap: 0 var(--space-md); max-width: calc(100% - 80px); max-height: 2.8em; overflow: hidden; font-family: var(--font-num); font-size: var(--fs-sm); pointer-events: none; }
+
+/* 手機（照 P04）：週期列是文字，目前的週期用重點色加底線；價格軸上的現價與提醒標籤（tags.ts） */
+.kl-phone .kl-bar { gap: var(--space-2xl); padding: 0 var(--space-2xl); height: 44px; flex-wrap: nowrap; border-bottom: none; border-top: 1px solid var(--line-soft); }
+.kl-phone .kl-bar > button { border: none; border-radius: 0; background: none; padding: 0; min-height: 44px; font-size: var(--fs-md); color: var(--muted); position: relative; }
+.kl-phone .kl-bar > button[aria-pressed="true"] { color: var(--accent); background: none; font-weight: var(--weight-strong); }
+.kl-phone .kl-bar > button[aria-pressed="true"]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 6px; height: 2px; border-radius: 1px; background: var(--accent); }
+.kl-phone .kl-more-toggle::after { content: ' ▾'; font-size: 0.8em; }
+.kl-phone .kl-lines-toggle { margin-left: auto; }
+.kl-phone .kl-legend { font-size: calc(var(--fs-sm) * 0.92); }
+.kl-tags { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.kl-tag { position: absolute; right: 0; height: 18px; padding: 0 2px; border-radius: 3px; background: var(--chart-bg); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * 0.85); line-height: 16px; text-align: center; pointer-events: auto; }
+.kl-tag[hidden] { display: none; }
+.kl-tag-last { border: 1px solid var(--flat); color: var(--flat); font-weight: var(--weight-bold); }
+.kl-tag-last[data-dir="up"] { border-color: var(--chart-up); color: var(--chart-up); }
+.kl-tag-last[data-dir="down"] { border-color: var(--chart-down); color: var(--chart-down); }
+.kl-tag-alert { border: 1px solid var(--accent); color: var(--accent); }

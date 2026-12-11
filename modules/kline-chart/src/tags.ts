@@ -1,0 +1,126 @@
+// 手機 K 線圖右邊價格軸上的標籤（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
+// - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
+// - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
+// - 點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
+// 標籤是疊在圖上的 HTML（圖表的標籤只能整塊塗滿顏色）；位置跟著價格軸的比例，資料、縮放、捲動變了就在下一個畫面重放。
+import { LineStyle } from 'lightweight-charts';
+import type { IChartApi, IPriceLine, ISeriesApi } from 'lightweight-charts';
+import { formatPrice } from '@istock/sdk';
+import type { InstrumentId, PanelContext } from '@istock/sdk';
+
+export interface PriceTagsDeps {
+  context: PanelContext<HTMLElement>;
+  holder: HTMLElement;
+  chart: IChartApi;
+  candles: ISeriesApi<'Candlestick'>;
+  current(): InstrumentId | undefined;
+  decimals(): number;
+  /** 重點色（主題的 --accent）。 */
+  accent(): string;
+}
+
+export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(): void } {
+  const { context, holder, chart, candles } = deps;
+  const layer = document.createElement('div');
+  layer.className = 'kl-tags';
+  holder.append(layer);
+  const lastTag = document.createElement('button');
+  lastTag.type = 'button';
+  lastTag.className = 'kl-tag kl-tag-last num';
+  layer.append(lastTag);
+  const lines = new Map<string, { line: IPriceLine; tag: HTMLButtonElement; level: number }>();
+  // 現價的點狀橫線和標籤同色（漲跌對參考價，不是最後一根 K 棒的紅綠）：顏色從標籤算好的樣式拿，不寫死
+  let lastLine: IPriceLine | undefined;
+  let frame = 0;
+
+  const scale = () => 10 ** deps.decimals();
+  const place = (tag: HTMLElement, price: number) => {
+    const y = candles.priceToCoordinate(price / scale());
+    const height = chart.paneSize(0).height;
+    const off = y === null || y < 0 || y > height;
+    tag.hidden = off;
+    if (off) return;
+    tag.style.top = `${Math.round(y - 9)}px`;
+    tag.style.width = `${Math.max(36, chart.priceScale('right').width())}px`;
+  };
+  const draw = () => {
+    frame = 0;
+    const id = deps.current();
+    const d = deps.decimals();
+    const q = id ? context.data.quote(id) : undefined;
+    // 等待中的提醒（這一檔、啟用、今天的價位算得出來）
+    const want = new Map(id ? context.alerts.list().filter((a) => a.instrument === id && a.enabled && a.level !== undefined).map((a) => [a.id, a.level!]) : []);
+    for (const [alertId, x] of lines) {
+      if (want.get(alertId) === x.level) continue;
+      candles.removePriceLine(x.line);
+      x.tag.remove();
+      lines.delete(alertId);
+    }
+    for (const [alertId, level] of want) {
+      if (lines.has(alertId)) continue;
+      const line = candles.createPriceLine({ price: level / scale(), color: deps.accent(), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, lineVisible: true });
+      const tag = document.createElement('button');
+      tag.type = 'button';
+      tag.className = 'kl-tag kl-tag-alert num';
+      tag.textContent = formatPrice(level, d);
+      tag.setAttribute('aria-label', `到價提醒 ${tag.textContent}，點了修改`);
+      tag.addEventListener('click', (e) => { e.stopPropagation(); const cur = deps.current(); if (cur) context.alerts.openEditor(cur, alertId); });
+      layer.append(tag);
+      lines.set(alertId, { line, tag, level });
+    }
+    for (const x of lines.values()) place(x.tag, x.level);
+    // 現價
+    const last = q?.last;
+    lastTag.hidden = last === undefined;
+    if (last !== undefined) {
+      lastTag.textContent = formatPrice(last, d);
+      lastTag.setAttribute('aria-label', `現價 ${lastTag.textContent}，點了用這個價位設提醒`);
+      const ref = q?.referencePrice;
+      lastTag.dataset.dir = ref === undefined || last === ref ? 'flat' : last > ref ? 'up' : 'down';
+      place(lastTag, last);
+      const line = { price: last / scale(), color: getComputedStyle(lastTag).color };
+      if (lastLine) lastLine.applyOptions(line);
+      else lastLine = candles.createPriceLine({ ...line, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, lineVisible: true });
+    } else if (lastLine) {
+      candles.removePriceLine(lastLine);
+      lastLine = undefined;
+    }
+  };
+  const update = () => { if (!frame) frame = requestAnimationFrame(draw); };
+
+  lastTag.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const id = deps.current();
+    const last = id ? context.data.quote(id)?.last : undefined;
+    if (id) context.alerts.openEditor(id, undefined, last);
+  });
+  // 點右軸：用那個位置的價格設提醒
+  const onAxis = (e: MouseEvent) => {
+    const id = deps.current();
+    if (!id) return;
+    const box = holder.getBoundingClientRect();
+    const axis = chart.priceScale('right').width();
+    const x = e.clientX - box.left, y = e.clientY - box.top;
+    if (x < box.width - axis || y > chart.paneSize(0).height) return;
+    const price = candles.coordinateToPrice(y);
+    if (price === null) return;
+    context.alerts.openEditor(id, undefined, Math.round(price * scale()));
+  };
+  holder.addEventListener('click', onAxis);
+  const offAlerts = context.alerts.onChange(update);
+  const onRange = () => update();
+  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : undefined;
+  resize?.observe(holder);
+  return {
+    update,
+    dispose: () => {
+      offAlerts();
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      resize?.disconnect();
+      holder.removeEventListener('click', onAxis);
+      cancelAnimationFrame(frame);
+      layer.remove();
+    },
+  };
+}
