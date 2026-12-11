@@ -43,7 +43,8 @@
 #    服務設定、服務的登錄或系統的環境變數裡有它，伺服器就不啟動：-Update 拿掉服務設定裡的，另外兩處停下說怎麼拿掉。
 #    -Update 用 XML 讀 arguments，照 Windows 的寫法切參數：main.ts 前面給 node 的換掉（舊的新生代上限、舊的預載不管怎麼寫都拿掉），
 #    main.ts 後面的舊 --compile-cache-dir 拿掉、加上新的（有 -- 就加在它前面），其他的照原樣；改完再讀一次，不對就整份不寫回、
-#    停下說原因。存的資料夾與上面每一層每次都重新鎖（清單以外的帳號拿掉、是連結就停下）。服務設定先寫到暫存檔再換上
+#    停下說原因。存的資料夾上面每一層每次都重新鎖（清單以外的帳號拿掉、是連結就停下），存的資料夾每次換一個新的空的
+#    （服務跑著時搬不開就停下，先停服務）。服務設定先寫到暫存檔再換上
 #    （舊的留備份，出錯放回）；寫好之後才收回舊 node 資料夾的權限（獨立查核）。
 #    -ServerArgs 不收 --data-dir、--compile-cache-dir、--：只由這支腳本決定（權限照它設；伺服器取最後一個，兩邊會對不上）。
 #
@@ -165,6 +166,9 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   $doc = try { [xml]$Text } catch { $null }
   $argsNodes = @(if ($doc) { $doc.SelectNodes('/service/arguments') })
   if ($argsNodes.Count -ne 1 -or [regex]::Matches($Text, '<arguments>[\s\S]*?</arguments>').Count -ne 1) { return & $fail '服務設定裡的 arguments 讀不懂' }
+  # WinSW 有 <argument> 時用它、不用 <arguments>；檔頭宣告別的編碼時這支腳本寫回去（UTF-8）會變形：都當成讀不懂。
+  if (@($doc.SelectNodes('/service/argument')).Count -gt 0) { return & $fail '服務設定用的是 <argument>，讀不懂' }
+  if ($Text -match '^\s*<\?xml[^>]*\bencoding\s*=\s*["''](?!utf-8["''])') { return & $fail '服務設定宣告的編碼不是 UTF-8，讀不懂' }
   $old = $argsNodes[0].InnerText
   if ($old.Contains('\"')) { return & $fail '服務設定的參數裡有跳脫的引號（\"），讀不懂' }
   $found = @([regex]::Matches($old, '(?:"[^"]*"|[^\s"])+'))
@@ -192,7 +196,8 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   for ($i = $mainAt; $i -lt $plain.Count; $i++) {
     if ($i -gt $mainAt -and $plain[$i] -ceq '--') { $rest = @($found[$i..($plain.Count - 1)] | ForEach-Object { $_.Value }); break }
     if ($i -gt $mainAt -and $plain[$i] -cmatch '^--(compile-cache|serve-status)-dir$') {
-      if ($plain[$i] -ceq '--serve-status-dir' -and $i + 1 -lt $plain.Count) { $oldStatus += $plain[$i + 1] }
+      if ($i + 1 -ge $plain.Count -or $plain[$i + 1].StartsWith('-')) { return & $fail "服務設定的參數裡 $($plain[$i]) 沒有值，讀不懂" }
+      if ($plain[$i] -ceq '--serve-status-dir') { $oldStatus += $plain[$i + 1] }
       $i++; continue
     }
     if ($plain[$i] -cmatch '^--(compile-cache|serve-status)-dir=') {
@@ -250,25 +255,19 @@ function Assert-NoCacheEnv {
 }
 
 # 第 10 點：存轉好的程式的資料夾。只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
-# 已經有的不乾淨（擁有者不是 SYSTEM 或 Administrators，或有這三個以外的帳號的權限）：裡面的檔可能被別人換過，整個改名放旁邊
-# （改名不跟著連結走），再用 cmd 的 rmdir /s 刪（遇到連結只刪連結本身），建一個新的空資料夾（記憶體那一串的獨立查核第七輪）。
+# 每次註冊與 -Update 都換一個新的空資料夾（下次啟動重新轉一次）：舊的裡面每一層的檔與權限都不必一一確認能不能信
+# （記憶體那一串的獨立查核第七、八輪）。舊的先用 .NET 照字面改名放旁邊（改名不跟著連結走），再刪（遇到連結只刪連結本身、不往裡面走）。
 function Set-CacheDir([string]$Path) {
-  $grants = @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M")
   if (Test-Path -LiteralPath $Path) {
-    $acl = Get-Acl -LiteralPath $Path
-    $allowed = @('S-1-5-18', 'S-1-5-32-544', (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value)
-    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-    $others = @($acl.Access | ForEach-Object { try { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $_.IdentityReference.Value } } | Where-Object { $allowed -notcontains $_ })
-    $isLink = (Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint
-    if ($isLink -or @('S-1-5-18', 'S-1-5-32-544') -notcontains $owner -or $others.Count) {
-      $aside = "$Path-old-$(Get-Date -Format 'yyyyMMddHHmmss')"
-      Rename-Item -LiteralPath $Path -NewName (Split-Path -Leaf $aside)
-      & (Join-Path $System32 'cmd.exe') /d /c rmdir /s /q "`"$aside`"" | Out-Null
-      if (Test-Path -LiteralPath $aside) { Write-Warning "舊的 $aside 沒刪乾淨（不會再用到）：看過裡面之後自己刪" }
-      Write-Host "存轉好的程式的資料夾權限不對：舊的不用了，建一個新的（下次啟動會重新轉一次）"
-    }
+    $aside = "$Path-old-$(Get-Date -Format 'yyyyMMddHHmmss')"
+    try { [IO.Directory]::Move($Path, $aside) }
+    catch { throw "存轉好的程式的舊資料夾 $Path 搬不開（$($_.Exception.Message)）：先停服務（Stop-Service ${Name}）再跑一次" }
+    try {
+      if ((Get-Item -LiteralPath $aside -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($aside, $false) }
+      else { [IO.Directory]::Delete($aside, $true) }
+    } catch { Write-Warning "舊的 $aside 沒刪乾淨（不會再用到）：看過裡面之後自己刪" }
   }
-  Set-Acl-Only $Path $grants
+  Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M")
 }
 
 # 第 10 點：磁碟上真正的寫法（大小寫、短檔名換成長的）。伺服器要存的資料夾的參數一字不差是真正的位置（compile-cache-rules.cjs）。
@@ -277,7 +276,9 @@ function Get-DiskPath([string]$Path) {
   $root = [IO.Path]::GetPathRoot($full)
   $out = $root.ToUpperInvariant()
   foreach ($part in $full.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
-    $hit = @((New-Object IO.DirectoryInfo($out)).GetFileSystemInfos($part) | Where-Object { $_.Name -ieq $part -or $part -match '~' })
+    # 照名字找：短檔名也找得到、回傳的是長的那個名字；找到不只一個時取名字一樣（不分大小寫）的。
+    $hit = @((New-Object IO.DirectoryInfo($out)).GetFileSystemInfos($part))
+    if ($hit.Count -gt 1) { $hit = @($hit | Where-Object { $_.Name -ieq $part }) }
     if ($hit.Count -ne 1) { throw "找不到 $(Join-Path $out $part)（或不只一個）" }
     $out = Join-Path $out $hit[0].Name
   }
