@@ -1,6 +1,8 @@
 ﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，中間一顆大電源鈕（開著亮綠光，按了就關；關著是灰的，按了就開），
 # 下面一顆「更新」。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
 # 顏色跟 App 的深色主題（modules/theme-pro 的 dark：黑底、--ok 綠、--accent 金）；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
+# 按 ✕ 不結束：收進右下角的通知區，三根 K 棒的顏色顯示伺服器的狀態（金：開著；灰：關著；金色閃：正在處理），滑過去看文字；
+# 點圖示再打開，右鍵可以開始或關閉、更新、結束控制面板。圖示在 assets/icons/（tools/make-desktop-icons.mjs 產生）。
 # 按鈕只是打開同一個資料夾裡的 istock-start.cmd、istock-update.cmd、istock-stop.cmd（新的視窗顯示過程，看完按任意鍵關掉），
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
 # -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
@@ -18,6 +20,8 @@ Set-StrictMode -Version 3
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 # 視窗是從沒有主控台的 PowerShell 開的：出錯時跳一個訊息框，不會什麼都沒發生（-Check 照常丟錯給 CI 看）。
 trap {
   if ($Check) { break }
@@ -26,7 +30,21 @@ trap {
 }
 
 $Here = $PSScriptRoot
+$Icons = Join-Path (Split-Path -Parent $Here) 'assets\icons'
 $script:busy = $null
+$script:tray = $null
+$script:trayKey = 'off'
+$script:exiting = $false
+$script:toldTray = $false
+$script:blink = $false
+
+# 同一個服務只開一個面板：已經有一個在跑（可能收在右下角）時，請它出來，自己結束。
+if (-not $Check) {
+  $created = $false
+  $script:mutex = [System.Threading.Mutex]::new($true, "Local\iStockPanel-$Name", [ref]$created)
+  $script:showSignal = [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::AutoReset, "Local\iStockPanelShow-$Name")
+  if (-not $created) { [void]$script:showSignal.Set(); exit 0 }
+}
 $script:busyLabel = ''
 
 $xaml = @'
@@ -147,13 +165,14 @@ function New-Color([string]$Hex) { return [System.Windows.Media.ColorConverter]:
 
 # 一組外觀：底色中心、鈕的內圈、外環、圖示、大字的顏色，與外環發不發光。
 $looks = @{
-  On      = @{ Center = '#0F2A1D'; Inner = '#0E1F17'; Ring = '#1FD17A'; Icon = '#1FD17A'; Text = '#FFFFFF'; Glow = $true }
-  Off     = @{ Center = '#1C1C1C'; Inner = '#141414'; Ring = '#3A3A3A'; Icon = '#6A6A6A'; Text = '#BDBDBD'; Glow = $false }
-  Busy    = @{ Center = '#2A2110'; Inner = '#1A1509'; Ring = '#F2B33D'; Icon = '#F2B33D'; Text = '#FFFFFF'; Glow = $true }
-  Missing = @{ Center = '#2A1010'; Inner = '#160B0B'; Ring = '#7A2A2A'; Icon = '#A04040'; Text = '#BDBDBD'; Glow = $false }
+  On      = @{ Tray = 'on'; Center = '#0F2A1D'; Inner = '#0E1F17'; Ring = '#1FD17A'; Icon = '#1FD17A'; Text = '#FFFFFF'; Glow = $true }
+  Off     = @{ Tray = 'off'; Center = '#1C1C1C'; Inner = '#141414'; Ring = '#3A3A3A'; Icon = '#6A6A6A'; Text = '#BDBDBD'; Glow = $false }
+  Busy    = @{ Tray = 'busy'; Center = '#2A2110'; Inner = '#1A1509'; Ring = '#F2B33D'; Icon = '#F2B33D'; Text = '#FFFFFF'; Glow = $true }
+  Missing = @{ Tray = 'off'; Center = '#2A1010'; Inner = '#160B0B'; Ring = '#7A2A2A'; Icon = '#A04040'; Text = '#BDBDBD'; Glow = $false }
 }
 function Set-Look([string]$Key) {
   $l = $looks[$Key]
+  $script:trayKey = $l.Tray
   $ui.Frame.Background.GradientStops[0].Color = New-Color $l.Center
   $ui.Ring.Fill = New-Brush $l.Inner
   $ui.Ring.Stroke = New-Brush $l.Ring
@@ -164,7 +183,7 @@ function Set-Look([string]$Key) {
 }
 
 # 讀服務的狀態，決定字、顏色與兩顆鈕。另一顆鈕開的視窗還沒關之前，兩顆鈕都不能按（不會同時開兩件事）。
-function Update-Panel {
+function Update-PanelCore {
   if ($script:busy -and -not $script:busy.HasExited) {
     Set-Look 'Busy'
     $ui.StatusText.Text = "正在$($script:busyLabel)…"
@@ -198,6 +217,23 @@ function Update-Panel {
   $ui.UpdateButton.IsEnabled = $true
 }
 
+# 正在處理時，金色和淡金色交替（閃爍計時器每 0.6 秒換一次 $script:blink）。
+function Set-TrayIcon {
+  $key = if ($script:trayKey -eq 'busy' -and $script:blink) { 'on' } else { $script:trayKey }
+  $script:tray.Icon = $trayIcons[$key]
+}
+# 右下角的圖示、滑過去的字與右鍵選單跟著狀態改。
+function Update-Tray {
+  if (-not $script:tray) { return }
+  Set-TrayIcon
+  $text = "iStock：$($ui.StatusText.Text)"
+  $script:tray.Text = if ($text.Length -gt 63) { $text.Substring(0, 63) } else { $text }
+  $powerItem.Text = if ($script:power -eq 'stop') { '關閉伺服器' } else { '開始伺服器' }
+  $powerItem.Enabled = ($script:power -ne 'none')
+  $updateItem.Enabled = $ui.UpdateButton.IsEnabled
+}
+function Update-Panel { Update-PanelCore; Update-Tray }
+
 # 在新的視窗跑同一個資料夾裡的 .cmd（帶服務名稱）。檔不在（例如還沒更新到有這支的版本）或打不開時跳訊息框，面板不關。
 function Invoke-Step([string]$File, [string]$Label) {
   try {
@@ -210,14 +246,40 @@ function Invoke-Step([string]$File, [string]$Label) {
   }
   Update-Panel
 }
-$ui.PowerButton.Add_Click({
+function Invoke-Power {
   switch ($script:power) {
     'start' { Invoke-Step 'istock-start.cmd' '開始' }
     'stop' { Invoke-Step 'istock-stop.cmd' '關閉' }
   }
-})
+}
+# 收進右下角：第一次收的時候跳一則通知，說圖示在哪裡。
+function Hide-ToTray {
+  $window.Hide()
+  if ($script:tray -and -not $script:toldTray) {
+    $script:toldTray = $true
+    $script:tray.ShowBalloonTip(5000, 'iStock 收到右下角了', '金色是伺服器開著、灰色是關著、閃爍是正在處理。點圖示再打開；右鍵可以開始、關閉或結束。', [System.Windows.Forms.ToolTipIcon]::None)
+  }
+}
+function Show-Panel {
+  $window.Show()
+  $window.WindowState = 'Normal'
+  [void]$window.Activate()
+  Update-Panel
+}
+# 真的結束：拿掉右下角的圖示、關視窗、結束程式（伺服器照樣開著或關著）。
+function Exit-Panel {
+  $script:exiting = $true
+  if ($script:tray) { $script:tray.Visible = $false; $script:tray.Dispose() }
+  $window.Close()
+  [System.Windows.Application]::Current.Shutdown()
+}
+$ui.PowerButton.Add_Click({ Invoke-Power })
 $ui.UpdateButton.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
-$ui.CloseButton.Add_Click({ $window.Close() })
+$ui.CloseButton.Add_Click({ Hide-ToTray })
+# Alt+F4 這類的關閉也是收進右下角；只有右鍵的「結束控制面板」才真的結束。
+$window.Add_Closing({ param($sender, $e) if (-not $script:exiting) { $e.Cancel = $true; Hide-ToTray } })
+$iconFile = Join-Path $Icons 'istock.ico'
+if (Test-Path -LiteralPath $iconFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($iconFile)) }
 # 沒有 Windows 的標題列：按住上面那條拖曳視窗。
 $ui.TitleBar.Add_MouseLeftButtonDown({ try { $window.DragMove() } catch { } })
 
@@ -243,14 +305,59 @@ if ($Snapshot) {
   try { $encoder.Save($stream) } finally { $stream.Close() }
 }
 if ($Check) {
-  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)"
+  # 右下角的三個狀態圖示讀得進來（.NET 的 System.Drawing.Icon 挑小尺寸）。
+  $loaded = 0
+  foreach ($k in @('on', 'off', 'busy')) {
+    $icon = [System.Drawing.Icon]::new((Join-Path $Icons "istock-$k.ico"), [System.Drawing.Size]::new(16, 16))
+    if ($icon.Width -eq 16) { $loaded++ }
+    $icon.Dispose()
+  }
+  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded"
+  $script:exiting = $true
   $window.Close()
   return
 }
+
+# 右下角的圖示與右鍵選單（WinForms 的 NotifyIcon，跟 WPF 的視窗共用同一條執行緒的訊息迴圈）。
+$trayIcons = @{}
+foreach ($k in @('on', 'off', 'busy')) { $trayIcons[$k] = [System.Drawing.Icon]::new((Join-Path $Icons "istock-$k.ico"), [System.Windows.Forms.SystemInformation]::SmallIconSize) }
+$menu = [System.Windows.Forms.ContextMenuStrip]::new()
+$openItem = $menu.Items.Add('打開控制面板')
+$openItem.Font = [System.Drawing.Font]::new($menu.Font, [System.Drawing.FontStyle]::Bold)
+$powerItem = $menu.Items.Add('開始伺服器')
+$updateItem = $menu.Items.Add('更新')
+[void]$menu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
+$exitItem = $menu.Items.Add('結束控制面板（伺服器照舊）')
+$openItem.Add_Click({ Show-Panel })
+$powerItem.Add_Click({ Invoke-Power })
+$updateItem.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
+$exitItem.Add_Click({ Exit-Panel })
+$script:tray = [System.Windows.Forms.NotifyIcon]::new()
+$script:tray.ContextMenuStrip = $menu
+$script:tray.Add_MouseClick({ param($sender, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-Panel } })
+$script:tray.Add_BalloonTipClicked({ Show-Panel })
+Update-Panel
+$script:tray.Visible = $true
 
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(1500)
 $timer.Add_Tick({ Update-Panel })
 $timer.Start()
-[void]$window.ShowDialog()
+# 再點一次桌面的捷徑：另一個面板發信號，這裡出來。
+$signalTimer = New-Object System.Windows.Threading.DispatcherTimer
+$signalTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$signalTimer.Add_Tick({ if ($script:showSignal.WaitOne(0)) { Show-Panel } })
+$signalTimer.Start()
+$blinkTimer = New-Object System.Windows.Threading.DispatcherTimer
+$blinkTimer.Interval = [TimeSpan]::FromMilliseconds(600)
+$blinkTimer.Add_Tick({ if ($script:trayKey -eq 'busy') { $script:blink = -not $script:blink; Set-TrayIcon } })
+$blinkTimer.Start()
+
+$app = [System.Windows.Application]::new()
+$app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
+[void]$app.Run($window)
 $timer.Stop()
+$signalTimer.Stop()
+$blinkTimer.Stop()
+if ($script:tray) { $script:tray.Dispose() }
+$script:mutex.ReleaseMutex()
