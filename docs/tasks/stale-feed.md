@@ -93,4 +93,4 @@
 
 ## 結果
 
-（還沒有）
+每段的結果、量測與審查紀錄在 [results/stale-feed.md](results/stale-feed.md)。
