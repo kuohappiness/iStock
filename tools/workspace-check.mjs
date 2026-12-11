@@ -11,6 +11,7 @@
 // 有問題時每個寫一行、exit 1；不認得的參數 exit 2。說明書的檢查要先 pnpm install（用到 Zod），其他幾項只用 Node 內建的模組。
 // 檢查會載入模組的進入點與 fixture 的產生器：它們呼叫 process.exit 時算沒通過，留下計時器時也照樣結束。
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkBoundary, checkPlatform, moduleDirs } from './boundary.mjs';
@@ -22,13 +23,25 @@ const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
 const posixPath = (path) => path.split(sep).join('/');
 const COMMANDS = ['boundary', 'platform', 'manifests', 'fixtures', 'codes', 'colors'];
 
-/** 錯誤訊息裡的本機路徑換成 repo 內的相對寫法（Node 的訊息常帶絕對路徑，裡面可能有使用者名稱）。 */
-function withoutPaths(message, root) {
+/**
+ * 錯誤訊息的第一行，本機路徑換掉（Node 的訊息常帶絕對路徑，Windows 的路徑裡有使用者名稱；S7）：
+ * repo（與 --root）換成 .，暫存資料夾換成 <暫存>，家目錄換成 ~（長的先換：Windows 的暫存資料夾在家目錄底下），
+ * 剩下看起來是使用者資料夾的（C:\Users\<名稱>、/home/<名稱>、/Users/<名稱>）換成 <使用者資料夾>。
+ */
+export function withoutPaths(message, root = REPO) {
   let out = String(message).split('\n')[0];
-  for (const base of new Set([root, REPO])) {
-    out = out.split(pathToFileURL(base).href).join('.').split(base).join('.');
-  }
-  return out;
+  const bases = [[root, '.'], [REPO, '.'], [tmpdir(), '<暫存>'], [homedir(), '~']].filter(([base]) => base && base.length > 3);
+  bases.sort((a, b) => b[0].length - a[0].length);
+  for (const [base, mark] of bases) out = out.split(pathToFileURL(base).href).join(mark).split(base).join(mark);
+  return out
+    .replace(/[A-Za-z]:(?:\\|\/)+Users(?:\\|\/)+[^\\/'"\n]+/gi, '<使用者資料夾>')
+    .replace(/\/(?:home|Users)\/[^/'"\s]+/g, '<使用者資料夾>');
+}
+
+/** 沒預料到的錯誤給人看的一行：種類加上去掉路徑的訊息，不印堆疊。 */
+export function errorLine(error, root = REPO) {
+  const name = error instanceof Error ? error.name : '不明的錯誤';
+  return `${name}：${withoutPaths(error instanceof Error ? error.message : String(error), root)}`;
 }
 
 /** 說明書：每個 modules/*、adapters/* 都要有一份，過定義，進入點載入得了、匯出的名稱對得上。 */
@@ -164,12 +177,17 @@ export async function main(argv) {
   let count = 0;
   // 每查完一項就印：後面載入的程式出事，前面查到的問題也看得到。
   const report = (problems) => { for (const p of problems) console.error(p); count += problems.length; };
-  if (all || what.includes('boundary')) report(checkBoundary(root));
-  if (all || what.includes('platform')) report(checkPlatform(root));
-  if (all || what.includes('manifests')) report(await checkManifests(root));
-  if (all || what.includes('fixtures')) report(await checkFixtures(root, { write }));
-  if (all || what.includes('codes')) report(checkTestCodes(root));
-  if (all || what.includes('colors')) report(checkColors(root));
+  // 一項查到一半丟出錯誤（例如壞掉的 package.json）：算那一項的一個問題，只印去掉路徑的一行，其他項照查。
+  const step = async (name, fn) => {
+    if (!all && !what.includes(name)) return;
+    try { report(await fn()); } catch (error) { report([`${name} 檢查出錯：${errorLine(error, root)}`]); }
+  };
+  await step('boundary', () => checkBoundary(root));
+  await step('platform', () => checkPlatform(root));
+  await step('manifests', () => checkManifests(root));
+  await step('fixtures', () => checkFixtures(root, { write }));
+  await step('codes', () => checkTestCodes(root));
+  await step('colors', () => checkColors(root));
   console.error(count ? `沒通過：${count} 個問題` : '通過');
   return count ? 1 : 0;
 }
@@ -182,16 +200,22 @@ function runDirectly() {
 if (runDirectly()) {
   const exit = process.exit.bind(process); // 被載入的程式換掉 process.exit 也不影響
   let finished = false;
+  // 被載入的程式留下沒接住的錯誤或 Promise 拒絕：Node 預設印出帶路徑的堆疊，這裡只印去掉路徑的一行，算沒通過。
+  let uncaught = false;
+  const onUncaught = (error) => { uncaught = true; process.exitCode = 1; console.error(`被載入的程式出錯（沒接住）：${errorLine(error)}`); };
+  process.on('uncaughtException', onUncaught);
+  process.on('unhandledRejection', onUncaught);
   process.on('exit', () => {
     if (finished) return;
     console.error('檢查沒跑完就結束了（被載入的進入點或產生器呼叫了 process.exit？）：算沒通過');
     process.exitCode = 1;
   });
-  const code = await main(process.argv.slice(2));
+  let code = await main(process.argv.slice(2));
   process.exitCode = code;
-  // 等一輪：被載入的程式留下沒接住的 Promise 拒絕時，Node 照預設當成錯誤、exit 1，不會被下面的結束蓋掉。
+  // 等一輪：被載入的程式留下沒接住的 Promise 拒絕時，上面的 onUncaught 會在這段時間裡被叫到，算沒通過。
   // 這段時間裡被載入的程式才呼叫 process.exit 的，照樣算沒跑完（finished 到最後才設）。
   await new Promise((done) => setImmediate(done));
+  if (uncaught && code === 0) code = 1;
   // 等 stderr 寫完再結束（接管線時才不會被切掉）；被載入的程式留下計時器時也照樣結束。
   process.stderr.write('', () => { finished = true; exit(code); });
 }
