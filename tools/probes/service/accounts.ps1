@@ -172,9 +172,9 @@ try {
   Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText -match '(?i)NODE_COMPILE_CACHE') $false
   Step 'A -Update leaves no temp or backup file' ((Test-Path -LiteralPath "$xmlA.tmp") -or (Test-Path -LiteralPath "$xmlA.bak")) $false
   Step 'A cache dir writers after -Update' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
-  # 多給過別人寫入權的舊資料夾不用了（第七輪 1）：換成新的空資料夾，舊的刪掉。
-  Step 'A -Update starts an empty cache after an extra writer' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
-  Step 'A -Update leaves no old cache folder' (@(Get-ChildItem -LiteralPath (Split-Path -Parent $cacheA) -Filter 'cache-old-*' -Force).Count) 0
+  # 每次 -Update 都換一個新的空資料夾（第七、八輪），舊的改名放旁邊、移除服務時才刪（第九輪）。
+  Step 'A -Update starts an empty cache' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
+  Step 'A -Update moves the old cache aside' ([bool](Get-ChildItem -LiteralPath (Split-Path -Parent $cacheA) -Filter 'cache-old-*' -Directory -Force | Select-Object -First 1)) $true
   & $Dev -Name $A -Update
   Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
   # -Update 之後服務還寫得進存的資料夾（第六輪 8）：清空、跑一次、停下（停下時寫出去），要有檔。

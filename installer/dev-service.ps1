@@ -44,7 +44,7 @@
 #    -Update 用 XML 讀 arguments，照 Windows 的寫法切參數：main.ts 前面給 node 的換掉（舊的新生代上限、舊的預載不管怎麼寫都拿掉），
 #    main.ts 後面的舊 --compile-cache-dir 拿掉、加上新的（有 -- 就加在它前面），其他的照原樣；改完再讀一次，不對就整份不寫回、
 #    停下說原因。存的資料夾上面每一層每次都重新鎖（清單以外的帳號拿掉、是連結就停下），存的資料夾每次換一個新的空的
-#    （服務跑著時搬不開就停下，先停服務）。服務設定先寫到暫存檔再換上
+#    （舊的改名放旁邊、移除服務時才刪；服務跑著時搬不開就停下，先停服務）。-DataDir 不能在服務資料夾底下。服務設定先寫到暫存檔再換上
 #    （舊的留備份，出錯放回）；寫好之後才收回舊 node 資料夾的權限（獨立查核）。
 #    -ServerArgs 不收 --data-dir、--compile-cache-dir、--：只由這支腳本決定（權限照它設；伺服器取最後一個，兩邊會對不上）。
 #
@@ -167,7 +167,7 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   $argsNodes = @(if ($doc) { $doc.SelectNodes('/service/arguments') })
   if ($argsNodes.Count -ne 1 -or [regex]::Matches($Text, '<arguments>[\s\S]*?</arguments>').Count -ne 1) { return & $fail '服務設定裡的 arguments 讀不懂' }
   # WinSW 有 <argument> 時用它、不用 <arguments>；檔頭宣告別的編碼時這支腳本寫回去（UTF-8）會變形：都當成讀不懂。
-  if (@($doc.SelectNodes('/service/argument')).Count -gt 0) { return & $fail '服務設定用的是 <argument>，讀不懂' }
+  if (@($doc.SelectNodes('//argument')).Count -gt 0) { return & $fail '服務設定用的是 <argument>，讀不懂' }
   if ($Text -match '^\s*<\?xml[^>]*\bencoding\s*=\s*["''](?!utf-8["''])') { return & $fail '服務設定宣告的編碼不是 UTF-8，讀不懂' }
   $old = $argsNodes[0].InnerText
   if ($old.Contains('\"')) { return & $fail '服務設定的參數裡有跳脫的引號（\"），讀不懂' }
@@ -195,13 +195,15 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   $oldStatus = @()
   for ($i = $mainAt; $i -lt $plain.Count; $i++) {
     if ($i -gt $mainAt -and $plain[$i] -ceq '--') { $rest = @($found[$i..($plain.Count - 1)] | ForEach-Object { $_.Value }); break }
-    if ($i -gt $mainAt -and $plain[$i] -cmatch '^--(compile-cache|serve-status)-dir$') {
-      if ($i + 1 -ge $plain.Count -or $plain[$i + 1].StartsWith('-')) { return & $fail "服務設定的參數裡 $($plain[$i]) 沒有值，讀不懂" }
-      if ($plain[$i] -ceq '--serve-status-dir') { $oldStatus += $plain[$i + 1] }
-      $i++; continue
-    }
-    if ($plain[$i] -cmatch '^--(compile-cache|serve-status)-dir=') {
-      if ($plain[$i] -clike '--serve-status-dir=*') { $oldStatus += $plain[$i].Substring('--serve-status-dir='.Length) }
+    if ($i -gt $mainAt -and $plain[$i] -cmatch '^(--(compile-cache|serve-status)-dir)(=(.*))?$') {
+      $flag = $Matches[1]
+      if ($Matches[3]) { $value = $Matches[4] }
+      else {
+        $value = if ($i + 1 -lt $plain.Count) { $plain[$i + 1] } else { '' }
+        $i++
+      }
+      if ($value -eq '' -or $value.StartsWith('-')) { return & $fail "服務設定的參數裡 $flag 沒有值，讀不懂" }
+      if ($flag -ceq '--serve-status-dir') { $oldStatus += $value }
       continue
     }
     $tail += $found[$i].Value
@@ -256,18 +258,26 @@ function Assert-NoCacheEnv {
 
 # 第 10 點：存轉好的程式的資料夾。只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
 # 每次註冊與 -Update 都換一個新的空資料夾（下次啟動重新轉一次）：舊的裡面每一層的檔與權限都不必一一確認能不能信
-# （記憶體那一串的獨立查核第七、八輪）。舊的先用 .NET 照字面改名放旁邊（改名不跟著連結走），再刪（遇到連結只刪連結本身、不往裡面走）。
+# （記憶體那一串的獨立查核第七、八輪）。舊的用 .NET 照字面改名放旁邊（cache-old-<時間>，改名不跟著連結走），不在這裡刪：
+# 服務跑著時，寫得進舊資料夾的服務帳號可能在刪的途中把子資料夾換成連結，讓系統管理員刪到別處（第九輪）。
+# 移除服務時（服務已經停了）連同服務資料夾一起刪；要早點清就停服務之後自己刪。
 function Set-CacheDir([string]$Path) {
   if (Test-Path -LiteralPath $Path) {
-    $aside = "$Path-old-$(Get-Date -Format 'yyyyMMddHHmmss')"
+    $aside = "$Path-old-$(Get-Date -Format 'yyyyMMddHHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
     try { [IO.Directory]::Move($Path, $aside) }
     catch { throw "存轉好的程式的舊資料夾 $Path 搬不開（$($_.Exception.Message)）：先停服務（Stop-Service ${Name}）再跑一次" }
-    try {
-      if ((Get-Item -LiteralPath $aside -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($aside, $false) }
-      else { [IO.Directory]::Delete($aside, $true) }
-    } catch { Write-Warning "舊的 $aside 沒刪乾淨（不會再用到）：看過裡面之後自己刪" }
+    Write-Host "存轉好的程式換一個新的資料夾（下次啟動重新轉一次）；舊的放在 ${aside}，移除服務時一起刪"
   }
   Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M")
+}
+
+# 第 10 點：伺服器資料夾不能放在服務資料夾（%ProgramData%\iStock\service）底下：存的資料夾每次換新的會把它搬走（第九輪）。
+function Assert-DataOutsideService([string]$Dir) {
+  $full = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+  $service = [IO.Path]::GetFullPath((Join-Path $Base 'service')).TrimEnd('\')
+  if ($full -ieq $service -or $full.StartsWith("$service\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "伺服器資料夾 $Dir 在 $service 底下：換一個地方（-DataDir），例如預設的 $(Join-Path (Join-Path $Base 'data') $Name)"
+  }
 }
 
 # 第 10 點：磁碟上真正的寫法（大小寫、短檔名換成長的）。伺服器要存的資料夾的參數一字不差是真正的位置（compile-cache-rules.cjs）。
@@ -419,6 +429,7 @@ $XmlPath = Join-Path $ServiceDir "$Name.xml"
 $StatusDir = Join-Path $ServiceDir 'tailscale'
 if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
+  Assert-DataOutsideService $DataDir
   if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "沒有叫 $Name 的服務：先裝服務（不加 -Update）" }
   Assert-NoCacheEnv
   $operator = $OperatorSid
@@ -430,6 +441,7 @@ if ($Update) {
     $oldNode = Get-ServiceNode $XmlPath
     $text = [IO.File]::ReadAllText($XmlPath)
     if (-not $operator -and $text -match '--operator-sid (S-1-5-21(-\d{1,10}){4})') { $operator = $Matches[1] }
+    foreach ($m in [regex]::Matches($text, '--data-dir(?:=|\s+)(?:&quot;([^&]*)&quot;|"([^"]*)"|([^\s<]+))')) { Assert-DataOutsideService ($m.Groups[1].Value + $m.Groups[2].Value + $m.Groups[3].Value) }
     # 之前註冊的服務設定檔是 15 秒：只改這個值與第 9 點的 node（WinSW 下次啟動服務時才讀）。啟動方式（<startmode>）不動。
     $next = $text -replace '<stoptimeout>[^<]*</stoptimeout>', "<stoptimeout>$StopTimeout</stoptimeout>"
     if ($text -notmatch '<stoptimeout>') { Write-Warning "$XmlPath 裡沒有 stoptimeout：停止時限沒改，先 -Uninstall 再重新註冊" }
@@ -484,13 +496,16 @@ if ($Uninstall) {
     & $Exe uninstall | Out-Null
   }
   foreach ($path in $grants) { if (Test-Path -LiteralPath $path) { & $Icacls $path '/remove:g' $Account '/C' '/Q' | Out-Null } }
-  if (Test-Path -LiteralPath $ServiceDir) { Remove-Item -LiteralPath $ServiceDir -Recurse -Force }
+  # 服務已經停了：.NET 的刪除遇到連結只刪連結本身、不往裡面走（存轉好的程式的資料夾服務帳號寫得進去；PowerShell 5.1 的
+  # Remove-Item -Recurse 會跟著目錄連結點刪到別處）。
+  if (Test-Path -LiteralPath $ServiceDir) { [IO.Directory]::Delete($ServiceDir, $true) }
   Write-Host "已移除服務 $Name。資料夾沒有刪（裡面有保管處）：不要了的話自己刪 $DataDir"
   return
 }
 
 if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { throw "已經有叫 $Name 的服務：先用 -Uninstall 移除" }
 Assert-NoCacheEnv
+Assert-DataOutsideService $DataDir
 $Node = Get-ToolchainNode
 $NodeDir = Split-Path -Parent $Node
 if ($NoOperator) { $OperatorSid = '' }
