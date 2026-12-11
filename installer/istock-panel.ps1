@@ -116,7 +116,7 @@ $xaml = @'
               <Ellipse.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="0" Opacity="0"/></Ellipse.Effect>
             </Ellipse>
             <Path x:Name="PowerIcon" Data="M12,3 L12,11 M6.4,6.8 A8,8 0 1 0 17.6,6.8" Width="58" Height="58" Stretch="Uniform"
-                  StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
         </Button>
         <TextBlock x:Name="StatusText" Margin="0,18,0,0" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"/>

@@ -126,7 +126,6 @@ test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著
       const bytes = readFileSync(png);
       assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
       assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
-      console.log(`PANEL-SNAPSHOT ${state} ${bytes.toString('base64')}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
