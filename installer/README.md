@@ -162,6 +162,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
   1. 一般的 PowerShell，切到 repo 的根目錄，跑 `git pull --ff-only`。**做完會看到**：列出改了哪些檔，沒有錯誤。
   2. 開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。**做完會看到**：一行「服務改用 repo 固定版本的 Node（v26.…）」。
   3. 點一鍵更新。**做完會看到**：它重開伺服器，最後一行是「更新好了。」；`pnpm istock-admin doctor` 每一項都是「通過」。
+  - 已經先點了一鍵更新、伺服器起不來的話：照第 2 點跑 `-Update`，再點一鍵啟動（第 15 步）。這時一鍵更新會說「已經是最新版。」、不會重開，所以要用一鍵啟動。
 - **之後**：一鍵更新、一鍵啟動看到服務的 Node 不對（例如 repo 換了新版的 Node）時不會重開、不會啟動，舊版的伺服器照跑，並印出「服務設定裡的 Node 不對」和修法：照上面第 2 點跑一次 `-Update`，再點一次一鍵更新（它會補重開）。
 
 服務的啟動方式（手動或自動）不會變。
