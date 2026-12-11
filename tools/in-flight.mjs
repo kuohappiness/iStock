@@ -7,11 +7,13 @@
 // - gh 不能用、沒登入或抓不到時印原因、exit 1，改用 GitHub 的 PR 清單手動看。有 PR 沒查完（clone 太淺、搜尋結果不完整）時
 //   照樣列出查得到的，但不給下一個編號、exit 1：漏算一個 PR 新增的決定就會撞號。
 // - 正在談、還沒開 PR 的事這裡看不到，另外看正在跑的討論串。
+// - 開頭先印技術債：到期的列與和這些路徑有關的列（tools/tech-debt.mjs；查不到 PR 時也照印）。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startReport } from './tech-debt.mjs';
 
 const DECISIONS = 'docs/decisions/';
 const DECISION_FILE = /^docs\/decisions\/D-(\d+)\.md$/;
@@ -67,6 +69,8 @@ export function main(args) {
   const git = (gitArgs) => gitRaw(gitArgs).trim();
   const root = git(['rev-parse', '--show-toplevel']);
   const paths = args.map((arg) => clean(relative(root, resolve(arg))) || '.');
+  // 技術債是附帶的：讀不了時印一行原因，PR 清單與決定編號照查。
+  try { console.log(`${startReport(root, args)}\n`); } catch (error) { console.log(`技術債：讀不了（${String(error?.message ?? error).slice(0, 200)}），改跑 node tools/tech-debt.mjs\n`); }
   let url = '';
   try { url = git(['config', '--get', 'remote.origin.url']); } catch { /* 沒有 origin */ }
   const slug = repoSlug(url);
