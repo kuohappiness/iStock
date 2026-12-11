@@ -1,6 +1,7 @@
 // 伺服器用的 Node 版本要在 package.json 的 engines.node 範圍裡（骨架回顧改善 6，S8）：CI、測試、套件檢查驗的都是 toolchain 固定的那一版，
 // 用別的版本跑，行為可能不一樣（PR #119 那次當掉就是 Node 23～24 才有的問題），所以版本不對就不啟動、說原因。
-// 這一支不引用任何套件、也不用 node: 以外的東西：main.ts 第一個載入它，在載入其他程式之前就查（套件沒裝、Node 太舊時也照樣說得出原因）。
+// 這一支不引用任何套件、也不用 node: 以外的東西：main.ts 第一個載入它，在載入其他程式之前就查（套件沒裝時也照樣說得出原因）。
+// 直接執行 .ts 要 Node 22.18 以上：更舊的 Node 連這一支都載不了，只會有 Node 自己的錯誤（一樣起不來）。
 // 直接執行（node apps/server/src/node-version.ts）：版本對 exit 0、不印；不對在標準錯誤印原因、exit 3。
 // 一鍵啟動與一鍵更新用服務設定裡的那個 node 跑它，先知道服務起不起得來（tools/windows-service.mjs）。
 import { readFileSync, realpathSync } from 'node:fs';

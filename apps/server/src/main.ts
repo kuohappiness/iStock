@@ -13,9 +13,12 @@ if (problem) {
   console.error(problem);
   process.exitCode = WRONG_NODE_EXIT;
 } else {
+  // 自我檢查跑完會自己設結束代碼（全部通過是 0）：接到沒預料的錯誤時記下來，跑完再設回 1，不會被蓋掉。
+  let crashed = false;
   if (argv.includes('--self-check')) {
     const fail = (error: unknown) => {
       console.error(`自我檢查沒跑完：${safeErrorDetail(error)}`);
+      crashed = true;
       process.exitCode = 1;
     };
     process.on('uncaughtException', fail);
@@ -29,4 +32,5 @@ if (problem) {
     process.exitCode = 1;
   }
   if (run) await run(argv);
+  if (crashed) process.exitCode = 1;
 }

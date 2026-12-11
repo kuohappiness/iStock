@@ -38,8 +38,10 @@ test('看不懂的範圍或版本算不對（往不啟動的方向）', () => {
   assert.match(nodeVersionProblem('26.13.1-pre', '>=26.13.1 <27') ?? '', /^看不懂這個 Node 的版本/);
 });
 
-test('repo 的 engines.node 收 tools/toolchain.json 固定的那一版（兩邊改版本時要一起改）', () => {
+test('repo 的 engines.node 下限就是 tools/toolchain.json 固定的那一版（升版時兩邊一起改，服務才會被提醒換 Node）', () => {
   const toolchain = JSON.parse(readFileSync(join(REPO, 'tools', 'toolchain.json'), 'utf8')) as { node: { version: string } };
+  const major = Number(toolchain.node.version.split('.')[0]);
+  assert.equal(engineRange(), `>=${toolchain.node.version} <${major + 1}`);
   assert.equal(engineRange(), '>=26.13.1 <27');
   assert.equal(nodeVersionProblem(toolchain.node.version, engineRange()), undefined);
 });
@@ -89,6 +91,14 @@ test('進入點：套件沒裝時只印錯誤代碼與套件名稱、exit 1，�
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stderr, '伺服器的程式載入失敗：錯誤代碼 ERR_MODULE_NOT_FOUND（找不到套件 @istock/not-installed：在 repo 的資料夾跑 pnpm install --frozen-lockfile）\n');
   assert.ok(!(result.stdout + result.stderr).includes(dir));
+});
+
+test('進入點：自我檢查接到沒預料的錯誤之後，run() 跑完把結束代碼設回 0 也不算通過', (t) => {
+  const run = "export async function run(): Promise<void> { setTimeout(() => { throw new Error('壞了'); }, 0); await new Promise((r) => setTimeout(r, 30)); process.exitCode = 0; }\n";
+  const { main } = fakeRepo(t, `>=${process.versions.node}`, run);
+  const result = spawnSync(process.execPath, [main, '--self-check'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr, '自我檢查沒跑完：Error（訊息可能帶本機路徑，不印）\n');
 });
 
 test('進入點：自我檢查時沒接住的 Promise 拒絕只印錯誤的種類、exit 1，不印堆疊', (t) => {
