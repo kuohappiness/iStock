@@ -1,5 +1,5 @@
 // 量測（docs/tasks/skeleton.md 第 1 段〈量測〉與第 6 點的探針）：模擬行情一般情境一整天的資料要產生多久、用多少記憶體。
-// 結果只有數字，寫進規格的〈結果〉；不擋 CI。用法：node apps/server/src/probe.ts [--instruments 100] [--snapshot]
+// 結果只有數字，寫進規格的結果檔（docs/tasks/results/）；不擋 CI。用法：node apps/server/src/probe.ts [--instruments 100] [--snapshot]
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { localTextToMicros } from '@istock/model';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';

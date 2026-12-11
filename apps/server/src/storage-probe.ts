@@ -1,7 +1,7 @@
 // 量測（docs/tasks/skeleton.md 第 3 段〈量測〉）：每秒寫 1,000 根、同時有人讀 K 線歷史時，主執行緒的事件迴圈延遲（monitorEventLoopDelay，
 // 解析度 1 毫秒）的 p99，和沒有讀寫時比；壓力情境（寫入的佇列一直滿）下的記憶體；全市場快照一次用多少流量、預算允許一天刷新幾次。
 // 第 4 段：一次讀 50,000 列 K 線歷史時，主執行緒的最大延遲（一般的讀法、直接產生二進位的讀法；backlog 技術債，目標不超過 20 毫秒）。
-// 結果只有數字，寫進規格的〈結果〉；不擋 CI。資料寫在系統的暫存資料夾，跑完就刪。
+// 結果只有數字，寫進規格的結果檔（docs/tasks/results/）；不擋 CI。資料寫在系統的暫存資料夾，跑完就刪。
 // 用法：node apps/server/src/storage-probe.ts [--seconds 10]
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
