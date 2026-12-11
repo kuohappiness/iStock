@@ -20,7 +20,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { checkServiceNode, controlWindowsService, defaultCapture, defaultRun, fixServiceNode, SERVICE_NAME } from './windows-service.mjs';
+import { checkServiceNode, controlWindowsService, defaultCapture, defaultRun, fixServiceNode, queryWindowsService, SERVICE_NAME } from './windows-service.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -123,7 +123,8 @@ export async function update({
     let node;
     if (platform !== 'win32') {
       log(`伺服器的程式改了，請自己重開伺服器（Windows 上是系統管理員的 PowerShell：Restart-Service ${service}）。`);
-    } else if (!(node = checkServiceNode(service, { repo: cwd, read, capture })).ok) {
+    } else if (queryWindowsService(service, capture).exists && !(node = checkServiceNode(service, { repo: cwd, read, capture })).ok) {
+      // 先確認有這個服務才讀它的設定（沒裝過服務的電腦上，那個資料夾沒鎖，別的帳號放得進假的設定，第 1 輪查核 F5）。
       // 新版的伺服器用不對的 Node 一啟動就停下（apps/server/src/node-version.ts）：不重開，舊版照跑；不記這一版，修好再跑一次會補重開。
       log(`沒有重開伺服器：服務設定裡的 Node 不對，新版的伺服器一啟動就會停下（${node.reason}）。舊版的伺服器還在跑。`);
       log(`${fixServiceNode(service)}做完再跑一次一鍵更新。`);
