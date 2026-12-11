@@ -169,11 +169,13 @@ test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了
   assert.equal(commit.status, 0, commit.stderr);
 });
 
-test('CI 與 git hook 的守護：status-board、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
+test('CI 與 git hook 的守護：status-board、技術債與結案對照、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
   assert.match(jobs.check, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
   assert.match(jobs.check, /^ {6}- run: node tools\/feature-map-sync\.mjs$/m);
+  assert.match(jobs.check, /^ {6}- run: node tools\/tech-debt\.mjs --check$/m);
+  assert.match(jobs.check, /^ {6}- run: node tools\/close-check\.mjs --check$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm install --frozen-lockfile$/m);
   assert.match(jobs.check, /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m);
   assert.match(jobs.history, /^ {6}- run: node tools\/leak-scan\.mjs --history$/m);

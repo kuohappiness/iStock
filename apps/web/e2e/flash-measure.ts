@@ -1,4 +1,4 @@
-// 第一批第 5 段的量測（docs/tasks/first-release-batch1.md 第 5 段〈量測〉；只是參考，不擋合併）。不是測試：印出數字，〈結果〉照它寫。
+// 第一批第 5 段的量測（docs/tasks/first-release-batch1.md 第 5 段〈量測〉；只是參考，不擋合併）。不是測試：印出數字，結果檔（docs/tasks/results/）照它寫。
 // 自選股 100 檔、壓力情境（每檔每分鐘 600 筆）、CPU 降速 4 倍，60 秒的掉格；設計改之前與之後各跑一次比。
 // 固定系統深色、點第一列（和平常看盤一樣有一檔在看）；改之前的版本用同一支量（把舊版打包好的資料夾換進 apps/web/dist）。
 // 用法：pnpm build:web && node apps/web/e2e/flash-measure.ts

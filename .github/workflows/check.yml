@@ -32,6 +32,10 @@ jobs:
       - run: node tools/status-board.mjs --check
       # 功能地圖每列的狀態和管它的規格對得上（docs/workflow.md〈每類文件〉）：規格已合併、地圖忘了改就擋。
       - run: node tools/feature-map-sync.mjs
+      # 技術債的觸發點看得懂、指向的檔與規格那一段都在，那一段也還沒合併（docs/backlog.md〈技術債〉開頭）。
+      - run: node tools/tech-debt.mjs --check
+      # 已合併、已結案的段，結果檔都有填好的〈對照〉表（docs/workflow.md〈一段做完時〉）。
+      - run: node tools/close-check.mjs --check
       # 專案總覽（D-006）：分支上真的產生一次網頁（含格式檢查與讀狀態行），不等合併後 Pages 才失敗。
       - run: node tools/project-dashboard/build.mjs --out "$RUNNER_TEMP/project-dashboard"
       # 這個 job 裝了 pnpm 與套件：用真的 pnpm 的測試（0-2）與說明書的檢查一定要跑，找不到就算失敗，不是略過。
