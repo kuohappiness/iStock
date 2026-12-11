@@ -4,9 +4,9 @@
 //    裝成服務時原因寫在服務的 log；一鍵啟動與一鍵更新會先用服務的 node 查一次（tools/windows-service.mjs）。
 // 2. 再載入伺服器的本體（run.ts）：套件沒裝這類載入失敗，只印錯誤代碼與套件名稱，不印 Node 預設帶的本機路徑、exit 1。
 // 3. 自我檢查（--self-check）時，沒接住的錯誤也只印錯誤代碼（一般跑伺服器時照 Node 預設，寫進只有服務帳號讀得到的 log）。
-// 載入本體之前先開「轉好的程式存起來重用」（compile-cache.ts，省記憶體）：之後載入的才用得到。開不成照樣啟動。
-// 服務設定的環境變數已經開了的，先對資料夾：不是伺服器資料夾的 cache/compile 或路上有連結就不啟動、exit 1（獨立查核第 1 點）；
-// 對的程式自己載入失敗也不啟動（看不出資料夾能不能信）。
+// 「轉好的程式存起來重用」（省記憶體）由服務的啟動參數 --require compile-cache-preload.cjs 在這一支之前開（規則在
+// compile-cache-rules.cjs）。載入本體之前再對一次 Node 實際用的資料夾（外面設了環境變數 NODE_COMPILE_CACHE 也算）：
+// 不是伺服器資料夾的 cache/compile 或路上、裡面有連結就不啟動、exit 1；對的程式自己載入失敗也不啟動（看不出資料夾能不能信）。
 import module from 'node:module';
 import { currentNodeProblem, WRONG_NODE_EXIT } from './node-version.ts';
 import { loadFailureDetail, safeErrorDetail } from './safe-error.ts';
@@ -29,13 +29,13 @@ if (problem) {
     process.on('unhandledRejection', fail);
   }
   let cacheProblem: string | undefined;
-  try {
-    const cache = await import('./compile-cache.ts');
-    cacheProblem = cache.checkStartupCompileCache(argv);
-    if (!cacheProblem) cache.enableServerCompileCache(argv);
-  } catch {
-    // Node 已經開了卻對不了：不啟動。還沒開：照原本的方式跑（每次啟動重轉）。
-    if (module.getCompileCacheDir()) cacheProblem = '轉好的程式存的資料夾檢查不了（檢查的程式載入失敗）：不啟動';
+  const active = module.getCompileCacheDir();
+  if (active) {
+    try {
+      cacheProblem = (await import('./compile-cache-rules.cjs')).checkActive(argv, active);
+    } catch {
+      cacheProblem = '轉好的程式存的資料夾檢查不了（檢查的程式載入失敗）：不啟動';
+    }
   }
   let run: ((args: string[]) => Promise<void>) | undefined;
   if (cacheProblem) {

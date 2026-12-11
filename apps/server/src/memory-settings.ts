@@ -2,7 +2,7 @@
 // 1. 新生代的上限（Node 的 --max-semi-space-size，單位 MB）：Node 26 預設讓新生代長到 64 MB（兩個 32 MB），伺服器每秒幾千個短命的
 //    小物件，用不到那麼大，長上去之後也不還。這個參數只能在啟動 node 時給（執行中改不了），所以寫在服務設定的啟動參數裡
 //    （installer/dev-service.ps1；已經裝好的服務跑 -Update 補上）。
-// 2. 轉好的程式存起來重用（compile-cache.ts）。
+// 2. 轉好的程式存起來重用（compile-cache-rules.cjs，服務的啟動參數 --require compile-cache-preload.cjs 在 main.ts 之前開）。
 
 /** 💡 新生代上限（MB）：雲端量 8 MB 時常駐少約 45 MB、CPU 和不設一樣；2、4 MB 再少幾 MB，CPU 多一到兩成（量測見結果檔）。 */
 export const SEMI_SPACE_MB = 8;
@@ -27,7 +27,7 @@ export function memorySettingsText(execArgv: readonly string[], cacheDir: string
   const semi = semiSpaceMb(execArgv);
   const parts = [
     semi === undefined ? '新生代沒有設上限（服務設定沒有 --max-semi-space-size：照安裝說明用系統管理員身分跑一次服務安裝腳本的 -Update，再重開服務）' : `新生代上限 ${semi} MB`,
-    cacheDir ? '轉好的程式存起來重用' : '轉好的程式沒有存起來（第一次啟動，或資料夾不能用）',
+    cacheDir ? '轉好的程式存起來重用' : '轉好的程式沒有存起來（第一次啟動、資料夾不能用，或服務設定沒有預載：照安裝說明跑一次 -Update，再重開服務）',
   ];
   return parts.join('｜');
 }

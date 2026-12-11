@@ -123,17 +123,18 @@ try {
   $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
   function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
   Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
-  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數在 main.ts 前面、環境變數指到資料夾的 cache\compile；
-  # 服務跑過一次（上面重開過）之後那裡有存起來的程式（資料夾在服務第一次啟動時才建，第二次起才開）。
+  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數（新生代上限、--require 預載）在 main.ts 前面，沒有 NODE_COMPILE_CACHE；
+  # 服務跑過一次（上面重開過）之後伺服器資料夾的 cache\compile 有存起來的程式（預載在 main.ts 之前檢查過才開）。
+  $memoryArgs = '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*\\apps\\server\\src\\compile-cache-preload\.cjs&quot; &quot;[^&]*main\.ts&quot;'
   $xmlText = [IO.File]::ReadAllText($xmlA)
-  Step 'A args start with the memory node flags' ($xmlText -match '<arguments>--max-semi-space-size=\d+ &quot;[^&]*main\.ts&quot;') $true
-  Step 'A has NODE_COMPILE_CACHE in the data dir' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
+  Step 'A args start with the memory node flags' ($xmlText -match $memoryArgs) $true
+  Step 'A has no NODE_COMPILE_CACHE' ($xmlText.Contains('NODE_COMPILE_CACHE')) $false
   Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath (Join-Path $DataA 'cache\compile') -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
-  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值），
-  # NODE_COMPILE_CACHE 改成指到別處、單引號、屬性順序相反（獨立查核第 4 點）：-Update 要改回來、只留一份。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ ', '<arguments>--no-warnings --max_semi_space_size=4 ' -replace '<env name="NODE_COMPILE_CACHE"[^>]*/>', "<env value='C:\elsewhere' name='NODE_COMPILE_CACHE'></env>"
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值、沒有預載）：-Update 要改回來。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', '<arguments>--no-warnings --max_semi_space_size=4 '
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
+  Step 'A old-style service args (no preload)' ($old.Contains('compile-cache-preload')) $false
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
   $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
   Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
@@ -145,41 +146,23 @@ try {
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
   Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
   $xmlText = [IO.File]::ReadAllText($xmlA)
-  Step 'A -Update puts the memory node flags back' ($xmlText -match '<arguments>--max-semi-space-size=\d+ --no-warnings &quot;[^&]*main\.ts&quot;') $true
+  Step 'A -Update puts the memory node flags back' ($xmlText -match ($memoryArgs -replace ' &quot;\[\^&\]\*main', ' --no-warnings &quot;[^&]*main')) $true
   Step 'A -Update drops the old semi-space flag' ([regex]::Matches($xmlText, 'max[-_]semi[-_]space[-_]size').Count) 1
-  Step 'A -Update puts NODE_COMPILE_CACHE back' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
   & $Dev -Name $A -Update
-  Step 'A second -Update leaves one NODE_COMPILE_CACHE' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'NODE_COMPILE_CACHE').Count) 1
-  Step 'A second -Update leaves one node flag' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'max-semi-space-size').Count) 1
-  # 存的資料夾裡有連結（獨立查核第 1 點）：
-  # 1. -Update 把舊的 cache 整個改名放旁邊（不跟著連結走：連結指到的地方不動）、重建一個空的，NODE_COMPILE_CACHE 照放。
-  # 2. 服務設定沒有 NODE_COMPILE_CACHE、compile 裡有連結時重開服務：照常跑，伺服器自己也不開（Node 一開就會建版本資料夾，沒有）。
+  Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
+  # 存的資料夾裡有連結（獨立查核）：服務照常跑，預載不開（Node 一開就會建版本資料夾，沒有），連結指到的地方沒有多出檔。
+  # 先停服務：停下時 node 可能把存的程式寫回去，清掉再放連結。
   $compileA = Join-Path $DataA 'cache\compile'
   $linkTarget = Join-Path $env:TEMP "istock-probe-link-$PID"
-  $links = @()
+  $link = Join-Path $compileA 'probe-link'
   New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
   try {
-    $link = Join-Path $compileA 'probe-link'
-    cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
-    Step 'A probe junction created' ($LASTEXITCODE) 0
-    $targetAcl = (Get-Acl -LiteralPath $linkTarget).Sddl
-    & $Dev -Name $A -Update
-    $aside = @(Get-ChildItem -LiteralPath $DataA -Force -Filter 'cache.old-*')
-    $links += @($aside | ForEach-Object { Join-Path $_.FullName 'compile\probe-link' })
-    Step 'A -Update moves the old cache aside' ($aside.Count -ge 1 -and (Test-Path -LiteralPath (Join-Path $aside[-1].FullName 'compile\probe-link'))) $true
-    Step 'A -Update leaves the link target alone' ((Get-Acl -LiteralPath $linkTarget).Sddl -eq $targetAcl) $true
-    Step 'A -Update starts an empty cache' (@(Get-ChildItem -LiteralPath $compileA -Force).Count) 0
-    Step 'A -Update keeps NODE_COMPILE_CACHE with a fresh cache' ([IO.File]::ReadAllText($xmlA).Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$compileA`"/>")) $true
-    $withEnv = [IO.File]::ReadAllText($xmlA)
-    [IO.File]::WriteAllText($xmlA, ($withEnv -replace '\s*<env name="NODE_COMPILE_CACHE"[^>]*/>', ''), (New-Object Text.UTF8Encoding($false)))
-    # 先停服務：停下時 node 可能把存的程式寫回它開的路徑（就是新的 cache），清掉再放連結。
     Stop-Service $A -Force
     Step 'A stopped before the link test' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+    if ((Get-Service $A).Status -ne 'Stopped') { throw 'A did not stop' }
     Get-ChildItem -LiteralPath $compileA -Force | Remove-Item -Recurse -Force
-    $link = Join-Path $compileA 'probe-link'
-    $links += $link
     cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
-    Step 'A probe junction created in the fresh cache' ($LASTEXITCODE) 0
+    Step 'A probe junction created' ($LASTEXITCODE) 0
     Start-Service $A
     Step 'A runs with a link in the cache' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
     Start-Sleep -Seconds 10
@@ -187,12 +170,10 @@ try {
     Step 'A does not open a cache with a link in it' (@(Get-ChildItem -LiteralPath $compileA -Force | Where-Object { $_.Name -ne 'probe-link' }).Count) 0
     Step 'A writes nothing through the link' (@(Get-ChildItem -LiteralPath $linkTarget -Force -Recurse).Count) 0
   } finally {
-    foreach ($l in $links) { if (Test-Path -LiteralPath $l) { cmd.exe /d /c rmdir "$l" | Out-Null } }
+    if (Test-Path -LiteralPath $link) { cmd.exe /d /c rmdir "$link" | Out-Null }
     Remove-Item -LiteralPath $linkTarget -Recurse -Force -ErrorAction SilentlyContinue
   }
-  Step 'A probe junctions removed' (@($links | Where-Object { Test-Path -LiteralPath $_ }).Count) 0
-  & $Dev -Name $A -Update
-  Step 'A -Update puts NODE_COMPILE_CACHE back without the link' ([IO.File]::ReadAllText($xmlA).Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
+  Step 'A probe junction removed' (Test-Path -LiteralPath $link) $false
 
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
