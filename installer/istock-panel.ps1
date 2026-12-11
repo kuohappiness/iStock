@@ -1,7 +1,7 @@
 ﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，中間一顆大電源鈕（開著亮綠光，按了就關；關著是灰的，按了就開），
 # 下面一顆「更新」。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
 # 顏色跟 App 的深色主題（modules/theme-pro 的 dark：黑底、--ok 綠、--accent 金）；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
-# 按 ✕ 不結束：收進右下角的通知區，圖示右下的燈顯示伺服器的狀態（綠：開著；灰：關著；金：正在處理），滑過去看文字；
+# 按 ✕ 不結束：收進右下角的通知區，三根 K 棒的顏色顯示伺服器的狀態（金：開著；灰：關著；金色閃：正在處理），滑過去看文字；
 # 點圖示再打開，右鍵可以開始或關閉、更新、結束控制面板。圖示在 assets/icons/（tools/make-desktop-icons.mjs 產生）。
 # 按鈕只是打開同一個資料夾裡的 istock-start.cmd、istock-update.cmd、istock-stop.cmd（新的視窗顯示過程，看完按任意鍵關掉），
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
@@ -36,6 +36,7 @@ $script:tray = $null
 $script:trayKey = 'off'
 $script:exiting = $false
 $script:toldTray = $false
+$script:blink = $false
 
 # 同一個服務只開一個面板：已經有一個在跑（可能收在右下角）時，請它出來，自己結束。
 if (-not $Check) {
@@ -216,10 +217,15 @@ function Update-PanelCore {
   $ui.UpdateButton.IsEnabled = $true
 }
 
+# 正在處理時，金色和淡金色交替（閃爍計時器每 0.6 秒換一次 $script:blink）。
+function Set-TrayIcon {
+  $key = if ($script:trayKey -eq 'busy' -and $script:blink) { 'on' } else { $script:trayKey }
+  $script:tray.Icon = $trayIcons[$key]
+}
 # 右下角的圖示、滑過去的字與右鍵選單跟著狀態改。
 function Update-Tray {
   if (-not $script:tray) { return }
-  $script:tray.Icon = $trayIcons[$script:trayKey]
+  Set-TrayIcon
   $text = "iStock：$($ui.StatusText.Text)"
   $script:tray.Text = if ($text.Length -gt 63) { $text.Substring(0, 63) } else { $text }
   $powerItem.Text = if ($script:power -eq 'stop') { '關閉伺服器' } else { '開始伺服器' }
@@ -251,7 +257,7 @@ function Hide-ToTray {
   $window.Hide()
   if ($script:tray -and -not $script:toldTray) {
     $script:toldTray = $true
-    $script:tray.ShowBalloonTip(5000, 'iStock 收到右下角了', '圖示右下的燈是伺服器的狀態。點圖示再打開；右鍵可以開始、關閉或結束。', [System.Windows.Forms.ToolTipIcon]::None)
+    $script:tray.ShowBalloonTip(5000, 'iStock 收到右下角了', '金色是伺服器開著、灰色是關著、閃爍是正在處理。點圖示再打開；右鍵可以開始、關閉或結束。', [System.Windows.Forms.ToolTipIcon]::None)
   }
 }
 function Show-Panel {
@@ -342,11 +348,16 @@ $signalTimer = New-Object System.Windows.Threading.DispatcherTimer
 $signalTimer.Interval = [TimeSpan]::FromMilliseconds(300)
 $signalTimer.Add_Tick({ if ($script:showSignal.WaitOne(0)) { Show-Panel } })
 $signalTimer.Start()
+$blinkTimer = New-Object System.Windows.Threading.DispatcherTimer
+$blinkTimer.Interval = [TimeSpan]::FromMilliseconds(600)
+$blinkTimer.Add_Tick({ if ($script:trayKey -eq 'busy') { $script:blink = -not $script:blink; Set-TrayIcon } })
+$blinkTimer.Start()
 
 $app = [System.Windows.Application]::new()
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
 [void]$app.Run($window)
 $timer.Stop()
 $signalTimer.Stop()
+$blinkTimer.Stop()
 if ($script:tray) { $script:tray.Dispose() }
 $script:mutex.ReleaseMutex()

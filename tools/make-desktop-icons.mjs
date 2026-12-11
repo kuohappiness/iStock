@@ -2,7 +2,8 @@
 // （偵測器只准二進位檔放那裡）。圖案和網頁 App 的圖示（tools/make-icons.mjs）同一個：深色底、三根 K 棒（紅漲綠跌），
 // 這裡用向量畫、加漸層與反鋸齒，小尺寸也清楚。
 // - istock.ico：程式本身（桌面捷徑、工作列）。16～256 像素。
-// - istock-on.ico、istock-off.ico、istock-busy.ico：右下角通知區的狀態圖示，右下多一顆燈（綠：伺服器開著；灰：關著；金：正在處理）。
+// - istock-on.ico、istock-off.ico、istock-busy.ico：右下角通知區的狀態圖示，只有三根單色 K 棒、沒有底（使用者 2026-12-11 選的樣子）：
+//   金色是伺服器開著、灰色是關著、淡金色是正在處理（面板會讓它和金色交替閃）。
 // 用 repo 已經裝的 Playwright（Chromium）把 SVG 畫到 canvas 取像素，再自己寫成 ICO：256 像素那張存 PNG，
 // 其餘存 32 位元的點陣（.NET 的 System.Drawing.Icon 讀小尺寸的 PNG 不可靠）。
 // 用法：node tools/make-desktop-icons.mjs（改了圖案再跑一次，結果一起 commit）
@@ -14,8 +15,22 @@ import { chromium } from 'playwright';
 
 const OUT = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'assets/icons');
 
-/** 圖案（座標 0～100）。lamp：右下的狀態燈顏色，沒有就不畫。 */
-export function svg(lamp) {
+/** 通知區的圖案：三根單色 K 棒，透明底，裁到 K 棒的範圍讓 16 像素也看得清楚。color：K 棒的顏色；opacity：整體透明度。 */
+export function traySvg(color, opacity = 1) {
+  const candle = (x, wickTop, bodyTop, bodyBottom, wickBottom) =>
+    `<rect x="${x + 6}" y="${wickTop}" width="4" height="${wickBottom - wickTop}" rx="2"/>` +
+    `<rect x="${x}" y="${bodyTop}" width="16" height="${bodyBottom - bodyTop}" rx="2.5"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 11 72 72">
+  <g fill="${color}" opacity="${opacity}">
+    ${candle(19, 40, 50, 72, 80)}
+    ${candle(42, 22, 32, 62, 70)}
+    ${candle(65, 14, 20, 44, 56)}
+  </g>
+</svg>`;
+}
+
+/** 程式圖示（座標 0～100）：深色圓角底、紅漲綠跌的三根 K 棒。 */
+export function svg() {
   const candle = (x, wickTop, bodyTop, bodyBottom, wickBottom, fill) =>
     `<rect x="${x + 5.2}" y="${wickTop}" width="3.6" height="${wickBottom - wickTop}" rx="1.8" fill="#c9cdd6"/>` +
     `<rect x="${x}" y="${bodyTop}" width="14" height="${bodyBottom - bodyTop}" rx="2.5" fill="url(#${fill})"/>`;
@@ -31,7 +46,6 @@ export function svg(lamp) {
   ${candle(20, 40, 50, 72, 80, 'down')}
   ${candle(43, 22, 32, 62, 70, 'up')}
   ${candle(66, 14, 20, 44, 56, 'up')}
-  ${lamp ? `<circle cx="76" cy="76" r="19" fill="${lamp}" stroke="#0b0c10" stroke-width="7"/>` : ''}
 </svg>`;
 }
 
@@ -132,10 +146,10 @@ async function rasterize(page, source, sizes) {
 }
 
 const FILES = {
-  'istock.ico': { lamp: undefined, sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
-  'istock-on.ico': { lamp: '#1fd17a', sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-off.ico': { lamp: '#8a8a8a', sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-busy.ico': { lamp: '#f2b33d', sizes: [16, 20, 24, 32, 40, 48] },
+  'istock.ico': { source: svg(), sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
+  'istock-on.ico': { source: traySvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-off.ico': { source: traySvg('#8a8a8a'), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-busy.ico': { source: traySvg('#f2b33d', 0.4), sizes: [16, 20, 24, 32, 40, 48] },
 };
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -143,8 +157,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    for (const [name, { lamp, sizes }] of Object.entries(FILES)) {
-      const bytes = ico(await rasterize(page, svg(lamp), sizes));
+    for (const [name, { source, sizes }] of Object.entries(FILES)) {
+      const bytes = ico(await rasterize(page, source, sizes));
       writeFileSync(join(OUT, name), bytes);
       console.log(`${name}：${bytes.length} 位元組`);
     }
