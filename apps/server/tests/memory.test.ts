@@ -35,7 +35,7 @@ test('啟動參數裡的新生代上限：= 與分開兩種寫法、底線的寫
 });
 
 test('存轉好的程式的資料夾：伺服器的資料夾已經存在、能用才放（不建立）；自我檢查不放；在 git 的工作樹裡不放', (t) => {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'istock-cc-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'istock-cc-'))); // Windows 的暫存資料夾可能是短檔名（8.3），檢查資料夾時會展開成長的
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const dir = join(base, 'server');
   assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, '還不存在');
