@@ -8,11 +8,17 @@
 //   超過上限就把整個佇列清掉、標成溢出，交給呼叫的人斷線（第 4 段：裝置重連後照流水號補拿）。
 // - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它）。
 //   換世代時兩者都清掉。
+//   只有裝置訂過的逐筆資料流才保留（裝置訂下去的那一刻開始留）：補拿只給重連的裝置補它訂過的那幾條，沒有裝置訂過的
+//   （只為了自選股、到價提醒向來源訂的成交）留了也沒人拿。訂到 200 檔時全部都留，一筆約 340 位元組、40 萬筆約 140 MB
+//   （記憶體那一串量的，docs/tasks/results/server-memory.md）。最後一台裝置不訂了之後再留 💡 5 分鐘（系統時鐘，和向來源退訂前
+//   保留的時間一樣），之後的第一筆成交來時丟掉；再有裝置訂就從那時重新開始留，之前的位置補不了、送 reset。
 import { randomBytes } from 'node:crypto';
 import type { MarketData } from '@istock/model';
 
 /** 每條逐筆的資料流保留幾筆給重連的裝置補（💡）。 */
 export const DEFAULT_RETAIN = 2000;
+/** 最後一台裝置不訂了之後，保留區再留多久（💡 5 分鐘，系統時鐘毫秒）。 */
+export const DEFAULT_RETAIN_IDLE_MS = 5 * 60_000;
 
 export interface Delivery {
   type: 'data';
@@ -53,6 +59,8 @@ export function parseStreamKey(key: string): { type: string; instrument?: string
 
 /** 逐筆成交是事件（一筆都不能丟），其餘都是狀態（只留最新一筆）。 */
 const isEvent = (data: MarketData) => data.type === 'trade';
+/** 逐筆成交的資料流（streamKey 的寫法）。 */
+const isEventStream = (stream: string) => stream.startsWith('trade|');
 
 export interface ConsumerOptions {
   /** 佇列裡最多幾筆逐筆成交；超過就溢出（第 4 段 💡 10,000 筆）。 */
@@ -103,11 +111,16 @@ export interface Bus {
 
 /** 環狀的保留區：最近的 capacity 筆。 */
 class Ring {
-  #items: (Delivery | undefined)[];
+  #items: (Delivery | undefined)[] = [];
   #next = 0;
   #size = 0;
-  constructor(capacity: number) { this.#items = new Array(capacity); }
+  readonly #capacity: number;
+  /** 沒有裝置訂著的起點（系統時鐘毫秒）；有裝置訂著是 undefined。 */
+  idleSince: number | undefined;
+  // 陣列跟著放進去的筆數長大，不一開始就配滿：剛訂下去、成交少的那幾條不佔 2,000 格。
+  constructor(capacity: number) { this.#capacity = capacity; }
   push(item: Delivery) {
+    if (this.#items.length < this.#capacity) { this.#items.push(item); this.#size = this.#items.length; this.#next = this.#size % this.#capacity; return; }
     this.#items[this.#next] = item;
     this.#next = (this.#next + 1) % this.#items.length;
     this.#size = Math.min(this.#size + 1, this.#items.length);
@@ -125,12 +138,22 @@ export interface BusOptions {
   bootId?: string;
   /** 💡 每條逐筆的資料流保留幾筆給補拿，預設 2,000。 */
   retain?: number;
+  /** 最後一台裝置不訂了之後保留區再留多久（毫秒），預設 5 分鐘。 */
+  retainIdleMs?: number;
+  /** 系統時鐘（毫秒），測試用。 */
+  now?: () => number;
 }
 
 export function createBus(options: BusOptions = {}): Bus {
   const bootId = options.bootId ?? randomBytes(4).toString('hex');
   const retain = Math.max(1, options.retain ?? DEFAULT_RETAIN);
+  const retainIdleMs = options.retainIdleMs ?? DEFAULT_RETAIN_IDLE_MS;
+  const now = options.now ?? Date.now;
   const rings = new Map<string, Ring>();
+  /** 有裝置訂著的逐筆資料流：還沒有保留區就開一個（從這一刻開始留）。 */
+  const startRing = (stream: string) => {
+    if (isEventStream(stream) && !rings.has(stream)) rings.set(stream, new Ring(retain));
+  };
   const latestOf = new Map<string, Delivery>();
   let counter = 0;
   const nextGeneration = () => `${bootId}.${++counter}`;
@@ -167,6 +190,7 @@ export function createBus(options: BusOptions = {}): Bus {
         let set = listeners.get(stream);
         if (!set) { set = new Set(); listeners.set(stream, set); }
         set.add(this);
+        startRing(stream);
       }
       const s = state(stream);
       return { generation: s.generation, seq: s.seq };
@@ -285,6 +309,8 @@ export function createBus(options: BusOptions = {}): Bus {
       states.set(key, { generation: nextGeneration(), seq: 0 });
       rings.delete(key);
       latestOf.delete(key);
+      // 還有裝置訂著的：新的世代從 0 開始留（裝置收到 reset 之後的位置就是 0）。
+      if (listeners.get(key)?.size) startRing(key);
     }
     for (const consumer of consumers) consumer.renewed(list);
     return list;
@@ -298,9 +324,14 @@ export function createBus(options: BusOptions = {}): Bus {
       s.seq++;
       const delivery: Delivery = { type: 'data', stream, generation: s.generation, seq: s.seq, data: { ...data, seq: s.seq } };
       if (isEvent(data)) {
-        let ring = rings.get(stream);
-        if (!ring) { ring = new Ring(retain); rings.set(stream, ring); }
-        ring.push(delivery);
+        const ring = rings.get(stream);
+        if (ring) {
+          // 沒有裝置訂著超過 retainIdleMs 就丟掉（之後補不了，送 reset）；保留區要嘛每一筆都有、要嘛整個不在，不會中間缺一段。
+          if (listeners.get(stream)?.size) ring.idleSince = undefined;
+          else ring.idleSince ??= now();
+          if (ring.idleSince !== undefined && now() - ring.idleSince >= retainIdleMs) rings.delete(stream);
+          else ring.push(delivery);
+        }
       } else {
         latestOf.set(stream, delivery);
       }

@@ -149,6 +149,7 @@ test('3-6 一台裝置佇列裡的逐筆滿了：那一台溢出（之後什麼�
 test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍、世代不同、流水號比現在還新都補不了；換世代清掉保留的', () => {
   const bus = createBus({ bootId: 'b2', retain: 5 });
   const stream = 'trade|SIM:A|regular';
+  bus.attach().subscribe(stream);
   for (let i = 1; i <= 8; i++) bus.publish(trade('SIM:A', i));
   const generation = bus.stream(stream)!.generation;
   const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
@@ -231,4 +232,85 @@ test('佇列的筆數：拿走的逐筆從筆數扣掉、只留最新的那一�
   assert.equal(d.size, 3);
   assert.deepEqual(d.take().map((i) => (i.type === 'data' ? i.data.ts : i.type)), [20, 21, 'control']);
   assert.equal(d.size, 0);
+});
+
+test('保留區只留裝置訂過的逐筆（記憶體那一串）：沒人訂的不留；訂下去的那一刻開始留；最後一台不訂了 5 分鐘後丟掉', () => {
+  let clock = 0;
+  const bus = createBus({ bootId: 'b3', retain: 5, now: () => clock });
+  const stream = 'trade|SIM:A|regular';
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  // 只為了自選股、到價提醒向來源訂的：沒有裝置訂，一筆都不留。
+  for (let i = 1; i <= 3; i++) bus.publish(trade('SIM:A', i));
+  const generation = bus.stream(stream)!.generation;
+  assert.equal(seqs(bus.replay(stream, generation, 1)), 'reset', '沒有裝置訂過：沒留');
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [], '位置就是現在的：沒有漏掉的');
+  // 裝置在第 3 筆訂下去、還沒有新的成交就斷線：重連時從第 3 筆補（補 4、5）。
+  const device = bus.attach();
+  assert.equal(device.subscribe(stream).seq, 3);
+  device.detach();
+  bus.publish(trade('SIM:A', 4));
+  bus.publish(trade('SIM:A', 5));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [4, 5], '從訂下去的那一刻開始留');
+  assert.equal(seqs(bus.replay(stream, generation, 2)), 'reset', '訂之前的沒留');
+  // 沒有裝置訂著：還不到 5 分鐘照樣留。
+  clock += 5 * 60_000 - 1;
+  bus.publish(trade('SIM:A', 6));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [4, 5, 6]);
+  // 到了 5 分鐘：下一筆來時整個丟掉，不留中間缺一段的。
+  clock += 1;
+  bus.publish(trade('SIM:A', 7));
+  assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset', '丟掉了');
+  bus.publish(trade('SIM:A', 8));
+  assert.equal(seqs(bus.replay(stream, generation, 7)), 'reset', '沒人訂，不再開始留');
+  // 沒人訂、還不到 5 分鐘時又有裝置訂：從頭算，之後不管過多久都照留（不會沿用之前沒人訂的起點）。
+  {
+    let c2 = 0;
+    const b2 = createBus({ bootId: 'b5', retain: 5, now: () => c2 });
+    const st = 'trade|SIM:B|regular';
+    const first = b2.attach();
+    first.subscribe(st);
+    first.detach();
+    b2.publish(trade('SIM:B', 1));
+    const gen = b2.stream(st)!.generation;
+    c2 += 4 * 60_000;
+    const second = b2.attach();
+    second.subscribe(st);
+    b2.publish(trade('SIM:B', 2));
+    c2 += 60 * 60_000;
+    b2.publish(trade('SIM:B', 3));
+    assert.deepEqual(seqs(b2.replay(st, gen, 0)), [1, 2, 3], '重新有人訂：沒人訂的起點清掉');
+  }
+  // 再有裝置訂：從那時重新開始留；之前的位置補不了。
+  const again = bus.attach();
+  assert.equal(again.subscribe(stream).seq, 8);
+  bus.publish(trade('SIM:A', 9));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 8)), [9]);
+  assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset');
+  // 有裝置訂著時，不管過多久都照留；換世代之後從 0 開始留。
+  clock += 60 * 60_000;
+  bus.publish(trade('SIM:A', 10));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 8)), [9, 10]);
+  bus.renew([stream]);
+  const fresh = bus.stream(stream)!.generation;
+  again.take();
+  again.detach();
+  bus.publish(trade('SIM:A', 11));
+  assert.deepEqual(seqs(bus.replay(stream, fresh, 0)), [1], '換世代時還訂著：新的世代從 0 開始留');
+});
+
+test('保留區：裝置訂著的時候每一筆都留，滿了只留最近的（陣列跟著長大，第 retain+1 筆開始轉圈）', () => {
+  const bus = createBus({ bootId: 'b4', retain: 3 });
+  const stream = 'trade|SIM:A|regular';
+  const c = bus.attach();
+  c.subscribe(stream);
+  const generation = bus.stream(stream)!.generation;
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  bus.publish(trade('SIM:A', 1));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 0)), [1]);
+  bus.publish(trade('SIM:A', 2));
+  bus.publish(trade('SIM:A', 3));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 0)), [1, 2, 3]);
+  for (let i = 4; i <= 7; i++) bus.publish(trade('SIM:A', i));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 4)), [5, 6, 7]);
+  assert.equal(seqs(bus.replay(stream, generation, 3)), 'reset');
 });
