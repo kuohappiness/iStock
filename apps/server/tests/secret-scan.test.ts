@@ -17,6 +17,7 @@ const fake = (n: number) => [...randomBytes(n)].map((b) => B58[b % 58]).join('')
 const API = fake(44); // leak-ok: 每次隨機產生的假金鑰（API 金鑰）
 const SECRET = fake(44); // leak-ok: 每次隨機產生的假金鑰（secret key）
 const OTHER = fake(40); // leak-ok: 每次隨機產生的假值（保管處其他的值）
+const LONG256 = fake(256); // leak-ok: 同上，最長的一段
 const matcher = () => createMatcher({ prefixed: [API], anywhere: [SECRET], whole: [OTHER] });
 const pathKey = currentPlatform().pathKey;
 
@@ -76,6 +77,8 @@ test('片段跨過第 1、2、3 個分段（最後一個有內容的位元組在
     ['raw10', API.slice(0, 10), false],
     ['wide24', SECRET.slice(11, 35), true],
     ['wide32', variants(SECRET).base64[0]!.slice(2, 34), true],
+    // 最長的片段：保管處其他的值整段 256 個字，UTF-16 是 512 個位元組，等於段與段之間重疊的長度。
+    ['wide256', LONG256, true],
   ];
   for (const [name, frag, wide] of kinds) {
     const file = randomBytes(3 * CHUNK + 2000);
@@ -89,7 +92,7 @@ test('片段跨過第 1、2、3 個分段（最後一個有內容的位元組在
     }
     writeFileSync(join(dir, `${name}.bin`), file);
   }
-  const match = matcher();
+  const match = createMatcher({ prefixed: [API], anywhere: [SECRET], whole: [OTHER, LONG256] });
   const result = await scanPaths([dir], (chunk) => match.count(chunk));
   assert.equal(result.unread, 0);
   assert.deepEqual(result.hits.map((h) => [h.path, h.count]).sort(), kinds.map(([name]) => [`${name}.bin`, 3]).sort());
@@ -106,8 +109,14 @@ test('一段的大小有上限、緩衝區重複用（記憶體不跟著檔案�
   const spin = () => { ticks++; if (!done) setImmediate(spin); };
   setImmediate(spin);
   const ticksAt: number[] = [];
-  await scanPaths([dir], (chunk) => { sizes.push(chunk.length); buffers.add(chunk.buffer); ticksAt.push(ticks); return 0; }, { yieldMs: 0 });
+  // 時鐘每看一次就過 10 毫秒：每次檢查都超過 5 毫秒，每段之後都讓。
+  let clock = 0;
+  await scanPaths([dir], (chunk) => { sizes.push(chunk.length); buffers.add(chunk.buffer); ticksAt.push(ticks); return 0; }, { now: () => (clock += 10) });
+  // 時鐘不動：沒到 5 毫秒就不讓，同一個檔的段與段之間其他的工作跑不到。
+  const frozen: number[] = [];
+  await scanPaths([join(dir, 'big.bin')], () => { frozen.push(ticks); return 0; }, { now: () => 0 });
   done = true;
+  assert.equal(new Set(frozen).size, 1, '沒到 5 毫秒不讓');
   assert.ok(sizes.length >= 6);
   assert.ok(sizes.every((n) => n <= CHUNK + 512), '每段最多 CHUNK 加重疊');
   assert.ok(CHUNK <= 1024 * 1024, '一段不超過 1 MB');
@@ -195,6 +204,7 @@ test('使用者那邊：拿不到錄行情的資料夾的真正位置（Windows 
   mkdirSync(recordings, { recursive: true });
   writeFileSync(join(recordings, 'r.txt'), `x ${API} y`);
   writeFileSync(join(repo, 'notes.txt'), 'nothing here');
+  writeFileSync(join(repo, '.local', 'beside.txt'), 'nothing here either');
   // 換掉 realpathSync.native：錄行情的資料夾與它底下回 EPERM（雲端用 root 跑，改權限擋不住）。
   const original = fs.realpathSync.native;
   fs.realpathSync.native = ((path: string) => {
@@ -204,8 +214,18 @@ test('使用者那邊：拿不到錄行情的資料夾的真正位置（Windows 
   t.after(() => { fs.realpathSync.native = original; });
   const sent: string[] = [];
   const got = await scanUserSide(repo, async (tokens) => { sent.push(...tokens); return []; }, { historyDirs: () => [], commandLines: async () => ['node'], pathKey });
-  assert.deepEqual({ files: got.files, unread: got.unread }, { files: 1, unread: 0 });
+  assert.deepEqual({ files: got.files, unread: got.unread }, { files: 2, unread: 0 }, '只跳過錄行情的資料夾，它旁邊的檔照掃');
   assert.ok(!sent.some((s) => s.includes(API.slice(0, 10))), '錄行情的資料夾的字段沒有送');
+});
+
+test('保管處其他的值長短不一（不照長度給）：每一個都比得到，剛好等長的一段與前後多字的都算', () => {
+  const values = [fake(40), fake(16), fake(28), fake(10)];
+  const match = createMatcher({ prefixed: [API], anywhere: [SECRET], whole: values });
+  for (const v of values) {
+    assert.equal(match.count(Buffer.from(` ${v} `, 'latin1')), 1, `${v.length} 個字，剛好等長`);
+    assert.equal(match.count(Buffer.from(` x${v}y `, 'latin1')), 1, `${v.length} 個字，前後多字`);
+    assert.equal(match.count(Buffer.from(` ${v.slice(1)} `, 'latin1')), 0, `${v.length} 個字，少一個字`);
+  }
 });
 
 test('使用者那邊的批數比伺服器剩的次數多：先說要幾批、要等多久，用完之後每批之間等一次回的時間', async (t) => {

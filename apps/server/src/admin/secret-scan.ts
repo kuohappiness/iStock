@@ -30,8 +30,9 @@ const TOKEN = new RegExp(`[A-Za-z0-9+/=%_-]{${PREFIX},}`, 'g');
  */
 export const CHUNK = 256 * 1024;
 /**
- * 連續做事最多幾毫秒就讓出主執行緒一次（伺服器裡跑時推播不停）。檔案操作用同步的：非同步的每個檔要多等好幾趟執行緒池，
- * 4.5 萬個小檔慢了約 8 倍（雲端量過）；同步的一次只卡一個檔案操作加最多這麼多毫秒。
+ * 連續做事超過幾毫秒就讓出主執行緒一次（伺服器裡跑時推播不停）。只在檔與檔、段與段之間檢查：一次最多卡這麼多毫秒，
+ * 加一個檔案操作與一段的比對（像金鑰的字很密時，一段約幾毫秒乘上片段長度的種數，雲端量到最長約 15～65 毫秒）。
+ * 檔案操作用同步的：非同步的每個檔要多等好幾趟執行緒池，4.5 萬個小檔慢了約 8 倍（雲端量過）。
  */
 const YIELD_MS = 5;
 /** 段與段之間重疊幾個位元組：最長的比對片段（WHOLE_MAX 個字）寫成 UTF-16 是兩倍，跨段的也要完整落在重疊裡。 */
@@ -279,8 +280,8 @@ export interface ScanOptions {
   pathKey?: (path: string) => string;
   /** 最上層的位置不存在時不算沒讀到（例如沒有用過 PowerShell 就沒有指令歷史）。沒給的位置不存在就算沒讀到。 */
   optional?: (path: string) => boolean;
-  /** 連續做事最多幾毫秒就讓出主執行緒一次（預設 YIELD_MS；測試給 0 = 每個檔、每段都讓）。 */
-  yieldMs?: number;
+  /** 量「連續做事多久」用的時鐘（毫秒；預設 performance.now，測試換成假的）。 */
+  now?: () => number;
 }
 
 /**
@@ -311,22 +312,22 @@ export async function scanPaths(paths: readonly string[], onChunk: (chunk: Buffe
     return true;
   };
   const buffer = Buffer.allocUnsafe(CHUNK + CHUNK_OVERLAP);
-  const yieldMs = options.yieldMs ?? YIELD_MS;
-  let since = performance.now();
+  const now = options.now ?? (() => performance.now());
+  let since = now();
   const pause = async () => {
-    if (performance.now() - since < yieldMs) return;
+    if (now() - since < YIELD_MS) return;
     await new Promise((r) => setImmediate(r));
-    since = performance.now();
+    since = now();
   };
   const visit = async (path: string, real: string | undefined, top: boolean) => {
-    if (skip(path)) return;
+    // 跳過的資料夾在讀它之前就認出來：使用者的帳號連 lstat 都可能被拒絕（Windows 上服務帳號私有的資料夾）。
+    if (skip(path) || (real !== undefined && skipDirs.has(key(real)))) return;
     await pause();
     let stat;
     try { stat = lstatSync(path, { throwIfNoEntry: false }); } catch { missed(path); return; }
     if (!stat) { if (top && !options.optional?.(path)) missed(path); return; }
     if (stat.isSymbolicLink()) { if (top) missed(path); return; }
     if (stat.isDirectory()) {
-      if (real !== undefined && skipDirs.has(key(real))) return;
       if (!first(real)) return;
       let names: string[];
       try { names = readdirSync(path); } catch { missed(path); return; }
