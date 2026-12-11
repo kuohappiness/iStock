@@ -123,18 +123,27 @@ try {
   $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
   function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
   Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
-  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數（新生代上限、--require 預載）在 main.ts 前面，沒有 NODE_COMPILE_CACHE；
-  # 服務跑過一次（上面重開過）之後伺服器資料夾的 cache\compile 有存起來的程式（預載在 main.ts 之前檢查過才開）。
+  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數（新生代上限、--require 預載）在 main.ts 前面，最後是 --compile-cache-dir
+  # 服務資料夾的 cache，沒有 NODE_COMPILE_CACHE。那個資料夾只有服務帳號、SYSTEM、Administrators 寫得進去（獨立查核第五輪 1）；
+  # 服務跑過一次（上面重開過）之後裡面有存起來的程式（預載在 main.ts 之前檢查過才開），伺服器資料夾裡沒有。
   $memoryArgs = '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*\\apps\\server\\src\\compile-cache-preload\.cjs&quot; &quot;[^&]*main\.ts&quot;'
+  $cacheA = Join-Path $Base "service\$A\cache"
+  $cacheArg = " --compile-cache-dir &quot;$cacheA&quot;</arguments>"
+  $serviceSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$A")).Translate([Security.Principal.SecurityIdentifier]).Value
   $xmlText = [IO.File]::ReadAllText($xmlA)
   Step 'A args start with the memory node flags' ($xmlText -match $memoryArgs) $true
+  Step 'A args end with the compile cache dir' ($xmlText.Contains($cacheArg)) $true
   Step 'A has no NODE_COMPILE_CACHE' ($xmlText.Contains('NODE_COMPILE_CACHE')) $false
-  Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath (Join-Path $DataA 'cache\compile') -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
-  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值、沒有預載）：-Update 要改回來。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', '<arguments>--no-warnings --max_semi_space_size=4 '
+  Step 'A cache dir owner' ((Get-Acl -LiteralPath $cacheA).GetOwner([Security.Principal.SecurityIdentifier]).Value) 'S-1-5-32-544'
+  Step 'A cache dir writers' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
+  Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath $cacheA -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
+  Step 'A data dir has no cache' (Test-Path -LiteralPath (Join-Path $DataA 'cache')) $false
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值、-r 指到別份 repo 的預載）、
+  # 拿掉 --compile-cache-dir、加上環境變數 NODE_COMPILE_CACHE（獨立查核第五輪 2、3、5）：-Update 要改回來。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', "<arguments>--no-warnings --max_semi_space_size=4`r`n-r &quot;C:\istock-other\apps\server\src\compile-cache-preload.cjs&quot; " -replace ' --compile-cache-dir &quot;[^&]*&quot;', '' -replace '</service>', "  <env name=`"NODE_COMPILE_CACHE`" value=`"C:\istock-elsewhere`"/>`r`n</service>"
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
-  Step 'A old-style service args (no preload)' ($old.Contains('compile-cache-preload')) $false
+  Step 'A old-style service args (-r preload elsewhere, no cache dir, env)' (($old.Contains('-r &quot;C:\istock-other') -and -not $old.Contains('--compile-cache-dir') -and $old.Contains('NODE_COMPILE_CACHE'))) $true
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
   $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
   Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
@@ -148,11 +157,15 @@ try {
   $xmlText = [IO.File]::ReadAllText($xmlA)
   Step 'A -Update puts the memory node flags back' ($xmlText -match ($memoryArgs -replace ' &quot;\[\^&\]\*main', ' --no-warnings &quot;[^&]*main')) $true
   Step 'A -Update drops the old semi-space flag' ([regex]::Matches($xmlText, 'max[-_]semi[-_]space[-_]size').Count) 1
+  Step 'A -Update keeps one preload, from the service repo' ([regex]::Matches($xmlText, 'compile-cache-preload').Count -eq 1 -and -not $xmlText.Contains('istock-other')) $true
+  Step 'A -Update adds the compile cache dir back' ($xmlText.Contains($cacheArg)) $true
+  Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText.Contains('NODE_COMPILE_CACHE')) $false
+  Step 'A -Update leaves no temp file' (Test-Path -LiteralPath "$xmlA.tmp") $false
   & $Dev -Name $A -Update
   Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
   # 存的資料夾裡有連結（獨立查核）：服務照常跑，預載不開（Node 一開就會建版本資料夾，沒有），連結指到的地方沒有多出檔。
   # 先停服務：停下時 node 可能把存的程式寫回去，清掉再放連結。
-  $compileA = Join-Path $DataA 'cache\compile'
+  $compileA = $cacheA
   $linkTarget = Join-Path $env:TEMP "istock-probe-link-$PID"
   $link = Join-Path $compileA 'probe-link'
   New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
