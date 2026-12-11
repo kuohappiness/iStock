@@ -1,4 +1,4 @@
-// 第 5 段的量測（docs/tasks/skeleton.md 第 5 段〈量測〉；只是參考，不擋合併）。不是測試：印出數字，〈結果〉照它寫。
+// 第 5 段的量測（docs/tasks/skeleton.md 第 5 段〈量測〉；只是參考，不擋合併）。不是測試：印出數字，結果檔（docs/tasks/results/）照它寫。
 // 用法：pnpm build:web && node apps/web/e2e/measure.ts [--server-minutes 10]
 // 1. 網頁 App：Chromium 把 CPU 降速 4 倍、模擬行情的壓力情境，用自動切換量每種情況（記憶體、IndexedDB、網路、限速的網路）各至少 100 次；
 //    60 秒的掉格；一台裝置每秒收到的訊息與 KB；同一檔在日與還原日之間切換的時間。
