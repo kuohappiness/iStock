@@ -71,7 +71,7 @@
     });
     // 設提醒的視窗：報價、自選股、提醒面板都用這一個。
     const editor = createAlertEditor({ info: (id) => center.info(id), quote: (id) => center.quote(id), alerts: center.alerts });
-    center.alerts.hooks = { openEditor: (id, alertId) => editor.open(id, alertId), pushEnabled };
+    center.alerts.hooks = { openEditor: (id, alertId, price) => editor.open(id, alertId, price), pushEnabled };
     const countUnseen = () => { unseen = center.alerts.unseen().length; };
     const offAlerts = center.alerts.onChange(countUnseen);
     countUnseen();

@@ -19,7 +19,8 @@ export interface AlertEditorDeps {
 
 export interface AlertEditor {
   readonly element: HTMLDialogElement;
-  open(instrument: InstrumentId, alertId?: string): void;
+  /** price：新設的價位先填好（比現價高是「漲到」、低是「跌到」）。 */
+  open(instrument: InstrumentId, alertId?: string, price?: number): void;
   close(): void;
   dispose(): void;
 }
@@ -317,7 +318,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
 
   return {
     element: dialog,
-    open(id, alertId) {
+    open(id, alertId, price) {
       // 視窗開著時別的地方叫的（例如面板重新啟用被拒絕的回應晚到）：不換掉正在打的這一條（再審 4）。使用者自己點不到，視窗是 modal。
       if (dialog.open) return;
       session++;
@@ -337,10 +338,12 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
       const last = q?.last ?? q?.referencePrice;
       // 試撮的時段 last 是試撮價（報價面板也標「試撮」）
       now.textContent = last === undefined ? '目前沒有價格' : `${q?.last === undefined ? '參考價' : q.trial ? '試撮' : '成交'} ${formatPrice(last, decimals)}`;
-      condition.value = existing?.condition ?? 'price.gte';
+      // 帶了價位（手機 K 線點右軸）：比現價低的是「跌到」
+      const preset = !existing && price !== undefined && price > 0 ? alignPrice(rule, price) : undefined;
+      condition.value = existing?.condition ?? (preset !== undefined && last !== undefined && preset < last ? 'price.lte' : 'price.gte');
       renderUnit();
       daily.checked = existing?.daily ?? false;
-      const v = existing?.value ?? defaultValue();
+      const v = existing?.value ?? preset ?? defaultValue();
       if (v === undefined) value.value = ''; else show(v);
       remove.hidden = !existing;
       editing = existing?.id;

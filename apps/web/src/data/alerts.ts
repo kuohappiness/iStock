@@ -19,7 +19,7 @@ export interface AlertStoreDeps {
 
 /** 主程式接上的（設提醒的視窗、這台有沒有開通知）。 */
 export interface AlertHooks {
-  openEditor(instrument: InstrumentId, alertId?: string): void;
+  openEditor(instrument: InstrumentId, alertId?: string, price?: number): void;
   pushEnabled(): Promise<boolean | undefined>;
 }
 
@@ -186,7 +186,7 @@ export class AlertStore implements AlertAccess {
     });
   }
 
-  openEditor(instrument: InstrumentId, alertId?: string): void { this.hooks?.openEditor(instrument, alertId); }
+  openEditor(instrument: InstrumentId, alertId?: string, price?: number): void { this.hooks?.openEditor(instrument, alertId, price); }
   pushEnabled(): Promise<boolean | undefined> { return this.hooks?.pushEnabled() ?? Promise.resolve(undefined); }
 
   // ---- 還沒看過的 ----
