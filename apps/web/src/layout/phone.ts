@@ -1,51 +1,59 @@
-// 手機的版面：單欄，左右滑動切換（docs/tasks/skeleton.md 5a 第 1 點）。三頁：自選股、個股（報價、K 線、五檔、逐筆，都在連動群組 A）、
-// 到價提醒（第一批 4d；上方的提醒標記點了滑到這一頁）。
-// 點了自選股的一列就滑到個股頁；個股頁左上角的「‹ 自選股」滑回來、右上角的「提醒 ›」滑到提醒那一頁。用 CSS 的 scroll-snap，不用框架的手勢。
-// 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再滑（審查 M4、S14）。
+// 手機的版面（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：一次只顯示一頁，換頁用底部快捷列（在 App.svelte），不再左右滑動，
+// 免得和捲動、拖 K 線、自選股往左滑看更多欄位衝突。三頁：自選股、個股（報價、K 線、五檔、逐筆，都在連動群組 A）、到價提醒。
+// 點自選股的一列換到個股頁，個股頁左上角的「‹」回自選股。沒顯示的頁面照樣掛著（藏起來，display: none）：
+// 換回來不用重新載入 K 線，資料中心照樣更新它們，只是藏起來的不排版、不畫。
+// 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
-import type { BoardNav } from './nav.ts';
+import type { BoardNav, BoardView } from './nav.ts';
+
+export type PhonePage = BoardView;
 
 export interface PhoneLayout {
-  /** 滑到個股那一頁。 */
+  showList(): void;
   showStock(): void;
-  /** 滑到提醒那一頁。 */
   showAlerts(): void;
+  page(): PhonePage;
   dispose(): void;
 }
 
-export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav): PhoneLayout {
+/** onPage：換了頁（底部快捷列標出目前在哪一頁）。 */
+export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav, onPage: (page: PhonePage) => void = () => {}): PhoneLayout {
   element.classList.add('phone');
-  const list = document.createElement('section');
-  list.className = 'phone-page';
-  list.setAttribute('aria-label', '自選股');
-  const stock = document.createElement('section');
-  stock.className = 'phone-page phone-stock';
-  stock.setAttribute('aria-label', '個股');
+  const section = (page: PhonePage, label: string) => {
+    const s = document.createElement('section');
+    s.className = `phone-page phone-${page === 'list' ? 'list' : page}`;
+    s.dataset.page = page;
+    s.setAttribute('aria-label', label);
+    return s;
+  };
+  const list = section('list', '自選股');
+  const stock = section('stock', '個股');
+  const alerts = section('alerts', '到價提醒');
   const stockNav = document.createElement('div');
   stockNav.className = 'phone-nav';
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'phone-back';
-  back.textContent = '‹ 自選股';
-  back.addEventListener('click', () => list.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  const toAlerts = document.createElement('button');
-  toAlerts.type = 'button';
-  toAlerts.className = 'phone-to-alerts';
-  toAlerts.textContent = '提醒 ›';
-  toAlerts.addEventListener('click', () => alerts.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  stockNav.append(back, toAlerts);
+  back.textContent = '‹';
+  back.setAttribute('aria-label', '回自選股');
+  back.addEventListener('click', () => show('list'));
+  stockNav.append(back);
   stock.append(stockNav);
-  const alerts = document.createElement('section');
-  alerts.className = 'phone-page phone-alerts';
-  alerts.setAttribute('aria-label', '到價提醒');
-  const back2 = document.createElement('button');
-  back2.type = 'button';
-  back2.className = 'phone-back';
-  back2.textContent = '‹ 個股';
-  back2.addEventListener('click', () => stock.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  alerts.append(back2);
   element.append(list, stock, alerts);
+  const pages: Record<PhonePage, HTMLElement> = { list, stock, alerts };
+
+  let current: PhonePage = 'list';
+  const show = (page: PhonePage) => {
+    for (const [name, el] of Object.entries(pages)) el.hidden = name !== page;
+    if (page !== current) {
+      current = page;
+      // 新的一頁從最上面開始看
+      pages[page].scrollTop = 0;
+      onPage(page);
+    }
+  };
+  show('list');
 
   const mounted: MountedPanel[] = [];
   const slot = (parent: HTMLElement, type: string, className: string) => {
@@ -65,8 +73,10 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav)
     if (group === 'A' && input && input.kind !== 'key') nav.request('stock');
   });
   return {
-    showStock: () => stock.scrollIntoView({ behavior: 'instant', inline: 'start' }),
-    showAlerts: () => alerts.scrollIntoView({ behavior: 'instant', inline: 'start' }),
+    showList: () => show('list'),
+    showStock: () => show('stock'),
+    showAlerts: () => show('alerts'),
+    page: () => current,
     dispose: () => { off(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }

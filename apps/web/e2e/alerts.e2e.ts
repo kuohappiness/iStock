@@ -268,7 +268,7 @@ test('點通知打開個股頁：網址帶 ?instrument= 打開的切到那一檔
   assert.deepEqual(errors, []);
 });
 
-test('手機：長按自選股的列跳出選單（不切到個股頁），設好的在第三頁的提醒面板；上方的標記點了滑到提醒那一頁', async () => {
+test('手機：長按自選股的列跳出選單（不切到個股頁），設好的在提醒頁；底部快捷列的提醒數點了換到提醒頁', async () => {
   const phone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
   try {
     const p = phone.page;
@@ -286,14 +286,13 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     await row.evaluate((tr, pos) => {
       tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 7, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
     }, { x, y });
-    const stockLeft = await p.locator('.phone-stock').evaluate((el) => el.getBoundingClientRect().left);
-    assert.ok(stockLeft > 0, '放開這一下不算點一下：還在自選股那一頁');
+    assert.equal(await p.locator('section.phone-stock').isHidden(), true, '放開這一下不算點一下：還在自選股那一頁');
     // 點選單外面（另一列）關掉選單：這一下不切到那一檔、不滑到個股頁
     const other = p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A002"]');
     await other.tap({ position: { x: 5, y: 5 } });
     await p.locator('.wl-menu').waitFor({ state: 'hidden' });
     await p.waitForTimeout(200);
-    assert.ok(await p.locator('.phone-stock').evaluate((el) => el.getBoundingClientRect().left) > 0, '關選單的那一下不算點一下');
+    assert.equal(await p.locator('section.phone-stock').isHidden(), true, '關選單的那一下不算點一下');
     // 按住之後手指移動超過 10 px（捲動）：不出選單
     await row.evaluate((tr, pos) => {
       tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 8, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
@@ -318,24 +317,27 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     assert.match(await dialog.locator('.ae-title').textContent() ?? '', /設提醒：A001/);
     await dialog.locator('button', { hasText: '取消' }).click();
     await dialog.waitFor({ state: 'hidden' });
-    // 剛配對的裝置把之前的紀錄當成看過了：改成都沒看過、重新載入，上方出現桌面那台觸發的那一則
-    assert.equal(await p.locator('.alert-badge').count(), 0, '剛配對的不顯示舊的');
+    // 剛配對的裝置把之前的紀錄當成看過了：改成都沒看過、重新載入，快捷列的提醒那一格寫出桌面那台觸發的幾則
+    assert.equal(await p.locator('.tab-count').count(), 0, '剛配對的不顯示舊的');
     await p.evaluate(() => localStorage.setItem('istock.alerts.seen', '0'));
     await p.reload();
-    await p.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
-    // 在設定頁點標記：先回看盤頁、看盤區顯示了才滑到提醒那一頁
+    await p.locator('.tab-count').waitFor({ state: 'visible', timeout: 15_000 });
+    assert.equal(await p.locator('.alert-badge').count(), 0, '手機上方沒有「提醒 N」，數字在快捷列');
+    // 在設定頁點提醒那一格：先回看盤頁、看盤區顯示了才換到提醒頁
     await p.evaluate(() => { location.hash = '#/settings'; });
     await p.waitForFunction(() => getComputedStyle(document.querySelector('main.board')!).display === 'none');
-    await p.locator('.alert-badge').click();
-    // 提醒面板在第三頁，看得到桌面那台設的（同一份伺服器）
-    await p.waitForFunction(() => Math.abs(document.querySelector('.phone-alerts')!.getBoundingClientRect().left) < 2);
+    assert.equal(await p.locator('.tabbar [data-tab="settings"]').getAttribute('aria-current'), 'page');
+    await p.locator('.tabbar [data-tab="alerts"]').tap();
+    // 提醒頁看得到桌面那台設的（同一份伺服器）；看過了，數字拿掉
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-alerts')!.hidden);
+    assert.equal(await p.locator('.tabbar [data-tab="alerts"]').getAttribute('aria-current'), 'page');
+    await p.locator('.tab-count').waitFor({ state: 'detached' });
     await p.locator('.phone-alerts .al-list .al-item').first().waitFor({ state: 'visible' });
     assert.ok(await p.locator('.phone-alerts .al-list .al-item').count() >= 2);
-    // 個股頁右上角的「提醒 ›」也到得了提醒那一頁
-    await p.locator('.phone-alerts .phone-back').tap();
-    await p.waitForFunction(() => Math.abs(document.querySelector('.phone-stock')!.getBoundingClientRect().left) < 2);
-    await p.locator('.phone-to-alerts').tap();
-    await p.waitForFunction(() => Math.abs(document.querySelector('.phone-alerts')!.getBoundingClientRect().left) < 2);
+    // 快捷列的「自選股」回自選股頁；一次只顯示一頁
+    await p.locator('.tabbar [data-tab="list"]').tap();
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
+    assert.deepEqual(await p.locator('section.phone-page').evaluateAll((els) => els.map((el) => (el as HTMLElement).hidden)), [false, true, true]);
     // 在設定頁時看盤區藏起來（不疊在設定頁上）
     await p.evaluate(() => { location.hash = '#/settings'; });
     await p.waitForFunction(() => getComputedStyle(document.querySelector('main.board')!).display === 'none');
@@ -345,7 +347,7 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
   }
 });
 
-test('手機冷啟動點通知（/?instrument=）：版面比清單晚到、清單比版面晚到，都滑到那一檔的個股頁', async () => {
+test('手機冷啟動點通知（/?instrument=）：版面比清單晚到、清單比版面晚到，都換到那一檔的個股頁', async () => {
   // 不用 service worker：每一個請求都經過 page.route，才能調先後
   for (const slow of ['**/assets/phone-*.js', '**/api/instruments*']) {
     const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
@@ -354,7 +356,7 @@ test('手機冷啟動點通知（/?instrument=）：版面比清單晚到、清�
       await p.route(slow, async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue(); });
       await p.goto('/?instrument=SIM:A004');
       await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A004', undefined, { timeout: 15_000 });
-      await p.waitForFunction(() => Math.abs(document.querySelector('.phone-stock')!.getBoundingClientRect().left) < 2, undefined, { timeout: 5_000 });
+      await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden, undefined, { timeout: 5_000 });
       assert.equal(await p.evaluate(() => location.search), '', slow);
       assert.deepEqual(phone.errors, [], slow);
     } finally {

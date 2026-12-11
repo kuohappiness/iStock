@@ -11,6 +11,9 @@
   import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
 
+  // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
+  let { phone = false }: { phone?: boolean } = $props();
+
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
@@ -159,4 +162,10 @@
     </details>
     </div>
   </section>
+  {#if phone}
+    <section class="settings-more">
+      <h2>其他</h2>
+      <p><a href="#/perf">效能紀錄</a> · <a href="#/about">關於</a></p>
+    </section>
+  {/if}
 </main>
