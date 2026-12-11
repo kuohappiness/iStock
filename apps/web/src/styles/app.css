@@ -215,7 +215,8 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 
 /* 底部快捷列：五格一樣大，圖示加一行小字；目前的頁面只把圖示和字換成重點色，不加底色塊。
    高度只留手指點得到的 44 px，加上主畫面指示條讓出的一點（不是整個安全區域：指示條下面的空間本來就點不到東西）。 */
-.tabbar { display: flex; flex: none; border-top: 1px solid var(--line-soft); background: var(--bg); padding-bottom: max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.app-phone { --tabbar-gap: max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)); }
+.tabbar { display: flex; flex: none; border-top: 1px solid var(--line-soft); background: var(--bg); padding-bottom: var(--tabbar-gap); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 .tab { flex: 1 1 0; min-width: 0; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3xs); padding: 0; border: none; border-radius: 0; background: none; color: var(--muted); text-decoration: none; font-size: calc(var(--fs-sm) * 0.84); line-height: 1.2; -webkit-tap-highlight-color: transparent; }
 @media (hover: hover) { .tab:not(:disabled):hover { background: none; color: var(--text); } }
 .tab[aria-current="page"] { color: var(--accent); font-weight: var(--weight-strong); }
@@ -275,3 +276,21 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .panel-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); padding: var(--space-xl); color: var(--muted); }
 /* 手機頂端一行用頁面的底色（草稿 P04），擋 iOS 頂端模糊的窄條要和它同色 */
 @media (any-pointer: coarse) { body:has(.app-phone) .top-edge { background: var(--bg); } }
+/* 手機自選股編輯時上面的一列：搜尋加入、完成 */
+.phone-edit { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-sm) var(--space-xl); border-bottom: 1px solid var(--line-soft); }
+.phone-edit[hidden] { display: none; }
+.phone-edit-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-sm); min-height: 36px; color: var(--muted); text-align: left; border-color: var(--line); }
+.phone-edit-search svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.phone-edit-search span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-edit-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
+/* 手機的到價提示（alert-toast.ts）：底部快捷列上方的細框，左右滑掉 */
+.alert-toast { position: fixed; z-index: 25; left: var(--space-md); right: var(--space-md); bottom: calc(45px + max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)) + var(--space-md)); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-md) 0 var(--space-md) var(--space-2xl); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--panel) 94%, transparent); touch-action: pan-y; transition: transform 0.15s, opacity 0.15s; }
+.alert-toast[hidden] { display: none; }
+.at-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.at-text { flex: 1; min-width: 0; }
+.at-title { display: flex; gap: var(--space-md); align-items: baseline; white-space: nowrap; overflow: hidden; }
+.at-name { font-size: var(--fs-md); font-weight: var(--weight-strong); color: var(--text-strong); }
+.at-cond { font-size: var(--fs-md); color: var(--text); }
+.at-sub { font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.at-hint { margin-left: var(--space-md); opacity: 0.7; }
+.at-view { min-height: 44px; padding: 0 var(--space-2xl); border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); font-size: var(--fs-md); }
