@@ -232,6 +232,7 @@ if ($Update) {
   $operator = $OperatorSid
   # 服務設定裡有 --serve-status-dir 才把排程搬到新的地方：沒有的話伺服器還讀舊的地方，搬了它就一直讀到過期的結果而擋下。
   $statusReady = $false
+  $script:MovedStatus = $false
   if (Test-Path -LiteralPath $XmlPath) {
     $Node = Get-ToolchainNode
     $oldNode = Get-ServiceNode $XmlPath
@@ -254,7 +255,7 @@ if ($Update) {
     if ($withNode -notmatch '--serve-status-dir') {
       $statusArg = [Security.SecurityElement]::Escape(" --serve-status-dir `"$StatusDir`"")
       $withNode = [regex]::Replace($withNode, '</arguments>', { param($m) "$statusArg</arguments>" })
-      Write-Host "Tailscale 的排程改寫到 ${StatusDir}：現在就重新啟動服務（Restart-Service ${Name}）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開"
+      $script:MovedStatus = $true
     }
     $statusReady = $withNode -match '--serve-status-dir'
     if ($withNode -cne $text) { [IO.File]::WriteAllText($XmlPath, $withNode, (New-Object Text.UTF8Encoding($false))) }
@@ -265,6 +266,8 @@ if ($Update) {
   if ($NoOperator) { $operator = '' }
   if ($operator -and $operator -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }
   if ($operator) { Grant-OperatorControl $operator } else { Write-Host "服務沒有設管理者（--operator-sid）：不給重開服務的權限" }
+  # 最後才印、用警告：夾在其他輸出中間容易漏看（第 2 輪審查建議 1）。
+  if ($script:MovedStatus -and $statusReady) { Write-Warning "Tailscale 的排程改寫到 ${StatusDir}：現在就重新啟動服務（Restart-Service ${Name}）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開" }
   return
 }
 

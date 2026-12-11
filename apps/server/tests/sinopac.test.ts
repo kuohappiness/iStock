@@ -591,7 +591,7 @@ test('骨架回顧 W4：商品名稱與產業別有長度上限、拿掉控制�
   const [long, blank, odd, astral] = first.value.instruments.map((i) => i.symbol);
   fake.patchInfo = (code, body) => code === long ? { ...body, name: '長'.repeat(5000), category: 'x'.repeat(100) }
     : code === blank ? { ...body, name: ' \u0000\u202e\u200b\u00ad\ud800 ' }
-    : code === odd ? { ...body, name: '台\n積\u202e\u2067\u200f\u061c\u2028電', category: 42 }
+    : code === odd ? { ...body, name: '台\n積\u202e\u2067\u200f\u061c\u2028\u2029\ue000\u0378電', category: 42 }
     : code === astral ? { ...body, name: `${'甲'.repeat(39)}𠀀𠀁` } : body;
   const list = await adapter.instruments();
   assert.ok(list.ok);

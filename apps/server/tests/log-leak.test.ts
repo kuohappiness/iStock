@@ -101,10 +101,14 @@ test('骨架回顧 S5：--serve-status-dir 從命令列一路接到伺服器（d
   t.after(() => { if (server.exitCode === null) server.kill(); });
   const start = Date.now();
   while (!stdout.includes('"server.ready"') && Date.now() - start < 20_000) await new Promise((r) => setTimeout(r, 20));
-  assert.ok(stdout.includes('"server.ready"'), `伺服器沒有啟動：${stderr}`);
-  const doctor = await cli(['doctor', '--data-dir', dir]);
-  assert.match(doctor.stdout, /Tailscale 排程的結果不寫在伺服器的資料夾｜寫在另外的資料夾/);
-  assert.ok(!doctor.stdout.includes(status), '不印路徑');
-  server.kill();
-  await within(exited, '伺服器結束', 30_000);
+  try {
+    assert.ok(stdout.includes('"server.ready"'), `伺服器沒有啟動：${stderr}`);
+    const doctor = await cli(['doctor', '--data-dir', dir]);
+    assert.match(doctor.stdout, /Tailscale 排程的結果不寫在伺服器的資料夾｜寫在另外的資料夾/);
+    assert.ok(!doctor.stdout.includes(status), '不印路徑');
+  } finally {
+    // 失敗時也先關掉伺服器再刪暫存資料夾（tempDir 的收尾先登記、先跑；Windows 上開著的檔刪不掉）。
+    server.kill();
+    await within(exited, '伺服器結束', 30_000);
+  }
 });

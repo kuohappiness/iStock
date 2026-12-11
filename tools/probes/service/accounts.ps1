@@ -127,7 +127,12 @@ try {
   $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', ''
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
+  # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
+  $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
+  Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
+  Step 'A old tailscale task exists before -Update' ([bool](Get-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -ErrorAction SilentlyContinue)) $true
   & $Dev -Name $A -Update
+  Step 'A -Update removes the old tailscale task (no Tailscale)' ([bool](Get-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -ErrorAction SilentlyContinue)) $false
   Step 'A -Update adds --serve-status-dir back' ([IO.File]::ReadAllText($xmlA).Contains("--serve-status-dir &quot;$statusA&quot;")) $true
   Step 'A status dir writers after -Update' (Writers $statusA) 'S-1-5-18,S-1-5-32-544'
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
