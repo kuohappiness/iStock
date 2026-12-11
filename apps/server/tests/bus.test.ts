@@ -362,6 +362,7 @@ test('保留區的 5 分鐘從最後一台不訂的那一刻起算（獨立查�
   dd.subscribe(d);
   bus2.sweep();
   clock -= 10 * 60_000;
+  bus2.sweep(); // 核心每次 tick 都叫：往回調之後馬上就會看到
   dd.detach();
   clock += 5 * 60_000;
   bus2.sweep();
@@ -377,6 +378,23 @@ test('保留區的 5 分鐘從最後一台不訂的那一刻起算（獨立查�
   clock += 5 * 60_000;
   bus2.sweep();
   assert.equal(bus2.retainedStreams(), 0, '從往回調之後的時間算 5 分鐘');
+  // 往回調一點點（跨不過沒人訂的起點，第三輪 8）：一樣從往回調之後算 5 分鐘。
+  const f = 'trade|SIM:F|regular';
+  const df = bus2.attach();
+  df.subscribe(f);
+  const t0 = clock + 2000;
+  clock = t0;
+  df.detach();
+  clock = t0 + 4 * 60_000;
+  bus2.sweep();
+  clock = t0 + 3 * 60_000;
+  bus2.sweep();
+  clock = t0 + 7 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 1, '往回調之後才過 4 分鐘');
+  clock = t0 + 8 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0);
 });
 
 test('保留區：裝置訂著的時候每一筆都留，滿了只留最近的（陣列跟著長大，第 retain+1 筆開始轉圈）', () => {
