@@ -240,6 +240,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     row.lastValue = q?.last;
   };
 
+  /** 畫面上的順序告訴主程式（手機個股頁的換檔列照這個換上一檔、下一檔）。 */
+  const reportOrder = () => { if (rowsGroup) context.watchlist.setShownOrder(rowsGroup, rows.map((r) => r.id)); };
   const renderRows = () => {
     if (drag.active()) { renderLater = true; return; }
     unwatch();
@@ -311,6 +313,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       rows = sortIds(ids, sort, (x) => context.data.quote(x)).map((x) => byId.get(x)!);
     }
     body.replaceChildren(...rows.map((r) => r.tr));
+    reportOrder();
     // 手機：列捲到畫面附近才去拿今天的分時（自選股很長時不一次拿幾百檔）
     if (phone && typeof IntersectionObserver === 'function') {
       const byTr = new Map(rows.map((r) => [r.tr as Element, r]));
@@ -505,6 +508,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (next.length !== rows.length || next.every((r, i) => r === rows[i])) return;
     rows = next;
     body.append(...rows.map((r) => r.tr));
+    reportOrder();
   };
   /** 排序中：每隔一段時間照最新的價格重排（手指正按著的時候不動）。 */
   let touching = false;

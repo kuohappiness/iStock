@@ -190,8 +190,21 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .board.phone[hidden] { display: none; }
 .phone-page { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .phone-page[hidden] { display: none; }
-.phone-nav { display: flex; align-items: center; }
-.phone-back { border: none; background: none; font-size: var(--fs-lg); padding: var(--space-xs) var(--space-xl); min-width: 44px; min-height: 40px; }
+/* 個股頁：「‹」疊在報價面板標題列的左邊（報價面板留了 44 px），跟著整頁捲動 */
+.phone-stock { position: relative; }
+.phone-nav { position: absolute; z-index: 2; top: 0; left: 0; display: flex; align-items: center; }
+.phone-back { border: none; background: none; padding: 0; width: 44px; height: 50px; display: flex; align-items: center; justify-content: center; color: var(--text); }
+.phone-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.phone-intraday { flex: 0 0 auto; border-bottom: 1px solid var(--line-soft); }
+/* 換檔列：黏在個股頁最下面（底部快捷列正上方），36 px */
+.phone-switch { position: sticky; bottom: 0; z-index: 3; flex: none; margin-top: auto; display: flex; align-items: center; height: 36px; background: var(--bg); border-top: 1px solid var(--line-soft); }
+.phone-switch[hidden] { display: none; }
+.phone-switch button { flex: 1; min-width: 0; height: 44px; margin-top: -8px; display: flex; align-items: flex-end; gap: 6px; padding: 0 0 9px var(--space-xl); border: none; border-radius: 0; background: none; font-size: calc(var(--fs-sm) * 1.08); color: var(--text); }
+.phone-switch .ps-next { justify-content: flex-end; padding: 0 var(--space-xl) 9px 0; }
+.ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-pct { font-size: var(--fs-sm); flex: none; }
+.ps-arrow { color: var(--accent); flex: none; }
+.ps-pos { flex: none; color: var(--muted); font-size: calc(var(--fs-sm) * 0.92); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 320px; }

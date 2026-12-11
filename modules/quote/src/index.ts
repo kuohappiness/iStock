@@ -6,21 +6,31 @@ import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sd
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
+  // 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：標題列（左邊留給外殼的「‹」）是股名、代號與右邊的鈴鐺；
+  // 下面是大字、細字體的成交價（小數小一號），右邊上下兩行是漲跌點數（用三角形標方向、不寫 +／−）與漲跌幅。
+  // 開高低、參考價、量、時間看今日走勢圖與頂端一行，手機不另外列。
+  const phone = context.layout === 'phone';
   root.classList.add('qt');
+  root.classList.toggle('qt-phone', phone);
   const el = (tag: string, cls: string, parent: HTMLElement = root) => { const e = document.createElement(tag); e.className = cls; parent.append(e); return e; };
   const title = el('div', 'qt-title');
   const name = el('span', 'qt-name', title);
   const symbol = el('span', 'qt-symbol', title);
-  const alert = el('button', 'qt-alert', title) as HTMLButtonElement;
+  const alert = el('button', phone ? 'qt-alert qt-bell' : 'qt-alert', title) as HTMLButtonElement;
   alert.type = 'button';
-  alert.textContent = '設提醒';
+  if (phone) {
+    alert.setAttribute('aria-label', '設到價提醒');
+    alert.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16.5V11a6 6 0 0 1 9-5.2"/><path d="M17 11v5.5l1.5 2h-15"/><path d="M9 21a2 2 0 0 0 4 0"/><path class="qt-bell-plus" d="M19 2.5v6M16 5.5h6"/></svg>';
+  } else alert.textContent = '設提醒';
   alert.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
   const priceRow = el('div', 'qt-price-row');
   const last = el('span', 'qt-last num', priceRow);
   last.setAttribute('data-testid', 'quote-last');
-  const diff = el('span', 'qt-diff num', priceRow);
-  const pct = el('span', 'qt-pct num', priceRow);
+  const changeBox = phone ? el('div', 'qt-change', priceRow) : priceRow;
+  const diff = el('span', 'qt-diff num', changeBox);
+  const pct = el('span', 'qt-pct num', changeBox);
   const grid = el('dl', 'qt-grid');
+  grid.hidden = phone;
   const field = (label: string) => { el('dt', '', grid).textContent = label; return el('dd', 'num', grid); };
   const open = field('開');
   const high = field('高');
@@ -45,10 +55,19 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const fmt = (v: number | undefined) => (v === undefined ? '—' : formatPrice(v, d));
     name.textContent = q?.name ?? '';
     symbol.textContent = id.split(':')[1] ?? id;
-    last.textContent = fmt(q?.last);
+    const lastText = fmt(q?.last);
+    const dot = lastText.indexOf('.');
+    // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）
+    if (phone && dot > 0) {
+      if (last.textContent !== lastText) { const dec = document.createElement('span'); dec.className = 'qt-dec'; dec.textContent = lastText.slice(dot); last.replaceChildren(lastText.slice(0, dot), dec); }
+    } else last.textContent = lastText;
     last.dataset.value = q?.last === undefined ? '' : String(q.last);
     const c = change(q?.last, q?.referencePrice);
-    diff.textContent = c ? formatChange(c.diff, d) : '';
+    if (phone) {
+      // 漲跌點數：三角形標方向，後面只寫數字
+      diff.textContent = c ? formatPrice(Math.abs(c.diff), d) : '';
+      diff.dataset.dir = c?.direction ?? '';
+    } else diff.textContent = c ? formatChange(c.diff, d) : '';
     pct.textContent = c ? formatPct(c.pct) : '';
     for (const e of [last, diff, pct]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
     open.textContent = fmt(q?.open);

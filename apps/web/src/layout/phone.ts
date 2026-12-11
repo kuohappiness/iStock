@@ -1,10 +1,11 @@
 // 手機的版面（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：一次只顯示一頁，換頁用底部快捷列（在 App.svelte），不再左右滑動，
-// 免得和捲動、拖 K 線、自選股往左滑看更多欄位衝突。三頁：自選股、個股（報價、K 線、五檔、逐筆，都在連動群組 A）、到價提醒。
+// 免得和捲動、拖 K 線、自選股往左滑看更多欄位衝突。三頁：自選股、個股（報價、今日走勢、K 線、五檔、逐筆，都在連動群組 A；最下面是換檔列）、到價提醒。
 // 點自選股的一列換到個股頁，個股頁左上角的「‹」回自選股。沒顯示的頁面照樣掛著（藏起來，display: none）：
 // 換回來不用重新載入 K 線，資料中心照樣更新它們，只是藏起來的不排版、不畫。
 // 「搜尋／編輯」：自選股頁上面出現一列（搜尋加入、完成），自選股面板進入編輯（刪減、排序、管理群組）。
 // 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
+import { createSwitchBar } from './switch-bar.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
 
@@ -47,7 +48,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'phone-back';
-  back.textContent = '‹';
+  back.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4l-6 6 6 6"/></svg>';
   back.setAttribute('aria-label', '回自選股');
   back.addEventListener('click', () => show('list'));
   stockNav.append(back);
@@ -103,10 +104,14 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     editBar.hidden = !on;
   };
   leaveEdit = () => { if (editing) setEditing(false); };
+  // 個股頁整頁往下捲：報價（標題列、大字價格）、今日走勢、K 線、五檔、逐筆；換檔列黏在最下面（底部快捷列正上方）
   slot(stock, 'quote', 'phone-quote');
+  slot(stock, 'intraday', 'phone-intraday');
   slot(stock, 'kline', 'phone-kline');
   slot(stock, 'book', 'phone-book');
   slot(stock, 'trades', 'phone-trades');
+  const switchBar = createSwitchBar(deps);
+  stock.append(switchBar.element);
   slot(alerts, 'alerts', 'phone-alerts-panel');
 
   const off = deps.links.onSelect((group, _id, input) => {
@@ -126,6 +131,6 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
       nav.request('list');
       setEditing(true);
     },
-    dispose: () => { off(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
+    dispose: () => { off(); switchBar.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }
