@@ -129,8 +129,9 @@ try {
   Step 'A args start with the memory node flags' ($xmlText -match '<arguments>--max-semi-space-size=\d+ &quot;[^&]*main\.ts&quot;') $true
   Step 'A has NODE_COMPILE_CACHE in the data dir' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
   Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath (Join-Path $DataA 'cache\compile') -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
-  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）、node 參數與 NODE_COMPILE_CACHE（記憶體那一串之前裝的）：-Update 要加回來。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ ', '<arguments>' -replace '\s*<env name="NODE_COMPILE_CACHE"[^>]*/>', ''
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值），
+  # NODE_COMPILE_CACHE 改成指到別處、單引號、屬性順序相反（獨立查核第 4 點）：-Update 要改回來、只留一份。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ ', '<arguments>--no-warnings --max_semi_space_size=4 ' -replace '<env name="NODE_COMPILE_CACHE"[^>]*/>', "<env value='C:\elsewhere' name='NODE_COMPILE_CACHE'></env>"
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
@@ -144,11 +145,25 @@ try {
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
   Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
   $xmlText = [IO.File]::ReadAllText($xmlA)
-  Step 'A -Update puts the memory node flags back' ($xmlText -match '<arguments>--max-semi-space-size=\d+ &quot;[^&]*main\.ts&quot;') $true
+  Step 'A -Update puts the memory node flags back' ($xmlText -match '<arguments>--max-semi-space-size=\d+ --no-warnings &quot;[^&]*main\.ts&quot;') $true
+  Step 'A -Update drops the old semi-space flag' ([regex]::Matches($xmlText, 'max[-_]semi[-_]space[-_]size').Count) 1
   Step 'A -Update puts NODE_COMPILE_CACHE back' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
   & $Dev -Name $A -Update
   Step 'A second -Update leaves one NODE_COMPILE_CACHE' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'NODE_COMPILE_CACHE').Count) 1
   Step 'A second -Update leaves one node flag' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'max-semi-space-size').Count) 1
+  # 存的資料夾裡有連結（獨立查核第 1 點）：-Update 拿掉 NODE_COMPILE_CACHE、不改連結指到的地方；拿掉連結再跑就放回來。
+  $linkTarget = Join-Path $env:TEMP "istock-probe-link-$PID"
+  New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
+  $link = Join-Path $DataA 'cache\compile\probe-link'
+  cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
+  $targetAcl = (Get-Acl -LiteralPath $linkTarget).Sddl
+  & $Dev -Name $A -Update
+  Step 'A -Update drops NODE_COMPILE_CACHE when the cache has a link' ([IO.File]::ReadAllText($xmlA).Contains('NODE_COMPILE_CACHE')) $false
+  Step 'A -Update leaves the link target alone' ((Get-Acl -LiteralPath $linkTarget).Sddl) $targetAcl
+  cmd.exe /d /c rmdir "$link" | Out-Null
+  Remove-Item -LiteralPath $linkTarget -Recurse -Force
+  & $Dev -Name $A -Update
+  Step 'A -Update puts NODE_COMPILE_CACHE back without the link' ([IO.File]::ReadAllText($xmlA).Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
 
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null

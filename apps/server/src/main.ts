@@ -5,6 +5,7 @@
 // 2. 再載入伺服器的本體（run.ts）：套件沒裝這類載入失敗，只印錯誤代碼與套件名稱，不印 Node 預設帶的本機路徑、exit 1。
 // 3. 自我檢查（--self-check）時，沒接住的錯誤也只印錯誤代碼（一般跑伺服器時照 Node 預設，寫進只有服務帳號讀得到的 log）。
 // 載入本體之前先開「轉好的程式存起來重用」（compile-cache.ts，省記憶體）：之後載入的才用得到。開不成照樣啟動。
+// 服務設定的環境變數已經開了的，先對資料夾：不是伺服器資料夾的 cache/compile 或路上有連結就不啟動、exit 1（獨立查核第 1 點）。
 import { currentNodeProblem, WRONG_NODE_EXIT } from './node-version.ts';
 import { loadFailureDetail, safeErrorDetail } from './safe-error.ts';
 
@@ -25,17 +26,25 @@ if (problem) {
     process.on('uncaughtException', fail);
     process.on('unhandledRejection', fail);
   }
+  let cacheProblem: string | undefined;
   try {
-    (await import('./compile-cache.ts')).enableServerCompileCache(argv);
+    const cache = await import('./compile-cache.ts');
+    cacheProblem = cache.checkStartupCompileCache(argv);
+    if (!cacheProblem) cache.enableServerCompileCache(argv);
   } catch {
     // 開不成：照原本的方式跑（每次啟動重轉）。
   }
   let run: ((args: string[]) => Promise<void>) | undefined;
-  try {
-    ({ run } = await import('./run.ts'));
-  } catch (error) {
-    console.error(`伺服器的程式載入失敗：${loadFailureDetail(error)}`);
+  if (cacheProblem) {
+    console.error(cacheProblem);
     process.exitCode = 1;
+  } else {
+    try {
+      ({ run } = await import('./run.ts'));
+    } catch (error) {
+      console.error(`伺服器的程式載入失敗：${loadFailureDetail(error)}`);
+      process.exitCode = 1;
+    }
   }
   if (run) await run(argv);
   if (crashed) process.exitCode = 1;

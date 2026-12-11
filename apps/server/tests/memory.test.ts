@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMPILE_CACHE_DIR, compileCacheDir } from '../src/compile-cache.ts';
+import { checkActiveCompileCache, COMPILE_CACHE_DIR, compileCacheDir } from '../src/compile-cache.ts';
 import { memorySettingsText, NODE_FLAGS, semiSpaceMb, SEMI_SPACE_MB } from '../src/memory-settings.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 
@@ -29,9 +29,9 @@ test('啟動參數裡的新生代上限：= 與分開兩種寫法、底線的寫
   assert.equal(semiSpaceMb(['--max-semi-space-size', '8']), 8);
   assert.equal(semiSpaceMb(['--max_semi_space_size=2']), 2);
   assert.equal(semiSpaceMb(['--max-old-space-size=4']), undefined);
-  assert.match(memorySettingsText(['--max-semi-space-size=4'], { NODE_COMPILE_CACHE: '/x' }), /^新生代上限 4 MB｜轉好的程式存起來重用$/);
-  assert.match(memorySettingsText([], {}), /新生代沒有設上限.*-Update/);
-  assert.match(memorySettingsText([], {}), /轉好的程式沒有存起來/);
+  assert.match(memorySettingsText(['--max-semi-space-size=4'], '/x/v26'), /^新生代上限 4 MB｜轉好的程式存起來重用$/);
+  assert.match(memorySettingsText([], undefined), /新生代沒有設上限.*-Update/);
+  assert.match(memorySettingsText([], undefined), /轉好的程式沒有存起來/);
 });
 
 test('存轉好的程式的資料夾：伺服器的資料夾已經存在、能用才放（不建立）；自我檢查不放；在 git 的工作樹裡不放', (t) => {
@@ -46,6 +46,56 @@ test('存轉好的程式的資料夾：伺服器的資料夾已經存在、能�
   assert.equal(compileCacheDir(['--self-check', '--data-dir', dir], options), undefined);
   assert.equal(compileCacheDir(['--data-dir', join(REPO, 'apps')], options), undefined, '工作樹裡');
   assert.equal(compileCacheDir(['--data-dir', 'relative'], options), undefined);
+});
+
+test('存的資料夾路上有連結、或不是資料夾：不放（獨立查核第 1 點）', (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'istock-cc-link-')));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const dir = join(base, 'server');
+  const elsewhere = join(base, 'elsewhere');
+  mkdirSync(dir);
+  mkdirSync(elsewhere);
+  const cache = join(dir, ...COMPILE_CACHE_DIR);
+  // Windows 用目錄連結點（不用系統管理員）；lstat 一樣當成符號連結。
+  symlinkSync(elsewhere, join(dir, 'cache'), 'junction');
+  assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, 'cache 是連結');
+  rmSync(join(dir, 'cache'));
+  mkdirSync(join(dir, 'cache'));
+  symlinkSync(elsewhere, cache, 'junction');
+  assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, 'cache/compile 是連結');
+  rmSync(cache);
+  writeFileSync(cache, '');
+  assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, 'cache/compile 是檔案');
+  rmSync(cache);
+  assert.equal(compileCacheDir(['--data-dir', dir], options), cache, 'cache/compile 還不存在：Node 自己建');
+  mkdirSync(cache);
+  assert.equal(compileCacheDir(['--data-dir', dir], options), cache);
+
+  // Node 已經開了的（服務設定的環境變數）：要是這個資料夾底下的版本資料夾、不是連結。
+  const version = join(cache, 'v0-test');
+  assert.equal(checkActiveCompileCache(['--data-dir', dir], undefined, options), undefined, '沒開');
+  mkdirSync(version);
+  assert.equal(checkActiveCompileCache(['--data-dir', dir], version, options), undefined, '對得上');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], join(elsewhere, 'v0-test'), options) ?? '', /不啟動.*-Update/, '別的資料夾');
+  rmSync(version, { recursive: true });
+  symlinkSync(elsewhere, version, 'junction');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], version, options) ?? '', /不啟動/, '版本資料夾是連結');
+});
+
+test('服務設定的環境變數指到別的資料夾：不啟動、說原因（exit 1）', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'istock-cc-env-'));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+  const dir = join(base, 'server');
+  mkdirSync(dir);
+  const childEnv = { ...process.env };
+  childEnv.NODE_COMPILE_CACHE = join(base, 'elsewhere');
+  const result = spawnSync(process.execPath, [MAIN, '--data-dir', dir, '--port', '0', '--clock', 'fast', '--speed', '60', '--run-for', '1'], { encoding: 'utf8', timeout: 60_000, env: childEnv });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /轉好的程式存的資料夾.*不啟動/);
+  // 指到伺服器資料夾的 cache/compile：照常啟動。
+  childEnv.NODE_COMPILE_CACHE = join(dir, ...COMPILE_CACHE_DIR);
+  const ok = spawnSync(process.execPath, [MAIN, '--data-dir', dir, '--port', '0', '--clock', 'fast', '--speed', '60', '--run-for', '1'], { encoding: 'utf8', timeout: 60_000, env: childEnv });
+  assert.equal(ok.status, 0, ok.stderr);
 });
 
 test('第二次啟動起用存起來的：放在伺服器資料夾的 cache/compile/，主執行緒與儲存的背景執行緒都用', (t) => {
@@ -71,6 +121,7 @@ test('第二次啟動起用存起來的：放在伺服器資料夾的 cache/comp
   const third = run();
   assert.equal(third.status, 0, third.stderr);
   assert.match(third.stderr, /retrieving transpile cache for StrippedTypeScript \S*writer-worker\.ts\.\.\.success/);
+  assert.match(third.stderr, /retrieving transpile cache for StrippedTypeScript \S*reader-worker\.ts\.\.\.success/);
   assert.match(third.stderr, /retrieving transpile cache for StrippedTypeScript \S*run\.ts\.\.\.success/);
   assert.equal(readdirSync(join(cache, versions[0]!)).length, files.length, '沒改過的程式不再多存');
 });

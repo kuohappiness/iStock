@@ -22,12 +22,12 @@ export function semiSpaceMb(execArgv: readonly string[]): number | undefined {
   return found;
 }
 
-/** status 的那一行。 */
-export function memorySettingsText(execArgv: readonly string[], env: Readonly<Record<string, string | undefined>>): string {
+/** status 的那一行。cacheDir 是 Node 實際在用的（module.getCompileCacheDir()；有設環境變數但沒開成時是 undefined）。 */
+export function memorySettingsText(execArgv: readonly string[], cacheDir: string | undefined): string {
   const semi = semiSpaceMb(execArgv);
   const parts = [
     semi === undefined ? '新生代沒有設上限（服務設定沒有 --max-semi-space-size：照安裝說明用系統管理員身分跑一次服務安裝腳本的 -Update，再重開服務）' : `新生代上限 ${semi} MB`,
-    env.NODE_COMPILE_CACHE ? '轉好的程式存起來重用' : '轉好的程式沒有存起來（第一次啟動，或資料夾不能用）',
+    cacheDir ? '轉好的程式存起來重用' : '轉好的程式沒有存起來（第一次啟動，或資料夾不能用）',
   ];
   return parts.join('｜');
 }
