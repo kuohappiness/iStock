@@ -166,7 +166,7 @@ test('installer/istock-shortcut.ps1：建出開控制面板、帶 iStock 圖示�
     const [target, args, icon] = read.stdout.trim().split('|');
     assert.match(target, /powershell\.exe$/i);
     assert.match(args, /-WindowStyle Hidden .*istock-panel\.ps1/);
-    assert.match(icon, /assets\\icons\\istock\.ico,0$/i);
+    assert.match(icon, /assets\\icons\\istock-app\.ico,0$/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
