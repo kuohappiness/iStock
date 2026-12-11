@@ -247,12 +247,13 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
 function synthWithGaps() {
   const gaps: { from: number; to: number }[] = [];
   const resolved: { from: number; to: number }[] = [];
+  const published: { bar: Bar; change: BarChange }[] = [];
   const s = createBarSynthesizer({
     priceDecimals: () => 2, graceMicros: 2_000_000,
-    events: { onBar() {}, onLiveBar() {}, onGap: (g) => gaps.push({ from: g.from, to: g.to }), onGapResolved: (g) => resolved.push({ from: g.from, to: g.to }) },
+    events: { onBar: (bar, change) => published.push({ bar, change }), onLiveBar() {}, onGap: (g) => gaps.push({ from: g.from, to: g.to }), onGapResolved: (g) => resolved.push({ from: g.from, to: g.to }) },
   });
   s.reset(DAY);
-  return { s, gaps, resolved };
+  return { s, gaps, resolved, published };
 }
 
 const historyBar = (hms: string, price: number, volume: number): Bar => ({
@@ -443,7 +444,7 @@ function rng(seed: number) {
 }
 
 test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
-  const { s, resolved } = synthWithGaps();
+  const { s, resolved, published } = synthWithGaps();
   s.liveStarted(ID, t('09:02:30'));
   s.trade(trade('09:02:40', 10000, 1000));
   s.tick(t('09:03:02'));
@@ -463,7 +464,9 @@ test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算�
   assert.equal(s.pending(ID), undefined);
   assert.equal(s.bars(ID).find((b) => b.start === t('09:02:00'))?.incomplete, undefined);
   // 換上歷史 K 之後才到的那一分鐘的成交：正式的那一根還是歷史 K，即時合成的那一份照樣更新。
+  const sent = published.length;
   s.trade(trade('09:02:58', 12000, 300));
+  assert.deepEqual(published.slice(sent), [], '換上歷史 K 的那一分鐘：即時的成交不再送出（裝置與資料庫留著歷史 K）');
   assert.deepEqual(pick(s.bars(ID).find((b) => b.start === t('09:02:00'))!), pick(historyBar('09:02:00', 10000, 2500)));
   assert.equal(s.liveBars(ID).find((b) => b.start === t('09:02:00'))?.high, 12000);
 });
