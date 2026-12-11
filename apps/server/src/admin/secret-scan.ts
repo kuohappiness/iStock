@@ -7,9 +7,10 @@
 // - 比對一律在服務（伺服器的帳號）裡做：使用者的帳號那邊（istock-admin）只把文字裡像金鑰的字段（tokens）經管理通道
 //   送給服務，服務回哪幾段對得上。金鑰、片段與它們的雜湊都不離開服務（審查：給雜湊的話可以離線猜回整把）。
 //   服務那邊有次數限制（createCheckBudget），每次比對記一筆 log。
-// - 掃檔是非同步的，一段一段讀（CHUNK），段與段之間讓出主執行緒（伺服器裡跑時推播不停）；讀出來的位元組直接比，不轉成字串。
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+// - 掃檔是非同步的，一段一段讀（CHUNK），連續做事超過 YIELD_MS 就讓出主執行緒（伺服器裡跑時推播不停）；讀出來的位元組直接比，不轉成字串。
+import { randomInt } from 'node:crypto';
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { realish } from '../storage/data-dir.ts';
 
 /** API 金鑰開頭這麼多個字對得上就算：`shioaji` 的標準錯誤印出的就是這一段。 */
@@ -28,6 +29,11 @@ const TOKEN = new RegExp(`[A-Za-z0-9+/=%_-]{${PREFIX},}`, 'g');
  * 一段在一般的電腦上比對約幾毫秒，段與段之間讓出主執行緒）。
  */
 export const CHUNK = 256 * 1024;
+/**
+ * 連續做事最多幾毫秒就讓出主執行緒一次（伺服器裡跑時推播不停）。檔案操作用同步的：非同步的每個檔要多等好幾趟執行緒池，
+ * 4.5 萬個小檔慢了約 8 倍（雲端量過）；同步的一次只卡一個檔案操作加最多這麼多毫秒。
+ */
+const YIELD_MS = 5;
 /** 段與段之間重疊幾個位元組：最長的比對片段（WHOLE_MAX 個字）寫成 UTF-16 是兩倍，跨段的也要完整落在重疊裡。 */
 const CHUNK_OVERLAP = 2 * WHOLE_MAX;
 /** 送給服務的字段最長幾個字：更長的切成重疊 OVERLAP 個字的幾段（管理通道一行最多 64 KB）。 */
@@ -74,17 +80,16 @@ export interface MatchTargets {
   whole: readonly string[];
 }
 
-/** 比對的索引：每個片段開頭 PREFIX 個位元組的雜湊（Rabin–Karp，模 2^31 - 1），滑動時每個位置只算一次。 */
+/**
+ * 比對的索引：Rabin–Karp（模 2^31 - 1）。每種長度的片段各滑一個「整段長度」的雜湊，只有整段的雜湊對上才查表、逐字核對。
+ * 不用片段開頭幾個字當索引：那樣內容和片段的開頭一樣時會多做一次核對，比對的時間看得出來，可以從已知的開頭一個字一個字往後推
+ * （第 12 項第一輪審查 R1-2）。底數每個比對器隨機挑，外人算不出哪些字串的雜湊會撞在一起。
+ */
 const MOD = 2_147_483_647;
-const BASE = 257;
-/** BASE 的 PREFIX - 1 次方：滑動時拿掉最前面那個位元組用。 */
-const DROP = Array.from({ length: PREFIX - 1 }).reduce<number>((p) => (p * BASE) % MOD, 1);
 /** 雜湊的快篩：先查這張表，有的才去 Map 找片段（大部分位置在這裡就結束）。 */
 const FILTER_BITS = 20;
 /** 像金鑰的字（和 TOKEN 同一組：英數字與 + / = % _ -）：一個位元組一格。 */
 const IS_TOKEN = Uint8Array.from({ length: 256 }, (_, b) => (/[A-Za-z0-9+/=%_-]/.test(String.fromCharCode(b)) ? 1 : 0));
-
-const hashOf = (bytes: Uint8Array, at: number) => { let h = 0; for (let k = 0; k < PREFIX; k++) h = (h * BASE + bytes[at + k]!) % MOD; return h; };
 
 export function createMatcher(targets: MatchTargets): Matcher {
   /** 要找的片段（字）：永豐兩把的片段（PREFIX、MIN_RUN、MIN_RUN_B64 三種長度）與保管處其他的值整段比的那幾段。 */
@@ -108,35 +113,50 @@ export function createMatcher(targets: MatchTargets): Matcher {
     if (value && !any) unchecked++;
   }
   // 片段一律用 UTF-8 的位元組比（金鑰與 TOKEN 切出來的段都是 ASCII，和原本用 latin1 讀檔、用字比的結果一樣）。
-  // 照開頭 PREFIX 個位元組的雜湊分組：每個位置只算一次雜湊、查一次，對得上的才逐字核對（雜湊撞到的在核對時排掉）。
-  const index = new Map<number, Uint8Array[]>();
+  // 底數小於 2^21：h × base 在 2^52 以內，用浮點數算也是精確的。
+  const base = randomInt(1 << 8, 1 << 21);
   const filter = new Uint8Array(1 << FILTER_BITS);
   const mask = (1 << FILTER_BITS) - 1;
+  /**
+   * 一種長度一組：那個長度的片段照整段的雜湊分好。out[b] 是滑動時拿掉最前面那個位元組 b 要加的值（-b × base^length 模 MOD），
+   * 每個位置只要取一次餘數：h × base + out[b] + 新的位元組都在 2^53 以內。
+   */
+  const groups = new Map<number, { length: number; out: Float64Array; index: Map<number, Uint8Array[]> }>();
+  const hashOf = (bytes: Uint8Array, at: number, length: number) => { let h = 0; for (let k = 0; k < length; k++) h = (h * base + bytes[at + k]!) % MOD; return h; };
   for (const needle of needles) {
     const bytes = Buffer.from(needle, 'utf8');
     if (bytes.length < PREFIX) continue;
-    const h = hashOf(bytes, 0);
-    filter[h & mask] = 1;
-    const list = index.get(h);
-    if (list) list.push(bytes); else index.set(h, [bytes]);
-  }
-  /** bytes[start, end) 裡有沒有任何片段。 */
-  const findIn = (bytes: Uint8Array, start: number, end: number): boolean => {
-    if (end - start < PREFIX || !index.size) return false;
-    let h = hashOf(bytes, start);
-    for (let i = start; ; i++) {
-      if (filter[h & mask]) {
-        for (const needle of index.get(h) ?? []) {
-          if (i + needle.length > end) continue;
-          let k = 0;
-          while (k < needle.length && bytes[i + k] === needle[k]) k++;
-          if (k === needle.length) return true;
-        }
-      }
-      if (i + PREFIX >= end) return false;
-      h = (h - ((bytes[i]! * DROP) % MOD) + MOD) % MOD;
-      h = (h * BASE + bytes[i + PREFIX]!) % MOD;
+    let group = groups.get(bytes.length);
+    if (!group) {
+      let pow = 1;
+      for (let k = 0; k < bytes.length; k++) pow = (pow * base) % MOD;
+      const out = Float64Array.from({ length: 256 }, (_, b) => (MOD - ((b * pow) % MOD)) % MOD);
+      groups.set(bytes.length, (group = { length: bytes.length, out, index: new Map() }));
     }
+    const h = hashOf(bytes, 0, bytes.length);
+    filter[h & mask] = 1;
+    const list = group.index.get(h);
+    if (list) list.push(bytes); else group.index.set(h, [bytes]);
+  }
+  const byLength = [...groups.values()].sort((x, y) => x.length - y.length);
+  /** bytes[start, end) 裡有沒有任何片段：每種長度從頭滑到尾，整段的雜湊對上才核對。 */
+  const findIn = (bytes: Uint8Array, start: number, end: number): boolean => {
+    for (const { length, out, index } of byLength) {
+      if (end - start < length) break;
+      let h = hashOf(bytes, start, length);
+      for (let i = start; ; i++) {
+        if (filter[h & mask]) {
+          for (const needle of index.get(h) ?? []) {
+            let k = 0;
+            while (k < length && bytes[i + k] === needle[k]) k++;
+            if (k === length) return true;
+          }
+        }
+        if (i + length >= end) break;
+        h = (h * base + out[bytes[i]!]! + bytes[i + length]!) % MOD;
+      }
+    }
+    return false;
   };
   /** 一段位元組裡有幾段像金鑰的字（至少 PREFIX 個）裡有片段。 */
   const countRuns = (bytes: Uint8Array, length: number): number => {
@@ -151,7 +171,9 @@ export function createMatcher(targets: MatchTargets): Matcher {
   };
   /** 去掉 NUL 的那一份（重複用，不夠大才換）。 */
   let stripped = new Uint8Array(0);
-  const count = (bytes: Uint8Array): number => {
+  const count = (given: Uint8Array): number => {
+    // 一律換成一般的 Uint8Array（Buffer 是它的子類別）：findIn 與 countRuns 只看到一種型別，跑得比較快。
+    const bytes = new Uint8Array(given.buffer, given.byteOffset, given.length);
     const plain = countRuns(bytes, bytes.length);
     if (bytes.indexOf(0) < 0) return plain;
     if (stripped.length < bytes.length) stripped = new Uint8Array(bytes.length);
@@ -159,7 +181,7 @@ export function createMatcher(targets: MatchTargets): Matcher {
     for (let i = 0; i < bytes.length; i++) if (bytes[i] !== 0) stripped[m++] = bytes[i]!;
     return Math.max(plain, countRuns(stripped, m));
   };
-  const match = (token: string) => { const bytes = Buffer.from(token, 'utf8'); return findIn(bytes, 0, bytes.length); };
+  const match = (token: string) => { const b = Buffer.from(token, 'utf8'); return findIn(new Uint8Array(b.buffer, b.byteOffset, b.length), 0, b.length); };
   return Object.assign(match, { unchecked, count });
 }
 
@@ -201,9 +223,9 @@ export function createCheckBudget(options: { capacity: number; refillMs: number;
 /**
  * 讀一個檔，每次讀 CHUNK 個位元組，接在上一段最後 CHUNK_OVERLAP 個位元組後面交給 onChunk（buffer 重複用：onChunk 拿到的那一段只在呼叫的當下有效），
  * 最長的片段寫成 UTF-16 跨段也看得到；重疊造成的重複不扣，寧可多算。不照「行」切：沒有換行的大檔也一樣一段一段讀。
- * 每段之後讓出主執行緒（伺服器裡跑時推播不停）。回 onChunk 的總和；讀不到丟出錯誤。
+ * 每段之後呼叫 pause（該讓出主執行緒時讓出）。回 onChunk 的總和；讀不到丟出錯誤。
  */
-async function readInChunks(path: string, buffer: Buffer, onChunk: (chunk: Buffer) => number): Promise<number> {
+async function readInChunks(path: string, buffer: Buffer, onChunk: (chunk: Buffer) => number, pause: () => Promise<void>): Promise<number> {
   const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
@@ -217,12 +239,20 @@ async function readInChunks(path: string, buffer: Buffer, onChunk: (chunk: Buffe
       found += onChunk(buffer.subarray(0, length));
       kept = Math.min(CHUNK_OVERLAP, length);
       buffer.copy(buffer, 0, length - kept, length);
-      await new Promise((r) => setImmediate(r));
+      await pause();
     }
     return found;
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * 真正的位置（解開符號連結與目錄連結點）。拿不到時（Windows 上使用者的帳號對服務帳號私有的資料夾是 EPERM，
+ * docs/tasks/skeleton.md〈平台事實〉）用上一層的真正位置接上名稱，和 storage/data-dir.ts 的 checkAdminDataDir 一樣。
+ */
+function realOf(path: string): string {
+  try { return realish(path); } catch { return join(realish(dirname(resolve(path))), basename(path)); }
 }
 
 export interface ScanResult {
@@ -249,11 +279,14 @@ export interface ScanOptions {
   pathKey?: (path: string) => string;
   /** 最上層的位置不存在時不算沒讀到（例如沒有用過 PowerShell 就沒有指令歷史）。沒給的位置不存在就算沒讀到。 */
   optional?: (path: string) => boolean;
+  /** 連續做事最多幾毫秒就讓出主執行緒一次（預設 YIELD_MS；測試給 0 = 每個檔、每段都讓）。 */
+  yieldMs?: number;
 }
 
 /**
  * 掃好幾個位置（檔或資料夾，資料夾往下全部），每個檔一段一段交給 onChunk（見 readInChunks）。不跟著連結走。
- * 一個位置在另一個位置裡面時只掃一次：資料夾照真正的位置比，檔照完整的路徑比（只記最上層的位置，不記每個檔）。
+ * 一個位置在另一個位置裡面時只掃一次，跳過的資料夾也一樣：照真正的位置比。真正的位置只對最上層的位置與 skipDirs 各算一次，
+ * 往下是上一層的真正位置接上名稱（不跟著連結走，所以一樣），不必讀每個資料夾本身（使用者的帳號讀不到的也比得到）。
  */
 export async function scanPaths(paths: readonly string[], onChunk: (chunk: Buffer) => number, options: ScanOptions = {}): Promise<ScanResult> {
   const result: ScanResult = { found: 0, files: 0, unread: 0, hits: [], unreadPaths: [] };
@@ -262,48 +295,52 @@ export async function scanPaths(paths: readonly string[], onChunk: (chunk: Buffe
   const missed = (path: string) => { result.unread++; result.unreadPaths.push(where(path)); };
   const skip = options.skip ?? (() => false);
   const key = options.pathKey ?? ((p: string) => p);
-  /** 資料夾的真正位置；讀不到丟出錯誤。 */
-  const realKey = (path: string) => key(realpathSync.native(path));
   const skipDirs = new Set<string>();
-  for (const dir of options.skipDirs ?? []) { try { skipDirs.add(key(realish(dir))); } catch { /* 不存在的就沒有東西要跳過 */ } }
-  /** 最上層的位置：資料夾的真正位置與檔的完整路徑。掃到其中一個就記進 seen，之後再遇到不掃。 */
-  const rootDirs = new Set<string>();
-  const rootFiles = new Set<string>();
-  for (const path of paths) {
-    try {
-      if (lstatSync(path).isDirectory()) rootDirs.add(realKey(path)); else rootFiles.add(resolve(path));
-    } catch { /* 不存在或讀不到的，輪到它的時候算沒讀到 */ }
-  }
+  for (const dir of options.skipDirs ?? []) { try { skipDirs.add(key(realOf(dir))); } catch { /* 上一層也拿不到：那裡也走不進去 */ } }
+  /** 最上層的位置的真正位置（拿不到的是 undefined：輪到它時照樣試著讀，讀不到算沒讀到）。掃到其中一個就記進 seen，之後再遇到不掃。 */
+  const tops = paths.map((path) => { try { return realOf(path); } catch { return undefined; } });
+  const topKeys = new Set(tops.filter((t): t is string => t !== undefined).map(key));
   const seen = new Set<string>();
+  /** 第一次走到某個最上層的位置回 true；之後回 false（已經掃過）。 */
+  const first = (real: string | undefined) => {
+    if (real === undefined) return true;
+    const k = key(real);
+    if (!topKeys.has(k)) return true;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  };
   const buffer = Buffer.allocUnsafe(CHUNK + CHUNK_OVERLAP);
-  const visit = async (path: string, top: boolean) => {
+  const yieldMs = options.yieldMs ?? YIELD_MS;
+  let since = performance.now();
+  const pause = async () => {
+    if (performance.now() - since < yieldMs) return;
+    await new Promise((r) => setImmediate(r));
+    since = performance.now();
+  };
+  const visit = async (path: string, real: string | undefined, top: boolean) => {
     if (skip(path)) return;
+    await pause();
     let stat;
     try { stat = lstatSync(path, { throwIfNoEntry: false }); } catch { missed(path); return; }
     if (!stat) { if (top && !options.optional?.(path)) missed(path); return; }
     if (stat.isSymbolicLink()) { if (top) missed(path); return; }
     if (stat.isDirectory()) {
-      if (skipDirs.size || rootDirs.size) {
-        let real: string;
-        try { real = realKey(path); } catch { missed(path); return; }
-        if (skipDirs.has(real)) return;
-        if (rootDirs.has(real)) { if (seen.has(real)) return; seen.add(real); }
-      }
+      if (real !== undefined && skipDirs.has(key(real))) return;
+      if (!first(real)) return;
       let names: string[];
       try { names = readdirSync(path); } catch { missed(path); return; }
-      for (const name of names) await visit(join(path, name), false);
+      for (const name of names) await visit(join(path, name), real === undefined ? undefined : join(real, name), false);
       return;
     }
-    if (!stat.isFile()) return;
-    const file = resolve(path);
-    if (rootFiles.has(file)) { if (seen.has(file)) return; seen.add(file); }
+    if (!stat.isFile() || !first(real)) return;
     try {
-      const count = await readInChunks(path, buffer, onChunk);
+      const count = await readInChunks(path, buffer, onChunk, pause);
       result.found += count;
       result.files++;
       if (count) result.hits.push({ ...where(path), count });
     } catch { missed(path); }
   };
-  for (; root < paths.length; root++) await visit(paths[root]!, true);
+  for (; root < paths.length; root++) await visit(paths[root]!, tops[root], true);
   return result;
 }

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomInt } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHUNK, createMatcher, scanPaths, variants } from '../src/admin/secret-scan.ts';
@@ -53,31 +53,46 @@ test('沒有換行的大檔（全部是像金鑰的字）一段一段讀：跨�
   assert.ok(result.found >= 1, '跨段的片段找得到（重疊造成的重複不扣）');
 });
 
-test('永豐兩把的每一個片段，放在二進位檔分段最壞的位置（原樣與 UTF-16）都找得到，沒有略過或抽樣', async (t) => {
-  const dir = tempDirFor(t);
+test('永豐兩把的每一個片段（原樣與 UTF-16）夾在二進位資料裡都找得到，沒有略過或抽樣；少一個字的不算', () => {
+  const match = matcher();
   const all = fragments();
-  // 每個片段：從分段前 len - 1 個位元組開始（只差最後一個位元組在分段後），UTF-16 的是兩倍長；前後是隨機的二進位資料。
-  let n = 0;
   for (const frag of all) {
     for (const wide of [false, true]) {
-      const bytes = Buffer.from(frag, wide ? 'utf16le' : 'latin1');
-      const file = randomBytes(FIRST + 2000);
-      // 前後各放一個不是像金鑰的字，片段不會和隨機的字連成更長的一段而剛好對上別的。
-      file[FIRST - bytes.length] = 0x20;
-      bytes.copy(file, FIRST - bytes.length + 1);
-      file[FIRST + 1] = 0x20;
-      writeFileSync(join(dir, `f${n++}.bin`), file);
+      // 前後是隨機的二進位資料，各隔一個不是像金鑰的字：片段不會和隨機的字連成更長的一段而剛好對上別的。
+      const bytes = Buffer.concat([randomBytes(300), Buffer.from(' '), Buffer.from(frag, wide ? 'utf16le' : 'latin1'), Buffer.from(' '), randomBytes(300)]);
+      assert.ok(match.count(bytes) >= 1, `${frag.length} 個字的片段${wide ? '（UTF-16）' : ''}`);
     }
+  }
+  assert.ok(all.length > 100, `片段共 ${all.length} 個`);
+  const short = Buffer.concat([Buffer.from(' '), Buffer.from(SECRET.slice(3, 26), 'latin1'), Buffer.from(' ')]);
+  assert.equal(match.count(short), 0);
+  assert.equal(match.count(Buffer.from(` ${API.slice(0, 9)} `, 'latin1')), 0);
+});
+
+test('片段跨過第 1、2、3 個分段（最後一個有內容的位元組在分段後）也找得到，每一處只算一次', async (t) => {
+  const dir = tempDirFor(t);
+  const kinds: [string, string, boolean][] = [
+    ['raw24', SECRET.slice(5, 29), false],
+    ['raw10', API.slice(0, 10), false],
+    ['wide24', SECRET.slice(11, 35), true],
+    ['wide32', variants(SECRET).base64[0]!.slice(2, 34), true],
+  ];
+  for (const [name, frag, wide] of kinds) {
+    const file = randomBytes(3 * CHUNK + 2000);
+    const bytes = Buffer.from(frag, wide ? 'utf16le' : 'latin1');
+    for (const boundary of [CHUNK, 2 * CHUNK, 3 * CHUNK]) {
+      // UTF-16 的最後一個位元組是 NUL：再往後 1 個位元組，讓最後一個有內容的位元組落在分段後。
+      const at = boundary - bytes.length + (wide ? 2 : 1);
+      file[at - 1] = 0x20;
+      bytes.copy(file, at);
+      file[at + bytes.length] = 0x20;
+    }
+    writeFileSync(join(dir, `${name}.bin`), file);
   }
   const match = matcher();
   const result = await scanPaths([dir], (chunk) => match.count(chunk));
   assert.equal(result.unread, 0);
-  assert.equal(result.files, all.length * 2);
-  assert.equal(result.hits.length, all.length * 2, `每個檔都找到（${all.length} 個片段 × 原樣與 UTF-16）`);
-  // 少一個字的不算（規則沒有被放寬）。
-  const short = Buffer.concat([Buffer.from(' '), Buffer.from(SECRET.slice(3, 26), 'latin1'), Buffer.from(' ')]);
-  assert.equal(match.count(short), 0);
-  assert.equal(match.count(Buffer.from(` ${API.slice(0, 9)} `, 'latin1')), 0);
+  assert.deepEqual(result.hits.map((h) => [h.path, h.count]).sort(), kinds.map(([name]) => [`${name}.bin`, 3]).sort());
 });
 
 test('一段的大小有上限、緩衝區重複用（記憶體不跟著檔案大小長）、段與段之間讓出主執行緒', async (t) => {
@@ -91,7 +106,7 @@ test('一段的大小有上限、緩衝區重複用（記憶體不跟著檔案�
   const spin = () => { ticks++; if (!done) setImmediate(spin); };
   setImmediate(spin);
   const ticksAt: number[] = [];
-  await scanPaths([dir], (chunk) => { sizes.push(chunk.length); buffers.add(chunk.buffer); ticksAt.push(ticks); return 0; });
+  await scanPaths([dir], (chunk) => { sizes.push(chunk.length); buffers.add(chunk.buffer); ticksAt.push(ticks); return 0; }, { yieldMs: 0 });
   done = true;
   assert.ok(sizes.length >= 6);
   assert.ok(sizes.every((n) => n <= CHUNK + 512), '每段最多 CHUNK 加重疊');
@@ -171,6 +186,25 @@ test('使用者那邊：指令歷史的位置用別的寫法（經過連結）�
   const history = join(outside, 'alias', 'repo');
   const got = await scanUserSide(join(real, 'repo'), async (tokens) => { sent.push(...tokens); return []; }, { historyDirs: () => [history], commandLines: async () => ['node'], pathKey });
   assert.equal(got.files, 1);
+  assert.ok(!sent.some((s) => s.includes(API.slice(0, 10))), '錄行情的資料夾的字段沒有送');
+});
+
+test('使用者那邊：拿不到錄行情的資料夾的真正位置（Windows 上服務帳號私有的資料夾是 EPERM）也照樣跳過，不算讀不到', async (t) => {
+  const repo = tempDirFor(t);
+  const recordings = join(repo, '.local', 'recordings');
+  mkdirSync(recordings, { recursive: true });
+  writeFileSync(join(recordings, 'r.txt'), `x ${API} y`);
+  writeFileSync(join(repo, 'notes.txt'), 'nothing here');
+  // 換掉 realpathSync.native：錄行情的資料夾與它底下回 EPERM（雲端用 root 跑，改權限擋不住）。
+  const original = fs.realpathSync.native;
+  fs.realpathSync.native = ((path: string) => {
+    if (String(path).startsWith(recordings)) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return original(path);
+  }) as typeof original;
+  t.after(() => { fs.realpathSync.native = original; });
+  const sent: string[] = [];
+  const got = await scanUserSide(repo, async (tokens) => { sent.push(...tokens); return []; }, { historyDirs: () => [], commandLines: async () => ['node'], pathKey });
+  assert.deepEqual({ files: got.files, unread: got.unread }, { files: 1, unread: 0 });
   assert.ok(!sent.some((s) => s.includes(API.slice(0, 10))), '錄行情的資料夾的字段沒有送');
 });
 

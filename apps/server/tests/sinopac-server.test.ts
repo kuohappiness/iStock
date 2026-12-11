@@ -262,13 +262,16 @@ test('8-2 check-secrets 照真正的位置認錄行情的資料夾：從別的�
   assert.deepEqual({ found: viaAlias.found, unread: viaAlias.unread }, { found: 0, unread: 0 }, '錄行情的資料夾只比永豐的兩把，經過別的寫法也一樣');
   assert.deepEqual(viaAlias.budget, { left: 59, refillMs: 60_000 }, '回剩幾次比對，istock-admin 照這個分批');
   // .local 換成連結（真正的位置不在 repo 裡）：錄行情的資料夾算沒讀到，指到的地方不再當成錄行情的資料夾跳過。
-  const elsewhere = join(outside, 'elsewhere');
+  // 指到的地方在暫存（一個掃描位置）底下：那裡照其他位置的規則掃，保管處其他的值找得到。
+  const elsewhere = join(real, 'elsewhere');
   mkdirSync(join(elsewhere, 'recordings'), { recursive: true });
+  writeFileSync(join(elsewhere, 'recordings', 'other.txt'), `x ${token} y\n`);
   rmSync(join(repo, '.local'), { recursive: true, force: true });
   symlinkSync(elsewhere, join(repo, '.local'), 'junction');
-  const linked = await commands['check-secrets']!({}) as Result;
+  const linked = await commands['check-secrets']!({}) as Result & { hits: { at: string; path: string; count: number }[] };
   assert.equal(linked.unread, 1);
   assert.deepEqual(linked.unreadPaths, [{ at: '錄的行情', path: '.' }]);
+  assert.deepEqual(linked.hits, [{ at: '暫存', path: join('elsewhere', 'recordings', 'other.txt'), count: 1 }]);
 });
 
 test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {
