@@ -190,7 +190,12 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         const i = next++;
         const c = contracts[i]!;
         const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${c.code}/info`, { security_type: 'STK', region: 'TW', exchange: c.exchange });
-        if (result.ok) { infos[i] = result.value; continue; }
+        if (result.ok) {
+          // 回來的要是問的那一檔（骨架回顧 W4）：代號對不上的當成查不到、跳過，不把別檔的名稱與參考價放到這個代號上。
+          if (typeof result.value === 'object' && result.value !== null && result.value.code === c.code) infos[i] = result.value;
+          else note([{ code: 'contract.info-mismatch', message: '' }]);
+          continue;
+        }
         // 單一檔不認得（下市之類）跳過；其他錯誤整份停下。
         const mapped = adapterError(result.error);
         if (mapped.error.code === 'unknownInstrument') { note([{ code: 'contract.info-missing', message: '' }]); continue; }

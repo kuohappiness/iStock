@@ -41,6 +41,8 @@ export interface FakeShioaji {
   quota: number;
   /** 上傳的網頁程式（GET /api/v1/apps 回 { apps }；1.8.0 內嵌的儀表板讀 `e.apps??[]`，每一項是名稱）。測試可以放別的格式。 */
   apps: unknown[];
+  /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
+  patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
   advance(now: number): void;
   /** 直接送一個 SSE 事件（測試寫死的例子）。 */
@@ -105,7 +107,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -138,11 +140,12 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       const inst = list.value.instruments.find((i) => i.symbol === code);
       if (!inst) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
       const d = list.value.days.find((x) => x.instrument === inst.instrument);
-      json(res, 200, {
+      const body: Record<string, unknown> = {
         code, exchange: exchangeFor(indexOf.get(code) ?? 1), region: 'TW', security_type: 'STK', dataset: 'TW/STK', name: inst.name, category: '24', unit: LOT,
         reference: price(d?.referencePrice) ?? null, limit_up: price(d?.limitUp) ?? null, limit_down: price(d?.limitDown) ?? null,
         update_date: (d?.tradingDay ?? options.day).replaceAll('-', '/'), day_trade: 'Yes', margin_shortable: false, sbl_shortable: false, below_ref_shortable: false,
-      });
+      };
+      json(res, 200, fake.patchInfo ? fake.patchInfo(code, body) : body);
       return;
     }
     const body = method === 'POST' ? await readBody(req) as Record<string, unknown> : {};
@@ -233,6 +236,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set quota(value: number) { fake.quota = value; },
     get recovering() { return fake.recovering; },
     set recovering(value: boolean) { fake.recovering = value; },
+    get patchInfo() { return fake.patchInfo; },
+    set patchInfo(value) { fake.patchInfo = value; },
     get apps() { return fake.apps; },
     set apps(value: unknown[]) { fake.apps = value; },
     failNext(path, status, code) { fails.set(path, { status, code }); },

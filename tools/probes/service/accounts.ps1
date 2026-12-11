@@ -33,6 +33,17 @@ function Wait-For([scriptblock]$Check, [int]$Seconds) {
   while ((Get-Date) -lt $end) { if (& $Check) { return $true }; Start-Sleep -Milliseconds 500 }
   return [bool](& $Check)
 }
+# 有寫入類權限（寫檔、加檔、刪除、改權限、改擁有者）的帳號，照 SID 排好、逗號隔開。
+function Writers([string]$Path) {
+  $w = [Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+  @((Get-Acl -LiteralPath $Path).Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $w) } |
+    ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique) -join ','
+}
+function CanRead([string]$Path, [string]$Account) {
+  $sid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
+  $r = [Security.AccessControl.FileSystemRights]'ReadAndExecute'
+  [bool]((Get-Acl -LiteralPath $Path).Access | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $sid -and (($_.FileSystemRights -band $r) -eq $r) })
+}
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function KeyReady([string]$Data) { Test-Path -LiteralPath (Join-Path $Data 'admin\admin.key') }
 function Has-Event([string]$Data, [string]$Event) {
@@ -63,6 +74,16 @@ try {
   $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($svc.ProcessId)" | Where-Object { $_.Name -eq 'node.exe' } | Select-Object -First 1
   $owner = if ($child) { Invoke-CimMethod -InputObject $child -MethodName GetOwner } else { $null }
   Step 'A node runs as' $(if ($owner) { "$($owner.Domain)\$($owner.User)" } else { 'not found' }) "NT SERVICE\$A"
+
+  # ── 骨架回顧 S5：SYSTEM 的 Tailscale 排程寫結果的資料夾只有 SYSTEM、Administrators 寫得進去，服務帳號讀得到；伺服器帶 --serve-status-dir ──
+  # （執行機沒裝 Tailscale，排程本身不建；資料夾與參數照樣有。）
+  $statusA = Join-Path $Base "service\$A\tailscale"
+  $xmlA = Join-Path $Base "service\$A\$A.xml"
+  Step 'A status dir exists' (Test-Path -LiteralPath $statusA) $true
+  Step 'A status dir owner' ((Get-Acl -LiteralPath $statusA).GetOwner([Security.Principal.SecurityIdentifier]).Value) 'S-1-5-32-544'
+  Step 'A status dir writers' (Writers $statusA) 'S-1-5-18,S-1-5-32-544'
+  Step 'A status dir readable by service account' (CanRead $statusA "NT SERVICE\$A") $true
+  Step 'A service args have --serve-status-dir' ([IO.File]::ReadAllText($xmlA).Contains('--serve-status-dir')) $true
 
   # ── 保持清醒 ──
   $held = Wait-For { (& $Powercfg /requests | Out-String) -match 'powershell\.exe' } 60
@@ -100,11 +121,15 @@ try {
 
   # ── 服務跑的 Node（骨架回顧改善 6，S8）：註冊時用 toolchain 固定的版本；-Update 把別的 node 換回來、不改啟動方式 ──
   $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
-  $xmlA = Join-Path $Base "service\$A\$A.xml"
   function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
   Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
-  [IO.File]::WriteAllText($xmlA, ([IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>'), (New-Object Text.UTF8Encoding($false)))
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）：-Update 要加回來。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', ''
+  [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
+  Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
   & $Dev -Name $A -Update
+  Step 'A -Update adds --serve-status-dir back' ([IO.File]::ReadAllText($xmlA).Contains("--serve-status-dir &quot;$statusA&quot;")) $true
+  Step 'A status dir writers after -Update' (Writers $statusA) 'S-1-5-18,S-1-5-32-544'
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
   Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
 

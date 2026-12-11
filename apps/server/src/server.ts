@@ -27,10 +27,12 @@ import type { PushService, PushTransport } from './net/push.ts';
 import type { DeliveryDevice } from './core/alerts.ts';
 import type { SessionLimits } from './net/session.ts';
 import type { Platform } from './platform/index.ts';
+import { SERVE_ERROR_FILE, SERVE_STATUS_FILE } from './platform/shared.ts';
 import { openStorage } from './storage/storage.ts';
 import type { Storage, StorageOptions } from './storage/storage.ts';
 import { createMemoryVault, isVaultName, isVaultValue } from './vault/vault.ts';
 import type { Vault } from './vault/vault.ts';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
@@ -115,6 +117,8 @@ export interface ServerOptions {
   signals: SignalSource;
   /** 假的 tailscale 指令（測試；可以是「程式＋前面的參數」）。 */
   tailscaleCommand?: string | readonly string[] | undefined;
+  /** Windows：系統排程寫 Tailscale 轉送狀態的資料夾（--serve-status-dir）。沒給時照舊讀伺服器的資料夾（還沒跑 dev-service.ps1 -Update 的安裝）。 */
+  serveStatusDir?: string | undefined;
   echo?: ((line: string) => void) | undefined;
   systemNow?: () => Micros;
   timers?: Timers;
@@ -260,7 +264,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   let http: DeviceServer | undefined;
   const funnel = createFunnelGuard({
-    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS, dataDir: options.dataDir }),
+    query: () => options.platform.queryServe({ command: options.tailscaleCommand, timeoutMs: options.funnelTimeoutMs ?? DEFAULT_FUNNEL_TIMEOUT_MS, dataDir: options.serveStatusDir ?? options.dataDir }),
     port: () => http?.port ?? options.port,
     realSource: () => realSource,
     systemNow,
@@ -327,6 +331,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
         { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket', options.operators ?? []) },
         { name: 'Funnel 的檢查', ok: funnel.state.serving, detail: status().funnel },
+        { name: 'Tailscale 排程的結果不寫在伺服器的資料夾', ...serveStatusPlace(options) },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
         { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
         { name: '休市日的表有今年（12 月起也要有明年）', ...holidayTableCheck(options.calendar, options.venue, localParts(options.clock.now(), options.venue).day) },
@@ -624,6 +629,16 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       done,
     },
   };
+}
+
+/**
+ * 骨架回顧 S5：SYSTEM 的排程寫 Tailscale 轉送狀態的檔，要在服務帳號改不動的地方（dev-service.ps1 給 --serve-status-dir）。
+ * 沒給、伺服器的資料夾裡又有排程寫的檔：之前裝的還沒跑 -Update。
+ */
+function serveStatusPlace(options: Pick<ServerOptions, 'serveStatusDir' | 'dataDir'>): { ok: boolean; detail: string } {
+  if (options.serveStatusDir !== undefined) return { ok: true, detail: '寫在另外的資料夾（--serve-status-dir）' };
+  if (![SERVE_STATUS_FILE, SERVE_ERROR_FILE].some((name) => existsSync(join(options.dataDir, name)))) return { ok: true, detail: '沒有系統排程' };
+  return { ok: false, detail: '寫在伺服器的資料夾：用系統管理員的身分再跑一次服務安裝腳本的 -Update（installer/README.md），再重開服務' };
 }
 
 /** 7-1：這台電腦每一個不是本機迴路的位址（區網、Tailscale）連伺服器的埠，都要連不上。只印個數，不印位址。 */

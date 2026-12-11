@@ -170,16 +170,33 @@ export function wirePrice(input: string | number | undefined, rule: string, warn
 /** 張 → 股（盤中零股本來就是股）。 */
 export const wireShares = (volume: number, lotSize: number, oddLot = false): number => (oddLot ? volume : volume * lotSize);
 
+/** 商品名稱與產業別最多幾個字（💡 台股的名稱十幾個字以內；骨架回顧 W4）。 */
+export const CONTRACT_TEXT_MAX = 40;
+
+/**
+ * 商品資料裡給人看的字（名稱、產業別）：拿掉控制字元與改變文字方向的字元、去掉前後空白，超過 CONTRACT_TEXT_MAX 個字就截斷並記警告。
+ * 不是文字或清完是空的：undefined。終點都是純文字與參數化的 SQL，這裡只防一份壞掉或被換掉的資料把畫面與儲存撐大（骨架回顧 W4）。
+ */
+export function contractText(input: unknown, field: string, warnings: Warning[]): string | undefined {
+  if (typeof input !== 'string') return undefined;
+  const chars = [...input.replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim()];
+  if (!chars.length) return undefined;
+  if (chars.length <= CONTRACT_TEXT_MAX) return chars.join('');
+  warnings.push({ code: 'contract.text-long', message: `商品資料的${field}超過 ${CONTRACT_TEXT_MAX} 個字，截斷` });
+  return chars.slice(0, CONTRACT_TEXT_MAX).join('').trimEnd();
+}
+
 export function toInstrument(c: WireContractInfo, exchange: WireExchange, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
   const warnings: Warning[] = [];
   const id = instrumentId(exchange, c.code);
   const rule = tickRuleFor(c.code);
   const unit = c.unit ?? 0;
   const instrument: Instrument = {
-    type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: c.code, venue: venueOf(exchange), name: c.name ?? c.code,
+    type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: c.code, venue: venueOf(exchange), name: contractText(c.name, '名稱', warnings) ?? c.code,
     kind: rule === 'tw-etf' ? 'etf' : 'stock', currency: 'TWD', priceDecimals: 2, lotSize: unit > 0 ? unit : 1000, tickRule: rule,
   };
-  if (c.category) instrument.industry = c.category;
+  const industry = contractText(c.category, '產業別', warnings);
+  if (industry) instrument.industry = industry;
   const tradingDay = (c.update_date ?? '').slice(0, 10).replaceAll('/', '-');
   const reference = wirePrice(c.reference ?? undefined, rule, warnings);
   if (reference === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(tradingDay)) {

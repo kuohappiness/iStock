@@ -979,7 +979,15 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
    - 獨立查核：這次只在雲端審，沒用 Codex，照〈角色〉改用 Fable 5.2 high。第一輪審整個改動（0d82379），擋合併 2 項：`-Update` 在服務跑著時讀服務權限失敗（`sc.exe sdshow` 接 `Select-Object -First 1` 拿到的結束代碼不對，Probes 的 `service-accounts` 紅燈）、換過來的第一次一鍵更新照樣重開；建議修 2 項：`engines.node` 的下限要等於 toolchain 的版本（測試釘住）、自我檢查接到沒預料的錯誤後結束代碼會被蓋回 0。另修：一鍵更新先確認有服務才讀它的設定、`-Update` 每次都給服務帳號讀 node 的資料夾、遠端更新也先查的測試。第二輪 Fable 5.2 high 只看修正（0ae55d8），通過、沒有擋合併；Probes 的 `service-accounts` 在服務跑著時跑 `-Update`：換回固定的 Node、啟動方式還是手動。第二輪的小修（「沒有服務就不讀設定」的測試改成數次數、說明補「已經先點了」的救法、三條搬進 backlog）沒再送審。
    - 合併：PR #152（2026-12-11，d42f4c3）。基準機照安裝說明第 12 步的順序切換（`git pull`、`-Update`、一鍵更新），`doctor` 10 項全過；第一次跑在伺服器還沒開好給裝置的連線時，第一項算成沒通過（記進 backlog）。
 
-（第 7～9 項還沒做；第 10、11 項先做。）
+7. 三個低嚴重度的安全項目：S3、S5（W2）、W4。W3（Funnel 從外面實際連一次）不做，記進 backlog〈技術債〉。
+   - S3：接真的來源（`--source sinopac`）時不收 `--tailscale`（`run.ts` 的 `SIM_ONLY`），印「接永豐時不能給模擬行情的參數」、exit 2。真的來源一律用 Program Files 那一份 Tailscale；不在那裡就當成沒裝、不送行情（往安全的方向壞）。安裝說明第 1 步原本叫裝在別處的人加 `--tailscale`，改成裝回預設的位置；backlog 那一列拿掉。
+   - S5：SYSTEM 每分鐘跑的 Tailscale 排程，原本把結果寫進伺服器的資料夾（服務帳號改得動）。改寫到 `%ProgramData%\iStock\service\<名稱>\tailscale`：只有 SYSTEM、Administrators 寫得進去，服務帳號只能讀；伺服器多一個參數 `--serve-status-dir`（`dev-service.ps1` 註冊時給，`-Update` 給之前裝的補上、建好那個資料夾、排程改寫到那裡）。沒給這個參數的伺服器照舊讀資料夾裡的結果（之前裝、還沒跑 `-Update` 的照常），`doctor` 多一項「Tailscale 排程的結果不寫在伺服器的資料夾」，資料夾裡有排程寫的檔時沒通過、說要跑 `-Update`。安裝說明第 12 步補一段。
+   - W2（在 Windows 執行機上驗資料夾連結）：沒有做成攻擊的探針。改法本身小、不管驗的結果都值得做（SYSTEM 不再寫進服務帳號改得動的地方，連結的路就整條沒了），所以直接改，改用探針驗改完的性質：Probes 的 `service-accounts` 在執行機上用 `dev-service.ps1` 註冊服務，看那個資料夾的擁有者是 Administrators、有寫入類權限的只有 SYSTEM 與 Administrators、服務帳號讀得到、服務的參數有 `--serve-status-dir`；把參數拿掉（之前裝的樣子）再跑 `-Update`，參數加回來、權限一樣。執行機沒裝 Tailscale，排程本身不建，排程照常寫檔要在基準機上看（`doctor` 那一項）。
+   - W4：`shioaji` 回的單檔商品資料，代號和問的不一樣（或回的不是物件）就當成查不到、跳過那一檔，記警告 `contract.info-mismatch`；名稱與產業別拿掉控制字元與改變文字方向的字元、去掉前後空白、最多 40 個字（超過截斷、記 `contract.text-long`），清完是空的名稱用代號、產業別不放。假的 `shioaji` 加了改回應的開關，兩個測試（`sinopac.test.ts`）。
+   - 測試：`main.test.ts`（S3：`--tailscale` 加 `--source sinopac` 被拒、`--serve-status-dir` 要完整的路徑）、`funnel.test.ts`（S5：給了參數只讀那裡；沒給照舊讀資料夾；`doctor` 那一項三種情況、不印路徑）、`sinopac.test.ts`（W4 兩個）。把 S3、W4 的改動拿掉，對應的測試會失敗。
+   - 觸發點到了、這次沒帶進來的技術債：無。
+
+（第 8、9 項還沒做；第 10、11 項先做。）
 
 10. 流程的規則（回顧的建議 2、4、6，與在使用者電腦上除錯的來回）。規則都只給某類工作用，放在 `docs/agents/quality.md` 與 code-quality skill，沒動 AGENTS.md。
     - 建議 2：[quality.md〈送審與合併〉](../../agents/quality.md#送審與合併)。合併同意卡一律寫「獨立查核：做了／沒做（原因）」，做了寫模型、等級、輪數與審到哪個 commit；趕修先合併的，同一個 PR 記一列一天內補審；串的推理等級和審查用的模型是兩回事。
