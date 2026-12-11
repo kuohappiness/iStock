@@ -299,7 +299,7 @@ test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到
   // （骨架回顧的建議 4：#108 之後 main 是紅的，PR 都綠，到 #114 才發現）。
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
   const { origin, clone } = repos({ recorded: false });
-  for (const file of ['.gitattributes', 'package.json', 'pnpm-workspace.yaml', 'installer/istock-update.cmd', 'tools/toolchain.json', 'tools/toolchain.mjs', 'tools/update-server.mjs']) {
+  for (const file of ['.gitattributes', 'package.json', 'pnpm-workspace.yaml', 'installer/istock-update.cmd', 'tools/toolchain.json', 'tools/toolchain.mjs', 'tools/update-server.mjs', 'tools/windows-service.mjs']) {
     write(origin, file, readFileSync(join(repo, file), 'utf8'));
   }
   // 拿掉 devDependencies：沒有 node_modules 時 pnpm 會先自己裝套件（伺服器那台本來就裝好了）；這裡只驗 PATH 與指令接得上。

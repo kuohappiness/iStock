@@ -14,6 +14,7 @@
     "check": "node tools/workspace-check.mjs",
     "istock-admin": "node apps/server/src/admin-cli.ts",
     "istock-update": "node tools/update-server.mjs",
+    "istock-start": "node tools/start-server.mjs",
     "fixtures:check": "node tools/workspace-check.mjs fixtures",
     "fixtures:write": "node tools/workspace-check.mjs fixtures --write",
     "perf:server": "node apps/server/src/probe.ts --snapshot && node apps/server/src/storage-probe.ts"

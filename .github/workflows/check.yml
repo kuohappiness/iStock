@@ -120,8 +120,8 @@ jobs:
       - run: pnpm check
       # 骨架第 2 段的裝置探針：在使用者的 Windows 電腦上跑之前，先在這裡跑一次它的測試（連線重設、路徑比對容易和 Linux 不同）。
       - run: node --test tests/device-probe.test.mjs
-      # 伺服器那台的一鍵更新（D-008 第 6 點）：git 的路徑與點兩下用的 installer/istock-update.cmd 只在這裡跑得到。
-      - run: node --test tests/update-server.test.mjs
+      # 伺服器那台的一鍵更新（D-008 第 6 點）與一鍵啟動：git 的路徑與點兩下用的 installer/istock-update.cmd、istock-start.cmd 只在這裡跑得到。
+      - run: node --test tests/update-server.test.mjs tests/start-server.test.mjs
       - name: 乾淨的部署與自我檢查
         run: |
           deploy="$RUNNER_TEMP/istock-deploy"
