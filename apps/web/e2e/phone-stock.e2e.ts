@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { addToWatchlist, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
@@ -44,10 +44,10 @@ test('標題列：‹ 疊在股名左邊、代號、右邊的鈴鐺打開設提�
   const name = (await quote().locator('.qt-name').boundingBox())!;
   assert.ok(back.x + back.width <= name.x + 1, '‹ 在股名左邊、不蓋到');
   assert.ok(Math.abs((back.y + back.height / 2) - (name.y + name.height / 2)) < 4, '和股名同一列');
-  const last = quote().locator('[data-testid="quote-last"]');
-  const text = await last.textContent() ?? '';
+  // 同一刻讀整段與小數（時鐘走得快，價格一直在變）
+  const { text, dec } = await quote().locator('[data-testid="quote-last"]').evaluate((e) => ({ text: e.textContent ?? '', dec: e.querySelector('.qt-dec')?.textContent }));
   assert.match(text, /^\d+\.\d\d$/);
-  assert.equal(await last.locator('.qt-dec').textContent(), text.slice(text.indexOf('.')));
+  assert.equal(dec, text.slice(text.indexOf('.')));
   const diff = await quote().locator('.qt-diff').textContent() ?? '';
   assert.doesNotMatch(diff, /[+−-]/, '漲跌點數不寫正負號');
   assert.ok(['up', 'down', 'flat'].includes(await quote().locator('.qt-diff').getAttribute('data-dir') ?? ''));
@@ -103,6 +103,111 @@ test('換檔列照自選股頁畫面上的順序（排序中就是排過的）',
   await page.locator('.phone-switch .ps-next').tap();
   await page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A003');
   assert.equal(await page.locator('.phone-switch .ps-pos').textContent(), '3/5');
+});
+
+test('五檔（P03-F 的樣子）：委買、委賣總量與比例條；五列買量、買價、賣價、賣量，量是從中線往外的細線', async () => {
+  await open('A001');
+  const book = page.locator('.phone-stock [data-panel="book"]');
+  await page.waitForFunction(() => /^\d[\d,]*$/.test(document.querySelector('.phone-stock .bk-row.best .bk-bsize')?.textContent ?? ''), undefined, { timeout: 10_000 });
+  assert.equal(await book.locator('.bk-row').count(), 5);
+  assert.deepEqual(await book.locator('.bk-total-label').allTextContents(), ['委買', '委賣']);
+  // 下面分幾次讀：先讓行情停住（時鐘走得快，五檔一直在變）
+  await server.pause();
+  try {
+    await page.waitForTimeout(300);
+    await checkBook(book);
+  } finally {
+    await server.resume();
+  }
+});
+
+async function checkBook(book: Locator): Promise<void> {
+  const sizes = (await book.locator('.bk-bsize').allTextContents()).map((t) => Number(t.replace(/,/g, '')));
+  const total = Number((await book.locator('.bk-total').first().textContent() ?? '').replace(/,/g, ''));
+  assert.equal(total, sizes.reduce((a, b) => a + b, 0), '委買總量是五檔加總（張）');
+  // 量線：最大的那一檔最長
+  const widths = await book.locator('.bk-bline').evaluateAll((els) => els.map((e) => (e as HTMLElement).getBoundingClientRect().width));
+  const biggest = sizes.indexOf(Math.max(...sizes));
+  assert.equal(Math.max(...widths), widths[biggest]);
+  // 買量的線在中線左邊、賣量的在右邊
+  const mid = 390 / 2;
+  const bl = (await book.locator('.bk-bline').first().boundingBox())!;
+  const al = (await book.locator('.bk-aline').first().boundingBox())!;
+  assert.ok(bl.x + bl.width <= mid && al.x >= mid);
+}
+
+test('K 線：週期列是文字（目前的用重點色加底線）；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
+  const kline = page.locator('.phone-stock [data-panel="kline"]');
+  assert.equal(await kline.locator('.kl-bar > button[aria-pressed="true"]').count(), 1);
+  // 圖約 340px 寬、一根 K 棒一般 6px：看得到的範圍約 55 根；擠成一條線時是好幾百根
+  const span = await kline.locator('[data-right-edge]').evaluate((e) => Number((e as HTMLElement).dataset.rightEdge) - Number((e as HTMLElement).dataset.leftEdge));
+  assert.ok(span > 20 && span < 120, `看得到 ${span} 根`);
+  const tag = kline.locator('.kl-tag-last');
+  await tag.waitFor({ state: 'visible', timeout: 10_000 });
+  const last = await page.locator('.phone-stock [data-testid="quote-last"]').textContent();
+  await page.waitForFunction(() => document.querySelector('.phone-stock .kl-tag-last')?.textContent === document.querySelector('.phone-stock [data-testid="quote-last"]')?.textContent);
+  assert.ok(last);
+  // 點現價的標籤：設提醒的視窗打開，價位是現價
+  await server.pause();
+  try {
+    await page.waitForTimeout(300);
+    const price = await tag.textContent();
+    await tag.tap();
+    const dialog = page.locator('dialog.alert-editor');
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await dialog.locator('.ae-value').inputValue(), price);
+    await dialog.locator('button', { hasText: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  } finally {
+    await server.resume();
+  }
+});
+
+test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、還差多少 %、等待中；K 線上一條提醒線、軸上標價格；點一列打開那一條', async () => {
+  const panel = page.locator('.phone-stock [data-panel="stock-alerts"]');
+  assert.equal(await panel.locator('.sa-title').textContent(), '到價提醒');
+  await panel.locator('.sa-add').tap();
+  const dialog = page.locator('dialog.alert-editor');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /設提醒：A001/);
+  // 價位設得很高（等著的）
+  const last = Number(await page.locator('.phone-stock [data-testid="quote-last"]').getAttribute('data-value'));
+  const far = (Math.round(last * 1.05 / 100) * 100) / 100;
+  await dialog.locator('.ae-value').fill(far.toFixed(2));
+  await dialog.locator('.ae-submit').click();
+  await page.waitForFunction(() => {
+    const d = document.querySelector('dialog.alert-editor') as HTMLDialogElement;
+    return !d.open || d.querySelector('.ae-submit')?.textContent === '完成';
+  });
+  if (await dialog.evaluate((d) => (d as HTMLDialogElement).open)) await dialog.locator('.ae-submit').click();
+  await dialog.waitFor({ state: 'hidden' });
+  const item = panel.locator('.sa-item').first();
+  await item.waitFor({ state: 'visible' });
+  assert.equal(await item.locator('.sa-cond').textContent(), `≥ ${far.toFixed(2)}`);
+  assert.equal(await item.locator('.sa-state').textContent(), '等待中');
+  assert.match(await item.locator('.sa-note').textContent() ?? '', /^還差 \+\d+\.\d\d%$/);
+  // K 線上的提醒標籤（價格在圖的範圍外時藏起來，所以只看文字）
+  await page.waitForFunction((t) => [...document.querySelectorAll('.phone-stock .kl-tag-alert')].some((e) => e.textContent === t), far.toFixed(2));
+  await item.tap();
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /改提醒：A001/);
+  await dialog.locator('button', { hasText: '取消' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {
+  assert.equal(await page.locator('.phone-stock [data-panel="trades"]').count(), 0);
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  const box = page.locator('[data-testid="phone-trades"]');
+  await box.waitFor({ state: 'visible' });
+  assert.equal(await box.isChecked(), false);
+  await box.check();
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 1);
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  await box.uncheck();
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 0);
 });
 
 test('執行時沒有錯誤', () => {

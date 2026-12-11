@@ -297,8 +297,11 @@ export interface AlertAccess {
    * 回 noReply 之後再送一模一樣的指令，用同一個 op_id 重送（伺服器照第一次的結果回，不會重複）。
    */
   command(command: AlertCommand): Promise<AlertCommandResult>;
-  /** 打開設提醒的視窗（主程式畫的，報價、自選股、提醒面板共用）：給 alertId 是改那一條。 */
-  openEditor(instrument: InstrumentId, alertId?: string): void;
+  /**
+   * 打開設提醒的視窗（主程式畫的，報價、自選股、提醒面板共用）：給 alertId 是改那一條。
+   * 給 price（新設的才看）是價位先填好（對齊升降單位；比現價高是「漲到」、低是「跌到」），例如手機 K 線點右軸的價格。
+   */
+  openEditor(instrument: InstrumentId, alertId?: string, price?: number): void;
   /** 這台裝置有沒有訂了推播（沒訂時面板提示）：不支援、沒訂都是 false；undefined 是主程式還沒接上。 */
   pushEnabled(): Promise<boolean | undefined>;
 }

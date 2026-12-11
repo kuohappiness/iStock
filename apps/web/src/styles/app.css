@@ -207,8 +207,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .ps-pos { flex: none; color: var(--muted); font-size: calc(var(--fs-sm) * 0.92); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
-.phone-kline { flex: 0 0 320px; }
-.phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
+.phone-kline { flex: 0 0 340px; }
+.phone-book, .phone-stock-alerts { flex: 0 0 auto; }
+.phone-trades { flex: 0 0 auto; max-height: 260px; border-top: 1px solid var(--line-soft); }
 .phone-alerts-panel { flex: 1; }
 /* 手機的底部留白交給快捷列（它自己讓出主畫面指示條） */
 .app.app-phone { padding-bottom: 0; }

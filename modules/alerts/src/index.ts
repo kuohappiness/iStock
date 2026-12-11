@@ -7,6 +7,7 @@
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM。
 import { describeCondition, formatClock, formatPrice, noteText, parseInstrumentId, rejectText } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
+import { createStockAlerts } from './stock.ts';
 
 /** 💡 「刪除」按了之後多久內的第二下不算（連點兩下不會直接刪掉）。 */
 export const DOUBLE_CLICK_MS = 300;
@@ -332,4 +333,4 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   };
 };
 
-export const panels = { alerts: createAlerts };
+export const panels = { alerts: createAlerts, 'stock-alerts': createStockAlerts };
