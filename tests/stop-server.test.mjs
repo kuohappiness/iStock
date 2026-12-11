@@ -112,13 +112,13 @@ test('installer/istock-panel.ps1 -Check：Windows PowerShell 讀得懂、建得�
   // 輸出經主控台的字碼頁，中文可能變亂碼：只比對英文的部分。
   const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Name', 'istock-not-installed', '-Check'], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stdout, /\|power=none\|update=False/, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /\|power=none\|update=False\|trayicons=3/, `${result.stdout}\n${result.stderr}`);
 });
 
 test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著時是開始，更新都能按；-Snapshot 畫得出 PNG', windowsOnly, () => {
   const dir = mkdtempSync(join(tmpdir(), 'istock-panel-'));
   try {
-    for (const [state, expected] of [['Running', '|power=stop|update=True'], ['Stopped', '|power=start|update=True']]) {
+    for (const [state, expected] of [['Running', '|power=stop|update=True|trayicons=3'], ['Stopped', '|power=start|update=True|trayicons=3']]) {
       const png = join(dir, `${state}.png`);
       const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Preview', state, '-Snapshot', png], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
       assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
@@ -127,6 +127,46 @@ test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著
       assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
       assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assets/icons 的 Windows 圖示：ICO 格式、該有的尺寸都在', () => {
+  const sizesOf = (file) => {
+    const bytes = readFileSync(join(REPO, 'assets', 'icons', file));
+    assert.equal(bytes.readUInt16LE(0), 0);
+    assert.equal(bytes.readUInt16LE(2), 1, `${file} 不是 ICO`);
+    const count = bytes.readUInt16LE(4);
+    return Array.from({ length: count }, (_, i) => {
+      const at = 6 + i * 16;
+      const size = bytes[at] || 256;
+      const offset = bytes.readUInt32LE(at + 12);
+      const length = bytes.readUInt32LE(at + 8);
+      assert.ok(offset + length <= bytes.length, `${file} 的第 ${i + 1} 張超出檔尾`);
+      // 256 的存 PNG，其餘存 BITMAPINFOHEADER 開頭的點陣（.NET 讀小尺寸的 PNG 不可靠）。
+      if (size === 256) assert.equal(bytes.subarray(offset + 1, offset + 4).toString('latin1'), 'PNG');
+      else assert.equal(bytes.readUInt32LE(offset), 40, `${file} 的 ${size} 像素不是點陣`);
+      return size;
+    });
+  };
+  for (const size of [16, 24, 32, 48, 256]) assert.ok(sizesOf('istock.ico').includes(size), `istock.ico 沒有 ${size}`);
+  for (const state of ['on', 'off', 'busy']) {
+    for (const size of [16, 20, 24, 32]) assert.ok(sizesOf(`istock-${state}.ico`).includes(size), `istock-${state}.ico 沒有 ${size}`);
+  }
+});
+
+test('installer/istock-shortcut.ps1：建出開控制面板、帶 iStock 圖示的捷徑', windowsOnly, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-shortcut-'));
+  try {
+    const made = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-shortcut.ps1'), '-Desktop', dir], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(made.status, 0, `${made.stdout}\n${made.stderr}`);
+    const read = spawnSync('powershell.exe', ['-NoProfile', '-Command', `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(dir, 'iStock.lnk')}'); "$($l.TargetPath)|$($l.Arguments)|$($l.IconLocation)"`], { encoding: 'utf8', timeout: 60_000 });
+    assert.equal(read.status, 0, read.stderr);
+    const [target, args, icon] = read.stdout.trim().split('|');
+    assert.match(target, /powershell\.exe$/i);
+    assert.match(args, /-WindowStyle Hidden .*istock-panel\.ps1/);
+    assert.match(icon, /assets\\icons\\istock\.ico,0$/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
