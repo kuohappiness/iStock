@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diffOpenApi, otherPaths } from '@istock/adapter-sinopac';
 import type { Bar } from '@istock/sdk';
-import { countIn, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX } from '../src/admin/secret-scan.ts';
+import { CHUNK, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX } from '../src/admin/secret-scan.ts';
+import type { Matcher } from '../src/admin/secret-scan.ts';
 import { scanUserSide } from '../src/admin/user-scan.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createRecordingSummarizer, summarizeRecording } from '../src/recording/summary.ts';
@@ -25,6 +26,8 @@ const OTHER = fake(40); // leak-ok: 每次隨機產生的假值（保管處其�
 const SHORT = fake(12); // leak-ok: 同上，比較短的
 const LONG = fake(600); // leak-ok: 同上，比 512 個字長的
 /** 比對器：KEY 是 API 金鑰，KEY2 是另一把；其他的值：OTHER（前面接一段不像金鑰的字）、SHORT、LONG、每段都太短的一個。 */
+/** 一段文字照讀檔的方式（一個字一個位元組）比，回幾處。 */
+const countIn = (text: string, match: Matcher) => match.count(Buffer.from(text, 'latin1'));
 const matcher = () => createMatcher({ prefixed: [KEY], anywhere: [KEY2], whole: [`head.${OTHER}`, SHORT, LONG, 'abc:def:ghi', ''] });
 
 function tempDirFor(t: { after(fn: () => void): void }) {
@@ -103,18 +106,20 @@ test('8-2 比對的次數：一開始有幾次，用完要等；用掉的每段�
 
 test('8-2 掃檔：大檔分段也找得到跨段的；不存在的位置算沒讀到（optional 的不算）；略過的不算', async (t) => {
   const dir = tempDirFor(t);
-  const big = Buffer.alloc(9 * 1024 * 1024, 0x20);
-  big.write(KEY.slice(0, 12), 8 * 1024 * 1024 - 5, 'latin1');
+  // 每次讀 CHUNK 個位元組：第一個分段的位置在 CHUNK。
+  const first = CHUNK;
+  const big = Buffer.alloc(3 * CHUNK, 0x20);
+  big.write(KEY.slice(0, 12), first - 5, 'latin1');
   writeFileSync(join(dir, 'big.bin'), big);
   mkdirSync(join(dir, 'skip'));
   writeFileSync(join(dir, 'skip', 'a.log'), KEY);
   writeFileSync(join(dir, 'clean.log'), 'nothing here at all');
   // UTF-16 的檔：256 個字的一段是 512 個位元組，跨過讀檔的分段也找得到（放在最壞的位置：最後一個字從分段開始、開頭在分段前 510 個位元組）。
-  const wide = Buffer.alloc(9 * 1024 * 1024, 0x20);
-  wide.write(LONG.slice(0, 256), 8 * 1024 * 1024 - 510, 'utf16le');
+  const wide = Buffer.alloc(3 * CHUNK, 0x20);
+  wide.write(LONG.slice(0, 256), first - 510, 'utf16le');
   writeFileSync(join(dir, 'wide.bin'), wide);
   const match = matcher();
-  const result = await scanPaths([dir, join(dir, 'gone')], (text) => countIn(text, match), { skip: (p) => p.endsWith('skip') });
+  const result = await scanPaths([dir, join(dir, 'gone')], (chunk) => match.count(chunk), { skip: (p) => p.endsWith('skip') });
   result.hits.sort((x, y) => x.path.localeCompare(y.path));
   assert.deepEqual(result, { found: 2, files: 3, unread: 1, hits: [{ root: 0, path: 'big.bin', count: 1 }, { root: 0, path: 'wide.bin', count: 1 }], unreadPaths: [{ root: 1, path: '.' }] }, '不存在的位置算沒讀到；找到的與讀不到的報出在哪裡（不含內容）');
   const optional = await scanPaths([join(dir, 'gone')], () => 0, { optional: () => true });
@@ -135,9 +140,9 @@ test('8-2 使用者那邊：repo 的工作樹、指令歷史、程序的命令�
   const match = matcher();
   let sent = '';
   const ask = async (tokens: string[]) => { sent += tokens.join('\n'); return tokens.flatMap((t, i) => (match(t) ? [i] : [])); };
-  const got = await scanUserSide(repo, ask, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`] });
+  const got = await scanUserSide(repo, ask, { historyDirs: () => [history], commandLines: async () => ['node a.js', `x --key ${KEY}`], pathKey: currentPlatform().pathKey });
   assert.deepEqual(got, { found: 3, files: 2, unread: 0, processes: 2, hits: [], unreadPaths: [] });
-  const blind = await scanUserSide(repo, ask, { historyDirs: () => [], commandLines: async () => undefined });
+  const blind = await scanUserSide(repo, ask, { historyDirs: () => [], commandLines: async () => undefined, pathKey: currentPlatform().pathKey });
   assert.equal(blind.unread, 1);
   assert.ok(!sent.includes('node a.js'), '只送像金鑰的字段，不送整行');
 });
