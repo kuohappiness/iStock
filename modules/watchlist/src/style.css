@@ -53,3 +53,102 @@
 .wl-menu[hidden] { display: none; }
 .wl-menu button { text-align: left; border: none; background: none; color: var(--text); padding: var(--space-sm) var(--space-md); }
 .wl-menu button:hover, .wl-menu button:focus-visible { background: var(--selected-bg); }
+
+/* ---- 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）---- */
+.wl.wl-phone { position: relative; }
+/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組用底部的「自選股 ▾」，編輯從「搜尋／編輯」進來 */
+.wl-phone .wl-head { display: none; }
+.wl-phone.editing .wl-head { display: flex; border-bottom-color: var(--line-soft); }
+.wl-phone .wl-bar .wl-tabs { display: none; }
+.wl-phone .wl-bar { justify-content: flex-end; }
+.wl-phone .wl-edit { display: none; }
+.wl-phone .wl-add { display: none; }
+.wl-phone.editing .wl-add { display: flex; }
+/* 欄位：股名（含今天的 K 棒）固定在左邊，走勢簡圖拿剩下的寬度；漲跌、量在右邊畫面外，往左滑才看到 */
+/* 表的寬度寫死成各欄加起來（走勢簡圖的寬度由 index.ts 照畫面寬度算），比畫面寬的部分就是往左滑才看到的欄位 */
+.wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 88px) + 6px + 74px + 92px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
+.wl-phone-table .wl-c-name { width: 130px; }
+.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 88px) + 6px); }
+.wl-phone-table .wl-c-last { width: 74px; }
+.wl-phone-table .wl-c-pct { width: 92px; padding-right: 12px; }
+.wl-phone-table .wl-c-diff { width: 76px; }
+.wl-phone-table .wl-c-vol { width: 84px; padding-right: 12px; }
+.wl-phone-table th, .wl-phone-table td { padding: 0; border-bottom: 1px solid var(--line-soft); overflow: hidden; }
+.wl-phone-table th { height: 44px; box-shadow: none; background: var(--bg); font-size: calc(var(--fs-sm) * 0.92); letter-spacing: 1px; vertical-align: middle; border-bottom-color: var(--line-soft); }
+.wl-phone-table th.wl-c-name { padding-left: 24px; }
+.wl-phone-table td { height: 51px; vertical-align: middle; }
+/* 股名那一欄固定：表頭的那一格在左上角，蓋在兩個方向捲動的內容上面 */
+.wl-phone-table .wl-c-name { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+.wl-phone-table th.wl-c-name { z-index: 2; }
+.wl-phone-table tr[data-limit="up"] td { background: color-mix(in srgb, var(--up) 13%, var(--bg)); }
+.wl-phone-table tr[data-limit="down"] td { background: color-mix(in srgb, var(--down) 13%, var(--bg)); }
+.wl-phone-table tr.selected { background: none; }
+.wl-phone-table tr.selected td:first-child { box-shadow: none; }
+.wl-sort { border: none; background: none; padding: 0; border-radius: 0; color: var(--muted); font: inherit; letter-spacing: inherit; display: inline-flex; align-items: center; gap: 3px; min-height: 44px; }
+.wl-phone-table th.num .wl-sort { width: 100%; justify-content: flex-end; }
+@media (hover: hover) { .wl-sort:not(:disabled):hover { background: none; color: var(--text); } }
+.wl-sort.on { color: var(--accent); }
+.wl-sort-mark { width: 8px; height: 8px; fill: currentColor; display: none; }
+.wl-sort.on .wl-sort-mark { display: block; }
+.wl-c-name > * { vertical-align: middle; }
+.wl-phone-table td.wl-c-name { display: table-cell; white-space: nowrap; }
+.wl-candle { display: inline-block; }
+.wl-names { display: inline-block; width: 106px; overflow: hidden; }
+.wl-phone .wl-name { max-width: none; font-size: var(--fs-md); line-height: 1.33; font-weight: var(--weight-strong); color: var(--text-strong); letter-spacing: 0.5px; overflow: hidden; text-overflow: ellipsis; }
+.wl-code { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: calc(var(--fs-sm) * 0.92); line-height: 1.36; color: var(--muted); display: flex; align-items: center; }
+.wl-bell { display: inline-flex; margin-left: 5px; color: var(--accent); }
+.wl-bell[hidden] { display: none; }
+.wl-bell svg { width: 11px; height: 11px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; }
+.wl-bell .wl-bell-clapper { fill: none; }
+.wl-c-spark svg { display: block; }
+.wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) * 1.07); font-weight: var(--weight-normal); }
+.wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: var(--fs-md); font-weight: var(--weight-strong); }
+.wl-phone-table td.wl-c-diff, .wl-phone-table td.wl-c-vol { font-variant-numeric: tabular-nums; font-size: var(--fs-base); }
+.wl-phone-table td.wl-c-vol { color: var(--text); }
+/* 跳價：成交價底下一條紅或綠的細線（不閃整格、不用色塊），過一下拿掉 */
+.wl-price { padding-bottom: 1px; border-bottom: 1.5px solid transparent; }
+.wl-price.jump-up { border-bottom-color: var(--up); }
+.wl-price.jump-down { border-bottom-color: var(--down); }
+/* 今天的 K 棒：漲紅跌綠（收盤和開盤比），參考價的位置一小橫灰線 */
+.wl-candle [hidden], .wl-spark [hidden] { display: none; }
+.wl-candle[data-empty] *, .wl-spark[data-empty] * { display: none; }
+.wl-ref-tick { stroke: var(--muted); stroke-width: 1; }
+.wl-wick { stroke-width: 1; }
+.wl-candle[data-dir="up"] .wl-wick { stroke: var(--up); }
+.wl-candle[data-dir="up"] .wl-body { fill: var(--up); }
+.wl-candle[data-dir="down"] .wl-wick { stroke: var(--down); }
+.wl-candle[data-dir="down"] .wl-body { fill: var(--down); }
+.wl-candle[data-dir="flat"] .wl-wick { stroke: var(--flat); }
+.wl-candle[data-dir="flat"] .wl-body { fill: var(--flat); }
+/* 走勢簡圖：參考價一條淡淡的點線；以上紅、以下綠；最右端的圓點，跳價時外加一圈光環 */
+.wl-sp-ref { stroke: var(--muted); stroke-opacity: 0.55; stroke-width: 1; stroke-dasharray: 1 2.5; }
+.wl-sp-line { fill: none; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; }
+.wl-sp-up { stroke: var(--up); }
+.wl-sp-down { stroke: var(--down); }
+.wl-spark[data-end="up"] .wl-sp-dot, .wl-spark[data-end="up"] .wl-sp-halo { fill: var(--up); stroke: var(--up); }
+.wl-spark[data-end="down"] .wl-sp-dot, .wl-spark[data-end="down"] .wl-sp-halo { fill: var(--down); stroke: var(--down); }
+.wl-spark[data-end="flat"] .wl-sp-dot, .wl-spark[data-end="flat"] .wl-sp-halo { fill: var(--flat); stroke: var(--flat); }
+.wl-sp-dot { stroke: none !important; }
+.wl-sp-halo { fill: none !important; stroke-width: 1; stroke-opacity: 0.4; display: none; }
+.wl-sp-halo.on { display: inline; }
+.stale .wl-candle *, .stale .wl-spark * { stroke: var(--stale) !important; fill: var(--stale); }
+.stale .wl-spark .wl-sp-line, .stale .wl-spark .wl-sp-ref, .stale .wl-spark .wl-sp-halo { fill: none; }
+/* 往左滑的位置：表頭下緣那條線上亮的一段（股名那一欄以外的範圍） */
+.wl-hbar { position: absolute; left: 130px; right: 0; top: 43px; height: 1px; pointer-events: none; z-index: 3; }
+.wl-hbar[hidden] { display: none; }
+.wl-hbar-thumb { height: 1px; background: var(--muted); opacity: 0.6; }
+/* 編輯：藏起走勢、幅度與往左滑的欄位，露出把手與移除 */
+.wl-phone.editing .wl-phone-table { min-width: 0; width: 100%; }
+.wl-phone.editing .wl-phone-table .wl-c-spark, .wl-phone.editing .wl-phone-table .wl-c-more { display: none; }
+.wl-phone.editing .wl-phone-table .wl-edit-cell { width: 48px; text-align: center; }
+.wl-phone.editing .wl-phone-table .wl-c-name { position: static; }
+.wl-phone .wl-phone-table td.wl-edit-cell { display: none; }
+.wl-phone.editing .wl-phone-table td.wl-edit-cell, .wl-phone.editing .wl-phone-table th.wl-edit-cell { display: table-cell; }
+.wl-phone .wl-phone-table th.wl-edit-cell { display: none; }
+/* 群組清單（底部的「自選股 ▾」）：從畫面底部浮出 */
+.wl-sheet { margin: auto auto 0; width: 100%; max-width: 100%; max-height: 60dvh; padding: var(--space-md) 0 calc(env(safe-area-inset-bottom) + var(--space-md)); border: none; border-top: 1px solid var(--line); border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--panel); color: var(--text); }
+.wl-sheet::backdrop { background: var(--backdrop); }
+.wl-sheet-list { display: flex; flex-direction: column; overflow-y: auto; }
+.wl-sheet-list button { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-2xl); border: none; border-radius: 0; background: none; font-size: var(--fs-md); text-align: left; }
+.wl-sheet-list button[aria-selected="true"] { color: var(--accent); font-weight: var(--weight-strong); }
+.wl-sheet-count { color: var(--muted); font-size: var(--fs-sm); }

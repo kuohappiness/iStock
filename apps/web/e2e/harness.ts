@@ -170,17 +170,22 @@ export async function pairedPage(browser: Browser, server: E2EServer, options: B
   const { code } = (await server.admin('pair')) as { code: string };
   await page.fill('#pair-code', code);
   await page.click('button[type=submit]');
-  await page.waitForSelector('[data-panel="watchlist"] .wl-add input', { timeout: 15_000 });
+  // 手機的加入輸入框只在編輯時看得到：等它建好就好
+  await page.waitForSelector('[data-panel="watchlist"] .wl-add input', { timeout: 15_000, state: 'attached' });
   return { context, page, errors };
 }
 
 /** 從自選股的輸入框加幾檔（一次貼進去）。 */
 export async function addToWatchlist(page: Page, symbols: string[]): Promise<void> {
   const input = page.locator('[data-panel="watchlist"][data-link="A"] .wl-add input').first();
+  // 手機：從底部快捷列的「搜尋／編輯」進入編輯，加完按「完成」
+  const phone = await page.locator('.tabbar').count() > 0;
+  if (phone) await page.locator('.tabbar [data-tab="search"]').click();
   await input.fill(symbols.join(' '));
   await input.press('Enter');
   const last = symbols.at(-1)!;
   await page.waitForSelector(`[data-panel="watchlist"] tr[data-instrument="SIM:${last}"]`, { timeout: 30_000 });
+  if (phone) await page.locator('.phone-edit-done').click();
 }
 
 /** 在 K 線面板選一個週期（例如 5m、1d+adj）：工具列上有就直接點，沒有就打開「更多」再點（第一批第 1 段）。 */

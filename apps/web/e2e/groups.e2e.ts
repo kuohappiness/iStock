@@ -456,11 +456,13 @@ test('手機（觸控）：編輯時用把手拖曳排序；不在把手上的�
     await p.waitForTimeout(500);
     assert.deepEqual((await serverList(p))[0]!.items, before);
     // 編輯：拿把手把 A011 拖到最上面
-    await p.locator('.wl-edit').tap();
+    // 手機的編輯從底部快捷列的「搜尋／編輯」進去
+    await p.locator('.tabbar [data-tab="search"]').tap();
     const handle = (await p.locator('tr[data-instrument="SIM:A011"] .wl-handle').boundingBox())!;
     const first = (await p.locator('tr[data-instrument="SIM:A031"]').boundingBox())!;
     await touchDrag(handle.x + handle.width / 2, handle.y + handle.height / 2, first.y + 3);
     await until(() => serverList(p), (l) => l[0]?.items[0] === 'SIM:A011', '把手拖到最上面');
+    await p.locator('.phone-edit-done').tap();
     assert.deepEqual(phone.errors, []);
   } finally {
     await phone.context.close();

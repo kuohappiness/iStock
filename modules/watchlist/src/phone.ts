@@ -1,0 +1,162 @@
+// 手機自選股的表頭與每一列（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）：
+// - 四欄：股名／代號（最左邊今天的 K 棒）、走勢簡圖、成交價、幅度；欄位區往左滑才出現漲跌、成交量，股名那一欄固定不動。
+// - 點欄位名稱排序（sort.ts）：正在排序的那一欄欄名換成重點色、旁邊一個實心小三角形。
+// - 跳價：成交價底下閃一條紅或綠的細線、走勢簡圖的圓點外加光環，過一下就消失（index.ts 管時間）。
+// - 漲停、跌停的那一列淡淡的底色；幅度只寫數字，不加底色塊、不寫「漲停」。
+// - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
+// 這個檔在 Node 也要載得了：最上層不碰 DOM。
+import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
+import type { Bar, InstrumentId, Quote } from '@istock/sdk';
+import { createRowMini } from './mini.ts';
+import type { RowMini } from './mini.ts';
+import type { SortKey, SortState } from './sort.ts';
+
+/** 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。 */
+export const NAME_W = 130;
+export const LAST_W = 74;
+export const PCT_W = 80;
+const GAP_W = 6;
+const END_W = 12;
+/** 💡 走勢簡圖最窄（畫面很窄時）。 */
+const SPARK_MIN = 56;
+
+/** 畫面寬度 → 走勢簡圖的寬度。 */
+export const sparkWidth = (viewWidth: number): number => Math.max(SPARK_MIN, Math.floor(viewWidth - NAME_W - GAP_W - LAST_W - PCT_W - END_W));
+
+export interface PhoneRow {
+  id: InstrumentId;
+  tr: HTMLTableRowElement;
+  name: HTMLElement;
+  bell: HTMLElement;
+  lastCell: HTMLTableCellElement;
+  /** 成交價的字（跳價的細線畫在它底下）。 */
+  last: HTMLElement;
+  pct: HTMLTableCellElement;
+  diff: HTMLTableCellElement;
+  volume: HTMLTableCellElement;
+  mini: RowMini;
+}
+
+const COLUMNS: { key: SortKey | null; label: string; cls: string; sortLabel?: string }[] = [
+  { key: 'symbol', label: '股名', cls: 'wl-c-name', sortLabel: '代號' },
+  { key: null, label: '走勢', cls: 'wl-c-spark' },
+  { key: 'last', label: '成交', cls: 'wl-c-last num' },
+  { key: 'pct', label: '幅度', cls: 'wl-c-pct num' },
+  { key: 'diff', label: '漲跌', cls: 'wl-c-diff num wl-c-more' },
+  { key: 'volume', label: '量', cls: 'wl-c-vol num wl-c-more', sortLabel: '成交量' },
+];
+
+const NS = 'http://www.w3.org/2000/svg';
+const triangle = () => {
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'wl-sort-mark');
+  svg.setAttribute('viewBox', '0 0 10 10');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(NS, 'path');
+  svg.append(path);
+  return svg;
+};
+
+export interface PhoneHead {
+  readonly row: HTMLTableRowElement;
+  setSort(state: SortState): void;
+}
+
+/** 表頭：可以排序的欄是按鈕。最後兩格是編輯時的把手與移除。 */
+export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
+  const tr = document.createElement('tr');
+  const buttons = new Map<SortKey, HTMLButtonElement>();
+  for (const c of COLUMNS) {
+    const th = document.createElement('th');
+    th.className = c.cls;
+    if (c.key) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'wl-sort';
+      b.dataset.sort = c.key;
+      b.append(c.label, triangle());
+      const key = c.key;
+      b.addEventListener('click', () => onSort(key));
+      buttons.set(key, b);
+      th.append(b);
+    } else th.textContent = c.label;
+    tr.append(th);
+  }
+  tr.insertAdjacentHTML('beforeend', '<th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th>');
+  const setSort = (state: SortState) => {
+    for (const c of COLUMNS) {
+      if (!c.key) continue;
+      const b = buttons.get(c.key)!;
+      const on = state?.key === c.key;
+      b.classList.toggle('on', on);
+      b.dataset.dir = on ? state.dir : '';
+      // 三角形：降冪朝下、升冪朝上
+      b.querySelector('path')!.setAttribute('d', on && state.dir === 'asc' ? 'M5 1.4L9.2 8.6H0.8z' : 'M5 8.6L0.8 1.4H9.2z');
+      const what = c.sortLabel ?? c.label;
+      b.setAttribute('aria-label', on ? `${what}，${state.dir === 'desc' ? '由大到小' : '由小到大'}；再點一下${state.dir === 'desc' ? '由小到大' : '回到原本的順序'}` : `照${what}排序`);
+    }
+  };
+  setSort(undefined);
+  return { row: tr, setSort };
+}
+
+/** 一列（不含編輯時的把手與移除，index.ts 接在後面）。 */
+export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
+  const tr = document.createElement('tr');
+  tr.dataset.instrument = id;
+  const symbol = id.split(':')[1] ?? id;
+  const nameCell = document.createElement('td');
+  nameCell.className = 'wl-c-name';
+  const mini = createRowMini(id, intraday);
+  const names = document.createElement('div');
+  names.className = 'wl-names';
+  const name = document.createElement('div');
+  name.className = 'wl-name';
+  const code = document.createElement('div');
+  code.className = 'wl-code';
+  code.textContent = symbol;
+  const bell = document.createElement('span');
+  bell.className = 'wl-bell';
+  bell.hidden = true;
+  bell.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0" class="wl-bell-clapper"/></svg>';
+  bell.setAttribute('role', 'img');
+  bell.setAttribute('aria-label', '有等待中的到價提醒');
+  code.append(bell);
+  names.append(name, code);
+  nameCell.append(mini.candle, names);
+  const sparkCell = document.createElement('td');
+  sparkCell.className = 'wl-c-spark';
+  sparkCell.append(mini.spark);
+  const cell = (cls: string) => { const td = document.createElement('td'); td.className = cls; return td; };
+  const lastCell = cell('wl-c-last num');
+  const last = document.createElement('span');
+  last.className = 'wl-price';
+  lastCell.append(last);
+  const pct = cell('wl-c-pct num');
+  const diff = cell('wl-c-diff num wl-c-more');
+  const volume = cell('wl-c-vol num wl-c-more');
+  tr.append(nameCell, sparkCell, lastCell, pct, diff, volume);
+  return { id, tr, name, bell, lastCell, last, pct, diff, volume, mini };
+}
+
+const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
+
+/** 把報價寫進一列（字、漲跌色、漲跌停的底色）；圖交給 mini（最多一秒畫一次）。 */
+export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean): void {
+  const decimals = q?.priceDecimals ?? 2;
+  const c = change(q?.last, q?.referencePrice);
+  setText(row.name, q?.name ?? '');
+  setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
+  row.last.dataset.value = q?.last === undefined ? '' : String(q.last);
+  setText(row.pct, c ? formatPct(c.pct) : '—');
+  setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
+  setText(row.volume, formatLots(q?.volume));
+  const dir = c?.direction ?? 'flat';
+  for (const el of [row.lastCell, row.pct, row.diff]) { el.classList.toggle('up', dir === 'up'); el.classList.toggle('down', dir === 'down'); el.classList.toggle('flat', dir === 'flat'); }
+  row.tr.classList.toggle('stale', q !== undefined && !q.live);
+  if (row.tr.dataset.limit !== (q?.limit ?? '')) row.tr.dataset.limit = q?.limit ?? '';
+  row.tr.dataset.from = q?.fromSnapshot === false ? 'live' : 'snapshot';
+  row.bell.hidden = !hasAlert;
+  row.mini.update(q);
+}
+

@@ -2,6 +2,7 @@
 // 免得和捲動、拖 K 線、自選股往左滑看更多欄位衝突。三頁：自選股、個股（報價、K 線、五檔、逐筆，都在連動群組 A）、到價提醒。
 // 點自選股的一列換到個股頁，個股頁左上角的「‹」回自選股。沒顯示的頁面照樣掛著（藏起來，display: none）：
 // 換回來不用重新載入 K 線，資料中心照樣更新它們，只是藏起來的不排版、不畫。
+// 「搜尋／編輯」：自選股頁上面出現一列（搜尋加入、完成），自選股面板進入編輯（刪減、排序、管理群組）。
 // 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
@@ -14,11 +15,22 @@ export interface PhoneLayout {
   showStock(): void;
   showAlerts(): void;
   page(): PhonePage;
+  /** 底部快捷列的「自選股 ▾」：在自選股頁時打開群組清單（回 true），不在時換到自選股頁（回 false）。 */
+  groups(): boolean;
+  /** 底部快捷列的「搜尋／編輯」：換到自選股頁、進入編輯。 */
+  edit(): void;
   dispose(): void;
 }
 
-/** onPage：換了頁（底部快捷列標出目前在哪一頁）。 */
-export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav, onPage: (page: PhonePage) => void = () => {}): PhoneLayout {
+export interface PhoneHooks {
+  /** 換了頁（底部快捷列標出目前在哪一頁）。 */
+  onPage?(page: PhonePage): void;
+  /** 打開代號搜尋（外殼的指令列）。 */
+  search?(): void;
+}
+
+export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav, hooks: PhoneHooks = {}): PhoneLayout {
+  const onPage = hooks.onPage ?? (() => {});
   element.classList.add('phone');
   const section = (page: PhonePage, label: string) => {
     const s = document.createElement('section');
@@ -40,11 +52,30 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   back.addEventListener('click', () => show('list'));
   stockNav.append(back);
   stock.append(stockNav);
+  // 編輯時自選股上面的一列：搜尋加入（外殼的指令列，打名稱也找得到）、完成
+  const editBar = document.createElement('div');
+  editBar.className = 'phone-edit';
+  editBar.hidden = true;
+  const searchButton = document.createElement('button');
+  searchButton.type = 'button';
+  searchButton.className = 'phone-edit-search';
+  searchButton.innerHTML = '<svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="11" cy="13" r="6"/><path d="M15.4 17.4l5 5"/></svg><span>搜尋代號或名稱，加入自選股</span>';
+  searchButton.addEventListener('click', () => hooks.search?.());
+  const doneButton = document.createElement('button');
+  doneButton.type = 'button';
+  doneButton.className = 'phone-edit-done';
+  doneButton.textContent = '完成';
+  doneButton.addEventListener('click', () => setEditing(false));
+  editBar.append(searchButton, doneButton);
+  list.append(editBar);
   element.append(list, stock, alerts);
   const pages: Record<PhonePage, HTMLElement> = { list, stock, alerts };
 
   let current: PhonePage = 'list';
+  /** 離開自選股頁時結束編輯（下面掛好自選股面板之後才有）。 */
+  let leaveEdit: (() => void) | undefined;
   const show = (page: PhonePage) => {
+    if (page !== 'list') leaveEdit?.();
     for (const [name, el] of Object.entries(pages)) el.hidden = name !== page;
     if (page !== current) {
       current = page;
@@ -60,9 +91,18 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     const div = document.createElement('div');
     div.className = `phone-slot ${className}`;
     parent.append(div);
-    mounted.push(mountPanel(div, type, 'A', `phone-${type}`, deps));
+    const m = mountPanel(div, type, 'A', `phone-${type}`, deps, 'phone');
+    mounted.push(m);
+    return m;
   };
-  slot(list, 'watchlist', 'phone-watchlist');
+  const watchlist = slot(list, 'watchlist', 'phone-watchlist');
+  let editing = false;
+  const setEditing = (on: boolean) => {
+    if (!watchlist.command(on ? 'edit' : 'done')) return;
+    editing = on;
+    editBar.hidden = !on;
+  };
+  leaveEdit = () => { if (editing) setEditing(false); };
   slot(stock, 'quote', 'phone-quote');
   slot(stock, 'kline', 'phone-kline');
   slot(stock, 'book', 'phone-book');
@@ -77,6 +117,15 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     showStock: () => show('stock'),
     showAlerts: () => show('alerts'),
     page: () => current,
+    groups: () => {
+      if (current !== 'list') { nav.request('list'); return false; }
+      if (editing) setEditing(false);
+      return watchlist.command('groups');
+    },
+    edit: () => {
+      nav.request('list');
+      setEditing(true);
+    },
     dispose: () => { off(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }
