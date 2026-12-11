@@ -8,6 +8,8 @@ import { change, formatChange, formatLots, formatPct, formatPrice } from '@istoc
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { rowDrag } from './drag.ts';
 import { createGroupTools, reasonText } from './groups.ts';
+import { createSpark, sparkMode } from './spark.ts';
+import type { Spark } from './spark.ts';
 
 /** 💡 停住多久才預先載入。 */
 export const PRELOAD_DELAY_MS = 100;
@@ -26,6 +28,7 @@ interface Row {
   lastValue: number | undefined;
   /** 閃色到什麼時候拿掉（performance.now()；0 是沒在閃）。 */
   flashUntil: number;
+  spark?: Spark;
 }
 
 /** 閃色的長短：樣式變數 --flash-duration（主題與使用者自訂），寫成 0.4s 或 400ms；讀不懂的當 0（不閃）。 */
@@ -39,6 +42,7 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
 const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
+  const SPARK = sparkMode();
   const root = context.element;
   root.classList.add('wl');
   const head = document.createElement('div');
@@ -80,7 +84,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   scroller.setAttribute('aria-label', '自選股（上下鍵切換）');
   const table = document.createElement('table');
   table.className = 'wl-table';
-  table.innerHTML = '<thead><tr><th>代號</th><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th><th class="num">量</th><th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th></tr></thead>';
+  table.innerHTML = `<thead><tr><th>代號</th><th>名稱</th>${SPARK === 'off' ? '' : '<th>走勢</th>'}<th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th><th class="num">量</th><th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th></tr></thead>`;
   const body = document.createElement('tbody');
   table.append(body);
   const empty = document.createElement('p');
@@ -175,6 +179,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       if (flashTimer === undefined) flashTimer = setTimeout(sweepFlash, flashFor);
     }
     row.lastValue = q?.last;
+    row.spark?.update(q);
   };
 
   const renderRows = () => {
@@ -193,7 +198,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       cell('wl-symbol').textContent = id.split(':')[1] ?? id;
       const name = cell('wl-name');
       name.textContent = q?.name ?? '';
-      const row: Row = { id, tr, name, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
+      const spark = SPARK === 'off' ? undefined : createSpark(SPARK);
+      if (spark) cell('wl-spark-cell').append(spark.el);
+      const row: Row = { spark, id, tr, name, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
       const handle = cell('wl-edit-cell wl-handle');
       handle.textContent = '≡';
       handle.setAttribute('aria-label', `拖曳排序 ${id.split(':')[1] ?? id}`);

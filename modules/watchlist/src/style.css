@@ -53,3 +53,11 @@
 .wl-menu[hidden] { display: none; }
 .wl-menu button { text-align: left; border: none; background: none; color: var(--text); padding: var(--space-sm) var(--space-md); }
 .wl-menu button:hover, .wl-menu button:focus-visible { background: var(--selected-bg); }
+/* 量測用原型：走勢簡圖（spark.ts） */
+.wl-table td.wl-spark-cell { padding-top: 0; padding-bottom: 0; line-height: 0; }
+.wl-spark { display: block; overflow: visible; }
+.wl-spark polyline { stroke-width: 1; vector-effect: non-scaling-stroke; }
+.wl-spark stop.up { stop-color: var(--up); }
+.wl-spark stop.down { stop-color: var(--down); }
+.wl-spark line.now { stroke: var(--accent); stroke-width: 1; opacity: 0.5; }
+.wl-spark-c { display: block; }
