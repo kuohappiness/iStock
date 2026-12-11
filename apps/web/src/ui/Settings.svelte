@@ -10,10 +10,12 @@
   import type { Appearance, FontChoice, Mode } from '../appearance.ts';
   import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
+  import { phoneTrades, setPhoneTrades } from '../phone-prefs.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   let { phone = false }: { phone?: boolean } = $props();
 
+  let trades = $state(phoneTrades());
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
@@ -163,6 +165,10 @@
     </div>
   </section>
   {#if phone}
+    <section class="settings-phone">
+      <h2>個股頁</h2>
+      <label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>
+    </section>
     <section class="settings-more">
       <h2>其他</h2>
       <p><a href="#/perf">效能紀錄</a> · <a href="#/about">關於</a></p>

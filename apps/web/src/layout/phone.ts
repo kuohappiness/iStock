@@ -6,6 +6,7 @@
 // 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
 import { createSwitchBar } from './switch-bar.ts';
+import { onPhonePrefs, phoneTrades } from '../phone-prefs.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
 
@@ -109,7 +110,19 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   slot(stock, 'intraday', 'phone-intraday');
   slot(stock, 'kline', 'phone-kline');
   slot(stock, 'book', 'phone-book');
-  slot(stock, 'trades', 'phone-trades');
+  slot(stock, 'stock-alerts', 'phone-stock-alerts');
+  // 逐筆：只在設定頁打開時才掛（預設關；關著時個股頁完全不顯示）
+  let trades: MountedPanel | undefined;
+  const tradesSlot = document.createElement('div');
+  tradesSlot.className = 'phone-trades-slot';
+  stock.append(tradesSlot);
+  const syncTrades = () => {
+    if (phoneTrades() === !!trades) return;
+    if (trades) { trades.dispose(); mounted.splice(mounted.indexOf(trades), 1); trades = undefined; tradesSlot.replaceChildren(); return; }
+    trades = slot(tradesSlot, 'trades', 'phone-trades');
+  };
+  syncTrades();
+  const offPrefs = onPhonePrefs(syncTrades);
   const switchBar = createSwitchBar(deps);
   stock.append(switchBar.element);
   slot(alerts, 'alerts', 'phone-alerts-panel');
@@ -131,6 +144,6 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
       nav.request('list');
       setEditing(true);
     },
-    dispose: () => { off(); switchBar.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
+    dispose: () => { off(); offPrefs(); switchBar.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }
