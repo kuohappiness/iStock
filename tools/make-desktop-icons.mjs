@@ -6,7 +6,7 @@
 // 用 repo 已經裝的 Playwright（Chromium）把 SVG 畫到 canvas 取像素，再自己寫成 ICO：256 像素那張存 PNG，
 // 其餘存 32 位元的點陣（.NET 的 System.Drawing.Icon 讀小尺寸的 PNG 不可靠）。
 // 用法：node tools/make-desktop-icons.mjs（改了圖案再跑一次，結果一起 commit）
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
@@ -138,7 +138,7 @@ const FILES = {
   'istock-busy.ico': { lamp: '#f2b33d', sizes: [16, 20, 24, 32, 40, 48] },
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch();
   try {
