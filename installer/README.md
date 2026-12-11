@@ -156,7 +156,15 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 **讓你的帳號能重開服務（一次就好）**：加這個功能之前註冊的服務要補一次。補了之後更新不再跳確認視窗，也能從別的裝置遠端操作這台電腦來更新。在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。給的是第 11 步註冊服務時那個管理者帳號（服務設定裡的 `--operator-sid`），只能啟動、停止、查詢這一個服務，改不了服務的設定。**做完會看到**：一行「伺服器的管理者帳號可以重開服務 istock 了」；之後用一般的視窗跑 `Restart-Service istock` 不會再說權限不足。
 
-**服務改用 repo 固定版本的 Node（一次就好，2026-12 之前註冊的服務）**：之前註冊的服務跑的是電腦上另外裝的 Node（例如 24 版），CI 與測試驗的是 26 版。新版的伺服器版本不對就不啟動，所以一鍵更新看到服務的 Node 不對時不會重開，舊版的伺服器照跑，並印出「沒有重開伺服器：服務設定裡的 Node 不對」。收盤後在開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`，再點一次一鍵更新（它會補重開）。**做完會看到**：腳本印「服務改用 repo 固定版本的 Node（v26.…）」；一鍵更新最後一行是「更新好了。」；`pnpm istock-admin doctor` 每一項都是「通過」。服務的啟動方式（手動或自動）不會變。
+**服務改用 repo 固定版本的 Node（一次就好，2026-12 之前註冊的服務）**：之前註冊的服務跑的是電腦上另外裝的 Node（例如 24 版），CI 與測試驗的是 26 版。新版的伺服器版本不對就不啟動。
+
+- **第一次（剛換成這一版的時候）不要直接點一鍵更新**：一鍵更新先載入的是舊版的自己，它還不會查服務的 Node，會照樣重開，伺服器就起不來。照這個順序，收盤後做：
+  1. 一般的 PowerShell，切到 repo 的根目錄，跑 `git pull --ff-only`。**做完會看到**：列出改了哪些檔，沒有錯誤。
+  2. 開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。**做完會看到**：一行「服務改用 repo 固定版本的 Node（v26.…）」。
+  3. 點一鍵更新。**做完會看到**：它重開伺服器，最後一行是「更新好了。」；`pnpm istock-admin doctor` 每一項都是「通過」。
+- **之後**：一鍵更新、一鍵啟動看到服務的 Node 不對（例如 repo 換了新版的 Node）時不會重開、不會啟動，舊版的伺服器照跑，並印出「服務設定裡的 Node 不對」和修法：照上面第 2 點跑一次 `-Update`，再點一次一鍵更新（它會補重開）。
+
+服務的啟動方式（手動或自動）不會變。
 
 **從別的裝置遠端更新**：一樣跑 `pnpm istock-update`。沒有人在電腦前時（輸入不是鍵盤的視窗）它不問、不跳確認視窗：盤中要重開時不更新，確定現在要更新就加 `--yes`；你的帳號還沒有重開的權限時回報失敗，說要先補上面那一步。
 
