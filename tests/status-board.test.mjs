@@ -219,15 +219,18 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   ]) assert.match(jobs.windows, line);
   assert.doesNotMatch(jobs.windows, /\|\||; *true|set \+e/);
   // 乾淨部署的腳本整段逐字比對：中間插一行 exit 0 也會被發現。
-  const deploy = /^ {6}- name: 乾淨的部署與自我檢查\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs.windows)?.[1].split('\n').filter(Boolean).map((line) => line.slice(10));
+  // 部署與伺服器的資料夾在中文加空白的路徑（骨架回顧改善 6，R4-4）。
+  const deploy = /^ {6}- name: 乾淨的部署與自我檢查（中文加空白的路徑）\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs.windows)?.[1].split('\n').filter(Boolean).map((line) => line.slice(10));
   assert.deepEqual(deploy, [
-    'deploy="$RUNNER_TEMP/istock-deploy"',
+    'deploy="$RUNNER_TEMP/部署 測試/istock-deploy"',
     'mkdir -p "$deploy"',
     '# Git Bash 的 tar 把 D:\\a\\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。',
     'cd "$deploy"',
     'git -C "$GITHUB_WORKSPACE" archive HEAD | tar -xf -',
     'pnpm install --frozen-lockfile --prod',
     'node apps/server/src/main.ts --self-check',
+    '# 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。',
+    'node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3',
   ]);
   // gate：一定會跑，前面每個 job 都要 success。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
