@@ -1,8 +1,8 @@
 // 產生 Windows 用的圖示（installer/istock-panel.ps1 的控制面板與桌面捷徑，安裝說明第 16 步）：放在 assets/icons/
-// （偵測器只准二進位檔放那裡）。圖案和網頁 App 的圖示（tools/make-icons.mjs）同一個：深色底、三根 K 棒（紅漲綠跌），
-// 這裡用向量畫、加漸層與反鋸齒，小尺寸也清楚。
-// - istock.ico：程式本身（桌面捷徑、工作列）。16～256 像素。
-// - istock-on.ico、istock-off.ico、istock-busy.ico：右下角通知區的狀態圖示，只有三根單色 K 棒、沒有底（使用者 2026-12-11 選的樣子）：
+// （偵測器只准二進位檔放那裡）。圖案是三根單色 K 棒、沒有底（使用者 2026-12-11 選的樣子），用向量畫、反鋸齒，小尺寸也清楚。
+// - istock-app.ico：程式本身（桌面捷徑、視窗、工作列），金色。16～256 像素。檔名換過一次（原本是 istock.ico）：
+//   Windows 會照路徑快取捷徑的圖示，換圖案時改檔名，重建捷徑才一定看得到新的。
+// - istock-on.ico、istock-off.ico、istock-busy.ico：右下角通知區的狀態圖示：
 //   金色是伺服器開著、灰色是關著、淡金色是正在處理（面板會讓它和金色交替閃）。
 // 用 repo 已經裝的 Playwright（Chromium）把 SVG 畫到 canvas 取像素，再自己寫成 ICO：256 像素那張存 PNG，
 // 其餘存 32 位元的點陣（.NET 的 System.Drawing.Icon 讀小尺寸的 PNG 不可靠）。
@@ -15,8 +15,8 @@ import { chromium } from 'playwright';
 
 const OUT = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'assets/icons');
 
-/** 通知區的圖案：三根單色 K 棒，透明底，裁到 K 棒的範圍讓 16 像素也看得清楚。color：K 棒的顏色；opacity：整體透明度。 */
-export function traySvg(color, opacity = 1) {
+/** 圖案：三根單色 K 棒，透明底，裁到 K 棒的範圍讓 16 像素也看得清楚。color：K 棒的顏色；opacity：整體透明度。 */
+export function iconSvg(color, opacity = 1) {
   const candle = (x, wickTop, bodyTop, bodyBottom, wickBottom) =>
     `<rect x="${x + 6}" y="${wickTop}" width="4" height="${wickBottom - wickTop}" rx="2"/>` +
     `<rect x="${x}" y="${bodyTop}" width="16" height="${bodyBottom - bodyTop}" rx="2.5"/>`;
@@ -26,26 +26,6 @@ export function traySvg(color, opacity = 1) {
     ${candle(42, 22, 32, 62, 70)}
     ${candle(65, 14, 20, 44, 56)}
   </g>
-</svg>`;
-}
-
-/** 程式圖示（座標 0～100）：深色圓角底、紅漲綠跌的三根 K 棒。 */
-export function svg() {
-  const candle = (x, wickTop, bodyTop, bodyBottom, wickBottom, fill) =>
-    `<rect x="${x + 5.2}" y="${wickTop}" width="3.6" height="${wickBottom - wickTop}" rx="1.8" fill="#c9cdd6"/>` +
-    `<rect x="${x}" y="${bodyTop}" width="14" height="${bodyBottom - bodyTop}" rx="2.5" fill="url(#${fill})"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262a33"/><stop offset="1" stop-color="#0b0c10"/></linearGradient>
-    <linearGradient id="up" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6b6b"/><stop offset="1" stop-color="#d93636"/></linearGradient>
-    <linearGradient id="down" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#36dc92"/><stop offset="1" stop-color="#15975c"/></linearGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
-  </defs>
-  <rect x="3" y="3" width="94" height="94" rx="22" fill="url(#bg)"/>
-  <rect x="3.75" y="3.75" width="92.5" height="92.5" rx="21.3" fill="none" stroke="url(#shine)" stroke-width="1.5"/>
-  ${candle(20, 40, 50, 72, 80, 'down')}
-  ${candle(43, 22, 32, 62, 70, 'up')}
-  ${candle(66, 14, 20, 44, 56, 'up')}
 </svg>`;
 }
 
@@ -146,10 +126,10 @@ async function rasterize(page, source, sizes) {
 }
 
 const FILES = {
-  'istock.ico': { source: svg(), sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
-  'istock-on.ico': { source: traySvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-off.ico': { source: traySvg('#8a8a8a'), sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-busy.ico': { source: traySvg('#f2b33d', 0.4), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-app.ico': { source: iconSvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
+  'istock-on.ico': { source: iconSvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-off.ico': { source: iconSvg('#8a8a8a'), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-busy.ico': { source: iconSvg('#f2b33d', 0.4), sizes: [16, 20, 24, 32, 40, 48] },
 };
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {

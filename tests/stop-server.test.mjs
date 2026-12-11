@@ -150,7 +150,7 @@ test('assets/icons 的 Windows 圖示：ICO 格式、該有的尺寸都在', () 
       return size;
     });
   };
-  for (const size of [16, 24, 32, 48, 256]) assert.ok(sizesOf('istock.ico').includes(size), `istock.ico 沒有 ${size}`);
+  for (const size of [16, 24, 32, 48, 256]) assert.ok(sizesOf('istock-app.ico').includes(size), `istock-app.ico 沒有 ${size}`);
   for (const state of ['on', 'off', 'busy']) {
     for (const size of [16, 20, 24, 32]) assert.ok(sizesOf(`istock-${state}.ico`).includes(size), `istock-${state}.ico 沒有 ${size}`);
   }

@@ -1,5 +1,5 @@
 ﻿# 在桌面建一個「iStock」捷徑，點兩下打開控制面板（installer\istock-panel.ps1）；安裝說明第 16 步。
-# 捷徑直接開沒有主控台的 PowerShell（不經過 cmd，不會閃一下黑色視窗），圖示是 assets\icons\istock.ico。
+# 捷徑直接開沒有主控台的 PowerShell（不經過 cmd，不會閃一下黑色視窗），圖示是 assets\icons\istock-app.ico。
 # 已經有同名的捷徑就蓋過去（重跑一次就是更新）。-Desktop <資料夾>：建在別的資料夾（CI 用）。
 [CmdletBinding()]
 param([string]$Desktop)
@@ -11,7 +11,7 @@ $Repo = Split-Path -Parent $Here
 if (-not $Desktop) { $Desktop = [Environment]::GetFolderPath('Desktop') }
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $panel = Join-Path $Here 'istock-panel.ps1'
-$icon = Join-Path $Repo 'assets\icons\istock.ico'
+$icon = Join-Path $Repo 'assets\icons\istock-app.ico'
 foreach ($file in @($powershell, $panel, $icon)) { if (-not (Test-Path -LiteralPath $file)) { throw "找不到 $file" } }
 
 $path = Join-Path $Desktop 'iStock.lnk'
