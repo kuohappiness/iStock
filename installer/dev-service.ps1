@@ -30,9 +30,14 @@
 #    裝在執行這支腳本的帳號的 %USERPROFILE%\.cache\istock\toolchain\（已經裝好就沿用，沒有就下載、核對雜湊），
 #    再用它跑一次伺服器的版本檢查（apps/server/src/node-version.ts），過了才寫進服務設定。不用 PATH 上第一個 node：
 #    那常是另外裝的別的版本，CI 與測試都沒驗過（PR #119 那次當掉就是這樣）。
-#    已經裝好的服務只補第 6～9 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
+#    已經裝好的服務只補第 6～10 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
 #    -Update 的第 8 點給服務設定裡 --operator-sid 那個帳號（沒有就不給）；-OperatorSid 可以指定別的帳號。
 #    -Update 不改服務的啟動方式（手動或自動維持原樣）。
+# 10. 省記憶體的 node 參數（$NodeFlags，放在 main.ts 前面；記憶體那一串，docs/tasks/results/server-memory.md）：新生代的上限
+#    （--max-semi-space-size）只能在啟動 node 時給。已經裝好的服務跑 -Update 補上，之後重開服務；istock-admin status 的
+#    「省記憶體的設定」看得到有沒有生效。值要和 apps/server/src/memory-settings.ts 的 NODE_FLAGS 一樣（測試比對）。
+#    服務的環境變數 NODE_COMPILE_CACHE 指到伺服器資料夾的 cache\compile（轉好的程式存起來重用，apps/server/src/compile-cache.ts）：
+#    node 一啟動就開，連 main.ts 都不必再轉。-Update 照服務設定裡的 --data-dir 補上。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
@@ -223,6 +228,8 @@ $Account = "NT SERVICE\$Name"
 if (-not $DataDir) { $DataDir = Join-Path (Join-Path $Base 'data') $Name }
 # 服務停下時給伺服器的時間：停 shioaji 之後還要向永豐登出（最多 6 秒，8-1 補做）。
 $StopTimeout = '30 sec'
+# 第 10 點：省記憶體的 node 參數。
+$NodeFlags = @('--max-semi-space-size=8')
 $XmlPath = Join-Path $ServiceDir "$Name.xml"
 # 第 6 點的排程寫結果的地方（在只有 SYSTEM、Administrators 寫得進去的服務資料夾底下）。
 $StatusDir = Join-Path $ServiceDir 'tailscale'
@@ -250,6 +257,18 @@ if ($Update) {
       $oldDir = if ($oldNode) { Split-Path -Parent $oldNode } else { $null }
       if ($oldDir -and $oldDir -ne (Split-Path -Parent $Node) -and $oldDir -ne $Repo -and (Test-Path -LiteralPath $oldDir)) { & $Icacls $oldDir '/remove:g' $Account '/C' '/Q' | Out-Null }
       Write-Host "服務改用 repo 固定版本的 Node（$((& $Node --version).Trim())）：重新啟動服務（Restart-Service ${Name}）之後生效"
+    }
+    # 第 10 點：省記憶體的 node 參數放在 main.ts 前面（換掉舊的值，沒有就加上）。
+    $flagged = [regex]::Replace($withNode, '<arguments>(?:--max-semi-space-size=\d+ )*', { param($m) "<arguments>$($NodeFlags -join ' ') " })
+    if ($flagged -cne $withNode) {
+      $withNode = $flagged
+      Write-Host "服務加上省記憶體的 node 參數（$($NodeFlags -join ' ')）：重新啟動服務（Restart-Service ${Name}）之後生效"
+    }
+    if ($withNode -notmatch '<env name="NODE_COMPILE_CACHE"') {
+      $serviceData = if ($withNode -match '--data-dir &quot;([^&]+)&quot;') { [Security.SecurityElement]::Escape([Net.WebUtility]::HtmlDecode($Matches[1])) } else { [Security.SecurityElement]::Escape($DataDir) }
+      $cacheEnv = "  <env name=`"NODE_COMPILE_CACHE`" value=`"$serviceData\cache\compile`"/>`r`n"
+      $withNode = [regex]::Replace($withNode, '</service>', { param($m) "$cacheEnv</service>" })
+      Write-Host "服務加上轉好的程式存起來重用（NODE_COMPILE_CACHE）：重新啟動服務（Restart-Service ${Name}）之後生效"
     }
     # 第 6 點：之前裝的沒有 --serve-status-dir（排程寫在伺服器的資料夾）：加上，重開服務之後伺服器改讀新的地方。
     if ($withNode -notmatch '--serve-status-dir') {
@@ -303,7 +322,7 @@ if ((Get-Sha256 $Exe) -ne $WinswSha256) { throw 'WinSW 的雜湊對不上：不�
 
 $esc = { param($s) [Security.SecurityElement]::Escape($s) }
 $main = Join-Path $Repo 'apps\server\src\main.ts'
-$arguments = @("`"$main`"", '--data-dir', "`"$DataDir`"", '--port', "$Port", '--serve-status-dir', "`"$StatusDir`"")
+$arguments = @($NodeFlags) + @("`"$main`"", '--data-dir', "`"$DataDir`"", '--port', "$Port", '--serve-status-dir', "`"$StatusDir`"")
 if ($OperatorSid) { $arguments += @('--operator-sid', $OperatorSid) }
 foreach ($a in $ServerArgs) {
   if ($a -notmatch '^[A-Za-z0-9:._/-]+$') { throw "伺服器的參數只收英數字與 :._/-：$a" }
@@ -321,6 +340,7 @@ $xml = @"
   <executable>$(& $esc $Node)</executable>
   <arguments>$(& $esc ($arguments -join ' '))</arguments>
   <workingdirectory>$(& $esc $DataDir)</workingdirectory>
+  <env name="NODE_COMPILE_CACHE" value="$(& $esc (Join-Path $DataDir 'cache\compile'))"/>
   <startmode>$startMode</startmode>
   <stoptimeout>$StopTimeout</stoptimeout>
   <onfailure action="$failure" delay="10 sec"/>

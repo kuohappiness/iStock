@@ -123,8 +123,14 @@ try {
   $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
   function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
   Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
-  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）：-Update 要加回來。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', ''
+  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數在 main.ts 前面、環境變數指到資料夾的 cache\compile；
+  # 服務跑過一次（上面重開過）之後那裡有存起來的程式（資料夾在服務第一次啟動時才建，第二次起才開）。
+  $xmlText = [IO.File]::ReadAllText($xmlA)
+  Step 'A args start with the memory node flags' ($xmlText -match '<arguments>--max-semi-space-size=\d+ &quot;[^&]*main\.ts&quot;') $true
+  Step 'A has NODE_COMPILE_CACHE in the data dir' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
+  Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath (Join-Path $DataA 'cache\compile') -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）、node 參數與 NODE_COMPILE_CACHE（記憶體那一串之前裝的）：-Update 要加回來。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ ', '<arguments>' -replace '\s*<env name="NODE_COMPILE_CACHE"[^>]*/>', ''
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
@@ -137,6 +143,12 @@ try {
   Step 'A status dir writers after -Update' (Writers $statusA) 'S-1-5-18,S-1-5-32-544'
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
   Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
+  $xmlText = [IO.File]::ReadAllText($xmlA)
+  Step 'A -Update puts the memory node flags back' ($xmlText -match '<arguments>--max-semi-space-size=\d+ &quot;[^&]*main\.ts&quot;') $true
+  Step 'A -Update puts NODE_COMPILE_CACHE back' ($xmlText.Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
+  & $Dev -Name $A -Update
+  Step 'A second -Update leaves one NODE_COMPILE_CACHE' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'NODE_COMPILE_CACHE').Count) 1
+  Step 'A second -Update leaves one node flag' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'max-semi-space-size').Count) 1
 
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null

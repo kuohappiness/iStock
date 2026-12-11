@@ -41,6 +41,7 @@ import { join } from 'node:path';
 import { isTradingDayText, localParts, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
+import { memorySettingsText } from './memory-settings.ts';
 import type { VapidKeys } from './net/webpush.ts';
 import type { Adapter, MarketClock, MarketData, Micros, Venue } from '@istock/sdk';
 
@@ -307,6 +308,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
       vault: vault!.kind,
       secrets: vault!.names().length,
+      memory: memorySettingsText(process.execArgv, { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE }),
     };
   };
 
