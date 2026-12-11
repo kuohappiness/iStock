@@ -98,6 +98,16 @@ try {
   Start-Service $B
   Step 'B started with its own vault' (Wait-For { KeyReady $DataB } 120) $true
 
+  # ── 服務跑的 Node（骨架回顧改善 6，S8）：註冊時用 toolchain 固定的版本；-Update 把別的 node 換回來、不改啟動方式 ──
+  $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
+  $xmlA = Join-Path $Base "service\$A\$A.xml"
+  function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
+  Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
+  [IO.File]::WriteAllText($xmlA, ([IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>'), (New-Object Text.UTF8Encoding($false)))
+  & $Dev -Name $A -Update
+  Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
+  Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
+
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
   & (Join-Path $env:SystemRoot 'System32\icacls.exe') $UserOut '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null

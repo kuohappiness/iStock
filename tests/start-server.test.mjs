@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { serviceDataDir, start } from '../tools/start-server.mjs';
+import { checkServiceNode, serviceXmlField } from '../tools/windows-service.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -13,7 +14,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
  * 假的 Windows：service 是服務查到的那一行（'missing' 或 'Stopped|Manual'），
  * startCode(line) 是啟動那一行的結束代碼，statusCodes 依序是每次問狀態的結束代碼（用完就一直是最後一個）。
  */
-function fakeWindows({ service = 'Stopped|Manual', startCode = () => 0, statusCodes = [0] } = {}) {
+function fakeWindows({ service = 'Stopped|Manual', startCode = () => 0, statusCodes = [0], node = { code: 0, stderr: '' } } = {}) {
   const calls = [];
   let asked = 0;
   return {
@@ -23,13 +24,19 @@ function fakeWindows({ service = 'Stopped|Manual', startCode = () => 0, statusCo
       const line = [cmd, ...args].join(' ');
       calls.push(line);
       if (line.includes('Get-Service') && line.includes("'missing'")) return { code: 0, stdout: `${service}\r\n`, stderr: '' };
+      if (line.includes('node-version.ts')) return { stdout: '', ...node };
       const code = statusCodes[Math.min(asked++, statusCodes.length - 1)];
       return code === 0 ? { code, stdout: '行情：有真的來源\n能不能服務：可以\n', stderr: '' } : { code, stdout: '', stderr: '連不上伺服器的管理通道\n' };
     },
   };
 }
 const noSleep = async () => {};
-const base = { platform: 'win32', dataDir: 'C:\\ProgramData\\iStock\\data\\istock', sleep: noSleep };
+/** 沒有服務設定檔（測試不讀這台電腦真的設定）。 */
+const noXml = () => { throw new Error('ENOENT'); };
+const base = { platform: 'win32', dataDir: 'C:\\ProgramData\\iStock\\data\\istock', sleep: noSleep, read: noXml };
+/** dev-service.ps1 寫的服務設定：服務跑的 node 在 executable。 */
+const SERVICE_XML = '<service>\n  <executable>C:\\Program Files\\nodejs\\node.exe</executable>\n  <arguments>&quot;D:\\repo\\apps\\server\\src\\main.ts&quot; --data-dir &quot;C:\\ProgramData\\iStock\\data\\istock&quot;</arguments>\n  <startmode>Manual</startmode>\n</service>';
+const WRONG = { code: 3, stderr: 'iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0：沒有啟動。裝成 Windows 服務的，照安裝說明第 12 步…\n' };
 /** 用自己的帳號啟動失敗（沒有權限），系統管理員身分的成功。 */
 const noRight = (line) => (line.includes('-Verb RunAs') ? 0 : 2);
 
@@ -118,6 +125,47 @@ test('服務名稱不對、不是 Windows：什麼都不跑', async () => {
   assert.equal((await start({ ...base, service: 'istock; Stop-Computer', run: fake.run, capture: fake.capture, log: () => {} })).status, 'refused');
   assert.equal((await start({ ...base, platform: 'linux', run: fake.run, capture: fake.capture, log: () => {} })).status, 'refused');
   assert.deepEqual(fake.calls, []);
+});
+
+test('服務的 Node 不對、服務停著：不啟動，說原因與怎麼修（S8）', async () => {
+  const fake = fakeWindows({ node: WRONG });
+  const lines = [];
+  const result = await start({ ...base, read: () => SERVICE_XML, run: fake.run, capture: fake.capture, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'wrong-node');
+  assert.ok(!fake.calls.some((c) => c.includes('Start-Service')), '不啟動');
+  assert.ok(fake.calls.some((c) => c.startsWith('C:\\Program Files\\nodejs\\node.exe ') && c.endsWith(join(REPO, 'apps', 'server', 'src', 'node-version.ts'))), '用服務設定裡的 node 查');
+  assert.ok(lines[0].includes('iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0'), lines[0]);
+  assert.ok(lines.some((l) => l.includes('dev-service.ps1 -Name istock -Update')));
+  assert.ok(!fake.calls.some((c) => c.includes('Set-Service')), '不改啟動方式');
+});
+
+test('服務的 Node 不對、但服務在跑：提醒下次重開會停，照樣印狀態', async () => {
+  const fake = fakeWindows({ service: 'Running|Manual', node: WRONG });
+  const lines = [];
+  const result = await start({ ...base, read: () => SERVICE_XML, run: fake.run, capture: fake.capture, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'running');
+  assert.ok(lines.some((l) => l.startsWith('注意：服務設定裡的 Node 不對') && l.includes('-Update')));
+  assert.equal(lines.at(-1), '伺服器在跑了。');
+});
+
+test('服務的 Node 對：照常啟動', async () => {
+  const fake = fakeWindows();
+  const result = await start({ ...base, read: () => SERVICE_XML, run: fake.run, capture: fake.capture, log: () => {} });
+  assert.equal(result.status, 'started');
+  assert.ok(fake.calls.some((c) => c.includes('node-version.ts')));
+});
+
+test('checkServiceNode：沒有設定檔不查；找不到 node 或跑不了 .ts 只說結束代碼', () => {
+  const capture = (code, stderr = '') => () => ({ code, stdout: '', stderr });
+  assert.deepEqual(checkServiceNode('istock', { repo: REPO, read: noXml, capture: () => assert.fail('不該跑') }), { ok: true, unknown: true });
+  assert.deepEqual(checkServiceNode('istock', { repo: REPO, read: () => SERVICE_XML, capture: capture(0) }), { ok: true });
+  assert.deepEqual(checkServiceNode('istock', { repo: REPO, read: () => SERVICE_XML, capture: capture(3, WRONG.stderr) }), { ok: false, reason: 'iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0' });
+  assert.deepEqual(checkServiceNode('istock', { repo: REPO, read: () => SERVICE_XML, capture: capture(1, 'Error at C:\\Users\\someone\\x') }), { ok: false, reason: '服務設定裡的 Node 跑不了伺服器的版本檢查（結束代碼 1）' });
+  // 只有 exit 3 才照抄那一句：別的結束代碼就算標準錯誤剛好是那個開頭，也只說結束代碼。
+  assert.deepEqual(checkServiceNode('istock', { repo: REPO, read: () => SERVICE_XML, capture: capture(1, WRONG.stderr) }), { ok: false, reason: '服務設定裡的 Node 跑不了伺服器的版本檢查（結束代碼 1）' });
+  assert.equal(serviceXmlField(SERVICE_XML, 'executable'), 'C:\\Program Files\\nodejs\\node.exe');
+  assert.equal(serviceXmlField(SERVICE_XML, 'startmode'), 'Manual');
+  assert.equal(serviceXmlField(undefined, 'executable'), undefined);
 });
 
 test('serviceDataDir：讀服務設定裡的 --data-dir，讀不到用預設', () => {

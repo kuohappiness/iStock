@@ -23,12 +23,17 @@
 # 8. 伺服器的管理者（第 4 點的帳號）可以啟動、停止、查詢這個服務（不能改服務的設定與權限，也碰不到別的服務）：
 #    一鍵更新（tools/update-server.mjs）重開服務時不用跳系統管理員的確認視窗，從別的裝置遠端操作電腦時也能更新。
 #    這個帳號本來就改得動服務跑的程式（見下面的限制）；多給的只有啟動、停止這一個服務。
-#    已經裝好的服務只補第 6、7、8 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
+# 9. 服務跑的 Node 是 tools/toolchain.json 固定的那一版（骨架回顧改善 6，S8）：用 PATH 上任何一個 Node（18 以上）跑 tools/toolchain.mjs，
+#    裝在執行這支腳本的帳號的 %USERPROFILE%\.cache\istock\toolchain\（已經裝好就沿用，沒有就下載、核對雜湊），
+#    再用它跑一次伺服器的版本檢查（apps/server/src/node-version.ts），過了才寫進服務設定。不用 PATH 上第一個 node：
+#    那常是另外裝的別的版本，CI 與測試都沒驗過（PR #119 那次當掉就是這樣）。
+#    已經裝好的服務只補第 6～9 點與服務的停止時限（30 秒）：加 -Update（舊的 -ServeTask 一樣），之後重開服務。
 #    -Update 的第 8 點給服務設定裡 --operator-sid 那個帳號（沒有就不給）；-OperatorSid 可以指定別的帳號。
+#    -Update 不改服務的啟動方式（手動或自動維持原樣）。
 #
 # 不做：不設開機自動啟動（加 -AutoStart 才設）、不改防火牆、不存任何帳密。移除時不刪資料夾（裡面有保管處），要刪自己刪。
 #
-# ⚠ 開發用的限制：服務直接跑 repo 裡的程式與使用者裝的 node，這兩個資料夾使用者自己的帳號改得動，
+# ⚠ 開發用的限制：服務直接跑 repo 裡的程式與使用者帳號底下的 node（第 9 點），這兩個資料夾使用者自己的帳號改得動，
 #   所以能用使用者的帳號改程式的人，就能用服務帳號執行程式、讀到保管處。正式的安裝檔把程式複製到只有系統管理員能改的地方（backlog）。
 [CmdletBinding()]
 param(
@@ -151,6 +156,41 @@ function Grant-OperatorControl([string]$Sid) {
   Write-Host "伺服器的管理者帳號可以重開服務 $Name 了（一鍵更新不用跳確認視窗）。"
 }
 
+# 第 9 點：repo 固定版本的 Node。路徑照 tools/toolchain.mjs 的算法自己組（不讀它印的路徑：使用者名稱不是英文時，
+# 主控台的字碼頁會把輸出讀成亂碼），它只負責裝好與核對雜湊。
+# 跑 node：標準錯誤的訊息照印（Windows PowerShell 5.1 在 Stop 之下會把它當成錯誤丟出來，所以這裡暫時改 Continue），
+# 標準輸出丟掉（toolchain.mjs 印的是帶使用者名稱的路徑）；回傳結束代碼。
+function Invoke-Node([string]$Exe, [string[]]$Arguments) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $Exe @Arguments 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } }
+    return $LASTEXITCODE
+  } finally { $ErrorActionPreference = $saved }
+}
+
+function Get-ToolchainNode {
+  $runner = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $runner) { throw '找不到 node：先照安裝說明第 10 步裝 Node（18 以上的哪一版都可以，這支腳本會另外裝 repo 固定的版本）' }
+  $toolchain = Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $file = $toolchain.node.files.'win32-x64'
+  $dir = Join-Path $env:USERPROFILE ".cache\istock\toolchain\node-$($toolchain.node.version)-win32-x64"
+  $node = Join-Path (Join-Path $dir $file.bin) $file.main
+  if ((Invoke-Node $runner.Source @((Join-Path $Repo 'tools\toolchain.mjs'), 'install', 'node')) -ne 0) { throw '裝 repo 固定版本的 Node 失敗（tools/toolchain.mjs，原因在上面）' }
+  if (-not (Test-Path -LiteralPath $node)) { throw "裝好了卻找不到 node.exe：$node" }
+  if ((Invoke-Node $node @((Join-Path $Repo 'apps\server\src\node-version.ts'))) -ne 0) { throw 'repo 固定版本的 Node 過不了伺服器的版本檢查（原因在上面）：tools/toolchain.json 與 package.json 的 engines.node 要一起改' }
+  return (Resolve-Path -LiteralPath $node).Path
+}
+
+# 服務設定裡現在跑的 node；沒有設定檔或沒寫是 $null。
+function Get-ServiceNode([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  if ([IO.File]::ReadAllText($Path) -match '<executable>([^<]+)</executable>') {
+    return $Matches[1].Replace('&quot;', '"').Replace('&apos;', "'").Replace('&lt;', '<').Replace('&gt;', '>').Replace('&amp;', '&')
+  }
+  return $null
+}
+
 # 第 7 點。已經在群組裡就不動（不用 Get-LocalGroupMember 先查：群組裡有找不到的舊帳號時它會出錯）。
 function Add-PerfGroup([string]$Member) {
   $group = Get-LocalGroup -SID 'S-1-5-32-558'
@@ -169,22 +209,30 @@ $Account = "NT SERVICE\$Name"
 if (-not $DataDir) { $DataDir = Join-Path (Join-Path $Base 'data') $Name }
 # 服務停下時給伺服器的時間：停 shioaji 之後還要向永豐登出（最多 6 秒，8-1 補做）。
 $StopTimeout = '30 sec'
+$XmlPath = Join-Path $ServiceDir "$Name.xml"
 if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
-  # 之前註冊的服務設定檔是 15 秒：只改這一個值（WinSW 下次啟動服務時才讀）。
-  $Xml = Join-Path $ServiceDir "$Name.xml"
   if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "沒有叫 $Name 的服務：先裝服務（不加 -Update）" }
   $operator = $OperatorSid
-  if (Test-Path -LiteralPath $Xml) {
-    $text = [IO.File]::ReadAllText($Xml)
+  if (Test-Path -LiteralPath $XmlPath) {
+    $Node = Get-ToolchainNode
+    $oldNode = Get-ServiceNode $XmlPath
+    $text = [IO.File]::ReadAllText($XmlPath)
     if (-not $operator -and $text -match '--operator-sid (S-1-5-21(-\d{1,10}){4})') { $operator = $Matches[1] }
+    # 之前註冊的服務設定檔是 15 秒：只改這個值與第 9 點的 node（WinSW 下次啟動服務時才讀）。啟動方式（<startmode>）不動。
     $next = $text -replace '<stoptimeout>[^<]*</stoptimeout>', "<stoptimeout>$StopTimeout</stoptimeout>"
-    if ($text -notmatch '<stoptimeout>') { Write-Warning "$Xml 裡沒有 stoptimeout：停止時限沒改，先 -Uninstall 再重新註冊" }
-    elseif ($next -cne $text) {
-      [IO.File]::WriteAllText($Xml, $next, (New-Object Text.UTF8Encoding($false)))
-      Write-Host "服務的停止時限改成 ${StopTimeout}：重新啟動服務（Restart-Service ${Name}）之後生效"
+    if ($text -notmatch '<stoptimeout>') { Write-Warning "$XmlPath 裡沒有 stoptimeout：停止時限沒改，先 -Uninstall 再重新註冊" }
+    elseif ($next -cne $text) { Write-Host "服務的停止時限改成 ${StopTimeout}：重新啟動服務（Restart-Service ${Name}）之後生效" }
+    $escaped = [Security.SecurityElement]::Escape($Node)
+    $withNode = [regex]::Replace($next, '<executable>[^<]*</executable>', { param($m) "<executable>$escaped</executable>" })
+    if ($withNode -cne $next) {
+      Invoke-Checked $Icacls @((Split-Path -Parent $Node), '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q')
+      $oldDir = if ($oldNode) { Split-Path -Parent $oldNode } else { $null }
+      if ($oldDir -and $oldDir -ne (Split-Path -Parent $Node) -and (Test-Path -LiteralPath $oldDir)) { & $Icacls $oldDir '/remove:g' $Account '/C' '/Q' | Out-Null }
+      Write-Host "服務改用 repo 固定版本的 Node（$((& $Node --version).Trim())）：重新啟動服務（Restart-Service ${Name}）之後生效"
     }
-  } else { Write-Warning "找不到 $Xml：停止時限沒改" }
+    if ($withNode -cne $text) { [IO.File]::WriteAllText($XmlPath, $withNode, (New-Object Text.UTF8Encoding($false))) }
+  } else { Write-Warning "找不到 $XmlPath：停止時限與 Node 都沒改" }
   Register-ServeTask $DataDir
   Add-PerfGroup $Account
   if ($NoOperator) { $operator = '' }
@@ -193,23 +241,25 @@ if ($Update) {
   return
 }
 
-$Node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-$NodeDir = Split-Path -Parent $Node
-
 if ($Uninstall) {
+  $oldNode = Get-ServiceNode $XmlPath
+  $grants = @($Repo)
+  if ($oldNode) { $grants += (Split-Path -Parent $oldNode) }
   Unregister-ScheduledTask -TaskPath '\iStock\' -TaskName "$Name-tailscale" -Confirm:$false -ErrorAction SilentlyContinue
   Remove-LocalGroupMember -SID 'S-1-5-32-558' -Member $Account -ErrorAction SilentlyContinue
   if (Test-Path -LiteralPath $Exe) {
     & $Exe stop | Out-Null
     & $Exe uninstall | Out-Null
   }
-  foreach ($path in @($Repo, $NodeDir)) { & $Icacls $path '/remove:g' $Account '/C' '/Q' | Out-Null }
+  foreach ($path in $grants) { if (Test-Path -LiteralPath $path) { & $Icacls $path '/remove:g' $Account '/C' '/Q' | Out-Null } }
   if (Test-Path -LiteralPath $ServiceDir) { Remove-Item -LiteralPath $ServiceDir -Recurse -Force }
   Write-Host "已移除服務 $Name。資料夾沒有刪（裡面有保管處）：不要了的話自己刪 $DataDir"
   return
 }
 
 if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { throw "已經有叫 $Name 的服務：先用 -Uninstall 移除" }
+$Node = Get-ToolchainNode
+$NodeDir = Split-Path -Parent $Node
 if ($NoOperator) { $OperatorSid = '' }
 elseif (-not $OperatorSid) { $OperatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
 if ($OperatorSid -and $OperatorSid -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }
@@ -248,7 +298,7 @@ $xml = @"
   <log mode="roll-by-size"><sizeThreshold>1024</sizeThreshold><keepFiles>3</keepFiles></log>
 </service>
 "@
-[IO.File]::WriteAllText((Join-Path $ServiceDir "$Name.xml"), $xml, (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText($XmlPath, $xml, (New-Object Text.UTF8Encoding($false)))
 
 Invoke-Checked $Exe @('install')
 # 虛擬服務帳號：不給密碼（Windows 自己管）。
