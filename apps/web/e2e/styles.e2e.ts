@@ -1,6 +1,6 @@
 // 網頁 App 的端對端測試：第一批第 2 段（docs/tasks/first-release-batch1.md，樣式變數、白畫面保護）的 B1-2-3、B1-2-4，
 // 第 5 段（套用設計、樣式自訂）的 B1-5-1、B1-5-2、B1-5-3、B1-5-5、B1-5-6（B1-5-4 與對比在 apps/web/tests/themes.test.ts、packages/model/tests/manifest.test.ts）。
-// B1-2-2（換變數前後算出來的樣式都一樣）是一次性的比對，用 apps/web/e2e/style-snapshot.ts，結果寫在規格的〈結果〉。
+// B1-2-2（換變數前後算出來的樣式都一樣）是一次性的比對，用 apps/web/e2e/style-snapshot.ts，結果寫在規格的結果檔（docs/tasks/results/first-release-batch1.md）。
 // 跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
