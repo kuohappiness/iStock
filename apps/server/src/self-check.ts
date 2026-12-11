@@ -14,6 +14,8 @@ import { barsFromTrades, localTextToMicros } from '@istock/model';
 import type { MarketData, Trade } from '@istock/model';
 import { checkEntryExports, checkManifest } from '@istock/model/manifest';
 import * as sim from '@istock/adapter-sim';
+import { nodeVersionProblem, engineRange } from './node-version.ts';
+import { safeErrorDetail } from './safe-error.ts';
 
 export interface CheckResult { name: string; ok: boolean; detail: string }
 
@@ -23,9 +25,7 @@ class CheckFailed extends Error {}
 /** 其他錯誤（檔案系統、SQLite、載入）的訊息常帶本機路徑，可能有使用者名稱：只印錯誤代碼。 */
 function safeDetail(error: unknown): string {
   if (error instanceof CheckFailed) return error.message.slice(0, 200);
-  const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && /^[\w.-]{1,40}$/.test(code)) return `錯誤代碼 ${code}`;
-  return `${error instanceof Error ? error.name : '不明的錯誤'}（訊息可能帶本機路徑，不印）`;
+  return safeErrorDetail(error);
 }
 
 export async function selfCheck(): Promise<CheckResult[]> {
@@ -35,8 +35,8 @@ export async function selfCheck(): Promise<CheckResult[]> {
   };
 
   await run('Node 的版本', () => {
-    const major = Number(process.versions.node.split('.')[0]);
-    if (major !== 26) throw new CheckFailed(`要 Node 26，現在是 ${process.versions.node}`);
+    const problem = nodeVersionProblem(process.versions.node, engineRange());
+    if (problem) throw new CheckFailed(problem);
     return process.versions.node;
   });
 
