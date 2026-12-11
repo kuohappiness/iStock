@@ -1,0 +1,215 @@
+// 手機的個股頁（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：iPhone 尺寸的 Chromium、模擬行情。
+// 標題列（‹、股名、代號、鈴鐺）、大字的成交價與漲跌、今日走勢圖、最下面的換檔列（照自選股頁畫面上的順序、頭尾接起來）。
+// 跑法：pnpm build:web 之後 node --test apps/web/e2e/phone-stock.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Locator, Page } from 'playwright';
+import { addToWatchlist, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+
+before(async () => {
+  // 時鐘走快 30 倍：模擬行情只有伺服器開起來之後的分 K，今日走勢要幾分鐘才畫得出線
+  server = await startServer({ instruments: 20, startAt: '09:30', extraArgs: ['--clock', 'fast', '--speed', '30'] });
+  browser = await launchBrowser();
+  ({ context, page, errors } = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' }));
+  await addToWatchlist(page, symbols(5));
+  await page.waitForFunction(() => document.querySelectorAll('.phone-list tbody tr').length === 5 && document.querySelector('.phone-list tbody tr .wl-price')?.getAttribute('data-value'), undefined, { timeout: 15_000 });
+});
+after(async () => {
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const quote = () => page.locator('.phone-stock [data-panel="quote"]');
+const symbolShown = () => quote().locator('.qt-symbol').textContent();
+const listOrder = () => page.locator('.phone-list tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument!.split(':')[1]));
+async function open(symbol: string): Promise<void> {
+  if (await page.locator('section.phone-list').isHidden()) await page.locator('.tabbar [data-tab="list"]').tap();
+  await page.locator(`.phone-list tr[data-instrument="SIM:${symbol}"] .wl-c-name`).tap();
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, symbol);
+}
+
+test('標題列：‹ 疊在股名左邊、代號、右邊的鈴鐺打開設提醒；成交價大字（小數小一號）、漲跌用三角形不寫 +／−', async () => {
+  await open('A002');
+  const back = (await page.locator('.phone-back').boundingBox())!;
+  const name = (await quote().locator('.qt-name').boundingBox())!;
+  assert.ok(back.x + back.width <= name.x + 1, '‹ 在股名左邊、不蓋到');
+  assert.ok(Math.abs((back.y + back.height / 2) - (name.y + name.height / 2)) < 4, '和股名同一列');
+  // 同一刻讀整段與小數（時鐘走得快，價格一直在變）
+  const { text, dec } = await quote().locator('[data-testid="quote-last"]').evaluate((e) => ({ text: e.textContent ?? '', dec: e.querySelector('.qt-dec')?.textContent }));
+  assert.match(text, /^\d+\.\d\d$/);
+  assert.equal(dec, text.slice(text.indexOf('.')));
+  const diff = await quote().locator('.qt-diff').textContent() ?? '';
+  assert.doesNotMatch(diff, /[+−-]/, '漲跌點數不寫正負號');
+  assert.ok(['up', 'down', 'flat'].includes(await quote().locator('.qt-diff').getAttribute('data-dir') ?? ''));
+  assert.equal(await quote().locator('.qt-grid').isVisible(), false, '開高低那一格手機不列');
+  await quote().locator('.qt-bell').tap();
+  const dialog = page.locator('dialog.alert-editor');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /A002/);
+  await dialog.locator('button', { hasText: '取消' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+test('今日走勢圖：走勢線、右上角的總量、昨收的數字、9～13 點的時間軸', async () => {
+  const chart = page.locator('.phone-stock [data-panel="intraday"]');
+  await page.waitForFunction(() => (document.querySelector('.phone-stock .ic-line.up')?.getAttribute('points') ?? '').split(' ').length >= 2, undefined, { timeout: 10_000 });
+  assert.match(await chart.locator('.ic-total').textContent() ?? '', /^總量 [\d,]+ 張$/);
+  assert.deepEqual(await chart.locator('.ic-axis').allTextContents(), ['9', '10', '11', '12', '13']);
+  const ref = await page.evaluate(() => {
+    const labels = [...document.querySelectorAll('.phone-stock .ic-muted')].map((t) => t.textContent);
+    return labels;
+  });
+  assert.ok(ref.some((t) => /^\d+\.\d\d$/.test(t ?? '')), '昨收的數字');
+  assert.equal(await chart.locator('.ic-empty').isVisible(), false);
+  const width = (await chart.locator('svg').boundingBox())!.width;
+  assert.equal(Math.round(width), 390, '畫滿整個寬度');
+});
+
+test('換檔列：中間寫第幾檔、左右是上一檔與下一檔（頭尾接起來）；點了換過去', async () => {
+  const order = await listOrder();
+  const i = order.indexOf('A002');
+  const bar = page.locator('.phone-switch');
+  assert.equal(await bar.locator('.ps-pos').textContent(), `${i + 1}/${order.length}`);
+  await bar.locator('.ps-next').tap();
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, order[i + 1]!);
+  await page.waitForFunction((t) => document.querySelector('.phone-switch .ps-pos')?.textContent === t, `${i + 2}/${order.length}`);
+  await bar.locator('.ps-prev').tap();
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, 'A002');
+  // 最後一檔的下一檔是第一檔
+  await open(order.at(-1)!);
+  await bar.locator('.ps-next').tap();
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, order[0]!);
+});
+
+test('換檔列照自選股頁畫面上的順序（排序中就是排過的）', async () => {
+  await page.locator('.tabbar [data-tab="list"]').tap();
+  await page.locator('section.phone-list').waitFor({ state: 'visible' });
+  await page.locator('.wl-sort[data-sort="symbol"]').click();
+  assert.equal(await page.locator('.wl-sort[data-sort="symbol"]').getAttribute('data-dir'), 'desc');
+  const sorted = await listOrder();
+  assert.deepEqual(sorted, ['A005', 'A004', 'A003', 'A002', 'A001']);
+  await open('A004');
+  assert.equal(await symbolShown(), 'A004');
+  await page.locator('.phone-switch .ps-next').tap();
+  await page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A003');
+  assert.equal(await page.locator('.phone-switch .ps-pos').textContent(), '3/5');
+});
+
+test('五檔（P03-F 的樣子）：委買、委賣總量與比例條；五列買量、買價、賣價、賣量，量是從中線往外的細線', async () => {
+  await open('A001');
+  const book = page.locator('.phone-stock [data-panel="book"]');
+  await page.waitForFunction(() => /^\d[\d,]*$/.test(document.querySelector('.phone-stock .bk-row.best .bk-bsize')?.textContent ?? ''), undefined, { timeout: 10_000 });
+  assert.equal(await book.locator('.bk-row').count(), 5);
+  assert.deepEqual(await book.locator('.bk-total-label').allTextContents(), ['委買', '委賣']);
+  // 下面分幾次讀：先讓行情停住（時鐘走得快，五檔一直在變）
+  await server.pause();
+  try {
+    await page.waitForTimeout(300);
+    await checkBook(book);
+  } finally {
+    await server.resume();
+  }
+});
+
+async function checkBook(book: Locator): Promise<void> {
+  const sizes = (await book.locator('.bk-bsize').allTextContents()).map((t) => Number(t.replace(/,/g, '')));
+  const total = Number((await book.locator('.bk-total').first().textContent() ?? '').replace(/,/g, ''));
+  assert.equal(total, sizes.reduce((a, b) => a + b, 0), '委買總量是五檔加總（張）');
+  // 量線：最大的那一檔最長
+  const widths = await book.locator('.bk-bline').evaluateAll((els) => els.map((e) => (e as HTMLElement).getBoundingClientRect().width));
+  const biggest = sizes.indexOf(Math.max(...sizes));
+  assert.equal(Math.max(...widths), widths[biggest]);
+  // 買量的線在中線左邊、賣量的在右邊
+  const mid = 390 / 2;
+  const bl = (await book.locator('.bk-bline').first().boundingBox())!;
+  const al = (await book.locator('.bk-aline').first().boundingBox())!;
+  assert.ok(bl.x + bl.width <= mid && al.x >= mid);
+}
+
+test('K 線：週期列是文字（目前的用重點色加底線）；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
+  const kline = page.locator('.phone-stock [data-panel="kline"]');
+  assert.equal(await kline.locator('.kl-bar > button[aria-pressed="true"]').count(), 1);
+  // 圖約 340px 寬、一根 K 棒一般 6px：看得到的範圍約 55 根；擠成一條線時是好幾百根
+  const span = await kline.locator('[data-right-edge]').evaluate((e) => Number((e as HTMLElement).dataset.rightEdge) - Number((e as HTMLElement).dataset.leftEdge));
+  assert.ok(span > 20 && span < 120, `看得到 ${span} 根`);
+  const tag = kline.locator('.kl-tag-last');
+  await tag.waitFor({ state: 'visible', timeout: 10_000 });
+  const last = await page.locator('.phone-stock [data-testid="quote-last"]').textContent();
+  await page.waitForFunction(() => document.querySelector('.phone-stock .kl-tag-last')?.textContent === document.querySelector('.phone-stock [data-testid="quote-last"]')?.textContent);
+  assert.ok(last);
+  // 點現價的標籤：設提醒的視窗打開，價位是現價
+  await server.pause();
+  try {
+    await page.waitForTimeout(300);
+    const price = await tag.textContent();
+    await tag.tap();
+    const dialog = page.locator('dialog.alert-editor');
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await dialog.locator('.ae-value').inputValue(), price);
+    await dialog.locator('button', { hasText: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  } finally {
+    await server.resume();
+  }
+});
+
+test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、還差多少 %、等待中；K 線上一條提醒線、軸上標價格；點一列打開那一條', async () => {
+  const panel = page.locator('.phone-stock [data-panel="stock-alerts"]');
+  assert.equal(await panel.locator('.sa-title').textContent(), '到價提醒');
+  await panel.locator('.sa-add').tap();
+  const dialog = page.locator('dialog.alert-editor');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /設提醒：A001/);
+  // 價位設得很高（等著的）
+  const last = Number(await page.locator('.phone-stock [data-testid="quote-last"]').getAttribute('data-value'));
+  const far = (Math.round(last * 1.05 / 100) * 100) / 100;
+  await dialog.locator('.ae-value').fill(far.toFixed(2));
+  await dialog.locator('.ae-submit').click();
+  await page.waitForFunction(() => {
+    const d = document.querySelector('dialog.alert-editor') as HTMLDialogElement;
+    return !d.open || d.querySelector('.ae-submit')?.textContent === '完成';
+  });
+  if (await dialog.evaluate((d) => (d as HTMLDialogElement).open)) await dialog.locator('.ae-submit').click();
+  await dialog.waitFor({ state: 'hidden' });
+  const item = panel.locator('.sa-item').first();
+  await item.waitFor({ state: 'visible' });
+  assert.equal(await item.locator('.sa-cond').textContent(), `≥ ${far.toFixed(2)}`);
+  assert.equal(await item.locator('.sa-state').textContent(), '等待中');
+  assert.match(await item.locator('.sa-note').textContent() ?? '', /^還差 \+\d+\.\d\d%$/);
+  // K 線上的提醒標籤（價格在圖的範圍外時藏起來，所以只看文字）
+  await page.waitForFunction((t) => [...document.querySelectorAll('.phone-stock .kl-tag-alert')].some((e) => e.textContent === t), far.toFixed(2));
+  await item.tap();
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /改提醒：A001/);
+  await dialog.locator('button', { hasText: '取消' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {
+  assert.equal(await page.locator('.phone-stock [data-panel="trades"]').count(), 0);
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  const box = page.locator('[data-testid="phone-trades"]');
+  await box.waitFor({ state: 'visible' });
+  assert.equal(await box.isChecked(), false);
+  await box.check();
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 1);
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  await box.uncheck();
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 0);
+});
+
+test('執行時沒有錯誤', () => {
+  assert.deepEqual(errors, []);
+});

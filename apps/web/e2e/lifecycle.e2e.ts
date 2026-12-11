@@ -147,7 +147,7 @@ test('5-10 撤銷配對：回到配對頁，IndexedDB 與裝置上存的東西�
   assert.equal(await page.locator('.kl-chart').count(), 0);
 });
 
-test('5-15 手機的畫面大小：單欄，點自選股的一列滑到個股頁', async () => {
+test('5-15 手機的畫面大小：一次一頁，點自選股的一列換到個股頁、左上的「‹」回來', async () => {
   const phone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
   try {
     const p = phone.page;
@@ -155,14 +155,41 @@ test('5-15 手機的畫面大小：單欄，點自選股的一列滑到個股頁
     assert.equal(await p.locator('.dv-dockview, .dockview-theme-dark').count(), 0, '手機沒有多面板');
     await addToWatchlist(p, ['A001', 'A002', 'A003']);
     const stock = p.locator('section.phone-stock');
-    const inView = () => stock.evaluate((el) => { const r = el.getBoundingClientRect(); return Math.abs(r.left) < 2; });
-    assert.equal(await inView(), false, '一開始在自選股頁');
+    assert.equal(await stock.isHidden(), true, '一開始在自選股頁');
     await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"]').tap();
-    await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-stock')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden, null, { timeout: 5000 });
+    assert.equal(await p.locator('section.phone-list').isHidden(), true, '一次只顯示一頁');
     await p.waitForFunction(() => document.querySelector('.phone-quote .qt-symbol')?.textContent === 'A003');
     await p.waitForFunction(() => /SIM:A003 .*，\d+ 根$/.test(document.querySelector('.phone-kline .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
     await p.locator('.phone-stock .phone-back').tap();
-    await p.waitForFunction(() => Math.abs(document.querySelector('section.phone-page')!.getBoundingClientRect().left) < 2, null, { timeout: 5000 });
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden, null, { timeout: 5000 });
+    assert.equal(await stock.isHidden(), true);
+    // 頂端一行：連上、行情正常時寫「即時」與台北時間；上方沒有導覽列與搜尋鈕
+    await p.waitForFunction(() => document.querySelector('.pt-status')?.getAttribute('data-tone') === 'ok', null, { timeout: 15_000 });
+    assert.equal(await p.locator('.pt-text').textContent(), '即時');
+    assert.match(await p.locator('.pt-clock').textContent() ?? '', /^\d\d:\d\d:\d\d$/);
+    assert.equal(await p.locator('.topbar .nav, .topbar .search-open').count(), 0);
+    // 底部快捷列：五格一樣寬、一樣高；「大盤」還沒做好，灰掉不能點；目前的頁面只換顏色
+    const tabs = await p.locator('.tabbar .tab').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { tab: (el as HTMLElement).dataset.tab, w: Math.round(r.width), h: Math.round(r.height), bg: getComputedStyle(el).backgroundColor } }));
+    assert.deepEqual(tabs.map((t) => t.tab), ['list', 'market', 'search', 'alerts', 'settings']);
+    assert.equal(new Set(tabs.map((t) => t.w)).size, 1, `五格一樣寬 ${JSON.stringify(tabs)}`);
+    assert.ok(tabs.every((t) => t.h === 44), `高度只留手指點得到的 44 px ${JSON.stringify(tabs)}`);
+    assert.ok(tabs.every((t) => t.bg === 'rgba(0, 0, 0, 0)'), '不加底色塊');
+    assert.equal(await p.locator('.tabbar [data-tab="market"]').isDisabled(), true);
+    assert.equal(await p.locator('.tabbar [data-tab="list"]').getAttribute('aria-current'), 'page');
+    const accent = await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+    const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+    assert.equal(await p.locator('.tabbar [data-tab="list"]').evaluate((el) => getComputedStyle(el).color), rgb(accent), '目前的頁面用重點色');
+    // 設定：效能紀錄、關於從設定頁的最下面進去，進去後快捷列照樣標在設定
+    await p.locator('.tabbar [data-tab="settings"]').tap();
+    await p.waitForFunction(() => location.hash === '#/settings');
+    await p.locator('main.board').waitFor({ state: 'hidden' });
+    await p.locator('.settings-more a', { hasText: '關於' }).tap();
+    await p.waitForFunction(() => location.hash === '#/about');
+    assert.equal(await p.locator('.tabbar [data-tab="settings"]').getAttribute('aria-current'), 'page');
+    // 回自選股
+    await p.locator('.tabbar [data-tab="list"]').tap();
+    await p.waitForFunction(() => location.hash === '#/' && !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
     assert.deepEqual(phone.errors, []);
   } finally {
     await phone.context.close();

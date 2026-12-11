@@ -9,3 +9,27 @@
 .qt-grid dd { margin: 0; }
 .qt-flags { margin-top: var(--space-md); color: var(--warn); font-size: var(--fs-sm); min-height: 1em; }
 .qt-alert { margin-left: auto; padding: var(--space-3xs) var(--space-md); font-size: var(--fs-sm); }
+
+/* 手機的個股頁（照草稿 P04）：標題列 50 px（左邊 44 px 留給外殼的「‹」）、大字細字體的成交價 */
+.qt-phone { padding: 0; overflow: visible; }
+.qt-phone .qt-title { height: 50px; align-items: center; gap: 0; padding-left: 44px; }
+.qt-phone .qt-name { font-size: calc(var(--fs-md) * 1.27); font-weight: var(--weight-strong); color: var(--text-strong); letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qt-phone .qt-symbol { margin-left: var(--space-md); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: calc(var(--fs-sm) * 1.08); }
+.qt-bell { margin-left: auto; width: 52px; height: 50px; padding: 0; border: none; background: none; display: flex; align-items: center; justify-content: center; color: var(--text); }
+.qt-bell svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.qt-bell .qt-bell-plus { stroke: var(--accent); }
+.qt-phone .qt-price-row { min-height: 70px; margin: 0; padding: 0 var(--space-2xl); align-items: center; gap: var(--space-lg); }
+.qt-phone .qt-last { font-size: calc(var(--fs-md) * 3.87); line-height: 1.07; font-weight: 200; letter-spacing: -1.5px; font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
+.qt-phone .qt-dec { font-size: 0.69em; }
+.qt-change { display: flex; flex-direction: column; font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
+.qt-phone .qt-diff, .qt-phone .qt-pct { font-size: calc(var(--fs-md) * 1.07); line-height: 1.4; }
+.qt-phone .qt-diff { font-weight: 500; display: inline-flex; align-items: center; }
+.qt-phone .qt-pct { font-weight: var(--weight-strong); }
+/* 三角形：漲 ▲、跌 ▼（和頂端一行的加權一樣），平盤不畫 */
+.qt-phone .qt-diff::before { content: ''; width: 0; height: 0; margin-right: 3px; border-left: 5px solid transparent; border-right: 5px solid transparent; }
+.qt-phone .qt-diff[data-dir="up"]::before { border-bottom: 8px solid currentColor; }
+.qt-phone .qt-diff[data-dir="down"]::before { border-top: 8px solid currentColor; }
+.qt-phone .qt-diff[data-dir="flat"]::before, .qt-phone .qt-diff[data-dir=""]::before { display: none; }
+.qt-phone .qt-flags { margin: 0; padding: 0 var(--space-2xl); min-height: 0; }
+.qt-phone .qt-flags:empty { display: none; }
+.qt-grid[hidden] { display: none; }

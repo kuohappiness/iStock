@@ -15,8 +15,8 @@
   --text-strong: #ffffff;
   --muted: #9b9b9b;
   --control-bg: #171717;
-  --selected-bg: #2a2110;
-  --accent: #f2b33d;
+  --selected-bg: #0e1a2a;
+  --accent: #7ab8ff;
   --warn: #ff8f40;
   /* 狀態：正常（連線中）與錯誤的字。不用漲跌色：漲跌對調時這兩個不跟著換。 */
   --ok: #1fd17a;
@@ -112,8 +112,8 @@
     --text-strong: #000000;
     --muted: #555555;
     --control-bg: #f0f0f0;
-    --selected-bg: #fff1cc;
-    --accent: #8f5a00;
+    --selected-bg: #e4efff;
+    --accent: #1a5fc0;
     --warn: #b34700;
     --ok: #00703a;
     --error: #d00000;

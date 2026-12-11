@@ -148,3 +148,20 @@ test('第 5 段（閃色）：訂閱時補送的最新一份快照不算剛發�
   assert.equal(freshSnapshot(undefined, 'g1', 1), true, '還沒收到 subscribed');
   assert.equal(freshSnapshot(at, 'g1', undefined), true);
 });
+
+test('漲停、跌停：股票照參考價的 10% 往內取到升降單位；其他商品與認不得的規則不算', async () => {
+  const { limitOf } = await import('../src/data/state.ts');
+  const stock = { kind: 'stock', tickRule: 'tw-stock' };
+  // 參考價 86.00：漲停 94.60、跌停 77.40
+  assert.equal(limitOf(9460, 8600, stock), 'up');
+  assert.equal(limitOf(9450, 8600, stock), undefined);
+  assert.equal(limitOf(7740, 8600, stock), 'down');
+  assert.equal(limitOf(7750, 8600, stock), undefined);
+  // 參考價 100.00：漲停 110.00（110 元以上的升降單位是 0.5）
+  assert.equal(limitOf(11000, 10000, stock), 'up');
+  assert.equal(limitOf(10950, 10000, stock), undefined);
+  assert.equal(limitOf(9460, 8600, { kind: 'etf', tickRule: 'tw-etf' }), undefined);
+  assert.equal(limitOf(9460, 8600, { kind: 'stock', tickRule: 'nope' }), undefined);
+  assert.equal(limitOf(undefined, 8600, stock), undefined);
+  assert.equal(limitOf(9460, undefined, stock), undefined);
+});

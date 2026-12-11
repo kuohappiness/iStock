@@ -1,7 +1,7 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
-import type { PanelContext } from '@istock/sdk';
+import type { Panel, PanelContext } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
@@ -15,10 +15,15 @@ export interface HostDeps {
   recorder: PerfRecorder;
 }
 
-export interface MountedPanel { dispose(): void }
+export interface MountedPanel {
+  /** 請面板做一件事（Panel.command）；面板還沒載入好、不認得的回 false。 */
+  command(name: string): boolean;
+  dispose(): void;
+}
 
-/** 最後一個參數是這個面板在版面裡的名稱（PanelContext.key，面板存自己的設定用）。 */
-export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps): MountedPanel {
+/** key 是這個面板在版面裡的名稱（PanelContext.key，面板存自己的設定用）；layout 是哪一種版面（PanelContext.layout）。 */
+export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop'): MountedPanel {
+  let current: Panel | undefined;
   const start = (element: HTMLDivElement) => {
     let cleanup = () => {};
     let disposed = false;
@@ -36,6 +41,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           alerts: deps.center.alerts,
           settings: deps.center.settingsFor(panelTypes.find((p) => p.id === type)?.module ?? type),
           link,
+          layout,
           key,
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
@@ -51,7 +57,8 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         panel = factory(context);
         const detach = link ? deps.links.attach(link, panel) : () => {};
         const built = panel;
-        cleanup = () => { detach(); built.dispose(); };
+        current = built;
+        cleanup = () => { current = undefined; detach(); built.dispose(); };
       } catch (error) {
         // 面板建立時丟錯：建好了才出錯的（換成群組選的那一檔時丟錯）收掉，不留在連動群組裡；
         // 建到一半的東西模組沒機會收，只能寫出來請使用者重新載入。
@@ -68,5 +75,10 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
     return () => { disposed = true; cleanup(); };
   };
   const component = mount(PanelFrame, { target, props: { start } });
-  return { dispose: () => { void unmount(component); } };
+  return {
+    command: (name) => {
+      try { return current?.command?.(name) ?? false; } catch (error) { console.error('面板做不了', type, name, error); return false; }
+    },
+    dispose: () => { void unmount(component); },
+  };
 }

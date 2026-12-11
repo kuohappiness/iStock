@@ -1,0 +1,233 @@
+// 手機自選股每一列的兩張小圖（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）：
+// - 最左邊今天這一根 K 棒（開、高、低、收），旁邊一小橫是參考價的位置：一眼看出今天的股價在哪裡。
+// - 走勢簡圖：今天的分時走勢畫滿那一格，參考價一條淡淡的點線，以上紅、以下綠；現價是最右端的圓點，跳價時外加一圈光環。
+// 兩張圖共用同一個上下的比例（參考價、今天的高低、走勢的高低都放得下），K 棒和走勢的高低對得起來。
+// 畫法照量測的結論（專案檔案夾 spark-measure/report.md）：SVG；這一分鐘以前的點不動，只改最後一點；每列最多一秒畫一次，數字照樣每筆更新。
+// 開 App 之前的分時從 DeviceData.intraday() 拿（只拿今天），之後的接 quote()：自選股的列沒有即時的 1 分 K 推過來。
+// 這個檔在 Node 也要載得了：最上層不碰 DOM。純計算（比例、點的位置）另外匯出給測試。
+import { localParts, parseInstrumentId } from '@istock/sdk';
+import type { Bar, InstrumentId, Quote } from '@istock/sdk';
+
+const NS = 'http://www.w3.org/2000/svg';
+/** 一列的高度（不含底下 1 像素的分隔線，加起來 52）與上下留的空（像素），K 棒與走勢簡圖一樣。 */
+export const ROW_H = 51;
+export const PAD = 9;
+/** K 棒那一格的寬度。 */
+export const CANDLE_W = 24;
+/** 走勢簡圖右邊留給光環的空。 */
+const END_GAP = 8;
+/** 💡 每列的走勢簡圖最多多久畫一次（毫秒）。 */
+export const SPARK_INTERVAL_MS = 1000;
+/** 💡 台股一般交易時段從 09:00 開始（分 K 的位置從這裡算）。 */
+const OPEN_MINUTE = 9 * 60;
+
+/** 上下的比例：價格 → y（像素）。上下一樣（例如還沒有成交）時放在中間。 */
+export interface Scale { lo: number; hi: number }
+
+export function scaleOf(values: readonly (number | undefined)[]): Scale | undefined {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of values) if (v !== undefined) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (lo === Infinity) return undefined;
+  return { lo, hi };
+}
+
+export const yOf = (s: Scale, price: number, h = ROW_H, pad = PAD): number =>
+  s.hi === s.lo ? h / 2 : Math.round((pad + ((s.hi - price) / (s.hi - s.lo)) * (h - 2 * pad)) * 10) / 10;
+
+/** 走勢的點：分鐘（從開盤算）→ 收盤價；照分鐘排好、畫滿 width（第一分鐘在 0，最後一分鐘在 width）。 */
+export function sparkXY(points: ReadonlyMap<number, number>, scale: Scale, width: number): { x: number; y: number }[] {
+  const minutes = [...points.keys()].sort((a, b) => a - b);
+  const first = minutes[0] ?? 0;
+  const span = Math.max(1, (minutes.at(-1) ?? 0) - first);
+  return minutes.map((m) => ({ x: Math.round(((m - first) / span) * width * 10) / 10, y: yOf(scale, points.get(m)!) }));
+}
+
+/** 一個時間點是開盤後第幾分鐘（09:00 是 0）。 */
+export const minuteOf = (ts: number, instrument: InstrumentId): number =>
+  Math.floor(localParts(ts, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000) - OPEN_MINUTE;
+
+const el = <K extends keyof SVGElementTagNameMap>(tag: K, cls?: string): SVGElementTagNameMap[K] => {
+  const e = document.createElementNS(NS, tag);
+  if (cls) e.setAttribute('class', cls);
+  return e;
+};
+const set = (e: Element, attrs: Record<string, string | number>) => { for (const [k, v] of Object.entries(attrs)) { const s = String(v); if (e.getAttribute(k) !== s) e.setAttribute(k, s); } };
+
+let uid = 0;
+
+export interface RowMini {
+  /** 今天的 K 棒（放在股名那一格的最左邊）。 */
+  readonly candle: SVGSVGElement;
+  /** 走勢簡圖（放在走勢那一格）。 */
+  readonly spark: SVGSVGElement;
+  /** 報價變了（數字每筆都更新，圖最多一秒畫一次）。 */
+  update(q: Quote | undefined): void;
+  /** 走勢那一格的寬度變了。 */
+  resize(width: number): void;
+  /** 跳價：最右端的圓點外加一圈光環（jumping 為 false 時拿掉）。 */
+  halo(jumping: boolean): void;
+  /** 列捲進畫面附近了：還沒拿過今天的分時就去拿。 */
+  load(): void;
+  /** 連上之後：拿過的分時中間可能缺一段，下一次 load() 重拿。 */
+  stale(): void;
+  dispose(): void;
+}
+
+export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): RowMini {
+  const n = ++uid;
+  // ---- K 棒 ----
+  const candle = el('svg', 'wl-candle');
+  set(candle, { width: CANDLE_W, height: ROW_H, viewBox: `0 0 ${CANDLE_W} ${ROW_H}`, 'aria-hidden': 'true' });
+  const refTick = el('line', 'wl-ref-tick');
+  const wick = el('line', 'wl-wick');
+  const body = el('rect', 'wl-body');
+  candle.append(refTick, wick, body);
+
+  // ---- 走勢簡圖：同一條線畫兩次，用參考價切開，上面那條只露出參考價以上（紅）、下面那條只露出以下（綠） ----
+  const spark = el('svg', 'wl-spark');
+  set(spark, { height: ROW_H, 'aria-hidden': 'true' });
+  const defs = el('defs');
+  const clipUp = el('clipPath');
+  const clipDown = el('clipPath');
+  set(clipUp, { id: `wl-sp-${n}-u` });
+  set(clipDown, { id: `wl-sp-${n}-d` });
+  const rectUp = el('rect');
+  const rectDown = el('rect');
+  clipUp.append(rectUp);
+  clipDown.append(rectDown);
+  defs.append(clipUp, clipDown);
+  const refLine = el('line', 'wl-sp-ref');
+  const lineUp = el('polyline', 'wl-sp-line wl-sp-up');
+  const lineDown = el('polyline', 'wl-sp-line wl-sp-down');
+  set(lineUp, { 'clip-path': `url(#wl-sp-${n}-u)` });
+  set(lineDown, { 'clip-path': `url(#wl-sp-${n}-d)` });
+  const dot = el('circle', 'wl-sp-dot');
+  const ring = el('circle', 'wl-sp-halo');
+  set(dot, { r: 2.2 });
+  set(ring, { r: 6 });
+  spark.append(defs, refLine, lineUp, lineDown, ring, dot);
+
+  let width = 0;
+  /** 分鐘 → 收盤價：開 App 之前的從 intraday() 來，之後的從報價接上。 */
+  const points = new Map<number, number>();
+  let day: string | undefined;
+  let loaded: 'no' | 'loading' | 'yes' = 'no';
+  let disposed = false;
+  let latest: Quote | undefined;
+  let lastDraw = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** 上一次畫的比例與點：這一分鐘以前的沒變就只改最後一點。 */
+  let drawn: { scale: Scale; first: number; last: number; width: number; head: string } | undefined;
+
+  const record = (q: Quote) => {
+    if (q.ts === undefined || q.last === undefined) return;
+    const d = localParts(q.ts, parseInstrumentId(id).venue).day;
+    // 換日：昨天的走勢不留
+    if (d !== day) { points.clear(); day = d; drawn = undefined; if (loaded === 'yes') loaded = 'no'; }
+    const m = minuteOf(q.ts, id);
+    if (m >= 0 && m <= 300) points.set(m, q.last);
+  };
+
+  const draw = () => {
+    timer = undefined;
+    lastDraw = performance.now();
+    const q = latest;
+    const ref = q?.referencePrice;
+    const closes = [...points.values()];
+    const scale = scaleOf([ref, q?.high, q?.low, ...closes]);
+    const c = q?.last !== undefined && q.open !== undefined ? (q.last > q.open ? 'up' : q.last < q.open ? 'down' : 'flat') : undefined;
+    candle.dataset.dir = c ?? '';
+    if (!scale || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
+    delete candle.dataset.empty;
+    // ---- K 棒 ----
+    if (ref !== undefined) set(refTick, { x1: 17, x2: 21, y1: yOf(scale, ref), y2: yOf(scale, ref) }); else refTick.removeAttribute('x1');
+    refTick.toggleAttribute('hidden', ref === undefined);
+    const hasBar = q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
+    wick.toggleAttribute('hidden', !hasBar);
+    body.toggleAttribute('hidden', !hasBar);
+    if (hasBar) {
+      set(wick, { x1: 11, x2: 11, y1: yOf(scale, q.high!), y2: yOf(scale, q.low!) });
+      const top = yOf(scale, Math.max(q.open!, q.last!));
+      const bottom = yOf(scale, Math.min(q.open!, q.last!));
+      set(body, { x: 8, width: 6, y: top, height: Math.max(1, Math.round((bottom - top) * 10) / 10) });
+    }
+    // ---- 走勢簡圖 ----
+    if (!width || !points.size) { spark.dataset.empty = '1'; return; }
+    delete spark.dataset.empty;
+    const w = width - END_GAP;
+    const minutes = [...points.keys()].sort((a, b) => a - b);
+    const first = minutes[0]!;
+    const last = minutes.at(-1)!;
+    const tail = (p: { x: number; y: number }) => `${p.x},${p.y}`;
+    let text: string;
+    // 比例、頭尾的分鐘、寬度都沒變：這一分鐘以前的點不動，只換最後一點
+    if (drawn && drawn.scale.lo === scale.lo && drawn.scale.hi === scale.hi && drawn.first === first && drawn.last === last && drawn.width === w) {
+      text = drawn.head + tail({ x: w, y: yOf(scale, points.get(last)!) });
+    } else {
+      const xy = sparkXY(points, scale, w);
+      const head = xy.slice(0, -1).map((p) => `${tail(p)} `).join('');
+      drawn = { scale, first, last, width: w, head };
+      text = head + tail(xy.at(-1)!);
+      const r = ref !== undefined ? yOf(scale, ref) : ROW_H;
+      set(rectUp, { x: 0, y: 0, width, height: r });
+      set(rectDown, { x: 0, y: r, width, height: Math.max(0, ROW_H - r) });
+      refLine.toggleAttribute('hidden', ref === undefined);
+      if (ref !== undefined) set(refLine, { x1: 0, x2: width, y1: r, y2: r });
+    }
+    lineUp.setAttribute('points', text);
+    lineDown.setAttribute('points', text);
+    const end = { x: w, y: yOf(scale, points.get(last)!) };
+    set(dot, { cx: end.x, cy: end.y });
+    set(ring, { cx: end.x, cy: end.y });
+    const above = ref === undefined || points.get(last)! >= ref;
+    spark.dataset.end = ref === undefined || points.get(last)! === ref ? 'flat' : above ? 'up' : 'down';
+  };
+
+  const schedule = () => {
+    if (timer !== undefined || disposed) return;
+    const wait = lastDraw + SPARK_INTERVAL_MS - performance.now();
+    if (wait <= 0) draw(); else timer = setTimeout(draw, wait);
+  };
+
+  return {
+    candle,
+    spark,
+    update(q) {
+      latest = q;
+      if (q) record(q);
+      schedule();
+    },
+    resize(w) {
+      if (w === width) return;
+      width = w;
+      set(spark, { width: w, viewBox: `0 0 ${w} ${ROW_H}` });
+      drawn = undefined;
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+      draw();
+    },
+    halo(jumping) { ring.classList.toggle('on', jumping); },
+    load() {
+      if (loaded !== 'no' || disposed) return;
+      loaded = 'loading';
+      const asked = day;
+      intraday(id).then((bars) => {
+        if (disposed) return;
+        // 拿的時候換日了：這一份是昨天的，不用
+        const today = bars.at(-1) ? localParts(bars.at(-1)!.start, parseInstrumentId(id).venue).day : undefined;
+        if (today !== undefined && day !== undefined && today !== day) { loaded = 'no'; return; }
+        if (asked !== day && asked !== undefined) { loaded = 'no'; return; }
+        day ??= today;
+        // 拿到的放前面，報價接上的（比它新）蓋在上面
+        const live = new Map(points);
+        points.clear();
+        for (const b of bars) { const m = minuteOf(b.start, id); if (m >= 0 && m <= 300) points.set(m, b.close); }
+        for (const [m, v] of live) points.set(m, v);
+        loaded = 'yes';
+        drawn = undefined;
+        schedule();
+      }, () => { if (!disposed) loaded = 'no'; });
+    },
+    stale() { if (loaded === 'yes') loaded = 'no'; },
+    dispose() { disposed = true; clearTimeout(timer); },
+  };
+}

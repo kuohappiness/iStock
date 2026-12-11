@@ -29,3 +29,22 @@
   .al-toggle { display: inline-flex; align-items: center; min-height: 44px; }
   .al-toggle input { width: 22px; height: 22px; }
 }
+
+/* 個股頁的到價提醒（照 P03-O）：標題列與一則一列；已觸發用重點色、實心鈴鐺 */
+.sa { border-top: 1px solid var(--line-soft); padding-bottom: var(--space-md); }
+.sa-head { display: flex; align-items: center; height: 44px; padding: 0 var(--space-2xl); }
+.sa-title { font-size: var(--fs-base); font-weight: var(--weight-strong); color: var(--text-strong); letter-spacing: 1px; }
+.sa-add { margin-left: auto; border: none; background: none; padding: 0 0 0 var(--space-xl); min-height: 44px; color: var(--accent); font-size: var(--fs-base); }
+.sa-list { list-style: none; margin: 0; padding: 0; }
+.sa-item { width: 100%; height: 44px; display: flex; align-items: center; gap: 0; padding: 0 var(--space-2xl); border: none; border-radius: 0; background: none; text-align: left; color: var(--text); }
+.sa-bell { width: 18px; height: 18px; margin-right: var(--space-xl); flex: none; color: var(--muted); }
+.sa-bell svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.sa-item.triggered .sa-bell { color: var(--accent); }
+.sa-item.triggered .sa-bell path:not(.sa-clapper) { fill: currentColor; }
+.sa-cond { width: 96px; flex: none; text-align: left; font-size: var(--fs-md); color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.sa-note { text-align: left; color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.sa-state { margin-left: auto; color: var(--muted); font-size: var(--fs-sm); }
+.sa-item.triggered .sa-state { color: var(--accent); }
+.sa-item.off { opacity: 0.6; }
+.sa-empty { padding: 0 var(--space-2xl); color: var(--muted); font-size: var(--fs-sm); }
+.sa-empty[hidden] { display: none; }

@@ -53,3 +53,21 @@ test('第一批 4d 提醒的狀態：停用、今天響過、等參考價、等�
   assert.match(alertStatus(alert({ side: 'met' }), DAY, false), /價格已經到了：離開這個價位再回來才會響/);
   assert.equal(alertStatus(alert(), DAY, true), '改用快照，可能晚到');
 });
+
+test('個股頁的提醒：條件寫短的、還差多少 %、今天觸發過的是已觸發', async () => {
+  const { shortCondition, distance, stockAlertState } = await import('../src/stock.ts');
+  assert.equal(shortCondition({ condition: 'price.gte', value: 25500 }, 2), '≥ 255.00');
+  assert.equal(shortCondition({ condition: 'price.lte', value: 8000 }, 2), '≤ 80.00');
+  assert.equal(shortCondition({ condition: 'change.gte', value: 300 }, 2), '≥ +3.00%');
+  assert.equal(shortCondition({ condition: 'change.lte', value: 250 }, 2), '≤ −2.50%');
+  // 現價 251.50、價位 255.00：還要漲 1.39%
+  assert.equal(distance(25500, 25150), '還差 +1.39%');
+  assert.equal(distance(24000, 25000), '還差 −4.00%');
+  assert.equal(distance(25000, 25000), '還差 0.00%');
+  assert.equal(distance(undefined, 25000), undefined);
+  assert.equal(distance(25000, undefined), undefined);
+  assert.equal(stockAlertState({ enabled: true }, '2026-12-01'), 'waiting');
+  assert.equal(stockAlertState({ enabled: false, lastTriggeredDay: '2026-12-01' }, '2026-12-01'), 'triggered');
+  assert.equal(stockAlertState({ enabled: true, lastTriggeredDay: '2026-12-01' }, '2026-12-01'), 'triggered', '每天的提醒今天響過也算已觸發');
+  assert.equal(stockAlertState({ enabled: false, lastTriggeredDay: '2026-11-30' }, '2026-12-01'), 'off');
+});

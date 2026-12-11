@@ -3,17 +3,47 @@
   "id": "istock.alerts",
   "name": "到價提醒",
   "version": "0.1.0",
-  "description": "全部到價提醒（條件、啟用、修改、刪除）與今天觸發過的紀錄",
+  "description": "全部到價提醒（條件、啟用、修改、刪除）與今天觸發過的紀錄；手機個股頁另有一檔自己的提醒清單",
   "core": ">=0 <1",
-  "runsOn": ["device"],
-  "activation": ["panel:alerts"],
+  "runsOn": [
+    "device"
+  ],
+  "activation": [
+    "panel:alerts",
+    "panel:stock-alerts"
+  ],
   "requires": [
-    { "type": "snapshot", "v": 0, "mode": "snapshot" }
+    {
+      "type": "snapshot",
+      "v": 0,
+      "mode": "snapshot"
+    }
   ],
   "provides": {
     "panels": [
-      { "id": "alerts", "title": "到價提醒", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+      {
+        "id": "alerts",
+        "title": "到價提醒",
+        "linkable": true,
+        "devices": [
+          "desktop",
+          "tablet",
+          "phone"
+        ]
+      },
+      {
+        "id": "stock-alerts",
+        "title": "這一檔的到價提醒",
+        "linkable": true,
+        "devices": [
+          "desktop",
+          "tablet",
+          "phone"
+        ]
+      }
     ]
   },
-  "entry": { "device": "src/index.ts" }
+  "entry": {
+    "device": "src/index.ts"
+  }
 }

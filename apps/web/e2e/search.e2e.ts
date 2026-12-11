@@ -137,11 +137,14 @@ test('B1-3-3 群組滿了（500 檔）寫出原因', async () => {
   await page.keyboard.press('Escape');
 });
 
-test('手機：點上方的「搜尋」打開，點那一列切過去、滑到個股頁', async () => {
+test('手機：點底部快捷列的「搜尋／編輯」再點搜尋框打開，點那一列切過去、換到個股頁', async () => {
   const phone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
   try {
     const p = phone.page;
-    await p.locator('.search-open').tap();
+    assert.equal(await p.locator('.search-open').count(), 0, '手機上方沒有搜尋鈕');
+    // 「搜尋／編輯」先進編輯，上面那條搜尋框點了打開搜尋
+    await p.locator('.tabbar [data-tab="search"]').tap();
+    await p.locator('.phone-edit-search').tap();
     await p.locator('dialog.palette').waitFor({ state: 'visible' });
     await p.locator('dialog.palette .pl-input').fill('A008');
     await p.waitForFunction(() => document.querySelector('dialog.palette [role=option]')?.getAttribute('data-instrument') === 'SIM:A008');
@@ -149,8 +152,9 @@ test('手機：點上方的「搜尋」打開，點那一列切過去、滑到�
     await p.locator('dialog.palette [role=option] .pl-name').first().tap();
     await p.locator('dialog.palette').waitFor({ state: 'hidden' });
     await p.waitForFunction(() => document.querySelector('.phone-quote .qt-symbol')?.textContent === 'A008', null, { timeout: 15_000 });
-    // 滑到個股頁：個股頁在畫面裡
-    await p.waitForFunction(() => { const r = document.querySelector('.phone-stock')!.getBoundingClientRect(); return Math.abs(r.left) < 2; });
+    // 換到個股頁
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+    assert.equal(await p.locator('.phone-edit').isHidden(), true, '換到個股頁就結束編輯');
     assert.deepEqual(phone.errors, []);
   } finally {
     await phone.context.close();

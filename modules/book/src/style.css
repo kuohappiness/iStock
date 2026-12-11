@@ -8,3 +8,37 @@
 .bk-table td.bid:nth-child(2) { color: var(--up); }
 .bk-table td.ask:nth-child(3) { color: var(--down); }
 .bk.trial .bk-table td { font-style: italic; }
+
+/* 手機的五檔（照 P03-F）：委買、委賣總量與比例條；每列買量｜買價｜賣價｜賣量，量是從中線往外的細線加小圓點 */
+.bk-phone { padding: 0 0 var(--space-lg); overflow: visible; border-top: 1px solid var(--line-soft); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.bk-totals { display: flex; align-items: center; height: 38px; padding: 0 14px; }
+.bk-total-label { color: var(--muted); font-size: var(--fs-sm); font-family: var(--font-ui); }
+.bk-totals .bk-total-label:first-child + .bk-total { margin-left: 6px; }
+.bk-totals .bk-total + .bk-total-label { margin-left: 6px; }
+.bk-total { color: var(--text-strong); font-size: var(--fs-base); }
+.bk-ratio { flex: 1; display: flex; gap: 4px; align-items: center; margin: 0 12px; }
+.bk-ratio > div { height: 2px; flex-basis: 0; }
+.bk-ratio-bid { background: var(--up); }
+.bk-ratio-ask { background: var(--down); }
+.bk-phone .bk-status { padding: 0 14px; }
+.bk-phone .bk-status[hidden] { display: none; }
+.bk-rows { position: relative; }
+.bk-rows::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line); }
+.bk-row { position: relative; height: 34px; line-height: 29px; }
+.bk-row > span { position: absolute; top: 0; }
+.bk-bsize { left: 14px; }
+.bk-asize { right: 14px; }
+.bk-bprice { right: calc(50% + 10px); }
+.bk-aprice { left: calc(50% + 10px); }
+.bk-bsize, .bk-asize { font-size: var(--fs-base); color: var(--muted); }
+.bk-row.best .bk-bsize, .bk-row.best .bk-asize { color: var(--text-strong); }
+.bk-bprice, .bk-aprice { font-size: calc(var(--fs-md) * 0.93); }
+.bk-row.best .bk-bprice, .bk-row.best .bk-aprice { font-size: calc(var(--fs-md) * 1.07); font-weight: var(--weight-strong); }
+.bk-bline, .bk-aline { top: 29px !important; height: 1.2px; }
+.bk-bline { right: calc(50% + 3.5px); background: var(--up); }
+.bk-aline { left: calc(50% + 3.5px); background: var(--down); }
+.bk-bline[hidden], .bk-aline[hidden] { display: none; }
+.bk-bline::before, .bk-aline::after { content: ''; position: absolute; top: -1.8px; width: 4.8px; height: 4.8px; border-radius: 50%; background: inherit; }
+.bk-bline::before { left: -2.4px; }
+.bk-aline::after { right: -2.4px; }
+.bk-phone.trial .bk-row span { font-style: italic; }

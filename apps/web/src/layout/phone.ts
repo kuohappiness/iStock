@@ -1,72 +1,149 @@
-// 手機的版面：單欄，左右滑動切換（docs/tasks/skeleton.md 5a 第 1 點）。三頁：自選股、個股（報價、K 線、五檔、逐筆，都在連動群組 A）、
-// 到價提醒（第一批 4d；上方的提醒標記點了滑到這一頁）。
-// 點了自選股的一列就滑到個股頁；個股頁左上角的「‹ 自選股」滑回來、右上角的「提醒 ›」滑到提醒那一頁。用 CSS 的 scroll-snap，不用框架的手勢。
-// 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再滑（審查 M4、S14）。
+// 手機的版面（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：一次只顯示一頁，換頁用底部快捷列（在 App.svelte），不再左右滑動，
+// 免得和捲動、拖 K 線、自選股往左滑看更多欄位衝突。三頁：自選股、個股（報價、今日走勢、K 線、五檔、逐筆，都在連動群組 A；最下面是換檔列）、到價提醒。
+// 點自選股的一列換到個股頁，個股頁左上角的「‹」回自選股。沒顯示的頁面照樣掛著（藏起來，display: none）：
+// 換回來不用重新載入 K 線，資料中心照樣更新它們，只是藏起來的不排版、不畫。
+// 「搜尋／編輯」：自選股頁上面出現一列（搜尋加入、完成），自選股面板進入編輯（刪減、排序、管理群組）。
+// 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
+import { createSwitchBar } from './switch-bar.ts';
+import { onPhonePrefs, phoneTrades } from '../phone-prefs.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
-import type { BoardNav } from './nav.ts';
+import type { BoardNav, BoardView } from './nav.ts';
+
+export type PhonePage = BoardView;
 
 export interface PhoneLayout {
-  /** 滑到個股那一頁。 */
+  showList(): void;
   showStock(): void;
-  /** 滑到提醒那一頁。 */
   showAlerts(): void;
+  page(): PhonePage;
+  /** 底部快捷列的「自選股 ▾」：在自選股頁時打開群組清單（回 true），不在時換到自選股頁（回 false）。 */
+  groups(): boolean;
+  /** 底部快捷列的「搜尋／編輯」：換到自選股頁、進入編輯。 */
+  edit(): void;
   dispose(): void;
 }
 
-export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav): PhoneLayout {
+export interface PhoneHooks {
+  /** 換了頁（底部快捷列標出目前在哪一頁）。 */
+  onPage?(page: PhonePage): void;
+  /** 打開代號搜尋（外殼的指令列）。 */
+  search?(): void;
+}
+
+export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav, hooks: PhoneHooks = {}): PhoneLayout {
+  const onPage = hooks.onPage ?? (() => {});
   element.classList.add('phone');
-  const list = document.createElement('section');
-  list.className = 'phone-page';
-  list.setAttribute('aria-label', '自選股');
-  const stock = document.createElement('section');
-  stock.className = 'phone-page phone-stock';
-  stock.setAttribute('aria-label', '個股');
+  const section = (page: PhonePage, label: string) => {
+    const s = document.createElement('section');
+    s.className = `phone-page phone-${page === 'list' ? 'list' : page}`;
+    s.dataset.page = page;
+    s.setAttribute('aria-label', label);
+    return s;
+  };
+  const list = section('list', '自選股');
+  const stock = section('stock', '個股');
+  const alerts = section('alerts', '到價提醒');
   const stockNav = document.createElement('div');
   stockNav.className = 'phone-nav';
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'phone-back';
-  back.textContent = '‹ 自選股';
-  back.addEventListener('click', () => list.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  const toAlerts = document.createElement('button');
-  toAlerts.type = 'button';
-  toAlerts.className = 'phone-to-alerts';
-  toAlerts.textContent = '提醒 ›';
-  toAlerts.addEventListener('click', () => alerts.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  stockNav.append(back, toAlerts);
+  back.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4l-6 6 6 6"/></svg>';
+  back.setAttribute('aria-label', '回自選股');
+  back.addEventListener('click', () => show('list'));
+  stockNav.append(back);
   stock.append(stockNav);
-  const alerts = document.createElement('section');
-  alerts.className = 'phone-page phone-alerts';
-  alerts.setAttribute('aria-label', '到價提醒');
-  const back2 = document.createElement('button');
-  back2.type = 'button';
-  back2.className = 'phone-back';
-  back2.textContent = '‹ 個股';
-  back2.addEventListener('click', () => stock.scrollIntoView({ behavior: 'smooth', inline: 'start' }));
-  alerts.append(back2);
+  // 編輯時自選股上面的一列：搜尋加入（外殼的指令列，打名稱也找得到）、完成
+  const editBar = document.createElement('div');
+  editBar.className = 'phone-edit';
+  editBar.hidden = true;
+  const searchButton = document.createElement('button');
+  searchButton.type = 'button';
+  searchButton.className = 'phone-edit-search';
+  searchButton.innerHTML = '<svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="11" cy="13" r="6"/><path d="M15.4 17.4l5 5"/></svg><span>搜尋代號或名稱，加入自選股</span>';
+  searchButton.addEventListener('click', () => hooks.search?.());
+  const doneButton = document.createElement('button');
+  doneButton.type = 'button';
+  doneButton.className = 'phone-edit-done';
+  doneButton.textContent = '完成';
+  doneButton.addEventListener('click', () => setEditing(false));
+  editBar.append(searchButton, doneButton);
+  list.append(editBar);
   element.append(list, stock, alerts);
+  const pages: Record<PhonePage, HTMLElement> = { list, stock, alerts };
+
+  let current: PhonePage = 'list';
+  /** 離開自選股頁時結束編輯（下面掛好自選股面板之後才有）。 */
+  let leaveEdit: (() => void) | undefined;
+  const show = (page: PhonePage) => {
+    if (page !== 'list') leaveEdit?.();
+    for (const [name, el] of Object.entries(pages)) el.hidden = name !== page;
+    if (page !== current) {
+      current = page;
+      // 新的一頁從最上面開始看
+      pages[page].scrollTop = 0;
+      onPage(page);
+    }
+  };
+  show('list');
 
   const mounted: MountedPanel[] = [];
   const slot = (parent: HTMLElement, type: string, className: string) => {
     const div = document.createElement('div');
     div.className = `phone-slot ${className}`;
     parent.append(div);
-    mounted.push(mountPanel(div, type, 'A', `phone-${type}`, deps));
+    const m = mountPanel(div, type, 'A', `phone-${type}`, deps, 'phone');
+    mounted.push(m);
+    return m;
   };
-  slot(list, 'watchlist', 'phone-watchlist');
+  const watchlist = slot(list, 'watchlist', 'phone-watchlist');
+  let editing = false;
+  const setEditing = (on: boolean) => {
+    if (!watchlist.command(on ? 'edit' : 'done')) return;
+    editing = on;
+    editBar.hidden = !on;
+  };
+  leaveEdit = () => { if (editing) setEditing(false); };
+  // 個股頁整頁往下捲：報價（標題列、大字價格）、今日走勢、K 線、五檔、逐筆；換檔列黏在最下面（底部快捷列正上方）
   slot(stock, 'quote', 'phone-quote');
+  slot(stock, 'intraday', 'phone-intraday');
   slot(stock, 'kline', 'phone-kline');
   slot(stock, 'book', 'phone-book');
-  slot(stock, 'trades', 'phone-trades');
+  slot(stock, 'stock-alerts', 'phone-stock-alerts');
+  // 逐筆：只在設定頁打開時才掛（預設關；關著時個股頁完全不顯示）
+  let trades: MountedPanel | undefined;
+  const tradesSlot = document.createElement('div');
+  tradesSlot.className = 'phone-trades-slot';
+  stock.append(tradesSlot);
+  const syncTrades = () => {
+    if (phoneTrades() === !!trades) return;
+    if (trades) { trades.dispose(); mounted.splice(mounted.indexOf(trades), 1); trades = undefined; tradesSlot.replaceChildren(); return; }
+    trades = slot(tradesSlot, 'trades', 'phone-trades');
+  };
+  syncTrades();
+  const offPrefs = onPhonePrefs(syncTrades);
+  const switchBar = createSwitchBar(deps);
+  stock.append(switchBar.element);
   slot(alerts, 'alerts', 'phone-alerts-panel');
 
   const off = deps.links.onSelect((group, _id, input) => {
     if (group === 'A' && input && input.kind !== 'key') nav.request('stock');
   });
   return {
-    showStock: () => stock.scrollIntoView({ behavior: 'instant', inline: 'start' }),
-    showAlerts: () => alerts.scrollIntoView({ behavior: 'instant', inline: 'start' }),
-    dispose: () => { off(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
+    showList: () => show('list'),
+    showStock: () => show('stock'),
+    showAlerts: () => show('alerts'),
+    page: () => current,
+    groups: () => {
+      if (current !== 'list') { nav.request('list'); return false; }
+      if (editing) setEditing(false);
+      return watchlist.command('groups');
+    },
+    edit: () => {
+      nav.request('list');
+      setEditing(true);
+    },
+    dispose: () => { off(); offPrefs(); switchBar.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }

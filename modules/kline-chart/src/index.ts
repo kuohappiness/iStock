@@ -16,6 +16,7 @@ import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeri
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import { createPriceTags } from './tags.ts';
 import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
 import type { Line } from './lines.ts';
 
@@ -50,13 +51,15 @@ export interface ChartStyle {
   up: string; down: string; volumeUp: string; volumeDown: string;
   /** 每條線的顏色（第 1～8 條；docs/tasks/ma-lines.md 3.6）。 */
   ma: string; ma2: string; ma3: string; ma4: string; ma5: string; ma6: string; ma7: string; ma8: string;
+  /** 重點色（手機的到價提醒線）。 */
+  accent: string;
   font: string; fontSize: string;
 }
 const STYLE_VARS: Record<keyof ChartStyle, string> = {
   background: '--chart-bg', text: '--chart-text', grid: '--chart-grid', border: '--chart-border',
   up: '--chart-up', down: '--chart-down', volumeUp: '--chart-volume-up', volumeDown: '--chart-volume-down',
   ma: '--chart-ma', ma2: '--chart-ma-2', ma3: '--chart-ma-3', ma4: '--chart-ma-4', ma5: '--chart-ma-5', ma6: '--chart-ma-6', ma7: '--chart-ma-7', ma8: '--chart-ma-8',
-  font: '--chart-font', fontSize: '--chart-font-size',
+  font: '--chart-font', fontSize: '--chart-font-size', accent: '--accent',
 };
 export function readChartStyle(element: Element): ChartStyle {
   const style = getComputedStyle(element);
@@ -107,6 +110,8 @@ interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boole
 const lockListeners = new Set<(on: boolean) => void>();
 /** 停住時右邊不留空位；不停住時照原本留 4 根的空位，可以一直往右拖。 */
 const timeScaleLock = (on: boolean) => ({ fixRightEdge: on, rightOffset: on ? 0 : 4 });
+/** 手機最多放大到一根 K 棒 40px（一般 6px）。 */
+const PHONE_MAX_BAR_SPACING = 40;
 type PanelSettings = Record<string, { chosen: string; used: number }>;
 /** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
 const readJson = <T extends object>(key: string, fallback: T): T => {
@@ -119,7 +124,10 @@ const writeJson = (key: string, value: unknown) => { try { localStorage.setItem(
 
 const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
+  // 手機：週期列是文字加底線、右邊的價格軸窄一點（字小一號）、現價與等待中的提醒標在軸上（tags.ts）
+  const phone = context.layout === 'phone';
   root.classList.add('kl');
+  root.classList.toggle('kl-phone', phone);
   const bar = document.createElement('div');
   bar.className = 'kl-bar';
   bar.setAttribute('role', 'toolbar');
@@ -516,7 +524,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     autoSize: true,
     layout: { attributionLogo: false },
     // 拖到最新一根就停住，右邊不留未來的空位（使用者 2026-12-09，「更多」裡可以關掉）：fixRightEdge 讓右邊最多到最後一根
-    timeScale: timeScaleLock(lockRight),
+    // 手機的個股頁一開始藏著（寬 0）：圖表預設的最大 K 棒間距是寬度的一半，藏著時被夾成 0，顯示後 K 棒擠成一條線，所以手機給固定的上限
+    timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : {}) },
     crosshair: { mode: CrosshairMode.Normal },
   });
   const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
@@ -540,13 +549,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (pos < 0) ts.scrollToPosition(pos, false);
   };
   lockListeners.add(onLock);
-  // 最右邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根
-  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => { holder.dataset.rightEdge = range ? range.to.toFixed(2) : ''; });
+  // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
+  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    holder.dataset.rightEdge = range ? range.to.toFixed(2) : '';
+    holder.dataset.leftEdge = range ? range.from.toFixed(2) : '';
+  });
   /** 把顏色與字交給圖表（建好時與換主題時；換主題不重建圖表，canvas 還是同一個）。 */
   const paint = () => {
     const c = colors;
     chart.applyOptions({
-      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: pixels(c.fontSize) },
+      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize) },
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
       rightPriceScale: { borderColor: c.border },
       timeScale: { borderColor: c.border },
@@ -558,6 +570,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   paint();
 
   let current: InstrumentId | undefined;
+  // 手機：圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線
+  if (phone) candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
+  const tags = phone ? createPriceTags({ context, holder, chart, candles, current: () => current, decimals: () => decimals, accent: () => colors.accent }) : undefined;
+  let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];
   /** 圖上現在畫的是哪一檔、哪個週期（換檔或換週期、新的資料還沒到時，跳動的 K 棒不能改到舊的圖）。 */
@@ -780,6 +796,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     status.textContent = '';
     label();
     scheduleLines();
+    tags?.update();
   };
   const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
   const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
@@ -809,6 +826,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (redrawFrame) { scheduleRedraw(); return; } // 整段重畫還沒做：圖表裡還沒有插進去的那幾根，改 bars 就好
     candles.update(toCandle(updated, id), historical);
     volume.update(toVolume(updated, id), historical);
+    tags?.update();
     status.textContent = '';
     label();
     scheduleLines(i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1);
@@ -871,6 +889,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
+    tags?.update();
     void drawAll();
     showColors(); // 給測試讀的，放在量測（chartSet）之後
   }
@@ -889,11 +908,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       offBar();
       offAction();
       offBar = context.data.onBar(id, onBar);
+      unwatchQuote();
+      if (tags) unwatchQuote = context.data.watch([id], () => tags.update());
       offAction = context.data.onAction(id, () => { if (chosen.adjusted) void load(undefined, true); });
       // 換了一檔：資料先開始拿，畫圖等價格那個畫面畫出來（主要資訊先出）。只換週期時不用等。
       void load(afterPaint());
     },
     dispose() {
+      tags?.dispose();
+      unwatchQuote();
       themeWatcher.disconnect();
       offLines();
       lockListeners.delete(onLock);

@@ -277,6 +277,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  modules/intraday-chart:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   modules/kline-chart:
     dependencies:
       '@istock/sdk':
