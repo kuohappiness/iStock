@@ -90,6 +90,9 @@ test('存的資料夾路上有連結、或不是資料夾：不放（獨立查�
   assert.equal(compileCacheDir(['--data-dir', dir], options), undefined, 'compile 裡面有連結：自己也不開');
   rmSync(join(version, 'inner'));
   assert.equal(compileCacheDir(['--data-dir', dir], options), cache);
+  symlinkSync(elsewhere, join(cache, 'v1-other'), 'junction');
+  assert.match(checkActiveCompileCache(['--data-dir', dir], version, options) ?? '', /不啟動/, '別的版本資料夾是連結（第三輪 3）');
+  rmSync(join(cache, 'v1-other'));
   rmSync(version, { recursive: true });
   symlinkSync(elsewhere, version, 'junction');
   assert.match(checkActiveCompileCache(['--data-dir', dir], version, options) ?? '', /不啟動/, '版本資料夾是連結');

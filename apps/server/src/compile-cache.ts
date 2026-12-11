@@ -96,7 +96,7 @@ const ACTIVE_PROBLEM = '轉好的程式存的資料夾（環境變數 NODE_COMPI
 
 /**
  * Node 已經開了（服務設定的環境變數，node 一啟動就開）：看 Node 實際用的路徑本身（cache/compile/版本資料夾）每一層都不是連結、
- * 裡面也沒有連結，上面那一層的真正位置就是照參數找到的伺服器資料夾（Windows 的短檔名、大小寫不同的寫法換成真正的路徑再比）。
+ * compile 裡面也沒有連結，上面那一層的真正位置就是照參數找到的伺服器資料夾（那一層本身是連到伺服器資料夾的連結也一樣，位置相同）（Windows 的短檔名、大小寫不同的寫法換成真正的路徑再比）。
  * 自我檢查也照樣看。對不上、或檢查本身出錯，都回傳原因（main.ts 印出來、不啟動：存的程式可能被換過，已經載入的不能收回）；
  * 沒開或對得上是 undefined。
  */
@@ -111,7 +111,8 @@ export function checkActiveCompileCache(argv: readonly string[], active: string 
     const ok = dataDir !== undefined
       && key(basename(compile)) === key(COMPILE_CACHE_DIR[1]) && key(basename(cache)) === key(COMPILE_CACHE_DIR[0])
       && [cache, compile, version].every((p) => plainDirectory(p, false) === true)
-      && noLinksInside(version)
+      // compile 整個看（別的 Node 版本的資料夾也一樣），和伺服器自己開時一樣。
+      && noLinksInside(compile)
       && key(realpathSync.native(dirname(cache))) === key(dataDir);
     return ok ? undefined : ACTIVE_PROBLEM;
   } catch {

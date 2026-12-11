@@ -151,28 +151,46 @@ try {
   & $Dev -Name $A -Update
   Step 'A second -Update leaves one NODE_COMPILE_CACHE' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'NODE_COMPILE_CACHE').Count) 1
   Step 'A second -Update leaves one node flag' ([regex]::Matches([IO.File]::ReadAllText($xmlA), 'max-semi-space-size').Count) 1
-  # 存的資料夾裡有連結（獨立查核第 1 點）：-Update 拿掉 NODE_COMPILE_CACHE、不動連結指到的地方；服務照常啟動、伺服器自己也不開
-  # （連結指到的地方沒有多出檔）。拿掉連結再跑 -Update 就放回來。
+  # 存的資料夾裡有連結（獨立查核第 1 點）：
+  # 1. -Update 把舊的 cache 整個改名放旁邊（不跟著連結走：連結指到的地方不動）、重建一個空的，NODE_COMPILE_CACHE 照放。
+  # 2. 服務設定沒有 NODE_COMPILE_CACHE、compile 裡有連結時重開服務：照常跑，伺服器自己也不開（Node 一開就會建版本資料夾，沒有）。
+  $compileA = Join-Path $DataA 'cache\compile'
   $linkTarget = Join-Path $env:TEMP "istock-probe-link-$PID"
-  $link = Join-Path $DataA 'cache\compile\probe-link'
+  $links = @()
   New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
   try {
+    $link = Join-Path $compileA 'probe-link'
     cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
     Step 'A probe junction created' ($LASTEXITCODE) 0
     $targetAcl = (Get-Acl -LiteralPath $linkTarget).Sddl
     & $Dev -Name $A -Update
-    Step 'A -Update drops NODE_COMPILE_CACHE when the cache has a link' ([IO.File]::ReadAllText($xmlA).Contains('NODE_COMPILE_CACHE')) $false
-    Step 'A -Update leaves the link and its target alone' ((Test-Path -LiteralPath $link) -and (Get-Acl -LiteralPath $linkTarget).Sddl -eq $targetAcl) $true
-    Restart-Service $A -Force
+    $aside = @(Get-ChildItem -LiteralPath $DataA -Force -Filter 'cache.old-*')
+    $links += @($aside | ForEach-Object { Join-Path $_.FullName 'compile\probe-link' })
+    Step 'A -Update moves the old cache aside' ($aside.Count -ge 1 -and (Test-Path -LiteralPath (Join-Path $aside[-1].FullName 'compile\probe-link'))) $true
+    Step 'A -Update leaves the link target alone' ((Get-Acl -LiteralPath $linkTarget).Sddl -eq $targetAcl) $true
+    Step 'A -Update starts an empty cache' (@(Get-ChildItem -LiteralPath $compileA -Force).Count) 0
+    Step 'A -Update keeps NODE_COMPILE_CACHE with a fresh cache' ([IO.File]::ReadAllText($xmlA).Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$compileA`"/>")) $true
+    $withEnv = [IO.File]::ReadAllText($xmlA)
+    [IO.File]::WriteAllText($xmlA, ($withEnv -replace '\s*<env name="NODE_COMPILE_CACHE"[^>]*/>', ''), (New-Object Text.UTF8Encoding($false)))
+    # 先停服務：停下時 node 可能把存的程式寫回它開的路徑（就是新的 cache），清掉再放連結。
+    Stop-Service $A -Force
+    Step 'A stopped before the link test' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+    Get-ChildItem -LiteralPath $compileA -Force | Remove-Item -Recurse -Force
+    $link = Join-Path $compileA 'probe-link'
+    $links += $link
+    cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
+    Step 'A probe junction created in the fresh cache' ($LASTEXITCODE) 0
+    Start-Service $A
     Step 'A runs with a link in the cache' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
     Start-Sleep -Seconds 10
     Step 'A still running 10 s later with a link in the cache' ((Get-Service $A).Status -eq 'Running') $true
+    Step 'A does not open a cache with a link in it' (@(Get-ChildItem -LiteralPath $compileA -Force | Where-Object { $_.Name -ne 'probe-link' }).Count) 0
     Step 'A writes nothing through the link' (@(Get-ChildItem -LiteralPath $linkTarget -Force -Recurse).Count) 0
   } finally {
-    if (Test-Path -LiteralPath $link) { cmd.exe /d /c rmdir "$link" | Out-Null }
+    foreach ($l in $links) { if (Test-Path -LiteralPath $l) { cmd.exe /d /c rmdir "$l" | Out-Null } }
     Remove-Item -LiteralPath $linkTarget -Recurse -Force -ErrorAction SilentlyContinue
   }
-  Step 'A probe junction removed' (Test-Path -LiteralPath $link) $false
+  Step 'A probe junctions removed' (@($links | Where-Object { Test-Path -LiteralPath $_ }).Count) 0
   & $Dev -Name $A -Update
   Step 'A -Update puts NODE_COMPILE_CACHE back without the link' ([IO.File]::ReadAllText($xmlA).Contains("<env name=`"NODE_COMPILE_CACHE`" value=`"$DataA\cache\compile`"/>")) $true
 
