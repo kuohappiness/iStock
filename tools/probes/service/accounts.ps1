@@ -140,10 +140,20 @@ try {
   Step 'A data dir has no cache' (Test-Path -LiteralPath (Join-Path $DataA 'cache')) $false
   # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值、-r 指到別份 repo 的預載）、
   # 拿掉 --compile-cache-dir、加上環境變數 NODE_COMPILE_CACHE（獨立查核第五輪 2、3、5）：-Update 要改回來。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', "<arguments>--no-warnings --max_semi_space_size=4`r`n-r &quot;C:\istock-other\apps\server\src\compile-cache-preload.cjs&quot; " -replace ' --compile-cache-dir &quot;[^&]*&quot;', '' -replace '</service>', "  <env name=`"NODE_COMPILE_CACHE`" value=`"C:\istock-elsewhere`"/>`r`n</service>"
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', "<arguments>--no-warnings --max_semi_space_size=4`r`n-r &quot;C:\istock-other\apps\server\src\compile-cache-preload.cjs&quot; " -replace ' --compile-cache-dir &quot;[^&]*&quot;', '' -replace '</service>', "  <env name=`"Node_Compile_Cache`" value=`"C:\istock-elsewhere`"/>`r`n</service>"
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
-  Step 'A old-style service args (-r preload elsewhere, no cache dir, env)' (($old.Contains('-r &quot;C:\istock-other') -and -not $old.Contains('--compile-cache-dir') -and $old.Contains('NODE_COMPILE_CACHE'))) $true
+  Step 'A old-style service args (-r preload elsewhere, no cache dir, env)' (($old.Contains('-r &quot;C:\istock-other') -and -not $old.Contains('--compile-cache-dir') -and $old.Contains('Node_Compile_Cache'))) $true
+  # 存的資料夾多給了一般帳號寫的權限（之前別人加的明確權限，第六輪 2）：-Update 要拿掉。
+  & (Join-Path $env:SystemRoot 'System32\icacls.exe') $cacheA '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  Step 'A cache dir has an extra writer before -Update' ((Writers $cacheA).Contains('S-1-5-32-545')) $true
+  # 服務的登錄有 NODE_COMPILE_CACHE（第六輪 5）：-Update 停下、服務設定不動。
+  $regKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$A"
+  New-ItemProperty -LiteralPath $regKey -Name Environment -PropertyType MultiString -Value @('NODE_COMPILE_CACHE=C:\istock-elsewhere') -Force | Out-Null
+  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains('NODE_COMPILE_CACHE') }
+  Remove-ItemProperty -LiteralPath $regKey -Name Environment -ErrorAction SilentlyContinue
+  Step 'A -Update stops on NODE_COMPILE_CACHE in the service registry' $stopped $true
+  Step 'A -Update left the service XML alone when it stopped' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
   $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
   Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
@@ -159,10 +169,21 @@ try {
   Step 'A -Update drops the old semi-space flag' ([regex]::Matches($xmlText, 'max[-_]semi[-_]space[-_]size').Count) 1
   Step 'A -Update keeps one preload, from the service repo' ([regex]::Matches($xmlText, 'compile-cache-preload').Count -eq 1 -and -not $xmlText.Contains('istock-other')) $true
   Step 'A -Update adds the compile cache dir back' ($xmlText.Contains($cacheArg)) $true
-  Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText.Contains('NODE_COMPILE_CACHE')) $false
-  Step 'A -Update leaves no temp file' (Test-Path -LiteralPath "$xmlA.tmp") $false
+  Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText -match '(?i)NODE_COMPILE_CACHE') $false
+  Step 'A -Update leaves no temp or backup file' ((Test-Path -LiteralPath "$xmlA.tmp") -or (Test-Path -LiteralPath "$xmlA.bak")) $false
+  Step 'A cache dir writers after -Update' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
   & $Dev -Name $A -Update
   Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
+  # -Update 之後服務還寫得進存的資料夾（第六輪 8）：清空、跑一次、停下（停下時寫出去），要有檔。
+  Stop-Service $A -Force
+  Step 'A stopped before the fresh cache run' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+  Get-ChildItem -LiteralPath $cacheA -Force | Remove-Item -Recurse -Force
+  Start-Service $A
+  Step 'A runs after -Update' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
+  Start-Sleep -Seconds 10
+  Stop-Service $A -Force
+  Step 'A stopped after the fresh cache run' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+  Step 'A writes the cache after -Update' ([bool](Get-ChildItem -LiteralPath $cacheA -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
   # 存的資料夾裡有連結（獨立查核）：服務照常跑，預載不開（Node 一開就會建版本資料夾，沒有），連結指到的地方沒有多出檔。
   # 先停服務：停下時 node 可能把存的程式寫回去，清掉再放連結。
   $compileA = $cacheA

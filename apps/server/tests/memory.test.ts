@@ -47,6 +47,10 @@ test('存轉好的程式的資料夾：參數給的、完整的路徑、已經�
   assert.equal(cacheDirFor(['--compile-cache-dir', join(base, 'nope'), '--compile-cache-dir', dir]), dir, '最後一個算');
   assert.equal(cacheDirFor(['--self-check', '--compile-cache-dir', dir]), undefined);
   assert.equal(cacheDirFor(['--compile-cache-dir', 'relative']), undefined);
+  assert.equal(cacheDirFor(['--compile-cache-dir', '\\cache']), undefined, '沒有磁碟代號（第六輪 3）');
+  assert.equal(cacheDirFor(['--compile-cache-dir', `${dir}/.`]), undefined, '不是整理過的寫法');
+  assert.equal(cacheDirFor(['--', '--compile-cache-dir', dir]), undefined, '-- 之後的不是選項（第六輪 7）');
+  assert.equal(cacheDirFor(['--compile-cache-dir', dir, '--', '--compile-cache-dir', join(base, 'nope')]), dir);
 });
 
 test('存的資料夾本身或裡面有連結、或不是資料夾：不放；Node 實際用的要對得上（獨立查核第 1 點）', (t) => {
@@ -65,6 +69,10 @@ test('存的資料夾本身或裡面有連結、或不是資料夾：不放；No
   rmSync(cache);
   mkdirSync(cache);
   assert.equal(cacheDirFor(args), cache);
+  // 上層經過連結（第六輪 3）：真正的位置和寫法不一樣，不放。
+  const via = join(base, 'via');
+  symlinkSync(base, via, 'junction');
+  assert.equal(cacheDirFor(['--compile-cache-dir', join(via, 'cache')]), undefined, '上層是連結');
 
   // Node 已經開了的（外面的環境變數）：要是這個資料夾底下的版本資料夾、不是連結。
   const version = join(cache, 'v0-test');
@@ -73,6 +81,7 @@ test('存的資料夾本身或裡面有連結、或不是資料夾：不放；No
   assert.equal(checkActive(args, version), undefined, '對得上');
   assert.match(checkActive(args, join(elsewhere, 'v0-test')) ?? '', /不啟動.*NODE_COMPILE_CACHE/, '別的資料夾');
   assert.match(checkActive([], version) ?? '', /不啟動/, '開了卻沒給參數');
+  assert.match(checkActive(args, join(via, 'cache', 'v0-test')) ?? '', /不啟動/, 'Node 用的路徑經過連結、位置相同也不放（第六輪 3）');
   assert.equal(checkActive(['--self-check', ...args], version), undefined, '自我檢查帶著對的也放行（第二輪 8）');
   // 裡面有連結（第二輪 1）：Node 開的與伺服器自己開的都不用。
   symlinkSync(elsewhere, join(version, 'inner'), 'junction');
@@ -95,7 +104,7 @@ function runServer(nodeArgs: string[], serverArgs: string[], env: NodeJS.Process
 }
 
 test('外面的環境變數開了別的資料夾：不啟動、說原因（exit 1）', (t) => {
-  const base = mkdtempSync(join(tmpdir(), 'istock-cc-env-'));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'istock-cc-env-')));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const dir = join(base, 'server');
   const cache = join(base, 'cache');
@@ -114,7 +123,7 @@ test('外面的環境變數開了別的資料夾：不啟動、說原因（exit 
 });
 
 test('第二次啟動起用存起來的：放在參數給的資料夾，主執行緒與儲存的背景執行緒都用', (t) => {
-  const base = mkdtempSync(join(tmpdir(), 'istock-cc-run-'));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'istock-cc-run-')));
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const dir = join(base, 'server');
   const cache = join(base, 'cache');

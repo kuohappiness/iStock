@@ -24,11 +24,12 @@ const path = require('node:path');
 /** 給存放位置的參數。 */
 const CACHE_FLAG = '--compile-cache-dir';
 
-/** 參數裡存放的位置：最後一個 --compile-cache-dir（伺服器讀參數也是後面的算）；沒有是 undefined。 */
+/** 參數裡存放的位置：最後一個 --compile-cache-dir（伺服器讀參數也是後面的算；-- 之後的不是選項，不看）；沒有是 undefined。 */
 function cacheDirArg(argv) {
   let found;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === '--') break;
     if (arg === CACHE_FLAG && i + 1 < argv.length) found = argv[++i];
     else if (arg.startsWith(`${CACHE_FLAG}=`)) found = arg.slice(CACHE_FLAG.length + 1);
   }
@@ -54,11 +55,15 @@ function noLinksInside(dir) {
   return true;
 }
 
-/** 參數給的位置能不能用：完整的路徑、已經存在、本身與裡面都沒有連結。能用回傳那個路徑，不能是 undefined。 */
+/**
+ * 參數給的位置能不能用：完整的路徑（Windows 要有磁碟代號：只有 \ 開頭的是看目前的磁碟）、已經存在、本身與裡面都沒有連結，
+ * 而且真正的位置就是這個寫法（上層經過連結的話，真正的位置會不一樣）。能用回傳那個路徑，不能是 undefined。
+ */
 function usableDir(argv) {
   const dir = cacheDirArg(argv);
-  if (!dir || !path.isAbsolute(dir)) return undefined;
-  return plainDirectory(dir) === true && noLinksInside(dir) ? dir : undefined;
+  if (!dir || !path.isAbsolute(dir) || path.resolve(dir) !== dir) return undefined;
+  const ok = plainDirectory(dir) === true && fs.realpathSync.native(dir) === dir && noLinksInside(dir);
+  return ok ? dir : undefined;
 }
 
 /** 照參數找存的位置：能用才回傳（不建立）。自我檢查（CI 在乾淨的部署上跑）不寫任何東西：不回傳。出錯是 undefined。 */
@@ -91,8 +96,8 @@ const ACTIVE_PROBLEM = '轉好的程式存的資料夾不是參數 --compile-cac
   + '服務設定或系統的環境變數裡如果有 NODE_COMPILE_CACHE，拿掉它再啟動服務';
 
 /**
- * Node 已經開了（active 是 Node 實際用的版本資料夾）：參數給的位置要能用（完整的路徑、存在、本身與裡面都沒有連結），
- * 而且 active 的上一層真正的位置就是它（Windows 的短檔名、大小寫不同的寫法換成真正的路徑再比）。自我檢查也照樣看。
+ * Node 已經開了（active 是 Node 實際用的版本資料夾）：參數給的位置要能用（同 usableDir），而且 active 的上一層一字不差就是它
+ * （經過連結的別名也不算：連結之後可能被換掉）。自我檢查也照樣看。
  * 對不上、或檢查出錯，回傳原因（main.ts 印出來、不啟動：存的程式可能被換過，已經載入的不能收回）；沒開或對得上是 undefined。
  */
 function checkActive(argv, active) {
@@ -101,7 +106,7 @@ function checkActive(argv, active) {
     const dir = usableDir(argv);
     const ok = dir !== undefined
       && plainDirectory(active) === true
-      && fs.realpathSync.native(path.dirname(active)) === fs.realpathSync.native(dir);
+      && path.resolve(path.dirname(active)) === dir;
     return ok ? undefined : ACTIVE_PROBLEM;
   } catch {
     return ACTIVE_PROBLEM;
