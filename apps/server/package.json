@@ -1,6 +1,7 @@
 {
   "name": "@istock/server",
   "version": "0.0.0",
+  "description": "伺服器與核心服務：合成 K 棒、管訂閱額度、儲存、和裝置連線，接上轉接器",
   "private": true,
   "type": "module",
   "scripts": {
