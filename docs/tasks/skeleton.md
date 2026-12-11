@@ -1773,7 +1773,7 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
 6. 伺服器用對的 Node 版本（S8）、自我檢查與 `pnpm check` 不印本機路徑（S7）、Windows 的 CI 用中文加空白的路徑（R4-4）。
    - S8 兩個都做：只做「安裝腳本換 Node」的話，下次 toolchain 升版、或有人手動改服務設定，又會悄悄跑在沒驗過的版本；只做「版本不對就停」的話，舊的服務一更新就停擺。
      - 伺服器的進入點 `apps/server/src/main.ts` 第一件事查 Node 的版本（`apps/server/src/node-version.ts`，不引用任何套件）：不在 `package.json` 的 `engines.node`（`>=26.13.1 <27`）就不啟動，印原因與修法、exit 3。範圍看不懂也算不對。測試釘住 `engines.node` 收 `tools/toolchain.json` 的版本。
-     - `installer/dev-service.ps1` 的服務改跑 toolchain 固定的 Node（執行腳本的帳號的 `.cache\istock\toolchain\`，用 PATH 上任何一個 Node 跑 `tools/toolchain.mjs` 裝、核對雜湊，再過一次版本檢查才寫進服務設定）。`-Update` 把已經裝好的服務換過來，只改 `<executable>` 與停止時限，不動啟動方式（使用者 2026-12-11 要維持手動啟動）。`tools/probes/service/` 加三步：註冊時是固定的 Node、`-Update` 把別的 node 換回來、啟動方式還是手動。
+     - `installer/dev-service.ps1` 的服務改跑 toolchain 固定的 Node（執行腳本的帳號的 `.cache\istock\toolchain\`，用 PATH 上任何一個 Node 跑 `tools/toolchain.mjs` 裝、核對雜湊，再過一次版本檢查才寫進服務設定）。`-Update` 把已經裝好的服務換過來，只改 `<executable>` 與停止時限，不動啟動方式（手動或自動維持原樣）。`tools/probes/service/` 加三步：註冊時是固定的 Node、`-Update` 把別的 node 換回來、啟動方式還是手動。
      - 一鍵啟動與一鍵更新先用服務設定裡的 node 跑一次 `node-version.ts`（`tools/windows-service.mjs` 的 `checkServiceNode`）：不對就不啟動、不重開（舊版照跑），印修法；一鍵更新不記這一版，修好再跑會補重開。
    - S7：進入點載入伺服器本體（`run.ts`）失敗時（套件沒裝）只印錯誤代碼與套件名稱；自我檢查時沒接住的錯誤只印種類。`pnpm check` 某一項查到一半出錯（壞掉的 `package.json`）算那一項的一個問題、只印去掉路徑的一行，被載入的程式沒接住的錯誤也一樣、算沒通過。三種情況各有測試，輸出裡找不到暫存的資料夾與家目錄。
    - R4-4：Windows 的 `windows` job 把乾淨的部署放在「部署 測試」底下，再用「伺服器 資料」當資料夾跑 3 秒伺服器、正常關機。

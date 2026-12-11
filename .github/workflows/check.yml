@@ -122,7 +122,7 @@ jobs:
       - run: node --test tests/device-probe.test.mjs
       # 伺服器那台的一鍵更新（D-008 第 6 點）與一鍵啟動：git 的路徑與點兩下用的 installer/istock-update.cmd、istock-start.cmd 只在這裡跑得到。
       - run: node --test tests/update-server.test.mjs tests/start-server.test.mjs
-      # 部署與資料夾都放在中文加空白的路徑（骨架回顧改善 6，R4-4）：使用者的 repo 與資料夾可能是中文路徑，其他步驟都是英文。
+      # 部署與資料夾都放在中文加空白的路徑（骨架回顧改善 6，R4-4）：repo 與資料夾可能放在非 ASCII 的路徑，其他步驟都是英文。
       - name: 乾淨的部署與自我檢查（中文加空白的路徑）
         run: |
           deploy="$RUNNER_TEMP/部署 測試/istock-deploy"
