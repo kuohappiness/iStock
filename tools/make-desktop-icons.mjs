@@ -1,5 +1,5 @@
 // 產生 Windows 用的圖示（installer/istock-panel.ps1 的控制面板與桌面捷徑，安裝說明第 16 步）：放在 assets/icons/
-// （偵測器只准二進位檔放那裡）。圖案是三根 K 棒、沒有底，金屬感的金色加淡淡的光暈（使用者 2026-12-12 選的樣子），
+// （偵測器只准二進位檔放那裡）。圖案是三根 K 棒、沒有底，深一點的金色、細邊與淡淡的光暈（使用者 2026-12-12 選的樣子），
 // 用向量畫、反鋸齒，小尺寸也清楚。
 // - istock-logo.ico：程式本身（桌面捷徑、視窗、工作列）。16～256 像素。
 //   Windows 會照路徑快取捷徑的圖示，換圖案時改檔名（istock.ico → istock-app.ico → istock-logo.ico），重建捷徑才一定看得到新的。
@@ -18,34 +18,29 @@ const OUT = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'assets
 
 const CANDLES = [[19, 40, 50, 72, 80], [42, 22, 32, 62, 70], [65, 14, 20, 44, 56]]; // x、影線頂、本體頂、本體底、影線底
 
-export const GOLD = { light: '#ffdc80', mid: '#f8bb3a', dark: '#d98c10', edge: '#a65f00', glow: ['#ffb53a', '#ffa41f'] };
-export const GREY = { light: '#e2e2e2', mid: '#b4b4b4', dark: '#858585', edge: '#4a4a4a', glow: null };
+export const GOLD = { top: '#ffc94d', mid: '#f2a91f', bottom: '#d98a0b', edge: '#b86e00', shine: '#fff3c4', glow: ['#ffb02e', '#ff9f1a'] };
+export const GREY = { top: '#e0e0e0', mid: '#b0b0b0', bottom: '#8a8a8a', edge: '#5a5a5a', shine: '#ffffff', glow: null };
 
 /**
- * 圖案（座標 0～100）：三根 K 棒，透明底。每根左亮右暗（像圓柱的金屬），本體上緣亮、下緣稍暗；
- * 深一階的細邊畫在本體底下只露出外緣，淺色背景也看得清楚；有 glow 時外面兩層光暈（貼身的暖光＋很淡的外暈）。
- * opacity：整體透明度（正在處理時閃爍用）。
+ * 圖案（座標 0～100）：三根 K 棒，透明底。上亮下深的漸層，深一階的細邊讓淺色背景也看得清楚，
+ * 本體上緣內側一條細亮線；有 glow 時外面兩層光暈（貼身的暖光＋很淡的外暈）。opacity：整體透明度（正在處理時閃爍用）。
  */
 export function iconSvg(palette, opacity = 1) {
-  const parts = ([x, wt, bt, bb, wb]) =>
-    `<rect x="${x + 6}" y="${wt}" width="4" height="${bt - wt + 2}" rx="2"/><rect x="${x + 6}" y="${bb - 2}" width="4" height="${wb - bb + 2}" rx="2"/>` +
-    `<rect x="${x}" y="${bt}" width="16" height="${bb - bt}" rx="3"/>`;
-  const all = CANDLES.map(parts).join('');
-  const metal = CANDLES.map(([x], i) => `<linearGradient id="m${i}" gradientUnits="userSpaceOnUse" x1="${x}" y1="0" x2="${x + 16}" y2="0">` +
-    `<stop offset="0" stop-color="${palette.light}"/><stop offset="0.35" stop-color="${palette.mid}"/><stop offset="1" stop-color="${palette.dark}"/></linearGradient>`).join('');
+  const shape = ([x, wt, bt, bb, wb]) =>
+    `<rect x="${x + 6}" y="${wt}" width="4" height="${wb - wt}" rx="2"/><rect x="${x}" y="${bt}" width="16" height="${bb - bt}" rx="2.5"/>`;
+  const all = CANDLES.map(shape).join('');
   const glow = palette.glow
-    ? `<g fill="${palette.glow[1]}" opacity="0.32" filter="url(#far)">${all}</g><g fill="${palette.glow[0]}" opacity="0.5" filter="url(#near)">${all}</g>`
+    ? `<g fill="${palette.glow[1]}" opacity="0.28" filter="url(#far)">${all}</g><g fill="${palette.glow[0]}" opacity="0.55" filter="url(#near)">${all}</g>`
     : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 5 84 84">
-<defs>${metal}
-<linearGradient id="v" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff8e0" stop-opacity="0.4"/><stop offset="0.22" stop-color="#fff8e0" stop-opacity="0"/><stop offset="0.7" stop-color="#3d2000" stop-opacity="0"/><stop offset="1" stop-color="#3d2000" stop-opacity="0.2"/></linearGradient>
-<filter id="near" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.8"/></filter>
-<filter id="far" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5.5"/></filter>
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${palette.top}"/><stop offset="0.55" stop-color="${palette.mid}"/><stop offset="1" stop-color="${palette.bottom}"/></linearGradient>
+<filter id="near" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="far" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
 </defs>
 <g opacity="${opacity}">${glow}
-<g fill="${palette.edge}" fill-opacity="0.4" stroke="${palette.edge}" stroke-opacity="0.4" stroke-width="1.4">${all}</g>
-${CANDLES.map((c, i) => `<g fill="url(#m${i})">${parts(c)}</g>`).join('')}
-<g fill="url(#v)">${CANDLES.map(([x, , bt, bb]) => `<rect x="${x}" y="${bt}" width="16" height="${bb - bt}" rx="3"/>`).join('')}</g>
+<g fill="url(#g)" stroke="${palette.edge}" stroke-opacity="0.55" stroke-width="0.9">${all}</g>
+<g fill="${palette.shine}" opacity="0.85">${CANDLES.map(([x, , bt]) => `<rect x="${x + 2.2}" y="${bt + 1.4}" width="11.6" height="1.3" rx="0.65"/>`).join('')}</g>
 </g>
 </svg>`;
 }
