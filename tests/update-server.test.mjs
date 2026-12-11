@@ -329,8 +329,11 @@ test('沒有這個服務：不讀服務設定、不執行裡面寫的程式（F5
     assert.equal(cmd, 'powershell.exe', '只查服務，不執行設定檔裡的程式');
     return { code: 0, stdout: 'missing\r\n', stderr: '' };
   };
-  const read = () => assert.fail('沒有服務就不讀設定');
+  // 讀到的錯會被 readServiceXml 吞掉，所以不用 assert.fail：給一份別人放的設定，數有沒有被讀（第 2 輪查核發現 1）。
+  let reads = 0;
+  const read = () => { reads++; return '<service><executable>C:\\planted\\node.exe</executable></service>'; };
   await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read, log: quiet });
+  assert.equal(reads, 0, '沒有服務就不讀設定');
   assert.ok(fake.calls.some((c) => c.includes('Restart-Service')), '照原本的路走（重開會失敗、說怎麼辦）');
 });
 
