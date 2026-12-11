@@ -1,0 +1,114 @@
+// tools/stop-server.mjs（installer/istock-stop.cmd）與控制面板 installer/istock-panel.ps1（installer/istock.cmd）。
+// 查服務、停止服務換成記下指令的假的；Windows 上另外真的跑一次 .cmd 與面板的 -Check（沒有的服務名稱，不動到任何服務）。
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { stop } from '../tools/stop-server.mjs';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** 假的 Windows：service 是服務查到的那一行（'missing' 或 'Running|Manual'），stopCode(line) 是停止那一行的結束代碼。 */
+function fakeWindows({ service = 'Running|Manual', stopCode = () => 0 } = {}) {
+  const calls = [];
+  return {
+    calls,
+    run: (cmd, args) => { const line = [cmd, ...args].join(' '); calls.push(line); return stopCode(line); },
+    capture: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { code: 0, stdout: `${service}\r\n`, stderr: '' }; },
+  };
+}
+const AFTER_CLOSE = new Date('2026-12-08T10:00:00Z'); // 台北 18:00，週二
+const MIDDAY = new Date('2026-12-08T02:00:00Z'); // 台北 10:00，週二
+const base = { platform: 'win32', now: AFTER_CLOSE, ask: () => assert.fail('收盤後不用問') };
+const stopCalls = (fake) => fake.calls.filter((c) => c.includes('Stop-Service'));
+/** 用自己的帳號停止失敗（沒有權限），系統管理員身分的成功。 */
+const noRight = (line) => (line.includes('-Verb RunAs') ? 0 : 2);
+
+test('收盤後、開著：用自己的帳號停止、不跳確認視窗，確認停了', async () => {
+  const fake = fakeWindows();
+  const lines = [];
+  const result = await stop({ ...base, run: fake.run, capture: fake.capture, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'stopped');
+  assert.equal(stopCalls(fake).length, 1);
+  assert.match(stopCalls(fake)[0], /^powershell\.exe .*Stop-Service -Name istock .*-ne 'Stopped'/, '停完要確認是 Stopped，不是 Running');
+  assert.doesNotMatch(stopCalls(fake)[0], /RunAs/);
+  assert.ok(lines.some((l) => l.includes('伺服器關掉了')));
+});
+
+test('本來就關著：不停止', async () => {
+  const fake = fakeWindows({ service: 'Stopped|Manual' });
+  const result = await stop({ ...base, run: fake.run, capture: fake.capture, log: () => {} });
+  assert.equal(result.status, 'stopped-already');
+  assert.equal(stopCalls(fake).length, 0);
+});
+
+test('沒有這個服務：不停止', async () => {
+  const fake = fakeWindows({ service: 'missing' });
+  const result = await stop({ ...base, run: fake.run, capture: fake.capture, log: () => {} });
+  assert.equal(result.status, 'missing');
+  assert.equal(stopCalls(fake).length, 0);
+});
+
+test('盤中：先問，答 n 不停；答 y 才停', async () => {
+  const no = fakeWindows();
+  const asked = [];
+  const kept = await stop({ ...base, now: MIDDAY, run: no.run, capture: no.capture, ask: (q) => { asked.push(q); return false; }, log: () => {} });
+  assert.equal(kept.status, 'postponed');
+  assert.equal(stopCalls(no).length, 0);
+  assert.match(asked[0], /盤中/);
+  const yes = fakeWindows();
+  const done = await stop({ ...base, now: MIDDAY, run: yes.run, capture: yes.capture, ask: () => true, log: () => {} });
+  assert.equal(done.status, 'stopped');
+  assert.equal(stopCalls(yes).length, 1);
+});
+
+test('盤中、沒有人在電腦前：沒加 --yes 不停、不問；加了就停', async () => {
+  const fake = fakeWindows();
+  const noAsk = () => assert.fail('沒有人在電腦前不問');
+  assert.equal((await stop({ ...base, now: MIDDAY, interactive: false, run: fake.run, capture: fake.capture, ask: noAsk, log: () => {} })).status, 'postponed');
+  assert.equal(stopCalls(fake).length, 0);
+  assert.equal((await stop({ ...base, now: MIDDAY, interactive: false, yes: true, run: fake.run, capture: fake.capture, ask: noAsk, log: () => {} })).status, 'stopped');
+  assert.equal(stopCalls(fake).length, 1);
+});
+
+test('自己的帳號沒有停止的權限、有人在電腦前：改用系統管理員身分（跳確認視窗）', async () => {
+  const fake = fakeWindows({ stopCode: noRight });
+  const lines = [];
+  const result = await stop({ ...base, run: fake.run, capture: fake.capture, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'stopped');
+  assert.equal(stopCalls(fake).length, 2);
+  assert.match(stopCalls(fake)[1], /-Verb RunAs .*Stop-Service -Name istock/);
+  assert.ok(lines.some((l) => l.includes('沒有停止這個服務的權限')));
+});
+
+test('沒有人在電腦前、沒有權限：不跳確認視窗，回報失敗、說怎麼給權限', async () => {
+  const fake = fakeWindows({ stopCode: noRight });
+  const lines = [];
+  const result = await stop({ ...base, interactive: false, run: fake.run, capture: fake.capture, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'failed');
+  assert.ok(!fake.calls.some((c) => c.includes('RunAs')));
+  assert.ok(lines.some((l) => l.includes('dev-service.ps1 -Name istock -Update')));
+});
+
+test('服務名稱不對、不是 Windows：什麼都不跑', async () => {
+  const fake = fakeWindows();
+  assert.equal((await stop({ ...base, service: 'istock; Stop-Computer', run: fake.run, capture: fake.capture, log: () => {} })).status, 'refused');
+  assert.equal((await stop({ ...base, platform: 'linux', run: fake.run, capture: fake.capture, log: () => {} })).status, 'refused');
+  assert.deepEqual(fake.calls, []);
+});
+
+const windowsOnly = { skip: process.platform !== 'win32' && '只在 Windows 跑' };
+
+test('installer/istock-stop.cmd：接上固定版本的 Node，跑到 tools/stop-server.mjs（真的查服務）', windowsOnly, () => {
+  const result = spawnSync('cmd.exe', ['/d', '/c', join(REPO, 'installer', 'istock-stop.cmd'), '--service', 'istock-not-installed'], { cwd: REPO, encoding: 'utf8', input: '\r\n', timeout: 120_000 });
+  assert.match(result.stdout, /沒有叫 istock-not-installed 的服務/, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+});
+
+test('installer/istock-panel.ps1 -Check：Windows PowerShell 讀得懂、建得出視窗；沒有服務時三個按鈕都不能按', windowsOnly, () => {
+  // 輸出經主控台的字碼頁，中文可能變亂碼：只比對英文的部分。
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Name', 'istock-not-installed', '-Check'], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /\|start=False\|update=False\|stop=False/, `${result.stdout}\n${result.stderr}`);
+});

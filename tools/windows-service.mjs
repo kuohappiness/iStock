@@ -7,7 +7,7 @@ import { join, win32 } from 'node:path';
 
 export const SERVICE_NAME = /^istock[a-z0-9-]{0,30}$/;
 
-const VERBS = { Restart: '重開', Start: '啟動' };
+const VERBS = { Restart: '重開', Start: '啟動', Stop: '停止' };
 
 export function defaultRun(cmd, args, cwd) {
   const result = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
@@ -34,7 +34,7 @@ export function queryWindowsService(name, capture) {
 }
 
 /**
- * 重開（Restart）或啟動（Start）服務，回傳服務現在是不是在跑。
+ * 重開（Restart）、啟動（Start）或停止（Stop）服務，回傳服務是不是到了該有的狀態（停止是 Stopped，其他是 Running）。
  * 1. 先用自己的帳號：installer/dev-service.ps1 給了伺服器的管理者（--operator-sid）啟動、停止這個服務的權限，
  *    不跳視窗，從別的裝置遠端操作電腦時也能用。
  * 2. 沒有權限（舊的安裝沒跑過 -Update）或沒成功，而且有人在電腦前（prompt）：改用系統管理員身分，跳出一次 Windows 的確認視窗。
@@ -42,7 +42,8 @@ export function queryWindowsService(name, capture) {
 export function controlWindowsService(action, name, run, prompt, log) {
   const verb = VERBS[action];
   if (!verb) throw new Error(`不認得的動作：${action}`);
-  const running = `if ((Get-Service -Name ${name}).Status -ne 'Running') { exit 1 }`;
+  const want = action === 'Stop' ? 'Stopped' : 'Running';
+  const running = `if ((Get-Service -Name ${name}).Status -ne '${want}') { exit 1 }`;
   // 沒權限時的錯誤訊息很長、看起來像壞掉：接住，只回結束代碼。
   const direct = run('powershell.exe', ['-NoProfile', '-Command',
     `try { ${action}-Service -Name ${name} -ErrorAction Stop } catch { exit 2 }; ${running}`]);
