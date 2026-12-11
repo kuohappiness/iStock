@@ -155,6 +155,8 @@ export interface Quote {
   live: boolean;
   /** 試撮。 */
   trial: boolean;
+  /** 成交價剛好在漲停（up）或跌停（down）：照參考價與升降單位算（股票才算，其他商品是 undefined）。 */
+  limit?: 'up' | 'down';
 }
 
 /** 一段逐筆成交，加上缺口的位置（收到 reset 的地方）。 */
@@ -204,6 +206,11 @@ export interface DeviceData {
    * warmup：另外要範圍以前的幾根（只給指標暖機、不畫；docs/tasks/ma-lines.md 3.5），放在結果的 warmup。日、週、月才有，最多到手上有的；分 K 不給。
    */
   series(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, warmup?: number): Promise<SeriesResult>;
+  /**
+   * 今天的 1 分 K（每列的走勢簡圖用）：只拿今天、不拿前幾天；同一檔同時要的共用一個請求。
+   * 沒有即時訂閱的那幾檔不會再推 1 分 K 過來，之後的價格看 quote() 自己接上。拿不到時丟錯。
+   */
+  intraday(instrument: InstrumentId): Promise<Bar[]>;
   /** 有一根變了（1 分 K 的推播、今天形成中的日 K）：listener 收到那一根 1 分 K 或日 K，用 barFor 換成圖上的週期。 */
   onBar(instrument: InstrumentId, listener: (bar: Bar) => void): () => void;
   /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期；還原的週、月照樣乘因子（事件在這一週、這個月的中間時）。 */
@@ -313,6 +320,8 @@ export interface PanelContext<Element = object> {
   readonly settings: SettingsAccess;
   /** 這個面板在哪個連動群組（null 是不連動）。 */
   readonly link: string | null;
+  /** 掛在哪一種版面：phone 是手機的一次一頁（docs/plans/ui-design.md〈手機版〉），desktop 是電腦與 iPad 的多面板。 */
+  readonly layout: 'phone' | 'desktop';
   /** 這個面板在版面裡的名稱：存這個面板自己的設定用（例如 K 線圖的週期）；版面存起來再打開還是同一個。 */
   readonly key: string;
   /** 讓同一個連動群組的面板都換成這一檔（自選股用）。 */
@@ -324,6 +333,11 @@ export interface PanelContext<Element = object> {
 export interface Panel {
   /** 換成這一檔（連動群組切換時呼叫）。 */
   setInstrument(instrument: InstrumentId): void;
+  /**
+   * 選用：外殼請面板做一件事（例如手機底部快捷列的「自選股 ▾」請自選股面板打開群組清單）。
+   * 認得、做了回 true；不認得的回 false 或不寫這個方法。
+   */
+  command?(name: string): boolean;
   /** 關掉：放掉訂閱與畫面。 */
   dispose(): void;
 }

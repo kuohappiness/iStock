@@ -365,6 +365,54 @@ test('手機冷啟動點通知（/?instrument=）：版面比清單晚到、清�
   }
 });
 
+test('手機：App 開著時觸發，快捷列上方浮出提示（股票、條件、時間與現價）；左右滑掉就關閉，「查看」換到那一檔的個股頁', async () => {
+  const phone = await pairedPage(browser, server, { ...devices['iPhone 13'] });
+  try {
+    const p = phone.page;
+    await p.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"]').waitFor();
+    await page.goto('/');
+    await showAlertsTab();
+    const toast = p.locator('.alert-toast');
+    const settled = async () => {
+      let last = -1;
+      for (let same = 0; same < 4; await p.waitForTimeout(500)) {
+        const n = await p.locator('.phone-alerts .al-events .al-event').count();
+        same = n === last ? same + 1 : 0;
+        last = n;
+      }
+    };
+    assert.equal(await toast.isVisible(), false, '開 App 之前就有的觸發不跳');
+    const first = await trigger('SIM:A003', await items().count() + 1);
+    await toast.waitFor({ state: 'visible', timeout: 15_000 });
+    // 時鐘跳過去時別的提醒也可能接著響（提示換成最新的那一則）：等提醒頁的紀錄 2 秒不再變多再看
+    await settled();
+    assert.match(await toast.locator('.at-cond').textContent() ?? '', new RegExp(`漲到.*${escape(formatPrice(first.price, 2))}`));
+    assert.match(await toast.locator('.at-sub').textContent() ?? '', new RegExp(`^\\d\\d:\\d\\d:\\d\\d 觸發 · 現價 ${escape(formatPrice(first.price, 2))}`));
+    // 手指往右滑 120 px：關閉
+    const box = (await toast.boundingBox())!;
+    const cdp = await phone.context.newCDPSession(p);
+    const y = box.y + box.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + 40, y }] });
+    for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + 40 + i * 20, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await toast.waitFor({ state: 'hidden' });
+    // 再觸發一次：按「查看」換到個股頁
+    await trigger('SIM:A003', await items().count() + 1);
+    await toast.waitFor({ state: 'visible', timeout: 15_000 });
+    await settled();
+    await toast.locator('.at-view').tap();
+    await toast.waitFor({ state: 'hidden' });
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+    await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A003');
+    assert.deepEqual(phone.errors, []);
+    // 桌面那台把這幾則看過（下一個測試要從「沒有標記」開始）
+    await page.locator('.alert-badge').click();
+    await page.locator('.alert-badge').waitFor({ state: 'detached' });
+  } finally {
+    await phone.context.close();
+  }
+});
+
 test('換日之後才打開：上方的「提醒 1」點了，面板列出前一天觸發的那一筆（寫日期），標記消失', async () => {
   await page.goto('/');
   await showAlertsTab();

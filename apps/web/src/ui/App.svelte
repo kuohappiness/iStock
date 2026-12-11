@@ -11,12 +11,13 @@
   import type { BoardNav } from '../layout/nav.ts';
   import { connectionText, phoneStatus } from '../status.ts';
   import { localParts } from '@istock/sdk';
-  import type { PhonePage } from '../layout/phone.ts';
+  import type { PhoneLayout, PhonePage } from '../layout/phone.ts';
   import { panelTypes } from '../modules.ts';
   import { LINK_GROUPS } from '../links.ts';
   import { showLoadError } from '../load-error.ts';
   import { createPalette, shortcutLabel, trackActiveLink } from '../palette.ts';
   import { createAlertEditor } from '../alert-editor.ts';
+  import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
   import type { Palette } from '../palette.ts';
   import type { LoadFailure } from '../load-error.ts';
@@ -37,6 +38,7 @@
   const status = $derived(connectionText(state));
   const top = $derived(phoneStatus(state));
   let phonePage: PhonePage = $state('list');
+  let phoneLayout: PhoneLayout | undefined;
   let clock = $state('');
   /** 手機頂端一行的時間：行情時鐘（伺服器的時間推算的），台北時間 HH:MM:SS。 */
   const tick = () => {
@@ -85,7 +87,8 @@
     };
     if (phone) {
       start(import('../layout/phone.ts'), (m) => {
-        const layout = m.createPhone(board, deps, nav, (p) => { phonePage = p; });
+        const layout = m.createPhone(board, deps, nav, { onPage: (p) => { phonePage = p; }, search: () => palette?.open() });
+        phoneLayout = layout;
         nav.attach(layout);
         dispose = layout.dispose;
       });
@@ -100,8 +103,20 @@
       });
     }
     let timer: ReturnType<typeof setInterval> | undefined;
-    if (phone) { tick(); timer = setInterval(tick, 1000); }
-    return () => { closed = true; clearInterval(timer); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    let toast: { dispose(): void } | undefined;
+    if (phone) {
+      tick();
+      timer = setInterval(tick, 1000);
+      // 到價的提示：從底部快捷列上方浮出（alert-toast.ts）
+      const t = createAlertToast({
+        alerts: center.alerts,
+        info: (id) => center.info(id),
+        open: (id) => links.select('A', id, { timeStamp: performance.now(), kind: 'pointer', repeat: false }),
+      });
+      document.body.append(t.element);
+      toast = t;
+    }
+    return () => { closed = true; clearInterval(timer); toast?.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
   /** 點了提醒的標記：回看盤、打開提醒面板（列出最近 7 天的全部紀錄），這些算看過了。 */
@@ -110,9 +125,16 @@
     center.alerts.markSeen();
   }
 
-  /** 底部快捷列的「自選股」：不在看盤頁就先回看盤頁。 */
+  /** 底部快捷列的「自選股 ▾」：不在自選股頁就換過去；已經在了就打開群組清單。 */
   function openList() {
+    if (route === '#/' && phoneLayout) { phoneLayout.groups(); return; }
     nav.request('list');
+  }
+
+  /** 底部快捷列的「搜尋／編輯」：自選股頁進入編輯（上面一列可以搜尋加入）。 */
+  function openEdit() {
+    if (phoneLayout) phoneLayout.edit();
+    else palette?.open();
   }
 
   function add() {
@@ -181,17 +203,17 @@
   {#if phone}
   <!-- 五格一樣大：圖示加一行小字；目前的頁面只把那一格換成重點色，不加底色塊。 -->
   <nav class="tabbar" aria-label="換頁">
-    <button type="button" class="tab" data-tab="list" aria-current={tab === 'list' ? 'page' : undefined} onclick={openList}>
+    <button type="button" class="tab" data-tab="list" aria-current={tab === 'list' ? 'page' : undefined} onclick={openList} aria-label={tab === 'list' && phonePage === 'list' ? '自選股，點一下換群組' : '自選股'}>
       <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11" /><circle cx="4.5" cy="6.5" r="1" class="fill" /><circle cx="4.5" cy="12" r="1" class="fill" /><circle cx="4.5" cy="17.5" r="1" class="fill" /></svg>
-      <span class="tab-label">自選股</span>
+      <span class="tab-label">自選股 ▾</span>
     </button>
     <button type="button" class="tab" data-tab="market" disabled aria-label="大盤（還沒做好）">
       <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20.5h18" /><path d="M3.5 16l5-5.5 4 3.5 7.5-8" /></svg>
       <span class="tab-label">大盤</span>
     </button>
-    <button type="button" class="tab" data-tab="search" onclick={() => palette?.open()} aria-label="搜尋代號">
+    <button type="button" class="tab" data-tab="search" onclick={openEdit} aria-label="搜尋與編輯自選股">
       <svg class="tab-icon" viewBox="0 0 26 26" aria-hidden="true"><circle cx="11" cy="13" r="6" /><path d="M15.4 17.4l5 5" /><path d="M21 3.5v6M18 6.5h6" /></svg>
-      <span class="tab-label">搜尋</span>
+      <span class="tab-label">搜尋／編輯</span>
     </button>
     <button type="button" class="tab" data-tab="alerts" aria-current={tab === 'alerts' ? 'page' : undefined} onclick={openAlerts} aria-label={unseen > 0 ? `到價提醒，${unseen} 則還沒看過` : '到價提醒'}>
       <span class="tab-icon-wrap">

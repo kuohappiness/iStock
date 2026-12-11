@@ -42,6 +42,9 @@ interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; p
 export const MINUTE_TAIL_MARGIN = 5 * MICROS_PER_MINUTE;
 /** 💡 重新連上之後要分 K 時，最多等連上之前就在拿的那一份這麼久（毫秒）。 */
 export const MINUTE_WAIT_MS = 5_000;
+/** 💡 intraday() 拿到的今天 1 分 K 放多久（毫秒）、最多放幾檔。 */
+export const INTRADAY_KEEP_MS = 60_000;
+export const INTRADAY_LIMIT = 300;
 
 export interface CenterOptions {
   cache: Cache | undefined;
@@ -63,6 +66,8 @@ export class DataCenter implements DeviceData {
   #snapshotVersion = 0;
   #pendingSnapshot = false;
   readonly #info = new Map<InstrumentId, InstrumentInfo>();
+  /** intraday() 拿到的與正在拿的（key 是「代碼|交易日」；at 是拿到的時間，undefined 是還在拿）。 */
+  readonly #intraday = new Map<string, { promise: Promise<Bar[]>; at: number | undefined }>();
   readonly #bySymbol = new Map<string, InstrumentId>();
   /** 商品清單（代號搜尋用）：重新拿到時換成新的陣列，搜尋看陣列換了才重建索引。 */
   #instrumentList: readonly InstrumentInfo[] = [];
@@ -291,6 +296,8 @@ export class DataCenter implements DeviceData {
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
     this.#minuteEpoch++;
+    // 走勢簡圖拿過的今天 1 分 K 在斷線期間沒有接上：丟掉，畫面收到 onStale 再拿一次
+    this.#intraday.clear();
     this.#stale('minute');
   }
 
@@ -718,6 +725,29 @@ export class DataCenter implements DeviceData {
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
     const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }, warmup);
     return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), origin };
+  }
+
+  /**
+   * 今天的 1 分 K（手機自選股每列的走勢簡圖）：手上有今天的分 K 記憶體就用它，不然只拿今天這一段（不拿前幾天）。
+   * 同一檔、同一個交易日同時要的共用一個請求；拿到的放著 💡 60 秒（捲回來不再拿），之後的價格由畫面自己用 quote() 接。
+   */
+  intraday(id: InstrumentId): Promise<Bar[]> {
+    const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
+    const onlyToday = (bars: readonly Bar[]) => bars.filter((b) => b.tradingDay === today);
+    const memory = this.#minute.get(id);
+    if (memory && memory.tradingDay === today) return Promise.resolve(onlyToday(memory.bars));
+    const key = `${id}|${today}`;
+    const cached = this.#intraday.get(key);
+    if (cached && (cached.at === undefined || performance.now() - cached.at < INTRADAY_KEEP_MS)) return cached.promise;
+    const entry: { promise: Promise<Bar[]>; at: number | undefined } = { at: undefined, promise: Promise.resolve([]) };
+    entry.promise = api.bars(id, '1m', this.#dayStart(id, today)).then(
+      (res) => { entry.at = performance.now(); return onlyToday(res.bars); },
+      (error: unknown) => { this.#intraday.delete(key); throw error; },
+    );
+    // 放太多（自選股很長、一直捲）就丟掉最舊的
+    if (this.#intraday.size >= INTRADAY_LIMIT) { const oldest = this.#intraday.keys().next().value; if (oldest !== undefined) this.#intraday.delete(oldest); }
+    this.#intraday.set(key, entry);
+    return entry.promise;
   }
 
   /** 某個時間所在的那一根（形成中的、或晚到的成交改到的那一根）。日、週、月和 series() 走同一條路（latestPeriodBar）。 */

@@ -2,7 +2,7 @@
 // - 行情時鐘的推算：hello 與 pong 帶伺服器的行情時鐘，pong 另外量 ping 的來回時間。
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
-import { localParts, parseInstrumentId } from '@istock/sdk';
+import { limitPrices, localParts, parseInstrumentId, tickRule } from '@istock/sdk';
 import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
@@ -149,12 +149,25 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
 }
 
 /** subscribed：有即時訂閱。沒有的話價格來自快照（畫面標出是幾點幾分的）。 */
-export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number } | undefined, live: boolean, subscribed: boolean): Quote {
+export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean): Quote {
+  const limit = limitOf(q.last, q.referencePrice, info);
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
+    ...(limit ? { limit } : {}),
   };
+}
+
+/**
+ * 成交價是不是剛好在漲停、跌停（手機自選股那一列淡淡的底色）：股票的漲跌幅度是參考價的 10%，照升降單位往內取（model 的 limitPrices）。
+ * 其他商品（ETF、權證、指數）的漲跌幅規定不一樣，不算；升降單位的規則認不得也不算。
+ */
+export function limitOf(last: number | undefined, reference: number | undefined, info: { kind?: string; tickRule?: string } | undefined): 'up' | 'down' | undefined {
+  if (last === undefined || reference === undefined || info?.kind !== 'stock' || !info.tickRule) return undefined;
+  let limits: { limitUp: number; limitDown: number };
+  try { limits = limitPrices(tickRule(info.tickRule), reference); } catch { return undefined; }
+  return last >= limits.limitUp ? 'up' : last <= limits.limitDown ? 'down' : undefined;
 }
 
 // ---- 逐筆 ----

@@ -1,0 +1,36 @@
+// 手機自選股的排序（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）：點欄位名稱，同一欄連點依序是
+// 降冪 → 升冪 → 回到預設順序（群組裡排的順序）；點別的欄從降冪開始。只改畫面上的順序，不改群組存的順序。
+// 沒有值的（還沒有成交、沒有參考價）不管升冪降冪都排在最後；值一樣的照預設順序。
+import type { InstrumentId, Quote } from '@istock/sdk';
+
+export type SortKey = 'symbol' | 'last' | 'pct' | 'diff' | 'volume';
+export type SortState = { key: SortKey; dir: 'desc' | 'asc' } | undefined;
+
+/** 點了一欄之後的排序。 */
+export function nextSort(state: SortState, key: SortKey): SortState {
+  if (!state || state.key !== key) return { key, dir: 'desc' };
+  return state.dir === 'desc' ? { key, dir: 'asc' } : undefined;
+}
+
+/** 一檔在這一欄的值（排序用）；沒有值是 undefined。 */
+export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey): number | string | undefined {
+  if (key === 'symbol') return id.split(':')[1] ?? id;
+  if (!q) return undefined;
+  if (key === 'last') return q.last;
+  if (key === 'volume') return q.volume;
+  if (q.last === undefined || q.referencePrice === undefined || q.referencePrice === 0) return undefined;
+  return key === 'diff' ? q.last - q.referencePrice : (q.last - q.referencePrice) / q.referencePrice;
+}
+
+/** 照排序排好的代碼（state 是 undefined 時照原本的順序）。 */
+export function sortIds(ids: readonly InstrumentId[], state: SortState, quote: (id: InstrumentId) => Quote | undefined): InstrumentId[] {
+  if (!state) return [...ids];
+  const sign = state.dir === 'desc' ? -1 : 1;
+  const keyed = ids.map((id, index) => ({ id, index, value: sortValue(id, quote(id), state.key) }));
+  keyed.sort((a, b) => {
+    if (a.value === undefined || b.value === undefined) return a.value === b.value ? a.index - b.index : a.value === undefined ? 1 : -1;
+    const c = typeof a.value === 'string' || typeof b.value === 'string' ? String(a.value).localeCompare(String(b.value)) : a.value - b.value;
+    return c === 0 ? a.index - b.index : sign * c;
+  });
+  return keyed.map((k) => k.id);
+}
