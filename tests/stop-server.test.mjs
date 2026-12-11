@@ -2,6 +2,8 @@
 // 查服務、停止服務換成記下指令的假的；Windows 上另外真的跑一次 .cmd 與面板的 -Check（沒有的服務名稱，不動到任何服務）。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -111,4 +113,22 @@ test('installer/istock-panel.ps1 -Check：Windows PowerShell 讀得懂、建得�
   const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Name', 'istock-not-installed', '-Check'], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /\|start=False\|update=False\|stop=False/, `${result.stdout}\n${result.stderr}`);
+});
+
+test('installer/istock-panel.ps1 -Preview：開著時只能按更新與關閉、關著時只能按開始與更新；-Snapshot 畫得出 PNG', windowsOnly, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-panel-'));
+  try {
+    for (const [state, expected] of [['Running', '|start=False|update=True|stop=True'], ['Stopped', '|start=True|update=True|stop=False']]) {
+      const png = join(dir, `${state}.png`);
+      const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Preview', state, '-Snapshot', png], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.ok(result.stdout.includes(expected), `${state}：${result.stdout}\n${result.stderr}`);
+      const bytes = readFileSync(png);
+      assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
+      assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
+      console.log(`PANEL-SNAPSHOT ${state} ${bytes.toString('base64')}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
