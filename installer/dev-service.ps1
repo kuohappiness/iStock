@@ -144,8 +144,12 @@ function Register-ServeTask([string]$Dir) {
 # （CC LC SW RP WP LO RC；不含改設定的 DC、改權限的 WD、改擁有者的 WO）。加在允許清單的最後面（拒絕的條目仍在前面先比對）；
 # 這個帳號原本的條目先拿掉，重跑不會越加越多。
 function Grant-OperatorControl([string]$Sid) {
-  $sddl = (& $Sc sdshow $Name | Where-Object { $_ -match '^\s*D:' } | Select-Object -First 1)
-  if ($LASTEXITCODE -ne 0 -or -not $sddl) { throw "讀不到服務 $Name 的權限（sc.exe sdshow）" }
+  # 先整份收下、記下結束代碼，再挑 D: 那一行：直接接 Select-Object -First 1 會提早停掉 sc.exe，
+  # $LASTEXITCODE 就不是它正常結束的值（骨架回顧改善 6 第 1 輪查核 F1，-Update 在服務跑著時失敗過）。
+  $lines = @(& $Sc sdshow $Name)
+  $code = $LASTEXITCODE
+  $sddl = $lines | Where-Object { $_ -match '^\s*D:' } | Select-Object -First 1
+  if ($code -ne 0 -or -not $sddl) { throw "讀不到服務 $Name 的權限（sc.exe sdshow，結束代碼 $code）" }
   $sddl = $sddl.Trim()
   $rest = $sddl -replace "\(A;;[A-Z]*;;;$([regex]::Escape($Sid))\)", ''
   $ace = "(A;;CCLCSWRPWPLORC;;;$Sid)"
@@ -225,10 +229,11 @@ if ($Update) {
     elseif ($next -cne $text) { Write-Host "服務的停止時限改成 ${StopTimeout}：重新啟動服務（Restart-Service ${Name}）之後生效" }
     $escaped = [Security.SecurityElement]::Escape($Node)
     $withNode = [regex]::Replace($next, '<executable>[^<]*</executable>', { param($m) "<executable>$escaped</executable>" })
+    # 每次都給服務帳號讀 node 的資料夾：toolchain 同一版重裝時（刪掉再放回）原本的授權會不見（第 1 輪查核 F6）。
+    Invoke-Checked $Icacls @((Split-Path -Parent $Node), '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q')
     if ($withNode -cne $next) {
-      Invoke-Checked $Icacls @((Split-Path -Parent $Node), '/grant', "${Account}:(OI)(CI)RX", '/C', '/Q')
       $oldDir = if ($oldNode) { Split-Path -Parent $oldNode } else { $null }
-      if ($oldDir -and $oldDir -ne (Split-Path -Parent $Node) -and (Test-Path -LiteralPath $oldDir)) { & $Icacls $oldDir '/remove:g' $Account '/C' '/Q' | Out-Null }
+      if ($oldDir -and $oldDir -ne (Split-Path -Parent $Node) -and $oldDir -ne $Repo -and (Test-Path -LiteralPath $oldDir)) { & $Icacls $oldDir '/remove:g' $Account '/C' '/Q' | Out-Null }
       Write-Host "服務改用 repo 固定版本的 Node（$((& $Node --version).Trim())）：重新啟動服務（Restart-Service ${Name}）之後生效"
     }
     if ($withNode -cne $text) { [IO.File]::WriteAllText($XmlPath, $withNode, (New-Object Text.UTF8Encoding($false))) }
