@@ -5,7 +5,9 @@
 //   由 `tailscale serve` 轉進來；管理通道給同一台電腦的 istock-admin 用。
 //   --data-dir 改資料夾（改到 git 的工作樹裡就拒絕）；--clock session|fast 選行情時鐘、--speed 快轉的倍數；
 //   --run-for 跑幾秒之後自己正常關機（CI 與量測用）；--tailscale 換掉查 Funnel 用的 tailscale 指令（測試用假的；接真的來源時不收，骨架回顧 S3）；
-//   --serve-status-dir（Windows）讀系統排程查好的 Tailscale 轉送狀態的資料夾（installer/dev-service.ps1 給，只有 SYSTEM 與 Administrators 寫得進去）；
+//   --serve-status-dir（Windows）讀系統排程查好的 Tailscale 轉送狀態的資料夾（installer/dev-service.ps1 給，只有 SYSTEM 與 Administrators 寫得進去）。
+//   它和 --data-dir 一樣信任啟動參數：服務的參數在只有系統管理員改得動的服務設定裡；能改參數的人本來就能換掉要跑的程式。
+//   S3 關掉的是「命令列換掉查詢的指令」這一條，不是「改得到啟動參數的人」；
 //   --vault memory 用只放在記憶體的保管處（只開模擬行情時才准）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機。
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
 //   --operator-sid（Windows，可以給好幾次）伺服器用服務帳號跑時，使用者自己的帳號：讀得到管理通道的通行碼、連得上（6b，installer/dev-service.ps1 會給）。

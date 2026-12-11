@@ -588,9 +588,11 @@ test('骨架回顧 W4：商品名稱與產業別有長度上限、拿掉控制�
   const { fake, adapter } = await setup(t);
   const first = await adapter.instruments();
   assert.ok(first.ok);
-  const [long, blank, odd] = first.value.instruments.map((i) => i.symbol);
+  const [long, blank, odd, astral] = first.value.instruments.map((i) => i.symbol);
   fake.patchInfo = (code, body) => code === long ? { ...body, name: '長'.repeat(5000), category: 'x'.repeat(100) }
-    : code === blank ? { ...body, name: ' \u0000\u202e ' } : code === odd ? { ...body, name: '台\n積\u202e電', category: 42 } : body;
+    : code === blank ? { ...body, name: ' \u0000\u202e\u200b\u00ad\ud800 ' }
+    : code === odd ? { ...body, name: '台\n積\u202e\u2067\u200f\u061c\u2028電', category: 42 }
+    : code === astral ? { ...body, name: `${'甲'.repeat(39)}𠀀𠀁` } : body;
   const list = await adapter.instruments();
   assert.ok(list.ok);
   const by = (code: string | undefined) => list.value.instruments.find((i) => i.symbol === code)!;
@@ -599,7 +601,8 @@ test('骨架回顧 W4：商品名稱與產業別有長度上限、拿掉控制�
   assert.equal(by(blank).name, blank, '清完是空的：用代號');
   assert.equal(by(odd).name, '台積電');
   assert.equal(by(odd).industry, undefined, '產業別不是文字：不放');
-  assert.equal(adapter.warnings.get('contract.text-long'), 2, '名稱與產業別各一次');
+  assert.equal(by(astral).name, `${'甲'.repeat(39)}𠀀`, '照字數切（BMP 以外的字算一個），不切出半個字');
+  assert.equal(adapter.warnings.get('contract.text-long'), 3, '名稱與產業別各一次、BMP 以外的那一檔一次');
 });
 
 test('5xx 的錯誤訊息遮掉像金鑰、識別資料、網址、email 的字', () => {

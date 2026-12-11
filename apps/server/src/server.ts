@@ -638,7 +638,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 function serveStatusPlace(options: Pick<ServerOptions, 'serveStatusDir' | 'dataDir'>): { ok: boolean; detail: string } {
   if (options.serveStatusDir !== undefined) return { ok: true, detail: '寫在另外的資料夾（--serve-status-dir）' };
   if (![SERVE_STATUS_FILE, SERVE_ERROR_FILE].some((name) => existsSync(join(options.dataDir, name)))) return { ok: true, detail: '沒有系統排程' };
-  return { ok: false, detail: '寫在伺服器的資料夾：用系統管理員的身分再跑一次服務安裝腳本的 -Update（installer/README.md），再重開服務' };
+  return { ok: false, detail: '寫在伺服器的資料夾：用系統管理員的身分跑一次服務安裝腳本的 -Update（installer/README.md 第 12 步），跑完馬上重開服務；已經跑過的只要重開服務' };
 }
 
 /** 7-1：這台電腦每一個不是本機迴路的位址（區網、Tailscale）連伺服器的埠，都要連不上。只印個數，不印位址。 */

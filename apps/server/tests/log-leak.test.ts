@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir, within } from './harness.ts';
@@ -85,4 +85,26 @@ test('4-7 log、標準輸出與標準錯誤裡找不到金鑰、信箱、token=�
       assert.ok(!text.includes(needle), `${where} 有${what}`);
     }
   }
+});
+
+test('骨架回顧 S5：--serve-status-dir 從命令列一路接到伺服器（doctor 寫「另外的資料夾」）', { timeout: 60_000 }, async (t) => {
+  const base = tempDir(t);
+  const dir = join(base, 'server');
+  const status = join(base, 'status');
+  mkdirSync(status);
+  const server = spawn(process.execPath, [MAIN, '--data-dir', dir, '--port', '0', '--vault', 'memory', '--clock', 'fast', '--run-for', '40', '--tailscale', join(base, 'no-such-tailscale'), '--serve-status-dir', status], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  server.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
+  server.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
+  const exited = new Promise<number | null>((resolve) => server.on('close', resolve));
+  t.after(() => { if (server.exitCode === null) server.kill(); });
+  const start = Date.now();
+  while (!stdout.includes('"server.ready"') && Date.now() - start < 20_000) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(stdout.includes('"server.ready"'), `伺服器沒有啟動：${stderr}`);
+  const doctor = await cli(['doctor', '--data-dir', dir]);
+  assert.match(doctor.stdout, /Tailscale 排程的結果不寫在伺服器的資料夾｜寫在另外的資料夾/);
+  assert.ok(!doctor.stdout.includes(status), '不印路徑');
+  server.kill();
+  await within(exited, '伺服器結束', 30_000);
 });

@@ -130,7 +130,12 @@ function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${
 function Register-ServeTask([string]$Dir) {
   Set-Acl-Only $Dir @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)RX")
   $tailscale = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-  if (-not (Test-Path -LiteralPath $tailscale)) { Write-Host "沒有 $tailscale：不建 Tailscale 的排程（伺服器自己查）"; return }
+  if (-not (Test-Path -LiteralPath $tailscale)) {
+    # 之前建過的排程拿掉：留著的話 SYSTEM 會一直把錯誤輸出寫進舊的地方（審查 S3）。
+    Unregister-ScheduledTask -TaskPath '\iStock\' -TaskName "$Name-tailscale" -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "沒有 $tailscale：不建 Tailscale 的排程（伺服器自己查）"
+    return
+  }
   if ($Dir -match '["%^&|<>]') { throw "資料夾的路徑有 cmd 的特殊字元：$Dir" }
   $out = Join-Path $Dir 'serve-status.json'
   $err = Join-Path $Dir 'serve-status.err'
@@ -225,6 +230,8 @@ if ($Update) {
   if (-not (Test-Path -LiteralPath $DataDir)) { throw "沒有 $DataDir：先裝服務（不加 -Update）" }
   if (-not (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "沒有叫 $Name 的服務：先裝服務（不加 -Update）" }
   $operator = $OperatorSid
+  # 服務設定裡有 --serve-status-dir 才把排程搬到新的地方：沒有的話伺服器還讀舊的地方，搬了它就一直讀到過期的結果而擋下。
+  $statusReady = $false
   if (Test-Path -LiteralPath $XmlPath) {
     $Node = Get-ToolchainNode
     $oldNode = Get-ServiceNode $XmlPath
@@ -247,11 +254,13 @@ if ($Update) {
     if ($withNode -notmatch '--serve-status-dir') {
       $statusArg = [Security.SecurityElement]::Escape(" --serve-status-dir `"$StatusDir`"")
       $withNode = [regex]::Replace($withNode, '</arguments>', { param($m) "$statusArg</arguments>" })
-      Write-Host "Tailscale 的排程改寫到 $StatusDir：重新啟動服務（Restart-Service ${Name}）之後伺服器改讀那裡"
+      Write-Host "Tailscale 的排程改寫到 ${StatusDir}：現在就重新啟動服務（Restart-Service ${Name}）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開"
     }
+    $statusReady = $withNode -match '--serve-status-dir'
     if ($withNode -cne $text) { [IO.File]::WriteAllText($XmlPath, $withNode, (New-Object Text.UTF8Encoding($false))) }
   } else { Write-Warning "找不到 $XmlPath：停止時限與 Node 都沒改" }
-  Register-ServeTask $StatusDir
+  if ($statusReady) { Register-ServeTask $StatusDir }
+  else { Write-Warning "服務設定裡沒有 --serve-status-dir（找不到 $XmlPath 或裡面沒有 arguments）：Tailscale 的排程沒動，還寫在伺服器的資料夾；先 -Uninstall 再重新註冊" }
   Add-PerfGroup $Account
   if ($NoOperator) { $operator = '' }
   if ($operator -and $operator -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw '-OperatorSid 要寫成本機或網域帳號的 SID（S-1-5-21-…）' }

@@ -36,7 +36,7 @@ export function maskServeError(stderr: string | undefined): string | undefined {
   return masked ? masked.slice(0, 160) : undefined;
 }
 
-/** 系統排程寫的檔名（Windows，installer/dev-service.ps1）：成功時的輸出、失敗時的錯誤輸出，都在伺服器的資料夾裡。 */
+/** 系統排程寫的檔名（Windows，installer/dev-service.ps1）：成功時的輸出、失敗時的錯誤輸出，都在 --serve-status-dir（之前裝、還沒跑 -Update 的在伺服器的資料夾）。 */
 export const SERVE_STATUS_FILE = 'serve-status.json';
 export const SERVE_ERROR_FILE = 'serve-status.err';
 /** 排程每分鐘寫一次；超過這麼久沒更新就當成查詢失敗（排程被停掉或刪掉）。 */

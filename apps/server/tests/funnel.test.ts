@@ -2,7 +2,7 @@
 // 整個伺服器接一支假的 tailscale 指令（node 跑的小程式，輸出由測試寫進控制檔），看擋下時所有請求 503、開著的 WebSocket 被關掉。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFunnelGuard, judgeServeStatus } from '../src/net/funnel.ts';
 import type { ServeQuery } from '../src/net/funnel.ts';
@@ -215,6 +215,9 @@ test('骨架回顧 S5：給了 --serve-status-dir 時從那裡讀系統排程的
   const oldAdmin = await connectTestAdmin(old);
   t.after(() => oldAdmin.close());
   assert.equal(place(await oldAdmin.call('doctor'))?.ok, true, '沒有系統排程的檔：通過');
+  writeFileSync(join(old.dir, SERVE_STATUS_FILE), '{}');
+  assert.equal(place(await oldAdmin.call('doctor'))?.ok, false, '只有成功時的檔也算');
+  rmSync(join(old.dir, SERVE_STATUS_FILE));
   writeFileSync(join(old.dir, SERVE_ERROR_FILE), 'x');
   const flagged = place(await oldAdmin.call('doctor'));
   assert.equal(flagged?.ok, false);

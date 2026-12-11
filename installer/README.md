@@ -167,7 +167,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 
 服務的啟動方式（手動或自動）不會變。
 
-**Tailscale 排程的結果改寫到別的地方（一次就好，2026-12-11 之前註冊的服務）**：之前的排程用 SYSTEM 寫進伺服器的資料夾，那個資料夾服務帳號改得動；新版改寫到只有系統管理員寫得進去的 `%ProgramData%\iStock\service\istock\tailscale`。一鍵更新之後（收盤後），開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`，再點一鍵啟動或跑 `Restart-Service istock`。**做完會看到**：一行「Tailscale 的排程改寫到 …\tailscale」；重開之後 `istock-admin doctor` 的「Tailscale 排程的結果不寫在伺服器的資料夾」是「通過」。沒補之前伺服器照常（照舊讀伺服器資料夾裡的結果），只是 `doctor` 那一項「沒通過」。
+**Tailscale 排程的結果改寫到別的地方（一次就好，2026-12-11 之前註冊的服務）**：之前的排程用 SYSTEM 寫進伺服器的資料夾，那個資料夾服務帳號改得動；新版改寫到只有系統管理員寫得進去的 `%ProgramData%\iStock\service\istock\tailscale`。一鍵更新之後（收盤後），開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`，跑完**馬上**在同一個視窗跑 `Restart-Service istock`（一鍵啟動在服務跑著時不會重開，不能用它代替）。沒重開的話約 3 分鐘後伺服器讀到的結果過期、停送行情，直到重開。**做完會看到**：一行「Tailscale 的排程改寫到 …\tailscale」；重開之後 `istock-admin doctor` 的「Tailscale 排程的結果不寫在伺服器的資料夾」是「通過」。沒補之前伺服器照常（照舊讀伺服器資料夾裡的結果），只是 `doctor` 那一項「沒通過」。補過之後要退回這之前的版本：舊版的伺服器不認得 `--serve-status-dir`、會起不來，先 `-Uninstall` 再用舊版重新註冊。
 
 **從別的裝置遠端更新**：一樣跑 `pnpm istock-update`。沒有人在電腦前時（輸入不是鍵盤的視窗）它不問、不跳確認視窗：盤中要重開時不更新，確定現在要更新就加 `--yes`；你的帳號還沒有重開的權限時回報失敗，說要先補上面那一步。
 

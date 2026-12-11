@@ -980,12 +980,13 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
    - 合併：PR #152（2026-12-11，d42f4c3）。基準機照安裝說明第 12 步的順序切換（`git pull`、`-Update`、一鍵更新），`doctor` 10 項全過；第一次跑在伺服器還沒開好給裝置的連線時，第一項算成沒通過（記進 backlog）。
 
 7. 三個低嚴重度的安全項目：S3、S5（W2）、W4。W3（Funnel 從外面實際連一次）不做，記進 backlog〈技術債〉。
-   - S3：接真的來源（`--source sinopac`）時不收 `--tailscale`（`run.ts` 的 `SIM_ONLY`），印「接永豐時不能給模擬行情的參數」、exit 2。真的來源一律用 Program Files 那一份 Tailscale；不在那裡就當成沒裝、不送行情（往安全的方向壞）。安裝說明第 1 步原本叫裝在別處的人加 `--tailscale`，改成裝回預設的位置；backlog 那一列拿掉。
-   - S5：SYSTEM 每分鐘跑的 Tailscale 排程，原本把結果寫進伺服器的資料夾（服務帳號改得動）。改寫到 `%ProgramData%\iStock\service\<名稱>\tailscale`：只有 SYSTEM、Administrators 寫得進去，服務帳號只能讀；伺服器多一個參數 `--serve-status-dir`（`dev-service.ps1` 註冊時給，`-Update` 給之前裝的補上、建好那個資料夾、排程改寫到那裡）。沒給這個參數的伺服器照舊讀資料夾裡的結果（之前裝、還沒跑 `-Update` 的照常），`doctor` 多一項「Tailscale 排程的結果不寫在伺服器的資料夾」，資料夾裡有排程寫的檔時沒通過、說要跑 `-Update`。安裝說明第 12 步補一段。
+   - S3：接真的來源（`--source sinopac`）時不收 `--tailscale`（`run.ts` 的 `SIM_ONLY`），印「接永豐時不能給模擬行情的參數」、exit 2。Windows 上真的來源一律用 Program Files 那一份 Tailscale；不在那裡就當成沒裝、不送行情（往安全的方向壞）。關掉的是「命令列換掉查詢的指令」這一條；能改服務啟動參數的人（只有系統管理員）本來就能換掉要跑的程式，`--serve-status-dir` 和 `--data-dir` 一樣信任啟動參數（寫在 `run.ts` 的註解）。安裝說明第 1 步原本叫裝在別處的人加 `--tailscale`，改成裝回預設的位置；backlog 那一列拿掉。
+   - S5：SYSTEM 每分鐘跑的 Tailscale 排程，原本把結果寫進伺服器的資料夾（服務帳號改得動）。改寫到 `%ProgramData%\iStock\service\<名稱>\tailscale`：只有 SYSTEM、Administrators 寫得進去，服務帳號只能讀；伺服器多一個參數 `--serve-status-dir`（`dev-service.ps1` 註冊時給，`-Update` 給之前裝的補上、建好那個資料夾、排程改寫到那裡）。沒給這個參數的伺服器照舊讀資料夾裡的結果（之前裝、還沒跑 `-Update` 的照常），`doctor` 多一項「Tailscale 排程的結果不寫在伺服器的資料夾」，資料夾裡有排程寫的檔時沒通過、說要跑 `-Update`。`-Update` 只在服務設定補上參數之後才搬排程；沒裝 Tailscale 時拿掉之前建的排程。安裝說明第 12 步補一段：跑完 `-Update` 要馬上 `Restart-Service`（排程搬走之後，沒重開的伺服器約 3 分鐘後讀到過期的結果、停送行情）；補過之後要退回舊版，先 `-Uninstall`。
    - W2（在 Windows 執行機上驗資料夾連結）：沒有做成攻擊的探針。改法本身小、不管驗的結果都值得做（SYSTEM 不再寫進服務帳號改得動的地方，連結的路就整條沒了），所以直接改，改用探針驗改完的性質：Probes 的 `service-accounts` 在執行機上用 `dev-service.ps1` 註冊服務，看那個資料夾的擁有者是 Administrators、有寫入類權限的只有 SYSTEM 與 Administrators、服務帳號讀得到、服務的參數有 `--serve-status-dir`；把參數拿掉（之前裝的樣子）再跑 `-Update`，參數加回來、權限一樣。執行機沒裝 Tailscale，排程本身不建，排程照常寫檔要在基準機上看（`doctor` 那一項）。
-   - W4：`shioaji` 回的單檔商品資料，代號和問的不一樣（或回的不是物件）就當成查不到、跳過那一檔，記警告 `contract.info-mismatch`；名稱與產業別拿掉控制字元與改變文字方向的字元、去掉前後空白、最多 40 個字（超過截斷、記 `contract.text-long`），清完是空的名稱用代號、產業別不放。假的 `shioaji` 加了改回應的開關，兩個測試（`sinopac.test.ts`）。
-   - 測試：`main.test.ts`（S3：`--tailscale` 加 `--source sinopac` 被拒、`--serve-status-dir` 要完整的路徑）、`funnel.test.ts`（S5：給了參數只讀那裡；沒給照舊讀資料夾；`doctor` 那一項三種情況、不印路徑）、`sinopac.test.ts`（W4 兩個）。把 S3、W4 的改動拿掉，對應的測試會失敗。
+   - W4：`shioaji` 回的單檔商品資料，代號和問的不一樣（或回的不是物件）就當成查不到、跳過那一檔，記警告 `contract.info-mismatch`；名稱與產業別拿掉 Unicode 的「其他」類（控制、改變文字方向與零寬的字元、落單的代理字元、私用、未指定）與行、段落分隔字元，去掉前後空白，最多 40 個字（照字數切，BMP 以外的字算一個）（超過截斷、記 `contract.text-long`），清完是空的名稱用代號、產業別不放。假的 `shioaji` 加了改回應的開關，兩個測試（`sinopac.test.ts`）。
+   - 測試：`main.test.ts`（S3：`--tailscale` 加 `--source sinopac` 被拒、`--serve-status-dir` 要完整的路徑）、`funnel.test.ts`（S5：給了參數只讀那裡；沒給照舊讀資料夾；`doctor` 那一項幾種情況、不印路徑）、`log-leak.test.ts`（S5：真的伺服器程序從命令列接到參數）、`sinopac.test.ts`（W4 兩個）。送審前自己改壞 2 種（拿掉 S3 的拒絕、拿掉 W4 的代號比對），都有測試失敗。
    - 觸發點到了、這次沒帶進來的技術債：無。
+   - 獨立查核：雲端沒有 Codex、使用者的電腦沒連上，照〈角色〉改用 Fable 5.2 high。第一輪審整個改動（b0d9169）：擋合併 1 項（安裝說明叫人跑完 `-Update` 點一鍵啟動，服務跑著時它不會重開，約 3 分鐘後停送行情），建議修 7 項（命令列到伺服器的接線沒有測試、`--serve-status-dir` 的信任前提沒寫、沒裝 Tailscale 或沒補到參數時舊排程留著、過濾的字元有漏、幾個改壞沒抓到、退版會起不來、幾處註解沒跟上），都修了；可以不改 6 項記下不改（截斷後去尾端空白沒測試、`isAbsolute` 在 Windows 也收 UNC、`runServer` 的選項照收假指令只擋命令列、Linux 照 PATH 找 tailscale、探針看不到排程實際寫到哪裡、設定檔沒有 `arguments` 時的訊息）。改壞 25 種、存活 6 種，存活的都補了測試（截斷後去尾端空白那一種除外）。
 
 （第 8、9 項還沒做；第 10、11 項先做。）
 

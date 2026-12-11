@@ -174,12 +174,13 @@ export const wireShares = (volume: number, lotSize: number, oddLot = false): num
 export const CONTRACT_TEXT_MAX = 40;
 
 /**
- * 商品資料裡給人看的字（名稱、產業別）：拿掉控制字元與改變文字方向的字元、去掉前後空白，超過 CONTRACT_TEXT_MAX 個字就截斷並記警告。
+ * 商品資料裡給人看的字（名稱、產業別）：拿掉 Unicode 的「其他」類（控制、格式：改變文字方向與零寬的字元、落單的代理字元、私用、未指定）
+ * 與行、段落分隔字元，去掉前後空白，超過 CONTRACT_TEXT_MAX 個字就截斷並記警告。
  * 不是文字或清完是空的：undefined。終點都是純文字與參數化的 SQL，這裡只防一份壞掉或被換掉的資料把畫面與儲存撐大（骨架回顧 W4）。
  */
 export function contractText(input: unknown, field: string, warnings: Warning[]): string | undefined {
   if (typeof input !== 'string') return undefined;
-  const chars = [...input.replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim()];
+  const chars = [...input.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim()];
   if (!chars.length) return undefined;
   if (chars.length <= CONTRACT_TEXT_MAX) return chars.join('');
   warnings.push({ code: 'contract.text-long', message: `商品資料的${field}超過 ${CONTRACT_TEXT_MAX} 個字，截斷` });
