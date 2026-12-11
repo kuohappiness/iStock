@@ -356,6 +356,27 @@ test('保留區的 5 分鐘從最後一台不訂的那一刻起算（獨立查�
   bus2.sweep();
   assert.equal(bus2.retainedStreams(), 0, '溢出那一刻起算');
   assert.equal(seqs(bus2.replay(c, genC, 0)), 'reset');
+  // 時鐘往回調 10 分鐘（獨立查核第二輪 10）：sweep 不卡住，5 分鐘從往回調之後算。
+  const d = 'trade|SIM:D|regular';
+  const dd = bus2.attach();
+  dd.subscribe(d);
+  bus2.sweep();
+  clock -= 10 * 60_000;
+  dd.detach();
+  clock += 5 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0, '往回調之後照常丟');
+  // 往回調以前就沒人訂的：從往回調之後的時間重算，不多留往回調的那一段。
+  const e = 'trade|SIM:E|regular';
+  const de = bus2.attach();
+  de.subscribe(e);
+  de.detach();
+  clock -= 10 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 1);
+  clock += 5 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0, '從往回調之後的時間算 5 分鐘');
 });
 
 test('保留區：裝置訂著的時候每一筆都留，滿了只留最近的（陣列跟著長大，第 retain+1 筆開始轉圈）', () => {

@@ -372,9 +372,14 @@ export function createBus(options: BusOptions = {}): Bus {
     renewWhere: (match) => renew([...states.keys()].filter(match)),
     sweep() {
       const t = now();
-      if (t - lastSweep < 1000) return;
+      // 時鐘往回調（手動校時）：不等它追上上次的時間，照常看。
+      if (t >= lastSweep && t - lastSweep < 1000) return;
       lastSweep = t;
-      for (const [stream, ring] of rings) if (expired(ring)) rings.delete(stream);
+      for (const [stream, ring] of rings) {
+        // 沒人訂的起點在「現在」之後（時鐘往回調過）：從現在重算，不多留一段往回調的時間。
+        if (ring.idleSince !== undefined && ring.idleSince > t) ring.idleSince = t;
+        if (expired(ring)) rings.delete(stream);
+      }
     },
     retainedStreams: () => rings.size,
     stream: (key) => {
