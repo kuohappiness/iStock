@@ -1,9 +1,9 @@
-﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，顯示伺服器現在是開著還是關著，三個按鈕「開始」「更新」「關閉」。
-# 點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。外觀是「黑金」：和 App 的深色主題
-# （modules/theme-pro 的 dark）同一套黑底、金色、綠色；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
+﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，中間一顆大電源鈕（開著亮綠光，按了就關；關著是灰的，按了就開），
+# 下面一顆「更新」。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
+# 顏色跟 App 的深色主題（modules/theme-pro 的 dark：黑底、--ok 綠、--accent 金）；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
 # 按鈕只是打開同一個資料夾裡的 istock-start.cmd、istock-update.cmd、istock-stop.cmd（新的視窗顯示過程，看完按任意鍵關掉），
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
-# -Check：不顯示視窗，印出狀態與三個按鈕能不能按就結束（CI 用）。
+# -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
 # -Preview Running|Stopped：不讀服務，假裝是這個狀態（看外觀、CI 用）。-Snapshot <檔名>：不顯示視窗，把畫面存成 PNG（2 倍解析度）就結束。
 [CmdletBinding()]
 param(
@@ -29,7 +29,6 @@ $Here = $PSScriptRoot
 $script:busy = $null
 $script:busyLabel = ''
 
-# 顏色跟 modules/theme-pro 的深色主題：--panel #0b0b0b、--line #262626、--control-bg #171717、--accent #f2b33d、--ok #1fd17a、--muted #9b9b9b。
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -38,53 +37,43 @@ $xaml = @'
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         FontFamily="Microsoft JhengHei UI, Segoe UI" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
-    <SolidColorBrush x:Key="Tile" Color="#171717"/>
-    <SolidColorBrush x:Key="TileHover" Color="#222222"/>
-    <SolidColorBrush x:Key="Line" Color="#262626"/>
-    <Style x:Key="TileButton" TargetType="Button">
-      <Setter Property="Foreground" Value="#F0F0F0"/>
-      <Setter Property="Background" Value="{StaticResource Tile}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
-      <Setter Property="Height" Value="64"/>
-      <Setter Property="Margin" Value="5,0"/>
-      <Setter Property="FontSize" Value="14"/>
+    <Style x:Key="PowerButton" TargetType="Button">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Box" CornerRadius="10" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
+            <Grid>
+              <ContentPresenter/>
+              <Ellipse x:Name="Shine" Width="132" Height="132" Fill="#FFFFFF" Opacity="0" IsHitTestVisible="False"/>
+            </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="{StaticResource TileHover}"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.32"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shine" Property="Opacity" Value="0.05"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shine" Property="Opacity" Value="0.1"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource TileButton}">
-      <Setter Property="Foreground" Value="#000000"/>
-      <Setter Property="Background" Value="#F2B33D"/>
-      <Setter Property="BorderBrush" Value="#F2B33D"/>
-      <Setter Property="FontWeight" Value="Bold"/>
+    <Style x:Key="PillButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#D8D8D8"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Box" CornerRadius="10" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border x:Name="Box" Height="34" Padding="16,0" CornerRadius="17" Background="#121212" BorderBrush="#333333" BorderThickness="1">
+              <ContentPresenter VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#FFC452"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.32"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#1E1E1E"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.35"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
-    </Style>
-    <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource TileButton}">
-      <Setter Property="Foreground" Value="#FF6B6B"/>
     </Style>
     <Style x:Key="CloseButton" TargetType="Button">
       <Setter Property="Width" Value="30"/>
@@ -98,7 +87,7 @@ $xaml = @'
               <Path Data="M0,0 L10,10 M10,0 L0,10" Stroke="#9B9B9B" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#222222"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#26FFFFFF"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -106,54 +95,41 @@ $xaml = @'
     </Style>
   </Window.Resources>
 
-  <Border x:Name="Frame" Margin="18" Width="400" CornerRadius="14" Background="#0B0B0B" BorderBrush="#262626" BorderThickness="1">
-    <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.55" Color="#000000"/></Border.Effect>
+  <Border x:Name="Frame" Margin="18" Width="340" CornerRadius="20" BorderBrush="#2A2A2A" BorderThickness="1">
+    <Border.Background>
+      <RadialGradientBrush Center="0.5,0.3" GradientOrigin="0.5,0.3" RadiusX="1.2" RadiusY="0.8">
+        <GradientStop Color="#1C1C1C" Offset="0"/>
+        <GradientStop Color="#070707" Offset="0.6"/>
+      </RadialGradientBrush>
+    </Border.Background>
+    <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.6" Color="#000000"/></Border.Effect>
     <StackPanel>
       <Grid x:Name="TitleBar" Height="44" Background="Transparent">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Width="20" Height="20" CornerRadius="5" Background="#F2B33D" Margin="16,0,9,0" VerticalAlignment="Center">
-          <Path Data="M0,8 L3,5 L5,7 L9,2" Stroke="#000000" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
-        <TextBlock Grid.Column="1" Text="iStock 伺服器" Foreground="#F0F0F0" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
-        <Button x:Name="CloseButton" Grid.Column="2" Style="{StaticResource CloseButton}" Margin="0,0,9,0" ToolTip="關掉這個視窗（伺服器照樣開著或關著）"/>
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="iStock" Margin="18,0,0,0" Foreground="#9B9B9B" FontSize="13" VerticalAlignment="Center"/>
+        <Button x:Name="CloseButton" Grid.Column="1" Style="{StaticResource CloseButton}" Margin="0,0,9,0" ToolTip="關掉這個視窗（伺服器照樣開著或關著）"/>
       </Grid>
-      <Border Height="1" Background="#161616"/>
-      <StackPanel Margin="22,22,22,18">
-        <StackPanel Orientation="Horizontal">
-          <Grid Width="26" Height="26" VerticalAlignment="Center">
-            <Ellipse x:Name="Halo" Width="24" Height="24" Opacity="0.2"/>
-            <Ellipse x:Name="Dot" Width="14" Height="14">
-              <Ellipse.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></Ellipse.Effect>
+      <StackPanel Margin="0,4,0,22" HorizontalAlignment="Center">
+        <Button x:Name="PowerButton" Style="{StaticResource PowerButton}" HorizontalAlignment="Center">
+          <Grid Width="132" Height="132">
+            <Ellipse x:Name="Ring" StrokeThickness="3">
+              <Ellipse.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="0" Opacity="0"/></Ellipse.Effect>
             </Ellipse>
+            <Path x:Name="PowerIcon" Data="M12,3 L12,11 M6.4,6.8 A8,8 0 1 0 17.6,6.8" Width="58" Height="58" Stretch="Uniform"
+                  StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
-          <TextBlock x:Name="StatusText" Margin="12,0,0,0" FontSize="24" FontWeight="Bold" Foreground="#FFFFFF" VerticalAlignment="Center"/>
-        </StackPanel>
-        <TextBlock x:Name="HintText" Margin="38,8,0,0" FontSize="13" Foreground="#9B9B9B" TextWrapping="Wrap"/>
-        <UniformGrid Columns="3" Margin="-5,22,-5,0">
-          <Button x:Name="StartButton" Style="{StaticResource TileButton}">
-            <StackPanel>
-              <Path Data="M7,4.5 L7,19.5 L19.5,12 Z" Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center"
-                    Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-              <TextBlock Text="開始" Margin="0,6,0,0" HorizontalAlignment="Center"/>
-            </StackPanel>
-          </Button>
-          <Button x:Name="UpdateButton" Style="{StaticResource TileButton}">
-            <StackPanel>
-              <Path Data="M20,11 A8,8 0 0 0 5.5,6.5 M4,13 A8,8 0 0 0 18.5,17.5 M4.5,3.5 L4.5,7.5 L8.5,7.5 M19.5,20.5 L19.5,16.5 L15.5,16.5" Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center"
-                    StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-              <TextBlock Text="更新" Margin="0,6,0,0" HorizontalAlignment="Center"/>
-            </StackPanel>
-          </Button>
-          <Button x:Name="StopButton" Style="{StaticResource DangerButton}">
-            <StackPanel>
-              <Rectangle Width="13" Height="13" RadiusX="2" RadiusY="2" HorizontalAlignment="Center"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-              <TextBlock Text="關閉" Margin="0,8,0,0" HorizontalAlignment="Center"/>
-            </StackPanel>
-          </Button>
-        </UniformGrid>
-        <TextBlock x:Name="VersionText" Margin="0,14,0,0" FontSize="11" Foreground="#5F5F5F" HorizontalAlignment="Right"/>
+        </Button>
+        <TextBlock x:Name="StatusText" Margin="0,18,0,0" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="HintText" Margin="0,6,0,0" FontSize="12" Foreground="#8C8C8C" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="290"/>
+        <Button x:Name="UpdateButton" Style="{StaticResource PillButton}" Margin="0,20,0,0" HorizontalAlignment="Center" ToolTip="拉新版；伺服器的程式改了會重開伺服器">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="M20,11 A8,8 0 0 0 5.5,6.5 M4,13 A8,8 0 0 0 18.5,17.5 M4.5,3.5 L4.5,7.5 L8.5,7.5 M19.5,20.5 L19.5,16.5 L15.5,16.5" Width="16" Height="16" Stretch="Uniform"
+                  StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <TextBlock Text="更新" Margin="7,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <TextBlock x:Name="VersionText" Margin="0,14,0,0" FontSize="11" Foreground="#555555" HorizontalAlignment="Center"/>
       </StackPanel>
     </StackPanel>
   </Border>
@@ -162,52 +138,64 @@ $xaml = @'
 
 $window = [System.Windows.Markup.XamlReader]::Parse($xaml)
 $ui = @{}
-foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'Halo', 'Dot', 'StatusText', 'HintText', 'StartButton', 'UpdateButton', 'StopButton', 'VersionText')) { $ui[$n] = $window.FindName($n) }
-$styles = @{ Tile = $window.FindResource('TileButton'); Primary = $window.FindResource('PrimaryButton'); Danger = $window.FindResource('DangerButton') }
-$buttons = @($ui.StartButton, $ui.UpdateButton, $ui.StopButton)
+foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'PowerButton', 'Ring', 'PowerIcon', 'StatusText', 'HintText', 'UpdateButton', 'VersionText')) { $ui[$n] = $window.FindName($n) }
+# 電源鈕按了會做什麼：start、stop 或 none（不能按）。
+$script:power = 'none'
 
 function New-Brush([string]$Hex) { return [System.Windows.Media.BrushConverter]::new().ConvertFromString($Hex) }
+function New-Color([string]$Hex) { return [System.Windows.Media.ColorConverter]::ConvertFromString($Hex) }
 
-# 狀態燈：顏色、外圈、發光。
-function Set-Light([string]$Hex, [bool]$Glow) {
-  $ui.Dot.Fill = New-Brush $Hex
-  $ui.Halo.Fill = New-Brush $Hex
-  $ui.Dot.Effect.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($Hex)
-  $ui.Dot.Effect.Opacity = if ($Glow) { 0.8 } else { 0 }
+# 一組外觀：底色中心、鈕的內圈、外環、圖示、大字的顏色，與外環發不發光。
+$looks = @{
+  On      = @{ Center = '#0F2A1D'; Inner = '#0E1F17'; Ring = '#1FD17A'; Icon = '#1FD17A'; Text = '#FFFFFF'; Glow = $true }
+  Off     = @{ Center = '#1C1C1C'; Inner = '#141414'; Ring = '#3A3A3A'; Icon = '#6A6A6A'; Text = '#BDBDBD'; Glow = $false }
+  Busy    = @{ Center = '#2A2110'; Inner = '#1A1509'; Ring = '#F2B33D'; Icon = '#F2B33D'; Text = '#FFFFFF'; Glow = $true }
+  Missing = @{ Center = '#2A1010'; Inner = '#160B0B'; Ring = '#7A2A2A'; Icon = '#A04040'; Text = '#BDBDBD'; Glow = $false }
+}
+function Set-Look([string]$Key) {
+  $l = $looks[$Key]
+  $ui.Frame.Background.GradientStops[0].Color = New-Color $l.Center
+  $ui.Ring.Fill = New-Brush $l.Inner
+  $ui.Ring.Stroke = New-Brush $l.Ring
+  $ui.Ring.Effect.Color = New-Color $l.Ring
+  $ui.Ring.Effect.Opacity = if ($l.Glow) { 0.55 } else { 0 }
+  $ui.PowerIcon.Stroke = New-Brush $l.Icon
+  $ui.StatusText.Foreground = New-Brush $l.Text
 }
 
-# 讀服務的狀態，決定字、燈與按鈕。另一個按鈕開的視窗還沒關之前，三個按鈕都不能按（不會同時開兩件事）。
-# 該按的那一顆用金色（關著時是「開始」）；開著時「關閉」用紅字。
+# 讀服務的狀態，決定字、顏色與兩顆鈕。另一顆鈕開的視窗還沒關之前，兩顆鈕都不能按（不會同時開兩件事）。
 function Update-Panel {
   if ($script:busy -and -not $script:busy.HasExited) {
+    Set-Look 'Busy'
     $ui.StatusText.Text = "正在$($script:busyLabel)…"
     $ui.HintText.Text = '過程在另一個視窗；看完按任意鍵關掉它，這裡就能再按。'
-    Set-Light '#F2B33D' $true
-    foreach ($b in $buttons) { $b.IsEnabled = $false }
+    $script:power = 'none'
+    $ui.PowerButton.IsEnabled = $false
+    $ui.UpdateButton.IsEnabled = $false
     return
   }
   $script:busy = $null
   $service = if ($Preview) { [pscustomobject]@{ Status = $Preview } } else { Get-Service -Name $Name -ErrorAction SilentlyContinue }
   if (-not $service) {
+    Set-Look 'Missing'
     $ui.StatusText.Text = '找不到 iStock 的服務'
     $ui.HintText.Text = '先照安裝說明（installer\README.md）第 11 步註冊服務。'
-    Set-Light '#FF4040' $false
-    foreach ($b in $buttons) { $b.IsEnabled = $false }
+    $script:power = 'none'
+    $ui.PowerButton.IsEnabled = $false
+    $ui.UpdateButton.IsEnabled = $false
     return
   }
   $state = "$($service.Status)"
   switch ($state) {
-    'Running' { $ui.StatusText.Text = '伺服器開著'; $ui.HintText.Text = '手機、平板連得上'; Set-Light '#1FD17A' $true }
-    'Stopped' { $ui.StatusText.Text = '伺服器關著'; $ui.HintText.Text = '手機、平板連不上，按「開始」'; Set-Light '#5A5A5A' $false }
-    'StartPending' { $ui.StatusText.Text = '伺服器啟動中'; $ui.HintText.Text = ''; Set-Light '#F2B33D' $true }
-    'StopPending' { $ui.StatusText.Text = '伺服器關閉中'; $ui.HintText.Text = ''; Set-Light '#F2B33D' $true }
-    default { $ui.StatusText.Text = "伺服器：$state"; $ui.HintText.Text = ''; Set-Light '#F2B33D' $true }
+    'Running' { Set-Look 'On'; $ui.StatusText.Text = '伺服器開著'; $ui.HintText.Text = '按中間的鈕關閉'; $script:power = 'stop' }
+    'Stopped' { Set-Look 'Off'; $ui.StatusText.Text = '伺服器關著'; $ui.HintText.Text = '按中間的鈕開始'; $script:power = 'start' }
+    'StartPending' { Set-Look 'Busy'; $ui.StatusText.Text = '伺服器啟動中'; $ui.HintText.Text = ''; $script:power = 'none' }
+    'StopPending' { Set-Look 'Busy'; $ui.StatusText.Text = '伺服器關閉中'; $ui.HintText.Text = ''; $script:power = 'none' }
+    default { Set-Look 'Busy'; $ui.StatusText.Text = "伺服器：$state"; $ui.HintText.Text = ''; $script:power = 'none' }
   }
-  $ui.StartButton.Style = if ($state -eq 'Stopped') { $styles.Primary } else { $styles.Tile }
-  $ui.StartButton.IsEnabled = ($state -eq 'Stopped')
+  $ui.PowerButton.IsEnabled = ($script:power -ne 'none')
+  $ui.PowerButton.ToolTip = switch ($script:power) { 'start' { '開始：啟動伺服器' } 'stop' { '關閉：停掉伺服器（盤中會先問）' } default { $null } }
   $ui.UpdateButton.IsEnabled = $true
-  $ui.StopButton.Style = if ($state -eq 'Running') { $styles.Danger } else { $styles.Tile }
-  $ui.StopButton.IsEnabled = ($state -eq 'Running')
 }
 
 # 在新的視窗跑同一個資料夾裡的 .cmd（帶服務名稱）。檔不在（例如還沒更新到有這支的版本）或打不開時跳訊息框，面板不關。
@@ -222,9 +210,13 @@ function Invoke-Step([string]$File, [string]$Label) {
   }
   Update-Panel
 }
-$ui.StartButton.Add_Click({ Invoke-Step 'istock-start.cmd' '開始' })
+$ui.PowerButton.Add_Click({
+  switch ($script:power) {
+    'start' { Invoke-Step 'istock-start.cmd' '開始' }
+    'stop' { Invoke-Step 'istock-stop.cmd' '關閉' }
+  }
+})
 $ui.UpdateButton.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
-$ui.StopButton.Add_Click({ Invoke-Step 'istock-stop.cmd' '關閉' })
 $ui.CloseButton.Add_Click({ $window.Close() })
 # 沒有 Windows 的標題列：按住上面那條拖曳視窗。
 $ui.TitleBar.Add_MouseLeftButtonDown({ try { $window.DragMove() } catch { } })
@@ -251,7 +243,7 @@ if ($Snapshot) {
   try { $encoder.Save($stream) } finally { $stream.Close() }
 }
 if ($Check) {
-  Write-Output "$($ui.StatusText.Text)|start=$($ui.StartButton.IsEnabled)|update=$($ui.UpdateButton.IsEnabled)|stop=$($ui.StopButton.IsEnabled)"
+  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)"
   $window.Close()
   return
 }
