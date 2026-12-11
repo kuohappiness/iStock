@@ -23,5 +23,5 @@
   },
   "include": ["apps/*/src", "apps/*/tests", "packages/*/src", "packages/*/tests", "adapters/*/src", "adapters/*/tests", "modules/*/src", "modules/*/tests"],
   // 網頁 App 與畫面模組要 DOM：另外用 apps/web/tsconfig.json 檢查（pnpm typecheck 兩段都跑）。新的畫面模組兩邊都要加。
-  "exclude": ["apps/web/src", "apps/web/vite.config.ts", "modules/watchlist", "modules/quote", "modules/book", "modules/trades", "modules/kline-chart", "modules/alerts"]
+  "exclude": ["apps/web/src", "apps/web/vite.config.ts", "modules/watchlist", "modules/quote", "modules/book", "modules/trades", "modules/kline-chart", "modules/alerts", "modules/intraday-chart"]
 }

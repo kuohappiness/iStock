@@ -1,0 +1,58 @@
+// 今日走勢圖的幾何：預期值都是寫死的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { geometry, LEFT, mergePrice, minuteOf, PRICE_H, PRICE_TOP, RIGHT, SESSION_MINUTES } from '../src/draw.ts';
+import type { Minute } from '../src/draw.ts';
+
+const k = (m: number, close: number, volume = 1000, extra: Partial<Minute> = {}): Minute => ({ m, open: close, high: close, low: close, close, volume, ...extra });
+
+test('分鐘 → x：09:00 在左邊、13:30 在右邊（扣掉左右留的空）', () => {
+  const g = geometry([k(0, 100)], 100, 270 + LEFT + RIGHT)!;
+  assert.equal(g.x(0), LEFT);
+  assert.equal(g.x(SESSION_MINUTES), LEFT + 270);
+  assert.equal(g.x(60), LEFT + 60);
+  assert.equal(g.x(-5), LEFT, '開盤前的算在開盤');
+});
+
+test('上下的比例放得下最高、最低、昨收與均價；開、高、低標在第一次到的那一分鐘', () => {
+  const minutes = [k(0, 100, 1000, { open: 99, low: 98 }), k(1, 110, 1000, { high: 112 }), k(2, 104, 2000), k(3, 112, 0)];
+  const g = geometry(minutes, 95, 300)!;
+  assert.equal(g.y(112), PRICE_TOP);
+  assert.equal(g.y(95), PRICE_TOP + PRICE_H, '昨收比最低還低：在最下面');
+  assert.deepEqual(g.open, { m: 0, price: 99 });
+  assert.deepEqual(g.high, { m: 1, price: 112 }, '同樣是 112，算第一次到的那一分鐘');
+  assert.deepEqual(g.low, { m: 0, price: 98 });
+  assert.deepEqual(g.last, { m: 3, price: 112 });
+  // 均價：(100×1000 + 110×1000 + 104×2000) ÷ 4000 = 104.5
+  assert.equal(g.avg, 104.5);
+});
+
+test('量柱：最大的一根畫滿量的高度；和前一分鐘比漲跌（第一根和開盤比）；沒有量的不畫', () => {
+  const minutes = [k(0, 100, 500, { open: 99 }), k(1, 99, 1000), k(2, 99, 0)];
+  const g = geometry(minutes, 100, 300)!;
+  assert.deepEqual(g.bars.map((b) => b.dir), ['up', 'down', 'flat']);
+  assert.deepEqual(g.bars.map((b) => b.h), [13, 26, 0]);
+});
+
+test('沒有成交時沒有圖；價格都一樣時上下各留 1%', () => {
+  assert.equal(geometry([], 100, 300), undefined);
+  const g = geometry([k(0, 10000)], 10000, 300)!;
+  assert.equal(g.y(10100), PRICE_TOP);
+  assert.equal(g.y(9900), PRICE_TOP + PRICE_H);
+});
+
+test('報價比 1 分 K 早到：同一分鐘改收盤價與高低，新的一分鐘接在後面，比最後一分鐘舊的不動', () => {
+  const minutes = [k(0, 100), k(1, 101)];
+  mergePrice(minutes, 1, 103);
+  assert.deepEqual(minutes[1], { m: 1, open: 101, high: 103, low: 101, close: 103, volume: 1000 });
+  mergePrice(minutes, 2, 99);
+  assert.deepEqual(minutes[2], { m: 2, open: 99, high: 99, low: 99, close: 99, volume: 0 });
+  mergePrice(minutes, 0, 50);
+  assert.equal(minutes[0]!.close, 100);
+});
+
+test('開盤後第幾分鐘：台北 09:00 是 0、13:30 是 270', () => {
+  const at = (h: number, m: number) => Date.UTC(2026, 11, 1, h - 8, m) * 1000;
+  assert.equal(minuteOf(at(9, 0), 'SIM:A001'), 0);
+  assert.equal(minuteOf(at(13, 30), 'SIM:A001'), 270);
+});
