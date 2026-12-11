@@ -93,6 +93,8 @@ export interface Storage {
    * 合成的有成交、來源卻沒有那一分鐘的那一天不刪（來源還不完整）。
    */
   importMinuteBars(bars: readonly Bar[], options?: { replaceCore?: boolean }): Promise<{ written: number; replaced: number; kept: number }>;
+  /** 刪掉 before 這一天以前的 1 分 K（每一種來源；docs/tasks/minute-kbars.md 3.9 只留最近一年）；回刪掉的根數。 */
+  pruneMinuteBars(before: TradingDay): Promise<number>;
   /** market.sqlite 裡跟著行情一起的進度（D-005 第 1 點：刪掉 market.sqlite 就跟著不見，重抓）。key 不能是 format。 */
   getMarketMeta(key: string): Promise<string | undefined>;
   setMarketMeta(key: string, value: string | undefined): Promise<void>;
@@ -421,6 +423,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
+    pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),
     getMarketMeta: (key) => request({ type: 'market.meta.get', key }),
     setMarketMeta: (key, value) => request({ type: 'market.meta.set', key, value }),
     minuteCoverage: (instrument, from, to) => request({ type: 'minute.coverage', instrument, from, to }),

@@ -434,6 +434,18 @@ export function getMarketMeta(db: DatabaseSync, key: string): string | undefined
   return row?.value;
 }
 
+/**
+ * 刪掉 before 這一天以前的 1 分 K（每一種來源；docs/tasks/minute-kbars.md 3.9）。一檔一檔刪（照主鍵找，不整個表掃），
+ * 每一檔各自一個交易：刪到一半關機的話，下一次照樣接著刪。回刪掉的根數。
+ */
+export function pruneMinuteBars(db: DatabaseSync, before: TradingDay): number {
+  const instruments = db.prepare(`SELECT instrument FROM watermark WHERE interval = '1m'`).all() as { instrument: string }[];
+  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1m' AND trading_day < ?`);
+  let removed = 0;
+  for (const { instrument } of instruments) removed += Number(drop.run(instrument, before).changes);
+  return removed;
+}
+
 export function setMarketMeta(db: DatabaseSync, key: string, value: string | undefined): void {
   if (key === 'format') throw new Error('format 不能當進度讀寫');
   if (value === undefined) db.prepare('DELETE FROM meta WHERE key = ?').run(key);

@@ -8,6 +8,7 @@ import { createScheduler, memoryLedger } from '../src/core/scheduler.ts';
 import type { SchedulerLimits } from '../src/core/scheduler.ts';
 import { dayComplete, minuteCollector, previousWindow, windowOf } from '../src/sources/minute.ts';
 import { minuteDirty } from '../src/sources/minute-dirty.ts';
+import { minuteKeepFrom } from '../src/sources/kbars-minute.ts';
 import type { CommandHost } from '../src/server.ts';
 import { openTestStorage, tempDir } from './harness.ts';
 
@@ -61,7 +62,7 @@ interface Status {
   auto: boolean;
   last: { stopped: string; controls: number; today: { requested: number; skipped: number; written: number; empty: number }; backfill: { requested: number; empty: number; windows: number; failed: number } };
   cost: { bytesPerStockDay: number | null; stockDays: number };
-  backfill: { cursor?: string; earliest?: string; windowsDone: number; recentThrough?: string; retry: number };
+  backfill: { cursor?: string; earliest?: string; windowsDone: number; recentThrough?: string; retry: number; keepFrom: string };
   scheduler: { ledgerBytes: number; usedBytes: number; budgetBytes: number };
 }
 
@@ -330,4 +331,31 @@ test('3.2 量流量、照預算停：讀用量算出每檔每天的流量；收�
   assert.ok(st.scheduler.ledgerBytes <= 4_500_000, `帳上 ${st.scheduler.ledgerBytes}`);
   assert.ok(s.used() <= 4_500_000, `用了 ${s.used()}`);
   assert.ok(st.scheduler.ledgerBytes >= 4_400_000, `量到之後照真的流量估，用到接近九成才停：帳上 ${st.scheduler.ledgerBytes}`);
+});
+
+test('3.9 只留最近一年：留到 365 天前那一天所在月份的 1 日', () => {
+  assert.equal(minuteKeepFrom('2026-12-11'), '2025-12-01');
+  assert.equal(minuteKeepFrom('2026-12-01'), '2025-12-01');
+  assert.equal(minuteKeepFrom('2027-03-01'), '2026-03-01');
+  assert.equal(minuteKeepFrom('2028-02-29'), '2027-03-01');
+});
+
+test('3.9 只留最近一年：往前回補只補到留的範圍，更早的 1 分 K（每一種來源）刪掉，留的範圍裡的不動', async (t) => {
+  const s = await setup(t, { day: '2026-12-08', dailyFrom: '2025-10-01' });
+  await s.storage.importMinuteBars([...dayBars(A, '2025-11-10'), ...dayBars(B, '2025-11-28', 'core')]);
+  await s.storage.importMinuteBars(dayBars(A, '2025-12-02'));
+  const st = await s.runOnce();
+  assert.equal(st.last.stopped, 'finished');
+  assert.equal(st.backfill.keepFrom, '2025-12-01');
+  assert.ok(s.requests.length > 0);
+  assert.deepEqual(s.requests.filter((r) => r.start < '2025-12-01'), [], '不查留的範圍以前的');
+  assert.ok(s.requests.some((r) => r.start === '2025-12-01'), '最早的那一段照樣補');
+  const cov = async (id: string, from: string, to: string) => (await s.storage.minuteCoverage(id, localToMicros('TWSE', from), localToMicros('TWSE', to))).minute;
+  assert.deepEqual(await cov(A, '2025-11-01', '2025-12-01'), [], '更早的刪掉了');
+  assert.deepEqual(await cov(B, '2025-11-01', '2025-12-01'), [], '伺服器自己合成的也刪');
+  assert.equal((await cov(A, '2025-12-02', '2025-12-03')).length, 1, '留的範圍裡的還在');
+  // 同一個月裡再跑不再刪（換月才刪）；回補做完了就不再往前。
+  const again = await s.runOnce();
+  assert.equal(again.last.stopped, 'finished');
+  assert.equal(again.last.backfill.requested, 0);
 });

@@ -405,3 +405,31 @@ test('K 棒的程式不用 rmSync 刪檔（Node 24 在 Windows 上刪中文路�
     assert.equal(code.some((line) => /\brmSync\s*\(/.test(line)), false, `${file} 用了 rmSync`);
   }
 });
+
+test('3.9 只留最近一年：更早的月份從 manifest 拿掉、刪掉檔，同步的資料夾跟著刪；太舊的月份不再出', async (t) => {
+  const clock = { now: localToMicros('TWSE', '2026-11-20', 20, 0) };
+  const a = await server(t, clock);
+  const days = ['2025-11-28', '2025-12-01', '2026-11-02'];
+  await a.storage.importDailyBars(days.map((d) => daily(d, 1010, 995, 1002)));
+  await a.storage.importMinuteBars(days.flatMap((d) => dayOf(d)));
+  const mirror = tempDir(t);
+  await a.commands['kbars-mirror']!({ dir: mirror });
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await markMinuteDirty(a.storage, ['2025-11', '2025-12', '2026-11']);
+  await a.commands['kbars-minute-export']!({});
+  await a.settle();
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2025-11.sqlite')), '2026-11-20 時 2025 年 11 月還在一年裡');
+  // 一個月後：2025 年 11 月超過一年。
+  clock.now = localToMicros('TWSE', '2026-12-20', 20, 0);
+  await markMinuteDirty(a.storage, ['2025-10', '2026-11']);
+  await a.commands['kbars-minute-export']!({});
+  await a.settle();
+  const manifest = JSON.parse(readFileSync(join(a.dir, 'kbars', 'manifest.json'), 'utf8')) as { minute: { files: MinuteEntry[] } };
+  assert.deepEqual(manifest.minute.files.map((f) => f.month), ['2025-12', '2026-11']);
+  assert.equal(existsSync(join(a.dir, 'kbars', 'kbars-1m-2025-11.sqlite')), false, '伺服器這邊的檔刪了');
+  assert.equal(existsSync(join(mirror, 'kbars-1m-2025-11.sqlite')), false, '同步的資料夾跟著刪');
+  assert.ok(existsSync(join(mirror, 'kbars-1m-2025-12.sqlite')));
+  assert.equal(existsSync(join(a.dir, 'kbars', 'kbars-1m-2025-10.sqlite')), false, '太舊的月份不出');
+  assert.deepEqual(await minuteDirty(a.storage), [], '太舊的月份也不再留在要重出的清單');
+});
