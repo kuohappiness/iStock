@@ -1,6 +1,6 @@
 # 第一個里程碑：能動的骨架
 
-狀態：實作中｜下一步：回顧的改善建議一項一項做；收尾的第 1、2、4 項｜等誰：AI
+狀態：實作中｜下一步：回顧的改善第 7～9、11 項，使用者說開哪一項再做；收尾的第 1、2、4 項｜等誰：使用者
 
 來自：[藍圖〈待確認事項與下一步〉第 4 步](../plans/product-vision.md#8-待確認事項與下一步)、[quality.md〈里程碑〉](../agents/quality.md#里程碑)
 
@@ -1770,7 +1770,20 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
    - 觸發點到了、這次沒帶進來的技術債：無。
    - 獨立查核：沒做，只改文件，不在〈高風險範圍〉。
 
-（第 6～9 項還沒做；第 10 項先做。）
+6. 伺服器用對的 Node 版本（S8）、自我檢查與 `pnpm check` 不印本機路徑（S7）、Windows 的 CI 用中文加空白的路徑（R4-4）。
+   - S8 兩個都做：只做「安裝腳本換 Node」的話，下次 toolchain 升版、或有人手動改服務設定，又會悄悄跑在沒驗過的版本；只做「版本不對就停」的話，舊的服務一更新就停擺。
+     - 伺服器的進入點 `apps/server/src/main.ts` 第一件事查 Node 的版本（`apps/server/src/node-version.ts`，不引用任何套件）：不在 `package.json` 的 `engines.node`（`>=26.13.1 <27`）就不啟動，印原因與修法、exit 3。範圍看不懂也算不對。測試釘住 `engines.node` 收 `tools/toolchain.json` 的版本。
+     - `installer/dev-service.ps1` 的服務改跑 toolchain 固定的 Node（執行腳本的帳號的 `.cache\istock\toolchain\`，用 PATH 上任何一個 Node 跑 `tools/toolchain.mjs` 裝、核對雜湊，再過一次版本檢查才寫進服務設定）。`-Update` 把已經裝好的服務換過來，只改 `<executable>` 與停止時限，不動啟動方式（手動或自動維持原樣）。`tools/probes/service/` 加三步：註冊時是固定的 Node、`-Update` 把別的 node 換回來、啟動方式還是手動。
+     - 一鍵啟動與一鍵更新先用服務設定裡的 node 跑一次 `node-version.ts`（`tools/windows-service.mjs` 的 `checkServiceNode`）：不對就不啟動、不重開（舊版照跑），印修法；一鍵更新不記這一版，修好再跑會補重開。
+   - S7：進入點載入伺服器本體（`run.ts`）失敗時（套件沒裝）只印錯誤代碼與套件名稱；自我檢查時沒接住的錯誤只印種類。`pnpm check` 某一項查到一半出錯（壞掉的 `package.json`）算那一項的一個問題、只印去掉路徑的一行，被載入的程式沒接住的錯誤也一樣、算沒通過。三種情況各有測試，輸出裡找不到暫存的資料夾與家目錄。
+   - R4-4：Windows 的 `windows` job 把乾淨的部署放在「部署 測試」底下，再用「伺服器 資料」當資料夾跑 3 秒伺服器、正常關機。
+   - backlog〈技術債〉：`pnpm check` 印路徑那列拿掉；`rmSync` 那列拿掉 `dev-service.ps1` 的部分，觸發點改成放寬 `engines.node`。
+   - 換過來的第一次：一鍵更新先載入的是舊版的自己（還不會查服務的 Node），會照樣重開、伺服器起不來。安裝說明第 12 步寫了第一次的順序：先 `git pull`、系統管理員跑 `-Update`，再點一鍵更新。
+   - 記進 backlog：用另一個系統管理員帳號提權註冊服務時，node 裝在那個帳號的家目錄（併進〈技術債〉操作者帳號那一列）；toolchain 升 Node 時一鍵更新第一下停在裝套件（〈技術債〉新的一列）；`pnpm check` 換不掉的幾種路徑寫法（〈已知的限制〉）。
+   - 觸發點到了、這次沒帶進來的技術債：無。
+   - 獨立查核：這次只在雲端審，沒用 Codex，照〈角色〉改用 Fable 5.2 high。第一輪審整個改動（0d82379），擋合併 2 項：`-Update` 在服務跑著時讀服務權限失敗（`sc.exe sdshow` 接 `Select-Object -First 1` 拿到的結束代碼不對，Probes 的 `service-accounts` 紅燈）、換過來的第一次一鍵更新照樣重開；建議修 2 項：`engines.node` 的下限要等於 toolchain 的版本（測試釘住）、自我檢查接到沒預料的錯誤後結束代碼會被蓋回 0。另修：一鍵更新先確認有服務才讀它的設定、`-Update` 每次都給服務帳號讀 node 的資料夾、遠端更新也先查的測試。第二輪 Fable 5.2 high 只看修正（0ae55d8），通過、沒有擋合併；Probes 的 `service-accounts` 在服務跑著時跑 `-Update`：換回固定的 Node、啟動方式還是手動。第二輪的小修（「沒有服務就不讀設定」的測試改成數次數、說明補「已經先點了」的救法、三條搬進 backlog）沒再送審。
+
+（第 7～9 項還沒做；第 10 項先做。）
 
 10. 流程的規則（回顧的建議 2、4、6，與在使用者電腦上除錯的來回）。規則都只給某類工作用，放在 `docs/agents/quality.md` 與 code-quality skill，沒動 AGENTS.md。
     - 建議 2：[quality.md〈送審與合併〉](../agents/quality.md#送審與合併)。合併同意卡一律寫「獨立查核：做了／沒做（原因）」，做了寫模型、等級、輪數與審到哪個 commit；趕修先合併的，同一個 PR 記一列一天內補審；串的推理等級和審查用的模型是兩回事。

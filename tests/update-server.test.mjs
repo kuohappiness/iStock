@@ -293,6 +293,50 @@ test('--dry-run：只印步驟，不拉', async () => {
   assert.deepEqual(fake.calls, []);
 });
 
+test('要重開、但服務的 Node 不對：不重開（舊版照跑）、說怎麼修、不記這一版，修好再跑會補重開（S8）', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const xml = '<service><executable>C:\\Program Files\\nodejs\\node.exe</executable></service>';
+  let nodeCode = 3;
+  const capture = (cmd, args) => {
+    if (cmd === 'powershell.exe') return { code: 0, stdout: 'Running|Manual\r\n', stderr: '' };
+    assert.equal(cmd, 'C:\\Program Files\\nodejs\\node.exe');
+    assert.ok(args[0].endsWith(join('apps', 'server', 'src', 'node-version.ts')));
+    return nodeCode === 0 ? { code: 0, stdout: '', stderr: '' } : { code: 3, stdout: '', stderr: 'iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0：沒有啟動。…\n' };
+  };
+  const lines = [];
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read: () => xml, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'failed');
+  assert.ok(!fake.calls.some((c) => c.includes('Restart-Service')), '不重開');
+  assert.ok(lines.some((l) => l.includes('現在是 24.13.0') && l.includes('舊版的伺服器還在跑')));
+  assert.ok(lines.some((l) => l.includes('dev-service.ps1 -Name istock -Update')));
+  // 沒有人在電腦前（從別的裝置遠端更新）也一樣先查。
+  const remote = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', interactive: false, run: fake.run, capture, read: () => xml, log: quiet });
+  assert.equal(remote.status, 'failed');
+  assert.ok(!fake.calls.some((c) => c.includes('Restart-Service')), '遠端也不重開');
+  nodeCode = 0;
+  const again = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read: () => xml, log: quiet });
+  assert.equal(again.status, 'updated');
+  assert.ok(fake.calls.some((c) => c.includes('Restart-Service')), '修好之後補重開');
+});
+
+test('沒有這個服務：不讀服務設定、不執行裡面寫的程式（F5）', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const fake = recorder();
+  const capture = (cmd) => {
+    assert.equal(cmd, 'powershell.exe', '只查服務，不執行設定檔裡的程式');
+    return { code: 0, stdout: 'missing\r\n', stderr: '' };
+  };
+  // 讀到的錯會被 readServiceXml 吞掉，所以不用 assert.fail：給一份別人放的設定，數有沒有被讀（第 2 輪查核發現 1）。
+  let reads = 0;
+  const read = () => { reads++; return '<service><executable>C:\\planted\\node.exe</executable></service>'; };
+  await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read, log: quiet });
+  assert.equal(reads, 0, '沒有服務就不讀設定');
+  assert.ok(fake.calls.some((c) => c.includes('Restart-Service')), '照原本的路走（重開會失敗、說怎麼辦）');
+});
+
 test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到 pnpm istock-update', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
   // 在暫存資料夾自己建一份在 main 上的 repo 與 clone 來跑，PR 的檢查也走到 main 才有的路徑。
   // 原本直接在 CI 取出的 repo 跑：PR 取出的不在 main，工具停在「只在 main 上做」，真的路徑只在合併到 main 之後才跑到

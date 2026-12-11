@@ -6,7 +6,7 @@
 // 用法：
 //   node tools/toolchain.mjs install node pnpm   裝好（已裝好就沿用）；每個工具在標準輸出印一行 bin 資料夾（CI 接到 $GITHUB_PATH），經過寫在標準錯誤
 // 改版本：toolchain.json 的版本、網址、SHA-256 一起改（自己下載算一次，再和官方公布的值對一次；npm 套件比對登錄處的 integrity），
-// package.json 的 packageManager 跟著改；新版本要發佈滿 pnpm-workspace.yaml 的 minimumReleaseAge 才換。
+// package.json 的 packageManager 與 engines.node 的下限跟著改（伺服器只在 engines.node 裡啟動，服務的 Node 不在範圍裡時一鍵更新會提醒換）；新版本要發佈滿 pnpm-workspace.yaml 的 minimumReleaseAge 才換。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';

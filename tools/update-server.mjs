@@ -7,7 +7,7 @@
 //    沒有紀錄（第一次用）或紀錄不在新版的歷史裡時，三步都做。全部做完才記下新的這一版，失敗了下次再補：
 //    - 套件的清單改了 → pnpm install --frozen-lockfile
 //    - 網頁 App 用到的檔改了 → pnpm build:web（伺服器每個請求都從打包結果讀，不用重開；開著的 App 會出現「點一下更新」）
-//    - 伺服器用到的檔改了 → 重開 Windows 服務：先用自己的帳號（dev-service.ps1 給了伺服器的管理者重開這個服務的權限），
+//    - 伺服器用到的檔改了 → 先用服務設定裡的 node 查版本（不對就不重開、說怎麼修，tools/windows-service.mjs），再重開 Windows 服務：先用自己的帳號（dev-service.ps1 給了伺服器的管理者重開這個服務的權限），
 //      不行而且有人在電腦前，才改用系統管理員身分（跳出一次 Windows 的確認視窗）；做法在 tools/windows-service.mjs
 // 3. 要重開而現在是盤中（台北時間週一到週五 08:30～13:45）：先問一次；不重開就整個不更新（不拉、不打包），收盤後再跑。
 //    只更新一半的話，下次再跑時看不出伺服器還沒重開。
@@ -20,7 +20,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { controlWindowsService, defaultRun, SERVICE_NAME } from './windows-service.mjs';
+import { checkServiceNode, controlWindowsService, defaultCapture, defaultRun, fixServiceNode, queryWindowsService, SERVICE_NAME } from './windows-service.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -69,14 +69,14 @@ function lastApplied(cwd) {
 const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd }).status === 0;
 
 /**
- * 更新一次。測試會換掉 run（執行 pnpm 與重開服務）、ask（盤中的確認）、now 與 platform；git 照真的跑。
+ * 更新一次。測試會換掉 run（執行 pnpm 與重開服務）、capture（查服務的 Node）、read（讀服務設定）、ask（盤中的確認）、now 與 platform；git 照真的跑。
  * interactive：有人在電腦前（指令列直接跑的時候看 stdin 是不是終端機）。沒有人時不問、不跳確認視窗：
  * 盤中要重開就要加 --yes，重開只用自己帳號的權限（從別的裝置遠端操作電腦時）。
  * 回傳做了什麼：{ status: 'refused' | 'latest' | 'postponed' | 'dry-run' | 'updated' | 'failed', ... }。
  */
 export async function update({
   cwd = REPO, service = 'istock', yes = false, dryRun = false, interactive = true, now = new Date(), platform = process.platform,
-  run = defaultRun, ask = askYesNo, log = (line) => console.log(line),
+  run = defaultRun, capture = defaultCapture, read = undefined, ask = askYesNo, log = (line) => console.log(line),
 } = {}) {
   if (!SERVICE_NAME.test(service)) { log(`服務名稱不對：${service}（要是 istock 開頭的小寫英數字與 -）`); return { status: 'refused' }; }
   const branch = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -120,8 +120,15 @@ export async function update({
     return { status: 'failed', files, steps };
   }
   if (steps.restart) {
+    let node;
     if (platform !== 'win32') {
       log(`伺服器的程式改了，請自己重開伺服器（Windows 上是系統管理員的 PowerShell：Restart-Service ${service}）。`);
+    } else if (queryWindowsService(service, capture).exists && !(node = checkServiceNode(service, { repo: cwd, read, capture })).ok) {
+      // 先確認有這個服務才讀它的設定（沒裝過服務的電腦上，那個資料夾沒鎖，別的帳號放得進假的設定，第 1 輪查核 F5）。
+      // 新版的伺服器用不對的 Node 一啟動就停下（apps/server/src/node-version.ts）：不重開，舊版照跑；不記這一版，修好再跑一次會補重開。
+      log(`沒有重開伺服器：服務設定裡的 Node 不對，新版的伺服器一啟動就會停下（${node.reason}）。舊版的伺服器還在跑。`);
+      log(`${fixServiceNode(service)}做完再跑一次一鍵更新。`);
+      return { status: 'failed', files, steps };
     } else if (!controlWindowsService('Restart', service, run, interactive, log)) {
       log(interactive
         ? `伺服器沒有重開成功（Windows 的確認視窗按了「否」，或服務起不來）。請用系統管理員的 PowerShell 跑 Restart-Service ${service}。`

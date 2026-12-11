@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, sep } from 'node:path';
 import { after, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles } from '../tools/workspace-check.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles, withoutPaths } from '../tools/workspace-check.mjs';
 import { checkColors } from '../tools/color-check.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -264,6 +264,38 @@ describe('指令本身（W1）：有問題就 exit 1、不認得的參數 exit 2
     symlinkSync(REPO, link);
     const result = spawnSync(process.execPath, [join(link, 'tools/workspace-check.mjs'), 'fixtures', '--root', broken()], { encoding: 'utf8' });
     assert.equal(result.status, 1, result.stderr);
+  });
+});
+
+describe('出錯時不印本機路徑（骨架回顧改善 6，S7）', () => {
+  test('壞掉的 package.json：算一個問題、只印去掉路徑的一行，不印堆疊，其他項照查', () => {
+    const root = fakeRepo({ 'apps/x/package.json': '{bad', 'tests/fixtures/a.txt': 'no header\n' });
+    const result = run(['boundary', 'fixtures', '--root', root]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /^boundary 檢查出錯：SyntaxError：Expected property name/m);
+    assert.match(result.stderr, /tests\/fixtures\/a\.txt: 第一行沒寫產生器/);
+    assert.match(result.stderr, /沒通過：2 個問題\n$/);
+    assert.ok(!result.stderr.includes(root) && !/\n\s+at /.test(result.stderr), result.stderr);
+  });
+  test('被載入的程式留下沒接住的 Promise 拒絕（訊息帶路徑）：exit 1、路徑換掉、不印堆疊', () => {
+    const gen = `Promise.reject(new Error('壞在 ' + import.meta.url + ' 與 ' + ${JSON.stringify(homedir())}));\n${GENERATOR}`;
+    const root = fakeRepo({ 'gen/make.mjs': gen, 'tests/fixtures/a.txt': good(2, 2) });
+    const result = run(['fixtures', '--root', root]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /被載入的程式出錯（沒接住）：Error：壞在 /);
+    assert.ok(!result.stderr.includes(root) && !result.stderr.includes(homedir()) && !/\n\s+at /.test(result.stderr), result.stderr);
+  });
+  test('withoutPaths：repo、暫存、家目錄與其他人的使用者資料夾都換掉', () => {
+    assert.equal(withoutPaths(`at ${join(REPO, 'tools', 'x.mjs')}`), `at .${sep}${join('tools', 'x.mjs')}`);
+    assert.equal(withoutPaths(`at ${pathToFileURL(join(homedir(), 'zz-not-a-repo', 'x.mjs')).href}`), 'at ~/zz-not-a-repo/x.mjs');
+    // 別人的使用者資料夾（名字有空白、大小寫不同、正反斜線）：名字那一段換掉。名字用佔位符，不寫像真名的字。
+    const who = '<使用者> 甲';
+    assert.equal(withoutPaths(`open C:\\Users\\${who}\\AppData\\x.json failed`), 'open <使用者資料夾>\\AppData\\x.json failed');
+    assert.equal(withoutPaths(`open d:/users/${who}/x.json failed`), 'open <使用者資料夾>/x.json failed');
+    assert.equal(withoutPaths("Cannot find '/home/<乙>/x.mjs' or /Users/<丙>/y"), "Cannot find '<使用者資料夾>/x.mjs' or <使用者資料夾>/y");
+    assert.equal(withoutPaths('第一行\n第二行 /home/<乙>'), '第一行');
+    // Windows 的暫存資料夾在家目錄底下：長的先換，才會是 <暫存> 而不是 ~\AppData\…
+    assert.equal(withoutPaths(join(tmpdir(), 'x.mjs')), join('<暫存>', 'x.mjs'));
   });
 });
 

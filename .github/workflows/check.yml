@@ -100,8 +100,8 @@ jobs:
 
   # Windows 的執行機（docs/tasks/skeleton.md 第 1 段 1-9）：公開的 repo 不收費，不放任何 secret。
   # 跑各套件的測試（模擬行情的雜湊和 Linux 算出同一個值、node:sqlite 的探針）與 pnpm check，
-  # 再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（沒有原本的工作樹）、只裝正式的套件，
-  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
+  # 再做一次「乾淨的部署」：git archive 匯出這個 commit 到新的資料夾（中文加空白的路徑，沒有原本的工作樹）、只裝正式的套件，
+  # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查，再用中文加空白的資料夾跑幾秒伺服器。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
 # 不用套件快取：Windows 的執行機上 pnpm 把套件放在專案那個磁碟的根目錄，不在家目錄；這裡只有幾個套件，每次下載約 1 秒。
   windows:
     runs-on: windows-latest
@@ -122,15 +122,18 @@ jobs:
       - run: node --test tests/device-probe.test.mjs
       # 伺服器那台的一鍵更新（D-008 第 6 點）與一鍵啟動：git 的路徑與點兩下用的 installer/istock-update.cmd、istock-start.cmd 只在這裡跑得到。
       - run: node --test tests/update-server.test.mjs tests/start-server.test.mjs
-      - name: 乾淨的部署與自我檢查
+      # 部署與資料夾都放在中文加空白的路徑（骨架回顧改善 6，R4-4）：repo 與資料夾可能放在非 ASCII 的路徑，其他步驟都是英文。
+      - name: 乾淨的部署與自我檢查（中文加空白的路徑）
         run: |
-          deploy="$RUNNER_TEMP/istock-deploy"
+          deploy="$RUNNER_TEMP/部署 測試/istock-deploy"
           mkdir -p "$deploy"
           # Git Bash 的 tar 把 D:\a\… 這種路徑的冒號當成遠端主機，所以先進資料夾、解在目前的資料夾。
           cd "$deploy"
           git -C "$GITHUB_WORKSPACE" archive HEAD | tar -xf -
           pnpm install --frozen-lockfile --prod
           node apps/server/src/main.ts --self-check
+          # 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。
+          node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3
       - name: 量測：模擬行情一般情境一整天的時間與記憶體
         run: node apps/server/src/probe.ts --snapshot
 
