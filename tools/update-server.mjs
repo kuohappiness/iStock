@@ -8,7 +8,7 @@
 //    - 套件的清單改了 → pnpm install --frozen-lockfile
 //    - 網頁 App 用到的檔改了 → pnpm build:web（伺服器每個請求都從打包結果讀，不用重開；開著的 App 會出現「點一下更新」）
 //    - 伺服器用到的檔改了 → 重開 Windows 服務：先用自己的帳號（dev-service.ps1 給了伺服器的管理者重開這個服務的權限），
-//      不行而且有人在電腦前，才改用系統管理員身分（跳出一次 Windows 的確認視窗）
+//      不行而且有人在電腦前，才改用系統管理員身分（跳出一次 Windows 的確認視窗）；做法在 tools/windows-service.mjs
 // 3. 要重開而現在是盤中（台北時間週一到週五 08:30～13:45）：先問一次；不重開就整個不更新（不拉、不打包），收盤後再跑。
 //    只更新一半的話，下次再跑時看不出伺服器還沒重開。
 // 4. 用 fast-forward 合進來（git merge --ff-only），不改寫歷史。
@@ -20,9 +20,9 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { controlWindowsService, defaultRun, SERVICE_NAME } from './windows-service.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SERVICE_NAME = /^istock[a-z0-9-]{0,30}$/;
 
 const INSTALL = [/^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /(^|\/)package\.json$/];
 const WEB = [/^apps\/web\//, /^modules\//, /^packages\//, /^assets\/icons\//];
@@ -41,11 +41,6 @@ export function inTradingHours(date) {
   const day = taipei.getUTCDay();
   const minutes = taipei.getUTCHours() * 60 + taipei.getUTCMinutes();
   return day >= 1 && day <= 5 && minutes >= 8 * 60 + 30 && minutes < 13 * 60 + 45;
-}
-
-function defaultRun(cmd, args, cwd) {
-  const result = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
-  return result.status ?? 1;
 }
 
 function git(cwd, args) {
@@ -72,28 +67,6 @@ function lastApplied(cwd) {
 }
 
 const isAncestor = (cwd, a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd }).status === 0;
-
-/**
- * Windows：重開服務，回傳服務現在是不是在跑。
- * 1. 先用自己的帳號重開：installer/dev-service.ps1 給了伺服器的管理者（--operator-sid）啟動、停止這個服務的權限，
- *    不跳視窗，從別的裝置遠端操作電腦時也能更新。
- * 2. 沒有權限（舊的安裝沒跑過 -Update）或沒重開成功，而且有人在電腦前（prompt）：改用系統管理員身分，跳出一次 Windows 的確認視窗。
- */
-function restartWindowsService(name, run, prompt, log) {
-  const running = `if ((Get-Service -Name ${name}).Status -ne 'Running') { exit 1 }`;
-  // 沒權限時 Restart-Service 的錯誤訊息很長、看起來像壞掉：接住，只回結束代碼。
-  const direct = run('powershell.exe', ['-NoProfile', '-Command',
-    `try { Restart-Service -Name ${name} -ErrorAction Stop } catch { exit 2 }; ${running}`]);
-  if (direct === 0) return true;
-  if (!prompt) return false;
-  log('你的帳號還沒有重開這個服務的權限（或沒重開成功）：改用系統管理員身分，請在 Windows 的確認視窗按「是」。');
-  // 確認視窗按「否」時 Start-Process 丟錯：Stop 讓它變成 exit 1，不會往下看到舊的服務還在跑就當成功。
-  const code = run('powershell.exe', ['-NoProfile', '-Command',
-    `$ErrorActionPreference = 'Stop'; ` +
-    `$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-Command','Restart-Service -Name ${name}'; ` +
-    `if ($p.ExitCode -ne 0) { exit 1 }; ${running}`]);
-  return code === 0;
-}
 
 /**
  * 更新一次。測試會換掉 run（執行 pnpm 與重開服務）、ask（盤中的確認）、now 與 platform；git 照真的跑。
@@ -149,7 +122,7 @@ export async function update({
   if (steps.restart) {
     if (platform !== 'win32') {
       log(`伺服器的程式改了，請自己重開伺服器（Windows 上是系統管理員的 PowerShell：Restart-Service ${service}）。`);
-    } else if (!restartWindowsService(service, run, interactive, log)) {
+    } else if (!controlWindowsService('Restart', service, run, interactive, log)) {
       log(interactive
         ? `伺服器沒有重開成功（Windows 的確認視窗按了「否」，或服務起不來）。請用系統管理員的 PowerShell 跑 Restart-Service ${service}。`
         : `伺服器沒有重開成功（你的帳號沒有重開這個服務的權限，或服務起不來）。給權限：在電腦前用系統管理員的 PowerShell 跑一次 ` +
