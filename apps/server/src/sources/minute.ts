@@ -164,9 +164,14 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     // 只留最近一年（3.9）：更早的 1 分 K 刪掉，往前回補也只補到這裡。不用來源的額度；換月才真的刪。
     const keepFrom = minuteKeepFrom(day ?? localParts(now(), 'TWSE').day);
     if ((await host.storage.getMarketMeta(PRUNE_META)) !== keepFrom) {
-      const removed = await host.storage.pruneMinuteBars(keepFrom);
-      await host.storage.setMarketMeta(PRUNE_META, keepFrom);
-      host.log.info('minute.pruned', { before: keepFrom, removed });
+      // 刪失敗不擋這一輪收集；記號不寫，下一輪再刪。
+      try {
+        const removed = await host.storage.pruneMinuteBars(keepFrom);
+        await host.storage.setMarketMeta(PRUNE_META, keepFrom);
+        host.log.info('minute.pruned', { before: keepFrom, removed });
+      } catch (error) {
+        host.log.warn('minute.prune-failed', { before: keepFrom, kind: error instanceof Error ? error.name : 'unknown' });
+      }
     }
     let sent = 0;
     let sinceSample = 0;
@@ -299,6 +304,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       const recent: { start: TradingDay; end: TradingDay }[] = [];
       for (let w = windowOf(yesterday); ; w = previousWindow(w.start)) {
         if (recent.length && state.cursor && w.start <= state.cursor) break;
+        if (recent.length && w.start < keepFrom) break;
         recent.push({ start: w.start, end: w.end < yesterday ? w.end : yesterday });
         if (recent.length >= RECENT_WINDOWS && (!state.recentThrough || w.start <= state.recentThrough)) break;
       }

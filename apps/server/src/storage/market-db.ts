@@ -12,6 +12,7 @@
 //   （docs/tasks/skeleton.md 5b）。可以重抓：伺服器換日時從參考價看出來，以前的由歷史資料的來源補（第一版）。
 import type { DatabaseSync } from 'node:sqlite';
 import type { Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import { localToMicros } from '@istock/model';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
 export const MARKET_FORMAT = 2;
@@ -440,9 +441,11 @@ export function getMarketMeta(db: DatabaseSync, key: string): string | undefined
  */
 export function pruneMinuteBars(db: DatabaseSync, before: TradingDay): number {
   const instruments = db.prepare(`SELECT instrument FROM watermark WHERE interval = '1m'`).all() as { instrument: string }[];
-  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1m' AND trading_day < ?`);
+  // start 走主鍵的範圍（不讀留下來的那一年）；trading_day 再保險一次。兩個市場同一個時區。
+  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1m' AND start < ? AND trading_day < ?`);
+  const cutoff = localToMicros('TWSE', before);
   let removed = 0;
-  for (const { instrument } of instruments) removed += Number(drop.run(instrument, before).changes);
+  for (const { instrument } of instruments) removed += Number(drop.run(instrument, cutoff, before).changes);
   return removed;
 }
 

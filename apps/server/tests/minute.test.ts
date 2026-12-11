@@ -354,6 +354,8 @@ test('3.9 只留最近一年：往前回補只補到留的範圍，更早的 1 �
   assert.deepEqual(await cov(A, '2025-11-01', '2025-12-01'), [], '更早的刪掉了');
   assert.deepEqual(await cov(B, '2025-11-01', '2025-12-01'), [], '伺服器自己合成的也刪');
   assert.equal((await cov(A, '2025-12-02', '2025-12-03')).length, 1, '留的範圍裡的還在');
+  assert.ok((await s.storage.lastDailyCloses('2025-11-01')).length > 0, '日 K 不動');
+  assert.equal(await s.storage.getMarketMeta('minute.prunedBefore'), '2025-12-01');
   // 同一個月裡再跑不再刪（換月才刪）；回補做完了就不再往前。
   const again = await s.runOnce();
   assert.equal(again.last.stopped, 'finished');
