@@ -83,6 +83,8 @@ export class DataCenter implements DeviceData {
   readonly #live = new Set<InstrumentId>();
   readonly #wants: Record<Exclude<Purpose, 'watchlist'>, InstrumentId[]> = { viewing: [], recent: [], preload: [] };
   #watchlist: Watchlist = { format: 0, groupsRevision: 0, groups: [] };
+  /** 自選股面板畫面上的順序（換檔列用）。 */
+  #shown: { groupId: string; ids: InstrumentId[] } | undefined;
   #watchlistIds = new Set<InstrumentId>();
   readonly #daily = new Map<InstrumentId, DailyMemory>();
   readonly #dailyLoading = new Map<InstrumentId, Promise<{ memory: DailyMemory; origin: DataOrigin }>>();
@@ -583,6 +585,12 @@ export class DataCenter implements DeviceData {
       return visible.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
     },
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
+    shownOrder: () => {
+      const group = this.watchlist.current();
+      if (this.#shown && this.#shown.groupId === group) return this.#shown.ids;
+      return this.watchlist.groups().find((g) => g.id === group)?.items ?? [];
+    },
+    setShownOrder: (groupId, ids) => { this.#shown = { groupId, ids: [...ids] }; },
     add: async (groupId, text) => {
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };

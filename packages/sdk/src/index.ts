@@ -251,6 +251,13 @@ export interface WatchlistAccess {
   current(): string | undefined;
   /** 自選股面板切到哪個群組時告訴主程式。 */
   setCurrent(groupId: string): void;
+  /**
+   * 自選股面板畫面上現在的順序（排序中時是排過的）：手機個股頁的換檔列照這個換上一檔、下一檔。
+   * 面板沒報過、或報的不是目前的群組時，是目前群組存的順序。
+   */
+  shownOrder(): readonly InstrumentId[];
+  /** 自選股面板把畫面上的順序告訴主程式（只改換檔的順序，不改群組存的順序、不叫 onChange）。 */
+  setShownOrder(groupId: string, ids: readonly InstrumentId[]): void;
   /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
   add(groupId: string | undefined, symbolOrId: string): Promise<WatchlistResult>;
   remove(groupId: string, instrument: InstrumentId): Promise<WatchlistResult>;
