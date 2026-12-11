@@ -144,7 +144,7 @@ try {
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
   Step 'A old-style service args (-r preload elsewhere, no cache dir, env)' (($old.Contains('-r &quot;C:\istock-other') -and -not $old.Contains('--compile-cache-dir') -and $old.Contains('Node_Compile_Cache'))) $true
-  # 存的資料夾多給了一般帳號寫的權限（之前別人加的明確權限，第六輪 2）：-Update 要拿掉。
+  # 存的資料夾多給了一般帳號寫的權限（之前別人加的明確權限，第六輪 2）：-Update 要停下（下面）。
   & (Join-Path $env:SystemRoot 'System32\icacls.exe') $cacheA '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null
   Step 'A cache dir has an extra writer before -Update' ((Writers $cacheA).Contains('S-1-5-32-545')) $true
   # 服務的登錄有 NODE_COMPILE_CACHE（第六輪 5）：-Update 停下、服務設定不動。
@@ -154,6 +154,11 @@ try {
   Remove-ItemProperty -LiteralPath $regKey -Name Environment -ErrorAction SilentlyContinue
   Step 'A -Update stops on NODE_COMPILE_CACHE in the service registry' $stopped $true
   Step 'A -Update left the service XML alone when it stopped' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
+  # 存的資料夾有別的帳號的權限（第七到十輪）：-Update 停下、服務設定不動；使用者刪掉那個資料夾之後再跑就建新的。
+  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains($cacheA) }
+  Step 'A -Update stops on a cache folder with another writer' $stopped $true
+  Step 'A -Update left the service XML alone (extra writer)' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
+  Remove-Item -LiteralPath $cacheA -Recurse -Force
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
   $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
   Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
@@ -172,9 +177,7 @@ try {
   Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText -match '(?i)NODE_COMPILE_CACHE') $false
   Step 'A -Update leaves no temp or backup file' ((Test-Path -LiteralPath "$xmlA.tmp") -or (Test-Path -LiteralPath "$xmlA.bak")) $false
   Step 'A cache dir writers after -Update' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
-  # 每次 -Update 都換一個新的空資料夾（第七、八輪），舊的改名放旁邊、移除服務時才刪（第九輪）。
-  Step 'A -Update starts an empty cache' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
-  Step 'A -Update moves the old cache aside' ([bool](Get-ChildItem -LiteralPath (Split-Path -Parent $cacheA) -Filter 'cache-old-*' -Directory -Force | Select-Object -First 1)) $true
+  Step 'A -Update starts an empty cache after it was removed' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
   & $Dev -Name $A -Update
   Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
   # -Update 之後服務還寫得進存的資料夾（第六輪 8）：清空、跑一次、停下（停下時寫出去），要有檔。
