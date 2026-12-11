@@ -1,9 +1,10 @@
 // 產生 Windows 用的圖示（installer/istock-panel.ps1 的控制面板與桌面捷徑，安裝說明第 16 步）：放在 assets/icons/
-// （偵測器只准二進位檔放那裡）。圖案是三根單色 K 棒、沒有底（使用者 2026-12-11 選的樣子），用向量畫、反鋸齒，小尺寸也清楚。
-// - istock-app.ico：程式本身（桌面捷徑、視窗、工作列），金色。16～256 像素。檔名換過一次（原本是 istock.ico）：
-//   Windows 會照路徑快取捷徑的圖示，換圖案時改檔名，重建捷徑才一定看得到新的。
+// （偵測器只准二進位檔放那裡）。圖案是三根 K 棒、沒有底，深一點的金色、細邊與淡淡的光暈（使用者 2026-12-12 選的樣子），
+// 用向量畫、反鋸齒，小尺寸也清楚。
+// - istock-logo.ico：程式本身（桌面捷徑、視窗、工作列）。16～256 像素。
+//   Windows 會照路徑快取捷徑的圖示，換圖案時改檔名（istock.ico → istock-app.ico → istock-logo.ico），重建捷徑才一定看得到新的。
 // - istock-on.ico、istock-off.ico、istock-busy.ico：右下角通知區的狀態圖示：
-//   金色是伺服器開著、灰色是關著、淡金色是正在處理（面板會讓它和金色交替閃）。
+//   金色發光是伺服器開著、灰色不發光是關著、淡金色是正在處理（面板會讓它和金色交替閃）。
 // 用 repo 已經裝的 Playwright（Chromium）把 SVG 畫到 canvas 取像素，再自己寫成 ICO：256 像素那張存 PNG，
 // 其餘存 32 位元的點陣（.NET 的 System.Drawing.Icon 讀小尺寸的 PNG 不可靠）。
 // 用法：node tools/make-desktop-icons.mjs（改了圖案再跑一次，結果一起 commit）
@@ -15,17 +16,32 @@ import { chromium } from 'playwright';
 
 const OUT = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'assets/icons');
 
-/** 圖案：三根單色 K 棒，透明底，裁到 K 棒的範圍讓 16 像素也看得清楚。color：K 棒的顏色；opacity：整體透明度。 */
-export function iconSvg(color, opacity = 1) {
-  const candle = (x, wickTop, bodyTop, bodyBottom, wickBottom) =>
-    `<rect x="${x + 6}" y="${wickTop}" width="4" height="${wickBottom - wickTop}" rx="2"/>` +
-    `<rect x="${x}" y="${bodyTop}" width="16" height="${bodyBottom - bodyTop}" rx="2.5"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 11 72 72">
-  <g fill="${color}" opacity="${opacity}">
-    ${candle(19, 40, 50, 72, 80)}
-    ${candle(42, 22, 32, 62, 70)}
-    ${candle(65, 14, 20, 44, 56)}
-  </g>
+const CANDLES = [[19, 40, 50, 72, 80], [42, 22, 32, 62, 70], [65, 14, 20, 44, 56]]; // x、影線頂、本體頂、本體底、影線底
+
+export const GOLD = { top: '#ffc94d', mid: '#f2a91f', bottom: '#d98a0b', edge: '#b86e00', shine: '#fff3c4', glow: ['#ffb02e', '#ff9f1a'] };
+export const GREY = { top: '#e0e0e0', mid: '#b0b0b0', bottom: '#8a8a8a', edge: '#5a5a5a', shine: '#ffffff', glow: null };
+
+/**
+ * 圖案（座標 0～100）：三根 K 棒，透明底。上亮下深的漸層，深一階的細邊讓淺色背景也看得清楚，
+ * 本體上緣內側一條細亮線；有 glow 時外面兩層光暈（貼身的暖光＋很淡的外暈）。opacity：整體透明度（正在處理時閃爍用）。
+ */
+export function iconSvg(palette, opacity = 1) {
+  const shape = ([x, wt, bt, bb, wb]) =>
+    `<rect x="${x + 6}" y="${wt}" width="4" height="${wb - wt}" rx="2"/><rect x="${x}" y="${bt}" width="16" height="${bb - bt}" rx="2.5"/>`;
+  const all = CANDLES.map(shape).join('');
+  const glow = palette.glow
+    ? `<g fill="${palette.glow[1]}" opacity="0.28" filter="url(#far)">${all}</g><g fill="${palette.glow[0]}" opacity="0.55" filter="url(#near)">${all}</g>`
+    : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 5 84 84">
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${palette.top}"/><stop offset="0.55" stop-color="${palette.mid}"/><stop offset="1" stop-color="${palette.bottom}"/></linearGradient>
+<filter id="near" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="far" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+</defs>
+<g opacity="${opacity}">${glow}
+<g fill="url(#g)" stroke="${palette.edge}" stroke-opacity="0.55" stroke-width="0.9">${all}</g>
+<g fill="${palette.shine}" opacity="0.85">${CANDLES.map(([x, , bt]) => `<rect x="${x + 2.2}" y="${bt + 1.4}" width="11.6" height="1.3" rx="0.65"/>`).join('')}</g>
+</g>
 </svg>`;
 }
 
@@ -126,10 +142,10 @@ async function rasterize(page, source, sizes) {
 }
 
 const FILES = {
-  'istock-app.ico': { source: iconSvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
-  'istock-on.ico': { source: iconSvg('#f2b33d'), sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-off.ico': { source: iconSvg('#8a8a8a'), sizes: [16, 20, 24, 32, 40, 48] },
-  'istock-busy.ico': { source: iconSvg('#f2b33d', 0.4), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-logo.ico': { source: iconSvg(GOLD), sizes: [16, 20, 24, 32, 40, 48, 64, 256] },
+  'istock-on.ico': { source: iconSvg(GOLD), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-off.ico': { source: iconSvg(GREY), sizes: [16, 20, 24, 32, 40, 48] },
+  'istock-busy.ico': { source: iconSvg(GOLD, 0.4), sizes: [16, 20, 24, 32, 40, 48] },
 };
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
