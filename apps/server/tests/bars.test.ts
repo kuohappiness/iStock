@@ -502,3 +502,21 @@ test('8-5 電腦睡著（兩次 tick 隔太久）：和斷線一樣，睡著那�
   assert.deepEqual(gaps.map((g) => [g.instrument, g.from, g.reason]), [[id, at('09:59:00'), 'handoff']]);
   await h.stop();
 });
+
+test('價格的小數位數之後變了：bars() 的成交值還是送出去的那個（獨立查核第 7 點）', () => {
+  let decimals = 2;
+  const published: Bar[] = [];
+  const s = createBarSynthesizer({
+    priceDecimals: () => decimals, graceMicros: 2_000_000,
+    events: { onBar: (bar) => published.push(bar), onLiveBar() {}, onGapResolved() {}, onGap() {} },
+  });
+  s.reset(DAY);
+  s.liveStarted(ID, t('08:59:00'));
+  s.trade(trade('09:04:10', 900, 1));
+  s.tick(t('09:05:03'));
+  const last = published.at(-1)!;
+  assert.equal(last.final, true);
+  assert.equal(last.turnover, 9);
+  decimals = 3;
+  assert.deepEqual(s.bars(ID).map((b) => b.turnover), [9]);
+});

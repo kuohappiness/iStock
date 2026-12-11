@@ -57,6 +57,8 @@ interface Working {
   ts: Micros;
   final: boolean;
   incomplete: boolean;
+  /** 最後一次送出去的成交值：價格的小數位數之後變了，bars() 還是給送出去的那個（和以前存整根 Bar 時一樣）。 */
+  turnover?: number | undefined;
 }
 
 interface State {
@@ -152,7 +154,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
   /** 即時的那一根變了：正式的那一根不是歷史 K 時跟著改。 */
   const publish = (st: State, w: Working, change: BarChange) => {
     if (st.history.has(w.start)) return;
-    options.events.onBar(toBar(st, w), change);
+    const bar = toBar(st, w);
+    w.turnover = bar.turnover;
+    options.events.onBar(bar, change);
   };
 
   const finalize = (st: State, w: Working) => {
@@ -340,7 +344,11 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const st = states.get(instrument);
       if (!st) return [];
       const out = [...st.history.values()];
-      for (const w of st.live.values()) if (!st.history.has(w.start)) out.push(toBar(st, w));
+      for (const w of st.live.values()) {
+        if (st.history.has(w.start)) continue;
+        const bar = toBar(st, w);
+        out.push(w.turnover === undefined ? bar : { ...bar, turnover: w.turnover });
+      }
       return out.sort((a, b) => a.start - b.start);
     },
     liveBars(instrument) {
