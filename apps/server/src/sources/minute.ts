@@ -5,6 +5,7 @@
 // - 回補一次查「一檔 × 半個月」，從昨天往前；最近幾段每一輪都再看一次（伺服器關著的那幾天），有幾檔查失敗的段之後再看。
 // - 回空的不直接相信：連續幾個空的就查一次成交量最大的那一檔確認來源好好的（3.6），不然停下。
 // - 每 20 個請求讀一次來源的用量，算出每檔每天真正的流量，之後拿來估（3.2、3.6）；讀不到用量就停。
+// - 只留最近一年（3.9）：更早的刪掉，往前回補也只補到那裡。
 // - 寫過的月份記進「要重出」的清單，K 棒資料模組的匯出照它重出 1 分 K 的檔（3.7）。
 // 管理指令：minute-status、minute-run [最多幾個請求]（14:30 到隔天 07:30 才能跑）、minute-auto on|off、minute-reset（回補的進度從頭來）。
 import type { AdapterResult, Bar, HistoryBarRequest, InstrumentId, SourceUsage, TradingDay } from '@istock/sdk';
@@ -12,6 +13,7 @@ import { addDays, localParts, localToMicros, parseInstrumentId } from '@istock/s
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
+import { minuteKeepFrom } from './kbars-minute.ts';
 import { markMinuteDirty } from './minute-dirty.ts';
 
 /** 💡 收盤後幾點（台北，當地午夜起的分鐘）開始、隔天幾點以前停。 */
@@ -39,6 +41,8 @@ const RECENT_WINDOWS = 2;
 
 /** 回補的進度跟著資料放 market.sqlite（D-005 第 1、5 點：刪掉行情就從頭重抓）。 */
 const BACKFILL_META = 'minute.backfill';
+/** 上一次刪舊的 1 分 K 刪到哪一天以前（3.9；換月才再刪一次）。 */
+const PRUNE_META = 'minute.prunedBefore';
 const COST_SETTING = 'minute.cost';
 /** 自動收集開著（minute-auto on）。第一次在使用者的電腦上手動跑過、看過數字再打開（docs/tasks/minute-kbars.md M3）。 */
 const AUTO_SETTING = 'minute.auto';
@@ -157,6 +161,18 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     const cost = await loadCost();
     const months = new Set<string>();
     const day = host.core.tradingDay;
+    // 只留最近一年（3.9）：更早的 1 分 K 刪掉，往前回補也只補到這裡。不用來源的額度；換月才真的刪。
+    const keepFrom = minuteKeepFrom(day ?? localParts(now(), 'TWSE').day);
+    if ((await host.storage.getMarketMeta(PRUNE_META)) !== keepFrom) {
+      // 刪失敗不擋這一輪收集；記號不寫，下一輪再刪。
+      try {
+        const removed = await host.storage.pruneMinuteBars(keepFrom);
+        await host.storage.setMarketMeta(PRUNE_META, keepFrom);
+        host.log.info('minute.pruned', { before: keepFrom, removed });
+      } catch (error) {
+        host.log.warn('minute.prune-failed', { before: keepFrom, kind: error instanceof Error ? error.name : 'unknown' });
+      }
+    }
     let sent = 0;
     let sinceSample = 0;
     let sampleDays = 0;
@@ -288,6 +304,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       const recent: { start: TradingDay; end: TradingDay }[] = [];
       for (let w = windowOf(yesterday); ; w = previousWindow(w.start)) {
         if (recent.length && state.cursor && w.start <= state.cursor) break;
+        if (recent.length && w.start < keepFrom) break;
         recent.push({ start: w.start, end: w.end < yesterday ? w.end : yesterday });
         if (recent.length >= RECENT_WINDOWS && (!state.recentThrough || w.start <= state.recentThrough)) break;
       }
@@ -374,6 +391,12 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       state.recentThrough = yesterday;
       await saveBackfill(state);
 
+      // 已經早於只留的範圍的段不再看。
+      if (state.retry?.some((r) => r.start < keepFrom)) {
+        state.retry = state.retry.filter((r) => r.start >= keepFrom);
+        if (!state.retry.length) delete state.retry;
+        await saveBackfill(state);
+      }
       for (const { start } of [...(state.retry ?? [])]) {
         if (recent.some((w) => w.start === start)) continue;
         const { result, failed } = await doWindow(windowOf(start));
@@ -382,7 +405,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         await saveBackfill(state);
       }
 
-      while (!state.earliest) {
+      // 往前補到只留的範圍為止（段從 1 日、16 日開始，和 keepFrom 對齊）。
+      while (!state.earliest && state.cursor >= keepFrom) {
         const win = windowOf(state.cursor);
         const { result, failed } = await doWindow(win);
         if (result === 'earliest') {
@@ -454,7 +478,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
         return {
           running, auto: (await host.storage.getSetting(AUTO_SETTING)) === 'on', last: last ?? null,
           cost: { bytesPerStockDay: cost.stockDays ? Math.round(cost.bytes / cost.stockDays) : null, stockDays: cost.stockDays, estimate: dayBytes(cost) },
-          backfill: { ...backfill, retry: backfill.retry?.length ?? 0 },
+          backfill: { ...backfill, retry: backfill.retry?.length ?? 0, keepFrom: minuteKeepFrom(host.core.tradingDay ?? localParts(now(), 'TWSE').day) },
           scheduler: { historyToday: s.historyToday, historyAfterClose: s.historyAfterClose, usedBytes: s.usedBytes ?? null, ledgerBytes: s.ledgerBytes, budgetBytes: s.budgetBytes ?? null, limitBytes: s.limitBytes ?? null },
         };
       },

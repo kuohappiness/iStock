@@ -12,6 +12,7 @@
 //   （docs/tasks/skeleton.md 5b）。可以重抓：伺服器換日時從參考價看出來，以前的由歷史資料的來源補（第一版）。
 import type { DatabaseSync } from 'node:sqlite';
 import type { Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
+import { localToMicros } from '@istock/model';
 import { FormatTooNewError, inTransaction, readFormat } from './format.ts';
 
 export const MARKET_FORMAT = 2;
@@ -432,6 +433,20 @@ export function getMarketMeta(db: DatabaseSync, key: string): string | undefined
   if (key === 'format') throw new Error('format 不能當進度讀寫');
   const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
   return row?.value;
+}
+
+/**
+ * 刪掉 before 這一天以前的 1 分 K（每一種來源；docs/tasks/minute-kbars.md 3.9）。一檔一檔刪（照主鍵找，不整個表掃），
+ * 每一檔各自一個交易：刪到一半關機的話，下一次照樣接著刪。回刪掉的根數。
+ */
+export function pruneMinuteBars(db: DatabaseSync, before: TradingDay): number {
+  const instruments = db.prepare(`SELECT instrument FROM watermark WHERE interval = '1m'`).all() as { instrument: string }[];
+  // start 走主鍵的範圍（不讀留下來的那一年）；trading_day 再保險一次。兩個市場同一個時區。
+  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1m' AND start < ? AND trading_day < ?`);
+  const cutoff = localToMicros('TWSE', before);
+  let removed = 0;
+  for (const { instrument } of instruments) removed += Number(drop.run(instrument, cutoff, before).changes);
+  return removed;
 }
 
 export function setMarketMeta(db: DatabaseSync, key: string, value: string | undefined): void {

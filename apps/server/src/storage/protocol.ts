@@ -29,6 +29,7 @@ export type WriterRequest = { id: number } & (
   | { type: 'daily.last-closes'; before: TradingDay }
   | { type: 'history.bars'; bars: Bar[] }
   | { type: 'history.minute'; bars: Bar[]; replaceCore: boolean }
+  | { type: 'minute.prune'; before: TradingDay }
   | { type: 'market.meta.get'; key: string }
   | { type: 'market.meta.set'; key: string; value: string | undefined }
   | { type: 'minute.coverage'; instrument: InstrumentId; from: Micros; to: Micros }

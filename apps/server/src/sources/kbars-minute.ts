@@ -45,6 +45,11 @@ export interface MinuteFile {
   generatedAt: string;
 }
 
+/** 💡 1 分 K 只留最近一年（使用者 2026-12-11 選；docs/tasks/minute-kbars.md 3.9）。 */
+export const MINUTE_KEEP_DAYS = 365;
+/** 留到哪一天（含）：365 天前那一天所在的月份的 1 日。以月為單位，和一個月一個檔對齊（最多多留快一個月）。 */
+export const minuteKeepFrom = (today: TradingDay): TradingDay => `${addDays(today, -MINUTE_KEEP_DAYS).slice(0, 8)}01`;
+
 export const minuteFileName = (month: string) => `kbars-1m-${month}.sqlite`;
 export const isMonth = (m: unknown): m is string => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
 

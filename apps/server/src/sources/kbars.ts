@@ -17,7 +17,7 @@ import type { AdminCommand } from '../admin/channel.ts';
 import type { CommandHost } from '../server.ts';
 import { createPublisher, isRepoName, PublishError } from './kbars-publish.ts';
 import type { PublishFetch } from './kbars-publish.ts';
-import { exportMinuteMonth, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError } from './kbars-minute.ts';
+import { exportMinuteMonth, importMinuteFile, isMonth, MINUTE_FORMAT, MINUTE_FORMAT_VERSION, MinuteExportError, minuteKeepFrom } from './kbars-minute.ts';
 import type { MinuteFile } from './kbars-minute.ts';
 import { checkMirrorDir, MirrorError, mirrorFiles, removeFile, sha256File } from './kbars-mirror.ts';
 import { clearMinuteDirty, markMinuteDirty, minuteDirty } from './minute-dirty.ts';
@@ -400,8 +400,20 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
   const exportMinute = async (force = false) => {
     if (await options.exchangeBusy?.()) throw new KbarsError('交易所的資料正在補：補完再匯出');
     const syncedAt = await exchangeSyncedAt();
-    const months = force ? await minuteDirty(host.storage) : await minuteDue();
-    if (!months.length) return { months: 0 };
+    // 只留最近一年（3.9）：清單裡更早的月份拿掉、檔刪掉；同步的資料夾下一次同步時跟著刪（自己放的），私人 repo 上的留著。
+    const keepMonth = minuteKeepFrom(localParts(now(), 'TWSE').day).slice(0, 7);
+    const current = loadManifest();
+    const old = (current.minute?.files ?? []).filter((f) => f.month < keepMonth);
+    if (old.length) {
+      saveManifest({ ...current, minute: { formatVersion: MINUTE_FORMAT_VERSION, files: current.minute!.files.filter((f) => f.month >= keepMonth) } });
+      for (const f of old) removeFile(join(dir, f.name));
+      host.log.info('kbars.minute-pruned', { months: old.length });
+    }
+    const listed = force ? await minuteDirty(host.storage) : await minuteDue();
+    const tooOld = listed.filter((m) => m < keepMonth);
+    if (tooOld.length) await clearMinuteDirty(host.storage, tooOld);
+    const months = listed.filter((m) => m >= keepMonth);
+    if (!months.length) return { months: 0, ...(old.length ? { pruned: old.length } : {}) };
     mkdirSync(dir, { recursive: true });
     cleanStaleExports();
     const waiting: string[] = [];
@@ -433,7 +445,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     const still = before.at === syncedAt ? before.months.filter((m) => !months.includes(m)) : [];
     const nowWaiting = [...new Set([...still, ...waiting])].sort();
     await host.storage.setSetting(MINUTE_PENDING, nowWaiting.length ? JSON.stringify({ at: syncedAt, months: nowWaiting }) : undefined);
-    return { months: months.length, exported, unchanged, pending };
+    return { months: months.length, exported, unchanged, pending, ...(old.length ? { pruned: old.length } : {}) };
   };
 
   const loadMirrorState = async (): Promise<{ dir?: string; files: Record<string, string>; last?: { at: number; copied?: number; removed?: number; error?: string } }> => {
