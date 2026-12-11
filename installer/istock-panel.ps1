@@ -278,7 +278,7 @@ $ui.UpdateButton.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
 $ui.CloseButton.Add_Click({ Hide-ToTray })
 # Alt+F4 這類的關閉也是收進右下角；只有右鍵的「結束控制面板」才真的結束。
 $window.Add_Closing({ param($sender, $e) if (-not $script:exiting) { $e.Cancel = $true; Hide-ToTray } })
-$iconFile = Join-Path $Icons 'istock.ico'
+$iconFile = Join-Path $Icons 'istock-app.ico'
 if (Test-Path -LiteralPath $iconFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($iconFile)) }
 # 沒有 Windows 的標題列：按住上面那條拖曳視窗。
 $ui.TitleBar.Add_MouseLeftButtonDown({ try { $window.DragMove() } catch { } })
