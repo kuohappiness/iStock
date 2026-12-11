@@ -184,19 +184,47 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 @media (pointer: coarse) { .ae-step, .ae-buttons button { min-height: 44px; min-width: 56px; } .ae-daily { width: 22px; height: 22px; } }
 @media (max-width: 700px) { .alert-editor { width: calc(100vw - 2 * var(--space-sm)); margin-top: calc(env(safe-area-inset-top) + var(--space-sm)); } .ae-value { font-size: var(--fs-touch-input); } }
 
-/* 手機：單欄，左右滑動（scroll-snap）。 */
-.board.phone { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+/* 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：一次一頁，換頁用底部快捷列；沒顯示的頁面藏起來（掛著不拆）。 */
+.board.phone { display: flex; flex-direction: column; }
 /* 在別的頁面（設定、關於）時看盤區要藏起來：上面那條和 .board[hidden] 一樣權重、寫在後面會蓋掉它（審查 S14） */
 .board.phone[hidden] { display: none; }
-.phone-nav { display: flex; justify-content: space-between; align-items: center; }
-.phone-page { flex: 0 0 100%; width: 100%; height: 100%; scroll-snap-align: start; overflow-y: auto; display: flex; flex-direction: column; }
-.phone-back { align-self: flex-start; margin: var(--space-sm); }
-.phone-to-alerts { margin: var(--space-sm); }
+.phone-page { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
+.phone-page[hidden] { display: none; }
+.phone-nav { display: flex; align-items: center; }
+.phone-back { border: none; background: none; font-size: var(--fs-lg); padding: var(--space-xs) var(--space-xl); min-width: 44px; min-height: 40px; }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 320px; }
 .phone-book, .phone-trades { flex: 0 0 auto; max-height: 260px; }
 .phone-alerts-panel { flex: 1; }
+/* 手機的底部留白交給快捷列（它自己讓出主畫面指示條） */
+.app.app-phone { padding-bottom: 0; }
+
+/* 手機頂端一行：左邊留給加權指數（還沒接），右邊是連線狀態與時間。平常不搶眼，斷線用紅字。 */
+.topbar.phone-top { flex-wrap: nowrap; gap: var(--space-md); padding-top: calc(env(safe-area-inset-top) + var(--space-xs)); padding-bottom: var(--space-xs); border-bottom: none; background: var(--bg); font-size: var(--fs-sm); min-height: 30px; }
+@media (any-pointer: coarse) { .topbar.phone-top { padding-top: calc(env(safe-area-inset-top) + 12px); } }
+.pt-index { flex: 1; min-width: 0; }
+.pt-status { display: inline-flex; align-items: center; gap: var(--space-sm); color: var(--muted); white-space: nowrap; }
+.pt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+.pt-clock { color: var(--text); }
+.pt-status[data-tone="quiet"] .pt-dot { background: var(--muted); box-shadow: none; }
+.pt-status[data-tone="warn"] { color: var(--warn); }
+.pt-status[data-tone="warn"] .pt-dot { background: var(--warn); box-shadow: none; }
+.pt-status[data-tone="bad"] { color: var(--error); font-weight: var(--weight-strong); }
+.pt-status[data-tone="bad"] .pt-dot { background: var(--error); box-shadow: none; }
+
+/* 底部快捷列：五格一樣大，圖示加一行小字；目前的頁面只把圖示和字換成重點色，不加底色塊。
+   高度只留手指點得到的 44 px，加上主畫面指示條讓出的一點（不是整個安全區域：指示條下面的空間本來就點不到東西）。 */
+.tabbar { display: flex; flex: none; border-top: 1px solid var(--line-soft); background: var(--bg); padding-bottom: max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.tab { flex: 1 1 0; min-width: 0; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3xs); padding: 0; border: none; border-radius: 0; background: none; color: var(--muted); text-decoration: none; font-size: calc(var(--fs-sm) * 0.84); line-height: 1.2; -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) { .tab:not(:disabled):hover { background: none; color: var(--text); } }
+.tab[aria-current="page"] { color: var(--accent); font-weight: var(--weight-strong); }
+.tab:disabled { opacity: 0.35; }
+.tab-icon { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tab-icon .fill { fill: currentColor; stroke: none; }
+.tab-icon-wrap { position: relative; display: block; width: 24px; height: 24px; }
+.tab-count { position: absolute; left: 23px; top: -4px; color: var(--accent); font-size: var(--fs-sm); font-weight: var(--weight-bold); line-height: 1.1; text-align: left; }
+.tab-label { white-space: nowrap; }
 
 /* 多面板（dockview）的外框跟著主題：它自己的深色主題用 --dv-* 變數，這裡換成樣式變數（淺色主題也用它的深色主題當底；:root 讓這條比 dockview 自己的那條優先，不管誰先載入）。 */
 :root .dockview-theme-dark {
@@ -245,3 +273,5 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 
 /* 面板的模組載不起來（apps/web/src/layout/host.ts）。 */
 .panel-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); padding: var(--space-xl); color: var(--muted); }
+/* 手機頂端一行用頁面的底色（草稿 P04），擋 iOS 頂端模糊的窄條要和它同色 */
+@media (any-pointer: coarse) { body:has(.app-phone) .top-edge { background: var(--bg); } }

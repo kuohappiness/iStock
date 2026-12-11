@@ -432,7 +432,15 @@ test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面�
         await page.waitForTimeout(300);
         for (const panel of ['watchlist', 'quote', 'book']) {
           const sel = `[data-panel="${panel}"]`;
-          // 手機一個面板一頁：捲到那一頁再量
+          // 手機一次一頁（換頁用底部快捷列）：自選股在第一頁，報價、五檔在個股頁（點自選股的列換過去）
+          if (name === 'iphone') {
+            if (panel === 'watchlist') await page.locator('.tabbar [data-tab="list"]').click();
+            else if (await page.locator('section.phone-stock').isHidden()) {
+              await page.locator('.tabbar [data-tab="list"]').click();
+              await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').first().click();
+            }
+            await page.locator(sel).first().waitFor({ state: 'visible' });
+          }
           await page.locator(sel).first().scrollIntoViewIfNeeded();
           assert.deepEqual(await overlaps(page, sel), [], `${name} 字級 ${scale}、價格 ${price}px 的${panel}`);
         }

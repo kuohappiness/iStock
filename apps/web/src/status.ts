@@ -17,3 +17,17 @@ export function connectionText(state: ConnectionState): StatusItem[] {
   }
   return out;
 }
+
+/**
+ * 手機頂端一行右邊的連線狀態（docs/plans/ui-design.md〈手機版（談定的樣子）〉頂端一行）：平常是小圓點加「即時」、不搶眼，
+ * 斷線一定要明顯（紅字）。clock 是要不要接著寫時間：只有連上伺服器、行情正常時寫，斷線時的時間是舊的、不寫。
+ */
+export function phoneStatus(state: ConnectionState): { text: string; tone: 'ok' | 'quiet' | 'warn' | 'bad'; clock: boolean } {
+  if (state.device === 'closed') return { text: '斷線 · 重新連線中', tone: 'bad', clock: false };
+  if (state.device === 'connecting') return { text: '連線中', tone: 'warn', clock: false };
+  if (state.source === 'down' || state.market === 'sourceDown') return { text: '行情斷線 · 重新連線中', tone: 'bad', clock: false };
+  if (state.source === 'reconnecting') return { text: '行情重連中', tone: 'warn', clock: false };
+  if (state.market === 'closed') return { text: '休市', tone: 'quiet', clock: true };
+  if (state.market === 'unknown') return { text: '還沒有今天的成交', tone: 'quiet', clock: true };
+  return { text: '即時', tone: 'ok', clock: true };
+}

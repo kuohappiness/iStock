@@ -16,7 +16,7 @@
         "tokens": {
           "--bg": "#000000", "--panel": "#0b0b0b", "--line": "#262626", "--line-soft": "#161616",
           "--text": "#f0f0f0", "--text-strong": "#ffffff", "--muted": "#9b9b9b",
-          "--control-bg": "#171717", "--selected-bg": "#2a2110", "--accent": "#f2b33d", "--warn": "#ff8f40",
+          "--control-bg": "#171717", "--selected-bg": "#0e1a2a", "--accent": "#7ab8ff", "--warn": "#ff8f40",
           "--ok": "#1fd17a", "--error": "#ff4040", "--danger-bg": "#c62828", "--on-danger": "#ffffff",
           "--up": "#ff4040", "--down": "#1fd17a", "--flat": "#e6e6e6", "--limit-up": "#ff4040", "--limit-down": "#1fd17a",
           "--on-limit": "#000000", "--stale": "#8c8c8c",
@@ -34,7 +34,7 @@
         "tokens": {
           "--bg": "#ffffff", "--panel": "#ffffff", "--line": "#d0d0d0", "--line-soft": "#ececec",
           "--text": "#000000", "--text-strong": "#000000", "--muted": "#555555",
-          "--control-bg": "#f0f0f0", "--selected-bg": "#fff1cc", "--accent": "#8f5a00", "--warn": "#b34700",
+          "--control-bg": "#f0f0f0", "--selected-bg": "#e4efff", "--accent": "#1a5fc0", "--warn": "#b34700",
           "--ok": "#00703a", "--error": "#d00000", "--danger-bg": "#c62828", "--on-danger": "#ffffff",
           "--up": "#d00000", "--down": "#00703a", "--flat": "#2b2b2b", "--limit-up": "#d00000", "--limit-down": "#00703a",
           "--on-limit": "#ffffff", "--stale": "#6c6c6c",
