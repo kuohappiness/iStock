@@ -274,6 +274,20 @@ function Set-CacheDir([string]$Path) {
   Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M")
 }
 
+# 第 10 點（-Update）：只看不改：擁有者是 SYSTEM 或 Administrators、不是連結、這兩個以外沒有別人寫得進去。
+function Assert-Locked([string]$Path) {
+  $item = Get-Item -LiteralPath $Path -Force
+  $acl = Get-Acl -LiteralPath $Path
+  $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  $write = [Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes,Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
+  $writers = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $write) } | ForEach-Object {
+      try { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $_.IdentityReference.Value }
+    } | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_ })
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @('S-1-5-18', 'S-1-5-32-544') -notcontains $owner -or $writers.Count) {
+    throw "$Path 的權限不是安裝時鎖的樣子（別的帳號寫得進去、擁有者不對或是連結）：先 -Uninstall 再重新註冊"
+  }
+}
+
 # 第 10 點：磁碟上真正的寫法（大小寫、短檔名換成長的）。伺服器要存的資料夾的參數一字不差是真正的位置（compile-cache-rules.cjs）。
 function Get-DiskPath([string]$Path) {
   $full = [IO.Path]::GetFullPath($Path)
@@ -450,8 +464,9 @@ if ($Update) {
     $withNode = $noEnv.Text
     $script:MovedStatus = $memory.AddedStatus
     $statusReady = $true
-    # 存轉好的程式的資料夾：上面每一層重新鎖過（擁有者、只有 SYSTEM、Administrators 寫得進去、不是連結），再設它自己。
-    foreach ($dir in @($Base, (Join-Path $Base 'service'), $ServiceDir)) { Set-Locked $dir }
+    # 存轉好的程式的資料夾：上面每一層只看不改（舊的安裝可能把伺服器資料夾放在這裡，改權限會弄壞它）：擁有者是 SYSTEM 或
+    # Administrators、不是連結、只有這兩個寫得進去，不是就停下。再設它自己。
+    foreach ($dir in @($Base, (Join-Path $Base 'service'), $ServiceDir)) { Assert-Locked $dir }
     Set-CacheDir $CacheDir
     # 已經有的資料夾大小寫不一樣（例如 Cache）：伺服器逐字比對會關掉快取。
     if ((Get-DiskPath $CacheDir) -cne $CacheDir) { throw "存轉好的程式的資料夾在磁碟上寫成 $(Get-DiskPath $CacheDir)，和 $CacheDir 不一樣：停服務、刪掉它再跑一次" }
@@ -507,6 +522,8 @@ if ($OperatorSid -and $OperatorSid -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw
 Set-Locked $Base
 foreach ($dir in @((Join-Path $Base 'tools'), (Join-Path $Base 'service'), (Join-Path $Base 'data'), $ServiceDir)) { Set-Locked $dir }
 $CacheDir = Join-Path (Get-DiskPath $ServiceDir) 'cache'
+# 新註冊時不該已經有存的資料夾（移除服務時連同服務資料夾刪掉）：有的話是留下來的，來源不明，請使用者看過之後刪掉（在註冊之前停下）。
+if (Test-Path -LiteralPath $CacheDir) { throw "已經有 ${CacheDir}（之前留下的）：看過裡面之後刪掉，再跑一次這支腳本" }
 $winsw = Get-Winsw (Join-Path $Base 'tools')
 Copy-Item -LiteralPath $winsw -Destination $Exe -Force
 if ((Get-Sha256 $Exe) -ne $WinswSha256) { throw 'WinSW 的雜湊對不上：不使用' }

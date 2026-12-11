@@ -155,7 +155,7 @@ try {
   Step 'A -Update stops on NODE_COMPILE_CACHE in the service registry' $stopped $true
   Step 'A -Update left the service XML alone when it stopped' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
   # 存的資料夾有別的帳號的權限（第七到十輪）：-Update 停下、服務設定不動；使用者刪掉那個資料夾之後再跑就建新的。
-  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains($cacheA) }
+  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains("存轉好的程式的資料夾 $cacheA 有別的帳號的權限") }
   Step 'A -Update stops on a cache folder with another writer' $stopped $true
   Step 'A -Update left the service XML alone (extra writer)' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
   Remove-Item -LiteralPath $cacheA -Recurse -Force
