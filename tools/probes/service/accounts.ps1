@@ -172,6 +172,9 @@ try {
   Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText -match '(?i)NODE_COMPILE_CACHE') $false
   Step 'A -Update leaves no temp or backup file' ((Test-Path -LiteralPath "$xmlA.tmp") -or (Test-Path -LiteralPath "$xmlA.bak")) $false
   Step 'A cache dir writers after -Update' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
+  # 多給過別人寫入權的舊資料夾不用了（第七輪 1）：換成新的空資料夾，舊的刪掉。
+  Step 'A -Update starts an empty cache after an extra writer' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
+  Step 'A -Update leaves no old cache folder' (@(Get-ChildItem -LiteralPath (Split-Path -Parent $cacheA) -Filter 'cache-old-*' -Force).Count) 0
   & $Dev -Name $A -Update
   Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
   # -Update 之後服務還寫得進存的資料夾（第六輪 8）：清空、跑一次、停下（停下時寫出去），要有檔。
@@ -181,6 +184,8 @@ try {
   Start-Service $A
   Step 'A runs after -Update' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
   Start-Sleep -Seconds 10
+  # 伺服器真的起來了（啟動失敗的話 -NoRestart 的服務會停下；第七輪 7）。
+  Step 'A still running 10 s after -Update' ((Get-Service $A).Status -eq 'Running') $true
   Stop-Service $A -Force
   Step 'A stopped after the fresh cache run' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
   Step 'A writes the cache after -Update' ([bool](Get-ChildItem -LiteralPath $cacheA -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true

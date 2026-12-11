@@ -154,8 +154,9 @@ function Set-Private([string]$Path, [string]$Account) { Set-Acl-Only $Path @("${
 # 第 10 點（-Update）：服務設定的 arguments 換成這一版的寫法，回傳 @{ Text; Changed; AddedStatus; Failed }。
 # - main.ts 前面給 node 的：$NodeFlags 加預載（--require 和 main.ts 同一個資料夾的 compile-cache-preload.cjs，先確定有這個檔；
 #   不用執行這支腳本的 repo：服務跑的可能是另一份）。舊的新生代上限、舊的預載（--require、-r、--require= 不管怎麼寫）拿掉，其他的留著。
-#   main.ts 認 apps\server\src\main.ts 結尾、前一個不是要帶值的 node 選項（--require 這類）的那一個。
-# - main.ts 開始給伺服器的：舊的 --compile-cache-dir 拿掉；沒有 --serve-status-dir 的補上（第 6 點，AddedStatus）；最後加上 $CacheDir。
+#   main.ts 認 apps\server\src\main.ts 結尾、前一個不是要帶值的 node 選項（--require 這類）的那一個；有兩個以上（看不出哪個是）就停下。
+# - main.ts 開始給伺服器的：舊的 --serve-status-dir、--compile-cache-dir 拿掉，最後加上 $StatusDir（第 6 點；原本不是它的話 AddedStatus）
+#   與 $CacheDir（排程寫的地方與伺服器讀的地方一定一樣）。
 #   有 --（後面的不是選項）就都加在它前面。其他的照原樣。順序固定：再跑一次不會變。
 # 用 XML 讀 arguments；照 Windows 的寫法切參數（在空白、tab、換行切，引號裡的不切）；有跳脫的引號（\"）就當成讀不懂。
 # 改完再讀一次（arguments 是新的值、元素一樣多），不對就是失敗（Failed 寫原因，呼叫的人整份不寫回、停下）。
@@ -169,11 +170,12 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   $found = @([regex]::Matches($old, '(?:"[^"]*"|[^\s"])+'))
   $plain = @($found | ForEach-Object { $_.Value.Replace('"', '') })
   $valueOption = '^(--require|-r|--import|--loader|--experimental-loader)$'
-  $mainAt = -1
-  for ($i = 0; $i -lt $plain.Count; $i++) {
-    if ($plain[$i] -match '(?i)[\\/]apps[\\/]server[\\/]src[\\/]main\.ts$' -and -not ($i -gt 0 -and $plain[$i - 1] -cmatch $valueOption)) { $mainAt = $i; break }
-  }
-  if ($mainAt -lt 0) { return & $fail '服務設定的參數裡找不到 apps\server\src\main.ts' }
+  $mains = @(for ($i = 0; $i -lt $plain.Count; $i++) {
+      if ($plain[$i] -match '(?i)[\\/]apps[\\/]server[\\/]src[\\/]main\.ts$' -and -not ($i -gt 0 -and $plain[$i - 1] -cmatch $valueOption)) { $i }
+    })
+  if ($mains.Count -eq 0) { return & $fail '服務設定的參數裡找不到 apps\server\src\main.ts' }
+  if ($mains.Count -gt 1) { return & $fail '服務設定的參數裡有不只一個 apps\server\src\main.ts，看不出哪個是伺服器' }
+  $mainAt = $mains[0]
   $preload = Join-Path (Split-Path -Parent $plain[$mainAt]) 'compile-cache-preload.cjs'
   if (-not (Test-Path -LiteralPath $preload -PathType Leaf)) { return & $fail "服務跑的程式裡沒有 ${preload}（那份 repo 還沒更新？先 git pull）" }
   $kept = @()
@@ -186,16 +188,21 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   }
   $tail = @()
   $rest = @()
-  $hasStatus = $false
+  $oldStatus = @()
   for ($i = $mainAt; $i -lt $plain.Count; $i++) {
     if ($i -gt $mainAt -and $plain[$i] -ceq '--') { $rest = @($found[$i..($plain.Count - 1)] | ForEach-Object { $_.Value }); break }
-    if ($i -gt $mainAt -and $plain[$i] -ceq '--compile-cache-dir') { $i++; continue }
-    if ($plain[$i] -clike '--compile-cache-dir=*') { continue }
-    if ($plain[$i] -ceq '--serve-status-dir' -or $plain[$i] -clike '--serve-status-dir=*') { $hasStatus = $true }
+    if ($i -gt $mainAt -and $plain[$i] -cmatch '^--(compile-cache|serve-status)-dir$') {
+      if ($plain[$i] -ceq '--serve-status-dir' -and $i + 1 -lt $plain.Count) { $oldStatus += $plain[$i + 1] }
+      $i++; continue
+    }
+    if ($plain[$i] -cmatch '^--(compile-cache|serve-status)-dir=') {
+      if ($plain[$i] -clike '--serve-status-dir=*') { $oldStatus += $plain[$i].Substring('--serve-status-dir='.Length) }
+      continue
+    }
     $tail += $found[$i].Value
   }
-  $status = if ($hasStatus) { @() } else { @('--serve-status-dir', "`"$StatusDir`"") }
-  $new = (@($NodeFlags) + @('--require', "`"$preload`"") + $kept + $tail + $status + @('--compile-cache-dir', "`"$CacheDir`"") + $rest) -join ' '
+  $addedStatus = -not ($oldStatus.Count -eq 1 -and $oldStatus[0] -eq $StatusDir)
+  $new = (@($NodeFlags) + @('--require', "`"$preload`"") + $kept + $tail + @('--serve-status-dir', "`"$StatusDir`"", '--compile-cache-dir', "`"$CacheDir`"") + $rest) -join ' '
   if ($new -ceq $old) { return @{ Text = $Text; Changed = $false; AddedStatus = $false; Failed = $null } }
   $escapedArgs = [Security.SecurityElement]::Escape($new)
   $candidate = [regex]::Replace($Text, '<arguments>[\s\S]*?</arguments>', { param($m) "<arguments>$escapedArgs</arguments>" })
@@ -204,7 +211,7 @@ function Update-NodeArgs([string]$Text, [string[]]$NodeFlags, [string]$CacheDir,
   if ($checkArgs.Count -ne 1 -or $checkArgs[0].InnerText -cne $new -or @($check.SelectNodes('//*')).Count -ne @($doc.SelectNodes('//*')).Count) {
     return & $fail '服務設定裡的 arguments 改不好（寫法讀不懂）'
   }
-  return @{ Text = $candidate; Changed = $true; AddedStatus = -not $hasStatus; Failed = $null }
+  return @{ Text = $candidate; Changed = $true; AddedStatus = $addedStatus; Failed = $null }
 }
 
 # 第 10 點（-Update）：服務設定裡的環境變數 NODE_COMPILE_CACHE（名字不分大小寫）拿掉，回傳 @{ Text; Changed; Failed }。
@@ -216,13 +223,15 @@ function Remove-CacheEnv([string]$Text) {
   if (-not $doc) { return & $fail '服務設定讀不懂' }
   $bad = @($doc.SelectNodes('//env') | Where-Object { & $isCache $_ })
   if ($bad.Count -eq 0) { return @{ Text = $Text; Changed = $false; Failed = $null } }
+  # 用文字改（保留原本的排版），拿掉的數目要和 XML 找到的一樣：註解、CDATA 裡的長得像也不算（不一樣就是讀不懂）。
+  $removed = @{ Count = 0 }
   $candidate = [regex]::Replace($Text, '[ \t]*<env\b[^>]*?(?:/>|>\s*</env>)[ \t]*(?:\r?\n)?', {
     param($m)
     $one = try { ([xml]$m.Value.Trim()).DocumentElement } catch { $null }
-    if ($one -and (& $isCache $one)) { '' } else { $m.Value }
+    if ($one -and (& $isCache $one)) { $removed.Count++; '' } else { $m.Value }
   })
   $check = try { [xml]$candidate } catch { $null }
-  if (-not $check -or @($check.SelectNodes('//env') | Where-Object { & $isCache $_ }).Count -ne 0 -or
+  if ($removed.Count -ne $bad.Count -or -not $check -or @($check.SelectNodes('//env') | Where-Object { & $isCache $_ }).Count -ne 0 -or
     @($check.SelectNodes('//*')).Count -ne @($doc.SelectNodes('//*')).Count - $bad.Count) {
     return & $fail '服務設定裡的環境變數 NODE_COMPILE_CACHE 拿不掉（寫法讀不懂）'
   }
@@ -240,8 +249,40 @@ function Assert-NoCacheEnv {
   if (@($vars | Where-Object { $_ -match '^(?i)NODE_COMPILE_CACHE=' }).Count) { throw "服務 $Name 的登錄（$key 的 Environment）裡有 NODE_COMPILE_CACHE：$why" }
 }
 
-# 第 10 點：存轉好的程式的資料夾。只有服務帳號、SYSTEM、Administrators（拿掉繼承）；裡面的檔會被執行，擁有者不對就停下（同放程式的資料夾）。
-function Set-CacheDir([string]$Path) { Set-Acl-Only $Path @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M") }
+# 第 10 點：存轉好的程式的資料夾。只有服務帳號、SYSTEM、Administrators（拿掉繼承）。
+# 已經有的不乾淨（擁有者不是 SYSTEM 或 Administrators，或有這三個以外的帳號的權限）：裡面的檔可能被別人換過，整個改名放旁邊
+# （改名不跟著連結走），再用 cmd 的 rmdir /s 刪（遇到連結只刪連結本身），建一個新的空資料夾（記憶體那一串的獨立查核第七輪）。
+function Set-CacheDir([string]$Path) {
+  $grants = @("${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${Account}:(OI)(CI)M")
+  if (Test-Path -LiteralPath $Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    $allowed = @('S-1-5-18', 'S-1-5-32-544', (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value)
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $others = @($acl.Access | ForEach-Object { try { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $_.IdentityReference.Value } } | Where-Object { $allowed -notcontains $_ })
+    $isLink = (Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint
+    if ($isLink -or @('S-1-5-18', 'S-1-5-32-544') -notcontains $owner -or $others.Count) {
+      $aside = "$Path-old-$(Get-Date -Format 'yyyyMMddHHmmss')"
+      Rename-Item -LiteralPath $Path -NewName (Split-Path -Leaf $aside)
+      & (Join-Path $System32 'cmd.exe') /d /c rmdir /s /q "`"$aside`"" | Out-Null
+      if (Test-Path -LiteralPath $aside) { Write-Warning "舊的 $aside 沒刪乾淨（不會再用到）：看過裡面之後自己刪" }
+      Write-Host "存轉好的程式的資料夾權限不對：舊的不用了，建一個新的（下次啟動會重新轉一次）"
+    }
+  }
+  Set-Acl-Only $Path $grants
+}
+
+# 第 10 點：磁碟上真正的寫法（大小寫、短檔名換成長的）。伺服器要存的資料夾的參數一字不差是真正的位置（compile-cache-rules.cjs）。
+function Get-DiskPath([string]$Path) {
+  $full = [IO.Path]::GetFullPath($Path)
+  $root = [IO.Path]::GetPathRoot($full)
+  $out = $root.ToUpperInvariant()
+  foreach ($part in $full.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+    $hit = @((New-Object IO.DirectoryInfo($out)).GetFileSystemInfos($part) | Where-Object { $_.Name -ieq $part -or $part -match '~' })
+    if ($hit.Count -ne 1) { throw "找不到 $(Join-Path $out $part)（或不只一個）" }
+    $out = Join-Path $out $hit[0].Name
+  }
+  return $out
+}
 
 # 服務設定先寫到同一個資料夾的暫存檔，再整個換上，舊的先留一份備份（.bak）：換的時候出錯、舊的不見了就放回去；
 # 換好之後讀回來對一次，不對也放回舊的、停下。都好了才刪備份。
@@ -252,14 +293,19 @@ function Write-ServiceXml([string]$Path, [string]$Text) {
   try {
     [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding($false)))
     if (-not (Test-Path -LiteralPath $Path)) { [IO.File]::Move($tmp, $Path); return }
+    # 先用 WinSW 讀的方式（XmlDocument.Load，照檔頭宣告的編碼）讀暫存檔：讀不了就不換。
+    (New-Object Xml.XmlDocument).Load($tmp)
     try { [IO.File]::Replace($tmp, $Path, $bak) }
     catch {
       if (-not (Test-Path -LiteralPath $Path) -and (Test-Path -LiteralPath $bak)) { [IO.File]::Move($bak, $Path) }
       throw
     }
-    if ([IO.File]::ReadAllText($Path) -cne $Text) {
+    try {
+      (New-Object Xml.XmlDocument).Load($Path)
+      if ([IO.File]::ReadAllText($Path) -cne $Text) { throw "$Path 寫完讀回來不一樣" }
+    } catch {
       [IO.File]::Copy($bak, $Path, $true)
-      throw "$Path 寫完讀回來不一樣：已放回舊的"
+      throw "$($_.Exception.Message)：已放回舊的服務設定"
     }
     Remove-Item -LiteralPath $bak -Force
   } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
@@ -391,6 +437,7 @@ if ($Update) {
     $nodeChanged = $nodeText -cne $next
     # 第 10 點：省記憶體的 node 參數與存轉好的程式的資料夾；第 6 點：之前裝的沒有 --serve-status-dir（排程寫在伺服器的資料夾）就補上，
     # 重開服務之後伺服器改讀新的地方。先做：會失敗、停下的放在動權限之前（停下時舊的設定與權限都還在）。
+    $CacheDir = Join-Path (Get-DiskPath $ServiceDir) 'cache'
     $memory = Update-NodeArgs $nodeText $NodeFlags $CacheDir $StatusDir
     if ($memory.Failed) { throw "$($memory.Failed)：服務設定沒改。先 -Uninstall 再重新註冊" }
     $noEnv = Remove-CacheEnv $memory.Text
@@ -452,6 +499,7 @@ if ($OperatorSid -and $OperatorSid -notmatch '^S-1-5-21(-\d{1,10}){4}$') { throw
 # 先鎖上一層，底下新建的跟著繼承；已經存在的各自查擁有者、鎖起來。
 Set-Locked $Base
 foreach ($dir in @((Join-Path $Base 'tools'), (Join-Path $Base 'service'), (Join-Path $Base 'data'), $ServiceDir)) { Set-Locked $dir }
+$CacheDir = Join-Path (Get-DiskPath $ServiceDir) 'cache'
 $winsw = Get-Winsw (Join-Path $Base 'tools')
 Copy-Item -LiteralPath $winsw -Destination $Exe -Force
 if ((Get-Sha256 $Exe) -ne $WinswSha256) { throw 'WinSW 的雜湊對不上：不使用' }
@@ -465,7 +513,7 @@ foreach ($a in $ServerArgs) {
   if ($a -notmatch '^[A-Za-z0-9:._/-]+$') { throw "伺服器的參數只收英數字與 :._/-：$a" }
   # 伺服器資料夾只由 -DataDir 決定、存轉好的程式的資料夾只由這支腳本決定（權限照它們設；伺服器取最後一個，兩邊會對不上）。
   if ($a -eq '--data-dir' -or $a.StartsWith('--data-dir=')) { throw '伺服器資料夾用 -DataDir 指定，不要放在 -ServerArgs' }
-  if ($a -eq '--compile-cache-dir' -or $a.StartsWith('--compile-cache-dir=')) { throw '--compile-cache-dir 由這支腳本決定，不要放在 -ServerArgs' }
+  if ($a -match '^--(compile-cache|serve-status)-dir(=|$)') { throw '--compile-cache-dir、--serve-status-dir 由這支腳本決定，不要放在 -ServerArgs' }
   # --（後面的不是選項）：這支腳本接在後面的參數伺服器會不認。
   if ($a -eq '--') { throw '-ServerArgs 不收 --' }
   $arguments += $a
