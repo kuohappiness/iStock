@@ -230,8 +230,8 @@ export interface WatchlistGroupView {
   id: string; name: string; revision: number;
   /** 畫面上看得到的（等著移除、還藏著的不列）。 */
   items: readonly InstrumentId[];
-  /** 伺服器上算的檔數（含等著移除、還藏著的）：一組最多 500 檔照這個算。沒給的是 items 的檔數。 */
-  stored?: number;
+  /** 等著移除（10 秒內可以復原）、畫面上藏起來的那幾檔：伺服器上還在，一組最多 500 檔要連這幾檔一起算。 */
+  removing?: readonly InstrumentId[];
 }
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */

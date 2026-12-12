@@ -582,7 +582,9 @@ export class DataCenter implements DeviceData {
   readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId>; onlyIfIn?: string }>(async (_key, batch) => {
     let reason: string | undefined;
     for (const instrument of [...batch.instruments]) {
-      if (batch.onlyIfIn !== undefined && !this.#watchlist.groups.find((g) => g.id === batch.onlyIfIn)?.items.includes(instrument)) { reason ??= 'notInTarget'; continue; }
+      // 目標群組等著刪除（或刪除剛送出、還沒推回來）的，當成已經不在（獨立查核第 2 輪 2）
+      const target = batch.onlyIfIn === undefined || this.#pendingDeletes.hidden(batch.onlyIfIn) ? undefined : this.#watchlist.groups.find((g) => g.id === batch.onlyIfIn);
+      if (batch.onlyIfIn !== undefined && !target?.items.includes(instrument)) { reason ??= 'notInTarget'; continue; }
       const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
       // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
       if (r.ok || r.reason === 'unknownGroup') continue;
@@ -615,7 +617,7 @@ export class DataCenter implements DeviceData {
       .filter((g) => !this.#pendingDeletes.hidden(g.id))
       .map((g) => {
         const hidden = this.#hiddenItems(g.id);
-        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, stored: g.items.length };
+        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, removing: hidden.size ? g.items.filter((id) => hidden.has(id)) : [] };
       }),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
@@ -635,13 +637,14 @@ export class DataCenter implements DeviceData {
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;
       // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）。
-      // 這段時間另一台已經把它移除了（收到的清單裡沒有）：照常送 add，不回假的成功（獨立查核第 1 輪 R3）
+      // 還是照常送 add：另一台可能已經把它移除了、變動還沒推到這台；伺服器上還在的話 add 什麼都不改（獨立查核第 1 輪 R3、第 2 輪 3）
       const hidden = group ? this.#hiddenItems(group).get(id) : undefined;
       if (hidden && !hidden.sent) {
         hidden.instruments.delete(id);
         for (const fn of this.#watchlistListeners) fn();
-        if (this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: true };
-      } else if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
+        return this.#watchlistCommand({ op: 'add', groupId: group!, instrument: id });
+      }
+      if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
       // 已經在那個群組裡：伺服器會當成做過了（不重複加），這裡先擋下來，畫面才寫得出「已經在裡面」。
       if (group && this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: false, reason: 'duplicate' };
       if (!group) {
