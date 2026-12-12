@@ -393,6 +393,7 @@ test('手機「移到…」新增群組，回覆還沒到就取消、再打開�
   await picker.waitFor({ state: 'hidden' });
   await pwl().locator('.wl-act-move').tap();
   await picker.waitFor({ state: 'visible' });
+  assert.equal(await picker.locator('.wl-picker-new button[type=submit]').isDisabled(), false, '這一次也能新增（不等上一次的回覆；第 2 輪 5）');
   phoneHoldsResults = false;
   releaseResults?.();
   await page.waitForTimeout(800);
@@ -431,6 +432,113 @@ test('電腦：只選一檔時按 Esc 也取消選取', async () => {
   await until(() => dwl().locator('tbody tr.picked').count(), (n) => n === 1, '選了一檔');
   await dwl().locator('.wl-scroll').press('Escape');
   await until(() => dwl().locator('tbody tr.picked').count(), (n) => n === 0, '取消選取');
+});
+
+test('電腦用觸控長按另一列：先改成只選那一列，選單的「移除」是那一列（獨立查核第 2 輪 6）', async () => {
+  const { page } = desk;
+  const rowsNow = await ids(dwl());
+  await deskRow(code(rowsNow[0]!)).click();
+  const b = dwl().locator(`tr[data-instrument="${rowsNow[1]}"]`);
+  const box = (await b.boundingBox())!;
+  const pos = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await b.evaluate((tr, p) => {
+    tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 41, button: 0, clientX: p.x, clientY: p.y, isPrimary: true }));
+  }, pos);
+  await page.waitForTimeout(600);
+  await page.locator('.wl-menu').waitFor({ state: 'visible' });
+  await b.evaluate((tr, p) => {
+    tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 41, button: 0, clientX: p.x, clientY: p.y, isPrimary: true }));
+  }, pos);
+  assert.deepEqual(await dwl().locator('tbody tr.picked').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument)), [rowsNow[1]]);
+  await page.keyboard.press('Escape');
+  await page.locator('.wl-menu').waitFor({ state: 'hidden' });
+  await dwl().locator('.wl-scroll').press('Escape');
+});
+
+test('還在等著移除時另一台移除了同一檔、這台還沒收到變動就加回來：照樣送出加入，伺服器有那一檔（獨立查核第 2 輪 3）', async () => {
+  const before = (await serverGroup(phone.page, '自選股'))!;
+  await until(() => ids(pwl()), (v) => v.length === before.length, '手機和伺服器一樣');
+  const x = before.at(-1)!;
+  await phoneEdit(true);
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  await until(() => ids(pwl()), (v) => !v.includes(x), '手機先藏起來');
+  phoneHears = false; // 手機收不到電腦的變動
+  await until(() => ids(dwl()), (v) => same(v, before), '電腦和伺服器一樣');
+  await deskRow(code(x)).click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await setHidden(desk.page, true);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(x), '電腦送出移除', 3_000);
+  await setHidden(desk.page, false);
+  await pwl().locator('.wl-add input').fill(code(x));
+  await pwl().locator('.wl-add input').press('Enter');
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !!v?.includes(x), '手機真的送了加入', 5_000);
+  phoneHears = true;
+  release?.();
+  await until(() => ids(pwl()), (v) => v.includes(x), '手機畫面上有那一檔');
+  await phoneEdit(false);
+});
+
+test('移除送出去、結果還沒回來時另一台又加回同一檔：結果晚到也不會把它從畫面拿掉（獨立查核第 1 輪 R4）', async () => {
+  const before = (await serverGroup(phone.page, '自選股'))!;
+  await until(() => ids(pwl()), (v) => same([...v].sort(), [...before].sort()), '手機和伺服器一樣');
+  const x = before[0]!;
+  await phoneEdit(true);
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  phoneHoldsResults = true; // 扣住手機的結果，變動照常收
+  await setHidden(phone.page, true);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(x), '手機送出移除', 3_000);
+  await addToWatchlist(desk.page, [code(x)]);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !!v?.includes(x), '電腦加回來');
+  await phone.page.waitForTimeout(500); // 手機收到「又加回來」的變動
+  phoneHoldsResults = false;
+  releaseResults?.();
+  await setHidden(phone.page, false);
+  await phone.page.waitForTimeout(800);
+  assert.ok((await ids(pwl())).includes(x), '手機畫面上還有那一檔');
+  await phoneEdit(false);
+});
+
+test('移到一個群組後，10 秒內把那個群組刪掉、切到背景一起送出：股票留在原群組，不會兩邊都不見（獨立查核第 2 輪 2）', async () => {
+  const { page } = desk;
+  await deskTab('自選股');
+  const mine = (await serverGroup(page, '自選股'))!;
+  await until(() => ids(dwl()), (v) => same(v, mine), '電腦和伺服器一樣');
+  const x = mine[0]!;
+  await deskRow(code(x)).click();
+  await deskRow(code(x)).click({ button: 'right' });
+  await page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
+  const picker = page.locator('dialog.wl-picker');
+  await picker.locator('.wl-picker-new input').fill('暫放');
+  await picker.locator('.wl-picker-new button[type=submit]').click();
+  await until(() => serverGroup(page, '暫放'), (v) => same(v, [x]), '先加進「暫放」');
+  await dwl().locator('.wl-edit').click();
+  const id = await dwl().locator('.wl-group').evaluateAll((lis) => lis.find((li) => li.querySelector<HTMLInputElement>('input')?.value === '暫放')?.getAttribute('data-group') ?? null);
+  await dwl().locator(`.wl-group[data-group="${id}"]`).getByRole('button', { name: '刪除群組' }).click();
+  await dwl().locator('.wl-banner').getByRole('button', { name: '刪除' }).click();
+  await setHidden(page, true);
+  await until(async () => (await serverList(page)).some((g) => g.name === '暫放'), (v) => !v, '「暫放」刪掉了', 3_000);
+  await page.waitForTimeout(800);
+  await setHidden(page, false);
+  assert.ok((await serverGroup(page, '自選股'))!.includes(x), '那一檔留在「自選股」');
+  await dwl().locator('.wl-edit').click();
+});
+
+test('目標群組 500 檔、其中一檔正等著移除：再複製一檔過去還是放不下（主程式交出等著移除的那幾檔；獨立查核第 1 輪 R6）', async () => {
+  const { page } = desk;
+  await deskTab('滿');
+  await dwl().locator('tbody tr').first().locator('td.wl-name').click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await deskTab('自選股');
+  const x = (await ids(dwl()))[0]!;
+  await deskRow(code(x)).click();
+  await deskRow(code(x)).click({ button: 'right' });
+  await page.locator('.wl-menu').getByRole('menuitem', { name: '複製到…' }).click();
+  await page.locator('dialog.wl-picker button[role=option]', { hasText: '滿' }).click();
+  await until(() => dwl().locator('.wl-message').textContent(), (t) => t === '「滿」放不下：一個群組最多 500 檔，還能加 0 檔', '寫出放不下');
+  await dwl().locator('.wl-toast-undo').click();
+  assert.equal((await serverGroup(page, '滿'))?.length, 500);
 });
 
 test('執行時沒有錯誤', () => {
