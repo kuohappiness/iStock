@@ -5,6 +5,7 @@
 // → 第一次 Funnel 的檢查 → 核心 → 對裝置的 HTTP（只聽 127.0.0.1）。
 // 啟動到一半收到結束的訊號：做完正在做的那一步就照正常關機（不是啟動失敗）。儲存的背景執行緒當掉：結束（代碼 1），讓服務管理員重開。
 // 關機：先關對裝置的連線與管理通道，再停核心（排著的 K 棒寫完）、關 log。
+import module from 'node:module';
 import { createCore } from './core/core.ts';
 import type { Core, CoreOptions } from './core/core.ts';
 import { createLogger } from './core/log.ts';
@@ -41,6 +42,7 @@ import { join } from 'node:path';
 import { isTradingDayText, localParts, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
+import { memorySettingsText } from './memory-settings.ts';
 import type { VapidKeys } from './net/webpush.ts';
 import type { Adapter, MarketClock, MarketData, Micros, Venue } from '@istock/sdk';
 
@@ -307,6 +309,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
       vault: vault!.kind,
       secrets: vault!.names().length,
+      memory: memorySettingsText(process.execArgv, module.getCompileCacheDir()),
     };
   };
 

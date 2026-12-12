@@ -57,15 +57,19 @@ interface Working {
   ts: Micros;
   final: boolean;
   incomplete: boolean;
+  /** 最後一次送出去的成交值：價格的小數位數之後變了，bars() 還是給送出去的那個（和以前存整根 Bar 時一樣）。 */
+  turnover?: number | undefined;
 }
 
 interface State {
   instrument: InstrumentId;
   venue: Venue;
   live: Map<Micros, Working>;
-  canonical: Map<Micros, Bar>;
-  /** 正式的那一根是歷史 K 的分鐘。 */
-  fromHistory: Set<Micros>;
+  /**
+   * 正式的那一根是歷史 K 的分鐘與那一根。其餘分鐘正式的那一根就是即時合成的（toBar(live)），不另外存一份：
+   * 一天下來 200 檔約 5 萬根，多存一份 Bar 約 15 MB（記憶體那一串，docs/tasks/results/server-memory.md）。
+   */
+  history: Map<Micros, Bar>;
   /** 等第一筆即時成交：缺資料從這一分鐘開始。 */
   awaiting?: Micros | undefined;
   /** 交接分鐘（標成不完整的那一根）。 */
@@ -125,7 +129,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
   const state = (instrument: InstrumentId): State => {
     let st = states.get(instrument);
     if (!st) {
-      st = { instrument, venue: parseInstrumentId(instrument).venue, live: new Map(), canonical: new Map(), fromHistory: new Set() };
+      st = { instrument, venue: parseInstrumentId(instrument).venue, live: new Map(), history: new Map() };
       states.set(instrument, st);
     }
     return st;
@@ -149,9 +153,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
 
   /** 即時的那一根變了：正式的那一根不是歷史 K 時跟著改。 */
   const publish = (st: State, w: Working, change: BarChange) => {
-    if (st.fromHistory.has(w.start)) return;
+    if (st.history.has(w.start)) return;
     const bar = toBar(st, w);
-    st.canonical.set(w.start, bar);
+    w.turnover = bar.turnover;
     options.events.onBar(bar, change);
   };
 
@@ -319,8 +323,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         if (bar.instrument !== range.instrument || bar.interval !== '1m' || bar.start < range.from || bar.start > range.to) continue;
         const { incomplete: _drop, seq: _seq, ...rest } = bar;
         const final: Bar = { ...rest, final: true };
-        st.fromHistory.add(bar.start);
-        st.canonical.set(bar.start, final);
+        st.history.set(bar.start, final);
         options.events.onBar(final, 'history');
         covered.add(bar.start);
         replaced++;
@@ -337,7 +340,17 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       return replaced;
     },
 
-    bars: (instrument) => [...(states.get(instrument)?.canonical.values() ?? [])].sort((a, b) => a.start - b.start),
+    bars(instrument) {
+      const st = states.get(instrument);
+      if (!st) return [];
+      const out = [...st.history.values()];
+      for (const w of st.live.values()) {
+        if (st.history.has(w.start)) continue;
+        const bar = toBar(st, w);
+        out.push(w.turnover === undefined ? bar : { ...bar, turnover: w.turnover });
+      }
+      return out.sort((a, b) => a.start - b.start);
+    },
     liveBars(instrument) {
       const st = states.get(instrument);
       return st ? [...st.live.values()].sort((a, b) => a.start - b.start).map((w) => toBar(st, w)) : [];

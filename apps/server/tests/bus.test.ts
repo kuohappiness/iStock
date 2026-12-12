@@ -149,6 +149,7 @@ test('3-6 一台裝置佇列裡的逐筆滿了：那一台溢出（之後什麼�
 test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍、世代不同、流水號比現在還新都補不了；換世代清掉保留的', () => {
   const bus = createBus({ bootId: 'b2', retain: 5 });
   const stream = 'trade|SIM:A|regular';
+  bus.attach().subscribe(stream);
   for (let i = 1; i <= 8; i++) bus.publish(trade('SIM:A', i));
   const generation = bus.stream(stream)!.generation;
   const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
@@ -231,4 +232,184 @@ test('佇列的筆數：拿走的逐筆從筆數扣掉、只留最新的那一�
   assert.equal(d.size, 3);
   assert.deepEqual(d.take().map((i) => (i.type === 'data' ? i.data.ts : i.type)), [20, 21, 'control']);
   assert.equal(d.size, 0);
+});
+
+test('保留區只留裝置訂過的逐筆（記憶體那一串）：沒人訂的不留；訂下去的那一刻開始留；最後一台不訂了 5 分鐘後丟掉', () => {
+  let clock = 0;
+  const bus = createBus({ bootId: 'b3', retain: 5, now: () => clock });
+  const stream = 'trade|SIM:A|regular';
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  // 只為了自選股、到價提醒向來源訂的：沒有裝置訂，一筆都不留。
+  for (let i = 1; i <= 3; i++) bus.publish(trade('SIM:A', i));
+  const generation = bus.stream(stream)!.generation;
+  assert.equal(seqs(bus.replay(stream, generation, 1)), 'reset', '沒有裝置訂過：沒留');
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [], '位置就是現在的：沒有漏掉的');
+  // 裝置在第 3 筆訂下去、還沒有新的成交就斷線：重連時從第 3 筆補（補 4、5）。
+  const device = bus.attach();
+  assert.equal(device.subscribe(stream).seq, 3);
+  device.detach();
+  bus.publish(trade('SIM:A', 4));
+  bus.publish(trade('SIM:A', 5));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [4, 5], '從訂下去的那一刻開始留');
+  assert.equal(seqs(bus.replay(stream, generation, 2)), 'reset', '訂之前的沒留');
+  // 沒有裝置訂著：還不到 5 分鐘照樣留。
+  clock += 5 * 60_000 - 1;
+  bus.publish(trade('SIM:A', 6));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 3)), [4, 5, 6]);
+  // 到了 5 分鐘：下一筆來時整個丟掉，不留中間缺一段的。
+  clock += 1;
+  bus.publish(trade('SIM:A', 7));
+  assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset', '丟掉了');
+  bus.publish(trade('SIM:A', 8));
+  assert.equal(seqs(bus.replay(stream, generation, 7)), 'reset', '沒人訂，不再開始留');
+  // 沒人訂、還不到 5 分鐘時又有裝置訂：從頭算，之後不管過多久都照留（不會沿用之前沒人訂的起點）。
+  {
+    let c2 = 0;
+    const b2 = createBus({ bootId: 'b5', retain: 5, now: () => c2 });
+    const st = 'trade|SIM:B|regular';
+    const first = b2.attach();
+    first.subscribe(st);
+    first.detach();
+    b2.publish(trade('SIM:B', 1));
+    const gen = b2.stream(st)!.generation;
+    c2 += 4 * 60_000;
+    const second = b2.attach();
+    second.subscribe(st);
+    b2.publish(trade('SIM:B', 2));
+    c2 += 60 * 60_000;
+    b2.publish(trade('SIM:B', 3));
+    assert.deepEqual(seqs(b2.replay(st, gen, 0)), [1, 2, 3], '重新有人訂：沒人訂的起點清掉');
+  }
+  // 再有裝置訂：從那時重新開始留；之前的位置補不了。
+  const again = bus.attach();
+  assert.equal(again.subscribe(stream).seq, 8);
+  bus.publish(trade('SIM:A', 9));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 8)), [9]);
+  assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset');
+  // 有裝置訂著時，不管過多久都照留；換世代之後從 0 開始留。
+  clock += 60 * 60_000;
+  bus.publish(trade('SIM:A', 10));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 8)), [9, 10]);
+  bus.renew([stream]);
+  const fresh = bus.stream(stream)!.generation;
+  again.take();
+  again.detach();
+  bus.publish(trade('SIM:A', 11));
+  assert.deepEqual(seqs(bus.replay(stream, fresh, 0)), [1], '換世代時還訂著：新的世代從 0 開始留');
+});
+
+test('保留區的 5 分鐘從最後一台不訂的那一刻起算（獨立查核第 2、3 點）：之後沒有成交、只靠 sweep 也會丟；中間又訂過就重算；溢出也算不訂', () => {
+  let clock = 0;
+  const bus = createBus({ bootId: 'b6', retain: 5, now: () => clock });
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  // 離線之後第 6 分鐘才來第一筆：從離線那一刻算已經超過，丟掉（不是從這一筆才開始算）。
+  const a = 'trade|SIM:A|regular';
+  const da = bus.attach();
+  da.subscribe(a);
+  bus.publish(trade('SIM:A', 1));
+  const genA = bus.stream(a)!.generation;
+  da.detach();
+  clock = 6 * 60_000;
+  bus.publish(trade('SIM:A', 2));
+  assert.equal(seqs(bus.replay(a, genA, 0)), 'reset', '離線那一刻起算');
+  // 離線、有成交、第 4 分鐘又連上又離線、沒有成交，第 6 分鐘的成交：第二次只離線 2 分鐘，照留。
+  clock = 0;
+  const b = 'trade|SIM:B|regular';
+  const db = bus.attach();
+  db.subscribe(b);
+  const genB = bus.stream(b)!.generation;
+  db.detach();
+  bus.publish(trade('SIM:B', 1));
+  clock = 4 * 60_000;
+  const db2 = bus.attach();
+  db2.subscribe(b);
+  db2.detach();
+  clock = 6 * 60_000;
+  bus.publish(trade('SIM:B', 2));
+  assert.deepEqual(seqs(bus.replay(b, genB, 0)), [1, 2], '重新訂過：從第二次離線算');
+  // 之後沒有成交（例如來源也退訂了）：sweep 到時間就丟；一秒內再叫不重看。
+  assert.equal(bus.retainedStreams(), 1, 'A 已經丟掉，只剩 B');
+  clock = 9 * 60_000 - 1;
+  bus.sweep();
+  assert.equal(bus.retainedStreams(), 1, '還不到 5 分鐘');
+  clock = 9 * 60_000;
+  bus.sweep();
+  assert.equal(bus.retainedStreams(), 1, '一秒內不重看');
+  clock = 9 * 60_000 + 999;
+  bus.sweep();
+  assert.equal(bus.retainedStreams(), 0, 'sweep 丟掉了');
+  assert.equal(seqs(bus.replay(b, genB, 0)), 'reset');
+  // 佇列溢出（之後由呼叫的人斷線）也算不訂了。
+  clock = 0;
+  const bus2 = createBus({ bootId: 'b7', retain: 5, now: () => clock });
+  const c = 'trade|SIM:C|regular';
+  const dc = bus2.attach({ maxEvents: 1 });
+  dc.subscribe(c);
+  const genC = bus2.stream(c)!.generation;
+  bus2.publish(trade('SIM:C', 1));
+  bus2.publish(trade('SIM:C', 2));
+  assert.equal(dc.overflowed, true);
+  clock = 5 * 60_000 - 1;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 1);
+  clock = 5 * 60_000 + 1000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0, '溢出那一刻起算');
+  assert.equal(seqs(bus2.replay(c, genC, 0)), 'reset');
+  // 時鐘往回調 10 分鐘（獨立查核第二輪 10）：sweep 不卡住，5 分鐘從往回調之後算。
+  const d = 'trade|SIM:D|regular';
+  const dd = bus2.attach();
+  dd.subscribe(d);
+  bus2.sweep();
+  clock -= 10 * 60_000;
+  bus2.sweep(); // 核心每次 tick 都叫：往回調之後馬上就會看到
+  dd.detach();
+  clock += 5 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0, '往回調之後照常丟');
+  // 往回調以前就沒人訂的：從往回調之後的時間重算，不多留往回調的那一段。
+  const e = 'trade|SIM:E|regular';
+  const de = bus2.attach();
+  de.subscribe(e);
+  de.detach();
+  clock -= 10 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 1);
+  clock += 5 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0, '從往回調之後的時間算 5 分鐘');
+  // 往回調一點點（跨不過沒人訂的起點，第三輪 8）：一樣從往回調之後算 5 分鐘。
+  const f = 'trade|SIM:F|regular';
+  const df = bus2.attach();
+  df.subscribe(f);
+  const t0 = clock + 2000;
+  clock = t0;
+  df.detach();
+  clock = t0 + 4 * 60_000;
+  bus2.sweep();
+  clock = t0 + 3 * 60_000;
+  bus2.sweep();
+  clock = t0 + 7 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 1, '往回調之後才過 4 分鐘');
+  clock = t0 + 8 * 60_000;
+  bus2.sweep();
+  assert.equal(bus2.retainedStreams(), 0);
+});
+
+test('保留區：裝置訂著的時候每一筆都留，滿了只留最近的（陣列跟著長大，第 retain+1 筆開始轉圈）', () => {
+  const bus = createBus({ bootId: 'b4', retain: 3 });
+  const stream = 'trade|SIM:A|regular';
+  const c = bus.attach();
+  c.subscribe(stream);
+  const generation = bus.stream(stream)!.generation;
+  const seqs = (r: ReturnType<typeof bus.replay>) => (r.ok ? r.items.map((d) => d.seq) : 'reset');
+  bus.publish(trade('SIM:A', 1));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 0)), [1]);
+  bus.publish(trade('SIM:A', 2));
+  bus.publish(trade('SIM:A', 3));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 0)), [1, 2, 3]);
+  for (let i = 4; i <= 7; i++) bus.publish(trade('SIM:A', i));
+  assert.deepEqual(seqs(bus.replay(stream, generation, 4)), [5, 6, 7]);
+  assert.equal(seqs(bus.replay(stream, generation, 3)), 'reset');
 });

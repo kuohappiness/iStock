@@ -47,6 +47,16 @@ async function subscribe(s: TestServer, ws: WsClient, instrument: string, extra:
   await s.settle();
 }
 
+
+/**
+ * 逐筆的保留區只留裝置訂過的（記憶體那一串，bus.ts）：用 setDemand 直接向來源訂、沒有裝置的測試，另外掛一個一直訂著的
+ * 收的人，代表之前訂過、現在要 resume 的那台裝置（不然補不了，只會收到 reset）。
+ */
+function retainFor(s: { core: { bus: { attach(): { subscribe(stream: string): unknown } } } }, streams: readonly string[]): void {
+  const keeper = s.core.bus.attach();
+  for (const stream of streams) keeper.subscribe(stream);
+}
+
 test('4a 先後順序：hello 是第一則；每條資料流的 subscribed 在那個世代的第一筆資料之前；逐筆的流水號連續', async (t) => {
   const s = await startServer(t, { start: at('09:30:00') });
   const { cookie } = await s.pair();
@@ -255,6 +265,7 @@ test('退訂時「先送的」佇列裡那條還沒送的一起丟掉：同一�
   const stream = `trade|${id}|regular`;
   s.core.setDemand('keeper', 'viewing', [id]);
   await s.settle();
+  retainFor(s, [stream]);
   await s.advance(10_000);
   const from = { generation: s.core.bus.stream(stream)!.generation, seq: 0 };
   await s.advance(10_000);
@@ -506,6 +517,7 @@ test('resume 補的預算是上限的一半、幾條加起來算：第一條放�
   const targets = [Math.round(0.44 * MAX), Math.round(0.11 * MAX)];
   s.core.setDemand('keeper', 'viewing', ids);
   await s.settle();
+  retainFor(s, streams);
   // 保留的成交要夠補（每條一筆約 300 多位元組）。
   for (let i = 0; i < 60 && !streams.every((st, k) => retainedBytes(st) > targets[k]! + 4096); i++) await s.advance(30_000);
   function retainedBytes(stream: string) {
@@ -553,6 +565,7 @@ test('退訂其中一條：「先送的」佇列只丟那一條的，別條與�
   const [sa, sb] = [`trade|${a}|regular`, `trade|${b}|regular`];
   s.core.setDemand('keeper', 'viewing', [a, b]);
   await s.settle();
+  retainFor(s, [sa, sb]);
   await s.advance(10_000);
   const from = new Map<string, Position>([sa, sb].map((st) => [st, { generation: s.core.bus.stream(st)!.generation, seq: 0 }]));
   await s.advance(10_000);

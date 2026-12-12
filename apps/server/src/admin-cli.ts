@@ -371,6 +371,7 @@ function print(command: string, result: unknown) {
     const labels: Record<string, string> = {
       mode: '行情', serving: '能不能服務', funnel: '轉送', privateHost: '私人網路的網址', devices: '配對的裝置',
       connections: '連著的裝置', tradingDay: '交易日', market: '市場', instruments: '商品清單', queries: '向來源查詢', vault: '保管處', secrets: '保管處的金鑰',
+      memory: '省記憶體的設定',
     };
     for (const [key, value] of Object.entries(result)) {
       const shown = typeof value === 'boolean' ? (value ? '可以' : '不行') : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);

@@ -847,6 +847,7 @@ export function createCore(options: CoreOptions): Core {
     snapshots.tick(now);
     subscriptions.tick();
     alerts.tick();
+    bus.sweep();
     const system = systemNow();
     if (system - lastSnapshotFlush >= SNAPSHOT_FLUSH_MICROS) { snapshots.flush(); lastSnapshotFlush = system; }
     if (!instruments.size && !instrumentsRetrying && system >= nextInstrumentsAt) {

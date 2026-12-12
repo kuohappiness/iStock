@@ -123,10 +123,42 @@ try {
   $version = (Get-Content -LiteralPath (Join-Path $Repo 'tools\toolchain.json') -Raw -Encoding UTF8 | ConvertFrom-Json).node.version
   function ServiceNode { if ([IO.File]::ReadAllText($xmlA) -match '<executable>([^<]+)</executable>') { $Matches[1] } else { '' } }
   Step 'A runs the pinned Node' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
-  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）：-Update 要加回來。
-  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', ''
+  # 記憶體那一串（dev-service.ps1 第 10 點）：註冊時 node 參數（新生代上限、--require 預載）在 main.ts 前面，最後是 --compile-cache-dir
+  # 服務資料夾的 cache，沒有 NODE_COMPILE_CACHE。那個資料夾只有服務帳號、SYSTEM、Administrators 寫得進去（獨立查核第五輪 1）；
+  # 服務跑過一次（上面重開過）之後裡面有存起來的程式（預載在 main.ts 之前檢查過才開），伺服器資料夾裡沒有。
+  $memoryArgs = '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*\\apps\\server\\src\\compile-cache-preload\.cjs&quot; &quot;[^&]*main\.ts&quot;'
+  $cacheA = Join-Path $Base "service\$A\cache"
+  $cacheArg = " --compile-cache-dir &quot;$cacheA&quot;</arguments>"
+  $serviceSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$A")).Translate([Security.Principal.SecurityIdentifier]).Value
+  $xmlText = [IO.File]::ReadAllText($xmlA)
+  Step 'A args start with the memory node flags' ($xmlText -match $memoryArgs) $true
+  Step 'A args end with the compile cache dir' ($xmlText.Contains($cacheArg)) $true
+  Step 'A has no NODE_COMPILE_CACHE' ($xmlText.Contains('NODE_COMPILE_CACHE')) $false
+  Step 'A cache dir owner' ((Get-Acl -LiteralPath $cacheA).GetOwner([Security.Principal.SecurityIdentifier]).Value) 'S-1-5-32-544'
+  Step 'A cache dir writers' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
+  Step 'A compile cache written' ([bool](Get-ChildItem -LiteralPath $cacheA -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
+  Step 'A data dir has no cache' (Test-Path -LiteralPath (Join-Path $DataA 'cache')) $false
+  # 同時拿掉 --serve-status-dir（S5 之前裝的樣子）；node 參數改成別的寫法（前面多一個參數、底線、舊的值、-r 指到別份 repo 的預載）、
+  # 拿掉 --compile-cache-dir、加上環境變數 NODE_COMPILE_CACHE（獨立查核第五輪 2、3、5）：-Update 要改回來。
+  $old = [IO.File]::ReadAllText($xmlA) -replace '<executable>[^<]*</executable>', '<executable>C:\istock-old-node\node.exe</executable>' -replace ' --serve-status-dir &quot;[^&]*&quot;', '' -replace '<arguments>--max-semi-space-size=\d+ --require &quot;[^&]*&quot; ', "<arguments>--no-warnings --max_semi_space_size=4`r`n-r &quot;C:\istock-other\apps\server\src\compile-cache-preload.cjs&quot; " -replace ' --compile-cache-dir &quot;[^&]*&quot;', '' -replace '</service>', "  <env name=`"Node_Compile_Cache`" value=`"C:\istock-elsewhere`"/>`r`n</service>"
   [IO.File]::WriteAllText($xmlA, $old, (New-Object Text.UTF8Encoding($false)))
   Step 'A old-style service args (no --serve-status-dir)' ($old.Contains('--serve-status-dir')) $false
+  Step 'A old-style service args (-r preload elsewhere, no cache dir, env)' (($old.Contains('-r &quot;C:\istock-other') -and -not $old.Contains('--compile-cache-dir') -and $old.Contains('Node_Compile_Cache'))) $true
+  # 存的資料夾多給了一般帳號寫的權限（之前別人加的明確權限，第六輪 2）：-Update 要停下（下面）。
+  & (Join-Path $env:SystemRoot 'System32\icacls.exe') $cacheA '/grant' '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+  Step 'A cache dir has an extra writer before -Update' ((Writers $cacheA).Contains('S-1-5-32-545')) $true
+  # 服務的登錄有 NODE_COMPILE_CACHE（第六輪 5）：-Update 停下、服務設定不動。
+  $regKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$A"
+  New-ItemProperty -LiteralPath $regKey -Name Environment -PropertyType MultiString -Value @('NODE_COMPILE_CACHE=C:\istock-elsewhere') -Force | Out-Null
+  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains('NODE_COMPILE_CACHE') }
+  Remove-ItemProperty -LiteralPath $regKey -Name Environment -ErrorAction SilentlyContinue
+  Step 'A -Update stops on NODE_COMPILE_CACHE in the service registry' $stopped $true
+  Step 'A -Update left the service XML alone when it stopped' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
+  # 存的資料夾有別的帳號的權限（第七到十輪）：-Update 停下、服務設定不動；使用者刪掉那個資料夾之後再跑就建新的。
+  $stopped = try { & $Dev -Name $A -Update; $false } catch { $_.Exception.Message.Contains("存轉好的程式的資料夾 $cacheA 有別的帳號的權限") }
+  Step 'A -Update stops on a cache folder with another writer' $stopped $true
+  Step 'A -Update left the service XML alone (extra writer)' ([IO.File]::ReadAllText($xmlA) -ceq $old) $true
+  Remove-Item -LiteralPath $cacheA -Recurse -Force
   # 之前建過的 Tailscale 排程（執行機沒裝 Tailscale）：-Update 要拿掉，不留著寫舊的地方（第 2 輪審查建議 4）。
   $dummy = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument '/d /c exit 0'
   Register-ScheduledTask -TaskPath '\iStock\' -TaskName "$A-tailscale" -Action $dummy -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount) -Force | Out-Null
@@ -137,6 +169,53 @@ try {
   Step 'A status dir writers after -Update' (Writers $statusA) 'S-1-5-18,S-1-5-32-544'
   Step 'A -Update puts the pinned Node back' ((ServiceNode).EndsWith("\node-$version-win32-x64\node.exe")) $true
   Step 'A -Update keeps manual start' ((Get-Service $A).StartType.ToString()) 'Manual'
+  $xmlText = [IO.File]::ReadAllText($xmlA)
+  Step 'A -Update puts the memory node flags back' ($xmlText -match ($memoryArgs -replace ' &quot;\[\^&\]\*main', ' --no-warnings &quot;[^&]*main')) $true
+  Step 'A -Update drops the old semi-space flag' ([regex]::Matches($xmlText, 'max[-_]semi[-_]space[-_]size').Count) 1
+  Step 'A -Update keeps one preload, from the service repo' ([regex]::Matches($xmlText, 'compile-cache-preload').Count -eq 1 -and -not $xmlText.Contains('istock-other')) $true
+  Step 'A -Update adds the compile cache dir back' ($xmlText.Contains($cacheArg)) $true
+  Step 'A -Update removes NODE_COMPILE_CACHE' ($xmlText -match '(?i)NODE_COMPILE_CACHE') $false
+  Step 'A -Update leaves no temp or backup file' ((Test-Path -LiteralPath "$xmlA.tmp") -or (Test-Path -LiteralPath "$xmlA.bak")) $false
+  Step 'A cache dir writers after -Update' (Writers $cacheA) ((@('S-1-5-18', 'S-1-5-32-544', $serviceSid) | Sort-Object) -join ',')
+  Step 'A -Update starts an empty cache after it was removed' (@(Get-ChildItem -LiteralPath $cacheA -Force).Count) 0
+  & $Dev -Name $A -Update
+  Step 'A second -Update changes nothing' ([IO.File]::ReadAllText($xmlA)) $xmlText
+  # -Update 之後服務還寫得進存的資料夾（第六輪 8）：清空、跑一次、停下（停下時寫出去），要有檔。
+  Stop-Service $A -Force
+  Step 'A stopped before the fresh cache run' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+  Get-ChildItem -LiteralPath $cacheA -Force | Remove-Item -Recurse -Force
+  Start-Service $A
+  Step 'A runs after -Update' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
+  Start-Sleep -Seconds 10
+  # 伺服器真的起來了（啟動失敗的話 -NoRestart 的服務會停下；第七輪 7）。
+  Step 'A still running 10 s after -Update' ((Get-Service $A).Status -eq 'Running') $true
+  Stop-Service $A -Force
+  Step 'A stopped after the fresh cache run' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+  Step 'A writes the cache after -Update' ([bool](Get-ChildItem -LiteralPath $cacheA -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) $true
+  # 存的資料夾裡有連結（獨立查核）：服務照常跑，預載不開（Node 一開就會建版本資料夾，沒有），連結指到的地方沒有多出檔。
+  # 先停服務：停下時 node 可能把存的程式寫回去，清掉再放連結。
+  $compileA = $cacheA
+  $linkTarget = Join-Path $env:TEMP "istock-probe-link-$PID"
+  $link = Join-Path $compileA 'probe-link'
+  New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
+  try {
+    Stop-Service $A -Force
+    Step 'A stopped before the link test' (Wait-For { (Get-Service $A).Status -eq 'Stopped' } 60) $true
+    if ((Get-Service $A).Status -ne 'Stopped') { throw 'A did not stop' }
+    Get-ChildItem -LiteralPath $compileA -Force | Remove-Item -Recurse -Force
+    cmd.exe /d /c mklink /J "$link" "$linkTarget" | Out-Null
+    Step 'A probe junction created' ($LASTEXITCODE) 0
+    Start-Service $A
+    Step 'A runs with a link in the cache' (Wait-For { (Get-Service $A).Status -eq 'Running' } 120) $true
+    Start-Sleep -Seconds 10
+    Step 'A still running 10 s later with a link in the cache' ((Get-Service $A).Status -eq 'Running') $true
+    Step 'A does not open a cache with a link in it' (@(Get-ChildItem -LiteralPath $compileA -Force | Where-Object { $_.Name -ne 'probe-link' }).Count) 0
+    Step 'A writes nothing through the link' (@(Get-ChildItem -LiteralPath $linkTarget -Force -Recurse).Count) 0
+  } finally {
+    if (Test-Path -LiteralPath $link) { cmd.exe /d /c rmdir "$link" | Out-Null }
+    Remove-Item -LiteralPath $linkTarget -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Step 'A probe junction removed' (Test-Path -LiteralPath $link) $false
 
   # ── 一般帳號 ──
   New-Item -ItemType Directory -Force -Path $UserOut | Out-Null

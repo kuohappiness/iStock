@@ -8,6 +8,7 @@
 //   --serve-status-dir（Windows）讀系統排程查好的 Tailscale 轉送狀態的資料夾（installer/dev-service.ps1 給，只有 SYSTEM 與 Administrators 寫得進去）。
 //   它和 --data-dir 一樣信任啟動參數：服務的參數在只有系統管理員改得動的服務設定裡；能改參數的人本來就能換掉要跑的程式。
 //   S3 關掉的是「命令列換掉查詢的指令」這一條，不是「改得到啟動參數的人」；
+//   --compile-cache-dir 存轉好的程式的資料夾：伺服器本身不用，給 main.ts 之前的預載與 main.ts 的檢查讀（compile-cache-rules.cjs）；
 //   --vault memory 用只放在記憶體的保管處（只開模擬行情時才准）。收到 Ctrl+C（SIGINT）或 SIGTERM 時正常關機。
 //   --day、--start-at 讓模擬行情的時鐘從某一天的幾點開始（網頁的端對端測試）；--sim-disconnect HH:MM:SS/秒數 讓模擬行情每天在那個時間斷線；
 //   --operator-sid（Windows，可以給好幾次）伺服器用服務帳號跑時，使用者自己的帳號：讀得到管理通道的通行碼、連得上（6b，installer/dev-service.ps1 會給）。
@@ -44,7 +45,7 @@ const SINOPAC_SUBSCRIPTION_LIMIT = 200;
 const SIM_ONLY = ['clock', 'speed', 'seed', 'day', 'start-at', 'sim-disconnect', 'instruments', 'scenario', 'tailscale'] as const;
 /** 只有接永豐時用的參數。 */
 const SINOPAC_ONLY = ['sinopac-simulation', 'record', 'measure', 'service-log-dir'] as const;
-const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
+const USAGE = '用法：node apps/server/src/main.ts [--self-check] [--data-dir <資料夾>] [--port <埠>] [--clock session|fast] [--speed <倍數>] [--seed <種子>] [--run-for <秒>] [--vault platform|memory] [--tailscale <指令>] [--serve-status-dir <資料夾>] [--compile-cache-dir <資料夾>] [--day YYYY-MM-DD] [--start-at HH:MM[:SS]] [--sim-disconnect HH:MM:SS/秒數] [--instruments <檔數>] [--scenario normal|stress] [--web-root <資料夾>] [--operator-sid <SID>] [--subscription-limit <個數>] [--source sim|sinopac] [--sinopac-simulation] [--record <名稱>] [--measure] [--service-log-dir <資料夾>]';
 /** 網頁 App 打包好的資料夾（pnpm build:web 的輸出）。 */
 const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -66,6 +67,7 @@ export async function run(argv: string[]): Promise<void> {
         vault: { type: 'string' },
         tailscale: { type: 'string' },
         'serve-status-dir': { type: 'string' },
+        'compile-cache-dir': { type: 'string' },
         day: { type: 'string' },
         'start-at': { type: 'string' },
         'sim-disconnect': { type: 'string' },
