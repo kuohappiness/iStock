@@ -156,7 +156,7 @@ export class EditCore {
     }
     if (mode === 'move') {
       const already = ids.length - fresh.length;
-      this.#scheduleRemoval(from!, ids, `已移 ${ids.length} 檔到「${target.name}」${already > 0 ? `（${already} 檔已經在了）` : ''}`, { to, name: target.name, fresh });
+      this.#scheduleRemoval(from!, ids, `已移 ${ids.length} 檔到「${target.name}」${already > 0 ? `（${already} 檔已經在了）` : ''}`, { to, name: target.name });
       return { ok: true };
     }
     const r = await this.add(to, fresh);
@@ -219,7 +219,7 @@ export class EditCore {
     this.#hooks.busy?.(this.#busy);
   }
 
-  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, move?: { to: string; name: string; fresh: readonly InstrumentId[] }): PendingRemoval {
+  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, move?: { to: string; name: string }): PendingRemoval {
     // 上一個還在等 10 秒：現在送出去（畫面上一次只有一個「復原」，不會按到別的那一次）
     this.#pending?.sendNow();
     const removal = move ? this.#access.removeItems(group, ids, { moveTo: move.to }) : this.#access.removeItems(group, ids);
@@ -242,11 +242,12 @@ export class EditCore {
       const now = groups.find((g) => g.id === group);
       const left = now ? ids.filter((id) => now.items.includes(id)).length : 0;
       if (!move) { this.#hooks.say(`${left ? `有 ${left} 檔` : ''}沒有移除：${itemReason(outcome.reason)}`); return; }
-      if (left < ids.length) { this.#hooks.say(`有 ${left} 檔沒有移到「${move.name}」，留在原群組：${itemReason(outcome.reason)}`); return; }
-      // 加入被擋：原群組一檔都沒移除；寫出已經加進去幾檔
+      // 移除那一步沒做完（有的移了、有的留下，例如已經不在目標群組）：寫出留下幾檔
+      if (outcome.reason === 'notInTarget' || (left > 0 && left < ids.length)) { this.#hooks.say(`有 ${left} 檔沒有移到「${move.name}」，留在原群組：${itemReason(outcome.reason)}`); return; }
+      // 加入被擋：原群組一檔都沒移除；寫出目標群組現在有其中幾檔（照送出後的清單算，第 4 輪 3）
       const target = groups.find((g) => g.id === move.to);
-      const added = target ? move.fresh.filter((id) => target.items.includes(id)).length : 0;
-      this.#hooks.say(`沒有移完：${itemReason(outcome.reason)}${added ? `，${added} 檔已經加進「${move.name}」` : ''}，原群組沒有移除`);
+      const inTarget = target ? ids.filter((id) => target.items.includes(id)).length : 0;
+      this.#hooks.say(`沒有移完：${itemReason(outcome.reason)}，原群組沒有移除${inTarget ? `（「${move.name}」裡有其中 ${inTarget} 檔）` : ''}`);
     });
     return removal;
   }

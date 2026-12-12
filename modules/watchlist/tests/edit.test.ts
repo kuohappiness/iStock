@@ -238,7 +238,7 @@ test('WL-1-3 移到：目標群組加入被擋（第二檔被擋）時，原群�
   await settle();
   assert.deepEqual(t.calls.slice(1), ['  send add g2 TW:9101', '  send add g2 TW:9102'], '被擋就停，沒有移除');
   assert.deepEqual(t.groups[0]!.items, ORDER.slice(0, 5));
-  assert.equal(t.said.at(-1), '沒有移完：這個群組滿了（最多 500 檔），1 檔已經加進「持有」，原群組沒有移除');
+  assert.equal(t.said.at(-1), '沒有移完：這個群組滿了（最多 500 檔），原群組沒有移除（「持有」裡有其中 1 檔）');
 });
 
 test('移到、複製到：超過 500 檔時一檔都不加，寫出還能加幾檔', async () => {
