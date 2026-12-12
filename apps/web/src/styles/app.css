@@ -200,15 +200,15 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .phone-back { border: none; background: none; padding: 0; width: 44px; height: 50px; display: flex; align-items: center; justify-content: center; color: var(--text); }
 .phone-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .phone-intraday { flex: 0 0 auto; border-bottom: 1px solid var(--line-soft); }
-/* 換檔列：黏在個股頁最下面（底部快捷列正上方），36 px */
-.phone-switch { position: sticky; bottom: 0; z-index: 3; flex: none; margin-top: auto; display: flex; align-items: center; height: 36px; background: var(--bg); border-top: 1px solid var(--line-soft); }
+/* 換檔列：黏在個股頁最下面（底部快捷列正上方），40 px；字比一般大一號（使用者 2026-12-12） */
+.phone-switch { position: sticky; bottom: 0; z-index: 3; flex: none; margin-top: auto; display: flex; align-items: center; height: 40px; background: var(--bg); border-top: 1px solid var(--line-soft); }
 .phone-switch[hidden] { display: none; }
-.phone-switch button { flex: 1; min-width: 0; height: 44px; margin-top: -8px; display: flex; align-items: flex-end; gap: 6px; padding: 0 0 9px var(--space-xl); border: none; border-radius: 0; background: none; font-size: calc(var(--fs-sm) * 1.08); color: var(--text); }
-.phone-switch .ps-next { justify-content: flex-end; padding: 0 var(--space-xl) 9px 0; }
+.phone-switch button { flex: 1; min-width: 0; height: 44px; margin-top: -8px; display: flex; align-items: flex-end; gap: 6px; padding: 0 0 11px var(--space-xl); border: none; border-radius: 0; background: none; font-size: var(--fs-md); color: var(--text); }
+.phone-switch .ps-next { justify-content: flex-end; padding: 0 var(--space-xl) 11px 0; }
 .ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ps-pct { font-size: var(--fs-sm); flex: none; }
+.ps-pct { font-size: var(--fs-base); flex: none; }
 .ps-arrow { color: var(--accent); flex: none; }
-.ps-pos { flex: none; color: var(--muted); font-size: calc(var(--fs-sm) * 0.92); }
+.ps-pos { flex: none; color: var(--muted); font-size: var(--fs-sm); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 340px; }
