@@ -358,6 +358,20 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     (src) => `switch (k) { case 1: N = ${src}; }`,
     (src) => `class A { N?: T = ${src}; }`,
   ];
+  // 第 4 輪建議修 1：有型別註記的解構 × 另取名稱那張表用的同一批型別（解構後面的型別是物件型別時，要看解構、不是看型別）
+  const annotations = ['T', 'NodeJS.T', 'typeof process', 'A | B', 'A & B', 'A & { x: 1 }', '{ a: 1 } | { b: 2 }', '{ [k: string]: string }',
+    '{ pid: number; x: string }', '{ readonly x: string }', '{ homedir(): string; x(): string }', 'Map<string, { a: number }>'];
+  test('整類：有型別註記的解構 × 每種型別 × 每個來源都擋到', () => {
+    for (const [src, key] of sources) {
+      for (const type of annotations) {
+        for (const text of [
+          `const { pid, ${key} }: ${type} = ${src};`,
+          `async function f({ arch, ${key} }: ${type} = ${src}) {}`,
+          `const { a, ...r }: ${type} = ${src};\nr.${key};`,
+        ]) assert.ok(findPlatformUses(text).length > 0, text);
+      }
+    }
+  });
   test('整類：每個來源 × 每種解構與另取名稱的寫法都擋到', () => {
     for (const [src, key] of sources) {
       for (const make of destructures) {

@@ -515,14 +515,15 @@ export function findPlatformUses(text) {
 
   /**
    * = 左邊：記成另取名稱的名稱（names，有型別註記也算）、解構，或都不是（例如 this.x = …）就 undefined。
-   * 分不出 a: b = … 是型別註記還是解構改名（{ env: e = process.env }）、case 標籤（case 1: p = process）時，兩個名稱都記（多記不會多擋正常的程式）。
+   * 分不出 a: b = … 是型別註記還是解構改名（{ env: e = process.env }）、case 標籤（case 1: p = process）時，兩個名稱都記（多記的名稱在同一個檔剛好又拿來取 platform 這類時會多擋，是大聲的誤擋）。
    */
   function assignTarget(eq) {
     let j = eq - 1;
     if (isPunct(j, '}')) {
       const open = matchingOpen(j);
+      // { K }: { … } = …：冒號前面是 }，一定是「解構: 型別」，看那個解構。
       // e: { [k: string]: string } = … 的型別註記，和 { env: { OS } = process.env } 的巢狀解構加預設值分不出來：名稱與解構都看
-      if (open > 0 && isPunct(open - 1, ':')) return { pattern: j, names: declared(open - 1)?.names };
+      if (open > 0 && isPunct(open - 1, ':')) { const d = declared(open - 1); return { pattern: d?.pattern ?? j, names: d?.names }; }
       // p: A & { x: 1 } = …、e: { a: 1 } | { b: 2 } = …：型別的一部分，往回找冒號（下面的迴圈）
       if (!(open > 0 && (isPunct(open - 1, '|') || isPunct(open - 1, '&')))) return { pattern: j };
     }
