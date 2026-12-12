@@ -6,6 +6,7 @@
 // 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
 import { createSwitchBar } from './switch-bar.ts';
+import { isBackSwipe } from './swipe.ts';
 import { onPhonePrefs, phoneTrades } from '../phone-prefs.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
@@ -54,6 +55,22 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   back.addEventListener('click', () => show('list'));
   stockNav.append(back);
   stock.append(stockNav);
+  // 個股頁往右滑回自選股（使用者 2026-12-12）：一根手指、大致水平、夠遠夠快（swipe.ts）。
+  // 從自己要用手指拖的地方（標了 data-own-gesture，例如解開鎖定的 K 線圖）開始的不算。
+  let swipeStart: { x: number; y: number; t: number } | undefined;
+  stock.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    const own = e.target instanceof Element && e.target.closest('[data-own-gesture]');
+    swipeStart = e.touches.length === 1 && t && !own ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : undefined;
+  }, { passive: true });
+  stock.addEventListener('touchmove', (e) => { if (e.touches.length > 1) swipeStart = undefined; }, { passive: true });
+  stock.addEventListener('touchend', (e) => {
+    const t = e.changedTouches[0];
+    const start = swipeStart;
+    swipeStart = undefined;
+    if (start && t && isBackSwipe(t.clientX - start.x, t.clientY - start.y, e.timeStamp - start.t)) show('list');
+  }, { passive: true });
+  stock.addEventListener('touchcancel', () => { swipeStart = undefined; }, { passive: true });
   // 編輯時自選股上面的一列：搜尋加入（外殼的指令列，打名稱也找得到）、完成
   const editBar = document.createElement('div');
   editBar.className = 'phone-edit';
