@@ -435,7 +435,10 @@ test('改善 15：服務的 Node 不對、有人在電腦前：用系統管理�
   const elevate = fake.calls.findIndex((c) => c.includes('-EncodedCommand'));
   const restart = fake.calls.findIndex((c) => c.includes('Restart-Service'));
   assert.ok(elevate >= 0 && restart > elevate, '先換 Node 再重開');
-  assert.match(fake.calls[elevate], /-Verb RunAs/);
+  assert.match(fake.calls[elevate], /-Verb RunAs -Wait -PassThru/);
+  assert.match(fake.calls[elevate], /'-ExecutionPolicy','Bypass'/);
+  assert.match(fake.calls[elevate], /\$ErrorActionPreference = 'Stop'/);
+  assert.match(fake.calls[elevate], /if \(\$p\.ExitCode -ne 0\) \{ exit 1 \}/);
   const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(fake.calls[elevate])[1];
   const inner = Buffer.from(encoded, 'base64').toString('utf16le');
   assert.ok(inner.includes(`& '${win32.join(clone, 'installer', 'dev-service.ps1')}' -Name istock -Update`), inner);
@@ -458,14 +461,14 @@ test('改善 15：換 Node 的確認視窗按「否」，或換過還是不對�
 test('改善 15：系統管理員視窗跑的指令：路徑有中文、空白、單引號也照樣叫到 dev-service.ps1 -Name -Update；它失敗時結束代碼 1', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'istock-elevate-'));
   temps.push(dir);
-  const repo = join(dir, "程式 開發's repo");
+  const repo = join(dir, "程式 開發's O’Brien repo");
   const out = join(dir, 'called.txt');
   const stub = (body) => write(repo, 'installer/dev-service.ps1', `\ufeffparam([string]$Name, [switch]$Update)\n${body}\n`);
-  const run = () => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', devServiceUpdateCommand('istock', repo)], { encoding: 'utf8', input: '\r\n', timeout: 60_000 });
+  const run = () => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', devServiceUpdateCommand('istock-test', repo)], { encoding: 'utf8', input: '\r\n', timeout: 60_000 });
   stub(`Set-Content -LiteralPath '${out.replace(/'/g, "''")}' -Value "$Name|$Update"`);
   const ok = run();
   assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
-  assert.equal(readFileSync(out, 'utf8').trim(), 'istock|True');
+  assert.equal(readFileSync(out, 'utf8').trim(), 'istock-test|True');
   stub("throw '假的失敗'");
   const failed = run();
   assert.equal(failed.status, 1, `${failed.stdout}\n${failed.stderr}`);
@@ -498,7 +501,7 @@ test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到
 });
 
 
-test('改善 15（Windows 實跑）：toolchain.json 改了，PATH 上第一個 node 是別的版本：照樣先接上固定的 Node，pnpm install 過了 engineStrict', { skip: process.platform !== 'win32' && '只在 Windows 跑', timeout: 300_000 }, () => {
+test('改善 15（Windows 實跑）：toolchain.json 改了，PATH 上第一個 node 是別的版本：照樣先接上固定的 Node，pnpm install 過了 engineStrict', { skip: process.platform !== 'win32' && '只在 Windows 跑', timeout: 300_000 }, (t) => {
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
   const { origin, clone } = repos({ recorded: false });
   for (const file of ['.gitattributes', 'package.json', 'pnpm-workspace.yaml', 'tools/toolchain.json', 'tools/toolchain.mjs', 'tools/update-server.mjs', 'tools/windows-service.mjs']) {
@@ -523,10 +526,14 @@ test('改善 15（Windows 實跑）：toolchain.json 改了，PATH 上第一個 
   // PATH：pnpm 在，但第一個 node 是執行機自己裝的（舊版的一鍵更新就是用它裝套件而被擋）；沒有的話照樣跑，至少走過整條路。
   const system = 'C:\\Program Files\\nodejs';
   const vars = prependPath(process.env, [pnpmBin, ...(existsSync(join(system, 'node.exe')) ? [system] : [])]);
-  const result = spawnSync(process.execPath, [join(clone, 'tools', 'update-server.mjs'), '--service', 'istock-ci-none'], { cwd: clone, encoding: 'utf8', env: vars, input: '', timeout: 240_000 });
+  const result = spawnSync(process.execPath, [join(clone, 'tools', 'update-server.mjs'), '--service', 'istock-ci-none', '--yes'], { cwd: clone, encoding: 'utf8', env: vars, input: '', timeout: 240_000 });
   const out = `${result.stdout}\n${result.stderr}`;
   assert.match(out, /裝固定版本的 Node 與 pnpm、裝套件、打包網頁 App、重開伺服器/, out);
   assert.doesNotMatch(out, /裝固定版本的 Node 與 pnpm 失敗|裝套件失敗|打包網頁 App 失敗/, out);
   // 執行機上沒有這個服務：停在重開（沒有人在電腦前，不跳確認視窗）。
+  assert.doesNotMatch(out, /現在是盤中/, out);
   assert.match(out, /伺服器沒有重開成功/, out);
+  // 執行機自己裝的 Node 在不在 engines 範圍裡（在的話這個測試沒驗到舊 Node 被擋的那條路）。
+  const own = spawnSync(join(system, 'node.exe'), ['--version'], { encoding: 'utf8' });
+  t.diagnostic(`執行機自己的 Node：${own.stdout?.trim() || '沒有'}`);
 });

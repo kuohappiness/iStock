@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClock, createSimAdapter, DEFAULT_CONFIG } from '@istock/adapter-sim';
 import type { ManualClock } from '@istock/adapter-sim';
+import { adminKeyFile } from '../src/admin/channel.ts';
+import { connectAdmin } from '../src/admin/client.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { openStorage } from '../src/storage/storage.ts';
@@ -152,10 +154,18 @@ test('改善 15：伺服器還在啟動（核心在等來源）時跑 doctor，�
   assert.equal((await cli(['set-host', '--data-dir', dir], 'example-host.example.ts.net\n')).code, 0); // leak-ok: 自編的測試主機名稱
   const early = await cli(['doctor', '--data-dir', dir]);
   assert.equal(early.code, 3, `還在啟動不是沒通過（結束代碼 3）：${early.stdout}${early.stderr}`);
-  assert.match(early.stdout, /^還在啟動｜從這台電腦的區網與私人網路位址連不上伺服器[^\n]*｜伺服器還在啟動[^\n]*等一兩分鐘再跑一次 doctor$/m);
+  assert.match(early.stdout, /^還在啟動｜從這台電腦的區網與私人網路位址連不上伺服器[^\n]*｜伺服器還在啟動[^\n]*等一兩分鐘再跑一次 doctor；[^\n]*istock-admin status[^\n]*$/m);
   assert.match(early.stdout, /^還在啟動｜對裝置的連線只聽 127\.0\.0\.1｜伺服器還在啟動/m);
   assert.doesNotMatch(early.stdout, /^沒通過｜(從這台電腦|對裝置的連線)/m);
   assert.match(early.stdout, /^還沒查完：2 項要等伺服器啟動好才查得了，等一兩分鐘再跑一次 doctor/m);
+  // 管理通道回的：沒查到的項目 ok 是 false（只看 ok 的舊版 istock-admin 不會當成通過）、帶 pending。
+  const client = await within(connectAdmin(currentPlatform().adminEndpoint(dir), Buffer.from(readFileSync(adminKeyFile(dir), 'utf8'), 'hex')), '管理通道的互相確認');
+  try {
+    const checks = await within(client.call('doctor'), 'doctor') as { name: string; ok: boolean; pending?: boolean }[];
+    const connection = checks.filter((c) => c.pending);
+    assert.equal(connection.length, 2);
+    for (const c of connection) assert.equal(c.ok, false, c.name);
+  } finally { client.close(); }
   release();
   const outcome = await running;
   assert.ok(outcome.ok, '伺服器啟動好了');

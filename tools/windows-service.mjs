@@ -91,7 +91,8 @@ export function updateServiceNode(name, repo, run) {
 
 /** 系統管理員身分的那個視窗要跑的指令（給 -EncodedCommand 的 base64；Windows 的測試不跳確認視窗、直接跑它）。 */
 export function devServiceUpdateCommand(name, repo) {
-  const script = win32.join(repo, 'installer', 'dev-service.ps1').replace(/'/g, "''");
+  // PowerShell 把 ‘ ’ ‚ ‛ 也當單引號：一起重複一次（只跳脫 ' 的話，這類字會讓字串提早結束）。
+  const script = win32.join(repo, 'installer', 'dev-service.ps1').replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&');
   const inner = `try { & '${script}' -Name ${name} -Update; exit 0 } ` +
     `catch { Write-Host $_.Exception.Message; Read-Host '服務的 Node 沒有換成（原因在上面），按 Enter 關閉'; exit 1 }`;
   return Buffer.from(inner, 'utf16le').toString('base64');

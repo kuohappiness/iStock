@@ -2,7 +2,7 @@
 // 伺服器剛啟動、對裝置的連線還沒開時，查不了的項目是「還在啟動」：不算通過，也不算沒通過（骨架回顧改善 15）。
 
 /** 伺服器還在啟動時，那幾項的說明。 */
-export const STARTING_DETAIL = '伺服器還在啟動（登入來源、載入商品清單），對裝置的連線還沒開：等一兩分鐘再跑一次 doctor';
+export const STARTING_DETAIL = '伺服器還在啟動（登入來源、載入商品清單），對裝置的連線還沒開：等一兩分鐘再跑一次 doctor；過了幾分鐘還是這樣，看 istock-admin status 的來源與商品清單，與伺服器的 log';
 
 /** doctor 的一項：伺服器還在啟動、查不了的項目帶 pending（不算通過，也不算沒通過）。 */
 export interface DoctorCheck { name: string; ok: boolean; detail: string; pending?: boolean }
