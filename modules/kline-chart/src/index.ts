@@ -325,11 +325,24 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   linesActions.append(addLine, resetLines);
   linesBox.append(linesTitle, linesList, linesActions, linesError);
   const closeLines = () => { linesBox.hidden = true; linesButton.setAttribute('aria-expanded', 'false'); };
-  linesButton.addEventListener('click', () => {
+  const toggleLines = () => {
     linesBox.hidden = !linesBox.hidden;
     linesButton.setAttribute('aria-expanded', String(!linesBox.hidden));
     if (!linesBox.hidden) { closeMore(); linesError.textContent = ''; renderLines(); }
-  });
+  };
+  linesButton.addEventListener('click', toggleLines);
+  // 手機：週期列放不下「均線」，收進「更多」的最下面（使用者 2026-12-12）；關掉均線面板時焦點回到「更多」
+  const linesHome = phone ? moreButton : linesButton;
+  if (phone) {
+    const entry = document.createElement('button');
+    entry.type = 'button';
+    entry.className = 'kl-more-lines';
+    entry.textContent = '均線設定';
+    entry.setAttribute('aria-controls', linesBox.id);
+    // 「更多」收起來時按鈕跟著藏住，焦點放回「更多」：Esc 收得起均線面板
+    entry.addEventListener('click', () => { closeMore(); toggleLines(); linesHome.focus({ preventScroll: true }); });
+    more.append(entry);
+  }
 
   /** 改了這個週期的線：存起來、重畫（要的暖機變多時重拿 K 線）。 */
   const changeLines = (next: Line[] | undefined) => {
@@ -389,7 +402,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (!row || !control) return;
     const rows = linesList.querySelectorAll<HTMLElement>('.kl-line-row');
     const same = linesList.querySelector<HTMLElement>(`.kl-line-row[data-line="${row.dataset.line}"]`) ?? rows[rows.length - 1];
-    const target = same?.querySelectorAll<HTMLElement>(control)[paramIndex] ?? (addLine.disabled ? linesButton : addLine);
+    const target = same?.querySelectorAll<HTMLElement>(control)[paramIndex] ?? (addLine.disabled ? linesHome : addLine);
     target.focus({ preventScroll: true });
   };
   const paintLines = () => {
@@ -480,7 +493,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const was = active instanceof HTMLElement && bar.contains(active) ? active : null;
     const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
     if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
-    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, linesButton, linesBox);
+    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, ...(phone ? [] : [linesButton]), linesBox);
     if (!more.hidden) renderMore();
     if (!was || document.activeElement === was) return;
     const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
@@ -507,7 +520,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       const typing = document.activeElement;
       if (typing instanceof HTMLInputElement && typing.classList.contains('kl-line-param')) typing.value = typing.defaultValue;
       closeLines();
-      linesButton.focus();
+      linesHome.focus();
       return;
     }
     const target = e.target as HTMLElement | null;
@@ -572,7 +585,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let current: InstrumentId | undefined;
   // 手機：圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線
   if (phone) candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
-  const tags = phone ? createPriceTags({ context, holder, chart, candles, current: () => current, decimals: () => decimals, accent: () => colors.accent }) : undefined;
+  const tags = phone ? createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent }) : undefined;
   let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];

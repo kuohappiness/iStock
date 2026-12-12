@@ -2,11 +2,13 @@
 // - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
 // - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
 // - 點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
+// - 觸發過的提醒（最近 7 天的紀錄）：那一根 K 棒上方一個重點色的小鈴鐺（哪一根由 bells.ts 算）。
 // 標籤是疊在圖上的 HTML（圖表的標籤只能整塊塗滿顏色）；位置跟著價格軸的比例，資料、縮放、捲動變了就在下一個畫面重放。
 import { LineStyle } from 'lightweight-charts';
-import type { IChartApi, IPriceLine, ISeriesApi } from 'lightweight-charts';
-import { formatPrice } from '@istock/sdk';
-import type { InstrumentId, PanelContext } from '@istock/sdk';
+import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
+import { chartTime, formatPrice } from '@istock/sdk';
+import type { Bar, InstrumentId, PanelContext } from '@istock/sdk';
+import { bellBars } from './bells.ts';
 
 export interface PriceTagsDeps {
   context: PanelContext<HTMLElement>;
@@ -14,6 +16,8 @@ export interface PriceTagsDeps {
   chart: IChartApi;
   candles: ISeriesApi<'Candlestick'>;
   current(): InstrumentId | undefined;
+  /** 圖上這一檔、這個週期的 K 棒（照時間排好）。 */
+  bars(): readonly Bar[];
   decimals(): number;
   /** 重點色（主題的 --accent）。 */
   accent(): string;
@@ -31,6 +35,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   const lines = new Map<string, { line: IPriceLine; tag: HTMLButtonElement; level: number }>();
   // 現價的點狀橫線和標籤同色（漲跌對參考價，不是最後一根 K 棒的紅綠）：顏色從標籤算好的樣式拿，不寫死
   let lastLine: IPriceLine | undefined;
+  const bells: HTMLElement[] = [];
   let frame = 0;
 
   const scale = () => 10 ** deps.decimals();
@@ -85,6 +90,37 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       candles.removePriceLine(lastLine);
       lastLine = undefined;
     }
+    drawBells(id);
+  };
+  /** 觸發過的提醒的鈴鐺：一根 K 棒一個，放在最高價上方；捲出圖外的藏起來。 */
+  const drawBells = (id: InstrumentId | undefined) => {
+    const bars = deps.bars();
+    const at = id ? bellBars(context.alerts.events(), id, bars) : [];
+    while (bells.length < at.length) {
+      const bell = document.createElement('span');
+      bell.className = 'kl-bell';
+      bell.setAttribute('aria-hidden', 'true');
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      const body = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      body.setAttribute('d', 'M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z');
+      const clapper = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      clapper.setAttribute('d', 'M10 21a2 2 0 0 0 4 0');
+      svg.append(body, clapper);
+      bell.append(svg);
+      layer.append(bell);
+      bells.push(bell);
+    }
+    const width = chart.paneSize(0).width;
+    bells.forEach((bell, i) => {
+      const bar = i < at.length ? bars[at[i]!] : undefined;
+      const x = bar && id ? chart.timeScale().timeToCoordinate(chartTime(bar.start, id) as UTCTimestamp) : null;
+      const y = bar ? candles.priceToCoordinate(bar.high / scale()) : null;
+      bell.hidden = x === null || y === null || x < 0 || x > width || y < 12;
+      if (bell.hidden) return;
+      bell.style.left = `${Math.round(x! - 5)}px`;
+      bell.style.top = `${Math.round(y! - 14)}px`;
+    });
   };
   const update = () => { if (!frame) frame = requestAnimationFrame(draw); };
 
