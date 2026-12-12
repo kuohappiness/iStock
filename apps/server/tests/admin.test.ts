@@ -485,13 +485,14 @@ test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-
   await assert.rejects(within(third.call('garbled'), '不是 JSON 的回應'), (error: Error) => !(error instanceof ResponseTooLongError) && !/回應太長/.test(error.message));
 });
 
-test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超過上限都報「不是這個伺服器」', async (t) => {
+test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超過上限、一直不送換行都報「不是這個伺服器」', async (t) => {
   const passcode = randomBytes(32);
   const long = `${JSON.stringify({ t: 'challenge', nonce: 'a'.repeat(64), proof: 'b'.repeat(64), pad: 'x'.repeat(MAX_LINE) })}\n`;
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: long }), passcode), 'challenge 太長'), NotServerError);
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: 'x'.repeat(MAX_LINE * 2) }), passcode), 'challenge 一直沒有換行'), NotServerError);
   const ready = `${JSON.stringify({ t: 'ready', pad: 'x'.repeat(MAX_LINE) })}\n`;
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready }), passcode), 'ready 太長'), NotServerError);
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready: 'x'.repeat(MAX_LINE * 2) }), passcode), 'ready 一直沒有換行'), NotServerError);
 });
 
 /** 記下每一筆 log 的假 logger：看記了哪些欄位、有沒有帶出結果。 */

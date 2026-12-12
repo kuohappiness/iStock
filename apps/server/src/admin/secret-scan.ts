@@ -37,7 +37,7 @@ export const CHUNK = 256 * 1024;
 const YIELD_MS = 5;
 /** 段與段之間重疊幾個位元組：最長的比對片段（WHOLE_MAX 個字）寫成 UTF-16 是兩倍，跨段的也要完整落在重疊裡。 */
 const CHUNK_OVERLAP = 2 * WHOLE_MAX;
-/** 送給服務的字段最長幾個字：更長的切成重疊 OVERLAP 個字的幾段（管理通道一行最多 64 KB）。 */
+/** 送給服務的字段最長幾個字：更長的切成重疊 OVERLAP 個字的幾段（管理通道一行最多 65,536 個字）。 */
 export const TOKEN_MAX = 1000;
 /** 切開的字段之間重疊幾個字：最長的比對片段（WHOLE_MAX）減 1，跨過切點的也在其中一段裡。 */
 export const OVERLAP = WHOLE_MAX - 1;
