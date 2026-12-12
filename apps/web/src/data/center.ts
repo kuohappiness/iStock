@@ -147,13 +147,13 @@ export class DataCenter implements DeviceData {
       onIncompatible: options.onIncompatible,
     }, () => performance.now());
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') { this.fromBackground = true; this.#pendingDeletes.flushAll(); return; }
+      if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); return; }
       if (this.#pendingSnapshot) void this.#reloadSnapshots();
       // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
       void this.alerts.load().catch(() => undefined);
     });
-    // 關掉分頁、離開這一頁：等著刪除的群組現在送（送不送得出去看瀏覽器；沒送出去的群組還在，往安全的那邊錯）
-    window.addEventListener('pagehide', () => this.#pendingDeletes.flushAll());
+    // 關掉分頁、離開這一頁：等著刪除的群組、移除的股票現在送（送不送得出去看瀏覽器；沒送出去的還在，往安全的那邊錯）
+    window.addEventListener('pagehide', () => this.flushGroupDeletes());
     // 只有快照的那幾檔會隨時間變舊：💡 每 30 秒重新判斷一次（畫面上是灰的或不是）。
     setInterval(() => { for (const id of this.#quotes.keys()) this.#dirty.add(id); this.#schedule(); }, 30_000);
   }
@@ -571,13 +571,55 @@ export class DataCenter implements DeviceData {
     return r;
   }, () => { for (const fn of this.#watchlistListeners) fn(); });
 
-  /** 等著刪除的群組現在就送（離開看盤的頁面時，主程式叫這個）。 */
-  flushGroupDeletes(): void { this.#pendingDeletes.flushAll(); }
+  /**
+   * 移除股票的 10 秒復原（自選股第 1 段第 3 點）：一批是一次移除的那幾檔，時間到才一檔一檔送 remove。
+   * 送出去以前 add() 同一檔，就從這一批拿掉（畫面上又出現、不會被移除）。
+   */
+  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId> }>(async (_key, batch) => {
+    let reason: string | undefined;
+    const removed: InstrumentId[] = [];
+    for (const instrument of [...batch.instruments]) {
+      const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
+      // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
+      if (r.ok || r.reason === 'unknownGroup') { removed.push(instrument); continue; }
+      reason = r.reason ?? '沒有移除';
+      break;
+    }
+    // 送出去了、沒等到回應：重拿清單，以伺服器為準（拿不到就照「沒有回應」回，那幾檔還在畫面上，往安全的那邊錯）
+    if (reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
+    // 伺服器推的變動通常比結果先到；沒先到的話這裡先拿掉送成功的，回應到的那一刻不會又閃出來一下
+    const group = this.#watchlist.groups.find((g) => g.id === batch.groupId);
+    if (group && removed.some((id) => group.items.includes(id))) {
+      const gone = new Set(removed);
+      this.#watchlist = { ...this.#watchlist, groups: this.#watchlist.groups.map((g) => (g === group ? { ...g, items: g.items.filter((id) => !gone.has(id)) } : g)) };
+      this.#watchlistChanged();
+    }
+    if (reason === undefined) return { ok: true };
+    const left = this.#watchlist.groups.find((g) => g.id === batch.groupId)?.items.filter((id) => batch.instruments.has(id)) ?? [];
+    return left.length ? { ok: false, reason } : { ok: true };
+  }, () => { for (const fn of this.#watchlistListeners) fn(); });
+  #removalSeq = 0;
+
+  /** 這個群組裡等著移除（還藏著）的股票；sent 是已經送出去的那幾批。 */
+  #hiddenItems(groupId: string): Map<InstrumentId, { sent: boolean; instruments: Set<InstrumentId> }> {
+    const out = new Map<InstrumentId, { sent: boolean; instruments: Set<InstrumentId> }>();
+    for (const { payload, sent } of this.#pendingRemovals.entries()) {
+      if (payload.groupId !== groupId) continue;
+      for (const id of payload.instruments) out.set(id, { sent, instruments: payload.instruments });
+    }
+    return out;
+  }
+
+  /** 等著刪除的群組、移除的股票現在就送（離開看盤的頁面、切到背景、關掉分頁時）。 */
+  flushGroupDeletes(): void { this.#pendingDeletes.flushAll(); this.#pendingRemovals.flushAll(); }
 
   readonly watchlist: WatchlistAccess = {
     groups: (): WatchlistGroupView[] => this.#watchlist.groups
       .filter((g) => !this.#pendingDeletes.hidden(g.id))
-      .map((g) => ({ id: g.id, name: g.name, revision: g.revision, items: g.items })),
+      .map((g) => {
+        const hidden = this.#hiddenItems(g.id);
+        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items };
+      }),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
     current: () => {
@@ -595,6 +637,14 @@ export class DataCenter implements DeviceData {
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;
+      // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）
+      const hidden = group ? this.#hiddenItems(group).get(id) : undefined;
+      if (hidden && !hidden.sent) {
+        hidden.instruments.delete(id);
+        for (const fn of this.#watchlistListeners) fn();
+        return { ok: true };
+      }
+      if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
       // 已經在那個群組裡：伺服器會當成做過了（不重複加），這裡先擋下來，畫面才寫得出「已經在裡面」。
       if (group && this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: false, reason: 'duplicate' };
       if (!group) {
@@ -605,13 +655,22 @@ export class DataCenter implements DeviceData {
       return this.#watchlistCommand({ op: 'add', groupId: group, instrument: id });
     },
     remove: (groupId, instrument) => this.#watchlistCommand({ op: 'remove', groupId, instrument }),
+    removeItems: (groupId, instruments) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments) }),
+    resolve: (text) => this.resolve(text),
     createGroup: async (name) => {
       const groupId = `g${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
       const r = await this.#watchlistCommand({ op: 'createGroup', groupId, name: name.trim() });
       return r.ok ? { ...r, groupId } : r;
     },
     renameGroup: (groupId, revision, name) => this.#watchlistCommand({ op: 'renameGroup', groupId, revision, name: name.trim() }),
-    reorder: (groupId, revision, instruments) => this.#watchlistCommand({ op: 'reorder', groupId, revision, instruments: [...instruments] }),
+    reorder: (groupId, revision, instruments) => {
+      // 等著移除的股票在伺服器上還在：留在原本的位置一起送，伺服器才認得是同一組股票，復原之後也回到原本的位置
+      const hidden = this.#hiddenItems(groupId);
+      const items = this.#watchlist.groups.find((g) => g.id === groupId)?.items ?? [];
+      const visible = [...instruments];
+      const full = hidden.size ? items.flatMap((id) => (hidden.has(id) && !instruments.includes(id) ? [id] : visible.length ? [visible.shift()!] : [])) : [];
+      return this.#watchlistCommand({ op: 'reorder', groupId, revision, instruments: hidden.size ? [...full, ...visible] : [...instruments] });
+    },
     reorderGroups: (revision, groupIds) => {
       // 等著刪除的群組在伺服器上還在：留在原本的位置一起送，伺服器才認得是同一組群組，復原之後也回到原本的位置（審查 m3）。
       const visible = [...groupIds];
