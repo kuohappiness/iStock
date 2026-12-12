@@ -66,7 +66,8 @@ export function itemReason(reason: string | undefined): string {
     case 'tooManyItems': return `這個群組滿了（最多 ${MAX_ITEMS} 檔）`;
     case 'badInstrument': return '找不到這個代號';
     case 'duplicate': return '已經在這個群組裡';
-    case 'notInTarget': return '目標群組裡已經沒有這幾檔（另一台裝置改過，或剛復原），留在原群組';
+    case 'targetDeleted': return '目標群組刪掉了';
+    case 'notInTarget': return '目標群組裡已經沒有這幾檔（另一台裝置拿掉了，或群組正要刪除）';
     case 'staleRevision':
     case 'notSameItems':
     case 'unknownGroup': return '已被另一台裝置更新，畫面是最新的了，請再試一次';
@@ -100,13 +101,11 @@ export class EditCore {
   readonly selection = new Selection();
   readonly #access: WatchlistAccess;
   readonly #hooks: EditHooks;
-  /** 畫面上的那一個可以復原的移除（新的移除開始時，上一個馬上送）。 */
+  /** 畫面上的那一個可以復原的移除或移到（新的開始時，上一個馬上送）。 */
   #pending: PendingRemoval | undefined;
+  /** 等著的那一個是移到哪個群組（移除的是 undefined）。 */
+  #pendingMoveTo: string | undefined;
   #busy = false;
-  /** 面板關掉了：還在加的移到，加完不再從原群組移除（復原的提示已經不在畫面上；獨立查核第 1 輪建議 2）。 */
-  #disposed = false;
-  /** 移到的復原還在拿掉目標群組那幾檔：下一次的移到、加入等它做完（獨立查核第 2 輪 1）。 */
-  #settling: Promise<unknown> = Promise.resolve();
 
   constructor(access: WatchlistAccess, hooks: EditHooks) {
     this.#access = access;
@@ -131,15 +130,17 @@ export class EditCore {
   remove(ids: readonly InstrumentId[] = this.selected()): PendingRemoval | undefined {
     const group = this.#hooks.group();
     if (!group || !ids.length || this.#busy) return undefined;
-    return this.#scheduleRemoval(group, ids, `已移除 ${ids.length} 檔`, async () => true);
+    return this.#scheduleRemoval(group, ids, `已移除 ${ids.length} 檔`);
   }
 
   /**
-   * 移到、複製到另一個群組（第 1 段第 4 點）：先加進目標群組（已經在的不重複加），都成功了，移到才從原群組移除（走 10 秒復原）。
-   * 中途被擋時原群組不動，股票兩邊都在、不會不見。超過 500 檔時一檔都不加，寫出原因。
+   * 移到、複製到另一個群組（第 1 段第 4 點）。超過 500 檔時一檔都不加，寫出原因。
+   * 複製：現在就一檔一檔加進目標群組（已經在的不重複加），被擋就停。
+   * 移到：和移除一樣先藏起來、10 秒內可以復原；時間到（或切到背景、離開、換群組）主程式才先加進目標群組，
+   * 都加好了才從原群組移除，被擋的話原群組一檔都不移除（removeItems 的 moveTo）。
+   * 復原時什麼都還沒送，不用回頭拿掉目標群組的：沒有「復原到一半另一台又改了」的情況（獨立查核第 1～3 輪 R2、第 2 輪 1、第 3 輪 1、2）。
    */
   async transfer(mode: TransferMode, to: string, ids: readonly InstrumentId[] = this.selected()): Promise<WatchlistResult> {
-    await this.#settling;
     const from = this.#hooks.group();
     const target = this.#access.groups().find((g) => g.id === to);
     if (!ids.length || this.#busy || (mode === 'move' && (!from || from === to))) return { ok: false, reason: 'nothing' };
@@ -153,56 +154,31 @@ export class EditCore {
       this.#hooks.say(`「${target.name}」放不下：一個群組最多 ${MAX_ITEMS} 檔，還能加 ${room} 檔`);
       return { ok: false, reason: 'tooManyItems' };
     }
+    if (mode === 'move') {
+      const already = ids.length - fresh.length;
+      this.#scheduleRemoval(from!, ids, `已移 ${ids.length} 檔到「${target.name}」${already > 0 ? `（${already} 檔已經在了）` : ''}`, { to, name: target.name, fresh });
+      return { ok: true };
+    }
     const r = await this.add(to, fresh);
     const already = ids.length - fresh.length + r.already.length;
-    const alreadyText = already > 0 ? `（${already} 檔已經在了）` : '';
     if (r.failed) {
       const done = r.added.length ? `，${r.added.length} 檔已經加進「${target.name}」` : '';
-      this.#hooks.say(`沒有${mode === 'move' ? '移' : '複製'}完：${itemReason(r.failed.reason)}${done}${mode === 'move' ? '，原群組沒有移除' : ''}`);
+      this.#hooks.say(`沒有複製完：${itemReason(r.failed.reason)}${done}`);
       return { ok: false, reason: r.failed.reason };
     }
     this.selection.clear();
     this.#hooks.selectionChanged();
-    if (mode === 'copy') {
-      this.#hooks.say(`已複製 ${ids.length} 檔到「${target.name}」${alreadyText}`);
-      return { ok: true };
-    }
-    // 加的時候面板關掉了：不從原群組移除（復原的提示沒地方出現），股票兩邊都在
-    if (this.#disposed) return { ok: false, reason: 'disposed' };
-    const added = r.added;
-    // 復原：原群組的移除不送，剛加進目標群組的那幾檔拿掉（本來就在目標群組的不動）；拿不掉的寫出來（獨立查核第 1 輪 R2）
-    // 送的那一刻那一檔已經不在目標群組（另一台移走、剛復原拿掉），就不從原群組移除（onlyIfIn；R1、R2）
-    // 原群組那一檔已經不在了（另一台移除了）的，目標群組的不拿掉：那是最後一份（第 2 輪 1）
-    this.#scheduleRemoval(from!, ids, `已移 ${ids.length} 檔到「${target.name}」${alreadyText}`, () => {
-      const cleanup = (async () => {
-        this.#setBusy(true);
-        let failed: WatchlistResult | undefined;
-        let left = 0;
-        let kept = 0;
-        try {
-          for (const id of added) {
-            if (!this.#access.groups().find((g) => g.id === from)?.items.includes(id)) { kept++; continue; }
-            const x = await this.#access.remove(to, id);
-            if (!x.ok && x.reason !== 'unknownGroup') { failed ??= x; left++; }
-          }
-        } finally {
-          this.#setBusy(false);
-        }
-        if (failed) this.#hooks.say(`原群組都回來了，但「${target.name}」有 ${left} 檔沒拿掉：${itemReason(failed.reason)}`);
-        else if (kept) this.#hooks.say(`原群組已經沒有其中 ${kept} 檔（另一台裝置改過），留在「${target.name}」`);
-        return true;
-      })();
-      this.#settling = cleanup;
-      return cleanup;
-    }, to);
+    this.#hooks.say(`已複製 ${ids.length} 檔到「${target.name}」${already > 0 ? `（${already} 檔已經在了）` : ''}`);
     return { ok: true };
   }
+
+  /** 換到別的群組時：等著的移到現在送（不然打開目標群組，剛移過去的 10 秒內看不到）。等著的移除照樣等。 */
+  groupChanged(): void { if (this.#pendingMoveTo !== undefined) this.#pending?.sendNow(); }
 
   /** 一檔一檔加進群組（照順序；已經在的跳過）。被擋就停在那一檔，回傳加了哪幾檔與原因。groupId 是 undefined：還沒有群組，主程式先建一個。 */
   async add(groupId: string | undefined, ids: readonly InstrumentId[], onProgress?: (done: number, total: number) => void): Promise<AddResult> {
     const out: AddResult = { added: [], already: [] };
     if (!ids.length) return out;
-    await this.#settling;
     this.#setBusy(true);
     try {
       for (const id of ids) {
@@ -232,10 +208,10 @@ export class EditCore {
     return r;
   }
 
-  /** 面板關掉：等著的移除現在送。 */
-  dispose(): void { this.#disposed = true; this.#pending?.sendNow(); }
+  /** 面板關掉：等著的移除、移到現在送。 */
+  dispose(): void { this.#pending?.sendNow(); }
 
-  /** 加入與復原的清理可能疊在一起：算有幾件在做，全部做完才不忙。 */
+  /** 加入可能疊在一起（貼上的加入還沒做完又按了別的）：算有幾件在做，全部做完才不忙。 */
   #busyCount = 0;
   #setBusy(on: boolean): void {
     this.#busyCount += on ? 1 : -1;
@@ -243,27 +219,34 @@ export class EditCore {
     this.#hooks.busy?.(this.#busy);
   }
 
-  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, afterUndo: () => Promise<boolean>, onlyIfIn?: string): PendingRemoval {
+  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, move?: { to: string; name: string; fresh: readonly InstrumentId[] }): PendingRemoval {
     // 上一個還在等 10 秒：現在送出去（畫面上一次只有一個「復原」，不會按到別的那一次）
     this.#pending?.sendNow();
-    const removal = onlyIfIn === undefined ? this.#access.removeItems(group, ids) : this.#access.removeItems(group, ids, { onlyIfIn });
+    const removal = move ? this.#access.removeItems(group, ids, { moveTo: move.to }) : this.#access.removeItems(group, ids);
     this.#pending = removal;
+    this.#pendingMoveTo = move?.to;
     this.selection.clear();
     this.#hooks.selectionChanged();
     this.#hooks.offer({
       text,
       undo: async () => {
         if (!removal.undo()) { this.#hooks.say('已經送出去了，復原不了'); return false; }
-        if (this.#pending === removal) { this.#pending = undefined; this.#hooks.offer(undefined); }
-        return afterUndo();
+        if (this.#pending === removal) { this.#pending = undefined; this.#pendingMoveTo = undefined; this.#hooks.offer(undefined); }
+        return true;
       },
     });
     void removal.outcome.then((outcome) => {
-      if (this.#pending === removal) { this.#pending = undefined; this.#hooks.offer(undefined); }
+      if (this.#pending === removal) { this.#pending = undefined; this.#pendingMoveTo = undefined; this.#hooks.offer(undefined); }
       if (!outcome.sent || outcome.ok) return;
-      const now = this.#access.groups().find((g) => g.id === group);
+      const groups = this.#access.groups();
+      const now = groups.find((g) => g.id === group);
       const left = now ? ids.filter((id) => now.items.includes(id)).length : 0;
-      this.#hooks.say(`${left ? `有 ${left} 檔` : ''}沒有移除：${itemReason(outcome.reason)}`);
+      if (!move) { this.#hooks.say(`${left ? `有 ${left} 檔` : ''}沒有移除：${itemReason(outcome.reason)}`); return; }
+      if (left < ids.length) { this.#hooks.say(`有 ${left} 檔沒有移到「${move.name}」，留在原群組：${itemReason(outcome.reason)}`); return; }
+      // 加入被擋：原群組一檔都沒移除；寫出已經加進去幾檔
+      const target = groups.find((g) => g.id === move.to);
+      const added = target ? move.fresh.filter((id) => target.items.includes(id)).length : 0;
+      this.#hooks.say(`沒有移完：${itemReason(outcome.reason)}${added ? `，${added} 檔已經加進「${move.name}」` : ''}，原群組沒有移除`);
     });
     return removal;
   }

@@ -309,6 +309,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     for (const r of rows) r.phone?.mini.dispose();
     seen?.disconnect();
     const group = context.watchlist.groups().find((g) => g.id === groupId);
+    // 換了群組：等著的移到現在送（換到目標群組時看得到剛移過去的）
+    if (rowsGroup !== undefined && group?.id !== rowsGroup) core.groupChanged();
     rowsGroup = group?.id;
     groupRevision = group?.revision ?? 0;
     const ids = group ? [...group.items] : [];
