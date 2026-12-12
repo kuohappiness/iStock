@@ -262,7 +262,11 @@ test('編輯時的把手與移除鈕：把手拖曳排序、移除一檔', async
   await page.mouse.up();
   await until(() => serverList(page), (l) => l[0]?.items[0] === 'SIM:A031', '把手拖到最上面');
   await wl(page).locator('tr[data-instrument="SIM:A030"] .wl-remove').click();
+  // 移除一樣 10 秒內可以復原（自選股第 1 段）：切到背景讓它馬上送
+  await until(() => rowsOf(page), (r) => !r.includes('SIM:A030'), '先藏起來');
+  await setHidden(page, true);
   await until(() => serverList(page), (l) => !l[0]!.items.includes('SIM:A030'), '移除 A030');
+  await setHidden(page, false);
   assert.deepEqual(await rowsOf(page), ['SIM:A031', 'SIM:A012', 'SIM:A010', 'SIM:A011']);
   await edit(page, false);
 });
@@ -366,7 +370,9 @@ test('長清單捲到下面拖曳、移除：捲動的位置不變（不會跳�
   await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
   const top2 = await scroller.evaluate((el) => el.scrollTop);
   await wl(page).locator('tr[data-instrument="SIM:A028"] .wl-remove').click();
+  await setHidden(page, true);
   await until(() => serverList(page), (l) => !l.find((g) => g.name === '長清單')!.items.includes('SIM:A028'), '移除');
+  await setHidden(page, false);
   await page.waitForTimeout(300);
   assert.ok(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top2) <= 40, '移除之後沒被捲回上面');
   await edit(page, false);

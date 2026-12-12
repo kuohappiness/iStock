@@ -226,13 +226,19 @@ export interface DeviceData {
 }
 
 /** 自選股（群組與每一檔）。revision 是那個群組的版本（加減股票、排序、改名各加 1），改名、排序、刪除時照畫面看到的那一版帶回去。 */
-export interface WatchlistGroupView { id: string; name: string; revision: number; items: readonly InstrumentId[] }
+export interface WatchlistGroupView {
+  id: string; name: string; revision: number;
+  /** 畫面上看得到的（等著移除、還藏著的不列）。 */
+  items: readonly InstrumentId[];
+  /** 伺服器上算的檔數（含等著移除、還藏著的）：一組最多 500 檔照這個算。沒給的是 items 的檔數。 */
+  stored?: number;
+}
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
 export interface WatchlistResult { ok: boolean; reason?: string }
 
-/** 刪除群組要等 10 秒才送（第一批 3b）：這段時間群組藏起來，undo() 復原。 */
-export interface GroupDeletion {
+/** 刪除群組、移除股票要等 10 秒才送（第一批 3b；自選股第 1 段）：這段時間藏起來，undo() 復原。 */
+export interface PendingRemoval {
   /** 還沒送出去才復原得了；回傳有沒有復原。 */
   undo(): boolean;
   /** 不等 10 秒，現在就送（面板關掉時）。 */
@@ -240,6 +246,8 @@ export interface GroupDeletion {
   /** sent 是指令有沒有送出去；按了復原的 reason 是 undone。 */
   readonly outcome: Promise<WatchlistResult & { sent: boolean }>;
 }
+/** 刪除群組（第一批 3b）。 */
+export type GroupDeletion = PendingRemoval;
 
 export interface WatchlistAccess {
   /** 群組（等著刪除的不列）。 */
@@ -261,6 +269,14 @@ export interface WatchlistAccess {
   /** 加一檔到群組；沒有群組時先建一個。回傳伺服器的結果（ok 或原因；已經在那個群組裡是 duplicate，不送出）。 */
   add(groupId: string | undefined, symbolOrId: string): Promise<WatchlistResult>;
   remove(groupId: string, instrument: InstrumentId): Promise<WatchlistResult>;
+  /**
+   * 從群組移除好幾檔（自選股第 1 段第 3 點）：那幾檔先藏起來（groups() 不列），10 秒後、離開那一頁或切到背景時才送。
+   * 送出去以前又 add() 同一檔，那一檔就不移除了。結果是 ok，或第一個沒移除成的原因（沒移除的那幾檔又出現）。
+   * onlyIfIn（移到用的目標群組）：送的那一刻那一檔已經不在目標群組，就不從這個群組移除，原因是 notInTarget。
+   */
+  removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { onlyIfIn?: string }): PendingRemoval;
+  /** 使用者打的代號（或完整的代碼）換成商品代碼；不認得是 undefined。 */
+  resolve(text: string): InstrumentId | undefined;
   /** 以下幾個被拒絕成 staleRevision（另一台裝置剛改過）時，主程式先重新拿一份清單才回傳：畫面重畫就是最新的。 */
   createGroup(name: string): Promise<WatchlistResult & { groupId?: string }>;
   renameGroup(groupId: string, revision: number, name: string): Promise<WatchlistResult>;
