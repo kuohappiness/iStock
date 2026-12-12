@@ -226,7 +226,13 @@ export interface DeviceData {
 }
 
 /** 自選股（群組與每一檔）。revision 是那個群組的版本（加減股票、排序、改名各加 1），改名、排序、刪除時照畫面看到的那一版帶回去。 */
-export interface WatchlistGroupView { id: string; name: string; revision: number; items: readonly InstrumentId[] }
+export interface WatchlistGroupView {
+  id: string; name: string; revision: number;
+  /** 畫面上看得到的（等著移除、還藏著的不列）。 */
+  items: readonly InstrumentId[];
+  /** 伺服器上算的檔數（含等著移除、還藏著的）：一組最多 500 檔照這個算。沒給的是 items 的檔數。 */
+  stored?: number;
+}
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
 export interface WatchlistResult { ok: boolean; reason?: string }
@@ -266,8 +272,9 @@ export interface WatchlistAccess {
   /**
    * 從群組移除好幾檔（自選股第 1 段第 3 點）：那幾檔先藏起來（groups() 不列），10 秒後、離開那一頁或切到背景時才送。
    * 送出去以前又 add() 同一檔，那一檔就不移除了。結果是 ok，或第一個沒移除成的原因（沒移除的那幾檔又出現）。
+   * onlyIfIn（移到用的目標群組）：送的那一刻那一檔已經不在目標群組，就不從這個群組移除，原因是 notInTarget。
    */
-  removeItems(groupId: string, instruments: readonly InstrumentId[]): PendingRemoval;
+  removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { onlyIfIn?: string }): PendingRemoval;
   /** 使用者打的代號（或完整的代碼）換成商品代碼；不認得是 undefined。 */
   resolve(text: string): InstrumentId | undefined;
   /** 以下幾個被拒絕成 staleRevision（另一台裝置剛改過）時，主程式先重新拿一份清單才回傳：畫面重畫就是最新的。 */

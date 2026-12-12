@@ -574,26 +574,23 @@ export class DataCenter implements DeviceData {
   /**
    * 移除股票的 10 秒復原（自選股第 1 段第 3 點）：一批是一次移除的那幾檔，時間到才一檔一檔送 remove。
    * 送出去以前 add() 同一檔，就從這一批拿掉（畫面上又出現、不會被移除）。
+   * 移到（onlyIfIn 是目標群組）：送的那一刻那一檔已經不在目標群組了（另一台把它移走、復原拿掉了），就不從原群組移除，
+   * 股票不會兩邊都不見（獨立查核第 1 輪 R1、R2）。兩台幾乎同時送出的那一瞬間還是擋不住：記在 backlog（伺服器一次做完的搬移）。
+   * 不在這裡改手上的清單：伺服器先推變動、才回結果（apps/server/src/core/watchlist.ts 的 apply），同一條連線照順序到，
+   * 回結果時清單已經是新的；拿結果改清單反而會蓋掉之後另一台加回來的（R4）。
    */
-  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId> }>(async (_key, batch) => {
+  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId>; onlyIfIn?: string }>(async (_key, batch) => {
     let reason: string | undefined;
-    const removed: InstrumentId[] = [];
     for (const instrument of [...batch.instruments]) {
+      if (batch.onlyIfIn !== undefined && !this.#watchlist.groups.find((g) => g.id === batch.onlyIfIn)?.items.includes(instrument)) { reason ??= 'notInTarget'; continue; }
       const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
       // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
-      if (r.ok || r.reason === 'unknownGroup') { removed.push(instrument); continue; }
+      if (r.ok || r.reason === 'unknownGroup') continue;
       reason = r.reason ?? '沒有移除';
       break;
     }
     // 送出去了、沒等到回應：重拿清單，以伺服器為準（拿不到就照「沒有回應」回，那幾檔還在畫面上，往安全的那邊錯）
     if (reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
-    // 伺服器推的變動通常比結果先到；沒先到的話這裡先拿掉送成功的，回應到的那一刻不會又閃出來一下
-    const group = this.#watchlist.groups.find((g) => g.id === batch.groupId);
-    if (group && removed.some((id) => group.items.includes(id))) {
-      const gone = new Set(removed);
-      this.#watchlist = { ...this.#watchlist, groups: this.#watchlist.groups.map((g) => (g === group ? { ...g, items: g.items.filter((id) => !gone.has(id)) } : g)) };
-      this.#watchlistChanged();
-    }
     if (reason === undefined) return { ok: true };
     const left = this.#watchlist.groups.find((g) => g.id === batch.groupId)?.items.filter((id) => batch.instruments.has(id)) ?? [];
     return left.length ? { ok: false, reason } : { ok: true };
@@ -618,7 +615,7 @@ export class DataCenter implements DeviceData {
       .filter((g) => !this.#pendingDeletes.hidden(g.id))
       .map((g) => {
         const hidden = this.#hiddenItems(g.id);
-        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items };
+        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, stored: g.items.length };
       }),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
@@ -637,14 +634,14 @@ export class DataCenter implements DeviceData {
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;
-      // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）
+      // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）。
+      // 這段時間另一台已經把它移除了（收到的清單裡沒有）：照常送 add，不回假的成功（獨立查核第 1 輪 R3）
       const hidden = group ? this.#hiddenItems(group).get(id) : undefined;
       if (hidden && !hidden.sent) {
         hidden.instruments.delete(id);
         for (const fn of this.#watchlistListeners) fn();
-        return { ok: true };
-      }
-      if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
+        if (this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: true };
+      } else if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
       // 已經在那個群組裡：伺服器會當成做過了（不重複加），這裡先擋下來，畫面才寫得出「已經在裡面」。
       if (group && this.#watchlist.groups.find((g) => g.id === group)?.items.includes(id)) return { ok: false, reason: 'duplicate' };
       if (!group) {
@@ -655,7 +652,7 @@ export class DataCenter implements DeviceData {
       return this.#watchlistCommand({ op: 'add', groupId: group, instrument: id });
     },
     remove: (groupId, instrument) => this.#watchlistCommand({ op: 'remove', groupId, instrument }),
-    removeItems: (groupId, instruments) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments) }),
+    removeItems: (groupId, instruments, options) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments), ...(options?.onlyIfIn !== undefined ? { onlyIfIn: options.onlyIfIn } : {}) }),
     resolve: (text) => this.resolve(text),
     createGroup: async (name) => {
       const groupId = `g${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
