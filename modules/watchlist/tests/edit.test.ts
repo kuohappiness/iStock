@@ -72,17 +72,23 @@ test('貼代號：Excel 的一整欄（換行、Tab）、全形逗號、頓號�
 interface Group { id: string; name: string; revision: number; items: InstrumentId[] }
 interface FakeRemoval extends PendingRemoval { groupId: string; instruments: InstrumentId[]; state: 'waiting' | 'undone' | 'sent' }
 
-function fakeAccess(groups: Group[], options: { rejectAdd?: (groupId: string, id: InstrumentId) => string | undefined; removeFails?: string; removeOneFails?: string } = {}) {
+function fakeAccess(groups: Group[], options: { rejectAdd?: (groupId: string, id: InstrumentId) => string | undefined; removeFails?: string; removeOneFails?: string; removeGate?: () => Promise<void> } = {}) {
   const calls: string[] = [];
   const removals: FakeRemoval[] = [];
   const find = (id: string | undefined) => groups.find((g) => g.id === id);
   const access = {
-    // 和主程式一樣：等著移除的藏起來，stored 是伺服器上的檔數（含藏著的）
-    groups: (): WatchlistGroupView[] => groups.map((g) => ({ ...g, stored: g.items.length, items: g.items.filter((id) => !removals.some((r) => r.state === 'waiting' && r.groupId === g.id && r.instruments.includes(id))) })),
+    // 和主程式一樣：等著移除的藏起來，列在 removing（伺服器上還在）
+    groups: (): WatchlistGroupView[] => groups.map((g) => {
+      const waiting = (id: InstrumentId) => removals.some((r) => r.state === 'waiting' && r.groupId === g.id && r.instruments.includes(id));
+      return { ...g, items: g.items.filter((id) => !waiting(id)), removing: g.items.filter(waiting) };
+    }),
     async add(groupId: string | undefined, id: string): Promise<WatchlistResult> {
       const g = find(groupId);
       calls.push(`add ${groupId} ${id}`);
       if (!g) return { ok: false, reason: 'unknownGroup' };
+      // 和主程式一樣：等著移除的那一檔又加回來，就從那一批拿掉（不用多一個位置）
+      const pending = removals.find((r) => r.state === 'waiting' && r.groupId === g.id && r.instruments.includes(id));
+      if (pending) { pending.instruments = pending.instruments.filter((x) => x !== id); return { ok: true }; }
       if (g.items.includes(id)) return { ok: false, reason: 'duplicate' };
       const reject = options.rejectAdd?.(g.id, id) ?? (g.items.length >= MAX_ITEMS ? 'tooManyItems' : undefined);
       if (reject) return { ok: false, reason: reject };
@@ -93,6 +99,7 @@ function fakeAccess(groups: Group[], options: { rejectAdd?: (groupId: string, id
     async remove(groupId: string, id: InstrumentId): Promise<WatchlistResult> {
       const g = find(groupId)!;
       calls.push(`remove ${groupId} ${id}`);
+      await options.removeGate?.();
       if (options.removeOneFails) return { ok: false, reason: options.removeOneFails };
       g.items = g.items.filter((x) => x !== id);
       g.revision++;
@@ -341,4 +348,50 @@ test('移到加到一半面板關掉了：加完不從原群組移除（復原�
   assert.deepEqual(await running, { ok: false, reason: 'disposed' });
   assert.ok(!t.calls.some((c) => c.startsWith('removeItems')), t.calls.join('|'));
   assert.deepEqual(t.groups[0]!.items, ORDER.slice(0, 5));
+});
+
+test('移到之後按復原、目標群組還在拿掉的時候又移一次：等復原做完才開始，股票不會兩邊都不見（獨立查核第 2 輪 1）', async () => {
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const t = setup(two(), { removeGate: () => gate });
+  const [X, Y] = [T('9101'), T('9102')];
+  t.core.pick(X, 'toggle');
+  t.core.pick(Y, 'toggle');
+  await t.core.transfer('move', 'g2');
+  const undone = t.offer()!.undo(); // 復原：開始拿掉「持有」的 X、Y（卡在 gate）
+  await new Promise((r) => setImmediate(r));
+  assert.equal(t.core.busy, true, '復原還在做：動作列先停用');
+  const again = t.core.transfer('move', 'g2', [Y]); // 又把 Y 移到「持有」
+  await new Promise((r) => setImmediate(r));
+  t.removals.at(-1)!.sendNow(); // 這時切到背景：等著的都送
+  open();
+  await undone;
+  assert.equal((await again).ok, true);
+  t.removals.at(-1)!.sendNow();
+  assert.ok(t.groups.some((g) => g.items.includes(Y)), JSON.stringify(t.groups));
+  assert.deepEqual(t.groups[1]!.items, [T('9105'), Y], 'Y 在「持有」');
+  assert.ok(!t.groups[0]!.items.includes(Y), 'Y 移走了');
+});
+
+test('移到之後另一台把原群組那一檔移除了，這台才按復原：目標群組的不拿掉（那是最後一份），寫出來（獨立查核第 2 輪 1）', async () => {
+  const t = setup(two());
+  t.core.pick(T('9101'), 'toggle');
+  await t.core.transfer('move', 'g2');
+  t.groups[0]!.items = t.groups[0]!.items.filter((x) => x !== T('9101')); // 另一台移除了
+  assert.equal(await t.offer()!.undo(), true);
+  assert.deepEqual(t.groups[1]!.items, [T('9105'), T('9101')], '「持有」的還在');
+  assert.ok(!t.calls.includes('remove g2 TW:9101'));
+  assert.equal(t.said.at(-1), '原群組已經沒有其中 1 檔（另一台裝置改過），留在「持有」');
+});
+
+test('目標群組滿了、要放的那一檔正等著從那裡移除：複製過去只是不移除，不算多一檔（獨立查核第 2 輪 4）', async () => {
+  const groups = two();
+  groups[1]!.items = [T('9101'), ...Array.from({ length: MAX_ITEMS - 1 }, (_, i) => T(String(10000 + i)))];
+  const t = setup(groups);
+  t.access.removeItems('g2', [T('9101')]);
+  t.core.pick(T('9101'), 'toggle');
+  assert.equal((await t.core.transfer('copy', 'g2')).ok, true, t.said.join('|'));
+  assert.equal(t.access.groups()[1]!.items.length, MAX_ITEMS, '9101 又看得到了');
+  t.removals.at(-1)!.sendNow();
+  assert.ok(t.groups[1]!.items.includes(T('9101')), '沒有被移除');
 });

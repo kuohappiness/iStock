@@ -378,8 +378,6 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       tr.addEventListener('contextmenu', (e) => {
         if ((e.target as Element).closest('.wl-edit-cell')) return;
         e.preventDefault();
-        // 電腦：在沒選到的列上按右鍵，先改成只選那一檔（選單的動作照選了的那幾檔）
-        if (!phone && !core.selection.has(id)) core.pick(id, 'only');
         openMenu(id, e.clientX, e.clientY);
       });
       tr.addEventListener('pointerdown', (e) => {
@@ -450,6 +448,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   let menuScroll = 0;
   const closeMenu = () => { menu.hidden = true; menuFor = undefined; };
   const openMenu = (id: InstrumentId, x: number, y: number) => {
+    // 電腦：在沒選到的列上按右鍵或長按（觸控），先改成只選那一檔：選單的移除、移到照選了的那幾檔（獨立查核第 2 輪 6）
+    if (!phone && !core.selection.has(id)) core.pick(id, 'only');
     menuFor = id;
     menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
     const n = core.selection.size;

@@ -100,8 +100,8 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
     create.disabled = true;
     const mine = session;
     void access.createGroup(name).then((r) => {
-      create.disabled = false;
       if (mine !== session) return;
+      create.disabled = false;
       if (r.ok && r.groupId) { input.value = ''; finish(r.groupId); } else note.textContent = reasonText(r.reason);
     });
   });
@@ -110,6 +110,8 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
       finish(undefined);
       title.textContent = `${mode === 'move' ? '移' : '複製'} ${count} 檔到…`;
       note.textContent = '';
+      // 上一次新增群組的回覆還沒到也能再新增（晚到的那一個不算這一次的；第 2 輪 5）
+      create.disabled = false;
       // 自動群組（第 5 段）做好之後不列在這裡
       const groups = access.groups().filter((g) => g.id !== exclude);
       list.replaceChildren(...groups.map((g) => {
