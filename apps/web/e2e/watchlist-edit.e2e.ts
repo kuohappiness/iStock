@@ -17,6 +17,10 @@ let desk: { context: BrowserContext; page: Page; errors: string[] };
 let phoneHears = true;
 const held: string[] = [];
 let release: (() => void) | undefined;
+/** 手機現在收不收得到自己送的指令的回覆（扣住的話，用來做出「回覆晚到」）。 */
+let phoneHoldsResults = false;
+const heldResults: string[] = [];
+let releaseResults: (() => void) | undefined;
 
 before(async () => {
   server = await startServer({ instruments: 520, startAt: '10:00' });
@@ -26,10 +30,12 @@ before(async () => {
     const upstream = ws.connectToServer();
     upstream.onMessage((m) => {
       if (typeof m === 'string' && m.includes('"watchlist.change"') && !phoneHears) { held.push(m); return; }
+      if (typeof m === 'string' && m.includes('"watchlist.result"') && phoneHoldsResults) { heldResults.push(m); return; }
       ws.send(m);
     });
     ws.onMessage((m) => upstream.send(m));
     release = () => { for (const m of held.splice(0)) ws.send(m); };
+    releaseResults = () => { for (const m of heldResults.splice(0)) ws.send(m); };
   });
   await phone.page.reload();
   await phone.page.waitForSelector('.phone-list [data-panel="watchlist"]', { timeout: 15_000 });
@@ -296,6 +302,135 @@ test('等著移除的時候拖曳排序：伺服器收下新的順序（藏著�
   await until(() => ids(dwl()), (v) => same(v, expected), '復原之後那一檔回到它的位置');
   await page.waitForTimeout(10_500);
   assert.deepEqual(await serverGroup(page, '自選股'), expected, '伺服器沒有移除');
+});
+
+const code = (id: string) => id.split(':')[1]!;
+/** 手機進入編輯（底部的搜尋鈕）、離開編輯（「完成」）。 */
+async function phoneEdit(on: boolean): Promise<void> {
+  if (on) await phone.page.locator('.tabbar [data-tab="search"]').tap();
+  else await phone.page.locator('.phone-edit-done').tap();
+  await phone.page.locator('.phone-edit').waitFor({ state: on ? 'visible' : 'hidden' });
+}
+/** 手機換到某個群組（底部的「自選股 ▾」）。 */
+async function phoneGroup(name: string): Promise<void> {
+  await phone.page.locator('.tabbar [data-tab="list"]').tap();
+  const sheet = phone.page.locator('dialog.wl-sheet');
+  await sheet.waitFor({ state: 'visible' });
+  await sheet.locator('button[role=option]', { hasText: name }).tap();
+  await sheet.waitFor({ state: 'hidden' });
+}
+
+test('電腦移除一檔、還在等 10 秒時另一台已經把它移除了：電腦再加回來會真的送出去，伺服器有那一檔（獨立查核第 1 輪 R3）', async () => {
+  const before = (await serverGroup(desk.page, '自選股'))!;
+  await until(() => ids(dwl()), (v) => same(v, before), '電腦和伺服器一樣');
+  const x = before.at(-1)!;
+  await dwl().locator(`tr[data-instrument="${x}"] td.wl-name`).click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await until(() => ids(dwl()), (v) => !v.includes(x), '電腦先藏起來');
+  // 手機把同一檔移除、馬上送出
+  await phoneEdit(true);
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  await setHidden(phone.page, true);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(x), '手機送出移除', 3_000);
+  await setHidden(phone.page, false);
+  await phoneEdit(false);
+  await desk.page.waitForTimeout(500); // 電腦收到變動
+  await dwl().locator('.wl-add input').fill(code(x));
+  await dwl().locator('.wl-add input').press('Enter');
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !!v?.includes(x), '電腦真的送了加入');
+  await until(() => ids(dwl()), (v) => v.includes(x), '電腦畫面上有那一檔');
+  await desk.page.waitForTimeout(10_500);
+  assert.ok((await serverGroup(desk.page, '自選股'))!.includes(x), '10 秒後也沒被移除');
+});
+
+test('兩台同時反方向搬同一檔（電腦「自選股」→「持有」、手機「持有」→「自選股」）：都送出之後那一檔還留在一邊，不會兩邊都不見（獨立查核第 1 輪 R1）', async () => {
+  const mine = (await serverGroup(desk.page, '自選股'))!;
+  const held0 = (await serverGroup(desk.page, '持有'))!;
+  const x = mine.find((id) => !held0.includes(id))!;
+  await until(() => ids(dwl()), (v) => same(v, mine), '電腦和伺服器一樣');
+  await deskRow(code(x)).click();
+  await deskRow(code(x)).click({ button: 'right' });
+  await desk.page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
+  await desk.page.locator('dialog.wl-picker button[role=option]', { hasText: '持有' }).click();
+  await until(() => serverGroup(desk.page, '持有'), (v) => !!v?.includes(x), '電腦先加進「持有」');
+  // 手機在「持有」看到它，反方向移回「自選股」（伺服器上「自選股」還有，所以只排了從「持有」移除）
+  await phoneGroup('持有');
+  await until(() => ids(pwl()), (v) => v.includes(x), '手機的「持有」有那一檔');
+  await phoneEdit(true);
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-move').tap();
+  await phone.page.locator('dialog.wl-picker button[role=option]', { hasText: '自選股' }).tap();
+  await until(() => pwl().locator('.wl-toast-text').textContent(), (t) => t === '已移 1 檔到「自選股」（1 檔已經在了）', '手機的復原提示');
+  // 電腦先送：「自選股」拿掉
+  await setHidden(desk.page, true);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(x), '電腦送出', 3_000);
+  await setHidden(desk.page, false);
+  await phone.page.waitForTimeout(500); // 手機收到變動
+  // 手機再送：「自選股」已經沒有了，「持有」的不移除
+  await setHidden(phone.page, true);
+  await until(() => pwl().locator('.wl-message').textContent(), (t) => t === '有 1 檔沒有移除：目標群組裡已經沒有這幾檔（另一台裝置改過，或剛復原），留在原群組', '手機寫出沒移除', 3_000);
+  await setHidden(phone.page, false);
+  assert.ok((await serverGroup(desk.page, '持有'))!.includes(x), '那一檔留在「持有」');
+  await phoneEdit(false);
+  await phoneGroup('自選股');
+});
+
+test('手機「移到…」新增群組，回覆還沒到就取消、再打開一次：晚到的回覆不會替這一次選好、也不會搬（獨立查核第 1 輪 R5）', async () => {
+  const { page } = phone;
+  const mine = (await serverGroup(page, '自選股'))!;
+  await until(() => ids(pwl()), (v) => v.length === mine.length, '手機和伺服器一樣');
+  await phoneEdit(true);
+  await pwl().locator('tbody tr').first().locator('.wl-check').tap();
+  await pwl().locator('.wl-act-move').tap();
+  const picker = page.locator('dialog.wl-picker');
+  await picker.waitFor({ state: 'visible' });
+  await picker.locator('.wl-picker-new input').fill('晚到');
+  phoneHoldsResults = true;
+  await picker.locator('.wl-picker-new button[type=submit]').tap();
+  await until(async () => (await serverList(page)).some((g) => g.name === '晚到'), (v) => v, '伺服器建好了「晚到」');
+  await picker.locator('.wl-picker-cancel').tap();
+  await picker.waitFor({ state: 'hidden' });
+  await pwl().locator('.wl-act-move').tap();
+  await picker.waitFor({ state: 'visible' });
+  phoneHoldsResults = false;
+  releaseResults?.();
+  await page.waitForTimeout(800);
+  assert.equal(await picker.isVisible(), true, '第二次打開的還在等使用者選');
+  assert.deepEqual(await serverGroup(page, '晚到'), [], '沒有搬進「晚到」');
+  assert.deepEqual(await serverGroup(page, '自選股'), mine);
+  await picker.locator('.wl-picker-cancel').tap();
+  await picker.waitFor({ state: 'hidden' });
+  await phoneEdit(false);
+});
+
+test('手機編輯時也能長按設提醒；放開那一下不算勾選（獨立查核第 1 輪建議 3）', async () => {
+  const { page } = phone;
+  await phoneEdit(true);
+  const row = pwl().locator('tbody tr').nth(1);
+  const box = (await row.boundingBox())!;
+  const pos = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await row.evaluate((td, p) => {
+    td.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 31, button: 0, clientX: p.x, clientY: p.y, isPrimary: true }));
+  }, pos);
+  await page.waitForTimeout(600);
+  await page.locator('.wl-menu').waitFor({ state: 'visible' });
+  assert.deepEqual(await page.locator('.wl-menu button:not([hidden])').allTextContents(), ['設提醒']);
+  await row.evaluate((td, p) => {
+    td.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 31, button: 0, clientX: p.x, clientY: p.y, isPrimary: true }));
+  }, pos);
+  assert.equal(await row.locator('.wl-check').getAttribute('aria-checked'), 'false', '放開不算勾選');
+  await page.keyboard.press('Escape');
+  await page.locator('.wl-menu').waitFor({ state: 'hidden' });
+  await phoneEdit(false);
+});
+
+test('電腦：只選一檔時按 Esc 也取消選取', async () => {
+  const first = dwl().locator('tbody tr').first();
+  await first.locator('td.wl-name').click();
+  await until(() => dwl().locator('tbody tr.picked').count(), (n) => n === 1, '選了一檔');
+  await dwl().locator('.wl-scroll').press('Escape');
+  await until(() => dwl().locator('tbody tr.picked').count(), (n) => n === 0, '取消選取');
 });
 
 test('執行時沒有錯誤', () => {
