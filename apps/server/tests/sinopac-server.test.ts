@@ -29,10 +29,10 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
-  const repo = mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
+  const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
   currentPlatform().preparePrivateDir(dir);
   mkdirSync(join(dir, 'shioaji'), { mode: 0o700 });
   currentPlatform().preparePrivateDir(join(dir, 'shioaji'));
@@ -138,7 +138,7 @@ test('8-2 check-secrets 服務那邊：log 裡有金鑰的前 10 個字就找到
   const clean = await commands['check-secrets']!({}) as { found: number; unread: number; files: number; version: number };
   assert.equal(clean.found, 0);
   assert.equal(clean.unread, 0);
-  assert.equal(clean.version, 2);
+  assert.equal(clean.version, 3);
   assert.ok(clean.files > 0);
   mkdirSync(join(dir, 'logs'), { recursive: true });
   writeFileSync(join(dir, 'logs', 'leak.log'), `PYAPI/${apiKey.slice(0, 10)}/x\n`);
@@ -185,7 +185,10 @@ test('8-2 check-secrets 與 check-secrets-tokens 合起來有次數限制，用�
   await assert.rejects(async () => commands['check-secrets']!({}), /2 分鐘後再跑/, '開始一次完整的檢查要留夠次數');
   const mine = lines.filter((l) => l.event.startsWith('sinopac.check-secrets'));
   assert.deepEqual(mine.map((l) => l.event), ['sinopac.check-secrets', 'sinopac.check-secrets', 'sinopac.check-secrets', 'sinopac.check-secrets-limited', 'sinopac.check-secrets-limited']);
-  assert.deepEqual(mine[0]!.fields, { kind: 'service', files: service.files, found: 0, unread: 0, unchecked: 0, left: 2 });
+  const { seconds, memoryAddMB, ...rest } = mine[0]!.fields as Record<string, unknown>;
+  assert.deepEqual(rest, { kind: 'service', files: service.files, found: 0, unread: 0, unchecked: 0, left: 2 });
+  assert.ok(typeof seconds === 'number' && seconds >= 0 && typeof memoryAddMB === 'number' && memoryAddMB >= 0, '記下花的秒數與記憶體多了多少');
+  assert.deepEqual((service as unknown as { cost: unknown }).cost, { seconds, memoryAddMB });
   assert.deepEqual(mine[2]!.fields, { kind: 'tokens', count: 1, found: 0, left: 0 });
   assert.deepEqual(mine[3]!.fields, { kind: 'tokens' });
   const text = JSON.stringify(mine);
@@ -239,6 +242,36 @@ test('8-2 check-secrets 的五個位置各自報出名稱；錄行情的資料�
   assert.equal(real.unread, 0);
   assert.equal(real.files, linked.files + 1, '錄行情的資料夾的檔也算進掃了幾個檔');
   assert.deepEqual(real.hits.filter((h) => h.at === '錄的行情'), [{ at: '錄的行情', path: 'r.txt', count: 1 }]);
+});
+
+test('8-2 check-secrets 照真正的位置認錄行情的資料夾：從別的寫法走到它不用其他的規則重掃；它在 repo 裡經過連結算沒讀到', async (t) => {
+  const real = mkdtempSync(join(tmpdir(), 'istock-s8real-'));
+  const outside = mkdtempSync(join(tmpdir(), 'istock-s8alias-'));
+  t.after(() => { for (const p of [real, outside]) rmSync(p, { recursive: true, force: true }); });
+  symlinkSync(real, join(outside, 'alias'), 'junction');
+  const repo = join(real, 'repo');
+  const recordings = join(repo, '.local', 'recordings');
+  mkdirSync(recordings, { recursive: true });
+  // 家目錄從經過連結的寫法指到 repo：走到的錄行情的資料夾路徑和 repo 的寫法不同。
+  const { commands, vault } = await setup(t, { repoRoot: repo, scanRoots: { home: join(outside, 'alias', 'repo'), temp: real } });
+  const token = 'finlab-refresh-token-for-test-0123456789'; // leak-ok: 測試用的假值
+  await vault.set(FINLAB_SECRETS.refreshToken, token);
+  writeFileSync(join(recordings, 'other.txt'), `x ${token} y\n`);
+  type Result = { found: number; unread: number; unreadPaths: { at: string; path: string }[]; budget: { left: number; refillMs: number } };
+  const viaAlias = await commands['check-secrets']!({}) as Result;
+  assert.deepEqual({ found: viaAlias.found, unread: viaAlias.unread }, { found: 0, unread: 0 }, '錄行情的資料夾只比永豐的兩把，經過別的寫法也一樣');
+  assert.deepEqual(viaAlias.budget, { left: 59, refillMs: 60_000 }, '回剩幾次比對，istock-admin 照這個分批');
+  // .local 換成連結（真正的位置不在 repo 裡）：錄行情的資料夾算沒讀到，指到的地方不再當成錄行情的資料夾跳過。
+  // 指到的地方在暫存（一個掃描位置）底下：那裡照其他位置的規則掃，保管處其他的值找得到。
+  const elsewhere = join(real, 'elsewhere');
+  mkdirSync(join(elsewhere, 'recordings'), { recursive: true });
+  writeFileSync(join(elsewhere, 'recordings', 'other.txt'), `x ${token} y\n`);
+  rmSync(join(repo, '.local'), { recursive: true, force: true });
+  symlinkSync(elsewhere, join(repo, '.local'), 'junction');
+  const linked = await commands['check-secrets']!({}) as Result & { hits: { at: string; path: string; count: number }[] };
+  assert.equal(linked.unread, 1);
+  assert.deepEqual(linked.unreadPaths, [{ at: '錄的行情', path: '.' }]);
+  assert.deepEqual(linked.hits, [{ at: '暫存', path: join('elsewhere', 'recordings', 'other.txt'), count: 1 }]);
 });
 
 test('check-secrets 不掃的：FinLab 下載的套件、作業系統鎖住的登錄檔；其他照掃', () => {
