@@ -56,6 +56,9 @@ export interface CenterOptions {
   onIncompatible(): void;
 }
 
+/** 一批等著的移除（或移到）：started 是已經開始送了（排在前一批後面、還沒開始的不算）。 */
+interface RemovalBatch { groupId: string; instruments: Set<InstrumentId>; moveTo?: string; started?: boolean }
+
 export class DataCenter implements DeviceData {
   readonly clock = new ClockEstimate(() => performance.now(), () => Date.now() * 1000);
   readonly #options: CenterOptions;
@@ -580,20 +583,35 @@ export class DataCenter implements DeviceData {
    * 不在這裡改手上的清單：伺服器先推變動、才回結果（apps/server/src/core/watchlist.ts 的 apply），同一條連線照順序到，
    * 回結果時清單已經是新的；拿結果改清單反而會蓋掉之後另一台加回來的（R4）。
    */
-  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId>; moveTo?: string }>(async (_key, batch) => {
+  readonly #pendingRemovals = new PendingDeletes<RemovalBatch>((_key, batch) => {
+    // 一批做完才做下一批：目標群組裡上一批的移除還在送的時候，這一批「移到」的加入會被當成已經在（伺服器什麼都不改），
+    // 之後上一批又把它拿掉，股票兩邊都不見（獨立查核第 4 輪 1）
+    const run = this.#removalChain.then(() => this.#sendRemovals(batch));
+    this.#removalChain = run.catch(() => undefined);
+    return run;
+  }, () => { for (const fn of this.#watchlistListeners) fn(); });
+  #removalChain: Promise<unknown> = Promise.resolve();
+  async #sendRemovals(batch: RemovalBatch): Promise<WatchlistResult> {
+    batch.started = true;
     let reason: string | undefined;
+    let moveFailed = false;
     const to = batch.moveTo;
     if (to !== undefined) {
       for (const instrument of [...batch.instruments]) {
         if (this.#pendingDeletes.hidden(to)) { reason = 'targetDeleted'; break; }
-        // 目標群組裡那一檔正等著移除：從那一批拿掉（不然之後會把剛移過去的拿掉）；已經在的照樣送，伺服器什麼都不改
-        const hidden = this.#hiddenItems(to).get(instrument);
-        if (hidden && !hidden.sent) hidden.instruments.delete(instrument);
+        // 已經在的照樣送，伺服器什麼都不改
         const r = await this.#watchlistCommand({ op: 'add', groupId: to, instrument });
         if (!r.ok) { reason = r.reason ?? '沒有加進去'; break; }
+        // 加進去了：目標群組裡還沒開始送的「移除」那一檔不移除了（不然之後會把剛移過去的拿掉）。別的「移到」不動，照它的送（第 4 輪 2）
+        for (const { payload } of this.#pendingRemovals.entries()) {
+          if (payload !== batch && payload.groupId === to && payload.moveTo === undefined && !payload.started && payload.instruments.delete(instrument)) {
+            for (const fn of this.#watchlistListeners) fn();
+          }
+        }
       }
+      moveFailed = reason !== undefined;
     }
-    for (const instrument of reason === undefined ? [...batch.instruments] : []) {
+    for (const instrument of moveFailed ? [] : [...batch.instruments]) {
       if (to !== undefined && (this.#pendingDeletes.hidden(to) || !this.#watchlist.groups.find((g) => g.id === to)?.items.includes(instrument))) { reason ??= 'notInTarget'; continue; }
       const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
       // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
@@ -604,17 +622,19 @@ export class DataCenter implements DeviceData {
     // 送出去了、沒等到回應：重拿清單，以伺服器為準（拿不到就照「沒有回應」回，那幾檔還在畫面上，往安全的那邊錯）
     if (reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
     if (reason === undefined) return { ok: true };
+    // 移到的加入被擋：照實回失敗（原群組一檔都沒移除；那幾檔可能另一台已經拿掉了，也不算成功；第 4 輪 3）
+    if (moveFailed) return { ok: false, reason };
     const left = this.#watchlist.groups.find((g) => g.id === batch.groupId)?.items.filter((id) => batch.instruments.has(id)) ?? [];
     return left.length ? { ok: false, reason } : { ok: true };
-  }, () => { for (const fn of this.#watchlistListeners) fn(); });
+  }
   #removalSeq = 0;
 
-  /** 這個群組裡等著移除（還藏著）的股票；sent 是已經送出去的那幾批。 */
-  #hiddenItems(groupId: string): Map<InstrumentId, { sent: boolean; instruments: Set<InstrumentId> }> {
-    const out = new Map<InstrumentId, { sent: boolean; instruments: Set<InstrumentId> }>();
-    for (const { payload, sent } of this.#pendingRemovals.entries()) {
+  /** 這個群組裡等著移除（還藏著）的股票；started 是已經開始送的那幾批（排在前一批後面、還沒開始的還拿得掉）。 */
+  #hiddenItems(groupId: string): Map<InstrumentId, { started: boolean; instruments: Set<InstrumentId> }> {
+    const out = new Map<InstrumentId, { started: boolean; instruments: Set<InstrumentId> }>();
+    for (const { payload } of this.#pendingRemovals.entries()) {
       if (payload.groupId !== groupId) continue;
-      for (const id of payload.instruments) out.set(id, { sent, instruments: payload.instruments });
+      for (const id of payload.instruments) out.set(id, { started: !!payload.started, instruments: payload.instruments });
     }
     return out;
   }
@@ -649,7 +669,7 @@ export class DataCenter implements DeviceData {
       // 剛移除、還在等 10 秒的那一檔：從那一批拿掉，就不會被移除（又出現在原本的位置）。
       // 還是照常送 add：另一台可能已經把它移除了、變動還沒推到這台；伺服器上還在的話 add 什麼都不改（獨立查核第 1 輪 R3、第 2 輪 3）
       const hidden = group ? this.#hiddenItems(group).get(id) : undefined;
-      if (hidden && !hidden.sent) {
+      if (hidden && !hidden.started) {
         hidden.instruments.delete(id);
         for (const fn of this.#watchlistListeners) fn();
         return this.#watchlistCommand({ op: 'add', groupId: group!, instrument: id });
