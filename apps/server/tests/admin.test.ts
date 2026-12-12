@@ -9,12 +9,13 @@ import { createServer, connect } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connectAdmin, NotServerError } from '../src/admin/client.ts';
-import { HANDSHAKE_MS } from '../src/admin/protocol.ts';
-import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
+import { connectAdmin, NotServerError, ResponseTooLongError } from '../src/admin/client.ts';
+import { HANDSHAKE_MS, MAX_LINE, proof } from '../src/admin/protocol.ts';
+import { adminDir, adminKeyFile, createAdminChannel } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
+import type { Logger } from '../src/core/log.ts';
 import { connectTestAdmin, startServer, waitUntil, within } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -418,4 +419,172 @@ test('R2-3 Windows：設權限的 PowerShell 失敗時回 Win32 的號碼（不�
     assert.equal(error.message, '設不了管理通道的權限（win32:2）');
     return true;
   });
+});
+
+/**
+ * 照協定做完互相確認的假伺服器（通行碼由測試給）。challenge、ready 這兩行可以換成測試給的原始字串；
+ * 確認之後收到的每個指令，送 reply(id, cmd) 回的原始字串（自己決定有沒有換行）。
+ */
+async function verifiedFake(t: { after(fn: () => Promise<void>): void }, passcode: Buffer, raw: { challenge?: string; ready?: string; reply?: (id: number, cmd: unknown) => string }): Promise<string> {
+  const dir = join(tempDir(t), 'fake');
+  mkdirSync(dir, { recursive: true });
+  platform.preparePrivateDir(adminDir(dir));
+  const endpoint = platform.adminEndpoint(dir);
+  const sockets = new Set<Socket>();
+  const server = createServer((socket: Socket) => {
+    sockets.add(socket);
+    let buffer = '';
+    socket.setEncoding('utf8');
+    socket.on('error', () => undefined);
+    socket.on('data', (chunk: string) => {
+      buffer += chunk;
+      for (let at; (at = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(at + 1)) {
+        const message = JSON.parse(buffer.slice(0, at)) as Record<string, unknown>;
+        if (message.t === 'hello') {
+          const sn = hexNonce();
+          socket.write(raw.challenge ?? `${JSON.stringify({ t: 'challenge', nonce: sn, proof: proof(passcode, 'server', String(message.nonce), sn) })}\n`);
+        } else if (message.t === 'auth') socket.write(raw.ready ?? `${JSON.stringify({ t: 'ready' })}\n`);
+        else if (typeof message.id === 'number') socket.write(raw.reply?.(message.id, message.cmd) ?? `${JSON.stringify({ id: message.id, ok: true, result: 'ok' })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
+  // 斷掉還開著的連線再關：改壞了、用戶端沒斷線時，測試失敗而不是卡住。
+  t.after(() => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }));
+  return endpoint;
+}
+
+/** 剛好 length 個字的一行回應（不含換行）：{"id":id,"ok":true,"result":"xxx…"}。 */
+const resultLine = (id: number, length: number) => {
+  const empty = JSON.stringify({ id, ok: true, result: '' });
+  return JSON.stringify({ id, ok: true, result: 'x'.repeat(length - empty.length) });
+};
+
+test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-admin 報「回應太長」，不是「不是這個伺服器」；剛好上限照常', async (t) => {
+  const passcode = randomBytes(32);
+  const endpoint = await verifiedFake(t, passcode, {
+    // fit 剛好上限、over 多 1 個字；endless 超過上限而且一直不送換行（另一頭還在送）；garbled 不是 JSON（不算太長）。
+    reply: (id, cmd) => cmd === 'fit' ? `${resultLine(id, MAX_LINE)}\n` : cmd === 'over' ? `${resultLine(id, MAX_LINE + 1)}\n` : cmd === 'garbled' ? 'not json\n' : resultLine(id, MAX_LINE * 2),
+  });
+  const first = await within(connectAdmin(endpoint, passcode), '互相確認');
+  t.after(() => first.close());
+  assert.equal(((await within(first.call('fit'), '剛好上限的回應')) as string).length, MAX_LINE - JSON.stringify({ id: 1, ok: true, result: '' }).length);
+  await assert.rejects(within(first.call('over'), '多 1 個字的回應'), (error: Error) => {
+    assert.ok(error instanceof ResponseTooLongError, `${error.name}：${error.message}`);
+    assert.match(error.message, /回應太長/);
+    assert.doesNotMatch(error.message, /不是這個伺服器/);
+    return true;
+  });
+  // 連線壞掉之後再下指令：馬上以同一個原因結束，不是一直等。
+  await assert.rejects(within(first.call('fit'), '壞掉之後再下的指令', 2000), ResponseTooLongError);
+  const second = await within(connectAdmin(endpoint, passcode), '第二次互相確認');
+  t.after(() => second.close());
+  await assert.rejects(within(second.call('endless'), '一直沒有換行的回應'), ResponseTooLongError);
+  const third = await within(connectAdmin(endpoint, passcode), '第三次互相確認');
+  t.after(() => third.close());
+  await assert.rejects(within(third.call('garbled'), '不是 JSON 的回應'), (error: Error) => !(error instanceof ResponseTooLongError) && !/回應太長/.test(error.message));
+});
+
+test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超過上限、一直不送換行都報「不是這個伺服器」', async (t) => {
+  const passcode = randomBytes(32);
+  const long = `${JSON.stringify({ t: 'challenge', nonce: 'a'.repeat(64), proof: 'b'.repeat(64), pad: 'x'.repeat(MAX_LINE) })}\n`;
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: long }), passcode), 'challenge 太長'), NotServerError);
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: 'x'.repeat(MAX_LINE * 2) }), passcode), 'challenge 一直沒有換行'), NotServerError);
+  const ready = `${JSON.stringify({ t: 'ready', pad: 'x'.repeat(MAX_LINE) })}\n`;
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready }), passcode), 'ready 太長'), NotServerError);
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready: 'x'.repeat(MAX_LINE * 2) }), passcode), 'ready 一直沒有換行'), NotServerError);
+});
+
+/** 記下每一筆 log 的假 logger：看記了哪些欄位、有沒有帶出結果。 */
+function recordingLog() {
+  const calls: { level: string; event: string; fields?: unknown; error?: unknown }[] = [];
+  const log: Logger = {
+    info: (event, fields) => { calls.push({ level: 'info', event, fields }); },
+    warn: (event, fields) => { calls.push({ level: 'warn', event, fields }); },
+    error: (event, error, fields) => { calls.push({ level: 'error', event, fields, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }); },
+    flush: async () => undefined,
+    close: async () => undefined,
+  };
+  return { log, calls };
+}
+const MARK = 'RESULT-MARK-7Qx';
+
+test('改善 16 伺服器：指令的結果超過一行的上限就不送，回「回應太長」；連線照常、下一個指令照常；剛好上限照送（以字計，中文也一樣）；log 不記結果', async (t) => {
+  const dir = tempDir(t);
+  // 剛好上限的結果（第 id 個指令）：ch 重複到整行剛好 MAX_LINE 個字（ch 是一個字，JSON 不跳脫）。
+  const fill = (id: number, ch = 'x') => MARK + ch.repeat(MAX_LINE - JSON.stringify({ id, ok: true, result: MARK }).length);
+  const { log, calls } = recordingLog();
+  const channel = createAdminChannel({ dataDir: dir, platform, log, commands: {
+    fit: () => fill(1), big: () => `${fill(2)}x`, small: () => 1, fitZh: () => fill(4, '中'), bigZh: () => `${fill(5, '中')}中`,
+  } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
+  t.after(() => admin.close());
+  const tooLong = (error: Error) => {
+    assert.ok(!(error instanceof ResponseTooLongError), '伺服器把太長的那一行送出來了');
+    assert.match(error.message, /回應太長/);
+    return true;
+  };
+  assert.equal(await within(admin.call('fit'), '剛好上限'), fill(1));
+  await assert.rejects(within(admin.call('big'), '超過上限'), tooLong);
+  assert.equal(await within(admin.call('small'), '下一個指令'), 1);
+  // 中文一個字在 UTF-8 是 3 個位元組：上限比的是字數，剛好上限照送（照位元組算會被拒），多 1 個字才不送。
+  assert.equal(await within(admin.call('fitZh'), '中文剛好上限'), fill(4, '中'));
+  await assert.rejects(within(admin.call('bigZh'), '中文超過上限'), tooLong);
+  assert.deepEqual(calls.filter((c) => c.level !== 'info'), [
+    { level: 'warn', event: 'admin.response-too-long', fields: { cmd: 'big', length: MAX_LINE + 1 } },
+    { level: 'warn', event: 'admin.response-too-long', fields: { cmd: 'bigZh', length: MAX_LINE + 1 } },
+  ]);
+  assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
+});
+
+test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常；log 不記結果', async (t) => {
+  const dir = tempDir(t);
+  const loop: Record<string, unknown> = { mark: MARK };
+  loop.self = loop;
+  const { log, calls } = recordingLog();
+  const channel = createAdminChannel({ dataDir: dir, platform, log, commands: { bigint: () => ({ mark: MARK, n: 1n }), loop: () => loop, small: () => 1 } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
+  t.after(() => admin.close());
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  for (const cmd of ['bigint', 'loop']) await assert.rejects(within(admin.call(cmd), cmd), /指令失敗/);
+  assert.equal(await within(admin.call('small'), '下一個指令'), 1);
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(calls.filter((c) => c.level !== 'info').map((c) => [c.level, c.event, c.fields]), [
+    ['error', 'admin.command-failed', { cmd: 'bigint' }],
+    ['error', 'admin.command-failed', { cmd: 'loop' }],
+  ]);
+  assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
+});
+
+test('改善 16 伺服器：只把整數的 id 放回去；很長的字串 id 不放回，回應那一行不超過上限', async (t) => {
+  const dir = tempDir(t);
+  const channel = createAdminChannel({ dataDir: dir, platform, commands: { small: () => 1 } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const key = Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex');
+  const raw = rawAdmin(channel.endpoint);
+  t.after(() => { raw.socket.destroy(); });
+  const cn = hexNonce();
+  raw.send({ t: 'hello', v: 1, nonce: cn });
+  await waitUntil(() => raw.lines.length >= 1, '收到 challenge');
+  const sn = String(raw.lines[0]!.nonce);
+  raw.send({ t: 'auth', proof: createHmac('sha256', key).update(`istock-admin/client|${cn}|${sn}`).digest('hex') });
+  await waitUntil(() => raw.lines.length >= 2, '收到 ready');
+  const longId = 'i'.repeat(MAX_LINE - 100);
+  raw.send({ id: longId, cmd: 'small' }, { id: longId, cmd: 'nope' }, { id: 7, cmd: 'small' }, { id: 1.5, cmd: 'small' });
+  await waitUntil(() => raw.lines.length >= 6, '收到 4 個回應');
+  // 不認得的指令馬上回、其他的等指令做完才回，先後不一定：排序再比。
+  assert.deepEqual(raw.lines.slice(2).map((l) => JSON.stringify(l)).sort(), [
+    { id: null, ok: true, result: 1 },
+    { id: null, ok: false, error: '不認得的指令' },
+    { id: 7, ok: true, result: 1 },
+    { id: null, ok: true, result: 1 },
+  ].map((l) => JSON.stringify(l)).sort());
 });

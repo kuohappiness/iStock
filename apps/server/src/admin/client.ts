@@ -1,12 +1,23 @@
 // istock-admin 這一邊的管理通道（docs/tasks/skeleton.md 4b 第 2 點）：先確認對方是真的伺服器，才送任何東西（尤其是金鑰）。
 import { connect } from 'node:net';
 import type { Socket } from 'node:net';
-import { HANDSHAKE_MS, isNonce, lines, newNonce, proof, sameProof, writeLine } from './protocol.ts';
+import { HANDSHAKE_MS, MAX_LINE, isNonce, lines, newNonce, proof, sameProof, writeLine } from './protocol.ts';
 
 export class NotServerError extends Error {
   constructor() {
     super('管理通道另一頭不是這個伺服器（互相確認沒通過）：停下，什麼都沒送');
     this.name = 'NotServerError';
+  }
+}
+
+/**
+ * 互相確認過之後，伺服器回的一行超過上限（MAX_LINE）：對方確定是真的伺服器，只是回應太長，沒有讀完（改善 16）。
+ * 互相確認之前一行太長照舊是 NotServerError：還不知道對方是誰。
+ */
+export class ResponseTooLongError extends Error {
+  constructor() {
+    super(`伺服器的回應太長（一行超過管理通道的上限 ${MAX_LINE.toLocaleString('en-US')} 個字），沒有讀完`);
+    this.name = 'ResponseTooLongError';
   }
 }
 
@@ -27,7 +38,10 @@ export function connectAdmin(endpoint: string, passcode: Buffer): Promise<AdminC
     const timer = setTimeout(() => { fail(new Error('管理通道沒有回應')); }, HANDSHAKE_MS);
     timer.unref();
     let settled = false;
+    /** 連線壞掉的原因：之後再下的指令馬上以它結束，不是永遠等不到回應（改善 16 第 1 輪查核 R4）。 */
+    let broken: Error | undefined;
     const fail = (error: Error) => {
+      broken ??= error;
       socket.destroy();
       for (const p of pending.values()) p.reject(error);
       pending.clear();
@@ -53,6 +67,7 @@ export function connectAdmin(endpoint: string, passcode: Buffer): Promise<AdminC
         clearTimeout(timer);
         resolve({
           call(cmd, args = {}) {
+            if (broken) return Promise.reject(broken);
             const id = nextId++;
             return new Promise((res, rej) => {
               pending.set(id, { resolve: res, reject: rej });
@@ -68,6 +83,6 @@ export function connectAdmin(endpoint: string, passcode: Buffer): Promise<AdminC
       pending.delete(message.id as number);
       if (message.ok === true) p.resolve(message.result);
       else p.reject(new Error(typeof message.error === 'string' ? message.error : '指令失敗'));
-    }, () => fail(new NotServerError()));
+    }, (reason) => fail(stage === 'open' && reason === 'too-long' ? new ResponseTooLongError() : new NotServerError()));
   });
 }

@@ -9,7 +9,7 @@ import type { ScanResult } from './secret-scan.ts';
 
 /** 工作樹裡不掃的：.git（物件是壓縮過的，掃了也找不到）、套件。錄行情的資料夾（只有服務的帳號讀得到，由服務那邊掃）照真正的位置跳過。 */
 const SKIP = new Set(['.git', 'node_modules']);
-/** 一批送幾個字的字段（管理通道一行最多 64 KB，JSON 還要跳脫）。 */
+/** 一批送幾個字的字段（管理通道一行最多 65,536 個字，JSON 還要跳脫）。 */
 const BATCH_CHARS = 40_000;
 /** 次數用完之後，每批之間多等這麼久，確定服務那邊已經回了一次（它的時鐘和這邊不完全同步）。 */
 const REFILL_SLACK_MS = 2_000;
