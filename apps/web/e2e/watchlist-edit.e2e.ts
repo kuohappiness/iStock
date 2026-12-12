@@ -566,6 +566,82 @@ test('移到之後馬上換到目標群組：等著的移到現在送，看得�
   await deskTab('自選股');
 });
 
+test('目標群組有一批移除還在送（結果還沒回來），緊接著把同一檔移到那一組：等那一批做完才送，股票不會兩邊都不見（獨立查核第 4 輪 1）', async () => {
+  const mine = (await serverGroup(desk.page, '自選股'))!;
+  const held0 = (await serverGroup(desk.page, '持有'))!;
+  const x = mine.find((id) => !held0.includes(id))!;
+  const y = held0.find((id) => !mine.includes(id))!;
+  // 「持有」也放一份 X
+  await deskTab('自選股');
+  await deskRow(code(x)).click();
+  await deskRow(code(x)).click({ button: 'right' });
+  await desk.page.locator('.wl-menu').getByRole('menuitem', { name: '複製到…' }).click();
+  await desk.page.locator('dialog.wl-picker button[role=option]', { hasText: '持有' }).click();
+  await until(() => serverGroup(desk.page, '持有'), (v) => !!v?.includes(x), '「持有」也有 X');
+  // 手機：在「持有」移除 Y、X，送出時扣住結果（第一檔的結果沒回來，這一批還在送）
+  await phoneGroup('持有');
+  await until(() => ids(pwl()), (v) => v.includes(x) && v.includes(y), '手機的「持有」有 X、Y');
+  await phoneEdit(true);
+  await phoneRow(code(y)).locator('.wl-check').tap();
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  await phoneEdit(false);
+  phoneHoldsResults = true;
+  await setHidden(phone.page, true);
+  await until(() => serverGroup(desk.page, '持有'), (v) => !v?.includes(y), '送出了移除 Y', 3_000);
+  await setHidden(phone.page, false);
+  // 緊接著在「自選股」把 X 移到「持有」、送出
+  await phoneGroup('自選股');
+  await phoneEdit(true);
+  await phoneRow(code(x)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-move').tap();
+  await phone.page.locator('dialog.wl-picker button[role=option]', { hasText: '持有' }).tap();
+  await until(() => pwl().locator('.wl-toast-text').textContent(), (t) => t?.startsWith('已移 1 檔到「持有」') ?? false, '復原提示');
+  await setHidden(phone.page, true);
+  await phone.page.waitForTimeout(300);
+  phoneHoldsResults = false;
+  releaseResults?.();
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(x), '移到送完', 5_000);
+  await setHidden(phone.page, false);
+  assert.ok((await serverGroup(desk.page, '持有'))!.includes(x), 'X 在「持有」');
+  await phoneEdit(false);
+});
+
+test('移到送出時第二檔加不進去（另一台剛把目標群組放滿）：原群組一檔都沒移除，畫面照實寫（正式的主程式；獨立查核第 4 輪 3、4）', async () => {
+  const { page } = desk;
+  // 「滿」先拿掉兩檔：剩 498
+  await deskTab('滿');
+  const full = (await serverGroup(page, '滿'))!;
+  await deskRow(code(full[0]!)).click();
+  await deskRow(code(full[1]!)).click({ modifiers: ['Shift'] });
+  await dwl().locator('.wl-scroll').press('Delete');
+  await setHidden(page, true);
+  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === 498, '「滿」剩 498 檔', 5_000);
+  await setHidden(page, false);
+  // 電腦：「自選股」兩檔移到「滿」（498＋2，預檢過了，等 10 秒）
+  await deskTab('自選股');
+  const mine = (await serverGroup(page, '自選股'))!;
+  const [p, q] = mine.filter((id) => !full.includes(id));
+  await deskRow(code(p!)).click();
+  await deskRow(code(q!)).click({ modifiers: ['Control'] });
+  await deskRow(code(q!)).click({ button: 'right' });
+  await page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
+  await page.locator('dialog.wl-picker button[role=option]', { hasText: '滿' }).click();
+  await until(() => dwl().locator('.wl-toast-text').textContent(), (t) => t === '已移 2 檔到「滿」', '復原提示');
+  // 另一台（手機）先放一檔進「滿」：499
+  await phoneGroup('滿');
+  await addToWatchlist(phone.page, [code(full[0]!)]);
+  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === 499, '「滿」499 檔');
+  // 電腦送出：第一檔加進去（500），第二檔被擋，原群組不移除
+  await setHidden(page, true);
+  await until(() => dwl().locator('.wl-message').textContent(), (t) => t === '沒有移完：這個群組滿了（最多 500 檔），原群組沒有移除（「滿」裡有其中 1 檔）', '畫面寫出沒移完', 5_000);
+  await setHidden(page, false);
+  const after = (await serverGroup(page, '自選股'))!;
+  assert.ok(after.includes(p!) && after.includes(q!), '原群組兩檔都在');
+  assert.equal((await serverGroup(page, '滿'))?.length, 500);
+  await phoneGroup('自選股');
+});
+
 test('執行時沒有錯誤', () => {
   assert.deepEqual(phone.errors, []);
   assert.deepEqual(desk.errors, []);
