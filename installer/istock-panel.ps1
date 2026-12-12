@@ -7,12 +7,14 @@
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
 # -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
 # -Preview Running|Stopped：不讀服務，假裝是這個狀態（看外觀、CI 用）。-Snapshot <檔名>：不顯示視窗，把畫面存成 PNG（2 倍解析度）就結束。
+# -AppId：這個面板在 Windows 的身分（AppUserModelID），預設 iStock.ControlPanel；CI 用別的，不動到真的那一個。
 [CmdletBinding()]
 param(
   [ValidatePattern('^istock[a-z0-9-]{0,30}$')][string]$Name = 'istock',
   [switch]$Check,
   [ValidateSet('Running', 'Stopped')][string]$Preview,
-  [string]$Snapshot
+  [string]$Snapshot,
+  [ValidatePattern('^iStock\.[A-Za-z0-9.]{1,60}$')][string]$AppId = 'iStock.ControlPanel'
 )
 if ($Snapshot) { $Check = $true }
 $ErrorActionPreference = 'Stop'
@@ -27,6 +29,18 @@ trap {
   if ($Check) { break }
   [void][System.Windows.MessageBox]::Show("iStock 控制面板出錯：$($_.Exception.Message)", 'iStock')
   exit 1
+}
+
+# 自己的身分（AppUserModelID）：沒有的話，右下角跳的通知算 Windows PowerShell 的，標題寫「Windows PowerShell」，
+# 圖示是 Windows 第一次看到時記下來的那個（2026-12-12 換了圖示，通知上還是舊的）。名稱與圖示登記在
+# HKCU\Software\Classes\AppUserModelId\<身分>（istock-shortcut.ps1 建捷徑時寫）；沒登記就不設：沒登記的身分，通知會直接寫出這串代號。
+# 要在開任何視窗之前設。這裡只讀登記，不寫。
+Add-Type -Namespace IStock -Name Shell -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+[DllImport("shell32.dll")] public static extern int GetCurrentProcessExplicitAppUserModelID(out IntPtr appId);
+'@
+if (Test-Path -LiteralPath "HKCU:\Software\Classes\AppUserModelId\$AppId") {
+  [void][IStock.Shell]::SetCurrentProcessExplicitAppUserModelID($AppId)
 }
 
 $Here = $PSScriptRoot
@@ -305,6 +319,12 @@ if ($Snapshot) {
   try { $encoder.Save($stream) } finally { $stream.Close() }
 }
 if ($Check) {
+  # 設上的身分（沒設是空的）。
+  $pointer = [IntPtr]::Zero
+  $identity = ''
+  if ([IStock.Shell]::GetCurrentProcessExplicitAppUserModelID([ref]$pointer) -eq 0) {
+    try { $identity = [Runtime.InteropServices.Marshal]::PtrToStringUni($pointer) } finally { [Runtime.InteropServices.Marshal]::FreeCoTaskMem($pointer) }
+  }
   # 右下角的三個狀態圖示讀得進來（.NET 的 System.Drawing.Icon 挑小尺寸）。
   $loaded = 0
   foreach ($k in @('on', 'off', 'busy')) {
@@ -312,7 +332,7 @@ if ($Check) {
     if ($icon.Width -eq 16) { $loaded++ }
     $icon.Dispose()
   }
-  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded"
+  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity"
   $script:exiting = $true
   $window.Close()
   return
