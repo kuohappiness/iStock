@@ -150,7 +150,7 @@ test('assets/icons 的 Windows 圖示：ICO 格式、該有的尺寸都在', () 
       return size;
     });
   };
-  for (const size of [16, 24, 32, 48, 256]) assert.ok(sizesOf('istock-logo.ico').includes(size), `istock-logo.ico 沒有 ${size}`);
+  for (const size of [16, 24, 32, 48, 256]) assert.ok(sizesOf('istock-mark.ico').includes(size), `istock-mark.ico 沒有 ${size}`);
   for (const state of ['on', 'off', 'busy']) {
     for (const size of [16, 20, 24, 32]) assert.ok(sizesOf(`istock-${state}.ico`).includes(size), `istock-${state}.ico 沒有 ${size}`);
   }
@@ -166,7 +166,7 @@ test('installer/istock-shortcut.ps1：建出開控制面板、帶 iStock 圖示�
     const [target, args, icon] = read.stdout.trim().split('|');
     assert.match(target, /powershell\.exe$/i);
     assert.match(args, /-WindowStyle Hidden .*istock-panel\.ps1/);
-    assert.match(icon, /assets\\icons\\istock-logo\.ico,0$/i);
+    assert.match(icon, /assets\\icons\\istock-mark\.ico,0$/i);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
