@@ -1106,3 +1106,36 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
     | 已經互相確認過之後，太長的回應報「回應太長」 | 做了：`istock-admin` 報「伺服器的回應太長…沒有讀完」；伺服器那邊也不送太長的回應，改回「回應太長」 |
     | 有測試 | 做了：假伺服器與真的管理通道各測剛好上限與多 1 個字（真的管理通道也測中文），加上一直不送換行 |
     | 互相確認之前的行為不放寬（上限照舊、確認沒通過照舊報） | 做了：上限不變；`challenge`、`ready` 太長或一直不送換行都照舊報「不是這個伺服器」，有測試 |
+
+23. 「平台的程式集中在 `platform/`」的檢查補看幾種寫法（第 8 項分到「做」的一列，backlog〈技術債〉原本那一列改成剩下看不到的寫法）。
+    - 原本：`tools/boundary.mjs` 的 `findPlatformUses` 只看 `process.platform`、`import { platform } from 'node:os'`、`const os = require('os')` 之後的 `os.platform()` 這類最直接的寫法；換個寫法（解構、動態載入、中括號、`?.`）就看不到。
+    - 現在 `platform/` 以外也擋下：
+      - `node:os` 判斷作業系統的函式（`platform`、`type`、`release`、`version`、`machine`）：解構的 `require` 與 `import()`（`const { platform } = require('node:os')`、`const { default: os } = await import('node:os')`）、`process.getBuiltinModule('os')`、`createRequire` 拿到的 `require`、直接接在載入後面（`require('os').platform()`、`(await import('node:os')).type()`）、從取好的名稱再解構（`const { platform } = os`）、另取名稱（`const o = os`）、中括號（`os['type']`）與 `?.`。載入之後看不出拿去做什麼的（`import('node:os').then(…)`、當參數傳給函式）一律擋，請改成先取一個名稱；`export * from 'node:os'` 也擋。
+      - `process.platform` 的其他寫法：`process['platform']`、`process?.platform`、`process?.['platform']`、`globalThis.process.platform`、`const { platform } = process`、`const p = process` 之後的 `p.platform`；另加只有 POSIX 系統才有的 `process.getuid()` 這類。
+      - Windows 的路徑規則：`path.win32`、`import { win32 } from 'node:path'`、解構的 `win32`、`node:path/win32`。
+      - 拿路徑的分隔符號判斷作業系統：`sep` 或 `path.sep` 和 `'\\'`、`'/'` 比（`===`、`==`、`!==`、`!=`，左右都算）。只用 `sep` 組路徑照常。
+      - 環境變數：`OS`（只在讀環境變數時算，大小寫都算）與 `HOMEDRIVE`、`HOMEPATH`、`ProgramFiles` 這類；從 `process.env` 解構、`const { env: { … } } = process`、另取名稱的 `env` 也算。
+      - 工具：`execFile('reg', …)`、`'reg query …'`、登錄的路徑（`HKLM\`、`HKEY_…`）、`spawn('cmd', …)`、`whoami`、`taskkill`、`tasklist`、`netsh`、`System32`、`osascript`、`xdg-open`。`reg`、`cmd` 太短，只有整個字串就是它，或 `reg` 後面接子指令時才算（`'register'`、`{ cmd }` 照常）。
+    - 現有的程式沒有這樣寫的地方：加完之後 `node tools/check.mjs` 與 repo 自己的那個測試（「repo 本身守住平台的規則」）都過，不用搬程式，也沒有例外。
+    - 順手修：`tokenize` 讀樣板字串時把跳脫的字丟掉（`` `\\` `` 讀成空的），改成留下跳脫後的字；跳脫的換行也算行數。
+    - 測試：`tests/boundary.test.mjs` 多 52 個擋下的例子（backlog 列的每一種都有）與 17 個照常通過的例子（只取 `homedir`、`tmpdir`，`typeof import('node:os')` 的型別、用 `sep` 組路徑、別的 `sep` 變數和 `','` 比、`'register'`、`{ cmd }`、說明文字裡的 `installer\dev-service.ps1`、`'win32-x64'` 的型別這類）。
+    - 送審前自己改壞 48 種（每條新的判斷各拿掉或放寬一次）：第一次 12 種存活，補了 12 個測試（`process?.['argv']` 不算 `process`、`reg delete`、別的名稱的 `require` 直接接 `.platform()`、`?.platform()`、`globalThis.process` 解構、解構剩下的 `...rest`、`env` 另取名稱、`default` 巢狀解構、解構 `getuid`、別的 `sep` 變數這類）；補完再跑 48 種都有測試失敗。
+    - 看不到的寫法（backlog〈技術債〉那一列）：當參數傳給函式、`Reflect.get`、`globalThis['process']`、用變數當屬性名稱。這個檢查是防我們自己不小心寫到 `platform/` 外面，不是防故意繞過；寫錯不會外流。
+    - 獨立查核：送審中，審完補上。
+
+    #### 對照：第 23 項
+
+    | 規格寫的 | 結果 |
+    |---|---|
+    | 解構的 `require`（`const { platform } = require('node:os')`） | 做了：擋下，改名的解構與 `createRequire` 拿到的 `require` 也算，有測試 |
+    | 動態的 `import('node:os')` | 做了：取名稱、解構、`default`、包括號直接取都看得到；`.then(…)` 與傳給函式這種看不出的一律擋，有測試 |
+    | `process['platform']` | 做了：連 `process?.['platform']` 一起擋，有測試 |
+    | `process?.platform` | 做了：擋下，有測試 |
+    | `const { platform } = os` | 做了：擋下，`const o = os` 另取名稱的也算，有測試 |
+    | `path.win32` | 做了：擋下，`path['win32']` 也算，有測試 |
+    | `import { win32 } from 'node:path'` | 做了：擋下，解構與 `node:path/win32` 也算，有測試 |
+    | `sep === '\\'` | 做了：`sep`、`path.sep` 和 `'\\'`、`'/'` 比都擋，左右都算，樣板字串也算；只用 `sep` 組路徑照常，有測試 |
+    | `process.env.OS` | 做了：點、中括號、解構、另取名稱的 `env` 都擋，大小寫都算，有測試 |
+    | `execFile('reg', …)` | 做了：擋下，`reg query …`、登錄的路徑與 `cmd` 也算，有測試 |
+    | 先確認現有程式沒有已經這樣寫的地方，有的話搬進 `platform/` 或說明例外 | 做了：沒有，`node tools/check.mjs` 與 repo 自己的測試都過 |
+    | 別誤擋正常程式 | 做了：17 個照常通過的例子，整個 repo 沒有新的問題 |
