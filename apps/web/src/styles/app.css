@@ -191,7 +191,11 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .phone-page { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .phone-page[hidden] { display: none; }
 /* 個股頁：「‹」疊在報價面板標題列的左邊（報價面板留了 44 px），跟著整頁捲動 */
-.phone-stock { position: relative; }
+.phone-stock { position: relative; touch-action: pan-y; }
+/* 往右滑回自選股（swipe-back.ts）：拖的時候個股頁跟著手指走，底下露出自選股頁 */
+.board.phone.swiping { position: relative; }
+.board.phone.swiping > .phone-list[hidden] { display: flex; position: absolute; inset: 0; z-index: 0; }
+.board.phone.swiping > .phone-stock { z-index: 1; background: var(--bg); border-left: 1px solid var(--line-soft); will-change: transform; }
 .phone-nav { position: absolute; z-index: 2; top: 0; left: 0; display: flex; align-items: center; }
 .phone-back { border: none; background: none; padding: 0; width: 44px; height: 50px; display: flex; align-items: center; justify-content: center; color: var(--text); }
 .phone-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
