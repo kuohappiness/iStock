@@ -19,10 +19,10 @@ const ESCAPES = { n: '\n', r: '\r', t: '\t' };
 /**
  * 把一段程式切成字（識別字與關鍵字）、標點與字串，跳過註解；數字一律寫成 0，正規表示式寫成 /re/。
  * @param {string} text
- * @returns {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string }[]}
+ * @returns {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string, at?: number }[]}
  */
 export function tokenize(text) {
-  /** @type {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string }[]} */
+  /** @type {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string, at?: number }[]} */
   const tokens = [];
   let i = 0;
   let line = 1;
@@ -33,12 +33,13 @@ export function tokenize(text) {
     if (!prev) return true;
     if (prev.kind === 'string' || prev.value === '/re/') return false;
     // 關鍵字後面可以接正規表示式；當屬性名稱的不算（t.in / 1024）
-    if (prev.kind === 'word') return KEYWORDS_BEFORE_REGEX.has(prev.value) && tokens.at(-2)?.value !== '.';
-    // 後置的 !（TypeScript 的非空斷言 x! / y）、++、--：前面是名稱或右括號時，後面的 / 是除號
-    const postfix = prev.value === '!' ? 2 : (prev.value === '+' || prev.value === '-') && tokens.at(-2)?.value === prev.value ? 3 : 0;
+    if (prev.kind === 'word') return KEYWORDS_BEFORE_REGEX.has(prev.value) && !(tokens.at(-2)?.kind === 'punct' && tokens.at(-2).value === '.');
+    // 後置的 !（TypeScript 的非空斷言 x! / y）、++、--（兩個字緊貼，a - -/re/ 不算）：前面是名稱或右括號時，後面的 / 是除號
+    const twin = tokens.at(-2);
+    const postfix = prev.value === '!' ? 2 : (prev.value === '+' || prev.value === '-') && twin?.kind === 'punct' && twin.value === prev.value && twin.at + 1 === prev.at ? 3 : 0;
     if (postfix) {
       const before = tokens.at(-postfix);
-      if (before && (before.kind === 'string' || (before.kind === 'word' && !KEYWORDS_BEFORE_REGEX.has(before.value)) || /^[)\]]$/.test(before.value))) return false;
+      if (before && ((before.kind === 'word' && !KEYWORDS_BEFORE_REGEX.has(before.value)) || /^[)\]]$/.test(before.value))) return false;
     }
     return !/^[)\]}]$/.test(prev.value);
   };
@@ -125,7 +126,7 @@ export function tokenize(text) {
       i = j;
       continue;
     }
-    tokens.push({ kind: 'punct', value: c, line });
+    tokens.push({ kind: 'punct', value: c, line, at: i }); // at：在原文的位置（看 ++ 的兩個字是不是緊貼）
     i++;
   }
   return tokens;
@@ -502,7 +503,7 @@ export function findPlatformUses(text) {
     }
     if (isPunct(before, '=') && !['=', '!', '<'].includes(v(before - 1) ?? '')) {
       const target = assignTarget(before);
-      if (target?.names || target?.pattern !== undefined) return; // 由 assignment() 記名稱或看解構 // const { platform } = require('os')：由 assignment() 看
+      if (target?.names || target?.pattern !== undefined) return; // 由 assignment() 記名稱或看解構
     }
     if (isWord(before, 'typeof')) return; // 型別：typeof import('node:os')
     add(line, unknownUse(spec));
@@ -519,16 +520,17 @@ export function findPlatformUses(text) {
   function assignTarget(eq) {
     let j = eq - 1;
     if (isPunct(j, '}')) {
-      // { [k: string]: string } 這種物件型別的註記，不是解構
       const open = matchingOpen(j);
-      return open > 0 && isPunct(open - 1, ':') ? declared(open - 1) : { pattern: j };
+      // e: { [k: string]: string } = … 的型別註記，和 { env: { OS } = process.env } 的巢狀解構加預設值分不出來：名稱與解構都看
+      if (open > 0 && isPunct(open - 1, ':')) return { pattern: j, names: declared(open - 1)?.names };
+      // p: A & { x: 1 } = …、e: { a: 1 } | { b: 2 } = …：型別的一部分，往回找冒號（下面的迴圈）
+      if (!(open > 0 && (isPunct(open - 1, '|') || isPunct(open - 1, '&')))) return { pattern: j };
     }
     if (isWord(j)) {
       // x = …；a.b = … 是改屬性；name: Type = …、name: NodeJS.Process = …、name: typeof process = … 是型別註記
       let s = j;
       while (isPunct(s - 1, '.') && isWord(s - 2)) s -= 2;
       const typeOperator = isWord(s - 1, 'typeof') || isWord(s - 1, 'keyof');
-      if (typeOperator) s--;
       if (isPunct(s - 1, ':')) {
         const target = declared(s - 1);
         return s === j ? { pattern: target?.pattern, names: [...(target?.names ?? []), v(j)] } : target;
@@ -552,9 +554,9 @@ export function findPlatformUses(text) {
   /** 型別註記的冒號前面：宣告的名稱（class 的可選欄位 p?: … 也算）或解構。 */
   function declared(colon) {
     let n = colon - 1;
-    if (isPunct(n, '?') || isPunct(n, '!')) n--;
+    if (isPunct(n, '?')) n--;
     if (isPunct(n, '}')) return { pattern: n };
-    if (isWord(n) && !isPunct(n - 1, '.')) return { names: [v(n)] };
+    if (isWord(n) && v(n) !== '0' && !isPunct(n - 1, '.')) return { names: [v(n)] }; // case 1: 的數字不算名稱
     return undefined;
   }
 

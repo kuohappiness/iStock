@@ -307,6 +307,7 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     ['node:process 的 default 巢狀', "const { default: { platform } } = await import('node:process');", /從 process 取出 platform/],
     ["跳脫的換行後面的工具", "exec('echo hi\\nwhoami');", /只有某個作業系統才有的工具/],
     ["樣板字串跳脫的 Tab 後面的工具", 'exec(`\\treg query ${k}`);', /只有某個作業系統才有的工具/],
+    ["跳脫的 \\r 後面的工具", "exec('x\\rwhoami');", /只有某個作業系統才有的工具/],
   ];
   // 清單裡的每一個名稱都要擋到（拿掉清單裡的一個，這裡就失敗）
   const lists = [
@@ -322,11 +323,64 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
       for (const text of texts) assert.ok(findPlatformUses(text).some((f) => expected.test(f.what)), text);
     });
   }
+  // 第 3 輪獨立查核建議修 3：同一類（解構、另取名稱）改成整類的性質測試，不再逐個補例子。
+  // 每個來源 × 每種解構寫法、每種另取名稱的寫法（含各種型別註記），都要擋到。
+  const sources = [
+    ['process', 'platform'], ['process', 'getuid'], ['process.env', 'OS'], ['process.env', 'APPDATA'],
+    ["require('node:os')", 'platform'], ["await import('node:os')", 'type'], ["require('node:process')", 'platform'],
+  ];
+  const destructures = [
+    (k, src) => `const { ${k} } = ${src};`,
+    (k, src) => `const { ${k}: x } = ${src};`,
+    (k, src) => `const { ${k} = 1 } = ${src};`,
+    (k, src) => `const { ${k} }: T = ${src};`,
+    (k, src) => `async function f({ ${k} } = ${src}) {}`,
+    (k, src) => `async function f({ w: { ${k} } = ${src} } = {}) {}`,
+    (k, src) => `const { w: { ${k} } = ${src} } = o;`,
+    (k, src) => `for (const { w: { ${k} } = ${src} } of list) {}`,
+  ];
+  const aliases = [
+    (src) => `const N = ${src};`,
+    (src) => `const N: T = ${src};`,
+    (src) => `const N: NodeJS.T = ${src};`,
+    (src) => `const N: typeof process = ${src};`,
+    (src) => `const N: keyof T = ${src};`,
+    (src) => `const N: A | B = ${src};`,
+    (src) => `const N: A & B = ${src};`,
+    (src) => `const N: A | typeof process = ${src};`,
+    (src) => `const N: A & { x: 1 } = ${src};`,
+    (src) => `const N: { a: 1 } | { b: 2 } = ${src};`,
+    (src) => `const N: { [k: string]: string } = ${src};`,
+    (src) => `const N: Map<string, { a: number }> = ${src};`,
+    (src) => `const N: string[] = ${src};`,
+    (src) => `async function f(N: T = ${src}) {}`,
+    (src) => `async function f({ w: N = ${src} } = {}) {}`,
+    (src) => `switch (k) { case 1: N = ${src}; }`,
+    (src) => `class A { N?: T = ${src}; }`,
+  ];
+  test('整類：每個來源 × 每種解構與另取名稱的寫法都擋到', () => {
+    for (const [src, key] of sources) {
+      for (const make of destructures) {
+        const text = make(key, src);
+        assert.ok(findPlatformUses(text).length > 0, text);
+      }
+      for (const make of aliases) {
+        const text = `${make(src)}\nN.${key};`;
+        assert.ok(findPlatformUses(text).some((f) => f.line === 2), text);
+      }
+    }
+  });
+  test('整類的對照：同樣的寫法，來源不是 process、node:os、環境變數時照常通過', () => {
+    for (const make of destructures) assert.deepEqual(findPlatformUses(make('platform', 'options')), [], make('platform', 'options'));
+    for (const make of aliases) assert.deepEqual(findPlatformUses(`${make('options')}\nN.platform;`), [], make('options'));
+  });
+
   test('同一行同一件事只報一次', () => {
     assert.equal(findPlatformUses('const p = process.env.APPDATA;').length, 1);
   });
-  test('行號：樣板字串裡跳脫的換行也算一行', () => {
+  test('行號：樣板字串與引號字串裡跳脫的換行也算一行', () => {
     assert.deepEqual(findPlatformUses('const s = `a\\\nb`;\nprocess.platform;').map((f) => f.line), [3]);
+    assert.deepEqual(findPlatformUses("const s = 'a\\\nb';\nprocess.platform;").map((f) => f.line), [3]);
   });
   test('看錯成正規表示式時不吃掉後面的程式（TypeScript 的 !、i++ / n、shebang）', () => {
     // 同一行後半的平台用法也要看到（不是整行吃掉）
@@ -342,6 +396,10 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     assert.deepEqual(findImports('const r = /a/ / 2; const q = require("m1"); const z = a / b;').map((f) => f.spec), ['m1']);
     // 前置的 + 後面照樣是正規表示式
     assert.deepEqual(findImports('const r = f(a) + /\'/.source; const q = require("m1");').map((f) => f.spec), ['m1']);
+    // 第 3 輪 S2：二元的 - 接一元的 - 再接正規表示式（不是後置的 --）；字串 '.' 後面的關鍵字照樣是關鍵字
+    assert.deepEqual(findImports('const n = a - -/`/.exec(s).index; const q = require("m1");').map((f) => f.spec), ['m1']);
+    assert.deepEqual(findImports('const n = a + +/"/.exec(s).index; const q = require("m1");').map((f) => f.spec), ['m1']);
+    assert.ok(findPlatformUses("const sep = '.'\nreturn /'/.test(s) || process.platform;").some((f) => f.line === 2));
     // 到行尾都沒收尾的 /，換行與下一行照常讀
     assert.deepEqual(findPlatformUses('const q = [/ \nprocess.platform];').map((f) => f.line), [2]);
     for (const text of [
@@ -400,6 +458,7 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
       "k: z = [a] = process.env;\nk.OS",
       "lbl: ([a] = process.env);\nlbl.OS",
       "(lbl: x)([a] = process.env);\nlbl.OS",
+      "switch (k) { case 1: e = process.env; }\nlet n = 0;\nn.OS;",
     ]) assert.deepEqual(findPlatformUses(text), [], text);
   });
 });
