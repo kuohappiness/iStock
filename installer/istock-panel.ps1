@@ -1,8 +1,8 @@
 ﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，中間一顆大電源鈕（開著亮綠光，按了就關；關著是灰的，按了就開），
 # 下面一顆「更新」。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
 # 顏色跟 App 的深色主題（modules/theme-pro 的 dark：黑底、--ok 綠、--accent 金）；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
-# 按 ✕ 不結束：收進右下角的通知區，三根 K 棒的顏色顯示伺服器的狀態（金：開著；灰：關著；金色閃：正在處理），滑過去看文字；
-# 點圖示再打開，右鍵可以開始或關閉、更新、結束控制面板。圖示在 assets/icons/（tools/make-desktop-icons.mjs 產生）。
+# 按 ✕ 不結束：收進右下角的通知區，iStock 圖示的顏色顯示伺服器的狀態（原色：開著；灰：關著；一閃一閃：正在處理），滑過去看文字；
+# 點圖示再打開，右鍵可以開始或關閉、更新、結束控制面板。圖示在 assets/icons/（tools/make-icons.mjs 產生）。
 # 按鈕只是打開同一個資料夾裡的 istock-start.cmd、istock-update.cmd、istock-stop.cmd（新的視窗顯示過程，看完按任意鍵關掉），
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
 # -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
@@ -217,7 +217,7 @@ function Update-PanelCore {
   $ui.UpdateButton.IsEnabled = $true
 }
 
-# 正在處理時，金色和淡金色交替（閃爍計時器每 0.6 秒換一次 $script:blink）。
+# 正在處理時，原色和淡色交替（閃爍計時器每 0.6 秒換一次 $script:blink）。
 function Set-TrayIcon {
   $key = if ($script:trayKey -eq 'busy' -and $script:blink) { 'on' } else { $script:trayKey }
   $script:tray.Icon = $trayIcons[$key]
@@ -257,7 +257,7 @@ function Hide-ToTray {
   $window.Hide()
   if ($script:tray -and -not $script:toldTray) {
     $script:toldTray = $true
-    $script:tray.ShowBalloonTip(5000, 'iStock 收到右下角了', '金色是伺服器開著、灰色是關著、閃爍是正在處理。點圖示再打開；右鍵可以開始、關閉或結束。', [System.Windows.Forms.ToolTipIcon]::None)
+    $script:tray.ShowBalloonTip(5000, 'iStock 收到右下角了', '藍白色是伺服器開著、灰色是關著、閃爍是正在處理。點圖示再打開；右鍵可以開始、關閉或結束。', [System.Windows.Forms.ToolTipIcon]::None)
   }
 }
 function Show-Panel {
@@ -278,7 +278,7 @@ $ui.UpdateButton.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
 $ui.CloseButton.Add_Click({ Hide-ToTray })
 # Alt+F4 這類的關閉也是收進右下角；只有右鍵的「結束控制面板」才真的結束。
 $window.Add_Closing({ param($sender, $e) if (-not $script:exiting) { $e.Cancel = $true; Hide-ToTray } })
-$iconFile = Join-Path $Icons 'istock-logo.ico'
+$iconFile = Join-Path $Icons 'istock-mark.ico'
 if (Test-Path -LiteralPath $iconFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($iconFile)) }
 # 沒有 Windows 的標題列：按住上面那條拖曳視窗。
 $ui.TitleBar.Add_MouseLeftButtonDown({ try { $window.DragMove() } catch { } })

@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       # 和 check.yml 同一支工具：用 tools/toolchain.json 寫死的 SHA-256 核對再裝 Node 26。
       - run: node tools/toolchain.mjs install node >> "$GITHUB_PATH"
-      - run: node tools/project-dashboard/build.mjs --out _site
+      - run: node tools/project-dashboard/build.mjs --out _site --icon assets/icons/favicon.svg
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
