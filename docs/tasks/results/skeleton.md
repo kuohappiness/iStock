@@ -1074,7 +1074,8 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
     - 這次的修正要先合併、伺服器那台更新過一次之後才有效：一鍵更新跑的是拉新版之前就載入的自己。
     - 安裝說明：第 10 步第 7 點寫剛啟動時的「還在啟動」；第 12 步寫換版時一次就好、「之後」那點改寫。
     - 測試：`apps/server/tests/entry.test.ts` 1 個（核心卡在等來源時用真的 `istock-admin doctor` 查，兩項是「還在啟動」、結束代碼 3、其他項照查，經管理通道回的那兩項 `ok` 是 false；放開之後同樣兩項通過）、`apps/server/tests/doctor-report.test.ts` 1 個（印的樣子與結束代碼）；`tests/update-server.test.mjs` 多 8 個：toolchain.json 改了時先裝（讀到的是新版的檔）、裝套件與打包的 PATH、沒改時不裝也不動 PATH、裝失敗不裝套件不記、第一次用也裝、`Path` 名稱、`defaultRun` 交出環境變數與 `defaultToolchain` 拿兩個 bin 資料夾、服務 Node 不對時先換再重開一次就好（解開 `-EncodedCommand` 看叫的是 `dev-service.ps1 -Name istock -Update`）、按否與換過還是不對都不重開不記；Windows 才跑的 2 個：系統管理員視窗那段指令在中文、空白、單引號的路徑上叫得到替身 `dev-service.ps1`、它丟錯時結束代碼 1；真的 pnpm 在 PATH 第一個 node 是執行機自己裝的版本時，照樣先接上固定的 Node、`pnpm install` 過 `engineStrict`，停在執行機沒有的服務。
-    - 獨立查核：待填。
+    - 送審前自己改壞 14 種，存活的補了測試或記進 backlog（提權視窗的 `$p.ExitCode` 只有真的提權才測得到；「只聽 127.0.0.1」改成永遠通過原本就沒測，記補測列）。
+    - 獨立查核：使用者的電腦沒連上、雲端沒有 Codex，照〈角色〉改用 Fable 5.2 high。第一輪審整個改動（0bf8af2）：擋合併 1 項，Windows 實跑的一鍵更新測試在台北盤中會停在「盤中不更新」，加 `--yes` 修掉。建議修 6 項：提權那段寫成待驗證並記補測列、假測試多看 `-Wait -PassThru` 等字串；卡在啟動時的說明多一句看哪裡；「還在啟動」的項目 `ok` 是 false 加斷言；PowerShell 也當單引號的 ‘ ’ ‚ ‛ 一起跳脫；README 說明 pnpm 多印的那行；127.0.0.1 那項記補測列。沒做：PowerShell 改用完整路徑（原有的提權重開也同樣寫法）、下載新 Node 時多印提示。第二輪只審修正（9991fab）：沒有擋合併；建議的兩處文字（卡住時看 `istock-admin source`、安裝說明寫提權那段還沒在真的電腦走過）也改了，這兩個文字修正沒有再送審。
 
     #### 對照：第 15 項
 
