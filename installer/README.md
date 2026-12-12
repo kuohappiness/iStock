@@ -116,7 +116,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 4. 接上 Tailscale：`node tools/probes/device/serve.mjs on --product`（443 埠轉到 `127.0.0.1:8700`）。不要直接打 `tailscale serve …`：成功時它會印出完整的私人網址。**做完會看到**：`接上 443 埠的轉送：成功`。
 5. 設私人網路的網址（**使用者自己做**，AI 不經手）：在自己開的 PowerShell 視窗跑下面這行，它把 Tailscale 給這台電腦的完整名稱直接交給 `set-host`，不用手打（手打錯一個字，裝置會看到 421）：`(tailscale status --json | ConvertFrom-Json).Self.DNSName.TrimEnd('.') | pnpm istock-admin set-host`。伺服器只收這個網址來的請求。**做完會看到**：「存好了」；`pnpm istock-admin status` 的私人網路的網址是「已設定」。
 6. 配對：`pnpm istock-admin pair` 印出 8 碼的配對碼（5 分鐘內有效、只能用一次）。iPhone、iPad 用 Safari 開 `https://名稱.私人網路的網域`（不用打埠），分享 →「加入主畫面」，從主畫面的圖示打開，輸入配對碼。每台裝置要各自一組配對碼；Safari 與主畫面 App 也各要一組（在 Safari 配對過，加到主畫面之後還是要再配對一次）。**做完會看到**：主畫面 App 出現看盤的版面；`pnpm istock-admin devices` 多一台。自選股一開始是空的，在自選股面板下方的輸入框貼上幾個代號（模擬行情是 `A001 A002 …`，空白隔開）。
-7. 安全檢查：`pnpm istock-admin doctor`。**做完會看到**：每一項都是「通過」，包括「從這台電腦的區網與私人網路位址連不上伺服器」「log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值」與「Funnel 的檢查」。伺服器剛啟動（還在登入來源、載入商品清單）時，連線的兩項會是「還在啟動」、最後一行是「還沒查完」，不是壞了：等一兩分鐘再跑一次。
+7. 安全檢查：`pnpm istock-admin doctor`。**做完會看到**：每一項都是「通過」，包括「從這台電腦的區網與私人網路位址連不上伺服器」「log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值」與「Funnel 的檢查」。伺服器剛啟動（還在登入來源、載入商品清單）時，連線的兩項會是「還在啟動」、「還沒查完」那行後面 pnpm 再印一行 `Command failed with exit code 3`，不是壞了：等一兩分鐘再跑一次。過了幾分鐘還是這樣，看 `istock-admin status` 的來源與商品清單。
 8. 用完：伺服器的視窗按 Ctrl+C；`node tools/probes/device/serve.mjs off --product`。**做完會看到**：`拿掉 443 埠的轉送：成功`。
 
 ## 11. 接永豐的真行情：註冊成服務、輸入金鑰、握手（骨架第 8 段）
@@ -161,7 +161,7 @@ Tailscale 管理頁面上的字可能和這份不完全一樣（Tailscale 常改
 - **第一次（剛換成這一版的時候）不要直接點一鍵更新**：一鍵更新先載入的是舊版的自己，它還不會查服務的 Node，會照樣重開，伺服器就起不來。照這個順序，收盤後做：
   1. 一般的 PowerShell，切到 repo 的根目錄，跑 `git pull --ff-only`。**做完會看到**：列出改了哪些檔，沒有錯誤。
   2. 開始選單對 PowerShell 按右鍵 →「以系統管理員身分執行」，切到 repo 的根目錄，跑 `powershell -ExecutionPolicy Bypass -File installer\dev-service.ps1 -Name istock -Update`。**做完會看到**：一行「服務改用 repo 固定版本的 Node（v26.…）」。
-  3. 點一鍵更新。**做完會看到**：它重開伺服器，最後一行是「更新好了。」；`pnpm istock-admin doctor` 每一項都是「通過」。
+  3. 點一鍵更新。**做完會看到**：它重開伺服器，最後一行是「更新好了。」；等一兩分鐘後 `pnpm istock-admin doctor` 每一項都是「通過」（剛重開時連線的兩項先是「還在啟動」）。
   - 已經先點了一鍵更新、伺服器起不來的話：照第 2 點跑 `-Update`，再點一鍵啟動（第 15 步）。這時一鍵更新會說「已經是最新版。」、不會重開，所以要用一鍵啟動。
 - **之後**：repo 換了新版的 Node 時，一鍵更新先裝好新的 Node 再裝套件；要重開時看到服務的 Node 不對，會跳出一次 Windows 的確認視窗，按「是」，它用系統管理員身分替你跑上面第 2 點的 `-Update`，查過對了才重開，點一次就好。**做完會看到**：「服務換成新的 Node 了。」，最後一行是「更新好了。」。確認視窗按「否」、`-Update` 失敗（那個視窗會停著讓你看原因，按 Enter 關掉），或從別的裝置遠端操作電腦時，不會重開，舊版的伺服器照跑，並印出「服務設定裡的 Node 不對」和修法：照上面第 2 點跑一次 `-Update`，再點一次一鍵更新（它會補重開）。一鍵啟動看到服務的 Node 不對時一樣不啟動、印出修法。
 

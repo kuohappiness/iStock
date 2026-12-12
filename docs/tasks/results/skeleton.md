@@ -1070,7 +1070,7 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
 
 15. `doctor` 剛啟動誤報、Node 換版時一鍵更新要點三次（第 8 項分到「做」的兩列，backlog〈技術債〉原本的兩列已拿掉）。
     - `doctor`（`apps/server/src/server.ts`、新的 `apps/server/src/admin/doctor-report.ts`）：伺服器剛啟動、還在登入來源與載入商品清單時，對裝置的連線本來就還沒開。原本「從這台電腦的區網與私人網路位址連不上伺服器」寫「對裝置的連線沒開」、算沒通過，「對裝置的連線只聽 127.0.0.1」也算沒通過。現在這兩項印「還在啟動｜…等一兩分鐘再跑一次 doctor」，不算通過也不算沒通過；只有這種項目時最後一行是「還沒查完：2 項要等伺服器啟動好才查得了…」，結束代碼 3（有沒通過的照樣是 1，全部通過是 0）。連線開不起來時伺服器就關機、管理通道跟著關，所以「還沒開」就是還在啟動。同一次 `doctor` 一開始就記下連線的狀態，兩項看同一個時間點。
-    - 一鍵更新（`tools/update-server.mjs`、`tools/windows-service.mjs`）：`tools/toolchain.json` 改了時，拉完新版先跑新版的 `tools/toolchain.mjs install node pnpm`（已裝好就沿用），之後的 `pnpm install`、`pnpm build:web` 都把新的 Node 與 pnpm 放在 PATH 最前面（Windows 的 `Path` 沿用原本的名稱），`engineStrict` 不再擋；第一次用（沒有紀錄）也照樣先裝。裝不起來時不裝套件、不記這一版，說「網路好了再點一次」。要重開時服務的 Node 不對、而且有人在電腦前：用系統管理員身分跑一次 `installer\dev-service.ps1 -Name <名稱> -Update`（跳一次確認視窗；指令用 `-EncodedCommand` 帶過去，repo 路徑有中文、空白、單引號都不用再處理引號；失敗時那個視窗停著讓人看原因），再查一次服務的 Node，對了才重開。按「否」、失敗、或沒有人在電腦前（遠端操作）時照舊不重開、說修法。原本要點三次（裝套件被擋、再點才裝新的 Node 卻被「服務的 Node 不對」擋、手動 `-Update` 後第三次才完成），現在點一次、按一次「是」。
+    - 一鍵更新（`tools/update-server.mjs`、`tools/windows-service.mjs`）：`tools/toolchain.json` 改了時，拉完新版先跑新版的 `tools/toolchain.mjs install node pnpm`（已裝好就沿用），之後的 `pnpm install`、`pnpm build:web` 都把新的 Node 與 pnpm 放在 PATH 最前面（Windows 的 `Path` 沿用原本的名稱），`engineStrict` 不再擋；第一次用（沒有紀錄）也照樣先裝。裝不起來時不裝套件、不記這一版，說「網路好了再點一次」。要重開時服務的 Node 不對、而且有人在電腦前：用系統管理員身分跑一次 `installer\dev-service.ps1 -Name <名稱> -Update`（跳一次確認視窗；指令用 `-EncodedCommand` 帶過去，repo 路徑有中文、空白、單引號都不用再處理引號；失敗時那個視窗停著讓人看原因），再查一次服務的 Node，對了才重開。按「否」、失敗、或沒有人在電腦前（遠端操作）時照舊不重開、說修法。原本要點三次（裝套件被擋、再點才裝新的 Node 卻被「服務的 Node 不對」擋、手動 `-Update` 後第三次才完成），現在點一次、按一次「是」。真的確認視窗與提權那一段只在下次升 Node 時才走得到，待基準機驗證（backlog〈技術債〉「補測：」那列）。
     - 這次的修正要先合併、伺服器那台更新過一次之後才有效：一鍵更新跑的是拉新版之前就載入的自己。
     - 安裝說明：第 10 步第 7 點寫剛啟動時的「還在啟動」；第 12 步寫換版時一次就好、「之後」那點改寫。
     - 測試：`apps/server/tests/entry.test.ts` 1 個（核心卡在等來源時用真的 `istock-admin doctor` 查，兩項是「還在啟動」、結束代碼 3、其他項照查；放開之後同樣兩項通過）、`apps/server/tests/doctor-report.test.ts` 1 個（印的樣子與結束代碼）；`tests/update-server.test.mjs` 多 8 個：toolchain.json 改了時先裝（讀到的是新版的檔）、裝套件與打包的 PATH、沒改時不裝也不動 PATH、裝失敗不裝套件不記、第一次用也裝、`Path` 名稱、`defaultRun` 交出環境變數與 `defaultToolchain` 拿兩個 bin 資料夾、服務 Node 不對時先換再重開一次就好（解開 `-EncodedCommand` 看叫的是 `dev-service.ps1 -Name istock -Update`）、按否與換過還是不對都不重開不記；Windows 才跑的 2 個：系統管理員視窗那段指令在中文、空白、單引號的路徑上叫得到替身 `dev-service.ps1`、它丟錯時結束代碼 1；真的 pnpm 在 PATH 第一個 node 是執行機自己裝的版本時，照樣先接上固定的 Node、`pnpm install` 過 `engineStrict`，停在執行機沒有的服務。
@@ -1084,5 +1084,5 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
     | 同一次 `doctor` 的各項看同一個時間點的連線狀態 | 做了：一開始記下一次，兩項都看它 |
     | `doctor` 那列有測試 | 做了：真的伺服器卡在啟動中跑 `istock-admin doctor`，加印的樣子的單元測試 |
     | 拉完新版後先照新的 `toolchain.json` 接好 Node 再裝套件 | 做了：先跑新版的 `toolchain.mjs`，裝套件與打包用新的 PATH；服務的 Node 也在同一次換好（有人在電腦前時） |
-    | 一鍵更新那列有測試 | 做了：假的與 Windows 實跑的都有；CI 的 Windows 跑系統管理員視窗那段指令與真的 `pnpm install` |
+    | 一鍵更新那列有測試 | 做了：假的與 Windows 實跑的都有；CI 的 Windows 跑系統管理員視窗那段指令與真的 `pnpm install`。真的確認視窗與提權沒有測試，待下次升 Node 時在基準機驗（backlog 補測列） |
     | 安裝說明第 12 步「之後」那點補一句 | 做了：改寫成點一次、按一次「是」，失敗時照舊的修法 |
