@@ -105,15 +105,13 @@ export function modeForKey(key: string, current: ChartMode): ChartMode | undefin
   return undefined;
 }
 
-interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean; touchLock?: boolean }
+interface DeviceSettings { chosen?: string; pinned?: string[]; lockRight?: boolean }
 /** 「拖到最新一根就停住」是整台裝置一份：一個面板改了，開著的其他 K 線面板一起換。 */
 const lockListeners = new Set<(on: boolean) => void>();
 /** 停住時右邊不留空位；不停住時照原本留 4 根的空位，可以一直往右拖。 */
 const timeScaleLock = (on: boolean) => ({ fixRightEdge: on, rightOffset: on ? 0 : 4 });
 /** 手機最多放大到一根 K 棒 40px（一般 6px）。 */
 const PHONE_MAX_BAR_SPACING = 40;
-/** 手機鎖定時的 K 棒間距（圖表預設的 6px）。 */
-const PHONE_BAR_SPACING = 6;
 type PanelSettings = Record<string, { chosen: string; used: number }>;
 /** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
 const readJson = <T extends object>(key: string, fallback: T): T => {
@@ -163,8 +161,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const readPinned = (d: DeviceSettings) => (Array.isArray(d.pinned) ? d.pinned.filter((k) => typeof k === 'string' && modeFromKey(k)) : [...DEFAULT_PINNED]);
   let pinned: string[] = readPinned(device);
   let lockRight = device.lockRight !== false;
-  // 手機：手指滑過 K 線不會拖動、縮放，一直對準最新、價格自動縮放（使用者 2026-12-12：預設鎖定，「更多」裡可以解開）
-  let touchLock = phone && device.touchLock !== false;
   /** 只寫這次改到的欄位：寫之前重讀一次，同一台裝置的其他 K 線面板也在寫這兩個鍵（不把別的面板剛改的釘選蓋回舊的）。 */
   const save = (patch: DeviceSettings) => {
     writeJson(KEY, { ...readJson<DeviceSettings>(KEY, {}), ...patch });
@@ -254,21 +250,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     for (const fn of lockListeners) fn(lockBox.checked);
   });
   more.append(moreList, custom, lockLabel);
-  const touchBox = document.createElement('input');
-  if (phone) {
-    const touchLabel = document.createElement('label');
-    touchLabel.className = 'kl-lock';
-    touchBox.type = 'checkbox';
-    touchBox.checked = touchLock;
-    touchBox.dataset.testid = 'kline-touch-lock';
-    touchLabel.append(touchBox, ' 鎖定 K 線（手指滑過不會動，自動對準最新）');
-    touchBox.addEventListener('change', () => {
-      touchLock = touchBox.checked;
-      save({ touchLock });
-      applyTouchLock();
-    });
-    more.append(touchLabel);
-  }
   custom.addEventListener('submit', (e) => {
     e.preventDefault();
     const parsed = parseCustomMinutes(customInput.value);
@@ -559,7 +540,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 手機的個股頁一開始藏著（寬 0）：圖表預設的最大 K 棒間距是寬度的一半，藏著時被夾成 0，顯示後 K 棒擠成一條線，所以手機給固定的上限
     timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : {}) },
     crosshair: { mode: CrosshairMode.Normal },
+    // 手機：價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面）。
+    // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動），手機上捲頁面的手指常常落在價格軸上，所以手機不讓價格軸被拖；
+    // 上下拖交給頁面捲動，左右拖、兩指縮放照樣看歷史。
+    ...(phone ? {
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: { time: true, price: false }, mouseWheel: true, pinch: true },
+    } : {}),
   });
+  // 手機：在 K 線圖上左右拖是看歷史，不是個股頁的「往右滑回自選股」
+  if (phone) holder.dataset.ownGesture = '';
   const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
   const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
@@ -581,26 +571,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (pos < 0) ts.scrollToPosition(pos, false);
   };
   lockListeners.add(onLock);
-  /**
-   * 手機的觸控鎖定：鎖著時圖不接手指（整頁照樣捲），放大縮小回到一般、捲回最新一根、價格軸自動縮放；
-   * 解開時可以左右拖、兩指縮放（上下拖還是捲頁面），圖上標 data-own-gesture，個股頁往右滑回清單就不從這裡開始算。
-   */
-  function applyTouchLock() {
-    if (!phone) return;
-    chart.applyOptions({
-      handleScroll: touchLock ? false : { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: !touchLock,
-    });
-    if (touchLock) {
-      delete holder.dataset.ownGesture;
-      chart.timeScale().applyOptions({ barSpacing: PHONE_BAR_SPACING });
-      chart.timeScale().scrollToRealTime();
-      chart.priceScale('right').applyOptions({ autoScale: true });
-    } else {
-      holder.dataset.ownGesture = '';
-    }
-  }
-  applyTouchLock();
   // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     holder.dataset.rightEdge = range ? range.to.toFixed(2) : '';
