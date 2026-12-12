@@ -2,6 +2,8 @@
 // 上下鍵或點一下，切換同一個連動群組的個股。滑鼠停在某一列、或用方向鍵移到某一列 💡 100 毫秒後預先載入（下一列）。
 // 多群組（第一批 3b）：「編輯」時可以新增、改名、排序、刪除群組（groups.ts），每一列多出拖曳的把手與移除鈕；滑鼠直接拖列也能排序（drag.ts）。
 // 設提醒（第一批 4d 第 1 點）：電腦在列上按右鍵、手機與 iPad 長按 💡 0.5 秒，跳出選單，選了打開主程式的設提醒視窗。
+// 多選、移除可復原、移到／複製到、貼一串代號、排序存檔（docs/tasks/watchlist-editing.md 第 1 段）：規則在 edit-core.ts（一套核心），
+// 這裡是兩層薄薄的操作：手機在編輯時每列左邊勾選圈、右邊把手、底部動作列（沒有 ×）；電腦 Ctrl／Shift 點選、Delete 鍵、右鍵選單。
 // 手機（PanelContext.layout 是 phone；docs/plans/ui-design.md〈手機版（談定的樣子）〉）：每一列換成 phone.ts 的樣子（K 棒、走勢簡圖、
 // 排序、往左滑看更多欄位），群組按鈕列與加入的輸入框只在編輯時出現；換群組由外殼的「自選股 ▾」叫 command('groups') 打開群組清單，
 // 「搜尋／編輯」叫 command('edit')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
@@ -10,7 +12,11 @@
 import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { rowDrag } from './drag.ts';
+import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-core.ts';
+import type { TransferMode } from './edit-core.ts';
+import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
 import { createGroupTools, reasonText } from './groups.ts';
+import { parseCodes, pasteSummary, splitCodes } from './paste.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
 import { nextSort, sortIds } from './sort.ts';
@@ -84,13 +90,53 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const note = document.createElement('span');
   note.className = 'wl-note';
   note.setAttribute('role', 'status');
-  form.append(input, addButton, note);
+  // 貼上一串代號時：認得幾檔、不認得哪些、幾檔已經在群組裡（第 1 段第 5 點）
+  const preview = document.createElement('span');
+  preview.className = 'wl-paste';
+  preview.hidden = true;
+  form.append(input, addButton, preview, note);
   const tools = createGroupTools(context, {
     current: () => groupId,
     show: (id) => { groupId = id; context.watchlist.setCurrent(id); renderTabs(); renderRows(); },
     say: (text) => { note.textContent = text; },
   });
-  head.append(bar, tools.manager, form, tools.banner);
+  // ---- 編輯的核心（edit-core.ts）與共用的畫面零件 ----
+  const toast = createUndoToast();
+  const message = document.createElement('p');
+  message.className = 'wl-message';
+  message.setAttribute('role', 'status');
+  message.hidden = true;
+  let messageTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 💡 結果的那一句留多久。 */
+  const MESSAGE_MS = 8000;
+  const say = (text: string) => {
+    clearTimeout(messageTimer);
+    message.textContent = text;
+    message.hidden = !text;
+    if (text) messageTimer = setTimeout(() => { message.hidden = true; message.textContent = ''; }, MESSAGE_MS);
+  };
+  const picker = createGroupPicker(context.watchlist, phone);
+  const core = new EditCore(context.watchlist, {
+    group: () => rowsGroup,
+    order: () => rows.map((r) => r.id),
+    selectionChanged: () => renderPicks(),
+    offer: (offer) => toast.show(offer),
+    say,
+    busy: () => renderPicks(),
+  });
+  const transfer = async (mode: TransferMode) => {
+    const ids = core.selected();
+    if (!ids.length || core.busy) return;
+    const to = await picker.pick(mode, rowsGroup, ids.length);
+    if (to && !disposed) await core.transfer(mode, to, ids);
+  };
+  const phoneBars = phone ? createPhoneEditBars({
+    clear: () => core.clear(),
+    all: () => core.selectAll(),
+    remove: () => { core.remove(); },
+    transfer: (mode) => { void transfer(mode); },
+  }) : undefined;
+  head.append(...(phoneBars ? [phoneBars.top] : []), bar, tools.manager, form, tools.banner);
   const scroller = document.createElement('div');
   scroller.className = 'wl-scroll';
   scroller.tabIndex = 0;
@@ -99,7 +145,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const table = document.createElement('table');
   table.className = 'wl-table';
   let sort: SortState;
-  const head2 = phone ? phoneHead((key: SortKey) => { sort = nextSort(sort, key); head2?.setSort(sort); scroller.scrollTop = 0; reorder(); }) : undefined;
+  const head2 = phone ? phoneHead((key: SortKey) => { sort = nextSort(sort, key); head2?.setSort(sort); scroller.scrollTop = 0; reorder(); renderSortBar(); }) : undefined;
   if (head2) {
     table.classList.add('wl-phone-table');
     const thead = document.createElement('thead');
@@ -119,7 +165,21 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   empty.className = 'wl-empty';
   empty.textContent = '還沒有自選股：在上面輸入代號加入。';
   scroller.append(table, empty);
-  root.append(head, scroller);
+  // 手機排序中：「存成這個順序」把畫面上的順序存成群組的順序（第 1 段第 6 點）
+  const sortBar = document.createElement('div');
+  sortBar.className = 'wl-sortbar';
+  sortBar.hidden = true;
+  const sortText = document.createElement('span');
+  sortText.className = 'wl-sortbar-text';
+  const saveSort = document.createElement('button');
+  saveSort.type = 'button';
+  saveSort.className = 'wl-save-sort';
+  saveSort.textContent = '存成這個順序';
+  sortBar.append(sortText, saveSort);
+  const foot = document.createElement('div');
+  foot.className = 'wl-foot';
+  foot.append(message, toast.element, ...(phoneBars ? [phoneBars.bottom] : []));
+  root.append(head, ...(phone ? [sortBar] : []), scroller, foot);
   if (phone) root.append(hbar);
 
   let groupId: string | undefined;
@@ -183,7 +243,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
-      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); renderTabs(); scroller.scrollTop = 0; renderRows(); });
+      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); core.clear(); renderTabs(); scroller.scrollTop = 0; renderRows(); });
       return b;
     }));
     tools.render();
@@ -270,32 +330,56 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         name.textContent = q?.name ?? '';
         row = { id, tr, name, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
       }
+      const code = id.split(':')[1] ?? id;
+      if (phone) {
+        // 手機：編輯時最左邊的勾選圈（拿掉 ×；✅ 使用者 2026-12-12）
+        const checkCell = document.createElement('td');
+        checkCell.className = 'wl-edit-cell wl-check-cell';
+        const check = document.createElement('button');
+        check.type = 'button';
+        check.className = 'wl-check';
+        check.setAttribute('role', 'checkbox');
+        check.setAttribute('aria-checked', 'false');
+        check.setAttribute('aria-label', `選取 ${code}`);
+        check.addEventListener('click', () => core.pick(id, 'toggle'));
+        checkCell.append(check);
+        tr.prepend(checkCell);
+      }
       const handle = cell('wl-edit-cell wl-handle');
       handle.textContent = '≡';
-      handle.setAttribute('aria-label', `拖曳排序 ${id.split(':')[1] ?? id}`);
-      const removeCell = cell('wl-edit-cell');
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'wl-remove';
-      remove.textContent = '×';
-      remove.setAttribute('aria-label', `從這個群組移除 ${id.split(':')[1] ?? id}`);
-      const owner = group?.id;
-      remove.addEventListener('click', () => {
-        if (!owner) return;
-        void context.watchlist.remove(owner, id).then((r) => { note.textContent = r.ok ? '' : reasonText(r.reason); });
-      });
-      removeCell.append(remove);
+      handle.setAttribute('aria-label', `拖曳排序 ${code}`);
+      if (!phone) {
+        // 電腦、iPad：編輯時的 ×，一樣 10 秒內可以復原
+        const removeCell = cell('wl-edit-cell');
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'wl-remove';
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `從這個群組移除 ${code}`);
+        remove.addEventListener('click', () => { core.remove([id]); });
+        removeCell.append(remove);
+      }
       tr.addEventListener('pointerup', (e) => {
         if (e.button !== 0 || (e.target as Element).closest('.wl-edit-cell')) return;
         // 長按跳出了選單：放開的這一下不算點一下（不切換個股）
         if (pressed) { pressed = false; return; }
         // 這一下是點選單外面把選單關掉的：不算點一下（審查 S9）
         if (dismissPointer === e.pointerId) { dismissPointer = undefined; return; }
+        // 手機編輯時：點一列是勾選或取消（和點勾選圈一樣），不換到個股頁
+        if (phone && editing) { core.pick(id, 'toggle'); return; }
+        // 電腦：Ctrl（⌘）點選加減一檔、Shift 點選選一段，不切換個股；單點只選這一檔，照常切換
+        if (!phone) {
+          const how = pickHow(e);
+          core.pick(id, how);
+          if (how !== 'only') return;
+        }
         choose(id, { timeStamp: e.timeStamp, kind: 'pointer', repeat: false });
       });
       tr.addEventListener('contextmenu', (e) => {
         if ((e.target as Element).closest('.wl-edit-cell')) return;
         e.preventDefault();
+        // 電腦：在沒選到的列上按右鍵，先改成只選那一檔（選單的動作照選了的那幾檔）
+        if (!phone && !core.selection.has(id)) core.pick(id, 'only');
         openMenu(id, e.clientX, e.clientY);
       });
       tr.addEventListener('pointerdown', (e) => {
@@ -325,6 +409,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     empty.hidden = rows.length > 0;
     // 重畫（排序、移除、另一台的變動）只更新選取的樣式、不捲動：整理長清單時不會每動一次就被捲回選取的那一列（審查 M2）
     highlight(false);
+    core.sync();
+    renderPicks();
+    renderSortBar();
     const byId = new Map(rows.map((r) => [r.id, r]));
     unwatch = context.data.watch(ids, (changed) => {
       const flash = !document.hidden && performance.now() >= quietUntil;
@@ -337,11 +424,20 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   menu.className = 'wl-menu';
   menu.setAttribute('role', 'menu');
   menu.hidden = true;
-  const menuAlert = document.createElement('button');
-  menuAlert.type = 'button';
-  menuAlert.setAttribute('role', 'menuitem');
-  menuAlert.textContent = '設提醒';
-  menu.append(menuAlert);
+  const menuItem = (text: string, cls: string) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.setAttribute('role', 'menuitem');
+    b.textContent = text;
+    menu.append(b);
+    return b;
+  };
+  const menuAlert = menuItem('設提醒', 'wl-menu-alert');
+  // 電腦的右鍵選單多三項（照選了的那幾檔）；手機長按維持只有設提醒（✅ 使用者 2026-12-12）
+  const menuRemove = phone ? undefined : menuItem('移除', 'wl-menu-remove');
+  const menuMove = phone ? undefined : menuItem('移到…', 'wl-menu-move');
+  const menuCopy = phone ? undefined : menuItem('複製到…', 'wl-menu-copy');
   document.body.append(menu);
   let menuFor: InstrumentId | undefined;
   /** 這一次按下去已經長按出選單了。 */
@@ -355,6 +451,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const openMenu = (id: InstrumentId, x: number, y: number) => {
     menuFor = id;
     menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
+    const n = core.selection.size;
+    if (menuRemove) menuRemove.textContent = n > 1 ? `移除 ${n} 檔` : '移除';
+    for (const b of [menuRemove, menuMove, menuCopy]) if (b) b.disabled = core.busy || !n;
     menu.hidden = false;
     menuScroll = scroller.scrollTop;
     // 放在按的地方，超出畫面就往回收
@@ -398,8 +497,39 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     closeMenu();
     if (id) context.alerts.openEditor(id);
   });
+  menuRemove?.addEventListener('click', () => { closeMenu(); core.remove(); scroller.focus({ preventScroll: true }); });
+  menuMove?.addEventListener('click', () => { closeMenu(); void transfer('move'); });
+  menuCopy?.addEventListener('click', () => { closeMenu(); void transfer('copy'); });
   // 長按時不要跳出系統的選字與放大鏡（iPhone）
   body.addEventListener('selectstart', (e) => { if (press || pressed) e.preventDefault(); });
+
+  /** 勾選（手機）、選了的列的樣式（電腦），與手機的兩列。 */
+  function renderPicks(): void {
+    for (const r of rows) {
+      const on = core.selection.has(r.id);
+      r.tr.classList.toggle('picked', on);
+      const check = phone ? r.tr.querySelector('.wl-check') : null;
+      if (check && check.getAttribute('aria-checked') !== String(on)) check.setAttribute('aria-checked', String(on));
+    }
+    phoneBars?.render(editing ? core.selection.size : 0, rows.length, core.busy);
+  }
+  const SORT_NAMES: Record<SortKey, string> = { symbol: '代號', last: '成交', pct: '幅度', diff: '漲跌', volume: '成交量' };
+  /** 手機排序中、不在編輯：「照幅度由大到小・存成這個順序」。 */
+  function renderSortBar(): void {
+    const on = phone && !!sort && !editing && rows.length > 1;
+    sortBar.hidden = !on;
+    if (on && sort) sortText.textContent = `照${SORT_NAMES[sort.key]}${sort.dir === 'desc' ? '由大到小' : '由小到大'}`;
+  }
+  saveSort.addEventListener('click', () => {
+    if (!sort || !rowsGroup) return;
+    saveSort.disabled = true;
+    const order = rows.map((r) => r.id);
+    void core.saveOrder(order).then((r) => {
+      saveSort.disabled = false;
+      // 存好了：群組的順序就是畫面上的順序，排序回到預設（表頭不再標著排序中）
+      if (r.ok && !disposed) { sort = undefined; head2?.setSort(sort); renderSortBar(); }
+    });
+  });
 
   const highlight = (scroll: boolean) => {
     for (const r of rows) {
@@ -433,19 +563,58 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   };
 
   scroller.addEventListener('keydown', (e) => {
+    // 電腦：Delete 移除選了的那幾檔（10 秒內可以復原）、Esc 取消選取
+    if (!phone && isRemoveKey(e) && core.selection.size) { e.preventDefault(); core.remove(); return; }
+    if (!phone && e.key === 'Escape' && core.selection.size > 1) { e.preventDefault(); core.clear(); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     if (!rows.length) return;
     lastDirection = e.key === 'ArrowDown' ? 1 : -1;
     const i = rows.findIndex((r) => r.id === selected);
     const next = rows[i < 0 ? 0 : (i + lastDirection + rows.length) % rows.length]!;
+    // 方向鍵換到的那一檔就是選了的那一檔（之後按 Delete 移除的是看得到的這一檔）
+    if (!phone) core.pick(next.id, 'only');
     choose(next.id, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
   });
 
+  /** 輸入框裡有兩個以上的代號：先列出認得幾檔、不認得哪些、幾檔已經在群組裡，按「加入」才送（第 1 段第 5 點）。 */
+  const pasted = () => {
+    const codes = splitCodes(input.value);
+    if (codes.length < 2) return undefined;
+    const group = context.watchlist.groups().find((g) => g.id === groupId);
+    return parseCodes(input.value, (c) => context.watchlist.resolve(c), new Set(group?.items ?? []));
+  };
+  const renderPreview = () => {
+    const r = pasted();
+    preview.hidden = !r;
+    if (!r) { addButton.textContent = '加入'; return; }
+    const room = MAX_ITEMS - (context.watchlist.groups().find((g) => g.id === groupId)?.items.length ?? 0);
+    preview.textContent = pasteSummary(r) + (r.fresh.length > room ? `・一個群組最多 ${MAX_ITEMS} 檔，還能加 ${Math.max(0, room)} 檔` : '');
+    addButton.textContent = r.fresh.length ? `加入 ${r.fresh.length} 檔` : '加入';
+  };
+  input.addEventListener('input', () => { note.textContent = ''; renderPreview(); });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    // 一次可以貼好幾檔（空白、逗號或頓號分開），照順序一檔一檔加；沒加進去的留在輸入框裡。
-    const codes = input.value.split(/[\s,，、]+/).filter(Boolean);
+    const many = pasted();
+    if (many) {
+      // 一串代號：只送認得、還不在群組裡的；不認得的留在輸入框裡
+      const target = groupId;
+      if (!many.fresh.length) { note.textContent = many.unknown.length ? '沒有認得的代號' : '都已經在這個群組裡'; return; }
+      addButton.disabled = true;
+      void (async () => {
+        // 加到一半切了群組、那個群組被藏起來：剩下的不會跑到別的群組（主程式的 add 對不在的群組回 unknownGroup）
+        // 一檔一檔送（伺服器照 add 檢查每一檔）：很多檔時寫出加到第幾檔
+        const r = await core.add(target, many.fresh, (done, total) => { if (total >= 20 && done % 10 === 0) note.textContent = `加入中 ${done}／${total}`; });
+        addButton.disabled = false;
+        const left = r.failed ? many.fresh.slice(many.fresh.indexOf(r.failed.id)).map((id) => id.split(':')[1] ?? id) : [];
+        input.value = [...left, ...many.unknown].join(' ');
+        renderPreview();
+        note.textContent = r.failed ? `加入了 ${r.added.length} 檔，${left.length} 檔沒加進去：${itemReason(r.failed.reason)}` : `已加入 ${r.added.length} 檔`;
+      })();
+      return;
+    }
+    // 一個代號：直接加
+    const codes = splitCodes(input.value);
     if (!codes.length) return;
     addButton.disabled = true;
     note.textContent = '';
@@ -463,6 +632,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       }
       addButton.disabled = false;
       input.value = failed.join(' ');
+      renderPreview();
       if (reason) note.textContent = failed.length > 1 ? `${reason}（${failed.length} 檔沒加進去）` : reason;
     })();
   });
@@ -493,8 +663,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     editButton.textContent = editing ? '完成' : '編輯';
     editButton.setAttribute('aria-pressed', String(editing));
     if (editing) tools.render();
+    // 手機：離開編輯時勾選的都取消（下次進來從沒選開始）
+    if (phone && !editing) core.clear();
     // 手機：排序中進出編輯要換順序（編輯時照群組存的順序）
     if (phone && sort) renderRows();
+    renderPicks();
+    renderSortBar();
   };
   editButton.addEventListener('click', () => setEditing(!editing));
 
@@ -583,6 +757,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         if (g.id === groupId) return;
         groupId = g.id;
         context.watchlist.setCurrent(g.id);
+        core.clear();
         renderTabs();
         scroller.scrollTop = 0;
         renderRows();
@@ -632,6 +807,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       clearTimeout(flashTimer);
       drag.dispose();
       tools.dispose();
+      core.dispose();
+      picker.dispose();
+      clearTimeout(messageTimer);
       clearTimeout(preloadTimer);
       cancelPress();
       window.removeEventListener('pointermove', onMove, true);

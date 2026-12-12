@@ -62,7 +62,7 @@ export interface PhoneHead {
   setSort(state: SortState): void;
 }
 
-/** 表頭：可以排序的欄是按鈕。最後兩格是編輯時的把手與移除。 */
+/** 表頭：可以排序的欄是按鈕。第一格與最後一格是編輯時的勾選與把手。 */
 export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
   const tr = document.createElement('tr');
   const buttons = new Map<SortKey, HTMLButtonElement>();
@@ -82,7 +82,9 @@ export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
     } else th.textContent = c.label;
     tr.append(th);
   }
-  tr.insertAdjacentHTML('beforeend', '<th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th>');
+  // 編輯時：最左邊的勾選圈、最右邊的拖曳把手（沒有 ×；docs/tasks/watchlist-editing.md 第 1 段第 1 點）
+  tr.insertAdjacentHTML('afterbegin', '<th class="wl-edit-cell wl-check-cell"><span class="wl-sr">選取</span></th>');
+  tr.insertAdjacentHTML('beforeend', '<th class="wl-edit-cell"><span class="wl-sr">排序</span></th>');
   const setSort = (state: SortState) => {
     for (const c of COLUMNS) {
       if (!c.key) continue;
@@ -100,7 +102,7 @@ export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
   return { row: tr, setSort };
 }
 
-/** 一列（不含編輯時的把手與移除，index.ts 接在後面）。 */
+/** 一列（不含編輯時的勾選與把手，index.ts 接在前後）。 */
 export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
   const tr = document.createElement('tr');
   tr.dataset.instrument = id;
