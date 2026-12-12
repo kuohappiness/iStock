@@ -16,7 +16,7 @@ export class NotServerError extends Error {
  */
 export class ResponseTooLongError extends Error {
   constructor() {
-    super(`伺服器的回應太長（一行超過管理通道的上限 ${MAX_LINE.toLocaleString("en-US")} 個字），沒有讀完`);
+    super(`伺服器的回應太長（一行超過管理通道的上限 ${MAX_LINE.toLocaleString('en-US')} 個字），沒有讀完`);
     this.name = 'ResponseTooLongError';
   }
 }
@@ -38,7 +38,10 @@ export function connectAdmin(endpoint: string, passcode: Buffer): Promise<AdminC
     const timer = setTimeout(() => { fail(new Error('管理通道沒有回應')); }, HANDSHAKE_MS);
     timer.unref();
     let settled = false;
+    /** 連線壞掉的原因：之後再下的指令馬上以它結束，不是永遠等不到回應（改善 16 第 1 輪查核 R4）。 */
+    let broken: Error | undefined;
     const fail = (error: Error) => {
+      broken ??= error;
       socket.destroy();
       for (const p of pending.values()) p.reject(error);
       pending.clear();
@@ -64,6 +67,7 @@ export function connectAdmin(endpoint: string, passcode: Buffer): Promise<AdminC
         clearTimeout(timer);
         resolve({
           call(cmd, args = {}) {
+            if (broken) return Promise.reject(broken);
             const id = nextId++;
             return new Promise((res, rej) => {
               pending.set(id, { resolve: res, reject: rej });

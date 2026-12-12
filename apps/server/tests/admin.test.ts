@@ -475,6 +475,8 @@ test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-
     assert.doesNotMatch(error.message, /不是這個伺服器/);
     return true;
   });
+  // 連線壞掉之後再下指令：馬上以同一個原因結束，不是一直等。
+  await assert.rejects(within(first.call('fit'), '壞掉之後再下的指令', 2000), ResponseTooLongError);
   const second = await within(connectAdmin(endpoint, passcode), '第二次互相確認');
   t.after(() => second.close());
   await assert.rejects(within(second.call('endless'), '一直沒有換行的回應'), ResponseTooLongError);
