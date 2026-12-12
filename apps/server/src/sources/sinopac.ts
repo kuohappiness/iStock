@@ -32,9 +32,10 @@ import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
-import { countIn, createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
+import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
 import type { Platform } from '../platform/index.ts';
 import { openRecording, recordingPath } from '../recording/recorder.ts';
+import { realish } from '../storage/data-dir.ts';
 import type { Recording } from '../recording/recorder.ts';
 import { createRecordingSummarizer } from '../recording/summary.ts';
 import type { AdapterHost, CommandHost } from '../server.ts';
@@ -372,6 +373,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         'check-secrets': async () => {
           const { full, sinopac } = matcher();
           const left = takeCheck('service', checks.runNeeds);
+          // 花的時間與伺服器的記憶體（RSS）最多比開始時多多少：每段比完看一次（backlog「補量」那一列在基準機上照這個量）。
+          const started = performance.now();
+          const rssStart = process.memoryUsage.rss();
+          let rssPeak = rssStart;
+          const measured = (count: number) => { rssPeak = Math.max(rssPeak, process.memoryUsage.rss()); return count; };
           const vaultFile = join(options.dataDir, 'vault.json');
           const recordings = join(repoRoot, '.local', 'recordings');
           const home = options.scanRoots?.home ?? homedir();
@@ -380,13 +386,21 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const finlab = join(options.dataDir, 'finlab');
           const roots = [options.dataDir, recordings, home, temp, ...(options.serviceLogDir ? [options.serviceLogDir] : [])];
           // 錄行情的資料夾（第 1 個位置）在 repo 底下，使用者的帳號放得進檔：只比永豐的兩把（sinopac）。其他位置比全部（full）。
+          // 錄行情的資料夾照真正的位置跳過（寫法不同也認得出來）。它在 repo 裡經過連結（.local 或它自己是連結，真正的位置不在
+          // repo 的 .local/recordings）時算沒讀到，也不跳過它指到的地方：那裡照其他位置的規則掃。
+          const pathKey = options.platform.pathKey;
+          const aliased = existsSync(recordings) && pathKey(realish(recordings)) !== pathKey(join(realish(repoRoot), '.local', 'recordings'));
           const others = await scanPaths(
             roots.filter((_, i) => i !== 1),
-            (text) => countIn(text, full),
-            // 錄行情的資料夾在別的位置底下時（測試把家目錄設成 repo）也不在這裡掃。
-            { skip: (path) => path === recordings || path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab), optional: (path) => optional.has(path) },
+            (chunk) => measured(full.count(chunk)),
+            {
+              skip: (path) => path === vaultFile || path.startsWith(`${vaultFile}.`) || skipInScan(path, finlab),
+              skipDirs: aliased ? [] : [recordings], pathKey, optional: (path) => optional.has(path),
+            },
           );
-          const recorded = await scanPaths([recordings], (text) => countIn(text, sinopac), { optional: (path) => optional.has(path) });
+          const recorded = aliased
+            ? { found: 0, files: 0, unread: 1, hits: [], unreadPaths: [{ root: 0, path: '.' }] }
+            : await scanPaths([recordings], (chunk) => measured(sinopac.count(chunk)), { optional: (path) => optional.has(path) });
           const at = (root: number) => (root === 0 ? 0 : root + 1);
           const result = {
             found: others.found + recorded.found, files: others.files + recorded.files, unread: others.unread + recorded.unread,
@@ -396,8 +410,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           // 位置用名稱代替完整路徑（服務帳號的家目錄等不印出來）；相對路徑與處數讓人知道是哪個檔，不含內容。
           const names = ['資料夾', '錄的行情', '家目錄', '暫存', '服務的 log'];
           const label = <T extends { root: number }>(x: T) => { const { root, ...rest } = x; return { at: names[root] ?? String(root), ...rest }; };
-          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: full.unchecked, left });
-          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined };
+          const cost = { seconds: Math.round((performance.now() - started) / 100) / 10, memoryAddMB: Math.round((rssPeak - rssStart) / 1048576) };
+          host.log.info('sinopac.check-secrets', { kind: 'service', files: result.files, found: result.found, unread: result.unread, unchecked: full.unchecked, left, ...cost });
+          return { ...result, hits: result.hits.map(label), unreadPaths: result.unreadPaths.map(label), unchecked: full.unchecked, version: SCAN_VERSION, serviceLog: options.serviceLogDir !== undefined,
+            // istock-admin 照這個分批送使用者那邊的字段：不夠時先說要等多久、每分鐘送一批（user-scan.ts）。
+            budget: { left, refillMs: checks.refillMs }, cost };
         },
 
         // istock-admin 送來使用者那邊的字段（去掉重複的），回對得上的那幾個的位置。

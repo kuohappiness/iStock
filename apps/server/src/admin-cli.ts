@@ -289,7 +289,7 @@ function unreadable(dataDir: string): Check[] {
   });
 }
 
-interface SecretsResult { found: number; files: number; unread: number; unchecked?: number; version?: number; serviceLog: boolean; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
+interface SecretsResult { found: number; files: number; unread: number; unchecked?: number; version?: number; serviceLog: boolean; budget: { left: number; refillMs: number }; cost: { seconds: number; memoryAddMB: number }; hits?: { at: string; path: string; count: number }[]; unreadPaths?: { at: string; path: string }[] }
 
 /**
  * 8-2：服務那邊的結果，加上這個帳號這邊的：把字段分批送給服務比對（金鑰不在這個程序裡）。印個數，服務那邊的另外印位置與相對路徑（不印內容）。
@@ -297,8 +297,17 @@ interface SecretsResult { found: number; files: number; unread: number; unchecke
  */
 async function printSecrets(server: SecretsResult, platform: ReturnType<typeof currentPlatform>, client: { call(cmd: string, args?: Record<string, unknown>): Promise<unknown> }): Promise<number> {
   if (server.version !== SCAN_VERSION) { console.error('伺服器與 istock-admin 的版本不一樣：重開伺服器'); return 1; }
-  const user = await scanUserSide(REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches, platform.measure);
+  const user = await scanUserSide(
+    REPO_ROOT, async (tokens) => ((await client.call('check-secrets-tokens', { tokens })) as { matches: number[] }).matches,
+    { historyDirs: () => platform.measure.historyDirs(), commandLines: () => platform.measure.commandLines(), pathKey: (path) => platform.pathKey(path) },
+    {
+      ...server.budget,
+      onWait: (batches, left, waitMs) => console.log(`這個帳號這邊的字段要分 ${batches} 批比對，伺服器只剩 ${left} 次：大約還要 ${Math.ceil(waitMs / 60_000)} 分鐘，每分鐘送一批，不要關掉這個視窗`),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    },
+  );
   console.log(`服務那邊：掃了 ${server.files} 個檔，找到 ${server.found} 處${server.unread ? `；${server.unread} 個位置讀不到` : ''}${server.serviceLog ? '' : '（沒給服務管理員的 log 資料夾）'}`);
+  console.log(`  花了 ${server.cost.seconds} 秒，伺服器的記憶體最多比開始時多 ${server.cost.memoryAddMB} MB`);
   // 在哪裡：位置的名稱、底下的相對路徑與處數（不含內容）。
   for (const h of server.hits ?? []) console.log(`  找到｜${h.at}｜${h.path}｜${h.count} 處`);
   for (const u of server.unreadPaths ?? []) console.log(`  讀不到｜${u.at}｜${u.path}`);
