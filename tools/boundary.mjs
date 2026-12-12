@@ -17,10 +17,10 @@ const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', '
 /**
  * 把一段程式切成字（識別字與關鍵字）、標點與字串，跳過註解；數字一律寫成 0，正規表示式寫成 /re/。
  * @param {string} text
- * @returns {{ kind: 'word' | 'punct' | 'string', value: string, line: number }[]}
+ * @returns {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string }[]}
  */
 export function tokenize(text) {
-  /** @type {{ kind: 'word' | 'punct' | 'string', value: string, line: number }[]} */
+  /** @type {{ kind: 'word' | 'punct' | 'string', value: string, line: number, text?: string }[]} */
   const tokens = [];
   let i = 0;
   let line = 1;
@@ -31,6 +31,11 @@ export function tokenize(text) {
     if (!prev) return true;
     if (prev.kind === 'string') return false;
     if (prev.kind === 'word') return KEYWORDS_BEFORE_REGEX.has(prev.value);
+    if (prev.value === '!') {
+      // TypeScript 的非空斷言（x! / y、f()! / y）：前面是名稱或右括號時，! 是後置的，後面的 / 是除號
+      const before = tokens.at(-2);
+      if (before && (before.kind === 'string' || (before.kind === 'word' && !KEYWORDS_BEFORE_REGEX.has(before.value)) || /^[)\]]$/.test(before.value))) return false;
+    }
     return !/^[)\]}]$/.test(prev.value);
   };
   /** 樣板字串：${ … } 裡面照樣掃（裡面也可能有 import()）。 */
@@ -74,20 +79,28 @@ export function tokenize(text) {
         value += text[i++];
       }
       if (i < n && text[i] === '`') i++;
-      tokens.push({ kind: plain && c === '`' ? 'string' : 'punct', value: plain && c === '`' ? value : '`', line: startLine });
+      if (plain && c === '`') tokens.push({ kind: 'string', value, line: startLine });
+      else tokens.push({ kind: 'punct', value: '`', line: startLine, text: value });
       continue;
     }
     if (c === '{' && templateStack.length) { templateStack[templateStack.length - 1]++; tokens.push({ kind: 'punct', value: c, line }); i++; continue; }
     if (c === '}' && templateStack.length) { templateStack[templateStack.length - 1]--; tokens.push({ kind: 'punct', value: c, line }); i++; continue; }
     if (c === '/' && regexAllowed()) {
+      const start = i;
       i++;
       let inClass = false;
       while (i < n && text[i] !== '\n') {
-        if (text[i] === '\\') { i += 2; continue; }
+        if (text[i] === '\\') { if (text[i + 1] === '\n') break; i += 2; continue; }
         if (text[i] === '[') inClass = true;
         else if (text[i] === ']') inClass = false;
         else if (text[i] === '/' && !inClass) break;
         i++;
+      }
+      if (i >= n || text[i] !== '/') {
+        // 到行尾還沒有收尾的 /：不是正規表示式（例如 i++ / n），當成除號，從下一個字照常讀
+        tokens.push({ kind: 'punct', value: '/', line });
+        i = start + 1;
+        continue;
       }
       i++;
       while (i < n && /[a-z]/i.test(text[i])) i++;
@@ -297,20 +310,23 @@ export function checkBoundary(root) {
 // 環境變數、呼叫只有某個系統才有的工具或改檔案的權限位元；要用的寫成 platform/<平台>/ 的實作，其他程式只引用 platform/ 的介面。
 // 測試資料夾不管（測試要照平台挑例子，例如 Windows 才有的目錄連結點）。apps/web 跑在裝置的瀏覽器上，不管。
 
-/** 只有某個作業系統才有的工具與介面（寫在字串裡的，例如要執行的程式名稱）。reg、cmd 太短，只在整個字串就是它，或 reg 後面接子指令時算。 */
-const PLATFORM_STRINGS = /\b(?:powershell|pwsh|icacls|powercfg|winsw|cmd\.exe|reg\.exe|sc\.exe|schtasks|wmic|takeown|whoami|taskkill|tasklist|netsh|system32|setthreadexecutionstate|protecteddata|cryptprotectdata|cryptunprotectdata|dpapi|launchctl|systemctl|loginctl|caffeinate|osascript|xdg-open)\b|^(?:reg|cmd)$|\breg\s+(?:query|add|delete|import|export|save|load|copy|compare)\b|\bHK(?:LM|CU|CR|CC|U)[\\:]|\bHKEY_|\\\\[.?]\\pipe\\|^\/proc(?:\/|$)|\/proc\//i;
+/** 只有某個作業系統才有的工具與介面（寫在字串裡的，例如要執行的程式名稱）。reg、cmd 太短，只在整個字串就是它，或後面接子指令、參數時算。 */
+const PLATFORM_STRINGS = /\b(?:powershell|pwsh|icacls|powercfg|winsw|cmd\.exe|reg\.exe|sc\.exe|schtasks|wmic|takeown|whoami|taskkill|tasklist|netsh|system32|setthreadexecutionstate|protecteddata|cryptprotectdata|cryptunprotectdata|dpapi|launchctl|systemctl|loginctl|caffeinate|osascript|xdg-open)\b|^(?:reg|cmd)$|^cmd\s+\/[a-z]\b|\breg\s+(?:query|add|delete|import|export|save|load|copy|compare)\b|\bHK(?:LM|CU|CR|CC|U)[\\:]|\bHKEY_|\\\\[.?]\\pipe\\|^\/proc(?:\/|$)|\/proc\//i;
 /** 只有某個作業系統才有的環境變數（Windows 的環境變數不分大小寫）。 */
 const PLATFORM_ENV = /^(?:LOCALAPPDATA|APPDATA|PROGRAMDATA|ALLUSERSPROFILE|USERPROFILE|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|HOMEDRIVE|HOMEPATH|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|COMMONPROGRAMFILES|COMPUTERNAME|PROCESSOR_ARCHITECTURE|XDG_[A-Z_]+)$/i;
 /** 只在讀環境變數時才算的名稱（單獨的字串 'OS' 太常見，不算）：Windows 才有 OS=Windows_NT。 */
 const ENV_ONLY = /^OS$/i;
 /** 改檔案權限位元的函式。 */
 const CHMOD = new Set(['chmod', 'chmodSync', 'fchmod', 'fchmodSync', 'lchmod', 'lchmodSync']);
-/** node:os 裡判斷作業系統的函式。 */
-const OS_PROBES = new Set(['platform', 'type', 'release', 'version', 'machine']);
 /** process 上只有 POSIX 系統才有的函式（Windows 上是 undefined）。 */
 const PROCESS_POSIX = new Set(['getuid', 'geteuid', 'getgid', 'getegid', 'getgroups', 'setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups']);
-const OS_MODULES = new Set(['os', 'node:os']);
-/** 載入模組的呼叫：require('os')、import('node:os')、process.getBuiltinModule('os')。 */
+/** 要追的模組：node:os 與 node:process（process 也是全域的）。probes 是會判斷作業系統、或只有某個系統才有的名稱。 */
+const MODULES = new Map([['os', 'os'], ['node:os', 'os'], ['process', 'process'], ['node:process', 'process']]);
+const PROBES = {
+  os: new Set(['platform', 'type', 'release', 'version', 'machine']),
+  process: new Set(['platform', ...PROCESS_POSIX]),
+};
+/** 載入模組的呼叫：require('os')、import('node:os')、process.getBuiltinModule('os')。node: 開頭的，叫什麼名字的函式都算（例如 createRequire 拿到的）。 */
 const LOADERS = new Set(['require', 'import', 'getBuiltinModule']);
 /** 用 Windows 路徑規則的模組。 */
 const WIN32_PATH_MODULES = new Set(['path/win32', 'node:path/win32']);
@@ -318,15 +334,21 @@ const WIN32_PATH_MODULES = new Set(['path/win32', 'node:path/win32']);
 const SEPARATORS = new Set(['\\', '/']);
 const OPENERS = new Set(['(', '[', '{']);
 const CLOSERS = new Set([')', ']', '}']);
-const UNKNOWN_OS_USE = '載入 node:os 之後看不出用了哪個函式：先取一個名稱（const os = …）或用 import { … } from，檢查才看得到';
+const DECLARATION_START = new Set(['const', 'let', 'var', 'return']);
+
+/** 判斷作業系統的名稱被用到時的說明。 */
+const probeWhat = (kind, name, via) => (kind === 'process' && name !== 'platform' ? `用只有 POSIX 系統才有的 ${via}${name}` : `直接判斷作業系統（${via}${name}）`);
+const unknownUse = (spec) => `載入 ${spec} 之後看不出用了哪個函式：先取一個名稱（const x = …）或用 import { … } from，檢查才看得到`;
 
 /**
  * 一段程式裡判斷作業系統、只有某個系統才有的東西。
- * 看得到的寫法：process.platform、process?.platform、process['platform']、const { platform } = process；
+ * 看得到的寫法：process.platform、process?.platform、process['platform']、const { platform } = process、從 node:process 引用；
  * node:os 的 platform()、type()、release()、version()、machine()，不管是 import、require、import()、process.getBuiltinModule()、
- * 解構、另取名稱，還是直接接在載入的呼叫後面；path.win32、node:path/win32；拿 sep 和 '\\' 或 '/' 比；
- * 只有某個系統才有的環境變數（點、中括號、解構都算）與工具；改檔案的權限位元；process 上只有 POSIX 才有的函式。
- * 看不到的（技術債另記）：把 process 或 node:os 傳給函式、放進物件再取（Reflect.get、globalThis['process']）、用變數當屬性名稱。
+ * 解構、另取名稱（有型別註記也算），還是直接接在載入的呼叫後面；path.win32、node:path/win32；拿 sep 和 '\\' 或 '/' 比；
+ * 只有某個系統才有的環境變數（點、中括號、解構都算）與工具（樣板字串拼出來的也算）；改檔案的權限位元；process 上只有 POSIX 才有的函式。
+ * node:os、node:process 載入之後看不出拿去做什麼的（.then、傳給函式、轉出整個模組），一律擋。
+ * 看不到的（技術債另記）：已經取好名稱的 process、node:os 再傳給函式或放進物件（Reflect.get、globalThis['process']）、用變數當屬性名稱、
+ * 先用後取名（函式在上、const p = process 在下）。
  * @param {string} text
  * @returns {{ line: number, what: string }[]}
  */
@@ -336,9 +358,7 @@ export function findPlatformUses(text) {
   const found = [];
   const add = (line, what) => found.push({ line, what });
   /** 這段程式裡指到 node:os、process、環境變數的名稱（包括另取的名稱，例如 const p = process）。 */
-  const osNames = new Set();
-  const processNames = new Set(['process']);
-  const envNames = new Set(['env']);
+  const names = { os: new Set(), process: new Set(['process']), env: new Set(['env']) };
   const v = (at) => tokens[at]?.value;
   const isPunct = (at, value) => tokens[at]?.kind === 'punct' && tokens[at].value === value;
   const isWord = (at, value) => tokens[at]?.kind === 'word' && (value === undefined || tokens[at].value === value);
@@ -346,9 +366,11 @@ export function findPlatformUses(text) {
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.kind === 'string') {
-      if (OS_MODULES.has(t.value)) {
-        if (isPunct(k - 1, '(') && isPunct(k + 1, ')') && isWord(k - 2) && (LOADERS.has(v(k - 2)) || t.value === 'node:os')) { osCall(k); continue; }
-        if (isWord(k - 1, 'from')) { osImportClause(k); continue; }
+      const kind = MODULES.get(t.value);
+      if (kind) {
+        if (isLoaderCall(k)) { moduleCall(k, kind); continue; }
+        if (isWord(k - 1, 'from')) { importClause(k, kind); continue; }
+        if (t.value.startsWith('node:')) { add(t.line, unknownUse(t.value)); continue; }
       }
       if (WIN32_PATH_MODULES.has(t.value)) { add(t.line, `用 Windows 的路徑規則（${t.value}）`); continue; }
       if (isPunct(k - 1, '[') && isPunct(k + 1, ']')) {
@@ -364,7 +386,9 @@ export function findPlatformUses(text) {
       continue;
     }
     if (t.kind === 'punct') {
-      if (t.value === '=' && !isPunct(k + 1, '=') && !isPunct(k + 1, '>') && !['=', '!', '<', '>'].includes(v(k - 1) ?? '')) assignment(k);
+      // 有 ${ } 的樣板字串的文字部分：拼出來的指令（`icacls "${file}"`、`reg query ${key}`）
+      if (t.value === '`' && t.text && PLATFORM_STRINGS.test(t.text)) add(t.line, '呼叫只有某個作業系統才有的工具或介面');
+      if (t.value === '=' && !isPunct(k + 1, '=') && !isPunct(k + 1, '>') && !['=', '!', '<'].includes(v(k - 1) ?? '')) assignment(k);
       continue;
     }
     if (t.kind !== 'word') continue;
@@ -386,10 +410,9 @@ export function findPlatformUses(text) {
   function checkMember(baseAt, name, line) {
     if (!isWord(baseAt)) return;
     const base = v(baseAt);
-    if (processNames.has(base) && name === 'platform') add(line, `直接判斷作業系統（${base}.platform）`);
-    else if (processNames.has(base) && PROCESS_POSIX.has(name)) add(line, `用只有 POSIX 系統才有的 ${base}.${name}`);
-    else if (osNames.has(base) && OS_PROBES.has(name)) add(line, `直接判斷作業系統（${base}.${name}）`);
-    else if (envNames.has(base) && (PLATFORM_ENV.test(name) || ENV_ONLY.test(name))) add(line, `讀只有某個作業系統才有的環境變數 ${name}`);
+    if (names.process.has(base) && PROBES.process.has(name)) add(line, probeWhat('process', name, `${base}.`));
+    else if (names.os.has(base) && PROBES.os.has(name)) add(line, probeWhat('os', name, `${base}.`));
+    else if (names.env.has(base) && (PLATFORM_ENV.test(name) || ENV_ONLY.test(name))) add(line, `讀只有某個作業系統才有的環境變數 ${name}`);
   }
 
   /** ===、==、!==、!= 佔幾個字；不是就 0。 */
@@ -408,60 +431,127 @@ export function findPlatformUses(text) {
     }
   }
 
-  /** import … from 'node:os' 與 export … from 'node:os'：往回看引用了哪些名稱。 */
-  function osImportClause(k) {
-    let star = false;
-    for (let j = k - 2; j >= 0 && v(j) !== ';'; j--) {
-      const w = tokens[j];
-      if (isPunct(j, '*')) star = true;
-      if (w.kind !== 'word' || w.value === 'type' || w.value === 'as' || w.value === 'import') { if (w.value === 'import') break; continue; }
-      if (w.value === 'export') { if (star) add(w.line, '整個轉出 node:os：別的檔就看不出用了哪個函式'); break; }
-      // import { platform as p }：引用的名稱是 platform（擋下）；import * as os、import os：之後的 os.platform() 擋下。
-      if (v(j - 1) !== 'as' && OS_PROBES.has(w.value)) add(w.line, `從 node:os 引用 ${w.value}`);
-      else osNames.add(w.value);
+  /** 字串 tokens[at] 是不是載入模組的呼叫的第一個參數：require('os')、import('node:os', 選項)、process.getBuiltinModule('os')。 */
+  function isLoaderCall(at) {
+    return isPunct(at - 1, '(') && isWord(at - 2) && (LOADERS.has(v(at - 2)) || v(at).startsWith('node:')) && (isPunct(at + 1, ')') || isPunct(at + 1, ','));
+  }
+
+  /** import … from 'node:os' 與 export … from 'node:os'：從 import 或 export 往後看引用了哪些名稱。 */
+  function importClause(k, kind) {
+    const spec = v(k).startsWith('node:') ? v(k) : `node:${v(k)}`;
+    let s = k - 2;
+    while (s >= 0 && !isWord(s, 'import') && !isWord(s, 'export') && !isPunct(s, ';')) s--;
+    if (!isWord(s, 'import') && !isWord(s, 'export')) { add(tokens[k].line, unknownUse(spec)); return; }
+    const isExport = isWord(s, 'export');
+    // import type …、export type …：只有型別，執行時不載入
+    if (isWord(s + 1, 'type') && !isPunct(s + 2, ',') && !isWord(s + 2, 'from')) return;
+    for (let j = s + 1; j < k - 1; j++) {
+      if (isPunct(j, '*')) {
+        if (isExport) add(tokens[j].line, `整個轉出 ${spec}：別的檔就看不出用了哪個函式`);
+        else if (isWord(j + 1, 'as') && isWord(j + 2)) names[kind].add(v(j + 2));
+        j += 2;
+      } else if (isPunct(j, '{')) {
+        const close = matchingClose(j);
+        if (close < 0) return;
+        for (const [start] of segments(j, close)) specifier(start, kind, spec, isExport);
+        j = close;
+      } else if (isWord(j) && !isExport) names[kind].add(v(j)); // import os from 'node:os'
     }
   }
 
+  /** import { a, b as c, type d } 的一項。 */
+  function specifier(at, kind, spec, isExport) {
+    // { type x }：只引用型別；{ type }、{ type as t }：引用名為 type 的函式
+    if (isWord(at, 'type') && (isWord(at + 1) || tokens[at + 1]?.kind === 'string') && !isWord(at + 1, 'as')) return;
+    const name = v(at);
+    const alias = isWord(at + 1, 'as') ? v(at + 2) : name;
+    if (PROBES[kind].has(name)) add(tokens[at].line, probeWhat(kind, name, `從 ${spec} 引用 `));
+    else if (name === 'default' && isExport) add(tokens[at].line, `整個轉出 ${spec}：別的檔就看不出用了哪個函式`);
+    else if (name === 'default') names[kind].add(alias);
+    else if (kind === 'process' && name === 'env' && !isExport) names.env.add(alias);
+  }
+
   /** require('os')、import('node:os')、process.getBuiltinModule('os')：看結果拿去做什麼。 */
-  function osCall(k) {
+  function moduleCall(k, kind) {
     const line = tokens[k].line;
+    const spec = v(k).startsWith('node:') ? v(k) : `node:${v(k)}`;
     let start = k - 2;
     while (isPunct(start - 1, '.') && isWord(start - 2)) start -= 2;
     let before = start - 1;
-    let close = k + 1;
+    let close = matchingClose(k - 1);
+    if (close < 0) { add(line, unknownUse(spec)); return; }
     for (;;) {
       if (isWord(before, 'await')) before--;
       else if (isPunct(before, '(') && isPunct(close + 1, ')')) { before--; close++; }
       else break;
     }
     const after = close + 1;
-    // 直接接在後面：require('os').platform()、(await import('os')).type()、import('os').then(…)
+    // 直接接在後面：require('os').platform()、(await import('os')).type()、import('os').then(…)、require('os')[x]
     let name;
     if (isPunct(after, '.') && isWord(after + 1)) name = v(after + 1);
     else if (isPunct(after, '?') && isPunct(after + 1, '.') && isWord(after + 2)) name = v(after + 2);
     else if (isPunct(after, '[')) name = tokens[after + 1]?.kind === 'string' && isPunct(after + 2, ']') ? v(after + 1) : '';
     if (name !== undefined) {
-      if (OS_PROBES.has(name)) add(line, `直接判斷作業系統（node:os 的 ${name}）`);
-      else if (name === 'then' || name === 'default' || name === '') add(line, UNKNOWN_OS_USE);
+      if (PROBES[kind].has(name)) add(line, probeWhat(kind, name, `${spec} 的 `));
+      else if (name === 'then' || name === 'default' || name === '') add(line, unknownUse(spec));
       return;
     }
-    if (isPunct(before, '=') && !['=', '!', '<', '>'].includes(v(before - 1) ?? '')) {
-      if (isWord(before - 1) && !isPunct(before - 2, '.')) { osNames.add(v(before - 1)); return; }
-      if (isPunct(before - 1, '}')) return; // const { platform } = require('os')：由 assignment() 看
+    if (isPunct(before, '=') && !['=', '!', '<'].includes(v(before - 1) ?? '')) {
+      const target = assignTarget(before);
+      if (target?.name !== undefined) { names[kind].add(target.name); return; }
+      if (target?.pattern !== undefined) return; // const { platform } = require('os')：由 assignment() 看
     }
     if (isWord(before, 'typeof')) return; // 型別：typeof import('node:os')
-    add(line, UNKNOWN_OS_USE);
+    add(line, unknownUse(spec));
+  }
+
+  function checkEnvName(name, line) {
+    if (PLATFORM_ENV.test(name) || ENV_ONLY.test(name)) add(line, `讀只有某個作業系統才有的環境變數 ${name}`);
+  }
+
+  /** = 左邊：一個名稱（有型別註記也算）、解構，或都不是（例如 this.x = …）就 undefined。 */
+  function assignTarget(eq) {
+    let j = eq - 1;
+    if (isPunct(j, '}')) return { pattern: j };
+    if (isWord(j)) {
+      // x = …；a.b = … 是改屬性；name: Type = …、name: NodeJS.Process = … 是型別註記
+      let s = j;
+      while (isPunct(s - 1, '.') && isWord(s - 2)) s -= 2;
+      if (isPunct(s - 1, ':')) return declared(s - 1);
+      if (!isPunct(s - 1, '|') && !isPunct(s - 1, '&')) return s === j ? { name: v(j) } : undefined;
+    }
+    // 其他的型別註記：name: Map<A, B> = …、name: string[] = …、name: A | B = …
+    let depth = 0;
+    for (let steps = 0; j >= 0 && steps < 80; j--, steps++) {
+      const t = tokens[j];
+      if (t.kind === 'word') { if (depth === 0 && DECLARATION_START.has(t.value)) return undefined; continue; }
+      if (t.kind !== 'punct') continue;
+      if (CLOSERS.has(t.value) || t.value === '>') depth++;
+      else if (OPENERS.has(t.value) || t.value === '<') { if (--depth < 0) return undefined; }
+      else if (depth === 0 && (t.value === ';' || t.value === ',' || t.value === '=')) return undefined;
+      else if (depth === 0 && t.value === ':') return declared(j);
+    }
+    return undefined;
+  }
+
+  /** 型別註記的冒號前面：宣告的名稱或解構。 */
+  function declared(colon) {
+    const n = colon - 1;
+    if (isPunct(n, '}')) return { pattern: n };
+    if (isWord(n) && !isPunct(n - 1, '.')) return { name: v(n) };
+    return undefined;
   }
 
   /** 右邊是 node:os、process 或環境變數時，記下另取的名稱，或看解構取了哪些。 */
   function assignment(k) {
+    const target = assignTarget(k);
+    if (!target) return;
     const source = sourceAt(k + 1);
     if (!source) return;
-    if (isWord(k - 1) && !isPunct(k - 2, '.')) {
-      ({ os: osNames, process: processNames, env: envNames })[source].add(v(k - 1));
-    } else if (isPunct(k - 1, '}')) {
-      const open = matchingOpen(k - 1);
-      if (open >= 0) checkPattern(pattern(open, k - 1), source);
+    if (target.name !== undefined) names[source].add(target.name);
+    else {
+      const open = matchingOpen(target.pattern);
+      if (open >= 0) checkPattern(pattern(open, target.pattern), source);
     }
   }
 
@@ -472,19 +562,16 @@ export function findPlatformUses(text) {
     if (!isWord(j)) return undefined;
     const end = chainEnd(j);
     // require('os')、import('node:os')、process.getBuiltinModule('os')
-    if (isPunct(end + 1, '(')) {
-      const spec = tokens[end + 2];
-      return spec?.kind === 'string' && OS_MODULES.has(spec.value) && isPunct(end + 3, ')') && (LOADERS.has(v(end)) || spec.value === 'node:os') ? 'os' : undefined;
-    }
+    if (isPunct(end + 1, '(')) return tokens[end + 2]?.kind === 'string' && isLoaderCall(end + 2) ? MODULES.get(v(end + 2)) : undefined;
     if (isPunct(end + 1, '[') || (isPunct(end + 1, '?') && isPunct(end + 2, '.'))) return undefined;
     const first = v(j);
     const last = v(end);
-    if (end === j) return processNames.has(first) ? 'process' : osNames.has(first) ? 'os' : envNames.has(first) ? 'env' : undefined;
-    if (first === 'globalThis' && end === j + 2 && processNames.has(last)) return 'process';
+    if (end === j) return names.process.has(first) ? 'process' : names.os.has(first) ? 'os' : names.env.has(first) ? 'env' : undefined;
+    if (first === 'globalThis' && end === j + 2 && names.process.has(last)) return 'process';
     return last === 'env' ? 'env' : undefined;
   }
 
-  /** 從右大括號往回找對應的左大括號。 */
+  /** 從右括號往回找對應的左括號（要是大括號）。 */
   function matchingOpen(close) {
     let depth = 0;
     for (let j = close; j >= 0; j--) {
@@ -495,7 +582,7 @@ export function findPlatformUses(text) {
     return -1;
   }
 
-  /** 從左大括號往後找對應的右大括號。 */
+  /** 從左括號往後找對應的右括號。 */
   function matchingClose(open) {
     let depth = 0;
     for (let j = open; j < tokens.length; j++) {
@@ -506,20 +593,25 @@ export function findPlatformUses(text) {
     return -1;
   }
 
-  /** 解構 { a, b: c, d = 1, e: { f }, ...g } 的每一項。 */
-  function pattern(open, close) {
-    const entries = [];
+  /** 大括號裡用最外層的逗號分開的每一段：[開始, 結束（不含）]。 */
+  function segments(open, close) {
+    const out = [];
     let start = open + 1;
     let depth = 0;
     for (let j = open + 1; j <= close; j++) {
       if (j < close && tokens[j].kind === 'punct' && OPENERS.has(tokens[j].value)) depth++;
       else if (j < close && tokens[j].kind === 'punct' && CLOSERS.has(tokens[j].value)) depth--;
       else if (j === close || (depth === 0 && isPunct(j, ','))) {
-        if (j > start) entries.push(entry(start));
+        if (j > start) out.push([start, j]);
         start = j + 1;
       }
     }
-    return entries;
+    return out;
+  }
+
+  /** 解構 { a, b: c, d = 1, e: { f }, ...g } 的每一項。 */
+  function pattern(open, close) {
+    return segments(open, close).map(([start]) => entry(start));
   }
 
   function entry(s) {
@@ -538,17 +630,13 @@ export function findPlatformUses(text) {
   function checkPattern(entries, source) {
     for (const e of entries) {
       if (e.computed) continue;
-      if (e.rest !== undefined) { ({ os: osNames, process: processNames, env: envNames })[source].add(e.rest); continue; }
-      if (source === 'process') {
-        if (e.key === 'platform') add(e.line, '直接判斷作業系統（從 process 取出 platform）');
-        else if (PROCESS_POSIX.has(e.key)) add(e.line, `用只有 POSIX 系統才有的 process.${e.key}`);
-        else if (e.key === 'env' && e.nested) checkPattern(e.nested, 'env');
-        else if (e.key === 'env' && e.alias) envNames.add(e.alias);
-      } else if (source === 'os') {
-        if (OS_PROBES.has(e.key)) add(e.line, `從 node:os 取出 ${e.key}`);
-        else if (e.key === 'default' && e.nested) checkPattern(e.nested, 'os');
-        else if (e.key === 'default' && e.alias) osNames.add(e.alias);
-      } else if (PLATFORM_ENV.test(e.key) || ENV_ONLY.test(e.key)) add(e.line, `讀只有某個作業系統才有的環境變數 ${e.key}`);
+      if (e.rest !== undefined) { names[source].add(e.rest); continue; }
+      if (source === 'env') checkEnvName(e.key, e.line);
+      else if (PROBES[source].has(e.key)) add(e.line, probeWhat(source, e.key, `從 ${source === 'os' ? 'node:os' : 'process'} 取出 `));
+      else if (source === 'process' && e.key === 'env' && e.nested) checkPattern(e.nested, 'env');
+      else if (source === 'process' && e.key === 'env' && e.alias) names.env.add(e.alias);
+      else if (e.key === 'default' && e.nested) checkPattern(e.nested, source);
+      else if (e.key === 'default' && e.alias) names[source].add(e.alias);
     }
   }
 }

@@ -242,7 +242,82 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     ['process 解構剩下的', 'const { pid, ...rest } = process;\nrest.platform;', /rest\.platform/],
     ['從 process 解構 env 另取名稱', 'const { env: e } = process;\ne.OS;', /環境變數 OS/],
     ['動態 import 的 default 巢狀解構', "const { default: { platform } } = await import('node:os');", /取出 platform/],
+    // 第 1 輪獨立查核（Fable 5.2 high）建議修 1～6
+    ["import { type } from 'node:os'", "import { type } from 'node:os';\nif (type() === 'Windows_NT') {}", /引用 type/],
+    ["import { type as osType }", "import { homedir, type as osType } from 'node:os';", /引用 type/],
+    ["export { type } from 'node:os'", "export { type } from 'node:os';", /引用 type/],
+    ['沒分號的連續 import', "import { a } from './a'\nimport { release } from 'node:os'", /引用 release/],
+    ['樣板字串拼的 icacls', 'execSync(`icacls "${file}" /inheritance:r`);', /只有某個作業系統才有的工具/],
+    ['樣板字串拼的 reg query', 'exec(`reg query ${key}`);', /只有某個作業系統才有的工具/],
+    ['樣板字串拼的具名管道', 'connect(`\\\\\\\\.\\\\pipe\\\\${name}`);', /只有某個作業系統才有的工具/],
+    ['樣板字串拼的 /proc', 'readFileSync(`/proc/${pid}/status`);', /只有某個作業系統才有的工具/],
+    ['有型別註記的 os 另取名稱', "const o: OsModule = require('node:os');\no.platform();", /o\.platform/],
+    ['有型別註記的 env 解構', 'const e: NodeJS.ProcessEnv = process.env;\nconst { LOCALAPPDATA } = e;', /LOCALAPPDATA/],
+    ['參數預設值的 env', 'function f(e: NodeJS.ProcessEnv = process.env) { return e.OS; }', /環境變數 OS/],
+    ['有型別註記的 process 另取名稱', 'const p: Proc = process;\np.platform;', /p\.platform/],
+    ['class 欄位的 process', 'class A { private readonly p: NodeJS.Process = process; f() { return this.p.platform; } }', /p\.platform/],
+    ['泛型的型別註記', "const m: Record<string, string> = process.env;\nm.OS;", /環境變數 OS/],
+    ['聯集的型別註記', 'const p: Foo | Proc = process;\np.platform;', /p\.platform/],
+    ['有型別註記的解構', 'const { OS }: NodeJS.ProcessEnv = process.env;', /環境變數 OS/],
+    ["import { default as o } from 'node:os'", "import { default as o } from 'node:os';\no.platform();", /o\.platform/],
+    ['沒寫完的 require', "const os = require('node:os', ", /看不出用了哪個函式/],
+    ['from 前面不是 import 或 export', "x from 'node:os';", /看不出用了哪個函式/],
+    ['x! / y 後面同一行', 'const r = x! / y; if (process.platform) w = r / 2;', /process\.platform/],
+    ['f()! / y 後面同一行', 'const r = f()! / y; if (process.platform) w = r / 2;', /process\.platform/],
+    ['return ! 後面的正規表示式', "return !/['\"]/.test(s) || process.platform;", /process\.platform/],
+    ['行尾的 \\ 不讓正規表示式接到下一行', 'const q = [/ \\\nprocess.platform, 1 / 2];', /process\.platform/],
+    ["import { platform } from 'node:process'", "import { platform } from 'node:process';", /引用 platform/],
+    ["import proc from 'node:process'", "import proc from 'node:process';\nproc.platform;", /proc\.platform/],
+    ["import * as p from 'node:process'", "import * as p from 'node:process';\np.getuid();", /POSIX/],
+    ["import { env } from 'node:process'", "import { env as e } from 'node:process';\ne.OS;", /環境變數 OS/],
+    ["require('node:process').platform", "const x = require('node:process').platform;", /node:process 的 platform/],
+    ["require('node:process').env.OS", "const x = require('node:process').env.OS;", /環境變數 OS/],
+    ["解構 require('node:process')", "const { platform } = require('node:process');", /從 process 取出 platform/],
+    ['createRequire 直接呼叫', "const os = createRequire(import.meta.url)('node:os');\nos.platform();", /看不出用了哪個函式/],
+    ['getBuiltinModule?.()', "const os = process.getBuiltinModule?.('node:os');", /看不出用了哪個函式/],
+    ['import() 帶選項', "const os = await import('node:os', {});\nos.platform();", /os\.platform/],
+    ["export { default } from 'node:os'", "export { default } from 'node:os';", /整個轉出 node:os/],
+    ["export { default as os } from 'node:os'", "export { default as os } from 'node:os';", /整個轉出 node:os/],
+    ["export * as os from 'node:os'", "export * as os from 'node:os';", /整個轉出 node:os/],
+    ["require('os')['platform']()", "require('os')['platform']();", /node:os 的 platform/],
+    ['require(os)[變數]', "require('os')[name]();", /看不出用了哪個函式/],
+    ["'\\\\' === path?.sep", "if ('\\\\' === path?.sep) {}", /分隔符號/],
+    ['解構預設值裡有逗號', 'const { a = [1, 2], platform } = process;', /從 process 取出 platform/],
+    ["沒有 node: 的 import('os')", "const os = await import('os');\nos.type();", /os\.type/],
+    ["'path/win32'", "import w from 'path/win32';", /win32/],
+    ["getenv('APPDATA')", "const p = getenv('APPDATA');", /APPDATA/],
+    ['別的物件的 .LOCALAPPDATA', 'const p = vars.LOCALAPPDATA;', /LOCALAPPDATA/],
+    ["exec('cmd /c …')", "exec('cmd /c dir');", /只有某個作業系統才有的工具/],
   ];
+  // 清單裡的每一個名稱都要擋到（拿掉清單裡的一個，這裡就失敗）
+  const lists = [
+    ['工具', ['powershell', 'pwsh', 'icacls', 'powercfg', 'winsw', 'cmd.exe', 'reg.exe', 'sc.exe', 'schtasks', 'wmic', 'takeown', 'whoami', 'taskkill', 'tasklist', 'netsh', 'System32', 'SetThreadExecutionState', 'ProtectedData', 'CryptProtectData', 'CryptUnprotectData', 'dpapi', 'launchctl', 'systemctl', 'loginctl', 'caffeinate', 'osascript', 'xdg-open', 'reg', 'cmd'].map((w) => `spawn('${w}');`), /只有某個作業系統才有的工具/],
+    ['reg 的子指令', ['query', 'add', 'delete', 'import', 'export', 'save', 'load', 'copy', 'compare'].map((w) => `exec('reg ${w} x');`), /只有某個作業系統才有的工具/],
+    ['登錄的縮寫', ['HKLM', 'HKCU', 'HKCR', 'HKCC', 'HKU'].map((w) => `const hive = '${w}\\\\Software';`), /只有某個作業系統才有的工具/],
+    ['環境變數', ['LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'ALLUSERSPROFILE', 'USERPROFILE', 'SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'HOMEDRIVE', 'HOMEPATH', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE', 'XDG_CONFIG_HOME', 'OS'].map((w) => `const x = process.env['${w}'];`), /環境變數/],
+    ['process 上只有 POSIX 的函式', ['getuid', 'geteuid', 'getgid', 'getegid', 'getgroups', 'setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups'].map((w) => `process.${w}();`), /POSIX/],
+    ['node:os 判斷作業系統的函式', ['platform', 'type', 'release', 'version', 'machine'].map((w) => `import * as os from 'node:os';\nos.${w}();`), /直接判斷作業系統/],
+  ];
+  for (const [name, texts, expected] of lists) {
+    test(`清單：${name}`, () => {
+      for (const text of texts) assert.ok(findPlatformUses(text).some((f) => expected.test(f.what)), text);
+    });
+  }
+  test('同一行同一件事只報一次', () => {
+    assert.equal(findPlatformUses('const p = process.env.APPDATA;').length, 1);
+  });
+  test('行號：樣板字串裡跳脫的換行也算一行', () => {
+    assert.deepEqual(findPlatformUses('const s = `a\\\nb`;\nprocess.platform;').map((f) => f.line), [3]);
+  });
+  test('看錯成正規表示式時不吃掉後面的程式（TypeScript 的 !、i++ / n、shebang）', () => {
+    for (const text of [
+      'const pct = `${Math.round(done! / total! * 100)}%`;\nprocess.platform;',
+      'const half = count! / 2;\nprocess.platform;',
+      'let i = 0; const r = i++ / n;\nprocess.platform;',
+      '#!/usr/bin/env node\nprocess.platform;',
+    ]) assert.deepEqual(findPlatformUses(text).map((f) => f.line), [text.split('\n').length], text);
+    assert.deepEqual(findImports('const pct = `${a! / b}`;\nimport x from "@istock/model";').map((f) => f.spec), ['@istock/model']);
+  });
   for (const [name, text, expected] of cases) {
     test(name, () => {
       const found = findPlatformUses(text);
@@ -274,6 +349,14 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
       "const os = process.getBuiltinModule('os');\nos.homedir();",
       "const a = process['argv'];\nconst { platform } = a;",
       "const b = process?.['argv'];\nconst { platform } = b;",
+      "import { type platform } from 'node:os';",
+      "import type { platform } from 'node:os';\nimport type os from 'node:os';",
+      "obj.proc = process;\nproc.platform;",
+      "const t = cond ? x : y\nconst [first] = process.env\nx.OS",
+      "import { homedir } from 'node:os'\nimport { platform } from './platform/index.ts'",
+      'const name = `${dir}/${file}`; const msg = `已經停了：${reason}`;',
+      "const { cwd, argv } = require('node:process');\nconst e: Env = makeEnv();\ne.OS;",
+      "this.root = process.cwd();\nconst x: number = count;",
     ]) assert.deepEqual(findPlatformUses(text), [], text);
   });
 });
