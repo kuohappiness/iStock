@@ -66,6 +66,7 @@ export function itemReason(reason: string | undefined): string {
     case 'tooManyItems': return `這個群組滿了（最多 ${MAX_ITEMS} 檔）`;
     case 'badInstrument': return '找不到這個代號';
     case 'duplicate': return '已經在這個群組裡';
+    case 'notInTarget': return '目標群組裡已經沒有這幾檔（另一台裝置改過，或剛復原），留在原群組';
     case 'staleRevision':
     case 'notSameItems':
     case 'unknownGroup': return '已被另一台裝置更新，畫面是最新的了，請再試一次';
@@ -102,6 +103,8 @@ export class EditCore {
   /** 畫面上的那一個可以復原的移除（新的移除開始時，上一個馬上送）。 */
   #pending: PendingRemoval | undefined;
   #busy = false;
+  /** 面板關掉了：還在加的移到，加完不再從原群組移除（復原的提示已經不在畫面上；獨立查核第 1 輪建議 2）。 */
+  #disposed = false;
 
   constructor(access: WatchlistAccess, hooks: EditHooks) {
     this.#access = access;
@@ -139,8 +142,10 @@ export class EditCore {
     if (!ids.length || this.#busy || (mode === 'move' && (!from || from === to))) return { ok: false, reason: 'nothing' };
     if (!target) { this.#hooks.say(itemReason('unknownGroup')); return { ok: false, reason: 'unknownGroup' }; }
     const fresh = ids.filter((id) => !target.items.includes(id));
-    if (target.items.length + fresh.length > MAX_ITEMS) {
-      const room = Math.max(0, MAX_ITEMS - target.items.length);
+    // 伺服器算的檔數含等著移除、還藏著的（獨立查核第 1 輪 R6）
+    const stored = target.stored ?? target.items.length;
+    if (stored + fresh.length > MAX_ITEMS) {
+      const room = Math.max(0, MAX_ITEMS - stored);
       this.#hooks.say(`「${target.name}」放不下：一個群組最多 ${MAX_ITEMS} 檔，還能加 ${room} 檔`);
       return { ok: false, reason: 'tooManyItems' };
     }
@@ -158,12 +163,21 @@ export class EditCore {
       this.#hooks.say(`已複製 ${ids.length} 檔到「${target.name}」${alreadyText}`);
       return { ok: true };
     }
+    // 加的時候面板關掉了：不從原群組移除（復原的提示沒地方出現），股票兩邊都在
+    if (this.#disposed) return { ok: false, reason: 'disposed' };
     const added = r.added;
-    // 復原：原群組的移除不送，剛加進目標群組的那幾檔拿掉（本來就在目標群組的不動）
+    // 復原：原群組的移除不送，剛加進目標群組的那幾檔拿掉（本來就在目標群組的不動）；拿不掉的寫出來（獨立查核第 1 輪 R2）
+    // 送的那一刻那一檔已經不在目標群組（另一台移走、剛復原拿掉），就不從原群組移除（onlyIfIn；R1、R2）
     this.#scheduleRemoval(from!, ids, `已移 ${ids.length} 檔到「${target.name}」${alreadyText}`, async () => {
-      for (const id of added) await this.#access.remove(to, id);
+      let failed: WatchlistResult | undefined;
+      let left = 0;
+      for (const id of added) {
+        const x = await this.#access.remove(to, id);
+        if (!x.ok && x.reason !== 'unknownGroup') { failed ??= x; left++; }
+      }
+      if (failed) this.#hooks.say(`原群組都回來了，但「${target.name}」有 ${left} 檔沒拿掉：${itemReason(failed.reason)}`);
       return true;
-    });
+    }, to);
     return { ok: true };
   }
 
@@ -188,24 +202,27 @@ export class EditCore {
     return out;
   }
 
-  /** 把畫面上的順序（例如照幅度排好的）存成群組的順序（第 1 段第 6 點）：帶畫面看到的那一版，另一台先改過就被擋。 */
-  async saveOrder(ids: readonly InstrumentId[]): Promise<WatchlistResult> {
-    const group = this.#access.groups().find((g) => g.id === this.#hooks.group());
+  /**
+   * 把畫面上的順序（例如照幅度排好的）存成群組的順序（第 1 段第 6 點）：帶畫面看到的那一版（revision），另一台先改過就被擋。
+   * 不讀最新的那一版：畫面還沒重畫（例如拖曳中延後）時，會拿舊的順序蓋掉另一台的新順序（獨立查核第 1 輪建議 1）。
+   */
+  async saveOrder(ids: readonly InstrumentId[], revision: number): Promise<WatchlistResult> {
+    const group = this.#hooks.group();
     if (!group) return { ok: false, reason: 'unknownGroup' };
-    const r = await this.#access.reorder(group.id, group.revision, ids);
+    const r = await this.#access.reorder(group, revision, ids);
     this.#hooks.say(r.ok ? '已存成這個順序' : itemReason(r.reason));
     return r;
   }
 
   /** 面板關掉：等著的移除現在送。 */
-  dispose(): void { this.#pending?.sendNow(); }
+  dispose(): void { this.#disposed = true; this.#pending?.sendNow(); }
 
   #setBusy(on: boolean): void { this.#busy = on; this.#hooks.busy?.(on); }
 
-  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, afterUndo: () => Promise<boolean>): PendingRemoval {
+  #scheduleRemoval(group: string, ids: readonly InstrumentId[], text: string, afterUndo: () => Promise<boolean>, onlyIfIn?: string): PendingRemoval {
     // 上一個還在等 10 秒：現在送出去（畫面上一次只有一個「復原」，不會按到別的那一次）
     this.#pending?.sendNow();
-    const removal = this.#access.removeItems(group, ids);
+    const removal = onlyIfIn === undefined ? this.#access.removeItems(group, ids) : this.#access.removeItems(group, ids, { onlyIfIn });
     this.#pending = removal;
     this.selection.clear();
     this.#hooks.selectionChanged();

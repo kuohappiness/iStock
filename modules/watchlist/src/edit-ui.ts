@@ -81,9 +81,12 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
   dialog.append(title, list, form, cancel);
   document.body.append(dialog);
   let done: ((id: string | undefined) => void) | undefined;
+  // 第幾次打開：新增群組的回覆晚到時，只結束送出時的那一次（取消後又打開的下一次不算；獨立查核第 1 輪 R5）
+  let session = 0;
   const finish = (id: string | undefined) => {
     const d = done;
     done = undefined;
+    session++;
     if (dialog.open) dialog.close();
     d?.(id);
   };
@@ -95,8 +98,10 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
     const name = input.value.trim();
     if (!name) { note.textContent = '名稱不能是空的'; return; }
     create.disabled = true;
+    const mine = session;
     void access.createGroup(name).then((r) => {
       create.disabled = false;
+      if (mine !== session) return;
       if (r.ok && r.groupId) { input.value = ''; finish(r.groupId); } else note.textContent = reasonText(r.reason);
     });
   });

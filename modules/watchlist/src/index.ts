@@ -383,7 +383,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         openMenu(id, e.clientX, e.clientY);
       });
       tr.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'mouse' || editing || (e.target as Element).closest('.wl-edit-cell')) return;
+        // 編輯時也能長按設提醒（規格第 1 段：長按維持設提醒；獨立查核第 1 輪建議 3）；勾選圈與把手不算
+        if (e.pointerType === 'mouse' || (e.target as Element).closest('.wl-edit-cell')) return;
         startPress(id, e);
       });
       tr.addEventListener('pointerenter', () => schedulePreload(id));
@@ -524,7 +525,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (!sort || !rowsGroup) return;
     saveSort.disabled = true;
     const order = rows.map((r) => r.id);
-    void core.saveOrder(order).then((r) => {
+    void core.saveOrder(order, groupRevision).then((r) => {
       saveSort.disabled = false;
       // 存好了：群組的順序就是畫面上的順序，排序回到預設（表頭不再標著排序中）
       if (r.ok && !disposed) { sort = undefined; head2?.setSort(sort); renderSortBar(); }
@@ -565,7 +566,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   scroller.addEventListener('keydown', (e) => {
     // 電腦：Delete 移除選了的那幾檔（10 秒內可以復原）、Esc 取消選取
     if (!phone && isRemoveKey(e) && core.selection.size) { e.preventDefault(); core.remove(); return; }
-    if (!phone && e.key === 'Escape' && core.selection.size > 1) { e.preventDefault(); core.clear(); return; }
+    if (!phone && e.key === 'Escape' && core.selection.size) { e.preventDefault(); core.clear(); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     if (!rows.length) return;
