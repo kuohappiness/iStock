@@ -5,7 +5,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addToWatchlist, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { formatPrice } from '@istock/sdk';
+import { addToWatchlist, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -136,12 +137,21 @@ async function checkBook(book: Locator): Promise<void> {
   assert.ok(bl.x + bl.width <= mid && al.x >= mid);
 }
 
-test('K 線：週期列是文字（目前的用重點色加底線）；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
+test('K 線：週期列是文字（目前的用重點色加底線），「均線」收在「更多」裡；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
   const kline = page.locator('.phone-stock [data-panel="kline"]');
   assert.equal(await kline.locator('.kl-bar > button[aria-pressed="true"]').count(), 1);
   // 圖約 340px 寬、一根 K 棒一般 6px：看得到的範圍約 55 根；擠成一條線時是好幾百根
   const span = await kline.locator('[data-right-edge]').evaluate((e) => Number((e as HTMLElement).dataset.rightEdge) - Number((e as HTMLElement).dataset.leftEdge));
   assert.ok(span > 20 && span < 120, `看得到 ${span} 根`);
+  // 「均線」不在週期列，收在「更多」的最下面：點了打開均線面板、「更多」收起來
+  assert.equal(await kline.locator('.kl-lines-toggle').count(), 0);
+  await kline.locator('.kl-more-toggle').tap();
+  await kline.locator('.kl-more-lines').tap();
+  await kline.locator('.kl-lines').waitFor({ state: 'visible' });
+  assert.equal(await kline.locator('.kl-more').isVisible(), false);
+  assert.match(await kline.locator('.kl-lines-title').textContent() ?? '', /的均線$/);
+  await page.keyboard.press('Escape');
+  await kline.locator('.kl-lines').waitFor({ state: 'hidden' });
   const tag = kline.locator('.kl-tag-last');
   await tag.waitFor({ state: 'visible', timeout: 10_000 });
   const last = await page.locator('.phone-stock [data-testid="quote-last"]').textContent();
@@ -193,6 +203,54 @@ test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、�
   assert.match(await dialog.locator('.ae-title').textContent() ?? '', /改提醒：A001/);
   await dialog.locator('button', { hasText: '取消' }).click();
   await dialog.waitFor({ state: 'hidden' });
+});
+
+test('K 線：觸發過的提醒在那一根 K 棒上方標一個小鈴鐺；清單那一則變成已觸發', async () => {
+  // 照 alerts.e2e 的做法：停住行情，設「漲到之後第一筆比現在高的成交」，再把時鐘跳過那一筆
+  const id = 'SIM:A001';
+  const panel = page.locator('.phone-stock [data-panel="stock-alerts"]');
+  const dialog = page.locator('dialog.alert-editor');
+  const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
+  assert.equal(await page.locator('.phone-stock .kl-bell:not([hidden])').count(), 0, '還沒觸發過，沒有鈴鐺');
+  const paused = await server.pause();
+  let next: { ts: number; price: number } | undefined;
+  try {
+    const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
+    const recent = simTrades(server.instruments, id, paused - 15_000_000, paused).filter(counts);
+    assert.ok(recent.length > 0, '停住前 15 秒有成交');
+    let ceiling = Math.max(...recent.map((t) => t.price));
+    const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
+    await panel.locator('.sa-add').tap();
+    await dialog.waitFor({ state: 'visible' });
+    for (let attempt = 0; ; attempt++) {
+      next = later.find((t) => t.price > ceiling);
+      assert.ok(next, `之後 60 分鐘裡有比 ${ceiling} 高的成交`);
+      await dialog.locator('.ae-condition').selectOption('price.gte');
+      await dialog.locator('.ae-value').fill(formatPrice(next.price, 2));
+      await dialog.locator('.ae-submit').click();
+      await page.waitForFunction(() => {
+        const d = document.querySelector('dialog.alert-editor') as HTMLDialogElement;
+        const b = d.querySelector('.ae-submit')?.textContent;
+        return !d.open || b === '完成' || b === '還是要設';
+      });
+      if (await isOpen() && await dialog.locator('.ae-submit').textContent() === '完成') await dialog.locator('.ae-submit').click();
+      if (!await isOpen()) break;
+      const shown = /現在已經是這個價位（([\d.]+)）/.exec(await dialog.locator('.ae-message').textContent() ?? '')?.[1];
+      if (!shown || attempt >= 2) assert.fail('設提醒的視窗沒關');
+      ceiling = Math.max(ceiling, Math.round(Number(shown) * 100));
+    }
+    await server.admin('sim.clock', { action: 'jump', ts: next.ts + 1_000_000 });
+  } finally {
+    await server.resume();
+  }
+  const text = formatPrice(next.price, 2);
+  await page.waitForFunction((t) => [...document.querySelectorAll('.phone-stock .sa-item.triggered .sa-cond')].some((e) => e.textContent === `≥ ${t}`), text, { timeout: 20_000 });
+  const bell = page.locator('.phone-stock .kl-bell:not([hidden])');
+  await bell.first().waitFor({ state: 'visible', timeout: 10_000 });
+  // 鈴鐺在圖裡、K 棒的上方（圖的上半）
+  const chart = (await page.locator('.phone-stock [data-panel="kline"] .kl-chart').boundingBox())!;
+  const box = (await bell.first().boundingBox())!;
+  assert.ok(box.x >= chart.x && box.x + box.width <= chart.x + chart.width && box.y >= chart.y && box.y < chart.y + chart.height, '鈴鐺在圖裡');
 });
 
 test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {
