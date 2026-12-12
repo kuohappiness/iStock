@@ -272,9 +272,10 @@ export interface WatchlistAccess {
   /**
    * 從群組移除好幾檔（自選股第 1 段第 3 點）：那幾檔先藏起來（groups() 不列），10 秒後、離開那一頁或切到背景時才送。
    * 送出去以前又 add() 同一檔，那一檔就不移除了。結果是 ok，或第一個沒移除成的原因（沒移除的那幾檔又出現）。
-   * onlyIfIn（移到用的目標群組）：送的那一刻那一檔已經不在目標群組，就不從這個群組移除，原因是 notInTarget。
+   * moveTo（移到）：時間到才先加進 moveTo 這個群組（已經在的不重複加），都加好了才從這個群組移除；加入被擋就停，一檔都不移除。
+   * 要移除的那一刻那一檔已經不在目標群組（另一台拿掉了、目標群組正等著刪除），就不移除，原因是 notInTarget。復原時什麼都還沒送。
    */
-  removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { onlyIfIn?: string }): PendingRemoval;
+  removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { moveTo?: string }): PendingRemoval;
   /** 使用者打的代號（或完整的代碼）換成商品代碼；不認得是 undefined。 */
   resolve(text: string): InstrumentId | undefined;
   /** 以下幾個被拒絕成 staleRevision（另一台裝置剛改過）時，主程式先重新拿一份清單才回傳：畫面重畫就是最新的。 */

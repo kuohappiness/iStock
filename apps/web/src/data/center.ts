@@ -574,17 +574,27 @@ export class DataCenter implements DeviceData {
   /**
    * 移除股票的 10 秒復原（自選股第 1 段第 3 點）：一批是一次移除的那幾檔，時間到才一檔一檔送 remove。
    * 送出去以前 add() 同一檔，就從這一批拿掉（畫面上又出現、不會被移除）。
-   * 移到（onlyIfIn 是目標群組）：送的那一刻那一檔已經不在目標群組了（另一台把它移走、復原拿掉了），就不從原群組移除，
-   * 股票不會兩邊都不見（獨立查核第 1 輪 R1、R2）。兩台幾乎同時送出的那一瞬間還是擋不住：記在 backlog（伺服器一次做完的搬移）。
+   * 移到（moveTo 是目標群組，第 4 點）：時間到才先一檔一檔加進目標群組，都加好了才從原群組移除；加入被擋就停，原群組一檔都不移除。
+   * 復原時什麼都還沒送，不用回頭拿掉目標群組的。移除前再看一次：那一檔已經不在目標群組了（另一台拿掉了）、目標群組正等著刪除的，
+   * 不從原群組移除，股票不會兩邊都不見（獨立查核第 1 輪 R1、第 2 輪 2）。兩台幾乎同時送出的那一瞬間還是擋不住：記在 backlog（伺服器一次做完的搬移）。
    * 不在這裡改手上的清單：伺服器先推變動、才回結果（apps/server/src/core/watchlist.ts 的 apply），同一條連線照順序到，
    * 回結果時清單已經是新的；拿結果改清單反而會蓋掉之後另一台加回來的（R4）。
    */
-  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId>; onlyIfIn?: string }>(async (_key, batch) => {
+  readonly #pendingRemovals = new PendingDeletes<{ groupId: string; instruments: Set<InstrumentId>; moveTo?: string }>(async (_key, batch) => {
     let reason: string | undefined;
-    for (const instrument of [...batch.instruments]) {
-      // 目標群組等著刪除（或刪除剛送出、還沒推回來）的，當成已經不在（獨立查核第 2 輪 2）
-      const target = batch.onlyIfIn === undefined || this.#pendingDeletes.hidden(batch.onlyIfIn) ? undefined : this.#watchlist.groups.find((g) => g.id === batch.onlyIfIn);
-      if (batch.onlyIfIn !== undefined && !target?.items.includes(instrument)) { reason ??= 'notInTarget'; continue; }
+    const to = batch.moveTo;
+    if (to !== undefined) {
+      for (const instrument of [...batch.instruments]) {
+        if (this.#pendingDeletes.hidden(to)) { reason = 'targetDeleted'; break; }
+        // 目標群組裡那一檔正等著移除：從那一批拿掉（不然之後會把剛移過去的拿掉）；已經在的照樣送，伺服器什麼都不改
+        const hidden = this.#hiddenItems(to).get(instrument);
+        if (hidden && !hidden.sent) hidden.instruments.delete(instrument);
+        const r = await this.#watchlistCommand({ op: 'add', groupId: to, instrument });
+        if (!r.ok) { reason = r.reason ?? '沒有加進去'; break; }
+      }
+    }
+    for (const instrument of reason === undefined ? [...batch.instruments] : []) {
+      if (to !== undefined && (this.#pendingDeletes.hidden(to) || !this.#watchlist.groups.find((g) => g.id === to)?.items.includes(instrument))) { reason ??= 'notInTarget'; continue; }
       const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
       // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
       if (r.ok || r.reason === 'unknownGroup') continue;
@@ -655,7 +665,7 @@ export class DataCenter implements DeviceData {
       return this.#watchlistCommand({ op: 'add', groupId: group, instrument: id });
     },
     remove: (groupId, instrument) => this.#watchlistCommand({ op: 'remove', groupId, instrument }),
-    removeItems: (groupId, instruments, options) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments), ...(options?.onlyIfIn !== undefined ? { onlyIfIn: options.onlyIfIn } : {}) }),
+    removeItems: (groupId, instruments, options) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments), ...(options?.moveTo !== undefined ? { moveTo: options.moveTo } : {}) }),
     resolve: (text) => this.resolve(text),
     createGroup: async (name) => {
       const groupId = `g${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
