@@ -253,6 +253,78 @@ test('K 線：觸發過的提醒在那一根 K 棒上方標一個小鈴鐺；清
   assert.ok(box.x >= chart.x && box.x + box.width <= chart.x + chart.width && box.y >= chart.y && box.y < chart.y + chart.height, '鈴鐺在圖裡');
 });
 
+/** 用一根手指在畫面上滑（CDP 的觸控事件，iPhone 13 的模擬開了觸控）。 */
+async function swipe(from: { x: number; y: number }, to: { x: number; y: number }, ms = 200): Promise<void> {
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+    for (let i = 1; i <= 8; i++) {
+      await page.waitForTimeout(ms / 8);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8 }] });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+}
+const onList = () => page.locator('section.phone-list').isVisible();
+
+test('個股頁往右滑回自選股；往左滑、上下捲、慢慢拖都不會', async () => {
+  await open('A002');
+  const box = (await quote().boundingBox())!;
+  const y = box.y + box.height / 2;
+  await swipe({ x: 60, y }, { x: 40, y: y + 150 });
+  await swipe({ x: 300, y }, { x: 100, y });
+  await swipe({ x: 60, y }, { x: 260, y }, 1500);
+  assert.equal(await onList(), false, '上下捲、往左滑、慢慢拖都還在個股頁');
+  await swipe({ x: 60, y }, { x: 260, y: y + 10 });
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
+  assert.equal(await page.locator('section.phone-stock').isVisible(), false);
+});
+
+test('K 線預設鎖定：手指滑過圖不會動（往右滑就回自選股）；「更多」裡解開後可以左右拖、不回自選股；再鎖上自動對準最新', async () => {
+  await open('A001');
+  const kline = page.locator('.phone-stock [data-panel="kline"]');
+  const chart = kline.locator('.kl-chart');
+  // 2 分 K（K 棒夠多才拖得動）
+  await kline.locator('.kl-bar > button', { hasText: /^2分$/ }).tap();
+  await page.waitForFunction(() => Number(document.querySelector<HTMLElement>('.phone-stock [data-panel="kline"] .kl-chart')!.dataset.bars) > 15, undefined, { timeout: 15_000 });
+  await chart.scrollIntoViewIfNeeded();
+  // 最右邊看到最後一根（邏輯位置 bars - 1，鎖著時不留空位）
+  const atLatest = () => chart.evaluate((e) => {
+    const d = (e as HTMLElement).dataset;
+    return Number(d.rightEdge) >= Number(d.bars) - 1.5;
+  });
+  assert.equal(await kline.locator('[data-testid="kline-touch-lock"]').isChecked(), true, '預設鎖定');
+  assert.equal(await atLatest(), true);
+  const box = (await chart.boundingBox())!;
+  const mid = { x: box.x + 60, y: box.y + box.height / 2 };
+  await swipe(mid, { x: mid.x + 200, y: mid.y });
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
+  await open('A001');
+  await chart.scrollIntoViewIfNeeded();
+  assert.equal(await atLatest(), true, '鎖著時圖沒有被拖走');
+  // 解開：左右拖得動，也不會回自選股
+  await kline.locator('.kl-more-toggle').tap();
+  await kline.locator('[data-testid="kline-touch-lock"]').uncheck();
+  await kline.locator('.kl-more-toggle').tap();
+  await chart.scrollIntoViewIfNeeded();
+  const box2 = (await chart.boundingBox())!;
+  const mid2 = { x: box2.x + 60, y: box2.y + box2.height / 2 };
+  await swipe(mid2, { x: mid2.x + 200, y: mid2.y });
+  await page.waitForTimeout(300);
+  assert.equal(await onList(), false, '解開時在圖上滑不回自選股');
+  assert.equal(await atLatest(), false, '解開時拖得動');
+  // 鎖回去：自動對準最新一根
+  await kline.locator('.kl-more-toggle').tap();
+  await kline.locator('[data-testid="kline-touch-lock"]').check();
+  await kline.locator('.kl-more-toggle').tap();
+  await page.waitForFunction(() => {
+    const d = document.querySelector<HTMLElement>('.phone-stock [data-panel="kline"] .kl-chart')!.dataset;
+    return Number(d.rightEdge) >= Number(d.bars) - 1.5;
+  });
+});
+
 test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {
   assert.equal(await page.locator('.phone-stock [data-panel="trades"]').count(), 0);
   await page.locator('.tabbar [data-tab="settings"]').tap();
