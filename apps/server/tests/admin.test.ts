@@ -559,3 +559,29 @@ test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參�
   ]);
   assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
 });
+
+test('改善 16 伺服器：只把整數的 id 放回去；很長的字串 id 不放回，回應那一行不超過上限', async (t) => {
+  const dir = tempDir(t);
+  const channel = createAdminChannel({ dataDir: dir, platform, commands: { small: () => 1 } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const key = Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex');
+  const raw = rawAdmin(channel.endpoint);
+  t.after(() => { raw.socket.destroy(); });
+  const cn = hexNonce();
+  raw.send({ t: 'hello', v: 1, nonce: cn });
+  await waitUntil(() => raw.lines.length >= 1, '收到 challenge');
+  const sn = String(raw.lines[0]!.nonce);
+  raw.send({ t: 'auth', proof: createHmac('sha256', key).update(`istock-admin/client|${cn}|${sn}`).digest('hex') });
+  await waitUntil(() => raw.lines.length >= 2, '收到 ready');
+  const longId = 'i'.repeat(MAX_LINE - 100);
+  raw.send({ id: longId, cmd: 'small' }, { id: longId, cmd: 'nope' }, { id: 7, cmd: 'small' }, { id: 1.5, cmd: 'small' });
+  await waitUntil(() => raw.lines.length >= 6, '收到 4 個回應');
+  // 不認得的指令馬上回、其他的等指令做完才回，先後不一定：排序再比。
+  assert.deepEqual(raw.lines.slice(2).map((l) => JSON.stringify(l)).sort(), [
+    { id: null, ok: true, result: 1 },
+    { id: null, ok: false, error: '不認得的指令' },
+    { id: 7, ok: true, result: 1 },
+    { id: null, ok: true, result: 1 },
+  ].map((l) => JSON.stringify(l)).sort());
+});

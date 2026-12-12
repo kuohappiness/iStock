@@ -108,7 +108,8 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
         writeLine(socket, { t: 'ready' });
         return;
       }
-      const id = message.id;
+      // 只把整數的 id 放回去：別的值（例如很長的字串）放回去，回應那一行本身就可能超過上限（改善 16 第 1 輪查核 R3）。
+      const id = Number.isSafeInteger(message.id) ? message.id : null;
       const cmd = message.cmd;
       const handler = typeof cmd === 'string' && Object.hasOwn(options.commands, cmd) ? options.commands[cmd] : undefined;
       if (!handler) { writeLine(socket, { id, ok: false, error: '不認得的指令' }); return; }
