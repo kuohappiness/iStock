@@ -9,8 +9,8 @@ export const SERVICE_NAME = /^istock[a-z0-9-]{0,30}$/;
 
 const VERBS = { Restart: '重開', Start: '啟動', Stop: '停止' };
 
-export function defaultRun(cmd, args, cwd) {
-  const result = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
+export function defaultRun(cmd, args, cwd, vars = process.env) {
+  const result = spawnSync(cmd, args, { cwd, env: vars, stdio: 'inherit' });
   return result.status ?? 1;
 }
 
@@ -75,6 +75,28 @@ export function serviceXmlField(xml, field) {
 export const fixServiceNode = (name) =>
   `用系統管理員的 PowerShell 在 repo 的資料夾跑 powershell -ExecutionPolicy Bypass -File installer\\dev-service.ps1 -Name ${name} -Update，` +
   '服務就改用 repo 固定的 Node（安裝說明第 12 步）。';
+
+/**
+ * 用系統管理員身分跑 installer/dev-service.ps1 -Name <名稱> -Update（跳出一次 Windows 的確認視窗）：服務改用 repo 固定版本的 Node。
+ * 要跑的指令用 -EncodedCommand 帶過去：repo 的路徑有中文、空白時不用再處理一層引號（Start-Process 的 -ArgumentList 不幫忙加引號）。
+ * 失敗時那個視窗停著讓人看原因，按 Enter 才關。回傳成功與否（確認視窗按「否」也是 false）。服務名稱由呼叫的人先檢查過。
+ */
+export function updateServiceNode(name, repo, run) {
+  const code = run('powershell.exe', ['-NoProfile', '-Command',
+    `$ErrorActionPreference = 'Stop'; ` +
+    `$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${devServiceUpdateCommand(name, repo)}'; ` +
+    `if ($p.ExitCode -ne 0) { exit 1 }`]);
+  return code === 0;
+}
+
+/** 系統管理員身分的那個視窗要跑的指令（給 -EncodedCommand 的 base64；Windows 的測試不跳確認視窗、直接跑它）。 */
+export function devServiceUpdateCommand(name, repo) {
+  // PowerShell 把 ‘ ’ ‚ ‛ 也當單引號：一起重複一次（只跳脫 ' 的話，這類字會讓字串提早結束）。
+  const script = win32.join(repo, 'installer', 'dev-service.ps1').replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&');
+  const inner = `try { & '${script}' -Name ${name} -Update; exit 0 } ` +
+    `catch { Write-Host $_.Exception.Message; Read-Host '服務的 Node 沒有換成（原因在上面），按 Enter 關閉'; exit 1 }`;
+  return Buffer.from(inner, 'utf16le').toString('base64');
+}
 
 /**
  * 服務設定裡的那個 node 跑不跑得了這份 repo 的伺服器：用它執行 apps/server/src/node-version.ts，

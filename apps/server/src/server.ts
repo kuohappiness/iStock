@@ -15,6 +15,8 @@ import type { Timers } from './core/scheduler.ts';
 import { holidayTableCheck, type TradingCalendar } from './core/calendar.ts';
 import { AdminChannelBusyError, AdminError, createAdminChannel } from './admin/channel.ts';
 import type { AdminChannel, AdminCommand } from './admin/channel.ts';
+import { STARTING_DETAIL } from './admin/doctor-report.ts';
+import type { DoctorCheck } from './admin/doctor-report.ts';
 import { createKeepAwake } from './core/keep-awake.ts';
 import type { KeepAwake } from './core/keep-awake.ts';
 import { createDeviceRegistry } from './net/devices.ts';
@@ -322,14 +324,19 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   const commands: Record<string, AdminCommand> = {
     status,
     doctor: async () => {
-      const port = (() => { const a = http?.server.address(); return a && typeof a === 'object' ? a.port : undefined; })();
-      const lan = port === undefined ? { ok: false, detail: '對裝置的連線沒開' } : await lanUnreachable(port);
+      // 同一次 doctor 的各項看同一個時間點的連線狀態：一開始就記下來，查到一半剛好開好也不會一項說開了、一項說沒開。
+      const listening = http?.server.address();
+      const address = listening && typeof listening === 'object' ? listening : undefined;
+      // 管理通道在伺服器啟動時先開，對裝置的連線要等登入來源、載完商品清單才開（開不起來時伺服器就關機、管理通道跟著關）：
+      // 還沒開就是還在啟動，這兩項寫「還在啟動」，不算沒通過（骨架回顧改善 15）。
+      const pending = { ok: false, pending: true, detail: STARTING_DETAIL } as const;
+      const lan = address === undefined ? pending : await lanUnreachable(address.port);
       await log.flush();
       const logs = await scanLogs(join(options.dataDir, 'logs'), [...issuedCodes, ...vault!.names().map((n) => vault!.get(n)).filter((v): v is string => typeof v === 'string')]);
-      const checks = [
+      const checks: DoctorCheck[] = [
         { name: '從這台電腦的區網與私人網路位址連不上伺服器（只有 tailscale serve 轉得進來）', ...lan },
         { name: 'log 裡沒有信箱、金鑰的樣式、配對碼、保管處的值', ...logs },
-        { name: '對裝置的連線只聽 127.0.0.1', ok: (() => { const a = http?.server.address(); return Boolean(a && typeof a === 'object' && a.address === '127.0.0.1'); })(), detail: '' },
+        { name: '對裝置的連線只聽 127.0.0.1', ...(address === undefined ? pending : { ok: address.address === '127.0.0.1', detail: '' }) },
         { name: '管理通道的資料夾只有自己讀寫得到', ...options.platform.checkPrivate(join(options.dataDir, 'admin'), 'dir') },
         { name: '通行碼的檔只有自己讀寫得到', ...options.platform.checkPrivate(admin.keyFile, 'file', options.operators ?? []) },
         { name: '管理通道', ...options.platform.checkPrivate(admin.endpoint, 'socket', options.operators ?? []) },
@@ -339,7 +346,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
         { name: '休市日的表有今年（12 月起也要有明年）', ...holidayTableCheck(options.calendar, options.venue, localParts(options.clock.now(), options.venue).day) },
       ];
-      return checks.map((c) => ({ name: c.name, ok: c.ok, detail: c.detail }));
+      return checks.map((c) => ({ name: c.name, ok: c.ok, detail: c.detail, ...(c.pending ? { pending: true } : {}) }));
     },
     pair: () => { const created = devices!.createPairingCode(); issuedCodes.add(created.code); return created; },
     devices: () => devices!.list().map((d) => ({ id: d.id, label: d.label, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt ?? null, revoked: d.revokedAt !== undefined })),

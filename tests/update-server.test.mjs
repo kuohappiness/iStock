@@ -4,10 +4,16 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join, win32 } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { inTradingHours, plan, update } from '../tools/update-server.mjs';
+import { defaultToolchain, inTradingHours, plan, prependPath, update as realUpdate } from '../tools/update-server.mjs';
+import { installedBin } from '../tools/toolchain.mjs';
+import { defaultRun, devServiceUpdateCommand } from '../tools/windows-service.mjs';
+
+/** 測試預設不真的裝 Node 與 pnpm（toolchain 換成假的，回兩個假的 bin 資料夾）。 */
+const FAKE_BINS = ['/fake/node-bin', '/fake/pnpm-bin'];
+const update = (options) => realUpdate({ toolchain: () => FAKE_BINS, ...options });
 
 const temps = [];
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
@@ -58,16 +64,19 @@ const MIDDAY = new Date('2026-12-08T02:00:00Z'); // 台北 10:00，週二
 const quiet = () => {};
 
 test('plan：照改到的檔決定步驟', () => {
-  assert.deepEqual(plan(['docs/roadmap.md', 'tools/leak-scan.mjs']), { install: false, buildWeb: false, restart: false });
-  assert.deepEqual(plan(['apps/web/src/app.ts']), { install: false, buildWeb: true, restart: false });
-  assert.deepEqual(plan(['modules/kline-chart/src/index.ts']), { install: false, buildWeb: true, restart: false });
-  assert.deepEqual(plan(['assets/icons/icon-192.png']), { install: false, buildWeb: true, restart: false });
-  assert.deepEqual(plan(['apps/server/src/main.ts']), { install: false, buildWeb: false, restart: true });
-  assert.deepEqual(plan(['adapters/sinopac/src/index.ts']), { install: false, buildWeb: false, restart: true });
-  assert.deepEqual(plan(['packages/model/src/index.ts']), { install: false, buildWeb: true, restart: true });
-  assert.deepEqual(plan(['pnpm-lock.yaml']), { install: true, buildWeb: true, restart: true });
-  assert.deepEqual(plan(['apps/web/package.json']), { install: true, buildWeb: true, restart: true });
-  assert.deepEqual(plan([]), { install: false, buildWeb: false, restart: false });
+  assert.deepEqual(plan(['docs/roadmap.md', 'tools/leak-scan.mjs']), { toolchain: false, install: false, buildWeb: false, restart: false });
+  assert.deepEqual(plan(['apps/web/src/app.ts']), { toolchain: false, install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['modules/kline-chart/src/index.ts']), { toolchain: false, install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['assets/icons/icon-192.png']), { toolchain: false, install: false, buildWeb: true, restart: false });
+  assert.deepEqual(plan(['apps/server/src/main.ts']), { toolchain: false, install: false, buildWeb: false, restart: true });
+  assert.deepEqual(plan(['adapters/sinopac/src/index.ts']), { toolchain: false, install: false, buildWeb: false, restart: true });
+  assert.deepEqual(plan(['packages/model/src/index.ts']), { toolchain: false, install: false, buildWeb: true, restart: true });
+  assert.deepEqual(plan(['pnpm-lock.yaml']), { toolchain: false, install: true, buildWeb: true, restart: true });
+  assert.deepEqual(plan(['apps/web/package.json']), { toolchain: false, install: true, buildWeb: true, restart: true });
+  assert.deepEqual(plan([]), { toolchain: false, install: false, buildWeb: false, restart: false });
+  // 固定的 Node、pnpm 換版：先裝新的，再裝套件、打包、重開（改善 15）。
+  assert.deepEqual(plan(['tools/toolchain.json']), { toolchain: true, install: true, buildWeb: true, restart: true });
+  assert.deepEqual(plan(['tools/toolchain.mjs']), { toolchain: false, install: false, buildWeb: false, restart: false });
 });
 
 test('inTradingHours：台北時間週一到週五 08:30～13:45', () => {
@@ -288,7 +297,7 @@ test('--dry-run：只印步驟，不拉', async () => {
   const fake = recorder();
   const result = await update({ cwd: clone, dryRun: true, run: fake.run, log: quiet });
   assert.equal(result.status, 'dry-run');
-  assert.deepEqual(result.steps, { install: false, buildWeb: true, restart: false });
+  assert.deepEqual(result.steps, { toolchain: false, install: false, buildWeb: true, restart: false });
   assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
   assert.deepEqual(fake.calls, []);
 });
@@ -315,6 +324,7 @@ test('要重開、但服務的 Node 不對：不重開（舊版照跑）、說�
   const remote = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', interactive: false, run: fake.run, capture, read: () => xml, log: quiet });
   assert.equal(remote.status, 'failed');
   assert.ok(!fake.calls.some((c) => c.includes('Restart-Service')), '遠端也不重開');
+  assert.equal(fake.calls.filter((c) => c.includes('-EncodedCommand')).length, 1, '遠端不跳確認視窗換 Node（只有第一次在電腦前時換過一次）');
   nodeCode = 0;
   const again = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read: () => xml, log: quiet });
   assert.equal(again.status, 'updated');
@@ -335,6 +345,133 @@ test('沒有這個服務：不讀服務設定、不執行裡面寫的程式（F5
   await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read, log: quiet });
   assert.equal(reads, 0, '沒有服務就不讀設定');
   assert.ok(fake.calls.some((c) => c.includes('Restart-Service')), '照原本的路走（重開會失敗、說怎麼辦）');
+});
+
+test('改善 15：Node 換版（toolchain.json 改了）：拉完先照新的 toolchain.json 裝好，裝套件、打包都用新的 Node 與 pnpm，一次就好', async () => {
+  const { origin, clone } = repos();
+  const head = release(origin, { 'tools/toolchain.json': '{"node":{"version":"新版"}}\n', 'package.json': '{"engines":{"node":">=新版"}}\n' });
+  const calls = [];
+  let seen;
+  const toolchain = (cwd) => {
+    // 拉完之後才裝：讀得到的是新版的 toolchain.json。
+    seen = readFileSync(join(cwd, 'tools', 'toolchain.json'), 'utf8');
+    calls.push('toolchain');
+    return ['/new/node-bin', '/new/pnpm-bin'];
+  };
+  const run = (cmd, args, cwd, vars) => { calls.push({ line: [cmd, ...args].join(' '), path: vars?.PATH }); return 0; };
+  const result = await realUpdate({ cwd: clone, now: AFTER_CLOSE, platform: 'linux', run, toolchain, vars: { PATH: '/old/node-bin', HOME: '/h' }, log: quiet });
+  assert.equal(result.status, 'updated');
+  assert.equal(applied(clone), head);
+  assert.match(seen, /新版/);
+  assert.equal(calls[0], 'toolchain', '先裝 Node 與 pnpm，再裝套件');
+  const want = ['/new/node-bin', '/new/pnpm-bin', '/old/node-bin'].join(delimiter);
+  assert.deepEqual(calls.slice(1), [
+    { line: 'pnpm install --frozen-lockfile', path: want },
+    { line: 'pnpm build:web', path: want },
+  ]);
+});
+
+test('改善 15：沒換版時不動 PATH；裝 Node 與 pnpm 失敗：不裝套件、不記這一版、說再點一次', async () => {
+  const { origin, clone } = repos();
+  release(origin, { 'pnpm-lock.yaml': 'lock\n' });
+  const paths = [];
+  let installs = 0;
+  const run = (cmd, args, cwd, vars) => { paths.push(vars?.PATH); return 0; };
+  assert.equal((await realUpdate({ cwd: clone, now: AFTER_CLOSE, platform: 'linux', run, toolchain: () => { installs++; return FAKE_BINS; }, vars: { PATH: '/old' }, log: quiet })).status, 'updated');
+  assert.equal(installs, 0, 'toolchain.json 沒改就不裝');
+  assert.deepEqual(paths, ['/old', '/old']);
+  release(origin, { 'tools/toolchain.json': '{}\n' });
+  const fake = recorder();
+  const lines = [];
+  const result = await realUpdate({ cwd: clone, now: AFTER_CLOSE, platform: 'linux', run: fake.run, toolchain: () => undefined, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(fake.calls, [], '沒裝好就不裝套件');
+  assert.notEqual(applied(clone), git(clone, 'rev-parse', 'HEAD'), '不記這一版');
+  assert.ok(lines.some((l) => l.includes('再點一次一鍵更新')));
+});
+
+test('改善 15：第一次用（沒有紀錄）也先照 toolchain.json 裝好', async () => {
+  const { clone } = repos({ recorded: false });
+  let installs = 0;
+  const fake = recorder();
+  await realUpdate({ cwd: clone, now: AFTER_CLOSE, platform: 'linux', run: fake.run, toolchain: () => { installs++; return FAKE_BINS; }, log: quiet });
+  assert.equal(installs, 1);
+});
+
+test('prependPath：Windows 的 Path 沿用原本的名稱，不多一個 PATH', () => {
+  const win = prependPath({ Path: 'C:\\old', Other: '1' }, ['C:\\a', 'C:\\b']);
+  assert.deepEqual(Object.keys(win).sort(), ['Other', 'Path']);
+  assert.equal(win.Path, ['C:\\a', 'C:\\b', 'C:\\old'].join(delimiter));
+  assert.equal(prependPath({}, ['/a']).PATH, '/a');
+});
+
+test('defaultRun 把給的環境變數交給子程序；defaultToolchain 跑新版的 tools/toolchain.mjs、拿它印的兩個 bin 資料夾', (t) => {
+  assert.equal(defaultRun(process.execPath, ['-e', "process.exit(process.env.ISTOCK_RUN_TEST === 'x' ? 0 : 1)"], process.cwd(), { ...process.env, ISTOCK_RUN_TEST: 'x' }), 0);
+  const dir = mkdtempSync(join(tmpdir(), 'istock-toolchain-'));
+  temps.push(dir);
+  write(dir, 'tools/toolchain.mjs', "if (process.argv.slice(2).join(' ') !== 'install node pnpm') process.exit(9);\nconsole.log('/n');\nconsole.log('/p');\n");
+  assert.deepEqual(defaultToolchain(dir), ['/n', '/p']);
+  write(dir, 'tools/toolchain.mjs', "console.log('/n');\nconsole.log('/p');\nprocess.exit(1);\n");
+  assert.equal(defaultToolchain(dir), undefined);
+});
+
+test('改善 15：服務的 Node 不對、有人在電腦前：用系統管理員身分跑 dev-service.ps1 -Update 換成新的，查過對了就重開，一次就好', async () => {
+  const { origin, clone } = repos();
+  const head = release(origin, { 'apps/server/src/main.ts': 'x\n' });
+  const xml = '<service><executable>C:\\Program Files\\nodejs\\node.exe</executable></service>';
+  let updated = false;
+  const fake = recorder((line) => {
+    if (line.includes('-EncodedCommand')) { updated = true; return 0; }
+    return 0;
+  });
+  const capture = (cmd) => {
+    if (cmd === 'powershell.exe') return { code: 0, stdout: 'Running|Manual\r\n', stderr: '' };
+    return updated ? { code: 0, stdout: '', stderr: '' } : { code: 3, stdout: '', stderr: 'iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0：沒有啟動。\n' };
+  };
+  const lines = [];
+  const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read: () => xml, log: (l) => lines.push(l) });
+  assert.equal(result.status, 'updated', lines.join('\n'));
+  assert.equal(applied(clone), head);
+  const elevate = fake.calls.findIndex((c) => c.includes('-EncodedCommand'));
+  const restart = fake.calls.findIndex((c) => c.includes('Restart-Service'));
+  assert.ok(elevate >= 0 && restart > elevate, '先換 Node 再重開');
+  assert.match(fake.calls[elevate], /-Verb RunAs -Wait -PassThru/);
+  assert.match(fake.calls[elevate], /'-ExecutionPolicy','Bypass'/);
+  assert.match(fake.calls[elevate], /\$ErrorActionPreference = 'Stop'/);
+  assert.match(fake.calls[elevate], /if \(\$p\.ExitCode -ne 0\) \{ exit 1 \}/);
+  const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(fake.calls[elevate])[1];
+  const inner = Buffer.from(encoded, 'base64').toString('utf16le');
+  assert.ok(inner.includes(`& '${win32.join(clone, 'installer', 'dev-service.ps1')}' -Name istock -Update`), inner);
+  assert.ok(lines.some((l) => l.includes('確認視窗按「是」')));
+});
+
+test('改善 15：換 Node 的確認視窗按「否」，或換過還是不對：不重開、不記這一版', async () => {
+  for (const [label, elevateCode] of [['按否', 1], ['換過還是不對', 0]]) {
+    const { origin, clone } = repos();
+    release(origin, { 'apps/server/src/main.ts': 'x\n' });
+    const fake = recorder((line) => (line.includes('-EncodedCommand') ? elevateCode : 0));
+    const capture = (cmd) => (cmd === 'powershell.exe' ? { code: 0, stdout: 'Running|Manual\r\n', stderr: '' } : { code: 3, stdout: '', stderr: 'iStock 的伺服器要 Node >=26.13.1 <27，現在是 24.13.0：沒有啟動。\n' });
+    const result = await update({ cwd: clone, now: AFTER_CLOSE, platform: 'win32', run: fake.run, capture, read: () => '<service><executable>C:\\n\\node.exe</executable></service>', log: quiet });
+    assert.equal(result.status, 'failed', label);
+    assert.ok(!fake.calls.some((c) => c.includes('Restart-Service')), `${label}：不重開`);
+    assert.equal(applied(clone) === git(clone, 'rev-parse', 'HEAD'), false, `${label}：不記這一版`);
+  }
+});
+
+test('改善 15：系統管理員視窗跑的指令：路徑有中文、空白、單引號也照樣叫到 dev-service.ps1 -Name -Update；它失敗時結束代碼 1', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-elevate-'));
+  temps.push(dir);
+  const repo = join(dir, "程式 開發's O’Brien repo");
+  const out = join(dir, 'called.txt');
+  const stub = (body) => write(repo, 'installer/dev-service.ps1', `\ufeffparam([string]$Name, [switch]$Update)\n${body}\n`);
+  const run = () => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', devServiceUpdateCommand('istock-test', repo)], { encoding: 'utf8', input: '\r\n', timeout: 60_000 });
+  stub(`Set-Content -LiteralPath '${out.replace(/'/g, "''")}' -Value "$Name|$Update"`);
+  const ok = run();
+  assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+  assert.equal(readFileSync(out, 'utf8').trim(), 'istock-test|True');
+  stub("throw '假的失敗'");
+  const failed = run();
+  assert.equal(failed.status, 1, `${failed.stdout}\n${failed.stderr}`);
 });
 
 test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到 pnpm istock-update', { skip: process.platform !== 'win32' && '只在 Windows 跑' }, () => {
@@ -361,4 +498,42 @@ test('installer/istock-update.cmd：接上固定版本的 Node 與 pnpm，跑到
   writeFileSync(stateFile(clone), JSON.stringify({ applied: git(clone, 'rev-parse', 'HEAD') }));
   const again = run();
   assert.match(again.stdout, /已經是最新版/, `${again.stdout}\n${again.stderr}`);
+});
+
+
+test('改善 15（Windows 實跑）：toolchain.json 改了，PATH 上第一個 node 是別的版本：照樣先接上固定的 Node，pnpm install 過了 engineStrict', { skip: process.platform !== 'win32' && '只在 Windows 跑', timeout: 300_000 }, (t) => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const { origin, clone } = repos({ recorded: false });
+  for (const file of ['.gitattributes', 'package.json', 'pnpm-workspace.yaml', 'tools/toolchain.json', 'tools/toolchain.mjs', 'tools/update-server.mjs', 'tools/windows-service.mjs']) {
+    write(origin, file, readFileSync(join(repo, file), 'utf8'));
+  }
+  // 沒有 devDependencies（不用下載套件）；打包換成什麼都不做的指令。engines.node 照 repo 的（固定的 Node 才過）。
+  const pkg = JSON.parse(readFileSync(join(origin, 'package.json'), 'utf8'));
+  delete pkg.devDependencies;
+  pkg.scripts = { 'build:web': 'node -e 0' };
+  write(origin, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+  const pnpmBin = installedBin('pnpm');
+  const nodeBin = installedBin('node');
+  assert.ok(pnpmBin && nodeBin, 'CI 先裝好了固定的 Node 與 pnpm');
+  const lock = spawnSync(join(pnpmBin, 'pnpm.exe'), ['install', '--lockfile-only'], { cwd: origin, encoding: 'utf8', env: prependPath(process.env, [nodeBin]), timeout: 120_000 });
+  assert.equal(lock.status, 0, `${lock.stdout}\n${lock.stderr}`);
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-q', '-m', 'v2');
+  git(clone, 'pull', '-q', '--ff-only');
+  writeFileSync(stateFile(clone), JSON.stringify({ applied: git(clone, 'rev-parse', 'HEAD') }));
+  // 新版只改了 toolchain.json（真的換版要下載，這裡內容一樣、多一個換行：要走「先裝固定的 Node」那條路）。
+  release(origin, { 'tools/toolchain.json': `${readFileSync(join(repo, 'tools', 'toolchain.json'), 'utf8')}\n` });
+  // PATH：pnpm 在，但第一個 node 是執行機自己裝的（舊版的一鍵更新就是用它裝套件而被擋）；沒有的話照樣跑，至少走過整條路。
+  const system = 'C:\\Program Files\\nodejs';
+  const vars = prependPath(process.env, [pnpmBin, ...(existsSync(join(system, 'node.exe')) ? [system] : [])]);
+  const result = spawnSync(process.execPath, [join(clone, 'tools', 'update-server.mjs'), '--service', 'istock-ci-none', '--yes'], { cwd: clone, encoding: 'utf8', env: vars, input: '', timeout: 240_000 });
+  const out = `${result.stdout}\n${result.stderr}`;
+  assert.match(out, /裝固定版本的 Node 與 pnpm、裝套件、打包網頁 App、重開伺服器/, out);
+  assert.doesNotMatch(out, /裝固定版本的 Node 與 pnpm 失敗|裝套件失敗|打包網頁 App 失敗/, out);
+  // 執行機上沒有這個服務：停在重開（沒有人在電腦前，不跳確認視窗）。
+  assert.doesNotMatch(out, /現在是盤中/, out);
+  assert.match(out, /伺服器沒有重開成功/, out);
+  // 執行機自己裝的 Node 在不在 engines 範圍裡（在的話這個測試沒驗到舊 Node 被擋的那條路）。
+  const own = spawnSync(join(system, 'node.exe'), ['--version'], { encoding: 'utf8' });
+  t.diagnostic(`執行機自己的 Node：${own.stdout?.trim() || '沒有'}`);
 });
