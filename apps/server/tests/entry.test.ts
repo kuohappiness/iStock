@@ -129,8 +129,15 @@ test('啟動到一半（核心在等來源）收到訊號：照正常關機，�
 });
 
 test('改善 15：伺服器還在啟動（核心在等來源）時跑 doctor，連線的兩項寫「還在啟動」、不算沒通過；開好之後同樣的兩項通過', { timeout: 90_000 }, async (t) => {
+  // 先登記關機，再開資料夾：after 照登記的順序跑，伺服器關好了才刪資料夾（Windows 上開著的檔刪不掉）。
+  let release: () => void = () => {};
+  let running: ReturnType<typeof runServer> | undefined;
+  t.after(async () => {
+    release();
+    const outcome = await running;
+    if (outcome?.ok) await within(outcome.server.stop('test-end'), '測試結束時伺服器關機', 20_000);
+  });
   const dir = tempDir(t);
-  let release!: () => void;
   const waiting = new Promise<void>((resolve) => { release = resolve; });
   let reached!: () => void;
   const atSnapshots = new Promise<void>((resolve) => { reached = resolve; });
@@ -142,14 +149,9 @@ test('改善 15：伺服器還在啟動（核心在等來源）時跑 doctor，�
     adapter.snapshots = async (ids) => { reached(); await waiting; return real(ids); };
     return adapter;
   };
-  const running = runServer(o);
-  // 測試失敗時也要放開、關機，不然伺服器一直等。
-  t.after(async () => {
-    release();
-    const outcome = await running;
-    if (outcome.ok) await within(outcome.server.stop('test-end'), '測試結束時伺服器關機', 20_000);
-  });
-  await Promise.race([atSnapshots, running.then((outcome) => { throw new Error(`沒走到快照就結束：${JSON.stringify(outcome)}`); })]);
+  const started = runServer(o);
+  running = started;
+  await Promise.race([atSnapshots, started.then((outcome) => { throw new Error(`沒走到快照就結束：${JSON.stringify(outcome)}`); })]);
   // 私人網路的網址先設好：其他項都過，才看得出「只有還在啟動的項目」時的結束代碼。
   assert.equal((await cli(['set-host', '--data-dir', dir], 'example-host.example.ts.net\n')).code, 0); // leak-ok: 自編的測試主機名稱
   const early = await cli(['doctor', '--data-dir', dir]);
@@ -167,7 +169,7 @@ test('改善 15：伺服器還在啟動（核心在等來源）時跑 doctor，�
     for (const c of connection) assert.equal(c.ok, false, c.name);
   } finally { client.close(); }
   release();
-  const outcome = await running;
+  const outcome = await started;
   assert.ok(outcome.ok, '伺服器啟動好了');
   const ready = await cli(['doctor', '--data-dir', dir]);
   assert.match(ready.stdout, /^通過｜對裝置的連線只聽 127\.0\.0\.1$/m);
