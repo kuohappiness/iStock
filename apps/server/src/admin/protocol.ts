@@ -12,7 +12,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Socket } from 'node:net';
 
 export const ADMIN_PROTOCOL = 1;
-/** 一行最多幾個位元組（💡 64 KB）。 */
+/** 一行最多幾個字（JavaScript 字串的長度，不含換行；💡 64 K）。 */
 export const MAX_LINE = 64 * 1024;
 /** 互相確認要在幾毫秒內做完（💡 5 秒）。 */
 export const HANDSHAKE_MS = 5000;
@@ -29,21 +29,24 @@ export function sameProof(a: unknown, b: string): boolean {
   return timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 }
 
-/** 把 socket 切成一行一行的 JSON；一行太長或不是 JSON 就呼叫 onBad。 */
-export function lines(socket: Socket, onLine: (message: Record<string, unknown>) => void, onBad: () => void): void {
+/** 一行壞掉的原因：太長（超過 MAX_LINE），或不是 JSON 物件。 */
+export type BadLine = 'too-long' | 'not-json';
+
+/** 把 socket 切成一行一行的 JSON；一行太長或不是 JSON 物件就呼叫 onBad，帶上原因。 */
+export function lines(socket: Socket, onLine: (message: Record<string, unknown>) => void, onBad: (reason: BadLine) => void): void {
   let buffer = '';
   socket.setEncoding('utf8');
   socket.on('data', (chunk: string) => {
     buffer += chunk;
-    if (buffer.length > MAX_LINE && !buffer.includes('\n')) { buffer = ''; onBad(); return; }
+    if (buffer.length > MAX_LINE && !buffer.includes('\n')) { buffer = ''; onBad('too-long'); return; }
     let at: number;
     while ((at = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, at);
       buffer = buffer.slice(at + 1);
-      if (line.length > MAX_LINE) { onBad(); return; }
+      if (line.length > MAX_LINE) { onBad('too-long'); return; }
       let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { onBad(); return; }
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) { onBad(); return; }
+      try { parsed = JSON.parse(line); } catch { onBad('not-json'); return; }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) { onBad('not-json'); return; }
       onLine(parsed as Record<string, unknown>);
     }
   });

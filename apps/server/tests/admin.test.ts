@@ -9,8 +9,8 @@ import { createServer, connect } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connectAdmin, NotServerError } from '../src/admin/client.ts';
-import { HANDSHAKE_MS } from '../src/admin/protocol.ts';
+import { connectAdmin, NotServerError, ResponseTooLongError } from '../src/admin/client.ts';
+import { HANDSHAKE_MS, MAX_LINE, proof } from '../src/admin/protocol.ts';
 import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
@@ -418,4 +418,67 @@ test('R2-3 Windows：設權限的 PowerShell 失敗時回 Win32 的號碼（不�
     assert.equal(error.message, '設不了管理通道的權限（win32:2）');
     return true;
   });
+});
+
+/**
+ * 照協定做完互相確認的假伺服器（通行碼由測試給）。challenge、ready 這兩行可以換成測試給的原始字串；
+ * 確認之後收到的每個指令，送 reply(id, cmd) 回的原始字串（自己決定有沒有換行）。
+ */
+async function verifiedFake(t: { after(fn: () => Promise<void>): void }, passcode: Buffer, raw: { challenge?: string; ready?: string; reply?: (id: number, cmd: unknown) => string }): Promise<string> {
+  const dir = join(tempDir(t), 'fake');
+  mkdirSync(dir, { recursive: true });
+  platform.preparePrivateDir(adminDir(dir));
+  const endpoint = platform.adminEndpoint(dir);
+  const server = createServer((socket: Socket) => {
+    let buffer = '';
+    socket.setEncoding('utf8');
+    socket.on('error', () => undefined);
+    socket.on('data', (chunk: string) => {
+      buffer += chunk;
+      for (let at; (at = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(at + 1)) {
+        const message = JSON.parse(buffer.slice(0, at)) as Record<string, unknown>;
+        if (message.t === 'hello') {
+          const sn = hexNonce();
+          socket.write(raw.challenge ?? `${JSON.stringify({ t: 'challenge', nonce: sn, proof: proof(passcode, 'server', String(message.nonce), sn) })}\n`);
+        } else if (message.t === 'auth') socket.write(raw.ready ?? `${JSON.stringify({ t: 'ready' })}\n`);
+        else if (typeof message.id === 'number') socket.write(raw.reply?.(message.id, message.cmd) ?? `${JSON.stringify({ id: message.id, ok: true, result: 'ok' })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return endpoint;
+}
+
+/** 剛好 length 個字的一行回應（不含換行）：{"id":id,"ok":true,"result":"xxx…"}。 */
+const resultLine = (id: number, length: number) => {
+  const empty = JSON.stringify({ id, ok: true, result: '' });
+  return JSON.stringify({ id, ok: true, result: 'x'.repeat(length - empty.length) });
+};
+
+test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-admin 報「回應太長」，不是「不是這個伺服器」；剛好上限照常', async (t) => {
+  const passcode = randomBytes(32);
+  const endpoint = await verifiedFake(t, passcode, {
+    // fit 剛好上限、over 多 1 個字；endless 超過上限而且一直不送換行（另一頭還在送）。
+    reply: (id, cmd) => cmd === 'fit' ? `${resultLine(id, MAX_LINE)}\n` : cmd === 'over' ? `${resultLine(id, MAX_LINE + 1)}\n` : resultLine(id, MAX_LINE * 2),
+  });
+  const first = await within(connectAdmin(endpoint, passcode), '互相確認');
+  assert.equal(((await within(first.call('fit'), '剛好上限的回應')) as string).length, MAX_LINE - JSON.stringify({ id: 1, ok: true, result: '' }).length);
+  await assert.rejects(within(first.call('over'), '多 1 個字的回應'), (error: Error) => {
+    assert.ok(error instanceof ResponseTooLongError, `${error.name}：${error.message}`);
+    assert.match(error.message, /回應太長/);
+    assert.doesNotMatch(error.message, /不是這個伺服器/);
+    return true;
+  });
+  const second = await within(connectAdmin(endpoint, passcode), '第二次互相確認');
+  await assert.rejects(within(second.call('endless'), '一直沒有換行的回應'), ResponseTooLongError);
+});
+
+test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超過上限都報「不是這個伺服器」', async (t) => {
+  const passcode = randomBytes(32);
+  const long = `${JSON.stringify({ t: 'challenge', nonce: 'a'.repeat(64), proof: 'b'.repeat(64), pad: 'x'.repeat(MAX_LINE) })}\n`;
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: long }), passcode), 'challenge 太長'), NotServerError);
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: 'x'.repeat(MAX_LINE * 2) }), passcode), 'challenge 一直沒有換行'), NotServerError);
+  const ready = `${JSON.stringify({ t: 'ready', pad: 'x'.repeat(MAX_LINE) })}\n`;
+  await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready }), passcode), 'ready 太長'), NotServerError);
 });
