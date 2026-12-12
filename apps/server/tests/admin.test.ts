@@ -15,6 +15,7 @@ import { adminDir, adminKeyFile, createAdminChannel } from '../src/admin/channel
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
+import type { Logger } from '../src/core/log.ts';
 import { connectTestAdmin, startServer, waitUntil, within } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -491,28 +492,56 @@ test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超�
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready }), passcode), 'ready 太長'), NotServerError);
 });
 
-test('改善 16 伺服器：指令的結果超過一行的上限就不送，回「回應太長」；連線照常、下一個指令照常；剛好上限照送', async (t) => {
+/** 記下每一筆 log 的假 logger：看記了哪些欄位、有沒有帶出結果。 */
+function recordingLog() {
+  const calls: { level: string; event: string; fields?: unknown; error?: unknown }[] = [];
+  const log: Logger = {
+    info: (event, fields) => { calls.push({ level: 'info', event, fields }); },
+    warn: (event, fields) => { calls.push({ level: 'warn', event, fields }); },
+    error: (event, error, fields) => { calls.push({ level: 'error', event, fields, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }); },
+    flush: async () => undefined,
+    close: async () => undefined,
+  };
+  return { log, calls };
+}
+const MARK = 'RESULT-MARK-7Qx';
+
+test('改善 16 伺服器：指令的結果超過一行的上限就不送，回「回應太長」；連線照常、下一個指令照常；剛好上限照送（以字計，中文也一樣）；log 不記結果', async (t) => {
   const dir = tempDir(t);
-  const fill = (id: number) => 'x'.repeat(MAX_LINE - JSON.stringify({ id, ok: true, result: '' }).length);
-  const channel = createAdminChannel({ dataDir: dir, platform, commands: { fit: () => fill(1), big: () => `${fill(2)}x`, small: () => 1 } });
+  // 剛好上限的結果（第 id 個指令）：ch 重複到整行剛好 MAX_LINE 個字（ch 是一個字，JSON 不跳脫）。
+  const fill = (id: number, ch = 'x') => MARK + ch.repeat(MAX_LINE - JSON.stringify({ id, ok: true, result: MARK }).length);
+  const { log, calls } = recordingLog();
+  const channel = createAdminChannel({ dataDir: dir, platform, log, commands: {
+    fit: () => fill(1), big: () => `${fill(2)}x`, small: () => 1, fitZh: () => fill(4, '中'), bigZh: () => `${fill(5, '中')}中`,
+  } });
   await channel.listen();
   t.after(() => channel.close());
   const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
   t.after(() => admin.close());
-  assert.equal(await within(admin.call('fit'), '剛好上限'), fill(1));
-  await assert.rejects(within(admin.call('big'), '超過上限'), (error: Error) => {
+  const tooLong = (error: Error) => {
     assert.ok(!(error instanceof ResponseTooLongError), '伺服器把太長的那一行送出來了');
     assert.match(error.message, /回應太長/);
     return true;
-  });
+  };
+  assert.equal(await within(admin.call('fit'), '剛好上限'), fill(1));
+  await assert.rejects(within(admin.call('big'), '超過上限'), tooLong);
   assert.equal(await within(admin.call('small'), '下一個指令'), 1);
+  // 中文一個字在 UTF-8 是 3 個位元組：上限比的是字數，剛好上限照送（照位元組算會被拒），多 1 個字才不送。
+  assert.equal(await within(admin.call('fitZh'), '中文剛好上限'), fill(4, '中'));
+  await assert.rejects(within(admin.call('bigZh'), '中文超過上限'), tooLong);
+  assert.deepEqual(calls.filter((c) => c.level !== 'info'), [
+    { level: 'warn', event: 'admin.response-too-long', fields: { cmd: 'big', length: MAX_LINE + 1 } },
+    { level: 'warn', event: 'admin.response-too-long', fields: { cmd: 'bigZh', length: MAX_LINE + 1 } },
+  ]);
+  assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
 });
 
-test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常', async (t) => {
+test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常；log 不記結果', async (t) => {
   const dir = tempDir(t);
-  const loop: Record<string, unknown> = {};
+  const loop: Record<string, unknown> = { mark: MARK };
   loop.self = loop;
-  const channel = createAdminChannel({ dataDir: dir, platform, commands: { bigint: () => 1n, loop: () => loop, small: () => 1 } });
+  const { log, calls } = recordingLog();
+  const channel = createAdminChannel({ dataDir: dir, platform, log, commands: { bigint: () => ({ mark: MARK, n: 1n }), loop: () => loop, small: () => 1 } });
   await channel.listen();
   t.after(() => channel.close());
   const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
@@ -524,4 +553,9 @@ test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參�
   for (const cmd of ['bigint', 'loop']) await assert.rejects(within(admin.call(cmd), cmd), /指令失敗/);
   assert.equal(await within(admin.call('small'), '下一個指令'), 1);
   assert.deepEqual(unhandled, []);
+  assert.deepEqual(calls.filter((c) => c.level !== 'info').map((c) => [c.level, c.event, c.fields]), [
+    ['error', 'admin.command-failed', { cmd: 'bigint' }],
+    ['error', 'admin.command-failed', { cmd: 'loop' }],
+  ]);
+  assert.equal(JSON.stringify(calls).includes(MARK), false, 'log 帶出了結果');
 });
