@@ -156,18 +156,37 @@ test('assets/icons 的 Windows 圖示：ICO 格式、該有的尺寸都在', () 
   }
 });
 
-test('installer/istock-shortcut.ps1：建出開控制面板、帶 iStock 圖示的捷徑', windowsOnly, () => {
+test('installer/istock-shortcut.ps1：建出開控制面板、帶 iStock 圖示的捷徑，登記通知用的身分；面板開起來就是那個身分', windowsOnly, () => {
   const dir = mkdtempSync(join(tmpdir(), 'istock-shortcut-'));
+  // 測試用自己的身分，不動到真的 iStock.ControlPanel；收尾刪掉。
+  const appId = `iStock.Test${process.pid}`;
+  const key = `HKCU:\\Software\\Classes\\AppUserModelId\\${appId}`;
+  const ps = (command) => spawnSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8', timeout: 60_000 });
+  const panel = (id) => spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Preview', 'Stopped', '-Check', '-AppId', id], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
   try {
-    const made = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-shortcut.ps1'), '-Desktop', dir], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+    // 還沒登記：面板不設身分（沒登記的身分，通知會寫出代號）。
+    const before = panel(appId);
+    assert.equal(before.status, 0, `${before.stdout}\n${before.stderr}`);
+    assert.match(before.stdout, /\|appid=\s*$/, before.stdout);
+
+    const made = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-shortcut.ps1'), '-Desktop', dir, '-AppId', appId], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
     assert.equal(made.status, 0, `${made.stdout}\n${made.stderr}`);
-    const read = spawnSync('powershell.exe', ['-NoProfile', '-Command', `$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(dir, 'iStock.lnk')}'); "$($l.TargetPath)|$($l.Arguments)|$($l.IconLocation)"`], { encoding: 'utf8', timeout: 60_000 });
+    const read = ps(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${join(dir, 'iStock.lnk')}'); "$($l.TargetPath)|$($l.Arguments)|$($l.IconLocation)"`);
     assert.equal(read.status, 0, read.stderr);
     const [target, args, icon] = read.stdout.trim().split('|');
     assert.match(target, /powershell\.exe$/i);
-    assert.match(args, /-WindowStyle Hidden .*istock-panel\.ps1/);
+    assert.match(args, /-WindowStyle Hidden .*istock-panel\.ps1" -AppId iStock\.Test\d+$/);
     assert.match(icon, /assets\\icons\\istock-mark\.ico,0$/i);
+
+    const registered = ps(`$p = Get-ItemProperty -LiteralPath '${key}'; "$($p.DisplayName)|$(Test-Path -LiteralPath $p.IconUri)|$([IO.Path]::GetFileName($p.IconUri))"`);
+    assert.equal(registered.status, 0, registered.stderr);
+    assert.equal(registered.stdout.trim(), 'iStock|True|icon-192.png');
+
+    const after = panel(appId);
+    assert.equal(after.status, 0, `${after.stdout}\n${after.stderr}`);
+    assert.ok(after.stdout.trim().endsWith(`|appid=${appId}`), after.stdout);
   } finally {
+    ps(`Remove-Item -LiteralPath '${key}' -Recurse -Force -ErrorAction SilentlyContinue`);
     rmSync(dir, { recursive: true, force: true });
   }
 });
