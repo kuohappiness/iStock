@@ -216,8 +216,9 @@ test('K 線：觸發過的提醒在那一根 K 棒上方標一個小鈴鐺；清
   let next: { ts: number; price: number } | undefined;
   try {
     const counts = (t: { trial?: boolean; session?: string }) => !t.trial && (t.session ?? 'regular') === 'regular';
-    const recent = simTrades(server.instruments, id, paused - 15_000_000, paused).filter(counts);
-    assert.ok(recent.length > 0, '停住前 15 秒有成交');
+    // 時鐘走快 30 倍、這一檔不是每 15 秒都有成交：看停住前 10 分鐘的最高（CI 上 15 秒內沒成交過）
+    const recent = simTrades(server.instruments, id, paused - 10 * 60_000_000, paused).filter(counts);
+    assert.ok(recent.length > 0, '停住前 10 分鐘有成交');
     let ceiling = Math.max(...recent.map((t) => t.price));
     const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
     await panel.locator('.sa-add').tap();
