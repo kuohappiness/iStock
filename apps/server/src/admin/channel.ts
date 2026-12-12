@@ -62,9 +62,17 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
   /**
    * 指令的結果寫成一行送回去。超過一行的上限（MAX_LINE）就不送、改回「回應太長」（改善 16）：
    * 送了 istock-admin 也讀不完，只能斷線；這樣連線留著，log 記下是哪個指令（不記結果）。
+   * 結果轉不成 JSON（BigInt、循環參照）回「指令失敗」：不讓它變成沒人接的錯誤，把伺服器弄停。
    */
   const reply = (socket: Socket, id: unknown, cmd: string, result: unknown) => {
-    const line = JSON.stringify({ id, ok: true, result });
+    let line: string;
+    try {
+      line = JSON.stringify({ id, ok: true, result });
+    } catch (error) {
+      log?.error('admin.command-failed', error, { cmd });
+      writeLine(socket, { id, ok: false, error: '指令失敗（伺服器的 log 有原因）' });
+      return;
+    }
     if (line.length <= MAX_LINE) { if (!socket.destroyed) socket.write(`${line}\n`); return; }
     log?.warn('admin.response-too-long', { cmd, length: line.length });
     writeLine(socket, { id, ok: false, error: `回應太長（一行超過管理通道的上限 ${MAX_LINE.toLocaleString('en-US')} 個字），伺服器沒有送出` });

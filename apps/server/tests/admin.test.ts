@@ -507,3 +507,21 @@ test('改善 16 伺服器：指令的結果超過一行的上限就不送，回�
   });
   assert.equal(await within(admin.call('small'), '下一個指令'), 1);
 });
+
+test('改善 16 伺服器：指令的結果轉不成 JSON（BigInt、循環參照）回「指令失敗」、伺服器不當掉，下一個指令照常', async (t) => {
+  const dir = tempDir(t);
+  const loop: Record<string, unknown> = {};
+  loop.self = loop;
+  const channel = createAdminChannel({ dataDir: dir, platform, commands: { bigint: () => 1n, loop: () => loop, small: () => 1 } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
+  t.after(() => admin.close());
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+  for (const cmd of ['bigint', 'loop']) await assert.rejects(within(admin.call(cmd), cmd), /指令失敗/);
+  assert.equal(await within(admin.call('small'), '下一個指令'), 1);
+  assert.deepEqual(unhandled, []);
+});
