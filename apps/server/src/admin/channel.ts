@@ -8,7 +8,7 @@ import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Logger } from '../core/log.ts';
 import type { Platform } from '../platform/index.ts';
-import { HANDSHAKE_MS, isNonce, lines, newNonce, proof, sameProof, writeLine } from './protocol.ts';
+import { HANDSHAKE_MS, MAX_LINE, isNonce, lines, newNonce, proof, sameProof, writeLine } from './protocol.ts';
 
 export type AdminCommand = (args: Record<string, unknown>) => Promise<unknown> | unknown;
 
@@ -59,6 +59,17 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
   let server: Server | undefined;
   const sockets = new Set<Socket>();
 
+  /**
+   * 指令的結果寫成一行送回去。超過一行的上限（MAX_LINE）就不送、改回「回應太長」（改善 16）：
+   * 送了 istock-admin 也讀不完，只能斷線；這樣連線留著，log 記下是哪個指令（不記結果）。
+   */
+  const reply = (socket: Socket, id: unknown, cmd: string, result: unknown) => {
+    const line = JSON.stringify({ id, ok: true, result });
+    if (line.length <= MAX_LINE) { if (!socket.destroyed) socket.write(`${line}\n`); return; }
+    log?.warn('admin.response-too-long', { cmd, length: line.length });
+    writeLine(socket, { id, ok: false, error: `回應太長（一行超過管理通道的上限 ${MAX_LINE.toLocaleString('en-US')} 個字），伺服器沒有送出` });
+  };
+
   const serve = (socket: Socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -96,7 +107,7 @@ export function createAdminChannel(options: AdminChannelOptions): AdminChannel {
       const args = typeof message.args === 'object' && message.args !== null && !Array.isArray(message.args) ? message.args as Record<string, unknown> : {};
       log?.info('admin.command', { cmd });
       Promise.resolve().then(() => handler(args)).then(
-        (result) => writeLine(socket, { id, ok: true, result }),
+        (result) => reply(socket, id, cmd as string, result),
         (error: unknown) => {
           if (error instanceof AdminError) writeLine(socket, { id, ok: false, error: error.message });
           else {

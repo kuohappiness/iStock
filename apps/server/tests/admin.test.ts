@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectAdmin, NotServerError, ResponseTooLongError } from '../src/admin/client.ts';
 import { HANDSHAKE_MS, MAX_LINE, proof } from '../src/admin/protocol.ts';
-import { adminDir, adminKeyFile } from '../src/admin/channel.ts';
+import { adminDir, adminKeyFile, createAdminChannel } from '../src/admin/channel.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import { tempDir } from './harness.ts';
@@ -489,4 +489,21 @@ test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超�
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { challenge: 'x'.repeat(MAX_LINE * 2) }), passcode), 'challenge 一直沒有換行'), NotServerError);
   const ready = `${JSON.stringify({ t: 'ready', pad: 'x'.repeat(MAX_LINE) })}\n`;
   await assert.rejects(within(connectAdmin(await verifiedFake(t, passcode, { ready }), passcode), 'ready 太長'), NotServerError);
+});
+
+test('改善 16 伺服器：指令的結果超過一行的上限就不送，回「回應太長」；連線照常、下一個指令照常；剛好上限照送', async (t) => {
+  const dir = tempDir(t);
+  const fill = (id: number) => 'x'.repeat(MAX_LINE - JSON.stringify({ id, ok: true, result: '' }).length);
+  const channel = createAdminChannel({ dataDir: dir, platform, commands: { fit: () => fill(1), big: () => `${fill(2)}x`, small: () => 1 } });
+  await channel.listen();
+  t.after(() => channel.close());
+  const admin = await within(connectAdmin(channel.endpoint, Buffer.from(readFileSync(channel.keyFile, 'utf8'), 'hex')), '互相確認');
+  t.after(() => admin.close());
+  assert.equal(await within(admin.call('fit'), '剛好上限'), fill(1));
+  await assert.rejects(within(admin.call('big'), '超過上限'), (error: Error) => {
+    assert.ok(!(error instanceof ResponseTooLongError), '伺服器把太長的那一行送出來了');
+    assert.match(error.message, /回應太長/);
+    return true;
+  });
+  assert.equal(await within(admin.call('small'), '下一個指令'), 1);
 });
