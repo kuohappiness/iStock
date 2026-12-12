@@ -2,7 +2,7 @@
 // backlog 技術債「第 3 段還有改壞沒有測試在看」裡進入點的那幾種：訊號與時鐘都注入，不靠真的時間。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -18,6 +18,21 @@ import type { ServerOptions } from '../src/server.ts';
 import { at, manualTimers, tempDir, within } from './harness.ts';
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+const CLI = fileURLToPath(new URL('../src/admin-cli.ts', import.meta.url));
+
+/** 另開一個程序跑 istock-admin（伺服器在這個程序裡跑，不能用 spawnSync 卡住它）。 */
+function cli(args: string[], input = ''): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d: Buffer) => { stdout += d.toString(); });
+    child.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`istock-admin ${args[0] ?? ''}：30 秒內沒有結束（標準錯誤：${stderr.slice(-200)}）`)); }, 30_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.stdin.end(input);
+  });
+}
 
 function options(dir: string, extra: Partial<ServerOptions> = {}): ServerOptions & { signals: EventEmitter; clock: ManualClock } {
   const clock = createClock({ kind: 'manual', day: '2026-12-01' }) as ManualClock;
@@ -109,6 +124,46 @@ test('啟動到一半（核心在等來源）收到訊號：照正常關機，�
   assert.ok(!log.some((e) => e.event === 'server.start-failed'), '不是啟動失敗');
   assert.ok(log.some((e) => e.event === 'server.stopped'));
   await lockReleased(dir);
+});
+
+test('改善 15：伺服器還在啟動（核心在等來源）時跑 doctor，連線的兩項寫「還在啟動」、不算沒通過；開好之後同樣的兩項通過', { timeout: 90_000 }, async (t) => {
+  const dir = tempDir(t);
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  let reached!: () => void;
+  const atSnapshots = new Promise<void>((resolve) => { reached = resolve; });
+  const o = options(dir);
+  const create = o.createAdapter;
+  o.createAdapter = (emit, host) => {
+    const adapter = create(emit, host);
+    const real = adapter.snapshots.bind(adapter);
+    adapter.snapshots = async (ids) => { reached(); await waiting; return real(ids); };
+    return adapter;
+  };
+  const running = runServer(o);
+  // 測試失敗時也要放開、關機，不然伺服器一直等。
+  t.after(async () => {
+    release();
+    const outcome = await running;
+    if (outcome.ok) await within(outcome.server.stop('test-end'), '測試結束時伺服器關機', 20_000);
+  });
+  await Promise.race([atSnapshots, running.then((outcome) => { throw new Error(`沒走到快照就結束：${JSON.stringify(outcome)}`); })]);
+  // 私人網路的網址先設好：其他項都過，才看得出「只有還在啟動的項目」時的結束代碼。
+  assert.equal((await cli(['set-host', '--data-dir', dir], 'example-host.example.ts.net\n')).code, 0); // leak-ok: 自編的測試主機名稱
+  const early = await cli(['doctor', '--data-dir', dir]);
+  assert.equal(early.code, 3, `還在啟動不是沒通過（結束代碼 3）：${early.stdout}${early.stderr}`);
+  assert.match(early.stdout, /^還在啟動｜從這台電腦的區網與私人網路位址連不上伺服器[^\n]*｜伺服器還在啟動[^\n]*等一兩分鐘再跑一次 doctor$/m);
+  assert.match(early.stdout, /^還在啟動｜對裝置的連線只聽 127\.0\.0\.1｜伺服器還在啟動/m);
+  assert.doesNotMatch(early.stdout, /^沒通過｜(從這台電腦|對裝置的連線)/m);
+  assert.match(early.stdout, /^還沒查完：2 項要等伺服器啟動好才查得了，等一兩分鐘再跑一次 doctor/m);
+  release();
+  const outcome = await running;
+  assert.ok(outcome.ok, '伺服器啟動好了');
+  const ready = await cli(['doctor', '--data-dir', dir]);
+  assert.match(ready.stdout, /^通過｜對裝置的連線只聽 127\.0\.0\.1$/m);
+  assert.doesNotMatch(ready.stdout, /^還在啟動/m);
+  // 這台機器沒有區網位址時那一項本來就是「沒試到」（沒通過），不是這個測試要看的；有位址時要通過。
+  assert.match(ready.stdout, /^(通過｜從這台電腦的區網與私人網路位址連不上伺服器|沒通過｜從這台電腦的區網與私人網路位址連不上伺服器[^\n]*｜這台電腦沒有區網的位址，沒試到)/m);
 });
 
 test('儲存的背景執行緒當掉：伺服器關機、結束代碼 1（讓服務管理員重開）', async (t) => {

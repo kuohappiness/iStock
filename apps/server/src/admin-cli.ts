@@ -11,6 +11,8 @@ import { scanUserSide } from './admin/user-scan.ts';
 import { parseArgs } from 'node:util';
 import { connectAdmin, NotServerError } from './admin/client.ts';
 import { adminKeyFile } from './admin/channel.ts';
+import { doctorExit, doctorLines } from './admin/doctor-report.ts';
+import type { DoctorCheck } from './admin/doctor-report.ts';
 import { currentPlatform } from './platform/index.ts';
 import { checkAdminDataDir } from './storage/data-dir.ts';
 import type { FrameStats, PerfGroup } from '@istock/model';
@@ -22,7 +24,7 @@ interface PerfUpload { device: string; frameMs: number; switches: number; frames
 
 const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   status               伺服器的狀態（能不能服務、配對了幾台、私人網路的網址設了沒）
-  doctor               安全檢查與休市日的表：每一項印「通過、沒通過」
+  doctor               安全檢查與休市日的表：每一項印「通過、沒通過」；伺服器剛啟動、還查不了的項目印「還在啟動」（結束代碼 3）
   pair                 產生配對碼（5 分鐘內有效、只能用一次）
   devices              配對過的裝置
   revoke <裝置代號>    撤銷一台裝置（馬上斷線）
@@ -231,7 +233,7 @@ async function main(): Promise<number> {
     if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
     if (command === 'perf' && parsed.values.json) console.log(JSON.stringify(result));
     else print(command, result);
-    return command === 'doctor' && Array.isArray(result) && result.some((r) => !(r as { ok: boolean }).ok) ? 1 : 0;
+    return command === 'doctor' && Array.isArray(result) ? doctorExit(result as DoctorCheck[]) : 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : '指令失敗');
     return 1;
@@ -326,9 +328,7 @@ async function printSecrets(server: SecretsResult, platform: ReturnType<typeof c
 
 function print(command: string, result: unknown) {
   if (command === 'doctor' && Array.isArray(result)) {
-    for (const r of result as { name: string; ok: boolean; detail: string }[]) console.log(`${r.ok ? '通過' : '沒通過'}｜${r.name}${r.detail ? `｜${r.detail}` : ''}`);
-    const failed = (result as { ok: boolean }[]).filter((r) => !r.ok).length;
-    console.log(failed ? `沒通過：${failed} 項` : `全部通過：${result.length} 項`);
+    for (const line of doctorLines(result as DoctorCheck[])) console.log(line);
     return;
   }
   if (command === 'pair') {
