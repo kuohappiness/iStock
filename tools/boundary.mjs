@@ -13,6 +13,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx|svelte)$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.local']);
 const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+/** 字串裡跳脫的換行、Tab 讀成本來的字（'echo hi\nwhoami' 的 whoami 才是一個字）。 */
+const ESCAPES = { n: '\n', r: '\r', t: '\t' };
 
 /**
  * 把一段程式切成字（識別字與關鍵字）、標點與字串，跳過註解；數字一律寫成 0，正規表示式寫成 /re/。
@@ -29,11 +31,13 @@ export function tokenize(text) {
   const regexAllowed = () => {
     const prev = prevSignificant();
     if (!prev) return true;
-    if (prev.kind === 'string') return false;
-    if (prev.kind === 'word') return KEYWORDS_BEFORE_REGEX.has(prev.value);
-    if (prev.value === '!') {
-      // TypeScript 的非空斷言（x! / y、f()! / y）：前面是名稱或右括號時，! 是後置的，後面的 / 是除號
-      const before = tokens.at(-2);
+    if (prev.kind === 'string' || prev.value === '/re/') return false;
+    // 關鍵字後面可以接正規表示式；當屬性名稱的不算（t.in / 1024）
+    if (prev.kind === 'word') return KEYWORDS_BEFORE_REGEX.has(prev.value) && tokens.at(-2)?.value !== '.';
+    // 後置的 !（TypeScript 的非空斷言 x! / y）、++、--：前面是名稱或右括號時，後面的 / 是除號
+    const postfix = prev.value === '!' ? 2 : (prev.value === '+' || prev.value === '-') && tokens.at(-2)?.value === prev.value ? 3 : 0;
+    if (postfix) {
+      const before = tokens.at(-postfix);
       if (before && (before.kind === 'string' || (before.kind === 'word' && !KEYWORDS_BEFORE_REGEX.has(before.value)) || /^[)\]]$/.test(before.value))) return false;
     }
     return !/^[)\]}]$/.test(prev.value);
@@ -57,7 +61,7 @@ export function tokenize(text) {
       let value = '';
       i++;
       while (i < n && text[i] !== c) {
-        if (text[i] === '\\') { value += text[i + 1] ?? ''; i += 2; continue; }
+        if (text[i] === '\\') { if (text[i + 1] === '\n') line++; value += ESCAPES[text[i + 1]] ?? text[i + 1] ?? ''; i += 2; continue; }
         if (text[i] === '\n') { line++; break; }
         value += text[i++];
       }
@@ -73,12 +77,12 @@ export function tokenize(text) {
       let plain = true;
       let value = '';
       while (i < n && text[i] !== '`') {
-        if (text[i] === '\\') { if (text[i + 1] === '\n') line++; value += text[i + 1] ?? ''; i += 2; continue; }
+        if (text[i] === '\\') { if (text[i + 1] === '\n') line++; value += ESCAPES[text[i + 1]] ?? text[i + 1] ?? ''; i += 2; continue; }
         if (text[i] === '$' && text[i + 1] === '{') { plain = false; templateStack.push(0); i += 2; break; }
         if (text[i] === '\n') line++;
         value += text[i++];
       }
-      if (i < n && text[i] === '`') i++;
+      if (plain && i < n && text[i] === '`') i++;
       if (plain && c === '`') tokens.push({ kind: 'string', value, line: startLine });
       else tokens.push({ kind: 'punct', value: '`', line: startLine, text: value });
       continue;
@@ -498,8 +502,7 @@ export function findPlatformUses(text) {
     }
     if (isPunct(before, '=') && !['=', '!', '<'].includes(v(before - 1) ?? '')) {
       const target = assignTarget(before);
-      if (target?.name !== undefined) { names[kind].add(target.name); return; }
-      if (target?.pattern !== undefined) return; // const { platform } = require('os')：由 assignment() 看
+      if (target?.names || target?.pattern !== undefined) return; // 由 assignment() 記名稱或看解構 // const { platform } = require('os')：由 assignment() 看
     }
     if (isWord(before, 'typeof')) return; // 型別：typeof import('node:os')
     add(line, unknownUse(spec));
@@ -509,16 +512,28 @@ export function findPlatformUses(text) {
     if (PLATFORM_ENV.test(name) || ENV_ONLY.test(name)) add(line, `讀只有某個作業系統才有的環境變數 ${name}`);
   }
 
-  /** = 左邊：一個名稱（有型別註記也算）、解構，或都不是（例如 this.x = …）就 undefined。 */
+  /**
+   * = 左邊：記成另取名稱的名稱（names，有型別註記也算）、解構，或都不是（例如 this.x = …）就 undefined。
+   * 分不出 a: b = … 是型別註記還是解構改名（{ env: e = process.env }）、case 標籤（case 1: p = process）時，兩個名稱都記（多記不會多擋正常的程式）。
+   */
   function assignTarget(eq) {
     let j = eq - 1;
-    if (isPunct(j, '}')) return { pattern: j };
+    if (isPunct(j, '}')) {
+      // { [k: string]: string } 這種物件型別的註記，不是解構
+      const open = matchingOpen(j);
+      return open > 0 && isPunct(open - 1, ':') ? declared(open - 1) : { pattern: j };
+    }
     if (isWord(j)) {
-      // x = …；a.b = … 是改屬性；name: Type = …、name: NodeJS.Process = … 是型別註記
+      // x = …；a.b = … 是改屬性；name: Type = …、name: NodeJS.Process = …、name: typeof process = … 是型別註記
       let s = j;
       while (isPunct(s - 1, '.') && isWord(s - 2)) s -= 2;
-      if (isPunct(s - 1, ':')) return declared(s - 1);
-      if (!isPunct(s - 1, '|') && !isPunct(s - 1, '&')) return s === j ? { name: v(j) } : undefined;
+      const typeOperator = isWord(s - 1, 'typeof') || isWord(s - 1, 'keyof');
+      if (typeOperator) s--;
+      if (isPunct(s - 1, ':')) {
+        const target = declared(s - 1);
+        return s === j ? { pattern: target?.pattern, names: [...(target?.names ?? []), v(j)] } : target;
+      }
+      if (!isPunct(s - 1, '|') && !isPunct(s - 1, '&') && !typeOperator) return s === j ? { names: [v(j)] } : undefined;
     }
     // 其他的型別註記：name: Map<A, B> = …、name: string[] = …、name: A | B = …
     let depth = 0;
@@ -534,11 +549,12 @@ export function findPlatformUses(text) {
     return undefined;
   }
 
-  /** 型別註記的冒號前面：宣告的名稱或解構。 */
+  /** 型別註記的冒號前面：宣告的名稱（class 的可選欄位 p?: … 也算）或解構。 */
   function declared(colon) {
-    const n = colon - 1;
+    let n = colon - 1;
+    if (isPunct(n, '?') || isPunct(n, '!')) n--;
     if (isPunct(n, '}')) return { pattern: n };
-    if (isWord(n) && !isPunct(n - 1, '.')) return { name: v(n) };
+    if (isWord(n) && !isPunct(n - 1, '.')) return { names: [v(n)] };
     return undefined;
   }
 
@@ -548,8 +564,8 @@ export function findPlatformUses(text) {
     if (!target) return;
     const source = sourceAt(k + 1);
     if (!source) return;
-    if (target.name !== undefined) names[source].add(target.name);
-    else {
+    for (const name of target.names ?? []) names[source].add(name);
+    if (target.pattern !== undefined) {
       const open = matchingOpen(target.pattern);
       if (open >= 0) checkPattern(pattern(open, target.pattern), source);
     }

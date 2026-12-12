@@ -288,6 +288,25 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     ["getenv('APPDATA')", "const p = getenv('APPDATA');", /APPDATA/],
     ['別的物件的 .LOCALAPPDATA', 'const p = vars.LOCALAPPDATA;', /LOCALAPPDATA/],
     ["exec('cmd /c …')", "exec('cmd /c dir');", /只有某個作業系統才有的工具/],
+    // 第 2 輪獨立查核（Fable 5.2 high）建議修 1～4
+    ['解構改名加預設值的 env', 'function f({ env: e = process.env } = {}) { return e.OS; }', /環境變數 OS/],
+    ['解構改名加預設值的 process', 'function f({ proc: p = process }) { return p.platform; }', /p\.platform/],
+    ['case 後面直接指定', 'switch (k) { case 1: p = process; }\np.platform;', /p\.platform/],
+    ['typeof 的型別註記', 'function detect(proc: typeof process = process) { return proc.platform; }', /proc\.platform/],
+    ['typeof 一串的型別註記', 'const e: typeof process.env = process.env;\ne.OS;', /環境變數 OS/],
+    ['class 的可選欄位', 'class A { p?: NodeJS.Process = process; f() { return this.p.platform; } }', /p\.platform/],
+    ['物件型別的註記', 'const e: { [k: string]: string } = process.env;\ne.OS;', /環境變數 OS/],
+    ['交集的型別註記', 'const p: A & B = process;\np.platform;', /p\.platform/],
+    ['泛型裡有物件型別', 'const m: Map<string, { a: number }> = process.env;\nm.OS;', /環境變數 OS/],
+    ["import type, { platform }", "import type, { platform } from 'node:os';", /引用 platform/],
+    ["預設引用叫 type", "import type from 'node:os';\ntype.platform();", /type\.platform/],
+    ["沒有 node: 的 'process'", "import { platform } from 'process';", /引用 platform/],
+    ["require('process')", "const p = require('process');\np.platform;", /p\.platform/],
+    ['載入後接 .default', "(await import('node:os')).default.platform();", /看不出用了哪個函式/],
+    ['node:process 的 default 改名', "const { default: p } = await import('node:process');\np.platform;", /p\.platform/],
+    ['node:process 的 default 巢狀', "const { default: { platform } } = await import('node:process');", /從 process 取出 platform/],
+    ["跳脫的換行後面的工具", "exec('echo hi\\nwhoami');", /只有某個作業系統才有的工具/],
+    ["樣板字串跳脫的 Tab 後面的工具", 'exec(`\\treg query ${k}`);', /只有某個作業系統才有的工具/],
   ];
   // 清單裡的每一個名稱都要擋到（拿掉清單裡的一個，這裡就失敗）
   const lists = [
@@ -310,6 +329,21 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
     assert.deepEqual(findPlatformUses('const s = `a\\\nb`;\nprocess.platform;').map((f) => f.line), [3]);
   });
   test('看錯成正規表示式時不吃掉後面的程式（TypeScript 的 !、i++ / n、shebang）', () => {
+    // 同一行後半的平台用法也要看到（不是整行吃掉）
+    for (const text of [
+      'const r = arr[i]! / n; if (process.platform) w = r / 2;',
+      'const r = i++ / n; process.platform; const z = a / b;',
+      'const r = i-- / n; process.platform; const z = a / b;',
+      'const kb = `${t.in / 1024} / ${t.out / 1024}`; process.platform;',
+      'const r = i++ / n; // 註解裡有單數個反引號 `\nprocess.platform;',
+    ]) assert.ok(findPlatformUses(text).some((f) => /process\.platform/.test(f.what)), text);
+    assert.deepEqual(findImports('function f() { return `${`0${h}`.slice(-2)}:${mm}`; }\nimport a from "m2";\nconst b = require("m1");').map((f) => f.spec), ['m2', 'm1']);
+    assert.deepEqual(findImports('const r = i++ / n; const q = require("m1"); const z = a / b;').map((f) => f.spec), ['m1']);
+    assert.deepEqual(findImports('const r = /a/ / 2; const q = require("m1"); const z = a / b;').map((f) => f.spec), ['m1']);
+    // 前置的 + 後面照樣是正規表示式
+    assert.deepEqual(findImports('const r = f(a) + /\'/.source; const q = require("m1");').map((f) => f.spec), ['m1']);
+    // 到行尾都沒收尾的 /，換行與下一行照常讀
+    assert.deepEqual(findPlatformUses('const q = [/ \nprocess.platform];').map((f) => f.line), [2]);
     for (const text of [
       'const pct = `${Math.round(done! / total! * 100)}%`;\nprocess.platform;',
       'const half = count! / 2;\nprocess.platform;',
@@ -357,6 +391,15 @@ describe('findPlatformUses：platform/ 以外擋下的寫法', () => {
       'const name = `${dir}/${file}`; const msg = `已經停了：${reason}`;',
       "const { cwd, argv } = require('node:process');\nconst e: Env = makeEnv();\ne.OS;",
       "this.root = process.cwd();\nconst x: number = count;",
+      // 正規表示式照常讀（! 後面、關鍵字後面）
+      "if (!/['\"]/.test(s)) {}\nconst a = !/x/.test(y);\nreturn /\\/proc\\//;",
+      "const t = obj.typeof;\nconst s = 'a\\nb';",
+      // = 左邊往回找型別註記時，停在 ;、,、=、不成對的括號
+      "lbl: x; [a] = process.env;\nlbl.OS",
+      "let q: T, [a] = process.env;\nq.OS",
+      "k: z = [a] = process.env;\nk.OS",
+      "lbl: ([a] = process.env);\nlbl.OS",
+      "(lbl: x)([a] = process.env);\nlbl.OS",
     ]) assert.deepEqual(findPlatformUses(text), [], text);
   });
 });
