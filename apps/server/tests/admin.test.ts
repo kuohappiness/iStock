@@ -429,7 +429,9 @@ async function verifiedFake(t: { after(fn: () => Promise<void>): void }, passcod
   mkdirSync(dir, { recursive: true });
   platform.preparePrivateDir(adminDir(dir));
   const endpoint = platform.adminEndpoint(dir);
+  const sockets = new Set<Socket>();
   const server = createServer((socket: Socket) => {
+    sockets.add(socket);
     let buffer = '';
     socket.setEncoding('utf8');
     socket.on('error', () => undefined);
@@ -446,7 +448,8 @@ async function verifiedFake(t: { after(fn: () => Promise<void>): void }, passcod
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  // 斷掉還開著的連線再關：改壞了、用戶端沒斷線時，測試失敗而不是卡住。
+  t.after(() => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }));
   return endpoint;
 }
 
@@ -459,10 +462,11 @@ const resultLine = (id: number, length: number) => {
 test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-admin 報「回應太長」，不是「不是這個伺服器」；剛好上限照常', async (t) => {
   const passcode = randomBytes(32);
   const endpoint = await verifiedFake(t, passcode, {
-    // fit 剛好上限、over 多 1 個字；endless 超過上限而且一直不送換行（另一頭還在送）。
-    reply: (id, cmd) => cmd === 'fit' ? `${resultLine(id, MAX_LINE)}\n` : cmd === 'over' ? `${resultLine(id, MAX_LINE + 1)}\n` : resultLine(id, MAX_LINE * 2),
+    // fit 剛好上限、over 多 1 個字；endless 超過上限而且一直不送換行（另一頭還在送）；garbled 不是 JSON（不算太長）。
+    reply: (id, cmd) => cmd === 'fit' ? `${resultLine(id, MAX_LINE)}\n` : cmd === 'over' ? `${resultLine(id, MAX_LINE + 1)}\n` : cmd === 'garbled' ? 'not json\n' : resultLine(id, MAX_LINE * 2),
   });
   const first = await within(connectAdmin(endpoint, passcode), '互相確認');
+  t.after(() => first.close());
   assert.equal(((await within(first.call('fit'), '剛好上限的回應')) as string).length, MAX_LINE - JSON.stringify({ id: 1, ok: true, result: '' }).length);
   await assert.rejects(within(first.call('over'), '多 1 個字的回應'), (error: Error) => {
     assert.ok(error instanceof ResponseTooLongError, `${error.name}：${error.message}`);
@@ -471,7 +475,11 @@ test('改善 16 互相確認之後，伺服器回的一行超過上限：istock-
     return true;
   });
   const second = await within(connectAdmin(endpoint, passcode), '第二次互相確認');
+  t.after(() => second.close());
   await assert.rejects(within(second.call('endless'), '一直沒有換行的回應'), ResponseTooLongError);
+  const third = await within(connectAdmin(endpoint, passcode), '第三次互相確認');
+  t.after(() => third.close());
+  await assert.rejects(within(third.call('garbled'), '不是 JSON 的回應'), (error: Error) => !(error instanceof ResponseTooLongError) && !/回應太長/.test(error.message));
 });
 
 test('改善 16 互相確認之前一行太長照舊：challenge 或 ready 超過上限都報「不是這個伺服器」', async (t) => {
