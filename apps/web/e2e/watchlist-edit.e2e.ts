@@ -1,0 +1,304 @@
+// 網頁 App 的端對端測試：自選股編輯第 1 段（docs/tasks/watchlist-editing.md）的 WL-1-1～WL-1-6。
+// 一台手機（iPhone 尺寸）、一台電腦連同一台伺服器；手機的 WebSocket 經過 Playwright 轉一手，可以扣住伺服器推的自選股變動，
+// 做出「拿著舊的版本去存」的情況。移除的 10 秒復原等真的 10 秒。模擬行情的代號（A001⋯）與股名都是虛構的。
+// 測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+let server: E2EServer;
+let browser: Browser;
+let phone: { context: BrowserContext; page: Page; errors: string[] };
+let desk: { context: BrowserContext; page: Page; errors: string[] };
+/** 手機現在收不收得到伺服器推的自選股變動。 */
+let phoneHears = true;
+const held: string[] = [];
+let release: (() => void) | undefined;
+
+before(async () => {
+  server = await startServer({ instruments: 520, startAt: '10:00' });
+  browser = await launchBrowser();
+  phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
+  await phone.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => {
+      if (typeof m === 'string' && m.includes('"watchlist.change"') && !phoneHears) { held.push(m); return; }
+      ws.send(m);
+    });
+    ws.onMessage((m) => upstream.send(m));
+    release = () => { for (const m of held.splice(0)) ws.send(m); };
+  });
+  await phone.page.reload();
+  await phone.page.waitForSelector('.phone-list [data-panel="watchlist"]', { timeout: 15_000 });
+  await addToWatchlist(phone.page, symbols(6));
+  desk = await pairedPage(browser, server, DESKTOP);
+  await desk.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
+});
+after(async () => {
+  await phone?.context.close();
+  await desk?.context.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const pwl = () => phone.page.locator('.phone-list [data-panel="watchlist"]');
+const dwl = () => desk.page.locator('[data-panel="watchlist"][data-link="A"]');
+const ids = (list: ReturnType<typeof pwl>) => list.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument));
+const S = (...codes: string[]) => codes.map((c) => `SIM:${c}`);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+interface Shown { name: string; items: string[] }
+/** 伺服器現在的清單。 */
+const serverList = (page: Page): Promise<Shown[]> => page.evaluate(async () => {
+  const res = await fetch('/api/watchlist', { cache: 'no-store' });
+  const list = await res.json() as { groups: { name: string; items: string[] }[] };
+  return list.groups.map((g) => ({ name: g.name, items: g.items }));
+});
+const serverGroup = async (page: Page, name: string) => (await serverList(page)).find((g) => g.name === name)?.items;
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: string, ms = 15_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (ok(v)) return v;
+    if (Date.now() > deadline) throw new Error(`${ms / 1000} 秒內等不到${what}（現在：${JSON.stringify(v)}）`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+/** 模擬分頁進背景、回前景。 */
+async function setHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((h) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+const phoneRow = (code: string) => pwl().locator(`tr[data-instrument="SIM:${code}"]`);
+const deskRow = (code: string) => dwl().locator(`tr[data-instrument="SIM:${code}"] td.wl-name`);
+/** 電腦切到某個群組。 */
+async function deskTab(name: string): Promise<void> {
+  await dwl().locator('.wl-tabs [role=tab]', { hasText: name }).click();
+  await desk.page.waitForFunction((n) => document.querySelector('[data-panel="watchlist"][data-link="A"] .wl-tabs [aria-selected=true]')?.textContent === n, name);
+}
+
+test('WL-1-1 手機：編輯時勾 3 檔按「移到…」、當場新增一組放進去，重新整理後兩組的內容和伺服器的一樣；勾選、把手都在，沒有 ×', async () => {
+  const { page } = phone;
+  await page.locator('.tabbar [data-tab="search"]').tap();
+  await page.locator('.phone-edit').waitFor({ state: 'visible' });
+  const first = pwl().locator('tbody tr').first();
+  assert.equal(await first.locator('.wl-check').isVisible(), true, '左邊有勾選圈');
+  assert.equal(await first.locator('.wl-handle').isVisible(), true, '右邊有把手');
+  assert.equal(await pwl().locator('.wl-remove').count(), 0, '沒有 ×');
+  assert.equal(await pwl().locator('.wl-actions').isHidden(), true, '還沒勾，沒有動作列');
+  await phoneRow('A002').locator('.wl-check').tap();
+  await phoneRow('A003').tap(); // 點一列也是勾選
+  await phoneRow('A005').locator('.wl-check').tap();
+  assert.equal(await pwl().locator('.wl-select-count').textContent(), '已選 3 檔');
+  assert.equal(await phoneRow('A002').locator('.wl-check').getAttribute('aria-checked'), 'true');
+  assert.equal(await pwl().locator('.wl-actions').isVisible(), true);
+  await pwl().locator('.wl-act-move').tap();
+  const picker = page.locator('dialog.wl-picker');
+  await picker.waitFor({ state: 'visible' });
+  assert.equal(await picker.locator('.wl-picker-title').textContent(), '移 3 檔到…');
+  await picker.locator('.wl-picker-new input').fill('持有');
+  await picker.locator('.wl-picker-new button[type=submit]').tap();
+  await picker.waitFor({ state: 'hidden' });
+  await until(() => ids(pwl()), (v) => same(v, S('A001', 'A004', 'A006')), '原群組的 3 檔藏起來');
+  assert.match(await pwl().locator('.wl-toast').textContent() ?? '', /已移 3 檔到「持有」/);
+  assert.deepEqual(await serverGroup(page, '持有'), S('A002', 'A003', 'A005'), '先加進目標群組');
+  assert.deepEqual(await serverGroup(page, '自選股'), S(...symbols(6)), '原群組 10 秒內還沒移除');
+  await setHidden(page, true); // 切到背景：馬上送
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006')), '切到背景時送出', 3_000);
+  await setHidden(page, false);
+  await page.reload();
+  await page.waitForSelector('.phone-list tbody tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
+  assert.deepEqual(await ids(pwl()), S('A001', 'A004', 'A006'));
+  await page.locator('.tabbar [data-tab="list"]').tap();
+  const sheet = page.locator('dialog.wl-sheet');
+  await sheet.waitFor({ state: 'visible' });
+  await sheet.locator('button[role=option]', { hasText: '持有' }).tap();
+  await until(() => ids(pwl()), (v) => same(v, S('A002', 'A003', 'A005')), '「持有」和伺服器一樣');
+  await page.locator('.tabbar [data-tab="list"]').tap();
+  await sheet.locator('button[role=option]', { hasText: '自選股' }).tap();
+  await until(() => ids(pwl()), (v) => same(v, S('A001', 'A004', 'A006')), '換回自選股');
+});
+
+test('WL-1-2 電腦：移除 2 檔，10 秒內按復原，伺服器沒收到、順序不變；過了 10 秒才送出、復原不見；切到背景時馬上送出', async () => {
+  const { page } = desk;
+  await addToWatchlist(page, ['A007', 'A008', 'A009']);
+  await until(() => ids(dwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A007', 'A008', 'A009')), '電腦看到 6 檔');
+  await deskRow('A004').click({ modifiers: ['Control'] });
+  await deskRow('A007').click({ modifiers: ['Control'] });
+  await dwl().locator('.wl-scroll').press('Delete');
+  await until(() => ids(dwl()), (v) => same(v, S('A001', 'A006', 'A008', 'A009')), '兩檔先藏起來');
+  assert.equal(await dwl().locator('.wl-toast-text').textContent(), '已移除 2 檔');
+  await page.waitForTimeout(3_000);
+  await dwl().locator('.wl-toast-undo').click();
+  await until(() => ids(dwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A007', 'A008', 'A009')), '復原之後回到原本的位置');
+  assert.equal(await dwl().locator('.wl-toast').isHidden(), true);
+  await page.waitForTimeout(8_000); // 原本的 10 秒過了
+  assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006', 'A007', 'A008', 'A009'), '伺服器沒收到移除、順序不變');
+
+  await deskRow('A008').click();
+  await deskRow('A009').click({ modifiers: ['Shift'] });
+  await dwl().locator('.wl-scroll').press('Delete');
+  const removedAt = Date.now();
+  await page.waitForTimeout(8_000);
+  assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006', 'A007', 'A008', 'A009'), '8 秒時還沒送');
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A007')), '10 秒後送出', 5_000);
+  assert.ok(Date.now() - removedAt >= 10_000);
+  await until(() => dwl().locator('.wl-toast').isHidden(), (h) => h, '復原的提示收起來');
+
+  await deskRow('A007').click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await setHidden(page, true);
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006')), '切到背景時送出', 2_000);
+  await setHidden(page, false);
+});
+
+test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999、重複的只算一次；按加入後伺服器多 2 檔，不認得的留在輸入框', async () => {
+  const { page } = desk;
+  const input = dwl().locator('.wl-add input');
+  await input.fill('A020, A021\n9999 A020');
+  assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 2 檔・不認得 9999');
+  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '加入 2 檔');
+  assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006'), '按加入以前不送');
+  await input.press('Enter');
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A020', 'A021')), '伺服器多 2 檔');
+  await until(() => input.inputValue(), (v) => v === '9999', '不認得的留在輸入框');
+  assert.equal(await dwl().locator('.wl-note').textContent(), '已加入 2 檔');
+});
+
+test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一次，結果和手機同樣的操作一樣', async () => {
+  const { page } = desk;
+  await until(() => ids(dwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A020', 'A021')), '電腦看到 5 檔');
+  // Shift 點選一段、Ctrl 點選拿掉一檔：選了 A004、A020
+  await deskRow('A004').click();
+  await deskRow('A020').click({ modifiers: ['Shift'] });
+  await deskRow('A006').click({ modifiers: ['Control'] });
+  assert.deepEqual(await dwl().locator('tbody tr.picked').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument)), S('A004', 'A020'));
+  // 右鍵選單：複製到「持有」（手機的「複製到…」一樣叫核心的 transfer）
+  await deskRow('A020').click({ button: 'right' });
+  const menu = page.locator('.wl-menu');
+  await menu.waitFor({ state: 'visible' });
+  assert.deepEqual(await menu.locator('button').allTextContents(), ['設提醒', '移除 2 檔', '移到…', '複製到…']);
+  await menu.getByRole('menuitem', { name: '複製到…' }).click();
+  const picker = page.locator('dialog.wl-picker');
+  await picker.waitFor({ state: 'visible' });
+  assert.deepEqual(await picker.locator('.wl-sheet-name').allTextContents(), ['持有'], '不列自己這一組');
+  await picker.locator('button[role=option]', { hasText: '持有' }).click();
+  await until(() => serverGroup(page, '持有'), (v) => same(v, S('A002', 'A003', 'A005', 'A004', 'A020')), '複製到「持有」');
+  assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006', 'A020', 'A021'), '複製不動原群組');
+  // 右鍵選單的「移除」：在沒選到的列上按右鍵，只移除那一檔
+  await deskRow('A021').click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '移除' }).click();
+  await until(() => ids(dwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A020')), '移除藏起來');
+  await setHidden(page, true);
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A020')), '送出移除', 3_000);
+  await setHidden(page, false);
+  // 手機那邊看到一樣的結果
+  await until(() => ids(pwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A020')), '手機也一樣');
+});
+
+test('WL-1-3 移到：目標群組放不下（500 檔滿了）時一檔都不加，原群組的股票沒有被移除，畫面寫出原因', async () => {
+  const { page } = desk;
+  await dwl().locator('.wl-edit').click();
+  await dwl().locator('.wl-new-group input').fill('滿');
+  await dwl().locator('.wl-new-group button').click();
+  await desk.page.waitForFunction(() => document.querySelector('[data-panel="watchlist"][data-link="A"] .wl-tabs [aria-selected=true]')?.textContent === '滿');
+  await dwl().locator('.wl-edit').click();
+  const codes = symbols(500, 21);
+  await dwl().locator('.wl-add input').fill(codes.join('\n'));
+  assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 500 檔');
+  await dwl().locator('.wl-add input').press('Enter');
+  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === 500, '「滿」加到 500 檔', 60_000);
+  await deskTab('自選股');
+  await deskRow('A001').click();
+  await deskRow('A001').click({ button: 'right' });
+  await page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
+  await page.locator('dialog.wl-picker button[role=option]', { hasText: '滿' }).click();
+  await until(() => dwl().locator('.wl-message').textContent(), (t) => t === '「滿」放不下：一個群組最多 500 檔，還能加 0 檔', '寫出原因');
+  assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006', 'A020'), '原群組沒有被移除');
+  assert.equal((await serverGroup(page, '滿'))?.length, 500);
+  assert.deepEqual(await ids(dwl()), S('A001', 'A004', 'A006', 'A020'));
+});
+
+test('WL-1-6 手機：照幅度排好後「存成這個順序」，另一台收到的順序一樣；另一台先改過時被擋、拿到最新清單、畫面有提示', async () => {
+  const { page } = phone;
+  assert.equal(await page.locator('.phone-edit').isHidden(), true, '重新整理過，不在編輯');
+  assert.equal(await pwl().locator('.wl-sortbar').isHidden(), true, '沒在排序時沒有「存成這個順序」');
+  await pwl().locator('.wl-sort[data-sort="pct"]').tap();
+  await pwl().locator('.wl-sortbar').waitFor({ state: 'visible' });
+  assert.equal(await pwl().locator('.wl-sortbar-text').textContent(), '照幅度由大到小');
+  const sorted = await ids(pwl());
+  await pwl().locator('.wl-save-sort').tap();
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, sorted), '伺服器存成畫面上的順序');
+  await until(() => ids(dwl()), (v) => same(v, sorted), '另一台收到一樣的順序');
+  assert.equal(await pwl().locator('.wl-message').textContent(), '已存成這個順序');
+  await pwl().locator('.wl-sortbar').waitFor({ state: 'hidden' });
+
+  // 手機收不到變動的時候，電腦加了一檔：手機拿著舊的版本存
+  phoneHears = false;
+  await addToWatchlist(desk.page, ['A030']);
+  await until(() => serverGroup(page, '自選股'), (v) => !!v?.includes('SIM:A030'), '電腦加好了');
+  await pwl().locator('.wl-sort[data-sort="last"]').tap();
+  await pwl().locator('.wl-save-sort').tap();
+  await until(() => pwl().locator('.wl-message').textContent(), (t) => t === '已被另一台裝置更新，畫面是最新的了，請再試一次', '畫面寫出被擋');
+  await until(() => ids(pwl()), (v) => v.includes('SIM:A030'), '拿到最新的清單（多了 A030）');
+  assert.deepEqual(await serverGroup(page, '自選股'), [...sorted, 'SIM:A030'], '伺服器的順序沒被蓋掉');
+  phoneHears = true;
+  release?.();
+});
+
+/** 用滑鼠把 from 那一列拖到 to 那一列的上面。 */
+async function mouseDrag(page: Page, from: string, to: string): Promise<void> {
+  const src = (await dwl().locator(`tr[data-instrument="${from}"]`).boundingBox())!;
+  const dst = (await dwl().locator(`tr[data-instrument="${to}"]`).boundingBox())!;
+  await page.mouse.move(src.x + 20, src.y + src.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(src.x + 20, src.y + src.height / 2 - 10, { steps: 3 });
+  await page.mouse.move(dst.x + 20, dst.y + 3, { steps: 8 });
+  await page.mouse.up();
+}
+
+test('移除之後 10 秒內又加回同一檔：不會被移除，回到原本的位置', async () => {
+  const { page } = desk;
+  const before = (await serverGroup(page, '自選股'))!;
+  await until(() => ids(dwl()), (v) => same(v, before), '電腦和伺服器一樣');
+  const victim = before[1]!;
+  await dwl().locator(`tr[data-instrument="${victim}"] td.wl-name`).click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await until(() => ids(dwl()), (v) => !v.includes(victim), '先藏起來');
+  await dwl().locator('.wl-add input').fill(victim.split(':')[1]!);
+  await dwl().locator('.wl-add input').press('Enter');
+  await until(() => ids(dwl()), (v) => same(v, before), '又出現在原本的位置');
+  await page.waitForTimeout(10_500);
+  assert.deepEqual(await serverGroup(page, '自選股'), before, '伺服器沒有移除那一檔、順序不變');
+  await until(() => dwl().locator('.wl-toast').isHidden(), (h) => h, '復原的提示收起來');
+});
+
+test('等著移除的時候拖曳排序：伺服器收下新的順序（藏著的那一檔留在原本的位置一起送），按復原回到那個位置', async () => {
+  const { page } = desk;
+  const before = (await serverGroup(page, '自選股'))!;
+  const [a, hidden, , , last] = before as [string, string, string, string, string];
+  await dwl().locator(`tr[data-instrument="${hidden}"] td.wl-name`).click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await until(() => ids(dwl()), (v) => !v.includes(hidden), '先藏起來');
+  await mouseDrag(page, last, a); // 最後一檔拖到最上面
+  const visible = [last, ...before.filter((x) => x !== last && x !== hidden)];
+  await until(() => ids(dwl()), (v) => same(v, visible), '畫面照拖的順序');
+  // 伺服器的順序：藏著的那一檔佔原本的第 2 個位置，其他照拖的順序
+  const expected = [visible[0]!, hidden, ...visible.slice(1)];
+  await until(() => serverGroup(page, '自選股'), (v) => same(v, expected), '伺服器收下新的順序（沒有被擋成 notSameItems）');
+  assert.equal(await dwl().locator('.wl-note').textContent(), '');
+  await dwl().locator('.wl-toast-undo').click();
+  await until(() => ids(dwl()), (v) => same(v, expected), '復原之後那一檔回到它的位置');
+  await page.waitForTimeout(10_500);
+  assert.deepEqual(await serverGroup(page, '自選股'), expected, '伺服器沒有移除');
+});
+
+test('執行時沒有錯誤', () => {
+  assert.deepEqual(phone.errors, []);
+  assert.deepEqual(desk.errors, []);
+});
