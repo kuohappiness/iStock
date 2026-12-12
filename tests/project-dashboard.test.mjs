@@ -297,3 +297,41 @@ test('Pages 的 workflow：只在 main 的 push 跑、權限剛好、有環境�
   assert.deepEqual(code.match(/\$\{\{[^}]*\}\}/g), ['${{ steps.deployment.outputs.page_url }}']);
   assert.doesNotMatch(code, /continue-on-error|secrets\.|if:/);
 });
+
+test('main：--icon 把 repo 裡的 .svg 複製成 favicon.svg，網頁連過去、CSP 的 img-src 只放寬到同一個網站；沒給就維持 none', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dashboard-icon-'));
+  try {
+    mkdirSync(join(root, 'docs'));
+    mkdirSync(join(root, 'art'));
+    writeFileSync(join(root, 'docs', 'feature-map.md'), SAMPLE);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>\n';
+    writeFileSync(join(root, 'art', 'mark.svg'), svg);
+    writeFileSync(join(root, 'art', 'mark.png'), 'x');
+    const quiet = { GITHUB_SERVER_URL: '', GITHUB_REPOSITORY: '' };
+    assert.equal(await main(['--out', 'site', '--icon', 'art/mark.svg'], root, quiet), 0);
+    const html = readFileSync(join(root, 'site', 'index.html'), 'utf8');
+    assert.equal(readFileSync(join(root, 'site', 'favicon.svg'), 'utf8'), svg);
+    assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="favicon\.svg">/);
+    assert.match(html, /img-src 'self'; base-uri/);
+
+    assert.equal(await main(['--out', 'plain'], root, quiet), 0);
+    const plain = readFileSync(join(root, 'plain', 'index.html'), 'utf8');
+    assert.doesNotMatch(plain, /rel="icon"/);
+    assert.match(plain, /img-src 'none'; base-uri/);
+    assert.equal(existsSync(join(root, 'plain', 'favicon.svg')), false);
+
+    const outside = mkdtempSync(join(tmpdir(), 'dashboard-outside-'));
+    try {
+      writeFileSync(join(outside, 'x.svg'), svg);
+      for (const bad of [join(outside, 'x.svg'), '../x.svg', 'art/mark.png']) {
+        assert.equal(await main(['--out', 'bad', '--icon', bad], root, quiet), 2, bad);
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+    assert.equal(await main(['--out', 'bad', '--icon', 'art/none.svg'], root, quiet), 1);
+    assert.equal(existsSync(join(root, 'bad')), false, '圖示不對就不寫任何檔');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

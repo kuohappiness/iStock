@@ -1,10 +1,12 @@
 // 專案總覽：從功能地圖（一份 Markdown）產生一頁靜態網頁，看得到全部的功能、狀態、里程碑與進度（docs/decisions/D-006.md）。
-// 用法：node tools/project-dashboard/build.mjs [--source <md>] [--out <資料夾>] [--repo-url <網址>] [--check]
+// 用法：node tools/project-dashboard/build.mjs [--source <md>] [--out <資料夾>] [--repo-url <網址>] [--icon <svg>] [--check]
 //   --source    功能地圖，預設 docs/feature-map.md（相對於 repo 根目錄）
 //   --out       網頁寫到這個資料夾的 index.html，預設 dist/project-dashboard
 //   --repo-url  說明欄的相對連結改連到這裡（例如 https://github.com/<owner>/<repo>/blob/main）；
 //               沒給時用 CI 的 GITHUB_SERVER_URL、GITHUB_REPOSITORY；都沒有就只顯示連結文字。
 //               刻意不讀 git remote：本機或雲端的 remote 網址可能帶著帳號或代理的位址，不能進公開的網頁。
+//   --icon      分頁的小圖示：repo 裡的一個 .svg，複製成網頁旁邊的 favicon.svg（CSP 的 img-src 只放寬到同一個網站）；
+//               沒給就沒有圖示
 //   --check     只檢查功能地圖的格式，不寫檔；有問題 exit 1（給 CI）
 // 和專案無關：專案的名稱取功能地圖的一級標題，路徑都由參數給，只用 Node 內建的模組（Node 20 以上），
 // 整個資料夾可以搬到別的專案用（見同一個資料夾的 README.md）。旁邊有 tools/status-board.mjs 時，
@@ -12,7 +14,7 @@
 // 多一節「模組地圖」（那支讀各模組的說明書，分層列出；讀不到的說明書算格式問題，--check 也擋）。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -358,7 +360,7 @@ const hash = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').dige
  * 整頁 HTML。map：parseFeatureMap 的結果；work：正在做的工作（{ title, status, next, who }，可以是空的）；
  * builtAt：產生的時間（ISO 字串）；commit：產生自哪個 commit（可以是空的）。
  */
-export function renderPage(map, { work = [], modules = [], builtAt = '', commit = '', repoUrl = '', sourceDir = '' } = {}) {
+export function renderPage(map, { work = [], modules = [], builtAt = '', commit = '', repoUrl = '', sourceDir = '', icon = false } = {}) {
   const options = { repoUrl, sourceDir };
   const all = map.groups.flatMap((group) => group.features.map((feature) => ({ feature, group: group.name })));
   const overall = progressOf(all.map(({ feature }) => feature));
@@ -396,7 +398,7 @@ ${STATUSES.map((status) => `<div class="card"><div class="label"><span class="ch
   const moduleSection = modules.length ? renderModuleMap(modules) : '';
 
   const filters = `<div class="filters" role="group" aria-label="依狀態篩選"><button type="button" data-filter="all" aria-pressed="true">全部</button>${STATUSES.map((status) => `<button type="button" data-filter="${STATUS_CLASS[status]}" aria-pressed="false">${status}</button>`).join('')}</div>`;
-  const csp = `default-src 'none'; style-src ${hash(STYLE)}; script-src ${hash(SCRIPT)}; img-src 'none'; base-uri 'none'; form-action 'none'`;
+  const csp = `default-src 'none'; style-src ${hash(STYLE)}; script-src ${hash(SCRIPT)}; img-src ${icon ? "'self'" : "'none'"}; base-uri 'none'; form-action 'none'`;
   const footer = [builtAt && `產生於 ${escapeHtml(builtAt)}`, commit && `commit ${escapeHtml(commit.slice(0, 7))}`].filter(Boolean).join('｜');
 
   return `<!doctype html>
@@ -408,7 +410,7 @@ ${STATUSES.map((status) => `<div class="card"><div class="label"><span class="ch
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>${escapeHtml(map.title)}：專案總覽</title>
-<style>${STYLE}</style>
+${icon ? '<link rel="icon" type="image/svg+xml" href="favicon.svg">\n' : ''}<style>${STYLE}</style>
 </head>
 <body>
 <main>
@@ -497,7 +499,7 @@ async function moduleMap(root) {
 }
 
 export async function main(args, root, env = process.env) {
-  const known = new Set(['--source', '--out', '--repo-url', '--check']);
+  const known = new Set(['--source', '--out', '--repo-url', '--icon', '--check']);
   for (let i = 0; i < args.length; i++) {
     if (!known.has(args[i])) {
       console.error(`不認得的參數：${args[i]}`);
@@ -505,11 +507,12 @@ export async function main(args, root, env = process.env) {
     }
     if (args[i] !== '--check') i++;
   }
-  let source, out, repoUrl;
+  let source, out, repoUrl, icon;
   try {
     source = option(args, '--source') ?? 'docs/feature-map.md';
     out = option(args, '--out') ?? 'dist/project-dashboard';
     repoUrl = option(args, '--repo-url');
+    icon = option(args, '--icon');
   } catch (error) {
     console.error(error.message);
     return 2;
@@ -520,6 +523,19 @@ export async function main(args, root, env = process.env) {
   if (!inRepo || isAbsolute(inRepo) || inRepo === '..' || inRepo.startsWith('../')) {
     console.error('--source 要是 repo 裡的檔，用相對於 repo 根目錄的路徑');
     return 2;
+  }
+  // 圖示也只收 repo 裡的 .svg：網頁是公開的，不從 repo 外面拿檔。
+  const iconPath = icon === undefined ? undefined : resolve(root, icon);
+  if (iconPath !== undefined) {
+    const iconInRepo = relative(root, iconPath).split('\\').join('/');
+    if (!iconInRepo || isAbsolute(iconInRepo) || iconInRepo === '..' || iconInRepo.startsWith('../') || !iconInRepo.endsWith('.svg')) {
+      console.error('--icon 要是 repo 裡的 .svg 檔，用相對於 repo 根目錄的路徑');
+      return 2;
+    }
+    if (!existsSync(iconPath)) {
+      console.error(`找不到圖示：${icon}`);
+      return 1;
+    }
   }
   if (!existsSync(sourcePath)) {
     console.error(`找不到功能地圖：${source}`);
@@ -557,10 +573,12 @@ export async function main(args, root, env = process.env) {
     commit,
     repoUrl: repoUrl ?? '',
     sourceDir,
+    icon: iconPath !== undefined,
   });
   const outDir = resolve(root, out);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, 'index.html'), html);
+  if (iconPath !== undefined) copyFileSync(iconPath, join(outDir, 'favicon.svg'));
   console.log(`已產生 ${posix.join(out.split('\\').join('/'), 'index.html')}`);
   return 0;
 }
