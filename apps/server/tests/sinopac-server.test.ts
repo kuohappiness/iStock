@@ -107,6 +107,64 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
 });
 
+test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股；repo 裡認得的格式才數幾組、幾檔、印欄位名稱，值、其他鍵名、介面說明的其他文字一律不回', async (t) => {
+  const { fake, commands } = await setup(t);
+  type Probe = { ok: boolean; shape: string; groups?: number; items?: number; topFields: string[]; groupFields: string[]; unknownFields: number; schema: string[]; schemaOthers: number; error?: { kind: string; status: number; code?: string } };
+  const probe = async () => await commands['watchlist-probe']!({}) as Probe;
+  // admin-cli 只照這份結果印：結果裡沒有，終端機上就沒有
+  const secrets = ['虛構甲組', '虛構乙組', '9101', '9103', 'A1234567', 'ZZGROUP', 'secret_note', 'Abc'];
+  const clean = (got: Probe) => { const text = JSON.stringify(got); for (const x of secrets) assert.ok(!text.includes(x), `不回 ${x}`); };
+  const groups = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x', secret_note: 'y' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
+  fake.watchlists = groups;
+  let got = await probe();
+  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.groupFields, got.unknownFields], [true, 'list', 2, 3, ['contracts: array', 'id: number', 'name: string', 'updated_at: string'], 1]);
+  assert.deepEqual(got.schema, []);
+  clean(got);
+  assert.ok(fake.requests.some((r) => r.method === 'GET' && r.path === '/api/v1/watchlist' && r.authorized));
+  // 介面說明：認得的欄位才印；鍵名、型別文字是別的（可能是外面寫的任何字）只數個數
+  fake.watchlistSchema = { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, ZZGROUP: { type: 'string' }, contracts: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' } } } }, sort: { type: 'Abc' } } } };
+  got = await probe();
+  assert.deepEqual([got.schema, got.schemaOthers], [['[].id: integer', '[].name: string', '[].contracts[].code: string'], 2]);
+  clean(got);
+  // 每組多一個認得名稱的陣列、或陣列裡不像股票：看不出哪一欄是股票，不數檔數
+  fake.watchlists = [{ id: 1, contracts: [{ code: '9101' }], codes: ['9102'] }];
+  assert.equal((await probe()).items, undefined);
+  fake.watchlists = [{ id: 1, items: [{ note: 1 }, { note: 2 }] }];
+  assert.equal((await probe()).items, undefined);
+  fake.watchlists = [{ id: 1, items: ['', '虛構甲組'] }];
+  assert.equal((await probe()).items, undefined, '空字串、不像代號的字不算股票');
+  fake.watchlists = [{ id: 1, items: [{ code: '虛構甲組' }] }];
+  assert.equal((await probe()).items, undefined, '物件的 code 不像代號也不算');
+  // 看不懂的格式：就算鍵名剛好在清單裡（可能是拿群組名稱當鍵）也不印，只數個數（獨立查核第 3 輪 1）
+  fake.watchlists = { data: 'x', name: { 虛構甲組: ['9101'] } };
+  got = await probe();
+  assert.deepEqual([got.shape, got.topFields, got.unknownFields], ['unknown', [], 2]);
+  // 拿群組名稱、帳號當鍵的物件：看不懂，鍵名不印
+  fake.watchlists = { 虛構甲組: ['9101'], A1234567: { 虛構乙組: ['9103'] } };
+  got = await probe();
+  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.topFields, got.unknownFields], [true, 'unknown', undefined, undefined, [], 2]);
+  clean(got);
+  // 包在一個認得名稱的陣列裡的看得懂；包的欄位名稱不認得的看不懂
+  fake.watchlists = { watchlists: [{ name: '虛構甲組', contracts: [] }] };
+  got = await probe();
+  assert.deepEqual([got.shape, got.groups, got.items, got.topFields], ['wrapped', 1, 0, ['watchlists: array']]);
+  fake.watchlists = { ZZGROUP: [{ name: '虛構甲組', contracts: [] }] };
+  got = await probe();
+  assert.deepEqual([got.shape, got.groups, got.topFields, got.unknownFields], ['unknown', undefined, [], 1]);
+  clean(got);
+  // 叫不到：狀態碼與列過的錯誤碼；其他的錯誤碼（可能是帳號、群組名稱）寫 other
+  fake.failNext('/api/v1/watchlist', 403, 'FORBIDDEN');
+  got = await probe();
+  assert.deepEqual([got.ok, got.error], [false, { kind: 'http', status: 403, code: 'FORBIDDEN' }]);
+  for (const code of ['A1234567', 'ZZGROUP']) {
+    fake.failNext('/api/v1/watchlist', 403, code);
+    got = await probe();
+    assert.deepEqual(got.error, { kind: 'http', status: 403, code: 'other' });
+    clean(got);
+  }
+  assert.deepEqual(fake.violations, [], '只送允許清單裡的');
+});
+
 test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
   const { fake, server, commands } = await setup(t);
   const lockCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('/api/v1/info 的模式'));

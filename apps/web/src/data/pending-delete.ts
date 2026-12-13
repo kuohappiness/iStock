@@ -32,12 +32,18 @@ export class PendingDeletes<P = number> {
   readonly #send: (key: string, payload: P) => Promise<WatchlistResult>;
   readonly #onChange: () => void;
   readonly #timers: Timers;
+  readonly #cancelQueued: ((payload: P) => boolean) | undefined;
 
-  /** send：真的送出刪除的指令；onChange：藏起來或又出現的群組變了（畫面重畫）。 */
-  constructor(send: (key: string, payload: P) => Promise<WatchlistResult>, onChange: () => void, timers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }) {
+  /**
+   * send：真的送出刪除的指令；onChange：藏起來或又出現的群組變了（畫面重畫）。
+   * cancelQueued：時間到、交給 send 了，但 send 還排在別的後面、沒真的送出時，復原問它；它答應（之後 send 什麼都不送）就照復原算
+   * （自選股第 5 段，backlog 第 1 段排過來的「排在後面、還沒開始的那一批按復原說已經送出去了」）。
+   */
+  constructor(send: (key: string, payload: P) => Promise<WatchlistResult>, onChange: () => void, timers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }, cancelQueued?: (payload: P) => boolean) {
     this.#send = send;
     this.#onChange = onChange;
     this.#timers = timers;
+    this.#cancelQueued = cancelQueued;
   }
 
   /** 這個群組現在要藏起來（等著送、或送了還沒回應）。 */
@@ -63,7 +69,8 @@ export class PendingDeletes<P = number> {
     const it = item;
     return {
       undo: () => {
-        if (it.sent || this.#items.get(groupId) !== it) return false;
+        if (this.#items.get(groupId) !== it) return false;
+        if (it.sent && !this.#cancelQueued?.(it.payload)) return false;
         this.#timers.clear(it.timer);
         this.#items.delete(groupId);
         this.#onChange();

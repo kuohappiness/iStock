@@ -298,6 +298,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  modules/recent:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   modules/theme-pro: {}
 
   modules/trades:

@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { parseInstrumentId } from '@istock/model';
+import { isValidInstrument } from '@istock/model';
 import type { InstrumentId, Micros, TradingDay } from '@istock/model';
 import { FormatTooNewError, hasTables, inTransaction, readFormat } from './format.ts';
 
@@ -286,22 +286,14 @@ export interface Applied {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const SYMBOL_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 export function isValidId(value: unknown): value is string {
   return typeof value === 'string' && ID_PATTERN.test(value);
 }
 
-/** 商品代碼的格式：「市場:代號」，市場要認得，代號只有英數與 . _ -。 */
-export function isValidInstrument(value: unknown): value is InstrumentId {
-  if (typeof value !== 'string' || value.length > 32) return false;
-  try {
-    return SYMBOL_PATTERN.test(parseInstrumentId(value).symbol);
-  } catch {
-    return false;
-  }
-}
+/** 商品代碼的格式：搬到 @istock/model（裝置上也用同一個），這裡照舊匯出。 */
+export { isValidInstrument };
 
 function isValidName(value: unknown): value is string {
   // 落單的代理字元（UTF-16 的半個字）進資料庫會變成 U+FFFD：在這裡就拒絕。
@@ -338,6 +330,12 @@ function checkShape(command: unknown): RejectCode | undefined {
     case 'setNote':
       if (!isValidInstrument(c.instrument)) return 'badInstrument';
       return checkNote(c.note);
+    case 'addItems':
+    case 'removeItems':
+    case 'moveItems':
+      if (c.op === 'moveItems' ? !isValidId(c.from) || !isValidId(c.to) || c.from === c.to : !isValidId(c.groupId)) return 'badCommand';
+      if (!Array.isArray(c.instruments) || c.instruments.length === 0 || c.instruments.length > LIMITS.itemsPerGroup) return 'badCommand';
+      return c.instruments.every(isValidInstrument) ? undefined : 'badInstrument';
     default:
       return 'badCommand';
   }
@@ -575,8 +573,32 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
 
   const noteOf = (instrument: string) => (q.note.get(instrument) as { note: string } | undefined)?.note;
 
-  /** 照指令改；被拒絕時丟出 Reject。回傳改過的與刪掉的群組（備註改了的那幾檔放在 notes）。 */
-  const run = (command: WatchlistCommand, now: Micros): { changed: string[]; deleted: string[]; notes?: InstrumentId[] } => {
+  /** 一組加好幾檔（批次指令用）：已經在的跳過，加完超過上限就丟出 tooManyItems（交易退回，一檔都沒加）。回傳加了哪幾檔。 */
+  const addMany = (groupId: string, instruments: readonly InstrumentId[]): InstrumentId[] => {
+    const added: InstrumentId[] = [];
+    let count = Number((q.itemCount.get(groupId) as { n: number }).n);
+    for (const instrument of new Set(instruments)) {
+      if (q.hasItem.get(groupId, instrument)) continue;
+      if (count >= LIMITS.itemsPerGroup) throw new Reject('tooManyItems');
+      q.insertItem.run(groupId, instrument, count++);
+      added.push(instrument);
+    }
+    return added;
+  };
+  /** 一組拿掉好幾檔：不在的跳過，最後重排一次位置。回傳拿掉了哪幾檔。 */
+  const removeMany = (groupId: string, instruments: readonly InstrumentId[]): InstrumentId[] => {
+    const removed: InstrumentId[] = [];
+    for (const instrument of new Set(instruments)) {
+      if (!q.hasItem.get(groupId, instrument)) continue;
+      q.deleteItem.run(groupId, instrument);
+      removed.push(instrument);
+    }
+    if (removed.length) renumberItems(groupId, instrumentsOf(groupId));
+    return removed;
+  };
+
+  /** 照指令改；被拒絕時丟出 Reject。回傳改過的與刪掉的群組（備註改了的那幾檔放在 notes，批次指令真的有變的那幾檔放在 items）。 */
+  const run = (command: WatchlistCommand, now: Micros): { changed: string[]; deleted: string[]; notes?: InstrumentId[]; items?: InstrumentId[] } => {
     const requireGroup = (id: string) => {
       const row = q.group.get(id) as { id: string; name: string; revision: number } | undefined;
       if (!row) throw new Reject('unknownGroup');
@@ -650,6 +672,30 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         }
         return { changed: [], deleted: [], notes: [command.instrument] };
       }
+      case 'addItems': {
+        const group = requireGroup(command.groupId);
+        const added = addMany(group.id, command.instruments);
+        if (added.length) q.bump.run(now, group.id);
+        return { changed: added.length ? [group.id] : [], deleted: [], items: added };
+      }
+      case 'removeItems': {
+        const group = requireGroup(command.groupId);
+        const removed = removeMany(group.id, command.instruments);
+        if (removed.length) q.bump.run(now, group.id);
+        return { changed: removed.length ? [group.id] : [], deleted: [], items: removed };
+      }
+      case 'moveItems': {
+        // 兩組都要在：另一台剛刪掉其中一組時整批不做（拿掉原群組的卻加不進目標，股票就兩邊都不見）
+        const from = requireGroup(command.from);
+        const to = requireGroup(command.to);
+        const added = addMany(to.id, command.instruments);
+        const removed = removeMany(from.id, command.instruments);
+        if (added.length) q.bump.run(now, to.id);
+        if (removed.length) q.bump.run(now, from.id);
+        const changed = [...(removed.length ? [from.id] : []), ...(added.length ? [to.id] : [])];
+        const moved = new Set([...added, ...removed]);
+        return { changed, deleted: [], items: [...new Set(command.instruments)].filter((id) => moved.has(id)) };
+      }
       case 'reorderGroups': {
         if (command.revision !== groupsRevision()) throw new Reject('staleRevision');
         if (!sameSet(command.groupIds, currentGroupIds())) throw new Reject('notSameItems');
@@ -684,8 +730,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       db.exec('BEGIN IMMEDIATE');
       try {
         if (shape) throw new Reject(shape);
-        const { changed, deleted, notes } = run(envelope.command, now);
-        result = { ok: true, changedGroups: changed, deletedGroups: deleted, groupsRevision: groupsRevision(), ...(notes ? { changedNotes: notes } : {}) };
+        const { changed, deleted, notes, items } = run(envelope.command, now);
+        result = { ok: true, changedGroups: changed, deletedGroups: deleted, groupsRevision: groupsRevision(), ...(notes ? { changedNotes: notes } : {}), ...(items ? { items } : {}) };
         q.insertOp.run(envelope.opId, envelope.deviceId, JSON.stringify(result), now);
         db.exec('COMMIT');
       } catch (error) {

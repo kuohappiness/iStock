@@ -3,6 +3,9 @@
 // 的操作層都只叫這裡，規則只寫一次，兩邊的行為一定一樣（WL-1-5 用同一份核心的測試跑兩種操作）。
 // 伺服器的指令在主程式（WatchlistAccess）；移除的 10 秒復原也在主程式（apps/web/src/data/pending-delete.ts，和刪除群組同一套）。
 // 這個檔在 Node 也要載得了：不碰 DOM。
+
+/** 主程式等不到伺服器回應時的原因（apps/web 的 NO_REPLY）：做了沒有不知道。 */
+export const NO_REPLY = '伺服器沒有回應';
 import type { InstrumentId, PendingRemoval, WatchlistAccess, WatchlistResult } from '@istock/sdk';
 
 /** 一個群組最多幾檔（伺服器的 LIMITS.itemsPerGroup；伺服器照樣會擋，這裡先算好才寫得出還能加幾檔）。 */
@@ -67,7 +70,6 @@ export function itemReason(reason: string | undefined): string {
     case 'badInstrument': return '找不到這個代號';
     case 'duplicate': return '已經在這個群組裡';
     case 'targetDeleted': return '目標群組刪掉了';
-    case 'notInTarget': return '目標群組裡已經沒有這幾檔（另一台裝置拿掉了，或群組正要刪除）';
     case 'staleRevision':
     case 'notSameItems':
     case 'unknownGroup': return '已被另一台裝置更新，畫面是最新的了，請再試一次';
@@ -135,9 +137,9 @@ export class EditCore {
 
   /**
    * 移到、複製到另一個群組（第 1 段第 4 點）。超過 500 檔時一檔都不加，寫出原因。
-   * 複製：現在就一檔一檔加進目標群組（已經在的不重複加），被擋就停。
-   * 移到：和移除一樣先藏起來、10 秒內可以復原；時間到（或切到背景、離開、換群組）主程式才先加進目標群組，
-   * 都加好了才從原群組移除，被擋的話原群組一檔都不移除（removeItems 的 moveTo）。
+   * 複製：現在就加進目標群組（已經在的不重複加；一個批次指令，被擋就一檔都不加）。
+   * 移到：和移除一樣先藏起來、10 秒內可以復原；時間到（或切到背景、離開、換群組）主程式才送，
+   * 伺服器在同一步加進目標、從原群組移除，被擋的話兩組都不動（removeItems 的 moveTo）。
    * 復原時什麼都還沒送，不用回頭拿掉目標群組的：沒有「復原到一半另一台又改了」的情況（獨立查核第 1～3 輪 R2、第 2 輪 1、第 3 輪 1、2）。
    */
   async transfer(mode: TransferMode, to: string, ids: readonly InstrumentId[] = this.selected()): Promise<WatchlistResult> {
@@ -162,8 +164,7 @@ export class EditCore {
     const r = await this.add(to, fresh);
     const already = ids.length - fresh.length + r.already.length;
     if (r.failed) {
-      const done = r.added.length ? `，${r.added.length} 檔已經加進「${target.name}」` : '';
-      this.#hooks.say(`沒有複製完：${itemReason(r.failed.reason)}${done}`);
+      this.#hooks.say(`沒有複製到「${target.name}」：${itemReason(r.failed.reason)}`);
       return { ok: false, reason: r.failed.reason };
     }
     this.selection.clear();
@@ -175,21 +176,22 @@ export class EditCore {
   /** 換到別的群組時：等著的移到現在送（不然打開目標群組，剛移過去的 10 秒內看不到）。等著的移除照樣等。 */
   groupChanged(): void { if (this.#pendingMoveTo !== undefined) this.#pending?.sendNow(); }
 
-  /** 一檔一檔加進群組（照順序；已經在的跳過）。被擋就停在那一檔，回傳加了哪幾檔與原因。groupId 是 undefined：還沒有群組，主程式先建一個。 */
-  async add(groupId: string | undefined, ids: readonly InstrumentId[], onProgress?: (done: number, total: number) => void): Promise<AddResult> {
+  /**
+   * 加進群組（照順序；已經在的跳過）：一個批次指令（第 5 段），伺服器整批加或整批不加。
+   * 沒加成時 failed 的 id 是第一檔（一檔都沒加）。groupId 是 undefined：還沒有群組，主程式先建一個。
+   */
+  async add(groupId: string | undefined, ids: readonly InstrumentId[]): Promise<AddResult> {
     const out: AddResult = { added: [], already: [] };
     if (!ids.length) return out;
+    // 那個群組被刪掉（或等著刪除、藏起來了）：不加，不會跑到別的群組（審查 m6 的同一件事）
+    if (groupId !== undefined && !this.#access.groups().some((g) => g.id === groupId)) return { ...out, failed: { id: ids[0]!, reason: 'unknownGroup' } };
     this.#setBusy(true);
     try {
-      for (const id of ids) {
-        // 加到一半那個群組被刪掉（或等著刪除、藏起來了）：剩下的不加，不會跑到別的群組（審查 m6 的同一件事）
-        if (groupId !== undefined && !this.#access.groups().some((g) => g.id === groupId)) { out.failed = { id, reason: 'unknownGroup' }; break; }
-        const r = await this.#access.add(groupId, id);
-        onProgress?.(out.added.length + out.already.length + 1, ids.length);
-        if (r.ok) out.added.push(id);
-        else if (r.reason === 'duplicate') out.already.push(id);
-        else { out.failed = { id, reason: r.reason ?? '沒有加進去' }; break; }
-      }
+      const r = await this.#access.addItems(groupId, ids);
+      if (!r.ok) return { ...out, failed: { id: ids[0]!, reason: r.reason ?? '沒有加進去' } };
+      // 伺服器回真的加進去的那幾檔：另一台剛加了同一檔、變動還沒推到時，不會多算（第 3 段第 3、4 輪的建議 ②）
+      const added = new Set(r.items ?? ids);
+      for (const id of ids) (added.has(id) ? out.added : out.already).push(id);
     } finally {
       this.#setBusy(false);
     }
@@ -238,16 +240,11 @@ export class EditCore {
     void removal.outcome.then((outcome) => {
       if (this.#pending === removal) { this.#pending = undefined; this.#pendingMoveTo = undefined; this.#hooks.offer(undefined); }
       if (!outcome.sent || outcome.ok) return;
-      const groups = this.#access.groups();
-      const now = groups.find((g) => g.id === group);
-      const left = now ? ids.filter((id) => now.items.includes(id)).length : 0;
-      if (!move) { this.#hooks.say(`${left ? `有 ${left} 檔` : ''}沒有移除：${itemReason(outcome.reason)}`); return; }
-      // 移除那一步沒做完（有的移了、有的留下，例如已經不在目標群組）：寫出留下幾檔
-      if (outcome.reason === 'notInTarget' || (left > 0 && left < ids.length)) { this.#hooks.say(`有 ${left} 檔沒有移到「${move.name}」，留在原群組：${itemReason(outcome.reason)}`); return; }
-      // 加入被擋：原群組一檔都沒移除；寫出目標群組現在有其中幾檔（照送出後的清單算，第 4 輪 3）
-      const target = groups.find((g) => g.id === move.to);
-      const inTarget = target ? ids.filter((id) => target.items.includes(id)).length : 0;
-      this.#hooks.say(`沒有移完：${itemReason(outcome.reason)}，原群組沒有移除${inTarget ? `（「${move.name}」裡有其中 ${inTarget} 檔）` : ''}`);
+      // 沒等到回應：可能已經做了，不寫成「沒有」（獨立查核第 2 輪）；畫面上是重拿的伺服器清單
+      if (outcome.reason === NO_REPLY) { this.#hooks.say(move ? `不確定有沒有移到「${move.name}」（伺服器沒有回應），請看一下兩個群組` : '不確定有沒有移除（伺服器沒有回應），請看一下這個群組'); return; }
+      // 批次指令（第 5 段）：伺服器整批做或整批不做，沒成就是一檔都沒動（不用再猜是哪一步沒成，第 1 段第 5 輪的建議 ①）
+      if (!move) { this.#hooks.say(`沒有移除：${itemReason(outcome.reason)}`); return; }
+      this.#hooks.say(`沒有移到「${move.name}」：${itemReason(outcome.reason)}`);
     });
     return removal;
   }

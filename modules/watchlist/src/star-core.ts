@@ -3,7 +3,7 @@
 // - 還沒在任何一組（☆ 空心）：點一下加進目前看的群組（沒有群組時主程式先建一個），跳出「已加入〈群組〉・改群組」。
 // - 已經在某一組（☆ 實心）：點了打開群組清單，不改任何一組（不會手滑移除）。
 // - 改群組：先加進新的那一組，伺服器回了成功才從原本那一組拿掉（中途失敗、或這台看到新的那一組已經有時，兩組都留著，不會不見）。
-// 自動群組（第 5 段）做好之後：目前看的是自動群組時直接打開清單，清單也不列自動群組。
+// 自動群組（第 5 段）：目前看的是自動群組時直接打開清單（加不進自動群組）；清單、「已加過」只看一般群組（groups() 本來就不列自動群組）。
 // 這個檔在 Node 也要載得了：不碰 DOM。
 import type { InstrumentId, WatchlistAccess, WatchlistResult } from '@istock/sdk';
 
@@ -24,6 +24,7 @@ export type StarClick =
 export async function clickStar(access: WatchlistAccess, id: InstrumentId): Promise<StarClick> {
   if (groupsWith(access, id).length) return { kind: 'open' };
   const groupId = access.current();
+  if (groupId !== undefined && access.autoGroups().some((g) => g.id === groupId)) return { kind: 'open' };
   if (groupId === undefined) {
     // 沒有群組：自己建一個「自選股」再加，提示寫的就是這次真的加進去的那一組（不從清單猜：另一台可能同時也建了一組；獨立查核第 1 輪）
     const created = await addToNewGroup(access, id, '自選股');
@@ -39,18 +40,16 @@ export async function clickStar(access: WatchlistAccess, id: InstrumentId): Prom
 }
 
 /**
- * 提示上的「改群組」：放到 to 那一組、從 from 拿掉。先加、伺服器回了成功才拿掉。
- * 這台看到 to 已經有這一檔（加入回 duplicate、沒有送出去）時不拿掉原本那一組，回 kept：這台的清單可能是舊的
- * （另一台剛從 to 拿掉、變動還沒推到），只憑它拿掉原本那一組，股票可能兩組都不見（獨立查核第 1 輪）。往兩組都有的那邊錯。
- * 加入成功和拿掉之間另一台把 to 那一檔拿掉的那一瞬間還擋不住，和第 1 段「移到」一樣（backlog〈技術債〉批次指令那一列）。
+ * 提示上的「改群組」：放到 to 那一組、從 from 拿掉。第 5 段起是一個批次指令（moveItems，經 removeItems 的 moveTo、馬上送）：
+ * 伺服器在同一步加進 to（已經在的跳過）、從 from 拿掉；to 放不下或被另一台刪掉就兩組都不動，不會兩組都不見
+ * （取代第 3 段先加、成功了才拿掉的兩步，backlog 批次指令那一列）。
  */
-export async function changeGroup(access: WatchlistAccess, id: InstrumentId, from: string, to: string): Promise<WatchlistResult & { kept?: boolean }> {
+export async function changeGroup(access: WatchlistAccess, id: InstrumentId, from: string, to: string): Promise<WatchlistResult> {
   if (from === to) return { ok: true };
-  const added = await access.add(to, id);
-  if (!added.ok) return added.reason === 'duplicate' ? { ok: true, kept: true } : added;
-  // 已經不在原本那一組（另一台拿掉了）：不用再拿
-  if (!access.groups().find((g) => g.id === from)?.items.includes(id)) return { ok: true };
-  return access.remove(from, id);
+  const move = access.removeItems(from, [id], { moveTo: to });
+  move.sendNow();
+  const { sent: _sent, ...result } = await move.outcome;
+  return result;
 }
 
 /** 清單上勾或取消一組。已經是那個狀態的當成做好了。 */

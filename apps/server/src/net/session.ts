@@ -91,7 +91,7 @@ export interface SessionCore {
   status?(): { source: string | undefined; market: string };
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
-  setViewingGroups?(device: string, groupIds: readonly string[]): void;
+  setViewingGroups?(device: string, groupIds: readonly string[], instruments?: readonly InstrumentId[]): void;
   removeDevice(device: string): void;
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   instrument(id: InstrumentId): unknown;
@@ -288,6 +288,8 @@ export function createSession(options: SessionOptions): DeviceSession {
       if (add) set.add(id);
       else set.delete(id);
     }
+    // 正在看的自動群組的股票只算這條連線真的訂了的（訂的時候被拒絕的不佔名額）：訂閱變了重新交一次，排在算 mode 之前
+    if (purpose === 'watchlist') pushViewing();
     applyDemand(purpose);
     // 裝置要知道伺服器有沒有拿到即時的名額（自選股的列、正在看的個股都一樣）：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的），
     // 排在 subscribed 前面（裝置收到逐筆的 subscribed 時已經知道 mode，不會先暫時當成即時：第 2 輪 R2 修正引入）。
@@ -305,8 +307,27 @@ export function createSession(options: SessionOptions): DeviceSession {
   const onViewing = (message: Record<string, unknown>) => {
     const groups = message.groups;
     if (!Array.isArray(groups) || groups.length > MAX_VIEWING_GROUPS || !groups.every((g) => typeof g === 'string')) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
-    core.setViewingGroups?.(options.id, groups as string[]);
+    // 正在看的自動群組的股票（第 5 段）：沒帶是沒有；格式不對的那幾檔由自選股的服務略過
+    const items = message.instruments;
+    if (items !== undefined && (!Array.isArray(items) || items.length > WATCHLIST_STREAM_LIMIT || !items.every((g) => typeof g === 'string'))) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
+    // 格式不對的先丟掉再留著（每次訂閱變了都再過濾一次這份）
+    viewing = { groups: groups as string[], items: ((items ?? []) as string[]).filter((id) => isValidInstrument(id)) };
+    viewingSent = undefined;
+    pushViewing();
   };
+  // 裝置說正在看的（群組與自動群組的股票）。股票只交這條連線用 watchlist 的用途訂了的：裝置先送這則、再訂，訂好時再交一次；
+  // 商品表裡沒有的、訂的時候被拒絕的都不會在裡面（獨立查核第 2、3 輪）
+  let viewing: { groups: string[]; items: string[] } | undefined;
+  let viewingSent: string | undefined;
+  function pushViewing(): void {
+    if (!viewing) return;
+    const subscribed = wants.get('watchlist');
+    const items = viewing.items.filter((id): id is InstrumentId => isValidInstrument(id) && (subscribed?.has(id) ?? false));
+    const key = `${viewing.groups.join(',')}|${items.join(',')}`;
+    if (key === viewingSent) return;
+    viewingSent = key;
+    core.setViewingGroups?.(options.id, viewing.groups, items);
+  }
 
   const onWatchlist = async (message: Record<string, unknown>) => {
     const opId = message.opId;

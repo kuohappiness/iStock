@@ -180,3 +180,124 @@ export function otherPaths(doc: unknown): { count: number; upload: number; order
     watched: WATCH_PATHS.filter((p) => others.includes(p)),
   };
 }
+
+/**
+ * 一條路徑 200 回應的欄位（名稱與型別，攤平成「a.b[]: 型別」），自選股第 5 段的試讀用：不知道格式的路徑先看它的介面說明。
+ * 只回名稱與型別，不回例子與說明文字；最多 60 個欄位、5 層。
+ */
+export function responseFields(doc: unknown, method: string, path: string): string[] {
+  if (!isObject(doc) || !isObject(doc.paths)) return [];
+  const item = doc.paths[path];
+  const op = isObject(item) ? item[method.toLowerCase()] : undefined;
+  if (!isObject(op)) return [];
+  const responses = isObject(op.responses) ? op.responses : {};
+  const ok = resolve(doc, responses['200'] ?? responses['201']);
+  const content = ok && isObject(ok.content) ? ok.content['application/json'] : undefined;
+  const out: string[] = [];
+  const walk = (schema: Json | undefined, field: string, depth: number) => {
+    if (out.length >= 60) return;
+    const type = typeName(schema);
+    if (type === 'array' && depth < 5) { walk(resolve(doc, schema!.items), `${field}[]`, depth + 1); return; }
+    if (schema && isObject(schema.properties) && depth < 5) {
+      for (const [name, sub] of Object.entries(schema.properties)) walk(resolve(doc, sub), field ? `${field}.${name}` : name, depth + 1);
+      return;
+    }
+    out.push(`${field || '（整個）'}: ${type}`);
+  };
+  walk(isObject(content) ? resolve(doc, content.schema) : undefined, '', 0);
+  return out;
+}
+
+/**
+ * 試讀雲端自選股時可以印出來的欄位名稱（自選股第 5 段獨立查核第 2 輪 1）：repo 裡寫死、看過的才印，回應或介面說明裡其他的名稱一律不印、只數個數
+ * （回應的鍵可能是群組名稱、代號或帳號；介面說明是外面來的文字）。值一律不印。
+ */
+export const WATCHLIST_FIELDS: ReadonlySet<string> = new Set([
+  'id', 'name', 'title', 'group_id', 'group_name', 'code', 'symbol', 'contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments',
+  'created_at', 'updated_at', 'sort', 'order', 'index', 'count', 'type', 'watchlists', 'groups', 'data', 'result',
+]);
+/** 裝股票的陣列可能叫的名稱：每一組剛好一個、每一個元素都像一檔股票（代號字串，或有 code／symbol 的物件）才數檔數。 */
+const ITEM_FIELDS: ReadonlySet<string> = new Set(['contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments']);
+/** 回應是物件時，包著群組的那一欄可能叫的名稱。 */
+const WRAPPER_FIELDS: ReadonlySet<string> = new Set(['watchlists', 'groups', 'data', 'items', 'result']);
+/** 叫不到時可以印的錯誤碼（其他的寫「其他」：錯誤碼的位置可能放了別的文字）。 */
+export const PROBE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'PERMISSION_DENIED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'NOT_LOGGED_IN',
+  'NOT_SUPPORTED', 'BAD_REQUEST', 'RATE_LIMITED', 'TOO_MANY_REQUESTS', 'INTERNAL_ERROR', 'SERVICE_UNAVAILABLE',
+]);
+
+export interface WatchlistShape {
+  /** list：回應本身是一串群組；wrapped：物件裡剛好一個認得的陣列欄位包著群組；unknown：看不懂（不給數字）。 */
+  shape: 'list' | 'wrapped' | 'unknown';
+  /** 看得懂的才有：幾組。 */
+  groups?: number;
+  /** 每一組都剛好有同一個裝股票的陣列、每一個元素都像一檔股票時才有：合起來幾檔。 */
+  items?: number;
+  /** WATCHLIST_FIELDS 裡的欄位名稱與型別；其他的只數個數。 */
+  topFields: string[];
+  groupFields: string[];
+  unknownFields: number;
+}
+
+const SCHEMA_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object', 'null']);
+
+/**
+ * 介面說明的欄位（responseFields 的「a.b[]: 型別」）裡可以印的：每一層的名稱都在 WATCHLIST_FIELDS、型別是 JSON 的基本型別才留；
+ * 其他的只數個數（介面說明是外面來的文字，不照印）。
+ */
+export function knownSchema(schema: readonly string[]): { fields: string[]; others: number } {
+  const fields: string[] = [];
+  for (const line of schema) {
+    const at = line.lastIndexOf(': ');
+    const path = at < 0 ? '' : line.slice(0, at);
+    const type = at < 0 ? '' : line.slice(at + 2);
+    // 「[].id」：開頭的 [] 是回應本身是陣列
+    const parts = path.split('.').map((p) => p.replace(/(\[\])+$/, '')).filter((p, i) => !(i === 0 && p === ''));
+    if (SCHEMA_TYPES.has(type) && parts.every((p) => WATCHLIST_FIELDS.has(p)) && /^[a-z_.[\]]+$/.test(path)) fields.push(line);
+  }
+  return { fields, others: schema.length - fields.length };
+}
+
+/** 像一檔股票的代號：英數開頭、只有英數與 . _ -、最多 20 個字（和伺服器認得的代號一樣）。 */
+const CODE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
+const isCode = (x: unknown) => typeof x === 'string' && CODE.test(x);
+const looksLikeItem = (x: unknown) => isCode(x) || (isObject(x) && (isCode(x.code) || isCode(x.symbol)));
+
+/**
+ * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應：格式還沒核對過，看得懂才數幾組、幾檔（自選股第 5 段）。
+ * 只回 WATCHLIST_FIELDS 裡的欄位名稱；其他的鍵只數個數，值一律不回。
+ */
+export function inspectWatchlists(value: unknown): WatchlistShape {
+  let unknownFields = 0;
+  const named = (obj: Record<string, unknown>) => {
+    const out: string[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+      if (WATCHLIST_FIELDS.has(k)) out.push(`${k}: ${Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v}`);
+      else unknownFields++;
+    }
+    return out;
+  };
+  const topFields = isObject(value) ? named(value).sort() : [];
+  let list: unknown[] | undefined;
+  let shape: WatchlistShape['shape'] = 'unknown';
+  if (Array.isArray(value)) { list = value; shape = 'list'; } else if (isObject(value)) {
+    const arrays = Object.entries(value).filter(([, v]) => Array.isArray(v));
+    if (arrays.length === 1 && WRAPPER_FIELDS.has(arrays[0]![0])) { list = arrays[0]![1] as unknown[]; shape = 'wrapped'; }
+  }
+  // 看不懂的不印任何鍵名（就算剛好和清單裡的一樣，也可能是拿群組名稱當鍵），只數個數（獨立查核第 3 輪 1）
+  if (!list || !list.every(isObject)) return { shape: 'unknown', topFields: [], groupFields: [], unknownFields: isObject(value) ? Object.keys(value).length : 0 };
+  const fields = new Set<string>();
+  let itemField: string | undefined | null;
+  let items = 0;
+  for (const group of list as Record<string, unknown>[]) {
+    for (const f of named(group)) fields.add(f);
+    // 每一組的陣列只能有一個，而且是認得的名稱、元素都像股票；不然看不出哪一欄是股票
+    const arrays = Object.entries(group).filter(([, v]) => Array.isArray(v));
+    const only = arrays.length === 1 ? arrays[0]! : undefined;
+    if (!only || !ITEM_FIELDS.has(only[0]) || !(only[1] as unknown[]).every(looksLikeItem) || (itemField !== undefined && itemField !== only[0])) { itemField = null; continue; }
+    if (itemField === null) continue;
+    itemField = only[0];
+    items += (only[1] as unknown[]).length;
+  }
+  return { shape, groups: list.length, ...(itemField ? { items } : list.length === 0 ? { items: 0 } : {}), topFields, groupFields: [...fields].sort(), unknownFields };
+}

@@ -46,7 +46,16 @@ export type WatchlistCommand =
   /** 群組的即時設定（第 2 段）：不帶 revision（只有三個值，後到的為準），不加群組的 revision（不擋另一台的排序、刪除）。 */
   | { op: 'setLive'; groupId: string; live: GroupLive }
   /** 一檔的備註（第 4 段）：空字串是刪掉；同一檔兩台同時改，後到的為準（不帶 revision）。上限與檢查見 watchlist.ts 的 checkNote。 */
-  | { op: 'setNote'; instrument: InstrumentId; note: string };
+  | { op: 'setNote'; instrument: InstrumentId; note: string }
+  /**
+   * 一次加、移除、搬好幾檔（自選股第 5 段，backlog 第 1、3 段排過來的批次指令）：伺服器每一檔照樣檢查，一個交易做完、推一次變動。
+   * 1～500 檔，同一檔寫兩次算一次。addItems：已經在的跳過，加完超過一組的上限就整批不加（tooManyItems）。
+   * removeItems：不在的跳過。moveItems：先把每一檔加進 to（已經在的跳過，放不下就整批不做），再從 from 拿掉；
+   * from 或 to 不在了（另一台刪掉）就整批不做（unknownGroup），不會兩邊都不見。結果的 items 是真的有變的那幾檔（加進去、拿掉的）。
+   */
+  | { op: 'addItems'; groupId: string; instruments: InstrumentId[] }
+  | { op: 'removeItems'; groupId: string; instruments: InstrumentId[] }
+  | { op: 'moveItems'; from: string; to: string; instruments: InstrumentId[] };
 
 export type RejectCode =
   | 'badOpId' | 'badCommand' | 'unknownGroup' | 'groupExists' | 'badInstrument' | 'badName'
@@ -56,7 +65,8 @@ export type RejectCode =
 
 export type CommandResult =
   /** changedNotes：備註改了的那幾檔（第 4 段；只有代碼，備註的字不記進做過的指令）。 */
-  | { ok: true; changedGroups: string[]; deletedGroups: string[]; groupsRevision: number; changedNotes?: InstrumentId[] }
+  /** items：批次指令（addItems、removeItems、moveItems）真的有變的那幾檔，照送來的順序（第 5 段）；其他指令沒有。 */
+  | { ok: true; changedGroups: string[]; deletedGroups: string[]; groupsRevision: number; changedNotes?: InstrumentId[]; items?: InstrumentId[] }
   | { ok: false; code: RejectCode };
 
 /** 推給所有連著的裝置的變動：改過的群組整個給、刪掉的給 id、群組的順序整份給。 */
@@ -226,8 +236,10 @@ export type DeviceMessage =
   /**
    * 這條連線正在看的自選股群組（第 2 段，整份換掉）：伺服器把它們排在即時名額的第 2 順位。面板關掉、App 切到背景時送空的；
    * 斷線就當成沒在看。不認得的群組 id 略過。
+   * instruments（自選股第 5 段）：正在看的自動群組的股票（伺服器不認得自動群組，所以直接給股票），和正在看的群組同一層、排在它們後面；
+   * 最多 WATCHLIST_STREAM_LIMIT 檔，舊的伺服器不看這一欄。伺服器只排這條連線用 watchlist 的用途訂了的那幾檔（訂閱變了重新排）。
    */
-  | { type: 'watchlist.viewing'; groups: string[] }
+  | { type: 'watchlist.viewing'; groups: string[]; instruments?: InstrumentId[] }
   | { type: 'alert.command'; opId: string; command: AlertCommand }
   /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.8）；value 是 null 是刪掉。 */
   | { type: 'setting.put'; opId: string; key: string; value: unknown }
