@@ -36,6 +36,8 @@ export const createNoteLine: WidgetFactory<HTMLElement> = (context: WidgetContex
     button.setAttribute('aria-label', aria);
     button.title = note ?? '寫備註';
   };
+  // 還沒換到哪一檔（報價面板還沒選股）時藏著，不留一個能用 Tab 停上去的空按鈕（第 5 輪查核）
+  render();
   const offChange = access.onChange(render);
 
   button.addEventListener('click', () => {
