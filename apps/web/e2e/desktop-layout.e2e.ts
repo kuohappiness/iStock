@@ -423,6 +423,12 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   await page.locator('.alert-toast-desk').waitFor({ state: 'hidden' });
   await page.locator('[data-panel="stock-alerts"]').waitFor({ state: 'visible' });
   await page.waitForFunction(() => new RegExp('A004 .*，\\d+ 根$').test(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('aria-label') ?? ''), undefined, { timeout: 15_000 });
+  // 那一頁開著時按提示的「查看」：數字也消失（第 2 輪 R2-M1）
+  await triggerAlert('SIM:A005');
+  await page.waitForTimeout(500);
+  assert.equal(await alertTabCount(page), '1', '開著的時候新觸發的照樣寫數字（第二次）');
+  await page.locator('.alert-toast-desk .at-view').click();
+  await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
   await showTab(page, '今日走勢');
 });
 
