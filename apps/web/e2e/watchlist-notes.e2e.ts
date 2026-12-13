@@ -268,6 +268,25 @@ test('打開時就是空的編輯框直接按完成：什麼都不送，另一�
   await until(() => markLabel('SIM:A006'), (v) => v === '備註：電腦剛寫的', '推到之後手機也有');
 });
 
+test('打開時是空的、開著的期間另一台的備註推到了：打字再清空不提示「會刪掉」，按完成也不送（獨立查核第 3 輪 2）', async () => {
+  // 前面的測試在 A005 存過備註：先刪掉，手機上沒有記號了再打開
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A005', note: '' }]))[0]!.ok);
+  await until(() => markLabel('SIM:A005'), (v) => v === '', '手機上的記號拿掉了');
+  await phoneNoteEditor('SIM:A005');
+  const editor = phone.page.locator('dialog.wl-note-editor');
+  const textarea = editor.locator('textarea');
+  assert.equal(await textarea.inputValue(), '');
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A005', note: '開著時推到的' }]))[0]!.ok);
+  await until(() => markLabel('SIM:A005'), (v) => v === '備註：開著時推到的', '推播到了');
+  await textarea.fill('x');
+  await textarea.fill('');
+  assert.equal(await editor.locator('.wl-note-status').textContent(), '', '提示和按完成看的是同一件事');
+  await editor.locator('.wl-note-save').tap();
+  await editor.waitFor({ state: 'hidden' });
+  await phone.page.waitForTimeout(300);
+  assert.equal(await serverNote(desk.page, 'SIM:A005'), '開著時推到的');
+});
+
 test('斷線前送出的清單請求晚到：重新連上拿到的新備註不會被它蓋回舊的（獨立查核第 2 輪 2）', async () => {
   assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A001', note: '甲' }]))[0]!.ok);
   await until(() => markLabel('SIM:A001'), (v) => v === '備註：甲', '手機收到「甲」');
@@ -282,9 +301,11 @@ test('斷線前送出的清單請求晚到：重新連上拿到的新備註不�
     // 第二次重新連上：拿到乙
     closeWs?.();
     await until(() => markLabel('SIM:A001'), (v) => v === '備註：乙', '重新連上之後是「乙」', 8_000);
-    // 第一個回應這時才到：不蓋回甲
+    // 第一個回應這時才到：不蓋回甲。等它真的交到頁面、頁面讀完再看（獨立查核第 3 輪 4）
+    const finished = phone.page.waitForEvent('requestfinished', (r) => r.url().endsWith('/api/watchlist'));
     releaseList?.();
-    await phone.page.waitForTimeout(800);
+    await finished;
+    await phone.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 100)); }));
     assert.equal(await markLabel('SIM:A001'), '備註：乙');
   } finally {
     holdList = false;
@@ -338,6 +359,37 @@ test('WL-4-4 「自選股 ▾」的群組清單每組一行摘要：漲跌平的
   await until(() => count.textContent(), (v) => v === '7', '清單開著時檔數跟著變');
   assert.equal(await sheet.isVisible(), true, '清單沒有被關掉');
   await sheet.locator('button[role=option]', { hasText: '第一組' }).tap();
+  await sheet.waitFor({ state: 'hidden' });
+  assert.deepEqual([...desk.errors, ...phone.errors], []);
+});
+
+test('群組清單開著、捲到下面、焦點在別組時另一台改了備註：重畫後焦點和捲動的位置都留著（獨立查核第 2 輪 3、第 3 輪 3、5）', async () => {
+  const p = phone.page;
+  const list: Record<string, unknown>[] = [];
+  for (let i = 3; i <= 14; i++) list.push({ op: 'createGroup', groupId: `s${i}`, name: `捲動測試 ${i}` });
+  assert.ok((await commands(desk.page, list)).every((r) => r.ok));
+  await p.locator('.tabbar [data-tab="list"]').tap();
+  const sheet = p.locator('dialog.wl-sheet');
+  await sheet.waitFor({ state: 'visible' });
+  await until(() => sheet.locator('button[role=option]').count(), (n) => n === 14, '14 組都在清單裡');
+  const target = sheet.locator('button[data-group="s11"]');
+  await target.focus();
+  // 捲到最下面（會捲的是有高度上限的那一層，哪一層都捲）
+  const top = await sheet.evaluate((d) => {
+    const list = d.querySelector('.wl-sheet-list')!;
+    for (const el of [d, list]) el.scrollTop = el.scrollHeight;
+    return { outer: d.scrollTop, inner: list.scrollTop };
+  });
+  assert.ok(top.outer + top.inner > 0, `清單捲得動（${JSON.stringify(top)}）`);
+  await target.evaluate((b) => { (b as HTMLElement & { old?: true }).old = true; });
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A003', note: '重畫用' }]))[0]!.ok);
+  await until(() => sheet.locator('button[data-group="s11"]').evaluate((b) => (b as HTMLElement & { old?: true }).old === true), (v) => !v, '清單照新資料重畫');
+  const after = await sheet.evaluate((d) => ({
+    outer: d.scrollTop, inner: d.querySelector('.wl-sheet-list')!.scrollTop,
+    focus: (document.activeElement as HTMLElement | null)?.dataset.group,
+  }));
+  assert.deepEqual(after, { ...top, focus: 's11' });
+  await p.keyboard.press('Escape');
   await sheet.waitFor({ state: 'hidden' });
   assert.deepEqual([...desk.errors, ...phone.errors], []);
 });
