@@ -64,6 +64,14 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     element.classList.toggle('dock-locked', !editing);
     element.classList.toggle('dock-editing', editing);
   };
+  // 鎖定時鍵盤也關不掉：dockview 的分頁標籤上按 Delete、Backspace 會關掉那一塊（不看拖拉的選項），在它之前擋下
+  const blockKeys = (e: KeyboardEvent) => {
+    if (!editing && (e.key === 'Delete' || e.key === 'Backspace') && (e.target as Element | null)?.closest?.('.dv-tab')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  element.addEventListener('keydown', blockKeys, true);
 
   let counter = 0;
   const id = (type: string) => `${type}-${Date.now().toString(36)}-${counter++}`;
@@ -127,6 +135,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     setEditing: (on) => { editing = on; applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     reset: () => { defaults(); save(); },
-    dispose: () => { saver.dispose(); resize.disconnect(); api.dispose(); },
+    dispose: () => { saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
   };
 }
