@@ -11,6 +11,20 @@ import { groupLiveStatus, LIVE_LABELS } from './live.ts';
 /** 主程式回的「送出去了、沒等到回應」。 */
 const NO_REPLY = '伺服器沒有回應';
 
+/**
+ * 即時設定的三個按鈕：選著的那一個 aria-checked；送出去還在等結果時三個都 aria-disabled（不用 disabled：焦點留在按鈕上）。
+ * 收起來時那一列只有一個寫著現在設定的小按鈕（toggle），跟著一起改。
+ */
+function showLive(live: HTMLElement, toggle: HTMLButtonElement, value: GroupLive): void {
+  const locked = !!live.dataset.pending;
+  for (const b of live.querySelectorAll<HTMLButtonElement>('button')) {
+    b.setAttribute('aria-checked', String(b.dataset.live === value));
+    b.setAttribute('aria-disabled', String(locked));
+  }
+  toggle.textContent = `${LIVE_LABELS[value]} ▾`;
+  toggle.setAttribute('aria-label', `即時設定：${LIVE_LABELS[value]}`);
+}
+
 /** 被拒絕的原因，寫給人看的。 */
 export function reasonText(reason: string | undefined): string {
   switch (reason) {
@@ -48,7 +62,7 @@ export interface GroupTools {
   dispose(): void;
 }
 
-interface GroupRow { li: HTMLLIElement; name: HTMLInputElement; count: HTMLSpanElement; live: HTMLSelectElement; status: HTMLSpanElement; up: HTMLButtonElement; down: HTMLButtonElement }
+interface GroupRow { li: HTMLLIElement; name: HTMLInputElement; count: HTMLSpanElement; live: HTMLDivElement; liveToggle: HTMLButtonElement; status: HTMLSpanElement; up: HTMLButtonElement; down: HTMLButtonElement }
 
 const button = (text: string, label?: string) => {
   const b = document.createElement('button');
@@ -132,51 +146,44 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); name.blur(); } });
     const count = document.createElement('span');
     count.className = 'wl-group-count';
-    // 即時設定（自選股第 2 段）：不在第一眼的畫面上，編輯群組時才看得到
-    const live = document.createElement('select');
+    // 即時設定（自選股第 2 段）：不在第一眼的畫面上，編輯群組時才看得到。三個並排的按鈕（不用下拉選單：展開的選單會留著舊的選項，另一台改了之後送出舊值，查核 5 輪都修不乾淨；第 5 輪後收窄）。
+    // 顯示的一律是伺服器存的；按下去之後到結果回來之前顯示按的那個、三個都鎖住（一次只送一筆，不用比對哪一筆的結果）。
+    // 按的就是畫面上看到的那一個，沒有舊選項可以送；和伺服器一樣的不送。
+    // 平常收起來（只佔一個小按鈕，編輯群組時清單不會變高、擠掉下面的股票），點了才在下一行展開三個按鈕
+    const liveToggle = document.createElement('button');
+    liveToggle.type = 'button';
+    liveToggle.className = 'wl-group-live-toggle';
+    liveToggle.setAttribute('aria-expanded', 'false');
+    const live = document.createElement('div');
     live.className = 'wl-group-live';
+    live.hidden = true;
+    liveToggle.addEventListener('click', () => {
+      live.hidden = !live.hidden;
+      liveToggle.setAttribute('aria-expanded', String(!live.hidden));
+    });
+    live.setAttribute('role', 'radiogroup');
     live.setAttribute('aria-label', '即時設定');
+    const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
     for (const value of ['auto', 'always', 'snapshot'] as const) {
-      const option = document.createElement('option');
-      option.value = value;
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.setAttribute('role', 'radio');
+      option.dataset.live = value;
       option.textContent = LIVE_LABELS[value];
+      option.addEventListener('click', () => {
+        if (live.dataset.pending || value === serverLive()) return;
+        live.dataset.pending = value;
+        showLive(live, liveToggle, value);
+        void access.setLive(g.id, value).then((r) => {
+          delete live.dataset.pending;
+          showLive(live, liveToggle, serverLive());
+          // 成功不清提示列（可能是別的群組的提示：第 5 輪）
+          if (!r.ok) hooks.say(reasonText(r.reason));
+        });
+      });
       live.append(option);
     }
-    // 選單顯示的值：自己送的還在等結果時是選的那個，其他時候一律是伺服器存的（有焦點也一樣；另一台改的、逾時之後才到的變動都跟上：
-    // 第 1～3 輪 R6）。只看最後送的那一筆的結果：連改兩次時，前一筆的失敗或逾時不蓋掉後一筆，也不寫它的提示。
-    // 和改名一樣帶「開始選的時候看到的那一版」（拿到焦點、按下去時記）：選單開著時另一台改了，瀏覽器展開的選單還是舊的選項，
-    // 按 Tab 會把舊值當成新選的送出去；看到的那一版和伺服器現在的不一樣就不送，改成伺服器的值並寫出來（第 4 輪 R6）。
-    // 自己逾時之後才到的變動也一樣要再選一次（分不出是誰改的；寧可多按一次，不寫回舊值）。
-    // 看到的那一版是開始選的時候選單上的值：自己送的還在等時是選的那個。等的時候打開了選單，結果回來時不改這一版
-    // （展開的選單還是那時的選項；第 5 輪）；沒打開的話結果回來時換成伺服器的（用鍵盤接著選不用先離開）。
-    const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
-    let liveSeq = 0;
-    let liveBase: GroupLive | undefined;
-    let openedWhilePending = false;
-    const begin = () => { liveBase = live.value as GroupLive; openedWhilePending = !!live.dataset.pending; };
-    live.addEventListener('focus', begin);
-    live.addEventListener('pointerdown', begin);
-    live.addEventListener('change', () => {
-      const value = live.value as GroupLive;
-      const now = serverLive();
-      if (!live.dataset.pending && liveBase !== undefined && liveBase !== now) {
-        liveBase = now;
-        live.value = now;
-        hooks.say(`「${access.groups().find((x) => x.id === g.id)?.name ?? g.name}」的即時設定剛變成「${LIVE_LABELS[now]}」；要改請再選一次`);
-        return;
-      }
-      const seq = ++liveSeq;
-      live.dataset.pending = '1';
-      // 結果回來時伺服器的變動已經推過了：照伺服器的（失敗就回到原本的）
-      void access.setLive(g.id, value).then((r) => {
-        if (seq !== liveSeq) return;
-        hooks.say(r.ok ? '' : reasonText(r.reason));
-        delete live.dataset.pending;
-        live.value = serverLive();
-        if (!openedWhilePending) liveBase = live.value as GroupLive;
-        openedWhilePending = false;
-      });
-    });
+    showLive(live, liveToggle, g.live);
     const status = document.createElement('span');
     status.className = 'wl-group-status';
     const up = button('↑', '往前移');
@@ -186,8 +193,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     const remove = button('刪除', `刪除群組`);
     remove.className = 'wl-group-delete';
     remove.addEventListener('click', () => { const now = access.groups().find((x) => x.id === g.id); if (now) askDelete(now); });
-    li.append(name, count, live, status, up, down, remove);
-    row = { li, name, count, live, status, up, down };
+    li.append(name, count, liveToggle, status, up, down, remove, live);
+    row = { li, name, count, live, liveToggle, status, up, down };
     rows.set(g.id, row);
     return row;
   };
@@ -200,7 +207,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
-      if (!row.live.dataset.pending) row.live.value = g.live;
+      if (!row.live.dataset.pending) showLive(row.live, row.liveToggle, g.live);
       // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
       const upOff = i === 0;
       const downOff = i === groups.length - 1;

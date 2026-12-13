@@ -29,11 +29,21 @@
 .wl-groups { display: none; flex-direction: column; gap: var(--space-sm); }
 .wl.editing .wl-groups { display: flex; }
 .wl-group-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-xs); }
-.wl-group { display: flex; gap: var(--space-sm); align-items: center; }
+.wl-group { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
 .wl-group-name { flex: 1; min-width: 0; }
 .wl-group-count { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
 /* 即時設定（自選股第 2 段）：三選一與這一組現在是不是都即時 */
-.wl-group-live { font-size: var(--fs-sm); }
+.wl-group-live { display: flex; white-space: nowrap; }
+.wl-group-live button { font-size: var(--fs-sm); padding: 2px var(--space-sm); border-radius: 0; }
+.wl-group-live button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.wl-group-live button:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.wl-group-live button + button { margin-left: -1px; }
+.wl-group-live button[aria-checked="true"] { border-color: var(--accent); color: var(--accent); position: relative; }
+.wl-group-live button[aria-disabled="true"] { cursor: progress; }
+@media (pointer: coarse) { .wl-group-live button { min-height: 44px; } }
+.wl-group-live { flex-basis: 100%; }
+.wl-group-live[hidden] { display: none; }
+.wl-group-live-toggle { font-size: var(--fs-sm); white-space: nowrap; }
 .wl-group-status { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
 .wl-live-over { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
 .wl-live-over[hidden] { display: none; }

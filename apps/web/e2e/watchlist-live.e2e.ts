@@ -49,6 +49,12 @@ async function commands(page: Page, list: Record<string, unknown>[]): Promise<vo
   assert.ok(results.every(Boolean), JSON.stringify(results));
 }
 
+/** 展開一組的即時設定（平常收起來，只有一個寫著現在設定的小按鈕）；已經展開的不動。 */
+async function openLive(page: Page, groupId: string): Promise<void> {
+  const toggle = page.locator(`[data-panel="watchlist"] .wl-group[data-group="${groupId}"] .wl-group-live-toggle`);
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+}
+
 before(async () => {
   server = await startServer({ instruments: 60, startAt: '10:00', extraArgs: ['--subscription-limit', '20'] });
   browser = await launchBrowser();
@@ -155,8 +161,13 @@ test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時�
   await wl().locator('.wl-edit').click();
   const row = (g: string) => wl().locator(`.wl-group[data-group="${g}"]`);
   await waitFor(async () => (await row('g1').locator('.wl-group-status').textContent()) === '現在都即時', '第一組的狀態寫「現在都即時」');
+  // 平常收起來：只看得到寫著現在設定的小按鈕
+  assert.equal(await row('g1').locator('.wl-group-live').isVisible(), false);
+  assert.equal(await row('g1').locator('.wl-group-live-toggle').textContent(), '自動 ▾');
+  for (const g of ['g1', 'g2', 'g3']) await openLive(desk.page, g);
   // 第一組設成只要快照：正在看也不佔名額，每一列標「快照」
-  await row('g1').locator('select.wl-group-live').selectOption('snapshot');
+  await row('g1').locator('.wl-group-live button[data-live="snapshot"]').click();
+  await waitFor(async () => (await row('g1').locator('.wl-group-live-toggle').textContent()) === '只要快照 ▾', '收起來的小按鈕跟著改');
   // 這台自己訂了逐筆的那一檔（選著的個股）照樣是即時的；其他每一列標「快照」
   const marked = async () => {
     const own = ownLive();
@@ -171,13 +182,13 @@ test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時�
   const stored = await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.map((g) => [g.id, g.live]));
   assert.deepEqual(stored, [['g1', 'snapshot'], ['g2', 'auto'], ['g3', 'auto']]);
   // 改回自動：正在看的又排在最前面，標示消失
-  await row('g1').locator('select.wl-group-live').selectOption('auto');
+  await row('g1').locator('.wl-group-live button[data-live="auto"]').click();
   await waitFor(allLive, '改成即時後標示消失');
   // 三組都設成一直即時（30 檔 > 名額 20）：清單上方寫超過幾檔
-  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('select.wl-group-live').selectOption('always');
+  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('.wl-group-live button[data-live="always"]').click();
   const over = wl().locator('.wl-live-over');
   await waitFor(async () => /^一直即時的群組共 30 檔，超過即時名額 1\d 檔/.test((await over.textContent()) ?? ''), `寫出超過幾檔（${await over.textContent()}）`);
-  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('select.wl-group-live').selectOption('auto');
+  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('.wl-group-live button[data-live="auto"]').click();
   await waitFor(async () => await over.isHidden(), '沒超過就不寫');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
@@ -243,79 +254,67 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
   await other.context.close();
 });
 
-test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存不起來時回到伺服器的值；連改兩次只看最後一次', async () => {
+test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾時之後才到的都跟上）；送出去到結果回來之前鎖住；存不起來回到伺服器的值', async () => {
   await wl().locator('.wl-edit').click();
-  const select = wl().locator('.wl-group[data-group="g2"] select.wl-group-live');
-  await select.focus();
-  // 另一條連線（等於另一台）把第二組改成只要快照
-  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
-  await waitFor(async () => (await select.inputValue()) === 'snapshot', '有焦點時也顯示另一台改的');
-  await wl().locator('.wl-group[data-group="g1"] .wl-group-count').click();
-  // 沒有焦點時，另一台再改回來也跟上
-  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
-  await waitFor(async () => (await select.inputValue()) === 'auto', '沒焦點時跟上另一台改的');
-  // 存不起來（斷線、逾時）：選單還有焦點也馬上回到伺服器的值（第 2 輪 R6 修正引入）
-  // 用鍵盤選的情況：焦點留在選單上（Playwright 的 selectOption 會讓選單失焦，這裡直接改值、送 change）
-  // 每一次都是新的操作（先離開再回來：選單記下這時看到的那一版）
-  const pick = (value: string) => select.evaluate((el: HTMLSelectElement, v) => { el.blur(); el.focus(); el.value = v; el.dispatchEvent(new Event('change')); }, value);
+  await openLive(desk.page, 'g2');
+  const group = wl().locator('.wl-group[data-group="g2"] .wl-group-live');
+  const button = (live: string) => group.locator(`button[data-live="${live}"]`);
+  const shown = () => group.locator('button[aria-checked="true"]').getAttribute('data-live');
   const stored = async () => (await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.find((g) => g.id === 'g2')?.live));
+  const setLives = () => sent.filter((m) => m.type === 'watchlist.command' && (m.command as { op?: string }).op === 'setLive').length;
+  assert.equal(await group.getAttribute('role'), 'radiogroup');
+  assert.equal(await shown(), 'auto');
+  // 另一條連線（等於另一台）改成只要快照：有焦點也跟上
+  await button('auto').focus();
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
+  await waitFor(async () => (await shown()) === 'snapshot', '另一台改的跟上');
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
+  await waitFor(async () => (await shown()) === 'auto', '另一台改回來也跟上');
+  // 按跟伺服器一樣的不送
+  const before = setLives();
+  await button('auto').click();
+  await desk.page.waitForTimeout(300);
+  assert.equal(setLives(), before, '一樣的不送');
+  // 存不起來（斷線、逾時）：回到伺服器的值，寫出原因
   setLiveMode = 'fail';
-  await pick('always');
+  await button('always').click();
   await waitFor(async () => setLiveMode === 'normal', '送出去的 setLive 被攔下');
-  await waitFor(async () => (await select.inputValue()) === 'auto', '失敗後回到伺服器的值');
-  assert.equal(await select.evaluate((el) => document.activeElement === el), true, '焦點還在選單上');
-  // 伺服器存了、結果卻是失敗（像逾時）：之後推過來的變動照樣跟上（第 3 輪 R6）
+  await waitFor(async () => (await shown()) === 'auto', '失敗後回到伺服器的值');
+  assert.notEqual(await wl().locator('.wl-note').textContent(), '', '寫出原因');
+  // 伺服器存了、結果卻是失敗（像逾時）：先回到原本的值，之後推過來的變動照樣跟上
   setLiveMode = 'saved';
-  await pick('always');
-  await waitFor(async () => (await select.inputValue()) === 'auto', '先回到伺服器的值');
+  await button('always').click();
+  await waitFor(async () => (await shown()) === 'auto', '先回到伺服器的值');
   assert.equal(await stored(), 'auto', '伺服器還沒存');
   await waitFor(async () => (await stored()) === 'always', '伺服器存了');
-  await waitFor(async () => (await select.inputValue()) === 'always', '逾時之後到的變動跟上');
-  // 連改兩次、兩筆都還沒回：前一筆先失敗，不蓋掉還在等的後一筆；後一筆也失敗才回到伺服器的值（第 3 輪 R6）
+  await waitFor(async () => (await shown()) === 'always', '逾時之後到的變動跟上');
+  // 送出去還在等：顯示按的那個、三個都鎖住，再按別的不送；這時另一台改了也不打斷，結果回來後照伺服器的（第 5 輪）
   setLiveMode = 'hold';
-  await pick('snapshot');
-  await waitFor(async () => held.length === 1, '前一筆攔著');
-  setLiveMode = 'hold';
-  await pick('auto');
-  await waitFor(async () => held.length === 2, '後一筆攔著');
-  await wl().locator('.wl-note').evaluate((el) => { el.textContent = ''; });
-  held.shift()!();
-  await desk.page.waitForTimeout(500);
-  assert.equal(await select.inputValue(), 'auto', '前一筆的失敗不蓋掉還在等的後一筆');
-  assert.equal(await wl().locator('.wl-note').textContent(), '', '前一筆的失敗也不寫提示（第 4 輪）');
-  // 伺服器存的是上面的「一直即時」，和兩筆選的都不一樣
-  held.shift()!();
-  await waitFor(async () => (await select.inputValue()) === 'always', '兩筆都失敗：回到伺服器的值');
-  // 選單開著時另一台改了，瀏覽器展開的選單還是舊的，按 Tab 把舊值當成新選的送出 change：不送，改成伺服器的值、寫出來（第 4 輪 R6）
-  await select.evaluate((el: HTMLSelectElement) => { el.blur(); el.focus(); });
-  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
-  await waitFor(async () => (await select.inputValue()) === 'snapshot', '另一台改的跟上');
-  const setLives = () => sent.filter((m) => m.type === 'watchlist.command' && (m.command as { op?: string }).op === 'setLive').length;
-  const before = setLives();
-  await select.evaluate((el: HTMLSelectElement) => { el.value = 'always'; el.dispatchEvent(new Event('change')); });
-  await desk.page.waitForTimeout(500);
-  assert.equal(setLives(), before, '不送');
-  assert.equal(await select.inputValue(), 'snapshot');
-  assert.equal(await stored(), 'snapshot');
-  assert.match((await wl().locator('.wl-note').textContent()) ?? '', /「第二組」的即時設定剛變成「只要快照」/);
-  // 再選一次就送
-  await select.evaluate((el: HTMLSelectElement) => { el.value = 'auto'; el.dispatchEvent(new Event('change')); });
-  await waitFor(async () => (await stored()) === 'auto', '再選一次就存了');
-  // 自己送的還在等時打開選單，這時另一台改了；結果回來之後從那個舊的選單送出：一樣不送（第 5 輪）
-  setLiveMode = 'hold';
-  await pick('always');
-  await waitFor(async () => held.length === 1, '自己送的攔著');
-  await select.dispatchEvent('pointerdown');
-  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
-  held.shift()!();
-  await waitFor(async () => (await select.inputValue()) === 'snapshot', '結果回來後顯示伺服器的');
-  const before2 = setLives();
-  await select.evaluate((el: HTMLSelectElement) => { el.value = 'always'; el.dispatchEvent(new Event('change')); });
-  await desk.page.waitForTimeout(500);
-  assert.equal(setLives(), before2, '從舊的選單送出的不送');
-  assert.equal(await stored(), 'snapshot');
+  await button('snapshot').click();
+  await waitFor(async () => held.length === 1, '攔著');
+  assert.equal(await shown(), 'snapshot');
+  assert.equal(await button('auto').getAttribute('aria-disabled'), 'true', '鎖住');
+  const during = setLives();
+  // Playwright 的 click 會等 aria-disabled 解除：直接送 click 事件
+  await button('auto').dispatchEvent('click');
+  await desk.page.waitForTimeout(300);
+  assert.equal(setLives(), during, '等的時候再按不送');
+  assert.equal(await shown(), 'snapshot');
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
-  await waitFor(async () => (await select.inputValue()) === 'auto', '收尾：改回自動');
+  await desk.page.waitForTimeout(300);
+  assert.equal(await shown(), 'snapshot', '等的時候不被打斷');
+  held.shift()!();
+  await waitFor(async () => (await shown()) === 'auto', '結果回來後照伺服器的');
+  assert.equal(await button('auto').getAttribute('aria-disabled'), 'false', '解鎖');
+  assert.equal(await stored(), 'auto');
+  // 成功不清提示列（可能是別的群組的提示：第 5 輪）
+  await wl().locator('.wl-note').evaluate((el) => { el.textContent = '別的群組的提示'; });
+  await button('snapshot').click();
+  await waitFor(async () => (await stored()) === 'snapshot', '存了');
+  await waitFor(async () => (await button('auto').getAttribute('aria-disabled')) === 'false', '結果回來');
+  assert.equal(await wl().locator('.wl-note').textContent(), '別的群組的提示');
+  await button('auto').click();
+  await waitFor(async () => (await stored()) === 'auto', '收尾：改回自動');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });
