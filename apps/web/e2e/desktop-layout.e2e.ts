@@ -2,7 +2,7 @@
 // 1536×864（草稿 P07 的大小）、固定種子的模擬行情。測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Page, Route } from 'playwright';
 import { formatPrice } from '@istock/sdk';
 import { addDesktopPanel, addToWatchlist, at, closeTab, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
@@ -135,6 +135,14 @@ test('DL-1-2 鎖定時拖面板、關面板都沒有作用；拖分隔線改左�
   assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '五檔還在左下那組');
   await page.locator('.dv-tab', { hasText: /^逐筆$/ }).hover();
   assert.equal(await page.locator('.dv-default-tab-action:visible').count(), 0, '滑過分頁也沒有 ×');
+  // 鍵盤：點了分頁標籤（焦點在上面）按 Delete、Backspace，或用 Tab 走到分頁再按，都關不掉（審查 R1-M2）
+  await showTab(page, '五檔');
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await page.locator('.dv-tab', { hasText: /^逐筆$/ }).focus();
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '鍵盤也關不掉');
   await showTab(page, '今日走勢');
   // 分隔線：鎖定時也能拖
   const sash = await sideSash(page);
@@ -175,8 +183,12 @@ test('DL-1-3 點鎖頭 → 把五檔拖到 K 線右邊，出現落點、放開�
   await addDesktopPanel(page, 'quote');
   const quote = await box(page, 'quote');
   assert.ok(near(quote.x + quote.width, 1536) && quote.x > (await box(page, 'book')).x, `加在最右邊（${quote.x}～${quote.x + quote.width}）`);
-  // 回到預設版面，給後面的測試用
+  // 編輯版面時鍵盤照樣關得掉（只有鎖定時擋）
   await lock.click();
+  await page.locator('.dv-tab', { hasText: /^報價/ }).focus();
+  await page.keyboard.press('Delete');
+  await page.locator('[data-panel="quote"]').waitFor({ state: 'detached' });
+  // 回到預設版面，給後面的測試用
   await page.click('.add-panel button:has-text("預設版面")');
   await lock.click();
   assert.deepEqual(await headers(page), [['今日走勢', '五檔', '逐筆', '到價提醒']]);
@@ -265,6 +277,70 @@ test('DL-1-5 點自選股的另一檔：K 線、今日走勢、五檔、逐筆�
   await check('SIM:A001');
   await page.locator('[data-panel="stock-alerts"] .sa-item').first().waitFor({ timeout: 10_000 });
   assert.equal(await page.locator('[data-panel="stock-alerts"] .sa-item').count(), 1, '回到 A001 又看到那一則');
+});
+
+test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走勢（審查 R1-M1：今日走勢等空檔才拿）', { timeout: 90_000 }, async () => {
+  // 要有今天的 1 分 K：另開一台快轉 30 倍的伺服器，等幾檔各累積幾分鐘
+  const fast = await startServer({ startAt: '09:20', extraArgs: ['--clock', 'fast', '--speed', '30'] });
+  const own = await pairedPage(browser, fast, VIEW);
+  try {
+    const p = own.page;
+    // 讓「瀏覽器空下來」由測試決定：hold 時排進佇列，flush 才跑（只影響這一頁）
+    await p.addInitScript(() => {
+      const w = window as unknown as { __idleHold: boolean; __idleFlush: () => void };
+      const queue: IdleRequestCallback[] = [];
+      const original = window.requestIdleCallback.bind(window);
+      w.__idleHold = false;
+      window.requestIdleCallback = (fn, options) => { if (w.__idleHold) { queue.push(fn); return -1; } return original(fn, options); };
+      w.__idleFlush = () => { w.__idleHold = false; for (const fn of queue.splice(0)) fn({ didTimeout: false, timeRemaining: () => 0 }); };
+    });
+    await addToWatchlist(p, symbols(5));
+    await reload(p);
+    await p.waitForTimeout(6_000);
+    const row = (id: string) => p.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${id}"]`);
+    const labels = () => p.evaluate(() => [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')]
+      .map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0));
+    const atLevel = (price: number) => {
+      const nums = [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')].map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0);
+      return nums.length > 0 && nums.every((n) => Math.abs(n - price) / price < 0.2);
+    };
+    const a002 = Number((await row('A002').locator('td:nth-child(3)').textContent() ?? '').replace(/,/g, ''));
+    const a004 = Number((await row('A004').locator('td:nth-child(3)').textContent() ?? '').replace(/,/g, ''));
+    assert.ok(a002 > 0 && a004 > a002 * 1.5, `兩檔的價位差得夠多，看得出是哪一檔（A002 ${a002}、A004 ${a004}）`);
+    const level = (nums: number[]) => nums.every((n) => Math.abs(n - a002) / a002 < 0.2);
+    await row('A002').click();
+    await p.waitForFunction(atLevel, a002, { timeout: 15_000 });
+    // 行情往前走約 2 分鐘：A002 暫存的今天 1 分 K（60 秒內再看不重拿）停在剛才那一分鐘，A004 的比它新
+    await p.waitForTimeout(4_000);
+    // A004（這一頁還沒看過、沒有暫存）的今天 1 分 K 攔在路上；它送出之後換回 A002，A002 的拿資料排在空檔，這時才放行 A004 的
+    const held: Route[] = [];
+    await p.route((url) => url.pathname === '/api/bars' && url.searchParams.get('interval') === '1m' && url.searchParams.get('instrument') === 'SIM:A004', (route) => { held.push(route); });
+    await row('A004').click();
+    const deadline = Date.now() + 10_000;
+    while (held.length === 0 && Date.now() < deadline) await p.waitForTimeout(50);
+    assert.equal(held.length, 1, '今日走勢要了 A004 今天的 1 分 K');
+    await p.evaluate(() => { (window as unknown as { __idleHold: boolean }).__idleHold = true; });
+    await row('A002').click();
+    const response = await held[0]!.fetch();
+    const body = await response.text();
+    assert.match(body, /"rows":[1-9]/, 'A004 今天有 1 分 K');
+    await held[0]!.fulfill({ response, body });
+    // 放行後的 0.6 秒內每 50 毫秒看一次（沒修之前，A004 的走勢會畫在 A002 的圖上約 0.4 秒）
+    for (let k = 0; k < 12; k++) {
+      await p.waitForTimeout(50);
+      const now = await labels();
+      assert.ok(level(now), `A004 晚到的不畫進 A002（第 ${k + 1} 次：${now.join('、')}）`);
+    }
+    await p.evaluate(() => { (window as unknown as { __idleFlush: () => void }).__idleFlush(); });
+    await p.waitForFunction(atLevel, a002, { timeout: 15_000 });
+    await p.waitForTimeout(500);
+    const after = await labels();
+    assert.ok(level(after), `拿到 A002 之後也沒有 A004 的（${after.join('、')}）`);
+    assert.deepEqual(own.errors, []);
+  } finally {
+    await own.context.close();
+    await fast.dispose();
+  }
 });
 
 test('鎖定時點上方的「提醒 N」：全部提醒疊進左下那組（標籤「全部提醒」）；沒有那一組時加在最右邊一欄、鎖定時沒有分頁列', async () => {
