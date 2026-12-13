@@ -1,4 +1,4 @@
-// 除權息（docs/tasks/skeleton.md 5b、5-22 的伺服器那一半；草案 2.10）：換日時參考價和前一個有成交的交易日的收盤價不一樣就記一個事件。
+// 除權息（docs/tasks/skeleton.md 5b、5-22 的伺服器那一半；草案 2.10）：換日時參考價和前一個交易日的收盤價不一樣就記一個事件；前一天沒成交的不記（結果檔第 21 項）。
 // 模擬行情打開 corporateActions：SIM:A001 在 2026-08-27（星期四）除息，前一天收盤 528.00、參考價 508.00（模擬行情的測試寫死的）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,6 +34,84 @@ test('換日時從記憶體裡前一天收盤後的快照看出除權息：存�
   const pushed = device.take().flatMap((item) => (item.type === 'control' && item.key.startsWith('corporateAction|') ? [item.message] : []));
   assert.equal(pushed.length, 1);
   assert.deepEqual((pushed[0] as { action: { instrument: string; tradingDay: string } }).action.tradingDay, EVENT_DAY);
+  await h.stop();
+});
+
+test('前一天整天沒成交（冷門股）：參考價和更早的收盤不一樣也不記（交易所用最後揭示的買賣價調整參考價）；前一天有成交的照記', async (t) => {
+  // A002 前一天整天沒成交：記憶體裡前一天的快照量是 0；資料庫最後一根有成交的日 K 是 08-20，收盤 1.00。
+  // 今天的參考價換成和 1.00 不一樣的數（等於交易所照前一天收盤時的最高買進價調整）。拿 08-20 的收盤比，就會記成假的除權息。
+  const quiet = 'SIM:A002';
+  let adjusted = 0;
+  const h = await startHarness({
+    dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM,
+    async beforeStart(storage) {
+      storage.enqueueBars([{ table: 'bar', bar: dailyBar(quiet, '2026-08-20', 100) }]);
+      await storage.flush();
+    },
+    onAdapter(sim) {
+      const snapshots = sim.snapshots.bind(sim);
+      sim.snapshots = async (ids) => {
+        const r = await snapshots(ids);
+        if (!r.ok) return r;
+        return { ok: true, value: r.value.map((s) => {
+          // 量是 0；成交價留著（有的來源沒成交時也給一個價格，例如前一天的收盤），只看量。
+          return s.instrument === quiet ? { ...s, volume: 0 } : s;
+        }) };
+      };
+      const instruments = sim.instruments.bind(sim);
+      sim.instruments = async () => {
+        const r = await instruments();
+        if (!r.ok) return r;
+        return { ok: true, value: { ...r.value, days: r.value.days.map((d) => (d.instrument === quiet && d.tradingDay === EVENT_DAY ? { ...d, referencePrice: (adjusted = d.referencePrice + 100) } : d)) } };
+      };
+    },
+  });
+  await h.advance(at('13:46:00', PREV_DAY), 5_000_000);
+  await h.waitFor(() => h.core.snapshots.get('SIM:A001')?.last === 52800);
+  const before = h.core.snapshots.get(quiet);
+  assert.equal(before?.tradingDay, PREV_DAY);
+  assert.equal(before?.volume, 0, '前一天沒成交');
+  await h.advance(at('08:01:00', EVENT_DAY), 60_000_000);
+  await h.waitFor(async () => (await h.storage.loadCorporateActions('SIM:A001')).length > 0);
+  await h.settle();
+  assert.ok(adjusted > 0 && adjusted !== 100, '今天的參考價和更早的收盤不一樣');
+  assert.equal(h.core.snapshots.get(quiet)?.referencePrice, adjusted);
+  assert.deepEqual(await h.storage.loadCorporateActions(quiet), [], '前一天沒成交的不記');
+  assert.deepEqual((await h.storage.loadCorporateActions('SIM:A001')).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 52800, 50800]], '前一天有成交的照記');
+  await h.stop();
+});
+
+test('舊規則記下的假事件啟動時清一次：伺服器看出來的、前一個交易日那一檔沒有成交的拿掉；前一天有成交的與交易所的留著', async (t) => {
+  const dir = tempDir(t);
+  const day = '2026-08-20';
+  const prev = '2026-08-19';
+  const action = (instrument: string, source: string, tradingDay = day) => ({ type: 'corporateAction' as const, v: 0 as const, instrument, source, ts: 1, tradingDay, prevClose: 1000, referencePrice: 1100 });
+  const start = (beforeStart?: (storage: import('../src/storage/storage.ts').Storage) => Promise<void>) =>
+    startHarness({ dir, start: at('08:30:00', EVENT_DAY), sim: SIM, ...(beforeStart ? { beforeStart } : {}) });
+  let h = await start(async (storage) => {
+    // A005：前一天（08-19）有成交 → 留。A006：最後一根有成交的是 08-17（前一天沒成交）→ 拿掉。
+    // A007：前一天沒成交，但是交易所的事件 → 留。A008：前一天的日 K 量是 0 → 拿掉。A009：週一的事件、前一個交易日是上週五 → 留。
+    storage.enqueueBars([
+      { table: 'bar', bar: dailyBar('SIM:A005', prev, 1000) },
+      { table: 'bar', bar: dailyBar('SIM:A006', '2026-08-17', 1000) },
+      { table: 'bar', bar: { ...dailyBar('SIM:A008', prev, 1000), volume: 0 } },
+      { table: 'bar', bar: dailyBar('SIM:A009', '2026-08-21', 1000) },
+    ]);
+    await storage.flush();
+    await storage.saveCorporateActions([action('SIM:A005', 'core'), action('SIM:A006', 'core'), action('SIM:A007', 'exchange'), action('SIM:A008', 'core'), action('SIM:A009', 'core', '2026-08-24')]);
+  });
+  await h.settle();
+  const days = async (id: string) => (await h.storage.loadCorporateActions(id)).map((a) => [a.tradingDay, a.source]);
+  assert.deepEqual(await days('SIM:A005'), [[day, 'core']], '前一天有成交的留著');
+  assert.deepEqual(await days('SIM:A006'), [], '前一天沒成交的拿掉');
+  assert.deepEqual(await days('SIM:A007'), [[day, 'exchange']], '交易所的不動');
+  assert.deepEqual(await days('SIM:A008'), [], '前一天量是 0 的也拿掉');
+  assert.deepEqual(await days('SIM:A009'), [['2026-08-24', 'core']], '前一個交易日照行事曆跳過週末');
+  await h.stop();
+  // 只清一次：之後再出現同樣的不再清（新的規則本來就不會記）。
+  h = await start(async (storage) => { await storage.saveCorporateActions([action('SIM:A006', 'core')]); });
+  await h.settle();
+  assert.deepEqual(await days('SIM:A006'), [[day, 'core']], '清過之後不再清');
   await h.stop();
 });
 

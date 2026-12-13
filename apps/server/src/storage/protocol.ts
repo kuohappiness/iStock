@@ -27,6 +27,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'actions.save'; actions: CorporateAction[] }
   | { type: 'actions.load'; instrument: InstrumentId }
   | { type: 'daily.last-closes'; before: TradingDay }
+  | { type: 'actions.core-days' }
+  | { type: 'actions.drop-core-without-prev-trade'; prevDays: Record<TradingDay, TradingDay> }
   | { type: 'history.bars'; bars: Bar[] }
   | { type: 'history.minute'; bars: Bar[]; replaceCore: boolean }
   | { type: 'minute.prune'; before: TradingDay }

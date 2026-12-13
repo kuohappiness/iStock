@@ -72,6 +72,8 @@ const REFERENCES_SLOW_RETRY_MS = 30 * 60_000;
 const REFERENCES_FAST_TRIES = 6;
 /** 今天的參考價至少要有來源給的（有日期的）幾成才算換好了。 */
 const REFERENCES_COMPLETE = 0.9;
+/** market.sqlite 的 meta：前一天沒成交的假事件清過了（第 21 項，只清一次）。 */
+const PRUNED_NO_TRADE_ACTIONS = 'actions.noTradePruned';
 
 /** 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。 */
 type PreviousSnapshots = ReadonlyMap<InstrumentId, { tradingDay: TradingDay; volume: number; last?: number | undefined }>;
@@ -598,6 +600,7 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 從參考價看出除權息（換日時，載入 instrumentDay 之後）。previous 是換日前記憶體裡的快照（前一天的）。
+   * 只比前一個交易日有成交的：參考價和那天的收盤價不一樣才記。前一天沒成交、或不知道前一天有沒有成交的都不記。
    */
   const detectActions = async (day: TradingDay, previous: PreviousSnapshots) => {
     if (!days.length) return;
@@ -613,8 +616,10 @@ export function createCore(options: CoreOptions): Core {
       const snapshot = previous.get(d.instrument);
       let prevClose: number | undefined;
       if (snapshot && snapshot.tradingDay === prevDay) {
-        // 前一天的快照在記憶體裡：有成交就是它的收盤；沒有成交就看更早那一根有成交的日 K。
-        prevClose = snapshot.volume > 0 && snapshot.last !== undefined ? snapshot.last : (await lastClose(d.instrument))?.close;
+        // 前一天的快照在記憶體裡：有成交就是它的收盤。沒有成交就不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價
+        // 調整今天的參考價（docs/tasks/results/skeleton.md 第 21 項），參考價變了不一定是除權息；真的事件由交易所的事件表補。
+        if (!(snapshot.volume > 0 && snapshot.last !== undefined)) continue;
+        prevClose = snapshot.last;
       } else {
         const bar = await lastClose(d.instrument);
         if (bar && bar.tradingDay === prevDay) prevClose = bar.close;
@@ -630,6 +635,19 @@ export function createCore(options: CoreOptions): Core {
     log?.info('core.corporate-actions', { tradingDay: day, count: found.length });
     if (tradingDay !== day) return;
     for (const action of found) bus.broadcast(`corporateAction|${action.instrument}`, { action });
+  };
+
+  /**
+   * 舊的規則（2026-12-13 以前）前一天沒成交也拿更早的收盤比，記下的假事件只清一次（docs/tasks/results/skeleton.md 第 21 項）：
+   * 伺服器看出來的事件，前一個交易日那一檔沒有成交的拿掉。真的事件由交易所的事件表補（優先，伺服器看出來的蓋不掉它）。
+   */
+  const pruneNoTradeActions = async () => {
+    if (await storage.getMarketMeta(PRUNED_NO_TRADE_ACTIONS)) return;
+    const prevDays: Record<TradingDay, TradingDay> = {};
+    for (const day of await storage.coreActionDays()) prevDays[day] = previousTradingDay(day);
+    const dropped = Object.keys(prevDays).length ? await storage.dropCoreActionsWithoutPrevTrade(prevDays) : 0;
+    await storage.setMarketMeta(PRUNED_NO_TRADE_ACTIONS, '1');
+    log?.info('core.corporate-actions-pruned', { days: Object.keys(prevDays).length, dropped });
   };
 
   /** 換到這個交易日。 */
@@ -880,6 +898,8 @@ export function createCore(options: CoreOptions): Core {
     async start() {
       const now = clock.now();
       log?.info('core.start', { bootId: bus.bootId, source: adapter.source });
+      await pruneNoTradeActions().catch((error: unknown) => log?.error('core.corporate-actions-prune-failed', error));
+      if (stopped) return;
       // 每一步之後看一次：啟動到一半就關機時（收到結束的訊號），stop() 做完之後不再往下（不再啟動轉接器、不裝計時器）。
       await rollover(calendar.tradingDayAt(venue, now), now);
       if (stopped) return;

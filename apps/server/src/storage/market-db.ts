@@ -317,6 +317,25 @@ export function loadCorporateActions(db: DatabaseSync, instrument: InstrumentId)
     });
 }
 
+/** 伺服器從參考價看出來的事件（source 是 core）有哪幾天。 */
+export function coreActionDays(db: DatabaseSync): TradingDay[] {
+  return (db.prepare("SELECT DISTINCT trading_day FROM corporate_action WHERE source = 'core' ORDER BY trading_day").all() as { trading_day: string }[]).map((r) => r.trading_day);
+}
+
+/**
+ * 拿掉伺服器從參考價看出來、前一個交易日那一檔沒有成交（那天沒有量大於 0 的日 K）的事件（docs/tasks/results/skeleton.md 第 21 項：
+ * 那種參考價是交易所照最後揭示的買賣價調整的，不是除權息）。prevDays：事件那天 → 前一個交易日。回傳拿掉的筆數；別的來源的不動。
+ */
+export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, prevDays: Readonly<Record<TradingDay, TradingDay>>): number {
+  const drop = db.prepare(`DELETE FROM corporate_action WHERE source = 'core' AND trading_day = ? AND NOT EXISTS (
+    SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.trading_day = ? AND b.volume > 0)`);
+  let dropped = 0;
+  inTransaction(db, () => {
+    for (const [day, prev] of Object.entries(prevDays)) dropped += Number(drop.run(day, prev).changes);
+  });
+  return dropped;
+}
+
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
 
 /** 每一檔在 before 之前（不含）最後一根日 K 的收盤：換日時看參考價有沒有變（伺服器剛啟動、記憶體裡沒有前一天的快照時用）。 */

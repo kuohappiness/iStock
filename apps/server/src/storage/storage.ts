@@ -85,6 +85,10 @@ export interface Storage {
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
   /** 每一檔在 before 之前最後一根日 K 的收盤。 */
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
+  /** 伺服器從參考價看出來的事件有哪幾天。 */
+  coreActionDays(): Promise<TradingDay[]>;
+  /** 拿掉伺服器看出來、前一個交易日那一檔沒有成交的事件（prevDays：事件那天 → 前一個交易日）；回傳筆數。 */
+  dropCoreActionsWithoutPrevTrade(prevDays: Readonly<Record<TradingDay, TradingDay>>): Promise<number>;
   /** 歷史資料的來源（交易所、K 棒資料模組）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
   /**
@@ -421,6 +425,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     saveCorporateActions: (actions) => request({ type: 'actions.save', actions: [...actions] }),
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
     lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
+    coreActionDays: () => request({ type: 'actions.core-days' }),
+    dropCoreActionsWithoutPrevTrade: (prevDays) => request({ type: 'actions.drop-core-without-prev-trade', prevDays: { ...prevDays } }),
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
     pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),
