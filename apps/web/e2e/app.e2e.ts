@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { decodeSnapshots, summarizePerf } from '@istock/sdk';
 import type { PerfGroup, PerfReport, Snapshot } from '@istock/sdk';
-import { addToWatchlist, at, chooseMode, DESKTOP, klineLabel, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, chooseMode, DESKTOP, klineLabel, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const HISTORY = symbols(5);
@@ -47,10 +47,14 @@ test('5-1 沒配對時出現配對頁；配對後出現預設的版面', async (
   page.on('websocket', (ws) => ws.on('framereceived', (f) => {
     if (typeof f.payload === 'string') { try { frames.push(JSON.parse(f.payload)); } catch { /* 不是 JSON */ } }
   }));
-  for (const [type, link] of [['watchlist', 'A'], ['kline', 'A'], ['quote', 'A'], ['book', 'A'], ['trades', 'A'], ['quote', 'B']] as const) {
+  // 預設版面（docs/tasks/desktop-layout.md 第 1 段）：自選股、K 線、左下一組分頁（今日走勢在最前面）
+  for (const [type, link] of [['watchlist', 'A'], ['kline', 'A'], ['intraday', 'A']] as const) {
     await panel(type, link).waitFor({ timeout: 10_000 });
   }
   await page.waitForSelector('.status [data-kind]');
+  // 後面的測試要用報價 A、報價 B：在編輯版面加進來（預設版面沒有）
+  await addDesktopPanel(page, 'quote', 'A');
+  await addDesktopPanel(page, 'quote', 'B');
 });
 
 test('5-2 自選股 100 檔在跳動；行情時鐘停住後，每一列和伺服器的快照或那一刻的成交一樣', async () => {
@@ -119,9 +123,12 @@ test('5-3 群組 A 按方向鍵：A 的報價、五檔、逐筆、K 線換成新
   touched.add(now);
   const symbol = now.split(':')[1]!;
   await page.waitForFunction((s) => document.querySelector('[data-panel="quote"][data-link="A"] .qt-symbol')?.textContent === s, symbol);
-  await page.waitForFunction(() => document.querySelectorAll('[data-panel="book"][data-link="A"] tbody tr').length >= 5);
   const label = await waitLabel(new RegExp(`${now} .*，\\d+ 根`));
   assert.match(label, /K 線圖：SIM:A00\d /);
+  // 五檔、逐筆疊在左下那組分頁裡：點標籤才看得到
+  await showTab(page, '五檔');
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="book"][data-link="A"] tbody tr').length >= 5);
+  await showTab(page, '逐筆');
   await page.waitForFunction(() => document.querySelector('[data-panel="trades"][data-link="A"] tbody tr') !== null, null, { timeout: 15_000 });
   assert.equal(await panel('quote', 'B').locator('.qt-symbol').textContent(), bQuote);
 });
@@ -258,9 +265,11 @@ test('5-9 資料是不是活的：來源斷線時上方顯示、價格變灰；�
 });
 
 test('5-12 沒打開的面板不下載它的程式；打開後才有', async () => {
-  // 關掉逐筆面板，重新載入：網路紀錄裡沒有 mod-trades
+  // 關掉逐筆面板（編輯版面才關得掉），重新載入：網路紀錄裡沒有 mod-trades
+  await page.locator('.layout-lock').click();
   await page.locator('.dv-tab', { hasText: '逐筆' }).hover();
   await page.locator('.dv-tab', { hasText: '逐筆' }).locator('.dv-default-tab-action').click();
+  await page.locator('.layout-lock').click();
   await page.waitForFunction(() => !document.querySelector('[data-panel="trades"]'));
   const urls: string[] = [];
   const onRequest = (r: { url(): string }) => urls.push(r.url());
@@ -270,9 +279,7 @@ test('5-12 沒打開的面板不下載它的程式；打開後才有', async () 
   await page.waitForTimeout(1000);
   assert.ok(!urls.some((u) => /mod-trades/.test(u)), '逐筆的模組沒有下載');
   assert.ok(urls.some((u) => /mod-kline-chart/.test(u)));
-  await page.selectOption('select[aria-label="新增面板"]', 'trades');
-  await page.click('.add-panel button:has-text("加入")');
-  await panel('trades').waitFor();
+  await addDesktopPanel(page, 'trades');
   page.off('request', onRequest);
   assert.ok(urls.some((u) => /mod-trades/.test(u)), '打開後才下載');
 });
@@ -346,17 +353,13 @@ test('電腦的版面高度有半個像素時不會一直跳（Windows 的捲軸
   }
 });
 
-test('預設版面：寬的畫面自選股 380、報價 300；窄的（iPad 直放 820）K 線至少留 300；在設定頁重新整理才建立的預設版面也一樣', async () => {
+test('預設版面：左欄 1600 寬時 256、窄的（iPad 直放 820）200、K 線佔滿剩下的；在設定頁重新整理才建立的預設版面也一樣', async () => {
   const width = (p: Page, panel: string) => p.locator(`[data-panel="${panel}"][data-link="A"]`).first().evaluate((el) => el.getBoundingClientRect().width);
-  for (const [viewport, check] of [
-    [{ width: 1600, height: 900 }, async (p: Page) => {
-      assert.ok(Math.abs((await width(p, 'watchlist')) - 380) <= 4, `自選股約 380（${await width(p, 'watchlist')}）`);
-      assert.ok(Math.abs((await width(p, 'quote')) - 300) <= 4, `報價約 300（${await width(p, 'quote')}）`);
-    }],
-    [{ width: 820, height: 1180 }, async (p: Page) => {
-      assert.ok((await width(p, 'kline')) >= 300, `K 線至少 300（${await width(p, 'kline')}）`);
-    }],
-  ] as const) {
+  for (const [viewport, side] of [[{ width: 1600, height: 900 }, 256], [{ width: 820, height: 1180 }, 200]] as const) {
+    const check = async (p: Page) => {
+      assert.ok(Math.abs((await width(p, 'watchlist')) - side) <= 4, `自選股約 ${side}（${await width(p, 'watchlist')}）`);
+      assert.ok(Math.abs((await width(p, 'kline')) - (viewport.width - side)) <= 6, `K 線佔滿剩下的（${await width(p, 'kline')}）`);
+    };
     const { context: own, page: p, errors: errs } = await pairedPage(browser, server, { ...DESKTOP, viewport });
     try {
       await p.waitForSelector('[data-panel="kline"][data-link="A"]');

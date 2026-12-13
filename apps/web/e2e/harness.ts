@@ -197,6 +197,33 @@ export async function chooseMode(kline: Locator, mode: string): Promise<void> {
   await kline.locator(`[data-more-mode="${mode}"]`).click();
 }
 
+/** 電腦版：點鎖頭打開編輯版面，加一個面板（加在最右邊一欄），再點鎖頭鎖回去（docs/tasks/desktop-layout.md 第 1 段）。
+ *  預設版面拿掉了報價面板與群組 B，要用它們的測試先這樣加。 */
+export async function addDesktopPanel(page: Page, type: string, link = 'A'): Promise<void> {
+  const before = await page.locator(`[data-panel="${type}"][data-link="${link}"]`).count();
+  await page.locator('.layout-lock').click();
+  await page.selectOption('select[aria-label="新增面板"]', type);
+  await page.selectOption('select[aria-label="連動群組"]', link);
+  await page.click('.add-panel button:has-text("加入")');
+  await page.locator('.layout-lock').click();
+  await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length > n, [`[data-panel="${type}"][data-link="${link}"]`, before] as const);
+}
+
+/** 電腦版：點左下那組分頁的標籤（今日走勢、五檔、逐筆、到價提醒）。 */
+export async function showTab(page: Page, title: string): Promise<void> {
+  await page.locator('.dv-tab', { hasText: new RegExp(`^${title}$`) }).click();
+}
+
+/** 電腦版：在編輯版面關掉左下那組分頁裡的一塊（點它的標籤、按 ×），再鎖回去。 */
+export async function closeTab(page: Page, title: string): Promise<void> {
+  await page.locator('.layout-lock').click();
+  const tab = page.locator('.dv-tab', { hasText: new RegExp(`^${title}$`) });
+  await tab.click();
+  await tab.locator('.dv-default-tab-action').click();
+  await page.locator('.layout-lock').click();
+  await tab.waitFor({ state: 'detached' });
+}
+
 export const klineLabel = (page: Page, link = 'A') => page.locator(`[data-panel="kline"][data-link="${link}"] .kl-chart`).getAttribute('aria-label');
 
 export const symbols = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `A${String(from + i).padStart(3, '0')}`);

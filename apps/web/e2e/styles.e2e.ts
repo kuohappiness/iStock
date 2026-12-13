@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { decodeSnapshots, encodeSnapshots } from '@istock/sdk';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, closeTab, DESKTOP, launchBrowser, pairedPage, showTab, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -179,6 +179,8 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
   const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {
     await openChart(page);
+    // 五檔疊在左下那組分頁裡（docs/tasks/desktop-layout.md 第 1 段）：點標籤才看得到
+    await showTab(page, '五檔');
     const names = ['--up', '--down', '--limit-up', '--limit-down', '--flash-up', '--flash-down', '--chart-up', '--chart-down', '--chart-volume-up', '--chart-volume-down'];
     const read = () => Promise.all(names.map((n) => token(page, n)));
     const bookColors = () => page.evaluate(() => {
@@ -216,8 +218,8 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
     const { context, page, errors } = await pairedPage(browser, server, { ...layout, serviceWorkers: 'block', colorScheme: 'dark' });
     try {
       if (name === 'desktop') {
-        // 電腦：先把五檔面板關掉、重新整理，看盤區就不會載入五檔的樣式，預覽要自己載（loadStyles）
-        await page.locator('.dv-tab', { hasText: '五檔' }).locator('.dv-default-tab-action').click();
+        // 電腦：先把五檔面板關掉（編輯版面才關得掉）、重新整理，看盤區就不會載入五檔的樣式，預覽要自己載（loadStyles）
+        await closeTab(page, '五檔');
         await page.waitForTimeout(500);
         await page.reload();
         await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
@@ -411,6 +413,8 @@ test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面�
     const { context, page } = await pairedPage(browser, server, { ...options, serviceWorkers: 'block', colorScheme: 'dark' });
     try {
       await addToWatchlist(page, symbols(5));
+      // 電腦、iPad：報價面板不在預設版面，五檔疊在左下那組分頁裡（docs/tasks/desktop-layout.md 第 1 段）
+      if (name !== 'iphone') { await addDesktopPanel(page, 'quote'); await showTab(page, '五檔'); }
       await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').first().click();
       await page.waitForFunction(() => document.querySelector('[data-panel="quote"] [data-testid=quote-last]')?.getAttribute('data-value') !== '', null, { timeout: 15_000 });
       // 量法本身抓得到重疊：在報價面板放兩段疊在一起的字，要被列出來
@@ -755,6 +759,8 @@ test('B1-2-4 一個模組的檔下載失敗：那個面板寫出錯誤與重新�
   const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block' });
   try {
     const cookies = (await context.cookies()).map((c) => c.value).filter((v) => v.length >= 8);
+    // 報價面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段）：先加進來（版面存著，重新整理後還在）
+    await addDesktopPanel(page, 'quote');
     let block = true;
     await page.route('**/assets/mod-quote-*.js', (route) => (block ? route.abort('connectionrefused') : route.continue()));
     await page.reload();
@@ -780,6 +786,7 @@ test('B1-2-4 一個模組的檔下載失敗：那個面板寫出錯誤與重新�
 test('B1-2-4 模組的檔下載到了、建立面板時丟錯：那個面板寫「出了錯」，不是下載失敗；其他面板照常', async () => {
   const { context, page } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block' });
   try {
+    await addDesktopPanel(page, 'quote');
     let replaced = 0;
     // 報價面板建立到一半丟錯（模組的檔照常載入，工廠函式跑到一半）。
     await page.route('**/assets/mod-quote-*.js', async (route) => {

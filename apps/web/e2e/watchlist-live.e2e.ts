@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -355,10 +355,7 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await button('auto').click();
   await waitFor(async () => (await stored()) === 'auto', '收尾：改回自動');
   // 同一組開在兩個面板：一邊在等結果，另一邊也鎖著、按了不送（第 2 段留下的技術債）
-  await desk.page.locator('[data-panel="quote"][data-link="B"]').click();
-  await desk.page.selectOption('select[aria-label="新增面板"]', 'watchlist');
-  await desk.page.selectOption('select[aria-label="連動群組"]', 'B');
-  await desk.page.click('.add-panel button:has-text("加入")');
+  await addDesktopPanel(desk.page, 'watchlist', 'B');
   const wlB = desk.page.locator('[data-panel="watchlist"][data-link="B"]');
   await wlB.waitFor();
   await wlB.locator('.wl-edit').click();
@@ -411,7 +408,9 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await waitFor(async () => (await g3.locator('.wl-group-live').getAttribute('aria-label')) === '「第三組」的即時設定', '改回原本的名字');
   // 關掉加的那個面板、原本的離開編輯，後面的測試照舊
   const groupB = wlB.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " dv-groupview ")][1]');
+  await desk.page.locator('.layout-lock').click();
   await groupB.locator('.dv-tab.dv-active-tab .dv-default-tab-action').click();
+  await desk.page.locator('.layout-lock').click();
   await waitFor(async () => (await desk.page.locator('[data-panel="watchlist"]').count()) === 1, '關掉加的面板');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);

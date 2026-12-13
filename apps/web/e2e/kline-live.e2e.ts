@@ -6,7 +6,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, at, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -20,6 +20,8 @@ before(async () => {
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, DESKTOP));
   await addToWatchlist(page, symbols(12));
+  // 報價面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段）：重新連上的測試要看它
+  await addDesktopPanel(page, 'quote');
 });
 after(async () => {
   await context?.close();

@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page, Request, Route } from 'playwright';
-import { addToWatchlist, at, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, chooseMode, closeTab, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const HISTORY = symbols(7);
@@ -22,6 +22,8 @@ before(async () => {
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, DESKTOP));
   await addToWatchlist(page, HISTORY);
+  // 今日走勢（預設版面左下的分頁）也拿今天的 1 分 K：這裡數的是 K 線圖自己發的請求，先關掉（docs/tasks/desktop-layout.md 第 1 段）
+  await closeTab(page, '今日走勢');
   await row('A001').click();
 });
 after(async () => {
@@ -316,11 +318,8 @@ test('拿 K 線的請求剛好失敗（iPhone 剛打開、私人網路還在接�
 });
 
 test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請求、跨級只補多的那段；重新整理後各自還是原本的週期', async () => {
-  // 先點左下的報價 B，讓新的面板加在那一組（不蓋住原本的 K 線圖）
-  await page.locator('[data-panel="quote"][data-link="B"]').click();
-  await page.selectOption('select[aria-label="新增面板"]', 'kline');
-  await page.selectOption('select[aria-label="連動群組"]', 'A');
-  await page.click('.add-panel button:has-text("加入")');
+  // 編輯版面加的面板放在最右邊一欄（不蓋住原本的 K 線圖）
+  await addDesktopPanel(page, 'kline');
   await until(async () => klines().count(), (n) => n === 2, '兩個 K 線面板');
   await waitChart(klines().nth(1), '1m');
 
@@ -344,9 +343,9 @@ test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請�
   // 同一級（2 分與 3 分）
   const same = await switchCounting('2m', '3m', 'A006');
   assert.equal(same.length, 1, `同一級只發一個分 K 請求（${same.length}）`);
-  // 跨級（1 分與 15 分）：第二個只拿多出來的那段。畫面上排第二的面板先拿（版面的順序），所以 1 分放在那一個；
+  // 跨級（1 分與 15 分）：第二個只拿多出來的那段。先加進群組的面板先拿（原本的 K 線圖；編輯版面加的在最右邊、後拿），所以 1 分放在那一個；
   // 順序反過來時 15 分先拿 20 天、1 分直接用，只有一個請求，這裡會失敗而不是靜靜地空過。
-  const cross = await switchCounting('15m', '1m', 'A007');
+  const cross = await switchCounting('1m', '15m', 'A007');
   assert.equal(cross.length, 2, `跨級兩個請求（${cross.length}）`);
   assert.equal(cross.filter((u) => u.searchParams.get('to') === null).length, 1, '從頭拿的只有一個');
   const [whole, extra] = cross[0]!.searchParams.get('to') === null ? cross : [cross[1]!, cross[0]!];
@@ -357,8 +356,8 @@ test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請�
   await page.reload();
   await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
   await until(async () => klines().count(), (n) => n === 2, '兩個 K 線面板');
-  await waitChart(klines().nth(0), '15m');
-  await waitChart(klines().nth(1), '1m');
+  await waitChart(klines().nth(0), '1m');
+  await waitChart(klines().nth(1), '15m');
 
   // 一個面板釘選、另一個面板之後切週期：釘選不被蓋回去
   await klines().nth(0).locator('.kl-more-toggle').click();
@@ -424,10 +423,7 @@ test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設',
     const old = JSON.parse(localStorage.getItem('istock.kline') ?? '{}') as Record<string, unknown>;
     localStorage.setItem('istock.kline', JSON.stringify({ ...old, chosen: '30m' }));
   });
-  await page.locator('[data-panel="quote"][data-link="A"]').click();
-  await page.selectOption('select[aria-label="新增面板"]', 'kline');
-  await page.selectOption('select[aria-label="連動群組"]', 'A');
-  await page.click('.add-panel button:has-text("加入")');
+  await addDesktopPanel(page, 'kline');
   await until(async () => (await klines().locator('.kl-chart').evaluateAll((hs) => hs.map((h) => h.getAttribute('data-interval')))),
     (all) => all.includes('30m'), '新的面板是 30 分');
   assert.deepEqual(errors, []);
@@ -436,10 +432,7 @@ test('B1-1-8 新開的 K 線面板用舊的 istock.kline 存的週期當預設',
 test('K 線往左拖（看更新的）拖到最新一根就停住，右邊不留未來的空位；可以在「更多」關掉，所有 K 線面板一起換（使用者 2026-12-09）', async () => {
   // 要兩個 K 線面板（前面的測試已經加過；單獨跑這一條時這裡加）
   if ((await klines().count()) < 2) {
-    await page.locator('[data-panel="quote"][data-link="B"]').click();
-    await page.selectOption('select[aria-label="新增面板"]', 'kline');
-    await page.selectOption('select[aria-label="連動群組"]', 'A');
-    await page.click('.add-panel button:has-text("加入")');
+    await addDesktopPanel(page, 'kline');
     await until(async () => klines().count(), (n) => n >= 2, '兩個 K 線面板');
   }
   const [one, other] = [kline(), klines().nth(1)];
