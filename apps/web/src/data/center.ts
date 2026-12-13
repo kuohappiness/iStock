@@ -17,6 +17,7 @@ import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
+import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
 import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
@@ -29,6 +30,8 @@ const REFETCH_ON = new Set(['staleRevision', 'unknownGroup', 'notSameItems', 'gr
 
 /** 💡 最近看過的留幾檔用 recent 的用途訂著（切回來時馬上有即時資料）。 */
 export const RECENT_SUBSCRIBED = 5;
+/** 💡 選了一檔、停多久才算「看過」（自選股第 5 段的最近看過；方向鍵一路掃過去的不算）。 */
+export const VIEWED_DWELL_MS = 2000;
 /** 💡 預先載入的同時最多幾檔。 */
 export const PRELOAD_SUBSCRIBED = 2;
 /** 一則訂閱的訊息最多幾檔（伺服器的 SessionLimits.maxInstruments）：自選股分批送。 */
@@ -140,6 +143,11 @@ export class DataCenter implements DeviceData {
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
   readonly #actionListeners = new Map<InstrumentId, Set<() => void>>();
   readonly #watchlistListeners = new Set<() => void>();
+  /** 自動群組（自選股第 5 段）：模組提供的唯讀群組；內容變了照自選股變了處理（重訂正在看的、叫 onChange）。 */
+  readonly autoGroups = new AutoGroups(() => this.#watchlistChanged());
+  /** 看過一檔（停 VIEWED_DWELL_MS 以上）的訂閱者與還在等的計時。 */
+  readonly #viewedListeners = new Set<(id: InstrumentId) => void>();
+  readonly #viewedTimers = new Map<InstrumentId, ReturnType<typeof setTimeout>>();
   readonly #pendingOps = new Map<string, (result: { ok: boolean; reason?: string }) => void>();
   readonly #dirty = new Set<InstrumentId>();
   #frame = 0;
@@ -555,6 +563,16 @@ export class DataCenter implements DeviceData {
     const added = next.filter((id) => !before.includes(id));
     if (!removed.length && !added.length) return;
     this.#wants.viewing = next;
+    // 看過（自選股第 5 段）：選著停夠久才算；換走了就不算
+    for (const id of removed) { clearTimeout(this.#viewedTimers.get(id)); this.#viewedTimers.delete(id); }
+    for (const id of added) {
+      this.#viewedTimers.set(id, setTimeout(() => {
+        this.#viewedTimers.delete(id);
+        for (const fn of [...this.#viewedListeners]) {
+          try { fn(id); } catch (error) { console.error('看過一檔的訂閱丟錯', error); }
+        }
+      }, VIEWED_DWELL_MS));
+    }
     if (added.length) this.#connection.send({ type: 'subscribe', purpose: 'viewing', instruments: added });
     // 剛看過的放進 recent（最多 5 檔），擠出去的退訂。
     let recent = [...removed, ...this.#wants.recent.filter((id) => !removed.includes(id))].filter((id) => !next.includes(id));
@@ -631,7 +649,8 @@ export class DataCenter implements DeviceData {
     const shownGroups = new Set([...this.#viewers.values()].map((v) => v.group));
     const wanted: InstrumentId[] = [];
     const seen = new Set<InstrumentId>();
-    for (const g of this.#watchlist.groups) {
+    // 自動群組（第 5 段）一樣訂：伺服器不認得它的 id（不在 watchlist.viewing 裡），這幾檔排在自選股這一類的第 0 層（不在伺服器清單裡的都是）
+    for (const g of [...this.#watchlist.groups, ...this.autoGroups.views()]) {
       if (!shownGroups.has(g.id)) continue;
       for (const id of g.items) if (!seen.has(id)) { seen.add(id); wanted.push(id); }
     }
@@ -656,7 +675,7 @@ export class DataCenter implements DeviceData {
   // ---- 自選股 ----
 
   #watchlistChanged(): void {
-    this.#watchlistIds = new Set(this.#watchlist.groups.flatMap((g) => g.items));
+    this.#watchlistIds = new Set([...this.#watchlist.groups, ...this.autoGroups.views()].flatMap((g) => g.items));
     this.#syncWatchlistStreams();
     // 一個訂閱的丟錯不擋其他的（第 5 輪查核）
     for (const fn of this.#watchlistListeners) {
@@ -775,11 +794,13 @@ export class DataCenter implements DeviceData {
         const hidden = this.#hiddenItems(g.id);
         return { id: g.id, name: g.name, revision: g.revision, live: g.live ?? 'auto', items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, removing: hidden.size ? g.items.filter((id) => hidden.has(id)) : [] };
       }),
+    autoGroups: () => this.autoGroups.views(),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
     current: () => {
       const visible = this.watchlist.groups();
-      return visible.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
+      // 自動群組也算（第 5 段：☆ 看到目前是自動群組時直接打開群組清單）
+      return visible.some((g) => g.id === this.#currentGroup) || this.autoGroups.has(this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
     },
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
     viewer: () => {
@@ -831,10 +852,12 @@ export class DataCenter implements DeviceData {
     shownOrder: () => {
       const group = this.watchlist.current();
       if (this.#shown && this.#shown.groupId === group) return this.#shown.ids;
-      return this.watchlist.groups().find((g) => g.id === group)?.items ?? [];
+      return [...this.watchlist.groups(), ...this.autoGroups.views()].find((g) => g.id === group)?.items ?? [];
     },
     setShownOrder: (groupId, ids) => { this.#shown = { groupId, ids: [...ids] }; },
     add: async (groupId, text) => {
+      // 自動群組唯讀（第 5 段）：不送
+      if (isAutoGroupId(groupId)) return { ok: false, reason: 'autoGroup' };
       const id = this.resolve(text);
       if (!id) return { ok: false, reason: '找不到這個代號' };
       let group = groupId ?? this.watchlist.groups()[0]?.id;
@@ -856,7 +879,7 @@ export class DataCenter implements DeviceData {
       }
       return this.#watchlistCommand({ op: 'add', groupId: group, instrument: id });
     },
-    remove: (groupId, instrument) => this.#watchlistCommand({ op: 'remove', groupId, instrument }),
+    remove: async (groupId, instrument) => (isAutoGroupId(groupId) ? { ok: false, reason: 'autoGroup' } : this.#watchlistCommand({ op: 'remove', groupId, instrument })),
     removeItems: (groupId, instruments, options) => this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(instruments), ...(options?.moveTo !== undefined ? { moveTo: options.moveTo } : {}) }),
     resolve: (text) => this.resolve(text),
     createGroup: async (name) => {
@@ -957,6 +980,11 @@ export class DataCenter implements DeviceData {
   onStale(fn: (scope: StaleScope) => void): () => void {
     this.#staleListeners.add(fn);
     return () => this.#staleListeners.delete(fn);
+  }
+
+  onViewed(fn: (id: InstrumentId) => void): () => void {
+    this.#viewedListeners.add(fn);
+    return () => this.#viewedListeners.delete(fn);
   }
 
   onAction(id: InstrumentId, fn: () => void): () => void {

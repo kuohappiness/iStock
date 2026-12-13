@@ -12,7 +12,7 @@ import { DataCenter } from './data/center.ts';
 import { Cache, deleteAllCaches, expired } from './data/idb.ts';
 import { BoardNav } from './layout/nav.ts';
 import { Links } from './links.ts';
-import { indicatorList, loadIndicator } from './modules.ts';
+import { groupTypes, indicatorList, loadGroup, loadIndicator } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
 import { APPEARANCE_KEY } from './theme.ts';
@@ -98,6 +98,8 @@ export async function boot(target: HTMLElement): Promise<void> {
     },
     onIncompatible: () => { document.body.dataset.incompatible = '1'; },
   });
+  // 自動群組（自選股第 5 段）：開 App 時就建好提供者（例如最近看過要一直記），不等自選股面板打開
+  void center.autoGroups.start(groupTypes, loadGroup, (module) => ({ data: center, settings: center.settingsFor(module) }));
   const recorder = new PerfRecorder({
     marketNow: () => center.now(),
     rttMs: () => center.rttMs(),

@@ -9,13 +9,14 @@ import { addToNewGroup, changeGroup, clickStar, groupsWith, setInGroup } from '.
 const T = (code: string): InstrumentId => `TW:${code}`;
 interface Group { id: string; name: string; items: InstrumentId[] }
 
-function fakeAccess(groups: Group[], options: { current?: string; rejectAdd?: (groupId: string) => string | undefined } = {}) {
+function fakeAccess(groups: Group[], options: { current?: string; rejectAdd?: (groupId: string) => string | undefined; auto?: Group[] } = {}) {
   const calls: string[] = [];
   const find = (id: string | undefined) => groups.find((g) => g.id === id);
   let seq = 0;
   const access = {
     groups: (): WatchlistGroupView[] => groups.map((g) => ({ id: g.id, name: g.name, revision: 1, live: 'auto' as const, items: [...g.items] })),
-    current: () => (find(options.current) ? options.current : groups[0]?.id),
+    autoGroups: (): WatchlistGroupView[] => (options.auto ?? []).map((g) => ({ id: g.id, name: g.name, revision: 0, live: 'auto' as const, items: [...g.items], auto: 'test.module' })),
+    current: () => (find(options.current) || options.auto?.some((g) => g.id === options.current) ? options.current : groups[0]?.id),
     async add(groupId: string | undefined, id: string): Promise<WatchlistResult> {
       calls.push(`add ${groupId} ${id}`);
       let g = find(groupId ?? groups[0]?.id);
@@ -145,4 +146,15 @@ test('清單最下面新增群組：建好之後把這一檔放進去', async ()
   const r = await addToNewGroup(t.access, T('9105'), '新的');
   assert.deepEqual(r, { ok: true, groupId: 'new1' });
   assert.deepEqual(groupsWith(t.access, T('9105')), ['new1']);
+});
+
+test('自動群組（第 5 段）：目前看的是自動群組時點 ☆ 直接打開清單、什麼都不送；「已加過」只看一般群組', async () => {
+  const auto = [{ id: 'auto:test.module/recent', name: '最近看過', items: [T('9105')] }];
+  const t = fakeAccess(three(), { current: 'auto:test.module/recent', auto });
+  assert.deepEqual(await clickStar(t.access, T('9102')), { kind: 'open' });
+  assert.deepEqual(t.calls, []);
+  // 只在自動群組裡的那一檔不算加過：目前看一般群組時照常加進去
+  const u = fakeAccess(three(), { current: 'g2', auto });
+  assert.deepEqual(groupsWith(u.access, T('9105')), []);
+  assert.deepEqual(await clickStar(u.access, T('9105')), { kind: 'added', groupId: 'g2', name: '持有' });
 });

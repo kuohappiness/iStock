@@ -3,7 +3,7 @@
 // - 還沒在任何一組（☆ 空心）：點一下加進目前看的群組（沒有群組時主程式先建一個），跳出「已加入〈群組〉・改群組」。
 // - 已經在某一組（☆ 實心）：點了打開群組清單，不改任何一組（不會手滑移除）。
 // - 改群組：先加進新的那一組，伺服器回了成功才從原本那一組拿掉（中途失敗、或這台看到新的那一組已經有時，兩組都留著，不會不見）。
-// 自動群組（第 5 段）做好之後：目前看的是自動群組時直接打開清單，清單也不列自動群組。
+// 自動群組（第 5 段）：目前看的是自動群組時直接打開清單（加不進自動群組）；清單、「已加過」只看一般群組（groups() 本來就不列自動群組）。
 // 這個檔在 Node 也要載得了：不碰 DOM。
 import type { InstrumentId, WatchlistAccess, WatchlistResult } from '@istock/sdk';
 
@@ -24,6 +24,7 @@ export type StarClick =
 export async function clickStar(access: WatchlistAccess, id: InstrumentId): Promise<StarClick> {
   if (groupsWith(access, id).length) return { kind: 'open' };
   const groupId = access.current();
+  if (groupId !== undefined && access.autoGroups().some((g) => g.id === groupId)) return { kind: 'open' };
   if (groupId === undefined) {
     // 沒有群組：自己建一個「自選股」再加，提示寫的就是這次真的加進去的那一組（不從清單猜：另一台可能同時也建了一組；獨立查核第 1 輪）
     const created = await addToNewGroup(access, id, '自選股');

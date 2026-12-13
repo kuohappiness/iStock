@@ -94,6 +94,22 @@ test('小元件（自選股第 3 段）：位置要認得、載入時機對得�
   assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, widgets: { star: fn } }), []);
 });
 
+test('自動群組（自選股第 5 段）：載入時機對得上、只跑在裝置上；進入點要匯出 groups', () => {
+  const withRecent = (m: any) => { m.provides.groups = [{ id: 'recent', title: '最近看過' }]; m.activation.push('group:recent'); };
+  const ok = byId('istock.kline-chart');
+  withRecent(ok);
+  const result = checkManifest(ok);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  rejects('istock.kline-chart', (m) => { withRecent(m); m.activation.pop(); }, 'provides.groups.0.id', /group:recent/);
+  rejects('istock.kline-chart', (m) => { withRecent(m); m.activation.push('group:held'); }, 'activation.2', /沒有 held/);
+  rejects('istock.kline-chart', (m) => { withRecent(m); m.provides.groups[0].items = []; }, 'provides.groups.0');
+  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; m.provides.groups = [{ id: 'recent', title: '最近看過' }]; m.activation.push('group:recent'); }, 'runsOn', /自動群組/);
+  const manifest = (result as { manifest: Manifest }).manifest;
+  const fn = () => undefined;
+  assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn } })[0]!.message, /少匯出 groups\.recent/);
+  assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, groups: { recent: fn } }), []);
+});
+
 test('進入點少匯出或多匯出一個說明書裡的名稱', () => {
   const macd = checkManifest(byId('istock.indicator-macd'));
   assert.ok(macd.ok);

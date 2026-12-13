@@ -1,0 +1,16 @@
+{
+  "manifest": 0,
+  "id": "istock.recent",
+  "name": "最近看過",
+  "version": "0.1.0",
+  "description": "自選股的自動群組「最近看過」：個股頁、報價面板看過的股票，新的在前，每台裝置都一樣",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["group:recent"],
+  "provides": {
+    "groups": [
+      { "id": "recent", "title": "最近看過" }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}

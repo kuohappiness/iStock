@@ -1,0 +1,95 @@
+// 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：模組在說明書寫 provides.groups 與 group:<id>，主程式開 App 時就建好提供者，
+// 提供者用 setItems 換掉內容；自選股模組從 WatchlistAccess.autoGroups() 拿來顯示，不認得是哪個模組、內容從哪裡來（WL-5-3）。
+// - 唯讀：id 是 auto:<模組>/<群組>（伺服器的群組 id 只有英數與 _ -，不會撞到，誤送到伺服器也會被擋）；資料中心的 add、remove 這些指令看到就不送。
+// - 照說明書的順序排；建好了才列（載入失敗、建立丟錯的只少那一組，其他照常）。
+// - 提供者給的內容不信任：不是字串、格式不對的代碼略過，重複的只留第一個，最多 500 檔（一個群組的上限）。
+import { parseInstrumentId } from '@istock/sdk';
+import type { GroupContext, GroupProvider, GroupProviderFactory, InstrumentId, WatchlistGroupView } from '@istock/sdk';
+
+/** 一個自動群組最多幾檔（和一般群組的上限一樣）。 */
+export const AUTO_GROUP_MAX = 500;
+const PREFIX = 'auto:';
+
+export const autoGroupId = (module: string, id: string): string => `${PREFIX}${module}/${id}`;
+export const isAutoGroupId = (id: string | undefined): boolean => id !== undefined && id.startsWith(PREFIX);
+
+export interface AutoGroupType { id: string; title: string; module: string }
+
+/** 提供者給的清單整理成要顯示的：格式不對的略過、重複的只留第一個、最多 500 檔。 */
+export function cleanItems(items: unknown): InstrumentId[] {
+  if (!Array.isArray(items)) return [];
+  const out: InstrumentId[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (out.length >= AUTO_GROUP_MAX) break;
+    if (typeof item !== 'string' || item.length > 32 || seen.has(item)) continue;
+    try { parseInstrumentId(item as InstrumentId); } catch { continue; }
+    seen.add(item);
+    out.push(item as InstrumentId);
+  }
+  return out;
+}
+
+interface Entry { type: AutoGroupType; index: number; items: InstrumentId[]; provider?: GroupProvider; disposed: boolean }
+
+export class AutoGroups {
+  readonly #onChange: () => void;
+  #entries: Entry[] = [];
+  #views: WatchlistGroupView[] = [];
+  #disposed = false;
+
+  constructor(onChange: () => void) { this.#onChange = onChange; }
+
+  /** 建好了的自動群組（照說明書的順序）。 */
+  views(): readonly WatchlistGroupView[] { return this.#views; }
+
+  has(groupId: string | undefined): boolean { return groupId !== undefined && this.#views.some((g) => g.id === groupId); }
+
+  /**
+   * 建好每一個提供者（開 App 時一次）。context 給這個模組的資料與設定；載入或建立失敗的寫進主控台、略過那一組。
+   * 全部試過之後才回來（測試等這個）。
+   */
+  async start(types: readonly AutoGroupType[], load: (type: AutoGroupType) => Promise<GroupProviderFactory>, context: (module: string) => Omit<GroupContext, 'setItems'>): Promise<void> {
+    await Promise.all(types.map(async (type, index) => {
+      let factory: GroupProviderFactory;
+      try { factory = await load(type); } catch (error) { console.error('自動群組載入失敗', type.module, type.id, error); return; }
+      if (this.#disposed) return;
+      const entry: Entry = { type, index, items: [], disposed: false };
+      // 建立時（factory 還沒回來）就叫 setItems 的也收：先放進清單，建立丟錯再拿掉
+      this.#entries.push(entry);
+      this.#entries.sort((a, b) => a.index - b.index);
+      try {
+        entry.provider = factory({
+          ...context(type.module),
+          setItems: (items) => {
+            if (entry.disposed) return;
+            const next = cleanItems(items);
+            if (next.length === entry.items.length && next.every((x, i) => x === entry.items[i])) return;
+            entry.items = next;
+            this.#publish();
+          },
+        });
+      } catch (error) {
+        console.error('自動群組建立失敗', type.module, type.id, error);
+        entry.disposed = true;
+        this.#entries = this.#entries.filter((e) => e !== entry);
+      }
+      this.#publish();
+    }));
+  }
+
+  #publish(): void {
+    this.#views = this.#entries.map((e) => ({ id: autoGroupId(e.type.module, e.type.id), name: e.type.title, revision: 0, live: 'auto', items: e.items, auto: e.type.module }));
+    try { this.#onChange(); } catch (error) { console.error('自動群組的通知丟錯', error); }
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    for (const e of this.#entries) {
+      e.disposed = true;
+      try { e.provider?.dispose(); } catch (error) { console.error('自動群組收不掉', error); }
+    }
+    this.#entries = [];
+    this.#views = [];
+  }
+}

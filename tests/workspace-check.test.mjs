@@ -9,6 +9,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles, withoutPaths } from '../tools/workspace-check.mjs';
 import { checkColors } from '../tools/color-check.mjs';
+import { checkTsconfig } from '../tools/tsconfig-check.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOL = join(REPO, 'tools/workspace-check.mjs');
@@ -196,6 +197,46 @@ describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變
     assert.match(bad.stderr, /modules\/m\/src\/style\.css:2: color 寫死了顏色 #fff/);
     const repo = run(['colors']);
     assert.equal(repo.status, 0, repo.stderr);
+  });
+});
+
+describe('型別檢查的模組清單（技術債 R1-N7）：每個有程式的模組剛好被該用的設定涵蓋', () => {
+  const ROOT_TS = (exclude) => `{\n  // 註解\n  "include": ["modules/*/src"],\n  "exclude": ${JSON.stringify(exclude)}\n}\n`;
+  const WEB_TS = (include) => `{\n  // 註解\n  "extends": "../../tsconfig.json",\n  "include": ${JSON.stringify(include)}\n}\n`;
+  const mod = (runsOn) => JSON.stringify({ runsOn });
+  const repo = (exclude, include, extra = {}) => fakeRepo({
+    'tsconfig.json': ROOT_TS(exclude),
+    'apps/web/tsconfig.json': WEB_TS(include),
+    'modules/panel/manifest.json': mod(['device']), 'modules/panel/src/index.ts': '',
+    'modules/both/manifest.json': mod(['device', 'server']), 'modules/both/src/index.ts': '',
+    'modules/theme/manifest.json': mod(['device']),
+    ...extra,
+  });
+  test('兩邊都寫對的通過；只有說明書的模組不用寫', () => {
+    assert.deepEqual(checkTsconfig(repo(['apps/web/src', 'modules/panel'], ['src', '../../modules/panel/src', '../../modules/both/src'])), []);
+  });
+  test('新的畫面模組漏寫任何一邊都擋', () => {
+    const extra = { 'modules/fresh/manifest.json': mod(['device']), 'modules/fresh/src/index.ts': '' };
+    const both = checkTsconfig(repo(['modules/panel'], ['../../modules/panel/src', '../../modules/both/src'], extra));
+    assert.equal(both.length, 2);
+    assert.match(both.join('\n'), /include 少了 "\.\.\/\.\.\/modules\/fresh\/src"/);
+    assert.match(both.join('\n'), /exclude 少了 "modules\/fresh"/);
+    assert.equal(checkTsconfig(repo(['modules/panel', 'modules/fresh'], ['../../modules/panel/src', '../../modules/both/src'], extra)).length, 1);
+    assert.equal(checkTsconfig(repo(['modules/panel'], ['../../modules/panel/src', '../../modules/both/src', '../../modules/fresh/src'], extra)).length, 1);
+  });
+  test('也跑在伺服器上的不能被根目錄排除；寫到不存在的模組也擋', () => {
+    assert.match(checkTsconfig(repo(['modules/panel', 'modules/both'], ['../../modules/panel/src', '../../modules/both/src'])).join('\n'), /exclude 不能有 "modules\/both"/);
+    const gone = checkTsconfig(repo(['modules/panel', 'modules/gone'], ['../../modules/panel/src', '../../modules/both/src', '../../modules/old/src']));
+    assert.equal(gone.length, 2);
+    assert.match(gone.join('\n'), /"modules\/gone" 不存在/);
+    assert.match(gone.join('\n'), /"\.\.\/\.\.\/modules\/old\/src" 不存在/);
+  });
+  test('指令：tsconfig 有問題 exit 1；repo 本身通過', () => {
+    const bad = run(['tsconfig', '--root', repo([], ['../../modules/both/src'])]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /modules\/panel/);
+    const ok = run(['tsconfig']);
+    assert.equal(ok.status, 0, ok.stderr);
   });
 });
 

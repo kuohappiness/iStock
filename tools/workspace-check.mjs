@@ -1,5 +1,5 @@
 // pnpm check：產品程式的檢查（docs/tasks/skeleton.md 第 1 段），CI 也跑。
-//   node tools/workspace-check.mjs                 六項都查
+//   node tools/workspace-check.mjs                 七項都查
 //   node tools/workspace-check.mjs boundary        模組邊界（tools/boundary.mjs）
 //   node tools/workspace-check.mjs platform        只有某個作業系統才有的程式集中在每個套件的 src/platform/（tools/boundary.mjs）
 //   node tools/workspace-check.mjs manifests       每份 manifest.json 過 packages/model 的定義，進入點匯出的名稱和 provides 對得上
@@ -7,6 +7,7 @@
 //   node tools/workspace-check.mjs fixtures --write  照產生器重寫（改了產生器、確認是刻意的之後才用）
 //   node tools/workspace-check.mjs codes           測試資料夾裡不准有真的市場的股票代號（D-002 第 7 點 C 批）
 //   node tools/workspace-check.mjs colors          外殼與模組的樣式、程式裡不准寫死顏色，只讀樣式變數（第一批 B1-2-1，tools/color-check.mjs）
+//   node tools/workspace-check.mjs tsconfig        每個有程式的模組剛好被該用的型別檢查設定涵蓋（tools/tsconfig-check.mjs，技術債 R1-N7）
 //   --root <資料夾>                                 查別的資料夾（測試用），預設是這個 repo
 // 有問題時每個寫一行、exit 1；不認得的參數 exit 2。說明書的檢查要先 pnpm install（用到 Zod），其他幾項只用 Node 內建的模組。
 // 檢查會載入模組的進入點與 fixture 的產生器：它們呼叫 process.exit 時算沒通過，留下計時器時也照樣結束。
@@ -16,12 +17,13 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkBoundary, checkPlatform, moduleDirs } from './boundary.mjs';
 import { checkColors } from './color-check.mjs';
+import { checkTsconfig } from './tsconfig-check.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SKIP_DIRS = new Set(['node_modules', '.git', '.local', 'dist']);
 const TEST_DIRS = new Set(['tests', 'test', '__tests__']);
 const posixPath = (path) => path.split(sep).join('/');
-const COMMANDS = ['boundary', 'platform', 'manifests', 'fixtures', 'codes', 'colors'];
+const COMMANDS = ['boundary', 'platform', 'manifests', 'fixtures', 'codes', 'colors', 'tsconfig'];
 
 /**
  * 錯誤訊息的第一行，本機路徑換掉（Node 的訊息常帶絕對路徑，Windows 的路徑裡有使用者名稱；S7）：
@@ -159,7 +161,7 @@ export function checkTestCodes(root) {
   return problems;
 }
 
-const USAGE = '用法：node tools/workspace-check.mjs [boundary] [platform] [manifests] [fixtures [--write]] [codes] [colors] [--root <資料夾>]';
+const USAGE = '用法：node tools/workspace-check.mjs [boundary] [platform] [manifests] [fixtures [--write]] [codes] [colors] [tsconfig] [--root <資料夾>]';
 
 export async function main(argv) {
   let root = REPO;
@@ -188,6 +190,7 @@ export async function main(argv) {
   await step('fixtures', () => checkFixtures(root, { write }));
   await step('codes', () => checkTestCodes(root));
   await step('colors', () => checkColors(root));
+  await step('tsconfig', () => checkTsconfig(root));
   console.error(count ? `沒通過：${count} 個問題` : '通過');
   return count ? 1 : 0;
 }

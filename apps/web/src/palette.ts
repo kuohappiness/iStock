@@ -112,6 +112,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       ? groups.map((g) => new Option(`${g.name}（${g.items.length}）`, g.id))
       : [new Option('自選股（新建）', '')];
     groupSelect.replaceChildren(...options);
+    // 目前看的是自動群組（第 5 段）時不在選單裡：落到第一個一般群組
     const preferred = groups.some((g) => g.id === keep) && dialog.open ? keep : deps.watchlist.current() ?? '';
     groupSelect.value = preferred;
     if (groupSelect.selectedIndex < 0) groupSelect.selectedIndex = 0;
