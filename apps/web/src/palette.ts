@@ -126,9 +126,9 @@ export function createPalette(deps: PaletteDeps): Palette {
   const render = () => {
     const query = input.value;
     const typed = query.trim() !== '';
-    // 一串代號：兩個以上認得的代號才算（商品名稱裡有空白的，例如「Sample Fund」，照原本的搜尋；獨立查核第 2 輪）
+    // 一串代號：兩個以上不同的、認得的代號才算（商品名稱裡有空白的，例如「Sample Fund」，照原本的搜尋；獨立查核第 2 輪）
     const codes = splitCodes(query);
-    if (codes.length >= 2 && codes.filter((c) => deps.watchlist.resolve(c)).length >= 2) {
+    if (codes.length >= 2 && new Set(codes.map((c) => deps.watchlist.resolve(c)).filter((id) => id !== undefined)).size >= 2) {
       const group = deps.watchlist.groups().find((g) => g.id === groupSelect.value);
       // 等著移除、還藏著的那幾檔不算「已經在」：再加一次就是取消移除（和自選股面板一樣）
       batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set(group?.items ?? []));
@@ -222,12 +222,15 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (batchRunning) return;
     batchRunning = true;
     const opened = openCount;
+    const typed = input.value;
     const mine = ++adding;
+    /** 還是送出時的那一次打開、打的字沒改：結果才寫到畫面上、才動輸入框（獨立查核第 3 輪）。 */
+    const same = () => dialog.open && opened === openCount && input.value === typed;
     note.dataset.tone = '';
     let added = 0;
     let already = 0;
     const say = (tone: string, text: string) => {
-      if (mine !== adding) return;
+      if (mine !== adding || opened !== openCount) return;
       note.dataset.tone = tone;
       note.textContent = text;
     };
@@ -252,10 +255,10 @@ export function createPalette(deps: PaletteDeps): Palette {
       }
       say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}`);
       // 打的字留著、整段選起來（接著打就換掉）：馬上再按 Enter 不會變成切到最近選過的那一檔
-      if (mine === adding && opened === openCount && dialog.open) input.select();
+      if (mine === adding && same()) input.select();
     } finally {
       batchRunning = false;
-      if (dialog.open) render();
+      if (same()) render();
     }
   };
 

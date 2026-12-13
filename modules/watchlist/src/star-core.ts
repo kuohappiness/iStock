@@ -23,16 +23,14 @@ export type StarClick =
 /** 點 ☆：空心的加進目前的群組，實心的回 open（打開清單，什麼都不送）。 */
 export async function clickStar(access: WatchlistAccess, id: InstrumentId): Promise<StarClick> {
   if (groupsWith(access, id).length) return { kind: 'open' };
-  let groupId = access.current();
+  const groupId = access.current();
   if (groupId === undefined) {
     // 沒有群組：自己建一個「自選股」再加，提示寫的就是這次真的加進去的那一組（不從清單猜：另一台可能同時也建了一組；獨立查核第 1 輪）
     const created = await addToNewGroup(access, id, '自選股');
     if (created.ok && created.groupId) return { kind: 'added', groupId: created.groupId, name: access.groups().find((g) => g.id === created.groupId)?.name ?? '自選股' };
-    // 群組建好了、加不進去：照實回失敗，不改加到別組（那可能是另一台剛建的；獨立查核第 2 輪）
-    if (created.groupId) return { kind: 'failed', reason: created.reason };
-    // 群組沒建成（例如另一台剛建了一組）：現在有群組了就加進目前的那一組
-    groupId = access.current();
-    if (groupId === undefined) return { kind: 'failed', reason: created.reason };
+    // 沒建成或加不進去：照實回失敗，不改加到目前的群組（那可能是另一台剛建的；建立的回覆逾時時自己的可能也建好了；獨立查核第 2、3 輪）。
+    // ☆ 還是空心，再點一次就照那時的群組加。
+    return { kind: 'failed', reason: created.reason };
   }
   const r = await access.add(groupId, id);
   // 另一台剛加進同一組、變動還沒推到這台：當成已經加過，打開清單
