@@ -12,6 +12,15 @@ import type { Minute } from './draw.ts';
 const NS = 'http://www.w3.org/2000/svg';
 /** 💡 整張圖最多多久重畫一次（毫秒）。 */
 const REDRAW_MS = 250;
+/** 💡 換股票時，今天的 1 分 K 等瀏覽器空下來再拿，最多等這麼久（毫秒）：電腦版今日走勢和 K 線一起換股票，讓 K 線先畫
+ *  （docs/tasks/desktop-layout.md〈3.4〉切換到 K 線畫完不比改之前慢）。 */
+const IDLE_MS = 300;
+/** 瀏覽器空下來時跑（沒有 requestIdleCallback 的瀏覽器，例如舊的 Safari，等下一輪）；回傳取消的函式。 */
+const whenIdle = (fn: () => void): (() => void) => {
+  if (typeof requestIdleCallback === 'function') { const h = requestIdleCallback(fn, { timeout: IDLE_MS }); return () => cancelIdleCallback(h); }
+  const t = setTimeout(fn, 0);
+  return () => clearTimeout(t);
+};
 let uid = 0;
 
 const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, cls: string, parent?: Element): SVGElementTagNameMap[K] => {
@@ -87,6 +96,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   let lastDraw = 0;
   let unwatch = () => {};
   let offBar = () => {};
+  let cancelLoad = () => {};
 
   const dirOf = (price: number, ref: number | undefined) => (ref === undefined || price === ref ? 'flat' : price > ref ? 'up' : 'down');
   const label = (t: SVGTextElement, text: string, xv: number, yv: number, anchor: 'start' | 'end', dir: string) => {
@@ -226,13 +236,15 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       offBar();
       unwatch = context.data.watch([id], onQuote);
       offBar = context.data.onBar(id, onBar);
-      load(id);
+      cancelLoad();
+      cancelLoad = whenIdle(() => load(id));
       schedule();
     },
     dispose() {
       unwatch();
       offBar();
       offStale();
+      cancelLoad();
       resize?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
