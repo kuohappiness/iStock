@@ -839,7 +839,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     (sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus();
   };
 
-  const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); });
+  // 群組清單開著時另一台增減了股票：清單與摘要照新的成分重畫（獨立查核第 1 輪 5）
+  const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); if (sheet.open) openGroups(); });
   renderTabs();
   if (phone) layoutPhone();
   renderRows();
