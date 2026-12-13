@@ -36,6 +36,14 @@ test('缺必填的欄位', () => {
   rejects('istock.kline-chart', (m) => { delete m.provides.panels[0].linkable; }, 'provides.panels.0.linkable');
 });
 
+test('面板的分頁短名字（電腦版第 2 段）：選填，1～6 個字', () => {
+  const ok = byId('istock.kline-chart');
+  ok.provides.panels[0].tab = 'K 線';
+  assert.equal(checkManifest(ok).ok, true);
+  rejects('istock.kline-chart', (m) => { m.provides.panels[0].tab = ''; }, 'provides.panels.0.tab');
+  rejects('istock.kline-chart', (m) => { m.provides.panels[0].tab = '這一檔的到價提醒'; }, 'provides.panels.0.tab');
+});
+
 test('id 的格式不對', () => {
   for (const id of ['Istock.Macd', 'istock_macd', '.istock', 'istock..macd', 'istock macd', '']) {
     rejects('istock.indicator-macd', (m) => { m.id = id; }, 'id');

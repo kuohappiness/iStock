@@ -333,4 +333,4 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   };
 };
 
-export const panels = { alerts: createAlerts, 'stock-alerts': createStockAlerts };
+export const panels: Record<string, PanelFactory<HTMLElement>> = { alerts: createAlerts, 'stock-alerts': (context) => createStockAlerts(context, createAlerts) };

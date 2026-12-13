@@ -34,7 +34,8 @@ const param = z.strictObject({
   default: z.union([z.number(), z.string(), z.boolean()]), min: z.number().optional(), max: z.number().optional(), title: title.optional(),
 });
 
-const panel = z.strictObject({ id: localId, title, linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
+// tab：疊在分頁裡時標籤上的短名字（電腦版左下那組；沒寫就用 title）
+const panel = z.strictObject({ id: localId, title, tab: z.string().min(1).max(6).optional(), linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
 /**
  * 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
  * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。

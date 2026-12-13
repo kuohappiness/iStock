@@ -71,3 +71,11 @@ test('個股頁的提醒：條件寫短的、還差多少 %、今天觸發過的
   assert.equal(stockAlertState({ enabled: true, lastTriggeredDay: '2026-12-01' }, '2026-12-01'), 'triggered', '每天的提醒今天響過也算已觸發');
   assert.equal(stockAlertState({ enabled: false, lastTriggeredDay: '2026-11-30' }, '2026-12-01'), 'off');
 });
+
+test('電腦版左下「到價提醒」標籤的數字：0 不寫、超過 99 寫 99+', async () => {
+  const { unseenBadge } = await import('../src/stock.ts');
+  assert.equal(unseenBadge(0), '');
+  assert.equal(unseenBadge(1), '1');
+  assert.equal(unseenBadge(99), '99');
+  assert.equal(unseenBadge(100), '99+');
+});

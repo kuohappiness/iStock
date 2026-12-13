@@ -11,7 +11,7 @@ interface ManifestJson {
   runsOn: string[];
   activation: string[];
   provides: {
-    panels?: { id: string; title: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
+    panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
     widgets?: { id: string; title: string; slot: WidgetSlot }[];
     groups?: { id: string; title: string }[];
     indicators?: (Omit<IndicatorInfo, 'module' | 'short' | 'defaults'> & { short?: string; defaults?: IndicatorInfo['defaults'] })[];
@@ -28,6 +28,8 @@ export interface PanelType {
   /** 面板的種類（說明書裡的面板 id，例如 kline）。 */
   id: string;
   title: string;
+  /** 疊在分頁裡時標籤上的短名字（說明書的 tab；沒寫是 undefined，用 title）。 */
+  tab?: string;
   linkable: boolean;
   devices: readonly string[];
   module: string;
