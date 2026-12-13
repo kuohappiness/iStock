@@ -2,8 +2,11 @@
 // - 打字就即時列出結果（比對與排序在 search.ts），上下鍵或點選；還沒打字時列出最近選過的。
 // - 選了（Enter、點那一列）：切到那一檔，同一個連動群組的面板一起切；連動群組是最後點過、或焦點在裡面的面板的那一組（沒有就是 A）。
 // - 加進自選股（Shift+Enter、點那一列右邊的 ＋）：加進下面選的群組，預設是目前看的那個；指令列不關，可以接著加。
+// - 貼進一串代號（兩個以上，空白、逗號、換行分開；自選股第 3 段收掉的技術債）：列出「認得 N 檔・不認得…・已經在群組裡 N 檔」，
+//   Enter（或 Shift+Enter）一次加進下面選的群組；解析和自選股面板的代號框是同一份（@istock/sdk 的 parseCodes）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做。
-import type { InstrumentId, InstrumentInfo, SwitchInput, WatchlistAccess } from '@istock/sdk';
+import { parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
+import type { InstrumentId, InstrumentInfo, PasteResult, SwitchInput, WatchlistAccess } from '@istock/sdk';
 import { buildIndex, RecentPicks, search } from './search.ts';
 import type { SearchIndex } from './search.ts';
 
@@ -93,6 +96,8 @@ export function createPalette(deps: PaletteDeps): Palette {
   let index: SearchIndex = buildIndex([]);
   let results: InstrumentInfo[] = [];
   let active = 0;
+  /** 貼進一串代號時的解析結果（不是一串時是 undefined）。 */
+  let batch: PasteResult | undefined;
 
   const currentIndex = (): SearchIndex => {
     const list = deps.instruments();
@@ -121,6 +126,31 @@ export function createPalette(deps: PaletteDeps): Palette {
   const render = () => {
     const query = input.value;
     const typed = query.trim() !== '';
+    if (splitCodes(query).length >= 2) {
+      const group = deps.watchlist.groups().find((g) => g.id === groupSelect.value);
+      batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set([...(group?.items ?? []), ...(group?.removing ?? [])]));
+      results = batch.fresh.flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
+      active = 0;
+      caption.textContent = `${pasteSummary(batch)}${batch.fresh.length ? '・按 Enter 一次加進下面的群組' : ''}`;
+      caption.hidden = false;
+      list.replaceChildren(...results.map((info, i) => {
+        const li = document.createElement('li');
+        li.id = `pl-opt-${i}`;
+        li.setAttribute('role', 'option');
+        li.dataset.instrument = info.instrument;
+        const symbol = document.createElement('span');
+        symbol.className = 'pl-symbol';
+        symbol.textContent = info.symbol;
+        const name = document.createElement('span');
+        name.className = 'pl-name';
+        name.textContent = info.name;
+        li.append(symbol, name);
+        return li;
+      }));
+      highlight();
+      return;
+    }
+    batch = undefined;
     results = typed
       ? search(currentIndex(), query)
       : recent.list().flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
@@ -176,6 +206,34 @@ export function createPalette(deps: PaletteDeps): Palette {
     });
   };
 
+  /** 一串代號一次加進選的群組：一檔一檔送（和自選股面板一樣），被擋就停、寫出原因與已經加了幾檔。 */
+  const addBatch = async (ids: readonly InstrumentId[]) => {
+    let groupId = groupSelect.value || undefined;
+    const groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
+    const mine = ++adding;
+    note.dataset.tone = '';
+    let done = 0;
+    for (const id of ids) {
+      if (mine === adding && ids.length >= 20) note.textContent = `加到第 ${done + 1} / ${ids.length} 檔…`;
+      const r = await deps.watchlist.add(groupId, id);
+      // 原本沒有群組：第一檔建了一組，後面的加進同一組
+      groupId ??= deps.watchlist.groups().find((g) => g.items.includes(id))?.id;
+      if (!r.ok && r.reason !== 'duplicate') {
+        if (mine !== adding) return;
+        note.dataset.tone = 'warn';
+        note.textContent = `加了 ${done} 檔，${deps.info(id)?.symbol ?? id} ${addFailureText(r.reason, groupName)}，後面的沒有加`;
+        render();
+        return;
+      }
+      done++;
+    }
+    if (mine !== adding) return;
+    note.dataset.tone = 'ok';
+    note.textContent = `已把 ${done} 檔加進「${groupName}」`;
+    input.value = '';
+    render();
+  };
+
   const move = (step: number) => {
     if (!results.length) return;
     active = (active + step + results.length) % results.length;
@@ -189,6 +247,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
+    if (batch) { if (batch.fresh.length) void addBatch(batch.fresh); return; }
     const info = results[active];
     if (!info) return;
     if (e.shiftKey) addToWatchlist(info);
@@ -197,7 +256,7 @@ export function createPalette(deps: PaletteDeps): Palette {
   list.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
     const li = target.closest<HTMLElement>('[role=option]');
-    if (!li) return;
+    if (!li || batch) return;
     const info = results[Array.prototype.indexOf.call(list.children, li)];
     if (!info) return;
     if (target.closest('.pl-add')) { addToWatchlist(info); input.focus({ preventScroll: true }); return; }
@@ -205,13 +264,15 @@ export function createPalette(deps: PaletteDeps): Palette {
   });
   // 點指令列外面（灰色的底）關掉
   dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); });
-  const offGroups = deps.watchlist.onChange(() => { if (dialog.open) renderGroups(); });
+  const offGroups = deps.watchlist.onChange(() => { if (dialog.open) { renderGroups(); if (batch) render(); } });
+  // 換了群組：一串代號的「已經在群組裡」照新的群組重算
+  groupSelect.addEventListener('change', () => { if (batch) render(); });
 
   function open(): void {
     if (dialog.open) { input.select(); return; }
     input.value = '';
     note.textContent = '';
-    keys.textContent = `Enter 切到連動群組 ${deps.activeLink()}・Shift+Enter 加進自選股・Esc 關閉`;
+    keys.textContent = `Enter 切到連動群組 ${deps.activeLink()}・Shift+Enter 加進自選股・貼一串代號一次加・Esc 關閉`;
     renderGroups();
     render();
     dialog.showModal();

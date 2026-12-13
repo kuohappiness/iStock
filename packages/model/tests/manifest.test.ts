@@ -86,7 +86,8 @@ test('小元件（自選股第 3 段）：位置要認得、載入時機對得�
   assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
   rejects('istock.kline-chart', (m) => { withStar(m); m.provides.widgets[0].slot = 'toolbar'; }, 'provides.widgets.0.slot');
   rejects('istock.kline-chart', (m) => { withStar(m); m.activation.push('widget:heart'); }, 'activation.2', /沒有 heart/);
-  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; m.provides.widgets = [{ id: 'star', title: '加入', slot: 'instrumentActions' }]; }, 'runsOn', /小元件/);
+  rejects('istock.kline-chart', (m) => { withStar(m); m.activation.pop(); }, 'provides.widgets.0.id', /widget:star/);
+  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; m.provides.widgets = [{ id: 'star', title: '加入', slot: 'instrumentActions' }]; m.activation.push('widget:star'); }, 'runsOn', /小元件/);
   const manifest = (result as { manifest: Manifest }).manifest;
   const fn = () => undefined;
   assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn } })[0]!.message, /少匯出 widgets\.star/);

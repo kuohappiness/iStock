@@ -36,6 +36,7 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
   document.body.append(toast);
 
   let current: InstrumentId | undefined;
+  let disposed = false;
   let busy = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** 剛加進去的那一組（「改群組」從這一組移走）。 */
@@ -49,6 +50,7 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
     added = undefined;
   };
   const showToast = (text: string, canChange: boolean) => {
+    if (disposed) return;
     clearTimeout(toastTimer);
     toastText.textContent = text;
     change.hidden = !canChange;
@@ -86,6 +88,7 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
     render();
     void clickStar(access, id).then((r) => {
       busy = false;
+      if (disposed) return;
       render();
       if (id !== current) return;
       if (r.kind === 'open') openSheet();
@@ -101,24 +104,41 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
     toast.hidden = true;
     picker ??= createGroupPicker(access, phone);
     void picker.pick('move', from.groupId, 1, '改放到哪一組').then(async (to) => {
-      if (!to) return;
+      // 選的時候已經換了股票（電腦用 Ctrl＋K 換）、離開了個股頁：不動（換股票時也會關掉這個清單；獨立查核第 1 輪）
+      if (!to || disposed || from.id !== current) return;
       const r = await changeGroup(access, from.id, from.groupId, to);
       if (from.id !== current) return;
       const name = access.groups().find((g) => g.id === to)?.name ?? '';
-      if (r.ok) { showToast(`已改到「${name}」`, true); added = { id: from.id, groupId: to }; } else showToast(`沒有改成：${itemReason(r.reason)}`, false);
+      const fromName = access.groups().find((g) => g.id === from.groupId)?.name ?? '';
+      if (r.ok && r.kept) showToast(`「${name}」已經有這一檔，「${fromName}」也留著`, false);
+      else if (r.ok) { showToast(`已改到「${name}」`, true); added = { id: from.id, groupId: to }; } else showToast(`沒有改成：${itemReason(r.reason)}`, false);
     });
   });
+
+  /** 換股票、☆ 看不見了（手機回到自選股頁、面板被藏起來）：提示收起來，開著的清單關掉。 */
+  const leave = () => {
+    hideToast();
+    sheet?.close();
+    picker?.dispose();
+    picker = undefined;
+  };
+  // ☆ 大小變 0 就是看不見了（藏起來的頁面是 display: none）
+  const sizeWatch = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((entries) => {
+    if (entries.some((e) => e.contentRect.width === 0 && e.contentRect.height === 0)) leave();
+  });
+  sizeWatch?.observe(button);
 
   render();
   return {
     setInstrument(id) {
       if (id === current) return;
       current = id;
-      hideToast();
-      sheet?.close();
+      leave();
       render();
     },
     dispose() {
+      disposed = true;
+      sizeWatch?.disconnect();
       offChange();
       hideToast();
       toast.remove();
@@ -168,9 +188,8 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
   document.body.append(dialog);
 
   let id: InstrumentId | undefined;
-  /** 正在送的那幾組（那一列先不能按）。 */
-  const sending = new Set<string>();
-  let creating = false;
+  /** 這一次打開的清單正在送的那幾組（那一列先不能按）、正在新增群組：每次打開換新的，上一次晚到的回覆不會把這一次的鎖住或解開（獨立查核第 1 輪）。 */
+  let busy = { sending: new Set<string>(), creating: false };
   // 第幾次打開：關掉又打開（或換股票）之後，上一次晚到的回覆不寫到這一次的畫面上
   let session = 0;
 
@@ -194,7 +213,7 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
       const on = g.items.includes(here);
       b.setAttribute('aria-checked', String(on));
       b.dataset.group = g.id;
-      b.disabled = sending.has(g.id);
+      b.disabled = busy.sending.has(g.id);
       const mark = document.createElement('span');
       mark.className = 'wl-star-check';
       mark.setAttribute('aria-hidden', 'true');
@@ -207,11 +226,12 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
       b.append(mark, name, n);
       b.addEventListener('click', () => {
         const mine = session;
-        sending.add(g.id);
+        const lock = busy;
+        lock.sending.add(g.id);
         note.textContent = '';
         render();
         void setInGroup(access, here, g.id, !on).then((r) => {
-          sending.delete(g.id);
+          lock.sending.delete(g.id);
           if (mine !== session) return;
           if (!r.ok) note.textContent = `「${g.name}」沒有改成：${itemReason(r.reason)}`;
           render();
@@ -219,7 +239,7 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
       });
       return b;
     }));
-    create.disabled = creating;
+    create.disabled = busy.creating;
   };
 
   form.addEventListener('submit', (e) => {
@@ -229,10 +249,11 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
     const name = input.value.trim();
     if (!name) { note.textContent = '名稱不能是空的'; return; }
     const mine = session;
-    creating = true;
+    const lock = busy;
+    lock.creating = true;
     render();
     void addToNewGroup(access, here, name).then((r) => {
-      creating = false;
+      lock.creating = false;
       if (mine !== session) return;
       if (r.ok) { input.value = ''; note.textContent = `已新增「${name}」並放進去`; } else note.textContent = reasonText(r.reason);
       render();
@@ -243,6 +264,7 @@ function createSheet(context: WidgetContext<HTMLElement>, phone: boolean): Sheet
     open(instrument) {
       session++;
       id = instrument;
+      busy = { sending: new Set(), creating: false };
       note.textContent = '';
       input.value = '';
       render();

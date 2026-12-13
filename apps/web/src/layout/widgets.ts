@@ -18,12 +18,15 @@ export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: Widge
     element.append(box);
     load(type).then((factory) => {
       if (disposed) return;
+      let widget: Widget | undefined;
       try {
-        const widget = factory({ ...deps, element: box });
-        built.push(widget);
+        widget = factory({ ...deps, element: box });
         if (instrument) widget.setInstrument(instrument);
+        // 第一次換股票也成功了才算建好：之後換股票、關掉才會叫它（獨立查核第 1 輪）
+        built.push(widget);
       } catch (error) {
         console.error('小元件建立失敗', type.module, type.id, error);
+        try { widget?.dispose(); } catch (e) { console.error('小元件收不掉', e); }
         box.remove();
       }
     }, (error: unknown) => {
@@ -39,6 +42,7 @@ export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: Widge
       }
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
       for (const w of built.splice(0)) {
         try { w.dispose(); } catch (error) { console.error('小元件收不掉', error); }

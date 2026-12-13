@@ -82,22 +82,37 @@ test('改群組：新的那一組加不進去（滿了）時，原本那一組�
   assert.ok(!t.calls.some((c) => c.startsWith('remove')));
 });
 
-test('改群組：新的那一組已經有這一檔，照樣從原本那一組拿掉；改到同一組什麼都不送', async () => {
+test('改群組：這台看到新的那一組已經有這一檔，原本那一組不拿掉（清單可能是舊的，往兩組都有的那邊錯）；改到同一組什麼都不送', async () => {
   const t = fakeAccess(three(), { current: 'g2' });
   await clickStar(t.access, T('9102'));
   t.items('g3')!.push(T('9102'));
   t.calls.length = 0;
   assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g2'), { ok: true });
   assert.deepEqual(t.calls, []);
-  assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: true });
-  assert.deepEqual(groupsWith(t.access, T('9102')), ['g3']);
+  assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: true, kept: true });
+  assert.deepEqual(groupsWith(t.access, T('9102')), ['g2', 'g3']);
+  assert.ok(!t.calls.some((c) => c.startsWith('remove')));
 });
 
-test('沒有任何群組時點 ☆：主程式先建一個「自選股」，提示寫那一組', async () => {
+test('沒有任何群組時點 ☆：先建一個「自選股」再加進去，提示寫這次建的那一組', async () => {
   const t = fakeAccess([]);
   const r = await clickStar(t.access, T('9103'));
   assert.deepEqual(r, { kind: 'added', groupId: 'new1', name: '自選股' });
   assert.deepEqual(groupsWith(t.access, T('9103')), ['new1']);
+  assert.deepEqual(t.calls, ['createGroup new1', 'add new1 TW:9103']);
+});
+
+test('沒有任何群組時點 ☆、另一台同時也建了一組：提示寫的是這台建的那一組，不是清單上第一個有這一檔的', async () => {
+  const t = fakeAccess([]);
+  // 這台送出建立之前，另一台建了「別台的」並加進同一檔（推播先到）
+  const create = t.access.createGroup.bind(t.access);
+  (t.access as { createGroup: typeof create }).createGroup = async (name) => {
+    const other = await create('別台的');
+    await t.access.add(other.groupId, T('9103'));
+    return create(name);
+  };
+  const r = await clickStar(t.access, T('9103'));
+  assert.deepEqual(r, { kind: 'added', groupId: 'new2', name: '自選股' });
 });
 
 test('加入被擋時回原因、☆ 還是空心；另一台剛加過（duplicate）當成實心、打開清單', async () => {

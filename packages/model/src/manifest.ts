@@ -188,6 +188,10 @@ export const manifestSchema = z.strictObject({
     const kind = activationKind[prefix];
     if (kind && id && !ids[kind]!.has(id)) add(['activation', i], `provides.${kind} 沒有 ${id}`);
   });
+  // 小元件只照載入時機 widget:<id> 載入：只寫在 provides.widgets、沒寫載入時機的，主程式永遠載不到（獨立查核第 1 輪）
+  m.provides.widgets?.forEach((w, i) => {
+    if (!m.activation.includes(`widget:${w.id}`)) add(['provides', 'widgets', i, 'id'], `activation 要有 widget:${w.id}`);
+  });
   const quotas = new Set(Object.keys(m.provides.adapter?.quotas ?? {}));
   m.provides.adapter?.capabilities.forEach((c, i) => {
     for (const name of Object.keys(c.uses ?? {})) if (!quotas.has(name)) add(['provides', 'adapter', 'capabilities', i, 'uses', name], `quotas 沒有 ${name}`);

@@ -117,9 +117,28 @@ test('WL-3-1 ☆ 空心時點一下：加進目前的群組、☆ 變實心、�
   await picker.locator('[role="option"]', { hasText: '持有' }).tap();
   await until(() => groupsOf('SIM:A001'), (g) => same(g, ['持有']), 'A001 只在「持有」');
   await toast.waitFor({ state: 'visible' });
+  const shownAt = Date.now();
   assert.match((await toast.textContent())!, /已改到「持有」/);
-  // 4 秒後收起來
-  await toast.waitFor({ state: 'hidden', timeout: 6_000 });
+  // 留 4 秒（和「已加入」同一個計時）：3 秒時還在，5.5 秒內收起來
+  await new Promise((r) => setTimeout(r, 3000 - (Date.now() - shownAt)));
+  assert.equal(await toast.isVisible(), true, '3 秒時提示還在');
+  await toast.waitFor({ state: 'hidden', timeout: 5_500 - (Date.now() - shownAt) });
+});
+
+test('加入後馬上回自選股頁：提示跟著收起來，不留在別的頁', async () => {
+  // A001 現在只在「持有」：從清單取消，☆ 變空心
+  await star().tap();
+  await sheet().waitFor({ state: 'visible' });
+  await sheetRow('持有').tap();
+  await until(() => groupsOf('SIM:A001'), (g) => g.length === 0, 'A001 不在任何一組');
+  await sheet().locator('.wl-picker-cancel').tap();
+  await phone.page.waitForFunction(() => document.querySelector('.phone-stock .wl-star')?.getAttribute('aria-pressed') === 'false');
+  await star().tap();
+  const toast = phone.page.locator('.wl-star-toast');
+  await toast.waitFor({ state: 'visible' });
+  await phone.page.locator('.phone-back').tap();
+  await phone.page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
+  await toast.waitFor({ state: 'hidden', timeout: 1_000 });
 });
 
 test('電腦的報價面板也有 ☆，跟著連動群組換股票；兩邊沒有錯誤', async () => {
@@ -130,6 +149,50 @@ test('電腦的報價面板也有 ☆，跟著連動群組換股票；兩邊沒�
   await desk.page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] .qt-symbol')?.textContent === 'A002');
   await desk.page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] .wl-star')?.getAttribute('aria-pressed') === 'true');
   assert.match((await deskStar.getAttribute('aria-label'))!, /已在自選股：自選股/);
+});
+
+test('「改群組」的清單開著時用 Ctrl＋K 換了股票：清單關掉，原本那一檔不被搬走', async () => {
+  const pick = async (code: string) => {
+    await desk.page.keyboard.press('Control+k');
+    await desk.page.keyboard.type(code.toLowerCase());
+    await desk.page.waitForFunction((c) => document.querySelector('dialog.palette [role=option]')?.getAttribute('data-instrument') === `SIM:${c}`, code);
+    await desk.page.keyboard.press('Enter');
+    await desk.page.waitForFunction((c) => document.querySelector('[data-panel="quote"][data-link="A"] .qt-symbol')?.textContent === c, code);
+  };
+  await pick('A010');
+  const deskStar = desk.page.locator('[data-panel="quote"][data-link="A"] .qt-title .wl-star');
+  await desk.page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] .wl-star')?.getAttribute('aria-pressed') === 'false');
+  await deskStar.click();
+  await until(() => groupsOf('SIM:A010'), (g) => same(g, ['自選股']), 'A010 加進「自選股」');
+  await desk.page.locator('.wl-star-toast:not([hidden]) .wl-star-change').click();
+  const picker = desk.page.locator('dialog.wl-picker[open]:not(.wl-star-sheet)');
+  await picker.waitFor({ state: 'visible' });
+  await pick('A011');
+  await picker.waitFor({ state: 'hidden', timeout: 2_000 });
+  assert.equal(await desk.page.locator('dialog.wl-picker[open]').count(), 0);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(await groupsOf('SIM:A010'), ['自選股'], 'A010 沒被搬走');
+  assert.deepEqual(await groupsOf('SIM:A011'), [], 'A011 沒被加進去');
   assert.deepEqual(phone.errors, []);
+  assert.deepEqual(desk.errors, []);
+});
+
+test('代號搜尋（Ctrl＋K）貼一串代號：列出認得幾檔，Enter 一次加進選的群組（第 1 段留下的技術債）', async () => {
+  await desk.page.keyboard.press('Control+k');
+  const dialog = desk.page.locator('dialog.palette');
+  await dialog.waitFor({ state: 'visible' });
+  const value = await dialog.locator('select option').evaluateAll((os) => (os as HTMLOptionElement[]).find((o) => o.text.startsWith('電子'))?.value ?? '');
+  await dialog.locator('select').selectOption(value);
+  await dialog.locator('.pl-input').focus();
+  await desk.page.keyboard.insertText('A020, A021 9999 A020');
+  await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent === '認得 2 檔・不認得 9999・按 Enter 一次加進下面的群組');
+  assert.equal(await dialog.locator('[role=option]').count(), 2);
+  await desk.page.keyboard.press('Enter');
+  await until(() => serverList().then((l) => l['電子']), (items) => same(items, ['SIM:A020', 'SIM:A021']), '「電子」多了 A020、A021');
+  await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-note')?.textContent === '已把 2 檔加進「電子」');
+  // 再貼一次：兩檔都已經在了
+  await desk.page.keyboard.insertText('A020 A021');
+  await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent === '認得 0 檔・已經在群組裡 2 檔');
+  await desk.page.keyboard.press('Escape');
   assert.deepEqual(desk.errors, []);
 });

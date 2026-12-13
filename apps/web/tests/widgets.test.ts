@@ -13,9 +13,11 @@ test('WL-3-3 報價面板與手機版面的程式裡沒有自選股的規則：�
   const quote = read('modules/quote/src/');
   assert.match(quote, /context\.widgets\('instrumentActions', /);
   assert.doesNotMatch(quote, /watchlist|☆|\bstar\b/i);
-  // 手機版面放的是報價面板，☆ 不是它放的
+  // 手機版面放的是報價面板，☆ 不是它放的；它也碰不到自選股的資料（只叫自選股面板的 command）。
+  // 這是看原始碼的守門（擋住常見的寫法），不是證明：要繞過去寫還是寫得出來（獨立查核第 1 輪 P2）。
   const phone = code(readFileSync(new URL('apps/web/src/layout/phone.ts', repo), 'utf8'));
-  assert.doesNotMatch(phone, /☆|\bstar\b|watchlist\.(add|remove|groups)/i);
+  assert.doesNotMatch(phone, /☆|\bstar\b|center\.watchlist|WatchlistAccess|\bwatchlist\.(?!command\()\w+/i);
+  assert.doesNotMatch(phone, /\bcenter\b/, '手機版面不直接拿資料中心（交給面板的是 deps）');
 });
 
 test('說明書：自選股模組把 ☆ 交給個股的標題列，載入時機寫了 widget:star', () => {

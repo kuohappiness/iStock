@@ -6,6 +6,7 @@ import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, 
 
 export * from '@istock/model';
 export * from './alert-text.ts';
+export * from './codes.ts';
 export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';

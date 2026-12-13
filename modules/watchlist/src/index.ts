@@ -9,7 +9,7 @@
 // 「搜尋／編輯」叫 command('edit')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
+import { change, formatChange, formatLots, formatPct, formatPrice, parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { rowDrag } from './drag.ts';
 import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-core.ts';
@@ -18,7 +18,6 @@ import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-
 import { createGroupTools, reasonText } from './groups.ts';
 import { snapText } from './live.ts';
 import { createStar } from './star.ts';
-import { parseCodes, pasteSummary, splitCodes } from './paste.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
 import { nextSort, sortIds } from './sort.ts';
