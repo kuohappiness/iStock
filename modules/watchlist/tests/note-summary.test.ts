@@ -17,7 +17,7 @@ test('WL-4-4 摘要：3 漲 2 跌 1 平，數字一樣；平均幅度是六檔�
   const lasts = [10100, 10200, 10300, 9900, 9500, 10000];
   const quotes = new Map(lasts.map((last, i) => [`SIM:A00${i + 1}`, quote(`SIM:A00${i + 1}`, 10000, last)]));
   const s = groupSummary([...quotes.keys()], (id) => quotes.get(id));
-  assert.deepEqual({ up: s.up, down: s.down, flat: s.flat, none: s.none }, { up: 3, down: 2, flat: 1, none: 0 });
+  assert.deepEqual({ up: s.up, down: s.down, flat: s.flat, none: s.none, snapshot: s.snapshot }, { up: 3, down: 2, flat: 1, none: 0, snapshot: 0 });
   assert.ok(Math.abs(s.avgPct! - 0) < 1e-9, String(s.avgPct));
   assert.equal(summaryText(s), '漲 3・跌 2・平 1・平均 0.00%');
   assert.equal(summaryDirection(s), 'flat');
@@ -35,13 +35,25 @@ test('摘要：還沒成交、沒有參考價的不算進漲跌與平均，另�
     ['SIM:A003', quote('SIM:A003', undefined, 10000)],
   ]);
   const s = groupSummary(['SIM:A001', 'SIM:A002', 'SIM:A003', 'SIM:A004'], (id) => quotes.get(id));
-  assert.deepEqual(s, { up: 0, down: 1, flat: 0, none: 3, avgPct: -2 });
+  assert.deepEqual(s, { up: 0, down: 1, flat: 0, none: 3, snapshot: 0, avgPct: -2 });
   assert.equal(summaryText(s), '漲 0・跌 1・平 0・平均 -2.00%・3 檔沒有成交');
   assert.equal(summaryDirection(s), 'down');
   const nothing = groupSummary(['SIM:A002'], (id) => quotes.get(id));
   assert.equal(nothing.avgPct, undefined);
   assert.equal(summaryText(nothing), '漲 0・跌 0・平 0・1 檔沒有成交');
   assert.equal(summaryText(groupSummary([], () => undefined)), '');
+});
+
+test('摘要：這台沒收即時成交的（別組、只有快照）照樣算，另外寫幾檔是快照；還不知道的不算快照', () => {
+  const q = (id: string, last: number, realtime: boolean | undefined): Quote => ({ ...quote(id, 10000, last), ...(realtime === undefined ? {} : { realtime }) });
+  const quotes = new Map<string, Quote>([
+    ['SIM:A001', q('SIM:A001', 10100, false)],
+    ['SIM:A002', q('SIM:A002', 9900, true)],
+    ['SIM:A003', q('SIM:A003', 10000, undefined)],
+  ]);
+  const s = groupSummary([...quotes.keys()], (id) => quotes.get(id));
+  assert.equal(s.snapshot, 1);
+  assert.equal(summaryText(s), '漲 1・跌 1・平 1・平均 0.00%・1 檔是快照');
 });
 
 test('WL-4-2 字數：100 個字可以、101 個字擋下並寫出原因；換行與頭尾空白整理掉再數', () => {
