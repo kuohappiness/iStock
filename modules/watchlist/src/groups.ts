@@ -142,16 +142,21 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       option.textContent = LIVE_LABELS[value];
       live.append(option);
     }
+    // 選單顯示的值：自己送的還在等結果時是選的那個，其他時候一律是伺服器存的（有焦點也一樣；另一台改的、逾時之後才到的變動都跟上：
+    // 第 1～3 輪 R6）。只看最後送的那一筆的結果：連改兩次時，前一筆的失敗或逾時不蓋掉後一筆。
     const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
+    let liveSeq = 0;
     live.addEventListener('change', () => {
       const value = live.value as GroupLive;
+      const seq = ++liveSeq;
       live.dataset.pending = '1';
       // 結果回來時伺服器的變動已經推過了：照伺服器的（失敗就回到原本的）
-      // 失敗時馬上回到伺服器的值（選單還有焦點也一樣：第 2 輪 R6 修正引入）
-      void run(access.setLive(g.id, value)).then((r) => { delete live.dataset.pending; if (!r.ok || document.activeElement !== live) live.value = serverLive(); });
+      void run(access.setLive(g.id, value)).then(() => {
+        if (seq !== liveSeq) return;
+        delete live.dataset.pending;
+        live.value = serverLive();
+      });
     });
-    // 選單有焦點時另一台改了：離開時跟上
-    live.addEventListener('blur', () => { if (!live.dataset.pending) live.value = serverLive(); });
     const status = document.createElement('span');
     status.className = 'wl-group-status';
     const up = button('↑', '往前移');
@@ -175,7 +180,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
-      if (document.activeElement !== row.live) row.live.value = g.live;
+      if (!row.live.dataset.pending) row.live.value = g.live;
       // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
       const upOff = i === 0;
       const downOff = i === groups.length - 1;

@@ -15,8 +15,13 @@ let desk: { context: BrowserContext; page: Page; errors: string[] };
 /** 裝置送出去的與收到的訊息（解成 JSON），照時間順序。 */
 const sent: Record<string, unknown>[] = [];
 const received: Record<string, unknown>[] = [];
-/** 設成 true 時，裝置送的下一個 setLive 不轉給伺服器，直接回失敗（第 2 輪 R6）。 */
-let failSetLive = false;
+/**
+ * 裝置送的下一個 setLive 怎麼處理（R6）：fail 不轉給伺服器、直接回失敗；saved 轉給伺服器（存了）但回失敗（像逾時）、伺服器的結果丟掉；
+ * hold 不轉給伺服器，失敗的結果等 held 裡的函式叫了才回。用掉一次就回到 normal。
+ */
+let setLiveMode: 'normal' | 'fail' | 'saved' | 'hold' = 'normal';
+const held: (() => void)[] = [];
+const dropResults = new Set<unknown>();
 
 const GROUPS = [['g1', '第一組', 1], ['g2', '第二組', 11], ['g3', '第三組', 21]] as const;
 const ids = (from: number) => symbols(10, from).map((s) => `SIM:${s}`);
@@ -57,17 +62,25 @@ before(async () => {
   await desk.page.routeWebSocket('**/ws', (ws) => {
     const upstream = ws.connectToServer();
     upstream.onMessage((m) => {
-      if (typeof m === 'string') received.push(JSON.parse(m) as Record<string, unknown>);
+      if (typeof m === 'string') {
+        const message = JSON.parse(m) as Record<string, unknown>;
+        received.push(message);
+        if (message.type === 'watchlist.result' && dropResults.delete(message.opId)) return;
+      }
       ws.send(m);
     });
     ws.onMessage((m) => {
       if (typeof m === 'string') {
         const message = JSON.parse(m) as Record<string, unknown>;
         sent.push(message);
-        if (failSetLive && message.type === 'watchlist.command' && (message.command as { op?: string }).op === 'setLive') {
-          failSetLive = false;
-          ws.send(JSON.stringify({ type: 'watchlist.result', opId: message.opId, result: { ok: false, reason: 'badCommand' } }));
-          return;
+        if (setLiveMode !== 'normal' && message.type === 'watchlist.command' && (message.command as { op?: string }).op === 'setLive') {
+          const mode = setLiveMode;
+          setLiveMode = 'normal';
+          const fail = () => ws.send(JSON.stringify({ type: 'watchlist.result', opId: message.opId, result: { ok: false, reason: 'badCommand' } }));
+          if (mode === 'hold') { held.push(fail); return; }
+          fail();
+          if (mode === 'fail') return;
+          dropResults.add(message.opId);
         }
       }
       upstream.send(m);
@@ -228,26 +241,44 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
   await other.context.close();
 });
 
-test('審查 R6：選單有焦點時另一台改了即時設定，離開選單後跟上', async () => {
+test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存不起來時回到伺服器的值；連改兩次只看最後一次', async () => {
   await wl().locator('.wl-edit').click();
   const select = wl().locator('.wl-group[data-group="g2"] select.wl-group-live');
   await select.focus();
   // 另一條連線（等於另一台）把第二組改成只要快照
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
-  await desk.page.waitForTimeout(500);
-  assert.equal(await select.inputValue(), 'auto', '有焦點時不動（不打斷正在選的）');
+  await waitFor(async () => (await select.inputValue()) === 'snapshot', '有焦點時也顯示另一台改的');
   await wl().locator('.wl-group[data-group="g1"] .wl-group-count').click();
-  await waitFor(async () => (await select.inputValue()) === 'snapshot', '離開選單後顯示另一台改的');
   // 沒有焦點時，另一台再改回來也跟上
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
   await waitFor(async () => (await select.inputValue()) === 'auto', '沒焦點時跟上另一台改的');
   // 存不起來（斷線、逾時）：選單還有焦點也馬上回到伺服器的值（第 2 輪 R6 修正引入）
-  failSetLive = true;
   // 用鍵盤選的情況：焦點留在選單上（Playwright 的 selectOption 會讓選單失焦，這裡直接改值、送 change）
-  await select.evaluate((el: HTMLSelectElement) => { el.focus(); el.value = 'always'; el.dispatchEvent(new Event('change')); });
-  await waitFor(async () => !failSetLive, '送出去的 setLive 被攔下');
+  const pick = (value: string) => select.evaluate((el: HTMLSelectElement, v) => { el.focus(); el.value = v; el.dispatchEvent(new Event('change')); }, value);
+  const stored = async () => (await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.find((g) => g.id === 'g2')?.live));
+  setLiveMode = 'fail';
+  await pick('always');
+  await waitFor(async () => setLiveMode === 'normal', '送出去的 setLive 被攔下');
   await waitFor(async () => (await select.inputValue()) === 'auto', '失敗後回到伺服器的值');
   assert.equal(await select.evaluate((el) => document.activeElement === el), true, '焦點還在選單上');
+  // 伺服器存了、結果卻是失敗（像逾時）：之後推過來的變動照樣跟上（第 3 輪 R6）
+  setLiveMode = 'saved';
+  await pick('always');
+  await waitFor(async () => (await stored()) === 'always', '伺服器存了');
+  await waitFor(async () => (await select.inputValue()) === 'always', '逾時之後到的變動跟上');
+  // 連改兩次、兩筆都還沒回：前一筆先失敗，不蓋掉還在等的後一筆；後一筆也失敗才回到伺服器的值（第 3 輪 R6）
+  setLiveMode = 'hold';
+  await pick('snapshot');
+  await waitFor(async () => held.length === 1, '前一筆攔著');
+  setLiveMode = 'hold';
+  await pick('auto');
+  await waitFor(async () => held.length === 2, '後一筆攔著');
+  held.shift()!();
+  await desk.page.waitForTimeout(500);
+  assert.equal(await select.inputValue(), 'auto', '前一筆的失敗不蓋掉還在等的後一筆');
+  // 伺服器存的是上面的「一直即時」，和兩筆選的都不一樣
+  held.shift()!();
+  await waitFor(async () => (await select.inputValue()) === 'always', '兩筆都失敗：回到伺服器的值');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });
