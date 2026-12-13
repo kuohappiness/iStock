@@ -23,6 +23,8 @@ let closeWs: (() => void) | undefined;
 let holdList = false;
 let heldList = false;
 let releaseList: (() => void) | undefined;
+/** 被扣住的那一個清單請求（等它結束時認這一筆，不認同網址的其他請求）。 */
+let heldRequest: import('playwright').Request | undefined;
 /** 自編、一看就知道是測試的字：之後在伺服器的輸出裡找。 */
 const NOTE = '端對端測試的備註甲乙';
 
@@ -87,6 +89,7 @@ before(async () => {
     if (!holdList) { await route.continue(); return; }
     holdList = false;
     const response = await route.fetch();
+    heldRequest = route.request();
     heldList = true;
     await new Promise<void>((resolve) => { releaseList = resolve; });
     await route.fulfill({ response });
@@ -302,7 +305,7 @@ test('斷線前送出的清單請求晚到：重新連上拿到的新備註不�
     closeWs?.();
     await until(() => markLabel('SIM:A001'), (v) => v === '備註：乙', '重新連上之後是「乙」', 8_000);
     // 第一個回應這時才到：不蓋回甲。等它真的交到頁面、頁面讀完再看（獨立查核第 3 輪 4）
-    const finished = phone.page.waitForEvent('requestfinished', (r) => r.url().endsWith('/api/watchlist'));
+    const finished = phone.page.waitForEvent('requestfinished', (r) => r === heldRequest);
     releaseList?.();
     await finished;
     await phone.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 100)); }));
@@ -389,6 +392,20 @@ test('群組清單開著、捲到下面、焦點在別組時另一台改了備�
     focus: (document.activeElement as HTMLElement | null)?.dataset.group,
   }));
   assert.deepEqual(after, { ...top, focus: 's11' });
+  // 焦點那一組被另一台刪掉：焦點回到目前的群組，捲動的位置不動（獨立查核第 4 輪 5）
+  await sheet.locator('button[data-group="s12"]').focus();
+  const revision = await desk.page.evaluate(async () => {
+    const res = await fetch('/api/watchlist', { cache: 'no-store' });
+    return ((await res.json()) as { groups: { id: string; revision: number }[] }).groups.find((g) => g.id === 's12')!.revision;
+  });
+  assert.ok((await commands(desk.page, [{ op: 'deleteGroup', groupId: 's12', revision }]))[0]!.ok);
+  await until(() => sheet.locator('button[data-group="s12"]').count(), (n) => n === 0, '清單裡沒有 s12');
+  const gone = await sheet.evaluate((d) => ({
+    outer: d.scrollTop, inner: d.querySelector('.wl-sheet-list')!.scrollTop,
+    focus: (document.activeElement as HTMLElement | null)?.dataset.group,
+  }));
+  assert.equal(gone.focus, 'g1', '焦點回到目前的群組');
+  assert.ok(gone.outer > 0 && Math.abs(gone.outer - top.outer) <= 70, `捲動的位置沒有跳回頂端（${JSON.stringify({ top, gone })}）`);
   await p.keyboard.press('Escape');
   await sheet.waitFor({ state: 'hidden' });
   assert.deepEqual([...desk.errors, ...phone.errors], []);
