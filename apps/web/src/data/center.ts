@@ -245,12 +245,23 @@ export class DataCenter implements DeviceData {
   /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
   #watchlistPushes = 0;
 
-  /** 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。 */
+  /** 第幾次向伺服器拿清單、已經用上的是第幾次的（比較晚送出的回應用上了，比較早送出、晚到的就不用）。 */
+  #watchlistLoadSeq = 0;
+  #watchlistAppliedSeq = 0;
+
+  /**
+   * 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。
+   * 好幾次重拿同時在路上（斷線前送出的還沒回來、重新連上又送一次）時，比較晚送出的已經用上了，比較早送出、晚到的就丟掉
+   * （自選股第 4 段獨立查核第 2 輪 2）。
+   */
   async #loadWatchlist(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const seen = this.#watchlistPushes;
+      const seq = ++this.#watchlistLoadSeq;
       const list = await api.watchlist();
+      if (seq < this.#watchlistAppliedSeq) return;
       if (seen !== this.#watchlistPushes && attempt < 2) continue;
+      this.#watchlistAppliedSeq = seq;
       this.#watchlist = list;
       this.#watchlistChanged();
       return;
