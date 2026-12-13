@@ -108,8 +108,17 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
 
   const rows = new Map<string, GroupRow>();
   let pending: { deletion: GroupDeletion; group: WatchlistGroupView } | undefined;
-  /** 即時設定沒改成時寫在面板上方的那一句（群組 id → 那一句）：同一組後來改成了，那一句還在才清掉。 */
-  const liveErrors = new Map<string, string>();
+  /**
+   * 這個面板上方現在寫的「即時設定沒改成」是哪一組的哪一句。那一組後來改成了（這台哪一個面板按的都算，看 liveFailed），
+   * 而且面板上還是這一句，才清掉；兩組同名、同一個原因時也只認這一組（第 2 段留下的技術債、第 4 段查核第 5 輪）。
+   */
+  let liveShown: { groupId: string; text: string } | undefined;
+  const clearLiveShown = () => {
+    const shown = liveShown;
+    if (!shown || access.livePending(shown.groupId) !== undefined || access.liveFailed(shown.groupId)) return;
+    liveShown = undefined;
+    if (hooks.shown() === shown.text) hooks.say('');
+  };
   /** 提示列現在是哪一次刪除的（上一次的結果晚到時不蓋掉這一次的）。 */
   let bannerFor: GroupDeletion | undefined;
 
@@ -178,17 +187,11 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       option.addEventListener('click', () => {
         if (access.livePending(g.id) !== undefined || value === serverLive()) return;
         // 開始等與等完主程式都叫 onChange：鎖與按下的值由 render 畫（每個面板都一樣）
+        // 成功時不在這裡清提示：主程式等完叫 onChange，render 的 clearLiveShown 清（別的面板寫的那一句也清得到）
         void access.setLive(g.id, value).then((r) => {
-          if (r.ok) {
-            // 成功只清這一組自己寫的錯誤，而且那一句還在面板上才清（可能已經換成別的群組的提示：第 5 輪；第 2 段留下的技術債）
-            const old = liveErrors.get(g.id);
-            liveErrors.delete(g.id);
-            if (old !== undefined && hooks.shown() === old) hooks.say('');
-            return;
-          }
-          if (r.reason === 'pending') return;
+          if (r.ok || r.reason === 'pending') return;
           const text = `「${groupName()}」的即時設定沒改成：${reasonText(r.reason)}`;
-          liveErrors.set(g.id, text);
+          liveShown = { groupId: g.id, text };
           hooks.say(text);
         });
       });
@@ -212,6 +215,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
   };
 
   const render = () => {
+    clearLiveShown();
     const groups = access.groups();
     const seen = new Set<string>();
     const ordered = groups.map((g, i) => {
