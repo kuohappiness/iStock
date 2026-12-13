@@ -326,39 +326,43 @@ export function coreActionDays(db: DatabaseSync): TradingDay[] {
 export interface PrevTradingDay { day: TradingDay; prev: TradingDay; prevStart: Micros }
 
 /**
- * 拿掉伺服器從參考價看出來、前一個交易日那一檔沒有成交（那天沒有量大於 0 的日 K）的事件（docs/tasks/results/skeleton.md 第 21 項：
- * 那種參考價是交易所照最後揭示的買賣價調整的，不是除權息）。別的來源的不動。
- * 前一個交易日的日 K 一根都沒有（行事曆沒列的颱風假，或那天的資料還沒補進來）的那幾天整天不動：分不出那一檔是不是真的沒成交。
- * 回傳拿掉的筆數與因為那天沒有資料而不動的天數。
+ * 拿掉伺服器從參考價看出來、前一個交易日那一檔沒有成交的事件（docs/tasks/results/skeleton.md 第 21 項：那種參考價是交易所照最後揭示的
+ * 買賣價調整的，不是除權息）。別的來源的不動。「沒有成交」要有官方的證據：那一檔的市場在前一個交易日有官方的日 K（交易所或 K 棒資料模組，
+ * 一個市場一天整批寫進來），那一檔卻沒有量大於 0 的日 K。官方那天還沒有資料的（行事曆沒列的颱風假、還沒補）不動，下次啟動再看。
+ * 伺服器自己收盤時寫的日 K 不算證據（分批寫，可能只寫了一部分）。回傳拿掉的筆數。
  */
-export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, days: readonly PrevTradingDay[]): { dropped: number; uncovered: number } {
-  // 有日 K 的商品（水位）逐一照主鍵找那一天的日 K，找到一根就算那天有資料。
-  const covered = db.prepare(`SELECT EXISTS (SELECT 1 FROM watermark w JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
-    WHERE w.interval = '1d' AND b.trading_day = ? AND b.volume > 0) AS covered`);
-  const drop = db.prepare(`DELETE FROM corporate_action WHERE source = 'core' AND trading_day = ? AND NOT EXISTS (
-    SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.start = ? AND b.trading_day = ? AND b.volume > 0)`);
+export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, days: readonly PrevTradingDay[]): number {
+  // 代號是「市場:代號」：同一個市場的代號落在 [市場:, 市場;) 這一段（';' 是 ':' 的下一個字），照主鍵的範圍找。
+  const venues = db.prepare(`SELECT DISTINCT substr(instrument, 1, instr(instrument, ':') - 1) AS venue FROM corporate_action
+    WHERE source = 'core' AND trading_day = ? AND instr(instrument, ':') > 1`);
+  const official = db.prepare(`SELECT EXISTS (SELECT 1 FROM watermark w JOIN bar o ON o.instrument = w.instrument AND o.interval = '1d' AND o.start = ?
+    WHERE w.instrument >= ? AND w.instrument < ? AND w.interval = '1d' AND o.trading_day = ? AND o.volume > 0 AND o.source IN ('exchange', 'kbars')) AS yes`);
+  const drop = db.prepare(`DELETE FROM corporate_action WHERE source = 'core' AND trading_day = ? AND instrument >= ? AND instrument < ?
+    AND NOT EXISTS (SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.start = ? AND b.trading_day = ? AND b.volume > 0)`);
   let dropped = 0;
-  let uncovered = 0;
   inTransaction(db, () => {
     for (const d of days) {
-      if (!(covered.get(d.prevStart, d.prev) as { covered: number }).covered) { uncovered++; continue; }
-      dropped += Number(drop.run(d.day, d.prevStart, d.prev).changes);
+      for (const { venue } of venues.all(d.day) as { venue: string }[]) {
+        const [lo, hi] = [`${venue}:`, `${venue};`];
+        if (!(official.get(d.prevStart, lo, hi, d.prev) as { yes: number }).yes) continue;
+        dropped += Number(drop.run(d.day, lo, hi, d.prevStart, d.prev).changes);
+      }
     }
   });
-  return { dropped, uncovered };
+  return dropped;
 }
 
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
 
 /**
- * 每一檔在 before 之前（不含）最後一根有成交（量大於 0）的日 K 的收盤：換日時看參考價有沒有變（記憶體裡沒有前一天有成交的快照時用）。
+ * 前一個交易日每一檔有成交（量大於 0）的日 K 的收盤：換日時看參考價有沒有變（記憶體裡沒有前一天有成交的快照時用）。
  * 量是 0 的日 K 不算（例如匯入的資料包裡沒成交的那天）：那天的收盤不是交易所比參考價用的（docs/tasks/results/skeleton.md 第 21 項）。
+ * 有日 K 的商品（水位）逐一照主鍵找 start 那一根，不掃整張表。
  */
-export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose[] {
-  return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM bar b
-    JOIN (SELECT instrument, max(start) AS start FROM bar WHERE interval = '1d' AND trading_day < ? AND volume > 0 GROUP BY instrument) m
-      ON b.instrument = m.instrument AND b.start = m.start
-    WHERE b.interval = '1d'`).all(before) as { instrument: string; trading_day: string; close: number }[])
+export function dailyClosesOn(db: DatabaseSync, day: TradingDay, start: Micros): LastClose[] {
+  return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM watermark w
+    JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
+    WHERE w.interval = '1d' AND b.trading_day = ? AND b.volume > 0`).all(start, day) as { instrument: string; trading_day: string; close: number }[])
     .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));
 }
 

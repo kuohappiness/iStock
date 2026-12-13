@@ -72,8 +72,6 @@ const REFERENCES_SLOW_RETRY_MS = 30 * 60_000;
 const REFERENCES_FAST_TRIES = 6;
 /** 今天的參考價至少要有來源給的（有日期的）幾成才算換好了。 */
 const REFERENCES_COMPLETE = 0.9;
-/** market.sqlite 的 meta：前一天沒成交的假事件清過了（第 21 項，只清一次）。 */
-const PRUNED_NO_TRADE_ACTIONS = 'actions.noTradePruned';
 
 /** 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。 */
 type PreviousSnapshots = ReadonlyMap<InstrumentId, { tradingDay: TradingDay; volume: number; last?: number | undefined }>;
@@ -606,8 +604,8 @@ export function createCore(options: CoreOptions): Core {
     if (!days.length) return;
     const prevDay = previousTradingDay(day);
     let fromDb: Map<InstrumentId, { tradingDay: TradingDay; close: number }> | undefined;
-    const lastClose = async (instrument: InstrumentId) => {
-      fromDb ??= new Map((await storage.lastDailyCloses(day)).map((c) => [c.instrument, c]));
+    const prevDayClose = async (instrument: InstrumentId) => {
+      fromDb ??= new Map((await storage.dailyClosesOn(prevDay, localToMicros(venue, prevDay))).map((c) => [c.instrument, c]));
       return fromDb.get(instrument);
     };
     const found: CorporateAction[] = [];
@@ -619,11 +617,10 @@ export function createCore(options: CoreOptions): Core {
         // 前一天有成交的快照在記憶體裡：它的收盤。
         prevClose = snapshot.last;
       } else {
-        // 記憶體裡沒有前一天有成交的快照（剛啟動，或只有換日時放的參考價、整天沒刷新到）：資料庫裡最後一根有成交的日 K
-        // 要正好是前一個交易日的才比。前一天沒成交的不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價調整今天的
-        // 參考價（docs/tasks/results/skeleton.md 第 21 項），變了不一定是除權息；真的事件由交易所的事件表補。
-        const bar = await lastClose(d.instrument);
-        if (bar && bar.tradingDay === prevDay) prevClose = bar.close;
+        // 記憶體裡沒有前一天有成交的快照（剛啟動，或只有換日時放的參考價、整天沒刷新到）：資料庫裡前一個交易日有成交的日 K
+        // 才比。前一天沒成交的不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價調整今天的參考價
+        // （docs/tasks/results/skeleton.md 第 21 項），變了不一定是除權息；真的事件由交易所的事件表補。
+        prevClose = (await prevDayClose(d.instrument))?.close;
       }
       if (prevClose === undefined || prevClose === d.referencePrice) continue;
       found.push({
@@ -639,19 +636,18 @@ export function createCore(options: CoreOptions): Core {
   };
 
   /**
-   * 舊的規則（2026-12-13 以前）前一天沒成交也拿更早的收盤比，記下的假事件只清一次（docs/tasks/results/skeleton.md 第 21 項）：
-   * 伺服器看出來的事件，前一個交易日那一檔沒有成交的拿掉；前一個交易日一根日 K 都沒有的那幾天不動（分不出來）。
-   * 真的事件由交易所的事件表補（優先，伺服器看出來的蓋不掉它）。
+   * 舊的規則（2026-12-13 以前）前一天沒成交也拿更早的收盤比，記下的假事件每次啟動時清（docs/tasks/results/skeleton.md 第 21 項）：
+   * 伺服器看出來的事件，官方的日 K 證明前一個交易日那一檔沒有成交的拿掉；官方那天還沒有資料的不動，下次啟動再看。
+   * 新的規則不會再記這種事件，有官方證據才刪，所以每次都跑（只看伺服器看出來的事件，筆數少）。
    */
   const pruneNoTradeActions = async () => {
-    if (await storage.getMarketMeta(PRUNED_NO_TRADE_ACTIONS)) return;
     const days = (await storage.coreActionDays()).map((day) => {
       const prev = previousTradingDay(day);
       return { day, prev, prevStart: localToMicros(venue, prev) };
     });
-    const result = days.length ? await storage.dropCoreActionsWithoutPrevTrade(days) : { dropped: 0, uncovered: 0 };
-    await storage.setMarketMeta(PRUNED_NO_TRADE_ACTIONS, '1');
-    log?.info('core.corporate-actions-pruned', { days: days.length, ...result });
+    if (!days.length) return;
+    const dropped = await storage.dropCoreActionsWithoutPrevTrade(days);
+    if (dropped) log?.info('core.corporate-actions-pruned', { days: days.length, dropped });
   };
 
   /** 換到這個交易日。 */
