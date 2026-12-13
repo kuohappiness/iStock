@@ -142,11 +142,15 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   let restored = false;
   if (stored.kind === 'current') {
     try {
+      // 在設定頁重新整理時看盤區藏著、大小是 0：先照視窗大小排，不然照 0 讀進來、不照比例分的左欄回不來（第 1 輪 M1）
+      if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
       api.fromJSON(stored.dock as Parameters<DockviewApi['fromJSON']>[0]);
       // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
       const unknown = api.panels.filter((p) => !known(p.api.component));
       for (const p of unknown) api.removePanel(p);
       restored = api.panels.length > 0;
+      // 標籤照這一版的說明書寫（存檔裡的是當時的字）
+      for (const p of api.panels) p.api.setTitle(titleOf(p.api.component, (p.params as Partial<Params> | undefined)?.link ?? null));
       if (restored && unknown.length) save();
     } catch {
       restored = false;
