@@ -265,7 +265,12 @@ export interface WatchlistViewer {
 }
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
-export interface WatchlistResult { ok: boolean; reason?: string }
+export interface WatchlistResult {
+  ok: boolean;
+  reason?: string;
+  /** 批次指令（addItems、removeItems 送出後、moveTo）真的有變的那幾檔（自選股第 5 段）：已經在的、已經不在的不列。 */
+  items?: readonly InstrumentId[];
+}
 
 /** 刪除群組、移除股票要等 10 秒才送（第一批 3b；自選股第 1 段）：這段時間藏起來，undo() 復原。 */
 export interface PendingRemoval {
@@ -318,8 +323,9 @@ export interface WatchlistAccess {
   /**
    * 從群組移除好幾檔（自選股第 1 段第 3 點）：那幾檔先藏起來（groups() 不列），10 秒後、離開那一頁或切到背景時才送。
    * 送出去以前又 add() 同一檔，那一檔就不移除了。結果是 ok，或第一個沒移除成的原因（沒移除的那幾檔又出現）。
-   * moveTo（移到）：時間到才先加進 moveTo 這個群組（已經在的不重複加），都加好了才從這個群組移除；加入被擋就停，一檔都不移除。
-   * 要移除的那一刻那一檔已經不在目標群組（另一台拿掉了、目標群組正等著刪除），就不移除，原因是 notInTarget。復原時什麼都還沒送。
+   * 時間到時一個批次指令送出（自選股第 5 段）：伺服器一次做完。
+   * moveTo（移到）：伺服器在同一步加進 moveTo 這個群組（已經在的不重複加）、再從這個群組移除；目標放不下、兩組有一組不在了就整批不做。
+   * 目標群組正等著刪除時不送，原因是 targetDeleted。前一批還在送、這一批排在後面還沒開始時，undo() 照樣復原得了。
    */
   removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { moveTo?: string }): PendingRemoval;
   /** 使用者打的代號（或完整的代碼）換成商品代碼；不認得是 undefined。 */
@@ -345,6 +351,13 @@ export interface WatchlistAccess {
   livePending(groupId: string): GroupLive | undefined;
   /** 這一台最後一次改這一組的即時設定沒改成（哪一個面板按的都算）；之後改成了就是 false。變了叫 onChange（和 livePending 同時）。 */
   liveFailed(groupId: string): boolean;
+  /**
+   * 一次加好幾檔（自選股第 5 段的批次指令：貼一串代號、複製到、複製成一般群組）：一個指令送出，伺服器一次做完、推一次變動。
+   * 照順序接在後面；已經在的跳過；加完超過一組的上限就一檔都不加（tooManyItems）。結果的 items 是真的加進去的那幾檔。
+   * groupId 是 undefined：還沒有群組，先建一個「自選股」。自動群組一律不送（autoGroup）。
+   * 剛移除、還在等 10 秒（還沒開始送）的那幾檔：從那一批拿掉、不移除了（和 add 一樣），照樣一起送。
+   */
+  addItems(groupId: string | undefined, instruments: readonly InstrumentId[]): Promise<WatchlistResult & { groupId?: string }>;
 }
 
 /**

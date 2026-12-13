@@ -34,6 +34,26 @@ function fakeAccess(groups: Group[], options: { current?: string; rejectAdd?: (g
       g.items = g.items.filter((x) => x !== id);
       return { ok: true };
     },
+    // 改群組（第 5 段）：removeItems 的 moveTo 馬上送 → 伺服器的 moveItems 一步做完；to 不在、放不下就兩組都不動
+    removeItems(groupId: string, ids: readonly InstrumentId[], opts: { moveTo?: string } = {}) {
+      let resolve!: (o: WatchlistResult & { sent: boolean }) => void;
+      const outcome = new Promise<WatchlistResult & { sent: boolean }>((r) => { resolve = r; });
+      return {
+        outcome,
+        undo: () => false,
+        sendNow: () => {
+          calls.push(`moveItems ${groupId}→${opts.moveTo} ${ids.join(',')}`);
+          const to = find(opts.moveTo);
+          if (!to) { resolve({ ok: false, reason: 'unknownGroup', sent: true }); return; }
+          const reject = options.rejectAdd?.(to.id);
+          if (reject) { resolve({ ok: false, reason: reject, sent: true }); return; }
+          for (const id of ids) if (!to.items.includes(id)) to.items.push(id);
+          const g = find(groupId);
+          if (g) g.items = g.items.filter((x) => !ids.includes(x));
+          resolve({ ok: true, sent: true });
+        },
+      };
+    },
     async createGroup(name: string): Promise<WatchlistResult & { groupId?: string }> {
       const id = `new${++seq}`;
       calls.push(`createGroup ${id}`);
@@ -55,10 +75,10 @@ test('WL-3-1 ☆ 空心時點一下：加進目前的群組（☆ 變實心）�
   const r = await clickStar(t.access, T('9102'));
   assert.deepEqual(r, { kind: 'added', groupId: 'g2', name: '持有' });
   assert.deepEqual(groupsWith(t.access, T('9102')), ['g2']);
-  // 改群組：先加進 g3、成功了才從 g2 拿掉
+  // 改群組：一個搬移的指令（伺服器一步做完）
   assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: true });
   assert.deepEqual(groupsWith(t.access, T('9102')), ['g3']);
-  assert.deepEqual(t.calls, ['add g2 TW:9102', 'add g3 TW:9102', 'remove g2 TW:9102']);
+  assert.deepEqual(t.calls, ['add g2 TW:9102', 'moveItems g2→g3 TW:9102']);
 });
 
 test('WL-3-2 ☆ 實心時點一下：回 open、沒有送任何指令；勾另外兩組後三組都有', async () => {
@@ -80,19 +100,30 @@ test('改群組：新的那一組加不進去（滿了）時，原本那一組�
   await clickStar(t.access, T('9102'));
   assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: false, reason: 'tooManyItems' });
   assert.deepEqual(groupsWith(t.access, T('9102')), ['g2']);
-  assert.ok(!t.calls.some((c) => c.startsWith('remove')));
 });
 
-test('改群組：這台看到新的那一組已經有這一檔，原本那一組不拿掉（清單可能是舊的，往兩組都有的那邊錯）；改到同一組什麼都不送', async () => {
+test('改群組：新的那一組已經有這一檔（這台的清單可能是舊的）也照樣送一個搬移，伺服器決定；改到同一組什麼都不送', async () => {
   const t = fakeAccess(three(), { current: 'g2' });
   await clickStar(t.access, T('9102'));
   t.items('g3')!.push(T('9102'));
   t.calls.length = 0;
   assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g2'), { ok: true });
   assert.deepEqual(t.calls, []);
-  assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: true, kept: true });
-  assert.deepEqual(groupsWith(t.access, T('9102')), ['g2', 'g3']);
-  assert.ok(!t.calls.some((c) => c.startsWith('remove')));
+  assert.deepEqual(await changeGroup(t.access, T('9102'), 'g2', 'g3'), { ok: true });
+  assert.deepEqual(groupsWith(t.access, T('9102')), ['g3']);
+  assert.deepEqual(t.calls, ['moveItems g2→g3 TW:9102']);
+});
+
+test('沒有任何群組時點 ☆、建立群組的回覆逾時：照實回失敗、不加到別的群組，☆ 還是空心（第 3 段的建議 ③）', async () => {
+  const t = fakeAccess([{ id: 'other', name: '別台的', items: [] }]);
+  const groups = t.access.groups.bind(t.access);
+  // 這台看到的清單是空的（另一台剛建的「別台的」推播還沒到）、建立的回覆逾時
+  (t.access as { groups: typeof groups }).groups = () => [];
+  (t.access as { current: () => string | undefined }).current = () => undefined;
+  (t.access as { createGroup: unknown }).createGroup = async () => ({ ok: false, reason: '伺服器沒有回應' });
+  assert.deepEqual(await clickStar(t.access, T('9107')), { kind: 'failed', reason: '伺服器沒有回應' });
+  assert.ok(!t.calls.some((c) => c.startsWith('add')), t.calls.join('|'));
+  assert.deepEqual(t.items('other'), []);
 });
 
 test('沒有任何群組時點 ☆：先建一個「自選股」再加進去，提示寫這次建的那一組', async () => {

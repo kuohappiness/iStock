@@ -25,28 +25,24 @@ export function copyName(name: string): string {
 export interface CopyResult { ok: boolean; groupId?: string | undefined; added: number; total: number; reason?: string | undefined }
 
 /**
- * 複製成一般群組：先新增群組，再照順序一檔一檔加（伺服器照 add 檢查每一檔）。新增失敗時什麼都沒建；
- * 加到一半被擋時停下，已經建好的群組與加進去的那幾檔留著（結果帶 groupId，畫面切過去、寫出原因）。
+ * 複製成一般群組：先新增群組，再把當下那一份照順序一次加進去（批次指令，伺服器每一檔照樣檢查、整批加或整批不加）。
+ * 新增失敗時什麼都沒建；加入被擋時留下空的新群組（結果帶 groupId，畫面切過去、寫出原因）。
  */
-export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGroupView, progress?: (done: number, total: number) => void): Promise<CopyResult> {
+export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGroupView): Promise<CopyResult> {
   const items = [...group.items];
   const created = await access.createGroup(copyName(group.name));
   if (!created.ok || !created.groupId) return { ok: false, added: 0, total: items.length, reason: created.reason };
-  let added = 0;
-  for (const id of items) {
-    const r = await access.add(created.groupId, id);
-    if (!r.ok && r.reason !== 'duplicate') return { ok: false, groupId: created.groupId, added, total: items.length, reason: r.reason };
-    added++;
-    progress?.(added, items.length);
-  }
-  return { ok: true, groupId: created.groupId, added, total: items.length };
+  if (!items.length) return { ok: true, groupId: created.groupId, added: 0, total: 0 };
+  const r = await access.addItems(created.groupId, items);
+  if (!r.ok) return { ok: false, groupId: created.groupId, added: 0, total: items.length, reason: r.reason };
+  return { ok: true, groupId: created.groupId, added: r.items?.length ?? items.length, total: items.length };
 }
 
 /** 複製的結果寫成一句話。 */
 export function copyText(r: CopyResult, name: string): string {
   if (r.ok) return `已複製成「${name}」，${r.added} 檔`;
   if (!r.groupId) return `沒有複製：${reasonText(r.reason)}`;
-  return `複製了 ${r.added} 檔，${r.total - r.added} 檔沒加進去：${itemReason(r.reason)}`;
+  return `建好了「${name}」，但股票沒加進去：${itemReason(r.reason)}`;
 }
 
 export interface AutoBar {
@@ -78,7 +74,7 @@ export function createAutoBar(access: WatchlistAccess, hooks: { copied(groupId: 
     busy = true;
     button.disabled = true;
     const name = copyName(from.name);
-    void copyAutoGroup(access, from, (done, total) => { if (total >= 20 && done % 10 === 0 && !disposed) hooks.say(`複製中 ${done}／${total}`); }).then((r) => {
+    void copyAutoGroup(access, from).then((r) => {
       busy = false;
       if (disposed) return;
       button.disabled = false;

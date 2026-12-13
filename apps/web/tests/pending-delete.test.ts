@@ -118,3 +118,36 @@ test('WL-1-2 移除股票用同一套：一批帶哪幾檔，entries 列出藏�
   await advance(UNDO_MS);
   assert.deepEqual(sent, [['g1#2', ['TW:9103']]]);
 });
+
+test('交給 send 了、send 還排在別的後面（cancelQueued 答應）：按復原照樣復原、又出現；cancelQueued 不答應的復原不了（自選股第 5 段）', async () => {
+  let started = false;
+  let answer!: (r: WatchlistResult) => void;
+  let changes = 0;
+  const asked: number[] = [];
+  const pending = new PendingDeletes<number>(
+    () => new Promise((r) => { answer = r; }),
+    () => { changes++; },
+    undefined,
+    (payload) => { asked.push(payload); return !started; },
+  );
+  const queued = pending.schedule('a', 1);
+  queued.sendNow();
+  assert.equal(pending.hidden('a'), true);
+  assert.equal(queued.undo(), true, '還沒開始：復原得了');
+  assert.deepEqual(asked, [1]);
+  assert.equal(pending.hidden('a'), false);
+  assert.deepEqual(await queued.outcome, { ok: false, reason: 'undone', sent: false });
+  const before = changes;
+  answer({ ok: false, reason: 'undone' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pending.hidden('a'), false);
+  assert.ok(changes >= before);
+  // 已經開始送的：復原不了，照樣藏著等結果
+  const running = pending.schedule('b', 2);
+  running.sendNow();
+  started = true;
+  assert.equal(running.undo(), false);
+  assert.equal(pending.hidden('b'), true);
+  answer({ ok: true });
+  assert.deepEqual(await running.outcome, { ok: true, sent: true });
+});

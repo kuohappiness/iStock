@@ -40,18 +40,16 @@ export async function clickStar(access: WatchlistAccess, id: InstrumentId): Prom
 }
 
 /**
- * 提示上的「改群組」：放到 to 那一組、從 from 拿掉。先加、伺服器回了成功才拿掉。
- * 這台看到 to 已經有這一檔（加入回 duplicate、沒有送出去）時不拿掉原本那一組，回 kept：這台的清單可能是舊的
- * （另一台剛從 to 拿掉、變動還沒推到），只憑它拿掉原本那一組，股票可能兩組都不見（獨立查核第 1 輪）。往兩組都有的那邊錯。
- * 加入成功和拿掉之間另一台把 to 那一檔拿掉的那一瞬間還擋不住，和第 1 段「移到」一樣（backlog〈技術債〉批次指令那一列）。
+ * 提示上的「改群組」：放到 to 那一組、從 from 拿掉。第 5 段起是一個批次指令（moveItems，經 removeItems 的 moveTo、馬上送）：
+ * 伺服器在同一步加進 to（已經在的跳過）、從 from 拿掉；to 放不下或被另一台刪掉就兩組都不動，不會兩組都不見
+ * （取代第 3 段先加、成功了才拿掉的兩步，backlog 批次指令那一列）。
  */
-export async function changeGroup(access: WatchlistAccess, id: InstrumentId, from: string, to: string): Promise<WatchlistResult & { kept?: boolean }> {
+export async function changeGroup(access: WatchlistAccess, id: InstrumentId, from: string, to: string): Promise<WatchlistResult> {
   if (from === to) return { ok: true };
-  const added = await access.add(to, id);
-  if (!added.ok) return added.reason === 'duplicate' ? { ok: true, kept: true } : added;
-  // 已經不在原本那一組（另一台拿掉了）：不用再拿
-  if (!access.groups().find((g) => g.id === from)?.items.includes(id)) return { ok: true };
-  return access.remove(from, id);
+  const move = access.removeItems(from, [id], { moveTo: to });
+  move.sendNow();
+  const { sent: _sent, ...result } = await move.outcome;
+  return result;
 }
 
 /** 清單上勾或取消一組。已經是那個狀態的當成做好了。 */

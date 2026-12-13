@@ -113,9 +113,7 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
       const r = await changeGroup(access, from.id, from.groupId, to);
       if (from.id !== current || mine !== epoch) return;
       const name = access.groups().find((g) => g.id === to)?.name ?? '';
-      const fromName = access.groups().find((g) => g.id === from.groupId)?.name ?? '';
-      if (r.ok && r.kept) showToast(`「${name}」已經有這一檔，「${fromName}」也留著`, false);
-      else if (r.ok) { showToast(`已改到「${name}」`, true); added = { id: from.id, groupId: to }; } else showToast(`沒有改成：${itemReason(r.reason)}`, false);
+      if (r.ok) { showToast(`已改到「${name}」`, true); added = { id: from.id, groupId: to }; } else showToast(`沒有改成：${itemReason(r.reason)}`, false);
     });
   });
 

@@ -25,6 +25,8 @@ import type { QuoteState, TapeState } from './state.ts';
 
 /** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
 const NO_REPLY = '伺服器沒有回應';
+/** 一組最多幾檔、一個批次指令最多幾檔（和伺服器的 LIMITS.itemsPerGroup 一樣，apps/server/src/storage/userdata-db.ts）。 */
+const WATCHLIST_MAX_ITEMS = 500;
 /** 被拒絕成這幾種，表示手上的清單舊了：重拿一份（審查 M3）。 */
 const REFETCH_ON = new Set(['staleRevision', 'unknownGroup', 'notSameItems', 'groupExists']);
 
@@ -62,7 +64,7 @@ export interface CenterOptions {
 }
 
 /** 一批等著的移除（或移到）：started 是已經開始送了（排在前一批後面、還沒開始的不算）。 */
-interface RemovalBatch { groupId: string; instruments: Set<InstrumentId>; moveTo?: string; started?: boolean }
+interface RemovalBatch { groupId: string; instruments: Set<InstrumentId>; moveTo?: string; started?: boolean; cancelled?: boolean }
 
 export class DataCenter implements DeviceData {
   readonly clock = new ClockEstimate(() => performance.now(), () => Date.now() * 1000);
@@ -474,7 +476,7 @@ export class DataCenter implements DeviceData {
       case 'watchlist.result': {
         const done = this.#pendingOps.get(m.opId);
         this.#pendingOps.delete(m.opId);
-        done?.(m.result.ok ? { ok: true } : { ok: false, reason: m.result.code });
+        done?.(m.result.ok ? { ok: true, ...(m.result.items ? { items: m.result.items } : {}) } : { ok: false, reason: m.result.code });
         return;
       }
       default:
@@ -720,57 +722,49 @@ export class DataCenter implements DeviceData {
   }, () => { for (const fn of this.#watchlistListeners) fn(); });
 
   /**
-   * 移除股票的 10 秒復原（自選股第 1 段第 3 點）：一批是一次移除的那幾檔，時間到才一檔一檔送 remove。
-   * 送出去以前 add() 同一檔，就從這一批拿掉（畫面上又出現、不會被移除）。
-   * 移到（moveTo 是目標群組，第 4 點）：時間到才先一檔一檔加進目標群組，都加好了才從原群組移除；加入被擋就停，原群組一檔都不移除。
-   * 復原時什麼都還沒送，不用回頭拿掉目標群組的。移除前再看一次：那一檔已經不在目標群組了（另一台拿掉了）、目標群組正等著刪除的，
-   * 不從原群組移除，股票不會兩邊都不見（獨立查核第 1 輪 R1、第 2 輪 2）。兩台幾乎同時送出的那一瞬間還是擋不住：記在 backlog（伺服器一次做完的搬移）。
+   * 移除股票的 10 秒復原（自選股第 1 段第 3 點）：一批是一次移除的那幾檔，時間到才送。送出去以前 add() 同一檔，就從這一批拿掉（畫面上又出現、不會被移除）。
+   * 第 5 段起一批是一個批次指令：移除是 removeItems；移到（moveTo）是 moveItems，伺服器在同一步加進目標、從原群組拿掉，
+   * 目標放不下、兩組有一組被另一台刪掉就整批不做，股票不會兩邊都不見（取代第 1 段一檔一檔加、再一檔一檔移除的兩步，backlog 那一列）。
+   * 復原時什麼都還沒送，不用回頭拿掉目標群組的。
    * 不在這裡改手上的清單：伺服器先推變動、才回結果（apps/server/src/core/watchlist.ts 的 apply），同一條連線照順序到，
    * 回結果時清單已經是新的；拿結果改清單反而會蓋掉之後另一台加回來的（R4）。
    */
   readonly #pendingRemovals = new PendingDeletes<RemovalBatch>((_key, batch) => {
-    // 一批做完才做下一批：目標群組裡上一批的移除還在送的時候，這一批「移到」的加入會被當成已經在（伺服器什麼都不改），
-    // 之後上一批又把它拿掉，股票兩邊都不見（獨立查核第 4 輪 1）
+    // 一批做完才做下一批：送的順序就是使用者按的順序（例如先移除 A、再把 A 從別組移過來，A 最後要在）
     const run = this.#removalChain.then(() => this.#sendRemovals(batch));
     this.#removalChain = run.catch(() => undefined);
     return run;
-  }, () => { for (const fn of this.#watchlistListeners) fn(); });
+  }, () => { for (const fn of this.#watchlistListeners) fn(); }, undefined, (batch) => {
+    // 排在前一批後面、還沒開始送的：復原得了（第 1 段第 5 輪的建議 ②）
+    if (batch.started) return false;
+    batch.cancelled = true;
+    return true;
+  });
   #removalChain: Promise<unknown> = Promise.resolve();
   async #sendRemovals(batch: RemovalBatch): Promise<WatchlistResult> {
+    if (batch.cancelled) return { ok: false, reason: 'undone' };
     batch.started = true;
-    let reason: string | undefined;
-    let moveFailed = false;
+    const instruments = [...batch.instruments];
+    if (!instruments.length) return { ok: true };
     const to = batch.moveTo;
+    if (to !== undefined && this.#pendingDeletes.hidden(to)) return { ok: false, reason: 'targetDeleted' };
     if (to !== undefined) {
-      for (const instrument of [...batch.instruments]) {
-        if (this.#pendingDeletes.hidden(to)) { reason = 'targetDeleted'; break; }
-        // 已經在的照樣送，伺服器什麼都不改
-        const r = await this.#watchlistCommand({ op: 'add', groupId: to, instrument });
-        if (!r.ok) { reason = r.reason ?? '沒有加進去'; break; }
-        // 加進去了：目標群組裡還沒開始送的「移除」那一檔不移除了（不然之後會把剛移過去的拿掉）。別的「移到」不動，照它的送（第 4 輪 2）
-        for (const { payload } of this.#pendingRemovals.entries()) {
-          if (payload !== batch && payload.groupId === to && payload.moveTo === undefined && !payload.started && payload.instruments.delete(instrument)) {
-            for (const fn of this.#watchlistListeners) fn();
-          }
-        }
+      // 移過去的那幾檔：目標群組裡還沒開始送的「移除」不移除了（不然之後會把剛移過去的拿掉）。別的「移到」不動，照它的送
+      for (const { payload } of this.#pendingRemovals.entries()) {
+        if (payload === batch || payload.groupId !== to || payload.moveTo !== undefined || payload.started) continue;
+        let changed = false;
+        for (const id of instruments) changed = payload.instruments.delete(id) || changed;
+        if (changed) for (const fn of this.#watchlistListeners) fn();
       }
-      moveFailed = reason !== undefined;
     }
-    for (const instrument of moveFailed ? [] : [...batch.instruments]) {
-      if (to !== undefined && (this.#pendingDeletes.hidden(to) || !this.#watchlist.groups.find((g) => g.id === to)?.items.includes(instrument))) { reason ??= 'notInTarget'; continue; }
-      const r = await this.#watchlistCommand({ op: 'remove', groupId: batch.groupId, instrument });
-      // 群組被另一台刪掉了：要的結果一樣（那一檔不在這個群組裡了）
-      if (r.ok || r.reason === 'unknownGroup') continue;
-      reason = r.reason ?? '沒有移除';
-      break;
-    }
+    const r = await this.#watchlistCommand(to !== undefined
+      ? { op: 'moveItems', from: batch.groupId, to, instruments }
+      : { op: 'removeItems', groupId: batch.groupId, instruments });
     // 送出去了、沒等到回應：重拿清單，以伺服器為準（拿不到就照「沒有回應」回，那幾檔還在畫面上，往安全的那邊錯）
-    if (reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
-    if (reason === undefined) return { ok: true };
-    // 移到的加入被擋：照實回失敗（原群組一檔都沒移除；那幾檔可能另一台已經拿掉了，也不算成功；第 4 輪 3）
-    if (moveFailed) return { ok: false, reason };
-    const left = this.#watchlist.groups.find((g) => g.id === batch.groupId)?.items.filter((id) => batch.instruments.has(id)) ?? [];
-    return left.length ? { ok: false, reason } : { ok: true };
+    if (r.reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
+    // 原群組被另一台刪掉了：移除要的結果一樣（那幾檔不在這個群組裡了）；移到不一樣（目標沒加進去），照實回
+    if (!r.ok && r.reason === 'unknownGroup' && to === undefined) return { ok: true };
+    return r;
   }
   #removalSeq = 0;
 
@@ -910,6 +904,28 @@ export class DataCenter implements DeviceData {
       if (noteLength(note) > NOTE_LIMITS.length) return { ok: false, reason: 'noteTooLong' };
       // 和手上的一樣也照送：手上的可能是舊的（另一台剛改過、推播還沒到），一樣不一樣由伺服器判斷（獨立查核第 1 輪 1）
       return this.#watchlistCommand({ op: 'setNote', instrument, note });
+    },
+    addItems: async (groupId, instruments) => {
+      if (groupId !== undefined && isAutoGroupId(groupId)) return { ok: false, reason: 'autoGroup' };
+      const list = [...new Set(instruments)];
+      if (!list.length) return { ok: true, items: [] };
+      if (list.length > WATCHLIST_MAX_ITEMS) return { ok: false, reason: 'tooManyItems' };
+      let group = groupId ?? this.watchlist.groups()[0]?.id;
+      if (group) {
+        // 剛移除、還在等 10 秒的那幾檔：從那一批拿掉，就不會被移除（和 add 一樣）。已經開始送的那一批照它的送，這裡照樣加
+        let changed = false;
+        for (const id of list) {
+          const hidden = this.#hiddenItems(group).get(id);
+          if (hidden && !hidden.started) changed = hidden.instruments.delete(id) || changed;
+        }
+        if (changed) for (const fn of this.#watchlistListeners) fn();
+      } else {
+        const created = await this.watchlist.createGroup('自選股');
+        if (!created.ok || !created.groupId) return created;
+        group = created.groupId;
+      }
+      const r = await this.#watchlistCommand({ op: 'addItems', groupId: group, instruments: list });
+      return { ...r, groupId: group };
     },
   };
 

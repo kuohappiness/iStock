@@ -671,14 +671,15 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       if (!many.fresh.length) { note.textContent = many.unknown.length ? '沒有認得的代號' : '都已經在這個群組裡'; return; }
       addButton.disabled = true;
       void (async () => {
-        // 加到一半切了群組、那個群組被藏起來：剩下的不會跑到別的群組（主程式的 add 對不在的群組回 unknownGroup）
-        // 一檔一檔送（伺服器照 add 檢查每一檔）：很多檔時寫出加到第幾檔
-        const r = await core.add(target, many.fresh, (done, total) => { if (total >= 20 && done % 10 === 0) note.textContent = `加入中 ${done}／${total}`; });
+        // 按下去時看的那個群組被藏起來（切了群組又刪掉）：不會跑到別的群組（core.add 對不在的群組回 unknownGroup）
+        // 一個批次指令（第 5 段）：伺服器每一檔照樣檢查、整批加或整批不加
+        const r = await core.add(target, many.fresh);
         addButton.disabled = false;
-        const left = r.failed ? many.fresh.slice(many.fresh.indexOf(r.failed.id)).map((id) => id.split(':')[1] ?? id) : [];
+        const left = r.failed ? many.fresh.map((id) => id.split(':')[1] ?? id) : [];
         input.value = [...left, ...many.unknown].join(' ');
         renderPreview();
-        note.textContent = r.failed ? `加入了 ${r.added.length} 檔，${left.length} 檔沒加進去：${itemReason(r.failed.reason)}` : `已加入 ${r.added.length} 檔`;
+        const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
+        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : `已加入 ${r.added.length} 檔${already}`;
       })();
       return;
     }
