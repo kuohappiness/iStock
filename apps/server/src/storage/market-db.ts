@@ -317,41 +317,6 @@ export function loadCorporateActions(db: DatabaseSync, instrument: InstrumentId)
     });
 }
 
-/** 伺服器從參考價看出來的事件（source 是 core）有哪幾天。 */
-export function coreActionDays(db: DatabaseSync): TradingDay[] {
-  return (db.prepare("SELECT DISTINCT trading_day FROM corporate_action WHERE source = 'core' ORDER BY trading_day").all() as { trading_day: string }[]).map((r) => r.trading_day);
-}
-
-/** 一個要清的事件日：事件那天、前一個交易日與它的日 K 的 start（日 K 主鍵的一部分，直接定位那一根）。 */
-export interface PrevTradingDay { day: TradingDay; prev: TradingDay; prevStart: Micros }
-
-/**
- * 拿掉伺服器從參考價看出來、前一個交易日那一檔沒有成交的事件（docs/tasks/results/skeleton.md 第 21 項：那種參考價是交易所照最後揭示的
- * 買賣價調整的，不是除權息）。別的來源的不動。「沒有成交」要有官方的證據：那一檔的市場在前一個交易日有官方的日 K（交易所或 K 棒資料模組，
- * 一個市場一天整批寫進來），那一檔卻沒有量大於 0 的日 K。官方那天還沒有資料的（行事曆沒列的颱風假、還沒補）不動，下次啟動再看。
- * 伺服器自己收盤時寫的日 K 不算證據（分批寫，可能只寫了一部分）。回傳拿掉的筆數。
- */
-export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, days: readonly PrevTradingDay[]): number {
-  // 代號是「市場:代號」：同一個市場的代號落在 [市場:, 市場;) 這一段（';' 是 ':' 的下一個字），照主鍵的範圍找。
-  const venues = db.prepare(`SELECT DISTINCT substr(instrument, 1, instr(instrument, ':') - 1) AS venue FROM corporate_action
-    WHERE source = 'core' AND trading_day = ? AND instr(instrument, ':') > 1`);
-  const official = db.prepare(`SELECT EXISTS (SELECT 1 FROM watermark w JOIN bar o ON o.instrument = w.instrument AND o.interval = '1d' AND o.start = ?
-    WHERE w.instrument >= ? AND w.instrument < ? AND w.interval = '1d' AND o.trading_day = ? AND o.volume > 0 AND o.source IN ('exchange', 'kbars')) AS yes`);
-  const drop = db.prepare(`DELETE FROM corporate_action WHERE source = 'core' AND trading_day = ? AND instrument >= ? AND instrument < ?
-    AND NOT EXISTS (SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.start = ? AND b.trading_day = ? AND b.volume > 0)`);
-  let dropped = 0;
-  inTransaction(db, () => {
-    for (const d of days) {
-      for (const { venue } of venues.all(d.day) as { venue: string }[]) {
-        const [lo, hi] = [`${venue}:`, `${venue};`];
-        if (!(official.get(d.prevStart, lo, hi, d.prev) as { yes: number }).yes) continue;
-        dropped += Number(drop.run(d.day, lo, hi, d.prevStart, d.prev).changes);
-      }
-    }
-  });
-  return dropped;
-}
-
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
 
 /**
@@ -360,8 +325,9 @@ export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; c
  * 有日 K 的商品（水位）逐一照主鍵找 start 那一根，不掃整張表。
  */
 export function dailyClosesOn(db: DatabaseSync, day: TradingDay, start: Micros): LastClose[] {
+  // CROSS JOIN 固定先走水位再照主鍵找（SQLite 不換 CROSS JOIN 的順序），不讓查詢計畫改成從 bar 掃。
   return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM watermark w
-    JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
+    CROSS JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
     WHERE w.interval = '1d' AND b.trading_day = ? AND b.volume > 0`).all(start, day) as { instrument: string; trading_day: string; close: number }[])
     .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));
 }

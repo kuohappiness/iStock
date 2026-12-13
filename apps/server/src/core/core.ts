@@ -635,21 +635,6 @@ export function createCore(options: CoreOptions): Core {
     for (const action of found) bus.broadcast(`corporateAction|${action.instrument}`, { action });
   };
 
-  /**
-   * 舊的規則（2026-12-13 以前）前一天沒成交也拿更早的收盤比，記下的假事件每次啟動時清（docs/tasks/results/skeleton.md 第 21 項）：
-   * 伺服器看出來的事件，官方的日 K 證明前一個交易日那一檔沒有成交的拿掉；官方那天還沒有資料的不動，下次啟動再看。
-   * 新的規則不會再記這種事件，有官方證據才刪，所以每次都跑（只看伺服器看出來的事件，筆數少）。
-   */
-  const pruneNoTradeActions = async () => {
-    const days = (await storage.coreActionDays()).map((day) => {
-      const prev = previousTradingDay(day);
-      return { day, prev, prevStart: localToMicros(venue, prev) };
-    });
-    if (!days.length) return;
-    const dropped = await storage.dropCoreActionsWithoutPrevTrade(days);
-    if (dropped) log?.info('core.corporate-actions-pruned', { days: days.length, dropped });
-  };
-
   /** 換到這個交易日。 */
   const rollover = async (day: TradingDay, now: Micros) => {
     const first = tradingDay === undefined;
@@ -898,8 +883,6 @@ export function createCore(options: CoreOptions): Core {
     async start() {
       const now = clock.now();
       log?.info('core.start', { bootId: bus.bootId, source: adapter.source });
-      await pruneNoTradeActions().catch((error: unknown) => log?.error('core.corporate-actions-prune-failed', error));
-      if (stopped) return;
       // 每一步之後看一次：啟動到一半就關機時（收到結束的訊號），stop() 做完之後不再往下（不再啟動轉接器、不裝計時器）。
       await rollover(calendar.tradingDayAt(venue, now), now);
       if (stopped) return;
