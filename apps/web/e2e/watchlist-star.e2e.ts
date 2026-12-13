@@ -65,7 +65,10 @@ const sheetRow = (name: string) => sheet().locator('.wl-sheet-list [role="checkb
 test('☆ 放在手機個股頁標題列的鈴鐺左邊；在自選股裡的是實心', async () => {
   await phone.page.locator('.phone-list tr[data-instrument="SIM:A001"] .wl-c-name').tap();
   await phone.page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A001');
+  await phone.page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
   await phone.page.waitForFunction(() => document.querySelector('.phone-stock .wl-star')?.getAttribute('aria-pressed') === 'true');
+  await star().waitFor({ state: 'visible' });
+  await phone.page.locator('.phone-stock .qt-bell').waitFor({ state: 'visible' });
   const s = (await star().boundingBox())!;
   const bell = (await phone.page.locator('.phone-stock .qt-bell').boundingBox())!;
   assert.ok(s.x + s.width <= bell.x + 1, '☆ 在鈴鐺左邊');
