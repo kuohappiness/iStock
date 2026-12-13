@@ -185,6 +185,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   let groupId: string | undefined;
   const viewer = context.watchlist.viewer();
+  // 面板被藏起來（手機切到個股頁、電腦切到設定頁：外層 display:none，大小變 0）時告訴主程式沒在看（自選股第 2 段，審查 R3）
+  const shown = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
+    const box = entries.at(-1)?.contentRect;
+    if (box) viewer.setVisible(box.width > 0 || box.height > 0);
+  }) : undefined;
+  shown?.observe(root);
   /** 編輯時每秒重寫一次群組的即時狀態（伺服器分名額會一直變）。 */
   let liveTimer: ReturnType<typeof setInterval> | undefined;
   /** 畫面上這些列是哪個群組、哪一版（拖曳排序、移除用這個，不用會變的 groupId；審查 S1）。 */
@@ -803,6 +809,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       disposed = true;
       clearInterval(resortTimer);
       clearInterval(liveTimer);
+      shown?.disconnect();
       viewer.dispose();
       resize?.disconnect();
       seen?.disconnect();

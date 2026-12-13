@@ -15,8 +15,8 @@
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
-//   {type:'watchlist.quota', quota}   自選股分得到的即時名額（自選股第 2 段）：連上時送一次，之後變了用匯流排推
-//   {type:'watchlist.live', notRealtime:{群組 id: 檔數}}   每一組有幾檔不是即時（只要快照的組不列）：連上時送一次，之後變了用匯流排推
+//   {type:'watchlist.live', notRealtime:{群組 id: 檔數}, always:{count, over}}   每一組有幾檔不是即時（只要快照的組不列）、
+//     一直即時的群組比名額多幾檔（自選股第 2 段）：連上時送一次，之後變了用匯流排推
 //   mode 的值：realtime、snapshot、none（沒人要）。用 watchlist 的用途訂一檔時，先送那一檔現在的 mode（之後變了用匯流排推）
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
@@ -48,7 +48,7 @@ import { realTimers } from '../core/scheduler.ts';
 import type { Purpose } from '../core/subscriptions.ts';
 import type { WatchlistService } from '../core/watchlist.ts';
 import type { AlertService } from '../core/alerts.ts';
-import type { AlertResult, UserSettingResult } from '@istock/model';
+import type { AlertResult, UserSettingResult, WatchlistAlways } from '@istock/model';
 import type { UserSettingsService } from '../core/user-settings.ts';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
@@ -97,10 +97,8 @@ export interface SessionCore {
   instrument(id: InstrumentId): unknown;
   /** 一檔現在向來源訂閱的狀態（沒人要是 undefined）。 */
   mode?(instrument: InstrumentId): 'realtime' | 'snapshot' | undefined;
-  /** 自選股分得到的即時名額。 */
-  watchlistQuota?(): number;
-  /** 每一組現在有幾檔不是即時。 */
-  watchlistLive?(): Record<string, number>;
+  /** 自選股的即時狀態（watchlist.live）。 */
+  watchlistLive?(): { notRealtime: Record<string, number>; always: WatchlistAlways };
 }
 
 export interface SessionOptions {
@@ -292,9 +290,13 @@ export function createSession(options: SessionOptions): DeviceSession {
     }
     applyDemand(purpose);
     syncStreams(resumeFrom);
-    // 自選股的列要知道伺服器有沒有拿到即時的名額：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的）
-    if (add && purpose === 'watchlist' && core.mode) {
-      for (const instrument of instruments) pushFront(JSON.stringify({ type: 'mode', instrument, mode: core.mode(instrument) ?? 'none' }));
+    // 裝置要知道伺服器有沒有拿到即時的名額（自選股的列、正在看的個股都一樣）：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的）。
+    // 還沒送出去就不要了（沒有用途再要它）的，跟資料流一起丟掉。
+    if (add && core.mode) {
+      for (const instrument of instruments) pushFront(JSON.stringify({ type: 'mode', instrument, mode: core.mode(instrument) ?? 'none' }), `mode|${instrument}`);
+    } else if (!add) {
+      const gone = new Set(instruments.filter((id) => ![...wants.values()].some((w) => w.has(id))).map((id) => `mode|${id}`));
+      if (gone.size) dropFront(gone);
     }
     pump();
   };
@@ -424,8 +426,7 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   const state = core.status?.();
   send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null });
-  if (core.watchlistQuota) send({ type: 'watchlist.quota', quota: core.watchlistQuota() });
-  if (core.watchlistLive) send({ type: 'watchlist.live', notRealtime: core.watchlistLive() });
+  if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
 
   return {
     id: options.id,

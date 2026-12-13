@@ -1,8 +1,10 @@
-// 網頁 App 的端對端測試：自選股第 2 段即時名額（docs/tasks/watchlist-editing.md）的 WL-2-1、WL-2-3、WL-2-4 與群組設定的畫面。
+// 網頁 App 的端對端測試：自選股第 2 段即時名額（docs/tasks/watchlist-editing.md）的 WL-2-1、WL-2-3、WL-2-4、群組設定的畫面，
+// 與獨立查核第 1 輪的 R2（正在看的個股也照伺服器的 mode）、R3（面板藏起來就不算在看）、R6（另一台改了即時設定）。
 // 模擬行情把名額設成 20；三組各 10 檔（模擬行情的代號 A001⋯，虛構）。電腦的 WebSocket 經過 Playwright 轉一手，
 // 記下裝置送出去與收到的訊息。測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
@@ -160,8 +162,10 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
   // 第二台：它用 watchlist 的用途訂的那一則不轉給伺服器，回一則 tooMany（做出「被整則拒絕」）
   const other = await pairedPage(browser, server, DESKTOP);
   const otherSent: Record<string, unknown>[] = [];
+  let injectTo: ((text: string) => void) | undefined;
   await other.page.routeWebSocket('**/ws', (ws) => {
     const upstream = ws.connectToServer();
+    injectTo = (text) => ws.send(text);
     upstream.onMessage((m) => ws.send(m));
     ws.onMessage((m) => {
       if (typeof m === 'string') {
@@ -189,6 +193,16 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
     return rows.length === 10 && rows.every((r) => (mine.has(r.id) ? r.realtime === 'true' : r.realtime === 'false' && r.snap.startsWith('快照')));
   }, '沒訂上的每一列標成快照');
 
+  // 審查 R2：這台自己訂了逐筆的那一檔，伺服器說沒有即時名額（mode 是 snapshot）時一樣標快照；伺服器說有了就拿掉
+  const mineId = [...own()].find((id) => id.startsWith('SIM:A0'))!;
+  assert.ok(mineId, '有一檔是自己訂了逐筆的');
+  const rowOf = async (id: string) => (await state()).find((r) => r.id === id);
+  const inject = (mode: string) => injectTo!(JSON.stringify({ type: 'mode', instrument: mineId, mode }));
+  inject('snapshot');
+  await waitFor(async () => { const r = await rowOf(mineId); return r?.realtime === 'false' && r.snap.startsWith('快照'); }, '自己訂了逐筆、伺服器沒有名額：標快照');
+  inject('realtime');
+  await waitFor(async () => { const r = await rowOf(mineId); return r?.realtime === 'true' && r.snap === ''; }, '伺服器有名額了：標示拿掉');
+
   const viewing = () => otherSent.filter((m) => m.type === 'watchlist.viewing').at(-1);
   assert.deepEqual(viewing(), { type: 'watchlist.viewing', groups: ['g1'] });
   const setVisibility = (state: 'hidden' | 'visible') => other.page.evaluate((s) => {
@@ -202,4 +216,53 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
   await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify({ type: 'watchlist.viewing', groups: ['g1'] }), '切回來再送');
   assert.deepEqual(other.errors, []);
   await other.context.close();
+});
+
+test('審查 R6：選單有焦點時另一台改了即時設定，離開選單後跟上', async () => {
+  await wl().locator('.wl-edit').click();
+  const select = wl().locator('.wl-group[data-group="g2"] select.wl-group-live');
+  await select.focus();
+  // 另一條連線（等於另一台）把第二組改成只要快照
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
+  await desk.page.waitForTimeout(500);
+  assert.equal(await select.inputValue(), 'auto', '有焦點時不動（不打斷正在選的）');
+  await wl().locator('.wl-group[data-group="g1"] .wl-group-count').click();
+  await waitFor(async () => (await select.inputValue()) === 'snapshot', '離開選單後顯示另一台改的');
+  // 沒有焦點時，另一台再改回來也跟上
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
+  await waitFor(async () => (await select.inputValue()) === 'auto', '沒焦點時跟上另一台改的');
+  await wl().locator('.wl-edit').click();
+  assert.deepEqual(desk.errors, []);
+});
+
+test('審查 R3：自選股被藏起來（電腦切到設定頁、手機點進個股頁）時告訴伺服器沒在看，回來再說；訂閱照樣留著', async () => {
+  const viewing = () => sent.filter((m) => m.type === 'watchlist.viewing').at(-1)?.groups;
+  const current = viewing();
+  assert.ok(Array.isArray(current) && current.length === 1, JSON.stringify(current));
+  const unsubscribedBefore = sent.filter((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist').length;
+  await desk.page.evaluate(() => { location.hash = '#/settings'; });
+  await waitFor(async () => JSON.stringify(viewing()) === '[]', '切到設定頁：送空的');
+  await desk.page.evaluate(() => { location.hash = '#/'; });
+  await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify(current), '回到看盤：再送一次');
+  assert.equal(sent.filter((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist').length, unsubscribedBefore, '沒有退訂');
+
+  // 手機：點進個股頁、按下面的「自選股」回來
+  const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
+  const phoneSent: Record<string, unknown>[] = [];
+  await phone.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => ws.send(m));
+    ws.onMessage((m) => { if (typeof m === 'string') phoneSent.push(JSON.parse(m) as Record<string, unknown>); upstream.send(m); });
+  });
+  await phone.page.reload();
+  await phone.page.waitForSelector('.phone-list tr[data-instrument="SIM:A002"]', { timeout: 15_000 });
+  const phoneViewing = () => phoneSent.filter((m) => m.type === 'watchlist.viewing').at(-1)?.groups;
+  await waitFor(async () => JSON.stringify(phoneViewing()) === JSON.stringify(['g1']), '手機在看第一組');
+  await phone.page.locator('.phone-list tr[data-instrument="SIM:A002"] .wl-c-name').tap();
+  await phone.page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+  await waitFor(async () => JSON.stringify(phoneViewing()) === '[]', '點進個股頁：送空的');
+  await phone.page.locator('.tabbar [data-tab="list"]').tap();
+  await waitFor(async () => JSON.stringify(phoneViewing()) === JSON.stringify(['g1']), '回到自選股：再送一次');
+  assert.deepEqual(phone.errors, []);
+  await phone.context.close();
 });

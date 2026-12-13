@@ -150,10 +150,10 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
 }
 
 /** subscribed：有即時訂閱。沒有的話價格來自快照（畫面標出是幾點幾分的）。 */
-/** realtime：伺服器有沒有這一檔的即時成交（mode；自選股第 2 段），不知道是 undefined；這台自己訂了逐筆的一定是 true。 */
+/** realtime：這台收不收得到這一檔的即時成交（自選股第 2 段，資料中心照伺服器的 mode 算），不知道是 undefined；沒給時自己訂了逐筆的算 true。 */
 export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean, realtime?: boolean): Quote {
   const limit = limitOf(q.last, q.referencePrice, info);
-  const isRealtime = subscribed ? true : realtime;
+  const isRealtime = realtime ?? (subscribed ? true : undefined);
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,

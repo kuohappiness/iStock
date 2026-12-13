@@ -25,6 +25,11 @@ export interface WatchlistService {
   removeViewer(viewer: string): void;
   /** 每一組有幾檔現在不是即時（mode 給每一檔向來源訂閱的狀態）；只要快照的組不列。 */
   notRealtime(mode: (id: InstrumentId) => 'realtime' | 'snapshot' | undefined): Record<string, number>;
+  /**
+   * 設成一直即時的群組加起來幾檔（同一檔算一次）、比名額多幾檔。room 是自選股分得到的名額；
+   * covered 的那幾檔已經由比自選股優先的用途（正在看的個股、到價提醒）訂了成交，不再多佔名額。
+   */
+  alwaysOver(covered: (id: InstrumentId) => boolean, room: number): { count: number; over: number };
 }
 
 export interface WatchlistOptions {
@@ -132,6 +137,13 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
         out[group.id] = group.items.reduce((n, id) => n + (mode(id) === 'realtime' ? 0 : 1), 0);
       }
       return out;
+    },
+    alwaysOver(covered, room) {
+      const ids = new Set<InstrumentId>();
+      for (const group of latest?.groups ?? []) if (group.live === 'always') for (const id of group.items) ids.add(id);
+      let need = 0;
+      for (const id of ids) if (!covered(id)) need++;
+      return { count: ids.size, over: Math.max(0, need - room) };
     },
   };
 }

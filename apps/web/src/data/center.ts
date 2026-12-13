@@ -9,7 +9,7 @@ import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, pars
 import type {
   Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
-  WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
+  WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
@@ -96,7 +96,7 @@ export class DataCenter implements DeviceData {
    * 自選股第 2 段：每個自選股面板現在看的群組（面板關掉就拿掉）。裝置只用 watchlist 的用途訂這幾組的股票（#watchlistStreamed），
    * 並告訴伺服器正在看哪幾組（watchlist.viewing，App 在背景時送空的），伺服器照這個分即時名額。
    */
-  readonly #viewers = new Map<number, string | undefined>();
+  readonly #viewers = new Map<number, { group: string | undefined; visible: boolean }>();
   #viewerSeq = 0;
   /** 要用 watchlist 的用途訂的（正在看的群組的股票，最多 WATCHLIST_STREAM_LIMIT 檔）。 */
   #watchlistWanted = new Set<InstrumentId>();
@@ -108,8 +108,8 @@ export class DataCenter implements DeviceData {
   #viewingSent = '';
   /** 伺服器說的每一檔的訂閱狀態（mode）：realtime 才是即時；沒收到過的不知道。斷線時清掉，連上後訂的時候伺服器會再送。 */
   readonly #modes = new Map<InstrumentId, LiveMode>();
-  /** 自選股分得到的即時名額（伺服器的 watchlist.quota）。 */
-  #watchlistQuota: number | undefined;
+  /** 一直即時的群組加起來幾檔、比名額多幾檔（伺服器的 watchlist.live）。 */
+  #alwaysOver: WatchlistAlways | undefined;
   /** 每一組有幾檔不是即時（伺服器的 watchlist.live；只要快照的組不列）。 */
   #notRealtime: Record<string, number> = {};
   readonly #daily = new Map<InstrumentId, DailyMemory>();
@@ -431,8 +431,7 @@ export class DataCenter implements DeviceData {
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
       case 'mode': this.#setMode(m.instrument, m.mode); return;
       // 名額與每組的狀態只有群組設定（編輯時每秒看一次）用：不叫 onChange（那會整個自選股重畫）
-      case 'watchlist.quota': this.#watchlistQuota = m.quota; return;
-      case 'watchlist.live': this.#notRealtime = m.notRealtime; return;
+      case 'watchlist.live': this.#notRealtime = m.notRealtime; this.#alwaysOver = m.always; return;
       case 'error':
         // 伺服器整則拒絕（自選股第 2 段；backlog「自選股超過 200 檔」）：被拒絕的那一批沒訂上。伺服器照順序處理，
         // 前面收下的那幾批的 subscribed 已經先到了，還沒回的當成沒訂上：收不到推播、標成快照。排在後面、之後才回的再放回來（#subscribed）。
@@ -578,14 +577,15 @@ export class DataCenter implements DeviceData {
   }
 
   /**
-   * 這台收不收得到這一檔的即時成交（自選股第 2 段；自己訂了逐筆的在 toQuote 另外算）：只在連著、盤中（快照刷新的時段、
-   * 不是休市日）才算，其他時候不知道（不標）。沒用 watchlist 的用途訂（超過上限、被拒絕）的收不到推播；訂了的看伺服器的 mode。
+   * 這台收不收得到這一檔的即時成交（自選股第 2 段）：只在連著、盤中（快照刷新的時段、不是休市日）才算，其他時候不知道（不標）。
+   * 沒訂（自選股超過上限、被拒絕，也不是自己訂了逐筆的）收不到推播；訂了的看伺服器的 mode（自己訂了逐筆的也一樣：
+   * 伺服器名額不夠時那一檔也只有快照）。mode 還沒到時，自己訂了逐筆的當成即時、其他的不知道。
    */
-  #realtime(id: InstrumentId): boolean | undefined {
+  #realtime(id: InstrumentId, subscribed: boolean): boolean | undefined {
     if (this.#state.device !== 'open' || this.#state.market === 'closed' || !inRefreshHours(id, this.now())) return undefined;
-    if (!this.#watchlistStreamed.has(id)) return false;
+    if (!subscribed && !this.#watchlistStreamed.has(id)) return false;
     const mode = this.#modes.get(id);
-    return mode === undefined ? undefined : mode === 'realtime';
+    return mode === undefined ? (subscribed ? true : undefined) : mode === 'realtime';
   }
 
   #setMode(id: InstrumentId, mode: LiveMode): void {
@@ -597,7 +597,7 @@ export class DataCenter implements DeviceData {
   /** 正在看的群組（App 在背景時沒有）：面板的順序不管，照群組的順序。 */
   #viewingGroups(): string[] {
     if (document.visibilityState === 'hidden') return [];
-    const ids = new Set(this.#viewers.values());
+    const ids = new Set([...this.#viewers.values()].filter((v) => v.visible).map((v) => v.group));
     return this.#watchlist.groups.filter((g) => ids.has(g.id)).map((g) => g.id);
   }
 
@@ -611,7 +611,7 @@ export class DataCenter implements DeviceData {
     const viewing = this.#viewingGroups();
     const key = viewing.join(',');
     if (key !== this.#viewingSent && this.#connection.send({ type: 'watchlist.viewing', groups: viewing })) this.#viewingSent = key;
-    const shownGroups = new Set(this.#viewers.values());
+    const shownGroups = new Set([...this.#viewers.values()].map((v) => v.group));
     const wanted: InstrumentId[] = [];
     const seen = new Set<InstrumentId>();
     for (const g of this.#watchlist.groups) {
@@ -758,11 +758,18 @@ export class DataCenter implements DeviceData {
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
     viewer: () => {
       const viewerId = ++this.#viewerSeq;
-      this.#viewers.set(viewerId, undefined);
+      this.#viewers.set(viewerId, { group: undefined, visible: true });
       return {
         show: (groupId) => {
-          if (!this.#viewers.has(viewerId) || this.#viewers.get(viewerId) === groupId) return;
-          this.#viewers.set(viewerId, groupId);
+          const v = this.#viewers.get(viewerId);
+          if (!v || v.group === groupId) return;
+          v.group = groupId;
+          this.#syncWatchlistStreams();
+        },
+        setVisible: (visible) => {
+          const v = this.#viewers.get(viewerId);
+          if (!v || v.visible === visible) return;
+          v.visible = visible;
           this.#syncWatchlistStreams();
         },
         dispose: () => {
@@ -771,7 +778,7 @@ export class DataCenter implements DeviceData {
       };
     },
     setLive: (groupId, live) => this.#watchlistCommand({ op: 'setLive', groupId, live }),
-    quota: () => this.#watchlistQuota,
+    alwaysOver: () => this.#alwaysOver,
     notRealtime: (groupId) => {
       // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態
       const first = this.#watchlist.groups.find((g) => g.id === groupId)?.items[0];
@@ -868,7 +875,7 @@ export class DataCenter implements DeviceData {
     if (!q) return undefined;
     const subscribed = this.#live.has(id);
     const live = isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
-    return toQuote(q, this.#info.get(id), live, subscribed, this.#realtime(id));
+    return toQuote(q, this.#info.get(id), live, subscribed, this.#realtime(id, subscribed));
   }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }

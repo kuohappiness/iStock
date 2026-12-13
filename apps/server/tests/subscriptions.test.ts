@@ -55,9 +55,9 @@ test('3-7 三台裝置要同一檔，向來源只訂一次；都不要了，保�
   assert.deepEqual(adapter.calls.slice(2).sort(), ['-SIM:A001|book', '-SIM:A001|trade']);
 });
 
-test('3-7 額度 20、正在看 1 檔、自選股 25 檔：正在看的 2 個，自選股最近用過的 18 檔拿到成交，其餘 7 檔是快照', async () => {
+test('3-7 額度 20、正在看 1 檔、自選股 25 檔：正在看的 2 個，自選股照順序前 18 檔拿到成交（最近看過的不插隊），其餘 7 檔是快照', async () => {
   const { m, adapter, advance } = manager(20);
-  // W20～W24 之前看過（越後面越近）：同一類裡最近用過的先拿，其餘照自選股的順序。
+  // W20～W24 之前看過：自選股這一類照自選股的順序、不看最近用過（docs/tasks/watchlist-editing.md 3.3 取代骨架 3-7 原本的「最近用過的先拿」）。
   for (const id of W.slice(20)) { m.setDemand('d1', 'viewing', [id]); advance(1_000_000); }
   m.setDemand('d1', 'viewing', ['SIM:V']);
   m.setWatchlistOrder(W);
@@ -67,9 +67,9 @@ test('3-7 額度 20、正在看 1 檔、自選股 25 檔：正在看的 2 個，
   assert.deepEqual(active.filter((u) => u.startsWith('SIM:V|')), ['SIM:V|book', 'SIM:V|trade']);
   const watchTrades = active.filter((u) => u.startsWith('SIM:W')).map((u) => u.split('|')[0]);
   assert.ok(active.filter((u) => u.startsWith('SIM:W')).every((u) => u.endsWith('|trade')), '自選股只訂成交');
-  assert.deepEqual(watchTrades, [...W.slice(0, 13), ...W.slice(20)].sort());
-  assert.deepEqual(W.filter((id) => m.mode(id) === 'snapshot'), W.slice(13, 20));
-  assert.ok(W.filter((id) => !W.slice(13, 20).includes(id)).every((id) => m.mode(id) === 'realtime'));
+  assert.deepEqual(watchTrades, W.slice(0, 18).sort());
+  assert.deepEqual(W.filter((id) => m.mode(id) === 'snapshot'), W.slice(18));
+  assert.ok(W.slice(0, 18).every((id) => m.mode(id) === 'realtime'));
   assert.equal(m.mode('SIM:V'), 'realtime');
 });
 

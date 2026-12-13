@@ -244,10 +244,12 @@ export interface WatchlistGroupView {
 
 /**
  * 一個自選股面板告訴主程式它現在看哪個群組（自選股第 2 段）：主程式只訂正在看的群組的股票，並告訴伺服器，伺服器照這個分即時名額。
- * 面板換組時 show、關掉時 dispose。
+ * 面板換組時 show、關掉時 dispose。面板被藏起來（手機切到個股頁、電腦切到設定頁）時 setVisible(false)：
+ * 伺服器不再把這一組算成正在看，但照樣訂著（切回來馬上有資料）。
  */
 export interface WatchlistViewer {
   show(groupId: string | undefined): void;
+  setVisible(visible: boolean): void;
   dispose(): void;
 }
 
@@ -280,8 +282,11 @@ export interface WatchlistAccess {
   viewer(): WatchlistViewer;
   /** 群組的即時設定（自選股第 2 段）：存在伺服器，兩台同步。 */
   setLive(groupId: string, live: GroupLive): Promise<WatchlistResult>;
-  /** 自選股分得到的即時名額（檔；額度扣掉正在看的個股與到價提醒）；還沒連上是 undefined。變了不叫 onChange（要的時候再讀）。 */
-  quota(): number | undefined;
+  /**
+   * 設成一直即時的群組加起來幾檔、比即時名額多幾檔（伺服器算的：已經由正在看的個股、到價提醒訂了成交的不多算）；
+   * 還沒連上是 undefined。變了不叫 onChange（要的時候再讀）。
+   */
+  alwaysOver(): { count: number; over: number } | undefined;
   /** 這一組現在有幾檔不是即時（伺服器算的）；不在盤中、沒連上、只要快照的組是 undefined。變了不叫 onChange。 */
   notRealtime(groupId: string): number | undefined;
   /**

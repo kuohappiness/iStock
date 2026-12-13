@@ -174,6 +174,8 @@ export interface ActionsResponse { actions: CorporateAction[] }
 
 export type Purpose = 'viewing' | 'recent' | 'preload' | 'watchlist';
 export type LiveMode = 'realtime' | 'snapshot' | 'none';
+/** 設成一直即時的群組加起來幾檔、比名額多幾檔（watchlist.live）。 */
+export interface WatchlistAlways { count: number; over: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =
@@ -185,10 +187,11 @@ export type ServerMessage =
   | { type: 'snapshot.version'; version: number; refreshedAt: Micros | null }
   /** 伺服器向來源訂閱的狀態：realtime 有即時的成交、snapshot 要了但沒拿到名額（或還在訂）、none 沒有人要（只有快照）。 */
   | { type: 'mode'; instrument: InstrumentId; mode: LiveMode }
-  /** 自選股現在分得到的即時名額（檔）：額度扣掉正在看的個股與到價提醒（第 2 段；群組設定寫「超過幾檔」用）。 */
-  | { type: 'watchlist.quota'; quota: number }
-  /** 每一組現在有幾檔不是即時（自選股第 2 段；群組設定寫狀態用）：只要快照的組不列。連上時送一次，之後變了再推。 */
-  | { type: 'watchlist.live'; notRealtime: Record<string, number> }
+  /**
+   * 自選股的即時狀態（第 2 段；群組設定用），連上時送一次，之後變了再推：notRealtime 是每一組現在有幾檔不是即時（只要快照的組不列）；
+   * always 是設成一直即時的群組加起來幾檔、比名額多幾檔（已經由正在看的個股、到價提醒訂了成交的不算）。
+   */
+  | { type: 'watchlist.live'; notRealtime: Record<string, number>; always: WatchlistAlways }
   | { type: 'market.state'; state: string }
   | { type: 'tradingDay'; tradingDay: TradingDay }
   | { type: 'corporateAction'; action: CorporateAction }

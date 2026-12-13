@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localTextToMicros } from '@istock/sdk';
 import type { Quote, WatchlistGroupView } from '@istock/sdk';
-import { alwaysOverflow, groupLiveStatus, snapText } from '../src/live.ts';
+import { groupLiveStatus, snapText } from '../src/live.ts';
 
 const quote = (instrument: string, realtime: boolean | undefined, ts?: number): Quote => ({
   instrument, name: '測試', priceDecimals: 2, referencePrice: 100, last: 101, open: 100, high: 101, low: 99, volume: 1000,
@@ -28,14 +28,3 @@ test('群組的即時狀態：都即時、幾檔不是即時、只要快照不�
   assert.equal(groupLiveStatus(group('g', 'auto', []), 0), '');
 });
 
-test('一直即時的群組加起來超過名額：同一檔只算一次；自動、只要快照的不算；不知道名額時不寫', () => {
-  const groups = [
-    group('a', 'always', ['SIM:A001', 'SIM:A002', 'SIM:A003']),
-    group('b', 'always', ['SIM:A003', 'SIM:A004']),
-    group('c', 'auto', ['SIM:A005']),
-    group('d', 'snapshot', ['SIM:A006']),
-  ];
-  assert.deepEqual(alwaysOverflow(groups, 3), { count: 4, over: 1 });
-  assert.deepEqual(alwaysOverflow(groups, 4), { count: 4, over: 0 });
-  assert.deepEqual(alwaysOverflow(groups, undefined), { count: 4, over: 0 });
-});

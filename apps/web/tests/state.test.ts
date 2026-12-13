@@ -110,13 +110,14 @@ test('toQuote：沒有即時訂閱的價格標成快照的', () => {
   assert.equal(toQuote(q, undefined, false, true).name, ID);
 });
 
-test('toQuote（自選股第 2 段）：realtime 照伺服器的 mode；這台自己訂了逐筆的一定是即時；不知道的不帶', () => {
+test('toQuote（自選股第 2 段）：realtime 照資料中心算的（伺服器的 mode）；沒給時自己訂了逐筆的算即時；不知道的不帶', () => {
   const q = emptyQuote(ID);
   applyTrade(q, trade(at('10:00:05'), 10050));
   const info = { name: '模擬一', priceDecimals: 2 };
   assert.equal(toQuote(q, info, true, false, false).realtime, false);
   assert.equal(toQuote(q, info, true, false, true).realtime, true);
-  assert.equal(toQuote(q, info, true, true, false).realtime, true, '正在看的個股自己訂了逐筆');
+  assert.equal(toQuote(q, info, true, true, false).realtime, false, '自己訂了逐筆、伺服器沒有名額：照伺服器的');
+  assert.equal(toQuote(q, info, true, true).realtime, true, '自己訂了逐筆、不知道伺服器的：算即時');
   assert.equal('realtime' in toQuote(q, info, true, false), false);
   assert.equal('realtime' in toQuote(q, info, true, false, undefined), false);
 });

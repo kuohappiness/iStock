@@ -6,7 +6,7 @@
 // - 即時設定（自選股第 2 段）：每一組三選一（自動、一直即時、只要快照），旁邊寫這一組現在是不是都即時；
 //   一直即時的群組加起來超過名額時，清單上方寫出超過幾檔（live.ts）。
 import type { GroupDeletion, GroupLive, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
-import { alwaysOverflow, groupLiveStatus, LIVE_LABELS } from './live.ts';
+import { groupLiveStatus, LIVE_LABELS } from './live.ts';
 
 /** 主程式回的「送出去了、沒等到回應」。 */
 const NO_REPLY = '伺服器沒有回應';
@@ -142,10 +142,15 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       option.textContent = LIVE_LABELS[value];
       live.append(option);
     }
+    const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
     live.addEventListener('change', () => {
       const value = live.value as GroupLive;
-      void run(access.setLive(g.id, value)).then((r) => { if (!r.ok) live.value = access.groups().find((x) => x.id === g.id)?.live ?? 'auto'; });
+      live.dataset.pending = '1';
+      // 結果回來時伺服器的變動已經推過了：照伺服器的（失敗就回到原本的）
+      void run(access.setLive(g.id, value)).then(() => { delete live.dataset.pending; if (document.activeElement !== live) live.value = serverLive(); });
     });
+    // 選單有焦點時另一台改了：離開時跟上
+    live.addEventListener('blur', () => { if (!live.dataset.pending) live.value = serverLive(); });
     const status = document.createElement('span');
     status.className = 'wl-group-status';
     const up = button('↑', '往前移');
@@ -204,7 +209,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const text = groupLiveStatus(g, access.notRealtime(g.id));
       if (row.status.textContent !== text) row.status.textContent = text;
     }
-    const { count, over: n } = alwaysOverflow(groups, access.quota());
+    const { count, over: n } = access.alwaysOver() ?? { count: 0, over: 0 };
     const text = n ? `一直即時的群組共 ${count} 檔，超過即時名額 ${n} 檔：排在後面的只有快照` : '';
     if (over.textContent !== text) over.textContent = text;
     over.hidden = !text;

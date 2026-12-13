@@ -33,6 +33,7 @@ import { createUserSettingsService } from './user-settings.ts';
 import type { UserSettingsService } from './user-settings.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
+import type { WatchlistAlways } from '@istock/model';
 import { createAlertService, SLEEP_GAP_MICROS } from './alerts.ts';
 import type { AlertService } from './alerts.ts';
 import { createStaleWatch } from './stale.ts';
@@ -161,10 +162,8 @@ export interface Core {
   /** 這個用途的裝置要收哪幾條資料流（第 3 段第 2 點的表）。 */
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   mode(instrument: InstrumentId): Mode | undefined;
-  /** 自選股分得到的即時名額（額度扣掉正在看的個股與到價提醒）。 */
-  watchlistQuota(): number;
-  /** 每一組現在有幾檔不是即時（只要快照的組不列）。 */
-  watchlistLive(): Record<string, number>;
+  /** 自選股的即時狀態（watchlist.live）：每一組幾檔不是即時、一直即時的群組比名額多幾檔。 */
+  watchlistLive(): { notRealtime: Record<string, number>; always: WatchlistAlways };
   instrument(id: InstrumentId): Instrument | undefined;
   /** 這個交易日的商品清單（GET /api/instruments）。 */
   instrumentList(): Instrument[];
@@ -284,9 +283,7 @@ export function createCore(options: CoreOptions): Core {
         // 到價提醒記下即時訂閱斷掉的時段（接回之後用快照補比那一段，4b 第 2 點）。
         alerts.onLiveMode(instrument, mode);
       },
-      onWatchlistQuota(quota) {
-        bus.broadcast('watchlist.quota', { quota });
-      },
+      onWatchlistRoom() { liveDirty = true; },
     },
   });
 
@@ -450,13 +447,17 @@ export function createCore(options: CoreOptions): Core {
   /** 每一組有幾檔不是即時（watchlist.live）要重算：模式或清單變了，下一次 tick 算一次（一次換組會變幾百檔，不每一檔都算）。 */
   let liveDirty = false;
   let liveSent = '';
+  const watchlistLive = () => ({
+    notRealtime: watchlist.notRealtime((id) => subscriptions.mode(id)),
+    always: watchlist.alwaysOver((id) => subscriptions.coveredAbove(id), subscriptions.watchlistQuota()),
+  });
   const sendLive = () => {
     liveDirty = false;
-    const notRealtime = watchlist.notRealtime((id) => subscriptions.mode(id));
-    const text = JSON.stringify(notRealtime);
+    const live = watchlistLive();
+    const text = JSON.stringify(live);
     if (text === liveSent) return;
     liveSent = text;
-    bus.broadcast('watchlist.live', { notRealtime });
+    bus.broadcast('watchlist.live', live);
   };
   const watchlist = createWatchlistService({
     storage,
@@ -943,8 +944,7 @@ export function createCore(options: CoreOptions): Core {
       return [`snapshot|${instrument}|regular`, `book|${instrument}|regular`, `trade|${instrument}|regular`, `bar|${instrument}|regular|1m`];
     },
     mode: (instrument) => subscriptions.mode(instrument),
-    watchlistQuota: () => subscriptions.watchlistQuota(),
-    watchlistLive: () => watchlist.notRealtime((id) => subscriptions.mode(id)),
+    watchlistLive,
     instrument: (id) => instruments.get(id),
     instrumentList: () => [...instruments.values()],
 

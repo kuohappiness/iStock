@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WATCHLIST_STREAM_LIMIT } from '@istock/model';
 import type { Watchlist } from '@istock/model';
-import { liveOrder } from '../src/core/watchlist.ts';
+import { createWatchlistService, liveOrder } from '../src/core/watchlist.ts';
 import { createSubscriptionManager } from '../src/core/subscriptions.ts';
 import { MIGRATIONS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
 import { closeBeforeRemoving, tempDir } from './harness.ts';
@@ -44,12 +44,11 @@ test('3.3 排法：正在看的群組、一直即時的、自動的；只要快�
   assert.deepEqual(liveOrder(watchlist, new Set(['g3'])).tiers, [1, 1, 2, 2, 2]);
 });
 
-test('3.3 分層：自選股這一類裡層比「最近用過」先看，同一層裡才照最近用過', async () => {
-  const active = new Set<string>();
+test('3.3 分層：自選股這一類先看層、再照群組的順序，不看「最近用過」（審查 R4）', async () => {
   const m = createSubscriptionManager({
     adapter: {
-      async subscribe(instrument, kind) { active.add(`${instrument}|${kind}`); return { ok: true, value: undefined }; },
-      async unsubscribe(instrument, kind) { active.delete(`${instrument}|${kind}`); },
+      async subscribe() { return { ok: true, value: undefined }; },
+      async unsubscribe() {},
     },
     limit: 4, systemNow: (() => { let t = 1_000_000_000; return () => (t += 1_000_000); })(), retentionMicros: 0,
     events: { onStarted() {}, onStopped() {} },
@@ -63,14 +62,50 @@ test('3.3 分層：自選股這一類裡層比「最近用過」先看，同一�
   await m.settled();
   assert.deepEqual(range(1, 4).map((id) => m.mode(id)), ['realtime', 'realtime', 'realtime', 'realtime']);
   assert.equal(m.mode(sym(10)), 'snapshot');
-  // 第 0 層只剩 A001、A002：第 2 層裡最近看過的 A010 排在群組順序前面的 A011、A012 之前
+  // 第 0 層只剩 A001、A002：第 2 層照群組的順序，最近看過、排在後面的 A010 不會插到 A011、A012 前面
   const order2 = [...range(1, 2), ...range(11, 3), sym(10)];
   m.setWatchlistOrder(order2, [0, 0, 2, 2, 2, 2]);
   m.setDemand('watchlist', 'watchlist', order2);
   await m.settled();
-  assert.deepEqual([sym(1), sym(2), sym(10), sym(11)].map((id) => m.mode(id)), ['realtime', 'realtime', 'realtime', 'realtime']);
-  assert.deepEqual([sym(12), sym(13)].map((id) => m.mode(id)), ['snapshot', 'snapshot']);
+  assert.deepEqual([sym(1), sym(2), sym(11), sym(12)].map((id) => m.mode(id)), ['realtime', 'realtime', 'realtime', 'realtime']);
+  assert.deepEqual([sym(13), sym(10)].map((id) => m.mode(id)), ['snapshot', 'snapshot']);
   assert.equal(m.watchlistQuota(), 4);
+  await m.stop();
+});
+
+test('一直即時的群組比名額多幾檔：同一檔只算一次；自動、只要快照的不算；正在看的個股已經訂了成交的不多算（審查 R5）', async () => {
+  const m = createSubscriptionManager({
+    adapter: { async subscribe() { return { ok: true, value: undefined }; }, async unsubscribe() {} },
+    limit: 3, systemNow: (() => { let t = 1_000_000_000; return () => (t += 1_000_000); })(), retentionMicros: 0,
+    events: { onStarted() {}, onStopped() {} },
+  });
+  const watchlist: Watchlist = {
+    format: USERDATA_FORMAT, groupsRevision: 0,
+    groups: [
+      group('a', 'always', [sym(1), sym(2)]),
+      group('b', 'always', [sym(2)]),
+      group('c', 'auto', [sym(5)]),
+      group('d', 'snapshot', [sym(6)]),
+    ],
+  };
+  const { instruments, tiers } = liveOrder(watchlist, new Set());
+  m.setWatchlistOrder(instruments, tiers);
+  m.setDemand('watchlist', 'watchlist', instruments);
+  // 看 A001（成交加五檔佔 2 個）：剩 1 個，剛好給 A002；A001 的成交已經訂了
+  m.setDemand('d', 'viewing', [sym(1)]);
+  await m.settled();
+  assert.deepEqual([m.mode(sym(1)), m.mode(sym(2))], ['realtime', 'realtime']);
+  assert.equal(m.watchlistQuota(), 1);
+  assert.equal(m.coveredAbove(sym(1)), true);
+  assert.equal(m.coveredAbove(sym(2)), false);
+  const svc = createWatchlistService({ storage: { getWatchlist: async () => watchlist, applyWatchlist: async () => { throw new Error('沒用到'); } }, systemNow: now, onInstruments() {} });
+  await svc.load();
+  assert.deepEqual(svc.alwaysOver((id) => m.coveredAbove(id), m.watchlistQuota()), { count: 2, over: 0 });
+  // 改看 A005（不在一直即時的組裡）：A001、A002 要 2 個，只剩 1 個
+  m.setDemand('d', 'viewing', [sym(5)]);
+  await m.settled();
+  assert.deepEqual(svc.alwaysOver((id) => m.coveredAbove(id), m.watchlistQuota()), { count: 2, over: 1 });
+  assert.deepEqual(svc.alwaysOver(() => false, 0), { count: 2, over: 2 });
   await m.stop();
 });
 
@@ -159,11 +194,10 @@ test('WL-2-2 兩台裝置各看不同的組：兩組都排在「正在看」；�
   a.close();
 });
 
-test('協定：用 watchlist 的用途訂的時候先送那幾檔現在的 mode；連上時送名額與每組的狀態；名額變了推過來', async (t) => {
+test('協定：訂的時候先送那幾檔現在的 mode（自選股與正在看的都一樣）；連上時送每組的狀態；一直即時的超過名額推過來', async (t) => {
   const { s, ws: connect, command } = await open(t, 20);
   const ws = await connect();
-  assert.deepEqual(await ws.waitFor((m) => m.type === 'watchlist.quota'), { type: 'watchlist.quota', quota: 20 });
-  assert.deepEqual(await ws.waitFor((m) => m.type === 'watchlist.live'), { type: 'watchlist.live', notRealtime: {} });
+  assert.deepEqual(await ws.waitFor((m) => m.type === 'watchlist.live'), { type: 'watchlist.live', notRealtime: {}, always: { count: 0, over: 0 } });
   await threeGroups(ws, command);
   await s.settle();
   ws.send({ type: 'subscribe', purpose: 'watchlist', instruments: [sym(1), sym(25), sym(35)] });
@@ -171,9 +205,32 @@ test('協定：用 watchlist 的用途訂的時候先送那幾檔現在的 mode�
   await ws.waitFor((m) => m.type === 'mode' && m.instrument === sym(35));
   const last = (id: string) => ws.messages.filter((m) => m.type === 'mode' && m.instrument === id).at(-1)?.mode;
   assert.deepEqual([last(sym(1)), last(sym(25)), last(sym(35))], ['realtime', 'snapshot', 'none']);
-  // 看一檔個股（成交加五檔佔 2 個）：自選股的名額少 2
+  // 第二、三組設成一直即時（20 檔，名額 20 剛好）；再看一檔不在裡面的個股（成交加五檔佔 2 個）：超過 2 檔
+  await command(ws, { op: 'setLive', groupId: 'g2', live: 'always' });
+  await command(ws, { op: 'setLive', groupId: 'g3', live: 'always' });
+  // 狀態在下一次 tick 推：推進時間直到收到想要的那一則
+  const always = async (want: { count: number; over: number }) => {
+    const text = JSON.stringify(want);
+    await waitUntil(async () => {
+      if (ws.messages.some((m) => m.type === 'watchlist.live' && JSON.stringify(m.always) === text)) return true;
+      await s.advance(1000);
+      return false;
+    }, `一直即時的狀態 ${text}`);
+    ws.messages.length = 0;
+  };
+  await always({ count: 20, over: 0 });
   ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [sym(35)] });
-  await ws.waitFor((m) => m.type === 'watchlist.quota' && m.quota === 18);
+  // 正在看的個股也先送現在的 mode（審查 R2：裝置照這個標快照）
+  await ws.waitFor((m) => m.type === 'mode' && m.instrument === sym(35) && m.mode !== 'none');
+  await always({ count: 20, over: 2 });
+  // 改看第二組裡的一檔：它的成交已經由個股訂了，只超過 1 檔
+  ws.send({ type: 'unsubscribe', purpose: 'viewing', instruments: [sym(35)] });
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [sym(11)] });
+  await always({ count: 20, over: 1 });
+  // 已經是即時的那一檔用另一種用途再訂：模式沒變（匯流排不推），訂的時候照樣先送（審查 R2）
+  ws.messages.length = 0;
+  ws.send({ type: 'subscribe', purpose: 'recent', instruments: [sym(11)] });
+  await ws.waitFor((m) => m.type === 'mode' && m.instrument === sym(11) && m.mode === 'realtime');
   ws.close();
 });
 
