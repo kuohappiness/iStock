@@ -208,7 +208,7 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-pct { font-size: calc(var(--fs-base) + 1px); flex: none; }
 .ps-arrow { color: var(--accent); flex: none; }
-.ps-pos { flex: none; color: var(--muted); font-size: calc(var(--fs-sm) + 1px); }
+.ps-pos { flex: none; white-space: nowrap; padding: 0 var(--space-sm); font-variant-numeric: tabular-nums; color: var(--muted); font-size: calc(var(--fs-sm) + 1px); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-kline { flex: 0 0 340px; }
