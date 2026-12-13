@@ -35,11 +35,11 @@ export const yOf = (s: Scale, price: number, h = ROW_H, pad = PAD): number =>
   s.hi === s.lo ? h / 2 : Math.round((pad + ((s.hi - price) / (s.hi - s.lo)) * (h - 2 * pad)) * 10) / 10;
 
 /** 走勢的點：分鐘（從開盤算）→ 收盤價；照分鐘排好、畫滿 width（第一分鐘在 0，最後一分鐘在 width）。 */
-export function sparkXY(points: ReadonlyMap<number, number>, scale: Scale, width: number): { x: number; y: number }[] {
+export function sparkXY(points: ReadonlyMap<number, number>, scale: Scale, width: number, h = ROW_H, pad = PAD): { x: number; y: number }[] {
   const minutes = [...points.keys()].sort((a, b) => a - b);
   const first = minutes[0] ?? 0;
   const span = Math.max(1, (minutes.at(-1) ?? 0) - first);
-  return minutes.map((m) => ({ x: Math.round(((m - first) / span) * width * 10) / 10, y: yOf(scale, points.get(m)!) }));
+  return minutes.map((m) => ({ x: Math.round(((m - first) / span) * width * 10) / 10, y: yOf(scale, points.get(m)!, h, pad) }));
 }
 
 /** 一個時間點是開盤後第幾分鐘（09:00 是 0）。 */
@@ -73,11 +73,26 @@ export interface RowMini {
   dispose(): void;
 }
 
-export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): RowMini {
+/** 兩張小圖的大小（手機與電腦的列高不同）：列高、上下留的空，K 棒那一格的寬、影線與實體的位置，參考價那一小橫（null 是不畫）。 */
+export interface MiniSize {
+  h: number;
+  pad: number;
+  candleW: number;
+  wickX: number;
+  bodyX: number;
+  bodyW: number;
+  tick: readonly [number, number] | null;
+}
+/** 手機（草稿 P04）：51 高、K 棒那一格 24 寬，旁邊一小橫參考價。 */
+export const PHONE_MINI: MiniSize = { h: ROW_H, pad: PAD, candleW: CANDLE_W, wickX: 11, bodyX: 8, bodyW: 6, tick: [17, 21] };
+
+export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>, size: MiniSize = PHONE_MINI): RowMini {
   const n = ++uid;
+  const H = size.h;
+  const y = (s: Scale, price: number) => yOf(s, price, H, size.pad);
   // ---- K 棒 ----
   const candle = el('svg', 'wl-candle');
-  set(candle, { width: CANDLE_W, height: ROW_H, viewBox: `0 0 ${CANDLE_W} ${ROW_H}`, 'aria-hidden': 'true' });
+  set(candle, { width: size.candleW, height: H, viewBox: `0 0 ${size.candleW} ${H}`, 'aria-hidden': 'true' });
   const refTick = el('line', 'wl-ref-tick');
   const wick = el('line', 'wl-wick');
   const body = el('rect', 'wl-body');
@@ -85,7 +100,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
 
   // ---- 走勢簡圖：同一條線畫兩次，用參考價切開，上面那條只露出參考價以上（紅）、下面那條只露出以下（綠） ----
   const spark = el('svg', 'wl-spark');
-  set(spark, { height: ROW_H, 'aria-hidden': 'true' });
+  set(spark, { height: H, 'aria-hidden': 'true' });
   const defs = el('defs');
   const clipUp = el('clipPath');
   const clipDown = el('clipPath');
@@ -140,16 +155,17 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     if (!scale || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
     delete candle.dataset.empty;
     // ---- K 棒 ----
-    if (ref !== undefined) set(refTick, { x1: 17, x2: 21, y1: yOf(scale, ref), y2: yOf(scale, ref) }); else refTick.removeAttribute('x1');
-    refTick.toggleAttribute('hidden', ref === undefined);
+    const tick = size.tick;
+    if (ref !== undefined && tick) set(refTick, { x1: tick[0], x2: tick[1], y1: y(scale, ref), y2: y(scale, ref) }); else refTick.removeAttribute('x1');
+    refTick.toggleAttribute('hidden', ref === undefined || !tick);
     const hasBar = q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
     wick.toggleAttribute('hidden', !hasBar);
     body.toggleAttribute('hidden', !hasBar);
     if (hasBar) {
-      set(wick, { x1: 11, x2: 11, y1: yOf(scale, q.high!), y2: yOf(scale, q.low!) });
-      const top = yOf(scale, Math.max(q.open!, q.last!));
-      const bottom = yOf(scale, Math.min(q.open!, q.last!));
-      set(body, { x: 8, width: 6, y: top, height: Math.max(1, Math.round((bottom - top) * 10) / 10) });
+      set(wick, { x1: size.wickX, x2: size.wickX, y1: y(scale, q.high!), y2: y(scale, q.low!) });
+      const top = y(scale, Math.max(q.open!, q.last!));
+      const bottom = y(scale, Math.min(q.open!, q.last!));
+      set(body, { x: size.bodyX, width: size.bodyW, y: top, height: Math.max(1, Math.round((bottom - top) * 10) / 10) });
     }
     // ---- 走勢簡圖 ----
     if (!width || !points.size) { spark.dataset.empty = '1'; return; }
@@ -162,21 +178,21 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     let text: string;
     // 比例、頭尾的分鐘、寬度都沒變：這一分鐘以前的點不動，只換最後一點
     if (drawn && drawn.scale.lo === scale.lo && drawn.scale.hi === scale.hi && drawn.first === first && drawn.last === last && drawn.width === w) {
-      text = drawn.head + tail({ x: w, y: yOf(scale, points.get(last)!) });
+      text = drawn.head + tail({ x: w, y: y(scale, points.get(last)!) });
     } else {
-      const xy = sparkXY(points, scale, w);
+      const xy = sparkXY(points, scale, w, H, size.pad);
       const head = xy.slice(0, -1).map((p) => `${tail(p)} `).join('');
       drawn = { scale, first, last, width: w, head };
       text = head + tail(xy.at(-1)!);
-      const r = ref !== undefined ? yOf(scale, ref) : ROW_H;
+      const r = ref !== undefined ? y(scale, ref) : H;
       set(rectUp, { x: 0, y: 0, width, height: r });
-      set(rectDown, { x: 0, y: r, width, height: Math.max(0, ROW_H - r) });
+      set(rectDown, { x: 0, y: r, width, height: Math.max(0, H - r) });
       refLine.toggleAttribute('hidden', ref === undefined);
       if (ref !== undefined) set(refLine, { x1: 0, x2: width, y1: r, y2: r });
     }
     lineUp.setAttribute('points', text);
     lineDown.setAttribute('points', text);
-    const end = { x: w, y: yOf(scale, points.get(last)!) };
+    const end = { x: w, y: y(scale, points.get(last)!) };
     set(dot, { cx: end.x, cy: end.y });
     set(ring, { cx: end.x, cy: end.y });
     const above = ref === undefined || points.get(last)! >= ref;
@@ -200,7 +216,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     resize(w) {
       if (w === width) return;
       width = w;
-      set(spark, { width: w, viewBox: `0 0 ${w} ${ROW_H}` });
+      set(spark, { width: w, viewBox: `0 0 ${w} ${H}` });
       drawn = undefined;
       if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
       draw();

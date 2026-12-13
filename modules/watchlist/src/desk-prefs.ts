@@ -1,0 +1,66 @@
+// 電腦版自選股的設定（docs/tasks/desktop-layout.md 第 3 段第 1、3 點、〈3.2〉）：排列（直式／橫式）與要顯示的欄位，存在這台裝置上（localStorage），
+// 每台裝置各記；手機不用這一份（手機的欄位照草稿 P04 固定）。同一頁開著的自選股面板一起換（onPrefs）。
+// 讀不懂的那一項用預設，其他照用；格式帶版本號 v，比這一版新的不覆蓋（退回舊版再回新版時還在）。
+// 這個檔在 Node 也要載得了：最上層不碰 DOM、不碰 localStorage。
+
+export const PREFS_STORE = 'istock.watchlist.desktop';
+export const PREFS_VERSION = 1;
+
+/** v 是直式（左欄的清單），h 是橫式（每檔一欄、左右捲動）。 */
+export type Arrange = 'v' | 'h';
+
+export interface DeskPrefs {
+  arrange: Arrange;
+  /** 每列的走勢簡圖（電腦版預設不顯示：和左下的今日走勢重複；〈整體原則〉）。 */
+  spark: boolean;
+  /** 漲跌（點數）。 */
+  diff: boolean;
+  /** 成交量。 */
+  volume: boolean;
+}
+
+export const DEFAULT_PREFS: Readonly<DeskPrefs> = Object.freeze({ arrange: 'v', spark: false, diff: false, volume: false });
+
+/** 讀存檔：沒有、讀不懂的用預設；newer 是比這一版新的格式（這次照讀得懂的用，但不覆蓋）。 */
+export function readPrefs(raw: string | null): { prefs: DeskPrefs; newer: boolean } {
+  const prefs: DeskPrefs = { ...DEFAULT_PREFS };
+  if (raw === null) return { prefs, newer: false };
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return { prefs, newer: false }; }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { prefs, newer: false };
+  const o = v as Record<string, unknown>;
+  if (o.arrange === 'v' || o.arrange === 'h') prefs.arrange = o.arrange;
+  for (const k of ['spark', 'diff', 'volume'] as const) if (typeof o[k] === 'boolean') prefs[k] = o[k];
+  const newer = typeof o.v === 'number' && o.v > PREFS_VERSION;
+  return { prefs, newer };
+}
+
+export function writePrefs(prefs: DeskPrefs): string {
+  return JSON.stringify({ v: PREFS_VERSION, arrange: prefs.arrange, spark: prefs.spark, diff: prefs.diff, volume: prefs.volume });
+}
+
+/** localStorage 的那兩個方法（測試換成記憶體的）。 */
+export interface PrefsStore { getItem(key: string): string | null; setItem(key: string, value: string): void }
+
+const listeners = new Set<(prefs: DeskPrefs) => void>();
+
+/** 讀這台裝置的設定（沒有 localStorage 時用預設）。 */
+export function loadPrefs(store: PrefsStore | undefined): DeskPrefs {
+  try { return readPrefs(store?.getItem(PREFS_STORE) ?? null).prefs; } catch { return { ...DEFAULT_PREFS }; }
+}
+
+/** 改一項：存起來（比這一版新的格式不覆蓋），同一頁的自選股面板一起換。 */
+export function savePrefs(store: PrefsStore | undefined, change: Partial<DeskPrefs>): DeskPrefs {
+  let current: { prefs: DeskPrefs; newer: boolean } = { prefs: { ...DEFAULT_PREFS }, newer: false };
+  try { current = readPrefs(store?.getItem(PREFS_STORE) ?? null); } catch { /* 用預設 */ }
+  const next = { ...current.prefs, ...change };
+  if (!current.newer) try { store?.setItem(PREFS_STORE, writePrefs(next)); } catch { /* 存不了：這次照樣換 */ }
+  for (const l of [...listeners]) l(next);
+  return next;
+}
+
+/** 設定變了（同一頁別的面板改的也算）；回傳的函式取消。 */
+export function onPrefs(listener: (prefs: DeskPrefs) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
