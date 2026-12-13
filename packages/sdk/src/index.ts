@@ -323,6 +323,11 @@ export interface WatchlistAccess {
    * 超過 100 個字（NOTE_LIMITS）不送，reason 是 noteTooLong；伺服器擋下的 reason 是它的代碼（badNote、tooManyNotes）。
    */
   setNote(instrument: InstrumentId, text: string): Promise<WatchlistResult>;
+  /**
+   * 這一組的即時設定正送往伺服器、還沒回覆時是送出去的值，否則 undefined（自選股第 2 段留下的技術債，第 4 段合併時做）。
+   * 同一台一組一次一筆：等的期間再叫 setLive 不送、回 reason 是 pending；開始等與等完都叫 onChange（兩個面板、刪除再復原的列都看得到）。
+   */
+  livePending(groupId: string): GroupLive | undefined;
 }
 
 /**

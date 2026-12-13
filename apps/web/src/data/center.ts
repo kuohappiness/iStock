@@ -9,7 +9,7 @@ import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, norm
 import type {
   Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
-  WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
+  GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
@@ -244,6 +244,9 @@ export class DataCenter implements DeviceData {
 
   /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
   #watchlistPushes = 0;
+
+  /** 正送往伺服器、還沒回覆的即時設定（群組 id → 送出去的值）。 */
+  #livePending = new Map<string, GroupLive>();
 
   /** 第幾次向伺服器拿清單、已經用上的是第幾次的（比較晚送出的回應用上了，比較早送出、晚到的就不用）。 */
   #watchlistLoadSeq = 0;
@@ -795,7 +798,19 @@ export class DataCenter implements DeviceData {
         },
       };
     },
-    setLive: (groupId, live) => this.#watchlistCommand({ op: 'setLive', groupId, live }),
+    setLive: async (groupId, live) => {
+      // 同一台一組一次一筆：鎖記在這裡，不在面板的畫面上（兩個面板、等的時候刪除再復原都擋得到）
+      if (this.#livePending.has(groupId)) return { ok: false, reason: 'pending' };
+      this.#livePending.set(groupId, live);
+      this.#watchlistChanged();
+      try {
+        return await this.#watchlistCommand({ op: 'setLive', groupId, live });
+      } finally {
+        this.#livePending.delete(groupId);
+        this.#watchlistChanged();
+      }
+    },
+    livePending: (groupId) => this.#livePending.get(groupId),
     alwaysOver: () => this.#alwaysOver,
     notRealtime: (groupId) => {
       // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態
