@@ -11,10 +11,10 @@
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
 //   被強制結束的那一天沒有日 K（重開不再查）。
-// - 除權息（docs/tasks/skeleton.md 5b、草案 2.10）：換日、載入 instrumentDay 時，參考價和前一個有成交的交易日的收盤價不一樣，
-//   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天收盤後的快照；
-//   伺服器剛啟動（記憶體裡沒有）時看資料庫最後一根日 K，那一根要正好是前一個交易日的，不然不知道中間有沒有漏掉，不記
-//   （以前的事件由歷史資料的來源補，第一版）。前一天沒有成交時，比的是更早那一根有成交的日 K。
+// - 除權息（docs/tasks/skeleton.md 5b、草案 2.10）：換日、載入 instrumentDay 時，前一個交易日有成交、參考價和那天的收盤價不一樣，
+//   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天有成交的快照；
+//   沒有（剛啟動、只有換日時放的參考價）時看資料庫裡前一個交易日量大於 0 的日 K（以前的事件由歷史資料的來源補，第一版）。
+//   前一天沒有成交時不記、也不往前找：交易所照前一天收盤時的買賣申報價調整了參考價，不是除權息（結果檔第 21 項）。
 import { addDays, AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
 import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
