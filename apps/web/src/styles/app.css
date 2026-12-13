@@ -282,7 +282,12 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .dv-tab:has(.dock-badge) { display: flex; align-items: center; }
 .dv-groupview .dv-default-tab-action { opacity: 0.45; }
 .dv-groupview .dv-tab:hover .dv-default-tab-action, .dv-groupview .dv-active-tab .dv-default-tab-action { opacity: 1; }
-/* 鎖定（平常）：分頁不能關、不能拖，關閉的 × 不顯示；只有一塊的區域連分頁列都藏起來（desktop.ts） */
+/* 鎖定（平常）：分頁不能關、不能拖，關閉的 × 不顯示；只有一塊的區域連分頁列都藏起來（desktop.ts）。
+   標籤留白縮小、放不下時字可以縮（省略號），標籤旁的數字不縮：左欄最窄 200 px 時四個標籤加數字都看得到，不會收進「∨」（第 1 輪 M2） */
+.dock-locked .dv-groupview .dv-tab { padding: 0 var(--space-sm); flex-shrink: 1; min-width: 0; }
+.dock-locked .dv-tab .dv-default-tab { min-width: 0; }
+.dock-locked .dv-tab .dv-default-tab-content { min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; }
+.dv-tab .dock-badge { flex: none; }
 .dock-locked .dv-tab .dv-default-tab .dv-default-tab-action { display: none; }
 /* 編輯版面：分頁列就是把手 */
 .dock-editing .dv-tab { cursor: grab; }
