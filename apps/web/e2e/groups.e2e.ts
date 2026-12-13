@@ -254,6 +254,8 @@ test('編輯時的把手與移除鈕：把手拖曳排序、移除一檔', async
   await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '長線' }).click();
   await edit(page, true);
   const handle = wl(page).locator('tr[data-instrument="SIM:A031"] .wl-handle');
+  // 電腦版的自選股在左欄上半，編輯時清單只露出幾列：先捲到看得到再拖
+  await handle.scrollIntoViewIfNeeded();
   const src = (await handle.boundingBox())!;
   const dst = (await wl(page).locator('tr[data-instrument="SIM:A012"]').boundingBox())!;
   await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
