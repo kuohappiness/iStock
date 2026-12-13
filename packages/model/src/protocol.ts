@@ -237,7 +237,7 @@ export type DeviceMessage =
    * 這條連線正在看的自選股群組（第 2 段，整份換掉）：伺服器把它們排在即時名額的第 2 順位。面板關掉、App 切到背景時送空的；
    * 斷線就當成沒在看。不認得的群組 id 略過。
    * instruments（自選股第 5 段）：正在看的自動群組的股票（伺服器不認得自動群組，所以直接給股票），和正在看的群組同一層、排在它們後面；
-   * 最多 WATCHLIST_STREAM_LIMIT 檔，舊的伺服器不看這一欄。
+   * 最多 WATCHLIST_STREAM_LIMIT 檔，舊的伺服器不看這一欄。伺服器只排這條連線用 watchlist 的用途訂了的那幾檔（訂閱變了重新排）。
    */
   | { type: 'watchlist.viewing'; groups: string[]; instruments?: InstrumentId[] }
   | { type: 'alert.command'; opId: string; command: AlertCommand }

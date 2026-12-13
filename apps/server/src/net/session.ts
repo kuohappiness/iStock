@@ -310,7 +310,8 @@ export function createSession(options: SessionOptions): DeviceSession {
     // 正在看的自動群組的股票（第 5 段）：沒帶是沒有；格式不對的那幾檔由自選股的服務略過
     const items = message.instruments;
     if (items !== undefined && (!Array.isArray(items) || items.length > WATCHLIST_STREAM_LIMIT || !items.every((g) => typeof g === 'string'))) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
-    viewing = { groups: groups as string[], items: (items ?? []) as string[] };
+    // 格式不對的先丟掉再留著（每次訂閱變了都再過濾一次這份）
+    viewing = { groups: groups as string[], items: ((items ?? []) as string[]).filter((id) => isValidInstrument(id)) };
     viewingSent = undefined;
     pushViewing();
   };

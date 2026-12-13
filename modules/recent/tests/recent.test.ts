@@ -80,4 +80,7 @@ test('伺服器上的清單拿到之前看過的先不存，拿到之後併進�
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(sets, [[id(6), id(5), id(1), id(2)]]);
   assert.deepEqual(values.get('list'), [id(6), id(5), id(1), id(2)]);
+  // 拿到之後再看一檔：照常存
+  for (const fn of viewed) fn(id(9));
+  assert.deepEqual(sets.at(-1), [id(9), id(6), id(5), id(1), id(2)]);
 });

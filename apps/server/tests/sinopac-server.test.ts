@@ -133,6 +133,8 @@ test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自�
   assert.equal((await probe()).items, undefined);
   fake.watchlists = [{ id: 1, items: ['', '虛構甲組'] }];
   assert.equal((await probe()).items, undefined, '空字串、不像代號的字不算股票');
+  fake.watchlists = [{ id: 1, items: [{ code: '虛構甲組' }] }];
+  assert.equal((await probe()).items, undefined, '物件的 code 不像代號也不算');
   // 看不懂的格式：就算鍵名剛好在清單裡（可能是拿群組名稱當鍵）也不印，只數個數（獨立查核第 3 輪 1）
   fake.watchlists = { data: 'x', name: { 虛構甲組: ['9101'] } };
   got = await probe();

@@ -114,6 +114,18 @@ test('看一般群組時「最近看過」換了內容：一般群組的列不�
   assert.equal(await dwl().locator('tbody tr').first().getAttribute('data-mark'), 'same', '同一個列，沒有重畫');
 });
 
+test('看著「最近看過」時重看清單裡的一檔：畫面上的順序先不動（換檔列的下一檔走得完）；換組回來才照新的（獨立查核第 4 輪）', async () => {
+  await tab(RECENT).click();
+  const before = await ids(dwl());
+  const second = before[1]!;
+  await dwl().locator(`tr[data-instrument="${second}"] td.wl-name`).click();
+  await until(serverRecent, (v) => v[0] === second, '伺服器上排到最前面');
+  assert.deepEqual(await ids(dwl()), before, '畫面上的順序沒動');
+  await tab('自選股').click();
+  await tab(RECENT).click();
+  await until(() => ids(dwl()), (v) => v[0] === second, '換組回來照新的順序');
+});
+
 test('WL-5-1 自動群組上沒有編輯、勾選、把手；右鍵只剩設提醒與備註', async () => {
   await tab(RECENT).click();
   await dwl().locator('.wl-auto-bar').waitFor({ state: 'visible' });
@@ -172,7 +184,7 @@ test('手機：最近看過跟著人走（電腦看過的也在）；「自選�
   await option.tap();
   await sheet.waitFor({ state: 'hidden' });
   const list = p.locator('.phone-list [data-panel="watchlist"]');
-  await until(() => ids(list), (v) => v.slice(0, 4).join() === 'SIM:A005,SIM:A011,SIM:A010,SIM:A008', '手機的最近看過和電腦一樣');
+  await until(() => ids(list), (v) => v.slice(0, 4).join() === 'SIM:A005,SIM:A010,SIM:A011,SIM:A008', '手機的最近看過和電腦一樣');
   await list.locator('.wl-auto-bar').waitFor({ state: 'visible' });
   await p.locator('.tabbar [data-tab="search"]').tap();
   await p.locator('.phone-edit').waitFor({ state: 'visible' });

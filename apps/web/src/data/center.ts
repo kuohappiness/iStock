@@ -670,7 +670,7 @@ export class DataCenter implements DeviceData {
 
   /**
    * 自選股第 2 段：只用 watchlist 的用途訂面板正在看的群組的股票（換組時退掉舊的那組），並告訴伺服器正在看哪幾組。
-   * 先送 watchlist.viewing 再訂：伺服器先排好名額，訂的時候回的 mode 就是排好之後的。在背景時照樣訂著（切回來馬上有資料），
+   * 先送 watchlist.viewing 再訂：伺服器先排好名額，訂的時候回的 mode 就是排好之後的（自動群組的股票是訂的時候伺服器重排，一樣排好才回 mode）。在背景時照樣訂著（切回來馬上有資料），
    * 只是告訴伺服器沒在看。最多 WATCHLIST_STREAM_LIMIT 檔，超過的那幾檔當成沒有即時（標出來）。
    */
   #syncWatchlistStreams(): void {

@@ -876,11 +876,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   // 群組清單開著時另一台增減了股票：清單與摘要照新的成分重畫（獨立查核第 1 輪 5）
   // 焦點與捲動的位置留在使用者正在看的那一組（另一台只改了備註也會叫到這裡；獨立查核第 2 輪 3）
-  // 看的這一組沒變（例如另一個自動群組「最近看過」換了內容、別組改了）：列不重畫，正在閃的價格不會被切掉
+  // 看的這一組沒變（例如另一個自動群組「最近看過」換了內容、別組改了）：列不重畫，正在閃的價格不會被切掉。
+  // 自動群組只換了順序（例如「最近看過」把剛看的那一檔排到最前面）也不重畫：畫面上的順序先不動，換檔列的「下一檔」、方向鍵才走得完整份清單，
+  // 換組回來或內容增減時才照新的順序（獨立查核第 4 輪）
   const rowsSignature = () => {
     const g = shownGroups(context.watchlist).find((x) => x.id === groupId);
     if (!g) return `none|${groupId ?? ''}`;
-    return JSON.stringify([g.id, g.name, g.revision, g.live, g.auto ?? null, g.items, g.removing ?? [], g.items.map((id) => context.watchlist.note(id) ?? '')]);
+    const items = g.auto !== undefined ? [...g.items].sort() : g.items;
+    return JSON.stringify([g.id, g.name, g.revision, g.live, g.auto ?? null, items, g.removing ?? [], items.map((id) => context.watchlist.note(id) ?? '')]);
   };
   let shownSignature = '';
   const offWatchlist = context.watchlist.onChange(() => {
