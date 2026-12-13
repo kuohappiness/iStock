@@ -306,19 +306,21 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   assert.equal(await button('auto').getAttribute('aria-disabled'), 'true', '鎖住');
   const during = setLives();
   // Playwright 的 click 會等 aria-disabled 解除：直接送 click 事件；鍵盤按 Enter、空白鍵也一樣不送
+  // 鍵盤按的是和伺服器現在（一直即時）不一樣的「自動」：繞過鎖的話會送出去（第 5 輪查核）
   await button('auto').dispatchEvent('click');
-  await button('always').focus();
+  await button('auto').focus();
   await desk.page.keyboard.press('Enter');
   await desk.page.keyboard.press(' ');
   assert.equal(await shown(), 'snapshot');
-  // 另一台改了：等這台真的收到那則推播（不用固定的等待）；推播比上面按的晚，按了有送的話這時已經到了
-  const mark = received.length;
-  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
-  await waitFor(async () => received.slice(mark).some((m) => m.type === 'watchlist.change'), '收到另一台改的推播');
+  // 另一台改了：同一批再寫一則畫面上看得到的備註，等這一頁的列出現記號，就是這一頁已經照順序套用了前面那筆即時設定（不用固定的等待；第 5 輪查核）
+  const firstRow = (await wl().locator('tbody tr').first().getAttribute('data-instrument'))!;
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }, { op: 'setNote', instrument: firstRow, note: '等推播用' }]);
+  await wl().locator(`tbody tr[data-instrument="${firstRow}"] .wl-note-mark`).waitFor({ state: 'visible' });
   await desk.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); }));
   // 另一台的那一筆也是從這一頁另外開的連線送的，一樣記在 sent 裡：多 1 筆是它
   assert.equal(setLives(), during + 1, '等的時候再按（點、Enter、空白鍵）不送');
   assert.equal(await shown(), 'snapshot', '等的時候不被打斷');
+  await commands(desk.page, [{ op: 'setNote', instrument: firstRow, note: '' }]);
   // 等的時候刪除再復原：重畫出來的那一列還是鎖著，再按也不送（鎖在主程式，不在畫面上；第 2 段留下的技術債）
   await wl().locator('.wl-group[data-group="g2"] .wl-group-delete').click();
   await wl().locator('.wl-banner').getByRole('button', { name: '刪除' }).click();
@@ -375,8 +377,38 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await waitFor(async () => setLives() === two + 2, '另一個面板按的送到');
   assert.equal(lastLive(), 'snapshot', '鎖著時另一個面板按的（一直即時）沒送，下一筆就是解鎖後按的');
   await waitFor(async () => (await stored()) === 'snapshot', '存了');
-  await buttonB('auto').click();
-  await waitFor(async () => (await stored()) === 'auto', '收尾：改回自動');
+  // 面板 A 改失敗、面板 B 再改成功：A 上方那一句也清掉（第 5 輪查核）
+  const noteA = async () => (await wl().locator('.wl-note').textContent()) ?? '';
+  setLiveMode = 'fail';
+  await button('always').click();
+  await waitFor(async () => setLiveMode === 'normal', '攔下');
+  await waitFor(async () => /^「第二組」的即時設定沒改成：/.test(await noteA()), 'A 寫出沒改成');
+  await buttonB('always').click();
+  await waitFor(async () => (await stored()) === 'always', 'B 改成了');
+  await waitFor(async () => (await noteA()) === '', 'A 那一句也清掉');
+  // 兩組同名、同一個原因都沒改成：改成其中一組，另一組的那一句留著（第 5 輪查核）
+  const groupRevision = (id: string) => desk.page.evaluate(async (g) => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; revision: number }[] }).groups.find((x) => x.id === g)!.revision, id);
+  await commands(desk.page, [{ op: 'renameGroup', groupId: 'g3', revision: await groupRevision('g3'), name: '第二組' }]);
+  const g3 = wl().locator('.wl-group[data-group="g3"]');
+  await waitFor(async () => (await g3.locator('.wl-group-live').getAttribute('aria-label')) === '「第二組」的即時設定', '改名推到');
+  if ((await g3.locator('.wl-group-live-toggle').getAttribute('aria-expanded')) !== 'true') await g3.locator('.wl-group-live-toggle').click();
+  const g3Now = await g3.locator('.wl-group-live button[aria-pressed="true"]').getAttribute('data-live');
+  const g3Other = g3Now === 'snapshot' ? 'auto' : 'snapshot';
+  setLiveMode = 'fail';
+  await button('auto').click();
+  await waitFor(async () => setLiveMode === 'normal', '第二組被攔下');
+  const sameText = await (async () => { await waitFor(async () => /沒改成/.test(await noteA()), '寫出沒改成'); return noteA(); })();
+  setLiveMode = 'fail';
+  await g3.locator(`.wl-group-live button[data-live="${g3Other}"]`).click();
+  await waitFor(async () => setLiveMode === 'normal', '同名的另一組被攔下');
+  await waitFor(async () => (await g3.locator('.wl-group-live button[data-live="auto"]').getAttribute('aria-disabled')) === 'false', '同名的另一組等完');
+  assert.equal(await noteA(), sameText, '兩組同名，寫的是同一句');
+  await button('auto').click();
+  await waitFor(async () => (await stored()) === 'auto', '第二組改成了');
+  await waitFor(async () => (await button('auto').getAttribute('aria-disabled')) === 'false', '等完');
+  assert.equal(await noteA(), sameText, '另一組（同名）的那一句留著');
+  await commands(desk.page, [{ op: 'renameGroup', groupId: 'g3', revision: await groupRevision('g3'), name: '第三組' }]);
+  await waitFor(async () => (await g3.locator('.wl-group-live').getAttribute('aria-label')) === '「第三組」的即時設定', '改回原本的名字');
   // 關掉加的那個面板、原本的離開編輯，後面的測試照舊
   const groupB = wlB.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " dv-groupview ")][1]');
   await groupB.locator('.dv-tab.dv-active-tab .dv-default-tab-action').click();
