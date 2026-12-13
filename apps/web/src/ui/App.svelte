@@ -104,8 +104,9 @@
         resetLayout = layout.reset;
         setEditing = layout.setEditing;
         // 桌面的個股就在群組 A 的面板上：不用換頁
-        // 提醒（提示的「查看」）：切到左下「到價提醒」那一頁；被關掉了就切到全部提醒（版面裡有的話）
-        nav.attach({ showList: () => {}, showStock: () => {}, showAlerts: () => { if (!layout.reveal('stock-alerts')) layout.reveal('alerts'); } });
+        // 提醒（提示的「查看」）：切到左下「到價提醒」那一頁；被關掉了就切到全部提醒（版面裡有的話）。
+        // 按了「查看」就算看過：那一頁本來就開著時切過去不會有「變成看得到」，數字要在這裡清（第 2 輪 R2-M1）
+        nav.attach({ showList: () => {}, showStock: () => {}, showAlerts: () => { if (layout.reveal('stock-alerts') || layout.reveal('alerts')) center.alerts.markSeen(); } });
         dispose = layout.dispose;
       });
     }
