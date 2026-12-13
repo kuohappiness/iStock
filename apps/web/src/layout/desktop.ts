@@ -41,7 +41,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   // 整頁撐出捲軸；Windows 的捲軸佔寬度，版面縮一圈、捲軸消失又放大，一直來回跳。超出的半個像素切掉。
   element.style.overflow = 'hidden';
   let editing = false;
-  /** 面板給的標籤短字（面板的代號 → 字）：標籤是 dockview 畫的，建好、搬動之後再補上。 */
+  /** 面板給的標籤短字（面板的代號 → 字）：標籤是 dockview 畫的，版面變了（搬動、疊成分頁）之後再補上。 */
   const badges = new Map<string, string>();
   const paintBadge = (id: string) => {
     const tab = api.getPanel(id)?.view.tab.element;
@@ -158,7 +158,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   applyLock();
 
   const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); });
-  const added = api.onDidAddPanel((p) => paintBadge(p.id));
   // 大小是 0（看盤區藏起來、在設定頁）時不跟著縮：縮到 0 再放大，最後一塊以外的都會被擠到最小、回不來。
   // 已知的限制：dockview 外殼自己的觀察晚一個畫面才套用，藏起來之後一個畫面內又顯示時會套上 0×0（backlog〈已知的限制〉）
   const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight); });
@@ -176,6 +175,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     setEditing: (on) => { editing = on; applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     reset: () => { defaults(); save(); },
-    dispose: () => { saver.dispose(); added.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
+    dispose: () => { saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
   };
 }
