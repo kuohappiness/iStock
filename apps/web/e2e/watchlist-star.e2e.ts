@@ -12,6 +12,10 @@ let server: E2EServer;
 let browser: Browser;
 let phone: { context: BrowserContext; page: Page; errors: string[] };
 let desk: { context: BrowserContext; page: Page; errors: string[] };
+/** 電腦現在要不要扣住自選股的變動與指令的結果（做出「回覆晚到」；第 5 段代號搜尋那幾件小事）。 */
+let deskHolds = false;
+const deskHeld: string[] = [];
+let deskRelease: (() => void) | undefined;
 
 const dwl = () => desk.page.locator('[data-panel="watchlist"][data-link="A"]');
 async function createGroup(name: string): Promise<void> {
@@ -26,6 +30,16 @@ before(async () => {
   server = await startServer({ instruments: 30, startAt: '10:00' });
   browser = await launchBrowser();
   desk = await pairedPage(browser, server, DESKTOP);
+  await desk.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => {
+      if (deskHolds && typeof m === 'string' && (m.includes('"watchlist.change"') || m.includes('"watchlist.result"'))) { deskHeld.push(m); return; }
+      ws.send(m);
+    });
+    ws.onMessage((m) => upstream.send(m));
+    deskRelease = () => { deskHolds = false; for (const m of deskHeld.splice(0)) ws.send(m); };
+  });
+  await desk.page.reload();
   await desk.page.waitForSelector('[data-panel="watchlist"]', { timeout: 15_000 });
   // 電腦的報價面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段；☆ 第 4 段搬到 K 線的標題列）：在編輯版面加進來
   await addDesktopPanel(desk.page, 'quote');
@@ -212,5 +226,49 @@ test('代號搜尋（Ctrl＋K）貼一串代號：列出認得幾檔，Enter 一
   await desk.page.locator('dialog.palette .pl-input').fill('A020 A020');
   await desk.page.waitForFunction(() => !/認得/.test(document.querySelector('dialog.palette .pl-caption')?.textContent ?? ''));
   await desk.page.keyboard.press('Escape');
+  assert.deepEqual(desk.errors, []);
+});
+
+test('代號搜尋貼一串代號：送出後改了字又貼回一樣的，結果回來時不整段選起來；重新打開看著另一串時，舊那一批的變動推過來，反白留在原本那一檔（第 3 段的建議 ①）', async () => {
+  const page = desk.page;
+  await page.keyboard.press('Control+k');
+  const dialog = page.locator('dialog.palette');
+  await dialog.waitFor({ state: 'visible' });
+  const value = await dialog.locator('select option').evaluateAll((os) => (os as HTMLOptionElement[]).find((o) => o.text.startsWith('持有'))?.value ?? '');
+  await dialog.locator('select').selectOption(value);
+  const input = dialog.locator('.pl-input');
+  await input.fill('A010 A011');
+  await page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent?.startsWith('認得 2 檔') ?? false);
+  deskHolds = true;
+  await input.press('Enter');
+  await until(() => serverList().then((l) => l['持有'] ?? []), (items) => items.includes('SIM:A010') && items.includes('SIM:A011'), '伺服器收到第一批');
+  // 改了字又貼回一樣的
+  await input.fill('A010');
+  await input.fill('A010 A011');
+  deskRelease?.();
+  await page.waitForFunction(() => document.querySelector('dialog.palette .pl-note')?.textContent === '已把 2 檔加進「持有」');
+  const sel = await input.evaluate((el) => [(el as HTMLInputElement).selectionStart, (el as HTMLInputElement).selectionEnd]);
+  assert.equal(sel[0], sel[1], `打的字沒有被整段選起來（${JSON.stringify(sel)}）`);
+  // 第二批送出、扣住；關掉再打開，看另一串、反白移到第二列
+  deskHolds = true;
+  await input.fill('A012 A013');
+  await page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent?.startsWith('認得 2 檔') ?? false);
+  await input.press('Enter');
+  await until(() => serverList().then((l) => l['持有'] ?? []), (items) => items.includes('SIM:A013'), '伺服器收到第二批');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.locator('select').selectOption(value);
+  await input.fill('A014 A015 A016');
+  await page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent?.startsWith('認得 3 檔') ?? false);
+  await input.press('ArrowDown');
+  const active = () => dialog.locator('[role=option][aria-selected=true]').getAttribute('data-instrument');
+  assert.equal(await active(), 'SIM:A015');
+  const before = await dialog.locator('select option:checked').textContent();
+  deskRelease?.();
+  // 變動推到了（選單上「持有」的檔數變了）：清單重畫過，反白還在 A015
+  await until(() => dialog.locator('select option:checked').textContent(), (t) => t !== before, '變動推到', 5_000);
+  assert.equal(await active(), 'SIM:A015');
+  await page.keyboard.press('Escape');
   assert.deepEqual(desk.errors, []);
 });

@@ -9,6 +9,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkFixtures, checkManifests, checkTestCodes, fixtureFiles, withoutPaths } from '../tools/workspace-check.mjs';
 import { checkColors } from '../tools/color-check.mjs';
+import { checkTsconfig } from '../tools/tsconfig-check.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TOOL = join(REPO, 'tools/workspace-check.mjs');
@@ -199,6 +200,56 @@ describe('寫死的顏色（第一批 B1-2-1）：外殼與模組只讀樣式變
   });
 });
 
+describe('型別檢查的模組清單（技術債 R1-N7）：每個有程式的模組剛好被該用的設定涵蓋', () => {
+  const ROOT_TS = (exclude) => `{\n  // 註解\n  "include": ["modules/*/src"],\n  "exclude": ${JSON.stringify(exclude)}\n}\n`;
+  const WEB_TS = (include) => `{\n  // 註解\n  "extends": "../../tsconfig.json",\n  "include": ${JSON.stringify(include)}\n}\n`;
+  const mod = (runsOn) => JSON.stringify({ runsOn });
+  const repo = (exclude, include, extra = {}) => fakeRepo({
+    'tsconfig.json': ROOT_TS(exclude),
+    'apps/web/tsconfig.json': WEB_TS(include),
+    'modules/panel/manifest.json': mod(['device']), 'modules/panel/src/index.ts': '',
+    'modules/both/manifest.json': mod(['device', 'server']), 'modules/both/src/index.ts': '',
+    'modules/theme/manifest.json': mod(['device']),
+    ...extra,
+  });
+  test('兩邊都寫對的通過；只有說明書的模組不用寫', () => {
+    assert.deepEqual(checkTsconfig(repo(['apps/web/src', 'modules/panel'], ['src', '../../modules/panel/src', '../../modules/both/src'])), []);
+  });
+  test('新的畫面模組漏寫任何一邊都擋', () => {
+    const extra = { 'modules/fresh/manifest.json': mod(['device']), 'modules/fresh/src/index.ts': '' };
+    const both = checkTsconfig(repo(['modules/panel'], ['../../modules/panel/src', '../../modules/both/src'], extra));
+    assert.equal(both.length, 2);
+    assert.match(both.join('\n'), /include 少了 "\.\.\/\.\.\/modules\/fresh\/src"/);
+    assert.match(both.join('\n'), /exclude 少了 "modules\/fresh"/);
+    assert.equal(checkTsconfig(repo(['modules/panel', 'modules/fresh'], ['../../modules/panel/src', '../../modules/both/src'], extra)).length, 1);
+    assert.equal(checkTsconfig(repo(['modules/panel'], ['../../modules/panel/src', '../../modules/both/src', '../../modules/fresh/src'], extra)).length, 1);
+  });
+  test('也跑在伺服器上的不能被根目錄排除；寫到不存在的模組也擋', () => {
+    assert.match(checkTsconfig(repo(['modules/panel', 'modules/both'], ['../../modules/panel/src', '../../modules/both/src'])).join('\n'), /exclude 不能有 "modules\/both"/);
+    const gone = checkTsconfig(repo(['modules/panel', 'modules/gone'], ['../../modules/panel/src', '../../modules/both/src', '../../modules/old/src']));
+    assert.equal(gone.length, 2);
+    assert.match(gone.join('\n'), /"modules\/gone" 不存在/);
+    assert.match(gone.join('\n'), /"\.\.\/\.\.\/modules\/old\/src" 不存在/);
+  });
+  test('開頭的 ./ 照認；萬用字元擋；有模組卻少了一份 tsconfig 也擋（獨立查核第 1 輪 12）', () => {
+    assert.deepEqual(checkTsconfig(repo(['./modules/panel'], ['src', './../../modules/panel/src', '../../modules/both/src'])), []);
+    const glob = checkTsconfig(repo(['modules/*'], ['../../modules/*/src']));
+    assert.match(glob.join('\n'), /exclude 的 "modules\/\*" 有萬用字元/);
+    assert.match(glob.join('\n'), /include 的 "\.\.\/\.\.\/modules\/\*\/src" 有萬用字元/);
+    for (const wide of ['modules', '**/src', '*']) assert.match(checkTsconfig(repo(['modules/panel', wide], ['../../modules/panel/src', '../../modules/both/src'])).join('\n'), /會蓋到模組/, wide);
+    const noWeb = fakeRepo({ 'tsconfig.json': ROOT_TS([]), 'modules/panel/manifest.json': mod(['device']), 'modules/panel/src/index.ts': '' });
+    assert.deepEqual(checkTsconfig(noWeb), ['apps/web/tsconfig.json: 不存在（有模組要做型別檢查）']);
+    assert.deepEqual(checkTsconfig(fakeRepo({ 'modules/theme/manifest.json': mod(['device']) })), []);
+  });
+  test('指令：tsconfig 有問題 exit 1；repo 本身通過', () => {
+    const bad = run(['tsconfig', '--root', repo([], ['../../modules/both/src'])]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /modules\/panel/);
+    const ok = run(['tsconfig']);
+    assert.equal(ok.status, 0, ok.stderr);
+  });
+});
+
 describe('指令本身（W1）：有問題就 exit 1、不認得的參數 exit 2、不會靜靜通過', () => {
   const broken = () => fakeRepo({
     'gen/make.mjs': GENERATOR,
@@ -312,22 +363,25 @@ describe('說明書：過定義、進入點的匯出對得上（1-4 的 repo 部
     const root = fakeRepo({
       'modules/ok/manifest.json': manifest(),
       'modules/ok/src/index.mjs': 'export const indicators = { x: () => ({}) };\n',
-      'modules/less/manifest.json': manifest(),
+      'modules/less/manifest.json': manifest({ id: 'istock.indicator-less' }),
       'modules/less/src/index.mjs': 'export const indicators = {};\n',
-      'modules/more/manifest.json': manifest(),
+      'modules/more/manifest.json': manifest({ id: 'istock.indicator-more' }),
       'modules/more/src/index.mjs': 'export const indicators = { x() {}, y() {} };\n',
       'modules/bad/manifest.json': manifest({ id: 'Bad' }),
       'modules/none/src/index.mjs': '',
-      'modules/broken/manifest.json': manifest(),
+      'modules/broken/manifest.json': manifest({ id: 'istock.indicator-broken' }),
+      'modules/twin/manifest.json': manifest(),
+      'modules/twin/src/index.mjs': 'export const indicators = { x: () => ({}) };\n',
       'modules/broken/src/index.mjs': 'throw new Error("載入時出錯");\n',
     });
     const problems = (await checkManifests(root)).join('\n');
-    assert.doesNotMatch(problems, /modules\/ok\//);
+    assert.doesNotMatch(problems, /^modules\/ok\//m);
     assert.match(problems, /modules\/less\/manifest\.json: entry\.server：少匯出 indicators\.x/);
     assert.match(problems, /modules\/more\/manifest\.json: entry\.server：多匯出 indicators\.y/);
     assert.match(problems, /modules\/bad\/manifest\.json: id：/);
     assert.match(problems, /modules\/none: 沒有 manifest\.json/);
     assert.match(problems, /modules\/broken\/manifest\.json: entry\.server 載入失敗：載入時出錯/);
+    assert.match(problems, /modules\/twin\/manifest\.json: id：istock\.indicator-x 和 modules\/ok\/manifest\.json 重複/);
   });
   test('「轉接器」的兩個定義要一致：adapters/ 底下沒有 provides.adapter、modules/ 底下有 provides.adapter 都失敗（W2）', async () => {
     const adapterManifest = readFileSync(join(REPO, 'adapters/sim/manifest.json'), 'utf8');

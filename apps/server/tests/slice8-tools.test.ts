@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { diffOpenApi, otherPaths } from '@istock/adapter-sinopac';
+import { diffOpenApi, otherPaths, responseFields } from '@istock/adapter-sinopac';
 import type { Bar } from '@istock/sdk';
 import { CHUNK, createCheckBudget, createMatcher, scanPaths, tokensIn, TOKEN_MAX } from '../src/admin/secret-scan.ts';
 import type { Matcher } from '../src/admin/secret-scan.ts';
@@ -258,7 +258,7 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   };
   const diffs = diffOpenApi(doc);
   assert.deepEqual(diffs.filter((d) => d.where !== 'GET /api/v1/auth/usage' && d.where !== 'GET /api/v1/info').map((d) => `${d.where}|${d.kind}`).sort(), [
-    'GET /api/v1/apps|missing', 'GET /api/v1/data/contracts/{code}/info|missing', 'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
+    'GET /api/v1/apps|missing', 'GET /api/v1/data/contracts/{code}/info|missing', 'GET /api/v1/data/contracts|missing', 'GET /api/v1/stream/data|missing', 'GET /api/v1/watchlist|missing', 'POST /api/v1/data/kbars|missing', 'POST /api/v1/data/snapshots|missing',
     'POST /api/v1/stream/subscribe|missing', 'POST /api/v1/stream/unsubscribe|missing',
   ]);
   assert.deepEqual(diffs.filter((d) => d.where === 'GET /api/v1/info'), [{ where: 'GET /api/v1/info', part: 'response', field: 'version', kind: 'extra', actual: 'string' }]);
@@ -267,6 +267,15 @@ test('握手：/openapi.json 和轉接器以為的格式一樣時沒有差異；
   ]);
   assert.deepEqual(otherPaths(doc), { count: 1, upload: 0, order: 1, watched: [] });
   assert.deepEqual(otherPaths({ paths: { ...doc.paths, '/api/v1/data/scanner': {}, '/api/v1/x': {} } }).watched, ['/api/v1/data/scanner']);
+});
+
+test('自選股第 5 段：responseFields 攤平一條路徑 200 回應的欄位名稱與型別（$ref、陣列）', () => {
+  const doc = {
+    components: { schemas: { Watchlist: schema({ id: { type: 'integer' }, name: { type: 'string' }, contracts: { type: 'array', items: schema({ code: { type: 'string' } }) } }) } },
+    paths: { '/api/v1/watchlist': { get: { responses: { '200': { content: { 'application/json': { schema: { type: 'array', items: { $ref: '#/components/schemas/Watchlist' } } } } } } } } },
+  };
+  assert.deepEqual(responseFields(doc, 'GET', '/api/v1/watchlist'), ['[].id: integer', '[].name: string', '[].contracts[].code: string']);
+  assert.deepEqual(responseFields(doc, 'GET', '/api/v1/nope'), []);
 });
 
 test('握手：好幾種裡選一種（oneOf）時，選欄位最像的那一個比（台股與美股的快照、一般與組合的商品）', () => {

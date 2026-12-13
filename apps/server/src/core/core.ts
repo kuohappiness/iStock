@@ -156,7 +156,7 @@ export interface Core {
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
-  setViewingGroups(device: string, groupIds: readonly string[]): void;
+  setViewingGroups(device: string, groupIds: readonly string[], instruments?: readonly InstrumentId[]): void;
   /** 連線斷了：它要的、正在看的群組都拿掉。 */
   removeDevice(device: string): void;
   /** 這個用途的裝置要收哪幾條資料流（第 3 段第 2 點的表）。 */
@@ -934,8 +934,8 @@ export function createCore(options: CoreOptions): Core {
       if (purpose === 'viewing') viewing.set(device, new Set(list));
       subscriptions.setDemand(device, purpose, list);
     },
-    setViewingGroups(device, groupIds) {
-      watchlist.setViewing(device, groupIds);
+    setViewingGroups(device, groupIds, instruments) {
+      watchlist.setViewing(device, groupIds, instruments);
     },
     removeDevice(device) {
       viewing.delete(device);

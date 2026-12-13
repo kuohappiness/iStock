@@ -226,6 +226,11 @@ export interface DeviceData {
   onStale(listener: (scope: StaleScope) => void): () => void;
   /** 有新的除權息事件（還原的圖要重畫）。 */
   onAction(instrument: InstrumentId, listener: () => void): () => void;
+  /**
+   * 使用者看過一檔（自選股第 5 段「最近看過」）：連動群組選了它、停留 💡 2 秒以上（方向鍵一路掃過去的不算）。
+   * 同一檔一直選著只算一次；換走再換回來又算一次。回傳取消登記的函式。
+   */
+  onViewed(listener: (instrument: InstrumentId) => void): () => void;
   /** 運算模組（照說明書的 activation 載入）。 */
   indicator(id: string): Promise<IndicatorFunction>;
   /** 這台裝置上能用的指標（照模組說明書，模組的順序）。 */
@@ -241,6 +246,11 @@ export interface WatchlistGroupView {
   items: readonly InstrumentId[];
   /** 等著移除（10 秒內可以復原）、畫面上藏起來的那幾檔：伺服器上還在，一組最多 500 檔要連這幾檔一起算。 */
   removing?: readonly InstrumentId[];
+  /**
+   * 自動群組（自選股第 5 段）：提供它的模組的 id；一般群組沒有這一欄。自動群組唯讀、跟著來源更新（不能加減、排序、改名、刪除），
+   * 只在 autoGroups() 裡，不在 groups() 裡；revision 一律是 0。
+   */
+  auto?: string;
 }
 
 /**
@@ -255,7 +265,12 @@ export interface WatchlistViewer {
 }
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
-export interface WatchlistResult { ok: boolean; reason?: string }
+export interface WatchlistResult {
+  ok: boolean;
+  reason?: string;
+  /** 批次指令（addItems、removeItems 送出後、moveTo）真的有變的那幾檔（自選股第 5 段）：已經在的、已經不在的不列。 */
+  items?: readonly InstrumentId[];
+}
 
 /** 刪除群組、移除股票要等 10 秒才送（第一批 3b；自選股第 1 段）：這段時間藏起來，undo() 復原。 */
 export interface PendingRemoval {
@@ -277,8 +292,13 @@ export interface WatchlistAccess {
   onChange(listener: () => void): () => void;
   /** 目前看的群組：最後一個自選股面板切到的（代號搜尋「加進自選股」的預設）；沒切過或那個群組不在了，是第一個群組。 */
   current(): string | undefined;
-  /** 自選股面板切到哪個群組時告訴主程式。 */
+  /** 自選股面板切到哪個群組時告訴主程式（可以是自動群組：current() 照樣回它，要加股票的地方自己看是不是自動群組）。 */
   setCurrent(groupId: string): void;
+  /**
+   * 自動群組（自選股第 5 段）：模組照說明書 provides.groups 提供的群組，照模組的順序，排在一般群組後面。
+   * 唯讀（auto 是提供它的模組）；內容由那個模組更新，變了叫 onChange。add、remove 這些指令對自動群組一律不送。
+   */
+  autoGroups(): readonly WatchlistGroupView[];
   /** 每個自選股面板一個（自選股第 2 段）：面板換組、關掉時告訴主程式。 */
   viewer(): WatchlistViewer;
   /** 群組的即時設定（自選股第 2 段）：存在伺服器，兩台同步。 */
@@ -303,8 +323,9 @@ export interface WatchlistAccess {
   /**
    * 從群組移除好幾檔（自選股第 1 段第 3 點）：那幾檔先藏起來（groups() 不列），10 秒後、離開那一頁或切到背景時才送。
    * 送出去以前又 add() 同一檔，那一檔就不移除了。結果是 ok，或第一個沒移除成的原因（沒移除的那幾檔又出現）。
-   * moveTo（移到）：時間到才先加進 moveTo 這個群組（已經在的不重複加），都加好了才從這個群組移除；加入被擋就停，一檔都不移除。
-   * 要移除的那一刻那一檔已經不在目標群組（另一台拿掉了、目標群組正等著刪除），就不移除，原因是 notInTarget。復原時什麼都還沒送。
+   * 時間到時一個批次指令送出（自選股第 5 段）：伺服器一次做完。
+   * moveTo（移到）：伺服器在同一步加進 moveTo 這個群組（已經在的不重複加）、再從這個群組移除；目標放不下、兩組有一組不在了就整批不做。
+   * 目標群組正等著刪除時不送，原因是 targetDeleted。前一批還在送、這一批排在後面還沒開始時，undo() 照樣復原得了。
    */
   removeItems(groupId: string, instruments: readonly InstrumentId[], options?: { moveTo?: string }): PendingRemoval;
   /** 使用者打的代號（或完整的代碼）換成商品代碼；不認得是 undefined。 */
@@ -330,6 +351,13 @@ export interface WatchlistAccess {
   livePending(groupId: string): GroupLive | undefined;
   /** 這一台最後一次改這一組的即時設定沒改成（哪一個面板按的都算）；之後改成了就是 false。變了叫 onChange（和 livePending 同時）。 */
   liveFailed(groupId: string): boolean;
+  /**
+   * 一次加好幾檔（自選股第 5 段的批次指令：貼一串代號、複製到、複製成一般群組）：一個指令送出，伺服器一次做完、推一次變動。
+   * 照順序接在後面；已經在的跳過；加完超過一組的上限就一檔都不加（tooManyItems）。結果的 items 是真的加進去的那幾檔。
+   * groupId 是 undefined：還沒有群組，先建一個「自選股」。自動群組一律不送（autoGroup）。
+   * 剛移除、還在等 10 秒（還沒開始送）的那幾檔：從那一批拿掉、不移除了（和 add 一樣），照樣一起送。
+   */
+  addItems(groupId: string | undefined, instruments: readonly InstrumentId[]): Promise<WatchlistResult & { groupId?: string }>;
 }
 
 /**
@@ -436,6 +464,25 @@ export interface Widget {
 
 export type WidgetFactory<Element = object> = (context: WidgetContext<Element>) => Widget;
 
+/**
+ * 自動群組的提供者（自選股第 5 段）：模組在說明書寫 provides.groups 與載入時機 group:<id>，主程式開 App 時就建好（不等面板打開），
+ * 一直跑到 App 關掉。內容由提供者自己決定、自己更新；自選股模組只顯示，不認得來源。
+ */
+export interface GroupContext {
+  readonly data: DeviceData;
+  /** 這個模組自己的跟著人走的設定（例如最近看過的清單存在這裡，每台裝置都一樣）。 */
+  readonly settings: SettingsAccess;
+  /** 換成這幾檔（整份換掉，照要顯示的順序）。重複的只留第一個；最多 500 檔（一個群組的上限），多的不列。 */
+  setItems(items: readonly InstrumentId[]): void;
+}
+
+/** 一個自動群組的提供者。 */
+export interface GroupProvider {
+  dispose(): void;
+}
+
+export type GroupProviderFactory = (context: GroupContext) => GroupProvider;
+
 export interface Panel {
   /** 換成這一檔（連動群組切換時呼叫）。 */
   setInstrument(instrument: InstrumentId): void;
@@ -460,4 +507,9 @@ export interface SettingsAccess {
   set(name: string, value: unknown): void;
   /** 這一筆變了（自己改的、別台改的、連上之後拿到的）。回傳取消登記的函式。 */
   onChange(name: string, listener: () => void): () => void;
+  /**
+   * 第一次拿到伺服器上的整份之後 resolve（自選股第 5 段）。提供自動群組的模組的設定不存在裝置上，這之前讀到的是空的，
+   * 拿空的去改再存會蓋掉伺服器上的（獨立查核第 3 輪 2）。沒有這個方法的主程式當成已經拿到了。
+   */
+  loaded?(): Promise<void>;
 }

@@ -80,10 +80,10 @@ test('換檔列：中間寫第幾檔、左右是上一檔與下一檔（頭尾�
   const order = await listOrder();
   const i = order.indexOf('A002');
   const bar = page.locator('.phone-switch');
-  assert.equal(await bar.locator('.ps-pos').textContent(), `${i + 1}/${order.length}`);
+  assert.equal(await bar.locator('.ps-pos').textContent(), `第 ${i + 1} 檔 · 共 ${order.length}`);
   await bar.locator('.ps-next').tap();
   await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, order[i + 1]!);
-  await page.waitForFunction((t) => document.querySelector('.phone-switch .ps-pos')?.textContent === t, `${i + 2}/${order.length}`);
+  await page.waitForFunction((t) => document.querySelector('.phone-switch .ps-pos')?.textContent === t, `第 ${i + 2} 檔 · 共 ${order.length}`);
   await bar.locator('.ps-prev').tap();
   await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, 'A002');
   // 最後一檔的下一檔是第一檔
@@ -103,7 +103,7 @@ test('換檔列照自選股頁畫面上的順序（排序中就是排過的）',
   assert.equal(await symbolShown(), 'A004');
   await page.locator('.phone-switch .ps-next').tap();
   await page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A003');
-  assert.equal(await page.locator('.phone-switch .ps-pos').textContent(), '3/5');
+  assert.equal(await page.locator('.phone-switch .ps-pos').textContent(), '第 3 檔 · 共 5');
 });
 
 test('五檔（P03-F 的樣子）：委買、委賣總量與比例條；五列買量、買價、賣價、賣量，量是從中線往外的細線', async () => {

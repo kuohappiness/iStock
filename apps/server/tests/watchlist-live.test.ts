@@ -44,6 +44,17 @@ test('3.3 排法：正在看的群組、一直即時的、自動的；只要快�
   assert.deepEqual(liveOrder(watchlist, new Set(['g3'])).tiers, [1, 1, 2, 2, 2]);
 });
 
+test('3.3 排法（第 5 段）：正在看的自動群組的股票和正在看的群組同一層、排在它們後面；已經排過的不重複', () => {
+  const watchlist: Watchlist = {
+    format: USERDATA_FORMAT, groupsRevision: 0,
+    groups: [group('g1', 'auto', [sym(1), sym(2)]), group('g2', 'always', [sym(3)])],
+  };
+  assert.deepEqual(liveOrder(watchlist, new Set(['g1']), [sym(9), sym(2), sym(8)]), {
+    instruments: [sym(1), sym(2), sym(9), sym(8), sym(3)],
+    tiers: [0, 0, 0, 0, 1],
+  });
+});
+
 test('3.3 分層：自選股這一類先看層、再照群組的順序，不看「最近用過」（審查 R4）', async () => {
   const m = createSubscriptionManager({
     adapter: {
@@ -186,6 +197,34 @@ test('WL-2-1 名額 20、三組各 10 檔：看第三組時第三組全部即時
   ws.close();
 });
 
+test('第 5 段：正在看的自動群組的股票（不在任何一組）照樣拿到即時名額；不看了、斷線就退回去；格式不對的略過', async (t) => {
+  const { s, ws: connect, command } = await open(t, 20);
+  const ws = await connect();
+  await threeGroups(ws, command);
+  await s.settle();
+  assert.equal(realtime(s, range(1, 20)), 20);
+  const auto = range(31, 5);
+  assert.equal(realtime(s, auto), 0, '不在任何一組：沒有即時');
+  // 只算這條連線用 watchlist 的用途訂了的（獨立查核第 3 輪）：先說正在看、還沒訂，不排；格式不對、商品表裡沒有的略過
+  ws.send({ type: 'watchlist.viewing', groups: [], instruments: ['SIM:Z998', 'SIM:Z999', ...auto, 'not a code'] });
+  await new Promise((r) => setTimeout(r, 200));
+  await s.settle();
+  assert.equal(realtime(s, auto), 0, '還沒訂：不排名額');
+  ws.send({ type: 'subscribe', purpose: 'watchlist', instruments: auto.slice(0, 3) });
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto.slice(0, 3)) === 3; }, '訂了的 3 檔即時');
+  assert.equal(realtime(s, auto.slice(3)), 0, '沒訂的 2 檔不排');
+  ws.send({ type: 'subscribe', purpose: 'watchlist', instruments: auto.slice(3) });
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 5; }, '自動群組的 5 檔即時');
+  assert.equal(realtime(s, range(1, 15)), 15, '剩下的照群組的順序');
+  assert.equal(ws.messages.filter((m) => m.type === 'error').length, 0);
+  ws.send({ type: 'watchlist.viewing', groups: [] });
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 0 && realtime(s, range(1, 20)) === 20; }, '不看了：退回去');
+  ws.send({ type: 'watchlist.viewing', groups: [], instruments: auto });
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 5; }, '再看一次');
+  ws.close();
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 0; }, '斷線就不算');
+});
+
 test('WL-2-2 兩台裝置各看不同的組：兩組都排在「正在看」；一台斷線就不算', async (t) => {
   const { s, ws: connect, command } = await open(t, 20);
   const a = await connect();
@@ -258,6 +297,12 @@ test('協定：watchlist.viewing 的格式不對回 badMessage；watchlist 的�
   ws.messages.length = 0;
   ws.send({ type: 'watchlist.viewing', groups: Array.from({ length: 51 }, (_, i) => `g${i}`) });
   assert.equal((await ws.waitFor((m) => m.type === 'error')).code, 'badMessage', '超過 50 組');
+  ws.messages.length = 0;
+  ws.send({ type: 'watchlist.viewing', groups: [], instruments: 'SIM:A001' });
+  assert.equal((await ws.waitFor((m) => m.type === 'error')).code, 'badMessage', '自動群組的股票不是陣列');
+  ws.messages.length = 0;
+  ws.send({ type: 'watchlist.viewing', groups: [], instruments: Array.from({ length: WATCHLIST_STREAM_LIMIT + 1 }, (_, i) => sym(i + 1)) });
+  assert.equal((await ws.waitFor((m) => m.type === 'error')).code, 'badMessage', '超過 1000 檔');
   ws.close();
 
   // 1000 檔要有 1000 檔的商品：模擬行情開 1001 檔

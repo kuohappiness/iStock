@@ -112,6 +112,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       ? groups.map((g) => new Option(`${g.name}（${g.items.length}）`, g.id))
       : [new Option('自選股（新建）', '')];
     groupSelect.replaceChildren(...options);
+    // 目前看的是自動群組（第 5 段）時不在選單裡：落到第一個一般群組
     const preferred = groups.some((g) => g.id === keep) && dialog.open ? keep : deps.watchlist.current() ?? '';
     groupSelect.value = preferred;
     if (groupSelect.selectedIndex < 0) groupSelect.selectedIndex = 0;
@@ -123,7 +124,10 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (li) { input.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant');
   };
 
-  const render = () => {
+  /** keep：重畫時反白留在原本那一檔（清單變了、群組的內容推過來時；打字時從第一列開始，第 3 段的建議 ①）。 */
+  const render = (keep = false) => {
+    const kept = keep ? results[active]?.instrument : undefined;
+    const keepActive = () => { const i = kept === undefined ? -1 : results.findIndex((r) => r.instrument === kept); active = i < 0 ? 0 : i; };
     const query = input.value;
     const typed = query.trim() !== '';
     // 一串代號：兩個以上不同的、認得的代號才算（商品名稱裡有空白的，例如「Sample Fund」，照原本的搜尋；獨立查核第 2 輪）
@@ -133,7 +137,7 @@ export function createPalette(deps: PaletteDeps): Palette {
       // 等著移除、還藏著的那幾檔不算「已經在」：再加一次就是取消移除（和自選股面板一樣）
       batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set(group?.items ?? []));
       results = batch.fresh.flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
-      active = 0;
+      keepActive();
       caption.textContent = `${pasteSummary(batch)}${batch.fresh.length ? '・按 Enter 一次加進下面的群組' : ''}`;
       caption.hidden = false;
       list.replaceChildren(...results.map((info, i) => {
@@ -157,7 +161,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     results = typed
       ? search(currentIndex(), query)
       : recent.list().flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
-    active = 0;
+    keepActive();
     caption.textContent = typed
       ? (results.length ? '' : `找不到「${query.trim()}」`)
       : (results.length ? '最近選過' : '打代號或名稱搜尋');
@@ -213,52 +217,42 @@ export function createPalette(deps: PaletteDeps): Palette {
   let batchRunning = false;
   /** 第幾次打開：關掉再打開之後，上一批晚到的結果不清掉這一次打的字。 */
   let openCount = 0;
+  /** 打的字改過幾次（每一次 input 加 1）：改了字又貼回一樣的字也算改過，送出那一批的結果不再動輸入框（第 3 段第 3、4 輪的建議 ①）。 */
+  let edits = 0;
 
   /**
-   * 一串代號一次加進選的群組：一檔一檔送（和自選股面板一樣），被擋就停、寫出原因與已經加了幾檔。
-   * 群組在開始時就固定（沒有群組時先建一個，用建出來的那一組），中途那一組被刪掉（或正等著刪除）就停。
+   * 一串代號一次加進選的群組：一個批次指令（第 5 段），伺服器每一檔照樣檢查、整批加或整批不加，回真的加進去的那幾檔。
+   * 群組在開始時就固定（沒有群組時主程式先建一個）；那一組被刪掉（或正等著刪除）就不送。
    */
   const addBatch = async (ids: readonly InstrumentId[]) => {
     if (batchRunning) return;
     batchRunning = true;
     const opened = openCount;
-    const typed = input.value;
+    const edit = edits;
     const mine = ++adding;
-    /** 還是送出時的那一次打開、打的字沒改：結果才寫到畫面上、才動輸入框（獨立查核第 3 輪）。 */
-    const same = () => dialog.open && opened === openCount && input.value === typed;
+    /** 還是送出時的那一次打開、打的字沒動過：結果才寫到畫面上、才動輸入框（獨立查核第 3 輪；第 3 段建議 ①）。 */
+    const same = () => dialog.open && opened === openCount && edits === edit;
     note.dataset.tone = '';
-    let added = 0;
-    let already = 0;
     const say = (tone: string, text: string) => {
       if (mine !== adding || opened !== openCount) return;
       note.dataset.tone = tone;
       note.textContent = text;
     };
     try {
-      let groupId = groupSelect.value || undefined;
-      let groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
-      if (groupId === undefined) {
-        const created = await deps.watchlist.createGroup('自選股');
-        if (!created.ok || !created.groupId) { say('warn', addFailureText(created.reason, '自選股')); return; }
-        groupId = created.groupId;
-        groupName = '自選股';
-      }
-      for (const id of ids) {
-        if (!deps.watchlist.groups().some((g) => g.id === groupId)) { say('warn', `加了 ${added} 檔，「${groupName}」已經被刪掉了，後面的沒有加`); return; }
-        if (ids.length >= 20) say('', `加到第 ${added + already + 1} / ${ids.length} 檔…`);
-        const r = await deps.watchlist.add(groupId, id);
-        if (r.ok) { added++; continue; }
-        // 另一台剛加了同一檔：不算這一批加的，接著加下一檔
-        if (r.reason === 'duplicate') { already++; continue; }
-        say('warn', `加了 ${added} 檔，${deps.info(id)?.symbol ?? id} ${addFailureText(r.reason, groupName)}，後面的沒有加`);
-        return;
-      }
+      const groupId = groupSelect.value || undefined;
+      const groupName = groupId === undefined ? '自選股' : groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '') ?? '自選股';
+      if (groupId !== undefined && !deps.watchlist.groups().some((g) => g.id === groupId)) { say('warn', `「${groupName}」已經被刪掉了，沒有加`); return; }
+      const r = await deps.watchlist.addItems(groupId, ids);
+      if (!r.ok) { say('warn', addFailureText(r.reason, groupName)); return; }
+      // 照伺服器回的算：另一台同時加了同一檔、變動還沒推到時，不會多算那一檔（第 3 段的建議 ②）
+      const added = r.items?.length ?? ids.length;
+      const already = ids.length - added;
       say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}`);
       // 打的字留著、整段選起來（接著打就換掉）：馬上再按 Enter 不會變成切到最近選過的那一檔
       if (mine === adding && same()) input.select();
     } finally {
       batchRunning = false;
-      if (same()) render();
+      if (same()) render(true);
     }
   };
 
@@ -268,7 +262,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     highlight();
   };
 
-  input.addEventListener('input', render);
+  input.addEventListener('input', () => { edits++; render(); });
   input.addEventListener('keydown', (e) => {
     // 注音、倉頡選字時的 Enter 與方向鍵是給輸入法的
     if (e.isComposing || e.keyCode === 229) return;
@@ -292,9 +286,9 @@ export function createPalette(deps: PaletteDeps): Palette {
   });
   // 點指令列外面（灰色的底）關掉
   dialog.addEventListener('click', (e) => { if (e.target === dialog) close(); });
-  const offGroups = deps.watchlist.onChange(() => { if (dialog.open) { renderGroups(); if (batch) render(); } });
+  const offGroups = deps.watchlist.onChange(() => { if (dialog.open) { renderGroups(); if (batch) render(true); } });
   // 換了群組：一串代號的「已經在群組裡」照新的群組重算
-  groupSelect.addEventListener('change', () => { if (batch) render(); });
+  groupSelect.addEventListener('change', () => { if (batch) render(true); });
 
   function open(): void {
     if (dialog.open) { input.select(); return; }

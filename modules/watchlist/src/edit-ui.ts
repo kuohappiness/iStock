@@ -112,7 +112,7 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
       note.textContent = '';
       // 上一次新增群組的回覆還沒到也能再新增（晚到的那一個不算這一次的；第 2 輪 5）
       create.disabled = false;
-      // 自動群組（第 5 段）做好之後不列在這裡
+      // 自動群組（第 5 段）不列在這裡：groups() 只有一般群組（自動群組在 autoGroups()）
       const groups = access.groups().filter((g) => g.id !== exclude);
       list.replaceChildren(...groups.map((g) => {
         const b = document.createElement('button');

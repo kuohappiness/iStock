@@ -46,6 +46,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   openapi              存下 shioaji 的介面說明，印它和轉接器以為的格式差在哪裡（握手）
   recording-summary <檔名>  錄下來的推播的摘要（欄位、型別、狀態的值、單位、時區、延遲）
   usage                來源報的今天的用量
+  watchlist-probe      只讀一次永豐 App 的雲端自選股：叫不叫得到、幾組、合起來幾檔（不印群組名稱與代號；自選股第 5 段）
   snapshot-cost        查一次全市場快照，印用掉多少流量（8-7）
   watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
@@ -140,7 +141,7 @@ async function main(): Promise<number> {
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings': case 'alert-outages':
-    case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
+    case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'watchlist-probe': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
     case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset':
       request = { cmd: command };
       break;
@@ -342,6 +343,17 @@ function print(command: string, result: unknown) {
     for (const d of result as { id: string; label: string; createdAt: number; lastSeenAt: number | null; revoked: boolean }[]) {
       console.log(`${d.id}｜${d.label}｜配對 ${fmtTime(d.createdAt)}｜最後連線 ${fmtTime(d.lastSeenAt)}${d.revoked ? '｜已撤銷' : ''}`);
     }
+    return;
+  }
+  if (command === 'watchlist-probe' && result && typeof result === 'object') {
+    const r = result as { ok: boolean; error?: { kind: string; status?: number; code?: string }; shape?: string; groups?: number; items?: number; groupFields?: string[]; topFields?: string[]; unknownFields?: number; schema?: string[]; schemaOthers?: number };
+    if (!r.ok) console.log(`叫不到：${r.error?.kind ?? '—'}${r.error?.status ? ` ${r.error.status}` : ''}${r.error?.code ? `（${r.error.code === 'other' ? '其他錯誤碼' : r.error.code}）` : ''}`);
+    else if (r.shape === 'unknown') console.log('叫得到，但回應的格式看不懂（不數幾組、幾檔）');
+    else console.log(`叫得到：永豐 App 的雲端自選股 ${r.groups} 組${r.items === undefined ? '（看不出哪一欄是股票，不數檔數）' : `、合起來 ${r.items} 檔`}`);
+    if (r.topFields?.length) console.log(`回應的欄位：${r.topFields.join('、')}`);
+    if (r.groupFields?.length) console.log(`每組的欄位：${r.groupFields.join('、')}`);
+    if (r.unknownFields) console.log(`另外 ${r.unknownFields} 個欄位不認得（名稱不印）`);
+    console.log(`介面說明寫的格式：${r.schema?.length ? r.schema.join('、') : '（沒有認得的欄位）'}${r.schemaOthers ? `；另外 ${r.schemaOthers} 個欄位不認得（名稱不印）` : ''}`);
     return;
   }
   if (command === 'finlab-status' && result && typeof result === 'object') {

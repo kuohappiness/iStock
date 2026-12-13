@@ -273,3 +273,14 @@
 .wl-note-line[hidden] { display: none; }
 .wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
 .wl-note-line-phone { min-height: 32px; }
+/* ---- 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：唯讀，上方一行「複製成一般群組」 ---- */
+.wl-auto-bar { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-md); color: var(--muted); font-size: var(--fs-sm); border-bottom: 1px solid var(--line-soft); }
+.wl-auto-bar[hidden] { display: none; }
+.wl-auto-text { flex: 1; min-width: 0; }
+.wl-auto-copy { min-height: 32px; padding: 0 var(--space-md); color: var(--accent); }
+/* 自動群組沒有勾選、把手、×、加入的輸入框、手機的選取列與動作列（編輯群組時也一樣） */
+.wl.wl-auto .wl-edit-cell, .wl.wl-auto.editing .wl-edit-cell, .wl.wl-auto .wl-add, .wl-phone.wl-auto.editing .wl-add,
+.wl-phone.wl-auto.editing .wl-select-bar, .wl.wl-auto .wl-actions,
+.wl-phone.wl-auto.editing .wl-phone-table th.wl-edit-cell, .wl-phone.wl-auto.editing .wl-phone-table td.wl-edit-cell { display: none; }
+.wl-tabs button.wl-tab-auto { font-style: normal; border-style: dashed; }
+.wl-auto-tag { margin-left: var(--space-xs); padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }

@@ -45,7 +45,7 @@ after(async () => {
 });
 
 const wl = (page: Page) => page.locator('[data-panel="watchlist"][data-link="A"]');
-const tabNames = (page: Page) => wl(page).locator('.wl-tabs [role=tab]').allTextContents();
+const tabNames = (page: Page) => wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)').allTextContents();
 const rowsOf = (page: Page) => wl(page).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.getAttribute('data-instrument')));
 const note = (page: Page) => wl(page).locator('.wl-note');
 const banner = (page: Page) => wl(page).locator('.wl-banner');
@@ -63,7 +63,7 @@ async function shown(page: Page): Promise<Shown[]> {
   const out: Shown[] = [];
   const names = await tabNames(page);
   for (let i = 0; i < names.length; i++) {
-    await wl(page).locator('.wl-tabs [role=tab]').nth(i).click();
+    await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)').nth(i).click();
     await page.waitForFunction((n) => document.querySelector('[data-panel="watchlist"][data-link="A"] .wl-tabs [aria-selected=true]')?.textContent === n, names[i]);
     out.push({ name: names[i]!, items: await rowsOf(page) });
   }
@@ -125,7 +125,7 @@ test('B1-3-4 新增、改名、排序群組，拖曳排序股票，再刪除一�
   const name = (await groupItem(page, '長期')).locator('input');
   await name.fill('長線');
   await name.press('Enter');
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="watchlist"][data-link="A"] .wl-tabs [role=tab]')].some((t) => t.textContent === '長線'));
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="watchlist"][data-link="A"] .wl-tabs [role=tab]:not(.wl-tab-auto)')].some((t) => t.textContent === '長線'));
 
   await (await groupItem(page, '長線')).getByRole('button', { name: '往前移' }).click();
   await until(() => tabNames(page), (t) => same(t, ['長線', '自選股']), '群組的順序');
@@ -148,7 +148,7 @@ test('B1-3-4 新增、改名、排序群組，拖曳排序股票，再刪除一�
   const expected = await serverList(page);
   assert.deepEqual(expected, [{ name: '長線', items: ['SIM:A012', 'SIM:A010', 'SIM:A011'] }, { name: '自選股', items: symbols(5).map((s) => `SIM:${s}`) }]);
   await page.reload();
-  await page.waitForSelector('[data-panel="watchlist"] .wl-tabs [role=tab]');
+  await page.waitForSelector('[data-panel="watchlist"] .wl-tabs [role=tab]:not(.wl-tab-auto)');
   assert.deepEqual(await shown(page), expected, '重新整理之後');
   await until(() => tabNames(b.page), (t) => same(t, ['長線', '自選股']), '另一台的群組');
   assert.deepEqual(await shown(b.page), expected, '另一台');
@@ -203,7 +203,7 @@ test('B1-3-5 另一台在這 10 秒裡加了一檔：刪除被擋，群組與那
   await banner(page).getByRole('button', { name: '刪除' }).click();
   // 另一台加一檔到「共用」
   await until(() => tabNames(b.page), (t) => t.includes('共用'), '另一台看到「共用」');
-  await wl(b.page).locator('.wl-tabs [role=tab]', { hasText: '共用' }).click();
+  await wl(b.page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '共用' }).click();
   await addToWatchlist(b.page, ['A021']);
   await setHidden(page, true); // 不等 10 秒
   await setHidden(page, false);
@@ -221,12 +221,12 @@ test('B1-3-5 另一台在這 10 秒裡加了一檔：刪除被擋，群組與那
 test('B1-3-6 拿著舊的版本改名、拖曳排序：後到的被擋、收到最新的清單、畫面寫出來；另一台的改動沒有不見', async () => {
   const { page } = a;
   await until(() => tabNames(b.page), (t) => same(t, ['長線', '自選股']), '另一台跟上');
-  await wl(b.page).locator('.wl-tabs [role=tab]', { hasText: '長線' }).click();
+  await wl(b.page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '長線' }).click();
   await edit(b.page, true);
   const bName = (await groupItem(b.page, '長線')).locator('input');
   await bName.focus(); // 開始改的時候是這一版
   bHearsChanges = false;
-  await wl(page).locator('.wl-tabs [role=tab]', { hasText: '長線' }).click();
+  await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '長線' }).click();
   await addToWatchlist(page, ['A030']);
   await bName.fill('改壞的名稱');
   await bName.press('Enter');
@@ -251,7 +251,7 @@ test('B1-3-6 拿著舊的版本改名、拖曳排序：後到的被擋、收到�
 
 test('編輯時的把手與移除鈕：把手拖曳排序、移除一檔', async () => {
   const { page } = a;
-  await wl(page).locator('.wl-tabs [role=tab]', { hasText: '長線' }).click();
+  await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '長線' }).click();
   await edit(page, true);
   const handle = wl(page).locator('tr[data-instrument="SIM:A031"] .wl-handle');
   const src = (await handle.boundingBox())!;
@@ -277,7 +277,7 @@ test('B1-3-6 改名帶的是開始改的時候那一版：改到一半另一台�
   await edit(b.page, true);
   const bName = (await groupItem(b.page, '自選股')).locator('input');
   await bName.focus();
-  await wl(page).locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
+  await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '自選股' }).click();
   await addToWatchlist(page, ['A032']);
   await until(async () => (await groupItem(b.page, '自選股')).locator('.wl-group-count').textContent(), (t) => t === '6 檔', '另一台收到變動');
   await bName.fill('趁亂改名');

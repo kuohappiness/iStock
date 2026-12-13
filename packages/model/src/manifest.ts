@@ -21,7 +21,7 @@ export const CAPABILITIES = [
 /** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
 export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
-const ACTIVATION = /^(?:startup|(?:panel|widget|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
+const ACTIVATION = /^(?:startup|(?:panel|widget|group|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
 /** 一個週期最多疊幾條線（docs/tasks/ma-lines.md 3.3）。 */
 export const MAX_LINES = 8;
@@ -42,6 +42,8 @@ const panel = z.strictObject({ id: localId, title, linkable: z.boolean(), device
 export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote'] as const;
 // 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
+// 自動群組（自選股第 5 段）：模組提供的唯讀群組（例如最近看過），內容由那個模組更新，自選股模組只顯示。
+const group = z.strictObject({ id: localId, title });
 const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
@@ -95,6 +97,7 @@ export const manifestSchema = z.strictObject({
   provides: z.strictObject({
     panels: z.array(panel).optional(),
     widgets: z.array(widget).optional(),
+    groups: z.array(group).optional(),
     indicators: z.array(indicator).optional(),
     conditions: z.array(condition).optional(),
     commands: z.array(command).optional(),
@@ -134,6 +137,7 @@ export const manifestSchema = z.strictObject({
   if (new Set(m.permissions ?? []).size !== (m.permissions ?? []).length) add(['permissions'], '重複');
   if (m.provides.widgets && !m.runsOn.includes('device')) add(['runsOn'], '小元件要跑在裝置上（runsOn 要有 device）');
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
+  if (m.provides.groups && !m.runsOn.includes('device')) add(['runsOn'], '自動群組要跑在裝置上（runsOn 要有 device）');
   if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
   m.provides.themes?.forEach((t, i) => {
     for (const [name, value] of Object.entries(t.tokens)) {
@@ -177,7 +181,7 @@ export const manifestSchema = z.strictObject({
   });
   if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
-  for (const kind of ['panels', 'widgets', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
+  for (const kind of ['panels', 'widgets', 'groups', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();
     (m.provides[kind] ?? []).forEach((item, i) => {
       if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);
@@ -185,7 +189,7 @@ export const manifestSchema = z.strictObject({
     });
     ids[kind] = seen;
   }
-  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', indicator: 'indicators', condition: 'conditions', command: 'commands' };
+  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', group: 'groups', indicator: 'indicators', condition: 'conditions', command: 'commands' };
   m.activation.forEach((a, i) => {
     const [prefix, id] = a.split(':') as [string, string | undefined];
     const kind = activationKind[prefix];
@@ -194,6 +198,10 @@ export const manifestSchema = z.strictObject({
   // 小元件只照載入時機 widget:<id> 載入：只寫在 provides.widgets、沒寫載入時機的，主程式永遠載不到（獨立查核第 1 輪）
   m.provides.widgets?.forEach((w, i) => {
     if (!m.activation.includes(`widget:${w.id}`)) add(['provides', 'widgets', i, 'id'], `activation 要有 widget:${w.id}`);
+  });
+  // 自動群組也一樣：只照 group:<id> 在開 App 時建好
+  m.provides.groups?.forEach((g, i) => {
+    if (!m.activation.includes(`group:${g.id}`)) add(['provides', 'groups', i, 'id'], `activation 要有 group:${g.id}`);
   });
   const quotas = new Set(Object.keys(m.provides.adapter?.quotas ?? {}));
   m.provides.adapter?.capabilities.forEach((c, i) => {
@@ -223,7 +231,7 @@ export function checkManifest(value: unknown): { ok: true; manifest: Manifest } 
 
 /** 每一邊的進入點要匯出哪幾種（草案 6.2：用說明書裡的 id 當名稱）。 */
 const KINDS_BY_SIDE = {
-  device: ['panels', 'widgets', 'indicators', 'conditions', 'commands'],
+  device: ['panels', 'widgets', 'groups', 'indicators', 'conditions', 'commands'],
   server: ['indicators', 'conditions'],
 } as const;
 
@@ -245,6 +253,8 @@ export function checkEntryExports(manifest: Manifest, side: 'device' | 'server',
     const names = new Set(Object.keys(exported ?? {}));
     for (const id of declared) if (!names.has(id)) errors.push({ path: where, message: `少匯出 ${kind}.${id}（說明書的 provides.${kind} 有）` });
     for (const id of names) if (!declared.has(id)) errors.push({ path: where, message: `多匯出 ${kind}.${id}（說明書的 provides.${kind} 沒有）` });
+    // 自動群組的提供者是函式（GroupProviderFactory）：不是的話開 App 才會壞（自選股第 5 段獨立查核第 1 輪 10）
+    if (kind === 'groups') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 groups.${id} 要是函式（建立提供者）` });
   }
   const hasAdapter = manifest.provides.adapter !== undefined && side === 'server';
   if (hasAdapter && moduleExports.adapter === undefined) errors.push({ path: where, message: '少匯出 adapter（說明書有 provides.adapter）' });
