@@ -14,7 +14,7 @@ export type { ModeCheck, SinopacAdapter, SinopacAdapterOptions } from './adapter
 export { ensureBinary, verifyBinary, zipMember } from './binary.ts';
 export { createShioajiClient, safeMessage } from './client.ts';
 export type { ClientError, ClientResult, ShioajiClient, ShioajiClientOptions } from './client.ts';
-export { countWatchlists, diffOpenApi, EXPECTED, otherPaths, responseFields } from './expected.ts';
+export { inspectWatchlists, schemaNames, diffOpenApi, EXPECTED, otherPaths, responseFields } from './expected.ts';
 export type { ApiDifference } from './expected.ts';
 export { currentPlatform as sinopacPlatform } from './platform/index.ts';
 export type { Listener, SinopacPlatform } from './platform/index.ts';

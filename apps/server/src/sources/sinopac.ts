@@ -28,7 +28,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countWatchlists, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { inspectWatchlists, schemaNames, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
@@ -451,11 +451,12 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           if (!got.ok) {
             const e = got.error;
             host.log.info('sinopac.watchlist-probe', { ok: false, kind: e.kind, ...(e.kind === 'http' ? { status: e.status } : {}) });
-            return { ok: false, error: e.kind === 'http' ? { kind: e.kind, status: e.status, code: e.code && /^[A-Za-z0-9_]{1,40}$/.test(e.code) ? e.code : undefined } : { kind: e.kind }, schema };
+            // 錯誤碼只回英文字母與底線（數字可能是帳號）；錯誤的說明文字不回
+            return { ok: false, error: e.kind === 'http' ? { kind: e.kind, status: e.status, code: e.code && /^[A-Za-z_]{1,40}$/.test(e.code) ? e.code : undefined } : { kind: e.kind }, schema };
           }
-          const counted = countWatchlists(got.value);
-          host.log.info('sinopac.watchlist-probe', { ok: true, groups: counted.groups, items: counted.items });
-          return { ok: true, ...counted, schema };
+          const seen = inspectWatchlists(got.value, schemaNames(schema));
+          host.log.info('sinopac.watchlist-probe', { ok: true, shape: seen.shape, groups: seen.groups, items: seen.items });
+          return { ok: true, ...seen, schema };
         },
 
         'recording-summary': async (args) => {

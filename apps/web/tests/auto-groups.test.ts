@@ -34,19 +34,22 @@ test('WL-5-3 一個測試用的模組提供群組：照說明書的順序列出�
   assert.deepEqual(Object.keys(setters), []);
 });
 
-test('載入失敗、建立丟錯的只少那一組；收掉之後再叫 setItems 不理', async () => {
+test('載入失敗、建立丟錯的只少那一組（建立途中給的內容不先顯示）；收掉之後再叫 setItems 不理', async () => {
   const errors = console.error;
   console.error = () => {};
   try {
-    const store = new AutoGroups(() => {});
+    const seen: string[][] = [];
+    const store = new AutoGroups(() => seen.push(store.views().map((g) => g.id)));
     let late: ((items: readonly InstrumentId[]) => void) | undefined;
     const types = [{ module: 'a', id: 'x', title: '甲' }, { module: 'b', id: 'y', title: '乙' }, { module: 'c', id: 'z', title: '丙' }];
     await store.start(types, async (t) => {
       if (t.id === 'x') throw new Error('載不到');
-      if (t.id === 'y') return (() => { throw new Error('建不起來'); }) as GroupProviderFactory;
-      return (ctx) => { late = ctx.setItems; return { dispose() {} }; };
+      if (t.id === 'y') return ((ctx) => { ctx.setItems([S(9)]); throw new Error('建不起來'); }) as GroupProviderFactory;
+      return (ctx) => { ctx.setItems([S(1)]); late = ctx.setItems; return { dispose() {} }; };
     }, context);
     assert.deepEqual(store.views().map((g) => g.id), ['auto:c/z']);
+    assert.deepEqual(store.views()[0]!.items, [S(1)], '建立途中給的內容建好之後照用');
+    assert.ok(seen.every((ids) => !ids.includes('auto:b/y')), '建立丟錯的那一組從沒出現過');
     store.dispose();
     late!([S(1)]);
     assert.deepEqual(store.views(), []);
@@ -54,7 +57,7 @@ test('載入失敗、建立丟錯的只少那一組；收掉之後再叫 setItem
 });
 
 test('提供者給的內容不信任：格式不對的略過、重複的只留第一個、最多 500 檔', () => {
-  assert.deepEqual(cleanItems([S(1), 5, 'nope', 'XX:1', S(1), S(2), null]), [S(1), S(2)]);
+  assert.deepEqual(cleanItems([S(1), 5, 'nope', 'XX:1', 'SIM:9 1', 'SIM:/x', S(1), S(2), null]), [S(1), S(2)]);
   assert.deepEqual(cleanItems('SIM:9101'), []);
   assert.equal(cleanItems(Array.from({ length: 600 }, (_, i) => `SIM:${i}`)).length, AUTO_GROUP_MAX);
 });

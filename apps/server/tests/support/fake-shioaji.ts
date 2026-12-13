@@ -43,6 +43,8 @@ export interface FakeShioaji {
   apps: unknown[];
   /** 永豐 App 的雲端自選股（GET /api/v1/watchlist 原樣回；自選股第 5 段的試讀）。格式還沒核對，測試可以放別的。 */
   watchlists: unknown;
+  /** /openapi.json 裡 GET /api/v1/watchlist 的 200 回應格式（JSON Schema）；沒給就沒有這條路徑的說明。 */
+  watchlistSchema: unknown;
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
   patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
@@ -109,7 +111,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -216,7 +218,12 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         json(res, 200, { success: true, message: 'ok', subscription: body });
         return;
       }
-      case '/openapi.json': json(res, 200, openApiFromExpected()); return;
+      case '/openapi.json': {
+        const doc = openApiFromExpected() as { paths: Record<string, Record<string, unknown>> };
+        if (fake.watchlistSchema !== undefined) doc.paths['/api/v1/watchlist'] = { get: { responses: { '200': { content: { 'application/json': { schema: fake.watchlistSchema } } } } } };
+        json(res, 200, doc);
+        return;
+      }
       case '/api/v1/stream/data': {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
         res.write(': connected\n\n');
@@ -245,6 +252,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set apps(value: unknown[]) { fake.apps = value; },
     get watchlists() { return fake.watchlists; },
     set watchlists(value: unknown) { fake.watchlists = value; },
+    get watchlistSchema() { return fake.watchlistSchema; },
+    set watchlistSchema(value: unknown) { fake.watchlistSchema = value; },
     failNext(path, status, code) { fails.set(path, { status, code }); },
     emptyNext(path) { empties.add(path); },
     advance(now) { clock.set(now); sim.pump(); },

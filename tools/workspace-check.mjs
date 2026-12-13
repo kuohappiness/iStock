@@ -50,6 +50,8 @@ export function errorLine(error, root = REPO) {
 export async function checkManifests(root) {
   const { checkManifest, checkEntryExports } = await import(pathToFileURL(join(REPO, 'packages/model/src/manifest.ts')).href);
   const problems = [];
+  // 模組的 id 不能重複：自動群組的代碼（auto:<模組>/<id>）、設定的鍵都用它分（自選股第 5 段獨立查核第 1 輪 10）
+  const ids = new Map();
   for (const { group, dir } of moduleDirs(root)) {
     const rel = (path) => posixPath(relative(root, path));
     const file = join(dir, 'manifest.json');
@@ -58,6 +60,9 @@ export async function checkManifests(root) {
     try { json = JSON.parse(readFileSync(file, 'utf8')); } catch (error) { problems.push(`${rel(file)}: 不是有效的 JSON（${withoutPaths(error.message, root)}）`); continue; }
     const result = checkManifest(json);
     if (!result.ok) { for (const e of result.errors) problems.push(`${rel(file)}: ${e.path}：${e.message}`); continue; }
+    const first = ids.get(result.manifest.id);
+    if (first) problems.push(`${rel(file)}: id：${result.manifest.id} 和 ${first} 重複`);
+    else ids.set(result.manifest.id, rel(file));
     // 「轉接器」的兩個定義要一致：說明書有 provides.adapter（可以要網路與即時行情），資料夾在 adapters/（可以用 node:）。
     const isAdapter = result.manifest.provides.adapter !== undefined;
     if (group === 'adapters' && !isAdapter) { problems.push(`${rel(file)}: adapters/ 底下的要是轉接器（說明書要有 provides.adapter）`); continue; }

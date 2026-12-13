@@ -231,6 +231,15 @@ describe('型別檢查的模組清單（技術債 R1-N7）：每個有程式的�
     assert.match(gone.join('\n'), /"modules\/gone" 不存在/);
     assert.match(gone.join('\n'), /"\.\.\/\.\.\/modules\/old\/src" 不存在/);
   });
+  test('開頭的 ./ 照認；萬用字元擋；有模組卻少了一份 tsconfig 也擋（獨立查核第 1 輪 12）', () => {
+    assert.deepEqual(checkTsconfig(repo(['./modules/panel'], ['src', './../../modules/panel/src', '../../modules/both/src'])), []);
+    const glob = checkTsconfig(repo(['modules/*'], ['../../modules/*/src']));
+    assert.match(glob.join('\n'), /exclude 的 "modules\/\*" 有萬用字元/);
+    assert.match(glob.join('\n'), /include 的 "\.\.\/\.\.\/modules\/\*\/src" 有萬用字元/);
+    const noWeb = fakeRepo({ 'tsconfig.json': ROOT_TS([]), 'modules/panel/manifest.json': mod(['device']), 'modules/panel/src/index.ts': '' });
+    assert.deepEqual(checkTsconfig(noWeb), ['apps/web/tsconfig.json: 不存在（有模組要做型別檢查）']);
+    assert.deepEqual(checkTsconfig(fakeRepo({ 'modules/theme/manifest.json': mod(['device']) })), []);
+  });
   test('指令：tsconfig 有問題 exit 1；repo 本身通過', () => {
     const bad = run(['tsconfig', '--root', repo([], ['../../modules/both/src'])]);
     assert.equal(bad.status, 1);
@@ -353,22 +362,25 @@ describe('說明書：過定義、進入點的匯出對得上（1-4 的 repo 部
     const root = fakeRepo({
       'modules/ok/manifest.json': manifest(),
       'modules/ok/src/index.mjs': 'export const indicators = { x: () => ({}) };\n',
-      'modules/less/manifest.json': manifest(),
+      'modules/less/manifest.json': manifest({ id: 'istock.indicator-less' }),
       'modules/less/src/index.mjs': 'export const indicators = {};\n',
-      'modules/more/manifest.json': manifest(),
+      'modules/more/manifest.json': manifest({ id: 'istock.indicator-more' }),
       'modules/more/src/index.mjs': 'export const indicators = { x() {}, y() {} };\n',
       'modules/bad/manifest.json': manifest({ id: 'Bad' }),
       'modules/none/src/index.mjs': '',
-      'modules/broken/manifest.json': manifest(),
+      'modules/broken/manifest.json': manifest({ id: 'istock.indicator-broken' }),
+      'modules/twin/manifest.json': manifest(),
+      'modules/twin/src/index.mjs': 'export const indicators = { x: () => ({}) };\n',
       'modules/broken/src/index.mjs': 'throw new Error("載入時出錯");\n',
     });
     const problems = (await checkManifests(root)).join('\n');
-    assert.doesNotMatch(problems, /modules\/ok\//);
+    assert.doesNotMatch(problems, /^modules\/ok\//m);
     assert.match(problems, /modules\/less\/manifest\.json: entry\.server：少匯出 indicators\.x/);
     assert.match(problems, /modules\/more\/manifest\.json: entry\.server：多匯出 indicators\.y/);
     assert.match(problems, /modules\/bad\/manifest\.json: id：/);
     assert.match(problems, /modules\/none: 沒有 manifest\.json/);
     assert.match(problems, /modules\/broken\/manifest\.json: entry\.server 載入失敗：載入時出錯/);
+    assert.match(problems, /modules\/twin\/manifest\.json: id：istock\.indicator-x 和 modules\/ok\/manifest\.json 重複/);
   });
   test('「轉接器」的兩個定義要一致：adapters/ 底下沒有 provides.adapter、modules/ 底下有 provides.adapter 都失敗（W2）', async () => {
     const adapterManifest = readFileSync(join(REPO, 'adapters/sim/manifest.json'), 'utf8');

@@ -37,6 +37,22 @@ export function parseInstrumentId(id: InstrumentId): { venue: Venue; symbol: str
   return { venue: venue as Venue, symbol: id.slice(at + 1) };
 }
 
+/** 代號的格式：英數開頭，只有英數與 . _ -，最多 20 個字。 */
+const SYMBOL_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
+
+/**
+ * 商品代碼的格式：「市場:代號」，市場要認得，代號只有英數與 . _ -（最多 32 個字）。
+ * 伺服器收指令與裝置上收別的模組給的（自動群組、最近看過）用同一個，兩邊認得的一樣（自選股第 5 段獨立查核第 1 輪 8）。
+ */
+export function isValidInstrument(value: unknown): value is InstrumentId {
+  if (typeof value !== 'string' || value.length > 32) return false;
+  try {
+    return SYMBOL_PATTERN.test(parseInstrumentId(value as InstrumentId).symbol);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 不帶時區的當地時間文字換成時間點：2026-12-01T09:00:00 或 2026-12-01 09:00:00.123456（小數的位數不固定，最多到微秒，
  * 多的捨去）。永豐的 HTTP 與 SSE 都是這種寫法的台北時間（docs/tasks/skeleton.md〈平台事實〉）。格式不對時丟出錯誤。

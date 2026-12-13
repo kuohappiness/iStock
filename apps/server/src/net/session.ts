@@ -91,7 +91,7 @@ export interface SessionCore {
   status?(): { source: string | undefined; market: string };
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
-  setViewingGroups?(device: string, groupIds: readonly string[]): void;
+  setViewingGroups?(device: string, groupIds: readonly string[], instruments?: readonly InstrumentId[]): void;
   removeDevice(device: string): void;
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   instrument(id: InstrumentId): unknown;
@@ -305,7 +305,10 @@ export function createSession(options: SessionOptions): DeviceSession {
   const onViewing = (message: Record<string, unknown>) => {
     const groups = message.groups;
     if (!Array.isArray(groups) || groups.length > MAX_VIEWING_GROUPS || !groups.every((g) => typeof g === 'string')) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
-    core.setViewingGroups?.(options.id, groups as string[]);
+    // 正在看的自動群組的股票（第 5 段）：沒帶是沒有；格式不對的那幾檔由自選股的服務略過
+    const items = message.instruments;
+    if (items !== undefined && (!Array.isArray(items) || items.length > WATCHLIST_STREAM_LIMIT || !items.every((g) => typeof g === 'string'))) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
+    core.setViewingGroups?.(options.id, groups as string[], (items ?? []) as InstrumentId[]);
   };
 
   const onWatchlist = async (message: Record<string, unknown>) => {

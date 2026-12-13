@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { parseInstrumentId } from '@istock/model';
+import { isValidInstrument } from '@istock/model';
 import type { InstrumentId, Micros, TradingDay } from '@istock/model';
 import { FormatTooNewError, hasTables, inTransaction, readFormat } from './format.ts';
 
@@ -286,22 +286,14 @@ export interface Applied {
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const SYMBOL_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 export function isValidId(value: unknown): value is string {
   return typeof value === 'string' && ID_PATTERN.test(value);
 }
 
-/** 商品代碼的格式：「市場:代號」，市場要認得，代號只有英數與 . _ -。 */
-export function isValidInstrument(value: unknown): value is InstrumentId {
-  if (typeof value !== 'string' || value.length > 32) return false;
-  try {
-    return SYMBOL_PATTERN.test(parseInstrumentId(value).symbol);
-  } catch {
-    return false;
-  }
-}
+/** 商品代碼的格式：搬到 @istock/model（裝置上也用同一個），這裡照舊匯出。 */
+export { isValidInstrument };
 
 function isValidName(value: unknown): value is string {
   // 落單的代理字元（UTF-16 的半個字）進資料庫會變成 U+FFFD：在這裡就拒絕。

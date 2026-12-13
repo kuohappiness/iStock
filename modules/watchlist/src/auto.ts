@@ -1,7 +1,7 @@
 // 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：別的模組提供的唯讀群組（WatchlistAccess.autoGroups()），自選股模組只顯示，
 // 不認得是哪個模組、內容從哪裡來（WL-5-3）。這裡是「複製成一般群組」的規則與群組上方那一行；手機與電腦共用。
 // - 唯讀：沒有勾選、把手、×、加入的輸入框，不能拖曳排序（index.ts 照 isAuto 拿掉）。
-// - 複製：用按下去那一刻的內容新增一個一般群組、一檔一檔加進去；複製出來的就是一般群組，來源再變也不跟著變（WL-5-1）。
+// - 複製：用按下去那一刻的內容新增一個一般群組、一次加進去（批次指令）；複製出來的就是一般群組，來源再變也不跟著變（WL-5-1）。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import type { WatchlistAccess, WatchlistGroupView } from '@istock/sdk';
 import { itemReason } from './edit-core.ts';
@@ -26,7 +26,8 @@ export interface CopyResult { ok: boolean; groupId?: string | undefined; added: 
 
 /**
  * 複製成一般群組：先新增群組，再把當下那一份照順序一次加進去（批次指令，伺服器每一檔照樣檢查、整批加或整批不加）。
- * 新增失敗時什麼都沒建；加入被擋時留下空的新群組（結果帶 groupId，畫面切過去、寫出原因）。
+ * 新增失敗時什麼都沒建；加入被擋時留下空的新群組（結果帶 groupId，畫面還在來源上就切過去、寫出原因）。
+ * 沒等到回應的（伺服器沒有回應）不知道做了沒，寫「不確定」，不寫成沒有複製。
  */
 export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGroupView): Promise<CopyResult> {
   const items = [...group.items];
@@ -38,9 +39,14 @@ export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGro
   return { ok: true, groupId: created.groupId, added: r.items?.length ?? items.length, total: items.length };
 }
 
+/** 主程式等不到伺服器回應時的原因（apps/web 的 NO_REPLY）：做了沒有不知道。 */
+const NO_REPLY = '伺服器沒有回應';
+
 /** 複製的結果寫成一句話。 */
 export function copyText(r: CopyResult, name: string): string {
   if (r.ok) return `已複製成「${name}」，${r.added} 檔`;
+  // 沒等到回應：可能已經建好、加好了，不寫成「沒有複製」（獨立查核第 1 輪 9）
+  if (r.reason === NO_REPLY) return r.groupId ? `建好了「${name}」，不確定股票加進去了沒（伺服器沒有回應），請看一下那個群組` : `不確定有沒有複製（伺服器沒有回應），請看一下群組清單`;
   if (!r.groupId) return `沒有複製：${reasonText(r.reason)}`;
   return `建好了「${name}」，但股票沒加進去：${itemReason(r.reason)}`;
 }
@@ -78,7 +84,8 @@ export function createAutoBar(access: WatchlistAccess, hooks: { copied(groupId: 
       busy = false;
       if (disposed) return;
       button.disabled = false;
-      if (r.groupId) hooks.copied(r.groupId);
+      // 等回應的時候換到別的群組了（或新的群組已經不在）：不把人拉過去，只寫結果（獨立查核第 1 輪 9）
+      if (r.groupId && group?.id === from.id && access.groups().some((g) => g.id === r.groupId)) hooks.copied(r.groupId);
       hooks.say(copyText(r, name));
     });
   });

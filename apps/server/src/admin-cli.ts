@@ -346,11 +346,13 @@ function print(command: string, result: unknown) {
     return;
   }
   if (command === 'watchlist-probe' && result && typeof result === 'object') {
-    const r = result as { ok: boolean; error?: { kind: string; status?: number; code?: string }; groups?: number; items?: number; groupFields?: string[]; topFields?: string[]; schema?: string[] };
-    if (r.ok) console.log(`叫得到：永豐 App 的雲端自選股 ${r.groups} 組、合起來 ${r.items} 檔`);
-    else console.log(`叫不到：${r.error?.kind ?? '—'}${r.error?.status ? ` ${r.error.status}` : ''}${r.error?.code ? `（${r.error.code}）` : ''}`);
+    const r = result as { ok: boolean; error?: { kind: string; status?: number; code?: string }; shape?: string; groups?: number; items?: number; groupFields?: string[]; topFields?: string[]; unknownFields?: number; schema?: string[] };
+    if (!r.ok) console.log(`叫不到：${r.error?.kind ?? '—'}${r.error?.status ? ` ${r.error.status}` : ''}${r.error?.code ? `（${r.error.code}）` : ''}`);
+    else if (r.shape === 'unknown') console.log('叫得到，但回應的格式看不懂（不數幾組、幾檔）');
+    else console.log(`叫得到：永豐 App 的雲端自選股 ${r.groups} 組${r.items === undefined ? '（看不出哪一欄是股票，不數檔數）' : `、合起來 ${r.items} 檔`}`);
     if (r.topFields?.length) console.log(`回應的欄位：${r.topFields.join('、')}`);
     if (r.groupFields?.length) console.log(`每組的欄位：${r.groupFields.join('、')}`);
+    if (r.unknownFields) console.log(`另外 ${r.unknownFields} 個欄位不在介面說明裡（名稱不印）`);
     console.log(`介面說明寫的格式：${r.schema?.length ? r.schema.join('、') : '（沒有）'}`);
     return;
   }

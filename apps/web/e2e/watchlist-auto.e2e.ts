@@ -36,11 +36,17 @@ const serverList = (): Promise<Record<string, string[]>> => desk.page.evaluate(a
   const list = await res.json() as { groups: { name: string; items: string[] }[] };
   return Object.fromEntries(list.groups.map((g) => [g.name, g.items]));
 });
-/** 電腦在第一組點一檔、停 2.5 秒（停 2 秒以上才算看過）。 */
-async function view(code: string): Promise<void> {
-  await tab('自選股').click();
-  await dwl().locator(`tr[data-instrument="SIM:${code}"] td.wl-name`).click();
-  await desk.page.waitForTimeout(2500);
+/** 電腦用代號搜尋（Ctrl＋K）切到一檔、停 ms 毫秒（停 2 秒以上才算看過）。那一檔不在任何一般群組裡。 */
+async function view(code: string, ms = 2500): Promise<void> {
+  const page = desk.page;
+  await page.keyboard.press('Control+k');
+  const dialog = page.locator('dialog.palette');
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.locator('.pl-input').fill(code);
+  await page.waitForFunction((c) => document.querySelector('dialog.palette [role=option][aria-selected=true]')?.getAttribute('data-instrument') === `SIM:${c}`, code);
+  await dialog.locator('.pl-input').press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(ms);
 }
 
 before(async () => {
@@ -48,7 +54,8 @@ before(async () => {
   browser = await launchBrowser();
   desk = await pairedPage(browser, server, DESKTOP);
   await desk.page.waitForSelector('[data-panel="watchlist"]', { timeout: 15_000 });
-  await addToWatchlist(desk.page, symbols(9));
+  // 一般群組只有 A001：看過的那幾檔都不在一般群組裡，即時名額只能從自動群組來
+  await addToWatchlist(desk.page, symbols(1));
 });
 after(async () => {
   await phone?.context.close();
@@ -60,18 +67,28 @@ after(async () => {
 test('WL-5-2「最近看過」：看過 3 檔後依序出現在群組裡（新的在前）；一下子就換走的不算', async () => {
   // 一開 App 選著的那一檔（A001）停著也算看過：先把它換走，從乾淨的開始算
   await tab(RECENT).waitFor({ state: 'visible' });
-  // 看 7 檔：最前面幾檔不在主程式「剛看過的 5 檔」的訂閱裡，下面才驗得到自動群組自己有訂
+  // 看 7 檔：最前面幾檔不在主程式「剛選過的 5 檔」的訂閱裡、也不在任何一般群組，下面才驗得到自動群組自己申請了即時名額
   for (const code of ['A002', 'A003', 'A004', 'A005', 'A006', 'A007']) await view(code);
-  // A009 只點一下馬上換走（不到 2 秒）
-  await tab('自選股').click();
-  await dwl().locator('tr[data-instrument="SIM:A009"] td.wl-name').click();
-  await desk.page.waitForTimeout(300);
+  // A009 只停一下馬上換走（不到 2 秒）
+  await view('A009', 0);
   await view('A008');
   await tab(RECENT).click();
   const got = await until(() => ids(dwl()), (v) => v.slice(0, 7).join() === 'SIM:A008,SIM:A007,SIM:A006,SIM:A005,SIM:A004,SIM:A003,SIM:A002', '最近看過照看的順序（新的在前）');
   assert.ok(!got.includes('SIM:A009'), '不到 2 秒就換走的不算');
-  // 正在看自動群組時主程式也訂它的股票（盤中）：每一列都是即時的，不是只有快照
-  await until(() => dwl().locator('tbody tr').evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.realtime)), (v) => v.length > 0 && v.every((x) => x === 'true'), '自動群組的每一列都即時');
+  // 正在看自動群組時主程式也訂它的股票、向伺服器申請即時名額（盤中）：每一列都是即時的，不是只有快照
+  const live = () => dwl().locator('tbody tr').evaluateAll((rows) => rows.map((r) => `${(r as HTMLElement).dataset.instrument}=${(r as HTMLElement).dataset.realtime}`));
+  await until(live, (v) => v.length >= 7 && v.every((x) => x.endsWith('=true')), '自動群組的每一列都即時');
+  // 切到背景時不算（獨立查核第 1 輪 6）：選了 A010 馬上切到背景、停 2.5 秒，不算看過；切回前景再停夠久才算
+  const visibility = (state: 'hidden' | 'visible') => desk.page.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await view('A010', 0);
+  await visibility('hidden');
+  await desk.page.waitForTimeout(2500);
+  assert.equal((await ids(dwl()))[0], 'SIM:A008', '在背景停著不算看過');
+  await visibility('visible');
+  await until(() => ids(dwl()), (v) => v[0] === 'SIM:A010', '切回前景停夠久才算');
   assert.deepEqual(desk.errors, []);
 });
 
@@ -88,6 +105,11 @@ test('WL-5-1 自動群組上沒有編輯、勾選、把手；右鍵只剩設提�
   const first = dwl().locator('tbody tr').first();
   await first.locator('td.wl-name').click({ modifiers: ['Control'] });
   assert.equal(await dwl().locator('tbody tr.picked').count(), 0, '沒有選取');
+  // Delete 不移除（Ctrl 點那一下照樣切到那一檔，和一般群組點一下一樣）
+  const before = await ids(dwl());
+  await dwl().locator('.wl-scroll').press('Delete');
+  await desk.page.waitForTimeout(300);
+  assert.deepEqual(await ids(dwl()), before, 'Delete 沒有拿掉');
   await first.locator('td.wl-name').click({ button: 'right' });
   const menu = desk.page.locator('.wl-menu:not([hidden])');
   await menu.waitFor({ state: 'visible' });
@@ -128,7 +150,7 @@ test('手機：最近看過跟著人走（電腦看過的也在）；「自選�
   await option.tap();
   await sheet.waitFor({ state: 'hidden' });
   const list = p.locator('.phone-list [data-panel="watchlist"]');
-  await until(() => ids(list), (v) => v.slice(0, 4).join() === 'SIM:A005,SIM:A008,SIM:A007,SIM:A006', '手機的最近看過和電腦一樣');
+  await until(() => ids(list), (v) => v.slice(0, 4).join() === 'SIM:A005,SIM:A010,SIM:A008,SIM:A007', '手機的最近看過和電腦一樣');
   await list.locator('.wl-auto-bar').waitFor({ state: 'visible' });
   await p.locator('.tabbar [data-tab="search"]').tap();
   await p.locator('.phone-edit').waitFor({ state: 'visible' });

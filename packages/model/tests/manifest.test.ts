@@ -108,6 +108,7 @@ test('自動群組（自選股第 5 段）：載入時機對得上、只跑在�
   const fn = () => undefined;
   assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn } })[0]!.message, /少匯出 groups\.recent/);
   assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, groups: { recent: fn } }), []);
+  assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, groups: { recent: { items: [] } } })[0]!.message, /groups\.recent 要是函式/);
 });
 
 test('進入點少匯出或多匯出一個說明書裡的名稱', () => {

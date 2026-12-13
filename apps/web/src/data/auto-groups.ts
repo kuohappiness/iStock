@@ -3,7 +3,7 @@
 // - 唯讀：id 是 auto:<模組>/<群組>（伺服器的群組 id 只有英數與 _ -，不會撞到，誤送到伺服器也會被擋）；資料中心的 add、remove 這些指令看到就不送。
 // - 照說明書的順序排；建好了才列（載入失敗、建立丟錯的只少那一組，其他照常）。
 // - 提供者給的內容不信任：不是字串、格式不對的代碼略過，重複的只留第一個，最多 500 檔（一個群組的上限）。
-import { parseInstrumentId } from '@istock/sdk';
+import { isValidInstrument } from '@istock/sdk';
 import type { GroupContext, GroupProvider, GroupProviderFactory, InstrumentId, WatchlistGroupView } from '@istock/sdk';
 
 /** 一個自動群組最多幾檔（和一般群組的上限一樣）。 */
@@ -22,8 +22,8 @@ export function cleanItems(items: unknown): InstrumentId[] {
   const seen = new Set<string>();
   for (const item of items) {
     if (out.length >= AUTO_GROUP_MAX) break;
-    if (typeof item !== 'string' || item.length > 32 || seen.has(item)) continue;
-    try { parseInstrumentId(item as InstrumentId); } catch { continue; }
+    // 和伺服器認得的格式一樣（@istock/model），伺服器會擋的不顯示（獨立查核第 1 輪 8）
+    if (!isValidInstrument(item) || seen.has(item)) continue;
     seen.add(item);
     out.push(item as InstrumentId);
   }
@@ -55,9 +55,8 @@ export class AutoGroups {
       try { factory = await load(type); } catch (error) { console.error('自動群組載入失敗', type.module, type.id, error); return; }
       if (this.#disposed) return;
       const entry: Entry = { type, index, items: [], disposed: false };
-      // 建立時（factory 還沒回來）就叫 setItems 的也收：先放進清單，建立丟錯再拿掉
-      this.#entries.push(entry);
-      this.#entries.sort((a, b) => a.index - b.index);
+      // 建立時（factory 還沒回來）就叫 setItems 的也收，但先不顯示：建立成功才放進清單，建立丟錯的群組不會閃一下（獨立查核第 1 輪 10）
+      let ready = false;
       try {
         entry.provider = factory({
           ...context(type.module),
@@ -66,14 +65,18 @@ export class AutoGroups {
             const next = cleanItems(items);
             if (next.length === entry.items.length && next.every((x, i) => x === entry.items[i])) return;
             entry.items = next;
-            this.#publish();
+            if (ready) this.#publish();
           },
         });
       } catch (error) {
         console.error('自動群組建立失敗', type.module, type.id, error);
         entry.disposed = true;
-        this.#entries = this.#entries.filter((e) => e !== entry);
+        return;
       }
+      if (this.#disposed) { entry.disposed = true; try { entry.provider.dispose(); } catch { /* 收不掉也不管：已經不顯示 */ } return; }
+      ready = true;
+      this.#entries.push(entry);
+      this.#entries.sort((a, b) => a.index - b.index);
       this.#publish();
     }));
   }

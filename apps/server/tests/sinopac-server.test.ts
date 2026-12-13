@@ -107,24 +107,43 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
 });
 
-test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股，回幾組、幾檔與欄位的名稱，不回群組名稱與代號', async (t) => {
+test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股；介面說明寫過的格式才數幾組、幾檔、印欄位名稱，值與其他鍵名一律不回', async (t) => {
   const { fake, commands } = await setup(t);
-  fake.watchlists = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
-  const got = await commands['watchlist-probe']!({}) as { ok: boolean; groups: number; items: number; groupFields: string[] };
-  assert.equal(got.ok, true);
-  assert.equal(got.groups, 2);
-  assert.equal(got.items, 3);
-  assert.deepEqual(got.groupFields, ['contracts: array', 'id: number', 'name: string', 'updated_at: string']);
-  const text = JSON.stringify(got);
-  for (const secret of ['虛構甲組', '虛構乙組', '9101', '9103']) assert.ok(!text.includes(secret), `不回 ${secret}`);
+  type Probe = { ok: boolean; shape: string; groups?: number; items?: number; topFields: string[]; groupFields: string[]; unknownFields: number; error?: { kind: string; status: number; code?: string } };
+  const probe = async () => await commands['watchlist-probe']!({}) as Probe;
+  const secrets = ['虛構甲組', '虛構乙組', '9101', '9103', 'A1234567'];
+  const clean = (got: Probe) => { const text = JSON.stringify(got); for (const x of secrets) assert.ok(!text.includes(x), `不回 ${x}`); };
+  const groups = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
+  // 沒有介面說明：數得出幾組（回應本身是一串），看不出哪一欄是股票；欄位名稱都不印
+  fake.watchlists = groups;
+  let got = await probe();
+  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.groupFields, got.unknownFields], [true, 'list', 2, undefined, [], 7]);
+  clean(got);
   assert.ok(fake.requests.some((r) => r.method === 'GET' && r.path === '/api/v1/watchlist' && r.authorized));
-  // 包在物件裡的也數得出來；叫不到的回狀態碼。
-  fake.watchlists = { watchlists: [{ name: '虛構丙組', contracts: [] }] };
-  assert.deepEqual(((await commands['watchlist-probe']!({})) as { groups: number }).groups, 1);
+  // 有介面說明：照它的欄位數檔數、印欄位名稱（不在說明裡的 updated_at 只數個數）
+  fake.watchlistSchema = { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, contracts: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' } } } } } } };
+  got = await probe();
+  assert.deepEqual([got.shape, got.groups, got.items, got.groupFields, got.unknownFields], ['list', 2, 3, ['contracts: array', 'id: number', 'name: string'], 1]);
+  clean(got);
+  // 拿群組名稱、帳號當鍵的物件：看不懂，鍵名不印
+  fake.watchlists = { 虛構甲組: ['9101'], A1234567: { 虛構乙組: ['9103'] } };
+  got = await probe();
+  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.topFields, got.unknownFields], [true, 'unknown', undefined, undefined, [], 2]);
+  clean(got);
+  // 包在說明寫過的欄位裡的看得懂
+  fake.watchlistSchema = { type: 'object', properties: { watchlists: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, contracts: { type: 'array' } } } } } };
+  fake.watchlists = { watchlists: [{ name: '虛構甲組', contracts: [] }] };
+  got = await probe();
+  assert.deepEqual([got.shape, got.groups, got.items, got.topFields], ['wrapped', 1, 0, ['watchlists: array']]);
+  clean(got);
+  // 叫不到：狀態碼與英文的錯誤碼；有數字的錯誤碼（可能是帳號）不回
   fake.failNext('/api/v1/watchlist', 403, 'FORBIDDEN');
-  const failed = await commands['watchlist-probe']!({}) as { ok: boolean; error: { kind: string; status: number; code?: string } };
-  assert.equal(failed.ok, false);
-  assert.deepEqual(failed.error, { kind: 'http', status: 403, code: 'FORBIDDEN' });
+  got = await probe();
+  assert.deepEqual([got.ok, got.error], [false, { kind: 'http', status: 403, code: 'FORBIDDEN' }]);
+  fake.failNext('/api/v1/watchlist', 403, 'A1234567');
+  got = await probe();
+  assert.deepEqual(got.error, { kind: 'http', status: 403, code: undefined });
+  clean(got);
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
 });
 

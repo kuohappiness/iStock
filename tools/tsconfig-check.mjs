@@ -17,15 +17,25 @@ export function checkTsconfig(root) {
   const problems = [];
   const rootFile = join(root, 'tsconfig.json');
   const webFile = join(root, 'apps/web/tsconfig.json');
-  if (!existsSync(rootFile) || !existsSync(webFile)) return problems; // 測試用的小 repo 沒有這兩份就不查
+  const dir = join(root, 'modules');
+  const names = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : [];
+  // 測試用的小 repo 沒有模組、也沒有這兩份就不查；有模組卻少了一份是問題（獨立查核第 1 輪 12）
+  if (!existsSync(rootFile) || !existsSync(webFile)) {
+    if (!names.some((name) => existsSync(join(dir, name, 'src')))) return problems;
+    return [!existsSync(rootFile) ? 'tsconfig.json: 不存在（有模組要做型別檢查）' : 'apps/web/tsconfig.json: 不存在（有模組要做型別檢查）'];
+  }
   let rootConfig;
   let webConfig;
   try { rootConfig = readTsconfig(rootFile); } catch { return ['tsconfig.json: 讀不出來（只支援整行的 // 註解）']; }
   try { webConfig = readTsconfig(webFile); } catch { return ['apps/web/tsconfig.json: 讀不出來（只支援整行的 // 註解）']; }
-  const excluded = new Set((rootConfig.exclude ?? []).filter((p) => p.startsWith('modules/')).map((p) => p.slice('modules/'.length).replace(/\/$/, '')));
-  const included = new Set((webConfig.include ?? []).filter((p) => p.startsWith('../../modules/')).map((p) => p.slice('../../modules/'.length).replace(/\/src\/?$/, '')));
-  const dir = join(root, 'modules');
-  const names = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : [];
+  // 開頭的 ./ 拿掉再比；modules/ 底下的萬用字元（* ? 與 **）不支援：寫了就看不出哪幾個模組被檢查，算一個問題
+  const clean = (p) => String(p).replace(/^(\.\/)+/, '');
+  const rootModules = (rootConfig.exclude ?? []).map(clean).filter((p) => p.startsWith('modules/'));
+  const webModules = (webConfig.include ?? []).map(clean).filter((p) => p.startsWith('../../modules/'));
+  for (const p of rootModules) if (/[*?]/.test(p)) problems.push(`tsconfig.json: exclude 的 "${p}" 有萬用字元，要一個模組寫一行`);
+  for (const p of webModules) if (/[*?]/.test(p)) problems.push(`apps/web/tsconfig.json: include 的 "${p}" 有萬用字元，要一個模組寫一行`);
+  const excluded = new Set(rootModules.filter((p) => !/[*?]/.test(p)).map((p) => p.slice('modules/'.length).replace(/\/$/, '')));
+  const included = new Set(webModules.filter((p) => !/[*?]/.test(p)).map((p) => p.slice('../../modules/'.length).replace(/\/src\/?$/, '')));
   for (const name of names) {
     if (!existsSync(join(dir, name, 'src'))) continue; // 只有說明書的（例如佈景主題）沒有程式要檢查
     let runsOn = [];

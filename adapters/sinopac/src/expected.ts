@@ -208,21 +208,58 @@ export function responseFields(doc: unknown, method: string, path: string): stri
   return out;
 }
 
+/** 介面說明的欄位（responseFields 的「a.b[]: 型別」）裡出現過的名稱：試讀只印這些名稱，其他的只數個數。 */
+export function schemaNames(schema: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const line of schema) for (const part of (line.split(':')[0] ?? '').split('.')) { const name = part.replace(/\[\]$/, '').trim(); if (name) out.add(name); }
+  return out;
+}
+
+export interface WatchlistShape {
+  /** list：回應本身是一串群組；wrapped：物件裡剛好一個介面說明寫過的陣列欄位；unknown：看不懂（不給數字）。 */
+  shape: 'list' | 'wrapped' | 'unknown';
+  /** 看得懂的才有：幾組。 */
+  groups?: number;
+  /** 每一組都剛好有同一個介面說明寫過的陣列欄位時才有：合起來幾檔。 */
+  items?: number;
+  /** 介面說明寫過的欄位名稱（與型別）；不在介面說明裡的只數個數（名稱可能是群組名稱、代號或帳號，不印）。 */
+  topFields: string[];
+  groupFields: string[];
+  unknownFields: number;
+}
+
 /**
- * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應數一數：幾組、合起來幾檔，與每組的欄位名稱（不回值：群組名稱、代號都不回）。
- * 格式還沒核對過：回應是陣列就當成每一項一組；是物件就找裡面的陣列。每組的檔數＝那一組裡陣列欄位的長度加起來。
+ * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應：格式還沒核對過，看得懂才數幾組、幾檔（自選股第 5 段）。
+ * 只回介面說明（/openapi.json，公開的格式）寫過的欄位名稱；回應裡其他的鍵（可能拿群組名稱、代號、帳號當鍵）只數個數，值一律不回。
  */
-export function countWatchlists(value: unknown): { groups: number; items: number; groupFields: string[]; topFields: string[] } {
-  const topFields = isObject(value) ? Object.keys(value).sort() : [];
-  const list = Array.isArray(value) ? value : isObject(value) ? Object.values(value).find((v): v is unknown[] => Array.isArray(v)) ?? [] : [];
-  const fields = new Map<string, string>();
-  let items = 0;
-  for (const group of list) {
-    if (!isObject(group)) continue;
-    for (const [name, v] of Object.entries(group)) {
-      if (!fields.has(name)) fields.set(name, Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
-      if (Array.isArray(v)) items += v.length;
+export function inspectWatchlists(value: unknown, known: ReadonlySet<string>): WatchlistShape {
+  let unknownFields = 0;
+  const named = (obj: Record<string, unknown>) => {
+    const out: string[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+      if (known.has(k)) out.push(`${k}: ${Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v}`);
+      else unknownFields++;
     }
+    return out;
+  };
+  const topFields = isObject(value) ? named(value).sort() : [];
+  let list: unknown[] | undefined;
+  let shape: WatchlistShape['shape'] = 'unknown';
+  if (Array.isArray(value)) { list = value; shape = 'list'; } else if (isObject(value)) {
+    const arrays = Object.entries(value).filter(([k, v]) => known.has(k) && Array.isArray(v));
+    if (arrays.length === 1) { list = arrays[0]![1] as unknown[]; shape = 'wrapped'; }
   }
-  return { groups: list.length, items, groupFields: [...fields].map(([n, t]) => `${n}: ${t}`).sort(), topFields };
+  if (!list || !list.every(isObject)) return { shape: 'unknown', topFields, groupFields: [], unknownFields };
+  const fields = new Set<string>();
+  let itemField: string | undefined | null;
+  let items = 0;
+  for (const group of list as Record<string, unknown>[]) {
+    for (const f of named(group)) fields.add(f);
+    const arrays = Object.entries(group).filter(([k, v]) => known.has(k) && Array.isArray(v));
+    if (arrays.length !== 1 || (itemField !== undefined && itemField !== arrays[0]![0])) { itemField = null; continue; }
+    if (itemField === null) continue;
+    itemField = arrays[0]![0];
+    items += (arrays[0]![1] as unknown[]).length;
+  }
+  return { shape, groups: list.length, ...(itemField ? { items } : list.length === 0 ? { items: 0 } : {}), topFields, groupFields: [...fields].sort(), unknownFields };
 }

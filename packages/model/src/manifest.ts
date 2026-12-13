@@ -253,6 +253,8 @@ export function checkEntryExports(manifest: Manifest, side: 'device' | 'server',
     const names = new Set(Object.keys(exported ?? {}));
     for (const id of declared) if (!names.has(id)) errors.push({ path: where, message: `少匯出 ${kind}.${id}（說明書的 provides.${kind} 有）` });
     for (const id of names) if (!declared.has(id)) errors.push({ path: where, message: `多匯出 ${kind}.${id}（說明書的 provides.${kind} 沒有）` });
+    // 自動群組的提供者是函式（GroupProviderFactory）：不是的話開 App 才會壞（自選股第 5 段獨立查核第 1 輪 10）
+    if (kind === 'groups') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 groups.${id} 要是函式（建立提供者）` });
   }
   const hasAdapter = manifest.provides.adapter !== undefined && side === 'server';
   if (hasAdapter && moduleExports.adapter === undefined) errors.push({ path: where, message: '少匯出 adapter（說明書有 provides.adapter）' });

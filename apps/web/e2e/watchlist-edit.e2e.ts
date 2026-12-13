@@ -646,6 +646,27 @@ test('移到送出時目標群組放不下（另一台剛把目標群組放到 4
   await phoneGroup('自選股');
 });
 
+test('貼上的一串裡有剛移除、還在等 10 秒的那一檔：整批被拒絕時，那一檔照原本的移除（獨立查核第 1 輪 4）', async () => {
+  const { page } = desk;
+  await deskTab('滿');
+  const full = (await serverGroup(page, '滿'))!;
+  assert.equal(full.length, 499);
+  const r = full.at(-1)!;
+  await deskRow(code(r)).click();
+  await dwl().locator('.wl-scroll').press('Delete');
+  await until(() => ids(dwl()), (v) => !v.includes(r), '那一檔先藏起來');
+  // 貼那一檔和兩檔不在「滿」裡的：伺服器上是 499＋2，放不下，整批不加
+  const extra = (await serverGroup(page, '自選股'))!.filter((id) => !full.includes(id)).slice(0, 2);
+  await dwl().locator('.wl-add input').fill([r, ...extra].map(code).join(' '));
+  await dwl().locator('.wl-add input').press('Enter');
+  await until(() => dwl().locator('.wl-note').first().textContent(), (t) => t?.startsWith('沒有加進去') ?? false, '畫面寫沒加進去');
+  await until(() => ids(dwl()), (v) => !v.includes(r), '那一檔還在等著移除');
+  await setHidden(page, true);
+  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === 498, '那一檔照原本的移除', 5_000);
+  await setHidden(page, false);
+  assert.ok(!(await serverGroup(page, '滿'))!.includes(r));
+});
+
 test('前一批移除還在送（結果還沒回來）、下一批切到背景時交出去了但還沒開始：按復原照樣復原，那一批沒送（第 1 段第 5 輪的建議 ②）', async () => {
   await phoneGroup('自選股');
   const mine = (await serverGroup(desk.page, '自選股'))!;
@@ -672,7 +693,17 @@ test('前一批移除還在送（結果還沒回來）、下一批切到背景�
   releaseResults?.();
   await until(() => ids(pwl()), (v) => !v.includes(y!) && v.includes(z!), '第一批做完、Z 還在');
   assert.ok((await serverGroup(desk.page, '自選股'))!.includes(z!), '伺服器上 Z 還在');
-  assert.ok(!phoneOut.slice(sentBefore).some((m) => m.includes('"removeItems"')), '第二批沒送');
+  // 第三批：再移除一檔、送出去、等伺服器做完。一批做完才送下一批，第二批要是會送，一定在這一批之前（獨立查核第 1 輪 14）
+  const w = (await ids(pwl())).find((id) => id !== z && id !== y)!;
+  await phoneRow(code(w)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  await setHidden(phone.page, true);
+  await until(() => serverGroup(desk.page, '自選股'), (v) => !v?.includes(w), '第三批做完', 5_000);
+  await setHidden(phone.page, false);
+  const removals = phoneOut.slice(sentBefore).filter((m) => m.includes('"removeItems"'));
+  assert.equal(removals.length, 1, '只送了第三批');
+  assert.ok(!removals[0]!.includes(z!), '第二批（Z）沒送');
+  assert.ok((await serverGroup(desk.page, '自選股'))!.includes(z!), '伺服器上 Z 還在');
   await phoneEdit(false);
 });
 

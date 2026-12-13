@@ -22,7 +22,7 @@ test('pushRecent：新的在前、重看的移到最前面、最多 20 檔', () 
 test('readRecent：不是陣列、格式不對、重複的略過', () => {
   assert.deepEqual(readRecent(undefined), []);
   assert.deepEqual(readRecent('SIM:9101'), []);
-  assert.deepEqual(readRecent([id(1), 5, 'nope', 'XX:1', id(1), id(2)]), [id(1), id(2)]);
+  assert.deepEqual(readRecent([id(1), 5, 'nope', 'XX:1', 'SIM:9 1', 'SIM:-x', id(1), id(2)]), [id(1), id(2)]);
   assert.equal(readRecent(Array.from({ length: 50 }, (_, i) => id(i))).length, RECENT_MAX);
 });
 

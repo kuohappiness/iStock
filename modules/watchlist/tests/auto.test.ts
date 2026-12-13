@@ -67,6 +67,9 @@ test('複製：新增群組被擋時什麼都沒建；加入被擋時留下空�
   (empty.auto as { items: InstrumentId[] }).items = [];
   assert.deepEqual(await copyAutoGroup(empty.access, empty.auto), { ok: true, groupId: 'new1', added: 0, total: 0 });
   assert.deepEqual(empty.calls, ['createGroup']);
+  // 沒等到回應：不知道做了沒，不寫成「沒有複製」（獨立查核第 1 輪 9）
+  assert.equal(copyText({ ok: false, added: 0, total: 3, reason: '伺服器沒有回應' }, 'x'), '不確定有沒有複製（伺服器沒有回應），請看一下群組清單');
+  assert.match(copyText({ ok: false, groupId: 'new1', added: 0, total: 3, reason: '伺服器沒有回應' }, 'x'), /^建好了「x」，不確定股票加進去了沒/);
 });
 
 test('copyName：加「（複製）」，太長的把原本的名稱截短到 50 個字以內', () => {

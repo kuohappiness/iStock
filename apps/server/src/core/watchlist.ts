@@ -5,9 +5,10 @@
 //   第 0 層是任何一條連線正在看的群組，第 1 層是設成一直即時的，第 2 層是自動的（照群組的順序）；設成只要快照的群組不排
 //   （有人在看也一樣）。同一檔在好幾組時算最前面的那一層。正在看的個股與到價提醒在訂閱那一邊排在自選股前面（不變）。
 import type { InstrumentId, Micros } from '@istock/model';
+import { WATCHLIST_STREAM_LIMIT } from '@istock/model';
 import type { Storage } from '../storage/storage.ts';
 import type { CommandEnvelope, CommandResult, Watchlist, WatchlistChange } from '../storage/userdata-db.ts';
-import { isValidId, LIMITS } from '../storage/userdata-db.ts';
+import { isValidId, isValidInstrument, LIMITS } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
 
 export interface WatchlistService {
@@ -20,7 +21,7 @@ export interface WatchlistService {
   /** 要即時的那幾檔，照名額的優先順序（只要快照的群組不在裡面）。 */
   instruments(): InstrumentId[];
   /** 這條連線正在看的群組（整份換掉；空的就是沒在看）。不認得的 id 照記，清單裡有了才算。 */
-  setViewing(viewer: string, groupIds: readonly string[]): void;
+  setViewing(viewer: string, groupIds: readonly string[], instruments?: readonly InstrumentId[]): void;
   /** 連線斷了：當成沒在看。 */
   removeViewer(viewer: string): void;
   /** 每一組有幾檔現在不是即時（mode 給每一檔向來源訂閱的狀態）；只要快照的組不列。 */
@@ -44,8 +45,11 @@ export interface WatchlistOptions {
 
 export const TIER = { viewing: 0, always: 1, auto: 2 } as const;
 
-/** 照 3.3 排：正在看的群組（照群組的順序）、一直即時的、自動的；只要快照的不排。同一檔只留最前面的那一次。 */
-export function liveOrder(watchlist: Watchlist, viewing: ReadonlySet<string>): { instruments: InstrumentId[]; tiers: number[] } {
+/**
+ * 照 3.3 排：正在看的群組（照群組的順序）、一直即時的、自動的；只要快照的不排。同一檔只留最前面的那一次。
+ * viewingItems：正在看的自動群組的股票（第 5 段，裝置給的），和正在看的群組同一層、排在它們後面。
+ */
+export function liveOrder(watchlist: Watchlist, viewing: ReadonlySet<string>, viewingItems: readonly InstrumentId[] = []): { instruments: InstrumentId[]; tiers: number[] } {
   const instruments: InstrumentId[] = [];
   const tiers: number[] = [];
   const seen = new Set<InstrumentId>();
@@ -61,6 +65,12 @@ export function liveOrder(watchlist: Watchlist, viewing: ReadonlySet<string>): {
     }
   };
   take(TIER.viewing, (g) => viewing.has(g.id));
+  for (const id of viewingItems) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    instruments.push(id);
+    tiers.push(TIER.viewing);
+  }
   take(TIER.always, (g) => g.live === 'always');
   take(TIER.auto, () => true);
   return { instruments, tiers };
@@ -71,19 +81,24 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
   let current: { instruments: InstrumentId[]; tiers: number[] } = { instruments: [], tiers: [] };
   /** 最近一次從儲存拿到的清單（正在看的群組變了時，不用再問儲存就能重排）。 */
   let latest: Watchlist | undefined;
-  /** 連線 → 正在看的群組。 */
-  const viewers = new Map<string, Set<string>>();
+  /** 連線 → 正在看的群組，與正在看的自動群組的股票（第 5 段）。 */
+  const viewers = new Map<string, { groups: Set<string>; items: InstrumentId[] }>();
 
   const viewingGroups = () => {
     const out = new Set<string>();
-    for (const set of viewers.values()) for (const id of set) out.add(id);
+    for (const v of viewers.values()) for (const id of v.groups) out.add(id);
     return out;
+  };
+  const viewingItems = () => {
+    const out = new Set<InstrumentId>();
+    for (const v of viewers.values()) for (const id of v.items) out.add(id);
+    return [...out];
   };
 
   /** 照現在的清單與正在看的群組重排；和上一次不一樣才告訴訂閱的那一邊。 */
   const reorder = () => {
     if (!latest) return;
-    const next = liveOrder(latest, viewingGroups());
+    const next = liveOrder(latest, viewingGroups(), viewingItems());
     const same = next.instruments.length === current.instruments.length
       && next.instruments.every((x, i) => x === current.instruments[i] && next.tiers[i] === current.tiers[i]);
     if (same) return;
@@ -122,10 +137,11 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
       return () => listeners.delete(listener);
     },
     instruments: () => [...current.instruments],
-    setViewing(viewer, groupIds) {
-      // 群組 id 的格式不對的略過；最多看清單的上限那麼多組（裝置送來的，不信任）
+    setViewing(viewer, groupIds, instruments = []) {
+      // 群組 id、代碼的格式不對的略過；最多看清單的上限那麼多組、WATCHLIST_STREAM_LIMIT 檔（裝置送來的，不信任）
       const set = new Set(groupIds.filter((id) => isValidId(id)).slice(0, LIMITS.groups));
-      if (set.size) viewers.set(viewer, set); else viewers.delete(viewer);
+      const items = [...new Set(instruments.filter((id) => isValidInstrument(id)))].slice(0, WATCHLIST_STREAM_LIMIT);
+      if (set.size || items.length) viewers.set(viewer, { groups: set, items }); else viewers.delete(viewer);
       reorder();
     },
     removeViewer(viewer) {

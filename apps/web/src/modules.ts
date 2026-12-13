@@ -107,7 +107,7 @@ export async function loadGroup(group: GroupType): Promise<GroupProviderFactory>
   if (!m) throw new Error(`${group.module} 的說明書沒有 group:${group.id}`);
   const exports = await load(m);
   const factory = (exports.groups as Record<string, GroupProviderFactory> | undefined)?.[group.id];
-  if (!factory) throw new Error(`${m.manifest.id} 沒有匯出 ${group.id}`);
+  if (typeof factory !== 'function') throw new Error(`${m.manifest.id} 沒有匯出 ${group.id}（要是函式）`);
   return factory;
 }
 
