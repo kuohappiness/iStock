@@ -1,3 +1,4 @@
+/* .bk-table 是設定頁〈外觀〉預覽用的表格（apps/web/src/ui/LookPreview.svelte 借這份樣式） */
 .bk { padding: var(--space-sm) var(--space-md); overflow: auto; }
 .bk-status { color: var(--muted); font-size: var(--fs-sm); min-height: 1.2em; }
 /* 試撮時那一行是提醒，用警告色（和報價面板的試撮一樣） */
@@ -9,8 +10,10 @@
 .bk-table td.ask:nth-child(3) { color: var(--down); }
 .bk.trial .bk-table td { font-style: italic; }
 
-/* 手機的五檔（照 P03-F）：委買、委賣總量與比例條；每列買量｜買價｜賣價｜賣量，量是從中線往外的細線加小圓點 */
-.bk-phone { padding: 0 0 var(--space-lg); overflow: visible; border-top: 1px solid var(--line-soft); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+/* 五檔（照 P03-F，手機與電腦）：委買、委賣總量與比例條；每列買量｜買價｜賣價｜賣量，量是從中線往外的細線加小圓點 */
+.bk-ladder { padding: 0 0 var(--space-lg); font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.bk-phone { overflow: visible; border-top: 1px solid var(--line-soft); }
+.bk-desk { overflow: auto; height: 100%; box-sizing: border-box; }
 .bk-totals { display: flex; align-items: center; height: 38px; padding: 0 14px; }
 .bk-total-label { color: var(--muted); font-size: var(--fs-sm); font-family: var(--font-ui); }
 .bk-totals .bk-total-label:first-child + .bk-total { margin-left: 6px; }
@@ -20,8 +23,8 @@
 .bk-ratio > div { height: 2px; flex-basis: 0; }
 .bk-ratio-bid { background: var(--up); }
 .bk-ratio-ask { background: var(--down); }
-.bk-phone .bk-status { padding: 0 14px; }
-.bk-phone .bk-status[hidden] { display: none; }
+.bk-ladder .bk-status { padding: 0 14px; }
+.bk-ladder .bk-status[hidden] { display: none; }
 .bk-rows { position: relative; }
 .bk-rows::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line); }
 .bk-row { position: relative; height: 34px; line-height: 29px; }
@@ -41,4 +44,4 @@
 .bk-bline::before, .bk-aline::after { content: ''; position: absolute; top: -1.8px; width: 4.8px; height: 4.8px; border-radius: 50%; background: inherit; }
 .bk-bline::before { left: -2.4px; }
 .bk-aline::after { right: -2.4px; }
-.bk-phone.trial .bk-row span { font-style: italic; }
+.bk-ladder.trial .bk-row span { font-style: italic; }
