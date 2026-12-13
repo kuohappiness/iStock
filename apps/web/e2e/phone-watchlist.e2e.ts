@@ -90,7 +90,8 @@ test('「搜尋／編輯」：上面出現搜尋框與「完成」，列上有�
   await page.locator('.tabbar [data-tab="list"]').tap();
   const sheet = page.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
-  assert.deepEqual(await sheet.locator('.wl-sheet-name').allTextContents(), ['自選股', '乙']);
+  // 自動群組（第 5 段的「最近看過」）排在一般群組後面，這裡只看一般群組
+  assert.deepEqual(await sheet.locator('button:not(.wl-sheet-auto) .wl-sheet-name').allTextContents(), ['自選股', '乙']);
   assert.equal(await sheet.locator('[aria-selected="true"] .wl-sheet-name').textContent(), '乙');
   await sheet.locator('button[role="option"]').first().tap();
   await sheet.waitFor({ state: 'hidden' });

@@ -412,7 +412,7 @@ test('群組清單開著、捲到下面、焦點在別組時另一台改了備�
   await p.locator('.tabbar [data-tab="list"]').tap();
   const sheet = p.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
-  await until(() => sheet.locator('button[role=option]').count(), (n) => n === 14, '14 組都在清單裡');
+  await until(() => sheet.locator('button[role=option]:not(.wl-sheet-auto)').count(), (n) => n === 14, '14 組都在清單裡');
   const target = sheet.locator('button[data-group="s11"]');
   await target.focus();
   // 捲到最下面（會捲的是有高度上限的那一層，哪一層都捲）
