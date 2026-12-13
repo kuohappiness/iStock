@@ -4,6 +4,8 @@
 // - 到價提醒（第一批 4b 第 1 點）：伺服器自己持有的「提醒」用途，不屬於任何裝置、沒人看也不退訂，只訂成交。
 // - 額度以向來源訂的個數算（成交與五檔各算一個）。照優先順序分：正在看的、提醒、自選股、最近看過的、預先載入，最後是保留中的。
 //   同一類裡最近用過的先拿，同樣久的照自選股的順序；不夠時從最低的一類裡最久沒用的開始退，正在看的不會被比它低的擠掉。
+//   自選股這一類再分層（docs/tasks/watchlist-editing.md 3.3）：正在看的群組、一直即時的、自動的；層比最近用過先看，
+//   一層裡才照最近用過、自選股的順序（自選股模組算好層，setWatchlistOrder 帶進來）。
 // - 額度取說明書的 quotas、使用者的設定（只能調小）與轉接器執行時回報的（訂閱被拒絕 quotaExceeded 時，以當時訂到的個數為準）。
 // - 拿不到即時訂閱的那一檔是「快照」模式：畫面用快照並標出來（第 5 段）。
 // - 訂閱失敗（斷線之類）：那一個 💡 1 秒後再試，每失敗一次等兩倍，最多 💡 60 秒；等的這段時間不佔額度，那一檔是快照模式。
@@ -33,6 +35,8 @@ export interface SubscriptionEvents {
   onStopped(instrument: InstrumentId, kind: LiveKind): void;
   /** 一檔的模式變了（即時或快照）。 */
   onMode?(instrument: InstrumentId, mode: Mode | undefined): void;
+  /** 自選股分得到的名額變了（watchlistQuota）。 */
+  onWatchlistQuota?(quota: number): void;
 }
 
 export interface SubscriptionManagerOptions {
@@ -63,8 +67,13 @@ export interface SubscriptionManager {
   /** 這台裝置這個用途要的那幾檔（整份換掉）。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   removeDevice(device: string): void;
-  /** 自選股的順序（所有群組照順序接起來）：同樣久沒用時照這個順序。 */
-  setWatchlistOrder(instruments: readonly InstrumentId[]): void;
+  /**
+   * 自選股的順序（照名額的優先順序接起來）：同樣久沒用時照這個順序。tiers[i] 是 instruments[i] 的層（小的先；沒給是 0）：
+   * 自選股這一類裡，層比最近用過先看（3.3：正在看的群組、一直即時的、自動的）。
+   */
+  setWatchlistOrder(instruments: readonly InstrumentId[], tiers?: readonly number[]): void;
+  /** 自選股分得到的名額（檔）：額度扣掉正在看的、提醒佔的。 */
+  watchlistQuota(): number;
   /** 一檔的模式；沒人要就是 undefined。 */
   mode(instrument: InstrumentId): Mode | undefined;
   /** 向來源訂著的（含保留中的、還在等回應的）。 */
@@ -106,6 +115,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
   const demands = new Map<string, Map<Purpose, Set<InstrumentId>>>();
   const lastUsed = new Map<InstrumentId, Micros>();
   let watchlistIndex = new Map<InstrumentId, number>();
+  let watchlistTier = new Map<InstrumentId, number>();
+  let lastQuota: number | undefined;
   const units = new Map<string, Unit>();
   /** 轉接器拒絕過的（沒有這一檔）：當天不再重試，換日清掉（newDay）。 */
   const rejected = new Set<InstrumentId>();
@@ -269,6 +280,7 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       if (unit.retainUntil > now) candidates.push({ instrument: unit.instrument, kind: unit.kind, rank: RETAINED_RANK });
     }
     candidates.sort((a, b) => a.rank - b.rank
+      || (a.rank === RANK.watchlist ? (watchlistTier.get(a.instrument) ?? 0) - (watchlistTier.get(b.instrument) ?? 0) : 0)
       || (lastUsed.get(b.instrument) ?? 0) - (lastUsed.get(a.instrument) ?? 0)
       || (watchlistIndex.get(a.instrument) ?? Infinity) - (watchlistIndex.get(b.instrument) ?? Infinity)
       || (a.instrument < b.instrument ? -1 : a.instrument > b.instrument ? 1 : 0)
@@ -280,6 +292,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       if (keep.has(key) && !units.has(key)) subscribe(c.instrument, c.kind);
     }
     updateModes();
+    const quota = Math.max(0, limit - candidates.filter((c) => c.rank < RANK.watchlist).length);
+    if (quota !== lastQuota) { lastQuota = quota; options.events.onWatchlistQuota?.(quota); }
   }
 
   return {
@@ -298,11 +312,17 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       demands.delete(device);
       recompute();
     },
-    setWatchlistOrder(instruments) {
+    setWatchlistOrder(instruments, tiers) {
       watchlistIndex = new Map();
-      instruments.forEach((instrument, index) => { if (!watchlistIndex.has(instrument)) watchlistIndex.set(instrument, index); });
+      watchlistTier = new Map();
+      instruments.forEach((instrument, index) => {
+        if (watchlistIndex.has(instrument)) return;
+        watchlistIndex.set(instrument, index);
+        watchlistTier.set(instrument, tiers?.[index] ?? 0);
+      });
       recompute();
     },
+    watchlistQuota: () => lastQuota ?? limit,
     mode: (instrument) => modes.get(instrument),
     units: () => [...units.values()].map((u) => ({ instrument: u.instrument, kind: u.kind, state: u.state, retained: u.retainUntil !== undefined && !demanded(u.instrument) })),
     setLimit(next) {

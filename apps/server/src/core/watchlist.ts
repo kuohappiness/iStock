@@ -1,10 +1,13 @@
 // 自選股（docs/tasks/skeleton.md 3b 第 3 點）：正本在伺服器的 userdata.sqlite，讀寫都經過儲存的背景執行緒。
 // - 裝置用指令改（第 4 段經過 WebSocket）：每個指令帶 op_id，收過的照原本的結果回；改好之後推給所有連著的裝置（onChange）。
 // - 整份清單用 get()（第 4 段的 GET /api/watchlist）；重連時裝置一律重新拿一份。
-// - 清單變了就告訴訂閱的那一邊：自選股的每一列都要訂成交（照所有群組接起來的順序，額度不夠時同樣久的照這個順序）。
+// - 即時名額（docs/tasks/watchlist-editing.md 3.3）：清單或「哪幾條連線正在看哪幾組」變了，就照順序排好告訴訂閱的那一邊：
+//   第 0 層是任何一條連線正在看的群組，第 1 層是設成一直即時的，第 2 層是自動的（照群組的順序）；設成只要快照的群組不排
+//   （有人在看也一樣）。同一檔在好幾組時算最前面的那一層。正在看的個股與到價提醒在訂閱那一邊排在自選股前面（不變）。
 import type { InstrumentId, Micros } from '@istock/model';
 import type { Storage } from '../storage/storage.ts';
 import type { CommandEnvelope, CommandResult, Watchlist, WatchlistChange } from '../storage/userdata-db.ts';
+import { isValidId, LIMITS } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
 
 export interface WatchlistService {
@@ -14,31 +17,80 @@ export interface WatchlistService {
   apply(envelope: CommandEnvelope): Promise<CommandResult>;
   /** 推給連著的裝置（第 4 段接上 WebSocket）。回傳取消的函式。 */
   onChange(listener: (change: WatchlistChange) => void): () => void;
-  /** 所有群組接起來、不重複的商品（照順序）。 */
+  /** 要即時的那幾檔，照名額的優先順序（只要快照的群組不在裡面）。 */
   instruments(): InstrumentId[];
+  /** 這條連線正在看的群組（整份換掉；空的就是沒在看）。不認得的 id 照記，清單裡有了才算。 */
+  setViewing(viewer: string, groupIds: readonly string[]): void;
+  /** 連線斷了：當成沒在看。 */
+  removeViewer(viewer: string): void;
+  /** 每一組有幾檔現在不是即時（mode 給每一檔向來源訂閱的狀態）；只要快照的組不列。 */
+  notRealtime(mode: (id: InstrumentId) => 'realtime' | 'snapshot' | undefined): Record<string, number>;
 }
 
 export interface WatchlistOptions {
   storage: Pick<Storage, 'getWatchlist' | 'applyWatchlist'>;
   systemNow: () => Micros;
-  /** 清單裡的商品變了。 */
-  onInstruments(instruments: InstrumentId[]): void;
+  /** 要即時的那幾檔變了：照優先順序，tiers[i] 是 instruments[i] 的層（0 正在看、1 一直即時、2 自動）。 */
+  onInstruments(instruments: InstrumentId[], tiers: number[]): void;
+  /** 從儲存拿到新的清單了（群組的股票、即時設定可能變了）。 */
+  onRefreshed?(): void;
   log?: Logger | undefined;
 }
 
-const flatten = (watchlist: Watchlist): InstrumentId[] => [...new Set(watchlist.groups.flatMap((g) => g.items))];
+export const TIER = { viewing: 0, always: 1, auto: 2 } as const;
+
+/** 照 3.3 排：正在看的群組（照群組的順序）、一直即時的、自動的；只要快照的不排。同一檔只留最前面的那一次。 */
+export function liveOrder(watchlist: Watchlist, viewing: ReadonlySet<string>): { instruments: InstrumentId[]; tiers: number[] } {
+  const instruments: InstrumentId[] = [];
+  const tiers: number[] = [];
+  const seen = new Set<InstrumentId>();
+  const take = (tier: number, pick: (g: Watchlist['groups'][number]) => boolean) => {
+    for (const group of watchlist.groups) {
+      if (group.live === 'snapshot' || !pick(group)) continue;
+      for (const id of group.items) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        instruments.push(id);
+        tiers.push(tier);
+      }
+    }
+  };
+  take(TIER.viewing, (g) => viewing.has(g.id));
+  take(TIER.always, (g) => g.live === 'always');
+  take(TIER.auto, () => true);
+  return { instruments, tiers };
+}
 
 export function createWatchlistService(options: WatchlistOptions): WatchlistService {
   const listeners = new Set<(change: WatchlistChange) => void>();
-  let current: InstrumentId[] = [];
+  let current: { instruments: InstrumentId[]; tiers: number[] } = { instruments: [], tiers: [] };
+  /** 最近一次從儲存拿到的清單（正在看的群組變了時，不用再問儲存就能重排）。 */
+  let latest: Watchlist | undefined;
+  /** 連線 → 正在看的群組。 */
+  const viewers = new Map<string, Set<string>>();
+
+  const viewingGroups = () => {
+    const out = new Set<string>();
+    for (const set of viewers.values()) for (const id of set) out.add(id);
+    return out;
+  };
+
+  /** 照現在的清單與正在看的群組重排；和上一次不一樣才告訴訂閱的那一邊。 */
+  const reorder = () => {
+    if (!latest) return;
+    const next = liveOrder(latest, viewingGroups());
+    const same = next.instruments.length === current.instruments.length
+      && next.instruments.every((x, i) => x === current.instruments[i] && next.tiers[i] === current.tiers[i]);
+    if (same) return;
+    current = next;
+    options.onInstruments([...next.instruments], [...next.tiers]);
+  };
 
   const refresh = async () => {
     const watchlist = await options.storage.getWatchlist();
-    const next = flatten(watchlist);
-    if (next.length !== current.length || next.some((x, i) => x !== current[i])) {
-      current = next;
-      options.onInstruments(next);
-    }
+    latest = watchlist;
+    reorder();
+    options.onRefreshed?.();
     return watchlist;
   };
 
@@ -63,6 +115,23 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    instruments: () => [...current],
+    instruments: () => [...current.instruments],
+    setViewing(viewer, groupIds) {
+      // 群組 id 的格式不對的略過；最多看清單的上限那麼多組（裝置送來的，不信任）
+      const set = new Set(groupIds.filter((id) => isValidId(id)).slice(0, LIMITS.groups));
+      if (set.size) viewers.set(viewer, set); else viewers.delete(viewer);
+      reorder();
+    },
+    removeViewer(viewer) {
+      if (viewers.delete(viewer)) reorder();
+    },
+    notRealtime(mode) {
+      const out: Record<string, number> = {};
+      for (const group of latest?.groups ?? []) {
+        if (group.live === 'snapshot') continue;
+        out[group.id] = group.items.reduce((n, id) => n + (mode(id) === 'realtime' ? 0 : 1), 0);
+      }
+      return out;
+    },
   };
 }

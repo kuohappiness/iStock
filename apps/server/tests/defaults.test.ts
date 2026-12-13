@@ -15,7 +15,7 @@ import { DEFAULT_FUNNEL_TIMEOUT_MS, PUSH_TEST_DELAY_MS, TEST_NOTIFICATION } from
 test('連線的預設值和規格一樣', () => {
   assert.deepEqual(
     { ...DEFAULT_SESSION_LIMITS },
-    { maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, pingMs: 15_000, silenceMs: 30_000 },
+    { maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, maxWatchlist: 1000, pingMs: 15_000, silenceMs: 30_000 },
   );
   assert.equal(DEFAULT_RETAIN, 2000);
   assert.deepEqual({ ...LIMITS }, { pairBody: 1024, pushBody: 4096, wsMessage: 64 * 1024, perfBody: 1024 * 1024 });

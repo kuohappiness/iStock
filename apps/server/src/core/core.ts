@@ -154,10 +154,17 @@ export interface Core {
   tick(): Promise<void>;
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
+  /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
+  setViewingGroups(device: string, groupIds: readonly string[]): void;
+  /** 連線斷了：它要的、正在看的群組都拿掉。 */
   removeDevice(device: string): void;
   /** 這個用途的裝置要收哪幾條資料流（第 3 段第 2 點的表）。 */
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   mode(instrument: InstrumentId): Mode | undefined;
+  /** 自選股分得到的即時名額（額度扣掉正在看的個股與到價提醒）。 */
+  watchlistQuota(): number;
+  /** 每一組現在有幾檔不是即時（只要快照的組不列）。 */
+  watchlistLive(): Record<string, number>;
   instrument(id: InstrumentId): Instrument | undefined;
   /** 這個交易日的商品清單（GET /api/instruments）。 */
   instrumentList(): Instrument[];
@@ -272,9 +279,13 @@ export function createCore(options: CoreOptions): Core {
         if (kind === 'trade') bars.liveStopped(instrument, clock.now());
       },
       onMode(instrument, mode) {
-        bus.broadcast(`mode|${instrument}`, { instrument, mode });
+        bus.broadcast(`mode|${instrument}`, { instrument, mode: mode ?? 'none' });
+        liveDirty = true;
         // 到價提醒記下即時訂閱斷掉的時段（接回之後用快照補比那一段，4b 第 2 點）。
         alerts.onLiveMode(instrument, mode);
+      },
+      onWatchlistQuota(quota) {
+        bus.broadcast('watchlist.quota', { quota });
       },
     },
   });
@@ -436,14 +447,26 @@ export function createCore(options: CoreOptions): Core {
     log,
   });
 
+  /** 每一組有幾檔不是即時（watchlist.live）要重算：模式或清單變了，下一次 tick 算一次（一次換組會變幾百檔，不每一檔都算）。 */
+  let liveDirty = false;
+  let liveSent = '';
+  const sendLive = () => {
+    liveDirty = false;
+    const notRealtime = watchlist.notRealtime((id) => subscriptions.mode(id));
+    const text = JSON.stringify(notRealtime);
+    if (text === liveSent) return;
+    liveSent = text;
+    bus.broadcast('watchlist.live', { notRealtime });
+  };
   const watchlist = createWatchlistService({
     storage,
     systemNow,
     log,
-    onInstruments(list) {
-      subscriptions.setWatchlistOrder(list);
+    onInstruments(list, tiers) {
+      subscriptions.setWatchlistOrder(list, tiers);
       subscriptions.setDemand(WATCHLIST_DEVICE, 'watchlist', list);
     },
+    onRefreshed: () => { liveDirty = true; },
   });
 
   const userSettings = createUserSettingsService({ storage, log });
@@ -824,6 +847,7 @@ export function createCore(options: CoreOptions): Core {
   const tick = async () => {
     if (stopped || tradingDay === undefined) return;
     if (rolling) { await rolling; return; }
+    if (liveDirty) sendLive();
     const now = clock.now();
     // 電腦睡著過（tick 每 50 毫秒一次，系統時鐘卻一下子跳了很久）：睡著那段收不到成交，和斷線一樣處理，
     // 停在睡著的時候、醒來重新開始收，中間記成缺口等歷史 K（8-5 第三次：睡著那段沒被當成缺口）。
@@ -906,8 +930,12 @@ export function createCore(options: CoreOptions): Core {
       if (purpose === 'viewing') viewing.set(device, new Set(list));
       subscriptions.setDemand(device, purpose, list);
     },
+    setViewingGroups(device, groupIds) {
+      watchlist.setViewing(device, groupIds);
+    },
     removeDevice(device) {
       viewing.delete(device);
+      watchlist.removeViewer(device);
       subscriptions.removeDevice(device);
     },
     streamsFor(purpose, instrument) {
@@ -915,6 +943,8 @@ export function createCore(options: CoreOptions): Core {
       return [`snapshot|${instrument}|regular`, `book|${instrument}|regular`, `trade|${instrument}|regular`, `bar|${instrument}|regular|1m`];
     },
     mode: (instrument) => subscriptions.mode(instrument),
+    watchlistQuota: () => subscriptions.watchlistQuota(),
+    watchlistLive: () => watchlist.notRealtime((id) => subscriptions.mode(id)),
     instrument: (id) => instruments.get(id),
     instrumentList: () => [...instruments.values()],
 

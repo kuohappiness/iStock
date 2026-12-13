@@ -15,8 +15,13 @@
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
+//   {type:'watchlist.quota', quota}   自選股分得到的即時名額（自選股第 2 段）：連上時送一次，之後變了用匯流排推
+//   {type:'watchlist.live', notRealtime:{群組 id: 檔數}}   每一組有幾檔不是即時（只要快照的組不列）：連上時送一次，之後變了用匯流排推
+//   mode 的值：realtime、snapshot、none（沒人要）。用 watchlist 的用途訂一檔時，先送那一檔現在的 mode（之後變了用匯流排推）
 // 裝置→伺服器：
 //   {type:'subscribe', purpose, instruments}                    viewing、recent、preload 會向來源訂；watchlist 只收快照（訂閱由伺服器的自選股決定）
+//                                                               一則最多 maxInstruments 檔；watchlist 一條連線加起來最多 WATCHLIST_STREAM_LIMIT 檔，其他用途最多 maxInstruments 檔
+//   {type:'watchlist.viewing', groups}                          正在看的自選股群組（整份換掉，自選股第 2 段）：伺服器照這個排即時名額
 //   {type:'unsubscribe', purpose, instruments}
 //   {type:'resume', purpose, instruments, streams:[{stream, generation, seq}]}
 //       重連後用：和 subscribe 一樣，另外帶每條逐筆資料流最後收到的流水號。世代相同、還在保留範圍內的從下一筆補，否則送 reset。
@@ -34,6 +39,7 @@
 // 送不出去：只有作業系統的緩衝區沒滿、而且這邊的緩衝區少於 💡 64 KB 時才拿下一批。逐筆的佇列超過 💡 10,000 筆、或還沒送出的位元組
 // 超過 💡 4 MB 就斷線（裝置重連後用 resume 補）。「狀態」由匯流排的佇列只留最新一筆。
 // 💡 每 15 秒送一次 ping；30 秒沒收到裝置的任何訊息就斷線。
+import { WATCHLIST_STREAM_LIMIT } from '@istock/model';
 import type { InstrumentId, Micros, TradingDay } from '@istock/model';
 import type { Bus, Delivery, QueueItem } from '../core/bus.ts';
 import type { Logger } from '../core/log.ts';
@@ -58,16 +64,21 @@ export interface SessionLimits {
   maxBytes: number;
   /** 💡 這邊的緩衝區少於這個才拿下一批。 */
   highWaterBytes: number;
-  /** 💡 一則訊息最多幾檔。 */
+  /** 💡 一則訊息最多幾檔；watchlist 以外的用途一條連線加起來也是這個數。 */
   maxInstruments: number;
+  /** 💡 watchlist 的用途一條連線加起來最多幾檔（只收快照）。 */
+  maxWatchlist: number;
   /** 💡 ping 的間隔與多久沒收到訊息就斷線（毫秒）。 */
   pingMs: number;
   silenceMs: number;
 }
 
 export const DEFAULT_SESSION_LIMITS: SessionLimits = {
-  maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, pingMs: 15_000, silenceMs: 30_000,
+  maxEvents: 10_000, maxBytes: 4 * 1024 * 1024, highWaterBytes: 64 * 1024, maxInstruments: 200, maxWatchlist: WATCHLIST_STREAM_LIMIT, pingMs: 15_000, silenceMs: 30_000,
 };
+
+/** 一則 watchlist.viewing 最多幾組（自選股的群組上限）。 */
+const MAX_VIEWING_GROUPS = 50;
 
 /** 會話要用到的核心的部分。 */
 export interface SessionCore {
@@ -79,9 +90,17 @@ export interface SessionCore {
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
   status?(): { source: string | undefined; market: string };
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
+  /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
+  setViewingGroups?(device: string, groupIds: readonly string[]): void;
   removeDevice(device: string): void;
   streamsFor(purpose: Purpose | 'watchlist', instrument: InstrumentId): string[];
   instrument(id: InstrumentId): unknown;
+  /** 一檔現在向來源訂閱的狀態（沒人要是 undefined）。 */
+  mode?(instrument: InstrumentId): 'realtime' | 'snapshot' | undefined;
+  /** 自選股分得到的即時名額。 */
+  watchlistQuota?(): number;
+  /** 每一組現在有幾檔不是即時。 */
+  watchlistLive?(): Record<string, number>;
 }
 
 export interface SessionOptions {
@@ -261,8 +280,10 @@ export function createSession(options: SessionOptions): DeviceSession {
     let set = wants.get(purpose);
     if (!set) { set = new Set(); wants.set(purpose, set); }
     // 超過上限就整則拒絕、原本訂著的不動（先算加了之後的大小，不先改再退：R1-S3）。
-    if (add && new Set([...set, ...instruments]).size > limits.maxInstruments) {
-      error('tooMany', `一種用途最多 ${limits.maxInstruments} 檔`);
+    // 自選股（只收快照）可以多一點：裝置訂正在看的群組，一組最多 500 檔（自選股第 2 段）。
+    const cap = purpose === 'watchlist' ? limits.maxWatchlist : limits.maxInstruments;
+    if (add && new Set([...set, ...instruments]).size > cap) {
+      error('tooMany', `一種用途最多 ${cap} 檔`);
       return;
     }
     for (const id of instruments) {
@@ -271,7 +292,17 @@ export function createSession(options: SessionOptions): DeviceSession {
     }
     applyDemand(purpose);
     syncStreams(resumeFrom);
+    // 自選股的列要知道伺服器有沒有拿到即時的名額：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的）
+    if (add && purpose === 'watchlist' && core.mode) {
+      for (const instrument of instruments) pushFront(JSON.stringify({ type: 'mode', instrument, mode: core.mode(instrument) ?? 'none' }));
+    }
     pump();
+  };
+
+  const onViewing = (message: Record<string, unknown>) => {
+    const groups = message.groups;
+    if (!Array.isArray(groups) || groups.length > MAX_VIEWING_GROUPS || !groups.every((g) => typeof g === 'string')) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
+    core.setViewingGroups?.(options.id, groups as string[]);
   };
 
   const onWatchlist = async (message: Record<string, unknown>) => {
@@ -349,6 +380,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'resume': onSubscribe(m, true); return;
       case 'unsubscribe': onSubscribe(m, false); return;
       case 'watchlist.command': void onWatchlist(m); return;
+      case 'watchlist.viewing': onViewing(m); return;
       case 'alert.command': void onAlert(m); return;
       case 'setting.put': void onSetting(m); return;
       case 'alert.received': onReceived(m); return;
@@ -392,6 +424,8 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   const state = core.status?.();
   send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null });
+  if (core.watchlistQuota) send({ type: 'watchlist.quota', quota: core.watchlistQuota() });
+  if (core.watchlistLive) send({ type: 'watchlist.live', notRealtime: core.watchlistLive() });
 
   return {
     id: options.id,

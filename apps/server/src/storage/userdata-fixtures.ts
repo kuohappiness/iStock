@@ -4,6 +4,7 @@
 // 往返與冪等的測試對清單裡的每一份都跑。expected 由這裡自己的一份簡單的清單（陣列，不經過資料庫）照指令算出來，
 // 是測試的獨立預期值：資料庫寫錯、讀錯，兩邊錯得一樣也會被抓到。
 // 都是編出來的：商品代碼照格式隨機組，裝置的名稱是「裝置 N」，鑰匙的雜湊是隨機的位元組。
+import type { GroupLive } from '@istock/model';
 import type { CommandEnvelope, WatchlistCommand } from './userdata-db.ts';
 import { LIMITS } from './userdata-db.ts';
 
@@ -18,6 +19,8 @@ export interface UserdataFixtureParams {
   /** 有一台裝置撤銷了。 */
   revoked?: boolean;
   halt?: boolean;
+  /** 群組輪流設成一直即時、只要快照、自動（第 2 段的即時設定；自動的那幾組是設了一直即時又改回來）。 */
+  live?: boolean;
 }
 
 export interface UserdataFixture {
@@ -25,7 +28,7 @@ export interface UserdataFixture {
   /** 指令都做完之後的清單：群組照順序，每個群組的位置、版本與項目的順序。 */
   expected: {
     groupsRevision: number;
-    groups: { id: string; name: string; position: number; revision: number; items: string[] }[];
+    groups: { id: string; name: string; position: number; revision: number; live: GroupLive; items: string[] }[];
   };
   devices: { id: string; label: string; keyHash: string; createdAt: number; lastSeenAt?: number; revokedAt?: number }[];
   halts: { source: string; tradingDay: string; reason: 'rateLimited' | 'empty'; haltedAt: number }[];
@@ -54,7 +57,7 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
   const devices = Array.from({ length: Math.max(1, params.devices) }, (_, i) => `dev-${seed}-${i + 1}`);
   const push = (command: WatchlistCommand) => commands.push({ opId: `op-${seed}-${++op}`, deviceId: r.pick(devices), command });
   // 照指令維護一份簡單的清單，產生的 revision 才對得上。
-  const groups: { id: string; name: string; revision: number; items: string[] }[] = [];
+  const groups: { id: string; name: string; revision: number; live: GroupLive; items: string[] }[] = [];
   let groupsRevision = 0;
   // 代號一律用模擬行情的 SIM:（自編、不存在的代號；D-002 第 7 點 C 批，pnpm check 的 codes 會查）。
   const symbol = () => `SIM:${r.pick(['A', 'B', 'Z'] as const)}${String(r.int(999) + 1).padStart(3, '0')}${r.next() < 0.1 ? 'L' : ''}`;
@@ -66,7 +69,7 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
   for (let g = 0; g < params.groups; g++) {
     const id = `g${seed}x${g}`;
     push({ op: 'createGroup', groupId: id, name: name(g) });
-    groups.push({ id, name: name(g), revision: 0, items: [] });
+    groups.push({ id, name: name(g), revision: 0, live: 'auto', items: [] });
     groupsRevision++;
     for (let k = 0; k < params.itemsPerGroup; k++) {
       const instrument = symbol();
@@ -100,10 +103,21 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
       groupsRevision++;
     }
   }
+  if (params.live) {
+    // 設即時不加群組的 revision（userdata-db.ts 的 setLive）
+    const cycle: GroupLive[] = ['always', 'snapshot', 'auto'];
+    groups.forEach((group, i) => {
+      const live = cycle[i % cycle.length]!;
+      // 設回自動的那幾組：先設成一直即時再改回來
+      if (live === 'auto') push({ op: 'setLive', groupId: group.id, live: 'always' });
+      push({ op: 'setLive', groupId: group.id, live });
+      group.live = live;
+    });
+  }
   const hex = () => Array.from({ length: 32 }, () => r.int(256).toString(16).padStart(2, '0')).join('');
   return {
     commands,
-    expected: { groupsRevision, groups: groups.map((g, position) => ({ id: g.id, name: g.name, position, revision: g.revision, items: [...g.items] })) },
+    expected: { groupsRevision, groups: groups.map((g, position) => ({ id: g.id, name: g.name, position, revision: g.revision, live: g.live, items: [...g.items] })) },
     devices: devices.slice(0, params.devices).map((id, i) => ({
       id, label: `裝置 ${i + 1}`, keyHash: hex(), createdAt: BASE_TIME + i * 1_000_000,
       ...(i % 2 === 0 ? { lastSeenAt: BASE_TIME + 3_600_000_000 + i } : {}),

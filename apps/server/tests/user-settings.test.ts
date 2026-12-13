@@ -24,7 +24,7 @@ test('第 3 版的檔升到第 4 版：升級前有備份，原本的資料都�
   v3.db.close();
   const opened = await openUserdata(path, { now });
   closeBeforeRemoving(dir, async () => opened.db.close());
-  assert.equal(USERDATA_FORMAT, 4);
+  assert.ok(USERDATA_FORMAT >= 4);
   assert.equal(opened.upgradedFrom, 3);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   const store = userdataStore(opened.db);
