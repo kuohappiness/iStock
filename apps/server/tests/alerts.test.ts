@@ -15,7 +15,7 @@ import { createLogger } from '../src/core/log.ts';
 import type { Logger } from '../src/core/log.ts';
 import { FormatTooNewError } from '../src/storage/format.ts';
 import type { Storage } from '../src/storage/storage.ts';
-import { MIGRATIONS, openUserdata, USERDATA_FORMAT, userdataStore } from '../src/storage/userdata-db.ts';
+import { MIGRATIONS, openUserdata, USERDATA_FORMAT } from '../src/storage/userdata-db.ts';
 import { at as simAt, closeBeforeRemoving, DAY as SIM_DAY, openTestStorage, startHarness, tempDir, within } from './harness.ts';
 
 const ID = 'TWSE:00009';
@@ -336,13 +336,14 @@ test('B1-4-3 第 2 版的 userdata.sqlite 升到第 3 版：升級前留下備�
   const before = rows(v2.db);
   v2.db.close();
 
-  const opened = await openUserdata(path, { now });
+  // 只升到第 3 版（之後的版本加的欄位不在這個測試的範圍：第 5 版在 watchlist.test.ts）
+  const opened = await openUserdata(path, { now, migrations: MIGRATIONS.slice(0, 3) });
   closeBeforeRemoving(dir, async () => opened.db.close());
   assert.ok(USERDATA_FORMAT >= 3);
   assert.equal(opened.upgradedFrom, 2);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   assert.deepEqual(rows(opened.db), before);
-  assert.deepEqual(userdataStore(opened.db).loadAlerts(), []);
+  assert.deepEqual(opened.db.prepare('SELECT * FROM alert').all(), []);
   // 備份是第 2 版、沒有提醒的表。
   const backup = new DatabaseSync(opened.backupPath, { readOnly: true });
   assert.equal((backup.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value, '2');

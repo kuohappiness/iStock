@@ -6,11 +6,19 @@ import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
 
+/**
+ * 群組的即時設定（自選股第 2 段，docs/tasks/watchlist-editing.md 3.3）：auto 照群組的順序分剩下的名額（預設）、
+ * always 排在正在看的群組後面、auto 前面，snapshot 不佔名額（有人在看也一樣，只有 30 分鐘一次的快照）。
+ */
+export type GroupLive = 'auto' | 'always' | 'snapshot';
+
 export interface WatchlistGroup {
   id: string;
   name: string;
   position: number;
   revision: number;
+  /** userdata 第 5 版加的；舊的檔升上來每一組都是 auto。 */
+  live: GroupLive;
   items: InstrumentId[];
 }
 
@@ -29,7 +37,9 @@ export type WatchlistCommand =
   | { op: 'renameGroup'; groupId: string; revision: number; name: string }
   /** revision 是使用者確認刪除時看到的那一版：之後另一台加減過股票、改過名，就擋下來（第一批 3b）。 */
   | { op: 'deleteGroup'; groupId: string; revision: number }
-  | { op: 'reorderGroups'; revision: number; groupIds: string[] };
+  | { op: 'reorderGroups'; revision: number; groupIds: string[] }
+  /** 群組的即時設定（第 2 段）：不帶 revision（只有三個值，後到的為準），不加群組的 revision（不擋另一台的排序、刪除）。 */
+  | { op: 'setLive'; groupId: string; live: GroupLive };
 
 export type RejectCode =
   | 'badOpId' | 'badCommand' | 'unknownGroup' | 'groupExists' | 'badInstrument' | 'badName'
@@ -163,6 +173,9 @@ export interface ActionsResponse { actions: CorporateAction[] }
 // ---- WebSocket ----
 
 export type Purpose = 'viewing' | 'recent' | 'preload' | 'watchlist';
+export type LiveMode = 'realtime' | 'snapshot' | 'none';
+/** 設成一直即時的群組加起來幾檔、比名額多幾檔（watchlist.live）。 */
+export interface WatchlistAlways { count: number; over: number }
 export interface StreamPosition { stream: string; generation: string; seq: number }
 
 export type ServerMessage =
@@ -172,7 +185,13 @@ export type ServerMessage =
   | { type: 'data'; stream: string; generation: string; data: Trade | Book | Bar | Snapshot | SourceStatus }
   | { type: 'reset'; stream: string; generation: string; seq: number }
   | { type: 'snapshot.version'; version: number; refreshedAt: Micros | null }
-  | { type: 'mode'; instrument: InstrumentId; mode: string }
+  /** 伺服器向來源訂閱的狀態：realtime 有即時的成交、snapshot 要了但沒拿到名額（或還在訂）、none 沒有人要（只有快照）。 */
+  | { type: 'mode'; instrument: InstrumentId; mode: LiveMode }
+  /**
+   * 自選股的即時狀態（第 2 段；群組設定用），連上時送一次，之後變了再推：notRealtime 是每一組現在有幾檔不是即時（只要快照的組不列）；
+   * always 是設成一直即時的群組加起來幾檔、比名額多幾檔（已經由正在看的個股、到價提醒訂了成交的不算）。
+   */
+  | { type: 'watchlist.live'; notRealtime: Record<string, number>; always: WatchlistAlways }
   | { type: 'market.state'; state: string }
   | { type: 'tradingDay'; tradingDay: TradingDay }
   | { type: 'corporateAction'; action: CorporateAction }
@@ -192,6 +211,11 @@ export type DeviceMessage =
   | { type: 'subscribe' | 'unsubscribe'; purpose: Purpose; instruments: InstrumentId[] }
   | { type: 'resume'; purpose: Purpose; instruments: InstrumentId[]; streams: StreamPosition[] }
   | { type: 'watchlist.command'; opId: string; command: WatchlistCommand }
+  /**
+   * 這條連線正在看的自選股群組（第 2 段，整份換掉）：伺服器把它們排在即時名額的第 2 順位。面板關掉、App 切到背景時送空的；
+   * 斷線就當成沒在看。不認得的群組 id 略過。
+   */
+  | { type: 'watchlist.viewing'; groups: string[] }
   | { type: 'alert.command'; opId: string; command: AlertCommand }
   /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.8）；value 是 null 是刪掉。 */
   | { type: 'setting.put'; opId: string; key: string; value: unknown }

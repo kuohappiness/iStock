@@ -7,6 +7,7 @@
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
+import { snapText } from './live.ts';
 import { createRowMini } from './mini.ts';
 import type { RowMini } from './mini.ts';
 import type { SortKey, SortState } from './sort.ts';
@@ -158,6 +159,11 @@ export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: bo
   row.tr.classList.toggle('stale', q !== undefined && !q.live);
   if (row.tr.dataset.limit !== (q?.limit ?? '')) row.tr.dataset.limit = q?.limit ?? '';
   row.tr.dataset.from = q?.fromSnapshot === false ? 'live' : 'snapshot';
+  // 伺服器沒拿到即時名額的：成交價底下一個小字「快照 10:30」（自選股第 2 段）
+  const snap = snapText(q);
+  if (row.lastCell.dataset.snap !== snap) row.lastCell.dataset.snap = snap;
+  const realtime = q?.realtime === undefined ? '' : String(q.realtime);
+  if (row.tr.dataset.realtime !== realtime) row.tr.dataset.realtime = realtime;
   row.bell.hidden = !hasAlert;
   row.mini.update(q);
 }

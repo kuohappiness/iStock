@@ -12,6 +12,8 @@
 // - 邊、最後觸發的交易日與補查的基準只在變的時候寫（不是每筆成交）；觸發時在同一個交易裡寫紀錄（推播待送）與停用。
 // - 紀錄留 💡 90 天（用系統時鐘算，寫紀錄時順便刪更舊的）。
 // 第 4 版（docs/tasks/ma-lines.md）加上跟著人走的設定（user_setting）：K 線每個週期的線這類，每台裝置都一樣的設定。
+// 第 5 版（docs/tasks/watchlist-editing.md 第 2 段）在群組加上即時設定（live：auto、always、snapshot）：只加一欄、預設 auto，
+// 原本的群組與股票不動。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -156,8 +158,15 @@ INSERT INTO meta (key, value) VALUES ('user_settings_revision', '0');
 INSERT INTO meta (key, value) VALUES ('user_settings_epoch', lower(hex(randomblob(8))));
 `;
 
+/** 群組的即時設定（第 2 段）：舊的群組都是 auto。 */
+const SCHEMA_V5 = `
+ALTER TABLE watchlist_group ADD COLUMN live TEXT NOT NULL DEFAULT 'auto';
+`;
+
 /** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
-export const MIGRATIONS: readonly Migration[] = [(db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3), (db) => db.exec(SCHEMA_V4)];
+export const MIGRATIONS: readonly Migration[] = [
+  (db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3), (db) => db.exec(SCHEMA_V4), (db) => db.exec(SCHEMA_V5),
+];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 
 export interface OpenUserdataOptions {
@@ -254,7 +263,8 @@ export interface CommandEnvelope {
 import type { CommandResult } from '@istock/model';
 export type { CommandResult, RejectCode } from '@istock/model';
 import type { Alert, AlertEvent, AlertPushState, AlertResult } from '@istock/model';
-import { checkUserSetting, USER_SETTING_LIMITS } from '@istock/model';
+import { checkUserSetting, isGroupLive, USER_SETTING_LIMITS } from '@istock/model';
+import type { GroupLive } from '@istock/model';
 import type { UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
 
 export interface Applied {
@@ -311,6 +321,8 @@ function checkShape(command: unknown): RejectCode | undefined {
       return isValidId(c.groupId) && isRevision(c.revision) ? undefined : 'badCommand';
     case 'reorderGroups':
       return isRevision(c.revision) && isStringArray(c.groupIds, LIMITS.groups) ? undefined : 'badCommand';
+    case 'setLive':
+      return isValidId(c.groupId) && isGroupLive(c.live) ? undefined : 'badCommand';
     default:
       return 'badCommand';
   }
@@ -454,9 +466,9 @@ export interface UserdataStore {
 
 export function userdataStore(db: DatabaseSync): UserdataStore {
   const q = {
-    groups: db.prepare('SELECT id, name, position, revision FROM watchlist_group ORDER BY position, id'),
+    groups: db.prepare('SELECT id, name, position, revision, live FROM watchlist_group ORDER BY position, id'),
     items: db.prepare('SELECT group_id, instrument FROM watchlist_item ORDER BY group_id, position'),
-    group: db.prepare('SELECT id, name, position, revision FROM watchlist_group WHERE id = ?'),
+    group: db.prepare('SELECT id, name, position, revision, live FROM watchlist_group WHERE id = ?'),
     groupItems: db.prepare('SELECT instrument FROM watchlist_item WHERE group_id = ? ORDER BY position'),
     groupCount: db.prepare('SELECT count(*) AS n FROM watchlist_group'),
     itemCount: db.prepare('SELECT count(*) AS n FROM watchlist_item WHERE group_id = ?'),
@@ -468,6 +480,7 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     insertGroup: db.prepare('INSERT INTO watchlist_group (id, name, position, revision, updated_at) VALUES (?, ?, ?, 0, ?)'),
     rename: db.prepare('UPDATE watchlist_group SET name = ?, revision = revision + 1, updated_at = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM watchlist_group WHERE id = ?'),
+    setLive: db.prepare('UPDATE watchlist_group SET live = ?, updated_at = ? WHERE id = ?'),
     setGroupPosition: db.prepare('UPDATE watchlist_group SET position = ? WHERE id = ?'),
     groupIds: db.prepare('SELECT id FROM watchlist_group ORDER BY position, id'),
     groupsRevision: db.prepare("SELECT value FROM meta WHERE key = 'groups_revision'"),
@@ -529,10 +542,12 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
   };
 
   const groupsRevision = () => Number((q.groupsRevision.get() as { value: string }).value);
+  /** 資料庫裡的值不認得（只有更新的程式寫得出來）：當成 auto。 */
+  const liveOf = (value: string): GroupLive => (isGroupLive(value) ? value : 'auto');
   const instrumentsOf = (id: string) => (q.groupItems.all(id) as { instrument: string }[]).map((r) => r.instrument);
   const readGroup = (id: string): WatchlistGroup | undefined => {
-    const row = q.group.get(id) as { id: string; name: string; position: number; revision: number } | undefined;
-    return row && { id: row.id, name: row.name, position: Number(row.position), revision: Number(row.revision), items: instrumentsOf(id) };
+    const row = q.group.get(id) as { id: string; name: string; position: number; revision: number; live: string } | undefined;
+    return row && { id: row.id, name: row.name, position: Number(row.position), revision: Number(row.revision), live: liveOf(row.live), items: instrumentsOf(id) };
   };
   const renumberGroups = (ids: readonly string[]) => ids.forEach((id, i) => q.setGroupPosition.run(i, id));
   const renumberItems = (groupId: string, instruments: readonly string[]) => instruments.forEach((instrument, i) => q.setItemPosition.run(i, groupId, instrument));
@@ -594,6 +609,14 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         q.bumpGroupsRevision.run();
         return { changed: [], deleted: [command.groupId] };
       }
+      case 'setLive': {
+        // 不加群組的 revision：換即時設定不該讓另一台正要做的排序、改名、刪除被擋下來（它們看的是股票與名稱）。
+        const row = q.group.get(command.groupId) as { live: string } | undefined;
+        if (!row) throw new Reject('unknownGroup');
+        if (liveOf(row.live) === command.live) return { changed: [], deleted: [] };
+        q.setLive.run(command.live, now, command.groupId);
+        return { changed: [command.groupId], deleted: [] };
+      }
       case 'reorderGroups': {
         if (command.revision !== groupsRevision()) throw new Reject('staleRevision');
         if (!sameSet(command.groupIds, currentGroupIds())) throw new Reject('notSameItems');
@@ -612,8 +635,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         if (!list) { list = []; items.set(row.group_id, list); }
         list.push(row.instrument);
       }
-      const groups = (q.groups.all() as { id: string; name: string; position: number; revision: number }[])
-        .map((g) => ({ id: g.id, name: g.name, position: Number(g.position), revision: Number(g.revision), items: items.get(g.id) ?? [] }));
+      const groups = (q.groups.all() as { id: string; name: string; position: number; revision: number; live: string }[])
+        .map((g) => ({ id: g.id, name: g.name, position: Number(g.position), revision: Number(g.revision), live: liveOf(g.live), items: items.get(g.id) ?? [] }));
       return { format: USERDATA_FORMAT, groupsRevision: groupsRevision(), groups };
     },
 

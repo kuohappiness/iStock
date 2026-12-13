@@ -1,4 +1,4 @@
-{"fixture":{"generator":"apps/server/src/storage/userdata-fixtures.ts","seed":3,"params":{"groups":5,"itemsPerGroup":3,"devices":3,"unicode":true,"revoked":true}},
+{"fixture":{"generator":"apps/server/src/storage/userdata-fixtures.ts","seed":3,"params":{"groups":5,"itemsPerGroup":3,"devices":3,"unicode":true,"revoked":true,"live":true}},
 "commands":[
 {"opId":"op-3-1","deviceId":"dev-3-3","command":{"op":"createGroup","groupId":"g3x0","name":"長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長"}},
 {"opId":"op-3-2","deviceId":"dev-3-3","command":{"op":"add","groupId":"g3x0","instrument":"SIM:A456L"}},
@@ -19,18 +19,24 @@
 {"opId":"op-3-17","deviceId":"dev-3-2","command":{"op":"createGroup","groupId":"g3x4","name":"高股息 5"}},
 {"opId":"op-3-18","deviceId":"dev-3-2","command":{"op":"add","groupId":"g3x4","instrument":"SIM:B689"}},
 {"opId":"op-3-19","deviceId":"dev-3-3","command":{"op":"add","groupId":"g3x4","instrument":"SIM:Z880"}},
-{"opId":"op-3-20","deviceId":"dev-3-1","command":{"op":"add","groupId":"g3x4","instrument":"SIM:Z765L"}}
+{"opId":"op-3-20","deviceId":"dev-3-1","command":{"op":"add","groupId":"g3x4","instrument":"SIM:Z765L"}},
+{"opId":"op-3-21","deviceId":"dev-3-2","command":{"op":"setLive","groupId":"g3x0","live":"always"}},
+{"opId":"op-3-22","deviceId":"dev-3-3","command":{"op":"setLive","groupId":"g3x1","live":"snapshot"}},
+{"opId":"op-3-23","deviceId":"dev-3-2","command":{"op":"setLive","groupId":"g3x2","live":"always"}},
+{"opId":"op-3-24","deviceId":"dev-3-2","command":{"op":"setLive","groupId":"g3x2","live":"auto"}},
+{"opId":"op-3-25","deviceId":"dev-3-1","command":{"op":"setLive","groupId":"g3x3","live":"always"}},
+{"opId":"op-3-26","deviceId":"dev-3-2","command":{"op":"setLive","groupId":"g3x4","live":"snapshot"}}
 ],
 "expected":{"groupsRevision":5,"groups":[
-{"id":"g3x0","name":"長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長","position":0,"revision":3,"items":["SIM:A456L","SIM:B487","SIM:B195L"]},
-{"id":"g3x1","name":"金融 ETF 2","position":1,"revision":3,"items":["SIM:Z879","SIM:A672","SIM:B012"]},
-{"id":"g3x2","name":"🚀 觀察 3","position":2,"revision":3,"items":["SIM:Z421","SIM:B722L","SIM:B863"]},
-{"id":"g3x3","name":"長期持有 4","position":3,"revision":3,"items":["SIM:B582L","SIM:B838","SIM:B571"]},
-{"id":"g3x4","name":"高股息 5","position":4,"revision":3,"items":["SIM:B689","SIM:Z880","SIM:Z765L"]}
+{"id":"g3x0","name":"長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長","position":0,"revision":3,"live":"always","items":["SIM:A456L","SIM:B487","SIM:B195L"]},
+{"id":"g3x1","name":"金融 ETF 2","position":1,"revision":3,"live":"snapshot","items":["SIM:Z879","SIM:A672","SIM:B012"]},
+{"id":"g3x2","name":"🚀 觀察 3","position":2,"revision":3,"live":"auto","items":["SIM:Z421","SIM:B722L","SIM:B863"]},
+{"id":"g3x3","name":"長期持有 4","position":3,"revision":3,"live":"always","items":["SIM:B582L","SIM:B838","SIM:B571"]},
+{"id":"g3x4","name":"高股息 5","position":4,"revision":3,"live":"snapshot","items":["SIM:B689","SIM:Z880","SIM:Z765L"]}
 ]},
 "devices":[
-{"id":"dev-3-1","label":"裝置 1","keyHash":"89dd588a4a768d9364c12cf3a4c0c50f6927b0c69ffcfdfa95e2f3d050a0f164","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
-{"id":"dev-3-2","label":"裝置 2","keyHash":"9924a18c41e10cd9166ce307ab1a49fe852d0128a6a1d3b0ce2031209bac93ba","createdAt":1796000001000000},
-{"id":"dev-3-3","label":"裝置 3","keyHash":"51f318f631627f6f8d47ab0376c756735efd141a2f20dec5d662105542222069","createdAt":1796000002000000,"lastSeenAt":1796003600000002,"revokedAt":1796007200000000}
+{"id":"dev-3-1","label":"裝置 1","keyHash":"8d9364c12cf3a4c0c50f6927b0c69ffcfdfa95e2f3d050a0f1649924a18c41e1","createdAt":1796000000000000,"lastSeenAt":1796003600000000},
+{"id":"dev-3-2","label":"裝置 2","keyHash":"0cd9166ce307ab1a49fe852d0128a6a1d3b0ce2031209bac93ba51f318f63162","createdAt":1796000001000000},
+{"id":"dev-3-3","label":"裝置 3","keyHash":"7f6f8d47ab0376c756735efd141a2f20dec5d6621055422220693b048b7662f5","createdAt":1796000002000000,"lastSeenAt":1796003600000002,"revokedAt":1796007200000000}
 ],
 "halts":[]}

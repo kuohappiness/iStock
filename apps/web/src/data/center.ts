@@ -5,11 +5,11 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId } from '@istock/sdk';
+import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, SettingsAccess, InstrumentInfo, Micros,
+  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
-  WatchlistChange, WatchlistCommand, WatchlistGroupView,
+  WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
@@ -19,7 +19,7 @@ import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
 import type { Cache } from './idb.ts';
 import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
-import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, isLive, resetTape, startTape, toQuote } from './state.ts';
+import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
 /** 自選股的指令送出去了、💡 10 秒沒等到回應。 */
@@ -31,6 +31,8 @@ const REFETCH_ON = new Set(['staleRevision', 'unknownGroup', 'notSameItems', 'gr
 export const RECENT_SUBSCRIBED = 5;
 /** 💡 預先載入的同時最多幾檔。 */
 export const PRELOAD_SUBSCRIBED = 2;
+/** 一則訂閱的訊息最多幾檔（伺服器的 SessionLimits.maxInstruments）：自選股分批送。 */
+export const SUBSCRIBE_CHUNK = 200;
 
 interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: TradingDay }
 /** from：向伺服器拿的起點（含），比它早的不在手上。 */
@@ -88,7 +90,28 @@ export class DataCenter implements DeviceData {
   #watchlist: Watchlist = { format: 0, groupsRevision: 0, groups: [] };
   /** 自選股面板畫面上的順序（換檔列用）。 */
   #shown: { groupId: string; ids: InstrumentId[] } | undefined;
+  /** 所有群組的股票（日 K 的快取清掉時留著這些）。 */
   #watchlistIds = new Set<InstrumentId>();
+  /**
+   * 自選股第 2 段：每個自選股面板現在看的群組（面板關掉就拿掉）。裝置只用 watchlist 的用途訂這幾組的股票（#watchlistStreamed），
+   * 並告訴伺服器正在看哪幾組（watchlist.viewing，App 在背景時送空的），伺服器照這個分即時名額。
+   */
+  readonly #viewers = new Map<number, { group: string | undefined; visible: boolean }>();
+  #viewerSeq = 0;
+  /** 要用 watchlist 的用途訂的（正在看的群組的股票，最多 WATCHLIST_STREAM_LIMIT 檔）。 */
+  #watchlistWanted = new Set<InstrumentId>();
+  /** 已經用 watchlist 的用途訂了（這條連線上送出去、還沒退、沒被拒絕）的那幾檔：只有這幾檔（和自己訂了逐筆的）收得到推播。 */
+  #watchlistStreamed = new Set<InstrumentId>();
+  /** 伺服器回了 subscribed（收下了）的那幾檔：被整則拒絕時，還沒回的就是沒收下的。 */
+  readonly #watchlistAcked = new Set<InstrumentId>();
+  /** 上一次送出去的 watchlist.viewing（群組 id 用逗號接起來；同一份不重送；新的連線從空的開始）。 */
+  #viewingSent = '';
+  /** 伺服器說的每一檔的訂閱狀態（mode）：realtime 才是即時；沒收到過的不知道。斷線時清掉，連上後訂的時候伺服器會再送。 */
+  readonly #modes = new Map<InstrumentId, LiveMode>();
+  /** 一直即時的群組加起來幾檔、比名額多幾檔（伺服器的 watchlist.live）。 */
+  #alwaysOver: WatchlistAlways | undefined;
+  /** 每一組有幾檔不是即時（伺服器的 watchlist.live；只要快照的組不列）。 */
+  #notRealtime: Record<string, number> = {};
   readonly #daily = new Map<InstrumentId, DailyMemory>();
   readonly #dailyLoading = new Map<InstrumentId, Promise<{ memory: DailyMemory; origin: DataOrigin }>>();
   /**
@@ -150,6 +173,8 @@ export class DataCenter implements DeviceData {
       onIncompatible: options.onIncompatible,
     }, () => performance.now());
     document.addEventListener('visibilitychange', () => {
+      // 在背景時告訴伺服器沒在看（即時名額讓給別台正在看的群組）；切回來時再告訴它（自選股第 2 段）
+      this.#syncWatchlistStreams();
       if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); return; }
       if (this.#pendingSnapshot) void this.#reloadSnapshots();
       // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
@@ -269,6 +294,8 @@ export class DataCenter implements DeviceData {
     this.#state = next;
     if (patch.device === 'closed') {
       this.#live.clear();
+      // 斷線之後伺服器的訂閱狀態不知道了；連上、重新訂的時候伺服器會再送
+      this.#modes.clear();
       for (const [id, memory] of this.#minute) this.#minuteStale.set(id, memory);
       this.#minute.clear();
       this.#minutePushed.clear();
@@ -290,7 +317,12 @@ export class DataCenter implements DeviceData {
       });
       this.#connection.send({ type: 'resume', purpose, instruments: [...instruments], streams });
     }
-    this.#sendWatchlistSubscription();
+    // 新的連線上什麼都還沒訂：正在看的群組與它們的股票重送
+    this.#watchlistStreamed = new Set();
+    this.#watchlistAcked.clear();
+    // 新的連線在伺服器那邊是「沒在看」：沒在看的話不用送
+    this.#viewingSent = '';
+    this.#syncWatchlistStreams();
     void this.#loadWatchlist().catch(() => undefined);
     // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
     this.userSettings.resend();
@@ -397,6 +429,17 @@ export class DataCenter implements DeviceData {
         return;
       case 'corporateAction': void this.#addAction(m.action); return;
       case 'watchlist.change': this.#applyWatchlistChange(m.change); return;
+      case 'mode': this.#setMode(m.instrument, m.mode); return;
+      // 名額與每組的狀態只有群組設定（編輯時每秒看一次）用：不叫 onChange（那會整個自選股重畫）
+      case 'watchlist.live': this.#notRealtime = m.notRealtime; this.#alwaysOver = m.always; return;
+      case 'error':
+        // 伺服器整則拒絕（自選股第 2 段；backlog「自選股超過 200 檔」）：被拒絕的那一批沒訂上。伺服器照順序處理，
+        // 前面收下的那幾批的 subscribed 已經先到了，還沒回的當成沒訂上：收不到推播、標成快照。排在後面、之後才回的再放回來（#subscribed）。
+        if (m.code === 'tooMany') {
+          console.warn('伺服器拒絕訂閱', m.message);
+          for (const id of [...this.#watchlistStreamed]) if (!this.#watchlistAcked.has(id)) { this.#watchlistStreamed.delete(id); this.#changed(id); }
+        }
+        return;
       case 'alert.change': this.alerts.applyChange(m.change); return;
       case 'alert.event': this.alerts.applyEvent(m.event); return;
       case 'alert.mode': this.alerts.applyMode(m.snapshotMode); return;
@@ -416,7 +459,13 @@ export class DataCenter implements DeviceData {
   #subscribed(s: StreamPosition): void {
     const [type, id] = s.stream.split('|');
     if (!id) return;
-    if (type === 'snapshot') this.#snapshotSubscribed.set(s.stream, s);
+    if (type === 'snapshot') {
+      this.#snapshotSubscribed.set(s.stream, s);
+      if (this.#watchlistWanted.has(id)) {
+        this.#watchlistAcked.add(id);
+        if (!this.#watchlistStreamed.has(id)) { this.#watchlistStreamed.add(id); this.#changed(id); }
+      }
+    }
     if (type === 'trade') {
       startTape(this.#tape(id), s.generation, s.seq);
       this.#positions.set(s.stream, s);
@@ -527,20 +576,71 @@ export class DataCenter implements DeviceData {
     }
   }
 
-  #sendWatchlistSubscription(): void {
-    const ids = [...this.#watchlistIds].slice(0, 200);
-    if (ids.length) this.#connection.send({ type: 'subscribe', purpose: 'watchlist', instruments: ids });
+  /**
+   * 這台收不收得到這一檔的即時成交（自選股第 2 段）：只在連著、盤中（快照刷新的時段、不是休市日）才算，其他時候不知道（不標）。
+   * 沒訂（自選股超過上限、被拒絕，也不是自己訂了逐筆的）收不到推播；訂了的看伺服器的 mode（自己訂了逐筆的也一樣：
+   * 伺服器名額不夠時那一檔也只有快照）。mode 還沒到時，自己訂了逐筆的當成即時、其他的不知道。
+   */
+  #realtime(id: InstrumentId, subscribed: boolean): boolean | undefined {
+    if (this.#state.device !== 'open' || this.#state.market === 'closed' || !inRefreshHours(id, this.now())) return undefined;
+    if (!subscribed && !this.#watchlistStreamed.has(id)) return false;
+    const mode = this.#modes.get(id);
+    return mode === undefined ? (subscribed ? true : undefined) : mode === 'realtime';
+  }
+
+  #setMode(id: InstrumentId, mode: LiveMode): void {
+    if (this.#modes.get(id) === mode) return;
+    this.#modes.set(id, mode);
+    this.#changed(id);
+  }
+
+  /** 正在看的群組（App 在背景時沒有）：面板的順序不管，照群組的順序。 */
+  #viewingGroups(): string[] {
+    if (document.visibilityState === 'hidden') return [];
+    const ids = new Set([...this.#viewers.values()].filter((v) => v.visible).map((v) => v.group));
+    return this.#watchlist.groups.filter((g) => ids.has(g.id)).map((g) => g.id);
+  }
+
+  /**
+   * 自選股第 2 段：只用 watchlist 的用途訂面板正在看的群組的股票（換組時退掉舊的那組），並告訴伺服器正在看哪幾組。
+   * 先送 watchlist.viewing 再訂：伺服器先排好名額，訂的時候回的 mode 就是排好之後的。在背景時照樣訂著（切回來馬上有資料），
+   * 只是告訴伺服器沒在看。最多 WATCHLIST_STREAM_LIMIT 檔，超過的那幾檔當成沒有即時（標出來）。
+   */
+  #syncWatchlistStreams(): void {
+    if (this.#state.device !== 'open') return;
+    const viewing = this.#viewingGroups();
+    const key = viewing.join(',');
+    if (key !== this.#viewingSent && this.#connection.send({ type: 'watchlist.viewing', groups: viewing })) this.#viewingSent = key;
+    const shownGroups = new Set([...this.#viewers.values()].map((v) => v.group));
+    const wanted: InstrumentId[] = [];
+    const seen = new Set<InstrumentId>();
+    for (const g of this.#watchlist.groups) {
+      if (!shownGroups.has(g.id)) continue;
+      for (const id of g.items) if (!seen.has(id)) { seen.add(id); wanted.push(id); }
+    }
+    const kept = new Set(wanted.slice(0, WATCHLIST_STREAM_LIMIT));
+    this.#watchlistWanted = kept;
+    const removed = [...this.#watchlistStreamed].filter((id) => !kept.has(id));
+    const added = [...kept].filter((id) => !this.#watchlistStreamed.has(id));
+    // 先退再訂：伺服器一條連線加起來有上限
+    for (let i = 0; i < removed.length; i += SUBSCRIBE_CHUNK) {
+      const chunk = removed.slice(i, i + SUBSCRIBE_CHUNK);
+      if (!this.#connection.send({ type: 'unsubscribe', purpose: 'watchlist', instruments: chunk })) return;
+      for (const id of chunk) { this.#watchlistStreamed.delete(id); this.#watchlistAcked.delete(id); }
+    }
+    for (let i = 0; i < added.length; i += SUBSCRIBE_CHUNK) {
+      const chunk = added.slice(i, i + SUBSCRIBE_CHUNK);
+      if (!this.#connection.send({ type: 'subscribe', purpose: 'watchlist', instruments: chunk })) return;
+      for (const id of chunk) { this.#watchlistStreamed.add(id); this.#changed(id); }
+    }
+    for (const id of removed) this.#changed(id);
   }
 
   // ---- 自選股 ----
 
   #watchlistChanged(): void {
-    const before = this.#watchlistIds;
     this.#watchlistIds = new Set(this.#watchlist.groups.flatMap((g) => g.items));
-    const removed = [...before].filter((id) => !this.#watchlistIds.has(id));
-    const added = [...this.#watchlistIds].filter((id) => !before.has(id));
-    if (added.length) this.#connection.send({ type: 'subscribe', purpose: 'watchlist', instruments: added.slice(0, 200) });
-    if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'watchlist', instruments: removed.slice(0, 200) });
+    this.#syncWatchlistStreams();
     for (const fn of this.#watchlistListeners) fn();
   }
 
@@ -647,7 +747,7 @@ export class DataCenter implements DeviceData {
       .filter((g) => !this.#pendingDeletes.hidden(g.id))
       .map((g) => {
         const hidden = this.#hiddenItems(g.id);
-        return { id: g.id, name: g.name, revision: g.revision, items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, removing: hidden.size ? g.items.filter((id) => hidden.has(id)) : [] };
+        return { id: g.id, name: g.name, revision: g.revision, live: g.live ?? 'auto', items: hidden.size ? g.items.filter((id) => !hidden.has(id)) : g.items, removing: hidden.size ? g.items.filter((id) => hidden.has(id)) : [] };
       }),
     groupsRevision: () => this.#watchlist.groupsRevision,
     onChange: (fn) => { this.#watchlistListeners.add(fn); return () => this.#watchlistListeners.delete(fn); },
@@ -656,6 +756,35 @@ export class DataCenter implements DeviceData {
       return visible.some((g) => g.id === this.#currentGroup) ? this.#currentGroup : visible[0]?.id;
     },
     setCurrent: (groupId) => { this.#currentGroup = groupId; },
+    viewer: () => {
+      const viewerId = ++this.#viewerSeq;
+      this.#viewers.set(viewerId, { group: undefined, visible: true });
+      return {
+        show: (groupId) => {
+          const v = this.#viewers.get(viewerId);
+          if (!v || v.group === groupId) return;
+          v.group = groupId;
+          this.#syncWatchlistStreams();
+        },
+        setVisible: (visible) => {
+          const v = this.#viewers.get(viewerId);
+          if (!v || v.visible === visible) return;
+          v.visible = visible;
+          this.#syncWatchlistStreams();
+        },
+        dispose: () => {
+          if (this.#viewers.delete(viewerId)) this.#syncWatchlistStreams();
+        },
+      };
+    },
+    setLive: (groupId, live) => this.#watchlistCommand({ op: 'setLive', groupId, live }),
+    alwaysOver: () => this.#alwaysOver,
+    notRealtime: (groupId) => {
+      // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態
+      const first = this.#watchlist.groups.find((g) => g.id === groupId)?.items[0];
+      if (!first || this.#state.device !== 'open' || this.#state.market === 'closed' || !inRefreshHours(first, this.now())) return undefined;
+      return this.#notRealtime[groupId];
+    },
     shownOrder: () => {
       const group = this.watchlist.current();
       if (this.#shown && this.#shown.groupId === group) return this.#shown.ids;
@@ -746,7 +875,7 @@ export class DataCenter implements DeviceData {
     if (!q) return undefined;
     const subscribed = this.#live.has(id);
     const live = isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
-    return toQuote(q, this.#info.get(id), live, subscribed);
+    return toQuote(q, this.#info.get(id), live, subscribed, this.#realtime(id, subscribed));
   }
 
   book(id: InstrumentId): Book | undefined { return this.#quotes.get(id)?.book; }
