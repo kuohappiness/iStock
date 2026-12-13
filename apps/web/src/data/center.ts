@@ -259,8 +259,9 @@ export class DataCenter implements DeviceData {
       const seen = this.#watchlistPushes;
       const seq = ++this.#watchlistLoadSeq;
       const list = await api.watchlist();
-      if (seq < this.#watchlistAppliedSeq) return;
+      // 先看拿的期間有沒有推播：有就再拿一次（新的一次拿新序號），不因為序號比較早就放掉這個重拿的機會（獨立查核第 3 輪 1）
       if (seen !== this.#watchlistPushes && attempt < 2) continue;
+      if (seq < this.#watchlistAppliedSeq) return;
       this.#watchlistAppliedSeq = seq;
       this.#watchlist = list;
       this.#watchlistChanged();
