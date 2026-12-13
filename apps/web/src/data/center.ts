@@ -848,7 +848,7 @@ export class DataCenter implements DeviceData {
       const note = normalizeNote(text);
       // 超過字數的不送（伺服器也會擋）：畫面照這個寫原因
       if (noteLength(note) > NOTE_LIMITS.length) return { ok: false, reason: 'noteTooLong' };
-      if (note === (this.#watchlist.notes?.[instrument] ?? '')) return { ok: true };
+      // 和手上的一樣也照送：手上的可能是舊的（另一台剛改過、推播還沒到），一樣不一樣由伺服器判斷（獨立查核第 1 輪 1）
       return this.#watchlistCommand({ op: 'setNote', instrument, note });
     },
   };
