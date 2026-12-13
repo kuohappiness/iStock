@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { addTicks, alignPrice, formatPrice, tickRule } from '@istock/sdk';
-import { addDesktopPanel, addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, alertTabCount, at, DESKTOP, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -95,7 +95,7 @@ test('報價面板的「設提醒」：預設填目前的成交價，＋ − 一
     await items().first().waitFor();
     assert.equal(await items().count(), 1);
     assert.match(await items().first().textContent() ?? '', new RegExp(`A001.*漲到 ${escape(formatPrice(far, 2))}.*價格已經到了`));
-    assert.equal(await page.locator('.alert-badge').count(), 0, '還沒有觸發');
+    assert.equal(await alertTabCount(page), '', '還沒有觸發');
     // 這台沒訂推播：面板提示到設定頁開
     assert.ok(await alertsPanel().locator('.al-hint').isVisible());
     assert.match(await alertsPanel().locator('.al-hint').textContent() ?? '', /還沒開啟通知/);
@@ -232,17 +232,19 @@ async function trigger(id: string, count: number, beforeJump: () => Promise<void
   }
 }
 
-test('觸發：最近觸發的出現在面板（成交的時間與價格），上方出現「提醒 1」，點了打開提醒面板、標記消失；別的頁面也看得到標記', async () => {
-  // 換到別的頁面等：標記在上方，哪一頁都看得到
-  const next = await trigger('SIM:A003', 2, () => page.locator('.nav a[href="#/settings"]').click());
-  await page.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
-  assert.equal(await page.locator('.alert-badge').textContent(), '提醒 1');
-  await page.locator('.alert-badge').click();
-  assert.equal(await page.evaluate(() => location.hash), '#/');
+test('觸發：最近觸發的出現在面板（成交的時間與價格）；左下「到價提醒」標籤寫 1，打開那一頁就算看過、數字消失（電腦版第 2 段，頂端不放鈴鐺）', async () => {
+  // 換到設定頁等：回看盤時數字在標籤上
+  const next = await trigger('SIM:A003', 2, () => page.locator('.topbar .settings-open').click());
+  await page.locator('.topbar .brand').click();
+  await page.waitForFunction(() => location.hash === '#/' || location.hash === '');
+  await page.waitForFunction(() => document.querySelector('.dv-tab .dock-badge')?.textContent === '1', undefined, { timeout: 15_000 });
+  assert.equal(await page.locator('.alert-badge').count(), 0, '頂端沒有提醒的標記');
   await alertsPanel().locator('.al-events .al-event').first().waitFor({ state: 'visible' });
   assert.equal(await alertsPanel().locator('.al-events .al-event').count(), 1);
   assert.match(await alertsPanel().locator('.al-events').textContent() ?? '', new RegExp(`^\\d\\d:\\d\\d:\\d\\dA003.*漲到 ${escape(formatPrice(next.price, 2))}成交 ${escape(formatPrice(next.price, 2))}`));
-  assert.equal(await page.locator('.alert-badge').count(), 0, '點過就算看過了');
+  await showTab(page, '到價提醒');
+  await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
+  await showTab(page, '今日走勢');
   // 一次性的提醒觸發後停用
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="alerts"] .al-item')].some((li) => li.textContent?.includes('A003') && li.classList.contains('off')));
 });
@@ -407,20 +409,21 @@ test('手機：App 開著時觸發，快捷列上方浮出提示（股票、條�
     await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
     await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A003');
     assert.deepEqual(phone.errors, []);
-    // 桌面那台把這幾則看過（下一個測試要從「沒有標記」開始）
-    await page.locator('.alert-badge').click();
-    await page.locator('.alert-badge').waitFor({ state: 'detached' });
+    // 桌面那台把這幾則看過（下一個測試要從「沒有標記」開始）：打開左下的「到價提醒」
+    await showTab(page, '到價提醒');
+    await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
+    await showTab(page, '今日走勢');
   } finally {
     await phone.context.close();
   }
 });
 
-test('換日之後才打開：上方的「提醒 1」點了，面板列出前一天觸發的那一筆（寫日期），標記消失', async () => {
+test('換日之後才打開：左下「到價提醒」標籤寫著數字，面板列出前一天觸發的那一筆（寫日期），打開那一頁數字消失', async () => {
   await page.goto('/');
   await showAlertsTab();
   const count = await items().count();
   const next = await trigger('SIM:A002', count + 1);
-  await page.locator('.alert-badge').waitFor({ state: 'visible', timeout: 15_000 });
+  await page.waitForFunction(() => !!document.querySelector('.dv-tab .dock-badge'), undefined, { timeout: 15_000 });
   // 伺服器換到隔天的交易日（早上 8 點之後）
   await server.pause();
   try {
@@ -428,11 +431,12 @@ test('換日之後才打開：上方的「提醒 1」點了，面板列出前一
   } finally {
     await server.resume();
   }
-  await page.locator('.alert-badge').click();
+  await showTab(page, '到價提醒');
   const row = alertsPanel().locator('.al-events .al-event', { hasText: 'A002' });
   await row.waitFor({ state: 'visible' });
   // 換日推到裝置之後，前一天的那一筆前面寫日期
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="alerts"] .al-events .al-event')].some((li) => /^12\/01 /.test(li.textContent ?? '') && li.textContent?.includes('A002')), undefined, { timeout: 15_000 });
   assert.match(await row.textContent() ?? '', new RegExp(`^12/01 \\d\\d:\\d\\d:\\d\\dA002.*成交 ${escape(formatPrice(next.price, 2))}`));
-  assert.equal(await page.locator('.alert-badge').count(), 0);
+  assert.equal(await alertTabCount(page), '');
+  await showTab(page, '今日走勢');
 });

@@ -394,6 +394,10 @@ export interface AlertAccess {
   openEditor(instrument: InstrumentId, alertId?: string, price?: number): void;
   /** 這台裝置有沒有訂了推播（沒訂時面板提示）：不支援、沒訂都是 false；undefined 是主程式還沒接上。 */
   pushEnabled(): Promise<boolean | undefined>;
+  /** 還沒看過的紀錄（比最後看過的新的觸發、判斷不了、沒補查到；存在這台裝置上）。 */
+  unseen(): readonly AlertEvent[];
+  /** 手上的紀錄都算看過了（提醒的清單打開時叫；變了會通知 onChange）。 */
+  markSeen(): void;
 }
 
 /** 效能紀錄的掛勾（docs/tasks/skeleton.md 5c 第 1 點）：面板在寫進畫面的那一刻回報。 */
@@ -433,6 +437,21 @@ export interface PanelContext<Element = object> {
    * 每個一塊、照模組的順序。面板只留位置、換股票時叫回傳的 setInstrument，不認得小元件的規則；關掉面板前叫 dispose。
    */
   widgets(slot: WidgetSlot, element: Element): WidgetHost;
+  /**
+   * 這個面板疊在分頁裡時的分頁標籤（電腦版的版面才有；手機的一次一頁沒有，是 undefined）：
+   * 面板可以在標籤旁寫一個短的數字（例如還沒看過的提醒數），並知道自己這一頁現在看不看得到。
+   */
+  readonly tab?: PanelTab;
+}
+
+/** 面板的分頁標籤（PanelContext.tab）：版面畫標籤，面板只給內容。 */
+export interface PanelTab {
+  /** 標籤旁的短字（例如 3）；空字串拿掉。 */
+  setBadge(text: string): void;
+  /** 這一頁現在看得到嗎（疊在分頁裡、沒選到的看不到）。 */
+  visible(): boolean;
+  /** 看得到、看不到變了的時候叫；回傳的函式取消。 */
+  onVisibility(listener: (visible: boolean) => void): () => void;
 }
 
 /**

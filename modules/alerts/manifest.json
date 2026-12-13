@@ -24,6 +24,7 @@
       {
         "id": "alerts",
         "title": "到價提醒",
+        "tab": "全部提醒",
         "linkable": true,
         "devices": [
           "desktop",
@@ -34,6 +35,7 @@
       {
         "id": "stock-alerts",
         "title": "這一檔的到價提醒",
+        "tab": "到價提醒",
         "linkable": true,
         "devices": [
           "desktop",

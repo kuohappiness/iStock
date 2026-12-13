@@ -183,10 +183,11 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
     await showTab(page, '五檔');
     const names = ['--up', '--down', '--limit-up', '--limit-down', '--flash-up', '--flash-down', '--chart-up', '--chart-down', '--chart-volume-up', '--chart-volume-down'];
     const read = () => Promise.all(names.map((n) => token(page, n)));
-    const bookColors = () => page.evaluate(() => {
-      const row = document.querySelector('[data-panel="book"][data-link="A"] .bk-table tbody tr');
-      return [row?.children[1], row?.children[2]].map((c) => (c ? getComputedStyle(c).color : ''));
-    });
+    // 五檔（P03-F）委買、委賣比例條的紅綠（買價、賣價的顏色看和參考價比，不固定是漲或跌）
+    const bookColors = () => page.evaluate(() => ['.bk-ratio-bid', '.bk-ratio-ask'].map((sel) => {
+      const c = document.querySelector(`[data-panel="book"][data-link="A"] ${sel}`);
+      return c ? getComputedStyle(c).backgroundColor : '';
+    }));
     const [base, chart, book] = [await read(), await lookOf(page), await bookColors()];
     await page.goto('/#/settings');
     await page.getByTestId('appearance-swap').click();
@@ -201,7 +202,7 @@ test('B1-5-3 漲跌對調：漲、跌、漲停、跌停、閃色、K 線、成�
     assert.deepEqual(chartSwapped.candles, [chart.candles[1], chart.candles[0], chart.candles[3], chart.candles[2], chart.candles[5], chart.candles[4]], 'K 線');
     assert.deepEqual(chartSwapped, await expected(page), '圖表拿到的就是對調後的變數（成交量漲的那一根用原本跌的顏色）');
     assert.deepEqual(chartSwapped.volume, [chart.volume[1], chart.volume[0]], '成交量漲的那一根換成原本跌的顏色（每一根重設過）');
-    assert.deepEqual(await bookColors(), [book[1], book[0]], '五檔的買價、賣價');
+    assert.deepEqual(await bookColors(), [book[1], book[0]], '五檔的委買、委賣比例條');
     await page.goto('/#/settings');
     await page.getByTestId('appearance-swap').click();
     assert.deepEqual(await read(), base, '再按一次換回原樣');

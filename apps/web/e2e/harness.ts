@@ -209,15 +209,25 @@ export async function addDesktopPanel(page: Page, type: string, link = 'A'): Pro
   await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length > n, [`[data-panel="${type}"][data-link="${link}"]`, before] as const);
 }
 
+/** 電腦版：寫著這個名字的分頁標籤（只比名字，不算旁邊的數字，例如「到價提醒 3」）。 */
+export const tabLocator = (page: Page, title: string) =>
+  page.locator('.dv-tab').filter({ has: page.locator('.dv-default-tab-content', { hasText: new RegExp(`^${title}$`) }) });
+
 /** 電腦版：點左下那組分頁的標籤（今日走勢、五檔、逐筆、到價提醒）。 */
 export async function showTab(page: Page, title: string): Promise<void> {
-  await page.locator('.dv-tab', { hasText: new RegExp(`^${title}$`) }).click();
+  await tabLocator(page, title).click();
+}
+
+/** 電腦版：左下「到價提醒」標籤旁的數字（還沒看過的提醒數；沒有是空字串）。 */
+export async function alertTabCount(page: Page): Promise<string> {
+  const badge = tabLocator(page, '到價提醒').locator('.dock-badge');
+  return await badge.count() ? (await badge.textContent() ?? '') : '';
 }
 
 /** 電腦版：在編輯版面關掉左下那組分頁裡的一塊（點它的標籤、按 ×），再鎖回去。 */
 export async function closeTab(page: Page, title: string): Promise<void> {
   await page.locator('.layout-lock').click();
-  const tab = page.locator('.dv-tab', { hasText: new RegExp(`^${title}$`) });
+  const tab = tabLocator(page, title);
   await tab.click();
   await tab.locator('.dv-default-tab-action').click();
   await page.locator('.layout-lock').click();

@@ -169,9 +169,10 @@
       <h2>個股頁</h2>
       <label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>
     </section>
-    <section class="settings-more">
-      <h2>其他</h2>
-      <p><a href="#/perf">效能紀錄</a> · <a href="#/about">關於</a></p>
-    </section>
   {/if}
+  <!-- 效能紀錄與關於從設定頁的最下面進去（手機、電腦一樣；電腦版第 2 段把上方列的連結拿掉） -->
+  <section class="settings-more">
+    <h2>其他</h2>
+    <p><a href="#/perf">效能紀錄</a> · <a href="#/about">關於</a></p>
+  </section>
 </main>

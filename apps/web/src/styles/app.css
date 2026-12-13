@@ -35,31 +35,36 @@ input::placeholder { color: var(--muted); }
    只在有觸控的裝置（iPhone、iPad，接了觸控板的 iPad 也算）加；沒有觸控螢幕的電腦版面不變，觸控筆電上面那條高 6 像素。面板底色調成半透明時窄條會比上面那條濃一點（backlog）。 */
 .top-edge { display: none; }
 @media (any-pointer: coarse) {
-  .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--panel); }
+  .top-edge { display: block; position: fixed; top: 0; left: 0; right: 0; z-index: 20; height: calc(env(safe-area-inset-top) + 12px); background: var(--bg); }
   .topbar { padding-top: calc(env(safe-area-inset-top) + 12px); }
   /* 窄條蓋在上面：上面那條裡的焦點框往內畫，上緣才不被蓋掉 */
   .topbar :focus-visible { outline-offset: -2px; }
 }
 .brand { font-weight: var(--weight-bold); color: var(--text); text-decoration: none; }
-.status { display: flex; gap: var(--space-sm); }
-.pill { display: inline-flex; align-items: center; gap: var(--space-xs); padding: var(--space-3xs) var(--space-md); border-radius: var(--radius-pill); font-size: var(--fs-sm); border: 1px solid var(--line-soft); background: var(--control-bg); }
-/* 狀態前面一個同色的圓點：一眼看出連線好不好 */
-.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-/* 手機：上面那條擠成一行。正常的狀態只留圓點（字還在，螢幕閱讀器照念）；有問題的照樣寫出字 */
-@media (max-width: 600px) {
-  .topbar { gap: var(--space-md); }
-  .nav { gap: var(--space-md); }
-  .pill.ok { padding: var(--space-xs); }
-  .pill.ok .pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
-.pill.ok { color: var(--ok); }
-.pill.warn { color: var(--warn); }
-.pill.bad { color: var(--on-danger); background: var(--danger-bg); border-color: var(--danger-bg); }
-.nav { display: flex; gap: var(--space-lg); margin-left: auto; }
-.nav a { color: var(--muted); text-decoration: none; padding: var(--space-2xs) 0; border-bottom: 2px solid transparent; }
-.nav a:hover { color: var(--text); }
-.nav a[aria-current="page"] { color: var(--text-strong); border-bottom-color: var(--accent); }
-.add-panel { display: flex; gap: var(--space-sm); }
+/* 電腦版的頂端一行（草稿 P07）：左 iStock 與加權指數的位置、正中間搜尋框、右連線狀態、齒輪、鎖頭。不換行：鎖頭在各種寬度都在右上角 */
+.topbar.desk-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 340px) minmax(0, 1fr); flex-wrap: nowrap; gap: var(--space-xl); min-height: 40px; padding-top: max(var(--space-2xs), env(safe-area-inset-top)); padding-bottom: var(--space-2xs); padding-left: max(var(--space-xl), env(safe-area-inset-left)); padding-right: max(var(--space-lg), env(safe-area-inset-right)); box-sizing: border-box; background: var(--bg); }
+@media (any-pointer: coarse) { .topbar.desk-top { padding-top: calc(env(safe-area-inset-top) + 12px); } }
+.dt-left { display: flex; align-items: center; gap: var(--space-lg); min-width: 0; }
+.desk-top .brand { display: inline-flex; align-items: center; gap: var(--space-sm); font-size: var(--fs-md); color: var(--text-strong); white-space: nowrap; }
+.brand-mark { width: 22px; height: 22px; flex: none; fill: none; stroke-width: 3.2; stroke-linecap: round; }
+.brand-mark .bm-side { stroke: var(--accent); }
+.brand-mark .bm-mid { stroke: var(--text-strong); }
+.brand-mark .bm-dot { fill: var(--accent); stroke: none; }
+.dt-index { flex: 1; min-width: 0; }
+.desk-top .search-open { display: flex; align-items: center; gap: var(--space-md); width: 100%; height: 26px; min-width: 0; padding: 0 var(--space-sm) 0 var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; color: var(--muted); font-size: var(--fs-sm); text-align: left; }
+.desk-top .search-open:hover { border-color: var(--muted); color: var(--text); }
+.search-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.search-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-right { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-sm); min-width: 0; }
+.dt-right .pt-status { margin-right: var(--space-md); min-width: 0; overflow: hidden; }
+.dt-right .pt-text { overflow: hidden; text-overflow: ellipsis; }
+.top-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--muted); }
+.top-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .top-icon:hover { color: var(--text); background: none; } }
+.settings-open[aria-current="page"] { color: var(--accent); }
+/* 編輯版面時頂端一行下面多一條：加面板、預設版面 */
+.edit-bar { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-xl); border-bottom: 1px solid var(--line); background: var(--panel); font-size: var(--fs-sm); }
+.edit-hint { margin-right: auto; color: var(--muted); }
 .board { flex: 1; min-height: 0; position: relative; }
 .board[hidden] { display: none; }
 /* 只給螢幕閱讀器念的（例如上方「提醒 N」出現時）。 */
@@ -139,8 +144,6 @@ ul.look-warn { padding-left: var(--space-2xl); }
 body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 App 不同，請更新"; color: var(--warn); }
 
 /* 代號搜尋的指令列（apps/web/src/palette.ts）：蓋在畫面上方；手機貼著上緣，留位置給鍵盤。 */
-.search-open { display: inline-flex; align-items: center; gap: var(--space-sm); }
-.alert-badge { padding: var(--space-3xs) var(--space-md); border: 1px solid var(--warn); border-radius: var(--radius-sm); background: none; color: var(--warn); font-weight: var(--weight-strong); }
 .search-key { font-family: var(--font-ui); font-size: var(--fs-sm); color: var(--muted); }
 @media (pointer: coarse) { .search-key { display: none; } }
 .palette { width: min(560px, calc(100vw - 2 * var(--space-xl))); max-height: 70vh; margin: 10vh auto auto; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); flex-direction: column; overflow: hidden; }
@@ -269,20 +272,28 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
   --dv-tabs-container-scrollbar-color: var(--muted);
   --dv-paneview-active-outline-color: var(--accent);
 }
-/* 面板的分頁：正在用的那一組，選中的分頁上緣一條重點色；關閉的 × 平常淡、滑過才明顯 */
-.dv-groupview .dv-tab { padding: 0 var(--space-md); }
-.dv-groupview.dv-active-group .dv-tab.dv-active-tab { box-shadow: inset 0 2px 0 var(--accent); color: var(--text-strong); }
+/* 面板的分頁（草稿 P07）：只有字，選中的那一頁用重點色的字加下緣一條重點色；不加底色塊。關閉的 × 平常淡、滑過才明顯 */
+.dv-groupview .dv-tab { padding: 0 var(--space-md); background: none !important; }
+.dv-groupview .dv-tab.dv-active-tab { box-shadow: inset 0 -2px 0 var(--accent); color: var(--accent) !important; }
+.dv-tabs-container.dv-horizontal .dv-tab:not(:first-child)::before { display: none; }
+/* 標籤旁面板給的短字（例如還沒看過的提醒數）：重點色的小數字 */
+.dv-tab .dock-badge { margin-left: var(--space-xs); color: var(--accent); font-size: var(--fs-sm); font-weight: var(--weight-strong); }
+.dv-tab .dv-default-tab { width: auto; }
+.dv-tab:has(.dock-badge) { display: flex; align-items: center; }
 .dv-groupview .dv-default-tab-action { opacity: 0.45; }
 .dv-groupview .dv-tab:hover .dv-default-tab-action, .dv-groupview .dv-active-tab .dv-default-tab-action { opacity: 1; }
-/* 鎖定（平常）：分頁不能關、不能拖，關閉的 × 不顯示；只有一塊的區域連分頁列都藏起來（desktop.ts） */
+/* 鎖定（平常）：分頁不能關、不能拖，關閉的 × 不顯示；只有一塊的區域連分頁列都藏起來（desktop.ts）。
+   標籤留白縮小、放不下時字可以縮（省略號），標籤旁的數字不縮：左欄最窄 200 px 時四個標籤加數字都看得到，不會收進「∨」（第 1 輪 M2） */
+.dock-locked .dv-groupview .dv-tab { padding: 0 var(--space-sm); flex-shrink: 1; min-width: 0; }
+.dock-locked .dv-tab .dv-default-tab { min-width: 0; }
+.dock-locked .dv-tab .dv-default-tab-content { min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; }
+.dv-tab .dock-badge { flex: none; }
 .dock-locked .dv-tab .dv-default-tab .dv-default-tab-action { display: none; }
 /* 編輯版面：分頁列就是把手 */
 .dock-editing .dv-tab { cursor: grab; }
-/* 上方列最右邊的鎖頭：只有圖示；打開（編輯版面）時用重點色 */
-.layout-lock { display: inline-flex; align-items: center; justify-content: center; padding: var(--space-2xs); border-color: transparent; background: none; color: var(--muted); }
-.layout-lock svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* 頂端一行最右邊的鎖頭：只有圖示；打開（編輯版面）時用重點色 */
 .layout-lock.open { color: var(--accent); }
-@media (hover: hover) { .layout-lock:not(:disabled):hover { color: var(--text); background: none; } .layout-lock.open:hover { color: var(--accent); } }
+@media (hover: hover) { .layout-lock.open:hover { color: var(--accent); } }
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }
@@ -304,8 +315,6 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 
 /* 面板的模組載不起來（apps/web/src/layout/host.ts）。 */
 .panel-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); padding: var(--space-xl); color: var(--muted); }
-/* 手機頂端一行用頁面的底色（草稿 P04），擋 iOS 頂端模糊的窄條要和它同色 */
-@media (any-pointer: coarse) { body:has(.app-phone) .top-edge { background: var(--bg); } }
 /* 手機自選股編輯時上面的一列：搜尋加入、完成 */
 .phone-edit { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-sm) var(--space-xl); border-bottom: 1px solid var(--line-soft); }
 .phone-edit[hidden] { display: none; }
@@ -313,9 +322,11 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .phone-edit-search svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .phone-edit-search span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-edit-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
-/* 手機的到價提示（alert-toast.ts）：底部快捷列上方的細框，左右滑掉 */
+/* 到價提示（alert-toast.ts）：手機在底部快捷列上方的細框，左右滑掉；電腦浮在左下角（左下那組分頁的上面） */
 .alert-toast { position: fixed; z-index: 25; left: var(--space-md); right: var(--space-md); bottom: calc(45px + max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)) + var(--space-md)); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-md) 0 var(--space-md) var(--space-2xl); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--panel) 94%, transparent); touch-action: pan-y; transition: transform 0.15s, opacity 0.15s; }
 .alert-toast[hidden] { display: none; }
+.alert-toast.alert-toast-desk { left: var(--space-md); right: auto; bottom: var(--space-md); width: min(360px, calc(100vw - 2 * var(--space-md))); box-sizing: border-box; border-radius: var(--radius-md); }
+.alert-toast-desk .at-view { min-height: 32px; }
 .at-icon { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .at-text { flex: 1; min-width: 0; }
 .at-title { display: flex; gap: var(--space-md); align-items: baseline; white-space: nowrap; overflow: hidden; }

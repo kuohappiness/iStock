@@ -48,3 +48,18 @@
 .sa-item.off { opacity: 0.6; }
 .sa-empty { padding: 0 var(--space-2xl); color: var(--muted); font-size: var(--fs-sm); }
 .sa-empty[hidden] { display: none; }
+
+/* 電腦版：疊在左下那組分頁裡，整頁捲動；下面可以展開「全部提醒」（全部提醒的面板） */
+.sa.sa-desktop { height: 100%; overflow: auto; border-top: none; box-sizing: border-box; }
+.sa-desktop .sa-head { height: 36px; padding: 0 var(--space-xl); }
+.sa-desktop .sa-item { height: 36px; padding: 0 var(--space-xl); }
+.sa-desktop .sa-bell { margin-right: var(--space-md); }
+.sa-desktop .sa-cond { width: 84px; font-size: var(--fs-base); }
+.sa-desktop .sa-empty { padding: var(--space-xs) var(--space-xl); }
+.sa-all { margin-top: var(--space-md); border-top: 1px solid var(--line-soft); }
+.sa-all > summary { display: flex; align-items: center; gap: var(--space-sm); height: 36px; padding: 0 var(--space-xl); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; list-style: none; }
+.sa-all > summary::-webkit-details-marker { display: none; }
+.sa-all > summary::before { content: "▸"; }
+.sa-all[open] > summary::before { content: "▾"; }
+.sa-all > summary:hover { color: var(--text); }
+.sa-all-body.al { overflow: visible; padding-top: 0; }
