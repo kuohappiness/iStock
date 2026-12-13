@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addDesktopPanel, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, deskDone, deskEdit, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -158,7 +158,7 @@ test('WL-2-1 名額 20、三組各 10 檔：看第三組時第三組全部即時
 });
 
 test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時後標示消失。群組設定改即時設定、寫出狀態與超過名額幾檔', async () => {
-  await wl().locator('.wl-edit').click();
+  await deskEdit(desk.page, wl());
   const row = (g: string) => wl().locator(`.wl-group[data-group="${g}"]`);
   await waitFor(async () => (await row('g1').locator('.wl-group-status').textContent()) === '現在都即時', '第一組的狀態寫「現在都即時」');
   // 平常收起來：只看得到寫著現在設定的小按鈕
@@ -190,7 +190,7 @@ test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時�
   await waitFor(async () => /^一直即時的群組共 30 檔，超過即時名額 1\d 檔/.test((await over.textContent()) ?? ''), `寫出超過幾檔（${await over.textContent()}）`);
   for (const g of ['g1', 'g2', 'g3']) await row(g).locator('.wl-group-live button[data-live="auto"]').click();
   await waitFor(async () => await over.isHidden(), '沒超過就不寫');
-  await wl().locator('.wl-edit').click();
+  await deskDone(wl());
   assert.deepEqual(desk.errors, []);
 });
 
@@ -255,7 +255,7 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
 });
 
 test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾時之後才到的都跟上）；送出去到結果回來之前鎖住；存不起來回到伺服器的值', async () => {
-  await wl().locator('.wl-edit').click();
+  await deskEdit(desk.page, wl());
   // 收起來的時候另一台改了：小按鈕的字與報讀名稱跟上（查核第 6 輪）
   const toggle = wl().locator('.wl-group[data-group="g2"] .wl-group-live-toggle');
   if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
@@ -358,7 +358,7 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await addDesktopPanel(desk.page, 'watchlist', 'B');
   const wlB = desk.page.locator('[data-panel="watchlist"][data-link="B"]');
   await wlB.waitFor();
-  await wlB.locator('.wl-edit').click();
+  await deskEdit(desk.page, wlB);
   await wlB.locator('.wl-group[data-group="g2"] .wl-group-live-toggle').click();
   const buttonB = (live: string) => wlB.locator(`.wl-group[data-group="g2"] .wl-group-live button[data-live="${live}"]`);
   const two = setLives();
@@ -412,7 +412,7 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await groupB.locator('.dv-tab.dv-active-tab .dv-default-tab-action').click();
   await desk.page.locator('.layout-lock').click();
   await waitFor(async () => (await desk.page.locator('[data-panel="watchlist"]').count()) === 1, '關掉加的面板');
-  await wl().locator('.wl-edit').click();
+  await deskDone(wl());
   assert.deepEqual(desk.errors, []);
 });
 

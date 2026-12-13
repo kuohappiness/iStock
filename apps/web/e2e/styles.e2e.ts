@@ -155,7 +155,7 @@ test('B1-5-2 存的外觀被改壞（不是顏色、不認得的變數、帶 ; �
     try {
       await page.evaluate((v) => localStorage.setItem('istock.appearance', v), raw);
       await page.reload();
-      await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000 });
+      await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000, state: 'attached' });
       assert.equal(await page.locator('#boot-error').isVisible(), false, '畫面不白');
       if (applied) {
         assert.equal(await theme(page), 'istock.theme-pro/light', '好的那幾項照用（固定淺色）');
@@ -463,7 +463,7 @@ test('第 2 段試看時存的主題：選過 B 淺色的換成固定淺色，�
   try {
     await page.evaluate(() => { localStorage.removeItem('istock.appearance'); localStorage.setItem('istock.theme', 'b-light'); });
     await page.reload();
-    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000 });
+    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000, state: 'attached' });
     assert.equal(await theme(page), 'istock.theme-pro/light');
     assert.equal(await page.evaluate(() => localStorage.getItem('istock.theme')), null);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.appearance') ?? '{}').mode), 'light');
@@ -495,7 +495,7 @@ async function recordFlashes(page: Page): Promise<void> {
         const after = el.className;
         const states = [...between, after];
         const at = open.get(el);
-        const flashingNow = /\bflash-/.test(after);
+        const flashingNow = /\bjump-/.test(after);
         const push = (cls: string, off?: number) => w.flashes.push({ tag: el.tagName, cls, instrument: el.closest('tr')?.getAttribute('data-instrument') ?? '', on: now, ...(off === undefined ? {} : { off }) });
         if (at !== undefined) {
           if (!flashingNow) { w.flashes[at]!.off = now; open.delete(el); }
@@ -503,7 +503,7 @@ async function recordFlashes(page: Page): Promise<void> {
           open.set(el, w.flashes.length);
           push(after);
         } else {
-          const blink = states.find((c) => /\bflash-/.test(c));
+          const blink = states.find((c) => /\bjump-/.test(c));
           if (blink !== undefined) push(blink, now);
         }
       }
@@ -512,7 +512,7 @@ async function recordFlashes(page: Page): Promise<void> {
 }
 const flashes = (page: Page) => page.evaluate(() => (window as unknown as { flashes: { tag: string; cls: string; instrument: string; on: number; off?: number }[] }).flashes);
 
-test('閃色：沒在看的列（沒訂逐筆、價格靠即時推來的快照）也閃；只閃成交價那一格，閃色的長短之後拿掉', async () => {
+test('跳價：沒在看的列（沒訂逐筆、價格靠即時推來的快照）也閃；只在成交價底下閃一條細線（電腦版第 3 段，和手機一樣），閃色長短的 2.5 倍之後拿掉', async () => {
   const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {
     await addToWatchlist(page, symbols(8));
@@ -524,18 +524,18 @@ test('閃色：沒在看的列（沒訂逐筆、價格靠即時推來的快照�
     const flashed = new Set(all.map((f) => f.instrument));
     assert.ok([...flashed].filter((id) => fromSnapshot.includes(id)).length >= 2, `沒訂逐筆的列也閃（閃過的：${[...flashed].join('、')}）`);
     for (const f of all) {
-      assert.equal(f.tag, 'TD', '只閃一格，不是整列');
-      assert.match(f.cls, /\bwl-last\b/, '是成交價那一格');
+      assert.equal(f.tag, 'SPAN', '只閃成交價的字底下，不是整列、整格');
+      assert.match(f.cls, /\bwl-price\b/, '是成交價');
       // 閃的時候價格又變了會延長（從最後一次算），所以只量下限；上限看下面停住行情之後全部拿掉（第二輪審查的小 5）
       if (f.off !== undefined && f.off > f.on) assert.ok(f.off - f.on >= 300, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒）`);
     }
     const ended = all.filter((f) => f.off !== undefined);
     assert.ok(ended.length >= 2, '有拿掉');
-    assert.ok(ended.some((f) => f.off! - f.on <= 900), '只閃一次的在 0.4 秒左右拿掉');
-    // 時間到就拿掉、不會一直留著：行情停住 1 秒之後一格都不閃
+    assert.ok(ended.some((f) => f.off! - f.on <= 1500), '只閃一次的在 1 秒左右拿掉（0.4 秒的 2.5 倍）');
+    // 時間到就拿掉、不會一直留著：行情停住 1.5 秒之後一格都不閃
     await server.pause();
     try {
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(1500);
       assert.deepEqual((await flashes(page)).filter((f) => f.off === undefined), []);
     } finally {
       await server.resume();
@@ -582,7 +582,7 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
       await addToWatchlist(page, symbols(8));
       await page.waitForSelector('[data-panel="watchlist"] tr[data-from="snapshot"]', { timeout: 15_000 });
       const values = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')]
-        .map((tr) => [tr.getAttribute('data-instrument'), tr.querySelector('td.wl-last')?.getAttribute('data-value')])));
+        .map((tr) => [tr.getAttribute('data-instrument'), tr.querySelector('td.wl-last .wl-price')?.getAttribute('data-value')])));
       await context.setOffline(true);
       await server.admin('sim.drop');
       // 斷線後正在看的那兩列也改成快照（第三輪審查的小 2：不然它們一回來就算「變了」，沒驗到補送）
@@ -614,7 +614,7 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
     await page.waitForTimeout(1000);
     await server.pause();
     await page.waitForTimeout(1000);
-    const cell = page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last').first();
+    const cell = page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last .wl-price').first();
     const before = Number(await cell.getAttribute('data-value'));
     let changed = 0;
     await page.route('**/api/snapshot', async (route) => {
@@ -625,7 +625,7 @@ test('閃色：長短設 0、系統設「減少動態效果」都不閃；重新
     });
     await recordFlashes(page);
     await server.admin('sim.drop');
-    await page.waitForFunction((v) => document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last')?.getAttribute('data-value') === String(v), before + 1, { timeout: 15_000 });
+    await page.waitForFunction((v) => document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A003"] td.wl-last .wl-price')?.getAttribute('data-value') === String(v), before + 1, { timeout: 15_000 });
     assert.ok(changed >= 1, '重拿的那一份改到了');
     await page.waitForTimeout(500);
     assert.deepEqual((await flashes(page)).filter((f) => f.instrument === 'SIM:A003'), [], '重拿的整份讓價格變了，不閃');
@@ -771,7 +771,7 @@ test('B1-2-4 一個模組的檔下載失敗：那個面板寫出錯誤與重新�
     assert.match(await failed.first().innerText(), /這個面板的程式載入失敗/);
     assert.equal(await failed.first().getAttribute('data-failure'), 'load');
     assert.ok(await failed.first().getByRole('button', { name: '重新載入' }).isVisible());
-    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor();
+    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ state: 'attached' });
     assert.equal(await page.locator('#boot-error').isVisible(), false, '畫面已經掛上去，不蓋掉整個畫面');
     assertNoSecrets(await visibleText(page), cookies);
     block = false;
@@ -806,7 +806,7 @@ test('B1-2-4 模組的檔下載到了、建立面板時丟錯：那個面板寫�
     assert.match(await failed.first().innerText(), /這個面板出了錯/);
     assert.doesNotMatch(await failed.first().innerText(), /建立到一半/, '不顯示程式的錯誤訊息');
     assert.equal(await page.locator('[data-panel="quote"] .qt-name').count(), 0, '建到一半的東西清掉');
-    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor();
+    await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ state: 'attached' });
     assert.equal(await page.locator('#boot-error').isVisible(), false);
   } finally {
     await context.close();

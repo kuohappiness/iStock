@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, deskDone, deskEdit, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -168,6 +168,7 @@ test('WL-1-2 電腦：移除 2 檔，10 秒內按復原，伺服器沒收到、�
 test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999、重複的只算一次；按加入後伺服器多 2 檔，不認得的留在輸入框', async () => {
   const { page } = desk;
   const input = dwl().locator('.wl-add input');
+  await deskEdit(page, dwl());
   await input.fill('A020, A021\n9999 A020');
   assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 2 檔・不認得 9999');
   assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '加入 2 檔');
@@ -176,6 +177,7 @@ test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999�
   await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A020', 'A021')), '伺服器多 2 檔');
   await until(() => input.inputValue(), (v) => v === '9999', '不認得的留在輸入框');
   assert.equal(await dwl().locator('.wl-note').textContent(), '已加入 2 檔');
+  await deskDone(dwl());
 });
 
 test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一次，結果和手機同樣的操作一樣', async () => {
@@ -211,15 +213,15 @@ test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一�
 
 test('WL-1-3 移到：目標群組放不下（500 檔滿了）時一檔都不加，原群組的股票沒有被移除，畫面寫出原因', async () => {
   const { page } = desk;
-  await dwl().locator('.wl-edit').click();
+  await deskEdit(page, dwl());
   await dwl().locator('.wl-new-group input').fill('滿');
   await dwl().locator('.wl-new-group button').click();
   await desk.page.waitForFunction(() => document.querySelector('[data-panel="watchlist"][data-link="A"] .wl-tabs [aria-selected=true]')?.textContent === '滿');
-  await dwl().locator('.wl-edit').click();
   const codes = symbols(500, 21);
   await dwl().locator('.wl-add input').fill(codes.join('\n'));
   assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 500 檔');
   await dwl().locator('.wl-add input').press('Enter');
+  await deskDone(dwl());
   await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === 500, '「滿」加到 500 檔', 60_000);
   await deskTab('自選股');
   await deskRow('A001').click();
@@ -278,8 +280,10 @@ test('移除之後 10 秒內又加回同一檔：不會被移除，回到原本�
   await dwl().locator(`tr[data-instrument="${victim}"] td.wl-name`).click();
   await dwl().locator('.wl-scroll').press('Delete');
   await until(() => ids(dwl()), (v) => !v.includes(victim), '先藏起來');
+  await deskEdit(desk.page, dwl());
   await dwl().locator('.wl-add input').fill(victim.split(':')[1]!);
   await dwl().locator('.wl-add input').press('Enter');
+  await deskDone(dwl());
   await until(() => ids(dwl()), (v) => same(v, before), '又出現在原本的位置');
   await page.waitForTimeout(10_500);
   assert.deepEqual(await serverGroup(page, '自選股'), before, '伺服器沒有移除那一檔、順序不變');
@@ -338,8 +342,10 @@ test('電腦移除一檔、還在等 10 秒時另一台已經把它移除了：�
   await setHidden(phone.page, false);
   await phoneEdit(false);
   await desk.page.waitForTimeout(500); // 電腦收到變動
+  await deskEdit(desk.page, dwl());
   await dwl().locator('.wl-add input').fill(code(x));
   await dwl().locator('.wl-add input').press('Enter');
+  await deskDone(dwl());
   await until(() => serverGroup(desk.page, '自選股'), (v) => !!v?.includes(x), '電腦真的送了加入');
   await until(() => ids(dwl()), (v) => v.includes(x), '電腦畫面上有那一檔');
   await desk.page.waitForTimeout(10_500);
@@ -522,7 +528,7 @@ test('移到一個群組後，10 秒內把那個群組刪掉、切到背景一�
   await picker.locator('.wl-picker-new button[type=submit]').click();
   await until(() => dwl().locator('.wl-toast-text').textContent(), (t) => t === '已移 1 檔到「暫放」', '復原提示');
   assert.deepEqual(await serverGroup(page, '暫放'), [], '10 秒內還沒加');
-  await dwl().locator('.wl-edit').click();
+  await deskEdit(page, dwl());
   const id = await dwl().locator('.wl-group').evaluateAll((lis) => lis.find((li) => li.querySelector<HTMLInputElement>('input')?.value === '暫放')?.getAttribute('data-group') ?? null);
   await dwl().locator(`.wl-group[data-group="${id}"]`).getByRole('button', { name: '刪除群組' }).click();
   await dwl().locator('.wl-banner').getByRole('button', { name: '刪除' }).click();
@@ -532,7 +538,7 @@ test('移到一個群組後，10 秒內把那個群組刪掉、切到背景一�
   await setHidden(page, false);
   assert.ok((await serverGroup(page, '自選股'))!.includes(x), '那一檔留在「自選股」');
   assert.equal(await dwl().locator('.wl-message').textContent(), '沒有移到「暫放」：目標群組刪掉了');
-  await dwl().locator('.wl-edit').click();
+  await deskDone(dwl());
 });
 
 test('目標群組 500 檔、其中一檔正等著移除：再複製一檔過去還是放不下（主程式交出等著移除的那幾檔；獨立查核第 1 輪 R6）', async () => {
@@ -657,8 +663,10 @@ test('貼上的一串裡有剛移除、還在等 10 秒的那一檔：整批被�
   await until(() => ids(dwl()), (v) => !v.includes(r), '那一檔先藏起來');
   // 貼那一檔和兩檔不在「滿」裡的：伺服器上是 499＋2，放不下，整批不加
   const extra = (await serverGroup(page, '自選股'))!.filter((id) => !full.includes(id)).slice(0, 2);
+  await deskEdit(desk.page, dwl());
   await dwl().locator('.wl-add input').fill([r, ...extra].map(code).join(' '));
   await dwl().locator('.wl-add input').press('Enter');
+  await deskDone(dwl());
   await until(() => dwl().locator('.wl-note').first().textContent(), (t) => t?.startsWith('沒有加進去') ?? false, '畫面寫沒加進去');
   await until(() => ids(dwl()), (v) => !v.includes(r), '那一檔還在等著移除');
   await setHidden(page, true);
@@ -747,8 +755,10 @@ test('移到「持有」還在等 10 秒時又把那一檔加回原本的群組�
   await page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
   await page.locator('dialog.wl-picker button[role=option]', { hasText: '持有' }).click();
   await until(() => ids(dwl()), (v) => !v.includes(x), '那一檔先藏起來');
+  await deskEdit(desk.page, dwl());
   await dwl().locator('.wl-add input').fill(code(x));
   await dwl().locator('.wl-add input').press('Enter');
+  await deskDone(dwl());
   await until(() => ids(dwl()), (v) => v.includes(x), '加回來又出現');
   await setHidden(page, true);
   // 等著的「移到」現在送：拿掉那一檔之後是空的，什麼都不送（沒送的事只能等一段時間）
