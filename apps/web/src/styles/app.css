@@ -262,7 +262,10 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
   --dv-separator-border: var(--line);
   --dv-paneview-header-border-color: var(--line);
   --dv-icon-hover-background-color: var(--control-bg);
-  --dv-drag-over-background-color: var(--selected-bg);
+  /* 磁吸的落點：冰藍（重點色）的淡底加細框（docs/tasks/desktop-layout.md 第 1 段第 4 點） */
+  --dv-drag-over-background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  --dv-drag-over-border-color: var(--accent);
+  --dv-drag-over-border: 1px solid var(--accent);
   --dv-tabs-container-scrollbar-color: var(--muted);
   --dv-paneview-active-outline-color: var(--accent);
 }
@@ -271,6 +274,15 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .dv-groupview.dv-active-group .dv-tab.dv-active-tab { box-shadow: inset 0 2px 0 var(--accent); color: var(--text-strong); }
 .dv-groupview .dv-default-tab-action { opacity: 0.45; }
 .dv-groupview .dv-tab:hover .dv-default-tab-action, .dv-groupview .dv-active-tab .dv-default-tab-action { opacity: 1; }
+/* 鎖定（平常）：分頁不能關、不能拖，關閉的 × 不顯示；只有一塊的區域連分頁列都藏起來（desktop.ts） */
+.dock-locked .dv-tab .dv-default-tab .dv-default-tab-action { display: none; }
+/* 編輯版面：分頁列就是把手 */
+.dock-editing .dv-tab { cursor: grab; }
+/* 上方列最右邊的鎖頭：只有圖示；打開（編輯版面）時用重點色 */
+.layout-lock { display: inline-flex; align-items: center; justify-content: center; padding: var(--space-2xs); border-color: transparent; background: none; color: var(--muted); }
+.layout-lock svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.layout-lock.open { color: var(--accent); }
+@media (hover: hover) { .layout-lock:not(:disabled):hover { color: var(--text); background: none; } .layout-lock.open:hover { color: var(--accent); } }
 
 /* 面板共用的格式（模組自己的樣式在各自的 src/style.css）。 */
 .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; }
