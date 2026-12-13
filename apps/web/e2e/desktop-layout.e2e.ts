@@ -298,9 +298,17 @@ test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走�
     await reload(p);
     await p.waitForTimeout(6_000);
     const row = (id: string) => p.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${id}"]`);
-    const labels = () => p.evaluate(() => [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')]
-      .map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0));
+    // 只讀看得到的標籤：圖空白（.blank）時標籤藏著，裡面的字還是上一次畫的，不算
+    const labels = () => p.evaluate(() => (document.querySelector('[data-panel="intraday"] .ic-svg')?.classList.contains('blank') ? [] : [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')]
+      .map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0)));
     const atLevel = (price: number) => {
+      if (document.querySelector('[data-panel="intraday"] .ic-svg')?.classList.contains('blank')) return false;
+      const nums = [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')].map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0);
+      return nums.length > 0 && nums.every((n) => Math.abs(n - price) / price < 0.2);
+    };
+    /** 今日走勢已經照 A002 重畫過：空白，或是 A002 的價位（換股後上一檔的畫面最多留 0.25 秒才重畫，那不是混線）。 */
+    const redrawn = (price: number) => {
+      if (document.querySelector('[data-panel="intraday"] .ic-svg')?.classList.contains('blank')) return true;
       const nums = [...document.querySelectorAll('[data-panel="intraday"] .ic-label:not(.ic-total):not(.off)')].map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0);
       return nums.length > 0 && nums.every((n) => Math.abs(n - price) / price < 0.2);
     };
@@ -321,10 +329,11 @@ test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走�
     assert.equal(held.length, 1, '今日走勢要了 A004 今天的 1 分 K');
     await p.evaluate(() => { (window as unknown as { __idleHold: boolean }).__idleHold = true; });
     await row('A002').click();
+    await p.waitForFunction(redrawn, a002, { timeout: 5_000, polling: 'raf' });
     const response = await held[0]!.fetch();
-    const body = await response.text();
-    assert.match(body, /"rows":[1-9]/, 'A004 今天有 1 分 K');
-    await held[0]!.fulfill({ response, body });
+    // 回應是二進位的：原封不動交回去（讀成文字再交回會壞掉，App 解不開就等於沒收到）
+    assert.match((await response.body()).toString('latin1'), /"rows":[1-9]/, 'A004 今天有 1 分 K');
+    await held[0]!.fulfill({ response });
     // 放行後的 0.6 秒內每 50 毫秒看一次（沒修之前，A004 的走勢會畫在 A002 的圖上約 0.4 秒）
     for (let k = 0; k < 12; k++) {
       await p.waitForTimeout(50);
@@ -335,7 +344,7 @@ test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走�
     await p.waitForFunction(atLevel, a002, { timeout: 15_000 });
     await p.waitForTimeout(500);
     const after = await labels();
-    assert.ok(level(after), `拿到 A002 之後也沒有 A004 的（${after.join('、')}）`);
+    assert.ok(after.length > 0 && level(after), `拿到 A002 之後也沒有 A004 的（${after.join('、')}）`);
     assert.deepEqual(own.errors, []);
   } finally {
     await own.context.close();
