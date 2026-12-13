@@ -206,7 +206,7 @@ test('代號搜尋（Ctrl＋K）貼一串代號：列出認得幾檔，Enter 一
   // 一個代號加一個不是代號的字：照原本的搜尋（商品名稱裡可以有空白）
   await desk.page.locator('dialog.palette .pl-input').fill('A020 模擬');
   await desk.page.waitForFunction(() => !/認得/.test(document.querySelector('dialog.palette .pl-caption')?.textContent ?? ''));
-  // 同一個代號打兩次也不算一串（照原本的搜尋，Enter 是切過去）
+  // 同一個代號打兩次也不算一串（照原本的搜尋）
   await desk.page.locator('dialog.palette .pl-input').fill('A020 A020');
   await desk.page.waitForFunction(() => !/認得/.test(document.querySelector('dialog.palette .pl-caption')?.textContent ?? ''));
   await desk.page.keyboard.press('Escape');
