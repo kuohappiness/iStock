@@ -236,6 +236,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       offBar();
       unwatch = context.data.watch([id], onQuote);
       offBar = context.data.onBar(id, onBar);
+      // 上一檔還在路上的回應當場作廢（load 等空檔才跑，不能等它再加 token）；資料到之前不寫「還沒有今天的成交」
+      token++;
+      loaded = false;
       cancelLoad();
       cancelLoad = whenIdle(() => load(id));
       schedule();
