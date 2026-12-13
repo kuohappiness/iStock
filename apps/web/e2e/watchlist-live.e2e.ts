@@ -301,6 +301,21 @@ test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存�
   // 再選一次就送
   await select.evaluate((el: HTMLSelectElement) => { el.value = 'auto'; el.dispatchEvent(new Event('change')); });
   await waitFor(async () => (await stored()) === 'auto', '再選一次就存了');
+  // 自己送的還在等時打開選單，這時另一台改了；結果回來之後從那個舊的選單送出：一樣不送（第 5 輪）
+  setLiveMode = 'hold';
+  await pick('always');
+  await waitFor(async () => held.length === 1, '自己送的攔著');
+  await select.dispatchEvent('pointerdown');
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
+  held.shift()!();
+  await waitFor(async () => (await select.inputValue()) === 'snapshot', '結果回來後顯示伺服器的');
+  const before2 = setLives();
+  await select.evaluate((el: HTMLSelectElement) => { el.value = 'always'; el.dispatchEvent(new Event('change')); });
+  await desk.page.waitForTimeout(500);
+  assert.equal(setLives(), before2, '從舊的選單送出的不送');
+  assert.equal(await stored(), 'snapshot');
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
+  await waitFor(async () => (await select.inputValue()) === 'auto', '收尾：改回自動');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });

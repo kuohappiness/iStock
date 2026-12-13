@@ -147,11 +147,15 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     // 和改名一樣帶「開始選的時候看到的那一版」（拿到焦點、按下去時記）：選單開著時另一台改了，瀏覽器展開的選單還是舊的選項，
     // 按 Tab 會把舊值當成新選的送出去；看到的那一版和伺服器現在的不一樣就不送，改成伺服器的值並寫出來（第 4 輪 R6）。
     // 自己逾時之後才到的變動也一樣要再選一次（分不出是誰改的；寧可多按一次，不寫回舊值）。
+    // 看到的那一版是開始選的時候選單上的值：自己送的還在等時是選的那個。等的時候打開了選單，結果回來時不改這一版
+    // （展開的選單還是那時的選項；第 5 輪）；沒打開的話結果回來時換成伺服器的（用鍵盤接著選不用先離開）。
     const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
     let liveSeq = 0;
     let liveBase: GroupLive | undefined;
-    live.addEventListener('focus', () => { if (!live.dataset.pending) liveBase = serverLive(); });
-    live.addEventListener('pointerdown', () => { if (!live.dataset.pending) liveBase = serverLive(); });
+    let openedWhilePending = false;
+    const begin = () => { liveBase = live.value as GroupLive; openedWhilePending = !!live.dataset.pending; };
+    live.addEventListener('focus', begin);
+    live.addEventListener('pointerdown', begin);
     live.addEventListener('change', () => {
       const value = live.value as GroupLive;
       const now = serverLive();
@@ -169,7 +173,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
         hooks.say(r.ok ? '' : reasonText(r.reason));
         delete live.dataset.pending;
         live.value = serverLive();
-        liveBase = live.value as GroupLive;
+        if (!openedWhilePending) liveBase = live.value as GroupLive;
+        openedWhilePending = false;
       });
     });
     const status = document.createElement('span');
