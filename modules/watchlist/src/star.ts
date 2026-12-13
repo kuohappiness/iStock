@@ -37,6 +37,8 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
 
   let current: InstrumentId | undefined;
   let disposed = false;
+  /** 換股票、☆ 看不見了就加 1：在那之前送出、之後才回來的結果不再浮出提示（獨立查核第 2 輪）。 */
+  let epoch = 0;
   let busy = false;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** 剛加進去的那一組（「改群組」從這一組移走）。 */
@@ -85,12 +87,13 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
     const id = current;
     if (!id || busy) return;
     busy = true;
+    const mine = epoch;
     render();
     void clickStar(access, id).then((r) => {
       busy = false;
       if (disposed) return;
       render();
-      if (id !== current) return;
+      if (id !== current || mine !== epoch) return;
       if (r.kind === 'open') openSheet();
       else if (r.kind === 'added') { showToast(`已加入「${r.name}」`, true); added = { id, groupId: r.groupId }; }
       else showToast(`沒有加入：${itemReason(r.reason)}`, false);
@@ -106,8 +109,9 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
     void picker.pick('move', from.groupId, 1, '改放到哪一組').then(async (to) => {
       // 選的時候已經換了股票（電腦用 Ctrl＋K 換）、離開了個股頁：不動（換股票時也會關掉這個清單；獨立查核第 1 輪）
       if (!to || disposed || from.id !== current) return;
+      const mine = epoch;
       const r = await changeGroup(access, from.id, from.groupId, to);
-      if (from.id !== current) return;
+      if (from.id !== current || mine !== epoch) return;
       const name = access.groups().find((g) => g.id === to)?.name ?? '';
       const fromName = access.groups().find((g) => g.id === from.groupId)?.name ?? '';
       if (r.ok && r.kept) showToast(`「${name}」已經有這一檔，「${fromName}」也留著`, false);
@@ -117,6 +121,7 @@ export const createStar: WidgetFactory<HTMLElement> = (context: WidgetContext<HT
 
   /** 換股票、☆ 看不見了（手機回到自選股頁、面板被藏起來）：提示收起來，開著的清單關掉。 */
   const leave = () => {
+    epoch++;
     hideToast();
     sheet?.close();
     picker?.dispose();

@@ -10,7 +10,14 @@ export type WidgetDeps = Omit<WidgetContext<HTMLElement>, 'element'>;
 export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: WidgetDeps, types: readonly WidgetType[] = widgetTypes, load = loadWidget): WidgetHost {
   let instrument: InstrumentId | undefined;
   let disposed = false;
-  const built: Widget[] = [];
+  const built: { widget: Widget; box: HTMLElement }[] = [];
+  /** 換股票時丟錯的小元件收掉（第一次換股票可能在載入好之後才來；獨立查核第 2 輪）。 */
+  const drop = (entry: { widget: Widget; box: HTMLElement }) => {
+    const i = built.indexOf(entry);
+    if (i >= 0) built.splice(i, 1);
+    try { entry.widget.dispose(); } catch (e) { console.error('小元件收不掉', e); }
+    entry.box.remove();
+  };
   for (const type of types.filter((t) => t.slot === slot)) {
     const box = document.createElement('span');
     box.className = 'widget';
@@ -23,7 +30,7 @@ export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: Widge
         widget = factory({ ...deps, element: box });
         if (instrument) widget.setInstrument(instrument);
         // 第一次換股票也成功了才算建好：之後換股票、關掉才會叫它（獨立查核第 1 輪）
-        built.push(widget);
+        built.push({ widget, box });
       } catch (error) {
         console.error('小元件建立失敗', type.module, type.id, error);
         try { widget?.dispose(); } catch (e) { console.error('小元件收不掉', e); }
@@ -37,15 +44,15 @@ export function mountWidgets(slot: WidgetSlot, element: HTMLElement, deps: Widge
   return {
     setInstrument(id) {
       instrument = id;
-      for (const w of built) {
-        try { w.setInstrument(id); } catch (error) { console.error('小元件換不了股票', error); }
+      for (const entry of [...built]) {
+        try { entry.widget.setInstrument(id); } catch (error) { console.error('小元件換不了股票，收掉', error); drop(entry); }
       }
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const w of built.splice(0)) {
-        try { w.dispose(); } catch (error) { console.error('小元件收不掉', error); }
+      for (const { widget } of built.splice(0)) {
+        try { widget.dispose(); } catch (error) { console.error('小元件收不掉', error); }
       }
       element.querySelectorAll(':scope > .widget').forEach((e) => e.remove());
     },

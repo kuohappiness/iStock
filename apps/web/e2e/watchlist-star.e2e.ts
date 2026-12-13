@@ -190,9 +190,19 @@ test('代號搜尋（Ctrl＋K）貼一串代號：列出認得幾檔，Enter 一
   await desk.page.keyboard.press('Enter');
   await until(() => serverList().then((l) => l['電子']), (items) => same(items, ['SIM:A020', 'SIM:A021']), '「電子」多了 A020、A021');
   await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-note')?.textContent === '已把 2 檔加進「電子」');
+  // 一檔新的、一檔已經在：連按兩次 Enter 只送一批，提示只算新加的那一檔
+  await desk.page.keyboard.insertText('A020 A022');
+  await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent === '認得 1 檔・已經在群組裡 1 檔・按 Enter 一次加進下面的群組');
+  await desk.page.keyboard.press('Enter');
+  await desk.page.keyboard.press('Enter');
+  await until(() => serverList().then((l) => l['電子']), (items) => same(items, ['SIM:A020', 'SIM:A021', 'SIM:A022']), '「電子」多了 A022');
+  await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-note')?.textContent === '已把 1 檔加進「電子」');
   // 再貼一次：兩檔都已經在了
   await desk.page.keyboard.insertText('A020 A021');
   await desk.page.waitForFunction(() => document.querySelector('dialog.palette .pl-caption')?.textContent === '認得 0 檔・已經在群組裡 2 檔');
+  // 一個代號加一個不是代號的字：照原本的搜尋（商品名稱裡可以有空白）
+  await desk.page.locator('dialog.palette .pl-input').fill('A020 模擬');
+  await desk.page.waitForFunction(() => !/認得/.test(document.querySelector('dialog.palette .pl-caption')?.textContent ?? ''));
   await desk.page.keyboard.press('Escape');
   assert.deepEqual(desk.errors, []);
 });

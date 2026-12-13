@@ -28,7 +28,9 @@ export async function clickStar(access: WatchlistAccess, id: InstrumentId): Prom
     // 沒有群組：自己建一個「自選股」再加，提示寫的就是這次真的加進去的那一組（不從清單猜：另一台可能同時也建了一組；獨立查核第 1 輪）
     const created = await addToNewGroup(access, id, '自選股');
     if (created.ok && created.groupId) return { kind: 'added', groupId: created.groupId, name: access.groups().find((g) => g.id === created.groupId)?.name ?? '自選股' };
-    // 另一台剛建了同名的群組：加進現在的第一組
+    // 群組建好了、加不進去：照實回失敗，不改加到別組（那可能是另一台剛建的；獨立查核第 2 輪）
+    if (created.groupId) return { kind: 'failed', reason: created.reason };
+    // 群組沒建成（例如另一台剛建了一組）：現在有群組了就加進目前的那一組
     groupId = access.current();
     if (groupId === undefined) return { kind: 'failed', reason: created.reason };
   }
@@ -64,10 +66,10 @@ export async function setInGroup(access: WatchlistAccess, id: InstrumentId, grou
   return access.remove(groupId, id);
 }
 
-/** 新增一個群組並把這一檔放進去。 */
+/** 新增一個群組並把這一檔放進去。群組建好了、這一檔加不進去時，失敗的結果也帶 groupId。 */
 export async function addToNewGroup(access: WatchlistAccess, id: InstrumentId, name: string): Promise<WatchlistResult & { groupId?: string }> {
   const created = await access.createGroup(name);
   if (!created.ok || !created.groupId) return created;
   const r = await access.add(created.groupId, id);
-  return r.ok || r.reason === 'duplicate' ? { ok: true, groupId: created.groupId } : r;
+  return r.ok || r.reason === 'duplicate' ? { ok: true, groupId: created.groupId } : { ...r, groupId: created.groupId };
 }

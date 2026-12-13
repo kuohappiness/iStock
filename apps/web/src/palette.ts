@@ -126,9 +126,12 @@ export function createPalette(deps: PaletteDeps): Palette {
   const render = () => {
     const query = input.value;
     const typed = query.trim() !== '';
-    if (splitCodes(query).length >= 2) {
+    // 一串代號：兩個以上認得的代號才算（商品名稱裡有空白的，例如「Sample Fund」，照原本的搜尋；獨立查核第 2 輪）
+    const codes = splitCodes(query);
+    if (codes.length >= 2 && codes.filter((c) => deps.watchlist.resolve(c)).length >= 2) {
       const group = deps.watchlist.groups().find((g) => g.id === groupSelect.value);
-      batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set([...(group?.items ?? []), ...(group?.removing ?? [])]));
+      // 等著移除、還藏著的那幾檔不算「已經在」：再加一次就是取消移除（和自選股面板一樣）
+      batch = parseCodes(query, (c) => deps.watchlist.resolve(c), new Set(group?.items ?? []));
       results = batch.fresh.flatMap((id) => { const i = deps.info(id); return i ? [i] : []; });
       active = 0;
       caption.textContent = `${pasteSummary(batch)}${batch.fresh.length ? '・按 Enter 一次加進下面的群組' : ''}`;
@@ -206,32 +209,54 @@ export function createPalette(deps: PaletteDeps): Palette {
     });
   };
 
-  /** 一串代號一次加進選的群組：一檔一檔送（和自選股面板一樣），被擋就停、寫出原因與已經加了幾檔。 */
+  /** 正在送一批（一次只送一批，Enter 再按不會再送一次；獨立查核第 2 輪）。 */
+  let batchRunning = false;
+  /** 第幾次打開：關掉再打開之後，上一批晚到的結果不清掉這一次打的字。 */
+  let openCount = 0;
+
+  /**
+   * 一串代號一次加進選的群組：一檔一檔送（和自選股面板一樣），被擋就停、寫出原因與已經加了幾檔。
+   * 群組在開始時就固定（沒有群組時先建一個，用建出來的那一組），中途那一組被刪掉（或正等著刪除）就停。
+   */
   const addBatch = async (ids: readonly InstrumentId[]) => {
-    let groupId = groupSelect.value || undefined;
-    const groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
+    if (batchRunning) return;
+    batchRunning = true;
+    const opened = openCount;
     const mine = ++adding;
     note.dataset.tone = '';
-    let done = 0;
-    for (const id of ids) {
-      if (mine === adding && ids.length >= 20) note.textContent = `加到第 ${done + 1} / ${ids.length} 檔…`;
-      const r = await deps.watchlist.add(groupId, id);
-      // 原本沒有群組：第一檔建了一組，後面的加進同一組
-      groupId ??= deps.watchlist.groups().find((g) => g.items.includes(id))?.id;
-      if (!r.ok && r.reason !== 'duplicate') {
-        if (mine !== adding) return;
-        note.dataset.tone = 'warn';
-        note.textContent = `加了 ${done} 檔，${deps.info(id)?.symbol ?? id} ${addFailureText(r.reason, groupName)}，後面的沒有加`;
-        render();
+    let added = 0;
+    let already = 0;
+    const say = (tone: string, text: string) => {
+      if (mine !== adding) return;
+      note.dataset.tone = tone;
+      note.textContent = text;
+    };
+    try {
+      let groupId = groupSelect.value || undefined;
+      let groupName = groupSelect.selectedOptions[0]?.text.replace(/（\d+）$/, '').replace(/（新建）$/, '') ?? '自選股';
+      if (groupId === undefined) {
+        const created = await deps.watchlist.createGroup('自選股');
+        if (!created.ok || !created.groupId) { say('warn', addFailureText(created.reason, '自選股')); return; }
+        groupId = created.groupId;
+        groupName = '自選股';
+      }
+      for (const id of ids) {
+        if (!deps.watchlist.groups().some((g) => g.id === groupId)) { say('warn', `加了 ${added} 檔，「${groupName}」已經被刪掉了，後面的沒有加`); return; }
+        if (ids.length >= 20) say('', `加到第 ${added + already + 1} / ${ids.length} 檔…`);
+        const r = await deps.watchlist.add(groupId, id);
+        if (r.ok) { added++; continue; }
+        // 另一台剛加了同一檔：不算這一批加的，接著加下一檔
+        if (r.reason === 'duplicate') { already++; continue; }
+        say('warn', `加了 ${added} 檔，${deps.info(id)?.symbol ?? id} ${addFailureText(r.reason, groupName)}，後面的沒有加`);
         return;
       }
-      done++;
+      say('ok', `已把 ${added} 檔加進「${groupName}」${already ? `（${already} 檔已經在了）` : ''}`);
+      // 打的字留著、整段選起來（接著打就換掉）：馬上再按 Enter 不會變成切到最近選過的那一檔
+      if (mine === adding && opened === openCount && dialog.open) input.select();
+    } finally {
+      batchRunning = false;
+      if (dialog.open) render();
     }
-    if (mine !== adding) return;
-    note.dataset.tone = 'ok';
-    note.textContent = `已把 ${done} 檔加進「${groupName}」`;
-    input.value = '';
-    render();
   };
 
   const move = (step: number) => {
@@ -247,7 +272,7 @@ export function createPalette(deps: PaletteDeps): Palette {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    if (batch) { if (batch.fresh.length) void addBatch(batch.fresh); return; }
+    if (batch) { if (batch.fresh.length && !e.repeat) void addBatch(batch.fresh); return; }
     const info = results[active];
     if (!info) return;
     if (e.shiftKey) addToWatchlist(info);
@@ -270,6 +295,7 @@ export function createPalette(deps: PaletteDeps): Palette {
 
   function open(): void {
     if (dialog.open) { input.select(); return; }
+    openCount++;
     input.value = '';
     note.textContent = '';
     keys.textContent = `Enter 切到連動群組 ${deps.activeLink()}・Shift+Enter 加進自選股・貼一串代號一次加・Esc 關閉`;

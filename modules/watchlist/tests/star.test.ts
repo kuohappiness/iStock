@@ -115,6 +115,20 @@ test('沒有任何群組時點 ☆、另一台同時也建了一組：提示寫�
   assert.deepEqual(r, { kind: 'added', groupId: 'new2', name: '自選股' });
 });
 
+test('沒有任何群組時點 ☆、群組建好了這一檔卻加不進去：照實回失敗，不改加到別的群組', async () => {
+  const t = fakeAccess([], { rejectAdd: (g) => (g === 'new1' ? 'unknownGroup' : undefined) });
+  // 另一台這時也建了一組
+  const create = t.access.createGroup.bind(t.access);
+  (t.access as { createGroup: typeof create }).createGroup = async (name) => {
+    const mine = await create(name);
+    await create('別台的');
+    return mine;
+  };
+  assert.deepEqual(await clickStar(t.access, T('9106')), { kind: 'failed', reason: 'unknownGroup' });
+  assert.deepEqual(groupsWith(t.access, T('9106')), []);
+  assert.ok(!t.calls.includes('add new2 TW:9106'));
+});
+
 test('加入被擋時回原因、☆ 還是空心；另一台剛加過（duplicate）當成實心、打開清單', async () => {
   const full = fakeAccess(three(), { current: 'g2', rejectAdd: () => 'tooManyItems' });
   assert.deepEqual(await clickStar(full.access, T('9102')), { kind: 'failed', reason: 'tooManyItems' });
