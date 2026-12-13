@@ -385,7 +385,38 @@ export interface PanelContext<Element = object> {
   select(instrument: InstrumentId, input: SwitchInput): void;
   /** 先抓那一檔的 K 線、用「預先載入」的用途訂閱（滑鼠停住或方向鍵移到那一列 100 毫秒後）。 */
   preload(instrument: InstrumentId): void;
+  /**
+   * 在這塊畫面（element）放別的模組提供給這個位置的小元件（自選股第 3 段，例如自選股的 ☆）：照說明書的 provides.widgets，
+   * 每個一塊、照模組的順序。面板只留位置、換股票時叫回傳的 setInstrument，不認得小元件的規則；關掉面板前叫 dispose。
+   */
+  widgets(slot: WidgetSlot, element: Element): WidgetHost;
 }
+
+/** 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。 */
+export type WidgetSlot = 'instrumentActions';
+
+/** 面板放好的那幾個小元件。 */
+export interface WidgetHost {
+  setInstrument(instrument: InstrumentId): void;
+  dispose(): void;
+}
+
+/** 主程式給小元件的：一塊畫面與裝置上的資料（和面板一樣，只是沒有連動群組與面板自己的設定）。 */
+export interface WidgetContext<Element = object> {
+  readonly element: Element;
+  readonly data: DeviceData;
+  readonly watchlist: WatchlistAccess;
+  readonly alerts: AlertAccess;
+  readonly layout: 'phone' | 'desktop';
+}
+
+/** 一個小元件：跟著放它的面板換股票、關掉。 */
+export interface Widget {
+  setInstrument(instrument: InstrumentId): void;
+  dispose(): void;
+}
+
+export type WidgetFactory<Element = object> = (context: WidgetContext<Element>) => Widget;
 
 export interface Panel {
   /** 換成這一檔（連動群組切換時呼叫）。 */

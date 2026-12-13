@@ -17,6 +17,7 @@ import type { TransferMode } from './edit-core.ts';
 import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
 import { createGroupTools, reasonText } from './groups.ts';
 import { snapText } from './live.ts';
+import { createStar } from './star.ts';
 import { parseCodes, pasteSummary, splitCodes } from './paste.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
@@ -849,3 +850,5 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 };
 
 export const panels = { watchlist: createWatchlist };
+/** ☆ 加入自選股（第 3 段）：個股的標題列放的小元件。 */
+export const widgets = { star: createStar };

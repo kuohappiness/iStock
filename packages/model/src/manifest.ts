@@ -21,7 +21,7 @@ export const CAPABILITIES = [
 /** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
 export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
-const ACTIVATION = /^(?:startup|(?:panel|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
+const ACTIVATION = /^(?:startup|(?:panel|widget|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
 /** 一個週期最多疊幾條線（docs/tasks/ma-lines.md 3.3）。 */
 export const MAX_LINES = 8;
@@ -35,6 +35,10 @@ const param = z.strictObject({
 });
 
 const panel = z.strictObject({ id: localId, title, linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
+/** 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）。 */
+export const WIDGET_SLOTS = ['instrumentActions'] as const;
+// 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
+const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
@@ -87,6 +91,7 @@ export const manifestSchema = z.strictObject({
   requires: z.array(z.strictObject({ type: z.string().min(1), v: z.int().min(0), mode: z.enum(['live', 'history', 'snapshot']) })).optional(),
   provides: z.strictObject({
     panels: z.array(panel).optional(),
+    widgets: z.array(widget).optional(),
     indicators: z.array(indicator).optional(),
     conditions: z.array(condition).optional(),
     commands: z.array(command).optional(),
@@ -124,6 +129,7 @@ export const manifestSchema = z.strictObject({
     else if (!credentialNames.has(p.slice('credentials:'.length))) add(['permissions', i], `provides.adapter.credentials 沒有 ${p.slice('credentials:'.length)}`);
   });
   if (new Set(m.permissions ?? []).size !== (m.permissions ?? []).length) add(['permissions'], '重複');
+  if (m.provides.widgets && !m.runsOn.includes('device')) add(['runsOn'], '小元件要跑在裝置上（runsOn 要有 device）');
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
   if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
   m.provides.themes?.forEach((t, i) => {
@@ -168,7 +174,7 @@ export const manifestSchema = z.strictObject({
   });
   if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
-  for (const kind of ['panels', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
+  for (const kind of ['panels', 'widgets', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();
     (m.provides[kind] ?? []).forEach((item, i) => {
       if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);
@@ -176,7 +182,7 @@ export const manifestSchema = z.strictObject({
     });
     ids[kind] = seen;
   }
-  const activationKind: Record<string, string> = { panel: 'panels', indicator: 'indicators', condition: 'conditions', command: 'commands' };
+  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', indicator: 'indicators', condition: 'conditions', command: 'commands' };
   m.activation.forEach((a, i) => {
     const [prefix, id] = a.split(':') as [string, string | undefined];
     const kind = activationKind[prefix];
@@ -210,7 +216,7 @@ export function checkManifest(value: unknown): { ok: true; manifest: Manifest } 
 
 /** 每一邊的進入點要匯出哪幾種（草案 6.2：用說明書裡的 id 當名稱）。 */
 const KINDS_BY_SIDE = {
-  device: ['panels', 'indicators', 'conditions', 'commands'],
+  device: ['panels', 'widgets', 'indicators', 'conditions', 'commands'],
   server: ['indicators', 'conditions'],
 } as const;
 

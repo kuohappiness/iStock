@@ -8,6 +8,7 @@ import { showLoadError } from '../load-error.ts';
 import { loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
+import { mountWidgets } from './widgets.ts';
 
 export interface HostDeps {
   center: DataCenter;
@@ -53,6 +54,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           },
           select: (instrument, input) => { if (link) deps.links.select(link, instrument, input); },
           preload: (instrument) => deps.center.preload(instrument),
+          widgets: (slot, target) => mountWidgets(slot, target, { data: deps.center, watchlist: deps.center.watchlist, alerts: deps.center.alerts, layout }),
         };
         panel = factory(context);
         const detach = link ? deps.links.attach(link, panel) : () => {};

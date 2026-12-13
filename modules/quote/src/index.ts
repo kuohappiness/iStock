@@ -1,5 +1,6 @@
 // 報價面板（docs/tasks/skeleton.md 5a 第 3 點）：名稱、成交價、漲跌、漲跌幅、開高低、量、資料時間；用快照時標出是幾點幾分的。
 // 「設提醒」打開主程式的設提醒視窗（第一批 4d 第 1 點）。
+// 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
 import { change, formatChange, formatClock, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
@@ -16,7 +17,9 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const title = el('div', 'qt-title');
   const name = el('span', 'qt-name', title);
   const symbol = el('span', 'qt-symbol', title);
-  const alert = el('button', phone ? 'qt-alert qt-bell' : 'qt-alert', title) as HTMLButtonElement;
+  const actions = el('span', 'qt-actions', title);
+  const widgets = context.widgets('instrumentActions', actions);
+  const alert = el('button', phone ? 'qt-alert qt-bell' : 'qt-alert', actions) as HTMLButtonElement;
   alert.type = 'button';
   if (phone) {
     alert.setAttribute('aria-label', '設到價提醒');
@@ -93,12 +96,14 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     setInstrument(id) {
       if (id === current) return;
       current = id;
+      widgets.setInstrument(id);
       unwatch();
       unwatch = context.data.watch([id], () => render());
       pendingPerf = true;
       schedule();
     },
     dispose() {
+      widgets.dispose();
       unwatch();
       cancelAnimationFrame(frame);
       root.replaceChildren();
