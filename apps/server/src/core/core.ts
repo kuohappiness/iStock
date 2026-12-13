@@ -615,12 +615,13 @@ export function createCore(options: CoreOptions): Core {
       if (d.tradingDay !== day || !(d.referencePrice > 0)) continue;
       const snapshot = previous.get(d.instrument);
       let prevClose: number | undefined;
-      if (snapshot && snapshot.tradingDay === prevDay) {
-        // 前一天的快照在記憶體裡：有成交就是它的收盤。沒有成交就不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價
-        // 調整今天的參考價（docs/tasks/results/skeleton.md 第 21 項），參考價變了不一定是除權息；真的事件由交易所的事件表補。
-        if (!(snapshot.volume > 0 && snapshot.last !== undefined)) continue;
+      if (snapshot && snapshot.tradingDay === prevDay && snapshot.volume > 0 && snapshot.last !== undefined) {
+        // 前一天有成交的快照在記憶體裡：它的收盤。
         prevClose = snapshot.last;
       } else {
+        // 記憶體裡沒有前一天有成交的快照（剛啟動，或只有換日時放的參考價、整天沒刷新到）：資料庫裡最後一根有成交的日 K
+        // 要正好是前一個交易日的才比。前一天沒成交的不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價調整今天的
+        // 參考價（docs/tasks/results/skeleton.md 第 21 項），變了不一定是除權息；真的事件由交易所的事件表補。
         const bar = await lastClose(d.instrument);
         if (bar && bar.tradingDay === prevDay) prevClose = bar.close;
       }

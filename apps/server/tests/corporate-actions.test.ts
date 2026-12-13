@@ -40,12 +40,15 @@ test('換日時從記憶體裡前一天收盤後的快照看出除權息：存�
 test('前一天整天沒成交（冷門股）：參考價和更早的收盤不一樣也不記（交易所用最後揭示的買賣價調整參考價）；前一天有成交的照記', async (t) => {
   // A002 前一天整天沒成交：記憶體裡前一天的快照量是 0；資料庫最後一根有成交的日 K 是 08-20，收盤 1.00。
   // 今天的參考價換成和 1.00 不一樣的數（等於交易所照前一天收盤時的最高買進價調整）。拿 08-20 的收盤比，就會記成假的除權息。
+  // A003 前一天有成交，但記憶體裡也只有量是 0 的快照（整天沒刷新到）；資料庫有前一天有成交的日 K（收盤 1.00）→ 照日 K 記。
   const quiet = 'SIM:A002';
+  const missed = 'SIM:A003';
   let adjusted = 0;
+  let missedRef = 0;
   const h = await startHarness({
     dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM,
     async beforeStart(storage) {
-      storage.enqueueBars([{ table: 'bar', bar: dailyBar(quiet, '2026-08-20', 100) }]);
+      storage.enqueueBars([{ table: 'bar', bar: dailyBar(quiet, '2026-08-20', 100) }, { table: 'bar', bar: dailyBar(missed, PREV_DAY, 100) }]);
       await storage.flush();
     },
     onAdapter(sim) {
@@ -55,14 +58,19 @@ test('前一天整天沒成交（冷門股）：參考價和更早的收盤不�
         if (!r.ok) return r;
         return { ok: true, value: r.value.map((s) => {
           // 量是 0；成交價留著（有的來源沒成交時也給一個價格，例如前一天的收盤），只看量。
-          return s.instrument === quiet ? { ...s, volume: 0 } : s;
+          return s.instrument === quiet || s.instrument === missed ? { ...s, volume: 0 } : s;
         }) };
       };
       const instruments = sim.instruments.bind(sim);
       sim.instruments = async () => {
         const r = await instruments();
         if (!r.ok) return r;
-        return { ok: true, value: { ...r.value, days: r.value.days.map((d) => (d.instrument === quiet && d.tradingDay === EVENT_DAY ? { ...d, referencePrice: (adjusted = d.referencePrice + 100) } : d)) } };
+        return { ok: true, value: { ...r.value, days: r.value.days.map((d) => {
+          if (d.tradingDay !== EVENT_DAY) return d;
+          if (d.instrument === quiet) return { ...d, referencePrice: (adjusted = d.referencePrice + 100) };
+          if (d.instrument === missed) return { ...d, referencePrice: (missedRef = d.referencePrice + 100) };
+          return d;
+        }) } };
       };
     },
   });
@@ -71,6 +79,7 @@ test('前一天整天沒成交（冷門股）：參考價和更早的收盤不�
   const before = h.core.snapshots.get(quiet);
   assert.equal(before?.tradingDay, PREV_DAY);
   assert.equal(before?.volume, 0, '前一天沒成交');
+  assert.equal(h.core.snapshots.get(missed)?.volume, 0, '整天沒刷新到');
   await h.advance(at('08:01:00', EVENT_DAY), 60_000_000);
   await h.waitFor(async () => (await h.storage.loadCorporateActions('SIM:A001')).length > 0);
   await h.settle();
@@ -78,6 +87,7 @@ test('前一天整天沒成交（冷門股）：參考價和更早的收盤不�
   assert.equal(h.core.snapshots.get(quiet)?.referencePrice, adjusted);
   assert.deepEqual(await h.storage.loadCorporateActions(quiet), [], '前一天沒成交的不記');
   assert.deepEqual((await h.storage.loadCorporateActions('SIM:A001')).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 52800, 50800]], '前一天有成交的照記');
+  assert.deepEqual((await h.storage.loadCorporateActions(missed)).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 100, missedRef]], '記憶體只有量是 0 的快照時看資料庫前一天的日 K');
   await h.stop();
 });
 
