@@ -523,7 +523,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `provides` 的項目 | 內容 |
 |---|---|
 | `panels` | 畫面模組的面板：`id`、`title`、`linkable`（會不會跟著連動群組切換個股，原則 7）、`devices`（適合 `desktop`、`tablet`、`phone` 哪些） |
-| `widgets` | 小元件：模組交給別的面板放的一小塊畫面（例如自選股的 ☆）：`id`、`title`、`slot`（放在哪個位置；現在只有 `instrumentActions`，個股的標題列）。放的面板只叫 SDK 的 `widgets(slot, element)` 留位置、換股票時告訴它，不認得小元件的規則（[自選股的規格 3.1](../tasks/watchlist-editing.md#31-誰負責什麼)）；進入點匯出 `widgets` |
+| `widgets` | 小元件：模組交給別的面板放的一小塊畫面（例如自選股的 ☆）：`id`、`title`、`slot`（放在哪個位置：`instrumentActions` 是個股的標題列，`instrumentNote` 是個股的標題下面一整行，例如自選股的備註）。放的面板只叫 SDK 的 `widgets(slot, element)` 留位置、換股票時告訴它，不認得小元件的規則（[自選股的規格 3.1](../tasks/watchlist-editing.md#31-誰負責什麼)）；進入點匯出 `widgets` |
 | `indicators` | 指標（原則 3，純計算）：`id`、`title`、`input`（通常是 `bar`）、`params`（每個參數的 `id`、`type`、`default`、`min`、`max`）、`outputs`（每條輸出的 `id`、`title`、建議的畫法 `plot`：`line`、`histogram`、`band`、`marker`，畫在哪裡 `place`：`overlay` 疊在主圖、`pane` 另開副圖）、`warmup`（要先有幾根 K 棒才算得出來，寫成參數的算式）；選填的 `short`（疊在 K 線上時的簡稱，例如 `MA`，圖上接參數寫成 `MA20`）與 `defaults`（每個週期預設疊哪幾條：`{ "intervals": ["1d"], "lines": [{ "period": 5 }] }`，週期寫 `1d`、`5m`，或 `minute` 全部的分 K、`*` 其他沒寫到的；一項最多 8 條，見[均線模組的規格](../tasks/ma-lines.md#32-說明書加的欄位)） |
 | `conditions` | 條件，選股掃描與到價提醒共用（原則 3）：`id`、`title`、`input`、`params`，輸出真假 |
 | `commands` | 指令：`id`、`title`、預設快捷鍵 `keys`（可省略） |
