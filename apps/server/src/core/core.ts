@@ -640,15 +640,18 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 舊的規則（2026-12-13 以前）前一天沒成交也拿更早的收盤比，記下的假事件只清一次（docs/tasks/results/skeleton.md 第 21 項）：
-   * 伺服器看出來的事件，前一個交易日那一檔沒有成交的拿掉。真的事件由交易所的事件表補（優先，伺服器看出來的蓋不掉它）。
+   * 伺服器看出來的事件，前一個交易日那一檔沒有成交的拿掉；前一個交易日一根日 K 都沒有的那幾天不動（分不出來）。
+   * 真的事件由交易所的事件表補（優先，伺服器看出來的蓋不掉它）。
    */
   const pruneNoTradeActions = async () => {
     if (await storage.getMarketMeta(PRUNED_NO_TRADE_ACTIONS)) return;
-    const prevDays: Record<TradingDay, TradingDay> = {};
-    for (const day of await storage.coreActionDays()) prevDays[day] = previousTradingDay(day);
-    const dropped = Object.keys(prevDays).length ? await storage.dropCoreActionsWithoutPrevTrade(prevDays) : 0;
+    const days = (await storage.coreActionDays()).map((day) => {
+      const prev = previousTradingDay(day);
+      return { day, prev, prevStart: localToMicros(venue, prev) };
+    });
+    const result = days.length ? await storage.dropCoreActionsWithoutPrevTrade(days) : { dropped: 0, uncovered: 0 };
     await storage.setMarketMeta(PRUNED_NO_TRADE_ACTIONS, '1');
-    log?.info('core.corporate-actions-pruned', { days: Object.keys(prevDays).length, dropped });
+    log?.info('core.corporate-actions-pruned', { days: days.length, ...result });
   };
 
   /** 換到這個交易日。 */

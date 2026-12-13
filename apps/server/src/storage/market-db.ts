@@ -322,18 +322,30 @@ export function coreActionDays(db: DatabaseSync): TradingDay[] {
   return (db.prepare("SELECT DISTINCT trading_day FROM corporate_action WHERE source = 'core' ORDER BY trading_day").all() as { trading_day: string }[]).map((r) => r.trading_day);
 }
 
+/** 一個要清的事件日：事件那天、前一個交易日與它的日 K 的 start（日 K 主鍵的一部分，直接定位那一根）。 */
+export interface PrevTradingDay { day: TradingDay; prev: TradingDay; prevStart: Micros }
+
 /**
  * 拿掉伺服器從參考價看出來、前一個交易日那一檔沒有成交（那天沒有量大於 0 的日 K）的事件（docs/tasks/results/skeleton.md 第 21 項：
- * 那種參考價是交易所照最後揭示的買賣價調整的，不是除權息）。prevDays：事件那天 → 前一個交易日。回傳拿掉的筆數；別的來源的不動。
+ * 那種參考價是交易所照最後揭示的買賣價調整的，不是除權息）。別的來源的不動。
+ * 前一個交易日的日 K 一根都沒有（行事曆沒列的颱風假，或那天的資料還沒補進來）的那幾天整天不動：分不出那一檔是不是真的沒成交。
+ * 回傳拿掉的筆數與因為那天沒有資料而不動的天數。
  */
-export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, prevDays: Readonly<Record<TradingDay, TradingDay>>): number {
+export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, days: readonly PrevTradingDay[]): { dropped: number; uncovered: number } {
+  // 有日 K 的商品（水位）逐一照主鍵找那一天的日 K，找到一根就算那天有資料。
+  const covered = db.prepare(`SELECT EXISTS (SELECT 1 FROM watermark w JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
+    WHERE w.interval = '1d' AND b.trading_day = ? AND b.volume > 0) AS covered`);
   const drop = db.prepare(`DELETE FROM corporate_action WHERE source = 'core' AND trading_day = ? AND NOT EXISTS (
-    SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.trading_day = ? AND b.volume > 0)`);
+    SELECT 1 FROM bar b WHERE b.instrument = corporate_action.instrument AND b.interval = '1d' AND b.start = ? AND b.trading_day = ? AND b.volume > 0)`);
   let dropped = 0;
+  let uncovered = 0;
   inTransaction(db, () => {
-    for (const [day, prev] of Object.entries(prevDays)) dropped += Number(drop.run(day, prev).changes);
+    for (const d of days) {
+      if (!(covered.get(d.prevStart, d.prev) as { covered: number }).covered) { uncovered++; continue; }
+      dropped += Number(drop.run(d.day, d.prevStart, d.prev).changes);
+    }
   });
-  return dropped;
+  return { dropped, uncovered };
 }
 
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }

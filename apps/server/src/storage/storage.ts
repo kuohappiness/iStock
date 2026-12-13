@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
+import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, PrevTradingDay, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
@@ -87,8 +87,8 @@ export interface Storage {
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
   /** 伺服器從參考價看出來的事件有哪幾天。 */
   coreActionDays(): Promise<TradingDay[]>;
-  /** 拿掉伺服器看出來、前一個交易日那一檔沒有成交的事件（prevDays：事件那天 → 前一個交易日）；回傳筆數。 */
-  dropCoreActionsWithoutPrevTrade(prevDays: Readonly<Record<TradingDay, TradingDay>>): Promise<number>;
+  /** 拿掉伺服器看出來、前一個交易日那一檔沒有成交的事件；那天一根日 K 都沒有的整天不動（market-db 的 dropCoreActionsWithoutPrevTrade）。 */
+  dropCoreActionsWithoutPrevTrade(days: readonly PrevTradingDay[]): Promise<{ dropped: number; uncovered: number }>;
   /** 歷史資料的來源（交易所、K 棒資料模組）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
   /**
@@ -426,7 +426,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
     lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
     coreActionDays: () => request({ type: 'actions.core-days' }),
-    dropCoreActionsWithoutPrevTrade: (prevDays) => request({ type: 'actions.drop-core-without-prev-trade', prevDays: { ...prevDays } }),
+    dropCoreActionsWithoutPrevTrade: (days) => request({ type: 'actions.drop-core-without-prev-trade', days: [...days] }),
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
     pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),

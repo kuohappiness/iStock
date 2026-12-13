@@ -67,7 +67,7 @@ function handle(message: WriterRequest): unknown {
     case 'actions.load': return loadCorporateActions(market, message.instrument);
     case 'daily.last-closes': return lastDailyCloses(market, message.before);
     case 'actions.core-days': return coreActionDays(market);
-    case 'actions.drop-core-without-prev-trade': return dropCoreActionsWithoutPrevTrade(market, message.prevDays);
+    case 'actions.drop-core-without-prev-trade': return dropCoreActionsWithoutPrevTrade(market, message.days);
     case 'history.bars': return importDailyBars(market, message.bars);
     case 'history.minute': return importHistoryBars(market, message.bars, '1m', { replaceCore: message.replaceCore });
     case 'market.meta.get': return getMarketMeta(market, message.key);
