@@ -251,7 +251,10 @@ test('3-13 兩台裝置同時改，最後兩台和伺服器的清單一樣', asy
       const groups = new Map<string, WatchlistGroup>(copy.list.groups.map((g) => [g.id, g]));
       for (const id of change.deleted) groups.delete(id);
       for (const g of change.groups) groups.set(g.id, g);
-      copy.list = { format: copy.list.format, groupsRevision: change.groupsRevision, groups: change.order.map((id, position) => ({ ...groups.get(id)!, position })) };
+      // 備註（第 4 段）：推來的那幾檔換掉，null 是刪掉
+      const notes = { ...copy.list.notes };
+      for (const [id, note] of Object.entries(change.notes ?? {})) { if (note === null) delete notes[id]; else notes[id] = note; }
+      copy.list = { format: copy.list.format, groupsRevision: change.groupsRevision, groups: change.order.map((id, position) => ({ ...groups.get(id)!, position })), notes };
     });
     return copy;
   };
@@ -264,10 +267,18 @@ test('3-13 兩台裝置同時改，最後兩台和伺服器的清單一樣', asy
     ...Array.from({ length: 30 }, (_, i) => send(i % 2 ? 'dev-a' : 'dev-b', { op: 'add', groupId: i % 3 ? 'ga' : 'gb', instrument: `SIM:A${String(i + 1).padStart(3, '0')}` })),
     send('dev-a', { op: 'remove', groupId: 'ga', instrument: 'SIM:A002' }),
     send('dev-b', { op: 'renameGroup', groupId: 'gb', revision: 0, name: 'B 改名' }),
+    // 同一檔兩台同時寫備註（後到的為準）、另一檔寫了又刪
+    send('dev-a', { op: 'setNote', instrument: 'SIM:A001', note: 'A 寫的' }),
+    send('dev-b', { op: 'setNote', instrument: 'SIM:A001', note: 'B 寫的' }),
+    send('dev-a', { op: 'setNote', instrument: 'SIM:A003', note: '寫了又刪' }),
+    send('dev-b', { op: 'setNote', instrument: 'SIM:A003', note: '' }),
+    send('dev-b', { op: 'setNote', instrument: 'SIM:A004', note: '留著' }),
   ]);
   const server = await service.get();
   assert.deepEqual(a.list, server);
   assert.deepEqual(b.list, server);
+  assert.equal(server.notes?.['SIM:A004'], '留著');
+  assert.ok(!('SIM:A003' in (server.notes ?? {})));
 });
 
 test('3-13 滿額的清單（50 個群組 × 500 檔）用 GET /api/watchlist 拿得到', async (t) => {

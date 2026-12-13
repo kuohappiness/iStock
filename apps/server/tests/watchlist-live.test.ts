@@ -301,7 +301,7 @@ test('setLive：存在使用者資料、推給每一台；不加群組的 revisi
   assert.equal(apply('r1', { op: 'renameGroup', groupId: 'g1', revision: before.revision, name: '觀察二' }).ok, true);
 });
 
-test('WL-2-5 第 4 版的使用者資料升到第 5 版：升級前有備份，每一組都是自動，自選股的內容、順序與版本都不變', async (t) => {
+test('WL-2-5 第 4 版的使用者資料升到第 5 版（之後的版本）：升級前有備份，每一組都是自動，自選股的內容、順序與版本都不變', async (t) => {
   const dir = tempDir(t);
   const path = join(dir, 'userdata.sqlite');
   const v4 = await openUserdata(path, { now, migrations: MIGRATIONS.slice(0, 4) });
@@ -311,15 +311,16 @@ test('WL-2-5 第 4 版的使用者資料升到第 5 版：升級前有備份，�
   v4.db.close();
   const opened = await openUserdata(path, { now });
   closeBeforeRemoving(dir, async () => opened.db.close());
-  assert.equal(USERDATA_FORMAT, 5);
+  assert.ok(USERDATA_FORMAT >= 5);
   assert.equal(opened.upgradedFrom, 4);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   assert.deepEqual(userdataStore(opened.db).getWatchlist(), {
-    format: 5, groupsRevision: 5,
+    format: USERDATA_FORMAT, groupsRevision: 5,
     groups: [
       { id: 'g1', name: '電子', position: 0, revision: 7, live: 'auto', items: [sym(3), sym(1)] },
       { id: 'g2', name: '🚀 觀察', position: 1, revision: 2, live: 'auto', items: [sym(2)] },
     ],
+    notes: {},
   });
   const backup = new DatabaseSync(opened.backupPath, { readOnly: true });
   assert.equal((backup.prepare("SELECT value FROM meta WHERE key = 'format'").get() as { value: string }).value, '4', '備份是第 4 版');

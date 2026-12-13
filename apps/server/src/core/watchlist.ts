@@ -112,7 +112,8 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
         for (const listener of listeners) {
           try { listener(change); } catch (error) { options.log?.error('watchlist.listener-failed', error); }
         }
-        await refresh();
+        // 只改了備註（第 4 段）：群組與股票沒變，不用重拿清單、重排名額
+        if (!applied.result.changedNotes?.length) await refresh();
       }
       return applied.result;
     },

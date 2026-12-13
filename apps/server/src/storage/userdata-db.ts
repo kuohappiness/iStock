@@ -14,6 +14,8 @@
 // 第 4 版（docs/tasks/ma-lines.md）加上跟著人走的設定（user_setting）：K 線每個週期的線這類，每台裝置都一樣的設定。
 // 第 5 版（docs/tasks/watchlist-editing.md 第 2 段）在群組加上即時設定（live：auto、always、snapshot）：只加一欄、預設 auto，
 // 原本的群組與股票不動。
+// 第 6 版（docs/tasks/watchlist-editing.md 第 4 段）加上每一檔的備註（watchlist_note）：跟著股票走、不屬於哪一組，從群組移除也還在。
+// 只多一張表，原本的群組與股票不動。備註的字是個人的資料：不寫進 log、不記進做過的指令（watchlist_op 只記改了哪幾檔）。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -163,9 +165,19 @@ const SCHEMA_V5 = `
 ALTER TABLE watchlist_group ADD COLUMN live TEXT NOT NULL DEFAULT 'auto';
 `;
 
+/** 每一檔的備註（第 4 段）：一檔一列，刪掉就是刪那一列；舊的檔升上來沒有備註。 */
+const SCHEMA_V6 = `
+CREATE TABLE watchlist_note (
+  instrument TEXT PRIMARY KEY,
+  note TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
 /** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
 export const MIGRATIONS: readonly Migration[] = [
   (db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3), (db) => db.exec(SCHEMA_V4), (db) => db.exec(SCHEMA_V5),
+  (db) => db.exec(SCHEMA_V6),
 ];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 
@@ -263,7 +275,7 @@ export interface CommandEnvelope {
 import type { CommandResult } from '@istock/model';
 export type { CommandResult, RejectCode } from '@istock/model';
 import type { Alert, AlertEvent, AlertPushState, AlertResult } from '@istock/model';
-import { checkUserSetting, isGroupLive, USER_SETTING_LIMITS } from '@istock/model';
+import { checkNote, checkUserSetting, isGroupLive, NOTE_LIMITS, USER_SETTING_LIMITS } from '@istock/model';
 import type { GroupLive } from '@istock/model';
 import type { UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
 
@@ -323,6 +335,9 @@ function checkShape(command: unknown): RejectCode | undefined {
       return isRevision(c.revision) && isStringArray(c.groupIds, LIMITS.groups) ? undefined : 'badCommand';
     case 'setLive':
       return isValidId(c.groupId) && isGroupLive(c.live) ? undefined : 'badCommand';
+    case 'setNote':
+      if (!isValidInstrument(c.instrument)) return 'badInstrument';
+      return checkNote(c.note);
     default:
       return 'badCommand';
   }
@@ -481,6 +496,11 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
     rename: db.prepare('UPDATE watchlist_group SET name = ?, revision = revision + 1, updated_at = ? WHERE id = ?'),
     deleteGroup: db.prepare('DELETE FROM watchlist_group WHERE id = ?'),
     setLive: db.prepare('UPDATE watchlist_group SET live = ?, updated_at = ? WHERE id = ?'),
+    notes: db.prepare('SELECT instrument, note FROM watchlist_note ORDER BY instrument'),
+    note: db.prepare('SELECT note FROM watchlist_note WHERE instrument = ?'),
+    noteCount: db.prepare('SELECT count(*) AS n FROM watchlist_note'),
+    putNote: db.prepare('INSERT INTO watchlist_note (instrument, note, updated_at) VALUES (?, ?, ?) ON CONFLICT (instrument) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at'),
+    deleteNote: db.prepare('DELETE FROM watchlist_note WHERE instrument = ?'),
     setGroupPosition: db.prepare('UPDATE watchlist_group SET position = ? WHERE id = ?'),
     groupIds: db.prepare('SELECT id FROM watchlist_group ORDER BY position, id'),
     groupsRevision: db.prepare("SELECT value FROM meta WHERE key = 'groups_revision'"),
@@ -553,8 +573,10 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
   const renumberItems = (groupId: string, instruments: readonly string[]) => instruments.forEach((instrument, i) => q.setItemPosition.run(i, groupId, instrument));
   const currentGroupIds = () => (q.groupIds.all() as { id: string }[]).map((r) => r.id);
 
-  /** 照指令改；被拒絕時丟出 Reject。回傳改過的與刪掉的群組。 */
-  const run = (command: WatchlistCommand, now: Micros): { changed: string[]; deleted: string[] } => {
+  const noteOf = (instrument: string) => (q.note.get(instrument) as { note: string } | undefined)?.note;
+
+  /** 照指令改；被拒絕時丟出 Reject。回傳改過的與刪掉的群組（備註改了的那幾檔放在 notes）。 */
+  const run = (command: WatchlistCommand, now: Micros): { changed: string[]; deleted: string[]; notes?: InstrumentId[] } => {
     const requireGroup = (id: string) => {
       const row = q.group.get(id) as { id: string; name: string; revision: number } | undefined;
       if (!row) throw new Reject('unknownGroup');
@@ -617,6 +639,17 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         q.setLive.run(command.live, now, command.groupId);
         return { changed: [command.groupId], deleted: [] };
       }
+      case 'setNote': {
+        // 不看群組：備註跟著股票走，不在任何一組的股票也可以有（從群組移除時不刪，加回來還在）
+        const before = noteOf(command.instrument);
+        if ((before ?? '') === command.note) return { changed: [], deleted: [] };
+        if (command.note === '') q.deleteNote.run(command.instrument);
+        else {
+          if (before === undefined && Number((q.noteCount.get() as { n: number }).n) >= NOTE_LIMITS.notes) throw new Reject('tooManyNotes');
+          q.putNote.run(command.instrument, command.note, now);
+        }
+        return { changed: [], deleted: [], notes: [command.instrument] };
+      }
       case 'reorderGroups': {
         if (command.revision !== groupsRevision()) throw new Reject('staleRevision');
         if (!sameSet(command.groupIds, currentGroupIds())) throw new Reject('notSameItems');
@@ -637,7 +670,9 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       }
       const groups = (q.groups.all() as { id: string; name: string; position: number; revision: number; live: string }[])
         .map((g) => ({ id: g.id, name: g.name, position: Number(g.position), revision: Number(g.revision), live: liveOf(g.live), items: items.get(g.id) ?? [] }));
-      return { format: USERDATA_FORMAT, groupsRevision: groupsRevision(), groups };
+      const notes: Record<InstrumentId, string> = {};
+      for (const row of q.notes.all() as { instrument: string; note: string }[]) notes[row.instrument] = row.note;
+      return { format: USERDATA_FORMAT, groupsRevision: groupsRevision(), groups, notes };
     },
 
     apply(envelope, now) {
@@ -649,8 +684,8 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       db.exec('BEGIN IMMEDIATE');
       try {
         if (shape) throw new Reject(shape);
-        const { changed, deleted } = run(envelope.command, now);
-        result = { ok: true, changedGroups: changed, deletedGroups: deleted, groupsRevision: groupsRevision() };
+        const { changed, deleted, notes } = run(envelope.command, now);
+        result = { ok: true, changedGroups: changed, deletedGroups: deleted, groupsRevision: groupsRevision(), ...(notes ? { changedNotes: notes } : {}) };
         q.insertOp.run(envelope.opId, envelope.deviceId, JSON.stringify(result), now);
         db.exec('COMMIT');
       } catch (error) {
@@ -669,7 +704,13 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
         const group = readGroup(id);
         if (group) groups.push(group);
       }
-      return { groupsRevision: groupsRevision(), order: currentGroupIds(), groups, deleted: [...result.deletedGroups] };
+      const change: WatchlistChange = { groupsRevision: groupsRevision(), order: currentGroupIds(), groups, deleted: [...result.deletedGroups] };
+      if (result.changedNotes?.length) {
+        const notes: Record<InstrumentId, string | null> = {};
+        for (const instrument of result.changedNotes) notes[instrument] = noteOf(instrument) ?? null;
+        change.notes = notes;
+      }
+      return change;
     },
 
     pruneOps(now) {
