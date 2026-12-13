@@ -20,8 +20,18 @@ test('WL-3-3 報價面板與手機版面的程式裡沒有自選股的規則：�
   assert.doesNotMatch(phone, /\bcenter\b/, '手機版面不直接拿資料中心（交給面板的是 deps）');
 });
 
-test('說明書：自選股模組把 ☆ 交給個股的標題列，載入時機寫了 widget:star', () => {
+test('說明書：自選股模組把 ☆ 交給個股的標題列、備註交給標題下面（第 4 段），載入時機都寫了', () => {
   const manifest = JSON.parse(readFileSync(new URL('modules/watchlist/manifest.json', repo), 'utf8'));
-  assert.deepEqual(manifest.provides.widgets, [{ id: 'star', title: '加入自選股', slot: 'instrumentActions' }]);
+  assert.deepEqual(manifest.provides.widgets, [
+    { id: 'star', title: '加入自選股', slot: 'instrumentActions' },
+    { id: 'note', title: '備註', slot: 'instrumentNote' },
+  ]);
   assert.ok(manifest.activation.includes('widget:star'));
+  assert.ok(manifest.activation.includes('widget:note'));
+});
+
+test('報價面板在標題下面留一整行給小元件（自選股第 4 段的備註），一樣不認得自選股的規則', () => {
+  const quote = read('modules/quote/src/');
+  assert.match(quote, /context\.widgets\('instrumentNote', /);
+  assert.doesNotMatch(quote, /access\.note|setNote|\.wl-note/);
 });

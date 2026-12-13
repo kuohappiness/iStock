@@ -110,7 +110,7 @@ const phoneMark = (id: string) => pwl().locator(`tr[data-instrument="${id}"] .wl
 const markLabel = async (id: string) => ((await phoneMark(id).isHidden()) ? '' : (await phoneMark(id).getAttribute('aria-label')) ?? '');
 
 test('WL-4-1 電腦用右鍵寫備註：手機那一列股名旁邊出現小記號（全文在標籤裡）；從群組移除再加回來，記號還在', async () => {
-  const editor = desk.page.locator('dialog.wl-note-editor');
+  const editor = desk.page.locator('dialog.wl-note-editor[open]');
   await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click({ button: 'right' });
   await desk.page.locator('.wl-menu .wl-menu-note').click();
   await editor.waitFor({ state: 'visible' });
@@ -138,6 +138,44 @@ test('WL-4-1 電腦用右鍵寫備註：手機那一列股名旁邊出現小記�
   await editor.waitFor({ state: 'hidden' });
 });
 
+test('WL-4-1 個股頁的標題下面寫著完整的一句；沒寫過的是「＋ 備註」；點了打開編輯框，改了那一行跟著變；電腦的報價面板也有', async () => {
+  const p = phone.page;
+  const line = p.locator('.phone-stock [data-panel="quote"] .wl-note-line');
+  await pwl().locator('tr[data-instrument="SIM:A002"] .wl-c-name').tap();
+  await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A002');
+  await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+  await until(() => line.textContent(), (v) => v === NOTE, '個股頁標題下面的全文');
+  // 在標題（股名那一列）下面、成交價上面
+  const title = (await p.locator('.phone-stock .qt-title').boundingBox())!;
+  const box = (await line.boundingBox())!;
+  const price = (await p.locator('.phone-stock .qt-price-row').boundingBox())!;
+  assert.ok(box.y >= title.y + title.height - 1 && box.y + box.height <= price.y + 1, `位置：${JSON.stringify({ title, box, price })}`);
+  // 點了打開編輯框，改一句
+  await line.tap();
+  const editor = p.locator('dialog.wl-note-editor[open]');
+  await editor.waitFor({ state: 'visible' });
+  assert.equal(await editor.locator('textarea').inputValue(), NOTE);
+  await editor.locator('textarea').fill('個股頁改的');
+  await editor.locator('.wl-note-save').tap();
+  await editor.waitFor({ state: 'hidden' });
+  await until(() => line.textContent(), (v) => v === '個股頁改的', '改了之後那一行');
+  // 電腦：報價面板換到 A002 也看得到（換股票用點自選股那一列）
+  await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click();
+  const deskLine = desk.page.locator('[data-panel="quote"] .wl-note-line');
+  await until(() => deskLine.first().textContent(), (v) => v === '個股頁改的', '電腦報價面板的那一行');
+  // 換到沒寫過的一檔：淡淡的「＋ 備註」
+  await p.locator('.phone-back').tap();
+  await pwl().locator('tr[data-instrument="SIM:A001"] .wl-c-name').tap();
+  await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A001');
+  await until(() => line.textContent(), (v) => v === '＋ 備註', '沒寫過的那一檔');
+  assert.equal(await line.evaluate((b) => b.classList.contains('empty')), true);
+  // 放回原來那一句，後面的測試照舊
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A002', note: NOTE }]))[0]!.ok);
+  await p.locator('.phone-back').tap();
+  await p.waitForFunction(() => document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+  assert.deepEqual([...desk.errors, ...phone.errors], []);
+});
+
 test('WL-4-2 手機長按寫備註：101 個字「完成」按不下去、寫出原因；改回 100 個字存得進去；清空再按完成就刪掉；伺服器的輸出沒有備註的字', async () => {
   const p = phone.page;
   const row = pwl().locator('tr[data-instrument="SIM:A003"]');
@@ -153,7 +191,7 @@ test('WL-4-2 手機長按寫備註：101 個字「完成」按不下去、寫出
     tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
   }, pos);
   await p.locator('.wl-menu .wl-menu-note').tap();
-  const editor = p.locator('dialog.wl-note-editor');
+  const editor = p.locator('dialog.wl-note-editor[open]');
   await editor.waitFor({ state: 'visible' });
   const over = '長'.repeat(101);
   await editor.locator('textarea').fill(over);
@@ -208,7 +246,7 @@ async function phoneNoteEditor(id: string): Promise<void> {
     tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 21, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
   }, pos);
   await p.locator('.wl-menu .wl-menu-note').tap();
-  await p.locator('dialog.wl-note-editor').waitFor({ state: 'visible' });
+  await p.locator('dialog.wl-note-editor[open]').waitFor({ state: 'visible' });
 }
 
 const serverNote = (page: Page, id: string) => page.evaluate(async (x) => {
@@ -223,7 +261,7 @@ test('手上的備註是舊的（另一台剛改、推播還沒到）時按完�
   try {
     assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A004', note: '乙' }]))[0]!.ok);
     await phoneNoteEditor('SIM:A004');
-    const editor = phone.page.locator('dialog.wl-note-editor');
+    const editor = phone.page.locator('dialog.wl-note-editor[open]');
     assert.equal(await editor.locator('textarea').inputValue(), '甲', '手機手上還是舊的');
     await editor.locator('.wl-note-save').tap();
     await editor.waitFor({ state: 'hidden' });
@@ -237,7 +275,7 @@ test('手上的備註是舊的（另一台剛改、推播還沒到）時按完�
 
 test('按完成後等回覆的期間：輸入框不能再打字、寫「儲存中…」；回覆到了才關（獨立查核第 1 輪 6）', async () => {
   phoneHoldsResults = true;
-  const editor = phone.page.locator('dialog.wl-note-editor');
+  const editor = phone.page.locator('dialog.wl-note-editor[open]');
   try {
     await phoneNoteEditor('SIM:A005');
     await editor.locator('textarea').fill('慢慢存');
@@ -258,7 +296,7 @@ test('打開時就是空的編輯框直接按完成：什麼都不送，另一�
   try {
     assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A006', note: '電腦剛寫的' }]))[0]!.ok);
     await phoneNoteEditor('SIM:A006');
-    const editor = phone.page.locator('dialog.wl-note-editor');
+    const editor = phone.page.locator('dialog.wl-note-editor[open]');
     assert.equal(await editor.locator('textarea').inputValue(), '', '手機手上還沒有');
     await editor.locator('.wl-note-save').tap();
     await editor.waitFor({ state: 'hidden' });
@@ -276,7 +314,7 @@ test('打開時是空的、開著的期間另一台的備註推到了：打字�
   assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A005', note: '' }]))[0]!.ok);
   await until(() => markLabel('SIM:A005'), (v) => v === '', '手機上的記號拿掉了');
   await phoneNoteEditor('SIM:A005');
-  const editor = phone.page.locator('dialog.wl-note-editor');
+  const editor = phone.page.locator('dialog.wl-note-editor[open]');
   const textarea = editor.locator('textarea');
   assert.equal(await textarea.inputValue(), '');
   assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A005', note: '開著時推到的' }]))[0]!.ok);

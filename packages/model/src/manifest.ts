@@ -35,8 +35,11 @@ const param = z.strictObject({
 });
 
 const panel = z.strictObject({ id: localId, title, linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
-/** 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）。 */
-export const WIDGET_SLOTS = ['instrumentActions'] as const;
+/**
+ * 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。
+ */
+export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote'] as const;
 // 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 const indicator = z.strictObject({

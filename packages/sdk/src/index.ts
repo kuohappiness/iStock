@@ -400,8 +400,11 @@ export interface PanelContext<Element = object> {
   widgets(slot: WidgetSlot, element: Element): WidgetHost;
 }
 
-/** 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。 */
-export type WidgetSlot = 'instrumentActions';
+/**
+ * 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
+ */
+export type WidgetSlot = 'instrumentActions' | 'instrumentNote';
 
 /** 面板放好的那幾個小元件。 */
 export interface WidgetHost {

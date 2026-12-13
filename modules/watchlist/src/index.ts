@@ -20,6 +20,7 @@ import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-
 import { createGroupTools, reasonText } from './groups.ts';
 import { snapText } from './live.ts';
 import { createNoteEditor, noteMark, setNoteMark } from './note.ts';
+import { createNoteLine } from './note-line.ts';
 import { createStar } from './star.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
@@ -920,4 +921,4 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
 export const panels = { watchlist: createWatchlist };
 /** ☆ 加入自選股（第 3 段）：個股的標題列放的小元件。 */
-export const widgets = { star: createStar };
+export const widgets = { star: createStar, note: createNoteLine };

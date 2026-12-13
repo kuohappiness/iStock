@@ -268,3 +268,8 @@
 .wl-sheet-summary:empty { display: none; }
 .wl-sheet-summary[data-dir="up"] { color: var(--up); }
 .wl-sheet-summary[data-dir="down"] { color: var(--down); }
+/* 個股頁標題下面的備註那一行（第 4 段）：淡色底；沒寫過的是淡淡的「＋ 備註」 */
+.wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); border: none; border-radius: var(--radius-sm); background: var(--selected-bg); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
+.wl-note-line[hidden] { display: none; }
+.wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
+.wl-note-line-phone { min-height: 32px; }

@@ -35,3 +35,7 @@
 .qt-phone .qt-flags { margin: 0; padding: 0 var(--space-2xl); min-height: 0; }
 .qt-phone .qt-flags:empty { display: none; }
 .qt-grid[hidden] { display: none; }
+/* 標題下面的一整行（instrumentNote）：自選股的備註放這裡；沒有小元件時不佔高度 */
+.qt-note:empty { display: none; }
+.qt-note > .widget { display: block; }
+.qt-phone .qt-note { padding: 0 var(--space-2xl) var(--space-xs); }
