@@ -12,6 +12,11 @@ let server: E2EServer;
 let browser: Browser;
 let phone: { context: BrowserContext; page: Page; errors: string[] };
 let desk: { context: BrowserContext; page: Page; errors: string[] };
+/** 手機現在收不收得到伺服器推的自選股變動、自己送的指令的回覆（扣住的話，做出「推播還沒到」「回覆晚到」）。 */
+let phoneHears = true;
+let phoneHoldsResults = false;
+const held: string[] = [];
+let release: (() => void) | undefined;
 /** 自編、一看就知道是測試的字：之後在伺服器的輸出裡找。 */
 const NOTE = '端對端測試的備註甲乙';
 
@@ -59,6 +64,16 @@ before(async () => {
   assert.ok((await commands(desk.page, list)).every((r) => r.ok));
   await desk.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
   phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
+  await phone.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => {
+      if (typeof m === 'string' && ((m.includes('"watchlist.change"') && !phoneHears) || (m.includes('"watchlist.result"') && phoneHoldsResults))) { held.push(m); return; }
+      ws.send(m);
+    });
+    ws.onMessage((m) => upstream.send(m));
+    release = () => { for (const m of held.splice(0)) ws.send(m); };
+  });
+  await phone.page.reload();
   await phone.page.waitForSelector('.phone-list [data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
 });
 after(async () => {
@@ -157,6 +172,66 @@ test('WL-4-2 手機長按寫備註：101 個字「完成」按不下去、寫出
   assert.deepEqual([...desk.errors, ...phone.errors], []);
 });
 
+/** 手機長按一列（0.6 秒）打開選單，點「備註…」。 */
+async function phoneNoteEditor(id: string): Promise<void> {
+  const p = phone.page;
+  const row = pwl().locator(`tr[data-instrument="${id}"]`);
+  const box = (await row.boundingBox())!;
+  const pos = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 21, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.waitForTimeout(600);
+  await p.locator('.wl-menu').waitFor({ state: 'visible' });
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 21, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.locator('.wl-menu .wl-menu-note').tap();
+  await p.locator('dialog.wl-note-editor').waitFor({ state: 'visible' });
+}
+
+const serverNote = (page: Page, id: string) => page.evaluate(async (x) => {
+  const res = await fetch('/api/watchlist', { cache: 'no-store' });
+  return ((await res.json()) as { notes?: Record<string, string> }).notes?.[x];
+}, id);
+
+test('手上的備註是舊的（另一台剛改、推播還沒到）時按完成：照樣送到伺服器，存的是這台確認的那一句（獨立查核第 1 輪 1）', async () => {
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A004', note: '甲' }]))[0]!.ok);
+  await until(() => markLabel('SIM:A004'), (v) => v === '備註：甲', '手機收到「甲」');
+  phoneHears = false;
+  try {
+    assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A004', note: '乙' }]))[0]!.ok);
+    await phoneNoteEditor('SIM:A004');
+    const editor = phone.page.locator('dialog.wl-note-editor');
+    assert.equal(await editor.locator('textarea').inputValue(), '甲', '手機手上還是舊的');
+    await editor.locator('.wl-note-save').tap();
+    await editor.waitFor({ state: 'hidden' });
+    assert.equal(await serverNote(desk.page, 'SIM:A004'), '甲', '伺服器存的是手機確認的那一句');
+  } finally {
+    phoneHears = true;
+    release?.();
+  }
+  await until(() => markLabel('SIM:A004'), (v) => v === '備註：甲', '手機最後也是「甲」');
+});
+
+test('按完成後等回覆的期間：輸入框不能再打字、寫「儲存中…」；回覆到了才關（獨立查核第 1 輪 6）', async () => {
+  phoneHoldsResults = true;
+  const editor = phone.page.locator('dialog.wl-note-editor');
+  try {
+    await phoneNoteEditor('SIM:A005');
+    await editor.locator('textarea').fill('慢慢存');
+    await editor.locator('.wl-note-save').tap();
+    await until(() => editor.locator('.wl-note-status').textContent(), (v) => v === '儲存中…', '儲存中');
+    assert.equal(await editor.locator('textarea').evaluate((el) => (el as HTMLTextAreaElement).readOnly), true);
+    assert.equal(await editor.isVisible(), true, '回覆還沒到：還開著');
+  } finally {
+    phoneHoldsResults = false;
+    release?.();
+  }
+  await editor.waitFor({ state: 'hidden' });
+  await until(() => markLabel('SIM:A005'), (v) => v === '備註：慢慢存', '存好了');
+});
+
 /** 群組清單裡某一組的摘要那一行。 */
 const sheetSummary = (name: string) => phone.page.locator('dialog.wl-sheet button[role=option]', { hasText: name }).locator('.wl-sheet-summary');
 
@@ -195,6 +270,11 @@ test('WL-4-4 「自選股 ▾」的群組清單每組一行摘要：漲跌平的
   const before = text;
   await server.resume();
   await until(() => sheetSummary('第一組').textContent(), (v) => v !== before, '摘要跟著成交更新', 30_000);
+  // 清單開著時另一台加了一檔：檔數與摘要照新的成分（獨立查核第 1 輪 5）
+  assert.ok((await commands(desk.page, [{ op: 'add', groupId: 'g1', instrument: 'SIM:A007' }]))[0]!.ok);
+  const count = sheet.locator('button[role=option]', { hasText: '第一組' }).locator('.wl-sheet-count');
+  await until(() => count.textContent(), (v) => v === '7', '清單開著時檔數跟著變');
+  assert.equal(await sheet.isVisible(), true, '清單沒有被關掉');
   await sheet.locator('button[role=option]', { hasText: '第一組' }).tap();
   await sheet.waitFor({ state: 'hidden' });
   assert.deepEqual([...desk.errors, ...phone.errors], []);
