@@ -109,7 +109,8 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
     count.classList.toggle('over', c.over > 0);
     save.disabled = busy || c.over > 0;
     if (c.over > 0) status.textContent = overText(c.over);
-    else if (!busy) status.textContent = !normalizeNote(input.value) && current && access.note(current.instrument) ? '按完成會刪掉這則備註' : '';
+    // 刪除的提示和按完成送不送看同一件事：打開時有沒有備註（打開後才推到的不算；獨立查核第 3 輪 2）
+    else if (!busy) status.textContent = !normalizeNote(input.value) && current && normalizeNote(current.opened) ? '按完成會刪掉這則備註' : '';
   };
   input.addEventListener('input', refresh);
   input.addEventListener('keydown', (e) => {
