@@ -99,6 +99,7 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
     current = undefined;
     session++;
     busy = false;
+    input.readOnly = false;
     if (dialog.open) dialog.close();
     c?.done(saved);
   };
@@ -127,11 +128,14 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
     if (!c || busy || noteCount(input.value).over > 0) return;
     busy = true;
     save.disabled = true;
-    status.textContent = '';
+    // 存的期間不能再打字：送出去的是按下完成那一刻的字，之後打的會不見（獨立查核第 1 輪 6）
+    input.readOnly = true;
+    status.textContent = '儲存中…';
     const mine = session;
     void access.setNote(c.instrument, input.value).then((r) => {
       if (mine !== session) return;
       busy = false;
+      input.readOnly = false;
       if (r.ok) { finish(true); return; }
       refresh();
       status.textContent = noteReason(r.reason);
