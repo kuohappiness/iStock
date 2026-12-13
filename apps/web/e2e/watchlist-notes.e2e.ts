@@ -17,10 +17,19 @@ let phoneHears = true;
 let phoneHoldsResults = false;
 const held: string[] = [];
 let release: (() => void) | undefined;
+/** 手機現在這條 WebSocket（關掉它就是斷線，App 會自己重新連上）。 */
+let closeWs: (() => void) | undefined;
+/** 下一次 GET /api/watchlist：先向伺服器拿好，回應扣住，等 releaseList 才交給手機（做出「斷線前送出的回應晚到」）。 */
+let holdList = false;
+let heldList = false;
+let releaseList: (() => void) | undefined;
 /** 自編、一看就知道是測試的字：之後在伺服器的輸出裡找。 */
 const NOTE = '端對端測試的備註甲乙';
 
-/** 用頁面自己的連線（帶配對的 cookie）另外開一條 WebSocket 送自選股的指令；回每個指令的結果。 */
+/**
+ * 用頁面自己的連線（帶配對的 cookie）另外開一條 WebSocket 送自選股的指令；回每個指令的結果。
+ * 只從電腦那一頁送：手機那一頁的 WebSocket 都經過下面的轉手，另外開的一條會把 release、closeWs 換成它的。
+ */
 async function commands(page: Page, list: Record<string, unknown>[]): Promise<{ ok: boolean; code?: string }[]> {
   return page.evaluate(async (cmds) => {
     const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws`);
@@ -72,6 +81,15 @@ before(async () => {
     });
     ws.onMessage((m) => upstream.send(m));
     release = () => { for (const m of held.splice(0)) ws.send(m); };
+    closeWs = () => { void ws.close(); };
+  });
+  await phone.page.route('**/api/watchlist', async (route) => {
+    if (!holdList) { await route.continue(); return; }
+    holdList = false;
+    const response = await route.fetch();
+    heldList = true;
+    await new Promise<void>((resolve) => { releaseList = resolve; });
+    await route.fulfill({ response });
   });
   await phone.page.reload();
   await phone.page.waitForSelector('.phone-list [data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
@@ -149,7 +167,7 @@ test('WL-4-2 手機長按寫備註：101 個字「完成」按不下去、寫出
   await editor.waitFor({ state: 'hidden' });
   await until(() => markLabel('SIM:A003'), (v) => v === `備註：${'長'.repeat(100)}`, '100 個字的備註');
   // 伺服器也擋：直接送 101 個字
-  assert.deepEqual((await commands(p, [{ op: 'setNote', instrument: 'SIM:A003', note: over }]))[0], { ok: false, code: 'noteTooLong' });
+  assert.deepEqual((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A003', note: over }]))[0], { ok: false, code: 'noteTooLong' });
   // 清空再按完成：刪掉
   await row.evaluate((tr, at) => {
     tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 10, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
@@ -230,6 +248,50 @@ test('按完成後等回覆的期間：輸入框不能再打字、寫「儲存�
   }
   await editor.waitFor({ state: 'hidden' });
   await until(() => markLabel('SIM:A005'), (v) => v === '備註：慢慢存', '存好了');
+});
+
+test('打開時就是空的編輯框直接按完成：什麼都不送，另一台剛寫、還沒推到的備註不會被刪掉（獨立查核第 2 輪 1）', async () => {
+  phoneHears = false;
+  try {
+    assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A006', note: '電腦剛寫的' }]))[0]!.ok);
+    await phoneNoteEditor('SIM:A006');
+    const editor = phone.page.locator('dialog.wl-note-editor');
+    assert.equal(await editor.locator('textarea').inputValue(), '', '手機手上還沒有');
+    await editor.locator('.wl-note-save').tap();
+    await editor.waitFor({ state: 'hidden' });
+    await phone.page.waitForTimeout(500);
+    assert.equal(await serverNote(desk.page, 'SIM:A006'), '電腦剛寫的', '伺服器上的還在');
+  } finally {
+    phoneHears = true;
+    release?.();
+  }
+  await until(() => markLabel('SIM:A006'), (v) => v === '備註：電腦剛寫的', '推到之後手機也有');
+});
+
+test('斷線前送出的清單請求晚到：重新連上拿到的新備註不會被它蓋回舊的（獨立查核第 2 輪 2）', async () => {
+  assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A001', note: '甲' }]))[0]!.ok);
+  await until(() => markLabel('SIM:A001'), (v) => v === '備註：甲', '手機收到「甲」');
+  phoneHears = false;
+  try {
+    // 第一次重新連上：拿清單的回應（裡面是甲）扣住
+    holdList = true;
+    heldList = false;
+    closeWs?.();
+    await until(async () => heldList, (v) => v, '第一個清單請求送出', 8_000);
+    assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A001', note: '乙' }]))[0]!.ok);
+    // 第二次重新連上：拿到乙
+    closeWs?.();
+    await until(() => markLabel('SIM:A001'), (v) => v === '備註：乙', '重新連上之後是「乙」', 8_000);
+    // 第一個回應這時才到：不蓋回甲
+    releaseList?.();
+    await phone.page.waitForTimeout(800);
+    assert.equal(await markLabel('SIM:A001'), '備註：乙');
+  } finally {
+    holdList = false;
+    releaseList?.();
+    phoneHears = true;
+    release?.();
+  }
 });
 
 /** 群組清單裡某一組的摘要那一行。 */
