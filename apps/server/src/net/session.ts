@@ -289,8 +289,8 @@ export function createSession(options: SessionOptions): DeviceSession {
       else set.delete(id);
     }
     applyDemand(purpose);
-    syncStreams(resumeFrom);
-    // 裝置要知道伺服器有沒有拿到即時的名額（自選股的列、正在看的個股都一樣）：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的）。
+    // 裝置要知道伺服器有沒有拿到即時的名額（自選股的列、正在看的個股都一樣）：先送現在的（之後變了由匯流排推，晚到的那一則一定是最新的），
+    // 排在 subscribed 前面（裝置收到逐筆的 subscribed 時已經知道 mode，不會先暫時當成即時：第 2 輪 R2 修正引入）。
     // 還沒送出去就不要了（沒有用途再要它）的，跟資料流一起丟掉。
     if (add && core.mode) {
       for (const instrument of instruments) pushFront(JSON.stringify({ type: 'mode', instrument, mode: core.mode(instrument) ?? 'none' }), `mode|${instrument}`);
@@ -298,6 +298,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       const gone = new Set(instruments.filter((id) => ![...wants.values()].some((w) => w.has(id))).map((id) => `mode|${id}`));
       if (gone.size) dropFront(gone);
     }
+    syncStreams(resumeFrom);
     pump();
   };
 

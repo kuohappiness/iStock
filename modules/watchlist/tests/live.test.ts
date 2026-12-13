@@ -27,4 +27,3 @@ test('群組的即時狀態：都即時、幾檔不是即時、只要快照不�
   assert.equal(groupLiveStatus(group('g', 'auto', ['SIM:A003']), undefined), '');
   assert.equal(groupLiveStatus(group('g', 'auto', []), 0), '');
 });
-

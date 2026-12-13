@@ -15,6 +15,8 @@ let desk: { context: BrowserContext; page: Page; errors: string[] };
 /** 裝置送出去的與收到的訊息（解成 JSON），照時間順序。 */
 const sent: Record<string, unknown>[] = [];
 const received: Record<string, unknown>[] = [];
+/** 設成 true 時，裝置送的下一個 setLive 不轉給伺服器，直接回失敗（第 2 輪 R6）。 */
+let failSetLive = false;
 
 const GROUPS = [['g1', '第一組', 1], ['g2', '第二組', 11], ['g3', '第三組', 21]] as const;
 const ids = (from: number) => symbols(10, from).map((s) => `SIM:${s}`);
@@ -59,7 +61,15 @@ before(async () => {
       ws.send(m);
     });
     ws.onMessage((m) => {
-      if (typeof m === 'string') sent.push(JSON.parse(m) as Record<string, unknown>);
+      if (typeof m === 'string') {
+        const message = JSON.parse(m) as Record<string, unknown>;
+        sent.push(message);
+        if (failSetLive && message.type === 'watchlist.command' && (message.command as { op?: string }).op === 'setLive') {
+          failSetLive = false;
+          ws.send(JSON.stringify({ type: 'watchlist.result', opId: message.opId, result: { ok: false, reason: 'badCommand' } }));
+          return;
+        }
+      }
       upstream.send(m);
     });
   });
@@ -231,6 +241,13 @@ test('審查 R6：選單有焦點時另一台改了即時設定，離開選單�
   // 沒有焦點時，另一台再改回來也跟上
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
   await waitFor(async () => (await select.inputValue()) === 'auto', '沒焦點時跟上另一台改的');
+  // 存不起來（斷線、逾時）：選單還有焦點也馬上回到伺服器的值（第 2 輪 R6 修正引入）
+  failSetLive = true;
+  // 用鍵盤選的情況：焦點留在選單上（Playwright 的 selectOption 會讓選單失焦，這裡直接改值、送 change）
+  await select.evaluate((el: HTMLSelectElement) => { el.focus(); el.value = 'always'; el.dispatchEvent(new Event('change')); });
+  await waitFor(async () => !failSetLive, '送出去的 setLive 被攔下');
+  await waitFor(async () => (await select.inputValue()) === 'auto', '失敗後回到伺服器的值');
+  assert.equal(await select.evaluate((el) => document.activeElement === el), true, '焦點還在選單上');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });
@@ -245,6 +262,17 @@ test('審查 R3：自選股被藏起來（電腦切到設定頁、手機點進�
   await desk.page.evaluate(() => { location.hash = '#/'; });
   await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify(current), '回到看盤：再送一次');
   assert.equal(sent.filter((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist').length, unsubscribedBefore, '沒有退訂');
+  // 直接開設定頁（重新整理）：一開始就不報在看（第 2 輪 R3）
+  await desk.page.evaluate(() => { location.hash = '#/settings'; });
+  await waitFor(async () => JSON.stringify(viewing()) === '[]', '切到設定頁：送空的');
+  const from = sent.length;
+  await desk.page.reload();
+  await desk.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument]', { state: 'attached', timeout: 15_000 });
+  await desk.page.waitForTimeout(1500);
+  const reported = sent.slice(from).filter((m) => m.type === 'watchlist.viewing').map((m) => m.groups);
+  assert.ok(reported.every((g) => JSON.stringify(g) === '[]'), `重新整理後沒報在看：${JSON.stringify(reported)}`);
+  await desk.page.evaluate(() => { location.hash = '#/'; });
+  await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify(current), '回到看盤：報在看');
 
   // 手機：點進個股頁、按下面的「自選股」回來
   const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });

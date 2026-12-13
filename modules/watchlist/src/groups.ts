@@ -147,7 +147,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const value = live.value as GroupLive;
       live.dataset.pending = '1';
       // 結果回來時伺服器的變動已經推過了：照伺服器的（失敗就回到原本的）
-      void run(access.setLive(g.id, value)).then(() => { delete live.dataset.pending; if (document.activeElement !== live) live.value = serverLive(); });
+      // 失敗時馬上回到伺服器的值（選單還有焦點也一樣：第 2 輪 R6 修正引入）
+      void run(access.setLive(g.id, value)).then((r) => { delete live.dataset.pending; if (!r.ok || document.activeElement !== live) live.value = serverLive(); });
     });
     // 選單有焦點時另一台改了：離開時跟上
     live.addEventListener('blur', () => { if (!live.dataset.pending) live.value = serverLive(); });

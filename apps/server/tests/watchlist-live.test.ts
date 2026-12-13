@@ -106,6 +106,15 @@ test('一直即時的群組比名額多幾檔：同一檔只算一次；自動�
   await m.settled();
   assert.deepEqual(svc.alwaysOver((id) => m.coveredAbove(id), m.watchlistQuota()), { count: 2, over: 1 });
   assert.deepEqual(svc.alwaysOver(() => false, 0), { count: 2, over: 2 });
+  // 比自選股優先的要的比額度還多（兩台各看 A001、A002，各要 2 個，額度 2）：沒分到的那一檔不算已經訂了（第 2 輪 R5 修正引入）
+  m.setLimit(2);
+  m.setDemand('d', 'viewing', [sym(1)]);
+  m.setDemand('d2', 'viewing', [sym(2)]);
+  await m.settled();
+  assert.equal(m.watchlistQuota(), 0);
+  assert.deepEqual([m.mode(sym(1)), m.mode(sym(2))].sort(), ['realtime', 'snapshot']);
+  for (const id of [sym(1), sym(2)]) assert.equal(m.coveredAbove(id), m.mode(id) === 'realtime', `${id}：拿到即時的才算已經訂了`);
+  assert.deepEqual(svc.alwaysOver((id) => m.coveredAbove(id), m.watchlistQuota()), { count: 2, over: 1 });
   await m.stop();
 });
 
@@ -231,6 +240,13 @@ test('協定：訂的時候先送那幾檔現在的 mode（自選股與正在看
   ws.messages.length = 0;
   ws.send({ type: 'subscribe', purpose: 'recent', instruments: [sym(11)] });
   await ws.waitFor((m) => m.type === 'mode' && m.instrument === sym(11) && m.mode === 'realtime');
+  // 這條連線沒訂過的 A012（一直即時、已經是即時）：mode 排在逐筆的 subscribed 前面（裝置不會先暫時當成即時：第 2 輪 R2 修正引入）
+  ws.messages.length = 0;
+  ws.send({ type: 'subscribe', purpose: 'recent', instruments: [sym(12)] });
+  await ws.waitFor((m) => m.type === 'subscribed');
+  const modeAt = ws.messages.findIndex((m) => m.type === 'mode' && m.instrument === sym(12) && m.mode === 'realtime');
+  const subscribedAt = ws.messages.findIndex((m) => m.type === 'subscribed');
+  assert.ok(modeAt >= 0 && modeAt < subscribedAt, JSON.stringify(ws.messages.map((m) => m.type)));
   ws.close();
 });
 

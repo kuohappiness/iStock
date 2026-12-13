@@ -190,6 +190,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const box = entries.at(-1)?.contentRect;
     if (box) viewer.setVisible(box.width > 0 || box.height > 0);
   }) : undefined;
+  // 一開始就照現在看不看得到（直接開設定頁時外層已經藏起來，不先報在看：第 2 輪 R3）；還沒放進頁面的當成看不到，等 ResizeObserver 報
+  viewer.setVisible(root.getClientRects().length > 0);
   shown?.observe(root);
   /** 編輯時每秒重寫一次群組的即時狀態（伺服器分名額會一直變）。 */
   let liveTimer: ReturnType<typeof setInterval> | undefined;

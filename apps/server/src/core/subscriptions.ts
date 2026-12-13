@@ -301,7 +301,8 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     updateModes();
     const above = candidates.filter((c) => c.rank < RANK.watchlist);
     const quota = Math.max(0, limit - above.length);
-    const nextCovered = new Set(above.filter((c) => c.kind === 'trade').map((c) => c.instrument));
+    // 真的分到名額的才算（比自選股優先的要的比額度還多時，沒分到的那幾檔自選股照樣要自己的名額：第 2 輪 R5 修正引入）
+    const nextCovered = new Set(above.filter((c) => c.kind === 'trade' && keep.has(unitKey(c.instrument, c.kind))).map((c) => c.instrument));
     const nextKey = [...nextCovered].sort().join(',');
     if (quota !== lastQuota || nextKey !== coveredKey) {
       lastQuota = quota;
