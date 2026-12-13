@@ -785,8 +785,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   /** 群組清單開著時：每組的摘要那一行，跟著成交更新（關掉就不再看）。 */
   let offSummary: (() => void) | undefined;
   sheet.addEventListener('close', () => { offSummary?.(); offSummary = undefined; });
-  /** focus：重畫後焦點放在哪一組（沒給是目前的群組）。 */
-  const openGroups = (focus?: string) => {
+  /**
+   * keep：清單已經開著、照新資料重畫（另一台改了東西）。焦點留在 keep.focus 那一組；那一組不見了或沒給，放回目前的群組。
+   * 兩種都不捲動畫面，捲動的位置由呼叫的地方放回去。沒給 keep 是剛打開，焦點放在目前的群組。
+   */
+  const openGroups = (keep?: { focus: string | undefined }) => {
     const groups = context.watchlist.groups();
     const summaries: { ids: readonly InstrumentId[]; el: HTMLElement }[] = [];
     const paintSummary = (x: { ids: readonly InstrumentId[]; el: HTMLElement }) => {
@@ -837,8 +840,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     });
     offSummary = unwatchSummary;
     if (!sheet.open) sheet.showModal();
-    const target = focus === undefined ? undefined : [...sheetList.querySelectorAll<HTMLElement>('[data-group]')].find((b) => b.dataset.group === focus);
-    (target ?? sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: target !== undefined });
+    const target = keep?.focus === undefined ? undefined : [...sheetList.querySelectorAll<HTMLElement>('[data-group]')].find((b) => b.dataset.group === keep.focus);
+    (target ?? sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: keep !== undefined });
   };
 
   // 群組清單開著時另一台增減了股票：清單與摘要照新的成分重畫（獨立查核第 1 輪 5）
@@ -849,9 +852,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (!sheet.open) return;
     const focused = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('[data-group]');
     const focus = focused && sheetList.contains(focused) ? focused.dataset.group : undefined;
-    const top = sheetList.scrollTop;
-    openGroups(focus);
-    sheetList.scrollTop = top;
+    // 會捲動的是清單外面的 dialog（有高度上限）；清單本身也記著，之後樣式改了還是對的（獨立查核第 3 輪 3）
+    const top = sheet.scrollTop;
+    const listTop = sheetList.scrollTop;
+    openGroups({ focus });
+    sheet.scrollTop = top;
+    sheetList.scrollTop = listTop;
   });
   renderTabs();
   if (phone) layoutPhone();
