@@ -236,6 +236,7 @@ describe('型別檢查的模組清單（技術債 R1-N7）：每個有程式的�
     const glob = checkTsconfig(repo(['modules/*'], ['../../modules/*/src']));
     assert.match(glob.join('\n'), /exclude 的 "modules\/\*" 有萬用字元/);
     assert.match(glob.join('\n'), /include 的 "\.\.\/\.\.\/modules\/\*\/src" 有萬用字元/);
+    for (const wide of ['modules', '**/src', '*']) assert.match(checkTsconfig(repo(['modules/panel', wide], ['../../modules/panel/src', '../../modules/both/src'])).join('\n'), /會蓋到模組/, wide);
     const noWeb = fakeRepo({ 'tsconfig.json': ROOT_TS([]), 'modules/panel/manifest.json': mod(['device']), 'modules/panel/src/index.ts': '' });
     assert.deepEqual(checkTsconfig(noWeb), ['apps/web/tsconfig.json: 不存在（有模組要做型別檢查）']);
     assert.deepEqual(checkTsconfig(fakeRepo({ 'modules/theme/manifest.json': mod(['device']) })), []);

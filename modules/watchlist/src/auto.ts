@@ -4,7 +4,7 @@
 // - 複製：用按下去那一刻的內容新增一個一般群組、一次加進去（批次指令）；複製出來的就是一般群組，來源再變也不跟著變（WL-5-1）。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import type { WatchlistAccess, WatchlistGroupView } from '@istock/sdk';
-import { itemReason } from './edit-core.ts';
+import { itemReason, NO_REPLY } from './edit-core.ts';
 import { reasonText } from './groups.ts';
 
 /** 群組名稱最多幾個字（伺服器的 LIMITS.nameLength）。 */
@@ -38,9 +38,6 @@ export async function copyAutoGroup(access: WatchlistAccess, group: WatchlistGro
   if (!r.ok) return { ok: false, groupId: created.groupId, added: 0, total: items.length, reason: r.reason };
   return { ok: true, groupId: created.groupId, added: r.items?.length ?? items.length, total: items.length };
 }
-
-/** 主程式等不到伺服器回應時的原因（apps/web 的 NO_REPLY）：做了沒有不知道。 */
-const NO_REPLY = '伺服器沒有回應';
 
 /** 複製的結果寫成一句話。 */
 export function copyText(r: CopyResult, name: string): string {

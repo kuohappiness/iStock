@@ -89,6 +89,7 @@ export async function boot(target: HTMLElement): Promise<void> {
     cache,
     loadIndicator,
     indicators: indicatorList,
+    groupModules: [...new Set(groupTypes.map((g) => g.module))],
     onUnauthorized: () => {
       if (unpairing) return;
       unpairing = true;

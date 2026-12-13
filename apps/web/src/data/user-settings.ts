@@ -17,6 +17,8 @@ export interface UserSettingsDeps {
   /** 送出去了回 true（沒連上回 false）。 */
   send(message: Put): boolean;
   storage?: StorageLike | undefined;
+  /** 這個鍵存不存在裝置上（沒給是都存）；不存的只放記憶體、每次從伺服器拿，之前存過的開 App 時清掉。 */
+  keepLocal?: ((key: string) => boolean) | undefined;
 }
 
 interface Item { value: unknown; revision: number }
@@ -43,7 +45,14 @@ export class UserSettingsStore {
       if (r && typeof r === 'object' && typeof r.revision === 'number' && Array.isArray(r.items)) {
         this.#revision = r.revision;
         if (typeof r.epoch === 'string') this.#epoch = r.epoch;
-        for (const x of r.items) if (x && typeof x.key === 'string' && typeof x.revision === 'number') this.#items.set(x.key, { value: x.value, revision: x.revision });
+        let dropped = false;
+        for (const x of r.items) {
+          if (!x || typeof x.key !== 'string' || typeof x.revision !== 'number') continue;
+          if (deps.keepLocal && !deps.keepLocal(x.key)) { dropped = true; continue; }
+          this.#items.set(x.key, { value: x.value, revision: x.revision });
+        }
+        // 之前存過、現在不該存在裝置上的：寫回一份沒有它們的
+        if (dropped) this.#save();
       }
     } catch { /* 存的壞了：當沒有，等伺服器的整份 */ }
   }
@@ -147,7 +156,8 @@ export class UserSettingsStore {
 
   #save(): void {
     try {
-      const items = [...this.#items].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, x]) => ({ key, value: x.value, revision: x.revision }));
+      const keep = this.#deps.keepLocal;
+      const items = [...this.#items].filter(([key]) => !keep || keep(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, x]) => ({ key, value: x.value, revision: x.revision }));
       this.#deps.storage?.setItem(USER_SETTINGS_STORE, JSON.stringify({ epoch: this.#epoch, revision: this.#revision, items }));
     } catch { /* 存不了也照常 */ }
   }

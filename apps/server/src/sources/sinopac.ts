@@ -28,7 +28,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectWatchlists, schemaNames, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
@@ -446,17 +446,18 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         'watchlist-probe': async () => {
           const s = need();
           const doc = await s.client.get<unknown>('/openapi.json');
-          const schema = doc.ok ? responseFields(doc.value, 'GET', '/api/v1/watchlist') : [];
+          // 介面說明寫的格式：只回 repo 裡認得的欄位名稱（knownSchema），其他的只數個數（獨立查核第 2 輪 1）
+          const schema = knownSchema(doc.ok ? responseFields(doc.value, 'GET', '/api/v1/watchlist') : []);
           const got = await s.client.get<unknown>('/api/v1/watchlist');
           if (!got.ok) {
             const e = got.error;
             host.log.info('sinopac.watchlist-probe', { ok: false, kind: e.kind, ...(e.kind === 'http' ? { status: e.status } : {}) });
-            // 錯誤碼只回英文字母與底線（數字可能是帳號）；錯誤的說明文字不回
-            return { ok: false, error: e.kind === 'http' ? { kind: e.kind, status: e.status, code: e.code && /^[A-Za-z_]{1,40}$/.test(e.code) ? e.code : undefined } : { kind: e.kind }, schema };
+            // 錯誤碼只回 repo 裡列過的（PROBE_ERROR_CODES），其他的寫「其他」；錯誤的說明文字不回
+            return { ok: false, error: e.kind === 'http' ? { kind: e.kind, status: e.status, code: e.code === undefined ? undefined : PROBE_ERROR_CODES.has(e.code) ? e.code : 'other' } : { kind: e.kind }, schema: schema.fields, schemaOthers: schema.others };
           }
-          const seen = inspectWatchlists(got.value, schemaNames(schema));
+          const seen = inspectWatchlists(got.value);
           host.log.info('sinopac.watchlist-probe', { ok: true, shape: seen.shape, groups: seen.groups, items: seen.items });
-          return { ok: true, ...seen, schema };
+          return { ok: true, ...seen, schema: schema.fields, schemaOthers: schema.others };
         },
 
         'recording-summary': async (args) => {

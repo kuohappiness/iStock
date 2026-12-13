@@ -308,7 +308,9 @@ export function createSession(options: SessionOptions): DeviceSession {
     // 正在看的自動群組的股票（第 5 段）：沒帶是沒有；格式不對的那幾檔由自選股的服務略過
     const items = message.instruments;
     if (items !== undefined && (!Array.isArray(items) || items.length > WATCHLIST_STREAM_LIMIT || !items.every((g) => typeof g === 'string'))) { error('badMessage', 'watchlist.viewing 的格式不對'); return; }
-    core.setViewingGroups?.(options.id, groups as string[], (items ?? []) as InstrumentId[]);
+    // 商品表裡沒有的（過期、別的市場）不排名額，和 subscribe 一樣（獨立查核第 2 輪）
+    const known = ((items ?? []) as string[]).filter((id) => isValidInstrument(id) && core.instrument(id) !== undefined);
+    core.setViewingGroups?.(options.id, groups as string[], known);
   };
 
   const onWatchlist = async (message: Record<string, unknown>) => {

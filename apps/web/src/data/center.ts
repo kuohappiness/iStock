@@ -61,11 +61,13 @@ export interface CenterOptions {
   /** 收到 401（撤銷）。 */
   onUnauthorized(): void;
   onIncompatible(): void;
+  /** 提供自動群組的模組（說明書有 provides.groups）：它們的同步設定不存在裝置上（規格 3.2，自動群組的內容只在伺服器上）。 */
+  groupModules?: readonly string[];
 }
 
-/** 一批等著的移除（或移到）：started 是已經開始送了（排在前一批後面、還沒開始的不算）。 */
 /** 從等著的移除拿掉的那幾檔：指令沒做成時放回去。 */
-interface KeptFromRemoval { restore(which: (id: InstrumentId) => boolean): void }
+interface KeptFromRemoval { restore(): void }
+/** 一批等著的移除（或移到）：started 是已經開始送了（排在前一批後面、還沒開始的不算）。 */
 interface RemovalBatch { groupId: string; instruments: Set<InstrumentId>; moveTo?: string; started?: boolean; cancelled?: boolean }
 
 export class DataCenter implements DeviceData {
@@ -177,7 +179,9 @@ export class DataCenter implements DeviceData {
     });
     let storage: Storage | undefined;
     try { storage = localStorage; } catch { /* 沒有 localStorage：只放在記憶體 */ }
-    this.userSettings = new UserSettingsStore({ send: (m) => this.#connection.send(m), storage });
+    // 自動群組的模組的設定（例如最近看過的清單）只放記憶體：開 App 先是空的，連上之後從伺服器拿（獨立查核第 2 輪 2）
+    const groupModules = new Set(options.groupModules ?? []);
+    this.userSettings = new UserSettingsStore({ send: (m) => this.#connection.send(m), storage, keepLocal: (key) => !groupModules.has(key.slice(0, key.indexOf('/'))) });
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
@@ -671,10 +675,6 @@ export class DataCenter implements DeviceData {
   #syncWatchlistStreams(): void {
     if (this.#state.device !== 'open') return;
     const viewing = this.#viewingGroups();
-    // 正在看的自動群組（第 5 段）：伺服器不認得它的 id，直接給股票，伺服器把它們和正在看的群組排在同一層
-    const autoItems = this.#viewingAutoItems();
-    const key = `${viewing.join(',')}|${autoItems.join(',')}`;
-    if (key !== this.#viewingSent && this.#connection.send({ type: 'watchlist.viewing', groups: viewing, ...(autoItems.length ? { instruments: autoItems } : {}) })) this.#viewingSent = key;
     const shownGroups = new Set([...this.#viewers.values()].map((v) => v.group));
     const wanted: InstrumentId[] = [];
     const seen = new Set<InstrumentId>();
@@ -684,6 +684,11 @@ export class DataCenter implements DeviceData {
       for (const id of g.items) if (!seen.has(id)) { seen.add(id); wanted.push(id); }
     }
     const kept = new Set(wanted.slice(0, WATCHLIST_STREAM_LIMIT));
+    // 正在看的自動群組（第 5 段）：伺服器不認得它的 id，直接給股票，伺服器把它們和正在看的群組排在同一層。
+    // 只給這台真的訂了的那幾檔：超過上限沒訂到的不佔名額（獨立查核第 2 輪）
+    const autoItems = this.#viewingAutoItems().filter((id) => kept.has(id));
+    const key = `${viewing.join(',')}|${autoItems.join(',')}`;
+    if (key !== this.#viewingSent && this.#connection.send({ type: 'watchlist.viewing', groups: viewing, ...(autoItems.length ? { instruments: autoItems } : {}) })) this.#viewingSent = key;
     this.#watchlistWanted = kept;
     const removed = [...this.#watchlistStreamed].filter((id) => !kept.has(id));
     const added = [...kept].filter((id) => !this.#watchlistStreamed.has(id));
@@ -776,18 +781,16 @@ export class DataCenter implements DeviceData {
     const to = batch.moveTo;
     if (to !== undefined && this.#pendingDeletes.hidden(to)) return { ok: false, reason: 'targetDeleted' };
     // 移過去的那幾檔：目標群組裡還沒開始送的「移除」不移除了（不然之後會把剛移過去的拿掉）。別的「移到」不動，照它的送。
-    // 一批一批照順序送，那幾批在這一批做完以前不會開始；這一批沒做成就放回去（獨立查核第 1 輪 4）
-    const kept = to !== undefined ? this.#keepFromRemoval(to, instruments) : undefined;
+    // 一批一批照順序送，那幾批在這一批做完以前不會開始；這一批被拒絕就放回去（獨立查核第 1 輪 4）
+    const kept = to !== undefined ? this.#keepFromRemoval(to, instruments, false) : undefined;
     const r = await this.#watchlistCommand(to !== undefined
       ? { op: 'moveItems', from: batch.groupId, to, instruments }
       : { op: 'removeItems', groupId: batch.groupId, instruments });
     // 送出去了、沒等到回應：重拿清單，以伺服器為準（拿不到就照「沒有回應」回，那幾檔還在畫面上，往安全的那邊錯）
     if (r.reason === NO_REPLY) await this.#loadWatchlist().catch(() => undefined);
-    // 沒移成（原群組裡還在）的那幾檔：目標裡等著的移除照原本的做
-    if (kept && !r.ok) {
-      const source = this.#watchlist.groups.find((g) => g.id === batch.groupId)?.items;
-      kept.restore(r.reason === NO_REPLY ? (id) => source?.includes(id) ?? false : () => true);
-    }
+    // 被拒絕（整批沒做）：目標裡等著的移除照原本的做。沒等到回應的不放回去：可能已經移過去了，放回去會把剛移過去的刪掉，
+    // 往不刪的那邊錯（獨立查核第 2 輪）
+    if (kept && !r.ok && r.reason !== NO_REPLY) kept.restore();
     // 原群組被另一台刪掉了：移除要的結果一樣（那幾檔不在這個群組裡了）；移到不一樣（目標沒加進去），照實回
     if (!r.ok && r.reason === 'unknownGroup' && to === undefined) return { ok: true };
     return r;
@@ -795,23 +798,33 @@ export class DataCenter implements DeviceData {
   #removalSeq = 0;
 
   /**
-   * 這個群組裡還沒開始送的「移除」不移除這幾檔了（又加回來、移過來的）。指令沒做成時用 restore 放回去（那一批還沒開始送的才放得回去），
-   * 不然指令失敗了、使用者先前要移除的也不移除了（獨立查核第 1 輪 4）。
+   * 這個群組裡還沒開始送的「移除」不移除這幾檔了（又加回來、移過來的）。moves 是連「移到別組」的也算（加回來的：留在這一組，和第 1 段一樣）；
+   * 移過來的不算（那一檔不在這一組裡，移到別組的是別的群組的）。
+   * 指令被拒絕時用 restore 放回去，不然使用者先前要移除的也不移除了（獨立查核第 1 輪 4）：那一批還沒送的放回那一批；
+   * 等回應的時候那一批已經送出去了（時間到、切到背景），就把這幾檔另外排一批、馬上送（獨立查核第 2 輪）。按了復原的那一批不放回去。
    */
-  #keepFromRemoval(groupId: string, instruments: readonly InstrumentId[]): KeptFromRemoval {
+  #keepFromRemoval(groupId: string, instruments: readonly InstrumentId[], moves: boolean): KeptFromRemoval {
     const taken: { payload: RemovalBatch; ids: InstrumentId[] }[] = [];
     for (const { payload } of this.#pendingRemovals.entries()) {
-      if (payload.groupId !== groupId || payload.moveTo !== undefined || payload.started) continue;
+      if (payload.groupId !== groupId || (payload.moveTo !== undefined && !moves) || payload.started) continue;
       const ids = instruments.filter((id) => payload.instruments.delete(id));
       if (ids.length) taken.push({ payload, ids });
     }
     if (taken.length) for (const fn of this.#watchlistListeners) fn();
     return {
-      restore: (which) => {
+      restore: () => {
         let changed = false;
+        const live = new Set([...this.#pendingRemovals.entries()].map((e) => e.payload));
         for (const { payload, ids } of taken) {
-          if (payload.started || payload.cancelled) continue;
-          for (const id of ids) if (which(id)) { payload.instruments.add(id); changed = true; }
+          if (payload.cancelled) continue;
+          if (!payload.started) {
+            // 還在等的（沒按復原）才放回去；按了復原的那一批已經不在了
+            if (!live.has(payload)) continue;
+            for (const id of ids) payload.instruments.add(id);
+            changed = true;
+            continue;
+          }
+          this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(ids), ...(payload.moveTo !== undefined ? { moveTo: payload.moveTo } : {}) }).sendNow();
         }
         if (changed) for (const fn of this.#watchlistListeners) fn();
       },
@@ -909,10 +922,10 @@ export class DataCenter implements DeviceData {
       // 還是照常送 add：另一台可能已經把它移除了、變動還沒推到這台；伺服器上還在的話 add 什麼都不改（獨立查核第 1 輪 R3、第 2 輪 3）
       const hidden = group ? this.#hiddenItems(group).get(id) : undefined;
       if (hidden && !hidden.started) {
-        const kept = this.#keepFromRemoval(group!, [id]);
+        const kept = this.#keepFromRemoval(group!, [id], true);
         const r = await this.#watchlistCommand({ op: 'add', groupId: group!, instrument: id });
         // 被拒絕（不是沒回應）：什麼都沒改，原本要移除的照樣移除
-        if (!r.ok && r.reason !== NO_REPLY) kept.restore(() => true);
+        if (!r.ok && r.reason !== NO_REPLY) kept.restore();
         return r;
       }
       if (hidden) return { ok: false, reason: '正在移除這一檔，請稍後再加' };
@@ -968,7 +981,7 @@ export class DataCenter implements DeviceData {
       let group = groupId ?? this.watchlist.groups()[0]?.id;
       // 剛移除、還在等 10 秒的那幾檔：從那一批拿掉，就不會被移除（和 add 一樣）。已經開始送的那一批照它的送，這裡照樣加
       let kept: KeptFromRemoval | undefined;
-      if (group) kept = this.#keepFromRemoval(group, list);
+      if (group) kept = this.#keepFromRemoval(group, list, true);
       else {
         const created = await this.watchlist.createGroup('自選股');
         if (!created.ok || !created.groupId) return created;
@@ -976,7 +989,7 @@ export class DataCenter implements DeviceData {
       }
       const r = await this.#watchlistCommand({ op: 'addItems', groupId: group, instruments: list });
       // 被拒絕（不是沒回應）：整批沒做，原本要移除的照樣移除
-      if (!r.ok && r.reason !== NO_REPLY) kept?.restore(() => true);
+      if (!r.ok && r.reason !== NO_REPLY) kept?.restore();
       return { ...r, groupId: group };
     },
   };

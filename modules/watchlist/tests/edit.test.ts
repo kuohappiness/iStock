@@ -334,6 +334,14 @@ test('移除送出去了卻沒成（例如沒連上）：提示收起來，寫�
   await new Promise((r) => setImmediate(r));
   assert.equal(t.offer(), undefined);
   assert.equal(t.said.at(-1), '沒有移除：沒有連上伺服器');
+  // 送出去了、沒等到回應：不知道做了沒，不寫成「沒有移除」（獨立查核第 2 輪）
+  const u = setup(two(), { removeFails: '伺服器沒有回應' });
+  u.core.pick(T('9101'), 'toggle');
+  const again = u.core.remove()!;
+  again.sendNow();
+  await again.outcome;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(u.said.at(-1), '不確定有沒有移除（伺服器沒有回應），畫面是伺服器上最新的');
 });
 
 test('移到之後已經送出去了才按復原：復原不了、寫出來，股票在目標群組', async () => {

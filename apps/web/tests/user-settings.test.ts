@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { UserSettingsStore } from '../src/data/user-settings.ts';
 import type { DeviceMessage } from '@istock/sdk';
 
-function setup(cached?: unknown) {
+function setup(cached?: unknown, keepLocal?: (key: string) => boolean) {
   const sent: Extract<DeviceMessage, { type: 'setting.put' }>[] = [];
   let open = true;
   const memory = new Map<string, string>();
@@ -13,6 +13,7 @@ function setup(cached?: unknown) {
   const store = new UserSettingsStore({
     send: (m) => { if (!open) return false; sent.push(m); return true; },
     storage: { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => { memory.set(k, v); }, removeItem: (k) => { memory.delete(k); } },
+    keepLocal,
   });
   return { store, sent, memory, setOpen: (v: boolean) => { open = v; } };
 }
@@ -138,4 +139,20 @@ test('改的值存一份複本：模組之後改它傳進來的物件，不影�
   lines[0]!.period = 99;
   assert.deepEqual(store.get('a/x'), [{ period: 5 }]);
   assert.deepEqual(sent[0]!.value, [{ period: 5 }]);
+});
+
+test('不存在裝置上的鍵（自動群組的模組，自選股第 5 段獨立查核第 2 輪 2）：只放記憶體；之前存過的開 App 時清掉；其他鍵照存', () => {
+  const listName = 'istock.recent/list'; // 最近看過的模組存的那一個設定
+  const keep = (name: string) => !name.startsWith('istock.recent/');
+  const { store, memory } = setup({ epoch: 'e1', revision: 2, items: [{ key: 'a/x', value: 1, revision: 1 }, { key: listName, value: ['SIM:9101'], revision: 2 }] }, keep);
+  assert.equal(store.get(listName), undefined, '裝置上存過的不用');
+  assert.equal(store.get('a/x'), 1);
+  const saved = () => JSON.parse(memory.get('istock.usersettings')!) as { items: { key: string }[] };
+  assert.deepEqual(saved().items.map((x) => x.key), ['a/x'], '開 App 時就清掉了');
+  store.load({ epoch: 'e1', revision: 4, items: [{ key: 'a/x', value: 1, revision: 1 }, { key: listName, value: ['SIM:9102'], revision: 4 }] });
+  assert.deepEqual(store.get(listName), ['SIM:9102'], '從伺服器拿到的照用');
+  store.applyChange({ key: listName, value: ['SIM:9103'], revision: 5 });
+  assert.deepEqual(store.get(listName), ['SIM:9103']);
+  assert.deepEqual(saved().items.map((x) => x.key), ['a/x'], '只放記憶體');
+  assert.ok(!memory.get('istock.usersettings')!.includes('SIM:'));
 });

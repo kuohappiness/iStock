@@ -36,8 +36,18 @@ const serverList = (): Promise<Record<string, string[]>> => desk.page.evaluate(a
   const list = await res.json() as { groups: { name: string; items: string[] }[] };
   return Object.fromEntries(list.groups.map((g) => [g.name, g.items]));
 });
-/** 電腦用代號搜尋（Ctrl＋K）切到一檔、停 ms 毫秒（停 2 秒以上才算看過）。那一檔不在任何一般群組裡。 */
-async function view(code: string, ms = 2500): Promise<void> {
+/** 伺服器上「最近看過」的清單（模組的同步設定）。 */
+const serverRecent = (): Promise<string[]> => desk.page.evaluate(async () => {
+  const res = await fetch('/api/settings', { cache: 'no-store' });
+  const all = await res.json() as { items: { key: string; value: unknown }[] };
+  const list = all.items.find((x) => x.key === 'istock.recent/list')?.value;
+  return Array.isArray(list) ? list as string[] : [];
+});
+/**
+ * 電腦用代號搜尋（Ctrl＋K）切到一檔、停著（停 2 秒以上才算看過）。那一檔不在任何一般群組裡。
+ * 預設等到伺服器上的清單最前面是它（不用固定的時間猜回呼做完了沒，獨立查核第 2 輪 13）；ms 是只停那麼久就換走。
+ */
+async function view(code: string, ms?: number): Promise<void> {
   const page = desk.page;
   await page.keyboard.press('Control+k');
   const dialog = page.locator('dialog.palette');
@@ -46,7 +56,8 @@ async function view(code: string, ms = 2500): Promise<void> {
   await page.waitForFunction((c) => document.querySelector('dialog.palette [role=option][aria-selected=true]')?.getAttribute('data-instrument') === `SIM:${c}`, code);
   await dialog.locator('.pl-input').press('Enter');
   await dialog.waitFor({ state: 'hidden' });
-  await page.waitForTimeout(ms);
+  if (ms !== undefined) { await page.waitForTimeout(ms); return; }
+  await until(serverRecent, (v) => v[0] === `SIM:${code}`, `伺服器上最近看過的第一檔是 ${code}`);
 }
 
 before(async () => {
@@ -89,6 +100,9 @@ test('WL-5-2「最近看過」：看過 3 檔後依序出現在群組裡（新�
   assert.equal((await ids(dwl()))[0], 'SIM:A008', '在背景停著不算看過');
   await visibility('visible');
   await until(() => ids(dwl()), (v) => v[0] === 'SIM:A010', '切回前景停夠久才算');
+  // 清單只在伺服器上（規格 3.2）：裝置存的那份同步設定裡沒有（獨立查核第 2 輪 2）
+  const local = await desk.page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
+  assert.ok(!local.includes('istock.recent/'), '裝置上沒存最近看過');
   assert.deepEqual(desk.errors, []);
 });
 

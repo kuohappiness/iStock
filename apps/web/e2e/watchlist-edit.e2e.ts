@@ -667,6 +667,33 @@ test('貼上的一串裡有剛移除、還在等 10 秒的那一檔：整批被�
   assert.ok(!(await serverGroup(page, '滿'))!.includes(r));
 });
 
+test('同上，但等結果的時候那一批移除已經送出去了（切到背景）：被拒絕後那一檔另外送一次移除（獨立查核第 2 輪）', async () => {
+  const { page } = desk;
+  await phoneGroup('滿');
+  const full = (await serverGroup(page, '滿'))!;
+  const r = full.at(-1)!;
+  await phoneEdit(true);
+  await phoneRow(code(r)).locator('.wl-check').tap();
+  await pwl().locator('.wl-act-remove').tap();
+  await until(() => ids(pwl()), (v) => !v.includes(r), '那一檔先藏起來');
+  // 貼那一檔和 3 檔不在「滿」裡的：498＋3 放不下。結果先扣住
+  const extra = symbols(20).filter((c) => !full.includes(`SIM:${c}`)).slice(0, 3);
+  phoneHoldsResults = true;
+  const sentBefore = phoneOut.length;
+  await pwl().locator('.wl-add input').fill([code(r), ...extra].join(' '));
+  await pwl().locator('.wl-add input').press('Enter');
+  await until(async () => phoneOut.slice(sentBefore).some((m) => m.includes('"addItems"')), (v) => v, '加入送出去了');
+  // 等結果的時候切到背景：那一批移除（拿掉那一檔之後是空的）送出去了
+  await setHidden(phone.page, true);
+  await setHidden(phone.page, false);
+  phoneHoldsResults = false;
+  releaseResults?.();
+  await until(() => pwl().locator('.wl-note').first().textContent(), (t) => t?.startsWith('沒有加進去') ?? false, '畫面寫沒加進去');
+  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === full.length - 1, '那一檔照原本的移除', 5_000);
+  assert.ok(!(await serverGroup(page, '滿'))!.includes(r));
+  await phoneEdit(false);
+});
+
 test('前一批移除還在送（結果還沒回來）、下一批切到背景時交出去了但還沒開始：按復原照樣復原，那一批沒送（第 1 段第 5 輪的建議 ②）', async () => {
   await phoneGroup('自選股');
   const mine = (await serverGroup(desk.page, '自選股'))!;
@@ -705,6 +732,27 @@ test('前一批移除還在送（結果還沒回來）、下一批切到背景�
   assert.ok(!removals[0]!.includes(z!), '第二批（Z）沒送');
   assert.ok((await serverGroup(desk.page, '自選股'))!.includes(z!), '伺服器上 Z 還在');
   await phoneEdit(false);
+});
+
+test('移到「持有」還在等 10 秒時又把那一檔加回原本的群組：留在原本的群組、不移過去（第 1 段的行為；獨立查核第 2 輪）', async () => {
+  const { page } = desk;
+  await deskTab('自選股');
+  const held = (await serverGroup(page, '持有')) ?? [];
+  const x = (await ids(dwl())).find((id) => id && !held.includes(id))!;
+  await deskRow(code(x)).click();
+  await deskRow(code(x)).click({ button: 'right' });
+  await page.locator('.wl-menu').getByRole('menuitem', { name: '移到…' }).click();
+  await page.locator('dialog.wl-picker button[role=option]', { hasText: '持有' }).click();
+  await until(() => ids(dwl()), (v) => !v.includes(x), '那一檔先藏起來');
+  await dwl().locator('.wl-add input').fill(code(x));
+  await dwl().locator('.wl-add input').press('Enter');
+  await until(() => ids(dwl()), (v) => v.includes(x), '加回來又出現');
+  await setHidden(page, true);
+  // 等著的「移到」現在送：拿掉那一檔之後是空的，什麼都不送（沒送的事只能等一段時間）
+  await page.waitForTimeout(1500);
+  await setHidden(page, false);
+  assert.ok((await serverGroup(page, '自選股'))!.includes(x), '還在原本的群組');
+  assert.ok(!(await serverGroup(page, '持有'))!.includes(x), '沒有移過去');
 });
 
 test('執行時沒有錯誤', () => {

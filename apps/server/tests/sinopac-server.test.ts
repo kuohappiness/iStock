@@ -107,43 +107,53 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
 });
 
-test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股；介面說明寫過的格式才數幾組、幾檔、印欄位名稱，值與其他鍵名一律不回', async (t) => {
+test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股；repo 裡認得的格式才數幾組、幾檔、印欄位名稱，值、其他鍵名、介面說明的其他文字一律不回', async (t) => {
   const { fake, commands } = await setup(t);
-  type Probe = { ok: boolean; shape: string; groups?: number; items?: number; topFields: string[]; groupFields: string[]; unknownFields: number; error?: { kind: string; status: number; code?: string } };
+  type Probe = { ok: boolean; shape: string; groups?: number; items?: number; topFields: string[]; groupFields: string[]; unknownFields: number; schema: string[]; schemaOthers: number; error?: { kind: string; status: number; code?: string } };
   const probe = async () => await commands['watchlist-probe']!({}) as Probe;
-  const secrets = ['虛構甲組', '虛構乙組', '9101', '9103', 'A1234567'];
+  // admin-cli 只照這份結果印：結果裡沒有，終端機上就沒有
+  const secrets = ['虛構甲組', '虛構乙組', '9101', '9103', 'A1234567', 'ZZGROUP', 'secret_note', 'Abc'];
   const clean = (got: Probe) => { const text = JSON.stringify(got); for (const x of secrets) assert.ok(!text.includes(x), `不回 ${x}`); };
-  const groups = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
-  // 沒有介面說明：數得出幾組（回應本身是一串），看不出哪一欄是股票；欄位名稱都不印
+  const groups = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x', secret_note: 'y' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
   fake.watchlists = groups;
   let got = await probe();
-  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.groupFields, got.unknownFields], [true, 'list', 2, undefined, [], 7]);
+  assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.groupFields, got.unknownFields], [true, 'list', 2, 3, ['contracts: array', 'id: number', 'name: string', 'updated_at: string'], 1]);
+  assert.deepEqual(got.schema, []);
   clean(got);
   assert.ok(fake.requests.some((r) => r.method === 'GET' && r.path === '/api/v1/watchlist' && r.authorized));
-  // 有介面說明：照它的欄位數檔數、印欄位名稱（不在說明裡的 updated_at 只數個數）
-  fake.watchlistSchema = { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, contracts: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' } } } } } } };
+  // 介面說明：認得的欄位才印；鍵名、型別文字是別的（可能是外面寫的任何字）只數個數
+  fake.watchlistSchema = { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, ZZGROUP: { type: 'string' }, contracts: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' } } } }, sort: { type: 'Abc' } } } };
   got = await probe();
-  assert.deepEqual([got.shape, got.groups, got.items, got.groupFields, got.unknownFields], ['list', 2, 3, ['contracts: array', 'id: number', 'name: string'], 1]);
+  assert.deepEqual([got.schema, got.schemaOthers], [['[].id: integer', '[].name: string'], 3]);
   clean(got);
+  // 每組多一個認得名稱的陣列、或陣列裡不像股票：看不出哪一欄是股票，不數檔數
+  fake.watchlists = [{ id: 1, contracts: [{ code: '9101' }], codes: ['9102'] }];
+  assert.equal((await probe()).items, undefined);
+  fake.watchlists = [{ id: 1, items: [{ note: 1 }, { note: 2 }] }];
+  assert.equal((await probe()).items, undefined);
   // 拿群組名稱、帳號當鍵的物件：看不懂，鍵名不印
   fake.watchlists = { 虛構甲組: ['9101'], A1234567: { 虛構乙組: ['9103'] } };
   got = await probe();
   assert.deepEqual([got.ok, got.shape, got.groups, got.items, got.topFields, got.unknownFields], [true, 'unknown', undefined, undefined, [], 2]);
   clean(got);
-  // 包在說明寫過的欄位裡的看得懂
-  fake.watchlistSchema = { type: 'object', properties: { watchlists: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, contracts: { type: 'array' } } } } } };
+  // 包在一個認得名稱的陣列裡的看得懂；包的欄位名稱不認得的看不懂
   fake.watchlists = { watchlists: [{ name: '虛構甲組', contracts: [] }] };
   got = await probe();
   assert.deepEqual([got.shape, got.groups, got.items, got.topFields], ['wrapped', 1, 0, ['watchlists: array']]);
+  fake.watchlists = { ZZGROUP: [{ name: '虛構甲組', contracts: [] }] };
+  got = await probe();
+  assert.deepEqual([got.shape, got.groups, got.topFields, got.unknownFields], ['unknown', undefined, [], 1]);
   clean(got);
-  // 叫不到：狀態碼與英文的錯誤碼；有數字的錯誤碼（可能是帳號）不回
+  // 叫不到：狀態碼與列過的錯誤碼；其他的錯誤碼（可能是帳號、群組名稱）寫 other
   fake.failNext('/api/v1/watchlist', 403, 'FORBIDDEN');
   got = await probe();
   assert.deepEqual([got.ok, got.error], [false, { kind: 'http', status: 403, code: 'FORBIDDEN' }]);
-  fake.failNext('/api/v1/watchlist', 403, 'A1234567');
-  got = await probe();
-  assert.deepEqual(got.error, { kind: 'http', status: 403, code: undefined });
-  clean(got);
+  for (const code of ['A1234567', 'ZZGROUP']) {
+    fake.failNext('/api/v1/watchlist', 403, code);
+    got = await probe();
+    assert.deepEqual(got.error, { kind: 'http', status: 403, code: 'other' });
+    clean(got);
+  }
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
 });
 

@@ -205,7 +205,8 @@ test('第 5 段：正在看的自動群組的股票（不在任何一組）照�
   assert.equal(realtime(s, range(1, 20)), 20);
   const auto = range(31, 5);
   assert.equal(realtime(s, auto), 0, '不在任何一組：沒有即時');
-  ws.send({ type: 'watchlist.viewing', groups: [], instruments: [...auto, 'not a code'] });
+  // 格式對、商品表裡沒有的（過期、別的市場）不排名額（獨立查核第 2 輪）；格式不對的略過
+  ws.send({ type: 'watchlist.viewing', groups: [], instruments: ['SIM:Z998', 'SIM:Z999', ...auto, 'not a code'] });
   await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 5; }, '自動群組的 5 檔即時');
   assert.equal(realtime(s, range(1, 15)), 15, '剩下的照群組的順序');
   assert.equal(ws.messages.filter((m) => m.type === 'error').length, 0);

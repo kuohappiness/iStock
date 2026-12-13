@@ -7,9 +7,8 @@
 //   一直即時的群組加起來超過名額時，清單上方寫出超過幾檔（live.ts）。
 import type { GroupDeletion, GroupLive, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
 import { groupLiveStatus, LIVE_LABELS } from './live.ts';
+import { NO_REPLY } from './edit-core.ts';
 
-/** 主程式回的「送出去了、沒等到回應」。 */
-const NO_REPLY = '伺服器沒有回應';
 
 /**
  * 即時設定的三個按鈕：選著的那一個 aria-pressed；送出去還在等結果時三個都 aria-disabled（不用 disabled：焦點留在按鈕上）。

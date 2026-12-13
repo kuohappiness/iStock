@@ -33,6 +33,8 @@ export function checkTsconfig(root) {
   const rootModules = (rootConfig.exclude ?? []).map(clean).filter((p) => p.startsWith('modules/'));
   const webModules = (webConfig.include ?? []).map(clean).filter((p) => p.startsWith('../../modules/'));
   for (const p of rootModules) if (/[*?]/.test(p)) problems.push(`tsconfig.json: exclude 的 "${p}" 有萬用字元，要一個模組寫一行`);
+  // 不是 modules/<名稱> 卻可能蓋到模組的（整個 modules、開頭就是萬用字元的）：看不出哪幾個模組被排除（獨立查核第 2 輪 12）
+  for (const p of (rootConfig.exclude ?? []).map(clean)) if (/^modules\/?$/.test(p) || /^[*?]/.test(p)) problems.push(`tsconfig.json: exclude 的 "${p}" 會蓋到模組，要一個模組寫一行（modules/<名稱>）`);
   for (const p of webModules) if (/[*?]/.test(p)) problems.push(`apps/web/tsconfig.json: include 的 "${p}" 有萬用字元，要一個模組寫一行`);
   const excluded = new Set(rootModules.filter((p) => !/[*?]/.test(p)).map((p) => p.slice('modules/'.length).replace(/\/$/, '')));
   const included = new Set(webModules.filter((p) => !/[*?]/.test(p)).map((p) => p.slice('../../modules/'.length).replace(/\/src\/?$/, '')));

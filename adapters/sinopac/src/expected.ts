@@ -208,36 +208,68 @@ export function responseFields(doc: unknown, method: string, path: string): stri
   return out;
 }
 
-/** 介面說明的欄位（responseFields 的「a.b[]: 型別」）裡出現過的名稱：試讀只印這些名稱，其他的只數個數。 */
-export function schemaNames(schema: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  for (const line of schema) for (const part of (line.split(':')[0] ?? '').split('.')) { const name = part.replace(/\[\]$/, '').trim(); if (name) out.add(name); }
-  return out;
-}
+/**
+ * 試讀雲端自選股時可以印出來的欄位名稱（自選股第 5 段獨立查核第 2 輪 1）：repo 裡寫死、看過的才印，回應或介面說明裡其他的名稱一律不印、只數個數
+ * （回應的鍵可能是群組名稱、代號或帳號；介面說明是外面來的文字）。值一律不印。
+ */
+export const WATCHLIST_FIELDS: ReadonlySet<string> = new Set([
+  'id', 'name', 'title', 'group_id', 'group_name', 'contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments',
+  'created_at', 'updated_at', 'sort', 'order', 'index', 'count', 'type', 'watchlists', 'groups', 'data', 'result',
+]);
+/** 裝股票的陣列可能叫的名稱：每一組剛好一個、每一個元素都像一檔股票（代號字串，或有 code／symbol 的物件）才數檔數。 */
+const ITEM_FIELDS: ReadonlySet<string> = new Set(['contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments']);
+/** 回應是物件時，包著群組的那一欄可能叫的名稱。 */
+const WRAPPER_FIELDS: ReadonlySet<string> = new Set(['watchlists', 'groups', 'data', 'items', 'result']);
+/** 叫不到時可以印的錯誤碼（其他的寫「其他」：錯誤碼的位置可能放了別的文字）。 */
+export const PROBE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'PERMISSION_DENIED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'NOT_LOGGED_IN',
+  'NOT_SUPPORTED', 'BAD_REQUEST', 'RATE_LIMITED', 'TOO_MANY_REQUESTS', 'INTERNAL_ERROR', 'SERVICE_UNAVAILABLE',
+]);
 
 export interface WatchlistShape {
-  /** list：回應本身是一串群組；wrapped：物件裡剛好一個介面說明寫過的陣列欄位；unknown：看不懂（不給數字）。 */
+  /** list：回應本身是一串群組；wrapped：物件裡剛好一個認得的陣列欄位包著群組；unknown：看不懂（不給數字）。 */
   shape: 'list' | 'wrapped' | 'unknown';
   /** 看得懂的才有：幾組。 */
   groups?: number;
-  /** 每一組都剛好有同一個介面說明寫過的陣列欄位時才有：合起來幾檔。 */
+  /** 每一組都剛好有同一個裝股票的陣列、每一個元素都像一檔股票時才有：合起來幾檔。 */
   items?: number;
-  /** 介面說明寫過的欄位名稱（與型別）；不在介面說明裡的只數個數（名稱可能是群組名稱、代號或帳號，不印）。 */
+  /** WATCHLIST_FIELDS 裡的欄位名稱與型別；其他的只數個數。 */
   topFields: string[];
   groupFields: string[];
   unknownFields: number;
 }
 
+const SCHEMA_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object', 'null']);
+
+/**
+ * 介面說明的欄位（responseFields 的「a.b[]: 型別」）裡可以印的：每一層的名稱都在 WATCHLIST_FIELDS、型別是 JSON 的基本型別才留；
+ * 其他的只數個數（介面說明是外面來的文字，不照印）。
+ */
+export function knownSchema(schema: readonly string[]): { fields: string[]; others: number } {
+  const fields: string[] = [];
+  for (const line of schema) {
+    const at = line.lastIndexOf(': ');
+    const path = at < 0 ? '' : line.slice(0, at);
+    const type = at < 0 ? '' : line.slice(at + 2);
+    // 「[].id」：開頭的 [] 是回應本身是陣列
+    const parts = path.split('.').map((p) => p.replace(/(\[\])+$/, '')).filter((p, i) => !(i === 0 && p === ''));
+    if (SCHEMA_TYPES.has(type) && parts.every((p) => WATCHLIST_FIELDS.has(p)) && /^[a-z_.[\]]+$/.test(path)) fields.push(line);
+  }
+  return { fields, others: schema.length - fields.length };
+}
+
+const looksLikeItem = (x: unknown) => (typeof x === 'string' && x.length <= 32) || (isObject(x) && (typeof x.code === 'string' || typeof x.symbol === 'string'));
+
 /**
  * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應：格式還沒核對過，看得懂才數幾組、幾檔（自選股第 5 段）。
- * 只回介面說明（/openapi.json，公開的格式）寫過的欄位名稱；回應裡其他的鍵（可能拿群組名稱、代號、帳號當鍵）只數個數，值一律不回。
+ * 只回 WATCHLIST_FIELDS 裡的欄位名稱；其他的鍵只數個數，值一律不回。
  */
-export function inspectWatchlists(value: unknown, known: ReadonlySet<string>): WatchlistShape {
+export function inspectWatchlists(value: unknown): WatchlistShape {
   let unknownFields = 0;
   const named = (obj: Record<string, unknown>) => {
     const out: string[] = [];
     for (const [k, v] of Object.entries(obj)) {
-      if (known.has(k)) out.push(`${k}: ${Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v}`);
+      if (WATCHLIST_FIELDS.has(k)) out.push(`${k}: ${Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v}`);
       else unknownFields++;
     }
     return out;
@@ -246,8 +278,8 @@ export function inspectWatchlists(value: unknown, known: ReadonlySet<string>): W
   let list: unknown[] | undefined;
   let shape: WatchlistShape['shape'] = 'unknown';
   if (Array.isArray(value)) { list = value; shape = 'list'; } else if (isObject(value)) {
-    const arrays = Object.entries(value).filter(([k, v]) => known.has(k) && Array.isArray(v));
-    if (arrays.length === 1) { list = arrays[0]![1] as unknown[]; shape = 'wrapped'; }
+    const arrays = Object.entries(value).filter(([, v]) => Array.isArray(v));
+    if (arrays.length === 1 && WRAPPER_FIELDS.has(arrays[0]![0])) { list = arrays[0]![1] as unknown[]; shape = 'wrapped'; }
   }
   if (!list || !list.every(isObject)) return { shape: 'unknown', topFields, groupFields: [], unknownFields };
   const fields = new Set<string>();
@@ -255,11 +287,13 @@ export function inspectWatchlists(value: unknown, known: ReadonlySet<string>): W
   let items = 0;
   for (const group of list as Record<string, unknown>[]) {
     for (const f of named(group)) fields.add(f);
-    const arrays = Object.entries(group).filter(([k, v]) => known.has(k) && Array.isArray(v));
-    if (arrays.length !== 1 || (itemField !== undefined && itemField !== arrays[0]![0])) { itemField = null; continue; }
+    // 每一組的陣列只能有一個，而且是認得的名稱、元素都像股票；不然看不出哪一欄是股票
+    const arrays = Object.entries(group).filter(([, v]) => Array.isArray(v));
+    const only = arrays.length === 1 ? arrays[0]! : undefined;
+    if (!only || !ITEM_FIELDS.has(only[0]) || !(only[1] as unknown[]).every(looksLikeItem) || (itemField !== undefined && itemField !== only[0])) { itemField = null; continue; }
     if (itemField === null) continue;
-    itemField = arrays[0]![0];
-    items += (arrays[0]![1] as unknown[]).length;
+    itemField = only[0];
+    items += (only[1] as unknown[]).length;
   }
   return { shape, groups: list.length, ...(itemField ? { items } : list.length === 0 ? { items: 0 } : {}), topFields, groupFields: [...fields].sort(), unknownFields };
 }
