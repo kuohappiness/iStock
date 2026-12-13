@@ -319,12 +319,16 @@ export function loadCorporateActions(db: DatabaseSync, instrument: InstrumentId)
 
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
 
-/** 每一檔在 before 之前（不含）最後一根日 K 的收盤：換日時看參考價有沒有變（伺服器剛啟動、記憶體裡沒有前一天的快照時用）。 */
-export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose[] {
-  return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM bar b
-    JOIN (SELECT instrument, max(start) AS start FROM bar WHERE interval = '1d' AND trading_day < ? GROUP BY instrument) m
-      ON b.instrument = m.instrument AND b.start = m.start
-    WHERE b.interval = '1d'`).all(before) as { instrument: string; trading_day: string; close: number }[])
+/**
+ * 前一個交易日每一檔有成交（量大於 0）的日 K 的收盤：換日時看參考價有沒有變（記憶體裡沒有前一天有成交的快照時用）。
+ * 量是 0 的日 K 不算（例如匯入的資料包裡沒成交的那天）：那天的收盤不是交易所比參考價用的（docs/tasks/results/skeleton.md 第 21 項）。
+ * 有日 K 的商品（水位）逐一照主鍵找 start 那一根，不掃整張表。
+ */
+export function dailyClosesOn(db: DatabaseSync, day: TradingDay, start: Micros): LastClose[] {
+  // CROSS JOIN 固定先走水位再照主鍵找（SQLite 不換 CROSS JOIN 的順序），不讓查詢計畫改成從 bar 掃。
+  return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM watermark w
+    CROSS JOIN bar b ON b.instrument = w.instrument AND b.interval = '1d' AND b.start = ?
+    WHERE w.interval = '1d' AND b.trading_day = ? AND b.volume > 0`).all(start, day) as { instrument: string; trading_day: string; close: number }[])
     .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));
 }
 

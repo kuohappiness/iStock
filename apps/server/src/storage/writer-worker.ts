@@ -9,7 +9,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { importCorporateActions, importDailyBars, importHistoryBars, initMarket, getMarketMeta, lastDailyCloses, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, minuteCoverage, openGaps, pruneMinuteBars, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache, setMarketMeta } from './market-db.ts';
+import { dailyClosesOn, importCorporateActions, importDailyBars, importHistoryBars, initMarket, getMarketMeta, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, minuteCoverage, openGaps, pruneMinuteBars, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache, setMarketMeta } from './market-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
 import { errorInfo } from './protocol.ts';
@@ -65,7 +65,7 @@ function handle(message: WriterRequest): unknown {
     case 'snapshots.load': return loadSnapshotCache(market, message.tradingDay);
     case 'actions.save': return saveCorporateActions(market, message.actions);
     case 'actions.load': return loadCorporateActions(market, message.instrument);
-    case 'daily.last-closes': return lastDailyCloses(market, message.before);
+    case 'daily.closes-on': return dailyClosesOn(market, message.day, message.start);
     case 'history.bars': return importDailyBars(market, message.bars);
     case 'history.minute': return importHistoryBars(market, message.bars, '1m', { replaceCore: message.replaceCore });
     case 'market.meta.get': return getMarketMeta(market, message.key);

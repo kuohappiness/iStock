@@ -11,10 +11,10 @@
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
 //   被強制結束的那一天沒有日 K（重開不再查）。
-// - 除權息（docs/tasks/skeleton.md 5b、草案 2.10）：換日、載入 instrumentDay 時，參考價和前一個有成交的交易日的收盤價不一樣，
-//   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天收盤後的快照；
-//   伺服器剛啟動（記憶體裡沒有）時看資料庫最後一根日 K，那一根要正好是前一個交易日的，不然不知道中間有沒有漏掉，不記
-//   （以前的事件由歷史資料的來源補，第一版）。前一天沒有成交時，比的是更早那一根有成交的日 K。
+// - 除權息（docs/tasks/skeleton.md 5b、草案 2.10）：換日、載入 instrumentDay 時，前一個交易日有成交、參考價和那天的收盤價不一樣，
+//   就記一個事件（不知道原因，kind 不寫），存進 market.sqlite、推給所有連著的裝置。前一天的收盤先看記憶體裡前一天有成交的快照；
+//   沒有（剛啟動、只有換日時放的參考價）時看資料庫裡前一個交易日量大於 0 的日 K（以前的事件由歷史資料的來源補，第一版）。
+//   前一天沒有成交時不記、也不往前找：交易所照前一天收盤時的買賣申報價調整了參考價，不是除權息（結果檔第 21 項）。
 import { addDays, AFTER_CLOSE_LIMIT, localParts, localToMicros, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
 import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketClock, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import { createBarSynthesizer } from './bars.ts';
@@ -598,13 +598,14 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 從參考價看出除權息（換日時，載入 instrumentDay 之後）。previous 是換日前記憶體裡的快照（前一天的）。
+   * 只比前一個交易日有成交的：參考價和那天的收盤價不一樣才記。前一天沒成交、或不知道前一天有沒有成交的都不記。
    */
   const detectActions = async (day: TradingDay, previous: PreviousSnapshots) => {
     if (!days.length) return;
     const prevDay = previousTradingDay(day);
     let fromDb: Map<InstrumentId, { tradingDay: TradingDay; close: number }> | undefined;
-    const lastClose = async (instrument: InstrumentId) => {
-      fromDb ??= new Map((await storage.lastDailyCloses(day)).map((c) => [c.instrument, c]));
+    const prevDayClose = async (instrument: InstrumentId) => {
+      fromDb ??= new Map((await storage.dailyClosesOn(prevDay, localToMicros(venue, prevDay))).map((c) => [c.instrument, c]));
       return fromDb.get(instrument);
     };
     const found: CorporateAction[] = [];
@@ -612,12 +613,14 @@ export function createCore(options: CoreOptions): Core {
       if (d.tradingDay !== day || !(d.referencePrice > 0)) continue;
       const snapshot = previous.get(d.instrument);
       let prevClose: number | undefined;
-      if (snapshot && snapshot.tradingDay === prevDay) {
-        // 前一天的快照在記憶體裡：有成交就是它的收盤；沒有成交就看更早那一根有成交的日 K。
-        prevClose = snapshot.volume > 0 && snapshot.last !== undefined ? snapshot.last : (await lastClose(d.instrument))?.close;
+      if (snapshot && snapshot.tradingDay === prevDay && snapshot.volume > 0 && snapshot.last !== undefined) {
+        // 前一天有成交的快照在記憶體裡：它的收盤。
+        prevClose = snapshot.last;
       } else {
-        const bar = await lastClose(d.instrument);
-        if (bar && bar.tradingDay === prevDay) prevClose = bar.close;
+        // 記憶體裡沒有前一天有成交的快照（剛啟動，或只有換日時放的參考價、整天沒刷新到）：資料庫裡前一個交易日有成交的日 K
+        // 才比。前一天沒成交的不比：交易所會用前一天收盤時最後揭示的最高買進或最低賣出價調整今天的參考價
+        // （docs/tasks/results/skeleton.md 第 21 項），變了不一定是除權息；真的事件由交易所的事件表補。
+        prevClose = (await prevDayClose(d.instrument))?.close;
       }
       if (prevClose === undefined || prevClose === d.referencePrice) continue;
       found.push({

@@ -83,8 +83,8 @@ export interface Storage {
   /** 除權息與其他價格調整（同一檔同一天只留一筆，後到的蓋掉先到的）。 */
   saveCorporateActions(actions: readonly CorporateAction[]): Promise<number>;
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
-  /** 每一檔在 before 之前最後一根日 K 的收盤。 */
-  lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
+  /** 這一個交易日每一檔有成交（量大於 0）的日 K 的收盤（start 是那天日 K 的 start）。 */
+  dailyClosesOn(day: TradingDay, start: Micros): Promise<LastClose[]>;
   /** 歷史資料的來源（交易所、K 棒資料模組）的日 K：直接寫進 bar（同一根就蓋掉）；replaced 是蓋掉別的來源、內容又不一樣的根數。 */
   importDailyBars(bars: readonly Bar[]): Promise<{ written: number; replaced: number; kept: number }>;
   /**
@@ -420,7 +420,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     loadInstruments: (tradingDay) => request({ type: 'instruments.load', tradingDay }),
     saveCorporateActions: (actions) => request({ type: 'actions.save', actions: [...actions] }),
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
-    lastDailyCloses: (before) => request({ type: 'daily.last-closes', before }),
+    dailyClosesOn: (day, start) => request({ type: 'daily.closes-on', day, start }),
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
     pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),
