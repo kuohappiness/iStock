@@ -5,6 +5,7 @@
 // 是測試的獨立預期值：資料庫寫錯、讀錯，兩邊錯得一樣也會被抓到。
 // 都是編出來的：商品代碼照格式隨機組，裝置的名稱是「裝置 N」，鑰匙的雜湊是隨機的位元組。
 import type { GroupLive } from '@istock/model';
+import { NOTE_LIMITS } from '@istock/model';
 import type { CommandEnvelope, WatchlistCommand } from './userdata-db.ts';
 import { LIMITS } from './userdata-db.ts';
 
@@ -21,6 +22,11 @@ export interface UserdataFixtureParams {
   halt?: boolean;
   /** 群組輪流設成一直即時、只要快照、自動（第 2 段的即時設定；自動的那幾組是設了一直即時又改回來）。 */
   live?: boolean;
+  /**
+   * 備註（第 4 段）：每組第一檔寫一句，其中一句改寫、一句刪掉，再寫一檔不在任何一組的；unicode 時多一句剛好 100 個字的表情符號
+   * （每個字佔 2 個 UTF-16 單位）。寫在 churn 之前：被移除的股票備註照樣留著。
+   */
+  notes?: boolean;
 }
 
 export interface UserdataFixture {
@@ -29,6 +35,8 @@ export interface UserdataFixture {
   expected: {
     groupsRevision: number;
     groups: { id: string; name: string; position: number; revision: number; live: GroupLive; items: string[] }[];
+    /** 備註：代碼 → 那一句（沒有備註的不列）。 */
+    notes: Record<string, string>;
   };
   devices: { id: string; label: string; keyHash: string; createdAt: number; lastSeenAt?: number; revokedAt?: number }[];
   halts: { source: string; tradingDay: string; reason: 'rateLimited' | 'empty'; haltedAt: number }[];
@@ -78,6 +86,21 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
       if (!group.items.includes(instrument)) { group.items.push(instrument); group.revision++; }
     }
   }
+  const notes: Record<string, string> = {};
+  if (params.notes) {
+    const setNote = (instrument: string, note: string) => {
+      push({ op: 'setNote', instrument, note });
+      if (note) notes[instrument] = note; else delete notes[instrument];
+    };
+    groups.forEach((group, i) => { if (group.items[0]) setNote(group.items[0], `回到 ${100 + i * 5} 再看`); });
+    const first = groups[0]?.items[0];
+    if (first) setNote(first, '突破前高，量要跟上');
+    const second = groups[1]?.items[0];
+    if (second) setNote(second, '');
+    // 不在任何一組的股票（代號照格式自編，Y 開頭的 symbol() 產生不出來）
+    setNote('SIM:Y001', '只寫備註、沒加進群組');
+    if (params.unicode) setNote('SIM:Y002', '🚀'.repeat(NOTE_LIMITS.length));
+  }
   if (params.churn) {
     for (const group of groups) {
       if (group.items.length > 2) {
@@ -117,7 +140,7 @@ export function generate(seed: number, params: UserdataFixtureParams): UserdataF
   const hex = () => Array.from({ length: 32 }, () => r.int(256).toString(16).padStart(2, '0')).join('');
   return {
     commands,
-    expected: { groupsRevision, groups: groups.map((g, position) => ({ id: g.id, name: g.name, position, revision: g.revision, live: g.live, items: [...g.items] })) },
+    expected: { groupsRevision, groups: groups.map((g, position) => ({ id: g.id, name: g.name, position, revision: g.revision, live: g.live, items: [...g.items] })), notes },
     devices: devices.slice(0, params.devices).map((id, i) => ({
       id, label: `裝置 ${i + 1}`, keyHash: hex(), createdAt: BASE_TIME + i * 1_000_000,
       ...(i % 2 === 0 ? { lastSeenAt: BASE_TIME + 3_600_000_000 + i } : {}),
@@ -133,5 +156,5 @@ export function fixture(options: { seed: number; params: UserdataFixtureParams }
   const data = generate(seed, params);
   const header = JSON.stringify({ fixture: { generator: 'apps/server/src/storage/userdata-fixtures.ts', seed, params } });
   const list = (items: readonly unknown[]) => (items.length ? `[\n${items.map((x) => JSON.stringify(x)).join(',\n')}\n]` : '[]');
-  return `${header.slice(0, -1)},\n"commands":${list(data.commands)},\n"expected":{"groupsRevision":${data.expected.groupsRevision},"groups":${list(data.expected.groups)}},\n"devices":${list(data.devices)},\n"halts":${list(data.halts)}}\n`;
+  return `${header.slice(0, -1)},\n"commands":${list(data.commands)},\n"expected":{"groupsRevision":${data.expected.groupsRevision},"groups":${list(data.expected.groups)},"notes":${JSON.stringify(data.expected.notes)}},\n"devices":${list(data.devices)},\n"halts":${list(data.halts)}}\n`;
 }

@@ -5,11 +5,11 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
+import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
-  WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
+  GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
@@ -245,12 +245,29 @@ export class DataCenter implements DeviceData {
   /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
   #watchlistPushes = 0;
 
-  /** 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。 */
+  /** 正送往伺服器、還沒回覆的即時設定（群組 id → 送出去的值）。 */
+  #livePending = new Map<string, GroupLive>();
+  /** 這一台最後一次改即時設定沒改成的群組（哪一個面板按的都算；改成了就拿掉）。 */
+  #liveFailed = new Set<string>();
+
+  /** 第幾次向伺服器拿清單、已經用上的是第幾次的（比較晚送出的回應用上了，比較早送出、晚到的就不用）。 */
+  #watchlistLoadSeq = 0;
+  #watchlistAppliedSeq = 0;
+
+  /**
+   * 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。
+   * 好幾次重拿同時在路上（斷線前送出的還沒回來、重新連上又送一次）時，比較晚送出的已經用上了，比較早送出、晚到的就丟掉
+   * （自選股第 4 段獨立查核第 2 輪 2）。
+   */
   async #loadWatchlist(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const seen = this.#watchlistPushes;
+      const seq = ++this.#watchlistLoadSeq;
       const list = await api.watchlist();
+      // 先看拿的期間有沒有推播：有就再拿一次（新的一次拿新序號），不因為序號比較早就放掉這個重拿的機會（獨立查核第 3 輪 1）
       if (seen !== this.#watchlistPushes && attempt < 2) continue;
+      if (seq < this.#watchlistAppliedSeq) return;
+      this.#watchlistAppliedSeq = seq;
       this.#watchlist = list;
       this.#watchlistChanged();
       return;
@@ -641,7 +658,10 @@ export class DataCenter implements DeviceData {
   #watchlistChanged(): void {
     this.#watchlistIds = new Set(this.#watchlist.groups.flatMap((g) => g.items));
     this.#syncWatchlistStreams();
-    for (const fn of this.#watchlistListeners) fn();
+    // 一個訂閱的丟錯不擋其他的（第 5 輪查核）
+    for (const fn of this.#watchlistListeners) {
+      try { fn(); } catch (error) { console.error('自選股的訂閱丟錯', error); }
+    }
   }
 
   #applyWatchlistChange(change: WatchlistChange): void {
@@ -650,7 +670,13 @@ export class DataCenter implements DeviceData {
     const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
     for (const id of change.deleted) byId.delete(id);
     for (const g of change.groups) byId.set(g.id, g);
-    this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])) };
+    // 備註（自選股第 4 段）：推來的那幾檔換掉，null 是刪掉
+    let notes = this.#watchlist.notes ?? {};
+    if (change.notes) {
+      notes = { ...notes };
+      for (const [id, note] of Object.entries(change.notes)) { if (note === null) delete notes[id]; else notes[id] = note; }
+    }
+    this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])), notes };
     this.#watchlistChanged();
   }
 
@@ -777,7 +803,24 @@ export class DataCenter implements DeviceData {
         },
       };
     },
-    setLive: (groupId, live) => this.#watchlistCommand({ op: 'setLive', groupId, live }),
+    setLive: async (groupId, live) => {
+      // 同一台一組一次一筆：鎖記在這裡，不在面板的畫面上（兩個面板、等的時候刪除再復原都擋得到）
+      if (this.#livePending.has(groupId)) return { ok: false, reason: 'pending' };
+      this.#livePending.set(groupId, live);
+      try {
+        // 開始等的通知也在 try 裡：哪一個訂閱的丟錯，鎖照樣會解開（第 5 輪查核）
+        this.#watchlistChanged();
+        const r = await this.#watchlistCommand({ op: 'setLive', groupId, live });
+        if (r.ok) this.#liveFailed.delete(groupId);
+        else this.#liveFailed.add(groupId);
+        return r;
+      } finally {
+        this.#livePending.delete(groupId);
+        this.#watchlistChanged();
+      }
+    },
+    livePending: (groupId) => this.#livePending.get(groupId),
+    liveFailed: (groupId) => this.#liveFailed.has(groupId),
     alwaysOver: () => this.#alwaysOver,
     notRealtime: (groupId) => {
       // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態
@@ -837,6 +880,14 @@ export class DataCenter implements DeviceData {
       return this.#watchlistCommand({ op: 'reorderGroups', revision, groupIds: [...full, ...visible] });
     },
     deleteGroup: (groupId, revision) => this.#pendingDeletes.schedule(groupId, revision),
+    note: (instrument) => this.#watchlist.notes?.[instrument],
+    setNote: async (instrument, text) => {
+      const note = normalizeNote(text);
+      // 超過字數的不送（伺服器也會擋）：畫面照這個寫原因
+      if (noteLength(note) > NOTE_LIMITS.length) return { ok: false, reason: 'noteTooLong' };
+      // 和手上的一樣也照送：手上的可能是舊的（另一台剛改過、推播還沒到），一樣不一樣由伺服器判斷（獨立查核第 1 輪 1）
+      return this.#watchlistCommand({ op: 'setNote', instrument, note });
+    },
   };
 
   /** 送一個自選股的指令；被拒絕成手上的清單已經舊了的那幾種（staleRevision 這類：另一台剛改過）時，先重新拿一份清單才回來，畫面重畫就是最新的。 */

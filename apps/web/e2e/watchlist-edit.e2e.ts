@@ -188,7 +188,7 @@ test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一�
   await deskRow('A020').click({ button: 'right' });
   const menu = page.locator('.wl-menu');
   await menu.waitFor({ state: 'visible' });
-  assert.deepEqual(await menu.locator('button').allTextContents(), ['設提醒', '移除 2 檔', '移到…', '複製到…']);
+  assert.deepEqual(await menu.locator('button').allTextContents(), ['設提醒', '備註…', '移除 2 檔', '移到…', '複製到…']);
   await menu.getByRole('menuitem', { name: '複製到…' }).click();
   const picker = page.locator('dialog.wl-picker');
   await picker.waitFor({ state: 'visible' });
@@ -422,7 +422,7 @@ test('手機編輯時也能長按設提醒；放開那一下不算勾選（獨�
   }, pos);
   await page.waitForTimeout(600);
   await page.locator('.wl-menu').waitFor({ state: 'visible' });
-  assert.deepEqual(await page.locator('.wl-menu button:not([hidden])').allTextContents(), ['設提醒']);
+  assert.deepEqual(await page.locator('.wl-menu button:not([hidden])').allTextContents(), ['設提醒', '備註…']);
   await row.evaluate((td, p) => {
     td.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 31, button: 0, clientX: p.x, clientY: p.y, isPrimary: true }));
   }, pos);

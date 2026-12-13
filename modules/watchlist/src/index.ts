@@ -7,6 +7,8 @@
 // 手機（PanelContext.layout 是 phone；docs/plans/ui-design.md〈手機版（談定的樣子）〉）：每一列換成 phone.ts 的樣子（K 棒、走勢簡圖、
 // 排序、往左滑看更多欄位），群組按鈕列與加入的輸入框只在編輯時出現；換群組由外殼的「自選股 ▾」叫 command('groups') 打開群組清單，
 // 「搜尋／編輯」叫 command('edit')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
+// 備註與群組摘要（第 4 段）：列上的小記號與編輯框在 note.ts（右鍵、長按的選單多一項「備註…」），摘要的算法在 summary.ts，
+// 手機「自選股 ▾」的群組清單每組一行，清單開著時跟著成交更新。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
 import { change, formatChange, formatLots, formatPct, formatPrice, parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
@@ -17,10 +19,13 @@ import type { TransferMode } from './edit-core.ts';
 import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
 import { createGroupTools, reasonText } from './groups.ts';
 import { snapText } from './live.ts';
+import { createNoteEditor, noteMark, setNoteMark } from './note.ts';
+import { createNoteLine } from './note-line.ts';
 import { createStar } from './star.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
 import { nextSort, sortIds } from './sort.ts';
+import { groupSummary, summaryDirection, summaryText } from './summary.ts';
 import type { SortKey, SortState } from './sort.ts';
 
 /** 💡 停住多久才預先載入。 */
@@ -46,6 +51,8 @@ interface Row {
   volume: HTMLElement;
   /** 手機的那一列（K 棒、走勢簡圖）。 */
   phone?: PhoneRow;
+  /** 備註的小記號（電腦那一列；手機的在 phone.note）。 */
+  note?: HTMLElement;
   lastValue: number | undefined;
   /** 閃色到什麼時候拿掉（performance.now()；0 是沒在閃）。 */
   flashUntil: number;
@@ -100,6 +107,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     current: () => groupId,
     show: (id) => { groupId = id; context.watchlist.setCurrent(id); renderTabs(); renderRows(); },
     say: (text) => { note.textContent = text; },
+    shown: () => note.textContent ?? '',
   });
   // ---- 編輯的核心（edit-core.ts）與共用的畫面零件 ----
   const toast = createUndoToast();
@@ -117,6 +125,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (text) messageTimer = setTimeout(() => { message.hidden = true; message.textContent = ''; }, MESSAGE_MS);
   };
   const picker = createGroupPicker(context.watchlist, phone);
+  const noteEditor = createNoteEditor(context.watchlist, phone);
   const core = new EditCore(context.watchlist, {
     group: () => rowsGroup,
     order: () => rows.map((r) => r.id),
@@ -345,10 +354,16 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         tr.dataset.instrument = id;
         const q = context.data.quote(id);
         cell('wl-symbol').textContent = id.split(':')[1] ?? id;
-        const name = cell('wl-name');
+        const nameCell = cell('wl-name');
+        const name = document.createElement('span');
+        name.className = 'wl-name-text';
         name.textContent = q?.name ?? '';
-        row = { id, tr, name, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
+        // 備註的小記號（第 4 段）：電腦放哪一欄等電腦版的版型（✅ 使用者 2026-12-12），先放在名稱旁邊、滑鼠停著看全文
+        const note = noteMark();
+        nameCell.append(name, note);
+        row = { id, tr, name, note, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
       }
+      setNoteMark(row.phone?.note ?? row.note!, context.watchlist.note(id));
       const code = id.split(':')[1] ?? id;
       if (phone) {
         // 手機：編輯時最左邊的勾選圈（拿掉 ×；✅ 使用者 2026-12-12）
@@ -452,6 +467,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     return b;
   };
   const menuAlert = menuItem('設提醒', 'wl-menu-alert');
+  const menuNote = menuItem('備註…', 'wl-menu-note');
   // 電腦的右鍵選單多三項（照選了的那幾檔）；手機長按維持只有設提醒（✅ 使用者 2026-12-12）
   const menuRemove = phone ? undefined : menuItem('移除', 'wl-menu-remove');
   const menuMove = phone ? undefined : menuItem('移到…', 'wl-menu-move');
@@ -471,6 +487,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (!phone && !core.selection.has(id)) core.pick(id, 'only');
     menuFor = id;
     menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
+    menuNote.setAttribute('aria-label', `寫 ${id.split(':')[1] ?? id} 的備註`);
     const n = core.selection.size;
     if (menuRemove) menuRemove.textContent = n > 1 ? `移除 ${n} 檔` : '移除';
     for (const b of [menuRemove, menuMove, menuCopy]) if (b) b.disabled = core.busy || !n;
@@ -516,6 +533,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     const id = menuFor;
     closeMenu();
     if (id) context.alerts.openEditor(id);
+  });
+  menuNote.addEventListener('click', () => {
+    const id = menuFor;
+    closeMenu();
+    if (!id) return;
+    const name = context.data.quote(id)?.name;
+    const code = id.split(':')[1] ?? id;
+    void noteEditor.open(id, name ? `${name} ${code}` : code).then(() => { if (!phone) scroller.focus({ preventScroll: true }); });
   });
   menuRemove?.addEventListener('click', () => { closeMenu(); core.remove(); scroller.focus({ preventScroll: true }); });
   menuMove?.addEventListener('click', () => { closeMenu(); void transfer('move'); });
@@ -759,8 +784,21 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   sheet.append(sheetList);
   sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
   if (phone) document.body.append(sheet);
-  const openGroups = () => {
+  /** 群組清單開著時：每組的摘要那一行，跟著成交更新（關掉就不再看）。 */
+  let offSummary: (() => void) | undefined;
+  sheet.addEventListener('close', () => { offSummary?.(); offSummary = undefined; });
+  /**
+   * keep：清單已經開著、照新資料重畫（另一台改了東西）。焦點留在 keep.focus 那一組；那一組不見了或沒給，放回目前的群組。
+   * 兩種都不捲動畫面，捲動的位置由呼叫的地方放回去。沒給 keep 是剛打開，焦點放在目前的群組。
+   */
+  const openGroups = (keep?: { focus: string | undefined }) => {
     const groups = context.watchlist.groups();
+    const summaries: { ids: readonly InstrumentId[]; el: HTMLElement }[] = [];
+    const paintSummary = (x: { ids: readonly InstrumentId[]; el: HTMLElement }) => {
+      const s = groupSummary(x.ids, (id) => context.data.quote(id));
+      setText(x.el, summaryText(s));
+      setData(x.el, 'dir', summaryDirection(s));
+    };
     sheetList.replaceChildren(...groups.map((g) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -770,10 +808,17 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       const name = document.createElement('span');
       name.className = 'wl-sheet-name';
       name.textContent = g.name;
+      // 群組摘要（第 4 段）：漲、跌、平各幾檔與平均幅度
+      const summary = document.createElement('span');
+      summary.className = 'wl-sheet-summary num';
+      const main = document.createElement('span');
+      main.className = 'wl-sheet-main';
+      main.append(name, summary);
+      summaries.push({ ids: g.items, el: summary });
       const count = document.createElement('span');
       count.className = 'wl-sheet-count num';
       count.textContent = String(g.items.length);
-      b.append(name, count);
+      b.append(main, count);
       b.addEventListener('click', () => {
         sheet.close();
         if (g.id === groupId) return;
@@ -786,11 +831,36 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       });
       return b;
     }));
+    for (const x of summaries) paintSummary(x);
+    offSummary?.();
+    const byId = new Map<InstrumentId, typeof summaries>();
+    for (const x of summaries) for (const id of x.ids) { const list = byId.get(id) ?? []; list.push(x); byId.set(id, list); }
+    const unwatchSummary = context.data.watch([...byId.keys()], (changed) => {
+      const dirty = new Set<(typeof summaries)[number]>();
+      for (const id of changed) for (const x of byId.get(id) ?? []) dirty.add(x);
+      for (const x of dirty) paintSummary(x);
+    });
+    offSummary = unwatchSummary;
     if (!sheet.open) sheet.showModal();
-    (sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus();
+    const target = keep?.focus === undefined ? undefined : [...sheetList.querySelectorAll<HTMLElement>('[data-group]')].find((b) => b.dataset.group === keep.focus);
+    (target ?? sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: keep !== undefined });
   };
 
-  const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); });
+  // 群組清單開著時另一台增減了股票：清單與摘要照新的成分重畫（獨立查核第 1 輪 5）
+  // 焦點與捲動的位置留在使用者正在看的那一組（另一台只改了備註也會叫到這裡；獨立查核第 2 輪 3）
+  const offWatchlist = context.watchlist.onChange(() => {
+    renderTabs();
+    renderRows();
+    if (!sheet.open) return;
+    const focused = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('[data-group]');
+    const focus = focused && sheetList.contains(focused) ? focused.dataset.group : undefined;
+    // 會捲動的是清單外面的 dialog（有高度上限）；清單本身也記著，之後樣式改了還是對的（獨立查核第 3 輪 3）
+    const top = sheet.scrollTop;
+    const listTop = sheetList.scrollTop;
+    openGroups({ focus });
+    sheet.scrollTop = top;
+    sheetList.scrollTop = listTop;
+  });
   renderTabs();
   if (phone) layoutPhone();
   renderRows();
@@ -834,6 +904,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       tools.dispose();
       core.dispose();
       picker.dispose();
+      noteEditor.dispose();
+      offSummary?.();
       clearTimeout(messageTimer);
       clearTimeout(preloadTimer);
       cancelPress();
@@ -850,4 +922,4 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
 export const panels = { watchlist: createWatchlist };
 /** ☆ 加入自選股（第 3 段）：個股的標題列放的小元件。 */
-export const widgets = { star: createStar };
+export const widgets = { star: createStar, note: createNoteLine };

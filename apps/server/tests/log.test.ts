@@ -155,7 +155,7 @@ test('log：本機的名字（資料夾、家目錄、使用者名稱、電腦�
   // 經過 log 寫進檔案的也一樣；太短的名字（2 個字以下）不換，免得把一般的字也換掉。
   const dir = tempDir(t);
   const logger = createLogger({ dir, now: () => NOW, identities: [...identities, 'ab'] });
-  for (const message of messages) logger.error('storage.open-failed', Object.assign(new Error(message), { code: 'EIO' }), { note: 'ab ok' });
+  for (const message of messages) logger.error('storage.open-failed', Object.assign(new Error(message), { code: 'EIO' }), { detail: 'ab ok' });
   await logger.close();
   const text = readFileSync(join(dir, logFileName(NOW)), 'utf8');
   assert.deepEqual(left(text), []);

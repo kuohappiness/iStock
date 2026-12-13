@@ -15,9 +15,9 @@ const NO_REPLY = '伺服器沒有回應';
  * 即時設定的三個按鈕：選著的那一個 aria-pressed；送出去還在等結果時三個都 aria-disabled（不用 disabled：焦點留在按鈕上）。
  * 用一般的按鈕（aria-pressed），不宣告成單選群組：單選群組要有方向鍵切換，這裡用 Tab、Enter、空白鍵就好（查核第 6 輪）。
  * 收起來時那一列只有一個寫著現在設定的小按鈕（toggle），跟著一起改；報讀的名稱帶群組名稱，好分辨是哪一組。
+ * 等結果的鎖在主程式（WatchlistAccess.livePending）：同一組開在兩個面板、等的時候刪除再復原，都看得到同一個鎖（第 2 段留下的技術債）。
  */
-function showLive(live: HTMLElement, toggle: HTMLButtonElement, value: GroupLive, name: string): void {
-  const locked = !!live.dataset.pending;
+function showLive(live: HTMLElement, toggle: HTMLButtonElement, value: GroupLive, name: string, locked: boolean): void {
   for (const b of live.querySelectorAll<HTMLButtonElement>('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.live === value));
     b.setAttribute('aria-disabled', String(locked));
@@ -47,6 +47,8 @@ export interface GroupToolsHooks {
   show(groupId: string): void;
   /** 在面板上方寫一句話（空字串是清掉）。 */
   say(text: string): void;
+  /** 面板上方現在寫的那一句（即時設定成功時，只清掉自己那一組寫的錯誤）。 */
+  shown(): string;
 }
 
 export interface GroupTools {
@@ -106,6 +108,17 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
 
   const rows = new Map<string, GroupRow>();
   let pending: { deletion: GroupDeletion; group: WatchlistGroupView } | undefined;
+  /**
+   * 這個面板上方現在寫的「即時設定沒改成」是哪一組的哪一句。那一組後來改成了（這台哪一個面板按的都算，看 liveFailed），
+   * 而且面板上還是這一句，才清掉；兩組同名、同一個原因時也只認這一組（第 2 段留下的技術債、第 4 段查核第 5 輪）。
+   */
+  let liveShown: { groupId: string; text: string } | undefined;
+  const clearLiveShown = () => {
+    const shown = liveShown;
+    if (!shown || access.livePending(shown.groupId) !== undefined || access.liveFailed(shown.groupId)) return;
+    liveShown = undefined;
+    if (hooks.shown() === shown.text) hooks.say('');
+  };
   /** 提示列現在是哪一次刪除的（上一次的結果晚到時不蓋掉這一次的）。 */
   let bannerFor: GroupDeletion | undefined;
 
@@ -165,26 +178,27 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     });
     live.setAttribute('role', 'group');
     const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
-    const paint = (value: GroupLive) => showLive(live, liveToggle, value, access.groups().find((x) => x.id === g.id)?.name ?? g.name);
+    const groupName = () => access.groups().find((x) => x.id === g.id)?.name ?? g.name;
     for (const value of ['auto', 'always', 'snapshot'] as const) {
       const option = document.createElement('button');
       option.type = 'button';
       option.dataset.live = value;
       option.textContent = LIVE_LABELS[value];
       option.addEventListener('click', () => {
-        if (live.dataset.pending || value === serverLive()) return;
-        live.dataset.pending = value;
-        paint(value);
+        if (access.livePending(g.id) !== undefined || value === serverLive()) return;
+        // 開始等與等完主程式都叫 onChange：鎖與按下的值由 render 畫（每個面板都一樣）
+        // 成功時不在這裡清提示：主程式等完叫 onChange，render 的 clearLiveShown 清（別的面板寫的那一句也清得到）
         void access.setLive(g.id, value).then((r) => {
-          delete live.dataset.pending;
-          paint(serverLive());
-          // 成功不清提示列（可能是別的群組的提示：第 5 輪）
-          if (!r.ok) hooks.say(reasonText(r.reason));
+          if (r.ok || r.reason === 'pending') return;
+          const text = `「${groupName()}」的即時設定沒改成：${reasonText(r.reason)}`;
+          liveShown = { groupId: g.id, text };
+          hooks.say(text);
         });
       });
       live.append(option);
     }
-    paint(g.live);
+    const sending = access.livePending(g.id);
+    showLive(live, liveToggle, sending ?? g.live, g.name, sending !== undefined);
     const status = document.createElement('span');
     status.className = 'wl-group-status';
     const up = button('↑', '往前移');
@@ -201,6 +215,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
   };
 
   const render = () => {
+    clearLiveShown();
     const groups = access.groups();
     const seen = new Set<string>();
     const ordered = groups.map((g, i) => {
@@ -208,7 +223,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
-      if (!row.live.dataset.pending) showLive(row.live, row.liveToggle, g.live, g.name);
+      const sending = access.livePending(g.id);
+      showLive(row.live, row.liveToggle, sending ?? g.live, g.name, sending !== undefined);
       // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
       const upOff = i === 0;
       const downOff = i === groups.length - 1;

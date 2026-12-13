@@ -4,10 +4,12 @@
 // - 跳價：成交價底下閃一條紅或綠的細線、走勢簡圖的圓點外加光環，過一下就消失（index.ts 管時間）。
 // - 漲停、跌停的那一列淡淡的底色；幅度只寫數字，不加底色塊、不寫「漲停」。
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
+// - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
+import { noteMark } from './note.ts';
 import { createRowMini } from './mini.ts';
 import type { RowMini } from './mini.ts';
 import type { SortKey, SortState } from './sort.ts';
@@ -29,6 +31,8 @@ export interface PhoneRow {
   tr: HTMLTableRowElement;
   name: HTMLElement;
   bell: HTMLElement;
+  /** 備註的小記號（note.ts 的 setNoteMark 更新）。 */
+  note: HTMLElement;
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -125,7 +129,12 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   bell.setAttribute('role', 'img');
   bell.setAttribute('aria-label', '有等待中的到價提醒');
   code.append(bell);
-  names.append(name, code);
+  // 股名與備註的小記號一行：股名太長時股名自己省略，記號一定看得到
+  const nameLine = document.createElement('div');
+  nameLine.className = 'wl-name-line';
+  const note = noteMark();
+  nameLine.append(name, note);
+  names.append(nameLine, code);
   nameCell.append(mini.candle, names);
   const sparkCell = document.createElement('td');
   sparkCell.className = 'wl-c-spark';
@@ -139,7 +148,7 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   const diff = cell('wl-c-diff num wl-c-more');
   const volume = cell('wl-c-vol num wl-c-more');
   tr.append(nameCell, sparkCell, lastCell, pct, diff, volume);
-  return { id, tr, name, bell, lastCell, last, pct, diff, volume, mini };
+  return { id, tr, name, bell, note, lastCell, last, pct, diff, volume, mini };
 }
 
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };

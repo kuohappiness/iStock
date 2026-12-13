@@ -316,6 +316,20 @@ export interface WatchlistAccess {
   reorderGroups(revision: number, groupIds: readonly string[]): Promise<WatchlistResult>;
   /** 確認刪除之後呼叫：群組先藏起來，10 秒後、離開那一頁或切到背景時才送。 */
   deleteGroup(groupId: string, revision: number): GroupDeletion;
+  /** 一檔的備註（自選股第 4 段）：跟著股票走，在哪一組、個股頁都是同一句；沒有是 undefined。兩台同步，變了叫 onChange。 */
+  note(instrument: InstrumentId): string | undefined;
+  /**
+   * 寫一檔的備註：先整理（換行換成空白、頭尾的空白拿掉），整理完是空的就是刪掉。存在伺服器，兩台同步；成功時清單的變動推回來才叫 onChange。
+   * 超過 100 個字（NOTE_LIMITS）不送，reason 是 noteTooLong；伺服器擋下的 reason 是它的代碼（badNote、tooManyNotes）。
+   */
+  setNote(instrument: InstrumentId, text: string): Promise<WatchlistResult>;
+  /**
+   * 這一組的即時設定正送往伺服器、還沒回覆時是送出去的值，否則 undefined（自選股第 2 段留下的技術債，第 4 段合併時做）。
+   * 同一台一組一次一筆：等的期間再叫 setLive 不送、回 reason 是 pending；開始等與等完都叫 onChange（兩個面板、刪除再復原的列都看得到）。
+   */
+  livePending(groupId: string): GroupLive | undefined;
+  /** 這一台最後一次改這一組的即時設定沒改成（哪一個面板按的都算）；之後改成了就是 false。變了叫 onChange（和 livePending 同時）。 */
+  liveFailed(groupId: string): boolean;
 }
 
 /**
@@ -393,8 +407,11 @@ export interface PanelContext<Element = object> {
   widgets(slot: WidgetSlot, element: Element): WidgetHost;
 }
 
-/** 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。 */
-export type WidgetSlot = 'instrumentActions';
+/**
+ * 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
+ */
+export type WidgetSlot = 'instrumentActions' | 'instrumentNote';
 
 /** 面板放好的那幾個小元件。 */
 export interface WidgetHost {

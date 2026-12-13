@@ -27,6 +27,11 @@ export interface Watchlist {
   /** 群組的增刪、排序每做一次加 1。 */
   groupsRevision: number;
   groups: WatchlistGroup[];
+  /**
+   * 每一檔的備註（自選股第 4 段，userdata 第 6 版）：跟著股票走，不屬於哪一組；從群組移除也還在。
+   * 只放有備註的；舊的伺服器沒有這個欄位（裝置當成沒有備註）。
+   */
+  notes?: Record<InstrumentId, string>;
 }
 
 export type WatchlistCommand =
@@ -39,14 +44,19 @@ export type WatchlistCommand =
   | { op: 'deleteGroup'; groupId: string; revision: number }
   | { op: 'reorderGroups'; revision: number; groupIds: string[] }
   /** 群組的即時設定（第 2 段）：不帶 revision（只有三個值，後到的為準），不加群組的 revision（不擋另一台的排序、刪除）。 */
-  | { op: 'setLive'; groupId: string; live: GroupLive };
+  | { op: 'setLive'; groupId: string; live: GroupLive }
+  /** 一檔的備註（第 4 段）：空字串是刪掉；同一檔兩台同時改，後到的為準（不帶 revision）。上限與檢查見 watchlist.ts 的 checkNote。 */
+  | { op: 'setNote'; instrument: InstrumentId; note: string };
 
 export type RejectCode =
   | 'badOpId' | 'badCommand' | 'unknownGroup' | 'groupExists' | 'badInstrument' | 'badName'
-  | 'tooManyGroups' | 'tooManyItems' | 'staleRevision' | 'notSameItems';
+  | 'tooManyGroups' | 'tooManyItems' | 'staleRevision' | 'notSameItems'
+  /** 備註（第 4 段）：有控制字元或頭尾有空白、超過字數、有備註的股票超過上限。 */
+  | 'badNote' | 'noteTooLong' | 'tooManyNotes';
 
 export type CommandResult =
-  | { ok: true; changedGroups: string[]; deletedGroups: string[]; groupsRevision: number }
+  /** changedNotes：備註改了的那幾檔（第 4 段；只有代碼，備註的字不記進做過的指令）。 */
+  | { ok: true; changedGroups: string[]; deletedGroups: string[]; groupsRevision: number; changedNotes?: InstrumentId[] }
   | { ok: false; code: RejectCode };
 
 /** 推給所有連著的裝置的變動：改過的群組整個給、刪掉的給 id、群組的順序整份給。 */
@@ -55,6 +65,8 @@ export interface WatchlistChange {
   order: string[];
   groups: WatchlistGroup[];
   deleted: string[];
+  /** 備註改了的那幾檔（第 4 段）：代碼 → 新的備註，刪掉的是 null。 */
+  notes?: Record<InstrumentId, string | null>;
 }
 
 // ---- 到價提醒（伺服器存在 userdata.sqlite，第一批第 4 段）----
