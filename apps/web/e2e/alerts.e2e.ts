@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { addTicks, alignPrice, formatPrice, tickRule } from '@istock/sdk';
-import { addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, DESKTOP, launchBrowser, pairedPage, simTrades, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -22,6 +22,10 @@ before(async () => {
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, DESKTOP));
   await addToWatchlist(page, symbols(3));
+  // 報價 A、B 與全部提醒的面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段）：在編輯版面加進來
+  await addDesktopPanel(page, 'quote', 'A');
+  await addDesktopPanel(page, 'quote', 'B');
+  await addDesktopPanel(page, 'alerts', 'A');
 });
 after(async () => {
   await context?.close();
@@ -39,9 +43,8 @@ async function waitQuote(link: string, symbol: string): Promise<void> {
   await page.waitForFunction(([l, s]) => document.querySelector(`[data-panel="quote"][data-link="${l}"] .qt-symbol`)?.textContent === s, [link, symbol] as const, { timeout: 15_000 });
 }
 
-/** 打開預設版面裡和群組 B 報價疊在一起的提醒面板。 */
+/** 提醒面板（開頭加在最右邊一欄，一直看得到）。 */
 async function showAlertsTab(): Promise<void> {
-  await page.locator('.dv-tab', { hasText: '到價提醒' }).click();
   await alertsPanel().locator('.al-head').waitFor({ state: 'visible' });
 }
 
@@ -248,8 +251,7 @@ test('點通知打開個股頁：網址帶 ?instrument= 打開的切到那一檔
   await page.goto('/?instrument=SIM:A005');
   await waitQuote('A', 'A005');
   assert.equal(await page.evaluate(() => location.search), '');
-  // 群組 B 的報價和提醒面板疊在一起：切回報價那一頁，記下 B 現在是哪一檔
-  await page.locator('.dv-tab', { hasText: '報價 · B' }).click();
+  // 記下群組 B 現在是哪一檔
   const b = await quoteSymbol('B');
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);

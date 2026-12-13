@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -69,6 +69,8 @@ before(async () => {
   server = await startServer({ instruments: 40, startAt: '10:00' });
   browser = await launchBrowser();
   desk = await pairedPage(browser, server, DESKTOP);
+  // 電腦的報價面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段）：在編輯版面加進來
+  await addDesktopPanel(desk.page, 'quote');
   const list: Record<string, unknown>[] = [{ op: 'createGroup', groupId: 'g1', name: '第一組' }, { op: 'createGroup', groupId: 'g2', name: '第二組' }];
   for (const instrument of IDS) list.push({ op: 'add', groupId: 'g1', instrument });
   for (const instrument of symbols(3, 11).map((s) => `SIM:${s}`)) list.push({ op: 'add', groupId: 'g2', instrument });

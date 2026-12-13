@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -41,6 +41,8 @@ before(async () => {
   });
   await desk.page.reload();
   await desk.page.waitForSelector('[data-panel="watchlist"]', { timeout: 15_000 });
+  // 電腦的報價面板不在預設版面（docs/tasks/desktop-layout.md 第 1 段；☆ 第 4 段搬到 K 線的標題列）：在編輯版面加進來
+  await addDesktopPanel(desk.page, 'quote');
   await addToWatchlist(desk.page, symbols(3));
   await createGroup('持有');
   await createGroup('電子');

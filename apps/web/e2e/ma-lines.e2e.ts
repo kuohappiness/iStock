@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { decodeBars } from '@istock/sdk';
-import { addToWatchlist, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -324,10 +324,7 @@ test('均線面板：改了根數直接按「藏」兩個都算數；按 Enter �
 });
 
 test('MA-3 同一個版面的兩個 K 線面板看同一個週期是同一組：一個改了另一個跟著換', async () => {
-  await page.locator('[data-panel="quote"][data-link="B"]').click();
-  await page.selectOption('select[aria-label="新增面板"]', 'kline');
-  await page.selectOption('select[aria-label="連動群組"]', 'A');
-  await page.click('.add-panel button:has-text("加入")');
+  await addDesktopPanel(page, 'kline');
   const both = page.locator('[data-panel="kline"][data-link="A"]');
   await until(() => both.count(), (n) => n === 2, '兩個 K 線面板');
   const [a, b] = [both.nth(0), both.nth(1)];

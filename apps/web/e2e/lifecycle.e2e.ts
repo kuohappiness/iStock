@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, showTab, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -62,6 +62,8 @@ test('準備：配對、加自選股、看過 A001 與 A002 的日 K（存進 In
 });
 
 test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () => {
+  // 逐筆疊在左下那組分頁裡（docs/tasks/desktop-layout.md 第 1 段）：點標籤才看得到
+  await showTab(page, '逐筆');
   await panel(page, 'trades').locator('tbody tr[data-ts]').first().waitFor({ timeout: 15_000 });
   await server.stop();
   await page.waitForSelector('.status[data-device="closed"], .status[data-device="connecting"]', { timeout: 15_000 });

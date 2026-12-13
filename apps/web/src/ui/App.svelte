@@ -31,6 +31,9 @@
   let board: HTMLDivElement;
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
+  /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
+  let setEditing: ((on: boolean) => void) | undefined = $state();
+  let editing = $state(false);
   let unseen = $state(0);
   let newType = $state('');
   let newLink = $state('A');
@@ -97,6 +100,7 @@
         const layout = m.createDesktop(board, deps);
         addPanel = layout.addPanel;
         resetLayout = layout.reset;
+        setEditing = layout.setEditing;
         // 桌面的個股就在群組 A 的面板上：不用換頁
         nav.attach({ showList: () => {}, showStock: () => {}, showAlerts: layout.showAlerts });
         dispose = layout.dispose;
@@ -137,6 +141,11 @@
     else palette?.open();
   }
 
+  function toggleEditing() {
+    editing = !editing;
+    setEditing?.(editing);
+  }
+
   function add() {
     if (!newType || !addPanel) return;
     const type = panelTypes.find((p) => p.id === newType);
@@ -175,7 +184,7 @@
       <a href="#/settings" aria-current={route === '#/settings' ? 'page' : undefined}>設定</a>
       <a href="#/about" aria-current={route === '#/about' ? 'page' : undefined}>關於</a>
     </nav>
-    {#if addPanel && route === '#/'}
+    {#if addPanel && route === '#/' && editing}
       <span class="add-panel">
         <select bind:value={newType} aria-label="新增面板">
           <option value="">＋ 面板</option>
@@ -189,6 +198,15 @@
         <button type="button" onclick={add} disabled={!newType}>加入</button>
         <button type="button" onclick={() => resetLayout?.()}>預設版面</button>
       </span>
+    {/if}
+    {#if setEditing && route === '#/'}
+      <!-- 鎖頭：只有圖示，滑鼠停在上面才出現「編輯版面」；鎖著是鎖定，點了打開成編輯版面，再點一下鎖回去 -->
+      <button type="button" class="layout-lock" class:open={editing} onclick={toggleEditing} title="編輯版面" aria-label="編輯版面" aria-pressed={editing}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="10.5" width="14" height="10" rx="2" />
+          {#if editing}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2" />{:else}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />{/if}
+        </svg>
+      </button>
     {/if}
   </header>
   {/if}

@@ -254,6 +254,8 @@ test('編輯時的把手與移除鈕：把手拖曳排序、移除一檔', async
   await wl(page).locator('.wl-tabs [role=tab]:not(.wl-tab-auto)', { hasText: '長線' }).click();
   await edit(page, true);
   const handle = wl(page).locator('tr[data-instrument="SIM:A031"] .wl-handle');
+  // 電腦版的自選股在左欄上半，編輯時清單只露出幾列：先捲到看得到再拖
+  await handle.scrollIntoViewIfNeeded();
   const src = (await handle.boundingBox())!;
   const dst = (await wl(page).locator('tr[data-instrument="SIM:A012"]').boundingBox())!;
   await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
@@ -321,7 +323,7 @@ test('滑鼠拖到表格外面放開（最後一列下面、別的面板上）�
   assert.equal(await wl(page).locator('tr.dragging').count(), 0);
   // 點一下照常切換個股
   await wl(page).locator('tr[data-instrument="SIM:A041"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"] .qt-symbol')?.textContent === 'A041');
+  await page.waitForFunction(() => /SIM:A041 /.test(document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('aria-label') ?? ''), null, { timeout: 15_000 });
 });
 
 test('按下去沒拖、移到表頭放開：之後滑鼠經過清單不會自己開始拖，順序不變', async () => {
@@ -365,7 +367,9 @@ test('長清單捲到下面拖曳、移除：捲動的位置不變（不會跳�
   await mouseDrag(page, 'SIM:A030', 'SIM:A029');
   await until(() => serverList(page), (l) => l.find((g) => g.name === '長清單')?.items.at(-2) === 'SIM:A030', '伺服器的順序');
   await page.waitForTimeout(300);
-  assert.ok(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top) <= 2, '拖完沒被捲走');
+  // 清單上面「已加入 N 檔」那一行收起來時捲動區變高、最下面能捲到的位置跟著變小（左欄的自選股比較矮時看得到，電腦版第 1 段）：比的是捲得到的位置
+  const after = await scroller.evaluate((el) => ({ top: el.scrollTop, max: el.scrollHeight - el.clientHeight }));
+  assert.ok(Math.abs(after.top - Math.min(top, after.max)) <= 2, `拖完沒被捲走（${JSON.stringify({ top, after })}）`);
   await edit(page, true);
   await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
   const top2 = await scroller.evaluate((el) => el.scrollTop);
@@ -374,7 +378,8 @@ test('長清單捲到下面拖曳、移除：捲動的位置不變（不會跳�
   await until(() => serverList(page), (l) => !l.find((g) => g.name === '長清單')!.items.includes('SIM:A028'), '移除');
   await setHidden(page, false);
   await page.waitForTimeout(300);
-  assert.ok(Math.abs(await scroller.evaluate((el) => el.scrollTop) - top2) <= 40, '移除之後沒被捲回上面');
+  const after2 = await scroller.evaluate((el) => ({ top: el.scrollTop, max: el.scrollHeight - el.clientHeight }));
+  assert.ok(Math.abs(after2.top - Math.min(top2, after2.max)) <= 40, `移除之後沒被捲回上面（${JSON.stringify({ top2, after2 })}）`);
   await edit(page, false);
 });
 
