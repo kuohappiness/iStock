@@ -41,6 +41,8 @@ export interface FakeShioaji {
   quota: number;
   /** 上傳的網頁程式（GET /api/v1/apps 回 { apps }；1.8.0 內嵌的儀表板讀 `e.apps??[]`，每一項是名稱）。測試可以放別的格式。 */
   apps: unknown[];
+  /** 永豐 App 的雲端自選股（GET /api/v1/watchlist 原樣回；自選股第 5 段的試讀）。格式還沒核對，測試可以放別的。 */
+  watchlists: unknown;
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
   patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
@@ -107,7 +109,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -153,6 +155,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       case '/api/v1/health': json(res, 200, { status: 'ok', session_recovering: fake.recovering, session_recovery_attempts: 0 }); return;
       case '/api/v1/info': json(res, 200, { version: '1.8.0', simulation: fake.simulation, ...(fake.harness === null ? {} : { agent_harness: fake.harness }) }); return;
       case '/api/v1/apps': json(res, 200, { apps: fake.apps }); return;
+      case '/api/v1/watchlist': json(res, 200, fake.watchlists); return;
       case '/api/v1/auth/usage': {
         const usage = await sim.usage();
         if (!usage.ok) { json(res, 500, {}); return; }
@@ -240,6 +243,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     set patchInfo(value) { fake.patchInfo = value; },
     get apps() { return fake.apps; },
     set apps(value: unknown[]) { fake.apps = value; },
+    get watchlists() { return fake.watchlists; },
+    set watchlists(value: unknown) { fake.watchlists = value; },
     failNext(path, status, code) { fails.set(path, { status, code }); },
     emptyNext(path) { empties.add(path); },
     advance(now) { clock.set(now); sim.pump(); },

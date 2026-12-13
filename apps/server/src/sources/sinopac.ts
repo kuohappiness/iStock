@@ -15,6 +15,8 @@
 //   （金鑰、片段與雜湊都不離開服務）。比對的範圍與規則見 admin/secret-scan.ts；兩個指令一起算次數（SECRET_CHECKS），
 //   每次記一筆 log（只有個數）。都是非同步、檔與檔之間讓出主執行緒；還是建議收盤後跑。
 // - openapi（握手）：存下 /openapi.json，回它和轉接器以為的格式差在哪裡。
+// - watchlist-probe（自選股第 5 段）：只讀一次永豐 App 的雲端自選股，回叫不叫得到、幾組、合起來幾檔與欄位的名稱
+//   （不回群組名稱與代號，也不存）。
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
@@ -26,7 +28,7 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSinopacSource, diffOpenApi, findDotEnv, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { countWatchlists, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
@@ -438,6 +440,22 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           // 轉接器用不到的多出來的欄位另外列（不算差異）：真的文件常常比轉接器讀的多。
           const all = diffOpenApi(got.value);
           return { differences: all.filter((d) => d.kind !== 'extra'), extra: all.filter((d) => d.kind === 'extra').map((d) => `${d.where} ${d.part} ${d.field}`), others: otherPaths(got.value) };
+        },
+
+        // 自選股第 5 段：行情權限的金鑰叫不叫得到永豐 App 的雲端自選股。只讀、只數數：群組名稱、代號不回、不存、不進 log。
+        'watchlist-probe': async () => {
+          const s = need();
+          const doc = await s.client.get<unknown>('/openapi.json');
+          const schema = doc.ok ? responseFields(doc.value, 'GET', '/api/v1/watchlist') : [];
+          const got = await s.client.get<unknown>('/api/v1/watchlist');
+          if (!got.ok) {
+            const e = got.error;
+            host.log.info('sinopac.watchlist-probe', { ok: false, kind: e.kind, ...(e.kind === 'http' ? { status: e.status } : {}) });
+            return { ok: false, error: e.kind === 'http' ? { kind: e.kind, status: e.status, code: e.code && /^[A-Za-z0-9_]{1,40}$/.test(e.code) ? e.code : undefined } : { kind: e.kind }, schema };
+          }
+          const counted = countWatchlists(got.value);
+          host.log.info('sinopac.watchlist-probe', { ok: true, groups: counted.groups, items: counted.items });
+          return { ok: true, ...counted, schema };
         },
 
         'recording-summary': async (args) => {

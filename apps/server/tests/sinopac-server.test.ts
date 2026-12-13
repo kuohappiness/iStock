@@ -107,6 +107,27 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
 });
 
+test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股，回幾組、幾檔與欄位的名稱，不回群組名稱與代號', async (t) => {
+  const { fake, commands } = await setup(t);
+  fake.watchlists = [{ id: 1, name: '虛構甲組', contracts: [{ code: '9101' }, { code: '9102' }], updated_at: 'x' }, { id: 2, name: '虛構乙組', contracts: [{ code: '9103' }] }];
+  const got = await commands['watchlist-probe']!({}) as { ok: boolean; groups: number; items: number; groupFields: string[] };
+  assert.equal(got.ok, true);
+  assert.equal(got.groups, 2);
+  assert.equal(got.items, 3);
+  assert.deepEqual(got.groupFields, ['contracts: array', 'id: number', 'name: string', 'updated_at: string']);
+  const text = JSON.stringify(got);
+  for (const secret of ['虛構甲組', '虛構乙組', '9101', '9103']) assert.ok(!text.includes(secret), `不回 ${secret}`);
+  assert.ok(fake.requests.some((r) => r.method === 'GET' && r.path === '/api/v1/watchlist' && r.authorized));
+  // 包在物件裡的也數得出來；叫不到的回狀態碼。
+  fake.watchlists = { watchlists: [{ name: '虛構丙組', contracts: [] }] };
+  assert.deepEqual(((await commands['watchlist-probe']!({})) as { groups: number }).groups, 1);
+  fake.failNext('/api/v1/watchlist', 403, 'FORBIDDEN');
+  const failed = await commands['watchlist-probe']!({}) as { ok: boolean; error: { kind: string; status: number; code?: string } };
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.error, { kind: 'http', status: 403, code: 'FORBIDDEN' });
+  assert.deepEqual(fake.violations, [], '只送允許清單裡的');
+});
+
 test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
   const { fake, server, commands } = await setup(t);
   const lockCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('/api/v1/info 的模式'));

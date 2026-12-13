@@ -180,3 +180,49 @@ export function otherPaths(doc: unknown): { count: number; upload: number; order
     watched: WATCH_PATHS.filter((p) => others.includes(p)),
   };
 }
+
+/**
+ * 一條路徑 200 回應的欄位（名稱與型別，攤平成「a.b[]: 型別」），自選股第 5 段的試讀用：不知道格式的路徑先看它的介面說明。
+ * 只回名稱與型別，不回例子與說明文字；最多 60 個欄位、5 層。
+ */
+export function responseFields(doc: unknown, method: string, path: string): string[] {
+  if (!isObject(doc) || !isObject(doc.paths)) return [];
+  const item = doc.paths[path];
+  const op = isObject(item) ? item[method.toLowerCase()] : undefined;
+  if (!isObject(op)) return [];
+  const responses = isObject(op.responses) ? op.responses : {};
+  const ok = resolve(doc, responses['200'] ?? responses['201']);
+  const content = ok && isObject(ok.content) ? ok.content['application/json'] : undefined;
+  const out: string[] = [];
+  const walk = (schema: Json | undefined, field: string, depth: number) => {
+    if (out.length >= 60) return;
+    const type = typeName(schema);
+    if (type === 'array' && depth < 5) { walk(resolve(doc, schema!.items), `${field}[]`, depth + 1); return; }
+    if (schema && isObject(schema.properties) && depth < 5) {
+      for (const [name, sub] of Object.entries(schema.properties)) walk(resolve(doc, sub), field ? `${field}.${name}` : name, depth + 1);
+      return;
+    }
+    out.push(`${field || '（整個）'}: ${type}`);
+  };
+  walk(isObject(content) ? resolve(doc, content.schema) : undefined, '', 0);
+  return out;
+}
+
+/**
+ * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應數一數：幾組、合起來幾檔，與每組的欄位名稱（不回值：群組名稱、代號都不回）。
+ * 格式還沒核對過：回應是陣列就當成每一項一組；是物件就找裡面的陣列。每組的檔數＝那一組裡陣列欄位的長度加起來。
+ */
+export function countWatchlists(value: unknown): { groups: number; items: number; groupFields: string[]; topFields: string[] } {
+  const topFields = isObject(value) ? Object.keys(value).sort() : [];
+  const list = Array.isArray(value) ? value : isObject(value) ? Object.values(value).find((v): v is unknown[] => Array.isArray(v)) ?? [] : [];
+  const fields = new Map<string, string>();
+  let items = 0;
+  for (const group of list) {
+    if (!isObject(group)) continue;
+    for (const [name, v] of Object.entries(group)) {
+      if (!fields.has(name)) fields.set(name, Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
+      if (Array.isArray(v)) items += v.length;
+    }
+  }
+  return { groups: list.length, items, groupFields: [...fields].map(([n, t]) => `${n}: ${t}`).sort(), topFields };
+}

@@ -31,6 +31,8 @@ export const ALLOWED: readonly (readonly [method: 'GET' | 'POST', path: string])
   ['GET', '/openapi.json'],
   // 8-1：check-source 看有沒有上傳的網頁程式（只列出，不上傳、不刪）。
   ['GET', '/api/v1/apps'],
+  // 自選股第 5 段：讀永豐 App 的雲端自選股（只讀；新增、改、刪的路徑不加）。
+  ['GET', '/api/v1/watchlist'],
 ];
 const pattern = (template: string) => new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\?\{[a-z_]+\\?\}/g, '[A-Za-z0-9]+')}$`);
 const PATTERNS = ALLOWED.map(([m, p]) => [m, pattern(p)] as const);
