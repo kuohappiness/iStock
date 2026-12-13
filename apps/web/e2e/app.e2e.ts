@@ -51,7 +51,7 @@ test('5-1 沒配對時出現配對頁；配對後出現預設的版面', async (
   for (const [type, link] of [['watchlist', 'A'], ['kline', 'A'], ['intraday', 'A']] as const) {
     await panel(type, link).waitFor({ timeout: 10_000 });
   }
-  await page.waitForSelector('.status [data-kind]');
+  await page.waitForSelector('.status[data-tone] .pt-text');
   // 後面的測試要用報價 A、報價 B：在編輯版面加進來（預設版面沒有）
   await addDesktopPanel(page, 'quote', 'A');
   await addDesktopPanel(page, 'quote', 'B');
@@ -127,7 +127,7 @@ test('5-3 群組 A 按方向鍵：A 的報價、五檔、逐筆、K 線換成新
   assert.match(label, /K 線圖：SIM:A00\d /);
   // 五檔、逐筆疊在左下那組分頁裡：點標籤才看得到
   await showTab(page, '五檔');
-  await page.waitForFunction(() => document.querySelectorAll('[data-panel="book"][data-link="A"] tbody tr').length >= 5);
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="book"][data-link="A"] .bk-row .bk-bprice')].filter((e) => e.textContent).length >= 5);
   await showTab(page, '逐筆');
   await page.waitForFunction(() => document.querySelector('[data-panel="trades"][data-link="A"] tbody tr') !== null, null, { timeout: 15_000 });
   assert.equal(await panel('quote', 'B').locator('.qt-symbol').textContent(), bQuote);

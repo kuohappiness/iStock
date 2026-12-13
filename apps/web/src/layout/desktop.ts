@@ -1,11 +1,14 @@
-// 電腦與 iPad 的版面：dockview-core 的多面板（docs/tasks/desktop-layout.md 第 1 段）。這一塊在用到時才載入（手機不下載）。
+// 電腦與 iPad 的版面：dockview-core 的多面板（docs/tasks/desktop-layout.md 第 1、2 段）。這一塊在用到時才載入（手機不下載）。
 // 版面只管排列、鎖定與吸附，不認得任何一個模組的內容（〈3.1 模組原子化〉）。
 // - 預設版面：左欄上半自選股、下半一組分頁（今日走勢、五檔、逐筆、這一檔的到價提醒）；右邊 K 線佔滿剩下的寬度。都在連動群組 A：點一檔全部跟著換。
 // - 平常鎖定：不能拖、不能關；只有一塊的區域不顯示分頁標題列（疊了好幾塊的那一組留著標籤，那是換頁用的）。分隔線鎖定時也能拖（改左欄寬度）。
 // - 編輯版面（setEditing(true)）：每塊都出現分頁列，可以拖拉、疊成分頁、加面板、關面板、回到預設版面；拖的時候亮出落點（磁吸）。
-// - 版面存在裝置上（desktop-store.ts）；骨架版的舊存檔換成新的預設版面一次。
+// - 視窗變大變小：每一列、每一欄只有最後一塊（預設是右邊的 K 線、左欄下半那組分頁）跟著伸縮，其他的保持使用者設的像素（第 2 段）。
+// - 分頁標籤：寫說明書的短名字（tab），旁邊可以有面板自己給的短字（PanelContext.tab，例如還沒看過的提醒數）。
+// - 版面存在裝置上（desktop-store.ts）；骨架版的舊存檔換成新的預設版面一次；存檔裡這一版沒有的面板種類拿掉。
 import { createDockview, themeDark } from 'dockview-core';
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
+import type { PanelTab } from '@istock/sdk';
 import 'virtual:dockview.css';
 import { panelTypes } from '../modules.ts';
 import { defaultSideWidth, LAYOUT_STORE, readLayout, writeLayout } from './desktop-store.ts';
@@ -14,14 +17,19 @@ import type { HostDeps, MountedPanel } from './host.ts';
 
 interface Params { link: string | null }
 
-/** 面板的標題（分頁標籤）：說明書的名稱；連動群組 A 是預設，不寫，其他群組才加「· B」。 */
-const titleOf = (type: string, link: string | null) => `${panelTypes.find((p) => p.id === type)?.title ?? type}${link && link !== 'A' ? ` · ${link}` : ''}`;
+/** 面板的標題（分頁標籤）：說明書的短名字（沒有就用名稱）；連動群組 A 是預設，不寫，其他群組才加「· B」。 */
+const titleOf = (type: string, link: string | null) => {
+  const t = panelTypes.find((p) => p.id === type);
+  return `${t?.tab ?? t?.title ?? type}${link && link !== 'A' ? ` · ${link}` : ''}`;
+};
+/** 這一版認得的面板種類（存檔裡別的拿掉）。 */
+const known = (type: string) => panelTypes.some((p) => p.id === type);
 
 export interface DesktopLayout {
   api: DockviewApi;
   addPanel(type: string, link: string | null): void;
-  /** 打開到價提醒的面板：版面裡有就切到它，沒有就加一個（第一批 4d 第 3 點）。 */
-  showAlerts(): void;
+  /** 版面裡有這一種面板就切到它（疊在分頁裡的換到那一頁）；沒有就什麼都不做，回 false。 */
+  reveal(type: string): boolean;
   /** 編輯版面（true）或鎖定（false）。打開 App 時是鎖定的。 */
   setEditing(on: boolean): void;
   reset(): void;
@@ -33,9 +41,29 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   // 整頁撐出捲軸；Windows 的捲軸佔寬度，版面縮一圈、捲軸消失又放大，一直來回跳。超出的半個像素切掉。
   element.style.overflow = 'hidden';
   let editing = false;
+  /** 面板給的標籤短字（面板的代號 → 字）：標籤是 dockview 畫的，建好、搬動之後再補上。 */
+  const badges = new Map<string, string>();
+  const paintBadge = (id: string) => {
+    const tab = api.getPanel(id)?.view.tab.element;
+    if (!tab) return;
+    const text = badges.get(id) ?? '';
+    let span = tab.querySelector<HTMLElement>(':scope > .dock-badge');
+    if (!text) { span?.remove(); return; }
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'dock-badge num';
+      span.setAttribute('aria-hidden', 'true');
+      tab.append(span);
+    }
+    if (span.textContent !== text) span.textContent = text;
+  };
   const api = createDockview(element, {
     theme: themeDark,
     disableFloatingGroups: true,
+    // 視窗變大變小時不照比例分：每一列、每一欄的最後一塊吸收（左欄保持使用者設的寬度，多的少的都給右邊的 K 線）
+    proportionalLayout: false,
+    // 大小由下面自己的 ResizeObserver 照當下的大小排（dockview 自己的會晚一個畫面、用觀察到那一刻的大小）
+    disableAutoResizing: true,
     // 拖拉用 pointer 事件（滑鼠、觸控、筆一樣）；鎖定時整個關掉（applyLock）
     dndStrategy: 'pointer',
     disableDnd: true,
@@ -46,10 +74,21 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       return {
         element: el,
         init: (parameters) => {
+          // 這一版沒有的面板種類（存檔裡的舊面板）：不載入，讀完存檔就拿掉
+          if (!known(options.name)) return;
           const params = parameters.params as Partial<Params>;
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps);
+          const panel = parameters.api;
+          const tab: PanelTab = {
+            setBadge: (text) => { badges.set(options.id, text); paintBadge(options.id); },
+            visible: () => panel.isVisible,
+            onVisibility: (listener) => {
+              const d = panel.onDidVisibilityChange((e) => listener(e.isVisible));
+              return () => d.dispose();
+            },
+          };
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab);
         },
-        dispose: () => mounted?.dispose(),
+        dispose: () => { badges.delete(options.id); mounted?.dispose(); },
       };
     },
   });
@@ -75,8 +114,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
 
   let counter = 0;
   const id = (type: string) => `${type}-${Date.now().toString(36)}-${counter++}`;
-  const add = (type: string, link: string | null, position?: Parameters<DockviewApi['addPanel']>[0]['position'], title = titleOf(type, link)) =>
-    api.addPanel({ id: id(type), component: type, title, params: { link }, ...(position ? { position } : {}) });
+  const add = (type: string, link: string | null, position?: Parameters<DockviewApi['addPanel']>[0]['position']) =>
+    api.addPanel({ id: id(type), component: type, title: titleOf(type, link), params: { link }, ...(position ? { position } : {}) });
 
   const defaults = () => {
     api.clear();
@@ -87,8 +126,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'below' });
     add('book', 'A', { referencePanel: intraday, direction: 'within' });
     add('trades', 'A', { referencePanel: intraday, direction: 'within' });
-    // 分頁標籤寫「到價提醒」：說明書的名稱「這一檔的到價提醒」放在左欄的分頁列太長（草稿 P07 的標籤）
-    add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' }, '到價提醒');
+    add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
     intraday.api.setActive();
     watchlist.api.setSize({ width: defaultSideWidth(element.clientWidth || window.innerWidth) });
   };
@@ -105,7 +143,11 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   if (stored.kind === 'current') {
     try {
       api.fromJSON(stored.dock as Parameters<DockviewApi['fromJSON']>[0]);
+      // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
+      const unknown = api.panels.filter((p) => !known(p.api.component));
+      for (const p of unknown) api.removePanel(p);
       restored = api.panels.length > 0;
+      if (restored && unknown.length) save();
     } catch {
       restored = false;
     }
@@ -115,26 +157,25 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   if (!restored) { defaults(); save(); }
   applyLock();
 
-  const saver = api.onDidLayoutChange(save);
-  const resize = new ResizeObserver(() => api.layout(element.clientWidth, element.clientHeight));
+  const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); });
+  const added = api.onDidAddPanel((p) => paintBadge(p.id));
+  // 大小是 0（看盤區藏起來、在設定頁）時不跟著縮：縮到 0 再放大，最後一塊以外的都會被擠到最小、回不來。
+  // 已知的限制：dockview 外殼自己的觀察晚一個畫面才套用，藏起來之後一個畫面內又顯示時會套上 0×0（backlog〈已知的限制〉）
+  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight); });
   resize.observe(element);
 
   return {
     api,
     // 編輯版面加的面板放在最右邊一欄（不蓋住正在用的那一塊），之後自己拖到要的位置
     addPanel: (type, link) => { add(type, link, { direction: 'right' }); },
-    showAlerts: () => {
-      const existing = api.panels.find((p) => p.api.component === 'alerts');
-      if (existing) { existing.api.setActive(); return; }
-      // 和這一檔的提醒疊在同一組分頁裡（標籤寫「全部提醒」，和「到價提醒」分得出來）；沒有那一組就加在最右邊一欄。
-      // 鎖定時也會加（點上方的「提醒 N」）：加完照鎖定的規則藏或露分頁列
-      const near = api.panels.find((p) => p.api.component === 'stock-alerts');
-      add('alerts', 'A', near ? { referencePanel: near, direction: 'within' } : { direction: 'right' }, '全部提醒').api.setActive();
-      applyLock();
+    reveal: (type) => {
+      const panel = api.panels.find((p) => p.api.component === type);
+      panel?.api.setActive();
+      return !!panel;
     },
     setEditing: (on) => { editing = on; applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     reset: () => { defaults(); save(); },
-    dispose: () => { saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
+    dispose: () => { saver.dispose(); added.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
   };
 }

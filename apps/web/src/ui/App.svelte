@@ -1,5 +1,8 @@
-<!-- 外框：上方的狀態列（連線、來源、市場的狀態一直顯示，5a 第 2 點）、看盤的版面與其他頁面（用網址的 # 切換）。
-     到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；有還沒看過的觸發時，上方出現「提醒 N」，點了打開提醒面板。
+<!-- 外框：頂端一行（連線狀態一直顯示，5a 第 2 點）、看盤的版面與其他頁面（用網址的 # 切換）。
+     到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（alert-toast.ts）。
+     電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數的位置（還沒接資料，空著）、中間的搜尋框、
+     右邊連線狀態與時間、設定齒輪、鎖頭；不放提醒鈴鐺（還沒看過的數字寫在左下「到價提醒」分頁的標籤上，由那個面板自己寫）。
+     效能紀錄與關於從設定頁進去；加面板、預設版面在編輯版面時頂端一行下面多出來的那一條。
      手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方只有一行（左邊留給加權指數，右邊是連線狀態與時間），
      換頁、搜尋、提醒、設定都在底部快捷列；還沒看過的提醒數寫在快捷列「提醒」那一格的右上角。 -->
 <script lang="ts">
@@ -9,7 +12,7 @@
   import type { Links } from '../links.ts';
   import type { PerfRecorder } from '../perf/recorder.ts';
   import type { BoardNav } from '../layout/nav.ts';
-  import { connectionText, phoneStatus } from '../status.ts';
+  import { topStatus } from '../status.ts';
   import { localParts } from '@istock/sdk';
   import type { PhoneLayout, PhonePage } from '../layout/phone.ts';
   import { panelTypes } from '../modules.ts';
@@ -38,12 +41,11 @@
   let newType = $state('');
   let newLink = $state('A');
   let palette: Palette | undefined;
-  const status = $derived(connectionText(state));
-  const top = $derived(phoneStatus(state));
+  const top = $derived(topStatus(state, !phone));
   let phonePage: PhonePage = $state('list');
   let phoneLayout: PhoneLayout | undefined;
   let clock = $state('');
-  /** 手機頂端一行的時間：行情時鐘（伺服器的時間推算的），台北時間 HH:MM:SS。 */
+  /** 頂端一行的時間：行情時鐘（伺服器的時間推算的），台北時間 HH:MM:SS。 */
   const tick = () => {
     const s = Math.floor(localParts(center.now(), 'TWSE').microsOfDay / 1_000_000);
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -102,28 +104,28 @@
         resetLayout = layout.reset;
         setEditing = layout.setEditing;
         // 桌面的個股就在群組 A 的面板上：不用換頁
-        nav.attach({ showList: () => {}, showStock: () => {}, showAlerts: layout.showAlerts });
+        // 提醒（提示的「查看」）：切到左下「到價提醒」那一頁（版面裡有的話）
+        nav.attach({ showList: () => {}, showStock: () => {}, showAlerts: () => { layout.reveal('stock-alerts'); } });
         dispose = layout.dispose;
       });
     }
-    let timer: ReturnType<typeof setInterval> | undefined;
-    let toast: { dispose(): void } | undefined;
-    if (phone) {
-      tick();
-      timer = setInterval(tick, 1000);
-      // 到價的提示：從底部快捷列上方浮出（alert-toast.ts）
-      const t = createAlertToast({
-        alerts: center.alerts,
-        info: (id) => center.info(id),
-        open: (id) => links.select('A', id, { timeStamp: performance.now(), kind: 'pointer', repeat: false }),
-      });
-      document.body.append(t.element);
-      toast = t;
-    }
-    return () => { closed = true; clearInterval(timer); toast?.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    tick();
+    const timer = setInterval(tick, 1000);
+    // 到價的提示（alert-toast.ts）：手機從底部快捷列上方浮出；電腦浮在左下角（到價提醒那一頁的上面），「查看」切到那一檔與那一頁
+    const toast = createAlertToast({
+      alerts: center.alerts,
+      info: (id) => center.info(id),
+      open: (id) => {
+        links.select('A', id, { timeStamp: performance.now(), kind: 'pointer', repeat: false });
+        if (!phone) nav.request('alerts');
+      },
+    });
+    if (!phone) toast.element.classList.add('alert-toast-desk');
+    document.body.append(toast.element);
+    return () => { closed = true; clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
-  /** 點了提醒的標記：回看盤、打開提醒面板（列出最近 7 天的全部紀錄），這些算看過了。 */
+  /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */
   function openAlerts() {
     nav.request('alerts');
     center.alerts.markSeen();
@@ -166,49 +168,58 @@
     <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
   </header>
   {:else}
-  <header class="topbar">
-    <a class="brand" href="#/">iStock</a>
-    <span class="status" role="status" aria-label="連線狀態" data-device={state.device} data-source={state.source ?? 'unknown'}>
-      {#each status as item}
-        <span class={`pill ${item.tone}`} data-kind={item.kind}><span class="pill-text">{item.text}</span></span>
-      {/each}
+  <header class="topbar desk-top">
+    <span class="dt-left">
+      <a class="brand" href="#/" aria-label="iStock，回看盤">
+        <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path class="bm-side" d="M2.5 21.5L9.5 8.5" /><path class="bm-mid" d="M9 23L19 4.7" /><path class="bm-side" d="M17.1 22.5L22 13.5" /><circle class="bm-dot" cx="25.7" cy="6.65" r="1.85" /></svg>
+        <span>iStock</span>
+      </a>
+      <!-- 加權指數的位置：資料跟著手機版第 5 段接（docs/tasks/desktop-layout.md〈不做〉），先空著 -->
+      <span class="dt-index" aria-hidden="true"></span>
     </span>
-    {#if unseen > 0}
-      <button type="button" class="alert-badge" onclick={openAlerts} aria-label={`${unseen} 則還沒看過的提醒，打開提醒面板`}>提醒 {unseen}</button>
-    {/if}
-    <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
-    <nav class="nav">
-      <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號" aria-keyshortcuts="Control+K Meta+K">搜尋<kbd class="search-key">{shortcutLabel()}</kbd></button>
-      <a href="#/" aria-current={route === '#/' ? 'page' : undefined}>看盤</a>
-      <a href="#/perf" aria-current={route === '#/perf' ? 'page' : undefined}>效能紀錄</a>
-      <a href="#/settings" aria-current={route === '#/settings' ? 'page' : undefined}>設定</a>
-      <a href="#/about" aria-current={route === '#/about' ? 'page' : undefined}>關於</a>
-    </nav>
-    {#if addPanel && route === '#/' && editing}
-      <span class="add-panel">
-        <select bind:value={newType} aria-label="新增面板">
-          <option value="">＋ 面板</option>
-          {#each panelTypes.filter((p) => p.devices.includes('desktop')) as p}
-            <option value={p.id}>{p.title}</option>
-          {/each}
-        </select>
-        <select bind:value={newLink} aria-label="連動群組">
-          {#each LINK_GROUPS as g}<option value={g}>群組 {g}</option>{/each}
-        </select>
-        <button type="button" onclick={add} disabled={!newType}>加入</button>
-        <button type="button" onclick={() => resetLayout?.()}>預設版面</button>
+    <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號或股名" aria-keyshortcuts="Control+K Meta+K">
+      <svg class="search-icon" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4.5" /><path d="M11 11l4 4" /></svg>
+      <span class="search-text">搜尋代號或股名</span>
+      <kbd class="search-key">{shortcutLabel()}</kbd>
+    </button>
+    <span class="dt-right">
+      <span class="status pt-status" role="status" aria-label="連線狀態" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
+        <span class="pt-dot" aria-hidden="true"></span>
+        <span class="pt-text">{top.text}</span>
+        {#if top.clock}<span class="pt-clock num">{clock}</span>{/if}
       </span>
-    {/if}
-    {#if setEditing && route === '#/'}
-      <!-- 鎖頭：只有圖示，滑鼠停在上面才出現「編輯版面」；鎖著是鎖定，點了打開成編輯版面，再點一下鎖回去 -->
-      <button type="button" class="layout-lock" class:open={editing} onclick={toggleEditing} title="編輯版面" aria-label="編輯版面" aria-pressed={editing}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="5" y="10.5" width="14" height="10" rx="2" />
-          {#if editing}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2" />{:else}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />{/if}
-        </svg>
-      </button>
-    {/if}
+      <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
+      <a class="top-icon settings-open" href="#/settings" title="設定" aria-label="設定" aria-current={route !== '#/' ? 'page' : undefined}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.7 2.3-2 .9-2.2-1.1-2 3.4 1.9 1.7v2.4l-1.9 1.7 2 3.4 2.2-1.1 2 .9.7 2.3h4l.7-2.3 2-.9 2.2 1.1 2-3.4-1.9-1.7v-2.4l1.9-1.7-2-3.4-2.2 1.1-2-.9L14 3Z" transform="translate(0 1)" /><circle cx="12" cy="12.4" r="2.65" /></svg>
+      </a>
+      {#if setEditing && route === '#/'}
+        <!-- 鎖頭：只有圖示，滑鼠停在上面才出現「編輯版面」；鎖著是鎖定，點了打開成編輯版面，再點一下鎖回去 -->
+        <button type="button" class="top-icon layout-lock" class:open={editing} onclick={toggleEditing} title="編輯版面" aria-label="編輯版面" aria-pressed={editing}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="10.5" width="14" height="10" rx="2" />
+            {#if editing}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2" />{:else}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />{/if}
+          </svg>
+        </button>
+      {/if}
+    </span>
   </header>
+  {#if addPanel && route === '#/' && editing}
+    <!-- 編輯版面時頂端一行下面多一條：加面板、回到預設版面（頂端一行本身不換行，鎖頭的位置在各種寬度都一樣） -->
+    <div class="edit-bar add-panel">
+      <span class="edit-hint">拖分頁標籤搬動、疊成分頁；點鎖頭完成</span>
+      <select bind:value={newType} aria-label="新增面板">
+        <option value="">＋ 面板</option>
+        {#each panelTypes.filter((p) => p.devices.includes('desktop')) as p}
+          <option value={p.id}>{p.title}</option>
+        {/each}
+      </select>
+      <select bind:value={newLink} aria-label="連動群組">
+        {#each LINK_GROUPS as g}<option value={g}>群組 {g}</option>{/each}
+      </select>
+      <button type="button" onclick={add} disabled={!newType}>加入</button>
+      <button type="button" onclick={() => resetLayout?.()}>預設版面</button>
+    </div>
+  {/if}
   {/if}
   <main class="board" bind:this={board} hidden={route !== '#/'}></main>
   {#if route === '#/perf'}
