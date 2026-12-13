@@ -2,7 +2,7 @@
 // 模組要用的標準資料型別與純計算（價格、時間、K 棒、二進位）由這裡轉出，模組不直接引用 @istock/model。
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
 import type { IndicatorInfo } from './indicator.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
 export * from './alert-text.ts';
@@ -157,6 +157,12 @@ export interface Quote {
   trial: boolean;
   /** 成交價剛好在漲停（up）或跌停（down）：照參考價與升降單位算（股票才算，其他商品是 undefined）。 */
   limit?: 'up' | 'down';
+  /**
+   * 這台收不收得到這一檔的即時成交（自選股第 2 段）：true 即時；false 伺服器沒拿到即時名額、沒人要，或這台沒訂它的推播，
+   * 價格只有 30 分鐘一次的快照（自選股的列標出來）；undefined 還不知道（剛連上、還沒訂），或沒連上、不在盤中（收盤後、開盤前、
+   * 休市日不分名額，不標）。這台裝置自己訂了逐筆的（正在看的個股）一定是 true。
+   */
+  realtime?: boolean;
 }
 
 /** 一段逐筆成交，加上缺口的位置（收到 reset 的地方）。 */
@@ -228,10 +234,21 @@ export interface DeviceData {
 /** 自選股（群組與每一檔）。revision 是那個群組的版本（加減股票、排序、改名各加 1），改名、排序、刪除時照畫面看到的那一版帶回去。 */
 export interface WatchlistGroupView {
   id: string; name: string; revision: number;
+  /** 即時設定（自選股第 2 段）：自動、一直即時、只要快照。 */
+  live: GroupLive;
   /** 畫面上看得到的（等著移除、還藏著的不列）。 */
   items: readonly InstrumentId[];
   /** 等著移除（10 秒內可以復原）、畫面上藏起來的那幾檔：伺服器上還在，一組最多 500 檔要連這幾檔一起算。 */
   removing?: readonly InstrumentId[];
+}
+
+/**
+ * 一個自選股面板告訴主程式它現在看哪個群組（自選股第 2 段）：主程式只訂正在看的群組的股票，並告訴伺服器，伺服器照這個分即時名額。
+ * 面板換組時 show、關掉時 dispose。
+ */
+export interface WatchlistViewer {
+  show(groupId: string | undefined): void;
+  dispose(): void;
 }
 
 /** 自選股指令的結果：reason 是伺服器的拒絕代碼（staleRevision、tooManyItems⋯）、duplicate，或寫給人看的原因。 */
@@ -259,6 +276,14 @@ export interface WatchlistAccess {
   current(): string | undefined;
   /** 自選股面板切到哪個群組時告訴主程式。 */
   setCurrent(groupId: string): void;
+  /** 每個自選股面板一個（自選股第 2 段）：面板換組、關掉時告訴主程式。 */
+  viewer(): WatchlistViewer;
+  /** 群組的即時設定（自選股第 2 段）：存在伺服器，兩台同步。 */
+  setLive(groupId: string, live: GroupLive): Promise<WatchlistResult>;
+  /** 自選股分得到的即時名額（檔；額度扣掉正在看的個股與到價提醒）；還沒連上是 undefined。變了不叫 onChange（要的時候再讀）。 */
+  quota(): number | undefined;
+  /** 這一組現在有幾檔不是即時（伺服器算的）；不在盤中、沒連上、只要快照的組是 undefined。變了不叫 onChange。 */
+  notRealtime(groupId: string): number | undefined;
   /**
    * 自選股面板畫面上現在的順序（排序中時是排過的）：手機個股頁的換檔列照這個換上一檔、下一檔。
    * 面板沒報過、或報的不是目前的群組時，是目前群組存的順序。

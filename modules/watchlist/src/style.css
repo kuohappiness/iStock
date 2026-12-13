@@ -32,6 +32,14 @@
 .wl-group { display: flex; gap: var(--space-sm); align-items: center; }
 .wl-group-name { flex: 1; min-width: 0; }
 .wl-group-count { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+/* 即時設定（自選股第 2 段）：三選一與這一組現在是不是都即時 */
+.wl-group-live { font-size: var(--fs-sm); }
+.wl-group-status { color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+.wl-live-over { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
+.wl-live-over[hidden] { display: none; }
+/* 伺服器沒拿到即時名額的列：成交價旁邊一個小字「快照 10:30」（電腦在前面，手機在底下） */
+.wl-last[data-snap]:not([data-snap=""])::before { content: attr(data-snap); margin-right: var(--space-xs); color: var(--muted); font-size: var(--fs-sm); font-weight: var(--weight-normal); }
+.wl-phone-table td.wl-c-last[data-snap]:not([data-snap=""])::after { content: attr(data-snap); display: block; color: var(--muted); font-size: calc(var(--fs-sm) * 0.85); font-weight: var(--weight-normal); white-space: nowrap; }
 .wl-new-group { display: flex; gap: var(--space-sm); }
 .wl-new-group input { flex: 1; min-width: 0; }
 .wl-banner { display: flex; gap: var(--space-sm); align-items: center; flex-wrap: wrap; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--control-bg); }

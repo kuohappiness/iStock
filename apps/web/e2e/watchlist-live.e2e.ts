@@ -1,0 +1,205 @@
+// 網頁 App 的端對端測試：自選股第 2 段即時名額（docs/tasks/watchlist-editing.md）的 WL-2-1、WL-2-3、WL-2-4 與群組設定的畫面。
+// 模擬行情把名額設成 20；三組各 10 檔（模擬行情的代號 A001⋯，虛構）。電腦的 WebSocket 經過 Playwright 轉一手，
+// 記下裝置送出去與收到的訊息。測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && pnpm e2e
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+let server: E2EServer;
+let browser: Browser;
+let desk: { context: BrowserContext; page: Page; errors: string[] };
+/** 裝置送出去的與收到的訊息（解成 JSON），照時間順序。 */
+const sent: Record<string, unknown>[] = [];
+const received: Record<string, unknown>[] = [];
+
+const GROUPS = [['g1', '第一組', 1], ['g2', '第二組', 11], ['g3', '第三組', 21]] as const;
+const ids = (from: number) => symbols(10, from).map((s) => `SIM:${s}`);
+
+/** 用頁面自己的連線（帶配對的 cookie）另外開一條 WebSocket 送自選股的指令。 */
+async function commands(page: Page, list: Record<string, unknown>[]): Promise<void> {
+  const results = await page.evaluate(async (cmds) => {
+    const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws`);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    const out: boolean[] = [];
+    for (const [i, command] of cmds.entries()) {
+      const opId = `e2e-${Date.now()}-${i}`;
+      const done = new Promise<boolean>((resolve) => {
+        ws.addEventListener('message', function on(e) {
+          const m = JSON.parse(String(e.data)) as { type: string; opId?: string; result?: { ok: boolean } };
+          if (m.type === 'watchlist.result' && m.opId === opId) { ws.removeEventListener('message', on); resolve(!!m.result?.ok); }
+        });
+      });
+      ws.send(JSON.stringify({ type: 'watchlist.command', opId, command }));
+      out.push(await done);
+    }
+    ws.close();
+    return out;
+  }, list);
+  assert.ok(results.every(Boolean), JSON.stringify(results));
+}
+
+before(async () => {
+  server = await startServer({ instruments: 60, startAt: '10:00', extraArgs: ['--subscription-limit', '20'] });
+  browser = await launchBrowser();
+  desk = await pairedPage(browser, server, DESKTOP);
+  const list: Record<string, unknown>[] = [];
+  for (const [groupId, name, from] of GROUPS) {
+    list.push({ op: 'createGroup', groupId, name });
+    for (const instrument of ids(from)) list.push({ op: 'add', groupId, instrument });
+  }
+  await commands(desk.page, list);
+  await desk.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => {
+      if (typeof m === 'string') received.push(JSON.parse(m) as Record<string, unknown>);
+      ws.send(m);
+    });
+    ws.onMessage((m) => {
+      if (typeof m === 'string') sent.push(JSON.parse(m) as Record<string, unknown>);
+      upstream.send(m);
+    });
+  });
+  await desk.page.reload();
+  await desk.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A010"]', { timeout: 15_000 });
+});
+after(async () => {
+  await desk?.context.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const wl = () => desk.page.locator('[data-panel="watchlist"][data-link="A"]');
+const tab = (name: string) => wl().locator('.wl-tabs [role=tab]', { hasText: name });
+/** 畫面上每一列：有沒有即時（true、false，空字串是還不知道）與成交價的標示（空字串是沒有標）。 */
+const rowsLive = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr) => ({
+  realtime: (tr as HTMLElement).dataset.realtime ?? '',
+  snap: (tr.querySelector('td.wl-last') as HTMLElement | null)?.dataset.snap ?? '',
+})));
+/** 每一列都即時、都沒有標示。 */
+const allLive = async () => { const rows = await rowsLive(); return rows.length > 0 && rows.every((r) => r.realtime === 'true' && r.snap === ''); };
+/** 這台自己訂了逐筆的（正在看的個股、最近看過、預先載入）：那一檔一定是即時的。 */
+const ownLive = () => new Set(sent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose !== 'watchlist').flatMap((m) => m.instruments as string[]));
+const rowIds = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument));
+
+async function waitFor(cond: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await cond()) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.fail(`${what}：等了 ${ms / 1000} 秒`);
+}
+
+test('WL-2-4 裝置只訂正在看的群組：開 App 時只訂第一組；換到第三組時退掉第一組，之後第一組不再推過來', async () => {
+  const watchSubs = () => sent.filter((m) => m.type === 'subscribe' && m.purpose === 'watchlist').flatMap((m) => m.instruments as string[]);
+  await waitFor(async () => watchSubs().length >= 10, '訂了第一組');
+  assert.deepEqual([...new Set(watchSubs())].sort(), ids(1), '只訂第一組（沒有把每一組都訂下來）');
+  assert.deepEqual(sent.find((m) => m.type === 'watchlist.viewing'), { type: 'watchlist.viewing', groups: ['g1'] });
+
+  await tab('第三組').click();
+  await waitFor(async () => JSON.stringify(await rowIds()) === JSON.stringify(ids(21)), '畫面換到第三組');
+  await waitFor(async () => sent.some((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist'), '退掉第一組');
+  const unsub = sent.filter((m) => m.type === 'unsubscribe' && m.purpose === 'watchlist').flatMap((m) => m.instruments as string[]);
+  assert.deepEqual([...unsub].sort(), ids(1));
+  assert.deepEqual(sent.filter((m) => m.type === 'watchlist.viewing').at(-1), { type: 'watchlist.viewing', groups: ['g3'] });
+  // 退訂送出去之後，第一組的快照資料流不再推過來（模擬行情一直有成交；等 3 秒）
+  const mark = received.length;
+  await new Promise((r) => setTimeout(r, 3000));
+  const first = new Set(ids(1).map((id) => `snapshot|${id}|regular`));
+  const third = new Set(ids(21).map((id) => `snapshot|${id}|regular`));
+  // 正在看的個股（K 線、報價面板）自己訂了那一檔：照樣推過來，不算
+  const own = new Set([...ownLive()].map((id) => `snapshot|${id}|regular`));
+  const later = received.slice(mark).filter((m) => m.type === 'data' && !own.has(m.stream as string));
+  assert.deepEqual([...new Set(later.filter((m) => first.has(m.stream as string)).map((m) => m.stream))], [], '第一組不再推過來');
+  assert.ok(later.some((m) => third.has(m.stream as string)), '第三組有推過來');
+});
+
+test('WL-2-1 名額 20、三組各 10 檔：看第三組時第三組全部即時；回到第一組後第一組全部即時', async () => {
+  await waitFor(allLive, '第三組全部即時（沒有「快照」的標示）');
+  assert.equal((await rowsLive()).length, 10);
+  await tab('第一組').click();
+  await waitFor(async () => JSON.stringify(await rowIds()) === JSON.stringify(ids(1)), '畫面換到第一組');
+  await waitFor(allLive, '第一組全部即時');
+});
+
+test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時後標示消失。群組設定改即時設定、寫出狀態與超過名額幾檔', async () => {
+  await wl().locator('.wl-edit').click();
+  const row = (g: string) => wl().locator(`.wl-group[data-group="${g}"]`);
+  await waitFor(async () => (await row('g1').locator('.wl-group-status').textContent()) === '現在都即時', '第一組的狀態寫「現在都即時」');
+  // 第一組設成只要快照：正在看也不佔名額，每一列標「快照」
+  await row('g1').locator('select.wl-group-live').selectOption('snapshot');
+  // 這台自己訂了逐筆的那一檔（選著的個股）照樣是即時的；其他每一列標「快照」
+  const marked = async () => {
+    const own = ownLive();
+    const ids = await rowIds();
+    const rows = await rowsLive();
+    return rows.every((r, i) => (own.has(ids[i]!) ? r.realtime === 'true' && r.snap === '' : r.realtime === 'false' && /^快照( \d\d:\d\d)?$/.test(r.snap)))
+      && rows.filter((r) => r.snap).length >= 8;
+  };
+  await waitFor(marked, `沒有即時的每一列標出「快照 10:xx」（${JSON.stringify(await rowsLive())}）`);
+  assert.equal(await row('g1').locator('.wl-group-status').textContent(), '不佔即時名額');
+  // 伺服器存了（重新整理之後還是只要快照）
+  const stored = await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.map((g) => [g.id, g.live]));
+  assert.deepEqual(stored, [['g1', 'snapshot'], ['g2', 'auto'], ['g3', 'auto']]);
+  // 改回自動：正在看的又排在最前面，標示消失
+  await row('g1').locator('select.wl-group-live').selectOption('auto');
+  await waitFor(allLive, '改成即時後標示消失');
+  // 三組都設成一直即時（30 檔 > 名額 20）：清單上方寫超過幾檔
+  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('select.wl-group-live').selectOption('always');
+  const over = wl().locator('.wl-live-over');
+  await waitFor(async () => /^一直即時的群組共 30 檔，超過即時名額 1\d 檔/.test((await over.textContent()) ?? ''), `寫出超過幾檔（${await over.textContent()}）`);
+  for (const g of ['g1', 'g2', 'g3']) await row(g).locator('select.wl-group-live').selectOption('auto');
+  await waitFor(async () => await over.isHidden(), '沒超過就不寫');
+  await wl().locator('.wl-edit').click();
+  assert.deepEqual(desk.errors, []);
+});
+
+test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列標成快照；App 切到背景時告訴伺服器沒在看，切回來再告訴它', async () => {
+  // 第二台：它用 watchlist 的用途訂的那一則不轉給伺服器，回一則 tooMany（做出「被整則拒絕」）
+  const other = await pairedPage(browser, server, DESKTOP);
+  const otherSent: Record<string, unknown>[] = [];
+  await other.page.routeWebSocket('**/ws', (ws) => {
+    const upstream = ws.connectToServer();
+    upstream.onMessage((m) => ws.send(m));
+    ws.onMessage((m) => {
+      if (typeof m === 'string') {
+        const message = JSON.parse(m) as Record<string, unknown>;
+        otherSent.push(message);
+        if (message.type === 'subscribe' && message.purpose === 'watchlist') {
+          ws.send(JSON.stringify({ type: 'error', code: 'tooMany', message: '一種用途最多 1000 檔' }));
+          return;
+        }
+      }
+      upstream.send(m);
+    });
+  });
+  await other.page.reload();
+  const list = other.page.locator('[data-panel="watchlist"][data-link="A"]');
+  await other.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A010"]', { timeout: 15_000 });
+  const own = () => new Set(otherSent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose !== 'watchlist').flatMap((m) => m.instruments as string[]));
+  const state = () => list.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => ({
+    id: (tr as HTMLElement).dataset.instrument ?? '', realtime: (tr as HTMLElement).dataset.realtime ?? '',
+    snap: (tr.querySelector('td.wl-last') as HTMLElement | null)?.dataset.snap ?? '',
+  })));
+  await waitFor(async () => {
+    const rows = await state();
+    const mine = own();
+    return rows.length === 10 && rows.every((r) => (mine.has(r.id) ? r.realtime === 'true' : r.realtime === 'false' && r.snap.startsWith('快照')));
+  }, '沒訂上的每一列標成快照');
+
+  const viewing = () => otherSent.filter((m) => m.type === 'watchlist.viewing').at(-1);
+  assert.deepEqual(viewing(), { type: 'watchlist.viewing', groups: ['g1'] });
+  const setVisibility = (state: 'hidden' | 'visible') => other.page.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { value: s, configurable: true });
+    Object.defineProperty(document, 'hidden', { value: s === 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await setVisibility('hidden');
+  await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify({ type: 'watchlist.viewing', groups: [] }), '切到背景時送空的');
+  await setVisibility('visible');
+  await waitFor(async () => JSON.stringify(viewing()) === JSON.stringify({ type: 'watchlist.viewing', groups: ['g1'] }), '切回來再送');
+  assert.deepEqual(other.errors, []);
+  await other.context.close();
+});

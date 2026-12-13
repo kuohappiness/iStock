@@ -16,6 +16,7 @@ import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-co
 import type { TransferMode } from './edit-core.ts';
 import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
 import { createGroupTools, reasonText } from './groups.ts';
+import { snapText } from './live.ts';
 import { parseCodes, pasteSummary, splitCodes } from './paste.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
@@ -183,6 +184,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   if (phone) root.append(hbar);
 
   let groupId: string | undefined;
+  const viewer = context.watchlist.viewer();
+  /** 編輯時每秒重寫一次群組的即時狀態（伺服器分名額會一直變）。 */
+  let liveTimer: ReturnType<typeof setInterval> | undefined;
   /** 畫面上這些列是哪個群組、哪一版（拖曳排序、移除用這個，不用會變的 groupId；審查 S1）。 */
   let rowsGroup: string | undefined;
   let groupRevision = 0;
@@ -286,6 +290,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
     row.tr.classList.toggle('stale', q !== undefined && !q.live);
     setData(row.tr, 'from', q?.fromSnapshot === false ? 'live' : 'snapshot');
+    // 伺服器沒拿到即時名額的：成交價前面一個小字「快照 10:30」（自選股第 2 段）
+    setData(row.last, 'snap', snapText(q));
+    setData(row.tr, 'realtime', q?.realtime === undefined ? '' : String(q.realtime));
     // 閃色（第一批第 5 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、重新連上時重拿的整份，不是試撮）、
     // 成交價變了時，只閃成交價那一格。自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）；
     // 換一次 class、到時間一起拿掉，不做每一格都要重算的背景動畫（backlog 技術債「自選股的閃色動畫在慢的裝置上最重」）。
@@ -312,6 +319,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 換了群組：等著的移到現在送（換到目標群組時看得到剛移過去的）
     if (rowsGroup !== undefined && group?.id !== rowsGroup) core.groupChanged();
     rowsGroup = group?.id;
+    // 告訴主程式這個面板在看哪一組：只訂這一組、伺服器把它排在即時名額的前面（自選股第 2 段）
+    viewer.show(rowsGroup);
     groupRevision = group?.revision ?? 0;
     const ids = group ? [...group.items] : [];
     rows = ids.map((id) => {
@@ -666,6 +675,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     editButton.textContent = editing ? '完成' : '編輯';
     editButton.setAttribute('aria-pressed', String(editing));
     if (editing) tools.render();
+    clearInterval(liveTimer);
+    liveTimer = editing ? setInterval(() => tools.refreshLive(), 1000) : undefined;
     // 手機：離開編輯時勾選的都取消（下次進來從沒選開始）
     if (phone && !editing) core.clear();
     // 手機：排序中進出編輯要換順序（編輯時照群組存的順序）
@@ -791,6 +802,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     dispose() {
       disposed = true;
       clearInterval(resortTimer);
+      clearInterval(liveTimer);
+      viewer.dispose();
       resize?.disconnect();
       seen?.disconnect();
       offAlerts();

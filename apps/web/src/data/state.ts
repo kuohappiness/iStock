@@ -130,7 +130,8 @@ export const SNAPSHOT_REFRESH_MS = 30 * 60_000;
 export const STALE_FACTOR = 2;
 
 /** 只有快照的那一檔，在這段時間裡（台北時間 08:45～14:00）才會刷新；之外的時間快照不會再變，不算舊。 */
-const inRefreshHours = (instrument: InstrumentId, now: Micros): boolean => {
+/** 伺服器盤中刷新快照的時段（8:45～14:00，交易所的時間）。 */
+export const inRefreshHours = (instrument: InstrumentId, now: Micros): boolean => {
   const minute = Math.floor(localParts(now, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000);
   return minute >= 8 * 60 + 45 && minute < 14 * 60;
 };
@@ -149,13 +150,16 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
 }
 
 /** subscribed：有即時訂閱。沒有的話價格來自快照（畫面標出是幾點幾分的）。 */
-export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean): Quote {
+/** realtime：伺服器有沒有這一檔的即時成交（mode；自選股第 2 段），不知道是 undefined；這台自己訂了逐筆的一定是 true。 */
+export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean, realtime?: boolean): Quote {
   const limit = limitOf(q.last, q.referencePrice, info);
+  const isRealtime = subscribed ? true : realtime;
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
+    ...(isRealtime === undefined ? {} : { realtime: isRealtime }),
   };
 }
 

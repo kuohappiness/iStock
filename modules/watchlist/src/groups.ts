@@ -3,7 +3,10 @@
 // - 刪除要再確認一次，寫出群組名稱與裡面有幾檔；確認之後群組先藏起來，10 秒內可以復原（主程式等 10 秒才送）。
 // - 另一台裝置在這之間改過那個群組（加了一檔），伺服器擋下來：寫出現在有幾檔，請使用者再確認一次。
 // - 兩台同時改（改名、排序），後到的被擋：主程式已經拿了最新的清單，這裡寫「已被另一台裝置更新」。
-import type { GroupDeletion, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
+// - 即時設定（自選股第 2 段）：每一組三選一（自動、一直即時、只要快照），旁邊寫這一組現在是不是都即時；
+//   一直即時的群組加起來超過名額時，清單上方寫出超過幾檔（live.ts）。
+import type { GroupDeletion, GroupLive, PanelContext, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
+import { alwaysOverflow, groupLiveStatus, LIVE_LABELS } from './live.ts';
 
 /** 主程式回的「送出去了、沒等到回應」。 */
 const NO_REPLY = '伺服器沒有回應';
@@ -37,13 +40,15 @@ export interface GroupTools {
   readonly banner: HTMLElement;
   /** 清單變了：重畫群組清單（正在打字的名稱不動）。 */
   render(): void;
+  /** 只重寫每一組的即時狀態與超過名額的那一句（編輯時每秒一次）。 */
+  refreshLive(): void;
   /** 問要不要刪除這個群組。 */
   askDelete(group: WatchlistGroupView): void;
   /** 面板關掉：等著的刪除現在送。 */
   dispose(): void;
 }
 
-interface GroupRow { li: HTMLLIElement; name: HTMLInputElement; count: HTMLSpanElement; up: HTMLButtonElement; down: HTMLButtonElement }
+interface GroupRow { li: HTMLLIElement; name: HTMLInputElement; count: HTMLSpanElement; live: HTMLSelectElement; status: HTMLSpanElement; up: HTMLButtonElement; down: HTMLButtonElement }
 
 const button = (text: string, label?: string) => {
   const b = document.createElement('button');
@@ -71,7 +76,12 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
   createButton.type = 'submit';
   createButton.textContent = '新增群組';
   createForm.append(createInput, createButton);
-  manager.append(list, createForm);
+  // 一直即時的群組加起來超過名額時寫在這裡
+  const over = document.createElement('p');
+  over.className = 'wl-live-over';
+  over.setAttribute('role', 'status');
+  over.hidden = true;
+  manager.append(over, list, createForm);
 
   const banner = document.createElement('div');
   banner.className = 'wl-banner';
@@ -122,6 +132,22 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); name.blur(); } });
     const count = document.createElement('span');
     count.className = 'wl-group-count';
+    // 即時設定（自選股第 2 段）：不在第一眼的畫面上，編輯群組時才看得到
+    const live = document.createElement('select');
+    live.className = 'wl-group-live';
+    live.setAttribute('aria-label', '即時設定');
+    for (const value of ['auto', 'always', 'snapshot'] as const) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = LIVE_LABELS[value];
+      live.append(option);
+    }
+    live.addEventListener('change', () => {
+      const value = live.value as GroupLive;
+      void run(access.setLive(g.id, value)).then((r) => { if (!r.ok) live.value = access.groups().find((x) => x.id === g.id)?.live ?? 'auto'; });
+    });
+    const status = document.createElement('span');
+    status.className = 'wl-group-status';
     const up = button('↑', '往前移');
     up.addEventListener('click', () => move(g.id, -1));
     const down = button('↓', '往後移');
@@ -129,8 +155,8 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     const remove = button('刪除', `刪除群組`);
     remove.className = 'wl-group-delete';
     remove.addEventListener('click', () => { const now = access.groups().find((x) => x.id === g.id); if (now) askDelete(now); });
-    li.append(name, count, up, down, remove);
-    row = { li, name, count, up, down };
+    li.append(name, count, live, status, up, down, remove);
+    row = { li, name, count, live, status, up, down };
     rows.set(g.id, row);
     return row;
   };
@@ -143,6 +169,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
+      if (document.activeElement !== row.live) row.live.value = g.live;
       // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
       const upOff = i === 0;
       const downOff = i === groups.length - 1;
@@ -156,6 +183,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       return row.li;
     });
     for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
+    refreshLive();
     // 照新的順序排：只搬沒有焦點的那幾列。搬到有焦點的那一列會讓它失焦（鍵盤按往前移之後焦點掉到最外面、改名打到一半被送出；審查 m7）。
     for (const child of [...list.children]) if (!ordered.includes(child as HTMLLIElement)) child.remove();
     const focused = ordered.find((li) => li.contains(document.activeElement));
@@ -167,6 +195,20 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       }
     }
   };
+
+  function refreshLive(): void {
+    const groups = access.groups();
+    for (const g of groups) {
+      const row = rows.get(g.id);
+      if (!row) continue;
+      const text = groupLiveStatus(g, access.notRealtime(g.id));
+      if (row.status.textContent !== text) row.status.textContent = text;
+    }
+    const { count, over: n } = alwaysOverflow(groups, access.quota());
+    const text = n ? `一直即時的群組共 ${count} 檔，超過即時名額 ${n} 檔：排在後面的只有快照` : '';
+    if (over.textContent !== text) over.textContent = text;
+    over.hidden = !text;
+  }
 
   createForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -254,6 +296,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
     manager,
     banner,
     render,
+    refreshLive,
     askDelete: (group) => askDelete(group),
     dispose: () => { pending?.deletion.sendNow(); },
   };
