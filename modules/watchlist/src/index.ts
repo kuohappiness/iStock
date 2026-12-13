@@ -785,7 +785,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   /** 群組清單開著時：每組的摘要那一行，跟著成交更新（關掉就不再看）。 */
   let offSummary: (() => void) | undefined;
   sheet.addEventListener('close', () => { offSummary?.(); offSummary = undefined; });
-  const openGroups = () => {
+  /** focus：重畫後焦點放在哪一組（沒給是目前的群組）。 */
+  const openGroups = (focus?: string) => {
     const groups = context.watchlist.groups();
     const summaries: { ids: readonly InstrumentId[]; el: HTMLElement }[] = [];
     const paintSummary = (x: { ids: readonly InstrumentId[]; el: HTMLElement }) => {
@@ -836,11 +837,22 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     });
     offSummary = unwatchSummary;
     if (!sheet.open) sheet.showModal();
-    (sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus();
+    const target = focus === undefined ? undefined : [...sheetList.querySelectorAll<HTMLElement>('[data-group]')].find((b) => b.dataset.group === focus);
+    (target ?? sheetList.querySelector('[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: target !== undefined });
   };
 
   // 群組清單開著時另一台增減了股票：清單與摘要照新的成分重畫（獨立查核第 1 輪 5）
-  const offWatchlist = context.watchlist.onChange(() => { renderTabs(); renderRows(); if (sheet.open) openGroups(); });
+  // 焦點與捲動的位置留在使用者正在看的那一組（另一台只改了備註也會叫到這裡；獨立查核第 2 輪 3）
+  const offWatchlist = context.watchlist.onChange(() => {
+    renderTabs();
+    renderRows();
+    if (!sheet.open) return;
+    const focused = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('[data-group]');
+    const focus = focused && sheetList.contains(focused) ? focused.dataset.group : undefined;
+    const top = sheetList.scrollTop;
+    openGroups(focus);
+    sheetList.scrollTop = top;
+  });
   renderTabs();
   if (phone) layoutPhone();
   renderRows();
