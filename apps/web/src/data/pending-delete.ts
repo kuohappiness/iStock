@@ -1,5 +1,6 @@
-// 刪除群組的 10 秒復原（docs/tasks/first-release-batch1.md 3b 第 2 點）：不碰 DOM、不碰網路，Node 的測試直接跑（apps/web/tests/pending-delete.test.ts）。
-// - 使用者確認之後，畫面先把群組藏起來（hidden），刪除的指令 💡 10 秒後才送；按復原就不送。
+// 刪除群組、移除股票的 10 秒復原（docs/tasks/first-release-batch1.md 3b 第 2 點；docs/tasks/watchlist-editing.md 第 1 段第 3 點）：
+// 不碰 DOM、不碰網路，Node 的測試直接跑（apps/web/tests/pending-delete.test.ts）。
+// - 使用者確認之後，畫面先把要刪的藏起來（hidden），刪除的指令 💡 10 秒後才送；按復原就不送。
 // - 10 秒到了、離開那一頁或 App 切到背景時（flushAll）馬上送。App 在這 10 秒內被關掉的，指令沒送出去、群組還在：往安全的那邊錯。
 // - 送出去之後、回應到之前還是藏著；伺服器拒絕（例如另一台剛加了一檔，revision 舊了）或送不出去就再出現。
 import type { WatchlistResult } from '@istock/sdk';
@@ -23,16 +24,17 @@ export interface PendingDeleteHandle {
   readonly outcome: Promise<DeleteOutcome>;
 }
 
-interface Item { revision: number; timer: unknown; sent: boolean; resolve: (outcome: DeleteOutcome) => void; outcome: Promise<DeleteOutcome> }
+interface Item<P> { payload: P; timer: unknown; sent: boolean; resolve: (outcome: DeleteOutcome) => void; outcome: Promise<DeleteOutcome> }
 
-export class PendingDeletes {
-  readonly #items = new Map<string, Item>();
-  readonly #send: (groupId: string, revision: number) => Promise<WatchlistResult>;
+/** 等著送的一筆：key 是哪一筆（群組 id 或一批移除的編號），payload 是送的時候要帶的（群組的 revision、移除哪幾檔）。 */
+export class PendingDeletes<P = number> {
+  readonly #items = new Map<string, Item<P>>();
+  readonly #send: (key: string, payload: P) => Promise<WatchlistResult>;
   readonly #onChange: () => void;
   readonly #timers: Timers;
 
   /** send：真的送出刪除的指令；onChange：藏起來或又出現的群組變了（畫面重畫）。 */
-  constructor(send: (groupId: string, revision: number) => Promise<WatchlistResult>, onChange: () => void, timers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }) {
+  constructor(send: (key: string, payload: P) => Promise<WatchlistResult>, onChange: () => void, timers: Timers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }) {
     this.#send = send;
     this.#onChange = onChange;
     this.#timers = timers;
@@ -41,13 +43,18 @@ export class PendingDeletes {
   /** 這個群組現在要藏起來（等著送、或送了還沒回應）。 */
   hidden(groupId: string): boolean { return this.#items.has(groupId); }
 
-  /** 確認刪除：藏起來，UNDO_MS 後送。同一個群組已經在等的，照原本的那一次（不重來一次 10 秒）。 */
-  schedule(groupId: string, revision: number): PendingDeleteHandle {
+  /** 等著送、或送了還沒回應的每一筆（sent：已經送出去了，復原不了）。 */
+  *entries(): IterableIterator<{ key: string; payload: P; sent: boolean }> {
+    for (const [key, item] of this.#items) yield { key, payload: item.payload, sent: item.sent };
+  }
+
+  /** 確認刪除：藏起來，UNDO_MS 後送。同一個 key 已經在等的，照原本的那一次（不重來一次 10 秒）。 */
+  schedule(groupId: string, payload: P): PendingDeleteHandle {
     let item = this.#items.get(groupId);
     if (!item) {
       let resolve!: (outcome: DeleteOutcome) => void;
       const outcome = new Promise<DeleteOutcome>((r) => { resolve = r; });
-      item = { revision, timer: undefined, sent: false, resolve, outcome };
+      item = { payload, timer: undefined, sent: false, resolve, outcome };
       const it = item;
       item.timer = this.#timers.set(() => this.#flush(groupId, it), UNDO_MS);
       this.#items.set(groupId, item);
@@ -73,7 +80,7 @@ export class PendingDeletes {
     for (const [groupId, item] of [...this.#items]) this.#flush(groupId, item);
   }
 
-  #flush(groupId: string, item: Item): void {
+  #flush(groupId: string, item: Item<P>): void {
     if (item.sent || this.#items.get(groupId) !== item) return;
     item.sent = true;
     this.#timers.clear(item.timer);
@@ -82,6 +89,6 @@ export class PendingDeletes {
       this.#onChange();
       item.resolve({ ...result, sent: true });
     };
-    this.#send(groupId, item.revision).then(done, () => done({ ok: false, reason: '沒有送出去' }));
+    this.#send(groupId, item.payload).then(done, () => done({ ok: false, reason: '沒有送出去' }));
   }
 }

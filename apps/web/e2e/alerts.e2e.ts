@@ -104,7 +104,7 @@ test('報價面板的「設提醒」：預設填目前的成交價，＋ − 一
 test('自選股的列按右鍵：選單的「設提醒」打開那一檔的視窗；漲跌幅換算今天的價位', async () => {
   await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A002"]').click({ button: 'right' });
   await page.locator('.wl-menu').waitFor({ state: 'visible' });
-  await page.locator('.wl-menu [role=menuitem]').click();
+  await page.locator('.wl-menu .wl-menu-alert').click();
   await editor().waitFor({ state: 'visible' });
   assert.match(await editor().locator('.ae-title').textContent() ?? '', /設提醒：A002/);
   await editor().locator('.ae-condition').selectOption('change.lte');
@@ -205,7 +205,7 @@ async function trigger(id: string, count: number, beforeJump: () => Promise<void
     let ceiling = Math.max(...recent.map((t) => t.price));
     const later = simTrades(server.instruments, id, paused + 1, paused + 60 * 60_000_000).filter(counts);
     await page.locator(`[data-panel="watchlist"][data-link="A"] tr[data-instrument="${id}"]`).click({ button: 'right' });
-    await page.locator('.wl-menu [role=menuitem]').click();
+    await page.locator('.wl-menu .wl-menu-alert').click();
     await editor().waitFor({ state: 'visible' });
     let next: { ts: number; price: number } | undefined;
     for (let attempt = 0; ; attempt++) {
@@ -311,7 +311,7 @@ test('手機：長按自選股的列跳出選單（不切到個股頁），設�
     await row.evaluate((tr, pos) => {
       tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: pos.x, clientY: pos.y, isPrimary: true }));
     }, { x, y });
-    await p.locator('.wl-menu [role=menuitem]').click();
+    await p.locator('.wl-menu .wl-menu-alert').click();
     const dialog = p.locator('dialog.alert-editor');
     await dialog.waitFor({ state: 'visible' });
     assert.match(await dialog.locator('.ae-title').textContent() ?? '', /設提醒：A001/);

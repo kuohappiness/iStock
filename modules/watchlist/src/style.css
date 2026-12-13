@@ -40,7 +40,7 @@
 .wl-banner-text { flex: 1; min-width: 0; }
 .wl-edit-cell { display: none; }
 .wl.editing .wl-edit-cell { display: table-cell; }
-.wl.editing .wl-table th:nth-child(n+4):nth-child(-n+6), .wl.editing .wl-table td:nth-child(n+4):nth-child(-n+6) { display: none; }
+.wl.editing:not(.wl-phone) .wl-table th:nth-child(n+4):nth-child(-n+6), .wl.editing:not(.wl-phone) .wl-table td:nth-child(n+4):nth-child(-n+6) { display: none; }
 .wl-handle { cursor: grab; touch-action: none; text-align: center; color: var(--muted); user-select: none; -webkit-user-select: none; }
 .wl-remove { padding: var(--space-3xs) var(--space-md); }
 .wl-table tbody { user-select: none; -webkit-user-select: none; }
@@ -55,7 +55,8 @@
 .wl-menu button:hover, .wl-menu button:focus-visible { background: var(--selected-bg); }
 
 /* ---- 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）---- */
-.wl.wl-phone { position: relative; }
+/* 手機整頁捲動（外殼的 .phone-page）：面板本身用 clip 不用 hidden，底部的動作列與復原的提示才黏得住畫面底部（sticky 找的是會捲動的那一層） */
+.wl.wl-phone { position: relative; overflow: clip; }
 /* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組用底部的「自選股 ▾」，編輯從「搜尋／編輯」進來 */
 .wl-phone .wl-head { display: none; }
 .wl-phone.editing .wl-head { display: flex; border-bottom-color: var(--line-soft); }
@@ -146,9 +147,58 @@
 .wl-phone.editing .wl-phone-table td.wl-edit-cell, .wl-phone.editing .wl-phone-table th.wl-edit-cell { display: table-cell; }
 .wl-phone .wl-phone-table th.wl-edit-cell { display: none; }
 /* 群組清單（底部的「自選股 ▾」）：從畫面底部浮出 */
-.wl-sheet { margin: auto auto 0; width: 100%; max-width: 100%; max-height: 60dvh; padding: var(--space-md) 0 calc(env(safe-area-inset-bottom) + var(--space-md)); border: none; border-top: 1px solid var(--line); border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--panel); color: var(--text); }
-.wl-sheet::backdrop { background: var(--backdrop); }
+.wl-sheet, .wl-picker-phone { margin: auto auto 0; width: 100%; max-width: 100%; max-height: 60dvh; padding: var(--space-md) 0 calc(env(safe-area-inset-bottom) + var(--space-md)); border: none; border-top: 1px solid var(--line); border-radius: var(--radius-md) var(--radius-md) 0 0; background: var(--panel); color: var(--text); }
+.wl-sheet::backdrop, .wl-picker-phone::backdrop { background: var(--backdrop); }
 .wl-sheet-list { display: flex; flex-direction: column; overflow-y: auto; }
 .wl-sheet-list button { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-2xl); border: none; border-radius: 0; background: none; font-size: var(--fs-md); text-align: left; }
 .wl-sheet-list button[aria-selected="true"] { color: var(--accent); font-weight: var(--weight-strong); }
 .wl-sheet-count { color: var(--muted); font-size: var(--fs-sm); }
+
+/* ---- 多選、移除可復原、移到／複製到、貼代號、排序存檔（docs/tasks/watchlist-editing.md 第 1 段）---- */
+/* 電腦：Ctrl／Shift 點選選了的列 */
+.wl-table tr.picked { background: var(--selected-bg); }
+.wl-add { flex-wrap: wrap; }
+.wl-add button { white-space: nowrap; }
+.wl-paste { flex-basis: 100%; color: var(--muted); font-size: var(--fs-sm); }
+.wl-paste[hidden] { display: none; }
+/* 下面：結果的那一句、復原的提示、手機的動作列；手機整頁捲動時黏在畫面底部 */
+.wl-foot { position: sticky; bottom: 0; z-index: 4; display: flex; flex-direction: column; gap: var(--space-xs); padding: 0 var(--space-md); }
+.wl-foot:has(> :not([hidden])) { padding-bottom: var(--space-sm); }
+.wl-foot:has(> .wl-actions:not([hidden])) { padding-bottom: 0; }
+.wl-message { margin: 0; padding: var(--space-xs) var(--space-md); color: var(--warn); font-size: var(--fs-sm); background: var(--panel); border-radius: var(--radius-sm); }
+.wl-message[hidden] { display: none; }
+.wl-toast { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-sm) var(--space-md); border-radius: var(--radius-md); background: var(--control-bg); border: 1px solid var(--line); }
+.wl-toast[hidden] { display: none; }
+.wl-toast-text { flex: 1; min-width: 0; }
+.wl-toast-undo { border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); min-height: 36px; }
+/* 選群組的清單（移到…、複製到…）：手機沿用群組清單的樣子從底部浮出，電腦在畫面中間 */
+.wl-picker-title { margin: 0 0 var(--space-sm); padding: 0 var(--space-2xl); color: var(--muted); font-size: var(--fs-sm); }
+.wl-picker-new { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; padding: var(--space-md) var(--space-2xl) 0; }
+.wl-picker-new input { flex: 1; min-width: 8em; }
+.wl-picker-cancel { display: block; margin: var(--space-md) var(--space-2xl) 0 auto; }
+.wl-picker-empty { color: var(--muted); padding: 0 var(--space-2xl); }
+.wl-picker-desktop { width: min(24em, 90vw); padding: var(--space-md) 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); }
+.wl-picker-desktop::backdrop { background: var(--backdrop); }
+.wl-picker-desktop .wl-sheet-list { max-height: 50vh; overflow-y: auto; }
+.wl-picker-desktop .wl-sheet-list button { display: flex; justify-content: space-between; width: 100%; min-height: 36px; padding: 0 var(--space-2xl); border: none; border-radius: 0; background: none; text-align: left; }
+.wl-picker-desktop .wl-sheet-list button:hover, .wl-picker-desktop .wl-sheet-list button:focus-visible { background: var(--selected-bg); }
+/* 手機：編輯時上面的「取消・已選 N 檔・全選」、每列左邊的勾選圈、底部的動作列 */
+.wl-select-bar { display: none; }
+.wl-phone.editing .wl-select-bar { display: flex; align-items: center; justify-content: space-between; }
+.wl-select-bar button { border: none; background: none; color: var(--accent); min-height: 36px; padding: 0 var(--space-sm); }
+.wl-select-bar button:disabled { color: var(--muted); }
+.wl-select-count { color: var(--accent); }
+.wl-phone.editing .wl-phone-table .wl-check-cell { width: 44px; }
+.wl-check { width: 44px; height: 44px; padding: 0; border: none; background: none; display: inline-flex; align-items: center; justify-content: center; }
+.wl-check::before { content: ''; box-sizing: border-box; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.wl-check[aria-checked="true"]::before { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M6 11.5l3.3 3.3L16 8' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; }
+.wl-phone-table tr.picked td { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.wl-actions { display: flex; border-top: 1px solid var(--line-soft); background: var(--bg); margin: 0 calc(-1 * var(--space-md)); }
+.wl-actions[hidden] { display: none; }
+.wl-actions button { flex: 1; min-height: 48px; border: none; border-radius: 0; background: none; color: var(--accent); font-size: var(--fs-md); }
+.wl-actions .wl-act-remove { color: var(--error); }
+.wl-actions button:disabled { color: var(--muted); }
+/* 手機排序中：「照幅度由大到小・存成這個順序」 */
+.wl-sortbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs) var(--space-md) var(--space-xs) 24px; color: var(--muted); font-size: var(--fs-sm); border-bottom: 1px solid var(--line-soft); }
+.wl-sortbar[hidden] { display: none; }
+.wl-save-sort { border: none; background: none; color: var(--accent); min-height: 36px; padding: 0 var(--space-sm); }

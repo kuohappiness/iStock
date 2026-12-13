@@ -91,3 +91,30 @@ test('同一個群組再確認一次：照原本的那一次，不重算 10 秒�
   assert.deepEqual(sent, [['g1', 4]]);
   assert.deepEqual(await second.outcome, await first.outcome);
 });
+
+test('WL-1-2 移除股票用同一套：一批帶哪幾檔，entries 列出藏著的、送出去了沒；10 秒內復原不送，時間到才送', async () => {
+  let clock = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let next = 1;
+  const sent: [string, string[]][] = [];
+  const pending = new PendingDeletes<{ groupId: string; instruments: Set<string> }>(
+    async (key, batch) => { sent.push([key, [...batch.instruments]]); return { ok: true }; },
+    () => {},
+    { set: (fn, ms) => { const id = next++; timers.set(id, { at: clock + ms, fn }); return id; }, clear: (h) => { timers.delete(h as number); } },
+  );
+  const advance = async (ms: number) => {
+    clock += ms;
+    for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.fn(); }
+    await new Promise((r) => setImmediate(r));
+  };
+  const a = pending.schedule('g1#1', { groupId: 'g1', instruments: new Set(['TW:9101', 'TW:9102']) });
+  assert.deepEqual([...pending.entries()].map((e) => [e.key, e.payload.groupId, [...e.payload.instruments], e.sent]), [['g1#1', 'g1', ['TW:9101', 'TW:9102'], false]]);
+  await advance(UNDO_MS - 1);
+  assert.equal(a.undo(), true);
+  assert.deepEqual([...pending.entries()], []);
+  await advance(UNDO_MS);
+  assert.deepEqual(sent, [], '復原了：伺服器沒收到移除');
+  pending.schedule('g1#2', { groupId: 'g1', instruments: new Set(['TW:9103']) });
+  await advance(UNDO_MS);
+  assert.deepEqual(sent, [['g1#2', ['TW:9103']]]);
+});
