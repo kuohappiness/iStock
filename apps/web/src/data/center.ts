@@ -5,7 +5,7 @@
 // - 重連（從背景切回來、網路恢復）時送 resume，帶每條逐筆最後收到的流水號，並重新拿自選股與快照。
 // - K 線：日 K 先看記憶體、再看 IndexedDB、最後才問伺服器；分 K 只放記憶體。每次記下這次的資料從哪裡來（效能紀錄用）。
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
-import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
+import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
   Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
@@ -650,7 +650,13 @@ export class DataCenter implements DeviceData {
     const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
     for (const id of change.deleted) byId.delete(id);
     for (const g of change.groups) byId.set(g.id, g);
-    this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])) };
+    // 備註（自選股第 4 段）：推來的那幾檔換掉，null 是刪掉
+    let notes = this.#watchlist.notes ?? {};
+    if (change.notes) {
+      notes = { ...notes };
+      for (const [id, note] of Object.entries(change.notes)) { if (note === null) delete notes[id]; else notes[id] = note; }
+    }
+    this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])), notes };
     this.#watchlistChanged();
   }
 
@@ -837,6 +843,14 @@ export class DataCenter implements DeviceData {
       return this.#watchlistCommand({ op: 'reorderGroups', revision, groupIds: [...full, ...visible] });
     },
     deleteGroup: (groupId, revision) => this.#pendingDeletes.schedule(groupId, revision),
+    note: (instrument) => this.#watchlist.notes?.[instrument],
+    setNote: async (instrument, text) => {
+      const note = normalizeNote(text);
+      // 超過字數的不送（伺服器也會擋）：畫面照這個寫原因
+      if (noteLength(note) > NOTE_LIMITS.length) return { ok: false, reason: 'noteTooLong' };
+      if (note === (this.#watchlist.notes?.[instrument] ?? '')) return { ok: true };
+      return this.#watchlistCommand({ op: 'setNote', instrument, note });
+    },
   };
 
   /** 送一個自選股的指令；被拒絕成手上的清單已經舊了的那幾種（staleRevision 這類：另一台剛改過）時，先重新拿一份清單才回來，畫面重畫就是最新的。 */

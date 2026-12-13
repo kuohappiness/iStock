@@ -1,0 +1,201 @@
+// 網頁 App 的端對端測試：自選股第 4 段（docs/tasks/watchlist-editing.md）的備註與群組摘要，WL-4-1、WL-4-2、WL-4-4 的畫面那一半。
+// 一台電腦、一台手機（iPhone 尺寸）連同一台伺服器。模擬行情的代號（A001⋯）與股名、備註的字都是虛構的。
+// 測試照順序跑，後面的用前面的狀態。跑法：pnpm build:web && node --test apps/web/e2e/watchlist-notes.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+let server: E2EServer;
+let browser: Browser;
+let phone: { context: BrowserContext; page: Page; errors: string[] };
+let desk: { context: BrowserContext; page: Page; errors: string[] };
+/** 自編、一看就知道是測試的字：之後在伺服器的輸出裡找。 */
+const NOTE = '端對端測試的備註甲乙';
+
+/** 用頁面自己的連線（帶配對的 cookie）另外開一條 WebSocket 送自選股的指令；回每個指令的結果。 */
+async function commands(page: Page, list: Record<string, unknown>[]): Promise<{ ok: boolean; code?: string }[]> {
+  return page.evaluate(async (cmds) => {
+    const ws = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/ws`);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    const out: { ok: boolean; code?: string }[] = [];
+    for (const [i, command] of cmds.entries()) {
+      const opId = `e2e-${Date.now()}-${i}`;
+      const done = new Promise<{ ok: boolean; code?: string }>((resolve) => {
+        ws.addEventListener('message', function on(e) {
+          const m = JSON.parse(String(e.data)) as { type: string; opId?: string; result?: { ok: boolean; code?: string } };
+          if (m.type === 'watchlist.result' && m.opId === opId) { ws.removeEventListener('message', on); resolve(m.result!); }
+        });
+      });
+      ws.send(JSON.stringify({ type: 'watchlist.command', opId, command }));
+      out.push(await done);
+    }
+    ws.close();
+    return out;
+  }, list);
+}
+
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: string, ms = 15_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (ok(v)) return v;
+    if (Date.now() > deadline) throw new Error(`${ms / 1000} 秒內等不到${what}（現在：${JSON.stringify(v)}）`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+const IDS = symbols(6).map((s) => `SIM:${s}`);
+
+before(async () => {
+  server = await startServer({ instruments: 40, startAt: '10:00' });
+  browser = await launchBrowser();
+  desk = await pairedPage(browser, server, DESKTOP);
+  const list: Record<string, unknown>[] = [{ op: 'createGroup', groupId: 'g1', name: '第一組' }, { op: 'createGroup', groupId: 'g2', name: '第二組' }];
+  for (const instrument of IDS) list.push({ op: 'add', groupId: 'g1', instrument });
+  for (const instrument of symbols(3, 11).map((s) => `SIM:${s}`)) list.push({ op: 'add', groupId: 'g2', instrument });
+  assert.ok((await commands(desk.page, list)).every((r) => r.ok));
+  await desk.page.waitForSelector('[data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
+  phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
+  await phone.page.waitForSelector('.phone-list [data-panel="watchlist"] tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
+});
+after(async () => {
+  await phone?.context.close();
+  await desk?.context.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const pwl = () => phone.page.locator('.phone-list [data-panel="watchlist"]');
+const dwl = () => desk.page.locator('[data-panel="watchlist"][data-link="A"]');
+const phoneMark = (id: string) => pwl().locator(`tr[data-instrument="${id}"] .wl-note-mark`);
+const markLabel = async (id: string) => ((await phoneMark(id).isHidden()) ? '' : (await phoneMark(id).getAttribute('aria-label')) ?? '');
+
+test('WL-4-1 電腦用右鍵寫備註：手機那一列股名旁邊出現小記號（全文在標籤裡）；從群組移除再加回來，記號還在', async () => {
+  const editor = desk.page.locator('dialog.wl-note-editor');
+  await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click({ button: 'right' });
+  await desk.page.locator('.wl-menu .wl-menu-note').click();
+  await editor.waitFor({ state: 'visible' });
+  assert.match((await editor.locator('.wl-picker-title').textContent()) ?? '', /A002 的備註$/);
+  assert.equal(await editor.locator('.wl-note-count').textContent(), '0 / 100');
+  await editor.locator('textarea').fill(NOTE);
+  assert.equal(await editor.locator('.wl-note-count').textContent(), `${NOTE.length} / 100`);
+  await editor.locator('.wl-note-save').click();
+  await editor.waitFor({ state: 'hidden' });
+  // 電腦自己那一列也有記號
+  await until(() => dwl().locator('tr[data-instrument="SIM:A002"] .wl-note-mark').getAttribute('title'), (v) => v === `備註：${NOTE}`, '電腦那一列的記號');
+  // 手機：只有 A002 有記號
+  await until(() => markLabel('SIM:A002'), (v) => v === `備註：${NOTE}`, '手機那一列的記號');
+  for (const id of IDS.filter((x) => x !== 'SIM:A002')) assert.equal(await phoneMark(id).isHidden(), true, id);
+  // 從群組移除再加回來（另一條連線送）：備註跟著股票走
+  assert.ok((await commands(desk.page, [{ op: 'remove', groupId: 'g1', instrument: 'SIM:A002' }]))[0]!.ok);
+  await pwl().locator('tr[data-instrument="SIM:A002"]').waitFor({ state: 'detached' });
+  assert.ok((await commands(desk.page, [{ op: 'add', groupId: 'g1', instrument: 'SIM:A002' }]))[0]!.ok);
+  await until(() => markLabel('SIM:A002'), (v) => v === `備註：${NOTE}`, '加回來之後的記號');
+  // 再打開編輯框：是同一句
+  await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click({ button: 'right' });
+  await desk.page.locator('.wl-menu .wl-menu-note').click();
+  assert.equal(await editor.locator('textarea').inputValue(), NOTE);
+  await editor.locator('.wl-note-cancel').click();
+  await editor.waitFor({ state: 'hidden' });
+});
+
+test('WL-4-2 手機長按寫備註：101 個字「完成」按不下去、寫出原因；改回 100 個字存得進去；清空再按完成就刪掉；伺服器的輸出沒有備註的字', async () => {
+  const p = phone.page;
+  const row = pwl().locator('tr[data-instrument="SIM:A003"]');
+  const box = (await row.boundingBox())!;
+  const pos = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // 手指按住 0.6 秒（iPhone 的長按不送 contextmenu）
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.waitForTimeout(600);
+  await p.locator('.wl-menu').waitFor({ state: 'visible' });
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 9, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.locator('.wl-menu .wl-menu-note').tap();
+  const editor = p.locator('dialog.wl-note-editor');
+  await editor.waitFor({ state: 'visible' });
+  const over = '長'.repeat(101);
+  await editor.locator('textarea').fill(over);
+  assert.equal(await editor.locator('.wl-note-count').textContent(), '101 / 100');
+  assert.equal(await editor.locator('.wl-note-count').evaluate((el) => el.classList.contains('over')), true);
+  assert.equal(await editor.locator('.wl-note-save').isDisabled(), true, '「完成」按不下去');
+  assert.equal(await editor.locator('.wl-note-status').textContent(), '最多 100 個字，多了 1 個字');
+  // Enter 也不會送出
+  await editor.locator('textarea').press('Enter');
+  assert.equal(await editor.isVisible(), true);
+  await editor.locator('textarea').fill('長'.repeat(100));
+  assert.equal(await editor.locator('.wl-note-save').isDisabled(), false);
+  await editor.locator('.wl-note-save').tap();
+  await editor.waitFor({ state: 'hidden' });
+  await until(() => markLabel('SIM:A003'), (v) => v === `備註：${'長'.repeat(100)}`, '100 個字的備註');
+  // 伺服器也擋：直接送 101 個字
+  assert.deepEqual((await commands(p, [{ op: 'setNote', instrument: 'SIM:A003', note: over }]))[0], { ok: false, code: 'noteTooLong' });
+  // 清空再按完成：刪掉
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', pointerId: 10, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.waitForTimeout(600);
+  await row.evaluate((tr, at) => {
+    tr.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', pointerId: 10, button: 0, clientX: at.x, clientY: at.y, isPrimary: true }));
+  }, pos);
+  await p.locator('.wl-menu .wl-menu-note').tap();
+  await editor.locator('textarea').fill('');
+  assert.equal(await editor.locator('.wl-note-status').textContent(), '按完成會刪掉這則備註');
+  await editor.locator('.wl-note-save').tap();
+  await editor.waitFor({ state: 'hidden' });
+  await until(() => markLabel('SIM:A003'), (v) => v === '', '刪掉之後沒有記號');
+  assert.equal(await phoneMark('SIM:A003').isHidden(), true);
+  // 伺服器的輸出（標準輸出就是 log 的每一行）沒有備註的字
+  const output = server.output();
+  assert.ok(output.includes('"watchlist.rejected"'), '被擋的有記（只記代碼）');
+  assert.ok(!output.includes(NOTE) && !output.includes('長長長'), '伺服器的輸出沒有備註的字');
+  assert.deepEqual([...desk.errors, ...phone.errors], []);
+});
+
+/** 群組清單裡某一組的摘要那一行。 */
+const sheetSummary = (name: string) => phone.page.locator('dialog.wl-sheet button[role=option]', { hasText: name }).locator('.wl-sheet-summary');
+
+/** 手機目前那一組每一列的幅度（文字與顏色），在同一個畫面讀。 */
+const rowPcts = () => pwl().locator('tbody td.wl-c-pct').evaluateAll((tds) => tds.map((td) => ({
+  text: td.textContent ?? '', dir: td.classList.contains('up') ? 'up' : td.classList.contains('down') ? 'down' : 'flat',
+})));
+
+/** 照每一列的幅度算出摘要應該寫的字（和 summary.ts 的寫法一樣，數字由畫面上的列來，不是同一份程式）。 */
+function expectedSummary(rows: { text: string; dir: string }[]): { counts: string; avg: number | undefined } {
+  const priced = rows.filter((r) => r.text !== '—');
+  const n = (d: string) => priced.filter((r) => r.dir === d).length;
+  const avg = priced.length ? priced.reduce((sum, r) => sum + Number(r.text.replace('%', '')), 0) / priced.length : undefined;
+  return { counts: `漲 ${n('up')}・跌 ${n('down')}・平 ${n('flat')}`, avg };
+}
+
+test('WL-4-4 「自選股 ▾」的群組清單每組一行摘要：漲跌平的檔數和列上的一樣，平均幅度差不到 0.01%；行情走了跟著更新', async () => {
+  const p = phone.page;
+  // 停住行情：列與摘要讀的是同一份價格
+  await server.pause();
+  await p.waitForTimeout(500);
+  await p.locator('.tabbar [data-tab="list"]').tap();
+  const sheet = p.locator('dialog.wl-sheet');
+  await sheet.waitFor({ state: 'visible' });
+  const rows = await rowPcts();
+  assert.equal(rows.length, 6);
+  const want = expectedSummary(rows);
+  const text = (await sheetSummary('第一組').textContent()) ?? '';
+  assert.ok(text.startsWith(want.counts), `${text}／${want.counts}`);
+  const avg = /平均 ([+-]?\d+\.\d\d)%/.exec(text);
+  if (want.avg === undefined) assert.equal(avg, null, text);
+  else assert.ok(avg && Math.abs(Number(avg[1]) - want.avg) <= 0.01 + 1e-9, `${text}／${want.avg}`);
+  // 第二組也有一行（沒在看的組用快照的價格）
+  assert.match((await sheetSummary('第二組').textContent()) ?? '', /^漲 \d+・跌 \d+・平 \d+/);
+  // 行情走了：清單開著時摘要跟著更新
+  const before = text;
+  await server.resume();
+  await until(() => sheetSummary('第一組').textContent(), (v) => v !== before, '摘要跟著成交更新', 30_000);
+  await sheet.locator('button[role=option]', { hasText: '第一組' }).tap();
+  await sheet.waitFor({ state: 'hidden' });
+  assert.deepEqual([...desk.errors, ...phone.errors], []);
+});

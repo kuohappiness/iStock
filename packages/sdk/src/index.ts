@@ -315,6 +315,13 @@ export interface WatchlistAccess {
   reorderGroups(revision: number, groupIds: readonly string[]): Promise<WatchlistResult>;
   /** 確認刪除之後呼叫：群組先藏起來，10 秒後、離開那一頁或切到背景時才送。 */
   deleteGroup(groupId: string, revision: number): GroupDeletion;
+  /** 一檔的備註（自選股第 4 段）：跟著股票走，在哪一組、個股頁都是同一句；沒有是 undefined。兩台同步，變了叫 onChange。 */
+  note(instrument: InstrumentId): string | undefined;
+  /**
+   * 寫一檔的備註：先整理（換行換成空白、頭尾的空白拿掉），整理完是空的就是刪掉。存在伺服器，兩台同步；成功時清單的變動推回來才叫 onChange。
+   * 超過 100 個字（NOTE_LIMITS）不送，reason 是 noteTooLong；伺服器擋下的 reason 是它的代碼（badNote、tooManyNotes）。
+   */
+  setNote(instrument: InstrumentId, text: string): Promise<WatchlistResult>;
 }
 
 /**
