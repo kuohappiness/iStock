@@ -384,7 +384,35 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   assert.match(await page.locator('.alert-toast-desk .at-title').textContent() ?? '', /漲到/);
   assert.equal(await page.locator('.topbar .alert-badge, .topbar [aria-label*="提醒"]').count(), 0, '頂端沒有鈴鐺');
   assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '鎖定時不會多出「全部提醒」那一頁');
+  // 左欄最窄（200 px，1180 寬的 iPad 預設）時，四個標籤加數字都看得到，不會收進「∨」（第 1 輪 M2）
+  const before200 = (await box(page, 'watchlist')).width;
+  const sash = await sideSash(page);
+  await page.mouse.move(sash.x, sash.y);
+  await page.mouse.down();
+  await page.mouse.move(sash.x - (before200 - 200), sash.y, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.ok(near((await box(page, 'watchlist')).width, 200, 3), `左欄拉到 200（${(await box(page, 'watchlist')).width}）`);
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '200 px 四個標籤都在');
+  const hit = await page.evaluate(() => {
+    const b = document.querySelector('.dv-tab .dock-badge')!.getBoundingClientRect();
+    return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.classList.contains('dock-badge') ?? false;
+  });
+  assert.ok(hit, '200 px 時標籤旁的數字看得到');
+  assert.equal(await page.locator('.dv-tabs-overflow-dropdown-default:visible').count(), 0, '沒有收進「∨」');
+  const back = await sideSash(page);
+  await page.mouse.move(back.x, back.y);
+  await page.mouse.down();
+  await page.mouse.move(back.x + (before200 - 200), back.y, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
   await showTab(page, '到價提醒');
+  await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
+  // 這一頁本來就開著時新觸發的：照樣寫數字（人可能不在螢幕前）；在這一頁裡點一下才算看過（第 1 輪 M3）
+  await triggerAlert('SIM:A004');
+  await page.waitForTimeout(500);
+  assert.equal(await alertTabCount(page), '1', '開著的時候新觸發的照樣寫數字');
+  await page.locator('[data-panel="stock-alerts"] .sa-head').click();
   await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
   // 全部提醒收在「到價提醒」那一頁下面，展開才看到
   await page.locator('[data-panel="stock-alerts"] .sa-all > summary').click();
@@ -394,7 +422,7 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   await page.locator('.alert-toast-desk .at-view').click();
   await page.locator('.alert-toast-desk').waitFor({ state: 'hidden' });
   await page.locator('[data-panel="stock-alerts"]').waitFor({ state: 'visible' });
-  await page.waitForFunction(() => new RegExp('A003 .*，\\d+ 根$').test(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('aria-label') ?? ''), undefined, { timeout: 15_000 });
+  await page.waitForFunction(() => new RegExp('A004 .*，\\d+ 根$').test(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('aria-label') ?? ''), undefined, { timeout: 15_000 });
   await showTab(page, '今日走勢');
 });
 
@@ -437,6 +465,16 @@ test('第 2 段技術債：視窗變寬變窄時左欄保持使用者設的寬�
   await page.goto('/#/');
   await page.waitForTimeout(300);
   assert.ok(near((await box(page, 'watchlist')).width, wl, 2), `在設定頁縮放視窗：左欄寬度不變（${(await box(page, 'watchlist')).width}，原本 ${wl}）`);
+  // 在設定頁重新整理（看盤區藏著時讀存檔）再回看盤：左欄寬、上下的分法照存的（第 1 輪 M1）
+  const tall = (await box(page, 'watchlist')).height;
+  await page.goto('/#/settings');
+  await page.reload();
+  await page.locator('.settings-more').waitFor();
+  await page.locator('.topbar .brand').click();
+  await page.locator('[data-panel="kline"] .kl-chart').waitFor();
+  await page.waitForTimeout(300);
+  const after = await box(page, 'watchlist');
+  assert.ok(near(after.width, wl, 2) && near(after.height, tall, 2), `在設定頁重新整理：自選股 ${after.width}×${after.height}，原本 ${wl}×${tall}`);
 });
 
 test('第 2 段技術債：820 px 以下進編輯版面，頂端一行不折行、鎖頭留在右上角', async () => {
