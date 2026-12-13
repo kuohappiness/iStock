@@ -16,7 +16,7 @@ let desk: { context: BrowserContext; page: Page; errors: string[] };
 const sent: Record<string, unknown>[] = [];
 const received: Record<string, unknown>[] = [];
 /**
- * 裝置送的下一個 setLive 怎麼處理（R6）：fail 不轉給伺服器、直接回失敗；saved 轉給伺服器（存了）但回失敗（像逾時）、伺服器的結果丟掉；
+ * 裝置送的下一個 setLive 怎麼處理（R6）：fail 不轉給伺服器、直接回失敗；saved 先回失敗（像逾時），1 秒後才轉給伺服器（存了）、伺服器的結果丟掉；
  * hold 不轉給伺服器，失敗的結果等 held 裡的函式叫了才回。用掉一次就回到 normal。
  */
 let setLiveMode: 'normal' | 'fail' | 'saved' | 'hold' = 'normal';
@@ -76,11 +76,13 @@ before(async () => {
         if (setLiveMode !== 'normal' && message.type === 'watchlist.command' && (message.command as { op?: string }).op === 'setLive') {
           const mode = setLiveMode;
           setLiveMode = 'normal';
-          const fail = () => ws.send(JSON.stringify({ type: 'watchlist.result', opId: message.opId, result: { ok: false, reason: 'badCommand' } }));
+          const fail = () => ws.send(JSON.stringify({ type: 'watchlist.result', opId: message.opId, result: { ok: false, code: 'badCommand' } }));
           if (mode === 'hold') { held.push(fail); return; }
           fail();
           if (mode === 'fail') return;
           dropResults.add(message.opId);
+          setTimeout(() => upstream.send(m), 1000);
+          return;
         }
       }
       upstream.send(m);
@@ -254,7 +256,8 @@ test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存�
   await waitFor(async () => (await select.inputValue()) === 'auto', '沒焦點時跟上另一台改的');
   // 存不起來（斷線、逾時）：選單還有焦點也馬上回到伺服器的值（第 2 輪 R6 修正引入）
   // 用鍵盤選的情況：焦點留在選單上（Playwright 的 selectOption 會讓選單失焦，這裡直接改值、送 change）
-  const pick = (value: string) => select.evaluate((el: HTMLSelectElement, v) => { el.focus(); el.value = v; el.dispatchEvent(new Event('change')); }, value);
+  // 每一次都是新的操作（先離開再回來：選單記下這時看到的那一版）
+  const pick = (value: string) => select.evaluate((el: HTMLSelectElement, v) => { el.blur(); el.focus(); el.value = v; el.dispatchEvent(new Event('change')); }, value);
   const stored = async () => (await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.find((g) => g.id === 'g2')?.live));
   setLiveMode = 'fail';
   await pick('always');
@@ -264,6 +267,8 @@ test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存�
   // 伺服器存了、結果卻是失敗（像逾時）：之後推過來的變動照樣跟上（第 3 輪 R6）
   setLiveMode = 'saved';
   await pick('always');
+  await waitFor(async () => (await select.inputValue()) === 'auto', '先回到伺服器的值');
+  assert.equal(await stored(), 'auto', '伺服器還沒存');
   await waitFor(async () => (await stored()) === 'always', '伺服器存了');
   await waitFor(async () => (await select.inputValue()) === 'always', '逾時之後到的變動跟上');
   // 連改兩次、兩筆都還沒回：前一筆先失敗，不蓋掉還在等的後一筆；後一筆也失敗才回到伺服器的值（第 3 輪 R6）
@@ -273,12 +278,29 @@ test('審查 R6：選單有焦點時另一台改了即時設定也跟上；存�
   setLiveMode = 'hold';
   await pick('auto');
   await waitFor(async () => held.length === 2, '後一筆攔著');
+  await wl().locator('.wl-note').evaluate((el) => { el.textContent = ''; });
   held.shift()!();
   await desk.page.waitForTimeout(500);
   assert.equal(await select.inputValue(), 'auto', '前一筆的失敗不蓋掉還在等的後一筆');
+  assert.equal(await wl().locator('.wl-note').textContent(), '', '前一筆的失敗也不寫提示（第 4 輪）');
   // 伺服器存的是上面的「一直即時」，和兩筆選的都不一樣
   held.shift()!();
   await waitFor(async () => (await select.inputValue()) === 'always', '兩筆都失敗：回到伺服器的值');
+  // 選單開著時另一台改了，瀏覽器展開的選單還是舊的，按 Tab 把舊值當成新選的送出 change：不送，改成伺服器的值、寫出來（第 4 輪 R6）
+  await select.evaluate((el: HTMLSelectElement) => { el.blur(); el.focus(); });
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'snapshot' }]);
+  await waitFor(async () => (await select.inputValue()) === 'snapshot', '另一台改的跟上');
+  const setLives = () => sent.filter((m) => m.type === 'watchlist.command' && (m.command as { op?: string }).op === 'setLive').length;
+  const before = setLives();
+  await select.evaluate((el: HTMLSelectElement) => { el.value = 'always'; el.dispatchEvent(new Event('change')); });
+  await desk.page.waitForTimeout(500);
+  assert.equal(setLives(), before, '不送');
+  assert.equal(await select.inputValue(), 'snapshot');
+  assert.equal(await stored(), 'snapshot');
+  assert.match((await wl().locator('.wl-note').textContent()) ?? '', /「第二組」的即時設定剛變成「只要快照」/);
+  // 再選一次就送
+  await select.evaluate((el: HTMLSelectElement) => { el.value = 'auto'; el.dispatchEvent(new Event('change')); });
+  await waitFor(async () => (await stored()) === 'auto', '再選一次就存了');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });

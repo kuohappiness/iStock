@@ -143,18 +143,33 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       live.append(option);
     }
     // 選單顯示的值：自己送的還在等結果時是選的那個，其他時候一律是伺服器存的（有焦點也一樣；另一台改的、逾時之後才到的變動都跟上：
-    // 第 1～3 輪 R6）。只看最後送的那一筆的結果：連改兩次時，前一筆的失敗或逾時不蓋掉後一筆。
+    // 第 1～3 輪 R6）。只看最後送的那一筆的結果：連改兩次時，前一筆的失敗或逾時不蓋掉後一筆，也不寫它的提示。
+    // 和改名一樣帶「開始選的時候看到的那一版」（拿到焦點、按下去時記）：選單開著時另一台改了，瀏覽器展開的選單還是舊的選項，
+    // 按 Tab 會把舊值當成新選的送出去；看到的那一版和伺服器現在的不一樣就不送，改成伺服器的值並寫出來（第 4 輪 R6）。
+    // 自己逾時之後才到的變動也一樣要再選一次（分不出是誰改的；寧可多按一次，不寫回舊值）。
     const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
     let liveSeq = 0;
+    let liveBase: GroupLive | undefined;
+    live.addEventListener('focus', () => { if (!live.dataset.pending) liveBase = serverLive(); });
+    live.addEventListener('pointerdown', () => { if (!live.dataset.pending) liveBase = serverLive(); });
     live.addEventListener('change', () => {
       const value = live.value as GroupLive;
+      const now = serverLive();
+      if (!live.dataset.pending && liveBase !== undefined && liveBase !== now) {
+        liveBase = now;
+        live.value = now;
+        hooks.say(`「${access.groups().find((x) => x.id === g.id)?.name ?? g.name}」的即時設定剛變成「${LIVE_LABELS[now]}」；要改請再選一次`);
+        return;
+      }
       const seq = ++liveSeq;
       live.dataset.pending = '1';
       // 結果回來時伺服器的變動已經推過了：照伺服器的（失敗就回到原本的）
-      void run(access.setLive(g.id, value)).then(() => {
+      void access.setLive(g.id, value).then((r) => {
         if (seq !== liveSeq) return;
+        hooks.say(r.ok ? '' : reasonText(r.reason));
         delete live.dataset.pending;
         live.value = serverLive();
+        liveBase = live.value as GroupLive;
       });
     });
     const status = document.createElement('span');
