@@ -98,7 +98,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
     cancelAnimationFrame(seenFrame);
     seenFrame = requestAnimationFrame(() => { if (tab.visible()) markSeen(); });
   }) ?? (() => {});
-  if (tab) root.addEventListener('pointerdown', markSeen);
+  if (tab) { root.addEventListener('pointerdown', markSeen); root.addEventListener('keydown', markSeen); }
 
   const render = () => {
     frame = 0;
@@ -160,6 +160,6 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       all?.setInstrument(id);
       schedule();
     },
-    dispose() { disposed = true; offAlerts(); offTab(); cancelAnimationFrame(seenFrame); root.removeEventListener('pointerdown', markSeen); unwatch(); all?.dispose(); cancelAnimationFrame(frame); root.replaceChildren(); },
+    dispose() { disposed = true; offAlerts(); offTab(); cancelAnimationFrame(seenFrame); root.removeEventListener('pointerdown', markSeen); root.removeEventListener('keydown', markSeen); unwatch(); all?.dispose(); cancelAnimationFrame(frame); root.replaceChildren(); },
   };
 }
