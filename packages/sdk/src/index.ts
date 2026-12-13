@@ -442,6 +442,25 @@ export interface PanelContext<Element = object> {
    * 面板可以在標籤旁寫一個短的數字（例如還沒看過的提醒數），並知道自己這一頁現在看不看得到。
    */
   readonly tab?: PanelTab;
+  /**
+   * 版面的位置接口（電腦版的版面才有；手機的一次一頁沒有，是 undefined）：面板換成另一種形狀時（例如自選股從直式換成橫式），
+   * 請版面換到放得下那一種形狀的排法。面板不認得版面怎麼排（docs/tasks/desktop-layout.md 第 3 段第 3 點）。
+   */
+  readonly place?: PanelPlace;
+}
+
+/** 面板的形狀：tall 是直長的一塊（電腦版放在左欄），wide 是橫寬的一塊（放在 K 線下面）。 */
+export type PanelShape = 'tall' | 'wide';
+
+/**
+ * 版面給面板的位置接口（PanelContext.place）。版面每一種形狀各有一套排法、各自記住在編輯版面裡改過的樣子；
+ * 換形狀就換到那一套（沒改過的用預設），換回來時原本那一套照舊。
+ */
+export interface PanelPlace {
+  /** 換到放得下這個形狀的排法；已經是就不動。版面在這一輪事件做完之後才換（換的時候面板會重新建立）。 */
+  shape(shape: PanelShape): void;
+  /** 現在的排法是哪一種形狀（還沒換過的是 tall）。 */
+  current(): PanelShape;
 }
 
 /** 面板的分頁標籤（PanelContext.tab）：版面畫標籤，面板只給內容。 */
