@@ -429,6 +429,13 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   assert.equal(await alertTabCount(page), '1', '開著的時候新觸發的照樣寫數字（第二次）');
   await page.locator('.alert-toast-desk .at-view').click();
   await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
+  // 在那一頁裡按鍵也算看過（第 2 輪 S3）
+  await triggerAlert('SIM:A003');
+  await page.waitForTimeout(500);
+  assert.equal(await alertTabCount(page), '1', '開著的時候新觸發的照樣寫數字（第三次）');
+  await page.locator('[data-panel="stock-alerts"] .sa-all > summary').focus();
+  await page.keyboard.press('Shift');
+  await page.waitForFunction(() => !document.querySelector('.dv-tab .dock-badge'));
   await showTab(page, '今日走勢');
 });
 
