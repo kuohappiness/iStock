@@ -5,7 +5,9 @@
 .wl-add { display: flex; gap: var(--space-sm); align-items: center; }
 .wl-add input { width: 8em; }
 .wl-note { color: var(--warn); font-size: var(--fs-sm); }
-.wl-scroll { flex: 1; overflow: auto; outline: none; }
+.wl-scroll { flex: 1; min-height: 4em; overflow: auto; outline: none; }
+/* 面板矮、群組多或展開了即時設定時，上面這一塊自己捲動，不被面板裁掉（手機是整頁捲動，不用） */
+.wl:not(.wl-phone) .wl-head { min-height: 0; overflow-y: auto; }
 .wl-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
 .wl-table { width: 100%; border-collapse: collapse; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
 .wl-table th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--muted); font-size: var(--fs-sm); font-weight: var(--weight-normal); text-align: left; padding: var(--cell-pad-y) var(--cell-pad-x); box-shadow: inset 0 -1px 0 var(--line); }
@@ -38,7 +40,7 @@
 .wl-group-live button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
 .wl-group-live button:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .wl-group-live button + button { margin-left: -1px; }
-.wl-group-live button[aria-checked="true"] { border-color: var(--accent); color: var(--accent); position: relative; }
+.wl-group-live button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); position: relative; }
 .wl-group-live button[aria-disabled="true"] { cursor: progress; }
 @media (pointer: coarse) { .wl-group-live button { min-height: 44px; } }
 .wl-group-live { flex-basis: 100%; }

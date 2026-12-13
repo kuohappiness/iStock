@@ -256,13 +256,21 @@ test('伺服器整則拒絕訂閱（error 的 tooMany）：沒訂上的那幾列
 
 test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾時之後才到的都跟上）；送出去到結果回來之前鎖住；存不起來回到伺服器的值', async () => {
   await wl().locator('.wl-edit').click();
+  // 收起來的時候另一台改了：小按鈕的字與報讀名稱跟上（查核第 6 輪）
+  const toggle = wl().locator('.wl-group[data-group="g2"] .wl-group-live-toggle');
+  if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'always' }]);
+  await waitFor(async () => (await toggle.textContent()) === '一直即時 ▾', '收起來的小按鈕跟上');
+  assert.equal(await toggle.getAttribute('aria-label'), '「第二組」的即時設定：一直即時');
+  await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
+  await waitFor(async () => (await toggle.textContent()) === '自動 ▾', '改回來也跟上');
   await openLive(desk.page, 'g2');
   const group = wl().locator('.wl-group[data-group="g2"] .wl-group-live');
   const button = (live: string) => group.locator(`button[data-live="${live}"]`);
-  const shown = () => group.locator('button[aria-checked="true"]').getAttribute('data-live');
+  const shown = () => group.locator('button[aria-pressed="true"]').getAttribute('data-live');
   const stored = async () => (await desk.page.evaluate(async () => ((await (await fetch('/api/watchlist', { cache: 'no-store' })).json()) as { groups: { id: string; live: string }[] }).groups.find((g) => g.id === 'g2')?.live));
   const setLives = () => sent.filter((m) => m.type === 'watchlist.command' && (m.command as { op?: string }).op === 'setLive').length;
-  assert.equal(await group.getAttribute('role'), 'radiogroup');
+  assert.equal(await group.getAttribute('aria-label'), '「第二組」的即時設定');
   assert.equal(await shown(), 'auto');
   // 另一條連線（等於另一台）改成只要快照：有焦點也跟上
   await button('auto').focus();

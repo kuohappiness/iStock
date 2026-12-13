@@ -12,17 +12,19 @@ import { groupLiveStatus, LIVE_LABELS } from './live.ts';
 const NO_REPLY = '伺服器沒有回應';
 
 /**
- * 即時設定的三個按鈕：選著的那一個 aria-checked；送出去還在等結果時三個都 aria-disabled（不用 disabled：焦點留在按鈕上）。
- * 收起來時那一列只有一個寫著現在設定的小按鈕（toggle），跟著一起改。
+ * 即時設定的三個按鈕：選著的那一個 aria-pressed；送出去還在等結果時三個都 aria-disabled（不用 disabled：焦點留在按鈕上）。
+ * 用一般的按鈕（aria-pressed），不宣告成單選群組：單選群組要有方向鍵切換，這裡用 Tab、Enter、空白鍵就好（查核第 6 輪）。
+ * 收起來時那一列只有一個寫著現在設定的小按鈕（toggle），跟著一起改；報讀的名稱帶群組名稱，好分辨是哪一組。
  */
-function showLive(live: HTMLElement, toggle: HTMLButtonElement, value: GroupLive): void {
+function showLive(live: HTMLElement, toggle: HTMLButtonElement, value: GroupLive, name: string): void {
   const locked = !!live.dataset.pending;
   for (const b of live.querySelectorAll<HTMLButtonElement>('button')) {
-    b.setAttribute('aria-checked', String(b.dataset.live === value));
+    b.setAttribute('aria-pressed', String(b.dataset.live === value));
     b.setAttribute('aria-disabled', String(locked));
   }
+  live.setAttribute('aria-label', `「${name}」的即時設定`);
   toggle.textContent = `${LIVE_LABELS[value]} ▾`;
-  toggle.setAttribute('aria-label', `即時設定：${LIVE_LABELS[value]}`);
+  toggle.setAttribute('aria-label', `「${name}」的即時設定：${LIVE_LABELS[value]}`);
 }
 
 /** 被拒絕的原因，寫給人看的。 */
@@ -161,29 +163,28 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       live.hidden = !live.hidden;
       liveToggle.setAttribute('aria-expanded', String(!live.hidden));
     });
-    live.setAttribute('role', 'radiogroup');
-    live.setAttribute('aria-label', '即時設定');
+    live.setAttribute('role', 'group');
     const serverLive = () => access.groups().find((x) => x.id === g.id)?.live ?? 'auto';
+    const paint = (value: GroupLive) => showLive(live, liveToggle, value, access.groups().find((x) => x.id === g.id)?.name ?? g.name);
     for (const value of ['auto', 'always', 'snapshot'] as const) {
       const option = document.createElement('button');
       option.type = 'button';
-      option.setAttribute('role', 'radio');
       option.dataset.live = value;
       option.textContent = LIVE_LABELS[value];
       option.addEventListener('click', () => {
         if (live.dataset.pending || value === serverLive()) return;
         live.dataset.pending = value;
-        showLive(live, liveToggle, value);
+        paint(value);
         void access.setLive(g.id, value).then((r) => {
           delete live.dataset.pending;
-          showLive(live, liveToggle, serverLive());
+          paint(serverLive());
           // 成功不清提示列（可能是別的群組的提示：第 5 輪）
           if (!r.ok) hooks.say(reasonText(r.reason));
         });
       });
       live.append(option);
     }
-    showLive(live, liveToggle, g.live);
+    paint(g.live);
     const status = document.createElement('span');
     status.className = 'wl-group-status';
     const up = button('↑', '往前移');
@@ -207,7 +208,7 @@ export function createGroupTools(context: PanelContext<HTMLElement>, hooks: Grou
       const row = rowFor(g);
       if (document.activeElement !== row.name) row.name.value = g.name;
       row.count.textContent = `${g.items.length} 檔`;
-      if (!row.live.dataset.pending) showLive(row.live, row.liveToggle, g.live);
+      if (!row.live.dataset.pending) showLive(row.live, row.liveToggle, g.live, g.name);
       // 有焦點的按鈕要變成不能按時，焦點移到另一個方向的按鈕（不能按的按鈕會掉焦點，鍵盤的人就找不到位置了）
       const upOff = i === 0;
       const downOff = i === groups.length - 1;
