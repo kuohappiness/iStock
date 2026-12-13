@@ -247,6 +247,8 @@ export class DataCenter implements DeviceData {
 
   /** 正送往伺服器、還沒回覆的即時設定（群組 id → 送出去的值）。 */
   #livePending = new Map<string, GroupLive>();
+  /** 這一台最後一次改即時設定沒改成的群組（哪一個面板按的都算；改成了就拿掉）。 */
+  #liveFailed = new Set<string>();
 
   /** 第幾次向伺服器拿清單、已經用上的是第幾次的（比較晚送出的回應用上了，比較早送出、晚到的就不用）。 */
   #watchlistLoadSeq = 0;
@@ -656,7 +658,10 @@ export class DataCenter implements DeviceData {
   #watchlistChanged(): void {
     this.#watchlistIds = new Set(this.#watchlist.groups.flatMap((g) => g.items));
     this.#syncWatchlistStreams();
-    for (const fn of this.#watchlistListeners) fn();
+    // 一個訂閱的丟錯不擋其他的（第 5 輪查核）
+    for (const fn of this.#watchlistListeners) {
+      try { fn(); } catch (error) { console.error('自選股的訂閱丟錯', error); }
+    }
   }
 
   #applyWatchlistChange(change: WatchlistChange): void {
@@ -802,15 +807,20 @@ export class DataCenter implements DeviceData {
       // 同一台一組一次一筆：鎖記在這裡，不在面板的畫面上（兩個面板、等的時候刪除再復原都擋得到）
       if (this.#livePending.has(groupId)) return { ok: false, reason: 'pending' };
       this.#livePending.set(groupId, live);
-      this.#watchlistChanged();
       try {
-        return await this.#watchlistCommand({ op: 'setLive', groupId, live });
+        // 開始等的通知也在 try 裡：哪一個訂閱的丟錯，鎖照樣會解開（第 5 輪查核）
+        this.#watchlistChanged();
+        const r = await this.#watchlistCommand({ op: 'setLive', groupId, live });
+        if (r.ok) this.#liveFailed.delete(groupId);
+        else this.#liveFailed.add(groupId);
+        return r;
       } finally {
         this.#livePending.delete(groupId);
         this.#watchlistChanged();
       }
     },
     livePending: (groupId) => this.#livePending.get(groupId),
+    liveFailed: (groupId) => this.#liveFailed.has(groupId),
     alwaysOver: () => this.#alwaysOver,
     notRealtime: (groupId) => {
       // 盤中才算（和 #realtime 一樣）；市場照群組裡的第一檔看，空的群組沒有狀態

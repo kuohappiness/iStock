@@ -328,6 +328,8 @@ export interface WatchlistAccess {
    * 同一台一組一次一筆：等的期間再叫 setLive 不送、回 reason 是 pending；開始等與等完都叫 onChange（兩個面板、刪除再復原的列都看得到）。
    */
   livePending(groupId: string): GroupLive | undefined;
+  /** 這一台最後一次改這一組的即時設定沒改成（哪一個面板按的都算）；之後改成了就是 false。變了叫 onChange（和 livePending 同時）。 */
+  liveFailed(groupId: string): boolean;
 }
 
 /**
