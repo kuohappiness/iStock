@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import type { InstrumentId, PendingRemoval, WatchlistAccess, WatchlistGroupView, WatchlistResult } from '@istock/sdk';
 import { EditCore, isRemoveKey, MAX_ITEMS, pickHow, Selection } from '../src/edit-core.ts';
 import type { UndoOffer } from '../src/edit-core.ts';
-import { parseCodes, pasteSummary, splitCodes } from '../src/paste.ts';
+import { parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
 
 const T = (code: string): InstrumentId => `TW:${code}`;
 const ORDER = ['9101', '9102', '9103', '9104', '9105', '9106'].map(T);

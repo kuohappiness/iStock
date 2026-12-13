@@ -223,6 +223,29 @@
 .wl-sortbar[hidden] { display: none; }
 .wl-save-sort { border: none; background: none; color: var(--accent); min-height: 36px; padding: 0 var(--space-sm); }
 
+/* ---- ☆ 加入自選股（docs/tasks/watchlist-editing.md 第 3 段）：個股的標題列放的小元件 ---- */
+.wl-star { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; padding: 0; border: none; background: none; color: var(--text); }
+.wl-star svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.wl-star.on { color: var(--accent); }
+.wl-star.on svg { fill: currentColor; }
+.wl-star:disabled { opacity: 0.5; }
+/* 手機：和鈴鐺一樣大（標題列 50 px） */
+.wl-star-phone { width: 44px; height: 50px; }
+.wl-star-phone svg { width: 24px; height: 24px; }
+/* 「已加入〈群組〉・改群組」：電腦在右下角；手機在換檔列（44 px）與底部快捷列（45 px）上面 */
+.wl-star-toast { position: fixed; z-index: 25; right: var(--space-xl); bottom: var(--space-xl); display: flex; align-items: center; gap: var(--space-xl); padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-xl); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel) 94%, transparent); color: var(--text); }
+.wl-star-toast-phone { left: var(--space-md); right: var(--space-md); bottom: calc(45px + 44px + max(var(--space-xs), calc(env(safe-area-inset-bottom) - 14px)) + var(--space-md)); border-radius: 14px; }
+.wl-star-toast[hidden], .wl-star-change[hidden] { display: none; }
+.wl-star-toast-text { flex: 1; min-width: 0; }
+.wl-star-change { border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); min-height: 36px; padding: 0 var(--space-md); }
+/* 群組清單：每一列左邊一個勾 */
+.wl-star-sheet .wl-sheet-list button { justify-content: flex-start; gap: var(--space-md); }
+.wl-star-sheet .wl-sheet-name { flex: 1; }
+.wl-star-check { width: 20px; height: 20px; flex: none; border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
+.wl-star-sheet [aria-checked="true"] .wl-star-check { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5.5 10.5l3 3 6-7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; }
+.wl-star-note { margin: var(--space-sm) var(--space-2xl) 0; min-height: 1em; color: var(--warn); font-size: var(--fs-sm); }
+.wl-star-note:empty { display: none; }
+
 /* ---- 備註與群組摘要（docs/tasks/watchlist-editing.md 第 4 段）---- */
 /* 列上的小記號：手機在股名旁邊（股名太長時股名自己省略），電腦在名稱旁邊 */
 .wl-name-line { display: flex; align-items: center; min-width: 0; }

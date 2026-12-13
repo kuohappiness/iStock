@@ -49,8 +49,8 @@ export function createUndoToast(): UndoToast {
 }
 
 export interface GroupPicker {
-  /** 選一個群組（除了 exclude）；關掉是 undefined。 */
-  pick(mode: TransferMode, exclude: string | undefined, count: number): Promise<string | undefined>;
+  /** 選一個群組（除了 exclude）；關掉是 undefined。heading 換掉上面那一行（☆ 的「改群組」用）。 */
+  pick(mode: TransferMode, exclude: string | undefined, count: number, heading?: string): Promise<string | undefined>;
   dispose(): void;
 }
 
@@ -106,9 +106,9 @@ export function createGroupPicker(access: WatchlistAccess, phone: boolean): Grou
     });
   });
   return {
-    pick(mode, exclude, count) {
+    pick(mode, exclude, count, heading) {
       finish(undefined);
-      title.textContent = `${mode === 'move' ? '移' : '複製'} ${count} 檔到…`;
+      title.textContent = heading ?? `${mode === 'move' ? '移' : '複製'} ${count} 檔到…`;
       note.textContent = '';
       // 上一次新增群組的回覆還沒到也能再新增（晚到的那一個不算這一次的；第 2 輪 5）
       create.disabled = false;
