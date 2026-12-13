@@ -278,17 +278,19 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   await waitFor(async () => (await shown()) === 'snapshot', '另一台改的跟上');
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
   await waitFor(async () => (await shown()) === 'auto', '另一台改回來也跟上');
-  // 按跟伺服器一樣的不送
+  // 按跟伺服器一樣的不送：接著按另一個，同一條連線上下一個送到的就是它（不用固定的等待；第 2 段留下的技術債）
   const before = setLives();
+  const lastLive = () => (sent.filter((m) => m.type === 'watchlist.command' && (m.command as { op?: string }).op === 'setLive').at(-1)?.command as { live?: string } | undefined)?.live;
   await button('auto').click();
-  await desk.page.waitForTimeout(300);
-  assert.equal(setLives(), before, '一樣的不送');
-  // 存不起來（斷線、逾時）：回到伺服器的值，寫出原因
+  // 存不起來（斷線、逾時）：回到伺服器的值，寫出原因（帶群組名稱）
   setLiveMode = 'fail';
   await button('always').click();
   await waitFor(async () => setLiveMode === 'normal', '送出去的 setLive 被攔下');
+  assert.equal(setLives(), before + 1, '一樣的不送');
+  assert.equal(lastLive(), 'always');
   await waitFor(async () => (await shown()) === 'auto', '失敗後回到伺服器的值');
-  assert.notEqual(await wl().locator('.wl-note').textContent(), '', '寫出原因');
+  const failNote = (await wl().locator('.wl-note').textContent()) ?? '';
+  assert.match(failNote, /^「第二組」的即時設定沒改成：/, '寫出是哪一組、原因');
   // 伺服器存了、結果卻是失敗（像逾時）：先回到原本的值，之後推過來的變動照樣跟上
   setLiveMode = 'saved';
   await button('always').click();
@@ -303,18 +305,45 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   assert.equal(await shown(), 'snapshot');
   assert.equal(await button('auto').getAttribute('aria-disabled'), 'true', '鎖住');
   const during = setLives();
-  // Playwright 的 click 會等 aria-disabled 解除：直接送 click 事件
+  // Playwright 的 click 會等 aria-disabled 解除：直接送 click 事件；鍵盤按 Enter、空白鍵也一樣不送
   await button('auto').dispatchEvent('click');
-  await desk.page.waitForTimeout(300);
-  assert.equal(setLives(), during, '等的時候再按不送');
+  await button('always').focus();
+  await desk.page.keyboard.press('Enter');
+  await desk.page.keyboard.press(' ');
   assert.equal(await shown(), 'snapshot');
+  // 另一台改了：等這台真的收到那則推播（不用固定的等待）；推播比上面按的晚，按了有送的話這時已經到了
+  const mark = received.length;
   await commands(desk.page, [{ op: 'setLive', groupId: 'g2', live: 'auto' }]);
-  await desk.page.waitForTimeout(300);
+  await waitFor(async () => received.slice(mark).some((m) => m.type === 'watchlist.change'), '收到另一台改的推播');
+  await desk.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); }));
+  // 另一台的那一筆也是從這一頁另外開的連線送的，一樣記在 sent 裡：多 1 筆是它
+  assert.equal(setLives(), during + 1, '等的時候再按（點、Enter、空白鍵）不送');
   assert.equal(await shown(), 'snapshot', '等的時候不被打斷');
+  // 等的時候刪除再復原：重畫出來的那一列還是鎖著，再按也不送（鎖在主程式，不在畫面上；第 2 段留下的技術債）
+  await wl().locator('.wl-group[data-group="g2"] .wl-group-delete').click();
+  await wl().locator('.wl-banner').getByRole('button', { name: '刪除' }).click();
+  const viewingTab = await wl().locator('.wl-tabs [role=tab][aria-selected="true"]').textContent();
+  await wl().locator('.wl-banner').getByRole('button', { name: '復原' }).click();
+  // 復原會切到那一組：切回原本看的那一組（後面的測試看的是它）
+  await tab(viewingTab ?? '').click();
+  await openLive(desk.page, 'g2');
+  assert.equal(await button('auto').getAttribute('aria-disabled'), 'true', '復原後的那一列還鎖著');
+  assert.equal(await shown(), 'snapshot', '復原後的那一列顯示送出去的值');
+  await button('always').dispatchEvent('click');
+  assert.equal(setLives(), during + 1, '復原後再按也不送');
   held.shift()!();
   await waitFor(async () => (await shown()) === 'auto', '結果回來後照伺服器的');
   assert.equal(await button('auto').getAttribute('aria-disabled'), 'false', '解鎖');
   assert.equal(await stored(), 'auto');
+  // 這一次是 hold 回的失敗（攔下的沒轉給伺服器），寫的是新的一句；再按一次成功，清掉的只有自己這一組寫的那一句
+  const heldNote = (await wl().locator('.wl-note').textContent()) ?? '';
+  assert.match(heldNote, /^「第二組」的即時設定沒改成：/);
+  await button('always').press('Enter');
+  await waitFor(async () => (await stored()) === 'always', '用鍵盤（Enter）改成一直即時');
+  assert.equal(setLives(), during + 2, '鎖著的時候按的一筆都沒送（同一條連線上，下一筆送到的就是這一次）');
+  await waitFor(async () => (await wl().locator('.wl-note').textContent()) === '', '成功了，這一組自己寫的那一句清掉');
+  await button('auto').press(' ');
+  await waitFor(async () => (await stored()) === 'auto', '用鍵盤（空白鍵）改回自動');
   // 成功不清提示列（可能是別的群組的提示：第 5 輪）
   await wl().locator('.wl-note').evaluate((el) => { el.textContent = '別的群組的提示'; });
   await button('snapshot').click();
@@ -323,6 +352,35 @@ test('審查 R6：即時設定的按鈕跟著伺服器（另一台改的、逾�
   assert.equal(await wl().locator('.wl-note').textContent(), '別的群組的提示');
   await button('auto').click();
   await waitFor(async () => (await stored()) === 'auto', '收尾：改回自動');
+  // 同一組開在兩個面板：一邊在等結果，另一邊也鎖著、按了不送（第 2 段留下的技術債）
+  await desk.page.locator('[data-panel="quote"][data-link="B"]').click();
+  await desk.page.selectOption('select[aria-label="新增面板"]', 'watchlist');
+  await desk.page.selectOption('select[aria-label="連動群組"]', 'B');
+  await desk.page.click('.add-panel button:has-text("加入")');
+  const wlB = desk.page.locator('[data-panel="watchlist"][data-link="B"]');
+  await wlB.waitFor();
+  await wlB.locator('.wl-edit').click();
+  await wlB.locator('.wl-group[data-group="g2"] .wl-group-live-toggle').click();
+  const buttonB = (live: string) => wlB.locator(`.wl-group[data-group="g2"] .wl-group-live button[data-live="${live}"]`);
+  const two = setLives();
+  setLiveMode = 'hold';
+  await button('snapshot').click();
+  await waitFor(async () => held.length === 1, '攔著');
+  await waitFor(async () => (await buttonB('auto').getAttribute('aria-disabled')) === 'true', '另一個面板也鎖著');
+  assert.equal(await wlB.locator('.wl-group[data-group="g2"] .wl-group-live button[aria-pressed="true"]').getAttribute('data-live'), 'snapshot', '另一個面板也顯示送出去的值');
+  await buttonB('always').dispatchEvent('click');
+  held.shift()!();
+  await waitFor(async () => (await buttonB('auto').getAttribute('aria-disabled')) === 'false', '另一個面板也解鎖');
+  await buttonB('snapshot').click();
+  await waitFor(async () => setLives() === two + 2, '另一個面板按的送到');
+  assert.equal(lastLive(), 'snapshot', '鎖著時另一個面板按的（一直即時）沒送，下一筆就是解鎖後按的');
+  await waitFor(async () => (await stored()) === 'snapshot', '存了');
+  await buttonB('auto').click();
+  await waitFor(async () => (await stored()) === 'auto', '收尾：改回自動');
+  // 關掉加的那個面板、原本的離開編輯，後面的測試照舊
+  const groupB = wlB.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " dv-groupview ")][1]');
+  await groupB.locator('.dv-tab.dv-active-tab .dv-default-tab-action').click();
+  await waitFor(async () => (await desk.page.locator('[data-panel="watchlist"]').count()) === 1, '關掉加的面板');
   await wl().locator('.wl-edit').click();
   assert.deepEqual(desk.errors, []);
 });
