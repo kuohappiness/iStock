@@ -78,6 +78,22 @@ test('其他會擋下的寫法', () => {
   rejects('istock.indicator-macd', (m) => { m.provides = {}; }, 'provides', /至少/);
 });
 
+test('小元件（自選股第 3 段）：位置要認得、載入時機對得上、只跑在裝置上；進入點要匯出 widgets', () => {
+  const withStar = (m: any) => { m.provides.widgets = [{ id: 'star', title: '加入自選股', slot: 'instrumentActions' }]; m.activation.push('widget:star'); };
+  const ok = byId('istock.kline-chart');
+  withStar(ok);
+  const result = checkManifest(ok);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  rejects('istock.kline-chart', (m) => { withStar(m); m.provides.widgets[0].slot = 'toolbar'; }, 'provides.widgets.0.slot');
+  rejects('istock.kline-chart', (m) => { withStar(m); m.activation.push('widget:heart'); }, 'activation.2', /沒有 heart/);
+  rejects('istock.kline-chart', (m) => { withStar(m); m.activation.pop(); }, 'provides.widgets.0.id', /widget:star/);
+  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; m.provides.widgets = [{ id: 'star', title: '加入', slot: 'instrumentActions' }]; m.activation.push('widget:star'); }, 'runsOn', /小元件/);
+  const manifest = (result as { manifest: Manifest }).manifest;
+  const fn = () => undefined;
+  assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn } })[0]!.message, /少匯出 widgets\.star/);
+  assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, widgets: { star: fn } }), []);
+});
+
 test('進入點少匯出或多匯出一個說明書裡的名稱', () => {
   const macd = checkManifest(byId('istock.indicator-macd'));
   assert.ok(macd.ok);

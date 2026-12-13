@@ -1,13 +1,14 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
-import type { Panel, PanelContext } from '@istock/sdk';
+import type { Panel, PanelContext, WidgetHost } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
 import { loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
+import { mountWidgets } from './widgets.ts';
 
 export interface HostDeps {
   center: DataCenter;
@@ -32,6 +33,8 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
     loadPanel(type).then((factory) => {
       if (disposed) return;
       let panel: ReturnType<typeof factory> | undefined;
+      // 面板留的小元件位置：面板建到一半丟錯時，面板沒機會收，這裡收（獨立查核第 1 輪）
+      const widgetHosts: WidgetHost[] = [];
       try {
         const context: PanelContext<HTMLElement> = {
           element,
@@ -53,6 +56,11 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           },
           select: (instrument, input) => { if (link) deps.links.select(link, instrument, input); },
           preload: (instrument) => deps.center.preload(instrument),
+          widgets: (slot, target) => {
+            const h = mountWidgets(slot, target, { data: deps.center, watchlist: deps.center.watchlist, alerts: deps.center.alerts, layout });
+            widgetHosts.push(h);
+            return h;
+          },
         };
         panel = factory(context);
         const detach = link ? deps.links.attach(link, panel) : () => {};
@@ -64,6 +72,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         // 建到一半的東西模組沒機會收，只能寫出來請使用者重新載入。
         console.error('面板建立失敗', type, error);
         try { panel?.dispose(); } catch (e) { console.error('面板收不掉', type, e); }
+        for (const h of widgetHosts) h.dispose();
         if (!disposed) showLoadError(element, 'start', '這個面板');
       }
     }, (error: unknown) => {
