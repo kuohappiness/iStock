@@ -112,8 +112,8 @@ export function createWatchlistService(options: WatchlistOptions): WatchlistServ
         for (const listener of listeners) {
           try { listener(change); } catch (error) { options.log?.error('watchlist.listener-failed', error); }
         }
-        // 只改了備註（第 4 段）：群組與股票沒變，不用重拿清單、重排名額
-        if (!applied.result.changedNotes?.length) await refresh();
+        // 備註的指令（第 4 段）：群組與股票不會變，不用重拿清單、重排名額（備註一樣、什麼都沒改的也是；獨立查核第 1 輪 7）
+        if (envelope.command?.op !== 'setNote') await refresh();
       }
       return applied.result;
     },
