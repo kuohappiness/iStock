@@ -1106,3 +1106,42 @@ iPad 那一次要一起補：冷開、從背景切回來到看見新價格的時
     | 已經互相確認過之後，太長的回應報「回應太長」 | 做了：`istock-admin` 報「伺服器的回應太長…沒有讀完」；伺服器那邊也不送太長的回應，改回「回應太長」 |
     | 有測試 | 做了：假伺服器與真的管理通道各測剛好上限與多 1 個字（真的管理通道也測中文），加上一直不送換行 |
     | 互相確認之前的行為不放寬（上限照舊、確認沒通過照舊報） | 做了：上限不變；`challenge`、`ready` 太長或一直不送換行都照舊報「不是這個伺服器」，有測試 |
+
+23. 「平台的程式集中在 `platform/`」的檢查補看幾種寫法（第 8 項分到「做」的一列，backlog〈技術債〉原本那一列改成剩下看不到的寫法）。
+    - 原本：`tools/boundary.mjs` 的 `findPlatformUses` 只看 `process.platform`、`import { platform } from 'node:os'`、`const os = require('os')` 之後的 `os.platform()` 這類最直接的寫法；換個寫法（解構、動態載入、中括號、`?.`）就看不到。
+    - 現在 `platform/` 以外也擋下：
+      - `node:os` 判斷作業系統的函式（`platform`、`type`、`release`、`version`、`machine`）：解構的 `require` 與 `import()`（`const { platform } = require('node:os')`、`const { default: os } = await import('node:os')`）、`process.getBuiltinModule('os')`、`createRequire` 拿到的 `require`、直接接在載入後面（`require('os').platform()`、`(await import('node:os')).type()`）、從取好的名稱再解構（`const { platform } = os`）、另取名稱（`const o = os`）（有型別註記也算，例如 `const o: OsModule = require('node:os')`、`proc: typeof process = process`；解構改名加預設值 `{ env: e = process.env }`、`case 1: p = process` 也算）、中括號（`os['type']`）與 `?.`；`import { type } from 'node:os'` 的 `type` 是函式名稱，`import { type platform }`、`import type …` 只引用型別，不擋。`node:os` 載入之後看不出拿去做什麼的（`import('node:os').then(…)`、當參數傳給函式、`createRequire(…)('node:os')`、`export * from`、`export { default } from`）擋下，請改成先取一個名稱。
+      - `process.platform` 的其他寫法：`process['platform']`、`process?.platform`、`process?.['platform']`、`globalThis.process.platform`、`const { platform } = process`、`const p = process`（有型別註記、class 欄位、參數預設值也算）之後的 `p.platform`、從 `node:process` 引用（`import { platform } from 'node:process'`、`import proc from 'node:process'`、`require('node:process')`）；另加只有 POSIX 系統才有的 `process.getuid()` 這類。
+      - Windows 的路徑規則：`path.win32`、`import { win32 } from 'node:path'`、解構的 `win32`、`node:path/win32`。
+      - 拿路徑的分隔符號判斷作業系統：`sep` 或 `path.sep` 和 `'\\'`、`'/'` 比（`===`、`==`、`!==`、`!=`，左右都算）。只用 `sep` 組路徑照常。
+      - 環境變數：`OS`（只在讀環境變數時算，大小寫都算）與 `HOMEDRIVE`、`HOMEPATH`、`ProgramFiles` 這類；從 `process.env` 解構、`const { env: { … } } = process`、另取名稱的 `env` 也算。
+      - 工具：`execFile('reg', …)`、`'reg query …'`、登錄的路徑（`HKLM\`、`HKEY_…`）、`spawn('cmd', …)`、`'cmd /c …'`、`whoami`、`taskkill`、`tasklist`、`netsh`、`System32`、`osascript`、`xdg-open`。`reg`、`cmd` 太短，只有整個字串就是它，或後面接子指令、參數時才算（`'register'`、`{ cmd }` 照常）。樣板字串拼出來的也算（`` `icacls "${file}"` ``、`` `reg query ${key}` ``、`` `/proc/${pid}/status` ``）。
+    - 現有的程式沒有這樣寫的地方：加完之後 `node tools/check.mjs` 與 repo 自己的那個測試（「repo 本身守住平台的規則」）都過，不用搬程式，也沒有例外。
+    - 順手修 `tokenize`（模組邊界的檢查也用它）：樣板字串留下跳脫後的字（原本丟掉，`` `\\` `` 讀成空的），跳脫的換行也算行數；有 `${ }` 的樣板字串留下文字的部分；TypeScript 的 `x! / y`、後置的 `i++ / n`、屬性名稱剛好是關鍵字的 `t.in / 1024`、正規表示式後面的 `/` 都當除號；看成正規表示式卻到行尾都沒收尾的退回當除號，不再吃掉後面的程式（原本會把那一行之後到檔尾的引用都吃掉，模組邊界的檢查一起漏）；`${` 後面緊接另一個樣板字串（`` `${`0${h}`.slice(-2)}` ``）不再把整個檔吃掉（main 原本就有）；字串裡的 `\n`、`\r`、`\t` 讀成換行與 Tab（`'echo hi\nwhoami'` 的 `whoami` 才看得到），引號字串裡跳脫的換行也算行數。
+    - 測試：`tests/boundary.test.mjs` 多 116 個擋下的例子（backlog 列的每一種都有）、一張整類的對照（7 個來源 × 8 種解構與 17 種另取名稱的寫法，含各種型別註記；同樣的寫法換成別的來源要照常通過）、6 張清單（工具、`reg` 的子指令、登錄的縮寫、環境變數、POSIX 的函式、`node:os` 的函式，清單裡每個名稱都要擋到）、33 個照常通過的例子（只取 `homedir`、`tmpdir`，`typeof import('node:os')` 與 `import type` 的型別、用 `sep` 組路徑、別的 `sep` 變數和 `','` 比、`'register'`、`{ cmd }`、一般的樣板字串、說明文字裡的 `installer\dev-service.ps1`、`'win32-x64'` 的型別、`obj.proc = process`、往回找型別註記時停在 `;`、`,`、`=`、不成對的括號這類），加上去重複、行號與 tokenizer 不吃掉後面程式（同一行的後半也要看到）的測試。
+    - 送審前自己改壞 48 種（每條新的判斷各拿掉或放寬一次）：第一次 12 種存活，補了 12 個測試（`process?.['argv']` 不算 `process`、`reg delete`、別的名稱的 `require` 直接接 `.platform()`、`?.platform()`、`globalThis.process` 解構、解構剩下的 `...rest`、`env` 另取名稱、`default` 巢狀解構、解構 `getuid`、別的 `sep` 變數這類）；補完再跑 48 種都有測試失敗。
+    - 看不到的寫法（backlog〈技術債〉那一列）：已取名的 `process`、`node:os` 再傳給函式或放進物件（`Reflect.get`、`globalThis['process']`、`global.process`、`(process as any).platform`）、用變數當屬性名稱、先用後取名、`this.p = process`、`'OS' in process.env`、`os.EOL`、`delimiter`、`switch (sep)`、`spawn('sh')`、沒寫 `node:` 的 `'os'` 經過不認得的載入寫法（`createRequire(…)('os')`）、`import('node:os').catch(…).then(…)`、`const e = require('node:process').env` 這類。這個檢查是防我們自己不小心寫到 `platform/` 外面，不是防故意繞過；寫錯不會外流。另外 `apps/server/src/run.ts` 照 `platform.name` 分支是經過 `platform/` 的介面，照規則可以。
+    - 獨立查核：使用者的電腦沒連上（雲端沒有 Codex），照〈角色〉改用 Fable 5.2 high。第一輪審整個改動（36d64e2）：規格列的 10 種都擋下、各有測試，沒有退步（新舊兩版比整個 repo 與隨機 40 萬段），擋合併 0 項。建議修 7 項都修了：`import { type } from 'node:os'` 被當成型別跳過（1）；有 `${ }` 的樣板字串看不到（2）；有型別註記的另取名稱記成型別的名字（3）；`node:process` 的引用看不到（4）；「看不出就擋」還有 `createRequire(…)('node:os')`、`getBuiltinModule?.()`、`import()` 帶選項、`export { default } from` 幾個洞（5，現在 `node:os`、`node:process` 沒被任何一條認走就擋）；清單裡的名稱與幾條判斷沒有測試（6，補成清單測試與例子）；tokenizer 走偏會吃掉後面整段（7，見上面的順手修）。可以不改的誤擋（`state.userProfile` 這類屬性名稱、`'/api/v1/whoami'`）都是大聲失敗，現有程式沒有踩到，不改。
+    - 修正後再自己改壞 57 種（第一次 18 種存活，補了 13 個測試並拿掉 3 段走不到的程式；補完都有測試失敗），第一輪的 48 種重跑也都有測試失敗。
+    - 第二輪 Fable 5.2 high 只審修正（8b30e4f）：第一輪的 1、2、4、5 修到，沒有退步（新舊兩版比整個 repo、雲端的審查環境裡套件附的約 6,300 個 JS／TS 檔、用 acorn 當標準答案的隨機測試），擋合併 0 項。建議修 4 項都修了：第一輪第 3 項的修法讓解構改名加預設值、`case` 後面直接指定兩種原本擋得到的寫法放行（1，現在冒號前後兩個名稱都記）；`typeof` 的型別註記、class 的可選欄位、物件型別的註記（2）；tokenizer 還有 `` ${` ``、`t.in / 1024`、`i++ / n` 同一行還有別的 `/` 三種會走偏（3）；一批判斷沒有測試（4）。可以不改的裡面，跳脫的 `\n` 黏住下一個字也順手修了；其餘（刻意繞路的寫法、大聲的誤擋、多行樣板字串的行號）記進 backlog 那一列或不改。
+    - 第二輪的修正再自己改壞 22 種（第一次 4 種存活，補了測試、拿掉一行和 `assignment()` 重複的程式；補完都有測試失敗），前兩輪的 105 種重跑也都有測試失敗。
+    - 第三輪 Fable 5.2 high 只審修正（d44073b）：第二輪的 1～4 在回報的例子上都修到；tokenizer 在約 5,800 個 JS 檔上正規表示式的位置和 acorn 完全一致，repo 自己的 387 個檔新舊兩版完全相同；擋合併 0 項。建議修 3 項都修了：`= ` 左邊是 `}` 時把巢狀解構加預設值（`{ env: { OS } = process.env }`）當成型別註記而放行，是這輪修法帶出的退步，聯集、交集以物件型別收尾的註記也分錯（S1，`|`、`&` 後面的物件型別往回找冒號；名稱與型別分不出來時兩個都看，見第四輪）；`a - -/re/` 被當成後置的 `--`、字串 `'.'` 後面的關鍵字被當成屬性，也是這輪帶出的（S2，現在看兩個 `-` 是不是緊貼、`.` 要是標點）；幾條判斷沒有測試（S3，照 review.md 改成整類的對照測試，拿掉兩段多餘的程式）。`case 1:` 的數字不再記成名稱。
+    - 第三輪的修正再自己改壞 18 種（第一次 2 種存活：拿掉一個多餘的判斷、補一個測試），前三輪的 127 種重跑也都有測試失敗。
+    - 第四輪 Fable 5.2 high 只審修正（383350a）：第三輪的 S2 修到、沒有第 2 代；「名稱與解構都看」在別的來源 × 45 種另取名稱、29 種解構 × 58 種型別註記上誤擋 0，8,924 個真實檔新舊兩版結果相同；擋合併 0 項。建議修 1 項：S1 的修法讓「解構後面接物件型別的註記」（`const { pid, platform }: { pid: number; platform: string } = process`）拿型別當成解構來看而放行（第 3 代），改成冒號前面是 `}` 時一定看那個解構（收窄，不加機制；審查者在 98,196 個組合上驗過這個修法），整類測試補成「有型別註記的解構 × 12 種型別 × 7 個來源」的交叉。這個修正在第四輪之後，沒有再送審。可以不改的幾種原本就看不到的另取名稱（`p ??= process`、`deps.proc ?? process`、`<T>process`）記進 backlog 那一列。
+
+    #### 對照：第 23 項
+
+    | 規格寫的 | 結果 |
+    |---|---|
+    | 解構的 `require`（`const { platform } = require('node:os')`） | 做了：擋下，改名的解構與 `createRequire` 拿到的 `require` 也算，有測試 |
+    | 動態的 `import('node:os')` | 做了：取名稱、解構、`default`、包括號直接取都看得到；`.then(…)` 與傳給函式這種看不出的一律擋，有測試 |
+    | `process['platform']` | 做了：連 `process?.['platform']` 一起擋，有測試 |
+    | `process?.platform` | 做了：擋下，有測試 |
+    | `const { platform } = os` | 做了：擋下，`const o = os` 另取名稱的也算，有測試 |
+    | `path.win32` | 做了：擋下，`path['win32']` 也算，有測試 |
+    | `import { win32 } from 'node:path'` | 做了：擋下，解構與 `node:path/win32` 也算，有測試 |
+    | `sep === '\\'` | 做了：`sep`、`path.sep` 和 `'\\'`、`'/'` 比都擋，左右都算，樣板字串也算；只用 `sep` 組路徑照常，有測試 |
+    | `process.env.OS` | 做了：點、中括號、解構、另取名稱的 `env` 都擋，大小寫都算，有測試 |
+    | `execFile('reg', …)` | 做了：擋下，`reg query …`、登錄的路徑與 `cmd` 也算，有測試 |
+    | 先確認現有程式沒有已經這樣寫的地方，有的話搬進 `platform/` 或說明例外 | 做了：沒有，`node tools/check.mjs` 與 repo 自己的測試都過 |
+    | 別誤擋正常程式 | 做了：17 個照常通過的例子，整個 repo 沒有新的問題 |
