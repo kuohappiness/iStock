@@ -107,6 +107,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     current: () => groupId,
     show: (id) => { groupId = id; context.watchlist.setCurrent(id); renderTabs(); renderRows(); },
     say: (text) => { note.textContent = text; },
+    shown: () => note.textContent ?? '',
   });
   // ---- 編輯的核心（edit-core.ts）與共用的畫面零件 ----
   const toast = createUndoToast();
