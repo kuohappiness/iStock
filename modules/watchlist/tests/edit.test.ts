@@ -341,7 +341,14 @@ test('移除送出去了卻沒成（例如沒連上）：提示收起來，寫�
   again.sendNow();
   await again.outcome;
   await new Promise((r) => setImmediate(r));
-  assert.equal(u.said.at(-1), '不確定有沒有移除（伺服器沒有回應），畫面是伺服器上最新的');
+  assert.equal(u.said.at(-1), '不確定有沒有移除（伺服器沒有回應），請看一下這個群組');
+  const m = setup(two(), { removeFails: '伺服器沒有回應' });
+  m.core.pick(T('9101'), 'toggle');
+  await m.core.transfer('move', 'g2');
+  m.removals.at(-1)!.sendNow();
+  await m.removals.at(-1)!.outcome;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(m.said.at(-1), '不確定有沒有移到「持有」（伺服器沒有回應），請看一下兩個群組');
 });
 
 test('移到之後已經送出去了才按復原：復原不了、寫出來，股票在目標群組', async () => {

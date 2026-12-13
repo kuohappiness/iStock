@@ -507,4 +507,9 @@ export interface SettingsAccess {
   set(name: string, value: unknown): void;
   /** 這一筆變了（自己改的、別台改的、連上之後拿到的）。回傳取消登記的函式。 */
   onChange(name: string, listener: () => void): () => void;
+  /**
+   * 第一次拿到伺服器上的整份之後 resolve（自選股第 5 段）。提供自動群組的模組的設定不存在裝置上，這之前讀到的是空的，
+   * 拿空的去改再存會蓋掉伺服器上的（獨立查核第 3 輪 2）。沒有這個方法的主程式當成已經拿到了。
+   */
+  loaded?(): Promise<void>;
 }

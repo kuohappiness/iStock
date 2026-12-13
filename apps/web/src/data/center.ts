@@ -240,6 +240,7 @@ export class DataCenter implements DeviceData {
       },
       set: (name, value) => this.userSettings.set(key(name), value),
       onChange: (name, listener) => this.userSettings.onChange(key(name), listener),
+      loaded: () => this.userSettings.loaded,
     };
   }
 
@@ -800,8 +801,9 @@ export class DataCenter implements DeviceData {
   /**
    * 這個群組裡還沒開始送的「移除」不移除這幾檔了（又加回來、移過來的）。moves 是連「移到別組」的也算（加回來的：留在這一組，和第 1 段一樣）；
    * 移過來的不算（那一檔不在這一組裡，移到別組的是別的群組的）。
-   * 指令被拒絕時用 restore 放回去，不然使用者先前要移除的也不移除了（獨立查核第 1 輪 4）：那一批還沒送的放回那一批；
-   * 等回應的時候那一批已經送出去了（時間到、切到背景），就把這幾檔另外排一批、馬上送（獨立查核第 2 輪）。按了復原的那一批不放回去。
+   * 指令被拒絕時用 restore 放回去，不然使用者先前要移除的也不移除了（獨立查核第 1 輪 4）：那一批還沒送的放回那一批。
+   * 等回應的時候那一批已經送出去了（時間到、切到背景）就不補送：拒絕是舊的消息，這段時間另一台可能又把它加進來了，
+   * 補送會刪掉別人剛加的（獨立查核第 3 輪 3）；那一檔留著、畫面看得到，往不刪的那邊錯。按了復原的那一批也不放回去。
    */
   #keepFromRemoval(groupId: string, instruments: readonly InstrumentId[], moves: boolean): KeptFromRemoval {
     const taken: { payload: RemovalBatch; ids: InstrumentId[] }[] = [];
@@ -816,15 +818,10 @@ export class DataCenter implements DeviceData {
         let changed = false;
         const live = new Set([...this.#pendingRemovals.entries()].map((e) => e.payload));
         for (const { payload, ids } of taken) {
-          if (payload.cancelled) continue;
-          if (!payload.started) {
-            // 還在等的（沒按復原）才放回去；按了復原的那一批已經不在了
-            if (!live.has(payload)) continue;
-            for (const id of ids) payload.instruments.add(id);
-            changed = true;
-            continue;
-          }
-          this.#pendingRemovals.schedule(`${groupId}#${++this.#removalSeq}`, { groupId, instruments: new Set(ids), ...(payload.moveTo !== undefined ? { moveTo: payload.moveTo } : {}) }).sendNow();
+          // 還在等的（沒送、沒按復原）才放回去
+          if (payload.cancelled || payload.started || !live.has(payload)) continue;
+          for (const id of ids) payload.instruments.add(id);
+          changed = true;
         }
         if (changed) for (const fn of this.#watchlistListeners) fn();
       },

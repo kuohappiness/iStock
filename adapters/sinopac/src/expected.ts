@@ -213,7 +213,7 @@ export function responseFields(doc: unknown, method: string, path: string): stri
  * （回應的鍵可能是群組名稱、代號或帳號；介面說明是外面來的文字）。值一律不印。
  */
 export const WATCHLIST_FIELDS: ReadonlySet<string> = new Set([
-  'id', 'name', 'title', 'group_id', 'group_name', 'contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments',
+  'id', 'name', 'title', 'group_id', 'group_name', 'code', 'symbol', 'contracts', 'stocks', 'items', 'symbols', 'codes', 'instruments',
   'created_at', 'updated_at', 'sort', 'order', 'index', 'count', 'type', 'watchlists', 'groups', 'data', 'result',
 ]);
 /** 裝股票的陣列可能叫的名稱：每一組剛好一個、每一個元素都像一檔股票（代號字串，或有 code／symbol 的物件）才數檔數。 */
@@ -258,7 +258,10 @@ export function knownSchema(schema: readonly string[]): { fields: string[]; othe
   return { fields, others: schema.length - fields.length };
 }
 
-const looksLikeItem = (x: unknown) => (typeof x === 'string' && x.length <= 32) || (isObject(x) && (typeof x.code === 'string' || typeof x.symbol === 'string'));
+/** 像一檔股票的代號：英數開頭、只有英數與 . _ -、最多 20 個字（和伺服器認得的代號一樣）。 */
+const CODE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
+const isCode = (x: unknown) => typeof x === 'string' && CODE.test(x);
+const looksLikeItem = (x: unknown) => isCode(x) || (isObject(x) && (isCode(x.code) || isCode(x.symbol)));
 
 /**
  * 永豐 App 的雲端自選股（GET /api/v1/watchlist）的回應：格式還沒核對過，看得懂才數幾組、幾檔（自選股第 5 段）。
@@ -281,7 +284,8 @@ export function inspectWatchlists(value: unknown): WatchlistShape {
     const arrays = Object.entries(value).filter(([, v]) => Array.isArray(v));
     if (arrays.length === 1 && WRAPPER_FIELDS.has(arrays[0]![0])) { list = arrays[0]![1] as unknown[]; shape = 'wrapped'; }
   }
-  if (!list || !list.every(isObject)) return { shape: 'unknown', topFields, groupFields: [], unknownFields };
+  // 看不懂的不印任何鍵名（就算剛好和清單裡的一樣，也可能是拿群組名稱當鍵），只數個數（獨立查核第 3 輪 1）
+  if (!list || !list.every(isObject)) return { shape: 'unknown', topFields: [], groupFields: [], unknownFields: isObject(value) ? Object.keys(value).length : 0 };
   const fields = new Set<string>();
   let itemField: string | undefined | null;
   let items = 0;

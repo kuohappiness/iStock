@@ -36,6 +36,9 @@ export class UserSettingsStore {
   readonly #pending = new Map<string, { opId: string; value: unknown; sent: boolean }>();
   readonly #listeners = new Map<string, Set<() => void>>();
   #seq = 0;
+  #markLoaded!: () => void;
+  /** 第一次拿到伺服器的整份（load）之後 resolve。 */
+  readonly loaded = new Promise<void>((resolve) => { this.#markLoaded = resolve; });
 
   constructor(deps: UserSettingsDeps) {
     this.#deps = deps;
@@ -115,6 +118,7 @@ export class UserSettingsStore {
     this.#items = next;
     this.#revision = Math.max(this.#revision, snapshot.revision);
     this.#save();
+    this.#markLoaded();
     for (const key of new Set([...before.keys(), ...this.#keys()])) if (!same(before.get(key), this.get(key))) this.#notify(key);
     return replaced;
   }

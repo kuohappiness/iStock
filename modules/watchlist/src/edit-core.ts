@@ -241,7 +241,7 @@ export class EditCore {
       if (this.#pending === removal) { this.#pending = undefined; this.#pendingMoveTo = undefined; this.#hooks.offer(undefined); }
       if (!outcome.sent || outcome.ok) return;
       // 沒等到回應：可能已經做了，不寫成「沒有」（獨立查核第 2 輪）；畫面上是重拿的伺服器清單
-      if (outcome.reason === NO_REPLY) { this.#hooks.say(move ? `不確定有沒有移到「${move.name}」（伺服器沒有回應），畫面是伺服器上最新的` : '不確定有沒有移除（伺服器沒有回應），畫面是伺服器上最新的'); return; }
+      if (outcome.reason === NO_REPLY) { this.#hooks.say(move ? `不確定有沒有移到「${move.name}」（伺服器沒有回應），請看一下兩個群組` : '不確定有沒有移除（伺服器沒有回應），請看一下這個群組'); return; }
       // 批次指令（第 5 段）：伺服器整批做或整批不做，沒成就是一檔都沒動（不用再猜是哪一步沒成，第 1 段第 5 輪的建議 ①）
       if (!move) { this.#hooks.say(`沒有移除：${itemReason(outcome.reason)}`); return; }
       this.#hooks.say(`沒有移到「${move.name}」：${itemReason(outcome.reason)}`);

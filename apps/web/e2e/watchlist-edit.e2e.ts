@@ -667,7 +667,7 @@ test('貼上的一串裡有剛移除、還在等 10 秒的那一檔：整批被�
   assert.ok(!(await serverGroup(page, '滿'))!.includes(r));
 });
 
-test('同上，但等結果的時候那一批移除已經送出去了（切到背景）：被拒絕後那一檔另外送一次移除（獨立查核第 2 輪）', async () => {
+test('同上，但等結果的時候那一批移除已經送出去了（切到背景）：被拒絕後不補送移除，那一檔留著、畫面看得到（拒絕是舊消息，補送可能刪掉另一台剛加的；獨立查核第 3 輪 3）', async () => {
   const { page } = desk;
   await phoneGroup('滿');
   const full = (await serverGroup(page, '滿'))!;
@@ -689,8 +689,11 @@ test('同上，但等結果的時候那一批移除已經送出去了（切到�
   phoneHoldsResults = false;
   releaseResults?.();
   await until(() => pwl().locator('.wl-note').first().textContent(), (t) => t?.startsWith('沒有加進去') ?? false, '畫面寫沒加進去');
-  await until(async () => (await serverGroup(page, '滿'))?.length, (n) => n === full.length - 1, '那一檔照原本的移除', 5_000);
-  assert.ok(!(await serverGroup(page, '滿'))!.includes(r));
+  await until(() => ids(pwl()), (v) => v.includes(r), '那一檔又出現在畫面上');
+  // 不補送的事只能等一段時間看
+  await phone.page.waitForTimeout(1500);
+  assert.ok((await serverGroup(page, '滿'))!.includes(r), '伺服器上那一檔還在');
+  assert.ok(!phoneOut.slice(sentBefore).some((m) => m.includes('"removeItems"')), '沒有送移除');
   await phoneEdit(false);
 });
 

@@ -205,8 +205,15 @@ test('第 5 段：正在看的自動群組的股票（不在任何一組）照�
   assert.equal(realtime(s, range(1, 20)), 20);
   const auto = range(31, 5);
   assert.equal(realtime(s, auto), 0, '不在任何一組：沒有即時');
-  // 格式對、商品表裡沒有的（過期、別的市場）不排名額（獨立查核第 2 輪）；格式不對的略過
+  // 只算這條連線用 watchlist 的用途訂了的（獨立查核第 3 輪）：先說正在看、還沒訂，不排；格式不對、商品表裡沒有的略過
   ws.send({ type: 'watchlist.viewing', groups: [], instruments: ['SIM:Z998', 'SIM:Z999', ...auto, 'not a code'] });
+  await new Promise((r) => setTimeout(r, 200));
+  await s.settle();
+  assert.equal(realtime(s, auto), 0, '還沒訂：不排名額');
+  ws.send({ type: 'subscribe', purpose: 'watchlist', instruments: auto.slice(0, 3) });
+  await waitUntil(async () => { await s.settle(); return realtime(s, auto.slice(0, 3)) === 3; }, '訂了的 3 檔即時');
+  assert.equal(realtime(s, auto.slice(3)), 0, '沒訂的 2 檔不排');
+  ws.send({ type: 'subscribe', purpose: 'watchlist', instruments: auto.slice(3) });
   await waitUntil(async () => { await s.settle(); return realtime(s, auto) === 5; }, '自動群組的 5 檔即時');
   assert.equal(realtime(s, range(1, 15)), 15, '剩下的照群組的順序');
   assert.equal(ws.messages.filter((m) => m.type === 'error').length, 0);

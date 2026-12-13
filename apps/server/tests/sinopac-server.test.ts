@@ -124,13 +124,19 @@ test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自�
   // 介面說明：認得的欄位才印；鍵名、型別文字是別的（可能是外面寫的任何字）只數個數
   fake.watchlistSchema = { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, ZZGROUP: { type: 'string' }, contracts: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' } } } }, sort: { type: 'Abc' } } } };
   got = await probe();
-  assert.deepEqual([got.schema, got.schemaOthers], [['[].id: integer', '[].name: string'], 3]);
+  assert.deepEqual([got.schema, got.schemaOthers], [['[].id: integer', '[].name: string', '[].contracts[].code: string'], 2]);
   clean(got);
   // 每組多一個認得名稱的陣列、或陣列裡不像股票：看不出哪一欄是股票，不數檔數
   fake.watchlists = [{ id: 1, contracts: [{ code: '9101' }], codes: ['9102'] }];
   assert.equal((await probe()).items, undefined);
   fake.watchlists = [{ id: 1, items: [{ note: 1 }, { note: 2 }] }];
   assert.equal((await probe()).items, undefined);
+  fake.watchlists = [{ id: 1, items: ['', '虛構甲組'] }];
+  assert.equal((await probe()).items, undefined, '空字串、不像代號的字不算股票');
+  // 看不懂的格式：就算鍵名剛好在清單裡（可能是拿群組名稱當鍵）也不印，只數個數（獨立查核第 3 輪 1）
+  fake.watchlists = { data: 'x', name: { 虛構甲組: ['9101'] } };
+  got = await probe();
+  assert.deepEqual([got.shape, got.topFields, got.unknownFields], ['unknown', [], 2]);
   // 拿群組名稱、帳號當鍵的物件：看不懂，鍵名不印
   fake.watchlists = { 虛構甲組: ['9101'], A1234567: { 虛構乙組: ['9103'] } };
   got = await probe();

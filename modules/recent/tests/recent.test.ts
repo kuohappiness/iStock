@@ -58,3 +58,26 @@ test('提供者：開始時照設定、看過一檔放到最前面並存起來�
   provider.dispose();
   assert.equal(viewed.size, 0);
 });
+
+test('伺服器上的清單拿到之前看過的先不存，拿到之後併進去再存：不會拿空的蓋掉伺服器上的（獨立查核第 3 輪 2）', async () => {
+  const { settings, values } = fakeSettings();
+  let markLoaded!: () => void;
+  const loaded = new Promise<void>((r) => { markLoaded = r; });
+  const sets: unknown[] = [];
+  const access = { ...settings, set: (name: string, value: unknown) => { sets.push(value); settings.set(name, value); }, loaded: () => loaded };
+  const viewed = new Set<(x: InstrumentId) => void>();
+  const data = { onViewed: (fn: (x: InstrumentId) => void) => { viewed.add(fn); return () => viewed.delete(fn); } } as unknown as DeviceData;
+  const shown: InstrumentId[][] = [];
+  groups.recent({ data, settings: access, setItems: (items) => shown.push([...items]) });
+  for (const n of [5, 6]) for (const fn of viewed) fn(id(n));
+  assert.deepEqual(shown.at(-1), [id(6), id(5)], '先顯示看過的');
+  assert.deepEqual(sets, [], '還沒拿到伺服器上的：不存');
+  // 伺服器上原本有 3 檔：拿到之後併進去（看過的在前）再存一次
+  settings.remote('list', [id(1), id(2), id(5)]);
+  assert.deepEqual(shown.at(-1), [id(6), id(5), id(1), id(2)]);
+  markLoaded();
+  await loaded;
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(sets, [[id(6), id(5), id(1), id(2)]]);
+  assert.deepEqual(values.get('list'), [id(6), id(5), id(1), id(2)]);
+});
