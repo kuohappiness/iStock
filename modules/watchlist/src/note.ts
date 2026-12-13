@@ -90,7 +90,7 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
   dialog.append(title, form);
   document.body.append(dialog);
 
-  let current: { instrument: InstrumentId; done: (saved: boolean) => void } | undefined;
+  let current: { instrument: InstrumentId; opened: string; done: (saved: boolean) => void } | undefined;
   /** 第幾次打開：存檔的回覆晚到時，只結束送出時的那一次。 */
   let session = 0;
   let busy = false;
@@ -126,6 +126,8 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
     e.preventDefault();
     const c = current;
     if (!c || busy || noteCount(input.value).over > 0) return;
+    // 打開時就是空的、也沒打字：什麼都不送（手上沒有備註時，另一台剛寫的可能還沒推到，送空的會把它刪掉；獨立查核第 2 輪 1）
+    if (!normalizeNote(input.value) && !normalizeNote(c.opened)) { finish(false); return; }
     busy = true;
     save.disabled = true;
     // 存的期間不能再打字：送出去的是按下完成那一刻的字，之後打的會不見（獨立查核第 1 輪 6）
@@ -146,7 +148,7 @@ export function createNoteEditor(access: WatchlistAccess, phone: boolean): NoteE
       finish(false);
       title.textContent = `${label} 的備註`;
       input.value = access.note(instrument) ?? '';
-      current = { instrument, done: () => undefined };
+      current = { instrument, opened: input.value, done: () => undefined };
       const promise = new Promise<boolean>((resolve) => { current!.done = resolve; });
       refresh();
       dialog.showModal();
