@@ -338,10 +338,13 @@ export function dropCoreActionsWithoutPrevTrade(db: DatabaseSync, prevDays: Read
 
 export interface LastClose { instrument: InstrumentId; tradingDay: TradingDay; close: number }
 
-/** 每一檔在 before 之前（不含）最後一根日 K 的收盤：換日時看參考價有沒有變（伺服器剛啟動、記憶體裡沒有前一天的快照時用）。 */
+/**
+ * 每一檔在 before 之前（不含）最後一根有成交（量大於 0）的日 K 的收盤：換日時看參考價有沒有變（記憶體裡沒有前一天有成交的快照時用）。
+ * 量是 0 的日 K 不算（例如匯入的資料包裡沒成交的那天）：那天的收盤不是交易所比參考價用的（docs/tasks/results/skeleton.md 第 21 項）。
+ */
 export function lastDailyCloses(db: DatabaseSync, before: TradingDay): LastClose[] {
   return (db.prepare(`SELECT b.instrument, b.trading_day, b.close FROM bar b
-    JOIN (SELECT instrument, max(start) AS start FROM bar WHERE interval = '1d' AND trading_day < ? GROUP BY instrument) m
+    JOIN (SELECT instrument, max(start) AS start FROM bar WHERE interval = '1d' AND trading_day < ? AND volume > 0 GROUP BY instrument) m
       ON b.instrument = m.instrument AND b.start = m.start
     WHERE b.interval = '1d'`).all(before) as { instrument: string; trading_day: string; close: number }[])
     .map((r) => ({ instrument: r.instrument, tradingDay: r.trading_day, close: Number(r.close) }));

@@ -83,7 +83,7 @@ export interface Storage {
   /** 除權息與其他價格調整（同一檔同一天只留一筆，後到的蓋掉先到的）。 */
   saveCorporateActions(actions: readonly CorporateAction[]): Promise<number>;
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
-  /** 每一檔在 before 之前最後一根日 K 的收盤。 */
+  /** 每一檔在 before 之前最後一根有成交（量大於 0）的日 K 的收盤。 */
   lastDailyCloses(before: TradingDay): Promise<LastClose[]>;
   /** 伺服器從參考價看出來的事件有哪幾天。 */
   coreActionDays(): Promise<TradingDay[]>;

@@ -125,10 +125,12 @@ test('伺服器剛啟動：看資料庫最後一根日 K，要正好是前一個
       // A001：前一天（08-26）的日 K 在，收盤 528.00 → 參考價 508.00 是事件。
       // A002：最後一根是 08-25（前一天的沒有）→ 不記。
       // A003：前一天的日 K 收盤和參考價一樣 → 不記。
+      // A004：前一天有一根量是 0 的日 K（例如匯入的資料包）→ 前一天沒成交，不記。
       storage.enqueueBars([
         { table: 'bar', bar: dailyBar('SIM:A001', PREV_DAY, 52800) },
         { table: 'bar', bar: dailyBar('SIM:A002', '2026-08-25', 1) },
         { table: 'bar', bar: dailyBar('SIM:A003', PREV_DAY, ref3) },
+        { table: 'bar', bar: { ...dailyBar('SIM:A004', PREV_DAY, 1), volume: 0 } },
       ]);
       await storage.flush();
     },
@@ -137,6 +139,7 @@ test('伺服器剛啟動：看資料庫最後一根日 K，要正好是前一個
   assert.deepEqual((await h.storage.loadCorporateActions('SIM:A001')).map((a) => [a.tradingDay, a.prevClose, a.referencePrice]), [[EVENT_DAY, 52800, 50800]]);
   assert.deepEqual(await h.storage.loadCorporateActions('SIM:A002'), []);
   assert.deepEqual(await h.storage.loadCorporateActions('SIM:A003'), []);
+  assert.deepEqual(await h.storage.loadCorporateActions('SIM:A004'), [], '前一天的日 K 量是 0');
   await h.stop();
 });
 
