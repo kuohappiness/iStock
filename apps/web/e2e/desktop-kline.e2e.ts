@@ -77,6 +77,27 @@ test('DL-4-1 標題列：股名、代號、☆（自選股的小元件）、大�
   assert.deepEqual(errors, []);
 });
 
+test('標題列換股：☆ 跟著那一檔（不在自選股的空心、在的實心）；價格延遲由標題列回報（報價面板不在預設版面）', async () => {
+  const star = kline().locator('.kl-actions .wl-star');
+  assert.equal(await star.getAttribute('aria-pressed'), 'true', 'A002 在自選股');
+  const perfCount = () => page.evaluate(() => (JSON.parse(localStorage.getItem('istock.perf') ?? 'null') as { switches?: unknown[] } | null)?.switches?.length ?? 0);
+  const before = await perfCount();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('a010');
+  await page.waitForFunction(() => document.querySelector('dialog.palette [role=option]')?.getAttribute('data-instrument') === 'SIM:A010');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-code')?.textContent === 'A010');
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-actions .wl-star')?.getAttribute('aria-pressed') === 'false');
+  // 效能紀錄（每隔一陣子才存進裝置）：這次換股有價格延遲
+  await page.waitForFunction((n) => {
+    const r = JSON.parse(localStorage.getItem('istock.perf') ?? 'null') as { switches?: { priceMs: number | null }[] } | null;
+    const list = r?.switches ?? [];
+    return list.length > n && typeof list.at(-1)?.priceMs === 'number';
+  }, before, { timeout: 20_000 });
+  await pick(page, 'A002');
+  assert.equal(await star.getAttribute('aria-pressed'), 'true');
+});
+
 test('DL-4-1 第 7 點：點標題下面的「＋ 備註」寫備註，那一行寫全文；自選股清單股名旁出現小記號', async () => {
   const k = kline();
   await k.locator('.kl-note .wl-note-line').click();
@@ -130,6 +151,12 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
     assert.equal(now.close, await q.locator('[data-testid="quote-last"]').textContent());
     assert.equal(now.volume, grid['量（張）']);
     assert.match(now.date ?? '', /^2026\/12\/01 二$/, '今天（模擬行情的日子）');
+    // 標題列的漲跌和報價面板（參考價）一樣：點數不帶正負號、方向由三角形
+    const quoteDiff = (await q.locator('.qt-diff').textContent() ?? '').trim();
+    const head = k.locator('.kl-head');
+    assert.equal(await head.locator('.kl-diff').textContent(), quoteDiff.replace(/^[+-]/, ''));
+    assert.equal(await head.locator('.kl-diff').getAttribute('data-dir'), quoteDiff.startsWith('+') ? 'up' : quoteDiff.startsWith('-') ? 'down' : 'flat');
+    const change = await k.locator('[data-testid="kline-info"] .kl-info-change').evaluate((e) => ({ text: e.textContent, dir: e.getAttribute('data-dir') }));
     // 往左移到前一根：日期與值都換
     for (let left = x - 2; left > x - 40; left -= 2) {
       await page.mouse.move(left, chart.y + chart.height * 0.4);
@@ -139,6 +166,10 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
     }
     const before = await info();
     assert.match(before.date ?? '', /^2026\/11\/30 一$/, '前一天');
+    // 今天那一根的漲跌是和前一根的收盤比
+    const diff = Number(now.close) - Number(before.close);
+    assert.equal(change.text, Math.abs(diff).toFixed(2), `今天 ${now.close}、前一天 ${before.close}`);
+    assert.equal(change.dir, diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat');
     // 移開圖：回到最後一根
     await page.mouse.move(0, 0);
     await page.waitForFunction((s) => {
@@ -182,15 +213,34 @@ test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價�
   assert.ok(await dialog.locator('.ae-delete').isVisible(), '打開的是那一條（可以刪）');
   await dialog.locator('button', { hasText: '取消' }).click();
   await dialog.waitFor({ state: 'hidden' });
-  // 拖右軸縮放價格不算點一下（電腦版可以拖價格軸）
-  const count = await k.locator('.kl-tag-alert').count();
-  await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.5);
-  await page.mouse.down();
-  await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.6, { steps: 5 });
-  await page.mouse.up();
-  await page.waitForTimeout(300);
-  assert.equal(await dialog.isVisible(), false, '拖完沒有打開設提醒');
-  assert.equal(await k.locator('.kl-tag-alert').count(), count);
+  // 價格區間一直自動貼合（和手機一樣）：拖右軸、在圖上上下拖都不會改價格的比例，也不會打開設提醒；點成交量那一格的右軸也不開
+  await server.pause();
+  try {
+    await page.waitForTimeout(400);
+    const tagY = async () => (await k.locator('.kl-tag-last').boundingBox())!.y;
+    const y0 = await tagY();
+    await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.5, { steps: 5 });
+    await page.mouse.up();
+    await page.mouse.move(chart.x + chart.width * 0.5, chart.y + chart.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(chart.x + chart.width * 0.5, chart.y + chart.height * 0.6, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    assert.equal(await dialog.isVisible(), false, '拖完沒有打開設提醒');
+    assert.ok(Math.abs(await tagY() - y0) <= 1, '價格的比例沒變（現價標籤在同一個高度）');
+    const vol = (await k.locator('.kl-vol-label').boundingBox())!;
+    await page.mouse.click(chart.x + chart.width - 15, vol.y + 20);
+    await page.waitForTimeout(300);
+    assert.equal(await dialog.isVisible(), false, '成交量那一格的右軸不設提醒');
+  } finally {
+    await server.resume();
+  }
+  // 換到價位差很多的一檔：K 棒與現價標籤都在畫面裡
+  await pick(page, 'A001');
+  await page.waitForFunction(() => { const t = document.querySelector<HTMLElement>('[data-panel="kline"] .kl-tag-last'); return t && !t.hidden; });
+  await pick(page, 'A002');
 });
 
 test('第 6 點：K 線的「⋯」打開設定清單，「均線設定」打開這個週期的均線；Esc 收起、焦點回到「⋯」', async () => {
@@ -215,6 +265,12 @@ test('左下那組分頁的「⋯」：今日走勢那一頁有「均價線」�
   await page.waitForFunction(() => document.querySelector('[data-panel="intraday"]')?.classList.contains('ic-no-avg'));
   await page.keyboard.press('Escape');
   assert.equal(await menu.count(), 0, 'Esc 收起');
+  // 用鍵盤打開：焦點在第一個勾選框
+  await header.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('.dock-menu-item')?.getAttribute('data-item')), 'avg');
+  await page.keyboard.press('Escape');
+  assert.equal(await header.evaluate((b) => b === document.activeElement), true, 'Esc 回到「⋯」');
   await showTab(page, '五檔');
   assert.equal(await header.isVisible(), false, '五檔沒有選項：「⋯」不見');
   await showTab(page, '今日走勢');
@@ -243,6 +299,14 @@ test('DL-4-2 沒釘過的看到五個週期、看的是還原日；自己釘過�
       await p.reload();
       await k.locator('.kl-bar > button[data-mode]').first().waitFor({ state: 'attached' });
       assert.deepEqual(await shownModes(k), ['2m', '5m', '60m', '1d+adj'], `${phone ? '手機' : '電腦'}：照存的`);
+      if (phone) {
+        // 電腦版關掉的均價線不帶到手機（手機沒有「⋯」打開回來）
+        await p.evaluate(() => localStorage.setItem('istock.intraday', JSON.stringify({ avg: false })));
+        await p.reload();
+        await p.locator('[data-panel="intraday"]').first().waitFor({ state: 'attached' });
+        await p.waitForTimeout(300);
+        assert.equal(await p.locator('[data-panel="intraday"].ic-no-avg, [data-panel="intraday"] .ic-no-avg').count(), 0, '手機照樣畫均價線');
+      }
       assert.deepEqual(fresh.errors, []);
     } finally {
       await fresh.context.close();
