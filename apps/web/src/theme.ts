@@ -14,6 +14,8 @@ const OLD_THEME_KEY = 'istock.theme';
 let state: Appearance = { ...DEFAULT_APPEARANCE, colors: {} };
 let droppedItems = 0;
 let started = false;
+/** 手機的版面（app.ts 開機時決定）：數字字型照主題時用介面的字型（appearance.ts 的 computeTokens）。 */
+let phoneLayout = false;
 const listeners = new Set<() => void>();
 const dark = () => typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
 const isColor = (v: string) => typeof CSS !== 'undefined' && CSS.supports('color', v);
@@ -32,7 +34,7 @@ export function onAppearance(fn: () => void): () => void {
 
 function apply(): void {
   const theme = activeTheme();
-  const values = computeTokens(theme, state);
+  const values = computeTokens(theme, state, { phone: phoneLayout });
   const root = document.documentElement;
   for (const name of Object.keys(THEME_TOKENS) as (keyof typeof THEME_TOKENS)[]) {
     const value = values[name];
@@ -73,6 +75,14 @@ export function startAppearance(): void {
   if (typeof matchMedia === 'function') matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (state.mode === 'system') apply(); });
   addEventListener('storage', (e) => { if (e.key === APPEARANCE_KEY) { load(); apply(); } });
 }
+
+/** 版面定了是手機（app.ts，畫面掛上去之前）：照手機的字型規則重新套一次。 */
+export function setPhoneLayout(on: boolean): void {
+  if (phoneLayout === on) return;
+  phoneLayout = on;
+  apply();
+}
+export const isPhoneLayout = (): boolean => phoneLayout;
 
 /** 改外觀（設定頁）：馬上套用、存起來。 */
 export function setAppearance(change: (a: Appearance) => void): void {
