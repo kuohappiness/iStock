@@ -383,6 +383,10 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const reportOrder = () => { if (rowsGroup) context.watchlist.setShownOrder(rowsGroup, rows.map((r) => r.id)); };
   const renderRows = () => {
     if (drag.active()) { renderLater = true; return; }
+    // 焦點在某一列的 ↑↓（按了之後伺服器的新順序回來、整個重畫）：重畫後放回同一檔的同一個按鈕，可以接著按（第 2 輪查核 S5）
+    const focused = document.activeElement as HTMLElement | null;
+    const refocus = focused && body.contains(focused) && focused.closest('.wl-move-cell')
+      ? { id: focused.closest('tr')?.getAttribute('data-instrument'), cls: focused.className } : undefined;
     unwatch();
     for (const r of flashing) stopFlash(r);
     for (const r of rows) r.mini.dispose();
@@ -448,7 +452,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
           b.className = delta < 0 ? 'wl-move-up' : 'wl-move-down';
           b.textContent = text;
           b.setAttribute('aria-label', `${label} ${code}`);
-          b.addEventListener('click', () => moveBy(id, delta));
+          b.addEventListener('click', () => moveBy(id, delta, b));
           moveCell.append(b);
         }
         // 電腦、iPad：編輯時的 ×，一樣 10 秒內可以復原
@@ -499,6 +503,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     }
     body.replaceChildren(...rows.map((r) => r.tr));
     reportOrder();
+    markEnds();
+    if (refocus) rows.find((r) => r.id === refocus.id)?.tr.querySelector<HTMLElement>(`.${refocus.cls}`)?.focus({ preventScroll: true });
     // 有走勢簡圖的（手機、電腦打開了走勢簡圖）：列捲到畫面附近才去拿今天的分時（自選股很長時不一次拿幾百檔）
     if ((phone || prefs.spark) && typeof IntersectionObserver === 'function') {
       const byTr = new Map(rows.map((r) => [r.tr as Element, r]));
@@ -778,27 +784,43 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     onEnd: () => { if (renderLater && !disposed) { renderLater = false; renderRows(); } },
   });
 
+  /** 送出去、還沒回來的排序：這時 ↑↓ 先不動（同一個版本號連送兩次，第二次一定被擋，第 2 輪查核 S5）。 */
+  let reordering = 0;
+  /** 第一檔的往前、最後一檔的往後按了不會動：看起來是灰的（第 2 輪查核 S8）。 */
+  function markEnds(): void {
+    rows.forEach((r, i) => {
+      r.tr.querySelector('.wl-move-up')?.setAttribute('aria-disabled', String(i === 0));
+      r.tr.querySelector('.wl-move-down')?.setAttribute('aria-disabled', String(i === rows.length - 1));
+    });
+  }
   /** 畫面上的列已經照 order 排好：記下來、存到伺服器（被擋就照最新的清單畫回去）。 */
   function commitOrder(order: InstrumentId[]): void {
     const target = rowsGroup;
     if (!target) return;
     const byId = new Map(rows.map((r) => [r.id, r]));
     rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
+    markEnds();
+    reordering++;
+    root.classList.add('wl-reordering');
     void context.watchlist.reorder(target, groupRevision, order).then((r) => {
+      if (--reordering === 0) root.classList.remove('wl-reordering');
       note.textContent = r.ok ? '' : reasonText(r.reason);
       if (!r.ok && rowsGroup === target) renderRows();
     });
   }
   /** 編輯時的 ↑↓：那一檔和前一檔（或後一檔）對調；頭尾不動。 */
-  function moveBy(id: InstrumentId, delta: -1 | 1): void {
-    if (!editing || rowsAuto || drag.active()) return;
+  function moveBy(id: InstrumentId, delta: -1 | 1, button: HTMLElement): void {
+    if (!editing || rowsAuto || drag.active() || reordering) return;
     const order = rows.map((r) => r.id);
     const i = order.indexOf(id);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
     [order[i], order[j]] = [order[j]!, order[i]!];
     const byId = new Map(rows.map((r) => [r.id, r]));
+    const hadFocus = document.activeElement === button;
     body.append(...order.map((x) => byId.get(x)!.tr));
+    // 搬動列會讓焦點掉：放回去
+    if (hadFocus) button.focus({ preventScroll: true });
     commitOrder(order);
     reportOrder();
   }

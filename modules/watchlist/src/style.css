@@ -332,6 +332,8 @@
 .wl-desk-table .wl-move-cell { width: 44px; white-space: nowrap; }
 .wl-move-cell button { width: 20px; height: 20px; min-height: 0; padding: 0; border: none; background: none; color: var(--muted); font-size: var(--fs-sm); }
 .wl-move-cell button:hover { color: var(--text); background: var(--control-bg); }
+.wl-move-cell button[aria-disabled="true"], .wl-reordering .wl-move-cell button { opacity: 0.35; cursor: default; }
+.wl-move-cell button[aria-disabled="true"]:hover { background: none; color: var(--muted); }
 /* 電腦版的群組管理：每一組一行（名稱、檔數、即時設定、↑ ↓、刪除），展開的即時設定在下一行；放不下時版面暫時加寬左欄 */
 .wl:not(.wl-phone) .wl-group { display: grid; grid-template-columns: minmax(80px, 1fr) repeat(6, auto); gap: var(--space-xs) var(--space-sm); }
 .wl:not(.wl-phone) .wl-group-live { grid-column: 1 / -1; }
@@ -379,6 +381,9 @@
 /* 橫式的編輯：左邊那一欄加寬、用滿整個高度（自己上下捲），「自選股 ＋ ⋯ 完成」那一行黏在最上面（第 3 段第 1 輪查核 M2） */
 .wl.wl-h.editing { grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); grid-template-areas: "head auto" "head scroll" "head scroll"; }
 .wl-h.editing > .wl-keys { display: none; }
+/* 橫式編輯時：群組那一列（群組一個一行、會很長）不釘在上面，裡面的東西不壓扁，放不下就整欄一起上下捲，群組管理不會被蓋住（第 2 輪查核 N1） */
+.wl.wl-h:not(.wl-phone).editing .wl-bar { position: static; }
+.wl-h > .wl-head > * { flex: none; }
 
 .wl-h > .wl-auto-bar { grid-area: auto; }
 .wl-h > .wl-scroll { grid-area: scroll; min-height: 0; }

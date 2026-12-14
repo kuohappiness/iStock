@@ -63,8 +63,10 @@ export function savePrefs(store: PrefsStore | undefined, change: Partial<DeskPre
   let current: { prefs: DeskPrefs; newer: boolean } = { prefs: { ...DEFAULT_PREFS }, newer: false };
   try { current = readPrefs(store?.getItem(PREFS_STORE) ?? null); } catch { /* 用預設 */ }
   const next = { ...loadPrefs(store), ...change };
-  if (store) pageCopy.set(store, next); else noStoreCopy = next;
-  if (!current.newer) try { store?.setItem(PREFS_STORE, writePrefs(next)); } catch { /* 存不了：這次照樣換 */ }
+  // 存得進去就照存檔（別的視窗之後改的也讀得到）；存不進去才留這一頁的一份（第 2 輪查核 S6）
+  let stored = false;
+  if (!current.newer && store) try { store.setItem(PREFS_STORE, writePrefs(next)); stored = true; } catch { /* 存不了：這次照樣換 */ }
+  if (stored) { if (store) pageCopy.delete(store); } else if (store) pageCopy.set(store, next); else noStoreCopy = next;
   for (const l of [...listeners]) l(next);
   return next;
 }
