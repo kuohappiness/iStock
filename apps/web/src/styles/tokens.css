@@ -30,9 +30,10 @@
   --up: #ff4040;
   --down: #1fd17a;
   --flat: #e6e6e6;
-  --limit-up: #ff4040;
-  --limit-down: #1fd17a;
-  --on-limit: #000000;
+  /* 漲停、跌停：自選股成交價那一格整格的底色，字用 --on-limit（對比要過 4.5）。 */
+  --limit-up: #e0201c;
+  --limit-down: #0a7d43;
+  --on-limit: #ffffff;
   --stale: #8c8c8c;
   /* 閃色：真的成交、成交價變了時，那一格的底色換成這個、字換成 --on-flash，--flash-duration 之後拿掉（0 是不閃）。 */
   --flash-up: rgba(255, 64, 64, 0.3);

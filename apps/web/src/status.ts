@@ -1,11 +1,12 @@
 // 頂端一行右邊的連線狀態（docs/plans/ui-design.md〈手機版（談定的樣子）〉〈電腦版（談定的樣子）〉的頂端一行）：
 // 手機和電腦寫法一樣（docs/tasks/desktop-layout.md DL-2-2），只差正常時電腦寫「即時連線」、手機寫「即時」（草稿 P04、P07）。
+// 手機正常、休市時不顯示（只給讀螢幕念），連線有狀況才浮出來（使用者 2026-12-14）。
 import type { ConnectionState } from '@istock/sdk';
 
 export interface TopStatus { text: string; tone: 'ok' | 'quiet' | 'warn' | 'bad'; clock: boolean }
 
 /**
- * 平常是小圓點加「即時」、不搶眼，斷線一定要明顯（紅字）。clock 是要不要接著寫時間：
+ * 電腦版平常是小圓點加「即時連線」、不搶眼（手機平常不顯示），斷線一定要明顯（紅字）。clock 是要不要接著寫時間：
  * 只有連上伺服器、行情正常時寫，斷線時的時間是舊的、不寫。desktop 是電腦版（正常時寫「即時連線」）。
  */
 export function topStatus(state: ConnectionState, desktop = false): TopStatus {

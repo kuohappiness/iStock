@@ -1,9 +1,9 @@
-<!-- 外框：頂端一行（連線狀態一直顯示，5a 第 2 點）、看盤的版面與其他頁面（用網址的 # 切換）。
+<!-- 外框：頂端一行（電腦版連線狀態一直顯示，5a 第 2 點；手機只在有狀況時浮出）、看盤的版面與其他頁面（用網址的 # 切換）。
      到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（alert-toast.ts）。
      電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數的位置（還沒接資料，空著）、中間的搜尋框、
      右邊連線狀態與時間、設定齒輪、鎖頭；不放提醒鈴鐺（還沒看過的數字寫在左下「到價提醒」分頁的標籤上，由那個面板自己寫）。
      效能紀錄與關於從設定頁進去；加面板、預設版面在編輯版面時頂端一行下面多出來的那一條。
-     手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方只有一行（左邊留給加權指數，右邊是連線狀態與時間），
+     手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方平常不佔一行、不寫時間；連線有狀況才在右上角浮出小標籤（左邊留給加權指數），
      換頁、搜尋、提醒、設定都在底部快捷列；還沒看過的提醒數寫在快捷列「提醒」那一格的右上角。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
@@ -114,8 +114,9 @@
         dispose = layout.dispose;
       });
     }
-    tick();
-    const timer = setInterval(tick, 1000);
+    // 時間只有電腦版的頂端一行寫（手機不寫：手機本來就看得到時間，使用者 2026-12-14）
+    if (!phone) tick();
+    const timer = phone ? undefined : setInterval(tick, 1000);
     // 到價的提示（alert-toast.ts）：手機從底部快捷列上方浮出；電腦浮在左下角（到價提醒那一頁的上面），「查看」切到那一檔與那一頁
     const toast = createAlertToast({
       alerts: center.alerts,
@@ -165,11 +166,12 @@
   {#if phone}
   <header class="topbar phone-top">
     <span class="pt-index" aria-hidden="true"></span>
-    <span class="pt-status" role="status" aria-label="連線狀態" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
-      <span class="pt-dot" aria-hidden="true"></span>
+    <!-- 看得到的小標籤平常藏著；讀螢幕用的狀態另外一直在（斷線、恢復都念得到） -->
+    <span class="pt-status" aria-hidden="true" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
+      <span class="pt-dot"></span>
       <span class="pt-text">{top.text}</span>
-      {#if top.clock}<span class="pt-clock num">{clock}</span>{/if}
     </span>
+    <span class="sr-only" role="status" aria-label="連線狀態">{top.text}</span>
     <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
   </header>
   {:else}

@@ -55,8 +55,8 @@ export const TOKEN_LABELS: Readonly<Partial<Record<ThemeToken, string>>> = {
   '--chart-ma-2': '均線（第 2 條）', '--chart-ma-3': '均線（第 3 條）', '--chart-ma-4': '均線（第 4 條）', '--chart-ma-5': '均線（第 5 條）', '--chart-ma-6': '均線（第 6 條）', '--chart-ma-7': '均線（第 7 條）', '--chart-ma-8': '均線（第 8 條）',
 };
 
-/** 設定頁不列取色器的：還沒有畫面在用（漲停、跌停的底色要等報價、自選股標漲跌停時才用得到），改了看不到變化（審查的小 5）。 */
-export const UNUSED_TOKENS: readonly ThemeToken[] = ['--limit-up', '--limit-down', '--on-limit'];
+/** 設定頁不列取色器的：還沒有畫面在用、改了看不到變化（審查的小 5）。漲停、跌停的底色已經用在自選股的成交價那一格，現在沒有。 */
+export const UNUSED_TOKENS: readonly ThemeToken[] = [];
 
 /** 「漲紅跌綠 ⇄ 漲綠跌紅」一起對調的變數（五檔的買價用 --up、賣價用 --down，跟著換）。 */
 export const UP_DOWN_PAIRS: readonly (readonly [ThemeToken, ThemeToken])[] = [
@@ -180,6 +180,8 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   ...TEXTS.flatMap((text) => BACKS.map((back) => ({ text, back }))),
   { text: '--text-strong', back: '--control-bg' }, { text: '--on-danger', back: '--danger-bg' },
   { text: '--chart-text', back: '--chart-bg' },
+  // 自選股漲停、跌停時成交價那一格：底色整格填滿、字反白
+  { text: '--on-limit', back: '--limit-up' }, { text: '--on-limit', back: '--limit-down' },
   ...(['--flash-up', '--flash-down'] as const).flatMap((back) => (['--panel', '--selected-bg'] as const).map((under) => ({ text: '--on-flash' as const, back, under }))),
 ];
 
