@@ -1068,6 +1068,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     });
     status.textContent = '';
     label();
+    // 排著重畫時 setPad 沒重寫看到的日期（查核 R4-S4）
+    markEdges();
     scheduleLines();
     tags.update();
   };
