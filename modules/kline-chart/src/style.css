@@ -102,3 +102,5 @@
 .kl-info-pct { margin-right: var(--space-sm); }
 .kl-vol-label { position: absolute; left: var(--space-md); z-index: 3; pointer-events: none; font-size: var(--fs-sm); color: var(--muted); }
 .kl:not(.kl-phone) .kl-tag { font-size: calc(var(--chart-font-size) * 0.92); }
+.kl-flags { font-size: var(--fs-sm); color: var(--warn); }
+.kl-flags:empty { display: none; }

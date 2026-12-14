@@ -1,11 +1,12 @@
 // 電腦版 K 線的標題列（docs/tasks/desktop-layout.md 第 4 段第 1、7 點，草稿 P07）：報價面板拿掉之後，這一檔的資訊都在這一行。
-// - 左邊：股名、代號（灰）、別的模組交來的小元件（instrumentActions，例如自選股的 ☆）、大字成交價、三角形漲跌點數與漲跌幅、昨收。
+// - 左邊：股名、代號（灰）、別的模組交來的小元件（instrumentActions，例如自選股的 ☆）、大字成交價、三角形漲跌點數與漲跌幅、昨收；
+//   試撮、快照、不是即時的時候在最後寫一小段字（原本報價面板寫的）。
 //   右邊的週期列與「⋯」由 index.ts 接在後面。
 // - 下面一整行留給別的模組（instrumentNote，例如自選股的備註）；沒有模組放東西時那一行不佔高度。
 // - 這裡只留位置、換股票時告訴小元件，不認得 ☆ 與備註的規則（模組原子化）。
 // - 價格寫進畫面在 requestAnimationFrame 的回呼裡，換股後第一次寫好回報效能紀錄（和原本的報價面板一樣，價格延遲才量得到）。
 // 手機不用這個：手機個股頁的標題與價格是報價面板（modules/quote）。
-import { change, formatPrice } from '@istock/sdk';
+import { change, formatClock, formatPrice } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
 export interface KlineHead {
@@ -31,6 +32,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   const refBox = el('span', 'kl-ref', title);
   el('span', 'kl-ref-label', refBox).textContent = '昨收';
   const ref = el('span', 'kl-ref-value num', refBox);
+  // 價格不是一般的成交時寫出來（和原本的報價面板一樣）：試撮、用快照（幾點幾分的）、資料不是即時的
+  const flags = el('span', 'kl-flags', title);
   const note = el('div', 'kl-note');
   const widgets = context.widgets('instrumentActions', actions);
   const noteWidgets = context.widgets('instrumentNote', note);
@@ -61,6 +64,11 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     for (const e of [last, diff, pct]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
     put(ref, q?.referencePrice === undefined ? '—' : formatPrice(q.referencePrice, d));
     element.classList.toggle('stale', q !== undefined && !q.live);
+    const notes: string[] = [];
+    if (q?.trial) notes.push('試撮');
+    if (q?.fromSnapshot && q.ts !== undefined) notes.push(`快照 ${formatClock(q.ts, id)}`);
+    if (q && !q.live) notes.push('資料不是即時的');
+    put(flags, notes.join('・'));
     if (pendingPerf && q?.last !== undefined) {
       pendingPerf = false;
       context.perf.priceWritten(id, q.ts, startedAt);
