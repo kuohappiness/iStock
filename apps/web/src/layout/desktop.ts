@@ -79,21 +79,28 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
    * 編輯時暫時加寬（使用者 2026-12-14：自選股編輯時群組管理擠成好幾行，要自動加寬、完成後還原）：記下那一塊原本的寬，
    * 加寬時不存檔（重新整理或當掉時存的還是原本的寬），還原後照常存。換排法時面板整個重建，記的也丟掉。
    */
-  let widened: { group: string; width: number } | undefined;
+  /** 每一塊加寬前原本的寬（以面板代號記：兩塊自選股各自編輯、各自還原；第 3 段第 2 輪查核 S2）。 */
+  const widened = new Map<string, { group: string; width: number }>();
   const widen = (panelId: string, width?: number) => {
     if (width === undefined) {
-      const was = widened;
+      const was = widened.get(panelId);
       if (!was) return;
-      widened = undefined;
+      widened.delete(panelId);
       api.getGroup(was.group)?.api.setSize({ width: was.width });
       save();
       return;
     }
     const group = api.getPanel(panelId)?.group;
-    if (!group || (!widened && group.width >= width)) return;
-    widened ??= { group: group.id, width: group.width };
-    if (widened.group !== group.id) return;
-    group.api.setSize({ width: Math.max(width, widened.width) });
+    const was = widened.get(panelId);
+    if (!group || (was && was.group !== group.id) || (!was && group.width >= width)) return;
+    if (!was) widened.set(panelId, { group: group.id, width: group.width });
+    group.api.setSize({ width: Math.max(width, widened.get(panelId)!.width) });
+  };
+  /** 全部還原（換排法前：面板要重建了，不會再叫還原）。 */
+  const unwidenAll = () => {
+    const all = [...widened.values()];
+    widened.clear();
+    for (const w of all) api.getGroup(w.group)?.api.setSize({ width: w.width });
   };
   const placeFor = (panelId: string): PanelPlace => ({ shape: requestShape, current: () => shape, widen: (w) => widen(panelId, w) });
   const api = createDockview(element, {
@@ -186,7 +193,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
 
   let writable = true;
   const save = () => {
-    if (!writable || widened) return;
+    if (!writable || widened.size) return;
     try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON(), shape, other)); } catch { /* 存不了也照常 */ }
   };
 
@@ -197,24 +204,36 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
    */
   type GridNode = { type: 'leaf' | 'branch'; data: unknown; size: number };
   type Pin = { bottom: string; height: number; right?: string; width?: number };
-  const lastLeaf = (n: GridNode): string => (n.type === 'leaf' ? (n.data as { id: string }).id : lastLeaf((n.data as GridNode[]).at(-1)!));
+  const kids = (n: GridNode) => n.data as GridNode[];
+  const leafId = (n: GridNode) => (n.data as { id: string }).id;
+  /**
+   * 要設回大小的那一塊，一定要「直接」在那一層底下（對一塊 setSize 改的是它在自己那一層的大小）：
+   * 那一層本身是一塊就用它，不然用它底下任一個直接的一塊；都沒有就不設（退回 dockview 的預設；第 2 輪查核 N2）。
+   */
+  const directLeaf = (n: GridNode): string | undefined => (n.type === 'leaf' ? leafId(n) : (() => { const l = kids(n).find((c) => c.type === 'leaf'); return l ? leafId(l) : undefined; })());
   const pinOf = (dock: unknown): Pin | undefined => {
     try {
       const grid = (dock as { grid?: { root?: GridNode; orientation?: string } }).grid;
       let root = grid?.root;
       let vertical = grid?.orientation === 'VERTICAL';
       // 只有一個孩子的外層（dockview 加在下面時常留一層）往裡走，每走一層方向換一次
-      while (root?.type === 'branch' && (root.data as GridNode[]).length === 1 && (root.data as GridNode[])[0]!.type === 'branch') {
-        root = (root.data as GridNode[])[0];
+      while (root?.type === 'branch' && kids(root).length === 1 && kids(root)[0]!.type === 'branch') {
+        root = kids(root)[0];
         vertical = !vertical;
       }
-      if (!root || root.type !== 'branch' || !vertical) return undefined;
-      const rows = root.data as GridNode[];
+      if (!root || root.type !== 'branch') return undefined;
+      // 最外層是左右排（例如編輯版面按「加入」加在最右邊一欄）：找第一個上下分成兩列以上的那一欄（第 2 輪查核 S1）
+      if (!vertical) root = kids(root).find((c) => c.type === 'branch' && kids(c).length >= 2);
+      if (!root) return undefined;
+      const rows = kids(root);
       const row = rows.at(-1);
       if (!row || rows.length < 2) return undefined;
-      const pin: Pin = { bottom: lastLeaf(row), height: row.size };
-      const cols = row.type === 'branch' ? (row.data as GridNode[]) : [];
-      if (cols.length >= 2) { pin.right = lastLeaf(cols.at(-1)!); pin.width = cols.at(-1)!.size; }
+      const bottom = directLeaf(row);
+      if (bottom === undefined) return undefined;
+      const pin: Pin = { bottom, height: row.size };
+      const cols = row.type === 'branch' ? kids(row) : [];
+      const right = cols.length >= 2 ? directLeaf(cols.at(-1)!) : undefined;
+      if (right !== undefined) { pin.right = right; pin.width = cols.at(-1)!.size; }
       return pin;
     } catch {
       return undefined;
@@ -275,7 +294,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     wanted = undefined;
     if (!next || next === shape) return;
     // 暫時加寬的先還原再記（面板要重建了，不會再叫還原）
-    if (widened) { const was = widened; widened = undefined; api.getGroup(was.group)?.api.setSize({ width: was.width }); }
+    unwidenAll();
     other[shape] = api.toJSON();
     shape = next;
     const saved = other[next];
