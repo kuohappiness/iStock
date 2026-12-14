@@ -113,7 +113,12 @@ const rowsLive = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr
 /** 每一列都即時、都沒有標示。 */
 const allLive = async () => { const rows = await rowsLive(); return rows.length > 0 && rows.every((r) => r.realtime === 'true' && r.snap === ''); };
 /** 這台自己訂了逐筆的（正在看的個股、最近看過、預先載入）：那一檔一定是即時的。 */
-const ownLive = () => new Set(sent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose !== 'watchlist').flatMap((m) => m.instruments as string[]));
+const ownLive = () => new Set(sent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose !== 'watchlist' && m.purpose !== 'preload').flatMap((m) => m.instruments as string[]));
+/**
+ * 滑鼠停在某一列上預先拿的（preload）：排在名額的最後面，即時或快照看名額，兩種都對。
+ * 電腦版編輯時群組管理會加寬、改高，點完按鈕滑鼠可能剛好停在列上（電腦版第 3 段）。
+ */
+const preloaded = () => new Set(sent.filter((m) => m.type === 'subscribe' && m.purpose === 'preload').flatMap((m) => m.instruments as string[]));
 const rowIds = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument));
 
 async function waitFor(cond: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
@@ -143,7 +148,7 @@ test('WL-2-4 裝置只訂正在看的群組：開 App 時只訂第一組；換�
   const first = new Set(ids(1).map((id) => `snapshot|${id}|regular`));
   const third = new Set(ids(21).map((id) => `snapshot|${id}|regular`));
   // 正在看的個股（K 線、報價面板）自己訂了那一檔：照樣推過來，不算
-  const own = new Set([...ownLive()].map((id) => `snapshot|${id}|regular`));
+  const own = new Set([...ownLive(), ...preloaded()].map((id) => `snapshot|${id}|regular`));
   const later = received.slice(mark).filter((m) => m.type === 'data' && !own.has(m.stream as string));
   assert.deepEqual([...new Set(later.filter((m) => first.has(m.stream as string)).map((m) => m.stream))], [], '第一組不再推過來');
   assert.ok(later.some((m) => third.has(m.stream as string)), '第三組有推過來');
@@ -171,9 +176,10 @@ test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時�
   // 這台自己訂了逐筆的那一檔（選著的個股）照樣是即時的；其他每一列標「快照」
   const marked = async () => {
     const own = ownLive();
+    const pre = preloaded();
     const ids = await rowIds();
     const rows = await rowsLive();
-    return rows.every((r, i) => (own.has(ids[i]!) ? r.realtime === 'true' && r.snap === '' : r.realtime === 'false' && /^快照( \d\d:\d\d)?$/.test(r.snap)))
+    return rows.every((r, i) => (own.has(ids[i]!) ? r.realtime === 'true' && r.snap === '' : pre.has(ids[i]!) || (r.realtime === 'false' && /^快照( \d\d:\d\d)?$/.test(r.snap))))
       && rows.filter((r) => r.snap).length >= 8;
   };
   await waitFor(marked, `沒有即時的每一列標出「快照 10:xx」（${JSON.stringify(await rowsLive())}）`);
