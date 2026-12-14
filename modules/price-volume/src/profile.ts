@@ -25,3 +25,24 @@ export function nearestRow(rows: readonly PriceRow[], price: number | undefined)
   for (let i = 1; i < rows.length; i++) if (Math.abs(rows[i]!.price - price) < Math.abs(rows[best]!.price - price)) best = i;
   return best;
 }
+
+/**
+ * 拿到的今天的分 K（fetched）和手上推播先到的（held）合起來（審查 1、2）：
+ * - 手上的交易日比拿到的新（換日時拿到的還是前一天）：拿到的不要，留手上的。
+ * - 不然以拿到的為準（重連後重拿時，斷線那一分鐘手上的是半根，伺服器的才完整），
+ *   手上只留同一個交易日、比拿到的最後一根還晚的那幾分鐘。
+ */
+export function mergeMinutes(held: Iterable<Bar>, fetched: readonly Bar[]): { minutes: Map<number, Bar>; day: string | undefined } {
+  const mine = [...held];
+  const latest = fetched.at(-1)?.tradingDay;
+  const heldDay = mine.reduce<string | undefined>((d, b) => (d === undefined || b.tradingDay > d ? b.tradingDay : d), undefined);
+  const minutes = new Map<number, Bar>();
+  if (latest === undefined || (heldDay !== undefined && heldDay > latest)) {
+    for (const b of mine) if (b.tradingDay === heldDay) addMinute(minutes, b);
+    return { minutes, day: heldDay };
+  }
+  let last = -Infinity;
+  for (const b of fetched) if (b.tradingDay === latest) { addMinute(minutes, b); if (b.interval === '1m') last = Math.max(last, b.start); }
+  for (const b of mine) if (b.tradingDay === latest && b.start > last) addMinute(minutes, b);
+  return { minutes, day: latest };
+}

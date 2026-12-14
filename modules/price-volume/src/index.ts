@@ -5,7 +5,7 @@
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播；最多 0.5 秒重畫一次。
 import { change, formatLots, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
-import { addMinute, nearestRow, profile } from './profile.ts';
+import { addMinute, mergeMinutes, nearestRow, profile } from './profile.ts';
 
 /** 💡 最多多久重畫一次（毫秒）。 */
 const REDRAW_MS = 500;
@@ -21,9 +21,10 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
   note.title = '用每分鐘的收盤價估的：那一分鐘的量都算在收盤價上';
   note.setAttribute('aria-label', note.title);
   el('span', 'pvp-h-vol', head).textContent = '張數';
+  // 沒有成交時的那一句放在清單上面（清單撐滿剩下的高度，放下面會貼在最底）
+  const empty = el('div', 'pvp-empty', root);
   const list = el('div', 'pvp-rows', root);
   list.setAttribute('role', 'list');
-  const empty = el('div', 'pvp-empty', root);
   empty.textContent = '還沒有今天的成交';
   empty.hidden = true;
 
@@ -66,7 +67,8 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
       const dir = change(r.price, q?.referencePrice)?.direction ?? 'flat';
       if (price.dataset.dir !== dir) price.dataset.dir = dir;
       bar.style.width = `${Math.max(2, (r.volume / max) * 100)}%`;
-      const lots = formatLots(r.volume);
+      // 不到一張（零股）的價位寫 <1，不寫 0
+      const lots = r.volume > 0 && r.volume < 1000 ? '<1' : formatLots(r.volume);
       if (vol.textContent !== lots) vol.textContent = lots;
       row.classList.toggle('cur', i === at);
       row.setAttribute('aria-current', String(i === at));
@@ -95,13 +97,10 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
     loaded = false;
     void context.data.intraday(id).then((bars) => {
       if (mine !== token) return;
-      const latest = bars.at(-1)?.tradingDay;
-      // 拿的時候推播已經先到的那幾分鐘留著（比較新）
-      const later = [...minutes.values()].filter((b) => latest === undefined || b.tradingDay === latest);
-      minutes = new Map();
-      for (const b of bars) if (b.tradingDay === latest) addMinute(minutes, b);
-      for (const b of later) addMinute(minutes, b);
-      day = latest ?? day;
+      // 拿的時候推播已經先到、比拿到的還晚的那幾分鐘留著；其他以拿到的為準（profile.ts mergeMinutes）
+      const merged = mergeMinutes(minutes.values(), bars);
+      minutes = merged.minutes;
+      day = merged.day ?? day;
       loaded = true;
       schedule();
     }, () => { if (mine === token) { loaded = true; schedule(); } });

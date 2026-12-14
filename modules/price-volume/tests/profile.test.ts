@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Bar } from '@istock/sdk';
-import { addMinute, nearestRow, profile } from '../src/profile.ts';
+import { addMinute, mergeMinutes, nearestRow, profile } from '../src/profile.ts';
 
 const bar = (start: number, close: number, volume: number, interval = '1m'): Bar => ({ instrument: 'SIM:X', interval, start, open: close, high: close, low: close, close, volume, tradingDay: '2026-12-01' } as Bar);
 
@@ -30,4 +30,28 @@ test('現在的成交價那一列：剛好有就是那一列，沒有就取最�
   assert.equal(nearestRow(rows, 2000), 0);
   assert.equal(nearestRow(rows, undefined), -1);
   assert.equal(nearestRow([], 1000), -1);
+});
+
+const on = (b: Bar, tradingDay: string): Bar => ({ ...b, tradingDay } as Bar);
+
+test('拿到的和手上的合起來：重連後斷線那一分鐘以伺服器拿到的為準，只留比拿到的還晚的推播（審查 1）', () => {
+  const held = [bar(1, 1000, 1000), bar(2, 1005, 500), bar(3, 1010, 700)];
+  const fetched = [bar(1, 1000, 1000), bar(2, 1005, 2500)];
+  const { minutes, day } = mergeMinutes(held, fetched);
+  assert.equal(day, '2026-12-01');
+  assert.deepEqual([...minutes.values()].map((b) => [b.start, b.volume]), [[1, 1000], [2, 2500], [3, 700]]);
+});
+
+test('換日時拿到的還是前一天、推播已經是新的一天：留推播的，拿到的不要（審查 2）', () => {
+  const held = [on(bar(10, 1020, 300), '2026-12-02')];
+  const fetched = [bar(1, 1000, 1000), bar(2, 1005, 2500)];
+  const { minutes, day } = mergeMinutes(held, fetched);
+  assert.equal(day, '2026-12-02');
+  assert.deepEqual([...minutes.keys()], [10]);
+  // 拿到的已經是新的一天：前一天手上的丟掉
+  const next = mergeMinutes([bar(1, 1000, 1000)], [on(bar(10, 1020, 300), '2026-12-02')]);
+  assert.equal(next.day, '2026-12-02');
+  assert.deepEqual([...next.minutes.keys()], [10]);
+  // 什麼都沒拿到：留手上的
+  assert.deepEqual([...mergeMinutes([bar(1, 1000, 1000)], []).minutes.keys()], [1]);
 });
