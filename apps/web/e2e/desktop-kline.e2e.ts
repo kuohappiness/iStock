@@ -71,7 +71,7 @@ test('DL-4-1 標題列：股名、代號、☆（自選股的小元件）、大�
   assert.match(await k.locator('.kl-vol-label').textContent() ?? '', /^成交量 [\d,]+$/);
   const chart = (await k.locator('.kl-chart').boundingBox())!;
   const vol = (await k.locator('.kl-vol-label').boundingBox())!;
-  assert.ok(vol.y > chart.y + chart.height * 0.6 && vol.y < chart.y + chart.height, `成交量那一格在下面（${vol.y}／${chart.y}+${chart.height}）`);
+  assert.ok(vol.y > chart.y + chart.height * 0.75 && vol.y < chart.y + chart.height * 0.84, `成交量那一格在下面、約 K 線的五分之一高（${vol.y}／${chart.y}+${chart.height}）`);
   // 右軸的現價標籤（和手機一樣，tags.ts）
   assert.ok(await k.locator('.kl-tag-last').isVisible(), '右軸有現價標籤');
   assert.deepEqual(errors, []);
@@ -170,6 +170,14 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
     const diff = Number(now.close) - Number(before.close);
     assert.equal(change.text, Math.abs(diff).toFixed(2), `今天 ${now.close}、前一天 ${before.close}`);
     assert.equal(change.dir, diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat');
+    // 還原日：除權息以前的 K 棒乘上因子是小數，資訊列照樣寫兩位小數（第二輪查核 N1）
+    for (let f = 0.05; f < 0.9; f += 0.1) {
+      await page.mouse.move(chart.x + chart.width * f, chart.y + chart.height * 0.4);
+      await page.waitForTimeout(50);
+      const v = await info();
+      const changeText = await k.locator('[data-testid="kline-info"] .kl-info-change').textContent();
+      for (const s of [v.open, v.high, v.low, v.close, changeText]) assert.match(s ?? '', /^\d+\.\d\d$/, `${v.date} 的資訊列：${JSON.stringify(v)} ${changeText}`);
+    }
     // 移開圖：回到最後一根
     await page.mouse.move(0, 0);
     await page.waitForFunction((s) => {

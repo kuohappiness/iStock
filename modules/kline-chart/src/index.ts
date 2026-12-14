@@ -599,6 +599,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (phone) chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
   else {
     chart.priceScale('vol', 1).applyOptions({ scaleMargins: { top: 0.15, bottom: 0 } });
+    // K 線那一格也要寫明 1：圖表庫預設的比例不是 1，只設成交量那一格會變成約 1：10（第二輪查核 S1）
+    chart.panes()[0]?.setStretchFactor(1);
     chart.panes()[1]?.setStretchFactor(VOLUME_STRETCH);
   }
   const lineOptions = { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false } as const;
