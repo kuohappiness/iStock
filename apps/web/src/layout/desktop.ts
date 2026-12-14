@@ -170,6 +170,48 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON(), shape, other)); } catch { /* 存不了也照常 */ }
   };
 
+  /**
+   * 橫式那一套怎麼伸縮（第 3 段第 1 輪查核 M3）：dockview 每一列、每一欄都是最後一塊伸縮（直式剛好是 K 線），
+   * 橫式的 K 線在最上面，要反過來：最下面那一列保持高度、那一列最右邊一塊保持寬度，伸縮的是 K 線與自選股。
+   * 從版面的 JSON 讀那一列與那一塊（版面不認得 K 線，只看位置），排完再把它們設回原本的大小。
+   */
+  type GridNode = { type: 'leaf' | 'branch'; data: unknown; size: number };
+  type Pin = { bottom: string; height: number; right?: string; width?: number };
+  const lastLeaf = (n: GridNode): string => (n.type === 'leaf' ? (n.data as { id: string }).id : lastLeaf((n.data as GridNode[]).at(-1)!));
+  const pinOf = (dock: unknown): Pin | undefined => {
+    try {
+      const grid = (dock as { grid?: { root?: GridNode; orientation?: string } }).grid;
+      let root = grid?.root;
+      let vertical = grid?.orientation === 'VERTICAL';
+      // 只有一個孩子的外層（dockview 加在下面時常留一層）往裡走，每走一層方向換一次
+      while (root?.type === 'branch' && (root.data as GridNode[]).length === 1 && (root.data as GridNode[])[0]!.type === 'branch') {
+        root = (root.data as GridNode[])[0];
+        vertical = !vertical;
+      }
+      if (!root || root.type !== 'branch' || !vertical) return undefined;
+      const rows = root.data as GridNode[];
+      const row = rows.at(-1);
+      if (!row || rows.length < 2) return undefined;
+      const pin: Pin = { bottom: lastLeaf(row), height: row.size };
+      const cols = row.type === 'branch' ? (row.data as GridNode[]) : [];
+      if (cols.length >= 2) { pin.right = lastLeaf(cols.at(-1)!); pin.width = cols.at(-1)!.size; }
+      return pin;
+    } catch {
+      return undefined;
+    }
+  };
+  const applyPin = (pin: Pin | undefined) => {
+    if (!pin) return;
+    api.getGroup(pin.bottom)?.api.setSize({ height: pin.height });
+    if (pin.right !== undefined && pin.width !== undefined) api.getGroup(pin.right)?.api.setSize({ width: pin.width });
+  };
+  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式照上面的規則。 */
+  const fit = (w: number, h: number) => {
+    const pin = shape === 'wide' ? pinOf(api.toJSON()) : undefined;
+    api.layout(w, h);
+    applyPin(pin);
+  };
+
   /** 讀一份存的版面：讀不懂、讀完一塊都沒有的回 false（呼叫的地方改用預設）。拿掉了認不得的面板時 dropped 設成 true。 */
   let dropped = false;
   const load = (dock: object): boolean => {
@@ -178,6 +220,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       // 在設定頁重新整理時看盤區藏著、大小是 0：先照視窗大小排，不然照 0 讀進來、不照比例分的左欄回不來（第 1 輪 M1）
       if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
       api.fromJSON(dock as Parameters<DockviewApi['fromJSON']>[0]);
+      // fromJSON 照存的大小建好再排到現在的大小（最後一塊伸縮）：橫式把下面那一列設回存的大小
+      if (shape === 'wide') applyPin(pinOf(dock));
       // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
       const unknown = api.panels.filter((p) => !known(p.api.component));
       for (const p of unknown) api.removePanel(p);
@@ -224,7 +268,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); });
   // 大小是 0（看盤區藏起來、在設定頁）時不跟著縮：縮到 0 再放大，最後一塊以外的都會被擠到最小、回不來。
   // 已知的限制：dockview 外殼自己的觀察晚一個畫面才套用，藏起來之後一個畫面內又顯示時會套上 0×0（backlog〈已知的限制〉）
-  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight); });
+  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight); });
   resize.observe(element);
 
   return {
