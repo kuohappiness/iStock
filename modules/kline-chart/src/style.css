@@ -109,7 +109,7 @@
    週期列左邊的連結圖示，同步開著時是重點色 */
 .kl-name { border: none; background: none; padding: 0; font: inherit; font-size: 18px; font-weight: var(--weight-strong); color: var(--text-strong); min-height: 0; border-radius: var(--radius-sm); }
 .kl-name:disabled { cursor: default; opacity: 1; }
-.kl-name.pickable { cursor: pointer; }
+.kl-name.pickable { cursor: pointer; min-width: 4em; } /* 窄的時候也點得到（換股清單唯一的入口，查核 R1-M3） */
 .kl-name.pickable::after { content: ' ▾'; font-size: 0.6em; color: var(--muted); vertical-align: 0.15em; }
 @media (hover: hover) { .kl-name.pickable:hover { color: var(--accent); } }
 .kl-fixed { align-self: center; font-size: calc(var(--fs-sm) - 1px); line-height: 1; padding: 2px 4px; border: 1px solid var(--accent); border-radius: var(--radius-sm); color: var(--accent); }

@@ -22,7 +22,7 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
-import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { chartDate, infoText, tickLabel } from './info.ts';
@@ -572,6 +572,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+    // 換股清單開著、焦點在清單裡：按鍵給清單（不換週期，查核 R1-S8）
+    if (e.target instanceof Element && e.target.closest('.kl-pick')) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
     if (e.key === 'Escape' && !dotsMenu.hidden) { closeDots(); dotsButton.focus(); return; }
     if (e.key === 'Escape' && !linesBox.hidden) {
@@ -601,7 +603,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     crosshair: { mode: CrosshairMode.Normal },
     // 電腦版：時間軸寫中文的月（3月），十字線的時間標籤和左上角資訊列同一種寫法（草稿 P07）；手機照舊
     ...(phone ? {} : {
-      localization: { timeFormatter: (time: Time) => (typeof time === 'number' ? chartDate(time, chosen.interval) : String(time)) },
+      // 有 K 棒的格子寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）
+      localization: { timeFormatter: (time: Time) => (typeof time === 'number' ? chartDate(realTime(time), chosen.interval) : String(time)) },
     }),
     // 價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面；電腦版第 4 段起電腦版也一樣）。
     // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動、換股時新的那一檔可能整片在區間外），所以兩版都不讓價格軸被拖；
@@ -660,6 +663,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
   /** 別張叫這張看的範圍，還沒套上（第 5 段）。 */
   let showing: { from: number; to: number } | undefined;
+  /** 正在把新的一根畫上去（onBar）。 */
+  let growing = false;
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     holder.dataset.rightEdge = range ? range.to.toFixed(2) : '';
     holder.dataset.leftEdge = range ? range.from.toFixed(2) : '';
@@ -672,6 +677,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const asked = showing;
     showing = undefined;
     if (asked && range && Math.abs(range.from - asked.from) < 0.01 && Math.abs(range.to - asked.to) < 0.01) return;
+    // 新的一根畫上去時圖表自己往右推一格：這時別張還沒重算對齊，不能拿別張舊的範圍把這張拉回去（查核 R1-M1）；
+    // 接著的 dataChanged 重算對齊、再照以誰為準的那一張對齊
+    if (growing) return;
     // 同步中：使用者拖動、縮放的，別張看同一段；不是使用者動的（換資料、捲到最新、大小變了），和以誰為準的那一張對齊
     if (member) syncGroup.moved(member, pressed || performance.now() < userUntil);
   });
@@ -715,7 +723,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let current: InstrumentId | undefined;
   // 圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線；電腦版和手機一樣（第 4 段第 4 點）
   candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
-  const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent });
+  const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent, time: (start, id) => slotTime(start, id) });
   let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];
@@ -735,11 +743,24 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   /** 十字線指到的是空的一格（同步對齊時這一檔沒有交易的時間，第 5 段）：那個時間；不是時 undefined。 */
   let pointedGap: number | undefined;
 
+  /**
+   * 一根 K 棒放在圖上的哪個時間：電腦版的週 K、月 K 放在那一週的星期一、那個月的 1 號（第 5 段，查核 R1-M2）。
+   * 週 K、月 K 的 start 是期間裡第一個交易日，兩檔可能不同（一檔週一停牌，它的那一週從週二開始），照 start 放兩張比較時
+   * 同一週會變成兩格。左上角與十字線的時間標籤照樣寫那一根真的第一個交易日。手機照舊用 start（只有一張，不用對齊）。
+   */
+  const slotTime = (start: Micros, id: InstrumentId): number => {
+    const t = chartTime(start, id);
+    const mode = shown.split('|')[1] ?? '';
+    const unit = phone ? '' : mode.startsWith('1mo') ? 'mo' : mode.startsWith('1w') ? 'w' : '';
+    if (!unit) return t;
+    const d = new Date(t * 1000);
+    return t - (unit === 'mo' ? d.getUTCDate() - 1 : (d.getUTCDay() + 6) % 7) * 86_400;
+  };
   const toCandle = (b: Bar, id: InstrumentId): CandlestickData<Time> => {
     const scale = 10 ** decimals;
-    return { time: chartTime(b.start, id) as UTCTimestamp, open: b.open / scale, high: b.high / scale, low: b.low / scale, close: b.close / scale };
+    return { time: slotTime(b.start, id) as UTCTimestamp, open: b.open / scale, high: b.high / scale, low: b.low / scale, close: b.close / scale };
   };
-  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({ time: chartTime(b.start, id) as UTCTimestamp, value: b.volume, color: b.close >= b.open ? colors.volumeUp : colors.volumeDown });
+  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({ time: slotTime(b.start, id) as UTCTimestamp, value: b.volume, color: b.close >= b.open ? colors.volumeUp : colors.volumeDown });
   /**
    * 對齊用的時間（第 5 段，sync.ts）：同步中、同一個週期的別張也在時，是大家的時間合起來（升冪，包含自己的）；
    * 這一串放在看不見的「時間軸」那一條（axis），K 線那一條只放自己的 K 棒：自己沒有交易的時間在圖上是空的一格，
@@ -753,9 +774,17 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const padNow = () => (pad && padFor === shown && pad.length > bars.length ? pad : undefined);
   /** 圖上的時間 → bars 的位置（空的一格不在裡面）。 */
   let timeIndex = new Map<number, number>();
+  /** 圖上的時間 → 那一根真的時間（週 K、月 K 的格子在週一、1 號；沒有 K 棒的格子照圖上的）。 */
+  function realTime(time: number): number {
+    const idx = timeIndex.get(time);
+    const id = current;
+    return idx !== undefined && id && bars[idx] ? chartTime(bars[idx].start, id) : time;
+  }
+  /** 回補時合成一次的重算對齊（onBar 的 grewLater）。 */
+  let growFrame = 0;
   /** 圖上有幾格（含空的格子）。 */
   let slotCount = 0;
-  const ownTimes = (id: InstrumentId) => bars.map((b) => chartTime(b.start, id));
+  const ownTimes = (id: InstrumentId) => bars.map((b) => slotTime(b.start, id));
   /** 交給 K 線那一條的資料（只有自己的 K 棒），順便重建時間 → 位置。 */
   const candleData = (id: InstrumentId): CandlestickData<Time>[] => {
     const own = bars.map((b) => toCandle(b, id));
@@ -939,7 +968,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const values: typeof lineValues = [];
     const toData = (out: Float64Array) => {
       const data: LineData<Time>[] = [];
-      bars.forEach((b, i) => { const v = out[skip + i]!; if (!Number.isNaN(v)) data.push({ time: chartTime(b.start, id) as UTCTimestamp, value: v }); });
+      bars.forEach((b, i) => { const v = out[skip + i]!; if (!Number.isNaN(v)) data.push({ time: slotTime(b.start, id) as UTCTimestamp, value: v }); });
       return data;
     };
     /** 交給圖表：整條，或只有 tail 以後的那幾個點。 */
@@ -947,7 +976,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       if (tail === undefined) { target.setData(toData(out)); return; }
       for (let i = tail; i < bars.length; i++) {
         const v = out[skip + i]!;
-        if (!Number.isNaN(v)) target.update({ time: chartTime(bars[i]!.start, id) as UTCTimestamp, value: v }, i < bars.length - 1);
+        if (!Number.isNaN(v)) target.update({ time: slotTime(bars[i]!.start, id) as UTCTimestamp, value: v }, i < bars.length - 1);
       }
     };
     let extraUsed = 0;
@@ -1045,9 +1074,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     while (i >= 0 && bars[i]!.start > updated.start) i--;
     const existing = i >= 0 && bars[i]!.start === updated.start;
     const historical = existing && i < bars.length - 1;
-    const t = chartTime(updated.start, id);
-    /** 多了一根：同步中別張重算對齊（第 5 段）。 */
+    const t = slotTime(updated.start, id);
+    /** 多了一根：同步中別張重算對齊（第 5 段）。插進去的（回補一次推來幾百根）合成下一個畫面算一次（查核 R1-S6）。 */
     const grew = () => { if (member) syncGroup.dataChanged(member); };
+    const grewLater = () => { if (member && !growFrame) growFrame = requestAnimationFrame(() => { growFrame = 0; if (member) syncGroup.dataChanged(member); }); };
     if (existing) bars[i] = updated;
     else if (i === bars.length - 1) { bars.push(updated); timeIndex.set(t, bars.length - 1); }
     else {
@@ -1056,13 +1086,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       // 合成一次重畫；第四輪審查 R4-S1、R4-S2）。不捲動，使用者看的位置留著。
       bars.splice(i + 1, 0, updated);
       scheduleRedraw();
-      grew();
+      grewLater();
       return;
     }
     // 整段重畫還沒做：圖表裡還沒有插進去的那幾根，改 bars 就好
-    if (redrawFrame) { scheduleRedraw(); if (!existing) grew(); return; }
-    candles.update(toCandle(updated, id), historical);
-    volume.update(toVolume(updated, id), historical);
+    if (redrawFrame) { scheduleRedraw(); if (!existing) grewLater(); return; }
+    growing = !existing;
+    try {
+      candles.update(toCandle(updated, id), historical);
+      volume.update(toVolume(updated, id), historical);
+    } finally { growing = false; }
     if (!existing) grew();
     tags.update();
     status.textContent = '';
@@ -1136,6 +1169,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 同步中（第 5 段）：重算對齊的時間、看的範圍跟著同一個週期的別張（就不捲到最新）
     // 換了週期時一律捲到最新：以誰為準的那一張的範圍是舊週期的格子，套過來會停在不相干的一段（例如整片空白的最左邊）；
     // 每一張換好都捲到最新，最後一起停在最新（捲動中別張跟著以誰為準的那一張）。只換股票時照以誰為準的那一張看同一段日期
+    if (member && sameMode && !sameView) syncGroup.instrumentChanged(member);
     const followed = member ? syncGroup.dataChanged(member) && sameMode : false;
     if (!followed && (!keepView || !sameView)) chart.timeScale().scrollToRealTime();
     // 換檔、換週期時價格區間回到自動貼合（價格軸不能拖，正常不會關掉；保險起見，免得新的那一檔整片在區間外）
@@ -1201,7 +1235,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         const idx = timeIndex.get(time);
         // 價格放在那一根的收盤；空的一格放前一根的（十字線的橫線要在圖上）
         let b = idx === undefined ? undefined : bars[idx];
-        if (!b && current) { const id = current; for (let k = bars.length - 1; k >= 0 && !b; k--) if (chartTime(bars[k]!.start, id) <= time) b = bars[k]; }
+        if (!b && current) { const id = current; for (let k = bars.length - 1; k >= 0 && !b; k--) if (slotTime(bars[k]!.start, id) <= time) b = bars[k]; }
         b ??= bars[0];
         if (!b) return;
         syncedCrosshair = true;
@@ -1257,6 +1291,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       clearTimeout(tailTimer);
       drawToken++;
       cancelRedraw();
+      cancelAnimationFrame(growFrame);
       token++;
       chart.remove();
       root.replaceChildren();

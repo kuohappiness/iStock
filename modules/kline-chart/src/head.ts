@@ -82,7 +82,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
     put(name, q?.name ?? '');
-    if (!name.disabled) name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`);
+    if (!name.disabled) { name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); name.title = name.textContent ?? ''; }
     put(code, id.split(':')[1] ?? id);
     put(last, q?.last === undefined ? '—' : formatPrice(q.last, d));
     last.dataset.value = q?.last === undefined ? '' : String(q.last);
@@ -114,7 +114,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     setTools(tools) {
       name.disabled = !tools.pickable;
       name.classList.toggle('pickable', tools.pickable);
-      if (tools.pickable) name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); else name.removeAttribute('aria-label');
+      if (tools.pickable) { name.setAttribute('aria-label', `換股：${name.textContent ?? ''}`); name.title = name.textContent ?? ''; } else { name.removeAttribute('aria-label'); name.removeAttribute('title'); }
       fixedMark.hidden = !tools.fixed;
       link.hidden = tools.link === undefined;
       link.setAttribute('aria-pressed', String(tools.link === true));

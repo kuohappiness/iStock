@@ -215,3 +215,48 @@ test('以誰為準的那一張自己捲動（捲到最新、大小變了，不�
   g.moved(b, false);
   assert.deepEqual(b.view, { from: 2, to: 6 });
 });
+
+test('換股票（週期沒變）：這一次以別張為準，看的日期留著；原本就以別張為準的不變', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  // 最後拖的是 a；a 換股：改以 b 為準，a 拿到資料後看 b 的範圍
+  a.view = { from: 1, to: 5 };
+  g.moved(a, true);
+  b.view = { from: 3, to: 8 };
+  g.instrumentChanged(a);
+  assert.equal(g.dataChanged(a), true, 'a 跟著 b');
+  assert.deepEqual(a.view, { from: 3, to: 8 });
+  // b 換股：b 現在是準的，改以 a 為準
+  g.instrumentChanged(b);
+  a.view = { from: 4, to: 9 };
+  assert.equal(g.dataChanged(b), true);
+  assert.deepEqual(b.view, { from: 4, to: 9 });
+});
+
+test('以誰為準的那一張還沒有範圍（藏在分頁後面、還沒有 K 棒）：不跟，照平常捲', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3], null);
+  const b = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  assert.equal(g.dataChanged(b), false);
+});
+
+test('剩一張時價格軸改回照自己的字；開關第一次用到才讀存的', () => {
+  let loads = 0;
+  const g = createSyncGroup({ load: () => { loads++; return true; }, save: () => {} });
+  assert.equal(loads, 0, '建好時不讀');
+  const a = fake('1d', [1, 2]);
+  const b = fake('1d', [1, 2]);
+  g.join(a);
+  g.join(b);
+  b.axis = 80;
+  g.axes();
+  assert.equal(a.axisMin, 80);
+  g.leave(b);
+  assert.equal(a.axisMin, 0);
+  assert.equal(loads, 1, '只讀一次');
+});

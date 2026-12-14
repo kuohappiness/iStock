@@ -49,6 +49,11 @@ export interface SyncGroup {
   /** from 換了週期（使用者選的）：同步中別張跟著換。 */
   modeChanged(from: SyncMember, mode: string): void;
   /**
+   * from 換了股票（週期沒變）：比較時看的日期留著，所以這一次以別張為準（from 原本是準的也一樣；查核 R1-S3）。
+   * 接著 from 拿到資料時 dataChanged 讓它看別張的範圍。
+   */
+  instrumentChanged(from: SyncMember): void;
+  /**
    * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）。
    * from 跟著別張時回 true（from 不用再捲到最新）；from 自己就是準的，回 false（照平常捲，別張跟著它動）。
    */
@@ -76,13 +81,15 @@ const sameRange = (a: { from: number; to: number } | null, b: { from: number; to
 
 export function createSyncGroup(store: SyncStore): SyncGroup {
   const members: SyncMember[] = [];
-  let on = store.load();
+  /** 存的開關：第一次用到才讀（載入模組時不碰 localStorage，查核 R1-S5）。 */
+  let saved: boolean | undefined;
+  const isOn = () => (saved ??= store.load());
   /** 最後被使用者拖動的那一張：重算對齊之後，別張照它的範圍。 */
   let lead: SyncMember | undefined;
   /** 正在把範圍套到別張（套的時候別張也會說它動了，不再傳出去）。 */
   let applying = false;
 
-  const active = () => on && members.length >= 2;
+  const active = () => members.length >= 2 && isOn();
   /** 同一個週期的幾張以哪一張為準：最後被使用者拖動的那一張，沒有就是最早登記的那一張。 */
   const leaderOf = (m: SyncMember): SyncMember | undefined => {
     const mode = m.shownMode();
@@ -133,15 +140,17 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       if (lead === member) lead = undefined;
       member.setAxisWidth(0);
       repad();
+      // 剩一張時那一張的價格軸改回照自己的字（查核 R1-S7）
+      if (!active()) for (const m of members) m.setAxisWidth(0);
       refreshAll();
     },
     count: () => members.length,
-    on: () => on,
+    on: () => isOn(),
     active,
     setOn(next, from) {
-      if (next === on) return;
-      on = next;
-      store.save(on);
+      if (next === isOn()) return;
+      saved = next;
+      store.save(next);
       if (active()) {
         lead = from;
         const mode = from.shownMode();
@@ -157,11 +166,19 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       lead = from;
       for (const m of members) if (m !== from) m.follow(mode);
     },
+    instrumentChanged(from) {
+      if (!active()) return;
+      const mode = from.shownMode();
+      if (lead && lead !== from && members.includes(lead) && lead.shownMode() === mode) return;
+      const other = members.find((m) => m !== from && m.shownMode() === mode && m.range());
+      if (other) lead = other;
+    },
     dataChanged(from) {
       if (!active()) { from.setPad(undefined); return false; }
       repad();
       const leader = leaderOf(from);
-      if (!leader) return false;
+      // 以它為準的那一張還沒有範圍（藏在別的分頁後面、還沒有 K 棒）：照平常捲（查核 R1-S4）
+      if (!leader || !leader.range()) return false;
       spread(leader);
       return leader !== from;
     },
