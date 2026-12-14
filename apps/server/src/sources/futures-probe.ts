@@ -1,37 +1,50 @@
 // 台指期第 0 段（docs/tasks/taifex-futures.md）：行情權限的金鑰收不收得到期貨。只讀、只數數：
-// - 商品檔：查期貨的清單，找台指期近月與次月（TXFR1、TXFR2）對應的月份代號（target_code，例如 TXFL6；訂閱要一起帶）。
-// - 一檔的商品資料：TXFR1 的 dataset 與欄位的名稱和型別（不回值）。
-// - 歷史 K：最近幾天 TXFR1 的 1 分 K 有幾根、第一根與最後一根的時間、每個小時各幾根（看有沒有夜盤），不回價格與量。
-// - 推播：訂 TXFR1 的成交與五檔一段時間，數每種事件收到幾個、第一個事件的欄位名稱和型別，時間到退訂。
-// 回應裡的名稱只回看起來像欄位名稱的（英數與底線、40 個字以內），其他的只數個數；價格、量一律不回，也不寫進 log。
-import type { ShioajiClient } from '@istock/adapter-sinopac';
+// - 商品檔：查期貨的清單，找台指期近月與次月（TXFR1、TXFR2）對應的月份代號（target_code，例如 TXFL6；訂閱要一起帶），
+//   另外數清單裡有幾個台指期的月份代號。
+// - 一檔的商品資料：TXFR1（查不到時改查它的月份代號）的 dataset 與欄位的名稱和型別（不回值）。
+// - 歷史 K：最近 7 天 TXFR1 的 1 分 K 有幾根、第一根與最後一根的時間、每個小時各幾根（看有沒有夜盤），不回價格與量。
+// - 推播：訂 TXFR1 的成交與五檔一段時間，數每種事件收到幾個、第一個事件的欄位名稱和型別，時間到退訂（失敗再送一次）。
+// 名稱只回看起來像欄位名稱的（英數與底線、40 個字以內、沒有連續 3 個數字），每個物件最多 60 個，其他的只數個數；
+// 錯誤只回種類、狀態碼與列過的錯誤碼；價格、量一律不回，也不寫進 log。
+import { PROBE_ERROR_CODES } from '@istock/adapter-sinopac';
+import type { ClientError, ShioajiClient } from '@istock/adapter-sinopac';
 
 type SseEvent = { event: string; data: string };
+type Got<T> = { ok: true; value: T } | { ok: false; error: ClientError };
 
 export const PROBE_CODES = ['TXFR1', 'TXFR2'] as const;
+/** 推播看幾秒的上限（管理指令與伺服器同一個）。 */
+export const FUTURES_PROBE_MAX_SECONDS = 300;
 /** 期交所在 shioaji 的市場代碼。 */
 const EXCHANGE = 'TAIFEX';
 const PAGE_SIZE = 500;
 const MAX_PAGES = 40;
-const FIELD = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
-const EVENT_NAME = /^[a-z_]{1,30}$/;
-/** 台指期的月份代號：TXF 加月份字母與年份（例如 TXFL6）。 */
-const MONTH_CODE = /^TXF[A-Z][0-9]$/;
+const MAX_FIELDS = 60;
+const MAX_EVENT_KINDS = 20;
+const MAX_MONTH_CODES = 24;
+const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+const isName = (text: string) => NAME.test(text) && !/\d{3}/.test(text);
+/** 台指期的月份代號：TXF 加月份字母（A～L 是 1～12 月）與年份（例如 TXFL6）。 */
+const MONTH_CODE = /^TXF[A-L][0-9]$/;
 const KNOWN_EXCHANGES = new Set(['TSE', 'OTC', 'OES', 'TAIFEX', 'TIM', 'NASDAQ', 'NYSE', 'BATS', 'TXSE']);
-const DATETIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
+/** K 棒的時間：日期、時、分，秒與小數、時區可有可無。 */
+const DATETIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
 
-export type ProbeError = { kind: string; status?: number };
-type Got<T> = { ok: true; value: T } | { ok: false; error: { kind: string; status?: number } };
-const errorOf = (got: { ok: false; error: { kind: string; status?: number } }): ProbeError =>
-  got.error.kind === 'http' && got.error.status !== undefined ? { kind: 'http', status: got.error.status } : { kind: got.error.kind };
+export type ProbeError = { kind: string; status?: number; code?: string };
+/** 錯誤：種類、狀態碼；錯誤碼是列過的或 4 位以內的數字才回，其他的寫 other；訊息不回。 */
+export const errorOf = (error: ClientError): ProbeError => {
+  if (error.kind !== 'http') return { kind: error.kind };
+  const code = error.code === undefined ? undefined : PROBE_ERROR_CODES.has(error.code) || /^\d{1,4}$/.test(error.code) ? error.code : 'other';
+  return { kind: 'http', status: error.status, ...(code === undefined ? {} : { code }) };
+};
 
-/** 物件的欄位名稱與型別（只回像欄位名稱的，其他的數個數）。 */
+/** 物件的欄位名稱與型別（只回像欄位名稱的，最多 60 個；其他的數個數）。 */
 export function fieldsOf(value: unknown): { fields: string[]; others: number } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { fields: [], others: 0 };
   const fields: string[] = [];
   let others = 0;
   for (const [name, v] of Object.entries(value)) {
-    if (!FIELD.test(name)) { others++; continue; }
+    if (!isName(name) || fields.length >= MAX_FIELDS) { others++; continue; }
     fields.push(`${name}: ${v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v}`);
   }
   return { fields: fields.sort(), others };
@@ -42,71 +55,100 @@ export interface ContractsSummary {
   error?: ProbeError;
   total?: number;
   pages: number;
+  /** 查滿頁數上限還沒查完。 */
+  truncated: boolean;
   /** 找到的連續合約：月份代號（看起來不像月份代號的寫 other）與市場代碼。 */
   found: Record<string, { target: string | null; exchange: string }>;
+  /** 清單裡的台指期月份代號（最多 24 個）與總數。 */
+  monthCodes: string[];
+  monthCount: number;
   fields: string[];
 }
 
-/** 一頁一頁查期貨的清單，找到 TXFR1、TXFR2 或查完為止。 */
+/** 一頁一頁查期貨的清單（照轉接器查股票清單的停法）。 */
 export async function probeContracts(client: Pick<ShioajiClient, 'get'>): Promise<ContractsSummary> {
-  const out: ContractsSummary = { ok: true, pages: 0, found: {}, fields: [] };
-  for (let page = 1; page <= MAX_PAGES; page++) {
+  const out: ContractsSummary = { ok: true, pages: 0, truncated: false, found: {}, monthCodes: [], monthCount: 0, fields: [] };
+  for (let page = 1; ; page++) {
+    if (page > MAX_PAGES) { out.truncated = true; break; }
     const got = await client.get<{ contracts?: unknown; total?: unknown; max_page?: unknown }>('/api/v1/data/contracts', { security_type: 'FUT', region: 'TW', page, page_size: PAGE_SIZE }) as Got<{ contracts?: unknown; total?: unknown; max_page?: unknown }>;
-    if (!got.ok) return { ...out, ok: false, error: errorOf(got) };
+    if (!got.ok) return { ...out, ok: false, error: errorOf(got.error) };
     out.pages = page;
     const list = Array.isArray(got.value?.contracts) ? got.value.contracts as unknown[] : [];
-    if (typeof got.value?.total === 'number') out.total = got.value.total;
+    const total = typeof got.value?.total === 'number' ? got.value.total : undefined;
+    if (total !== undefined) out.total = total;
     if (page === 1 && list.length) out.fields = fieldsOf(list[0]).fields;
     for (const c of list) {
-      const row = c as { code?: unknown; target_code?: unknown; exchange?: unknown };
-      if (typeof row.code !== 'string' || !(PROBE_CODES as readonly string[]).includes(row.code)) continue;
+      const row = c as { code?: unknown; target_code?: unknown; exchange?: unknown } | null;
+      if (typeof row?.code !== 'string') continue;
+      if (MONTH_CODE.test(row.code)) {
+        out.monthCount++;
+        if (out.monthCodes.length < MAX_MONTH_CODES) out.monthCodes.push(row.code);
+      }
+      if (!(PROBE_CODES as readonly string[]).includes(row.code)) continue;
       const target = typeof row.target_code === 'string' ? (MONTH_CODE.test(row.target_code) ? row.target_code : 'other') : null;
       const exchange = typeof row.exchange === 'string' && KNOWN_EXCHANGES.has(row.exchange) ? row.exchange : 'other';
       out.found[row.code] = { target, exchange };
     }
-    const maxPage = typeof got.value?.max_page === 'number' ? got.value.max_page : 1;
-    if (PROBE_CODES.every((code) => out.found[code]) || page >= maxPage || list.length === 0) break;
+    const maxPage = typeof got.value?.max_page === 'number' ? got.value.max_page : undefined;
+    if (list.length < PAGE_SIZE || (maxPage !== undefined && page >= maxPage) || (total !== undefined && page * PAGE_SIZE >= total)) break;
   }
+  out.monthCodes.sort();
   return out;
 }
 
-export interface InfoSummary { ok: boolean; error?: ProbeError; dataset?: string; fields: string[]; others: number }
+export interface InfoSummary { ok: boolean; code: string; error?: ProbeError; dataset?: string; fields: string[]; others: number }
 
-export async function probeInfo(client: Pick<ShioajiClient, 'get'>, code: string): Promise<InfoSummary> {
+async function infoOf(client: Pick<ShioajiClient, 'get'>, code: string): Promise<InfoSummary> {
   const got = await client.get<unknown>(`/api/v1/data/contracts/${code}/info`, { security_type: 'FUT', region: 'TW', exchange: EXCHANGE }) as Got<unknown>;
-  if (!got.ok) return { ok: false, error: errorOf(got), fields: [], others: 0 };
+  if (!got.ok) return { ok: false, code, error: errorOf(got.error), fields: [], others: 0 };
   const dataset = (got.value as { dataset?: unknown } | null)?.dataset;
-  return { ok: true, ...(typeof dataset === 'string' && /^[A-Z]{2}\/[A-Z]{2,5}$/.test(dataset) ? { dataset } : {}), ...fieldsOf(got.value) };
+  return { ok: true, code, ...(typeof dataset === 'string' && /^[A-Z]{2}\/[A-Z]{2,5}$/.test(dataset) ? { dataset } : {}), ...fieldsOf(got.value) };
 }
 
-export interface BarsSummary { ok: boolean; error?: ProbeError; count: number; first?: string; last?: string; days: number; byHour: number[] }
+/** 一檔的商品資料：先查連續合約，查不到再查它的月份代號（錯誤留著第一次的）。 */
+export async function probeInfo(client: Pick<ShioajiClient, 'get'>, code: string, target: string | null): Promise<InfoSummary> {
+  const first = await infoOf(client, code);
+  if (first.ok || !target || target === 'other') return first;
+  const second = await infoOf(client, target);
+  return second.ok ? { ...second, ...(first.error ? { error: first.error } : {}) } : first;
+}
+
+export interface BarsSummary { ok: boolean; error?: ProbeError; count: number; unparsed: number; first?: string; last?: string; days: number; byHour: number[] }
 
 /** 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。 */
 export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: string, target: string | null, start: string, end: string): Promise<BarsSummary> {
   const contract = { code, exchange: EXCHANGE, security_type: 'FUT', region: 'TW', ...(target && target !== 'other' ? { target_code: target } : {}) };
   const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end }) as Got<{ datetime?: unknown }>;
   const byHour = Array.from({ length: 24 }, () => 0);
-  if (!got.ok) return { ok: false, error: errorOf(got), count: 0, days: 0, byHour };
+  if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour };
   const times = Array.isArray(got.value?.datetime) ? got.value.datetime as unknown[] : [];
   const days = new Set<string>();
   let first: string | undefined;
   let last: string | undefined;
+  let unparsed = 0;
   for (const t of times) {
     const m = typeof t === 'string' ? DATETIME.exec(t) : null;
-    if (!m) continue;
+    const hour = m ? Number(m[2]) : NaN;
+    if (!m || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59) { unparsed++; continue; }
     const text = `${m[1]} ${m[2]}:${m[3]}`;
     if (first === undefined) first = text;
     last = text;
     days.add(m[1]!);
-    byHour[Number(m[2])]! += 1;
+    byHour[hour]! += 1;
   }
-  return { ok: true, count: times.length, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour };
+  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour };
 }
 
+type Quote = 'Tick' | 'BidAsk';
+type CallResult = { ok: boolean; error?: ProbeError; success?: boolean };
+
 export interface StreamSummary {
-  subscribed: Record<'Tick' | 'BidAsk', { ok: boolean; error?: ProbeError }>;
+  /** 沒訂的原因（轉接器的模式不對、串流沒連上）；有訂就沒有這一欄。 */
+  skipped?: string;
+  subscribed: Partial<Record<Quote, CallResult>>;
+  unsubscribed: Partial<Record<Quote, CallResult>>;
   seconds: number;
-  /** 每種事件收到幾個（名稱不像事件名稱的算 other）。 */
+  /** 每種事件收到幾個（名稱不像事件名稱的、或超過 20 種之後的算 other）。 */
   events: Record<string, number>;
   /** 每種事件第一個的欄位名稱與型別。 */
   fields: Record<string, string[]>;
@@ -114,37 +156,50 @@ export interface StreamSummary {
   matched: number;
 }
 
-/** 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播；一定退訂。tap 是轉接器收到的原始事件。 */
+/** 200 而且 success 是 true 才算成功（OpenAPI：200 回 { success, message, subscription }）。 */
+const callResult = (got: Got<unknown>): CallResult => {
+  if (!got.ok) return { ok: false, error: errorOf(got.error) };
+  const success = (got.value as { success?: unknown } | null)?.success;
+  return { ok: success === true, ...(typeof success === 'boolean' ? { success } : {}) };
+};
+
+/**
+ * 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播。結束時兩種都送退訂（不管訂閱的結果：逾時時那邊可能已經訂上），
+ * 失敗再送一次。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
+ */
 export async function probeStream(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
-  code: string, target: string | null, seconds: number, sleep: (ms: number) => Promise<void>,
+  code: string, target: string | null, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
 ): Promise<StreamSummary> {
-  const events: Record<string, number> = {};
-  const fields: Record<string, string[]> = {};
+  const events = new Map<string, number>();
+  const fields = new Map<string, string[]>();
   const codes = new Set([code, ...(target && target !== 'other' ? [target] : [])]);
-  let matched = 0;
+  const out: StreamSummary = { subscribed: {}, unsubscribed: {}, seconds, events: {}, fields: {}, matched: 0 };
+  const finish = (): StreamSummary => ({ ...out, events: Object.fromEntries(events), fields: Object.fromEntries(fields) });
+  if (skip) return { ...finish(), skipped: skip };
   tap((event) => {
-    const name = EVENT_NAME.test(event.event) ? event.event : 'other';
-    events[name] = (events[name] ?? 0) + 1;
+    const name = isName(event.event) && (events.has(event.event) || events.size < MAX_EVENT_KINDS) ? event.event : 'other';
+    events.set(name, (events.get(name) ?? 0) + 1);
     let value: unknown;
     try { value = JSON.parse(event.data); } catch { return; }
-    if (!(name in fields)) fields[name] = fieldsOf(value).fields;
+    if (!fields.has(name)) fields.set(name, fieldsOf(value).fields);
     const got = (value as { code?: unknown } | null)?.code;
-    if (typeof got === 'string' && codes.has(got)) matched++;
+    if (typeof got === 'string' && codes.has(got)) out.matched++;
   });
-  const body = (quote: 'Tick' | 'BidAsk') => ({ code, exchange: EXCHANGE, security_type: 'FUT', quote_type: quote, intraday_odd: false, ...(target && target !== 'other' ? { target_code: target } : {}) });
-  const subscribed = {} as StreamSummary['subscribed'];
+  const body = (quote: Quote) => ({ code, exchange: EXCHANGE, security_type: 'FUT', quote_type: quote, intraday_odd: false, ...(target && target !== 'other' ? { target_code: target } : {}) });
+  const call = async (path: string, quote: Quote): Promise<CallResult> => {
+    try { return callResult(await client.post<unknown>(path, body(quote)) as Got<unknown>); } catch { return { ok: false, error: { kind: 'exception' } }; }
+  };
   try {
-    for (const quote of ['Tick', 'BidAsk'] as const) {
-      const got = await client.post<unknown>('/api/v1/stream/subscribe', body(quote)) as Got<unknown>;
-      subscribed[quote] = got.ok ? { ok: true } : { ok: false, error: errorOf(got) };
-    }
-    if (subscribed.Tick.ok || subscribed.BidAsk.ok) await sleep(seconds * 1000);
+    for (const quote of ['Tick', 'BidAsk'] as const) out.subscribed[quote] = await call('/api/v1/stream/subscribe', quote);
+    if (out.subscribed.Tick?.ok || out.subscribed.BidAsk?.ok) await sleep(seconds * 1000);
   } finally {
-    for (const quote of ['Tick', 'BidAsk'] as const) {
-      if (subscribed[quote]?.ok) await client.post<unknown>('/api/v1/stream/unsubscribe', body(quote));
-    }
     tap(undefined);
+    for (const quote of ['Tick', 'BidAsk'] as const) {
+      let result = await call('/api/v1/stream/unsubscribe', quote);
+      if (!result.ok) result = await call('/api/v1/stream/unsubscribe', quote);
+      out.unsubscribed[quote] = result;
+    }
   }
-  return { subscribed, seconds, events, fields, matched };
+  return finish();
 }

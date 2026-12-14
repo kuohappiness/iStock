@@ -16,8 +16,8 @@
 //   每次記一筆 log（只有個數）。都是非同步、檔與檔之間讓出主執行緒；還是建議收盤後跑。
 // - openapi（握手）：存下 /openapi.json，回它和轉接器以為的格式差在哪裡。
 // - watchlist-probe（自選股第 5 段）：只讀一次永豐 App 的雲端自選股，回叫不叫得到、幾組、合起來幾檔與欄位的名稱
-// - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
 //   （不回群組名稱與代號，也不存）。
+// - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
@@ -45,7 +45,7 @@ import type { AdapterHost, CommandHost } from '../server.ts';
 import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
-import { probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
+import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -211,7 +211,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const code = /"code"\s*:\s*"([^"]{1,20})"/.exec(event.data)?.[1];
           if (code && event.event === 'tick_stk') seen.tick.add(code);
           if (code && event.event === 'bidask_stk') seen.bidask.add(code);
-          probeTap?.(event);
+          // 試讀看的只是原始推播：它出錯不能擋住行情（丟出去會被當成串流斷了）。
+          try { probeTap?.(event); } catch { /* 試讀的結果少一筆 */ }
         },
         ...options.source,
       });
@@ -471,22 +472,28 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         'futures-probe': async (args) => {
           const s = need();
           if (probing) throw new AdminError('上一次的 futures-probe 還在跑');
-          const seconds = typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= 300 ? args.seconds : 60;
+          if (args.seconds !== undefined && !(typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= FUTURES_PROBE_MAX_SECONDS)) {
+            throw new AdminError(`秒數要是 1～${FUTURES_PROBE_MAX_SECONDS} 的整數`);
+          }
+          const seconds = typeof args.seconds === 'number' ? args.seconds : 60;
           probing = true;
           try {
             const contracts = await probeContracts(s.client);
-            const near = contracts.found.TXFR1;
-            const target = near?.target ?? null;
-            const info = await probeInfo(s.client, 'TXFR1');
+            const target = contracts.found.TXFR1?.target ?? null;
+            const info = await probeInfo(s.client, 'TXFR1', target);
             const today = taipeiDay();
-            const bars = await probeBars(s.client, 'TXFR1', target, addDays(today, -3), today);
-            const stream = await probeStream(s.client, (listener) => { probeTap = listener; }, 'TXFR1', target, seconds, (ms) => new Promise((r) => setTimeout(r, ms)));
-            const result = { connected: downSince === undefined, contracts, info, bars, stream };
+            const bars = await probeBars(s.client, 'TXFR1', target, addDays(today, -7), today);
+            const connected = downSince === undefined;
+            const mode = s.adapter.mode;
+            const skip = mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            const stream = await probeStream(s.client, (listener) => { probeTap = listener; }, 'TXFR1', target, seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
             host.log.info('sinopac.futures-probe', {
-              contractsOk: contracts.ok, found: Object.keys(contracts.found).length, infoOk: info.ok, bars: bars.count,
-              tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false, events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
+              contractsOk: contracts.ok, found: Object.keys(contracts.found).length, monthCount: contracts.monthCount, infoOk: info.ok, bars: bars.count,
+              tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false,
+              unsubscribed: (stream.unsubscribed.Tick?.ok ?? false) && (stream.unsubscribed.BidAsk?.ok ?? false),
+              events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
             });
-            return result;
+            return { connected, mode, contracts, info, bars, stream };
           } finally { probing = false; probeTap = undefined; }
         },
 

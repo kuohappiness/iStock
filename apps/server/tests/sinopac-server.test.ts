@@ -19,6 +19,7 @@ import type { Logger } from '../src/core/log.ts';
 import { currentPlatform } from '../src/platform/index.ts';
 import { countApps, createSinopacServer, skipInScan } from '../src/sources/sinopac.ts';
 import { createMemoryVault } from '../src/vault/vault.ts';
+import { addDays } from '@istock/model';
 import { at, DAY } from './harness.ts';
 import { startFakeShioaji } from './support/fake-shioaji.ts';
 
@@ -165,52 +166,113 @@ test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自�
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
 });
 
-test('台指期第 0 段：futures-probe 找到 TXFR1 的月份代號、帶著它訂成交與五檔並一定退訂；只回個數、時間與欄位名稱，價格與量不回', async (t) => {
-  const { fake, commands } = await setup(t);
-  type Probe = {
-    connected: boolean;
-    contracts: { ok: boolean; total?: number; found: Record<string, { target: string | null; exchange: string }>; fields: string[] };
-    info: { ok: boolean; dataset?: string; fields: string[]; others: number; error?: { kind: string; status?: number } };
-    bars: { ok: boolean; count: number; first?: string; last?: string; days: number; byHour: number[] };
-    stream: { subscribed: Record<string, { ok: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; matched: number };
-  };
-  const filler = Array.from({ length: 700 }, (_, i) => ({ code: `ZZF${String(i).padStart(3, '0')}`, exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: null }));
+type FuturesProbe = {
+  connected: boolean;
+  mode: string;
+  contracts: { ok: boolean; total?: number; pages: number; truncated: boolean; found: Record<string, { target: string | null; exchange: string }>; monthCodes: string[]; monthCount: number; fields: string[]; error?: unknown };
+  info: { ok: boolean; code: string; dataset?: string; fields: string[]; others: number; error?: { kind: string; status?: number; code?: string } };
+  bars: { ok: boolean; count: number; unparsed: number; first?: string; last?: string; days: number; byHour: number[] };
+  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; error?: { kind: string; status?: number; code?: string }; success?: boolean }>; unsubscribed: Record<string, { ok: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; matched: number };
+};
+/** 期貨清單：TXFR1 放在第二頁（要一頁一頁找），另外有幾個月份代號。 */
+const futuresList = (txfr1: Record<string, unknown> = { code: 'TXFR1', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: 'TXFL6' }) => [
+  ...Array.from({ length: 700 }, (_, i) => ({ code: `ZZF${String.fromCharCode(65 + (i % 26))}${i % 10}x`, exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: null })),
+  { code: 'TXFL6', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: null },
+  { code: 'TXFA7', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: null },
+  txfr1,
+  { code: 'TXFR2', exchange: '虛構市場', region: 'TW', security_type: 'FUT', target_code: '虛構月份' },
+];
+
+/** 像身分證字號的鍵（執行時才組出來、不合檢查碼）：不該被當成欄位名稱回出去。 */
+const ID_LIKE = ['B', '9876', '54320'].join('');
+
+test('台指期第 0 段：futures-probe 找到 TXFR1 的月份代號、帶著它訂成交與五檔並退訂；只回個數、時間與欄位名稱，價格、量與外來的字不回', async (t) => {
+  const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); }, warn: (event, fields) => { lines.push({ event, fields }); } };
+  const { fake, commands } = await setup(t, { log });
   fake.futures = {
-    // 放在第二頁：要一頁一頁找
-    contracts: [...filler, { code: 'TXFR1', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: 'TXFL6' }, { code: 'TXFR2', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: '虛構月份' }],
-    info: { code: 'TXFR1', exchange: 'TAIFEX', dataset: 'TW/FUT', name: '虛構期貨名', reference: 87654, limit_up: 96419, 虛構欄位: 1 },
-    kbars: { datetime: ['2026-12-10 15:01:00', '2026-12-11 04:59:00', '2026-12-11 08:46:00', '虛構時間'], Open: [87654, 87655, 87656, 87657], High: [87660, 1, 1, 1], Low: [1, 1, 1, 1], Close: [87659, 1, 1, 1], Volume: [321, 1, 1, 1], Amount: [0, 0, 0, 0] },
+    contracts: futuresList(),
+    info: { TXFR1: { code: 'TXFR1', exchange: 'TAIFEX', dataset: 'TW/FUT', name: '虛構期貨名', reference: 87654, limit_up: 96419, 虛構欄位: 1, [ID_LIKE]: 'x' } },
+    kbars: { datetime: ['2026-12-10 15:01:00', '2026-12-11 04:59:00', '2026-12-11T13:45:00+08:00', '虛構時間', '2026-12-11 99:00:00'], Open: [87654, 1, 1, 1, 1], High: [87660, 1, 1, 1, 1], Low: [1, 1, 1, 1, 1], Close: [87659, 1, 1, 1, 1], Volume: [321, 1, 1, 1, 1], Amount: [0, 0, 0, 0, 0] },
   };
-  const running = commands['futures-probe']!({ seconds: 1 }) as Promise<Probe>;
+  const running = commands['futures-probe']!({ seconds: 1 }) as Promise<FuturesProbe>;
   await until(() => fake.futuresSubscribed.has('TXFR1|tick@TXFL6') && fake.futuresSubscribed.has('TXFR1|bidask@TXFL6'));
+  // 同一時間只跑一個
+  await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 1 })), /還在跑/);
   fake.send('tick_fop', { code: 'TXFL6', close: '87654', volume: 3 });
   fake.send('bidask_fop', { code: 'TXFR1', bid_price: ['87653'] });
   fake.send('TickFOPv1', { code: 'TXFL6' });
+  fake.send(ID_LIKE, { code: 'TXFL6' });
   const got = await running;
-  assert.equal(got.connected, true);
-  assert.deepEqual([got.contracts.ok, got.contracts.total, got.contracts.found], [true, 702, { TXFR1: { target: 'TXFL6', exchange: 'TAIFEX' }, TXFR2: { target: 'other', exchange: 'TAIFEX' } }]);
-  assert.ok(got.contracts.fields.includes('target_code: null'), '第一頁第一筆的 target_code 是 null');
-  assert.deepEqual([got.info.ok, got.info.dataset, got.info.others], [true, 'TW/FUT', 1]);
+  assert.deepEqual([got.connected, got.mode], [true, 'ok']);
+  assert.deepEqual([got.contracts.ok, got.contracts.total, got.contracts.pages, got.contracts.truncated], [true, 704, 2, false]);
+  assert.deepEqual(got.contracts.found, { TXFR1: { target: 'TXFL6', exchange: 'TAIFEX' }, TXFR2: { target: 'other', exchange: 'other' } });
+  assert.deepEqual([got.contracts.monthCodes, got.contracts.monthCount], [['TXFA7', 'TXFL6'], 2]);
+  assert.ok(got.contracts.fields.includes('target_code: null'));
+  assert.deepEqual([got.info.ok, got.info.code, got.info.dataset, got.info.others], [true, 'TXFR1', 'TW/FUT', 2]);
   assert.ok(got.info.fields.includes('reference: number') && got.info.fields.includes('name: string'));
-  assert.deepEqual([got.bars.count, got.bars.first, got.bars.last, got.bars.days], [4, '2026-12-10 15:01', '2026-12-11 08:46', 2]);
-  assert.deepEqual([got.bars.byHour[15], got.bars.byHour[4], got.bars.byHour[8]], [1, 1, 1]);
-  assert.deepEqual(got.stream.subscribed, { Tick: { ok: true }, BidAsk: { ok: true } });
-  assert.deepEqual(got.stream.events, { tick_fop: 1, bidask_fop: 1, other: 1 });
+  assert.deepEqual([got.bars.count, got.bars.unparsed, got.bars.first, got.bars.last, got.bars.days], [5, 2, '2026-12-10 15:01', '2026-12-11 13:45', 2]);
+  assert.deepEqual([got.bars.byHour.length, got.bars.byHour[15], got.bars.byHour[4], got.bars.byHour[13]], [24, 1, 1, 1]);
+  const kbar = fake.futuresKbarRequests[0] as { contract: Record<string, unknown>; start: string; end: string };
+  assert.deepEqual(kbar.contract, { code: 'TXFR1', exchange: 'TAIFEX', security_type: 'FUT', region: 'TW', target_code: 'TXFL6' });
+  assert.equal(kbar.start, addDays(kbar.end, -7), '查最近 7 天');
+  assert.deepEqual(got.stream.subscribed, { Tick: { ok: true, success: true }, BidAsk: { ok: true, success: true } });
+  assert.deepEqual(got.stream.unsubscribed, { Tick: { ok: true, success: true }, BidAsk: { ok: true, success: true } });
+  assert.deepEqual(got.stream.events, { tick_fop: 1, bidask_fop: 1, TickFOPv1: 1, other: 1 });
   assert.deepEqual(got.stream.fields.tick_fop, ['close: string', 'code: string', 'volume: number']);
-  assert.equal(got.stream.matched, 3);
-  assert.equal(fake.futuresSubscribed.size, 0, '時間到一定退訂');
+  assert.equal(got.stream.matched, 4);
+  assert.equal(fake.futuresSubscribed.size, 0, '時間到退訂');
   const text = JSON.stringify(got);
-  for (const x of ['87654', '87653', '96419', '321', '虛構期貨名', '虛構欄位', '虛構月份', '虛構時間']) assert.ok(!text.includes(x), `不回 ${x}`);
-  const kbars = fake.requests.filter((r) => r.path === '/api/v1/data/kbars');
-  assert.equal(kbars.length, 1);
+  for (const x of ['87654', '87653', '96419', '321', '虛構期貨名', '虛構欄位', '虛構月份', '虛構市場', '虛構時間', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
+  // log：只有這幾個布林與個數
+  const entry = lines.find((l) => l.event === 'sinopac.futures-probe');
+  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'bidask', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'monthCount', 'tick', 'unsubscribed']);
+  assert.ok(Object.values(entry?.fields ?? {}).every((v) => typeof v === 'boolean' || typeof v === 'number'));
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
+  // 跑完可以再跑；秒數超過上限是錯誤
+  await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 301 })), /秒數/);
+  await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 0 })), /秒數/);
+});
 
-  // 金鑰收不到期貨：清單是空的、資料 404；沒有月份代號就不帶 target_code，照樣退訂
-  fake.futures = null;
-  const empty = await commands['futures-probe']!({ seconds: 1 }) as Probe;
-  assert.deepEqual([empty.contracts.ok, empty.contracts.found, empty.info.ok, empty.info.error, empty.bars.count], [true, {}, false, { kind: 'http', status: 404 }, 0]);
+test('台指期第 0 段：futures-probe 收不到或出錯時照樣兩種都退訂，錯誤只回狀態碼與列過的錯誤碼', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  const run = async () => await commands['futures-probe']!({ seconds: 1 }) as FuturesProbe;
+  // 金鑰收不到期貨：清單空的、資料 404；沒有月份代號就不帶 target_code，兩種照樣送退訂
+  let got = await run();
+  assert.deepEqual([got.contracts.ok, got.contracts.found, got.contracts.monthCount, got.info.ok, got.info.error, got.bars.count], [true, {}, 0, false, { kind: 'http', status: 404, code: '404' }, 0]);
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/unsubscribe').length, 2);
   assert.equal(fake.futuresSubscribed.size, 0);
-  assert.ok(fake.requests.some((r) => r.path === '/api/v1/stream/unsubscribe'));
+  // 成交訂不到（429，列過的錯誤碼）：五檔照訂，兩種都退
+  fake.futures = { contracts: futuresList(), info: { TXFL6: { code: 'TXFL6', dataset: '虛構', name: '虛構期貨名' } } };
+  fake.failNext('/api/v1/stream/subscribe', 429, 'RATE_LIMITED');
+  got = await run();
+  assert.deepEqual(got.stream.subscribed.Tick, { ok: false, error: { kind: 'http', status: 429, code: 'RATE_LIMITED' } });
+  assert.equal(got.stream.subscribed.BidAsk?.ok, true);
+  assert.deepEqual([got.stream.unsubscribed.Tick?.ok, got.stream.unsubscribed.BidAsk?.ok], [true, true]);
+  assert.equal(fake.futuresSubscribed.size, 0);
+  // TXFR1 查不到資料：改查月份代號那一檔，dataset 不像格式的不回
+  assert.deepEqual([got.info.ok, got.info.code, got.info.dataset, got.info.error], [true, 'TXFL6', undefined, { kind: 'http', status: 404, code: '404' }]);
+  // 沒列過的錯誤碼寫 other；退訂第一次失敗會再送一次
+  fake.failNext('/api/v1/stream/subscribe', 400, 'ZZCODE');
+  fake.failNext('/api/v1/stream/unsubscribe', 500, 'INTERNAL_ERROR');
+  got = await run();
+  assert.deepEqual(got.stream.subscribed.Tick?.error, { kind: 'http', status: 400, code: 'other' });
+  assert.equal(got.stream.unsubscribed.Tick?.ok, true, '第二次退訂成功');
+  assert.equal(fake.futuresSubscribed.size, 0);
+  assert.ok(!JSON.stringify(got).includes('虛構') && !JSON.stringify(got).includes('ZZCODE'));
+  // 200 但 success 是 false：不算訂到、不等
+  fake.futures = { contracts: futuresList(), subscribeSuccess: false };
+  got = await run();
+  assert.deepEqual(got.stream.subscribed.Tick, { ok: false, success: false });
+  // 轉接器的模式不對：不訂，寫出原因
+  fake.simulation = false;
+  fake.restart();
+  await until(() => server.source?.adapter.mode === 'mismatch');
+  const before = fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
+  got = await run();
+  assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
+  assert.deepEqual([got.mode, got.stream.skipped, got.stream.subscribed], ['mismatch', '轉接器的模式是 mismatch', {}]);
+  assert.deepEqual(fake.violations, []);
 });
 
 test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
