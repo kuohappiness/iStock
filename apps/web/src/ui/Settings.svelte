@@ -11,11 +11,14 @@
   import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
   import { phoneTrades, setPhoneTrades } from '../phone-prefs.ts';
+  import { setTopSearch, topSearch } from '../top-prefs.ts';
+  import { shortcutLabel } from '../palette.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   let { phone = false }: { phone?: boolean } = $props();
 
   let trades = $state(phoneTrades());
+  let search = $state(topSearch());
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
@@ -168,6 +171,13 @@
     <section class="settings-phone">
       <h2>個股頁</h2>
       <label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>
+    </section>
+  {/if}
+  {#if !phone}
+    <section class="settings-top">
+      <h2>頂端一行</h2>
+      <label><input type="checkbox" data-testid="top-search" checked={search} onchange={(e) => { search = e.currentTarget.checked; setTopSearch(search); }} /> 顯示搜尋框</label>
+      <p class="hint">不顯示時，按 {shortcutLabel()} 照樣打開搜尋。設定只存在這台裝置上。</p>
     </section>
   {/if}
   <!-- 效能紀錄與關於從設定頁的最下面進去（手機、電腦一樣；電腦版第 2 段把上方列的連結拿掉） -->
