@@ -378,7 +378,7 @@
 /* ---- 橫式：同一份表格，每一列轉成一欄、左右捲動；群組放左邊一欄（草稿 P06-C 的樣子）---- */
 .wl.wl-h { display: grid; grid-template-columns: 132px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "head auto" "head scroll" "keys scroll"; position: relative; }
 .wl-h > .wl-head { grid-area: head; min-height: 0; overflow-y: auto; border-right: 1px solid var(--line-soft); }
-/* 橫式的編輯：左邊那一欄加寬、用滿整個高度（自己上下捲），「自選股 ＋ ⋯ 完成」那一行黏在最上面（第 3 段第 1 輪查核 M2） */
+/* 橫式的編輯：左邊那一欄加寬、用滿整個高度（自己上下捲），「完成」在最上面那一行、不被蓋住（第 3 段第 1 輪查核 M2；不黏在上面，見下面 N1） */
 .wl.wl-h.editing { grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); grid-template-areas: "head auto" "head scroll" "head scroll"; }
 .wl-h.editing > .wl-keys { display: none; }
 /* 橫式編輯時：群組那一列（群組一個一行、會很長）不釘在上面，裡面的東西不壓扁，放不下就整欄一起上下捲，群組管理不會被蓋住（第 2 輪查核 N1） */
