@@ -161,7 +161,7 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
   // --json（控制面板的「裝置」頁）：pair、devices、revoke 印一行原始結果。
   const pairJson = JSON.parse((await cli(['pair', '--json', '--data-dir', s.dir])).stdout) as { code: string; expiresAt: number };
   assert.match(pairJson.code, /^[A-Z2-9]{8}$/);
-  assert.ok(pairJson.expiresAt > Date.now());
+  assert.ok(Number.isSafeInteger(pairJson.expiresAt) && pairJson.expiresAt > 1e15, '時間是微秒（面板的工具換成毫秒；真的時鐘下的換算見 panel-devices.test.ts）');
   assert.ok(Array.isArray(JSON.parse((await cli(['devices', '--json', '--data-dir', s.dir])).stdout)));
   const revokeMissing = await cli(['revoke', 'a'.repeat(18), '--json', '--data-dir', s.dir]);
   assert.equal(revokeMissing.code, 1);
