@@ -12,6 +12,8 @@
 export interface SyncMember {
   /** 現在畫好的是哪個週期（modeKey）；還沒畫好是空字串（不跟別張對齊）。 */
   shownMode(): string;
+  /** 選了哪個週期（modeKey）：剛換、資料還在路上時和 shownMode 不一樣。打開同步、加進來時別張照這個換（查核 R5-M2）。 */
+  chosenMode(): string;
   /** 自己的 K 棒在圖上的時間（秒，升冪）。 */
   times(): readonly number[];
   /** 換成這一串對齊用的時間（升冪、包含自己的）；undefined 是不對齊（只畫自己的）。和上次一樣時不用重畫。 */
@@ -176,7 +178,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       if (members.includes(member)) return;
       members.push(member);
       // 新加的那一張跟著已經在的第一張的週期
-      if (active()) member.follow(members[0]!.shownMode());
+      if (active()) member.follow(members[0]!.chosenMode());
       repad();
       refreshAll();
     },
@@ -201,9 +203,10 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       saved = next;
       store.save(next);
       jumping = undefined;
+      // 照選了的週期換（按的那一張剛換週期、資料還在路上時 shownMode 還是舊的；查核 R5-M2）
       if (active()) {
         lead = from;
-        const mode = from.shownMode();
+        const mode = from.chosenMode();
         if (mode) for (const m of members) if (m !== from) m.follow(mode);
       }
       // 打開時對齊的時間從只有自己的換成大家合起來的：按的那一張看的日期照時間對回去（查核 R5-M1）

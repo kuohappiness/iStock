@@ -549,3 +549,38 @@ test('關掉同步、一張換週期拉回去看，再從它打開同步：兩�
   assert.deepEqual(errors, []);
 });
 
+test('關掉同步、一張換週期還在拿資料時打開同步：兩張換成同一個週期、一起拖（查核 R5-M2）', async () => {
+  await first().locator('.kl-link').click();
+  await page.waitForFunction(() => !document.querySelector('[data-panel="kline"] .kl-link[aria-pressed="true"]'));
+  let delayed = 0;
+  await page.route('**/api/bars*', async (route) => {
+    if (route.request().url().includes(encodeURIComponent('SIM:A003'))) {
+      delayed++;
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    await route.continue();
+  });
+  try {
+    // 60 分要 60 個交易日的 1 分 K，前面沒拿過這麼多：會發請求
+    await chooseMode(first(), '60m');
+    await page.waitForTimeout(100);
+    await first().locator('.kl-link').click();
+    await shows(first(), 'SIM:A003', '60m', 3);
+    await shows(second(), 'SIM:A002', '60m', 3);
+    assert.ok(delayed > 0, '第一張的資料有經過延後');
+    await aligned();
+    const box = (await chartOf(first()).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await aligned();
+  } finally {
+    await page.unroute('**/api/bars*');
+  }
+  await first().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  await aligned();
+  assert.deepEqual(errors, []);
+});

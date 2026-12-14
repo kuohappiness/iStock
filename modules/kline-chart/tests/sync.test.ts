@@ -6,6 +6,8 @@ import type { SyncMember } from '../src/sync.ts';
 
 interface Fake extends SyncMember {
   mode: string;
+  /** 選了、資料還在路上的週期（undefined 是和 mode 一樣）。 */
+  chosen: string | undefined;
   own: number[];
   pad: readonly number[] | undefined;
   view: { from: number; to: number } | null;
@@ -17,8 +19,9 @@ interface Fake extends SyncMember {
 }
 const fake = (mode: string, own: number[], view: { from: number; to: number } | null = { from: 0, to: 10 }): Fake => {
   const m: Fake = {
-    mode, own, pad: undefined, view, followed: [], crosshair: [], refreshed: 0, axis: 50, axisMin: 0,
+    mode, own, chosen: undefined, pad: undefined, view, followed: [], crosshair: [], refreshed: 0, axis: 50, axisMin: 0,
     shownMode: () => m.mode,
+    chosenMode: () => m.chosen ?? m.mode,
     times: () => m.own,
     setPad: (p) => { m.pad = p; },
     range: () => m.view,
@@ -352,7 +355,7 @@ test('關掉同步時拉回去看、再從它打開：別張跟著換週期，�
   const a = fake('5m', [10, 20, 40, 50, 60]);
   const b = fake('1d', [1, 2, 3]);
   // 換週期要等資料到才畫好：follow 只記下選了的
-  b.follow = (k) => { b.followed.push(k); };
+  b.follow = (k) => { b.followed.push(k); b.chosen = k; };
   g.join(a);
   g.join(b);
   a.view = { from: 0, to: 2 };
@@ -387,3 +390,16 @@ test('同一個週期時打開、關掉同步：每一張看的日期都留著�
   assert.equal(b.own[Math.round(b.view!.to)], 40, '關掉：b 最右邊還是 40');
 });
 
+test('換週期資料還在路上時打開同步、加第二張：別張照選了的週期換（查核 R5-M2）', () => {
+  const g = createSyncGroup(store(false));
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  a.chosen = '15m';
+  g.setOn(true, a);
+  assert.deepEqual(b.followed, ['15m']);
+  const c = fake('1d', [1, 2, 3]);
+  g.join(c);
+  assert.deepEqual(c.followed, ['15m'], '加進來的跟著第一張選了的週期');
+});

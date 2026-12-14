@@ -1227,6 +1227,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (!phone) {
     member = {
       shownMode: () => shown.split('|')[1] ?? '',
+      chosenMode: () => modeKey(chosen),
       times: () => (current && shown.startsWith(`${current}|`) ? ownTimes(current) : []),
       setPad(next) {
         pad = next;
