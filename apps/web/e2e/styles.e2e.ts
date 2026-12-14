@@ -308,8 +308,8 @@ test('iPhone、iPad 頂端那一條照 iOS 26 的規則擺（是不是真的不�
           const bar = document.querySelector('.topbar') as HTMLElement;
           const s = getComputedStyle(strip);
           const r = strip.getBoundingClientRect();
-          // 上面那條裡最上面的字或按鈕（看不到的不算）；手機正常連線時上面那條裡沒有東西，就看它下面的頁面從哪裡開始
-          const tops = [...bar.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0).map((r) => r.top);
+          // 上面那條裡最上面的字或按鈕（看不到的、只給讀螢幕的 1×1 不算）；手機正常連線時上面那條裡沒有東西，就看它下面的頁面從哪裡開始
+          const tops = [...bar.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1).map((r) => r.top);
           const contentTop = tops.length > 0 ? Math.min(...tops) : bar.getBoundingClientRect().bottom;
           // 讀不懂的顏色寫法當成透明（測試失敗），不當成不透明
           const alpha = (c: string) => { const m = /^rgba?\(([^)]+)\)$/.exec(c); const parts = m ? m[1]!.split(',') : []; return parts.length === 4 ? Number(parts[3]) : parts.length === 3 ? 1 : 0; };

@@ -180,6 +180,7 @@ test('主題用 var() 指到成對的漲跌變數：漲跌對調照樣全部換�
   assert.equal(swapped['--up'], base.tokens['--down']);
   assert.equal(swapped['--chart-up'], base.tokens['--down'], 'K 線的漲跟著表格的漲一起換');
   assert.equal(swapped['--limit-up'], base.tokens['--limit-down'], '漲停換成跌停原本的顏色');
+  assert.equal(swapped['--limit-down'], base.tokens['--up'], '跌停換成漲停指到的 var(--up)');
   const fonts = computeTokens(t, look({ fontNum: 'system' }));
   assert.equal(fonts['--font-num'], TOKEN_DEFAULTS['--font-num'], '介面照主題（指到數字字型）時，數字「和介面一樣」用主題的字型，不互指');
   assert.ok(!/var\(/.test(fonts['--font-num']));

@@ -83,9 +83,9 @@
 .wl-phone.editing .wl-add { display: flex; }
 /* 欄位：股名（含今天的 K 棒）固定在左邊，走勢簡圖拿剩下的寬度；漲跌、量在右邊畫面外，往左滑才看到 */
 /* 表的寬度寫死成各欄加起來（走勢簡圖的寬度由 index.ts 照畫面寬度算），比畫面寬的部分就是往左滑才看到的欄位 */
-.wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 88px) + 6px + 86px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
+.wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 72px) + 6px + 86px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
 .wl-phone-table .wl-c-name { width: 130px; }
-.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 88px) + 6px); }
+.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); }
 .wl-phone-table .wl-c-last { width: 86px; padding-right: 5px; }
 .wl-phone-table .wl-c-pct { width: 96px; padding-right: 12px; }
 .wl-phone-table .wl-c-diff { width: 76px; }
@@ -121,11 +121,14 @@
 .wl-phone .wl-code { font-size: calc(var(--fs-sm) + 1px); }
 .wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-strong); }
 .wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-strong); }
-/* 漲停、跌停：成交價那一格整格填滿漲停、跌停的顏色，字反白（不再整列淡淡的底色） */
-.wl-phone-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
-.wl-phone-table tr[data-limit="down"] td.wl-c-last { background: var(--limit-down); color: var(--on-limit); }
+/* 漲停、跌停：成交價那一格整格填滿漲停、跌停的顏色，字反白（不再整列淡淡的底色）；手機、電腦與設定頁的預覽共用
+   「快照 10:30」的小字與跳價的細線也換成反白的顏色，不然壓在紅綠底上看不到 */
+.wl-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
+.wl-table tr[data-limit="down"] td.wl-c-last { background: var(--limit-down); color: var(--on-limit); }
+.wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last::before, .wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last::after { color: var(--on-limit); }
+.wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last .wl-price:is(.jump-up, .jump-down) { border-bottom-color: var(--on-limit); }
 /* 價格變灰（斷線、資料舊了）時不填色：灰字壓在紅綠底上看不清楚，舊的價格也不該看起來像現在漲停 */
-.wl-phone-table tr.stale[data-limit] td.wl-c-last, .wl-desk-table tr.stale[data-limit] td.wl-c-last { background: none; }
+.wl-table tr.stale:is([data-limit="up"], [data-limit="down"]) td.wl-c-last { background: none; }
 /* 試撮：代號旁邊一個小標籤 */
 .wl-trial { margin-left: 5px; padding: 0 3px; border: 1px solid var(--warn); border-radius: var(--radius-sm); color: var(--warn); font-family: var(--font-ui); font-size: calc(var(--fs-sm) * 0.85); line-height: 1.3; }
 .wl-trial[hidden] { display: none; }
@@ -166,6 +169,9 @@
 /* 編輯：藏起走勢、幅度與往左滑的欄位，露出把手與移除 */
 .wl-phone.editing .wl-phone-table { min-width: 0; width: 100%; }
 .wl-phone.editing .wl-phone-table .wl-c-spark, .wl-phone.editing .wl-phone-table .wl-c-more { display: none; }
+/* 編輯時多了勾選與把手：成交、幅度不寫死寬度、字回到一般大小，390 寬的畫面才放得下、不用左右捲 */
+.wl-phone.editing .wl-phone-table :is(.wl-c-last, .wl-c-pct) { width: auto; }
+.wl-phone.editing .wl-phone-table td:is(.wl-c-last, .wl-c-pct) { font-size: var(--fs-md); }
 .wl-phone.editing .wl-phone-table .wl-edit-cell { width: 48px; text-align: center; }
 .wl-phone.editing .wl-phone-table .wl-c-name { position: static; }
 .wl-phone .wl-phone-table td.wl-edit-cell { display: none; }
@@ -369,9 +375,6 @@
 .wl-desk-table tr.picked { background: none; }
 /* Ctrl／Shift 選了好幾檔（或選了不是正在看的那一檔）才標底色：單點一檔就是在看那一檔，只有左邊的冰藍線 */
 .wl-desk-table tr.picked:not(.selected), .wl-multi .wl-desk-table tr.picked { background: var(--selected-bg); }
-/* 漲停、跌停：和手機一樣，成交價那一格整格填色、字反白 */
-.wl-desk-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
-.wl-desk-table tr[data-limit="down"] td.wl-c-last { background: var(--limit-down); color: var(--on-limit); }
 .wl-desk-table td.wl-c-last[data-snap]:not([data-snap=""])::before { content: attr(data-snap); margin-right: var(--space-xs); color: var(--muted); font-size: calc(var(--fs-sm) * 0.85); }
 .wl-desk-table .wl-c-vol { color: var(--text); }
 /* 編輯時（直式）：藏起成交以外的數字欄，露出把手與 × */

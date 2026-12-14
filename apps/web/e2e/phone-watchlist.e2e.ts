@@ -81,7 +81,11 @@ test('數字用一般字型、加粗；漲停、跌停時成交價那一格整�
     assert.equal(up.pctBg, 'rgba(0, 0, 0, 0)', '幅度那一格不加底色');
     assert.equal(up.nameBg, plain.nameBg, '整列不加淡淡的底色');
     await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = 'down'; });
-    assert.deepEqual([(await look()).bg, (await look()).color], ['rgb(10, 125, 67)', 'rgb(255, 255, 255)'], '跌停：綠底白字');
+    const down = await look();
+    assert.deepEqual([down.bg, down.color], ['rgb(10, 125, 67)', 'rgb(255, 255, 255)'], '跌停：綠底白字');
+    await row.evaluate((tr) => tr.classList.add('stale'));
+    assert.equal((await look()).bg, 'rgba(0, 0, 0, 0)', '價格變灰時不填色');
+    await row.evaluate((tr) => tr.classList.remove('stale'));
     await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = ''; });
   } finally {
     await server.resume();
@@ -109,6 +113,10 @@ test('「搜尋／編輯」：上面出現搜尋框與「完成」，列上有�
   await page.locator('.phone-edit').waitFor({ state: 'visible' });
   assert.equal(await wl().locator('tbody tr').first().locator('.wl-handle').isVisible(), true);
   assert.equal(await wl().locator('tbody tr').first().locator('.wl-c-spark').isVisible(), false, '編輯時不畫走勢');
+  const scroll = await wl().locator('.wl-scroll').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+  assert.ok(scroll[0]! <= scroll[1]!, `編輯時放得下、不用左右捲（${scroll}）`);
+  const handle = (await wl().locator('tbody tr').first().locator('.wl-handle').boundingBox())!;
+  assert.ok(handle.x + handle.width <= 390, `把手在畫面裡（${handle.x}+${handle.width}）`);
   // 新增一個群組「乙」（新的群組變成現在的群組）
   await wl().locator('.wl-new-group input').fill('乙');
   await wl().locator('.wl-new-group button').click();
@@ -140,6 +148,8 @@ test('頂端：正常連線時什麼都不顯示、不佔一行；斷線時右�
   await page.waitForFunction(() => document.querySelector('.phone-top .pt-status')?.getAttribute('data-tone') === 'bad', undefined, { timeout: 15_000 });
   assert.equal(await status.isVisible(), true);
   assert.equal((await status.textContent())?.trim(), '斷線 · 重新連線中');
+  assert.equal(await page.locator('.phone-top .sr-only[aria-label="連線狀態"]').textContent(), '斷線 · 重新連線中', '讀螢幕念得到');
+  assert.equal(await status.evaluate((el) => getComputedStyle(el).pointerEvents), 'none', '不擋住底下的按鈕');
   assert.equal((await wl().locator('thead').boundingBox())!.y, headY, '頁面沒有被往下推');
 });
 
