@@ -250,6 +250,7 @@ test('盤中新的一根：兩張一起往右一格，跟著的那張不會停�
     .every((c) => Number(c.getAttribute('data-right-edge')) >= Number(c.getAttribute('data-slots')) - 1.5), undefined, { timeout: 5000 });
   await page.mouse.move(5, 5);
   let bad = 0;
+  const samples: string[] = [];
   // 跳到下一分鐘的 58 秒，看換過去之後的 9 秒（兩次換分鐘）：兩張的右邊界都在最後一格（偶爾一個畫面還沒對好不算）
   const now = await server.pause();
   let next = Math.floor(now / 60_000_000) * 60_000_000 + 58_000_000;
@@ -259,9 +260,13 @@ test('盤中新的一根：兩張一起往右一格，跟著的那張不會停�
   for (let k = 0; k < 90; k++) {
     await page.waitForTimeout(100);
     const [a, b] = await atEnd();
-    if (!a || !b || a.slots !== b.slots || Math.abs(a.right - b.right) > 0.5 || a.right < a.slots - 1.5 || b.right < b.slots - 1.5) bad++;
+    if (!a || !b || a.slots !== b.slots || Math.abs(a.right - b.right) > 0.5 || a.right < a.slots - 1.5 || b.right < b.slots - 1.5) {
+      bad++;
+      samples.push(`${k}: ${a?.right}/${a?.slots} ${b?.right}/${b?.slots}`);
+    }
   }
-  assert.ok(bad <= 3, `右邊界錯開的取樣 ${bad} 次（90 次裡）`);
+  // 錯開的那幾次印出來（偶發失敗時看得出是哪一張、差多少；查核 R3-S3）
+  assert.ok(bad <= 3, `右邊界錯開的取樣 ${bad} 次（90 次裡）：${samples.join('；')}`);
   // 回到前面的樣子：第一張 A003、第二張固定 A002、還原日
   await second().locator('.kl-bar button[data-mode="1d+adj"]').click();
   await pickIn(second(), 'A002');
