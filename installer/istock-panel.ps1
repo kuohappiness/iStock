@@ -409,6 +409,8 @@ function Invoke-Step([string]$File, [string]$Label) {
     if (-not (Test-Path -LiteralPath $path)) { throw "找不到 $File：先按「更新」拿到新版。" }
     $script:busy = Start-Process -FilePath $path -ArgumentList @('--service', $Name) -WorkingDirectory $Here -PassThru
     $script:busyLabel = $Label
+    # 開始、更新、關閉都可能重開伺服器，配對碼只存在伺服器的記憶體裡：先收掉，之後再按一次就好。
+    if ($script:codeUntil) { Stop-Code; Set-DevicesNote '伺服器可能會重開，剛才的配對碼收掉了；好了之後再按一次。' }
   } catch {
     [void][System.Windows.MessageBox]::Show("沒有$($Label)：$($_.Exception.Message)", 'iStock')
   }
@@ -544,7 +546,7 @@ function Show-DeviceList($Answer) {
     if ($new) { Stop-Code; Set-DevicesNote "✓ 配對好了：$(Get-Field $new 'label')" '#1FD17A' }
   }
   # 有一顆撤銷鈕正等著第二下時不重畫，免得按到別的列。
-  if ($script:armed) { return }
+  if ($script:armed) { $script:redrawSkipped = $true; return }
   $ui.DeviceList.Children.Clear()
   foreach ($d in $devices) { [void]$ui.DeviceList.Children.Add((New-DeviceRow $d)) }
   if (-not $devices.Count) {
@@ -587,8 +589,12 @@ function Stop-Code {
 # 要一組配對碼。上一個呼叫還在跑時排隊，跑完馬上接著要。
 function Start-Pair {
   if (-not $script:serverRunning) { Update-DevicesAvailability; return }
+  # 已經有碼、正在要或排著隊：不再要第二組（右下角選單可能連點）。
+  if ($script:codeUntil -or $script:pairPending -or ($script:devCall -and $script:devCall.Kind -eq 'pair')) { return }
   if ($script:devCall) {
-    if (-not $script:queued) { $script:pairPending = $true; $script:queued = { $script:pairPending = $false; Start-Pair } }
+    if ($script:queued) { Set-DevicesNote '正在處理上一個，稍等再按。'; return }
+    $script:pairPending = $true
+    $script:queued = { $script:pairPending = $false; Start-Pair }
     Update-DevicesAvailability
     return
   }
@@ -623,6 +629,7 @@ function Reset-RevokeButton($Button) {
   $Button.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
   $Button.ClearValue([System.Windows.Controls.Control]::BorderBrushProperty)
   if ($script:armed -eq $Button) { $script:armed = $null }
+  if (-not $script:armed -and $script:redrawSkipped) { $script:redrawSkipped = $false; Update-DeviceList }
 }
 function Invoke-Revoke($Button) {
   $info = $Button.Tag
@@ -647,15 +654,22 @@ function Invoke-Revoke($Button) {
   $Button.Content = '撤銷中…'
   $info.ArmedAt = $null
   $script:armed = $null
-  if ($script:devCall -and $script:queued) { Set-DevicesNote '正在處理上一個，稍等再按。'; Reset-RevokeButton $Button; $Button.IsEnabled = $true; return }
+  # 一次只撤銷一台：前一台還在跑或排著隊、或隊伍滿了，就請他等一下。
+  if ($script:queued -or ($script:devCall -and $script:devCall.Kind -eq 'revoke')) { Set-DevicesNote '正在處理上一個，稍等再按。'; Reset-RevokeButton $Button; $Button.IsEnabled = $true; return }
   $script:revokeId = $info.Id
   $script:revokeLabel = $info.Label
+  $script:revokeButton = $Button
   if ($script:devCall) { $script:queued = { Start-Revoke } } else { Start-Revoke }
 }
 function Start-Revoke {
   [void](Start-DevicesCall 'revoke' @($script:revokeId) {
     param($a)
-    if (Get-Field $a 'ok') { Set-DevicesNote "已撤銷：$($script:revokeLabel)" } else { Show-Failure $a }
+    if (Get-Field $a 'ok') { Set-DevicesNote "已撤銷：$($script:revokeLabel)" }
+    else {
+      Show-Failure $a
+      if ($script:revokeButton) { Reset-RevokeButton $script:revokeButton; $script:revokeButton.IsEnabled = $true }
+    }
+    $script:revokeButton = $null
     Update-DeviceList
   })
 }
@@ -674,6 +688,8 @@ function Copy-PairCode {
 $script:pairCode = ''
 $script:revokeId = ''
 $script:revokeLabel = ''
+$script:revokeButton = $null
+$script:redrawSkipped = $false
 $devTimer = New-Object System.Windows.Threading.DispatcherTimer
 $devTimer.Interval = [TimeSpan]::FromMilliseconds(150)
 $devTimer.Add_Tick({ Complete-DevicesCall })
@@ -704,6 +720,8 @@ function Show-Panel {
   $window.WindowState = 'Normal'
   [void]$window.Activate()
   Update-Panel
+  # 收在右下角時可能配好或撤銷了：裝置頁開著就重讀一次。
+  if ($ui.DevicesView.Visibility -eq 'Visible' -and $script:serverRunning) { Update-DeviceList }
 }
 # 真的結束：拿掉右下角的圖示、關視窗、結束程式（伺服器照樣開著或關著）。
 function Exit-Panel {
@@ -735,7 +753,11 @@ if ($View -eq 'Devices') {
   # 沒有訊息迴圈（-Check）：自己等背景的呼叫跑完（最多 70 秒，比單次 60 秒的時限長）。
   if ($Check) {
     $until = [DateTime]::UtcNow.AddSeconds(70)
-    while (($script:devCall -or $script:queued) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100; Complete-DevicesCall }
+    $wait = { while (($script:devCall -or $script:queued) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 100; Complete-DevicesCall } }
+    & $wait
+    # 有配對碼時再讀一次清單（看得到「配對好了」的判斷）。
+    if ($script:codeUntil) { Update-DeviceList; & $wait }
+    if ($script:devCall) { try { & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /T /F /PID $script:devCall.Proc.Id 2>&1 | Out-Null } catch { } }
   }
 }
 if ($Snapshot) {
