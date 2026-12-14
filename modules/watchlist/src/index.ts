@@ -805,7 +805,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     void context.watchlist.reorder(target, groupRevision, order).then((r) => {
       if (--reordering === 0) root.classList.remove('wl-reordering');
       note.textContent = r.ok ? '' : reasonText(r.reason);
-      if (!r.ok && rowsGroup === target) renderRows();
+      if (!r.ok && rowsGroup === target && !disposed) renderRows();
     });
   }
   /** 編輯時的 ↑↓：那一檔和前一檔（或後一檔）對調；頭尾不動。 */
