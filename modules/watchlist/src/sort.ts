@@ -3,7 +3,8 @@
 // 沒有值的（還沒有成交、沒有參考價）不管升冪降冪都排在最後；值一樣的照預設順序。
 import type { InstrumentId, Quote } from '@istock/sdk';
 
-export type SortKey = 'symbol' | 'last' | 'pct' | 'diff' | 'volume';
+/** name 是電腦版的「股名」欄（電腦版不放代號，照股名排；第 3 段第 1 輪查核 S7）；沒有名稱的用代號。 */
+export type SortKey = 'symbol' | 'name' | 'last' | 'pct' | 'diff' | 'volume';
 export type SortState = { key: SortKey; dir: 'desc' | 'asc' } | undefined;
 
 /** 點了一欄之後的排序。 */
@@ -15,6 +16,7 @@ export function nextSort(state: SortState, key: SortKey): SortState {
 /** 一檔在這一欄的值（排序用）；沒有值是 undefined。 */
 export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey): number | string | undefined {
   if (key === 'symbol') return id.split(':')[1] ?? id;
+  if (key === 'name') return q?.name || (id.split(':')[1] ?? id);
   if (!q) return undefined;
   if (key === 'last') return q.last;
   if (key === 'volume') return q.volume;

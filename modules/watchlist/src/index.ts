@@ -93,6 +93,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const tabs = document.createElement('div');
   tabs.className = 'wl-tabs';
   tabs.setAttribute('role', 'tablist');
+  // 電腦版直式的群組一行放不下時左右捲：滑鼠滾輪上下滾也能捲（橫式是一直欄，本來就上下捲）
+  if (!phone) tabs.addEventListener('wheel', (e) => {
+    if (horizontal() || tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    tabs.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }, { passive: false });
   const editButton = document.createElement('button');
   editButton.type = 'button';
   editButton.className = 'wl-edit';
@@ -333,6 +339,17 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); core.clear(); renderTabs(); scroller.scrollTop = 0; renderRows(); });
       return b;
     }));
+    // 電腦版群組放不下時那一行可以捲（第 3 段第 1 輪查核 M1）：選著的那一組捲進來看得到
+    // （自己算捲多少，不用 scrollIntoView：那會連外面的版面一起捲）
+    const chosen = phone ? null : tabs.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (chosen) {
+      const r = chosen.getBoundingClientRect();
+      // 直式捲群組那一行；橫式群組是一直欄，捲的是左邊那一欄
+      const box = horizontal() ? head : tabs;
+      const t = box.getBoundingClientRect();
+      if (r.left < t.left) box.scrollLeft -= t.left - r.left; else if (r.right > t.right) box.scrollLeft += r.right - t.right;
+      if (r.top < t.top) box.scrollTop -= t.top - r.top; else if (r.bottom > t.bottom) box.scrollTop += r.bottom - t.bottom;
+    }
     tools.render();
   };
 
@@ -599,7 +616,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     phoneBars?.render(editing && !rowsAuto ? core.selection.size : 0, rows.length, core.busy);
     root.classList.toggle('wl-multi', core.selection.size > 1);
   }
-  const SORT_NAMES: Record<SortKey, string> = { symbol: '代號', last: '成交', pct: '幅度', diff: '漲跌', volume: '成交量' };
+  const SORT_NAMES: Record<SortKey, string> = { symbol: '代號', name: '股名', last: '成交', pct: '幅度', diff: '漲跌', volume: '成交量' };
   /** 手機排序中、不在編輯：「照幅度由大到小・存成這個順序」。 */
   function renderSortBar(): void {
     // 電腦版只放「存成這個順序」（排的是哪一欄，表頭那一欄的重點色與三角形看得到）

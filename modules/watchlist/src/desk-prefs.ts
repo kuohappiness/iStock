@@ -44,8 +44,17 @@ export interface PrefsStore { getItem(key: string): string | null; setItem(key: 
 
 const listeners = new Set<(prefs: DeskPrefs) => void>();
 
-/** 讀這台裝置的設定（沒有 localStorage 時用預設）。 */
+/**
+ * 這一頁改過的設定：存不進去（比這一版新的格式、localStorage 寫不了）時，同一頁之後建立的面板（換排法會重建）
+ * 和下一次改都從這一份接著，不會讀回存檔的舊值又跳回去（第 3 段第 1 輪查核 S2）。只活在這一頁。
+ */
+const pageCopy = new WeakMap<PrefsStore, DeskPrefs>();
+let noStoreCopy: DeskPrefs | undefined;
+
+/** 讀這台裝置的設定（這一頁改過的優先；沒有 localStorage 時用預設）。 */
 export function loadPrefs(store: PrefsStore | undefined): DeskPrefs {
+  const copy = store ? pageCopy.get(store) : noStoreCopy;
+  if (copy) return { ...copy };
   try { return readPrefs(store?.getItem(PREFS_STORE) ?? null).prefs; } catch { return { ...DEFAULT_PREFS }; }
 }
 
@@ -53,7 +62,8 @@ export function loadPrefs(store: PrefsStore | undefined): DeskPrefs {
 export function savePrefs(store: PrefsStore | undefined, change: Partial<DeskPrefs>): DeskPrefs {
   let current: { prefs: DeskPrefs; newer: boolean } = { prefs: { ...DEFAULT_PREFS }, newer: false };
   try { current = readPrefs(store?.getItem(PREFS_STORE) ?? null); } catch { /* 用預設 */ }
-  const next = { ...current.prefs, ...change };
+  const next = { ...loadPrefs(store), ...change };
+  if (store) pageCopy.set(store, next); else noStoreCopy = next;
   if (!current.newer) try { store?.setItem(PREFS_STORE, writePrefs(next)); } catch { /* 存不了：這次照樣換 */ }
   for (const l of [...listeners]) l(next);
   return next;

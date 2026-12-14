@@ -2,6 +2,7 @@
 // 預期值都是寫死的。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sortIds, sortValue } from '../src/sort.ts';
 import { DEFAULT_PREFS, loadPrefs, onPrefs, PREFS_STORE, readPrefs, savePrefs, writePrefs } from '../src/desk-prefs.ts';
 import type { PrefsStore } from '../src/desk-prefs.ts';
 import { DESK_MINI } from '../src/desk.ts';
@@ -43,6 +44,11 @@ test('改一項：存起來、同一頁的面板都收到；比這一版新的�
     const kept = memory({ [PREFS_STORE]: newer });
     assert.deepEqual(savePrefs(kept, { arrange: 'v' }).arrange, 'v');
     assert.equal(kept.data[PREFS_STORE], newer, '新版的存檔留著');
+    // 存不進去時，同一頁之後讀的（換排法重建的面板）照這一頁改過的，欄位開關一項一項累加（第 3 段第 1 輪查核 S2）
+    assert.equal(loadPrefs(kept).arrange, 'v', '重建的面板不會讀回存檔的橫式');
+    savePrefs(kept, { spark: false });
+    savePrefs(kept, { volume: true });
+    assert.deepEqual(loadPrefs(kept), { arrange: 'v', spark: false, diff: false, volume: true });
   } finally { off(); }
 });
 
@@ -51,6 +57,18 @@ test('沒有 localStorage（或讀寫丟錯）：用預設、照樣通知', () =
   assert.deepEqual(loadPrefs(broken), DEFAULT_PREFS);
   assert.deepEqual(loadPrefs(undefined), DEFAULT_PREFS);
   assert.equal(savePrefs(broken, { volume: true }).volume, true);
+  assert.deepEqual(savePrefs(broken, { diff: true }), { ...DEFAULT_PREFS, volume: true, diff: true }, '寫不進去：照這一頁改過的累加');
+  assert.equal(loadPrefs(broken).volume, true);
+});
+
+test('電腦版照股名排（不放代號）；沒有名稱的用代號', () => {
+  const q = { 'SIM:9102': { name: 'B 精密' }, 'SIM:9101': { name: 'A 光電' }, 'SIM:9103': undefined } as Record<string, { name: string } | undefined>;
+  const ids = ['SIM:9101', 'SIM:9102', 'SIM:9103'];
+  const quote = (id: string) => q[id] as never;
+  assert.equal(sortValue('SIM:9103', undefined, 'name'), '9103');
+  assert.equal(sortValue('SIM:9102', quote('SIM:9102'), 'name'), 'B 精密');
+  assert.deepEqual(sortIds(ids, { key: 'name', dir: 'asc' }, quote), ['SIM:9103', 'SIM:9101', 'SIM:9102'], '數字在字母前：9103、A 光電、B 精密');
+  assert.deepEqual(sortIds(ids, { key: 'name', dir: 'desc' }, quote), ['SIM:9102', 'SIM:9101', 'SIM:9103']);
 });
 
 test('電腦一列的 K 棒：上下各留 4 px，最高在 4、最低在 23（列高 27，加分隔線 28）', () => {

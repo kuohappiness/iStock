@@ -35,7 +35,7 @@ export interface DeskRow {
 }
 
 const COLUMNS: { key: SortKey | null; label: string; cls: string; sortLabel?: string }[] = [
-  { key: 'symbol', label: '股名', cls: 'wl-c-name', sortLabel: '代號' },
+  { key: 'name', label: '股名', cls: 'wl-c-name', sortLabel: '股名' },
   { key: null, label: '走勢', cls: 'wl-c-spark' },
   { key: 'last', label: '成交', cls: 'wl-c-last num' },
   { key: 'diff', label: '漲跌', cls: 'wl-c-diff num' },
@@ -135,7 +135,8 @@ export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: bool
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
-  setText(row.name, q?.name ?? '');
+  // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
+  setText(row.name, q?.name || (row.id.split(':')[1] ?? row.id));
   setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
   // 數值也寫在格子上：測試與其他讀格子的程式照舊讀 td 的 data-value
   const value = q?.last === undefined ? '' : String(q.last);

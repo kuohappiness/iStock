@@ -285,11 +285,13 @@
 /* 群組那一行（32 px）：群組名稱是字、選著的冰藍加底線並寫檔數；右邊「＋」「⋯」；「完成」只在編輯時 */
 .wl:not(.wl-phone) .wl-head { gap: 0; padding: 0; }
 .wl:not(.wl-phone) .wl-bar { align-items: center; gap: var(--space-xs); height: 32px; padding: 0 var(--space-xs) 0 var(--space-lg); border-bottom: 1px solid var(--line-soft); }
-.wl:not(.wl-phone) .wl-tabs { flex-wrap: nowrap; gap: var(--space-lg); height: 100%; overflow: hidden; }
+/* 群組放不下時這一行左右捲（滾輪也行），不折行、不藏（第 3 段第 1 輪查核 M1）；捲軸不畫，佔不了 32 px 的高 */
+.wl:not(.wl-phone) .wl-tabs { flex-wrap: nowrap; gap: var(--space-lg); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.wl:not(.wl-phone) .wl-tabs::-webkit-scrollbar { display: none; }
 .wl:not(.wl-phone) .wl-tabs button { flex: none; height: 100%; padding: 0; border: none; border-radius: 0; background: none; color: var(--muted); white-space: nowrap; }
 .wl:not(.wl-phone) .wl-tabs button:hover { color: var(--text); background: none; }
 .wl:not(.wl-phone) .wl-tabs button[aria-selected="true"] { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
-.wl:not(.wl-phone) .wl-tabs button[aria-selected="true"]::after { content: attr(data-count) / ""; /* 後面的 / "" 讓數字不算進分頁的名字（讀屏、照名字找分頁） */ margin-left: var(--space-xs); font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); }
+.wl:not(.wl-phone) .wl-tabs button[aria-selected="true"]::after { content: attr(data-count); content: attr(data-count) / ""; /* 後面的 / "" 讓數字不算進分頁的名字（讀屏、照名字找分頁）；不認得這種寫法的瀏覽器用前一行 */ margin-left: var(--space-xs); font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); }
 .wl:not(.wl-phone) .wl-tabs button.wl-tab-auto { font-style: normal; }
 .wl-plus, .wl-more { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); }
 .wl-plus:hover, .wl-more:hover, .wl-more[aria-expanded="true"] { color: var(--text); background: var(--control-bg); }
@@ -301,7 +303,9 @@
 .wl:not(.wl-phone).editing .wl-head > :not(.wl-bar) { margin: var(--space-sm) var(--space-md) 0; }
 .wl:not(.wl-phone).editing .wl-head > :last-child { margin-bottom: var(--space-sm); }
 /* 編輯時群組清單與加入的輸入框最多佔面板四成、自己捲動：清單至少露出一半（第 1 段第二輪查核 R2-S7 的技術債） */
-.wl:not(.wl-phone).editing .wl-head { flex: 0 1 auto; max-height: 40%; border-bottom: 1px solid var(--line); }
+.wl:not(.wl-phone):not(.wl-h).editing .wl-head { flex: 0 1 auto; max-height: 40%; border-bottom: 1px solid var(--line); }
+/* 編輯時群組管理多到要捲：群組那一行（「＋ ⋯ 完成」）黏在最上面，不跟著捲走（第 3 段第 1 輪查核 M1、M2） */
+.wl:not(.wl-phone).editing .wl-bar { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 /* 「⋯」的選單：排列、要顯示的欄位、編輯 */
 .wl-prefs { min-width: 11em; }
 .wl-prefs-label { padding: var(--space-xs) var(--space-md) 0; color: var(--muted); font-size: var(--fs-sm); }
@@ -314,7 +318,7 @@
 .wl-desk-table { table-layout: fixed; }
 /* 打開的欄多、左欄窄時股名至少留 110 px，放不下就左右捲（--wl-cols-w 是股名以外打開的欄加起來，index.ts 照設定寫） */
 .wl:not(.editing):not(.wl-h) .wl-desk-table { min-width: calc(110px + var(--wl-cols-w, 126px)); }
-.wl-desk-table th, .wl-desk-table td { height: 27px; padding: 0 var(--space-xs); border-bottom: 1px solid var(--line-soft); overflow: hidden; vertical-align: middle; }
+.wl-desk-table th, .wl-desk-table td { height: 27px; padding: 0 var(--space-xs); border-bottom: 1px solid var(--line-soft); overflow: hidden; white-space: nowrap; vertical-align: middle; }
 .wl-desk-table th { height: 22px; font-family: var(--font-ui); box-shadow: none; border-bottom-color: var(--line-soft); }
 .wl-desk-table th.wl-c-name { padding-left: 25px; }
 .wl-desk-table .wl-c-name { width: auto; padding-left: var(--space-sm); }
@@ -356,16 +360,20 @@
 
 /* ---- 橫式：同一份表格，每一列轉成一欄、左右捲動；群組放左邊一欄（草稿 P06-C 的樣子）---- */
 .wl.wl-h { display: grid; grid-template-columns: 132px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "head auto" "head scroll" "keys scroll"; position: relative; }
-.wl-h > .wl-head { grid-area: head; border-right: 1px solid var(--line-soft); }
+.wl-h > .wl-head { grid-area: head; min-height: 0; overflow-y: auto; border-right: 1px solid var(--line-soft); }
+/* 橫式的編輯：左邊那一欄加寬、用滿整個高度（自己上下捲），「自選股 ＋ ⋯ 完成」那一行黏在最上面（第 3 段第 1 輪查核 M2） */
+.wl.wl-h.editing { grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); grid-template-areas: "head auto" "head scroll" "head scroll"; }
+.wl-h.editing > .wl-keys { display: none; }
+
 .wl-h > .wl-auto-bar { grid-area: auto; }
 .wl-h > .wl-scroll { grid-area: scroll; min-height: 0; }
-.wl-h > .wl-keys { grid-area: keys; border-right: 1px solid var(--line-soft); padding-left: var(--space-lg); }
+.wl-h > .wl-keys { grid-area: keys; flex-wrap: wrap; row-gap: 0; border-right: 1px solid var(--line-soft); padding-left: var(--space-lg); white-space: nowrap; }
 .wl-h > .wl-foot { position: absolute; right: var(--space-md); bottom: var(--space-xs); max-width: 60%; }
 .wl.wl-h:not(.wl-phone) .wl-bar { flex-wrap: wrap; height: auto; min-height: 32px; padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-lg); border-bottom: none; }
 .wl.wl-h:not(.wl-phone) .wl-tabs { order: 2; flex: 0 0 100%; flex-direction: column; gap: 0; height: auto; }
 .wl.wl-h:not(.wl-phone) .wl-tabs button { display: flex; justify-content: space-between; height: 24px; }
 .wl.wl-h:not(.wl-phone) .wl-tabs button[aria-selected="true"] { box-shadow: inset 2px 0 0 var(--accent); padding-left: var(--space-sm); margin-left: calc(-1 * var(--space-sm)); }
-.wl.wl-h:not(.wl-phone) .wl-tabs button::after { content: attr(data-count) / ""; font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); }
+.wl.wl-h:not(.wl-phone) .wl-tabs button::after { content: attr(data-count); content: attr(data-count) / ""; font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); }
 .wl.wl-h:not(.wl-phone) .wl-more { margin-left: 0; }
 .wl.wl-h:not(.wl-phone) .wl-bar::before { content: '自選股'; order: 0; margin-right: auto; color: var(--text-strong); font-weight: var(--weight-strong); }
 .wl-h .wl-plus { order: 1; }
@@ -373,7 +381,7 @@
 .wl-h .wl-edit { order: 1; }
 .wl-h .wl-desk-table, .wl-h .wl-desk-table thead, .wl-h .wl-desk-table tbody { display: flex; }
 .wl-h .wl-desk-table { width: max-content; min-width: 100%; height: 100%; }
-.wl-h .wl-desk-table tr { display: flex; flex-direction: column; flex: none; width: 96px; border-right: 1px solid var(--line-soft); }
+.wl-h .wl-desk-table tr { display: flex; flex-direction: column; flex: none; width: 104px; border-right: 1px solid var(--line-soft); }
 .wl-h .wl-desk-table thead tr { position: sticky; left: 0; z-index: 2; width: 52px; background: var(--panel); }
 .wl-h .wl-desk-table th, .wl-h .wl-desk-table td { display: flex; align-items: center; justify-content: flex-end; width: auto; height: 26px; padding: 0 var(--space-md); border-bottom: none; position: static; }
 .wl-h .wl-desk-table th { justify-content: flex-start; padding: 0 var(--space-sm); }
