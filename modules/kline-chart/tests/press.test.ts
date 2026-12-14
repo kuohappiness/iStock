@@ -1,0 +1,60 @@
+// 手機 K 線長按那一塊與時間軸標籤（src/press.ts，草稿 P09）。預期值都是寫死的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chartTime, localToMicros } from '@istock/sdk';
+import type { Bar } from '@istock/sdk';
+import { axisTime, blend, pressInfo, pressTime, referenceClose } from '../src/press.ts';
+
+const ID = 'TWSE:0000A1';
+const bar = (day: string, hour: number, minute: number, o: number, h: number, l: number, c: number, volume = 1000): Bar =>
+  ({ start: localToMicros('TWSE', day, hour, minute), open: o, high: h, low: l, close: c, volume } as Bar);
+const seconds = (day: string, hour: number, minute: number) => chartTime(localToMicros('TWSE', day, hour, minute), ID);
+
+test('時間軸標籤：分 K 寫月日加時刻，日、週 K 寫年月日，月 K 寫年月；那一塊的「時」分 K 只寫時刻', () => {
+  const t = seconds('2026-12-14', 9, 40);
+  assert.equal(axisTime(t, '5m'), '12/14 09:40');
+  assert.equal(axisTime(t, '1d'), '2026/12/14');
+  assert.equal(axisTime(t, '1w'), '2026/12/14');
+  assert.equal(axisTime(t, '1mo'), '2026/12');
+  assert.equal(pressTime(t, '5m'), '09:40');
+  assert.equal(pressTime(t, '1d'), '12/14');
+  assert.equal(pressTime(t, '1mo'), '2026/12');
+});
+
+test('昨收：分 K 是前一個交易日最後一根的收盤（同一天每一根都一樣），日 K 是前一根；前面沒有就沒有', () => {
+  const minutes = [
+    bar('2026-12-11', 13, 25, 100_00, 101_00, 99_00, 100_50),
+    bar('2026-12-11', 13, 30, 100_50, 101_00, 100_00, 100_00),
+    bar('2026-12-14', 9, 0, 101_00, 102_00, 100_50, 101_50),
+    bar('2026-12-14', 9, 5, 101_50, 101_50, 99_00, 99_50),
+  ];
+  assert.equal(referenceClose(minutes, 0, ID, '5m'), undefined);
+  assert.equal(referenceClose(minutes, 1, ID, '5m'), undefined);
+  assert.equal(referenceClose(minutes, 2, ID, '5m'), 100_00);
+  assert.equal(referenceClose(minutes, 3, ID, '5m'), 100_00);
+  assert.equal(referenceClose(minutes, 3, ID, '1d'), 101_50);
+  assert.equal(referenceClose(minutes, 0, ID, '1d'), undefined);
+});
+
+test('那一塊：時、開高低收（和昨收比上色）、量；沒有昨收不上色', () => {
+  const b = bar('2026-12-14', 9, 40, 100_00, 102_00, 99_00, 101_00, 12_345_000);
+  assert.deepEqual(pressInfo(b, 100_00, 2, '5m', ID), {
+    time: '09:40',
+    prices: [
+      { label: '開', value: '100.00', dir: 'flat' },
+      { label: '高', value: '102.00', dir: 'up' },
+      { label: '低', value: '99.00', dir: 'down' },
+      { label: '收', value: '101.00', dir: 'up' },
+    ],
+    volume: '12,345',
+  });
+  assert.deepEqual(pressInfo(b, undefined, 2, '1d', ID).prices.map((p) => p.dir), ['flat', 'flat', 'flat', 'flat']);
+});
+
+test('看起來半透明：重點色照比例疊在圖的底色上，算成不透明的色碼；看不懂的原樣', () => {
+  assert.equal(blend('#4c9aff', '#000000', 0.5), '#264d80');
+  assert.equal(blend('#fff', '#000', 1), '#ffffff');
+  assert.equal(blend('rgb(76, 154, 255)', '#ffffff', 0), '#ffffff');
+  assert.equal(blend('var(--x)', '#000', 0.5), 'var(--x)');
+  assert.equal(blend('#4c9aff', 'transparent', 0.5), '#4c9aff');
+});

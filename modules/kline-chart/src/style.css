@@ -104,3 +104,16 @@
 .kl:not(.kl-phone) .kl-tag { font-size: calc(var(--chart-font-size) * 0.92); }
 .kl-flags { font-size: var(--fs-sm); color: var(--warn); }
 .kl-flags:empty { display: none; }
+
+/* 手機長按看那一根（press.ts，草稿 P09）：左上角一塊，「時 開／高 低／收 量」三行兩欄，價格照和昨收比的漲跌上色，右下「關閉」；
+   上層的圖只有一百多 px 高，一行一個放不下。出現時遮住均線那一行（holder 加 kl-pressing） */
+.kl-press { position: absolute; top: var(--space-xs); left: var(--space-xs); z-index: 5; padding: 2px var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel) 94%, transparent); font-size: var(--fs-sm); line-height: 1.35; color: var(--text); }
+.kl-press[hidden] { display: none; }
+.kl-press-rows { display: grid; grid-template-columns: auto auto auto auto; gap: 0 var(--space-sm); margin: 0; }
+.kl-press-rows dt { color: var(--muted); }
+.kl-press-rows dt:nth-of-type(even) { margin-left: var(--space-sm); }
+.kl-press-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.kl-press-rows dd[data-dir="up"] { color: var(--up); }
+.kl-press-rows dd[data-dir="down"] { color: var(--down); }
+.kl-press-close { display: block; margin: 0 0 0 auto; min-height: 28px; padding: 0 var(--space-xs); border: none; background: none; color: var(--accent); font-size: var(--fs-sm); }
+.kl-pressing .kl-legend { visibility: hidden; }

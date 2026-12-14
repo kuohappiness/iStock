@@ -351,6 +351,44 @@ test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上
   assert.equal(await onList(), false);
 });
 
+test('K 線長按：出現十字線，左上角一塊寫那一根的時、開、高、低、收、量，下面「關閉」；輕點一下不出現', async () => {
+  await open('A004'); // 換一檔：圖捲回最新（前一個測試把 A001 拖到舊的 K 棒）
+  await tab('技術');
+  const kline = page.locator('.phone-stock [data-panel="kline"]');
+  const chart = kline.locator('.kl-chart');
+  // 2 分 K（K 棒夠多）
+  await kline.locator('.kl-bar > button', { hasText: /^2分$/ }).tap();
+  await page.waitForFunction(() => Number(document.querySelector<HTMLElement>('.phone-stock [data-panel="kline"] .kl-chart')!.dataset.bars) > 15, undefined, { timeout: 15_000 });
+  const box = (await chart.boundingBox())!;
+  // 按在最新幾根 K 棒上（K 棒從右邊排過來，價格軸約 60px 寬）
+  const at = { x: box.x + box.width - 80, y: box.y + box.height * 0.5 };
+  const pressBox = kline.locator('[data-testid="kline-press"]');
+  // 輕點一下
+  await page.touchscreen.tap(at.x, at.y);
+  await page.waitForTimeout(300);
+  assert.equal(await pressBox.isVisible(), false, '輕點不出現');
+  // 長按
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await page.waitForTimeout(800);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await pressBox.waitFor({ state: 'visible' });
+  assert.deepEqual(await pressBox.locator('dt').allTextContents(), ['時', '開', '高', '低', '收', '量']);
+  const values = await pressBox.locator('dd').allTextContents();
+  assert.match(values[0]!, /^\d\d:\d\d$/, '分 K 的「時」只寫時刻');
+  for (const v of values.slice(1, 5)) assert.match(v, /^\d+\.\d\d$/);
+  assert.match(values[5]!, /^[\d,]+$/);
+  const inChart = (await pressBox.boundingBox())!;
+  assert.ok(inChart.x < box.x + box.width / 2 && inChart.y < box.y + box.height / 2, '在左上角');
+  await pressBox.locator('.kl-press-close').tap();
+  await pressBox.waitFor({ state: 'hidden' });
+  assert.equal(await onList(), false, '還在個股頁');
+});
+
 test('個股頁一個螢幕高：上層「走勢｜技術」、下層「提醒｜五檔｜分價」；選中的分頁只換顏色不加底線；放大圖示把一層變全版面、再點收回', async () => {
   await open('A003');
   const stock = page.locator('section.phone-stock');
