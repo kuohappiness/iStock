@@ -60,7 +60,7 @@ test('開盤後第幾分鐘：09:00 是 0，13:30 是 270', () => {
 });
 
 test('走勢那一格的寬度：畫面寬扣掉股名、成交、幅度；太窄時至少 56', () => {
-  assert.equal(sparkWidth(390), 88);
-  assert.equal(sparkWidth(430), 128);
+  assert.equal(sparkWidth(390), 72);
+  assert.equal(sparkWidth(430), 112);
   assert.equal(sparkWidth(300), 56);
 });

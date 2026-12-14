@@ -2,7 +2,9 @@
 // - 四欄：股名／代號（最左邊今天的 K 棒）、走勢簡圖、成交價、幅度；欄位區往左滑才出現漲跌、成交量，股名那一欄固定不動。
 // - 點欄位名稱排序（sort.ts）：正在排序的那一欄欄名換成重點色、旁邊一個實心小三角形。
 // - 跳價：成交價底下閃一條紅或綠的細線、走勢簡圖的圓點外加光環，過一下就消失（index.ts 管時間）。
-// - 漲停、跌停的那一列淡淡的底色；幅度只寫數字，不加底色塊、不寫「漲停」。
+// - 漲停、跌停：成交價那一格整格填滿漲停（紅）、跌停（綠）的底色，字反白；幅度只寫數字，不寫「漲停」。
+// - 最後一筆是試撮（開盤、收盤前的集合競價，或盤中暫緩撮合）：代號旁邊一個「試撮」小標籤，價格還不是真的成交。
+// - 數字用一般字型（系統字）的等寬數字，不用等寬字型（0 不帶點、比較好讀）。
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
 // - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
@@ -16,8 +18,8 @@ import type { SortKey, SortState } from './sort.ts';
 
 /** 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。 */
 export const NAME_W = 130;
-export const LAST_W = 74;
-export const PCT_W = 80;
+export const LAST_W = 86;
+export const PCT_W = 84;
 const GAP_W = 6;
 const END_W = 12;
 /** 💡 走勢簡圖最窄（畫面很窄時）。 */
@@ -33,6 +35,8 @@ export interface PhoneRow {
   bell: HTMLElement;
   /** 備註的小記號（note.ts 的 setNoteMark 更新）。 */
   note: HTMLElement;
+  /** 「試撮」小標籤。 */
+  trial: HTMLElement;
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -128,7 +132,11 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   bell.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 21a2 2 0 0 0 4 0" class="wl-bell-clapper"/></svg>';
   bell.setAttribute('role', 'img');
   bell.setAttribute('aria-label', '有等待中的到價提醒');
-  code.append(bell);
+  const trial = document.createElement('span');
+  trial.className = 'wl-trial';
+  trial.hidden = true;
+  trial.textContent = '試撮';
+  code.append(trial, bell);
   // 股名與備註的小記號一行：股名太長時股名自己省略，記號一定看得到
   const nameLine = document.createElement('div');
   nameLine.className = 'wl-name-line';
@@ -148,12 +156,12 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   const diff = cell('wl-c-diff num wl-c-more');
   const volume = cell('wl-c-vol num wl-c-more');
   tr.append(nameCell, sparkCell, lastCell, pct, diff, volume);
-  return { id, tr, name, bell, note, lastCell, last, pct, diff, volume, mini };
+  return { id, tr, name, bell, note, trial, lastCell, last, pct, diff, volume, mini };
 }
 
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 
-/** 把報價寫進一列（字、漲跌色、漲跌停的底色）；圖交給 mini（最多一秒畫一次）。 */
+/** 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。 */
 export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
@@ -174,6 +182,7 @@ export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: bo
   const realtime = q?.realtime === undefined ? '' : String(q.realtime);
   if (row.tr.dataset.realtime !== realtime) row.tr.dataset.realtime = realtime;
   row.bell.hidden = !hasAlert;
+  row.trial.hidden = q?.trial !== true;
   row.mini.update(q);
 }
 

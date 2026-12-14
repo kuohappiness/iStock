@@ -12,6 +12,7 @@
     { name: '範例二', last: '48.35', diff: '-0.65', pct: '-1.33%', cls: 'down' },
     { name: '範例三', last: '102.50', diff: '0.00', pct: '0.00%', cls: 'flat' },
     { name: '範例四', last: '25.10', diff: '+0.10', pct: '+0.40%', cls: 'up', stale: true },
+    { name: '範例五', last: '27.50', diff: '+2.50', pct: '+10.00%', cls: 'up', limit: 'up' },
   ];
   const book = [
     { bidSize: 152, bid: '611.00', ask: '612.00', askSize: 88 },
@@ -61,9 +62,9 @@
     <thead><tr><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th></tr></thead>
     <tbody>
       {#each rows as r, i (r.name)}
-        <tr class={[i === 0 && 'selected', r.stale && 'stale']}>
+        <tr class={[i === 0 && 'selected', r.stale && 'stale']} data-limit={r.limit}>
           <td class="wl-name">{r.name}</td>
-          <td class={['num', r.cls, i === 0 && flash]} data-testid={i === 0 ? 'preview-last' : undefined}>{r.last}</td>
+          <td class={['num', 'wl-c-last', r.cls, i === 0 && flash]} data-testid={i === 0 ? 'preview-last' : undefined}>{r.last}</td>
           <td class={['num', r.cls]}>{r.diff}</td>
           <td class={['num', r.cls]}>{r.pct}</td>
         </tr>

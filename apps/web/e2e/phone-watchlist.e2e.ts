@@ -44,7 +44,7 @@ test('每一列：最左邊今天的 K 棒、走勢簡圖（參考價點線、�
     const svg = document.querySelector('.phone-list tbody tr .wl-spark');
     return svg && (svg.querySelector('.wl-sp-up')?.getAttribute('points') ?? '').trim().split(' ').length >= 1 && svg.querySelector('.wl-sp-dot')?.getAttribute('cx');
   }, undefined, { timeout: 5_000 });
-  assert.equal(Math.round((await row.locator('.wl-spark').boundingBox())!.width), 88, '390 寬的畫面走勢簡圖是 88');
+  assert.equal(Math.round((await row.locator('.wl-spark').boundingBox())!.width), 72, '390 寬的畫面走勢簡圖是 72');
   // 往左滑：股名那一格不動，位置線往右走
   const scroller = wl().locator('.wl-scroll');
   const nameX = (await row.locator('.wl-c-name').boundingBox())!.x;
@@ -57,6 +57,39 @@ test('每一列：最左邊今天的 K 棒、走勢簡圖（參考價點線、�
   assert.ok(await thumbX() > before, '位置線往右走');
   assert.equal(await row.locator('.wl-c-vol').isVisible(), true);
   await scroller.evaluate((el) => el.scrollTo(0, 0));
+});
+
+test('數字用一般字型、加粗；漲停、跌停時成交價那一格整格填色、字反白，其他格不加底色', async () => {
+  await server.pause();
+  try {
+    const row = wl().locator('tbody tr').first();
+    const look = () => row.evaluate((tr) => {
+      const cell = (sel: string) => getComputedStyle(tr.querySelector(sel)!);
+      const last = cell('td.wl-c-last');
+      return { font: last.fontFamily, ui: getComputedStyle(document.body).fontFamily, weight: last.fontWeight, size: last.fontSize, code: cell('.wl-code').fontFamily, bg: last.backgroundColor, color: last.color, pctBg: cell('td.wl-c-pct').backgroundColor, nameBg: cell('td.wl-c-name').backgroundColor };
+    });
+    const plain = await look();
+    assert.equal(plain.font, plain.ui, '成交價用介面的字型（不是等寬字型）');
+    assert.equal(plain.code, plain.ui, '代號也是');
+    assert.equal(plain.weight, '600');
+    assert.equal(plain.size, '19px');
+    assert.equal(plain.bg, 'rgba(0, 0, 0, 0)', '平常不加底色');
+    // 價格停住時標成漲停、跌停（真的碰到漲跌停的判斷在 state.test.ts 的 limitOf）
+    await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = 'up'; });
+    const up = await look();
+    assert.deepEqual([up.bg, up.color], ['rgb(224, 32, 28)', 'rgb(255, 255, 255)'], '漲停：紅底白字');
+    assert.equal(up.pctBg, 'rgba(0, 0, 0, 0)', '幅度那一格不加底色');
+    assert.equal(up.nameBg, plain.nameBg, '整列不加淡淡的底色');
+    await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = 'down'; });
+    const down = await look();
+    assert.deepEqual([down.bg, down.color], ['rgb(10, 125, 67)', 'rgb(255, 255, 255)'], '跌停：綠底白字');
+    await row.evaluate((tr) => tr.classList.add('stale'));
+    assert.equal((await look()).bg, 'rgba(0, 0, 0, 0)', '價格變灰時不填色');
+    await row.evaluate((tr) => tr.classList.remove('stale'));
+    await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = ''; });
+  } finally {
+    await server.resume();
+  }
 });
 
 test('點欄位名稱排序：幅度連點是由大到小 → 由小到大 → 回到原本的順序；只改畫面、不改群組存的順序', async () => {
@@ -80,6 +113,10 @@ test('「搜尋／編輯」：上面出現搜尋框與「完成」，列上有�
   await page.locator('.phone-edit').waitFor({ state: 'visible' });
   assert.equal(await wl().locator('tbody tr').first().locator('.wl-handle').isVisible(), true);
   assert.equal(await wl().locator('tbody tr').first().locator('.wl-c-spark').isVisible(), false, '編輯時不畫走勢');
+  const scroll = await wl().locator('.wl-scroll').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+  assert.ok(scroll[0]! <= scroll[1]!, `編輯時放得下、不用左右捲（${scroll}）`);
+  const handle = (await wl().locator('tbody tr').first().locator('.wl-handle').boundingBox())!;
+  assert.ok(handle.x + handle.width <= 390, `把手在畫面裡（${handle.x}+${handle.width}）`);
   // 新增一個群組「乙」（新的群組變成現在的群組）
   await wl().locator('.wl-new-group input').fill('乙');
   await wl().locator('.wl-new-group button').click();
@@ -100,4 +137,47 @@ test('「搜尋／編輯」：上面出現搜尋框與「完成」，列上有�
 
 test('執行時沒有錯誤', () => {
   assert.deepEqual(errors, []);
+});
+
+test('頂端：正常連線時什麼都不顯示、不佔一行；斷線時右上角浮出紅字「斷線 · 重新連線中」，不把頁面往下推', async () => {
+  const status = page.locator('.phone-top .pt-status');
+  assert.equal(await status.getAttribute('data-tone'), 'ok');
+  assert.equal(await status.isVisible(), false);
+  const headY = (await wl().locator('thead').boundingBox())!.y;
+  await server.stop();
+  await page.waitForFunction(() => document.querySelector('.phone-top .pt-status')?.getAttribute('data-tone') === 'bad', undefined, { timeout: 15_000 });
+  assert.equal(await status.isVisible(), true);
+  assert.equal((await status.textContent())?.trim(), '斷線 · 重新連線中');
+  assert.equal(await page.locator('.phone-top .sr-only[aria-label="連線狀態"]').textContent(), '斷線 · 重新連線中', '讀螢幕念得到');
+  assert.equal(await status.evaluate((el) => getComputedStyle(el).pointerEvents), 'none', '不擋住底下的按鈕');
+  assert.equal((await wl().locator('thead').boundingBox())!.y, headY, `頁面沒有被往下推（${headY} → ${(await wl().locator('thead').boundingBox())!.y}）`);
+  // 快照小字壓在漲停的底色上要反白（價格停住時標上去；斷線時整列變灰，先拿掉灰）
+  const snapColor = await wl().locator('tbody tr').first().evaluate((tr) => {
+    tr.classList.remove('stale'); (tr as HTMLElement).dataset.limit = 'up';
+    const td = tr.querySelector<HTMLElement>('td.wl-c-last')!; td.dataset.snap = '快照 10:30';
+    return getComputedStyle(td, '::after').color;
+  });
+  assert.equal(snapColor, 'rgb(255, 255, 255)', '漲停時快照小字是白的');
+  // 編輯時（上面多一條搜尋框與「完成」）：標籤不蓋到「完成」
+  await page.locator('.tabbar [data-tab="search"]').tap();
+  await page.locator('.phone-edit').waitFor({ state: 'visible' });
+  const done = (await page.locator('.phone-edit-done').boundingBox())!;
+  const pill = (await status.boundingBox())!;
+  assert.ok(pill.y >= done.y + done.height || pill.y + pill.height <= done.y, `標籤（${pill.y}～${pill.y + pill.height}）不蓋到「完成」（${done.y}～${done.y + done.height}）`);
+});
+
+test('收盤前的試撮：最後一筆是試撮的那一列，代號旁邊出現「試撮」小標籤', async () => {
+  const late = await startServer({ instruments: 20, startAt: '13:26' });
+  const own = await pairedPage(browser, late, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' });
+  try {
+    await addToWatchlist(own.page, symbols(6));
+    await own.page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('.phone-list .wl-trial')].some((t) => !t.hidden), undefined, { timeout: 20_000 });
+    const tag = own.page.locator('.phone-list .wl-trial:visible').first();
+    assert.equal(await tag.textContent(), '試撮');
+    assert.ok(await tag.evaluate((t) => t.closest('.wl-code') !== null), '在代號那一行');
+    assert.deepEqual(own.errors, []);
+  } finally {
+    await own.context.close();
+    await late.dispose();
+  }
 });
