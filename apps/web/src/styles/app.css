@@ -227,6 +227,8 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .topbar.phone-top { position: relative; flex-wrap: nowrap; gap: var(--space-md); padding-top: calc(env(safe-area-inset-top) + var(--space-xs)); padding-bottom: 0; border-bottom: none; background: var(--bg); font-size: var(--fs-sm); min-height: 0; }
 .phone-top .pt-status { pointer-events: none; position: absolute; top: 100%; right: max(var(--space-md), env(safe-area-inset-right)); z-index: 21; padding: var(--space-xs) var(--space-lg); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel); }
 .phone-top .pt-status[data-tone="ok"], .phone-top .pt-status[data-tone="quiet"] { display: none; }
+/* 編輯自選股時最上面是搜尋框與「完成」那一條（.phone-edit，約 49 px）：標籤往下移到它下面，不蓋到「完成」 */
+.app:has(.phone-edit:not([hidden])) .phone-top .pt-status { top: calc(100% + 49px + var(--space-xs)); }
 .phone-top .pt-status[data-tone="warn"] { animation: pt-late 0s 1.5s both; }
 @keyframes pt-late { from { visibility: hidden; } to { visibility: visible; } }
 @media (any-pointer: coarse) { .topbar.phone-top { padding-top: calc(env(safe-area-inset-top) + 12px); } }

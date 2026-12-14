@@ -125,7 +125,7 @@
    「快照 10:30」的小字與跳價的細線也換成反白的顏色，不然壓在紅綠底上看不到 */
 .wl-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
 .wl-table tr[data-limit="down"] td.wl-c-last { background: var(--limit-down); color: var(--on-limit); }
-.wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last::before, .wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last::after { color: var(--on-limit); }
+.wl-table tr:not(.stale):is([data-limit="up"], [data-limit="down"]) td.wl-c-last[data-snap]:not([data-snap=""])::before, .wl-table tr:not(.stale):is([data-limit="up"], [data-limit="down"]) td.wl-c-last[data-snap]:not([data-snap=""])::after { color: var(--on-limit); }
 .wl-table tr:is([data-limit="up"], [data-limit="down"]) td.wl-c-last .wl-price:is(.jump-up, .jump-down) { border-bottom-color: var(--on-limit); }
 /* 價格變灰（斷線、資料舊了）時不填色：灰字壓在紅綠底上看不清楚，舊的價格也不該看起來像現在漲停 */
 .wl-table tr.stale:is([data-limit="up"], [data-limit="down"]) td.wl-c-last { background: none; }

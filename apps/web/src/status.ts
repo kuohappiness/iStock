@@ -6,7 +6,7 @@ import type { ConnectionState } from '@istock/sdk';
 export interface TopStatus { text: string; tone: 'ok' | 'quiet' | 'warn' | 'bad'; clock: boolean }
 
 /**
- * 平常是小圓點加「即時」、不搶眼，斷線一定要明顯（紅字）。clock 是要不要接著寫時間：
+ * 電腦版平常是小圓點加「即時連線」、不搶眼（手機平常不顯示），斷線一定要明顯（紅字）。clock 是要不要接著寫時間：
  * 只有連上伺服器、行情正常時寫，斷線時的時間是舊的、不寫。desktop 是電腦版（正常時寫「即時連線」）。
  */
 export function topStatus(state: ConnectionState, desktop = false): TopStatus {

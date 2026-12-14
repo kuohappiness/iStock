@@ -150,7 +150,20 @@ test('頂端：正常連線時什麼都不顯示、不佔一行；斷線時右�
   assert.equal((await status.textContent())?.trim(), '斷線 · 重新連線中');
   assert.equal(await page.locator('.phone-top .sr-only[aria-label="連線狀態"]').textContent(), '斷線 · 重新連線中', '讀螢幕念得到');
   assert.equal(await status.evaluate((el) => getComputedStyle(el).pointerEvents), 'none', '不擋住底下的按鈕');
-  assert.equal((await wl().locator('thead').boundingBox())!.y, headY, '頁面沒有被往下推');
+  assert.equal((await wl().locator('thead').boundingBox())!.y, headY, `頁面沒有被往下推（${headY} → ${(await wl().locator('thead').boundingBox())!.y}）`);
+  // 快照小字壓在漲停的底色上要反白（價格停住時標上去；斷線時整列變灰，先拿掉灰）
+  const snapColor = await wl().locator('tbody tr').first().evaluate((tr) => {
+    tr.classList.remove('stale'); (tr as HTMLElement).dataset.limit = 'up';
+    const td = tr.querySelector<HTMLElement>('td.wl-c-last')!; td.dataset.snap = '快照 10:30';
+    return getComputedStyle(td, '::after').color;
+  });
+  assert.equal(snapColor, 'rgb(255, 255, 255)', '漲停時快照小字是白的');
+  // 編輯時（上面多一條搜尋框與「完成」）：標籤不蓋到「完成」
+  await page.locator('.tabbar [data-tab="search"]').tap();
+  await page.locator('.phone-edit').waitFor({ state: 'visible' });
+  const done = (await page.locator('.phone-edit-done').boundingBox())!;
+  const pill = (await status.boundingBox())!;
+  assert.ok(pill.y >= done.y + done.height || pill.y + pill.height <= done.y, `標籤（${pill.y}～${pill.y + pill.height}）不蓋到「完成」（${done.y}～${done.y + done.height}）`);
 });
 
 test('收盤前的試撮：最後一筆是試撮的那一列，代號旁邊出現「試撮」小標籤', async () => {
