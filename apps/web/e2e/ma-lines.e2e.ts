@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
 import { decodeBars } from '@istock/sdk';
-import { addDesktopPanel, addToWatchlist, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, chooseMode, DESKTOP, launchBrowser, pairedPage, startServer, toggleLines } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -53,7 +53,7 @@ const waitMode = (panel: Locator, interval: string, adjusted = false) =>
     (v) => v[0] === interval && v[1] === String(adjusted), `${interval} 的圖`);
 
 async function openLines(panel: Locator) {
-  if (await panel.locator('.kl-lines-toggle').getAttribute('aria-expanded') !== 'true') await panel.locator('.kl-lines-toggle').click();
+  if (await panel.locator('.kl-lines-toggle').getAttribute('aria-expanded') !== 'true') await toggleLines(panel);
 }
 /** 第 n 條改成這個種類與根數。 */
 async function setLine(panel: Locator, n: number, kind: string, period: number) {
@@ -73,6 +73,8 @@ test('MA-3、MA-5 預設、每個週期各一組、重新整理還在、同一�
   assert.deepEqual(texts.map((t) => t.split(' ')[0]), ['MA5', 'MA20', 'MA60'], '左上角列出三條');
   assert.ok(texts.every((t) => /^\S+ \d+\.\d{2}$/.test(t)), `左上角有數值：${texts.join('、')}`);
   // 十字線指到左邊的一根：左上角換成那一根的值；移開回到最後一根（先停住行情，價格不動，比得出來）
+  // 「日」不在預設釘選（電腦版第 4 段），是從「更多」選的：選單在圖上，滑鼠先移開圖（不然一開始就指著一根）
+  await page.mouse.move(0, 0);
   await server.pause();
   try {
     // 停之前最後一筆的線最多隔 250 毫秒才畫：等左上角隔 400 毫秒讀兩次都一樣

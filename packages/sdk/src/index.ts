@@ -480,6 +480,20 @@ export interface PanelTab {
   visible(): boolean;
   /** 看得到、看不到變了的時候叫；回傳的函式取消。 */
   onVisibility(listener: (visible: boolean) => void): () => void;
+  /**
+   * 這一頁的顯示選項（電腦版第 4 段）：這一頁是那一組選中的分頁時，版面在標籤列右邊畫「⋯」，點了列出這幾個勾選項目；
+   * 空陣列拿掉「⋯」。勾選變了版面叫那一項的 onChange，面板改好後自己再叫一次 setMenu（版面只畫、不記值）。
+   */
+  setMenu(items: readonly PanelMenuItem[]): void;
+}
+
+/** 標籤列「⋯」裡的一個勾選項目（PanelTab.setMenu）。 */
+export interface PanelMenuItem {
+  /** 這一項的代號（同一個面板裡不重複；測試與無障礙用）。 */
+  readonly id: string;
+  readonly label: string;
+  readonly checked: boolean;
+  onChange(checked: boolean): void;
 }
 
 /**

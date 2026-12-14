@@ -252,8 +252,11 @@ test('5-9 資料是不是活的：來源斷線時上方顯示、價格變灰；�
   await page.waitForSelector('.status[data-source="down"], .status[data-source="reconnecting"]', { timeout: 20_000 });
   await page.waitForFunction(() => document.querySelector('[data-panel="quote"][data-link="A"]')?.classList.contains('stale'), null, { timeout: 5000 });
   assert.match(await panel('quote').locator('.qt-flags').textContent() ?? '', /資料不是即時的/);
+  // 電腦版 K 線的標題列也寫（第 4 段，第一輪查核 S1）
+  assert.match(await panel('kline').locator('.kl-head .kl-flags').textContent() ?? '', /資料不是即時的/);
   await page.waitForSelector('.status[data-source="connected"]', { timeout: 40_000 });
   await page.waitForFunction(() => !document.querySelector('[data-panel="quote"][data-link="A"]')?.classList.contains('stale'), null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"][data-link="A"] .kl-head .kl-flags')?.textContent === '', null, { timeout: 10_000 });
   // 快照刷新失敗，時鐘跳過 2 倍的刷新間隔：只有快照的列變灰，有即時訂閱的不灰
   await server.admin('sim.snapshots', { result: 'rateLimited' });
   await server.admin('sim.clock', { action: 'jump', ts: at('11:21:00') });

@@ -5,17 +5,19 @@
 // - 編輯版面（setEditing(true)）：每塊都出現分頁列，可以拖拉、疊成分頁、加面板、關面板、回到預設版面；拖的時候亮出落點（磁吸）。
 // - 視窗變大變小：每一列、每一欄只有最後一塊（預設是右邊的 K 線、左欄下半那組分頁）跟著伸縮，其他的保持使用者設的像素（第 2 段）。
 // - 分頁標籤：寫說明書的短名字（tab），旁邊可以有面板自己給的短字（PanelContext.tab，例如還沒看過的提醒數）。
+// - 標籤列右邊的「⋯」（第 4 段）：選中的那一頁有顯示選項（PanelTab.setMenu）才出現，點了列出那一頁的勾選項目（menu.ts）。
 // - 版面存在裝置上（desktop-store.ts）；骨架版的舊存檔換成新的預設版面一次；存檔裡這一版沒有的面板種類拿掉。
 // - 兩套排法（第 3 段第 3 點，PanelContext.place）：自選股直式（tall，上面那一種）與橫式（wide：K 線佔滿上面整個寬度，
 //   下面一列左邊自選股、右邊那組分頁）。面板要換形狀時，現在這一套記起來、換到另一套上一次的樣子（沒有就用那一套的預設）；
 //   在編輯版面改過的各自記住，換來換去不會蓋掉。換的時候 dockview 整份重讀，面板都重新建立。
 import { createDockview, themeDark } from 'dockview-core';
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
-import type { PanelPlace, PanelShape, PanelTab } from '@istock/sdk';
+import type { PanelMenuItem, PanelPlace, PanelShape, PanelTab } from '@istock/sdk';
 import 'virtual:dockview.css';
 import { panelTypes } from '../modules.ts';
 import { defaultSideWidth, LAYOUT_STORE, readLayout, writeLayout } from './desktop-store.ts';
 import type { OtherLayouts } from './desktop-store.ts';
+import { createTabMenu } from './menu.ts';
 
 /** 💡 橫式那一套下面那一列的高度（像素）：自選股每檔一欄放得下股名、成交、幅度與群組清單，右邊那組分頁看得到五檔。 */
 export const WIDE_ROW_HEIGHT = 190;
@@ -64,6 +66,10 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     }
     if (span.textContent !== text) span.textContent = text;
   };
+  /** 面板給的顯示選項（面板的代號 → 項目）與每一組標籤列右邊的「⋯」（換頁、選項變了時重畫）。 */
+  const menus = new Map<string, readonly PanelMenuItem[]>();
+  const menuRefreshers = new Set<() => void>();
+  const refreshMenus = () => { for (const fn of menuRefreshers) fn(); };
   /** 現在用的那一套排法、另一套上一次的樣子。 */
   let shape: PanelShape = 'tall';
   let other: OtherLayouts = {};
@@ -113,6 +119,20 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     // 拖拉用 pointer 事件（滑鼠、觸控、筆一樣）；鎖定時整個關掉（applyLock）
     dndStrategy: 'pointer',
     disableDnd: true,
+    createRightHeaderActionComponent: (group) => {
+      const menu = createTabMenu(() => { const p = group.activePanel; return p ? menus.get(p.id) ?? [] : []; });
+      let off = () => {};
+      return {
+        element: menu.element,
+        init: (params) => {
+          const d = params.api.onDidActivePanelChange(() => menu.refresh());
+          off = () => d.dispose();
+          menuRefreshers.add(menu.refresh);
+          menu.refresh();
+        },
+        dispose: () => { off(); menuRefreshers.delete(menu.refresh); menu.dispose(); },
+      };
+    },
     createComponent: (options): IContentRenderer => {
       const el = document.createElement('div');
       el.className = 'dock-panel';
@@ -126,6 +146,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
           const panel = parameters.api;
           const tab: PanelTab = {
             setBadge: (text) => { badges.set(options.id, text); paintBadge(options.id); },
+            setMenu: (items) => { if (items.length) menus.set(options.id, items); else menus.delete(options.id); refreshMenus(); },
             visible: () => panel.isVisible,
             onVisibility: (listener) => {
               const d = panel.onDidVisibilityChange((e) => listener(e.isVisible));
@@ -134,7 +155,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
           };
           mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id));
         },
-        dispose: () => { badges.delete(options.id); mounted?.dispose(); },
+        dispose: () => { badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
       };
     },
   });

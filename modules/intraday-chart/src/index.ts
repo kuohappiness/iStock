@@ -3,6 +3,8 @@
 // - 圖上不寫「開、高、低、昨收、均價」這些字，只把數字放在對的位置：開盤那一點是空心小圓點；最高、最低標在那一點旁邊；
 //   昨收是一條點線、數字寫在右端；均價是一條淡白的細線、數字寫在線的右端。總量固定寫在右上角。
 // - 下面一排是每分鐘成交量的細柱（漲紅跌綠、淡），最底下是時間軸（9～13 點）。
+// - 電腦版標籤列的「⋯」（docs/tasks/desktop-layout.md 第 4 段）：勾選要不要畫均價線，每台裝置各記（istock.intraday）。
+//   手機沒有「⋯」，一律畫（電腦版關掉的不帶到手機的版面，免得手機上關了卻沒地方打開）。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
 import { formatLots, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
@@ -22,6 +24,14 @@ const whenIdle = (fn: () => void): (() => void) => {
   return () => clearTimeout(t);
 };
 let uid = 0;
+/** 這台裝置的顯示選項（電腦版）。 */
+const PREFS = 'istock.intraday';
+interface Prefs { avg?: boolean }
+const readPrefs = (): Prefs => {
+  try { const v: unknown = JSON.parse(localStorage.getItem(PREFS) ?? 'null'); return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Prefs : {}; } catch { return {}; }
+};
+/** 同一台裝置開著的其他今日走勢一起換。 */
+const prefListeners = new Set<() => void>();
 
 const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, cls: string, parent?: Element): SVGElementTagNameMap[K] => {
   const e = document.createElementNS(NS, tag);
@@ -84,6 +94,20 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const avgLabel = svgEl('text', 'ic-label ic-avg-label', svg);
   // 總量：固定在右上角
   const total = svgEl('text', 'ic-label ic-muted ic-total', svg);
+
+  /** 均價線畫不畫（電腦版標籤列的「⋯」；手機一律畫）。 */
+  const showAvg = () => context.layout === 'phone' || readPrefs().avg !== false;
+  let avgOn = true;
+  const applyPrefs = () => {
+    const on = showAvg();
+    avgOn = on;
+    root.classList.toggle('ic-no-avg', !on);
+    context.tab?.setMenu([{ id: 'avg', label: '均價線', checked: on, onChange: (checked) => {
+      try { localStorage.setItem(PREFS, JSON.stringify({ ...readPrefs(), avg: checked })); } catch { /* 存不了也照常 */ }
+      for (const fn of prefListeners) fn();
+    } }]);
+    schedule();
+  };
 
   let current: InstrumentId | undefined;
   let minutes: Minute[] = [];
@@ -167,7 +191,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     let refY = Math.min(PRICE_TOP + PRICE_H + 12, g.refY + 12);
     refLabel.classList.toggle('off', ref === undefined);
     avgLabel.classList.toggle('off', g.avg === undefined);
-    if (g.avg !== undefined) {
+    if (g.avg !== undefined && avgOn) {
       const ay = g.y(g.avg);
       const room = width - lx > 56;
       const avgY = room ? ay + 4 : ay - 5;
@@ -222,6 +246,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     schedule();
   };
 
+  prefListeners.add(applyPrefs);
+  applyPrefs();
   const offStale = context.data.onStale(() => { if (current) load(current); });
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width) schedule(); }) : undefined;
   resize?.observe(root);
@@ -244,6 +270,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       schedule();
     },
     dispose() {
+      prefListeners.delete(applyPrefs);
       unwatch();
       offBar();
       offStale();

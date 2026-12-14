@@ -1,4 +1,4 @@
-// 手機 K 線圖右邊價格軸上的標籤（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
+// K 線圖右邊價格軸上的標籤（手機；電腦版第 4 段起電腦版也用；docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
 // - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
 // - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
 // - 點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
@@ -35,6 +35,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   const lines = new Map<string, { line: IPriceLine; tag: HTMLButtonElement; level: number }>();
   // 現價的點狀橫線和標籤同色（漲跌對參考價，不是最後一根 K 棒的紅綠）：顏色從標籤算好的樣式拿，不寫死
   let lastLine: IPriceLine | undefined;
+  /** 上次交給現價線的價格與顏色。 */
+  let lastLineSet: { price: number; color: string } = { price: Number.NaN, color: '' };
   const bells: HTMLElement[] = [];
   let frame = 0;
 
@@ -84,11 +86,14 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       lastTag.dataset.dir = ref === undefined || last === ref ? 'flat' : last > ref ? 'up' : 'down';
       place(lastTag, last);
       const line = { price: last / scale(), color: getComputedStyle(lastTag).color };
-      if (lastLine) lastLine.applyOptions(line);
-      else lastLine = candles.createPriceLine({ ...line, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, lineVisible: true });
+      // 價格與顏色沒變就不交給圖表（每次交都會讓圖表整個重畫；盤中每筆成交都會叫到這裡）
+      if (lastLine && (lastLineSet.price !== line.price || lastLineSet.color !== line.color)) lastLine.applyOptions(line);
+      else if (!lastLine) lastLine = candles.createPriceLine({ ...line, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, lineVisible: true });
+      lastLineSet = line;
     } else if (lastLine) {
       candles.removePriceLine(lastLine);
       lastLine = undefined;
+      lastLineSet = { price: Number.NaN, color: '' };
     }
     drawBells(id);
   };
@@ -116,7 +121,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       const bar = i < at.length ? bars[at[i]!] : undefined;
       const x = bar && id ? chart.timeScale().timeToCoordinate(chartTime(bar.start, id) as UTCTimestamp) : null;
       const y = bar ? candles.priceToCoordinate(bar.high / scale()) : null;
-      bell.hidden = x === null || y === null || x < 0 || x > width || y < 12;
+      bell.hidden = x === null || y === null || x < 0 || x > width || y < 12 || y > chart.paneSize(0).height;
       if (bell.hidden) return;
       bell.style.left = `${Math.round(x! - 5)}px`;
       bell.style.top = `${Math.round(y! - 14)}px`;
@@ -130,10 +135,15 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     const last = id ? context.data.quote(id)?.last : undefined;
     if (id) context.alerts.openEditor(id, undefined, last);
   });
-  // 點右軸：用那個位置的價格設提醒
+  // 點右軸：用那個位置的價格設提醒。電腦版可以拖右軸縮放價格，拖完放開也會有 click：按下到放開移動超過 4 px 的不算點
+  let down: { x: number; y: number } | undefined;
+  const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
   const onAxis = (e: MouseEvent) => {
     const id = deps.current();
     if (!id) return;
+    const moved = down !== undefined && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+    down = undefined;
+    if (moved) return;
     const box = holder.getBoundingClientRect();
     const axis = chart.priceScale('right').width();
     const x = e.clientX - box.left, y = e.clientY - box.top;
@@ -142,6 +152,9 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     if (price === null) return;
     context.alerts.openEditor(id, undefined, Math.round(price * scale()));
   };
+  holder.addEventListener('pointerdown', onDown, true);
+  // 圖上拖完、滾輪、雙擊之後價格與高度的對應可能變了（價格軸雖然不能拖，保險起見）：下一個畫面重放標籤
+  for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.addEventListener(type, update, { passive: true });
   holder.addEventListener('click', onAxis);
   const offAlerts = context.alerts.onChange(update);
   const onRange = () => update();
@@ -154,6 +167,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       offAlerts();
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       resize?.disconnect();
+      holder.removeEventListener('pointerdown', onDown, true);
+      for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.removeEventListener(type, update);
       holder.removeEventListener('click', onAxis);
       cancelAnimationFrame(frame);
       layer.remove();
