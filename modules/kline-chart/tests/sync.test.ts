@@ -120,16 +120,20 @@ test('週期一起換；關掉同步後各自換、不對齊、範圍不跟；�
   const before = b.followed.length;
   g.modeChanged(a, '1w');
   assert.equal(b.followed.length, before, '關掉時不跟著換週期');
+  // 關掉時 b 換回只有自己的時間、停在最新照樣停在最新（查核 R5-M1）
+  assert.deepEqual(b.view, { from: -1, to: 1 });
   a.view = { from: -3, to: 2 };
   g.moved(a, true);
-  assert.deepEqual(b.view, { from: 0, to: 2 }, '關掉時不跟著拖');
+  assert.deepEqual(b.view, { from: -1, to: 1 }, '關掉時不跟著拖');
   a.mode = '1w';
   b.view = { from: 7, to: 9 };
   g.setOn(true, b);
   assert.deepEqual(a.followed.at(-1), '1d', '打開時別張換成按的那一張的週期');
   a.mode = '1d';
   g.dataChanged(a);
-  assert.deepEqual(a.view, { from: 7, to: 9 }, '看按的那一張的範圍');
+  // b 停在最新（右邊留空）：對齊的時間多了一格（a 有 2），照樣停在最新、右邊留一樣多的空
+  assert.deepEqual(b.view, { from: 8, to: 10 });
+  assert.deepEqual(a.view, { from: 8, to: 10 }, '看按的那一張的範圍');
   assert.deepEqual(a.pad, [1, 2, 3]);
 });
 
@@ -321,19 +325,65 @@ test('拉回去看時別張多了一根：看的日期不動；停在最新時�
   assert.deepEqual(a.view, { from: 2, to: 4.5 });
 });
 
-test('剛換了週期的那一張拿到資料（keep 是 false）：不照時間對回去，看以它為準的那一張現在的範圍（查核 R4-M2）', () => {
+test('使用者剛在 b 換了週期（b 正在捲到最新）時 a 的新週期資料到：不照時間對回去，看 b 現在的範圍（查核 R4-M2）', () => {
   const g = createSyncGroup(store());
-  const a = fake('5m', [10, 20, 30, 40]);
-  const b = fake('5m', [10, 20, 30, 40]);
+  const a = fake('1d', [10, 20, 30, 40]);
+  const b = fake('1d', [10, 20, 30, 40]);
   g.join(a);
   g.join(b);
   g.dataChanged(a);
   b.view = { from: 0, to: 1 };
   g.moved(b, true);
-  // b 正在捲到最新，a 的新週期資料這時才到（多了 25）
+  // 在 b 按了 5m：b 先拿到資料、正在捲到最新
+  b.mode = '5m';
+  g.modeChanged(b, '5m');
+  g.dataChanged(b);
   b.view = { from: 1.5, to: 2.5 };
+  // a 的 5m 資料這時才到（多了 25）
+  a.mode = '5m';
   a.own = [10, 20, 25, 30, 40];
-  assert.equal(g.dataChanged(a, false), true);
+  assert.equal(g.dataChanged(a), true);
   assert.deepEqual(a.view, { from: 1.5, to: 2.5 }, 'a 看 b 現在的範圍');
   assert.deepEqual(b.view, { from: 1.5, to: 2.5 }, 'b 不被拉回去');
 });
+
+test('關掉同步時拉回去看、再從它打開：別張跟著換週期，按的那一張看的日期留著（查核 R5-M1）', () => {
+  const g = createSyncGroup(store(false));
+  const a = fake('5m', [10, 20, 40, 50, 60]);
+  const b = fake('1d', [1, 2, 3]);
+  // 換週期要等資料到才畫好：follow 只記下選了的
+  b.follow = (k) => { b.followed.push(k); };
+  g.join(a);
+  g.join(b);
+  a.view = { from: 0, to: 2 };
+  // a 打開同步：b 換成 5m（資料還在路上）
+  g.setOn(true, a);
+  assert.deepEqual(b.followed, ['5m']);
+  assert.deepEqual(a.view, { from: 0, to: 2 }, 'b 還沒畫好，a 不動');
+  // b 的 5m 到了（多了 a 停牌的 30）
+  b.mode = '5m';
+  b.own = [10, 20, 30, 40, 50, 60];
+  assert.equal(g.dataChanged(b), true);
+  assert.equal(a.pad![Math.round(a.view!.to)], 40, 'a 最右邊還是 40');
+  assert.deepEqual(b.view, a.view);
+});
+
+test('同一個週期時打開、關掉同步：每一張看的日期都留著（查核 R5-M1）', () => {
+  const g = createSyncGroup(store(false));
+  const a = fake('1d', [10, 20, 40, 50]);
+  const b = fake('1d', [10, 20, 30, 40, 50]);
+  g.join(a);
+  g.join(b);
+  a.view = { from: 0, to: 2 };
+  b.view = { from: 0, to: 1 };
+  g.setOn(true, a);
+  assert.equal(a.pad![Math.round(a.view!.to)], 40, '打開：a 最右邊還是 40');
+  assert.deepEqual(b.view, a.view, 'b 看 a 的那一段');
+  b.view = { from: 1, to: 3 };
+  g.moved(b, true);
+  g.setOn(false, b);
+  assert.equal(a.pad, undefined);
+  assert.equal(a.own[Math.round(a.view!.to)], 40, '關掉：a 最右邊還是 40');
+  assert.equal(b.own[Math.round(b.view!.to)], 40, '關掉：b 最右邊還是 40');
+});
+

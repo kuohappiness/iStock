@@ -509,3 +509,43 @@ test('拉回去看時換週期、另一張的資料晚幾百毫秒到：兩張�
   await aligned();
   assert.deepEqual(errors, []);
 });
+
+test('關掉同步、一張換週期拉回去看，再從它打開同步：兩張看它原本看的那一段（查核 R5-M1）', async () => {
+  // 第一張 A002（停牌的日子沒有 K 棒）、第二張固定 A003：打開同步時對齊的時間多了 A002 沒有的那幾天
+  await pickIn(second(), 'A003');
+  await pick('A002');
+  await shows(first(), 'SIM:A002', '1d', 3);
+  await shows(second(), 'SIM:A003', '1d');
+  await first().locator('.kl-link').click();
+  await page.waitForFunction(() => !document.querySelector('[data-panel="kline"] .kl-link[aria-pressed="true"]'));
+  await chooseMode(first(), '5m');
+  await shows(first(), 'SIM:A002', '5m', 3);
+  await page.waitForTimeout(600);
+  const box = (await chartOf(first()).boundingBox())!;
+  const edge = async (n: string) => Number(await attr(first(), n));
+  const spacing = box.width / (await edge('data-right-edge') - await edge('data-left-edge'));
+  // 前面的測試縮到很小（一格約半個像素）：照一格多寬算，至少拖 40 px
+  const px = Math.max(40, (await edge('data-right-edge') - (await edge('data-slots') - 20)) * spacing);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + px, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.ok(await edge('data-right-edge') < await edge('data-slots') - 10, `先拉回去看（右邊界 ${await edge('data-right-edge')}／${await edge('data-slots')}）`);
+  const to = await attr(first(), 'data-to-time');
+  await first().locator('.kl-link').click();
+  await shows(second(), 'SIM:A003', '5m', 3);
+  await aligned();
+  await page.waitForTimeout(600);
+  await aligned();
+  assert.equal(await attr(first(), 'data-to-time'), to, '打開同步的那一張看的日期留著');
+  // 回到前面的樣子：第一張 A003、第二張固定 A002、還原日
+  await first().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await pickIn(second(), 'A002');
+  await pick('A003');
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  await aligned();
+  assert.deepEqual(errors, []);
+});
+
