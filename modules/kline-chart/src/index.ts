@@ -666,13 +666,18 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   /** 正在把這張的資料交給圖表（新的一根、整段重畫、拿到新的一段）。 */
   let growing = false;
   const quietly = (draw: () => void) => { growing = true; try { draw(); } finally { growing = false; } };
-  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+  /** 看到的第一格、最後一格（給測試讀的）。 */
+  const markEdges = () => {
+    const range = chart.timeScale().getVisibleLogicalRange();
     holder.dataset.rightEdge = range ? range.to.toFixed(2) : '';
     holder.dataset.leftEdge = range ? range.from.toFixed(2) : '';
     // 看到的第一格、最後一格的時間（第 5 段的測試讀：兩張同步時看的是同一段日期）
     const ts = chart.timeScale().getVisibleRange();
     holder.dataset.fromTime = ts ? String(ts.from) : '';
     holder.dataset.toTime = ts ? String(ts.to) : '';
+  };
+  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    markEdges();
     // 別張叫這張看的範圍（showRange）在下一個畫面才套上，那時才回報：是套上去的那一次就不再傳回去
     // （不然剛動過滑鼠的這張會被當成使用者拖的，反過來蓋掉別張，例如蓋掉別張正在捲到最新）
     const asked = showing;
@@ -1224,6 +1229,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         if (!id || !shown.startsWith(`${id}|`) || redrawFrame) return;
         drawAxis();
         label();
+        // 格子換了一串、看的格子沒變時圖表不回報範圍：看到的日期在這裡重寫（查核 R3-S2）
+        markEdges();
       },
       range: () => {
         // 別張叫這張看的範圍還沒套上（下一個畫面才套）：回那個要求。不然同一個畫面裡再比一次時以為已經一樣、略過，
