@@ -126,7 +126,6 @@ test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著
       const bytes = readFileSync(png);
       assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
       assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
-      console.log(`SNAPSHOT-Main${state}:${bytes.toString('base64')}`); // TEMP: 看畫面用，看完拿掉
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -144,7 +143,6 @@ test('installer/istock-panel.ps1 -View Devices：開著時列出裝置、產生�
       const bytes = readFileSync(png);
       assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
       assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
-      console.log(`SNAPSHOT-${state}:${bytes.toString('base64')}`); // TEMP: 看畫面用，看完拿掉
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
