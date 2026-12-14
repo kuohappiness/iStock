@@ -20,14 +20,17 @@ import type { FrameStats, PerfGroup } from '@istock/model';
 /** repo 的根（check-secrets 掃它的工作樹）。 */
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
+/** 可以加 --json 印原始結果的指令。 */
+const JSON_COMMANDS = new Set(['perf', 'pair', 'devices', 'revoke']);
+
 interface PerfUpload { device: string; frameMs: number; switches: number; frames: FrameStats | null; summary: PerfGroup[] }
 
 const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   status               伺服器的狀態（能不能服務、配對了幾台、私人網路的網址設了沒）
   doctor               安全檢查與休市日的表：每一項印「通過、沒通過」；伺服器剛啟動、還查不了的項目印「還在啟動」（結束代碼 3）
-  pair                 產生配對碼（5 分鐘內有效、只能用一次）
-  devices              配對過的裝置
-  revoke <裝置代號>    撤銷一台裝置（馬上斷線）
+  pair [--json]        產生配對碼（5 分鐘內有效、只能用一次）
+  devices [--json]     配對過的裝置
+  revoke <裝置代號> [--json]  撤銷一台裝置（馬上斷線）
   revoke-all           撤銷全部的裝置
   set-host             設定私人網路的網址（接著從鍵盤輸入，不顯示）
   clear-host           清掉私人網路的網址
@@ -232,7 +235,8 @@ async function main(): Promise<number> {
     const result = await client.call(request.cmd, request.args);
     if (command === 'check-secrets') return await printSecrets(result as SecretsResult, platform, client);
     if (command === 'check-source') return printChecks([...(result as Check[]), ...unreadable(checked.dir)]);
-    if (command === 'perf' && parsed.values.json) console.log(JSON.stringify(result));
+    // --json：給程式讀（控制面板的「裝置」頁用 pair、devices、revoke）。
+    if (parsed.values.json && JSON_COMMANDS.has(command)) console.log(JSON.stringify(result));
     else print(command, result);
     return command === 'doctor' && Array.isArray(result) ? doctorExit(result as DoctorCheck[]) : 0;
   } catch (error) {

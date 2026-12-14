@@ -1,5 +1,7 @@
 ﻿# iStock 伺服器的控制面板（開發期間）：一個小視窗，中間一顆大電源鈕（開著亮綠光，按了就關；關著是灰的，按了就開），
-# 下面一顆「更新」。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
+# 下面「更新」與「裝置」兩顆。點兩下 installer\istock.cmd（可以放成桌面捷徑）打開；安裝說明第 16 步。
+# 「裝置」頁：配對新裝置（配對碼大字顯示、倒數、可複製，配好了自動收起）、配對過的裝置與撤銷。經 istock-devices.cmd
+# （tools\panel-devices.mjs → istock-admin 的 --json）跟伺服器講話，在背景跑、不開視窗；權限和手動打 istock-admin 一樣。
 # 顏色跟 App 的深色主題（modules/theme-pro 的 dark：黑底、--ok 綠、--accent 金）；用 Windows 內建的 WPF 畫（圓角、陰影、發光），不用另外裝東西。
 # 按 ✕ 不結束：收進右下角的通知區，iStock 圖示的顏色顯示伺服器的狀態（原色：開著；灰：關著；一閃一閃：正在處理），滑過去看文字；
 # 點圖示再打開，右鍵可以開始或關閉、更新、結束控制面板。圖示在 assets/icons/（tools/make-icons.mjs 產生）。
@@ -7,6 +9,7 @@
 # 判斷與權限都在那三支（tools\start-server.mjs、update-server.mjs、stop-server.mjs）；這裡只用 Get-Service 讀狀態，不改任何設定。
 # -Check：不顯示視窗，印出狀態、電源鈕按了會做什麼（start、stop、none）與更新能不能按就結束（CI 用）。
 # -Preview Running|Stopped：不讀服務，假裝是這個狀態（看外觀、CI 用）。-Snapshot <檔名>：不顯示視窗，把畫面存成 PNG（2 倍解析度）就結束。
+# -View Devices：一打開就是「裝置」頁（-Preview 時用假的裝置與配對碼，給 -Snapshot 畫圖；CI 用）。
 # -AppId：這個面板在 Windows 的身分（AppUserModelID），預設 iStock.ControlPanel；CI 用別的，不動到真的那一個。
 [CmdletBinding()]
 param(
@@ -14,6 +17,7 @@ param(
   [switch]$Check,
   [ValidateSet('Running', 'Stopped')][string]$Preview,
   [string]$Snapshot,
+  [ValidateSet('Main', 'Devices')][string]$View = 'Main',
   [ValidatePattern('^iStock\.[A-Za-z0-9.]{1,60}$')][string]$AppId = 'iStock.ControlPanel'
 )
 if ($Snapshot) { $Check = $true }
@@ -51,6 +55,11 @@ $script:trayKey = 'off'
 $script:exiting = $false
 $script:toldTray = $false
 $script:blink = $false
+$script:serverRunning = $false
+$script:devCall = $null
+$script:codeUntil = $null
+$script:knownIds = @()
+$script:codeTicks = 0
 
 # 同一個服務只開一個面板：已經有一個在跑（可能收在右下角）時，請它出來，自己結束。
 if (-not $Check) {
@@ -107,6 +116,66 @@ $xaml = @'
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="SmallPill" TargetType="Button">
+      <Setter Property="Foreground" Value="#D8D8D8"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Height="28" Padding="12,0" CornerRadius="14" Background="#161616" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#222222"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.35"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="BorderBrush" Value="#363636"/>
+    </Style>
+    <Style x:Key="AccentButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#1A1205"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Height="42" CornerRadius="21">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFC94D" Offset="0"/><GradientStop Color="#E9A21C" Offset="1"/></LinearGradientBrush>
+              </Border.Background>
+              <Border.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="0" Color="#F2B33D" Opacity="0.35"/></Border.Effect>
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.9"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.3"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="TextButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#9B9B9B"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Padding="8,4" CornerRadius="8" Background="Transparent"><ContentPresenter VerticalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="#1FFFFFFF"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="CloseButton" TargetType="Button">
       <Setter Property="Width" Value="30"/>
       <Setter Property="Height" Value="30"/>
@@ -141,7 +210,7 @@ $xaml = @'
         <TextBlock Text="iStock" Margin="18,0,0,0" Foreground="#9B9B9B" FontSize="13" VerticalAlignment="Center"/>
         <Button x:Name="CloseButton" Grid.Column="1" Style="{StaticResource CloseButton}" Margin="0,0,9,0" ToolTip="關掉這個視窗（伺服器照樣開著或關著）"/>
       </Grid>
-      <StackPanel Margin="0,4,0,22" HorizontalAlignment="Center">
+      <StackPanel x:Name="MainView" Margin="0,4,0,22" HorizontalAlignment="Center">
         <Button x:Name="PowerButton" Style="{StaticResource PowerButton}" HorizontalAlignment="Center">
           <Grid Width="132" Height="132">
             <Ellipse x:Name="Ring" StrokeThickness="3">
@@ -153,7 +222,8 @@ $xaml = @'
         </Button>
         <TextBlock x:Name="StatusText" Margin="0,18,0,0" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center"/>
         <TextBlock x:Name="HintText" Margin="0,6,0,0" FontSize="12" Foreground="#8C8C8C" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="290"/>
-        <Button x:Name="UpdateButton" Style="{StaticResource PillButton}" Margin="0,20,0,0" HorizontalAlignment="Center" ToolTip="拉新版；伺服器的程式改了會重開伺服器">
+        <StackPanel Orientation="Horizontal" Margin="0,20,0,0" HorizontalAlignment="Center">
+        <Button x:Name="UpdateButton" Style="{StaticResource PillButton}" HorizontalAlignment="Center" ToolTip="拉新版；伺服器的程式改了會重開伺服器">
           <StackPanel Orientation="Horizontal">
             <Path Data="M20,11 A8,8 0 0 0 5.5,6.5 M4,13 A8,8 0 0 0 18.5,17.5 M4.5,3.5 L4.5,7.5 L8.5,7.5 M19.5,20.5 L19.5,16.5 L15.5,16.5" Width="16" Height="16" Stretch="Uniform"
                   StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
@@ -161,7 +231,58 @@ $xaml = @'
             <TextBlock Text="更新" Margin="7,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
         </Button>
+        <Button x:Name="DevicesButton" Style="{StaticResource PillButton}" Margin="10,0,0,0" ToolTip="配對新的手機或平板、看配對過的裝置">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="M8,2 L16,2 A2,2 0 0 1 18,4 L18,20 A2,2 0 0 1 16,22 L8,22 A2,2 0 0 1 6,20 L6,4 A2,2 0 0 1 8,2 Z M11,18.5 L13,18.5" Width="16" Height="16" Stretch="Uniform"
+                  StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <TextBlock Text="裝置" Margin="7,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        </StackPanel>
         <TextBlock x:Name="VersionText" Margin="0,14,0,0" FontSize="11" Foreground="#555555" HorizontalAlignment="Center"/>
+      </StackPanel>
+      <StackPanel x:Name="DevicesView" Visibility="Collapsed" Margin="22,0,22,22">
+        <Grid Margin="0,0,0,14">
+          <Button x:Name="BackButton" Style="{StaticResource TextButton}" HorizontalAlignment="Left" Margin="-8,0,0,0" ToolTip="回到開關">
+            <StackPanel Orientation="Horizontal">
+              <Path Data="M6,0 L0,6 L6,12" Width="7" Height="12" Stretch="Uniform" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              <TextBlock Text="返回" Margin="6,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
+          <TextBlock Text="裝置" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+        <Border x:Name="CodeCard" Visibility="Collapsed" Margin="0,0,0,12" CornerRadius="16" Padding="18,14,18,14" BorderBrush="#5C4A1F" BorderThickness="1">
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#221B0C" Offset="0"/><GradientStop Color="#120F08" Offset="1"/></LinearGradientBrush>
+          </Border.Background>
+          <StackPanel>
+            <TextBlock Text="在手機或平板的 iStock 輸入這組配對碼" FontSize="12" Foreground="#A8A8A8" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="CodeText" FontFamily="Consolas" FontSize="38" FontWeight="Bold" Foreground="#FFC94D" HorizontalAlignment="Center" Margin="0,6,0,2">
+              <TextBlock.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="0" Color="#F2B33D" Opacity="0.45"/></TextBlock.Effect>
+            </TextBlock>
+            <Grid Margin="0,8,0,0">
+              <TextBlock x:Name="CodeTime" FontSize="12" Foreground="#A8A8A8" VerticalAlignment="Center"/>
+              <Button x:Name="CopyButton" Style="{StaticResource SmallPill}" HorizontalAlignment="Right" ToolTip="複製配對碼">
+                <TextBlock x:Name="CopyText" Text="複製"/>
+              </Button>
+            </Grid>
+          </StackPanel>
+        </Border>
+        <Button x:Name="PairButton" Style="{StaticResource AccentButton}" ToolTip="產生一組配對碼：5 分鐘內有效、只能用一次">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="M7,0 L7,14 M0,7 L14,7" Width="12" Height="12" Stretch="Uniform" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <TextBlock x:Name="PairText" Text="配對新裝置" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <TextBlock x:Name="DevicesNote" Margin="0,10,0,0" FontSize="12" Foreground="#8C8C8C" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" MaxWidth="290"/>
+        <TextBlock Text="配對過的裝置" Margin="2,16,0,8" FontSize="12" Foreground="#7A7A7A"/>
+        <ScrollViewer MaxHeight="248" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="DeviceList"/>
+        </ScrollViewer>
+        <TextBlock x:Name="RevokedNote" Margin="2,4,0,0" FontSize="11" Foreground="#5A5A5A"/>
       </StackPanel>
     </StackPanel>
   </Border>
@@ -170,7 +291,8 @@ $xaml = @'
 
 $window = [System.Windows.Markup.XamlReader]::Parse($xaml)
 $ui = @{}
-foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'PowerButton', 'Ring', 'PowerIcon', 'StatusText', 'HintText', 'UpdateButton', 'VersionText')) { $ui[$n] = $window.FindName($n) }
+foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'PowerButton', 'Ring', 'PowerIcon', 'StatusText', 'HintText', 'UpdateButton', 'VersionText', 'DevicesButton',
+    'MainView', 'DevicesView', 'BackButton', 'CodeCard', 'CodeText', 'CodeTime', 'CopyButton', 'CopyText', 'PairButton', 'PairText', 'DevicesNote', 'DeviceList', 'RevokedNote')) { $ui[$n] = $window.FindName($n) }
 # 電源鈕按了會做什麼：start、stop 或 none（不能按）。
 $script:power = 'none'
 
@@ -208,6 +330,7 @@ function Update-PanelCore {
     return
   }
   $script:busy = $null
+  $script:serverRunning = $false
   $service = if ($Preview) { [pscustomobject]@{ Status = $Preview } } else { Get-Service -Name $Name -ErrorAction SilentlyContinue }
   if (-not $service) {
     Set-Look 'Missing'
@@ -219,6 +342,7 @@ function Update-PanelCore {
     return
   }
   $state = "$($service.Status)"
+  $script:serverRunning = ($state -eq 'Running')
   switch ($state) {
     'Running' { Set-Look 'On'; $ui.StatusText.Text = '伺服器開著'; $ui.HintText.Text = '按中間的鈕關閉'; $script:power = 'stop' }
     'Stopped' { Set-Look 'Off'; $ui.StatusText.Text = '伺服器關著'; $ui.HintText.Text = '按中間的鈕開始'; $script:power = 'start' }
@@ -229,6 +353,13 @@ function Update-PanelCore {
   $ui.PowerButton.IsEnabled = ($script:power -ne 'none')
   $ui.PowerButton.ToolTip = switch ($script:power) { 'start' { '開始：啟動伺服器' } 'stop' { '關閉：停掉伺服器（盤中會先問）' } default { $null } }
   $ui.UpdateButton.IsEnabled = $true
+}
+function Update-DevicesAvailability {
+  $ui.PairButton.IsEnabled = $script:serverRunning -and -not $script:codeUntil
+  if (-not $script:serverRunning -and $ui.DevicesView.Visibility -eq 'Visible') {
+    $ui.DevicesNote.Foreground = New-Brush '#8C8C8C'
+    $ui.DevicesNote.Text = '伺服器開著才能配對與查看裝置：回上一頁按中間的鈕開始。'
+  }
 }
 
 # 正在處理時，原色和淡色交替（閃爍計時器每 0.6 秒換一次 $script:blink）。
@@ -245,8 +376,9 @@ function Update-Tray {
   $powerItem.Text = if ($script:power -eq 'stop') { '關閉伺服器' } else { '開始伺服器' }
   $powerItem.Enabled = ($script:power -ne 'none')
   $updateItem.Enabled = $ui.UpdateButton.IsEnabled
+  $pairItem.Enabled = $script:serverRunning
 }
-function Update-Panel { Update-PanelCore; Update-Tray }
+function Update-Panel { Update-PanelCore; Update-DevicesAvailability; Update-Tray }
 
 # 在新的視窗跑同一個資料夾裡的 .cmd（帶服務名稱）。檔不在（例如還沒更新到有這支的版本）或打不開時跳訊息框，面板不關。
 function Invoke-Step([string]$File, [string]$Label) {
@@ -266,6 +398,215 @@ function Invoke-Power {
     'stop' { Invoke-Step 'istock-stop.cmd' '關閉' }
   }
 }
+# ── 裝置頁 ──
+# 在背景跑 istock-devices.cmd（不開視窗），讀它印的一行 JSON；同時只跑一個。回傳 $false 表示上一個還沒跑完。
+# 參數只會是 pair、devices、revoke 與 18 個十六進位字的裝置代號（下面先檢查過），組命令列不用擔心引號。
+function Start-DevicesCall([string[]]$ArgList, [scriptblock]$OnDone) {
+  if ($script:devCall) { return $false }
+  if ($Preview) { & $OnDone (Get-PreviewAnswer $ArgList); return $true }
+  $cmd = Join-Path $Here 'istock-devices.cmd'
+  if (-not (Test-Path -LiteralPath $cmd)) { & $OnDone ([pscustomobject]@{ ok = $false; error = '找不到 istock-devices.cmd：先按「更新」拿到新版。' }); return $true }
+  $psi = [System.Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+  $psi.Arguments = "/d /c `"`"$cmd`" $(($ArgList + @('--service', $Name)) -join ' ')`""
+  $psi.WorkingDirectory = $Here
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+  try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { & $OnDone ([pscustomobject]@{ ok = $false; error = '跑不起來：' + $_.Exception.Message }); return $true }
+  $script:devCall = @{ Proc = $proc; Out = $proc.StandardOutput.ReadToEndAsync(); Err = $proc.StandardError.ReadToEndAsync(); Started = [DateTime]::UtcNow; OnDone = $OnDone }
+  $devTimer.Start()
+  return $true
+}
+function Complete-DevicesCall {
+  $c = $script:devCall
+  if (-not $c) { $devTimer.Stop(); return }
+  $answer = $null
+  if ($c.Out.IsCompleted -and $c.Proc.HasExited) {
+    $line = @($c.Out.Result -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') }) | Select-Object -Last 1
+    try { $answer = $line | ConvertFrom-Json } catch { }
+    if (-not $answer) { $answer = [pscustomobject]@{ ok = $false; error = '看不懂回應（Node 裝好了嗎？見安裝說明第 10 步）' } }
+  } elseif (([DateTime]::UtcNow - $c.Started).TotalSeconds -gt 30) {
+    try { $c.Proc.Kill() } catch { }
+    $answer = [pscustomobject]@{ ok = $false; error = '伺服器 30 秒沒有回應' }
+  } else { return }
+  $script:devCall = $null
+  $devTimer.Stop()
+  & $c.OnDone $answer
+  # 清單還在讀時按了配對：讀完（知道原本有哪些裝置）再產生配對碼。
+  if ($script:pairPending -and -not $script:devCall) { $script:pairPending = $false; Start-Pair }
+}
+# -Preview 時的假回應（看外觀、CI 用；不連伺服器）。
+function Get-PreviewAnswer([string[]]$ArgList) {
+  switch ($ArgList[0]) {
+    'pair' { return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ code = 'K7MP4QRW'; seconds = 287; until = '' } } }
+    'devices' {
+      $list = @(
+        [pscustomobject]@{ id = ('a' * 18); label = 'iPhone 主畫面 App'; paired = '12/11 21:13'; lastSeen = '3 分鐘前' },
+        [pscustomobject]@{ id = ('b' * 18); label = 'iPad Safari'; paired = '12/12 09:02'; lastSeen = '剛剛' })
+      return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ devices = $list; revoked = 2 } }
+    }
+    default { return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ revoked = 1 } } }
+  }
+}
+function Set-DevicesNote([string]$Text, [string]$Color = '#8C8C8C') {
+  $ui.DevicesNote.Foreground = New-Brush $Color
+  $ui.DevicesNote.Text = $Text
+}
+# 一台裝置一列：名稱、配對與最後連線的時間、撤銷鈕（按一次變「確定撤銷？」，4 秒內再按才撤銷）。
+function New-DeviceRow($Device) {
+  $row = [System.Windows.Controls.Border]::new()
+  $row.CornerRadius = [System.Windows.CornerRadius]::new(12)
+  $row.Background = New-Brush '#121212'
+  $row.BorderBrush = New-Brush '#262626'
+  $row.BorderThickness = [System.Windows.Thickness]::new(1)
+  $row.Padding = [System.Windows.Thickness]::new(14, 10, 10, 10)
+  $row.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
+  $grid = [System.Windows.Controls.Grid]::new()
+  [void]$grid.ColumnDefinitions.Add([System.Windows.Controls.ColumnDefinition]::new())
+  $auto = [System.Windows.Controls.ColumnDefinition]::new()
+  $auto.Width = [System.Windows.GridLength]::Auto
+  [void]$grid.ColumnDefinitions.Add($auto)
+  $texts = [System.Windows.Controls.StackPanel]::new()
+  $name = [System.Windows.Controls.TextBlock]::new()
+  $name.Text = $Device.label
+  $name.FontSize = 14
+  $name.FontWeight = [System.Windows.FontWeights]::SemiBold
+  $name.Foreground = New-Brush '#EDEDED'
+  $sub = [System.Windows.Controls.TextBlock]::new()
+  $sub.Text = "配對 $($Device.paired)　最後連線 $($Device.lastSeen)"
+  $sub.FontSize = 11
+  $sub.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+  $sub.Foreground = New-Brush '#8A8A8A'
+  [void]$texts.Children.Add($name)
+  [void]$texts.Children.Add($sub)
+  $button = [System.Windows.Controls.Button]::new()
+  $button.Style = $window.FindResource('SmallPill')
+  $button.Content = '撤銷'
+  $button.VerticalAlignment = 'Center'
+  $button.ToolTip = '這台馬上斷線，要再用得重新配對'
+  $button.Tag = @{ Id = $Device.id; Label = $Device.label; Armed = $false }
+  $button.Add_Click({ param($sender, $e) Invoke-Revoke $sender })
+  [System.Windows.Controls.Grid]::SetColumn($button, 1)
+  [void]$grid.Children.Add($texts)
+  [void]$grid.Children.Add($button)
+  $row.Child = $grid
+  return $row
+}
+function Show-DeviceList($Answer) {
+  if (-not $Answer.ok) { Set-DevicesNote $Answer.error '#E07A6A'; return }
+  $ui.DeviceList.Children.Clear()
+  $devices = @($Answer.result.devices)
+  foreach ($d in $devices) { [void]$ui.DeviceList.Children.Add((New-DeviceRow $d)) }
+  if (-not $devices.Count) {
+    $empty = [System.Windows.Controls.TextBlock]::new()
+    $empty.Text = '還沒有配對過的裝置'
+    $empty.FontSize = 12
+    $empty.Foreground = New-Brush '#6A6A6A'
+    $empty.Margin = [System.Windows.Thickness]::new(2, 0, 0, 0)
+    [void]$ui.DeviceList.Children.Add($empty)
+  }
+  $ui.RevokedNote.Text = if ($Answer.result.revoked -gt 0) { "另有 $($Answer.result.revoked) 台已撤銷" } else { '' }
+  # 配對碼還在等時：多了一台就是配好了。
+  if ($script:codeUntil) {
+    $new = @($devices | Where-Object { $script:knownIds -notcontains $_.id }) | Select-Object -First 1
+    if ($new) { Stop-Code; Set-DevicesNote "✓ 配對好了：$($new.label)" '#1FD17A' }
+  }
+  $script:currentIds = @($devices | ForEach-Object { $_.id })
+}
+function Update-DeviceList { [void](Start-DevicesCall @('devices') { param($a) Show-DeviceList $a }) }
+function Show-Devices {
+  $ui.MainView.Visibility = 'Collapsed'
+  $ui.DevicesView.Visibility = 'Visible'
+  Set-DevicesNote ''
+  Update-DevicesAvailability
+  if ($script:serverRunning) { Update-DeviceList }
+}
+function Show-Main {
+  $ui.DevicesView.Visibility = 'Collapsed'
+  $ui.MainView.Visibility = 'Visible'
+}
+function Update-CodeTime {
+  $left = [int][Math]::Ceiling(($script:codeUntil - [DateTime]::UtcNow).TotalSeconds)
+  if ($left -le 0) { Stop-Code; Set-DevicesNote '配對碼過期了；要再配一台就再按一次。'; return }
+  $ui.CodeTime.Text = ('{0}:{1:00} 內有效・只能用一次' -f [Math]::Floor($left / 60), ($left % 60))
+}
+function Stop-Code {
+  $codeTimer.Stop()
+  $script:codeUntil = $null
+  $ui.CodeCard.Visibility = 'Collapsed'
+  $ui.CodeText.Text = ''
+  Update-DevicesAvailability
+}
+function Start-Pair {
+  if (-not $script:serverRunning) { Update-DevicesAvailability; return }
+  if ($script:devCall) { $script:pairPending = $true; $ui.PairButton.IsEnabled = $false; return }
+  $script:knownIds = @($script:currentIds)
+  $started = Start-DevicesCall @('pair') {
+    param($a)
+    if (-not $a.ok) { Set-DevicesNote $a.error '#E07A6A'; Update-DevicesAvailability; return }
+    $code = "$($a.result.code)"
+    $script:pairCode = $code
+    $ui.CodeText.Text = if ($code.Length -eq 8) { $code.Substring(0, 4) + ' ' + $code.Substring(4) } else { $code }
+    $ui.CopyText.Text = '複製'
+    $ui.CodeCard.Visibility = 'Visible'
+    $script:codeUntil = [DateTime]::UtcNow.AddSeconds([int]$a.result.seconds)
+    $script:codeTicks = 0
+    Set-DevicesNote '每台裝置各要一組；在 Safari 配過、加到主畫面之後，主畫面的 App 還要再配一次。'
+    Update-CodeTime
+    Update-DevicesAvailability
+    $codeTimer.Start()
+  }
+  if ($started) { $ui.PairButton.IsEnabled = $false } else { Set-DevicesNote '正在處理上一個，稍等再按。' }
+}
+function Invoke-Revoke($Button) {
+  $info = $Button.Tag
+  if ($info.Id -notmatch '^[0-9a-f]{18}$') { return }
+  if (-not $info.Armed) {
+    $info.Armed = $true
+    $Button.Content = '確定撤銷？'
+    $Button.Foreground = New-Brush '#FF8A7A'
+    $Button.BorderBrush = New-Brush '#7A2A2A'
+    $reset = New-Object System.Windows.Threading.DispatcherTimer
+    $reset.Interval = [TimeSpan]::FromSeconds(4)
+    $reset.Tag = $Button
+    $reset.Add_Tick({ param($t, $e) $t.Stop(); $b = $t.Tag; $b.Tag.Armed = $false; $b.Content = '撤銷'; $b.ClearValue([System.Windows.Controls.Control]::ForegroundProperty); $b.ClearValue([System.Windows.Controls.Control]::BorderBrushProperty) })
+    $reset.Start()
+    return
+  }
+  $script:revokeLabel = $info.Label
+  $started = Start-DevicesCall @('revoke', $info.Id) {
+    param($a)
+    if ($a.ok) { Set-DevicesNote "已撤銷：$($script:revokeLabel)" } else { Set-DevicesNote $a.error '#E07A6A' }
+    Update-DeviceList
+  }
+  if ($started) { $Button.IsEnabled = $false } else { Set-DevicesNote '正在處理上一個，稍等再按。' }
+}
+$script:currentIds = @()
+$script:pairCode = ''
+$script:revokeLabel = ''
+$script:pairPending = $false
+$devTimer = New-Object System.Windows.Threading.DispatcherTimer
+$devTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+$devTimer.Add_Tick({ Complete-DevicesCall })
+# 配對碼的倒數，每 3 秒順便看有沒有配好。
+$codeTimer = New-Object System.Windows.Threading.DispatcherTimer
+$codeTimer.Interval = [TimeSpan]::FromSeconds(1)
+$codeTimer.Add_Tick({
+  if (-not $script:codeUntil) { $codeTimer.Stop(); return }
+  Update-CodeTime
+  $script:codeTicks++
+  if ($script:codeUntil -and $script:codeTicks % 3 -eq 0 -and -not $script:devCall) { Update-DeviceList }
+})
+$ui.DevicesButton.Add_Click({ Show-Devices })
+$ui.BackButton.Add_Click({ Show-Main })
+$ui.PairButton.Add_Click({ Start-Pair })
+$ui.CopyButton.Add_Click({
+  if ($script:pairCode) { try { [System.Windows.Clipboard]::SetText($script:pairCode); $ui.CopyText.Text = '已複製' } catch { $ui.CopyText.Text = '複製不了' } }
+})
+
 # 收進右下角：第一次收的時候跳一則通知，說圖示在哪裡。
 function Hide-ToTray {
   $window.Hide()
@@ -304,6 +645,7 @@ try {
 } catch { }
 
 Update-Panel
+if ($View -eq 'Devices') { Show-Devices; if ($Preview) { Start-Pair } }
 if ($Snapshot) {
   # 視窗不顯示：把內容拿出來自己排版、畫成點陣圖（含陰影與發光）。
   $root = $window.Content
@@ -332,7 +674,8 @@ if ($Check) {
     if ($icon.Width -eq 16) { $loaded++ }
     $icon.Dispose()
   }
-  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity"
+  $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.IsEnabled)|note=$($ui.DevicesNote.Text)" } else { '' }
+  Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity$devicesInfo"
   $script:exiting = $true
   $window.Close()
   return
@@ -346,11 +689,13 @@ $openItem = $menu.Items.Add('打開控制面板')
 $openItem.Font = [System.Drawing.Font]::new($menu.Font, [System.Drawing.FontStyle]::Bold)
 $powerItem = $menu.Items.Add('開始伺服器')
 $updateItem = $menu.Items.Add('更新')
+$pairItem = $menu.Items.Add('配對新裝置')
 [void]$menu.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
 $exitItem = $menu.Items.Add('結束控制面板（伺服器照舊）')
 $openItem.Add_Click({ Show-Panel })
 $powerItem.Add_Click({ Invoke-Power })
 $updateItem.Add_Click({ Invoke-Step 'istock-update.cmd' '更新' })
+$pairItem.Add_Click({ Show-Panel; Show-Devices; if (-not $script:codeUntil) { Start-Pair } })
 $exitItem.Add_Click({ Exit-Panel })
 $script:tray = [System.Windows.Forms.NotifyIcon]::new()
 $script:tray.ContextMenuStrip = $menu

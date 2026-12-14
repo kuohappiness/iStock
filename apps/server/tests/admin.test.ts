@@ -158,6 +158,14 @@ test('4-6 istock-admin：金鑰從標準輸入給（不接受命令列）；印�
   for (const r of [status, host, secret, names]) assert.ok(!(r.stdout + r.stderr).includes(SECRET));
   const pair = await cli(['pair', '--data-dir', s.dir]);
   assert.match(pair.stdout, /配對碼：[A-Z2-9]{8}/);
+  // --json（控制面板的「裝置」頁）：pair、devices、revoke 印一行原始結果。
+  const pairJson = JSON.parse((await cli(['pair', '--json', '--data-dir', s.dir])).stdout) as { code: string; expiresAt: number };
+  assert.match(pairJson.code, /^[A-Z2-9]{8}$/);
+  assert.ok(pairJson.expiresAt > Date.now());
+  assert.ok(Array.isArray(JSON.parse((await cli(['devices', '--json', '--data-dir', s.dir])).stdout)));
+  const revokeMissing = await cli(['revoke', 'a'.repeat(18), '--json', '--data-dir', s.dir]);
+  assert.equal(revokeMissing.code, 1);
+  assert.match(revokeMissing.stderr, /沒有這台裝置/);
   const doctor = await cli(['doctor', '--data-dir', s.dir]);
   assert.match(doctor.stdout, /通過｜對裝置的連線只聽 127\.0\.0\.1/);
   assert.ok(!doctor.stdout.includes(s.dir), '不印路徑');
