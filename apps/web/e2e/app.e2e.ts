@@ -251,9 +251,12 @@ test('5-7 逐筆：伺服器切斷連線再重連，逐筆和用同一個種子�
 });
 
 test('逐筆有新的成交時只插入新的列，舊的列還是同一個元素（不整段重做）', async () => {
-  const top = panel('trades').locator('tbody tr[data-ts]').first();
-  const ts = Number(await top.getAttribute('data-ts'));
-  await top.evaluate((tr) => { (tr as HTMLElement & { e2eKeep?: boolean }).e2eKeep = true; });
+  // 讀時間與做記號要在同一次做完：locator 每次都重新找「最上面那一列」，分兩次的話中間剛好來一筆新的成交，
+  // 記號會做在新的那一列上（時間卻是舊的那列的），下面一等就成立、找到的記號在第 0 列（CI 偶發 2 次）。
+  const ts = await panel('trades').locator('tbody tr[data-ts]').first().evaluate((tr) => {
+    (tr as HTMLElement & { e2eKeep?: boolean }).e2eKeep = true;
+    return Number(tr.getAttribute('data-ts'));
+  });
   await page.waitForFunction((before) => Number(document.querySelector('[data-panel="trades"][data-link="A"] tbody tr[data-ts]')?.getAttribute('data-ts')) > before, ts, { timeout: 90_000, polling: 200 });
   const kept = await panel('trades').locator('tbody tr[data-ts]').evaluateAll((trs) => trs.findIndex((tr) => (tr as HTMLElement & { e2eKeep?: boolean }).e2eKeep));
   assert.ok(kept > 0, `原本最上面那一列 ${kept}`);
