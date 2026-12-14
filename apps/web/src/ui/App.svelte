@@ -22,6 +22,7 @@
   import { createAlertEditor } from '../alert-editor.ts';
   import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
+  import { onTopPrefs, topSearch } from '../top-prefs.ts';
   import type { Palette } from '../palette.ts';
   import type { LoadFailure } from '../load-error.ts';
   import PerfPage from './PerfPage.svelte';
@@ -38,6 +39,9 @@
   let setEditing: ((on: boolean) => void) | undefined = $state();
   let editing = $state(false);
   let unseen = $state(0);
+  // 頂端的搜尋框：設定裡可以藏起來，預設藏（使用者 2026-12-14）；藏著時 Ctrl+K 照樣打開
+  let showSearch = $state(topSearch());
+  $effect(() => onTopPrefs(() => { showSearch = topSearch(); }));
   let newType = $state('');
   let newLink = $state('A');
   let palette: Palette | undefined;
@@ -178,11 +182,16 @@
       <!-- 加權指數的位置：資料跟著手機版第 5 段接（docs/tasks/desktop-layout.md〈不做〉），先空著 -->
       <span class="dt-index" aria-hidden="true"></span>
     </span>
+    {#if showSearch}
     <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號或股名" aria-keyshortcuts="Control+K Meta+K">
       <svg class="search-icon" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4.5" /><path d="M11 11l4 4" /></svg>
       <span class="search-text">搜尋代號或股名</span>
       <kbd class="search-key">{shortcutLabel()}</kbd>
     </button>
+    {:else}
+    <!-- 搜尋框藏起來時留著中間那一格：左右兩邊的位置不變 -->
+    <span class="dt-search-off" aria-hidden="true"></span>
+    {/if}
     <span class="dt-right">
       <span class="status pt-status" role="status" aria-label="連線狀態" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
         <span class="pt-dot" aria-hidden="true"></span>

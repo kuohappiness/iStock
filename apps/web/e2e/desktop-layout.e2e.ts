@@ -353,6 +353,23 @@ test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走�
 });
 
 test('DL-2-1 頂端一行由左到右：iStock、加權指數的位置、搜尋框、連線狀態與時間、設定齒輪、鎖頭（和草稿 P07 一樣）；Ctrl+K 打開搜尋；沒有提醒鈴鐺與舊的導覽', async () => {
+  // 搜尋框預設藏起來（使用者 2026-12-14）：中間空著，Ctrl+K 照樣打開；設定頁打開後回到 P07 的樣子
+  assert.equal(await page.locator('.topbar .search-open').count(), 0, '搜尋框預設不顯示');
+  const lockBefore = (await page.locator('.topbar .layout-lock').boundingBox())!;
+  assert.ok(near(lockBefore.x + lockBefore.width, 1536, 16), `藏起來時鎖頭照樣在最右邊（${lockBefore.x + lockBefore.width}）`);
+  await page.keyboard.press('Control+k');
+  await page.locator('dialog.palette[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog.palette[open]').waitFor({ state: 'detached' });
+  await page.click('.topbar .settings-open');
+  const toggle = page.locator('[data-testid="top-search"]');
+  assert.equal(await toggle.isChecked(), false);
+  await toggle.check();
+  await page.goto(page.url().replace(/#.*$/, '#/'));
+  await page.locator('.topbar .search-open').waitFor();
+  await page.reload();
+  await page.locator('.topbar .search-open').waitFor({ timeout: 15_000 });
+  await page.locator('[data-panel="kline"] .kl-chart').waitFor({ timeout: 15_000 });
   const items = await page.evaluate(() => {
     const pick = (sel: string) => { const e = document.querySelector(`.topbar ${sel}`); if (!e) return null; const r = e.getBoundingClientRect(); return { sel, x: r.x, right: r.right, y: r.y, h: r.height }; };
     return ['.brand', '.dt-index', '.search-open', '.status', '.settings-open', '.layout-lock'].map(pick);
@@ -369,10 +386,12 @@ test('DL-2-1 頂端一行由左到右：iStock、加權指數的位置、搜尋�
   assert.equal(await page.locator('.topbar .nav, .topbar .alert-badge, .topbar .add-panel').count(), 0, '沒有看盤、效能紀錄、關於、提醒 N、加面板');
   const top = (await page.locator('.topbar').boundingBox())!;
   assert.ok(top.height <= 44, `頂端一行只有一行（高 ${top.height}）`);
-  await page.keyboard.press('Control+k');
+  await page.locator('.topbar .search-open').click();
   await page.locator('dialog.palette[open]').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('dialog.palette[open]').waitFor({ state: 'detached' });
+  // 關回去（後面的測試照預設）
+  await page.evaluate(() => localStorage.setItem('istock.desktop.search', '0'));
 });
 
 test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一、浮出提示；打開那個分頁後數字歸零；頂端沒有鈴鐺', async () => {
