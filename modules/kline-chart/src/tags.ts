@@ -1,4 +1,4 @@
-// 手機 K 線圖右邊價格軸上的標籤（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
+// K 線圖右邊價格軸上的標籤（手機；電腦版第 4 段起電腦版也用；docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
 // - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
 // - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
 // - 點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
@@ -130,10 +130,15 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     const last = id ? context.data.quote(id)?.last : undefined;
     if (id) context.alerts.openEditor(id, undefined, last);
   });
-  // 點右軸：用那個位置的價格設提醒
+  // 點右軸：用那個位置的價格設提醒。電腦版可以拖右軸縮放價格，拖完放開也會有 click：按下到放開移動超過 4 px 的不算點
+  let down: { x: number; y: number } | undefined;
+  const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
   const onAxis = (e: MouseEvent) => {
     const id = deps.current();
     if (!id) return;
+    const moved = down !== undefined && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+    down = undefined;
+    if (moved) return;
     const box = holder.getBoundingClientRect();
     const axis = chart.priceScale('right').width();
     const x = e.clientX - box.left, y = e.clientY - box.top;
@@ -142,6 +147,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     if (price === null) return;
     context.alerts.openEditor(id, undefined, Math.round(price * scale()));
   };
+  holder.addEventListener('pointerdown', onDown, true);
   holder.addEventListener('click', onAxis);
   const offAlerts = context.alerts.onChange(update);
   const onRange = () => update();
@@ -154,6 +160,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       offAlerts();
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       resize?.disconnect();
+      holder.removeEventListener('pointerdown', onDown, true);
       holder.removeEventListener('click', onAxis);
       cancelAnimationFrame(frame);
       layer.remove();

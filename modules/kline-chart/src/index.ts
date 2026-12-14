@@ -1,6 +1,6 @@
 // K 線圖面板（docs/tasks/skeleton.md 5b、docs/tasks/first-release-batch1.md 第 1 段）：Lightweight Charts v5。
 // - 週期：分 K 有 1、2、3、5、10、15、30、60 分與自訂（1～240 分）；日、週、月各有原始與還原權息。分 K 沒有還原。
-// - 工具列只露出釘選的幾個週期（預設 2 分、5 分與還原日），其他的收在「更多」；在「更多」裡點 ☆ 釘選或拿掉，
+// - 工具列只露出釘選的幾個週期（預設 2 分、5 分、還原日、還原週、還原月；電腦版第 4 段），其他的收在「更多」；在「更多」裡點 ☆ 釘選或拿掉，
 //   存在裝置上。不用長按：長按在 iPhone 上會變成選字，也不容易發現（實作者自己選的做法）。正在看的週期沒有釘選時，也暫時露出來。
 // - 鍵盤：焦點在這個面板裡（不在輸入框）時，1、2、3、5、0（60 分）切分 K，D、W、M 切日、週、月，A 在原始與還原之間切。
 // - 每個面板各記各的週期（PanelContext.key）；新的面板用這台裝置最後選的。
@@ -11,12 +11,18 @@
 // - 建圖時把 layout.attributionLogo 設成 false：預設是開的，點了會把網頁的網址送給 TradingView（〈平台事實〉）；
 //   作者與連結放在關於頁（D-004 第 4 點）。圖的外框帶無障礙標籤：商品、週期、是不是還原與根數。
 // - 一根收完之後晚到的成交改的是同一個 start 的那一根（historicalUpdate），不是最後一根（5-6）。
+// - 電腦版（docs/tasks/desktop-layout.md 第 4 段，草稿 P07）：上面是標題列（head.ts：股名、代號、☆、大字成交價、漲跌、昨收，
+//   右邊週期列與「⋯」），下面一行是備註（別的模組的小元件）；圖的左上角第一行是十字線指到那一根的日期、開高低收、漲跌、量，
+//   第二行是線的值；成交量在 K 線下面自己的一格（共用時間軸與十字線，副圖之後也接在下面）；右軸的現價、到價提醒、鈴鐺和手機一樣（tags.ts）。
+//   「⋯」先放均線設定（指標包做好時清單加在這裡）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
+import { createHead } from './head.ts';
+import { chartDate, infoText, tickLabel } from './info.ts';
 import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
 import type { Line } from './lines.ts';
 
@@ -35,8 +41,10 @@ export const MODES: readonly ChartMode[] = [
   { interval: '1mo', adjusted: false, label: '月' },
   { interval: '1mo', adjusted: true, label: '還原月' },
 ];
-/** 💡 預設釘選在工具列上的週期。 */
-export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj'];
+/** 預設釘選在工具列上的週期（✅ 使用者 2026-12-13，手機和電腦一樣）；自己釘過的照存的（DeviceSettings.pinned）。 */
+export const DEFAULT_PINNED: readonly string[] = ['2m', '5m', '1d+adj', '1w+adj', '1mo+adj'];
+/** 這台裝置第一次打開時看的週期：還原日（預設釘選裡的；不是釘選的「日」，週期列才是剛好五個，DL-4-2）。 */
+export const DEFAULT_MODE = '1d+adj';
 /** 拿 K 線失敗時再試前等的時間（毫秒）；試完還不行才寫「拿不到 K 線」。 */
 const LOAD_RETRY_MS = [500, 2000];
 /** 這台裝置的設定（最後選的週期、均線、釘選）；新的面板用這裡的週期。 */
@@ -112,6 +120,8 @@ const lockListeners = new Set<(on: boolean) => void>();
 const timeScaleLock = (on: boolean) => ({ fixRightEdge: on, rightOffset: on ? 0 : 4 });
 /** 手機最多放大到一根 K 棒 40px（一般 6px）。 */
 const PHONE_MAX_BAR_SPACING = 40;
+/** 電腦版成交量那一格佔 K 線那一格的比例（💡 草稿 P07 約 1：5）。 */
+const VOLUME_STRETCH = 0.2;
 type PanelSettings = Record<string, { chosen: string; used: number }>;
 /** 讀裝置上存的設定：不是物件（壞掉、被別的版本寫成別的東西）就用預設的。 */
 const readJson = <T extends object>(key: string, fallback: T): T => {
@@ -139,12 +149,17 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   holder.tabIndex = 0;
   const status = document.createElement('div');
   status.className = 'kl-status';
-  root.append(bar, holder, status);
+  // 電腦版：標題列（週期列接在它的最後）、備註那一行、圖；手機照舊只有週期列與圖（手機的標題在報價面板）
+  const head = phone ? undefined : createHead(context);
+  if (head) {
+    head.element.append(bar);
+    root.append(head.element, head.note, holder, status);
+  } else root.append(bar, holder, status);
 
   const device = readJson<DeviceSettings>(KEY, {});
   const panels = readJson<PanelSettings>(PANEL_STORE, {});
   const panelChosen = panels[context.key]?.chosen;
-  let chosen: ChartMode = modeFromKey(typeof panelChosen === 'string' ? panelChosen : undefined) ?? modeFromKey(typeof device.chosen === 'string' ? device.chosen : undefined) ?? MODES.find((m) => modeKey(m) === '1d')!;
+  let chosen: ChartMode = modeFromKey(typeof panelChosen === 'string' ? panelChosen : undefined) ?? modeFromKey(typeof device.chosen === 'string' ? device.chosen : undefined) ?? modeFromKey(DEFAULT_MODE)!;
   const infos: readonly IndicatorInfo[] = context.data.indicators();
   /** 能疊在 K 線上的指標（輸出都畫在主圖）。 */
   const overlayInfos = infos.filter((x) => x.outputs.length > 0 && x.outputs.every((o) => o.place === 'overlay'));
@@ -264,7 +279,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   moreButton.addEventListener('click', () => {
     more.hidden = !more.hidden;
     moreButton.setAttribute('aria-expanded', String(!more.hidden));
-    if (!more.hidden) { closeLines(); customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
+    if (!more.hidden) { closeLines(); closeDots(); customError.textContent = ''; customInput.removeAttribute('aria-invalid'); renderMore(); }
   });
 
   const renderMore = () => {
@@ -330,9 +345,33 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     linesButton.setAttribute('aria-expanded', String(!linesBox.hidden));
     if (!linesBox.hidden) { closeMore(); linesError.textContent = ''; renderLines(); }
   };
-  linesButton.addEventListener('click', toggleLines);
-  // 手機：週期列放不下「均線」，收進「更多」的最下面（使用者 2026-12-12）；關掉均線面板時焦點回到「更多」
-  const linesHome = phone ? moreButton : linesButton;
+  // 電腦版：週期列右邊的「⋯」（草稿 P07）打開 K 線的設定清單，先只有「均線設定」（指標包做好時加在這裡；第 4 段第 6 點）
+  const dotsButton = document.createElement('button');
+  dotsButton.type = 'button';
+  dotsButton.className = 'kl-dots';
+  dotsButton.textContent = '⋯';
+  dotsButton.setAttribute('aria-label', 'K 線設定');
+  dotsButton.setAttribute('aria-expanded', 'false');
+  const dotsMenu = document.createElement('div');
+  dotsMenu.className = 'kl-dots-menu';
+  dotsMenu.hidden = true;
+  dotsMenu.setAttribute('role', 'group');
+  dotsMenu.setAttribute('aria-label', 'K 線設定');
+  dotsMenu.id = `kl-dots-${context.key}`;
+  dotsButton.setAttribute('aria-controls', dotsMenu.id);
+  const closeDots = () => { dotsMenu.hidden = true; dotsButton.setAttribute('aria-expanded', 'false'); };
+  dotsButton.addEventListener('click', () => {
+    dotsMenu.hidden = !dotsMenu.hidden;
+    dotsButton.setAttribute('aria-expanded', String(!dotsMenu.hidden));
+    if (!dotsMenu.hidden) closeMore();
+  });
+  if (!phone) {
+    linesButton.textContent = '均線設定';
+    dotsMenu.append(linesButton);
+  }
+  linesButton.addEventListener('click', () => { closeDots(); toggleLines(); if (!phone) linesHome.focus({ preventScroll: true }); });
+  // 手機：週期列放不下「均線」，收進「更多」的最下面（使用者 2026-12-12）；關掉均線面板時焦點回到「更多」（電腦版回到「⋯」）
+  const linesHome = phone ? moreButton : dotsButton;
   if (phone) {
     const entry = document.createElement('button');
     entry.type = 'button';
@@ -493,7 +532,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const was = active instanceof HTMLElement && bar.contains(active) ? active : null;
     const shownModes = MODES.filter((m) => pinned.includes(modeKey(m)));
     if (!shownModes.some((m) => modeKey(m) === modeKey(chosen))) shownModes.push(chosen);
-    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, ...(phone ? [] : [linesButton]), linesBox);
+    bar.replaceChildren(...shownModes.map((m) => modeButton(m, 'mode')), moreButton, more, ...(phone ? [] : [dotsButton, dotsMenu]), linesBox);
     if (!more.hidden) renderMore();
     if (!was || document.activeElement === was) return;
     const sameAs = (attr: string, value: string | undefined) => (value === undefined ? null : bar.querySelector<HTMLElement>(`[${attr}="${value}"]`));
@@ -508,6 +547,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const t = e.target as Node;
     if (!more.hidden && !more.contains(t) && !moreButton.contains(t)) closeMore();
     if (!linesBox.hidden && !linesBox.contains(t) && !linesButton.contains(t)) closeLines();
+    if (!dotsMenu.hidden && !dotsMenu.contains(t) && !dotsButton.contains(t)) closeDots();
   };
   document.addEventListener('pointerdown', onOutside);
 
@@ -515,6 +555,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   root.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
+    if (e.key === 'Escape' && !dotsMenu.hidden) { closeDots(); dotsButton.focus(); return; }
     if (e.key === 'Escape' && !linesBox.hidden) {
       // 打到一半的根數不存：換回原本的值再移開焦點（值沒變就不會觸發 change）
       const typing = document.activeElement;
@@ -538,8 +579,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     layout: { attributionLogo: false },
     // 拖到最新一根就停住，右邊不留未來的空位（使用者 2026-12-09，「更多」裡可以關掉）：fixRightEdge 讓右邊最多到最後一根
     // 手機的個股頁一開始藏著（寬 0）：圖表預設的最大 K 棒間距是寬度的一半，藏著時被夾成 0，顯示後 K 棒擠成一條線，所以手機給固定的上限
-    timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : {}) },
+    timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : { tickMarkFormatter: (time: Time, kind: number) => (typeof time === 'number' ? tickLabel(time, kind) : null) }) },
     crosshair: { mode: CrosshairMode.Normal },
+    // 電腦版：時間軸寫中文的月（3月），十字線的時間標籤和左上角資訊列同一種寫法（草稿 P07）；手機照舊
+    ...(phone ? {} : {
+      localization: { timeFormatter: (time: Time) => (typeof time === 'number' ? chartDate(time, chosen.interval) : String(time)) },
+    }),
     // 手機：價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面）。
     // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動），手機上捲頁面的手指常常落在價格軸上，所以手機不讓價格軸被拖；
     // 上下拖交給頁面捲動，左右拖、兩指縮放照樣看歷史。
@@ -551,8 +596,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 手機：在 K 線圖上左右拖是看歷史，不是個股頁的「往右滑回自選股」
   if (phone) holder.dataset.ownGesture = '';
   const candles: ISeriesApi<'Candlestick'> = chart.addSeries(CandlestickSeries, {});
-  const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
-  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+  // 成交量：手機疊在 K 線那一格的下緣；電腦版在 K 線下面自己的一格（共用時間軸與十字線；副圖之後接在它下面，第 4 段第 5 點）
+  const volume: ISeriesApi<'Histogram'> = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }, phone ? 0 : 1);
+  if (phone) chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+  else {
+    chart.priceScale('vol', 1).applyOptions({ scaleMargins: { top: 0.15, bottom: 0 } });
+    chart.panes()[1]?.setStretchFactor(VOLUME_STRETCH);
+  }
   const lineOptions = { lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false } as const;
   /** 第 n 條線（第一條輸出）畫在 slots[n]，建圖時就建好 MAX_LINES 個（不重建圖表）；指標有第二條以上的輸出時另外加在 extra，顏色跟著那條線。 */
   const slots: ISeriesApi<'Line'>[] = Array.from({ length: MAX_LINES }, () => chart.addSeries(LineSeries, lineOptions));
@@ -560,7 +610,20 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const legend = document.createElement('div');
   legend.className = 'kl-legend';
   legend.setAttribute('aria-hidden', 'true');
-  holder.append(legend);
+  // 電腦版：左上角第一行是十字線指到那一根的資訊（info.ts），線的值在第二行；成交量那一格的左上角寫「成交量」與那一根的量
+  const info = phone ? undefined : document.createElement('div');
+  const ohlc = document.createElement('div');
+  const volLabel = document.createElement('div');
+  if (info) {
+    info.className = 'kl-info';
+    info.setAttribute('aria-hidden', 'true');
+    ohlc.className = 'kl-ohlc num';
+    ohlc.dataset.testid = 'kline-info';
+    volLabel.className = 'kl-vol-label num';
+    volLabel.setAttribute('aria-hidden', 'true');
+    info.append(ohlc, legend);
+    holder.append(info, volLabel);
+  } else holder.append(legend);
   // 換 rightOffset 會把畫面跳回最新一根：正在看舊的 K 棒（位置 < 0）時，換完捲回原處
   const onLock = (on: boolean) => {
     lockRight = on;
@@ -580,10 +643,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const paint = () => {
     const c = colors;
     chart.applyOptions({
-      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize) },
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
       rightPriceScale: { borderColor: c.border },
       timeScale: { borderColor: c.border },
+      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize), panes: { separatorColor: c.border, separatorHoverColor: c.grid } },
     });
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
     slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
@@ -592,9 +655,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   paint();
 
   let current: InstrumentId | undefined;
-  // 手機：圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線
-  if (phone) candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
-  const tags = phone ? createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent }) : undefined;
+  // 圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線；電腦版和手機一樣（第 4 段第 4 點）
+  candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
+  const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent });
   let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];
@@ -680,7 +743,34 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       item.textContent = `${name} ${v !== undefined && Number.isFinite(v) ? v.toFixed(decimals) : '—'}`;
       return item;
     }));
+    if (info) renderInfo(at);
   }
+  /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
+  function renderInfo(at: number) {
+    const id = current;
+    const bar = at >= 0 ? bars[at] : undefined;
+    if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; return; }
+    const x = infoText(bar, at > 0 ? bars[at - 1] : undefined, decimals, chosen.interval, id);
+    const span = (cls: string, text: string) => { const e = document.createElement('span'); e.className = cls; e.textContent = text; return e; };
+    const parts: HTMLElement[] = [span('kl-info-date', x.date)];
+    for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
+    if (x.change) {
+      const dir = x.change.dir === 'flat' ? '' : ` ${x.change.dir}`;
+      const c = span(`kl-info-change${dir}`, x.change.diff);
+      c.dataset.dir = x.change.dir;
+      parts.push(c, span(`kl-info-pct${dir}`, x.change.pct));
+    }
+    parts.push(span('kl-info-label', '量'), span('kl-info-value', x.volume), span('kl-info-label', '張'));
+    ohlc.replaceChildren(...parts);
+    // 給測試讀的：寫的是哪一根、是不是十字線指到的（沒指時是最後一根）
+    ohlc.dataset.start = String(bar.start);
+    ohlc.dataset.pointed = String(pointed !== undefined && pointed < bars.length);
+    volLabel.textContent = `成交量 ${x.volume}`;
+    volLabel.style.top = `${chart.paneSize(0).height + 4}px`;
+  }
+  // 電腦版：圖的大小變了，成交量那一格的標籤跟著那一格的位置
+  const infoResize = info && typeof ResizeObserver === 'function' ? new ResizeObserver(() => renderLegend()) : undefined;
+  infoResize?.observe(holder);
   chart.subscribeCrosshairMove((param: MouseEventParams<Time>) => {
     const i = param.logical === undefined ? undefined : Math.round(param.logical);
     const next = i !== undefined && i >= 0 && i < bars.length ? i : undefined;
@@ -818,7 +908,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     status.textContent = '';
     label();
     scheduleLines();
-    tags?.update();
+    tags.update();
   };
   const scheduleRedraw = () => { if (!redrawFrame) redrawFrame = requestAnimationFrame(redraw); };
   const cancelRedraw = () => { cancelAnimationFrame(redrawFrame); redrawFrame = 0; };
@@ -848,7 +938,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (redrawFrame) { scheduleRedraw(); return; } // 整段重畫還沒做：圖表裡還沒有插進去的那幾根，改 bars 就好
     candles.update(toCandle(updated, id), historical);
     volume.update(toVolume(updated, id), historical);
-    tags?.update();
+    tags.update();
     status.textContent = '';
     label();
     scheduleLines(i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1);
@@ -911,7 +1001,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
-    tags?.update();
+    tags.update();
     void drawAll();
     showColors(); // 給測試讀的，放在量測（chartSet）之後
   }
@@ -927,17 +1017,20 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     setInstrument(id) {
       if (id === current) return;
       current = id;
+      head?.setInstrument(id);
       offBar();
       offAction();
       offBar = context.data.onBar(id, onBar);
       unwatchQuote();
-      if (tags) unwatchQuote = context.data.watch([id], () => tags.update());
+      unwatchQuote = context.data.watch([id], () => tags.update());
       offAction = context.data.onAction(id, () => { if (chosen.adjusted) void load(undefined, true); });
       // 換了一檔：資料先開始拿，畫圖等價格那個畫面畫出來（主要資訊先出）。只換週期時不用等。
       void load(afterPaint());
     },
     dispose() {
-      tags?.dispose();
+      tags.dispose();
+      head?.dispose();
+      infoResize?.disconnect();
       unwatchQuote();
       themeWatcher.disconnect();
       offLines();

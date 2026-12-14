@@ -1,0 +1,44 @@
+// 電腦版 K 線左上角的資訊列（src/info.ts，docs/tasks/desktop-layout.md 第 4 段第 3 點）。預期值都是寫死的。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { localToMicros } from '@istock/sdk';
+import type { Bar } from '@istock/sdk';
+import { barDate, chartDate, infoText, tickLabel } from '../src/info.ts';
+
+const ID = 'TWSE:0000A1';
+const bar = (day: string, hour: number, minute: number, o: number, h: number, l: number, c: number, volume: number): Bar =>
+  ({ start: localToMicros('TWSE', day, hour, minute), open: o, high: h, low: l, close: c, volume } as Bar);
+
+test('日期：日、週 K 寫年月日與星期，月 K 只寫年月，分 K 寫月日、星期與台北的時分', () => {
+  const start = localToMicros('TWSE', '2026-12-10', 10, 32);
+  assert.equal(barDate(start, ID, '1d'), '2026/12/10 四');
+  assert.equal(barDate(start, ID, '1w'), '2026/12/10 四');
+  assert.equal(barDate(start, ID, '1mo'), '2026/12');
+  assert.equal(barDate(start, ID, '5m'), '12/10 四 10:32');
+  // 台北的半夜 0 點（UTC 前一天 16 點）還是當天
+  assert.equal(barDate(localToMicros('TWSE', '2026-12-13', 0, 0), ID, '1d'), '2026/12/13 日');
+});
+
+test('開高低收照小數位數寫；漲跌和前一根收盤比，三角形的方向另外給、數字不帶正負號；量寫成張', () => {
+  const prev = bar('2026-12-09', 0, 0, 8600, 8800, 8550, 8750, 1_000_000);
+  const x = infoText(bar('2026-12-10', 0, 0, 8690, 8700, 8610, 8640, 9_262_400), prev, 2, '1d', ID);
+  assert.equal(x.date, '2026/12/10 四');
+  assert.deepEqual(x.prices, [{ label: '開', value: '86.90' }, { label: '高', value: '87.00' }, { label: '低', value: '86.10' }, { label: '收', value: '86.40' }]);
+  assert.deepEqual(x.change, { dir: 'down', diff: '1.10', pct: '-1.26%' });
+  assert.equal(x.volume, '9,262');
+  assert.deepEqual(infoText(bar('2026-12-10', 0, 0, 1, 1, 1, 8800, 0), prev, 2, '1d', ID).change, { dir: 'up', diff: '0.50', pct: '+0.57%' });
+  assert.deepEqual(infoText(bar('2026-12-10', 0, 0, 1, 1, 1, 8750, 0), prev, 2, '1d', ID).change, { dir: 'flat', diff: '0.00', pct: '0.00%' });
+});
+
+test('第一根沒有前一根：不寫漲跌', () => {
+  assert.equal(infoText(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 0), undefined, 0, '1d', ID).change, undefined);
+});
+
+test('時間軸的刻度：年寫 2026、月寫 3月、日寫 16，時分交給圖表（null）', () => {
+  const sec = Date.UTC(2026, 2, 16, 10, 30) / 1000;
+  assert.equal(tickLabel(sec, 0), '2026');
+  assert.equal(tickLabel(sec, 1), '3月');
+  assert.equal(tickLabel(sec, 2), '16');
+  assert.equal(tickLabel(sec, 3), null);
+  assert.equal(chartDate(sec, '1d'), '2026/03/16 一');
+});

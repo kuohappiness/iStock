@@ -1,0 +1,251 @@
+// 網頁 App 的端對端測試：電腦版第 4 段「K 線電腦版」（docs/tasks/desktop-layout.md 的 DL-4-1～DL-4-4，與左下那組分頁的「⋯」）。
+// 1536×864（草稿 P07 的大小）、固定種子的模擬行情、有幾個月日 K 的歷史。測試照順序跑，後面的用前面的狀態。
+// 跑法：pnpm build:web && node --test apps/web/e2e/desktop-kline.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Locator, Page } from 'playwright';
+import { addDesktopPanel, addToWatchlist, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, toggleLines } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const, serviceWorkers: 'block' as const };
+const FIVE = ['2m', '5m', '1d+adj', '1w+adj', '1mo+adj'];
+const DEVICE_STORE = 'istock.kline'; // leak-ok: K 線設定的儲存名稱，不是金鑰
+
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+
+before(async () => {
+  server = await startServer({ instruments: 20, startAt: '10:30', history: { ids: symbols(3).map((s) => `SIM:${s}`), from: '2026-07-01', to: '2026-11-30', minuteDays: 3 } });
+  browser = await launchBrowser();
+  ({ context, page, errors } = await pairedPage(browser, server, VIEW));
+  await addToWatchlist(page, symbols(3));
+  await pick(page, 'A002');
+});
+after(async () => {
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const kline = (p: Page = page) => p.locator('[data-panel="kline"][data-link="A"]').first();
+const shownModes = (k: Locator) => k.locator('.kl-bar > button[data-mode]').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-mode')));
+async function pick(p: Page, symbol: string): Promise<void> {
+  await p.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${symbol}"]`).click();
+  await p.waitForFunction((s) => {
+    const c = document.querySelector('[data-panel="kline"] .kl-chart');
+    return c?.getAttribute('data-instrument') === s && Number(c.getAttribute('data-bars')) > 50;
+  }, `SIM:${symbol}`, { timeout: 30_000 });
+}
+
+test('DL-4-1 標題列：股名、代號、☆（自選股的小元件）、大字成交價、三角形漲跌與幅度、昨收；右邊五個週期、更多、⋯；下面一行備註', async () => {
+  const k = kline();
+  const head = k.locator('.kl-head');
+  assert.equal(await head.locator('.kl-code').textContent(), 'A002');
+  assert.ok((await head.locator('.kl-name').textContent())?.length, '有股名');
+  // ☆ 是自選股模組放進來的（K 線模組只留位置），整個畫面只有這一顆
+  assert.equal(await head.locator('.kl-actions [data-widget="istock.watchlist/star"] .wl-star').count(), 1);
+  assert.equal(await page.locator('.wl-star').count(), 1, '報價面板拿掉了，☆ 只在 K 線標題列');
+  assert.match(await head.locator('[data-testid="kline-last"]').textContent() ?? '', /^\d+\.\d\d$/);
+  const dir = await head.locator('.kl-diff').getAttribute('data-dir');
+  assert.ok(['up', 'down', 'flat'].includes(dir ?? ''));
+  assert.doesNotMatch(await head.locator('.kl-diff').textContent() ?? '', /[+−-]/, '漲跌點數不寫正負號');
+  assert.match(await head.locator('.kl-pct').textContent() ?? '', /^[+-]?\d+\.\d\d%$/);
+  assert.equal(await head.locator('.kl-ref-label').textContent(), '昨收');
+  assert.match(await head.locator('.kl-ref-value').textContent() ?? '', /^\d+\.\d\d$/);
+  // 週期列在標題列的同一行、右邊
+  assert.deepEqual(await shownModes(k), FIVE);
+  const title = (await head.locator('.kl-title').boundingBox())!;
+  const bar = (await head.locator('.kl-bar').boundingBox())!;
+  assert.ok(bar.x >= title.x + title.width - 1 && Math.abs(bar.y - title.y) < 30, '週期列在標題的右邊、同一行');
+  assert.ok(await head.locator('.kl-dots').isVisible(), '右邊有「⋯」');
+  // 備註那一行：沒寫過是淡淡的「＋ 備註」
+  const note = k.locator('.kl-note .wl-note-line');
+  assert.equal(await note.textContent(), '＋ 備註');
+  const n = (await note.boundingBox())!;
+  assert.ok(n.y >= title.y + title.height - 1, '在標題列下面');
+  // 成交量在 K 線下面自己的一格，左上角寫「成交量」
+  assert.match(await k.locator('.kl-vol-label').textContent() ?? '', /^成交量 [\d,]+$/);
+  const chart = (await k.locator('.kl-chart').boundingBox())!;
+  const vol = (await k.locator('.kl-vol-label').boundingBox())!;
+  assert.ok(vol.y > chart.y + chart.height * 0.6 && vol.y < chart.y + chart.height, `成交量那一格在下面（${vol.y}／${chart.y}+${chart.height}）`);
+  // 右軸的現價標籤（和手機一樣，tags.ts）
+  assert.ok(await k.locator('.kl-tag-last').isVisible(), '右軸有現價標籤');
+  assert.deepEqual(errors, []);
+});
+
+test('DL-4-1 第 7 點：點標題下面的「＋ 備註」寫備註，那一行寫全文；自選股清單股名旁出現小記號', async () => {
+  const k = kline();
+  await k.locator('.kl-note .wl-note-line').click();
+  await page.locator('.wl-note-input:visible').fill('回到月線再看');
+  await page.locator('.wl-note-save:visible').click();
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-note .wl-note-line')?.textContent === '回到月線再看');
+  assert.equal(await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A002"] .wl-note-mark:not([hidden])').count(), 1, '清單上的小記號');
+  // 換一檔：那一行換成那一檔的（沒寫過）
+  await pick(page, 'A001');
+  await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-note .wl-note-line')?.textContent === '＋ 備註');
+  await pick(page, 'A002');
+});
+
+test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低收、漲跌、量；和報價面板的今天一樣、往左一根換成前一天', async () => {
+  // 報價面板不在預設版面：加一個當作另一個來源（今天的開高低、量）
+  await addDesktopPanel(page, 'quote');
+  const k = kline();
+  await server.pause();
+  try {
+    await page.waitForTimeout(500);
+    const chart = (await k.locator('.kl-chart').boundingBox())!;
+    // 最右邊一根（今天）：從右軸往左找到指到最後一根
+    const bars = Number(await k.locator('.kl-chart').getAttribute('data-bars'));
+    const lastStart = await k.locator('.kl-chart').getAttribute('data-last-start');
+    // 從右軸往左移，找到十字線指到最後一根的位置（右軸上沒有指到任何一根）
+    const infoBox = k.locator('[data-testid="kline-info"]');
+    const pointedAt = async () => (await infoBox.getAttribute('data-pointed')) === 'true' ? await infoBox.getAttribute('data-start') : null;
+    let x = chart.x + chart.width - 30;
+    for (; x > chart.x + chart.width - 300; x -= 2) {
+      await page.mouse.move(x, chart.y + chart.height * 0.4);
+      await page.waitForTimeout(30); // 十字線在下一個畫面才換
+      if (await pointedAt() === lastStart) break;
+    }
+    assert.equal(await pointedAt(), lastStart, `十字線指到最後一根（共 ${bars} 根）`);
+    const info = async () => k.locator('[data-testid="kline-info"]').evaluate((e) => {
+      const parts = [...e.children].map((c) => c.textContent ?? '');
+      const value = (label: string) => parts[parts.indexOf(label) + 1];
+      return { date: parts[0], open: value('開'), high: value('高'), low: value('低'), close: value('收'), volume: value('量') };
+    });
+    const now = await info();
+    const q = page.locator('[data-panel="quote"]');
+    const grid = await q.locator('.qt-grid').evaluate((dl) => {
+      const out: Record<string, string> = {};
+      const dts = [...dl.querySelectorAll('dt')];
+      for (const dt of dts) out[dt.textContent ?? ''] = (dt.nextElementSibling?.textContent ?? '');
+      return out;
+    });
+    assert.equal(now.open, grid['開']);
+    assert.equal(now.high, grid['高']);
+    assert.equal(now.low, grid['低']);
+    assert.equal(now.close, await q.locator('[data-testid="quote-last"]').textContent());
+    assert.equal(now.volume, grid['量（張）']);
+    assert.match(now.date ?? '', /^2026\/12\/01 二$/, '今天（模擬行情的日子）');
+    // 往左移到前一根：日期與值都換
+    for (let left = x - 2; left > x - 40; left -= 2) {
+      await page.mouse.move(left, chart.y + chart.height * 0.4);
+      await page.waitForTimeout(50);
+      const at = await pointedAt();
+      if (at && at !== lastStart) break;
+    }
+    const before = await info();
+    assert.match(before.date ?? '', /^2026\/11\/30 一$/, '前一天');
+    // 移開圖：回到最後一根
+    await page.mouse.move(0, 0);
+    await page.waitForFunction((s) => {
+      const e = document.querySelector('[data-panel="kline"] [data-testid="kline-info"]');
+      return e?.getAttribute('data-start') === s && e.getAttribute('data-pointed') === 'false';
+    }, lastStart);
+  } finally {
+    await server.resume();
+  }
+  // 報價面板拿掉，回到預設
+  await page.locator('.layout-lock').click();
+  await page.click('.add-panel button:has-text("預設版面")');
+  await page.locator('.layout-lock').click();
+  await kline().locator('.kl-chart').waitFor();
+});
+
+test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價位；存了右軸出現那一條的標籤，點標籤打開那一條', async () => {
+  await pick(page, 'A002');
+  const k = kline();
+  const chart = (await k.locator('.kl-chart').boundingBox())!;
+  const before = await k.locator('.kl-tag-alert').count();
+  // 現價標籤上面一點（離現價不遠，不會超過漲跌停）
+  const lastTag = (await k.locator('.kl-tag-last').boundingBox())!;
+  await page.mouse.click(lastTag.x + lastTag.width / 2, lastTag.y - 30);
+  const dialog = page.locator('dialog.alert-editor');
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.ae-title').textContent() ?? '', /A002/);
+  const value = await dialog.locator('.ae-value').inputValue();
+  assert.match(value, /^\d+\.\d\d$/, '價位先填好');
+  assert.equal(await dialog.locator('.ae-delete').isVisible(), false, '新的一條');
+  await dialog.locator('.ae-submit').click();
+  // 還沒有裝置開通知時，存好後視窗留著說明，按鈕變「完成」（和到價提醒的測試一樣）
+  await dialog.locator('.ae-submit', { hasText: '完成' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction((n) => document.querySelectorAll('[data-panel="kline"] .kl-tag-alert').length > n, before);
+  const tag = k.locator('.kl-tag-alert').last();
+  assert.equal(await tag.textContent(), value, '右軸標的是那個價位');
+  await tag.click();
+  await dialog.waitFor({ state: 'visible' });
+  assert.equal(await dialog.locator('.ae-value').inputValue(), value);
+  assert.ok(await dialog.locator('.ae-delete').isVisible(), '打開的是那一條（可以刪）');
+  await dialog.locator('button', { hasText: '取消' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  // 拖右軸縮放價格不算點一下（電腦版可以拖價格軸）
+  const count = await k.locator('.kl-tag-alert').count();
+  await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(chart.x + chart.width - 15, chart.y + chart.height * 0.6, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.equal(await dialog.isVisible(), false, '拖完沒有打開設提醒');
+  assert.equal(await k.locator('.kl-tag-alert').count(), count);
+});
+
+test('第 6 點：K 線的「⋯」打開設定清單，「均線設定」打開這個週期的均線；Esc 收起、焦點回到「⋯」', async () => {
+  const k = kline();
+  await toggleLines(k);
+  assert.ok(await k.locator('.kl-lines').isVisible());
+  assert.equal(await k.locator('.kl-dots-menu').isVisible(), false, '清單收起來');
+  await page.keyboard.press('Escape');
+  assert.equal(await k.locator('.kl-lines').isVisible(), false);
+  assert.equal(await k.locator('.kl-dots').evaluate((b) => b === document.activeElement), true);
+});
+
+test('左下那組分頁的「⋯」：今日走勢那一頁有「均價線」可以勾掉，重新整理還在；換到沒有選項的那一頁「⋯」不見', async () => {
+  await showTab(page, '今日走勢');
+  const header = page.locator('.dv-groupview').filter({ has: tabLocator(page, '今日走勢') }).locator('.dock-menu-toggle');
+  assert.ok(await header.isVisible(), '今日走勢那一頁有「⋯」');
+  await header.click();
+  const menu = page.locator('.dock-menu:not([hidden])');
+  const avg = menu.locator('[data-item="avg"] input');
+  assert.equal(await avg.isChecked(), true, '預設畫均價線');
+  await avg.uncheck();
+  await page.waitForFunction(() => document.querySelector('[data-panel="intraday"]')?.classList.contains('ic-no-avg'));
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.count(), 0, 'Esc 收起');
+  await showTab(page, '五檔');
+  assert.equal(await header.isVisible(), false, '五檔沒有選項：「⋯」不見');
+  await showTab(page, '今日走勢');
+  await page.reload();
+  await kline().locator('.kl-chart').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-panel="intraday"]')?.classList.contains('ic-no-avg'));
+  await page.locator('.dv-groupview').filter({ has: tabLocator(page, '今日走勢') }).locator('.dock-menu-toggle').click();
+  await page.locator('.dock-menu:not([hidden]) [data-item="avg"] input').check();
+  await page.waitForFunction(() => !document.querySelector('[data-panel="intraday"]')?.classList.contains('ic-no-avg'));
+  await page.mouse.click(5, 5);
+});
+
+test('DL-4-2 沒釘過的看到五個週期、看的是還原日；自己釘過的照存的（電腦與手機都測）', async () => {
+  for (const options of [VIEW, { ...devices['iPhone 13'], serviceWorkers: 'block' as const, colorScheme: 'dark' as const }]) {
+    const phone = 'isMobile' in options;
+    const fresh = await pairedPage(browser, server, options);
+    try {
+      const p = fresh.page;
+      await addToWatchlist(p, ['A001']);
+      const k = phone ? p.locator('.phone-stock [data-panel="kline"]') : kline(p);
+      await k.locator('.kl-bar').waitFor({ state: 'attached' });
+      assert.deepEqual(await shownModes(k), FIVE, `${phone ? '手機' : '電腦'}：沒釘過的五個`);
+      assert.equal(await k.locator('.kl-bar > button[aria-pressed="true"]').getAttribute('data-mode'), '1d+adj', '第一次看還原日');
+      // 以前自己釘過（存的是舊的預設三個加 60 分）：照存的，不換成新的五個
+      await p.evaluate(([key]) => localStorage.setItem(key!, JSON.stringify({ chosen: '60m', pinned: ['2m', '5m', '60m', '1d+adj'] })), [DEVICE_STORE]);
+      await p.reload();
+      await k.locator('.kl-bar > button[data-mode]').first().waitFor({ state: 'attached' });
+      assert.deepEqual(await shownModes(k), ['2m', '5m', '60m', '1d+adj'], `${phone ? '手機' : '電腦'}：照存的`);
+      assert.deepEqual(fresh.errors, []);
+    } finally {
+      await fresh.context.close();
+    }
+  }
+});

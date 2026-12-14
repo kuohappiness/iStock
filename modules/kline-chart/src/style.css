@@ -54,3 +54,51 @@
 .kl-more-lines { align-self: flex-start; }
 .kl-bell svg { display: block; width: 10px; height: 10px; fill: currentColor; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 .kl-bell svg path + path { fill: none; }
+
+/* 電腦版（照 P07，docs/tasks/desktop-layout.md 第 4 段）：標題列一行是股名、代號、☆、大字成交價、漲跌、昨收，右邊週期列（文字加底線）與「⋯」；
+   下面一行是備註（自選股的小元件，沒有模組放東西時不佔高度）；圖的左上角兩行是十字線那一根的資訊與線的值 */
+/* 放不下一行時（K 線那一塊窄）週期列換到下一行靠右，標題那一段不被擠掉 */
+.kl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-md); min-height: 52px; padding: 0 var(--space-md) 0 var(--space-xl); border-bottom: 1px solid var(--line-soft); }
+.kl-title { display: flex; align-items: baseline; gap: var(--space-md); min-width: 0; flex: 1 1 auto; white-space: nowrap; padding: var(--space-sm) 0; }
+.kl-name { font-size: 18px; font-weight: var(--weight-strong); color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; }
+.kl-code { font-size: var(--fs-sm); color: var(--muted); }
+.kl-actions { display: inline-flex; align-items: center; align-self: center; }
+.kl-actions:empty { display: none; }
+.kl-last { font-size: 30px; line-height: 1; margin-left: var(--space-sm); color: var(--flat); }
+.kl-diff, .kl-pct { font-size: var(--fs-md); color: var(--flat); }
+.kl-diff[data-dir="up"]::before { content: '▲'; font-size: 0.6em; margin-right: 2px; vertical-align: 0.15em; }
+.kl-diff[data-dir="down"]::before { content: '▼'; font-size: 0.6em; margin-right: 2px; vertical-align: 0.15em; }
+.kl-last.up, .kl-diff.up, .kl-pct.up { color: var(--up); }
+.kl-last.down, .kl-diff.down, .kl-pct.down { color: var(--down); }
+.kl-head.stale .kl-last { color: var(--stale); }
+.kl-ref { margin-left: var(--space-sm); font-size: var(--fs-sm); color: var(--muted); }
+.kl-ref-value { margin-left: var(--space-xs); color: var(--text); }
+.kl-head .kl-bar { flex: none; flex-wrap: nowrap; gap: var(--space-xl); padding: 0; margin-left: auto; border-bottom: none; align-self: stretch; align-items: stretch; min-height: 40px; }
+.kl-head .kl-bar > button { border: none; border-radius: 0; background: none; padding: 0; font-size: var(--fs-md); color: var(--muted); position: relative; }
+.kl-head .kl-bar > button[aria-pressed="true"] { color: var(--accent); background: none; }
+.kl-head .kl-bar > button[aria-pressed="true"]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
+@media (hover: hover) { .kl-head .kl-bar > button:hover { color: var(--text-strong); } }
+.kl-head .kl-more-toggle::after { content: ' ▾'; font-size: 0.8em; }
+.kl-head .kl-more-toggle[aria-expanded="true"] { color: var(--accent); }
+.kl-head .kl-more { left: auto; right: 0; }
+.kl-head .kl-bar > .kl-dots { margin-left: var(--space-sm); padding: 0 var(--space-xs); font-size: var(--fs-lg, 18px); }
+.kl-dots[aria-expanded="true"] { color: var(--accent) !important; }
+.kl-dots-menu { position: absolute; top: 100%; right: 0; z-index: 10; display: flex; flex-direction: column; padding: var(--space-xs); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.kl-dots-menu[hidden] { display: none; }
+.kl-dots-menu button { border: none; background: none; text-align: left; padding: var(--space-xs) var(--space-md); font-size: var(--fs-sm); white-space: nowrap; }
+.kl-note { padding: 0 var(--space-xl); }
+.kl-note:not(:has(button:not([hidden]))) { display: none; }
+.kl-info { position: absolute; top: var(--space-xs); left: var(--space-md); z-index: 3; pointer-events: none; max-width: calc(100% - 100px); }
+.kl-info .kl-legend { position: static; max-width: none; margin-top: 2px; }
+.kl-ohlc { display: flex; flex-wrap: wrap; gap: 0 var(--space-xs); text-align: left; font-size: var(--fs-sm); color: var(--text); }
+.kl-info-date { margin-right: var(--space-md); }
+.kl-info-label { color: var(--muted); }
+.kl-info-label + .kl-info-value { margin-right: var(--space-sm); }
+.kl-info-change, .kl-info-pct { color: var(--flat); }
+.kl-info-change.up, .kl-info-pct.up { color: var(--up); }
+.kl-info-change.down, .kl-info-pct.down { color: var(--down); }
+.kl-info-change[data-dir="up"]::before { content: '▲'; font-size: 0.7em; }
+.kl-info-change[data-dir="down"]::before { content: '▼'; font-size: 0.7em; }
+.kl-info-pct { margin-right: var(--space-sm); }
+.kl-vol-label { position: absolute; left: var(--space-md); z-index: 3; pointer-events: none; font-size: var(--fs-sm); color: var(--muted); }
+.kl:not(.kl-phone) .kl-tag { font-size: calc(var(--chart-font-size) * 0.92); }

@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page, Request, Route } from 'playwright';
-import { addDesktopPanel, addToWatchlist, at, chooseMode, closeTab, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, chooseMode, closeTab, DESKTOP, launchBrowser, pairedPage, startServer, symbols, toggleLines } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const HISTORY = symbols(7);
@@ -101,7 +101,8 @@ async function holdMinute(instrument: string): Promise<{ held: () => number; rea
 }
 
 test('B1-1-1、B1-1-2 週期選單有 1～60 分與自訂；自訂 0、241、2.5、空白不接受並寫出原因，7 合出 7 分 K', async () => {
-  await waitChart(kline(), '1d', 'SIM:A001');
+  // 第一次打開看還原日（電腦版第 4 段：預設釘選五個，DL-4-2）
+  await waitChart(kline(), '1d+adj', 'SIM:A001');
   await kline().locator('.kl-more-toggle').click();
   const modes = await kline().locator('[data-more-mode]').evaluateAll((bs) => bs.map((b) => b.getAttribute('data-more-mode')));
   for (const n of [1, 2, 3, 5, 10, 15, 30, 60]) assert.ok(modes.includes(`${n}m`), `選單有 ${n} 分`);
@@ -113,7 +114,7 @@ test('B1-1-1、B1-1-2 週期選單有 1～60 分與自訂；自訂 0、241、2.5
     assert.equal(await error.textContent(), '要 1～240 的整數分鐘', `「${bad}」不接受`);
     assert.ok(await kline().locator('.kl-more').isVisible(), '選單還開著');
   }
-  assert.match(await kline().locator('.kl-chart').getAttribute('aria-label') ?? '', /，日，\d+ 根$/, '不接受的沒有切');
+  assert.match(await kline().locator('.kl-chart').getAttribute('aria-label') ?? '', /，還原日（還原權息），\d+ 根$/, '不接受的沒有切');
   await input.fill('7');
   await input.press('Enter');
   const bars = await waitChart(kline(), '7m', 'SIM:A001');
@@ -147,7 +148,7 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   assert.equal(await kline().locator('.kl-custom input').inputValue(), '20');
   await kline().locator('.kl-custom input').press('Escape');
   assert.ok(!(await kline().locator('.kl-more').isVisible()), 'Esc 收起選單');
-  await kline().locator('.kl-lines-toggle').click();
+  await toggleLines(kline());
   const firstParam = kline().locator('.kl-line-param').first();
   const before = await firstParam.inputValue();
   await firstParam.focus();
@@ -173,12 +174,12 @@ test('B1-1-3 快捷鍵切到對的週期；焦點在輸入框時按數字鍵不�
   assert.ok(!(await kline().locator('.kl-more').isVisible()));
   await page.keyboard.press('2');
   await waitChart(kline(), '2m', 'SIM:A001');
-  await kline().locator('.kl-lines-toggle').click();
-  await kline().locator('.kl-lines-toggle').click();
+  await toggleLines(kline());
+  await toggleLines(kline());
   await page.keyboard.press('3');
   await waitChart(kline(), '3m', 'SIM:A001');
-  await kline().locator('.kl-lines-toggle').click();
-  await kline().locator('.kl-lines-toggle').click();
+  await toggleLines(kline());
+  await toggleLines(kline());
   await page.keyboard.press('1');
   await waitChart(kline(), '1m', 'SIM:A001');
 });

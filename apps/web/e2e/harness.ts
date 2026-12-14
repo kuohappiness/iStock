@@ -262,3 +262,9 @@ export async function closeTab(page: Page, title: string): Promise<void> {
 export const klineLabel = (page: Page, link = 'A') => page.locator(`[data-panel="kline"][data-link="${link}"] .kl-chart`).getAttribute('aria-label');
 
 export const symbols = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `A${String(from + i).padStart(3, '0')}`);
+
+/** 電腦版 K 線：「⋯」裡的「均線設定」打開或收起均線面板（電腦版第 4 段：均線設定收進「⋯」）。 */
+export async function toggleLines(kline: Locator): Promise<void> {
+  await kline.locator('.kl-dots').click();
+  await kline.locator('.kl-lines-toggle').click();
+}
