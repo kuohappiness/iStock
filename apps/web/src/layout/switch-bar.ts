@@ -1,5 +1,5 @@
-// 手機個股頁的換檔列（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：固定在底部快捷列正上方的細細一列。
-// 左半是上一檔（‹ 股名 幅度），右半是下一檔（股名 幅度 ›），中間寫目前是自選股的第幾檔（例如「第 10 檔 · 共 13」；不寫 10/13，免得被看成日期）。
+// 手機個股頁的換檔列（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁，草稿 P09）：固定在底部快捷列正上方。
+// 左半是上一檔（‹ 股名 幅度），右半是下一檔（股名 幅度 ›）；‹ › 做成有細框的按鈕樣子，不寫第幾檔（使用者 2026-12-14）。
 // 順序照自選股頁畫面上的（排序中就是排過的），頭尾接起來（第一檔的上一檔是最後一檔）。換檔不靠左右滑，免得和捲動、拖 K 線衝突。
 // 目前這一檔不在自選股裡、或自選股不到兩檔時整列藏起來。
 import { change, formatPct } from '@istock/sdk';
@@ -31,9 +31,7 @@ export function createSwitchBar(deps: HostDeps): { element: HTMLElement; dispose
   const next = side('ps-next');
   next.arrow.textContent = '›';
   next.b.append(next.name, next.pct, next.arrow);
-  const pos = document.createElement('span');
-  pos.className = 'ps-pos';
-  bar.append(prev.b, pos, next.b);
+  bar.append(prev.b, next.b);
 
   let target: { prev?: InstrumentId; next?: InstrumentId } = {};
   let watched = '';
@@ -56,7 +54,6 @@ export function createSwitchBar(deps: HostDeps): { element: HTMLElement; dispose
     target = { prev: nb.prev, next: nb.next };
     fill(prev, nb.prev, '上一檔');
     fill(next, nb.next, '下一檔');
-    pos.textContent = `第 ${nb.index} 檔 · 共 ${nb.total}`;
     // 鄰居換了才重新登記（幅度跟著報價變）
     const key = `${nb.prev}|${nb.next}`;
     if (key !== watched) { watched = key; unwatch(); unwatch = center.watch([nb.prev, nb.next], render); }

@@ -222,15 +222,15 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .pp-pane > .phone-slot { flex: 1; min-height: 0; overflow: hidden; }
 /* 提醒、五檔、逐筆比那一層高時在那一層裡捲（K 線、今日走勢、分價自己排滿） */
 .pp-pane > :is(.phone-stock-alerts, .phone-book, .phone-trades) > .panel-body { overflow-y: auto; overscroll-behavior: contain; }
-/* 換檔列：黏在個股頁最下面（底部快捷列正上方），44 px；字比一般大（使用者 2026-12-12：股名 16、幅度 14） */
-.phone-switch { position: sticky; bottom: 0; z-index: 3; flex: none; margin-top: auto; display: flex; align-items: center; height: 44px; background: var(--bg); border-top: 1px solid var(--line-soft); }
+/* 換檔列：個股頁最下面（底部快捷列正上方），加高到 60 px，‹ › 是有細框的按鈕樣子（使用者 2026-12-14，草稿 P09）；字比一般大（股名 16、幅度 14） */
+.phone-switch { position: relative; z-index: 3; flex: none; display: flex; align-items: center; height: 60px; background: var(--bg); border-top: 1px solid var(--line-soft); }
 .phone-switch[hidden] { display: none; }
-.phone-switch button { flex: 1; min-width: 0; height: 52px; margin-top: -8px; display: flex; align-items: flex-end; gap: 6px; padding: 0 0 12px var(--space-xl); border: none; border-radius: 0; background: none; font-size: calc(var(--fs-md) + 1px); color: var(--text); }
-.phone-switch .ps-next { justify-content: flex-end; padding: 0 var(--space-xl) 12px 0; }
+.phone-switch button { flex: 1; min-width: 0; height: 60px; display: flex; align-items: center; gap: var(--space-md); padding: 0 0 0 var(--space-md); border: none; border-radius: 0; background: none; font-size: calc(var(--fs-md) + 1px); color: var(--text); -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) { .phone-switch button:hover { background: none; } }
+.phone-switch .ps-next { justify-content: flex-end; padding: 0 var(--space-md) 0 0; }
 .ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-pct { font-size: calc(var(--fs-base) + 1px); flex: none; }
-.ps-arrow { color: var(--accent); flex: none; }
-.ps-pos { flex: none; white-space: nowrap; padding: 0 var(--space-xs); font-variant-numeric: tabular-nums; color: var(--muted); font-size: calc(var(--fs-sm) + 1px); }
+.ps-arrow { flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 34px; height: 34px; padding-bottom: 3px; border: 1px solid var(--line); border-radius: calc(var(--radius-md) * 2); color: var(--accent); font-size: calc(var(--fs-md) * 1.5); line-height: 1; }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-alerts-panel { flex: 1; }
