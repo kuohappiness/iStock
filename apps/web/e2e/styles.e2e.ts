@@ -519,7 +519,13 @@ test('跳價：沒在看的列（沒訂逐筆、價格靠即時推來的快照�
     await addToWatchlist(page, symbols(8));
     await page.waitForSelector('[data-panel="watchlist"] tr[data-from="snapshot"]', { timeout: 15_000 });
     await recordFlashes(page);
-    await page.waitForTimeout(6000);
+    // 模擬行情 10:00 起 6 秒內只有兩三檔跳價，固定等 6 秒時哪一檔剛好落在外面就失敗（頁面打開慢一點就會）：
+    // 等到至少兩檔沒訂逐筆的列閃過、而且至少兩次閃完拿掉，最多 30 秒
+    await page.waitForFunction(() => {
+      const all = (window as unknown as { flashes: { instrument: string; off?: number }[] }).flashes;
+      const snap = new Set([...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')].map((tr) => tr.getAttribute('data-instrument')));
+      return new Set(all.filter((f) => snap.has(f.instrument)).map((f) => f.instrument)).size >= 2 && all.filter((f) => f.off !== undefined).length >= 2;
+    }, null, { timeout: 30_000, polling: 200 }).catch(() => { /* 下面的斷言會說差在哪 */ });
     const all = await flashes(page);
     const fromSnapshot = await page.evaluate(() => [...document.querySelectorAll('[data-panel="watchlist"] tr[data-from="snapshot"]')].map((tr) => tr.getAttribute('data-instrument')));
     const flashed = new Set(all.map((f) => f.instrument));
