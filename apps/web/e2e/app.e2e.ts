@@ -72,9 +72,33 @@ test('5-2 自選股 100 檔在跳動；行情時鐘停住後，每一列和伺�
   const volume = await volumeOf();
   assert.ok(volume, '自選股那一列有量');
   await page.waitForFunction((v) => document.querySelector('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A001"] td:nth-child(6)')?.getAttribute('data-value') !== v, volume, { timeout: 30_000 });
+  // 每一列即時的都等它訂上之後來過一筆成交（量變了）才停時鐘：向來源訂閱只收得到訂上之後的成交（core.ts 的 onStarted），
+  // 訂上之前、上一次刷新快照之後的那幾筆伺服器本來就不知道，那一列要等下一筆成交才追上。不等的話，慢的機器上
+  // A004 在 10:00:02.118 那一筆比訂上早、下一筆 10:00:07.108 又比停住晚，列上是 10:00:00.210 那一筆的量（CI 從 12-14 起連敗）。
+  // 這裡第一次看到是即時的時記下量，之後要變過一次；後來才變成即時的列也一樣要等。停住之後再看一次（停住前一刻才變成即時的也算）。
+  const settle = () => {
+    const w = window as unknown as { liveBaseline?: Map<string, string | null>; liveWaiting?: string[] };
+    const seen = (w.liveBaseline ??= new Map());
+    const rows = [...document.querySelectorAll('[data-panel="watchlist"][data-link="A"] tbody tr[data-from="live"]')];
+    const waiting: string[] = [];
+    for (const tr of rows) {
+      const id = tr.getAttribute('data-instrument')!;
+      const v = tr.querySelector('td:nth-child(6)')?.getAttribute('data-value') ?? null;
+      if (!seen.has(id)) seen.set(id, v);
+      if (seen.get(id) === v) waiting.push(id);
+    }
+    w.liveWaiting = rows.length < 2 ? ['（即時的列不到 2 列）'] : waiting;
+    return w.liveWaiting.length === 0;
+  };
+  const waiting = () => page.evaluate(() => (window as unknown as { liveWaiting?: string[] }).liveWaiting ?? []);
+  await page.waitForFunction(settle, null, { timeout: 30_000, polling: 100 }).catch(async (error: unknown) => {
+    throw new Error(`即時的列等不到訂上之後的成交：${(await waiting()).join('、')}`, { cause: error });
+  });
 
   const paused = await server.pause();
   try {
+    await page.evaluate(settle);
+    assert.deepEqual(await waiting(), [], '停住時每一列即時的都在訂上之後來過成交');
     await comparePaused(paused);
   } finally {
     await server.resume();
