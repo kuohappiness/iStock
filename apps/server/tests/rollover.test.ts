@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
+import type { Logger } from '../src/core/log.ts';
 import { at, DAY, ohlcv, startHarness, tempDir } from './harness.ts';
 
 test('3-12 休市日的表上的日子沒有盤中；表上沒有的年份是「不知道」，照交易日處理', () => {
@@ -305,24 +306,38 @@ test('3-12 換日那一次查清單失敗：前一天的參考價不留著當成
 });
 
 test('3-12 重查剛好碰到來源換到一半（今天的參考價不到九成）：不用、不存，下一次再查；查的時候丟錯也不會每個 tick 都再查', async (t) => {
-  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  // 等的是「這一次查完了」（核心記下 core.references-missing），不是 tries：tries 在開始查時就加 1，查詢還排在存帳（真的寫檔）後面。
+  // 只等 tries 的話，Windows 寫檔慢時第二次還沒問到來源，測試就換成 broken，那一次丟錯、下一次排到 30 分鐘後，
+  // 後面的 waitFor 一秒一秒走趕不到（CI 在 Windows 上逾時的原因）。模式也照問的那一刻算。
+  const missing: number[] = [];
+  const log: Logger = {
+    info() {}, error() {},
+    warn(event, fields) { if (event === 'core.references-missing') missing.push(Number(fields?.tries)); },
+    flush: async () => {}, close: async () => {},
+  };
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log } });
   await h.settle();
   const real = h.sim.instruments.bind(h.sim);
   let calls = 0;
   let mode: 'stale' | 'half' | 'broken' | 'ok' = 'stale';
+  const asked: string[] = [];
   h.sim.instruments = async () => {
     calls++;
+    const now = mode;
+    asked.push(now);
     const r = await real();
-    if (!r.ok || mode === 'ok') return r;
-    if (mode === 'broken') return { ok: true, value: { instruments: r.value.instruments, days: undefined as never } };
+    if (!r.ok || now === 'ok') return r;
+    if (now === 'broken') return { ok: true, value: { instruments: r.value.instruments, days: undefined as never } };
     // 一半是今天的、一半還是前一天的。
-    return { ok: true, value: { ...r.value, days: mode === 'stale' ? [] : r.value.days.map((d, i) => (i % 2 ? { ...d, tradingDay: '2026-12-01' } : d)) } };
+    return { ok: true, value: { ...r.value, days: now === 'stale' ? [] : r.value.days.map((d, i) => (i % 2 ? { ...d, tradingDay: '2026-12-01' } : d)) } };
   };
   await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
-  await h.settle();
+  assert.ok(await h.waitFor(() => missing.includes(0)), '換日時沒拿到參考價，排了再查');
   mode = 'half';
   await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
-  assert.ok(await h.waitFor(() => h.core.status().referencesMissing?.tries === 1));
+  assert.ok(await h.waitFor(() => missing.includes(1)), '第二次查完了');
+  assert.deepEqual(asked, ['stale', 'half'], '第二次問到的是換到一半的那一份');
+  assert.equal(h.core.status().referencesMissing?.tries, 1);
   assert.equal(h.core.status().referencesMissing?.gaveUp, false, '換到一半不算拿到');
   assert.equal(await h.storage.loadInstruments('2026-12-02'), undefined, '不存');
   assert.equal(h.core.snapshots.all().length, 0);
@@ -332,6 +347,7 @@ test('3-12 重查剛好碰到來源換到一半（今天的參考價不到九成
   await h.advance(at('08:25:00', '2026-12-02'), 10_000_000);
   await h.settle();
   assert.equal(calls, 3, '丟錯之後不連著查');
+  assert.deepEqual(asked, ['stale', 'half', 'broken']);
   mode = 'ok';
   await h.advance(at('08:51:00', '2026-12-02'), 60_000_000);
   assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '之後照樣再查到');
