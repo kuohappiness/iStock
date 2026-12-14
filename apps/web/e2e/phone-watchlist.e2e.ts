@@ -30,15 +30,19 @@ const wl = () => page.locator('.phone-list [data-panel="watchlist"]');
 const rowIds = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument));
 const pcts = () => wl().locator('tbody td.wl-c-pct').evaluateAll((tds) => tds.map((td) => Number.parseFloat((td.textContent ?? '').replace('%', ''))));
 
-test('每一列：最左邊今天的 K 棒、走勢簡圖（參考價點線、現價圓點）、成交、幅度；往左滑看得到漲跌與量', async () => {
+test('每一列：最左邊今天的 K 棒（昨收虛線在正中間）、成交、幅度、最右邊走勢簡圖（參考價點線、現價圓點）；往左滑看得到漲跌與量', async () => {
   await page.waitForFunction(() => document.querySelectorAll('.phone-list tbody tr').length === 12 && document.querySelector('.phone-list tbody tr .wl-price')?.getAttribute('data-value'), undefined, { timeout: 15_000 });
-  assert.deepEqual(await wl().locator('thead th').evaluateAll((ths) => ths.filter((th) => getComputedStyle(th).display !== 'none').map((th) => th.textContent?.trim())), ['股名', '走勢', '成交', '幅度', '漲跌', '量']);
+  assert.deepEqual(await wl().locator('thead th').evaluateAll((ths) => ths.filter((th) => getComputedStyle(th).display !== 'none').map((th) => th.textContent?.trim())), ['股名', '成交', '幅度', '走勢', '漲跌', '量']);
+  // 欄位名稱和股名一樣大（使用者 2026-12-14）
+  const sizes = await wl().evaluate((el) => [getComputedStyle(el.querySelector('thead th.wl-c-last')!).fontSize, getComputedStyle(el.querySelector('tbody .wl-name')!).fontSize]);
+  assert.equal(sizes[0], sizes[1]);
   assert.equal(await wl().locator('.wl-head').isVisible(), false, '不在編輯時看不到群組與編輯那一列');
   const row = wl().locator('tbody tr').first();
   assert.equal(Math.round((await row.boundingBox())!.height), 52);
   // K 棒的實體與參考價的小橫
   await page.waitForFunction(() => Number(document.querySelector('.phone-list tbody tr .wl-candle .wl-body')?.getAttribute('height')) >= 1, undefined, { timeout: 5_000 });
-  assert.ok(await row.locator('.wl-candle .wl-ref-tick').getAttribute('y1'), '參考價的小橫');
+  // 昨收的虛線在那一格的正中間：每一列同一把 ±10% 的尺（使用者 2026-12-14）
+  assert.equal(Number(await row.locator('.wl-candle .wl-ref-tick').getAttribute('y1')), 25.5, '昨收在正中間');
   // 走勢簡圖：一秒內畫出線與最右端的圓點
   await page.waitForFunction(() => {
     const svg = document.querySelector('.phone-list tbody tr .wl-spark');
@@ -59,7 +63,7 @@ test('每一列：最左邊今天的 K 棒、走勢簡圖（參考價點線、�
   await scroller.evaluate((el) => el.scrollTo(0, 0));
 });
 
-test('數字用一般字型、加粗；漲停、跌停時成交價那一格整格填色、字反白，其他格不加底色', async () => {
+test('數字用一般字型、不加粗；漲停、跌停時成交價那一格整格填色、字反白，其他格不加底色', async () => {
   await server.pause();
   try {
     const row = wl().locator('tbody tr').first();
@@ -71,7 +75,7 @@ test('數字用一般字型、加粗；漲停、跌停時成交價那一格整�
     const plain = await look();
     assert.equal(plain.font, plain.ui, '成交價用介面的字型（不是等寬字型）');
     assert.equal(plain.code, plain.ui, '代號也是');
-    assert.equal(plain.weight, '600');
+    assert.equal(plain.weight, '400', '成交價不加粗（使用者 2026-12-14）');
     assert.equal(plain.size, '19px');
     assert.equal(plain.bg, 'rgba(0, 0, 0, 0)', '平常不加底色');
     // 價格停住時標成漲停、跌停（真的碰到漲跌停的判斷在 state.test.ts 的 limitOf）

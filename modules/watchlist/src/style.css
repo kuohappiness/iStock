@@ -85,13 +85,13 @@
 /* 表的寬度寫死成各欄加起來（走勢簡圖的寬度由 index.ts 照畫面寬度算），比畫面寬的部分就是往左滑才看到的欄位 */
 .wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 72px) + 6px + 86px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
 .wl-phone-table .wl-c-name { width: 130px; }
-.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); }
+.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); padding-left: 6px; }
 .wl-phone-table .wl-c-last { width: 86px; padding-right: 5px; }
 .wl-phone-table .wl-c-pct { width: 96px; padding-right: 12px; }
 .wl-phone-table .wl-c-diff { width: 76px; }
 .wl-phone-table .wl-c-vol { width: 84px; padding-right: 12px; }
 .wl-phone-table th, .wl-phone-table td { padding: 0; border-bottom: 1px solid var(--line-soft); overflow: hidden; }
-.wl-phone-table th { height: 44px; box-shadow: none; background: var(--bg); font-size: calc(var(--fs-sm) * 0.92); letter-spacing: 1px; vertical-align: middle; border-bottom-color: var(--line-soft); }
+.wl-phone-table th { height: 44px; box-shadow: none; background: var(--bg); font-size: calc(var(--fs-md) + 3px); letter-spacing: 0.5px; vertical-align: middle; border-bottom-color: var(--line-soft); }
 .wl-phone-table th.wl-c-name { padding-left: 24px; }
 .wl-phone-table td { height: 51px; vertical-align: middle; }
 /* 股名那一欄固定：表頭的那一格在左上角，蓋在兩個方向捲動的內容上面 */
@@ -119,8 +119,8 @@
 /* 數字用一般字型的等寬數字（.num 預設是等寬字型，這裡蓋掉）：比較大、比較粗，一眼讀得到 */
 .wl-phone-table td.num, .wl-phone .wl-code { font-family: var(--font-ui); }
 .wl-phone .wl-code { font-size: calc(var(--fs-sm) + 1px); }
-.wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-strong); }
-.wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-strong); }
+.wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-normal); }
+.wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-normal); }
 /* 漲停、跌停：成交價那一格整格填滿漲停、跌停的顏色，字反白（不再整列淡淡的底色）；手機、電腦與設定頁的預覽共用
    「快照 10:30」的小字與跳價的細線也換成反白的顏色，不然壓在紅綠底上看不到 */
 .wl-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
@@ -142,6 +142,8 @@
 .wl-candle [hidden], .wl-spark [hidden] { display: none; }
 .wl-candle[data-empty] *, .wl-spark[data-empty] * { display: none; }
 .wl-ref-tick { stroke: var(--muted); stroke-width: 1; }
+/* 手機：昨收是橫過 K 棒那一格的虛線（每一列同一把 ±10% 的尺） */
+.wl-phone .wl-ref-tick { stroke-dasharray: 2 2; }
 .wl-wick { stroke-width: 1; }
 .wl-candle[data-dir="up"] .wl-wick { stroke: var(--up); }
 .wl-candle[data-dir="up"] .wl-body { fill: var(--up); }

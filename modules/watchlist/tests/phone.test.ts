@@ -64,3 +64,18 @@ test('走勢那一格的寬度：畫面寬扣掉股名、成交、幅度；太�
   assert.equal(sparkWidth(430), 112);
   assert.equal(sparkWidth(300), 56);
 });
+
+test('手機每列的 K 棒用同一把尺：昨收在正中間，上下到 ±10%（使用者 2026-12-14）；漲 6% 比漲 2% 長三倍，超過 10% 的貼在邊上', async () => {
+  const { candleScale, clampY } = await import('../src/mini.ts');
+  const s = candleScale(10000, 10)!;
+  assert.deepEqual(s, { lo: 9000, hi: 11000 });
+  assert.equal(candleScale(undefined, 10), undefined);
+  const mid = yOf(s, 10000);
+  assert.equal(mid, ROW_H / 2);
+  const up2 = mid - yOf(s, 10200);
+  const up6 = mid - yOf(s, 10600);
+  assert.ok(Math.abs(up6 - 3 * up2) < 0.2, `${up2} ${up6}`);
+  assert.ok(yOf(s, 9800) > mid, '跌的在昨收線下面');
+  assert.equal(clampY(yOf(s, 12000)), 0);
+  assert.equal(clampY(yOf(s, 8000)), ROW_H);
+});

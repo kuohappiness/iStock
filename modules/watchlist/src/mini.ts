@@ -1,7 +1,10 @@
-// 手機自選股每一列的兩張小圖（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）：
-// - 最左邊今天這一根 K 棒（開、高、低、收），旁邊一小橫是參考價的位置：一眼看出今天的股價在哪裡。
+// 自選股每一列的兩張小圖（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）：
+// - 最左邊今天這一根 K 棒（開、高、低、收）。
+//   手機：每一列都用同一把尺，中間一條昨收的虛線，上下到漲停、跌停（±10%）：在線上面就是漲、線下面就是跌，長短就是今天的幅度
+//   （使用者 2026-12-14；小漲小跌的很短，1% 約 2 px），超過 ±10% 的（沒有漲跌幅限制的）貼在邊上。
+//   電腦：旁邊不畫參考價，和走勢簡圖共用同一個上下的比例（參考價、今天的高低、走勢的高低都放得下）。
 // - 走勢簡圖：今天的分時走勢畫滿那一格，參考價一條淡淡的點線，以上紅、以下綠；現價是最右端的圓點，跳價時外加一圈光環。
-// 兩張圖共用同一個上下的比例（參考價、今天的高低、走勢的高低都放得下），K 棒和走勢的高低對得起來。
+//   手機的走勢簡圖在最右邊、和 K 棒不相鄰，用自己的上下範圍（參考價與走勢的高低）。
 // 畫法照量測的結論（專案檔案夾 spark-measure/report.md）：SVG；這一分鐘以前的點不動，只改最後一點；每列最多一秒畫一次，數字照樣每筆更新。
 // 開 App 之前的分時從 DeviceData.intraday() 拿（只拿今天），之後的接 quote()：自選股的列沒有即時的 1 分 K 推過來。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。純計算（比例、點的位置）另外匯出給測試。
@@ -30,6 +33,16 @@ export function scaleOf(values: readonly (number | undefined)[]): Scale | undefi
   if (lo === Infinity) return undefined;
   return { lo, hi };
 }
+
+/** 手機的 K 棒上下留的空（漲停、跌停離那一格的邊多遠）。 */
+const FIXED_PAD = 3;
+
+/** 手機的 K 棒：昨收在正中間、上下到 ±pct%（每一列同一把尺）。沒有昨收時回 undefined。 */
+export const candleScale = (ref: number | undefined, pct: number): Scale | undefined =>
+  ref === undefined ? undefined : { lo: (ref * (100 - pct)) / 100, hi: (ref * (100 + pct)) / 100 };
+
+/** 超出那一格的（沒有漲跌幅限制、超過 ±10% 的）貼在上下邊。 */
+export const clampY = (y: number, h = ROW_H): number => Math.min(h, Math.max(0, y));
 
 export const yOf = (s: Scale, price: number, h = ROW_H, pad = PAD): number =>
   s.hi === s.lo ? h / 2 : Math.round((pad + ((s.hi - price) / (s.hi - s.lo)) * (h - 2 * pad)) * 10) / 10;
@@ -73,7 +86,10 @@ export interface RowMini {
   dispose(): void;
 }
 
-/** 兩張小圖的大小（手機與電腦的列高不同）：列高、上下留的空，K 棒那一格的寬、影線與實體的位置，參考價那一小橫（null 是不畫）。 */
+/**
+ * 兩張小圖的大小（手機與電腦的列高不同）：列高、上下留的空，K 棒那一格的寬、影線與實體的位置，
+ * 昨收那一條虛線從哪裡畫到哪裡（null 是不畫），fixed 是 K 棒用同一把 ±fixed% 的尺（沒有是和走勢簡圖共用比例）。
+ */
 export interface MiniSize {
   h: number;
   pad: number;
@@ -82,9 +98,10 @@ export interface MiniSize {
   bodyX: number;
   bodyW: number;
   tick: readonly [number, number] | null;
+  fixed?: number;
 }
-/** 手機（草稿 P04）：51 高、K 棒那一格 24 寬，旁邊一小橫參考價。 */
-export const PHONE_MINI: MiniSize = { h: ROW_H, pad: PAD, candleW: CANDLE_W, wickX: 11, bodyX: 8, bodyW: 6, tick: [17, 21] };
+/** 手機（草稿 P09）：51 高、K 棒那一格 24 寬，橫過整格一條昨收虛線，上下到 ±10%。 */
+export const PHONE_MINI: MiniSize = { h: ROW_H, pad: PAD, candleW: CANDLE_W, wickX: 11, bodyX: 8, bodyW: 6, tick: [3, 19], fixed: 10 };
 
 export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>, size: MiniSize = PHONE_MINI): RowMini {
   const n = ++uid;
@@ -149,22 +166,25 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const q = latest;
     const ref = q?.referencePrice;
     const closes = [...points.values()];
-    const scale = scaleOf([ref, q?.high, q?.low, ...closes]);
+    // 手機：K 棒用固定的 ±10%，走勢簡圖用自己的範圍；電腦：兩張共用
+    const scale = size.fixed ? scaleOf([ref, ...closes]) : scaleOf([ref, q?.high, q?.low, ...closes]);
+    const bar = (size.fixed ? candleScale(ref, size.fixed) : scale) ?? scale;
+    const by = (price: number) => (size.fixed ? clampY(yOf(bar!, price, H, FIXED_PAD), H) : y(bar!, price));
     const c = q?.last !== undefined && q.open !== undefined ? (q.last > q.open ? 'up' : q.last < q.open ? 'down' : 'flat') : undefined;
     candle.dataset.dir = c ?? '';
-    if (!scale || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
+    if (!scale || !bar || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
     delete candle.dataset.empty;
     // ---- K 棒 ----
     const tick = size.tick;
-    if (ref !== undefined && tick) set(refTick, { x1: tick[0], x2: tick[1], y1: y(scale, ref), y2: y(scale, ref) }); else refTick.removeAttribute('x1');
+    if (ref !== undefined && tick) set(refTick, { x1: tick[0], x2: tick[1], y1: by(ref), y2: by(ref) }); else refTick.removeAttribute('x1');
     refTick.toggleAttribute('hidden', ref === undefined || !tick);
     const hasBar = q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
     wick.toggleAttribute('hidden', !hasBar);
     body.toggleAttribute('hidden', !hasBar);
     if (hasBar) {
-      set(wick, { x1: size.wickX, x2: size.wickX, y1: y(scale, q.high!), y2: y(scale, q.low!) });
-      const top = y(scale, Math.max(q.open!, q.last!));
-      const bottom = y(scale, Math.min(q.open!, q.last!));
+      set(wick, { x1: size.wickX, x2: size.wickX, y1: by(q.high!), y2: by(q.low!) });
+      const top = by(Math.max(q.open!, q.last!));
+      const bottom = by(Math.min(q.open!, q.last!));
       set(body, { x: size.bodyX, width: size.bodyW, y: top, height: Math.max(1, Math.round((bottom - top) * 10) / 10) });
     }
     // ---- 走勢簡圖 ----
