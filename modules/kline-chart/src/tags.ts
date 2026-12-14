@@ -121,7 +121,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       const bar = i < at.length ? bars[at[i]!] : undefined;
       const x = bar && id ? chart.timeScale().timeToCoordinate(chartTime(bar.start, id) as UTCTimestamp) : null;
       const y = bar ? candles.priceToCoordinate(bar.high / scale()) : null;
-      bell.hidden = x === null || y === null || x < 0 || x > width || y < 12;
+      bell.hidden = x === null || y === null || x < 0 || x > width || y < 12 || y > chart.paneSize(0).height;
       if (bell.hidden) return;
       bell.style.left = `${Math.round(x! - 5)}px`;
       bell.style.top = `${Math.round(y! - 14)}px`;
@@ -153,6 +153,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     context.alerts.openEditor(id, undefined, Math.round(price * scale()));
   };
   holder.addEventListener('pointerdown', onDown, true);
+  // 圖上拖完、滾輪、雙擊之後價格與高度的對應可能變了（價格軸雖然不能拖，保險起見）：下一個畫面重放標籤
+  for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.addEventListener(type, update, { passive: true });
   holder.addEventListener('click', onAxis);
   const offAlerts = context.alerts.onChange(update);
   const onRange = () => update();
@@ -166,6 +168,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       resize?.disconnect();
       holder.removeEventListener('pointerdown', onDown, true);
+      for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.removeEventListener(type, update);
       holder.removeEventListener('click', onAxis);
       cancelAnimationFrame(frame);
       layer.remove();

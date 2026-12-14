@@ -585,13 +585,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     ...(phone ? {} : {
       localization: { timeFormatter: (time: Time) => (typeof time === 'number' ? chartDate(time, chosen.interval) : String(time)) },
     }),
-    // 手機：價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面）。
-    // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動），手機上捲頁面的手指常常落在價格軸上，所以手機不讓價格軸被拖；
-    // 上下拖交給頁面捲動，左右拖、兩指縮放照樣看歷史。
-    ...(phone ? {
-      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { axisPressedMouseMove: { time: true, price: false }, mouseWheel: true, pinch: true },
-    } : {}),
+    // 價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面；電腦版第 4 段起電腦版也一樣）。
+    // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動、換股時新的那一檔可能整片在區間外），所以兩版都不讓價格軸被拖；
+    // 手機上下拖交給頁面捲動，左右拖、兩指縮放、滾輪照樣看歷史。
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { axisPressedMouseMove: { time: true, price: false }, axisDoubleClickReset: { time: true, price: false }, mouseWheel: true, pinch: true },
   });
   // 手機：在 K 線圖上左右拖是看歷史，不是個股頁的「往右滑回自選股」
   if (phone) holder.dataset.ownGesture = '';
@@ -646,7 +644,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
       rightPriceScale: { borderColor: c.border },
       timeScale: { borderColor: c.border },
-      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize), panes: { separatorColor: c.border, separatorHoverColor: c.grid } },
+      layout: { background: { type: ColorType.Solid, color: c.background }, textColor: c.text, fontFamily: c.font, fontSize: phone ? Math.round(pixels(c.fontSize) * 0.85) : pixels(c.fontSize), panes: { separatorColor: c.border, separatorHoverColor: c.grid, enableResize: false } },
     });
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
     slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
@@ -1001,6 +999,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
     if (!bars.length) status.textContent = '還沒有這個週期的 K 線';
     if (!keepView || !sameView) chart.timeScale().scrollToRealTime();
+    // 換檔、換週期時價格區間回到自動貼合（價格軸不能拖，正常不會關掉；保險起見，免得新的那一檔整片在區間外）
+    if (!sameView) chart.priceScale('right').applyOptions({ autoScale: true });
     tags.update();
     void drawAll();
     showColors(); // 給測試讀的，放在量測（chartSet）之後
