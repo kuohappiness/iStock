@@ -1226,6 +1226,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         label();
       },
       range: () => {
+        // 別張叫這張看的範圍還沒套上（下一個畫面才套）：回那個要求。不然同一個畫面裡再比一次時以為已經一樣、略過，
+        // 舊的要求之後套上去蓋掉新的（查核 R3-M2：拉回去看時關掉「停在最新一根」）
+        if (showing) return { ...showing };
         const r: LogicalRange | null = chart.timeScale().getVisibleLogicalRange();
         return r ? { from: r.from, to: r.to } : null;
       },

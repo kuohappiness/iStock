@@ -16,7 +16,7 @@ export interface SyncMember {
   times(): readonly number[];
   /** 換成這一串對齊用的時間（升冪、包含自己的）；undefined 是不對齊（只畫自己的）。和上次一樣時不用重畫。 */
   setPad(pad: readonly number[] | undefined): void;
-  /** 現在看到的範圍（第幾格到第幾格）；還沒有資料是 null。 */
+  /** 現在看到的範圍（第幾格到第幾格）；別張叫它看、還沒套上的，回那個要求；還沒有資料是 null。 */
   range(): { from: number; to: number } | null;
   /** 看這個範圍（別張拖動、縮放時）。 */
   showRange(range: { from: number; to: number }): void;

@@ -398,3 +398,27 @@ test('以 K 棒比較少的那一張為準：換股、換週期、拖過再換�
   await aligned();
   assert.deepEqual(errors, []);
 });
+
+test('拉回去看時關掉、打開「拖到最新一根就停住」：兩張還是同一段日期（查核 R3-M2）', async () => {
+  const box = (await chartOf(first()).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 250, box.y + box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await aligned();
+  const right = Number(await attr(first(), 'data-right-edge'));
+  assert.ok(right < Number(await attr(first(), 'data-slots')) - 5, `先拉回去看（${right}）`);
+  const lock = async (on: boolean) => {
+    await first().locator('.kl-more-toggle').click();
+    const box2 = first().getByTestId('kline-lock-right');
+    if ((await box2.isChecked()) !== on) await box2.click();
+    await first().locator('.kl-more-toggle').click();
+  };
+  for (const on of [false, true]) {
+    await lock(on);
+    await page.waitForTimeout(300);
+    await aligned();
+    assert.ok(Math.abs(Number(await attr(first(), 'data-right-edge')) - right) < 0.5, `${on ? '打開' : '關掉'}後留在原處`);
+  }
+  assert.deepEqual(errors, []);
+});
