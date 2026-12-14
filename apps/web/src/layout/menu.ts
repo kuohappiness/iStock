@@ -63,7 +63,7 @@ export function createTabMenu(items: () => readonly PanelMenuItem[]): TabMenu {
     if (!list.length) { close(); return; }
     if (!pop.hidden) paint(list);
   };
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (e) => {
     if (!pop.hidden) { close(); return; }
     const list = items();
     if (!list.length) return;
@@ -71,6 +71,8 @@ export function createTabMenu(items: () => readonly PanelMenuItem[]): TabMenu {
     place();
     pop.hidden = false;
     button.setAttribute('aria-expanded', 'true');
+    // 用鍵盤打開的（Enter、空白鍵，detail 是 0）：焦點放到第一個勾選框（選單掛在 <body> 最後面，用 Tab 要走完整頁才到）
+    if (e.detail === 0) pop.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
   });
   const onOutside = (e: PointerEvent) => {
     const t = e.target as Node;
