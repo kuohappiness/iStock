@@ -447,6 +447,11 @@ test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面�
               await toList();
               await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').first().click();
             }
+            // 五檔在下層的「五檔」分頁（草稿 P09）
+            if (panel === 'book') {
+              const tab = page.locator('.phone-stock .pp-tab[data-tab="五檔"]');
+              if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+            }
             await page.locator(sel).first().waitFor({ state: 'visible' });
           }
           await page.locator(sel).first().scrollIntoViewIfNeeded();

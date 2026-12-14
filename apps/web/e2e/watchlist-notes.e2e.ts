@@ -140,18 +140,17 @@ test('WL-4-1 電腦用右鍵寫備註：手機那一列股名旁邊出現小記�
   await editor.waitFor({ state: 'hidden' });
 });
 
-test('WL-4-1 個股頁的標題下面寫著完整的一句；沒寫過的是「＋ 備註」；點了打開編輯框，改了那一行跟著變；電腦的報價面板也有', async () => {
+test('WL-4-1 個股頁的價格框右邊寫著完整的一句（手機，草稿 P09）；沒寫過的是虛線框「＋ 寫備註」；點了打開編輯框，改了那一行跟著變；電腦的報價面板也有', async () => {
   const p = phone.page;
   const line = p.locator('.phone-stock [data-panel="quote"] .wl-note-line');
   await pwl().locator('tr[data-instrument="SIM:A002"] .wl-c-name').tap();
   await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A002');
   await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
-  await until(() => line.textContent(), (v) => v === NOTE, '個股頁標題下面的全文');
-  // 在標題（股名那一列）下面、成交價上面
-  const title = (await p.locator('.phone-stock .qt-title').boundingBox())!;
+  await until(() => line.textContent(), (v) => v === NOTE, '個股頁價格右邊的全文');
+  // 在價格框的右邊、上下和價格框對齊（一樣高）
   const box = (await line.boundingBox())!;
-  const price = (await p.locator('.phone-stock .qt-price-row').boundingBox())!;
-  assert.ok(box.y >= title.y + title.height - 1 && box.y + box.height <= price.y + 1, `位置：${JSON.stringify({ title, box, price })}`);
+  const price = (await p.locator('.phone-stock .qt-last').boundingBox())!;
+  assert.ok(box.x >= price.x + price.width && Math.abs(box.y - price.y) <= 1 && Math.abs(box.height - price.height) <= 1, `位置：${JSON.stringify({ box, price })}`);
   // 點了打開編輯框，改一句
   await line.tap();
   const editor = p.locator('dialog.wl-note-editor[open]');
@@ -165,11 +164,11 @@ test('WL-4-1 個股頁的標題下面寫著完整的一句；沒寫過的是「�
   await dwl().locator('tr[data-instrument="SIM:A002"] td.wl-name').click();
   const deskLine = desk.page.locator('[data-panel="quote"] .wl-note-line');
   await until(() => deskLine.first().textContent(), (v) => v === '個股頁改的', '電腦報價面板的那一行');
-  // 換到沒寫過的一檔：淡淡的「＋ 備註」
+  // 換到沒寫過的一檔：虛線框「＋ 寫備註」
   await p.locator('.phone-back').tap();
   await pwl().locator('tr[data-instrument="SIM:A001"] .wl-c-name').tap();
   await p.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A001');
-  await until(() => line.textContent(), (v) => v === '＋ 備註', '沒寫過的那一檔');
+  await until(() => line.textContent(), (v) => v === '＋ 寫備註', '沒寫過的那一檔');
   assert.equal(await line.evaluate((b) => b.classList.contains('empty')), true);
   // 放回原來那一句，後面的測試照舊
   assert.ok((await commands(desk.page, [{ op: 'setNote', instrument: 'SIM:A002', note: NOTE }]))[0]!.ok);

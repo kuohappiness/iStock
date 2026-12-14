@@ -172,10 +172,10 @@ test('5-15 手機的畫面大小：一次一頁，點自選股的一列換到個
     assert.equal(await p.locator('.pt-clock').count(), 0, '手機不寫時間');
     assert.ok((await p.locator('.topbar.phone-top').boundingBox())!.height <= 16, '頂端只留讓出狀態列的高度');
     assert.equal(await p.locator('.topbar .nav, .topbar .search-open').count(), 0);
-    // 底部快捷列：五格一樣寬、一樣高；「大盤」還沒做好，灰掉不能點；目前的頁面只換顏色
+    // 底部快捷列：四格一樣寬、一樣高（草稿 P09 拿掉搜尋／編輯）；「大盤」還沒做好，灰掉不能點；目前的頁面只換顏色
     const tabs = await p.locator('.tabbar .tab').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { tab: (el as HTMLElement).dataset.tab, w: Math.round(r.width), h: Math.round(r.height), bg: getComputedStyle(el).backgroundColor } }));
-    assert.deepEqual(tabs.map((t) => t.tab), ['list', 'market', 'search', 'alerts', 'settings']);
-    assert.equal(new Set(tabs.map((t) => t.w)).size, 1, `五格一樣寬 ${JSON.stringify(tabs)}`);
+    assert.deepEqual(tabs.map((t) => t.tab), ['list', 'market', 'alerts', 'settings']);
+    assert.equal(new Set(tabs.map((t) => t.w)).size, 1, `四格一樣寬 ${JSON.stringify(tabs)}`);
     assert.ok(tabs.every((t) => t.h === 44), `高度只留手指點得到的 44 px ${JSON.stringify(tabs)}`);
     assert.ok(tabs.every((t) => t.bg === 'rgba(0, 0, 0, 0)'), '不加底色塊');
     assert.equal(await p.locator('.tabbar [data-tab="market"]').isDisabled(), true);
