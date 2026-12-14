@@ -28,3 +28,4 @@
 .ic-vol.down { fill: var(--down); }
 .stale .ic-line, .stale .ic-dot { stroke: var(--stale); fill: none; }
 .stale .ic-dot { fill: var(--stale); }
+.ic-no-avg .ic-avg, .ic-no-avg .ic-avg-label { display: none; }
