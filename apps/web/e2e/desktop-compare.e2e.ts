@@ -663,3 +663,34 @@ test('換週期正在捲到最新時打開、關掉同步：兩張都捲到最�
   assert.deepEqual(errors, []);
 });
 
+test('日 K 拉回去看時加第二張、換股、關掉它，來回 6 次：每次都同一段日期（查核 R6-M2、R6-S2）', async () => {
+  // 先關掉現在的第二張，剩第一張 A002 還原日
+  const closeSecond = async () => {
+    await page.locator('.layout-lock').click();
+    const group = second().locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " dv-groupview ")][1]');
+    await group.locator('.dv-default-tab-action').first().click();
+    await page.locator('.layout-lock').click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"]').length === 1);
+  };
+  await closeSecond();
+  await shows(first(), 'SIM:A002', '1d', 3);
+  await page.waitForTimeout(300);
+  await dragBack(first(), 40);
+  const to = await attr(first(), 'data-to-time');
+  for (let i = 1; i <= 6; i++) {
+    await addDesktopPanel(page, 'kline', 'A');
+    await shows(second(), 'SIM:A002', '1d', 3);
+    await page.waitForTimeout(600);
+    await aligned();
+    assert.equal(await attr(first(), 'data-to-time'), to, `第 ${i} 次加第二張：同一段日期`);
+    // 第二張換成沒有停牌的 A003：對齊的時間多了 A002 沒有的日子
+    await pickIn(second(), 'A003');
+    await shows(second(), 'SIM:A003', '1d');
+    await aligned();
+    assert.equal(await attr(first(), 'data-to-time'), to, `第 ${i} 次換股：同一段日期`);
+    await closeSecond();
+    await page.waitForTimeout(300);
+    assert.equal(await attr(first(), 'data-to-time'), to, `第 ${i} 次關掉第二張：剩下那張同一段日期`);
+  }
+  assert.deepEqual(errors, []);
+});

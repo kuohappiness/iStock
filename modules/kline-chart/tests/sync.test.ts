@@ -372,6 +372,21 @@ test('關掉同步時正在捲到最新的那一張：照樣捲到最新，不�
   assert.deepEqual(a.view, { from: 0.4, to: 1.7 }, '不拿半路的位置套回去');
 });
 
+test('關掉其中一張：剩下那張看的日期留著（查核 R6-S2）', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [10, 20, 40, 50]);
+  const b = fake('1d', [10, 20, 30, 40, 50]);
+  g.join(a);
+  g.join(b);
+  g.dataChanged(a);
+  a.view = { from: 1, to: 3 };
+  g.moved(a, true);
+  assert.equal(a.pad![3], 40);
+  g.leave(b);
+  assert.equal(a.pad, undefined);
+  assert.equal(a.own[Math.round(a.view!.to)], 40, '最右邊還是 40');
+});
+
 test('關掉同步時拉回去看、再從它打開：別張跟著換週期，按的那一張看的日期留著（查核 R5-M1）', () => {
   const g = createSyncGroup(store(false));
   const a = fake('5m', [10, 20, 40, 50, 60]);

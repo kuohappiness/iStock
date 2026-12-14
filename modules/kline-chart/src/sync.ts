@@ -198,7 +198,14 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       pads.delete(member);
       if (lead === member) lead = undefined;
       member.setAxisWidth(0);
+      // 剩下的對齊時間少了這一張的：看的日期照時間對回去（查核 R6-S2）
+      const snaps = members.map(snapshot);
       repad();
+      for (const snap of snaps) {
+        if (!snap) continue;
+        if (!active()) restore(snap, true);
+        else if (leaderOf(snap.member) === snap.member) restore(snap);
+      }
       // 剩一張時那一張的價格軸改回照自己的字（查核 R1-S7）
       if (!active()) for (const m of members) m.setAxisWidth(0);
       refreshAll();
