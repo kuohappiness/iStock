@@ -62,9 +62,9 @@ export function saveNames(file, names) {
   writeFileSync(tmp, `${JSON.stringify({ version: 1, names }, null, 2)}\n`, 'utf8');
   renameSync(tmp, file);
 }
-/** 名字整理：空白（含換行、Tab）變一個空格，拿掉其他控制字元與看不見的字元、前後空白，最多 NAME_MAX 個字。 */
+/** 名字整理：先拿掉控制字元與看不見的字元（空白類除外），再把連續的空白（含換行、Tab）變一個空格、去掉前後空白，最多 NAME_MAX 個字。 */
 export function cleanName(text) {
-  return [...text.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, NAME_MAX).join('').trim();
+  return [...text.replace(/(?!\s)[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/gu, ' ').trim()].slice(0, NAME_MAX).join('').trim();
 }
 /** base64url 的名字解回文字；不是合格的 base64url 或不是 UTF-8 就回 undefined。 */
 export function decodeName(encoded) {
@@ -115,13 +115,14 @@ export function run(argv, { capture = captureWithTimeout, env = process.env, rea
   }
   const [command, id, ...extra] = rest;
   if (!SERVICE_NAME.test(service)) return { ok: false, error: '服務名稱不對' };
-  const wants = { pair: 0, devices: 0, revoke: 1, rename: 2 }[command ?? ''];
-  if (wants === undefined || rest.length - 1 !== wants) return { ok: false, error: '不認得的指令' };
-  if (wants > 0 && !DEVICE_ID.test(id)) return { ok: false, error: '裝置代號不對' };
+  // rename 的名字可以不給（面板清空名字時不送空參數：cmd.exe 會把它吃掉），就是拿掉名字。
+  const wants = { pair: [0], devices: [0], revoke: [1], rename: [1, 2] }[command ?? ''];
+  if (!wants?.includes(rest.length - 1)) return { ok: false, error: '不認得的指令' };
+  if (wants[0] > 0 && !DEVICE_ID.test(id)) return { ok: false, error: '裝置代號不對' };
   const file = namesFile(env);
   // 改名不用伺服器開著：只改這台電腦上的檔。
   if (command === 'rename') {
-    const decoded = decodeName(extra[0]);
+    const decoded = extra.length ? decodeName(extra[0]) : '';
     if (decoded === undefined) return { ok: false, error: '名字看不懂' };
     if (!file) return { ok: false, error: '找不到存名字的資料夾' };
     const name = cleanName(decoded);
@@ -150,7 +151,16 @@ export function run(argv, { capture = captureWithTimeout, env = process.env, rea
   }
   if (command === 'devices') {
     if (!Array.isArray(result)) return { ok: false, error: '看不懂伺服器的回應' };
-    return { ok: true, result: shapeDevices(result, now, loadNames(file)) };
+    const names = loadNames(file);
+    const shaped = shapeDevices(result, now, names);
+    // 已經不在（撤銷了，包括用 istock-admin 撤銷的）的名字順手刪掉；寫不了就算了。
+    const live = new Set(shaped.devices.map((d) => d.id));
+    const stale = Object.keys(names).filter((x) => !live.has(x));
+    if (file && stale.length) {
+      for (const x of stale) delete names[x];
+      try { saveNames(file, names); } catch { /* 下次再刪 */ }
+    }
+    return { ok: true, result: shaped };
   }
   // 撤銷了：這台的名字也拿掉（之後重新配對是另一個代號）。
   const names = loadNames(file);

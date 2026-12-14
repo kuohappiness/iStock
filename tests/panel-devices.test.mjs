@@ -113,6 +113,10 @@ test('rename：名字存在這個帳號的 %APPDATA%\\iStock\\device-names.json�
     // 清空：拿掉那一台
     assert.deepEqual(run(['rename', other, b64('   ')], o), { ok: true, result: { name: '' } });
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, { [ID]: '我的 iPhone' });
+    // 面板清空名字時不送名字（cmd.exe 會吃掉空參數）：一樣是拿掉
+    run(['rename', other, b64('平板')], o);
+    assert.deepEqual(run(['rename', other, '--service', 'istock'], o), { ok: true, result: { name: '' } });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, { [ID]: '我的 iPhone' });
     // 撤銷：名字跟著刪
     assert.equal(run(['revoke', ID], o).ok, true);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, {});
@@ -121,6 +125,10 @@ test('rename：名字存在這個帳號的 %APPDATA%\\iStock\\device-names.json�
     assert.equal(run(['devices'], { ...o, capture: list.capture }).result.devices[0].name, '');
     writeFileSync(file, JSON.stringify({ version: 1, names: { [ID]: 'ok', NOTHEX: 'x', ['d'.repeat(18)]: 5 } }));
     assert.equal(run(['devices'], { ...o, capture: list.capture }).result.devices[0].name, 'ok');
+    // 清單裡已經沒有的裝置（例如用 istock-admin 撤銷的）：讀清單時名字順手刪掉
+    run(['rename', 'e'.repeat(18), b64('舊的')], o);
+    run(['devices'], { ...o, capture: list.capture });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, { [ID]: 'ok' });
     // 沒有 APPDATA：改名說清楚，列清單照常
     assert.equal(run(['rename', ID, b64('x')], opts(fake.capture)).error, '找不到存名字的資料夾');
   } finally {
@@ -133,11 +141,12 @@ test('rename 的參數：代號要合格；名字只收 base64url（cmd.exe 的�
   const appData = mkdtempSync(join(tmpdir(), 'istock-names-'));
   try {
     const o = { ...opts(fake.capture), env: { APPDATA: appData } };
-    for (const args of [['rename', ID], ['rename', 'XYZ', b64('a')], ['rename', ID, 'a&calc'], ['rename', ID, 'a b'], ['rename', ID, 'YQ=='], ['rename', ID, '_-8'], ['rename', ID, b64('a'), 'extra']]) {
+    for (const args of [['rename'], ['rename', 'XYZ', b64('a')], ['rename', ID, 'a&calc'], ['rename', ID, 'a b'], ['rename', ID, 'YQ=='], ['rename', ID, '_-8'], ['rename', ID, b64('a'), 'extra']]) {
       assert.equal(run(args, o).ok, false, args.join(' '));
     }
     assert.equal(fake.calls.length, 0);
     assert.equal(cleanName('a\u0000b\u200bc\nd'), 'abc d');
+    for (const text of ['a \u200b b', ' x\u0007\t\u0007y ', '\u200b', 'a\u2028b']) assert.equal(cleanName(cleanName(text)), cleanName(text), `整理兩次一樣：${JSON.stringify(text)}`);
     assert.equal([...cleanName('字'.repeat(30))].length, NAME_MAX);
     assert.equal(cleanName('😀'.repeat(25)), '😀'.repeat(NAME_MAX), '不切到半個字');
     assert.equal(decodeName(b64('備用 iPhone')), '備用 iPhone');
