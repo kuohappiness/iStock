@@ -8,6 +8,10 @@ interface Fake extends SyncMember {
   mode: string;
   /** 選了、資料還在路上的週期（undefined 是和 mode 一樣）。 */
   chosen: string | undefined;
+  /** 正在捲到最新。 */
+  latest: boolean;
+  /** 叫它捲到最新的次數。 */
+  scrolled: number;
   own: number[];
   pad: readonly number[] | undefined;
   view: { from: number; to: number } | null;
@@ -19,13 +23,15 @@ interface Fake extends SyncMember {
 }
 const fake = (mode: string, own: number[], view: { from: number; to: number } | null = { from: 0, to: 10 }): Fake => {
   const m: Fake = {
-    mode, own, chosen: undefined, pad: undefined, view, followed: [], crosshair: [], refreshed: 0, axis: 50, axisMin: 0,
+    mode, own, chosen: undefined, latest: false, scrolled: 0, pad: undefined, view, followed: [], crosshair: [], refreshed: 0, axis: 50, axisMin: 0,
     shownMode: () => m.mode,
     chosenMode: () => m.chosen ?? m.mode,
     times: () => m.own,
     setPad: (p) => { m.pad = p; },
     range: () => m.view,
-    showRange: (r) => { m.view = { ...r }; },
+    showRange: (r) => { m.view = { ...r }; m.latest = false; },
+    toLatest: () => m.latest,
+    scrollToLatest: () => { m.scrolled++; m.latest = true; },
     follow: (k) => { m.followed.push(k); m.mode = k; },
     crosshairAt: (t) => { m.crosshair.push(t); },
     refresh: () => { m.refreshed++; },
@@ -328,7 +334,7 @@ test('拉回去看時別張多了一根：看的日期不動；停在最新時�
   assert.deepEqual(a.view, { from: 2, to: 4.5 });
 });
 
-test('使用者剛在 b 換了週期（b 正在捲到最新）時 a 的新週期資料到：不照時間對回去，看 b 現在的範圍（查核 R4-M2）', () => {
+test('使用者剛在 b 換了週期（b 正在捲到最新）時 a 的新週期資料到：不照時間對回去，兩張一起捲到最新（查核 R4-M2、R6-M1）', () => {
   const g = createSyncGroup(store());
   const a = fake('1d', [10, 20, 30, 40]);
   const b = fake('1d', [10, 20, 30, 40]);
@@ -342,12 +348,28 @@ test('使用者剛在 b 換了週期（b 正在捲到最新）時 a 的新週期
   g.modeChanged(b, '5m');
   g.dataChanged(b);
   b.view = { from: 1.5, to: 2.5 };
+  b.latest = true;
   // a 的 5m 資料這時才到（多了 25）
   a.mode = '5m';
   a.own = [10, 20, 25, 30, 40];
   assert.equal(g.dataChanged(a), true);
-  assert.deepEqual(a.view, { from: 1.5, to: 2.5 }, 'a 看 b 現在的範圍');
-  assert.deepEqual(b.view, { from: 1.5, to: 2.5 }, 'b 不被拉回去');
+  assert.equal(a.scrolled, 1, 'a 也捲到最新');
+  assert.deepEqual(b.view, { from: 1.5, to: 2.5 }, 'b 不被拉回半路');
+  assert.equal(b.latest, true, 'b 照樣在捲');
+});
+
+test('關掉同步時正在捲到最新的那一張：照樣捲到最新，不停在半路（查核 R6-M1）', () => {
+  const g = createSyncGroup(store());
+  const a = fake('15m', [10, 20, 40]);
+  const b = fake('15m', [10, 20, 30, 40]);
+  g.join(a);
+  g.join(b);
+  g.dataChanged(a);
+  a.view = { from: 0.4, to: 1.7 };
+  a.latest = true;
+  g.setOn(false, a);
+  assert.equal(a.scrolled, 1);
+  assert.deepEqual(a.view, { from: 0.4, to: 1.7 }, '不拿半路的位置套回去');
 });
 
 test('關掉同步時拉回去看、再從它打開：別張跟著換週期，按的那一張看的日期留著（查核 R5-M1）', () => {

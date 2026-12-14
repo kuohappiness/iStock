@@ -144,6 +144,8 @@ const syncGroup = createSyncGroup({
 });
 /** 使用者拖動、縮放之後多久內，圖的範圍變了算是使用者動的（毫秒；觸控放開後還會慣性捲一下）。 */
 const USER_MOVE_MS = 1000;
+/** 捲到最新的動畫（約 0.4 秒）最多等多久就不再算「正在捲」（被打斷、沒捲到時的保險）。 */
+const LATEST_MS = 1500;
 
 const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
@@ -668,6 +670,23 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
    * 留著的話 range() 一直回那個要求，別張以為這張已經對好、再也不叫它。
    */
   let showingFrame = 0;
+  /**
+   * 這張正在捲到最新（換檔、換週期、別張叫它；查核 R6-M1）：捲到了、使用者動了圖、別張叫它看某一段時放掉。
+   * 同步重算對齊時，正在捲的這張不能把半路的位置當成要看的日期（套過去會停住動畫）。
+   */
+  let latestIntent = false;
+  let latestTimer = 0;
+  const atLatest = () => {
+    const ts = chart.timeScale();
+    return ts.scrollPosition() >= (ts.options().rightOffset ?? 0) - 0.01;
+  };
+  const goLatest = () => {
+    chart.timeScale().scrollToRealTime();
+    latestIntent = !atLatest();
+    clearTimeout(latestTimer);
+    // 保險：動畫約 0.4 秒，被別的東西打斷、沒捲到也不一直掛著
+    if (latestIntent) latestTimer = window.setTimeout(() => { latestIntent = false; }, LATEST_MS);
+  };
   /** 正在把這張的資料交給圖表（新的一根、整段重畫、拿到新的一段）。 */
   let growing = false;
   const quietly = (draw: () => void) => { growing = true; try { draw(); } finally { growing = false; } };
@@ -683,6 +702,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   };
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     markEdges();
+    if (latestIntent && atLatest()) latestIntent = false;
     // 別張叫這張看的範圍（showRange）在下一個畫面才套上，那時才回報：是套上去的那一次就不再傳回去
     // （不然剛動過滑鼠的這張會被當成使用者拖的，反過來蓋掉別張，例如蓋掉別張正在捲到最新）
     const asked = showing;
@@ -697,7 +717,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   /** 使用者正按著圖、或剛動過（USER_MOVE_MS 內）：這時候範圍變了算是使用者動的。 */
   let pressed = false;
   let userUntil = 0;
-  const touched = () => { userUntil = performance.now() + USER_MOVE_MS; };
+  const touched = () => { userUntil = performance.now() + USER_MOVE_MS; latestIntent = false; };
   const onPress = () => { pressed = true; touched(); };
   const onRelease = () => { if (pressed) { pressed = false; touched(); } };
   holder.addEventListener('pointerdown', onPress);
@@ -1190,7 +1210,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 每一張換好都捲到最新，最後一起停在最新（捲動中別張跟著以誰為準的那一張）。只換股票時照以誰為準的那一張看同一段日期
     if (member && sameMode && !sameView) syncGroup.instrumentChanged(member);
     const followed = member ? syncGroup.dataChanged(member) && sameMode : false;
-    if (!followed && (!keepView || !sameView)) chart.timeScale().scrollToRealTime();
+    if (!followed && (!keepView || !sameView)) goLatest();
     // 換檔、換週期時價格區間回到自動貼合（價格軸不能拖，正常不會關掉；保險起見，免得新的那一檔整片在區間外）
     if (!sameView) chart.priceScale('right').applyOptions({ autoScale: true });
     tags.update();
@@ -1229,6 +1249,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   if (!phone) {
     member = {
       shownMode: () => shown.split('|')[1] ?? '',
+      toLatest: () => latestIntent,
+      scrollToLatest: goLatest,
       chosenMode: () => modeKey(chosen),
       times: () => (current && shown.startsWith(`${current}|`) ? ownTimes(current) : []),
       setPad(next) {
@@ -1251,6 +1273,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       },
       showRange: (r) => {
         showing = r;
+        latestIntent = false;
         chart.timeScale().setVisibleLogicalRange(r);
         cancelAnimationFrame(showingFrame);
         showingFrame = requestAnimationFrame(() => { showingFrame = requestAnimationFrame(() => { showingFrame = 0; showing = undefined; }); });
@@ -1323,6 +1346,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       cancelRedraw();
       cancelAnimationFrame(growFrame);
       cancelAnimationFrame(showingFrame);
+      clearTimeout(latestTimer);
       token++;
       chart.remove();
       root.replaceChildren();

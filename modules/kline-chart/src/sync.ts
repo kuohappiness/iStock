@@ -20,8 +20,12 @@ export interface SyncMember {
   setPad(pad: readonly number[] | undefined): void;
   /** 現在看到的範圍（第幾格到第幾格）；別張叫它看、還沒套上的，回那個要求；還沒有資料是 null。 */
   range(): { from: number; to: number } | null;
-  /** 看這個範圍（別張拖動、縮放時）。 */
+  /** 看這個範圍（別張拖動、縮放時）；正在捲到最新的也停下來看這一段。 */
   showRange(range: { from: number; to: number }): void;
+  /** 正在捲到最新（換檔、換週期後自己開始捲，還沒捲到、使用者也沒動圖；查核 R6-M1）。 */
+  toLatest(): boolean;
+  /** 捲到最新（以它為準的那一張正在捲時，別張也一起捲，不拿它半路的位置）。 */
+  scrollToLatest(): void;
   /** 換成這個週期（別張換了週期）；已經是就不動。 */
   follow(mode: string): void;
   /** 十字線停在這個時間（別張的游標）；undefined 收起來。 */
@@ -58,8 +62,7 @@ export interface SyncGroup {
   /**
    * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）；
    * 以別張為準時，那一張看的日期照時間對回新的一串（keepDates），格子增減了也不漂。
-   * 以它為準的那一張是使用者剛換了週期的（正在捲到最新）時不對回去：那時的位置不是使用者要看的日期（查核 R4-M2）；
-   * 打開同步時別張跟著換週期，按的那一張看的日期照樣對回去（查核 R5-M1）。
+   * 以它為準的那一張正在捲到最新時不對回去，大家一起捲到最新：那時半路的位置不是使用者要看的日期（查核 R4-M2、R6-M1）。
    * from 跟著別張時回 true（from 不用再捲到最新）；from 自己就是準的，回 false（照平常捲，別張跟著它動）。
    */
   dataChanged(from: SyncMember): boolean;
@@ -117,24 +120,30 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
   /** 每一張上次拿到的對齊時間（是哪個週期的；undefined 是只畫自己的）：換股、多了一根時把看的日期對回去。 */
   const pads = new Map<SyncMember, { mode: string; pad: readonly number[] | undefined }>();
   const setPad = (m: SyncMember, mode: string, pad: readonly number[] | undefined) => { pads.set(m, { mode, pad }); m.setPad(pad); };
-  /** 使用者剛在這一張換了週期（它正在捲到最新）：別張的新週期資料到時不照時間對回它的位置。使用者拖動、換股、開關同步時清掉。 */
-  let jumping: SyncMember | undefined;
-  /** m 現在看的範圍與對齊的時間（重算對齊之前記下來，之後 keepDates 對回去）；還沒畫好、週期對不上是 undefined。 */
-  const snapshot = (m: SyncMember | undefined) => {
+  /**
+   * m 現在看的範圍與對齊的時間（重算對齊之前記下來，之後 keepDates 對回去）；還沒畫好、週期對不上是 undefined。
+   * m 正在捲到最新時記成 latest：它半路的位置不是使用者要看的日期（查核 R4-M2、R6-M1）。
+   */
+  type Snap = { member: SyncMember; latest: true } | { member: SyncMember; latest: false; range: { from: number; to: number }; pad: readonly number[] };
+  const snapshot = (m: SyncMember | undefined): Snap | undefined => {
     if (!m) return undefined;
-    const range = m.range();
     const old = pads.get(m);
-    if (!range || !old || old.mode !== m.shownMode()) return undefined;
-    return { member: m, range, pad: old.pad ?? m.times() };
+    if (!old || old.mode !== m.shownMode()) return undefined;
+    if (m.toLatest()) return { member: m, latest: true };
+    const range = m.range();
+    if (!range) return undefined;
+    return { member: m, latest: false, range, pad: old.pad ?? m.times() };
   };
-  /** 照記下來的那一張看的日期，同一個週期的每一張（only：只有那一張）看新的對齊時間裡的同一段。 */
-  const restore = (snap: { member: SyncMember; range: { from: number; to: number }; pad: readonly number[] }, only = false) => {
+  /** 照記下來的那一張看的日期，同一個週期的每一張（only：只有那一張）看新的對齊時間裡的同一段；它正在捲到最新就一起捲到最新。 */
+  const restore = (snap: Snap, only = false) => {
     const m0 = snap.member;
-    const range = keepDates(snap.range, snap.pad, pads.get(m0)?.pad ?? m0.times());
     const mode = m0.shownMode();
+    const targets = members.filter((m) => (only ? m === m0 : m.shownMode() === mode));
     applying = true;
     try {
-      for (const m of members) if ((only ? m === m0 : m.shownMode() === mode) && !sameRange(m.range(), range)) m.showRange(range);
+      if (snap.latest) { for (const m of targets) m.scrollToLatest(); return; }
+      const range = keepDates(snap.range, snap.pad, pads.get(m0)?.pad ?? m0.times());
+      for (const m of targets) if (!sameRange(m.range(), range)) m.showRange(range);
     } finally { applying = false; }
   };
 
@@ -188,7 +197,6 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       members.splice(i, 1);
       pads.delete(member);
       if (lead === member) lead = undefined;
-      if (jumping === member) jumping = undefined;
       member.setAxisWidth(0);
       repad();
       // 剩一張時那一張的價格軸改回照自己的字（查核 R1-S7）
@@ -202,7 +210,6 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       if (next === isOn()) return;
       saved = next;
       store.save(next);
-      jumping = undefined;
       // 照選了的週期換（按的那一張剛換週期、資料還在路上時 shownMode 還是舊的；查核 R5-M2）
       if (active()) {
         lead = from;
@@ -223,12 +230,10 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
     modeChanged(from, mode) {
       if (!active()) return;
       lead = from;
-      jumping = from;
       for (const m of members) if (m !== from) m.follow(mode);
     },
     instrumentChanged(from) {
       if (!active()) return;
-      jumping = undefined;
       const mode = from.shownMode();
       if (lead && lead !== from && members.includes(lead) && lead.shownMode() === mode) return;
       const other = members.find((m) => m !== from && m.shownMode() === mode && m.range());
@@ -238,7 +243,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       if (!active()) { setPad(from, from.shownMode(), undefined); return false; }
       // 以誰為準的那一張（不是 from）重算之前看的範圍、對齊的時間：重算之後照時間對回去，看的日期才不會跟著漂（查核 R3-M1）
       const before = leaderOf(from);
-      const snap = before && before !== from && before !== jumping ? snapshot(before) : undefined;
+      const snap = before && before !== from ? snapshot(before) : undefined;
       repad();
       const leader = leaderOf(from);
       // 以它為準的那一張還沒有範圍（藏在別的分頁後面、還沒有 K 棒）：照平常捲（查核 R1-S4）
@@ -249,7 +254,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
     },
     moved(from, byUser) {
       if (applying || !active()) return;
-      if (byUser) { lead = from; jumping = undefined; spread(from); return; }
+      if (byUser) { lead = from; spread(from); return; }
       const leader = leaderOf(from);
       if (!leader) return;
       if (leader === from) { spread(from); return; }

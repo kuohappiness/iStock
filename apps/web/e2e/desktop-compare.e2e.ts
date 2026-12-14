@@ -592,3 +592,74 @@ test('關掉同步、一張換週期還在拿資料時打開同步：兩張換�
   await aligned();
   assert.deepEqual(errors, []);
 });
+
+/** 拖 k 那一張，讓最右邊停在倒數第 back 格左右（照現在一格多寬算，至少拖 40 px）。 */
+async function dragBack(k: Locator, back: number): Promise<void> {
+  const box = (await chartOf(k).boundingBox())!;
+  const edge = async (n: string) => Number(await attr(k, n));
+  const spacing = box.width / (await edge('data-right-edge') - await edge('data-left-edge'));
+  const px = Math.max(40, (await edge('data-right-edge') - (await edge('data-slots') - back)) * spacing);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + px, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.ok(await edge('data-right-edge') < await edge('data-slots') - 3, `先拉回去看（右邊界 ${await edge('data-right-edge')}／${await edge('data-slots')}）`);
+}
+/** 兩張都在最新（右邊界在最後一格）。 */
+async function bothLatest(): Promise<void> {
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-chart')]
+    .every((c) => Number(c.getAttribute('data-right-edge')) >= Number(c.getAttribute('data-slots')) - 1.5), undefined, { timeout: 5000 })
+    .catch(async () => {
+      const edges = await page.evaluate(() => [...document.querySelectorAll('[data-panel="kline"] .kl-chart')].map((c) => `${c.getAttribute('data-right-edge')}／${c.getAttribute('data-slots')}`));
+      throw new Error(`沒有捲到最新：${edges.join('、')}`);
+    });
+}
+
+test('換週期正在捲到最新時打開、關掉同步：兩張都捲到最新，不停在半路（查核 R6-M1）', async () => {
+  // 第一張 A002、第二張固定 A001（A001 的 15 分、60 分前面沒拿過：資料要等，攔住它 200 ms）
+  await pickIn(second(), 'A001');
+  await pick('A002');
+  await shows(first(), 'SIM:A002', '1d', 3);
+  await shows(second(), 'SIM:A001', '1d');
+  let delayed = 0;
+  await page.route('**/api/bars*', async (route) => {
+    if (route.request().url().includes(encodeURIComponent('SIM:A001'))) {
+      delayed++;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await route.continue();
+  });
+  try {
+    // 打開：關掉同步、第一張拉回去看，換 15 分（A002 的 15 分拿過，馬上開始捲到最新），捲動中打開同步
+    await first().locator('.kl-link').click();
+    await page.waitForFunction(() => !document.querySelector('[data-panel="kline"] .kl-link[aria-pressed="true"]'));
+    await dragBack(first(), 30);
+    await chooseMode(first(), '15m');
+    await shows(first(), 'SIM:A002', '15m', 3);
+    await first().locator('.kl-link').click();
+    await shows(second(), 'SIM:A001', '15m', 3);
+    assert.ok(delayed > 0, '第二張的資料有經過延後');
+    await page.waitForTimeout(800);
+    await aligned();
+    await bothLatest();
+    // 關掉：同步開著換 60 分，第一張捲動中關掉同步
+    await dragBack(first(), 30);
+    await aligned();
+    await chooseMode(first(), '60m');
+    await shows(first(), 'SIM:A002', '60m', 3);
+    await first().locator('.kl-link').click();
+    await shows(second(), 'SIM:A001', '60m', 3);
+    await page.waitForTimeout(800);
+    await bothLatest();
+    await first().locator('.kl-link').click();
+  } finally {
+    await page.unroute('**/api/bars*');
+  }
+  await first().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await shows(first(), 'SIM:A002', '1d');
+  await shows(second(), 'SIM:A001', '1d');
+  await aligned();
+  assert.deepEqual(errors, []);
+});
+
