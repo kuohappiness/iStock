@@ -71,6 +71,16 @@ test('手機：價格軸固定在漲停到跌停（使用者 2026-12-14），漲
   assert.ok(dims.volTop + dims.volH < dims.axisY && dims.axisY <= 260, '量柱、時間軸都在圖裡');
 });
 
+test('手機：上層很矮（150、170 px）時，時間軸也不會壓到量柱，價格區在量柱上面（審查 4）', async () => {
+  const { phoneDims } = await import('../src/draw.ts');
+  for (const h of [150, 170, 228, 400]) {
+    const d = phoneDims(h);
+    assert.ok(d.priceTop + d.priceH < d.volTop, `${h}：價格區在量柱上面`);
+    assert.ok(d.volTop + d.volH + 10 <= d.axisY, `${h}：時間軸的字在量柱下面`);
+    assert.ok(d.axisY <= h, `${h}：時間軸在圖裡`);
+  }
+});
+
 test('手機：沒有漲跌幅限制、超出 ±10% 的走勢照樣放得下（範圍往外撐）', () => {
   const g = geometry([k(0, 10000), k(1, 12500, 1000, { high: 12600 })], 10000, 390, { range: { hi: 11000, lo: 9000 } })!;
   assert.equal(g.y(12600), PRICE_TOP);

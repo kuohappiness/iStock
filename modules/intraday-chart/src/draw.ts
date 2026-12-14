@@ -25,16 +25,17 @@ export const DESK_DIMS: Dims = { priceTop: PRICE_TOP, priceH: PRICE_H, volTop: V
 /** 手機的左邊價格軸（漲停、昨收、跌停）的寬。 */
 export const PHONE_AXIS_W = 58;
 /**
- * 手機（草稿 P09）：畫滿上層那一格的高度；左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15），
- * 價格區約 2/3、量柱約 1/7，最底下是時間軸。
+ * 手機（草稿 P09）：畫滿上層那一格的高度；左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15）。
+ * 從底部往上排：最底下是時間軸，上面量柱約 1/7，價格區拿剩下的（上層矮時，例如 Safari 有工具列，時間軸也不會壓到量柱；審查 4）。
  */
 export function phoneDims(height: number): Dims {
-  const h = Math.max(150, height);
+  const h = Math.max(120, height);
   const priceTop = 26;
-  const priceH = Math.round(h * 0.6);
-  const volTop = priceTop + priceH + 8;
-  const volH = Math.max(14, Math.round(h * 0.14));
-  return { priceTop, priceH, volTop, volH, axisY: Math.min(h - 4, volTop + volH + 15), left: PHONE_AXIS_W, right: 8 };
+  const axisY = h - 4;
+  const volH = Math.max(12, Math.round(h * 0.14));
+  const volTop = axisY - 15 - volH;
+  const priceH = Math.max(30, volTop - 8 - priceTop);
+  return { priceTop, priceH, volTop, volH, axisY, left: PHONE_AXIS_W, right: 8 };
 }
 
 /** 一分鐘：開盤後第幾分鐘（09:00 是 0）與那一分鐘的價量。 */
