@@ -399,6 +399,35 @@ test('以 K 棒比較少的那一張為準：換股、換週期、拖過再換�
   assert.deepEqual(errors, []);
 });
 
+test('拉回去看時換股（另一張停牌的日子在看的那段右邊）：來回換幾次，看的日期都留著（查核 R3-M1）', async () => {
+  // 第二張固定 A002（11 月底停牌 3 天）；第一張拉回去看到停牌之前，在自選股 A003、A002 來回換：
+  // 對齊的時間一下有那 3 天、一下沒有，看的日期不能跟著漂
+  await pickIn(second(), 'A002');
+  await pick('A003');
+  await aligned();
+  // 拖到最右邊是倒數第 10 格（11 月中，停牌的 3 天在右邊）：照現在一格多寬算要拖多遠
+  const box = (await chartOf(first()).boundingBox())!;
+  const edge = async (n: string) => Number(await attr(first(), n));
+  const spacing = box.width / (await edge('data-right-edge') - await edge('data-left-edge'));
+  const px = (await edge('data-right-edge') - (await edge('data-slots') - 10)) * spacing;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + px, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await aligned();
+  const to = await attr(first(), 'data-to-time');
+  const nov24 = Date.parse('2026-11-24T00:00:00Z') / 1000;
+  assert.ok(Number(to) < nov24, `先拉回去看到停牌之前（${to}）`);
+  for (let i = 0; i < 3; i++) {
+    for (const code of ['A002', 'A003']) {
+      await pick(code);
+      await aligned();
+      assert.equal(await attr(first(), 'data-to-time'), to, `第 ${i + 1} 次換成 ${code}：最右邊還是同一天`);
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
 test('拉回去看時關掉、打開「拖到最新一根就停住」：兩張還是同一段日期（查核 R3-M2）', async () => {
   const box = (await chartOf(first()).boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

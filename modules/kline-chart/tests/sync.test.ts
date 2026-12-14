@@ -1,7 +1,7 @@
 // 兩張以上的 K 線一起看（docs/tasks/desktop-layout.md 第 5 段，src/sync.ts）：用假的幾張圖測對齊的時間、週期與範圍怎麼跟。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSyncGroup, unionTimes } from '../src/sync.ts';
+import { createSyncGroup, keepDates, unionTimes } from '../src/sync.ts';
 import type { SyncMember } from '../src/sync.ts';
 
 interface Fake extends SyncMember {
@@ -259,4 +259,64 @@ test('剩一張時價格軸改回照自己的字；開關第一次用到才讀�
   g.leave(b);
   assert.equal(a.axisMin, 0);
   assert.equal(loads, 1, '只讀一次');
+});
+
+test('keepDates：停在最新的照樣停在最新；拉回去看的，最右邊那一格的時間對到新的一串（沒有就對到前面最近的一格）', () => {
+  const before = [10, 20, 30, 40, 50, 60];
+  const after = [10, 15, 20, 25, 30, 40, 50, 60];
+  assert.deepEqual(keepDates({ from: 2, to: 5.5 }, before, after), { from: 4, to: 7.5 }, '最新一根看得到：右邊照樣留一樣多的空');
+  assert.deepEqual(keepDates({ from: 1, to: 3 }, before, after), { from: 3, to: 5 }, '最右邊是 40：新的一串第 5 格');
+  assert.deepEqual(keepDates({ from: 0.5, to: 2.4 }, after, before), { from: -0.5, to: 1.4 }, '最右邊是 20：舊的一串第 1 格');
+  assert.deepEqual(keepDates({ from: 0, to: 1 }, after, [10, 20, 30]), { from: -1, to: 0 }, '15 不在新的一串：對到前面的 10');
+  assert.deepEqual(keepDates({ from: 1, to: 2 }, [], after), { from: 1, to: 2 }, '沒有時間：不動');
+});
+
+test('拉回去看時換股（新的那一檔多了別張沒有的日子）：看的日期留著，來回換幾次也不漂（查核 R3-M1）', () => {
+  const g = createSyncGroup(store());
+  const base = [10, 20, 30, 40, 50, 60];
+  const a = fake('1d', base);
+  const b = fake('1d', base);
+  g.join(a);
+  g.join(b);
+  g.dataChanged(a);
+  // 使用者把 b 拉回去看到 40
+  b.view = { from: 1, to: 3 };
+  g.moved(b, true);
+  const right = (m: Fake) => m.pad![Math.round(m.view!.to)];
+  for (let i = 0; i < 3; i++) {
+    // a 換成多了 15、25 的那一檔
+    a.own = [10, 15, 20, 25, 30, 40, 50, 60];
+    g.instrumentChanged(a);
+    assert.equal(g.dataChanged(a), true, 'a 跟著 b');
+    assert.equal(right(a), 40);
+    assert.equal(right(b), 40, '以它為準的 b 也照時間對回去');
+    assert.deepEqual(a.view, b.view);
+    // 換回來
+    a.own = base;
+    g.instrumentChanged(a);
+    assert.equal(g.dataChanged(a), true);
+    assert.equal(right(a), 40);
+    assert.deepEqual(b.view, { from: 1, to: 3 });
+  }
+});
+
+test('拉回去看時別張多了一根：看的日期不動；停在最新時跟著到最新', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [10, 20, 30]);
+  const b = fake('1d', [10, 20, 30]);
+  g.join(a);
+  g.join(b);
+  g.dataChanged(a);
+  b.view = { from: 0, to: 1 };
+  g.moved(b, true);
+  a.own = [10, 20, 30, 40];
+  assert.equal(g.dataChanged(a), true);
+  assert.deepEqual(b.view, { from: 0, to: 1 });
+  assert.deepEqual(a.view, { from: 0, to: 1 });
+  b.view = { from: 1, to: 3.5 };
+  g.moved(b, true);
+  a.own = [10, 20, 30, 40, 50];
+  g.dataChanged(a);
+  assert.deepEqual(b.view, { from: 2, to: 4.5 });
+  assert.deepEqual(a.view, { from: 2, to: 4.5 });
 });

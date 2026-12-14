@@ -54,7 +54,8 @@ export interface SyncGroup {
    */
   instrumentChanged(from: SyncMember): void;
   /**
-   * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）。
+   * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）；
+   * 以別張為準時，那一張看的日期照時間對回新的一串（keepDates），格子增減了也不漂。
    * from 跟著別張時回 true（from 不用再捲到最新）；from 自己就是準的，回 false（照平常捲，別張跟著它動）。
    */
   dataChanged(from: SyncMember): boolean;
@@ -76,6 +77,27 @@ export function unionTimes(lists: readonly (readonly number[])[]): number[] {
   return [...all].sort((a, b) => a - b);
 }
 
+/**
+ * 對齊的時間換了一串（換股、多了一根）時，原本看的範圍在新的那一串是哪幾格：看的日期留著（查核 R3-M1）。
+ * 停在最新一根（最右邊那一格看得到）的照樣停在最新；拉回去看的，最右邊那一格的時間對到新的那一串同一個時間
+ * （新的那一串沒有這個時間就對到它前面最近的一格），寬度（幾格）不變。
+ */
+export function keepDates(range: { from: number; to: number }, before: readonly number[], after: readonly number[]): { from: number; to: number } {
+  if (!before.length || !after.length) return { ...range };
+  const last = before.length - 1;
+  let shift: number;
+  if (range.to >= last) shift = after.length - before.length;
+  else {
+    const i = Math.max(0, Math.round(range.to));
+    const t = before[i]!;
+    // 新的那一串裡時間 <= t 的最後一格
+    let lo = 0, hi = after.length - 1, j = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (after[mid]! <= t) { j = mid; lo = mid + 1; } else hi = mid - 1; }
+    shift = Math.max(0, j) - i;
+  }
+  return { from: range.from + shift, to: range.to + shift };
+}
+
 const sameRange = (a: { from: number; to: number } | null, b: { from: number; to: number } | null) =>
   !!a && !!b && Math.abs(a.from - b.from) < 1e-6 && Math.abs(a.to - b.to) < 1e-6;
 
@@ -88,6 +110,9 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
   let lead: SyncMember | undefined;
   /** 正在把範圍套到別張（套的時候別張也會說它動了，不再傳出去）。 */
   let applying = false;
+  /** 每一張上次拿到的對齊時間（是哪個週期的；undefined 是只畫自己的）：換股、多了一根時把看的日期對回去。 */
+  const pads = new Map<SyncMember, { mode: string; pad: readonly number[] | undefined }>();
+  const setPad = (m: SyncMember, mode: string, pad: readonly number[] | undefined) => { pads.set(m, { mode, pad }); m.setPad(pad); };
 
   const active = () => members.length >= 2 && isOn();
   /** 同一個週期的幾張以哪一張為準：最後被使用者拖動的那一張，沒有就是最早登記的那一張。 */
@@ -103,14 +128,14 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
     const groups = new Map<string, SyncMember[]>();
     for (const m of members) {
       const mode = active() ? m.shownMode() : '';
-      if (!mode) { m.setPad(undefined); continue; }
+      if (!mode) { setPad(m, m.shownMode(), undefined); continue; }
       const g = groups.get(mode);
       if (g) g.push(m); else groups.set(mode, [m]);
     }
     for (const g of groups.values()) {
-      if (g.length < 2) { g[0]!.setPad(undefined); continue; }
+      if (g.length < 2) { setPad(g[0]!, g[0]!.shownMode(), undefined); continue; }
       const pad = unionTimes(g.map((m) => m.times()));
-      for (const m of g) m.setPad(pad);
+      for (const m of g) setPad(m, m.shownMode(), pad);
     }
   };
   /** 別張看 from 的範圍（同一個週期的才套：格子才是同一串時間）。 */
@@ -137,6 +162,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       const i = members.indexOf(member);
       if (i < 0) return;
       members.splice(i, 1);
+      pads.delete(member);
       if (lead === member) lead = undefined;
       member.setAxisWidth(0);
       repad();
@@ -174,11 +200,25 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       if (other) lead = other;
     },
     dataChanged(from) {
-      if (!active()) { from.setPad(undefined); return false; }
+      if (!active()) { setPad(from, from.shownMode(), undefined); return false; }
+      // 以誰為準的那一張（不是 from）重算之前看的範圍、對齊的時間：重算之後照時間對回去，看的日期才不會跟著漂（查核 R3-M1）
+      const before = leaderOf(from);
+      const was = before && before !== from ? before.range() : null;
+      const old = before ? pads.get(before) : undefined;
+      const oldPad = before && old && old.mode === before.shownMode() ? old.pad ?? before.times() : undefined;
       repad();
       const leader = leaderOf(from);
       // 以它為準的那一張還沒有範圍（藏在別的分頁後面、還沒有 K 棒）：照平常捲（查核 R1-S4）
       if (!leader || !leader.range()) return false;
+      if (leader === before && was && oldPad) {
+        const range = keepDates(was, oldPad, pads.get(leader)?.pad ?? leader.times());
+        const mode = leader.shownMode();
+        applying = true;
+        try {
+          for (const m of members) if (m.shownMode() === mode && !sameRange(m.range(), range)) m.showRange(range);
+        } finally { applying = false; }
+        return true;
+      }
       spread(leader);
       return leader !== from;
     },
