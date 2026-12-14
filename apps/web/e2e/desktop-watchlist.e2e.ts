@@ -345,6 +345,44 @@ test('「＋」新增群組：進入編輯、游標在新群組的名稱', async
   assert.equal(await wl().evaluate((e) => e.classList.contains('editing')), false);
 });
 
+test('使用者 2026-12-14：編輯時群組管理每組一行、左欄暫時加寬，完成後還原（不存加寬的寬）；每列 ↑↓ 換位置；復原提示一行', async () => {
+  const before = (await box(page, 'watchlist')).width;
+  assert.ok(near(before, 256, 2));
+  await deskEdit(page, wl());
+  await page.waitForTimeout(400);
+  const rowsH = await wl().locator('.wl-group').evaluateAll((lis) => lis.map((li) => li.getBoundingClientRect().height));
+  assert.ok(rowsH.length >= 2 && rowsH.every((h) => h <= 34), `每一組一行（${rowsH.map(Math.round).join('、')}）`);
+  const wide = (await box(page, 'watchlist')).width;
+  assert.ok(wide > before + 20, `左欄暫時加寬（${before} → ${wide}）`);
+  const stored = () => page.evaluate((key) => localStorage.getItem(key), STORE);
+  const kept = await stored();
+  // ↓：第一檔和第二檔對調，伺服器存的跟著換
+  const order = await shownOrder();
+  await wl().locator(`tr[data-instrument="${order[0]}"] .wl-move-down`).click();
+  await page.waitForFunction(([a, b]) => {
+    const ids = [...document.querySelectorAll('[data-panel="watchlist"] tbody tr')].map((tr) => tr.getAttribute('data-instrument'));
+    return ids[0] === b && ids[1] === a;
+  }, [order[0], order[1]] as const);
+  for (let i = 0; i < 50 && (await serverGroup(page, '自選股'))?.[0] !== order[1]; i++) await page.waitForTimeout(100);
+  assert.deepEqual((await serverGroup(page, '自選股'))!.slice(0, 2), [order[1], order[0]], '伺服器的順序換了');
+  await wl().locator(`tr[data-instrument="${order[0]}"] .wl-move-up`).click();
+  for (let i = 0; i < 50 && (await serverGroup(page, '自選股'))?.[0] !== order[0]; i++) await page.waitForTimeout(100);
+  assert.deepEqual(await serverGroup(page, '自選股'), order, '↑ 換回來');
+  // × 之後的復原提示：一行，不擠掉清單
+  await wl().locator(`tr[data-instrument="${order[2]}"] .wl-remove`).click();
+  const toast = wl().locator('.wl-toast:not([hidden])');
+  await toast.waitFor();
+  assert.ok((await toast.boundingBox())!.height <= 30, `復原提示一行（${(await toast.boundingBox())!.height}）`);
+  await toast.locator('.wl-toast-undo').click();
+  await wl().locator(`tr[data-instrument="${order[2]}"]`).waitFor();
+  assert.equal(await stored(), kept, '加寬時不存檔');
+  await wl().locator('.wl-edit').click();
+  await page.waitForTimeout(400);
+  assert.ok(near((await box(page, 'watchlist')).width, before, 2), '完成後回到原本的寬');
+  await reload(page);
+  assert.ok(near((await box(page, 'watchlist')).width, before, 2), '重新整理後還是原本的寬（存的不是加寬的）');
+});
+
 test('群組多到一行放不下：每一組都捲得到、點得到；新建的那一組捲進來（第 1 輪查核 M1）', async () => {
   await deskEdit(page, wl());
   for (const name of ['短線一號', '短線二號', '短線三號', '短線四號']) {
