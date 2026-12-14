@@ -370,6 +370,9 @@ function Update-DevicesAvailability {
   $ui.DevicesHeader.Visibility = if ($script:serverRunning) { 'Visible' } else { 'Collapsed' }
   $shown = $ui.DevicesView.Visibility -eq 'Visible'
   if (-not $script:serverRunning) {
+    # 清單清掉時改名也結束（輸入框沒有焦點時拿掉它不會觸發「失去焦點」）。
+    $script:editing = $null
+    $script:nameNew = ''
     $ui.DeviceList.Children.Clear()
     $ui.RevokedNote.Text = ''
     if ($shown) {
@@ -431,7 +434,7 @@ function Get-Field($Object, [string]$Field) {
 }
 function New-Failure([string]$Text) { return [pscustomobject]@{ ok = $false; error = $Text } }
 # 在背景跑 istock-devices.cmd（不開視窗），讀它印的一行 JSON；同時只跑一個。回傳 $false 表示上一個還沒跑完。
-# 參數只會是 pair、devices、revoke 與 18 個十六進位字的裝置代號（下面先檢查過），組命令列不用擔心引號。
+# 參數只會是 pair、devices、revoke、rename、18 個十六進位字的裝置代號與 base64url 的名字（只有英數字、- 與 _），組命令列不用擔心引號。
 # -Snapshot 時不跑，用假的回應畫圖。
 function Start-DevicesCall([string]$Kind, [string[]]$ArgList, [scriptblock]$OnDone) {
   if ($script:devCall) { return $false }
@@ -481,10 +484,11 @@ function Get-PreviewAnswer([string]$Kind) {
     'pair' { return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ code = 'K7MP4QRW'; seconds = 287; until = ''; issued = 2000 } } }
     'devices' {
       $list = @(
-        [pscustomobject]@{ id = ('a' * 18); label = 'iPhone 主畫面 App'; paired = '12/11 21:13'; pairedMs = 1000; lastSeen = '3 分鐘前' },
-        [pscustomobject]@{ id = ('b' * 18); label = 'iPad Safari'; paired = '12/12 09:02'; pairedMs = 1000; lastSeen = '剛剛' })
+        [pscustomobject]@{ id = ('a' * 18); label = 'iPhone 主畫面 App'; name = '工作用 iPhone'; paired = '12/11 21:13'; pairedMs = 1000; lastSeen = '3 分鐘前' },
+        [pscustomobject]@{ id = ('b' * 18); label = 'iPad Safari'; name = ''; paired = '12/12 09:02'; pairedMs = 1000; lastSeen = '剛剛' })
       return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ devices = $list; revoked = 2 } }
     }
+    'rename' { return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ name = '' } } }
     default { return [pscustomobject]@{ ok = $true; result = [pscustomobject]@{ revoked = 1 } } }
   }
 }
@@ -496,7 +500,8 @@ function Show-Failure($Answer) {
   $text = Get-Field $Answer 'error'
   Set-DevicesNote $(if ($text) { "$text" } else { '沒有成功；等一下再試。' }) '#E07A6A'
 }
-# 一台裝置一列：名稱、配對與最後連線的時間、撤銷鈕（按一次變「確定撤銷？」，4 秒內再按才撤銷）。
+# 一台裝置一列：名字（自己取的；沒取就是伺服器給的名稱）、配對與最後連線的時間、「改名」與「撤銷」兩顆鈕
+# （撤銷按一次變「確定撤銷？」，4 秒內再按才撤銷）。
 function New-DeviceRow($Device) {
   $row = [System.Windows.Controls.Border]::new()
   $row.CornerRadius = [System.Windows.CornerRadius]::new(12)
@@ -510,31 +515,132 @@ function New-DeviceRow($Device) {
   $auto = [System.Windows.Controls.ColumnDefinition]::new()
   $auto.Width = [System.Windows.GridLength]::Auto
   [void]$grid.ColumnDefinitions.Add($auto)
+  $id = "$(Get-Field $Device 'id')"
+  $label = "$(Get-Field $Device 'label')"
+  $given = "$(Get-Field $Device 'name')"
   $texts = [System.Windows.Controls.StackPanel]::new()
   $title = [System.Windows.Controls.TextBlock]::new()
-  $title.Text = "$(Get-Field $Device 'label')"
+  $title.Text = if ($given) { $given } else { $label }
   $title.FontSize = 14
   $title.FontWeight = [System.Windows.FontWeights]::SemiBold
   $title.Foreground = New-Brush '#EDEDED'
+  $title.TextTrimming = 'CharacterEllipsis'
+  [void]$texts.Children.Add($title)
+  if ($given) {
+    $kind = [System.Windows.Controls.TextBlock]::new()
+    $kind.Text = $label
+    $kind.FontSize = 11
+    $kind.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $kind.Foreground = New-Brush '#A8A8A8'
+    [void]$texts.Children.Add($kind)
+  }
   $sub = [System.Windows.Controls.TextBlock]::new()
   $sub.Text = "配對 $(Get-Field $Device 'paired')　最後連線 $(Get-Field $Device 'lastSeen')"
   $sub.FontSize = 11
+  $sub.TextWrapping = 'Wrap'
   $sub.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
   $sub.Foreground = New-Brush '#8A8A8A'
-  [void]$texts.Children.Add($title)
   [void]$texts.Children.Add($sub)
+  $buttons = [System.Windows.Controls.StackPanel]::new()
+  $buttons.Orientation = 'Horizontal'
+  $buttons.VerticalAlignment = 'Center'
+  $buttons.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+  $rename = [System.Windows.Controls.Button]::new()
+  $rename.Style = $window.FindResource('SmallPill')
+  $rename.Content = '改名'
+  $rename.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+  $rename.ToolTip = '替這台取個名字（同一種裝置有好幾台時分得出來）；名字只存在這台電腦'
+  $rename.Tag = @{ Id = $id; Label = $label; Name = $given; Texts = $texts; Title = $title }
+  $rename.Add_Click({ param($sender, $e) Start-RenameEdit $sender.Tag })
   $button = [System.Windows.Controls.Button]::new()
   $button.Style = $window.FindResource('SmallPill')
   $button.Content = '撤銷'
-  $button.VerticalAlignment = 'Center'
   $button.ToolTip = '這台馬上斷線，要再用得重新配對'
-  $button.Tag = @{ Id = "$(Get-Field $Device 'id')"; Label = "$(Get-Field $Device 'label')"; ArmedAt = $null }
+  $button.Tag = @{ Id = $id; Label = $(if ($given) { $given } else { $label }); ArmedAt = $null }
   $button.Add_Click({ param($sender, $e) Invoke-Revoke $sender })
-  [System.Windows.Controls.Grid]::SetColumn($button, 1)
+  [void]$buttons.Children.Add($rename)
+  [void]$buttons.Children.Add($button)
+  [System.Windows.Controls.Grid]::SetColumn($buttons, 1)
   [void]$grid.Children.Add($texts)
-  [void]$grid.Children.Add($button)
+  [void]$grid.Children.Add($buttons)
   $row.Child = $grid
+  $row.Tag = $rename.Tag
   return $row
+}
+# 名字經命令列傳給 istock-devices.cmd 時編成 base64url（只有英數字、- 與 _），cmd.exe 不會把它當特殊字元。
+function ConvertTo-NameArg([string]$Text) {
+  return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+# 改名：名字那一行換成輸入框，Enter 存、Esc 不改、點到別處也存。同時只改一台。
+function Start-RenameEdit($Info, [string]$Note = '打好按 Enter 存（Esc 不改）；名字只存在這台電腦。') {
+  if ($script:editing -or $Info.Id -cnotmatch '\A[0-9a-f]{18}\z') { return }
+  $i = $Info.Texts.Children.IndexOf($Info.Title)
+  if ($i -lt 0) { return }
+  $box = [System.Windows.Controls.TextBox]::new()
+  $script:editing = $box
+  $box.Text = $Info.Name
+  $box.MaxLength = 20
+  $box.FontSize = 14
+  $box.Padding = [System.Windows.Thickness]::new(3, 1, 3, 1)
+  $box.Background = New-Brush '#1C1C1C'
+  $box.Foreground = New-Brush '#EDEDED'
+  $box.BorderBrush = New-Brush '#8A6A2A'
+  $box.CaretBrush = New-Brush '#F2C15A'
+  $box.SelectionBrush = New-Brush '#8A6A2A'
+  $box.Tag = $Info
+  $Info.Texts.Children.RemoveAt($i)
+  $Info.Texts.Children.Insert($i, $box)
+  $box.Add_KeyDown({
+    param($sender, $e)
+    if ($e.Key -eq [System.Windows.Input.Key]::Return) { $e.Handled = $true; Complete-RenameEdit $sender $true }
+    elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) { $e.Handled = $true; Complete-RenameEdit $sender $false }
+  })
+  # 右鍵的「剪下／複製／貼上」選單拿走焦點不算離開。
+  $box.Add_LostKeyboardFocus({ param($sender, $e) if ($e.NewFocus -is [System.Windows.Controls.ContextMenu] -or $e.NewFocus -is [System.Windows.Controls.MenuItem]) { return }; Complete-RenameEdit $sender $true })
+  [void]$box.Focus()
+  $box.SelectAll()
+  Set-DevicesNote $Note '#C9A24A'
+}
+function Complete-RenameEdit($Box, [bool]$Save) {
+  if ($script:editing -ne $Box) { return }
+  $info = $Box.Tag
+  # 先清掉再拿掉輸入框：拿掉時又會觸發一次「失去焦點」。
+  $script:editing = $null
+  $name = $Box.Text.Trim()
+  $changed = $Save -and ($name -cne $info.Name)
+  # 前一個還在跑、隊伍也滿了：這次存不了，標題維持原本的。
+  $blocked = $changed -and $script:devCall -and $script:queued
+  if ($changed -and -not $blocked) {
+    $info.Title.Text = $(if ($name) { $name } else { $info.Label })
+    $info.Name = $name
+  }
+  $i = $info.Texts.Children.IndexOf($Box)
+  if ($i -ge 0) {
+    $info.Texts.Children.RemoveAt($i)
+    $info.Texts.Children.Insert($i, $info.Title)
+  }
+  if ($blocked) { Set-DevicesNote '正在處理上一個，名字沒存到；稍等再改一次。' '#E07A6A'; return }
+  if (-not $changed) {
+    Set-DevicesNote ''
+    if ($script:redrawSkipped -and -not $script:armed) { $script:redrawSkipped = $false; Update-DeviceList }
+    return
+  }
+  # 名字清空時不送名字（cmd.exe 會吃掉空的參數），背景工具當成拿掉名字。
+  $script:renameArgs = if ($name) { @($info.Id, (ConvertTo-NameArg $name)) } else { @($info.Id) }
+  # 排在一個還在跑的清單後面時，那份清單是改名前讀的：回來時不重畫（改名存好會再讀一次）。
+  if ($script:devCall) { $script:renamePending = $true; $script:queued = { Start-Rename } } else { Start-Rename }
+}
+function Start-Rename {
+  $script:renamePending = $false
+  [void](Start-DevicesCall 'rename' $script:renameArgs {
+    param($a)
+    if (Get-Field $a 'ok') {
+      $n = "$(Get-Field (Get-Field $a 'result') 'name')"
+      Set-DevicesNote $(if ($n) { "已改名：$n" } else { '已拿掉名字' })
+    } else { Show-Failure $a }
+    $script:redrawSkipped = $false
+    Update-DeviceList
+  })
 }
 function Show-DeviceList($Answer) {
   if (-not (Get-Field $Answer 'ok')) { Show-Failure $Answer; return }
@@ -543,10 +649,15 @@ function Show-DeviceList($Answer) {
   # 配對碼還在等時：配對時間不早於拿到配對碼的那一刻，就是剛配好的那台（清單沒讀到也不會誤判）。
   if ($script:codeUntil -and $script:pairIssued -gt 0) {
     $new = @($devices | Where-Object { [double](Get-Field $_ 'pairedMs') -ge $script:pairIssued }) | Select-Object -First 1
-    if ($new) { Stop-Code; Set-DevicesNote "✓ 配對好了：$(Get-Field $new 'label')" '#1FD17A' }
+    if ($new) {
+      Stop-Code
+      Set-DevicesNote "✓ 配對好了：$(Get-Field $new 'label')" '#1FD17A'
+      # 剛配好的那台：畫好清單後直接請他取名（同一種裝置有好幾台時才分得出來）。
+      if (-not $script:editing -and $ui.DevicesView.Visibility -eq 'Visible') { $script:nameNew = "$(Get-Field $new 'id')" }
+    }
   }
-  # 有一顆撤銷鈕正等著第二下時不重畫，免得按到別的列。
-  if ($script:armed) { $script:redrawSkipped = $true; return }
+  # 有一顆撤銷鈕正等著第二下、或正在改名時不重畫，免得按到別的列、打到一半的字不見。
+  if ($script:armed -or $script:editing -or $script:renamePending) { $script:redrawSkipped = $true; return }
   $ui.DeviceList.Children.Clear()
   foreach ($d in $devices) { [void]$ui.DeviceList.Children.Add((New-DeviceRow $d)) }
   if (-not $devices.Count) {
@@ -559,6 +670,11 @@ function Show-DeviceList($Answer) {
   }
   $revoked = [int](Get-Field $result 'revoked')
   $ui.RevokedNote.Text = if ($revoked -gt 0) { "另有 $revoked 台已撤銷" } else { '' }
+  if ($script:nameNew -and $ui.DevicesView.Visibility -eq 'Visible') {
+    $row = @($ui.DeviceList.Children | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.Id -eq $script:nameNew }) | Select-Object -First 1
+    $script:nameNew = ''
+    if ($row) { Start-RenameEdit $row.Tag "✓ 配對好了：$($row.Tag.Label)。替它取個名字（例如「工作用 iPhone」），按 Enter 存。" }
+  }
 }
 function Update-DeviceList { [void](Start-DevicesCall 'devices' @() { param($a) Show-DeviceList $a }) }
 function Show-Devices {
@@ -569,6 +685,7 @@ function Show-Devices {
   if ($script:serverRunning) { Update-DeviceList }
 }
 function Show-Main {
+  $script:nameNew = ''
   $ui.DevicesView.Visibility = 'Collapsed'
   $ui.MainView.Visibility = 'Visible'
 }
@@ -690,6 +807,10 @@ $script:revokeId = ''
 $script:revokeLabel = ''
 $script:revokeButton = $null
 $script:redrawSkipped = $false
+$script:editing = $null
+$script:nameNew = ''
+$script:renameArgs = @()
+$script:renamePending = $false
 $devTimer = New-Object System.Windows.Threading.DispatcherTimer
 $devTimer.Interval = [TimeSpan]::FromMilliseconds(150)
 $devTimer.Add_Tick({ Complete-DevicesCall })
@@ -788,7 +909,9 @@ if ($Check) {
     if ($icon.Width -eq 16) { $loaded++ }
     $icon.Dispose()
   }
-  $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.Visibility)/$($ui.PairButton.IsEnabled)|note=$($ui.DevicesNote.Text)" } else { '' }
+  # 每一列名字那一行（改名中是輸入框的字）；名字的 base64url（CI 和 Node 的解法對照）。
+  $titles = @($ui.DeviceList.Children | Where-Object { $_.Tag -is [hashtable] } | ForEach-Object { "$($_.Child.Children[0].Children[0].Text)" }) -join '/'
+  $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.Visibility)/$($ui.PairButton.IsEnabled)|titles=$titles|editing=$(if ($script:editing) { $script:editing.Tag.Id })|namearg=$(ConvertTo-NameArg '我的 iPhone 😀')|note=$($ui.DevicesNote.Text)" } else { '' }
   Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity$devicesInfo"
   $script:exiting = $true
   $window.Close()
