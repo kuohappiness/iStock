@@ -1,4 +1,7 @@
 // 今日走勢圖（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：一張圖包含開、高、低、昨收、均價與量。
+// 手機（草稿 P09）：畫滿上層「走勢」那一格；左邊一排價格軸固定在漲停到跌停，只寫漲停（漲停紅底白字）、昨收、跌停（跌停綠底白字）
+// 三個價位，每個價位一條淡淡的橫格線，每個整點一條淡淡的直格線；現價是線最右端的兩層圓圈（實心小圓點外面一圈半透明的光環）；
+// 最高、最低標在線上，昨收寫在價格軸、不另外寫在右端，均價只畫線、不寫數字，開盤不另外標。以下是電腦版（和原本的手機）的樣子：
 // - 分時走勢線：高於昨收的部分紅、低於的綠，線和昨收之間填很淡的同色漸層；現價是線最右端的圓點。
 // - 圖上不寫「開、高、低、昨收、均價」這些字，只把數字放在對的位置：開盤那一點是空心小圓點；最高、最低標在那一點旁邊；
 //   昨收是一條點線、數字寫在右端；均價是一條淡白的細線、數字寫在線的右端。總量固定寫在右上角。
@@ -8,8 +11,8 @@
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
 import { formatLots, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
-import { AXIS_Y, geometry, TOTAL_Y, LEFT, mergePrice, minuteOf, PRICE_H, PRICE_TOP, RIGHT, SESSION_MINUTES, SVG_H, VOL_H, VOL_TOP } from './draw.ts';
-import type { Minute } from './draw.ts';
+import { DESK_DIMS, geometry, mergePrice, minuteOf, phoneDims, SESSION_MINUTES, SVG_H, TOTAL_Y } from './draw.ts';
+import type { Dims, Minute } from './draw.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
 /** 💡 整張圖最多多久重畫一次（毫秒）。 */
@@ -44,7 +47,9 @@ const toMinute = (b: Bar, id: InstrumentId): Minute => ({ m: minuteOf(b.start, i
 
 const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
+  const phone = context.layout === 'phone';
   root.classList.add('ic');
+  root.classList.toggle('ic-phone', phone);
   const n = ++uid;
   const svg = svgEl('svg', 'ic-svg');
   set(svg, { height: SVG_H, 'aria-hidden': 'true' });
@@ -73,7 +78,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
 
   const grid = svgEl('g', 'ic-grid', svg);
   const hours = [0, 60, 120, 180, 240].map((m) => ({ m, line: svgEl('line', '', grid), label: svgEl('text', 'ic-axis', svg) }));
-  hours.forEach((h, i) => { h.label.textContent = String(9 + i); });
+  hours.forEach((h, i) => { h.label.textContent = phone && i === 0 ? '09' : String(9 + i); });
   const volG = svgEl('g', 'ic-vols', svg);
   const refLine = svgEl('line', 'ic-ref', svg);
   const areaUp = svgEl('polygon', 'ic-area', svg);
@@ -86,7 +91,16 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   set(lineUp, { 'clip-path': `url(#ic-${n}-cup)` });
   set(lineDown, { 'clip-path': `url(#ic-${n}-cdown)` });
   const openDot = svgEl('circle', 'ic-open', svg);
+  const halo = svgEl('circle', 'ic-halo', svg);
   const dot = svgEl('circle', 'ic-dot', svg);
+  // 手機左邊的價格軸：漲停、昨收、跌停各一條橫格線與一格數字
+  const levels = (['up', 'ref', 'down'] as const).map((kind) => {
+    const line = svgEl('line', `ic-level ic-level-${kind}`, grid);
+    const box = svgEl('rect', `ic-axis-box ic-axis-box-${kind}`, svg);
+    const text = svgEl('text', `ic-axis-price ic-axis-price-${kind}`, svg);
+    return { kind, line, box, text };
+  });
+  if (!phone) for (const l of levels) { l.line.remove(); l.box.remove(); l.text.remove(); }
   const openLabel = svgEl('text', 'ic-label', svg);
   const highLabel = svgEl('text', 'ic-label', svg);
   const lowLabel = svgEl('text', 'ic-label', svg);
@@ -115,6 +129,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   let loaded = false;
   let token = 0;
   let width = 0;
+  let height = 0;
   let frame = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastDraw = 0;
@@ -136,38 +151,60 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    total.textContent = q?.volume === undefined ? '' : `總量 ${formatLots(q.volume)} 張`;
-    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y, 'text-anchor': 'end' });
-    root.classList.toggle('stale', q !== undefined && !q.live);
     width = root.clientWidth || width;
-    const g = width > 0 ? geometry(minutes, q?.referencePrice, width) : undefined;
+    // 手機畫滿那一格的高度（藏著時是 0：先不畫，顯示出來時 ResizeObserver 再叫）
+    if (phone) height = root.clientHeight || height;
+    const H = phone ? Math.max(1, height) : SVG_H;
+    const dims: Dims = phone ? phoneDims(H) : DESK_DIMS;
+    const RIGHT = dims.right;
+    total.textContent = q?.volume === undefined ? '' : `總量 ${formatLots(q.volume)} 張`;
+    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + (phone ? 3 : 0), 'text-anchor': 'end' });
+    root.classList.toggle('stale', q !== undefined && !q.live);
+    const ref = q?.referencePrice;
+    // 手機的上下範圍：漲停到跌停（不是股票的沒有漲跌停價，用昨收 ±10%）
+    const range = phone && ref !== undefined ? { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) } : undefined;
+    const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}) }) : undefined;
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
-    set(svg, { width: Math.max(1, width), viewBox: `0 0 ${Math.max(1, width)} ${SVG_H}` });
+    set(svg, { width: Math.max(1, width), height: H, viewBox: `0 0 ${Math.max(1, width)} ${H}` });
     for (const h of hours) {
-      const xv = LEFT + (h.m / SESSION_MINUTES) * (width - LEFT - RIGHT);
-      set(h.line, { x1: xv, x2: xv, y1: PRICE_TOP, y2: VOL_TOP + VOL_H });
-      set(h.label, { x: xv, y: AXIS_Y, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
+      const xv = dims.left + (h.m / SESSION_MINUTES) * (width - dims.left - RIGHT);
+      set(h.line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
+      set(h.label, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
     }
-    if (!g) return;
     const d = q?.priceDecimals ?? 2;
-    const ref = q?.referencePrice;
+    // 手機的價格軸：沒有成交時也畫（看得出離漲停、跌停多遠）
+    if (phone && range && ref !== undefined) {
+      const span = (range.hi - range.lo) || 1;
+      const yOf = g ? g.y : (p: number) => dims.priceTop + ((range.hi - p) / span) * dims.priceH;
+      const prices = { up: range.hi, ref, down: range.lo };
+      for (const l of levels) {
+        const yv = yOf(prices[l.kind]);
+        set(l.line, { x1: dims.left, x2: width - RIGHT, y1: yv, y2: yv });
+        l.text.textContent = formatPrice(prices[l.kind], d);
+        set(l.text, { x: dims.left - 7, y: yv + 4.5, 'text-anchor': 'end' });
+        set(l.box, { x: 2, y: yv - 9, width: dims.left - 6, height: 18, rx: 3 });
+      }
+    }
+    for (const l of levels) for (const e of [l.line, l.box, l.text]) e.classList.toggle('off', !range);
+    if (!g) return;
     // 上下分色：昨收以上用漲的顏色、以下用跌的
     set(clipUp, { x: 0, y: 0, width, height: Math.max(0, g.refY) });
-    set(clipDown, { x: 0, y: g.refY, width, height: Math.max(0, SVG_H - g.refY) });
+    set(clipDown, { x: 0, y: g.refY, width, height: Math.max(0, H - g.refY) });
     set(lineUp, { points: g.line });
     set(lineDown, { points: g.line });
     set(areaUp, { points: g.area });
     set(areaDown, { points: g.area });
     set(avgLine, { points: g.avgLine });
-    set(refLine, { x1: LEFT, x2: width - RIGHT, y1: g.refY, y2: g.refY });
-    refLine.classList.toggle('off', ref === undefined);
+    set(refLine, { x1: dims.left, x2: width - RIGHT, y1: g.refY, y2: g.refY });
+    // 手機的昨收是價格軸那一條橫格線
+    refLine.classList.toggle('off', ref === undefined || phone);
     // 量柱：數量變了才重建
     while (volG.childElementCount < g.bars.length) svgEl('rect', '', volG);
     while (volG.childElementCount > g.bars.length) volG.lastElementChild!.remove();
     g.bars.forEach((b, i) => {
       const r = volG.children[i]!;
-      set(r, { x: b.x - b.w / 2, y: VOL_TOP + VOL_H - b.h, width: b.w, height: b.h, class: `ic-vol ${b.dir}` });
+      set(r, { x: b.x - b.w / 2, y: dims.volTop + dims.volH - b.h, width: b.w, height: b.h, class: `ic-vol ${b.dir}` });
     });
     // 開盤：空心小圓點，數字寫在旁邊
     const ox = g.x(g.open.m), oy = g.y(g.open.price);
@@ -176,22 +213,29 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const lo = g.low, hi = g.high;
     // 最高寫在那一點的上面、最低寫在下面；開盤和最高或最低是同一點時不重複寫
     const hp = placeX(g.x(hi.m));
-    label(highLabel, formatPrice(hi.price, d), hp.x, Math.max(PRICE_TOP + 1, g.y(hi.price) - 5), hp.a, dirOf(hi.price, ref));
+    label(highLabel, formatPrice(hi.price, d), hp.x, Math.max(dims.priceTop + 1, g.y(hi.price) - 5), hp.a, dirOf(hi.price, ref));
     const lp = placeX(g.x(lo.m));
-    label(lowLabel, formatPrice(lo.price, d), lp.x, Math.min(PRICE_TOP + PRICE_H + 12, g.y(lo.price) + 13), lp.a, dirOf(lo.price, ref));
+    label(lowLabel, formatPrice(lo.price, d), lp.x, Math.min(dims.priceTop + dims.priceH + 12, g.y(lo.price) + 13), lp.a, dirOf(lo.price, ref));
     const openSame = (hi.m === g.open.m && hi.price === g.open.price) || (lo.m === g.open.m && lo.price === g.open.price);
-    openLabel.classList.toggle('off', openSame);
+    // 手機開盤不另外標
+    openLabel.classList.toggle('off', openSame || phone);
+    openDot.classList.toggle('off', phone);
     label(openLabel, formatPrice(g.open.price, d), ox, oy - 7, 'start', dirOf(g.open.price, ref));
     // 現價：線最右端的圓點
     const lx = g.x(g.last.m), ly = g.y(g.last.price);
-    set(dot, { cx: lx, cy: ly, r: 2.4 });
-    dot.classList.toggle('up', dirOf(g.last.price, ref) === 'up');
-    dot.classList.toggle('down', dirOf(g.last.price, ref) === 'down');
-    // 昨收的數字寫在點線右端（線的下面）；均價寫在均價線的右端，放不下就靠右寫在線的上面
-    let refY = Math.min(PRICE_TOP + PRICE_H + 12, g.refY + 12);
-    refLabel.classList.toggle('off', ref === undefined);
-    avgLabel.classList.toggle('off', g.avg === undefined);
-    if (g.avg !== undefined && avgOn) {
+    set(dot, { cx: lx, cy: ly, r: phone ? 3 : 2.4 });
+    // 手機：現價外面一圈半透明的光環（兩層圓圈，P03-F）
+    set(halo, { cx: lx, cy: ly, r: 7 });
+    halo.classList.toggle('off', !phone);
+    for (const e of [dot, halo]) {
+      e.classList.toggle('up', dirOf(g.last.price, ref) === 'up');
+      e.classList.toggle('down', dirOf(g.last.price, ref) === 'down');
+    }
+    // 昨收的數字寫在點線右端（線的下面）；均價寫在均價線的右端，放不下就靠右寫在線的上面（手機都不寫：昨收在價格軸、均價只畫線）
+    let refY = Math.min(dims.priceTop + dims.priceH + 12, g.refY + 12);
+    refLabel.classList.toggle('off', ref === undefined || phone);
+    avgLabel.classList.toggle('off', g.avg === undefined || phone);
+    if (g.avg !== undefined && avgOn && !phone) {
       const ay = g.y(g.avg);
       const room = width - lx > 56;
       const avgY = room ? ay + 4 : ay - 5;
@@ -199,7 +243,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       // 兩個數字上下太近（都在右邊）：昨收那個挪到點線上面或下面離遠一點
       if (Math.abs(avgY - refY) < 12) refY = avgY <= refY ? avgY + 12 : avgY - 12;
     }
-    if (ref !== undefined) label(refLabel, formatPrice(ref, d), width - RIGHT, refY, 'end', 'flat');
+    if (ref !== undefined && !phone) label(refLabel, formatPrice(ref, d), width - RIGHT, refY, 'end', 'flat');
   };
   const schedule = () => {
     if (frame || timer) return;
@@ -249,7 +293,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   prefListeners.add(applyPrefs);
   applyPrefs();
   const offStale = context.data.onStale(() => { if (current) load(current); });
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width) schedule(); }) : undefined;
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width || (phone && root.clientHeight !== height)) schedule(); }) : undefined;
   resize?.observe(root);
 
   return {

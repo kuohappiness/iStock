@@ -158,6 +158,9 @@ export interface Quote {
   trial: boolean;
   /** 成交價剛好在漲停（up）或跌停（down）：照參考價與升降單位算（股票才算，其他商品是 undefined）。 */
   limit?: 'up' | 'down';
+  /** 今天的漲停價、跌停價（照參考價與升降單位算；股票才有，其他商品沒有這兩個欄位）。 */
+  limitUp?: number;
+  limitDown?: number;
   /**
    * 這台收不收得到這一檔的即時成交（自選股第 2 段）：true 即時；false 伺服器沒拿到即時名額、沒人要，或這台沒訂它的推播，
    * 價格只有 30 分鐘一次的快照（自選股的列標出來）；undefined 還不知道（剛連上、還沒訂），或沒連上、不在盤中（收盤後、開盤前、

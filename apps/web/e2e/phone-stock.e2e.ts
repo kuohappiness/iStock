@@ -38,6 +38,12 @@ async function open(symbol: string): Promise<void> {
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
   await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, symbol);
 }
+/** 點上層或下層的分頁（已經是目前的就不動）。 */
+async function tab(label: string): Promise<void> {
+  const b = page.locator(`.phone-stock .pp-tab[data-tab="${label}"]`);
+  if (await b.getAttribute('aria-selected') !== 'true') await b.tap();
+  await page.waitForFunction((l) => document.querySelector(`.phone-stock .pp-tab[data-tab="${l}"]`)?.getAttribute('aria-selected') === 'true', label);
+}
 
 test('標題列：‹ 疊在股名左邊、代號、右邊的鈴鐺打開設提醒；成交價大字（小數小一號）、漲跌用三角形不寫 +／−', async () => {
   await open('A002');
@@ -61,16 +67,25 @@ test('標題列：‹ 疊在股名左邊、代號、右邊的鈴鐺打開設提�
   await dialog.waitFor({ state: 'hidden' });
 });
 
-test('今日走勢圖：走勢線、右上角的總量、昨收的數字、9～13 點的時間軸', async () => {
+test('今日走勢圖：價格軸固定在漲停到跌停，只標漲停、昨收、跌停；整點寫 09～13；現價兩層圓圈', async () => {
+  await tab('走勢');
   const chart = page.locator('.phone-stock [data-panel="intraday"]');
   await page.waitForFunction(() => (document.querySelector('.phone-stock .ic-line.up')?.getAttribute('points') ?? '').split(' ').length >= 2, undefined, { timeout: 10_000 });
   assert.match(await chart.locator('.ic-total').textContent() ?? '', /^總量 [\d,]+ 張$/);
-  assert.deepEqual(await chart.locator('.ic-axis').allTextContents(), ['9', '10', '11', '12', '13']);
-  const ref = await page.evaluate(() => {
-    const labels = [...document.querySelectorAll('.phone-stock .ic-muted')].map((t) => t.textContent);
-    return labels;
-  });
-  assert.ok(ref.some((t) => /^\d+\.\d\d$/.test(t ?? '')), '昨收的數字');
+  assert.deepEqual(await chart.locator('.ic-axis').allTextContents(), ['09', '10', '11', '12', '13']);
+  const axis = await page.evaluate(() => ['up', 'ref', 'down'].map((k) => {
+    const t = document.querySelector(`.phone-stock .ic-axis-price-${k}`) as SVGTextElement | null;
+    return { text: t?.textContent ?? '', y: Number(t?.getAttribute('y')), shown: t !== null && !t.classList.contains('off') };
+  }));
+  assert.ok(axis.every((a) => a.shown && /^\d+\.\d\d$/.test(a.text)), `三個價格都標出來：${JSON.stringify(axis)}`);
+  const [up, ref, down] = axis.map((a) => Number(a.text));
+  assert.ok(up! > ref! && ref! > down!, '漲停 > 昨收 > 跌停');
+  assert.ok(Math.abs(up! / ref! - 1.1) < 0.01 && Math.abs(down! / ref! - 0.9) < 0.01, '漲跌停約是昨收的 ±10%');
+  assert.ok(axis[0]!.y < axis[1]!.y && axis[1]!.y < axis[2]!.y, '由上到下：漲停、昨收、跌停');
+  assert.ok(axis[0]!.y >= 26, '漲停標籤不貼著上緣（使用者 2026-12-14）');
+  assert.equal(await chart.locator('.ic-halo:not(.off)').count(), 1, '現價外圈');
+  assert.equal(await chart.locator('.ic-dot').count(), 1, '現價內圈');
+  assert.equal(await chart.locator('.ic-avg-label:not(.off)').count(), 0, '手機不寫均價字');
   assert.equal(await chart.locator('.ic-empty').isVisible(), false);
   const width = (await chart.locator('svg').boundingBox())!.width;
   assert.equal(Math.round(width), 390, '畫滿整個寬度');
@@ -109,6 +124,7 @@ test('換檔列照自選股頁畫面上的順序（排序中就是排過的）',
 
 test('五檔（P03-F 的樣子）：委買、委賣總量與比例條；五列買量、買價、賣價、賣量，量是從中線往外的細線', async () => {
   await open('A001');
+  await tab('五檔');
   const book = page.locator('.phone-stock [data-panel="book"]');
   await page.waitForFunction(() => /^\d[\d,]*$/.test(document.querySelector('.phone-stock .bk-row.best .bk-bsize')?.textContent ?? ''), undefined, { timeout: 10_000 });
   assert.equal(await book.locator('.bk-row').count(), 5);
@@ -139,6 +155,7 @@ async function checkBook(book: Locator): Promise<void> {
 }
 
 test('K 線：週期列是文字（目前的用重點色加底線），「均線」收在「更多」裡；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
+  await tab('技術');
   const kline = page.locator('.phone-stock [data-panel="kline"]');
   assert.equal(await kline.locator('.kl-bar > button[aria-pressed="true"]').count(), 1);
   // 圖約 340px 寬、一根 K 棒一般 6px：看得到的範圍約 55 根；擠成一條線時是好幾百根
@@ -175,6 +192,7 @@ test('K 線：週期列是文字（目前的用重點色加底線），「均線
 });
 
 test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、還差多少 %、等待中；K 線上一條提醒線、軸上標價格；點一列打開那一條', async () => {
+  await tab('提醒');
   const panel = page.locator('.phone-stock [data-panel="stock-alerts"]');
   assert.equal(await panel.locator('.sa-title').textContent(), '到價提醒');
   await panel.locator('.sa-add').tap();
@@ -305,8 +323,9 @@ test('個股頁往右滑回自選股：拖的時候畫面跟著手指走、底�
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
 });
 
-test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上上下滑是捲頁面，不會把價格軸拉走（價格區間一直自動貼合 K 棒）', async () => {
+test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上上下滑不會把價格軸拉走，整頁也不捲（一個螢幕高）', async () => {
   await open('A001');
+  await tab('技術');
   const kline = page.locator('.phone-stock [data-panel="kline"]');
   const chart = kline.locator('.kl-chart');
   // 2 分 K（K 棒夠多才拖得動）
@@ -321,13 +340,44 @@ test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上
   await page.waitForTimeout(400);
   assert.equal(await onList(), false, '在 K 線上往右拖不回自選股');
   assert.ok(await edge() < before - 5, '拖到比較舊的 K 棒');
-  // 價格軸上往上滑：整頁往下捲
+  // 價格軸上往上滑：K 線不動、整頁不捲、還在個股頁
   const stock = page.locator('section.phone-stock');
-  const top = await stock.evaluate((e) => e.scrollTop);
+  const edgeBefore = await edge();
   const axis = { x: box.x + box.width - 15, y: box.y + box.height * 0.7 };
   await swipe(axis, { x: axis.x, y: axis.y - 150 });
   await page.waitForTimeout(400);
-  assert.ok(await stock.evaluate((e) => e.scrollTop) > top + 50, '頁面捲動了');
+  assert.equal(await stock.evaluate((e) => e.scrollTop), 0, '整頁不捲');
+  assert.equal(await edge(), edgeBefore, 'K 線沒有被拖動');
+  assert.equal(await onList(), false);
+});
+
+test('個股頁一個螢幕高：上層「走勢｜技術」、下層「提醒｜五檔｜分價」；選中的分頁只換顏色不加底線；放大圖示把一層變全版面、再點收回', async () => {
+  await open('A003');
+  const stock = page.locator('section.phone-stock');
+  assert.ok(await stock.evaluate((e) => e.scrollHeight <= e.clientHeight + 1), '整頁不用捲');
+  assert.deepEqual(await page.locator('.phone-stock .pp-upper .pp-tab').allTextContents(), ['走勢', '技術']);
+  assert.deepEqual(await page.locator('.phone-stock .pp-lower .pp-tab').allTextContents(), ['提醒', '五檔', '分價']);
+  await tab('走勢');
+  await tab('分價');
+  const on = page.locator('.phone-stock .pp-upper .pp-tab[aria-selected="true"]');
+  const style = await on.evaluate((e) => { const c = getComputedStyle(e); return { line: c.textDecorationLine, border: c.borderBottomWidth, shadow: c.boxShadow }; });
+  assert.deepEqual(style, { line: 'none', border: '0px', shadow: 'none' }, '選中的分頁不加底線');
+  // 分價：一列一個價位，現價那一列標出來
+  const pv = page.locator('.phone-stock [data-panel="price-volume"]');
+  await pv.locator('.pvp-row').first().waitFor({ state: 'visible', timeout: 10_000 });
+  assert.ok(await pv.locator('.pvp-row.cur').count() <= 1);
+  const upperH = (await page.locator('.phone-stock .pp-upper').boundingBox())!.height;
+  // 下層放大：上層只剩分頁列
+  await page.locator('.phone-stock .pp-lower .pp-expand').tap();
+  assert.equal(await page.locator('.phone-stock .pp-lower').getAttribute('class'), 'pp pp-lower pp-big');
+  assert.ok((await page.locator('.phone-stock .pp-upper').boundingBox())!.height < upperH / 3, '上層收起來');
+  assert.equal(await page.locator('.phone-stock [data-panel="intraday"]').isVisible(), false);
+  assert.ok(await stock.evaluate((e) => e.scrollHeight <= e.clientHeight + 1), '放大後也不用捲');
+  // 再點收回
+  await page.locator('.phone-stock .pp-lower .pp-expand').tap();
+  assert.equal(await page.locator('.phone-stock .pp-lower').getAttribute('class'), 'pp pp-lower');
+  assert.equal(await page.locator('.phone-stock [data-panel="intraday"]').isVisible(), true);
+  await tab('五檔');
 });
 
 test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {

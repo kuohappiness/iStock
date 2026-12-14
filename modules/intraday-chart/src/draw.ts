@@ -18,6 +18,25 @@ export const SVG_H = 182;
 export const LEFT = 12;
 export const RIGHT = 12;
 
+/** 圖裡各區的位置（像素）：價格區、量柱區、時間軸的字、左右留的空。 */
+export interface Dims { priceTop: number; priceH: number; volTop: number; volH: number; axisY: number; left: number; right: number }
+/** 電腦版（和原本的手機，草稿 P04）：固定 182 高。 */
+export const DESK_DIMS: Dims = { priceTop: PRICE_TOP, priceH: PRICE_H, volTop: VOL_TOP, volH: VOL_H, axisY: AXIS_Y, left: LEFT, right: RIGHT };
+/** 手機的左邊價格軸（漲停、昨收、跌停）的寬。 */
+export const PHONE_AXIS_W = 58;
+/**
+ * 手機（草稿 P09）：畫滿上層那一格的高度；左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15），
+ * 價格區約 2/3、量柱約 1/7，最底下是時間軸。
+ */
+export function phoneDims(height: number): Dims {
+  const h = Math.max(150, height);
+  const priceTop = 26;
+  const priceH = Math.round(h * 0.6);
+  const volTop = priceTop + priceH + 8;
+  const volH = Math.max(14, Math.round(h * 0.14));
+  return { priceTop, priceH, volTop, volH, axisY: Math.min(h - 4, volTop + volH + 15), left: PHONE_AXIS_W, right: 8 };
+}
+
 /** 一分鐘：開盤後第幾分鐘（09:00 是 0）與那一分鐘的價量。 */
 export interface Minute { m: number; open: number; high: number; low: number; close: number; volume: number }
 
@@ -53,12 +72,13 @@ export interface Geometry {
  * 算出圖上每樣東西的位置。minutes 要照分鐘排好、不重複；ref 是昨收（參考價）；width 是整張圖的寬。
  * 💡 均價用每分鐘的收盤價乘量加總、除以總量（成交金額不一定有）。
  */
-export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number): Geometry | undefined {
+export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number, options: { range?: { hi: number; lo: number }; dims?: Dims } = {}): Geometry | undefined {
   const first = minutes[0];
   const lastMin = minutes.at(-1);
   if (!first || !lastMin) return undefined;
-  const plotW = Math.max(1, width - LEFT - RIGHT);
-  const x = (m: number) => r1(LEFT + (Math.min(Math.max(m, 0), SESSION_MINUTES) / SESSION_MINUTES) * plotW);
+  const d = options.dims ?? DESK_DIMS;
+  const plotW = Math.max(1, width - d.left - d.right);
+  const x = (m: number) => r1(d.left + (Math.min(Math.max(m, 0), SESSION_MINUTES) / SESSION_MINUTES) * plotW);
   let pv = 0, vol = 0;
   const avgs: number[] = [];
   let hi = first, lo = first;
@@ -69,18 +89,20 @@ export function geometry(minutes: readonly Minute[], ref: number | undefined, wi
     if (k.high > hi.high) hi = k;
     if (k.low < lo.low) lo = k;
   }
-  let top = Math.max(hi.high, ref ?? hi.high, ...avgs);
-  let bottom = Math.min(lo.low, ref ?? lo.low, ...avgs);
+  // 手機：固定在漲停到跌停（超出的往外撐）；電腦：貼合最高、最低、昨收與均價
+  const range = options.range;
+  let top = range ? Math.max(range.hi, hi.high) : Math.max(hi.high, ref ?? hi.high, ...avgs);
+  let bottom = range ? Math.min(range.lo, lo.low) : Math.min(lo.low, ref ?? lo.low, ...avgs);
   if (top === bottom) { top += Math.max(1, top * 0.01); bottom -= Math.max(1, bottom * 0.01); }
-  const y = (p: number) => r1(PRICE_TOP + ((top - p) / (top - bottom)) * PRICE_H);
+  const y = (p: number) => r1(d.priceTop + ((top - p) / (top - bottom)) * d.priceH);
   const pts = minutes.map((k) => `${x(k.m)},${y(k.close)}`);
-  const refY = ref === undefined ? PRICE_TOP + PRICE_H : y(ref);
+  const refY = ref === undefined ? d.priceTop + d.priceH : y(ref);
   const area = `${pts.join(' ')} ${x(lastMin.m)},${refY} ${x(first.m)},${refY}`;
   const maxVol = Math.max(1, ...minutes.map((k) => k.volume));
   const w = 1;
   const bars = minutes.map((k, i) => {
     const prev = i > 0 ? minutes[i - 1]!.close : k.open;
-    return { x: x(k.m), w, h: r1(Math.max(k.volume > 0 ? 1 : 0, (k.volume / maxVol) * VOL_H)), dir: k.close > prev ? 'up' as const : k.close < prev ? 'down' as const : 'flat' as const };
+    return { x: x(k.m), w, h: r1(Math.max(k.volume > 0 ? 1 : 0, (k.volume / maxVol) * d.volH)), dir: k.close > prev ? 'up' as const : k.close < prev ? 'down' as const : 'flat' as const };
   });
   return {
     x, y, line: pts.join(' '), area, refY,

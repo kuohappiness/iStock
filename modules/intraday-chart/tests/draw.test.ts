@@ -56,3 +56,23 @@ test('開盤後第幾分鐘：台北 09:00 是 0、13:30 是 270', () => {
   assert.equal(minuteOf(at(9, 0), 'SIM:A001'), 0);
   assert.equal(minuteOf(at(13, 30), 'SIM:A001'), 270);
 });
+
+test('手機：價格軸固定在漲停到跌停（使用者 2026-12-14），漲停在價格區最上面、跌停在最下面、昨收在中間；左邊留價格軸的寬', async () => {
+  const { phoneDims } = await import('../src/draw.ts');
+  const dims = phoneDims(260);
+  const minutes = [k(0, 10000), k(30, 10100)];
+  const g = geometry(minutes, 10000, 390, { range: { hi: 11000, lo: 9000 }, dims })!;
+  assert.equal(g.y(11000), dims.priceTop);
+  assert.equal(g.y(9000), dims.priceTop + dims.priceH);
+  assert.equal(g.y(10000), dims.priceTop + dims.priceH / 2);
+  assert.equal(g.x(0), dims.left, '09:00 從價格軸右邊開始');
+  assert.equal(g.x(270), 390 - dims.right);
+  assert.ok(dims.priceTop >= 26, '漲停那一格離上面的分頁列留一點距離（使用者 2026-12-15）');
+  assert.ok(dims.volTop + dims.volH < dims.axisY && dims.axisY <= 260, '量柱、時間軸都在圖裡');
+});
+
+test('手機：沒有漲跌幅限制、超出 ±10% 的走勢照樣放得下（範圍往外撐）', () => {
+  const g = geometry([k(0, 10000), k(1, 12500, 1000, { high: 12600 })], 10000, 390, { range: { hi: 11000, lo: 9000 } })!;
+  assert.equal(g.y(12600), PRICE_TOP);
+  assert.equal(g.y(9000), PRICE_TOP + PRICE_H);
+});
