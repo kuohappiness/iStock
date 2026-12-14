@@ -42,3 +42,10 @@ test('時間軸的刻度：年寫 2026、月寫 3月、日寫 16，時分交給�
   assert.equal(tickLabel(sec, 3), null);
   assert.equal(chartDate(sec, '1d'), '2026/03/16 一');
 });
+
+test('還原 K 的價格是乘上因子的小數：先四捨五入到最小單位再寫，漲跌用四捨五入後的收盤相減', () => {
+  const prev = bar('2026-12-09', 0, 0, 1, 1, 1, 53493.9393939, 0);
+  const x = infoText(bar('2026-12-10', 0, 0, 48057.9545454545, 50126.515151515, 47000.49, 53590.151515151, 0), prev, 2, '1d', ID);
+  assert.deepEqual(x.prices, [{ label: '開', value: '480.58' }, { label: '高', value: '501.27' }, { label: '低', value: '470.00' }, { label: '收', value: '535.90' }]);
+  assert.deepEqual(x.change, { dir: 'up', diff: '0.96', pct: '+0.18%' });
+});
