@@ -120,6 +120,18 @@ jobs:
       - run: node tools/toolchain.mjs install node pnpm >> "$GITHUB_PATH"
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
+      # 暫時（改善第 14 項的證據，送審前拿掉）：rollover.test.ts 修前、修後在 Windows 各連跑 20 次。
+      - name: 暫時：rollover 修前、修後各 20 次
+        run: |
+          git fetch --depth=1 origin main
+          git show FETCH_HEAD:apps/server/tests/rollover.test.ts > apps/server/tests/rollover-before.test.ts
+          for v in before after; do
+            f=apps/server/tests/rollover.test.ts; [ $v = before ] && f=apps/server/tests/rollover-before.test.ts
+            fail=0
+            for i in $(seq 1 20); do node --test "$f" > "$RUNNER_TEMP/r.txt" 2>&1 || { fail=$((fail+1)); grep -E "^✖|rollover.*:[0-9]+:[0-9]+\)" "$RUNNER_TEMP/r.txt" | head -3; }; done
+            echo "ROLLOVER $v: $fail/20 failed"
+          done
+          rm apps/server/tests/rollover-before.test.ts
       - run: pnpm test
       - run: pnpm check
       # 骨架第 2 段的裝置探針：在使用者的 Windows 電腦上跑之前，先在這裡跑一次它的測試（連線重設、路徑比對容易和 Linux 不同）。
