@@ -133,6 +133,7 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
   /** 拖過了：放開時那一下不算點名稱。 */
   let swallowClick = false;
   let sliding = false;
+  let disposed = false;
   const targets = () => [middle, ...actions.moving()];
   const place = (dx: number, animate: boolean) => {
     for (const el of targets()) {
@@ -147,6 +148,8 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
   };
   const onMove = (e: PointerEvent) => {
     if (!drag || e.pointerId !== drag.id) return;
+    // 滑鼠在列外放開（沒收到 pointerup）、沒按著又移回來：不算拖（審查 5）
+    if (e.pointerType === 'mouse' && e.buttons === 0) { drag = undefined; if (element.classList.contains('dragging')) { element.classList.remove('dragging'); place(0, true); } return; }
     const dx = e.clientX - drag.x0;
     if (!drag.on) {
       if (Math.abs(dx) < DRAG_SLOP) return;
@@ -184,6 +187,7 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
     const w = element.clientWidth || 1;
     place(-dir * w, true);
     await settle();
+    if (disposed) return; // 滑的期間面板關掉了：不換（審查 5）
     const moved = actions.step(dir);
     place(moved ? dir * w : 0, false);
     // 讓新的位置先畫上去，再滑回中間
@@ -227,6 +231,7 @@ export function createGroupRow(actions: GroupRowActions): GroupRow {
       if (on) place(0, false);
     },
     dispose() {
+      disposed = true;
       element.removeEventListener('pointerdown', onDown);
       element.removeEventListener('pointermove', onMove);
       element.removeEventListener('pointerup', onUp);
