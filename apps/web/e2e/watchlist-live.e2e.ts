@@ -112,13 +112,13 @@ const rowsLive = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr
 })));
 /** 每一列都即時、都沒有標示。 */
 const allLive = async () => { const rows = await rowsLive(); return rows.length > 0 && rows.every((r) => r.realtime === 'true' && r.snap === ''); };
-/** 這台自己訂了逐筆的（正在看的個股、最近看過、預先載入）：那一檔一定是即時的。 */
+/** 這台自己訂了逐筆的（正在看的個股、最近看過）：那一檔一定是即時的。預先載入的不算（見 preloaded）。 */
 const ownLive = () => new Set(sent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose !== 'watchlist' && m.purpose !== 'preload').flatMap((m) => m.instruments as string[]));
 /**
  * 滑鼠停在某一列上預先拿的（preload）：排在名額的最後面，即時或快照看名額，兩種都對。
  * 電腦版編輯時群組管理會加寬、改高，點完按鈕滑鼠可能剛好停在列上（電腦版第 3 段）。
  */
-const preloaded = () => new Set(sent.filter((m) => m.type === 'subscribe' && m.purpose === 'preload').flatMap((m) => m.instruments as string[]));
+const preloaded = () => new Set(sent.filter((m) => (m.type === 'subscribe' || m.type === 'resume') && m.purpose === 'preload').flatMap((m) => m.instruments as string[]));
 const rowIds = () => wl().locator('tbody tr').evaluateAll((trs) => trs.map((tr) => (tr as HTMLElement).dataset.instrument));
 
 async function waitFor(cond: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
@@ -179,7 +179,11 @@ test('WL-2-3 不是即時的列有標示（「快照 10:xx」）；改成即時�
     const pre = preloaded();
     const ids = await rowIds();
     const rows = await rowsLive();
-    return rows.every((r, i) => (own.has(ids[i]!) ? r.realtime === 'true' && r.snap === '' : pre.has(ids[i]!) || (r.realtime === 'false' && /^快照( \d\d:\d\d)?$/.test(r.snap))))
+    return rows.every((r, i) => {
+      const live = r.realtime === 'true' && r.snap === '';
+      const snap = r.realtime === 'false' && /^快照( \d\d:\d\d)?$/.test(r.snap);
+      return own.has(ids[i]!) ? live : pre.has(ids[i]!) ? live || snap : snap;
+    })
       && rows.filter((r) => r.snap).length >= 8;
   };
   await waitFor(marked, `沒有即時的每一列標出「快照 10:xx」（${JSON.stringify(await rowsLive())}）`);
