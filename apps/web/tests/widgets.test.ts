@@ -20,12 +20,14 @@ test('WL-3-3 報價面板與手機版面的程式裡沒有自選股的規則：�
   assert.doesNotMatch(phone, /\bcenter\b/, '手機版面不直接拿資料中心（交給面板的是 deps）');
 });
 
-test('說明書：自選股模組把 ☆ 交給個股的標題列、備註交給標題下面（第 4 段），載入時機都寫了', () => {
+test('說明書：自選股模組把備註開關與 ☆ 交給個股的標題列、備註交給標題下面（第 4 段；開關是手機草稿 P09），載入時機都寫了', () => {
   const manifest = JSON.parse(readFileSync(new URL('modules/watchlist/manifest.json', repo), 'utf8'));
   assert.deepEqual(manifest.provides.widgets, [
+    { id: 'note-toggle', title: '備註開關', slot: 'instrumentActions' },
     { id: 'star', title: '加入自選股', slot: 'instrumentActions' },
     { id: 'note', title: '備註', slot: 'instrumentNote' },
   ]);
+  assert.ok(manifest.activation.includes('widget:note-toggle'));
   assert.ok(manifest.activation.includes('widget:star'));
   assert.ok(manifest.activation.includes('widget:note'));
 });

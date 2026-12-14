@@ -92,8 +92,8 @@ async function deskTab(name: string): Promise<void> {
 
 test('WL-1-1 手機：編輯時勾 3 檔按「移到…」、當場新增一組放進去，重新整理後兩組的內容和伺服器的一樣；勾選、把手都在，沒有 ×', async () => {
   const { page } = phone;
-  await page.locator('.tabbar [data-tab="search"]').tap();
-  await page.locator('.phone-edit').waitFor({ state: 'visible' });
+  await page.locator('.wl-grow-edit').tap();
+  await page.locator('.wl-grow-editing').waitFor({ state: 'visible' });
   const first = pwl().locator('tbody tr').first();
   assert.equal(await first.locator('.wl-check').isVisible(), true, '左邊有勾選圈');
   assert.equal(await first.locator('.wl-handle').isVisible(), true, '右邊有把手');
@@ -122,12 +122,12 @@ test('WL-1-1 手機：編輯時勾 3 檔按「移到…」、當場新增一組�
   await page.reload();
   await page.waitForSelector('.phone-list tbody tr[data-instrument="SIM:A006"]', { timeout: 15_000 });
   assert.deepEqual(await ids(pwl()), S('A001', 'A004', 'A006'));
-  await page.locator('.tabbar [data-tab="list"]').tap();
+  await page.locator('.wl-grow-name').tap();
   const sheet = page.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
   await sheet.locator('button[role=option]', { hasText: '持有' }).tap();
   await until(() => ids(pwl()), (v) => same(v, S('A002', 'A003', 'A005')), '「持有」和伺服器一樣');
-  await page.locator('.tabbar [data-tab="list"]').tap();
+  await page.locator('.wl-grow-name').tap();
   await sheet.locator('button[role=option]', { hasText: '自選股' }).tap();
   await until(() => ids(pwl()), (v) => same(v, S('A001', 'A004', 'A006')), '換回自選股');
 });
@@ -236,7 +236,7 @@ test('WL-1-3 移到：目標群組放不下（500 檔滿了）時一檔都不加
 
 test('WL-1-6 手機：照幅度排好後「存成這個順序」，另一台收到的順序一樣；另一台先改過時被擋、拿到最新清單、畫面有提示', async () => {
   const { page } = phone;
-  assert.equal(await page.locator('.phone-edit').isHidden(), true, '重新整理過，不在編輯');
+  assert.equal(await page.locator('.wl-grow-editing').isHidden(), true, '重新整理過，不在編輯');
   assert.equal(await pwl().locator('.wl-sortbar').isHidden(), true, '沒在排序時沒有「存成這個順序」');
   await pwl().locator('.wl-sort[data-sort="pct"]').tap();
   await pwl().locator('.wl-sortbar').waitFor({ state: 'visible' });
@@ -313,13 +313,13 @@ test('等著移除的時候拖曳排序：伺服器收下新的順序（藏著�
 const code = (id: string) => id.split(':')[1]!;
 /** 手機進入編輯（底部的搜尋鈕）、離開編輯（「完成」）。 */
 async function phoneEdit(on: boolean): Promise<void> {
-  if (on) await phone.page.locator('.tabbar [data-tab="search"]').tap();
-  else await phone.page.locator('.phone-edit-done').tap();
-  await phone.page.locator('.phone-edit').waitFor({ state: on ? 'visible' : 'hidden' });
+  if (on) await phone.page.locator('.wl-grow-edit').tap();
+  else await phone.page.locator('.wl-grow-done').tap();
+  await phone.page.locator('.wl-grow-editing').waitFor({ state: on ? 'visible' : 'hidden' });
 }
-/** 手機換到某個群組（底部的「自選股 ▾」）。 */
+/** 手機換到某個群組（底部的群組列）。 */
 async function phoneGroup(name: string): Promise<void> {
-  await phone.page.locator('.tabbar [data-tab="list"]').tap();
+  await phone.page.locator('.wl-grow-name').tap();
   const sheet = phone.page.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
   await sheet.locator('button[role=option]', { hasText: name }).tap();

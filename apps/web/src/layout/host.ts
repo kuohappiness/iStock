@@ -14,6 +14,8 @@ export interface HostDeps {
   center: DataCenter;
   links: Links;
   recorder: PerfRecorder;
+  /** 外殼的代號搜尋（PanelContext.search）。 */
+  search?: () => void;
 }
 
 export interface MountedPanel {
@@ -83,6 +85,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           key,
           ...(tab ? { tab } : {}),
           ...(place ? { place } : {}),
+          ...(deps.search ? { search: deps.search } : {}),
           ...(fixed ? { fixed } : {}),
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },

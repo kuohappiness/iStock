@@ -8,7 +8,7 @@
   import { pushStatus, enablePush, sendTestPush } from '../push.ts';
   import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
   import type { Appearance, FontChoice, Mode } from '../appearance.ts';
-  import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
+  import { activeTheme, appearance, dropped, isPhoneLayout, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
   import { phoneTrades, setPhoneTrades } from '../phone-prefs.ts';
   import { setTopSearch, topSearch } from '../top-prefs.ts';
@@ -28,7 +28,7 @@
   let theme = $state(activeTheme());
   let droppedCount = $state(dropped());
   const refreshLook = () => { look = appearance(); theme = activeTheme(); droppedCount = dropped(); };
-  const values = $derived(computeTokens(theme, look));
+  const values = $derived(computeTokens(theme, look, { phone: isPhoneLayout() }));
   const problems = $derived(contrastProblems(values));
   const darkThemes = themes().filter((t) => t.scheme === 'dark');
   const lightThemes = themes().filter((t) => t.scheme === 'light');

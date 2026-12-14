@@ -1,0 +1,19 @@
+/* 分價（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：一價一列、橫條代表張數，現價那一列用重點色底 */
+.pv-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; font-variant-numeric: tabular-nums; }
+.pvp-head, .pvp-row { display: grid; grid-template-columns: 5.5em 1fr 4.5em; align-items: center; gap: var(--space-md); padding: 0 var(--space-xl); }
+.pvp-head { flex: none; height: 28px; color: var(--muted); font-size: var(--fs-sm); border-bottom: 1px solid var(--line-soft); }
+.pvp-h-price, .pvp-h-vol { text-align: right; }
+.pvp-h-note { justify-self: start; padding: 0 var(--space-xs); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: calc(var(--fs-sm) * 0.9); line-height: 1.3; }
+.pvp-rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2xs) 0; }
+.pvp-row { height: 26px; font-size: var(--fs-md); }
+.pvp-price { text-align: right; color: var(--flat); }
+.pvp-price[data-dir="up"] { color: var(--up); }
+.pvp-price[data-dir="down"] { color: var(--down); }
+.pvp-bar { height: 8px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.pvp-vol { text-align: right; color: var(--muted); }
+.pvp-row.cur { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pvp-row.cur .pvp-bar { background: var(--accent); }
+.pvp-row.cur .pvp-vol { color: var(--text-strong); }
+.pvp-empty { padding: var(--space-xl); color: var(--muted); font-size: var(--fs-sm); text-align: center; }
+.pvp-empty[hidden] { display: none; }
+.stale .pvp-price { color: var(--stale); }

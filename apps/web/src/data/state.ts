@@ -152,6 +152,7 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
 /** subscribed：有即時訂閱。沒有的話價格來自快照（畫面標出是幾點幾分的）。 */
 /** realtime：這台收不收得到這一檔的即時成交（自選股第 2 段，資料中心照伺服器的 mode 算），不知道是 undefined；沒給時自己訂了逐筆的算 true。 */
 export function toQuote(q: QuoteState, info: { name: string; priceDecimals: number; kind?: string; tickRule?: string } | undefined, live: boolean, subscribed: boolean, realtime?: boolean): Quote {
+  const limits = limitsOf(q.referencePrice, info);
   const limit = limitOf(q.last, q.referencePrice, info);
   const isRealtime = realtime ?? (subscribed ? true : undefined);
   return {
@@ -159,6 +160,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
+    ...(limits ? limits : {}),
     ...(isRealtime === undefined ? {} : { realtime: isRealtime }),
   };
 }
@@ -168,10 +170,15 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
  * 其他商品（ETF、權證、指數）的漲跌幅規定不一樣，不算；升降單位的規則認不得也不算。
  */
 export function limitOf(last: number | undefined, reference: number | undefined, info: { kind?: string; tickRule?: string } | undefined): 'up' | 'down' | undefined {
-  if (last === undefined || reference === undefined || info?.kind !== 'stock' || !info.tickRule) return undefined;
-  let limits: { limitUp: number; limitDown: number };
-  try { limits = limitPrices(tickRule(info.tickRule), reference); } catch { return undefined; }
+  const limits = limitsOf(reference, info);
+  if (last === undefined || !limits) return undefined;
   return last >= limits.limitUp ? 'up' : last <= limits.limitDown ? 'down' : undefined;
+}
+
+/** 漲停、跌停價（股票才算，規則同 limitOf）；算不出來是 undefined。 */
+export function limitsOf(reference: number | undefined, info: { kind?: string; tickRule?: string } | undefined): { limitUp: number; limitDown: number } | undefined {
+  if (reference === undefined || info?.kind !== 'stock' || !info.tickRule) return undefined;
+  try { return limitPrices(tickRule(info.tickRule), reference); } catch { return undefined; }
 }
 
 // ---- 逐筆 ----

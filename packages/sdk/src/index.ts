@@ -158,6 +158,9 @@ export interface Quote {
   trial: boolean;
   /** 成交價剛好在漲停（up）或跌停（down）：照參考價與升降單位算（股票才算，其他商品是 undefined）。 */
   limit?: 'up' | 'down';
+  /** 今天的漲停價、跌停價（照參考價與升降單位算；股票才有，其他商品沒有這兩個欄位）。 */
+  limitUp?: number;
+  limitDown?: number;
   /**
    * 這台收不收得到這一檔的即時成交（自選股第 2 段）：true 即時；false 伺服器沒拿到即時名額、沒人要，或這台沒訂它的推播，
    * 價格只有 30 分鐘一次的快照（自選股的列標出來）；undefined 還不知道（剛連上、還沒訂），或沒連上、不在盤中（收盤後、開盤前、
@@ -447,6 +450,11 @@ export interface PanelContext<Element = object> {
    * 請版面換到放得下那一種形狀的排法。面板不認得版面怎麼排（docs/tasks/desktop-layout.md 第 3 段第 3 點）。
    */
   readonly place?: PanelPlace;
+  /**
+   * 打開外殼的代號搜尋（選了切到那一檔、也可以按 ＋ 加進自選股）。手機自選股頁群組列的放大鏡與編輯時的「搜尋…加入」用
+   * （docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）；外殼沒有搜尋時是 undefined。
+   */
+  readonly search?: () => void;
   /**
    * 固定看哪一檔（電腦版的版面才有；手機是 undefined）：面板可以不跟著連動群組換、固定看一檔（電腦版第 5 段，第二張 K 線點股名換股）。
    * 存在版面裡這個面板的參數，每台裝置各記；版面不認得面板為什麼要固定。

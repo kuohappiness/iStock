@@ -178,9 +178,9 @@ export async function pairedPage(browser: Browser, server: E2EServer, options: B
 /** 從自選股的輸入框加幾檔（一次貼進去）。 */
 export async function addToWatchlist(page: Page, symbols: string[]): Promise<void> {
   const input = page.locator('[data-panel="watchlist"][data-link="A"] .wl-add input').first();
-  // 手機：從底部快捷列的「搜尋／編輯」進入編輯，加完按「完成」
+  // 手機：從群組列的編輯圖示進入編輯，加完按「完成」
   const phone = await page.locator('.tabbar').count() > 0;
-  if (phone) await page.locator('.tabbar [data-tab="search"]').click();
+  if (phone) await page.locator('.wl-grow-edit').click();
   // 電腦：加入的輸入框只在編輯時出現（電腦版第 3 段）：從「⋯」進入編輯，加完按「完成」
   const wl = page.locator('[data-panel="watchlist"][data-link="A"]').first();
   const desk = !phone && !(await input.isVisible());
@@ -189,7 +189,7 @@ export async function addToWatchlist(page: Page, symbols: string[]): Promise<voi
   await input.press('Enter');
   const last = symbols.at(-1)!;
   await page.waitForSelector(`[data-panel="watchlist"] tr[data-instrument="SIM:${last}"]`, { timeout: 30_000 });
-  if (phone) await page.locator('.phone-edit-done').click();
+  if (phone) await page.locator('.wl-grow-done').click();
   if (desk) await wl.locator('.wl-edit').click();
 }
 

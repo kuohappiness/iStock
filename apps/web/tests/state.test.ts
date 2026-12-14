@@ -177,3 +177,12 @@ test('漲停、跌停：股票照參考價的 10% 往內取到升降單位；其
   assert.equal(limitOf(undefined, 8600, stock), undefined);
   assert.equal(limitOf(9460, undefined, stock), undefined);
 });
+
+test('報價帶著漲停、跌停價（手機今日走勢圖左邊的價格軸）：股票才有，參考價 86.00 是 94.60 與 77.40', async () => {
+  const { toQuote } = await import('../src/data/state.ts');
+  const q = { instrument: 'SIM:X', referencePrice: 8600, last: 8700, open: 8600, high: 8700, low: 8600, volume: 1, dataTs: undefined, streamed: false, trial: false } as never;
+  const stock = toQuote(q, { name: 'x', priceDecimals: 2, kind: 'stock', tickRule: 'tw-stock' }, true, true);
+  assert.deepEqual([stock.limitUp, stock.limitDown], [9460, 7740]);
+  const etf = toQuote(q, { name: 'x', priceDecimals: 2, kind: 'etf', tickRule: 'tw-etf' }, true, true);
+  assert.deepEqual([etf.limitUp, etf.limitDown], [undefined, undefined]);
+});

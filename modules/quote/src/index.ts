@@ -8,8 +8,9 @@ import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sd
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
-  // 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：標題列（左邊留給外殼的「‹」）是股名、代號與右邊的鈴鐺；
-  // 下面是大字、細字體的成交價（小數小一號），右邊上下兩行是漲跌點數（用三角形標方向、不寫 +／−）與漲跌幅。
+  // 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁，草稿 P09）：標題列（左邊留給外殼的「‹」）是股名、代號，
+  // 右邊是別的模組放的小元件（備註開關、☆）與鈴鐺；下面左邊是細字體、漲跌色的成交價（小數小一號），外面一個漲跌色的細框，
+  // 框的正下方一行是漲跌點數（用三角形標方向、不寫 +／−）與漲跌幅；右邊是備註（instrumentNote 放在價格框右邊，和價格框一樣高）。
   // 開高低、參考價、量、時間看今日走勢圖與頂端一行，手機不另外列。
   const phone = context.layout === 'phone';
   root.classList.add('qt');
@@ -27,12 +28,15 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     alert.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16.5V11a6 6 0 0 1 9-5.2"/><path d="M17 11v5.5l1.5 2h-15"/><path d="M9 21a2 2 0 0 0 4 0"/><path class="qt-bell-plus" d="M19 2.5v6M16 5.5h6"/></svg>';
   } else alert.textContent = '設提醒';
   alert.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
-  const noteRow = el('div', 'qt-note');
+  const noteRow = phone ? document.createElement('div') : el('div', 'qt-note');
+  if (phone) noteRow.className = 'qt-note';
   const noteWidgets = context.widgets('instrumentNote', noteRow);
   const priceRow = el('div', 'qt-price-row');
-  const last = el('span', 'qt-last num', priceRow);
+  const priceBox = phone ? el('div', 'qt-left', priceRow) : priceRow;
+  const last = el('span', 'qt-last num', priceBox);
   last.setAttribute('data-testid', 'quote-last');
-  const changeBox = phone ? el('div', 'qt-change', priceRow) : priceRow;
+  const changeBox = phone ? el('div', 'qt-change', priceBox) : priceRow;
+  if (phone) priceRow.append(noteRow);
   const diff = el('span', 'qt-diff num', changeBox);
   const pct = el('span', 'qt-pct num', changeBox);
   const grid = el('dl', 'qt-grid');

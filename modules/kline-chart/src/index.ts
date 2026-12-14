@@ -26,6 +26,7 @@ import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, Micros, MinuteInt
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { chartDate, infoText, tickLabel } from './info.ts';
+import { axisTime, blend, createPressBox, pressInfo, referenceClose } from './press.ts';
 import { lineGroup, lineLabel, linesSetting, loadLines, MAX_LINES, paramOk, saveLines, warmupFor } from './lines.ts';
 import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
@@ -126,6 +127,9 @@ const lockListeners = new Set<(on: boolean) => void>();
 const timeScaleLock = (on: boolean) => ({ fixRightEdge: on, rightOffset: on ? 0 : 4 });
 /** 手機最多放大到一根 K 棒 40px（一般 6px）。 */
 const PHONE_MAX_BAR_SPACING = 40;
+/** 長按多久才出那一塊（毫秒，和圖表庫開十字線追蹤的時間一樣）與按住時手指可以偏多少（px）。 */
+const LONG_PRESS = 240;
+const HOLD_SLOP = 8;
 /** 電腦版成交量那一格佔 K 線那一格的比例（💡 草稿 P07 約 1：5）。 */
 const VOLUME_STRETCH = 0.2;
 type PanelSettings = Record<string, { chosen: string; used: number }>;
@@ -604,10 +608,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : { tickMarkFormatter: (time: Time, kind: number) => (typeof time === 'number' ? tickLabel(time, kind) : null) }) },
     crosshair: { mode: CrosshairMode.Normal },
     // 電腦版：時間軸寫中文的月（3月），十字線的時間標籤和左上角資訊列同一種寫法（草稿 P07）；手機照舊
-    ...(phone ? {} : {
-      // 有 K 棒的格子寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）
-      localization: { timeFormatter: (time: Time) => (typeof time === 'number' ? chartDate(realTime(time), chosen.interval) : String(time)) },
-    }),
+    // 有 K 棒的格子寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）；手機寫日期加時刻（12/14 09:40），日 K 以上只寫日期（press.ts）
+    localization: { timeFormatter: (time: Time) => (typeof time !== 'number' ? String(time) : phone ? axisTime(realTime(time), chosen.interval) : chartDate(realTime(time), chosen.interval)) },
     // 價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面；電腦版第 4 段起電腦版也一樣）。
     // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動、換股時新的那一檔可能整片在區間外），所以兩版都不讓價格軸被拖；
     // 手機上下拖交給頁面捲動，左右拖、兩指縮放、滾輪照樣看歷史。
@@ -652,6 +654,34 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     info.append(ohlc, legend);
     holder.append(info, volLabel);
   } else holder.append(legend);
+  // 手機：長按看那一根（press.ts）；圖表庫的追蹤模式在長按時出十字線，下一次點才收掉，「關閉」直接收
+  const press = phone ? createPressBox(() => { held = false; chart.clearCrosshairPosition(); pointed = undefined; renderLegend(); }) : undefined;
+  if (press) holder.append(press.element);
+  // 只有長按才出那一塊（圖表庫輕點也會出十字線，那時不出）：按住 LONG_PRESS 毫秒、手指沒移開才算；下一次按下就收起來
+  let held = false;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  let holdFrom: { x: number; y: number } | undefined;
+  const stopHold = () => { if (holdTimer !== undefined) clearTimeout(holdTimer); holdTimer = undefined; };
+  const onTouchStart = (e: TouchEvent) => {
+    if (!press || press.element.contains(e.target as Node)) return;
+    stopHold();
+    held = false;
+    renderPress();
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0]!;
+    holdFrom = { x: t.clientX, y: t.clientY };
+    holdTimer = setTimeout(() => { holdTimer = undefined; held = true; renderPress(); }, LONG_PRESS);
+  };
+  const onTouchMove = (e: TouchEvent) => {
+    const t = e.touches[0];
+    if (holdTimer !== undefined && holdFrom && t && Math.hypot(t.clientX - holdFrom.x, t.clientY - holdFrom.y) > HOLD_SLOP) stopHold();
+  };
+  if (press) {
+    holder.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    holder.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
+    holder.addEventListener('touchend', stopHold, { passive: true, capture: true });
+    holder.addEventListener('touchcancel', stopHold, { passive: true, capture: true });
+  }
   // 換 rightOffset 會把畫面跳回最新一根：正在看舊的 K 棒（位置 < 0）時，換完捲回原處
   const onLock = (on: boolean) => {
     lockRight = on;
@@ -748,6 +778,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
     slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
     for (const x of extra) x.series.applyOptions({ color: lineColor(c, x.line) });
+    // 手機：十字線在時間軸上的標籤用看起來半透明的重點色（疊在圖的底色上），不要太重（使用者 2026-12-15）
+    if (phone) chart.applyOptions({ crosshair: { vertLine: { labelBackgroundColor: blend(c.accent, c.background, 0.45) } } });
   };
   paint();
 
@@ -900,6 +932,16 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       return item;
     }));
     if (info) renderInfo(at);
+    if (press) renderPress();
+  }
+  /** 手機長按那一塊：十字線指到一根時寫那一根，沒指時收起來。 */
+  function renderPress() {
+    const id = current;
+    const at = pointed;
+    const bar = at !== undefined ? bars[at] : undefined;
+    if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
+    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id));
+    press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
   function renderInfo(at: number) {
@@ -1146,6 +1188,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (!id) return;
     const my = ++token;
     status.textContent = '';
+    // 換檔、換週期（或重拿）：長按那一塊先收起來，不要在新資料到之前還寫舊的那一根（審查 6）
+    if (press?.shown) { held = false; chart.clearCrosshairPosition(); press.hide(); }
     const want = chosen;
     // 日、週、月多要範圍以前的幾根給線暖機（分 K 不給，docs/tasks/ma-lines.md 3.5）
     const need = isMinuteMode(want) ? 0 : warmupFor(lines, infos);
@@ -1333,6 +1377,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       tags.dispose();
       head?.dispose();
       infoResize?.disconnect();
+      stopHold();
       unwatchQuote();
       themeWatcher.disconnect();
       offLines();

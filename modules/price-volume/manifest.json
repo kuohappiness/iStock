@@ -1,0 +1,21 @@
+{
+  "manifest": 0,
+  "id": "istock.price-volume",
+  "name": "分價",
+  "version": "0.1.0",
+  "description": "一檔今天每個成交價各成交了幾張：一價一列，由高到低，現在的成交價那一列標出來",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["panel:price-volume"],
+  "requires": [
+    { "type": "bar", "v": 0, "mode": "history" },
+    { "type": "bar", "v": 0, "mode": "live" },
+    { "type": "trade", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "panels": [
+      { "id": "price-volume", "title": "分價", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}

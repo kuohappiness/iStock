@@ -1,10 +1,10 @@
 // 手機自選股的表頭與每一列（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）：
-// - 四欄：股名／代號（最左邊今天的 K 棒）、走勢簡圖、成交價、幅度；欄位區往左滑才出現漲跌、成交量，股名那一欄固定不動。
+// - 四欄：股名／代號（最左邊今天的 K 棒）、成交價、幅度、走勢簡圖（最右邊）；欄位區往左滑才出現漲跌、成交量，股名那一欄固定不動。
 // - 點欄位名稱排序（sort.ts）：正在排序的那一欄欄名換成重點色、旁邊一個實心小三角形。
 // - 跳價：成交價底下閃一條紅或綠的細線、走勢簡圖的圓點外加光環，過一下就消失（index.ts 管時間）。
 // - 漲停、跌停：成交價那一格整格填滿漲停（紅）、跌停（綠）的底色，字反白；幅度只寫數字，不寫「漲停」。
 // - 最後一筆是試撮（開盤、收盤前的集合競價，或盤中暫緩撮合）：代號旁邊一個「試撮」小標籤，價格還不是真的成交。
-// - 數字用一般字型（系統字）的等寬數字，不用等寬字型（0 不帶點、比較好讀）。
+// - 整頁同一種字型：數字用一般字型（系統字）的等寬數字，不用等寬字型（0 不帶點、比較好讀）；成交價、幅度不加粗（使用者 2026-12-14）。
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
 // - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
@@ -48,9 +48,10 @@ export interface PhoneRow {
 
 const COLUMNS: { key: SortKey | null; label: string; cls: string; sortLabel?: string }[] = [
   { key: 'symbol', label: '股名', cls: 'wl-c-name', sortLabel: '代號' },
-  { key: null, label: '走勢', cls: 'wl-c-spark' },
   { key: 'last', label: '成交', cls: 'wl-c-last num' },
   { key: 'pct', label: '幅度', cls: 'wl-c-pct num' },
+  // 走勢簡圖放在最右邊（使用者 2026-12-14）
+  { key: null, label: '走勢', cls: 'wl-c-spark' },
   { key: 'diff', label: '漲跌', cls: 'wl-c-diff num wl-c-more' },
   { key: 'volume', label: '量', cls: 'wl-c-vol num wl-c-more', sortLabel: '成交量' },
 ];
@@ -155,7 +156,7 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   const pct = cell('wl-c-pct num');
   const diff = cell('wl-c-diff num wl-c-more');
   const volume = cell('wl-c-vol num wl-c-more');
-  tr.append(nameCell, sparkCell, lastCell, pct, diff, volume);
+  tr.append(nameCell, lastCell, pct, sparkCell, diff, volume);
   return { id, tr, name, bell, note, trial, lastCell, last, pct, diff, volume, mini };
 }
 

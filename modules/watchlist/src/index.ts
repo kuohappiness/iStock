@@ -5,8 +5,8 @@
 // 多選、移除可復原、移到／複製到、貼一串代號、排序存檔（docs/tasks/watchlist-editing.md 第 1 段）：規則在 edit-core.ts（一套核心），
 // 這裡是兩層薄薄的操作：手機在編輯時每列左邊勾選圈、右邊把手、底部動作列（沒有 ×）；電腦 Ctrl／Shift 點選、Delete 鍵、右鍵選單。
 // 手機（PanelContext.layout 是 phone；docs/plans/ui-design.md〈手機版（談定的樣子）〉）：每一列換成 phone.ts 的樣子（K 棒、走勢簡圖、
-// 排序、往左滑看更多欄位），群組按鈕列與加入的輸入框只在編輯時出現；換群組由外殼的「自選股 ▾」叫 command('groups') 打開群組清單，
-// 「搜尋／編輯」叫 command('edit')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
+// 排序、往左滑看更多欄位），最上面是群組列（group-row.ts：左右滑換群組、點名稱打開群組清單、放大鏡、編輯圖示），
+// 群組管理與加入的輸入框只在編輯時出現；外殼離開自選股頁時叫 command('done')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
 // 備註與群組摘要（第 4 段）：列上的小記號與編輯框在 note.ts（右鍵、長按的選單多一項「備註…」），摘要的算法在 summary.ts，
 // 手機「自選股 ▾」的群組清單每組一行，清單開著時跟著成交更新。
 // 自動群組（第 5 段）：別的模組提供的唯讀群組（WatchlistAccess.autoGroups()）排在一般群組後面；看的是自動群組時沒有勾選、把手、×、
@@ -29,9 +29,11 @@ import { rowDrag } from './drag.ts';
 import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-core.ts';
 import type { TransferMode } from './edit-core.ts';
 import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
+import { createGroupRow } from './group-row.ts';
 import { createGroupTools, reasonText } from './groups.ts';
 import { createNoteEditor, setNoteMark } from './note.ts';
 import { createNoteLine } from './note-line.ts';
+import { createNoteToggle } from './note-toggle.ts';
 import { createStar } from './star.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
@@ -208,7 +210,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   hbar.append(thumb);
   const empty = document.createElement('p');
   empty.className = 'wl-empty';
-  empty.textContent = phone ? '還沒有自選股：在上面輸入代號加入。' : '還沒有自選股：用上面的搜尋（Ctrl+K）加入。';
+  empty.textContent = phone ? '還沒有自選股：點右上角的編輯圖示加入。' : '還沒有自選股：用上面的搜尋（Ctrl+K）加入。';
   scroller.append(table, empty);
   // 手機排序中：「存成這個順序」把畫面上的順序存成群組的順序（第 1 段第 6 點）
   const sortBar = document.createElement('div');
@@ -234,6 +236,31 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   // 自動群組那一行放在表頭外面：手機不在編輯時表頭整個藏起來，這一行照樣看得到
   root.append(head, autoBar.element, ...(phone ? [sortBar] : []), scroller, ...(phone ? [] : [keys]), foot);
   if (phone) root.append(hbar);
+  /** 換到某一組（群組列、群組清單、電腦版的群組名稱都走這裡）。 */
+  const showGroup = (id: string) => {
+    groupId = id;
+    context.watchlist.setCurrent(id);
+    core.clear();
+    renderTabs();
+    scroller.scrollTop = 0;
+    renderRows();
+  };
+  // 手機最上面的群組列（group-row.ts）
+  const groupRow = phone ? createGroupRow({
+    list: () => openGroups(),
+    step: (dir) => {
+      const groups = shownGroups(context.watchlist);
+      const next = groups[groups.findIndex((g) => g.id === groupId) + dir];
+      if (!next) return false;
+      showGroup(next.id);
+      return true;
+    },
+    edit: () => setEditing(true),
+    done: () => setEditing(false),
+    ...(context.search ? { search: context.search } : {}),
+    moving: () => [autoBar.element, sortBar, scroller],
+  }) : undefined;
+  if (groupRow) root.prepend(groupRow.element);
 
   let groupId: string | undefined;
   // ---- 電腦版的設定：排列與要顯示的欄位（desk-prefs.ts，每台裝置各記；同一頁的自選股面板一起換）----
@@ -336,9 +363,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       // 電腦版：選著的那一組名稱後面寫檔數（草稿 P07；用樣式畫，不算進名稱）
       b.dataset.count = String(g.items.length);
       if (isAuto(g)) { b.classList.add('wl-tab-auto'); b.title = '自動更新的群組'; }
-      b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); core.clear(); renderTabs(); scroller.scrollTop = 0; renderRows(); });
+      b.addEventListener('click', () => showGroup(g.id));
       return b;
     }));
+    const at = groups.findIndex((g) => g.id === groupId);
+    groupRow?.render(groups[at]?.name ?? '自選股', Math.max(0, at), groups.length);
     // 電腦版群組放不下時那一行可以捲（第 3 段第 1 輪查核 M1）：選著的那一組捲進來看得到
     // （自己算捲多少，不用 scrollIntoView：那會連外面的版面一起捲）
     const chosen = phone ? null : tabs.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -842,6 +871,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     root.classList.toggle('editing', editing);
     editButton.textContent = editing ? '完成' : '編輯';
     editButton.setAttribute('aria-pressed', String(editing));
+    groupRow?.setEditing(editing);
     if (editing) tools.render();
     fitEditing();
     clearInterval(liveTimer);
@@ -963,12 +993,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.addEventListener('click', () => {
         sheet.close();
         if (g.id === groupId) return;
-        groupId = g.id;
-        context.watchlist.setCurrent(g.id);
-        core.clear();
-        renderTabs();
-        scroller.scrollTop = 0;
-        renderRows();
+        showGroup(g.id);
       });
       return b;
     }));
@@ -1047,6 +1072,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       window.removeEventListener('pointerup', onTouchEnd, true);
       window.removeEventListener('pointercancel', onTouchEnd, true);
       sheet.remove();
+      groupRow?.dispose();
       // 拖到一半關掉：放開時不要再重畫（會重新訂報價，之後沒人退；再審）
       renderLater = false;
       unwatch();
@@ -1079,4 +1105,4 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
 export const panels = { watchlist: createWatchlist };
 /** ☆ 加入自選股（第 3 段）：個股的標題列放的小元件。 */
-export const widgets = { star: createStar, note: createNoteLine };
+export const widgets = { star: createStar, note: createNoteLine, 'note-toggle': createNoteToggle };

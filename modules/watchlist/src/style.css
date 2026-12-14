@@ -73,7 +73,7 @@
 /* ---- 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）---- */
 /* 手機整頁捲動（外殼的 .phone-page）：面板本身用 clip 不用 hidden，底部的動作列與復原的提示才黏得住畫面底部（sticky 找的是會捲動的那一層） */
 .wl.wl-phone { position: relative; overflow: clip; }
-/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組用底部的「自選股 ▾」，編輯從「搜尋／編輯」進來 */
+/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組、編輯都在最上面的群組列（.wl-grow） */
 .wl-phone .wl-head { display: none; }
 .wl-phone.editing .wl-head { display: flex; border-bottom-color: var(--line-soft); }
 .wl-phone .wl-bar .wl-tabs { display: none; }
@@ -85,13 +85,13 @@
 /* 表的寬度寫死成各欄加起來（走勢簡圖的寬度由 index.ts 照畫面寬度算），比畫面寬的部分就是往左滑才看到的欄位 */
 .wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 72px) + 6px + 86px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
 .wl-phone-table .wl-c-name { width: 130px; }
-.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); }
+.wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); padding-left: 6px; }
 .wl-phone-table .wl-c-last { width: 86px; padding-right: 5px; }
 .wl-phone-table .wl-c-pct { width: 96px; padding-right: 12px; }
 .wl-phone-table .wl-c-diff { width: 76px; }
 .wl-phone-table .wl-c-vol { width: 84px; padding-right: 12px; }
 .wl-phone-table th, .wl-phone-table td { padding: 0; border-bottom: 1px solid var(--line-soft); overflow: hidden; }
-.wl-phone-table th { height: 44px; box-shadow: none; background: var(--bg); font-size: calc(var(--fs-sm) * 0.92); letter-spacing: 1px; vertical-align: middle; border-bottom-color: var(--line-soft); }
+.wl-phone-table th { height: 44px; box-shadow: none; background: var(--bg); font-size: calc(var(--fs-md) + 3px); letter-spacing: 0.5px; vertical-align: middle; border-bottom-color: var(--line-soft); }
 .wl-phone-table th.wl-c-name { padding-left: 24px; }
 .wl-phone-table td { height: 51px; vertical-align: middle; }
 /* 股名那一欄固定：表頭的那一格在左上角，蓋在兩個方向捲動的內容上面 */
@@ -119,8 +119,8 @@
 /* 數字用一般字型的等寬數字（.num 預設是等寬字型，這裡蓋掉）：比較大、比較粗，一眼讀得到 */
 .wl-phone-table td.num, .wl-phone .wl-code { font-family: var(--font-ui); }
 .wl-phone .wl-code { font-size: calc(var(--fs-sm) + 1px); }
-.wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-strong); }
-.wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-strong); }
+.wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-normal); }
+.wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-normal); }
 /* 漲停、跌停：成交價那一格整格填滿漲停、跌停的顏色，字反白（不再整列淡淡的底色）；手機、電腦與設定頁的預覽共用
    「快照 10:30」的小字與跳價的細線也換成反白的顏色，不然壓在紅綠底上看不到 */
 .wl-table tr[data-limit="up"] td.wl-c-last { background: var(--limit-up); color: var(--on-limit); }
@@ -142,6 +142,8 @@
 .wl-candle [hidden], .wl-spark [hidden] { display: none; }
 .wl-candle[data-empty] *, .wl-spark[data-empty] * { display: none; }
 .wl-ref-tick { stroke: var(--muted); stroke-width: 1; }
+/* 手機：昨收是橫過 K 棒那一格的虛線（每一列同一把 ±10% 的尺） */
+.wl-phone .wl-ref-tick { stroke-dasharray: 2 2; }
 .wl-wick { stroke-width: 1; }
 .wl-candle[data-dir="up"] .wl-wick { stroke: var(--up); }
 .wl-candle[data-dir="up"] .wl-body { fill: var(--up); }
@@ -283,7 +285,20 @@
 .wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); border: none; border-radius: var(--radius-sm); background: var(--selected-bg); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
 .wl-note-line[hidden] { display: none; }
 .wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
-.wl-note-line-phone { min-height: 32px; }
+/* 手機個股頁（草稿 P09）：價格框右邊一個灰色細框（和價格框一樣粗細、一樣高 56 px），灰字靠左、最多兩行；沒寫過是虛線框「＋ 寫備註」；收起來時留空 */
+.wl-note-line.wl-note-line-phone { box-sizing: border-box; height: 56px; margin: 0; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: calc(var(--radius-md) * 2); background: none; color: var(--muted); font-size: var(--fs-sm); line-height: 1.4; text-align: left; overflow: hidden; }
+.wl-note-line-phone .wl-note-line-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.wl-note-line.wl-note-line-phone.empty { display: flex; align-items: center; justify-content: center; padding: 0 var(--space-md); border-style: dashed; }
+.wl-note-line.wl-note-line-phone.off { visibility: hidden; }
+/* 備註開關（note-toggle.ts）：開著是重點色加淡色底、收起來是灰色；收起來而且有備註時右上角一個重點色的小圓點 */
+.wl-nt { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: calc(var(--radius-md) * 2.5); background: none; color: var(--muted); -webkit-tap-highlight-color: transparent; }
+.wl-nt[hidden] { display: none; }
+.wl-nt svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.wl-nt.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+@media (hover: hover) { .wl-nt:hover { background: none; color: var(--text); } .wl-nt.on:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); } }
+.wl-nt:not(.has) .wl-nt-lines { display: none; }
+.wl-nt-dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); display: none; }
+.wl-nt.has:not(.on) .wl-nt-dot { display: block; }
 /* ---- 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：唯讀，上方一行「複製成一般群組」 ---- */
 .wl-auto-bar { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-md); color: var(--muted); font-size: var(--fs-sm); border-bottom: 1px solid var(--line-soft); }
 .wl-auto-bar[hidden] { display: none; }
@@ -432,3 +447,28 @@
 .wl-h:not(.editing) .wl-desk-table .wl-edit-cell { display: none; }
 .wl-h.editing .wl-desk-table .wl-edit-cell { display: flex; justify-content: center; width: auto; }
 .wl-h .wl-empty { padding: var(--space-md) var(--space-xl); }
+
+/* ---- 手機最上面的群組列（group-row.ts，草稿 P09）：放大鏡｜群組名稱 ▾ 與小圓點｜編輯圖示；編輯時換成搜尋加入與「完成」 ---- */
+/* 捲清單時黏在最上面（會捲動的是外殼的整頁；面板是 overflow: clip，不會變成捲動的那一層） */
+.wl-grow { position: sticky; top: 0; z-index: 4; height: 44px; flex: none; overflow: hidden; border-bottom: 1px solid var(--line-soft); background: var(--bg); touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.wl-grow-normal, .wl-grow-editing { position: relative; display: flex; align-items: center; height: 100%; }
+.wl-grow-normal[hidden], .wl-grow-editing[hidden] { display: none; }
+.wl-grow-icon { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--text); -webkit-tap-highlight-color: transparent; }
+.wl-grow-icon[hidden] { visibility: hidden; display: inline-flex; }
+.wl-grow-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .wl-grow-icon:hover { background: none; color: var(--text-strong); } }
+.wl-grow-middle { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; will-change: transform; }
+.wl-grow-name { display: inline-flex; align-items: center; gap: var(--space-2xs); max-width: 100%; min-height: 0; padding: 0 var(--space-sm); border: none; border-radius: 0; background: none; color: var(--text-strong); font-size: calc(var(--fs-md) + 2px); font-weight: var(--weight-strong); line-height: 1.2; -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) { .wl-grow-name:hover { background: none; } }
+.wl-grow-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-grow-caret { flex: none; width: 10px; height: 10px; fill: var(--muted); }
+.wl-grow-dots { display: flex; align-items: center; gap: 5px; height: 5px; }
+.wl-grow-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--line); transition: width var(--flash-duration) ease-out; }
+.wl-grow-dots i.on { width: 14px; border-radius: 3px; background: var(--accent); }
+.wl-grow-dots i.more { transform: scale(0.6); }
+.wl-grow-editing { gap: var(--space-md); padding: 0 var(--space-sm) 0 var(--space-xl); }
+.wl-grow-add { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-sm); min-height: 34px; color: var(--muted); text-align: left; border-color: var(--line); }
+.wl-grow-add[hidden] { visibility: hidden; display: flex; }
+.wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
