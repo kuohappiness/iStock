@@ -102,9 +102,16 @@ test('到價提醒的推播（第一批 4b）：service worker 照 tag 合成一
   // 反斜線開頭的網址瀏覽器會解成別的網站：改開首頁。
   await deliver({ kind: 'alert', title: 'SIM 甲', body: '漲到 10.00', tag: 'alert:a1:2026-12-01', url: '/\\evil.example/x', eventId: 42 });
   // waitForFunction 不等非同步的條件：自己輪詢。
+  // 等不到時寫出卡在哪一步（CI 偶發一次「等不到：通知」，雲端重現不出來）：收到時間記下了就是推播進了 service worker、卡在顯示通知；
+  // 沒記下就是推播沒送進去。
+  const state = () => page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const receipts = (await caches.has('push-receipts')) ? (await (await caches.open('push-receipts')).keys()).map((r) => new URL(r.url).pathname) : [];
+    return { permission: Notification.permission, active: registration?.active?.state ?? null, waiting: registration?.waiting !== null, installing: registration?.installing !== null, receipts };
+  }).catch((error: unknown) => String(error));
   const until = async (check: () => Promise<boolean>, what: string) => {
     const end = Date.now() + 10_000;
-    while (!(await check())) { if (Date.now() > end) throw new Error(`等不到：${what}`); await page.waitForTimeout(100); }
+    while (!(await check())) { if (Date.now() > end) throw new Error(`等不到：${what}（${JSON.stringify(await state())}）`); await page.waitForTimeout(100); }
   };
   await until(async () => (await shown()).length > 0, '通知');
   assert.deepEqual(await shown(), [{ tag: 'alert:a1:2026-12-01', url: '/' }]);

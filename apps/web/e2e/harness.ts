@@ -244,6 +244,13 @@ export async function unlinkKlines(page: Page): Promise<void> {
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-link[aria-pressed="true"]').length === 0);
 }
 
+/**
+ * 電腦版：等版面排好再量位置。進出編輯版面時，頂端一行下面那一條在下一個 microtask 才插進去，
+ * 版面自己的 ResizeObserver 要到下一個畫面才照新的高度重排（畫出來之前就排好，看不到跳動）；
+ * 這中間量到的是舊的位置（橫式時下面那一列低了那一條的高度，電腦版第 3 段 DL-3-3 在 CI 偶發失敗的原因）。
+ */
+export const afterLayout = (page: Page): Promise<void> => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done, 0))));
+
 /** 電腦版：寫著這個名字的分頁標籤（只比名字，不算旁邊的數字，例如「到價提醒 3」）。 */
 export const tabLocator = (page: Page, title: string) =>
   page.locator('.dv-tab').filter({ has: page.locator('.dv-default-tab-content', { hasText: new RegExp(`^${title}$`) }) });

@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Page, Route } from 'playwright';
 import { formatPrice } from '@istock/sdk';
-import { addDesktopPanel, addToWatchlist, alertTabCount, at, closeTab, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols, tabLocator } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, afterLayout, alertTabCount, at, closeTab, launchBrowser, pairedPage, showTab, simTrades, startServer, symbols, tabLocator } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const };
@@ -52,6 +52,8 @@ async function sideSash(p: Page): Promise<{ x: number; y: number }> {
 }
 /** 用滑鼠把一個分頁標籤拖到某一點；放開前回報有沒有亮出落點。 */
 async function dragTab(p: Page, title: string, to: { x: number; y: number }): Promise<boolean> {
+  // 剛按鎖頭進編輯版面時，版面下一個畫面才排好（harness 的 afterLayout）
+  await afterLayout(p);
   const tab = (await tabLocator(p, title).boundingBox())!;
   await p.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
   await p.mouse.down();
