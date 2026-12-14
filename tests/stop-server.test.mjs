@@ -2,7 +2,7 @@
 // 查服務、停止服務換成記下指令的假的；Windows 上另外真的跑一次 .cmd 與面板的 -Check（沒有的服務名稱，不動到任何服務）。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -129,6 +129,70 @@ test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('installer/istock-panel.ps1 -View Devices：開著時列出裝置、產生配對碼（配對鈕收起來）；關著時配對不能按、不列裝置；-Snapshot 畫得出 PNG', windowsOnly, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'istock-panel-devices-'));
+  try {
+    for (const [state, expected] of [['Running', '|devices=2|code=K7MP 4QRW|pair=Collapsed/True|'], ['Stopped', '|devices=0|code=|pair=Visible/False|']]) {
+      const png = join(dir, `${state}.png`);
+      const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Preview', state, '-View', 'Devices', '-Snapshot', png], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.ok(result.stdout.includes(expected), `${state}：${result.stdout}\n${result.stderr}`);
+      const bytes = readFileSync(png);
+      assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
+      assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 真的在背景跑 istock-devices.cmd（換成假的，印固定的 JSON）：面板放在有中文與空格的資料夾，讀得到回應、照順序呼叫、不像的回應不顯示。
+test('installer/istock-panel.ps1 -View Devices -Check：背景呼叫 istock-devices.cmd、讀回應；中文與空格的路徑也行；壞的回應不顯示配對碼', windowsOnly, () => {
+  const root = mkdtempSync(join(tmpdir(), 'istock-panel-async-'));
+  const base = join(root, '安裝 測試');
+  try {
+    mkdirSync(join(base, 'installer'), { recursive: true });
+    cpSync(join(REPO, 'installer', 'istock-panel.ps1'), join(base, 'installer', 'istock-panel.ps1'));
+    cpSync(join(REPO, 'assets', 'icons'), join(base, 'assets', 'icons'), { recursive: true });
+    const fake = [
+      '@echo off',
+      'echo %*>>"%~dp0calls.txt"',
+      'if "%1"=="devices" if "%ISTOCK_FAKE%"=="down" (echo {"ok":false,"error":"server down"}& exit /b 1)',
+      // paired：第二次讀清單時多一台配對時間晚於拿到配對碼（issued 4000）的裝置。
+      'if "%1"=="devices" if "%ISTOCK_FAKE%"=="paired" if exist "%~dp0listed.txt" (echo {"ok":true,"result":{"devices":[{"id":"bbbbbbbbbbbbbbbbbb","label":"New Pad","paired":"12/14 09:01","pairedMs":5000,"lastSeen":"now"},{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}& exit /b 0)',
+      'if "%1"=="devices" echo.>"%~dp0listed.txt"',
+      'if "%1"=="devices" echo {"ok":true,"result":{"devices":[{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}',
+      'if "%1"=="pair" if "%ISTOCK_FAKE%"=="bad" (echo {"ok":true,"result":{"code":"K7MP4QRW","seconds":0,"issued":4000}}& exit /b 0)',
+      'if "%1"=="pair" echo {"ok":true,"result":{"code":"K7MP4QRW","seconds":287,"until":"09:05","issued":4000}}',
+      '',
+    ].join('\r\n');
+    writeFileSync(join(base, 'installer', 'istock-devices.cmd'), fake);
+    const calls = join(base, 'installer', 'calls.txt');
+    const run = (mode) => {
+      rmSync(calls, { force: true });
+      rmSync(join(base, 'installer', 'listed.txt'), { force: true });
+      const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(base, 'installer', 'istock-panel.ps1'), '-Preview', 'Running', '-View', 'Devices', '-Check'], { cwd: root, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ISTOCK_FAKE: mode } });
+      assert.equal(result.status, 0, `${mode}：${result.stdout}\n${result.stderr}`);
+      return { out: result.stdout, calls: readFileSync(calls, 'utf8').trim().split(/\r?\n/).map((line) => line.trim()) };
+    };
+    const ok = run('ok');
+    assert.deepEqual(ok.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
+    assert.ok(ok.out.includes('|devices=1|code=K7MP 4QRW|pair=Collapsed/True|note=每台裝置各要一組'), ok.out);
+    const bad = run('bad');
+    assert.deepEqual(bad.calls, ['devices --service istock', 'pair --service istock']);
+    assert.ok(bad.out.includes('|devices=1|code=|pair=Visible/True|note=配對碼的回應不對'), bad.out);
+    const down = run('down');
+    assert.deepEqual(down.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
+    assert.ok(down.out.includes('|devices=0|code=K7MP 4QRW|'), down.out);
+    // 配好了：配對碼收起來、配對鈕回來、寫出新的那台。
+    const paired = run('paired');
+    assert.deepEqual(paired.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
+    assert.ok(paired.out.includes('|devices=2|code=|pair=Visible/True|note=✓ 配對好了：New Pad'), paired.out);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
