@@ -166,10 +166,11 @@ test('5-15 手機的畫面大小：一次一頁，點自選股的一列換到個
     await p.locator('.phone-stock .phone-back').tap();
     await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden, null, { timeout: 5000 });
     assert.equal(await stock.isHidden(), true);
-    // 頂端一行：連上、行情正常時寫「即時」與台北時間；上方沒有導覽列與搜尋鈕
+    // 頂端：連上、行情正常時什麼都不顯示、不佔一行、不寫時間（使用者 2026-12-14）；上方沒有導覽列與搜尋鈕
     await p.waitForFunction(() => document.querySelector('.pt-status')?.getAttribute('data-tone') === 'ok', null, { timeout: 15_000 });
-    assert.equal(await p.locator('.pt-text').textContent(), '即時');
-    assert.match(await p.locator('.pt-clock').textContent() ?? '', /^\d\d:\d\d:\d\d$/);
+    assert.equal(await p.locator('.pt-status').isVisible(), false, '正常連線不顯示');
+    assert.equal(await p.locator('.pt-clock').count(), 0, '手機不寫時間');
+    assert.ok((await p.locator('.topbar.phone-top').boundingBox())!.height <= 16, '頂端只留讓出狀態列的高度');
     assert.equal(await p.locator('.topbar .nav, .topbar .search-open').count(), 0);
     // 底部快捷列：五格一樣寬、一樣高；「大盤」還沒做好，灰掉不能點；目前的頁面只換顏色
     const tabs = await p.locator('.tabbar .tab').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return { tab: (el as HTMLElement).dataset.tab, w: Math.round(r.width), h: Math.round(r.height), bg: getComputedStyle(el).backgroundColor } }));

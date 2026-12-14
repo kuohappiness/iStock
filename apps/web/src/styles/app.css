@@ -221,8 +221,14 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 /* 手機的底部留白交給快捷列（它自己讓出主畫面指示條） */
 .app.app-phone { padding-bottom: 0; }
 
-/* 手機頂端一行：左邊留給加權指數（還沒接），右邊是連線狀態與時間。平常不搶眼，斷線用紅字。 */
-.topbar.phone-top { flex-wrap: nowrap; gap: var(--space-md); padding-top: calc(env(safe-area-inset-top) + var(--space-xs)); padding-bottom: var(--space-xs); border-bottom: none; background: var(--bg); font-size: var(--fs-sm); min-height: 30px; }
+/* 手機頂端：平常不佔一行（只留讓出狀態列的高度），正常連線不顯示任何東西、不寫時間（手機本來就看得到時間；使用者 2026-12-14）。
+   連線有狀況時，右上角浮出一個小標籤蓋在頁面上（不把頁面往下推）：斷線紅字、連線中與行情重連中用提醒色（過 1.5 秒還在才出現，開 App 時的「連線中」不閃一下）。
+   左邊留給加權指數（還沒接）。 */
+.topbar.phone-top { position: relative; flex-wrap: nowrap; gap: var(--space-md); padding-top: calc(env(safe-area-inset-top) + var(--space-xs)); padding-bottom: 0; border-bottom: none; background: var(--bg); font-size: var(--fs-sm); min-height: 0; }
+.phone-top .pt-status { position: absolute; top: 100%; right: max(var(--space-md), env(safe-area-inset-right)); z-index: 21; padding: var(--space-xs) var(--space-lg); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel); }
+.phone-top .pt-status[data-tone="ok"], .phone-top .pt-status[data-tone="quiet"] { display: none; }
+.phone-top .pt-status[data-tone="warn"] { animation: pt-late 0s 1.5s both; }
+@keyframes pt-late { from { visibility: hidden; } to { visibility: visible; } }
 @media (any-pointer: coarse) { .topbar.phone-top { padding-top: calc(env(safe-area-inset-top) + 12px); } }
 .pt-index { flex: 1; min-width: 0; }
 .pt-status { display: inline-flex; align-items: center; gap: var(--space-sm); color: var(--muted); white-space: nowrap; }

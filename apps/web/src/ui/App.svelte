@@ -114,8 +114,9 @@
         dispose = layout.dispose;
       });
     }
-    tick();
-    const timer = setInterval(tick, 1000);
+    // 時間只有電腦版的頂端一行寫（手機不寫：手機本來就看得到時間，使用者 2026-12-14）
+    if (!phone) tick();
+    const timer = phone ? undefined : setInterval(tick, 1000);
     // 到價的提示（alert-toast.ts）：手機從底部快捷列上方浮出；電腦浮在左下角（到價提醒那一頁的上面），「查看」切到那一檔與那一頁
     const toast = createAlertToast({
       alerts: center.alerts,
@@ -168,7 +169,6 @@
     <span class="pt-status" role="status" aria-label="連線狀態" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
       <span class="pt-dot" aria-hidden="true"></span>
       <span class="pt-text">{top.text}</span>
-      {#if top.clock}<span class="pt-clock num">{clock}</span>{/if}
     </span>
     <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
   </header>
