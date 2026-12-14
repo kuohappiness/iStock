@@ -49,7 +49,9 @@ async function pick(symbol: string): Promise<void> {
 /** 等某一張畫好：那一檔、那個週期（data-*）。 */
 async function shows(k: Locator, instrument: string, interval?: string, minBars = 10): Promise<void> {
   const handle = await chartOf(k).elementHandle();
-  await page.waitForFunction(([el, id, iv, n]) => el!.getAttribute('data-instrument') === id && Number(el!.getAttribute('data-bars')) > n && (!iv || el!.getAttribute('data-interval') === iv),
+  // data-interval 是選了的週期，data-shown-mode 是畫好的（資料還在路上時不一樣；查核 R6-S1）
+  await page.waitForFunction(([el, id, iv, n]) => el!.getAttribute('data-instrument') === id && Number(el!.getAttribute('data-bars')) > n
+    && (!iv || (el!.getAttribute('data-interval') === iv && (el!.getAttribute('data-shown-mode') ?? '').replace('+adj', '') === iv)),
     [handle, instrument, interval, minBars] as const, { timeout: 30_000 });
 }
 /** 在 k 那一張點股名、打代號挑那一檔（固定看它）。 */

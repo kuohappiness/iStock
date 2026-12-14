@@ -819,6 +819,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     holder.setAttribute('aria-label', `K 線圖：${id} ${name}，${chosen.label}${chosen.adjusted ? '（還原權息）' : ''}，${bars.length} 根`);
     holder.dataset.instrument = id;
     holder.dataset.interval = chosen.interval;
+    // 畫好的週期（data-interval 是選了的，資料還在路上時兩個不一樣；查核 R6-S1）
+    holder.dataset.shownMode = shown.split('|')[1] ?? '';
     holder.dataset.adjusted = String(chosen.adjusted);
     holder.dataset.bars = String(bars.length);
     // 圖上的格數（同步對齊時含空的格子，第 5 段的測試讀：同步中的幾張一樣多）
