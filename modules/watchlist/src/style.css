@@ -285,7 +285,20 @@
 .wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); border: none; border-radius: var(--radius-sm); background: var(--selected-bg); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
 .wl-note-line[hidden] { display: none; }
 .wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
-.wl-note-line-phone { min-height: 32px; }
+/* 手機個股頁（草稿 P09）：價格框右邊一個灰色細框（和價格框一樣粗細、一樣高 56 px），灰字靠左、最多兩行；沒寫過是虛線框「＋ 寫備註」；收起來時留空 */
+.wl-note-line.wl-note-line-phone { box-sizing: border-box; height: 56px; margin: 0; padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: calc(var(--radius-md) * 2); background: none; color: var(--muted); font-size: var(--fs-sm); line-height: 1.4; text-align: left; overflow: hidden; }
+.wl-note-line-phone .wl-note-line-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.wl-note-line.wl-note-line-phone.empty { display: flex; align-items: center; justify-content: center; padding: 0 var(--space-md); border-style: dashed; }
+.wl-note-line.wl-note-line-phone.off { visibility: hidden; }
+/* 備註開關（note-toggle.ts）：開著是重點色加淡色底、收起來是灰色；收起來而且有備註時右上角一個重點色的小圓點 */
+.wl-nt { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: calc(var(--radius-md) * 2.5); background: none; color: var(--muted); -webkit-tap-highlight-color: transparent; }
+.wl-nt[hidden] { display: none; }
+.wl-nt svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.wl-nt.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+@media (hover: hover) { .wl-nt:hover { background: none; color: var(--text); } .wl-nt.on:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); } }
+.wl-nt:not(.has) .wl-nt-lines { display: none; }
+.wl-nt-dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); display: none; }
+.wl-nt.has:not(.on) .wl-nt-dot { display: block; }
 /* ---- 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：唯讀，上方一行「複製成一般群組」 ---- */
 .wl-auto-bar { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-md); color: var(--muted); font-size: var(--fs-sm); border-bottom: 1px solid var(--line-soft); }
 .wl-auto-bar[hidden] { display: none; }

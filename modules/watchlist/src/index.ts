@@ -33,6 +33,7 @@ import { createGroupRow } from './group-row.ts';
 import { createGroupTools, reasonText } from './groups.ts';
 import { createNoteEditor, setNoteMark } from './note.ts';
 import { createNoteLine } from './note-line.ts';
+import { createNoteToggle } from './note-toggle.ts';
 import { createStar } from './star.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
@@ -1104,4 +1105,4 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
 export const panels = { watchlist: createWatchlist };
 /** ☆ 加入自選股（第 3 段）：個股的標題列放的小元件。 */
-export const widgets = { star: createStar, note: createNoteLine };
+export const widgets = { star: createStar, note: createNoteLine, 'note-toggle': createNoteToggle };
