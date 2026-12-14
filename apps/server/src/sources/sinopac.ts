@@ -491,6 +491,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               contractsOk: contracts.ok, found: Object.keys(contracts.found).length, monthCount: contracts.monthCount, infoOk: info.ok, bars: bars.count,
               tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false,
               unsubscribed: (stream.unsubscribed.Tick?.ok ?? false) && (stream.unsubscribed.BidAsk?.ok ?? false),
+              skipped: stream.skipped !== undefined,
               events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
             });
             return { connected, mode, contracts, info, bars, stream };

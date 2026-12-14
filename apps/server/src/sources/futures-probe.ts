@@ -13,7 +13,7 @@ type SseEvent = { event: string; data: string };
 type Got<T> = { ok: true; value: T } | { ok: false; error: ClientError };
 
 export const PROBE_CODES = ['TXFR1', 'TXFR2'] as const;
-/** 推播看幾秒的上限（管理指令與伺服器同一個）。 */
+/** 推播看幾秒的上限（管理指令 admin-cli.ts 也照這個數字擋）。 */
 export const FUTURES_PROBE_MAX_SECONDS = 300;
 /** 期交所在 shioaji 的市場代碼。 */
 const EXCHANGE = 'TAIFEX';
@@ -28,7 +28,7 @@ const isName = (text: string) => NAME.test(text) && !/\d{3}/.test(text);
 const MONTH_CODE = /^TXF[A-L][0-9]$/;
 const KNOWN_EXCHANGES = new Set(['TSE', 'OTC', 'OES', 'TAIFEX', 'TIM', 'NASDAQ', 'NYSE', 'BATS', 'TXSE']);
 /** K 棒的時間：日期、時、分，秒與小數、時區可有可無。 */
-const DATETIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+const DATETIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 export type ProbeError = { kind: string; status?: number; code?: string };
 /** 錯誤：種類、狀態碼；錯誤碼是列過的或 4 位以內的數字才回，其他的寫 other；訊息不回。 */
@@ -55,7 +55,9 @@ export interface ContractsSummary {
   error?: ProbeError;
   total?: number;
   pages: number;
-  /** 查滿頁數上限還沒查完。 */
+  /** 讀到幾筆。 */
+  rows: number;
+  /** 沒查完：查滿頁數上限，或停下時讀到的比 total 少（例如 shioaji 每頁給得比要的少）。 */
   truncated: boolean;
   /** 找到的連續合約：月份代號（看起來不像月份代號的寫 other）與市場代碼。 */
   found: Record<string, { target: string | null; exchange: string }>;
@@ -67,14 +69,17 @@ export interface ContractsSummary {
 
 /** 一頁一頁查期貨的清單（照轉接器查股票清單的停法）。 */
 export async function probeContracts(client: Pick<ShioajiClient, 'get'>): Promise<ContractsSummary> {
-  const out: ContractsSummary = { ok: true, pages: 0, truncated: false, found: {}, monthCodes: [], monthCount: 0, fields: [] };
+  const out: ContractsSummary = { ok: true, pages: 0, rows: 0, truncated: false, found: {}, monthCodes: [], monthCount: 0, fields: [] };
   for (let page = 1; ; page++) {
     if (page > MAX_PAGES) { out.truncated = true; break; }
     const got = await client.get<{ contracts?: unknown; total?: unknown; max_page?: unknown }>('/api/v1/data/contracts', { security_type: 'FUT', region: 'TW', page, page_size: PAGE_SIZE }) as Got<{ contracts?: unknown; total?: unknown; max_page?: unknown }>;
     if (!got.ok) return { ...out, ok: false, error: errorOf(got.error) };
     out.pages = page;
     const list = Array.isArray(got.value?.contracts) ? got.value.contracts as unknown[] : [];
-    const total = typeof got.value?.total === 'number' ? got.value.total : undefined;
+    // total 是外來的數字：只收合理範圍的整數，其他的不回。
+    const rawTotal = got.value?.total;
+    const total = typeof rawTotal === 'number' && Number.isInteger(rawTotal) && rawTotal >= 0 && rawTotal <= PAGE_SIZE * MAX_PAGES ? rawTotal : undefined;
+    out.rows += list.length;
     if (total !== undefined) out.total = total;
     if (page === 1 && list.length) out.fields = fieldsOf(list[0]).fields;
     for (const c of list) {
@@ -92,6 +97,7 @@ export async function probeContracts(client: Pick<ShioajiClient, 'get'>): Promis
     const maxPage = typeof got.value?.max_page === 'number' ? got.value.max_page : undefined;
     if (list.length < PAGE_SIZE || (maxPage !== undefined && page >= maxPage) || (total !== undefined && page * PAGE_SIZE >= total)) break;
   }
+  if (out.total !== undefined && out.rows < out.total) out.truncated = true;
   out.monthCodes.sort();
   return out;
 }
@@ -113,14 +119,21 @@ export async function probeInfo(client: Pick<ShioajiClient, 'get'>, code: string
   return second.ok ? { ...second, ...(first.error ? { error: first.error } : {}) } : first;
 }
 
-export interface BarsSummary { ok: boolean; error?: ProbeError; count: number; unparsed: number; first?: string; last?: string; days: number; byHour: number[] }
+export interface BarsSummary {
+  ok: boolean; error?: ProbeError; count: number; unparsed: number; first?: string; last?: string; days: number; byHour: number[];
+  /** 時間的寫法各幾根：沒帶時區、Z（UTC，byHour 會差 8 小時）、帶位移。 */
+  zones: { none: number; utc: number; offset: number };
+}
 
 /** 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。 */
 export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: string, target: string | null, start: string, end: string): Promise<BarsSummary> {
   const contract = { code, exchange: EXCHANGE, security_type: 'FUT', region: 'TW', ...(target && target !== 'other' ? { target_code: target } : {}) };
   const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end }) as Got<{ datetime?: unknown }>;
   const byHour = Array.from({ length: 24 }, () => 0);
-  if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour };
+  const zones = { none: 0, utc: 0, offset: 0 };
+  if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour, zones };
+  // 日期要在查的範圍裡（結束日的隔天也算：最後一根可能跨午夜），其他的算看不懂，不回。
+  const lastDay = nextDay(end);
   const times = Array.isArray(got.value?.datetime) ? got.value.datetime as unknown[] : [];
   const days = new Set<string>();
   let first: string | undefined;
@@ -129,18 +142,27 @@ export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: strin
   for (const t of times) {
     const m = typeof t === 'string' ? DATETIME.exec(t) : null;
     const hour = m ? Number(m[2]) : NaN;
-    if (!m || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59) { unparsed++; continue; }
+    if (!m || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59 || m[1]! < start || m[1]! > lastDay) { unparsed++; continue; }
+    if (m[4] === undefined) zones.none++; else if (m[4] === 'Z') zones.utc++; else zones.offset++;
     const text = `${m[1]} ${m[2]}:${m[3]}`;
     if (first === undefined) first = text;
     last = text;
     days.add(m[1]!);
     byHour[hour]! += 1;
   }
-  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour };
+  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour, zones };
 }
 
+/** YYYY-MM-DD 的隔天（UTC 算，不受時區影響）。 */
+const nextDay = (day: string): string => {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isNaN(t) ? day : new Date(t + 86_400_000).toISOString().slice(0, 10);
+};
+
 type Quote = 'Tick' | 'BidAsk';
-type CallResult = { ok: boolean; error?: ProbeError; success?: boolean };
+/** notNeeded：訂閱明確被拒（4xx 或 success 是 false），本來就沒訂上，不送退訂。 */
+type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean };
+const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500));
 
 export interface StreamSummary {
   /** 沒訂的原因（轉接器的模式不對、串流沒連上）；有訂就沒有這一欄。 */
@@ -164,8 +186,8 @@ const callResult = (got: Got<unknown>): CallResult => {
 };
 
 /**
- * 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播。結束時兩種都送退訂（不管訂閱的結果：逾時時那邊可能已經訂上），
- * 失敗再送一次。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
+ * 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播。結束時兩種都送退訂（逾時、網路錯誤、例外時那邊可能已經訂上），
+ * 失敗再送一次；只有訂閱明確被拒（4xx 或 success 是 false）的不送。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
  */
 export async function probeStream(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
@@ -196,6 +218,7 @@ export async function probeStream(
   } finally {
     tap(undefined);
     for (const quote of ['Tick', 'BidAsk'] as const) {
+      if (refused(out.subscribed[quote])) { out.unsubscribed[quote] = { ok: true, notNeeded: true }; continue; }
       let result = await call('/api/v1/stream/unsubscribe', quote);
       if (!result.ok) result = await call('/api/v1/stream/unsubscribe', quote);
       out.unsubscribed[quote] = result;

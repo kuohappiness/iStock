@@ -1,0 +1,72 @@
+// 台指期第 0 段的試讀（src/sources/futures-probe.ts）的邊界：用假的 client 直接餵怪資料（獨立查核第 2 輪 3、4、8）。
+// 和真的 shioaji 走一趟的測試在 sinopac-server.test.ts「futures-probe」。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { ClientError } from '@istock/adapter-sinopac';
+import { errorOf, fieldsOf, probeBars, probeContracts, probeStream } from '../src/sources/futures-probe.ts';
+
+type Reply = { ok: true; value: unknown } | { ok: false; error: ClientError };
+const noSleep = async () => {};
+
+test('錯誤碼：列過的或 4 位以內的數字才回，5 位以上的數字與其他字寫 other；訊息不回', () => {
+  assert.deepEqual(errorOf({ kind: 'http', status: 403, code: 'FORBIDDEN', message: 'x' }), { kind: 'http', status: 403, code: 'FORBIDDEN' });
+  assert.deepEqual(errorOf({ kind: 'http', status: 400, code: '1234' }), { kind: 'http', status: 400, code: '1234' });
+  assert.deepEqual(errorOf({ kind: 'http', status: 400, code: '12345' }), { kind: 'http', status: 400, code: 'other' });
+  assert.deepEqual(errorOf({ kind: 'http', status: 400, code: 'ZZCODE' }), { kind: 'http', status: 400, code: 'other' });
+  assert.deepEqual(errorOf({ kind: 'timeout' }), { kind: 'timeout' });
+});
+
+test('欄位名稱：最多 60 個，連續 3 個數字、不像名稱的只數個數', () => {
+  const many = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`f_${String.fromCharCode(97 + (i % 26))}${Math.floor(i / 26)}`, i]));
+  const got = fieldsOf({ ...many, a123: 1, 'x y': 2 });
+  assert.equal(got.fields.length, 60);
+  assert.equal(got.others, 42);
+  assert.ok(!got.fields.some((f) => f.startsWith('a123')));
+});
+
+test('商品檔：查滿 40 頁還沒完就標 truncated；每頁給得比要的少、讀到的比 total 少也標；total 不合理的不回', async () => {
+  const full = (page: number) => Array.from({ length: 500 }, (_, i) => ({ code: `ZZ${page}x${i % 10}`, exchange: 'TAIFEX' }));
+  let calls = 0;
+  let got = await probeContracts({ get: async (_p, q) => { calls++; return { ok: true, value: { contracts: full(Number(q?.page)), max_page: 99 } } as Reply as never; } });
+  assert.deepEqual([got.pages, got.truncated, calls], [40, true, 40]);
+  // shioaji 每頁只給 100 筆、total 704：查一頁就停，但讀到的比 total 少
+  got = await probeContracts({ get: async () => ({ ok: true, value: { contracts: full(1).slice(0, 100), total: 704 } }) as Reply as never });
+  assert.deepEqual([got.pages, got.rows, got.total, got.truncated], [1, 100, 704, true]);
+  for (const total of [23456.5, 2345678, -1]) {
+    got = await probeContracts({ get: async () => ({ ok: true, value: { contracts: [], total } }) as Reply as never });
+    assert.equal(got.total, undefined, `total ${total} 不回`);
+  }
+  // 月份代號最多 24 個（總數照數）；連續合約代號（TXFR1）不算月份代號
+  const months = Array.from({ length: 30 }, (_, i) => ({ code: `TXF${String.fromCharCode(65 + (i % 12))}${i % 10}`, exchange: 'TAIFEX' }));
+  got = await probeContracts({ get: async () => ({ ok: true, value: { contracts: [...months, { code: 'TXFR1', exchange: 'TAIFEX', target_code: 'TXFL6' }] } }) as Reply as never });
+  assert.deepEqual([got.monthCount, got.monthCodes.length, got.found.TXFR1], [30, 24, { target: 'TXFL6', exchange: 'TAIFEX' }]);
+});
+
+test('歷史 K：日期在查的範圍外、分鐘大於 59 的算看不懂；時區的寫法分開數', async () => {
+  const datetime = ['2026-12-08 15:00:00', '2026-12-15 04:59:00', '2026-12-16 00:01:00', '2026-12-07 23:59:00', '2026-12-10 09:60:00', '2026-12-10T01:00:00Z', '2026-12-10T09:00:00+0800'];
+  const got = await probeBars({ post: async () => ({ ok: true, value: { datetime } }) as Reply as never }, 'TXFR1', 'TXFL6', '2026-12-08', '2026-12-15');
+  assert.deepEqual([got.count, got.unparsed, got.first, got.last], [7, 2, '2026-12-08 15:00', '2026-12-10 09:00'], '結束日的隔天還算，前一天不算');
+  assert.deepEqual(got.zones, { none: 3, utc: 1, offset: 1 });
+});
+
+test('推播：送訂閱時丟例外，兩種照樣送退訂（各試兩次）；結束時清掉 tap；給了不訂的原因就一個請求都不送', async () => {
+  const sent: string[] = [];
+  let tapNow: unknown = 'unset';
+  const tap = (l: unknown) => { tapNow = l; };
+  const got = await probeStream({ post: async (path, body) => { sent.push(`${path}|${(body as { quote_type: string }).quote_type}`); throw new Error('boom'); } }, tap, 'TXFR1', 'TXFL6', 1, noSleep);
+  assert.deepEqual(got.subscribed, { Tick: { ok: false, error: { kind: 'exception' } }, BidAsk: { ok: false, error: { kind: 'exception' } } });
+  assert.equal(sent.filter((s) => s.startsWith('/api/v1/stream/unsubscribe')).length, 4);
+  assert.equal(tapNow, undefined);
+  sent.length = 0;
+  const skipped = await probeStream({ post: async (path) => { sent.push(path); return { ok: true, value: { success: true } } as Reply as never; } }, tap, 'TXFR1', null, 1, noSleep, '串流沒有連上');
+  assert.deepEqual([skipped.skipped, sent], ['串流沒有連上', []]);
+});
+
+test('推播：事件最多記 20 種，之後的算 other', async () => {
+  let listener: ((e: { event: string; data: string }) => void) | undefined;
+  const got = await probeStream({ post: async () => ({ ok: true, value: { success: true } }) as Reply as never }, (l) => { if (l) listener = l; }, 'TXFR1', null, 1, async () => {
+    for (let i = 0; i < 25; i++) listener?.({ event: `ev_${String.fromCharCode(97 + i)}`, data: '{}' });
+  });
+  assert.equal(Object.keys(got.events).length, 21);
+  assert.equal(got.events.other, 5);
+});
