@@ -663,8 +663,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
   /** 別張叫這張看的範圍，還沒套上（第 5 段）。 */
   let showing: { from: number; to: number } | undefined;
-  /** 正在把新的一根畫上去（onBar）。 */
+  /** 正在把這張的資料交給圖表（新的一根、整段重畫、拿到新的一段）。 */
   let growing = false;
+  const quietly = (draw: () => void) => { growing = true; try { draw(); } finally { growing = false; } };
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     holder.dataset.rightEdge = range ? range.to.toFixed(2) : '';
     holder.dataset.leftEdge = range ? range.from.toFixed(2) : '';
@@ -677,8 +678,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const asked = showing;
     showing = undefined;
     if (asked && range && Math.abs(range.from - asked.from) < 0.01 && Math.abs(range.to - asked.to) < 0.01) return;
-    // 新的一根畫上去時圖表自己往右推一格：這時別張還沒重算對齊，不能拿別張舊的範圍把這張拉回去（查核 R1-M1）；
-    // 接著的 dataChanged 重算對齊、再照以誰為準的那一張對齊
+    // 這張自己換資料（新的一根、整段重畫、拿到新的一段）時圖表自己移的那一下：別張還沒重算對齊，不能拿別張舊的範圍
+    // 把這張拉回去（那個要求下一個畫面才套上，會蓋掉重算之後對好的；查核 R1-M1、R2-M1）。接著的 dataChanged 重算對齊、再照以誰為準的那一張對齊
     if (growing) return;
     // 同步中：使用者拖動、縮放的，別張看同一段；不是使用者動的（換資料、捲到最新、大小變了），和以誰為準的那一張對齊
     if (member) syncGroup.moved(member, pressed || performance.now() < userUntil);
@@ -1050,9 +1051,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     redrawFrame = 0;
     const id = current;
     if (!id) return;
-    candles.setData(candleData(id));
-    drawAxis();
-    volume.setData(bars.map((x) => toVolume(x, id)));
+    quietly(() => {
+      candles.setData(candleData(id));
+      drawAxis();
+      volume.setData(bars.map((x) => toVolume(x, id)));
+    });
     status.textContent = '';
     label();
     scheduleLines();
@@ -1091,11 +1094,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     }
     // 整段重畫還沒做：圖表裡還沒有插進去的那幾根，改 bars 就好
     if (redrawFrame) { scheduleRedraw(); if (!existing) grewLater(); return; }
-    growing = !existing;
-    try {
+    const draw = () => {
       candles.update(toCandle(updated, id), historical);
       volume.update(toVolume(updated, id), historical);
-    } finally { growing = false; }
+    };
+    if (existing) draw(); else quietly(draw);
     if (!existing) grew();
     tags.update();
     status.textContent = '';
@@ -1159,9 +1162,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 換週期是按週期列（或別張換了跟著換），接下來的捲動不是在拖圖：剛拖過圖的那一秒也不算使用者拖的
     if (!sameMode) userUntil = 0;
     pointedGap = undefined;
-    candles.setData(candleData(id));
-    drawAxis();
-    volume.setData(bars.map((b) => toVolume(b, id)));
+    quietly(() => {
+      candles.setData(candleData(id));
+      drawAxis();
+      volume.setData(bars.map((b) => toVolume(b, id)));
+    });
     chart.timeScale().applyOptions({ timeVisible: want.interval.endsWith('m') && want.interval !== '1mo', secondsVisible: false });
     label();
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
