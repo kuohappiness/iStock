@@ -88,9 +88,22 @@ test('加第二張：兩張都出現連結圖示（預設打開）、股名可�
   // 先讓第一張看還原週，加進來的第二張要跟著換（同步中週期一起換）
   await first().locator('.kl-bar button[data-mode="1w+adj"]').click();
   await shows(first(), 'SIM:A001', '1w');
+  // 先把第一張拉回去看（最右邊是倒數第 6 格）：加進來的第二張要看同一段，第一張看的日期留著（查核 R4-M1）
+  const box = (await chartOf(first()).boundingBox())!;
+  const edge = async (n: string) => Number(await attr(first(), n));
+  const spacing = box.width / (await edge('data-right-edge') - await edge('data-left-edge'));
+  const px = (await edge('data-right-edge') - (await edge('data-slots') - 6)) * spacing;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + px, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const to = await attr(first(), 'data-to-time');
   await addDesktopPanel(page, 'kline', 'A');
   assert.equal(await klines().count(), 2);
   await shows(second(), 'SIM:A001', '1w');
+  await aligned();
+  assert.equal(await attr(first(), 'data-to-time'), to, '第一張看的日期留著');
   for (const k of [first(), second()]) {
     assert.ok(await k.locator('.kl-link').isVisible(), '有連結圖示');
     assert.equal(await k.locator('.kl-link').getAttribute('aria-pressed'), 'true', '有兩張時預設打開');

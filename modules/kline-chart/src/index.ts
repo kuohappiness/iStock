@@ -663,6 +663,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 最右邊、最左邊看到哪裡（邏輯位置，最後一根是 bars.length - 1）：測試讀它確認拖不過最新一根、K 棒沒有擠成一條線
   /** 別張叫這張看的範圍，還沒套上（第 5 段）。 */
   let showing: { from: number; to: number } | undefined;
+  /**
+   * 那個要求兩個畫面後還沒套上就作廢（查核 R4-M1）：圖表有時把它丟掉（例如和捲到最新同一個畫面），之後不會回報，
+   * 留著的話 range() 一直回那個要求，別張以為這張已經對好、再也不叫它。
+   */
+  let showingFrame = 0;
   /** 正在把這張的資料交給圖表（新的一根、整段重畫、拿到新的一段）。 */
   let growing = false;
   const quietly = (draw: () => void) => { growing = true; try { draw(); } finally { growing = false; } };
@@ -1239,7 +1244,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         const r: LogicalRange | null = chart.timeScale().getVisibleLogicalRange();
         return r ? { from: r.from, to: r.to } : null;
       },
-      showRange: (r) => { showing = r; chart.timeScale().setVisibleLogicalRange(r); },
+      showRange: (r) => {
+        showing = r;
+        chart.timeScale().setVisibleLogicalRange(r);
+        cancelAnimationFrame(showingFrame);
+        showingFrame = requestAnimationFrame(() => { showingFrame = requestAnimationFrame(() => { showingFrame = 0; showing = undefined; }); });
+      },
       follow: (key) => {
         const m = modeFromKey(key);
         if (m) choose(m, { timeStamp: performance.now(), kind: 'auto', repeat: false }, true);
@@ -1307,6 +1317,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       drawToken++;
       cancelRedraw();
       cancelAnimationFrame(growFrame);
+      cancelAnimationFrame(showingFrame);
       token++;
       chart.remove();
       root.replaceChildren();
