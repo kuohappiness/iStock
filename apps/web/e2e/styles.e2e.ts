@@ -527,7 +527,8 @@ test('跳價：沒在看的列（沒訂逐筆、價格靠即時推來的快照�
       assert.equal(f.tag, 'SPAN', '只閃成交價的字底下，不是整列、整格');
       assert.match(f.cls, /\bwl-price\b/, '是成交價');
       // 閃的時候價格又變了會延長（從最後一次算），所以只量下限；上限看下面停住行情之後全部拿掉（第二輪審查的小 5）
-      if (f.off !== undefined && f.off > f.on) assert.ok(f.off - f.on >= 300, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒）`);
+      // 下限 800：細線留閃色時間的 2.5 倍（0.4 秒 → 1 秒），改回 1 倍（0.4 秒）時失敗（第 3 段第 1 輪查核 S1）
+      if (f.off !== undefined && f.off > f.on) assert.ok(f.off - f.on >= 800, `閃 ${(f.off - f.on).toFixed(0)} 毫秒（主題是 0.4 秒，細線留 2.5 倍）`);
     }
     const ended = all.filter((f) => f.off !== undefined);
     assert.ok(ended.length >= 2, '有拿掉');

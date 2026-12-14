@@ -38,6 +38,33 @@ const visibleTexts = (cells: Locator) => cells.evaluateAll((els) => els.filter((
 /** 畫面上的順序（自選股每一列的代號）。 */
 const shownOrder = (p: Page = page) => wl(p).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.getAttribute('data-instrument')!));
 const selectedId = (p: Page = page) => wl(p).locator('tbody tr.selected').getAttribute('data-instrument');
+/** 伺服器上那個群組存的順序。 */
+const serverGroup = (p: Page, name: string) => p.evaluate(async (n) => {
+  const res = await fetch('/api/watchlist', { cache: 'no-store' });
+  const list = await res.json() as { groups: { name: string; items: string[] }[] };
+  return list.groups.find((g) => g.name === n)?.items;
+}, name);
+/** 用滑鼠把 from 那一列拖到 to 那一列的上面。 */
+async function mouseDrag(from: string, to: string): Promise<void> {
+  const src = (await wl().locator(`tr[data-instrument="${from}"]`).boundingBox())!;
+  const dst = (await wl().locator(`tr[data-instrument="${to}"]`).boundingBox())!;
+  await page.mouse.move(src.x + 40, src.y + src.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(src.x + 40, src.y + src.height / 2 - 10, { steps: 3 });
+  await page.mouse.move(dst.x + 40, dst.y + 3, { steps: 8 });
+  await page.mouse.up();
+}
+/** 那一點上面真的是這個元素（沒被蓋住、沒被切掉）。 */
+const onTop = (l: Locator) => l.evaluate((e) => {
+  const r = e.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return !!hit && (hit === e || e.contains(hit));
+});
+const waitArrange = async (h: boolean) => {
+  if (h) await page.locator('[data-panel="watchlist"].wl-h').waitFor({ timeout: 10_000 });
+  else await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"].wl-h'));
+  await page.waitForTimeout(300);
+};
 const reload = async (p: Page) => {
   await p.reload();
   await p.locator('[data-panel="kline"] .kl-chart').waitFor({ timeout: 15_000 });
@@ -110,6 +137,29 @@ test('DL-3-4 ↑↓ 鍵依畫面上的順序換檔：排序中就是排過的順
   await wl().locator('.wl-keys .wl-save-sort').click();
   await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"] .wl-sort.on'));
   await page.waitForFunction(() => (document.querySelector('[data-panel="watchlist"] .wl-keys .wl-sortbar') as HTMLElement).hidden);
+});
+
+test('排序中（不在編輯）用滑鼠拖一列：不搬，伺服器存的順序不變（第 1 輪查核 M4）', async () => {
+  const stored = (await serverGroup(page, '自選股'))!;
+  // 照成交價排（DL-3-4 把幅度排過的順序存起來了，換一欄才和存的不一樣）
+  await wl().locator('.wl-sort[data-sort="last"]').click();
+  await page.waitForTimeout(200);
+  const order = await shownOrder();
+  assert.notDeepEqual(order, stored, '排過的順序和存的不一樣（不然測不出來）');
+  await mouseDrag(order[0]!, order[3]!);
+  await page.waitForTimeout(800);
+  assert.deepEqual(await serverGroup(page, '自選股'), stored, '伺服器的順序沒變');
+  // 排序中進編輯：列照群組存的順序，拖一列只有那一列移動
+  await deskEdit(page, wl());
+  await page.waitForTimeout(200);
+  assert.deepEqual(await shownOrder(), stored, '編輯時照存的順序');
+  await wl().locator('.wl-edit').click();
+  await page.waitForTimeout(200);
+  // 排序沒有拿掉：回到排過的；點兩下回到原本的順序，給後面的測試用
+  const sorted = wl().locator('.wl-sort[data-sort="last"]');
+  for (let i = 0; i < 2 && await wl().locator('.wl-sort.on').count(); i++) await sorted.click();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await shownOrder(), stored);
 });
 
 test('第 3 段第 4 點：有等待中的到價提醒，那一列的股名旁邊有小鈴鐺', async () => {
@@ -198,6 +248,71 @@ test('DL-3-3 改成橫式：自選股移到 K 線下面、K 線變寬；改回�
   await page.waitForFunction(() => !document.querySelector('[data-panel="watchlist"].wl-h'));
 });
 
+test('橫式那一套：視窗變大變小、進出編輯版面，下面那一列保持高度、右下那組分頁保持寬度，伸縮給 K 線（第 1 輪查核 M3）', async () => {
+  await deskPref(page, wl(), { arrange: 'h' });
+  await waitArrange(true);
+  // 回到橫式的預設（DL-3-3 拖過）：編輯版面按「預設版面」；在編輯版面換排法，鎖回去後照鎖定的樣子（第 1 輪查核 S1）
+  const lock = page.locator('.layout-lock');
+  await lock.click();
+  await page.click('.add-panel button:has-text("預設版面")');
+  await page.waitForTimeout(300);
+  let saved = JSON.parse((await page.evaluate((key) => localStorage.getItem(key), STORE))!) as { shape?: string; other?: Record<string, unknown> };
+  assert.equal(saved.other, undefined, '「預設版面」把另一套也清掉');
+  await deskPref(page, wl(), { arrange: 'v' });
+  await waitArrange(false);
+  await deskPref(page, wl(), { arrange: 'h' });
+  await waitArrange(true);
+  await lock.click();
+  await page.waitForTimeout(300);
+  const panelTabs = await page.locator('.dv-tab:visible').allTextContents();
+  assert.ok(!panelTabs.some((t) => t.includes('自選股') || t.includes('K 線')), `在編輯版面換排法、鎖回去：只有一塊的沒有分頁標籤（${panelTabs.join('、')}）`);
+  const sizes = async () => ({ row: (await box(page, 'watchlist')).height, side: (await box(page, 'intraday')).width, k: await box(page, 'kline') });
+  const first = await sizes();
+  const check = async (what: string) => {
+    const now = await sizes();
+    assert.ok(near(now.row, first.row, 2), `${what}：自選股那一列 ${first.row} → ${now.row}`);
+    assert.ok(near(now.side, first.side, 2), `${what}：右下那組分頁 ${first.side} → ${now.side}`);
+    return now;
+  };
+  try {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.waitForTimeout(400);
+    const big = await check('放大到 1920×1080');
+    assert.ok(big.k.height > first.k.height + 150 && big.k.width > first.k.width + 300, 'K 線吸收多出來的');
+    await reload(page);
+    await check('1920×1080 重新整理');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(400);
+    await check('縮到 1280×720');
+    await page.setViewportSize({ width: 1536, height: 864 });
+    await page.waitForTimeout(400);
+    const back = await check('放回 1536×864');
+    assert.ok(near(back.k.height, first.k.height, 2), 'K 線回到原本的高');
+    await lock.click();
+    await page.waitForTimeout(300);
+    await lock.click();
+    await page.waitForTimeout(300);
+    await check('進出編輯版面');
+  } finally {
+    await page.setViewportSize({ width: 1536, height: 864 });
+  }
+});
+
+test('橫式的編輯：「＋」建一個群組、按「完成」離開（第 1 輪查核 M2）', async () => {
+  await wl().locator('.wl-plus').click();
+  const input = wl().locator('.wl-new-group input');
+  await input.fill('橫式組');
+  await input.press('Enter');
+  await wl().locator('.wl-tabs [role=tab]', { hasText: '橫式組' }).waitFor();
+  const done = wl().locator('.wl-edit');
+  assert.ok(await onTop(done), '「完成」沒被蓋住');
+  await done.click({ timeout: 3000 });
+  assert.equal(await wl().evaluate((e) => e.classList.contains('editing')), false, '離開編輯');
+  await wl().locator('.wl-tabs [role=tab]', { hasText: '自選股' }).click();
+  await deskPref(page, wl(), { arrange: 'v' });
+  await waitArrange(false);
+});
+
 test('第 3 段技術債：1400×850、兩個群組時按編輯，清單的高度至少是自選股那一塊的一半', async () => {
   await page.setViewportSize({ width: 1400, height: 850 });
   try {
@@ -212,6 +327,10 @@ test('第 3 段技術債：1400×850、兩個群組時按編輯，清單的高�
     const list = (await wl().locator('.wl-scroll').boundingBox())!;
     assert.ok(list.height >= panel.height / 2, `清單 ${list.height} px，自選股那一塊 ${panel.height} px`);
     assert.ok(await wl().locator('tbody tr').nth(5).isVisible(), '至少露出 6 列');
+    // 編輯時只留股名、成交、把手、移除，左欄窄也不會擠成好幾行（使用者 2026-12-14 第 2 點）
+    assert.deepEqual(await visibleTexts(wl().locator('thead th.wl-c-last')), ['成交']);
+    assert.ok(near((await wl().locator('tbody tr').first().boundingBox())!.height, 28, 1), '編輯時一列還是一行');
+    assert.ok((await wl().locator('thead tr').boundingBox())!.height <= 24, '表頭一行');
     await wl().locator('.wl-edit').click();
   } finally {
     await page.setViewportSize({ width: 1536, height: 864 });
@@ -224,6 +343,44 @@ test('「＋」新增群組：進入編輯、游標在新群組的名稱', async
   assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-new-group') !== null), true);
   await wl().locator('.wl-edit').click();
   assert.equal(await wl().evaluate((e) => e.classList.contains('editing')), false);
+});
+
+test('群組多到一行放不下：每一組都捲得到、點得到；新建的那一組捲進來（第 1 輪查核 M1）', async () => {
+  await deskEdit(page, wl());
+  for (const name of ['短線一號', '短線二號', '短線三號', '短線四號']) {
+    const input = wl().locator('.wl-new-group input');
+    await input.fill(name);
+    await input.press('Enter');
+    await wl().locator('.wl-tabs [role=tab]', { hasText: name }).waitFor();
+  }
+  const tabs = wl().locator('.wl-tabs [role=tab]');
+  const names = await tabs.allTextContents();
+  assert.ok(names.length >= 7, `群組數 ${names.length}`);
+  const last = tabs.last();
+  assert.ok(await onTop(wl().locator('.wl-tabs [aria-selected="true"]')), '新建的那一組（選著的）捲進來看得到');
+  await wl().locator('.wl-edit').click();
+  await tabs.first().click();
+  assert.equal(await onTop(last), false, '放不下（不然測不出來）');
+  // 直式：在群組那一行上滾滾輪，最後一組捲進來、點得到
+  const bar = (await wl().locator('.wl-tabs').boundingBox())!;
+  await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+  for (let i = 0; i < 10 && !(await onTop(last)); i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(50); }
+  assert.ok(await onTop(last), '直式：滾輪捲得到最後一組');
+  const r = (await last.boundingBox())!;
+  await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+  await page.waitForTimeout(200);
+  assert.equal(await last.getAttribute('aria-selected'), 'true', '點得到');
+  // 橫式：左邊那一欄上下捲
+  await tabs.first().click();
+  await deskPref(page, wl(), { arrange: 'h' });
+  await waitArrange(true);
+  const hl = wl().locator('.wl-tabs [role=tab]').last();
+  const head = (await wl().locator('.wl-head').boundingBox())!;
+  await page.mouse.move(head.x + head.width / 2, head.y + head.height / 2);
+  for (let i = 0; i < 10 && !(await onTop(hl)); i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(50); }
+  assert.ok(await onTop(hl), '橫式：捲得到最後一組');
+  await deskPref(page, wl(), { arrange: 'v' });
+  await waitArrange(false);
 });
 
 test('執行時沒有錯誤', () => {
