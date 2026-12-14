@@ -52,6 +52,26 @@ test('改一項：存起來、同一頁的面板都收到；比這一版新的�
   } finally { off(); }
 });
 
+test('存得進去：之後照存檔讀（別的視窗改的讀得到）；先存不進去、後來存進去，同一頁的那一份清掉（第 3 段第 2 輪查核 S6）', () => {
+  const store = memory();
+  savePrefs(store, { arrange: 'h' });
+  store.data[PREFS_STORE] = '{"v":1,"arrange":"v","spark":true,"diff":false,"volume":false}';
+  assert.deepEqual(loadPrefs(store), { arrange: 'v', spark: true, diff: false, volume: false }, '別的視窗改了：讀到存檔的');
+  let fail = true;
+  const flaky: PrefsStore & { data: Record<string, string> } = {
+    data: {},
+    getItem(k) { return this.data[k] ?? null; },
+    setItem(k, v) { if (fail) throw new Error('x'); this.data[k] = v; },
+  };
+  savePrefs(flaky, { arrange: 'h' });
+  assert.equal(loadPrefs(flaky).arrange, 'h', '存不進去：照這一頁的');
+  fail = false;
+  savePrefs(flaky, { volume: true });
+  assert.equal(flaky.data[PREFS_STORE], '{"v":1,"arrange":"h","spark":false,"diff":false,"volume":true}');
+  flaky.data[PREFS_STORE] = '{"v":1,"arrange":"v","spark":false,"diff":false,"volume":false}';
+  assert.equal(loadPrefs(flaky).arrange, 'v', '存進去之後同一頁的那一份清掉：讀到存檔的');
+});
+
 test('沒有 localStorage（或讀寫丟錯）：用預設、照樣通知', () => {
   const broken: PrefsStore = { getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('x'); } };
   assert.deepEqual(loadPrefs(broken), DEFAULT_PREFS);
