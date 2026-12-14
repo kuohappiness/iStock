@@ -8,7 +8,7 @@
 // 裝置的名字（使用者自己取的，同一種裝置有好幾台時用來分辨）只存在這台電腦、這個帳號的 %APPDATA%\iStock\device-names.json，
 // 不送到伺服器：伺服器的名稱會印在 istock-admin 的輸出與 log，不能帶人名（apps/server/src/net/devices.ts 開頭）。
 // 名字經命令列傳進來時用 base64url（只有英數字、- 與 _），cmd.exe 不會把它當成特殊字元。
-// 用法（面板經 installer\istock-devices.cmd 叫）：node tools/panel-devices.mjs pair|devices|revoke <裝置代號>|rename <裝置代號> <名字的 base64url>
+// 用法（面板經 installer\istock-devices.cmd 叫）：node tools/panel-devices.mjs pair|devices|revoke <裝置代號>|rename <裝置代號> [<名字的 base64url>]
 //   [--service <名稱>] [--data-dir <資料夾>]
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -153,9 +153,10 @@ export function run(argv, { capture = captureWithTimeout, env = process.env, rea
     if (!Array.isArray(result)) return { ok: false, error: '看不懂伺服器的回應' };
     const names = loadNames(file);
     const shaped = shapeDevices(result, now, names);
-    // 已經不在（撤銷了，包括用 istock-admin 撤銷的）的名字順手刪掉；寫不了就算了。
-    const live = new Set(shaped.devices.map((d) => d.id));
-    const stale = Object.keys(names).filter((x) => !live.has(x));
+    // 伺服器說已經撤銷的（包括用 istock-admin 撤銷的）名字順手刪掉；寫不了就算了。
+    // 只刪撤銷的：名字檔整個帳號一份，別的服務的裝置不在這份清單裡，不能當成不在了。
+    const gone = new Set(result.filter((d) => d?.revoked).map((d) => d.id));
+    const stale = Object.keys(names).filter((x) => gone.has(x));
     if (file && stale.length) {
       for (const x of stale) delete names[x];
       try { saveNames(file, names); } catch { /* 下次再刪 */ }

@@ -627,9 +627,11 @@ function Complete-RenameEdit($Box, [bool]$Save) {
   }
   # 名字清空時不送名字（cmd.exe 會吃掉空的參數），背景工具當成拿掉名字。
   $script:renameArgs = if ($name) { @($info.Id, (ConvertTo-NameArg $name)) } else { @($info.Id) }
-  if ($script:devCall) { $script:queued = { Start-Rename } } else { Start-Rename }
+  # 排在一個還在跑的清單後面時，那份清單是改名前讀的：回來時不重畫（改名存好會再讀一次）。
+  if ($script:devCall) { $script:renamePending = $true; $script:queued = { Start-Rename } } else { Start-Rename }
 }
 function Start-Rename {
+  $script:renamePending = $false
   [void](Start-DevicesCall 'rename' $script:renameArgs {
     param($a)
     if (Get-Field $a 'ok') {
@@ -655,7 +657,7 @@ function Show-DeviceList($Answer) {
     }
   }
   # 有一顆撤銷鈕正等著第二下、或正在改名時不重畫，免得按到別的列、打到一半的字不見。
-  if ($script:armed -or $script:editing) { $script:redrawSkipped = $true; return }
+  if ($script:armed -or $script:editing -or $script:renamePending) { $script:redrawSkipped = $true; return }
   $ui.DeviceList.Children.Clear()
   foreach ($d in $devices) { [void]$ui.DeviceList.Children.Add((New-DeviceRow $d)) }
   if (-not $devices.Count) {
@@ -668,7 +670,7 @@ function Show-DeviceList($Answer) {
   }
   $revoked = [int](Get-Field $result 'revoked')
   $ui.RevokedNote.Text = if ($revoked -gt 0) { "另有 $revoked 台已撤銷" } else { '' }
-  if ($script:nameNew) {
+  if ($script:nameNew -and $ui.DevicesView.Visibility -eq 'Visible') {
     $row = @($ui.DeviceList.Children | Where-Object { $_.Tag -is [hashtable] -and $_.Tag.Id -eq $script:nameNew }) | Select-Object -First 1
     $script:nameNew = ''
     if ($row) { Start-RenameEdit $row.Tag "✓ 配對好了：$($row.Tag.Label)。替它取個名字（例如「工作用 iPhone」），按 Enter 存。" }
@@ -683,6 +685,7 @@ function Show-Devices {
   if ($script:serverRunning) { Update-DeviceList }
 }
 function Show-Main {
+  $script:nameNew = ''
   $ui.DevicesView.Visibility = 'Collapsed'
   $ui.MainView.Visibility = 'Visible'
 }
@@ -807,6 +810,7 @@ $script:redrawSkipped = $false
 $script:editing = $null
 $script:nameNew = ''
 $script:renameArgs = @()
+$script:renamePending = $false
 $devTimer = New-Object System.Windows.Threading.DispatcherTimer
 $devTimer.Interval = [TimeSpan]::FromMilliseconds(150)
 $devTimer.Add_Tick({ Complete-DevicesCall })

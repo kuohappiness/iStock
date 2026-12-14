@@ -125,10 +125,15 @@ test('rename：名字存在這個帳號的 %APPDATA%\\iStock\\device-names.json�
     assert.equal(run(['devices'], { ...o, capture: list.capture }).result.devices[0].name, '');
     writeFileSync(file, JSON.stringify({ version: 1, names: { [ID]: 'ok', NOTHEX: 'x', ['d'.repeat(18)]: 5 } }));
     assert.equal(run(['devices'], { ...o, capture: list.capture }).result.devices[0].name, 'ok');
-    // 清單裡已經沒有的裝置（例如用 istock-admin 撤銷的）：讀清單時名字順手刪掉
+    // 伺服器標成撤銷的（例如用 istock-admin 撤銷的）：讀清單時名字順手刪掉；清單裡沒有的（可能是別的服務的）留著
     run(['rename', 'e'.repeat(18), b64('舊的')], o);
-    run(['devices'], { ...o, capture: list.capture });
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, { [ID]: 'ok' });
+    run(['rename', 'f'.repeat(18), b64('別的服務')], o);
+    const withRevoked = fakeCapture({ code: 0, stdout: JSON.stringify([
+      { id: ID, label: 'iPhone 主畫面 App', createdAt: us(NOW - MIN), lastSeenAt: us(NOW - MIN), revoked: false },
+      { id: 'e'.repeat(18), label: 'iPad Safari', createdAt: us(NOW - 3 * MIN), lastSeenAt: null, revoked: true },
+    ]), stderr: '' });
+    run(['devices'], { ...o, capture: withRevoked.capture });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).names, { [ID]: 'ok', ['f'.repeat(18)]: '別的服務' });
     // 沒有 APPDATA：改名說清楚，列清單照常
     assert.equal(run(['rename', ID, b64('x')], opts(fake.capture)).error, '找不到存名字的資料夾');
   } finally {
