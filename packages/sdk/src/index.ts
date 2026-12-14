@@ -465,6 +465,11 @@ export interface PanelPlace {
   shape(shape: PanelShape): void;
   /** 現在的排法是哪一種形狀（還沒換過的是 tall）。 */
   current(): PanelShape;
+  /**
+   * 暫時把這一塊加寬到 width 像素（已經夠寬就不動）；不給 width 是還原成原本的寬。加寬時版面不存檔，
+   * 還原了才存（例如自選股編輯時群組管理放得下一行，完成後還原）。版面沒有這個能力時是 undefined。
+   */
+  widen?(width?: number): void;
 }
 
 /** 面板的分頁標籤（PanelContext.tab）：版面畫標籤，面板只給內容。 */

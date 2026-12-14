@@ -75,7 +75,27 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     wanted = next;
     if (ready && shapeTimer === undefined) shapeTimer = setTimeout(applyWanted, 0);
   };
-  const place: PanelPlace = { shape: requestShape, current: () => shape };
+  /**
+   * 編輯時暫時加寬（使用者 2026-12-14：自選股編輯時群組管理擠成好幾行，要自動加寬、完成後還原）：記下那一塊原本的寬，
+   * 加寬時不存檔（重新整理或當掉時存的還是原本的寬），還原後照常存。換排法時面板整個重建，記的也丟掉。
+   */
+  let widened: { group: string; width: number } | undefined;
+  const widen = (panelId: string, width?: number) => {
+    if (width === undefined) {
+      const was = widened;
+      if (!was) return;
+      widened = undefined;
+      api.getGroup(was.group)?.api.setSize({ width: was.width });
+      save();
+      return;
+    }
+    const group = api.getPanel(panelId)?.group;
+    if (!group || (!widened && group.width >= width)) return;
+    widened ??= { group: group.id, width: group.width };
+    if (widened.group !== group.id) return;
+    group.api.setSize({ width: Math.max(width, widened.width) });
+  };
+  const placeFor = (panelId: string): PanelPlace => ({ shape: requestShape, current: () => shape, widen: (w) => widen(panelId, w) });
   const api = createDockview(element, {
     theme: themeDark,
     disableFloatingGroups: true,
@@ -105,7 +125,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
               return () => d.dispose();
             },
           };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, place);
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id));
         },
         dispose: () => { badges.delete(options.id); mounted?.dispose(); },
       };
@@ -166,7 +186,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
 
   let writable = true;
   const save = () => {
-    if (!writable) return;
+    if (!writable || widened) return;
     try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON(), shape, other)); } catch { /* 存不了也照常 */ }
   };
 
@@ -254,6 +274,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     const next = wanted;
     wanted = undefined;
     if (!next || next === shape) return;
+    // 暫時加寬的先還原再記（面板要重建了，不會再叫還原）
+    if (widened) { const was = widened; widened = undefined; api.getGroup(was.group)?.api.setSize({ width: was.width }); }
     other[shape] = api.toJSON();
     shape = next;
     const saved = other[next];
