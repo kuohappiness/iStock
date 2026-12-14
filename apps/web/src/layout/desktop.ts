@@ -24,7 +24,8 @@ export const WIDE_ROW_HEIGHT = 190;
 import { mountPanel } from './host.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 
-interface Params { link: string | null }
+/** 面板在版面裡的參數：連動群組，與固定看哪一檔（PanelContext.fixed，第 5 段；跟著群組時不寫）。 */
+interface Params { link: string | null; fixed?: string }
 
 /** 面板的標題（分頁標籤）：說明書的短名字（沒有就用名稱）；連動群組 A 是預設，不寫，其他群組才加「· B」。 */
 const titleOf = (type: string, link: string | null) => {
@@ -153,7 +154,12 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
               return () => d.dispose();
             },
           };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id));
+          // 固定看哪一檔：存在這個面板的參數裡（版面存檔帶著，每台裝置各記）；改了馬上存
+          const fixed = {
+            ...(typeof params.fixed === 'string' && params.fixed ? { initial: params.fixed } : {}),
+            save: (instrument: string | undefined) => { panel.updateParameters({ fixed: instrument }); save(); },
+          };
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed);
         },
         dispose: () => { badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
       };

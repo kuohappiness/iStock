@@ -21,6 +21,8 @@ export interface PriceTagsDeps {
   decimals(): number;
   /** 重點色（主題的 --accent）。 */
   accent(): string;
+  /** 一根 K 棒在圖上的時間（電腦版的週 K、月 K 放在週一、1 號；沒給照 chartTime）。 */
+  time?(start: Bar['start'], id: InstrumentId): number;
 }
 
 export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(): void } {
@@ -119,7 +121,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     const width = chart.paneSize(0).width;
     bells.forEach((bell, i) => {
       const bar = i < at.length ? bars[at[i]!] : undefined;
-      const x = bar && id ? chart.timeScale().timeToCoordinate(chartTime(bar.start, id) as UTCTimestamp) : null;
+      const x = bar && id ? chart.timeScale().timeToCoordinate((deps.time ?? chartTime)(bar.start, id) as UTCTimestamp) : null;
       const y = bar ? candles.priceToCoordinate(bar.high / scale()) : null;
       bell.hidden = x === null || y === null || x < 0 || x > width || y < 12 || y > chart.paneSize(0).height;
       if (bell.hidden) return;

@@ -46,7 +46,7 @@ export interface ServerOptions {
   startAt?: string;
   day?: string;
   /** 寫歷史 K 線的那幾檔（sim-seed）。 */
-  history?: { ids: InstrumentId[]; from: string; to: string; minuteDays?: number };
+  history?: { ids: InstrumentId[]; from: string; to: string; minuteDays?: number; halts?: Record<InstrumentId, string[]> };
   extraArgs?: string[];
   /** 網頁 App 的資料夾（預設 apps/web/dist）；伺服器每個請求都從這裡讀，換掉裡面的檔就是換新版。 */
   webRoot?: string;
@@ -77,7 +77,7 @@ export async function startServer(options: ServerOptions = {}): Promise<E2EServe
   const dir = mkdtempSync(join(tmpdir(), 'istock-e2e-'));
   const instruments = options.instruments ?? 100;
   if (options.history) {
-    await seed({ dir, ids: options.history.ids, from: options.history.from, to: options.history.to, minuteDays: options.history.minuteDays ?? 10, seed: SEED, instruments });
+    await seed({ dir, ids: options.history.ids, from: options.history.from, to: options.history.to, minuteDays: options.history.minuteDays ?? 10, seed: SEED, instruments, ...(options.history.halts ? { halts: options.history.halts } : {}) });
   }
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -232,6 +232,16 @@ export async function addDesktopPanel(page: Page, type: string, link = 'A'): Pro
   await page.click('.add-panel button:has-text("加入")');
   await page.locator('.layout-lock').click();
   await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length > n, [`[data-panel="${type}"][data-link="${link}"]`, before] as const);
+}
+
+/**
+ * 電腦版：有兩張以上的 K 線時關掉同步（電腦版第 5 段：有兩張時預設同步，週期一起換、範圍一起動）。
+ * 測兩張各自的週期與請求（kline-intervals.e2e.ts）用；關掉是整台裝置一份，重新整理後還是關著。
+ */
+export async function unlinkKlines(page: Page): Promise<void> {
+  const on = page.locator('[data-panel="kline"] .kl-link[aria-pressed="true"]').first();
+  if (await on.count()) await on.click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-link[aria-pressed="true"]').length === 0);
 }
 
 /**

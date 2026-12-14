@@ -31,3 +31,17 @@ test('掛上群組時就換不了那一檔：丟出錯誤，而且不留在群�
   group.select('A', 'SIM:0002', null);
   assert.equal(calls, 1, '之後換股票不再叫到它');
 });
+
+test('固定看一檔的面板（hold）：那一檔也算正在看的；拿掉後不算', () => {
+  const seen: InstrumentId[][] = [];
+  const group = new Links({ onViewing: (ids) => seen.push(ids), onBegin: () => {} });
+  group.select('A', 'SIM:0001', null);
+  group.attach('A', panel([]));
+  group.hold('kline-2', 'SIM:0009');
+  assert.deepEqual(seen.at(-1), ['SIM:0001', 'SIM:0009']);
+  const n = seen.length;
+  group.hold('kline-2', 'SIM:0009');
+  assert.equal(seen.length, n, '一樣的不重送');
+  group.hold('kline-2', undefined);
+  assert.deepEqual(seen.at(-1), ['SIM:0001']);
+});

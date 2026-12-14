@@ -12,6 +12,8 @@ export class Links {
   readonly #onViewing: (ids: InstrumentId[]) => void;
   readonly #onBegin: (instrument: InstrumentId, input: SwitchInput) => void;
   readonly #listeners = new Set<(group: string, instrument: InstrumentId, input: SwitchInput | null) => void>();
+  /** 固定看一檔的面板（面板 → 那一檔）。 */
+  readonly #held = new Map<string, InstrumentId>();
 
   constructor(options: { onViewing(ids: InstrumentId[]): void; onBegin(instrument: InstrumentId, input: SwitchInput): void }) {
     this.#onViewing = options.onViewing;
@@ -58,9 +60,23 @@ export class Links {
     this.#publish();
   }
 
-  /** 有面板掛著的群組選的那幾檔，就是正在看的（viewing）。 */
+  /**
+   * 不跟著群組、固定看一檔的面板（PanelContext.fixed，電腦版第 5 段）：owner 是那個面板，固定的那一檔也算正在看的；
+   * undefined 拿掉（改回跟著群組、面板關掉）。
+   */
+  hold(owner: string, instrument: InstrumentId | undefined): void {
+    if (this.#held.get(owner) === instrument) return;
+    if (instrument === undefined) this.#held.delete(owner);
+    else this.#held.set(owner, instrument);
+    this.#publish();
+  }
+
+  /** 正在換的那一下（效能紀錄）：固定的面板換股時也記（和群組換股一樣）。 */
+  begin(instrument: InstrumentId, input: SwitchInput): void { this.#onBegin(instrument, input); }
+
+  /** 有面板掛著的群組選的那幾檔，加上固定看的那幾檔，就是正在看的（viewing）。 */
   #publish(): void {
     const ids = [...this.#panels.entries()].filter(([, set]) => set.size > 0).flatMap(([group]) => (this.#current[group] ? [this.#current[group]!] : []));
-    this.#onViewing(ids);
+    this.#onViewing([...ids, ...this.#held.values()]);
   }
 }
