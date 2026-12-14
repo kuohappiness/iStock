@@ -29,10 +29,14 @@ test('商品檔：查滿 40 頁還沒完就標 truncated；每頁給得比要的
   let calls = 0;
   let got = await probeContracts({ get: async (_p, q) => { calls++; return { ok: true, value: { contracts: full(Number(q?.page)), max_page: 99 } } as Reply as never; } });
   assert.deepEqual([got.pages, got.truncated, calls], [40, true, 40]);
-  // shioaji 每頁只給 100 筆、total 704：查一頁就停，但讀到的比 total 少
-  got = await probeContracts({ get: async () => ({ ok: true, value: { contracts: full(1).slice(0, 100), total: 704 } }) as Reply as never });
-  assert.deepEqual([got.pages, got.rows, got.total, got.truncated], [1, 100, 704, true]);
-  for (const total of [23456.5, 2345678, -1]) {
+  // shioaji 每頁只給 100 筆、total 704、TXFR1 在第 2 頁：照 total 繼續查，查到空頁或讀滿為止
+  const small = (page: number) => page > 8 ? [] : [...full(page).slice(0, page === 2 ? 99 : 100), ...(page === 2 ? [{ code: 'TXFR1', exchange: 'TAIFEX', target_code: 'TXFL6' }] : [])];
+  got = await probeContracts({ get: async (_p, q) => ({ ok: true, value: { contracts: small(Number(q?.page)).slice(0, Number(q?.page) === 8 ? 4 : 100), total: 704 } }) as Reply as never });
+  assert.deepEqual([got.pages, got.rows, got.total, got.truncated, got.found.TXFR1?.target], [8, 704, 704, false, 'TXFL6']);
+  // total 說還有、卻給了空頁：停下、標沒查完
+  got = await probeContracts({ get: async (_p, q) => ({ ok: true, value: { contracts: Number(q?.page) === 1 ? full(1).slice(0, 100) : [], total: 704 } }) as Reply as never });
+  assert.deepEqual([got.pages, got.rows, got.truncated], [2, 100, true]);
+  for (const total of [704.5, 2345678, -1]) {
     got = await probeContracts({ get: async () => ({ ok: true, value: { contracts: [], total } }) as Reply as never });
     assert.equal(got.total, undefined, `total ${total} 不回`);
   }
@@ -42,11 +46,15 @@ test('商品檔：查滿 40 頁還沒完就標 truncated；每頁給得比要的
   assert.deepEqual([got.monthCount, got.monthCodes.length, got.found.TXFR1], [30, 24, { target: 'TXFL6', exchange: 'TAIFEX' }]);
 });
 
-test('歷史 K：日期在查的範圍外、分鐘大於 59 的算看不懂；時區的寫法分開數', async () => {
-  const datetime = ['2026-12-08 15:00:00', '2026-12-15 04:59:00', '2026-12-16 00:01:00', '2026-12-07 23:59:00', '2026-12-10 09:60:00', '2026-12-10T01:00:00Z', '2026-12-10T09:00:00+0800'];
-  const got = await probeBars({ post: async () => ({ ok: true, value: { datetime } }) as Reply as never }, 'TXFR1', 'TXFL6', '2026-12-08', '2026-12-15');
-  assert.deepEqual([got.count, got.unparsed, got.first, got.last], [7, 2, '2026-12-08 15:00', '2026-12-10 09:00'], '結束日的隔天還算，前一天不算');
-  assert.deepEqual(got.zones, { none: 3, utc: 1, offset: 1 });
+test('歷史 K：不存在的日期、分鐘大於 59 的算看不懂；範圍外的另外數；時區的寫法分開數', async () => {
+  const datetime = ['2026-12-08 15:00:00', '2026-12-15 04:59:00', '2026-12-16 00:01:00', '2026-12-07 23:59:00', '2026-12-17 08:46:00', '2026-12-10 09:60:00', '2026-12-10T01:00:00Z', '2026-12-10T09:00:00+0800', '2026-12-10T09:01:00+00:00'];
+  let got = await probeBars({ post: async () => ({ ok: true, value: { datetime } }) as Reply as never }, 'TXFR1', 'TXFL6', '2026-12-08', '2026-12-15');
+  assert.deepEqual([got.count, got.unparsed, got.first, got.last], [9, 1, '2026-12-08 15:00', '2026-12-10 09:01'], '結束日的隔天還算');
+  assert.deepEqual(got.outOfRange, { before: 1, after: 1 });
+  assert.deepEqual(got.zones, { none: 3, utc: 1, taipei: 1, otherOffset: 1 });
+  // 跨年的範圍：字串比大小會放過不存在的日期，要先確認是真的日期
+  got = await probeBars({ post: async () => ({ ok: true, value: { datetime: ['2026-87-65 12:34:00', '2026-12-31 15:00:00', '2027-02-30 09:00:00'] } }) as Reply as never }, 'TXFR1', null, '2026-12-28', '2027-01-04');
+  assert.deepEqual([got.unparsed, got.first, got.last], [2, '2026-12-31 15:00', '2026-12-31 15:00']);
 });
 
 test('推播：送訂閱時丟例外，兩種照樣送退訂（各試兩次）；結束時清掉 tap；給了不訂的原因就一個請求都不送', async () => {
@@ -60,6 +68,21 @@ test('推播：送訂閱時丟例外，兩種照樣送退訂（各試兩次）�
   sent.length = 0;
   const skipped = await probeStream({ post: async (path) => { sent.push(path); return { ok: true, value: { success: true } } as Reply as never; } }, tap, 'TXFR1', null, 1, noSleep, '串流沒有連上');
   assert.deepEqual([skipped.skipped, sent], ['串流沒有連上', []]);
+});
+
+test('推播：訂閱回 500、逾時、被拒（4xx、success 是 false）都照樣送退訂；被拒的標 notNeeded', async () => {
+  const cases: [Reply, boolean][] = [
+    [{ ok: false, error: { kind: 'http', status: 500 } }, false],
+    [{ ok: false, error: { kind: 'timeout' } }, false],
+    [{ ok: false, error: { kind: 'http', status: 403, code: 'FORBIDDEN' } }, true],
+    [{ ok: true, value: { success: false } }, true],
+  ];
+  for (const [reply, notNeeded] of cases) {
+    const sent: string[] = [];
+    const got = await probeStream({ post: async (path) => { sent.push(path); return (path.endsWith('/subscribe') ? reply : { ok: true, value: { success: true } }) as never; } }, () => {}, 'TXFR1', null, 1, noSleep);
+    assert.equal(sent.filter((p) => p.endsWith('/unsubscribe')).length, 2, JSON.stringify(reply));
+    assert.equal(got.unsubscribed.Tick?.notNeeded === true, notNeeded, JSON.stringify(reply));
+  }
 });
 
 test('推播：事件最多記 20 種，之後的算 other', async () => {

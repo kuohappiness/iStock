@@ -490,7 +490,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             host.log.info('sinopac.futures-probe', {
               contractsOk: contracts.ok, found: Object.keys(contracts.found).length, monthCount: contracts.monthCount, infoOk: info.ok, bars: bars.count,
               tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false,
-              unsubscribed: (stream.unsubscribed.Tick?.ok ?? false) && (stream.unsubscribed.BidAsk?.ok ?? false),
+              unsubscribed: (['Tick', 'BidAsk'] as const).every((q) => stream.unsubscribed[q]?.ok || stream.unsubscribed[q]?.notNeeded),
               skipped: stream.skipped !== undefined,
               events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
             });

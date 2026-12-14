@@ -95,7 +95,9 @@ export async function probeContracts(client: Pick<ShioajiClient, 'get'>): Promis
       out.found[row.code] = { target, exchange };
     }
     const maxPage = typeof got.value?.max_page === 'number' ? got.value.max_page : undefined;
-    if (list.length < PAGE_SIZE || (maxPage !== undefined && page >= maxPage) || (total !== undefined && page * PAGE_SIZE >= total)) break;
+    // 停在：空頁、讀到的到了 total、到了 max_page；這頁不滿但 total 或 max_page 說還有就再查（shioaji 每頁可能給得比要的少）。
+    const more = (total !== undefined && out.rows < total) || (maxPage !== undefined && page < maxPage);
+    if (list.length === 0 || (list.length < PAGE_SIZE && !more) || (total !== undefined && out.rows >= total) || (maxPage !== undefined && page >= maxPage)) break;
   }
   if (out.total !== undefined && out.rows < out.total) out.truncated = true;
   out.monthCodes.sort();
@@ -121,8 +123,10 @@ export async function probeInfo(client: Pick<ShioajiClient, 'get'>, code: string
 
 export interface BarsSummary {
   ok: boolean; error?: ProbeError; count: number; unparsed: number; first?: string; last?: string; days: number; byHour: number[];
-  /** 時間的寫法各幾根：沒帶時區、Z（UTC，byHour 會差 8 小時）、帶位移。 */
-  zones: { none: number; utc: number; offset: number };
+  /** 日期看得懂、但在查的範圍之前或之後的（例如夜盤算到別天、Z 寫法的日期落在前一天）：只數個數。 */
+  outOfRange: { before: number; after: number };
+  /** 時間的寫法各幾根：沒帶時區、Z（UTC，byHour 會差 8 小時）、+08:00、其他位移。 */
+  zones: { none: number; utc: number; taipei: number; otherOffset: number };
 }
 
 /** 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。 */
@@ -130,8 +134,9 @@ export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: strin
   const contract = { code, exchange: EXCHANGE, security_type: 'FUT', region: 'TW', ...(target && target !== 'other' ? { target_code: target } : {}) };
   const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end }) as Got<{ datetime?: unknown }>;
   const byHour = Array.from({ length: 24 }, () => 0);
-  const zones = { none: 0, utc: 0, offset: 0 };
-  if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour, zones };
+  const zones = { none: 0, utc: 0, taipei: 0, otherOffset: 0 };
+  const outOfRange = { before: 0, after: 0 };
+  if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour, outOfRange, zones };
   // 日期要在查的範圍裡（結束日的隔天也算：最後一根可能跨午夜），其他的算看不懂，不回。
   const lastDay = nextDay(end);
   const times = Array.isArray(got.value?.datetime) ? got.value.datetime as unknown[] : [];
@@ -142,17 +147,24 @@ export async function probeBars(client: Pick<ShioajiClient, 'post'>, code: strin
   for (const t of times) {
     const m = typeof t === 'string' ? DATETIME.exec(t) : null;
     const hour = m ? Number(m[2]) : NaN;
-    if (!m || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59 || m[1]! < start || m[1]! > lastDay) { unparsed++; continue; }
-    if (m[4] === undefined) zones.none++; else if (m[4] === 'Z') zones.utc++; else zones.offset++;
+    if (!m || !realDay(m[1]!) || !(hour >= 0 && hour <= 23) || Number(m[3]) > 59) { unparsed++; continue; }
+    if (m[1]! < start) { outOfRange.before++; continue; }
+    if (m[1]! > lastDay) { outOfRange.after++; continue; }
+    if (m[4] === undefined) zones.none++; else if (m[4] === 'Z') zones.utc++; else if (/^\+08:?00$/.test(m[4])) zones.taipei++; else zones.otherOffset++;
     const text = `${m[1]} ${m[2]}:${m[3]}`;
     if (first === undefined) first = text;
     last = text;
     days.add(m[1]!);
     byHour[hour]! += 1;
   }
-  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour, zones };
+  return { ok: true, count: times.length, unparsed, ...(first ? { first } : {}), ...(last ? { last } : {}), days: days.size, byHour, outOfRange, zones };
 }
 
+/** 真的有這一天（2026-87-65、2026-11-31 這種不算）。 */
+const realDay = (day: string): boolean => {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === day;
+};
 /** YYYY-MM-DD 的隔天（UTC 算，不受時區影響）。 */
 const nextDay = (day: string): string => {
   const t = Date.parse(`${day}T00:00:00Z`);
@@ -160,7 +172,7 @@ const nextDay = (day: string): string => {
 };
 
 type Quote = 'Tick' | 'BidAsk';
-/** notNeeded：訂閱明確被拒（4xx 或 success 是 false），本來就沒訂上，不送退訂。 */
+/** notNeeded：訂閱明確被拒（4xx 或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。 */
 type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean };
 const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500));
 
@@ -186,8 +198,8 @@ const callResult = (got: Got<unknown>): CallResult => {
 };
 
 /**
- * 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播。結束時兩種都送退訂（逾時、網路錯誤、例外時那邊可能已經訂上），
- * 失敗再送一次；只有訂閱明確被拒（4xx 或 success 是 false）的不送。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
+ * 訂 TXFR1 的成交與五檔 seconds 秒，數收到的推播。結束時兩種都送退訂（逾時、例外時那邊可能已經訂上，
+ * 被拒時也可能是前一次留下的），失敗再送一次。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
  */
 export async function probeStream(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
@@ -218,10 +230,9 @@ export async function probeStream(
   } finally {
     tap(undefined);
     for (const quote of ['Tick', 'BidAsk'] as const) {
-      if (refused(out.subscribed[quote])) { out.unsubscribed[quote] = { ok: true, notNeeded: true }; continue; }
       let result = await call('/api/v1/stream/unsubscribe', quote);
       if (!result.ok) result = await call('/api/v1/stream/unsubscribe', quote);
-      out.unsubscribed[quote] = result;
+      out.unsubscribed[quote] = refused(out.subscribed[quote]) ? { ...result, notNeeded: true } : result;
     }
   }
   return finish();
