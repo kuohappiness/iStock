@@ -172,11 +172,11 @@ test('WL-5-1「複製成一般群組」後可以編輯；來源再變時複製�
   assert.deepEqual(await ids(dwl()), copied[COPY]);
 });
 
-test('手機：最近看過跟著人走（電腦看過的也在）；「自選股 ▾」寫「自動」；編輯時自動群組沒有勾選圈', async () => {
+test('手機：最近看過跟著人走（電腦看過的也在）；群組列寫「自動」；編輯時自動群組沒有勾選圈', async () => {
   phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block' });
   const p = phone.page;
   await p.waitForSelector('.phone-list tr[data-instrument="SIM:A001"]', { timeout: 15_000 });
-  await p.locator('.tabbar [data-tab="list"]').tap();
+  await p.locator('.wl-grow-name').tap();
   const sheet = p.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
   const option = sheet.locator('button.wl-sheet-auto');
@@ -186,11 +186,11 @@ test('手機：最近看過跟著人走（電腦看過的也在）；「自選�
   const list = p.locator('.phone-list [data-panel="watchlist"]');
   await until(() => ids(list), (v) => v.slice(0, 4).join() === 'SIM:A005,SIM:A010,SIM:A011,SIM:A008', '手機的最近看過和電腦一樣');
   await list.locator('.wl-auto-bar').waitFor({ state: 'visible' });
-  await p.locator('.tabbar [data-tab="search"]').tap();
-  await p.locator('.phone-edit').waitFor({ state: 'visible' });
+  await p.locator('.wl-grow-edit').tap();
+  await p.locator('.wl-grow-editing').waitFor({ state: 'visible' });
   assert.equal(await list.locator('tbody .wl-check').count(), 0, '沒有勾選圈');
   assert.equal(await list.locator('tbody .wl-handle').count(), 0, '沒有把手');
   assert.equal(await list.locator('.wl-select-bar').isVisible(), false);
-  await p.locator('.phone-edit-done').tap();
+  await p.locator('.wl-grow-done').tap();
   assert.deepEqual(phone.errors, []);
 });

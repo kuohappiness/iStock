@@ -440,7 +440,7 @@ test('B1-5-6 字級拉到最大與最小：電腦、iPad、iPhone 三種版面�
           const sel = `[data-panel="${panel}"]`;
           // 手機一次一頁（換頁用底部快捷列）：自選股在第一頁，報價、五檔在個股頁（點自選股的列換過去）
           if (name === 'iphone') {
-            // 已經在自選股頁時再點「自選股 ▾」是換群組：不在那一頁才點
+            // 已經在自選股頁時再點群組列是換群組：不在那一頁才點
             const toList = async () => { if (await page.locator('section.phone-list').isHidden()) await page.locator('.tabbar [data-tab="list"]').click(); };
             if (panel === 'watchlist') await toList();
             else if (await page.locator('section.phone-stock').isHidden()) {

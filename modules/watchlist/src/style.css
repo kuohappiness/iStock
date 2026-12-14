@@ -73,7 +73,7 @@
 /* ---- 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）---- */
 /* 手機整頁捲動（外殼的 .phone-page）：面板本身用 clip 不用 hidden，底部的動作列與復原的提示才黏得住畫面底部（sticky 找的是會捲動的那一層） */
 .wl.wl-phone { position: relative; overflow: clip; }
-/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組用底部的「自選股 ▾」，編輯從「搜尋／編輯」進來 */
+/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組、編輯都在最上面的群組列（.wl-grow） */
 .wl-phone .wl-head { display: none; }
 .wl-phone.editing .wl-head { display: flex; border-bottom-color: var(--line-soft); }
 .wl-phone .wl-bar .wl-tabs { display: none; }
@@ -432,3 +432,28 @@
 .wl-h:not(.editing) .wl-desk-table .wl-edit-cell { display: none; }
 .wl-h.editing .wl-desk-table .wl-edit-cell { display: flex; justify-content: center; width: auto; }
 .wl-h .wl-empty { padding: var(--space-md) var(--space-xl); }
+
+/* ---- 手機最上面的群組列（group-row.ts，草稿 P09）：放大鏡｜群組名稱 ▾ 與小圓點｜編輯圖示；編輯時換成搜尋加入與「完成」 ---- */
+/* 捲清單時黏在最上面（會捲動的是外殼的整頁；面板是 overflow: clip，不會變成捲動的那一層） */
+.wl-grow { position: sticky; top: 0; z-index: 4; height: 44px; flex: none; overflow: hidden; border-bottom: 1px solid var(--line-soft); background: var(--bg); touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.wl-grow-normal, .wl-grow-editing { position: relative; display: flex; align-items: center; height: 100%; }
+.wl-grow-normal[hidden], .wl-grow-editing[hidden] { display: none; }
+.wl-grow-icon { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 var(--space-2xs); padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--text); -webkit-tap-highlight-color: transparent; }
+.wl-grow-icon[hidden] { visibility: hidden; display: inline-flex; }
+.wl-grow-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .wl-grow-icon:hover { background: none; color: var(--text-strong); } }
+.wl-grow-middle { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; will-change: transform; }
+.wl-grow-name { display: inline-flex; align-items: center; gap: var(--space-2xs); max-width: 100%; min-height: 0; padding: 0 var(--space-sm); border: none; border-radius: 0; background: none; color: var(--text-strong); font-size: calc(var(--fs-md) + 2px); font-weight: var(--weight-strong); line-height: 1.2; -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) { .wl-grow-name:hover { background: none; } }
+.wl-grow-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-grow-caret { flex: none; width: 10px; height: 10px; fill: var(--muted); }
+.wl-grow-dots { display: flex; align-items: center; gap: 5px; height: 5px; }
+.wl-grow-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--line); transition: width var(--flash-duration) ease-out; }
+.wl-grow-dots i.on { width: 14px; border-radius: 3px; background: var(--accent); }
+.wl-grow-dots i.more { transform: scale(0.6); }
+.wl-grow-editing { gap: var(--space-md); padding: 0 var(--space-sm) 0 var(--space-xl); }
+.wl-grow-add { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-sm); min-height: 34px; color: var(--muted); text-align: left; border-color: var(--line); }
+.wl-grow-add[hidden] { visibility: hidden; display: flex; }
+.wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }

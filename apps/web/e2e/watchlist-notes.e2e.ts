@@ -374,12 +374,12 @@ function expectedSummary(rows: { text: string; dir: string }[]): { counts: strin
   return { counts: `漲 ${n('up')}・跌 ${n('down')}・平 ${n('flat')}`, avg };
 }
 
-test('WL-4-4 「自選股 ▾」的群組清單每組一行摘要：漲跌平的檔數和列上的一樣，平均幅度差不到 0.01%；行情走了跟著更新', async () => {
+test('WL-4-4 群組列的群組清單每組一行摘要：漲跌平的檔數和列上的一樣，平均幅度差不到 0.01%；行情走了跟著更新', async () => {
   const p = phone.page;
   // 停住行情：列與摘要讀的是同一份價格
   await server.pause();
   await p.waitForTimeout(500);
-  await p.locator('.tabbar [data-tab="list"]').tap();
+  await p.locator('.wl-grow-name').tap();
   const sheet = p.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
   const rows = await rowPcts();
@@ -411,7 +411,7 @@ test('群組清單開著、捲到下面、焦點在別組時另一台改了備�
   const list: Record<string, unknown>[] = [];
   for (let i = 3; i <= 14; i++) list.push({ op: 'createGroup', groupId: `s${i}`, name: `捲動測試 ${i}` });
   assert.ok((await commands(desk.page, list)).every((r) => r.ok));
-  await p.locator('.tabbar [data-tab="list"]').tap();
+  await p.locator('.wl-grow-name').tap();
   const sheet = p.locator('dialog.wl-sheet');
   await sheet.waitFor({ state: 'visible' });
   await until(() => sheet.locator('button[role=option]:not(.wl-sheet-auto)').count(), (n) => n === 14, '14 組都在清單裡');

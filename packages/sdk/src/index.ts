@@ -447,6 +447,11 @@ export interface PanelContext<Element = object> {
    * 請版面換到放得下那一種形狀的排法。面板不認得版面怎麼排（docs/tasks/desktop-layout.md 第 3 段第 3 點）。
    */
   readonly place?: PanelPlace;
+  /**
+   * 打開外殼的代號搜尋（選了切到那一檔、也可以按 ＋ 加進自選股）。手機自選股頁群組列的放大鏡與編輯時的「搜尋…加入」用
+   * （docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁）；外殼沒有搜尋時是 undefined。
+   */
+  readonly search?: () => void;
 }
 
 /** 面板的形狀：tall 是直長的一塊（電腦版放在左欄），wide 是橫寬的一塊（放在 K 線下面）。 */
