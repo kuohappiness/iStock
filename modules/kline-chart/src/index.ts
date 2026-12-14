@@ -785,7 +785,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval), decimals, chosen.interval, id));
+    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -993,6 +993,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (!id) return;
     const my = ++token;
     status.textContent = '';
+    // 換檔、換週期（或重拿）：長按那一塊先收起來，不要在新資料到之前還寫舊的那一根（審查 6）
+    if (press?.shown) { held = false; chart.clearCrosshairPosition(); press.hide(); }
     const want = chosen;
     // 日、週、月多要範圍以前的幾根給線暖機（分 K 不給，docs/tasks/ma-lines.md 3.5）
     const need = isMinuteMode(want) ? 0 : warmupFor(lines, infos);
@@ -1033,7 +1035,6 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     bars = result.bars;
     warm = result.warmup ?? [];
     pointed = undefined;
-    if (press?.shown) { held = false; chart.clearCrosshairPosition(); press.hide(); }
     candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
     const sameView = shown === `${id}|${modeKey(want)}`;

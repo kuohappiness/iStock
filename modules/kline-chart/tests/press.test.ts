@@ -34,6 +34,8 @@ test('昨收：分 K 是前一個交易日最後一根的收盤（同一天每�
   assert.equal(referenceClose(minutes, 3, ID, '5m'), 100_00);
   assert.equal(referenceClose(minutes, 3, ID, '1d'), 101_50);
   assert.equal(referenceClose(minutes, 0, ID, '1d'), undefined);
+  // 日 K 的第一根：用範圍以前的那一根墊底
+  assert.equal(referenceClose(minutes, 0, ID, '1d', bar('2026-12-10', 0, 0, 98_00, 99_00, 97_00, 98_50)), 98_50);
 });
 
 test('那一塊：時、開高低收（和昨收比上色）、量；沒有昨收不上色', () => {

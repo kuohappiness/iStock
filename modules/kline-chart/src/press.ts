@@ -26,12 +26,12 @@ export function pressTime(seconds: number, interval: ChartInterval): string {
 
 /**
  * 那一根的「昨收」（上色用）：分 K 是前一個交易日最後一根的收盤（同一天的每一根都和同一個昨收比），
- * 日 K 以上是前一根的收盤。前面沒有資料時 undefined（不上色）。
+ * 日 K 以上是前一根的收盤（第一根用 before：範圍以前、給均線暖機的最後一根）。前面沒有資料時 undefined（不上色）。
  */
-export function referenceClose(bars: readonly Bar[], at: number, id: InstrumentId, interval: ChartInterval): number | undefined {
+export function referenceClose(bars: readonly Bar[], at: number, id: InstrumentId, interval: ChartInterval, before?: Bar): number | undefined {
   const bar = bars[at];
   if (!bar) return undefined;
-  if (minutesOf(interval) === undefined) return at > 0 ? bars[at - 1]!.close : undefined;
+  if (minutesOf(interval) === undefined) return at > 0 ? bars[at - 1]!.close : before?.close;
   const day = (b: Bar) => Math.floor(chartTime(b.start, id) / 86_400);
   const today = day(bar);
   for (let i = at - 1; i >= 0; i--) if (day(bars[i]!) !== today) return bars[i]!.close;
