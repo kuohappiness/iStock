@@ -40,6 +40,8 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   let frame = 0;
   let pendingPerf = false;
 
+  /** 字一樣就不寫（每筆成交都會叫 render，寫了就要重排版面）。 */
+  const put = (e: HTMLElement, text: string) => { if (e.textContent !== text) e.textContent = text; };
   const render = () => {
     const startedAt = performance.now();
     frame = 0;
@@ -47,17 +49,17 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
     if (!id) return;
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
-    name.textContent = q?.name ?? '';
-    code.textContent = id.split(':')[1] ?? id;
-    last.textContent = q?.last === undefined ? '—' : formatPrice(q.last, d);
+    put(name, q?.name ?? '');
+    put(code, id.split(':')[1] ?? id);
+    put(last, q?.last === undefined ? '—' : formatPrice(q.last, d));
     last.dataset.value = q?.last === undefined ? '' : String(q.last);
     const c = change(q?.last, q?.referencePrice);
     // 漲跌點數：三角形標方向（CSS 的 data-dir），後面只寫數字（不寫 +／−）
-    diff.textContent = c ? formatPrice(Math.abs(c.diff), d) : '';
+    put(diff, c ? formatPrice(Math.abs(c.diff), d) : '');
     diff.dataset.dir = c?.direction ?? '';
-    pct.textContent = c ? `${c.pct > 0 ? '+' : ''}${c.pct.toFixed(2)}%` : '';
+    put(pct, c ? `${c.pct > 0 ? '+' : ''}${c.pct.toFixed(2)}%` : '');
     for (const e of [last, diff, pct]) { e.classList.toggle('up', c?.direction === 'up'); e.classList.toggle('down', c?.direction === 'down'); }
-    ref.textContent = q?.referencePrice === undefined ? '—' : formatPrice(q.referencePrice, d);
+    put(ref, q?.referencePrice === undefined ? '—' : formatPrice(q.referencePrice, d));
     element.classList.toggle('stale', q !== undefined && !q.live);
     if (pendingPerf && q?.last !== undefined) {
       pendingPerf = false;

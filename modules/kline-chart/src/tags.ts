@@ -35,6 +35,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   const lines = new Map<string, { line: IPriceLine; tag: HTMLButtonElement; level: number }>();
   // 現價的點狀橫線和標籤同色（漲跌對參考價，不是最後一根 K 棒的紅綠）：顏色從標籤算好的樣式拿，不寫死
   let lastLine: IPriceLine | undefined;
+  /** 上次交給現價線的價格與顏色。 */
+  let lastLineSet: { price: number; color: string } = { price: Number.NaN, color: '' };
   const bells: HTMLElement[] = [];
   let frame = 0;
 
@@ -84,11 +86,14 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       lastTag.dataset.dir = ref === undefined || last === ref ? 'flat' : last > ref ? 'up' : 'down';
       place(lastTag, last);
       const line = { price: last / scale(), color: getComputedStyle(lastTag).color };
-      if (lastLine) lastLine.applyOptions(line);
-      else lastLine = candles.createPriceLine({ ...line, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, lineVisible: true });
+      // 價格與顏色沒變就不交給圖表（每次交都會讓圖表整個重畫；盤中每筆成交都會叫到這裡）
+      if (lastLine && (lastLineSet.price !== line.price || lastLineSet.color !== line.color)) lastLine.applyOptions(line);
+      else if (!lastLine) lastLine = candles.createPriceLine({ ...line, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, lineVisible: true });
+      lastLineSet = line;
     } else if (lastLine) {
       candles.removePriceLine(lastLine);
       lastLine = undefined;
+      lastLineSet = { price: Number.NaN, color: '' };
     }
     drawBells(id);
   };
