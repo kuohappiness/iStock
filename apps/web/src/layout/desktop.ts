@@ -6,12 +6,19 @@
 // - 視窗變大變小：每一列、每一欄只有最後一塊（預設是右邊的 K 線、左欄下半那組分頁）跟著伸縮，其他的保持使用者設的像素（第 2 段）。
 // - 分頁標籤：寫說明書的短名字（tab），旁邊可以有面板自己給的短字（PanelContext.tab，例如還沒看過的提醒數）。
 // - 版面存在裝置上（desktop-store.ts）；骨架版的舊存檔換成新的預設版面一次；存檔裡這一版沒有的面板種類拿掉。
+// - 兩套排法（第 3 段第 3 點，PanelContext.place）：自選股直式（tall，上面那一種）與橫式（wide：K 線佔滿上面整個寬度，
+//   下面一列左邊自選股、右邊那組分頁）。面板要換形狀時，現在這一套記起來、換到另一套上一次的樣子（沒有就用那一套的預設）；
+//   在編輯版面改過的各自記住，換來換去不會蓋掉。換的時候 dockview 整份重讀，面板都重新建立。
 import { createDockview, themeDark } from 'dockview-core';
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
-import type { PanelTab } from '@istock/sdk';
+import type { PanelPlace, PanelShape, PanelTab } from '@istock/sdk';
 import 'virtual:dockview.css';
 import { panelTypes } from '../modules.ts';
 import { defaultSideWidth, LAYOUT_STORE, readLayout, writeLayout } from './desktop-store.ts';
+import type { OtherLayouts } from './desktop-store.ts';
+
+/** 💡 橫式那一套下面那一列的高度（像素）：自選股每檔一欄放得下股名、成交、幅度與群組清單，右邊那組分頁看得到五檔。 */
+export const WIDE_ROW_HEIGHT = 190;
 import { mountPanel } from './host.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 
@@ -57,6 +64,45 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     }
     if (span.textContent !== text) span.textContent = text;
   };
+  /** 現在用的那一套排法、另一套上一次的樣子。 */
+  let shape: PanelShape = 'tall';
+  let other: OtherLayouts = {};
+  /** 面板要的形狀：讀完存檔（或排好預設版面）、這一輪事件做完之後才換（面板在 dockview 加入它的途中就會說自己的形狀）。 */
+  let ready = false;
+  let wanted: PanelShape | undefined;
+  let shapeTimer: ReturnType<typeof setTimeout> | undefined;
+  const requestShape = (next: PanelShape) => {
+    wanted = next;
+    if (ready && shapeTimer === undefined) shapeTimer = setTimeout(applyWanted, 0);
+  };
+  /**
+   * 編輯時暫時加寬（使用者 2026-12-14：自選股編輯時群組管理擠成好幾行，要自動加寬、完成後還原）：記下那一塊原本的寬，
+   * 加寬時不存檔（重新整理或當掉時存的還是原本的寬），還原後照常存。換排法時面板整個重建，記的也丟掉。
+   */
+  /** 每一塊加寬前原本的寬（以面板代號記：兩塊自選股各自編輯、各自還原；第 3 段第 2 輪查核 S2）。 */
+  const widened = new Map<string, { group: string; width: number }>();
+  const widen = (panelId: string, width?: number) => {
+    if (width === undefined) {
+      const was = widened.get(panelId);
+      if (!was) return;
+      widened.delete(panelId);
+      api.getGroup(was.group)?.api.setSize({ width: was.width });
+      save();
+      return;
+    }
+    const group = api.getPanel(panelId)?.group;
+    const was = widened.get(panelId);
+    if (!group || (was && was.group !== group.id) || (!was && group.width >= width)) return;
+    if (!was) widened.set(panelId, { group: group.id, width: group.width });
+    group.api.setSize({ width: Math.max(width, widened.get(panelId)!.width) });
+  };
+  /** 全部還原（換排法前：面板要重建了，不會再叫還原）。 */
+  const unwidenAll = () => {
+    const all = [...widened.values()];
+    widened.clear();
+    for (const w of all) api.getGroup(w.group)?.api.setSize({ width: w.width });
+  };
+  const placeFor = (panelId: string): PanelPlace => ({ shape: requestShape, current: () => shape, widen: (w) => widen(panelId, w) });
   const api = createDockview(element, {
     theme: themeDark,
     disableFloatingGroups: true,
@@ -86,7 +132,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
               return () => d.dispose();
             },
           };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab);
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id));
         },
         dispose: () => { badges.delete(options.id); mounted?.dispose(); },
       };
@@ -121,6 +167,20 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     api.clear();
     // 在別的頁面重新整理時看盤區藏著、大小是 0，下面設的寬度會被吃掉：先照視窗大小排一次，顯示時再照實際大小縮放
     if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
+    const side = defaultSideWidth(element.clientWidth || window.innerWidth);
+    if (shape === 'wide') {
+      // 橫式：K 線佔滿上面整個寬度；下面一列左邊自選股（每檔一欄）、右邊那組分頁（和直式的左欄一樣寬）
+      const kline = add('kline', 'A');
+      const watchlist = add('watchlist', 'A', { referencePanel: kline, direction: 'below' });
+      const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'right' });
+      add('book', 'A', { referencePanel: intraday, direction: 'within' });
+      add('trades', 'A', { referencePanel: intraday, direction: 'within' });
+      add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
+      intraday.api.setActive();
+      watchlist.api.setSize({ height: WIDE_ROW_HEIGHT });
+      intraday.api.setSize({ width: side });
+      return;
+    }
     const watchlist = add('watchlist', 'A');
     add('kline', 'A', { referencePanel: watchlist, direction: 'right' });
     const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'below' });
@@ -128,43 +188,128 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     add('trades', 'A', { referencePanel: intraday, direction: 'within' });
     add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
     intraday.api.setActive();
-    watchlist.api.setSize({ width: defaultSideWidth(element.clientWidth || window.innerWidth) });
+    watchlist.api.setSize({ width: side });
   };
 
   let writable = true;
   const save = () => {
-    if (!writable) return;
-    try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON())); } catch { /* 存不了也照常 */ }
+    if (!writable || widened.size) return;
+    try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON(), shape, other)); } catch { /* 存不了也照常 */ }
+  };
+
+  /**
+   * 橫式那一套怎麼伸縮（第 3 段第 1 輪查核 M3）：dockview 每一列、每一欄都是最後一塊伸縮（直式剛好是 K 線），
+   * 橫式的 K 線在最上面，要反過來：最下面那一列保持高度、那一列最右邊一塊保持寬度，伸縮的是 K 線與自選股。
+   * 從版面的 JSON 讀那一列與那一塊（版面不認得 K 線，只看位置），排完再把它們設回原本的大小。
+   */
+  type GridNode = { type: 'leaf' | 'branch'; data: unknown; size: number };
+  type Pin = { bottom: string; height: number; right?: string; width?: number };
+  const kids = (n: GridNode) => n.data as GridNode[];
+  const leafId = (n: GridNode) => (n.data as { id: string }).id;
+  /**
+   * 要設回大小的那一塊，一定要「直接」在那一層底下（對一塊 setSize 改的是它在自己那一層的大小）：
+   * 那一層本身是一塊就用它，不然用它底下任一個直接的一塊；都沒有就不設（退回 dockview 的預設；第 2 輪查核 N2）。
+   */
+  const directLeaf = (n: GridNode): string | undefined => (n.type === 'leaf' ? leafId(n) : (() => { const l = kids(n).find((c) => c.type === 'leaf'); return l ? leafId(l) : undefined; })());
+  const pinOf = (dock: unknown): Pin | undefined => {
+    try {
+      const grid = (dock as { grid?: { root?: GridNode; orientation?: string } }).grid;
+      let root = grid?.root;
+      let vertical = grid?.orientation === 'VERTICAL';
+      // 只有一個孩子的外層（dockview 加在下面時常留一層）往裡走，每走一層方向換一次
+      while (root?.type === 'branch' && kids(root).length === 1 && kids(root)[0]!.type === 'branch') {
+        root = kids(root)[0];
+        vertical = !vertical;
+      }
+      if (!root || root.type !== 'branch') return undefined;
+      // 最外層是左右排（例如編輯版面按「加入」加在最右邊一欄）：找第一個上下分成兩列以上的那一欄（第 2 輪查核 S1）
+      if (!vertical) root = kids(root).find((c) => c.type === 'branch' && kids(c).length >= 2);
+      if (!root) return undefined;
+      const rows = kids(root);
+      const row = rows.at(-1);
+      if (!row || rows.length < 2) return undefined;
+      const bottom = directLeaf(row);
+      if (bottom === undefined) return undefined;
+      const pin: Pin = { bottom, height: row.size };
+      const cols = row.type === 'branch' ? kids(row) : [];
+      const right = cols.length >= 2 ? directLeaf(cols.at(-1)!) : undefined;
+      if (right !== undefined) { pin.right = right; pin.width = cols.at(-1)!.size; }
+      return pin;
+    } catch {
+      return undefined;
+    }
+  };
+  const applyPin = (pin: Pin | undefined) => {
+    if (!pin) return;
+    api.getGroup(pin.bottom)?.api.setSize({ height: pin.height });
+    if (pin.right !== undefined && pin.width !== undefined) api.getGroup(pin.right)?.api.setSize({ width: pin.width });
+  };
+  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式照上面的規則。 */
+  const fit = (w: number, h: number) => {
+    const pin = shape === 'wide' ? pinOf(api.toJSON()) : undefined;
+    api.layout(w, h);
+    applyPin(pin);
+  };
+
+  /** 讀一份存的版面：讀不懂、讀完一塊都沒有的回 false（呼叫的地方改用預設）。拿掉了認不得的面板時 dropped 設成 true。 */
+  let dropped = false;
+  const load = (dock: object): boolean => {
+    dropped = false;
+    try {
+      // 在設定頁重新整理時看盤區藏著、大小是 0：先照視窗大小排，不然照 0 讀進來、不照比例分的左欄回不來（第 1 輪 M1）
+      if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
+      api.fromJSON(dock as Parameters<DockviewApi['fromJSON']>[0]);
+      // fromJSON 照存的大小建好再排到現在的大小（最後一塊伸縮）：橫式把下面那一列設回存的大小
+      if (shape === 'wide') applyPin(pinOf(dock));
+      // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
+      const unknown = api.panels.filter((p) => !known(p.api.component));
+      for (const p of unknown) api.removePanel(p);
+      dropped = unknown.length > 0;
+      // 標籤照這一版的說明書寫（存檔裡的是當時的字）
+      for (const p of api.panels) p.api.setTitle(titleOf(p.api.component, (p.params as Partial<Params> | undefined)?.link ?? null));
+      return api.panels.length > 0;
+    } catch {
+      return false;
+    }
   };
 
   let stored: ReturnType<typeof readLayout> = { kind: 'none' };
   try { stored = readLayout(localStorage.getItem(LAYOUT_STORE)); } catch { /* 沒有 localStorage：用預設 */ }
   let restored = false;
   if (stored.kind === 'current') {
-    try {
-      // 在設定頁重新整理時看盤區藏著、大小是 0：先照視窗大小排，不然照 0 讀進來、不照比例分的左欄回不來（第 1 輪 M1）
-      if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
-      api.fromJSON(stored.dock as Parameters<DockviewApi['fromJSON']>[0]);
-      // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
-      const unknown = api.panels.filter((p) => !known(p.api.component));
-      for (const p of unknown) api.removePanel(p);
-      restored = api.panels.length > 0;
-      // 標籤照這一版的說明書寫（存檔裡的是當時的字）
-      for (const p of api.panels) p.api.setTitle(titleOf(p.api.component, (p.params as Partial<Params> | undefined)?.link ?? null));
-      if (restored && unknown.length) save();
-    } catch {
-      restored = false;
-    }
+    shape = stored.shape ?? 'tall';
+    other = { ...(stored.other ?? {}) };
+    restored = load(stored.dock);
+    if (restored && dropped) save();
   }
   // 比這一版新的格式：這次用預設，不覆蓋（退回舊版又回到新版時還在）
   if (stored.kind === 'newer') writable = false;
   if (!restored) { defaults(); save(); }
   applyLock();
 
+  /** 換到面板要的那一套排法：現在這一套記起來，換到另一套上一次的樣子（沒有、讀不懂就用那一套的預設）。 */
+  function applyWanted(): void {
+    shapeTimer = undefined;
+    const next = wanted;
+    wanted = undefined;
+    if (!next || next === shape) return;
+    // 暫時加寬的先還原再記（面板要重建了，不會再叫還原）
+    unwidenAll();
+    other[shape] = api.toJSON();
+    shape = next;
+    const saved = other[next];
+    delete other[next];
+    if (!(saved && load(saved))) defaults();
+    applyLock();
+    save();
+  }
+  ready = true;
+  if (wanted) shapeTimer = setTimeout(applyWanted, 0);
+
   const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); });
   // 大小是 0（看盤區藏起來、在設定頁）時不跟著縮：縮到 0 再放大，最後一塊以外的都會被擠到最小、回不來。
   // 已知的限制：dockview 外殼自己的觀察晚一個畫面才套用，藏起來之後一個畫面內又顯示時會套上 0×0（backlog〈已知的限制〉）
-  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight); });
+  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight); });
   resize.observe(element);
 
   return {
@@ -178,7 +323,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     },
     setEditing: (on) => { editing = on; applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
-    reset: () => { defaults(); save(); },
-    dispose: () => { saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
+    // 回到預設：現在這一套用預設，另一套記的也清掉
+    reset: () => { other = {}; defaults(); save(); },
+    dispose: () => { clearTimeout(shapeTimer); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
   };
 }

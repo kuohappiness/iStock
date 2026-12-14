@@ -181,11 +181,36 @@ export async function addToWatchlist(page: Page, symbols: string[]): Promise<voi
   // 手機：從底部快捷列的「搜尋／編輯」進入編輯，加完按「完成」
   const phone = await page.locator('.tabbar').count() > 0;
   if (phone) await page.locator('.tabbar [data-tab="search"]').click();
+  // 電腦：加入的輸入框只在編輯時出現（電腦版第 3 段）：從「⋯」進入編輯，加完按「完成」
+  const wl = page.locator('[data-panel="watchlist"][data-link="A"]').first();
+  const desk = !phone && !(await input.isVisible());
+  if (desk) await deskEdit(page, wl);
   await input.fill(symbols.join(' '));
   await input.press('Enter');
   const last = symbols.at(-1)!;
   await page.waitForSelector(`[data-panel="watchlist"] tr[data-instrument="SIM:${last}"]`, { timeout: 30_000 });
   if (phone) await page.locator('.phone-edit-done').click();
+  if (desk) await wl.locator('.wl-edit').click();
+}
+
+/** 電腦版的自選股：從群組那一行的「⋯」進入編輯（電腦版第 3 段）；已經在編輯就不動。離開編輯按 .wl-edit（「完成」）。 */
+export async function deskEdit(page: Page, wl: Locator): Promise<void> {
+  if (await wl.evaluate((el) => el.classList.contains('editing'))) return;
+  await wl.locator('.wl-more').click();
+  await page.locator('.wl-prefs:not([hidden]) .wl-prefs-edit').click();
+  await wl.locator('.wl-edit').waitFor();
+}
+
+/** 電腦版的自選股：在編輯就按「完成」離開。 */
+export async function deskDone(wl: Locator): Promise<void> {
+  if (await wl.evaluate((el) => el.classList.contains('editing'))) await wl.locator('.wl-edit').click();
+}
+
+/** 電腦版的自選股設定（「⋯」）：排列（v、h）或打開、關掉一欄（spark、diff、volume）。 */
+export async function deskPref(page: Page, wl: Locator, pick: { arrange: 'v' | 'h' } | { column: 'spark' | 'diff' | 'volume' }): Promise<void> {
+  await wl.locator('.wl-more').click();
+  const menu = page.locator('.wl-prefs:not([hidden])');
+  await menu.locator('arrange' in pick ? `[data-arrange="${pick.arrange}"]` : `[data-column="${pick.column}"]`).click();
 }
 
 /** 在 K 線面板選一個週期（例如 5m、1d+adj）：工具列上有就直接點，沒有就打開「更多」再點（第一批第 1 段）。 */

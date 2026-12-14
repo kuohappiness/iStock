@@ -11,18 +11,26 @@
 // 手機「自選股 ▾」的群組清單每組一行，清單開著時跟著成交更新。
 // 自動群組（第 5 段）：別的模組提供的唯讀群組（WatchlistAccess.autoGroups()）排在一般群組後面；看的是自動群組時沒有勾選、把手、×、
 // 加入的輸入框，不能拖曳、存排序，右鍵只剩設提醒與備註，上方一行「複製成一般群組」（auto.ts）。不認得是哪個模組提供的。
+// 電腦版（docs/tasks/desktop-layout.md 第 3 段，草稿 P07）：每一列換成 desk.ts 的樣子（今天的 K 棒、股名不放代號、成交、幅度；
+// 走勢簡圖、漲跌、量在「⋯」裡打開），點欄名排序、跳價只閃細線（和手機同一套）；群組那一行是群組名稱與檔數、「＋」、「⋯」，
+// 加入的輸入框與群組清單只在編輯時出現（平常從頂端的搜尋加入）。排列有直式、橫式（desk-prefs.ts，每台裝置各記）：
+// 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { change, formatChange, formatLots, formatPct, formatPrice, parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
+import { parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { createAutoBar, isAuto, shownGroups } from './auto.ts';
+import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
+import type { DeskRow } from './desk.ts';
+import { createDeskMenu } from './desk-menu.ts';
+import { loadPrefs, onPrefs, savePrefs } from './desk-prefs.ts';
+import type { DeskPrefs, PrefsStore } from './desk-prefs.ts';
 import { rowDrag } from './drag.ts';
 import { EditCore, isRemoveKey, itemReason, MAX_ITEMS, pickHow } from './edit-core.ts';
 import type { TransferMode } from './edit-core.ts';
 import { createGroupPicker, createPhoneEditBars, createUndoToast } from './edit-ui.ts';
 import { createGroupTools, reasonText } from './groups.ts';
-import { snapText } from './live.ts';
-import { createNoteEditor, noteMark, setNoteMark } from './note.ts';
+import { createNoteEditor, setNoteMark } from './note.ts';
 import { createNoteLine } from './note-line.ts';
 import { createStar } from './star.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
@@ -33,29 +41,31 @@ import type { SortKey, SortState } from './sort.ts';
 
 /** 💡 停住多久才預先載入。 */
 export const PRELOAD_DELAY_MS = 100;
-/** 💡 手機排序中的清單多久照最新的價格重排一次（毫秒）：每筆都重排的話，列會在手指底下跳來跳去。 */
+/** 💡 排序中的清單多久照最新的價格重排一次（毫秒）：每筆都重排的話，列會在手指、游標底下跳來跳去。 */
 export const RESORT_MS = 3000;
 /** 手機股名那一欄（固定不動）的寬度：phone.ts 的 NAME_W。 */
 const NAME_COL = NAME_W;
-/** 💡 手機跳價的細線與光環留多久：閃色長短（--flash-duration）的幾倍。 */
+/** 💡 跳價的細線與光環留多久：閃色長短（--flash-duration）的幾倍。 */
 const JUMP_TIMES = 2.5;
 /** 💡 手指按住多久算長按（跳出設提醒的選單）、移動多少就不算。 */
 export const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP_PX = 10;
+/** 這台裝置的 localStorage（沒有的環境是 undefined）。 */
+const deviceStore = (): PrefsStore | undefined => { try { return localStorage; } catch { return undefined; } };
 
 interface Row {
   id: InstrumentId;
   tr: HTMLTableRowElement;
-  name: HTMLElement;
-  /** 成交價（電腦是那一格，手機是格子裡的字：跳價的細線畫在字底下）。 */
+  /** 成交價格子裡的字：跳價的細線畫在字底下。 */
   last: HTMLElement;
-  diff: HTMLElement;
-  pct: HTMLElement;
-  volume: HTMLElement;
   /** 手機的那一列（K 棒、走勢簡圖）。 */
   phone?: PhoneRow;
-  /** 備註的小記號（電腦那一列；手機的在 phone.note）。 */
-  note?: HTMLElement;
+  /** 電腦的那一列。 */
+  desk?: DeskRow;
+  /** 今天的 K 棒與走勢簡圖。 */
+  mini: PhoneRow['mini'];
+  /** 備註的小記號。 */
+  note: HTMLElement;
   lastValue: number | undefined;
   /** 閃色到什麼時候拿掉（performance.now()；0 是沒在閃）。 */
   flashUntil: number;
@@ -83,12 +93,30 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const tabs = document.createElement('div');
   tabs.className = 'wl-tabs';
   tabs.setAttribute('role', 'tablist');
+  // 電腦版直式的群組一行放不下時左右捲：滑鼠滾輪上下滾也能捲（橫式是一直欄，本來就上下捲）
+  if (!phone) tabs.addEventListener('wheel', (e) => {
+    if (horizontal() || tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    tabs.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }, { passive: false });
   const editButton = document.createElement('button');
   editButton.type = 'button';
   editButton.className = 'wl-edit';
   editButton.textContent = '編輯';
   editButton.setAttribute('aria-pressed', 'false');
-  bar.append(tabs, editButton);
+  // 電腦版：群組名稱後面「＋」（新增群組：進入編輯、游標放在新群組的名稱）與「⋯」（自選股設定）；「完成」只在編輯時出現
+  const newGroup = document.createElement('button');
+  newGroup.type = 'button';
+  newGroup.className = 'wl-plus';
+  newGroup.setAttribute('aria-label', '新增群組');
+  newGroup.title = '新增群組';
+  newGroup.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+  const deskMenu = phone ? undefined : createDeskMenu((pick) => {
+    if (pick.kind === 'edit') { setEditing(true); return; }
+    if (pick.kind === 'arrange') { savePrefs(deviceStore(), { arrange: pick.value }); return; }
+    savePrefs(deviceStore(), { [pick.value]: !prefs[pick.value] });
+  });
+  bar.append(tabs, ...(phone ? [] : [newGroup, deskMenu!.button]), editButton);
   const form = document.createElement('form');
   form.className = 'wl-add';
   const input = document.createElement('input');
@@ -162,13 +190,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const table = document.createElement('table');
   table.className = 'wl-table';
   let sort: SortState;
-  const head2 = phone ? phoneHead((key: SortKey) => { sort = nextSort(sort, key); head2?.setSort(sort); scroller.scrollTop = 0; reorder(); renderSortBar(); }) : undefined;
-  if (head2) {
-    table.classList.add('wl-phone-table');
-    const thead = document.createElement('thead');
-    thead.append(head2.row);
-    table.append(thead);
-  } else table.innerHTML = '<thead><tr><th>代號</th><th>名稱</th><th class="num">成交</th><th class="num">漲跌</th><th class="num">幅度</th><th class="num">量</th><th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th></tr></thead>';
+  const onSort = (key: SortKey) => { sort = nextSort(sort, key); head2.setSort(sort); scroller.scrollTop = 0; if (!phone) scroller.scrollLeft = 0; reorder(); renderSortBar(); };
+  // 表頭：手機照草稿 P04（phone.ts）、電腦照草稿 P07（desk.ts），都能點欄名排序
+  const head2 = phone ? phoneHead(onSort) : deskHead(onSort);
+  table.classList.add(phone ? 'wl-phone-table' : 'wl-desk-table');
+  const thead = document.createElement('thead');
+  thead.append(head2.row);
+  table.append(thead);
   const body = document.createElement('tbody');
   table.append(body);
   // 手機：欄位區往左滑時，表頭下緣那條線上亮的一段標出看到哪裡（股名那一欄固定，不算）
@@ -180,7 +208,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   hbar.append(thumb);
   const empty = document.createElement('p');
   empty.className = 'wl-empty';
-  empty.textContent = '還沒有自選股：在上面輸入代號加入。';
+  empty.textContent = phone ? '還沒有自選股：在上面輸入代號加入。' : '還沒有自選股：用上面的搜尋（Ctrl+K）加入。';
   scroller.append(table, empty);
   // 手機排序中：「存成這個順序」把畫面上的順序存成群組的順序（第 1 段第 6 點）
   const sortBar = document.createElement('div');
@@ -193,14 +221,44 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   saveSort.className = 'wl-save-sort';
   saveSort.textContent = '存成這個順序';
   sortBar.append(sortText, saveSort);
+  // 電腦版：清單下面一行「↑ ↓ 換檔」（草稿 P07）；排序中的「存成這個順序」也在這一行
+  const keys = document.createElement('div');
+  keys.className = 'wl-keys';
+  const keysHint = document.createElement('span');
+  keysHint.className = 'wl-keys-hint';
+  keysHint.innerHTML = '<kbd class="num">↑</kbd><kbd class="num">↓</kbd><span>換檔</span>';
+  keys.append(keysHint, sortBar);
   const foot = document.createElement('div');
   foot.className = 'wl-foot';
   foot.append(message, toast.element, ...(phoneBars ? [phoneBars.bottom] : []));
   // 自動群組那一行放在表頭外面：手機不在編輯時表頭整個藏起來，這一行照樣看得到
-  root.append(head, autoBar.element, ...(phone ? [sortBar] : []), scroller, foot);
+  root.append(head, autoBar.element, ...(phone ? [sortBar] : []), scroller, ...(phone ? [] : [keys]), foot);
   if (phone) root.append(hbar);
 
   let groupId: string | undefined;
+  // ---- 電腦版的設定：排列與要顯示的欄位（desk-prefs.ts，每台裝置各記；同一頁的自選股面板一起換）----
+  let prefs: DeskPrefs = loadPrefs(phone ? undefined : deviceStore());
+  /** 橫式：版面有給位置接口（電腦版）才換得了。 */
+  const horizontal = () => !phone && !!context.place && prefs.arrange === 'h';
+  deskMenu?.canArrange(!!context.place);
+  const applyPrefs = (next: DeskPrefs, first: boolean) => {
+    const before = prefs;
+    prefs = next;
+    root.classList.toggle('wl-h', horizontal());
+    root.classList.toggle('wl-col-spark', !phone && prefs.spark);
+    root.classList.toggle('wl-col-diff', !phone && prefs.diff);
+    root.classList.toggle('wl-col-vol', !phone && prefs.volume);
+    // 股名以外打開的欄加起來的寬度（style.css 的 .wl-desk-table）：成交 62、幅度 64，走勢 72、漲跌 56、量 62
+    if (!phone) root.style.setProperty('--wl-cols-w', `${62 + 64 + (prefs.spark ? 72 : 0) + (prefs.diff ? 56 : 0) + (prefs.volume ? 62 : 0)}px`);
+    deskMenu?.render(prefs);
+    // 換到那一種排列的位置（已經在那裡的版面不動）
+    context.place?.shape(horizontal() ? 'wide' : 'tall');
+    if (first) return;
+    // 打開走勢簡圖：重畫列，捲到畫面附近的才去拿今天的分時
+    if (before.spark !== prefs.spark) renderRows();
+    else if (before.arrange !== prefs.arrange) highlight(true);
+  };
+  const offPrefs = phone ? () => {} : onPrefs((p) => applyPrefs(p, false));
   const viewer = context.watchlist.viewer();
   // 面板被藏起來（手機切到個股頁、電腦切到設定頁：外層 display:none，大小變 0）時告訴主程式沒在看（自選股第 2 段，審查 R3）
   const shown = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
@@ -240,8 +298,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const flashing = new Set<Row>();
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   const stopFlash = (row: Row) => {
-    row.last.classList.remove('flash-up', 'flash-down', 'jump-up', 'jump-down');
-    row.phone?.mini.halo(false);
+    row.last.classList.remove('jump-up', 'jump-down');
+    row.mini.halo(false);
     row.flashUntil = 0;
     flashing.delete(row);
   };
@@ -275,63 +333,48 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
+      // 電腦版：選著的那一組名稱後面寫檔數（草稿 P07；用樣式畫，不算進名稱）
+      b.dataset.count = String(g.items.length);
       if (isAuto(g)) { b.classList.add('wl-tab-auto'); b.title = '自動更新的群組'; }
       b.addEventListener('click', () => { groupId = g.id; context.watchlist.setCurrent(g.id); core.clear(); renderTabs(); scroller.scrollTop = 0; renderRows(); });
       return b;
     }));
+    // 電腦版群組放不下時那一行可以捲（第 3 段第 1 輪查核 M1）：選著的那一組捲進來看得到
+    // （自己算捲多少，不用 scrollIntoView：那會連外面的版面一起捲）
+    const chosen = phone ? null : tabs.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (chosen) {
+      const r = chosen.getBoundingClientRect();
+      // 直式捲群組那一行；橫式群組是一直欄，捲的是左邊那一欄
+      const box = horizontal() ? head : tabs;
+      const t = box.getBoundingClientRect();
+      if (r.left < t.left) box.scrollLeft -= t.left - r.left; else if (r.right > t.right) box.scrollLeft += r.right - t.right;
+      if (r.top < t.top) box.scrollTop -= t.top - r.top; else if (r.bottom > t.bottom) box.scrollTop += r.bottom - t.bottom;
+    }
     tools.render();
+    if (editing) requestAnimationFrame(fitEditing);
   };
 
-  /** 有等待中（啟用、還沒觸發）的到價提醒的那幾檔：手機在代號旁邊畫小鈴鐺。 */
+  /** 有等待中（啟用、還沒觸發）的到價提醒的那幾檔：手機在代號旁邊、電腦在股名旁邊畫小鈴鐺。 */
   let alerted = new Set<InstrumentId>();
   const readAlerts = () => { alerted = new Set(context.alerts.list().filter((a) => a.enabled).map((a) => a.instrument)); };
-  if (phone) readAlerts();
+  readAlerts();
 
   const update = (row: Row, flash: boolean) => {
     const q = context.data.quote(row.id);
-    if (row.phone) {
-      updatePhoneRow(row.phone, q, alerted.has(row.id));
-      // 跳價（手機）：和電腦的閃色一樣只在真的成交、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉
-      if (flash && flashFor > 0 && q?.live && q.streamed && !q.trial && q.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
-        const up = q.last > row.lastValue;
-        row.last.classList.toggle('jump-up', up);
-        row.last.classList.toggle('jump-down', !up);
-        row.phone.mini.halo(true);
-        const ms = flashFor * JUMP_TIMES;
-        row.flashUntil = performance.now() + ms;
-        flashing.add(row);
-        if (flashTimer === undefined) flashTimer = setTimeout(sweepFlash, ms);
-      }
-      row.lastValue = q?.last;
-      return;
-    }
-    const decimals = q?.priceDecimals ?? 2;
-    const c = change(q?.last, q?.referencePrice);
-    // 名稱：商品清單比自選股晚到時（開 App 時連不上、之後才連上），列先建好、名稱之後才有（第三輪審查 R3-M1）
-    setText(row.name, q?.name ?? '');
-    setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
-    setData(row.last, 'value', q?.last === undefined ? '' : String(q.last));
-    setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
-    setText(row.pct, c ? formatPct(c.pct) : '—');
-    setText(row.volume, formatLots(q?.volume));
-    setData(row.volume, 'value', q?.volume === undefined ? '' : String(q.volume));
-    const dir = c?.direction ?? 'flat';
-    for (const cell of [row.last, row.diff, row.pct]) { cell.classList.toggle('up', dir === 'up'); cell.classList.toggle('down', dir === 'down'); cell.classList.toggle('flat', dir === 'flat'); }
-    row.tr.classList.toggle('stale', q !== undefined && !q.live);
-    setData(row.tr, 'from', q?.fromSnapshot === false ? 'live' : 'snapshot');
-    // 伺服器沒拿到即時名額的：成交價前面一個小字「快照 10:30」（自選股第 2 段）
-    setData(row.last, 'snap', snapText(q));
-    setData(row.tr, 'realtime', q?.realtime === undefined ? '' : String(q.realtime));
-    // 閃色（第一批第 5 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、重新連上時重拿的整份，不是試撮）、
-    // 成交價變了時，只閃成交價那一格。自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）；
-    // 換一次 class、到時間一起拿掉，不做每一格都要重算的背景動畫（backlog 技術債「自選股的閃色動畫在慢的裝置上最重」）。
+    if (row.phone) updatePhoneRow(row.phone, q, alerted.has(row.id));
+    else updateDeskRow(row.desk!, q, alerted.has(row.id));
+    // 跳價（手機與電腦一樣，第一批第 5 段、電腦版第 3 段）：只在真的成交（即時推來的逐筆或由成交算出的快照，不是開 App、
+    // 重新連上時重拿的整份，不是試撮）、成交價變了時；成交價底下一條細線、走勢簡圖的圓點加光環，過一下拿掉。
+    // 自選股大多沒訂逐筆（fromSnapshot），價格靠伺服器由成交算出、即時推來的快照，照樣要閃（審查 S1）。
     if (flash && flashFor > 0 && q?.live && q.streamed && !q.trial && q.last !== undefined && row.lastValue !== undefined && q.last !== row.lastValue) {
       const up = q.last > row.lastValue;
-      row.last.classList.toggle('flash-up', up);
-      row.last.classList.toggle('flash-down', !up);
-      row.flashUntil = performance.now() + flashFor;
+      row.last.classList.toggle('jump-up', up);
+      row.last.classList.toggle('jump-down', !up);
+      row.mini.halo(true);
+      const ms = flashFor * JUMP_TIMES;
+      row.flashUntil = performance.now() + ms;
       flashing.add(row);
-      if (flashTimer === undefined) flashTimer = setTimeout(sweepFlash, flashFor);
+      if (flashTimer === undefined) flashTimer = setTimeout(sweepFlash, ms);
     }
     row.lastValue = q?.last;
   };
@@ -340,9 +383,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const reportOrder = () => { if (rowsGroup) context.watchlist.setShownOrder(rowsGroup, rows.map((r) => r.id)); };
   const renderRows = () => {
     if (drag.active()) { renderLater = true; return; }
+    // 焦點在某一列的 ↑↓（按了之後伺服器的新順序回來、整個重畫）：重畫後放回同一檔的同一個按鈕，可以接著按（第 2 輪查核 S5）
+    const focused = document.activeElement as HTMLElement | null;
+    const refocus = focused && body.contains(focused) && focused.closest('.wl-move-cell')
+      ? { id: focused.closest('tr')?.getAttribute('data-instrument'), cls: focused.className } : undefined;
     unwatch();
     for (const r of flashing) stopFlash(r);
-    for (const r of rows) r.phone?.mini.dispose();
+    for (const r of rows) r.mini.dispose();
     seen?.disconnect();
     shownSignature = rowsSignature();
     const group = shownGroups(context.watchlist).find((g) => g.id === groupId);
@@ -366,22 +413,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         const p = phoneRow(id, (x) => context.data.intraday(x));
         tr = p.tr;
         p.mini.resize(sparkW);
-        row = { id, tr, name: p.name, last: p.last, diff: p.diff, pct: p.pct, volume: p.volume, phone: p, lastValue: undefined, flashUntil: 0 };
+        row = { id, tr, last: p.last, phone: p, mini: p.mini, note: p.note, lastValue: undefined, flashUntil: 0 };
       } else {
-        tr = document.createElement('tr');
-        tr.dataset.instrument = id;
-        const q = context.data.quote(id);
-        cell('wl-symbol').textContent = id.split(':')[1] ?? id;
-        const nameCell = cell('wl-name');
-        const name = document.createElement('span');
-        name.className = 'wl-name-text';
-        name.textContent = q?.name ?? '';
-        // 備註的小記號（第 4 段）：電腦放哪一欄等電腦版的版型（✅ 使用者 2026-12-12），先放在名稱旁邊、滑鼠停著看全文
-        const note = noteMark();
-        nameCell.append(name, note);
-        row = { id, tr, name, note, last: cell('num wl-last'), diff: cell('num'), pct: cell('num'), volume: cell('num'), lastValue: undefined, flashUntil: 0 };
+        const d = deskRow(id, (x) => context.data.intraday(x));
+        tr = d.tr;
+        if (prefs.spark) d.mini.resize(DESK_SPARK_W);
+        row = { id, tr, last: d.last, desk: d, mini: d.mini, note: d.note, lastValue: undefined, flashUntil: 0 };
       }
-      setNoteMark(row.phone?.note ?? row.note!, context.watchlist.note(id));
+      setNoteMark(row.note, context.watchlist.note(id));
       const code = id.split(':')[1] ?? id;
       if (phone && !rowsAuto) {
         // 手機：編輯時最左邊的勾選圈（拿掉 ×；✅ 使用者 2026-12-12）
@@ -404,6 +443,18 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         handle.setAttribute('aria-label', `拖曳排序 ${code}`);
       }
       if (!phone && !rowsAuto) {
+        // 電腦、iPad：編輯時每列一組往前、往後移的按鈕（使用者 2026-12-14：像群組一樣用滑鼠點；拖曳照樣可以）
+        const moveCell = cell('wl-edit-cell wl-move-cell');
+        const wide = horizontal();
+        for (const [delta, text, label] of [[-1, wide ? '←' : '↑', '往前移'], [1, wide ? '→' : '↓', '往後移']] as const) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = delta < 0 ? 'wl-move-up' : 'wl-move-down';
+          b.textContent = text;
+          b.setAttribute('aria-label', `${label} ${code}`);
+          b.addEventListener('click', () => moveBy(id, delta, b));
+          moveCell.append(b);
+        }
         // 電腦、iPad：編輯時的 ×，一樣 10 秒內可以復原
         const removeCell = cell('wl-edit-cell');
         const remove = document.createElement('button');
@@ -445,19 +496,21 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       update(row, false);
       return row;
     });
-    // 手機：排序中的照排序排（編輯時照群組存的順序，拖曳排序才對得上）
-    if (phone && sort && !editing) {
+    // 排序中的照排序排（編輯時照群組存的順序，拖曳排序才對得上）
+    if (sort && !editing) {
       const byId = new Map(rows.map((r) => [r.id, r]));
       rows = sortIds(ids, sort, (x) => context.data.quote(x)).map((x) => byId.get(x)!);
     }
     body.replaceChildren(...rows.map((r) => r.tr));
     reportOrder();
-    // 手機：列捲到畫面附近才去拿今天的分時（自選股很長時不一次拿幾百檔）
-    if (phone && typeof IntersectionObserver === 'function') {
+    markEnds();
+    if (refocus) rows.find((r) => r.id === refocus.id)?.tr.querySelector<HTMLElement>(`.${refocus.cls}`)?.focus({ preventScroll: true });
+    // 有走勢簡圖的（手機、電腦打開了走勢簡圖）：列捲到畫面附近才去拿今天的分時（自選股很長時不一次拿幾百檔）
+    if ((phone || prefs.spark) && typeof IntersectionObserver === 'function') {
       const byTr = new Map(rows.map((r) => [r.tr as Element, r]));
       seen = new IntersectionObserver((entries) => {
-        for (const e of entries) if (e.isIntersecting) byTr.get(e.target)?.phone?.mini.load();
-      }, { root: scroller, rootMargin: '200px 0px' });
+        for (const e of entries) if (e.isIntersecting) byTr.get(e.target)?.mini.load();
+      }, { root: scroller, rootMargin: phone ? '200px 0px' : '200px' });
       for (const r of rows) seen.observe(r.tr);
     }
     empty.hidden = rows.length > 0;
@@ -580,11 +633,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       if (check && check.getAttribute('aria-checked') !== String(on)) check.setAttribute('aria-checked', String(on));
     }
     phoneBars?.render(editing && !rowsAuto ? core.selection.size : 0, rows.length, core.busy);
+    root.classList.toggle('wl-multi', core.selection.size > 1);
   }
-  const SORT_NAMES: Record<SortKey, string> = { symbol: '代號', last: '成交', pct: '幅度', diff: '漲跌', volume: '成交量' };
+  const SORT_NAMES: Record<SortKey, string> = { symbol: '代號', name: '股名', last: '成交', pct: '幅度', diff: '漲跌', volume: '成交量' };
   /** 手機排序中、不在編輯：「照幅度由大到小・存成這個順序」。 */
   function renderSortBar(): void {
-    const on = phone && !!sort && !editing && rows.length > 1 && !rowsAuto;
+    // 電腦版只放「存成這個順序」（排的是哪一欄，表頭那一欄的重點色與三角形看得到）
+    const on = !!sort && !editing && rows.length > 1 && !rowsAuto;
     sortBar.hidden = !on;
     if (on && sort) sortText.textContent = `照${SORT_NAMES[sort.key]}${sort.dir === 'desc' ? '由大到小' : '由小到大'}`;
   }
@@ -607,7 +662,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     }
     // 只捲自選股自己的捲軸（上下）：用 scrollIntoView 的話，外面能左右捲的版面（手機的單欄）也會被捲回自選股這一頁。
     const tr = scroll ? rows.find((r) => r.id === selected)?.tr : undefined;
-    if (tr) {
+    if (tr && horizontal()) {
+      // 橫式：每檔一欄，左右捲（左邊固定的欄名那一欄不算）
+      const label = table.tHead?.rows[0]?.getBoundingClientRect().width ?? 0;
+      const left = tr.offsetLeft - label;
+      const right = tr.offsetLeft + tr.offsetWidth;
+      if (left < scroller.scrollLeft) scroller.scrollLeft = left;
+      else if (right > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = right - scroller.clientWidth;
+    } else if (tr) {
       const top = tr.offsetTop - (table.tHead?.offsetHeight ?? 0);
       const bottom = tr.offsetTop + tr.offsetHeight;
       if (top < scroller.scrollTop) scroller.scrollTop = top;
@@ -634,10 +696,12 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 電腦：Delete 移除選了的那幾檔（10 秒內可以復原）、Esc 取消選取
     if (!phone && !rowsAuto && isRemoveKey(e) && core.selection.size) { e.preventDefault(); core.remove(); return; }
     if (!phone && e.key === 'Escape' && core.selection.size) { e.preventDefault(); core.clear(); return; }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    // 橫式另外可以用左右鍵（每檔一欄，左右排）
+    const across = horizontal() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && !across) return;
     e.preventDefault();
     if (!rows.length) return;
-    lastDirection = e.key === 'ArrowDown' ? 1 : -1;
+    lastDirection = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
     const i = rows.findIndex((r) => r.id === selected);
     const next = rows[i < 0 ? 0 : (i + lastDirection + rows.length) % rows.length]!;
     // 方向鍵換到的那一檔就是選了的那一檔（之後按 Delete 移除的是看得到的這一檔）
@@ -712,20 +776,65 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const drag = rowDrag({
     body,
     scroller,
-    mode: (e) => (rowsAuto ? false : (e.target as Element).closest('.wl-handle') ? (editing ? 'now' : false) : e.pointerType === 'mouse' ? 'threshold' : false),
-    onDrop: (order) => {
-      const target = rowsGroup;
-      if (!target) return;
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
-      void context.watchlist.reorder(target, groupRevision, order).then((r) => {
-        note.textContent = r.ok ? '' : reasonText(r.reason);
-        if (!r.ok && rowsGroup === target) renderRows(); // 被擋：照最新的清單畫回去
-      });
-    },
+    // 排序中（不在編輯）畫面上的不是群組存的順序：不能拖
+    mode: (e) => (rowsAuto ? false : (e.target as Element).closest('.wl-handle') ? (editing ? 'now' : false) : e.pointerType === 'mouse' && !(sort && !editing) ? 'threshold' : false),
+    axis: () => (horizontal() ? 'x' : 'y'),
+    onDrop: (order) => commitOrder(order),
     // 手勢結束（有沒有改順序都一樣）：拖的時候錯過的重畫補上
     onEnd: () => { if (renderLater && !disposed) { renderLater = false; renderRows(); } },
   });
+
+  /** 送出去、還沒回來的排序：這時 ↑↓ 先不動（同一個版本號連送兩次，第二次一定被擋，第 2 輪查核 S5）。 */
+  let reordering = 0;
+  /** 第一檔的往前、最後一檔的往後按了不會動：看起來是灰的（第 2 輪查核 S8）。 */
+  function markEnds(): void {
+    rows.forEach((r, i) => {
+      r.tr.querySelector('.wl-move-up')?.setAttribute('aria-disabled', String(i === 0));
+      r.tr.querySelector('.wl-move-down')?.setAttribute('aria-disabled', String(i === rows.length - 1));
+    });
+  }
+  /** 畫面上的列已經照 order 排好：記下來、存到伺服器（被擋就照最新的清單畫回去）。 */
+  function commitOrder(order: InstrumentId[]): void {
+    const target = rowsGroup;
+    if (!target) return;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
+    markEnds();
+    reordering++;
+    root.classList.add('wl-reordering');
+    void context.watchlist.reorder(target, groupRevision, order).then((r) => {
+      if (--reordering === 0) root.classList.remove('wl-reordering');
+      note.textContent = r.ok ? '' : reasonText(r.reason);
+      if (!r.ok && rowsGroup === target && !disposed) renderRows();
+    });
+  }
+  /** 編輯時的 ↑↓：那一檔和前一檔（或後一檔）對調；頭尾不動。 */
+  function moveBy(id: InstrumentId, delta: -1 | 1, button: HTMLElement): void {
+    if (!editing || rowsAuto || drag.active() || reordering) return;
+    const order = rows.map((r) => r.id);
+    const i = order.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j]!, order[i]!];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const hadFocus = document.activeElement === button;
+    body.append(...order.map((x) => byId.get(x)!.tr));
+    // 搬動列會讓焦點掉：放回去
+    if (hadFocus) button.focus({ preventScroll: true });
+    commitOrder(order);
+    reportOrder();
+  }
+
+  /**
+   * 電腦版直式編輯時，群組管理每一組排成一行：左欄放不下就請版面暫時加寬，完成時還原（使用者 2026-12-14）。
+   * 橫式的編輯本來就加寬了左邊那一欄（樣式），不用。
+   */
+  const fitEditing = () => {
+    if (phone || !context.place?.widen) return;
+    if (!editing || horizontal()) { context.place.widen(); return; }
+    const widest = Math.max(0, ...[...tools.manager.querySelectorAll<HTMLElement>('.wl-group')].map((li) => li.scrollWidth - li.clientWidth));
+    if (widest > 0) context.place.widen(Math.ceil(root.clientWidth + widest + 2));
+  };
 
   const setEditing = (on: boolean) => {
     if (on === editing) return;
@@ -734,21 +843,27 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     editButton.textContent = editing ? '完成' : '編輯';
     editButton.setAttribute('aria-pressed', String(editing));
     if (editing) tools.render();
+    fitEditing();
     clearInterval(liveTimer);
     liveTimer = editing ? setInterval(() => tools.refreshLive(), 1000) : undefined;
     // 手機：離開編輯時勾選的都取消（下次進來從沒選開始）
     if (phone && !editing) core.clear();
-    // 手機：排序中進出編輯要換順序（編輯時照群組存的順序）
-    if (phone && sort) renderRows();
+    // 排序中進出編輯要換順序（編輯時照群組存的順序）
+    if (sort) renderRows();
     renderPicks();
     renderSortBar();
   };
   editButton.addEventListener('click', () => setEditing(!editing));
+  // 電腦版的「＋」：進入編輯，游標放在新群組的名稱
+  newGroup.addEventListener('click', () => {
+    setEditing(true);
+    tools.manager.querySelector<HTMLInputElement>('.wl-new-group input')?.focus();
+  });
 
   // ---- 手機：排序、走勢簡圖的寬度、往左滑的位置、群組清單 ----
   /** 照排序重排畫面上的列（不重建）；順序沒變就不動。 */
   const reorder = () => {
-    if (!phone || editing || drag.active()) return;
+    if (editing || drag.active()) return;
     const order = sort ? sortIds(rows.map((r) => r.id), sort, (x) => context.data.quote(x)) : (shownGroups(context.watchlist).find((g) => g.id === rowsGroup)?.items ?? []);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const next = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
@@ -757,16 +872,14 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     body.append(...rows.map((r) => r.tr));
     reportOrder();
   };
-  /** 排序中：每隔一段時間照最新的價格重排（手指正按著的時候不動）。 */
+  /** 排序中：每隔一段時間照最新的價格重排（手指、滑鼠正按著的時候不動）。 */
   let touching = false;
   const onTouchStart = () => { touching = true; };
   const onTouchEnd = () => { touching = false; };
-  const resortTimer = phone ? setInterval(() => { if (sort && !touching && !document.hidden) reorder(); }, RESORT_MS) : undefined;
-  if (phone) {
-    scroller.addEventListener('pointerdown', onTouchStart);
-    window.addEventListener('pointerup', onTouchEnd, true);
-    window.addEventListener('pointercancel', onTouchEnd, true);
-  }
+  const resortTimer = setInterval(() => { if (sort && !touching && !document.hidden) reorder(); }, RESORT_MS);
+  scroller.addEventListener('pointerdown', onTouchStart);
+  window.addEventListener('pointerup', onTouchEnd, true);
+  window.addEventListener('pointercancel', onTouchEnd, true);
   const layoutPhone = () => {
     const w = sparkWidth(scroller.clientWidth);
     root.style.setProperty('--wl-spark-w', `${w}px`);
@@ -789,16 +902,16 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   // 模組樣式晚一步才載入時表格會變寬：表格本身也看，位置線才會出現
   resize?.observe(table);
   if (phone) scroller.addEventListener('scroll', moveThumb, { passive: true });
-  const offAlerts = phone ? context.alerts.onChange(() => {
+  const offAlerts = context.alerts.onChange(() => {
     const before = alerted;
     readAlerts();
     for (const r of rows) if (before.has(r.id) !== alerted.has(r.id)) update(r, false);
-  }) : () => {};
+  });
   // 連上之後：走勢簡圖拿過的分時中間可能缺一段，看得到的重拿
-  const offStale = phone ? context.data.onStale(() => {
-    for (const r of rows) r.phone?.mini.stale();
+  const offStale = context.data.onStale(() => {
+    for (const r of rows) r.mini.stale();
     if (seen) for (const r of rows) { seen.unobserve(r.tr); seen.observe(r.tr); }
-  }) : () => {};
+  });
 
   // 群組清單（手機的「自選股 ▾」）：從底部浮出，點一個就換過去
   const sheet = document.createElement('dialog');
@@ -902,6 +1015,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   });
   renderTabs();
   if (phone) layoutPhone();
+  applyPrefs(prefs, true);
   renderRows();
 
   return {
@@ -926,7 +1040,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       seen?.disconnect();
       offAlerts();
       offStale();
-      for (const r of rows) r.phone?.mini.dispose();
+      for (const r of rows) r.mini.dispose();
+      offPrefs();
+      deskMenu?.dispose();
       scroller.removeEventListener('pointerdown', onTouchStart);
       window.removeEventListener('pointerup', onTouchEnd, true);
       window.removeEventListener('pointercancel', onTouchEnd, true);
@@ -942,6 +1058,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       drag.dispose();
       tools.dispose();
       core.dispose();
+      if (editing) context.place?.widen?.(); // 編輯中被關掉：暫時加寬的左欄還原
       picker.dispose();
       noteEditor.dispose();
       autoBar.dispose();

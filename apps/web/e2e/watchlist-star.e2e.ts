@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addDesktopPanel, addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, deskDone, deskEdit, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -19,8 +19,7 @@ let deskRelease: (() => void) | undefined;
 
 const dwl = () => desk.page.locator('[data-panel="watchlist"][data-link="A"]');
 async function createGroup(name: string): Promise<void> {
-  const button = dwl().locator('.wl-edit');
-  if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
+  await deskEdit(desk.page, dwl());
   await dwl().locator('.wl-new-group input').fill(name);
   await dwl().locator('.wl-new-group button').click();
   await desk.page.waitForFunction((n) => document.querySelector('[data-panel="watchlist"][data-link="A"] .wl-tabs [aria-selected=true]')?.textContent === n, name);

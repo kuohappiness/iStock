@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, deskDone, deskEdit, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -130,7 +130,7 @@ test('WL-5-1 自動群組上沒有編輯、勾選、把手；右鍵只剩設提�
   await tab(RECENT).click();
   await dwl().locator('.wl-auto-bar').waitFor({ state: 'visible' });
   const edit = dwl().locator('.wl-edit');
-  if ((await edit.getAttribute('aria-pressed')) !== 'true') await edit.click();
+  await deskEdit(desk.page, dwl());
   assert.equal(await dwl().locator('tbody .wl-handle').count(), 0, '沒有把手');
   assert.equal(await dwl().locator('tbody .wl-remove').count(), 0, '沒有 ×');
   assert.equal(await dwl().locator('.wl-add').isVisible(), false, '沒有加入的輸入框');
@@ -159,7 +159,7 @@ test('WL-5-1「複製成一般群組」後可以編輯；來源再變時複製�
   const copied = await until(serverList, (l) => same(l[COPY], source), '伺服器上複製出來的群組和來源一樣');
   assert.equal(await dwl().locator('.wl-auto-bar').isVisible(), false, '複製出來的是一般群組');
   const edit = dwl().locator('.wl-edit');
-  await edit.click();
+  await deskEdit(desk.page, dwl());
   assert.equal(await dwl().locator('tbody .wl-handle').count(), source.length, '可以拖曳排序');
   await edit.click();
   // 再看一檔：最近看過變了，複製出來的不變

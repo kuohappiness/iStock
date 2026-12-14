@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import { addToWatchlist, deskDone, deskEdit, DESKTOP, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -81,8 +81,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: str
 const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
 
 async function edit(page: Page, on: boolean): Promise<void> {
-  const button = wl(page).locator('.wl-edit');
-  if ((await button.getAttribute('aria-pressed')) !== String(on)) await button.click();
+  if (on) await deskEdit(page, wl(page)); else await deskDone(wl(page));
 }
 async function createGroup(page: Page, name: string): Promise<void> {
   await edit(page, true);

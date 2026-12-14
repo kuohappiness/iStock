@@ -40,3 +40,20 @@ test('預設左欄寬度：1536 寬是 256（草稿 P07）；窄的照比例縮�
   assert.equal(defaultSideWidth(820), 200);
   assert.equal(defaultSideWidth(1920), 256);
 });
+
+test('兩套排法（第 3 段第 3 點）：shape 是 wide 才寫、other 只留另一套；讀回來一樣', () => {
+  const dock = { grid: { a: 1 } };
+  const tall = { grid: { t: 1 } };
+  assert.equal(writeLayout(dock, 'wide', { tall }), '{"v":2,"dock":{"grid":{"a":1}},"shape":"wide","other":{"tall":{"grid":{"t":1}}}}');
+  assert.deepEqual(readLayout(writeLayout(dock, 'wide', { tall })), { kind: 'current', dock, shape: 'wide', other: { tall } });
+  assert.equal(writeLayout(dock, 'tall', { wide: tall }), '{"v":2,"dock":{"grid":{"a":1}},"other":{"wide":{"grid":{"t":1}}}}');
+  assert.equal(writeLayout(dock, 'tall', { tall }), '{"v":2,"dock":{"grid":{"a":1}}}', '現在用的那一套不寫進 other');
+  assert.equal(writeLayout(dock), '{"v":2,"dock":{"grid":{"a":1}}}');
+});
+
+test('兩套排法讀不懂的：shape 不是 wide 的當 tall；other 不是物件、或那一套不是物件的丟掉；other 裡和現在同一套的丟掉', () => {
+  assert.deepEqual(readLayout('{"v":2,"dock":{},"shape":"round"}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":2,"dock":{},"other":[]}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":2,"dock":{},"other":{"wide":"x","tall":{}}}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":2,"dock":{},"shape":"wide","other":{"wide":{},"tall":{"g":1}}}'), { kind: 'current', dock: {}, shape: 'wide', other: { tall: { g: 1 } } });
+});
