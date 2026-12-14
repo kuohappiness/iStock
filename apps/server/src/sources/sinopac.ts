@@ -16,6 +16,7 @@
 //   每次記一筆 log（只有個數）。都是非同步、檔與檔之間讓出主執行緒；還是建議收盤後跑。
 // - openapi（握手）：存下 /openapi.json，回它和轉接器以為的格式差在哪裡。
 // - watchlist-probe（自選股第 5 段）：只讀一次永豐 App 的雲端自選股，回叫不叫得到、幾組、合起來幾檔與欄位的名稱
+// - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
 //   （不回群組名稱與代號，也不存）。
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
@@ -44,6 +45,7 @@ import type { AdapterHost, CommandHost } from '../server.ts';
 import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
+import { probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -157,6 +159,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let recording: Recording | undefined;
   /** 收到推播的代號（只在記憶體，只回個數）。 */
   const seen = { tick: new Set<string>(), bidask: new Set<string>() };
+  /** futures-probe 跑的時候看轉接器收到的原始推播（只在那段時間）。 */
+  let probeTap: ((event: { event: string; data: string }) => void) | undefined;
+  let probing = false;
   let startedAt = 0;
   let monitor: { stop(): void } | undefined;
   let recordingName: string | undefined;
@@ -206,6 +211,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const code = /"code"\s*:\s*"([^"]{1,20})"/.exec(event.data)?.[1];
           if (code && event.event === 'tick_stk') seen.tick.add(code);
           if (code && event.event === 'bidask_stk') seen.bidask.add(code);
+          probeTap?.(event);
         },
         ...options.source,
       });
@@ -458,6 +464,30 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const seen = inspectWatchlists(got.value);
           host.log.info('sinopac.watchlist-probe', { ok: true, shape: seen.shape, groups: seen.groups, items: seen.items });
           return { ok: true, ...seen, schema: schema.fields, schemaOthers: schema.others };
+        },
+
+        // 台指期第 0 段：行情權限的金鑰收不收得到台指期（商品檔、一檔的資料、歷史 1 分 K、推播 seconds 秒，預設 60）。
+        // 只回個數、時間、月份代號與欄位名稱；價格與量不回、不進 log。同一時間只跑一個。
+        'futures-probe': async (args) => {
+          const s = need();
+          if (probing) throw new AdminError('上一次的 futures-probe 還在跑');
+          const seconds = typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= 300 ? args.seconds : 60;
+          probing = true;
+          try {
+            const contracts = await probeContracts(s.client);
+            const near = contracts.found.TXFR1;
+            const target = near?.target ?? null;
+            const info = await probeInfo(s.client, 'TXFR1');
+            const today = taipeiDay();
+            const bars = await probeBars(s.client, 'TXFR1', target, addDays(today, -3), today);
+            const stream = await probeStream(s.client, (listener) => { probeTap = listener; }, 'TXFR1', target, seconds, (ms) => new Promise((r) => setTimeout(r, ms)));
+            const result = { connected: downSince === undefined, contracts, info, bars, stream };
+            host.log.info('sinopac.futures-probe', {
+              contractsOk: contracts.ok, found: Object.keys(contracts.found).length, infoOk: info.ok, bars: bars.count,
+              tick: stream.subscribed.Tick?.ok ?? false, bidask: stream.subscribed.BidAsk?.ok ?? false, events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
+            });
+            return result;
+          } finally { probing = false; probeTap = undefined; }
         },
 
         'recording-summary': async (args) => {

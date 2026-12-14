@@ -165,6 +165,54 @@ test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自�
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
 });
 
+test('台指期第 0 段：futures-probe 找到 TXFR1 的月份代號、帶著它訂成交與五檔並一定退訂；只回個數、時間與欄位名稱，價格與量不回', async (t) => {
+  const { fake, commands } = await setup(t);
+  type Probe = {
+    connected: boolean;
+    contracts: { ok: boolean; total?: number; found: Record<string, { target: string | null; exchange: string }>; fields: string[] };
+    info: { ok: boolean; dataset?: string; fields: string[]; others: number; error?: { kind: string; status?: number } };
+    bars: { ok: boolean; count: number; first?: string; last?: string; days: number; byHour: number[] };
+    stream: { subscribed: Record<string, { ok: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; matched: number };
+  };
+  const filler = Array.from({ length: 700 }, (_, i) => ({ code: `ZZF${String(i).padStart(3, '0')}`, exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: null }));
+  fake.futures = {
+    // 放在第二頁：要一頁一頁找
+    contracts: [...filler, { code: 'TXFR1', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: 'TXFL6' }, { code: 'TXFR2', exchange: 'TAIFEX', region: 'TW', security_type: 'FUT', target_code: '虛構月份' }],
+    info: { code: 'TXFR1', exchange: 'TAIFEX', dataset: 'TW/FUT', name: '虛構期貨名', reference: 87654, limit_up: 96419, 虛構欄位: 1 },
+    kbars: { datetime: ['2026-12-10 15:01:00', '2026-12-11 04:59:00', '2026-12-11 08:46:00', '虛構時間'], Open: [87654, 87655, 87656, 87657], High: [87660, 1, 1, 1], Low: [1, 1, 1, 1], Close: [87659, 1, 1, 1], Volume: [321, 1, 1, 1], Amount: [0, 0, 0, 0] },
+  };
+  const running = commands['futures-probe']!({ seconds: 1 }) as Promise<Probe>;
+  await until(() => fake.futuresSubscribed.has('TXFR1|tick@TXFL6') && fake.futuresSubscribed.has('TXFR1|bidask@TXFL6'));
+  fake.send('tick_fop', { code: 'TXFL6', close: '87654', volume: 3 });
+  fake.send('bidask_fop', { code: 'TXFR1', bid_price: ['87653'] });
+  fake.send('TickFOPv1', { code: 'TXFL6' });
+  const got = await running;
+  assert.equal(got.connected, true);
+  assert.deepEqual([got.contracts.ok, got.contracts.total, got.contracts.found], [true, 702, { TXFR1: { target: 'TXFL6', exchange: 'TAIFEX' }, TXFR2: { target: 'other', exchange: 'TAIFEX' } }]);
+  assert.ok(got.contracts.fields.includes('target_code: null'), '第一頁第一筆的 target_code 是 null');
+  assert.deepEqual([got.info.ok, got.info.dataset, got.info.others], [true, 'TW/FUT', 1]);
+  assert.ok(got.info.fields.includes('reference: number') && got.info.fields.includes('name: string'));
+  assert.deepEqual([got.bars.count, got.bars.first, got.bars.last, got.bars.days], [4, '2026-12-10 15:01', '2026-12-11 08:46', 2]);
+  assert.deepEqual([got.bars.byHour[15], got.bars.byHour[4], got.bars.byHour[8]], [1, 1, 1]);
+  assert.deepEqual(got.stream.subscribed, { Tick: { ok: true }, BidAsk: { ok: true } });
+  assert.deepEqual(got.stream.events, { tick_fop: 1, bidask_fop: 1, other: 1 });
+  assert.deepEqual(got.stream.fields.tick_fop, ['close: string', 'code: string', 'volume: number']);
+  assert.equal(got.stream.matched, 3);
+  assert.equal(fake.futuresSubscribed.size, 0, '時間到一定退訂');
+  const text = JSON.stringify(got);
+  for (const x of ['87654', '87653', '96419', '321', '虛構期貨名', '虛構欄位', '虛構月份', '虛構時間']) assert.ok(!text.includes(x), `不回 ${x}`);
+  const kbars = fake.requests.filter((r) => r.path === '/api/v1/data/kbars');
+  assert.equal(kbars.length, 1);
+  assert.deepEqual(fake.violations, [], '只送允許清單裡的');
+
+  // 金鑰收不到期貨：清單是空的、資料 404；沒有月份代號就不帶 target_code，照樣退訂
+  fake.futures = null;
+  const empty = await commands['futures-probe']!({ seconds: 1 }) as Probe;
+  assert.deepEqual([empty.contracts.ok, empty.contracts.found, empty.info.ok, empty.info.error, empty.bars.count], [true, {}, false, { kind: 'http', status: 404 }, 0]);
+  assert.equal(fake.futuresSubscribed.size, 0);
+  assert.ok(fake.requests.some((r) => r.path === '/api/v1/stream/unsubscribe'));
+});
+
 test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
   const { fake, server, commands } = await setup(t);
   const lockCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('/api/v1/info 的模式'));
