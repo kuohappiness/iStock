@@ -60,6 +60,7 @@ $script:devCall = $null
 $script:codeUntil = $null
 $script:knownIds = @()
 $script:codeTicks = 0
+$script:pairPending = $false
 
 # 同一個服務只開一個面板：已經有一個在跑（可能收在右下角）時，請它出來，自己結束。
 if (-not $Check) {
@@ -278,7 +279,7 @@ $xaml = @'
           </StackPanel>
         </Button>
         <TextBlock x:Name="DevicesNote" Margin="0,10,0,0" FontSize="12" Foreground="#8C8C8C" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" MaxWidth="290"/>
-        <TextBlock Text="配對過的裝置" Margin="2,16,0,8" FontSize="12" Foreground="#7A7A7A"/>
+        <TextBlock x:Name="DevicesHeader" Text="配對過的裝置" Margin="2,16,0,8" FontSize="12" Foreground="#7A7A7A"/>
         <ScrollViewer MaxHeight="248" VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="DeviceList"/>
         </ScrollViewer>
@@ -292,7 +293,7 @@ $xaml = @'
 $window = [System.Windows.Markup.XamlReader]::Parse($xaml)
 $ui = @{}
 foreach ($n in @('Frame', 'TitleBar', 'CloseButton', 'PowerButton', 'Ring', 'PowerIcon', 'StatusText', 'HintText', 'UpdateButton', 'VersionText', 'DevicesButton',
-    'MainView', 'DevicesView', 'BackButton', 'CodeCard', 'CodeText', 'CodeTime', 'CopyButton', 'CopyText', 'PairButton', 'PairText', 'DevicesNote', 'DeviceList', 'RevokedNote')) { $ui[$n] = $window.FindName($n) }
+    'MainView', 'DevicesView', 'BackButton', 'CodeCard', 'CodeText', 'CodeTime', 'CopyButton', 'CopyText', 'PairButton', 'PairText', 'DevicesNote', 'DevicesHeader', 'DeviceList', 'RevokedNote')) { $ui[$n] = $window.FindName($n) }
 # 電源鈕按了會做什麼：start、stop 或 none（不能按）。
 $script:power = 'none'
 
@@ -354,11 +355,18 @@ function Update-PanelCore {
   $ui.PowerButton.ToolTip = switch ($script:power) { 'start' { '開始：啟動伺服器' } 'stop' { '關閉：停掉伺服器（盤中會先問）' } default { $null } }
   $ui.UpdateButton.IsEnabled = $true
 }
+# 配對碼還在等時收起「配對新裝置」；伺服器關著時配對不能按、不列裝置。
 function Update-DevicesAvailability {
-  $ui.PairButton.IsEnabled = $script:serverRunning -and -not $script:codeUntil
-  if (-not $script:serverRunning -and $ui.DevicesView.Visibility -eq 'Visible') {
-    $ui.DevicesNote.Foreground = New-Brush '#8C8C8C'
-    $ui.DevicesNote.Text = '伺服器開著才能配對與查看裝置：回上一頁按中間的鈕開始。'
+  $ui.PairButton.Visibility = if ($script:codeUntil) { 'Collapsed' } else { 'Visible' }
+  $ui.PairButton.IsEnabled = $script:serverRunning -and -not $script:pairPending
+  $ui.DevicesHeader.Visibility = if ($script:serverRunning) { 'Visible' } else { 'Collapsed' }
+  if (-not $script:serverRunning) {
+    $ui.DeviceList.Children.Clear()
+    $ui.RevokedNote.Text = ''
+    if ($ui.DevicesView.Visibility -eq 'Visible') {
+      $ui.DevicesNote.Foreground = New-Brush '#8C8C8C'
+      $ui.DevicesNote.Text = '伺服器開著才能配對：回上一頁按中間的鈕開始。'
+    }
   }
 }
 
@@ -542,7 +550,7 @@ function Stop-Code {
 }
 function Start-Pair {
   if (-not $script:serverRunning) { Update-DevicesAvailability; return }
-  if ($script:devCall) { $script:pairPending = $true; $ui.PairButton.IsEnabled = $false; return }
+  if ($script:devCall) { $script:pairPending = $true; Update-DevicesAvailability; return }
   $script:knownIds = @($script:currentIds)
   $started = Start-DevicesCall @('pair') {
     param($a)
@@ -559,7 +567,7 @@ function Start-Pair {
     Update-DevicesAvailability
     $codeTimer.Start()
   }
-  if ($started) { $ui.PairButton.IsEnabled = $false } else { Set-DevicesNote '正在處理上一個，稍等再按。' }
+  if (-not $started) { Set-DevicesNote '正在處理上一個，稍等再按。' } elseif ($script:devCall) { $ui.PairButton.IsEnabled = $false }
 }
 function Invoke-Revoke($Button) {
   $info = $Button.Tag
@@ -587,7 +595,6 @@ function Invoke-Revoke($Button) {
 $script:currentIds = @()
 $script:pairCode = ''
 $script:revokeLabel = ''
-$script:pairPending = $false
 $devTimer = New-Object System.Windows.Threading.DispatcherTimer
 $devTimer.Interval = [TimeSpan]::FromMilliseconds(150)
 $devTimer.Add_Tick({ Complete-DevicesCall })
@@ -674,7 +681,7 @@ if ($Check) {
     if ($icon.Width -eq 16) { $loaded++ }
     $icon.Dispose()
   }
-  $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.IsEnabled)|note=$($ui.DevicesNote.Text)" } else { '' }
+  $devicesInfo = if ($View -eq 'Devices') { "|devices=$($ui.DeviceList.Children.Count)|code=$($ui.CodeText.Text)|pair=$($ui.PairButton.Visibility)/$($ui.PairButton.IsEnabled)|note=$($ui.DevicesNote.Text)" } else { '' }
   Write-Output "$($ui.StatusText.Text)|power=$($script:power)|update=$($ui.UpdateButton.IsEnabled)|trayicons=$loaded|appid=$identity$devicesInfo"
   $script:exiting = $true
   $window.Close()

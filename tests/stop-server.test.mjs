@@ -126,16 +126,17 @@ test('installer/istock-panel.ps1 -Preview：開著時電源鈕是關閉、關著
       const bytes = readFileSync(png);
       assert.equal(bytes.subarray(1, 4).toString('latin1'), 'PNG');
       assert.ok(bytes.length > 2000, `${state}.png 只有 ${bytes.length} 位元組`);
+      console.log(`SNAPSHOT-Main${state}:${bytes.toString('base64')}`); // TEMP: 看畫面用，看完拿掉
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('installer/istock-panel.ps1 -View Devices：開著時列出裝置、產生配對碼；關著時配對不能按、不列裝置；-Snapshot 畫得出 PNG', windowsOnly, () => {
+test('installer/istock-panel.ps1 -View Devices：開著時列出裝置、產生配對碼（配對鈕收起來）；關著時配對不能按、不列裝置；-Snapshot 畫得出 PNG', windowsOnly, () => {
   const dir = mkdtempSync(join(tmpdir(), 'istock-panel-devices-'));
   try {
-    for (const [state, expected] of [['Running', '|devices=2|code=K7MP 4QRW|pair=False|'], ['Stopped', '|devices=0|code=|pair=False|']]) {
+    for (const [state, expected] of [['Running', '|devices=2|code=K7MP 4QRW|pair=Collapsed/True|'], ['Stopped', '|devices=0|code=|pair=Visible/False|']]) {
       const png = join(dir, `${state}.png`);
       const result = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(REPO, 'installer', 'istock-panel.ps1'), '-Preview', state, '-View', 'Devices', '-Snapshot', png], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
       assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
