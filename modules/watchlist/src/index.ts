@@ -351,6 +351,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       if (r.top < t.top) box.scrollTop -= t.top - r.top; else if (r.bottom > t.bottom) box.scrollTop += r.bottom - t.bottom;
     }
     tools.render();
+    if (editing) requestAnimationFrame(fitEditing);
   };
 
   /** 有等待中（啟用、還沒觸發）的到價提醒的那幾檔：手機在代號旁邊、電腦在股名旁邊畫小鈴鐺。 */
@@ -438,6 +439,18 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         handle.setAttribute('aria-label', `拖曳排序 ${code}`);
       }
       if (!phone && !rowsAuto) {
+        // 電腦、iPad：編輯時每列一組往前、往後移的按鈕（使用者 2026-12-14：像群組一樣用滑鼠點；拖曳照樣可以）
+        const moveCell = cell('wl-edit-cell wl-move-cell');
+        const wide = horizontal();
+        for (const [delta, text, label] of [[-1, wide ? '←' : '↑', '往前移'], [1, wide ? '→' : '↓', '往後移']] as const) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = delta < 0 ? 'wl-move-up' : 'wl-move-down';
+          b.textContent = text;
+          b.setAttribute('aria-label', `${label} ${code}`);
+          b.addEventListener('click', () => moveBy(id, delta));
+          moveCell.append(b);
+        }
         // 電腦、iPad：編輯時的 ×，一樣 10 秒內可以復原
         const removeCell = cell('wl-edit-cell');
         const remove = document.createElement('button');
@@ -760,19 +773,46 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 排序中（不在編輯）畫面上的不是群組存的順序：不能拖
     mode: (e) => (rowsAuto ? false : (e.target as Element).closest('.wl-handle') ? (editing ? 'now' : false) : e.pointerType === 'mouse' && !(sort && !editing) ? 'threshold' : false),
     axis: () => (horizontal() ? 'x' : 'y'),
-    onDrop: (order) => {
-      const target = rowsGroup;
-      if (!target) return;
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
-      void context.watchlist.reorder(target, groupRevision, order).then((r) => {
-        note.textContent = r.ok ? '' : reasonText(r.reason);
-        if (!r.ok && rowsGroup === target) renderRows(); // 被擋：照最新的清單畫回去
-      });
-    },
+    onDrop: (order) => commitOrder(order),
     // 手勢結束（有沒有改順序都一樣）：拖的時候錯過的重畫補上
     onEnd: () => { if (renderLater && !disposed) { renderLater = false; renderRows(); } },
   });
+
+  /** 畫面上的列已經照 order 排好：記下來、存到伺服器（被擋就照最新的清單畫回去）。 */
+  function commitOrder(order: InstrumentId[]): void {
+    const target = rowsGroup;
+    if (!target) return;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    rows = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
+    void context.watchlist.reorder(target, groupRevision, order).then((r) => {
+      note.textContent = r.ok ? '' : reasonText(r.reason);
+      if (!r.ok && rowsGroup === target) renderRows();
+    });
+  }
+  /** 編輯時的 ↑↓：那一檔和前一檔（或後一檔）對調；頭尾不動。 */
+  function moveBy(id: InstrumentId, delta: -1 | 1): void {
+    if (!editing || rowsAuto || drag.active()) return;
+    const order = rows.map((r) => r.id);
+    const i = order.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j]!, order[i]!];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    body.append(...order.map((x) => byId.get(x)!.tr));
+    commitOrder(order);
+    reportOrder();
+  }
+
+  /**
+   * 電腦版直式編輯時，群組管理每一組排成一行：左欄放不下就請版面暫時加寬，完成時還原（使用者 2026-12-14）。
+   * 橫式的編輯本來就加寬了左邊那一欄（樣式），不用。
+   */
+  const fitEditing = () => {
+    if (phone || !context.place?.widen) return;
+    if (!editing || horizontal()) { context.place.widen(); return; }
+    const widest = Math.max(0, ...[...tools.manager.querySelectorAll<HTMLElement>('.wl-group')].map((li) => li.scrollWidth - li.clientWidth));
+    if (widest > 0) context.place.widen(Math.ceil(root.clientWidth + widest + 2));
+  };
 
   const setEditing = (on: boolean) => {
     if (on === editing) return;
@@ -781,6 +821,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     editButton.textContent = editing ? '完成' : '編輯';
     editButton.setAttribute('aria-pressed', String(editing));
     if (editing) tools.render();
+    fitEditing();
     clearInterval(liveTimer);
     liveTimer = editing ? setInterval(() => tools.refreshLive(), 1000) : undefined;
     // 手機：離開編輯時勾選的都取消（下次進來從沒選開始）
@@ -995,6 +1036,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       drag.dispose();
       tools.dispose();
       core.dispose();
+      if (editing) context.place?.widen?.(); // 編輯中被關掉：暫時加寬的左欄還原
       picker.dispose();
       noteEditor.dispose();
       autoBar.dispose();

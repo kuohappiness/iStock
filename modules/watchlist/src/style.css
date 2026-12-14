@@ -328,6 +328,21 @@
 .wl-desk-table .wl-c-pct { width: 64px; padding-right: 10px; }
 .wl-desk-table .wl-c-vol { width: 62px; padding-right: 10px; }
 .wl-desk-table .wl-edit-cell { width: 26px; padding: 0; text-align: center; }
+/* 編輯時每列的 ↑↓（使用者 2026-12-14） */
+.wl-desk-table .wl-move-cell { width: 44px; white-space: nowrap; }
+.wl-move-cell button { width: 20px; height: 20px; min-height: 0; padding: 0; border: none; background: none; color: var(--muted); font-size: var(--fs-sm); }
+.wl-move-cell button:hover { color: var(--text); background: var(--control-bg); }
+/* 電腦版的群組管理：每一組一行（名稱、檔數、即時設定、↑ ↓、刪除），展開的即時設定在下一行；放不下時版面暫時加寬左欄 */
+.wl:not(.wl-phone) .wl-group { display: grid; grid-template-columns: minmax(80px, 1fr) repeat(6, auto); gap: var(--space-xs) var(--space-sm); }
+.wl:not(.wl-phone) .wl-group-live { grid-column: 1 / -1; }
+.wl:not(.wl-phone) .wl-group :is(button, input) { min-height: 24px; padding-block: 1px; }
+.wl:not(.wl-phone) .wl-group > * { white-space: nowrap; }
+.wl:not(.wl-phone) .wl-group > button { padding-inline: var(--space-sm); }
+/* 電腦版的復原提示：一行、和「↑ ↓ 換檔」那一行差不多高，不擠掉清單（使用者 2026-12-14） */
+.wl:not(.wl-phone) .wl-foot { padding: 0 var(--space-xs); }
+.wl:not(.wl-phone) .wl-foot:has(> :not([hidden])) { padding-bottom: var(--space-xs); }
+.wl:not(.wl-phone) .wl-toast { gap: var(--space-sm); padding: 0 var(--space-sm); border-radius: var(--radius-sm); font-size: var(--fs-sm); }
+.wl:not(.wl-phone) .wl-toast-undo { min-height: 24px; padding: 0 var(--space-xs); }
 .wl-desk-table th .wl-sort { min-height: 0; height: 22px; font-size: var(--fs-sm); }
 .wl-desk-table th.num .wl-sort { width: 100%; justify-content: flex-end; }
 .wl:not(.wl-col-spark) .wl-desk-table .wl-c-spark, .wl:not(.wl-col-diff) .wl-desk-table .wl-c-diff, .wl:not(.wl-col-vol) .wl-desk-table .wl-c-vol { display: none; }

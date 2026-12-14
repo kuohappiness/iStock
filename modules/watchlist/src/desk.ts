@@ -78,7 +78,7 @@ export function deskHead(onSort: (key: SortKey) => void): DeskHead {
     } else th.textContent = c.label;
     tr.append(th);
   }
-  tr.insertAdjacentHTML('beforeend', '<th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th>');
+  tr.insertAdjacentHTML('beforeend', '<th class="wl-edit-cell"><span class="wl-sr">排序</span></th><th class="wl-edit-cell wl-move-cell"><span class="wl-sr">往前、往後移</span></th><th class="wl-edit-cell"><span class="wl-sr">移除</span></th>');
   const setSort = (state: SortState) => {
     for (const c of COLUMNS) {
       if (!c.key) continue;
