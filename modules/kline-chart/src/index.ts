@@ -1185,7 +1185,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 換了週期時一律捲到最新：以誰為準的那一張的範圍是舊週期的格子，套過來會停在不相干的一段（例如整片空白的最左邊）；
     // 每一張換好都捲到最新，最後一起停在最新（捲動中別張跟著以誰為準的那一張）。只換股票時照以誰為準的那一張看同一段日期
     if (member && sameMode && !sameView) syncGroup.instrumentChanged(member);
-    const followed = member ? syncGroup.dataChanged(member) && sameMode : false;
+    const followed = member ? syncGroup.dataChanged(member, sameMode) && sameMode : false;
     if (!followed && (!keepView || !sameView)) chart.timeScale().scrollToRealTime();
     // 換檔、換週期時價格區間回到自動貼合（價格軸不能拖，正常不會關掉；保險起見，免得新的那一檔整片在區間外）
     if (!sameView) chart.priceScale('right').applyOptions({ autoScale: true });

@@ -469,3 +469,43 @@ test('拉回去看時關掉、打開「拖到最新一根就停住」：兩張�
   }
   assert.deepEqual(errors, []);
 });
+
+test('拉回去看時換週期、另一張的資料晚幾百毫秒到：兩張都捲到最新（查核 R4-M2）', async () => {
+  // 第一張 A003、第二張固定 A002；拉回去看，在第二張換週期，第一張（A003）的新週期資料晚 375 ms 到：
+  // 那時第二張正在捲到最新，第一張不能把它中途的位置當成拉回去看的日期
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  let delayed = 0;
+  await page.route('**/api/bars*', async (route) => {
+    if (route.request().url().includes(encodeURIComponent('SIM:A003'))) {
+      delayed++;
+      await new Promise((r) => setTimeout(r, 375));
+    }
+    await route.continue();
+  });
+  try {
+    const box = (await chartOf(second()).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 200, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await aligned();
+    assert.ok(Number(await attr(second(), 'data-right-edge')) < Number(await attr(second(), 'data-slots')) - 3, '先拉回去看');
+    await chooseMode(second(), '15m');
+    await shows(second(), 'SIM:A002', '15m', 3);
+    await shows(first(), 'SIM:A003', '15m', 3);
+    await page.waitForTimeout(1200);
+    assert.ok(delayed > 0, '第一張的資料有經過延後');
+    await aligned();
+    for (const k of [first(), second()]) {
+      assert.ok(Number(await attr(k, 'data-right-edge')) >= Number(await attr(k, 'data-slots')) - 1.5, `捲到最新（${await attr(k, 'data-right-edge')}／${await attr(k, 'data-slots')}）`);
+    }
+  } finally {
+    await page.unroute('**/api/bars*');
+  }
+  await second().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  await aligned();
+  assert.deepEqual(errors, []);
+});

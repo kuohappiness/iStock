@@ -56,9 +56,10 @@ export interface SyncGroup {
   /**
    * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）；
    * 以別張為準時，那一張看的日期照時間對回新的一串（keepDates），格子增減了也不漂。
+   * keep 是 false（from 剛換了週期）時不對回去：以它為準的那一張正在捲到最新，那時的位置不是使用者要看的日期（查核 R4-M2）。
    * from 跟著別張時回 true（from 不用再捲到最新）；from 自己就是準的，回 false（照平常捲，別張跟著它動）。
    */
-  dataChanged(from: SyncMember): boolean;
+  dataChanged(from: SyncMember, keep?: boolean): boolean;
   /**
    * from 看的範圍變了。byUser：使用者拖動、縮放的，別張看同一段，之後以它為準。
    * 不是使用者動的（拿到資料、捲到最新的動畫、大小變了）：以它為準的那一張就讓別張跟上，其他張改回和以它為準的那一張一樣。
@@ -199,7 +200,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       const other = members.find((m) => m !== from && m.shownMode() === mode && m.range());
       if (other) lead = other;
     },
-    dataChanged(from) {
+    dataChanged(from, keep = true) {
       if (!active()) { setPad(from, from.shownMode(), undefined); return false; }
       // 以誰為準的那一張（不是 from）重算之前看的範圍、對齊的時間：重算之後照時間對回去，看的日期才不會跟著漂（查核 R3-M1）
       const before = leaderOf(from);
@@ -210,7 +211,7 @@ export function createSyncGroup(store: SyncStore): SyncGroup {
       const leader = leaderOf(from);
       // 以它為準的那一張還沒有範圍（藏在別的分頁後面、還沒有 K 棒）：照平常捲（查核 R1-S4）
       if (!leader || !leader.range()) return false;
-      if (leader === before && was && oldPad) {
+      if (keep && leader === before && was && oldPad) {
         const range = keepDates(was, oldPad, pads.get(leader)?.pad ?? leader.times());
         const mode = leader.shownMode();
         applying = true;

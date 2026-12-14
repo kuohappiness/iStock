@@ -320,3 +320,20 @@ test('拉回去看時別張多了一根：看的日期不動；停在最新時�
   assert.deepEqual(b.view, { from: 2, to: 4.5 });
   assert.deepEqual(a.view, { from: 2, to: 4.5 });
 });
+
+test('剛換了週期的那一張拿到資料（keep 是 false）：不照時間對回去，看以它為準的那一張現在的範圍（查核 R4-M2）', () => {
+  const g = createSyncGroup(store());
+  const a = fake('5m', [10, 20, 30, 40]);
+  const b = fake('5m', [10, 20, 30, 40]);
+  g.join(a);
+  g.join(b);
+  g.dataChanged(a);
+  b.view = { from: 0, to: 1 };
+  g.moved(b, true);
+  // b 正在捲到最新，a 的新週期資料這時才到（多了 25）
+  b.view = { from: 1.5, to: 2.5 };
+  a.own = [10, 20, 25, 30, 40];
+  assert.equal(g.dataChanged(a, false), true);
+  assert.deepEqual(a.view, { from: 1.5, to: 2.5 }, 'a 看 b 現在的範圍');
+  assert.deepEqual(b.view, { from: 1.5, to: 2.5 }, 'b 不被拉回去');
+});
