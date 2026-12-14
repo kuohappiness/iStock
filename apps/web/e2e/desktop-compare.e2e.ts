@@ -98,12 +98,18 @@ test('加第二張：兩張都出現連結圖示（預設打開）、股名可�
   await page.mouse.move(box.x + box.width / 2 + px, box.y + box.height / 2, { steps: 10 });
   await page.mouse.up();
   await page.waitForTimeout(300);
+  // 真的拉回去了（拖沒成功時這條測不到原本的問題；查核 R5-S1）
+  assert.ok(await edge('data-right-edge') < await edge('data-slots') - 3, `先拉回去看（右邊界 ${await edge('data-right-edge')}／${await edge('data-slots')}）`);
   const to = await attr(first(), 'data-to-time');
   await addDesktopPanel(page, 'kline', 'A');
   assert.equal(await klines().count(), 2);
   await shows(second(), 'SIM:A001', '1w');
   await aligned();
   assert.equal(await attr(first(), 'data-to-time'), to, '第一張看的日期留著');
+  // 捲動的動畫結束之後也沒跳回最新
+  await page.waitForTimeout(600);
+  await aligned();
+  assert.equal(await attr(first(), 'data-to-time'), to, '等一下還是同一段');
   for (const k of [first(), second()]) {
     assert.ok(await k.locator('.kl-link').isVisible(), '有連結圖示');
     assert.equal(await k.locator('.kl-link').getAttribute('aria-pressed'), 'true', '有兩張時預設打開');
