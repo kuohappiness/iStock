@@ -45,6 +45,15 @@ export interface FakeShioaji {
   watchlists: unknown;
   /** /openapi.json 裡 GET /api/v1/watchlist 的 200 回應格式（JSON Schema）；沒給就沒有這條路徑的說明。 */
   watchlistSchema: unknown;
+  /**
+   * 期貨（台指期第 0 段的試讀）：security_type 是 FUT 的商品檔、一檔的資料（照代號）、歷史 K 原樣回這裡放的；沒放就回空的清單、404。
+   * 市場不是 TAIFEX、地區不是 TW、少了代號或日期的回 422。
+   * 期貨的訂閱與退訂記在 futuresSubscribed（代號|tick 或 bidask，有帶 target_code 的後面加 @月份代號）。
+   */
+  futures: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: unknown; subscribeSuccess?: boolean } | null;
+  futuresSubscribed: Set<string>;
+  /** 期貨的歷史 K 請求（原樣記下）。 */
+  futuresKbarRequests: unknown[];
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
   patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
@@ -111,7 +120,10 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
   };
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const futuresSubscribed = new Set<string>();
+  const futuresKbarRequests: unknown[] = [];
+  const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -137,6 +149,13 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     const failure = fails.get(route);
     if (failure) { fails.delete(route); json(res, failure.status, { code: failure.code ?? 'ERROR', message: 'test' }); return; }
     const empty = empties.delete(route);
+    if (info && url.searchParams.get('security_type') === 'FUT') {
+      if (url.searchParams.get('exchange') !== 'TAIFEX' || url.searchParams.get('region') !== 'TW') { bad(res); return; }
+      const one = fake.futures?.info?.[info[1]!];
+      if (one === undefined) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
+      json(res, 200, one);
+      return;
+    }
     if (info) {
       const code = info[1]!;
       const list = await sim.instruments();
@@ -165,6 +184,14 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         return;
       }
       case '/api/v1/data/contracts': {
+        if (url.searchParams.get('security_type') === 'FUT') {
+          if (url.searchParams.get('region') !== 'TW') { bad(res); return; }
+          const page = Number(url.searchParams.get('page') ?? '1');
+          const size = Number(url.searchParams.get('page_size') ?? '500');
+          const all = fake.futures?.contracts ?? [];
+          json(res, 200, { contracts: all.slice((page - 1) * size, page * size), region: 'TW', security_type: 'FUT', total: all.length, page, page_size: size, max_page: Math.max(1, Math.ceil(all.length / size)) });
+          return;
+        }
         const page = Number(url.searchParams.get('page') ?? '1');
         const size = Number(url.searchParams.get('page_size') ?? '500');
         const list = await sim.instruments();
@@ -191,6 +218,13 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         return;
       }
       case '/api/v1/data/kbars': {
+        if ((body.contract as { security_type?: string } | undefined)?.security_type === 'FUT') {
+          const c = body.contract as { code?: unknown; exchange?: unknown; region?: unknown };
+          futuresKbarRequests.push(body);
+          if (typeof c.code !== 'string' || c.exchange !== 'TAIFEX' || c.region !== 'TW' || typeof body.start !== 'string' || typeof body.end !== 'string') { bad(res); return; }
+          json(res, 200, fake.futures?.kbars ?? { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
+          return;
+        }
         const code = String((body.contract as { code?: string } | undefined)?.code);
         const result = await sim.historyBars({ instrument: `SIM:${code}`, interval: '1m', start: String(body.start), end: String(body.end) });
         if (!result.ok) { json(res, result.error.code === 'rangeTooLong' ? 400 : 500, { code: result.error.code }); return; }
@@ -205,6 +239,14 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       case '/api/v1/stream/unsubscribe': {
         const code = String(body.code);
         if (body.quote_type !== 'Tick' && body.quote_type !== 'BidAsk') { json(res, 422, { code: 422, message: 'quote_type', details: {} }); return; }
+        if (body.security_type === 'FUT') {
+          if (body.exchange !== 'TAIFEX' || body.intraday_odd !== false) { bad(res); return; }
+          const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}${typeof body.target_code === 'string' ? `@${body.target_code}` : ''}`;
+          const success = !path.endsWith('/subscribe') || fake.futures?.subscribeSuccess !== false;
+          if (path.endsWith('/subscribe')) { if (success) futuresSubscribed.add(entry); } else futuresSubscribed.delete(entry);
+          json(res, 200, { success, message: 'ok', subscription: body });
+          return;
+        }
         const key = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}`;
         if (!indexOf.has(code)) { json(res, 404, { code: 'CONTRACT_NOT_FOUND' }); return; }
         if (path.endsWith('/subscribe')) {
@@ -237,7 +279,9 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const port = (server.address() as AddressInfo).port;
 
   return {
-    port, auth, sim, clock, requests, violations, subscribed,
+    port, auth, sim, clock, requests, violations, subscribed, futuresSubscribed, futuresKbarRequests,
+    get futures() { return fake.futures; },
+    set futures(value) { fake.futures = value; },
     get simulation() { return fake.simulation; },
     set simulation(value: boolean) { fake.simulation = value; },
     get harness() { return fake.harness; },
