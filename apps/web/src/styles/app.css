@@ -193,8 +193,8 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .board.phone[hidden] { display: none; }
 .phone-page { flex: 1; min-height: 0; width: 100%; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .phone-page[hidden] { display: none; }
-/* 個股頁：「‹」疊在報價面板標題列的左邊（報價面板留了 44 px），跟著整頁捲動 */
-.phone-stock { position: relative; touch-action: pan-y; }
+/* 個股頁：剛好一個螢幕高、不用捲（使用者 2026-12-15）：報價、上下兩層分頁（phone-panes.ts，上層稍高）、換檔列；「‹」疊在報價面板標題列的左邊（報價面板留了 44 px） */
+.phone-stock { position: relative; touch-action: pan-y; overflow: hidden; }
 /* 往右滑回自選股（swipe-back.ts）：拖的時候個股頁跟著手指走，底下露出自選股頁 */
 .board.phone.swiping { position: relative; }
 .board.phone.swiping > .phone-list[hidden] { display: flex; position: absolute; inset: 0; z-index: 0; }
@@ -202,7 +202,26 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .phone-nav { position: absolute; z-index: 2; top: 0; left: 0; display: flex; align-items: center; }
 .phone-back { border: none; background: none; padding: 0; width: 44px; height: 50px; display: flex; align-items: center; justify-content: center; color: var(--text); }
 .phone-back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.phone-intraday { flex: 0 0 auto; border-bottom: 1px solid var(--line-soft); }
+/* 上下兩層分頁：分頁標籤是文字，目前那個只換成重點色、不加底線；旁邊的放大圖示把那一層變成全版面 */
+.pp { display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
+.pp-upper { flex: 1.25 1 0; }
+.pp-lower { flex: 1 1 0; }
+.pp.pp-big { flex: 1 1 0; }
+.pp.pp-folded { flex: none; }
+.pp-tabs { flex: none; display: flex; align-items: stretch; height: 38px; padding: 0 var(--space-sm); gap: var(--space-2xs); border-bottom: 1px solid var(--line-soft); }
+.pp-tab { display: inline-flex; align-items: center; min-height: 0; padding: 0 var(--space-lg); border: none; border-radius: 0; background: none; color: var(--muted); font-size: calc(var(--fs-md) + 1px); -webkit-tap-highlight-color: transparent; }
+.pp-tab[aria-selected="true"] { color: var(--accent); font-weight: var(--weight-strong); }
+@media (hover: hover) { .pp-tab:hover { background: none; color: var(--text); } .pp-tab[aria-selected="true"]:hover { color: var(--accent); } }
+.pp-expand { display: inline-flex; align-items: center; justify-content: center; width: 32px; min-height: 0; margin-left: calc(-1 * var(--space-md)); padding: 0; border: none; border-radius: 0; background: none; color: var(--accent); }
+.pp-expand svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .pp-expand:hover { background: none; } }
+.pp-body { flex: 1; min-height: 0; position: relative; }
+.pp-folded .pp-body { display: none; }
+.pp-pane { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pp-pane[hidden] { display: none; }
+.pp-pane > .phone-slot { flex: 1; min-height: 0; overflow: hidden; }
+/* 提醒、五檔、逐筆比那一層高時在那一層裡捲（K 線、今日走勢、分價自己排滿） */
+.pp-pane > :is(.phone-stock-alerts, .phone-book, .phone-trades) > .panel-body { overflow-y: auto; overscroll-behavior: contain; }
 /* 換檔列：黏在個股頁最下面（底部快捷列正上方），44 px；字比一般大（使用者 2026-12-12：股名 16、幅度 14） */
 .phone-switch { position: sticky; bottom: 0; z-index: 3; flex: none; margin-top: auto; display: flex; align-items: center; height: 44px; background: var(--bg); border-top: 1px solid var(--line-soft); }
 .phone-switch[hidden] { display: none; }
@@ -214,9 +233,6 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .ps-pos { flex: none; white-space: nowrap; padding: 0 var(--space-xs); font-variant-numeric: tabular-nums; color: var(--muted); font-size: calc(var(--fs-sm) + 1px); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
-.phone-kline { flex: 0 0 340px; }
-.phone-book, .phone-stock-alerts { flex: 0 0 auto; }
-.phone-trades { flex: 0 0 auto; max-height: 260px; border-top: 1px solid var(--line-soft); }
 .phone-alerts-panel { flex: 1; }
 /* 手機的底部留白交給快捷列（它自己讓出主畫面指示條） */
 .app.app-phone { padding-bottom: 0; }
