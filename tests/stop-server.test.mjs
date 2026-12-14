@@ -162,9 +162,9 @@ test('installer/istock-panel.ps1 -View Devices -Check：背景呼叫 istock-devi
       'echo %*>>"%~dp0calls.txt"',
       'if "%1"=="devices" if "%ISTOCK_FAKE%"=="down" (echo {"ok":false,"error":"server down"}& exit /b 1)',
       // paired：第二次讀清單時多一台配對時間晚於拿到配對碼（issued 4000）的裝置。
-      'if "%1"=="devices" if "%ISTOCK_FAKE%"=="paired" if exist "%~dp0listed.txt" (echo {"ok":true,"result":{"devices":[{"id":"bbbbbbbbbbbbbbbbbb","label":"New Pad","paired":"12/14 09:01","pairedMs":5000,"lastSeen":"now"},{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}& exit /b 0)',
+      'if "%1"=="devices" if "%ISTOCK_FAKE%"=="paired" if exist "%~dp0listed.txt" (echo {"ok":true,"result":{"devices":[{"id":"bbbbbbbbbbbbbbbbbb","label":"New Pad","paired":"12/14 09:01","pairedMs":5000,"lastSeen":"now"},{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","name":"Phone A","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}& exit /b 0)',
       'if "%1"=="devices" echo.>"%~dp0listed.txt"',
-      'if "%1"=="devices" echo {"ok":true,"result":{"devices":[{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}',
+      'if "%1"=="devices" echo {"ok":true,"result":{"devices":[{"id":"aaaaaaaaaaaaaaaaaa","label":"Test Phone","name":"Phone A","paired":"12/14 09:00","pairedMs":3000,"lastSeen":"now"}],"revoked":0}}',
       'if "%1"=="pair" if "%ISTOCK_FAKE%"=="bad" (echo {"ok":true,"result":{"code":"K7MP4QRW","seconds":0,"issued":4000}}& exit /b 0)',
       'if "%1"=="pair" echo {"ok":true,"result":{"code":"K7MP4QRW","seconds":287,"until":"09:05","issued":4000}}',
       '',
@@ -180,17 +180,22 @@ test('installer/istock-panel.ps1 -View Devices -Check：背景呼叫 istock-devi
     };
     const ok = run('ok');
     assert.deepEqual(ok.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
-    assert.ok(ok.out.includes('|devices=1|code=K7MP 4QRW|pair=Collapsed/True|note=每台裝置各要一組'), ok.out);
+    assert.ok(ok.out.includes('|devices=1|code=K7MP 4QRW|pair=Collapsed/True|titles=Phone A|editing=|'), ok.out);
+    assert.ok(ok.out.includes('|note=每台裝置各要一組'), ok.out);
+    // 名字經命令列傳時的 base64url：面板編的和 tools/panel-devices.mjs 解的是同一種
+    assert.ok(ok.out.includes(`|namearg=${Buffer.from('我的 iPhone 😀', 'utf8').toString('base64url')}|`), ok.out);
     const bad = run('bad');
     assert.deepEqual(bad.calls, ['devices --service istock', 'pair --service istock']);
-    assert.ok(bad.out.includes('|devices=1|code=|pair=Visible/True|note=配對碼的回應不對'), bad.out);
+    assert.ok(bad.out.includes('|devices=1|code=|pair=Visible/True|'), bad.out);
+    assert.ok(bad.out.includes('|note=配對碼的回應不對'), bad.out);
     const down = run('down');
     assert.deepEqual(down.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
     assert.ok(down.out.includes('|devices=0|code=K7MP 4QRW|'), down.out);
-    // 配好了：配對碼收起來、配對鈕回來、寫出新的那台。
+    // 配好了：配對碼收起來、配對鈕回來、寫出新的那台，那一列直接變成輸入框請他取名。
     const paired = run('paired');
     assert.deepEqual(paired.calls, ['devices --service istock', 'pair --service istock', 'devices --service istock']);
-    assert.ok(paired.out.includes('|devices=2|code=|pair=Visible/True|note=✓ 配對好了：New Pad'), paired.out);
+    assert.ok(paired.out.includes('|devices=2|code=|pair=Visible/True|titles=/Phone A|editing=bbbbbbbbbbbbbbbbbb|'), paired.out);
+    assert.ok(paired.out.includes('|note=✓ 配對好了：New Pad。替它取個名字'), paired.out);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
