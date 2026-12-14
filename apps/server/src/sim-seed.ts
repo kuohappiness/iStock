@@ -27,6 +27,8 @@ export interface SeedOptions {
   minuteDays: number;
   seed: number;
   instruments: number;
+  /** 暫停交易的日子（電腦版第 5 段的測試：一檔中間停 3 天）：代號 → 那幾天不寫日 K 與 1 分 K。 */
+  halts?: Readonly<Record<InstrumentId, readonly string[]>>;
 }
 
 /** 寫進去，回傳日 K、1 分 K 與事件各幾筆。 */
@@ -50,7 +52,9 @@ export async function seed(options: SeedOptions): Promise<{ daily: number; minut
         rows.push({ table: 'bar', bar: { ...bar, source: 'sim' } });
         if (rows.length >= 5000) { storage.enqueueBars(rows); rows = []; await storage.flush(); }
       };
+      const halted = new Set(options.halts?.[id] ?? []);
       for (const day of days) {
+        if (halted.has(day)) continue;
         const minute = market.minuteBars(inst, day);
         if (!minute.length) continue;
         const daily = mergeBars(minute, '1d')[0];

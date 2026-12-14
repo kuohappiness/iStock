@@ -1,7 +1,7 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
-import type { Panel, PanelContext, PanelPlace, PanelTab, WidgetHost } from '@istock/sdk';
+import type { InstrumentId, Panel, PanelContext, PanelFixed, PanelPlace, PanelTab, WidgetHost } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
@@ -24,11 +24,19 @@ export interface MountedPanel {
   dispose(): void;
 }
 
+/** 固定看哪一檔存在哪裡（電腦版的版面給：版面裡這個面板的參數）。 */
+export interface FixedStore {
+  /** 存著的那一檔（打開時固定看它）；沒有是跟著連動群組。 */
+  readonly initial?: InstrumentId;
+  save(instrument: InstrumentId | undefined): void;
+}
+
 /**
  * key 是這個面板在版面裡的名稱（PanelContext.key，面板存自己的設定用）；layout 是哪一種版面（PanelContext.layout）；
- * tab 是分頁標籤、place 是位置接口（電腦版的版面給，PanelContext.tab、PanelContext.place）。
+ * tab 是分頁標籤、place 是位置接口、fixed 是固定看哪一檔存在哪裡（電腦版的版面給，PanelContext.tab、place、fixed）。
+ * 固定看一檔的面板不掛進連動群組，那一檔照樣算正在看的（Links.hold）；改回跟著群組時掛回去、換成群組選的那一檔。
  */
-export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace): MountedPanel {
+export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace, fixedStore?: FixedStore): MountedPanel {
   let current: Panel | undefined;
   const start = (element: HTMLDivElement) => {
     let cleanup = () => {};
@@ -40,6 +48,30 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
       let panel: ReturnType<typeof factory> | undefined;
       // 面板留的小元件位置：面板建到一半丟錯時，面板沒機會收，這裡收（獨立查核第 1 輪）
       const widgetHosts: WidgetHost[] = [];
+      let fixedId = fixedStore?.initial;
+      let detach = () => {};
+      /** 掛進連動群組（掛上時換成群組選的那一檔）。 */
+      const follow = (p: Panel) => { detach = link ? deps.links.attach(link, p) : () => {}; };
+      const fixed: PanelFixed | undefined = fixedStore && {
+        current: () => fixedId,
+        set: (instrument, input) => {
+          const p = panel;
+          if (instrument === fixedId || !p || disposed) return;
+          if (instrument === undefined) {
+            fixedId = undefined;
+            deps.links.hold(key, undefined);
+            fixedStore.save(undefined);
+            try { follow(p); } catch (error) { console.error('面板換不了股票', type, error); }
+            return;
+          }
+          if (fixedId === undefined) { detach(); detach = () => {}; }
+          fixedId = instrument;
+          deps.links.hold(key, instrument);
+          fixedStore.save(instrument);
+          if (input) deps.links.begin(instrument, input);
+          try { p.setInstrument(instrument); } catch (error) { console.error('面板換不了股票', type, error); }
+        },
+      };
       try {
         const context: PanelContext<HTMLElement> = {
           element,
@@ -54,6 +86,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           ...(tab ? { tab } : {}),
           ...(place ? { place } : {}),
           ...(deps.search ? { search: deps.search } : {}),
+          ...(fixed ? { fixed } : {}),
           perf: {
             begin: (instrument, input) => { void deps.recorder.begin(instrument, input); },
             priceWritten: (instrument, ts, at) => deps.recorder.priceWritten(instrument, ts, at),
@@ -71,14 +104,18 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           },
         };
         panel = factory(context);
-        const detach = link ? deps.links.attach(link, panel) : () => {};
         const built = panel;
+        if (fixedId !== undefined) {
+          deps.links.hold(key, fixedId);
+          built.setInstrument(fixedId);
+        } else follow(built);
         current = built;
-        cleanup = () => { current = undefined; detach(); built.dispose(); };
+        cleanup = () => { current = undefined; detach(); deps.links.hold(key, undefined); built.dispose(); };
       } catch (error) {
         // 面板建立時丟錯：建好了才出錯的（換成群組選的那一檔時丟錯）收掉，不留在連動群組裡；
         // 建到一半的東西模組沒機會收，只能寫出來請使用者重新載入。
         console.error('面板建立失敗', type, error);
+        deps.links.hold(key, undefined);
         try { panel?.dispose(); } catch (e) { console.error('面板收不掉', type, e); }
         for (const h of widgetHosts) h.dispose();
         if (!disposed) showLoadError(element, 'start', '這個面板');

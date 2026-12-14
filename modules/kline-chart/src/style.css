@@ -105,6 +105,36 @@
 .kl-flags { font-size: var(--fs-sm); color: var(--warn); }
 .kl-flags:empty { display: none; }
 
+/* 兩張 K 線比較（docs/tasks/desktop-layout.md 第 5 段）：股名有兩張時可以點（▾，打開換股清單），固定看一檔時後面標「固定」；
+   週期列左邊的連結圖示，同步開著時是重點色 */
+.kl-name { border: none; background: none; padding: 0; font: inherit; font-size: 18px; font-weight: var(--weight-strong); color: var(--text-strong); min-height: 0; border-radius: var(--radius-sm); }
+.kl-name:disabled { cursor: default; opacity: 1; }
+.kl-name.pickable { cursor: pointer; min-width: 4em; } /* 窄的時候也點得到（換股清單唯一的入口，查核 R1-M3） */
+.kl-name.pickable::after { content: ' ▾'; font-size: 0.6em; color: var(--muted); vertical-align: 0.15em; }
+@media (hover: hover) { .kl-name.pickable:hover { color: var(--accent); } }
+.kl-fixed { align-self: center; font-size: calc(var(--fs-sm) - 1px); line-height: 1; padding: 2px 4px; border: 1px solid var(--accent); border-radius: var(--radius-sm); color: var(--accent); }
+.kl-fixed[hidden] { display: none; }
+.kl-link { align-self: center; flex: none; width: 28px; height: 28px; padding: 4px; border: none; background: none; color: var(--muted); border-radius: var(--radius-sm); }
+.kl-link[hidden] { display: none; }
+.kl-link svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.kl-link[aria-pressed="true"] { color: var(--accent); }
+.kl-head .kl-bar > .kl-link { width: 28px; padding: 4px; margin-right: calc(var(--space-sm) - var(--space-xl)); color: var(--muted); }
+.kl-head .kl-bar > .kl-link[aria-pressed="true"] { color: var(--accent); }
+.kl-head .kl-bar > button.kl-link[aria-pressed]::after { content: none; }
+@media (hover: hover) { .kl-link:hover { color: var(--text-strong); } .kl-link[aria-pressed="true"]:hover { color: var(--accent); } }
+.kl-head { position: relative; }
+.kl-pick { position: absolute; top: 100%; left: var(--space-xl); z-index: 12; display: flex; flex-direction: column; gap: var(--space-xs); width: 240px; padding: var(--space-sm); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.kl-pick[hidden] { display: none; }
+.kl-pick-input { width: 100%; padding: var(--space-xs) var(--space-sm); font-size: var(--fs-sm); }
+.kl-pick-list { display: flex; flex-direction: column; max-height: 320px; overflow: auto; }
+.kl-pick-row { display: flex; justify-content: space-between; gap: var(--space-md); border: none; background: none; text-align: left; padding: var(--space-xs) var(--space-sm); font-size: var(--fs-sm); border-radius: var(--radius-sm); }
+.kl-pick-row[aria-selected="true"] { color: var(--accent); }
+.kl-pick-row[data-follow] { color: var(--muted); border-bottom: 1px solid var(--line-soft); border-radius: 0; }
+.kl-pick-row:focus-visible, .kl-pick-row:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.kl-pick-code { color: var(--muted); }
+.kl-pick-empty { font-size: var(--fs-sm); color: var(--muted); }
+.kl-pick-empty:empty { display: none; }
+
 /* 手機長按看那一根（press.ts，草稿 P09）：左上角一塊，「時 開／高 低／收 量」三行兩欄，價格照和昨收比的漲跌上色，右下「關閉」；
    上層的圖只有一百多 px 高，一行一個放不下。出現時遮住均線那一行（holder 加 kl-pressing） */
 .kl-press { position: absolute; top: var(--space-xs); left: var(--space-xs); z-index: 5; padding: 2px var(--space-sm); border: 1px solid var(--line); border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel) 94%, transparent); font-size: var(--fs-sm); line-height: 1.35; color: var(--text); }
