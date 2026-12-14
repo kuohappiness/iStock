@@ -24,6 +24,10 @@ test('pair：經 admin-cli 的 --json 拿配對碼，回傳碼與剩幾秒；資
   assert.equal(answer.ok, true);
   assert.equal(answer.result.code, 'K7MP4QRW');
   assert.equal(answer.result.seconds, 300);
+  const later = fakeCapture({ code: 0, stdout: JSON.stringify({ code: 'K7MP4QRW', expiresAt: NOW + 287_400 }), stderr: '' });
+  assert.equal(run(['pair'], opts(later.capture)).result.seconds, 287);
+  const gone = fakeCapture({ code: 0, stdout: JSON.stringify({ code: 'K7MP4QRW', expiresAt: NOW - 1000 }), stderr: '' });
+  assert.equal(run(['pair'], opts(gone.capture)).result.seconds, 0, '過期的不給負數');
   const args = fake.calls[0];
   assert.ok(args[0].endsWith('admin-cli.ts'));
   assert.deepEqual(args.slice(1, 3), ['pair', '--json']);
@@ -34,6 +38,8 @@ test('--service 與 --data-dir：照給的；服務名稱不對就不跑', () =>
   const fake = fakeCapture({ code: 0, stdout: '[]', stderr: '' });
   run(['devices', '--service', 'istock-test', '--data-dir', 'D:\\data'], opts(fake.capture));
   assert.equal(fake.calls[0].at(-1), 'D:\\data');
+  assert.deepEqual(run(['devices', 'extra'], opts(fake.capture)), { ok: false, error: '不認得的指令' }, '多的參數不收');
+  assert.deepEqual(run(['revoke', ID, 'extra'], opts(fake.capture)), { ok: false, error: '不認得的指令' }, '撤銷也不收多的參數');
   const bad = run(['devices', '--service', 'other'], opts(fake.capture));
   assert.deepEqual(bad, { ok: false, error: '服務名稱不對' });
   assert.equal(fake.calls.length, 1);
