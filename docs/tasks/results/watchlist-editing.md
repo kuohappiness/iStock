@@ -281,11 +281,9 @@
 
 ## 第 5 段：自動群組
 
-還沒做完：這一段還有永豐 App 的雲端自選股，〈對照〉表等整段做完再寫。
+做完的（2026-12-13，永豐 App 雲端自選股的試讀結果 2026-12-14）：
 
-做完的（2026-12-13）：
-
-- 永豐 App 雲端自選股的試讀：伺服器多一個管理指令 `istock-admin watchlist-probe`，只讀一次 `GET /api/v1/watchlist`（允許清單只加這一條，建立、改、刪的路徑都沒開），只印叫不叫得到、幾組、合起來幾檔，與欄位名稱和型別，不印群組名稱、代號與帳號。能印的欄位名稱與錯誤碼是 repo 裡寫死的兩份清單（`WATCHLIST_FIELDS`、`PROBE_ERROR_CODES`），回應與永豐介面說明（`/openapi.json`）裡其他的名稱、型別文字只數個數，其他的錯誤碼寫「其他錯誤碼」；每一組剛好一個認得名稱的陣列、元素都像股票（代號，或有 code／symbol 的代號）才數檔數，不然寫看不出來；格式看不懂時一個鍵名都不印（`adapters/sinopac/src/expected.ts` 的 `inspectWatchlists`、`knownSchema`，`apps/server/tests/sinopac-server.test.ts`「watchlist-probe」）。合併後在接了永豐行情的伺服器上跑一次。
+- 永豐 App 雲端自選股的試讀：伺服器多一個管理指令 `istock-admin watchlist-probe`，只讀一次 `GET /api/v1/watchlist`（允許清單只加這一條，建立、改、刪的路徑都沒開），只印叫不叫得到、幾組、合起來幾檔，與欄位名稱和型別，不印群組名稱、代號與帳號。能印的欄位名稱與錯誤碼是 repo 裡寫死的兩份清單（`WATCHLIST_FIELDS`、`PROBE_ERROR_CODES`），回應與永豐介面說明（`/openapi.json`）裡其他的名稱、型別文字只數個數，其他的錯誤碼寫「其他錯誤碼」；每一組剛好一個認得名稱的陣列、元素都像股票（代號，或有 code／symbol 的代號）才數檔數，不然寫看不出來；格式看不懂時一個鍵名都不印（`adapters/sinopac/src/expected.ts` 的 `inspectWatchlists`、`knownSchema`，`apps/server/tests/sinopac-server.test.ts`「watchlist-probe」）。2026-12-14 在接了永豐行情的伺服器上跑一次：叫得到，回 0 組、合起來 0 檔，介面說明寫的格式是 `[].id`、`[].name`、`[].contracts[].code`；這條路徑讀不到 App 存的自選股（至少行情權限的金鑰讀不到），所以不做「永豐 App 自選股」群組。試讀指令留著，之後永豐改了可以再試。
 - 模組提供群組（`packages/model/src/manifest.ts`）：說明書的 `provides.groups`（`id`、`title`）＋啟用條件 `group:<id>`，要跑在裝置上。SDK 多 `GroupContext`（`data`、模組自己的同步設定 `settings`、`setItems`）與 `GroupProviderFactory`；模組的進入點匯出 `groups: { <id>: factory }`。主程式（`apps/web/src/data/auto-groups.ts`）照說明書的順序啟動、一個模組壞掉不擋其他的，內容最多 500 檔、代號不對的丟掉；群組的編號是 `auto:<模組>/<id>`，和伺服器的群組編號（只有英數、`_`、`-`）不會撞。
 - 自選股模組只認 `WatchlistAccess.autoGroups()` 與 `auto` 這一欄，不認得來源（`apps/web/tests/auto-groups.test.ts` 檢查自選股模組的程式沒有「最近看過」、`istock.recent`、`onViewed`）。自動群組排在一般群組後面；群組列上是虛線框，手機「自選股 ▾」清單標「自動」。打開時群組上方一條「自動更新，不能編輯」與「複製成一般群組」；沒有勾選圈、把手、×、加入框，不能拖曳、不能存排序，右鍵／長按選單只有「設提醒」「備註…」，Delete 不移除、Ctrl／Shift 點選不勾選（點那一下照樣切到那一檔，和一般群組點一下一樣）；備註照樣讀同一句。☆、「改群組」、「移到…」的群組清單不列自動群組；目前看的是自動群組時，點 ☆ 直接打開群組清單（`modules/watchlist/src/star-core.ts`）。
 - 「複製成一般群組」（`modules/watchlist/src/auto.ts`）：當下那一份照順序建一個「〈名稱〉（複製）」的一般群組，用批次指令一次加進去（整批加或整批不加，加不進去寫出原因）；複製完、畫面還在來源那一組時切到新的那一組。沒等到伺服器回應時寫「不確定有沒有複製」，不寫成沒有複製。
@@ -293,7 +291,7 @@
 - 自動群組打開時，它的股票照一般群組一樣訂即時（`apps/web/src/data/center.ts` 的 `#syncWatchlistStreams`）：裝置告訴伺服器「正在看」時多帶這幾檔（`watchlist.viewing` 的 `instruments`，加的欄位、協定版本不升），伺服器排即時名額時放在正在看的群組後面、同一層（`apps/server/src/core/watchlist.ts` 的 `liveOrder`）。伺服器只排這條連線用 watchlist 的用途真的訂了的那幾檔（裝置先說正在看、再訂，訂好時重新排），商品表裡沒有的、訂的時候被拒絕的都不排。
 - 順手收掉觸發點到了的技術債「型別檢查的模組清單是手寫的兩份」：`pnpm check` 多一項 `tsconfig`（`tools/tsconfig-check.mjs`），有程式、只跑在裝置上的模組兩份設定都要寫對，也跑在伺服器上的不能被根目錄排除，寫到不存在的模組也擋（`tests/workspace-check.test.mjs`）。
 
-到目前的必過：
+必過：
 
 - **WL-5-1**：`watchlist-auto.e2e.ts`「WL-5-1 自動群組唯讀…」（沒有把手、×、加入框，Ctrl 點選不勾，選單只有兩項）、「WL-5-1 複製成一般群組…」（伺服器上新群組的內容和來源一樣、可以加減；之後再看一檔，來源變了、複製出來的不變）、「手機：…」（編輯時沒有勾選圈、把手、底部動作列）。
 - **WL-5-2**：`watchlist-auto.e2e.ts`「WL-5-2 看過的股票依序出現…」（看過 6 檔依序出現在最前面，快速點過去的那一檔沒有；每一列都是即時的）、`modules/recent/tests/recent.test.ts`。
@@ -306,6 +304,19 @@
 - 裝置：SDK `WatchlistAccess.addItems()`（末尾新增，不改既有的簽名），結果帶 `items`；移除與移到時間到時送一個指令（`apps/web/src/data/center.ts` 的 `#sendRemovals`），送出的結果整批成或整批不成，提示照實寫「沒有移除：…」「沒有移到〈群組〉：…」，不用再猜是哪一步沒成。前一批還在送、排在後面還沒開始的那一批按「復原」照樣復原、不送（`PendingDeletes` 的 `cancelQueued`）。
 - 改用批次指令的地方：自選股面板貼一串代號、「複製到…」、「複製成一般群組」、代號搜尋（Ctrl＋K）貼一串代號、☆ 提示上的「改群組」（改成一步搬移，拿掉「〈群組〉已經有這一檔，原本那一組也留著」那一句：伺服器一步做完，不用往兩組都有的那邊錯）。已經在了幾檔照伺服器回的算，另一台同時加了同一檔不會多算。
 - 代號搜尋：送出後改了字（就算又貼回一樣的）結果回來時不整段選起來；清單因為推播、換群組重畫時，反白留在原本那一檔。
+
+### 對照：第 5 段：自動群組
+
+| 規格寫的 | 結果 |
+|---|---|
+| **唯讀、跟著來源更新**（✅ 使用者 2026-12-12）：自動群組不能手動加減、不能拖曳排序；… | 做了：自動群組沒有勾選圈、把手、×、加入框，不能拖曳、不能存排序，選單只有「設提醒」「備註…」，Delete 不移除；伺服器那邊直接送移除、移到自動群組也回 `autoGroup` 擋下；「複製成一般群組」用批次指令一次建好，之後不再跟著變。`watchlist-auto.e2e.ts`「WL-5-1 自動群組唯讀…」「WL-5-1 複製成一般群組…」「手機：…」 |
+| **由模組提供**：模組的說明書寫它提供哪幾個群組，內容由那個模組更新；自選股模組只負責顯示，不認得… | 做了：說明書 `provides.groups`＋啟用條件 `group:<id>`，SDK `GroupContext`、`GroupProviderFactory`，主程式 `apps/web/src/data/auto-groups.ts` 照說明書啟動；自選股模組只認 `WatchlistAccess.autoGroups()`。`auto-groups.test.ts`、`manifest.test.ts`「自動群組」、`workspace-check.test.mjs`（模組 id 重複擋下） |
+| 先做「最近看過」（伺服器已經有最近看過的用途），驗證接口；庫存、選股結果跟著它們的模組來。 | 做了「最近看過」（新模組 `modules/recent`：停 2 秒算看過、最多 20 檔、存在模組自己的同步設定、只在伺服器上）；伺服器原本的「最近看過」是訂閱的用途、不記順序，所以順序由這個模組記。庫存、選股結果沒做：跟著它們的模組來（規格這麼寫）。`recent.test.ts`、`watchlist-auto.e2e.ts`「WL-5-2…」 |
+| ☆（第 3 段留下的）：目前看的群組是自動群組時，點 ☆ 直接打開群組清單；☆ 的清單、「改群組」與… | 做了：`star-core.ts` 看的是自動群組時直接打開清單、什麼都不送；☆ 的清單、「改群組」、「移到…」都從 `groups()` 拿，自動群組在另外的 `autoGroups()`，不會列進去；移到自動群組時主程式也擋下（`autoGroup`）。`star.test.ts`「自動群組（第 5 段）…」 |
+| **永豐 App 的雲端自選股**：shioaji 有 /api/v1/watchlist，行情權限… | 沒做：試讀指令 `istock-admin watchlist-probe` 做了（只讀、不印名稱與代號，`sinopac-server.test.ts`「watchlist-probe」）；2026-12-14 跑一次叫得到但回 0 組，讀不到 App 存的自選股，規格寫叫不到就不做 |
+| **WL-5-1** 自動群組上沒有編輯、勾選、把手；「複製成一般群組」後可以編輯，來源再變時複製出… | 通過：`watchlist-auto.e2e.ts`「WL-5-1 自動群組唯讀…」（沒有把手、×、加入框，Ctrl 點選不勾，選單只有兩項）、「WL-5-1 複製成一般群組…」（新群組內容和來源一樣、可以加減；再看一檔，來源變了、複製出來的不變）、「手機：…」（編輯時沒有勾選圈、把手、底部動作列） |
+| **WL-5-2** 「最近看過」：看過 3 檔後依序出現在群組裡。 | 通過：`watchlist-auto.e2e.ts`「WL-5-2 看過的股票依序出現…」（看過 6 檔依序排在最前面，快速點過去的那一檔沒有；每一列都是即時的）、`recent.test.ts` |
+| **WL-5-3** 一個測試用的模組提供群組：自選股模組的程式沒改就顯示得出來。 | 通過，拆成兩半證明：測試用的模組那一半是單元測試 `auto-groups.test.ts`（兩個測試模組照說明書順序出現、壞掉的跳過；自選股模組的程式裡沒有「最近看過」、`istock.recent`、`onViewed`），說明書到自選股面板這一路由正式的「最近看過」模組在 `watchlist-auto.e2e.ts` 走過。沒把測試模組放進 `modules/`：會跟著打包出去 |
 
 ### 送審前自己改壞一輪：第 5 段
 

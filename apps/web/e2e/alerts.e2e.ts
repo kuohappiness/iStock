@@ -437,6 +437,9 @@ test('換日之後才打開：左下「到價提醒」標籤寫著數字，面�
   // 換日推到裝置之後，前一天的那一筆前面寫日期
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="alerts"] .al-events .al-event')].some((li) => /^12\/01 /.test(li.textContent ?? '') && li.textContent?.includes('A002')), undefined, { timeout: 15_000 });
   assert.match(await row.textContent() ?? '', new RegExp(`^12/01 \\d\\d:\\d\\d:\\d\\dA002.*成交 ${escape(formatPrice(next.price, 2))}`));
+  // 數字在那一頁看得到之後的下一個畫面才消失（到價提醒模組先確認這一頁真的看得到，modules/alerts/src/stock.ts）。
+  // 上面兩個等待在換日推播已經到了時當下就過，不等畫面：直接讀會讀到還沒消失的 1（CI 偶發失敗的原因）。等它消失。
+  await page.waitForFunction(() => ![...document.querySelectorAll('.dv-tab')].some((t) => t.textContent?.includes('到價提醒') && t.querySelector('.dock-badge')), undefined, { timeout: 15_000 });
   assert.equal(await alertTabCount(page), '');
   await showTab(page, '今日走勢');
 });
