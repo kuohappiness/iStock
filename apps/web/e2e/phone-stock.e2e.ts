@@ -418,7 +418,7 @@ test('個股頁一個螢幕高：上層「走勢｜技術」、下層「提醒�
   await tab('五檔');
 });
 
-test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現，關掉又拿掉', async () => {
+test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現在下層的「逐筆」分頁、重新打開還記得，關掉又拿掉', async () => {
   assert.equal(await page.locator('.phone-stock [data-panel="trades"]').count(), 0);
   await page.locator('.tabbar [data-tab="settings"]').tap();
   const box = page.locator('[data-testid="phone-trades"]');
@@ -427,6 +427,12 @@ test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才�
   await box.check();
   await page.goBack();
   await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 1);
+  // 在下層的「逐筆」分頁；選了之後重新打開 App 還是它（逐筆分頁是建好之後才加進來的）
+  await tab('逐筆');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('.phone-stock .pp-tab[data-tab="逐筆"]')?.getAttribute('aria-selected') === 'true', undefined, { timeout: 15_000 });
+  await open('A001');
+  await tab('五檔');
   await page.locator('.tabbar [data-tab="settings"]').tap();
   await box.uncheck();
   await page.goBack();

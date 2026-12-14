@@ -38,6 +38,8 @@ const COLLAPSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M
 
 export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: readonly PaneTab[]): PhonePanes {
   let big: Which | undefined;
+  /** 這次打開以後自己點過分頁的那幾層（點過就不再照存的換）。 */
+  const touched = new Set<Which>();
   const panes = {} as Record<Which, { root: HTMLElement; bar: HTMLElement; body: HTMLElement; tabs: readonly PaneTab[]; current: string }>;
   const build = (which: Which, label: string) => {
     const root = document.createElement('div');
@@ -72,14 +74,18 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
       b.dataset.tab = t.label;
       b.textContent = t.label;
       b.addEventListener('click', () => {
+        touched.add(which);
         p.current = t.label;
         save(which, t.label);
         render();
       });
       return b;
     }));
+    // 還沒自己點過這一層時照存的（逐筆分頁是之後才加進來的：加進來時才換得過去，審查 3）；存的不在了才退到第一個
     const saved = read()[which];
-    if (!tabs.some((t) => t.label === p.current)) p.current = tabs.some((t) => t.label === saved) ? saved! : tabs[0]?.label ?? '';
+    const has = (label: string | undefined) => label !== undefined && tabs.some((t) => t.label === label);
+    if (!touched.has(which) && has(saved)) p.current = saved!;
+    else if (!has(p.current)) p.current = has(saved) ? saved! : tabs[0]?.label ?? '';
   };
 
   const render = () => {
