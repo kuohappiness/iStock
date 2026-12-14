@@ -48,4 +48,6 @@ test('還原 K 的價格是乘上因子的小數：先四捨五入到最小單�
   const x = infoText(bar('2026-12-10', 0, 0, 48057.9545454545, 50126.515151515, 47000.49, 53590.151515151, 0), prev, 2, '1d', ID);
   assert.deepEqual(x.prices, [{ label: '開', value: '480.58' }, { label: '高', value: '501.27' }, { label: '低', value: '470.00' }, { label: '收', value: '535.90' }]);
   assert.deepEqual(x.change, { dir: 'up', diff: '0.96', pct: '+0.18%' });
+  // 兩個收盤四捨五入後一樣（100.00），沒四捨五入的差是 0.8：寫平盤
+  assert.deepEqual(infoText(bar('2026-12-10', 0, 0, 1, 1, 1, 10000.4, 0), bar('2026-12-09', 0, 0, 1, 1, 1, 9999.6, 0), 2, '1d', ID).change, { dir: 'flat', diff: '0.00', pct: '0.00%' });
 });
