@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addToWatchlist, deskDone, deskEdit, deskPref, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
+import { addToWatchlist, afterLayout, deskDone, deskEdit, deskPref, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const };
@@ -217,8 +217,11 @@ test('DL-3-3 改成橫式：自選股移到 K 線下面、K 線變寬；改回�
   await page.waitForTimeout(300);
   const lock = page.locator('.layout-lock');
   await lock.click();
+  await afterLayout(page);
   k = await box(page, 'kline');
   const tab = (await tabLocator(page, '自選股').boundingBox())!;
+  // 量到的是排好的位置：按下去的那一點真的是自選股的分頁標籤
+  assert.ok(await tabLocator(page, '自選股').evaluate((t, [x, y]) => t.contains(document.elementFromPoint(x, y)), [tab.x + tab.width / 2, tab.y + tab.height / 2] as const), '按下去的那一點是自選股的分頁標籤');
   await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
   await page.mouse.down();
   await page.mouse.move(tab.x + 40, tab.y - 40, { steps: 5 });
