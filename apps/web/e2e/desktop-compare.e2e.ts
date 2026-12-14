@@ -1,0 +1,294 @@
+// 網頁 App 的端對端測試：電腦版第 5 段「兩張 K 線比較」（docs/tasks/desktop-layout.md 的 DL-5-1～DL-5-4）。
+// 1536×864、固定種子的模擬行情、有幾個月日 K 的歷史；A002 在 11/24～11/26 暫停交易三天（sim-seed 的 halts，日 K 與 1 分 K 都沒有）。
+// 測試照順序跑，後面的用前面的狀態。
+// 跑法：pnpm build:web && node --test apps/web/e2e/desktop-compare.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Browser, BrowserContext, Locator, Page } from 'playwright';
+import { addDesktopPanel, addToWatchlist, launchBrowser, pairedPage, startServer, symbols, tabLocator } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const, serviceWorkers: 'block' as const };
+const HALTED = ['2026-11-24', '2026-11-25', '2026-11-26'];
+
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+
+before(async () => {
+  server = await startServer({
+    instruments: 20, startAt: '10:30',
+    history: { ids: symbols(3).map((s) => `SIM:${s}`), from: '2026-07-01', to: '2026-11-30', minuteDays: 10, halts: { 'SIM:A002': HALTED } },
+  });
+  browser = await launchBrowser();
+  ({ context, page, errors } = await pairedPage(browser, server, VIEW));
+  await addToWatchlist(page, symbols(3));
+  await pick('A001');
+});
+after(async () => {
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const klines = () => page.locator('[data-panel="kline"]');
+const first = () => klines().nth(0);
+const second = () => klines().nth(1);
+const chartOf = (k: Locator) => k.locator('.kl-chart');
+const attr = async (k: Locator, name: string) => (await chartOf(k).getAttribute(name)) ?? '';
+async function pick(symbol: string): Promise<void> {
+  await page.locator(`[data-panel="watchlist"] tr[data-instrument="SIM:${symbol}"]`).click();
+  await page.waitForFunction((s) => {
+    const c = document.querySelector('[data-panel="kline"] .kl-chart');
+    return c?.getAttribute('data-instrument') === s && Number(c.getAttribute('data-bars')) > 50;
+  }, `SIM:${symbol}`, { timeout: 30_000 });
+}
+/** 等某一張畫好：那一檔、那個週期（data-*）。 */
+async function shows(k: Locator, instrument: string, interval?: string, minBars = 10): Promise<void> {
+  const handle = await chartOf(k).elementHandle();
+  await page.waitForFunction(([el, id, iv, n]) => el!.getAttribute('data-instrument') === id && Number(el!.getAttribute('data-bars')) > n && (!iv || el!.getAttribute('data-interval') === iv),
+    [handle, instrument, interval, minBars] as const, { timeout: 30_000 });
+}
+/** 兩張的格數一樣、看的是同一段時間（同步對齊好了）。 */
+async function aligned(): Promise<void> {
+  const [a, b] = [await chartOf(first()).elementHandle(), await chartOf(second()).elementHandle()];
+  await page.waitForFunction(([x, y]) => ['data-slots', 'data-from-time', 'data-to-time'].every((n) => x!.getAttribute(n) && x!.getAttribute(n) === y!.getAttribute(n)), [a, b] as const, { timeout: 10_000 });
+}
+const infoDate = async (k: Locator) => (await k.locator('.kl-info-date').textContent()) ?? '';
+/** 游標在第一張由右往左移，直到左上角寫的是 date 開頭的那一根（或那一格）；回傳 x。 */
+async function hoverDate(k: Locator, date: string): Promise<number> {
+  const box = (await chartOf(k).boundingBox())!;
+  const y = box.y + box.height * 0.4;
+  for (let x = box.x + box.width - 2; x > box.x + 20; x -= 3) {
+    await page.mouse.move(x, y);
+    if ((await infoDate(k)).startsWith(date)) return x;
+  }
+  throw new Error(`找不到 ${date}`);
+}
+
+test('只有一張時：沒有連結圖示、股名不能點', async () => {
+  assert.equal(await klines().count(), 1);
+  assert.equal(await first().locator('.kl-link').isVisible(), false);
+  assert.equal(await first().locator('.kl-name').isDisabled(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('加第二張：兩張都出現連結圖示（預設打開）、股名可以點；第二張跟著第一張的週期', async () => {
+  // 先讓第一張看還原週，加進來的第二張要跟著換（同步中週期一起換）
+  await first().locator('.kl-bar button[data-mode="1w+adj"]').click();
+  await shows(first(), 'SIM:A001', '1w');
+  await addDesktopPanel(page, 'kline', 'A');
+  assert.equal(await klines().count(), 2);
+  await shows(second(), 'SIM:A001', '1w');
+  for (const k of [first(), second()]) {
+    assert.ok(await k.locator('.kl-link').isVisible(), '有連結圖示');
+    assert.equal(await k.locator('.kl-link').getAttribute('aria-pressed'), 'true', '有兩張時預設打開');
+    assert.equal(await k.locator('.kl-name').isDisabled(), false, '股名可以點');
+  }
+  await first().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await shows(first(), 'SIM:A001', '1d');
+  await shows(second(), 'SIM:A001', '1d');
+  assert.equal(await attr(second(), 'data-adjusted'), 'true', '週期一起換（還原日）');
+});
+
+test('DL-5-3 第二張點股名換成 A002 就固定看它：在自選股點 A003，第一張換、第二張不換；重新整理後還是固定', async () => {
+  await second().locator('.kl-name').click();
+  const picker = second().locator('.kl-pick');
+  assert.ok(await picker.isVisible(), '打開換股清單');
+  assert.deepEqual(await picker.locator('.kl-pick-row').evaluateAll((rs) => rs.map((r) => r.getAttribute('data-instrument'))), symbols(3).map((s) => `SIM:${s}`), '清單是自選股（沒有加權指數）');
+  await picker.locator('.kl-pick-input').fill('A002');
+  await picker.locator('.kl-pick-input').press('Enter');
+  await shows(second(), 'SIM:A002');
+  assert.equal(await picker.isVisible(), false);
+  assert.ok(await second().locator('.kl-fixed').isVisible(), '標「固定」');
+  assert.equal(await first().locator('.kl-fixed').isVisible(), false);
+  await pick('A003');
+  await shows(first(), 'SIM:A003');
+  assert.equal(await attr(second(), 'data-instrument'), 'SIM:A002', '第二張不跟著換');
+  await page.reload();
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  assert.ok(await second().locator('.kl-fixed').isVisible(), '重新整理後還是固定');
+  assert.deepEqual(errors, []);
+});
+
+test('DL-5-2 A002 中間暫停交易 3 天：兩張用日期對齊，十字線停在同一天、不會錯開 3 根', async () => {
+  await aligned();
+  const [a, b] = [Number(await attr(first(), 'data-bars')), Number(await attr(second(), 'data-bars'))];
+  assert.equal(a - b, 3, `A002 少 3 根日 K（A003 ${a}、A002 ${b}）`);
+  // 停的那幾天：第二張那一格是空的，寫「沒有交易」
+  for (const day of HALTED) {
+    const date = day.replaceAll('-', '/');
+    await hoverDate(first(), date);
+    assert.ok((await infoDate(second())).startsWith(date), `第二張的十字線也在 ${date}（${await infoDate(second())}）`);
+    assert.equal(await second().locator('.kl-ohlc').getAttribute('data-gap') !== null, true, `${date} 第二張是空的一格`);
+    assert.match(await second().locator('.kl-ohlc').textContent() ?? '', /沒有交易/);
+  }
+  // 停牌之後、之前的日子照樣對得上（錯開 3 根的話會寫成別天）
+  for (const date of ['2026/11/27', '2026/11/20', '2026/11/02']) {
+    await hoverDate(first(), date);
+    assert.ok((await infoDate(second())).startsWith(date), `第二張的十字線也在 ${date}（${await infoDate(second())}）`);
+    assert.equal(await second().locator('.kl-ohlc').getAttribute('data-gap'), null);
+  }
+  // 游標移開：第二張的十字線也收起來（左上角回到最後一根）
+  await page.mouse.move(5, 5);
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-ohlc[data-pointed="false"]').length === 2);
+});
+
+test('DL-5-1 同步時拖第一張、用滾輪縮放，第二張同一段日期跟著動', async () => {
+  const before = await attr(second(), 'data-from-time');
+  const box = (await chartOf(first()).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 250, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await aligned();
+  assert.notEqual(await attr(second(), 'data-from-time'), before, '第二張跟著往前');
+  const spanBefore = Number(await attr(second(), 'data-to-time')) - Number(await attr(second(), 'data-from-time'));
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(300);
+  await aligned();
+  const spanAfter = Number(await attr(second(), 'data-to-time')) - Number(await attr(second(), 'data-from-time'));
+  assert.notEqual(spanAfter, spanBefore, '第二張跟著縮放');
+  // 拖第二張，第一張也跟著
+  const before2 = await attr(first(), 'data-from-time');
+  const box2 = (await chartOf(second()).boundingBox())!;
+  await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box2.x + box2.width / 2 - 150, box2.y + box2.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await aligned();
+  assert.notEqual(await attr(first(), 'data-from-time'), before2);
+});
+
+test('分 K 照時間對齊：換 5 分兩張一起換，格數一樣，游標同一個位置寫的是同一個時間', async () => {
+  await second().locator('.kl-bar button[data-mode="5m"]').click();
+  await shows(first(), 'SIM:A003', '5m');
+  await shows(second(), 'SIM:A002', '5m');
+  await aligned();
+  assert.ok(Number(await attr(first(), 'data-bars')) > Number(await attr(second(), 'data-bars')), 'A002 停的那三天沒有 5 分 K');
+  // 前一個測試拖過、縮放過才換週期：兩張都捲到最新（舊週期的範圍套過來會停在不相干的一段；改之前偶爾停在左半邊空白）
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-chart')]
+    .every((c) => Number(c.getAttribute('data-right-edge')) >= Number(c.getAttribute('data-slots')) - 1.5), undefined, { timeout: 3000 });
+  const box = (await chartOf(first()).boundingBox())!;
+  for (const dx of [0.2, 0.5, 0.8]) {
+    await page.mouse.move(box.x + box.width * dx, box.y + box.height * 0.4);
+    // 等第一張的十字線指到那一格（整套一起跑時畫面慢一點），再比兩張寫的時間
+    await first().locator('.kl-ohlc[data-pointed="true"]').waitFor();
+    await page.waitForFunction(() => {
+      const d = [...document.querySelectorAll('[data-panel="kline"] .kl-info-date')].map((e) => e.textContent);
+      return d.length === 2 && d[0] === d[1];
+    }, undefined, { timeout: 3000 }).catch(() => undefined);
+    const [a, b] = [await infoDate(first()), await infoDate(second())];
+    assert.ok(a.length > 0 && a === b, `同一個時間（${a}／${b}）`);
+  }
+  // 縮小看到停牌那幾天：第一張那幾分鐘有 K 棒，第二張是空的一格，十字線停在同一個時間
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let n = 0; n < 25; n++) { await page.mouse.wheel(0, 600); await page.waitForTimeout(40); }
+  await aligned();
+  await hoverDate(first(), '11/25');
+  const at = await infoDate(first());
+  assert.equal(await infoDate(second()), at, `第二張也停在 ${at}`);
+  assert.notEqual(await second().locator('.kl-ohlc').getAttribute('data-gap'), null, `${at} 第二張是空的一格`);
+  await second().locator('.kl-bar button[data-mode="1d+adj"]').click();
+  await shows(first(), 'SIM:A003', '1d');
+  await shows(second(), 'SIM:A002', '1d');
+  await aligned();
+  assert.deepEqual(errors, []);
+});
+
+test('DL-5-4 關掉連結圖示後兩張各自縮放（不再對齊、週期各自換）；打開又對齊', async () => {
+  await second().locator('.kl-link').click();
+  for (const k of [first(), second()]) assert.equal(await k.locator('.kl-link').getAttribute('aria-pressed'), 'false', '兩張一起關');
+  await page.waitForFunction(() => {
+    const c = document.querySelectorAll('[data-panel="kline"] .kl-chart');
+    return [...c].every((x) => x.getAttribute('data-slots') === x.getAttribute('data-bars'));
+  });
+  const before = await attr(second(), 'data-from-time');
+  const box = (await chartOf(first()).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 200, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  assert.equal(await attr(second(), 'data-from-time'), before, '第二張不動');
+  await first().locator('.kl-bar button[data-mode="1w+adj"]').click();
+  await shows(first(), 'SIM:A003', '1w');
+  await page.waitForTimeout(300);
+  assert.equal(await attr(second(), 'data-interval'), '1d', '週期各自換');
+  // 打開：第二張換成第一張的週期，又對齊
+  await first().locator('.kl-link').click();
+  await shows(second(), 'SIM:A002', '1w');
+  await aligned();
+  assert.deepEqual(errors, []);
+});
+
+test('拖到上下並排：第二張拖到第一張下面吸附，十字線照樣對齊；「跟著自選股」改回跟著換', async () => {
+  await page.locator('.layout-lock').click();
+  await page.waitForTimeout(300);
+  const k1 = (await first().boundingBox())!;
+  const tab = tabLocator(page, 'K 線圖').nth(1);
+  const t = (await tab.boundingBox())!;
+  await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(t.x + t.width / 2 + 30, t.y + t.height / 2 + 30, { steps: 5 });
+  await page.mouse.move(k1.x + k1.width / 2, k1.y + k1.height - 20, { steps: 12 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.locator('.layout-lock').click();
+  await page.waitForTimeout(400);
+  const [a, b] = [(await chartOf(first()).boundingBox())!, (await chartOf(second()).boundingBox())!];
+  assert.ok(b.y > a.y + a.height - 2 && Math.abs(a.x - b.x) < 2 && Math.abs(a.width - b.width) < 2, `上下並排、一樣寬（${JSON.stringify([a, b])}）`);
+  await aligned();
+  await hoverDate(first(), '2026/11');
+  assert.equal(await infoDate(second()), await infoDate(first()));
+  // 改回跟著自選股
+  await second().locator('.kl-name').click();
+  await second().locator('.kl-pick-row[data-follow]').click();
+  await shows(second(), 'SIM:A003');
+  assert.equal(await second().locator('.kl-fixed').isVisible(), false);
+  await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').click();
+  await shows(first(), 'SIM:A001');
+  await shows(second(), 'SIM:A001');
+  assert.deepEqual(errors, []);
+});
+
+/** 電腦用代號搜尋（Ctrl＋K）切到一檔，停 ms 毫秒（照 watchlist-auto.e2e.ts 的做法）。 */
+async function view(code: string, ms: number): Promise<void> {
+  await page.keyboard.press('Control+k');
+  const dialog = page.locator('dialog.palette');
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.locator('.pl-input').fill(code);
+  await page.waitForFunction((c) => document.querySelector('dialog.palette [role=option][aria-selected=true]')?.getAttribute('data-instrument') === `SIM:${c}`, code);
+  await dialog.locator('.pl-input').press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(ms);
+}
+
+test('固定看的那一檔不在正在看的群組、也不在剛看過的 5 檔裡：照樣訂著（即時），改回跟著自選股後不再訂', async () => {
+  // A010 只在「最近看過」（自動群組，沒在看）；之後看 6 檔別的，A010 擠出剛看過的訂閱
+  await view('A010', 2600);
+  for (const code of ['A011', 'A012', 'A013', 'A001', 'A002', 'A003']) await view(code, 150);
+  const fixed = second();
+  await fixed.locator('.kl-name').click();
+  await fixed.locator('.kl-pick-row[data-instrument="SIM:A010"]').click();
+  await shows(fixed, 'SIM:A010', undefined, 0);
+  // 訂著：報價是即時的（標題列不寫「快照 幾點幾分」與「資料不是即時的」：沒訂的價格來自快照），價格有寫
+  await page.waitForFunction((el) => /^\d/.test(el!.querySelector('.kl-last')?.textContent ?? '') && !/不是即時|快照/.test(el!.querySelector('.kl-flags')?.textContent ?? ''),
+    await fixed.elementHandle(), { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  assert.doesNotMatch(await fixed.locator('.kl-flags').textContent() ?? '', /不是即時|快照/);
+  // 挑的時候 A010 又進了剛看過的 5 檔；再看 6 檔別的把它擠出去，固定著的照樣訂著
+  for (const code of ['A011', 'A012', 'A013', 'A001', 'A002', 'A003']) await view(code, 150);
+  await page.waitForTimeout(2500);
+  assert.equal(await attr(fixed, 'data-instrument'), 'SIM:A010');
+  assert.doesNotMatch(await fixed.locator('.kl-flags').textContent() ?? '', /不是即時|快照/, '擠出剛看過的之後還是即時');
+  // 改回跟著自選股：A010 不再訂（標題列換成 A003，A010 的報價變成不是即時的由資料中心決定，這裡只看換回來了）
+  await fixed.locator('.kl-name').click();
+  await fixed.locator('.kl-pick-row[data-follow]').click();
+  await shows(fixed, 'SIM:A003');
+  assert.deepEqual(errors, []);
+});

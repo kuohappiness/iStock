@@ -4,7 +4,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Browser, BrowserContext, Locator, Page, Request, Route } from 'playwright';
-import { addDesktopPanel, addToWatchlist, at, chooseMode, closeTab, DESKTOP, launchBrowser, pairedPage, startServer, symbols, toggleLines } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, at, chooseMode, closeTab, DESKTOP, launchBrowser, pairedPage, startServer, symbols, toggleLines, unlinkKlines } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const HISTORY = symbols(7);
@@ -322,6 +322,8 @@ test('B1-1-5、B1-1-8 兩個 K 線面板一起換檔：同一級只發一個請�
   // 編輯版面加的面板放在最右邊一欄（不蓋住原本的 K 線圖）
   await addDesktopPanel(page, 'kline');
   await until(async () => klines().count(), (n) => n === 2, '兩個 K 線面板');
+  // 兩個面板各自的週期：關掉同步（電腦版第 5 段起有兩張時預設同步、週期一起換）
+  await unlinkKlines(page);
   await waitChart(klines().nth(1), '1m');
 
   /** 兩個面板先選好週期，再一起換到還沒拿過分 K 的那一檔：記下那一檔的分 K 請求。 */
@@ -435,6 +437,7 @@ test('K 線往左拖（看更新的）拖到最新一根就停住，右邊不留
   if ((await klines().count()) < 2) {
     await addDesktopPanel(page, 'kline');
     await until(async () => klines().count(), (n) => n >= 2, '兩個 K 線面板');
+    await unlinkKlines(page);
   }
   const [one, other] = [kline(), klines().nth(1)];
   /** 圖上最右邊的位置（K 棒的序號，可以有小數）與最後一根的序號；還沒畫好時是 NaN。 */

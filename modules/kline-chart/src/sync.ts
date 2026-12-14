@@ -1,0 +1,190 @@
+// 兩張以上的 K 線一起看（docs/tasks/desktop-layout.md 第 5 段，〈電腦版（談定的樣子）〉〈K 線圖〉的「兩張 K 線比較」）：
+// 同一頁的電腦版 K 線面板都登記在這裡；版面只負責放第二張，連動的規則全在 K 線模組（模組原子化）。
+// - 同步（標題列的連結圖示）是整台裝置一份：打開時同一個週期的幾張一起縮放、拖動日期，十字線停在同一個時間，週期一起換；
+//   有兩張時預設打開（使用者 2026-12-13）。只有一張時沒有同步可言，圖示也不出現。
+// - 用時間對齊，不是用根數（第 4 點）：同步中、同一個週期的幾張，每張的圖上都放「大家的時間合起來」那一串；
+//   自己沒有 K 棒的時間（暫停交易的日子、那一分鐘沒成交）放空的一格（Lightweight Charts 的 whitespace）。
+//   這樣第 i 格在每一張都是同一個時間，縮放、拖動照格子同步就對得上，不會錯開幾根。
+// - 沒有同步時每張只畫自己的 K 棒（和只有一張時一樣，不放空格）。
+// 這個檔不碰 DOM（Node 的測試直接跑）。
+
+/** 一張 K 線（index.ts 的面板）給同步的介面。 */
+export interface SyncMember {
+  /** 現在畫好的是哪個週期（modeKey）；還沒畫好是空字串（不跟別張對齊）。 */
+  shownMode(): string;
+  /** 自己的 K 棒在圖上的時間（秒，升冪）。 */
+  times(): readonly number[];
+  /** 換成這一串對齊用的時間（升冪、包含自己的）；undefined 是不對齊（只畫自己的）。和上次一樣時不用重畫。 */
+  setPad(pad: readonly number[] | undefined): void;
+  /** 現在看到的範圍（第幾格到第幾格）；還沒有資料是 null。 */
+  range(): { from: number; to: number } | null;
+  /** 看這個範圍（別張拖動、縮放時）。 */
+  showRange(range: { from: number; to: number }): void;
+  /** 換成這個週期（別張換了週期）；已經是就不動。 */
+  follow(mode: string): void;
+  /** 十字線停在這個時間（別張的游標）；undefined 收起來。 */
+  crosshairAt(time: number | undefined): void;
+  /** 右邊價格軸現在多寬（像素）。 */
+  axisWidth(): number;
+  /** 右邊價格軸至少這麼寬（0 是照自己的字）：上下並排時兩張的軸一樣寬，K 棒才上下對齊。 */
+  setAxisWidth(width: number): void;
+  /** 張數或同步開關變了（標題列的連結圖示、股名的換股按鈕跟著出現或藏起）。 */
+  refresh(): void;
+}
+
+/** 同步開關存在哪裡（整台裝置一份）。 */
+export interface SyncStore { load(): boolean; save(on: boolean): void }
+
+export interface SyncGroup {
+  join(member: SyncMember): void;
+  leave(member: SyncMember): void;
+  /** 登記著幾張。 */
+  count(): number;
+  /** 同步開著嗎（開關本身；只有一張時也照存的回）。 */
+  on(): boolean;
+  /** 兩張以上而且開著。 */
+  active(): boolean;
+  /** 從 from 那一張打開或關掉同步：打開時別張換成 from 的週期、看 from 的範圍。 */
+  setOn(on: boolean, from: SyncMember): void;
+  /** from 換了週期（使用者選的）：同步中別張跟著換。 */
+  modeChanged(from: SyncMember, mode: string): void;
+  /**
+   * from 的 K 棒有增減（拿到新的一段、多了一根）：重算對齊的時間，同一個週期的幾張看以誰為準的那一張的範圍（leaderOf）。
+   * from 跟著別張時回 true（from 不用再捲到最新）；from 自己就是準的，回 false（照平常捲，別張跟著它動）。
+   */
+  dataChanged(from: SyncMember): boolean;
+  /**
+   * from 看的範圍變了。byUser：使用者拖動、縮放的，別張看同一段，之後以它為準。
+   * 不是使用者動的（拿到資料、捲到最新的動畫、大小變了）：以它為準的那一張就讓別張跟上，其他張改回和以它為準的那一張一樣。
+   */
+  moved(from: SyncMember, byUser: boolean): void;
+  /** 畫好之後量一次價格軸：同步中每張的軸都放到最寬那一張的寬度；沒有同步時改回照自己的字。 */
+  axes(): void;
+  /** from 上的游標移到 time（undefined 是離開了）：別張的十字線停在同一個時間。 */
+  crosshairMoved(from: SyncMember, time: number | undefined): void;
+}
+
+/** 幾串升冪的時間合起來（升冪、不重複）。 */
+export function unionTimes(lists: readonly (readonly number[])[]): number[] {
+  const all = new Set<number>();
+  for (const list of lists) for (const t of list) all.add(t);
+  return [...all].sort((a, b) => a - b);
+}
+
+const sameRange = (a: { from: number; to: number } | null, b: { from: number; to: number } | null) =>
+  !!a && !!b && Math.abs(a.from - b.from) < 1e-6 && Math.abs(a.to - b.to) < 1e-6;
+
+export function createSyncGroup(store: SyncStore): SyncGroup {
+  const members: SyncMember[] = [];
+  let on = store.load();
+  /** 最後被使用者拖動的那一張：重算對齊之後，別張照它的範圍。 */
+  let lead: SyncMember | undefined;
+  /** 正在把範圍套到別張（套的時候別張也會說它動了，不再傳出去）。 */
+  let applying = false;
+
+  const active = () => on && members.length >= 2;
+  /** 同一個週期的幾張以哪一張為準：最後被使用者拖動的那一張，沒有就是最早登記的那一張。 */
+  const leaderOf = (m: SyncMember): SyncMember | undefined => {
+    const mode = m.shownMode();
+    if (!mode) return undefined;
+    if (lead && members.includes(lead) && lead.shownMode() === mode) return lead;
+    return members.find((x) => x.shownMode() === mode);
+  };
+  const refreshAll = () => { for (const m of members) m.refresh(); };
+  /** 每一張的對齊時間：同步中、和它同一個週期的別張也在時，是大家的時間合起來；不然不對齊。 */
+  const repad = () => {
+    const groups = new Map<string, SyncMember[]>();
+    for (const m of members) {
+      const mode = active() ? m.shownMode() : '';
+      if (!mode) { m.setPad(undefined); continue; }
+      const g = groups.get(mode);
+      if (g) g.push(m); else groups.set(mode, [m]);
+    }
+    for (const g of groups.values()) {
+      if (g.length < 2) { g[0]!.setPad(undefined); continue; }
+      const pad = unionTimes(g.map((m) => m.times()));
+      for (const m of g) m.setPad(pad);
+    }
+  };
+  /** 別張看 from 的範圍（同一個週期的才套：格子才是同一串時間）。 */
+  const spread = (from: SyncMember) => {
+    const range = from.range();
+    if (!range || !active()) return;
+    const mode = from.shownMode();
+    applying = true;
+    try {
+      for (const m of members) if (m !== from && mode && m.shownMode() === mode && !sameRange(m.range(), range)) m.showRange(range);
+    } finally { applying = false; }
+  };
+
+  return {
+    join(member) {
+      if (members.includes(member)) return;
+      members.push(member);
+      // 新加的那一張跟著已經在的第一張的週期
+      if (active()) member.follow(members[0]!.shownMode());
+      repad();
+      refreshAll();
+    },
+    leave(member) {
+      const i = members.indexOf(member);
+      if (i < 0) return;
+      members.splice(i, 1);
+      if (lead === member) lead = undefined;
+      member.setAxisWidth(0);
+      repad();
+      refreshAll();
+    },
+    count: () => members.length,
+    on: () => on,
+    active,
+    setOn(next, from) {
+      if (next === on) return;
+      on = next;
+      store.save(on);
+      if (active()) {
+        lead = from;
+        const mode = from.shownMode();
+        if (mode) for (const m of members) if (m !== from) m.follow(mode);
+      }
+      repad();
+      if (active()) spread(from);
+      if (!active()) for (const m of members) m.setAxisWidth(0);
+      refreshAll();
+    },
+    modeChanged(from, mode) {
+      if (!active()) return;
+      lead = from;
+      for (const m of members) if (m !== from) m.follow(mode);
+    },
+    dataChanged(from) {
+      if (!active()) { from.setPad(undefined); return false; }
+      repad();
+      const leader = leaderOf(from);
+      if (!leader) return false;
+      spread(leader);
+      return leader !== from;
+    },
+    moved(from, byUser) {
+      if (applying || !active()) return;
+      if (byUser) { lead = from; spread(from); return; }
+      const leader = leaderOf(from);
+      if (!leader) return;
+      if (leader === from) { spread(from); return; }
+      const range = leader.range();
+      if (!range || sameRange(from.range(), range)) return;
+      applying = true;
+      try { from.showRange(range); } finally { applying = false; }
+    },
+    axes() {
+      // 只會越來越寬（量到的是已經放寬的寬度）；關掉同步或剩一張時改回照自己的字
+      const width = active() ? Math.max(0, ...members.map((m) => m.axisWidth())) : 0;
+      for (const m of members) m.setAxisWidth(width);
+    },
+    crosshairMoved(from, time) {
+      if (!active()) return;
+      const mode = from.shownMode();
+      for (const m of members) if (m !== from && m.shownMode() === mode) m.crosshairAt(time);
+    },
+  };
+}

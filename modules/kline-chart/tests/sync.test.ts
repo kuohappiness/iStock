@@ -1,0 +1,217 @@
+// 兩張以上的 K 線一起看（docs/tasks/desktop-layout.md 第 5 段，src/sync.ts）：用假的幾張圖測對齊的時間、週期與範圍怎麼跟。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createSyncGroup, unionTimes } from '../src/sync.ts';
+import type { SyncMember } from '../src/sync.ts';
+
+interface Fake extends SyncMember {
+  mode: string;
+  own: number[];
+  pad: readonly number[] | undefined;
+  view: { from: number; to: number } | null;
+  followed: string[];
+  crosshair: (number | undefined)[];
+  refreshed: number;
+  axis: number;
+  axisMin: number;
+}
+const fake = (mode: string, own: number[], view: { from: number; to: number } | null = { from: 0, to: 10 }): Fake => {
+  const m: Fake = {
+    mode, own, pad: undefined, view, followed: [], crosshair: [], refreshed: 0, axis: 50, axisMin: 0,
+    shownMode: () => m.mode,
+    times: () => m.own,
+    setPad: (p) => { m.pad = p; },
+    range: () => m.view,
+    showRange: (r) => { m.view = { ...r }; },
+    follow: (k) => { m.followed.push(k); m.mode = k; },
+    crosshairAt: (t) => { m.crosshair.push(t); },
+    refresh: () => { m.refreshed++; },
+    axisWidth: () => Math.max(m.axis, m.axisMin),
+    setAxisWidth: (w) => { m.axisMin = w; },
+  };
+  return m;
+};
+const store = (initial = true) => { const saved: boolean[] = []; return { saved, load: () => initial, save: (on: boolean) => { saved.push(on); } }; };
+
+test('unionTimes：合起來、升冪、不重複', () => {
+  assert.deepEqual(unionTimes([[1, 3, 5], [2, 3, 6], []]), [1, 2, 3, 5, 6]);
+  assert.deepEqual(unionTimes([]), []);
+});
+
+test('一張時不對齊、沒有同步；第二張加進來時兩張都拿到合起來的時間（停牌的日子另一張補空格），週期跟著第一張', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d+adj', [10, 20, 30, 40, 50]);
+  g.join(a);
+  assert.equal(g.active(), false);
+  assert.equal(a.pad, undefined);
+  // 第二張中間停了 20、30 兩天
+  const b = fake('5m', [10, 40, 50]);
+  g.join(b);
+  assert.equal(g.active(), true);
+  assert.deepEqual(b.followed, ['1d+adj'], '新加的跟著第一張的週期');
+  assert.deepEqual(a.pad, [10, 20, 30, 40, 50]);
+  assert.deepEqual(b.pad, [10, 20, 30, 40, 50]);
+  assert.ok(a.refreshed >= 1 && b.refreshed >= 1, '張數變了，標題列重畫');
+});
+
+test('週期不同的不互相對齊；換成同一個週期才對齊', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('', []);
+  g.join(a);
+  g.join(b);
+  b.mode = '1w'; b.own = [7];
+  g.dataChanged(b);
+  assert.equal(b.pad, undefined, '只有它一張是 1w');
+  assert.equal(a.pad, undefined, '只有它一張是 1d');
+  b.mode = '1d'; b.own = [2, 4];
+  g.dataChanged(b);
+  assert.deepEqual(a.pad, [1, 2, 3, 4]);
+});
+
+test('使用者拖了 b：a 看同一段；之後 a 拿到資料時跟著 b（最後動過的那一張）', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3], { from: 0, to: 2 });
+  const b = fake('1d', [1, 2, 3], { from: 0, to: 2 });
+  g.join(a);
+  g.join(b);
+  b.view = { from: -5, to: 1 };
+  g.moved(b, true);
+  assert.deepEqual(a.view, { from: -5, to: 1 });
+  // a 換了一檔、捲到最新：不是使用者動的，跟著 b
+  a.view = { from: 5, to: 9 };
+  assert.equal(g.dataChanged(a), true, 'a 跟著 b，不用捲到最新');
+  assert.deepEqual(a.view, { from: -5, to: 1 });
+  a.view = { from: 3, to: 9 };
+  g.moved(a, false);
+  assert.deepEqual(a.view, { from: -5, to: 1 }, '不是使用者動的範圍改回 b 的');
+  // b 自己拿到資料：它就是準的，別張跟著它，它自己照平常捲
+  assert.equal(g.dataChanged(b), false);
+});
+
+test('使用者的十字線：同一個週期的別張停在同一個時間；離開時收起來', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2]);
+  const b = fake('1d', [1, 2]);
+  const c = fake('1d', [1]);
+  g.join(a); g.join(b); g.join(c);
+  c.mode = '5m';
+  g.crosshairMoved(a, 2);
+  g.crosshairMoved(a, undefined);
+  assert.deepEqual(b.crosshair, [2, undefined]);
+  assert.deepEqual(c.crosshair, [], '週期不同的不跟');
+  assert.deepEqual(a.crosshair, [], '自己不叫');
+});
+
+test('週期一起換；關掉同步後各自換、不對齊、範圍不跟；打開時別張換成按的那一張的週期與範圍', () => {
+  const s = store();
+  const g = createSyncGroup(s);
+  const a = fake('1d', [1, 2, 3], { from: 0, to: 2 });
+  const b = fake('1d', [1, 3], { from: 0, to: 2 });
+  g.join(a); g.join(b);
+  g.modeChanged(a, '5m');
+  assert.deepEqual(b.followed.at(-1), '5m');
+  a.mode = '1d'; b.mode = '1d';
+  g.dataChanged(a);
+  g.setOn(false, b);
+  assert.deepEqual(s.saved, [false], '整台裝置一份，存起來');
+  assert.equal(a.pad, undefined);
+  assert.equal(b.pad, undefined);
+  const before = b.followed.length;
+  g.modeChanged(a, '1w');
+  assert.equal(b.followed.length, before, '關掉時不跟著換週期');
+  a.view = { from: -3, to: 2 };
+  g.moved(a, true);
+  assert.deepEqual(b.view, { from: 0, to: 2 }, '關掉時不跟著拖');
+  a.mode = '1w';
+  b.view = { from: 7, to: 9 };
+  g.setOn(true, b);
+  assert.deepEqual(a.followed.at(-1), '1d', '打開時別張換成按的那一張的週期');
+  a.mode = '1d';
+  g.dataChanged(a);
+  assert.deepEqual(a.view, { from: 7, to: 9 }, '看按的那一張的範圍');
+  assert.deepEqual(a.pad, [1, 2, 3]);
+});
+
+test('沒存過是開著；存的是關著就照存的；剩一張時不對齊、不叫十字線', () => {
+  assert.equal(createSyncGroup(store(true)).on(), true);
+  const g = createSyncGroup(store(false));
+  assert.equal(g.on(), false);
+  const on = createSyncGroup(store());
+  const a = fake('1d', [1, 2]);
+  const b = fake('1d', [2, 3]);
+  on.join(a); on.join(b);
+  assert.deepEqual(a.pad, [1, 2, 3]);
+  on.leave(b);
+  assert.equal(on.count(), 1);
+  assert.equal(a.pad, undefined, '剩一張：只畫自己的');
+  on.crosshairMoved(a, 1);
+  assert.deepEqual(b.crosshair, []);
+});
+
+test('價格軸：同步中每張放到最寬那一張的寬度；關掉同步、剩一張時改回照自己的字', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1]);
+  const b = fake('1d', [1]);
+  a.axis = 48; b.axis = 64;
+  g.join(a); g.join(b);
+  g.axes();
+  assert.deepEqual([a.axisMin, b.axisMin], [64, 64]);
+  g.setOn(false, a);
+  assert.deepEqual([a.axisMin, b.axisMin], [0, 0]);
+  g.setOn(true, a);
+  g.axes();
+  g.leave(b);
+  assert.equal(b.axisMin, 0, '離開的那一張改回');
+  g.axes();
+  assert.equal(a.axisMin, 0, '剩一張');
+});
+
+test('範圍只套給同一個週期的：別張還在舊週期時不動它', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('1d', [1, 2, 3]);
+  const c = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  g.join(c);
+  // c 換到 5m 還沒拿到資料前，a 被拖了：b 跟著、c 不跟（c 的格子是另一串時間）
+  c.mode = '5m';
+  a.view = { from: 4, to: 9 };
+  g.moved(a, true);
+  assert.deepEqual(b.view, { from: 4, to: 9 });
+  assert.deepEqual(c.view, { from: 0, to: 10 });
+});
+
+test('換週期的那一張是之後的準：別張拿到新週期的資料時照它的範圍', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  // 原本最後拖的是 a
+  a.view = { from: 1, to: 5 };
+  g.moved(a, true);
+  // 在 b 按了 5m：a 跟著換
+  b.mode = '5m';
+  g.modeChanged(b, '5m');
+  assert.deepEqual(a.followed, ['5m']);
+  b.view = { from: 7, to: 12 };
+  assert.equal(g.dataChanged(a), true, 'a 跟著 b');
+  assert.deepEqual(a.view, { from: 7, to: 12 });
+});
+
+test('以誰為準的那一張自己捲動（捲到最新、大小變了，不是使用者拖的）：別張也跟著', () => {
+  const g = createSyncGroup(store());
+  const a = fake('1d', [1, 2, 3]);
+  const b = fake('1d', [1, 2, 3]);
+  g.join(a);
+  g.join(b);
+  a.view = { from: 2, to: 6 };
+  g.moved(a, false);
+  assert.deepEqual(b.view, { from: 2, to: 6 }, 'a 是先放的那一張，b 跟著');
+  // b 自己動了（不是使用者）：b 不是準，回到 a 的範圍
+  b.view = { from: 9, to: 13 };
+  g.moved(b, false);
+  assert.deepEqual(b.view, { from: 2, to: 6 });
+});

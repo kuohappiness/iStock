@@ -447,6 +447,22 @@ export interface PanelContext<Element = object> {
    * 請版面換到放得下那一種形狀的排法。面板不認得版面怎麼排（docs/tasks/desktop-layout.md 第 3 段第 3 點）。
    */
   readonly place?: PanelPlace;
+  /**
+   * 固定看哪一檔（電腦版的版面才有；手機是 undefined）：面板可以不跟著連動群組換、固定看一檔（電腦版第 5 段，第二張 K 線點股名換股）。
+   * 存在版面裡這個面板的參數，每台裝置各記；版面不認得面板為什麼要固定。
+   */
+  readonly fixed?: PanelFixed;
+}
+
+/**
+ * 版面給面板的「固定看哪一檔」（PanelContext.fixed）。固定時這個面板不跟著連動群組換，主程式照樣訂這一檔的行情（算正在看的）；
+ * 改回跟著群組時，主程式把它換成群組現在選的那一檔。換了之後主程式叫面板的 setInstrument（和連動群組換股一樣）。
+ */
+export interface PanelFixed {
+  /** 固定看的那一檔；跟著連動群組時是 undefined。 */
+  current(): InstrumentId | undefined;
+  /** 固定看這一檔；undefined 改回跟著連動群組。input 是使用者的那一下（效能紀錄用）。 */
+  set(instrument: InstrumentId | undefined, input?: SwitchInput): void;
 }
 
 /** 面板的形狀：tall 是直長的一塊（電腦版放在左欄），wide 是橫寬的一塊（放在 K 線下面）。 */
