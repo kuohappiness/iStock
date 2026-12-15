@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Locator, Page } from 'playwright';
-import { addDesktopPanel, addToWatchlist, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, toggleLines } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, deskPref, launchBrowser, pairedPage, showTab, startServer, symbols, tabLocator, toggleLines } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 const VIEW = { viewport: { width: 1536, height: 864 }, colorScheme: 'dark' as const, serviceWorkers: 'block' as const };
@@ -41,7 +41,7 @@ async function pick(p: Page, symbol: string): Promise<void> {
   }, `SIM:${symbol}`, { timeout: 30_000 });
 }
 
-test('DL-4-1 標題列：股名、代號、☆（自選股的小元件）、大字成交價、三角形漲跌與幅度、昨收；右邊五個週期、更多、⋯；下面一行備註', async () => {
+test('DL-4-1 標題列：☆（自選股的小元件）在股名左邊、代號、成交價、三角形漲跌與幅度，同一種字型與大小、不寫昨收；右邊五個週期、更多、⋯；下面一行備註', async () => {
   const k = kline();
   const head = k.locator('.kl-head');
   assert.equal(await head.locator('.kl-code').textContent(), 'A002');
@@ -54,17 +54,25 @@ test('DL-4-1 標題列：股名、代號、☆（自選股的小元件）、大�
   assert.ok(['up', 'down', 'flat'].includes(dir ?? ''));
   assert.doesNotMatch(await head.locator('.kl-diff').textContent() ?? '', /[+−-]/, '漲跌點數不寫正負號');
   assert.match(await head.locator('.kl-pct').textContent() ?? '', /^[+-]?\d+\.\d\d%$/);
-  assert.equal(await head.locator('.kl-ref-label').textContent(), '昨收');
-  assert.match(await head.locator('.kl-ref-value').textContent() ?? '', /^\d+\.\d\d$/);
+  assert.equal(await head.locator('.kl-ref').count(), 0, '不寫昨收（草稿 P10）');
+  const star = (await head.locator('.kl-actions').boundingBox())!;
+  assert.ok(star.x < (await head.locator('.kl-name').boundingBox())!.x, '☆ 在股名左邊');
+  const fonts = await head.locator('.kl-title > :is(.kl-name, .kl-code, .kl-last, .kl-diff, .kl-pct)').evaluateAll((es) => es.map((e) => { const c = getComputedStyle(e); return `${c.fontFamily}|${c.fontSize}`; }));
+  assert.equal(new Set(fonts).size, 1, `整行同一種字型、同一個大小：${fonts.join('、')}`);
   // 週期列在標題列的同一行、右邊
   assert.deepEqual(await shownModes(k), FIVE);
   const title = (await head.locator('.kl-title').boundingBox())!;
   const bar = (await head.locator('.kl-bar').boundingBox())!;
   assert.ok(bar.x >= title.x + title.width - 1 && Math.abs(bar.y - title.y) < 30, '週期列在標題的右邊、同一行');
   assert.ok(await head.locator('.kl-dots').isVisible(), '右邊有「⋯」');
-  // 備註那一行：沒寫過是淡淡的「＋ 備註」
+  // 備註那一行：沒寫過時留空（高度照留），滑鼠移過去才出現「＋ 備註」（草稿 P10）
   const note = k.locator('.kl-note .wl-note-line');
   assert.equal(await note.textContent(), '＋ 備註');
+  const hint = note.locator('.wl-note-line-text');
+  assert.equal(await hint.evaluate((e) => getComputedStyle(e).opacity), '0', '沒寫過：平常留空');
+  await note.hover();
+  assert.equal(await hint.evaluate((e) => getComputedStyle(e).opacity), '1', '滑鼠移過去才出現');
+  await page.mouse.move(0, 0);
   const n = (await note.boundingBox())!;
   assert.ok(n.y >= title.y + title.height - 1, '在標題列下面');
   // 成交量在 K 線下面自己的一格，左上角寫「成交量」
@@ -109,6 +117,13 @@ test('DL-4-1 第 7 點：點標題下面的「＋ 備註」寫備註，那一行
   await pick(page, 'A001');
   await page.waitForFunction(() => document.querySelector('[data-panel="kline"] .kl-note .wl-note-line')?.textContent === '＋ 備註');
   await pick(page, 'A002');
+  // 自選股「⋯」關掉「K 線上的備註」：整行不出現（每台裝置各記）；再打開回來
+  const before = (await k.locator('.kl-chart').boundingBox())!;
+  await deskPref(page, page.locator('[data-panel="watchlist"]'), { column: 'note' });
+  await k.locator('.kl-note').waitFor({ state: 'hidden' });
+  await page.waitForFunction((y) => (document.querySelector('[data-panel="kline"] .kl-chart')?.getBoundingClientRect().y ?? y) < y, before.y);
+  await deskPref(page, page.locator('[data-panel="watchlist"]'), { column: 'note' });
+  await k.locator('.kl-note .wl-note-line').waitFor();
 });
 
 test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低收、漲跌、量；和報價面板的今天一樣、往左一根換成前一天', async () => {
@@ -135,7 +150,7 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
     const info = async () => k.locator('[data-testid="kline-info"]').evaluate((e) => {
       const parts = [...e.children].map((c) => c.textContent ?? '');
       const value = (label: string) => parts[parts.indexOf(label) + 1];
-      return { date: parts[0], open: value('開'), high: value('高'), low: value('低'), close: value('收'), volume: value('量') };
+      return { date: e.getAttribute('data-date') ?? '', shown: getComputedStyle(e).display !== 'none', dateShown: parts.some((p) => /\d+\/\d+/.test(p)), open: value('開'), high: value('高'), low: value('低'), close: value('收'), volume: value('量') };
     });
     const now = await info();
     const q = page.locator('[data-panel="quote"]');
@@ -151,6 +166,8 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
     assert.equal(now.close, await q.locator('[data-testid="quote-last"]').textContent());
     assert.equal(now.volume, grid['量（張）']);
     assert.match(now.date ?? '', /^2026\/12\/01 二$/, '今天（模擬行情的日子）');
+    assert.ok(now.shown, '游標停在 K 線上時出現開高低收那一行');
+    assert.ok(!now.dateShown, '那一行不寫日期（草稿 P10）');
     // 標題列的漲跌和報價面板（參考價）一樣：點數不帶正負號、方向由三角形
     const quoteDiff = (await q.locator('.qt-diff').textContent() ?? '').trim();
     const head = k.locator('.kl-head');
@@ -184,6 +201,7 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
       const e = document.querySelector('[data-panel="kline"] [data-testid="kline-info"]');
       return e?.getAttribute('data-start') === s && e.getAttribute('data-pointed') === 'false';
     }, lastStart);
+    assert.ok(!(await infoBox.isVisible()), '游標離開 K 線：開高低收那一行收起來（只剩均線那一行）');
   } finally {
     await server.resume();
   }
@@ -192,6 +210,39 @@ test('DL-4-3 游標移到某一根，左上角寫那一根的日期、開高低�
   await page.click('.add-panel button:has-text("預設版面")');
   await page.locator('.layout-lock').click();
   await kline().locator('.kl-chart').waitFor();
+});
+
+test('滾輪縮放（草稿 P10）：看得到最新那一根時游標在哪都貼住右邊；拖去看歷史時照游標縮放', async () => {
+  const k = kline();
+  const holder = k.locator('.kl-chart');
+  const edge = async (n: string) => Number(await holder.getAttribute(n));
+  await page.waitForFunction(() => { const c = document.querySelector('[data-panel="kline"] .kl-chart'); return Number(c?.getAttribute('data-right-edge')) >= Number(c?.getAttribute('data-slots')) - 1.5; });
+  const box = (await holder.boundingBox())!;
+  const right = await edge('data-right-edge');
+  const span = right - await edge('data-left-edge');
+  // 游標在左邊五分之一放大、縮小：最新那一根一直在右邊
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.4);
+  for (const dy of [-300, -300, 300]) {
+    await page.mouse.wheel(0, dy);
+    await page.waitForTimeout(150);
+    assert.ok(Math.abs(await edge('data-right-edge') - right) < 0.6, `右邊界不動（${await edge('data-right-edge')}／原本 ${right}）`);
+  }
+  assert.ok(await edge('data-right-edge') - await edge('data-left-edge') < span - 1, '真的放大了');
+  // 拖去看歷史：照游標縮放，右邊界跟著變
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + box.width * 0.4, box.y + box.height * 0.4, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const back = await edge('data-right-edge');
+  assert.ok(back < await edge('data-slots') - 3, `先拉回去看（右邊界 ${back}）`);
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.4);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(150);
+  assert.ok(Math.abs(await edge('data-right-edge') - back) > 0.6, `看歷史時照游標縮放（${back} → ${await edge('data-right-edge')}）`);
+  // 回到最新（換股會捲到最新；之後的測試從最新開始）
+  await pick(page, 'A001');
+  await pick(page, 'A002');
 });
 
 test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價位；存了右軸出現那一條的標籤，點標籤打開那一條', async () => {

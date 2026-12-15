@@ -23,8 +23,8 @@
 //   接回之後每一檔的第一筆成交觸發的也標晚到（價格是在中斷期間越過的，還是那一筆才越過，看不出來）。
 // - log 只寫提醒的 id、商品代碼與原因，不寫價位與成交價（docs/tasks/skeleton.md〈共同規則〉）。
 import {
-  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, formatPrice, isAlertCondition, isChangeCondition,
-  isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
+  alertTag, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, countsForAlert, describeCondition, extremeLevel, formatPrice, isAlertCondition, isChangeCondition,
+  isDailyLevelCondition, isDayExtremeCondition, isUpCondition, microsToLocalText, parseInstrumentId, reached, step, tickRule, unreachableToday,
 } from '@istock/model';
 import type {
   Alert, AlertChange, AlertCommand, AlertEvent, AlertNote, AlertResult, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue,
@@ -256,6 +256,18 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const alerts = new Map<string, AlertRecord>();
   /** 每一檔啟用、有價位的提醒，照價位排好（二分找用）。 */
   const index = new Map<InstrumentId, AlertRecord[]>();
+  /** 破當日低／過當日高還沒有今天的價位（今天還沒成交）的：那一檔今天第一筆成交（或快照）來了再定價位。 */
+  const opening = new Map<InstrumentId, AlertRecord[]>();
+  /** 破當日低／過當日高定價位的那一刻（成交時間或設定的系統時間）：比它早的晚到成交不觸發（它算在定價位的最高最低之前）。 */
+  const levelAt = new Map<string, Micros>();
+  /** 有在盯的提醒：有價位的，或破當日低／過當日高在等今天第一筆的。 */
+  const watchingAny = () => index.size > 0 || opening.size > 0 || refreshing.size > 0;
+  /**
+   * 破當日低／過當日高正在查新的快照對價位的（提醒的 id → 哪一次查詢、查詢期間那一檔算數的成交裡最低、最高的那一筆）：
+   * 查回來（或逾時）之前不放進索引、不判斷，成交只記最低最高，查回來再一起判斷（refreshExtreme）。
+   */
+  const refreshing = new Map<string, { token: number; low?: Trade; high?: Trade }>();
+  let refreshSeq = 0;
   /** 每一檔上一筆判斷過的成交價：設定或換日之後清掉，下一筆看那一檔全部。 */
   const lastPrice = new Map<InstrumentId, number>();
   /** 每一檔上一筆判斷過的成交時間（比它舊的不判斷）。 */
@@ -352,7 +364,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const priceNow = (id: InstrumentId): number | undefined => todaySnapshot(id)?.last ?? referenceOf(id);
 
   const rebuild = (instrument: InstrumentId) => {
-    const list = [...alerts.values()].filter((a) => a.instrument === instrument && a.enabled && a.level !== undefined);
+    const waiting = [...alerts.values()].filter((a) => a.instrument === instrument && a.enabled && a.level === undefined && isDayExtremeCondition(a.condition) && !refreshing.has(a.id));
+    if (waiting.length) opening.set(instrument, waiting); else opening.delete(instrument);
+    const list = [...alerts.values()].filter((a) => a.instrument === instrument && a.enabled && a.level !== undefined && !refreshing.has(a.id));
     list.sort((a, b) => a.level! - b.level! || (a.id < b.id ? -1 : 1));
     if (list.length) index.set(instrument, list);
     else {
@@ -434,6 +448,19 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
         return undefined;
       }
       record.level = changeLevel(tickRule(info.tickRule), reference, record.value, isUpCondition(record.condition));
+    } else if (isDayExtremeCondition(record.condition)) {
+      // 破當日低／過當日高：照今天到現在的最低、最高；今天還沒有成交時等第一筆（onTrade、onSnapshots 再叫 arm）
+      const s = todaySnapshot(record.instrument);
+      const extreme = s && s.volume > 0 ? (isUpCondition(record.condition) ? s.high : s.low) : undefined;
+      if (extreme === undefined) {
+        delete record.level;
+        delete record.levelDay;
+        record.side = 'unknown';
+        notes.push('waitingOpen');
+        return undefined;
+      }
+      record.level = extremeLevel(record.condition, extreme);
+      levelAt.set(record.id, systemNow());
     } else {
       record.level = record.value;
     }
@@ -627,7 +654,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     let fired = false;
     for (const record of [...list]) {
       if (!record.enabled || record.level === undefined || record.side !== 'pending' || record.lastTriggeredDay === day) continue;
-      if (isChangeCondition(record.condition) && record.levelDay !== day) continue;
+      if (isDailyLevelCondition(record.condition) && record.levelDay !== day) continue;
+      if (isDayExtremeCondition(record.condition) && trade.ts <= (levelAt.get(record.id) ?? -Infinity)) continue;
       if (!reached(record.condition, record.level, trade.price)) continue;
       trigger(record, tradeHit(trade), day);
       fired = true;
@@ -635,10 +663,138 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (fired) lastPrice.delete(trade.instrument);
   };
 
+  /**
+   * 破當日低／過當日高在等今天第一筆成交的：照今天的最高、最低定價位（快照還沒算進這一筆時，用這一筆的價格），
+   * 這一筆不觸發（它就是今天的最高、最低）。有定到的重建那一檔的清單、告訴裝置。
+   */
+  const openLevels = (instrument: InstrumentId, price?: number, ts?: Micros, notFirst = false) => {
+    const waiting = opening.get(instrument);
+    if (!waiting) return;
+    const day = today();
+    const s = todaySnapshot(instrument);
+    const changed: AlertRecord[] = [];
+    for (const record of waiting) {
+      if (!record.enabled || record.level !== undefined) continue;
+      try {
+        const known = s && s.volume > 0 ? (isUpCondition(record.condition) ? s.high : s.low) : undefined;
+        const extreme = price === undefined ? known : known === undefined ? price : isUpCondition(record.condition) ? Math.max(known, price) : Math.min(known, price);
+        if (extreme === undefined || day === undefined) continue;
+        record.level = extremeLevel(record.condition, extreme);
+        record.levelDay = day;
+        levelAt.set(record.id, ts ?? systemNow());
+        record.side = 'pending';
+        setBase(record);
+        persistState(record);
+        changed.push(record);
+      } catch (error) {
+        log?.error('alert.open-failed', error, { alert: record.id });
+      }
+    }
+    if (!changed.length) return;
+    // 看到的這一筆不是今天第一筆（斷線、睡著跨過開盤）：今天之前的最低最高不在手上，查一次快照再對
+    const refresh = notFirst && options.backfill ? changed.map((r) => r.id) : [];
+    const token = holdExtreme(refresh);
+    rebuild(instrument);
+    emitChange({ alerts: changed.map(alertView), deleted: [] });
+    if (refresh.length) refreshExtreme(instrument, refresh, token);
+  };
+
+  /** 這幾條先停著、等查快照（在 rebuild 之前叫）：回傳這一次查詢的記號。同一條後來又查一次的，以後來的為準。 */
+  const holdExtreme = (ids: readonly string[]): number => {
+    const token = ++refreshSeq;
+    for (const id of ids) refreshing.set(id, { token });
+    return token;
+  };
+  /** 查詢期間那一檔算數的成交：記下停著的那幾條看到的最低、最高那一筆。 */
+  const noteHeld = (trade: Trade) => {
+    for (const [id, hold] of refreshing) {
+      if (alerts.get(id)?.instrument !== trade.instrument) continue;
+      // 比定價位那一刻還早的晚到成交不算（和 lateTrade 一樣）
+      if (trade.ts <= (levelAt.get(id) ?? -Infinity)) continue;
+      if (!hold.low || trade.price < hold.low.price) hold.low = trade;
+      if (!hold.high || trade.price > hold.high.price) hold.high = trade;
+    }
+  };
+
+  /**
+   * 破當日低／過當日高對一次價位（剛設好、重新啟用，或等第一筆時看到的那一筆不是今天第一筆）：快照的最高最低可能是半小時前全市場
+   * 刷新的那一份（剛訂到即時的那一檔，之前的新低新高不在裡面；或斷線、睡著跨過開盤），查一次這一檔的快照（併進快照）再對。
+   * - 只對這幾條（ids，先用 holdExtreme 停著），同一檔別條早就設好的不動：它們的價位之後被越過是真的破了。
+   * - 查詢期間這幾條不判斷，成交只記最低最高的那一筆（noteHeld）。查回來（或逾時、失敗）時：
+   *   快照的最低比查詢期間那一筆還低：之前就有沒看到的低點，只改價位；等於那一筆、而且那一筆越過原本的價位：用那一筆觸發；
+   *   查不到：那一筆越過原本的價位就觸發，其他照原本的價位開始。還在等第一筆的，快照有今天的成交就定價位。過當日高反過來。
+   * - 回來時已經刪掉、停用、換日、響過，或又被另一次查詢接手的不動。
+   */
+  const refreshExtreme = (instrument: InstrumentId, ids: readonly string[], token: number) => {
+    let handle: unknown;
+    const query = options.backfill
+      ? options.backfill([instrument]).catch((error: unknown) => { log?.error('alert.extreme-refresh-failed', error); return undefined; })
+      : Promise.resolve(undefined);
+    // 查詢的排程最久等 30 秒；比那個再久一點就不等了（照查不到辦）
+    const late = new Promise<undefined>((resolve) => { handle = timers.setTimeout(() => resolve(undefined), options.backfillTimeoutMs ?? 3 * BACKFILL_TIMEOUT_MS); });
+    track(Promise.race([query, late]).then((answer) => {
+      if (handle !== undefined) timers.clearTimeout(handle);
+      const day = today();
+      const answered = !!answer?.answered.has(instrument);
+      const s = answered ? todaySnapshot(instrument) : undefined;
+      const changed: AlertRecord[] = [];
+      const hits: [AlertRecord, Trade][] = [];
+      for (const id of ids) {
+        const hold = refreshing.get(id);
+        if (!hold || hold.token !== token) continue;
+        refreshing.delete(id);
+        const record = alerts.get(id);
+        if (!record || !record.enabled || !isDayExtremeCondition(record.condition) || day === undefined) continue;
+        const up = isUpCondition(record.condition);
+        const seen = up ? hold.high : hold.low;
+        const extreme = s && s.volume > 0 ? (up ? s.high : s.low) : undefined;
+        if (record.level === undefined) {
+          // 還在等第一筆的：查不到就用手上的快照（查詢期間的成交已經算進去），放開後下一筆照常判斷。
+          // 已知的限制：查詢期間先有第一筆、之後又破了那一筆的低，這裡直接定成含全部的最低，不響（窗口是一次查詢的時間）。
+          const mine = answered ? undefined : todaySnapshot(instrument);
+          const known = extreme ?? (mine && mine.volume > 0 ? (up ? mine.high : mine.low) : undefined);
+          if (known === undefined) continue;
+          record.level = extremeLevel(record.condition, known);
+          record.levelDay = day;
+          levelAt.set(record.id, systemNow());
+          record.side = 'pending';
+          setBase(record);
+          persistState(record);
+          changed.push(record);
+          continue;
+        }
+        if (record.levelDay !== day || record.side !== 'pending' || record.lastTriggeredDay === day) continue;
+        const crossed = seen !== undefined && reached(record.condition, record.level, seen.price);
+        // 快照的最低不比那一筆低（過當日高是不比它高）：那一筆就是新低，用它觸發。
+        // 已知的限制：設定之前就有、手上沒看到的最低剛好和那一筆同價時也算破（分不出來）。
+        if (extreme === undefined || (crossed && (up ? extreme <= seen.price : extreme >= seen.price))) {
+          if (crossed) hits.push([record, seen]);
+          continue;
+        }
+        const level = extremeLevel(record.condition, extreme);
+        if (up ? level <= record.level : level >= record.level) continue;
+        record.level = level;
+        setBase(record);
+        persistState(record);
+        changed.push(record);
+      }
+      rebuild(instrument);
+      for (const [record, trade] of hits) trigger(record, tradeHit(trade), day!);
+      if (changed.length) {
+        log?.info('alert.extreme-refreshed', { instrument, alerts: changed.length });
+        emitChange({ alerts: changed.map(alertView), deleted: [] });
+      }
+    }));
+  };
+
   const onTrade = (trade: Trade) => {
+    const day = today();
+    const counts = day !== undefined && !trade.trial && countsForAlert(trade, venueOf(trade.instrument));
+    // 停著等查快照的那幾條：只記最低最高（在 openLevels 之前：定價位的那一筆不算查詢期間的）
+    if (counts && refreshing.size) noteHeld(trade);
+    if (counts && opening.has(trade.instrument)) openLevels(trade.instrument, trade.price, trade.ts, trade.cumVolume !== undefined && trade.cumVolume > trade.size);
     const list = index.get(trade.instrument);
     if (!list) return;
-    const day = today();
     if (day === undefined || trade.trial || !countsForAlert(trade, venueOf(trade.instrument))) return;
     // 比上一筆判斷過的還舊的成交（來源沒照順序送）：只看會不會觸發（它可能是唯一碰到價位的那一筆），不拿過時的價格換邊。
     if (trade.ts < (lastTs.get(trade.instrument) ?? -Infinity)) { lateTrade(list, trade, day); return; }
@@ -671,7 +827,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const record of candidates) {
       if (!record.enabled || record.level === undefined) continue;
       // 漲跌幅的價位還是前一天換算的（換日到一半、還沒載入今天的參考價）：當成等今天的參考價，不判斷。
-      if (isChangeCondition(record.condition) && record.levelDay !== day) continue;
+      if (isDailyLevelCondition(record.condition) && record.levelDay !== day) continue;
       const result = step(record.condition, record.level, record.side, price, record.lastTriggeredDay === day);
       if (result.kind === 'same') continue;
       if (result.kind === 'trigger') { trigger(record, tradeHit(trade, gaps.get(record.id)), day); continue; }
@@ -692,8 +848,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       const before = JSON.stringify(record);
       // 一條算錯（例如不認得的升降單位規則）不擋其他條、不讓換日或啟動失敗。
       try {
-      if (isChangeCondition(record.condition)) {
+      if (isDailyLevelCondition(record.condition)) {
         // 漲跌幅：今天還沒換算過（或之前還沒有參考價）就照今天的參考價換算、照當時的價格定邊。
+        // 破當日低／過當日高一樣：照今天的最高、最低（換日時還沒有成交，等第一筆）。
         if (record.levelDay !== day || record.level === undefined) arm(record, []);
       } else if (record.levelDay !== day) {
         if (record.daily || record.side === 'unknown') {
@@ -728,6 +885,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (!Number.isSafeInteger(value)) return undefined;
     const v = value as number;
     if (isChangeCondition(condition)) return v >= CHANGE_BP_MIN && v <= CHANGE_BP_MAX ? v : undefined;
+    if (isDayExtremeCondition(condition)) return v === 0 ? 0 : undefined;
     if (v < 1 || v > MAX_PRICE) return undefined;
     const aligned = alignPrice(tickRule(instrument.tickRule), v);
     if (aligned !== v) notes.push('aligned');
@@ -911,7 +1069,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     extra: { unsureOnly?: boolean; gapFrom?: Micros; gapTo?: Micros } = {},
   ): boolean => {
     if (!record.enabled || record.level === undefined || record.lastTriggeredDay === day) return false;
-    if (isChangeCondition(record.condition) && record.levelDay !== day) return false;
+    if (isDailyLevelCondition(record.condition) && record.levelDay !== day) return false;
     const up = isUpCondition(record.condition);
     const last = snapshot.last;
     if (record.side !== 'pending') {
@@ -957,6 +1115,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (day === undefined || !market.mode) return;
     const now = systemNow();
     const changed: AlertRecord[] = [];
+    // 破當日低／過當日高在等今天第一筆的：快照有今天的成交了就定價位（只有快照、沒有即時成交的那幾檔）
+    for (const instrument of [...opening.keys()]) openLevels(instrument);
     for (const [instrument, list] of [...index]) {
       const mode = market.mode(instrument);
       noteMode(instrument, mode, now);
@@ -1051,7 +1211,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       const sentTo = [...o.sentTo];
       if (sentTo.length) notice({ kind: 'notice', title: '行情恢復，到價提醒繼續', body: `中斷 ${minutes} 分鐘（${span}）${tail}`, tag, url: '/' }, { only: sentTo });
       notice(merged, { except: sentTo });
-    } else if (!o.quiet && o.inSession && index.size && (o.restart || now - o.from >= OUTAGE_NOTICE_MICROS)) {
+    } else if (!o.quiet && o.inSession && watchingAny() && (o.restart || now - o.from >= OUTAGE_NOTICE_MICROS)) {
       const count = outageNotices.get(o.tradingDay) ?? 0;
       if (count < OUTAGE_NOTICES_PER_DAY) {
         outageNotices.set(o.tradingDay, count + 1);
@@ -1107,7 +1267,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     lastDay = day;
     const connected = market.connected();
     const slept = previous !== undefined && now - previous >= sleepGap;
-    if (!outage && day !== undefined && index.size) {
+    if (!outage && day !== undefined && watchingAny()) {
       const sameDay = prevDay === day;
       if (restartPending && (phase === 'open' || phase === 'post')) {
         startOutage(day, now, now, { restart: true, slept: false, inSession: phase === 'open' });
@@ -1138,7 +1298,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (phase === 'open') o.inSession = true;
     const settled = o.wokeAt === undefined || now - o.wokeAt >= WAKE_SETTLE_MICROS;
     if (connected && settled) { endOutage(o, now); return; }
-    if (o.pushed === 'none' && !o.quiet && !connected && settled && phase === 'open' && index.size && now - o.from >= OUTAGE_NOTICE_MICROS) announce(o);
+    if (o.pushed === 'none' && !o.quiet && !connected && settled && phase === 'open' && watchingAny() && now - o.from >= OUTAGE_NOTICE_MICROS) announce(o);
   };
 
   /**
@@ -1177,8 +1337,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const extra = { ...(gapFrom === undefined ? {} : { gapFrom }), ...(gapTo === undefined ? {} : { gapTo }) };
     const finish = (result: 'done' | 'missed' | 'skipped') => { for (const o of batch) o.backfill = result; };
     const day = today();
-    const eligible = (record: AlertRecord) => record.enabled && record.level !== undefined && record.side === 'pending'
-      && record.lastTriggeredDay !== day && !(isChangeCondition(record.condition) && record.levelDay !== day);
+    // 停著等查快照的（refreshExtreme）不比：價位還沒對好，放開時自己判斷查詢期間的成交
+    const eligible = (record: AlertRecord) => record.enabled && record.level !== undefined && record.side === 'pending' && !refreshing.has(record.id)
+      && record.lastTriggeredDay !== day && !(isDailyLevelCondition(record.condition) && record.levelDay !== day);
     // 拖過換日才接回的：前一天那段補查不了（斷線那一刻有在盯的才記）。
     const stale = batch.filter((o) => o.tradingDay !== day);
     if (stale.length) {
@@ -1262,6 +1423,11 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     }
     // 先改記憶體、同一刻送出寫入（之後的邊的寫入排在它後面）；寫不進去就改回來。
     const instrument = prepared.upsert?.instrument ?? prepared.previous?.instrument;
+    // 破當日低／過當日高剛設好、重新啟用：放進索引之前先停著，查一次快照對好價位再判斷（refreshExtreme）
+    const u = prepared.upsert;
+    const refresh = !!options.backfill && !!u?.enabled && isDayExtremeCondition(u.condition) && u.side !== 'met'
+      && (!prepared.previous?.enabled || prepared.previous.value !== u.value);
+    const token = refresh ? holdExtreme([u!.id]) : 0;
     if (prepared.upsert) alerts.set(prepared.upsert.id, prepared.upsert);
     if (prepared.deleteId !== undefined) alerts.delete(prepared.deleteId);
     if (instrument !== undefined) rebuild(instrument);
@@ -1273,15 +1439,18 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       } else if (prepared.previous) {
         alerts.set(prepared.previous.id, prepared.previous);
       }
+      if (refresh && refreshing.get(u!.id)?.token === token) refreshing.delete(u!.id);
       if (instrument !== undefined) rebuild(instrument);
       throw error;
     }
     if (!prepared.result.ok) {
+      if (refresh && refreshing.get(u!.id)?.token === token) { refreshing.delete(u!.id); rebuild(u!.instrument); }
       log?.info('alert.rejected', { code: prepared.result.code });
       return prepared.result;
     }
     log?.info('alert.command', { op: (envelope.command as { op: string }).op, alert: (envelope.command as { alertId: string }).alertId, instrument });
     emitChange({ alerts: prepared.upsert ? [alertView(prepared.upsert)] : [], deleted: prepared.deleteId !== undefined ? [prepared.deleteId] : [] });
+    if (refresh) refreshExtreme(u!.instrument, [u!.id], token);
     return prepared.result;
   };
 
@@ -1289,11 +1458,14 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     async load() {
       alerts.clear();
       index.clear();
+      opening.clear();
+      levelAt.clear();
+      refreshing.clear();
       lastPrice.clear();
       for (const record of await storage.loadAlerts()) alerts.set(record.id, record);
       for (const instrument of new Set([...alerts.values()].map((a) => a.instrument))) rebuild(instrument);
       // 伺服器重開也算一段中斷（4c 第 2 點）：有在盯的提醒的話，第一次 tick 看今天開盤了沒有。
-      restartPending = index.size > 0;
+      restartPending = watchingAny();
       log?.info('alert.loaded', { alerts: alerts.size });
     },
 

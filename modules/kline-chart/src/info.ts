@@ -1,5 +1,6 @@
 // 電腦版 K 線左上角的十字線資訊列（docs/tasks/desktop-layout.md 第 4 段第 3 點，草稿 P07）：
-// 游標那一根（沒指時是最後一根）的日期、開高低收、和前一根收盤比的漲跌與幅度、量（張）。純計算，Node 也載得了。
+// 游標那一根的開高低收、和前一根收盤比的漲跌與幅度、量（張）。日期（date）不寫在畫面上（草稿 P10：看時間軸的標籤），給測試讀。
+// 純計算，Node 也載得了。
 import { chartTime, formatLots, formatPrice, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, InstrumentId } from '@istock/sdk';
 

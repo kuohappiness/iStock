@@ -206,13 +206,12 @@ test('B1-5-2（計算）：寫法過得了、瀏覽器不認得的顏色也丟�
   assert.equal(dropped, 1);
 });
 
-test('手機整個 App 同一種字型（docs/plans/ui-design.md〈手機版〉整體原則）：數字照主題時用介面的字型；自己選了等寬照選的；電腦照主題', () => {
+test('整個 App 同一種字型（docs/plans/ui-design.md〈整體原則〉，手機與電腦一樣）：數字照主題時用介面的字型；自己選了等寬照選的', () => {
   const t = builtIn()[0]!;
   const mono = TOKEN_DEFAULTS['--font-num'];
-  const phone = computeTokens(t, look(), { phone: true });
-  assert.equal(phone['--font-num'], phone['--font-ui']);
-  assert.notEqual(phone['--font-num'], mono);
-  assert.ok(!/var\(/.test(phone['--font-num']));
-  assert.equal(computeTokens(t, look({ fontNum: 'mono' }), { phone: true })['--font-num'], mono, '設定頁選了等寬：照選的');
-  assert.equal(computeTokens(t, look())['--font-num'], t.tokens['--font-num'] ?? mono, '電腦版不變');
+  const v = computeTokens(t, look());
+  assert.equal(v['--font-num'], v['--font-ui']);
+  assert.notEqual(v['--font-num'], mono);
+  assert.ok(!/var\(/.test(v['--font-num']));
+  assert.equal(computeTokens(t, look({ fontNum: 'mono' }))['--font-num'], mono, '設定頁選了等寬：照選的');
 });

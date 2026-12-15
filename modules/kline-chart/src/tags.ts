@@ -6,7 +6,7 @@
 // 標籤是疊在圖上的 HTML（圖表的標籤只能整塊塗滿顏色）；位置跟著價格軸的比例，資料、縮放、捲動變了就在下一個畫面重放。
 import { LineStyle } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
-import { chartTime, formatPrice } from '@istock/sdk';
+import { chartTime, formatPrice, shownLevel } from '@istock/sdk';
 import type { Bar, InstrumentId, PanelContext } from '@istock/sdk';
 import { bellBars } from './bells.ts';
 
@@ -58,7 +58,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     const d = deps.decimals();
     const q = id ? context.data.quote(id) : undefined;
     // 等待中的提醒（這一檔、啟用、今天的價位算得出來）
-    const want = new Map(id ? context.alerts.list().filter((a) => a.instrument === id && a.enabled && a.level !== undefined).map((a) => [a.id, a.level!]) : []);
+    const want = new Map(id ? context.alerts.list().filter((a) => a.instrument === id && a.enabled && a.level !== undefined).map((a) => [a.id, shownLevel(a.condition, a.level!)]) : []);
     for (const [alertId, x] of lines) {
       if (want.get(alertId) === x.level) continue;
       candles.removePriceLine(x.line);

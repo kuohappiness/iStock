@@ -207,7 +207,7 @@ export async function deskDone(wl: Locator): Promise<void> {
 }
 
 /** 電腦版的自選股設定（「⋯」）：排列（v、h）或打開、關掉一欄（spark、diff、volume）。 */
-export async function deskPref(page: Page, wl: Locator, pick: { arrange: 'v' | 'h' } | { column: 'spark' | 'diff' | 'volume' }): Promise<void> {
+export async function deskPref(page: Page, wl: Locator, pick: { arrange: 'v' | 'h' } | { column: 'spark' | 'diff' | 'volume' | 'note' }): Promise<void> {
   await wl.locator('.wl-more').click();
   const menu = page.locator('.wl-prefs:not([hidden])');
   await menu.locator('arrange' in pick ? `[data-arrange="${pick.arrange}"]` : `[data-column="${pick.column}"]`).click();

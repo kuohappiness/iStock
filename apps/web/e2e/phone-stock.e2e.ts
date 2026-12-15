@@ -245,6 +245,7 @@ test('K 線：觸發過的提醒在那一根 K 棒上方標一個小鈴鐺；清
     for (let attempt = 0; ; attempt++) {
       next = later.find((t) => t.price > ceiling);
       assert.ok(next, `之後 60 分鐘裡有比 ${ceiling} 高的成交`);
+      if (attempt === 0) assert.deepEqual(await dialog.locator('.ae-condition option').allTextContents(), ['成交價 ≤', '成交價 ≥', '跌幅 ≤ −%', '漲幅 ≥ %', '破當日低', '過當日高'], '手機照舊下拉選單，順序與寫法和電腦版一樣（草稿 P10）');
       await dialog.locator('.ae-condition').selectOption('price.gte');
       await dialog.locator('.ae-value').fill(formatPrice(next.price, 2));
       await dialog.locator('.ae-submit').click();
@@ -421,7 +422,7 @@ test('個股頁一個螢幕高：上層「走勢｜技術」、下層「提醒�
 test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才出現在下層的「逐筆」分頁、重新打開還記得，關掉又拿掉', async () => {
   assert.equal(await page.locator('.phone-stock [data-panel="trades"]').count(), 0);
   await page.locator('.tabbar [data-tab="settings"]').tap();
-  const box = page.locator('[data-testid="phone-trades"]');
+  const box = page.locator('[data-testid="show-trades"]');
   await box.waitFor({ state: 'visible' });
   assert.equal(await box.isChecked(), false);
   await box.check();

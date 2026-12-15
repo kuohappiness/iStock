@@ -58,8 +58,8 @@ test('開盤後第幾分鐘：台北 09:00 是 0、13:30 是 270', () => {
 });
 
 test('手機：價格軸固定在漲停到跌停（使用者 2026-12-14），漲停在價格區最上面、跌停在最下面、昨收在中間；左邊留價格軸的寬', async () => {
-  const { phoneDims } = await import('../src/draw.ts');
-  const dims = phoneDims(260);
+  const { fillDims } = await import('../src/draw.ts');
+  const dims = fillDims(260);
   const minutes = [k(0, 10000), k(30, 10100)];
   const g = geometry(minutes, 10000, 390, { range: { hi: 11000, lo: 9000 }, dims })!;
   assert.equal(g.y(11000), dims.priceTop);
@@ -72,9 +72,9 @@ test('手機：價格軸固定在漲停到跌停（使用者 2026-12-14），漲
 });
 
 test('手機：上層很矮（150、170 px）時，時間軸也不會壓到量柱，價格區在量柱上面（審查 4）', async () => {
-  const { phoneDims } = await import('../src/draw.ts');
+  const { fillDims } = await import('../src/draw.ts');
   for (const h of [150, 170, 228, 400]) {
-    const d = phoneDims(h);
+    const d = fillDims(h);
     assert.ok(d.priceTop + d.priceH < d.volTop, `${h}：價格區在量柱上面`);
     assert.ok(d.volTop + d.volH + 10 <= d.axisY, `${h}：時間軸的字在量柱下面`);
     assert.ok(d.axisY <= h, `${h}：時間軸在圖裡`);

@@ -8,6 +8,7 @@ export function noteText(note: AlertNote, aligned?: string): string {
     case 'unreachable': return '這個價位超出今天的漲跌停，今天碰不到（照樣設好了）。';
     case 'unknownSide': return '這一檔今天還沒有價格：第一筆成交只用來判斷在哪一邊，不會馬上響。';
     case 'waitingReference': return '還沒有今天的參考價：拿到之後才開始判斷漲跌幅。';
+    case 'waitingOpen': return '今天還沒有成交：第一筆成交定出當天的最高、最低之後才開始判斷。';
     case 'noPushDevice': return '還沒有一台裝置開啟通知，觸發時只看得到紀錄：到「設定」按「開啟通知」。';
   }
 }
@@ -18,7 +19,7 @@ export function rejectText(code: string): string {
     case 'offline': return '沒有連上伺服器，等連上再試。';
     // 同一個指令再按一次用同一個 op_id 重送，伺服器照第一次的結果回（第一批 4d 審查 M3）。
     case 'noReply': return '伺服器沒有回應：可能已經改好了，再按一次不會重複。';
-    case 'badValue': return '價位不對：價格要大於 0；漲跌幅在 0.01% 到 99% 之間。';
+    case 'badValue': return '價位不對：價格要大於 0；漲跌幅在 0.01% 到 99% 之間；破當日低、過當日高不用填價位。';
     case 'badInstrument': return '找不到這一檔。';
     case 'tooManyAlerts': return '提醒太多了（最多 200 條）：先刪掉用不到的。';
     case 'tooManyInstruments': return '設了提醒的股票太多，即時行情的額度不夠：這一檔設不了，先刪掉別檔的提醒。';
