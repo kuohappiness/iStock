@@ -348,8 +348,9 @@
 
 /* 表格：一列 28 px；最左今天的 K 棒、股名、成交、幅度（走勢簡圖、漲跌、量在「⋯」打開） */
 .wl-desk-table { table-layout: fixed; }
-/* 打開的欄多、左欄窄時股名至少留 110 px，放不下就左右捲（--wl-cols-w 是股名以外打開的欄加起來，index.ts 照設定寫） */
-.wl:not(.editing):not(.wl-h) .wl-desk-table { min-width: calc(110px + var(--wl-cols-w, 134px)); }
+/* 打開的欄多、左欄窄時股名至少留 102 px，放不下就左右捲（--wl-cols-w 是股名以外打開的欄加起來，index.ts 照設定寫）。
+   成交欄為了指數放寬 8 px（大盤指數第 2 段），股名的下限少 8 px，預設的欄在 1440 寬的預設左欄（240 px）照樣不捲（獨立查核 S4） */
+.wl:not(.editing):not(.wl-h) .wl-desk-table { min-width: calc(102px + var(--wl-cols-w, 134px)); }
 .wl-desk-table th, .wl-desk-table td { height: 27px; padding: 0 var(--space-xs); border-bottom: 1px solid var(--line-soft); overflow: hidden; white-space: nowrap; vertical-align: middle; }
 .wl-desk-table th { height: 22px; font-family: var(--font-ui); box-shadow: none; border-bottom-color: var(--line-soft); }
 .wl-desk-table th.wl-c-name { padding-left: 25px; }
