@@ -19,8 +19,8 @@
           "--error": "#e05a52", "--danger-bg": "#8e2b28", "--on-danger": "#ffffff", "--up": "#e05a52", "--down": "#3aa874", "--flat": "#e6e6e6",
           "--limit-up": "#8e2b28", "--limit-down": "#1d6142", "--on-limit": "#ffffff", "--stale": "#8c8c8c", "--flash-up": "rgba(224, 90, 82, 0.3)",
           "--flash-down": "rgba(58, 168, 116, 0.3)", "--on-flash": "#ffffff", "--chart-bg": "#000000", "--chart-text": "#a8a8a8", "--chart-grid": "#141414",
-          "--chart-border": "#262626", "--chart-up": "#e05a52", "--chart-down": "#3aa874", "--chart-volume-up": "rgba(224, 90, 82, 0.32)",
-          "--chart-volume-down": "rgba(58, 168, 116, 0.32)", "--chart-ma": "#f2b33d", "--chart-ma-2": "#4aa8ff", "--chart-ma-3": "#d36bff",
+          "--chart-border": "#262626", "--chart-up": "#e05a52", "--chart-down": "#3aa874", "--chart-volume-up": "rgba(224, 90, 82, 0.6)",
+          "--chart-volume-down": "rgba(58, 168, 116, 0.6)", "--chart-ma": "#f2b33d", "--chart-ma-2": "#4aa8ff", "--chart-ma-3": "#d36bff",
           "--chart-ma-4": "#e6e6e6", "--chart-ma-5": "#ff7ac6", "--chart-ma-6": "#3fd0e0", "--chart-ma-7": "#a0a0a0", "--chart-ma-8": "#8c7bff"
         }
       },
@@ -34,8 +34,8 @@
           "--error": "#b3322c", "--danger-bg": "#9c2f2b", "--on-danger": "#ffffff", "--up": "#b3322c", "--down": "#1b6e48", "--flat": "#2b2b2b",
           "--limit-up": "#9c2f2b", "--limit-down": "#1d6142", "--on-limit": "#ffffff", "--stale": "#6c6c6c", "--flash-up": "rgba(179, 50, 44, 0.18)",
           "--flash-down": "rgba(27, 110, 72, 0.18)", "--on-flash": "#000000", "--chart-bg": "#ffffff", "--chart-text": "#444444", "--chart-grid": "#f0f0f0",
-          "--chart-border": "#d0d0d0", "--chart-up": "#b3322c", "--chart-down": "#1b6e48", "--chart-volume-up": "rgba(179, 50, 44, 0.3)",
-          "--chart-volume-down": "rgba(27, 110, 72, 0.3)", "--chart-ma": "#b07000", "--chart-ma-2": "#0060d0", "--chart-ma-3": "#8a2be2",
+          "--chart-border": "#d0d0d0", "--chart-up": "#b3322c", "--chart-down": "#1b6e48", "--chart-volume-up": "rgba(179, 50, 44, 0.5)",
+          "--chart-volume-down": "rgba(27, 110, 72, 0.5)", "--chart-ma": "#b07000", "--chart-ma-2": "#0060d0", "--chart-ma-3": "#8a2be2",
           "--chart-ma-4": "#333333", "--chart-ma-5": "#c2187a", "--chart-ma-6": "#00838f", "--chart-ma-7": "#707070", "--chart-ma-8": "#4b3fd1"
         }
       },
