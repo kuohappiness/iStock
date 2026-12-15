@@ -446,6 +446,12 @@ export class DataCenter implements DeviceData {
       const clean = seen === this.#watchlistPushes && opens === this.#opens;
       if (!clean && attempt < 2) continue;
       if (opens !== this.#opens) return;
+      if (!clean && !this.#watchlistResync) {
+        // 三次都撞上推播，手上的那一份是能當基準、推播已經接上去的：不拿比較舊的這一份蓋回去，記著還要整份，稍後再拿（第 8 輪）
+        this.#watchlistNeedsSync = true;
+        this.#retryWatchlistLater();
+        return;
+      }
       this.#watchlistAppliedSeq++;
       this.#watchlistResync = !clean;
       this.#watchlistNeedsSync = false;
@@ -941,6 +947,8 @@ export class DataCenter implements DeviceData {
     }
     this.#watchlist = { ...this.#watchlist, groupsRevision: change.groupsRevision, groups: change.order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : [])), notes };
     this.#watchlistChanged();
+    // 這次連線的整份還沒拿到（重新連上後拿失敗、重試也用完了）：推播照常接上，另外排一次整份，補上斷線期間的變動（第 8 輪）
+    if (this.#watchlistNeedsSync) void this.#loadWatchlist().catch(() => undefined);
   }
 
   /** 刪除群組的 10 秒復原（第一批 3b）：確認之後先藏起來，時間到、離開那一頁或切到背景才送。 */
