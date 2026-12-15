@@ -86,15 +86,18 @@ test('往前查：7 段，每段 10 天；起點是今天往前 30 天、半年�
   assert.ok(!JSON.stringify(got).includes('12345'));
 });
 
-test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數與型別；拿不到說明回 ok false', async () => {
+test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數（內文與網址上的）；沒有這條路徑 path false；拿不到說明 ok false', async () => {
   const doc = { openapi: '3.1.0', paths: { '/api/v1/data/kbars': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object', properties: {
     contract: { type: 'object', properties: { code: { type: 'string' }, exchange: { type: 'string' }, security_type: { type: 'string' } } },
     start: { type: 'string' }, end: { type: 'string' }, timeframe: { type: 'string' }, a123: { type: 'integer' }, 虛構: { type: 'string' },
-  } } } } } } } } };
+  } } } } }, parameters: [{ name: 'interval', in: 'query' }, { name: '虛構', in: 'query' }, { name: 'b456', in: 'query' }, null] } } } };
   let got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: doc }) as Reply as never });
-  assert.deepEqual(got, { ok: true, extra: ['timeframe: string'] });
+  assert.deepEqual(got, { ok: true, path: true, extra: ['timeframe: string'], params: ['interval (query)'] });
+  // 說明裡沒有這條路徑：path 是 false（不是「沒有多的參數」）
+  got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: { openapi: '3.1.0', paths: {} } }) as Reply as never });
+  assert.deepEqual(got, { ok: true, path: false, extra: [], params: [] });
   got = await kbarsRequestExtras({ get: async () => ({ ok: false, error: { kind: 'timeout' } }) as Reply as never });
-  assert.deepEqual(got, { ok: false, extra: [] });
+  assert.deepEqual(got, { ok: false, path: false, extra: [], params: [] });
 });
 
 test('事件的旗標：照檔分開看出現過的欄位有沒有量、成交金額、試撮', () => {

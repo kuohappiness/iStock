@@ -109,15 +109,24 @@ export async function probeDepth(client: Pick<ShioajiClient, 'post'>, target: In
   return out;
 }
 
-/** 介面說明裡歷史 K 的請求，轉接器沒用到的欄位（例如有沒有選週期的參數）；拿不到說明就 ok 是 false。 */
-export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Promise<{ ok: boolean; extra: string[] }> {
+/**
+ * 介面說明裡歷史 K 的請求，轉接器沒用到的欄位（例如有沒有選週期的參數）：內文多出來的（extra）與網址上的參數（params）。
+ * 拿不到說明 ok 是 false；說明裡沒有這條路徑 path 是 false（分得出「真的沒有」和「沒查到」；獨立查核第 1 輪 7）。
+ */
+export interface KbarsRequest { ok: boolean; path: boolean; extra: string[]; params: string[] }
+export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Promise<KbarsRequest> {
   const doc = await client.get<unknown>('/openapi.json') as Got<unknown>;
-  if (!doc.ok) return { ok: false, extra: [] };
+  if (!doc.ok) return { ok: false, path: false, extra: [], params: [] };
+  const op = (doc.value as { paths?: Record<string, { post?: { parameters?: unknown } } | undefined> } | null)?.paths?.['/api/v1/data/kbars']?.post;
+  if (!op || typeof op !== 'object') return { ok: true, path: false, extra: [], params: [] };
+  const params = (Array.isArray(op.parameters) ? op.parameters as { name?: unknown; in?: unknown }[] : [])
+    .filter((p) => typeof p?.name === 'string' && isName(p.name) && typeof p.in === 'string' && isName(p.in))
+    .map((p) => `${p.name as string} (${p.in as string})`).slice(0, 30).sort();
   const extra = diffOpenApi(doc.value)
     .filter((d) => d.where === 'POST /api/v1/data/kbars' && d.part === 'request' && d.kind === 'extra')
     .filter((d) => d.field.split('.').every((part) => isName(part.replace(/\[\]$/, ''))))
     .map((d) => `${d.field}: ${d.actual && /^[a-z]{1,10}$/.test(d.actual) ? d.actual : 'other'}`);
-  return { ok: true, extra: extra.slice(0, 30).sort() };
+  return { ok: true, path: true, extra: extra.slice(0, 30).sort(), params };
 }
 
 export type EventFlags = { count: number; volume: boolean; amount: boolean; simtrade: boolean };
@@ -134,7 +143,7 @@ export interface IndexProbe {
   info: Partial<Record<TargetKey, IndexInfo>>;
   bars: Partial<Record<TargetKey, BarsSummary>>;
   depth: Partial<Record<TargetKey, DepthProbe[]>>;
-  kbarsRequest: { ok: boolean; extra: string[] };
+  kbarsRequest: KbarsRequest;
   stream: StreamSummary & { flags: ReturnType<typeof eventFlags> };
 }
 

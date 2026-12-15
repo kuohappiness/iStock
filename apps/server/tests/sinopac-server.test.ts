@@ -294,7 +294,7 @@ type IndexProbe = {
   info: Record<string, { ok: boolean; dataset?: string; name?: string; reference: string; fields: string[]; others: number; error?: unknown }>;
   bars: Record<string, { ok: boolean; count: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
   depth: Record<string, { daysAgo: number; ok: boolean; count: number }[]>;
-  kbarsRequest: { ok: boolean; extra: string[] };
+  kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
@@ -345,7 +345,7 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
   assert.deepEqual(got.depth.TSE001?.map((d) => [d.daysAgo, d.count]), [[30, 1], [180, 0], [365, 0], [730, 0], [1095, 0], [1825, 0], [2555, 0]]);
   assert.equal(fake.indexKbarRequests.length, 16, '兩檔各 1 次最近 7 天加 7 段往前');
   assert.ok(fake.indexKbarRequests.every((r) => r.exchange === (r.code === '001' ? 'TSE' : 'OTC')));
-  assert.deepEqual(got.kbarsRequest, { ok: true, extra: [] });
+  assert.deepEqual(got.kbarsRequest, { ok: true, path: true, extra: [], params: [] });
   assert.ok(Object.values(got.stream.subscribed).every((r) => r.ok));
   assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.ok));
   assert.deepEqual(got.stream.events, { tick_idx: 3, heartbeat: 1, other: 1 });
