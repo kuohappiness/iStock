@@ -160,10 +160,10 @@ const round = (n: number) => Math.round(n * 2) / 2;
 
 /**
  * 主題加上自訂，每個樣式變數最後的值（套到畫面上的就是這一份）。
- * phone：手機的版面整個 App 同一種字型（docs/plans/ui-design.md〈手機版（談定的樣子）〉整體原則）：數字字型照主題時改用介面的字型
+ * 整個 App 同一種字型（docs/plans/ui-design.md〈整體原則〉，手機與電腦一樣）：數字字型照主題時改用介面的字型
  * （等寬數字由各處的 font-variant-numeric 給），不用「0 中間有斜線」的等寬字型；設定頁自己選了等寬的照選的。
  */
-export function computeTokens(theme: ThemeDef, a: Appearance, options: { phone?: boolean } = {}): Record<ThemeToken, string> {
+export function computeTokens(theme: ThemeDef, a: Appearance): Record<ThemeToken, string> {
   const v = { ...TOKEN_DEFAULTS, ...theme.tokens } as Record<ThemeToken, string>;
   for (const [name, value] of Object.entries(a.colors[theme.id] ?? {})) if (isThemeToken(name) && THEME_TOKENS[name] === 'color') v[name] = value;
   // 顏色的 var() 先換成實際的值：主題寫 --chart-up: var(--up) 時，漲跌對調才不會換兩次等於沒換（審查 M2），對比與取色器也讀得懂
@@ -173,8 +173,7 @@ export function computeTokens(theme: ThemeDef, a: Appearance, options: { phone?:
   // 字型換成實際的字型清單（不用 var()）：主題寫 --font-ui: var(--font-num) 時，數字選「和介面一樣」不會兩個互指（審查的小 1）
   const themeUi = resolveVar(v, '--font-ui') ?? SYSTEM_FONT;
   if (a.fontUi !== 'theme') v['--font-ui'] = a.fontUi === 'mono' ? MONO_FONT : SYSTEM_FONT;
-  const fontNum = a.fontNum === 'theme' ? 'system' : a.fontNum;
-  if (fontNum !== 'theme') v['--font-num'] = fontNum === 'mono' ? MONO_FONT : a.fontUi === 'theme' ? themeUi : v['--font-ui'];
+  v['--font-num'] = a.fontNum === 'mono' ? MONO_FONT : a.fontUi === 'theme' ? themeUi : v['--font-ui'];
   if (a.scale !== 1) for (const t of FONT_SIZE_TOKENS) { const n = px(v[t]); if (Number.isFinite(n)) v[t] = `${round(n * a.scale)}px`; }
   if (a.price !== undefined) v['--fs-price'] = `${a.price}px`;
   if (a.density !== 1) for (const t of ['--cell-pad-y', '--cell-pad-x'] as const) { const n = px(v[t]); if (Number.isFinite(n)) v[t] = `${round(n * a.density)}px`; }

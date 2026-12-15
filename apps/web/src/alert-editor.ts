@@ -1,6 +1,8 @@
 // 設提醒的視窗（docs/tasks/first-release-batch1.md 第 4 段 4d 第 1 點）：報價面板、自選股的列（右鍵、長按）與提醒面板共用，主程式畫。
-// - 四種條件：漲到（成交價 ≥）、跌到（≤）、漲幅到（≥ +%）、跌幅到（≤ −%）。價格預設填目前的成交價（沒有就用參考價），− ＋ 加減一檔；
-//   漲跌幅預設 💡 3%，− ＋ 一次 💡 0.5%。底下寫換算：價格寫和參考價差幾 %，漲跌幅寫今天換算出來的價位。
+// - 六種條件，照這個順序與寫法（使用者 2026-12-15，草稿 P10）：成交價 ≤、成交價 ≥、跌幅 ≤ −%、漲幅 ≥ %、破當日低、過當日高。
+//   電腦版畫面夠寬，用一排按鈕點選；手機照舊用下拉選單（deps.phone）。
+//   價格預設填目前的成交價（沒有就用參考價），− ＋ 加減一檔；漲跌幅預設 💡 3%，− ＋ 一次 💡 0.5%。底下寫換算：價格寫和參考價差幾 %，
+//   漲跌幅寫今天換算出來的價位。破當日低、過當日高不用填價位（那一行藏起來），底下寫今天到現在的最低、最高。
 // - 送出後伺服器回 alreadyMet（現在已經是這個價位）：先問「還要設嗎」，按了才帶 ifMet 再送一次（4a 第 2 點）。
 // - 成功時伺服器的提示（對齊過升降單位、今天碰不到、等今天的參考價、還不知道在哪一邊、沒有一台開了通知）寫在視窗裡，按「完成」才關；
 //   沒有提示的直接關。停在「完成」時又改了欄位，按鈕變回「儲存」，改的會存（審查 S1）。
@@ -8,13 +10,15 @@
 //   用同一個 alertId：回應掉了再按一次，伺服器認得是同一條，不會設出兩條（審查 M3）。
 // - 刪除和面板一樣按兩次（第一次變成「確定刪除」）。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做（和代號搜尋一樣）。
-import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isUpCondition, noteText, parsePrice, rejectText, tickRule } from '@istock/sdk';
+import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isDayExtremeCondition, isUpCondition, noteText, parsePrice, rejectText, tickRule } from '@istock/sdk';
 import type { AlertAccess, AlertCommandResult, AlertCondition, InstrumentId, InstrumentInfo, Quote } from '@istock/sdk';
 
 export interface AlertEditorDeps {
   info(id: InstrumentId): InstrumentInfo | undefined;
   quote(id: InstrumentId): Quote | undefined;
   alerts: AlertAccess;
+  /** 手機：條件用下拉選單（電腦版用一排按鈕）。 */
+  phone?: boolean;
 }
 
 export interface AlertEditor {
@@ -29,14 +33,15 @@ export interface AlertEditor {
 export const DEFAULT_CHANGE_BP = 300;
 export const CHANGE_STEP_BP = 50;
 
-const CONDITIONS: { id: AlertCondition; label: string }[] = [
+/** 條件的順序與寫法（使用者 2026-12-15）。 */
+export const CONDITIONS: readonly { id: AlertCondition; label: string }[] = [
   { id: 'price.lte', label: '成交價 ≤' },
   { id: 'price.gte', label: '成交價 ≥' },
   { id: 'change.lte', label: '跌幅 ≤ −%' },
   { id: 'change.gte', label: '漲幅 ≥ %' },
+  { id: 'day.low', label: '破當日低' },
+  { id: 'day.high', label: '過當日高' },
 ];
-/** 草稿 P10：新的兩種（伺服器還不會判斷，草稿只畫按鈕）。 */
-const DRAFT_EXTRA = [{ id: 'day.low', label: '破當日低' }, { id: 'day.high', label: '過當日高' }];
 
 export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   const dialog = document.createElement('dialog');
@@ -48,34 +53,50 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   title.className = 'ae-title';
   const now = document.createElement('p');
   now.className = 'ae-now';
-  const conditionLabel = document.createElement('label');
-  conditionLabel.className = 'ae-row';
-  conditionLabel.textContent = '條件 ';
+  const conditionLabel = document.createElement(deps.phone ? 'label' : 'div');
+  conditionLabel.className = 'ae-row ae-condition-row';
+  const conditionName = document.createElement('span');
+  conditionName.className = 'ae-condition-name';
+  conditionName.textContent = '條件';
+  // 現在選的條件：手機是下拉選單的值，電腦版是按下去的那一顆
   const condition = document.createElement('select');
   condition.className = 'ae-condition';
   for (const c of CONDITIONS) condition.append(new Option(c.label, c.id));
-  conditionLabel.append(condition);
-  // 草稿 P10：電腦版用一排按鈕點選（手機照舊下拉選單，CSS 依寬度切換）
   const choices = document.createElement('div');
   choices.className = 'ae-choices';
   choices.setAttribute('role', 'radiogroup');
   choices.setAttribute('aria-label', '條件');
-  let extra = '';
-  const paintChoices = () => { for (const b of choices.children) (b as HTMLElement).setAttribute('aria-checked', String(extra ? (b as HTMLElement).dataset.id === extra : (b as HTMLElement).dataset.id === condition.value)); valueRow.hidden = !!extra; derived.hidden = !!extra; };
-  for (const c of [...CONDITIONS, ...DRAFT_EXTRA]) {
+  const paintChoices = () => {
+    for (const b of choices.querySelectorAll<HTMLButtonElement>('button')) {
+      const on = b.dataset.condition === condition.value;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+  };
+  for (const c of CONDITIONS) {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('role', 'radio');
-    b.dataset.id = c.id;
+    b.dataset.condition = c.id;
     b.textContent = c.label;
     b.addEventListener('click', () => {
-      if (CONDITIONS.some((x) => x.id === c.id)) { extra = ''; condition.value = c.id; condition.dispatchEvent(new Event('change')); } else extra = c.id;
-      paintChoices();
+      if (condition.value === c.id) return;
+      condition.value = c.id;
+      condition.dispatchEvent(new Event('change'));
     });
     choices.append(b);
   }
-  conditionLabel.append(choices);
-  condition.addEventListener('change', () => { extra = ''; paintChoices(); });
+  // 方向鍵在按鈕之間換（radiogroup 的慣例）
+  choices.addEventListener('keydown', (e) => {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const at = CONDITIONS.findIndex((c) => c.id === condition.value);
+    const next = CONDITIONS[(at + step + CONDITIONS.length) % CONDITIONS.length]!;
+    choices.querySelector<HTMLButtonElement>(`[data-condition="${next.id}"]`)?.click();
+    choices.querySelector<HTMLButtonElement>(`[data-condition="${next.id}"]`)?.focus();
+  });
+  conditionLabel.append(conditionName, deps.phone ? condition : choices);
   const valueRow = document.createElement('div');
   valueRow.className = 'ae-row ae-value-row';
   const minus = document.createElement('button');
@@ -141,10 +162,13 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   let removeArmedAt = 0;
 
   const isChange = () => isChangeCondition(condition.value as AlertCondition);
+  /** 破當日低、過當日高：不用填價位。 */
+  const isExtreme = () => isDayExtremeCondition(condition.value as AlertCondition);
   const say = (text: string, tone: 'info' | 'warn' = 'info') => { message.textContent = text; message.dataset.tone = tone; };
 
   /** 輸入框的值換成要送的數字：價格是整數價、漲跌幅是萬分之一。 */
   const parsed = (): number | undefined => {
+    if (isExtreme()) return 0;
     const text = value.value.trim().replace(/[%％]$/, '');
     if (isChange()) {
       const n = Number(text);
@@ -156,11 +180,19 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     return p !== undefined && p > 0 ? p : undefined;
   };
 
-  const show = (n: number) => { value.value = isChange() ? String(n / 100) : formatPrice(n, decimals); };
+  const show = (n: number) => { value.value = isExtreme() ? '' : isChange() ? String(n / 100) : formatPrice(n, decimals); };
 
   const renderDerived = () => {
     const q = deps.quote(instrument);
     const ref = q?.referencePrice;
+    if (isExtreme()) {
+      const up = isUpCondition(condition.value as AlertCondition);
+      const extreme = up ? q?.high : q?.low;
+      derived.textContent = extreme === undefined
+        ? `今天還沒有成交：第一筆成交之後，${up ? '比當天最高還高' : '比當天最低還低'}就響`
+        : `今天到現在的${up ? '最高' : '最低'} ${formatPrice(extreme, decimals)}，${up ? '再高' : '再低'}一檔就響`;
+      return;
+    }
     const n = parsed();
     if (n === undefined) { derived.textContent = isChange() ? '漲跌幅在 0.01% 到 99% 之間' : '輸入價格'; return; }
     if (isChange()) {
@@ -186,6 +218,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   };
 
   const defaultValue = () => {
+    if (isExtreme()) return 0;
     if (isChange()) return DEFAULT_CHANGE_BP;
     const q = deps.quote(instrument);
     return q?.last ?? q?.referencePrice;
@@ -193,6 +226,8 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
 
   /** 單位與按鈕的說明跟著條件換（螢幕閱讀器念的也對）。 */
   const renderUnit = () => {
+    valueRow.hidden = isExtreme();
+    paintChoices();
     unit.textContent = isChange() ? '%' : '元';
     value.setAttribute('aria-label', isChange() ? '漲跌幅（%）' : '價格');
     minus.setAttribute('aria-label', isChange() ? `少 ${CHANGE_STEP_BP / 100}%` : '少一檔');
@@ -234,7 +269,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
       return;
     }
     if (result.ok) {
-      const aligned = result.alert && !isChangeCondition(result.alert.condition) ? formatPrice(result.alert.value, decimals) : undefined;
+      const aligned = result.alert && !isChangeCondition(result.alert.condition) && !isDayExtremeCondition(result.alert.condition) ? formatPrice(result.alert.value, decimals) : undefined;
       const notes = result.notes.map((n) => noteText(n, aligned));
       if (!notes.length) { dialog.close(); return; }
       done = true;
@@ -372,11 +407,10 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
       editing = existing?.id;
       resetFlow();
       renderDerived();
-      if (existing) say(`目前：${describeCondition(existing, decimals)}${existing.enabled ? '' : '（停用中，儲存後重新啟用）'}`);
-      extra = ""; paintChoices();
+      if (existing) say(`目前：${describeCondition(existing, decimals, existing.level)}${existing.enabled ? '' : '（停用中，儲存後重新啟用）'}`);
       if (!dialog.open) dialog.showModal();
-      value.focus();
-      value.select();
+      if (isExtreme()) (deps.phone ? condition : choices.querySelector<HTMLButtonElement>('[aria-checked="true"]'))?.focus();
+      else { value.focus(); value.select(); }
     },
     close: () => dialog.close(),
     dispose: () => dialog.remove(),

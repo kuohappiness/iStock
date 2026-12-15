@@ -13,20 +13,20 @@ const memory = (init: Record<string, string> = {}): PrefsStore & { data: Record<
   return { data, getItem: (k) => data[k] ?? null, setItem: (k, v) => { data[k] = v; } };
 };
 
-test('預設：直式，走勢簡圖、漲跌、量都不顯示（電腦版預設，〈整體原則〉「重複的不放」）', () => {
-  assert.deepEqual(DEFAULT_PREFS, { arrange: 'v', spark: false, diff: false, volume: false });
-  assert.deepEqual(readPrefs(null), { prefs: { arrange: 'v', spark: false, diff: false, volume: false }, newer: false });
+test('預設：直式，走勢簡圖、漲跌、量都不顯示（電腦版預設，〈整體原則〉「重複的不放」）；K 線上的備註顯示（草稿 P10）', () => {
+  assert.deepEqual(DEFAULT_PREFS, { arrange: 'v', spark: false, diff: false, volume: false, note: true });
+  assert.deepEqual(readPrefs(null), { prefs: { arrange: 'v', spark: false, diff: false, volume: false, note: true }, newer: false });
 });
 
 test('讀：每一項各自檢查，讀不懂的那一項用預設、其他照用；整份讀不懂的全用預設', () => {
-  assert.deepEqual(readPrefs('{"v":1,"arrange":"h","spark":true,"diff":"yes","volume":true}').prefs, { arrange: 'h', spark: true, diff: false, volume: true });
-  assert.deepEqual(readPrefs('{"v":1,"arrange":"x"}').prefs, { arrange: 'v', spark: false, diff: false, volume: false });
-  for (const raw of ['', '{', 'null', '[]', '42', '"h"']) assert.deepEqual(readPrefs(raw), { prefs: { arrange: 'v', spark: false, diff: false, volume: false }, newer: false }, raw);
+  assert.deepEqual(readPrefs('{"v":1,"arrange":"h","spark":true,"diff":"yes","volume":true,"note":false}').prefs, { arrange: 'h', spark: true, diff: false, volume: true, note: false });
+  assert.deepEqual(readPrefs('{"v":1,"arrange":"x"}').prefs, { arrange: 'v', spark: false, diff: false, volume: false, note: true });
+  for (const raw of ['', '{', 'null', '[]', '42', '"h"']) assert.deepEqual(readPrefs(raw), { prefs: { arrange: 'v', spark: false, diff: false, volume: false, note: true }, newer: false }, raw);
 });
 
 test('寫出去的格式帶版本號；讀回來一樣', () => {
-  const p = { arrange: 'h', spark: true, diff: false, volume: true } as const;
-  assert.equal(writePrefs(p), '{"v":1,"arrange":"h","spark":true,"diff":false,"volume":true}');
+  const p = { arrange: 'h', spark: true, diff: false, volume: true, note: false } as const;
+  assert.equal(writePrefs(p), '{"v":1,"arrange":"h","spark":true,"diff":false,"volume":true,"note":false}');
   assert.deepEqual(readPrefs(writePrefs(p)), { prefs: p, newer: false });
 });
 
@@ -35,10 +35,10 @@ test('改一項：存起來、同一頁的面板都收到；比這一版新的�
   const got: string[] = [];
   const off = onPrefs((p) => got.push(p.arrange));
   try {
-    assert.deepEqual(savePrefs(store, { arrange: 'h' }), { arrange: 'h', spark: false, diff: false, volume: false });
-    assert.equal(store.data[PREFS_STORE], '{"v":1,"arrange":"h","spark":false,"diff":false,"volume":false}');
+    assert.deepEqual(savePrefs(store, { arrange: 'h' }), { arrange: 'h', spark: false, diff: false, volume: false, note: true });
+    assert.equal(store.data[PREFS_STORE], '{"v":1,"arrange":"h","spark":false,"diff":false,"volume":false,"note":true}');
     savePrefs(store, { spark: true });
-    assert.deepEqual(loadPrefs(store), { arrange: 'h', spark: true, diff: false, volume: false });
+    assert.deepEqual(loadPrefs(store), { arrange: 'h', spark: true, diff: false, volume: false, note: true });
     assert.deepEqual(got, ['h', 'h']);
     const newer = '{"v":2,"arrange":"h","spark":true,"extra":1}';
     const kept = memory({ [PREFS_STORE]: newer });
@@ -48,7 +48,7 @@ test('改一項：存起來、同一頁的面板都收到；比這一版新的�
     assert.equal(loadPrefs(kept).arrange, 'v', '重建的面板不會讀回存檔的橫式');
     savePrefs(kept, { spark: false });
     savePrefs(kept, { volume: true });
-    assert.deepEqual(loadPrefs(kept), { arrange: 'v', spark: false, diff: false, volume: true });
+    assert.deepEqual(loadPrefs(kept), { arrange: 'v', spark: false, diff: false, volume: true, note: true });
   } finally { off(); }
 });
 
@@ -56,7 +56,7 @@ test('存得進去：之後照存檔讀（別的視窗改的讀得到）；先�
   const store = memory();
   savePrefs(store, { arrange: 'h' });
   store.data[PREFS_STORE] = '{"v":1,"arrange":"v","spark":true,"diff":false,"volume":false}';
-  assert.deepEqual(loadPrefs(store), { arrange: 'v', spark: true, diff: false, volume: false }, '別的視窗改了：讀到存檔的');
+  assert.deepEqual(loadPrefs(store), { arrange: 'v', spark: true, diff: false, volume: false, note: true }, '別的視窗改了：讀到存檔的');
   let fail = true;
   const flaky: PrefsStore & { data: Record<string, string> } = {
     data: {},
@@ -67,7 +67,7 @@ test('存得進去：之後照存檔讀（別的視窗改的讀得到）；先�
   assert.equal(loadPrefs(flaky).arrange, 'h', '存不進去：照這一頁的');
   fail = false;
   savePrefs(flaky, { volume: true });
-  assert.equal(flaky.data[PREFS_STORE], '{"v":1,"arrange":"h","spark":false,"diff":false,"volume":true}');
+  assert.equal(flaky.data[PREFS_STORE], '{"v":1,"arrange":"h","spark":false,"diff":false,"volume":true,"note":true}');
   flaky.data[PREFS_STORE] = '{"v":1,"arrange":"v","spark":false,"diff":false,"volume":false}';
   assert.equal(loadPrefs(flaky).arrange, 'v', '存進去之後同一頁的那一份清掉：讀到存檔的');
 });

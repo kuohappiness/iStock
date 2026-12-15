@@ -67,7 +67,7 @@ async function aligned(): Promise<void> {
   const [a, b] = [await chartOf(first()).elementHandle(), await chartOf(second()).elementHandle()];
   await page.waitForFunction(([x, y]) => ['data-slots', 'data-from-time', 'data-to-time'].every((n) => x!.getAttribute(n) && x!.getAttribute(n) === y!.getAttribute(n)), [a, b] as const, { timeout: 10_000 });
 }
-const infoDate = async (k: Locator) => (await k.locator('.kl-info-date').textContent()) ?? '';
+const infoDate = async (k: Locator) => (await k.locator('.kl-ohlc').getAttribute('data-date')) ?? '';
 /** 游標在第一張由右往左移，直到左上角寫的是 date 開頭的那一根（或那一格）；回傳 x。 */
 async function hoverDate(k: Locator, date: string): Promise<number> {
   const box = (await chartOf(k).boundingBox())!;
@@ -236,7 +236,7 @@ test('分 K 照時間對齊：換 5 分兩張一起換，格數一樣，游標�
     // 等第一張的十字線指到那一格（整套一起跑時畫面慢一點），再比兩張寫的時間
     await first().locator('.kl-ohlc[data-pointed="true"]').waitFor();
     await page.waitForFunction(() => {
-      const d = [...document.querySelectorAll('[data-panel="kline"] .kl-info-date')].map((e) => e.textContent);
+      const d = [...document.querySelectorAll('[data-panel="kline"] .kl-ohlc')].map((e) => e.getAttribute('data-date'));
       return d.length === 2 && d[0] === d[1];
     }, undefined, { timeout: 3000 }).catch(() => undefined);
     const [a, b] = [await infoDate(first()), await infoDate(second())];

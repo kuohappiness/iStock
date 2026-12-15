@@ -142,7 +142,7 @@
 .wl-candle [hidden], .wl-spark [hidden] { display: none; }
 .wl-candle[data-empty] *, .wl-spark[data-empty] * { display: none; }
 .wl-ref-tick { stroke: var(--muted); stroke-width: 1; }
-/* 手機：昨收是橫過 K 棒那一格的虛線（每一列同一把 ±10% 的尺） */
+/* 昨收是橫過 K 棒那一格的虛線（每一列同一把 ±10% 的尺；手機與電腦一樣） */
 .wl-ref-tick { stroke-dasharray: 2 2; }
 .wl-wick { stroke-width: 1; }
 .wl-candle[data-dir="up"] .wl-wick { stroke: var(--up); }
@@ -285,6 +285,7 @@
 .wl-note-line { display: block; width: 100%; box-sizing: border-box; margin: var(--space-xs) 0; padding: var(--space-xs) var(--space-sm); border: none; border-radius: var(--radius-sm); background: var(--selected-bg); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
 .wl-note-line[hidden] { display: none; }
 .wl-note-line.empty { background: none; color: var(--muted); padding-left: 0; padding-right: 0; }
+/* 電腦：沒寫過的那一行留空（高度照留），滑鼠移過去（或用 Tab 停上去）才出現「＋ 備註」（草稿 P10） */
 .wl-note-line.empty:not(.wl-note-line-phone) .wl-note-line-text { opacity: 0; }
 .wl-note-line.empty:not(.wl-note-line-phone):is(:hover, :focus-visible) .wl-note-line-text { opacity: 1; }
 /* 手機個股頁（草稿 P09）：價格框右邊一個灰色細框（和價格框一樣粗細、一樣高 56 px），灰字靠左、最多兩行；沒寫過是虛線框「＋ 寫備註」；收起來時留空 */
@@ -395,14 +396,12 @@
 .wl-desk-table .wl-c-vol { color: var(--text); }
 /* 編輯時（直式）：藏起成交以外的數字欄，露出把手與 × */
 .wl.editing:not(.wl-phone):not(.wl-h) .wl-desk-table :is(.wl-c-spark, .wl-c-diff, .wl-c-pct, .wl-c-vol) { display: none; }
-/* 清單下面一行「↑ ↓ 換檔」；排序中右邊「存成這個順序」 */
-.wl-keys { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: 22px; padding: 0 var(--space-sm) 0 var(--space-lg); border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--fs-sm); }
-.wl-keys-hint { display: inline-flex; align-items: center; gap: 5px; }
-.wl-keys kbd { padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; font-size: calc(var(--fs-sm) * 0.92); line-height: 16px; color: var(--muted); }
+/* 清單下面一行：排序中右邊「存成這個順序」；沒在排序時整行不出現 */
+.wl-keys:has(> .wl-sortbar[hidden]) { display: none !important; }
+.wl-keys { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-sm); min-height: 22px; padding: 0 var(--space-sm) 0 var(--space-lg); border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--fs-sm); }
 .wl-keys .wl-sortbar { padding: 0; border: none; }
 .wl-keys .wl-sortbar-text { display: none; }
 .wl-keys .wl-save-sort { min-height: 22px; padding: 0 var(--space-xs); }
-@media (hover: none) { .wl-keys-hint { visibility: hidden; } }
 
 /* ---- 橫式：同一份表格，每一列轉成一欄、左右捲動；群組放左邊一欄（草稿 P06-C 的樣子）---- */
 .wl.wl-h { display: grid; grid-template-columns: 132px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "head auto" "head scroll" "keys scroll"; position: relative; }
@@ -472,6 +471,3 @@
 .wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
-
-/* 草稿 P10：清單最下面「↑ ↓ 換檔」那一行不顯示（鍵盤照樣能換） */
-.wl-keys { display: none; }

@@ -11,9 +11,9 @@
 // - 建圖時把 layout.attributionLogo 設成 false：預設是開的，點了會把網頁的網址送給 TradingView（〈平台事實〉）；
 //   作者與連結放在關於頁（D-004 第 4 點）。圖的外框帶無障礙標籤：商品、週期、是不是還原與根數。
 // - 一根收完之後晚到的成交改的是同一個 start 的那一根（historicalUpdate），不是最後一根（5-6）。
-// - 電腦版（docs/tasks/desktop-layout.md 第 4 段，草稿 P07）：上面是標題列（head.ts：股名、代號、☆、大字成交價、漲跌、昨收，
-//   右邊週期列與「⋯」），下面一行是備註（別的模組的小元件）；圖的左上角第一行是十字線指到那一根的日期、開高低收、漲跌、量，
-//   第二行是線的值；成交量在 K 線下面自己的一格（共用時間軸與十字線，副圖之後也接在下面）；右軸的現價、到價提醒、鈴鐺和手機一樣（tags.ts）。
+// - 電腦版（docs/tasks/desktop-layout.md 第 4 段，草稿 P07；P10 修過）：上面是標題列（head.ts：☆、股名、代號、成交價、漲跌，
+//   右邊週期列與「⋯」），下面一行是備註（別的模組的小元件）；圖的左上角第一行是線的值，游標停在 K 線上時第二行是那一根的
+//   開高低收、漲跌、量（不寫日期）；成交量在 K 線下面自己的一格（共用時間軸與十字線，副圖之後也接在下面）；右軸的現價、到價提醒、鈴鐺和手機一樣（tags.ts）。
 //   「⋯」先放均線設定（指標包做好時清單加在這裡）。
 // - 兩張 K 線比較（電腦版第 5 段）：同一頁的電腦版 K 線都登記在 sync.ts；標題列的連結圖示打開時同步縮放、拖動日期、十字線、週期，
 //   用時間對齊（同步中每張放大家的時間合起來那一串，自己沒有的時間是空的一格）。股名點了換股（pick.ts），挑了就固定看那一檔
@@ -607,8 +607,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     // 手機的個股頁一開始藏著（寬 0）：圖表預設的最大 K 棒間距是寬度的一半，藏著時被夾成 0，顯示後 K 棒擠成一條線，所以手機給固定的上限
     timeScale: { ...timeScaleLock(lockRight), ...(phone ? { maxBarSpacing: PHONE_MAX_BAR_SPACING } : { tickMarkFormatter: (time: Time, kind: number) => (typeof time === 'number' ? tickLabel(time, kind) : null) }) },
     crosshair: { mode: CrosshairMode.Normal },
-    // 電腦版：時間軸寫中文的月（3月），十字線的時間標籤和左上角資訊列同一種寫法（草稿 P07）；手機照舊
-    // 有 K 棒的格子寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）；手機寫日期加時刻（12/14 09:40），日 K 以上只寫日期（press.ts）
+    // 十字線的時間標籤寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）：分 K 寫日期加時刻（12/14 09:40），日 K 以上只寫日期
+    // （press.ts；手機草稿 P09，電腦版 P10 照用）。電腦版時間軸的刻度寫中文的月（3月，tickLabel）
     localization: { timeFormatter: (time: Time) => (typeof time !== 'number' ? String(time) : axisTime(realTime(time), chosen.interval)) },
     // 價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面；電腦版第 4 段起電腦版也一樣）。
     // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動、換股時新的那一檔可能整片在區間外），所以兩版都不讓價格軸被拖；
@@ -640,7 +640,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const legend = document.createElement('div');
   legend.className = 'kl-legend';
   legend.setAttribute('aria-hidden', 'true');
-  // 電腦版：左上角第一行是十字線指到那一根的資訊（info.ts），線的值在第二行；成交量那一格的左上角寫「成交量」與那一根的量
+  // 電腦版：左上角第一行是線的值；游標停在 K 線上時第二行是十字線指到那一根的開高低收（info.ts，不寫日期：日期看時間軸的標籤）；
+  // 成交量那一格的左上角寫「成交量」與那一根的量
   const info = phone ? undefined : document.createElement('div');
   const ohlc = document.createElement('div');
   const volLabel = document.createElement('div');
@@ -651,7 +652,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     ohlc.dataset.testid = 'kline-info';
     volLabel.className = 'kl-vol-label num';
     volLabel.setAttribute('aria-hidden', 'true');
-    info.append(ohlc, legend);
+    info.append(legend, ohlc);
     holder.append(info, volLabel);
   } else holder.append(legend);
   // 手機：長按看那一根（press.ts）；圖表庫的追蹤模式在長按時出十字線，下一次點才收掉，「關閉」直接收
@@ -755,6 +756,19 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   window.addEventListener('pointercancel', onRelease);
   holder.addEventListener('wheel', touched, { passive: true });
   holder.addEventListener('dblclick', touched);
+  // 滾輪、兩指縮放（使用者 2026-12-15，草稿 P10）：畫面看得到最新那一根時，以最新那一根為準、貼住右邊縮放，游標在哪都一樣
+  // （圖表庫的 rightBarStaysOnScroll：縮放時右邊留的空位不變）；拖去看歷史時照圖表庫以游標為中心縮放。
+  // 在圖表庫處理之前（capture）照現在看到的範圍切換；同步中別張照縮放後的範圍跟著（sync.ts）。
+  let anchoredRight = false;
+  const anchorLatest = () => {
+    const range = chart.timeScale().getVisibleLogicalRange();
+    const on = !!range && slotCount > 0 && range.to >= slotCount - 1;
+    if (on === anchoredRight) return;
+    anchoredRight = on;
+    chart.timeScale().applyOptions({ rightBarStaysOnScroll: on });
+  };
+  holder.addEventListener('wheel', anchorLatest, { capture: true, passive: true });
+  holder.addEventListener('touchstart', anchorLatest, { capture: true, passive: true });
   // 游標離開這張：同步中別張的十字線也收起來
   const onLeave = () => { if (member) syncGroup.crosshairMoved(member, undefined); };
   holder.addEventListener('pointerleave', onLeave);
@@ -778,7 +792,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     candles.applyOptions({ upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down });
     slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
     for (const x of extra) x.series.applyOptions({ color: lineColor(c, x.line) });
-    // 手機：十字線在時間軸上的標籤用看起來半透明的重點色（疊在圖的底色上），不要太重（使用者 2026-12-15）
+    // 十字線在時間軸上的標籤用看起來半透明的重點色（疊在圖的底色上），不要太重（使用者 2026-12-15，電腦版照用）
     chart.applyOptions({ crosshair: { vertLine: { labelBackgroundColor: blend(c.accent, c.background, 0.45) } } });
   };
   paint();
@@ -950,7 +964,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const span = (cls: string, text: string) => { const e = document.createElement('span'); e.className = cls; e.textContent = text; return e; };
     if (id && pointedGap !== undefined) {
       // 空的一格：這一檔那個時間沒有交易（暫停交易的日子、那一分鐘沒成交）
-      ohlc.replaceChildren(span('kl-info-date', chartDate(pointedGap, chosen.interval)), span('kl-info-label', '沒有交易'));
+      ohlc.replaceChildren(span('kl-info-label', '沒有交易'));
+      ohlc.dataset.date = chartDate(pointedGap, chosen.interval);
       delete ohlc.dataset.start;
       ohlc.dataset.gap = String(pointedGap);
       ohlc.dataset.pointed = 'true';
@@ -959,9 +974,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       return;
     }
     delete ohlc.dataset.gap;
-    if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; return; }
+    if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
     const x = infoText(bar, at > 0 ? bars[at - 1] : undefined, decimals, chosen.interval, id);
-    const parts: HTMLElement[] = [span('kl-info-date', x.date)];
+    const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {
       const dir = x.change.dir === 'flat' ? '' : ` ${x.change.dir}`;
@@ -971,8 +986,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     }
     parts.push(span('kl-info-label', '量'), span('kl-info-value', x.volume), span('kl-info-label', '張'));
     ohlc.replaceChildren(...parts);
-    // 給測試讀的：寫的是哪一根、是不是十字線指到的（沒指時是最後一根）
+    // 給測試讀的：寫的是哪一根（日期不寫在畫面上）、是不是十字線指到的（沒指時是最後一根）
     ohlc.dataset.start = String(bar.start);
+    ohlc.dataset.date = x.date;
     ohlc.dataset.pointed = String(pointed !== undefined && pointed < bars.length);
     volLabel.textContent = `成交量 ${x.volume}`;
     volLabel.style.top = `${chart.paneSize(0).height + 4}px`;

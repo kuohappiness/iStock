@@ -9,7 +9,7 @@ import { mountPanel } from './host.ts';
 import { createPhonePanes } from './phone-panes.ts';
 import { createSwitchBar } from './switch-bar.ts';
 import { attachSwipeBack } from './swipe-back.ts';
-import { onPhonePrefs, phoneTrades } from '../phone-prefs.ts';
+import { onTradesPref, showTrades } from '../trades-pref.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
 
@@ -100,7 +100,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   // 逐筆：只在設定頁打開時才掛（預設關；關著時個股頁完全不顯示、下層沒有這個分頁）
   let trades: { panel: MountedPanel; tab: { label: string; body: HTMLElement } } | undefined;
   const syncTrades = () => {
-    if (phoneTrades() === !!trades) return;
+    if (showTrades() === !!trades) return;
     if (trades) {
       trades.panel.dispose();
       mounted.splice(mounted.indexOf(trades.panel), 1);
@@ -113,7 +113,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     panes.setLower([...lowerTabs, trades.tab]);
   };
   syncTrades();
-  const offPrefs = onPhonePrefs(syncTrades);
+  const offPrefs = onTradesPref(syncTrades);
   const switchBar = createSwitchBar(deps);
   stock.append(switchBar.element);
   slot(alerts, 'alerts', 'phone-alerts-panel');

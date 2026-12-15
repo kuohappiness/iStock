@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { addDays, addTicks, changeLevel, localTextToMicros, tickRule } from '@istock/model';
 import type { AlertChange, AlertCommand, AlertEvent, AlertResult, Instrument, Trade } from '@istock/model';
 import { createAlertService } from '../src/core/alerts.ts';
-import type { AlertNotifier, AlertPayload, AlertService } from '../src/core/alerts.ts';
+import type { AlertNotifier, AlertPayload, AlertService, AlertServiceOptions } from '../src/core/alerts.ts';
 import { createLogger } from '../src/core/log.ts';
 import type { Logger } from '../src/core/log.ts';
 import { FormatTooNewError } from '../src/storage/format.ts';
@@ -74,6 +74,7 @@ const OK = { sent: true, devices: [{ deviceId: 'dev1', sent: true }] };
 interface OpenOptions {
   market?: ReturnType<typeof fakeMarket>; clock?: { now: number }; notifier?: AlertNotifier; log?: Logger; start?: boolean;
   quota?: number; pushDevices?: number; onInstruments?: (list: string[]) => void;
+  backfill?: AlertServiceOptions['backfill'];
 }
 
 async function open(dir: string, options: OpenOptions = {}): Promise<Harness> {
@@ -88,6 +89,7 @@ async function open(dir: string, options: OpenOptions = {}): Promise<Harness> {
     storage, market: market.market, systemNow: () => clock.now, log: options.log,
     ...(options.quota === undefined ? {} : { quota: () => options.quota! }),
     ...(options.onInstruments ? { onInstruments: options.onInstruments } : {}),
+    ...(options.backfill ? { backfill: options.backfill } : {}),
   });
   const sent: AlertPayload[] = [];
   const changes: AlertChange[] = [];
@@ -113,7 +115,7 @@ async function open(dir: string, options: OpenOptions = {}): Promise<Harness> {
   };
 }
 
-const create = (alertId: string, condition: 'price.gte' | 'price.lte' | 'change.gte' | 'change.lte', value: number, extra: { daily?: boolean; ifMet?: boolean } = {}): AlertCommand =>
+const create = (alertId: string, condition: 'price.gte' | 'price.lte' | 'change.gte' | 'change.lte' | 'day.low' | 'day.high', value: number, extra: { daily?: boolean; ifMet?: boolean } = {}): AlertCommand =>
   ({ op: 'create', alertId, instrument: ID, condition, value, daily: extra.daily ?? false, ...(extra.ifMet === undefined ? {} : { ifMet: extra.ifMet }) });
 
 /** 觸發過的（同一筆紀錄寫好時推一次、推播有結果時再推一次，照 id 算一次）。 */
@@ -158,6 +160,260 @@ test('B1-4-1 三種條件各在對的那一筆觸發；試撮、零股不算；�
   h.market.state.last = undefined;
   h.alerts.onDay(DAY2);
   assert.equal(h.alerts.list().find((a) => a.id === 'cwait')?.level, 4080);
+});
+
+test('破當日低、過當日高（草稿 P10）：盤中設定照當天的最低、最高；比它更低、更高的那一筆才觸發，碰到一樣的不算；不用填價位', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  h.trade(5000, '09:00:00');
+  h.trade(4950, '09:01:00');
+  h.trade(5080, '09:02:00');
+  // 價位要是 0（不用填）；填了別的拒絕
+  assert.deepEqual(await h.command(create('bad', 'day.low', 4900)), { ok: false, code: 'badValue' });
+  const low = await h.command(create('low', 'day.low', 0));
+  assert.ok(low.ok && low.alert?.level === 4949 && low.alert.side === 'pending', JSON.stringify(low));
+  const high = await h.command(create('high', 'day.high', 0));
+  assert.ok(high.ok && high.alert?.level === 5081 && high.alert.side === 'pending', JSON.stringify(high));
+  h.trade(4950, '09:03:00'); // 碰到最低，沒破
+  h.trade(5080, '09:04:00'); // 碰到最高，沒過
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+  h.trade(4945, '09:05:00'); // 破當日低
+  h.trade(5090, '09:06:00'); // 過當日高
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4945', 'high@5090']);
+  assert.match(h.sent[0]!.body, /^破當日低（49\.50），成交 49\.45/);
+  assert.match(h.sent[1]!.body, /^過當日高（50\.80），成交 50\.90/);
+});
+
+test('破當日低（每天重新啟用）：開盤前設定等第一筆成交定最低，那一筆不觸發；換日後照新的一天重新等', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  const low = await h.command(create('low', 'day.low', 0, { daily: true }));
+  assert.ok(low.ok && low.alert?.level === undefined && low.alert?.side === 'unknown' && low.notes.includes('waitingOpen'), JSON.stringify(low));
+  h.trade(5000, '09:00:00'); // 第一筆：定出最低 50.00，不觸發
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4999);
+  h.trade(4990, '09:01:00'); // 破
+  h.trade(4980, '09:02:00'); // 同一天只響一次
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4990']);
+  // 換日：價位拿掉，等新的一天第一筆
+  h.market.newDay(DAY2, 4980);
+  h.alerts.onDay(DAY2);
+  const next = h.alerts.list().find((a) => a.id === 'low');
+  assert.ok(next?.enabled && next.level === undefined && next.side === 'unknown', JSON.stringify(next));
+  h.trade(4800, '09:00:00');
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4799);
+  h.trade(4790, '09:00:10');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4990', 'low@4790']);
+});
+
+test('破當日低：設定時快照的最低是舊的（半小時前刷新的）：查一次新的快照，最低更低就改用新的價位', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const queried: string[][] = [];
+  // 查快照：真正的最低其實是 49.00（快照刷新之後、訂到即時之前的那一段）
+  const backfill = async (ids: string[]) => {
+    queried.push(ids);
+    market.state.low = 4900;
+    return { fresh: new Map(ids.map((id) => [id, at('09:03:00')])), answered: new Set(ids) };
+  };
+  const h = await open(dir, { market, backfill });
+  h.trade(5000, '09:00:00');
+  h.trade(4950, '09:01:00');
+  const low = await h.command(create('low', 'day.low', 0));
+  assert.ok(low.ok && low.alert?.level === 4949, JSON.stringify(low));
+  await h.alerts.idle();
+  assert.deepEqual(queried, [[ID]]);
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4899);
+  h.trade(4920, '09:04:00'); // 比舊的最低低、比真正的最低高：不算破
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+  h.trade(4890, '09:05:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4890']);
+  assert.match(h.sent[0]!.body, /^破當日低（49\.00），成交 48\.90/);
+});
+
+test('破當日低：查新快照的途中到的成交不判斷（照舊的最低會誤響）；同一檔別條早就設好的不跟著改', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const waiting: (() => void)[] = [];
+  let trueLow: number | undefined;
+  const backfill = (ids: string[]) => new Promise<{ fresh: Map<string, number>; answered: Set<string> }>((resolve) => {
+    waiting.push(() => {
+      if (trueLow !== undefined) market.state.low = Math.min(market.state.low ?? trueLow, trueLow);
+      resolve({ fresh: new Map(ids.map((id) => [id, at('09:03:00')])), answered: new Set(ids) });
+    });
+  });
+  const h = await open(dir, { market, backfill });
+  h.trade(5000, '09:00:00');
+  // 舊的那一條：查回來沒有更低的，照 49.99 開始判斷
+  assert.ok((await h.command(create('old', 'day.low', 0))).ok);
+  waiting.shift()!();
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'old')?.level, 4999);
+  // 新的一條：快照的最低是舊的（真正的最低 49.00）。查回來之前到一筆 49.50：不判斷
+  trueLow = 4900;
+  const low = await h.command(create('low', 'day.low', 0));
+  assert.ok(low.ok && low.alert?.level === 4999, JSON.stringify(low));
+  h.trade(4950, '09:01:00');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(fired(h), ['old@4950'], '舊的那一條照常判斷；新的那一條還在查');
+  waiting.shift()!();
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4899);
+  h.trade(4920, '09:02:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['old@4950']);
+  h.trade(4890, '09:03:00');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['old@4950', 'low@4890']);
+  // 另一條（過當日高）去查快照：同一檔別條（every 每天重新啟用的破當日低）不跟著改
+  assert.ok((await h.command(create('daily', 'day.low', 0, { daily: true }))).ok);
+  waiting.shift()!();
+  await h.alerts.idle();
+  const before = h.alerts.list().find((a) => a.id === 'daily')?.level;
+  market.state.low = 4800; // 快照看得到更低（還沒判斷到）
+  assert.ok((await h.command(create('high', 'day.high', 0))).ok);
+  waiting.shift()!();
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'daily')?.level, before);
+});
+
+test('破當日低：查詢途中真的破了又彈回：查回來的最低就是那一筆，用那一筆觸發；查不到時也照那一筆判斷', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const waiting: ((ok: boolean) => void)[] = [];
+  const backfill = (ids: string[]) => new Promise<{ fresh: Map<string, number>; answered: Set<string> } | undefined>((resolve) => {
+    waiting.push((ok) => resolve(ok ? { fresh: new Map(ids.map((id) => [id, at('09:03:00')])), answered: new Set(ids) } : undefined));
+  });
+  const h = await open(dir, { market, backfill });
+  h.trade(5000, '09:00:00');
+  assert.ok((await h.command(create('a', 'day.low', 0))).ok);
+  h.trade(4950, '09:01:00'); // 查詢途中破了
+  h.trade(5010, '09:01:10'); // 又彈回
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(fired(h), []);
+  waiting.shift()!(true);
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@4950']);
+  // 查不到（失敗、預算不夠）：查詢途中那一筆越過價位照樣觸發
+  assert.ok((await h.command(create('b', 'day.high', 0))).ok);
+  assert.equal(h.alerts.list().find((a) => a.id === 'b')?.level, 5011);
+  h.trade(5020, '09:02:00');
+  h.trade(5000, '09:02:10');
+  waiting.shift()!(false);
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@4950', 'b@5020']);
+});
+
+test('破當日低：同一條查詢途中停用又重新啟用：先回來的那一次不放開，等後來那一次', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const waiting: ((ok: boolean) => void)[] = [];
+  const backfill = (ids: string[]) => new Promise<{ fresh: Map<string, number>; answered: Set<string> } | undefined>((resolve) => {
+    waiting.push((ok) => resolve(ok ? { fresh: new Map(ids.map((id) => [id, at('09:03:00')])), answered: new Set(ids) } : undefined));
+  });
+  const h = await open(dir, { market, backfill });
+  h.trade(5000, '09:00:00');
+  assert.ok((await h.command(create('a', 'day.low', 0))).ok);
+  assert.ok((await h.command({ op: 'update', alertId: 'a', revision: 0, enabled: false })).ok);
+  assert.ok((await h.command({ op: 'update', alertId: 'a', revision: 1, enabled: true })).ok);
+  assert.equal(waiting.length, 2);
+  waiting.shift()!(false); // 第一次查詢回來（查不到）
+  await new Promise((r) => setTimeout(r, 20)); // 不用 idle()：它會等第二次查詢
+  h.trade(4990, '09:01:00'); // 第二次還沒回來：不判斷、只記著
+  h.trade(5000, '09:01:10');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(fired(h), []);
+  waiting.shift()!(true);
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['a@4990']);
+});
+
+test('破當日低：還在等第一筆時查快照失敗，用手上的快照（查詢期間的成交）定價位，下一筆照常判斷', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const waiting: (() => void)[] = [];
+  const backfill = () => new Promise<undefined>((resolve) => { waiting.push(() => resolve(undefined)); });
+  const h = await open(dir, { market, backfill });
+  const low = await h.command(create('low', 'day.low', 0));
+  assert.ok(low.ok && low.alert?.level === undefined, JSON.stringify(low));
+  h.trade(5000, '09:00:00'); // 查詢期間的第一筆
+  waiting.shift()!();
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4999);
+  h.trade(4950, '09:00:30');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4950']);
+});
+
+test('破當日低：設定時手上的快照還沒有今天的成交（還沒刷新），查快照有成交就馬上定價位', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const backfill = async (ids: string[]) => {
+    Object.assign(market.state, { last: 5010, high: 5030, low: 5000 });
+    return { fresh: new Map(ids.map((id) => [id, at('09:01:00')])), answered: new Set(ids) };
+  };
+  const h = await open(dir, { market, backfill });
+  h.clock.now = at('09:01:00');
+  const low = await h.command(create('low', 'day.low', 0));
+  assert.ok(low.ok && low.alert?.level === undefined && low.notes.includes('waitingOpen'), JSON.stringify(low));
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4999);
+  h.trade(4990, '09:01:30'); // 真的破了 50.00
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4990']);
+});
+
+test('破當日低（等第一筆）：看到的第一筆不是今天第一筆（斷線、睡著跨過開盤）時查一次快照對價位', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  const backfill = async (ids: string[]) => {
+    market.state.low = 4900;
+    return { fresh: new Map(ids.map((id) => [id, at('09:10:00')])), answered: new Set(ids) };
+  };
+  const h = await open(dir, { market, backfill });
+  assert.ok((await h.command(create('low', 'day.low', 0, { daily: true }))).ok);
+  h.trade(4950, '09:10:00', { cumVolume: 5000 });
+  await h.alerts.idle();
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4899);
+  h.trade(4920, '09:10:05');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+});
+
+test('破當日低：開盤時成交沒照順序到，比定價位那一筆還早的晚到成交不觸發', async (t) => {
+  const dir = tempDir(t);
+  const h = await open(dir);
+  assert.ok((await h.command(create('low', 'day.low', 0, { daily: true }))).ok);
+  h.trade(5000, '09:00:05'); // 先到：定出最低 50.00
+  assert.equal(h.alerts.list().find((a) => a.id === 'low')?.level, 4999);
+  h.trade(4990, '09:00:01'); // 晚到、時間比較早：算在定價位之前
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), []);
+  h.trade(4985, '09:00:10');
+  await h.alerts.idle();
+  assert.deepEqual(fired(h), ['low@4985']);
+});
+
+test('過當日高：只有快照（不是即時）時，快照有今天的成交就定價位；之後快照的最高更高就觸發', async (t) => {
+  const dir = tempDir(t);
+  const market = fakeMarket();
+  market.state.mode = 'snapshot';
+  const h = await open(dir, { market });
+  assert.ok((await h.command(create('high', 'day.high', 0))).ok);
+  Object.assign(market.state, { last: 5000, high: 5020, low: 4990 });
+  h.clock.now = at('09:05:00');
+  h.alerts.onSnapshots();
+  assert.equal(h.alerts.list().find((a) => a.id === 'high')?.level, 5021);
+  Object.assign(market.state, { last: 5010, high: 5050 });
+  h.clock.now = at('09:06:00');
+  h.alerts.onSnapshots();
+  await h.alerts.idle();
+  assert.deepEqual([...new Set(h.events.filter((e) => e.kind === 'trigger').map((e) => e.alertId))], ['high']);
 });
 
 test('B1-4-2 ① 盤中設定、當下已經成立：先問；設了要離開再回來才觸發', async (t) => {

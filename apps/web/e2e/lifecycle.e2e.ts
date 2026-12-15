@@ -62,7 +62,10 @@ test('準備：配對、加自選股、看過 A001 與 A002 的日 K（存進 In
 });
 
 test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () => {
-  // 逐筆疊在左下那組分頁裡（docs/tasks/desktop-layout.md 第 1 段）：點標籤才看得到
+  // 逐筆預設不顯示（草稿 P10）：設定頁打勾，疊進左下那組分頁；點標籤才看得到
+  await page.goto('/#/settings');
+  await page.locator('[data-testid="show-trades"]').setChecked(true);
+  await page.goto('/#/');
   await showTab(page, '逐筆');
   await panel(page, 'trades').locator('tbody tr[data-ts]').first().waitFor({ timeout: 15_000 });
   await server.stop();

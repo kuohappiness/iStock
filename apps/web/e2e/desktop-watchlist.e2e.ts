@@ -90,14 +90,15 @@ test('DL-3-1 1536×864 的自選股和 P07 一樣：K 棒、股名（不帶代�
   const panel = await box(page, 'watchlist');
   assert.ok(near(panel.width, 256, 2), `左欄 256（${panel.width}）`);
   assert.ok(await wl().locator('.wl-scroll').evaluate((s) => s.scrollWidth <= s.clientWidth + 1), '不用左右捲');
-  // 群組一行：選著的那一組名稱後面寫檔數；＋、⋯；平常沒有「編輯」、加入的輸入框
+  // 群組一行：名稱後面不寫檔數（草稿 P10）；選中的只變色、不加底線；＋、⋯；平常沒有「編輯」、加入的輸入框
   const tab = wl().locator('.wl-tabs [aria-selected="true"]');
-  assert.equal(await tab.evaluate((t) => getComputedStyle(t, '::after').content), '"8" / ""', '檔數畫在名稱後面、不算進名字');
+  assert.equal(await tab.evaluate((t) => getComputedStyle(t, '::after').content), 'none', '不寫檔數');
+  assert.equal(await tab.evaluate((t) => getComputedStyle(t).boxShadow), 'none', '選中的不加底線');
   assert.equal(await tab.getAttribute('aria-label') ?? await tab.textContent(), '自選股', '分頁的名字只有群組名稱');
   assert.ok(await wl().locator('.wl-plus').isVisible() && await wl().locator('.wl-more').isVisible(), '＋、⋯');
   assert.equal(await wl().locator('.wl-add').isVisible(), false, '平常沒有加入的輸入框（從頂端的搜尋加入）');
   assert.equal(await wl().locator('.wl-edit').isVisible(), false, '平常沒有「編輯」');
-  assert.deepEqual(await visibleTexts(wl().locator('.wl-keys-hint')), ['↑↓換檔'], '下面一行「↑ ↓ 換檔」');
+  assert.equal(await wl().locator('.wl-keys').isVisible(), false, '沒在排序時清單下面沒有那一行（不寫「↑ ↓ 換檔」，草稿 P10）');
 });
 
 test('第 3 段第 1 點：「⋯」打開走勢簡圖、漲跌、量；設定存在這台裝置上，重新整理後還在；關掉回到三欄', async () => {
@@ -107,7 +108,7 @@ test('第 3 段第 1 點：「⋯」打開走勢簡圖、漲跌、量；設定�
   // 走勢簡圖有畫（今天的分時或之後的報價接上的點）；欄多了股名照樣看得到，放不下就左右捲
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="watchlist"] svg.wl-spark')].some((s) => !s.hasAttribute('data-empty') && !!s.querySelector('polyline')?.getAttribute('points')), undefined, { timeout: 15_000 });
   assert.ok((await wl().locator('tbody tr td.wl-name').first().boundingBox())!.width >= 108, '股名至少 110 px');
-  assert.deepEqual(JSON.parse((await page.evaluate((k) => localStorage.getItem(k), PREFS))!), { v: 1, arrange: 'v', spark: true, diff: false, volume: true });
+  assert.deepEqual(JSON.parse((await page.evaluate((k) => localStorage.getItem(k), PREFS))!), { v: 1, arrange: 'v', spark: true, diff: false, volume: true, note: true });
   await reload(page);
   assert.deepEqual(await visibleTexts(wl().locator('thead th')), ['股名', '走勢', '成交', '幅度', '量'], '重新整理後還在');
   await deskPref(page, wl(), { column: 'spark' });
@@ -538,7 +539,7 @@ test('橫式右下那組分成上下兩塊：視窗變大、重新整理，兩�
   await deskPref(page, wl(), { arrange: 'h' });
   await waitArrange(true);
   try {
-    // 把右下那組（今日走勢、五檔、逐筆、到價提醒）拆成上下兩塊，直接寫進存的版面
+    // 把右下那組（今日走勢、五檔、分價、到價提醒）拆成上下兩塊，直接寫進存的版面
     await page.evaluate((key) => {
       type Node = { type: string; data: unknown; size: number };
       const saved = JSON.parse(localStorage.getItem(key)!);
@@ -559,7 +560,7 @@ test('橫式右下那組分成上下兩塊：視窗變大、重新整理，兩�
     }, STORE);
     await reload(page);
     await waitArrange(true);
-    const sizes = async () => ({ top: await box(page, 'intraday'), bottom: await box(page, 'trades'), k: await box(page, 'kline') });
+    const sizes = async () => ({ top: await box(page, 'intraday'), bottom: await box(page, 'price-volume'), k: await box(page, 'kline') });
     const first = await sizes();
     assert.ok(first.bottom.y > first.top.y + 40 && near(first.top.x, first.bottom.x, 2), `拆成上下兩塊（${Math.round(first.top.y)}、${Math.round(first.bottom.y)}）`);
     const check = async (what: string) => {

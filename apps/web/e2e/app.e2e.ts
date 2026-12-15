@@ -42,6 +42,18 @@ const waitLabel = async (pattern: RegExp, link = 'A') => {
   return (await klineLabel(page, link))!;
 };
 
+/** 設定頁〈逐筆〉打勾或取消，回到看盤頁；打勾時點那個分頁（加進來時不搶走正在看的那一頁，沒選到的分頁不畫內容）。 */
+async function setTrades(on: boolean): Promise<void> {
+  await page.goto('/#/settings');
+  await page.locator('[data-testid="show-trades"]').setChecked(on);
+  await page.goto('/#/');
+  if (on) {
+    await page.locator('.dv-tab', { hasText: '逐筆' }).click();
+    await panel('trades').waitFor({ state: 'attached' });
+  }
+  else await page.waitForFunction(() => !document.querySelector('[data-panel="trades"]'));
+}
+
 test('5-1 沒配對時出現配對頁；配對後出現預設的版面', async () => {
   ({ context, page, errors } = await pairedPage(browser, server, DESKTOP));
   page.on('websocket', (ws) => ws.on('framereceived', (f) => {
@@ -55,6 +67,8 @@ test('5-1 沒配對時出現配對頁；配對後出現預設的版面', async (
   // 後面的測試要用報價 A、報價 B：在編輯版面加進來（預設版面沒有）
   await addDesktopPanel(page, 'quote', 'A');
   await addDesktopPanel(page, 'quote', 'B');
+  // 逐筆預設不顯示（草稿 P10）：設定頁打勾，左下那組分頁多一個「逐筆」
+  await setTrades(true);
 });
 
 test('5-2 自選股 100 檔在跳動；行情時鐘停住後，每一列和伺服器的快照或那一刻的成交一樣', async () => {
@@ -295,12 +309,13 @@ test('5-9 資料是不是活的：來源斷線時上方顯示、價格變灰；�
 });
 
 test('5-12 沒打開的面板不下載它的程式；打開後才有', async () => {
-  // 關掉逐筆面板（編輯版面才關得掉），重新載入：網路紀錄裡沒有 mod-trades
+  // 關掉逐筆面板（編輯版面才關得掉；等於在設定頁關掉，草稿 P10），重新載入：網路紀錄裡沒有 mod-trades
   await page.locator('.layout-lock').click();
   await page.locator('.dv-tab', { hasText: '逐筆' }).hover();
   await page.locator('.dv-tab', { hasText: '逐筆' }).locator('.dv-default-tab-action').click();
   await page.locator('.layout-lock').click();
   await page.waitForFunction(() => !document.querySelector('[data-panel="trades"]'));
+  assert.equal(await page.evaluate(() => localStorage.getItem('istock.phone.trades')), null, '關掉逐筆面板＝設定頁的逐筆關掉');
   const urls: string[] = [];
   const onRequest = (r: { url(): string }) => urls.push(r.url());
   page.on('request', onRequest);
@@ -309,7 +324,7 @@ test('5-12 沒打開的面板不下載它的程式；打開後才有', async () 
   await page.waitForTimeout(1000);
   assert.ok(!urls.some((u) => /mod-trades/.test(u)), '逐筆的模組沒有下載');
   assert.ok(urls.some((u) => /mod-kline-chart/.test(u)));
-  await addDesktopPanel(page, 'trades');
+  await setTrades(true);
   page.off('request', onRequest);
   assert.ok(urls.some((u) => /mod-trades/.test(u)), '打開後才下載');
 });

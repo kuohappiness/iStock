@@ -104,13 +104,38 @@ test('報價面板的「設提醒」：預設填目前的成交價，＋ − 一
   }
 });
 
+test('破當日低（草稿 P10）：不用填價位（那一行藏起來），底下寫今天到現在的最低；設好的提醒面板寫「破當日低（最低）」，刪掉回到原本的', async () => {
+  const count = await items().count();
+  await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A003"]').click({ button: 'right' });
+  await page.locator('.wl-menu .wl-menu-alert').click();
+  await editor().waitFor({ state: 'visible' });
+  await editor().locator('.ae-choices [data-condition="day.low"]').click();
+  assert.equal(await editor().locator('.ae-value-row').isVisible(), false, '不用填價位');
+  const low = /今天到現在的最低 (\d+\.\d\d)/.exec(await editor().locator('.ae-derived').textContent() ?? '')?.[1];
+  assert.ok(low, await editor().locator('.ae-derived').textContent() ?? '');
+  await submit();
+  await editor().waitFor({ state: 'hidden' });
+  const made = items().filter({ hasText: '破當日低' });
+  await made.waitFor();
+  assert.match(await made.textContent() ?? '', /A003.*破當日低（\d+\.\d\d）/);
+  const remove = made.locator('.al-delete');
+  await remove.click();
+  await page.waitForTimeout(400);
+  await remove.click();
+  await page.waitForFunction((n) => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === n, count);
+});
+
 test('自選股的列按右鍵：選單的「設提醒」打開那一檔的視窗；漲跌幅換算今天的價位', async () => {
   await page.locator('[data-panel="watchlist"][data-link="A"] tr[data-instrument="SIM:A002"]').click({ button: 'right' });
   await page.locator('.wl-menu').waitFor({ state: 'visible' });
   await page.locator('.wl-menu .wl-menu-alert').click();
   await editor().waitFor({ state: 'visible' });
   assert.match(await editor().locator('.ae-title').textContent() ?? '', /設提醒：A002/);
-  await editor().locator('.ae-condition').selectOption('change.lte');
+  // 電腦版：條件是一排按鈕，照這個順序與寫法（草稿 P10）；手機才是下拉選單
+  assert.deepEqual(await editor().locator('.ae-choices button').allTextContents(), ['成交價 ≤', '成交價 ≥', '跌幅 ≤ −%', '漲幅 ≥ %', '破當日低', '過當日高']);
+  assert.equal(await editor().locator('.ae-condition').count(), 0, '電腦版沒有下拉選單');
+  await editor().locator('.ae-choices [data-condition="change.lte"]').click();
+  assert.equal(await editor().locator('.ae-choices [aria-checked="true"]').textContent(), '跌幅 ≤ −%');
   assert.equal(await editor().locator('.ae-value').inputValue(), '3');
   assert.equal(await editor().locator('.ae-value').getAttribute('aria-label'), '漲跌幅（%）');
   assert.equal(await editor().locator('.ae-step').first().getAttribute('aria-label'), '少 0.5%');
@@ -149,7 +174,7 @@ test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗�
   // 換條件的種類：設一條新的、刪掉舊的，清單還是兩條
   await items().nth(1).locator('.al-edit').click();
   await editor().waitFor({ state: 'visible' });
-  await editor().locator('.ae-condition').selectOption('change.gte');
+  await editor().locator('.ae-choices [data-condition="change.gte"]').click();
   await submit();
   await editor().waitFor({ state: 'hidden' });
   await waitItem(1, /A002.*漲幅到 \+3%/);

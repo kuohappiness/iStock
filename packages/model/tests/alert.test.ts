@@ -2,7 +2,7 @@
 // 預期值都是手算寫死的（升降單位照證交所的表：10～50 元 0.05、50～100 元 0.1、100～500 元 0.5）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alertTag, alignPrice, changeLevel, countsForAlert, formatBp, localTextToMicros, reached, step, TICK_RULES, unreachableToday } from '../src/index.ts';
+import { alertTag, alignPrice, changeLevel, countsForAlert, describeCondition, extremeLevel, formatBp, isDailyLevelCondition, isUpCondition, localTextToMicros, reached, shownLevel, step, TICK_RULES, unreachableToday } from '../src/index.ts';
 
 const stock = TICK_RULES['tw-stock']!;
 const etf = TICK_RULES['tw-etf']!;
@@ -79,4 +79,23 @@ test('今天碰不到：價位超出漲跌停；tag 與漲跌幅的寫法', () =
   assert.equal(formatBp(300), '3%');
   assert.equal(formatBp(250), '2.5%');
   assert.equal(formatBp(1), '0.01%');
+});
+
+test('破當日低、過當日高（草稿 P10）：價位是最低減一、最高加一，比它低、高才算到；每天重算；寫給人看的寫當天的最低、最高', () => {
+  assert.equal(extremeLevel('day.low', 4950), 4949);
+  assert.equal(extremeLevel('day.high', 5080), 5081);
+  assert.equal(isUpCondition('day.high'), true);
+  assert.equal(isUpCondition('day.low'), false);
+  assert.equal(isDailyLevelCondition('day.low') && isDailyLevelCondition('change.gte') && !isDailyLevelCondition('price.gte'), true);
+  assert.equal(reached('day.low', 4949, 4950), false, '碰到最低不算');
+  assert.equal(reached('day.low', 4949, 4945), true);
+  assert.equal(reached('day.high', 5081, 5080), false);
+  assert.equal(describeCondition({ condition: 'day.low', value: 0 }, 2, 4949), '破當日低（49.50）');
+  assert.equal(describeCondition({ condition: 'day.high', value: 0 }, 2), '過當日高');
+  // 畫在圖上、寫在清單上的價位寫當天的最低、最高
+  assert.equal(shownLevel('day.low', 4949), 4950);
+  assert.equal(shownLevel('day.high', 5081), 5080);
+  assert.equal(shownLevel('price.gte', 5100), 5100);
+  // 最高已經是漲停：今天碰不到
+  assert.equal(unreachableToday('day.high', extremeLevel('day.high', 5500), { limitUp: 5500 }), true);
 });
