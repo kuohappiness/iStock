@@ -341,7 +341,7 @@ test('3-12 換日後參考價還是前一天的：換日時請來源重新登入
   let calls = 0;
   let reloginsM = 0;
   m.sim.instruments = async () => { calls++; const r = await realM(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
-  m.sim.relogin = () => { reloginsM++; if (reloginsM === 2) throw new Error('boom'); return reloginsM >= 3; };
+  m.sim.relogin = () => { reloginsM++; if (reloginsM <= 2) throw new Error('boom'); return true; };
   await m.advance(at('08:00:01', '2026-12-02'), 60_000_000);
   await m.settle();
   assert.equal(reloginsM, 1);
@@ -426,8 +426,11 @@ test('3-12 換日時查不到清單、今天的參考價換到一半、或來源
   };
   l.sim.relogin = () => { reloginsL++; return true; };
   await l.advance(at('08:00:01', '2026-12-02'), 60_000_000);
-  await l.advance(at('08:50:30', '2026-12-02'), 10_000_000);
-  assert.ok(await l.waitFor(() => missedL.includes(5)));
+  // 一次重查等一次查完（機器慢時才不會一路順延）。
+  for (const k of [1, 2, 3, 4, 5]) {
+    await l.advance(at(`08:${k}0:30`, '2026-12-02'), 10_000_000);
+    assert.ok(await l.waitFor(() => missedL.includes(k)), `第 ${k} 次`);
+  }
   failL = false;
   await l.advance(at('09:00:30', '2026-12-02'), 10_000_000);
   assert.ok(await l.waitFor(() => missedL.includes(6)));

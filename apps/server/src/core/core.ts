@@ -66,7 +66,7 @@ const INSTRUMENTS_RETRY_MS = 30_000;
 const INSTRUMENTS_RETRY_MAX_MS = 300_000;
 /**
  * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：基準機上一直登入著的 shioaji 💡 沒有自己換，重新登入才拿到，〈平台事實〉）：
- * 換日時請轉接器重新登入一次（relogin，一天成功一次），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
+ * 開盤前請轉接器重新登入一次（relogin，一天成功一次，條件見 askRelogin），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
  * （一天最多十幾次，每次照清單的流量記帳）。
  */
 const REFERENCES_RETRY_MS = 10 * 60_000;
