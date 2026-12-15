@@ -15,7 +15,7 @@ import { Links } from './links.ts';
 import { groupTypes, indicatorList, loadGroup, loadIndicator } from './modules.ts';
 import { PerfRecorder } from './perf/recorder.ts';
 import { resubscribeIfKeyChanged } from './push.ts';
-import { APPEARANCE_KEY, setPhoneLayout } from './theme.ts';
+import { APPEARANCE_KEY } from './theme.ts';
 import App from './ui/App.svelte';
 import Pair from './ui/Pair.svelte';
 import { watchForUpdates } from './update.ts';
@@ -111,7 +111,6 @@ export async function boot(target: HTMLElement): Promise<void> {
     onBegin: (instrument, input) => { void recorder.begin(instrument, input); },
   });
   const phone = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`).matches;
-  setPhoneLayout(phone);
   const nav = new BoardNav();
   mount(App, { target, props: { center, recorder, links, phone, nav } });
   await center.start();

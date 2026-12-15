@@ -65,11 +65,18 @@ export interface QuoteState {
   streamed: boolean;
   trial: boolean;
   book: Book | undefined;
+  /** 開 App 先畫的、上次存在裝置上的那一份（boot.ts）：不算即時；伺服器的快照一到就整份換掉，不比時間新舊。 */
+  cached: boolean;
+  /**
+   * 先畫的那一份之後、伺服器的快照之前先到了成交：只有成交價（與累計量），今天的開高低不完整，不組 K 棒；快照一到就補齊
+   * （PR #234 獨立查核 3）。
+   */
+  partial: boolean;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined,
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false, partial: false,
 });
 
 /**
@@ -80,10 +87,14 @@ export function freshSnapshot(subscribed: StreamPosition | undefined, generation
   return !(subscribed && seq !== undefined && subscribed.generation === generation && seq <= subscribed.seq);
 }
 
-/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
+/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補；手上是開 App 先畫的那一份時一律換掉）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
-  if (q.dataTs !== undefined && s.ts < q.dataTs) {
-    if (q.referencePrice === undefined) { q.referencePrice = s.referencePrice; return true; }
+  // 只有成交價的那一份（先畫的之後先到了成交）：同一天或之後的快照整份換上，比成交舊也換（開高低量以快照為準）。成交價會短暫回到
+  // 快照的，下一筆成交或伺服器推來的快照就跟上；不在裝置上重播成交（對不準快照涵蓋到哪一筆；PR #234 第 4 輪）。前一天的不用。
+  if (q.partial && q.day !== undefined && s.tradingDay < q.day) return false;
+  if (!q.cached && !q.partial && q.dataTs !== undefined && s.ts < q.dataTs) {
+    // 換日時清掉的參考價不讓前一天的快照補回來（第 4 輪）
+    if (q.referencePrice === undefined && s.tradingDay === q.day) { q.referencePrice = s.referencePrice; return true; }
     return false;
   }
   q.referencePrice = s.referencePrice;
@@ -97,28 +108,48 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.dataTs = s.ts;
   q.fromSnapshot = true;
   q.trial = false;
+  q.cached = false;
+  q.partial = false;
   return true;
+}
+
+/** 一筆真的成交（不是試撮）接進今天的開高低收量。 */
+function addToDay(q: QuoteState, t: Trade): void {
+  q.close = t.price;
+  q.open ??= t.price;
+  q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
+  q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);
+  q.volume = t.cumVolume ?? (q.volume ?? 0) + t.size;
 }
 
 /** 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。 */
 export function applyTrade(q: QuoteState, t: Trade): boolean {
+  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
+  if (q.cached) {
+    // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
+    if (q.day !== day) q.referencePrice = undefined;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true;
+  }
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
   q.fromSnapshot = false;
-  // 新的一天的第一筆（含試撮）：昨天的開高低收量不接著用（台股沒有夜盤，成交時間的日期就是交易日）
-  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
+  // 新的一天的第一筆（含試撮）：昨天的開高低收量與參考價都不接著用，等新的一天的快照（台股沒有夜盤，成交時間的日期就是交易日；第 3 輪）
   if (q.day !== day) {
+    q.referencePrice = undefined;
     q.day = day;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
   }
   q.last = t.price;
   q.trial = t.trial === true;
   if (t.trial) return true;
-  q.close = t.price;
-  q.open ??= t.price;
-  q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
-  q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);
-  q.volume = t.cumVolume ?? (q.volume ?? 0) + t.size;
+  if (q.partial) {
+    // 只有成交價：只改成交價與累計量，等快照補齊
+    q.close = t.price;
+    if (t.cumVolume !== undefined) q.volume = t.cumVolume;
+    return true;
+  }
+  addToDay(q, t);
   return true;
 }
 
@@ -162,6 +193,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),
     ...(isRealtime === undefined ? {} : { realtime: isRealtime }),
+    ...(q.cached ? { cached: true } : {}),
   };
 }
 

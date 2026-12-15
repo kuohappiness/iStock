@@ -4,9 +4,13 @@
 // - 比這一版新的格式（新版用過、又退回這一版）：這次用預設版面，但不覆蓋那一份，回到新版時還在。
 // - 兩套排法（第 3 段第 3 點）：自選股直式（tall，預設）與橫式（wide）各一套。shape 是現在用的那一套（tall 不寫），
 //   other 是另一套上一次的樣子（換回去時用；沒換過就不寫）。讀不懂的 other 丟掉（換過去時用那一套的預設）。
+// - 第 3 版（電腦版樣式修正，草稿 P10）：左下那組分頁加「分價」、逐筆照設定出現。第 2 版的照讀（from: 2），
+//   讀進來後由 desktop.ts 補上分價；另一套的樣子（other）丟掉，換過去時用那一套的預設（新的預設就有分價）。
 // 鎖定與否不存：每次打開都是鎖定的。
 export const LAYOUT_STORE = 'istock.layout.desktop';
-export const LAYOUT_VERSION = 2;
+export const LAYOUT_VERSION = 3;
+/** 還讀得懂的最舊一版（比它舊的換成預設版面）。 */
+const OLDEST = 2;
 
 /** 版面放得下的那一種形狀（和 @istock/sdk 的 PanelShape 一樣）。 */
 export type Shape = 'tall' | 'wide';
@@ -16,7 +20,7 @@ export type OtherLayouts = Partial<Record<Shape, object>>;
 
 export type StoredLayout =
   | { kind: 'none' }
-  | { kind: 'current'; dock: object; shape?: Shape; other?: OtherLayouts }
+  | { kind: 'current'; dock: object; shape?: Shape; other?: OtherLayouts; from?: number }
   | { kind: 'old' }
   | { kind: 'newer' };
 
@@ -26,12 +30,13 @@ export function readLayout(raw: string | null): StoredLayout {
   try { parsed = JSON.parse(raw); } catch { return { kind: 'old' }; }
   if (typeof parsed !== 'object' || parsed === null) return { kind: 'old' };
   const { v, dock } = parsed as { v?: unknown; dock?: unknown };
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < LAYOUT_VERSION) return { kind: 'old' };
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < OLDEST) return { kind: 'old' };
   if (v > LAYOUT_VERSION) return { kind: 'newer' };
   if (!isObject(dock)) return { kind: 'old' };
   const { shape, other } = parsed as { shape?: unknown; other?: unknown };
   const out: StoredLayout = { kind: 'current', dock };
   if (shape === 'wide') out.shape = 'wide';
+  if (v < LAYOUT_VERSION) { out.from = v; return out; }
   if (isObject(other)) {
     const kept: OtherLayouts = {};
     for (const s of SHAPES) if (s !== (out.shape ?? 'tall') && isObject(other[s])) kept[s] = other[s];

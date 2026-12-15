@@ -167,10 +167,12 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const ref = q?.referencePrice;
     const closes = [...points.values()];
     // 手機：K 棒用固定的 ±10%，走勢簡圖用自己的範圍；電腦：兩張共用
-    const scale = size.fixed ? scaleOf([ref, ...closes]) : scaleOf([ref, q?.high, q?.low, ...closes]);
+    // 開 App 先畫的那一份（cached）：開高低可能是前一天的，不畫 K 棒、不算進比例（PR #234 獨立查核 1）
+    const bars = q?.cached ? undefined : q;
+    const scale = size.fixed ? scaleOf([ref, ...closes]) : scaleOf([ref, bars?.high, bars?.low, ...closes]);
     const bar = (size.fixed ? candleScale(ref, size.fixed) : scale) ?? scale;
     const by = (price: number) => (size.fixed ? clampY(yOf(bar!, price, H, FIXED_PAD), H) : y(bar!, price));
-    const c = q?.last !== undefined && q.open !== undefined ? (q.last > q.open ? 'up' : q.last < q.open ? 'down' : 'flat') : undefined;
+    const c = bars?.last !== undefined && bars.open !== undefined ? (bars.last > bars.open ? 'up' : bars.last < bars.open ? 'down' : 'flat') : undefined;
     candle.dataset.dir = c ?? '';
     if (!scale || !bar || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
     delete candle.dataset.empty;
@@ -178,7 +180,7 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const tick = size.tick;
     if (ref !== undefined && tick) set(refTick, { x1: tick[0], x2: tick[1], y1: by(ref), y2: by(ref) }); else refTick.removeAttribute('x1');
     refTick.toggleAttribute('hidden', ref === undefined || !tick);
-    const hasBar = q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
+    const hasBar = !q.cached && q.open !== undefined && q.high !== undefined && q.low !== undefined && q.last !== undefined;
     wick.toggleAttribute('hidden', !hasBar);
     body.toggleAttribute('hidden', !hasBar);
     if (hasBar) {
@@ -230,7 +232,8 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     spark,
     update(q) {
       latest = q;
-      if (q) record(q);
+      // 先畫的那一份的成交價不是今天這一分鐘的：不接進走勢
+      if (q && !q.cached) record(q);
       schedule();
     },
     resize(w) {

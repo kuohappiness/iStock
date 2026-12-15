@@ -8,16 +8,17 @@
   import { pushStatus, enablePush, sendTestPush } from '../push.ts';
   import { computeTokens, joinColor, LIMITS, splitColor, storedToken } from '../appearance.ts';
   import type { Appearance, FontChoice, Mode } from '../appearance.ts';
-  import { activeTheme, appearance, dropped, isPhoneLayout, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
+  import { activeTheme, appearance, dropped, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
-  import { phoneSwitchBar, phoneTrades, setPhoneSwitchBar, setPhoneTrades } from '../phone-prefs.ts';
+  import { setShowTrades, showTrades } from '../trades-pref.ts';
+  import { phoneSwitchBar, setPhoneSwitchBar } from '../switch-bar-pref.ts';
   import { setTopSearch, topSearch } from '../top-prefs.ts';
   import { shortcutLabel } from '../palette.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
   let { phone = false }: { phone?: boolean } = $props();
 
-  let trades = $state(phoneTrades());
+  let trades = $state(showTrades());
   let switchBar = $state(phoneSwitchBar());
   let search = $state(topSearch());
   let status = $state('檢查中…');
@@ -29,7 +30,7 @@
   let theme = $state(activeTheme());
   let droppedCount = $state(dropped());
   const refreshLook = () => { look = appearance(); theme = activeTheme(); droppedCount = dropped(); };
-  const values = $derived(computeTokens(theme, look, { phone: isPhoneLayout() }));
+  const values = $derived(computeTokens(theme, look));
   const problems = $derived(contrastProblems(values));
   const darkThemes = themes().filter((t) => t.scheme === 'dark');
   const lightThemes = themes().filter((t) => t.scheme === 'light');
@@ -84,6 +85,11 @@
     <button type="button" onclick={test} disabled={busy}>10 秒後送一則測試通知</button>
     {#if message}<p role="status">{message}</p>{/if}
     <p class="hint">iPhone、iPad 要先把 iStock 加到主畫面、從主畫面打開，才收得到通知。</p>
+  </section>
+  <section class="settings-trades">
+    <h2>逐筆</h2>
+    <label><input type="checkbox" data-testid="show-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setShowTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>
+    <p class="hint">{phone ? '開著時個股頁下層多一個「逐筆」分頁。' : '開著時左下那組分頁多一個「逐筆」。'}設定只存在這台裝置上。</p>
   </section>
   <section class="look" data-testid="appearance">
     <h2>外觀</h2>
@@ -171,9 +177,8 @@
   {#if phone}
     <section class="settings-phone">
       <h2>個股頁</h2>
-      <div><label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label></div>
       <div><label><input type="checkbox" data-testid="phone-switch-bar" checked={switchBar} onchange={(e) => { switchBar = e.currentTarget.checked; setPhoneSwitchBar(switchBar); }} /> 最下面顯示換檔列（上一檔、下一檔）</label></div>
-      <p class="hint">不顯示時，在股價那一塊左右滑就能換檔。</p>
+      <p class="hint">不顯示時，在股價那一塊左右滑就能換檔。設定只存在這台裝置上。</p>
     </section>
   {/if}
   {#if !phone}

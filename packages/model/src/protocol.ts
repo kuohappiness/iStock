@@ -117,7 +117,7 @@ export type AlertRejectCode =
   | 'tooManyInstruments';
 
 /** 設定成功時一起回的提示：price 對齊過升降單位、今天碰不到、邊還不知道、等今天的參考價、沒有一台訂了推播（4b 第 5 點）。 */
-export type AlertNote = 'aligned' | 'unreachable' | 'unknownSide' | 'waitingReference' | 'noPushDevice';
+export type AlertNote = 'aligned' | 'unreachable' | 'unknownSide' | 'waitingReference' | 'waitingOpen' | 'noPushDevice';
 
 export type AlertResult =
   | { ok: true; alert?: Alert; deleted?: string; notes: AlertNote[] }

@@ -18,19 +18,25 @@ test('骨架版的存檔（沒有版本欄）、讀不懂的、版本比這一�
 
 test('這一版的格式：dock 原樣交回；dock 不是物件的當舊的', () => {
   const dock = { grid: { width: 1536 }, panels: { a: { id: 'a' } } };
-  assert.equal(LAYOUT_VERSION, 2);
+  assert.equal(LAYOUT_VERSION, 3);
   assert.deepEqual(readLayout(writeLayout(dock)), { kind: 'current', dock });
-  assert.deepEqual(readLayout('{"v":2,"dock":{"grid":{}}}'), { kind: 'current', dock: { grid: {} } });
-  for (const raw of ['{"v":2}', '{"v":2,"dock":null}', '{"v":2,"dock":[]}', '{"v":2,"dock":"x"}']) assert.deepEqual(readLayout(raw), { kind: 'old' }, raw);
+  assert.deepEqual(readLayout('{"v":3,"dock":{"grid":{}}}'), { kind: 'current', dock: { grid: {} } });
+  for (const raw of ['{"v":3}', '{"v":3,"dock":null}', '{"v":3,"dock":[]}', '{"v":3,"dock":"x"}']) assert.deepEqual(readLayout(raw), { kind: 'old' }, raw);
 });
 
 test('比這一版新的格式：newer（不覆蓋）', () => {
-  assert.deepEqual(readLayout('{"v":3,"dock":{}}'), { kind: 'newer' });
+  assert.deepEqual(readLayout('{"v":4,"dock":{}}'), { kind: 'newer' });
   assert.deepEqual(readLayout('{"v":99}'), { kind: 'newer' });
 });
 
-test('寫出去的格式：{ v: 2, dock }', () => {
-  assert.equal(writeLayout({ a: 1 }), '{"v":2,"dock":{"a":1}}');
+test('寫出去的格式：{ v: 3, dock }', () => {
+  assert.equal(writeLayout({ a: 1 }), '{"v":3,"dock":{"a":1}}');
+});
+
+test('第 2 版（還沒有分價）：照讀、標 from: 2（desktop.ts 補分價）；另一套的樣子丟掉（換過去時用新的預設）', () => {
+  assert.deepEqual(readLayout('{"v":2,"dock":{"grid":{}}}'), { kind: 'current', dock: { grid: {} }, from: 2 });
+  assert.deepEqual(readLayout('{"v":2,"dock":{},"shape":"wide","other":{"tall":{"g":1}}}'), { kind: 'current', dock: {}, shape: 'wide', from: 2 });
+  assert.deepEqual(readLayout('{"v":2,"dock":null}'), { kind: 'old' });
 });
 
 test('預設左欄寬度：1536 寬是 256（草稿 P07）；窄的照比例縮、最窄 200；更寬的不超過 256', () => {
@@ -44,16 +50,16 @@ test('預設左欄寬度：1536 寬是 256（草稿 P07）；窄的照比例縮�
 test('兩套排法（第 3 段第 3 點）：shape 是 wide 才寫、other 只留另一套；讀回來一樣', () => {
   const dock = { grid: { a: 1 } };
   const tall = { grid: { t: 1 } };
-  assert.equal(writeLayout(dock, 'wide', { tall }), '{"v":2,"dock":{"grid":{"a":1}},"shape":"wide","other":{"tall":{"grid":{"t":1}}}}');
+  assert.equal(writeLayout(dock, 'wide', { tall }), '{"v":3,"dock":{"grid":{"a":1}},"shape":"wide","other":{"tall":{"grid":{"t":1}}}}');
   assert.deepEqual(readLayout(writeLayout(dock, 'wide', { tall })), { kind: 'current', dock, shape: 'wide', other: { tall } });
-  assert.equal(writeLayout(dock, 'tall', { wide: tall }), '{"v":2,"dock":{"grid":{"a":1}},"other":{"wide":{"grid":{"t":1}}}}');
-  assert.equal(writeLayout(dock, 'tall', { tall }), '{"v":2,"dock":{"grid":{"a":1}}}', '現在用的那一套不寫進 other');
-  assert.equal(writeLayout(dock), '{"v":2,"dock":{"grid":{"a":1}}}');
+  assert.equal(writeLayout(dock, 'tall', { wide: tall }), '{"v":3,"dock":{"grid":{"a":1}},"other":{"wide":{"grid":{"t":1}}}}');
+  assert.equal(writeLayout(dock, 'tall', { tall }), '{"v":3,"dock":{"grid":{"a":1}}}', '現在用的那一套不寫進 other');
+  assert.equal(writeLayout(dock), '{"v":3,"dock":{"grid":{"a":1}}}');
 });
 
 test('兩套排法讀不懂的：shape 不是 wide 的當 tall；other 不是物件、或那一套不是物件的丟掉；other 裡和現在同一套的丟掉', () => {
-  assert.deepEqual(readLayout('{"v":2,"dock":{},"shape":"round"}'), { kind: 'current', dock: {} });
-  assert.deepEqual(readLayout('{"v":2,"dock":{},"other":[]}'), { kind: 'current', dock: {} });
-  assert.deepEqual(readLayout('{"v":2,"dock":{},"other":{"wide":"x","tall":{}}}'), { kind: 'current', dock: {} });
-  assert.deepEqual(readLayout('{"v":2,"dock":{},"shape":"wide","other":{"wide":{},"tall":{"g":1}}}'), { kind: 'current', dock: {}, shape: 'wide', other: { tall: { g: 1 } } });
+  assert.deepEqual(readLayout('{"v":3,"dock":{},"shape":"round"}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":3,"dock":{},"other":[]}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":3,"dock":{},"other":{"wide":"x","tall":{}}}'), { kind: 'current', dock: {} });
+  assert.deepEqual(readLayout('{"v":3,"dock":{},"shape":"wide","other":{"wide":{},"tall":{"g":1}}}'), { kind: 'current', dock: {}, shape: 'wide', other: { tall: { g: 1 } } });
 });

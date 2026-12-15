@@ -5,19 +5,21 @@
 // 電腦版（docs/tasks/desktop-layout.md 第 2 段第 2、3 點）：疊在左下那組分頁裡，下面多一個可以展開的「全部提醒」（全部提醒的面板）；
 // 分頁標籤旁寫還沒看過的提醒數（PanelContext.tab），切到這一頁或在這一頁裡點了東西時都算看過、數字歸零。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。純計算另外匯出給測試。
-import { formatClock, formatPrice } from '@istock/sdk';
+import { formatClock, formatPrice, shownLevel } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
 import { attachSwipeDelete, createMultiSelect, createUndoBar, hiddenAlert, onRemoveChange, removeAlerts } from './remove.ts';
 
 const bp = (v: number) => `${(v / 100).toFixed(2)}%`;
 
-/** 條件寫成短的：≥ 255.00、≤ 80.00、≥ +3.00%、≤ −2.00%（漲跌幅的價位寫在括號裡）。 */
+/** 條件寫成短的：≥ 255.00、≤ 80.00、≥ +3.00%、≤ −2.00%、破當日低、過當日高。 */
 export function shortCondition(alert: Pick<Alert, 'condition' | 'value' | 'level'>, decimals: number): string {
   switch (alert.condition) {
     case 'price.gte': return `≥ ${formatPrice(alert.value, decimals)}`;
     case 'price.lte': return `≤ ${formatPrice(alert.value, decimals)}`;
     case 'change.gte': return `≥ +${bp(alert.value)}`;
     case 'change.lte': return `≤ −${bp(alert.value)}`;
+    case 'day.low': return '破當日低';
+    case 'day.high': return '過當日高';
   }
 }
 
@@ -157,7 +159,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       cond.textContent = shortCondition(a, d);
       const ev = lastTrigger.get(a.id);
       const ts = ev?.tradeTs ?? ev?.recvTs;
-      note.textContent = state === 'triggered' ? (ts === undefined ? '今天觸發' : `${formatClock(ts, id, true)} 觸發`) : state === 'waiting' ? (distance(a.level, q?.last) ?? '') : '';
+      note.textContent = state === 'triggered' ? (ts === undefined ? '今天觸發' : `${formatClock(ts, id, true)} 觸發`) : state === 'waiting' ? (distance(a.level === undefined ? undefined : shownLevel(a.condition, a.level), q?.last) ?? '') : '';
       st.textContent = STATE_TEXT[state];
       b.setAttribute('aria-label', `${cond.textContent}，${STATE_TEXT[state]}${note.textContent ? `，${note.textContent}` : ''}；點了修改`);
       return li;

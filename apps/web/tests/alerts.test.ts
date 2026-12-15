@@ -177,7 +177,7 @@ test('第一批 4d 沒回應之後再按一次：一模一樣的指令用同一�
 });
 
 test('第一批 4d 提示與拒絕原因：每個代碼寫的是它自己的事', () => {
-  const notes = { aligned: /升降單位/, unreachable: /漲跌停/, unknownSide: /還沒有價格/, waitingReference: /參考價/, noPushDevice: /開啟通知/ } as const;
+  const notes = { aligned: /升降單位/, unreachable: /漲跌停/, unknownSide: /還沒有價格/, waitingReference: /參考價/, waitingOpen: /第一筆成交/, noPushDevice: /開啟通知/ } as const;
   for (const [note, word] of Object.entries(notes)) assert.match(noteText(note as keyof typeof notes), word, note);
   assert.match(noteText('aligned', '51.00'), /51\.00/);
   const codes: Record<string, RegExp> = {

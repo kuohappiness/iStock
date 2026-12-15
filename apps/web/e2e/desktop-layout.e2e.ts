@@ -116,7 +116,7 @@ test('DL-1-1 沒有存檔時打開 1536×864：左欄 256 上下兩塊、右邊 
   assert.ok(wl.height > 250 && intra.height > 250, `上下兩塊都夠高（${wl.height}, ${intra.height}）`);
   assert.ok(near(kl.x, 256) && near(kl.x + kl.width, 1536), `K 線佔滿右邊（${kl.x}～${kl.x + kl.width}）`);
   assert.ok(near(kl.y, wl.y, 2) && near(kl.y + kl.height, 864, 2), `K 線從上到下（${kl.y}～${kl.y + kl.height}）`);
-  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '逐筆', '到價提醒']], '只有左下那組分頁的標籤');
+  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '分價', '到價提醒']], '只有左下那組分頁的標籤');
   assert.equal(await page.locator('.dv-default-tab-action:visible').count(), 0, '沒有關閉的 ×');
   assert.equal(await page.locator('.add-panel').count(), 0, '鎖定時沒有加面板的選單');
   const lock = page.locator('.layout-lock');
@@ -124,9 +124,9 @@ test('DL-1-1 沒有存檔時打開 1536×864：左欄 256 上下兩塊、右邊 
   assert.equal(await lock.getAttribute('aria-pressed'), 'false');
   // 報價面板、群組 B 不在預設版面（看存檔：疊在後面的分頁沒有畫在畫面上）
   const saved = JSON.parse((await stored(page))!) as { v: number; dock: { panels: Record<string, { contentComponent: string; params?: { link?: string } }> } };
-  assert.equal(saved.v, 2);
+  assert.equal(saved.v, 3);
   const panels = Object.values(saved.dock.panels);
-  assert.deepEqual(panels.map((x) => x.contentComponent).sort(), ['book', 'intraday', 'kline', 'stock-alerts', 'trades', 'watchlist']);
+  assert.deepEqual(panels.map((x) => x.contentComponent).sort(), ['book', 'intraday', 'kline', 'price-volume', 'stock-alerts', 'watchlist']);
   assert.ok(panels.every((x) => x.params?.link === 'A'), '都在群組 A');
 });
 
@@ -134,17 +134,17 @@ test('DL-1-2 鎖定時拖面板、關面板都沒有作用；拖分隔線改左�
   const kl = await box(page, 'kline');
   const shown = await dragTab(page, '五檔', { x: kl.x + kl.width - 30, y: kl.y + kl.height / 2 });
   assert.equal(shown, false, '鎖定時拖不出落點');
-  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '五檔還在左下那組');
-  await tabLocator(page, '逐筆').hover();
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '五檔還在左下那組');
+  await tabLocator(page, '分價').hover();
   assert.equal(await page.locator('.dv-default-tab-action:visible').count(), 0, '滑過分頁也沒有 ×');
   // 鍵盤：點了分頁標籤（焦點在上面）按 Delete、Backspace，或用 Tab 走到分頁再按，都關不掉（審查 R1-M2）
   await showTab(page, '五檔');
   await page.keyboard.press('Delete');
   await page.keyboard.press('Backspace');
-  await tabLocator(page, '逐筆').focus();
+  await tabLocator(page, '分價').focus();
   await page.keyboard.press('Delete');
   await page.waitForTimeout(200);
-  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '鍵盤也關不掉');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '鍵盤也關不掉');
   await showTab(page, '今日走勢');
   // 分隔線：鎖定時也能拖
   const sash = await sideSash(page);
@@ -157,7 +157,7 @@ test('DL-1-2 鎖定時拖面板、關面板都沒有作用；拖分隔線改左�
   assert.ok(near(widened, 320, 6), `左欄拉寬到約 320（${widened}）`);
   await reload(page);
   assert.ok(near((await box(page, 'watchlist')).width, widened, 2), '重新整理後寬度還在');
-  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '逐筆', '到價提醒']], '重新整理後還是鎖定的');
+  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '分價', '到價提醒']], '重新整理後還是鎖定的');
 });
 
 test('DL-1-3 點鎖頭 → 把五檔拖到 K 線右邊，出現落點、放開後吸進去；再點鎖頭鎖回；重新整理後版面還在', async () => {
@@ -174,10 +174,10 @@ test('DL-1-3 點鎖頭 → 把五檔拖到 K 線右邊，出現落點、放開�
   assert.ok(book.x >= after.x + after.width - 2, `五檔吸到 K 線右邊（五檔 ${book.x}，K 線到 ${after.x + after.width}）`);
   assert.ok(near(book.x + book.width, 1536), '五檔貼齊右緣');
   assert.ok(near(book.y, after.y, 2) && near(book.height, after.height, 2), '和 K 線一樣高');
-  assert.deepEqual(await tabsOf(page), ['今日走勢', '逐筆', '到價提醒'], '左下那組少了五檔');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '分價', '到價提醒'], '左下那組少了五檔');
   await lock.click();
   assert.equal(await lock.getAttribute('aria-pressed'), 'false');
-  assert.deepEqual(await headers(page), [['今日走勢', '逐筆', '到價提醒']], '鎖回去：只剩左下那組的標籤');
+  assert.deepEqual(await headers(page), [['今日走勢', '分價', '到價提醒']], '鎖回去：只剩左下那組的標籤');
   await reload(page);
   const again = await box(page, 'book');
   assert.ok(near(again.x, book.x, 2) && near(again.width, book.width, 2), '重新整理後五檔還在 K 線右邊');
@@ -193,7 +193,7 @@ test('DL-1-3 點鎖頭 → 把五檔拖到 K 線右邊，出現落點、放開�
   // 回到預設版面，給後面的測試用
   await page.click('.add-panel button:has-text("預設版面")');
   await lock.click();
-  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '逐筆', '到價提醒']]);
+  assert.deepEqual(await headers(page), [['今日走勢', '五檔', '分價', '到價提醒']]);
   assert.ok(near((await box(page, 'watchlist')).width, 256), '預設版面的左欄回到 256');
 });
 
@@ -216,17 +216,17 @@ test('DL-1-4 有骨架版的舊存檔（含連動群組 B）：換成新的預�
     await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, JSON.stringify(skeleton)] as const);
     await reload(p);
     assert.equal(await p.locator('[data-panel="quote"]').count(), 0, '舊的報價 · B 換掉了');
-    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '逐筆', '到價提醒']], '新的預設版面');
+    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '分價', '到價提醒']], '新的預設版面');
     assert.ok(near((await box(p, 'watchlist')).width, 256));
     const first = await stored(p);
-    assert.equal((JSON.parse(first!) as { v: number }).v, 2, '存成新格式');
+    assert.equal((JSON.parse(first!) as { v: number }).v, 3, '存成新格式');
     await reload(p);
     assert.equal(await stored(p), first, '再重新整理不會又換一次（面板的代號都沒變）');
     // 新版存的（v 比這一版大）：這次用預設版面，那一份留著
-    const newer = JSON.stringify({ v: 3, dock: { anything: true } });
+    const newer = JSON.stringify({ v: 4, dock: { anything: true } });
     await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, newer] as const);
     await reload(p);
-    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '逐筆', '到價提醒']]);
+    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '分價', '到價提醒']]);
     assert.equal(await stored(p), newer, '新版的存檔沒有被覆蓋');
     assert.deepEqual(own.errors, []);
   } finally {
@@ -234,9 +234,54 @@ test('DL-1-4 有骨架版的舊存檔（含連動群組 B）：換成新的預�
   }
 });
 
-test('DL-1-5 點自選股的另一檔：K 線、今日走勢、五檔、逐筆、這一檔的提醒都換到那一檔', async () => {
-  /** 數字和那一檔的成交價差不到兩成：A001（約 500 多）和 A002（約 12）差很多，看得出是哪一檔。 */
-  const sameLevel = (values: number[], price: number) => values.length > 0 && values.every((v) => Math.abs(v - price) / price < 0.2);
+test('草稿 P10：第 2 版的存檔（還沒有分價）照讀、左下那組補上分價，存成第 3 版；版面其他照存檔', async () => {
+  const own = await pairedPage(browser, server, VIEW);
+  try {
+    const p = own.page;
+    const saved = JSON.parse((await stored(p))!) as { v: number; dock: { grid: { root: unknown }; panels: Record<string, { contentComponent: string }> } };
+    const pv = Object.keys(saved.dock.panels).find((k) => saved.dock.panels[k]!.contentComponent === 'price-volume')!;
+    delete saved.dock.panels[pv];
+    const walk = (node: { type: string; data: unknown }) => {
+      if (node.type === 'leaf') {
+        const leaf = node.data as { views: string[]; activeView?: string };
+        leaf.views = leaf.views.filter((v) => v !== pv);
+        if (leaf.activeView === pv && leaf.views[0]) leaf.activeView = leaf.views[0];
+      } else for (const child of node.data as { type: string; data: unknown }[]) walk(child);
+    };
+    walk(saved.dock.grid.root as { type: string; data: unknown });
+    saved.v = 2;
+    await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, JSON.stringify(saved)] as const);
+    await reload(p);
+    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '到價提醒', '分價']], '補上分價（加在那一組的最後）');
+    assert.equal(await p.locator('.dv-tab.dv-active-tab', { hasText: '今日走勢' }).count(), 1, '正在看的那一頁不換');
+    assert.equal((JSON.parse((await stored(p))!) as { v: number }).v, 3, '存成第 3 版');
+    assert.deepEqual(own.errors, []);
+  } finally {
+    await own.context.close();
+  }
+});
+
+test('草稿 P10：設定頁開了逐筆，左下那組分頁多一個「逐筆」、跟著換股；關掉就拿掉；編輯版面的「＋ 面板」也只在開著時列出逐筆', async () => {
+  const addable = async () => { await page.locator('.layout-lock').click(); const v = await page.locator('select[aria-label="新增面板"] option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value)); await page.locator('.layout-lock').click(); return v; };
+  assert.ok(!(await addable()).includes('trades'), '關著時不能加逐筆');
+  await page.goto('/#/settings');
+  await page.locator('[data-testid="show-trades"]').check();
+  await page.goto('/#/');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒', '逐筆']);
+  await showTab(page, '逐筆');
+  await page.locator('[data-panel="trades"] tbody tr[data-price]').first().waitFor({ timeout: 15_000 });
+  assert.ok((await addable()).includes('trades'), '開著時列出逐筆');
+  await reload(page);
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒', '逐筆'], '重新整理還在');
+  await page.goto('/#/settings');
+  await page.locator('[data-testid="show-trades"]').uncheck();
+  await page.goto('/#/');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '關掉就拿掉');
+  assert.equal(await page.locator('[data-panel="trades"]').count(), 0);
+  await showTab(page, '今日走勢');
+});
+
+test('DL-1-5 點自選股的另一檔：K 線、今日走勢、五檔、分價、這一檔的提醒都換到那一檔', async () => {
   const check = async (id: string) => {
     await page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"]`).click();
     await page.waitForFunction((x) => new RegExp(`${x} .*，\\d+ 根$`).test(document.querySelector('[data-panel="kline"] .kl-chart')?.getAttribute('aria-label') ?? ''), id, { timeout: 15_000 });
@@ -252,10 +297,12 @@ test('DL-1-5 點自選股的另一檔：K 線、今日走勢、五檔、逐筆�
       const nums = [...document.querySelectorAll('[data-panel="book"] .bk-bprice, [data-panel="book"] .bk-aprice')].map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0);
       return nums.length > 0 && nums.every((n) => Math.abs(n - p) / p < 0.2);
     }, price, { timeout: 15_000 });
-    await showTab(page, '逐筆');
-    await page.locator('[data-panel="trades"] tbody tr[data-price]').first().waitFor({ timeout: 15_000 });
-    const trades = (await page.locator('[data-panel="trades"] tbody tr[data-price]').evaluateAll((trs) => trs.map((tr) => Number(tr.getAttribute('data-price')) / 100)));  // data-price 是整數（模擬行情的股票小數兩位）
-    assert.ok(sameLevel(trades, price), `${id} 的逐筆（${trades.slice(0, 3).join('、')}…，成交 ${price}）`);
+    await showTab(page, '分價');
+    await page.locator('[data-panel="price-volume"] .pvp-row').first().waitFor({ timeout: 15_000 });
+    await page.waitForFunction((p) => {
+      const nums = [...document.querySelectorAll('[data-panel="price-volume"] .pvp-row .pvp-price')].map((t) => Number((t.textContent ?? '').replace(/,/g, ''))).filter((n) => n > 0);
+      return nums.length > 0 && nums.every((n) => Math.abs(n - p) / p < 0.2);
+    }, price, { timeout: 15_000 });
     await showTab(page, '到價提醒');
     await page.locator('[data-panel="stock-alerts"] .sa-add').waitFor();
   };
@@ -384,7 +431,7 @@ test('DL-2-1 頂端一行由左到右：iStock、加權指數的位置、搜尋�
   assert.ok(near(items[5]!.right, 1536, 16), `鎖頭在最右邊（${items[5]!.right}）`);
   assert.equal(await page.locator('.topbar .brand-mark').count(), 1, 'iStock 前面有圖示');
   assert.match(await page.locator('.topbar .status .pt-text').textContent() ?? '', /^(即時連線|休市|還沒有今天的成交)$/);
-  assert.match(await page.locator('.topbar .status .pt-clock').textContent() ?? '', /^\d\d:\d\d:\d\d$/);
+  assert.match(await page.locator('.topbar .status .pt-clock').textContent() ?? '', /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/, '日期加時間，不寫星期（草稿 P10）');
   assert.equal(await page.locator('.topbar .nav, .topbar .alert-badge, .topbar .add-panel').count(), 0, '沒有看盤、效能紀錄、關於、提醒 N、加面板');
   const top = (await page.locator('.topbar').boundingBox())!;
   assert.ok(top.height <= 44, `頂端一行只有一行（高 ${top.height}）`);
@@ -404,7 +451,7 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   await page.locator('.alert-toast-desk').waitFor({ state: 'visible', timeout: 15_000 });
   assert.match(await page.locator('.alert-toast-desk .at-title').textContent() ?? '', /漲到/);
   assert.equal(await page.locator('.topbar .alert-badge, .topbar [aria-label*="提醒"]').count(), 0, '頂端沒有鈴鐺');
-  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '鎖定時不會多出「全部提醒」那一頁');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '鎖定時不會多出「全部提醒」那一頁');
   // 左欄最窄（200 px，1180 寬的 iPad 預設）時，四個標籤加數字都看得到，不會收進「∨」（第 1 輪 M2）
   const before200 = (await box(page, 'watchlist')).width;
   const sash = await sideSash(page);
@@ -414,7 +461,7 @@ test('DL-2-3 觸發一則提醒：左下「到價提醒」標籤的數字加一�
   await page.mouse.up();
   await page.waitForTimeout(300);
   assert.ok(near((await box(page, 'watchlist')).width, 200, 3), `左欄拉到 200（${(await box(page, 'watchlist')).width}）`);
-  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '逐筆', '到價提醒'], '200 px 四個標籤都在');
+  assert.deepEqual(await tabsOf(page), ['今日走勢', '五檔', '分價', '到價提醒'], '200 px 四個標籤都在');
   const hit = await page.evaluate(() => {
     const b = document.querySelector('.dv-tab .dock-badge')!.getBoundingClientRect();
     return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.classList.contains('dock-badge') ?? false;
@@ -546,7 +593,7 @@ test('第 2 段技術債：存檔裡有這一版沒有的面板種類，讀的�
     await p.evaluate(([k, v]) => localStorage.setItem(k, v), [STORE, JSON.stringify(saved)] as const);
     await reload(p);
     assert.equal(await p.locator('.dv-tab', { hasText: '舊面板' }).count(), 0, '不認得的那一塊拿掉了');
-    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '逐筆', '到價提醒']], '其他照存檔');
+    assert.deepEqual(await headers(p), [['今日走勢', '五檔', '分價', '到價提醒']], '其他照存檔');
     const again = JSON.parse((await stored(p))!) as { dock: { panels: Record<string, { contentComponent: string }> } };
     assert.ok(Object.values(again.dock.panels).every((x) => x.contentComponent !== 'no-such-panel'), '存回去的也沒有');
     assert.deepEqual(own.errors, []);

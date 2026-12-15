@@ -9,8 +9,12 @@ import { formatPrice, roundToTick, tickSize } from './price.ts';
 import type { TickRule } from './price.ts';
 import type { Trade, Venue } from './types.ts';
 
-/** 第一版的四種條件：成交價 ≥ X、≤ X、漲幅 ≥ +Y%、跌幅 ≤ −Y%（相對當天的參考價）。 */
-export const ALERT_CONDITIONS = ['price.gte', 'price.lte', 'change.gte', 'change.lte'] as const;
+/**
+ * 條件：成交價 ≥ X、≤ X、漲幅 ≥ +Y%、跌幅 ≤ −Y%（相對當天的參考價）；破當日低、過當日高（草稿 P10，使用者 2026-12-15）。
+ * 破當日低／過當日高不用填價位（value 是 0）：價位是設定那一刻（換日後是當天第一筆成交）的當天最低減一、最高加一
+ * （價格是整數，≤ 最低 − 1 就是比最低還低），之後的當天最低、最高不會在觸發之前變（變了就是觸發的那一筆）。
+ */
+export const ALERT_CONDITIONS = ['price.gte', 'price.lte', 'change.gte', 'change.lte', 'day.low', 'day.high'] as const;
 export type AlertCondition = (typeof ALERT_CONDITIONS)[number];
 
 /** 價格目前在條件的哪一邊。 */
@@ -23,8 +27,19 @@ export const CHANGE_BP_MAX = 9_900;
 export const isAlertCondition = (value: unknown): value is AlertCondition => typeof value === 'string' && (ALERT_CONDITIONS as readonly string[]).includes(value);
 
 /** 往上的條件（≥）：價格高於或等於價位算到。 */
-export const isUpCondition = (condition: AlertCondition): boolean => condition === 'price.gte' || condition === 'change.gte';
+export const isUpCondition = (condition: AlertCondition): boolean => condition === 'price.gte' || condition === 'change.gte' || condition === 'day.high';
 export const isChangeCondition = (condition: AlertCondition): boolean => condition === 'change.gte' || condition === 'change.lte';
+/** 破當日低、過當日高（不用填價位）。 */
+export const isDayExtremeCondition = (condition: AlertCondition): boolean => condition === 'day.low' || condition === 'day.high';
+/** 價位每天重算的（漲跌幅照當天參考價、破當日低／過當日高照當天的高低）：價位不是今天算的不判斷。 */
+export const isDailyLevelCondition = (condition: AlertCondition): boolean => isChangeCondition(condition) || isDayExtremeCondition(condition);
+
+/** 破當日低／過當日高的價位：當天最低減一、最高加一（整數價，比最低還低、比最高還高才算到）。 */
+export const extremeLevel = (condition: AlertCondition, extreme: number): number => (isUpCondition(condition) ? extreme + 1 : extreme - 1);
+
+/** 畫在圖上、寫在清單上的價位：破當日低／過當日高寫當天的最低、最高（不是內部多減、多加的那一點），其他照價位。 */
+export const shownLevel = (condition: AlertCondition, level: number): number =>
+  (isDayExtremeCondition(condition) ? (isUpCondition(condition) ? level - 1 : level + 1) : level);
 
 /** 這筆成交算不算數：試撮、零股、盤後定價、開盤前與 14:00 以後的都不算（和 K 棒合成同一套規則）。 */
 export function countsForAlert(trade: Pick<Trade, 'ts' | 'trial' | 'session'>, venue: Venue): boolean {
@@ -100,7 +115,10 @@ export function formatBp(bp: number): string {
   return frac ? `${whole}.${frac}%` : `${whole}%`;
 }
 
-/** 條件寫成給人看的字（通知的內文與畫面共用）：「漲到 51.00」「漲幅到 +3%（51.50）」。level 是今天換算的價位（漲跌幅的才寫）。 */
+/**
+ * 條件寫成給人看的字（通知的內文與畫面共用）：「漲到 51.00」「漲幅到 +3%（51.50）」「破當日低（49.80）」。
+ * level 是今天換算的價位（漲跌幅、破當日低／過當日高的才寫；後兩種寫當天的最低、最高）。
+ */
 export function describeCondition(alert: { condition: AlertCondition; value: number }, decimals: number, level?: number): string {
   const fmt = (p: number) => formatPrice(p, decimals);
   switch (alert.condition) {
@@ -108,5 +126,7 @@ export function describeCondition(alert: { condition: AlertCondition; value: num
     case 'price.lte': return `跌到 ${fmt(alert.value)}`;
     case 'change.gte': return `漲幅到 +${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
     case 'change.lte': return `跌幅到 −${formatBp(alert.value)}${level === undefined ? '' : `（${fmt(level)}）`}`;
+    case 'day.low': return `破當日低${level === undefined ? '' : `（${fmt(shownLevel(alert.condition, level))}）`}`;
+    case 'day.high': return `過當日高${level === undefined ? '' : `（${fmt(shownLevel(alert.condition, level))}）`}`;
   }
 }

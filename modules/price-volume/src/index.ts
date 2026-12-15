@@ -3,6 +3,7 @@
 // - 現在的成交價那一列用重點色底標出來；打開、換股票時捲到那一列附近。
 // - 💡 資料先用今天的 1 分 K 估（profile.ts）：最上面那一行寫「估」，滑鼠停上去或讀螢幕看得到說明。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播；最多 0.5 秒重畫一次。
+// 疊在分頁裡沒選到時（電腦版預設和自選股疊在一起）先不拿，第一次看得到才拿：不讓藏著的分頁多發請求。
 import { change, formatLots, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { addMinute, mergeMinutes, nearestRow, profile } from './profile.ts';
@@ -92,9 +93,13 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
     addMinute(minutes, b);
     schedule();
   };
+  /** 藏著時要拿的那一檔：看得到再拿。 */
+  let pending: InstrumentId | undefined;
   const load = (id: InstrumentId) => {
-    const mine = ++token;
     loaded = false;
+    if (context.tab && !context.tab.visible()) { pending = id; token++; return; }
+    pending = undefined;
+    const mine = ++token;
     void context.data.intraday(id).then((bars) => {
       if (mine !== token) return;
       // 拿的時候推播已經先到、比拿到的還晚的那幾分鐘留著；其他以拿到的為準（profile.ts mergeMinutes）
@@ -109,6 +114,7 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
   const shown = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (list.clientHeight > 0 && scrollToCurrent) schedule(); }) : undefined;
   shown?.observe(list);
   const offStale = context.data.onStale(() => { if (current) load(current); });
+  const offTab = context.tab?.onVisibility((shown) => { if (shown && pending) load(pending); }) ?? (() => {});
 
   return {
     setInstrument(id) {
@@ -130,6 +136,7 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
       unwatch();
       offBar();
       offStale();
+      offTab();
       shown?.disconnect();
       clearTimeout(timer);
       root.replaceChildren();

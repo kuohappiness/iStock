@@ -223,13 +223,11 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   saveSort.className = 'wl-save-sort';
   saveSort.textContent = '存成這個順序';
   sortBar.append(sortText, saveSort);
-  // 電腦版：清單下面一行「↑ ↓ 換檔」（草稿 P07）；排序中的「存成這個順序」也在這一行
+  // 電腦版：排序中的「存成這個順序」在清單下面一行，沒在排序時那一行不出現
+  // （原本寫「↑ ↓ 換檔」，草稿 P10 拿掉，鍵盤照樣能換）
   const keys = document.createElement('div');
   keys.className = 'wl-keys';
-  const keysHint = document.createElement('span');
-  keysHint.className = 'wl-keys-hint';
-  keysHint.innerHTML = '<kbd class="num">↑</kbd><kbd class="num">↓</kbd><span>換檔</span>';
-  keys.append(keysHint, sortBar);
+  keys.append(sortBar);
   const foot = document.createElement('div');
   foot.className = 'wl-foot';
   foot.append(message, toast.element, ...(phoneBars ? [phoneBars.bottom] : []));
@@ -360,8 +358,6 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
-      // 電腦版：選著的那一組名稱後面寫檔數（草稿 P07；用樣式畫，不算進名稱）
-      b.dataset.count = String(g.items.length);
       if (isAuto(g)) { b.classList.add('wl-tab-auto'); b.title = '自動更新的群組'; }
       b.addEventListener('click', () => showGroup(g.id));
       return b;

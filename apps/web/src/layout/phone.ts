@@ -9,7 +9,8 @@ import { mountPanel } from './host.ts';
 import { createPhonePanes } from './phone-panes.ts';
 import { createSwitchBar, switchTarget } from './switch-bar.ts';
 import { attachSwipeBack } from './swipe-back.ts';
-import { onPhonePrefs, phoneSwitchBar, phoneTrades } from '../phone-prefs.ts';
+import { onTradesPref, showTrades } from '../trades-pref.ts';
+import { onSwitchBarPref, phoneSwitchBar } from '../switch-bar-pref.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
 
@@ -100,7 +101,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   // 逐筆：只在設定頁打開時才掛（預設關；關著時個股頁完全不顯示、下層沒有這個分頁）
   let trades: { panel: MountedPanel; tab: { label: string; body: HTMLElement } } | undefined;
   const syncTrades = () => {
-    if (phoneTrades() === !!trades) return;
+    if (showTrades() === !!trades) return;
     if (trades) {
       trades.panel.dispose();
       mounted.splice(mounted.indexOf(trades.panel), 1);
@@ -113,7 +114,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     panes.setLower([...lowerTabs, trades.tab]);
   };
   syncTrades();
-  const offPrefs = onPhonePrefs(syncTrades);
+  const offPrefs = onTradesPref(syncTrades);
   // 換檔列：設定頁打開才有（預設關，使用者 2026-12-15）
   let switchBar: ReturnType<typeof createSwitchBar> | undefined;
   const syncSwitchBar = () => {
@@ -123,7 +124,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     stock.append(switchBar.element);
   };
   syncSwitchBar();
-  const offSwitchPrefs = onPhonePrefs(syncSwitchBar);
+  const offSwitchPrefs = onSwitchBarPref(syncSwitchBar);
   slot(alerts, 'alerts', 'phone-alerts-panel');
 
   // 從左邊緣往右滑回自選股；價格那一塊左右滑換檔（swipe-back.ts）。第一次打開個股頁時提示一次可以滑，換過一次就不再出現。

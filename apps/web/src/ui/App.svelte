@@ -23,6 +23,7 @@
   import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
   import { onTopPrefs, topSearch } from '../top-prefs.ts';
+  import { onTradesPref, showTrades } from '../trades-pref.ts';
   import type { Palette } from '../palette.ts';
   import type { LoadFailure } from '../load-error.ts';
   import PerfPage from './PerfPage.svelte';
@@ -42,17 +43,21 @@
   // 頂端的搜尋框：設定裡可以藏起來，預設藏（使用者 2026-12-14）；藏著時 Ctrl+K 照樣打開
   let showSearch = $state(topSearch());
   $effect(() => onTopPrefs(() => { showSearch = topSearch(); }));
+  // 「＋ 面板」只在設定開著逐筆時列出逐筆；編輯版面按 × 關掉逐筆（＝設定關掉）時馬上跟著拿掉
+  let tradesOn = $state(showTrades());
+  $effect(() => onTradesPref(() => { tradesOn = showTrades(); }));
   let newType = $state('');
   let newLink = $state('A');
   let palette: Palette | undefined;
   const top = $derived(topStatus(state, !phone));
   let phonePage: PhonePage = $state('list');
   let clock = $state('');
-  /** 頂端一行的時間：行情時鐘（伺服器的時間推算的），台北時間 HH:MM:SS。 */
+  /** 頂端一行的日期與時間：行情時鐘（伺服器的時間推算的），台北時間 2026-12-15 13:43:24（不寫星期；草稿 P10）。 */
   const tick = () => {
-    const s = Math.floor(localParts(center.now(), 'TWSE').microsOfDay / 1_000_000);
+    const { day, microsOfDay } = localParts(center.now(), 'TWSE');
+    const s = Math.floor(microsOfDay / 1_000_000);
     const pad = (n: number) => String(n).padStart(2, '0');
-    clock = `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+    clock = `${day} ${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
   };
   /** 底部快捷列哪一格是目前的頁面：效能紀錄、關於是從設定頁進去的，算在設定。 */
   const tab = $derived(route === '#/' ? (phonePage === 'alerts' ? 'alerts' : 'list') : 'settings');
@@ -78,7 +83,7 @@
       },
     });
     // 設提醒的視窗：報價、自選股、提醒面板都用這一個。
-    const editor = createAlertEditor({ info: (id) => center.info(id), quote: (id) => center.quote(id), alerts: center.alerts });
+    const editor = createAlertEditor({ info: (id) => center.info(id), quote: (id) => center.quote(id), alerts: center.alerts, phone });
     center.alerts.hooks = { openEditor: (id, alertId, price) => editor.open(id, alertId, price), pushEnabled };
     const countUnseen = () => { unseen = center.alerts.unseen().length; };
     const offAlerts = center.alerts.onChange(countUnseen);
@@ -212,7 +217,7 @@
       <span class="edit-hint">拖分頁標籤搬動、疊成分頁；點鎖頭完成</span>
       <select bind:value={newType} aria-label="新增面板">
         <option value="">＋ 面板</option>
-        {#each panelTypes.filter((p) => p.devices.includes('desktop')) as p}
+        {#each panelTypes.filter((p) => p.devices.includes('desktop') && (p.id !== 'trades' || tradesOn)) as p}
           <option value={p.id}>{p.title}</option>
         {/each}
       </select>

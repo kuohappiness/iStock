@@ -20,22 +20,22 @@ export const RIGHT = 12;
 
 /** 圖裡各區的位置（像素）：價格區、量柱區、時間軸的字、左右留的空。 */
 export interface Dims { priceTop: number; priceH: number; volTop: number; volH: number; axisY: number; left: number; right: number }
-/** 電腦版（和原本的手機，草稿 P04）：固定 182 高。 */
+/** 原本固定 182 高的排法（草稿 P04）：geometry 沒給 dims 時用（測試用）。 */
 export const DESK_DIMS: Dims = { priceTop: PRICE_TOP, priceH: PRICE_H, volTop: VOL_TOP, volH: VOL_H, axisY: AXIS_Y, left: LEFT, right: RIGHT };
-/** 手機的左邊價格軸（漲停、昨收、跌停）的寬。 */
-export const PHONE_AXIS_W = 58;
+/** 左邊價格軸（漲停、昨收、跌停）的寬。 */
+export const AXIS_W = 58;
 /**
- * 手機（草稿 P09）：畫滿上層那一格的高度；左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15）。
+ * 畫滿那一格的高度（手機草稿 P09，電腦版照用）：左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15）。
  * 從底部往上排：最底下是時間軸，上面量柱約 1/7，價格區拿剩下的（上層矮時，例如 Safari 有工具列，時間軸也不會壓到量柱；審查 4）。
  */
-export function phoneDims(height: number): Dims {
+export function fillDims(height: number): Dims {
   const h = Math.max(120, height);
   const priceTop = 26;
   const axisY = h - 4;
   const volH = Math.max(12, Math.round(h * 0.14));
   const volTop = axisY - 15 - volH;
   const priceH = Math.max(30, volTop - 8 - priceTop);
-  return { priceTop, priceH, volTop, volH, axisY, left: PHONE_AXIS_W, right: 8 };
+  return { priceTop, priceH, volTop, volH, axisY, left: AXIS_W, right: 8 };
 }
 
 /** 一分鐘：開盤後第幾分鐘（09:00 是 0）與那一分鐘的價量。 */

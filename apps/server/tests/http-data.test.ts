@@ -4,10 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { decodeBars, decodeSnapshots } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
+import { acceptsGzip } from '../src/net/http.ts';
 import { at, request, startServer, until } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -95,6 +97,44 @@ test('4-10 快照（整個市場、單一檔）的二進位解回來和伺服器
   const single = await request(s.port, { path: `/api/snapshot/${encodeURIComponent(one.instrument)}`, headers: { Cookie: cookie } });
   assert.deepEqual(decodeSnapshots(new Uint8Array(single.body)), [one]);
   assert.equal((await request(s.port, { path: '/api/snapshot/SIM:ZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('加快打開 App：Accept-Encoding 照 RFC 9110 判斷收不收得了 gzip（有寫 gzip 照它，沒寫看 *；q 寫錯的那一項不算）', () => {
+  const cases: [string | undefined, boolean][] = [
+    [undefined, false], ['', false], ['identity', false], ['br', false],
+    ['gzip', true], ['GZIP', true], ['br;q=1, gzip;q=0.8', true], ['gzip;q=0', false], ['gzip; q=0.000', false], ['gzip;q=0.001', true],
+    ['*', true], ['*;q=0.5', true], ['*;q=0', false], ['gzip;q=0, *;q=1', false], ['*;q=0, gzip', true],
+    ['gzip;q=2', false], ['gzip;q=1.5', false], ['gzip;q=0.1234', false], ['gzip;q=abc', false], ['gzip;q=2, *;q=1', true], ['gzip;q =0', false], ['gzip;q=1;q=0', false], ['gzip;foo=1', false],
+  ];
+  for (const [header, expected] of cases) assert.equal(acceptsGzip(header), expected, String(header));
+  assert.equal(acceptsGzip(['br', 'gzip']), true, '好幾行的標頭');
+});
+
+test('加快打開 App：商品清單與全市場快照，裝置收得了 gzip 就壓縮，解開和沒壓縮的一樣；沒說收得了、q=0 的不壓', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00'), sim: { instruments: 300 } });
+  const { cookie } = await s.pair();
+  await s.settle();
+  await s.advance(5_000);
+  for (const path of ['/api/snapshot', '/api/instruments']) {
+    const raw = await request(s.port, { path, headers: { Cookie: cookie } });
+    assert.equal(raw.status, 200);
+    assert.equal(raw.headers['content-encoding'], undefined, `${path}：沒說收得了 gzip 不壓`);
+    assert.ok(raw.body.length >= 8 * 1024, `${path} 有 ${raw.body.length} 位元組（要比壓縮的門檻大才測得到）`);
+    const zipped = await request(s.port, { path, headers: { Cookie: cookie, 'Accept-Encoding': 'br;q=1, gzip;q=0.8' } });
+    assert.equal(zipped.headers['content-encoding'], 'gzip', path);
+    assert.equal(zipped.headers.vary, 'Accept-Encoding');
+    assert.equal(Number(zipped.headers['content-length']), zipped.body.length);
+    assert.ok(zipped.body.length < raw.body.length / 2, `${path}：${raw.body.length} → ${zipped.body.length} 位元組`);
+    assert.deepEqual(gunzipSync(zipped.body), raw.body, `${path}：解開和沒壓縮的一樣`);
+    const refused = await request(s.port, { path, headers: { Cookie: cookie, 'Accept-Encoding': 'gzip;q=0' } });
+    assert.equal(refused.headers['content-encoding'], undefined, `${path}：gzip;q=0 不壓`);
+  }
+  // 比門檻小的不壓（單一檔的快照）
+  const one = s.core.snapshots.all()[0]!;
+  const small = await request(s.port, { path: `/api/snapshot/${encodeURIComponent(one.instrument)}`, headers: { Cookie: cookie, 'Accept-Encoding': 'gzip' } });
+  assert.equal(small.status, 200);
+  assert.equal(small.headers['content-encoding'], undefined);
+  assert.deepEqual(decodeSnapshots(new Uint8Array(small.body)), [one]);
 });
 
 test('4-10 請求中途取消：伺服器停止送出、背景執行緒的讀取停下，log 記一筆取消；撤銷之後拿不到', async (t) => {

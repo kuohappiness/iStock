@@ -1,4 +1,4 @@
-// 電腦版自選股的設定（docs/tasks/desktop-layout.md 第 3 段第 1、3 點、〈3.2〉）：排列（直式／橫式）與要顯示的欄位，存在這台裝置上（localStorage），
+// 電腦版自選股的設定（docs/tasks/desktop-layout.md 第 3 段第 1、3 點、〈3.2〉）：排列（直式／橫式）、要顯示的欄位與 K 線上的備註，存在這台裝置上（localStorage），
 // 每台裝置各記；手機不用這一份（手機的欄位照草稿 P04 固定）。同一頁開著的自選股面板一起換（onPrefs）。
 // 讀不懂的那一項用預設，其他照用；格式帶版本號 v，比這一版新的不覆蓋（退回舊版再回新版時還在）。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM、不碰 localStorage。
@@ -17,9 +17,11 @@ export interface DeskPrefs {
   diff: boolean;
   /** 成交量。 */
   volume: boolean;
+  /** K 線標題下面的備註那一行（note-line.ts；預設顯示，草稿 P10）。 */
+  note: boolean;
 }
 
-export const DEFAULT_PREFS: Readonly<DeskPrefs> = Object.freeze({ arrange: 'v', spark: false, diff: false, volume: false });
+export const DEFAULT_PREFS: Readonly<DeskPrefs> = Object.freeze({ arrange: 'v', spark: false, diff: false, volume: false, note: true });
 
 /** 讀存檔：沒有、讀不懂的用預設；newer 是比這一版新的格式（這次照讀得懂的用，但不覆蓋）。 */
 export function readPrefs(raw: string | null): { prefs: DeskPrefs; newer: boolean } {
@@ -30,13 +32,13 @@ export function readPrefs(raw: string | null): { prefs: DeskPrefs; newer: boolea
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return { prefs, newer: false };
   const o = v as Record<string, unknown>;
   if (o.arrange === 'v' || o.arrange === 'h') prefs.arrange = o.arrange;
-  for (const k of ['spark', 'diff', 'volume'] as const) if (typeof o[k] === 'boolean') prefs[k] = o[k];
+  for (const k of ['spark', 'diff', 'volume', 'note'] as const) if (typeof o[k] === 'boolean') prefs[k] = o[k];
   const newer = typeof o.v === 'number' && o.v > PREFS_VERSION;
   return { prefs, newer };
 }
 
 export function writePrefs(prefs: DeskPrefs): string {
-  return JSON.stringify({ v: PREFS_VERSION, arrange: prefs.arrange, spark: prefs.spark, diff: prefs.diff, volume: prefs.volume });
+  return JSON.stringify({ v: PREFS_VERSION, arrange: prefs.arrange, spark: prefs.spark, diff: prefs.diff, volume: prefs.volume, note: prefs.note });
 }
 
 /** localStorage 的那兩個方法（測試換成記憶體的）。 */
