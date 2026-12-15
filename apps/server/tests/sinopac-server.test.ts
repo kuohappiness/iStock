@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -395,7 +395,7 @@ test('大盤指數第 1 段：轉接器訂著指數時，index-probe 不自己�
   fake.indexes = { contracts: [], info: { '001': { code: '001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
   const adapter = server.source!.adapter;
   assert.ok((await adapter.instruments()).ok);
-  assert.ok((await adapter.subscribe('TWSE:IX0001', 'trade')).ok);
+  assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
   assert.ok(fake.indexSubscribed.has('001|tick'));
   const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
   assert.equal(got.stream.skipped, '轉接器正在訂指數');
