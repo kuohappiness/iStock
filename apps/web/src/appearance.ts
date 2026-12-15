@@ -173,7 +173,7 @@ export function computeTokens(theme: ThemeDef, a: Appearance, options: { phone?:
   // 字型換成實際的字型清單（不用 var()）：主題寫 --font-ui: var(--font-num) 時，數字選「和介面一樣」不會兩個互指（審查的小 1）
   const themeUi = resolveVar(v, '--font-ui') ?? SYSTEM_FONT;
   if (a.fontUi !== 'theme') v['--font-ui'] = a.fontUi === 'mono' ? MONO_FONT : SYSTEM_FONT;
-  const fontNum = a.fontNum === 'theme' && options.phone ? 'system' : a.fontNum;
+  const fontNum = a.fontNum === 'theme' ? 'system' : a.fontNum;
   if (fontNum !== 'theme') v['--font-num'] = fontNum === 'mono' ? MONO_FONT : a.fontUi === 'theme' ? themeUi : v['--font-ui'];
   if (a.scale !== 1) for (const t of FONT_SIZE_TOKENS) { const n = px(v[t]); if (Number.isFinite(n)) v[t] = `${round(n * a.scale)}px`; }
   if (a.price !== undefined) v['--fs-price'] = `${a.price}px`;

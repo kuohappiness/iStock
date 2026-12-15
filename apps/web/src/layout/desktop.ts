@@ -201,7 +201,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       const watchlist = add('watchlist', 'A', { referencePanel: kline, direction: 'below' });
       const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'right' });
       add('book', 'A', { referencePanel: intraday, direction: 'within' });
-      add('trades', 'A', { referencePanel: intraday, direction: 'within' });
+      add('price-volume', 'A', { referencePanel: intraday, direction: 'within' });
       add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
       intraday.api.setActive();
       watchlist.api.setSize({ height: WIDE_ROW_HEIGHT });
@@ -212,7 +212,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     add('kline', 'A', { referencePanel: watchlist, direction: 'right' });
     const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'below' });
     add('book', 'A', { referencePanel: intraday, direction: 'within' });
-    add('trades', 'A', { referencePanel: intraday, direction: 'within' });
+    add('price-volume', 'A', { referencePanel: intraday, direction: 'within' });
     add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
     intraday.api.setActive();
     watchlist.api.setSize({ width: side });

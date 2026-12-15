@@ -50,6 +50,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const phone = context.layout === 'phone';
   root.classList.add('ic');
   root.classList.toggle('ic-phone', phone);
+  root.classList.add('ic-fill');
   const n = ++uid;
   const svg = svgEl('svg', 'ic-svg');
   set(svg, { height: SVG_H, 'aria-hidden': 'true' });
@@ -78,7 +79,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
 
   const grid = svgEl('g', 'ic-grid', svg);
   const hours = [0, 60, 120, 180, 240].map((m) => ({ m, line: svgEl('line', '', grid), label: svgEl('text', 'ic-axis', svg) }));
-  hours.forEach((h, i) => { h.label.textContent = phone && i === 0 ? '09' : String(9 + i); });
+  hours.forEach((h, i) => { h.label.textContent = i === 0 ? '09' : String(9 + i); });
   const volG = svgEl('g', 'ic-vols', svg);
   const refLine = svgEl('line', 'ic-ref', svg);
   const areaUp = svgEl('polygon', 'ic-area', svg);
@@ -100,7 +101,6 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const text = svgEl('text', `ic-axis-price ic-axis-price-${kind}`, svg);
     return { kind, line, box, text };
   });
-  if (!phone) for (const l of levels) { l.line.remove(); l.box.remove(); l.text.remove(); }
   const openLabel = svgEl('text', 'ic-label', svg);
   const highLabel = svgEl('text', 'ic-label', svg);
   const lowLabel = svgEl('text', 'ic-label', svg);
@@ -153,16 +153,16 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const q = context.data.quote(id);
     width = root.clientWidth || width;
     // 手機畫滿那一格的高度（藏著時是 0：先不畫，顯示出來時 ResizeObserver 再叫）
-    if (phone) height = root.clientHeight || height;
-    const H = phone ? Math.max(1, height) : SVG_H;
-    const dims: Dims = phone ? phoneDims(H) : DESK_DIMS;
+    height = root.clientHeight || height;
+    const H = Math.max(1, height);
+    const dims: Dims = phone ? phoneDims(H) : phoneDims(H, 52);
     const RIGHT = dims.right;
     total.textContent = q?.volume === undefined ? '' : `總量 ${formatLots(q.volume)} 張`;
-    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + (phone ? 3 : 0), 'text-anchor': 'end' });
+    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
     root.classList.toggle('stale', q !== undefined && !q.live);
     const ref = q?.referencePrice;
     // 手機的上下範圍：漲停到跌停（不是股票的沒有漲跌停價，用昨收 ±10%）
-    const range = phone && ref !== undefined ? { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) } : undefined;
+    const range = ref !== undefined ? { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) } : undefined;
     const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}) }) : undefined;
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
@@ -174,7 +174,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     }
     const d = q?.priceDecimals ?? 2;
     // 手機的價格軸：沒有成交時也畫（看得出離漲停、跌停多遠）
-    if (phone && range && ref !== undefined) {
+    if (range && ref !== undefined) {
       const span = (range.hi - range.lo) || 1;
       const yOf = g ? g.y : (p: number) => dims.priceTop + ((range.hi - p) / span) * dims.priceH;
       const prices = { up: range.hi, ref, down: range.lo };
@@ -198,7 +198,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     set(avgLine, { points: g.avgLine });
     set(refLine, { x1: dims.left, x2: width - RIGHT, y1: g.refY, y2: g.refY });
     // 手機的昨收是價格軸那一條橫格線
-    refLine.classList.toggle('off', ref === undefined || phone);
+    refLine.classList.toggle('off', true);
     // 量柱：數量變了才重建
     while (volG.childElementCount < g.bars.length) svgEl('rect', '', volG);
     while (volG.childElementCount > g.bars.length) volG.lastElementChild!.remove();
@@ -218,24 +218,24 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     label(lowLabel, formatPrice(lo.price, d), lp.x, Math.min(dims.priceTop + dims.priceH + 12, g.y(lo.price) + 13), lp.a, dirOf(lo.price, ref));
     const openSame = (hi.m === g.open.m && hi.price === g.open.price) || (lo.m === g.open.m && lo.price === g.open.price);
     // 手機開盤不另外標
-    openLabel.classList.toggle('off', openSame || phone);
-    openDot.classList.toggle('off', phone);
+    openLabel.classList.toggle('off', true);
+    openDot.classList.toggle('off', true);
     label(openLabel, formatPrice(g.open.price, d), ox, oy - 7, 'start', dirOf(g.open.price, ref));
     // 現價：線最右端的圓點
     const lx = g.x(g.last.m), ly = g.y(g.last.price);
     set(dot, { cx: lx, cy: ly, r: phone ? 3 : 2.4 });
     // 手機：現價外面一圈半透明的光環（兩層圓圈，P03-F）
     set(halo, { cx: lx, cy: ly, r: 7 });
-    halo.classList.toggle('off', !phone);
+    halo.classList.toggle('off', false);
     for (const e of [dot, halo]) {
       e.classList.toggle('up', dirOf(g.last.price, ref) === 'up');
       e.classList.toggle('down', dirOf(g.last.price, ref) === 'down');
     }
     // 昨收的數字寫在點線右端（線的下面）；均價寫在均價線的右端，放不下就靠右寫在線的上面（手機都不寫：昨收在價格軸、均價只畫線）
     let refY = Math.min(dims.priceTop + dims.priceH + 12, g.refY + 12);
-    refLabel.classList.toggle('off', ref === undefined || phone);
-    avgLabel.classList.toggle('off', g.avg === undefined || phone);
-    if (g.avg !== undefined && avgOn && !phone) {
+    refLabel.classList.toggle('off', true);
+    avgLabel.classList.toggle('off', true);
+    if (false) {
       const ay = g.y(g.avg);
       const room = width - lx > 56;
       const avgY = room ? ay + 4 : ay - 5;
@@ -243,7 +243,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       // 兩個數字上下太近（都在右邊）：昨收那個挪到點線上面或下面離遠一點
       if (Math.abs(avgY - refY) < 12) refY = avgY <= refY ? avgY + 12 : avgY - 12;
     }
-    if (ref !== undefined && !phone) label(refLabel, formatPrice(ref, d), width - RIGHT, refY, 'end', 'flat');
+    if (false) label(refLabel, formatPrice(ref, d), width - RIGHT, refY, 'end', 'flat');
   };
   const schedule = () => {
     if (frame || timer) return;
@@ -293,7 +293,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   prefListeners.add(applyPrefs);
   applyPrefs();
   const offStale = context.data.onStale(() => { if (current) load(current); });
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width || (phone && root.clientHeight !== height)) schedule(); }) : undefined;
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width || root.clientHeight !== height) schedule(); }) : undefined;
   resize?.observe(root);
 
   return {

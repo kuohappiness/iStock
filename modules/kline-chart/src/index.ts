@@ -609,7 +609,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     crosshair: { mode: CrosshairMode.Normal },
     // 電腦版：時間軸寫中文的月（3月），十字線的時間標籤和左上角資訊列同一種寫法（草稿 P07）；手機照舊
     // 有 K 棒的格子寫那一根真的時間（週 K、月 K 的格子放在週一、1 號，第 5 段）；手機寫日期加時刻（12/14 09:40），日 K 以上只寫日期（press.ts）
-    localization: { timeFormatter: (time: Time) => (typeof time !== 'number' ? String(time) : phone ? axisTime(realTime(time), chosen.interval) : chartDate(realTime(time), chosen.interval)) },
+    localization: { timeFormatter: (time: Time) => (typeof time !== 'number' ? String(time) : axisTime(realTime(time), chosen.interval)) },
     // 價格區間一直自動貼合畫面上的 K 棒（使用者 2026-12-12：往前滑看歷史時 K 棒不要跑到太上面或太下面；電腦版第 4 段起電腦版也一樣）。
     // 圖表在拖價格軸時會關掉自動縮放（之後上下拖就整個移動、換股時新的那一檔可能整片在區間外），所以兩版都不讓價格軸被拖；
     // 手機上下拖交給頁面捲動，左右拖、兩指縮放、滾輪照樣看歷史。
@@ -779,7 +779,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     slots.forEach((x, n) => x.applyOptions({ color: lineColor(c, n) }));
     for (const x of extra) x.series.applyOptions({ color: lineColor(c, x.line) });
     // 手機：十字線在時間軸上的標籤用看起來半透明的重點色（疊在圖的底色上），不要太重（使用者 2026-12-15）
-    if (phone) chart.applyOptions({ crosshair: { vertLine: { labelBackgroundColor: blend(c.accent, c.background, 0.45) } } });
+    chart.applyOptions({ crosshair: { vertLine: { labelBackgroundColor: blend(c.accent, c.background, 0.45) } } });
   };
   paint();
 

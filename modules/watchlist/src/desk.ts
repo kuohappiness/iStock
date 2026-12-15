@@ -15,7 +15,7 @@ import type { MiniSize, RowMini } from './mini.ts';
 import type { SortKey, SortState } from './sort.ts';
 
 /** 電腦一列 28 px（草稿 P07）：K 棒那一格 9 寬，上下各留 4 px，不畫參考價那一小橫。 */
-export const DESK_MINI: MiniSize = { h: 27, pad: 4, candleW: 9, wickX: 4.5, bodyX: 2, bodyW: 5, tick: null };
+export const DESK_MINI: MiniSize = { h: 27, pad: 4, candleW: 9, wickX: 4.5, bodyX: 2, bodyW: 5, tick: [0, 9], fixed: 10 };
 /** 走勢簡圖那一格的寬度（打開時）。 */
 export const DESK_SPARK_W = 64;
 
