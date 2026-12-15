@@ -586,12 +586,14 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 換日後參考價還是前一天的：請轉接器重新登入一次（一天成功一次；開機那一天剛登入，不叫）。重新登入要一點時間，
-   * 照常等 10 分鐘的那一次再查。只在確定是「查到了、整份都是前一天的」而且來源連著時叫：查不到（網路斷了、來源正在重啟）、
+   * 照常等下一次重查（開盤前都是每 10 分鐘）。只在確定是「查到了、整份都是前一天的」而且來源連著時叫：查不到（網路斷了、來源正在重啟）、
    * 或換到一半時重新登入，登入失敗會白白用掉一天的重啟次數，甚至把來源關到隔天；這時留到之後的重查再看。
+   * 開盤之後不叫：重新登入會斷掉盤中的行情幾十秒，有成交的那幾檔快照也已經反推得出參考價。
    */
   const askRelogin = (day: TradingDay) => {
     if (reloginDay !== day || !referencesPending || referencesPending.day !== day || !adapter.relogin) return;
     if (instrumentsFailure || referencesPartial || sourceState !== 'connected') return;
+    if (clock.now() >= sessionAt(day, SESSION_MINUTES[venue].open)) return;
     let requested = false;
     try { requested = adapter.relogin(); } catch (error) { log?.error('core.references-relogin-failed', error); }
     log?.warn('core.references-relogin', { tradingDay: day, requested });
