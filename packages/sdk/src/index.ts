@@ -173,6 +173,11 @@ export interface Quote {
    * 休市日不分名額，不標）。這台裝置自己訂了逐筆的（正在看的個股）一定是 true。
    */
   realtime?: boolean;
+  /**
+   * 開 App 先畫的、上次存在這台裝置上的那一份（加快打開 App，docs/tasks/fast-open.md）：live 一定是 false；
+   * 開高低量可能是前一天的，畫面不拿它畫今天的 K 棒、走勢。伺服器的資料一到就沒有這個欄位。
+   */
+  cached?: boolean;
 }
 
 /** 一段逐筆成交，加上缺口的位置（收到 reset 的地方）。 */

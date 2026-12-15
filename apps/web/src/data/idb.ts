@@ -3,12 +3,14 @@
 // - 資料庫的名稱帶這台裝置配對的 id：換了配對就是另一份（舊的那份在配對時刪掉）。
 // - 有效期限（D-004 第 6 點）：💡 14 天沒有通過伺服器的驗證，開 App 時清掉全部快取；收到 401 時馬上清掉。
 // - 日 K 存成第 4 段的二進位（和 /api/bars 回的一樣），不存還原後的價格（畫的時候才算）。
+// - 開 App 先畫的那一份（boot.ts）放在 meta 的 boot：上次的自選股、股名、最後報價；和日 K 一起過期、撤銷時一起刪。
 import { decodeBars } from '@istock/sdk';
 import type { Bar, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
+import type { BootState } from './boot.ts';
+import { laterValidatedAt } from './validity.ts';
 
 export const RECENT_LIMIT = 50;
 export const UNUSED_DAYS = 7;
-export const VALIDATION_DAYS = 14;
 const DAY_MS = 24 * 3600_000;
 const PREFIX = 'istock-cache-';
 
@@ -68,7 +70,29 @@ export class Cache {
   /** 通過伺服器的驗證（一個要鑰匙的請求成功了）。 */
   async validated(now: number): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put(now, 'validatedAt');
+    moveValidatedAt(tx.objectStore('meta'), now);
+    await done(tx);
+  }
+
+  /** 開 App 先畫的那一份（沒有、或讀不懂時是 undefined）。 */
+  async boot(): Promise<unknown> {
+    const tx = this.#db.transaction('meta', 'readonly');
+    return await promised(tx.objectStore('meta').get('boot'));
+  }
+
+  /** 存開 App 先畫的那一份，和它最後一次通過伺服器驗證的時間寫在同一筆交易裡（PR #234 獨立查核 2）。 */
+  async putBoot(state: BootState): Promise<void> {
+    const tx = this.#db.transaction('meta', 'readwrite');
+    const meta = tx.objectStore('meta');
+    // 舊的分頁（驗證時間比較早）不蓋掉別的分頁剛存的那一份，也不寫比資料庫的驗證時間舊的（第 3、4 輪）。同一筆交易裡先讀兩個再決定。
+    const known = meta.get('validatedAt');
+    const stored = meta.get('boot');
+    stored.onsuccess = () => {
+      const now = Date.now();
+      const before = (stored.result as { validatedAt?: unknown } | undefined)?.validatedAt;
+      if (laterValidatedAt(before, state.validatedAt, now, true) && laterValidatedAt(known.result, state.validatedAt, now, true)) meta.put(state, 'boot');
+      if (laterValidatedAt(known.result, state.validatedAt, now)) meta.put(state.validatedAt, 'validatedAt');
+    };
     await done(tx);
   }
 
@@ -121,5 +145,11 @@ export class Cache {
   }
 }
 
-/** 14 天沒有通過伺服器的驗證：快取不能再用。 */
-export const expired = (validatedAt: number | undefined, now: number): boolean => validatedAt !== undefined && now - validatedAt > VALIDATION_DAYS * DAY_MS;
+export { expired, VALIDATION_DAYS } from './validity.ts';
+
+function moveValidatedAt(meta: IDBObjectStore, at: number): void {
+  const known = meta.get('validatedAt');
+  known.onsuccess = () => {
+    if (laterValidatedAt(known.result, at, Date.now())) meta.put(at, 'validatedAt');
+  };
+}
