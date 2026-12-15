@@ -60,7 +60,7 @@ test('B1-2-3 與第 5 段第 3 點：固定深色、淺色、跟著系統，K �
   const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
   try {
     await openChart(page);
-    assert.equal(await theme(page), 'istock.theme-pro/dark', '預設跟著系統：系統是深色');
+    assert.equal(await theme(page), 'istock.theme-pro/calm-dark', '預設跟著系統：系統是深色');
     const dark = await lookOf(page);
     assert.deepEqual(dark, await expected(page), '圖表拿到的就是變數的值（成交量漲、跌兩種）');
     assert.equal(dark.background, '#000000', '專業高密度的深色');
@@ -70,7 +70,7 @@ test('B1-2-3 與第 5 段第 3 點：固定深色、淺色、跟著系統，K �
 
     await chooseScheme(page, 'light');
     await page.goto('/#/');
-    assert.equal(await theme(page), 'istock.theme-pro/light');
+    assert.equal(await theme(page), 'istock.theme-pro/calm-light');
     const light = await lookOf(page);
     assert.deepEqual(light, await expected(page));
     assert.equal(light.background, '#ffffff');
@@ -83,20 +83,20 @@ test('B1-2-3 與第 5 段第 3 點：固定深色、淺色、跟著系統，K �
     // 重新整理之後照樣是固定淺色（存在裝置上），圖表建好時就拿到淺色
     await page.reload();
     await waitBars(page);
-    assert.equal(await theme(page), 'istock.theme-pro/light', '系統是深色，但固定了淺色');
+    assert.equal(await theme(page), 'istock.theme-pro/calm-light', '系統是深色，但固定了淺色');
     assert.deepEqual(await lookOf(page), light);
 
     // 跟著系統：系統換成淺色、再換回深色，畫面馬上跟著換（不用重新整理）
     await chooseScheme(page, 'system');
     await page.goto('/#/');
     await waitBars(page);
-    assert.equal(await theme(page), 'istock.theme-pro/dark');
+    assert.equal(await theme(page), 'istock.theme-pro/calm-dark');
     await markCanvases(page);
     await page.emulateMedia({ colorScheme: 'light' });
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/light');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/calm-light');
     assert.deepEqual(await lookOf(page), light);
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/calm-dark');
     assert.deepEqual(await lookOf(page), dark);
     assert.equal(await markedCanvases(page), canvases);
     assert.deepEqual(errors, []);
@@ -148,7 +148,7 @@ test('B1-5-1 自訂一個顏色、拉字級：畫面與 K 線圖馬上變（canv
 test('B1-5-2 存的外觀被改壞（不是顏色、不認得的變數、帶 ; 或 url(、整份不是 JSON）：壞的丟掉、其他照用，畫面不白，設定頁寫出丟了幾項', async () => {
   const bad = JSON.stringify({
     mode: 'light', scale: 1.2, swap: 'yes',
-    colors: { 'istock.theme-pro/light': { '--up': '#0000ff', '--down': 'notacolor', '--bg': 'red;}html{display:none', '--text': 'url(https://example.invalid/x)', '--nope': '#fff' } },
+    colors: { 'istock.theme-pro/calm-light': { '--up': '#0000ff', '--down': 'notacolor', '--bg': 'red;}html{display:none', '--text': 'url(https://example.invalid/x)', '--nope': '#fff' } },
   });
   for (const [raw, droppedText, applied] of [[bad, '5', true], ['{這不是 JSON', '1', false]] as const) {
     const { context, page, errors } = await pairedPage(browser, server, { ...DESKTOP, serviceWorkers: 'block', colorScheme: 'dark' });
@@ -158,13 +158,13 @@ test('B1-5-2 存的外觀被改壞（不是顏色、不認得的變數、帶 ; �
       await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000, state: 'attached' });
       assert.equal(await page.locator('#boot-error').isVisible(), false, '畫面不白');
       if (applied) {
-        assert.equal(await theme(page), 'istock.theme-pro/light', '好的那幾項照用（固定淺色）');
+        assert.equal(await theme(page), 'istock.theme-pro/calm-light', '好的那幾項照用（固定淺色）');
         assert.equal(await token(page, '--up'), '#0000ff');
         assert.equal(await token(page, '--fs-base'), '15.5px');
         assert.equal(await token(page, '--bg'), '#ffffff', '壞的不用');
         assert.equal(await token(page, '--text'), '#000000');
       } else {
-        assert.equal(await theme(page), 'istock.theme-pro/dark', '整份讀不懂：全部用預設（跟著系統）');
+        assert.equal(await theme(page), 'istock.theme-pro/calm-dark', '整份讀不懂：全部用預設（跟著系統）');
       }
       await page.goto('/#/settings');
       assert.match(await page.getByTestId('appearance-dropped').innerText(), new RegExp(`有 ${droppedText} 項讀不懂`));
@@ -470,7 +470,7 @@ test('第 2 段試看時存的主題：選過 B 淺色的換成固定淺色，�
     await page.evaluate(() => { localStorage.removeItem('istock.appearance'); localStorage.setItem('istock.theme', 'b-light'); });
     await page.reload();
     await page.locator('[data-panel="watchlist"] .wl-add input').first().waitFor({ timeout: 15_000, state: 'attached' });
-    assert.equal(await theme(page), 'istock.theme-pro/light');
+    assert.equal(await theme(page), 'istock.theme-pro/calm-light');
     assert.equal(await page.evaluate(() => localStorage.getItem('istock.theme')), null);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.appearance') ?? '{}').mode), 'light');
   } finally {

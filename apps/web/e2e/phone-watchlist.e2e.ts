@@ -81,12 +81,12 @@ test('數字用一般字型、不加粗；漲停、跌停時成交價那一格�
     // 價格停住時標成漲停、跌停（真的碰到漲跌停的判斷在 state.test.ts 的 limitOf）
     await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = 'up'; });
     const up = await look();
-    assert.deepEqual([up.bg, up.color], ['rgb(224, 32, 28)', 'rgb(255, 255, 255)'], '漲停：紅底白字');
+    assert.deepEqual([up.bg, up.color], ['rgb(142, 43, 40)', 'rgb(255, 255, 255)'], '漲停：暗紅底白字（預設的沉穩）');
     assert.equal(up.pctBg, 'rgba(0, 0, 0, 0)', '幅度那一格不加底色');
     assert.equal(up.nameBg, plain.nameBg, '整列不加淡淡的底色');
     await row.evaluate((tr) => { (tr as HTMLElement).dataset.limit = 'down'; });
     const down = await look();
-    assert.deepEqual([down.bg, down.color], ['rgb(10, 125, 67)', 'rgb(255, 255, 255)'], '跌停：綠底白字');
+    assert.deepEqual([down.bg, down.color], ['rgb(29, 97, 66)', 'rgb(255, 255, 255)'], '跌停：暗綠底白字');
     await row.evaluate((tr) => tr.classList.add('stale'));
     assert.equal((await look()).bg, 'rgba(0, 0, 0, 0)', '價格變灰時不填色');
     await row.evaluate((tr) => tr.classList.remove('stale'));
