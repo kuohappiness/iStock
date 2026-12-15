@@ -147,8 +147,8 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     mode = undefined;
     // 正在彈回去時又按下：直接收好再開始；正在滑出去（要回自選股了）或換檔動畫中的不接
     if (settling && settlingKind === 'back' && !settlingOut) finishBack(false);
-    if (!t || e.touches.length !== 1 || own || settling || !e.target) { start = undefined; return; }
     untrack();
+    if (!t || e.touches.length !== 1 || own || settling || !e.target) { start = undefined; return; }
     tracked = e.target;
     tracked.addEventListener('touchmove', onMove as EventListener, passive);
     tracked.addEventListener('touchend', onEnd as EventListener, passive);
@@ -188,8 +188,8 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     }
   };
   const onEnd = (e: TouchEvent) => {
-    // 還有別的手指按著：等最後一根放開
-    if (e.touches.length) return;
+    // 還有別的手指按著（放開的可能是後來那一根，最後一根的放開不一定送到這裡）：當成取消，收回原位
+    if (e.touches.length) { onCancel(e); return; }
     untrack();
     const t = e.changedTouches[0];
     const s = start;

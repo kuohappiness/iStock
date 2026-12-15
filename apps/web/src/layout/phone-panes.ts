@@ -8,7 +8,7 @@
 //   放大再收回也回到記住的比例；在分頁列的空白處點兩下回到預設（上層稍高）。手指有上下移動才算拖，點分頁照舊是切換。
 // 分頁裡的面板都掛著（沒選的藏起來，display: none）：換回來不用重新載入，K 線藏著時不畫（kline-chart 自己處理）。
 
-import { DEFAULT_SPLIT, dragSplit } from './split.ts';
+import { DEFAULT_SPLIT, dragSplit, fitSplit } from './split.ts';
 
 const PREFS = 'istock.phone.panes';
 
@@ -99,9 +99,17 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
   let split = savedSplit();
   const applySplit = () => {
     // 放大時那一層佔滿（CSS 的 .pp-big／.pp-folded），不套比例
-    panes.upper.root.style.flexGrow = big ? '' : String(split);
-    panes.lower.root.style.flexGrow = big ? '' : String(1 - split);
+    // 總高度變了也守住最小高度（存的比例不動）；還沒排版（藏著）時量到 0，照存的
+    const shown = big ? split : fitSplit(split, panes.upper.root.offsetHeight + panes.lower.root.offsetHeight);
+    panes.upper.root.style.flexGrow = big ? '' : String(shown);
+    panes.lower.root.style.flexGrow = big ? '' : String(1 - shown);
   };
+  // 兩層的總高度變了（換檔列開關、備註收合、轉向）就重排
+  let lastTotal = 0;
+  const resize = new ResizeObserver(() => {
+    const total = panes.upper.root.offsetHeight + panes.lower.root.offsetHeight;
+    if (total !== lastTotal) { lastTotal = total; applySplit(); }
+  });
   const render = () => {
     applySplit();
     for (const which of ['upper', 'lower'] as const) {
@@ -126,6 +134,8 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
   const lower = build('lower', '提醒、五檔與分價');
   panes.upper = { ...upper, tabs: [], current: '' };
   panes.lower = { ...lower, tabs: [], current: '' };
+  resize.observe(upper.root);
+  resize.observe(lower.root);
   fill('upper', upperTabs);
   fill('lower', lowerTabs);
   render();
@@ -173,6 +183,6 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
     upper: upper.root,
     lower: lower.root,
     setLower(tabs) { fill('lower', tabs); render(); },
-    dispose() { upper.root.remove(); lower.root.remove(); },
+    dispose() { resize.disconnect(); upper.root.remove(); lower.root.remove(); },
   };
 }

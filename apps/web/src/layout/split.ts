@@ -11,3 +11,9 @@ export function dragSplit(startUpper: number, dy: number, total: number): number
   const upper = Math.min(Math.max(startUpper + dy, MIN_UPPER), total - MIN_LOWER);
   return upper / total;
 }
+
+/** 照存的比例排時守住兩個最小高度（總高度會變：換檔列打開、換一台螢幕）；放不下兩個最小高度時照存的。只影響畫面，不改存的。 */
+export function fitSplit(split: number, total: number): number {
+  if (total < MIN_UPPER + MIN_LOWER) return split;
+  return Math.min(Math.max(split, MIN_UPPER / total), 1 - MIN_LOWER / total);
+}
