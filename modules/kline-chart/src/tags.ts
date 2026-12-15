@@ -241,7 +241,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   /** 觸發過的提醒的鈴鐺：一根 K 棒一個，放在最高價上方；捲出圖外的藏起來。 */
   const drawBells = (id: InstrumentId | undefined) => {
     const bars = deps.bars();
-    const at = id ? bellBars(context.alerts.events(), id, bars) : [];
+    const at = id ? bellBars(context.alerts.events(), id, bars, context.alerts.tradingDay()) : [];
     while (bells.length < at.length) {
       const bell = document.createElement('span');
       bell.className = 'kl-bell';
