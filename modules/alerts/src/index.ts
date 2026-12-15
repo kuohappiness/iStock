@@ -103,7 +103,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   listHead.append(select.toggle);
   const undoBar = createUndoBar();
   root.append(select.bar, undoBar.element);
-  const offSwipe = attachSwipeDelete(list, (id) => removeIds([id]), select.editing);
+  const offSwipe = attachSwipeDelete(list, (id) => removeIds([id]), select.editing, () => schedule());
 
   let current: InstrumentId | undefined;
   let disposed = false;

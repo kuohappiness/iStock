@@ -119,7 +119,7 @@ export function createUndoBar(): { element: HTMLElement; dispose(): void } {
  * 往左滑刪一條：list 裡每一列（li，data-alert 是哪一條）。列的內容跟著手指往左走，右邊露出紅色「刪除」。
  * 編輯中（多選）不滑。
  */
-export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => void, editing: () => boolean): () => void {
+export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => void, editing: () => boolean, onSettle?: () => void): () => void {
   let start: { x: number; y: number; li: HTMLElement } | undefined;
   let mode: 'swipe' | 'other' | undefined;
   let open: HTMLElement | undefined;
@@ -128,6 +128,8 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
     // 刪除鈕只在列往左移開時看得到（停用的列半透明，平常不能從後面透出來）
     li.classList.toggle('al-del-shown', dx < 0);
     li.style.setProperty('--al-dx', `${dx}px`);
+    // 收回原位：滑著時先不重建的那一列可以重畫了
+    if (dx === 0 && animate) onSettle?.();
   };
   const ensureButton = (li: HTMLElement) => {
     let b = li.querySelector<HTMLButtonElement>(':scope > .al-swipe-del');
@@ -170,6 +172,8 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
   const onStart = (e: TouchEvent) => {
     const t = e.touches[0];
     const li = e.target instanceof Element ? e.target.closest<HTMLElement>('li[data-alert]') : null;
+    // 滑到一半又放上一根手指（或上一次沒收到放開）：那一列先回原位
+    if (mode === 'swipe') abort();
     if (open && (!li || li !== open)) close();
     start = t && li && e.touches.length === 1 && !editing() ? { x: t.clientX, y: t.clientY, li } : undefined;
     mode = undefined;

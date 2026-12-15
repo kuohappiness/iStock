@@ -277,6 +277,19 @@ test('P10 提醒往左滑：露出「刪除」，點了先藏起來、底部「�
   const id = await row.getAttribute('data-alert');
   const box = (await row.boundingBox())!;
   const y = box.y + box.height / 2;
+  // 滑到一半放上第二根手指：那一列回原位（不卡在半開）
+  const cdp = await context.newCDPSession(page);
+  try {
+    const x = box.x + box.width - 40;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+    for (const dx of [15, 30, 45]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - dx, y, id: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 45, y, id: 1 }, { x: box.x + 60, y, id: 2 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForTimeout(300);
+  assert.deepEqual(await row.evaluate((li) => [li.classList.contains('al-del-shown'), li.classList.contains('al-swiping'), (li as HTMLElement).style.getPropertyValue('--al-dx')]), [false, false, '0px'], '兩根手指：回原位');
   await swipe({ x: box.x + box.width - 40, y }, { x: box.x + box.width - 120, y }, 300);
   const del = row.locator('.al-swipe-del');
   await del.waitFor({ state: 'visible' });
