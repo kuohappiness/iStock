@@ -63,3 +63,26 @@
 .sa-all[open] > summary::before { content: "▾"; }
 .sa-all > summary:hover { color: var(--text); }
 .sa-all-body.al { overflow: visible; padding-top: 0; }
+
+/* 刪除（草稿 P10，remove.ts）：往左滑一條露出紅色「刪除」；「編輯」多選；底部 10 秒復原 */
+.al-list > li, .sa-list > li { position: relative; overflow: hidden; touch-action: pan-y; }
+.al-list > li > :not(.al-swipe-del):not(.al-check), .sa-list > li > :not(.al-swipe-del):not(.al-check) { transform: translateX(var(--al-dx, 0px)); transition: transform 180ms ease-out; background: var(--bg); position: relative; z-index: 1; }
+.al-list > li.al-swiping > *, .sa-list > li.al-swiping > * { transition: none; }
+.al-swipe-del { position: absolute; top: 0; right: 0; bottom: 0; width: 80px; min-height: 0; border: none; border-radius: 0; background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-base); }
+.al-check { display: none; }
+.al-editing :is(.al-list, .sa-list) > li { display: flex; align-items: center; }
+.al-editing :is(.al-list, .sa-list) > li > .al-check { display: block; flex: none; width: 20px; height: 20px; margin: 0 0 0 var(--space-xl); border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
+.al-editing :is(.al-list, .sa-list) > li.al-picked > .al-check { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--bg); }
+.al-editing :is(.al-list, .sa-list) > li > :not(.al-check):not(.al-swipe-del) { flex: 1; min-width: 0; }
+.al-editing .al-tools, .al-editing .sa-add { display: none; }
+.al-edit-toggle { min-height: 0; border: none; background: none; padding: 0 var(--space-md); color: var(--accent); font-size: var(--fs-base); }
+.sa-head .al-edit-toggle { margin-left: auto; min-height: 44px; }
+.sa-head .al-edit-toggle + .sa-add { margin-left: 0; }
+.al-edit-toggle[hidden] { display: none; }
+.al-list-head { display: flex; align-items: center; justify-content: space-between; }
+.al-select-bar, .al-undo { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding: var(--space-sm) var(--space-xl); border-top: 1px solid var(--line); background: var(--panel); }
+.al-select-bar[hidden], .al-undo[hidden] { display: none; }
+.al-select-all, .al-undo-btn { min-height: 36px; border: none; background: none; color: var(--accent); font-size: var(--fs-base); }
+.al-select-delete { min-height: 36px; padding: 0 var(--space-xl); border: none; border-radius: var(--radius-pill); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-base); }
+.al-select-delete:disabled { opacity: 0.4; }
+.al-undo { color: var(--text); font-size: var(--fs-base); }

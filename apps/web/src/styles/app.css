@@ -208,7 +208,14 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .pp-lower { flex: 1 1 0; }
 .pp.pp-big { flex: 1 1 0; }
 .pp.pp-folded { flex: none; }
-.pp-tabs { flex: none; display: flex; align-items: stretch; height: 38px; padding: 0 var(--space-sm); gap: var(--space-2xs); border-bottom: 1px solid var(--line-soft); }
+.pp-tabs { flex: none; display: flex; align-items: stretch; height: 38px; user-select: none; -webkit-user-select: none; padding: 0 var(--space-sm); gap: var(--space-2xs); border-bottom: 1px solid var(--line-soft); }
+/* 兩層的分頁列加一層淡淡的底色，看得出是切那一層的（草稿 P10，使用者 2026-12-15） */
+.phone-stock .pp-tabs { background: var(--control-bg); }
+/* 下層的分頁列也是上下兩層之間的分隔：按住上下拖改兩層的高度（phone-panes.ts）；中間一條小橫線提示拖得動 */
+.pp-lower > .pp-tabs { position: relative; touch-action: none; }
+.pp-lower > .pp-tabs::before { content: ''; position: absolute; top: 4px; left: 50%; width: 32px; height: 3px; margin-left: -16px; border-radius: 2px; background: var(--line); pointer-events: none; }
+.pp-lower.pp-big > .pp-tabs::before, .pp-folded > .pp-tabs::before { display: none; }
+.pp-lower > .pp-tabs.dragging::before { background: var(--accent); }
 .pp-tab { display: inline-flex; align-items: center; min-height: 0; padding: 0 var(--space-lg); border: none; border-radius: 0; background: none; color: var(--muted); font-size: calc(var(--fs-md) + 1px); -webkit-tap-highlight-color: transparent; }
 .pp-tab[aria-selected="true"] { color: var(--accent); font-weight: var(--weight-strong); }
 @media (hover: hover) { .pp-tab:hover { background: none; color: var(--text); } .pp-tab[aria-selected="true"]:hover { color: var(--accent); } }
@@ -231,6 +238,21 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .ps-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-pct { font-size: calc(var(--fs-base) + 1px); flex: none; }
 .ps-arrow { flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 34px; height: 34px; padding-bottom: 3px; border: 1px solid var(--line); border-radius: calc(var(--radius-md) * 2); color: var(--accent); font-size: calc(var(--fs-md) * 1.5); line-height: 1; }
+/* 價格那一塊左右滑換檔（swipe-back.ts）：旁邊露出要換過去的那一檔 */
+.phone-stock > .phone-quote { position: relative; z-index: 1; background: var(--bg); will-change: transform; }
+.ps-peek { position: absolute; left: 0; right: 0; z-index: 1; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: var(--space-xs); padding: 0 var(--space-2xl); background: var(--bg); pointer-events: none; }
+/* 字貼著露出來的那一邊（拖一點點就看得到是哪一檔） */
+.ps-peek[data-side="next"] { align-items: flex-start; border-left: 1px solid var(--line-soft); }
+.ps-peek[data-side="prev"] { align-items: flex-end; border-right: 1px solid var(--line-soft); }
+.ps-peek[hidden] { display: none; }
+.ps-peek-name { font-size: calc(var(--fs-md) * 1.27); font-weight: var(--weight-strong); color: var(--text-strong); }
+.ps-peek-pct { font-size: calc(var(--fs-md) * 1.07); }
+/* 第一次的提示：價格那一塊的下緣中間，換過一次檔就不再出現 */
+.ps-hint { position: absolute; left: 50%; z-index: 2; transform: translateX(-50%); min-height: 0; padding: var(--space-3xs) var(--space-lg); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel); color: var(--muted); font-size: var(--fs-sm); white-space: nowrap; }
+.ps-hint[hidden] { display: none; }
+/* 滑的時候「‹」與提示先藏起來（不疊在跟著手指走的股名上） */
+.phone-stock.ps-switching > .phone-nav, .phone-stock.ps-switching > .ps-hint { visibility: hidden; }
+.ps-hint span { color: var(--accent); }
 .phone-watchlist { flex: 1; }
 .phone-quote { flex: 0 0 auto; }
 .phone-alerts-panel { flex: 1; }

@@ -3,14 +3,13 @@
 // 判斷都在伺服器；這裡只畫 context.alerts 給的清單，改動送指令。設提醒、修改用主程式的視窗（context.alerts.openEditor）。
 // 連動群組換了一檔時，上面的「設提醒」換成那一檔；點清單裡的代號切過去。
 // 重畫：變動合併到下一個畫面一次（requestAnimationFrame），每一列照內容比對，沒變的列不動：價格在價位兩邊來回、推送很密時，
-// 「確定刪除」與鍵盤的焦點不會被洗掉（審查 M7）。
+// 鍵盤的焦點不會被洗掉（審查 M7）。
+// 刪除（草稿 P10，使用者 2026-12-15）：按「刪除」、往左滑一條或「編輯」多選，都不再問「確定刪除」：先藏起來，底部 10 秒內可以復原（remove.ts）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM。
 import { describeCondition, formatClock, formatPrice, noteText, parseInstrumentId, rejectText } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
 import { createStockAlerts } from './stock.ts';
-
-/** 💡 「刪除」按了之後多久內的第二下不算（連點兩下不會直接刪掉）。 */
-export const DOUBLE_CLICK_MS = 300;
+import { attachSwipeDelete, createMultiSelect, createUndoBar, hiddenAlert, onRemoveChange, removeAlerts } from './remove.ts';
 
 /** 一筆紀錄的標記：晚到、判斷不了、沒補查到、通知沒送到。 */
 export function eventMarks(event: AlertEvent): string[] {
@@ -92,18 +91,23 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
   const eventList = el('ul', 'al-events', root);
   eventList.setAttribute('aria-label', '最近觸發的');
   const eventsEmpty = el('p', 'al-empty', root, '最近 7 天沒有觸發的提醒。');
-  el('h3', 'al-title', root, '全部提醒');
+  const listHead = el('div', 'al-list-head', root);
+  el('h3', 'al-title', listHead, '全部提醒');
   const list = el('ul', 'al-list', root);
   list.setAttribute('aria-label', '全部提醒');
   const empty = el('p', 'al-empty', root, '還沒有提醒：在報價面板或自選股（右鍵、長按）按「設提醒」。');
   const note = el('p', 'al-note', root);
   note.setAttribute('role', 'status');
+  const removeIds = (ids: string[]) => removeAlerts(context.alerts, ids, (code) => { if (!disposed) note.textContent = rejectText(code as Parameters<typeof rejectText>[0]); });
+  const select = createMultiSelect(root, list, removeIds);
+  listHead.append(select.toggle);
+  const undoBar = createUndoBar();
+  root.append(select.bar, undoBar.element);
+  const offSwipe = attachSwipeDelete(list, (id) => removeIds([id]), select.editing);
 
   let current: InstrumentId | undefined;
   let disposed = false;
   const busy = new Set<string>();
-  /** 按了一次「刪除」、等第二下的（3 秒沒按就變回來）。存在面板上，重畫不會洗掉。 */
-  const armed = new Map<string, { timer: ReturnType<typeof setTimeout>; at: number }>();
   const alertRows = new Map<string, { li: HTMLLIElement; sig: string }>();
   const eventRows = new Map<number, { li: HTMLLIElement; sig: string }>();
 
@@ -145,18 +149,6 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     }
   };
 
-  const armedLook = (button: HTMLButtonElement, on: boolean) => {
-    button.textContent = on ? '確定刪除' : '刪除';
-    button.classList.toggle('armed', on);
-    button.setAttribute('aria-label', `${button.textContent} ${button.dataset.what ?? ''}`.trim());
-  };
-
-  const disarm = (id: string) => {
-    const t = armed.get(id);
-    if (t !== undefined) clearTimeout(t.timer);
-    armed.delete(id);
-  };
-
   const buildAlert = (alert: Alert, status: string, snapshot: boolean) => {
     const li = el('li', 'al-item');
     li.dataset.alert = alert.id;
@@ -192,29 +184,10 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     edit.type = 'button';
     edit.setAttribute('aria-label', `修改 ${what}`);
     edit.addEventListener('click', () => context.alerts.openEditor(alert.instrument, alert.id));
-    const remove = el('button', 'al-delete', tools);
+    const remove = el('button', 'al-delete', tools, '刪除');
     remove.type = 'button';
-    remove.dataset.what = what;
-    armedLook(remove, armed.has(alert.id));
-    // 按兩次才刪：第一次變成「確定刪除」，3 秒沒按就變回來（不用瀏覽器的確認視窗）。按鈕直接改字、不重畫那一列（焦點留著）；
-    // 等第二下的狀態記在面板上，這段時間那一列重畫了也還是「確定刪除」。
-    remove.addEventListener('click', (e) => {
-      const pending = armed.get(alert.id);
-      if (!pending) {
-        armed.set(alert.id, { at: e.timeStamp, timer: setTimeout(() => {
-          armed.delete(alert.id);
-          const now = alertRows.get(alert.id)?.li.querySelector<HTMLButtonElement>('.al-delete');
-          if (now) armedLook(now, false);
-        }, 3000) });
-        armedLook(remove, true);
-        return;
-      }
-      // 習慣連點兩下的：第二下太快不算（💡 0.3 秒）
-      if (e.timeStamp - pending.at < DOUBLE_CLICK_MS) return;
-      disarm(alert.id);
-      armedLook(remove, false);
-      void send(alert.id, () => context.alerts.command({ op: 'delete', alertId: alert.id, revision: alert.revision }));
-    });
+    remove.setAttribute('aria-label', `刪除 ${what}`);
+    remove.addEventListener('click', () => removeIds([alert.id]));
     return li;
   };
 
@@ -268,7 +241,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const focusRow = focused?.closest<HTMLElement>('.al-item')?.dataset.alert;
     const focusWhat = focused?.matches('.al-toggle input') ? '.al-toggle input' : focused?.classList[0] ? `.${focused.classList[0]}` : undefined;
     const seenAlerts = new Set<string>();
-    reconcile(list, alerts.map((a) => {
+    reconcile(list, alerts.filter((a) => !hiddenAlert(a.id)).map((a) => {
       seenAlerts.add(a.id);
       const snap = snapshot.has(a.instrument);
       const status = alertStatus(a, day, snap);
@@ -277,9 +250,10 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
       if (row?.sig !== sig) { row = { li: buildAlert(a, status, snap), sig }; alertRows.set(a.id, row); }
       return row.li;
     }));
-    for (const id of alertRows.keys()) if (!seenAlerts.has(id)) { alertRows.delete(id); disarm(id); }
+    for (const id of alertRows.keys()) if (!seenAlerts.has(id)) alertRows.delete(id);
     if (focused && !focused.isConnected && focusRow && focusWhat) alertRows.get(focusRow)?.li.querySelector<HTMLElement>(focusWhat)?.focus({ preventScroll: true });
     empty.hidden = alerts.length > 0 || state !== 'ready';
+    select.sync();
   };
   let frame = 0;
   const schedule = () => { if (!frame && !disposed) frame = requestAnimationFrame(render); };
@@ -305,6 +279,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     return true;
   };
   const off = context.alerts.onChange(() => { schedule(); watchNames(); });
+  const offRemove = onRemoveChange(schedule);
   // 這台有沒有開通知：打開時、回到看盤頁與從背景切回來時再查一次（到設定頁開了再回來，提示就消失）。
   const checkPush = () => { void context.alerts.pushEnabled().then((enabled) => { if (!disposed) hint.hidden = enabled !== false; }); };
   const onVisible = () => { if (document.visibilityState === 'visible') checkPush(); };
@@ -323,8 +298,11 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     dispose() {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
-      for (const id of [...armed.keys()]) disarm(id);
       off();
+      offRemove();
+      offSwipe();
+      select.dispose();
+      undoBar.dispose();
       unwatch();
       window.removeEventListener('hashchange', checkPush);
       document.removeEventListener('visibilitychange', onVisible);

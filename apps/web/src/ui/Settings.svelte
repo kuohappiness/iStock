@@ -10,7 +10,7 @@
   import type { Appearance, FontChoice, Mode } from '../appearance.ts';
   import { activeTheme, appearance, dropped, isPhoneLayout, onAppearance, resetTheme, setAppearance, themes } from '../theme.ts';
   import LookPreview from './LookPreview.svelte';
-  import { phoneTrades, setPhoneTrades } from '../phone-prefs.ts';
+  import { phoneSwitchBar, phoneTrades, setPhoneSwitchBar, setPhoneTrades } from '../phone-prefs.ts';
   import { setTopSearch, topSearch } from '../top-prefs.ts';
   import { shortcutLabel } from '../palette.ts';
 
@@ -18,6 +18,7 @@
   let { phone = false }: { phone?: boolean } = $props();
 
   let trades = $state(phoneTrades());
+  let switchBar = $state(phoneSwitchBar());
   let search = $state(topSearch());
   let status = $state('檢查中…');
   let message = $state('');
@@ -170,7 +171,9 @@
   {#if phone}
     <section class="settings-phone">
       <h2>個股頁</h2>
-      <label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label>
+      <div><label><input type="checkbox" data-testid="phone-trades" checked={trades} onchange={(e) => { trades = e.currentTarget.checked; setPhoneTrades(trades); }} /> 顯示逐筆（每一筆成交）</label></div>
+      <div><label><input type="checkbox" data-testid="phone-switch-bar" checked={switchBar} onchange={(e) => { switchBar = e.currentTarget.checked; setPhoneSwitchBar(switchBar); }} /> 最下面顯示換檔列（上一檔、下一檔）</label></div>
+      <p class="hint">不顯示時，在股價那一塊左右滑就能換檔。</p>
     </section>
   {/if}
   {#if !phone}

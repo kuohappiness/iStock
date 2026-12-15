@@ -72,6 +72,8 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       if (last.textContent !== lastText) { const dec = document.createElement('span'); dec.className = 'qt-dec'; dec.textContent = lastText.slice(dot); last.replaceChildren(lastText.slice(0, dot), dec); }
     } else last.textContent = lastText;
     last.dataset.value = q?.last === undefined ? '' : String(q.last);
+    // 漲停、跌停：價格框整塊填色、白字（和自選股成交價那一格一樣，草稿 P10）
+    if (last.dataset.limit !== (q?.limit ?? '')) last.dataset.limit = q?.limit ?? '';
     const c = change(q?.last, q?.referencePrice);
     if (phone) {
       // 漲跌點數：三角形標方向，後面只寫數字
