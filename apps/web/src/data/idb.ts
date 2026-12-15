@@ -7,6 +7,7 @@
 import { decodeBars } from '@istock/sdk';
 import type { Bar, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
 import type { BootState } from './boot.ts';
+import { laterValidatedAt } from './validity.ts';
 
 export const RECENT_LIMIT = 50;
 export const UNUSED_DAYS = 7;
@@ -69,7 +70,7 @@ export class Cache {
   /** 通過伺服器的驗證（一個要鑰匙的請求成功了）。 */
   async validated(now: number): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put(now, 'validatedAt');
+    moveValidatedAt(tx.objectStore('meta'), now);
     await done(tx);
   }
 
@@ -83,13 +84,13 @@ export class Cache {
   async putBoot(state: BootState): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
     const meta = tx.objectStore('meta');
-    meta.put(state, 'boot');
-    // 只往後移：另一個分頁拿著比較舊的時間存開 App 的資料時，不把別人剛確認過的時間蓋回去（PR #234 第 2 輪）
-    const known = meta.get('validatedAt');
-    known.onsuccess = () => {
-      const before = known.result as unknown;
-      if (typeof before !== 'number' || !(before >= state.validatedAt)) meta.put(state.validatedAt, 'validatedAt');
+    // 舊的分頁（驗證時間比較早）不蓋掉別的分頁剛存的那一份（第 3 輪）
+    const stored = meta.get('boot');
+    stored.onsuccess = () => {
+      const before = (stored.result as { validatedAt?: unknown } | undefined)?.validatedAt;
+      if (laterValidatedAt(before, state.validatedAt, Date.now(), true)) meta.put(state, 'boot');
     };
+    moveValidatedAt(meta, state.validatedAt);
     await done(tx);
   }
 
@@ -143,3 +144,10 @@ export class Cache {
 }
 
 export { expired, VALIDATION_DAYS } from './validity.ts';
+
+function moveValidatedAt(meta: IDBObjectStore, at: number): void {
+  const known = meta.get('validatedAt');
+  known.onsuccess = () => {
+    if (laterValidatedAt(known.result, at, Date.now())) meta.put(at, 'validatedAt');
+  };
+}

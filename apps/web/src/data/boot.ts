@@ -58,8 +58,8 @@ const okQuote = (q: unknown) => isObject(q) && isValidInstrument(q.instrument)
  */
 export function parseBoot(value: unknown, now: number): BootState | undefined {
   if (!isObject(value) || value.v !== BOOT_VERSION || !finite(value.savedAt) || !finite(value.validatedAt)) return undefined;
-  // 比現在還晚的確認時間不可能是真的（時鐘被調回去或資料被改過）：不用（PR #234 第 2 輪 2）
-  if (expired(value.validatedAt, now) || value.validatedAt > now) return undefined;
+  // 超過期限、或比現在還晚（時鐘被調回去或資料被改過，PR #234 第 2 輪 2）：不用
+  if (expired(value.validatedAt, now)) return undefined;
   const { watchlist, infos, quotes } = value;
   if (!okWatchlist(watchlist) || !all(infos, okInfo) || !all(quotes, okQuote)) return undefined;
   return value as unknown as BootState;

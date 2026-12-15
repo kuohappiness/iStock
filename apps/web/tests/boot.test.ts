@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BOOT_LIMIT, BOOT_VERSION, bootIds, bootQuote, parseBoot } from '../src/data/boot.ts';
 import { emptyQuote } from '../src/data/state.ts';
+import { expired, laterValidatedAt } from '../src/data/validity.ts';
 
 const NOW = Date.UTC(2026, 11, 15);
 const DAY = 24 * 3600_000;
@@ -61,4 +62,16 @@ test('存哪幾檔：照順序（正在看的、畫面上那一組、其他自�
 test('存的報價只有畫一列要的那幾欄：不存五檔、試撮、是不是即時推來的', () => {
   const q = { ...emptyQuote('SIM:A001'), last: 10100, dataTs: 5, trial: true, streamed: true, book: { type: 'book' } as never };
   assert.deepEqual(Object.keys(bootQuote(q)).sort(), ['close', 'dataTs', 'day', 'high', 'instrument', 'last', 'low', 'open', 'referencePrice', 'volume']);
+});
+
+test('驗證時間只往後移（第 2、3 輪）：舊分頁拿較早的時間不蓋回去；存著的在未來或壞掉就換掉；未來的時間算過期', () => {
+  assert.equal(laterValidatedAt(undefined, NOW - DAY, NOW), true, '沒存過');
+  assert.equal(laterValidatedAt('x', NOW - DAY, NOW), true, '壞掉的');
+  assert.equal(laterValidatedAt(NOW - DAY, NOW - 2 * DAY, NOW), false, '舊分頁拿較早的時間');
+  assert.equal(laterValidatedAt(NOW - 2 * DAY, NOW - DAY, NOW), true);
+  assert.equal(laterValidatedAt(NOW - DAY, NOW - DAY, NOW), false, '一樣的時間不用再寫');
+  assert.equal(laterValidatedAt(NOW - DAY, NOW - DAY, NOW, true), true, '開 App 的那一份：一樣新也寫');
+  assert.equal(laterValidatedAt(NOW + DAY, NOW - DAY, NOW), true, '存著的在未來：不能當基準，換掉');
+  assert.equal(expired(NOW + 1, NOW), true, '未來的驗證時間算過期（日 K 快取也清）');
+  assert.equal(expired(NOW, NOW), false);
 });

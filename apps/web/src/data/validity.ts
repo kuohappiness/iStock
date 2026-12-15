@@ -2,5 +2,16 @@
 export const VALIDATION_DAYS = 14;
 const DAY_MS = 24 * 3600_000;
 
-/** 14 天沒有通過伺服器的驗證：快取不能再用。 */
-export const expired = (validatedAt: number | undefined, now: number): boolean => validatedAt !== undefined && now - validatedAt > VALIDATION_DAYS * DAY_MS;
+/** 14 天沒有通過伺服器的驗證、或驗證時間在未來（時鐘被調回去，不知道過了多久；PR #234 第 3 輪）：快取不能再用。 */
+export const expired = (validatedAt: number | undefined, now: number): boolean =>
+  validatedAt !== undefined && (validatedAt > now || now - validatedAt > VALIDATION_DAYS * DAY_MS);
+
+/** 存著的驗證時間能不能當比較的基準：是數字、不在未來（時鐘被調回去時，未來的那個不算）。 */
+export const usableValidatedAt = (at: unknown, now: number): at is number => typeof at === 'number' && Number.isFinite(at) && at <= now;
+
+/**
+ * 要不要把驗證時間寫成 `at`：只往後移（另一個分頁拿著比較舊的時間寫時，不把別人剛確認過的時間蓋回去）；存著的不能用就換掉
+ * （PR #234 第 2、3 輪）。`orSame`：一樣新也寫（開 App 先畫的那一份，內容可能比較新）。
+ */
+export const laterValidatedAt = (stored: unknown, at: number, now: number, orSame = false): boolean =>
+  !usableValidatedAt(stored, now) || stored < at || (orSame && stored === at);
