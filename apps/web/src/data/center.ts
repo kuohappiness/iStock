@@ -13,7 +13,7 @@ import type {
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
-import { planViewing } from './viewing.ts';
+import { Pins, planViewing } from './viewing.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
@@ -112,8 +112,8 @@ export class DataCenter implements DeviceData {
   readonly #wants: Record<Exclude<Purpose, 'watchlist'>, InstrumentId[]> = { viewing: [], recent: [], preload: [] };
   /** 連動群組選的那幾檔（viewing 裡扣掉只是釘住的）。 */
   #selected: InstrumentId[] = [];
-  /** 釘住的（keepLive）：一檔叫了幾次。 */
-  readonly #pins = new Map<InstrumentId, number>();
+  /** 釘住的（keepLive）：第一次釘上、最後一次放掉時重算 viewing。 */
+  readonly #pins = new Pins(() => this.#syncViewing(this.#selected));
   #watchlist: Watchlist = { format: 0, groupsRevision: 0, groups: [] };
   /** 自選股面板畫面上的順序（換檔列用）。 */
   #shown: { groupId: string; ids: InstrumentId[] } | undefined;
@@ -819,17 +819,7 @@ export class DataCenter implements DeviceData {
    * 伺服器那邊指數只訂成交）。同一檔叫幾次就要放幾次才退訂；選著它的時候放掉也不退。
    */
   keepLive(id: InstrumentId): () => void {
-    this.#pins.set(id, (this.#pins.get(id) ?? 0) + 1);
-    if (this.#pins.get(id) === 1) this.#syncViewing(this.#selected);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const n = (this.#pins.get(id) ?? 1) - 1;
-      if (n > 0) { this.#pins.set(id, n); return; }
-      this.#pins.delete(id);
-      this.#syncViewing(this.#selected);
-    };
+    return this.#pins.pin(id);
   }
 
   /** viewing 是連動群組選的加上釘住的；selectedBefore 是這次改之前選的（只有選過又換走的才移到 recent，放掉的釘住的直接退；viewing.ts）。 */

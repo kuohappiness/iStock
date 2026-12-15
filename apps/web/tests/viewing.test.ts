@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { InstrumentId } from '@istock/sdk';
-import { planViewing } from '../src/data/viewing.ts';
+import { Pins, planViewing } from '../src/data/viewing.ts';
 
 const A = 'SIM:A001' as InstrumentId, B = 'SIM:A002' as InstrumentId, X = 'SIM:IX0001' as InstrumentId;
 
@@ -31,4 +31,19 @@ test('放掉釘住的：直接退，不進 recent；連動群組還選著它就�
 test('recent 最多 limit 檔，擠出去的退訂；回到 viewing 的從 recent 拿掉', () => {
   const p = planViewing({ viewing: [A], recent: [B] }, [B], [A], [], 1)!;
   assert.deepEqual([p.recent, p.subscribeRecent, p.unsubscribeRecent], [[A], [A], [B]]);
+});
+
+test('Pins：同一檔釘兩次要放兩次；放的函式叫兩次只算一次；只在第一次釘上、最後一次放掉時叫 changed', () => {
+  let changed = 0;
+  const pins = new Pins(() => { changed++; });
+  const first = pins.pin(X);
+  const second = pins.pin(X);
+  assert.equal(changed, 1);
+  first();
+  first();
+  assert.deepEqual([...pins.keys()], [X], '放兩次同一個只算一次');
+  assert.equal(changed, 1);
+  second();
+  assert.deepEqual([...pins.keys()], []);
+  assert.equal(changed, 2);
 });

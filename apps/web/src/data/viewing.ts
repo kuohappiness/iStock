@@ -31,3 +31,30 @@ export function planViewing(before: { viewing: readonly InstrumentId[]; recent: 
     subscribeRecent: recent.filter((id) => !before.recent.includes(id)), unsubscribeRecent,
   };
 }
+
+/**
+ * 釘住的那幾檔（center.ts 的 keepLive）：同一檔叫幾次就要放幾次才算放掉；放的那個函式叫兩次只算一次。
+ * changed 只在一檔第一次釘上、最後一次放掉時叫（要重算 viewing）。
+ */
+export class Pins {
+  readonly #count = new Map<InstrumentId, number>();
+  readonly #changed: () => void;
+  constructor(changed: () => void) { this.#changed = changed; }
+
+  keys(): IterableIterator<InstrumentId> { return this.#count.keys(); }
+
+  pin(id: InstrumentId): () => void {
+    const n = (this.#count.get(id) ?? 0) + 1;
+    this.#count.set(id, n);
+    if (n === 1) this.#changed();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.#count.get(id) ?? 1) - 1;
+      if (left > 0) { this.#count.set(id, left); return; }
+      this.#count.delete(id);
+      this.#changed();
+    };
+  }
+}
