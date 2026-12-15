@@ -263,7 +263,7 @@ export function createCore(options: CoreOptions): Core {
 
   let adapter: Adapter;
   const subscriptions = createSubscriptionManager({
-    adapter: { subscribe: (i, k) => adapter.subscribe(i, k), unsubscribe: (i, k) => adapter.unsubscribe(i, k) },
+    adapter: { subscribe: (i, k) => adapter.subscribe(i, k), unsubscribe: (i, k) => adapter.unsubscribe(i, k), liveKinds: (i) => adapter.liveKinds?.(i) },
     limit: options.quota,
     systemNow,
     timers,

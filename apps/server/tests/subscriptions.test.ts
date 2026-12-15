@@ -36,6 +36,16 @@ function manager(limit: number, adapter = fakeAdapter()) {
 
 const W = Array.from({ length: 25 }, (_, i) => `SIM:W${String(i).padStart(2, '0')}`);
 
+test('大盤指數第 1 段：轉接器說這一檔只有成交（liveKinds，指數沒有五檔），正在看也只訂成交、只佔 1 個額度；不認得的（回 undefined）照常訂兩種', async () => {
+  const adapter = { ...fakeAdapter(), liveKinds: (instrument: string): readonly LiveKind[] | undefined => (instrument === 'SIM:IX0001' ? ['trade'] : undefined) };
+  const { m } = manager(3, adapter);
+  m.setDemand('d1', 'viewing', ['SIM:IX0001', 'SIM:A001']);
+  await m.settled();
+  assert.deepEqual(adapter.calls.sort(), ['+SIM:A001|book', '+SIM:A001|trade', '+SIM:IX0001|trade']);
+  assert.equal(m.mode('SIM:IX0001'), 'realtime');
+  assert.deepEqual(m.units().map((u) => `${u.instrument}|${u.kind}`).sort(), ['SIM:A001|book', 'SIM:A001|trade', 'SIM:IX0001|trade'], '3 個額度剛好夠');
+});
+
 test('3-7 三台裝置要同一檔，向來源只訂一次；都不要了，保留的時間到才退訂', async () => {
   const { m, adapter, advance } = manager(20);
   for (const device of ['d1', 'd2', 'd3']) m.setDemand(device, 'viewing', ['SIM:A001']);

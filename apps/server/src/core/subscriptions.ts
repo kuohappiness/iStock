@@ -8,6 +8,7 @@
 //   一層裡照群組的順序（自選股模組算好層與順序，setWatchlistOrder 帶進來）。
 // - 額度取說明書的 quotas、使用者的設定（只能調小）與轉接器執行時回報的（訂閱被拒絕 quotaExceeded 時，以當時訂到的個數為準）。
 // - 拿不到即時訂閱的那一檔是「快照」模式：畫面用快照並標出來（第 5 段）。
+// - 轉接器說這一檔沒有的種類（Adapter.liveKinds，例如指數沒有五檔）不訂。
 // - 訂閱失敗（斷線之類）：那一個 💡 1 秒後再試，每失敗一次等兩倍，最多 💡 60 秒；等的這段時間不佔額度，那一檔是快照模式。
 // - 退訂先送完再送訂閱：來源先收到訂閱、還沒收到退訂時會回額度用完。
 // - 來源回報額度用完而調低的額度，💡 10 分鐘後回到原本的（再被拒絕就再調低）：一次誤判不會讓額度一直變小。
@@ -40,7 +41,7 @@ export interface SubscriptionEvents {
 }
 
 export interface SubscriptionManagerOptions {
-  adapter: Pick<Adapter, 'subscribe' | 'unsubscribe'>;
+  adapter: Pick<Adapter, 'subscribe' | 'unsubscribe' | 'liveKinds'>;
   /** 額度：說明書的 quotas 與使用者的設定取小的。 */
   limit: number;
   /** 系統時鐘（epoch 微秒）。 */
@@ -151,7 +152,10 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
       for (const [purpose, set] of byPurpose) {
         for (const instrument of set) {
           if (rejected.has(instrument)) continue;
+          // 這一檔沒有的種類（指數沒有五檔）不訂：不佔額度、不重試（Adapter.liveKinds）。
+          const has = options.adapter.liveKinds?.(instrument);
           for (const kind of KINDS_FOR[purpose]) {
+            if (has && !has.includes(kind)) continue;
             const key = unitKey(instrument, kind);
             const rank = RANK[purpose];
             const current = out.get(key);
