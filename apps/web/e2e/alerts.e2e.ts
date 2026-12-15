@@ -118,11 +118,10 @@ test('破當日低（草稿 P10）：不用填價位（那一行藏起來），�
   const made = items().filter({ hasText: '破當日低' });
   await made.waitFor();
   assert.match(await made.textContent() ?? '', /A003.*破當日低（\d+\.\d\d）/);
-  const remove = made.locator('.al-delete');
-  await remove.click();
-  await page.waitForTimeout(400);
-  await remove.click();
+  // 刪除按一次就藏起來、底部可以復原（草稿 P10）；等真的送出，後面的測試才不會看到它
+  await made.locator('.al-delete').click();
   await page.waitForFunction((n) => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === n, count);
+  await page.locator('[data-panel="alerts"] .al-undo').waitFor({ state: 'hidden', timeout: 15_000 });
 });
 
 test('自選股的列按右鍵：選單的「設提醒」打開那一檔的視窗；漲跌幅換算今天的價位', async () => {
@@ -155,7 +154,7 @@ async function waitItem(n: number, pattern: RegExp): Promise<void> {
   await page.waitForFunction(([i, source]) => new RegExp(source).test(document.querySelectorAll('[data-panel="alerts"] .al-list .al-item')[i]?.textContent ?? ''), [n, pattern.source] as const);
 }
 
-test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗、改價位、換條件的種類；視窗與面板的刪除都要按兩次', async () => {
+test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗、改價位、換條件的種類；視窗裡的刪除要按兩次，面板的「刪除」不問、10 秒內可復原', async () => {
   const second = items().nth(1);
   await second.locator('.al-toggle input').uncheck();
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-item.off').length === 1);
@@ -189,15 +188,21 @@ test('提醒面板：取消啟用寫「停用」；修改打開同一個視窗�
   await editor().locator('button', { hasText: '取消' }).click();
   await editor().waitFor({ state: 'hidden' });
   assert.equal(await items().count(), 2);
-  const remove = items().nth(1).locator('.al-delete');
-  // 連點兩下：第一下變成「確定刪除」，第二下太快（0.3 秒內）不算
-  await remove.dblclick();
-  assert.equal(await remove.textContent(), '確定刪除');
-  await page.waitForTimeout(400);
-  assert.equal(await items().count(), 2, '按一次、連點兩下都還沒刪');
-  assert.equal(await remove.textContent(), '確定刪除');
-  await remove.click();
+  // 面板的「刪除」（草稿 P10）：不再問「確定刪除」，先藏起來、底部「已刪除 1 條　復原」；復原就回來
+  const undo = alertsPanel().locator('.al-undo');
+  await items().nth(1).locator('.al-delete').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 1);
+  await undo.waitFor({ state: 'visible' });
+  assert.match(await undo.textContent() ?? '', /已刪除 1 條/);
+  await undo.locator('.al-undo-btn').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 2);
+  assert.equal(await undo.isVisible(), false);
+  // 再刪一次、不復原：10 秒後真的送出去，提示收起來，那一條不再回來
+  await items().nth(1).locator('.al-delete').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="alerts"] .al-list .al-item').length === 1);
+  await undo.waitFor({ state: 'hidden', timeout: 15_000 });
+  await page.waitForTimeout(500);
+  assert.equal(await items().count(), 1);
 });
 
 test('提醒面板：重新啟用已經到了的提醒，打開視窗問「還要設嗎」，按了才啟用；沒改成時勾選框畫回原本的', async () => {

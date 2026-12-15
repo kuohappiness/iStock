@@ -69,9 +69,23 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const dot = lastText.indexOf('.');
     // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）
     if (phone && dot > 0) {
-      if (last.textContent !== lastText) { const dec = document.createElement('span'); dec.className = 'qt-dec'; dec.textContent = lastText.slice(dot); last.replaceChildren(lastText.slice(0, dot), dec); }
+      // 只改字、不換節點（手指按在價格上左右滑換檔時，按下的節點被換掉會讓滑動收不到放開）
+      if (last.textContent !== lastText) {
+        const [int, dec] = last.childNodes;
+        if (int instanceof Text && dec instanceof HTMLElement && dec.className === 'qt-dec' && last.childNodes.length === 2) {
+          int.data = lastText.slice(0, dot);
+          dec.textContent = lastText.slice(dot);
+        } else {
+          const span = document.createElement('span');
+          span.className = 'qt-dec';
+          span.textContent = lastText.slice(dot);
+          last.replaceChildren(lastText.slice(0, dot), span);
+        }
+      }
     } else last.textContent = lastText;
     last.dataset.value = q?.last === undefined ? '' : String(q.last);
+    // 漲停、跌停：價格框整塊填色、白字（和自選股成交價那一格一樣，草稿 P10）
+    if (last.dataset.limit !== (q?.limit ?? '')) last.dataset.limit = q?.limit ?? '';
     const c = change(q?.last, q?.referencePrice);
     if (phone) {
       // 漲跌點數：三角形標方向，後面只寫數字

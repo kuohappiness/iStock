@@ -1,5 +1,6 @@
 // 手機的個股頁（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁）：iPhone 尺寸的 Chromium、模擬行情。
-// 標題列（‹、股名、代號、鈴鐺）、大字的成交價與漲跌、今日走勢圖、最下面的換檔列（照自選股頁畫面上的順序、頭尾接起來）。
+// 標題列（‹、股名、代號、鈴鐺）、大字的成交價與漲跌、今日走勢圖、最下面的換檔列（照自選股頁畫面上的順序、頭尾接起來；草稿 P10 起預設不顯示）、
+// 在價格那一塊左右滑換檔、拖下層分頁列改高度、提醒左滑刪除與多選、K 線點現價框與鈴鐺畫線（草稿 P10）。
 // 跑法：pnpm build:web 之後 node --test apps/web/e2e/phone-stock.e2e.ts
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,6 +38,16 @@ async function open(symbol: string): Promise<void> {
   await page.locator(`.phone-list tr[data-instrument="SIM:${symbol}"] .wl-c-name`).tap();
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
   await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, symbol);
+}
+/** 等這個元素的位置連續幾次都一樣（圖表的標籤跟著價格軸動）。 */
+async function still(target: Locator): Promise<void> {
+  let last = '';
+  for (let same = 0, i = 0; same < 3 && i < 40; i++) {
+    const box = JSON.stringify(await target.boundingBox());
+    same = box === last ? same + 1 : 0;
+    last = box;
+    await page.waitForTimeout(100);
+  }
 }
 /** 點上層或下層的分頁（已經是目前的就不動）。 */
 async function tab(label: string): Promise<void> {
@@ -91,7 +102,15 @@ test('今日走勢圖：價格軸固定在漲停到跌停，只標漲停、昨�
   assert.equal(Math.round(width), 390, '畫滿整個寬度');
 });
 
-test('換檔列：加高、左右是上一檔與下一檔（頭尾接起來），不寫第幾檔；點了換過去', async () => {
+test('換檔列：預設不顯示（草稿 P10）；設定頁打開後加高、左右是上一檔與下一檔（頭尾接起來），不寫第幾檔；點了換過去', async () => {
+  assert.equal(await page.locator('.phone-switch').count(), 0, '預設不顯示');
+  await page.locator('.tabbar [data-tab="settings"]').tap();
+  const pref = page.locator('[data-testid="phone-switch-bar"]');
+  await pref.waitFor({ state: 'visible' });
+  assert.equal(await pref.isChecked(), false);
+  await pref.check();
+  await page.goBack();
+  await page.locator('.phone-switch').waitFor({ state: 'visible' });
   const order = await listOrder();
   const i = order.indexOf('A002');
   const bar = page.locator('.phone-switch');
@@ -154,7 +173,7 @@ async function checkBook(book: Locator): Promise<void> {
   assert.ok(bl.x + bl.width <= mid && al.x >= mid);
 }
 
-test('K 線：週期列是文字（目前的用重點色加底線），「均線」收在「更多」裡；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點軸上的價格打開設提醒、價位先填好', async () => {
+test('K 線：週期列是文字（目前的用重點色加底線），「均線」收在「更多」裡；K 棒照一般的寬度畫（個股頁藏著時建好的圖不會擠成一條線）；現價標在右邊的價格軸上；點那個框畫出、收起水平線', async () => {
   await tab('技術');
   const kline = page.locator('.phone-stock [data-panel="kline"]');
   assert.equal(await kline.locator('.kl-bar > button[aria-pressed="true"]').count(), 1);
@@ -175,17 +194,26 @@ test('K 線：週期列是文字（目前的用重點色加底線），「均線
   const last = await page.locator('.phone-stock [data-testid="quote-last"]').textContent();
   await page.waitForFunction(() => document.querySelector('.phone-stock .kl-tag-last')?.textContent === document.querySelector('.phone-stock [data-testid="quote-last"]')?.textContent);
   assert.ok(last);
-  // 點現價的標籤：設提醒的視窗打開，價位是現價
+  // 點框的時候先停住行情：框跟著現價上下移，點到一半移走會點到圖上
   await server.pause();
   try {
-    await page.waitForTimeout(300);
-    const price = await tag.textContent();
+    // 點現價的框（草稿 P10）：畫出一條水平虛線、再點收起；開或關這台裝置記住。設提醒改從標題列的鈴鐺＋
+    assert.match(await tag.getAttribute('aria-label') ?? '', /畫出橫線$/);
+    // 圖剛畫好時價格軸還在貼合、框跟著上下移：等它停住再點（點偏了會點到圖上）
+    await still(tag);
     await tag.tap();
-    const dialog = page.locator('dialog.alert-editor');
-    await dialog.waitFor({ state: 'visible' });
-    assert.equal(await dialog.locator('.ae-value').inputValue(), price);
-    await dialog.locator('button', { hasText: '取消' }).click();
-    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => /收起橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
+    assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '不再打開設提醒的視窗');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), true);
+    await still(tag);
+    await tag.tap();
+    await page.waitForFunction(() => /畫出橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), false);
+    // 點右軸的空白處不設提醒（手機設提醒從標題列的鈴鐺）
+    const box = (await kline.locator('.kl-chart').boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width - 12, box.y + 30);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '點右軸不打開設提醒的視窗');
   } finally {
     await server.resume();
   }
@@ -222,6 +250,72 @@ test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、�
   assert.match(await dialog.locator('.ae-title').textContent() ?? '', /改提醒：A001/);
   await dialog.locator('button', { hasText: '取消' }).click();
   await dialog.waitFor({ state: 'hidden' });
+});
+
+test('P10 K 線上等著的提醒是一個小鈴鐺：點了畫線、鈴鐺變實心、軸上出現價位框（點它改提醒），再點收起；開著的這台裝置記住', async () => {
+  await tab('技術');
+  const bell = page.locator('.phone-stock .kl-alert-bell').first();
+  await bell.waitFor({ state: 'attached' });
+  assert.equal(await bell.getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('.phone-stock .kl-alert-edit').count(), 0, '不再有「改」');
+  // 價位設在現價 +5%，可能在圖的範圍外（鈴鐺藏著）：直接送 click
+  await bell.dispatchEvent('click');
+  await page.waitForFunction(() => document.querySelector('.phone-stock .kl-alert-bell')?.getAttribute('aria-pressed') === 'true');
+  const shown = await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').alerts as string[]);
+  assert.equal(shown.length, 1);
+  assert.equal(await page.locator('.phone-stock .kl-alert-bell svg').evaluate((e) => getComputedStyle(e).fill !== 'none'), true, '實心');
+  await page.locator('.phone-stock .kl-alert-bell').first().dispatchEvent('click');
+  await page.waitForFunction(() => document.querySelector('.phone-stock .kl-alert-bell')?.getAttribute('aria-pressed') === 'false');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').alerts), []);
+});
+
+test('P10 提醒往左滑：露出「刪除」，點了先藏起來、底部「已刪除 1 條　復原」，復原就回來；「編輯」多選、底部「刪除（N）」', async () => {
+  await tab('提醒');
+  const panel = page.locator('.phone-stock [data-panel="stock-alerts"]');
+  const row = panel.locator('.sa-list > li[data-alert]').first();
+  await row.waitFor({ state: 'visible' });
+  const id = await row.getAttribute('data-alert');
+  const box = (await row.boundingBox())!;
+  const y = box.y + box.height / 2;
+  // 滑到一半放上第二根手指：那一列回原位（不卡在半開）
+  const cdp = await context.newCDPSession(page);
+  try {
+    const x = box.x + box.width - 40;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+    for (const dx of [15, 30, 45]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - dx, y, id: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 45, y, id: 1 }, { x: box.x + 60, y, id: 2 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForTimeout(300);
+  assert.deepEqual(await row.evaluate((li) => [li.classList.contains('al-del-shown'), li.classList.contains('al-swiping'), (li as HTMLElement).style.getPropertyValue('--al-dx')]), [false, false, '0px'], '兩根手指：回原位');
+  await swipe({ x: box.x + box.width - 40, y }, { x: box.x + box.width - 120, y }, 300);
+  const del = row.locator('.al-swipe-del');
+  await del.waitFor({ state: 'visible' });
+  assert.equal(await del.textContent(), '刪除');
+  assert.ok((await del.boundingBox())!.height < box.height, '小按鈕，不是整條色塊');
+  await del.tap();
+  const undo = panel.locator('.al-undo');
+  await undo.waitFor({ state: 'visible' });
+  assert.match(await undo.textContent() ?? '', /已刪除 1 條/);
+  await page.waitForFunction((i) => !document.querySelector(`.phone-stock .sa-list > li[data-alert="${i}"]`), id);
+  await undo.locator('.al-undo-btn').tap();
+  await panel.locator(`.sa-list > li[data-alert="${id}"]`).waitFor({ state: 'visible' });
+  assert.equal(await undo.isVisible(), false);
+  // 多選
+  await panel.locator('.al-edit-toggle').tap();
+  assert.equal(await panel.locator('.al-edit-toggle').textContent(), '完成');
+  const bar = panel.locator('.al-select-bar');
+  await bar.waitFor({ state: 'visible' });
+  assert.equal(await bar.locator('.al-select-delete').isDisabled(), true);
+  await panel.locator(`.sa-list > li[data-alert="${id}"]`).tap();
+  assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '編輯中點一列是勾選，不打開視窗');
+  assert.equal(await bar.locator('.al-select-delete').textContent(), '刪除（1）');
+  await bar.locator('.al-select-delete').tap();
+  await undo.waitFor({ state: 'visible' });
+  await undo.locator('.al-undo-btn').tap();
+  await panel.locator(`.sa-list > li[data-alert="${id}"]`).waitFor({ state: 'visible' });
 });
 
 test('K 線：觸發過的提醒在那一根 K 棒上方標一個小鈴鐺；清單那一則變成已觸發', async () => {
@@ -290,20 +384,20 @@ async function swipe(from: { x: number; y: number }, to: { x: number; y: number 
 }
 const onList = () => page.locator('section.phone-list').isVisible();
 
-test('個股頁往右滑回自選股：拖的時候畫面跟著手指走、底下露出自選股；拖一點點放開彈回去；往左、上下捲不算', async () => {
+test('個股頁從左邊緣往右滑回自選股：拖的時候畫面跟著手指走、底下露出自選股；拖一點點放開彈回去；上下捲不算', async () => {
   await open('A002');
   const box = (await quote().boundingBox())!;
   const y = box.y + box.height / 2;
-  await swipe({ x: 60, y }, { x: 40, y: y + 150 });
-  await swipe({ x: 300, y }, { x: 100, y });
-  await swipe({ x: 60, y }, { x: 140, y }, 1500);
+  await swipe({ x: 20, y }, { x: 10, y: y + 150 });
+  await swipe({ x: 20, y }, { x: 100, y }, 1500);
   await page.waitForTimeout(300);
-  assert.equal(await onList(), false, '上下捲、往左滑、慢慢拖一點點都還在個股頁');
+  assert.equal(await onList(), false, '上下捲、慢慢拖一點點都還在個股頁');
+  assert.equal(await symbolShown(), 'A002', '從邊緣起手的不換檔');
   // 拖到一半（還沒放開）：個股頁往右移、自選股頁露出來
   const cdp = await context.newCDPSession(page);
   try {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 60, y }] });
-    for (const x of [80, 120, 160]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 20, y }] });
+    for (const x of [40, 80, 120]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
     await page.waitForFunction(() => /translate3d\(100px/.test(document.querySelector<HTMLElement>('section.phone-stock')!.style.transform));
     assert.equal(await onList(), true, '底下露出自選股頁');
     await page.waitForTimeout(1000);
@@ -315,13 +409,77 @@ test('個股頁往右滑回自選股：拖的時候畫面跟著手指走、底�
   await page.waitForFunction(() => document.querySelector<HTMLElement>('section.phone-stock')!.style.transform === '' && !document.querySelector('.board.phone')!.classList.contains('swiping'));
   assert.equal(await onList(), false, '彈回個股頁');
   // 快速一撥：滑出去、回自選股
-  await swipe({ x: 60, y }, { x: 260, y: y + 10 });
+  await swipe({ x: 20, y }, { x: 220, y: y + 10 });
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden && document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
   assert.equal(await page.locator('section.phone-stock').evaluate((e) => (e as HTMLElement).style.transform), '', '回去之後位置歸零');
   // 慢慢拖過一半也算
   await open('A002');
-  await swipe({ x: 40, y }, { x: 260, y }, 1500);
+  await swipe({ x: 20, y }, { x: 240, y }, 1500);
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-list')!.hidden);
+});
+
+test('P10 在價格那一塊左右滑換檔：往左是下一檔、往右是上一檔（自選股頁的順序、頭尾接起來）；拖的時候露出下一檔的股名；拖一點點彈回；第一次的提示換過一次就不再出現', async () => {
+  await open('A002');
+  const order = await listOrder();
+  const i = order.indexOf('A002');
+  const next = order[(i + 1) % order.length]!;
+  const box = (await quote().boundingBox())!;
+  const y = box.y + box.height / 2;
+  // 拖到一半：露出下一檔，股名和自選股頁一樣
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 300, y }] });
+    for (const x of [280, 250, 220]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+    const peek = page.locator('.phone-stock .ps-peek');
+    await peek.waitFor({ state: 'visible' });
+    assert.equal(await peek.getAttribute('data-side'), 'next');
+    const name = await page.locator(`.phone-list tr[data-instrument="SIM:${next}"] .wl-c-name`).evaluate((td) => td.textContent ?? '');
+    assert.ok(name.includes(await peek.locator('.ps-peek-name').textContent() ?? '?'), '露出的是下一檔');
+    await page.waitForTimeout(1000);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForTimeout(400);
+  assert.equal(await symbolShown(), 'A002', '拖 80px 慢慢放開：彈回去');
+  assert.equal(await page.locator('.phone-stock .ps-hint').isVisible(), true, '還沒換過：提示還在');
+  await swipe({ x: 300, y }, { x: 140, y });
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, next);
+  assert.equal(await page.locator('.phone-stock .ps-hint').isVisible(), false, '換過一次：提示收起來');
+  assert.equal(await page.evaluate(() => localStorage.getItem('istock.phone.swipe-hint')), '1');
+  await page.waitForTimeout(400);
+  await swipe({ x: 100, y }, { x: 260, y });
+  await page.waitForTimeout(400);
+  await page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A002');
+  assert.equal(await onList(), false, '中間往右滑是換上一檔，不是回自選股');
+});
+
+test('P10 按在價格上滑到一半價格跳了（按下的那段字被換掉）：照樣換檔，價格那一塊不會卡在半路', async () => {
+  await open('A002');
+  const order = await listOrder();
+  const next = order[(order.indexOf('A002') + 1) % order.length]!;
+  const last = page.locator('.phone-stock [data-testid="quote-last"]');
+  const box = (await last.locator('.qt-dec').boundingBox())!;
+  const y = box.y + box.height / 2, x0 = box.x + box.width / 2;
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - 30, y }] });
+    // 按下的節點被拿掉（舊版的報價每跳一次價就換一個；別的面板也可能這樣做）
+    await last.evaluate((e) => e.replaceChildren(...[...e.childNodes].map((n) => n.cloneNode(true))));
+    for (const dx of [80, 140, 200]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - dx, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, next);
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.phone-stock').evaluate((e) => e.classList.contains('ps-switching')), false, '收好了');
+  assert.equal(await page.locator('.phone-stock .ps-peek').isVisible(), false);
+  // 雲端 Chromium 的模擬觸控：按下的節點被拿掉之後，下一個點擊會被吃掉（再點一次就正常；實機待驗，記在 backlog 的補測）。
+  // 點一下頂端的空白處收掉，免得影響下一個測試
+  await page.touchscreen.tap(195, 4);
+  await page.waitForTimeout(200);
 });
 
 test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上上下滑不會把價格軸拉走，整頁也不捲（一個螢幕高）', async () => {
@@ -438,6 +596,25 @@ test('逐筆：預設不顯示（個股頁完全沒有）；設定頁打開才�
   await box.uncheck();
   await page.goBack();
   await page.waitForFunction(() => document.querySelectorAll('.phone-stock [data-panel="trades"]').length === 0);
+});
+
+test('P10 拖下層的分頁列改上下兩層的高度：跟著手指、放開記住；在分頁列點兩下回預設', async () => {
+  await open('A001');
+  const upper = page.locator('.phone-stock .pp-upper');
+  const bar = page.locator('.phone-stock .pp-lower .pp-tabs');
+  const h0 = (await upper.boundingBox())!.height;
+  const b = (await bar.boundingBox())!;
+  const x = b.x + b.width - 30, y = b.y + b.height / 2;
+  await swipe({ x, y }, { x, y: y + 50 }, 400);
+  await page.waitForTimeout(200);
+  const h1 = (await upper.boundingBox())!.height;
+  assert.ok(Math.abs(h1 - (h0 + 50)) < 6, `上層從 ${h0} 變 ${h1}`);
+  const split = await page.evaluate(() => JSON.parse(localStorage.getItem('istock.phone.panes') ?? '{}').split as number);
+  assert.ok(split > 0 && split < 1);
+  await bar.tap({ position: { x: b.width - 30, y: b.height / 2 } });
+  await bar.tap({ position: { x: b.width - 30, y: b.height / 2 } });
+  await page.waitForTimeout(200);
+  assert.ok(Math.abs((await upper.boundingBox())!.height - h0) < 6, '點兩下回預設');
 });
 
 test('執行時沒有錯誤', () => {

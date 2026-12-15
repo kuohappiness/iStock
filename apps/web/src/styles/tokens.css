@@ -1,6 +1,6 @@
 /* 樣式變數（docs/tasks/first-release-batch1.md 第 2、5 段）：畫面上的顏色、字型、字級、間距、圓角、動畫時間都在這裡定，
    外殼與模組的樣式只讀變數，不直接寫色碼（pnpm check 擋，這個檔除外）。
-   這裡的值是預設：內建主題「專業高密度」（modules/theme-pro）的深色，顏色以外的照 packages/model/src/theme.ts 的 TOKEN_DEFAULTS
+   這裡的值是預設：內建主題（modules/theme-pro）預設的「沉穩（深色）」，顏色以外的照 packages/model/src/theme.ts 的 TOKEN_DEFAULTS
    （apps/web/tests/themes.test.ts 比對兩邊一樣）。換主題、使用者自訂時，apps/web/src/theme.ts 用 style.setProperty 把值設在 <html> 上蓋過這裡；
    程式還沒跑起來（白畫面保護）時看到的就是這裡的樣子。K 線圖這類不吃 CSS 變數的，看 <html> 的變化重讀。 */
 :root {
@@ -19,25 +19,25 @@
   --accent: #7ab8ff;
   --warn: #ff8f40;
   /* 狀態：正常（連線中）與錯誤的字。不用漲跌色：漲跌對調時這兩個不跟著換。 */
-  --ok: #1fd17a;
-  --error: #ff4040;
-  --danger-bg: #c62828;
+  --ok: #3aa874;
+  --error: #e05a52;
+  --danger-bg: #8e2b28;
   --on-danger: #ffffff;
   /* 指令列（代號搜尋）後面蓋住畫面的那一層：跟著底色走，主題不用另外定。 */
   --backdrop: color-mix(in srgb, var(--bg) 70%, transparent);
 
   /* 漲跌：用語意的名字。台股慣例漲紅跌綠；使用者自訂「漲綠跌紅」時一起對調（theme.ts 的 UP_DOWN_PAIRS）。 */
-  --up: #ff4040;
-  --down: #1fd17a;
+  --up: #e05a52;
+  --down: #3aa874;
   --flat: #e6e6e6;
   /* 漲停、跌停：自選股成交價那一格整格的底色，字用 --on-limit（對比要過 4.5）。 */
-  --limit-up: #e0201c;
-  --limit-down: #0a7d43;
+  --limit-up: #8e2b28;
+  --limit-down: #1d6142;
   --on-limit: #ffffff;
   --stale: #8c8c8c;
   /* 閃色：真的成交、成交價變了時，那一格的底色換成這個、字換成 --on-flash，--flash-duration 之後拿掉（0 是不閃）。 */
-  --flash-up: rgba(255, 64, 64, 0.3);
-  --flash-down: rgba(31, 209, 122, 0.3);
+  --flash-up: rgba(224, 90, 82, 0.3);
+  --flash-down: rgba(58, 168, 116, 0.3);
   --on-flash: #ffffff;
 
   /* K 線圖（Lightweight Charts，由模組讀出來交給圖表）。 */
@@ -45,10 +45,10 @@
   --chart-text: #a8a8a8;
   --chart-grid: #141414;
   --chart-border: #262626;
-  --chart-up: #ff4040;
-  --chart-down: #1fd17a;
-  --chart-volume-up: rgba(255, 64, 64, 0.32);
-  --chart-volume-down: rgba(31, 209, 122, 0.32);
+  --chart-up: #e05a52;
+  --chart-down: #3aa874;
+  --chart-volume-up: rgba(224, 90, 82, 0.32);
+  --chart-volume-down: rgba(58, 168, 116, 0.32);
   --chart-ma: #f2b33d;
   --chart-ma-2: #4aa8ff;
   --chart-ma-3: #d36bff;
@@ -116,28 +116,28 @@
     --selected-bg: #e4efff;
     --accent: #1a5fc0;
     --warn: #b34700;
-    --ok: #00703a;
-    --error: #d00000;
-    --danger-bg: #c62828;
+    --ok: #1b6e48;
+    --error: #b3322c;
+    --danger-bg: #9c2f2b;
     --on-danger: #ffffff;
-    --up: #d00000;
-    --down: #00703a;
+    --up: #b3322c;
+    --down: #1b6e48;
     --flat: #2b2b2b;
-    --limit-up: #d00000;
-    --limit-down: #00703a;
+    --limit-up: #9c2f2b;
+    --limit-down: #1d6142;
     --on-limit: #ffffff;
     --stale: #6c6c6c;
-    --flash-up: rgba(208, 0, 0, 0.18);
-    --flash-down: rgba(0, 112, 58, 0.18);
+    --flash-up: rgba(179, 50, 44, 0.18);
+    --flash-down: rgba(27, 110, 72, 0.18);
     --on-flash: #000000;
     --chart-bg: #ffffff;
     --chart-text: #444444;
     --chart-grid: #f0f0f0;
     --chart-border: #d0d0d0;
-    --chart-up: #d00000;
-    --chart-down: #00703a;
-    --chart-volume-up: rgba(208, 0, 0, 0.3);
-    --chart-volume-down: rgba(0, 112, 58, 0.3);
+    --chart-up: #b3322c;
+    --chart-down: #1b6e48;
+    --chart-volume-up: rgba(179, 50, 44, 0.3);
+    --chart-volume-down: rgba(27, 110, 72, 0.3);
     --chart-ma: #b07000;
     --chart-ma-2: #0060d0;
     --chart-ma-3: #8a2be2;

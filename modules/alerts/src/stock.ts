@@ -1,11 +1,13 @@
 // 個股頁的到價提醒（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁，照 P03-O 的樣子）：標題列「到價提醒」，右邊「＋ 新增」；
 // 這一檔的每則提醒一列：鈴鐺、條件（例如 ≥ 255.00）、還差多少 % 或觸發的時間、狀態（等待中；已觸發用重點色）。
 // 點一列打開那一條的設定視窗（修改、刪除都在那裡）。全部的提醒與紀錄在提醒頁。
+// 刪除（草稿 P10）：往左滑一條、或標題列「編輯」多選後按底部「刪除（N）」；刪了先藏起來，底部 10 秒內可以復原（remove.ts）。
 // 電腦版（docs/tasks/desktop-layout.md 第 2 段第 2、3 點）：疊在左下那組分頁裡，下面多一個可以展開的「全部提醒」（全部提醒的面板）；
 // 分頁標籤旁寫還沒看過的提醒數（PanelContext.tab），切到這一頁或在這一頁裡點了東西時都算看過、數字歸零。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。純計算另外匯出給測試。
 import { formatClock, formatPrice, shownLevel } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
+import { attachSwipeDelete, createMultiSelect, createUndoBar, hiddenAlert, onRemoveChange, removeAlerts } from './remove.ts';
 
 const bp = (v: number) => `${(v / 100).toFixed(2)}%`;
 
@@ -57,13 +59,18 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
   add.className = 'sa-add';
   add.textContent = '＋ 新增';
   add.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
-  head.append(title, add);
   const list = document.createElement('ul');
   list.className = 'sa-list';
+  const rows = new Map<string, { li: HTMLLIElement; b: HTMLButtonElement; cond: HTMLElement; note: HTMLElement; st: HTMLElement }>();
   const empty = document.createElement('div');
   empty.className = 'sa-empty';
   empty.textContent = '這一檔還沒有提醒';
-  root.append(head, list, empty);
+  const remove = (ids: string[]) => removeAlerts(context.alerts, ids);
+  const select = createMultiSelect(root, list, remove);
+  head.append(title, select.toggle, add);
+  const undoBar = createUndoBar();
+  root.append(head, list, empty, select.bar, undoBar.element);
+  const offSwipe = attachSwipeDelete(list, (id) => remove([id]), select.editing);
 
   let current: InstrumentId | undefined;
   let frame = 0;
@@ -85,6 +92,8 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       if (current) all.setInstrument(current);
     });
     root.append(more);
+    // 底部的多選列與復原列放在最後（展開的全部提醒下面），捲到哪裡都貼在底部
+    root.append(select.bar, undoBar.element);
   }
 
   // 分頁標籤上的數字：還沒看過的提醒數。使用者切到這一頁、或在這一頁裡點了東西，才算看過（和手機的提醒頁一樣）：
@@ -110,7 +119,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
     const q = context.data.quote(id);
     const d = q?.priceDecimals ?? 2;
     const order = { waiting: 0, triggered: 1, off: 2 };
-    const alerts = context.alerts.list().filter((a) => a.instrument === id)
+    const alerts = context.alerts.list().filter((a) => a.instrument === id && !hiddenAlert(a.id))
       .map((a) => ({ a, state: stockAlertState(a, today) }))
       .sort((x, y) => order[x.state] - order[y.state] || (x.a.level ?? x.a.value) - (y.a.level ?? y.a.value));
     // 今天觸發的時間：這一條今天最新的那一則觸發紀錄
@@ -120,36 +129,51 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       const seen = lastTrigger.get(e.alertId);
       if (!seen || e.id > seen.id) lastTrigger.set(e.alertId, e);
     }
-    list.replaceChildren(...alerts.map(({ a, state }) => {
-      const li = document.createElement('li');
-      const b = document.createElement('button');
-      b.type = 'button';
+    // 每一條的列留著重用、只改字：盤中每跳一次價就重畫（「還差多少」），整列換掉的話手指正在滑的那一列會斷掉（滑不動、刪除鈕閃掉）
+    const keep = new Set(alerts.map(({ a }) => a.id));
+    for (const [alertId, row] of rows) if (!keep.has(alertId)) { row.li.remove(); rows.delete(alertId); }
+    const ordered = alerts.map(({ a, state }) => {
+      let row = rows.get(a.id);
+      if (!row) {
+        const li = document.createElement('li');
+        li.dataset.alert = a.id;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.alert = a.id;
+        const icon = document.createElement('span');
+        icon.className = 'sa-bell';
+        icon.innerHTML = BELL;
+        const cond = document.createElement('span');
+        cond.className = 'sa-cond num';
+        const note = document.createElement('span');
+        note.className = 'sa-note num';
+        const st = document.createElement('span');
+        st.className = 'sa-state';
+        b.append(icon, cond, note, st);
+        const alertId = a.id;
+        b.addEventListener('click', () => { if (current) context.alerts.openEditor(current, alertId); });
+        li.append(b);
+        row = { li, b, cond, note, st };
+        rows.set(a.id, row);
+      }
+      const { li, b, cond, note, st } = row;
       b.className = `sa-item ${state}`;
-      b.dataset.alert = a.id;
-      const icon = document.createElement('span');
-      icon.className = 'sa-bell';
-      icon.innerHTML = BELL;
-      const cond = document.createElement('span');
-      cond.className = 'sa-cond num';
       cond.textContent = shortCondition(a, d);
-      const note = document.createElement('span');
-      note.className = 'sa-note num';
       const ev = lastTrigger.get(a.id);
       const ts = ev?.tradeTs ?? ev?.recvTs;
       note.textContent = state === 'triggered' ? (ts === undefined ? '今天觸發' : `${formatClock(ts, id, true)} 觸發`) : state === 'waiting' ? (distance(a.level === undefined ? undefined : shownLevel(a.condition, a.level), q?.last) ?? '') : '';
-      const st = document.createElement('span');
-      st.className = 'sa-state';
       st.textContent = STATE_TEXT[state];
-      b.append(icon, cond, note, st);
       b.setAttribute('aria-label', `${cond.textContent}，${STATE_TEXT[state]}${note.textContent ? `，${note.textContent}` : ''}；點了修改`);
-      b.addEventListener('click', () => context.alerts.openEditor(id, a.id));
-      li.append(b);
       return li;
-    }));
+    });
+    // 順序有變才搬（沒變時一個都不動）
+    ordered.forEach((li, i) => { if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null); });
     empty.hidden = alerts.length > 0 || context.alerts.state() !== 'ready';
+    select.sync();
   };
   const schedule = () => { if (!frame) frame = requestAnimationFrame(render); };
   const offAlerts = context.alerts.onChange(() => { schedule(); syncTab(); });
+  const offRemove = onRemoveChange(schedule);
   syncTab();
 
   return {
@@ -162,6 +186,6 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       all?.setInstrument(id);
       schedule();
     },
-    dispose() { disposed = true; offAlerts(); offTab(); cancelAnimationFrame(seenFrame); root.removeEventListener('pointerdown', markSeen); root.removeEventListener('keydown', markSeen); unwatch(); all?.dispose(); cancelAnimationFrame(frame); root.replaceChildren(); },
+    dispose() { disposed = true; offAlerts(); offRemove(); offSwipe(); select.dispose(); undoBar.dispose(); offTab(); cancelAnimationFrame(seenFrame); root.removeEventListener('pointerdown', markSeen); root.removeEventListener('keydown', markSeen); unwatch(); all?.dispose(); cancelAnimationFrame(frame); root.replaceChildren(); },
   };
 }

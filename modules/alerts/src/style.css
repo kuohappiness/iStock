@@ -63,3 +63,35 @@
 .sa-all[open] > summary::before { content: "▾"; }
 .sa-all > summary:hover { color: var(--text); }
 .sa-all-body.al { overflow: visible; padding-top: 0; }
+
+/* 刪除（草稿 P10，remove.ts）：往左滑一條露出紅色「刪除」；「編輯」多選；底部 10 秒復原 */
+.al-list > li, .sa-list > li { position: relative; overflow: hidden; touch-action: pan-y; }
+/* 列的內容要蓋住後面的刪除鈕，所以塗上所在畫面的底色（手機是頁面底色，電腦版的面板是 --panel） */
+.al-list > li > :not(.al-swipe-del):not(.al-check), .sa-list > li > :not(.al-swipe-del):not(.al-check) { transform: translateX(var(--al-dx, 0px)); transition: transform 180ms ease-out; background: var(--al-row-bg, var(--bg)); position: relative; z-index: 1; }
+.dockview-theme-dark { --al-row-bg: var(--panel); }
+.al-list > li.al-swiping > *, .sa-list > li.al-swiping > * { transition: none; }
+/* 刪除鈕：一個小圓角按鈕，垂直置中（不是整條紅色色塊） */
+.al-swipe-del { position: absolute; top: 50%; right: var(--space-lg); width: 48px; height: 28px; min-height: 0; padding: 0; transform: translateY(-50%); border: none; border-radius: var(--radius-md); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-sm); visibility: hidden; }
+/* 只在滑動中、滑開時看得到（停用的列半透明，平常不能從後面透出來） */
+li.al-del-shown > .al-swipe-del { visibility: visible; }
+.al-check { display: none; }
+.al-list-editing > li { display: flex; align-items: center; }
+.al-list-editing > li > .al-check { display: block; flex: none; width: 20px; height: 20px; margin: 0 0 0 var(--space-xl); border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
+.al-list-editing > li.al-picked > .al-check { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--bg); }
+.al-list-editing > li > :not(.al-check):not(.al-swipe-del) { flex: 1; min-width: 0; }
+.al-list-editing > li .al-tools, .sa.al-editing > .sa-head .sa-add { display: none; }
+/* 電腦版展開的「全部提醒」在這一頁裡面：復原那一條只留外面這一頁的（刪了哪裡的都算） */
+.sa-all-body .al-undo { display: none; }
+.al-edit-toggle { min-height: 0; border: none; background: none; padding: 0 var(--space-md); color: var(--accent); font-size: var(--fs-base); }
+.sa-head .al-edit-toggle { margin-left: auto; min-height: 44px; }
+.sa-desktop .sa-head .al-edit-toggle { min-height: 0; height: 100%; }
+.sa-head .al-edit-toggle + .sa-add { margin-left: 0; }
+.al-edit-toggle[hidden] { display: none; }
+.al-list-head { display: flex; align-items: center; justify-content: space-between; }
+.al-select-bar, .al-undo { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding: var(--space-sm) var(--space-xl); border-top: 1px solid var(--line); background: var(--panel); }
+.al-select-bar[hidden], .al-undo[hidden] { display: none; }
+.al-select-all, .al-undo-btn { min-height: 36px; border: none; background: none; color: var(--accent); font-size: var(--fs-base); }
+/* 和左滑的刪除鈕同一個樣子（小圓角、28 px 高） */
+.al-select-delete { height: 28px; min-height: 0; padding: 0 var(--space-md); border: none; border-radius: var(--radius-md); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-sm); }
+.al-select-delete:disabled { opacity: 0.4; }
+.al-undo { color: var(--text); font-size: var(--fs-base); }

@@ -25,3 +25,27 @@ export function isBackSwipe(dx: number, dy: number, ms: number): boolean {
 export function releaseGoesBack(dx: number, dy: number, ms: number, width: number): boolean {
   return isBackSwipe(dx, dy, ms) || dx >= width * SWIPE_FAR;
 }
+
+/** 回自選股只從畫面最左邊這麼寬（px）的地方起手（草稿 P10：價格那一塊中間往右滑是換上一檔，使用者 2026-12-15）。 */
+export const EDGE_PX = 28;
+
+/** 從左邊緣起手（回自選股）。 */
+export function fromEdge(x: number): boolean {
+  return x <= EDGE_PX;
+}
+
+/** 價格那一塊左右滑換檔：手指剛開始動時，大致水平（左右都算）才是 switch。 */
+export function switchStart(dx: number, dy: number): 'switch' | 'other' | undefined {
+  if (Math.abs(dx) < SWIPE_DECIDE_PX && Math.abs(dy) < SWIPE_DECIDE_PX) return undefined;
+  return Math.abs(dy) < Math.abs(dx) ? 'switch' : 'other';
+}
+
+/**
+ * 放開時換不換檔：快速一撥（和回自選股同一個標準，左右都算）或拖過寬度的 3 成。
+ * 往左（dx < 0）是下一檔、往右是上一檔；不換是 undefined。
+ */
+export function releaseSwitches(dx: number, dy: number, ms: number, width: number): 'next' | 'prev' | undefined {
+  const far = Math.abs(dx) >= width * 0.3;
+  if (!isBackSwipe(Math.abs(dx), dy, ms) && !far) return undefined;
+  return dx < 0 ? 'next' : 'prev';
+}

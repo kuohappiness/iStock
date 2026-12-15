@@ -28,7 +28,7 @@ export type ThemeToken = keyof typeof THEME_TOKENS;
 export const COLOR_TOKENS = (Object.keys(THEME_TOKENS) as ThemeToken[]).filter((t) => THEME_TOKENS[t] === 'color');
 
 /**
- * 顏色以外的預設值（tokens.css 的 :root 就是這些，加上內建主題「專業高密度」深色的顏色；tests 比對兩邊一樣）。
+ * 顏色以外的預設值（tokens.css 的 :root 就是這些，加上內建主題預設的「沉穩（深色）」的顏色；tests 比對兩邊一樣）。
  * 主題一定要給齊所有顏色（深色、淺色不會混在一起）；其他沒給的用這裡的值。
  */
 export const TOKEN_DEFAULTS: Readonly<Partial<Record<ThemeToken, string>>> = {

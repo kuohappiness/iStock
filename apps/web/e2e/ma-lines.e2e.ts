@@ -253,17 +253,17 @@ test('MA-6、MA-7 換深淺色 8 條線的顏色跟著變、自訂第 3 個顏�
   assert.equal(new Set(dark).size, 8, '8 個顏色都不一樣');
   assert.deepEqual(await colors(), dark);
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/light');
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/calm-light');
   const light = await tokens();
   assert.notDeepEqual(light, dark);
   await until(colors, (v) => JSON.stringify(v) === JSON.stringify(light), '淺色的線');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/dark');
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'istock.theme-pro/calm-dark');
   await until(colors, (v) => JSON.stringify(v) === JSON.stringify(dark), '深色的線');
   assert.ok(await canvas!.evaluate((c) => c.isConnected), '換主題不重建圖表');
 
   // 自訂第 3 個顏色（設定頁〈外觀〉存的格式）
-  await page.evaluate(() => localStorage.setItem('istock.appearance', JSON.stringify({ colors: { 'istock.theme-pro/dark': { '--chart-ma-3': '#123456' } } })));
+  await page.evaluate(() => localStorage.setItem('istock.appearance', JSON.stringify({ colors: { 'istock.theme-pro/calm-dark': { '--chart-ma-3': '#123456' } } })));
   await page.reload();
   await waitMode(kline(), '1d');
   await until(async () => (await (async () => JSON.parse(await kline().locator('.kl-chart').getAttribute('data-colors') ?? '{}').lines as string[])())[2], (v) => v === '#123456', '自訂的第 3 個顏色');
