@@ -59,8 +59,9 @@ export const alerts = () => json<AlertsResponse>('/api/alerts', { signal: AbortS
 export const settings = () => json<UserSettings>('/api/settings', { signal: AbortSignal.timeout(10_000) });
 export const actions = (instrument: InstrumentId) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`);
 
+/** 💡 全市場快照 30 秒拿不完就當成連不上（卡住時不擋後面排著的重拿；PR #234 第 2 輪 5）。 */
 export async function snapshots(): Promise<{ snapshots: Snapshot[]; refreshedAt: Micros | undefined }> {
-  const res = await call('/api/snapshot');
+  const res = await call('/api/snapshot', { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`伺服器回 ${res.status}`);
   const header = res.headers.get('X-Istock-Refreshed-At');
   return { snapshots: decodeSnapshots(new Uint8Array(await res.arrayBuffer())), refreshedAt: header ? Number(header) : undefined };
