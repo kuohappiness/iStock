@@ -92,9 +92,9 @@ export interface Adapter {
    */
   recover?(request: RecoverRequest): void;
   /**
-   * 選用：換日後來源給的參考價還是前一天的時（一直登入著的 shioaji 不會自己換商品資料，docs/tasks/skeleton.md〈平台事實〉），
-   * 核心請轉接器重新登入一次，一天最多一次。回 true 是重新登入了（核心照常隔一段時間再查）；回 false 是這次不做
-   * （程式沒在跑、重啟的上限或間隔）。不能丟錯，丟了核心也只記一筆 log。
+   * 選用：換日後查到的參考價整份還是前一天的、來源也連著時（基準機上一直登入著的 shioaji 💡 沒有自己換商品資料，
+   * docs/tasks/skeleton.md〈平台事實〉），核心請轉接器重新登入，一天成功一次。回 true 是重新登入了（核心照常隔一段時間再查）；
+   * 回 false 是這次不做（程式沒在跑、重啟的上限或間隔），核心之後重查還是前一天的會再叫。不該丟錯，丟了核心也只記一筆 log。
    */
   relogin?(): boolean;
 }

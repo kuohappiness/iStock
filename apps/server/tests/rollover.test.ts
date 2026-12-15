@@ -305,7 +305,7 @@ test('3-12 換日那一次查清單失敗：前一天的參考價不留著當成
   await h.stop();
 });
 
-test('3-12 換日後參考價還是前一天的：換日時請來源重新登入一次（一天一次、開機那一次不叫），10 分鐘後再查拿到', async (t) => {
+test('3-12 換日後參考價還是前一天的：換日時請來源重新登入一次（一天成功一次、開機那一天不叫），10 分鐘後再查拿到；參考價正常的換日不叫', async (t) => {
   const warns: { event: string; fields?: Record<string, unknown> | undefined }[] = [];
   const log: Logger = { info() {}, warn(event, fields) { warns.push({ event, fields }); }, error() {}, flush: async () => {}, close: async () => {} };
   const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log } });
@@ -323,32 +323,36 @@ test('3-12 換日後參考價還是前一天的：換日時請來源重新登入
   await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
   assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '10 分鐘後那一次拿到');
   assert.equal(h.core.snapshots.get(h.sim.market.instruments[0]!.id)?.referencePrice, h.sim.market.plan(h.sim.market.instruments[0]!, '2026-12-02').referencePrice);
-  assert.equal(relogins, 1);
+  // 隔天換日時參考價已經是新的：不叫（不會每天都重新登入）。
+  await h.advance(at('08:00:01', '2026-12-03'), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.tradingDay, '2026-12-03');
+  assert.equal(h.core.status().referencesMissing, undefined);
+  assert.equal(relogins, 1, '參考價正常的換日不叫');
   await h.stop();
 
-  // 重新登入了還是沒換：同一天不再叫（照常 10 分鐘再查）；隔天換日再叫一次。回 false、丟錯都不影響再查。
+  // 叫了沒做成（回 false、丟錯）：之後的重查再叫；做成了同一天不再叫，隔天換日再叫。
   const m = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
   await m.settle();
   const realM = m.sim.instruments.bind(m.sim);
   let calls = 0;
   let reloginsM = 0;
   m.sim.instruments = async () => { calls++; const r = await realM(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
-  m.sim.relogin = () => { reloginsM++; if (reloginsM === 2) throw new Error('boom'); return false; };
+  m.sim.relogin = () => { reloginsM++; if (reloginsM === 2) throw new Error('boom'); return reloginsM >= 3; };
   await m.advance(at('08:00:01', '2026-12-02'), 60_000_000);
   await m.settle();
   assert.equal(reloginsM, 1);
-  for (const [until, expected] of [['08:10:30', 2], ['08:20:30', 3]] as const) {
+  for (const [until, expected, asked] of [['08:10:30', 2, 2], ['08:20:30', 3, 3], ['08:30:30', 4, 3]] as const) {
     await m.advance(at(until, '2026-12-02'), 10_000_000);
     assert.ok(await m.waitFor(() => calls === expected && m.core.status().referencesMissing?.tries === expected - 1), `${until}`);
+    assert.equal(reloginsM, asked, `${until} 叫了 ${asked} 次`);
   }
-  assert.equal(reloginsM, 1, '同一天只叫一次');
   await m.advance(at('08:00:01', '2026-12-03'), 60_000_000);
   await m.settle();
-  assert.equal(reloginsM, 2, '隔天換日再叫一次');
-  assert.deepEqual(m.core.status().referencesMissing, { tries: 0, gaveUp: false }, '丟錯照樣排再查');
+  assert.equal(reloginsM, 4, '隔天換日再叫一次');
   await m.stop();
 
-  // 開機時參考價就沒有（來源剛登入）：不叫，照常再查。
+  // 開機那一天參考價就沒有（來源剛登入）：換日、重查都不叫。
   let reloginsS = 0;
   const s = await startHarness({ dir: tempDir(t), start: at('08:05:00', '2026-12-02'), onAdapter: (sim) => {
     const realS = sim.instruments.bind(sim);
@@ -357,8 +361,39 @@ test('3-12 換日後參考價還是前一天的：換日時請來源重新登入
   } });
   await s.settle();
   assert.deepEqual(s.core.status().referencesMissing, { tries: 0, gaveUp: false });
-  assert.equal(reloginsS, 0, '開機那一次不叫');
+  await s.advance(at('08:15:30', '2026-12-02'), 10_000_000);
+  assert.ok(await s.waitFor(() => s.core.status().referencesMissing?.tries === 1));
+  assert.equal(reloginsS, 0, '開機那一天不叫');
   await s.stop();
+});
+
+test('3-12 換日時查不到清單、或今天的參考價換到一半：不重新登入（登入失敗會白白用掉重啟次數），等之後的重查確定是前一天的才叫', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let mode: 'fail' | 'half' | 'stale' = 'fail';
+  let calls = 0;
+  let relogins = 0;
+  h.sim.instruments = async () => {
+    calls++;
+    if (mode === 'fail') return { ok: false, error: { code: 'disconnected', message: 'test' } };
+    const r = await real();
+    if (!r.ok) return r;
+    return { ok: true, value: { ...r.value, days: mode === 'half' ? r.value.days.map((d, i) => (i % 2 ? { ...d, tradingDay: '2026-12-01' } : d)) : [] } };
+  };
+  h.sim.relogin = () => { relogins++; return true; };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  assert.equal(relogins, 0, '查不到不叫');
+  mode = 'half';
+  await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => calls === 2 && h.core.status().referencesMissing?.tries === 1));
+  assert.equal(relogins, 0, '換到一半不叫');
+  mode = 'stale';
+  await h.advance(at('08:20:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => calls === 3 && relogins === 1), '確定是前一天的才叫');
+  await h.stop();
 });
 
 test('3-12 重查剛好碰到來源換到一半（今天的參考價不到九成）：不用、不存，下一次再查；查的時候丟錯也不會每個 tick 都再查', async (t) => {

@@ -65,8 +65,8 @@ const STOP_WAIT_MS = 5_000;
 const INSTRUMENTS_RETRY_MS = 30_000;
 const INSTRUMENTS_RETRY_MAX_MS = 300_000;
 /**
- * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：一直登入著的 shioaji 不會自己換，重新登入才拿得到，〈平台事實〉）：
- * 換日時請轉接器重新登入一次（relogin，一天一次），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
+ * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：基準機上一直登入著的 shioaji 💡 沒有自己換，重新登入才拿到，〈平台事實〉）：
+ * 換日時請轉接器重新登入一次（relogin，一天成功一次），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
  * （一天最多十幾次，每次照清單的流量記帳）。
  */
 const REFERENCES_RETRY_MS = 10 * 60_000;
@@ -195,6 +195,10 @@ export function createCore(options: CoreOptions): Core {
    */
   let referencesPending: { day: TradingDay; tries: number; nextAt: number; previous: PreviousSnapshots } | undefined;
   let referencesRetrying: Promise<void> | undefined;
+  /** 還可以請轉接器重新登入的那一天（換日時設、重新登入了就清掉；開機那一天不設）。 */
+  let reloginDay: TradingDay | undefined;
+  /** 最後一次查清單時，今天的參考價只有一部分（來源換到一半）。 */
+  let referencesPartial = false;
   /** 這一次換日前記憶體裡的快照：清單換日時查不到、之後才查到時，看除權息用。 */
   let dayPrevious: PreviousSnapshots = new Map();
   /** 核心認定的來源狀態（裝置、到價提醒、K 棒照這個）；判定行情停了時和轉接器說的不一樣。 */
@@ -528,6 +532,7 @@ export function createCore(options: CoreOptions): Core {
         run: () => adapter.instruments(),
       });
       if (!outcome.ok) {
+        referencesPartial = false;
         log?.warn('core.instruments-failed', { reason: outcome.reason, code: outcome.code, message: outcome.message, retryInMs: instrumentsRetryMs });
         instrumentsFailure = { reason: outcome.reason, code: outcome.code, message: outcome.message };
         return;
@@ -536,8 +541,9 @@ export function createCore(options: CoreOptions): Core {
       // 查的期間換了日：這一份是前一天的，不用（換日自己會再查）。
       if (tradingDay !== day) return;
       const today = outcome.value.days.filter((d) => d.tradingDay === day);
+      referencesPartial = today.length > 0 && today.length < outcome.value.days.length * REFERENCES_COMPLETE;
       // 來源剛好換到一半（今天的不到有日期的九成）：當成還沒換好，不用、不存，之後再查。
-      if (today.length && today.length < outcome.value.days.length * REFERENCES_COMPLETE) {
+      if (referencesPartial) {
         log?.warn('core.references-partial', { tradingDay: day, references: today.length, dated: outcome.value.days.length });
       }
       value = { instruments: outcome.value.instruments, days: today.length >= outcome.value.days.length * REFERENCES_COMPLETE ? today : [] };
@@ -579,14 +585,17 @@ export function createCore(options: CoreOptions): Core {
   };
 
   /**
-   * 換日時參考價還是前一天的：請轉接器重新登入一次（換日時叫，一天一次；開機那一次剛登入，不叫）。重新登入要一點時間，
-   * 照常等 10 分鐘的那一次再查。
+   * 換日後參考價還是前一天的：請轉接器重新登入一次（一天成功一次；開機那一天剛登入，不叫）。重新登入要一點時間，
+   * 照常等 10 分鐘的那一次再查。只在確定是「查到了、整份都是前一天的」而且來源連著時叫：查不到（網路斷了、來源正在重啟）、
+   * 或換到一半時重新登入，登入失敗會白白用掉一天的重啟次數，甚至把來源關到隔天；這時留到之後的重查再看。
    */
   const askRelogin = (day: TradingDay) => {
-    if (!referencesPending || !adapter.relogin) return;
+    if (reloginDay !== day || !referencesPending || referencesPending.day !== day || !adapter.relogin) return;
+    if (instrumentsFailure || referencesPartial || sourceState !== 'connected') return;
     let requested = false;
     try { requested = adapter.relogin(); } catch (error) { log?.error('core.references-relogin-failed', error); }
     log?.warn('core.references-relogin', { tradingDay: day, requested });
+    if (requested) reloginDay = undefined;
   };
 
   /**
@@ -611,6 +620,7 @@ export function createCore(options: CoreOptions): Core {
       } else {
         pending.nextAt = startedAt + wait * 1000;
         log?.warn('core.references-missing', { tradingDay: day, tries: pending.tries, retryInMs: wait });
+        askRelogin(day);
       }
       return;
     }
@@ -719,7 +729,8 @@ export function createCore(options: CoreOptions): Core {
     await loadInstruments(day);
     noteReferences(day);
     // 開機那一次來源剛登入，重新登入也拿不到更新的。
-    if (!first) askRelogin(day);
+    reloginDay = first ? undefined : day;
+    askRelogin(day);
     await detectActions(day, previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
