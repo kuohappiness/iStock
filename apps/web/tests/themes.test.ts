@@ -118,6 +118,22 @@ test('B1-5-2（計算）：存檔被改壞，壞的那幾項丟掉、其他照�
   assert.equal(loop.dropped, 3);
 });
 
+test('「沉穩」之前存的外觀（沒有 ver）：存著的標準換成沉穩，在標準上調過顏色的留著；之後存的照選的', () => {
+  const old = parseAppearance(JSON.stringify({ mode: 'dark', dark: 'istock.theme-pro/dark', light: 'istock.theme-pro/light', scale: 1.1, colors: {} }));
+  assert.equal(old.value.dark, DEFAULT_DARK);
+  assert.equal(old.value.light, DEFAULT_LIGHT);
+  assert.equal(old.value.scale, 1.1);
+  assert.equal(old.value.ver, 2);
+  assert.equal(old.dropped, 0);
+  const tuned = parseAppearance(JSON.stringify({ dark: 'istock.theme-pro/dark', light: 'istock.theme-pro/light', colors: { 'istock.theme-pro/dark': { '--up': '#ff0000' } } }));
+  assert.equal(tuned.value.dark, 'istock.theme-pro/dark');
+  assert.equal(tuned.value.light, DEFAULT_LIGHT);
+  // 有 ver 的（選了標準之後存的）照選的
+  const chosen = parseAppearance(JSON.stringify({ dark: 'istock.theme-pro/dark', light: 'istock.theme-pro/light', ver: 2 }));
+  assert.equal(chosen.value.dark, 'istock.theme-pro/dark');
+  assert.equal(chosen.value.light, 'istock.theme-pro/light');
+});
+
 test('值的寫法：帶 ;、{、url( 這類的一律不收；每一種變數只收自己那一種', () => {
   for (const v of ['#fff', '#ff4040', '#ff404080', 'rgba(255, 64, 64, 0.3)', 'rgb(1 2 3 / 50%)', 'rgb(1, 2, 3)', 'rgba(1,2,3,.5)', 'rgb(1 2 3)', 'transparent', 'var(--up)']) assert.ok(tokenValueOk('color', v), v);
   for (const v of ['red;', 'url(x)', 'rgb(calc(1) 2 3)', '#ggg', 'var(--fs-base)', 'var(--nope)', 'expression(1)', '#fff}body{', '<b>', 'image(x)', '#fff !important',
