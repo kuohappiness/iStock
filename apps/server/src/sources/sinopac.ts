@@ -18,6 +18,7 @@
 // - watchlist-probe（自選股第 5 段）：只讀一次永豐 App 的雲端自選股，回叫不叫得到、幾組、合起來幾檔與欄位的名稱
 //   （不回群組名稱與代號，也不存）。
 // - futures-probe（台指期第 0 段）：行情權限的金鑰收不收得到台指期：商品檔、歷史 K、推播，只回個數、時間與欄位名稱（futures-probe.ts）
+// - index-probe（大盤指數第 0 段）：收不收得到加權與櫃買指數：商品檔、歷史 K 能往前多久、推播，只回個數、時間與欄位名稱（index-probe.ts）
 // - recording-summary（第 8 段交易日）：錄下來的檔的摘要（recording/summary.ts）。
 // - usage、snapshot-cost（8-7）：來源報的用量；全市場快照一次刷新用掉多少。
 // - watch-top、watch-status（8-4）：當天快照成交量最大的 N 檔當量測用的自選股（不用使用者的清單）；訂到幾個、收到了沒。
@@ -46,6 +47,7 @@ import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
 import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
+import { INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -159,7 +161,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   let recording: Recording | undefined;
   /** 收到推播的代號（只在記憶體，只回個數）。 */
   const seen = { tick: new Set<string>(), bidask: new Set<string>() };
-  /** futures-probe 跑的時候看轉接器收到的原始推播（只在那段時間）。 */
+  /** futures-probe、index-probe 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
   let probeTap: ((event: { event: string; data: string }) => void) | undefined;
   let probing = false;
   let startedAt = 0;
@@ -472,7 +474,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         // 只回個數、時間、月份代號與欄位名稱；價格與量不回、不進 log。同一時間只跑一個。
         'futures-probe': async (args) => {
           const s = need();
-          if (probing) throw new AdminError('上一次的 futures-probe 還在跑');
+          if (probing) throw new AdminError('上一次的試讀（futures-probe 或 index-probe）還在跑');
           if (args.seconds !== undefined && !(typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= FUTURES_PROBE_MAX_SECONDS)) {
             throw new AdminError(`秒數要是 1～${FUTURES_PROBE_MAX_SECONDS} 的整數`);
           }
@@ -496,6 +498,32 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               events: Object.values(stream.events).reduce((a, b) => a + b, 0), matched: stream.matched,
             });
             return { connected, mode, contracts, info, bars, stream };
+          } finally { probing = false; probeTap = undefined; }
+        },
+
+        // 大盤指數第 0 段：收不收得到加權與櫃買指數（商品檔、一檔的資料、歷史 1 分 K 與往前多久、推播 seconds 秒，預設 60）。
+        // 只回個數、時間、代號與欄位名稱；指數的點數、量與成交金額不回、不進 log。和 futures-probe 同一時間只跑一個。
+        'index-probe': async (args) => {
+          const s = need();
+          if (probing) throw new AdminError('上一次的試讀（futures-probe 或 index-probe）還在跑');
+          if (args.seconds !== undefined && !(typeof args.seconds === 'number' && Number.isInteger(args.seconds) && args.seconds >= 1 && args.seconds <= INDEX_PROBE_MAX_SECONDS)) {
+            throw new AdminError(`秒數要是 1～${INDEX_PROBE_MAX_SECONDS} 的整數`);
+          }
+          const seconds = typeof args.seconds === 'number' ? args.seconds : 60;
+          probing = true;
+          try {
+            const connected = downSince === undefined;
+            const mode = s.adapter.mode;
+            const skip = mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
+            const subs = Object.values(got.stream.subscribed);
+            host.log.info('sinopac.index-probe', {
+              contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length,
+              infoOk: Object.values(got.info).filter((i) => i.ok).length, bars: Object.values(got.bars).reduce((a, b) => a + b.count, 0),
+              subscribed: subs.filter((r) => r.ok).length, unsubscribed: Object.values(got.stream.unsubscribed).every((r) => r.ok || r.notNeeded),
+              skipped: got.stream.skipped !== undefined, events: Object.values(got.stream.events).reduce((a, b) => a + b, 0), matched: got.stream.matched,
+            });
+            return { connected, mode, ...got };
           } finally { probing = false; probeTap = undefined; }
         },
 
