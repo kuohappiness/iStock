@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
-import { minuteOf, pointsOf, referenceY, sparkPath, topText } from '../src/core.ts';
+import { DayPoints, minuteOf, referenceY, sparkPath, topText } from '../src/core.ts';
 import { MARKET_INDICES, resolveIndex } from '@istock/sdk';
 
 const ID = 'SIM:IX0001' as InstrumentId;
@@ -34,10 +34,45 @@ test('minuteOf：台北 09:00 是 0、13:29 是 269，開盤前是負的', () =>
   assert.equal(minuteOf(at(8, 59), ID), -1);
 });
 
-test('pointsOf：只留 1 分 K、一般交易時段裡的', () => {
-  const bar = (interval: string, start: number, close: number) => ({ type: 'bar', instrument: ID, interval, start, close } as unknown as Bar);
-  const m = pointsOf([bar('1m', at(8, 59), 1), bar('1m', at(9, 0), 2), bar('5m', at(9, 5), 3), bar('1m', at(13, 30), 4), bar('1m', at(10, 0), 5)], ID);
-  assert.deepEqual([...m], [[0, 2], [60, 5]]);
+const bar = (interval: string, start: number, close: number) => ({ type: 'bar', instrument: ID, interval, start, close } as unknown as Bar);
+// 2026-12-14（前一天）台北的時間
+const yday = (hh: number, mm: number) => at(hh, mm) - 86_400_000_000;
+const live = (ts: number, last: number, extra: Partial<Quote> = {}): Quote => ({ ...quote(last, 2300000), ts, ...extra });
+
+test('DayPoints.bars：只留 1 分 K、一般交易時段裡的', () => {
+  const p = new DayPoints();
+  p.bars([bar('1m', at(8, 59), 1), bar('1m', at(9, 0), 2), bar('5m', at(9, 5), 3), bar('1m', at(13, 30), 4), bar('1m', at(10, 0), 5)], ID);
+  assert.deepEqual([...p.points], [[0, 2], [60, 5]]);
+});
+
+test('DayPoints.quote：開 App 先畫的那一份（cached，昨天 11:00 存的）不接進走勢（獨立查核 S1）', () => {
+  const p = new DayPoints();
+  assert.equal(p.quote(live(yday(11, 0), 2250000, { cached: true }), ID), 'none');
+  p.bars([bar('1m', at(9, 0), 2310000), bar('1m', at(9, 1), 2311000)], ID);
+  assert.deepEqual([...p.points], [[0, 2310000], [1, 2311000]]);
+  assert.equal(p.quote(live(at(9, 2), 2312000), ID), 'point');
+  assert.deepEqual([...p.points.keys()], [0, 1, 2]);
+});
+
+test('DayPoints.quote：換了一天清掉昨天的點、回 day（要重拿 1 分 K）；昨天的 1 分 K 不收', () => {
+  const p = new DayPoints();
+  assert.equal(p.quote(live(yday(13, 0), 2250000), ID), 'point');
+  assert.equal(p.quote(live(at(9, 0), 2310000), ID), 'day');
+  assert.deepEqual([...p.points], [[0, 2310000]]);
+  p.bars([bar('1m', yday(10, 0), 1)], ID);
+  assert.deepEqual([...p.points], [[0, 2310000]]);
+  // 同一分鐘同一個值：沒變
+  assert.equal(p.quote(live(at(9, 0), 2310000), ID), 'none');
+});
+
+test('DayPoints.bars：最新一筆報價那一分鐘不蓋（報價比拿 K 那一刻新）；clear 之後照收', () => {
+  const p = new DayPoints();
+  p.quote(live(at(9, 5), 2320000), ID);
+  p.bars([bar('1m', at(9, 4), 2318000), bar('1m', at(9, 5), 2319000)], ID);
+  assert.deepEqual([...p.points].sort((a, b) => a[0] - b[0]), [[4, 2318000], [5, 2320000]]);
+  p.clear();
+  p.bars([bar('1m', at(9, 5), 2319000)], ID);
+  assert.deepEqual([...p.points], [[5, 2319000]]);
 });
 
 test('sparkPath：橫軸一整天（第 0 分在 0、第 269 分在寬度），上下用參考價與走勢的高低畫滿、留 pad', () => {

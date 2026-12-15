@@ -1,6 +1,6 @@
 // 頂端指數（大盤指數第 2 段，D-011、docs/tasks/market-index.md 第 2 節）：外殼的頂端一行留位置（topBar），這個模組放加權。
 // - 手機：「加權」、指數、三角形漲跌點數（▲ 紅、▼ 綠，不寫 +／−）、幅度。電腦另加一小段今天的走勢（09:00～13:30 一整天的寬，
-//   線跟著時間往右長；參考價一條淡淡的虛線，線在上面是紅、下面是綠）。
+//   線跟著時間往右長；參考價一條淡淡的虛線；整條線照最後一點在參考價上面或下面上紅或綠）。
 // - 點了打開加權的個股頁（外殼給的 open：連動群組 A，手機換到個股頁）。
 // - 加權是哪一檔：照 SDK 的 MARKET_INDICES 找商品清單裡有、種類是 index 的（真的行情是 TWSE:IX0001，模擬行情是 SIM:IX0001）；
 //   清單裡沒有（還沒拿到、來源沒有指數）時整塊藏著，每秒再找一次，找到就停。
@@ -8,7 +8,7 @@
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import { MARKET_INDICES, resolveIndex } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext, WidgetFactory } from '@istock/sdk';
-import { minuteOf, pointsOf, referenceY, SESSION_MINUTES, sparkPath, topText } from './core.ts';
+import { DayPoints, referenceY, sparkPath, topText } from './core.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
 /** 電腦版小走勢的大小（像素）。 */
@@ -59,7 +59,8 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
   let sparkAt = 0;
   /** 拿今天的 1 分 K 的那一次（斷線重連、換日後重拿；舊的回來不用）。 */
   let loadGen = 0;
-  const points = new Map<number, number>();
+  const day = new DayPoints();
+  const points = day.points;
   const offs: (() => void)[] = [];
 
   /** 字一樣就不寫（每筆成交都會叫，寫了就要重排版面）。 */
@@ -93,9 +94,10 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
     for (const e of [last, diff, pct]) { e.classList.toggle('up', t.dir === 'up'); e.classList.toggle('down', t.dir === 'down'); }
     button.classList.toggle('stale', q !== undefined && !q.live);
     button.setAttribute('aria-label', `${t.label}。打開${TAIEX.name}的個股頁`);
-    if (svg && q?.last !== undefined && q.ts !== undefined) {
-      const m = minuteOf(q.ts, id);
-      if (m >= 0 && m < SESSION_MINUTES && points.get(m) !== q.last) { points.set(m, q.last); scheduleSpark(); }
+    if (svg) {
+      const r = day.quote(q, id);
+      if (r === 'day') loadIntraday();
+      if (r !== 'none') scheduleSpark();
     }
   };
   const schedule = () => { if (!frame && !disposed) frame = requestAnimationFrame(render); };
@@ -105,8 +107,8 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
     const target = id;
     context.data.intraday(target).then((bars) => {
       if (disposed || gen !== loadGen) return;
-      // 開 App 之前的從 1 分 K 來，之後的已經從報價接上：1 分 K 的收盤價蓋過去（報價接上的是那一分鐘到目前的最後一筆，一樣）
-      for (const [m, v] of pointsOf(bars, target)) points.set(m, v);
+      // 開 App 之前的從 1 分 K 來，之後的已經從報價接上（最新那一分鐘留報價的）
+      day.bars(bars, target);
       scheduleSpark();
     }, () => { /* 拿不到就只畫報價接上的 */ });
   };
@@ -117,7 +119,7 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
     if (context.keepLive) offs.push(context.keepLive(found));
     offs.push(context.data.watch([found], schedule));
     if (svg) {
-      offs.push(context.data.onStale(() => { points.clear(); loadIntraday(); }));
+      offs.push(context.data.onStale(() => { day.clear(); loadIntraday(); }));
       loadIntraday();
     }
     render();

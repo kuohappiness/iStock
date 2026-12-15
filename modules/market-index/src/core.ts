@@ -32,17 +32,6 @@ export function topText(name: string, q: Quote | undefined): TopText {
 export const minuteOf = (ts: number, instrument: InstrumentId): number =>
   Math.floor(localParts(ts, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000) - OPEN_MINUTE;
 
-/** 今天的 1 分 K 換成「分鐘 → 收盤價」（只留一般交易時段裡的）。 */
-export function pointsOf(bars: readonly Bar[], instrument: InstrumentId): Map<number, number> {
-  const out = new Map<number, number>();
-  for (const b of bars) {
-    if (b.interval !== '1m') continue;
-    const m = minuteOf(b.start, instrument);
-    if (m >= 0 && m < SESSION_MINUTES) out.set(m, b.close);
-  }
-  return out;
-}
-
 /**
  * 小走勢的折線（SVG path 的 d）：橫軸是一整天（09:00 在 0、13:30 在 width），上下用參考價與走勢的高低畫滿、上下各留 pad。
  * 沒有點是空字串；只有一點畫一個短橫線（看得到現在在哪）。
@@ -66,4 +55,55 @@ export function referenceY(points: ReadonlyMap<number, number>, reference: numbe
   let lo = reference, hi = reference;
   for (const v of points.values()) { if (v < lo) lo = v; if (v > hi) hi = v; }
   return hi === lo ? height / 2 : Math.round((pad + ((hi - reference) / (hi - lo)) * (height - 2 * pad)) * 10) / 10;
+}
+
+/**
+ * 今天的小走勢的點（分鐘 → 指數）：報價一筆一筆接上、1 分 K 補開 App 之前的。
+ * - 開 App 先畫的那一份（cached）不接：存的時候可能是昨天，時間會被當成今天的某一分鐘（獨立查核 S1，同自選股的走勢簡圖）。
+ * - 報價換了一天就清掉重來，回傳 'day'（要重拿今天的 1 分 K）。
+ * - 1 分 K 只收手上那一天的；最新一筆報價所在的那一分鐘不蓋（報價比拿 K 那一刻新）。
+ */
+export class DayPoints {
+  readonly points = new Map<number, number>();
+  #day: string | undefined;
+  #quoteMinute: number | undefined;
+
+  /** 'none'：沒變；'point'：多了或改了一點；'day'：換日清掉了（要重拿 1 分 K）。 */
+  quote(q: Quote | undefined, instrument: InstrumentId): 'none' | 'point' | 'day' {
+    if (!q || q.cached || q.last === undefined || q.ts === undefined) return 'none';
+    const day = localParts(q.ts, parseInstrumentId(instrument).venue).day;
+    let result: 'none' | 'point' | 'day' = 'none';
+    if (day !== this.#day) {
+      if (this.#day !== undefined) result = 'day';
+      this.points.clear();
+      this.#day = day;
+      this.#quoteMinute = undefined;
+    }
+    const m = minuteOf(q.ts, instrument);
+    if (m < 0 || m >= SESSION_MINUTES) return result;
+    this.#quoteMinute = m;
+    if (this.points.get(m) === q.last) return result;
+    this.points.set(m, q.last);
+    return result === 'day' ? 'day' : 'point';
+  }
+
+  /** 今天的 1 分 K（還沒有報價時用 K 的那一天當今天）。 */
+  bars(bars: readonly Bar[], instrument: InstrumentId): void {
+    const venue = parseInstrumentId(instrument).venue;
+    for (const b of bars) {
+      if (b.interval !== '1m') continue;
+      const day = localParts(b.start, venue).day;
+      this.#day ??= day;
+      if (day !== this.#day) continue;
+      const m = minuteOf(b.start, instrument);
+      if (m < 0 || m >= SESSION_MINUTES || m === this.#quoteMinute) continue;
+      this.points.set(m, b.close);
+    }
+  }
+
+  /** 行情斷過（onStale）：點清掉、等重拿；哪一天不變。 */
+  clear(): void {
+    this.points.clear();
+    this.#quoteMinute = undefined;
+  }
 }
