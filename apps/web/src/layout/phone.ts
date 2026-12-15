@@ -110,6 +110,8 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
       trades.panel.dispose();
       mounted.splice(mounted.indexOf(trades.panel), 1);
       trades = undefined;
+      // 藏著（選著指數）時拿掉的：下次掛上的新面板一開始就當成放得進、不會再叫 hideTab，這裡先放回來（獨立查核 S3）
+      built.setHidden('逐筆', false);
       built.setLower(lowerTabs);
       return;
     }
