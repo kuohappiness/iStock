@@ -8,7 +8,7 @@
 //   沒有提示的直接關。停在「完成」時又改了欄位，按鈕變回「儲存」，改的會存（審查 S1）。
 // - 每次打開是一回：送出後關掉、再打開別檔，前一回晚到的回應丟掉，不會落在新的視窗（審查 M5）。新設的那一條在這一回裡
 //   用同一個 alertId：回應掉了再按一次，伺服器認得是同一條，不會設出兩條（審查 M3）。
-// - 刪除和面板一樣按兩次（第一次變成「確定刪除」）。
+// - 刪除按兩次（第一次變成「確定刪除」）；面板的列草稿 P10 起改成刪了底部可以復原，這個視窗裡還是按兩次。
 // 用 <dialog> 的 showModal()：焦點留在裡面、Esc 關閉、蓋在所有面板上面都由瀏覽器做（和代號搜尋一樣）。
 import { addTicks, alignPrice, CHANGE_BP_MAX, CHANGE_BP_MIN, changeLevel, describeCondition, formatPrice, isChangeCondition, isDayExtremeCondition, isUpCondition, noteText, parsePrice, rejectText, tickRule } from '@istock/sdk';
 import type { AlertAccess, AlertCommandResult, AlertCondition, InstrumentId, InstrumentInfo, Quote } from '@istock/sdk';
@@ -351,7 +351,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
     remove.textContent = '刪除';
     remove.classList.remove('armed');
   };
-  // 按兩次才刪：第一次變成「確定刪除」，3 秒沒按就變回來（和提醒面板一樣）。
+  // 按兩次才刪：第一次變成「確定刪除」，3 秒沒按就變回來。
   remove.addEventListener('click', (e) => {
     const existing = editing ? deps.alerts.list().find((a) => a.id === editing) : undefined;
     if (!existing || busy) return;

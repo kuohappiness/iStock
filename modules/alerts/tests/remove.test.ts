@@ -3,7 +3,7 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Alert, PanelContext } from '@istock/sdk';
-import { flushRemovals, hiddenAlert, onRemoveChange, pendingCount, removeAlerts, UNDO_MS, undoRemoval } from '../src/remove.ts';
+import { FAIL_NOTICE_MS, failedCount, flushRemovals, hiddenAlert, onRemoveChange, pendingCount, removeAlerts, UNDO_MS, undoRemoval } from '../src/remove.ts';
 
 const alert = (id: string, revision: number): Alert => ({
   id, instrument: 'SIM:A001', condition: 'price.gte', value: 5100, enabled: true, daily: false, side: 'pending', level: 5100, revision, createdAt: 0, updatedAt: 0,
@@ -74,5 +74,36 @@ test('P10 又刪了一批：上一批馬上送，復原只復原新的這一批�
     assert.equal(hiddenAlert('a'), false, '拒絕了就再出現');
     flushRemovals();
     assert.equal(sent.length, 1, '沒有等著的就不送');
+    mock.timers.tick(FAIL_NOTICE_MS);
+  } finally { mock.timers.reset(); }
+});
+
+test('P10 沒刪成功的告訴當初刪的那個面板（不是後來又刪的那個）；底部寫幾條沒刪成功，幾秒後清掉', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { alerts } = fake([alert('a', 1), alert('b', 2)], { ok: false, code: 'conflict' });
+    const first: string[] = [];
+    const second: string[] = [];
+    removeAlerts(alerts, ['a'], (c) => first.push(c));
+    removeAlerts(alerts, ['b'], (c) => second.push(c));
+    await tick();
+    assert.deepEqual([first, second], [['conflict'], []]);
+    assert.equal(failedCount(), 1);
+    mock.timers.tick(FAIL_NOTICE_MS);
+    assert.equal(failedCount(), 0);
+    undoRemoval();
+  } finally { mock.timers.reset(); }
+});
+
+test('P10 另一台已經刪掉的（unknownAlert）算刪好了，不報沒刪成功', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { alerts } = fake([alert('a', 1)], { ok: false, code: 'unknownAlert' });
+    const fails: string[] = [];
+    removeAlerts(alerts, ['a'], (c) => fails.push(c));
+    mock.timers.tick(UNDO_MS);
+    await tick();
+    assert.deepEqual(fails, []);
+    assert.equal(failedCount(), 0);
   } finally { mock.timers.reset(); }
 });

@@ -241,18 +241,21 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const focusRow = focused?.closest<HTMLElement>('.al-item')?.dataset.alert;
     const focusWhat = focused?.matches('.al-toggle input') ? '.al-toggle input' : focused?.classList[0] ? `.${focused.classList[0]}` : undefined;
     const seenAlerts = new Set<string>();
-    reconcile(list, alerts.filter((a) => !hiddenAlert(a.id)).map((a) => {
+    const shownAlerts = alerts.filter((a) => !hiddenAlert(a.id));
+    reconcile(list, shownAlerts.map((a) => {
       seenAlerts.add(a.id);
       const snap = snapshot.has(a.instrument);
       const status = alertStatus(a, day, snap);
       const sig = JSON.stringify([a, status, snap, nameOf(a.instrument)]);
       let row = alertRows.get(a.id);
-      if (row?.sig !== sig) { row = { li: buildAlert(a, status, snap), sig }; alertRows.set(a.id, row); }
-      return row.li;
+      // 正在往左滑、或滑開著的那一列先不重建（換掉會讓手勢斷掉）；收回之後下一次再畫
+      const holding = row?.li.matches('.al-swiping, .al-del-shown') ?? false;
+      if (row?.sig !== sig && !holding) { row = { li: buildAlert(a, status, snap), sig }; alertRows.set(a.id, row); }
+      return row!.li;
     }));
     for (const id of alertRows.keys()) if (!seenAlerts.has(id)) alertRows.delete(id);
     if (focused && !focused.isConnected && focusRow && focusWhat) alertRows.get(focusRow)?.li.querySelector<HTMLElement>(focusWhat)?.focus({ preventScroll: true });
-    empty.hidden = alerts.length > 0 || state !== 'ready';
+    empty.hidden = shownAlerts.length > 0 || state !== 'ready';
     select.sync();
   };
   let frame = 0;

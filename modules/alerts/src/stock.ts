@@ -92,6 +92,8 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       if (current) all.setInstrument(current);
     });
     root.append(more);
+    // 底部的多選列與復原列放在最後（展開的全部提醒下面），捲到哪裡都貼在底部
+    root.append(select.bar, undoBar.element);
   }
 
   // 分頁標籤上的數字：還沒看過的提醒數。使用者切到這一頁、或在這一頁裡點了東西，才算看過（和手機的提醒頁一樣）：
