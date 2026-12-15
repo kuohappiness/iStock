@@ -16,9 +16,12 @@ import { createRowMini } from './mini.ts';
 import type { RowMini } from './mini.ts';
 import type { SortKey, SortState } from './sort.ts';
 
-/** 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。 */
-export const NAME_W = 130;
-export const LAST_W = 86;
+/**
+ * 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。
+ * 成交放得下 5 位數加兩位小數（加權指數 23456.78，大盤指數第 2 段），多的 10 px 從股名那一欄拿（四個字的股名照樣放得下）。
+ */
+export const NAME_W = 120;
+export const LAST_W = 96;
 export const PCT_W = 84;
 const GAP_W = 6;
 const END_W = 12;

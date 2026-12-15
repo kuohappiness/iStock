@@ -273,8 +273,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     root.classList.toggle('wl-col-spark', !phone && prefs.spark);
     root.classList.toggle('wl-col-diff', !phone && prefs.diff);
     root.classList.toggle('wl-col-vol', !phone && prefs.volume);
-    // 股名以外打開的欄加起來的寬度（style.css 的 .wl-desk-table）：成交 62、幅度 64，走勢 72、漲跌 56、量 62
-    if (!phone) root.style.setProperty('--wl-cols-w', `${62 + 64 + (prefs.spark ? 72 : 0) + (prefs.diff ? 56 : 0) + (prefs.volume ? 62 : 0)}px`);
+    // 股名以外打開的欄加起來的寬度（style.css 的 .wl-desk-table）：成交 70（放得下 5 位數加兩位小數）、幅度 64，走勢 72、漲跌 56、量 62
+    if (!phone) root.style.setProperty('--wl-cols-w', `${70 + 64 + (prefs.spark ? 72 : 0) + (prefs.diff ? 56 : 0) + (prefs.volume ? 62 : 0)}px`);
     deskMenu?.render(prefs);
     // 換到那一種排列的位置（已經在那裡的版面不動）
     context.place?.shape(horizontal() ? 'wide' : 'tall');
