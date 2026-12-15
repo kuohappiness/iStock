@@ -47,8 +47,8 @@
   --chart-border: #262626;
   --chart-up: #e05a52;
   --chart-down: #3aa874;
-  --chart-volume-up: rgba(224, 90, 82, 0.32);
-  --chart-volume-down: rgba(58, 168, 116, 0.32);
+  --chart-volume-up: rgba(224, 90, 82, 0.6);
+  --chart-volume-down: rgba(58, 168, 116, 0.6);
   --chart-ma: #f2b33d;
   --chart-ma-2: #4aa8ff;
   --chart-ma-3: #d36bff;
@@ -136,8 +136,8 @@
     --chart-border: #d0d0d0;
     --chart-up: #b3322c;
     --chart-down: #1b6e48;
-    --chart-volume-up: rgba(179, 50, 44, 0.3);
-    --chart-volume-down: rgba(27, 110, 72, 0.3);
+    --chart-volume-up: rgba(179, 50, 44, 0.5);
+    --chart-volume-down: rgba(27, 110, 72, 0.5);
     --chart-ma: #b07000;
     --chart-ma-2: #0060d0;
     --chart-ma-3: #8a2be2;

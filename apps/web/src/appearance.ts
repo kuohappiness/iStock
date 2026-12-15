@@ -68,10 +68,15 @@ export interface Appearance {
   fontNum: FontChoice;
   /** 每個主題自訂的顏色：主題 id → 變數 → 值。 */
   colors: Record<string, Record<string, string>>;
+  /** 存檔的版本：2 起有「沉穩」可選（沒有這一項的是之前存的，見 parseAppearance）。 */
+  ver: number;
 }
 
+/** 「沉穩」之前的預設主題（那時只有這一套，存在存檔裡不代表使用者選了它）。 */
+const OLD_DEFAULTS: Readonly<Record<string, string>> = { 'istock.theme-pro/dark': DEFAULT_DARK, 'istock.theme-pro/light': DEFAULT_LIGHT };
+
 export const DEFAULT_APPEARANCE: Readonly<Appearance> = Object.freeze({
-  mode: 'system', dark: DEFAULT_DARK, light: DEFAULT_LIGHT, swap: false, scale: 1, density: 1, fontUi: 'theme', fontNum: 'theme', colors: {},
+  mode: 'system', dark: DEFAULT_DARK, light: DEFAULT_LIGHT, swap: false, scale: 1, density: 1, fontUi: 'theme', fontNum: 'theme', colors: {}, ver: 2,
 });
 
 /** 拉桿的範圍（存的值超出範圍的當成壞的丟掉）。 */
@@ -119,7 +124,7 @@ export function parseAppearance(raw: string | null, isColor: (value: string) => 
   take('flash', (v) => inRange(v, LIMITS.flash));
   take('fontUi', (v) => FONT_CHOICES.includes(v as FontChoice));
   take('fontNum', (v) => FONT_CHOICES.includes(v as FontChoice));
-  const known = new Set(['mode', 'dark', 'light', 'swap', 'scale', 'price', 'density', 'radius', 'flash', 'fontUi', 'fontNum', 'colors']);
+  const known = new Set(['mode', 'dark', 'light', 'swap', 'scale', 'price', 'density', 'radius', 'flash', 'fontUi', 'fontNum', 'colors', 'ver']);
   dropped += Object.keys(data).filter((k) => !known.has(k)).length;
   const colors = (data as Record<string, unknown>).colors;
   if (colors !== undefined) {
@@ -137,6 +142,15 @@ export function parseAppearance(raw: string | null, isColor: (value: string) => 
       }
     }
   }
+  // 「沉穩」之前存的（沒有 ver）：那時只有一套主題，存著的「標準」不是使用者選的，換成現在的預設（沉穩），所有裝置一起換。
+  // 在標準上自訂過顏色的留在標準（那是調過的）。之後在設定頁選標準的存成 ver 2，不會再被換掉。
+  if (!Object.hasOwn(data, 'ver')) {
+    for (const key of ['dark', 'light'] as const) {
+      const next = OLD_DEFAULTS[value[key]];
+      if (next && !value.colors[value[key]]) value[key] = next;
+    }
+  }
+  value.ver = 2;
   return { value, dropped };
 }
 
