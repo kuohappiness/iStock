@@ -9,7 +9,7 @@
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
 import { formatLots, formatPrice } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
-import { fillDims, geometry, mergePrice, minuteOf, SESSION_MINUTES, TOTAL_Y } from './draw.ts';
+import { axisWidth, fillDims, indexRange, geometry, mergePrice, minuteOf, SESSION_MINUTES, TOTAL_Y } from './draw.ts';
 import type { Dims, Minute } from './draw.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -143,14 +143,20 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     // 畫滿那一格的高度（藏著時是 0：先不畫，顯示出來時 ResizeObserver 再叫）
     height = root.clientHeight || height;
     const H = Math.max(1, height);
-    const dims = fillDims(H);
-    const RIGHT = dims.right;
-    total.textContent = q?.volume === undefined ? '' : `總量 ${formatLots(q.volume)} 張`;
-    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
+    // 指數（D-011）：沒有漲跌停，上下以昨收為中心照今天的高低定；沒有張數，總量先不寫（💡 等成交金額帶到裝置再寫）
+    const isIndex = context.data.info(id)?.kind === 'index';
+    root.classList.toggle('ic-index', isIndex);
+    total.textContent = q?.volume === undefined || isIndex ? '' : `總量 ${formatLots(q.volume)} 張`;
     root.classList.toggle('stale', q !== undefined && !q.live);
     const ref = q?.referencePrice;
     // 上下範圍：漲停到跌停（不是股票的沒有漲跌停價，用昨收 ±10%）
-    const range = ref !== undefined ? { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) } : undefined;
+    const range = ref === undefined ? undefined
+      : isIndex ? indexRange(ref, [...minutes.flatMap((m) => [m.high, m.low]), ...(q?.last === undefined ? [] : [q.last])])
+      : { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) };
+    const d = q?.priceDecimals ?? 2;
+    const dims = fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
+    const RIGHT = dims.right;
+    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
     const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}) }) : undefined;
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
@@ -160,7 +166,6 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       set(h.line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
       set(h.label, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
     }
-    const d = q?.priceDecimals ?? 2;
     // 價格軸：沒有成交時也畫（看得出離漲停、跌停多遠）
     if (range && ref !== undefined) {
       const span = (range.hi - range.lo) || 1;

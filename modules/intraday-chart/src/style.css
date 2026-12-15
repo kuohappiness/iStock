@@ -37,3 +37,6 @@
 .ic-halo.up { fill: var(--up); stroke: var(--up); }
 .ic-halo.down { fill: var(--down); stroke: var(--down); }
 .stale .ic-halo { fill: var(--stale); stroke: var(--stale); }
+/* 指數（D-011）：上下兩格不是漲停、跌停，不填色 */
+.ic-index .ic-axis-box-up, .ic-index .ic-axis-box-down { fill: none; }
+.ic-index .ic-axis-price-up, .ic-index .ic-axis-price-down { fill: var(--muted); }
