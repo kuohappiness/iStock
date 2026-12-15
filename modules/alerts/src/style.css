@@ -84,6 +84,7 @@
 .al-select-bar, .al-undo { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding: var(--space-sm) var(--space-xl); border-top: 1px solid var(--line); background: var(--panel); }
 .al-select-bar[hidden], .al-undo[hidden] { display: none; }
 .al-select-all, .al-undo-btn { min-height: 36px; border: none; background: none; color: var(--accent); font-size: var(--fs-base); }
-.al-select-delete { min-height: 36px; padding: 0 var(--space-xl); border: none; border-radius: var(--radius-pill); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-base); }
+/* 和左滑的刪除鈕同一個樣子（小圓角、28 px 高） */
+.al-select-delete { height: 28px; min-height: 0; padding: 0 var(--space-md); border: none; border-radius: var(--radius-md); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-sm); }
 .al-select-delete:disabled { opacity: 0.4; }
 .al-undo { color: var(--text); font-size: var(--fs-base); }
