@@ -175,7 +175,7 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
 }
 
 export interface MultiSelect {
-  /** 標題列的「編輯」按鈕（編輯中是「取消」）。 */
+  /** 標題列的「編輯」按鈕（編輯中是「完成」）。 */
   readonly toggle: HTMLButtonElement;
   /** 底部「全選」與「刪除（N）」那一條。 */
   readonly bar: HTMLElement;
