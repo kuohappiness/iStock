@@ -149,15 +149,12 @@
 .kl-pressing .kl-legend { visibility: hidden; }
 
 /* 手機的提醒小鈴鐺（草稿 P10）：等待中的提醒，貼著價格軸左邊、空心；點了畫出那一條線（aria-pressed），左邊多一個「改」 */
-.kl-alert-bell { position: absolute; width: 22px; height: 22px; min-height: 0; padding: 0; border: none; border-radius: 50%; background: none; color: var(--accent); display: flex; align-items: center; justify-content: center; pointer-events: auto; -webkit-tap-highlight-color: transparent; }
-.kl-alert-bell[hidden], .kl-alert-edit[hidden] { display: none; }
-.kl-alert-bell svg { width: 13px; height: 13px; fill: var(--chart-bg); stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.kl-alert-bell[aria-pressed="true"] { background: var(--accent); color: var(--chart-bg); }
-.kl-alert-bell[aria-pressed="true"] svg { fill: none; }
-.kl-alert-edit { position: absolute; height: 22px; min-height: 0; padding: 0 var(--space-sm); border: 1px solid var(--accent); border-radius: var(--radius-pill); background: var(--chart-bg); color: var(--accent); font-size: calc(var(--chart-font-size) * 0.85); line-height: 20px; pointer-events: auto; }
+.kl-alert-bell { position: absolute; width: 22px; height: 22px; min-height: 0; padding: 0; border: none; background: none; color: var(--accent); display: flex; align-items: center; justify-content: center; pointer-events: auto; -webkit-tap-highlight-color: transparent; }
+.kl-alert-bell[hidden] { display: none; }
+.kl-alert-bell svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+/* 線畫出來時鈴鐺變實心（不加底色圓圈；改提醒點右邊軸上的價位框） */
+.kl-alert-bell[aria-pressed="true"] svg { fill: currentColor; }
 .kl-phone .kl-tag-last { cursor: pointer; }
-/* 看得到的這一段的最高、最低（草稿 P10 第 8 項）：那根 K 棒旁一條短線＋價格 */
-.kl-hl { position: absolute; height: 14px; display: inline-flex; align-items: center; gap: 2px; color: var(--chart-text); font-family: var(--chart-font); font-size: calc(var(--chart-font-size) * 0.85); line-height: 14px; white-space: nowrap; pointer-events: none; }
+/* 看得到的這一段的最高、最低（草稿 P10 第 8 項）：最高價寫在那根 K 棒上方、最低價寫在下方，字和價格軸一樣，不畫線 */
+.kl-hl { position: absolute; color: var(--chart-text); font-family: var(--chart-font); line-height: 1.2; white-space: nowrap; pointer-events: none; }
 .kl-hl[hidden] { display: none; }
-.kl-hl::before { content: ''; width: 10px; height: 1px; background: currentColor; }
-.kl-hl[data-side="left"] { flex-direction: row-reverse; }

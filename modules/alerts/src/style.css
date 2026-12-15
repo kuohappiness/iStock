@@ -68,7 +68,8 @@
 .al-list > li, .sa-list > li { position: relative; overflow: hidden; touch-action: pan-y; }
 .al-list > li > :not(.al-swipe-del):not(.al-check), .sa-list > li > :not(.al-swipe-del):not(.al-check) { transform: translateX(var(--al-dx, 0px)); transition: transform 180ms ease-out; background: var(--bg); position: relative; z-index: 1; }
 .al-list > li.al-swiping > *, .sa-list > li.al-swiping > * { transition: none; }
-.al-swipe-del { position: absolute; top: 0; right: 0; bottom: 0; width: 80px; min-height: 0; border: none; border-radius: 0; background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-base); }
+/* 刪除鈕：一個小圓角按鈕，垂直置中（不是整條紅色色塊） */
+.al-swipe-del { position: absolute; top: 50%; right: var(--space-lg); width: 48px; height: 28px; min-height: 0; padding: 0; transform: translateY(-50%); border: none; border-radius: var(--radius-md); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-sm); }
 .al-check { display: none; }
 .al-editing :is(.al-list, .sa-list) > li { display: flex; align-items: center; }
 .al-editing :is(.al-list, .sa-list) > li > .al-check { display: block; flex: none; width: 20px; height: 20px; margin: 0 0 0 var(--space-xl); border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }

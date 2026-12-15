@@ -11,7 +11,7 @@ import type { Alert, PanelContext } from '@istock/sdk';
 /** 💡 刪了之後多久才真的送出。 */
 export const UNDO_MS = 10_000;
 /** 往左滑露出「刪除」的寬度（px），與一口氣直接刪的比例。 */
-export const SWIPE_OPEN_PX = 80;
+export const SWIPE_OPEN_PX = 64;
 export const SWIPE_DELETE_RATIO = 0.6;
 
 type Alerts = PanelContext['alerts'];

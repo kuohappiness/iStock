@@ -13,8 +13,8 @@ export interface ThemeDef {
   tokens: Readonly<Record<string, string>>;
 }
 
-export const DEFAULT_DARK = 'istock.theme-pro/dark';
-export const DEFAULT_LIGHT = 'istock.theme-pro/light';
+export const DEFAULT_DARK = 'istock.theme-pro/calm-dark';
+export const DEFAULT_LIGHT = 'istock.theme-pro/calm-light';
 
 interface ThemeManifest { id: string; runsOn: readonly string[]; provides: { themes?: readonly { id: string; title: string; scheme: 'dark' | 'light'; tokens: Record<string, string> }[] } }
 
