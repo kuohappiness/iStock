@@ -16,6 +16,7 @@ import { UserSettingsStore } from './user-settings.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
+import { Coalesced } from './coalesce.ts';
 import { takeReceipts } from './receipts.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
@@ -203,8 +204,8 @@ export class DataCenter implements DeviceData {
       this.#syncWatchlistStreams();
       if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); this.#disarmViewed(); void this.saveBoot(); return; }
       for (const id of this.#wants.viewing) this.#armViewed(id);
-      // 失敗了（連不上、逾時）：留著「要重拿」，下次切回來再拿（第 3 輪）
-      if (this.#pendingSnapshot) void this.#reloadSnapshots().catch(() => { this.#pendingSnapshot = true; });
+      // 失敗了（連不上、逾時）：留著「要重拿」，下次切回來再拿（#reloadSnapshotsOnce；第 3、4 輪）
+      if (this.#pendingSnapshot) void this.#reloadSnapshots().catch(() => undefined);
       // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
       void this.alerts.load().catch(() => undefined);
     });
@@ -257,49 +258,7 @@ export class DataCenter implements DeviceData {
   #openLoads: Promise<unknown> = Promise.resolve();
 
   #loadAll(): Promise<unknown> {
-    return Promise.allSettled([this.#loadFirstWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
-  }
-
-  /**
-   * 拿整份自選股。伺服器的整份還沒拿到過（手上是開 App 先畫的那一份）時失敗了：連線還在就 💡 3 秒後再拿，最多 3 次
-   * （推播只改有變的群組，不重拿的話缺的群組一直補不齊；PR #234 獨立查核 6）。
-   */
-  async #loadFirstWatchlist(): Promise<void> {
-    // 這一輪是哪一次連線的：拿的途中或等的時候重新連上了，新的連線會自己拿，這一輪不再重拿（第 2、3 輪）
-    const opens = this.#opens;
-    const stale = () => this.#stopped || !this.#connection.open || opens !== this.#opens || !this.#watchlistResync;
-    for (let attempt = 0; ; attempt++) {
-      try { await this.#loadWatchlist(); return; } catch (error) {
-        if (attempt >= 2 || stale()) throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, FIRST_WATCHLIST_RETRY_MS));
-      if (stale()) return;
-    }
-  }
-
-  #resyncing = false;
-  #resyncAgain = false;
-
-  /**
-   * 手上的清單不能當基準時收到推播：重拿整份。同時只拿一份，途中再來的推播合成一次；拿完還是不能當基準（失敗、又撞上推播）就
-   * 💡 3 秒後再拿，最多 3 次（第 3 輪）。
-   */
-  #resyncWatchlist(): void {
-    if (this.#resyncing) { this.#resyncAgain = true; return; }
-    this.#resyncing = true;
-    void (async () => {
-      try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (attempt > 0 && !this.#resyncAgain) await new Promise((resolve) => setTimeout(resolve, FIRST_WATCHLIST_RETRY_MS));
-          if (this.#stopped || !this.#connection.open || !this.#watchlistResync) return;
-          this.#resyncAgain = false;
-          await this.#loadWatchlist().catch(() => undefined);
-        }
-      } finally {
-        this.#resyncing = false;
-        this.#resyncAgain = false;
-      }
-    })();
+    return Promise.allSettled([this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
   }
 
   // ---- 開 App 先畫的那一份（boot.ts） ----
@@ -403,7 +362,9 @@ export class DataCenter implements DeviceData {
   async #loadInstruments(): Promise<void> {
     const seq = ++this.#instrumentsSeq;
     const res = await api.instruments();
-    this.#validatedAt = Date.now();
+    // 這次驗證的時間：記在這裡的與寫進資料庫的用同一個（開 App 的那一份要不比資料庫的舊才寫；第 4 輪）
+    const validatedAt = Date.now();
+    this.#validatedAt = validatedAt;
     if (seq < this.#instrumentsApplied) return;
     this.#instrumentsApplied = seq;
     this.#instrumentsLoaded = true;
@@ -418,7 +379,7 @@ export class DataCenter implements DeviceData {
     // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     this.#schedule();
-    await this.#options.cache?.validated(Date.now()).catch(() => undefined);
+    await this.#options.cache?.validated(validatedAt).catch(() => undefined);
   }
 
   /** 伺服器推的自選股變動收到幾次（重拿清單時看中間有沒有新的變動）。 */
@@ -429,31 +390,43 @@ export class DataCenter implements DeviceData {
   /** 這一台最後一次改即時設定沒改成的群組（哪一個面板按的都算；改成了就拿掉）。 */
   #liveFailed = new Set<string>();
 
-  /** 第幾次向伺服器拿清單、已經用上的是第幾次的（比較晚送出的回應用上了，比較早送出、晚到的就不用）。 */
-  #watchlistLoadSeq = 0;
+  /** 用上過幾次伺服器的整份清單（0：還沒有，手上是開 App 先畫的那一份或空的）。 */
   #watchlistAppliedSeq = 0;
 
   /**
-   * 重拿一份清單。拿的期間又收到伺服器推的變動，這一份可能比較舊：丟掉再拿一次（💡 最多 3 次；審查 m5）。
-   * 好幾次重拿同時在路上（斷線前送出的還沒回來、重新連上又送一次）時，比較晚送出的已經用上了，比較早送出、晚到的就丟掉
-   * （自選股第 4 段獨立查核第 2 輪 2）。
-   */
-  /**
-   * 手上的清單不能當推播的基準（PR #234 第 1、2 輪的 6）：開 App 先畫的那一份（伺服器的整份還沒拿到過），或拿了三次都撞上推播、
+   * 手上的清單不能當推播的基準（PR #234 第 1～4 輪的 6）：開 App 先畫的那一份（伺服器的整份還沒拿到過），或拿了三次都撞上推播、
    * 只好先用的那一份。這時推播一到就重拿整份，不在手上的那一份上改；拿到一份途中沒有推播的才清掉。
    */
   #watchlistResync = true;
 
-  async #loadWatchlist(): Promise<void> {
+  /** 拿整份清單：開 App、連上、推播要重拿、指令之後都走這裡，同時只拿一份（coalesce.ts；第 4 輪）。 */
+  readonly #watchlistSync = new Coalesced(() => this.#syncWatchlistOnce(), () => this.#stopped);
+
+  #loadWatchlist(): Promise<void> { return this.#watchlistSync.run(); }
+
+  /**
+   * 拿一次整份清單，這一輪 💡 最多 3 次 HTTP：拿的期間又收到伺服器推的變動，這一份可能比較舊，丟掉馬上再拿（審查 m5）；
+   * 失敗了而連線還在（伺服器在、只是這個請求沒成功）就 3 秒後再拿（PR #234 獨立查核 6）。拿的途中重新連上了：這一份是舊連線的，
+   * 不用（新的連線連上時已經排了一次）。停下來之後不再拿、拿回來也不用。
+   */
+  async #syncWatchlistOnce(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
+      const opens = this.#opens;
       const seen = this.#watchlistPushes;
-      const seq = ++this.#watchlistLoadSeq;
-      const list = await api.watchlist();
-      // 先看拿的期間有沒有推播：有就再拿一次（新的一次拿新序號），不因為序號比較早就放掉這個重拿的機會（獨立查核第 3 輪 1）
-      if (seen !== this.#watchlistPushes && attempt < 2) continue;
-      if (seq < this.#watchlistAppliedSeq) return;
-      this.#watchlistAppliedSeq = seq;
-      this.#watchlistResync = seen !== this.#watchlistPushes;
+      let list: Awaited<ReturnType<typeof api.watchlist>>;
+      try {
+        list = await api.watchlist();
+      } catch (error) {
+        if (attempt >= 2 || this.#stopped || !this.#connection.open || opens !== this.#opens) throw error;
+        await new Promise((resolve) => setTimeout(resolve, FIRST_WATCHLIST_RETRY_MS));
+        if (this.#stopped || opens !== this.#opens) return;
+        continue;
+      }
+      if (this.#stopped || opens !== this.#opens) return;
+      const clean = seen === this.#watchlistPushes;
+      if (!clean && attempt < 2) continue;
+      this.#watchlistAppliedSeq++;
+      this.#watchlistResync = !clean;
       this.#validatedAt = Date.now();
       this.#watchlist = list;
       this.#watchlistChanged();
@@ -461,45 +434,22 @@ export class DataCenter implements DeviceData {
     }
   }
 
-  /** 排著等下一份全市場快照的（叫的時候已經有一份在拿：等那一份回來再拿一次）。 */
-  #snapshotQueue: { resolve: () => void; reject: (error: unknown) => void }[] = [];
-  #snapshotPumping = false;
-
   /**
    * 重拿全市場快照。同時只拿一份：拿的途中又被叫（例如開 App 改用 HTTP 那一輪還在拿時連上、連上時又換日），等這一份回來再拿一次，
-   * 途中被叫的幾次合成一份；這一份失敗了排著的照樣拿（PR #234 第 2 輪 5）。回傳的只等叫了之後開始拿的那一份，不等後面再排進來的
-   * （開 App 不會被一直來的通知拖住；第 3 輪）。停下來之後不再拿。
+   * 途中被叫的幾次合成一份；回傳的只等叫了之後開始拿的那一份（coalesce.ts；PR #234 第 2～4 輪）。停下來之後不再拿。
    */
-  #reloadSnapshots(): Promise<void> {
-    const waiting = new Promise<void>((resolve, reject) => this.#snapshotQueue.push({ resolve, reject }));
-    if (!this.#snapshotPumping) void this.#pumpSnapshots();
-    return waiting;
-  }
+  readonly #snapshotSync = new Coalesced(() => this.#reloadSnapshotsOnce(), () => this.#stopped);
 
-  async #pumpSnapshots(): Promise<void> {
-    this.#snapshotPumping = true;
-    try {
-      while (this.#snapshotQueue.length) {
-        const batch = this.#snapshotQueue;
-        this.#snapshotQueue = [];
-        if (this.#stopped) { for (const w of batch) w.resolve(); continue; }
-        try {
-          await this.#reloadSnapshotsOnce();
-          for (const w of batch) w.resolve();
-        } catch (error) {
-          for (const w of batch) w.reject(error);
-        }
-      }
-    } finally {
-      this.#snapshotPumping = false;
-    }
-  }
+  #reloadSnapshots(): Promise<void> { return this.#snapshotSync.run(); }
 
   async #reloadSnapshotsOnce(): Promise<void> {
     if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
     this.#pendingSnapshot = false;
-    const { snapshots, refreshedAt } = await api.snapshots();
+    let result: Awaited<ReturnType<typeof api.snapshots>>;
+    // 失敗了（連不上、逾時）：留著「要重拿」，下次切回前景再拿；排在後面的一份成功時會清掉（第 4 輪）
+    try { result = await api.snapshots(); } catch (error) { this.#pendingSnapshot = true; throw error; }
     if (this.#stopped) return;
+    const { snapshots, refreshedAt } = result;
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
     for (const s of snapshots) this.#applySnapshot(s, false);
     // 伺服器的整份到了：開 App 先畫、伺服器沒有的（例如下市了）不再畫
@@ -927,7 +877,7 @@ export class DataCenter implements DeviceData {
   #applyWatchlistChange(change: WatchlistChange): void {
     this.#watchlistPushes++;
     // 手上的那一份不能當基準（開 App 先畫的、或撞上推播先用的）：缺的群組補不齊，不在它上面改，重拿整份（PR #234 獨立查核 6）
-    if (this.#watchlistResync) { this.#resyncWatchlist(); return; }
+    if (this.#watchlistResync) { void this.#loadWatchlist().catch(() => undefined); return; }
     if (change.groupsRevision < this.#watchlist.groupsRevision) return;
     const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
     for (const id of change.deleted) byId.delete(id);

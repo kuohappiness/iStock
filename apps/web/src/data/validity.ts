@@ -11,7 +11,7 @@ export const usableValidatedAt = (at: unknown, now: number): at is number => typ
 
 /**
  * 要不要把驗證時間寫成 `at`：只往後移（另一個分頁拿著比較舊的時間寫時，不把別人剛確認過的時間蓋回去）；存著的不能用就換掉
- * （PR #234 第 2、3 輪）。`orSame`：一樣新也寫（開 App 先畫的那一份，內容可能比較新）。
+ * （PR #234 第 2～4 輪）。要寫的 `at` 本身在未來（時鐘調回去之前記下的）就不寫。`orSame`：一樣新也寫（開 App 先畫的那一份，內容可能比較新）。
  */
 export const laterValidatedAt = (stored: unknown, at: number, now: number, orSame = false): boolean =>
-  !usableValidatedAt(stored, now) || stored < at || (orSame && stored === at);
+  usableValidatedAt(at, now) && (!usableValidatedAt(stored, now) || stored < at || (orSame && stored === at));

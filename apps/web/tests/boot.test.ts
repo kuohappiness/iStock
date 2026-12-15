@@ -72,6 +72,8 @@ test('驗證時間只往後移（第 2、3 輪）：舊分頁拿較早的時間�
   assert.equal(laterValidatedAt(NOW - DAY, NOW - DAY, NOW), false, '一樣的時間不用再寫');
   assert.equal(laterValidatedAt(NOW - DAY, NOW - DAY, NOW, true), true, '開 App 的那一份：一樣新也寫');
   assert.equal(laterValidatedAt(NOW + DAY, NOW - DAY, NOW), true, '存著的在未來：不能當基準，換掉');
+  assert.equal(laterValidatedAt(NOW - DAY, NOW + 1, NOW), false, '要寫的在未來（舊分頁在時鐘調回去之前記下的）：不寫（第 4 輪）');
+  assert.equal(laterValidatedAt(undefined, NOW + 1, NOW), false);
   assert.equal(expired(NOW + 1, NOW), true, '未來的驗證時間算過期（日 K 快取也清）');
   assert.equal(expired(NOW, NOW), false);
 });

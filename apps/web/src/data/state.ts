@@ -72,16 +72,11 @@ export interface QuoteState {
    * （PR #234 獨立查核 3）。
    */
   partial: boolean;
-  /** 只有成交價的那段時間收到的成交（不含試撮；最多 PARTIAL_TRADES_MAX 筆）：比它們早的快照到時，接在快照後面重播（第 3 輪必修）。 */
-  partialTrades: Trade[];
 }
-
-/** 💡 只有成交價的那段時間最多記幾筆成交（快照通常幾秒內就到；超過時丟最舊的，它們多半早於快照）。 */
-export const PARTIAL_TRADES_MAX = 2000;
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false, partial: false, partialTrades: [],
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false, partial: false,
 });
 
 /**
@@ -94,27 +89,12 @@ export function freshSnapshot(subscribed: StreamPosition | undefined, generation
 
 /** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補；手上是開 App 先畫的那一份時一律換掉）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
-  if (q.partial && q.dataTs !== undefined && s.ts < q.dataTs) {
-    // 只有成交價的那一份（先畫的之後先到了成交）：同一天、比成交早的快照照樣補上參考價與開高低量，成交價留新的（PR #234 第 2 輪 1）
-    // 快照之後的成交接在快照後面重播：最高最低、量、開盤價（快照時還沒成交）都算進去；成交價與資料時間留成交的（第 3 輪必修）
-    if (s.tradingDay !== q.day) return false;
-    const { last, trial, dataTs, partialTrades } = q;
-    q.referencePrice = s.referencePrice;
-    q.close = s.last;
-    q.open = s.open;
-    q.high = s.high;
-    q.low = s.low;
-    q.volume = s.volume;
-    for (const t of partialTrades) if (t.ts > s.ts) addToDay(q, t);
-    q.last = last;
-    q.trial = trial;
-    q.dataTs = dataTs;
-    q.partial = false;
-    q.partialTrades = [];
-    return true;
-  }
-  if (!q.cached && q.dataTs !== undefined && s.ts < q.dataTs) {
-    if (q.referencePrice === undefined) { q.referencePrice = s.referencePrice; return true; }
+  // 只有成交價的那一份（先畫的之後先到了成交）：同一天或之後的快照整份換上，比成交舊也換（開高低量以快照為準）。成交價會短暫回到
+  // 快照的，下一筆成交或伺服器推來的快照就跟上；不在裝置上重播成交（對不準快照涵蓋到哪一筆；PR #234 第 4 輪）。前一天的不用。
+  if (q.partial && q.day !== undefined && s.tradingDay < q.day) return false;
+  if (!q.cached && !q.partial && q.dataTs !== undefined && s.ts < q.dataTs) {
+    // 換日時清掉的參考價不讓前一天的快照補回來（第 4 輪）
+    if (q.referencePrice === undefined && s.tradingDay === q.day) { q.referencePrice = s.referencePrice; return true; }
     return false;
   }
   q.referencePrice = s.referencePrice;
@@ -130,7 +110,6 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.trial = false;
   q.cached = false;
   q.partial = false;
-  q.partialTrades = [];
   return true;
 }
 
@@ -150,7 +129,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
     // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
     if (q.day !== day) q.referencePrice = undefined;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
-    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true; q.partialTrades = [];
+    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true;
   }
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
@@ -160,17 +139,14 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
     q.referencePrice = undefined;
     q.day = day;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
-    q.partialTrades = [];
   }
   q.last = t.price;
   q.trial = t.trial === true;
   if (t.trial) return true;
   if (q.partial) {
-    // 只有成交價：只改成交價與累計量，記下這筆，等快照到時重播
+    // 只有成交價：只改成交價與累計量，等快照補齊
     q.close = t.price;
     if (t.cumVolume !== undefined) q.volume = t.cumVolume;
-    q.partialTrades.push(t);
-    if (q.partialTrades.length > PARTIAL_TRADES_MAX) q.partialTrades.shift();
     return true;
   }
   addToDay(q, t);

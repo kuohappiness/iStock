@@ -84,13 +84,15 @@ export class Cache {
   async putBoot(state: BootState): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
     const meta = tx.objectStore('meta');
-    // 舊的分頁（驗證時間比較早）不蓋掉別的分頁剛存的那一份（第 3 輪）
+    // 舊的分頁（驗證時間比較早）不蓋掉別的分頁剛存的那一份，也不寫比資料庫的驗證時間舊的（第 3、4 輪）。同一筆交易裡先讀兩個再決定。
+    const known = meta.get('validatedAt');
     const stored = meta.get('boot');
     stored.onsuccess = () => {
+      const now = Date.now();
       const before = (stored.result as { validatedAt?: unknown } | undefined)?.validatedAt;
-      if (laterValidatedAt(before, state.validatedAt, Date.now(), true)) meta.put(state, 'boot');
+      if (laterValidatedAt(before, state.validatedAt, now, true) && laterValidatedAt(known.result, state.validatedAt, now, true)) meta.put(state, 'boot');
+      if (laterValidatedAt(known.result, state.validatedAt, now)) meta.put(state.validatedAt, 'validatedAt');
     };
-    moveValidatedAt(meta, state.validatedAt);
     await done(tx);
   }
 
