@@ -305,6 +305,140 @@ test('3-12 換日那一次查清單失敗：前一天的參考價不留著當成
   await h.stop();
 });
 
+test('3-12 換日後參考價還是前一天的：換日時請來源重新登入一次（一天成功一次、開機那一天不叫），10 分鐘後再查拿到；參考價正常的換日不叫', async (t) => {
+  const warns: { event: string; fields?: Record<string, unknown> | undefined }[] = [];
+  const log: Logger = { info() {}, warn(event, fields) { warns.push({ event, fields }); }, error() {}, flush: async () => {}, close: async () => {} };
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log } });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let stale = true;
+  let relogins = 0;
+  h.sim.instruments = async () => { const r = await real(); return r.ok && stale ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  h.sim.relogin = () => { relogins++; stale = false; return true; };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.equal(relogins, 1, '換日時叫一次');
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false }, '重新登入要時間，不馬上再查');
+  assert.deepEqual(warns.filter((w) => w.event === 'core.references-relogin').map((w) => w.fields), [{ tradingDay: '2026-12-02', requested: true }]);
+  await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '10 分鐘後那一次拿到');
+  assert.equal(h.core.snapshots.get(h.sim.market.instruments[0]!.id)?.referencePrice, h.sim.market.plan(h.sim.market.instruments[0]!, '2026-12-02').referencePrice);
+  // 隔天換日時參考價已經是新的：不叫（不會每天都重新登入）。
+  await h.advance(at('08:00:01', '2026-12-03'), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.tradingDay, '2026-12-03');
+  assert.equal(h.core.status().referencesMissing, undefined);
+  assert.equal(relogins, 1, '參考價正常的換日不叫');
+  await h.stop();
+
+  // 叫了沒做成（回 false、丟錯）：之後的重查再叫；做成了同一天不再叫，隔天換日再叫。
+  // 等的是「這一次查完了」（核心記下 core.references-missing），不是 tries 或問到來源：重新登入排在查詢回來、存帳之後。
+  const missedM: number[] = [];
+  const logM: Logger = { info() {}, error() {}, warn(event, fields) { if (event === 'core.references-missing') missedM.push(Number(fields?.tries)); }, flush: async () => {}, close: async () => {} };
+  const m = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log: logM } });
+  await m.settle();
+  const realM = m.sim.instruments.bind(m.sim);
+  let calls = 0;
+  let reloginsM = 0;
+  m.sim.instruments = async () => { calls++; const r = await realM(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
+  m.sim.relogin = () => { reloginsM++; if (reloginsM <= 2) throw new Error('boom'); return true; };
+  await m.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await m.settle();
+  assert.equal(reloginsM, 1);
+  for (const [until, tries, asked] of [['08:10:30', 1, 2], ['08:20:30', 2, 3], ['08:30:30', 3, 3]] as const) {
+    await m.advance(at(until, '2026-12-02'), 10_000_000);
+    assert.ok(await m.waitFor(() => missedM.includes(tries) && reloginsM === asked), `${until} 查完、叫了 ${asked} 次`);
+  }
+  assert.equal(calls, 4);
+  await m.advance(at('08:00:01', '2026-12-03'), 60_000_000);
+  await m.settle();
+  assert.equal(reloginsM, 4, '隔天換日再叫一次');
+  await m.stop();
+
+  // 開機那一天參考價就沒有（來源剛登入）：換日、重查都不叫。
+  let reloginsS = 0;
+  const missedS: number[] = [];
+  const logS: Logger = { info() {}, error() {}, warn(event, fields) { if (event === 'core.references-missing') missedS.push(Number(fields?.tries)); }, flush: async () => {}, close: async () => {} };
+  const s = await startHarness({ dir: tempDir(t), start: at('08:05:00', '2026-12-02'), core: { log: logS }, onAdapter: (sim) => {
+    const realS = sim.instruments.bind(sim);
+    sim.instruments = async () => { const r = await realS(); return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r; };
+    sim.relogin = () => { reloginsS++; return true; };
+  } });
+  await s.settle();
+  assert.deepEqual(s.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  await s.advance(at('08:15:30', '2026-12-02'), 10_000_000);
+  assert.ok(await s.waitFor(() => missedS.includes(1)), '重查查完了');
+  await s.settle();
+  assert.equal(reloginsS, 0, '開機那一天不叫');
+  await s.stop();
+});
+
+test('3-12 換日時查不到清單、今天的參考價換到一半、或來源沒連著：不重新登入（登入失敗會白白用掉重啟次數），等之後的重查確定是前一天的才叫；開盤之後不叫', async (t) => {
+  const missed: number[] = [];
+  const log: Logger = { info() {}, error() {}, warn(event, fields) { if (event === 'core.references-missing') missed.push(Number(fields?.tries)); }, flush: async () => {}, close: async () => {} };
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log } });
+  await h.settle();
+  const real = h.sim.instruments.bind(h.sim);
+  let mode: 'fail' | 'half' | 'stale' = 'fail';
+  let calls = 0;
+  let relogins = 0;
+  h.sim.instruments = async () => {
+    calls++;
+    if (mode === 'fail') return { ok: false, error: { code: 'disconnected', message: 'test' } };
+    const r = await real();
+    if (!r.ok) return r;
+    return { ok: true, value: { ...r.value, days: mode === 'half' ? r.value.days.map((d, i) => (i % 2 ? { ...d, tradingDay: '2026-12-01' } : d)) : [] } };
+  };
+  h.sim.relogin = () => { relogins++; return true; };
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  assert.equal(relogins, 0, '查不到不叫');
+  mode = 'half';
+  await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => missed.includes(1)));
+  await h.settle();
+  assert.equal(relogins, 0, '換到一半不叫');
+  mode = 'stale';
+  const status = (state: string) => h.inject({ type: 'sourceStatus', v: 0, source: 'sim', ts: h.clock.now(), venue: 'SIM', state } as never);
+  status('reconnecting');
+  await h.advance(at('08:20:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => missed.includes(2)));
+  await h.settle();
+  assert.equal(relogins, 0, '來源沒連著不叫');
+  status('connected');
+  await h.advance(at('08:30:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => calls === 4 && relogins === 1), '確定是前一天的、來源連著才叫');
+  await h.stop();
+
+  // 換日起一直查不到、開盤之後才查到整份前一天的：不叫（盤中重新登入會斷行情）。
+  const missedL: number[] = [];
+  const logL: Logger = { info() {}, error() {}, warn(event, fields) { if (event === 'core.references-missing') missedL.push(Number(fields?.tries)); }, flush: async () => {}, close: async () => {} };
+  const l = await startHarness({ dir: tempDir(t), start: at('13:40:00'), core: { log: logL } });
+  await l.settle();
+  const realL = l.sim.instruments.bind(l.sim);
+  let failL = true;
+  let reloginsL = 0;
+  l.sim.instruments = async () => {
+    if (failL) return { ok: false, error: { code: 'disconnected', message: 'test' } };
+    const r = await realL();
+    return r.ok ? { ok: true, value: { ...r.value, days: [] } } : r;
+  };
+  l.sim.relogin = () => { reloginsL++; return true; };
+  await l.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  // 一次重查等一次查完（機器慢時才不會一路順延）。
+  for (const k of [1, 2, 3, 4, 5]) {
+    await l.advance(at(`08:${k}0:30`, '2026-12-02'), 10_000_000);
+    assert.ok(await l.waitFor(() => missedL.includes(k)), `第 ${k} 次`);
+  }
+  failL = false;
+  await l.advance(at('09:00:30', '2026-12-02'), 10_000_000);
+  assert.ok(await l.waitFor(() => missedL.includes(6)));
+  await l.settle();
+  assert.equal(reloginsL, 0, '開盤之後不叫');
+  await l.stop();
+});
+
 test('3-12 重查剛好碰到來源換到一半（今天的參考價不到九成）：不用、不存，下一次再查；查的時候丟錯也不會每個 tick 都再查', async (t) => {
   // 等的是「這一次查完了」（核心記下 core.references-missing），不是 tries：tries 在開始查時就加 1，查詢還排在存帳（真的寫檔）後面。
   // 只等 tries 的話，Windows 寫檔慢時第二次還沒問到來源，測試就換成 broken，那一次丟錯、下一次排到 30 分鐘後，
