@@ -360,8 +360,6 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(g.id === groupId));
       b.textContent = g.name;
-      // 電腦版：選著的那一組名稱後面寫檔數（草稿 P07；用樣式畫，不算進名稱）
-      b.dataset.count = String(g.items.length);
       if (isAuto(g)) { b.classList.add('wl-tab-auto'); b.title = '自動更新的群組'; }
       b.addEventListener('click', () => showGroup(g.id));
       return b;

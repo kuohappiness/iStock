@@ -323,7 +323,6 @@
 .wl:not(.wl-phone) .wl-tabs button { flex: none; height: 100%; padding: 0; border: none; border-radius: 0; background: none; color: var(--muted); white-space: nowrap; }
 .wl:not(.wl-phone) .wl-tabs button:hover { color: var(--text); background: none; }
 .wl:not(.wl-phone) .wl-tabs button[aria-selected="true"] { color: var(--accent); }
-.wl:not(.wl-phone) .wl-tabs button[aria-selected="true"]::after { content: attr(data-count); content: attr(data-count) / ""; /* 後面的 / "" 讓數字不算進分頁的名字（讀屏、照名字找分頁）；不認得這種寫法的瀏覽器用前一行 */ margin-left: var(--space-xs); font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); }
 .wl:not(.wl-phone) .wl-tabs button.wl-tab-auto { font-style: normal; }
 .wl-plus, .wl-more { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); }
 .wl-plus:hover, .wl-more:hover, .wl-more[aria-expanded="true"] { color: var(--text); background: var(--control-bg); }
@@ -423,7 +422,6 @@
 .wl.wl-h:not(.wl-phone) .wl-tabs { order: 2; flex: 0 0 100%; flex-direction: column; gap: 0; height: auto; }
 .wl.wl-h:not(.wl-phone) .wl-tabs button { display: flex; justify-content: space-between; height: 24px; }
 .wl.wl-h:not(.wl-phone) .wl-tabs button[aria-selected="true"] { box-shadow: inset 2px 0 0 var(--accent); padding-left: var(--space-sm); margin-left: calc(-1 * var(--space-sm)); }
-.wl.wl-h:not(.wl-phone) .wl-tabs button::after { content: attr(data-count); content: attr(data-count) / ""; font-family: var(--font-num); font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); }
 .wl.wl-h:not(.wl-phone) .wl-more { margin-left: 0; }
 .wl.wl-h:not(.wl-phone) .wl-bar::before { content: '自選股'; order: 0; margin-right: auto; color: var(--text-strong); font-weight: var(--weight-strong); }
 .wl-h .wl-plus { order: 1; }
