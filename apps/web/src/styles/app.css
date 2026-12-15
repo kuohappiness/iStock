@@ -52,6 +52,8 @@ input::placeholder { color: var(--muted); }
 .brand-mark .bm-dot { fill: var(--accent); stroke: none; }
 /* 放頂端指數的那一格：窄的時候模組照這一格的寬少畫一些（container），還是放不下就切掉，不壓到搜尋框 */
 .dt-index { flex: 1; min-width: 0; overflow: hidden; container: top-index / inline-size; }
+/* 切掉超出的部分也會切掉往外畫的焦點框：這一格裡的往內畫（第 2 輪建議 1） */
+.dt-index :focus-visible { outline-offset: -2px; }
 .desk-top .search-open { display: flex; align-items: center; gap: var(--space-md); width: 100%; height: 26px; min-width: 0; padding: 0 var(--space-sm) 0 var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; color: var(--muted); font-size: var(--fs-sm); text-align: left; }
 .desk-top .search-open:hover { border-color: var(--muted); color: var(--text); }
 .search-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }

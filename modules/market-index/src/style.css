@@ -12,7 +12,8 @@
 .mi-spark-line[data-dir="up"] { stroke: var(--up); }
 .mi-spark-line[data-dir="down"] { stroke: var(--down); }
 .mi-top.stale .mi-spark-line { stroke: var(--stale); }
-/* 電腦版頂端那一格窄的時候（iPad、窄視窗）：先拿掉小走勢，再拿掉幅度、點數，留「加權」與指數（外殼的 .dt-index 是 top-index 這個 container） */
+/* 電腦版頂端那一格窄的時候（iPad、窄視窗）：先拿掉小走勢，再拿掉幅度、點數、「加權」兩個字，留指數（外殼的 .dt-index 是 top-index 這個 container） */
 @container top-index (max-width: 290px) { .mi-spark { display: none; } }
 @container top-index (max-width: 210px) { .mi-pct { display: none; } }
 @container top-index (max-width: 150px) { .mi-diff { display: none; } }
+@container top-index (max-width: 120px) { .mi-name { display: none; } }
