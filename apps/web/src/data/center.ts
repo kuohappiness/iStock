@@ -230,14 +230,8 @@ export class DataCenter implements DeviceData {
     this.#connection.start();
     // 先接上處理：等連線的這段時間裡失敗（連不上）不算沒人處理的錯誤
     const instruments = this.#ensureInstruments().catch(() => undefined);
-    let loads: Promise<unknown>;
-    if (await opened) loads = this.#openLoads;
-    else {
-      // 連上時（#onOpen）等這一輪拿完再拿，不同時拿兩份（PR #234 獨立查核 5）
-      loads = this.#loadAll();
-      this.#fallbackLoads = loads;
-      void loads.finally(() => { if (this.#fallbackLoads === loads) this.#fallbackLoads = undefined; });
-    }
+    // 改用 HTTP 那一輪還在拿時連上：快照與提醒各自排在後面再拿一次（不同時下載兩份），自選股與設定照請求的順序用新的
+    const loads = (await opened) ? this.#openLoads : this.#loadAll();
     clearTimeout(timer);
     this.#firstOpen = undefined;
     await Promise.allSettled([instruments, loads]);
@@ -256,10 +250,10 @@ export class DataCenter implements DeviceData {
 
   /** 第一次連上之前（start 在等）：連上或連不上時叫。 */
   #firstOpen: ((opened: boolean) => void) | undefined;
+  /** 連上過幾次（重試等到一半又重新連上時用）。 */
+  #opens = 0;
   /** 最近一次連上時拿的自選股、快照、提醒、設定。 */
   #openLoads: Promise<unknown> = Promise.resolve();
-  /** 開 App 時 WebSocket 太久沒連上、改用 HTTP 拿的那一輪（還在拿的時候）。 */
-  #fallbackLoads: Promise<unknown> | undefined;
 
   #loadAll(): Promise<unknown> {
     return Promise.allSettled([this.#loadFirstWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
@@ -272,10 +266,12 @@ export class DataCenter implements DeviceData {
   async #loadFirstWatchlist(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       try { await this.#loadWatchlist(); return; } catch (error) {
-        if (this.#watchlistAppliedSeq > 0 || attempt >= 2 || !this.#connection.open || this.#stopped) throw error;
+        if (!this.#watchlistResync || attempt >= 2 || !this.#connection.open || this.#stopped) throw error;
       }
+      const opens = this.#opens;
       await new Promise((resolve) => setTimeout(resolve, FIRST_WATCHLIST_RETRY_MS));
-      if (this.#watchlistAppliedSeq > 0) return;
+      // 等的時候停下來了、斷線或重新連上了（連上時會自己拿）、已經拿到了：不再拿（第 2 輪）
+      if (this.#stopped || !this.#connection.open || opens !== this.#opens || !this.#watchlistResync) return;
     }
   }
 
@@ -415,6 +411,12 @@ export class DataCenter implements DeviceData {
    * 好幾次重拿同時在路上（斷線前送出的還沒回來、重新連上又送一次）時，比較晚送出的已經用上了，比較早送出、晚到的就丟掉
    * （自選股第 4 段獨立查核第 2 輪 2）。
    */
+  /**
+   * 手上的清單不能當推播的基準（PR #234 第 1、2 輪的 6）：開 App 先畫的那一份（伺服器的整份還沒拿到過），或拿了三次都撞上推播、
+   * 只好先用的那一份。這時推播一到就重拿整份，不在手上的那一份上改；拿到一份途中沒有推播的才清掉。
+   */
+  #watchlistResync = true;
+
   async #loadWatchlist(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const seen = this.#watchlistPushes;
@@ -424,6 +426,7 @@ export class DataCenter implements DeviceData {
       if (seen !== this.#watchlistPushes && attempt < 2) continue;
       if (seq < this.#watchlistAppliedSeq) return;
       this.#watchlistAppliedSeq = seq;
+      this.#watchlistResync = seen !== this.#watchlistPushes;
       this.#validatedAt = Date.now();
       this.#watchlist = list;
       this.#watchlistChanged();
@@ -431,7 +434,30 @@ export class DataCenter implements DeviceData {
     }
   }
 
-  async #reloadSnapshots(): Promise<void> {
+  #snapshotLoading: Promise<void> | undefined;
+  #snapshotAgain = false;
+
+  /**
+   * 重拿全市場快照。拿的途中又被叫（例如開 App 改用 HTTP 那一輪還在拿時連上、連上時又換日）：等這一份回來再拿一次，不同時下載兩份；
+   * 這一份失敗了也照樣再拿（PR #234 第 2 輪 5）。
+   */
+  #reloadSnapshots(): Promise<void> {
+    if (this.#snapshotLoading) { this.#snapshotAgain = true; return this.#snapshotLoading; }
+    const run = async () => {
+      try {
+        do {
+          this.#snapshotAgain = false;
+          try { await this.#reloadSnapshotsOnce(); } catch (error) { if (!this.#snapshotAgain) throw error; }
+        } while (this.#snapshotAgain);
+      } finally {
+        this.#snapshotLoading = undefined;
+      }
+    };
+    this.#snapshotLoading = run();
+    return this.#snapshotLoading;
+  }
+
+  async #reloadSnapshotsOnce(): Promise<void> {
     if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
     this.#pendingSnapshot = false;
     const { snapshots, refreshedAt } = await api.snapshots();
@@ -502,8 +528,8 @@ export class DataCenter implements DeviceData {
     // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
     this.userSettings.resend();
     // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
-    const before = this.#fallbackLoads;
-    this.#openLoads = before ? before.then(() => this.#loadAll()) : this.#loadAll();
+    this.#opens++;
+    this.#openLoads = this.#loadAll();
     this.#firstOpen?.(true);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
@@ -861,8 +887,8 @@ export class DataCenter implements DeviceData {
 
   #applyWatchlistChange(change: WatchlistChange): void {
     this.#watchlistPushes++;
-    // 手上還是開 App 先畫的那一份（伺服器的整份還沒拿到過）：缺的群組補不齊，不在它上面改，重拿整份（PR #234 獨立查核 6）
-    if (this.#watchlistAppliedSeq === 0) { void this.#loadWatchlist().catch(() => undefined); return; }
+    // 手上的那一份不能當基準（開 App 先畫的、或撞上推播先用的）：缺的群組補不齊，不在它上面改，重拿整份（PR #234 獨立查核 6）
+    if (this.#watchlistResync) { void this.#loadWatchlist().catch(() => undefined); return; }
     if (change.groupsRevision < this.#watchlist.groupsRevision) return;
     const byId = new Map(this.#watchlist.groups.map((g) => [g.id, g]));
     for (const id of change.deleted) byId.delete(id);

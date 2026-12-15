@@ -89,6 +89,19 @@ export function freshSnapshot(subscribed: StreamPosition | undefined, generation
 
 /** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補；手上是開 App 先畫的那一份時一律換掉）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
+  if (q.partial && q.dataTs !== undefined && s.ts < q.dataTs) {
+    // 只有成交價的那一份（先畫的之後先到了成交）：同一天、比成交早的快照照樣補上參考價與開高低量，成交價留新的（PR #234 第 2 輪 1）
+    if (s.tradingDay !== q.day) return false;
+    q.referencePrice = s.referencePrice;
+    q.open = s.open;
+    const traded = q.close;
+    q.high = traded === undefined || s.high === undefined ? s.high ?? traded : Math.max(s.high, traded);
+    q.low = traded === undefined || s.low === undefined ? s.low ?? traded : Math.min(s.low, traded);
+    q.volume = Math.max(s.volume, q.volume ?? 0);
+    q.close ??= s.last;
+    q.partial = false;
+    return true;
+  }
   if (!q.cached && q.dataTs !== undefined && s.ts < q.dataTs) {
     if (q.referencePrice === undefined) { q.referencePrice = s.referencePrice; return true; }
     return false;
@@ -121,16 +134,17 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
   q.fromSnapshot = false;
+  // 新的一天的第一筆（含試撮）：昨天的開高低收量不接著用（台股沒有夜盤，成交時間的日期就是交易日）；只有成交價的那一份連參考價也不用
+  if (q.day !== day) {
+    if (q.partial) q.referencePrice = undefined;
+    q.day = day;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+  }
   if (q.partial) {
     q.last = t.price;
     q.trial = t.trial === true;
     if (!t.trial) { q.close = t.price; if (t.cumVolume !== undefined) q.volume = t.cumVolume; }
     return true;
-  }
-  // 新的一天的第一筆（含試撮）：昨天的開高低收量不接著用（台股沒有夜盤，成交時間的日期就是交易日）
-  if (q.day !== day) {
-    q.day = day;
-    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
   }
   q.last = t.price;
   q.trial = t.trial === true;

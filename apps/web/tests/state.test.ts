@@ -210,3 +210,17 @@ test('先畫的那一份之後、快照之前先到成交（獨立查核 3）：
   applyTrade(old, trade(at('09:01:00'), 10300));
   assert.deepEqual([old.referencePrice, old.day, old.last], [undefined, '2026-12-01', 10300]);
 });
+
+test('只有成交價的那一份（第 2 輪 1）：同一天、比成交早的快照也補上參考價與開高低量，成交價留新的；跨日的成交連參考價也不用', () => {
+  const q = { ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', open: 10000, high: 10600, low: 9900, volume: 900, dataTs: at('10:40:00'), cached: true };
+  applyTrade(q, trade(at('10:31:00'), 10900, { cumVolume: 1200 }));
+  assert.equal(applySnapshot(q, snapshot(at('10:30:00'), 10200, { high: 10300 })), true, '比成交早的快照照樣用');
+  assert.deepEqual([q.partial, q.last, q.close, q.open, q.high, q.volume, q.dataTs], [false, 10900, 10900, 9900, 10900, 1200, at('10:31:00')], '成交價留新的，最高至少是成交價，量取大的');
+  assert.equal(applySnapshot(q, snapshot(at('10:29:00'), 10100)), false, '補齊之後照以前：比手上舊的不用');
+  // 只有成交價的那一份，下一筆成交是隔天的：參考價（前一天的）也不用
+  const p = { ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', dataTs: at('10:40:00'), cached: true };
+  applyTrade(p, trade(at('10:31:00'), 10600));
+  applyTrade(p, trade(at('10:31:00', '2026-12-02'), 10700, { cumVolume: 30 }));
+  assert.deepEqual([p.partial, p.referencePrice, p.day, p.last, p.close, p.volume], [true, undefined, '2026-12-02', 10700, 10700, 30]);
+  assert.equal(applySnapshot(p, snapshot(at('10:30:00'), 10200)), false, '前一天的快照不補到新的一天');
+});

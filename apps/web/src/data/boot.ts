@@ -10,7 +10,6 @@ import type { InstrumentId, InstrumentInfo, Watchlist } from '@istock/sdk';
 import { expired } from './validity.ts';
 import type { QuoteState } from './state.ts';
 
-const DAY_MS = 24 * 3600_000;
 
 export const BOOT_VERSION = 1;
 /** 💡 最多存幾檔的股名與報價。 */
@@ -32,14 +31,20 @@ export interface BootState {
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+/** 每一格都要過（照索引看：`.every` 會跳過稀疏陣列的空格；PR #234 第 2 輪 7）。 */
+function all(x: unknown, ok: (item: unknown) => boolean): boolean {
+  if (!Array.isArray(x)) return false;
+  for (let i = 0; i < x.length; i++) if (!ok(x[i])) return false;
+  return true;
+}
 const count = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= 0;
 const optionalNumber = (x: unknown) => x === undefined || finite(x);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LIVE = new Set(['auto', 'always', 'snapshot']);
 
 const okGroup = (g: unknown) => isObject(g) && typeof g.id === 'string' && typeof g.name === 'string' && finite(g.position) && count(g.revision)
-  && LIVE.has(g.live as string) && Array.isArray(g.items) && g.items.every(isValidInstrument);
-const okWatchlist = (w: unknown) => isObject(w) && finite(w.format) && count(w.groupsRevision) && Array.isArray(w.groups) && w.groups.every(okGroup)
+  && LIVE.has(g.live as string) && all(g.items, isValidInstrument);
+const okWatchlist = (w: unknown) => isObject(w) && finite(w.format) && count(w.groupsRevision) && all(w.groups, okGroup)
   && (w.notes === undefined || (isObject(w.notes) && Object.entries(w.notes).every(([id, note]) => isValidInstrument(id) && typeof note === 'string')));
 const okInfo = (i: unknown) => isObject(i) && isValidInstrument(i.instrument) && typeof i.symbol === 'string' && typeof i.name === 'string'
   && typeof i.kind === 'string' && Number.isSafeInteger(i.priceDecimals) && (i.priceDecimals as number) >= 0 && (i.priceDecimals as number) <= 8 && typeof i.tickRule === 'string';
@@ -53,9 +58,10 @@ const okQuote = (q: unknown) => isObject(q) && isValidInstrument(q.instrument)
  */
 export function parseBoot(value: unknown, now: number): BootState | undefined {
   if (!isObject(value) || value.v !== BOOT_VERSION || !finite(value.savedAt) || !finite(value.validatedAt)) return undefined;
-  if (expired(value.validatedAt, now) || value.validatedAt > now + DAY_MS) return undefined;
+  // 比現在還晚的確認時間不可能是真的（時鐘被調回去或資料被改過）：不用（PR #234 第 2 輪 2）
+  if (expired(value.validatedAt, now) || value.validatedAt > now) return undefined;
   const { watchlist, infos, quotes } = value;
-  if (!okWatchlist(watchlist) || !Array.isArray(infos) || !infos.every(okInfo) || !Array.isArray(quotes) || !quotes.every(okQuote)) return undefined;
+  if (!okWatchlist(watchlist) || !all(infos, okInfo) || !all(quotes, okQuote)) return undefined;
   return value as unknown as BootState;
 }
 

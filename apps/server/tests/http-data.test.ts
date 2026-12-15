@@ -104,7 +104,7 @@ test('加快打開 App：Accept-Encoding 照 RFC 9110 判斷收不收得了 gzip
     [undefined, false], ['', false], ['identity', false], ['br', false],
     ['gzip', true], ['GZIP', true], ['br;q=1, gzip;q=0.8', true], ['gzip;q=0', false], ['gzip; q=0.000', false], ['gzip;q=0.001', true],
     ['*', true], ['*;q=0.5', true], ['*;q=0', false], ['gzip;q=0, *;q=1', false], ['*;q=0, gzip', true],
-    ['gzip;q=2', false], ['gzip;q=1.5', false], ['gzip;q=0.1234', false], ['gzip;q=abc', false], ['gzip;q=2, *;q=1', true],
+    ['gzip;q=2', false], ['gzip;q=1.5', false], ['gzip;q=0.1234', false], ['gzip;q=abc', false], ['gzip;q=2, *;q=1', true], ['gzip;q =0', false], ['gzip;q=1;q=0', false], ['gzip;foo=1', false],
   ];
   for (const [header, expected] of cases) assert.equal(acceptsGzip(header), expected, String(header));
   assert.equal(acceptsGzip(['br', 'gzip']), true, '好幾行的標頭');

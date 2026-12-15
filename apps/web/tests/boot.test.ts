@@ -34,6 +34,11 @@ test('讀回來的看得懂才用：版本不同、少欄位、欄位型別或�
   assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: '10100' }] }, NOW), undefined);
   assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: Number.NaN }] }, NOW), undefined);
   assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', day: 20261201 }] }, NOW), undefined);
+  // 稀疏陣列的空格 .every 會跳過：照索引一格一格看（第 2 輪 7）
+  assert.equal(parseBoot({ ...good(), watchlist: { ...good().watchlist, groups: new Array(1) } }, NOW), undefined, '群組陣列有空格');
+  assert.equal(parseBoot(withGroup({ items: new Array(1) }), NOW), undefined, '商品陣列有空格');
+  assert.equal(parseBoot({ ...good(), infos: new Array(1) }, NOW), undefined, '股名陣列有空格');
+  assert.equal(parseBoot({ ...good(), quotes: new Array(1) }, NOW), undefined, '報價陣列有空格');
 });
 
 test('沒有驗證時間、超過 14 天沒通過驗證、驗證時間在未來的都不用（獨立查核 2）', () => {
@@ -41,6 +46,8 @@ test('沒有驗證時間、超過 14 天沒通過驗證、驗證時間在未來�
   assert.ok(parseBoot({ ...good(), validatedAt: NOW - 14 * DAY }, NOW), '剛好 14 天還可以');
   assert.equal(parseBoot({ ...good(), validatedAt: NOW - 14 * DAY - 1 }, NOW), undefined);
   assert.equal(parseBoot({ ...good(), validatedAt: NOW + 2 * DAY }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), validatedAt: NOW + 1 }, NOW), undefined, '晚 1 毫秒也不用（第 2 輪）');
+  assert.ok(parseBoot({ ...good(), validatedAt: NOW }, NOW), '剛好現在可以');
 });
 
 test('存哪幾檔：照順序（正在看的、畫面上那一組、其他自選股、最近看過的）不重複，最多 BOOT_LIMIT 檔', () => {

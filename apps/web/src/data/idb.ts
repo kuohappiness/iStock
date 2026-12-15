@@ -84,7 +84,12 @@ export class Cache {
     const tx = this.#db.transaction('meta', 'readwrite');
     const meta = tx.objectStore('meta');
     meta.put(state, 'boot');
-    meta.put(state.validatedAt, 'validatedAt');
+    // 只往後移：另一個分頁拿著比較舊的時間存開 App 的資料時，不把別人剛確認過的時間蓋回去（PR #234 第 2 輪）
+    const known = meta.get('validatedAt');
+    known.onsuccess = () => {
+      const before = known.result as unknown;
+      if (typeof before !== 'number' || !(before >= state.validatedAt)) meta.put(state.validatedAt, 'validatedAt');
+    };
     await done(tx);
   }
 

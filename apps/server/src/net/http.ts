@@ -61,8 +61,10 @@ export function acceptsGzip(header: string | string[] | undefined): boolean {
   for (const part of value.split(',')) {
     const [name, ...params] = part.split(';').map((x) => x.trim().toLowerCase());
     if (name !== 'gzip' && name !== '*') continue;
-    const q = params.find((x) => x.startsWith('q='));
-    if (q !== undefined && !QVALUE.test(q.slice(2))) continue;
+    // 只認名稱後面最多一個、剛好寫成 q=數字 的參數；其他寫法（q =0、寫兩次 q）整項當成沒寫（PR #234 第 2 輪 8）
+    if (params.length > 1) continue;
+    const q = params[0];
+    if (q !== undefined && !(q.startsWith('q=') && QVALUE.test(q.slice(2)))) continue;
     const weight = q === undefined ? 1 : Number(q.slice(2));
     if (name === 'gzip') gzip = Math.max(gzip ?? 0, weight); else any = Math.max(any ?? 0, weight);
   }
