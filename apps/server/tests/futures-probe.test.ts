@@ -70,10 +70,11 @@ test('推播：送訂閱時丟例外，兩種照樣送退訂（各試兩次）�
   assert.deepEqual([skipped.skipped, sent], ['串流沒有連上', []]);
 });
 
-test('推播：訂閱回 500、逾時、被拒（4xx、success 是 false）都照樣送退訂；被拒的標 notNeeded', async () => {
+test('推播：訂閱回 500、逾時（含 408）、被拒（408 以外的 4xx、success 是 false）都照樣送退訂；被拒的才標 notNeeded', async () => {
   const cases: [Reply, boolean][] = [
     [{ ok: false, error: { kind: 'http', status: 500 } }, false],
     [{ ok: false, error: { kind: 'timeout' } }, false],
+    [{ ok: false, error: { kind: 'http', status: 408 } }, false], // 逾時：那邊可能晚一點才訂上，不算被拒
     [{ ok: false, error: { kind: 'http', status: 403, code: 'FORBIDDEN' } }, true],
     [{ ok: true, value: { success: false } }, true],
   ];

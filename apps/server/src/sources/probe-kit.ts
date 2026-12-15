@@ -125,9 +125,12 @@ const nextDay = (day: string): string => {
   return Number.isNaN(t) ? day : new Date(t + 86_400_000).toISOString().slice(0, 10);
 };
 
-/** notNeeded：訂閱明確被拒（4xx 或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。 */
+/**
+ * notNeeded：訂閱明確被拒（408 以外的 4xx，或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。
+ * 408（逾時）不算被拒：那邊可能晚一點才訂上，退訂失敗就要照實標成沒退掉（獨立查核第 1 輪 6）。
+ */
 export type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean };
-const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500));
+const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500 && r.error.status !== 408));
 
 /** 一筆訂閱：label 是結果裡的名稱（我們自己定的字），body 照原樣送給訂閱與退訂。 */
 export interface QuoteSub { label: string; body: Record<string, unknown> }
