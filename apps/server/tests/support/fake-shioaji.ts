@@ -54,6 +54,14 @@ export interface FakeShioaji {
   futuresSubscribed: Set<string>;
   /** 期貨的歷史 K 請求（原樣記下）。 */
   futuresKbarRequests: unknown[];
+  /**
+   * 指數（大盤指數第 0 段的試讀）：security_type 是 IND 的商品檔、一檔的資料（照代號）原樣回這裡放的；歷史 K 照 kbars 算（沒給回空的）。
+   * 沒放就回空的清單、404。市場不是 TSE 或 OTC、地區不是 TW、少了代號或日期的回 422。
+   * 指數的訂閱與退訂記在 indexSubscribed（代號|tick 或 bidask）；歷史 K 的請求記在 indexKbarRequests。
+   */
+  indexes: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: (request: { code: string; start: string; end: string }) => unknown; subscribeSuccess?: boolean } | null;
+  indexSubscribed: Set<string>;
+  indexKbarRequests: { code: string; exchange: string; start: string; end: string }[];
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
   patchInfo: ((code: string, body: Record<string, unknown>) => unknown) | null;
   /** 時鐘走到 now，把模擬行情的成交與五檔推給 SSE。 */
@@ -122,8 +130,11 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const sim = createSimAdapter({ config: { ...DEFAULT_CONFIG, instruments: options.instruments ?? 20, subscriptionLimit: 1000 }, clock, emit: onData, systemNow: () => clock.now() / 1000 });
   const futuresSubscribed = new Set<string>();
   const futuresKbarRequests: unknown[] = [];
+  const indexSubscribed = new Set<string>();
+  const indexKbarRequests: FakeShioaji['indexKbarRequests'] = [];
+  const indexExchange = (v: unknown) => v === 'TSE' || v === 'OTC';
   const bad = (res: ServerResponse) => json(res, 422, { code: 422, message: 'invalid', details: {} });
-  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
+  const fake = { simulation: options.simulation ?? true, quota: 200, recovering: false, apps: [] as unknown[], watchlists: [] as unknown, watchlistSchema: undefined as unknown, patchInfo: null as FakeShioaji['patchInfo'], futures: null as FakeShioaji['futures'], indexes: null as FakeShioaji['indexes'], harness: { enabled: true, mode: 'all', bootstrap: 'one_shot_ipc' } as FakeShioaji['harness'] };
   const indexOf = new Map(sim.market.instruments.map((inst, i) => [inst.symbol, i + 1]));
 
   const readBody = (req: IncomingMessage) => new Promise<unknown>((resolve) => {
@@ -152,6 +163,13 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     if (info && url.searchParams.get('security_type') === 'FUT') {
       if (url.searchParams.get('exchange') !== 'TAIFEX' || url.searchParams.get('region') !== 'TW') { bad(res); return; }
       const one = fake.futures?.info?.[info[1]!];
+      if (one === undefined) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
+      json(res, 200, one);
+      return;
+    }
+    if (info && url.searchParams.get('security_type') === 'IND') {
+      if (!indexExchange(url.searchParams.get('exchange')) || url.searchParams.get('region') !== 'TW') { bad(res); return; }
+      const one = fake.indexes?.info?.[info[1]!];
       if (one === undefined) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
       json(res, 200, one);
       return;
@@ -192,6 +210,14 @@ export async function startFakeShioaji(options: { start: number; day: string; in
           json(res, 200, { contracts: all.slice((page - 1) * size, page * size), region: 'TW', security_type: 'FUT', total: all.length, page, page_size: size, max_page: Math.max(1, Math.ceil(all.length / size)) });
           return;
         }
+        if (url.searchParams.get('security_type') === 'IND') {
+          if (url.searchParams.get('region') !== 'TW') { bad(res); return; }
+          const page = Number(url.searchParams.get('page') ?? '1');
+          const size = Number(url.searchParams.get('page_size') ?? '500');
+          const all = fake.indexes?.contracts ?? [];
+          json(res, 200, { contracts: all.slice((page - 1) * size, page * size), region: 'TW', security_type: 'IND', total: all.length, page, page_size: size, max_page: Math.max(1, Math.ceil(all.length / size)) });
+          return;
+        }
         const page = Number(url.searchParams.get('page') ?? '1');
         const size = Number(url.searchParams.get('page_size') ?? '500');
         const list = await sim.instruments();
@@ -225,6 +251,13 @@ export async function startFakeShioaji(options: { start: number; day: string; in
           json(res, 200, fake.futures?.kbars ?? { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
           return;
         }
+        if ((body.contract as { security_type?: string } | undefined)?.security_type === 'IND') {
+          const c = body.contract as { code?: unknown; exchange?: unknown; region?: unknown };
+          if (typeof c.code !== 'string' || !indexExchange(c.exchange) || c.region !== 'TW' || typeof body.start !== 'string' || typeof body.end !== 'string') { bad(res); return; }
+          indexKbarRequests.push({ code: c.code, exchange: String(c.exchange), start: body.start, end: body.end });
+          json(res, 200, fake.indexes?.kbars?.({ code: c.code, start: body.start, end: body.end }) ?? { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
+          return;
+        }
         const code = String((body.contract as { code?: string } | undefined)?.code);
         const result = await sim.historyBars({ instrument: `SIM:${code}`, interval: '1m', start: String(body.start), end: String(body.end) });
         if (!result.ok) { json(res, result.error.code === 'rangeTooLong' ? 400 : 500, { code: result.error.code }); return; }
@@ -244,6 +277,14 @@ export async function startFakeShioaji(options: { start: number; day: string; in
           const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}${typeof body.target_code === 'string' ? `@${body.target_code}` : ''}`;
           const success = !path.endsWith('/subscribe') || fake.futures?.subscribeSuccess !== false;
           if (path.endsWith('/subscribe')) { if (success) futuresSubscribed.add(entry); } else futuresSubscribed.delete(entry);
+          json(res, 200, { success, message: 'ok', subscription: body });
+          return;
+        }
+        if (body.security_type === 'IND') {
+          if (!indexExchange(body.exchange) || body.intraday_odd !== false) { bad(res); return; }
+          const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}`;
+          const success = !path.endsWith('/subscribe') || fake.indexes?.subscribeSuccess !== false;
+          if (path.endsWith('/subscribe')) { if (success) indexSubscribed.add(entry); } else indexSubscribed.delete(entry);
           json(res, 200, { success, message: 'ok', subscription: body });
           return;
         }
@@ -279,9 +320,11 @@ export async function startFakeShioaji(options: { start: number; day: string; in
   const port = (server.address() as AddressInfo).port;
 
   return {
-    port, auth, sim, clock, requests, violations, subscribed, futuresSubscribed, futuresKbarRequests,
+    port, auth, sim, clock, requests, violations, subscribed, futuresSubscribed, futuresKbarRequests, indexSubscribed, indexKbarRequests,
     get futures() { return fake.futures; },
     set futures(value) { fake.futures = value; },
+    get indexes() { return fake.indexes; },
+    set indexes(value) { fake.indexes = value; },
     get simulation() { return fake.simulation; },
     set simulation(value: boolean) { fake.simulation = value; },
     get harness() { return fake.harness; },

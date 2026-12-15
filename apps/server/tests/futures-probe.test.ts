@@ -70,10 +70,13 @@ test('推播：送訂閱時丟例外，兩種照樣送退訂（各試兩次）�
   assert.deepEqual([skipped.skipped, sent], ['串流沒有連上', []]);
 });
 
-test('推播：訂閱回 500、逾時、被拒（4xx、success 是 false）都照樣送退訂；被拒的標 notNeeded', async () => {
+test('推播：訂閱回 500、逾時（含 408）、409、429、被拒（其他 4xx、success 是 false）都照樣送退訂；被拒的才標 notNeeded', async () => {
   const cases: [Reply, boolean][] = [
     [{ ok: false, error: { kind: 'http', status: 500 } }, false],
     [{ ok: false, error: { kind: 'timeout' } }, false],
+    [{ ok: false, error: { kind: 'http', status: 408 } }, false], // 逾時：那邊可能晚一點才訂上，不算被拒
+    [{ ok: false, error: { kind: 'http', status: 409 } }, false], // 可能是前一次已經訂了：不算被拒
+    [{ ok: false, error: { kind: 'http', status: 429, code: 'RATE_LIMITED' } }, false], // 限流：前一次留下的分不出來
     [{ ok: false, error: { kind: 'http', status: 403, code: 'FORBIDDEN' } }, true],
     [{ ok: true, value: { success: false } }, true],
   ];
@@ -85,11 +88,12 @@ test('推播：訂閱回 500、逾時、被拒（4xx、success 是 false）都�
   }
 });
 
-test('推播：事件最多記 20 種，之後的算 other', async () => {
+test('推播：事件最多記 20 種，之後的算 other；回覆不多出指數用的欄位', async () => {
   let listener: ((e: { event: string; data: string }) => void) | undefined;
   const got = await probeStream({ post: async () => ({ ok: true, value: { success: true } }) as Reply as never }, (l) => { if (l) listener = l; }, 'TXFR1', null, 1, async () => {
     for (let i = 0; i < 25; i++) listener?.({ event: `ev_${String.fromCharCode(97 + i)}`, data: '{}' });
   });
   assert.equal(Object.keys(got.events).length, 21);
   assert.equal(got.events.other, 5);
+  assert.ok(!('byKey' in got) && !('matchedBy' in got), '期貨的回覆照原本的形狀');
 });

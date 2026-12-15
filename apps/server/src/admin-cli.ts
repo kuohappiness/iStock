@@ -51,6 +51,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   usage                來源報的今天的用量
   watchlist-probe      只讀一次永豐 App 的雲端自選股：叫不叫得到、幾組、合起來幾檔（不印群組名稱與代號；自選股第 5 段）
   futures-probe [秒數] 台指期第 0 段：金鑰收不收得到台指期近月（商品檔、歷史 1 分 K、訂閱推播幾秒，預設 60、最多 300）；只印個數、時間與欄位名稱
+  index-probe [秒數]   大盤指數第 0 段：金鑰收不收得到加權與櫃買指數（商品檔、歷史 1 分 K 與往前多久、訂閱推播幾秒，預設 60、最多 300）；只印個數、時間、代號與欄位名稱
   snapshot-cost        查一次全市場快照，印用掉多少流量（8-7）
   watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
@@ -149,7 +150,7 @@ async function main(): Promise<number> {
     case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset':
       request = { cmd: command };
       break;
-    case 'futures-probe':
+    case 'futures-probe': case 'index-probe':
       if (rest.length > 1 || (rest[0] !== undefined && (!/^[1-9]\d{0,2}$/.test(rest[0]) || Number(rest[0]) > 300))) { console.error(USAGE); return 2; }
       request = { cmd: command, args: rest[0] ? { seconds: Number(rest[0]) } : {} };
       break;
