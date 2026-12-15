@@ -1,11 +1,16 @@
 // 開 App 先畫的那一份（加快打開 App：docs/tasks/fast-open.md）：iOS 常把主畫面 App 清出記憶體，再打開時整個重新載入。
 // 以前要等商品清單、自選股、全市場快照都經網路回來才畫得出自選股；現在先畫上次存在這台裝置上的自選股、股名、最後報價（灰的，
 // 和斷線時一樣），連上之後再換成伺服器的。
-// - 存在這個配對的 IndexedDB（idb.ts 的 meta），和日 K 一起：撤銷、換配對、💡 14 天沒通過驗證時整個刪掉。不存五檔、逐筆、分 K。
+// - 存在這個配對的 IndexedDB（idb.ts 的 meta），和日 K 一起：撤銷、換配對、💡 14 天沒通過驗證時整個刪掉；這一份自己也帶著
+//   最後一次通過驗證的時間，超過 14 天的不用（一直離線、資料庫沒被刪的時候）。不存五檔、逐筆、分 K。
 // - 💡 最多存 BOOT_LIMIT 檔：先存正在看的，再存畫面上那一組、其他自選股、最近看過的。
 // - 只是先畫的：先畫的報價標成「上次存的」（cached），不算即時，伺服器的資料一到就整份換掉（不比時間新舊）。
+import { isValidInstrument } from '@istock/sdk';
 import type { InstrumentId, InstrumentInfo, Watchlist } from '@istock/sdk';
+import { expired } from './validity.ts';
 import type { QuoteState } from './state.ts';
+
+const DAY_MS = 24 * 3600_000;
 
 export const BOOT_VERSION = 1;
 /** 💡 最多存幾檔的股名與報價。 */
@@ -18,25 +23,39 @@ export interface BootState {
   v: typeof BOOT_VERSION;
   /** 存的時間（裝置的時鐘，毫秒）。 */
   savedAt: number;
+  /** 裡面的資料最後一次通過伺服器驗證（要鑰匙的請求成功）的時間（裝置的時鐘，毫秒）：超過 VALIDATION_DAYS 天就不用（D-004 第 6 點）。 */
+  validatedAt: number;
   watchlist: Watchlist;
   infos: InstrumentInfo[];
   quotes: BootQuote[];
 }
 
-const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null;
-const num = (x: unknown) => x === undefined || (typeof x === 'number' && Number.isFinite(x));
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const count = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= 0;
+const optionalNumber = (x: unknown) => x === undefined || finite(x);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const LIVE = new Set(['auto', 'always', 'snapshot']);
 
-/** 讀回來的那一份看得懂才用（版本不同、壞掉的當成沒有）。 */
-export function parseBoot(value: unknown): BootState | undefined {
-  if (!isObject(value) || value.v !== BOOT_VERSION || typeof value.savedAt !== 'number') return undefined;
+const okGroup = (g: unknown) => isObject(g) && typeof g.id === 'string' && typeof g.name === 'string' && finite(g.position) && count(g.revision)
+  && LIVE.has(g.live as string) && Array.isArray(g.items) && g.items.every(isValidInstrument);
+const okWatchlist = (w: unknown) => isObject(w) && finite(w.format) && count(w.groupsRevision) && Array.isArray(w.groups) && w.groups.every(okGroup)
+  && (w.notes === undefined || (isObject(w.notes) && Object.entries(w.notes).every(([id, note]) => isValidInstrument(id) && typeof note === 'string')));
+const okInfo = (i: unknown) => isObject(i) && isValidInstrument(i.instrument) && typeof i.symbol === 'string' && typeof i.name === 'string'
+  && typeof i.kind === 'string' && Number.isSafeInteger(i.priceDecimals) && (i.priceDecimals as number) >= 0 && (i.priceDecimals as number) <= 8 && typeof i.tickRule === 'string';
+const okQuote = (q: unknown) => isObject(q) && isValidInstrument(q.instrument)
+  && ['referencePrice', 'last', 'close', 'open', 'high', 'low', 'volume', 'dataTs'].every((k) => optionalNumber(q[k]))
+  && (q.day === undefined || (typeof q.day === 'string' && DAY.test(q.day)));
+
+/**
+ * 讀回來的那一份每一欄都看得懂、而且 VALIDATION_DAYS 天內通過過伺服器的驗證才用；版本不同、壞掉的、太舊的當成沒有
+ * （PR #234 獨立查核 2、7）。
+ */
+export function parseBoot(value: unknown, now: number): BootState | undefined {
+  if (!isObject(value) || value.v !== BOOT_VERSION || !finite(value.savedAt) || !finite(value.validatedAt)) return undefined;
+  if (expired(value.validatedAt, now) || value.validatedAt > now + DAY_MS) return undefined;
   const { watchlist, infos, quotes } = value;
-  if (!isObject(watchlist) || !Array.isArray(watchlist.groups) || !Array.isArray(infos) || !Array.isArray(quotes)) return undefined;
-  for (const g of watchlist.groups) if (!isObject(g) || typeof g.id !== 'string' || typeof g.name !== 'string' || !Array.isArray(g.items)) return undefined;
-  const okInfo = (i: unknown) => isObject(i) && typeof i.instrument === 'string' && typeof i.name === 'string' && typeof i.priceDecimals === 'number';
-  const okQuote = (q: unknown) => isObject(q) && typeof q.instrument === 'string'
-    && ['referencePrice', 'last', 'close', 'open', 'high', 'low', 'volume', 'dataTs'].every((k) => num(q[k]))
-    && (q.day === undefined || typeof q.day === 'string');
-  if (!infos.every(okInfo) || !quotes.every(okQuote)) return undefined;
+  if (!okWatchlist(watchlist) || !Array.isArray(infos) || !infos.every(okInfo) || !Array.isArray(quotes) || !quotes.every(okQuote)) return undefined;
   return value as unknown as BootState;
 }
 

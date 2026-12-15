@@ -189,9 +189,24 @@ test('報價帶著漲停、跌停價（手機今日走勢圖左邊的價格軸�
 
 test('加快打開 App：先畫的那一份（上次存的）不算即時；伺服器的快照一到就整份換掉，比它舊也換；成交不會讓它變成即時', () => {
   const q = { ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', open: 10000, high: 10600, low: 9900, volume: 900, dataTs: at('10:30:00'), cached: true };
-  applyTrade(q, trade(at('10:31:00'), 10550));
-  assert.equal(q.cached, true, '成交只改價量，還是上次存的那一份');
   assert.equal(applySnapshot(q, snapshot(at('10:05:00'), 10200)), true, '伺服器的快照比上次存的舊也換掉');
   assert.deepEqual([q.last, q.high, q.volume, q.dataTs, q.cached], [10200, 10100, 500, at('10:05:00'), false]);
   assert.equal(applySnapshot(q, snapshot(at('10:04:00'), 10100)), false, '換掉之後照以前：比手上舊的不用');
+  assert.equal(toQuote({ ...q, cached: true }, undefined, true, true).cached, true, '交給畫面的報價帶著 cached');
+  assert.equal(toQuote(q, undefined, true, true).cached, undefined);
+});
+
+test('先畫的那一份之後、快照之前先到成交（獨立查核 3）：不再是上次存的；開高低量不接著用、只更新成交價，等快照補齊', () => {
+  const saved = { ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', open: 10000, high: 10600, low: 9900, volume: 900, dataTs: at('10:40:00'), cached: true };
+  const q = { ...saved };
+  assert.equal(applyTrade(q, trade(at('10:31:00'), 10550, { cumVolume: 1200 })), true, '比上次存的時間早的成交也收（上次存的不比新舊）');
+  assert.deepEqual([q.cached, q.partial, q.last, q.close, q.volume, q.open, q.high, q.low, q.referencePrice], [false, true, 10550, 10550, 1200, undefined, undefined, undefined, 10000]);
+  applyTrade(q, trade(at('10:32:00'), 10700));
+  assert.deepEqual([q.last, q.open, q.high, q.volume], [10700, undefined, undefined, 1200], '快照之前的成交只改成交價');
+  applySnapshot(q, snapshot(at('10:32:00'), 10700, { high: 10800 }));
+  assert.deepEqual([q.partial, q.open, q.high, q.volume], [false, 9900, 10800, 500], '快照補齊');
+  // 上次存的是前一天的：參考價也不用
+  const old = { ...saved, day: '2026-11-30' };
+  applyTrade(old, trade(at('09:01:00'), 10300));
+  assert.deepEqual([old.referencePrice, old.day, old.last], [undefined, '2026-12-01', 10300]);
 });

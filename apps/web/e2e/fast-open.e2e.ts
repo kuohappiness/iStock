@@ -52,6 +52,13 @@ test('伺服器關著時重新載入：上次的自選股與價格照樣先畫�
   const cached = await rows(page);
   assert.deepEqual(cached.map((r) => [r.id, r.price]), before.map((r) => [r.id, r.price]), '和關之前一樣的股票與價格');
   assert.ok(cached.every((r) => r.stale), '先畫的都是灰的');
+  // 先畫的那一份的開高低可能是前一天的：每列的 K 棒與走勢不畫（獨立查核 1）。每列最多一秒畫一次：等過一次再看
+  await page.waitForTimeout(1500);
+  const minis = await page.locator('.phone-list tbody tr').evaluateAll((trs) => trs.map((tr) => {
+    const candle = tr.querySelector<SVGElement>('.wl-candle');
+    return { bar: candle?.dataset.empty === '1' || tr.querySelector('.wl-candle .wl-body')?.hasAttribute('hidden') === true, spark: tr.querySelector<SVGElement>('.wl-spark')?.dataset.empty };
+  }));
+  assert.ok(minis.every((m) => m.bar && m.spark === '1'), JSON.stringify(minis));
   assert.notEqual(await page.locator('[data-device]').first().getAttribute('data-device'), 'open');
 });
 

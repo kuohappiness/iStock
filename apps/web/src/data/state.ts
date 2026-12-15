@@ -67,11 +67,16 @@ export interface QuoteState {
   book: Book | undefined;
   /** 開 App 先畫的、上次存在裝置上的那一份（boot.ts）：不算即時；伺服器的快照一到就整份換掉，不比時間新舊。 */
   cached: boolean;
+  /**
+   * 先畫的那一份之後、伺服器的快照之前先到了成交：只有成交價（與累計量），今天的開高低不完整，不組 K 棒；快照一到就補齊
+   * （PR #234 獨立查核 3）。
+   */
+  partial: boolean;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false,
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false, partial: false,
 });
 
 /**
@@ -100,16 +105,29 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.fromSnapshot = true;
   q.trial = false;
   q.cached = false;
+  q.partial = false;
   return true;
 }
 
 /** 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。 */
 export function applyTrade(q: QuoteState, t: Trade): boolean {
+  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
+  if (q.cached) {
+    // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
+    if (q.day !== day) q.referencePrice = undefined;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+    q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true;
+  }
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
   q.fromSnapshot = false;
+  if (q.partial) {
+    q.last = t.price;
+    q.trial = t.trial === true;
+    if (!t.trial) { q.close = t.price; if (t.cumVolume !== undefined) q.volume = t.cumVolume; }
+    return true;
+  }
   // 新的一天的第一筆（含試撮）：昨天的開高低收量不接著用（台股沒有夜盤，成交時間的日期就是交易日）
-  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
   if (q.day !== day) {
     q.day = day;
     q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
@@ -165,6 +183,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),
     ...(isRealtime === undefined ? {} : { realtime: isRealtime }),
+    ...(q.cached ? { cached: true } : {}),
   };
 }
 

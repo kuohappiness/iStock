@@ -47,16 +47,28 @@ export const BODY_CHUNK_BYTES = 64 * 1024;
 export const COMPRESS_MIN_BYTES = 8 * 1024;
 const gzip = promisify(gzipCallback);
 
-/** Accept-Encoding 有 gzip（而且不是 q=0）。 */
+/** q 值（RFC 9110 §12.4.2）：0～1、最多三位小數；寫錯的整項不算。 */
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
+/**
+ * Accept-Encoding 收不收得了 gzip（RFC 9110 §12.5.3）：有寫 gzip 就照它的 q（q=0 是不要），沒寫 gzip 再看 `*`；
+ * q 寫錯的那一項當成沒寫（PR #234 獨立查核 8）。
+ */
 export function acceptsGzip(header: string | string[] | undefined): boolean {
   const value = Array.isArray(header) ? header.join(',') : header ?? '';
-  return value.split(',').some((part) => {
+  let gzip: number | undefined;
+  let any: number | undefined;
+  for (const part of value.split(',')) {
     const [name, ...params] = part.split(';').map((x) => x.trim().toLowerCase());
-    if (name !== 'gzip') return false;
+    if (name !== 'gzip' && name !== '*') continue;
     const q = params.find((x) => x.startsWith('q='));
-    return q === undefined || Number(q.slice(2)) > 0;
-  });
+    if (q !== undefined && !QVALUE.test(q.slice(2))) continue;
+    const weight = q === undefined ? 1 : Number(q.slice(2));
+    if (name === 'gzip') gzip = Math.max(gzip ?? 0, weight); else any = Math.max(any ?? 0, weight);
+  }
+  return (gzip ?? any ?? 0) > 0;
 }
+
 /** 每個回應都帶的安全標頭（4-12）。 */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'",

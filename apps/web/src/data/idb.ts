@@ -10,7 +10,6 @@ import type { BootState } from './boot.ts';
 
 export const RECENT_LIMIT = 50;
 export const UNUSED_DAYS = 7;
-export const VALIDATION_DAYS = 14;
 const DAY_MS = 24 * 3600_000;
 const PREFIX = 'istock-cache-';
 
@@ -80,9 +79,12 @@ export class Cache {
     return await promised(tx.objectStore('meta').get('boot'));
   }
 
+  /** 存開 App 先畫的那一份，和它最後一次通過伺服器驗證的時間寫在同一筆交易裡（PR #234 獨立查核 2）。 */
   async putBoot(state: BootState): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put(state, 'boot');
+    const meta = tx.objectStore('meta');
+    meta.put(state, 'boot');
+    meta.put(state.validatedAt, 'validatedAt');
     await done(tx);
   }
 
@@ -135,5 +137,4 @@ export class Cache {
   }
 }
 
-/** 14 天沒有通過伺服器的驗證：快取不能再用。 */
-export const expired = (validatedAt: number | undefined, now: number): boolean => validatedAt !== undefined && now - validatedAt > VALIDATION_DAYS * DAY_MS;
+export { expired, VALIDATION_DAYS } from './validity.ts';

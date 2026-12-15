@@ -57,7 +57,8 @@ export class AlertStore implements AlertAccess {
       try {
         do {
           this.#again = false;
-          await this.#fetchOnce();
+          // 這一份失敗了、但途中又被叫過：照樣再拿一次（排著的那一次不因為前一次失敗就不見；PR #234 獨立查核 5）
+          try { await this.#fetchOnce(); } catch (error) { if (!this.#again) throw error; }
         } while (this.#again);
       } finally {
         this.#loading = undefined;

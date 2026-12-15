@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { decodeBars, decodeSnapshots } from '@istock/model';
 import type { Bar } from '@istock/model';
 import type { BarRow } from '../src/storage/market-db.ts';
+import { acceptsGzip } from '../src/net/http.ts';
 import { at, request, startServer, until } from './server-harness.ts';
 import type { TestServer } from './server-harness.ts';
 
@@ -96,6 +97,17 @@ test('4-10 快照（整個市場、單一檔）的二進位解回來和伺服器
   const single = await request(s.port, { path: `/api/snapshot/${encodeURIComponent(one.instrument)}`, headers: { Cookie: cookie } });
   assert.deepEqual(decodeSnapshots(new Uint8Array(single.body)), [one]);
   assert.equal((await request(s.port, { path: '/api/snapshot/SIM:ZZZZ', headers: { Cookie: cookie } })).status, 404);
+});
+
+test('加快打開 App：Accept-Encoding 照 RFC 9110 判斷收不收得了 gzip（有寫 gzip 照它，沒寫看 *；q 寫錯的那一項不算）', () => {
+  const cases: [string | undefined, boolean][] = [
+    [undefined, false], ['', false], ['identity', false], ['br', false],
+    ['gzip', true], ['GZIP', true], ['br;q=1, gzip;q=0.8', true], ['gzip;q=0', false], ['gzip; q=0.000', false], ['gzip;q=0.001', true],
+    ['*', true], ['*;q=0.5', true], ['*;q=0', false], ['gzip;q=0, *;q=1', false], ['*;q=0, gzip', true],
+    ['gzip;q=2', false], ['gzip;q=1.5', false], ['gzip;q=0.1234', false], ['gzip;q=abc', false], ['gzip;q=2, *;q=1', true],
+  ];
+  for (const [header, expected] of cases) assert.equal(acceptsGzip(header), expected, String(header));
+  assert.equal(acceptsGzip(['br', 'gzip']), true, '好幾行的標頭');
 });
 
 test('加快打開 App：商品清單與全市場快照，裝置收得了 gzip 就壓縮，解開和沒壓縮的一樣；沒說收得了、q=0 的不壓', async (t) => {

@@ -4,23 +4,43 @@ import assert from 'node:assert/strict';
 import { BOOT_LIMIT, BOOT_VERSION, bootIds, bootQuote, parseBoot } from '../src/data/boot.ts';
 import { emptyQuote } from '../src/data/state.ts';
 
+const NOW = Date.UTC(2026, 11, 15);
+const DAY = 24 * 3600_000;
 const good = () => ({
-  v: BOOT_VERSION, savedAt: 1,
+  v: BOOT_VERSION, savedAt: NOW, validatedAt: NOW - DAY,
   watchlist: { format: 0, groupsRevision: 3, groups: [{ id: 'g1', name: '自選', position: 0, revision: 1, live: 'auto', items: ['SIM:A001'] }] },
   infos: [{ instrument: 'SIM:A001', symbol: 'A001', name: '模擬一號', kind: 'stock', priceDecimals: 2, tickRule: 'tw-stock' }],
   quotes: [{ instrument: 'SIM:A001', referencePrice: 10000, last: 10100, close: 10100, day: '2026-12-01', open: 10000, high: 10200, low: 9900, volume: 5, dataTs: 123 }],
 });
 
-test('讀回來的看得懂才用：版本不同、少欄位、欄位型別不對的都當成沒有', () => {
-  assert.deepEqual(parseBoot(good()), good());
-  assert.equal(parseBoot(undefined), undefined);
-  assert.equal(parseBoot('x'), undefined);
-  assert.equal(parseBoot({ ...good(), v: BOOT_VERSION + 1 }), undefined);
-  assert.equal(parseBoot({ ...good(), watchlist: { groups: [{ id: 'g1' }] } }), undefined);
-  assert.equal(parseBoot({ ...good(), infos: [{ instrument: 'SIM:A001' }] }), undefined);
-  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: '10100' }] }), undefined);
-  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: Number.NaN }] }), undefined);
-  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', day: 20261201 }] }), undefined);
+const withGroup = (patch: Record<string, unknown>) => { const b = good(); return { ...b, watchlist: { ...b.watchlist, groups: [{ ...b.watchlist.groups[0]!, ...patch }] } }; };
+
+test('讀回來的看得懂才用：版本不同、少欄位、欄位型別或範圍不對的都當成沒有（獨立查核 7）', () => {
+  assert.deepEqual(parseBoot(good(), NOW), good());
+  assert.equal(parseBoot(undefined, NOW), undefined);
+  assert.equal(parseBoot('x', NOW), undefined);
+  assert.equal(parseBoot({ ...good(), v: BOOT_VERSION + 1 }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), savedAt: Number.NaN }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), watchlist: { groups: [{ id: 'g1' }] } }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), watchlist: { ...good().watchlist, groupsRevision: undefined } }, NOW), undefined);
+  assert.equal(parseBoot(withGroup({ items: [null] }), NOW), undefined, '群組裡不是商品代碼');
+  assert.equal(parseBoot(withGroup({ items: ['A001'] }), NOW), undefined, '沒有市場的代碼');
+  assert.equal(parseBoot(withGroup({ revision: undefined }), NOW), undefined);
+  assert.equal(parseBoot(withGroup({ live: 'sometimes' }), NOW), undefined);
+  assert.equal(parseBoot({ ...good(), watchlist: { ...good().watchlist, notes: { 'SIM:A001': 3 } } }, NOW), undefined);
+  assert.ok(parseBoot({ ...good(), watchlist: { ...good().watchlist, notes: { 'SIM:A001': '備註' } } }, NOW), '備註照格式的可以');
+  assert.equal(parseBoot({ ...good(), infos: [{ instrument: 'SIM:A001' }] }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), infos: [{ ...good().infos[0]!, priceDecimals: -1 }] }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: '10100' }] }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', last: Number.NaN }] }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), quotes: [{ instrument: 'SIM:A001', day: 20261201 }] }, NOW), undefined);
+});
+
+test('沒有驗證時間、超過 14 天沒通過驗證、驗證時間在未來的都不用（獨立查核 2）', () => {
+  assert.equal(parseBoot({ ...good(), validatedAt: undefined }, NOW), undefined);
+  assert.ok(parseBoot({ ...good(), validatedAt: NOW - 14 * DAY }, NOW), '剛好 14 天還可以');
+  assert.equal(parseBoot({ ...good(), validatedAt: NOW - 14 * DAY - 1 }, NOW), undefined);
+  assert.equal(parseBoot({ ...good(), validatedAt: NOW + 2 * DAY }, NOW), undefined);
 });
 
 test('存哪幾檔：照順序（正在看的、畫面上那一組、其他自選股、最近看過的）不重複，最多 BOOT_LIMIT 檔', () => {
