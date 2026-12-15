@@ -28,6 +28,8 @@
 /* 漲停、跌停：價格框整塊填色、字用 --on-limit（和自選股成交價那一格一樣；草稿 P10，使用者 2026-12-15） */
 .qt-phone .qt-last[data-limit="up"] { background: var(--limit-up); border-color: var(--limit-up); color: var(--on-limit); }
 .qt-phone .qt-last[data-limit="down"] { background: var(--limit-down); border-color: var(--limit-down); color: var(--on-limit); }
+/* 價格變灰（行情停住、用快照）時不填色：灰字配暗紅暗綠底看不清，和自選股一樣 */
+.qt-phone.stale .qt-last[data-limit="up"], .qt-phone.stale .qt-last[data-limit="down"] { background: none; border-color: currentColor; }
 .qt-change { display: flex; flex-direction: column; font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
 .qt-phone .qt-change { flex-direction: row; justify-content: center; gap: var(--space-xl); }
 .qt-phone .qt-diff, .qt-phone .qt-pct { font-size: calc(var(--fs-md) * 1.07); line-height: 1.3; }

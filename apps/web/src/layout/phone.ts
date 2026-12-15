@@ -172,5 +172,8 @@ function createSwipeHint(stock: HTMLElement, quote: HTMLElement, deps: HostDeps)
     el.hidden = !switchTarget(deps).neighbours();
     el.style.top = `${quote.offsetTop + quote.offsetHeight - 14}px`;
   };
-  return { sync, done, dispose: () => el.remove() };
+  // 報價晚到、備註收合，價格那一塊的高度會變：提示跟著移
+  const resize = new ResizeObserver(() => { if (!el.hidden) sync(); });
+  resize.observe(quote);
+  return { sync, done, dispose: () => { resize.disconnect(); el.remove(); } };
 }

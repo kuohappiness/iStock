@@ -214,6 +214,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .pp { display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
 .pp-upper { flex: 1.25 1 0; }
 .pp-lower { flex: 1 1 0; }
+/* 最小高度也在這裡守（存的是比例，換檔列打開、換一台螢幕後總高度變了也不會擠到比拖的時候的下限還小；螢幕太矮時讓一點） */
+.pp-upper:not(.pp-folded) { min-height: min(150px, 50%); }
+.pp-lower:not(.pp-folded) { min-height: min(120px, 40%); }
 .pp.pp-big { flex: 1 1 0; }
 .pp.pp-folded { flex: none; }
 .pp-tabs { flex: none; display: flex; align-items: stretch; height: 38px; user-select: none; -webkit-user-select: none; padding: 0 var(--space-sm); gap: var(--space-2xs); border-bottom: 1px solid var(--line-soft); }
