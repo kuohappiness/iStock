@@ -111,8 +111,14 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         // hideFor（D-011）：換股票時先看放不放得進，放不進時那一塊只寫一行字、告訴版面藏起來；面板照樣收到這一檔（藏著不用畫）
         let applies = true;
         let note: HTMLElement | undefined;
+        /** 這一檔的種類還不知道（商品清單還沒到）時等它：清單到了報價會重畫一次，那時再看一次（獨立查核 S2）。 */
+        let waitKind: (() => void) | undefined;
         const check = (id: InstrumentId) => {
-          const ok = appliesTo(panelType?.hideFor, deps.center.info(id)?.kind);
+          waitKind?.();
+          waitKind = undefined;
+          const kind = deps.center.info(id)?.kind;
+          if (kind === undefined) waitKind = deps.center.watch([id], () => { if (deps.center.info(id)) check(id); });
+          const ok = appliesTo(panelType?.hideFor, kind);
           if (!note && !ok) {
             note = document.createElement('div');
             note.className = 'panel-skip';
@@ -124,7 +130,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         };
         panel = gated ? {
           setInstrument: (id) => { check(id); made.setInstrument(id); },
-          dispose: () => made.dispose(),
+          dispose: () => { waitKind?.(); waitKind = undefined; made.dispose(); },
           ...(made.command ? { command: (name: string) => made.command!(name) } : {}),
         } : made;
         const built = panel;
