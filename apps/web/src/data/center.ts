@@ -47,6 +47,8 @@ export const SUBSCRIBE_CHUNK = 200;
 export const FIRST_OPEN_WAIT_MS = 2_000;
 /** 💡 伺服器的整份自選股還沒拿到過時，拿失敗了隔這麼久（毫秒）再拿。 */
 export const FIRST_WATCHLIST_RETRY_MS = 3_000;
+/** #unlessReopened：等到一半重新連上了。 */
+const REOPENED: unique symbol = Symbol('reopened');
 /** 💡 在前景時每隔這麼久（毫秒）把開 App 先畫的那一份存一次（切到背景、離開這一頁時也存）。 */
 export const BOOT_SAVE_MS = 60_000;
 
@@ -254,6 +256,18 @@ export class DataCenter implements DeviceData {
   #firstOpen: ((opened: boolean) => void) | undefined;
   /** 連上過幾次（重試等到一半又重新連上時用）。 */
   #opens = 0;
+  /** 下一次連上時完成（#unlessReopened）。 */
+  #reopen: () => void = () => undefined;
+  #reopened = new Promise<void>((resolve) => { this.#reopen = resolve; });
+
+  /**
+   * 等一個請求，但途中重新連上了就不等（回 REOPENED）：斷線前送出的請求可能卡到逾時，同時只拿一份的佇列不讓它擋住新連線的那一次
+   * （watchlist-notes.e2e「斷線前送出的清單請求晚到」；PR #234 第 5 輪）。不等的那一個之後失敗也不算沒人處理的錯誤。
+   */
+  #unlessReopened<T>(request: Promise<T>): Promise<T | typeof REOPENED> {
+    request.catch(() => undefined);
+    return Promise.race([request, this.#reopened.then((): typeof REOPENED => REOPENED)]);
+  }
   /** 最近一次連上時拿的自選股、快照、提醒、設定。 */
   #openLoads: Promise<unknown> = Promise.resolve();
 
@@ -415,9 +429,13 @@ export class DataCenter implements DeviceData {
       const seen = this.#watchlistPushes;
       let list: Awaited<ReturnType<typeof api.watchlist>>;
       try {
-        list = await api.watchlist();
+        // 拿的途中重新連上了：不等舊連線的那一個回來（可能卡到逾時，擋住佇列裡新連線的那一次），馬上用新連線再拿
+        const got = await this.#unlessReopened(api.watchlist());
+        if (got === REOPENED) { if (attempt < 2) continue; return; }
+        list = got;
       } catch (error) {
-        this.#retryWatchlistLater();
+        // 舊連線的請求在重新連上之後才失敗：不用新連線的重試次數（新的連線連上時已經排了一次；第 6 輪）
+        if (opens === this.#opens) this.#retryWatchlistLater();
         throw error;
       }
       if (this.#stopped) return;
@@ -463,10 +481,11 @@ export class DataCenter implements DeviceData {
   async #reloadSnapshotsOnce(): Promise<void> {
     if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
     this.#pendingSnapshot = false;
-    let result: Awaited<ReturnType<typeof api.snapshots>>;
+    let result: Awaited<ReturnType<typeof api.snapshots>> | typeof REOPENED;
     // 失敗了（連不上、逾時）：留著「要重拿」，下次切回前景再拿；排在後面的一份成功時會清掉（第 4 輪）
-    try { result = await api.snapshots(); } catch (error) { this.#pendingSnapshot = true; throw error; }
-    if (this.#stopped) return;
+    try { result = await this.#unlessReopened(api.snapshots()); } catch (error) { this.#pendingSnapshot = true; throw error; }
+    // 拿的途中重新連上了：不等舊的那一個（連上時已經排了一次，不讓它卡在後面）
+    if (this.#stopped || result === REOPENED) return;
     const { snapshots, refreshedAt } = result;
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
     for (const s of snapshots) this.#applySnapshot(s, false);
@@ -536,7 +555,11 @@ export class DataCenter implements DeviceData {
     this.userSettings.resend();
     // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
     this.#opens++;
+    this.#reopen();
+    this.#reopened = new Promise<void>((resolve) => { this.#reopen = resolve; });
     this.#watchlistFailures = 0;
+    // 斷線期間別台改的群組推播補不回來：拿到這次連線的整份之前，手上的不當基準（推播一到就重拿整份、失敗了照樣 3 秒後再拿；第 6 輪）
+    this.#watchlistResync = true;
     this.#openLoads = this.#loadAll();
     this.#firstOpen?.(true);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
