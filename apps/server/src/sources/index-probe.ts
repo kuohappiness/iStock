@@ -24,10 +24,10 @@ type TargetKey = typeof INDEX_TARGETS[number]['key'];
 export const DEPTH_DAYS = [30, 180, 365, 730, 1095, 1825, 2555] as const;
 const DEPTH_WINDOW = 10;
 const MAX_CODES = 100;
-/** 指數的代號：大寫英數 1～8 個字（身分證字號這類 10 個字的不會過）。 */
-const CODE = /^[A-Z0-9]{1,8}$/;
-/** 指數的名稱：中文、英數與空白，20 個字以內，其他的不回。 */
-const INDEX_NAME = /^[一-鿿A-Za-z0-9 ]{1,20}$/;
+/** 指數的代號：大寫英數 1～6 個字（永豐是 001、101 這種 3 位數；電話、身分證字號這類 8 個字以上的不會過；獨立查核第 1 輪 2）。 */
+const CODE = /^[A-Z0-9]{1,6}$/;
+/** 指數的名稱：中文、英數與空白，20 個字以內，至少一個中文字、沒有連續 3 個數字（純數字或夾著號碼的不回；獨立查核第 1 輪 2）。 */
+const INDEX_NAME = /^(?=.*[一-鿿])(?!.*\d{3})[一-鿿A-Za-z0-9 ]{1,20}$/;
 const DATASET = /^[A-Z]{2}\/[A-Z]{2,5}$/;
 
 export interface IndexContracts extends PagesSummary {
@@ -138,10 +138,13 @@ export interface IndexProbe {
   stream: StreamSummary & { flags: ReturnType<typeof eventFlags> };
 }
 
-/** 整個試讀：商品檔 → 商品資料 → 歷史 K → 往前查 → 介面說明 → 推播。skip 給了就不訂（只回原因）。 */
+/**
+ * 整個試讀：商品檔 → 商品資料 → 歷史 K → 往前查 → 介面說明 → 推播。skip 在要訂之前才問（前面的查詢要一段時間，
+ * 串流可能這時才連上或斷掉）；回了原因就不訂，只回原因。
+ */
 export async function probeIndexes(
   client: Pick<ShioajiClient, 'get' | 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
-  today: string, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
+  today: string, seconds: number, sleep: (ms: number) => Promise<void>, skip: () => string | undefined = () => undefined,
 ): Promise<IndexProbe> {
   const contracts = await probeIndexContracts(client);
   const targets = targetsOf(contracts);
@@ -161,6 +164,6 @@ export async function probeIndexes(
   // 推播的代號可能是清單的寫法或另一種（001、TSE001），都對到同一檔
   const codes = new Map<string, string>();
   for (const t of targets) for (const c of [t.code, ...INDEX_TARGETS.find((x) => x.key === t.key)!.codes]) codes.set(c, t.key);
-  const stream = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip);
+  const stream = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip());
   return { contracts, targets, info, bars, depth, kbarsRequest, stream: { ...stream, flags: eventFlags(stream.byKey) } };
 }

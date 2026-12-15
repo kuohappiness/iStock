@@ -512,9 +512,14 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const seconds = typeof args.seconds === 'number' ? args.seconds : 60;
           probing = true;
           try {
-            const connected = downSince === undefined;
-            const mode = s.adapter.mode;
-            const skip = mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            // 串流連上沒有、轉接器的模式：在要訂之前才看（前面的查詢要一段時間）
+            let connected = false;
+            let mode = s.adapter.mode;
+            const skip = () => {
+              connected = downSince === undefined;
+              mode = s.adapter.mode;
+              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+            };
             const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
             const subs = Object.values(got.stream.subscribed);
             host.log.info('sinopac.index-probe', {

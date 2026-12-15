@@ -18,15 +18,16 @@ test('商品檔：加權要 001 在 TSE、櫃買要 101 在 OTC，同一檔留�
     { code: '101', exchange: 'OTC', target_code: '' },
     { code: 'TSE001', exchange: 'TSE', target_code: 'X' }, // 同一檔的另一個寫法在後面：留第一個找到的
     { code: ID_LIKE, exchange: 'TSE' },
+    { code: '23456789', exchange: 'TSE' }, // 8 位數（像電話）：不回
     { code: '虛構', exchange: '虛構市場' },
     null,
   ];
   const got = await probeIndexContracts({ get: async () => ({ ok: true, value: { contracts: rows, total: rows.length } }) as Reply as never });
   assert.deepEqual(got.found, { TSE001: { code: '001', exchange: 'TSE', target: false }, OTC101: { code: '101', exchange: 'OTC', target: false } });
-  assert.deepEqual([got.rows, got.codeCount, got.otherCodes, got.codes.length], [127, 124, 3, 100]);
-  assert.deepEqual(got.byExchange, { TSE: 124, OTC: 1, other: 2 });
+  assert.deepEqual([got.rows, got.codeCount, got.otherCodes, got.codes.length], [128, 124, 4, 100]);
+  assert.deepEqual(got.byExchange, { TSE: 125, OTC: 1, other: 2 });
   const text = JSON.stringify(got);
-  for (const x of [ID_LIKE, '虛構']) assert.ok(!text.includes(x), `不回 ${x}`);
+  for (const x of [ID_LIKE, '虛構', '23456789']) assert.ok(!text.includes(x), `不回 ${x}`);
 });
 
 test('商品檔：清單裡找不到就照預設的代號與市場試，標 fromList 是 false；查清單出錯只回狀態碼', async () => {
@@ -38,7 +39,7 @@ test('商品檔：清單裡找不到就照預設的代號與市場試，標 from
   ]);
 });
 
-test('商品資料：名稱短的中英文才回、dataset 照格式；reference 只回有沒有值', async () => {
+test('商品資料：名稱要有中文、20 字以內、沒有連續 3 個數字才回；dataset 照格式；reference 只回有沒有值', async () => {
   const target = { key: 'TSE001', code: '001', exchange: 'TSE', fromList: true } as const;
   const info = (value: unknown) => probeIndexInfo({ get: async (path, query) => {
     assert.equal(path, '/api/v1/data/contracts/001/info');
@@ -52,6 +53,12 @@ test('商品資料：名稱短的中英文才回、dataset 照格式；reference
   assert.deepEqual([got.dataset, got.name, got.reference], [undefined, undefined, 'null']);
   got = await info({ name: '這個名稱寫得太長了超過二十個字的話就不回出去了喔' });
   assert.deepEqual([got.name, got.reference], [undefined, 'missing']);
+  for (const name of ['23456', 'ABCDE', '櫃買 0912345']) {
+    got = await info({ name });
+    assert.equal(got.name, undefined, `名稱 ${name} 不回`);
+  }
+  got = await info({ name: '櫃買指數 TPEx' });
+  assert.equal(got.name, '櫃買指數 TPEx');
   got = await info({ reference: '23456' });
   assert.equal(got.reference, 'other');
   got = await probeIndexInfo({ get: async () => ({ ok: false, error: { kind: 'timeout' } }) as Reply as never }, target);
@@ -143,6 +150,6 @@ test('整個試讀：兩檔各訂成交與五檔，訂閱丟例外也四筆都�
   assert.equal(posts.filter((p) => p.startsWith('/api/v1/stream/unsubscribe|')).length, 8);
   assert.equal(tapNow, undefined);
   posts.length = 0;
-  const skipped = await probeIndexes(client, () => {}, '2026-12-15', 1, noSleep, '串流沒有連上');
+  const skipped = await probeIndexes(client, () => {}, '2026-12-15', 1, noSleep, () => '串流沒有連上');
   assert.deepEqual([skipped.stream.skipped, posts], ['串流沒有連上', []]);
 });
