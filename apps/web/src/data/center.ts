@@ -13,6 +13,7 @@ import type {
 } from '@istock/sdk';
 import { AlertStore } from './alerts.ts';
 import { UserSettingsStore } from './user-settings.ts';
+import { planViewing } from './viewing.ts';
 import * as api from './api.ts';
 import { Connection } from './connection.ts';
 import { PendingDeletes } from './pending-delete.ts';
@@ -109,6 +110,10 @@ export class DataCenter implements DeviceData {
   /** 有即時訂閱（伺服器回了 trade 的 subscribed）的那幾檔。 */
   readonly #live = new Set<InstrumentId>();
   readonly #wants: Record<Exclude<Purpose, 'watchlist'>, InstrumentId[]> = { viewing: [], recent: [], preload: [] };
+  /** 連動群組選的那幾檔（viewing 裡扣掉只是釘住的）。 */
+  #selected: InstrumentId[] = [];
+  /** 釘住的（keepLive）：一檔叫了幾次。 */
+  readonly #pins = new Map<InstrumentId, number>();
   #watchlist: Watchlist = { format: 0, groupsRevision: 0, groups: [] };
   /** 自選股面板畫面上的順序（換檔列用）。 */
   #shown: { groupId: string; ids: InstrumentId[] } | undefined;
@@ -205,7 +210,7 @@ export class DataCenter implements DeviceData {
       // 在背景時告訴伺服器沒在看（即時名額讓給別台正在看的群組）；切回來時再告訴它（自選股第 2 段）
       this.#syncWatchlistStreams();
       if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); this.#disarmViewed(); void this.saveBoot(); return; }
-      for (const id of this.#wants.viewing) this.#armViewed(id);
+      for (const id of this.#selected) this.#armViewed(id);
       // 失敗了（連不上、逾時）：留著「要重拿」，下次切回來再拿（#reloadSnapshotsOnce；第 3、4 輪）
       if (this.#pendingSnapshot) void this.#reloadSnapshots().catch(() => undefined);
       // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
@@ -801,26 +806,43 @@ export class DataCenter implements DeviceData {
   /** 連動群組選的那幾檔（viewing）。舊的移到 recent。 */
   setViewing(ids: readonly InstrumentId[]): void {
     const next = [...new Set(ids)];
-    const before = this.#wants.viewing;
-    const removed = before.filter((id) => !next.includes(id));
-    const added = next.filter((id) => !before.includes(id));
-    if (!removed.length && !added.length) return;
-    this.#wants.viewing = next;
-    // 看過（自選股第 5 段）：選著停夠久才算；換走了就不算
-    for (const id of removed) this.#disarmViewed(id);
-    for (const id of added) this.#armViewed(id);
-    if (added.length) this.#connection.send({ type: 'subscribe', purpose: 'viewing', instruments: added });
-    // 剛看過的放進 recent（最多 5 檔），擠出去的退訂。
-    let recent = [...removed, ...this.#wants.recent.filter((id) => !removed.includes(id))].filter((id) => !next.includes(id));
-    const dropped = recent.slice(RECENT_SUBSCRIBED);
-    recent = recent.slice(0, RECENT_SUBSCRIBED);
-    const recentAdded = recent.filter((id) => !this.#wants.recent.includes(id));
-    const recentRemoved = [...this.#wants.recent.filter((id) => !recent.includes(id)), ...dropped.filter((id) => this.#wants.recent.includes(id))];
-    this.#wants.recent = recent;
-    if (recentAdded.length) this.#connection.send({ type: 'subscribe', purpose: 'recent', instruments: recentAdded });
-    if (removed.length) this.#connection.send({ type: 'unsubscribe', purpose: 'viewing', instruments: removed });
-    if (recentRemoved.length) this.#connection.send({ type: 'unsubscribe', purpose: 'recent', instruments: [...new Set(recentRemoved)] });
-    for (const id of [...removed, ...recentRemoved]) if (!this.#wanted(id)) { this.#live.delete(id); this.#dropMinute(id); this.#changed(id); }
+    const before = this.#selected;
+    this.#selected = next;
+    // 看過（自選股第 5 段）：選著停夠久才算；換走了就不算。釘住的（頂端的加權）不算看過
+    for (const id of before) if (!next.includes(id)) this.#disarmViewed(id);
+    for (const id of next) if (!before.includes(id)) this.#armViewed(id);
+    this.#syncViewing(before);
+  }
+
+  /**
+   * 一直收這一檔的即時成交（WidgetContext.keepLive，頂端的加權；大盤指數第 2 段）：用 viewing 的用途訂（排第一、不被自選股擠掉；
+   * 伺服器那邊指數只訂成交）。同一檔叫幾次就要放幾次才退訂；選著它的時候放掉也不退。
+   */
+  keepLive(id: InstrumentId): () => void {
+    this.#pins.set(id, (this.#pins.get(id) ?? 0) + 1);
+    if (this.#pins.get(id) === 1) this.#syncViewing(this.#selected);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const n = (this.#pins.get(id) ?? 1) - 1;
+      if (n > 0) { this.#pins.set(id, n); return; }
+      this.#pins.delete(id);
+      this.#syncViewing(this.#selected);
+    };
+  }
+
+  /** viewing 是連動群組選的加上釘住的；selectedBefore 是這次改之前選的（只有選過又換走的才移到 recent，放掉的釘住的直接退；viewing.ts）。 */
+  #syncViewing(selectedBefore: readonly InstrumentId[]): void {
+    const plan = planViewing(this.#wants, this.#selected, selectedBefore, this.#pins.keys(), RECENT_SUBSCRIBED);
+    if (!plan) return;
+    this.#wants.viewing = plan.viewing;
+    this.#wants.recent = plan.recent;
+    if (plan.subscribeViewing.length) this.#connection.send({ type: 'subscribe', purpose: 'viewing', instruments: plan.subscribeViewing });
+    if (plan.subscribeRecent.length) this.#connection.send({ type: 'subscribe', purpose: 'recent', instruments: plan.subscribeRecent });
+    if (plan.unsubscribeViewing.length) this.#connection.send({ type: 'unsubscribe', purpose: 'viewing', instruments: plan.unsubscribeViewing });
+    if (plan.unsubscribeRecent.length) this.#connection.send({ type: 'unsubscribe', purpose: 'recent', instruments: plan.unsubscribeRecent });
+    for (const id of [...plan.unsubscribeViewing, ...plan.unsubscribeRecent]) if (!this.#wanted(id)) { this.#live.delete(id); this.#dropMinute(id); this.#changed(id); }
   }
 
   /** 退訂了：之後收不到這一檔的 1 分 K，記憶體裡的丟掉，正在拿的那一份也不留。 */

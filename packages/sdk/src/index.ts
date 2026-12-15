@@ -10,6 +10,7 @@ export * from './codes.ts';
 export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';
+export * from './indices.ts';
 
 export const SDK_VERSION = 0;
 
@@ -142,6 +143,15 @@ export type ConditionFunction = (input: SeriesInput, params: ParamValues) => Uin
 // 型別不綁 DOM：SDK 也給伺服器用，伺服器的型別檢查沒有 DOM；裝置的面板寫 PanelFactory<HTMLElement>。
 
 /** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
+/** 商品清單裡的一檔（DeviceData.info）。kind 照標準資料（stock、etf、index…）。 */
+export interface InstrumentBasics {
+  instrument: InstrumentId;
+  symbol: string;
+  name: string;
+  kind: string;
+  priceDecimals: number;
+}
+
 export interface Quote {
   instrument: InstrumentId;
   name: string;
@@ -215,6 +225,8 @@ export interface DeviceData {
   /** 行情時鐘（用伺服器的 hello、pong 推算）。 */
   now(): Micros;
   quote(instrument: InstrumentId): Quote | undefined;
+  /** 商品清單裡的這一檔（種類、代碼、名稱）；清單還沒拿到或沒有這一檔是 undefined。 */
+  info(instrument: InstrumentId): InstrumentBasics | undefined;
   book(instrument: InstrumentId): Book | undefined;
   tape(instrument: InstrumentId): TradeTape;
   /** 這幾檔的報價、五檔、逐筆有變動時（每個畫面最多一次）叫 listener，帶變動的那幾檔。回傳取消登記的函式。 */
@@ -533,9 +545,10 @@ export interface PanelMenuItem {
 
 /**
  * 面板上留給小元件的位置：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
- * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；topBar 是外殼的頂端一行（大盤指數第 2 段，不跟著哪一檔換，外殼不叫 setInstrument）。
+ * 和 @istock/model/manifest 的 WIDGET_SLOTS 一樣。
  */
-export type WidgetSlot = 'instrumentActions' | 'instrumentNote';
+export type WidgetSlot = 'instrumentActions' | 'instrumentNote' | 'topBar';
 
 /** 面板放好的那幾個小元件。 */
 export interface WidgetHost {
@@ -550,6 +563,13 @@ export interface WidgetContext<Element = object> {
   readonly watchlist: WatchlistAccess;
   readonly alerts: AlertAccess;
   readonly layout: 'phone' | 'desktop';
+  /** 打開這一檔的個股頁（連動群組 A；手機換到個股頁）。只有外殼的位置（topBar）給，面板裡的小元件是 undefined。 */
+  readonly open?: (instrument: InstrumentId, input: SwitchInput) => void;
+  /**
+   * 一直收這一檔的即時成交（不跟著連動群組換，例如頂端的加權）；回傳的函式放掉。同一檔叫好幾次要放掉同樣次數才退訂。
+   * 只有外殼的位置（topBar）給。
+   */
+  readonly keepLive?: (instrument: InstrumentId) => () => void;
 }
 
 /** 一個小元件：跟著放它的面板換股票、關掉。 */

@@ -86,6 +86,20 @@ test('其他會擋下的寫法', () => {
   rejects('istock.indicator-macd', (m) => { m.provides = {}; }, 'provides', /至少/);
 });
 
+test('面板的 hideFor 與頂端一行的位置（大盤指數第 2 段，D-011）：認得的商品種類、至少一種；topBar 是認得的位置', () => {
+  const ok = byId('istock.kline-chart');
+  ok.provides.panels[0].hideFor = ['index'];
+  const result = checkManifest(ok);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  rejects('istock.kline-chart', (m) => { m.provides.panels[0].hideFor = ['indices']; }, 'provides.panels.0.hideFor.0');
+  rejects('istock.kline-chart', (m) => { m.provides.panels[0].hideFor = []; }, 'provides.panels.0.hideFor');
+  const top = byId('istock.kline-chart');
+  top.provides.widgets = [{ id: 'top-index', title: '頂端指數', slot: 'topBar' }];
+  top.activation.push('widget:top-index');
+  const topResult = checkManifest(top);
+  assert.equal(topResult.ok, true, JSON.stringify(!topResult.ok && topResult.errors));
+});
+
 test('小元件（自選股第 3 段）：位置要認得、載入時機對得上、只跑在裝置上；進入點要匯出 widgets', () => {
   const withStar = (m: any) => { m.provides.widgets = [{ id: 'star', title: '加入自選股', slot: 'instrumentActions' }]; m.activation.push('widget:star'); };
   const ok = byId('istock.kline-chart');

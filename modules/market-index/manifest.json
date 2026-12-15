@@ -1,0 +1,19 @@
+{
+  "manifest": 0,
+  "id": "istock.market-index",
+  "name": "頂端指數",
+  "version": "0.1.0",
+  "description": "頂端一行的加權指數：指數、三角形漲跌點數與幅度（電腦版另加今天的小走勢），點了打開加權的個股頁",
+  "core": ">=0 <1",
+  "runsOn": ["device"],
+  "activation": ["widget:top-index"],
+  "requires": [
+    { "type": "trade", "v": 0, "mode": "live" }
+  ],
+  "provides": {
+    "widgets": [
+      { "id": "top-index", "title": "頂端指數", "slot": "topBar" }
+    ]
+  },
+  "entry": { "device": "src/index.ts" }
+}

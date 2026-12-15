@@ -1,9 +1,9 @@
 <!-- 外框：頂端一行（電腦版連線狀態一直顯示，5a 第 2 點；手機只在有狀況時浮出）、看盤的版面與其他頁面（用網址的 # 切換）。
      到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（alert-toast.ts）。
-     電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數的位置（還沒接資料，空著）、中間的搜尋框、
+     電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數（頂端指數模組放進 topBar 的位置）、中間的搜尋框、
      右邊連線狀態與時間、設定齒輪、鎖頭；不放提醒鈴鐺（還沒看過的數字寫在左下「到價提醒」分頁的標籤上，由那個面板自己寫）。
      效能紀錄與關於從設定頁進去；加面板、預設版面在編輯版面時頂端一行下面多出來的那一條。
-     手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方平常不佔一行、不寫時間；連線有狀況才在右上角浮出小標籤（左邊留給加權指數），
+     手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方平常不佔一行、不寫時間；左邊是加權指數（topBar 的位置）；連線有狀況才在右上角浮出小標籤，
      換頁、搜尋、提醒、設定都在底部快捷列；還沒看過的提醒數寫在快捷列「提醒」那一格的右上角。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
@@ -22,6 +22,7 @@
   import { createAlertEditor } from '../alert-editor.ts';
   import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
+  import { mountWidgets } from '../layout/widgets.ts';
   import { onTopPrefs, topSearch } from '../top-prefs.ts';
   import { onTradesPref, showTrades } from '../trades-pref.ts';
   import type { Palette } from '../palette.ts';
@@ -34,6 +35,8 @@
   let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
   let route = $state(location.hash || '#/');
   let board: HTMLDivElement;
+  /** 頂端一行留給模組的位置（topBar：頂端的加權，大盤指數第 2 段）。 */
+  let topSlot: HTMLSpanElement;
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
   /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
@@ -117,6 +120,15 @@
         dispose = layout.dispose;
       });
     }
+    // 頂端一行的位置（topBar）：頂端指數模組放加權；點了打開那一檔的個股頁（連動群組 A，手機換到個股頁；在別的頁面先回看盤）
+    const topWidgets = mountWidgets('topBar', topSlot, {
+      data: center, watchlist: center.watchlist, alerts: center.alerts, layout: phone ? 'phone' : 'desktop',
+      open: (id, input) => {
+        if ((location.hash || '#/') !== '#/') location.hash = '#/';
+        links.select('A', id, input);
+      },
+      keepLive: (id) => center.keepLive(id),
+    });
     // 時間只有電腦版的頂端一行寫（手機不寫：手機本來就看得到時間，使用者 2026-12-14）
     if (!phone) tick();
     const timer = phone ? undefined : setInterval(tick, 1000);
@@ -131,7 +143,7 @@
     });
     if (!phone) toast.element.classList.add('alert-toast-desk');
     document.body.append(toast.element);
-    return () => { closed = true; clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    return () => { closed = true; topWidgets.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
   /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */
@@ -161,7 +173,7 @@
 <div class="app" class:app-phone={phone} data-route={route}>
   {#if phone}
   <header class="topbar phone-top">
-    <span class="pt-index" aria-hidden="true"></span>
+    <span class="pt-index" bind:this={topSlot}></span>
     <!-- 看得到的小標籤平常藏著；讀螢幕用的狀態另外一直在（斷線、恢復都念得到） -->
     <span class="pt-status" aria-hidden="true" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
       <span class="pt-dot"></span>
@@ -177,8 +189,8 @@
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path class="bm-side" d="M2.5 21.5L9.5 8.5" /><path class="bm-mid" d="M9 23L19 4.7" /><path class="bm-side" d="M17.1 22.5L22 13.5" /><circle class="bm-dot" cx="25.7" cy="6.65" r="1.85" /></svg>
         <span>iStock</span>
       </a>
-      <!-- 加權指數的位置：資料跟著手機版第 5 段接（docs/tasks/desktop-layout.md〈不做〉），先空著 -->
-      <span class="dt-index" aria-hidden="true"></span>
+      <!-- 加權指數的位置：頂端指數模組（modules/market-index）放進來 -->
+      <span class="dt-index" bind:this={topSlot}></span>
     </span>
     {#if showSearch}
     <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號或股名" aria-keyshortcuts="Control+K Meta+K">
