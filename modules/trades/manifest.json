@@ -12,7 +12,7 @@
   ],
   "provides": {
     "panels": [
-      { "id": "trades", "title": "逐筆", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+      { "id": "trades", "title": "逐筆", "linkable": true, "devices": ["desktop", "tablet", "phone"], "hideFor": ["index"] }
     ]
   },
   "entry": { "device": "src/index.ts" }

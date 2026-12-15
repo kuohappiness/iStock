@@ -74,15 +74,18 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   show('list');
 
   const mounted: MountedPanel[] = [];
-  const slotDiv = (parent: HTMLElement, type: string, className: string) => {
+  const slotDiv = (parent: HTMLElement, type: string, className: string, onApplies?: (applies: boolean) => void) => {
     const div = document.createElement('div');
     div.className = `phone-slot ${className}`;
     parent.append(div);
-    const m = mountPanel(div, type, 'A', `phone-${type}`, hooks.search ? { ...deps, search: hooks.search } : deps, 'phone');
+    const m = mountPanel(div, type, 'A', `phone-${type}`, hooks.search ? { ...deps, search: hooks.search } : deps, 'phone', undefined, undefined, undefined, onApplies);
     mounted.push(m);
     return { m, div };
   };
-  const slot = (parent: HTMLElement, type: string, className: string) => slotDiv(parent, type, className).m;
+  const slot = (parent: HTMLElement, type: string, className: string, onApplies?: (applies: boolean) => void) => slotDiv(parent, type, className, onApplies).m;
+  // 這一檔用不到的分頁（D-011：指數沒有五檔、分價、逐筆）藏起來；分頁列建好之前不會換股票，叫到時 panes 一定在
+  let panes: ReturnType<typeof createPhonePanes> | undefined;
+  const hideTab = (label: string) => (applies: boolean) => panes?.setHidden(label, !applies);
   const watchlist = slot(list, 'watchlist', 'phone-watchlist');
   leaveEdit = () => { watchlist.command('done'); };
   // 個股頁（剛好一個螢幕高、不用捲）：報價（標題列、價格與備註），下面上下兩層分頁（phone-panes.ts）：
@@ -91,13 +94,14 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   const box = (className: string) => { const div = document.createElement('div'); div.className = `pp-pane ${className}`; return div; };
   const tab = (label: string, type: string, className: string) => {
     const body = box(className);
-    slot(body, type, className);
+    slot(body, type, className, hideTab(label));
     return { label, body };
   };
   const upperTabs = [tab('走勢', 'intraday', 'phone-intraday'), tab('技術', 'kline', 'phone-kline')];
   const lowerTabs = [tab('提醒', 'stock-alerts', 'phone-stock-alerts'), tab('五檔', 'book', 'phone-book'), tab('分價', 'price-volume', 'phone-price-volume')];
-  const panes = createPhonePanes(upperTabs, lowerTabs);
-  stock.append(panes.upper, panes.lower);
+  panes = createPhonePanes(upperTabs, lowerTabs);
+  const built = panes;
+  stock.append(built.upper, built.lower);
   // 逐筆：只在設定頁打開時才掛（預設關；關著時個股頁完全不顯示、下層沒有這個分頁）
   let trades: { panel: MountedPanel; tab: { label: string; body: HTMLElement } } | undefined;
   const syncTrades = () => {
@@ -106,12 +110,12 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
       trades.panel.dispose();
       mounted.splice(mounted.indexOf(trades.panel), 1);
       trades = undefined;
-      panes.setLower(lowerTabs);
+      built.setLower(lowerTabs);
       return;
     }
     const body = box('phone-trades-pane');
-    trades = { panel: slot(body, 'trades', 'phone-trades'), tab: { label: '逐筆', body } };
-    panes.setLower([...lowerTabs, trades.tab]);
+    trades = { panel: slot(body, 'trades', 'phone-trades', hideTab('逐筆')), tab: { label: '逐筆', body } };
+    built.setLower([...lowerTabs, trades.tab]);
   };
   syncTrades();
   const offPrefs = onTradesPref(syncTrades);
@@ -144,7 +148,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
     showStock: () => show('stock'),
     showAlerts: () => show('alerts'),
     page: () => current,
-    dispose: () => { off(); offPrefs(); offSwitchPrefs(); offSwipe(); hint.dispose(); switchBar?.dispose(); panes.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
+    dispose: () => { off(); offPrefs(); offSwitchPrefs(); offSwipe(); hint.dispose(); switchBar?.dispose(); built.dispose(); for (const m of mounted) m.dispose(); element.replaceChildren(); },
   };
 }
 

@@ -11,7 +11,7 @@ interface ManifestJson {
   runsOn: string[];
   activation: string[];
   provides: {
-    panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[] }[];
+    panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[]; hideFor?: string[] }[];
     widgets?: { id: string; title: string; slot: WidgetSlot }[];
     groups?: { id: string; title: string }[];
     indicators?: (Omit<IndicatorInfo, 'module' | 'short' | 'defaults'> & { short?: string; defaults?: IndicatorInfo['defaults'] })[];
@@ -32,6 +32,8 @@ export interface PanelType {
   tab?: string;
   linkable: boolean;
   devices: readonly string[];
+  /** 選到這幾種商品時版面不顯示這個面板（說明書的 hideFor，例如五檔遇到指數；D-011）。 */
+  hideFor?: readonly string[];
   module: string;
 }
 
