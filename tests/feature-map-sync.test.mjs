@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check, main, sections, slug } from '../tools/feature-map-sync.mjs';
+import { check, main, sections, segmentProgress, slug } from '../tools/feature-map-sync.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const temps = [];
@@ -137,6 +137,24 @@ test('連到的檔、那一節或狀態行有問題：報錯', () => {
     '第 17 行「沒寫狀態」：docs/tasks/skel.md#第-3-段沒寫狀態 的標題下第一個非空行要是「狀態：<值>」',
     '第 18 行「怪狀態」：docs/tasks/skel.md#第-4-段怪狀態 的狀態「做完了」不認得：用入口狀態行的值（實作中、已合併、已結案…）',
     '第 19 行「程式碼裡的」：docs/tasks/skel.md 裡找不到 #第-5-段程式碼裡的 這一節',
+  ]);
+});
+
+test('進度：連到整份入口時，等於寫了狀態的節裡已合併的節數；一級標題的狀態行、不認得的值、程式碼區塊裡的不算', () => {
+  assert.deepEqual(segmentProgress(SPECS['docs/tasks/skel.md']), { done: 1, total: 2 });
+  assert.equal(segmentProgress(SPECS['docs/tasks/done.md']), null);
+  assert.deepEqual(segmentProgress('# 規格\n\n狀態：實作中｜下一步：x｜等誰：AI\n\n## 第 1 段\n\n狀態：已結案 → 別的\n\n## 第 2 段\n\n狀態：暫停（等資料）\n'), { done: 1, total: 2 });
+  const problems = check(map([
+    '| 對的 | 進行中 | M1 | 1/2 | [骨架](tasks/skel.md) |',
+    '| 手填多了 | 進行中 | M1 | 2/2 | [骨架](tasks/skel.md)：做完了 |',
+    '| 段數不對 | 進行中 | M1 | 1/3 | [骨架](tasks/skel.md) |',
+    '| 連到一節的不算 | 進行中 | M1 | 0/5 | [第 2 段](tasks/skel.md#第-2-段k-線) |',
+    '| 沒寫各段狀態的不算 | 已完成 | M1 | 3/3 | [規格](tasks/done.md) |',
+    '| 沒寫進度的不算 | 進行中 | M1 | — | [骨架](tasks/skel.md) |',
+  ]), read);
+  assert.deepEqual(problems, [
+    '第 16 行「手填多了」的進度是 2/2，docs/tasks/skel.md 寫了狀態的 2 段裡已合併 1 段：改成 1/2',
+    '第 17 行「段數不對」的進度是 1/3，docs/tasks/skel.md 寫了狀態的 2 段裡已合併 1 段：改成 1/2',
   ]);
 });
 
