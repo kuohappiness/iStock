@@ -98,3 +98,10 @@ test('最近選過：存的東西壞掉或讀不到時當成空的', () => {
   recent.add('T:1');
   assert.deepEqual(recent.list(), ['T:1'], '存不了也照樣記在這次打開的記憶體裡');
 });
+
+test('大盤指數第 1 段：打「加權」「櫃買」或代號找得到指數（名稱開頭的排在名稱包含的前面）', () => {
+  const list = [...LIST, info('IX0001', '加權指數', 'index'), info('IX0043', '櫃買指數', 'index'), info('5555', '高股息加權', 'etf')];
+  assert.deepEqual(symbolsOf('加權', list), ['IX0001', '5555']);
+  assert.deepEqual(symbolsOf('櫃買', list), ['IX0043']);
+  assert.deepEqual(symbolsOf('ix0001', list), ['IX0001']);
+});
