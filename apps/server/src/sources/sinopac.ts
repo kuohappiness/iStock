@@ -47,7 +47,7 @@ import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
 import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
-import { INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
+import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
 
 /** repo 的根（錄行情只能寫進它的 .local/recordings/）。 */
@@ -528,7 +528,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               subscribed: subs.filter((r) => r.ok).length, unsubscribed: Object.values(got.stream.unsubscribed).every((r) => r.ok || r.notNeeded),
               skipped: got.stream.skipped !== undefined, events: Object.values(got.stream.events).reduce((a, b) => a + b, 0), matched: got.stream.matched,
             });
-            return { connected, mode, ...got };
+            return fitReply({ connected, mode, ...got });
           } finally { probing = false; probeTap = undefined; }
         },
 

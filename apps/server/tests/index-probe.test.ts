@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientError } from '@istock/adapter-sinopac';
-import { eventFlags, kbarsRequestExtras, probeDepth, probeIndexContracts, probeIndexes, probeIndexInfo, targetsOf } from '../src/sources/index-probe.ts';
+import { eventFlags, fitReply, kbarsRequestExtras, probeDepth, probeIndexContracts, probeIndexes, probeIndexInfo, targetsOf } from '../src/sources/index-probe.ts';
 
 type Reply = { ok: true; value: unknown } | { ok: false; error: ClientError };
 const noSleep = async () => {};
@@ -155,4 +155,29 @@ test('整個試讀：兩檔各訂成交與五檔，訂閱丟例外也四筆都�
   posts.length = 0;
   const skipped = await probeIndexes(client, () => {}, '2026-12-15', 1, noSleep, () => '串流沒有連上');
   assert.deepEqual([skipped.stream.skipped, posts], ['串流沒有連上', []]);
+});
+
+test('回覆太長：照上限先丟每種事件第一個的欄位與清單的代號，再丟每一檔的欄位名稱，個數與旗標留著；寫出丟了什麼', async () => {
+  // 20 種事件加 other、每種 60 個長欄位名稱，兩檔都收到（照查核者的寫法造出約 8 萬字的回覆）
+  let listener: ((e: { event: string; data: string }) => void) | undefined;
+  const wide = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`field_${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}_xxxxxxxxxxxxxxxxxxxxxxxxxx`, 1]));
+  const client = {
+    get: async (path: string) => ({ ok: true, value: path === '/openapi.json' ? {} : { contracts: Array.from({ length: 100 }, (_, i) => ({ code: `Z${i}`, exchange: 'TSE' })) } }) as Reply as never,
+    post: async (path: string) => ({ ok: true, value: path === '/api/v1/data/kbars' ? { datetime: [] } : { success: true } }) as Reply as never,
+  };
+  const got = await probeIndexes(client, (l) => { if (l) listener = l; }, '2026-12-15', 1, async () => {
+    for (let i = 0; i < 21; i++) for (const code of ['001', '101']) listener?.({ event: `ev_${String.fromCharCode(97 + i)}`, data: JSON.stringify({ code, ...wide }) });
+  });
+  const full = { connected: true, mode: 'ok', ...got };
+  assert.ok(JSON.stringify(full).length > 65_536, '造出來的回覆超過管理通道的上限');
+  const fit = fitReply(full);
+  assert.ok(JSON.stringify(fit).length <= 60_000);
+  assert.deepEqual(fit.trimmed, ['stream.fields', 'contracts.codes', 'stream.byKey.fields']);
+  assert.deepEqual([fit.stream.matched, fit.stream.byKey.TSE001?.ev_a, fit.contracts.codeCount], [42, { count: 1, fields: [] }, 100]);
+  assert.equal(fit.stream.flags.TSE001?.ev_a?.count, 1);
+  // 只丟第一層就夠時，每一檔的欄位名稱留著
+  const mid = fitReply(full, JSON.stringify({ ...full, contracts: { ...full.contracts, codes: [] }, stream: { ...full.stream, fields: {} }, trimmed: ['stream.fields', 'contracts.codes'] }).length);
+  assert.deepEqual([mid.trimmed, mid.stream.byKey.TSE001?.ev_a?.fields.length], [['stream.fields', 'contracts.codes'], 60]);
+  // 沒超過就原樣回、不標 trimmed
+  assert.equal(fitReply(full, 10_000_000), full);
 });

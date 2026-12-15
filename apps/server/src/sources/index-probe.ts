@@ -176,3 +176,16 @@ export async function probeIndexes(
   const stream = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip());
   return { contracts, targets, info, bars, depth, kbarsRequest, stream: { ...stream, flags: eventFlags(stream.byKey) } };
 }
+
+/**
+ * 管理通道一行的上限是 64 K 個字（admin/protocol.ts 的 MAX_LINE）：試讀的回覆超過 limit 就先丟掉每種事件第一個的欄位
+ * （每一檔的在 byKey 還有）與清單的代號，再不夠就丟掉每一檔的欄位名稱，只留個數與旗標；丟了什麼寫在 trimmed（獨立查核第 1 輪 4）。
+ */
+export function fitReply<T extends { contracts: IndexContracts; stream: StreamSummary }>(reply: T, limit = 60_000): T & { trimmed?: string[] } {
+  const size = (v: unknown) => JSON.stringify(v).length;
+  if (size(reply) <= limit) return reply;
+  const first: T & { trimmed?: string[] } = { ...reply, contracts: { ...reply.contracts, codes: [] }, stream: { ...reply.stream, fields: {} }, trimmed: ['stream.fields', 'contracts.codes'] };
+  if (size(first) <= limit) return first;
+  const byKey = Object.fromEntries(Object.entries(first.stream.byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => [event, { count: v.count, fields: [] }]))]));
+  return { ...first, stream: { ...first.stream, byKey }, trimmed: [...first.trimmed!, 'stream.byKey.fields'] };
+}
