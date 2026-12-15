@@ -117,7 +117,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
           waitKind?.();
           waitKind = undefined;
           const kind = deps.center.info(id)?.kind;
-          if (kind === undefined) waitKind = deps.center.watch([id], () => { if (deps.center.info(id)) check(id); });
+          if (kind === undefined) waitKind = deps.center.watch([id], () => { if (deps.center.info(id)?.kind !== undefined) check(id); });
           const ok = appliesTo(panelType?.hideFor, kind);
           if (!note && !ok) {
             note = document.createElement('div');
