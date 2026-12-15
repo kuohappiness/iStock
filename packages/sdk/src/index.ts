@@ -142,7 +142,6 @@ export type ConditionFunction = (input: SeriesInput, params: ParamValues) => Uin
 // 面板向資料中心登記「哪幾檔變了就叫我」，資料中心每個畫面（requestAnimationFrame）合併通知一次，面板自己改那幾格。
 // 型別不綁 DOM：SDK 也給伺服器用，伺服器的型別檢查沒有 DOM；裝置的面板寫 PanelFactory<HTMLElement>。
 
-/** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
 /** 商品清單裡的一檔（DeviceData.info）。kind 照標準資料（stock、etf、index…）。 */
 export interface InstrumentBasics {
   instrument: InstrumentId;
@@ -152,6 +151,7 @@ export interface InstrumentBasics {
   priceDecimals: number;
 }
 
+/** 一檔現在的報價：快照與即時成交合起來的（資料中心算的）。價格是實際價格 × 10^priceDecimals 的整數。 */
 export interface Quote {
   instrument: InstrumentId;
   name: string;
