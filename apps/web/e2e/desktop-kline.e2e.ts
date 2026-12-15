@@ -250,7 +250,9 @@ test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價�
   const k = kline();
   const chart = (await k.locator('.kl-chart').boundingBox())!;
   const before = await k.locator('.kl-tag-alert').count();
-  // 現價標籤上面一點（離現價不遠，不會超過漲跌停）
+  // 現價標籤上面一點（離現價不遠，不會超過漲跌停）。換股後標籤要等價格軸照新的那一檔貼合才放好（之前可能落在圖外、藏著）：
+  // 先等它看得到、位置停住（trial 只做點擊前的檢查，不真的點）
+  await k.locator('.kl-tag-last').click({ trial: true });
   const lastTag = (await k.locator('.kl-tag-last').boundingBox())!;
   await page.mouse.click(lastTag.x + lastTag.width / 2, lastTag.y - 30);
   const dialog = page.locator('dialog.alert-editor');
