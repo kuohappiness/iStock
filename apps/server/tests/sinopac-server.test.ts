@@ -259,7 +259,8 @@ test('台指期第 0 段：futures-probe 收不到或出錯時照樣兩種都送
   got = await run();
   assert.deepEqual(got.stream.subscribed.Tick, { ok: false, error: { kind: 'http', status: 429, code: 'RATE_LIMITED' } });
   assert.equal(got.stream.subscribed.BidAsk?.ok, true);
-  assert.deepEqual([got.stream.unsubscribed.Tick, got.stream.unsubscribed.BidAsk?.ok], [{ ok: true, success: true, notNeeded: true }, true]);
+  // 429 不算被拒（前一次留下的分不出來）：退訂成功就是成功，不標 notNeeded
+  assert.deepEqual([got.stream.unsubscribed.Tick, got.stream.unsubscribed.BidAsk?.ok], [{ ok: true, success: true }, true]);
   assert.equal(fake.futuresSubscribed.size, 0);
   // TXFR1 查不到資料：改查月份代號那一檔，dataset 不像格式的不回
   assert.deepEqual([got.info.ok, got.info.code, got.info.dataset, got.info.error], [true, 'TXFL6', undefined, { kind: 'http', status: 404, code: '404' }]);

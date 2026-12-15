@@ -74,13 +74,15 @@ test('往前查：7 段，每段 10 天；起點是今天往前 30 天、半年�
     if (asked.length === 3) return { ok: false, error: { kind: 'http', status: 400, code: 'ZZCODE' } } as Reply as never;
     // 最後一段：回今天的時間與看不懂的時間（來源忽略日期時），不算進這一段的根數
     if (asked.length === 7) return { ok: true, value: { datetime: ['2026-12-15 09:01:00', '虛構時間'] } } as Reply as never;
+    // 第一段：多回了結束日的隔天（指數沒有夜盤，算範圍外）
+    if (asked.length === 1) return { ok: true, value: { datetime: [`${b.start} 09:01:00`, `${b.start} 13:30:00`, '2026-11-25 13:30:00'] } } as Reply as never;
     return { ok: true, value: { datetime: asked.length > 5 ? [] : [`${b.start} 09:01:00`, `${b.start} 13:30:00`], Close: [12345] } } as Reply as never;
   } }, { key: 'OTC101', code: '101', exchange: 'OTC', fromList: true }, '2026-12-15');
   assert.deepEqual(asked[0], ['2026-11-15', '2026-11-24']);
   assert.deepEqual(asked[2], ['2025-12-15', '2025-12-24']);
   assert.deepEqual(asked[6], ['2019-12-17', '2019-12-26']);
   assert.deepEqual(got.map((d) => d.daysAgo), [30, 180, 365, 730, 1095, 1825, 2555]);
-  assert.deepEqual(got.map((d) => [d.ok, d.count, d.outside]), [[true, 2, 0], [true, 2, 0], [false, 0, 0], [true, 2, 0], [true, 2, 0], [true, 0, 0], [true, 0, 2]]);
+  assert.deepEqual(got.map((d) => [d.ok, d.count, d.outside]), [[true, 2, 1], [true, 2, 0], [false, 0, 0], [true, 2, 0], [true, 2, 0], [true, 0, 0], [true, 0, 2]]);
   assert.deepEqual([got[6]!.first, got[6]!.last], [undefined, undefined]);
   assert.deepEqual([got[0]!.first, got[0]!.last, got[2]!.error], ['2026-11-15 09:01', '2026-11-15 13:30', { kind: 'http', status: 400, code: 'other' }]);
   assert.ok(!JSON.stringify(got).includes('12345'));
@@ -90,9 +92,12 @@ test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數�
   const doc = { openapi: '3.1.0', paths: { '/api/v1/data/kbars': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object', properties: {
     contract: { type: 'object', properties: { code: { type: 'string' }, exchange: { type: 'string' }, security_type: { type: 'string' } } },
     start: { type: 'string' }, end: { type: 'string' }, timeframe: { type: 'string' }, a123: { type: 'integer' }, 虛構: { type: 'string' },
-  } } } } }, parameters: [{ name: 'interval', in: 'query' }, { name: '虛構', in: 'query' }, { name: 'b456', in: 'query' }, null] } } } };
+  } } } } }, parameters: [{ name: 'interval', in: 'query' }, { name: '虛構', in: 'query' }, { name: 'b456', in: 'query' }, null, { $ref: '#/components/parameters/Period' }] },
+    // 寫在路徑那一層的參數也適用 POST
+    parameters: [{ name: 'tz', in: 'query' }, { $ref: '#/components/parameters/Missing' }] } },
+    components: { parameters: { Period: { name: 'period', in: 'query' } } } };
   let got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: doc }) as Reply as never });
-  assert.deepEqual(got, { ok: true, path: true, extra: ['timeframe: string'], params: ['interval (query)'] });
+  assert.deepEqual(got, { ok: true, path: true, extra: ['timeframe: string'], params: ['interval (query)', 'period (query)', 'tz (query)'] });
   // 說明裡沒有這條路徑：path 是 false（不是「沒有多的參數」）
   got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: { openapi: '3.1.0', paths: {} } }) as Reply as never });
   assert.deepEqual(got, { ok: true, path: false, extra: [], params: [] });
@@ -100,10 +105,10 @@ test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數�
   assert.deepEqual(got, { ok: false, path: false, extra: [], params: [] });
 });
 
-test('事件的旗標：照檔分開看出現過的欄位有沒有量、成交金額、試撮', () => {
+test('事件的旗標：照檔分開，帶出每一檔每種事件的個數與出現過的量、成交金額、試撮', () => {
   assert.deepEqual(eventFlags({
-    TSE001: { tick_idx: { count: 2, fields: ['amount: string', 'close: string', 'total_amount: number'] } },
-    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'simtrade: boolean', 'total_volume: number'] } },
+    TSE001: { tick_idx: { count: 2, fields: [], seen: { volume: false, amount: true, simtrade: false } } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string'], seen: { volume: true, amount: false, simtrade: true } } },
   }), {
     TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: false } },
     OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: true } },
@@ -124,13 +129,28 @@ test('推播：同一種事件照檔分開數；別檔的欄位不算進來；�
   });
   assert.deepEqual([got.stream.events, got.stream.matched], [{ tick_idx: 4 }, 3]);
   assert.deepEqual(got.stream.byKey, {
-    TSE001: { tick_idx: { count: 2, fields: ['amount: number', 'close: string', 'code: string', 'simtrade: boolean'] } },
-    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'total_volume: number'] } },
+    TSE001: { tick_idx: { count: 2, fields: ['amount: number', 'close: string', 'code: string', 'simtrade: boolean'], seen: { volume: false, amount: true, simtrade: true } } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'total_volume: number'], seen: { volume: true, amount: false, simtrade: false } } },
   });
   assert.deepEqual(got.stream.flags, {
     TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: true } },
     OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: false } },
   });
+});
+
+test('推播：同一檔同一種事件的欄位滿了 60 個，之後才出現的量、成交金額、試撮照樣標出來', async () => {
+  let listener: ((e: { event: string; data: string }) => void) | undefined;
+  const client = {
+    get: async (path: string) => ({ ok: true, value: path === '/openapi.json' ? {} : { contracts: [] } }) as Reply as never,
+    post: async (path: string) => ({ ok: true, value: path === '/api/v1/data/kbars' ? { datetime: [] } : { success: true } }) as Reply as never,
+  };
+  const wide = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f_${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`, 1]));
+  const got = await probeIndexes(client, (l) => { if (l) listener = l; }, '2026-12-15', 1, async () => {
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', ...wide }) });
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', volume: 1, amount: 1, simtrade: true }) });
+  });
+  assert.equal(got.stream.byKey.TSE001?.tick_idx?.fields.length, 60);
+  assert.deepEqual(got.stream.flags.TSE001?.tick_idx, { count: 2, volume: true, amount: true, simtrade: true });
 });
 
 test('整個試讀：兩檔各訂成交與五檔，訂閱丟例外也四筆都送退訂（各試兩次）；給了不訂的原因就一個訂閱都不送', async () => {
@@ -173,7 +193,7 @@ test('回覆太長：照上限先丟每種事件第一個的欄位與清單的�
   const fit = fitReply(full);
   assert.ok(JSON.stringify(fit).length <= 60_000);
   assert.deepEqual(fit.trimmed, ['stream.fields', 'contracts.codes', 'stream.byKey.fields']);
-  assert.deepEqual([fit.stream.matched, fit.stream.byKey.TSE001?.ev_a, fit.contracts.codeCount], [42, { count: 1, fields: [] }, 100]);
+  assert.deepEqual([fit.stream.matched, fit.stream.byKey.TSE001?.ev_a, fit.contracts.codeCount], [42, { count: 1, fields: [], seen: { volume: false, amount: false, simtrade: false } }, 100]);
   assert.equal(fit.stream.flags.TSE001?.ev_a?.count, 1);
   // 只丟第一層就夠時，每一檔的欄位名稱留著
   const mid = fitReply(full, JSON.stringify({ ...full, contracts: { ...full.contracts, codes: [] }, stream: { ...full.stream, fields: {} }, trimmed: ['stream.fields', 'contracts.codes'] }).length);

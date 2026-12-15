@@ -84,15 +84,18 @@ export interface BarsSummary {
   zones: { none: number; utc: number; taipei: number; otherOffset: number };
 }
 
-/** 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。contract 照原樣送。 */
-export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract: Record<string, unknown>, start: string, end: string): Promise<BarsSummary> {
+/**
+ * 歷史 1 分 K：只數根數與時間（datetime 是 K 棒結束的時間），不回價格與量。contract 照原樣送。
+ * spillover：結束日的隔天也算在範圍裡（期貨的夜盤跨午夜）；指數沒有夜盤，傳 false，隔天的算範圍外（獨立查核第 2 輪 1）。
+ */
+export async function probeBarsOf(client: Pick<ShioajiClient, 'post'>, contract: Record<string, unknown>, start: string, end: string, spillover = true): Promise<BarsSummary> {
   const got = await client.post<{ datetime?: unknown }>('/api/v1/data/kbars', { contract, start, end }) as Got<{ datetime?: unknown }>;
   const byHour = Array.from({ length: 24 }, () => 0);
   const zones = { none: 0, utc: 0, taipei: 0, otherOffset: 0 };
   const outOfRange = { before: 0, after: 0 };
   if (!got.ok) return { ok: false, error: errorOf(got.error), count: 0, unparsed: 0, days: 0, byHour, outOfRange, zones };
   // 日期要在查的範圍裡（結束日的隔天也算：最後一根可能跨午夜），其他的算看不懂，不回。
-  const lastDay = nextDay(end);
+  const lastDay = spillover ? nextDay(end) : end;
   const times = Array.isArray(got.value?.datetime) ? got.value.datetime as unknown[] : [];
   const days = new Set<string>();
   let first: string | undefined;
@@ -126,11 +129,11 @@ const nextDay = (day: string): string => {
 };
 
 /**
- * notNeeded：訂閱明確被拒（408 以外的 4xx，或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。
- * 408（逾時）不算被拒：那邊可能晚一點才訂上，退訂失敗就要照實標成沒退掉（獨立查核第 1 輪 6）。
+ * notNeeded：訂閱明確被拒（408、409、429 以外的 4xx，或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。
+ * 408（逾時）、409（可能是已經訂了）、429（限流，前一次留下的分不出來）不算被拒：退訂失敗就照實標成沒退掉（獨立查核第 1 輪 6、第 2 輪 2）。
  */
 export type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean };
-const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500 && r.error.status !== 408));
+const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500 && ![408, 409, 429].includes(r.error.status)));
 
 /** 一筆訂閱：label 是結果裡的名稱（我們自己定的字），body 照原樣送給訂閱與退訂。 */
 export interface QuoteSub { label: string; body: Record<string, unknown> }
@@ -149,10 +152,13 @@ export interface StreamSummary {
   matched: number;
   /**
    * 要看的每一檔（鍵是我們給的名稱）各種事件收到幾個、欄位名稱與型別（這一檔這種事件出現過的欄位合起來，最多 60 個）：
-   * 兩檔共用同一種事件、欄位不一樣時分得出來（獨立查核第 1 輪 3）。
+   * 兩檔共用同一種事件、欄位不一樣時分得出來（獨立查核第 1 輪 3）。seen：出現過的所有欄位名稱裡有沒有量、成交金額、試撮
+   * （不受 60 個的上限影響；獨立查核第 2 輪 3）。
    */
-  byKey: Record<string, Record<string, { count: number; fields: string[] }>>;
+  byKey: Record<string, Record<string, KeyEvent>>;
 }
+
+export interface KeyEvent { count: number; fields: string[]; seen: { volume: boolean; amount: boolean; simtrade: boolean } }
 
 /** 200 而且 success 是 true 才算成功（OpenAPI：200 回 { success, message, subscription }）。 */
 const callResult = (got: Got<unknown>): CallResult => {
@@ -172,11 +178,11 @@ export async function probeQuotes(
 ): Promise<StreamSummary> {
   const events = new Map<string, number>();
   const fields = new Map<string, string[]>();
-  const byKey = new Map<string, Map<string, { count: number; fields: Map<string, string> }>>();
+  const byKey = new Map<string, Map<string, { count: number; fields: Map<string, string>; seen: KeyEvent['seen'] }>>();
   const out: StreamSummary = { subscribed: {}, unsubscribed: {}, seconds, events: {}, fields: {}, matched: 0, byKey: {} };
   const finish = (): StreamSummary => ({
     ...out, events: Object.fromEntries(events), fields: Object.fromEntries(fields),
-    byKey: Object.fromEntries([...byKey].map(([key, perEvent]) => [key, Object.fromEntries([...perEvent].map(([event, v]) => [event, { count: v.count, fields: [...v.fields.values()].sort() }]))])),
+    byKey: Object.fromEntries([...byKey].map(([key, perEvent]) => [key, Object.fromEntries([...perEvent].map(([event, v]) => [event, { count: v.count, fields: [...v.fields.values()].sort(), seen: { ...v.seen } }]))])),
   });
   if (skip) return { ...finish(), skipped: skip };
   tap((event) => {
@@ -184,18 +190,27 @@ export async function probeQuotes(
     events.set(name, (events.get(name) ?? 0) + 1);
     let value: unknown;
     try { value = JSON.parse(event.data); } catch { return; }
-    const seen = fieldsOf(value).fields;
-    if (!fields.has(name)) fields.set(name, seen);
+    // 欄位只在要用時才列：每種事件的第一個、要看的那幾檔的事件（其他推播只數個數，不拖慢行情；獨立查核第 2 輪 4）
+    if (!fields.has(name)) fields.set(name, fieldsOf(value).fields);
     const got = (value as { code?: unknown } | null)?.code;
     const key = typeof got === 'string' ? codes.get(got) : undefined;
     if (key === undefined) return;
     out.matched++;
     const perEvent = byKey.get(key) ?? byKey.set(key, new Map()).get(key)!;
-    const entry = perEvent.get(name) ?? perEvent.set(name, { count: 0, fields: new Map() }).get(name)!;
+    const entry = perEvent.get(name) ?? perEvent.set(name, { count: 0, fields: new Map(), seen: { volume: false, amount: false, simtrade: false } }).get(name)!;
     entry.count++;
-    for (const f of seen) {
-      const field = f.slice(0, f.indexOf(':'));
-      if (!entry.fields.has(field) && entry.fields.size < MAX_FIELDS) entry.fields.set(field, f);
+    if (entry.fields.size < MAX_FIELDS) {
+      for (const f of fieldsOf(value).fields) {
+        const field = f.slice(0, f.indexOf(':'));
+        if (!entry.fields.has(field) && entry.fields.size < MAX_FIELDS) entry.fields.set(field, f);
+      }
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const field of Object.keys(value)) {
+        if (/vol/i.test(field)) entry.seen.volume = true;
+        if (/amount/i.test(field)) entry.seen.amount = true;
+        if (field === 'simtrade') entry.seen.simtrade = true;
+      }
     }
   });
   const call = async (path: string, sub: QuoteSub): Promise<CallResult> => {

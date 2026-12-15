@@ -102,7 +102,7 @@ export async function probeDepth(client: Pick<ShioajiClient, 'post'>, target: In
   for (const daysAgo of DEPTH_DAYS) {
     const start = addDays(today, -daysAgo);
     const end = addDays(start, DEPTH_WINDOW - 1);
-    const bars = await probeBarsOf(client, contractOf(target), start, end);
+    const bars = await probeBarsOf(client, contractOf(target), start, end, false);
     const outside = bars.unparsed + bars.outOfRange.before + bars.outOfRange.after;
     out.push({ daysAgo, start, end, ok: bars.ok, ...(bars.error ? { error: bars.error } : {}), count: bars.count - outside, outside, ...(bars.first ? { first: bars.first } : {}), ...(bars.last ? { last: bars.last } : {}) });
   }
@@ -117,14 +117,25 @@ export interface KbarsRequest { ok: boolean; path: boolean; extra: string[]; par
 export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Promise<KbarsRequest> {
   const doc = await client.get<unknown>('/openapi.json') as Got<unknown>;
   if (!doc.ok) return { ok: false, path: false, extra: [], params: [] };
-  const op = (doc.value as { paths?: Record<string, { post?: { parameters?: unknown } } | undefined> } | null)?.paths?.['/api/v1/data/kbars']?.post;
+  type Param = { name?: unknown; in?: unknown; $ref?: unknown } | null;
+  const root = doc.value as { paths?: Record<string, { post?: { parameters?: unknown }; parameters?: unknown } | undefined> } | null;
+  const item = root?.paths?.['/api/v1/data/kbars'];
+  const op = item?.post;
   if (!op || typeof op !== 'object') return { ok: true, path: false, extra: [], params: [] };
-  const params = (Array.isArray(op.parameters) ? op.parameters as { name?: unknown; in?: unknown }[] : [])
+  // 參數可以寫在操作或路徑那一層，也可以用 $ref 指到 #/components/parameters/…（獨立查核第 2 輪 5）
+  const deref = (p: Param): Param => {
+    if (!p || typeof p.$ref !== 'string' || !p.$ref.startsWith('#/')) return p;
+    let node: unknown = root;
+    for (const part of p.$ref.slice(2).split('/')) node = node && typeof node === 'object' ? (node as Record<string, unknown>)[part.replaceAll('~1', '/').replaceAll('~0', '~')] : undefined;
+    return (node && typeof node === 'object' ? node : null) as Param;
+  };
+  const list = [...(Array.isArray(item?.parameters) ? item.parameters as Param[] : []), ...(Array.isArray(op.parameters) ? op.parameters as Param[] : [])].map(deref);
+  const params = [...new Set(list
     .filter((p) => typeof p?.name === 'string' && isName(p.name) && typeof p.in === 'string' && isName(p.in))
-    .map((p) => `${p.name as string} (${p.in as string})`).slice(0, 30).sort();
+    .map((p) => `${p!.name as string} (${p!.in as string})`))].slice(0, 30).sort();
   const extra = diffOpenApi(doc.value)
     .filter((d) => d.where === 'POST /api/v1/data/kbars' && d.part === 'request' && d.kind === 'extra')
-    .filter((d) => d.field.split('.').every((part) => isName(part.replace(/\[\]$/, ''))))
+    .filter((d) => d.field.length <= 80 && d.field.split('.').every((part) => isName(part.replace(/\[\]$/, ''))))
     .map((d) => `${d.field}: ${d.actual && /^[a-z]{1,10}$/.test(d.actual) ? d.actual : 'other'}`);
   return { ok: true, path: true, extra: extra.slice(0, 30).sort(), params };
 }
@@ -132,10 +143,7 @@ export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Pr
 export type EventFlags = { count: number; volume: boolean; amount: boolean; simtrade: boolean };
 /** 每一檔每種事件出現過的欄位裡，有沒有量、成交金額、試撮（照檔分開，兩檔共用一種事件也不會混；獨立查核第 1 輪 3）。 */
 export const eventFlags = (byKey: StreamSummary['byKey']): Record<string, Record<string, EventFlags>> =>
-  Object.fromEntries(Object.entries(byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => {
-    const names = v.fields.map((f) => f.slice(0, f.indexOf(':')));
-    return [event, { count: v.count, volume: names.some((n) => /vol/i.test(n)), amount: names.some((n) => /amount/i.test(n)), simtrade: names.includes('simtrade') }];
-  }))]));
+  Object.fromEntries(Object.entries(byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => [event, { count: v.count, ...v.seen }]))]));
 
 export interface IndexProbe {
   contracts: IndexContracts;
@@ -162,7 +170,7 @@ export async function probeIndexes(
   const depth: IndexProbe['depth'] = {};
   for (const t of targets) {
     info[t.key] = await probeIndexInfo(client, t);
-    bars[t.key] = await probeBarsOf(client, contractOf(t), addDays(today, -7), today);
+    bars[t.key] = await probeBarsOf(client, contractOf(t), addDays(today, -7), today, false);
     depth[t.key] = await probeDepth(client, t, today);
   }
   const kbarsRequest = await kbarsRequestExtras(client);
@@ -186,6 +194,6 @@ export function fitReply<T extends { contracts: IndexContracts; stream: StreamSu
   if (size(reply) <= limit) return reply;
   const first: T & { trimmed?: string[] } = { ...reply, contracts: { ...reply.contracts, codes: [] }, stream: { ...reply.stream, fields: {} }, trimmed: ['stream.fields', 'contracts.codes'] };
   if (size(first) <= limit) return first;
-  const byKey = Object.fromEntries(Object.entries(first.stream.byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => [event, { count: v.count, fields: [] }]))]));
+  const byKey = Object.fromEntries(Object.entries(first.stream.byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => [event, { ...v, fields: [] }]))]));
   return { ...first, stream: { ...first.stream, byKey }, trimmed: [...first.trimmed!, 'stream.byKey.fields'] };
 }
