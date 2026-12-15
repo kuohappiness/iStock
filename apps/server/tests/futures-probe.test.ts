@@ -86,11 +86,12 @@ test('推播：訂閱回 500、逾時（含 408）、被拒（408 以外的 4xx�
   }
 });
 
-test('推播：事件最多記 20 種，之後的算 other', async () => {
+test('推播：事件最多記 20 種，之後的算 other；回覆不多出指數用的欄位', async () => {
   let listener: ((e: { event: string; data: string }) => void) | undefined;
   const got = await probeStream({ post: async () => ({ ok: true, value: { success: true } }) as Reply as never }, (l) => { if (l) listener = l; }, 'TXFR1', null, 1, async () => {
     for (let i = 0; i < 25; i++) listener?.({ event: `ev_${String.fromCharCode(97 + i)}`, data: '{}' });
   });
   assert.equal(Object.keys(got.events).length, 21);
   assert.equal(got.events.other, 5);
+  assert.ok(!('byKey' in got) && !('matchedBy' in got), '期貨的回覆照原本的形狀');
 });

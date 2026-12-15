@@ -295,7 +295,7 @@ type IndexProbe = {
   bars: Record<string, { ok: boolean; count: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
   depth: Record<string, { daysAgo: number; ok: boolean; count: number }[]>;
   kbarsRequest: { ok: boolean; extra: string[] };
-  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, { volume: boolean; amount: boolean; simtrade: boolean }>; matched: number; matchedBy: Record<string, number> };
+  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
   { code: '001', exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null },
@@ -350,8 +350,12 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
   assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.ok));
   assert.deepEqual(got.stream.events, { tick_idx: 3, heartbeat: 1, other: 1 });
   assert.deepEqual(got.stream.fields.tick_idx, ['amount: number', 'close: string', 'code: string', 'simtrade: boolean', 'total_amount: number']);
-  assert.deepEqual(got.stream.flags.tick_idx, { volume: false, amount: true, simtrade: true });
-  assert.deepEqual([got.stream.matched, got.stream.matchedBy], [3, { '001': 2, '101': 1 }]);
+  assert.deepEqual(got.stream.flags, {
+    // 名稱像身分證字號的事件算 other（名稱不回）
+    TSE001: { tick_idx: { count: 1, volume: false, amount: true, simtrade: true }, other: { count: 1, volume: false, amount: false, simtrade: false } },
+    OTC101: { tick_idx: { count: 1, volume: false, amount: false, simtrade: false } },
+  });
+  assert.equal(got.stream.matched, 3);
   assert.equal(fake.indexSubscribed.size, 0, '時間到退訂');
   const text = JSON.stringify(got);
   for (const x of ['23456', '234.56', '98765', '87654321', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);

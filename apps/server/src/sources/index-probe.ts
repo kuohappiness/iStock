@@ -118,12 +118,13 @@ export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Pr
   return { ok: true, extra: extra.slice(0, 30).sort() };
 }
 
-/** 每種事件第一個的欄位裡，有沒有量、成交金額、試撮。 */
-export const eventFlags = (fields: Record<string, string[]>): Record<string, { volume: boolean; amount: boolean; simtrade: boolean }> =>
-  Object.fromEntries(Object.entries(fields).map(([event, list]) => {
-    const names = list.map((f) => f.slice(0, f.indexOf(':')));
-    return [event, { volume: names.some((n) => /vol/i.test(n)), amount: names.some((n) => /amount/i.test(n)), simtrade: names.includes('simtrade') }];
-  }));
+export type EventFlags = { count: number; volume: boolean; amount: boolean; simtrade: boolean };
+/** 每一檔每種事件出現過的欄位裡，有沒有量、成交金額、試撮（照檔分開，兩檔共用一種事件也不會混；獨立查核第 1 輪 3）。 */
+export const eventFlags = (byKey: StreamSummary['byKey']): Record<string, Record<string, EventFlags>> =>
+  Object.fromEntries(Object.entries(byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => {
+    const names = v.fields.map((f) => f.slice(0, f.indexOf(':')));
+    return [event, { count: v.count, volume: names.some((n) => /vol/i.test(n)), amount: names.some((n) => /amount/i.test(n)), simtrade: names.includes('simtrade') }];
+  }))]));
 
 export interface IndexProbe {
   contracts: IndexContracts;
@@ -155,6 +156,9 @@ export async function probeIndexes(
     label: `${t.key}.${quote}`,
     body: { code: t.code, exchange: t.exchange, security_type: 'IND', quote_type: quote, intraday_odd: false },
   })));
-  const stream = await probeQuotes(client, tap, subs, new Set(targets.map((t) => t.code)), seconds, sleep, skip);
-  return { contracts, targets, info, bars, depth, kbarsRequest, stream: { ...stream, flags: eventFlags(stream.fields) } };
+  // 推播的代號可能是清單的寫法或另一種（001、TSE001），都對到同一檔
+  const codes = new Map<string, string>();
+  for (const t of targets) for (const c of [t.code, ...INDEX_TARGETS.find((x) => x.key === t.key)!.codes]) codes.set(c, t.key);
+  const stream = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip);
+  return { contracts, targets, info, bars, depth, kbarsRequest, stream: { ...stream, flags: eventFlags(stream.byKey) } };
 }

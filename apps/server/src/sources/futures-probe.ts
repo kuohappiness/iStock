@@ -7,10 +7,12 @@
 // 名稱、錯誤、分頁、K 棒與推播的數法在 probe-kit.ts（和 index-probe 共用）；價格、量一律不回，也不寫進 log。
 import type { ShioajiClient } from '@istock/adapter-sinopac';
 import { errorOf, fieldsOf, KNOWN_EXCHANGES, pageContracts, probeBarsOf, probeQuotes } from './probe-kit.ts';
-import type { BarsSummary, Got, PagesSummary, ProbeError, SseEvent, StreamSummary } from './probe-kit.ts';
+import type { BarsSummary, Got, PagesSummary, ProbeError, SseEvent, StreamSummary as KitStream } from './probe-kit.ts';
 
 export { errorOf, fieldsOf } from './probe-kit.ts';
-export type { BarsSummary, ProbeError, StreamSummary } from './probe-kit.ts';
+export type { BarsSummary, ProbeError } from './probe-kit.ts';
+/** 期貨的推播摘要：共用的摘要去掉 byKey（照第 0 段原本的形狀）。 */
+export type StreamSummary = Omit<KitStream, 'byKey'>;
 
 export const PROBE_CODES = ['TXFR1', 'TXFR2'] as const;
 /** 推播看幾秒的上限（管理指令 admin-cli.ts 也照這個數字擋）。 */
@@ -85,5 +87,8 @@ export async function probeStream(
     label: quote,
     body: { code, exchange: EXCHANGE, security_type: 'FUT', quote_type: quote, intraday_odd: false, ...(withTarget ? { target_code: withTarget } : {}) },
   }));
-  return probeQuotes(client, tap, subs, new Set([code, ...(withTarget ? [withTarget] : [])]), seconds, sleep, skip);
+  const codes = new Map([[code, code], ...(withTarget ? [[withTarget, withTarget] as [string, string]] : [])]);
+  // 期貨的回覆照原本的形狀（不多出 byKey；獨立查核第 1 輪 8）
+  const { byKey: _byKey, ...rest } = await probeQuotes(client, tap, subs, codes, seconds, sleep, skip);
+  return rest;
 }

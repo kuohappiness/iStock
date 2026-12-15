@@ -145,9 +145,13 @@ export interface StreamSummary {
   events: Record<string, number>;
   /** 每種事件第一個的欄位名稱與型別。 */
   fields: Record<string, string[]>;
-  /** 代號是要看的那幾檔的事件幾個，與每一檔各幾個（鍵是我們給的代號）。 */
+  /** 代號是要看的那幾檔的事件幾個。 */
   matched: number;
-  matchedBy: Record<string, number>;
+  /**
+   * 要看的每一檔（鍵是我們給的名稱）各種事件收到幾個、欄位名稱與型別（這一檔這種事件出現過的欄位合起來，最多 60 個）：
+   * 兩檔共用同一種事件、欄位不一樣時分得出來（獨立查核第 1 輪 3）。
+   */
+  byKey: Record<string, Record<string, { count: number; fields: string[] }>>;
 }
 
 /** 200 而且 success 是 true 才算成功（OpenAPI：200 回 { success, message, subscription }）。 */
@@ -160,26 +164,39 @@ const callResult = (got: Got<unknown>): CallResult => {
 /**
  * 照 subs 一筆一筆訂閱，有一筆訂上就等 seconds 秒，數收到的推播。結束時每一筆都送退訂（逾時、例外時那邊可能已經訂上，
  * 被拒時也可能是前一次留下的），失敗再送一次。tap 收轉接器的原始事件；skip 給了就不訂，只回原因。
- * codes：事件的 code 是這些就算 matched（鍵是我們自己的字，不回外來的代號）。
+ * codes：事件的 code → 我們給的名稱（同一檔的幾種寫法對到同一個名稱）；對得上的算 matched，照名稱分開數，不回外來的代號。
  */
 export async function probeQuotes(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
-  subs: readonly QuoteSub[], codes: ReadonlySet<string>, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
+  subs: readonly QuoteSub[], codes: ReadonlyMap<string, string>, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
 ): Promise<StreamSummary> {
   const events = new Map<string, number>();
   const fields = new Map<string, string[]>();
-  const matchedBy = new Map<string, number>();
-  const out: StreamSummary = { subscribed: {}, unsubscribed: {}, seconds, events: {}, fields: {}, matched: 0, matchedBy: {} };
-  const finish = (): StreamSummary => ({ ...out, events: Object.fromEntries(events), fields: Object.fromEntries(fields), matchedBy: Object.fromEntries(matchedBy) });
+  const byKey = new Map<string, Map<string, { count: number; fields: Map<string, string> }>>();
+  const out: StreamSummary = { subscribed: {}, unsubscribed: {}, seconds, events: {}, fields: {}, matched: 0, byKey: {} };
+  const finish = (): StreamSummary => ({
+    ...out, events: Object.fromEntries(events), fields: Object.fromEntries(fields),
+    byKey: Object.fromEntries([...byKey].map(([key, perEvent]) => [key, Object.fromEntries([...perEvent].map(([event, v]) => [event, { count: v.count, fields: [...v.fields.values()].sort() }]))])),
+  });
   if (skip) return { ...finish(), skipped: skip };
   tap((event) => {
     const name = isName(event.event) && (events.has(event.event) || events.size < MAX_EVENT_KINDS) ? event.event : 'other';
     events.set(name, (events.get(name) ?? 0) + 1);
     let value: unknown;
     try { value = JSON.parse(event.data); } catch { return; }
-    if (!fields.has(name)) fields.set(name, fieldsOf(value).fields);
+    const seen = fieldsOf(value).fields;
+    if (!fields.has(name)) fields.set(name, seen);
     const got = (value as { code?: unknown } | null)?.code;
-    if (typeof got === 'string' && codes.has(got)) { out.matched++; matchedBy.set(got, (matchedBy.get(got) ?? 0) + 1); }
+    const key = typeof got === 'string' ? codes.get(got) : undefined;
+    if (key === undefined) return;
+    out.matched++;
+    const perEvent = byKey.get(key) ?? byKey.set(key, new Map()).get(key)!;
+    const entry = perEvent.get(name) ?? perEvent.set(name, { count: 0, fields: new Map() }).get(name)!;
+    entry.count++;
+    for (const f of seen) {
+      const field = f.slice(0, f.indexOf(':'));
+      if (!entry.fields.has(field) && entry.fields.size < MAX_FIELDS) entry.fields.set(field, f);
+    }
   });
   const call = async (path: string, sub: QuoteSub): Promise<CallResult> => {
     try { return callResult(await client.post<unknown>(path, sub.body) as Got<unknown>); } catch { return { ok: false, error: { kind: 'exception' } }; }

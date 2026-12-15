@@ -87,10 +87,36 @@ test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數�
   assert.deepEqual(got, { ok: false, extra: [] });
 });
 
-test('事件的旗標：有沒有量、成交金額、試撮的欄位', () => {
-  assert.deepEqual(eventFlags({ tick_idx: ['amount: string', 'close: string', 'simtrade: boolean', 'total_amount: number'], other_ev: ['code: string', 'total_volume: number'] }), {
-    tick_idx: { volume: false, amount: true, simtrade: true },
-    other_ev: { volume: true, amount: false, simtrade: false },
+test('事件的旗標：照檔分開看出現過的欄位有沒有量、成交金額、試撮', () => {
+  assert.deepEqual(eventFlags({
+    TSE001: { tick_idx: { count: 2, fields: ['amount: string', 'close: string', 'total_amount: number'] } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'simtrade: boolean', 'total_volume: number'] } },
+  }), {
+    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: false } },
+    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: true } },
+  });
+});
+
+test('推播：同一種事件照檔分開數；別檔的欄位不算進來；同一檔的另一種代號寫法（TSE001）也算加權；欄位是這一檔出現過的合起來', async () => {
+  let listener: ((e: { event: string; data: string }) => void) | undefined;
+  const client = {
+    get: async (path: string) => ({ ok: true, value: path === '/openapi.json' ? {} : { contracts: [] } }) as Reply as never,
+    post: async (path: string) => ({ ok: true, value: path === '/api/v1/data/kbars' ? { datetime: [] } : { success: true } }) as Reply as never,
+  };
+  const got = await probeIndexes(client, (l) => { if (l) listener = l; }, '2026-12-15', 1, async () => {
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: 'ZZ9', volume: 1 }) });
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', amount: 1 }) });
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: 'TSE001', close: '1', simtrade: true }) });
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '101', total_volume: 1 }) });
+  });
+  assert.deepEqual([got.stream.events, got.stream.matched], [{ tick_idx: 4 }, 3]);
+  assert.deepEqual(got.stream.byKey, {
+    TSE001: { tick_idx: { count: 2, fields: ['amount: number', 'close: string', 'code: string', 'simtrade: boolean'] } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'total_volume: number'] } },
+  });
+  assert.deepEqual(got.stream.flags, {
+    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: true } },
+    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: false } },
   });
 });
 
