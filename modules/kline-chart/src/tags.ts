@@ -1,16 +1,16 @@
 // K 線圖右邊價格軸上的標籤（手機；電腦版第 4 段起電腦版也用；docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
 // - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
 // - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
-// - 點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
+// - 電腦版點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
 // - 觸發過的提醒（最近 7 天的紀錄）：那一根 K 棒上方一個重點色的小鈴鐺（哪一根由 bells.ts 算）。
 // 標籤是疊在圖上的 HTML（圖表的標籤只能整塊塗滿顏色）；位置跟著價格軸的比例，資料、縮放、捲動變了就在下一個畫面重放。
 // 手機（草稿 P10，使用者 2026-12-15）：平常圖上不畫橫線，要看時再點出來：
-// - 現價只留右邊的價格框，點一下畫出（再點收起）點狀橫線；用現價設提醒改由標題列的鈴鐺＋。
-// - 等待中的提醒在那個價位的高度、貼著價格軸左邊放一個空心的小鈴鐺（不蓋到現價框）：點了畫出那一條虛線，
-//   右邊價格軸出現提醒價、旁邊一個「改」（點價位框或「改」打開設定視窗），再點鈴鐺收起。觸發過的鈴鐺是實心的，分得開。
+// - 現價只留右邊的價格框，點一下畫出（再點收起）點狀橫線；設提醒改由標題列的鈴鐺＋，點右軸不設。
+// - 等待中的提醒在那個價位的高度、貼著價格軸左邊放一個空心的小鈴鐺（不蓋到現價框）：點了畫出那一條虛線、
+//   鈴鐺變實心、右邊價格軸出現提醒價（點價位框打開設定視窗），再點鈴鐺收起。
 // - 線點開後換股、換週期都保持開著，這台裝置記住（localStorage）。
-// - 畫面上看得到的這一段，最高那根 K 棒旁邊標一條短線＋最高價、最低那根標最低價（草稿 P10 第 8 項）；
-//   拖、縮放、新的一根都跟著重算；那根靠右邊時字放在左邊，不被價格軸切掉。
+// - 畫面上看得到的這一段，最高那根 K 棒上方寫最高價、最低那根下方寫最低價（草稿 P10 第 8 項，和右軸一樣的字、不畫線）；
+//   拖、縮放、新的一根都跟著重算；靠邊時字往內收，不被價格軸切掉。
 import { LineStyle } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 import { chartTime, formatPrice, shownLevel } from '@istock/sdk';
@@ -84,22 +84,24 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   };
   const hiMark = toggle ? extreme('kl-hl-high') : undefined;
   const loMark = toggle ? extreme('kl-hl-low') : undefined;
-  /** 看得到的這一段的最高、最低：標在那一根旁邊。 */
+  /** 每個標記上次量的字與大小：字沒變就不再量（量寬高會讓瀏覽器馬上排版，這段每筆成交、拖的每一格都會跑）。 */
+  const measured = new Map<HTMLElement, { text: string; font: string; w: number; h: number }>();
+  /** 看得到的這一段的最高、最低：標在那一根旁邊。只走看得到的那幾十根（candles.data() 會整串複製一份）。 */
   const drawExtremes = () => {
     if (!hiMark || !loMark) return;
     const range = chart.timeScale().getVisibleLogicalRange();
-    const data = candles.data() as readonly { high?: number; low?: number }[];
     hiMark.hidden = loMark.hidden = true;
-    if (!range || !data.length) return;
-    const from = Math.max(0, Math.ceil(range.from)), to = Math.min(data.length - 1, Math.floor(range.to));
-    let hi = -1, lo = -1;
+    if (!range) return;
+    const from = Math.max(0, Math.ceil(range.from)), to = Math.floor(range.to);
+    let hi: { i: number; v: number } | undefined, lo: { i: number; v: number } | undefined;
     for (let i = from; i <= to; i++) {
-      const b = data[i];
-      if (b?.high === undefined || b.low === undefined) continue;
-      if (hi < 0 || b.high > data[hi]!.high!) hi = i;
-      if (lo < 0 || b.low < data[lo]!.low!) lo = i;
+      const b = candles.dataByIndex(i) as { high?: number; low?: number } | null;
+      if (!b) { if (i > from) break; continue; }
+      if (b.high === undefined || b.low === undefined) continue;
+      if (!hi || b.high > hi.v) hi = { i, v: b.high };
+      if (!lo || b.low < lo.v) lo = { i, v: b.low };
     }
-    if (hi < 0 || lo < 0) return;
+    if (!hi || !lo) return;
     const width = chart.paneSize(0).width, height = chart.paneSize(0).height;
     // 字和右邊價格軸一樣（圖表的字型與字級）；最高價寫在那根 K 棒上方、最低價寫在下方，置中對齊那根 K 棒，碰到邊就往內收
     const fontSize = `${chart.options().layout.fontSize}px`;
@@ -107,15 +109,21 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       const x = chart.timeScale().logicalToCoordinate(i as never);
       const y = candles.priceToCoordinate(price);
       if (x === null || y === null || y < 0 || y > height) return;
-      mark.textContent = formatPrice(Math.round(price * scale()), deps.decimals());
-      mark.style.fontSize = fontSize;
+      const text = formatPrice(Math.round(price * scale()), deps.decimals());
       mark.hidden = false;
-      const w = mark.offsetWidth, h = mark.offsetHeight;
-      mark.style.left = `${Math.round(Math.min(Math.max(0, x - w / 2), width - w))}px`;
-      mark.style.top = `${Math.round(below ? Math.min(y + 2, height - h) : Math.max(0, y - h - 2))}px`;
+      let m = measured.get(mark);
+      if (!m || m.text !== text || m.font !== fontSize) {
+        mark.textContent = text;
+        mark.style.fontSize = fontSize;
+        m = { text, font: fontSize, w: mark.offsetWidth, h: mark.offsetHeight };
+        // 藏在沒顯示的分頁裡量到 0：不記，下次再量
+        if (m.w > 0) measured.set(mark, m);
+      }
+      mark.style.left = `${Math.round(Math.min(Math.max(0, x - m.w / 2), width - m.w))}px`;
+      mark.style.top = `${Math.round(below ? Math.min(y + 2, height - m.h) : Math.max(0, y - m.h - 2))}px`;
     };
-    put(hiMark, hi, data[hi]!.high!, false);
-    put(loMark, lo, data[lo]!.low!, true);
+    put(hiMark, hi.i, hi.v, false);
+    put(loMark, lo.i, lo.v, true);
   };
   let frame = 0;
 
@@ -275,7 +283,8 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     const last = id ? context.data.quote(id)?.last : undefined;
     if (id) context.alerts.openEditor(id, undefined, last);
   });
-  // 點右軸：用那個位置的價格設提醒。電腦版可以拖右軸縮放價格，拖完放開也會有 click：按下到放開移動超過 4 px 的不算點
+  // 點右軸（只有電腦版）：用那個位置的價格設提醒。電腦版可以拖右軸縮放價格，拖完放開也會有 click：按下到放開移動超過 4 px 的不算點。
+  // 手機不設（草稿 P10）：右軸上的現價框、提醒價位框各自點，設新的提醒從標題列的鈴鐺；提醒價位框平常藏著，點那個位置不該開一條新的
   let down: { x: number; y: number } | undefined;
   const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
   const onAxis = (e: MouseEvent) => {
@@ -295,7 +304,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   holder.addEventListener('pointerdown', onDown, true);
   // 圖上拖完、滾輪、雙擊之後價格與高度的對應可能變了（價格軸雖然不能拖，保險起見）：下一個畫面重放標籤
   for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.addEventListener(type, update, { passive: true });
-  holder.addEventListener('click', onAxis);
+  if (!toggle) holder.addEventListener('click', onAxis);
   const offAlerts = context.alerts.onChange(update);
   const onRange = () => update();
   chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
