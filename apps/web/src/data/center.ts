@@ -406,8 +406,8 @@ export class DataCenter implements DeviceData {
 
   /**
    * 拿一次整份清單，這一輪 💡 最多 3 次 HTTP：拿的期間又收到伺服器推的變動，這一份可能比較舊，丟掉馬上再拿（審查 m5）；
-   * 失敗了而連線還在（伺服器在、只是這個請求沒成功）就 3 秒後再拿（PR #234 獨立查核 6）。拿的途中重新連上了：這一份是舊連線的，
-   * 不用（新的連線連上時已經排了一次）。停下來之後不再拿、拿回來也不用。
+   * 拿的途中重新連上了，這一份是舊連線的，也馬上再拿（等這一輪的呼叫端拿到的是新連線的清單；PR #234 第 5 輪）。
+   * 失敗了就結束這一輪（不佔著佇列等，#retryWatchlistLater）。停下來之後拿回來的不用。
    */
   async #syncWatchlistOnce(): Promise<void> {
     for (let attempt = 0; ; attempt++) {
@@ -417,21 +417,39 @@ export class DataCenter implements DeviceData {
       try {
         list = await api.watchlist();
       } catch (error) {
-        if (attempt >= 2 || this.#stopped || !this.#connection.open || opens !== this.#opens) throw error;
-        await new Promise((resolve) => setTimeout(resolve, FIRST_WATCHLIST_RETRY_MS));
-        if (this.#stopped || opens !== this.#opens) return;
-        continue;
+        this.#retryWatchlistLater();
+        throw error;
       }
-      if (this.#stopped || opens !== this.#opens) return;
-      const clean = seen === this.#watchlistPushes;
+      if (this.#stopped) return;
+      const clean = seen === this.#watchlistPushes && opens === this.#opens;
       if (!clean && attempt < 2) continue;
+      if (opens !== this.#opens) return;
       this.#watchlistAppliedSeq++;
       this.#watchlistResync = !clean;
+      this.#watchlistFailures = 0;
       this.#validatedAt = Date.now();
       this.#watchlist = list;
       this.#watchlistChanged();
       return;
     }
+  }
+
+  /** 連續失敗、排了再拿的次數（成功或重新連上時歸零）。 */
+  #watchlistFailures = 0;
+
+  /**
+   * 拿整份清單失敗了，而手上的還不能當基準、連線還在（伺服器在，只是這個請求沒成功）：💡 3 秒後再排一次，連續失敗最多再排 2 次
+   * （推播只改有變的群組，不重拿的話缺的群組一直補不齊；PR #234 獨立查核 6）。等的時候不佔著佇列，使用者的指令之後的重拿不用排在後面
+   * （第 5 輪）；等完再看停下來、斷線、重新連上（連上時會自己拿）或已經拿到了。
+   */
+  #retryWatchlistLater(): void {
+    if (!this.#watchlistResync || this.#stopped || !this.#connection.open || this.#watchlistFailures >= 2) return;
+    this.#watchlistFailures++;
+    const opens = this.#opens;
+    setTimeout(() => {
+      if (this.#stopped || !this.#connection.open || opens !== this.#opens || !this.#watchlistResync) return;
+      void this.#loadWatchlist().catch(() => undefined);
+    }, FIRST_WATCHLIST_RETRY_MS);
   }
 
   /**
@@ -518,6 +536,7 @@ export class DataCenter implements DeviceData {
     this.userSettings.resend();
     // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
     this.#opens++;
+    this.#watchlistFailures = 0;
     this.#openLoads = this.#loadAll();
     this.#firstOpen?.(true);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
