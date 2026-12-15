@@ -256,9 +256,8 @@ export class DataCenter implements DeviceData {
   #firstOpen: ((opened: boolean) => void) | undefined;
   /** 連上過幾次（重試等到一半又重新連上時用）。 */
   #opens = 0;
-  /** 下一次連上時完成（#unlessReopened）。 */
-  #reopen: () => void = () => undefined;
-  #reopened = new Promise<void>((resolve) => { this.#reopen = resolve; });
+  /** 下一次連上時要叫的（#unlessReopened 還在等的請求；請求自己結束時就拿掉，不留著回應）。 */
+  readonly #reopenListeners = new Set<() => void>();
 
   /**
    * 等一個請求，但途中重新連上了就不等（回 REOPENED）：斷線前送出的請求可能卡到逾時，同時只拿一份的佇列不讓它擋住新連線的那一次
@@ -266,7 +265,12 @@ export class DataCenter implements DeviceData {
    */
   #unlessReopened<T>(request: Promise<T>): Promise<T | typeof REOPENED> {
     request.catch(() => undefined);
-    return Promise.race([request, this.#reopened.then((): typeof REOPENED => REOPENED)]);
+    return new Promise<T | typeof REOPENED>((resolve, reject) => {
+      const reopened = () => resolve(REOPENED);
+      this.#reopenListeners.add(reopened);
+      // 請求先結束：馬上拿掉監聽，盤中一直連著也不會累積（第 7 輪）
+      void request.then(resolve, reject).finally(() => this.#reopenListeners.delete(reopened));
+    });
   }
   /** 最近一次連上時拿的自選股、快照、提醒、設定。 */
   #openLoads: Promise<unknown> = Promise.resolve();
@@ -444,6 +448,7 @@ export class DataCenter implements DeviceData {
       if (opens !== this.#opens) return;
       this.#watchlistAppliedSeq++;
       this.#watchlistResync = !clean;
+      this.#watchlistNeedsSync = false;
       this.#watchlistFailures = 0;
       this.#validatedAt = Date.now();
       this.#watchlist = list;
@@ -454,18 +459,20 @@ export class DataCenter implements DeviceData {
 
   /** 連續失敗、排了再拿的次數（成功或重新連上時歸零）。 */
   #watchlistFailures = 0;
+  /** 連上之後還沒拿到這次連線的整份清單（斷線期間的變動還沒補上）。 */
+  #watchlistNeedsSync = false;
 
   /**
-   * 拿整份清單失敗了，而手上的還不能當基準、連線還在（伺服器在，只是這個請求沒成功）：💡 3 秒後再排一次，連續失敗最多再排 2 次
+   * 拿整份清單失敗了，而手上的還不能當基準（或這次連線的整份還沒拿到）、連線還在（伺服器在，只是這個請求沒成功）：💡 3 秒後再排一次，連續失敗最多再排 2 次
    * （推播只改有變的群組，不重拿的話缺的群組一直補不齊；PR #234 獨立查核 6）。等的時候不佔著佇列，使用者的指令之後的重拿不用排在後面
    * （第 5 輪）；等完再看停下來、斷線、重新連上（連上時會自己拿）或已經拿到了。
    */
   #retryWatchlistLater(): void {
-    if (!this.#watchlistResync || this.#stopped || !this.#connection.open || this.#watchlistFailures >= 2) return;
+    if (!(this.#watchlistResync || this.#watchlistNeedsSync) || this.#stopped || !this.#connection.open || this.#watchlistFailures >= 2) return;
     this.#watchlistFailures++;
     const opens = this.#opens;
     setTimeout(() => {
-      if (this.#stopped || !this.#connection.open || opens !== this.#opens || !this.#watchlistResync) return;
+      if (this.#stopped || !this.#connection.open || opens !== this.#opens || !(this.#watchlistResync || this.#watchlistNeedsSync)) return;
       void this.#loadWatchlist().catch(() => undefined);
     }, FIRST_WATCHLIST_RETRY_MS);
   }
@@ -555,11 +562,13 @@ export class DataCenter implements DeviceData {
     this.userSettings.resend();
     // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
     this.#opens++;
-    this.#reopen();
-    this.#reopened = new Promise<void>((resolve) => { this.#reopen = resolve; });
+    const reopened = [...this.#reopenListeners];
+    this.#reopenListeners.clear();
+    for (const fn of reopened) fn();
     this.#watchlistFailures = 0;
-    // 斷線期間別台改的群組推播補不回來：拿到這次連線的整份之前，手上的不當基準（推播一到就重拿整份、失敗了照樣 3 秒後再拿；第 6 輪）
-    this.#watchlistResync = true;
+    // 斷線期間別台改的群組推播補不回來：這次連線的整份拿到之前，失敗了照樣 3 秒後再拿（第 6 輪）。推播照常接在手上的那一份
+    // （不當成不能當基準：不然指令成功的回覆會讓剛移除的股票從舊清單回到畫面；第 7 輪）
+    this.#watchlistNeedsSync = true;
     this.#openLoads = this.#loadAll();
     this.#firstOpen?.(true);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
