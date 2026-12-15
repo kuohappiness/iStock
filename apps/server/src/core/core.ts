@@ -65,8 +65,9 @@ const STOP_WAIT_MS = 5_000;
 const INSTRUMENTS_RETRY_MS = 30_000;
 const INSTRUMENTS_RETRY_MAX_MS = 300_000;
 /**
- * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：一直登入著的 shioaji 每天 💡 08:12～08:30 才換，〈平台事實〉）：
- * 前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止（一天最多十幾次，每次照清單的流量記帳）。
+ * 清單有了、當天的參考價還沒有（換日時來源的商品資料還是前一天的：一直登入著的 shioaji 不會自己換，重新登入才拿得到，〈平台事實〉）：
+ * 換日時請轉接器重新登入一次（relogin，一天一次），再前 REFERENCES_FAST_TRIES 次每 10 分鐘再查，之後每 30 分鐘，到收盤為止
+ * （一天最多十幾次，每次照清單的流量記帳）。
  */
 const REFERENCES_RETRY_MS = 10 * 60_000;
 const REFERENCES_SLOW_RETRY_MS = 30 * 60_000;
@@ -578,6 +579,17 @@ export function createCore(options: CoreOptions): Core {
   };
 
   /**
+   * 換日時參考價還是前一天的：請轉接器重新登入一次（換日時叫，一天一次；開機那一次剛登入，不叫）。重新登入要一點時間，
+   * 照常等 10 分鐘的那一次再查。
+   */
+  const askRelogin = (day: TradingDay) => {
+    if (!referencesPending || !adapter.relogin) return;
+    let requested = false;
+    try { requested = adapter.relogin(); } catch (error) { log?.error('core.references-relogin-failed', error); }
+    log?.warn('core.references-relogin', { tradingDay: day, requested });
+  };
+
+  /**
    * 再查一次今天的參考價。拿到了：補上快照的參考價（已經收到的成交不動）、到價提醒照今天的參考價換算、
    * 告訴連著的裝置重拿清單與快照，再看除權息。還是沒有：排下一次，下一次已經過了收盤就不再查（status 看得到）。
    */
@@ -706,6 +718,8 @@ export function createCore(options: CoreOptions): Core {
     }
     await loadInstruments(day);
     noteReferences(day);
+    // 開機那一次來源剛登入，重新登入也拿不到更新的。
+    if (!first) askRelogin(day);
     await detectActions(day, previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());

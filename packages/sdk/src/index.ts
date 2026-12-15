@@ -91,6 +91,12 @@ export interface Adapter {
    * 不回結果：核心等到真的收到資料才當成恢復。沒寫的轉接器照樣被標成重連中，只是不會自己重連。
    */
   recover?(request: RecoverRequest): void;
+  /**
+   * 選用：換日後來源給的參考價還是前一天的時（一直登入著的 shioaji 不會自己換商品資料，docs/tasks/skeleton.md〈平台事實〉），
+   * 核心請轉接器重新登入一次，一天最多一次。回 true 是重新登入了（核心照常隔一段時間再查）；回 false 是這次不做
+   * （程式沒在跑、重啟的上限或間隔）。不能丟錯，丟了核心也只記一筆 log。
+   */
+  relogin?(): boolean;
 }
 
 /** 核心判定行情停了的證據：missed 是快照的成交量變大、串流卻沒送來；unreachable 是連續查不到快照。 */
