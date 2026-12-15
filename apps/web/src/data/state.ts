@@ -65,11 +65,13 @@ export interface QuoteState {
   streamed: boolean;
   trial: boolean;
   book: Book | undefined;
+  /** 開 App 先畫的、上次存在裝置上的那一份（boot.ts）：不算即時；伺服器的快照一到就整份換掉，不比時間新舊。 */
+  cached: boolean;
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
   instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
-  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined,
+  dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false,
 });
 
 /**
@@ -80,9 +82,9 @@ export function freshSnapshot(subscribed: StreamPosition | undefined, generation
   return !(subscribed && seq !== undefined && subscribed.generation === generation && seq <= subscribed.seq);
 }
 
-/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補）。回傳有沒有改。 */
+/** 寫進一份快照；比手上的資料舊就不用（參考價例外：手上沒有才補；手上是開 App 先畫的那一份時一律換掉）。回傳有沒有改。 */
 export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
-  if (q.dataTs !== undefined && s.ts < q.dataTs) {
+  if (!q.cached && q.dataTs !== undefined && s.ts < q.dataTs) {
     if (q.referencePrice === undefined) { q.referencePrice = s.referencePrice; return true; }
     return false;
   }
@@ -97,6 +99,7 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.dataTs = s.ts;
   q.fromSnapshot = true;
   q.trial = false;
+  q.cached = false;
   return true;
 }
 

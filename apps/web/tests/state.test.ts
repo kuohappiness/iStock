@@ -186,3 +186,12 @@ test('報價帶著漲停、跌停價（手機今日走勢圖左邊的價格軸�
   const etf = toQuote(q, { name: 'x', priceDecimals: 2, kind: 'etf', tickRule: 'tw-etf' }, true, true);
   assert.deepEqual([etf.limitUp, etf.limitDown], [undefined, undefined]);
 });
+
+test('加快打開 App：先畫的那一份（上次存的）不算即時；伺服器的快照一到就整份換掉，比它舊也換；成交不會讓它變成即時', () => {
+  const q = { ...emptyQuote(ID), referencePrice: 10000, last: 10500, close: 10500, day: '2026-12-01', open: 10000, high: 10600, low: 9900, volume: 900, dataTs: at('10:30:00'), cached: true };
+  applyTrade(q, trade(at('10:31:00'), 10550));
+  assert.equal(q.cached, true, '成交只改價量，還是上次存的那一份');
+  assert.equal(applySnapshot(q, snapshot(at('10:05:00'), 10200)), true, '伺服器的快照比上次存的舊也換掉');
+  assert.deepEqual([q.last, q.high, q.volume, q.dataTs, q.cached], [10200, 10100, 500, at('10:05:00'), false]);
+  assert.equal(applySnapshot(q, snapshot(at('10:04:00'), 10100)), false, '換掉之後照以前：比手上舊的不用');
+});

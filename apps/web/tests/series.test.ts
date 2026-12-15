@@ -47,6 +47,8 @@ test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, close: undefined }), undefined);
   // 報價還是昨天的（換日之後、新的一天的快照或成交到之前）：不組今天的（第二輪審查 R2-M2）
   assert.equal(formingDaily(ID, '2026-12-02', quote), undefined);
+  // 開 App 先畫的那一份（上次存的，docs/tasks/fast-open.md）：不拿來組今天的
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, cached: true }), undefined);
   const history = [daily('2026-11-27', 90), daily('2026-11-30', 95)];
   assert.deepEqual(withForming(history, forming).map((b) => b.close), [90, 95, 105]);
   assert.deepEqual(withForming([...history, daily('2026-12-01', 104)], forming).map((b) => b.close), [90, 95, 104]);

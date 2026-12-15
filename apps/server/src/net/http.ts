@@ -21,6 +21,8 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { promisify } from 'node:util';
+import { gzip as gzipCallback } from 'node:zlib';
 import { encodeSnapshots } from '@istock/model';
 import type { AlertsResponse, InstrumentId, Micros } from '@istock/model';
 import type { Core } from '../core/core.ts';
@@ -38,6 +40,23 @@ import { CLOSE, handshakeResponse, isWebSocketRequest, WebSocketConnection } fro
 
 /** 資料回應的主體一次交出去多少（💡）。 */
 export const BODY_CHUNK_BYTES = 64 * 1024;
+/**
+ * 💡 比這個大、裝置說收得了 gzip 的回應才壓縮（商品清單、全市場快照：一次幾百 KB，經私人網路連回來的手機開 App 時最花時間的就是下載它們；
+ * docs/tasks/fast-open.md）。內容沒有金鑰、也不夾帶請求裡的字，壓縮不會洩漏什麼（BREACH 要兩者都有）。
+ */
+export const COMPRESS_MIN_BYTES = 8 * 1024;
+const gzip = promisify(gzipCallback);
+
+/** Accept-Encoding 有 gzip（而且不是 q=0）。 */
+export function acceptsGzip(header: string | string[] | undefined): boolean {
+  const value = Array.isArray(header) ? header.join(',') : header ?? '';
+  return value.split(',').some((part) => {
+    const [name, ...params] = part.split(';').map((x) => x.trim().toLowerCase());
+    if (name !== 'gzip') return false;
+    const q = params.find((x) => x.startsWith('q='));
+    return q === undefined || Number(q.slice(2)) > 0;
+  });
+}
 /** 每個回應都帶的安全標頭（4-12）。 */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'",
@@ -276,11 +295,25 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
     }
   };
 
-  const binary = (req: IncomingMessage, res: ServerResponse, bytes: Uint8Array, deviceId: string, extra: Record<string, string>) => {
+  /** 送一整份（全市場快照、商品清單）：大的、裝置收得了 gzip 就壓縮（COMPRESS_MIN_BYTES）。 */
+  const binary = async (req: IncomingMessage, res: ServerResponse, bytes: Uint8Array, deviceId: string, extra: Record<string, string>, type = 'application/octet-stream') => {
     inflight.set(res, deviceId);
     res.on('close', () => inflight.delete(res));
-    res.writeHead(200, { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.byteLength) });
-    sendBody(res, req.method === 'HEAD' ? undefined : bytes).catch((error: unknown) => { log?.error('http.send-failed', error); res.destroy(); });
+    let body = bytes;
+    const headers: Record<string, string> = { ...SECURITY_HEADERS, ...NO_STORE, ...extra, 'Content-Type': type, Vary: 'Accept-Encoding' };
+    try {
+      if (bytes.byteLength >= COMPRESS_MIN_BYTES && acceptsGzip(req.headers['accept-encoding'])) {
+        body = await gzip(bytes);
+        headers['Content-Encoding'] = 'gzip';
+      }
+    } catch (error) {
+      log?.error('http.compress-failed', error);
+      body = bytes;
+    }
+    // 壓縮的這段時間裡被撤銷（切斷了）：不送
+    if (res.destroyed) return;
+    res.writeHead(200, { ...headers, 'Content-Length': String(body.byteLength) });
+    sendBody(res, req.method === 'HEAD' ? undefined : body).catch((error: unknown) => { log?.error('http.send-failed', error); res.destroy(); });
   };
 
   /**
@@ -324,7 +357,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       case 'snapshot': {
         // 最近一次刷新成功的時段：裝置判斷只有快照的那幾檔是不是太舊（5a 第 2 點）。
         const at = core.snapshots.refreshedAt;
-        binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, at === undefined ? extra : { ...extra, 'X-Istock-Refreshed-At': String(at) });
+        await binary(req, res, encodeSnapshots(core.snapshots.all()), deviceId, at === undefined ? extra : { ...extra, 'X-Istock-Refreshed-At': String(at) });
         return;
       }
       case 'snapshot-one': {
@@ -333,7 +366,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
         try { id = decodeURIComponent(path.slice('/api/snapshot/'.length)); } catch { plain(res, 400, extra); return; }
         const one = isValidInstrument(id) ? core.snapshots.get(id) : undefined;
         if (!one) { plain(res, 404, extra); return; }
-        binary(req, res, encodeSnapshots([one]), deviceId, extra);
+        await binary(req, res, encodeSnapshots([one]), deviceId, extra);
         return;
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
@@ -346,7 +379,7 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       case 'instruments': {
         // 商品清單（名稱、小數位數）：網頁 App 開的時候拿一次，換日時再拿（5a）。
         const instruments = core.instrumentList().map((i) => ({ instrument: i.instrument, symbol: i.symbol, name: i.name, kind: i.kind, priceDecimals: i.priceDecimals, tickRule: i.tickRule }));
-        json(res, 200, { tradingDay: core.tradingDay ?? null, instruments }, extra);
+        await binary(req, res, Buffer.from(JSON.stringify({ tradingDay: core.tradingDay ?? null, instruments })), deviceId, extra, 'application/json; charset=utf-8');
         return;
       }
       case 'actions': {

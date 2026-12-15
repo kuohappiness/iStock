@@ -19,6 +19,8 @@ import { PendingDeletes } from './pending-delete.ts';
 import { takeReceipts } from './receipts.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
+import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
+import type { BootState } from './boot.ts';
 import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
@@ -38,6 +40,10 @@ export const VIEWED_DWELL_MS = 2000;
 export const PRELOAD_SUBSCRIBED = 2;
 /** 一則訂閱的訊息最多幾檔（伺服器的 SessionLimits.maxInstruments）：自選股分批送。 */
 export const SUBSCRIBE_CHUNK = 200;
+/** 💡 開 App 時 WebSocket 等這麼久（毫秒）還沒連上，自選股、快照、提醒、設定先用 HTTP 拿（連得上 HTTP、連不上 WebSocket 的網路也看得到快照）。 */
+export const FIRST_OPEN_WAIT_MS = 2_000;
+/** 💡 在前景時每隔這麼久（毫秒）把開 App 先畫的那一份存一次（切到背景、離開這一頁時也存）。 */
+export const BOOT_SAVE_MS = 60_000;
 
 interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: TradingDay }
 /** from：向伺服器拿的起點（含），比它早的不在手上。 */
@@ -185,30 +191,110 @@ export class DataCenter implements DeviceData {
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
-      onClose: () => this.#setState({ device: 'closed' }),
+      onClose: () => { this.#setState({ device: 'closed' }); this.#firstOpen?.(false); },
       onIncompatible: options.onIncompatible,
     }, () => performance.now());
     document.addEventListener('visibilitychange', () => {
       // 在背景時告訴伺服器沒在看（即時名額讓給別台正在看的群組）；切回來時再告訴它（自選股第 2 段）
       this.#syncWatchlistStreams();
-      if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); this.#disarmViewed(); return; }
+      if (document.visibilityState === 'hidden') { this.fromBackground = true; this.flushGroupDeletes(); this.#disarmViewed(); void this.saveBoot(); return; }
       for (const id of this.#wants.viewing) this.#armViewed(id);
       if (this.#pendingSnapshot) void this.#reloadSnapshots();
       // 從背景切回來：連線可能一直沒斷（沒觸發重拿），背景時觸發的提醒要馬上看得到（第一批 4d 第 3 點）。
       void this.alerts.load().catch(() => undefined);
     });
     // 關掉分頁、離開這一頁：等著刪除的群組、移除的股票現在送（送不送得出去看瀏覽器；沒送出去的還在，往安全的那邊錯）
-    window.addEventListener('pagehide', () => this.flushGroupDeletes());
+    window.addEventListener('pagehide', () => { this.flushGroupDeletes(); void this.saveBoot(); });
+    setInterval(() => { if (document.visibilityState === 'visible') void this.saveBoot(); }, BOOT_SAVE_MS);
     // 只有快照的那幾檔會隨時間變舊：💡 每 30 秒重新判斷一次（畫面上是灰的或不是）。
     setInterval(() => { for (const id of this.#quotes.keys()) this.#dirty.add(id); this.#schedule(); }, 30_000);
   }
 
   // ---- 開始 ----
 
-  /** 拿商品清單、自選股與快照，再連 WebSocket。連不上時照樣回來（畫面顯示連不上）。 */
+  /**
+   * 開 App（docs/tasks/fast-open.md）：先畫上次存在裝置上的那一份，同時連 WebSocket、拿商品清單；連上時（#onOpen）拿自選股、快照、
+   * 提醒與設定（以前先用 HTTP 拿一次、連上又拿一次，全市場快照開一次 App 下載兩次）。WebSocket FIRST_OPEN_WAIT_MS 還沒連上、
+   * 或還沒連上就關了，這幾樣先用 HTTP 拿。這些都拿到了（或失敗了）才回來；連不上時照樣回來（畫面顯示連不上）。
+   */
   async start(): Promise<void> {
-    await Promise.allSettled([this.#loadInstruments(), this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
+    await this.#hydrate();
+    let firstOpen!: (opened: boolean) => void;
+    const opened = new Promise<boolean>((resolve) => { firstOpen = resolve; });
+    this.#firstOpen = firstOpen;
+    const timer = setTimeout(() => firstOpen(false), FIRST_OPEN_WAIT_MS);
     this.#connection.start();
+    // 先接上處理：等連線的這段時間裡失敗（連不上）不算沒人處理的錯誤
+    const instruments = this.#ensureInstruments().catch(() => undefined);
+    const loads = (await opened) ? this.#openLoads : this.#loadAll();
+    clearTimeout(timer);
+    this.#firstOpen = undefined;
+    await Promise.allSettled([instruments, loads]);
+    this.#dayKnown();
+    void this.saveBoot();
+  }
+
+  /**
+   * 知道交易日了（或開 App 該拿的都拿過了，伺服器還是沒說）。開 App 先畫的那幾列這時還不知道今天是哪一天：走勢簡圖等這個再拿今天的
+   * 1 分 K（不然用裝置的日期猜、連上之後又要重拿一次，和全市場快照搶頻寬）。
+   */
+  #resolveDay!: () => void;
+  readonly #dayReady = new Promise<void>((resolve) => { this.#resolveDay = resolve; });
+  #dayResolved = false;
+  #dayKnown(): void { this.#dayResolved = true; this.#resolveDay(); }
+
+  /** 第一次連上之前（start 在等）：連上或連不上時叫。 */
+  #firstOpen: ((opened: boolean) => void) | undefined;
+  /** 最近一次連上時拿的自選股、快照、提醒、設定。 */
+  #openLoads: Promise<unknown> = Promise.resolve();
+
+  #loadAll(): Promise<unknown> {
+    return Promise.allSettled([this.#loadWatchlist(), this.#reloadSnapshots(), this.alerts.load(), this.#loadSettings()]);
+  }
+
+  // ---- 開 App 先畫的那一份（boot.ts） ----
+
+  #bootSaving = false;
+
+  /** 讀上次存的那一份，先畫：自選股、那幾檔的股名、最後報價（標成上次存的，不算即時）。讀不到、看不懂就什麼都不做。 */
+  async #hydrate(): Promise<void> {
+    const cache = this.#options.cache;
+    if (!cache || this.bypassCache) return;
+    const boot = parseBoot(await cache.boot().catch(() => undefined));
+    if (!boot) return;
+    // 讀的這段時間裡伺服器的資料已經到了（不會，但保險）：不蓋掉
+    if (this.#watchlistAppliedSeq === 0 && this.#watchlist.groups.length === 0) {
+      this.#watchlist = boot.watchlist;
+      this.#watchlistChanged();
+    }
+    if (this.#info.size === 0) for (const info of boot.infos) this.#info.set(info.instrument, info);
+    for (const saved of boot.quotes) {
+      if (this.#quotes.has(saved.instrument)) continue;
+      this.#quotes.set(saved.instrument, { ...emptyQuote(saved.instrument), ...saved, cached: true });
+      this.#dirty.add(saved.instrument);
+    }
+    this.#schedule();
+  }
+
+  /** 存開 App 先畫的那一份（切到背景、離開這一頁、在前景每 BOOT_SAVE_MS）。 */
+  async saveBoot(): Promise<void> {
+    const cache = this.#options.cache;
+    // 伺服器的自選股拿到過才存（還沒拿到之前存的話，存回去的是剛讀出來的那一份，或是空的）
+    if (!cache || this.#watchlistAppliedSeq === 0 || this.#bootSaving || this.#stopped) return;
+    this.#bootSaving = true;
+    try {
+      const ids = bootIds(this.#wants.viewing, this.#shown?.ids ?? [], this.#watchlistIds, this.#wants.recent);
+      const state: BootState = {
+        v: BOOT_VERSION,
+        savedAt: Date.now(),
+        watchlist: this.#watchlist,
+        infos: ids.flatMap((id) => { const info = this.#info.get(id); return info ? [info] : []; }),
+        quotes: ids.flatMap((id) => { const q = this.#quotes.get(id); return q && q.dataTs !== undefined ? [bootQuote(q)] : []; }),
+      };
+      await cache.putBoot(state);
+    } catch { /* 存不進去：下次開 App 照以前等網路 */ } finally {
+      this.#bootSaving = false;
+    }
   }
 
   get tradingDay(): TradingDay | undefined { return this.#tradingDay; }
@@ -244,8 +330,20 @@ export class DataCenter implements DeviceData {
     };
   }
 
+  /** 商品清單拿到過（開 App 先畫的那幾檔股名不算）。 */
+  #instrumentsLoaded = false;
+  #instrumentsLoading: Promise<void> | undefined;
+
+  /** 還沒拿到過、也不在拿：拿一次（同時要的共用一個請求）。 */
+  #ensureInstruments(): Promise<void> {
+    if (this.#instrumentsLoaded) return Promise.resolve();
+    this.#instrumentsLoading ??= this.#loadInstruments().finally(() => { this.#instrumentsLoading = undefined; });
+    return this.#instrumentsLoading;
+  }
+
   async #loadInstruments(): Promise<void> {
     const res = await api.instruments();
+    this.#instrumentsLoaded = true;
     if (res.tradingDay) this.#advanceDay(res.tradingDay);
     this.#info.clear();
     this.#bySymbol.clear();
@@ -298,6 +396,8 @@ export class DataCenter implements DeviceData {
     const { snapshots, refreshedAt } = await api.snapshots();
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
     for (const s of snapshots) this.#applySnapshot(s, false);
+    // 伺服器的整份到了：開 App 先畫、伺服器沒有的（例如下市了）不再畫
+    for (const [id, q] of this.#quotes) if (q.cached) { this.#quotes.delete(id); this.#dirty.add(id); }
     this.#schedule();
   }
 
@@ -358,13 +458,11 @@ export class DataCenter implements DeviceData {
     // 新的連線在伺服器那邊是「沒在看」：沒在看的話不用送
     this.#viewingSent = '';
     this.#syncWatchlistStreams();
-    void this.#loadWatchlist().catch(() => undefined);
     // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
     this.userSettings.resend();
-    void this.#loadSettings();
-    void this.#reloadSnapshots().catch(() => undefined);
-    // 斷線期間的觸發與改動沒收到：重拿一份提醒（第一批 4d）。
-    void this.alerts.load().catch(() => undefined);
+    // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
+    this.#openLoads = this.#loadAll();
+    this.#firstOpen?.(true);
     // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
     this.#minuteEpoch++;
@@ -388,7 +486,7 @@ export class DataCenter implements DeviceData {
     if (before !== undefined && day <= before) return false;
     this.#tradingDay = day;
     this.alerts.setTradingDay(day);
-    if (before === undefined) return false;
+    if (before === undefined) { this.#dayKnown(); return false; }
     this.#minuteEpoch++;
     for (const [id, memory] of this.#minute) this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
     this.#minute.clear();
@@ -421,7 +519,8 @@ export class DataCenter implements DeviceData {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
           // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。
           const changed = m.tradingDay ? this.#advanceDay(m.tradingDay) : false;
-          if (changed || this.#info.size === 0) void this.#loadInstruments().catch(() => undefined);
+          if (changed) void this.#loadInstruments().catch(() => undefined);
+          else void this.#ensureInstruments().catch(() => undefined);
           if (changed) void this.#reloadSnapshots().catch(() => undefined);
         }
         this.#setState({ device: 'open', source: m.source, market: m.market });
@@ -1026,7 +1125,8 @@ export class DataCenter implements DeviceData {
     const q = this.#quotes.get(id);
     if (!q) return undefined;
     const subscribed = this.#live.has(id);
-    const live = isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
+    // 開 App 先畫的那一份（上次存的）不算即時：畫成灰的，和斷線時一樣
+    const live = !q.cached && isLive(this.#state, { instrument: id, subscribed, dataTs: q.dataTs, refreshedAt: this.#refreshedAt, now: this.now() });
     return toQuote(q, this.#info.get(id), live, subscribed, this.#realtime(id, subscribed));
   }
 
@@ -1115,6 +1215,7 @@ export class DataCenter implements DeviceData {
    * 同一檔、同一個交易日同時要的共用一個請求；拿到的放著 💡 60 秒（捲回來不再拿），之後的價格由畫面自己用 quote() 接。
    */
   intraday(id: InstrumentId): Promise<Bar[]> {
+    if (this.#tradingDay === undefined && !this.#dayResolved) return this.#dayReady.then(() => this.intraday(id));
     const today = this.#tradingDay ?? localParts(this.now(), parseInstrumentId(id).venue).day;
     const onlyToday = (bars: readonly Bar[]) => bars.filter((b) => b.tradingDay === today);
     const memory = this.#minute.get(id);

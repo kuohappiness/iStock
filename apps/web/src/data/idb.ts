@@ -3,8 +3,10 @@
 // - 資料庫的名稱帶這台裝置配對的 id：換了配對就是另一份（舊的那份在配對時刪掉）。
 // - 有效期限（D-004 第 6 點）：💡 14 天沒有通過伺服器的驗證，開 App 時清掉全部快取；收到 401 時馬上清掉。
 // - 日 K 存成第 4 段的二進位（和 /api/bars 回的一樣），不存還原後的價格（畫的時候才算）。
+// - 開 App 先畫的那一份（boot.ts）放在 meta 的 boot：上次的自選股、股名、最後報價；和日 K 一起過期、撤銷時一起刪。
 import { decodeBars } from '@istock/sdk';
 import type { Bar, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
+import type { BootState } from './boot.ts';
 
 export const RECENT_LIMIT = 50;
 export const UNUSED_DAYS = 7;
@@ -69,6 +71,18 @@ export class Cache {
   async validated(now: number): Promise<void> {
     const tx = this.#db.transaction('meta', 'readwrite');
     tx.objectStore('meta').put(now, 'validatedAt');
+    await done(tx);
+  }
+
+  /** 開 App 先畫的那一份（沒有、或讀不懂時是 undefined）。 */
+  async boot(): Promise<unknown> {
+    const tx = this.#db.transaction('meta', 'readonly');
+    return await promised(tx.objectStore('meta').get('boot'));
+  }
+
+  async putBoot(state: BootState): Promise<void> {
+    const tx = this.#db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put(state, 'boot');
     await done(tx);
   }
 
