@@ -1,11 +1,36 @@
 // 手機個股頁的換檔列（docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁，草稿 P09）：固定在底部快捷列正上方。
 // 左半是上一檔（‹ 股名 幅度），右半是下一檔（股名 幅度 ›）；‹ › 做成有細框的按鈕樣子，不寫第幾檔（使用者 2026-12-14）。
-// 順序照自選股頁畫面上的（排序中就是排過的），頭尾接起來（第一檔的上一檔是最後一檔）。換檔不靠左右滑，免得和捲動、拖 K 線衝突。
+// 順序照自選股頁畫面上的（排序中就是排過的），頭尾接起來（第一檔的上一檔是最後一檔）。草稿 P10 起預設不顯示（設定頁可打開），改成在個股頁最上面那一塊左右滑換檔（switchTarget）。
 // 目前這一檔不在自選股裡、或自選股不到兩檔時整列藏起來。
 import { change, formatPct } from '@istock/sdk';
 import type { InstrumentId } from '@istock/sdk';
 import type { HostDeps } from './host.ts';
 import { neighbours } from './neighbours.ts';
+import type { SwitchTarget } from './swipe-back.ts';
+
+/**
+ * 在個股頁最上面那一塊左右滑換檔用的（草稿 P10）：上一檔、下一檔和換檔列同一個順序；
+ * 滑的時候露出來的那一塊寫下一檔的股名與幅度。自選股的規則留在這裡，手機版面只接上（WL-3-3）。
+ */
+export function switchTarget(deps: HostDeps): SwitchTarget {
+  const { center, links } = deps;
+  return {
+    neighbours: () => neighbours(center.watchlist.shownOrder(), links.current('A')),
+    fillPeek: (peek, id) => {
+      const q = center.quote(id as InstrumentId);
+      const name = q?.name && q.name !== id ? q.name : (id.split(':')[1] ?? id);
+      const c = change(q?.last, q?.referencePrice);
+      const n = document.createElement('span');
+      n.className = 'ps-peek-name';
+      n.textContent = name;
+      const p = document.createElement('span');
+      p.className = `ps-peek-pct num${c?.direction === 'up' ? ' up' : c?.direction === 'down' ? ' down' : ''}`;
+      p.textContent = c ? formatPct(c.pct).replace('-', '−') : '';
+      peek.replaceChildren(n, p);
+    },
+    go: (id, timeStamp) => links.select('A', id as InstrumentId, { timeStamp, kind: 'pointer', repeat: false }),
+  };
+}
 
 export function createSwitchBar(deps: HostDeps): { element: HTMLElement; dispose(): void } {
   const { center, links } = deps;

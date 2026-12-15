@@ -59,6 +59,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
   add.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
   const list = document.createElement('ul');
   list.className = 'sa-list';
+  const rows = new Map<string, { li: HTMLLIElement; b: HTMLButtonElement; cond: HTMLElement; note: HTMLElement; st: HTMLElement }>();
   const empty = document.createElement('div');
   empty.className = 'sa-empty';
   empty.textContent = '這一檔還沒有提醒';
@@ -124,33 +125,45 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
       const seen = lastTrigger.get(e.alertId);
       if (!seen || e.id > seen.id) lastTrigger.set(e.alertId, e);
     }
-    list.replaceChildren(...alerts.map(({ a, state }) => {
-      const li = document.createElement('li');
-      li.dataset.alert = a.id;
-      const b = document.createElement('button');
-      b.type = 'button';
+    // 每一條的列留著重用、只改字：盤中每跳一次價就重畫（「還差多少」），整列換掉的話手指正在滑的那一列會斷掉（滑不動、刪除鈕閃掉）
+    const keep = new Set(alerts.map(({ a }) => a.id));
+    for (const [alertId, row] of rows) if (!keep.has(alertId)) { row.li.remove(); rows.delete(alertId); }
+    const ordered = alerts.map(({ a, state }) => {
+      let row = rows.get(a.id);
+      if (!row) {
+        const li = document.createElement('li');
+        li.dataset.alert = a.id;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.alert = a.id;
+        const icon = document.createElement('span');
+        icon.className = 'sa-bell';
+        icon.innerHTML = BELL;
+        const cond = document.createElement('span');
+        cond.className = 'sa-cond num';
+        const note = document.createElement('span');
+        note.className = 'sa-note num';
+        const st = document.createElement('span');
+        st.className = 'sa-state';
+        b.append(icon, cond, note, st);
+        const alertId = a.id;
+        b.addEventListener('click', () => { if (current) context.alerts.openEditor(current, alertId); });
+        li.append(b);
+        row = { li, b, cond, note, st };
+        rows.set(a.id, row);
+      }
+      const { li, b, cond, note, st } = row;
       b.className = `sa-item ${state}`;
-      b.dataset.alert = a.id;
-      const icon = document.createElement('span');
-      icon.className = 'sa-bell';
-      icon.innerHTML = BELL;
-      const cond = document.createElement('span');
-      cond.className = 'sa-cond num';
       cond.textContent = shortCondition(a, d);
-      const note = document.createElement('span');
-      note.className = 'sa-note num';
       const ev = lastTrigger.get(a.id);
       const ts = ev?.tradeTs ?? ev?.recvTs;
       note.textContent = state === 'triggered' ? (ts === undefined ? '今天觸發' : `${formatClock(ts, id, true)} 觸發`) : state === 'waiting' ? (distance(a.level, q?.last) ?? '') : '';
-      const st = document.createElement('span');
-      st.className = 'sa-state';
       st.textContent = STATE_TEXT[state];
-      b.append(icon, cond, note, st);
       b.setAttribute('aria-label', `${cond.textContent}，${STATE_TEXT[state]}${note.textContent ? `，${note.textContent}` : ''}；點了修改`);
-      b.addEventListener('click', () => context.alerts.openEditor(id, a.id));
-      li.append(b);
       return li;
-    }));
+    });
+    // 順序有變才搬（沒變時一個都不動）
+    ordered.forEach((li, i) => { if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null); });
     empty.hidden = alerts.length > 0 || context.alerts.state() !== 'ready';
     select.sync();
   };

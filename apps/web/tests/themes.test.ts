@@ -22,15 +22,17 @@ test('對比的算法：已知的例子（黑白 21:1、同色 1:1、#767676 對
   assert.equal(Math.round(contrast(hex('#767676'), hex('#ffffff')) * 100) / 100, 4.54);
 });
 
-test('內建主題「專業高密度」的深色、淺色：每一組字 × 底都過 4.5:1，含閃色最濃那一刻的字（疊在面板與選取的列上）', () => {
+test('內建主題（沉穩、標準）的深色、淺色：每一組字 × 底都過 4.5:1，含閃色最濃那一刻的字（疊在面板與選取的列上）', () => {
   const themes = builtIn();
-  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT]);
+  // 沉穩排前面、是預設（草稿 P10，使用者 2026-12-15）；標準＝原本的鮮紅鮮綠
+  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT, 'istock.theme-pro/dark', 'istock.theme-pro/light']);
+  assert.deepEqual([DEFAULT_DARK, DEFAULT_LIGHT], ['istock.theme-pro/calm-dark', 'istock.theme-pro/calm-light']);
   for (const t of themes) {
     const values = computeTokens(t, look());
     assert.deepEqual(contrastProblems(values).map((p) => `${p.pair.text}/${p.pair.back} ${p.ratio.toFixed(2)}`), [], t.id);
   }
   // 第 2 段的查核手算的那一組（漲色的字在閃色上約 3.9:1）：現在閃色上的字用 --on-flash，那一組照樣量得到
-  const dark = computeTokens(themes[0]!, look());
+  const dark = computeTokens(themes.find((t) => t.id === 'istock.theme-pro/dark')!, look());
   assert.ok(contrastProblems({ ...dark, '--on-flash': dark['--up'] }).some((p) => p.pair.text === '--on-flash' && p.pair.back === '--flash-up' && Math.abs(p.ratio - 3.9) < 0.1));
 });
 
@@ -64,8 +66,8 @@ test('模組提供的主題：多一個模組就多一套（核心不用改）�
   };
   const server = { ...extra, id: 'test.server', runsOn: ['server'] };
   const themes = collectThemes([extra, PRO, server]);
-  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT, 'test.theme-sea/night'], '內建的排前面；少顏色的、顏色寫法不對的（等於少一個顏色）、伺服器的不收');
-  const sea = themes[2]!;
+  assert.deepEqual(themes.map((t) => t.id), [DEFAULT_DARK, DEFAULT_LIGHT, 'istock.theme-pro/dark', 'istock.theme-pro/light', 'test.theme-sea/night'], '內建的排前面；少顏色的、顏色寫法不對的（等於少一個顏色）、伺服器的不收');
+  const sea = themes[4]!;
   assert.equal(sea.tokens['--bg'], '#001020');
   assert.equal(sea.tokens['--nope'], undefined);
   assert.equal(sea.tokens['--fs-sm'], undefined, '寫法不對的丟掉（用預設）');
@@ -192,7 +194,7 @@ test('var() 繞圈、指到自己的主題不收；對比算得到每一組（M3
     { id: 'self', title: '自己', scheme: 'dark' as const, tokens: { ...base.tokens, '--bg': 'var(--bg)' } },
     { id: 'pair', title: '互指', scheme: 'dark' as const, tokens: { ...base.tokens, '--up': 'var(--down)', '--down': 'var(--up)' } },
   ] } };
-  assert.deepEqual(collectThemes([PRO, loop]).map((x) => x.id), [DEFAULT_DARK, DEFAULT_LIGHT]);
+  assert.deepEqual(collectThemes([PRO, loop]).map((x) => x.id), [DEFAULT_DARK, DEFAULT_LIGHT, 'istock.theme-pro/dark', 'istock.theme-pro/light']);
   // 裝置上問瀏覽器不認得的顏色：那個值丟掉，等於少一個顏色，整套不收
   const odd = { id: 'test.odd', runsOn: ['device'], provides: { themes: [{ id: 'x', title: '怪', scheme: 'dark' as const, tokens: { ...base.tokens, '--bg': '#123456' } }] } };
   assert.deepEqual(collectThemes([odd], (v) => v !== '#123456').map((x) => x.id), []);

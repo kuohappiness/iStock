@@ -7,11 +7,9 @@
 // 換頁經過 BoardNav：版面還沒建好、看盤區藏著（在設定頁）時記著，顯示了再換（審查 M4、S14）。
 import { mountPanel } from './host.ts';
 import { createPhonePanes } from './phone-panes.ts';
-import { createSwitchBar } from './switch-bar.ts';
+import { createSwitchBar, switchTarget } from './switch-bar.ts';
 import { attachSwipeBack } from './swipe-back.ts';
 import { onPhonePrefs, phoneSwitchBar, phoneTrades } from '../phone-prefs.ts';
-import { change, formatPct } from '@istock/sdk';
-import { neighbours } from './neighbours.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 import type { BoardNav, BoardView } from './nav.ts';
 
@@ -132,22 +130,7 @@ export function createPhone(element: HTMLElement, deps: HostDeps, nav: BoardNav,
   const hint = createSwipeHint(stock, quote, deps);
   const offSwipe = attachSwipeBack(element, stock, () => show('list'), {
     header: quote,
-    switching: {
-      neighbours: () => neighbours(deps.center.watchlist.shownOrder(), deps.links.current('A')),
-      fillPeek: (peek, id) => {
-        const q = deps.center.quote(id);
-        const name = q?.name && q.name !== id ? q.name : (id.split(':')[1] ?? id);
-        const c = change(q?.last, q?.referencePrice);
-        const n = document.createElement('span');
-        n.className = 'ps-peek-name';
-        n.textContent = name;
-        const p = document.createElement('span');
-        p.className = `ps-peek-pct num${c?.direction === 'up' ? ' up' : c?.direction === 'down' ? ' down' : ''}`;
-        p.textContent = c ? formatPct(c.pct).replace('-', '−') : '';
-        peek.replaceChildren(n, p);
-      },
-      go: (id, timeStamp) => deps.links.select('A', id, { timeStamp, kind: 'pointer', repeat: false }),
-    },
+    switching: switchTarget(deps),
     onSwitched: () => hint.done(),
   });
 
@@ -185,7 +168,7 @@ function createSwipeHint(stock: HTMLElement, quote: HTMLElement, deps: HostDeps)
   el.addEventListener('click', done);
   const sync = () => {
     if (seen || stock.hidden) { el.hidden = true; return; }
-    el.hidden = !neighbours(deps.center.watchlist.shownOrder(), deps.links.current('A'));
+    el.hidden = !switchTarget(deps).neighbours();
     el.style.top = `${quote.offsetTop + quote.offsetHeight - 14}px`;
   };
   return { sync, done, dispose: () => el.remove() };

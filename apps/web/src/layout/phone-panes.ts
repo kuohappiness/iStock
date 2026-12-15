@@ -8,6 +8,8 @@
 //   放大再收回也回到記住的比例；在分頁列的空白處點兩下回到預設（上層稍高）。手指有上下移動才算拖，點分頁照舊是切換。
 // 分頁裡的面板都掛著（沒選的藏起來，display: none）：換回來不用重新載入，K 線藏著時不畫（kline-chart 自己處理）。
 
+import { DEFAULT_SPLIT, dragSplit } from './split.ts';
+
 const PREFS = 'istock.phone.panes';
 
 export interface PaneTab {
@@ -27,18 +29,6 @@ export interface PhonePanes {
 
 type Which = 'upper' | 'lower';
 interface Saved { upper?: string; lower?: string; split?: number | undefined }
-
-/** 預設上層佔的比例（上層稍高：1.25 比 1）。 */
-export const DEFAULT_SPLIT = 1.25 / 2.25;
-/** 兩層各自最少留多高（px，含分頁列）：上層看得到幾根 K 棒、下層看得到幾列五檔。 */
-export const MIN_UPPER = 150;
-export const MIN_LOWER = 120;
-/** 拖到這裡時上層佔的比例：total 是兩層加起來的高度；放不下兩個最小高度時照預設。 */
-export function dragSplit(startUpper: number, dy: number, total: number): number {
-  if (total < MIN_UPPER + MIN_LOWER) return DEFAULT_SPLIT;
-  const upper = Math.min(Math.max(startUpper + dy, MIN_UPPER), total - MIN_LOWER);
-  return upper / total;
-}
 
 const read = (): Saved => {
   try { const v: unknown = JSON.parse(localStorage.getItem(PREFS) ?? 'null'); return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Saved : {}; } catch { return {}; }

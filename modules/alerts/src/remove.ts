@@ -153,7 +153,7 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
     const base = open === s.li ? -SWIPE_OPEN_PX : 0;
     const dx = Math.min(0, base + t.clientX - s.x);
     // 滑過之後放開的那一下點擊不算（不打開設定視窗）
-    const swallow = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); };
+    const swallow = (ev: Event) => { if (ev.target instanceof Element && ev.target.closest('.al-swipe-del')) return; ev.preventDefault(); ev.stopPropagation(); };
     s.li.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => s.li.removeEventListener('click', swallow, { capture: true }), 400);
     if (-dx >= s.li.offsetWidth * SWIPE_DELETE_RATIO) { setDx(s.li, 0, true); open = undefined; const id = s.li.dataset.alert; if (id) onDelete(id); return; }
