@@ -390,6 +390,19 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照預設代�
   assert.deepEqual(fake.violations, []);
 });
 
+test('大盤指數第 1 段：轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  fake.indexes = { contracts: [], info: { '001': { code: '001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
+  const adapter = server.source!.adapter;
+  assert.ok((await adapter.instruments()).ok);
+  assert.ok((await adapter.subscribe('TWSE:IX0001', 'trade')).ok);
+  assert.ok(fake.indexSubscribed.has('001|tick'));
+  const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
+  assert.equal(got.stream.skipped, '轉接器正在訂指數');
+  assert.ok(fake.indexSubscribed.has('001|tick'), '轉接器訂的還在');
+  assert.deepEqual(fake.violations, []);
+});
+
 test('改善 3：shioaji 換成沒鎖的（重啟後）時，check-source 的下單鎖那一項不過，細節寫出鎖的狀態', async (t) => {
   const { fake, server, commands } = await setup(t);
   const lockCheck = async () => (await commands['check-source']!({}) as { name: string; ok: boolean; detail: string }[]).find((c) => c.name.startsWith('/api/v1/info 的模式'));

@@ -41,6 +41,8 @@ export const isAllowed = (method: string, path: string): boolean => PATTERNS.som
 // ── 形狀 ─────────────────────────────────────────────────────────────
 
 export type WireExchange = 'TSE' | 'OTC';
+/** 商品種類：股票（含 ETF）與指數（大盤指數第 1 段）；期貨等台指期接上時再加。 */
+export type WireSecurityType = 'STK' | 'IND';
 
 /** agent_harness：官方的下單鎖（AGENT_HARNESS.md〈Execution procedure〉第 1 點列的欄位；只讀這三個）。 */
 export interface WireInfo { version?: string; simulation: boolean; agent_harness?: { enabled?: boolean; mode?: string; bootstrap?: string | null } | null }
@@ -65,7 +67,7 @@ export interface WireContractInfo {
   day_trade?: string | null;
 }
 
-export interface WireContractRef { security_type: 'STK'; exchange: WireExchange; code: string }
+export interface WireContractRef { security_type: WireSecurityType; exchange: WireExchange; code: string; region?: 'TW' }
 
 /** 快照（數字的價格；量是張）。回應是這個的陣列；region 沒有或是 TW 的是台股。 */
 export interface WireSnapshot {
@@ -98,7 +100,7 @@ export interface WireKBarsRequest { contract: WireContractRef; start: TradingDay
 export interface WireKBars { datetime: string[]; Open: number[]; High: number[]; Low: number[]; Close: number[]; Volume: number[]; Amount: number[] }
 
 /** 訂閱與退訂：一次一檔一種；quote_type 是官方的列舉（Tick、BidAsk…）。 */
-export interface WireSubscribe { security_type: 'STK'; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk'; intraday_odd: boolean }
+export interface WireSubscribe { security_type: WireSecurityType; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk'; intraday_odd: boolean }
 
 /** SSE 的成交（事件名稱 tick_stk）：價格是文字，日期與時間分成兩欄。 */
 export interface WireTick {
@@ -139,6 +141,54 @@ export const SSE_BIDASK = 'bidask_stk';
 export const venueOf = (exchange: WireExchange): Venue => (exchange === 'OTC' ? 'TPEX' : 'TWSE');
 export const exchangeOf = (venue: Venue): WireExchange | undefined => (venue === 'TWSE' ? 'TSE' : venue === 'TPEX' ? 'OTC' : undefined);
 export const instrumentId = (exchange: WireExchange, code: string): InstrumentId => `${venueOf(exchange)}:${code}`;
+
+// ── 指數（大盤指數第 1 段，docs/tasks/market-index.md、D-011）────────────────────
+// 💡 下面這幾項都等第 0 段（index-probe）在基準機盤中的結果（docs/tasks/results/market-index.md）再核對，核對出不一樣只改這一段：
+// - 永豐的代號：第 0 段非盤中先試跑看到指數清單是 IX、IR 開頭，用 001、101 查商品資料回找不到，但 1 分 K 用 001、101 抓得到。
+//   所以照順序試 codes：商品資料查得到的第一個就用它（訂閱、快照、歷史 K 都用同一個）。
+// - 櫃買的標準代號（TPEX:IX0043 是富果的寫法）。
+// - 推播的事件名稱（INDEX_TICK_EVENTS，先當成和股票一樣是 tick_stk）、量與成交金額的欄位（先照股票的格式、lotSize 1 換算）。
+// - 昨收：先用商品資料的 reference。
+
+export interface IndexEntry {
+  /** 標準代號（和行情來源無關的一套，核心格式 1.1）。 */
+  instrument: InstrumentId;
+  /** 給人看的名稱：固定用這個（搜尋打「加權」「櫃買」找得到），不用來源的。 */
+  name: string;
+  exchange: WireExchange;
+  /** 永豐可能的代號，照順序試。 */
+  codes: readonly string[];
+}
+
+export const INDEXES: readonly IndexEntry[] = [
+  { instrument: 'TWSE:IX0001', name: '加權指數', exchange: 'TSE', codes: ['IX0001', '001', 'TSE001'] },
+  { instrument: 'TPEX:IX0043', name: '櫃買指數', exchange: 'OTC', codes: ['IX0043', '101', 'OTC101'] },
+];
+export const INDEX_TICK_RULE = 'tw-index';
+/** 指數的成交推播是哪幾種事件（💡 待第 0 段）。 */
+export const INDEX_TICK_EVENTS: ReadonlySet<string> = new Set([SSE_TICK]);
+
+/** 指數的商品資料：名稱用 INDEXES 的、沒有漲跌停與當沖；昨收是 reference（💡），沒有就沒有當日資料（不能訂）。 */
+export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
+  const warnings: Warning[] = [];
+  const { venue, symbol } = splitId(entry.instrument);
+  const instrument: Instrument = {
+    type: 'instrument', v: 0, source: SOURCE, ts, instrument: entry.instrument, symbol, venue, name: entry.name,
+    kind: 'index', currency: 'TWD', priceDecimals: 2, lotSize: 1, tickRule: INDEX_TICK_RULE,
+  };
+  const tradingDay = (c.update_date ?? '').slice(0, 10).replaceAll('/', '-');
+  const reference = wirePrice(c.reference ?? undefined, INDEX_TICK_RULE, warnings);
+  if (reference === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(tradingDay)) {
+    warnings.push({ code: 'index.invalid', message: '指數的商品資料沒有昨收或日期' });
+    return { instrument, day: undefined, warnings };
+  }
+  return { instrument, day: { type: 'instrumentDay', v: 0, source: SOURCE, ts, instrument: entry.instrument, tradingDay, referencePrice: reference }, warnings };
+}
+
+const splitId = (id: InstrumentId): { venue: Venue; symbol: string } => {
+  const at = id.indexOf(':');
+  return { venue: id.slice(0, at) as Venue, symbol: id.slice(at + 1) };
+};
 
 // ── 換算 ─────────────────────────────────────────────────────────────
 
@@ -217,12 +267,13 @@ export function toInstrument(c: WireContractInfo, exchange: WireExchange, ts: Mi
   return { instrument, day, warnings };
 }
 
-export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePrice: number, lotSize: number, rule: string, warnings: Warning[]): Snapshot | undefined {
+/** id：這一檔的標準代號（指數的代號和永豐的不一樣）；不給就照市場與代號算。 */
+export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePrice: number, lotSize: number, rule: string, warnings: Warning[], id?: InstrumentId): Snapshot | undefined {
   const ts = wireTime(s.datetime);
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '快照的時間格式不對' }); return undefined; }
   const exchange = s.exchange === 'OTC' ? 'OTC' : 'TSE';
   const snap: Snapshot = {
-    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: instrumentId(exchange, s.code), tradingDay, referencePrice,
+    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: id ?? instrumentId(exchange, s.code), tradingDay, referencePrice,
     volume: wireShares(s.total_volume, lotSize),
   };
   const set = (field: 'last' | 'open' | 'high' | 'low' | 'bidPrice' | 'askPrice', value: number) => {
@@ -270,14 +321,15 @@ export function toBars(instrument: InstrumentId, rule: string, k: WireKBars, lot
 
 const SIDE: Record<number, Trade['side']> = { 1: 'buy', 2: 'sell' };
 
-export function toTrade(t: WireTick, exchange: WireExchange, lotSize: number, rule: string, warnings: Warning[]): Trade | undefined {
+/** id：這一檔的標準代號（指數的代號和永豐的不一樣）；不給就照市場與代號算。 */
+export function toTrade(t: WireTick, exchange: WireExchange, lotSize: number, rule: string, warnings: Warning[], id?: InstrumentId): Trade | undefined {
   const ts = wireTime(`${t.date} ${t.time}`);
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '成交的時間格式不對' }); return undefined; }
   const price = wirePrice(t.close, rule, warnings);
   if (price === undefined) return undefined;
   const odd = t.intraday_odd === true;
   const trade: Trade = {
-    type: 'trade', v: 0, source: SOURCE, ts, instrument: instrumentId(t.exchange ?? exchange, t.code), price,
+    type: 'trade', v: 0, source: SOURCE, ts, instrument: id ?? instrumentId(t.exchange ?? exchange, t.code), price,
     size: wireShares(t.volume, lotSize, odd), side: SIDE[t.tick_type] ?? 'unknown', cumVolume: wireShares(t.total_volume, lotSize, odd),
   };
   if (odd) trade.session = 'oddlot';

@@ -13,17 +13,19 @@
 // - 換算有問題的那一筆不送，記在 warnings（計數，不帶內容）。
 // - recover()：核心看出行情停了卻沒斷線（docs/tasks/stale-feed.md）時叫，重開 SSE、重送訂閱（和沉默看門狗同一條路）；
 //   要不要改成重啟 shioaji 由 source.ts 決定。
+// - 指數（大盤指數第 1 段，D-011）：wire.ts 的 INDEXES 那幾檔用 security_type IND 查商品資料、訂成交、查快照與歷史 K；
+//   標準代號（TWSE:IX0001）和永豐的代號不一樣，照 Known 對照。指數只有成交（liveKinds），沒有五檔。
+//   指數查不到、出錯一律跳過那一檔（記在 warnings），不拖累股票：清單、快照都一樣。代號與推播的格式 💡 待第 0 段（wire.ts〈指數〉）。
 import { localParts } from '@istock/sdk';
 import type { Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
 import {
-  SOURCE, SSE_BIDASK, SSE_TICK, exchangeOf, toBars, toBook, toInstrument, toSnapshot, toTrade, toUsage, wirePrice,
+  INDEX_TICK_EVENTS, INDEXES, SOURCE, SSE_BIDASK, SSE_TICK, toBars, toBook, toIndexInstrument, toInstrument, toSnapshot, toTrade, toUsage, wirePrice,
 } from './wire.ts';
 import type {
-  Warning, WireBidAsk, WireContractBase, WireContractInfo, WireContractRef, WireContractsPage, WireExchange, WireInfo, WireKBars, WireKBarsRequest,
+  IndexEntry, Warning, WireBidAsk, WireSecurityType, WireContractBase, WireContractInfo, WireContractRef, WireContractsPage, WireExchange, WireInfo, WireKBars, WireKBarsRequest,
   WireSnapshot, WireSubscribe, WireTick, WireUsage,
 } from './wire.ts';
-import { parseInstrumentId } from '@istock/sdk';
 
 export const SNAPSHOT_MAX = 500;
 const CONTRACT_PAGE = 500;
@@ -81,11 +83,21 @@ export interface SinopacAdapter extends Adapter {
   readonly harness: string;
   /** 換算有問題、沒送出的筆數（依代碼分）。 */
   readonly warnings: ReadonlyMap<string, number>;
+  /** 訂著幾個指數的成交（試讀指令 index-probe 看：有就不自己訂退，免得退掉核心訂的）。 */
+  readonly liveIndexes: number;
   /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
   recover(request: RecoverRequest): void;
 }
 
-interface Known { exchange: WireExchange; code: string; lotSize: number; tickRule: string; referencePrice: number; tradingDay: string }
+interface Known {
+  /** 標準代號（指數的和永豐的代號不一樣）。 */
+  instrument: InstrumentId;
+  securityType: WireSecurityType;
+  exchange: WireExchange; code: string; lotSize: number; tickRule: string; referencePrice: number; tradingDay: string;
+}
+
+/** 指數的標準代號（liveKinds 不用等商品清單就答得出來）。 */
+const INDEX_IDS: ReadonlySet<InstrumentId> = new Set(INDEXES.map((e) => e.instrument));
 
 const fail = (code: AdapterError['code'], message: string): { ok: false; error: AdapterError } => ({ ok: false, error: { code, message } });
 
@@ -130,7 +142,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
   /** 看過心跳（同一條串流上第二段沒有成交與五檔的）之後才開沉默偵測：沒有心跳的話，收盤後沒成交會一直被當成斷線。 */
   let heartbeatSeen = false;
   let silenceTimer: unknown;
+  /** 永豐的代號 → 這一檔（推播與快照的回應用代號找）；byId：標準代號 → 這一檔。 */
   const known = new Map<string, Known>();
+  const byId = new Map<InstrumentId, Known>();
   /** 訂著的（商品|種類）：SSE 重新連上時重送。 */
   const subs = new Map<string, { k: Known; kind: LiveKind }>();
   let loading: Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> | undefined;
@@ -210,6 +224,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const instruments: Instrument[] = [];
     const days: InstrumentDay[] = [];
     known.clear();
+    byId.clear();
+    const remember = (k: Known) => { known.set(k.code, k); byId.set(k.instrument, k); };
     contracts.forEach((c, i) => {
       const info = infos[i];
       if (!info) return;
@@ -218,9 +234,37 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       instruments.push(converted.instrument);
       if (!converted.day) return;
       days.push(converted.day);
-      known.set(c.code, { exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
+      remember({ instrument: converted.instrument.instrument, securityType: 'STK', exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
     });
+    // 股票一檔都沒有（shioaji 還在下載商品資料）就不查指數：只有指數的清單不算讀到了。
+    if (instruments.length === 0) return { ok: true, value: { instruments, days } };
+    for (const entry of INDEXES) {
+      const found = await loadIndex(entry);
+      if (!found) continue;
+      const converted = toIndexInstrument(found.info, entry, ts);
+      note(converted.warnings);
+      instruments.push(converted.instrument);
+      if (!converted.day) continue;
+      days.push(converted.day);
+      remember({ instrument: entry.instrument, securityType: 'IND', exchange: entry.exchange, code: found.code, lotSize: 1, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
+    }
     return { ok: true, value: { instruments, days } };
+  };
+  /** 一個指數的商品資料：照順序試永豐可能的代號，查得到（而且回的是問的那個代號）的第一個就用；都查不到或出錯回 undefined（記在 warnings）。 */
+  const loadIndex = async (entry: IndexEntry): Promise<{ code: string; info: WireContractInfo } | undefined> => {
+    for (const code of entry.codes) {
+      const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${code}/info`, { security_type: 'IND', region: 'TW', exchange: entry.exchange });
+      if (result.ok) {
+        if (typeof result.value === 'object' && result.value !== null && result.value.code === code) return { code, info: result.value };
+        note([{ code: 'index.info-mismatch', message: '' }]);
+        continue;
+      }
+      if (adapterError(result.error).error.code === 'unknownInstrument') continue;
+      note([{ code: 'index.info-failed', message: '' }]);
+      return undefined;
+    }
+    note([{ code: 'index.missing', message: '' }]);
+    return undefined;
   };
   /** 同時好幾個呼叫只讀一次。 */
   const load = () => {
@@ -236,13 +280,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     return known.size > 0 ? { ok: true } : fail('disconnected', 'empty contract list');
   };
 
-  const lookup = (instrument: InstrumentId): Known | undefined => {
-    const { venue, symbol } = parseInstrumentId(instrument);
-    const k = known.get(symbol);
-    return k && exchangeOf(venue) === k.exchange ? k : undefined;
-  };
-  const ref = (k: Known): WireContractRef => ({ security_type: 'STK', exchange: k.exchange, code: k.code });
-  const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ ...ref(k), quote_type: kind === 'trade' ? 'Tick' : 'BidAsk', intraday_odd: false });
+  const lookup = (instrument: InstrumentId): Known | undefined => byId.get(instrument);
+  // 指數帶 region（第 0 段的試讀這樣帶、1 分 K 查得到）；股票照第 8 段握手時的寫法不帶。
+  const ref = (k: Known): WireContractRef => (k.securityType === 'IND' ? { security_type: 'IND', exchange: k.exchange, code: k.code, region: 'TW' } : { security_type: 'STK', exchange: k.exchange, code: k.code });
+  // 訂閱照第 0 段試讀的寫法：不帶 region（股票、指數都一樣）。
+  const subscribeBody = (k: Known, kind: LiveKind): WireSubscribe => ({ security_type: k.securityType, exchange: k.exchange, code: k.code, quote_type: kind === 'trade' ? 'Tick' : 'BidAsk', intraday_odd: false });
 
   /** 重送這幾個（送的當下已經退訂的跳過）；回傳還要再送的。 */
   const resubscribe = async (keys: readonly string[]): Promise<string[]> => {
@@ -272,17 +314,17 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     let value: unknown;
     try { value = JSON.parse(event.data); } catch { note([{ code: 'sse.format', message: '' }]); return; }
     const list: Warning[] = [];
-    if (event.event === SSE_TICK) {
+    if (event.event === SSE_TICK || INDEX_TICK_EVENTS.has(event.event)) {
       const t = value as WireTick;
       const k = known.get(t.code);
       if (!k) return;
-      const trade = toTrade(t, k.exchange, k.lotSize, k.tickRule, list);
+      const trade = toTrade(t, k.exchange, k.lotSize, k.tickRule, list, k.instrument);
       note(list);
       if (trade) options.emit(trade);
     } else if (event.event === SSE_BIDASK) {
       const b = value as WireBidAsk;
       const k = known.get(b.code);
-      if (!k) return;
+      if (!k || k.securityType !== 'STK') return;
       const book = toBook(b, k.exchange, k.lotSize, k.tickRule, list);
       note(list);
       if (book) options.emit(book);
@@ -328,7 +370,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     };
     const stream: () => void = client.stream('/api/v1/stream/data', (event) => {
       if (reconnectMs !== RECONNECT_FIRST_MS) reconnectMs = RECONNECT_FIRST_MS;
-      if (event.event === SSE_TICK || event.event === SSE_BIDASK) marketInChunk = true;
+      if (event.event === SSE_TICK || event.event === SSE_BIDASK || INDEX_TICK_EVENTS.has(event.event)) marketInChunk = true;
       options.onRaw?.(event);
       onEvent(event);
     }, () => {
@@ -373,6 +415,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     get mode() { return mode; },
     get harness() { return harness; },
     get warnings() { return warnings; },
+    get liveIndexes() { let n = 0; for (const { k } of subs.values()) if (k.securityType === 'IND') n++; return n; },
+
+    liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined {
+      return INDEX_IDS.has(instrument) ? ['trade'] : undefined;
+    },
 
     start() {
       if (running) return;
@@ -407,6 +454,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!ready.ok) return ready;
       const k = lookup(instrument);
       if (!k) return fail('unknownInstrument', 'not in the contract list');
+      if (k.securityType === 'IND' && kind === 'book') return fail('notSupported', 'an index has no order book');
       const turn = subscribeSlot();
       // 自己的限速排滿了（不是來源拒絕）：告訴核心一個時間窗之後再試，不算來源出錯。
       if (!turn) return { ok: false, error: { code: 'rateLimited', message: 'subscribe queue full', retryAfterMs: limit.windowMs } };
@@ -419,8 +467,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     async unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void> {
       subs.delete(`${instrument}|${kind}`);
       const k = lookup(instrument);
-      // 停了（關機）：shioaji 跟著結束，不用一個一個退（排在限速後面只會讓關機多等）。
-      if (!k || !running) return;
+      // 停了（關機）：shioaji 跟著結束，不用一個一個退（排在限速後面只會讓關機多等）。指數的五檔本來就沒訂。
+      if (!k || !running || (k.securityType === 'IND' && kind === 'book')) return;
       await slot();
       await client.post<unknown>('/api/v1/stream/unsubscribe', subscribeBody(k, kind));
     },
@@ -439,9 +487,17 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       // 指定了商品卻一個都不認得：回錯誤，不回空的（空的結果會被當成每日流量用完、停掉當天的查詢）。
       if (instruments && instruments.length > 0 && targets.length === 0) return fail('unknownInstrument', 'not in the contract list');
       const out: Snapshot[] = [];
-      for (let i = 0; i < targets.length; i += SNAPSHOT_MAX) {
-        const batch = targets.slice(i, i + SNAPSHOT_MAX);
+      // 指數另外一批、排在最後（💡 永豐的快照收不收指數、能不能和股票混在一批待第 0 段）：指數那一批出錯只記 warnings，
+      // 股票的照回；只問指數、指數又出錯時照實回錯誤。
+      const stocks = targets.filter((k) => k.securityType === 'STK');
+      const indexes = targets.filter((k) => k.securityType === 'IND');
+      const batches: { batch: Known[]; index: boolean }[] = [];
+      for (let i = 0; i < stocks.length; i += SNAPSHOT_MAX) batches.push({ batch: stocks.slice(i, i + SNAPSHOT_MAX), index: false });
+      if (indexes.length) batches.push({ batch: indexes, index: true });
+      for (const { batch, index } of batches) {
         const result = await client.post<WireSnapshot[]>('/api/v1/data/snapshots', { contracts: batch.map(ref) });
+        const shapeOk = result.ok && Array.isArray(result.value);
+        if (index && !shapeOk && stocks.length > 0) { note([{ code: 'snapshot.index-failed', message: '' }]); continue; }
         if (!result.ok) return adapterError(result.error);
         if (!Array.isArray(result.value)) { note([{ code: 'snapshot.shape', message: '' }]); return fail('disconnected', 'snapshot response is not a list'); }
         const list: Warning[] = [];
@@ -450,7 +506,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
           const k = known.get(s.code);
           if (!k) continue;
           // 快照沒有交易日的欄位：照它的時間算（休市日的表沒排到的休市日，回的是前一天收盤的，就算成前一天）。
-          const draft = toSnapshot(s, k.tradingDay, k.referencePrice, k.lotSize, k.tickRule, list);
+          const draft = toSnapshot(s, k.tradingDay, k.referencePrice, k.lotSize, k.tickRule, list, k.instrument);
           if (!draft) continue;
           const day = localParts(draft.ts, 'TWSE').day;
           if (day === k.tradingDay) { out.push(draft); continue; }

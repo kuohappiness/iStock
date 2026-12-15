@@ -518,7 +518,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const skip = () => {
               connected = downSince === undefined;
               mode = s.adapter.mode;
-              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+              // 轉接器訂著指數時不自己訂退（試讀結束的退訂會把核心訂的一起退掉；大盤指數第 1 段）
+              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes > 0 ? '轉接器正在訂指數' : undefined;
             };
             const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
             const subs = Object.values(got.stream.subscribed);
