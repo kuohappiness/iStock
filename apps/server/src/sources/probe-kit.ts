@@ -158,7 +158,18 @@ export interface StreamSummary {
   byKey: Record<string, Record<string, KeyEvent>>;
 }
 
-export interface KeyEvent { count: number; fields: string[]; seen: { volume: boolean; amount: boolean; simtrade: boolean } }
+/**
+ * seen：有沒有量、成交金額、試撮的欄位；volumeNonZero／amountNonZero：那種欄位出現過不是 0 的值（值不回，只回有沒有；
+ * 欄位一直是 0 等於沒有量）；simtradeTrue：simtrade 是 true 的事件幾個（開盤前的試撮）。獨立查核的建議。
+ */
+export interface KeyEvent { count: number; fields: string[]; seen: { volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number } }
+
+/** 值是不是 0 以外的數（數字、數字的字串，或陣列裡有一個是）；看不懂的不算。 */
+const nonZero = (v: unknown): boolean => {
+  if (Array.isArray(v)) return v.some(nonZero);
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  return Number.isFinite(n) && n !== 0;
+};
 
 /** 200 而且 success 是 true 才算成功（OpenAPI：200 回 { success, message, subscription }）。 */
 const callResult = (got: Got<unknown>): CallResult => {
@@ -197,7 +208,7 @@ export async function probeQuotes(
     if (key === undefined) return;
     out.matched++;
     const perEvent = byKey.get(key) ?? byKey.set(key, new Map()).get(key)!;
-    const entry = perEvent.get(name) ?? perEvent.set(name, { count: 0, fields: new Map(), seen: { volume: false, amount: false, simtrade: false } }).get(name)!;
+    const entry = perEvent.get(name) ?? perEvent.set(name, { count: 0, fields: new Map(), seen: { volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } }).get(name)!;
     entry.count++;
     if (entry.fields.size < MAX_FIELDS) {
       for (const f of fieldsOf(value).fields) {
@@ -207,11 +218,11 @@ export async function probeQuotes(
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       // 只看像欄位名稱的鍵（和 fields 同一個過濾，price-volatility 這種不算；獨立查核第 3 輪 2）
-      for (const field of Object.keys(value)) {
+      for (const [field, v] of Object.entries(value)) {
         if (!isName(field)) continue;
-        if (/vol/i.test(field)) entry.seen.volume = true;
-        if (/amount/i.test(field)) entry.seen.amount = true;
-        if (field === 'simtrade') entry.seen.simtrade = true;
+        if (/vol/i.test(field)) { entry.seen.volume = true; if (nonZero(v)) entry.seen.volumeNonZero = true; }
+        if (/amount/i.test(field)) { entry.seen.amount = true; if (nonZero(v)) entry.seen.amountNonZero = true; }
+        if (field === 'simtrade') { entry.seen.simtrade = true; if (v === true) entry.seen.simtradeTrue++; }
       }
     }
   });

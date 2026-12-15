@@ -10,7 +10,7 @@ import { diffOpenApi } from '@istock/adapter-sinopac';
 import type { ShioajiClient } from '@istock/adapter-sinopac';
 import { addDays } from '@istock/model';
 import { errorOf, fieldsOf, isName, KNOWN_EXCHANGES, pageContracts, probeBarsOf, probeQuotes } from './probe-kit.ts';
-import type { BarsSummary, Got, PagesSummary, ProbeError, SseEvent, StreamSummary } from './probe-kit.ts';
+import type { BarsSummary, Got, KeyEvent, PagesSummary, ProbeError, SseEvent, StreamSummary } from './probe-kit.ts';
 
 /** 推播看幾秒的上限（管理指令 admin-cli.ts 也照這個數字擋）。 */
 export const INDEX_PROBE_MAX_SECONDS = 300;
@@ -72,8 +72,8 @@ export const targetsOf = (contracts: IndexContracts): IndexTarget[] => INDEX_TAR
 
 export interface IndexInfo {
   ok: boolean; error?: ProbeError; dataset?: string; name?: string;
-  /** reference 的樣子：number 是有值（數字不回）、null 是空的、missing 是沒有這個欄位。 */
-  reference: 'number' | 'null' | 'missing' | 'other';
+  /** reference 的樣子：number 是有值（數字不回）、zero 是 0（等於拿不到昨收）、null 是空的、missing 是沒有這個欄位。 */
+  reference: 'number' | 'zero' | 'null' | 'missing' | 'other';
   fields: string[]; others: number;
 }
 
@@ -82,7 +82,7 @@ export async function probeIndexInfo(client: Pick<ShioajiClient, 'get'>, target:
   if (!got.ok) return { ok: false, error: errorOf(got.error), reference: 'missing', fields: [], others: 0 };
   const value = (got.value && typeof got.value === 'object' && !Array.isArray(got.value) ? got.value : {}) as Record<string, unknown>;
   const ref = value.reference;
-  const reference = !('reference' in value) ? 'missing' : ref === null ? 'null' : typeof ref === 'number' && Number.isFinite(ref) ? 'number' : 'other';
+  const reference = !('reference' in value) ? 'missing' : ref === null ? 'null' : ref === 0 ? 'zero' : typeof ref === 'number' && Number.isFinite(ref) ? 'number' : 'other';
   return {
     ok: true,
     ...(typeof value.dataset === 'string' && DATASET.test(value.dataset) ? { dataset: value.dataset } : {}),
@@ -150,7 +150,7 @@ export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Pr
   return { ok: true, path: true, extra: extra.slice(0, 30).sort(), params };
 }
 
-export type EventFlags = { count: number; volume: boolean; amount: boolean; simtrade: boolean };
+export type EventFlags = { count: number } & KeyEvent['seen'];
 /** 每一檔每種事件出現過的欄位裡，有沒有量、成交金額、試撮（照檔分開，兩檔共用一種事件也不會混；獨立查核第 1 輪 3）。 */
 export const eventFlags = (byKey: StreamSummary['byKey']): Record<string, Record<string, EventFlags>> =>
   Object.fromEntries(Object.entries(byKey).map(([key, perEvent]) => [key, Object.fromEntries(Object.entries(perEvent).map(([event, v]) => [event, { count: v.count, ...v.seen }]))]));

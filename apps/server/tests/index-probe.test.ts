@@ -59,6 +59,8 @@ test('商品資料：名稱要有中文、20 字以內、沒有連續 3 個數�
   }
   got = await info({ name: '櫃買指數 TPEx' });
   assert.equal(got.name, '櫃買指數 TPEx');
+  got = await info({ reference: 0 });
+  assert.equal(got.reference, 'zero', '0 等於拿不到昨收');
   got = await info({ reference: '23456' });
   assert.equal(got.reference, 'other');
   got = await probeIndexInfo({ get: async () => ({ ok: false, error: { kind: 'timeout' } }) as Reply as never }, target);
@@ -107,11 +109,11 @@ test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數�
 
 test('事件的旗標：照檔分開，帶出每一檔每種事件的個數與出現過的量、成交金額、試撮', () => {
   assert.deepEqual(eventFlags({
-    TSE001: { tick_idx: { count: 2, fields: [], seen: { volume: false, amount: true, simtrade: false } } },
-    OTC101: { tick_idx: { count: 1, fields: ['code: string'], seen: { volume: true, amount: false, simtrade: true } } },
+    TSE001: { tick_idx: { count: 2, fields: [], seen: { volume: false, amount: true, simtrade: false, volumeNonZero: false, amountNonZero: true, simtradeTrue: 0 } } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string'], seen: { volume: true, amount: false, simtrade: true, volumeNonZero: true, amountNonZero: false, simtradeTrue: 3 } } },
   }), {
-    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: false } },
-    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: true } },
+    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: false, volumeNonZero: false, amountNonZero: true, simtradeTrue: 0 } },
+    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: true, volumeNonZero: true, amountNonZero: false, simtradeTrue: 3 } },
   });
 });
 
@@ -129,12 +131,12 @@ test('推播：同一種事件照檔分開數；別檔的欄位不算進來；�
   });
   assert.deepEqual([got.stream.events, got.stream.matched], [{ tick_idx: 4 }, 3]);
   assert.deepEqual(got.stream.byKey, {
-    TSE001: { tick_idx: { count: 2, fields: ['amount: number', 'close: string', 'code: string', 'simtrade: boolean'], seen: { volume: false, amount: true, simtrade: true } } },
-    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'total_volume: number'], seen: { volume: true, amount: false, simtrade: false } } },
+    TSE001: { tick_idx: { count: 2, fields: ['amount: number', 'close: string', 'code: string', 'simtrade: boolean'], seen: { volume: false, amount: true, simtrade: true, volumeNonZero: false, amountNonZero: true, simtradeTrue: 1 } } },
+    OTC101: { tick_idx: { count: 1, fields: ['code: string', 'total_volume: number'], seen: { volume: true, amount: false, simtrade: false, volumeNonZero: true, amountNonZero: false, simtradeTrue: 0 } } },
   });
   assert.deepEqual(got.stream.flags, {
-    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: true } },
-    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: false } },
+    TSE001: { tick_idx: { count: 2, volume: false, amount: true, simtrade: true, volumeNonZero: false, amountNonZero: true, simtradeTrue: 1 } },
+    OTC101: { tick_idx: { count: 1, volume: true, amount: false, simtrade: false, volumeNonZero: true, amountNonZero: false, simtradeTrue: 0 } },
   });
 });
 
@@ -150,10 +152,13 @@ test('推播：同一檔同一種事件的欄位滿了 60 個，之後才出現�
     listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', volume: 1, amount: 1, simtrade: true }) });
     // 不像欄位名稱的鍵不點亮旗標
     listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '101', 'price-volatility': 1, 'amount-note': 'x' }) });
+    // 量、成交金額的欄位一直是 0：有欄位，但沒有不是 0 的值
+    listener?.({ event: 'bidask_idx', data: JSON.stringify({ code: '101', total_volume: 0, total_amount: '0.00', simtrade: false }) });
   });
-  assert.deepEqual(got.stream.flags.OTC101?.tick_idx, { count: 1, volume: false, amount: false, simtrade: false });
+  assert.deepEqual(got.stream.flags.OTC101?.tick_idx, { count: 1, volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 });
+  assert.deepEqual(got.stream.flags.OTC101?.bidask_idx, { count: 1, volume: true, amount: true, simtrade: true, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 });
   assert.equal(got.stream.byKey.TSE001?.tick_idx?.fields.length, 60);
-  assert.deepEqual(got.stream.flags.TSE001?.tick_idx, { count: 2, volume: true, amount: true, simtrade: true });
+  assert.deepEqual(got.stream.flags.TSE001?.tick_idx, { count: 2, volume: true, amount: true, simtrade: true, volumeNonZero: true, amountNonZero: true, simtradeTrue: 1 });
 });
 
 test('整個試讀：兩檔各訂成交與五檔，訂閱丟例外也四筆都送退訂（各試兩次）；給了不訂的原因就一個訂閱都不送', async () => {
@@ -196,7 +201,7 @@ test('回覆太長：照上限先丟每種事件第一個的欄位與清單的�
   const fit = fitReply(full);
   assert.ok(JSON.stringify(fit).length <= 60_000);
   assert.deepEqual(fit.trimmed, ['stream.fields', 'contracts.codes', 'stream.byKey.fields']);
-  assert.deepEqual([fit.stream.matched, fit.stream.byKey.TSE001?.ev_a, fit.contracts.codeCount], [42, { count: 1, fields: [], seen: { volume: false, amount: false, simtrade: false } }, 100]);
+  assert.deepEqual([fit.stream.matched, fit.stream.byKey.TSE001?.ev_a, fit.contracts.codeCount], [42, { count: 1, fields: [], seen: { volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } }, 100]);
   assert.equal(fit.stream.flags.TSE001?.ev_a?.count, 1);
   // 只丟第一層就夠時，每一檔的欄位名稱留著
   const mid = fitReply(full, JSON.stringify({ ...full, contracts: { ...full.contracts, codes: [] }, stream: { ...full.stream, fields: {} }, trimmed: ['stream.fields', 'contracts.codes'] }).length);
