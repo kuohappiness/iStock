@@ -29,6 +29,8 @@ import type { QuoteState, TapeState } from './state.ts';
 const NO_REPLY = '伺服器沒有回應';
 /** 一組最多幾檔、一個批次指令最多幾檔（和伺服器的 LIMITS.itemsPerGroup 一樣，apps/server/src/storage/userdata-db.ts）。 */
 const WATCHLIST_MAX_ITEMS = 500;
+/** 沒在看任何群組時的 watchlist.viewing（#syncWatchlistStreams 的 key）：新的連線在伺服器那邊就是這樣。 */
+const NOT_VIEWING = '|';
 /** 被拒絕成這幾種，表示手上的清單舊了：重拿一份（審查 M3）。 */
 const REFETCH_ON = new Set(['staleRevision', 'unknownGroup', 'notSameItems', 'groupExists']);
 
@@ -120,7 +122,7 @@ export class DataCenter implements DeviceData {
   /** 伺服器回了 subscribed（收下了）的那幾檔：被整則拒絕時，還沒回的就是沒收下的。 */
   readonly #watchlistAcked = new Set<InstrumentId>();
   /** 上一次送出去的 watchlist.viewing（群組 id 用逗號接起來；同一份不重送；新的連線從空的開始）。 */
-  #viewingSent = '';
+  #viewingSent = NOT_VIEWING;
   /** 伺服器說的每一檔的訂閱狀態（mode）：realtime 才是即時；沒收到過的不知道。斷線時清掉，連上後訂的時候伺服器會再送。 */
   readonly #modes = new Map<InstrumentId, LiveMode>();
   /** 一直即時的群組加起來幾檔、比名額多幾檔（伺服器的 watchlist.live）。 */
@@ -455,8 +457,8 @@ export class DataCenter implements DeviceData {
     // 新的連線上什麼都還沒訂：正在看的群組與它們的股票重送
     this.#watchlistStreamed = new Set();
     this.#watchlistAcked.clear();
-    // 新的連線在伺服器那邊是「沒在看」：沒在看的話不用送
-    this.#viewingSent = '';
+    // 新的連線在伺服器那邊是「沒在看」：沒在看的話不用送（空的那一份的 key 是「|」；開 App 時連上得比自選股早，以前送出一則空的）
+    this.#viewingSent = NOT_VIEWING;
     this.#syncWatchlistStreams();
     // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
     this.userSettings.resend();
