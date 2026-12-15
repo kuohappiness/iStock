@@ -128,7 +128,7 @@ test('換日之後、第一個時段（08:45）之前：每一檔有一份只有
   assert.equal(s?.referencePrice, 50800);
   assert.equal(s?.volume, 0);
   assert.equal(s?.last, undefined);
-  assert.equal(h.core.snapshots.all().length, 12);
+  assert.equal(h.core.snapshots.all().length, 13, '12 檔股票加模擬指數');
   await h.stop();
 });
 
@@ -162,7 +162,7 @@ test('換日時來源的參考價還是前一天的（一直登入著的 shioaji
   assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '08:10 再查拿到了');
   assert.equal(calls, 2, '08:10 再查一次');
   assert.equal(h.core.snapshots.get('SIM:A001')?.referencePrice, 50800);
-  assert.equal(h.core.snapshots.all().length, 12, '每一檔都有只有參考價的快照');
+  assert.equal(h.core.snapshots.all().length, 13, '每一檔（12 檔股票加模擬指數）都有只有參考價的快照');
   assert.equal(h.core.status().referencesMissing, undefined);
   assert.ok(await h.storage.loadInstruments(EVENT_DAY), '查到了存起來');
   await h.waitFor(async () => (await h.storage.loadCorporateActions('SIM:A001')).length > 0);

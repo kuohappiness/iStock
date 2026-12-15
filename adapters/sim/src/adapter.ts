@@ -275,9 +275,15 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       if (timer) clearInterval(timer);
       timer = undefined;
     },
+    liveKinds(instrument) {
+      const inst = market.find(instrument);
+      return inst?.kind === 'index' ? ['trade'] : undefined;
+    },
     async subscribe(instrument, kind) {
       const inst = market.find(instrument);
       if (!inst) return err('unknownInstrument', `沒有這檔：${instrument}`);
+      // 指數沒有五檔（liveKinds 只回成交，核心不會來要；直接呼叫的照實回）。
+      if (inst.kind === 'index' && kind === 'book') return err('notSupported', `指數沒有五檔：${instrument}`);
       const sub = subscriptions.get(instrument);
       if (sub?.kinds.has(kind)) return { ok: true, value: undefined };
       if (subscriptionCount() >= config.subscriptionLimit) return err('quotaExceeded', `模擬的訂閱上限是 ${config.subscriptionLimit}`);

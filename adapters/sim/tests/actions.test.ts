@@ -6,8 +6,11 @@ import { createMarket } from '../src/market.ts';
 
 const market = createMarket({ seed: 1, instruments: 60, scenario: 'normal', corporateActions: true });
 
-test('每檔每年一次除息，事件那天的參考價和 instrumentDay 對得上，prevClose 是前一個交易日的收盤', () => {
-  for (const inst of market.instruments) {
+test('每檔股票每年一次除息，事件那天的參考價和 instrumentDay 對得上，prevClose 是前一個交易日的收盤；指數沒有除權息', () => {
+  const indexes = market.instruments.filter((i) => i.kind === 'index');
+  assert.equal(indexes.length, 1);
+  for (const inst of indexes) assert.deepEqual(market.corporateActions(inst, '2024-01-01', '2026-12-31'), [], `${inst.id} 指數沒有除權息`);
+  for (const inst of market.instruments.filter((i) => i.kind !== 'index')) {
     const actions = market.corporateActions(inst, '2024-01-01', '2026-12-31');
     const dividends = actions.filter((a) => a.kind === 'dividend');
     assert.equal(dividends.length, 3, `${inst.id} 三年三次除息`);
