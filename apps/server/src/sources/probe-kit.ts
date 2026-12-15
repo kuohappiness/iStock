@@ -206,7 +206,9 @@ export async function probeQuotes(
       }
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
+      // 只看像欄位名稱的鍵（和 fields 同一個過濾，price-volatility 這種不算；獨立查核第 3 輪 2）
       for (const field of Object.keys(value)) {
+        if (!isName(field)) continue;
         if (/vol/i.test(field)) entry.seen.volume = true;
         if (/amount/i.test(field)) entry.seen.amount = true;
         if (field === 'simtrade') entry.seen.simtrade = true;

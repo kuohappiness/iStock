@@ -92,12 +92,12 @@ test('介面說明：只回歷史 K 請求多出來、像欄位名稱的參數�
   const doc = { openapi: '3.1.0', paths: { '/api/v1/data/kbars': { post: { requestBody: { content: { 'application/json': { schema: { type: 'object', properties: {
     contract: { type: 'object', properties: { code: { type: 'string' }, exchange: { type: 'string' }, security_type: { type: 'string' } } },
     start: { type: 'string' }, end: { type: 'string' }, timeframe: { type: 'string' }, a123: { type: 'integer' }, 虛構: { type: 'string' },
-  } } } } }, parameters: [{ name: 'interval', in: 'query' }, { name: '虛構', in: 'query' }, { name: 'b456', in: 'query' }, null, { $ref: '#/components/parameters/Period' }] },
+  } } } } }, parameters: [{ name: 'interval', in: 'query' }, { name: '虛構', in: 'query' }, { name: 'b456', in: 'query' }, null, { $ref: '#/components/parameters/Period' }, { $ref: '#/components/parameters/Hop' }, { $ref: '#/components/parameters/Odd%20Name' }, { $ref: '#/components/parameters/Loop' }, { $ref: '#/components/parameters/constructor' }] },
     // 寫在路徑那一層的參數也適用 POST
     parameters: [{ name: 'tz', in: 'query' }, { $ref: '#/components/parameters/Missing' }] } },
-    components: { parameters: { Period: { name: 'period', in: 'query' } } } };
+    components: { parameters: { Period: { name: 'period', in: 'query' }, Hop: { $ref: '#/components/parameters/Session' }, Session: { name: 'session', in: 'query' }, 'Odd Name': { name: 'adjust', in: 'query' }, Loop: { $ref: '#/components/parameters/Loop' } } } };
   let got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: doc }) as Reply as never });
-  assert.deepEqual(got, { ok: true, path: true, extra: ['timeframe: string'], params: ['interval (query)', 'period (query)', 'tz (query)'] });
+  assert.deepEqual(got, { ok: true, path: true, extra: ['timeframe: string'], params: ['adjust (query)', 'interval (query)', 'period (query)', 'session (query)', 'tz (query)'] });
   // 說明裡沒有這條路徑：path 是 false（不是「沒有多的參數」）
   got = await kbarsRequestExtras({ get: async () => ({ ok: true, value: { openapi: '3.1.0', paths: {} } }) as Reply as never });
   assert.deepEqual(got, { ok: true, path: false, extra: [], params: [] });
@@ -148,7 +148,10 @@ test('推播：同一檔同一種事件的欄位滿了 60 個，之後才出現�
   const got = await probeIndexes(client, (l) => { if (l) listener = l; }, '2026-12-15', 1, async () => {
     listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', ...wide }) });
     listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '001', volume: 1, amount: 1, simtrade: true }) });
+    // 不像欄位名稱的鍵不點亮旗標
+    listener?.({ event: 'tick_idx', data: JSON.stringify({ code: '101', 'price-volatility': 1, 'amount-note': 'x' }) });
   });
+  assert.deepEqual(got.stream.flags.OTC101?.tick_idx, { count: 1, volume: false, amount: false, simtrade: false });
   assert.equal(got.stream.byKey.TSE001?.tick_idx?.fields.length, 60);
   assert.deepEqual(got.stream.flags.TSE001?.tick_idx, { count: 2, volume: true, amount: true, simtrade: true });
 });

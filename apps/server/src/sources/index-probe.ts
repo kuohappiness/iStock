@@ -123,13 +123,23 @@ export async function kbarsRequestExtras(client: Pick<ShioajiClient, 'get'>): Pr
   const op = item?.post;
   if (!op || typeof op !== 'object') return { ok: true, path: false, extra: [], params: [] };
   // 參數可以寫在操作或路徑那一層，也可以用 $ref 指到 #/components/parameters/…（獨立查核第 2 輪 5）
-  const deref = (p: Param): Param => {
-    if (!p || typeof p.$ref !== 'string' || !p.$ref.startsWith('#/')) return p;
-    let node: unknown = root;
-    for (const part of p.$ref.slice(2).split('/')) node = node && typeof node === 'object' ? (node as Record<string, unknown>)[part.replaceAll('~1', '/').replaceAll('~0', '~')] : undefined;
-    return (node && typeof node === 'object' ? node : null) as Param;
+  // 引用可以連跳（最多 5 次）、片段可以有百分比編碼；只走文件自己的屬性（獨立查核第 3 輪 3）
+  const deref = (start: Param): Param => {
+    let p = start;
+    for (let hop = 0; hop < 5 && p && typeof p.$ref === 'string'; hop++) {
+      if (!p.$ref.startsWith('#/')) return null;
+      let node: unknown = root;
+      for (const raw of p.$ref.slice(2).split('/')) {
+        let part: string;
+        try { part = decodeURIComponent(raw).replaceAll('~1', '/').replaceAll('~0', '~'); } catch { return null; }
+        node = node && typeof node === 'object' && Object.hasOwn(node, part) ? (node as Record<string, unknown>)[part] : undefined;
+      }
+      p = (node && typeof node === 'object' ? node : null) as Param;
+    }
+    return p && typeof p.$ref === 'string' ? null : p;
   };
-  const list = [...(Array.isArray(item?.parameters) ? item.parameters as Param[] : []), ...(Array.isArray(op.parameters) ? op.parameters as Param[] : [])].map(deref);
+  // 操作那一層的先放（和歷史 K 直接有關），再放路徑那一層的
+  const list = [...(Array.isArray(op.parameters) ? op.parameters as Param[] : []), ...(Array.isArray(item?.parameters) ? item.parameters as Param[] : [])].map(deref);
   const params = [...new Set(list
     .filter((p) => typeof p?.name === 'string' && isName(p.name) && typeof p.in === 'string' && isName(p.in))
     .map((p) => `${p!.name as string} (${p!.in as string})`))].slice(0, 30).sort();
@@ -149,7 +159,7 @@ export interface IndexProbe {
   contracts: IndexContracts;
   targets: IndexTarget[];
   info: Partial<Record<TargetKey, IndexInfo>>;
-  bars: Partial<Record<TargetKey, BarsSummary>>;
+  bars: Partial<Record<TargetKey, BarsSummary & { returned: number }>>;
   depth: Partial<Record<TargetKey, DepthProbe[]>>;
   kbarsRequest: KbarsRequest;
   stream: StreamSummary & { flags: ReturnType<typeof eventFlags> };
@@ -170,7 +180,9 @@ export async function probeIndexes(
   const depth: IndexProbe['depth'] = {};
   for (const t of targets) {
     info[t.key] = await probeIndexInfo(client, t);
-    bars[t.key] = await probeBarsOf(client, contractOf(t), addDays(today, -7), today, false);
+    // count 只算範圍裡看得懂的（和 byHour 同一個口徑），來源回了幾筆另外寫在 returned（獨立查核第 3 輪 1）
+    const recent = await probeBarsOf(client, contractOf(t), addDays(today, -7), today, false);
+    bars[t.key] = { ...recent, count: recent.count - recent.unparsed - recent.outOfRange.before - recent.outOfRange.after, returned: recent.count };
     depth[t.key] = await probeDepth(client, t, today);
   }
   const kbarsRequest = await kbarsRequestExtras(client);

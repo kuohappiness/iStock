@@ -293,7 +293,7 @@ type IndexProbe = {
   contracts: { ok: boolean; rows: number; codes: string[]; codeCount: number; otherCodes: number; byExchange: Record<string, number>; found: Record<string, { code: string; exchange: string; target: boolean }> };
   targets: { key: string; code: string; exchange: string; fromList: boolean }[];
   info: Record<string, { ok: boolean; dataset?: string; name?: string; reference: string; fields: string[]; others: number; error?: unknown }>;
-  bars: Record<string, { ok: boolean; count: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
+  bars: Record<string, { ok: boolean; count: number; returned: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
   depth: Record<string, { daysAgo: number; ok: boolean; count: number }[]>;
   kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean }>>; matched: number; byKey: Record<string, unknown> };
@@ -318,7 +318,8 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
     },
     // 最近 7 天：加權有兩根（看時間寫法），櫃買沒有；往前查：只有 30 天前那一段有
     kbars: ({ code, start, end }) => {
-      if (end === taipeiDay()) return code === '001' ? { datetime: [`${d0} 09:01:00`, `${d0}T13:30:00+08:00`, '虛構時間'], Close: [23456.78, 1, 1], Volume: [0, 0, 0], Amount: [98765, 1, 1] } : { datetime: [] };
+      // 加權另外多回一根明天的（指數沒有夜盤：算範圍外）與一個看不懂的時間
+      if (end === taipeiDay()) return code === '001' ? { datetime: [`${d0} 09:01:00`, `${d0}T13:30:00+08:00`, '虛構時間', `${addDays(taipeiDay(), 1)} 09:01:00`], Close: [23456.78, 1, 1, 1], Volume: [0, 0, 0, 0], Amount: [98765, 1, 1, 1] } : { datetime: [] };
       return start === addDays(taipeiDay(), -30) ? { datetime: [`${start} 09:01:00`] } : { datetime: [] };
     },
   };
@@ -340,7 +341,7 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
   assert.deepEqual(got.targets.map((x) => x.fromList), [true, true]);
   assert.deepEqual([got.info.TSE001?.dataset, got.info.TSE001?.name, got.info.TSE001?.reference, got.info.TSE001?.others], ['TW/IND', '發行量加權股價指數', 'number', 2]);
   assert.deepEqual([got.info.OTC101?.name, got.info.OTC101?.reference], [undefined, 'null']);
-  assert.deepEqual([got.bars.TSE001?.count, got.bars.TSE001?.first, got.bars.TSE001?.last, got.bars.TSE001?.byHour[9], got.bars.TSE001?.byHour[13]], [3, `${d0} 09:01`, `${d0} 13:30`, 1, 1]);
+  assert.deepEqual([got.bars.TSE001?.count, got.bars.TSE001?.returned, got.bars.TSE001?.first, got.bars.TSE001?.last, got.bars.TSE001?.byHour[9], got.bars.TSE001?.byHour[13]], [2, 4, `${d0} 09:01`, `${d0} 13:30`, 1, 1], 'count 只算範圍裡看得懂的');
   assert.deepEqual(got.bars.TSE001?.zones, { none: 1, utc: 0, taipei: 1, otherOffset: 0 });
   assert.equal(got.bars.OTC101?.count, 0);
   assert.deepEqual(got.depth.TSE001?.map((d) => [d.daysAgo, d.count]), [[30, 1], [180, 0], [365, 0], [730, 0], [1095, 0], [1825, 0], [2555, 0]]);
