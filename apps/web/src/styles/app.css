@@ -361,3 +361,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .at-sub { font-size: calc(var(--fs-sm) * 0.92); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-hint { margin-left: var(--space-md); opacity: 0.7; }
 .at-view { min-height: 44px; padding: 0 var(--space-2xl); border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); font-size: var(--fs-md); }
+
+/* 草稿 P10：設提醒的條件，電腦版一排按鈕、手機下拉選單 */
+.ae-choices { display: none; flex-wrap: wrap; gap: var(--space-xs); }
+.ae-choices button { padding: var(--space-xs) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; color: var(--text); }
+.ae-choices button[aria-checked="true"] { border-color: var(--accent); color: var(--accent); }
+@media (min-width: 701px) { .alert-editor:has(.ae-choices) { width: 600px; } .ae-choices { display: flex; flex: 1; } .ae-condition { display: none; } .ae-row:has(.ae-choices) { white-space: nowrap; align-items: flex-start; } .ae-row:has(.ae-choices)::first-line { line-height: 32px; } }

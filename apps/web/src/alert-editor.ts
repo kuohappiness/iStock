@@ -30,11 +30,13 @@ export const DEFAULT_CHANGE_BP = 300;
 export const CHANGE_STEP_BP = 50;
 
 const CONDITIONS: { id: AlertCondition; label: string }[] = [
-  { id: 'price.gte', label: '漲到（成交價 ≥）' },
-  { id: 'price.lte', label: '跌到（成交價 ≤）' },
-  { id: 'change.gte', label: '漲幅到（≥ +%）' },
-  { id: 'change.lte', label: '跌幅到（≤ −%）' },
+  { id: 'price.lte', label: '成交價 ≤' },
+  { id: 'price.gte', label: '成交價 ≥' },
+  { id: 'change.lte', label: '跌幅 ≤ −%' },
+  { id: 'change.gte', label: '漲幅 ≥ %' },
 ];
+/** 草稿 P10：新的兩種（伺服器還不會判斷，草稿只畫按鈕）。 */
+const DRAFT_EXTRA = [{ id: 'day.low', label: '破當日低' }, { id: 'day.high', label: '過當日高' }];
 
 export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   const dialog = document.createElement('dialog');
@@ -53,6 +55,27 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
   condition.className = 'ae-condition';
   for (const c of CONDITIONS) condition.append(new Option(c.label, c.id));
   conditionLabel.append(condition);
+  // 草稿 P10：電腦版用一排按鈕點選（手機照舊下拉選單，CSS 依寬度切換）
+  const choices = document.createElement('div');
+  choices.className = 'ae-choices';
+  choices.setAttribute('role', 'radiogroup');
+  choices.setAttribute('aria-label', '條件');
+  let extra = '';
+  const paintChoices = () => { for (const b of choices.children) (b as HTMLElement).setAttribute('aria-checked', String(extra ? (b as HTMLElement).dataset.id === extra : (b as HTMLElement).dataset.id === condition.value)); valueRow.hidden = !!extra; derived.hidden = !!extra; };
+  for (const c of [...CONDITIONS, ...DRAFT_EXTRA]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.id = c.id;
+    b.textContent = c.label;
+    b.addEventListener('click', () => {
+      if (CONDITIONS.some((x) => x.id === c.id)) { extra = ''; condition.value = c.id; condition.dispatchEvent(new Event('change')); } else extra = c.id;
+      paintChoices();
+    });
+    choices.append(b);
+  }
+  conditionLabel.append(choices);
+  condition.addEventListener('change', () => { extra = ''; paintChoices(); });
   const valueRow = document.createElement('div');
   valueRow.className = 'ae-row ae-value-row';
   const minus = document.createElement('button');
@@ -350,6 +373,7 @@ export function createAlertEditor(deps: AlertEditorDeps): AlertEditor {
       resetFlow();
       renderDerived();
       if (existing) say(`目前：${describeCondition(existing, decimals)}${existing.enabled ? '' : '（停用中，儲存後重新啟用）'}`);
+      extra = ""; paintChoices();
       if (!dialog.open) dialog.showModal();
       value.focus();
       value.select();

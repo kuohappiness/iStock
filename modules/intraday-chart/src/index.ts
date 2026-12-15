@@ -49,7 +49,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const root = context.element;
   const phone = context.layout === 'phone';
   root.classList.add('ic');
-  root.classList.toggle('ic-phone', phone);
+  root.classList.add('ic-phone');
   root.classList.add('ic-fill');
   const n = ++uid;
   const svg = svgEl('svg', 'ic-svg');

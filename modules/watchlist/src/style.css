@@ -472,3 +472,6 @@
 .wl-grow-add svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .wl-grow-add span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-grow-done { min-height: 36px; color: var(--accent); font-weight: var(--weight-strong); border: none; background: none; }
+
+/* 草稿 P10：清單最下面「↑ ↓ 換檔」那一行不顯示（鍵盤照樣能換） */
+.wl-keys { display: none; }

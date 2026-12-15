@@ -39,6 +39,7 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   const el = (tag: string, cls: string, parent?: HTMLElement) => { const e = document.createElement(tag); e.className = cls; parent?.append(e); return e; };
   const element = el('div', 'kl-head');
   const title = el('div', 'kl-title', element);
+  const actions = el('span', 'kl-actions', title);
   const name = el('button', 'kl-name', title) as HTMLButtonElement;
   name.type = 'button';
   name.disabled = true;
@@ -46,7 +47,6 @@ export function createHead(context: PanelContext<HTMLElement>): KlineHead {
   const fixedMark = el('span', 'kl-fixed', title);
   fixedMark.textContent = '固定';
   fixedMark.hidden = true;
-  const actions = el('span', 'kl-actions', title);
   const last = el('span', 'kl-last num', title);
   last.dataset.testid = 'kline-last';
   const diff = el('span', 'kl-diff num', title);

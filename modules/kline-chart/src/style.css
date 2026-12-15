@@ -146,3 +146,16 @@
 .kl-press-rows dd[data-dir="down"] { color: var(--down); }
 .kl-press-close { display: block; margin: 0 0 0 auto; min-height: 28px; padding: 0 var(--space-xs); border: none; background: none; color: var(--accent); font-size: var(--fs-sm); }
 .kl-pressing .kl-legend { visibility: hidden; }
+
+/* 草稿 P10：標題列整行同一種字型、同一個大小；☆ 在股名左邊；各項之間拉寬；不寫昨收 */
+.kl-head .kl-title { gap: 20px; align-items: center; }
+.kl-head .kl-title > :is(.kl-name, .kl-code, .kl-last, .kl-diff, .kl-pct) { font-family: var(--font-ui); font-size: 17px; line-height: 1.2; }
+.kl-head .kl-last { margin-left: 0; }
+.kl-head .kl-actions { margin-right: -12px; }
+.kl-head .kl-ref { display: none; }
+/* 草稿 P10：左上開高低收那一行只在游標停在 K 線上時出現，放在均線那一行下面（平常只剩均線，不跳動）；不寫日期 */
+.kl-info { display: flex; flex-direction: column; }
+.kl-info .kl-legend { order: 0; margin-top: 0; }
+.kl-info .kl-ohlc { order: 1; margin-top: 2px; }
+.kl-ohlc:not([data-pointed="true"]) { display: none; }
+.kl-info-date { display: none; }
