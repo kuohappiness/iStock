@@ -76,7 +76,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   });
   adapter.start();
   await until(() => server.source?.listener.kind === 'ok' && server.source.adapter.mode === 'ok');
-  return { fake, dir, repo, server, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
+  return { fake, dir, repo, server, adapter, commands, apiKey, secretKey, emitted, vault, logouts: () => logouts, stopHooks, stoppedHooks };
 }
 
 test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；check-source 在這台電腦做得到的項目都通過', async (t) => {
@@ -106,6 +106,12 @@ test('第 8 段：金鑰從保管處拿、確認聽埠的程序之後才送；ch
   fake.apps = [];
   fake.failNext('/api/v1/apps', 404);
   assert.deepEqual(await appsCheck(), { name: 'shioaji 上沒有上傳的網頁程式', ok: false, detail: '查不到：HTTP 404' });
+});
+
+test('換日後參考價還是前一天的：伺服器包好的轉接器把核心的 relogin() 交給來源，重啟 shioaji', async (t) => {
+  const { server, adapter } = await setup(t);
+  assert.equal(adapter.relogin?.(), true);
+  await until(() => server.source?.state.kind === 'process' && server.source.state.process.kind === 'restarting');
 });
 
 test('自選股第 5 段：watchlist-probe 只讀一次永豐 App 的雲端自選股；repo 裡認得的格式才數幾組、幾檔、印欄位名稱，值、其他鍵名、介面說明的其他文字一律不回', async (t) => {

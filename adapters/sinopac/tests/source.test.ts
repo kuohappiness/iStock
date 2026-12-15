@@ -327,6 +327,38 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：這一段第 2 次 missed
   assert.equal(kills.length, 2);
 });
 
+test('換日後參考價還是前一天的：relogin() 重啟 shioaji（和行情停了共用一天 2 次、隔 10 分鐘的上限）；沒在跑時回 false', async (t) => {
+  let now = 1_000_000;
+  const infos: { event: string; fields?: Record<string, unknown> }[] = [];
+  const kills: number[] = [];
+  const platform: SinopacPlatform = { ...currentPlatform(), kill: (pid) => { kills.push(pid); try { process.kill(pid); } catch { /* 已經結束 */ } } };
+  const { source } = await setup(t, {
+    nowMs: () => now, platform,
+    log: { info: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); }, warn: (event, fields) => { infos.push({ event, ...(fields ? { fields } : {}) }); } },
+  });
+  assert.equal(source.relogin(), false, '還沒啟動');
+  source.start();
+  const running = () => source.state.kind === 'process' && source.state.process.kind === 'running';
+  await until(running, 60_000);
+  assert.equal(source.relogin(), true);
+  assert.equal(kills.length, 1);
+  assert.deepEqual(infos.filter((l) => l.event === 'sinopac.relogin').map((l) => l.fields?.action), ['restart']);
+  await until(() => source.state.kind === 'process' && source.state.process.kind === 'restarting');
+  await until(running, 60_000);
+  now += 9 * 60_000;
+  assert.equal(source.relogin(), false, '10 分鐘內不再重啟');
+  assert.equal(kills.length, 1);
+  now += 2 * 60_000;
+  source.recover({ attempt: 1, evidence: 'missed' });
+  source.recover({ attempt: 2, evidence: 'missed' });
+  assert.equal(kills.length, 2, '行情停了用掉第 2 次');
+  await until(running, 60_000);
+  now += 11 * 60_000;
+  assert.equal(source.relogin(), false, '一天 2 次用完');
+  assert.equal(kills.length, 2);
+  assert.deepEqual(infos.filter((l) => l.event === 'sinopac.relogin').map((l) => l.fields?.action), ['restart', 'skipped', 'skipped']);
+});
+
 test('行情停了：重啟 shioaji 時丟錯（結束程序失敗）→ 退回只重開 SSE，不往上丟', async (t) => {
   const infos: { event: string; fields?: Record<string, unknown> }[] = [];
   // 只有重啟那一次丟錯；之後（測試結束時停掉）照常結束程序。

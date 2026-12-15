@@ -9,6 +9,8 @@
 // - recover()（核心看出行情停了卻沒斷線，docs/tasks/stale-feed.md 3.5）：重開 SSE、重送訂閱；這一段第 2 次 missed（快照查得到、
 //   串流卻沒送來）起改成重啟 shioaji（上限與間隔在 process.ts 的 recycle()，超過就只重開 SSE）。查不到快照（unreachable，多半是網路）
 //   不算進 missed、也不重啟：登入會失敗，白白用掉一天 5 次的重啟。
+// - relogin()（核心換日後拿不到今天的參考價）：一直登入著的 shioaji 不會自己換商品資料（2026-12-15 基準機），重啟它重新登入；
+//   和 recover 共用 recycle() 的上限與間隔（一天 2 次、隔 10 分鐘、留一次給當掉的重啟）。
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { join } from 'node:path';
@@ -137,6 +139,8 @@ export interface SinopacSource extends Adapter {
   restartProcess(): void;
   /** 核心看出行情停了卻沒斷線（見檔頭）。 */
   recover(request: RecoverRequest): void;
+  /** 換日後商品資料還是前一天的：重啟 shioaji（重新登入、重新下載商品資料），和 recover 共用 process.ts 的 recycle() 上限與間隔。 */
+  relogin(): boolean;
 }
 
 export function createSinopacSource(options: SinopacSourceOptions): SinopacSource {
@@ -358,6 +362,17 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
       }
       options.log?.info('sinopac.recover', { action: 'stream', attempt: request.attempt, evidence: request.evidence });
       adapter.recover(request);
+    },
+    relogin() {
+      if (!running || !proc) return false;
+      // 做不成（寫狀態檔、結束程序丟錯）就回 false，核心照常隔一段時間再查。log 只記錯誤代碼，訊息可能帶路徑。
+      let restarted = false;
+      try { restarted = proc.recycle(nowMs()); } catch (error) {
+        options.log?.warn('sinopac.relogin', { action: 'restart-failed', code: (error as { code?: unknown } | undefined)?.code });
+        return false;
+      }
+      options.log?.warn('sinopac.relogin', { action: restarted ? 'restart' : 'skipped' });
+      return restarted;
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
