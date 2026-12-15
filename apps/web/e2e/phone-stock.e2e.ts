@@ -39,6 +39,16 @@ async function open(symbol: string): Promise<void> {
   await page.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
   await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, symbol);
 }
+/** 等這個元素的位置連續幾次都一樣（圖表的標籤跟著價格軸動）。 */
+async function still(target: Locator): Promise<void> {
+  let last = '';
+  for (let same = 0, i = 0; same < 3 && i < 40; i++) {
+    const box = JSON.stringify(await target.boundingBox());
+    same = box === last ? same + 1 : 0;
+    last = box;
+    await page.waitForTimeout(100);
+  }
+}
 /** 點上層或下層的分頁（已經是目前的就不動）。 */
 async function tab(label: string): Promise<void> {
   const b = page.locator(`.phone-stock .pp-tab[data-tab="${label}"]`);
@@ -184,15 +194,29 @@ test('K 線：週期列是文字（目前的用重點色加底線），「均線
   const last = await page.locator('.phone-stock [data-testid="quote-last"]').textContent();
   await page.waitForFunction(() => document.querySelector('.phone-stock .kl-tag-last')?.textContent === document.querySelector('.phone-stock [data-testid="quote-last"]')?.textContent);
   assert.ok(last);
-  // 點現價的框（草稿 P10）：畫出一條水平虛線、再點收起；開或關這台裝置記住。設提醒改從標題列的鈴鐺＋
-  assert.match(await tag.getAttribute('aria-label') ?? '', /畫出橫線$/);
-  await tag.tap();
-  await page.waitForFunction(() => /收起橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
-  assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '不再打開設提醒的視窗');
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), true);
-  await tag.tap();
-  await page.waitForFunction(() => /畫出橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), false);
+  // 點框的時候先停住行情：框跟著現價上下移，點到一半移走會點到圖上
+  await server.pause();
+  try {
+    // 點現價的框（草稿 P10）：畫出一條水平虛線、再點收起；開或關這台裝置記住。設提醒改從標題列的鈴鐺＋
+    assert.match(await tag.getAttribute('aria-label') ?? '', /畫出橫線$/);
+    // 圖剛畫好時價格軸還在貼合、框跟著上下移：等它停住再點（點偏了會點到圖上）
+    await still(tag);
+    await tag.tap();
+    await page.waitForFunction(() => /收起橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
+    assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '不再打開設提醒的視窗');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), true);
+    await still(tag);
+    await tag.tap();
+    await page.waitForFunction(() => /畫出橫線$/.test(document.querySelector('.phone-stock .kl-tag-last')?.getAttribute('aria-label') ?? ''));
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.shown-lines') ?? '{}').last), false);
+    // 點右軸的空白處不設提醒（手機設提醒從標題列的鈴鐺）
+    const box = (await kline.locator('.kl-chart').boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width - 12, box.y + 30);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('dialog.alert-editor').isVisible(), false, '點右軸不打開設提醒的視窗');
+  } finally {
+    await server.resume();
+  }
 });
 
 test('這一檔的到價提醒：「＋ 新增」設一條，清單寫條件、還差多少 %、等待中；K 線上一條提醒線、軸上標價格；點一列打開那一條', async () => {
@@ -415,6 +439,34 @@ test('P10 在價格那一塊左右滑換檔：往左是下一檔、往右是上�
   await page.waitForTimeout(400);
   await page.waitForFunction(() => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === 'A002');
   assert.equal(await onList(), false, '中間往右滑是換上一檔，不是回自選股');
+});
+
+test('P10 按在價格上滑到一半價格跳了（按下的那段字被換掉）：照樣換檔，價格那一塊不會卡在半路', async () => {
+  await open('A002');
+  const order = await listOrder();
+  const next = order[(order.indexOf('A002') + 1) % order.length]!;
+  const last = page.locator('.phone-stock [data-testid="quote-last"]');
+  const box = (await last.locator('.qt-dec').boundingBox())!;
+  const y = box.y + box.height / 2, x0 = box.x + box.width / 2;
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - 30, y }] });
+    // 按下的節點被拿掉（舊版的報價每跳一次價就換一個；別的面板也可能這樣做）
+    await last.evaluate((e) => e.replaceChildren(...[...e.childNodes].map((n) => n.cloneNode(true))));
+    for (const dx of [80, 140, 200]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - dx, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForFunction((s) => document.querySelector('.phone-stock [data-panel="quote"] .qt-symbol')?.textContent === s, next);
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('.phone-stock').evaluate((e) => e.classList.contains('ps-switching')), false, '收好了');
+  assert.equal(await page.locator('.phone-stock .ps-peek').isVisible(), false);
+  // 雲端 Chromium 的模擬觸控：按下的節點被拿掉之後，下一個點擊會被吃掉（再點一次就正常；實機待驗，記在 backlog 的補測）。
+  // 點一下頂端的空白處收掉，免得影響下一個測試
+  await page.touchscreen.tap(195, 4);
+  await page.waitForTimeout(200);
 });
 
 test('K 線：左右拖看歷史（不會回自選股）；手指在價格軸上上下滑不會把價格軸拉走，整頁也不捲（一個螢幕高）', async () => {

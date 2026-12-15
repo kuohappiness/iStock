@@ -6,6 +6,8 @@
 //   手指有左右移動才算滑：點備註、☆、鈴鐺照舊是點（滑過之後放開的那一下點擊不算）。
 // 從標了 data-own-gesture 的地方（K 線圖，左右拖是看歷史）開始的都不算。
 // 個股頁設了 touch-action: pan-y，左右的移動瀏覽器不拿去捲，全部交給這裡。
+// 移動與放開掛在手指按下的那個元素上（不是個股頁）：價格跳動時報價會換掉裡面的字，按下的節點被拿掉後事件就不會冒泡到個股頁，
+// 價格那一塊會卡在半路（獨立查核第 1 輪）。觸控事件一直送到按下時的那個元素，拿掉了也一樣。
 import { fromEdge, releaseGoesBack, releaseSwitches, swipeStart, switchStart } from './swipe.ts';
 
 /** 滑出去、彈回去的時間（ms）。 */
@@ -35,10 +37,13 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
   let dx = 0;
   let frame = 0;
   let settling = 0;
+  /** 正在播的動畫：回自選股的滑出去／彈回，或換檔的收尾。 */
+  let settlingKind: 'back' | 'switch' | undefined;
   let settlingOut = false;
   /** 滑過之後放開的那一下點擊不算（點到備註、☆）。 */
   let swallowClickUntil = 0;
   let target: { prev: string; next: string } | undefined;
+  const passive = { passive: true } as const;
   const peek = document.createElement('div');
   peek.className = 'ps-peek';
   peek.hidden = true;
@@ -62,11 +67,13 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     page.style.transform = out ? 'translate3d(100%, 0, 0)' : '';
     clearTimeout(settling);
     settlingOut = out;
+    settlingKind = 'back';
     settling = window.setTimeout(() => finishBack(out), ANIMATE_MS);
   };
   const finishBack = (out: boolean) => {
     clearTimeout(settling);
     settling = 0;
+    settlingKind = undefined;
     page.style.transition = '';
     page.style.transform = '';
     board.classList.remove('swiping');
@@ -106,8 +113,10 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     const id = to && target ? target[to] : undefined;
     clearTimeout(settling);
     settlingOut = false;
+    settlingKind = 'switch';
     settling = window.setTimeout(() => {
       settling = 0;
+      settlingKind = undefined;
       if (id) { switching!.go(id, timeStamp); options.onSwitched?.(); }
       // 換好之後價格那一塊回到原位（內容已經是新的那一檔），露出來的那一塊收起來
       header.style.transition = '';
@@ -120,12 +129,30 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     }, ANIMATE_MS);
   };
 
+  /** 這一次手勢的移動與放開掛在哪個元素上。 */
+  let tracked: EventTarget | undefined;
+  const untrack = () => {
+    if (!tracked) return;
+    tracked.removeEventListener('touchmove', onMove as EventListener);
+    tracked.removeEventListener('touchend', onEnd as EventListener);
+    tracked.removeEventListener('touchcancel', onCancel as EventListener);
+    tracked = undefined;
+  };
   const onStart = (e: TouchEvent) => {
     const t = e.touches[0];
     const own = e.target instanceof Element && e.target.closest('[data-own-gesture]');
+    // 上一次的手勢沒收到放開（不該發生，保險）：先收回原位
+    if (mode === 'back') settleBack(false);
+    else if (mode === 'switch') settleSwitch(undefined, e.timeStamp);
+    mode = undefined;
     // 正在彈回去時又按下：直接收好再開始；正在滑出去（要回自選股了）或換檔動畫中的不接
-    if (settling && !settlingOut && !peekFor) finishBack(false);
-    if (!t || e.touches.length !== 1 || own || settling) { start = undefined; return; }
+    if (settling && settlingKind === 'back' && !settlingOut) finishBack(false);
+    if (!t || e.touches.length !== 1 || own || settling || !e.target) { start = undefined; return; }
+    untrack();
+    tracked = e.target;
+    tracked.addEventListener('touchmove', onMove as EventListener, passive);
+    tracked.addEventListener('touchend', onEnd as EventListener, passive);
+    tracked.addEventListener('touchcancel', onCancel as EventListener, passive);
     const box = page.getBoundingClientRect();
     const inHeader = !!header && e.target instanceof Node && header.contains(e.target);
     start = { x: t.clientX, y: t.clientY, t: e.timeStamp, edge: fromEdge(t.clientX - box.left), inHeader };
@@ -161,12 +188,19 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     }
   };
   const onEnd = (e: TouchEvent) => {
+    // 還有別的手指按著：等最後一根放開
+    if (e.touches.length) return;
+    untrack();
     const t = e.changedTouches[0];
     const s = start;
     const m = mode;
     start = undefined;
     mode = undefined;
-    if (!s || !t) return;
+    if (!s || !t) {
+      if (m === 'back') settleBack(false);
+      if (m === 'switch') settleSwitch(undefined, e.timeStamp);
+      return;
+    }
     if (m === 'back') settleBack(releaseGoesBack(t.clientX - s.x, t.clientY - s.y, e.timeStamp - s.t, page.clientWidth));
     else if (m === 'switch') {
       swallowClickUntil = e.timeStamp + 400;
@@ -174,6 +208,7 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     }
   };
   const onCancel = (e: TouchEvent) => {
+    untrack();
     start = undefined;
     if (mode === 'back') settleBack(false);
     if (mode === 'switch') settleSwitch(undefined, e.timeStamp);
@@ -184,17 +219,11 @@ export function attachSwipeBack(board: HTMLElement, page: HTMLElement, back: () 
     e.preventDefault();
     e.stopPropagation();
   };
-  const passive = { passive: true } as const;
   page.addEventListener('touchstart', onStart, passive);
-  page.addEventListener('touchmove', onMove, passive);
-  page.addEventListener('touchend', onEnd, passive);
-  page.addEventListener('touchcancel', onCancel, passive);
   header?.addEventListener('click', onClick, true);
   return () => {
     page.removeEventListener('touchstart', onStart);
-    page.removeEventListener('touchmove', onMove);
-    page.removeEventListener('touchend', onEnd);
-    page.removeEventListener('touchcancel', onCancel);
+    untrack();
     header?.removeEventListener('click', onClick, true);
     cancelAnimationFrame(frame);
     clearTimeout(settling);
