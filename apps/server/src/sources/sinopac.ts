@@ -233,6 +233,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         },
         usage: () => inner.usage(),
         recover: (request) => inner.recover(request),
+        relogin: () => inner.relogin(),
       };
     },
 

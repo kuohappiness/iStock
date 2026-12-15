@@ -325,7 +325,7 @@ test('補審 N9：停的時候程序 5 秒內沒結束，狀態檔的紀錄留�
   assert.equal((JSON.parse(readFileSync(join(s2.dir, 'state.json'), 'utf8')) as { pid?: number }).pid, undefined, '結束了：紀錄清掉');
 });
 
-test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑的那一個、照當掉的路重啟並算一次；一天 2 次、間隔 10 分鐘，記在狀態檔；重啟只剩最後一次時不做', (t) => {
+test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑的那一個、照當掉的路重啟並算一次；一天 3 次（和換日重新登入共用）、間隔 10 分鐘，記在狀態檔；重啟只剩最後一次時不做', (t) => {
   const s = setup(t);
   const timers = manualTimers();
   let day = '2026-12-01';
@@ -359,7 +359,10 @@ test('行情停了（docs/tasks/stale-feed.md 3.5）：recycle() 結束正在跑
   assert.equal(again.recycle(20 * MIN), true, '第 2 次');
   kids.at(-1)!.emit('close', null, 'SIGTERM');
   timers.due.shift()!.fn();
-  assert.equal(again.recycle(40 * MIN), false, '一天最多 2 次（伺服器重開也照算）');
+  assert.equal(again.recycle(40 * MIN), true, '第 3 次');
+  kids.at(-1)!.emit('close', null, 'SIGTERM');
+  timers.due.shift()!.fn();
+  assert.equal(again.recycle(55 * MIN), false, '一天最多 3 次（伺服器重開也照算）');
   // 隔天重新算；但今天的重啟只剩最後一次時不做（留給真的當掉）。
   day = '2026-12-02';
   assert.equal(again.recycle(60 * MIN), true, '隔天重新算');

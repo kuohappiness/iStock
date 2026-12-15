@@ -12,7 +12,8 @@
 //   只在記憶體裡一行一行比對，抽出「為什麼結束」的種類（登入、網路、埠、權限、當掉）與全大寫加底線的錯誤代碼
 //   （金鑰沒有底線；和金鑰重疊的代碼也丟掉），連同結束代碼放進狀態與 log（第 8 段握手：不然看不出為什麼一直結束）。
 // - restart()：使用者用 istock-admin 要求時，把今天的重啟次數歸零、馬上再啟動（例如金鑰生效了）。
-// - recycle()：行情停了、重開 SSE 也救不回來時（docs/tasks/stale-feed.md 3.5）結束正在跑的那一個，照「當掉」的路重啟，
+// - recycle()：行情停了、重開 SSE 也救不回來時（docs/tasks/stale-feed.md 3.5），或換日後參考價還是前一天時（核心的 relogin）
+//   結束正在跑的那一個，照「當掉」的路重啟，
 //   算進一天的重啟次數（次數不歸零）。自己另有上限：一天 RECYCLES_PER_DAY 次、間隔 RECYCLE_GAP_MS，記在狀態檔（伺服器重開也照算）；
 //   今天的重啟只剩最後一次時不做（留給真的當掉，不讓救行情的動作把 shioaji 關到隔天）。
 // - 下單鎖（docs/tasks/skeleton.md〈里程碑的回顧與安全檢查〉改善 3）：打開官方的 Agent Harness（SJ_AGENT_HARNESS=all），密鑰走
@@ -49,8 +50,11 @@ const MAX_RESTARTS_PER_DAY = 5;
  * 一天最多啟動這麼多次，超過就停到隔天或使用者跑 source-restart（永豐一天的登入有上限、反覆登入可能被停用；補審 N4）。
  */
 const MAX_STARTS_PER_DAY = 20;
-/** 💡 行情停了時自動重啟：一天最多幾次、兩次至少隔多久（docs/tasks/stale-feed.md 3.5）。 */
-export const RECYCLES_PER_DAY = 2;
+/**
+ * 💡 結束正在跑的那一個、重新登入：一天最多幾次、兩次至少隔多久。換日後參考價還是前一天時的重新登入（核心的 relogin，
+ * 大約每個交易日 1 次，docs/tasks/skeleton.md 3a 第 8 點）加行情停了時自動重啟 2 次（docs/tasks/stale-feed.md 3.5）。
+ */
+export const RECYCLES_PER_DAY = 3;
 export const RECYCLE_GAP_MS = 10 * 60_000;
 const DAY_CHECK_MS = 10 * 60_000;
 
