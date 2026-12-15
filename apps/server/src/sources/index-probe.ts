@@ -93,7 +93,8 @@ export async function probeIndexInfo(client: Pick<ShioajiClient, 'get'>, target:
 
 const contractOf = (t: IndexTarget) => ({ code: t.code, exchange: t.exchange, security_type: 'IND', region: 'TW' });
 
-export interface DepthProbe { daysAgo: number; start: string; end: string; ok: boolean; error?: ProbeError; count: number; first?: string; last?: string }
+/** count 只算時間看得懂、落在這 10 天裡的；看不懂或在範圍外的另外數 outside（獨立查核第 1 輪 5）。 */
+export interface DepthProbe { daysAgo: number; start: string; end: string; ok: boolean; error?: ProbeError; count: number; outside: number; first?: string; last?: string }
 
 /** 往前一小段一小段查，只回有沒有、幾根、第一根與最後一根的時間。 */
 export async function probeDepth(client: Pick<ShioajiClient, 'post'>, target: IndexTarget, today: string): Promise<DepthProbe[]> {
@@ -102,7 +103,8 @@ export async function probeDepth(client: Pick<ShioajiClient, 'post'>, target: In
     const start = addDays(today, -daysAgo);
     const end = addDays(start, DEPTH_WINDOW - 1);
     const bars = await probeBarsOf(client, contractOf(target), start, end);
-    out.push({ daysAgo, start, end, ok: bars.ok, ...(bars.error ? { error: bars.error } : {}), count: bars.count, ...(bars.first ? { first: bars.first } : {}), ...(bars.last ? { last: bars.last } : {}) });
+    const outside = bars.unparsed + bars.outOfRange.before + bars.outOfRange.after;
+    out.push({ daysAgo, start, end, ok: bars.ok, ...(bars.error ? { error: bars.error } : {}), count: bars.count - outside, outside, ...(bars.first ? { first: bars.first } : {}), ...(bars.last ? { last: bars.last } : {}) });
   }
   return out;
 }

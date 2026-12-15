@@ -58,20 +58,23 @@ test('商品資料：名稱短的中英文才回、dataset 照格式；reference
   assert.deepEqual([got.ok, got.error, got.reference], [false, { kind: 'timeout' }, 'missing']);
 });
 
-test('往前查：7 段，每段 10 天；起點是今天往前 30 天、半年、1、2、3、5、7 年；一段出錯不影響其他段', async () => {
+test('往前查：7 段，每段 10 天；起點是今天往前 30 天、半年、1、2、3、5、7 年；一段出錯不影響其他段；範圍外與看不懂的時間不算根數', async () => {
   const asked: [string, string][] = [];
   const got = await probeDepth({ post: async (_p, body) => {
     const b = body as { contract: Record<string, unknown>; start: string; end: string };
     assert.deepEqual(b.contract, { code: '101', exchange: 'OTC', security_type: 'IND', region: 'TW' });
     asked.push([b.start, b.end]);
     if (asked.length === 3) return { ok: false, error: { kind: 'http', status: 400, code: 'ZZCODE' } } as Reply as never;
+    // 最後一段：回今天的時間與看不懂的時間（來源忽略日期時），不算進這一段的根數
+    if (asked.length === 7) return { ok: true, value: { datetime: ['2026-12-15 09:01:00', '虛構時間'] } } as Reply as never;
     return { ok: true, value: { datetime: asked.length > 5 ? [] : [`${b.start} 09:01:00`, `${b.start} 13:30:00`], Close: [12345] } } as Reply as never;
   } }, { key: 'OTC101', code: '101', exchange: 'OTC', fromList: true }, '2026-12-15');
   assert.deepEqual(asked[0], ['2026-11-15', '2026-11-24']);
   assert.deepEqual(asked[2], ['2025-12-15', '2025-12-24']);
   assert.deepEqual(asked[6], ['2019-12-17', '2019-12-26']);
   assert.deepEqual(got.map((d) => d.daysAgo), [30, 180, 365, 730, 1095, 1825, 2555]);
-  assert.deepEqual(got.map((d) => [d.ok, d.count]), [[true, 2], [true, 2], [false, 0], [true, 2], [true, 2], [true, 0], [true, 0]]);
+  assert.deepEqual(got.map((d) => [d.ok, d.count, d.outside]), [[true, 2, 0], [true, 2, 0], [false, 0, 0], [true, 2, 0], [true, 2, 0], [true, 0, 0], [true, 0, 2]]);
+  assert.deepEqual([got[6]!.first, got[6]!.last], [undefined, undefined]);
   assert.deepEqual([got[0]!.first, got[0]!.last, got[2]!.error], ['2026-11-15 09:01', '2026-11-15 13:30', { kind: 'http', status: 400, code: 'other' }]);
   assert.ok(!JSON.stringify(got).includes('12345'));
 });
