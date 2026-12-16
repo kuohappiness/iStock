@@ -305,6 +305,31 @@ test('3-12 換日那一次查清單失敗：前一天的參考價不留著當成
   await h.stop();
 });
 
+test('3-12 換日那一刻來源回報的流量還是前一天的（收盤後補資料用掉一大半）：清單被流量擋下，之後的重查重讀流量就查得到，不用重開', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
+  await h.settle();
+  const realUsage = h.sim.usage.bind(h.sim);
+  let stale = false;
+  h.sim.usage = async () => {
+    const r = await realUsage();
+    return r.ok && stale ? { ok: true, value: { ...r.value, bytes: r.value.limitBytes - 1, remainingBytes: 1 } } : r;
+  };
+  let relogins = 0;
+  h.sim.relogin = () => { relogins++; return true; };
+  stale = true;
+  await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
+  await h.settle();
+  assert.equal(h.core.tradingDay, '2026-12-02');
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  assert.equal(h.core.status().instrumentsFailure?.code, 'dailyBytes', '清單被流量擋下（換日剛讀過用量，08:00 這一次不會再讀）');
+  stale = false;
+  await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
+  assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '重查時重讀流量、拿到今天的參考價');
+  assert.equal(h.core.snapshots.get(h.sim.market.instruments[0]!.id)?.referencePrice, h.sim.market.plan(h.sim.market.instruments[0]!, '2026-12-02').referencePrice);
+  assert.equal(relogins, 0, '被流量擋下不是來源的資料舊，不重新登入');
+  await h.stop();
+});
+
 test('3-12 換日後參考價還是前一天的：換日時請來源重新登入一次（一天成功一次、開機那一天不叫），10 分鐘後再查拿到；參考價正常的換日不叫', async (t) => {
   const warns: { event: string; fields?: Record<string, unknown> | undefined }[] = [];
   const log: Logger = { info() {}, warn(event, fields) { warns.push({ event, fields }); }, error() {}, flush: async () => {}, close: async () => {} };

@@ -18,6 +18,7 @@ export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey):
   if (key === 'symbol') return id.split(':')[1] ?? id;
   if (key === 'name') return q?.name || (id.split(':')[1] ?? id);
   if (!q) return undefined;
+  // 今天還沒成交（格子裡寫的是參考價）算沒有值，排在最後（price-cell.ts）
   if (key === 'last') return q.last;
   if (key === 'volume') return q.volume;
   if (q.last === undefined || q.referencePrice === undefined || q.referencePrice === 0) return undefined;

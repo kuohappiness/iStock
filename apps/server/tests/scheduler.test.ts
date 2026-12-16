@@ -7,6 +7,7 @@ import type { AdapterResult, Bar, Snapshot, SourceUsage } from '@istock/sdk';
 import { createScheduler, memoryLedger } from '../src/core/scheduler.ts';
 import type { HaltStore, LedgerStore, SchedulerLimits } from '../src/core/scheduler.ts';
 import type { Storage } from '../src/storage/storage.ts';
+import type { Logger } from '../src/core/log.ts';
 import { at, DAY, manualTimers, openTestStorage, startHarness, tempDir } from './harness.ts';
 
 interface Extra {
@@ -15,6 +16,7 @@ interface Extra {
   usage?: (adapterUsage: () => Promise<AdapterResult<SourceUsage>>) => Promise<AdapterResult<SourceUsage>>;
   start?: string;
   afterClose?: () => boolean;
+  log?: Logger;
 }
 
 function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>, halts: HaltStore = memoryHalts(), extra: Extra = {}) {
@@ -27,6 +29,7 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
     source: 'sim', limits, systemNow: () => clock.now(), timers, tradingDay: DAY, usage, halts,
     ...(extra.ledger ? { ledger: extra.ledger } : {}),
     ...(extra.afterClose ? { afterClose: extra.afterClose } : {}),
+    ...(extra.log ? { log: extra.log } : {}),
   });
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
@@ -382,6 +385,109 @@ test('3-8 換日時前一天的讀用量（查完在背景讀的）還沒回來�
   assert.equal(s.scheduler.status().usedBytes, 0);
 });
 
+test('3-8 換日那一刻讀到的用量還是前一天的（來源晚一點才重算）：因為流量被拒絕時，隔 60 秒再讀一次，讀到新的就放行', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let stale = false;
+  let reads = 0;
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), { usage: async () => { reads++; return used(stale ? 90_000 : 0); } });
+  await s.scheduler.start();
+  stale = true;
+  await s.scheduler.newTradingDay('2026-12-02');
+  assert.equal(s.scheduler.status().usedBytes, 90_000, '換日讀到的是前一天的');
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  await s.run(1);
+  assert.deepEqual(await first, { ok: false, reason: 'budget', code: 'dailyBytes' });
+  const afterRollover = reads;
+  await s.run(30, 1000);
+  const second = s.snapshot([ids[1]!]);
+  await s.run(1);
+  assert.equal((await second).ok, false, '60 秒內不再讀');
+  assert.equal(reads, afterRollover);
+  stale = false;
+  await s.run(31, 1000);
+  const third = s.snapshot([ids[2]!]);
+  await s.run(2);
+  assert.ok(reads > afterRollover, '被拒絕又隔了 60 秒：再讀一次');
+  assert.equal((await third).ok, true, '讀到新的一天的用量就放行');
+  assert.equal(s.scheduler.status().usedBytes, 0);
+});
+
+/** 只記 info 的事件與欄位。 */
+function infoLog(): Logger & { infos: { event: string; fields: Record<string, unknown> | undefined }[] } {
+  const infos: { event: string; fields: Record<string, unknown> | undefined }[] = [];
+  return {
+    infos,
+    info: (event, fields) => { infos.push({ event, fields: fields as Record<string, unknown> | undefined }); },
+    warn: () => {}, error: () => {}, flush: async () => {}, close: async () => {},
+  } as Logger & { infos: typeof infos };
+}
+
+test('3-8 再讀用量還是舊的：照舊拒絕、記一筆 usage-recheck（已用的前後、allowed: false）；一直被拒絕時一分鐘最多讀一次', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let reads = 0;
+  const log = infoLog();
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), { log, usage: async () => { reads++; return used(90_000); } });
+  await s.scheduler.start();
+  await s.scheduler.newTradingDay('2026-12-02');
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const before = reads;
+  // 5 分鐘、每 10 秒一個不同的查詢：全部被拒絕
+  const outcomes: Promise<{ ok: boolean }>[] = [];
+  for (let i = 0; i < 30; i++) {
+    outcomes.push(s.snapshot([ids[i % ids.length]!, `x${i}`]));
+    await s.run(100, 100);
+  }
+  for (const o of outcomes) assert.equal((await o).ok, false);
+  assert.equal(reads - before, 4, '5 分鐘裡一分鐘最多讀一次（換日剛讀過，60 秒後才再讀）');
+  const rechecks = log.infos.filter((l) => l.event === 'scheduler.usage-recheck');
+  assert.equal(rechecks.length, reads - before);
+  assert.deepEqual(rechecks[0]!.fields, { source: 'sim', kind: 'snapshot', usedBefore: 90_000, usedAfter: 90_000, allowed: false });
+  assert.equal(s.results.length, 0, '一次都沒有送出去');
+});
+
+test('3-8 自己記的帳已經超過預算：來源回報多少都一樣，被拒絕時不再讀用量', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let reads = 0;
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), { usage: async () => { reads++; return used(0); } });
+  await s.scheduler.start();
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  // 預算 100,000 的兩成 = 20,000；20 檔的快照估 6,000，送三次自己的帳記到 18,000（來源回報的一直是 0）
+  for (let i = 0; i < 3; i++) { const r = s.snapshot(ids.slice(i, i + 20)); await s.run(3); assert.equal((await r).ok, true); }
+  await s.run(700, 100);
+  const before = reads;
+  const rejected = s.snapshot(ids.slice(0, 20));
+  await s.run(3);
+  assert.deepEqual(await rejected, { ok: false, reason: 'budget', code: 'dailyBytes' });
+  assert.equal(reads, before, '自己的帳就超過了，讀了也一樣');
+});
+
+test('3-8 別的查詢正在再讀用量時進來、也會因為流量被拒絕的：等那一次讀完再判斷', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let stale = false;
+  const pending: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), {
+    usage: () => (stale ? new Promise((resolve) => { pending.push(resolve); }) : Promise.resolve(used(0))),
+  });
+  await s.scheduler.start();
+  stale = true;
+  const rolled = s.scheduler.newTradingDay('2026-12-02');
+  await s.run(1);
+  pending.shift()!(used(90_000));
+  await rolled;
+  await s.run(61, 1000);
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  const second = s.snapshot([ids[1]!]);
+  await s.run(1);
+  assert.equal(pending.length, 1, '只讀一次');
+  pending.shift()!(used(0));
+  await s.run(3);
+  assert.equal((await first).ok, true);
+  assert.equal((await second).ok, true, '同時進來的也照新讀到的放行');
+});
+
+
 test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
@@ -406,4 +512,30 @@ test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時�
       await again.stop();
     }
   }
+});
+
+test('3-8 等別的查詢再讀用量的時候停掉：兩個都回失敗、不送出去', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let stale = false;
+  const pending: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), {
+    usage: () => (stale ? new Promise((resolve) => { pending.push(resolve); }) : Promise.resolve(used(0))),
+  });
+  await s.scheduler.start();
+  stale = true;
+  const rolled = s.scheduler.newTradingDay('2026-12-02');
+  await s.run(1);
+  pending.shift()!(used(90_000));
+  await rolled;
+  await s.run(61, 1000);
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  const second = s.snapshot([ids[1]!]);
+  await s.run(1);
+  assert.equal(pending.length, 1);
+  s.scheduler.stop();
+  pending.shift()!(used(0));
+  assert.deepEqual(await first, { ok: false, reason: 'failed', code: 'stopped' });
+  assert.deepEqual(await second, { ok: false, reason: 'failed', code: 'stopped' });
+  assert.equal(s.results.length, 0);
 });

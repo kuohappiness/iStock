@@ -8,9 +8,10 @@
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
 // - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
+import { change, formatChange, formatLots, formatPct } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
+import { isReference, lastText } from './price-cell.ts';
 import { noteMark } from './note.ts';
 import { createRowMini } from './mini.ts';
 import type { RowMini } from './mini.ts';
@@ -170,8 +171,9 @@ export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: bo
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
   setText(row.name, q?.name ?? '');
-  setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
+  setText(row.last, lastText(q));
   row.last.dataset.value = q?.last === undefined ? '' : String(q.last);
+  row.lastCell.classList.toggle('ref', isReference(q));
   setText(row.pct, c ? formatPct(c.pct) : '—');
   setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
   setText(row.volume, formatLots(q?.volume));
