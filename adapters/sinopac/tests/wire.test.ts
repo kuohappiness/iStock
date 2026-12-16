@@ -101,7 +101,7 @@ const IDX = { code: 'IX0001', Date: '2026/12/01', Time: '09:00:05.000000', Close
 
 test('指數推播：單位還沒核對（預設）只帶價格，量 0、沒有累計量與成交金額', () => {
   const warnings: Warning[] = [];
-  const t = toIndexTrade(IDX, 'TWSE:IX0001', warnings)!;
+  const t = toIndexTrade(IDX, 'SIM:IX0001', warnings)!;
   assert.deepEqual(warnings, []);
   assert.equal(t.ts, NINE + 5_000_000);
   assert.equal(t.price, 1234567);
@@ -111,24 +111,24 @@ test('指數推播：單位還沒核對（預設）只帶價格，量 0、沒有
 });
 
 test('指數推播：給了倍數就換：量（張 → 股是 1000）、成交金額（百萬元 → 元是 1e6）；文字與數字都收', () => {
-  const t = toIndexTrade(IDX, 'TWSE:IX0001', [], { volume: 1000, amount: 1_000_000 })!;
+  const t = toIndexTrade(IDX, 'SIM:IX0001', [], { volume: 1000, amount: 1_000_000 })!;
   assert.equal(t.size, 12_000);
   assert.equal(t.cumVolume, 3_456_000);
   assert.equal(t.cumTurnover, 1_234_500_000);
-  const n = toIndexTrade({ ...IDX, Amount: 7.89, AmountSum: 1234.5, Volume: '12', VolSum: '3456' }, 'TWSE:IX0001', [], { volume: 1, amount: 1 })!;
+  const n = toIndexTrade({ ...IDX, Amount: 7.89, AmountSum: 1234.5, Volume: '12', VolSum: '3456' }, 'SIM:IX0001', [], { volume: 1, amount: 1 })!;
   assert.equal(n.size, 12);
   assert.equal(n.cumVolume, 3456);
   assert.equal(n.cumTurnover, 1235, '元四捨五入');
 });
 
 test('指數推播：只核對了成交金額時量照樣不帶；欄位沒有、看不懂、負的不帶並記警告，價格照送', () => {
-  const only = toIndexTrade(IDX, 'TWSE:IX0001', [], { amount: 1 })!;
+  const only = toIndexTrade(IDX, 'SIM:IX0001', [], { amount: 1 })!;
   assert.equal(only.size, 0);
   assert.equal(only.cumVolume, undefined);
   assert.equal(only.cumTurnover, 1235);
   for (const bad of [{ AmountSum: undefined, VolSum: undefined, Volume: undefined }, { AmountSum: 'x', VolSum: 'y', Volume: null }, { AmountSum: '-1', VolSum: -3, Volume: -1 }]) {
     const warnings: Warning[] = [];
-    const t = toIndexTrade({ ...IDX, ...bad } as unknown as WireQuoteIdx, 'TWSE:IX0001', warnings, { volume: 1000, amount: 1 })!;
+    const t = toIndexTrade({ ...IDX, ...bad } as unknown as WireQuoteIdx, 'SIM:IX0001', warnings, { volume: 1000, amount: 1 })!;
     assert.equal(t.price, 1234567, JSON.stringify(bad));
     assert.equal(t.size, 0);
     assert.equal(t.cumVolume, undefined);
