@@ -1,5 +1,5 @@
 // 大盤指數第 1 段（docs/tasks/market-index.md、D-011）：永豐的轉接器照種類（security_type IND）查指數的商品資料、訂成交、
-// 查快照與歷史 K；永豐的代號就是標準代號冒號後面那段（加權 IX0001）；指數沒有五檔；指數出錯不拖累股票。
+// 查快照與歷史 K；永豐的代號就是標準代號冒號後面那段（加權 IX0001）；指數沒有五檔；指數查不到、快照出錯不拖累股票，商品資料暫時出錯和股票一樣整份再查。
 // 假的 shioaji 的指數照 fake.indexes 回（快照照 fake.indexes.snapshots 回）。代號、訂法與推播的格式照第 0 段盤中的結果（docs/tasks/results/market-index.md）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -99,19 +99,39 @@ test('股票的清單是空的（shioaji 還在下載）：不查指數，回「
   assert.ok(!fake.requests.some((r) => r.query?.['security_type'] === 'IND'), '沒有查指數');
 });
 
-test('指數的商品資料出錯（不是查不到）：和股票一樣整份算失敗，核心過一陣子再查（頻率限制回「還沒連上」）；好了之後指數照有', async (t) => {
+test('指數的商品資料暫時出錯（5xx、頻率限制）：和股票一樣整份算失敗，核心過一陣子再查（頻率限制回「還沒連上」），之前讀到的對照留著；重試也不會好的錯（422）只跳過指數；好了之後指數照有', async (t) => {
   const { fake, adapter } = await setup(t);
+  assert.ok((await adapter.instruments()).ok);
   fake.indexes = { ...fake.indexes!, infoStatus: 503 };
   const failed = await adapter.instruments();
   assert.ok(!failed.ok, '只跳過的話那一天就沒有指數');
   assert.equal(adapter.warnings.get('index.info-failed'), 1, '第一檔出錯就停');
+  // 整份失敗時對照不換（第 2 輪審查 N1）：指數照樣訂得到，不會被核心當成不認得、整天不再訂
+  assert.ok((await adapter.subscribe(TAIEX, 'trade')).ok);
+  await adapter.unsubscribe(TAIEX, 'trade');
   fake.indexes = { ...fake.indexes!, infoStatus: 429 };
   const limited = await adapter.instruments();
   assert.ok(!limited.ok && limited.error.code === 'disconnected', '頻率限制不回「超過限制」（那會停掉當天的查詢）');
+  fake.indexes = { ...fake.indexes!, infoStatus: 422 };
+  const skipped = await adapter.instruments();
+  assert.ok(skipped.ok && !skipped.value.instruments.some((i) => i.kind === 'index'), '422 只跳過指數，不卡住股票（第 2 輪審查 N3）');
+  assert.equal(skipped.value.instruments.length, 12);
   const { infoStatus: _drop, ...rest } = fake.indexes!;
   fake.indexes = rest;
   const list = await adapter.instruments();
   assert.ok(list.ok && list.value.instruments.some((i) => i.instrument === TAIEX));
+});
+
+test('換日後商品資料還是前一天的（shioaji 一直登入著）：今天的指數推播照送，日期照轉接器的時鐘比（第 2 輪審查 N2）', async (t) => {
+  const { fake, adapter, received, reference } = await setup(t);
+  fake.indexes = { contracts: [], info: { IX0001: { ...infoOf('IX0001', 'TSE', reference / 100), update_date: '2020/01/02' } } };
+  adapter.start();
+  assert.ok((await adapter.instruments()).ok);
+  assert.ok((await adapter.subscribe(TAIEX, 'trade')).ok);
+  await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: DAY, Time: '10:00:05', Close: '23456.78' });
+  await until(() => received.some((d) => d.type === 'trade'));
+  assert.equal(adapter.warnings.get('index.other-day'), undefined);
 });
 
 test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量與成交金額 💡 待驗先不帶）；tick_stk、bidask_stk 代號是指數的不收、別天的不送；shioaji 重啟後照樣用 Quote 重送；退訂之後 liveIndexes 歸零', async (t) => {

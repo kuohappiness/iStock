@@ -225,9 +225,14 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const ts = options.systemNow();
     const instruments: Instrument[] = [];
     const days: InstrumentDay[] = [];
-    known.clear();
-    byId.clear();
-    const remember = (k: Known) => { known.set(k.code, k); byId.set(k.instrument, k); };
+    // 整份成功才換掉對照（第 2 輪審查 N1）：查指數那段出錯時，還留著舊的，不會只剩股票、讓核心把指數當成不認得。
+    const fresh: Known[] = [];
+    const remember = (k: Known) => { fresh.push(k); };
+    const commit = () => {
+      known.clear();
+      byId.clear();
+      for (const k of fresh) { known.set(k.code, k); byId.set(k.instrument, k); }
+    };
     contracts.forEach((c, i) => {
       const info = infos[i];
       if (!info) return;
@@ -239,7 +244,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       remember({ instrument: converted.instrument.instrument, securityType: 'STK', exchange: c.exchange, code: c.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
     });
     // 股票一檔都沒有（shioaji 還在下載商品資料）就不查指數：只有指數的清單不算讀到了。
-    if (instruments.length === 0) return { ok: true, value: { instruments, days } };
+    if (instruments.length === 0) { commit(); return { ok: true, value: { instruments, days } }; }
     for (const entry of INDEXES) {
       const found = await loadIndex(entry);
       if (found && 'failure' in found) return found.failure;
@@ -251,11 +256,13 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       days.push(converted.day);
       remember({ instrument: entry.instrument, securityType: 'IND', exchange: entry.exchange, code: found.code, lotSize: 1, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
     }
+    commit();
     return { ok: true, value: { instruments, days } };
   };
   /**
-   * 一個指數的商品資料：查不到、回的不是問的那個代號回 undefined（記在 warnings，那一檔跳過）；其他錯誤和股票一樣整份算失敗
-   * （核心過一陣子再查；只跳過的話，那一天就沒有指數了；第 1 輪審查第 2 點）。
+   * 一個指數的商品資料：查不到、回的不是問的那個代號、重試也不會好的錯（400、422、不在白名單）回 undefined（記在 warnings，
+   * 那一檔跳過）；暫時的錯（頻率限制、連不上、5xx）和股票一樣整份算失敗，核心過一陣子再查（只跳過的話，那一天就沒有指數了；
+   * 第 1 輪審查第 2 點、第 2 輪 N3）。
    */
   const loadIndex = async (entry: IndexEntry): Promise<{ code: string; info: WireContractInfo } | { failure: { ok: false; error: AdapterError } } | undefined> => {
     const code = indexCode(entry);
@@ -268,7 +275,9 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     const mapped = adapterError(result.error);
     if (mapped.error.code === 'unknownInstrument') { note([{ code: 'index.missing', message: '' }]); return undefined; }
     note([{ code: 'index.info-failed', message: '' }]);
-    return { failure: mapped.error.code === 'rateLimited' ? fail('disconnected', 'index info rate limited') : withStep('index info', mapped) };
+    if (mapped.error.code === 'rateLimited') return { failure: fail('disconnected', 'index info rate limited') };
+    if (mapped.error.code === 'disconnected') return { failure: withStep('index info', mapped) };
+    return undefined;
   };
   /** 同時好幾個呼叫只讀一次。 */
   const load = () => {
@@ -326,7 +335,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       if (!k || k.securityType !== 'IND') return;
       const trade = toIndexTrade(q, k.instrument, list);
       // 別天的不送（訂上時可能先補送上一筆；第 1 輪審查第 7 點）：會被當成今天的成交，蓋掉快照的開高低
-      if (trade && localParts(trade.ts, 'TWSE').day !== k.tradingDay) { note([...list, { code: 'index.other-day', message: '' }]); return; }
+      // 和轉接器的時鐘比，不和商品資料的日期比：換日後商品資料還是前一天的時候，今天的照送（第 2 輪審查 N2）。
+      if (trade && localParts(trade.ts, 'TWSE').day !== localParts(options.systemNow(), 'TWSE').day) { note([...list, { code: 'index.other-day', message: '' }]); return; }
       note(list);
       if (trade) options.emit(trade);
     } else if (event.event === SSE_TICK) {
