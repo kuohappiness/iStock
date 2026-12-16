@@ -95,17 +95,22 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     if (group.activePanel?.id !== id) return;
     const other = group.panels.find((p) => !skipped.has(p.id));
     if (!other) return;
-    if (!displaced.has(group.id)) displaced.set(group.id, id);
+    // 記的那一頁已經不在這一組（例如藏著時關掉了逐筆）：改記這一頁（第 3 段第 1 輪審查 S5）
+    const prior = displaced.get(group.id);
+    if (prior === undefined || !group.panels.some((p) => p.id === prior)) displaced.set(group.id, id);
     other.api.setActive();
   };
-  /** 使用者點了某一組的標籤：那一組照使用者的，不再換回去。 */
-  const onTabDown = (e: PointerEvent) => {
+  /** 使用者點了（或用鍵盤按了）某一組的標籤：那一組照使用者的，不再換回去；點的是正在看的那一頁時版面沒變，這裡存一次。 */
+  const onTabPick = (e: Event) => {
+    if (e instanceof KeyboardEvent && e.key !== 'Enter' && e.key !== ' ') return;
     const tab = (e.target as Element | null)?.closest?.('.dv-tab');
     if (!tab) return;
     const panel = api.panels.find((p) => tabOf(p.id) === tab);
-    if (panel) displaced.delete(panel.group.id);
+    if (!panel || !displaced.delete(panel.group.id)) return;
+    if (panel.group.activePanel?.id === panel.id) save();
   };
-  element.addEventListener('pointerdown', onTabDown, true);
+  element.addEventListener('pointerdown', onTabPick, true);
+  element.addEventListener('keydown', onTabPick, true);
   /** 面板給的顯示選項（面板的代號 → 項目）與每一組標籤列右邊的「⋯」（換頁、選項變了時重畫）。 */
   const menus = new Map<string, readonly PanelMenuItem[]>();
   const menuRefreshers = new Set<() => void>();
@@ -441,6 +446,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
     reset: () => { other = {}; defaults(); save(); },
-    dispose: () => { clearTimeout(shapeTimer); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabDown, true); api.dispose(); },
+    dispose: () => { clearTimeout(shapeTimer); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); },
   };
 }

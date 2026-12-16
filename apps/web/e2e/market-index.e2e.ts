@@ -117,14 +117,30 @@ test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換�
   await deskTab('五檔').waitFor({ state: 'visible' });
   assert.ok(await activeTab('到價提醒'), '使用者點的到價提醒');
   assert.equal(await savedActive(), 'stock-alerts');
-  await deskTab('今日走勢').click();
+  // 用鍵盤換頁也算使用者自己選的（第 1 輪審查 S5）
+  await deskTab('五檔').click();
+  await pickDesk(INDEX);
+  await deskTab('五檔').waitFor({ state: 'hidden' });
+  await deskTab('到價提醒').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => [...document.querySelectorAll('.dv-tab.dv-active-tab')].some((t) => t.textContent?.includes('到價提醒')));
+  await pickDesk('SIM:A001');
+  await deskTab('五檔').waitFor({ state: 'visible' });
+  assert.ok(await activeTab('到價提醒'), '鍵盤選的到價提醒');
+  await deskTab('五檔').click();
 });
 
-test('電腦：停在指數重新整理，五檔、分價照樣藏', async () => {
+test('電腦：停在指數重新整理，五檔、分價照樣藏；存的還是五檔，換回股票回到五檔', async () => {
   await pickDesk(INDEX);
   await page.reload();
   await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, INDEX, { timeout: 30_000 });
   for (const t of ['五檔', '分價']) await deskTab(t).waitFor({ state: 'hidden', timeout: 15_000 });
+  await page.waitForTimeout(300);
+  assert.equal(await savedActive(), 'book');
+  await pickDesk('SIM:A002');
+  await deskTab('五檔').waitFor({ state: 'visible' });
+  assert.ok(await activeTab('五檔'));
+  await deskTab('今日走勢').click();
 });
 
 test('電腦：1440 寬預設的欄不左右捲；頂端那一格的焦點框往內畫（整圈看得到）', async () => {
