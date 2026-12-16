@@ -473,6 +473,34 @@ test('新訂的「狀態」資料流（快照、五檔、K 棒）：subscribed �
   ws.close();
 });
 
+test('歷史 K 補好前面幾分鐘之後才新訂：先送的 K 棒是形成中的那一根（還沒寫進資料庫），不是剛補的舊的那一根；流水號不倒退', async (t) => {
+  const s = await startServer(t, { start: at('09:30:00') });
+  const { cookie } = await s.pair();
+  const id = s.sim.market.instruments[4]!.id;
+  const stream = `bar|${id}|regular|1m`;
+  // 先開一台看著：09:30 才開始收，09:00～09:30 是缺口，09:31:02 之後用歷史 K 補（補的那幾根在形成中的那一根之後才推）
+  const watcher = await connected(s, cookie);
+  await subscribe(s, watcher, id);
+  const bars = () => dataOf(watcher, stream).map((m) => m.data as { start: number; source: string });
+  for (let i = 0; i < 180 && !bars().some((b) => b.source !== 'core'); i++) {
+    await s.advance(1_000);
+    await s.settle();
+  }
+  const seen = bars();
+  assert.ok(seen.some((b) => b.source !== 'core'), '前面幾分鐘用歷史 K 補了');
+  assert.equal(seen.at(-1)!.source === 'core' ? 'core' : 'history', 'history', '最後推的是歷史 K（較舊的那一根）');
+  const newest = Math.max(...seen.map((b) => b.start));
+  assert.ok(seen.at(-1)!.start < newest);
+  // 時鐘不再走：沒有下一筆成交。新訂的這台先拿到的要是 start 最晚的那一根。
+  const ws = await connected(s, cookie);
+  ws.send({ type: 'subscribe', purpose: 'viewing', instruments: [id] });
+  const first = await ws.waitFor((x) => x.type === 'data' && x.stream === stream);
+  assert.equal((first.data as { start: number }).start, newest, '先送的是形成中的那一根');
+  checkOrder(ws.messages);
+  watcher.close();
+  ws.close();
+});
+
 test('一種用途的上限：重訂已經訂著的不算新的一檔，不會被拒（R2-N2）', async (t) => {
   const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { maxInstruments: 2, silenceMs: 3600_000 } });
   const { cookie } = await s.pair();

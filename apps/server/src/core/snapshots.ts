@@ -20,6 +20,12 @@
 //   再查（第 3 段第四輪審查 R4-S2）。只排到當天的 23:45：過了午夜，來源的那一份是不是還是前一天收盤的不確定。
 // - 收盤後那一份（收盤後的時段或備用的時段）整份查完時告訴核心（onClosing）：核心用它寫當天的日 K（3a 第 3 點）。
 //   沒查完的那一次不算（一部分是收盤後的、一部分還是盤中的，合不出整天）。
+// - 試撮（開盤前 08:30～09:00、收盤前 13:25～13:30、盤中暫緩撮合）不算成交（草案 1.8）：成交價、開高低與量都不動，
+//   只把最近一次的試撮價記在 trialPrice，跟著快照推給每台裝置、放進全市場的那一份（只收快照的自選股、晚連上的裝置都看得到）。
+//   之後來了比它新的真的成交就拿掉；刷新回來的那一份有量、成交時間比試撮新也拿掉（開盤前那一份沒有量，試撮照留）。
+//   試撮之後一直沒有真的成交（最後幾秒撤單、冷門股）也不能整天掛著：行情時鐘過了開盤後的時段（09:05），09:00 以前的試撮價拿掉；
+//   過了收盤後的時段（13:45），之前的都拿掉（獨立查核第 1 輪 1）。拿掉試撮價時快照的 ts 不往回退（裝置不收比手上舊的快照）。
+//   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
 import { localToMicros } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
@@ -114,6 +120,8 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   /** 每一檔手上的成交、五檔那幾欄的時間：即時收到的，或採用的那一份刷新的時間（快照只有一個 ts）。 */
   const tradeTs = new Map<InstrumentId, Micros>();
   const bookTs = new Map<InstrumentId, Micros>();
+  /** 每一檔最近一次試撮的時間（手上有 trialPrice 的那幾檔）。 */
+  const trialTs = new Map<InstrumentId, Micros>();
   const references = new Map<InstrumentId, number>();
   const dirty = new Set<InstrumentId>();
   let instruments: InstrumentId[] = [];
@@ -150,6 +158,21 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     const keepBook = current !== undefined && (bookTs.get(id) ?? -Infinity) > incoming.ts;
     if (!keepTrade) tradeTs.set(id, incoming.ts);
     if (!keepBook) bookTs.set(id, incoming.ts);
+    const next = merge(current, incoming, keepTrade, keepBook);
+    // 試撮價留著，除非合起來的那一份有量、成交的時間比試撮新（已經開盤或收盤了）。來源的那一份不帶試撮價。
+    delete next.trialPrice;
+    const trial = current?.trialPrice;
+    const at = trialTs.get(id);
+    if (trial !== undefined && at !== undefined) {
+      if (next.volume > 0 && (tradeTs.get(id) ?? -Infinity) > at) trialTs.delete(id);
+      else next.trialPrice = trial;
+      // 留著或拿掉，ts 都不比試撮早（拿掉的那一份裝置才會收）
+      next.ts = Math.max(next.ts, at);
+    }
+    return next;
+  };
+
+  const merge = (current: Snapshot | undefined, incoming: Snapshot, keepTrade: boolean, keepBook: boolean): Snapshot => {
     // 手上的快照一律寫 source: core（核心合起來的）：全市場的快照一批只能有一個 source（二進位的格式）。
     if (!current || (!keepTrade && !keepBook)) return { ...incoming, source: 'core' };
     const next: Snapshot = { ...incoming, source: 'core', ts: Math.max(current.ts, incoming.ts) };
@@ -183,6 +206,35 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   const set = (snapshot: Snapshot) => {
     snapshots.set(snapshot.instrument, snapshot);
     dirty.add(snapshot.instrument);
+  };
+
+  /** 一筆試撮：只記試撮價（成交價、開高低與量不動，見檔頭）。比手上的試撮或真的成交舊就不用。 */
+  const applyTrial = (trade: Trade) => {
+    const id = trade.instrument;
+    const current = base(id, trade.ts);
+    if (!current) return;
+    if (trade.ts < (trialTs.get(id) ?? -Infinity) || trade.ts < (tradeTs.get(id) ?? -Infinity)) return;
+    trialTs.set(id, trade.ts);
+    set({ ...current, ts: Math.max(current.ts, trade.ts), trialPrice: trade.price });
+  };
+
+  /** 試撮之後一直沒有真的成交的那幾檔：過了開盤後、收盤後的時段就拿掉（見檔頭）。 */
+  const expireTrials = (now: Micros) => {
+    if (!trialTs.size || tradingDay === undefined) return;
+    const at = (h: number, m: number) => localToMicros(options.venue, tradingDay!, h, m);
+    const afterClose = refreshSlots(options.venue, tradingDay).at(-1)!;
+    const opening = at(9, 0);
+    const afterOpen = at(9, 5);
+    for (const [id, ts] of trialTs) {
+      const expired = (now >= afterClose && ts < afterClose) || (now >= afterOpen && ts < opening);
+      if (!expired) continue;
+      trialTs.delete(id);
+      const current = snapshots.get(id);
+      if (current?.trialPrice === undefined) continue;
+      const next: Snapshot = { ...current, ts: Math.max(current.ts, ts) };
+      delete next.trialPrice;
+      set(next);
+    }
   };
 
   const refresh = (slot: Micros): Promise<number> => {
@@ -247,6 +299,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       snapshots.clear();
       tradeTs.clear();
       bookTs.clear();
+      trialTs.clear();
       dirty.clear();
       references.clear();
       doneSlot = -Infinity;
@@ -276,14 +329,19 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         // 換日時放的「只有參考價」的那一份比存起來的舊，照樣換成存起來的。
         const existing = snapshots.get(snapshot.instrument);
         if (snapshot.tradingDay !== tradingDay || (existing && existing.ts >= snapshot.ts)) continue;
-        snapshots.set(snapshot.instrument, { ...snapshot, source: 'core' });
+        const restored: Snapshot = { ...snapshot, source: 'core' };
+        // 試撮價不放回來（重開之前的，可能已經開盤了；見檔頭）
+        delete restored.trialPrice;
+        trialTs.delete(snapshot.instrument);
+        snapshots.set(snapshot.instrument, restored);
         // 存起來的只有一個 ts（兩者裡晚的）：成交與五檔都當成那個時間。
         tradeTs.set(snapshot.instrument, snapshot.ts);
         bookTs.set(snapshot.instrument, snapshot.ts);
       }
     },
     applyTrade(trade) {
-      if (trade.trial || (trade.session ?? 'regular') !== 'regular') return;
+      if ((trade.session ?? 'regular') !== 'regular') return;
+      if (trade.trial) { applyTrial(trade); return; }
       const current = base(trade.instrument, trade.ts);
       if (!current || trade.ts < (tradeTs.get(trade.instrument) ?? -Infinity)) return;
       // 刷新回來的快照比這一筆新：這一筆已經算在裡面了。
@@ -297,6 +355,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         volume: trade.cumVolume ?? current.volume + trade.size,
       };
       if (trade.cumTurnover !== undefined) next.turnover = trade.cumTurnover;
+      // 比試撮新的真的成交：試撮結束了（比它舊、晚到的那一筆不算）
+      if (next.trialPrice !== undefined && trade.ts >= (trialTs.get(trade.instrument) ?? -Infinity)) {
+        delete next.trialPrice;
+        trialTs.delete(trade.instrument);
+      }
       set(next);
     },
     applyBook(book) {
@@ -321,6 +384,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       dirty.clear();
     },
     tick(now) {
+      expireTrials(now);
       if (tradingDay === undefined || running) return;
       let due: Micros | undefined;
       for (const slot of slots()) if (slot <= now) due = slot;

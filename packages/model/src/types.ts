@@ -129,6 +129,11 @@ export interface Snapshot extends Common {
   bidSize?: number;
   askPrice?: number;
   askSize?: number;
+  /**
+   * 最近一次的試撮價（開盤、收盤前的集合競價，或盤中暫緩撮合）：試撮不算成交，`last`、開高低與量都不含它（草案 1.8）。
+   * 只在試撮之後、下一筆真的成交之前有；不是試撮的時候不放。
+   */
+  trialPrice?: number;
 }
 
 export type MarketPhase = 'preopen' | 'openingAuction' | 'continuous' | 'closingAuction' | 'closed';

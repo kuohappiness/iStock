@@ -6,9 +6,10 @@
 // - 橫式（每檔一欄、左右捲動）用的是同一份表格，由樣式把每一列轉成一欄（style.css 的 .wl-h），不另外建一份。
 // 欄的順序固定（名稱、走勢、成交、漲跌、幅度、量），編輯時的把手與 × 由 index.ts 接在後面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { change, formatChange, formatLots, formatPct, formatPrice } from '@istock/sdk';
+import { change, formatChange, formatLots, formatPct } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
+import { isReference, lastText } from './price-cell.ts';
 import { noteMark } from './note.ts';
 import { createRowMini } from './mini.ts';
 import type { MiniSize, RowMini } from './mini.ts';
@@ -25,6 +26,8 @@ export interface DeskRow {
   name: HTMLElement;
   bell: HTMLElement;
   note: HTMLElement;
+  /** 「試撮」小標籤（最後一筆是試撮時才出現）。 */
+  trial: HTMLElement;
   lastCell: HTMLTableCellElement;
   /** 成交價的字（跳價的細線畫在它底下）。 */
   last: HTMLElement;
@@ -112,9 +115,14 @@ export function deskRow(id: InstrumentId, intraday: (id: InstrumentId) => Promis
   bell.setAttribute('role', 'img');
   bell.setAttribute('aria-label', '有等待中的到價提醒');
   const note = noteMark();
+  // 最後一筆是試撮時股名後面一個「試撮」小標籤（和手機一樣）
+  const trial = document.createElement('span');
+  trial.className = 'wl-trial';
+  trial.hidden = true;
+  trial.textContent = '試撮';
   const line = document.createElement('span');
   line.className = 'wl-name-line';
-  line.append(name, note, bell);
+  line.append(name, trial, note, bell);
   nameCell.append(mini.candle, line);
   cell('wl-c-spark').append(mini.spark);
   const lastCell = cell('wl-c-last num wl-last');
@@ -124,7 +132,7 @@ export function deskRow(id: InstrumentId, intraday: (id: InstrumentId) => Promis
   const diff = cell('wl-c-diff num');
   const pct = cell('wl-c-pct num');
   const volume = cell('wl-c-vol num');
-  return { id, tr, name, bell, note, lastCell, last, diff, pct, volume, mini };
+  return { id, tr, name, bell, note, trial, lastCell, last, diff, pct, volume, mini };
 }
 
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
@@ -137,7 +145,8 @@ export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: bool
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
   // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
   setText(row.name, q?.name || (row.id.split(':')[1] ?? row.id));
-  setText(row.last, q?.last === undefined ? '—' : formatPrice(q.last, decimals));
+  setText(row.last, lastText(q));
+  row.lastCell.classList.toggle('ref', isReference(q));
   // 數值也寫在格子上：測試與其他讀格子的程式照舊讀 td 的 data-value
   const value = q?.last === undefined ? '' : String(q.last);
   setData(row.last, 'value', value);
@@ -155,5 +164,6 @@ export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: bool
   setData(row.lastCell, 'snap', snapText(q));
   setData(row.tr, 'realtime', q?.realtime === undefined ? '' : String(q.realtime));
   if (row.bell.hidden === hasAlert) row.bell.hidden = !hasAlert;
+  if (row.trial.hidden === (q?.trial === true)) row.trial.hidden = q?.trial !== true;
   row.mini.update(q);
 }

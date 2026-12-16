@@ -1,6 +1,6 @@
 // 大盤指數第 1 段（docs/tasks/market-index.md、D-011）：永豐的轉接器照種類（security_type IND）查指數的商品資料、訂成交、
 // 查快照與歷史 K；標準代號（加權是 IX0001）和永豐的代號不一樣；指數沒有五檔；指數出錯不拖累股票。
-// 假的 shioaji 的指數照 fake.indexes 回（模擬指數 SIM:IX0001 的快照照模擬行情算）。代號與推播的格式 💡 待第 0 段。
+// 假的 shioaji 的指數照 fake.indexes 回（快照照 fake.indexes.snapshots 回）。代號與推播的格式 💡 待第 0 段。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createShioajiClient, createSinopacAdapter, INDEXES } from '@istock/adapter-sinopac';
@@ -147,21 +147,23 @@ test('訂閱：指數只有成交（liveKinds），五檔不送出去、回 notS
 });
 
 test('快照：指數另外一批（IND）、換成加權的標準代號；指數那一批出錯只記警告、股票照回；只問指數又出錯就回錯誤', async (t) => {
-  const { fake, adapter } = await setup(t);
+  const { fake, adapter, reference } = await setup(t);
   assert.ok((await adapter.instruments()).ok);
   fake.advance(at('11:00:00'));
+  fake.indexes!.snapshots = [{
+    region: 'TW', datetime: `${DAY} 11:00:00`, code: 'IX0001', exchange: 'TSE', open: 20950.5, high: 21050, low: 20900.01, close: 21012.34,
+    tick_type: 'None', change_price: 0, change_rate: 0, change_type: 'Unchanged', average_price: 0, volume: 0, total_volume: 0, amount: 0,
+    total_amount: 123456789, yesterday_volume: 0, buy_price: 0, buy_volume: 0, sell_price: 0, sell_volume: 0, volume_ratio: 0,
+  } as { code: string }];
   const before = fake.requests.length;
   const both = await adapter.snapshots([TAIEX, STOCK]);
   assert.ok(both.ok);
   assert.equal(fake.requests.slice(before).filter((r) => r.path === '/api/v1/data/snapshots').length, 2, '股票與指數分兩批');
-  const sim = await fake.sim.snapshots(['SIM:IX0001']);
-  assert.ok(sim.ok);
   const index = both.value.find((s) => s.instrument === TAIEX)!;
-  assert.deepEqual([index.last, index.high, index.referencePrice], [sim.value[0]!.last, sim.value[0]!.high, sim.value[0]!.referencePrice]);
+  assert.deepEqual([index.last, index.open, index.high, index.low, index.turnover, index.referencePrice], [2_101_234, 2_095_050, 2_105_000, 2_090_001, 123456789, reference]);
   assert.ok(both.value.some((s) => s.instrument === STOCK));
 
-  const real = fake.sim.snapshots.bind(fake.sim);
-  fake.sim.snapshots = async (ids) => (ids?.includes('SIM:IX0001') ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(ids));
+  fake.indexes!.snapshotsStatus = 500;
   const partial = await adapter.snapshots([TAIEX, STOCK]);
   assert.ok(partial.ok);
   assert.deepEqual(partial.value.map((s) => s.instrument), [STOCK]);

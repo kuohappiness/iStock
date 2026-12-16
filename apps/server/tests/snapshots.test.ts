@@ -59,6 +59,98 @@ test('3a-4 試撮與零股、盤後的成交與五檔不算進快照的成交價
   );
 });
 
+test('試撮價記在快照的 trialPrice（成交價、量不動）：開盤前只有參考價時也記，推給裝置；下一筆真的成交就拿掉', () => {
+  const published: Snapshot[] = [];
+  const scheduler = { lastSnapshotSlot: undefined, async markSnapshotSlot() {}, closingFetched: false, async markClosingFetched() {}, async request() { return { ok: false }; } } as unknown as Scheduler;
+  const s = createSnapshotStore({ source: 'test', venue: 'SIM', scheduler, publish: (x) => published.push(x), onVersion() {}, adapter: { snapshots: async () => ({ ok: true, value: [] }) } });
+  s.reset(DAY, [day]);
+  s.applyTrade({ ...trade(at('08:45:00'), 10200, 0, 0), trial: true });
+  s.applyTrade({ ...trade(at('08:45:05'), 10300, 0, 0), trial: true });
+  // 晚到的舊試撮不用
+  s.applyTrade({ ...trade(at('08:45:01'), 9900, 0, 0), trial: true });
+  s.flush();
+  assert.deepEqual({ trial: published.at(-1)?.trialPrice, last: published.at(-1)?.last, volume: published.at(-1)?.volume }, { trial: 10300, last: undefined, volume: 0 });
+  s.applyTrade(trade(at('09:00:00'), 10250, 1000, 1000));
+  s.flush();
+  const open = published.at(-1)!;
+  assert.deepEqual({ trial: open.trialPrice, last: open.last, volume: open.volume }, { trial: undefined, last: 10250, volume: 1000 });
+  // 收盤前試撮：成交價照留，試撮價另外記；收盤那一筆拿掉
+  s.applyTrade({ ...trade(at('13:25:05'), 10400, 0, 1000), trial: true });
+  assert.deepEqual({ trial: s.get(ID)!.trialPrice, last: s.get(ID)!.last }, { trial: 10400, last: 10250 });
+  // 比試撮舊、晚到的真的成交不拿掉試撮價
+  s.applyTrade(trade(at('13:25:06') - 2_000_000, 10260, 1, 1001));
+  assert.equal(s.get(ID)!.trialPrice, 10400);
+  s.applyTrade(trade(at('13:30:00'), 10350, 500, 1501));
+  assert.deepEqual({ trial: s.get(ID)!.trialPrice, last: s.get(ID)!.last }, { trial: undefined, last: 10350 });
+});
+
+test('試撮價與刷新：開盤前刷新回來的那一份沒有量，試撮價照留；開盤後有量、比試撮新的那一份拿掉；存起來的放回來不留試撮價', async () => {
+  const pre: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('08:45:00'), tradingDay: DAY, referencePrice: 10000, volume: 0 };
+  const s = store([pre]);
+  s.applyTrade({ ...trade(at('08:44:58'), 10200, 0, 0), trial: true });
+  assert.equal(await s.refresh(at('08:45:01')), 1);
+  assert.equal(s.get(ID)!.trialPrice, 10200);
+  // 刷新之後的試撮照樣記
+  s.applyTrade({ ...trade(at('08:45:03'), 10300, 0, 0), trial: true });
+  assert.equal(s.get(ID)!.trialPrice, 10300);
+  const after = store([{ ...pre, ts: at('09:05:00'), last: 10100, open: 10050, high: 10150, low: 10000, volume: 50000 }]);
+  after.applyTrade({ ...trade(at('08:59:55'), 10200, 0, 0), trial: true });
+  assert.equal(await after.refresh(at('09:05:01')), 1);
+  assert.deepEqual({ trial: after.get(ID)!.trialPrice, last: after.get(ID)!.last }, { trial: undefined, last: 10100 });
+  const restored = store();
+  restored.restore([{ ...pre, source: 'core', ts: at('08:50:00'), trialPrice: 10300 }]);
+  assert.equal(restored.get(ID)!.trialPrice, undefined);
+});
+
+test('試撮之後一直沒有真的成交：過了開盤後（09:05）、收盤後（13:45）的時段拿掉試撮價，快照的 ts 不往回退（獨立查核第 1 輪 1）', async () => {
+  // 開盤：08:59:55 試撮、開盤沒成交；09:05 刷新回來量是 0
+  const pre: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('09:05:00'), tradingDay: DAY, referencePrice: 10000, volume: 0 };
+  const open = store([pre]);
+  open.applyTrade({ ...trade(at('08:59:55'), 10200, 0, 0), trial: true });
+  open.tick(at('09:04:59'));
+  assert.equal(open.get(ID)!.trialPrice, 10200, '09:05 之前留著');
+  await open.refresh(at('09:05:01'));
+  open.tick(at('09:05:01'));
+  await open.idle();
+  assert.deepEqual({ trial: open.get(ID)!.trialPrice, last: open.get(ID)!.last }, { trial: undefined, last: undefined });
+  // 收盤：13:24:50 成交、13:29:55 試撮、13:30 沒有收盤那一筆；13:45 刷新回來的成交時間是 13:24:50
+  const closing: Snapshot = { ...pre, ts: at('13:24:50'), last: 10100, open: 10000, high: 10150, low: 9950, volume: 5000 };
+  const close = store([closing]);
+  close.applyTrade(trade(at('13:24:50'), 10100, 1, 5000));
+  close.applyTrade({ ...trade(at('13:29:55'), 10300, 0, 5000), trial: true });
+  assert.equal(close.get(ID)!.ts, at('13:29:55'), '試撮把 ts 推到試撮的時間');
+  await close.refresh(at('13:45:01'));
+  assert.equal(close.get(ID)!.trialPrice, 10300, '刷新回來的成交比試撮舊：刷新不拿掉');
+  assert.ok(close.get(ID)!.ts >= at('13:29:55'), 'ts 不往回退');
+  close.tick(at('13:45:01'));
+  await close.idle();
+  const after = close.get(ID)!;
+  assert.deepEqual({ trial: after.trialPrice, last: after.last }, { trial: undefined, last: 10100 });
+  assert.ok(after.ts >= at('13:29:55'), '拿掉試撮價的那一份 ts 不往回退');
+});
+
+test('試撮的邊界：比手上的真的成交舊的試撮不記；零股的試撮不記；收盤前試撮中補查回來有量但比試撮舊時留著', async () => {
+  const s = store();
+  s.applyTrade(trade(at('13:24:59'), 10100, 1, 5000));
+  s.applyTrade({ ...trade(at('13:24:58'), 10300, 0, 5000), trial: true });
+  assert.equal(s.get(ID)!.trialPrice, undefined, '比真的成交舊');
+  s.applyTrade({ ...trade(at('13:25:05'), 10300, 0, 5000), trial: true, session: 'oddlot' });
+  assert.equal(s.get(ID)!.trialPrice, undefined, '零股的試撮');
+  s.applyTrade({ ...trade(at('13:25:05'), 10200, 0, 5000), trial: true });
+  assert.deepEqual({ trial: s.get(ID)!.trialPrice, ts: s.get(ID)!.ts }, { trial: 10200, ts: at('13:25:05') });
+  const older: Snapshot = { type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('13:25:00'), tradingDay: DAY, referencePrice: 10000, last: 10100, volume: 5000 };
+  const q = store([older]);
+  q.applyTrade(trade(at('13:24:59'), 10100, 1, 5000));
+  q.applyTrade({ ...trade(at('13:25:05'), 10200, 0, 5000), trial: true });
+  await q.query([ID]);
+  assert.equal(q.get(ID)!.trialPrice, 10200, '補查回來的比試撮舊');
+  const newer = store([{ ...older, ts: at('13:30:00'), last: 10150, volume: 6000 }]);
+  newer.applyTrade(trade(at('13:24:59'), 10100, 1, 5000));
+  newer.applyTrade({ ...trade(at('13:25:05'), 10200, 0, 5000), trial: true });
+  await newer.query([ID]);
+  assert.deepEqual({ trial: newer.get(ID)!.trialPrice, last: newer.get(ID)!.last }, { trial: undefined, last: 10150 }, '補查回來的比試撮新、有量：拿掉');
+});
+
 test('3a-4 刷新回來的快照比即時的舊：成交價不會被蓋回舊的；開盤價用刷新回來的，高低與量合起來', async () => {
   const old: Snapshot = {
     type: 'snapshot', v: 0, instrument: ID, source: 'test', ts: at('10:00:00'), tradingDay: DAY, referencePrice: 10000,

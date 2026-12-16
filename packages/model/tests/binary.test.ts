@@ -87,11 +87,21 @@ test('隨機的 1,000 份編了再解都一樣（K 棒與快照）', () => {
     assert.deepEqual(decodeBars(encodeBars(bars)), bars);
     const snapshots: Snapshot[] = Array.from({ length: rows }, (_, i) => {
       const s: Snapshot = { type: 'snapshot', v: 0, source: 'sim', instrument: `SIM:模擬` + i + 'x'.repeat(r(4)), ts: START + r(1e9), tradingDay: '2026-12-01', referencePrice: 1 + r(1e6), volume: r(1e9) };
-      for (const f of ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize'] as const) if (r(2)) s[f] = r(1e9);
+      for (const f of ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice'] as const) if (r(2)) s[f] = r(1e9);
       return s;
     });
     assert.deepEqual(decodeSnapshots(encodeSnapshots(snapshots)), snapshots);
   }
+});
+
+test('快照少了選填的欄（加 trialPrice 之前的伺服器編的）照樣解得開，那一欄當成沒有', () => {
+  const bytes = encodeTable({
+    type: 'snapshot', v: 0, common: { source: 'core' }, columns: [
+      { name: 'instrument', type: 'str', values: ['SIM:A001'] },
+      ...(['ts', 'tradingDay', 'referencePrice', 'last', 'volume'] as const).map((name) => ({ name, type: 'f64' as const, values: [name === 'tradingDay' ? 20261201 : name === 'last' ? 4835 : 1000] })),
+    ],
+  });
+  assert.deepEqual(decodeSnapshots(bytes), [{ type: 'snapshot', v: 0, source: 'core', instrument: 'SIM:A001', ts: 1000, tradingDay: '2026-12-01', referencePrice: 1000, volume: 1000, last: 4835 }]);
 });
 
 test('字串欄與空的表', () => {

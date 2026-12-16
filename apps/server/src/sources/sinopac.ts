@@ -522,12 +522,15 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes > 0 ? '轉接器正在訂指數' : undefined;
             };
             const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
-            const subs = Object.values(got.stream.subscribed);
+            const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
             host.log.info('sinopac.index-probe', {
               contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length,
               infoOk: Object.values(got.info).filter((i) => i.ok).length, bars: Object.values(got.bars).reduce((a, b) => a + b.count, 0),
-              subscribed: subs.filter((r) => r.ok).length, unsubscribed: Object.values(got.stream.unsubscribed).every((r) => r.ok || r.notNeeded),
-              skipped: got.stream.skipped !== undefined, events: Object.values(got.stream.events).reduce((a, b) => a + b, 0), matched: got.stream.matched,
+              // 推播分兩段（清單的寫法、其他寫法）：退訂看兩段都退掉沒有（審查第 2 輪 1）
+              subscribed: Object.values(got.stream.subscribed).filter((r) => r.ok).length, otherSubscribed: Object.values(got.otherStream.subscribed).filter((r) => r.ok).length,
+              unsubscribed: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.ok || r.notNeeded),
+              skipped: got.stream.skipped !== undefined, events: sum(got.stream.events), matched: got.stream.matched,
+              otherEvents: sum(got.otherStream.events), otherMatched: got.otherStream.matched,
             });
             return fitReply({ connected, mode, ...got });
           } finally { probing = false; probeTap = undefined; }
