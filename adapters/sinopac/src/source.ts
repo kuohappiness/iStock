@@ -122,6 +122,7 @@ export interface SinopacSource extends Adapter {
   readonly state: SourceState;
   readonly listener: ListenerCheck;
   readonly adapter: SinopacAdapter;
+  liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined;
   readonly client: ShioajiClient;
   readonly port: number;
   readonly dirs: { bin: string; work: string; home: string; logs: string };
@@ -376,6 +377,7 @@ export function createSinopacSource(options: SinopacSourceOptions): SinopacSourc
     },
     subscribe: (instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>> => adapter.subscribe(instrument, kind),
     unsubscribe: (instrument: InstrumentId, kind: LiveKind): Promise<void> => adapter.unsubscribe(instrument, kind),
+    liveKinds: (instrument: InstrumentId): readonly LiveKind[] | undefined => adapter.liveKinds(instrument),
     instruments: (): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> => adapter.instruments(),
     snapshots: (instruments?: readonly InstrumentId[]): Promise<AdapterResult<Snapshot[]>> => adapter.snapshots(instruments),
     historyBars: (request: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => adapter.historyBars(request),

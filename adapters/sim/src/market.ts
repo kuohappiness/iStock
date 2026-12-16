@@ -8,7 +8,7 @@
 import { addDays, addTicks, barsFromTrades, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
 import type { Bar, Book, BookLevel, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TickRule, Trade, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
-import { buildUniverse, createSimCalendar, FIRST_DAY as FIRST_DAY_OF_HISTORY } from './universe.ts';
+import { buildIndexes, buildUniverse, createSimCalendar, FIRST_DAY as FIRST_DAY_OF_HISTORY } from './universe.ts';
 import type { SimCalendar, SimInstrument } from './universe.ts';
 
 export interface SimConfig {
@@ -62,8 +62,9 @@ const VENUE = 'SIM';
 const CONTINUOUS_MINUTES = 265;
 const TRIAL_EVERY = 10 * MICROS_PER_SECOND;
 
-/** a 走幾個升降單位到 b（正數往上）；最多算 limit 步，走不到就回 ±limit。 */
+/** a 走幾個升降單位到 b（正數往上）；最多算 limit 步，走不到就回 ±limit。只有一段升降單位的（指數）直接算、不設上限。 */
 function ticksBetween(rule: TickRule, a: number, b: number, limit = 2000): number {
+  if (rule.bands.length === 1) return Math.trunc((b - a) / rule.bands[0]!.tick);
   let n = 0;
   let p = a;
   while (p < b && n < limit) { p = addTicks(rule, p, 1); n++; }
@@ -95,7 +96,7 @@ export interface Market {
 }
 
 export function createMarket(config: SimConfig): Market {
-  const instruments = buildUniverse(config.seed, config.instruments);
+  const instruments = [...buildUniverse(config.seed, config.instruments), ...buildIndexes(config.seed, config.instruments)];
   const calendar = createSimCalendar(config.holidays);
   const byId = new Map(instruments.map((i) => [i.id, i]));
   /** 每檔的收盤，第 n 個是第 n 個交易日的（從 2024-01-01 起）。 */
@@ -108,7 +109,8 @@ export function createMarket(config: SimConfig): Market {
     let list = yearActions.get(key);
     if (list) return list;
     list = [];
-    if (config.corporateActions) {
+    // 指數沒有除權息與減資。
+    if (config.corporateActions && inst.kind !== 'index') {
       const r = rngFor(config.seed, inst.symbol, year, 'actions');
       const dividendDay = calendar.onOrAfter(addDays(`${year}-07-01`, r.int(80)));
       // 現金股利是 2024 年價格的 1%～6%（取到升降單位：最小 0.01）；三分之一的檔另外配股 2%～10%。
@@ -147,8 +149,10 @@ export function createMarket(config: SimConfig): Market {
   function planFor(inst: SimInstrument, day: TradingDay, reference: number): DayPlan {
     const { limitUp, limitDown } = limitPrices(inst.rule, reference);
     const r = rngFor(config.seed, inst.symbol, day, 'day');
-    const locked = r.chance(1, 400) || forced(config.force?.lockedLimitUp, inst, day);
-    const delayed = r.chance(1, 300) || forced(config.force?.delayedClose, inst, day);
+    // 指數沒有漲停鎖住、不延後收盤（亂數照樣取，順序不變）。
+    const index = inst.kind === 'index';
+    const locked = (r.chance(1, 400) || forced(config.force?.lockedLimitUp, inst, day)) && !index;
+    const delayed = (r.chance(1, 300) || forced(config.force?.delayedClose, inst, day)) && !index;
     // 💡 一天的漲跌約在 ±3% 以內（兩個均勻分布相加，接近常態）；離 2024 年的價格太遠時往回拉。
     let bp = r.range(-150, 150) + r.range(-150, 150);
     if (reference > inst.basePrice * 2) bp -= 40;
@@ -233,7 +237,10 @@ export function createMarket(config: SimConfig): Market {
   }
 
   function* dayEvents(inst: SimInstrument, day: TradingDay, options: { books?: boolean } = {}): Generator<SimEvent> {
-    const books = options.books ?? true;
+    // 指數沒有五檔、沒有試撮；💡 雜訊一步 2 點（股票是一個升降單位）。
+    const index = inst.kind === 'index';
+    const books = (options.books ?? true) && !index;
+    const noise = index ? 200 : 1;
     const p = plan(inst, day);
     const at = (h: number, m: number) => localToMicros(VENUE, day, h, m);
     const opening = at(9, 0);
@@ -253,7 +260,7 @@ export function createMarket(config: SimConfig): Market {
     };
 
     // 08:30～09:00 開盤前試撮：價格從參考價往開盤價靠。
-    yield* trials(inst, p, at(8, 30), opening, p.referencePrice, p.open, 'open-trial', books);
+    if (!index) yield* trials(inst, p, at(8, 30), opening, p.referencePrice, p.open, 'open-trial', books);
 
     // 09:00 開盤：集合競價的第一筆。
     const r0 = rngFor(config.seed, inst.symbol, day, 'opening');
@@ -274,7 +281,7 @@ export function createMarket(config: SimConfig): Market {
         const remaining = (p.locked ? p.lockMinute : CONTINUOUS_MINUTES) - i;
         const drift = roundDiv(ticksBetween(inst.rule, last, goal), Math.max(1, remaining));
         // 💡 每分鐘的雜訊：各三分之一的機會往上、往下一檔。
-        target = clamp(addTicks(inst.rule, last, drift + r.range(-1, 1)), p.limitDown, p.limitUp);
+        target = clamp(addTicks(inst.rule, last, drift + r.range(-1, 1) * noise), p.limitDown, p.limitUp);
         if (p.locked && i === p.lockMinute - 1) target = p.limitUp;
       }
       // 這一分鐘裡的時間：1 微秒到 59.999999 秒之間，排好、不重複（同一分鐘開頭的 0 留給開盤那一筆）。
@@ -287,7 +294,7 @@ export function createMarket(config: SimConfig): Market {
         let price: number;
         if (j === count - 1) price = target;
         else if (p.locked && i >= p.lockMinute) price = p.limitUp;
-        else price = clamp(addTicks(inst.rule, last, roundDiv(span, count - j) + (r.chance(1, 4) ? r.range(-1, 1) : 0)), p.limitDown, p.limitUp);
+        else price = clamp(addTicks(inst.rule, last, roundDiv(span, count - j) + (r.chance(1, 4) ? r.range(-1, 1) * noise : 0)), p.limitDown, p.limitUp);
         if (price > last) side = 'buy';
         else if (price < last) side = 'sell';
         if (price >= p.limitUp) side = 'buy';
@@ -300,13 +307,13 @@ export function createMarket(config: SimConfig): Market {
 
     // 13:25 起收盤前試撮，13:30（延後的到 13:33）收盤。
     const closing = closeAt(p);
-    yield* trials(inst, p, at(13, 25), closing, last, p.close, 'close-trial', books);
+    if (!index) yield* trials(inst, p, at(13, 25), closing, last, p.close, 'close-trial', books);
     const rc = rngFor(config.seed, inst.symbol, day, 'closing');
     yield trade(closing, p.close, (10 + rc.int(300)) * 1000, 'unknown');
     if (books) yield makeBook(inst, p, closing, p.close, 'unknown', false);
 
-    // 14:30 盤後定價：以收盤價成交，session 是 fixed，不算進 K 棒。
-    if (rc.chance(1, 2)) {
+    // 14:30 盤後定價：以收盤價成交，session 是 fixed，不算進 K 棒（指數沒有）。
+    if (rc.chance(1, 2) && !index) {
       yield { type: 'trade', v: 0, instrument: inst.id, source: SOURCE, ts: at(14, 30), price: p.close, size: (1 + rc.int(30)) * 1000, side: 'unknown', session: 'fixed' };
     }
   }
@@ -321,11 +328,17 @@ export function createMarket(config: SimConfig): Market {
     const list: Instrument[] = [];
     const days: InstrumentDay[] = [];
     for (const inst of instruments) {
+      // 指數的 lotSize 是 1（沒有張，D-011）。
       list.push({
-        type: 'instrument', v: 0, instrument: inst.id, source: SOURCE, ts, symbol: inst.symbol, venue: VENUE, name: inst.name,
-        kind: inst.kind, currency: 'TWD', priceDecimals: inst.rule.decimals, lotSize: 1000, tickRule: inst.tickRuleName,
+        type: 'instrument', v: 0, instrument: inst.id, source: SOURCE, ts, symbol: inst.label ?? inst.symbol, venue: VENUE, name: inst.name,
+        kind: inst.kind, currency: 'TWD', priceDecimals: inst.rule.decimals, lotSize: inst.kind === 'index' ? 1 : 1000, tickRule: inst.tickRuleName,
       });
       const p = plan(inst, day);
+      // 指數沒有漲跌停、沒有當沖的分別：只有參考價（昨收）。
+      if (inst.kind === 'index') {
+        days.push({ type: 'instrumentDay', v: 0, instrument: inst.id, source: SOURCE, ts, tradingDay: day, referencePrice: p.referencePrice });
+        continue;
+      }
       days.push({
         type: 'instrumentDay', v: 0, instrument: inst.id, source: SOURCE, ts, tradingDay: day,
         referencePrice: p.referencePrice, limitUp: p.limitUp, limitDown: p.limitDown, dayTrade: 'both',
@@ -407,7 +420,7 @@ export function toSnapshot(market: Market, inst: SimInstrument, plan: DayPlan, s
     const value = state[key];
     if (value !== undefined) s[key] = value;
   }
-  if (state.last !== undefined && state.lastTradeTs !== undefined) {
+  if (state.last !== undefined && state.lastTradeTs !== undefined && inst.kind !== 'index') {
     const book = market.bookAfter(inst, plan, state.lastTradeTs, state.last, state.lastSide ?? 'unknown');
     if (book.bids[0]?.price !== undefined) { s.bidPrice = book.bids[0].price; s.bidSize = book.bids[0].size; }
     if (book.asks[0]?.price !== undefined) { s.askPrice = book.asks[0].price; s.askSize = book.asks[0].size; }

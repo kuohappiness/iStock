@@ -55,12 +55,12 @@ export interface FakeShioaji {
   /** 期貨的歷史 K 請求（原樣記下）。 */
   futuresKbarRequests: unknown[];
   /**
-   * 指數（大盤指數第 0 段的試讀）：security_type 是 IND 的商品檔、一檔的資料（照代號）原樣回這裡放的；歷史 K 照 kbars 算（沒給回空的）。
-   * 沒放就回空的清單、404。市場不是 TSE 或 OTC、地區不是 TW、少了代號或日期的回 422。
+   * 指數（大盤指數第 0 段的試讀、第 1 段的轉接器）：模擬指數（SIM:IX0001）不列在股票的清單裡。security_type 是 IND 的商品檔、一檔的資料（照代號）原樣回這裡放的；歷史 K 照 kbars 算（沒給回空的）。
+   * 沒放就回空的清單、404；infoStatus 設了的話一檔的資料一律回那個狀態碼。市場不是 TSE 或 OTC、地區不是 TW、少了代號或日期的回 422。
    * 指數的訂閱與退訂記在 indexSubscribed（代號|tick、bidask 或 quote）；歷史 K 的請求記在 indexKbarRequests。
-   * 快照：要的商品裡有 IND 的，回 snapshots 裡代號對得上的那幾列（沒放回空的）。
+   * 快照：要的商品裡有 IND 的，回 snapshots 裡代號對得上的那幾列（沒放回空的）；有 snapshotsStatus 就回那個狀態碼。
    */
-  indexes: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: (request: { code: string; start: string; end: string }) => unknown; snapshots?: { code: string }[]; subscribeSuccess?: boolean } | null;
+  indexes: { contracts: unknown[]; info?: Record<string, unknown>; infoStatus?: number; kbars?: (request: { code: string; start: string; end: string }) => unknown; snapshots?: { code: string }[]; snapshotsStatus?: number; subscribeSuccess?: boolean } | null;
   indexSubscribed: Set<string>;
   indexKbarRequests: { code: string; exchange: string; start: string; end: string }[];
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
@@ -170,6 +170,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     }
     if (info && url.searchParams.get('security_type') === 'IND') {
       if (!indexExchange(url.searchParams.get('exchange')) || url.searchParams.get('region') !== 'TW') { bad(res); return; }
+      if (fake.indexes?.infoStatus !== undefined) { json(res, fake.indexes.infoStatus, { code: 'ERROR', message: 'test' }); return; }
       const one = fake.indexes?.info?.[info[1]!];
       if (one === undefined) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
       json(res, 200, one);
@@ -179,7 +180,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       const code = info[1]!;
       const list = await sim.instruments();
       if (!list.ok) { json(res, 500, {}); return; }
-      const inst = list.value.instruments.find((i) => i.symbol === code);
+      // 模擬指數不是股票：STK 查不到（指數照 indexes 的設定回）。
+      const inst = list.value.instruments.find((i) => i.symbol === code && i.kind !== 'index');
       if (!inst) { json(res, 404, { code: 404, message: 'not found', details: {} }); return; }
       const d = list.value.days.find((x) => x.instrument === inst.instrument);
       const body: Record<string, unknown> = {
@@ -225,7 +227,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         if (!list.ok) { json(res, 500, {}); return; }
         // 真的清單只有代號與市場（名稱、參考價在 /contracts/{code}/info）；另外放一檔興櫃的，轉接器要跳過。
         const all = empty ? [] : [
-          ...list.value.instruments.map((inst) => ({ code: inst.symbol, exchange: exchangeFor(indexOf.get(inst.symbol) ?? 1), region: 'TW', security_type: 'STK', target_code: null })),
+          ...list.value.instruments.filter((inst) => inst.kind !== 'index').map((inst) => ({ code: inst.symbol, exchange: exchangeFor(indexOf.get(inst.symbol) ?? 1), region: 'TW', security_type: 'STK', target_code: null })),
           { code: '7777', exchange: 'OES', region: 'TW', security_type: 'STK', target_code: null },
         ];
         json(res, 200, { contracts: all.slice((page - 1) * size, page * size), region: 'TW', security_type: 'STK', total: all.length, page, page_size: size, max_page: Math.max(1, Math.ceil(all.length / size)) });
@@ -234,6 +236,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       case '/api/v1/data/snapshots': {
         const refs = (body.contracts as { code: string; security_type?: string }[] | undefined) ?? [];
         if (refs.some((r) => r.security_type === 'IND')) {
+          if (fake.indexes?.snapshotsStatus !== undefined) { json(res, fake.indexes.snapshotsStatus, { code: 'test' }); return; }
           const codes = new Set(refs.map((r) => r.code));
           json(res, 200, (fake.indexes?.snapshots ?? []).filter((r) => codes.has(r.code)));
           return;
@@ -354,7 +357,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     send,
     dropStreams() { for (const res of streams) res.destroy(); streams.clear(); },
     heartbeat() { for (const res of streams) res.write(': ping\n\n'); },
-    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); },
+    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); indexSubscribed.clear(); },
     async close() {
       for (const res of streams) res.destroy();
       streams.clear();

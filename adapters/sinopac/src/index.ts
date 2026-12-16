@@ -24,4 +24,5 @@ export { SHIOAJI_PINS, SHIOAJI_VERSION } from './pins.ts';
 export type { ShioajiPin, ShioajiTarget } from './pins.ts';
 export { buildEnv, createShioajiProcess, findDotEnv, SHIOAJI_ARGS } from './process.ts';
 export type { ShioajiProcess, ShioajiProcessOptions, ShioajiState } from './process.ts';
-export { ALLOWED, isAllowed } from './wire.ts';
+export { ALLOWED, INDEXES, isAllowed } from './wire.ts';
+export type { IndexEntry } from './wire.ts';

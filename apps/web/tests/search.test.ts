@@ -98,3 +98,14 @@ test('最近選過：存的東西壞掉或讀不到時當成空的', () => {
   recent.add('T:1');
   assert.deepEqual(recent.list(), ['T:1'], '存不了也照樣記在這次打開的記憶體裡');
 });
+
+test('大盤指數第 1 段：打「加權」「櫃買」、畫面上的代號 TAIEX、TPEX 或標準代號冒號後面那段都找得到指數（名稱開頭的排在名稱包含的前面）', () => {
+  const index = (code: string, symbol: string, name: string): InstrumentInfo => ({ instrument: `T:${code}`, symbol, name, kind: 'index', priceDecimals: 2, tickRule: 'x' });
+  const list = [...LIST, index('IX0001', 'TAIEX', '加權指數'), index('IX0043', 'TPEX', '櫃買指數'), info('5555', '高股息加權', 'etf')];
+  assert.deepEqual(symbolsOf('加權', list), ['TAIEX', '5555']);
+  assert.deepEqual(symbolsOf('櫃買', list), ['TPEX']);
+  assert.deepEqual(symbolsOf('taiex', list), ['TAIEX']);
+  assert.deepEqual(symbolsOf('ＴＰＥＸ', list), ['TPEX'], '全形也算');
+  assert.deepEqual(symbolsOf('ix0001', list), ['TAIEX']);
+  assert.deepEqual(symbolsOf('IX00', list), ['TPEX', 'TAIEX'], '開頭相同（同一級照畫面上的代號，短的在前）');
+});

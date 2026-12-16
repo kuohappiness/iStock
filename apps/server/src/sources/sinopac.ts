@@ -226,6 +226,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         stop: () => { inner.stop(); monitor?.stop(); monitor = undefined; recording?.close(); recording = undefined; },
         subscribe: (instrument, kind) => inner.subscribe(instrument, kind),
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
+        liveKinds: (instrument) => inner.liveKinds(instrument),
         instruments: () => inner.instruments(),
         snapshots: (instruments) => inner.snapshots(instruments),
         historyBars: async (request) => {
@@ -518,16 +519,21 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
             const skip = () => {
               connected = downSince === undefined;
               mode = s.adapter.mode;
-              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : undefined;
+              // 轉接器訂著指數時不自己訂退（試讀結束的退訂會把核心訂的一起退掉；大盤指數第 1 段）
+              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes.size > 0 ? '轉接器正在訂指數' : undefined;
             };
-            const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip);
+            const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip,
+              // 退訂前逐筆再問：只留轉接器真的訂著的那幾檔指數的 Quote，其他照退（第 2 輪審查 N5、第 3 輪）
+              (sub) => (sub.body.quote_type === 'Quote' && s.adapter.liveIndexes.has(String(sub.body.code)) ? '轉接器正在訂指數' : undefined));
             const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
             host.log.info('sinopac.index-probe', {
               contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length,
               infoOk: Object.values(got.info).filter((i) => i.ok).length, bars: Object.values(got.bars).reduce((a, b) => a + b.count, 0),
               // 推播分兩段（清單的寫法、其他寫法）：退訂看兩段都退掉沒有（審查第 2 輪 1）
               subscribed: Object.values(got.stream.subscribed).filter((r) => r.ok).length, otherSubscribed: Object.values(got.otherStream.subscribed).filter((r) => r.ok).length,
-              unsubscribed: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.ok || r.notNeeded),
+              unsubscribed: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.ok || r.notNeeded || r.kept !== undefined),
+              // 留給轉接器沒退的幾筆（第 2 輪審查 N5）
+              kept: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].filter((r) => r.kept !== undefined).length,
               skipped: got.stream.skipped !== undefined, events: sum(got.stream.events), matched: got.stream.matched,
               otherEvents: sum(got.otherStream.events), otherMatched: got.otherStream.matched,
             });

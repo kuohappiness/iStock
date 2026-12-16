@@ -313,3 +313,22 @@ test('回覆太長：照上限先丟每種事件第一個的欄位與清單的�
   // 沒超過就原樣回、不標 trimmed
   assert.equal(fitReply(full, 10_000_000), full);
 });
+
+test('大盤指數第 1 段審查：退訂前逐筆問 keep，回了原因的那一筆（轉接器也訂著的 Quote）不送退訂、記下原因，其他照退', async () => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  const client = {
+    get: async (path: string) => ({ ok: true, value: path === '/openapi.json' ? {} : { contracts: [] } }) as Reply as never,
+    post: async (path: string, body: Record<string, unknown>) => { sent.push({ path, body }); return ({ ok: true, value: path === '/api/v1/data/kbars' ? { datetime: [] } : path === '/api/v1/data/snapshots' ? [] : { success: true } }) as Reply as never; },
+  };
+  const keep = (sub: { body: Record<string, unknown> }) => (sub.body.quote_type === 'Quote' && sub.body.code === 'IX0001' ? '轉接器正在訂指數' : undefined);
+  const got = await probeIndexes(client as never, () => {}, '2026-12-15', 1, async () => {}, () => undefined, keep);
+  const all = { ...got.stream.unsubscribed, ...got.otherStream.unsubscribed };
+  const kept = Object.entries(all).filter(([, r]) => r.kept !== undefined).map(([label, r]) => [label, r.kept]);
+  assert.equal(kept.length, 1, JSON.stringify(all));
+  assert.equal(kept[0]![1], '轉接器正在訂指數');
+  assert.ok(Object.values(all).filter((r) => r.kept === undefined).every((r) => r.ok), '其他照退');
+  const unsub = sent.filter((x) => x.path === '/api/v1/stream/unsubscribe');
+  assert.ok(!unsub.some((x) => x.body.quote_type === 'Quote' && x.body.code === 'IX0001'), '轉接器的那一筆沒退');
+  assert.ok(unsub.some((x) => x.body.quote_type === 'Tick' && x.body.code === 'IX0001'), '同一檔的 Tick 照退');
+  assert.equal(unsub.length, Object.keys(all).length - 1);
+});

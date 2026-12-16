@@ -110,7 +110,7 @@ test('5a 商品清單：名稱與小數位數；連上 WebSocket 時 hello 帶�
   const { cookie } = await s.pair();
   const list = JSON.parse((await json(s, cookie, '/api/instruments')).body.toString()) as { tradingDay: string; instruments: { instrument: string; name: string; priceDecimals: number }[] };
   assert.equal(list.tradingDay, '2026-12-01');
-  assert.equal(list.instruments.length, 40);
+  assert.equal(list.instruments.length, 41, '40 檔股票加模擬指數');
   const a1 = list.instruments.find((i) => i.instrument === 'SIM:A001')!;
   assert.deepEqual(Object.keys(a1).sort(), ['instrument', 'kind', 'name', 'priceDecimals', 'symbol', 'tickRule']);
   assert.equal(a1.priceDecimals, 2);
@@ -165,5 +165,5 @@ test('來源混在一起時：/api/bars 與 /api/snapshot 照樣回（交給裝�
   await s.settle();
   const snap = await request(s.port, { path: '/api/snapshot', headers: { Cookie: cookie } });
   assert.equal(snap.status, 200);
-  assert.equal(decodeSnapshots(new Uint8Array(snap.body)).length, 40);
+  assert.equal(decodeSnapshots(new Uint8Array(snap.body)).length, 41, '40 檔股票加模擬指數');
 });
