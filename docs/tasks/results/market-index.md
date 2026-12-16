@@ -1,0 +1,91 @@
+# 大盤指數（加權、櫃買）：結果
+
+規格在 [market-index.md](../market-index.md)；這份只放做完之後的結果、量測與審查紀錄（[workflow.md〈每類文件〉](../../workflow.md#每類文件)）。
+
+## 第 0 段：試指數（2026-12-16）
+
+在接了永豐行情的伺服器上，盤中跑 `istock-admin index-probe 60`；金鑰照[安裝說明](../../../installer/sinopac-api.md)只開行情權限。只記欄位名稱、筆數與時間，沒有留下任何點數。結論：**收得到**，不用改金鑰的設定。但代號和訂法要照官方套件的寫法，舊的寫法收不到推播。
+
+- 第一版（[PR #238](https://github.com/kuohappiness/iStock/pull/238)）用永豐舊的代號 `001`、`101` 訂 Tick 與 BidAsk。訂閱都回 `success: true`，但盤中 60 秒指數的推播 0 筆。
+- 第二版（[PR #248](https://github.com/kuohappiness/iStock/pull/248)）改照官方套件 shioaji 1.8.1 的型別檔：台股指數的推播是 `QuoteIdxV1`（topic `QUO/v1/IND`），代號是 `IX0001`（TSE）、`IX0043`（OTC）。用 `IX0001`、`IX0043` 訂 `quote_type: Quote`，收得到。
+
+### 代號
+
+- 指數清單（`security_type: IND`）共 227 筆，1 頁查完，其中 TSE 181 筆、OTC 45 筆、TAIFEX 1 筆。每一筆只有 `code`、`exchange`、`region`、`security_type`、`target_code` 這幾個欄位，`target_code` 都是 null。
+- 加權是 `IX0001`，市場 `TSE`；櫃買是 `IX0043`，市場 `OTC`。清單裡沒有 `001`、`101`、`TSE001`、`OTC101`。
+- 永豐的代號和規格定的 `IX` 那一套是同一套（加權 `TWSE:IX0001`、櫃買 `TPEX:IX0043`），轉接器不用另外對照。
+- 舊寫法 `001`、`101` 不用：
+  - 查商品資料回 404。
+  - 1 分 K 抓得到，但和 `IX0001`、`IX0043` 不是同一串：前幾個收盤日的 1 分 K 比對結果是 different，每天最後一根到 13:30。
+  - 訂 Quote 會回 success，但 60 秒收到 0 筆。
+
+### 商品資料（`/api/v1/data/contracts/{code}/info`）
+
+- `IX0001`、`IX0043` 都查得到：`dataset` 是 `TW/IND`，名稱分別是「發行量加權股價指數」「櫃買指數」。
+- `reference` 有值（數字），**昨收可以直接用 `reference`**，和股票一樣。
+- 欄位：`close_time`、`code`、`dataset`、`exchange`、`name`、`open_time`、`reference`、`region`、`security_type`、`target_code`（null）、`update_date`。
+
+### 歷史 1 分 K
+
+- 最近 7 天：`IX0001`、`IX0043` 各 1,542 根，跨 6 天，最後一根是跑的當下那一分鐘。時間都沒帶時區（台北時間）。
+- 完整的一天 272 根：
+  - 9 點那一小時 59 根，從 09:01 開始。
+  - 10、11、12 點各 60 根。
+  - 13 點 33 根，最後一根是 **13:34**（收盤 13:30 之後還有幾根）。
+  - 舊寫法 `001` 一天 267 根，到 13:30 為止。
+- 往前查 30 天、半年，以及 1、2、3、5、7 年前，各查一段 10 天，**每一段都有**，最早查到 2019-12。永豐的歷史 K 只有 1 分 K，日 K 從 1 分 K 合，至少接得上 7 年。
+- 介面說明裡，歷史 K 的請求比轉接器現在送的多 `contract.region`、`contract.target_code`、`sessions` 三個欄位。
+
+### 快照（`/api/v1/data/snapshots`）
+
+- 指數收得到快照，`IX0001`、`IX0043` 各回 1 列。
+- 欄位和股票的快照一樣：`amount`、`average_price`、`buy_price`、`buy_volume`、`change_price`、`change_rate`、`change_type`、`close`、`code`、`datetime`、`exchange`、`high`、`low`、`open`、`region`、`sell_price`、`sell_volume`、`tick_type`、`total_amount`、`total_volume`、`volume`、`volume_ratio`、`yesterday_volume`。
+- 盤中值不是 0 的欄位：`amount`、`change_price`、`change_rate`、`close`、`high`、`low`、`open`、`total_amount`、`total_volume`、`volume`、`volume_ratio`、`yesterday_volume`。
+- `close − change_price` 也算得出昨收。
+
+### 推播
+
+- 訂閱：
+  - `IX0001`、`IX0043` 的 `Quote` 與 `Tick` 都回 `success: true`，也都退得掉。
+  - 60 秒收到 `quote_idx` 24 個，兩檔各 12 個，大約 **5 秒一個**。
+  - Tick 沒有收到任何指數的事件。
+- 事件名稱是 `quote_idx`，共 60 個欄位，**名稱是大寫開頭**，和股票的 `tick_stk` 不一樣：
+  - 價格：`Open`、`High`、`Low`、`Close`、`Reference`，都是文字。
+  - 量與金額：`Volume`、`VolSum`、`Amount`、`AmountSum`、`EstimateAmountSum`、`PrevAmountSum`，量是數字，金額是文字。
+  - 筆數：`Count`、`CountSum`。
+  - 家數：`Raise`、`RaiseStop`、`Fall`、`FallStop`、`Flat`、`NoTrade`。
+  - 時間：`Date`、`Time`、`PrevDate`。
+  - 代號：`code`、`exchange`。
+  - 其他是分類的成交統計：`Buy*`、`Sell*`、`Stock*`、`Fund*`、`Bull*`、`Bear*`、`Fixed*`、`TIB*`，各有 `Amount`、`Count`、`Volume` 系列。
+- 有量（`Volume`、`VolSum`）、也有成交金額（`Amount`、`AmountSum`），盤中都出現過不是 0 的值。**沒有 `simtrade` 欄位**。
+- 介面說明裡：
+  - 訂閱的請求比轉接器現在送的多 `target_code`。
+  - `quote_type` 可以填 `BidAsk`、`CalculatedIndex`、`IndexComponents`、`IndexContribution`、`IndustryContribution`、`KBar`、`Quote`、`Tick`、`TickFull`。
+
+### 給第 1 段
+
+- 代號用 `IX0001`（TSE）、`IX0043`（OTC），不用 `001`、`101`。
+- 推播訂 `quote_type: Quote`，事件是 `quote_idx`。不用訂 Tick、BidAsk，盤中都沒有東西。
+- 欄位名稱是大寫開頭，轉接器要另外寫一份解析，不能共用 `tick_stk` 那一份。
+- 昨收用商品資料的 `reference`。
+- 待驗證：
+  - `Amount`、`AmountSum`、`Volume`、`VolSum` 的單位（元、張或股），以及哪個是這一筆、哪個是累計：這次只讀了欄位名稱。用錄下來的推播和券商 App 對一次，才能定 1 分 K 的成交金額怎麼合。
+  - 1 分 K 到 13:34 的那幾根要不要畫。
+
+### 還沒看到的
+
+- 開盤前（08:30～09:00）有沒有推播、算不算試撮：這次沒在那個時段跑。推播沒有 `simtrade` 欄位，要從時間判斷。
+
+## 對照：第 0 段：試指數
+
+| 規格寫的 | 結果 |
+|---|---|
+| 管理指令 `index-probe [秒數]`（預設 60、最多 300） | 做到：PR #238，第二版是 PR #248 |
+| 商品檔的筆數、代號與欄位名稱 | 做到：227 筆，加權 `IX0001`、櫃買 `IX0043`（〈代號〉） |
+| 兩檔的商品資料（`reference` 只看有沒有值） | 做到：`reference` 有值（〈商品資料〉） |
+| 最近 7 天的 1 分 K 與每小時根數 | 做到（〈歷史 1 分 K〉） |
+| 往前 30 天到 7 年各查一小段（日 K 歷史） | 做到：7 段都有；日 K 從 1 分 K 合 |
+| 兩檔訂成交與五檔並退訂 | 第一版照做了，盤中 0 筆；第二版改訂 Quote 與 Tick，Quote 收得到。五檔第二版沒有再訂：指數沒有五檔，官方套件的指數推播只有 Quote |
+| 知道收不收得到、推播的欄位（有沒有量、成交金額） | 做到：收得到，有量也有成交金額（〈推播〉）；單位待第 1 段核對 |
+| 只記欄位名稱與筆數，不留真的行情 | 做到：試讀只回個數、時間、欄位名稱與代號；兩版 PR 推送前都由沒參與的子代理讀過稿 |
+| 收不到指數時先停下來問使用者 | 做到：第一版收不到時問了，使用者選「先查推播，第 1 段等結果」 |
