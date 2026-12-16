@@ -32,3 +32,11 @@ export function formatClock(ts: Micros, instrument: InstrumentId, seconds = fals
 export function chartTime(start: Micros, instrument: InstrumentId): number {
   return Math.floor(start / 1_000_000) + venueInfo(parseInstrumentId(instrument).venue).utcOffsetMinutes * 60;
 }
+
+/**
+ * 畫面上寫的代號：商品清單的 symbol（指數是 TAIEX、TPEX，內部代碼不變；使用者 2026-12-16），
+ * 清單還沒到（沒有 info）時退回商品代碼冒號後面那段。
+ */
+export function shownSymbol(instrument: InstrumentId, info: { symbol: string } | undefined): string {
+  return info?.symbol || parseInstrumentId(instrument).symbol;
+}

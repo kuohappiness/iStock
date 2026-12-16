@@ -17,7 +17,7 @@
 // 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
-import { parseCodes, pasteSummary, splitCodes } from '@istock/sdk';
+import { parseCodes, pasteSummary, shownSymbol, splitCodes } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { createAutoBar, isAuto, shownGroups } from './auto.ts';
 import { DESK_SPARK_W, deskHead, deskRow, updateDeskRow } from './desk.ts';
@@ -435,7 +435,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
       let tr: HTMLTableRowElement;
       const cell = (cls = '') => { const td = document.createElement('td'); td.className = cls; tr.append(td); return td; };
       if (phone) {
-        const p = phoneRow(id, (x) => context.data.intraday(x));
+        const p = phoneRow(id, shownSymbol(id, context.data.info(id)), (x) => context.data.intraday(x));
         tr = p.tr;
         p.mini.resize(sparkW);
         row = { id, tr, last: p.last, phone: p, mini: p.mini, note: p.note, lastValue: undefined, flashUntil: 0 };
@@ -446,7 +446,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         row = { id, tr, last: d.last, desk: d, mini: d.mini, note: d.note, lastValue: undefined, flashUntil: 0 };
       }
       setNoteMark(row.note, context.watchlist.note(id));
-      const code = id.split(':')[1] ?? id;
+      const code = shownSymbol(id, context.data.info(id));
       if (phone && !rowsAuto) {
         // 手機：編輯時最左邊的勾選圈（拿掉 ×；✅ 使用者 2026-12-12）
         const checkCell = document.createElement('td');
@@ -524,7 +524,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     // 排序中的照排序排（編輯時照群組存的順序，拖曳排序才對得上）
     if (sort && !editing) {
       const byId = new Map(rows.map((r) => [r.id, r]));
-      rows = sortIds(ids, sort, (x) => context.data.quote(x)).map((x) => byId.get(x)!);
+      rows = sortIds(ids, sort, (x) => context.data.quote(x), (x) => shownSymbol(x, context.data.info(x))).map((x) => byId.get(x)!);
     }
     body.replaceChildren(...rows.map((r) => r.tr));
     reportOrder();
@@ -587,8 +587,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     menuFor = id;
     // 自動群組（第 5 段）：只剩設提醒與備註
     for (const b of [menuRemove, menuMove, menuCopy]) if (b) b.hidden = rowsAuto;
-    menuAlert.setAttribute('aria-label', `設 ${id.split(':')[1] ?? id} 的提醒`);
-    menuNote.setAttribute('aria-label', `寫 ${id.split(':')[1] ?? id} 的備註`);
+    menuAlert.setAttribute('aria-label', `設 ${shownSymbol(id, context.data.info(id))} 的提醒`);
+    menuNote.setAttribute('aria-label', `寫 ${shownSymbol(id, context.data.info(id))} 的備註`);
     const n = core.selection.size;
     if (menuRemove) menuRemove.textContent = n > 1 ? `移除 ${n} 檔` : '移除';
     for (const b of [menuRemove, menuMove, menuCopy]) if (b) b.disabled = core.busy || !n;
@@ -640,7 +640,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     closeMenu();
     if (!id) return;
     const name = context.data.quote(id)?.name;
-    const code = id.split(':')[1] ?? id;
+    const code = shownSymbol(id, context.data.info(id));
     void noteEditor.open(id, name ? `${name} ${code}` : code).then(() => { if (!phone) scroller.focus({ preventScroll: true }); });
   });
   menuRemove?.addEventListener('click', () => { closeMenu(); core.remove(); scroller.focus({ preventScroll: true }); });
@@ -765,7 +765,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         // 一個批次指令（第 5 段）：伺服器每一檔照樣檢查、整批加或整批不加
         const r = await core.add(target, many.fresh);
         addButton.disabled = false;
-        const left = r.failed ? many.fresh.map((id) => id.split(':')[1] ?? id) : [];
+        const left = r.failed ? many.fresh.map((id) => shownSymbol(id, context.data.info(id))) : [];
         input.value = [...left, ...many.unknown].join(' ');
         renderPreview();
         const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
@@ -890,7 +890,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   /** 照排序重排畫面上的列（不重建）；順序沒變就不動。 */
   const reorder = () => {
     if (editing || drag.active()) return;
-    const order = sort ? sortIds(rows.map((r) => r.id), sort, (x) => context.data.quote(x)) : (shownGroups(context.watchlist).find((g) => g.id === rowsGroup)?.items ?? []);
+    const order = sort ? sortIds(rows.map((r) => r.id), sort, (x) => context.data.quote(x), (x) => shownSymbol(x, context.data.info(x))) : (shownGroups(context.watchlist).find((g) => g.id === rowsGroup)?.items ?? []);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const next = order.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
     if (next.length !== rows.length || next.every((r, i) => r === rows[i])) return;

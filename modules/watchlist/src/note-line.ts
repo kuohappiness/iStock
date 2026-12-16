@@ -6,6 +6,7 @@
 //   標題列的備註圖示（note-toggle.ts）收起來時右邊留空。
 // - 點了打開和自選股列上同一個編輯框（手機從底部彈出，看得到完整的內容）；清空再按完成就是刪掉。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
+import { shownSymbol } from '@istock/sdk';
 import type { InstrumentId, Widget, WidgetContext, WidgetFactory } from '@istock/sdk';
 import { loadPrefs, onPrefs } from './desk-prefs.ts';
 import type { PrefsStore } from './desk-prefs.ts';
@@ -32,7 +33,7 @@ export const createNoteLine: WidgetFactory<HTMLElement> = (context: WidgetContex
   let deskOn = phone ? true : loadPrefs(deviceStore()).note;
 
   const label = (id: InstrumentId) => {
-    const code = id.split(':')[1] ?? id;
+    const code = shownSymbol(id, context.data.info(id));
     const name = context.data.quote(id)?.name;
     return name ? `${name} ${code}` : code;
   };
@@ -43,7 +44,7 @@ export const createNoteLine: WidgetFactory<HTMLElement> = (context: WidgetContex
     button.classList.toggle('empty', !note);
     if (phone) button.classList.toggle('off', !notesOpen(access));
     text.textContent = note ?? (phone ? '＋ 寫備註' : '＋ 備註');
-    const aria = id ? (note ? `備註：${note}（點了修改）` : `寫 ${id.split(':')[1] ?? id} 的備註`) : '';
+    const aria = id ? (note ? `備註：${note}（點了修改）` : `寫 ${shownSymbol(id, context.data.info(id))} 的備註`) : '';
     button.setAttribute('aria-label', aria);
     button.title = note ?? '寫備註';
   };

@@ -14,9 +14,9 @@ export function nextSort(state: SortState, key: SortKey): SortState {
 }
 
 /** 一檔在這一欄的值（排序用）；沒有值是 undefined。 */
-export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey): number | string | undefined {
-  if (key === 'symbol') return id.split(':')[1] ?? id;
-  if (key === 'name') return q?.name || (id.split(':')[1] ?? id);
+export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey, symbol: string = id.split(':')[1] ?? id): number | string | undefined {
+  if (key === 'symbol') return symbol;
+  if (key === 'name') return q?.name || symbol;
   if (!q) return undefined;
   // 今天還沒成交（格子裡寫的是參考價）算沒有值，排在最後（price-cell.ts）
   if (key === 'last') return q.last;
@@ -26,10 +26,11 @@ export function sortValue(id: InstrumentId, q: Quote | undefined, key: SortKey):
 }
 
 /** 照排序排好的代碼（state 是 undefined 時照原本的順序）。 */
-export function sortIds(ids: readonly InstrumentId[], state: SortState, quote: (id: InstrumentId) => Quote | undefined): InstrumentId[] {
+/** symbol：畫面上寫的代號（指數是 TAIEX、TPEX）；沒給照商品代碼。 */
+export function sortIds(ids: readonly InstrumentId[], state: SortState, quote: (id: InstrumentId) => Quote | undefined, symbol?: (id: InstrumentId) => string): InstrumentId[] {
   if (!state) return [...ids];
   const sign = state.dir === 'desc' ? -1 : 1;
-  const keyed = ids.map((id, index) => ({ id, index, value: sortValue(id, quote(id), state.key) }));
+  const keyed = ids.map((id, index) => ({ id, index, value: sortValue(id, quote(id), state.key, symbol?.(id)) }));
   keyed.sort((a, b) => {
     if (a.value === undefined || b.value === undefined) return a.value === b.value ? a.index - b.index : a.value === undefined ? 1 : -1;
     const c = typeof a.value === 'string' || typeof b.value === 'string' ? String(a.value).localeCompare(String(b.value)) : a.value - b.value;

@@ -117,10 +117,9 @@ export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
 }
 
 /** 一列（不含編輯時的勾選與把手，index.ts 接在前後）。 */
-export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
+export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
   const tr = document.createElement('tr');
   tr.dataset.instrument = id;
-  const symbol = id.split(':')[1] ?? id;
   const nameCell = document.createElement('td');
   nameCell.className = 'wl-c-name';
   const mini = createRowMini(id, intraday);

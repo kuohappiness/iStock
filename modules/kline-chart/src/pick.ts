@@ -4,7 +4,7 @@
 // - 固定著時最上面一列「跟著自選股」改回跟著連動群組。
 // - 最上面是大盤指數（加權、櫃買；大盤指數第 2 段，D-011），商品清單裡有才列；下面才是自選股。全市場的搜尋還沒有（只列自選股裡的）。
 // - 鍵盤：打開時焦點在篩選格；↓ 移到清單、↑↓ 在清單裡移動、Enter 挑選、Esc 收起來（焦點回到股名）。
-import { MARKET_INDICES, resolveIndex } from '@istock/sdk';
+import { MARKET_INDICES, resolveIndex, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
 export interface StockPicker {
@@ -27,13 +27,13 @@ export function pickItems(context: Pick<PanelContext<HTMLElement>, 'watchlist' |
     if (!id || seen.has(id)) continue;
     seen.add(id);
     // 畫面上的代號照商品清單的 symbol（加權、櫃買顯示 TAIEX、TPEX，內部代號不變；使用者 2026-12-16）
-    out.push({ id, code: context.data.info(id)?.symbol ?? id.split(':')[1] ?? id, name: index.name });
+    out.push({ id, code: shownSymbol(id, context.data.info(id)), name: index.name });
   }
   for (const g of [...context.watchlist.groups(), ...context.watchlist.autoGroups()]) {
     for (const id of g.items) {
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, code: id.split(':')[1] ?? id, name: context.data.quote(id)?.name ?? '' });
+      out.push({ id, code: shownSymbol(id, context.data.info(id)), name: context.data.quote(id)?.name ?? '' });
     }
   }
   return out;
