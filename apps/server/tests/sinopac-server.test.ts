@@ -411,14 +411,14 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套�
 
 test('大盤指數第 1 段：轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {
   const { fake, server, commands } = await setup(t);
-  fake.indexes = { contracts: [], info: { '001': { code: '001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
+  fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
   const adapter = server.source!.adapter;
   assert.ok((await adapter.instruments()).ok);
   assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
-  assert.ok(fake.indexSubscribed.has('001|tick'));
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'));
   const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
   assert.equal(got.stream.skipped, '轉接器正在訂指數');
-  assert.ok(fake.indexSubscribed.has('001|tick'), '轉接器訂的還在');
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
   assert.deepEqual(fake.violations, []);
 });
 

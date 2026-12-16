@@ -328,9 +328,9 @@ export function createMarket(config: SimConfig): Market {
     const list: Instrument[] = [];
     const days: InstrumentDay[] = [];
     for (const inst of instruments) {
-      // 💡 指數的 lotSize 是 1（沒有張；量的單位等第 0 段的結果定，docs/tasks/market-index.md 第 4 節）。
+      // 指數的 lotSize 是 1（沒有張，D-011）。
       list.push({
-        type: 'instrument', v: 0, instrument: inst.id, source: SOURCE, ts, symbol: inst.symbol, venue: VENUE, name: inst.name,
+        type: 'instrument', v: 0, instrument: inst.id, source: SOURCE, ts, symbol: inst.label ?? inst.symbol, venue: VENUE, name: inst.name,
         kind: inst.kind, currency: 'TWD', priceDecimals: inst.rule.decimals, lotSize: inst.kind === 'index' ? 1 : 1000, tickRule: inst.tickRuleName,
       });
       const p = plan(inst, day);

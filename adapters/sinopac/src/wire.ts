@@ -100,7 +100,7 @@ export interface WireKBarsRequest { contract: WireContractRef; start: TradingDay
 export interface WireKBars { datetime: string[]; Open: number[]; High: number[]; Low: number[]; Close: number[]; Volume: number[]; Amount: number[] }
 
 /** 訂閱與退訂：一次一檔一種；quote_type 是官方的列舉（Tick、BidAsk…）。 */
-export interface WireSubscribe { security_type: WireSecurityType; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk'; intraday_odd: boolean }
+export interface WireSubscribe { security_type: WireSecurityType; exchange: WireExchange; code: string; quote_type: 'Tick' | 'BidAsk' | 'Quote'; intraday_odd: boolean }
 
 /** SSE 的成交（事件名稱 tick_stk）：價格是文字，日期與時間分成兩欄。 */
 export interface WireTick {
@@ -143,37 +143,45 @@ export const exchangeOf = (venue: Venue): WireExchange | undefined => (venue ===
 export const instrumentId = (exchange: WireExchange, code: string): InstrumentId => `${venueOf(exchange)}:${code}`;
 
 // ── 指數（大盤指數第 1 段，docs/tasks/market-index.md、D-011）────────────────────
-// 💡 下面這幾項都等第 0 段（index-probe）在基準機盤中的結果（docs/tasks/results/market-index.md）再核對，核對出不一樣只改這一段：
-// - 永豐的代號：第 0 段非盤中先試跑看到指數清單是 IX、IR 開頭，用 001、101 查商品資料回找不到，但 1 分 K 用 001、101 抓得到。
-//   所以照順序試 codes：商品資料查得到的第一個就用它（訂閱、快照、歷史 K 都用同一個）。
-// - 櫃買的標準代號（TPEX:IX0043 是富果的寫法）。
-// - 推播的事件名稱（INDEX_TICK_EVENTS，先當成和股票一樣是 tick_stk）、量與成交金額的欄位（先照股票的格式、lotSize 1 換算）。
-// - 昨收：先用商品資料的 reference。
+// 第 0 段在盤中試過（docs/tasks/results/market-index.md）：
+// - 永豐的代號和標準代號的 IX 那一套一樣（加權 IX0001／TSE、櫃買 IX0043／OTC），轉接器不另外對照；舊的 001、101 不用。
+// - 商品資料查得到、reference 是昨收；快照收指數，欄位和股票一樣；歷史 1 分 K 照股票的格式。
+// - 推播要訂 quote_type Quote（不是 Tick），事件是 quote_idx，欄位名稱大寫開頭、價格是文字，大約 5 秒一筆；沒有 simtrade。
+// 💡 待驗：quote_idx 的 Volume、VolSum、Amount、AmountSum 的單位與哪個是累計，第 0 段只讀了欄位名稱。核對前指數的成交不帶量與成交金額
+//    （size 0，盤中 1 分 K 的量與成交金額是 0；歷史 K 與快照照來源的），核對之後只改 toIndexTrade。
 
 export interface IndexEntry {
-  /** 標準代號（和行情來源無關的一套，核心格式 1.1）。 */
+  /** 標準代號（核心格式 1.1）；冒號後面就是永豐的代號。 */
   instrument: InstrumentId;
-  /** 給人看的名稱：固定用這個（搜尋打「加權」「櫃買」找得到），不用來源的。 */
+  /** 給人看的代號（使用者 2026-12-16 選的：畫面與搜尋用通用的英文代號，標準代號不變）。 */
+  symbol: string;
+  /** 給人看的名稱：固定用這個（來源的全名太長；搜尋打「加權」「櫃買」找得到）。 */
   name: string;
   exchange: WireExchange;
-  /** 永豐可能的代號，照順序試。 */
-  codes: readonly string[];
 }
 
 export const INDEXES: readonly IndexEntry[] = [
-  { instrument: 'TWSE:IX0001', name: '加權指數', exchange: 'TSE', codes: ['IX0001', '001', 'TSE001'] },
-  { instrument: 'TPEX:IX0043', name: '櫃買指數', exchange: 'OTC', codes: ['IX0043', '101', 'OTC101'] },
+  { instrument: 'TWSE:IX0001', symbol: 'TAIEX', name: '加權指', exchange: 'TSE' },
+  { instrument: 'TPEX:IX0043', symbol: 'TPEX', name: '櫃買指', exchange: 'OTC' },
 ];
 export const INDEX_TICK_RULE = 'tw-index';
-/** 指數的成交推播是哪幾種事件（💡 待第 0 段）。 */
-export const INDEX_TICK_EVENTS: ReadonlySet<string> = new Set([SSE_TICK]);
+/** 指數的推播事件（官方套件的 QuoteIdxV1，topic QUO/v1/IND）。 */
+export const SSE_INDEX = 'quote_idx';
 
-/** 指數的商品資料：名稱用 INDEXES 的、沒有漲跌停與當沖；昨收是 reference（💡），沒有就沒有當日資料（不能訂）。 */
+/** 指數的推播：只列轉接器讀的欄位（其他還有量、成交金額、漲跌家數與分類統計）。 */
+export interface WireQuoteIdx {
+  code: string;
+  exchange?: WireExchange;
+  Date: string;
+  Time: string;
+  Close: string;
+}
+
+/** 指數的商品資料：代號與名稱用 INDEXES 的、沒有漲跌停與當沖；昨收是 reference，沒有就沒有當日資料（不能訂）。 */
 export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
   const warnings: Warning[] = [];
-  const { venue, symbol } = splitId(entry.instrument);
   const instrument: Instrument = {
-    type: 'instrument', v: 0, source: SOURCE, ts, instrument: entry.instrument, symbol, venue, name: entry.name,
+    type: 'instrument', v: 0, source: SOURCE, ts, instrument: entry.instrument, symbol: entry.symbol, venue: splitId(entry.instrument).venue, name: entry.name,
     kind: 'index', currency: 'TWD', priceDecimals: 2, lotSize: 1, tickRule: INDEX_TICK_RULE,
   };
   const tradingDay = (c.update_date ?? '').slice(0, 10).replaceAll('/', '-');
@@ -184,6 +192,18 @@ export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Mi
   }
   return { instrument, day: { type: 'instrumentDay', v: 0, source: SOURCE, ts, instrument: entry.instrument, tradingDay, referencePrice: reference }, warnings };
 }
+
+/** 指數的推播換成一筆成交：價格是 Close；量與成交金額 💡 待驗（見上面），先不帶。 */
+export function toIndexTrade(q: WireQuoteIdx, id: InstrumentId, warnings: Warning[]): Trade | undefined {
+  const ts = typeof q.Date === 'string' && typeof q.Time === 'string' ? wireTime(`${q.Date.replaceAll('/', '-')} ${q.Time}`) : undefined;
+  if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '指數推播的時間格式不對' }); return undefined; }
+  const price = wirePrice(q.Close, INDEX_TICK_RULE, warnings);
+  if (price === undefined) return undefined;
+  return { type: 'trade', v: 0, source: SOURCE, ts, instrument: id, price, size: 0, side: 'unknown' };
+}
+
+/** 永豐的代號：標準代號冒號後面那段。 */
+export const indexCode = (entry: IndexEntry): string => splitId(entry.instrument).symbol;
 
 const splitId = (id: InstrumentId): { venue: Venue; symbol: string } => {
   const at = id.indexOf(':');
@@ -267,13 +287,12 @@ export function toInstrument(c: WireContractInfo, exchange: WireExchange, ts: Mi
   return { instrument, day, warnings };
 }
 
-/** id：這一檔的標準代號（指數的代號和永豐的不一樣）；不給就照市場與代號算。 */
-export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePrice: number, lotSize: number, rule: string, warnings: Warning[], id?: InstrumentId): Snapshot | undefined {
+export function toSnapshot(s: WireSnapshot, tradingDay: TradingDay, referencePrice: number, lotSize: number, rule: string, warnings: Warning[]): Snapshot | undefined {
   const ts = wireTime(s.datetime);
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '快照的時間格式不對' }); return undefined; }
   const exchange = s.exchange === 'OTC' ? 'OTC' : 'TSE';
   const snap: Snapshot = {
-    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: id ?? instrumentId(exchange, s.code), tradingDay, referencePrice,
+    type: 'snapshot', v: 0, source: SOURCE, ts, instrument: instrumentId(exchange, s.code), tradingDay, referencePrice,
     volume: wireShares(s.total_volume, lotSize),
   };
   const set = (field: 'last' | 'open' | 'high' | 'low' | 'bidPrice' | 'askPrice', value: number) => {
@@ -321,15 +340,14 @@ export function toBars(instrument: InstrumentId, rule: string, k: WireKBars, lot
 
 const SIDE: Record<number, Trade['side']> = { 1: 'buy', 2: 'sell' };
 
-/** id：這一檔的標準代號（指數的代號和永豐的不一樣）；不給就照市場與代號算。 */
-export function toTrade(t: WireTick, exchange: WireExchange, lotSize: number, rule: string, warnings: Warning[], id?: InstrumentId): Trade | undefined {
+export function toTrade(t: WireTick, exchange: WireExchange, lotSize: number, rule: string, warnings: Warning[]): Trade | undefined {
   const ts = wireTime(`${t.date} ${t.time}`);
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '成交的時間格式不對' }); return undefined; }
   const price = wirePrice(t.close, rule, warnings);
   if (price === undefined) return undefined;
   const odd = t.intraday_odd === true;
   const trade: Trade = {
-    type: 'trade', v: 0, source: SOURCE, ts, instrument: id ?? instrumentId(t.exchange ?? exchange, t.code), price,
+    type: 'trade', v: 0, source: SOURCE, ts, instrument: instrumentId(t.exchange ?? exchange, t.code), price,
     size: wireShares(t.volume, lotSize, odd), side: SIDE[t.tick_type] ?? 'unknown', cumVolume: wireShares(t.total_volume, lotSize, odd),
   };
   if (odd) trade.session = 'oddlot';
