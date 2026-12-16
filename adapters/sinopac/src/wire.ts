@@ -186,6 +186,8 @@ export interface WireQuoteIdx {
 /**
  * 指數推播的量與成交金額換成標準單位的倍數：volume 換成股（例如來源是張就填 1000）、amount 換成元（來源是百萬元就填 1e6）。
  * 沒填的是還沒核對、不帶（量 0、沒有累計量與成交金額）。大盤指數第 3 段盤中用 index-check 核對後填。
+ * 填之前先處理（第 3 段第 1 輪審查 S4）：核心合成 1 分 K 的成交金額是「價格 × 量」，對指數沒有意義，要改用累計的差；
+ * 訂上時補送的舊推播帶著量，會被再加一次。
  */
 export interface IndexUnits { volume?: number; amount?: number }
 export const INDEX_UNITS: IndexUnits = {};
