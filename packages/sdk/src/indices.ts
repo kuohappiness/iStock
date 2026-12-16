@@ -10,7 +10,7 @@ export interface MarketIndex {
   readonly ids: readonly InstrumentId[];
 }
 
-/** 加權、櫃買（💡 櫃買的代號等大盤指數第 0 段在基準機查證）。 */
+/** 加權、櫃買（永豐的代號 IX0001、IX0043，大盤指數第 0 段查證；畫面上顯示的代號另外談）。 */
 export const MARKET_INDICES: readonly MarketIndex[] = [
   { name: '加權', ids: ['TWSE:IX0001' as InstrumentId, 'SIM:IX0001' as InstrumentId] },
   { name: '櫃買', ids: ['TPEX:IX0043' as InstrumentId, 'SIM:IX0043' as InstrumentId] },

@@ -70,7 +70,7 @@ export function createStockAlerts(context: PanelContext<HTMLElement>, allAlerts?
   head.append(title, select.toggle, add);
   const undoBar = createUndoBar();
   root.append(head, list, empty, select.bar, undoBar.element);
-  const offSwipe = attachSwipeDelete(list, (id) => remove([id]), select.editing);
+  const offSwipe = attachSwipeDelete(list, (id) => remove([id]), select.editing, undefined, context.layout === 'desktop');
 
   let current: InstrumentId | undefined;
   let frame = 0;

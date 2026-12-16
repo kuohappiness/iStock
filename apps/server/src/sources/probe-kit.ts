@@ -165,7 +165,7 @@ export interface StreamSummary {
 export interface KeyEvent { count: number; fields: string[]; seen: { volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number } }
 
 /** 值是不是 0 以外的數（數字、數字的字串，或陣列裡有一個是）；看不懂的不算。 */
-const nonZero = (v: unknown): boolean => {
+export const nonZero = (v: unknown): boolean => {
   if (Array.isArray(v)) return v.some(nonZero);
   const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
   return Number.isFinite(n) && n !== 0;

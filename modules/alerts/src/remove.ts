@@ -118,8 +118,10 @@ export function createUndoBar(): { element: HTMLElement; dispose(): void } {
 /**
  * 往左滑刪一條：list 裡每一列（li，data-alert 是哪一條）。列的內容跟著手指往左走，右邊露出紅色「刪除」。
  * 編輯中（多選）不滑。
+ * hover（電腦版，使用者 2026-12-16）：滑鼠移到一列上，最右邊（狀態那一格）換成同一個「刪除」鈕，點一次就刪（不問，底部照樣可以復原）；
+ * 點那一列其他地方照舊打開設定視窗。鈕在滑鼠移上去時才建立，看不看得到由樣式決定（style.css，只在有滑鼠的裝置）。
  */
-export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => void, editing: () => boolean, onSettle?: () => void): () => void {
+export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => void, editing: () => boolean, onSettle?: () => void, hover = false): () => void {
   let start: { x: number; y: number; li: HTMLElement } | undefined;
   let mode: 'swipe' | 'other' | undefined;
   let open: HTMLElement | undefined;
@@ -209,6 +211,12 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
     setDx(s.li, 0, true);
     if (open === s.li) close();
   };
+  const onOver = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse' || editing()) return;
+    const li = e.target instanceof Element ? e.target.closest<HTMLElement>('li[data-alert]') : null;
+    if (li && list.contains(li)) ensureButton(li);
+  };
+  if (hover) list.addEventListener('pointerover', onOver);
   const passive = { passive: true } as const;
   list.addEventListener('touchstart', onStart, passive);
   list.addEventListener('touchmove', onMove, passive);
@@ -221,6 +229,7 @@ export function attachSwipeDelete(list: HTMLElement, onDelete: (id: string) => v
     list.removeEventListener('touchend', onEnd);
     list.removeEventListener('touchcancel', abort);
     list.removeEventListener('click', onClick, true);
+    list.removeEventListener('pointerover', onOver);
     document.removeEventListener('touchstart', onOutside, true);
   };
 }
