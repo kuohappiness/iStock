@@ -30,9 +30,9 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
-import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
+import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
@@ -47,6 +47,7 @@ import { SLEEP_GAP_MICROS } from '../core/alerts.ts';
 import { startResourceMonitor, summarizeResources } from './resources.ts';
 import { dayComplete } from './minute.ts';
 import { FUTURES_PROBE_MAX_SECONDS, probeBars, probeContracts, probeInfo, probeStream } from './futures-probe.ts';
+import { checkIndexes, createIndexCapture } from './index-check.ts';
 import { fitReply, INDEX_PROBE_MAX_SECONDS, probeIndexes } from './index-probe.ts';
 import type { ResourceRow } from './resources.ts';
 
@@ -164,6 +165,9 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
   /** futures-probe、index-probe 跑的時候看轉接器收到的原始推播（只在那段時間；同一時間只跑一個試讀）。 */
   let probeTap: ((event: { event: string; data: string }) => void) | undefined;
   let probing = false;
+  /** 今天收到的加權、櫃買推播（只留幾個欄位、有上限，只在記憶體；index-check 拿來核對，大盤指數第 3 段）。 */
+  const indexCodes = INDEXES.map((e) => ({ code: e.instrument.slice(e.instrument.indexOf(':') + 1), instrument: e.instrument }));
+  const indexCapture = createIndexCapture(indexCodes.map((i) => i.code));
   let startedAt = 0;
   let monitor: { stop(): void } | undefined;
   let recordingName: string | undefined;
@@ -215,6 +219,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           if (code && event.event === 'bidask_stk') seen.bidask.add(code);
           // 試讀看的只是原始推播：它出錯不能擋住行情（丟出去會被當成串流斷了）。
           try { probeTap?.(event); } catch { /* 試讀的結果少一筆 */ }
+          try { indexCapture.add(event, systemNow()); } catch { /* 核對少一筆 */ }
         },
         ...options.source,
       });
@@ -550,6 +555,33 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           const summarizer = createRecordingSummarizer();
           for await (const line of createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity })) summarizer.add(line);
           return summarizer.result();
+        },
+
+        // 大盤指數第 3 段：今天收到的指數推播和來源的歷史 1 分 K、快照、核心合成的 1 分 K 比（index-check.ts）。
+        // 只回個數、比例、時間與單位的判斷；點數、量與成交金額不回、不進 log。歷史 K 與快照照排程查（兩檔各一次）。
+        'index-check': async () => {
+          const s = need();
+          const day = taipeiDay();
+          const got = await checkIndexes(indexCapture.read(), {
+            now: systemNow(), indexes: indexCodes, subscribed: s.adapter.liveIndexes,
+            history: async (id) => {
+              const outcome = await host.core.scheduler.request<Bar[]>({
+                kind: 'history.bar', key: `measure.index-check|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
+                isEmpty: (v) => v.length === 0, run: () => s.historyBars({ instrument: id, interval: '1m', start: day, end: day }),
+              });
+              return outcome.ok ? outcome.value : outcome.code ?? outcome.reason;
+            },
+            snapshots: async (ids) => {
+              const outcome = await host.core.scheduler.request<Snapshot[]>({
+                kind: 'snapshot', key: `measure.index-check|${Date.now()}`, estimateBytes: 20_000, expectData: true,
+                isEmpty: (v) => v.length === 0, run: () => s.snapshots(ids),
+              });
+              return outcome.ok ? outcome.value : undefined;
+            },
+            liveBars: (id) => host.core.bars.liveBars(id),
+          });
+          host.log.info('sinopac.index-check', { events: got.events, dropped: got.dropped, history: Object.values(got.indexes).filter((i) => i.history.ok).length });
+          return got;
         },
 
         usage: async () => {

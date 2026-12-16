@@ -148,7 +148,7 @@ export const instrumentId = (exchange: WireExchange, code: string): InstrumentId
 // - 商品資料查得到、reference 是昨收；快照收指數，欄位和股票一樣；歷史 1 分 K 照股票的格式。
 // - 推播要訂 quote_type Quote（不是 Tick），事件是 quote_idx，欄位名稱大寫開頭、價格是文字，大約 5 秒一筆；沒有 simtrade。
 // 💡 待驗：quote_idx 的 Volume、VolSum、Amount、AmountSum 的單位與哪個是累計，第 0 段只讀了欄位名稱。核對前指數的成交不帶量與成交金額
-//    （size 0，盤中 1 分 K 的量與成交金額是 0；歷史 K 與快照照來源的），核對之後只改 toIndexTrade。
+//    （size 0，盤中 1 分 K 的量與成交金額是 0；歷史 K 與快照照來源的）。第 3 段盤中用 index-check 核對後，只改 INDEX_UNITS 的倍數。
 
 export interface IndexEntry {
   /** 標準代號（核心格式 1.1）；冒號後面就是永豐的代號。 */
@@ -168,14 +168,29 @@ export const INDEX_TICK_RULE = 'tw-index';
 /** 指數的推播事件（官方套件的 QuoteIdxV1，topic QUO/v1/IND）。 */
 export const SSE_INDEX = 'quote_idx';
 
-/** 指數的推播：只列轉接器讀的欄位（其他還有量、成交金額、漲跌家數與分類統計）。 */
+/** 指數的推播：只列轉接器讀的欄位（其他還有漲跌家數與分類統計）。量是數字、金額是文字（第 0 段），兩種都收。 */
 export interface WireQuoteIdx {
   code: string;
   exchange?: WireExchange;
   Date: string;
   Time: string;
   Close: string;
+  /** 💡 推測是這一筆的量，VolSum 是累計（第 3 段核對）。 */
+  Volume?: number | string;
+  VolSum?: number | string;
+  /** 💡 推測是這一筆的成交金額，AmountSum 是累計（第 3 段核對）。 */
+  Amount?: number | string;
+  AmountSum?: number | string;
 }
+
+/**
+ * 指數推播的量與成交金額換成標準單位的倍數：volume 換成股（例如來源是張就填 1000）、amount 換成元（來源是百萬元就填 1e6）。
+ * 沒填的是還沒核對、不帶（量 0、沒有累計量與成交金額）。大盤指數第 3 段盤中用 index-check 核對後填。
+ * 填之前先處理（第 3 段第 1 輪審查 S4）：核心合成 1 分 K 的成交金額是「價格 × 量」，對指數沒有意義，要改用累計的差；
+ * 訂上時補送的舊推播帶著量，會被再加一次。
+ */
+export interface IndexUnits { volume?: number; amount?: number }
+export const INDEX_UNITS: IndexUnits = {};
 
 /** 指數的商品資料：代號與名稱用 INDEXES 的、沒有漲跌停與當沖；昨收是 reference，沒有就沒有當日資料（不能訂）。 */
 export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
@@ -193,13 +208,34 @@ export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Mi
   return { instrument, day: { type: 'instrumentDay', v: 0, source: SOURCE, ts, instrument: entry.instrument, tradingDay, referencePrice: reference }, warnings };
 }
 
-/** 指數的推播換成一筆成交：價格是 Close；量與成交金額 💡 待驗（見上面），先不帶。 */
-export function toIndexTrade(q: WireQuoteIdx, id: InstrumentId, warnings: Warning[]): Trade | undefined {
+/** 文字或數字的量、金額：不是 0 以上的有限數字是 undefined。 */
+const wireAmount = (input: unknown): number | undefined => {
+  const n = typeof input === 'number' ? input : typeof input === 'string' && input.trim() !== '' ? Number(input) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+};
+
+/**
+ * 指數的推播換成一筆成交：價格是 Close。量與成交金額照 units 的倍數換（見 INDEX_UNITS），沒填的不帶：
+ * 量是 Volume（這一筆）與 VolSum（累計）兩個都看得懂才帶，成交金額帶 AmountSum（累計）；看不懂的那一組不帶、記警告，價格照送。
+ */
+export function toIndexTrade(q: WireQuoteIdx, id: InstrumentId, warnings: Warning[], units: IndexUnits = INDEX_UNITS): Trade | undefined {
   const ts = typeof q.Date === 'string' && typeof q.Time === 'string' ? wireTime(`${q.Date.replaceAll('/', '-')} ${q.Time}`) : undefined;
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '指數推播的時間格式不對' }); return undefined; }
   const price = wirePrice(q.Close, INDEX_TICK_RULE, warnings);
   if (price === undefined) return undefined;
-  return { type: 'trade', v: 0, source: SOURCE, ts, instrument: id, price, size: 0, side: 'unknown' };
+  const trade: Trade = { type: 'trade', v: 0, source: SOURCE, ts, instrument: id, price, size: 0, side: 'unknown' };
+  if (units.volume !== undefined) {
+    const size = wireAmount(q.Volume);
+    const cum = wireAmount(q.VolSum);
+    if (size === undefined || cum === undefined) warnings.push({ code: 'index.volume-invalid', message: '指數推播的量看不懂' });
+    else { trade.size = Math.round(size * units.volume); trade.cumVolume = Math.round(cum * units.volume); }
+  }
+  if (units.amount !== undefined) {
+    const cum = wireAmount(q.AmountSum);
+    if (cum === undefined) warnings.push({ code: 'index.amount-invalid', message: '指數推播的成交金額看不懂' });
+    else trade.cumTurnover = Math.round(cum * units.amount);
+  }
+  return trade;
 }
 
 /** 永豐的代號：標準代號冒號後面那段。 */

@@ -52,6 +52,7 @@ const USAGE = `用法：pnpm istock-admin <指令> [--data-dir <資料夾>]
   watchlist-probe      只讀一次永豐 App 的雲端自選股：叫不叫得到、幾組、合起來幾檔（不印群組名稱與代號；自選股第 5 段）
   futures-probe [秒數] 台指期第 0 段：金鑰收不收得到台指期近月（商品檔、歷史 1 分 K、訂閱推播幾秒，預設 60、最多 300）；只印個數、時間與欄位名稱
   index-probe [秒數]   大盤指數第 0 段：金鑰收不收得到加權與櫃買指數（商品檔、歷史 1 分 K 與往前多久、快照；推播分兩段各看幾秒，預設 60、最多 300）；只印個數、時間、代號與欄位名稱
+  index-check          大盤指數第 3 段：今天收到的加權、櫃買推播和來源的歷史 1 分 K、快照比（筆數、時段、哪個是累計、單位的判斷、每分鐘對得上幾根）；只印個數、比例、時間與單位，不印點數、量與金額
   snapshot-cost        查一次全市場快照，印用掉多少流量（8-7）
   watch-top [檔數]     當天快照成交量最大的幾檔當量測用的自選股（預設 100；8-4）
   watch-status         訂到幾個、收到逐筆與五檔的有幾檔（8-4）
@@ -146,7 +147,7 @@ async function main(): Promise<number> {
   let request: { cmd: string; args?: Record<string, unknown> };
   switch (command) {
     case 'status': case 'doctor': case 'pair': case 'devices': case 'revoke-all': case 'clear-host': case 'secrets': case 'perf': case 'alert-timings': case 'alert-outages':
-    case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'watchlist-probe': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars':
+    case 'source': case 'source-restart': case 'check-source': case 'check-secrets': case 'openapi': case 'watchlist-probe': case 'usage': case 'snapshot-cost': case 'watch-status': case 'compare-bars': case 'index-check':
     case 'finlab-status': case 'exchange-sync': case 'exchange-status': case 'exchange-audit': case 'kbars-status': case 'minute-status': case 'minute-reset':
       request = { cmd: command };
       break;

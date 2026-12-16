@@ -1,7 +1,7 @@
 // 電腦版版面的存檔格式（docs/tasks/desktop-layout.md 第 1 段第 6 點、DL-1-4）：骨架版的舊存檔換新、新格式讀得回來、比這一版新的不覆蓋。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultSideWidth, LAYOUT_VERSION, readLayout, writeLayout } from '../src/layout/desktop-store.ts';
+import { defaultSideWidth, LAYOUT_VERSION, readLayout, withActiveViews, writeLayout } from '../src/layout/desktop-store.ts';
 
 /** 骨架版存的樣子：dockview 的 toJSON() 直接存，沒有版本欄（自編的最小內容）。 */
 const SKELETON = JSON.stringify({ grid: { root: { type: 'branch', data: [] }, width: 1400, height: 800, orientation: 'HORIZONTAL' }, panels: { 'quote-1': { id: 'quote-1', contentComponent: 'quote', params: { link: 'B' }, title: '報價 · B' } } });
@@ -62,4 +62,26 @@ test('兩套排法讀不懂的：shape 不是 wide 的當 tall；other 不是物
   assert.deepEqual(readLayout('{"v":3,"dock":{},"other":[]}'), { kind: 'current', dock: {} });
   assert.deepEqual(readLayout('{"v":3,"dock":{},"other":{"wide":"x","tall":{}}}'), { kind: 'current', dock: {} });
   assert.deepEqual(readLayout('{"v":3,"dock":{},"shape":"wide","other":{"wide":{},"tall":{"g":1}}}'), { kind: 'current', dock: {}, shape: 'wide', other: { tall: { g: 1 } } });
+});
+
+test('暫時換頁不進存檔（大盤指數第 3 段）：照組改回原本看的那一頁；不在那一組、沒列到的組不動；原本的物件不改', () => {
+  const leaf = (id: string, views: string[], activeView: string) => ({ type: 'leaf', data: { id, views, activeView }, size: 100 });
+  const dock = {
+    grid: {
+      root: { type: 'branch', size: 800, data: [leaf('1', ['wl'], 'wl'), { type: 'branch', size: 500, data: [leaf('2', ['kl'], 'kl'), leaf('3', ['intraday', 'book', 'pv'], 'intraday')] }] },
+      orientation: 'HORIZONTAL', width: 1536, height: 800,
+    },
+    panels: {},
+  };
+  const before = JSON.stringify(dock);
+  type Node = { data: Node[] & { activeView?: string } };
+  const out = withActiveViews(dock, new Map([['3', 'book'], ['1', 'gone'], ['9', 'x']])) as unknown as { grid: { root: Node } };
+  assert.equal(JSON.stringify(dock), before, '原本的不改');
+  const root = out.grid.root.data;
+  assert.equal(root[0]!.data.activeView, 'wl', '那一頁不在這一組：不動');
+  const inner = root[1]!.data;
+  assert.equal(inner[0]!.data.activeView, 'kl');
+  assert.equal(inner[1]!.data.activeView, 'book', '改回原本看的五檔');
+  assert.deepEqual(withActiveViews(dock, new Map()), dock, '沒有暫時換的：原樣');
+  assert.deepEqual(withActiveViews({ grid: null }, new Map([['3', 'book']])), { grid: null }, '讀不懂的原樣');
 });

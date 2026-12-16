@@ -57,3 +57,26 @@ export function writeLayout(dock: object, shape: Shape = 'tall', other: OtherLay
 export function defaultSideWidth(width: number): number {
   return Math.max(200, Math.min(256, Math.round((width * 256) / 1536)));
 }
+
+/**
+ * 暫時換頁不進存檔（大盤指數第 3 段）：選到指數時藏起五檔、分價、逐筆，那一組正在看的會暫時改看別頁；存檔時照組（dockview 的
+ * group id → 原本看的面板）把 activeView 改回原本那一頁，換回股票、重新整理都回到原本的。那一頁不在那一組時不動。不改傳進來的物件。
+ */
+export function withActiveViews(dock: object, active: ReadonlyMap<string, string>): object {
+  if (active.size === 0) return dock;
+  type Node = { type?: unknown; data?: unknown };
+  const walk = (node: unknown): unknown => {
+    if (!isObject(node)) return node;
+    const n = node as Node;
+    if (n.type === 'branch' && Array.isArray(n.data)) return { ...node, data: n.data.map(walk) };
+    if (n.type === 'leaf' && isObject(n.data)) {
+      const { id, views } = n.data as { id?: unknown; views?: unknown };
+      const want = typeof id === 'string' ? active.get(id) : undefined;
+      if (want !== undefined && Array.isArray(views) && views.includes(want)) return { ...node, data: { ...n.data, activeView: want } };
+    }
+    return node;
+  };
+  const grid = (dock as { grid?: unknown }).grid;
+  if (!isObject(grid) || !isObject(grid.root)) return dock;
+  return { ...dock, grid: { ...grid, root: walk(grid.root) } };
+}
