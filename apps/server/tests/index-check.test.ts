@@ -96,10 +96,10 @@ test('index-check：哪個是累計、是 0 的比例、位數與單位的猜法
   assert.deepEqual(e.scale, { at: '09:01:40', volSumDigits: 7, volumeUnits: ['張'], amountSumDigits: 6, amountUnits: ['百萬元'] });
   assert.deepEqual(e.snapshot, {
     ok: true, at: '09:01:40', volumeZero: false, hasTurnover: true,
-    volSum: { ratioLog10: 0, same: true, sameScaled: true }, amountSum: { ratioLog10: -6, same: false, sameScaled: true },
+    volSum: { ratioLog10: 0, same: true, sameScaled: true, using: 'atTime' }, amountSum: { ratioLog10: -6, same: false, sameScaled: true, using: 'atTime' },
   });
-  assert.deepEqual(e.history.volSum, { ratioLog10: 4.4, same: false, sameScaled: false });
-  assert.deepEqual(e.history.amountSum, { ratioLog10: 4.1, same: false, sameScaled: false });
+  assert.deepEqual(e.history.volSum, { ratioLog10: 4.4, same: false, sameScaled: false, using: 'end' });
+  assert.deepEqual(e.history.amountSum, { ratioLog10: 4.1, same: false, sameScaled: false, using: 'end' });
 });
 
 test('index-check：這一筆和累計的差兩邊都是 0 的不算（開盤前、收盤後一直推 0）；同一個時間的照收到的先後', async () => {
@@ -150,6 +150,40 @@ test('index-check：來源的歷史 K 標在開始、不含頭含尾時，只有
   assert.deepEqual([s.endLeft.open, s.endRight.open, s.startLeft.open], [0, 0, 1], '其他三種的開盤價對不上（收盤價剛好一樣時也分得出來）');
 });
 
+test('index-check：快照的時間比推播都早時退回最後一筆（標 last）；歷史 K 標在開始時合計對到多一分鐘的那一筆（標 start）', async () => {
+  const early = { ...SNAP, ts: at(-3600) };
+  const e = (await checkIndexes(captured().read(), deps({ snapshots: async () => [early] }))).indexes.IX0001!;
+  assert.deepEqual(e.snapshot.volSum, { ratioLog10: 0, same: true, sameScaled: true, using: 'last' });
+  // 從 0 起算的累計：最後一根 09:00 開始，標在結束對 09:01 以前（累計 30），標在開始對 09:02 以前（150）；歷史 K 合計 150 只有後者對得上
+  const c = createIndexCapture(['IX0001']);
+  for (const [sec, sum] of [[0, 10], [30, 30], [70, 70], [100, 150]] as const) c.add({ event: 'quote_idx', data: quote(sec, '101.00', 0, sum, '0', String(sum)) }, at(sec));
+  const one = [bar(0, 10100, 10100, 10100, 10100, 150, 150)];
+  const h = (await checkIndexes(c.read(), deps({ history: async () => one }))).indexes.IX0001!.history;
+  assert.equal(h.volSum!.using, 'start');
+  assert.equal(h.volSum!.same, true);
+  assert.equal(h.amountSum!.using, 'start');
+});
+
+test('index-check：外來的字不回（欄位名稱有連續 3 個數字、像原型的名稱、時間寫法有別的字、看不懂的原因）；同一個時間照收到的先後；核心沒收完的 K 不比', async () => {
+  const c = createIndexCapture(['IX0001']);
+  const odd = { code: 'IX0001', Date: '2026/12/01', Time: '09:00:05 虛構', Close: '1.00', A1234: 1, constructor: 'x', toString: 1 };
+  c.add({ event: 'quote_idx', data: JSON.stringify(odd) }, at(5));
+  c.add({ event: 'quote_idx', data: quote(10, '101.00', 1, 1, '1', '1') }, at(10));
+  c.add({ event: 'quote_idx', data: quote(10, '102.00', 1, 1, '1', '1') }, at(10) + 5);
+  const one = [bar(0, 10100, 10200, 10100, 10200, 0)];
+  const live = [{ ...bar(0, 10100, 10200, 10100, 10200, 0), final: false }];
+  const got = await checkIndexes(c.read(), deps({ history: async () => one, liveBars: () => live, snapshots: async () => undefined }));
+  assert.deepEqual(Object.keys(got.fields).sort(), ['Amount', 'AmountSum', 'Close', 'Date', 'Raise', 'Time', 'VolSum', 'Volume', 'code', 'constructor', 'exchange', 'toString', '（名稱看不懂）'].sort());
+  assert.equal(Object.getPrototypeOf(got.fields), null, '沒有原型的表');
+  const e = got.indexes.IX0001!;
+  assert.equal(e.timeShapes['（其他）'], 1);
+  assert.equal(e.badTime, 1);
+  assert.equal(e.history.stream!.endLeft.close, 1, '同一個時間：後收到的是收盤價');
+  assert.equal(e.history.live!.bars, 0, '沒收完的不比');
+  const weird = await checkIndexes(c.read(), deps({ history: async () => '虛構 原因' }));
+  assert.deepEqual(weird.indexes.IX0001!.history, { ok: false, reason: 'other' });
+});
+
 test('index-check：中間斷過的那一分鐘不拿很久以前的累計相減', async () => {
   const c = createIndexCapture(['IX0001']);
   c.add({ event: 'quote_idx', data: quote(-600, '100.00', 0, 0, '0', '0') }, at(-600));
@@ -189,7 +223,7 @@ test('index-check：回的東西裡沒有點數、量與金額：字只有時間
   for (const x of [SNAP.volume, SNAP.turnover!]) raw.add(x);
   for (const e of captured().read().events) for (const [k, v] of Object.entries(e.v)) { const n = Number(v); if (Number.isFinite(n)) { raw.add(n); if (k === 'Close') raw.add(Math.round(n * 100)); } }
   const big = [...raw].filter((n) => Math.abs(n) >= 100);
-  const strings = /^(\d{2}:\d{2}:\d{2}|[9a:./ -]*|（\S{1,6}）|股|張|百萬股|元|千元|百萬元|億元|SIM:IX\d{4}|[a-z]{1,12})$/;
+  const strings = /^(\d{2}:\d{2}:\d{2}|[9a:./ -]*|（\S{1,6}）|股|張|百萬股|元|千元|百萬元|億元|SIM:IX\d{4}|[a-z]{1,12}|atTime)$/;
   const walk = (x: unknown, path: string) => {
     if (typeof x === 'number') assert.ok(!big.includes(x), `${path} = ${x} 是行情的值`);
     else if (typeof x === 'string') assert.match(x, strings, path);

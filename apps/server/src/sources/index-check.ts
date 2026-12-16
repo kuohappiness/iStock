@@ -97,7 +97,8 @@ export interface MinuteMatch {
   compared: number; open: number; high: number; low: number; close: number;
   /**
    * 那一分鐘累計的差（前一筆在 2 分鐘內的才算）和歷史 K 的量、金額：有比的根數（兩邊都是 0 的不算、另外數）、
-   * 除掉整數次方後差不到 1% 的根數、比值的中位數是 10 的幾次方（四捨五入到 0.1）。
+   * 除掉整數次方後差不到 1% 的根數、比值的中位數是 10 的幾次方（四捨五入到 0.1）。來源的單位很粗（例如億元的整數）時四捨五入會掉出 1%，
+   * same 不滿不代表對不上：先看開高低收與 ratioLog10（第 2 輪 N4）。
    */
   volume: { compared: number; same: number; bothZero: number; ratioLog10: number | null };
   amount: { compared: number; same: number; bothZero: number; ratioLog10: number | null };
@@ -140,8 +141,12 @@ export interface IndexCheckEntry {
   };
 }
 
-/** 推播的累計和另一份（快照、歷史 K 的合計）：a ÷ b 是 10 的幾次方、原值差不到 1%、除掉整數次方後差不到 1%。 */
-export interface SumMatch { ratioLog10: number | null; same: boolean; sameScaled: boolean }
+/**
+ * 推播的累計和另一份（快照、歷史 K 的合計）：a ÷ b 是 10 的幾次方、原值差不到 1%、除掉整數次方後差不到 1%。
+ * using 是拿哪一筆推播的累計比（快照：那個時間的 atTime、那個時間之前沒有推播時退回 last；歷史 K：最後一根標在結束 end 或開始 start
+ * 的那個時間，先挑對得上的；none 是沒有推播）。0 對 0 的 same 也是 true，ratioLog10 是 null，要一起看。
+ */
+export interface SumMatch { ratioLog10: number | null; same: boolean; sameScaled: boolean; using: string }
 
 export interface IndexCheck {
   /** 今天第一筆留下來的時間（伺服器重開過的話是重開之後）。 */
@@ -186,7 +191,11 @@ const sameScaled = (a: number | undefined, b: number | undefined) => {
   const k = Math.round(Math.log10(a / b));
   return Math.abs(a / (b * 10 ** k) - 1) < 0.01;
 };
-const sumMatch = (a: number | undefined, b: number | undefined): SumMatch => ({ ratioLog10: ratioLog10(a, b), same: within1pct(a, b), sameScaled: sameScaled(a, b) });
+/** 照順序試每一個候選，挑第一個除掉次方後對得上的，都對不上用第一個。 */
+const sumMatch = (candidates: readonly { using: string; value: number | undefined }[], b: number | undefined): SumMatch => {
+  const pick = candidates.find((c) => sameScaled(c.value, b)) ?? candidates[0] ?? { using: 'none', value: undefined };
+  return { ratioLog10: ratioLog10(pick.value, b), same: within1pct(pick.value, b), sameScaled: sameScaled(pick.value, b), using: pick.value === undefined ? 'none' : pick.using };
+};
 
 /**
  * 台股一天的量與成交金額大約的範圍（照市場的規模，寬鬆的）：最後一筆的累計換成股、元之後落在範圍裡的單位都列出來。
@@ -313,7 +322,10 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
     /** ts 以前（含）最後一筆：和某個時間點的累計比（核對的這段時間推播還在進來）。 */
     const atOrBefore = (ts: Micros) => { for (let i = points.length - 1; i >= 0; i--) if (points[i]!.ts <= ts) return points[i]; return undefined; };
     const snap = snapshots?.find((s) => s.instrument === instrument);
-    const snapPoint = snap ? atOrBefore(snap.ts) : undefined;
+    // 快照的時間比留下來的推播都早（快照的時間不是即時的、或是前一天的）：退回最後一筆（第 2 輪 N2）
+    const snapAt = snap ? atOrBefore(snap.ts) : undefined;
+    const snapPoint = snapAt ?? lastPoint;
+    const snapUsing = snapAt ? 'atTime' : 'last';
     const entry: IndexCheckEntry = {
       instrument, subscribed: deps.subscribed.has(code), events: own.length, byPhase,
       first: points.length ? hhmmss(points[0]!.ts) : null, last: lastPoint ? hhmmss(lastPoint.ts) : null,
@@ -335,7 +347,8 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
       },
       snapshot: snap ? {
         ok: true, at: hhmmss(snap.ts), volumeZero: snap.volume === 0, hasTurnover: snap.turnover !== undefined,
-        volSum: sumMatch(num(snapPoint?.v.VolSum), snap.volume), amountSum: sumMatch(num(snapPoint?.v.AmountSum), snap.turnover),
+        volSum: sumMatch([{ using: snapUsing, value: num(snapPoint?.v.VolSum) }], snap.volume),
+        amountSum: sumMatch([{ using: snapUsing, value: num(snapPoint?.v.AmountSum) }], snap.turnover),
       } : { ok: false },
       history: { ok: false },
     };
@@ -345,8 +358,11 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
       const todays = bars.filter((b) => b.tradingDay === today).sort((a, b) => a.start - b.start);
       const sumVol = todays.reduce((s, b) => s + b.volume, 0);
       const sumAmt = todays.reduce((s, b) => s + (b.turnover ?? 0), 0);
-      // 歷史 K 的合計對到最後一根結束時的累計（標在結束、含尾的算法；之後的推播不算）
-      const endPoint = todays.length ? atOrBefore(todays.at(-1)!.start + MICROS_PER_MINUTE) : undefined;
+      // 歷史 K 的合計對到最後一根結束時的累計：標在結束是 start + 1 分、標在開始是 start + 2 分（之後的推播不算；第 2 輪 N1）
+      const lastStart = todays.at(-1)?.start;
+      const endPoint = lastStart === undefined ? undefined : atOrBefore(lastStart + MICROS_PER_MINUTE);
+      const startPoint = lastStart === undefined ? undefined : atOrBefore(lastStart + 2 * MICROS_PER_MINUTE);
+      const sums = (field: 'VolSum' | 'AmountSum') => [{ using: 'end', value: num(endPoint?.v[field]) }, { using: 'start', value: num(startPoint?.v[field]) }];
       const live = deps.liveBars(instrument).filter((b) => b.final && !b.incomplete);
       const byStart = new Map(todays.map((b) => [b.start, b]));
       const liveMatch = { bars: live.length, compared: 0, open: 0, high: 0, low: 0, close: 0, volumeZero: 0, turnoverZero: 0, volumeSame: 0, turnoverSame: 0 };
@@ -369,7 +385,7 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
         after1330: todays.filter((b) => minuteOfDay(b.start) >= 13 * 60 + 30).length,
         volumeZero: ratio(todays.filter((b) => b.volume === 0).length, todays.length),
         turnoverMissing: ratio(todays.filter((b) => !b.turnover).length, todays.length),
-        volSum: sumMatch(num(endPoint?.v.VolSum), sumVol), amountSum: sumMatch(num(endPoint?.v.AmountSum), sumAmt),
+        volSum: sumMatch(sums('VolSum'), sumVol), amountSum: sumMatch(sums('AmountSum'), sumAmt),
         stream: {
           endLeft: minuteMatch(points, todays, 0, false), endRight: minuteMatch(points, todays, 0, true),
           startLeft: minuteMatch(points, todays, MICROS_PER_MINUTE, false), startRight: minuteMatch(points, todays, MICROS_PER_MINUTE, true),
