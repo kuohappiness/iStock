@@ -36,6 +36,8 @@ export interface PhoneRow {
   id: InstrumentId;
   tr: HTMLTableRowElement;
   name: HTMLElement;
+  /** 代號的字（商品清單晚到時 updatePhoneRow 改成清單的 symbol，例如 IX0001 → TAIEX；第 3 輪 M1）。 */
+  code: Text;
   bell: HTMLElement;
   /** 備註的小記號（note.ts 的 setNoteMark 更新）。 */
   note: HTMLElement;
@@ -129,7 +131,8 @@ export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: Instru
   name.className = 'wl-name';
   const code = document.createElement('div');
   code.className = 'wl-code';
-  code.textContent = symbol;
+  const codeText = document.createTextNode(symbol);
+  code.append(codeText);
   const bell = document.createElement('span');
   bell.className = 'wl-bell';
   bell.hidden = true;
@@ -160,13 +163,14 @@ export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: Instru
   const diff = cell('wl-c-diff num wl-c-more');
   const volume = cell('wl-c-vol num wl-c-more');
   tr.append(nameCell, lastCell, pct, sparkCell, diff, volume);
-  return { id, tr, name, bell, note, trial, lastCell, last, pct, diff, volume, mini };
+  return { id, tr, name, code: codeText, bell, note, trial, lastCell, last, pct, diff, volume, mini };
 }
 
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 
 /** 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。 */
-export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean): void {
+export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string): void {
+  if (row.code.data !== symbol) row.code.data = symbol;
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
   setText(row.name, q?.name ?? '');
