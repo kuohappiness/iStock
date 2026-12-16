@@ -72,6 +72,7 @@ export function bootIds(...lists: Iterable<InstrumentId>[]): InstrumentId[] {
   return [...out];
 }
 
+/** 存起來的那一份：試撮價不存（下次打開時多半已經不是試撮了），存最後一筆真的成交。 */
 export function bootQuote(q: QuoteState): BootQuote {
-  return { instrument: q.instrument, referencePrice: q.referencePrice, last: q.last, close: q.close, day: q.day, open: q.open, high: q.high, low: q.low, volume: q.volume, dataTs: q.dataTs };
+  return { instrument: q.instrument, referencePrice: q.referencePrice, last: q.trial ? q.close : q.last, close: q.close, day: q.day, open: q.open, high: q.high, low: q.low, volume: q.volume, dataTs: q.dataTs };
 }

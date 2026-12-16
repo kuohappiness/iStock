@@ -132,6 +132,9 @@
 /* 試撮：代號旁邊一個小標籤 */
 .wl-trial { margin-left: 5px; padding: 0 3px; border: 1px solid var(--warn); border-radius: var(--radius-sm); color: var(--warn); font-family: var(--font-ui); font-size: calc(var(--fs-sm) * 0.85); line-height: 1.3; }
 .wl-trial[hidden] { display: none; }
+/* 今天還沒成交：成交那一格寫的是參考價（昨收），淡色（price-cell.ts） */
+.wl-table td.wl-c-last.ref { color: var(--muted); }
+.wl-desk-table .wl-trial { margin-left: 4px; padding: 0 2px; line-height: 1.2; }
 .wl-phone-table td.wl-c-diff, .wl-phone-table td.wl-c-vol { font-variant-numeric: tabular-nums; font-size: var(--fs-base); }
 .wl-phone-table td.wl-c-vol { color: var(--text); }
 /* 跳價：成交價底下一條紅或綠的細線（不閃整格、不用色塊），過一下拿掉 */
