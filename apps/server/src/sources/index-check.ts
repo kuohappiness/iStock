@@ -1,24 +1,28 @@
 // 大盤指數第 3 段（docs/tasks/market-index.md）：盤中核對指數推播（quote_idx）。伺服器一直留著今天收到的指數推播（只留幾個欄位、有上限），
 // 管理指令 index-check 拿它和來源的歷史 1 分 K、快照、核心即時合成的 1 分 K 比，只回個數、比例、時間與單位的判斷，不回點數、量與金額：
-// - 每檔幾筆、各時段幾筆（08:30 前、08:30～09:00 試撮、盤中、13:30 後）、第一筆與最後一筆的時間、時間文字的寫法（數字換成 9）、
+// - 每檔幾筆、各時段幾筆（08:30 前、08:30～09:00 試撮、盤中、13:30 後）、第一筆與最後一筆的時間、時間文字的寫法（數字換成 9、字母換成 a）、
 //   收到比來源晚多少、兩筆之間隔多久、比收到早 30 秒以上的（訂上時補送的舊的）幾筆、別天的幾筆。
-// - 量與金額：哪個是累計（VolSum、AmountSum 一路不減的比例；這一筆的 Volume、Amount 等於累計的差的比例）、是 0 的比例；
-//   最後一筆的累計是 10 的幾次方，照台股一天的量與成交金額的範圍猜單位（股、張、百萬股；元、千元、百萬元、億元）。
-// - 和快照、歷史 1 分 K 的合計比：最後一筆的累計 ÷ 快照的累計、÷ 歷史 K 的合計，回 10 的幾次方（0 是同一個單位）與差不到 1% 沒有。
-// - 每一分鐘：推播的開高低收和歷史 K 對得上幾根（照「歷史 K 標在結束」與「標在開始」兩種算，看哪種對）；那一分鐘累計的差和歷史 K 的量、
-//   金額差不到 1% 的幾根、比值的中位數是 10 的幾次方。核心即時合成的 1 分 K 和歷史 K 的開高低收對得上幾根（量與金額是 0 的幾根）。
+// - 量與金額：哪個是累計（VolSum、AmountSum 一路不減、真的有增加的比例；這一筆的 Volume、Amount 等於累計的差的比例，兩邊都是 0 的不算）、
+//   是 0 的比例；最後一筆的累計有幾位數，照台股一天的量與成交金額的範圍猜單位（股、張、百萬股；元、千元、百萬元、億元），附那一筆的時間。
+// - 和快照、歷史 1 分 K 的合計比：累計 ÷ 快照的累計、÷ 歷史 K 的合計，回 10 的幾次方（0 是同一個單位）、差不到 1% 沒有（原值、除掉整數次方後各一個）。
+// - 每一分鐘：推播的開高低收和歷史 K 對得上幾根，四種算法各一份（歷史 K 的時間標在結束或開始 × 一分鐘含頭不含尾或不含頭含尾），看哪種對；
+//   那一分鐘累計的差和歷史 K 的量、金額除掉整數次方後差不到 1% 的根數、比值的中位數是 10 的幾次方。
+//   核心即時合成的 1 分 K（收完的）和歷史 K 的開高低收、量與金額對得上幾根。
 // - 歷史 K 有幾根、13:30 之後的幾根、量與金額是 0 的比例；快照的量與金額是不是 0。
+// 外來的字只回欄位名稱（像識別字、沒有連續 3 個數字的）與時間的寫法；數字只回個數、比例、位數、10 的次方。
 import { localParts, localTextToMicros, MICROS_PER_MINUTE, MICROS_PER_SECOND } from '@istock/model';
 import type { Bar, InstrumentId, Micros, Snapshot } from '@istock/model';
 
-/** 一天最多留幾筆（兩檔大約 5 秒一筆，一天 7 千筆上下；一筆只留幾個短欄位，上限時約 2 MB）。 */
+/** 一天最多留幾筆（兩檔大約 5 秒一筆，一天 7 千筆上下；一筆只留 7 個短欄位，上限時約 4 MB）。 */
 export const INDEX_CAPTURE_LIMIT = 20_000;
 const EVENT = 'quote_idx';
 /** 留下來的欄位：文字最多 40 個字，其他型別只留數字。 */
-const KEEP = ['Date', 'Time', 'Open', 'High', 'Low', 'Close', 'Volume', 'VolSum', 'Amount', 'AmountSum'] as const;
+const KEEP = ['Date', 'Time', 'Close', 'Volume', 'VolSum', 'Amount', 'AmountSum'] as const;
 type Kept = Partial<Record<typeof KEEP[number], string | number>>;
 interface Captured { r: Micros; code: string; v: Kept }
-const NAME = /^[A-Za-z][\w]{0,39}$/;
+const NAME = /^(?!.*\d{3})[A-Za-z]\w{0,39}$/;
+/** 沒有原型的表（欄位叫 constructor、toString 也只是一般的鍵）。 */
+const table = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 
 export interface IndexCapture {
   /** 轉接器收到的原始推播（不是 quote_idx、不是要的代號的不留）；received 是收到的時間。 */
@@ -40,12 +44,12 @@ export interface CaptureState {
 
 export function createIndexCapture(codes: readonly string[], limit = INDEX_CAPTURE_LIMIT): IndexCapture {
   const wanted = new Set(codes);
-  let state: CaptureState & { events: Captured[] } = { day: undefined, since: undefined, events: [], dropped: 0, bad: 0, fields: {} };
+  let state: CaptureState & { events: Captured[] } = { day: undefined, since: undefined, events: [], dropped: 0, bad: 0, fields: table() };
   return {
     add(event, received) {
       if (event.event !== EVENT) return;
       const day = localParts(received, 'TWSE').day;
-      if (day !== state.day) state = { day, since: undefined, events: [], dropped: 0, bad: 0, fields: {} };
+      if (day !== state.day) state = { day, since: undefined, events: [], dropped: 0, bad: 0, fields: table() };
       let value: unknown;
       try { value = JSON.parse(event.data); } catch { state.bad++; return; }
       if (typeof value !== 'object' || value === null || Array.isArray(value)) { state.bad++; return; }
@@ -55,7 +59,7 @@ export function createIndexCapture(codes: readonly string[], limit = INDEX_CAPTU
         const key = NAME.test(name) ? name : '（名稱看不懂）';
         if (!(key in state.fields) && Object.keys(state.fields).length >= 80) continue;
         const type = v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
-        const types = (state.fields[key] ??= {});
+        const types = (state.fields[key] ??= table());
         types[type] = (types[type] ?? 0) + 1;
       }
       if (state.events.length >= limit) { state.dropped++; return; }
@@ -80,20 +84,23 @@ export interface IndexCheckDeps {
   indexes: readonly { code: string; instrument: InstrumentId }[];
   /** 轉接器現在訂著的指數（永豐的代號）。 */
   subscribed: ReadonlySet<string>;
-  /** 來源今天的歷史 1 分 K（轉接器換好的）；查不到是 undefined。 */
-  history(instrument: InstrumentId): Promise<readonly Bar[] | undefined>;
+  /** 來源今天的歷史 1 分 K（轉接器換好的）；查不到回原因的代碼（例如 budget、failed）。 */
+  history(instrument: InstrumentId): Promise<readonly Bar[] | string>;
   /** 來源這幾檔的快照；查不到是 undefined。 */
   snapshots(instruments: readonly InstrumentId[]): Promise<readonly Snapshot[] | undefined>;
   /** 核心今天即時合成的 1 分 K。 */
   liveBars(instrument: InstrumentId): readonly Bar[];
 }
 
-/** 每一分鐘的比對：compared 是比了幾根，其他是對得上幾根。 */
+/** 每一分鐘的比對：compared 是比了幾根，開高低收是對得上幾根。 */
 export interface MinuteMatch {
   compared: number; open: number; high: number; low: number; close: number;
-  /** 那一分鐘累計的差和歷史 K 差不到 1% 的根數（兩邊都是 0 也算）、比值的中位數是 10 的幾次方（四捨五入到 0.1）。 */
-  volume: number; volumeRatioLog10: number | null;
-  amount: number; amountRatioLog10: number | null;
+  /**
+   * 那一分鐘累計的差（前一筆在 2 分鐘內的才算）和歷史 K 的量、金額：有比的根數（兩邊都是 0 的不算、另外數）、
+   * 除掉整數次方後差不到 1% 的根數、比值的中位數是 10 的幾次方（四捨五入到 0.1）。
+   */
+  volume: { compared: number; same: number; bothZero: number; ratioLog10: number | null };
+  amount: { compared: number; same: number; bothZero: number; ratioLog10: number | null };
 }
 
 export interface IndexCheckEntry {
@@ -112,22 +119,29 @@ export interface IndexCheckEntry {
   /** 欄位的型別（只看留下來的那幾個）。 */
   types: Record<string, Record<string, number>>;
   cumulative: {
-    volSumNonDecreasing: number | null; volumeIsVolSumStep: number | null;
-    amountSumNonDecreasing: number | null; amountIsAmountSumStep: number | null;
+    /** 前後兩筆（照來源的時間）：累計不減的比例、真的有增加的比例。 */
+    volSumNonDecreasing: number | null; volSumIncreasing: number | null;
+    /** 這一筆等於累計的差的比例（兩邊都是 0 的那幾對不算）與算了幾對。 */
+    volumeIsVolSumStep: number | null; volumeStepPairs: number;
+    amountSumNonDecreasing: number | null; amountSumIncreasing: number | null;
+    amountIsAmountSumStep: number | null; amountStepPairs: number;
     zero: { Volume: number | null; VolSum: number | null; Amount: number | null; AmountSum: number | null };
   };
-  /** 最後一筆的累計：10 的幾次方與猜的單位（可能不只一個）。 */
-  scale: { volSumLog10: number | null; volumeUnits: string[]; amountSumLog10: number | null; amountUnits: string[] };
-  snapshot: { ok: boolean; volumeZero?: boolean; hasTurnover?: boolean; volSumVsSnapshotLog10?: number | null; volSumWithin1pct?: boolean; amountSumVsSnapshotLog10?: number | null; amountSumWithin1pct?: boolean };
+  /** 最後一筆（at 是它的時間：盤中早一點跑的會偏小）的累計有幾位數與猜的單位（可能不只一個）。 */
+  scale: { at: string | null; volSumDigits: number | null; volumeUnits: string[]; amountSumDigits: number | null; amountUnits: string[] };
+  snapshot: { ok: boolean; at?: string; volumeZero?: boolean; hasTurnover?: boolean; volSum?: SumMatch; amountSum?: SumMatch };
   history: {
-    ok: boolean; bars?: number; first?: string; last?: string; after1330?: number; volumeZero?: number | null; turnoverMissing?: number | null;
-    volSumVsSumLog10?: number | null; volSumWithin1pct?: boolean; amountSumVsSumLog10?: number | null; amountSumWithin1pct?: boolean;
-    /** 照「歷史 K 標在結束（轉接器現在的算法）」與「標在開始」各比一次。 */
-    stream?: { labelEnd: MinuteMatch; labelStart: MinuteMatch };
-    /** 核心即時合成的 1 分 K 和歷史 K。 */
-    live?: { bars: number; compared: number; open: number; high: number; low: number; close: number; volumeZero: number; turnoverZero: number };
+    ok: boolean; reason?: string; bars?: number; first?: string; last?: string; after1330?: number; volumeZero?: number | null; turnoverMissing?: number | null;
+    volSum?: SumMatch; amountSum?: SumMatch;
+    /** 四種算法：歷史 K 的時間標在結束（轉接器現在的算法）或開始 × 一分鐘含頭不含尾（Left）或不含頭含尾（Right）。 */
+    stream?: { endLeft: MinuteMatch; endRight: MinuteMatch; startLeft: MinuteMatch; startRight: MinuteMatch };
+    /** 核心即時合成、收完的 1 分 K 和歷史 K。 */
+    live?: { bars: number; compared: number; open: number; high: number; low: number; close: number; volumeZero: number; turnoverZero: number; volumeSame: number; turnoverSame: number };
   };
 }
+
+/** 推播的累計和另一份（快照、歷史 K 的合計）：a ÷ b 是 10 的幾次方、原值差不到 1%、除掉整數次方後差不到 1%。 */
+export interface SumMatch { ratioLog10: number | null; same: boolean; sameScaled: boolean }
 
 export interface IndexCheck {
   /** 今天第一筆留下來的時間（伺服器重開過的話是重開之後）。 */
@@ -143,7 +157,16 @@ const hhmmss = (ts: Micros): string => {
   return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 };
 const minuteOfDay = (ts: Micros) => Math.floor(localParts(ts, 'TWSE').microsOfDay / MICROS_PER_MINUTE);
-const shape = (v: unknown) => (typeof v === 'string' ? v.replace(/\d/g, '9').slice(0, 30) : `（${typeof v}）`);
+/** 時間文字的寫法：數字換成 9、字母換成 a；還有別的字的只回「其他」。 */
+const shape = (v: unknown) => {
+  if (typeof v !== 'string') return `（${typeof v}）`;
+  const out = v.replace(/\d/g, '9').replace(/[A-Za-z]/g, 'a').slice(0, 30);
+  return /^[9a:./ -]*$/.test(out) ? out : '（其他）';
+};
+const bumpShape = (map: Record<string, number>, key: string) => {
+  const k = key in map || Object.keys(map).length < 20 ? key : '（其他）';
+  map[k] = (map[k] ?? 0) + 1;
+};
 const num = (v: unknown): number | undefined => {
   const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
   return Number.isFinite(n) ? n : undefined;
@@ -152,10 +175,18 @@ const num = (v: unknown): number | undefined => {
 const price = (v: unknown): number | undefined => { const n = num(v); return n === undefined ? undefined : Math.round(n * 100); };
 const quantile = (sorted: readonly number[], q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))]!;
 const ratio = (hit: number, n: number) => (n === 0 ? null : Math.round((hit / n) * 1000) / 1000);
-const log10Of = (x: number | undefined) => (x === undefined || !(x > 0) ? null : Math.round(Math.log10(x)));
+/** 整數部分有幾位數（正數才有）。 */
+const digitsOf = (x: number | undefined) => (x === undefined || !(x >= 1) ? null : Math.floor(Math.log10(x)) + 1);
 /** a ÷ b 是 10 的幾次方（四捨五入到 0.1）；有一邊不是正數是 null。 */
 const ratioLog10 = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined || !(a > 0) || !(b > 0) ? null : Math.round(Math.log10(a / b) * 10) / 10);
 const within1pct = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && (a === b || (b !== 0 && Math.abs(a / b - 1) < 0.01));
+/** 除掉最接近的 10 的整數次方之後差不到 1%（單位不同時看得出數字其實一樣）。 */
+const sameScaled = (a: number | undefined, b: number | undefined) => {
+  if (a === undefined || b === undefined || !(a > 0) || !(b > 0)) return false;
+  const k = Math.round(Math.log10(a / b));
+  return Math.abs(a / (b * 10 ** k) - 1) < 0.01;
+};
+const sumMatch = (a: number | undefined, b: number | undefined): SumMatch => ({ ratioLog10: ratioLog10(a, b), same: within1pct(a, b), sameScaled: sameScaled(a, b) });
 
 /**
  * 台股一天的量與成交金額大約的範圍（照市場的規模，寬鬆的）：最後一筆的累計換成股、元之後落在範圍裡的單位都列出來。
@@ -167,23 +198,32 @@ const RANGES: Record<string, { volume: [number, number]; amount: [number, number
 };
 const VOLUME_UNITS: [string, number][] = [['股', 1], ['張', 1e3], ['百萬股', 1e6]];
 const AMOUNT_UNITS: [string, number][] = [['元', 1], ['千元', 1e3], ['百萬元', 1e6], ['億元', 1e8]];
-const unitsOf = (x: number | undefined, range: [number, number] | undefined, table: [string, number][]) =>
-  x === undefined || !(x > 0) || !range ? [] : table.filter(([, k]) => x * k >= range[0] && x * k <= range[1]).map(([name]) => name);
+const unitsOf = (x: number | undefined, range: [number, number] | undefined, list: [string, number][]) =>
+  x === undefined || !(x > 0) || !range ? [] : list.filter(([, k]) => x * k >= range[0] && x * k <= range[1]).map(([name]) => name);
 
 interface Point { ts: Micros; r: Micros; v: Kept }
 
-function minuteMatch(points: readonly Point[], bars: readonly Bar[], shift: number): MinuteMatch {
-  const out: MinuteMatch = { compared: 0, open: 0, high: 0, low: 0, close: 0, volume: 0, volumeRatioLog10: null, amount: 0, amountRatioLog10: null };
-  const volumeRatios: number[] = [];
-  const amountRatios: number[] = [];
+/** 前一筆離這一分鐘的開頭多遠以內才拿來算累計的差（中間斷過的不拿很久以前的累計相減）。 */
+const BEFORE_LIMIT = 2 * MICROS_PER_MINUTE;
+
+/**
+ * 每一分鐘的比對：shift 是歷史 K 的時間標在開始時多加的一分鐘；rightClosed 是一分鐘不含頭、含尾（(from, to]），不然含頭不含尾（[from, to)）。
+ */
+function minuteMatch(points: readonly Point[], bars: readonly Bar[], shift: number, rightClosed: boolean): MinuteMatch {
+  const out: MinuteMatch = {
+    compared: 0, open: 0, high: 0, low: 0, close: 0,
+    volume: { compared: 0, same: 0, bothZero: 0, ratioLog10: null }, amount: { compared: 0, same: 0, bothZero: 0, ratioLog10: null },
+  };
+  const ratios = { volume: [] as number[], amount: [] as number[] };
+  const before = (ts: Micros, from: Micros) => (rightClosed ? ts <= from : ts < from);
   let j = 0;
   for (const bar of bars) {
     const from = bar.start + shift;
     const to = from + MICROS_PER_MINUTE;
-    while (j < points.length && points[j]!.ts < from) j++;
-    const before = j > 0 ? points[j - 1] : undefined;
+    while (j < points.length && before(points[j]!.ts, from)) j++;
+    const prior = j > 0 && points[j - 1]!.ts >= from - BEFORE_LIMIT ? points[j - 1] : undefined;
     let k = j;
-    while (k < points.length && points[k]!.ts < to) k++;
+    while (k < points.length && before(points[k]!.ts, to)) k++;
     const inside = points.slice(j, k);
     if (inside.length === 0) continue;
     out.compared++;
@@ -192,21 +232,23 @@ function minuteMatch(points: readonly Point[], bars: readonly Bar[], shift: numb
     if (prices.length && Math.max(...prices) === bar.high) out.high++;
     if (prices.length && Math.min(...prices) === bar.low) out.low++;
     if (prices.length && prices.at(-1) === bar.close) out.close++;
-    if (before) {
-      const last = inside.at(-1)!;
-      const dv = (num(last.v.VolSum) ?? NaN) - (num(before.v.VolSum) ?? NaN);
-      const da = (num(last.v.AmountSum) ?? NaN) - (num(before.v.AmountSum) ?? NaN);
-      if (Number.isFinite(dv)) { if (within1pct(dv, bar.volume)) out.volume++; if (dv > 0 && bar.volume > 0) volumeRatios.push(Math.log10(dv / bar.volume)); }
-      if (Number.isFinite(da)) {
-        const turnover = bar.turnover ?? 0;
-        if (within1pct(da, turnover)) out.amount++;
-        if (da > 0 && turnover > 0) amountRatios.push(Math.log10(da / turnover));
-      }
-    }
+    if (!prior) continue;
+    const last = inside.at(-1)!;
+    const step = (field: 'VolSum' | 'AmountSum', which: 'volume' | 'amount', target: number) => {
+      const d = (num(last.v[field]) ?? NaN) - (num(prior.v[field]) ?? NaN);
+      if (!Number.isFinite(d)) return;
+      const m = out[which];
+      if (d === 0 && target === 0) { m.bothZero++; return; }
+      m.compared++;
+      if (sameScaled(d, target)) m.same++;
+      if (d > 0 && target > 0) ratios[which].push(Math.log10(d / target));
+    };
+    step('VolSum', 'volume', bar.volume);
+    step('AmountSum', 'amount', bar.turnover ?? 0);
   }
   const median = (xs: number[]) => (xs.length === 0 ? null : Math.round(quantile([...xs].sort((a, b) => a - b), 0.5) * 10) / 10);
-  out.volumeRatioLog10 = median(volumeRatios);
-  out.amountRatioLog10 = median(amountRatios);
+  out.volume.ratioLog10 = median(ratios.volume);
+  out.amount.ratioLog10 = median(ratios.amount);
   return out;
 }
 
@@ -217,9 +259,9 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
   const snapshots = await deps.snapshots(deps.indexes.map((i) => i.instrument)).catch(() => undefined);
   for (const { code, instrument } of deps.indexes) {
     const own = fresh ? state.events.filter((e) => e.code === code) : [];
-    const types: Record<string, Record<string, number>> = {};
-    const timeShapes: Record<string, number> = {};
-    const dateShapes: Record<string, number> = {};
+    const types = table<Record<string, number>>();
+    const timeShapes = table<number>();
+    const dateShapes = table<number>();
     const byPhase = { before0830: 0, trial: 0, session: 0, after1330: 0 };
     let otherDay = 0;
     let badTime = 0;
@@ -227,9 +269,9 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
     const delays: number[] = [];
     const points: Point[] = [];
     for (const e of own) {
-      for (const [name, v] of Object.entries(e.v)) { const t = (types[name] ??= {}); t[typeof v] = (t[typeof v] ?? 0) + 1; }
-      timeShapes[shape(e.v.Time)] = (timeShapes[shape(e.v.Time)] ?? 0) + 1;
-      dateShapes[shape(e.v.Date)] = (dateShapes[shape(e.v.Date)] ?? 0) + 1;
+      for (const [name, v] of Object.entries(e.v)) { const t = (types[name] ??= table()); t[typeof v] = (t[typeof v] ?? 0) + 1; }
+      bumpShape(timeShapes, shape(e.v.Time));
+      bumpShape(dateShapes, shape(e.v.Date));
       let ts: Micros | undefined;
       try { ts = typeof e.v.Date === 'string' && typeof e.v.Time === 'string' ? localTextToMicros(`${e.v.Date.replaceAll('/', '-')} ${e.v.Time}`, 'TWSE') : undefined; } catch { ts = undefined; }
       if (ts === undefined) { badTime++; continue; }
@@ -241,65 +283,73 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
       delays.push(delay);
       points.push({ ts, r: e.r, v: e.v });
     }
-    points.sort((a, b) => a.ts - b.ts);
+    // 照來源的時間排（同一個時間的照收到的先後）
+    points.sort((a, b) => a.ts - b.ts || a.r - b.r);
     const gaps = points.slice(1).map((p, i) => (p.ts - points[i]!.ts) / MICROS_PER_SECOND).sort((a, b) => a - b);
     const sortedDelays = [...delays].sort((a, b) => a - b);
-    // 累計與這一筆：照來源的時間排好之後一筆一筆看
-    let volMono = 0; let volStep = 0; let amtMono = 0; let amtStep = 0; let volPairs = 0; let amtPairs = 0;
+    // 累計與這一筆：前後兩筆一對一對看
+    const pair = { vol: { n: 0, mono: 0, up: 0, step: 0, stepN: 0 }, amt: { n: 0, mono: 0, up: 0, step: 0, stepN: 0 } };
     const zeros = { Volume: [0, 0], VolSum: [0, 0], Amount: [0, 0], AmountSum: [0, 0] } as Record<'Volume' | 'VolSum' | 'Amount' | 'AmountSum', [number, number]>;
+    const look = (c: typeof pair.vol, now: number | undefined, prev: number | undefined, one: number | undefined) => {
+      if (now === undefined || prev === undefined) return;
+      c.n++;
+      if (now >= prev) c.mono++;
+      if (now > prev) c.up++;
+      if (one === undefined || (one === 0 && now === prev)) return;
+      c.stepN++;
+      if (within1pct(one, now - prev)) c.step++;
+    };
     for (let i = 0; i < points.length; i++) {
       const p = points[i]!.v;
       for (const f of ['Volume', 'VolSum', 'Amount', 'AmountSum'] as const) { const n = num(p[f]); if (n !== undefined) { zeros[f][1]++; if (n === 0) zeros[f][0]++; } }
       if (i === 0) continue;
       const q = points[i - 1]!.v;
-      const vs = num(p.VolSum); const vq = num(q.VolSum); const v = num(p.Volume);
-      if (vs !== undefined && vq !== undefined) {
-        volPairs++;
-        if (vs >= vq) volMono++;
-        if (v !== undefined && within1pct(v, vs - vq)) volStep++;
-      }
-      const as = num(p.AmountSum); const aq = num(q.AmountSum); const a = num(p.Amount);
-      if (as !== undefined && aq !== undefined) {
-        amtPairs++;
-        if (as >= aq) amtMono++;
-        if (a !== undefined && within1pct(a, as - aq)) amtStep++;
-      }
+      look(pair.vol, num(p.VolSum), num(q.VolSum), num(p.Volume));
+      look(pair.amt, num(p.AmountSum), num(q.AmountSum), num(p.Amount));
     }
-    const last = points.at(-1)?.v;
-    const lastVol = num(last?.VolSum);
-    const lastAmt = num(last?.AmountSum);
+    const lastPoint = points.at(-1);
+    const lastVol = num(lastPoint?.v.VolSum);
+    const lastAmt = num(lastPoint?.v.AmountSum);
+    /** ts 以前（含）最後一筆：和某個時間點的累計比（核對的這段時間推播還在進來）。 */
+    const atOrBefore = (ts: Micros) => { for (let i = points.length - 1; i >= 0; i--) if (points[i]!.ts <= ts) return points[i]; return undefined; };
     const snap = snapshots?.find((s) => s.instrument === instrument);
+    const snapPoint = snap ? atOrBefore(snap.ts) : undefined;
     const entry: IndexCheckEntry = {
       instrument, subscribed: deps.subscribed.has(code), events: own.length, byPhase,
-      first: points.length ? hhmmss(points[0]!.ts) : null, last: points.length ? hhmmss(points.at(-1)!.ts) : null,
+      first: points.length ? hhmmss(points[0]!.ts) : null, last: lastPoint ? hhmmss(lastPoint.ts) : null,
       timeShapes, dateShapes,
       delayMs: sortedDelays.length ? { median: Math.round(quantile(sortedDelays, 0.5)), p95: Math.round(quantile(sortedDelays, 0.95)) } : null,
       gapSec: gaps.length ? { median: Math.round(quantile(gaps, 0.5) * 10) / 10, max: Math.round(gaps.at(-1)! * 10) / 10 } : null,
       oldOnArrival, otherDay, badTime, types,
       cumulative: {
-        volSumNonDecreasing: ratio(volMono, volPairs), volumeIsVolSumStep: ratio(volStep, volPairs),
-        amountSumNonDecreasing: ratio(amtMono, amtPairs), amountIsAmountSumStep: ratio(amtStep, amtPairs),
+        volSumNonDecreasing: ratio(pair.vol.mono, pair.vol.n), volSumIncreasing: ratio(pair.vol.up, pair.vol.n),
+        volumeIsVolSumStep: ratio(pair.vol.step, pair.vol.stepN), volumeStepPairs: pair.vol.stepN,
+        amountSumNonDecreasing: ratio(pair.amt.mono, pair.amt.n), amountSumIncreasing: ratio(pair.amt.up, pair.amt.n),
+        amountIsAmountSumStep: ratio(pair.amt.step, pair.amt.stepN), amountStepPairs: pair.amt.stepN,
         zero: { Volume: ratio(...zeros.Volume), VolSum: ratio(...zeros.VolSum), Amount: ratio(...zeros.Amount), AmountSum: ratio(...zeros.AmountSum) },
       },
       scale: {
-        volSumLog10: log10Of(lastVol), volumeUnits: unitsOf(lastVol, RANGES[code]?.volume, VOLUME_UNITS),
-        amountSumLog10: log10Of(lastAmt), amountUnits: unitsOf(lastAmt, RANGES[code]?.amount, AMOUNT_UNITS),
+        at: lastPoint ? hhmmss(lastPoint.ts) : null,
+        volSumDigits: digitsOf(lastVol), volumeUnits: unitsOf(lastVol, RANGES[code]?.volume, VOLUME_UNITS),
+        amountSumDigits: digitsOf(lastAmt), amountUnits: unitsOf(lastAmt, RANGES[code]?.amount, AMOUNT_UNITS),
       },
       snapshot: snap ? {
-        ok: true, volumeZero: snap.volume === 0, hasTurnover: snap.turnover !== undefined,
-        volSumVsSnapshotLog10: ratioLog10(lastVol, snap.volume), volSumWithin1pct: within1pct(lastVol, snap.volume),
-        amountSumVsSnapshotLog10: ratioLog10(lastAmt, snap.turnover), amountSumWithin1pct: within1pct(lastAmt, snap.turnover),
+        ok: true, at: hhmmss(snap.ts), volumeZero: snap.volume === 0, hasTurnover: snap.turnover !== undefined,
+        volSum: sumMatch(num(snapPoint?.v.VolSum), snap.volume), amountSum: sumMatch(num(snapPoint?.v.AmountSum), snap.turnover),
       } : { ok: false },
       history: { ok: false },
     };
-    const bars = await deps.history(instrument).catch(() => undefined);
-    if (bars) {
+    const bars = await deps.history(instrument).catch(() => 'exception');
+    if (typeof bars === 'string') entry.history = { ok: false, reason: /^[\w.-]{1,30}$/.test(bars) ? bars : 'other' };
+    else {
       const todays = bars.filter((b) => b.tradingDay === today).sort((a, b) => a.start - b.start);
       const sumVol = todays.reduce((s, b) => s + b.volume, 0);
       const sumAmt = todays.reduce((s, b) => s + (b.turnover ?? 0), 0);
-      const live = deps.liveBars(instrument);
+      // 歷史 K 的合計對到最後一根結束時的累計（標在結束、含尾的算法；之後的推播不算）
+      const endPoint = todays.length ? atOrBefore(todays.at(-1)!.start + MICROS_PER_MINUTE) : undefined;
+      const live = deps.liveBars(instrument).filter((b) => b.final && !b.incomplete);
       const byStart = new Map(todays.map((b) => [b.start, b]));
-      const liveMatch = { bars: live.length, compared: 0, open: 0, high: 0, low: 0, close: 0, volumeZero: 0, turnoverZero: 0 };
+      const liveMatch = { bars: live.length, compared: 0, open: 0, high: 0, low: 0, close: 0, volumeZero: 0, turnoverZero: 0, volumeSame: 0, turnoverSame: 0 };
       for (const b of live) {
         if (b.volume === 0) liveMatch.volumeZero++;
         if (!b.turnover) liveMatch.turnoverZero++;
@@ -310,6 +360,8 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
         if (h.high === b.high) liveMatch.high++;
         if (h.low === b.low) liveMatch.low++;
         if (h.close === b.close) liveMatch.close++;
+        if (within1pct(b.volume, h.volume)) liveMatch.volumeSame++;
+        if (within1pct(b.turnover ?? 0, h.turnover ?? 0)) liveMatch.turnoverSame++;
       }
       entry.history = {
         ok: true, bars: todays.length,
@@ -317,9 +369,11 @@ export async function checkIndexes(state: CaptureState, deps: IndexCheckDeps): P
         after1330: todays.filter((b) => minuteOfDay(b.start) >= 13 * 60 + 30).length,
         volumeZero: ratio(todays.filter((b) => b.volume === 0).length, todays.length),
         turnoverMissing: ratio(todays.filter((b) => !b.turnover).length, todays.length),
-        volSumVsSumLog10: ratioLog10(lastVol, sumVol), volSumWithin1pct: within1pct(lastVol, sumVol),
-        amountSumVsSumLog10: ratioLog10(lastAmt, sumAmt), amountSumWithin1pct: within1pct(lastAmt, sumAmt),
-        stream: { labelEnd: minuteMatch(points, todays, 0), labelStart: minuteMatch(points, todays, MICROS_PER_MINUTE) },
+        volSum: sumMatch(num(endPoint?.v.VolSum), sumVol), amountSum: sumMatch(num(endPoint?.v.AmountSum), sumAmt),
+        stream: {
+          endLeft: minuteMatch(points, todays, 0, false), endRight: minuteMatch(points, todays, 0, true),
+          startLeft: minuteMatch(points, todays, MICROS_PER_MINUTE, false), startRight: minuteMatch(points, todays, MICROS_PER_MINUTE, true),
+        },
         live: liveMatch,
       };
     }

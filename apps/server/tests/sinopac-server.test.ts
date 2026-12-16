@@ -656,7 +656,7 @@ test('大盤指數第 3 段：伺服器留著今天的指數推播，index-check
   send('09:00:40.000000', '12003.25', 30, 1040, '59876');
   send('09:00:50.000000', '12002.75', 0, 1040, '59876');
   fake.send('quote_idx', { code: 'IX0043', exchange: 'OTC', Date: '虛構', Time: '虛構' });
-  type Check = { since: string | null; events: number; indexes: Record<string, { events: number; byPhase: Record<string, number>; badTime: number; scale: { volumeUnits: string[] }; snapshot: { ok: boolean; volSumWithin1pct?: boolean; amountSumWithin1pct?: boolean }; history: { ok: boolean; bars?: number; stream?: { labelEnd: { compared: number; open: number; high: number; low: number; close: number; volume: number; amount: number } } } }> };
+  type Check = { since: string | null; events: number; indexes: Record<string, { events: number; byPhase: Record<string, number>; badTime: number; scale: { volumeUnits: string[] }; snapshot: { ok: boolean; volSum?: { same: boolean }; amountSum?: { same: boolean } }; history: { ok: boolean; bars?: number; stream?: { endLeft: unknown } } }> };
   let got = await commands['index-check']!({}) as Check;
   for (let i = 0; i < 100 && got.events < 5; i++) { await new Promise((r) => setTimeout(r, 50)); got = await commands['index-check']!({}) as Check; }
   assert.equal(got.events, 5);
@@ -664,11 +664,11 @@ test('大盤指數第 3 段：伺服器留著今天的指數推播，index-check
   assert.equal(taiex.events, 4);
   assert.deepEqual(taiex.byPhase, { before0830: 0, trial: 1, session: 3, after1330: 0 });
   assert.equal(taiex.snapshot.ok, true);
-  assert.equal(taiex.snapshot.volSumWithin1pct, true, '最後一筆的累計和快照一樣');
-  assert.equal(taiex.snapshot.amountSumWithin1pct, true);
+  assert.equal(taiex.snapshot.volSum?.same, true, '快照那個時間的累計和快照一樣');
+  assert.equal(taiex.snapshot.amountSum?.same, true);
   assert.equal(taiex.history.ok, true);
   assert.equal(taiex.history.bars, 1);
-  assert.deepEqual(taiex.history.stream!.labelEnd, { compared: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, volumeRatioLog10: 0, amount: 1, amountRatioLog10: 0 });
+  assert.deepEqual(taiex.history.stream!.endLeft, { compared: 1, open: 1, high: 1, low: 1, close: 1, volume: { compared: 1, same: 1, bothZero: 0, ratioLog10: 0 }, amount: { compared: 1, same: 1, bothZero: 0, ratioLog10: 0 } });
   assert.equal(got.indexes.IX0043!.badTime, 1);
   const text = JSON.stringify(got);
   for (const secret of ['12001.5', '12003.25', '12002.75', '1200150', '59876', '9876']) assert.ok(!text.includes(secret), secret);

@@ -569,7 +569,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
                 kind: 'history.bar', key: `measure.index-check|${id}|${day}`, estimateBytes: HISTORY_BYTES, expectData: false,
                 isEmpty: (v) => v.length === 0, run: () => s.historyBars({ instrument: id, interval: '1m', start: day, end: day }),
               });
-              return outcome.ok ? outcome.value : undefined;
+              return outcome.ok ? outcome.value : outcome.code ?? outcome.reason;
             },
             snapshots: async (ids) => {
               const outcome = await host.core.scheduler.request<Snapshot[]>({
