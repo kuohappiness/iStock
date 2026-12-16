@@ -1,5 +1,5 @@
 // 大盤指數第 1 段（docs/tasks/market-index.md、D-011）：永豐的轉接器照種類（security_type IND）查指數的商品資料、訂成交、
-// 查快照與歷史 K；標準代號（加權是 IX0001）和永豐的代號不一樣；指數沒有五檔；指數出錯不拖累股票。
+// 查快照與歷史 K；永豐的代號就是標準代號冒號後面那段（加權 IX0001）；指數沒有五檔；指數出錯不拖累股票。
 // 假的 shioaji 的指數照 fake.indexes 回（快照照 fake.indexes.snapshots 回）。代號、訂法與推播的格式照第 0 段盤中的結果（docs/tasks/results/market-index.md）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -151,7 +151,7 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
   assert.equal(adapter.liveIndexes, 0);
 });
 
-test('快照：指數另外一批（IND）、換成加權的標準代號；指數那一批出錯只記警告、股票照回；只問指數又出錯就回錯誤', async (t) => {
+test('快照：指數另外一批（IND）、換成加權的標準代號；指數那一批出錯只記警告、股票照回；只問指數又出錯或一列都沒有就回錯誤', async (t) => {
   const { fake, adapter, reference } = await setup(t);
   assert.ok((await adapter.instruments()).ok);
   fake.advance(at('11:00:00'));
@@ -175,4 +175,9 @@ test('快照：指數另外一批（IND）、換成加權的標準代號；指�
   assert.equal(adapter.warnings.get('snapshot.index-failed'), 1);
   const only = await adapter.snapshots([TAIEX]);
   assert.ok(!only.ok);
+  // 只問指數、來源回 0 列：也回錯誤，不回空的（空的會被當成流量用完；第 1 輪審查第 6 點）
+  fake.indexes!.snapshotsStatus = undefined;
+  fake.indexes!.snapshots = [];
+  const none = await adapter.snapshots([TAIEX]);
+  assert.ok(!none.ok && none.error.code === 'disconnected');
 });

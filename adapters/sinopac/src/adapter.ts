@@ -494,7 +494,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       // 指定了商品卻一個都不認得：回錯誤，不回空的（空的結果會被當成每日流量用完、停掉當天的查詢）。
       if (instruments && instruments.length > 0 && targets.length === 0) return fail('unknownInstrument', 'not in the contract list');
       const out: Snapshot[] = [];
-      // 指數另外一批、排在最後（💡 永豐的快照收不收指數、能不能和股票混在一批待第 0 段）：指數那一批出錯只記 warnings，
+      // 指數另外一批、排在最後（第 0 段試過快照收指數，沒試過和股票混在一批）：指數那一批出錯只記 warnings，
       // 股票的照回；只問指數、指數又出錯時照實回錯誤。
       const stocks = targets.filter((k) => k.securityType === 'STK');
       const indexes = targets.filter((k) => k.securityType === 'IND');
@@ -528,6 +528,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
         }
         note(list);
       }
+      // 只問指數、一列都沒換出來：回錯誤，不回空的（空的會被當成每日流量用完、停掉當天的查詢；第 1 輪審查第 6 點）。
+      if (stocks.length === 0 && out.length === 0) return fail('disconnected', 'no index snapshot');
       return { ok: true, value: out };
     },
 
