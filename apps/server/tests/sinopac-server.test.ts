@@ -30,7 +30,7 @@ async function until(fn: () => boolean, ms = 10_000) {
   while (!fn()) { if (Date.now() > end) throw new Error('等太久'); await new Promise((r) => setTimeout(r, 20)); }
 }
 
-async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string } = {}) {
+async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: { secretChecks?: { capacity: number; refillMs: number; runNeeds: number }; log?: Logger; scanRoots?: { home: string; temp: string }; serviceLogDir?: string; repoRoot?: string; core?: Core } = {}) {
   const fake = await startFakeShioaji({ start: at('10:00:00'), day: DAY, instruments: 6 });
   const dir = mkdtempSync(join(tmpdir(), 'istock-s8srv-'));
   const repo = extra.repoRoot ?? mkdtempSync(join(tmpdir(), 'istock-s8repo-'));
@@ -65,7 +65,7 @@ async function setup(t: { after(fn: () => void | Promise<void>): void }, extra: 
   });
   const emitted: MarketData[] = [];
   const adapter = server.createAdapter((d) => emitted.push(d), { secret: (n) => vault.get(n), log: quietLog });
-  const commands = server.commands({ core: {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
+  const commands = server.commands({ core: extra.core ?? {} as Core, vault: () => vault, log: extra.log ?? quietLog, connections: () => 0, storage: {} as Storage, dataDir: dir, onStop: (fn) => { stopHooks.push(fn); }, onStopped: (fn) => { stoppedHooks.push(fn); } });
   t.after(async () => {
     adapter.stop();
     await server.source?.close();
@@ -629,4 +629,49 @@ test('8-1 補做：伺服器停下時，核心停下之後（不是之前）才�
   assert.equal(logouts(), 1);
   assert.equal(await server.source?.close(), 'ok', '之後再叫一次拿到同一個結果，不會再登出');
   assert.equal(logouts(), 1);
+});
+
+test('大盤指數第 3 段：伺服器留著今天的指數推播，index-check 拿它和來源的歷史 1 分 K、快照、核心合成的 K 比；只回個數、比例、時間與單位，點數、量與金額不回、不進 log', async (t) => {
+  const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
+  const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); } };
+  // 核心只要排程（照樣直接查）與即時合成的 K
+  const core = {
+    scheduler: { request: async (r: { run: () => Promise<{ ok: boolean; value?: unknown }> }) => { const got = await r.run(); return got.ok ? { ok: true, value: got.value } : { ok: false, reason: 'failed' }; } },
+    bars: { liveBars: () => [] },
+  } as unknown as Core;
+  const { fake, commands, emitted } = await setup(t, { log, core });
+  // SSE 連上之後才送得到
+  await until(() => emitted.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
+  const today = taipeiDay();
+  const slash = today.replaceAll('-', '/');
+  fake.indexes = {
+    contracts: [],
+    info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '發行量加權股價指數', reference: 12000, update_date: slash } },
+    kbars: ({ code, start }) => (code === 'IX0001' && start === today ? { datetime: [`${today} 09:01:00`], Open: [12001.5], High: [12003.25], Low: [12001.5], Close: [12002.75], Volume: [40], Amount: [9876] } : { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }),
+    snapshots: [{ code: 'IX0001', exchange: 'TSE', datetime: `${today} 13:30:00`, close: 12002.75, open: 12001.5, high: 12003.25, low: 12001.5, change_price: 2.75, total_volume: 1040, total_amount: 59876, tick_type: '', change_rate: 0, change_type: '', average_price: 0, volume: 0, amount: 0, yesterday_volume: 0, buy_price: 0, buy_volume: 0, sell_price: 0, sell_volume: 0, volume_ratio: 0 } as { code: string }],
+  };
+  const send = (time: string, close: string, vol: number, volSum: number, amtSum: string) => fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: slash, Time: time, Close: close, Volume: vol, VolSum: volSum, Amount: '1', AmountSum: amtSum });
+  send('08:59:55.000000', '12000.25', 0, 1000, '50000');
+  send('09:00:10.000000', '12001.50', 10, 1010, '52000');
+  send('09:00:40.000000', '12003.25', 30, 1040, '59876');
+  send('09:00:50.000000', '12002.75', 0, 1040, '59876');
+  fake.send('quote_idx', { code: 'IX0043', exchange: 'OTC', Date: '虛構', Time: '虛構' });
+  type Check = { since: string | null; events: number; indexes: Record<string, { events: number; byPhase: Record<string, number>; badTime: number; scale: { volumeUnits: string[] }; snapshot: { ok: boolean; volSumWithin1pct?: boolean; amountSumWithin1pct?: boolean }; history: { ok: boolean; bars?: number; stream?: { labelEnd: { compared: number; open: number; high: number; low: number; close: number; volume: number; amount: number } } } }> };
+  let got = await commands['index-check']!({}) as Check;
+  for (let i = 0; i < 100 && got.events < 5; i++) { await new Promise((r) => setTimeout(r, 50)); got = await commands['index-check']!({}) as Check; }
+  assert.equal(got.events, 5);
+  const taiex = got.indexes.IX0001!;
+  assert.equal(taiex.events, 4);
+  assert.deepEqual(taiex.byPhase, { before0830: 0, trial: 1, session: 3, after1330: 0 });
+  assert.equal(taiex.snapshot.ok, true);
+  assert.equal(taiex.snapshot.volSumWithin1pct, true, '最後一筆的累計和快照一樣');
+  assert.equal(taiex.snapshot.amountSumWithin1pct, true);
+  assert.equal(taiex.history.ok, true);
+  assert.equal(taiex.history.bars, 1);
+  assert.deepEqual(taiex.history.stream!.labelEnd, { compared: 1, open: 1, high: 1, low: 1, close: 1, volume: 1, volumeRatioLog10: 0, amount: 1, amountRatioLog10: 0 });
+  assert.equal(got.indexes.IX0043!.badTime, 1);
+  const text = JSON.stringify(got);
+  for (const secret of ['12001.5', '12003.25', '12002.75', '1200150', '59876', '9876']) assert.ok(!text.includes(secret), secret);
+  const entry = lines.filter((l) => l.event === 'sinopac.index-check').at(-1);
+  assert.deepEqual(entry?.fields, { events: 5, dropped: 0, history: 1 });
 });
