@@ -439,7 +439,7 @@ test('3-8 再讀用量還是舊的：照舊拒絕、記一筆 usage-recheck（�
     await s.run(100, 100);
   }
   for (const o of outcomes) assert.equal((await o).ok, false);
-  assert.ok(reads - before >= 4 && reads - before <= 5, `5 分鐘裡讀了 ${reads - before} 次（一分鐘最多一次）`);
+  assert.equal(reads - before, 4, '5 分鐘裡一分鐘最多讀一次（換日剛讀過，60 秒後才再讀）');
   const rechecks = log.infos.filter((l) => l.event === 'scheduler.usage-recheck');
   assert.equal(rechecks.length, reads - before);
   assert.deepEqual(rechecks[0]!.fields, { source: 'sim', kind: 'snapshot', usedBefore: 90_000, usedAfter: 90_000, allowed: false });
@@ -512,4 +512,30 @@ test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時�
       await again.stop();
     }
   }
+});
+
+test('3-8 等別的查詢再讀用量的時候停掉：兩個都回失敗、不送出去', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let stale = false;
+  const pending: ((r: AdapterResult<SourceUsage>) => void)[] = [];
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), {
+    usage: () => (stale ? new Promise((resolve) => { pending.push(resolve); }) : Promise.resolve(used(0))),
+  });
+  await s.scheduler.start();
+  stale = true;
+  const rolled = s.scheduler.newTradingDay('2026-12-02');
+  await s.run(1);
+  pending.shift()!(used(90_000));
+  await rolled;
+  await s.run(61, 1000);
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  const second = s.snapshot([ids[1]!]);
+  await s.run(1);
+  assert.equal(pending.length, 1);
+  s.scheduler.stop();
+  pending.shift()!(used(0));
+  assert.deepEqual(await first, { ok: false, reason: 'failed', code: 'stopped' });
+  assert.deepEqual(await second, { ok: false, reason: 'failed', code: 'stopped' });
+  assert.equal(s.results.length, 0);
 });
