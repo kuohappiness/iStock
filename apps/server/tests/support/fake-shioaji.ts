@@ -357,7 +357,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
     send,
     dropStreams() { for (const res of streams) res.destroy(); streams.clear(); },
     heartbeat() { for (const res of streams) res.write(': ping\n\n'); },
-    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); },
+    restart() { for (const res of streams) res.destroy(); streams.clear(); subscribed.clear(); indexSubscribed.clear(); },
     async close() {
       for (const res of streams) res.destroy();
       streams.clear();

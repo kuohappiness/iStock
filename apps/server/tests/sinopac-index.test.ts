@@ -114,7 +114,7 @@ test('指數的商品資料出錯（不是查不到）：和股票一樣整份�
   assert.ok(list.ok && list.value.instruments.some((i) => i.instrument === TAIEX));
 });
 
-test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量與成交金額 💡 待驗先不帶）；tick_stk、bidask_stk 代號是指數的不收；退訂之後 liveIndexes 歸零', async (t) => {
+test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量與成交金額 💡 待驗先不帶）；tick_stk、bidask_stk 代號是指數的不收、別天的不送；shioaji 重啟後照樣用 Quote 重送；退訂之後 liveIndexes 歸零', async (t) => {
   const { fake, adapter, received } = await setup(t);
   assert.deepEqual(adapter.liveKinds!(TAIEX), ['trade']);
   assert.deepEqual(adapter.liveKinds!(TPEX_INDEX), ['trade']);
@@ -131,6 +131,7 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
   fake.send('bidask_stk', { code: 'IX0001', exchange: 'TSE', date: DAY, time: '10:00:04', bid_price: ['1'], bid_volume: [1], ask_price: ['2'], ask_volume: [1], simtrade: false, intraday_odd: false });
   fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: DAY.replaceAll('-', '/'), Time: '10:00:05.123', Close: '23456.78', Open: '23400', High: '23500', Low: '23390.5', Reference: '23350', Volume: 3, VolSum: 120, Amount: '1', AmountSum: '2' });
   fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: DAY, Time: 'x', Close: '23456.79' });
+  fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: '2020/01/02', Time: '10:00:06', Close: '23456.80' });
   fake.send('quote_idx', { code: 'IX0001', exchange: 'TSE', Date: DAY, Time: '10:00:10', Close: '23457.01' });
   await until(() => received.filter((d) => d.type === 'trade').length >= 2);
   await new Promise((r) => setTimeout(r, 50));
@@ -144,13 +145,19 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
     'tick_stk 不收；時間看不懂的那一筆不送',
   );
   assert.equal(adapter.warnings.get('time.invalid'), 1);
+  assert.equal(adapter.warnings.get('index.other-day'), 1, '別天的不送');
   assert.ok(trades.every((tr) => isOnTick(tickRule('tw-index'), tr.price)));
   assert.equal(received.filter((d): d is Book => d.type === 'book').length, 0, '指數的五檔不收');
+  // shioaji 重啟（忘掉訂閱）：轉接器重連後照樣用 Quote 重送指數的訂閱
+  fake.restart();
+  assert.equal(fake.indexSubscribed.size, 0);
+  await until(() => fake.indexSubscribed.has('IX0001|quote'), 10_000);
+  assert.deepEqual([...fake.indexSubscribed], ['IX0001|quote']);
   await adapter.unsubscribe(TAIEX, 'book');
   await adapter.unsubscribe(TAIEX, 'trade');
   assert.equal(fake.indexSubscribed.size, 0);
   const quotes = (path: string) => fake.requests.filter((r) => r.path === path).length;
-  assert.deepEqual([quotes('/api/v1/stream/subscribe'), quotes('/api/v1/stream/unsubscribe')], [1, 1], '五檔的訂閱與退訂都沒有送出去');
+  assert.deepEqual([quotes('/api/v1/stream/subscribe'), quotes('/api/v1/stream/unsubscribe')], [2, 1], '五檔的訂閱與退訂都沒有送出去（訂閱多的那一次是重連後重送）');
   assert.equal(adapter.liveIndexes, 0);
 });
 

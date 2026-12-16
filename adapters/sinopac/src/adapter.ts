@@ -325,6 +325,8 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       const k = known.get(q.code);
       if (!k || k.securityType !== 'IND') return;
       const trade = toIndexTrade(q, k.instrument, list);
+      // 別天的不送（訂上時可能先補送上一筆；第 1 輪審查第 7 點）：會被當成今天的成交，蓋掉快照的開高低
+      if (trade && localParts(trade.ts, 'TWSE').day !== k.tradingDay) { note([...list, { code: 'index.other-day', message: '' }]); return; }
       note(list);
       if (trade) options.emit(trade);
     } else if (event.event === SSE_TICK) {
