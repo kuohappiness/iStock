@@ -59,6 +59,22 @@ test('5-8 快照晚到：先有即時成交，再來資料時間比較舊的快�
   assert.deepEqual([q.last, q.volume, q.fromSnapshot], [10010, 600, true]);
 });
 
+test('快照帶試撮價：成交價那一格用試撮價、標試撮，K 線的收盤價照樣是真的成交；之後沒帶試撮價的快照、真的成交都拿掉標記', () => {
+  const q = emptyQuote(ID);
+  // 開盤前：還沒成交、只有試撮價
+  applySnapshot(q, { type: 'snapshot', v: 0, source: 'core', ts: at('08:45:05'), instrument: ID, tradingDay: '2026-12-01', referencePrice: 10000, volume: 0, trialPrice: 10200 });
+  assert.deepEqual([q.last, q.close, q.trial, q.volume], [10200, undefined, true, 0]);
+  assert.deepEqual([toQuote(q, undefined, true, false).last, toQuote(q, undefined, true, false).trial], [10200, true]);
+  // 開盤那一筆
+  applyTrade(q, trade(at('09:00:00'), 10150, { cumVolume: 1000 }));
+  assert.deepEqual([q.last, q.close, q.trial], [10150, 10150, false]);
+  // 收盤前試撮：快照帶試撮價，收盤價留著真的成交
+  applySnapshot(q, snapshot(at('13:25:05'), 10180, { trialPrice: 10300 }));
+  assert.deepEqual([q.last, q.close, q.trial], [10300, 10180, true]);
+  applySnapshot(q, snapshot(at('13:30:00'), 10250));
+  assert.deepEqual([q.last, q.close, q.trial], [10250, 10250, false]);
+});
+
 test('成交：開高低與量跟著改；沒有累計量時自己加；試撮只改成交價與標記；重送的舊成交不用', () => {
   const q = emptyQuote(ID);
   applyTrade(q, trade(at('09:00:01'), 10000));

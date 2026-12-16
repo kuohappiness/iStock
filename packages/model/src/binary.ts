@@ -179,8 +179,8 @@ export function decodeBars(bytes: Uint8Array): Bar[] {
   return bars;
 }
 
-const SNAPSHOT_NUMBERS = ['ts', 'tradingDay', 'referencePrice', 'last', 'open', 'high', 'low', 'volume', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize'] as const;
-const SNAPSHOT_OPTIONAL = ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize'] as const;
+const SNAPSHOT_NUMBERS = ['ts', 'tradingDay', 'referencePrice', 'last', 'open', 'high', 'low', 'volume', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice'] as const;
+const SNAPSHOT_OPTIONAL = ['last', 'open', 'high', 'low', 'turnover', 'bidPrice', 'bidSize', 'askPrice', 'askSize', 'trialPrice'] as const;
 
 /** 全市場快照編成二進位：商品代碼是字串欄，其餘是數字欄；同一批的 source 要一樣。 */
 export function encodeSnapshots(snapshots: readonly Snapshot[]): Uint8Array {
@@ -208,8 +208,9 @@ export function decodeSnapshots(bytes: Uint8Array): Snapshot[] {
       tradingDay: numberToDay(col('tradingDay')[i]!), referencePrice: col('referencePrice')[i]!, volume: col('volume')[i]!,
     };
     for (const name of SNAPSHOT_OPTIONAL) {
-      const value = col(name)[i]!;
-      if (!Number.isNaN(value)) snapshot[name] = value;
+      // 選填的欄可能整欄沒有（加欄位之前的伺服器編的，例如 trialPrice；草案 1.7）
+      const value = (table.columns[name] as Float64Array | undefined)?.[i];
+      if (value !== undefined && !Number.isNaN(value)) snapshot[name] = value;
     }
     out.push(snapshot);
   }

@@ -152,7 +152,8 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
   let drawn: { scale: Scale; first: number; last: number; width: number; head: string } | undefined;
 
   const record = (q: Quote) => {
-    if (q.ts === undefined || q.last === undefined) return;
+    // 試撮不是成交：不畫進走勢（收盤前的試撮價會留在 13:25～13:29 那幾分鐘）
+    if (q.ts === undefined || q.last === undefined || q.trial) return;
     const d = localParts(q.ts, parseInstrumentId(id).venue).day;
     // 換日：昨天的走勢不留
     if (d !== day) { points.clear(); day = d; drawn = undefined; if (loaded === 'yes') loaded = 'no'; }
@@ -172,7 +173,9 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     const scale = size.fixed ? scaleOf([ref, ...closes]) : scaleOf([ref, bars?.high, bars?.low, ...closes]);
     const bar = (size.fixed ? candleScale(ref, size.fixed) : scale) ?? scale;
     const by = (price: number) => (size.fixed ? clampY(yOf(bar!, price, H, FIXED_PAD), H) : y(bar!, price));
-    const c = bars?.last !== undefined && bars.open !== undefined ? (bars.last > bars.open ? 'up' : bars.last < bars.open ? 'down' : 'flat') : undefined;
+    // 收盤前試撮時 last 是試撮價（可能超出今天的高低）：K 棒的收夾在高低之間
+    const close = bars?.last !== undefined && bars.trial && bars.high !== undefined && bars.low !== undefined ? Math.min(bars.high, Math.max(bars.low, bars.last)) : bars?.last;
+    const c = close !== undefined && bars?.open !== undefined ? (close > bars.open ? 'up' : close < bars.open ? 'down' : 'flat') : undefined;
     candle.dataset.dir = c ?? '';
     if (!scale || !bar || !q) { candle.dataset.empty = '1'; spark.dataset.empty = '1'; return; }
     delete candle.dataset.empty;
@@ -185,8 +188,8 @@ export function createRowMini(id: InstrumentId, intraday: (id: InstrumentId) => 
     body.toggleAttribute('hidden', !hasBar);
     if (hasBar) {
       set(wick, { x1: size.wickX, x2: size.wickX, y1: by(q.high!), y2: by(q.low!) });
-      const top = by(Math.max(q.open!, q.last!));
-      const bottom = by(Math.min(q.open!, q.last!));
+      const top = by(Math.max(q.open!, close!));
+      const bottom = by(Math.min(q.open!, close!));
       set(body, { x: size.bodyX, width: size.bodyW, y: top, height: Math.max(1, Math.round((bottom - top) * 10) / 10) });
     }
     // ---- 走勢簡圖 ----

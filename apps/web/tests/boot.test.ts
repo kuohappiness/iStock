@@ -62,6 +62,9 @@ test('存哪幾檔：照順序（正在看的、畫面上那一組、其他自�
 test('存的報價只有畫一列要的那幾欄：不存五檔、試撮、是不是即時推來的', () => {
   const q = { ...emptyQuote('SIM:A001'), last: 10100, dataTs: 5, trial: true, streamed: true, book: { type: 'book' } as never };
   assert.deepEqual(Object.keys(bootQuote(q)).sort(), ['close', 'dataTs', 'day', 'high', 'instrument', 'last', 'low', 'open', 'referencePrice', 'volume']);
+  // 試撮中存的是最後一筆真的成交（沒有就不存成交價），不是試撮價
+  assert.equal(bootQuote({ ...q, close: 9900 }).last, 9900);
+  assert.equal(bootQuote({ ...q, close: undefined }).last, undefined);
 });
 
 test('驗證時間只往後移（第 2、3 輪）：舊分頁拿較早的時間不蓋回去；存著的在未來或壞掉就換掉；未來的時間算過期', () => {

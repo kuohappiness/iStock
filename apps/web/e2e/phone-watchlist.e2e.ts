@@ -206,6 +206,50 @@ test('頂端：正常連線時什麼都不顯示、不佔一行；斷線時右�
   assert.ok(pill.y >= done.y + done.height || pill.y + pill.height <= done.y, `標籤（${pill.y}～${pill.y + pill.height}）不蓋到「完成」（${done.y}～${done.y + done.height}）`);
 });
 
+test('開盤前：08:30 之前成交那一格寫參考價（淡色、幅度「—」）；08:30 之後的試撮，晚連上、只收快照的裝置也看得到，和一直開著的那台一樣', async () => {
+  const pre = await startServer({ instruments: 20, startAt: '08:20' });
+  const desk = await pairedPage(browser, pre);
+  let phone: Awaited<ReturnType<typeof pairedPage>> | undefined;
+  /** 每一列：代號、成交那一格的字、是不是寫參考價、有沒有試撮標籤。 */
+  const rows = (p: Page, list: string) => p.locator(`${list} [data-panel="watchlist"] tbody tr`).evaluateAll((trs) => trs.map((tr) => ({
+    id: (tr as HTMLElement).dataset.instrument!, last: (tr.querySelector('td.wl-c-last')?.textContent ?? '').trim(),
+    ref: tr.querySelector('td.wl-c-last')!.classList.contains('ref'), trial: !tr.querySelector<HTMLElement>('.wl-trial')!.hidden,
+    pct: (tr.querySelector('td.wl-c-pct')?.textContent ?? '').trim(),
+  })));
+  try {
+    const ids = symbols(6);
+    await addToWatchlist(desk.page, ids);
+    await desk.page.waitForFunction((n) => document.querySelectorAll('[data-panel="watchlist"] tbody td.wl-c-last.ref').length === n, ids.length, { timeout: 20_000 });
+    const before = await rows(desk.page, '');
+    for (const r of before) {
+      assert.match(r.last, /^\d+\.\d\d$/, `${r.id} 寫參考價`);
+      assert.equal(r.pct, '—', `${r.id} 幅度不算`);
+      assert.equal(r.trial, false);
+    }
+    assert.notEqual(await desk.page.locator('td.wl-c-last.ref').first().evaluate((td) => getComputedStyle(td).color), await desk.page.locator('td.wl-c-pct').first().evaluate((td) => getComputedStyle(td).color), '參考價是淡色');
+    // 08:40：開盤前試撮。電腦版一直開著，等它看到試撮
+    await desk.context.close();
+    await pre.restart('08:40');
+    const desk2 = await pairedPage(browser, pre);
+    await desk2.page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('[data-panel="watchlist"] .wl-trial')].filter((t) => !t.hidden).length >= 3, undefined, { timeout: 30_000 });
+    // 行情停住，再連上一台手機（只收快照）：試撮的那幾檔與價格和電腦版一樣
+    await pre.pause();
+    await desk2.page.waitForTimeout(800);
+    const deskRows = (await rows(desk2.page, '')).filter((r) => r.trial);
+    phone = await pairedPage(browser, pre, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' });
+    await phone.page.waitForFunction((n) => [...document.querySelectorAll<HTMLElement>('.phone-list .wl-trial')].filter((t) => !t.hidden).length >= n, deskRows.length, { timeout: 20_000 });
+    const phoneRows = (await rows(phone.page, '.phone-list')).filter((r) => r.trial);
+    assert.deepEqual(phoneRows.map((r) => [r.id, r.last]), deskRows.map((r) => [r.id, r.last]), '晚連上的手機和電腦版看到同樣的試撮');
+    assert.ok(deskRows.every((r) => !r.ref), '試撮價不寫成參考價');
+    assert.deepEqual([...desk2.errors, ...phone.errors], []);
+    await desk2.context.close();
+  } finally {
+    await phone?.context.close();
+    await desk.context.close().catch(() => undefined);
+    await pre.dispose();
+  }
+});
+
 test('收盤前的試撮：最後一筆是試撮的那一列，代號旁邊出現「試撮」小標籤', async () => {
   const late = await startServer({ instruments: 20, startAt: '13:26' });
   const own = await pairedPage(browser, late, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' });
