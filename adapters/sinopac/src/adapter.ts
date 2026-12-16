@@ -83,8 +83,8 @@ export interface SinopacAdapter extends Adapter {
   readonly harness: string;
   /** 換算有問題、沒送出的筆數（依代碼分）。 */
   readonly warnings: ReadonlyMap<string, number>;
-  /** 訂著幾個指數的成交（試讀指令 index-probe 看：有就不自己訂退，免得退掉核心訂的）。 */
-  readonly liveIndexes: number;
+  /** 訂著成交的指數，永豐的代號（試讀指令 index-probe 看：有就不自己訂、退訂時留著這幾檔，免得退掉核心訂的）。 */
+  readonly liveIndexes: ReadonlySet<string>;
   /** 一定有（不是選填）：包它的來源、伺服器都要轉交，核心才知道指數只有成交（第 1 輪審查第 1 點）。 */
   liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined;
   /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
@@ -440,7 +440,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     get mode() { return mode; },
     get harness() { return harness; },
     get warnings() { return warnings; },
-    get liveIndexes() { let n = 0; for (const { k } of subs.values()) if (k.securityType === 'IND') n++; return n; },
+    get liveIndexes() { const codes = new Set<string>(); for (const { k } of subs.values()) if (k.securityType === 'IND') codes.add(k.code); return codes; },
 
     liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined {
       return INDEX_IDS.has(instrument) ? ['trade'] : undefined;

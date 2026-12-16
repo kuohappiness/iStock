@@ -300,8 +300,8 @@ type IndexProbe = {
   kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   subscribeRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   quoteTypes: { ok: boolean; values: string[] };
-  otherStream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; matched: number };
-  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
+  otherStream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean; kept?: string }>; matched: number };
+  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean; kept?: string }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
   { code: '001', exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null },
@@ -425,7 +425,7 @@ test('大盤指數第 1 段：伺服器包的轉接器轉交 liveKinds；轉接�
   assert.deepEqual(fake.violations, []);
 });
 
-test('大盤指數第 1 段第 2 輪審查 N4：試讀期間轉接器才訂了加權，試讀結束只退自己多訂的（Tick），轉接器的 Quote 留著', async (t) => {
+test('大盤指數第 1 段第 2 輪審查 N4：試讀期間轉接器才訂了加權，試讀結束只留轉接器訂著的那一筆（加權的 Quote），自己多訂的（Tick、櫃買）照退', async (t) => {
   const { fake, server, commands } = await setup(t);
   fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
   const adapter = server.source!.adapter;
@@ -437,6 +437,9 @@ test('大盤指數第 1 段第 2 輪審查 N4：試讀期間轉接器才訂了�
   assert.equal(got.stream.skipped, undefined, '開始時轉接器還沒訂');
   assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
   assert.ok(!fake.indexSubscribed.has('IX0001|tick'), '試讀自己多訂的照退');
+  assert.ok(!fake.indexSubscribed.has('IX0043|quote'), '轉接器沒訂的櫃買照退（第 3 輪審查）');
+  const kept = [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].filter((r) => r.kept !== undefined);
+  assert.equal(kept.length, 1);
   assert.deepEqual(fake.violations, []);
 });
 

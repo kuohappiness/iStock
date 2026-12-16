@@ -145,7 +145,7 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
   assert.ok(!book.ok && book.error.code === 'notSupported');
   assert.ok((await adapter.subscribe(TAIEX, 'trade')).ok);
   assert.deepEqual([...fake.indexSubscribed], ['IX0001|quote'], '只訂 Quote');
-  assert.equal(adapter.liveIndexes, 1);
+  assert.deepEqual([...adapter.liveIndexes], ['IX0001']);
   await until(() => received.some((d) => d.type === 'sourceStatus' && d.state === 'connected'));
   fake.send('tick_stk', { code: 'IX0001', exchange: 'TSE', date: DAY, time: '10:00:04', close: '1', volume: 3, total_volume: 120, total_amount: '1', tick_type: 0, simtrade: false, intraday_odd: false });
   fake.send('bidask_stk', { code: 'IX0001', exchange: 'TSE', date: DAY, time: '10:00:04', bid_price: ['1'], bid_volume: [1], ask_price: ['2'], ask_volume: [1], simtrade: false, intraday_odd: false });
@@ -178,7 +178,7 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
   assert.equal(fake.indexSubscribed.size, 0);
   const quotes = (path: string) => fake.requests.filter((r) => r.path === path).length;
   assert.deepEqual([quotes('/api/v1/stream/subscribe'), quotes('/api/v1/stream/unsubscribe')], [2, 1], '五檔的訂閱與退訂都沒有送出去（訂閱多的那一次是重連後重送）');
-  assert.equal(adapter.liveIndexes, 0);
+  assert.equal(adapter.liveIndexes.size, 0);
 });
 
 test('快照：指數另外一批（IND）、換成加權的標準代號；指數那一批出錯只記警告、股票照回；只問指數又出錯或一列都沒有就回錯誤', async (t) => {

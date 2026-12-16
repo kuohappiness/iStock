@@ -30,11 +30,8 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
-
-/** 轉接器訂的指數代號（index-probe 退訂前看：這幾檔的 Quote 轉接器也可能訂著）。 */
-const INDEX_CODES: ReadonlySet<string> = new Set(INDEXES.map((e) => e.instrument.slice(e.instrument.indexOf(':') + 1)));
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
@@ -523,11 +520,11 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               connected = downSince === undefined;
               mode = s.adapter.mode;
               // 轉接器訂著指數時不自己訂退（試讀結束的退訂會把核心訂的一起退掉；大盤指數第 1 段）
-              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes > 0 ? '轉接器正在訂指數' : undefined;
+              return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes.size > 0 ? '轉接器正在訂指數' : undefined;
             };
             const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip,
-              // 退訂前逐筆再問：轉接器只訂指數的 Quote（代號就是標準代號冒號後面那段），只留那幾筆，其他照退（第 2 輪審查 N5）
-              (sub) => (s.adapter.liveIndexes > 0 && sub.body.quote_type === 'Quote' && INDEX_CODES.has(String(sub.body.code)) ? '轉接器正在訂指數' : undefined));
+              // 退訂前逐筆再問：只留轉接器真的訂著的那幾檔指數的 Quote，其他照退（第 2 輪審查 N5、第 3 輪）
+              (sub) => (sub.body.quote_type === 'Quote' && s.adapter.liveIndexes.has(String(sub.body.code)) ? '轉接器正在訂指數' : undefined));
             const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
             host.log.info('sinopac.index-probe', {
               contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length,
