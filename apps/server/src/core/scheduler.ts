@@ -38,7 +38,7 @@ export interface SchedulerLimits {
   intradayBackfillPerInstrument: number;
   /** 來源的用量讀不到時，當成這個每日上限（官方最低的一級）。 */
   fallbackLimitBytes: number;
-  /** 用量讀不到時，隔多久（毫秒，系統時鐘）再讀。 */
+  /** 用量讀不到、或查詢要因為流量被拒絕時，隔多久（毫秒，系統時鐘）再讀。 */
   usageRetryMs: number;
   /** 一次查詢最多等多久（毫秒）。 */
   queryTimeoutMs: number;
@@ -207,8 +207,11 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     return usageReading;
   };
 
-  /** 用量讀不到、上一次讀已經隔了 usageRetryMs 以上。 */
-  const usageDue = () => !usage && !usageReading && options.systemNow() - usageReadAt >= limits.usageRetryMs * 1000;
+  /**
+   * 上一次讀用量已經隔了 usageRetryMs 以上，而且用量讀不到、或這一次要因為流量被拒絕。後者也要再讀：來源每個交易日早上
+   * 才重算流量，換日那一刻讀到的可能還是前一天（收盤後補 1 分 K 用掉一大半）的，不再讀的話整天都被拒絕（2026-12-15、16 基準機）。
+   */
+  const usageDue = (rejected: boolean) => (!usage || rejected) && !usageReading && options.systemNow() - usageReadAt >= limits.usageRetryMs * 1000;
 
   const saveLedger = () => ledgerStore.save(structuredClone(ledger));
 
@@ -304,7 +307,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     if (stopped) return;
     if (timer !== undefined) { timers.clearTimeout(timer); timer = undefined; }
     // 用量讀不到（照最低一級算）：隔一段時間再讀一次。
-    if (usageDue()) void readUsage();
+    if (usageDue(false)) void readUsage();
     while (queue.length) {
       pruneWindow();
       const head = queue[0]!;
@@ -342,13 +345,16 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       const generic = request as unknown as QueryRequest<unknown>;
       const promise = (async (): Promise<QueryOutcome<unknown>> => {
         let problem = dailyProblem(generic);
-        if (usageDue()) {
-          // 用量讀不到、又隔夠久了：再讀一次。照保守的預算會被拒絕的，等讀完再判斷（不然預算用完之後一直拒絕、也一直不會再讀）；
+        const rejected = problem !== undefined && !problem.ok && problem.code === 'dailyBytes';
+        if (usageDue(rejected)) {
+          // 用量讀不到或會因為流量被拒絕、又隔夠久了：再讀一次。會被拒絕的等讀完再判斷（不然預算用完之後一直拒絕、也一直不會再讀）；
           // 其餘的不等（讀用量卡住時，查詢不跟著慢）。
-          if (problem && !problem.ok && problem.code === 'dailyBytes') {
+          if (rejected) {
             await readUsage();
             if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
             problem = dailyProblem(generic);
+            // 基準機的 log 看得出是不是換日那一刻讀到舊的用量（讀到新的就是 allowed: true）
+            options.log?.info('scheduler.usage-recheck', { source: options.source, kind: request.kind, allowed: problem === undefined });
           } else {
             void readUsage();
           }

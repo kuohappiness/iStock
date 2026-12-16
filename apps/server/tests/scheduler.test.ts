@@ -382,6 +382,34 @@ test('3-8 換日時前一天的讀用量（查完在背景讀的）還沒回來�
   assert.equal(s.scheduler.status().usedBytes, 0);
 });
 
+test('3-8 換日那一刻讀到的用量還是前一天的（來源晚一點才重算）：因為流量被拒絕時，隔 60 秒再讀一次，讀到新的就放行', async () => {
+  const used = (bytes: number): AdapterResult<SourceUsage> => ({ ok: true, value: { connections: 1, bytes, limitBytes: 100_000, remainingBytes: 100_000 - bytes } });
+  let stale = false;
+  let reads = 0;
+  const s = setup({}, { windowCount: 50, usageRetryMs: 60_000 }, memoryHalts(), { usage: async () => { reads++; return used(stale ? 90_000 : 0); } });
+  await s.scheduler.start();
+  stale = true;
+  await s.scheduler.newTradingDay('2026-12-02');
+  assert.equal(s.scheduler.status().usedBytes, 90_000, '換日讀到的是前一天的');
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const first = s.snapshot([ids[0]!]);
+  await s.run(1);
+  assert.deepEqual(await first, { ok: false, reason: 'budget', code: 'dailyBytes' });
+  const afterRollover = reads;
+  await s.run(30, 1000);
+  const second = s.snapshot([ids[1]!]);
+  await s.run(1);
+  assert.equal((await second).ok, false, '60 秒內不再讀');
+  assert.equal(reads, afterRollover);
+  stale = false;
+  await s.run(31, 1000);
+  const third = s.snapshot([ids[2]!]);
+  await s.run(2);
+  assert.ok(reads > afterRollover, '被拒絕又隔了 60 秒：再讀一次');
+  assert.equal((await third).ok, true, '讀到新的一天的用量就放行');
+  assert.equal(s.scheduler.status().usedBytes! < 90_000, true);
+});
+
 test('3-8 伺服器一直重開也不會一直刷新全市場快照：每個時段最多一次（重開之前的也算），重開時用存起來的那一份', async (t) => {
   const dir = tempDir(t);
   const refreshes = (h: { adapterCalls: { kind: string }[] }) => h.adapterCalls.filter((c) => c.kind === 'snapshots').length;
