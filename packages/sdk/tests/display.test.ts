@@ -9,4 +9,7 @@ test('shownSymbol：有商品資料照 symbol（指數 TAIEX），沒有或空�
   assert.equal(shownSymbol(id, { symbol: 'TAIEX' }), 'TAIEX');
   assert.equal(shownSymbol(id, undefined), 'IX0001');
   assert.equal(shownSymbol(id, { symbol: '' }), 'IX0001');
+  // 看不懂的代碼不丟例外，照原樣寫
+  assert.equal(shownSymbol('garbage' as InstrumentId, undefined), 'garbage');
+  assert.equal(shownSymbol('SIM:' as InstrumentId, undefined), 'SIM:');
 });

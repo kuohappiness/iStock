@@ -39,5 +39,5 @@ export function chartTime(start: Micros, instrument: InstrumentId): number {
  */
 export function shownSymbol(instrument: InstrumentId, info: { symbol: string } | undefined): string {
   // 不用 parseInstrumentId：看不懂的代碼它會丟例外，畫面上照原樣寫（第 3 輪小 9）
-  return info?.symbol || (instrument.split(':')[1] ?? instrument);
+  return info?.symbol || instrument.slice(instrument.indexOf(':') + 1) || instrument;
 }
