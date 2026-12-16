@@ -57,9 +57,10 @@ export interface FakeShioaji {
   /**
    * 指數（大盤指數第 0 段的試讀）：security_type 是 IND 的商品檔、一檔的資料（照代號）原樣回這裡放的；歷史 K 照 kbars 算（沒給回空的）。
    * 沒放就回空的清單、404。市場不是 TSE 或 OTC、地區不是 TW、少了代號或日期的回 422。
-   * 指數的訂閱與退訂記在 indexSubscribed（代號|tick 或 bidask）；歷史 K 的請求記在 indexKbarRequests。
+   * 指數的訂閱與退訂記在 indexSubscribed（代號|tick、bidask 或 quote）；歷史 K 的請求記在 indexKbarRequests。
+   * 快照：要的商品裡有 IND 的，回 snapshots 裡代號對得上的那幾列（沒放回空的）。
    */
-  indexes: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: (request: { code: string; start: string; end: string }) => unknown; subscribeSuccess?: boolean } | null;
+  indexes: { contracts: unknown[]; info?: Record<string, unknown>; kbars?: (request: { code: string; start: string; end: string }) => unknown; snapshots?: { code: string }[]; subscribeSuccess?: boolean } | null;
   indexSubscribed: Set<string>;
   indexKbarRequests: { code: string; exchange: string; start: string; end: string }[];
   /** 設了的話，每一檔的商品資料回應改成照它改過的樣子（測試壞掉或被換掉的回應；骨架回顧 W4）。 */
@@ -231,7 +232,12 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         return;
       }
       case '/api/v1/data/snapshots': {
-        const refs = (body.contracts as { code: string }[] | undefined) ?? [];
+        const refs = (body.contracts as { code: string; security_type?: string }[] | undefined) ?? [];
+        if (refs.some((r) => r.security_type === 'IND')) {
+          const codes = new Set(refs.map((r) => r.code));
+          json(res, 200, (fake.indexes?.snapshots ?? []).filter((r) => codes.has(r.code)));
+          return;
+        }
         const result = await sim.snapshots(refs.map((r) => `SIM:${r.code}`));
         if (!result.ok) { json(res, result.error.code === 'rateLimited' ? 429 : 500, { code: result.error.code }); return; }
         json(res, 200, (empty ? [] : result.value).map((s) => ({
@@ -271,7 +277,8 @@ export async function startFakeShioaji(options: { start: number; day: string; in
       case '/api/v1/stream/subscribe':
       case '/api/v1/stream/unsubscribe': {
         const code = String(body.code);
-        if (body.quote_type !== 'Tick' && body.quote_type !== 'BidAsk') { json(res, 422, { code: 422, message: 'quote_type', details: {} }); return; }
+        // Quote 只有指數收（官方套件的指數推播是 QUO/v1/IND）；其他種類只收 Tick、BidAsk
+        if (body.quote_type !== 'Tick' && body.quote_type !== 'BidAsk' && !(body.quote_type === 'Quote' && body.security_type === 'IND')) { json(res, 422, { code: 422, message: 'quote_type', details: {} }); return; }
         if (body.security_type === 'FUT') {
           if (body.exchange !== 'TAIFEX' || body.intraday_odd !== false) { bad(res); return; }
           const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}${typeof body.target_code === 'string' ? `@${body.target_code}` : ''}`;
@@ -282,7 +289,7 @@ export async function startFakeShioaji(options: { start: number; day: string; in
         }
         if (body.security_type === 'IND') {
           if (!indexExchange(body.exchange) || body.intraday_odd !== false) { bad(res); return; }
-          const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : 'tick'}`;
+          const entry = `${code}|${body.quote_type === 'BidAsk' ? 'bidask' : body.quote_type === 'Quote' ? 'quote' : 'tick'}`;
           const success = !path.endsWith('/subscribe') || fake.indexes?.subscribeSuccess !== false;
           if (path.endsWith('/subscribe')) { if (success) indexSubscribed.add(entry); } else indexSubscribed.delete(entry);
           json(res, 200, { success, message: 'ok', subscription: body });

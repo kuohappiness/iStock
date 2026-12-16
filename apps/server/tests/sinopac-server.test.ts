@@ -290,22 +290,26 @@ test('台指期第 0 段：futures-probe 收不到或出錯時照樣兩種都送
 type IndexProbe = {
   connected: boolean;
   mode: string;
-  contracts: { ok: boolean; rows: number; codes: string[]; codeCount: number; otherCodes: number; byExchange: Record<string, number>; found: Record<string, { code: string; exchange: string; target: boolean }> };
-  targets: { key: string; code: string; exchange: string; fromList: boolean }[];
+  contracts: { ok: boolean; rows: number; codes: string[]; codeCount: number; otherCodes: number; byExchange: Record<string, number>; listed: Record<string, { exchange: string; target: boolean }>; found: Record<string, { code: string; exchange: string; target: boolean }> };
+  targets: { key: string; code: string; exchange: string; fromList: boolean; legacy: string }[];
   info: Record<string, { ok: boolean; dataset?: string; name?: string; reference: string; fields: string[]; others: number; error?: unknown }>;
   bars: Record<string, { ok: boolean; count: number; returned: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
+  sameSeries: Record<string, string>;
   depth: Record<string, { daysAgo: number; ok: boolean; count: number }[]>;
+  snapshots: { ok: boolean; rows: number; otherRows: number; byLabel: Record<string, { fields: string[]; nonZero: string[] }> };
   kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
+  subscribeRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
   { code: '001', exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null },
   { code: '101', exchange: 'OTC', region: 'TW', security_type: 'IND', target_code: null },
   ...Array.from({ length: 30 }, (_, i) => ({ code: `ZZ${i}`, exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null })),
+  { code: 'IX0001', exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null },
   { code: ID_LIKE, exchange: '虛構市場', region: 'TW', security_type: 'IND', target_code: null },
 ];
 
-test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與歷史 K、兩檔各訂成交與五檔並退訂；只回個數、時間、代號與欄位名稱，點數、量與外來的字不回', async (t) => {
+test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX0001、櫃買清單只有 101），兩種寫法各查資料、歷史 K、快照、比對是不是同一串，各訂 Quote 並退訂；只回個數、時間、代號與欄位名稱，點數、量與外來的字不回', async (t) => {
   const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
   const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); }, warn: (event, fields) => { lines.push({ event, fields }); } };
   const { fake, commands } = await setup(t, { log });
@@ -313,54 +317,61 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
   fake.indexes = {
     contracts: indexList(),
     info: {
-      '001': { code: '001', exchange: 'TSE', dataset: 'TW/IND', name: '發行量加權股價指數', reference: 23456.78, 虛構欄位: 1, [ID_LIKE]: 'x' },
+      IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '發行量加權股價指數', reference: 23456.78, 虛構欄位: 1, [ID_LIKE]: 'x' },
       '101': { code: '101', exchange: 'OTC', dataset: 'TW/IND', name: '虛構<名稱>', reference: null },
     },
-    // 最近 7 天：加權有兩根（看時間寫法），櫃買沒有；往前查：只有 30 天前那一段有
+    // 最近幾天：加權兩種寫法回一樣的（看時間寫法），櫃買沒有；往前查：只有 30 天前那一段有
     kbars: ({ code, start, end }) => {
       // 加權另外多回一根明天的（指數沒有夜盤：算範圍外）與一個看不懂的時間
-      if (end === taipeiDay()) return code === '001' ? { datetime: [`${d0} 09:01:00`, `${d0}T13:30:00+08:00`, '虛構時間', `${addDays(taipeiDay(), 1)} 09:01:00`], Close: [23456.78, 1, 1, 1], Volume: [0, 0, 0, 0], Amount: [98765, 1, 1, 1] } : { datetime: [] };
+      if (end === taipeiDay()) return code === 'IX0001' || code === '001' ? { datetime: [`${d0} 09:01:00`, `${d0}T13:30:00+08:00`, '虛構時間', `${addDays(taipeiDay(), 1)} 09:01:00`], Close: [23456.78, 1, 1, 1], Volume: [0, 0, 0, 0], Amount: [98765, 1, 1, 1] } : { datetime: [] };
       return start === addDays(taipeiDay(), -30) ? { datetime: [`${start} 09:01:00`] } : { datetime: [] };
     },
+    snapshots: [{ code: 'IX0001', exchange: 'TSE', close: 23456.78, change_price: 12.5, total_amount: 0 } as { code: string }],
   };
   const running = commands['index-probe']!({ seconds: 1 }) as Promise<IndexProbe>;
-  await until(() => ['001|tick', '001|bidask', '101|tick', '101|bidask'].every((k) => fake.indexSubscribed.has(k)));
+  await until(() => ['IX0001|quote', 'IX0001|tick', '001|quote', '101|quote', '101|tick', 'IX0043|quote'].every((k) => fake.indexSubscribed.has(k)));
   // 同一時間只跑一個試讀（index-probe、futures-probe 都算）
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 1 })), /還在跑/);
   await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 1 })), /還在跑/);
-  fake.send('tick_idx', { code: '001', close: '23456.78', amount: 98765, total_amount: 87654321, simtrade: false });
-  fake.send('tick_idx', { code: '101', close: '234.56' });
-  fake.send('tick_idx', { code: '虛構代號' });
+  fake.send('quote_idx', { code: 'IX0001', close: '23456.78', amount: '98765', amount_sum: '87654321', vol_sum: 0 });
+  fake.send('quote_idx', { code: '101', close: '234.56' });
+  fake.send('quote_idx', { code: '虛構代號' });
   fake.send('heartbeat', { connection_id: 'x', timestamp: 1, type: 'heartbeat' });
-  fake.send(ID_LIKE, { code: '001' });
+  fake.send(ID_LIKE, { code: 'IX0001' });
   const got = await running;
   assert.deepEqual([got.connected, got.mode], [true, 'ok']);
-  assert.deepEqual([got.contracts.ok, got.contracts.rows, got.contracts.codeCount, got.contracts.otherCodes], [true, 33, 32, 1]);
-  assert.deepEqual(got.contracts.found, { TSE001: { code: '001', exchange: 'TSE', target: false }, OTC101: { code: '101', exchange: 'OTC', target: false } });
-  assert.deepEqual(got.contracts.byExchange, { TSE: 31, OTC: 1, other: 1 });
-  assert.deepEqual(got.targets.map((x) => x.fromList), [true, true]);
-  assert.deepEqual([got.info.TSE001?.dataset, got.info.TSE001?.name, got.info.TSE001?.reference, got.info.TSE001?.others], ['TW/IND', '發行量加權股價指數', 'number', 2]);
-  assert.deepEqual([got.info.OTC101?.name, got.info.OTC101?.reference], [undefined, 'null']);
-  assert.deepEqual([got.bars.TSE001?.count, got.bars.TSE001?.returned, got.bars.TSE001?.first, got.bars.TSE001?.last, got.bars.TSE001?.byHour[9], got.bars.TSE001?.byHour[13]], [2, 4, `${d0} 09:01`, `${d0} 13:30`, 1, 1], 'count 只算範圍裡看得懂的');
-  assert.deepEqual(got.bars.TSE001?.zones, { none: 1, utc: 0, taipei: 1, otherOffset: 0 });
-  assert.equal(got.bars.OTC101?.count, 0);
-  assert.deepEqual(got.depth.TSE001?.map((d) => [d.daysAgo, d.count]), [[30, 1], [180, 0], [365, 0], [730, 0], [1095, 0], [1825, 0], [2555, 0]]);
-  assert.equal(fake.indexKbarRequests.length, 16, '兩檔各 1 次最近 7 天加 7 段往前');
-  assert.ok(fake.indexKbarRequests.every((r) => r.exchange === (r.code === '001' ? 'TSE' : 'OTC')));
+  assert.deepEqual([got.contracts.ok, got.contracts.rows, got.contracts.codeCount, got.contracts.otherCodes], [true, 34, 33, 1]);
+  assert.deepEqual(got.contracts.listed, { '001': { exchange: 'TSE', target: false }, '101': { exchange: 'OTC', target: false }, IX0001: { exchange: 'TSE', target: false } });
+  assert.deepEqual(got.contracts.found, { TSE: { code: 'IX0001', exchange: 'TSE', target: false }, OTC: { code: '101', exchange: 'OTC', target: false } });
+  assert.deepEqual(got.contracts.byExchange, { TSE: 32, OTC: 1, other: 1 });
+  assert.deepEqual(got.targets.map((x) => [x.code, x.legacy, x.fromList]), [['IX0001', '001', true], ['101', 'IX0043', true]]);
+  assert.deepEqual([got.info['TSE.IX0001']?.dataset, got.info['TSE.IX0001']?.name, got.info['TSE.IX0001']?.reference, got.info['TSE.IX0001']?.others], ['TW/IND', '發行量加權股價指數', 'number', 2]);
+  assert.deepEqual([got.info['TSE.001']?.ok, got.info['TSE.001']?.error], [false, { kind: 'http', status: 404, code: '404' }]);
+  assert.deepEqual([got.info['OTC.101']?.name, got.info['OTC.101']?.reference, got.info['OTC.IX0043']?.ok], [undefined, 'null', false]);
+  const tse = got.bars['TSE.IX0001'];
+  assert.deepEqual([tse?.count, tse?.returned, tse?.first, tse?.last, tse?.byHour[9], tse?.byHour[13]], [2, 4, `${d0} 09:01`, `${d0} 13:30`, 1, 1], 'count 只算範圍裡看得懂的');
+  assert.deepEqual(tse?.zones, { none: 1, utc: 0, taipei: 1, otherOffset: 0 });
+  assert.deepEqual([got.bars['TSE.001']?.count, got.bars['OTC.101']?.count, got.bars['OTC.IX0043']?.count], [2, 0, 0]);
+  assert.deepEqual(got.sameSeries, { 'TSE.IX0001=TSE.001': 'same', 'OTC.101=OTC.IX0043': 'unknown', 'TSE.IX0001=OTC.101': 'unknown' });
+  assert.deepEqual(got.depth.TSE?.map((d) => [d.daysAgo, d.count]), [[30, 1], [180, 0], [365, 0], [730, 0], [1095, 0], [1825, 0], [2555, 0]]);
+  assert.equal(fake.indexKbarRequests.length, 22, '四種寫法各 1 次最近 7 天、比對 4 次、兩檔各 7 段往前');
+  assert.ok(fake.indexKbarRequests.every((r) => r.exchange === (['IX0001', '001'].includes(r.code) ? 'TSE' : 'OTC')));
+  assert.deepEqual([got.snapshots.ok, got.snapshots.rows, Object.keys(got.snapshots.byLabel), got.snapshots.byLabel['TSE.IX0001']?.nonZero], [true, 1, ['TSE.IX0001'], ['change_price', 'close']]);
   assert.deepEqual(got.kbarsRequest, { ok: true, path: true, extra: [], params: [] });
+  assert.deepEqual([got.subscribeRequest.ok, got.subscribeRequest.path], [true, true]);
   assert.ok(Object.values(got.stream.subscribed).every((r) => r.ok));
   assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.ok));
-  assert.deepEqual(got.stream.events, { tick_idx: 3, heartbeat: 1, other: 1 });
-  assert.deepEqual(got.stream.fields.tick_idx, ['amount: number', 'close: string', 'code: string', 'simtrade: boolean', 'total_amount: number']);
+  assert.deepEqual(got.stream.events, { quote_idx: 3, heartbeat: 1, other: 1 });
+  assert.deepEqual(got.stream.fields.quote_idx, ['amount: string', 'amount_sum: string', 'close: string', 'code: string', 'vol_sum: number']);
   assert.deepEqual(got.stream.flags, {
     // 名稱像身分證字號的事件算 other（名稱不回）
-    TSE001: { tick_idx: { count: 1, volume: false, amount: true, simtrade: true, volumeNonZero: false, amountNonZero: true, simtradeTrue: 0 }, other: { count: 1, volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } },
-    OTC101: { tick_idx: { count: 1, volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } },
+    'TSE.IX0001': { quote_idx: { count: 1, volume: true, amount: true, simtrade: false, volumeNonZero: false, amountNonZero: true, simtradeTrue: 0 }, other: { count: 1, volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } },
+    'OTC.101': { quote_idx: { count: 1, volume: false, amount: false, simtrade: false, volumeNonZero: false, amountNonZero: false, simtradeTrue: 0 } },
   });
   assert.equal(got.stream.matched, 3);
   assert.equal(fake.indexSubscribed.size, 0, '時間到退訂');
   const text = JSON.stringify(got);
-  for (const x of ['23456', '234.56', '98765', '87654321', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
+  for (const x of ['23456', '234.56', '98765', '87654321', '12.5', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
   const entry = lines.find((l) => l.event === 'sinopac.index-probe');
   assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
   assert.ok(Object.values(entry?.fields ?? {}).every((v) => typeof v === 'boolean' || typeof v === 'number'));
@@ -369,15 +380,16 @@ test('大盤指數第 0 段：index-probe 找到加權與櫃買、查資料與�
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 1.5 })), /秒數/);
 });
 
-test('大盤指數第 0 段：index-probe 金鑰收不到指數時照預設代號試、四筆都送退訂；轉接器的模式不對就不訂', async (t) => {
+test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套件的寫法試、對照舊寫法，六筆都送退訂；轉接器的模式不對就不訂', async (t) => {
   const { fake, server, commands } = await setup(t);
   // 清單空的、資料 404、訂閱回 success false：不等、照樣送退訂，被拒的標 notNeeded
   fake.indexes = { contracts: [], subscribeSuccess: false };
   let got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
-  assert.deepEqual(got.targets.map((x) => [x.code, x.exchange, x.fromList]), [['001', 'TSE', false], ['101', 'OTC', false]]);
-  assert.deepEqual([got.info.TSE001?.ok, got.info.TSE001?.error], [false, { kind: 'http', status: 404, code: '404' }]);
+  assert.deepEqual(got.targets.map((x) => [x.code, x.exchange, x.fromList, x.legacy]), [['IX0001', 'TSE', false, '001'], ['IX0043', 'OTC', false, '101']]);
+  assert.deepEqual([got.info['TSE.IX0001']?.ok, got.info['TSE.IX0001']?.error], [false, { kind: 'http', status: 404, code: '404' }]);
+  assert.deepEqual([got.snapshots.ok, got.snapshots.rows], [true, 0]);
   assert.ok(Object.values(got.stream.subscribed).every((r) => !r.ok && r.success === false));
-  assert.equal(Object.keys(got.stream.unsubscribed).length, 4);
+  assert.equal(Object.keys(got.stream.unsubscribed).length, 6);
   assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.notNeeded === true));
   assert.equal(fake.indexSubscribed.size, 0);
   fake.simulation = false;
