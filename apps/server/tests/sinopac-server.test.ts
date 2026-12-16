@@ -291,14 +291,16 @@ type IndexProbe = {
   connected: boolean;
   mode: string;
   contracts: { ok: boolean; rows: number; codes: string[]; codeCount: number; otherCodes: number; byExchange: Record<string, number>; listed: Record<string, { exchange: string; target: boolean }>; found: Record<string, { code: string; exchange: string; target: boolean }> };
-  targets: { key: string; code: string; exchange: string; fromList: boolean; legacy: string }[];
+  targets: { key: string; code: string; exchange: string; fromList: boolean; others: string[] }[];
   info: Record<string, { ok: boolean; dataset?: string; name?: string; reference: string; fields: string[]; others: number; error?: unknown }>;
   bars: Record<string, { ok: boolean; count: number; returned: number; first?: string; last?: string; byHour: number[]; zones: Record<string, number> }>;
   sameSeries: Record<string, string>;
   depth: Record<string, { daysAgo: number; ok: boolean; count: number }[]>;
-  snapshots: { ok: boolean; rows: number; otherRows: number; byLabel: Record<string, { fields: string[]; nonZero: string[] }> };
+  snapshots: Record<string, { ok: boolean; rows: number; fields: string[]; nonZero: string[] }>;
   kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   subscribeRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
+  quoteTypes: { ok: boolean; values: string[] };
+  otherStream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; matched: number };
   stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
@@ -309,7 +311,7 @@ const indexList = () => [
   { code: ID_LIKE, exchange: '虛構市場', region: 'TW', security_type: 'IND', target_code: null },
 ];
 
-test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX0001、櫃買清單只有 101），兩種寫法各查資料、歷史 K、快照、比對是不是同一串，各訂 Quote 並退訂；只回個數、時間、代號與欄位名稱，點數、量與外來的字不回', async (t) => {
+test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX0001、櫃買清單只有 101），每種寫法各查資料、歷史 K、快照、比對是不是同一串，推播分兩段訂並退訂；只回個數、時間、代號與欄位名稱，點數、量與外來的字不回', async (t) => {
   const lines: { event: string; fields: Readonly<Record<string, unknown>> | undefined }[] = [];
   const log: Logger = { ...quietLog, info: (event, fields) => { lines.push({ event, fields }); }, warn: (event, fields) => { lines.push({ event, fields }); } };
   const { fake, commands } = await setup(t, { log });
@@ -320,8 +322,9 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
       IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '發行量加權股價指數', reference: 23456.78, 虛構欄位: 1, [ID_LIKE]: 'x' },
       '101': { code: '101', exchange: 'OTC', dataset: 'TW/IND', name: '虛構<名稱>', reference: null },
     },
-    // 最近幾天：加權兩種寫法回一樣的（看時間寫法），櫃買沒有；往前查：只有 30 天前那一段有
+    // 最近 7 天：加權兩種寫法回一樣的（看時間寫法），櫃買沒有；比對（到昨天）：加權兩種寫法一樣；往前查：只有 30 天前那一段有
     kbars: ({ code, start, end }) => {
+      if (end === addDays(taipeiDay(), -1)) return code === 'IX0001' || code === '001' ? { datetime: [`${d0} 09:01:00`], Close: [23456.78] } : { datetime: [] };
       // 加權另外多回一根明天的（指數沒有夜盤：算範圍外）與一個看不懂的時間
       if (end === taipeiDay()) return code === 'IX0001' || code === '001' ? { datetime: [`${d0} 09:01:00`, `${d0}T13:30:00+08:00`, '虛構時間', `${addDays(taipeiDay(), 1)} 09:01:00`], Close: [23456.78, 1, 1, 1], Volume: [0, 0, 0, 0], Amount: [98765, 1, 1, 1] } : { datetime: [] };
       return start === addDays(taipeiDay(), -30) ? { datetime: [`${start} 09:01:00`] } : { datetime: [] };
@@ -329,7 +332,8 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
     snapshots: [{ code: 'IX0001', exchange: 'TSE', close: 23456.78, change_price: 12.5, total_amount: 0 } as { code: string }],
   };
   const running = commands['index-probe']!({ seconds: 1 }) as Promise<IndexProbe>;
-  await until(() => ['IX0001|quote', 'IX0001|tick', '001|quote', '101|quote', '101|tick', 'IX0043|quote'].every((k) => fake.indexSubscribed.has(k)));
+  await until(() => ['IX0001|quote', 'IX0001|tick', '101|quote', '101|tick'].every((k) => fake.indexSubscribed.has(k)));
+  assert.ok(!fake.indexSubscribed.has('001|quote') && !fake.indexSubscribed.has('IX0043|quote'), '其他寫法等第二段才訂');
   // 同一時間只跑一個試讀（index-probe、futures-probe 都算）
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 1 })), /還在跑/);
   await assert.rejects(Promise.resolve(commands['futures-probe']!({ seconds: 1 })), /還在跑/);
@@ -344,7 +348,7 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   assert.deepEqual(got.contracts.listed, { '001': { exchange: 'TSE', target: false }, '101': { exchange: 'OTC', target: false }, IX0001: { exchange: 'TSE', target: false } });
   assert.deepEqual(got.contracts.found, { TSE: { code: 'IX0001', exchange: 'TSE', target: false }, OTC: { code: '101', exchange: 'OTC', target: false } });
   assert.deepEqual(got.contracts.byExchange, { TSE: 32, OTC: 1, other: 1 });
-  assert.deepEqual(got.targets.map((x) => [x.code, x.legacy, x.fromList]), [['IX0001', '001', true], ['101', 'IX0043', true]]);
+  assert.deepEqual(got.targets.map((x) => [x.code, x.others, x.fromList]), [['IX0001', ['001'], true], ['101', ['IX0043'], true]]);
   assert.deepEqual([got.info['TSE.IX0001']?.dataset, got.info['TSE.IX0001']?.name, got.info['TSE.IX0001']?.reference, got.info['TSE.IX0001']?.others], ['TW/IND', '發行量加權股價指數', 'number', 2]);
   assert.deepEqual([got.info['TSE.001']?.ok, got.info['TSE.001']?.error], [false, { kind: 'http', status: 404, code: '404' }]);
   assert.deepEqual([got.info['OTC.101']?.name, got.info['OTC.101']?.reference, got.info['OTC.IX0043']?.ok], [undefined, 'null', false]);
@@ -354,11 +358,14 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   assert.deepEqual([got.bars['TSE.001']?.count, got.bars['OTC.101']?.count, got.bars['OTC.IX0043']?.count], [2, 0, 0]);
   assert.deepEqual(got.sameSeries, { 'TSE.IX0001=TSE.001': 'same', 'OTC.101=OTC.IX0043': 'unknown', 'TSE.IX0001=OTC.101': 'unknown' });
   assert.deepEqual(got.depth.TSE?.map((d) => [d.daysAgo, d.count]), [[30, 1], [180, 0], [365, 0], [730, 0], [1095, 0], [1825, 0], [2555, 0]]);
-  assert.equal(fake.indexKbarRequests.length, 22, '四種寫法各 1 次最近 7 天、比對 4 次、兩檔各 7 段往前');
+  assert.equal(fake.indexKbarRequests.length, 22, '四種寫法各 1 次最近 7 天、比對 4 次（同一種寫法只查一次）、兩檔各 7 段往前');
   assert.ok(fake.indexKbarRequests.every((r) => r.exchange === (['IX0001', '001'].includes(r.code) ? 'TSE' : 'OTC')));
-  assert.deepEqual([got.snapshots.ok, got.snapshots.rows, Object.keys(got.snapshots.byLabel), got.snapshots.byLabel['TSE.IX0001']?.nonZero], [true, 1, ['TSE.IX0001'], ['change_price', 'close']]);
+  assert.deepEqual(Object.entries(got.snapshots).map(([k, v]) => [k, v.ok, v.rows]), [['TSE.IX0001', true, 1], ['TSE.001', true, 0], ['OTC.101', true, 0], ['OTC.IX0043', true, 0]]);
+  assert.deepEqual(got.snapshots['TSE.IX0001']?.nonZero, ['change_price', 'close']);
   assert.deepEqual(got.kbarsRequest, { ok: true, path: true, extra: [], params: [] });
-  assert.deepEqual([got.subscribeRequest.ok, got.subscribeRequest.path], [true, true]);
+  assert.deepEqual([got.subscribeRequest.ok, got.subscribeRequest.path, got.quoteTypes.ok], [true, true, true]);
+  assert.deepEqual([Object.keys(got.otherStream.subscribed), got.otherStream.matched], [['TSE.001.Quote', 'OTC.IX0043.Quote'], 0]);
+  assert.ok(Object.values(got.otherStream.unsubscribed).every((r) => r.ok));
   assert.ok(Object.values(got.stream.subscribed).every((r) => r.ok));
   assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.ok));
   assert.deepEqual(got.stream.events, { quote_idx: 3, heartbeat: 1, other: 1 });
@@ -380,17 +387,17 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 1.5 })), /秒數/);
 });
 
-test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套件的寫法試、對照舊寫法，六筆都送退訂；轉接器的模式不對就不訂', async (t) => {
+test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套件的寫法試、對照舊寫法，兩段六筆都送退訂；轉接器的模式不對就不訂', async (t) => {
   const { fake, server, commands } = await setup(t);
   // 清單空的、資料 404、訂閱回 success false：不等、照樣送退訂，被拒的標 notNeeded
   fake.indexes = { contracts: [], subscribeSuccess: false };
   let got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
-  assert.deepEqual(got.targets.map((x) => [x.code, x.exchange, x.fromList, x.legacy]), [['IX0001', 'TSE', false, '001'], ['IX0043', 'OTC', false, '101']]);
+  assert.deepEqual(got.targets.map((x) => [x.code, x.exchange, x.fromList, x.others]), [['IX0001', 'TSE', false, ['001']], ['IX0043', 'OTC', false, ['101']]]);
   assert.deepEqual([got.info['TSE.IX0001']?.ok, got.info['TSE.IX0001']?.error], [false, { kind: 'http', status: 404, code: '404' }]);
-  assert.deepEqual([got.snapshots.ok, got.snapshots.rows], [true, 0]);
+  assert.deepEqual(Object.values(got.snapshots).map((v) => [v.ok, v.rows]), [[true, 0], [true, 0], [true, 0], [true, 0]]);
   assert.ok(Object.values(got.stream.subscribed).every((r) => !r.ok && r.success === false));
-  assert.equal(Object.keys(got.stream.unsubscribed).length, 6);
-  assert.ok(Object.values(got.stream.unsubscribed).every((r) => r.notNeeded === true));
+  assert.deepEqual([Object.keys(got.stream.unsubscribed).length, Object.keys(got.otherStream.unsubscribed).length], [4, 2]);
+  assert.ok([...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.notNeeded === true));
   assert.equal(fake.indexSubscribed.size, 0);
   fake.simulation = false;
   fake.restart();
@@ -398,7 +405,7 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套�
   const before = fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length;
   got = await commands['index-probe']!({}) as IndexProbe;
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
-  assert.deepEqual([got.mode, got.stream.skipped], ['mismatch', '轉接器的模式是 mismatch']);
+  assert.deepEqual([got.mode, got.stream.skipped, got.otherStream.skipped], ['mismatch', '轉接器的模式是 mismatch', '轉接器的模式是 mismatch']);
   assert.deepEqual(fake.violations, []);
 });
 
