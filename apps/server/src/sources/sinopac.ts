@@ -226,6 +226,7 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
         stop: () => { inner.stop(); monitor?.stop(); monitor = undefined; recording?.close(); recording = undefined; },
         subscribe: (instrument, kind) => inner.subscribe(instrument, kind),
         unsubscribe: (instrument, kind) => inner.unsubscribe(instrument, kind),
+        liveKinds: (instrument) => inner.liveKinds(instrument),
         instruments: () => inner.instruments(),
         snapshots: (instruments) => inner.snapshots(instruments),
         historyBars: async (request) => {

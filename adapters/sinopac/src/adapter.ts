@@ -85,12 +85,14 @@ export interface SinopacAdapter extends Adapter {
   readonly warnings: ReadonlyMap<string, number>;
   /** 訂著幾個指數的成交（試讀指令 index-probe 看：有就不自己訂退，免得退掉核心訂的）。 */
   readonly liveIndexes: number;
+  /** 一定有（不是選填）：包它的來源、伺服器都要轉交，核心才知道指數只有成交（第 1 輪審查第 1 點）。 */
+  liveKinds(instrument: InstrumentId): readonly LiveKind[] | undefined;
   /** 重開 SSE、重送訂閱（核心看出行情停了卻沒斷線時）。 */
   recover(request: RecoverRequest): void;
 }
 
 interface Known {
-  /** 標準代號（指數的和永豐的代號不一樣）。 */
+  /** 標準代號。 */
   instrument: InstrumentId;
   securityType: WireSecurityType;
   exchange: WireExchange; code: string; lotSize: number; tickRule: string; referencePrice: number; tradingDay: string;

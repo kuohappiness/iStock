@@ -409,11 +409,14 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套�
   assert.deepEqual(fake.violations, []);
 });
 
-test('大盤指數第 1 段：轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {
-  const { fake, server, commands } = await setup(t);
+test('大盤指數第 1 段：伺服器包的轉接器轉交 liveKinds；轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {
+  const { fake, server, commands, adapter: wrapped } = await setup(t);
   fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
   const adapter = server.source!.adapter;
   assert.ok((await adapter.instruments()).ok);
+  // 核心拿到的是伺服器包過的轉接器：要轉交 liveKinds，核心才不去訂指數的五檔（第 1 輪審查第 1 點）
+  assert.deepEqual(wrapped.liveKinds?.(INDEXES[0]!.instrument), ['trade']);
+  assert.equal(wrapped.liveKinds?.(['TWSE', 'A001'].join(':')), undefined);
   assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
   assert.ok(fake.indexSubscribed.has('IX0001|quote'));
   const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
