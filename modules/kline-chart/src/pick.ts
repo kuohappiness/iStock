@@ -26,7 +26,8 @@ export function pickItems(context: Pick<PanelContext<HTMLElement>, 'watchlist' |
     const id = resolveIndex(index, (x) => context.data.info(x));
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, code: id.split(':')[1] ?? id, name: index.name });
+    // 畫面上的代號照商品清單的 symbol（加權、櫃買顯示 TAIEX、TPEX，內部代號不變；使用者 2026-12-16）
+    out.push({ id, code: context.data.info(id)?.symbol ?? id.split(':')[1] ?? id, name: index.name });
   }
   for (const g of [...context.watchlist.groups(), ...context.watchlist.autoGroups()]) {
     for (const id of g.items) {

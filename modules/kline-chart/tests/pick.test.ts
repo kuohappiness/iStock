@@ -35,6 +35,10 @@ test('大盤指數列在最上面（加權、櫃買）；商品清單裡有、�
   } as unknown as Parameters<typeof pickItems>[0];
   assert.deepEqual(pickItems(withIndex).map((x) => [x.id, x.name]), [[taiex, '加權'], [tpex, '櫃買'], ['SIM:A001', '模擬一號']], '真的加權在就不列模擬的');
   assert.deepEqual(filterItems(pickItems(withIndex), '加權').map((x) => x.id), [taiex]);
+  // 畫面上的代號照商品清單的 symbol（內部代號不變）
+  const withSymbol = { ...withIndex, data: { ...withIndex.data, info: (id: string) => (kinds[id] ? { kind: kinds[id], symbol: id === taiex ? 'TAIEX' : undefined } : undefined) } } as unknown as Parameters<typeof pickItems>[0];
+  assert.equal(pickItems(withSymbol)[0]!.code, 'TAIEX');
+  assert.deepEqual(filterItems(pickItems(withSymbol), 'taiex').map((x) => x.id), [taiex]);
   const simOnly = { ...withIndex, data: { ...withIndex.data, info: (id: string) => (id === taiexSim ? { kind: 'index' } : id === tpex ? { kind: 'stock' } : undefined) } } as unknown as Parameters<typeof pickItems>[0];
   assert.deepEqual(pickItems(simOnly).slice(0, 2).map((x) => x.id), [taiexSim, 'SIM:A001'], '模擬行情用模擬的加權；種類不是 index 的不列');
 });
