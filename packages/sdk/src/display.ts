@@ -38,5 +38,6 @@ export function chartTime(start: Micros, instrument: InstrumentId): number {
  * 清單還沒到（沒有 info）時退回商品代碼冒號後面那段。
  */
 export function shownSymbol(instrument: InstrumentId, info: { symbol: string } | undefined): string {
-  return info?.symbol || parseInstrumentId(instrument).symbol;
+  // 不用 parseInstrumentId：看不懂的代碼它會丟例外，畫面上照原樣寫（第 3 輪小 9）
+  return info?.symbol || (instrument.split(':')[1] ?? instrument);
 }
