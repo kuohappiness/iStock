@@ -1,5 +1,5 @@
 // 大盤指數第 0 段（docs/tasks/market-index.md）：行情權限的金鑰收不收得到加權與櫃買指數。只讀、只數數：
-// - 商品檔：查指數的清單（security_type IND），筆數、欄位名稱、代號（像代號的才回，最多 100 個）、各市場幾筆；
+// - 商品檔：查指數的清單（security_type IND），筆數、欄位名稱、代號（像代號的才回，最多 400 個）、各市場幾筆；
 //   加權、櫃買的幾種寫法（官方套件的 IX0001、IX0043，舊的 001、101）各自在不在清單、在哪個市場。
 // - 一檔的商品資料：每種寫法各查一次，dataset、名稱（短的中英文才回）、欄位名稱；reference 只回有沒有值，不回數字。
 // - 歷史 1 分 K：每種寫法最近 7 天的根數、每小時幾根、時間的寫法；幾種寫法（與加權、櫃買之間）前幾個收盤日回的是不是同一串（只回是或不是）；
@@ -152,7 +152,9 @@ export async function compareSeries(client: Pick<ShioajiClient, 'post'>, pairs: 
     if (raw.has(key)) return raw.get(key);
     const got = await client.post<Record<string, unknown>>('/api/v1/data/kbars', { contract: contractOf(code, exchange), start: addDays(today, -SAME_DAYS), end: addDays(today, -1) }) as Got<Record<string, unknown>>;
     const v = got.ok ? got.value : undefined;
-    const text = v && Array.isArray(v.datetime) && v.datetime.length > 0 ? JSON.stringify([v.datetime, v.Open, v.High, v.Low, v.Close]) : undefined;
+    // 沒有收盤價（或筆數對不上）只比得到時間，不算數（審查第 2 輪 5）
+    const ok = v && Array.isArray(v.datetime) && v.datetime.length > 0 && Array.isArray(v.Close) && v.Close.length === v.datetime.length;
+    const text = ok ? JSON.stringify([v.datetime, v.Open, v.High, v.Low, v.Close]) : undefined;
     raw.set(key, text);
     return text;
   };

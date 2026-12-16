@@ -380,7 +380,7 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   const text = JSON.stringify(got);
   for (const x of ['23456', '234.56', '98765', '87654321', '12.5', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
   const entry = lines.find((l) => l.event === 'sinopac.index-probe');
-  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
+  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'otherEvents', 'otherMatched', 'otherSubscribed', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
   assert.ok(Object.values(entry?.fields ?? {}).every((v) => typeof v === 'boolean' || typeof v === 'number'));
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 301 })), /秒數/);

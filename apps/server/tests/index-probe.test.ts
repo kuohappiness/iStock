@@ -10,7 +10,7 @@ const noSleep = async () => {};
 /** 像身分證字號的代號（執行時才組出來、不合檢查碼）：不該被當成代號回出去。 */
 const ID_LIKE = ['B', '9876', '54321'].join('');
 
-test('商品檔：每種寫法記在不在清單與市場（市場對的那筆優先），照優先順序挑：IX0001 先於 001；不像代號的只數個數；代號最多回 100 個；不認得的市場算 other', async () => {
+test('商品檔：每種寫法記在不在清單與市場（市場對的那筆優先），照優先順序挑：IX0001 先於 001；不像代號的只數個數；代號全部回（上限 400）；不認得的市場算 other', async () => {
   const rows = [
     { code: '101', exchange: 'TSE' }, // 市場不對：先記著，後面有市場對的就換掉
     ...Array.from({ length: 120 }, (_, i) => ({ code: `Z${String(i).padStart(3, '0')}`, exchange: 'TSE' })),
@@ -144,6 +144,7 @@ test('同一串：昨天往前 6 天、時間與開高低收一模一樣才算 s
     'TSE|001': { datetime: ['2026-12-14 09:01:00'], Close: [23456.78], code: '001' },
     'OTC|IX0043': { datetime: ['2026-12-14 09:01:00'], Close: [234.56] },
     'OTC|101': { datetime: [] },
+    'TSE|TSE001': { datetime: ['2026-12-14 09:01:00'] }, // 沒有收盤價：只比得到時間，不算數
   };
   const got = await compareSeries({ post: async (path: string, body: unknown) => {
     const b = body as { contract: { code: string; exchange: string; security_type: string; region: string }; start: string; end: string };
@@ -156,9 +157,10 @@ test('同一串：昨天往前 6 天、時間與開高低收一模一樣才算 s
     [['OTC.IX0043', 'IX0043', 'OTC'], ['OTC.101', '101', 'OTC']],
     [['TSE.IX0001', 'IX0001', 'TSE'], ['OTC.IX0043', 'IX0043', 'OTC']],
     [['TSE.IX0001', 'IX0001', 'TSE'], ['TSE.ZZ1', 'ZZ1', 'TSE']],
+    [['TSE.IX0001', 'IX0001', 'TSE'], ['TSE.TSE001', 'TSE001', 'TSE']],
   ], '2026-12-15');
-  assert.deepEqual(got, { 'TSE.IX0001=TSE.001': 'same', 'OTC.IX0043=OTC.101': 'unknown', 'TSE.IX0001=OTC.IX0043': 'different', 'TSE.IX0001=TSE.ZZ1': 'unknown' });
-  assert.deepEqual(asked, ['TSE|IX0001', 'TSE|001', 'OTC|IX0043', 'OTC|101', 'TSE|ZZ1']);
+  assert.deepEqual(got, { 'TSE.IX0001=TSE.001': 'same', 'OTC.IX0043=OTC.101': 'unknown', 'TSE.IX0001=OTC.IX0043': 'different', 'TSE.IX0001=TSE.ZZ1': 'unknown', 'TSE.IX0001=TSE.TSE001': 'unknown' });
+  assert.deepEqual(asked, ['TSE|IX0001', 'TSE|001', 'OTC|IX0043', 'OTC|101', 'TSE|ZZ1', 'TSE|TSE001']);
   assert.ok(!JSON.stringify(got).includes('23456'));
 });
 
