@@ -24,6 +24,11 @@ export interface PhonePanes {
   readonly lower: HTMLElement;
   /** 下層的分頁換了（例如逐筆打開、關掉）。 */
   setLower(tabs: readonly PaneTab[]): void;
+  /**
+   * 這一檔用不到的分頁先藏起來（D-011：指數沒有五檔、分價、逐筆）：標籤拿掉；正在看它的那一層暫時改看第一個還在的分頁，
+   * 記住的分頁不改（換回股票時回到原本的）。
+   */
+  setHidden(label: string, hidden: boolean): void;
   dispose(): void;
 }
 
@@ -69,6 +74,13 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
     return b;
   };
   const buttons: Record<Which, HTMLButtonElement> = { upper: expandButton('upper'), lower: expandButton('lower') };
+  /** 這一檔用不到、藏起來的分頁（setHidden）。 */
+  const hiddenTabs = new Set<string>();
+  /** 這一層現在顯示哪一頁：記住的那一頁藏起來時，改看第一個還在的。 */
+  const shown = (which: Which): string => {
+    const p = panes[which];
+    return hiddenTabs.has(p.current) ? p.tabs.find((t) => !hiddenTabs.has(t.label))?.label ?? '' : p.current;
+  };
 
   const fill = (which: Which, tabs: readonly PaneTab[]) => {
     const p = panes[which];
@@ -116,16 +128,18 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
       const p = panes[which];
       p.root.classList.toggle('pp-big', big === which);
       p.root.classList.toggle('pp-folded', big !== undefined && big !== which);
+      const now = shown(which);
       for (const b of p.bar.querySelectorAll<HTMLElement>('.pp-tab')) {
-        const on = b.dataset.tab === p.current;
+        b.hidden = hiddenTabs.has(b.dataset.tab ?? '');
+        const on = b.dataset.tab === now;
         b.setAttribute('aria-selected', String(on));
         b.tabIndex = on ? 0 : -1;
         if (on) b.after(buttons[which]);
       }
-      p.tabs.forEach((t) => { t.body.hidden = t.label !== p.current || (big !== undefined && big !== which); });
+      p.tabs.forEach((t) => { t.body.hidden = t.label !== now || (big !== undefined && big !== which); });
       const button = buttons[which];
       button.innerHTML = big === which ? COLLAPSE : EXPAND;
-      button.setAttribute('aria-label', big === which ? `${p.current}：收回上下兩層` : `${p.current}：放大成全版面`);
+      button.setAttribute('aria-label', big === which ? `${now}：收回上下兩層` : `${now}：放大成全版面`);
       button.setAttribute('aria-pressed', String(big === which));
     }
   };
@@ -183,6 +197,11 @@ export function createPhonePanes(upperTabs: readonly PaneTab[], lowerTabs: reado
     upper: upper.root,
     lower: lower.root,
     setLower(tabs) { fill('lower', tabs); render(); },
+    setHidden(label, hidden) {
+      if (hiddenTabs.has(label) === hidden) return;
+      if (hidden) hiddenTabs.add(label); else hiddenTabs.delete(label);
+      render();
+    },
     dispose() { resize.disconnect(); upper.root.remove(); lower.root.remove(); },
   };
 }

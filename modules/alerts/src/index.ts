@@ -6,7 +6,7 @@
 // 鍵盤的焦點不會被洗掉（審查 M7）。
 // 刪除（草稿 P10，使用者 2026-12-15）：按「刪除」、往左滑一條或「編輯」多選，都不再問「確定刪除」：先藏起來，底部 10 秒內可以復原（remove.ts）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM。
-import { describeCondition, formatClock, formatPrice, noteText, parseInstrumentId, rejectText } from '@istock/sdk';
+import { describeCondition, formatClock, formatPrice, noteText, rejectText, shownSymbol } from '@istock/sdk';
 import type { Alert, AlertEvent, InstrumentId, Panel, PanelContext, PanelFactory, TradingDay } from '@istock/sdk';
 import { createStockAlerts } from './stock.ts';
 import { attachSwipeDelete, createMultiSelect, createUndoBar, hiddenAlert, onRemoveChange, removeAlerts } from './remove.ts';
@@ -115,7 +115,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const q = context.data.quote(id);
     // 報價還沒有名稱時主程式用代碼頂著：當成還沒有
     const name = q?.name && q.name !== id ? q.name : '';
-    return { symbol: parseInstrumentId(id).symbol, name, decimals: q?.priceDecimals ?? 2 };
+    return { symbol: shownSymbol(id, context.data.info(id)), name, decimals: q?.priceDecimals ?? 2 };
   };
 
   const symbolButton = (id: InstrumentId, parent: HTMLElement) => {
@@ -263,7 +263,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
 
   const renderAdd = () => {
     add.disabled = current === undefined;
-    add.textContent = current ? `＋ 設 ${parseInstrumentId(current).symbol} 的提醒` : '＋ 設提醒';
+    add.textContent = current ? `＋ 設 ${shownSymbol(current, context.data.info(current))} 的提醒` : '＋ 設提醒';
   };
   add.addEventListener('click', () => { if (current) context.alerts.openEditor(current); });
 

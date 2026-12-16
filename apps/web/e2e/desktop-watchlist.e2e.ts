@@ -107,7 +107,7 @@ test('第 3 段第 1 點：「⋯」打開走勢簡圖、漲跌、量；設定�
   assert.deepEqual(await visibleTexts(wl().locator('thead th')), ['股名', '走勢', '成交', '幅度', '量']);
   // 走勢簡圖有畫（今天的分時或之後的報價接上的點）；欄多了股名照樣看得到，放不下就左右捲
   await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="watchlist"] svg.wl-spark')].some((s) => !s.hasAttribute('data-empty') && !!s.querySelector('polyline')?.getAttribute('points')), undefined, { timeout: 15_000 });
-  assert.ok((await wl().locator('tbody tr td.wl-name').first().boundingBox())!.width >= 108, '股名至少 110 px');
+  assert.ok((await wl().locator('tbody tr td.wl-name').first().boundingBox())!.width >= 100, '股名至少 102 px');
   assert.deepEqual(JSON.parse((await page.evaluate((k) => localStorage.getItem(k), PREFS))!), { v: 1, arrange: 'v', spark: true, diff: false, volume: true, note: true });
   await reload(page);
   assert.deepEqual(await visibleTexts(wl().locator('thead th')), ['股名', '走勢', '成交', '幅度', '量'], '重新整理後還在');

@@ -37,3 +37,8 @@
 .ic-halo.up { fill: var(--up); stroke: var(--up); }
 .ic-halo.down { fill: var(--down); stroke: var(--down); }
 .stale .ic-halo { fill: var(--stale); stroke: var(--stale); }
+/* 指數（D-011）：上下兩格不是漲停、跌停，不填色 */
+.ic-index .ic-axis-box-up, .ic-index .ic-axis-box-down { fill: none; }
+.ic-index .ic-axis-price-up, .ic-index .ic-axis-price-down { fill: var(--muted); }
+/* 指數沒有均價（均價是成交金額除以量，指數的量是 0 或不是真的量）：不畫均價線（獨立查核小 3） */
+.ic-index .ic-avg { display: none; }

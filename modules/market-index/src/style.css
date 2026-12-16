@@ -1,0 +1,19 @@
+/* 頂端指數（大盤指數第 2 段）：一行、不換行，和頂端一行同一種字型；只是字，沒有框也沒有底色（點得到）。 */
+.mi-top { display: inline-flex; align-items: baseline; gap: var(--space-sm); min-width: 0; max-width: 100%; padding: 0; border: none; border-radius: 0; background: none; color: var(--text); font: inherit; white-space: nowrap; cursor: pointer; }
+.mi-top[hidden] { display: none; }
+.mi-name { color: var(--muted); }
+.mi-last { font-weight: var(--weight-strong); }
+.mi-diff[data-dir="up"]::before { content: '▲'; font-size: 0.7em; margin-right: 1px; }
+.mi-diff[data-dir="down"]::before { content: '▼'; font-size: 0.7em; margin-right: 1px; }
+.mi-top-desk { align-items: center; }
+.mi-spark { flex: none; overflow: visible; }
+.mi-spark-ref { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; opacity: 0.6; }
+.mi-spark-line { fill: none; stroke: var(--text); stroke-width: 1.2; stroke-linejoin: round; stroke-linecap: round; }
+.mi-spark-line[data-dir="up"] { stroke: var(--up); }
+.mi-spark-line[data-dir="down"] { stroke: var(--down); }
+.mi-top.stale .mi-spark-line { stroke: var(--stale); }
+/* 電腦版頂端那一格窄的時候（iPad、窄視窗）：先拿掉小走勢，再拿掉幅度、點數、「加權」兩個字，留指數（外殼的 .dt-index 是 top-index 這個 container） */
+@container top-index (max-width: 290px) { .mi-spark { display: none; } }
+@container top-index (max-width: 210px) { .mi-pct { display: none; } }
+@container top-index (max-width: 150px) { .mi-diff { display: none; } }
+@container top-index (max-width: 120px) { .mi-name { display: none; } }

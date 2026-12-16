@@ -9,6 +9,7 @@ import { loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
 import { mountWidgets } from './widgets.ts';
+import { appliesTo } from './applies.ts';
 
 export interface HostDeps {
   center: DataCenter;
@@ -32,12 +33,15 @@ export interface FixedStore {
 }
 
 /**
+ * onApplies：說明書寫了 hideFor 的面板，換到的那一檔放不放得進時叫（版面藏起手機的分頁、電腦的標籤）；放不進時面板那一塊只寫一行字。
  * key 是這個面板在版面裡的名稱（PanelContext.key，面板存自己的設定用）；layout 是哪一種版面（PanelContext.layout）；
  * tab 是分頁標籤、place 是位置接口、fixed 是固定看哪一檔存在哪裡（電腦版的版面給，PanelContext.tab、place、fixed）。
  * 固定看一檔的面板不掛進連動群組，那一檔照樣算正在看的（Links.hold）；改回跟著群組時掛回去、換成群組選的那一檔。
  */
-export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace, fixedStore?: FixedStore): MountedPanel {
+export function mountPanel(target: HTMLElement, type: string, link: string | null, key: string, deps: HostDeps, layout: 'phone' | 'desktop' = 'desktop', tab?: PanelTab, place?: PanelPlace, fixedStore?: FixedStore, onApplies?: (applies: boolean) => void): MountedPanel {
   let current: Panel | undefined;
+  const panelType = panelTypes.find((p) => p.id === type);
+  const gated = !!panelType?.hideFor?.length;
   const start = (element: HTMLDivElement) => {
     let cleanup = () => {};
     let disposed = false;
@@ -103,7 +107,32 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
             return h;
           },
         };
-        panel = factory(context);
+        const made = factory(context);
+        // hideFor（D-011）：換股票時先看放不放得進，放不進時那一塊只寫一行字、告訴版面藏起來；面板照樣收到這一檔（藏著不用畫）
+        let applies = true;
+        let note: HTMLElement | undefined;
+        /** 這一檔的種類還不知道（商品清單還沒到）時等它：清單到了報價會重畫一次，那時再看一次（獨立查核 S2）。 */
+        let waitKind: (() => void) | undefined;
+        const check = (id: InstrumentId) => {
+          waitKind?.();
+          waitKind = undefined;
+          const kind = deps.center.info(id)?.kind;
+          if (kind === undefined) waitKind = deps.center.watch([id], () => { if (deps.center.info(id)?.kind !== undefined) check(id); });
+          const ok = appliesTo(panelType?.hideFor, kind);
+          if (!note && !ok) {
+            note = document.createElement('div');
+            note.className = 'panel-skip';
+            note.textContent = `這一檔沒有${panelType?.tab ?? panelType?.title ?? ''}`;
+            element.append(note);
+          }
+          element.classList.toggle('panel-skipped', !ok);
+          if (ok !== applies) { applies = ok; onApplies?.(ok); }
+        };
+        panel = gated ? {
+          setInstrument: (id) => { check(id); made.setInstrument(id); },
+          dispose: () => { waitKind?.(); waitKind = undefined; made.dispose(); },
+          ...(made.command ? { command: (name: string) => made.command!(name) } : {}),
+        } : made;
         const built = panel;
         if (fixedId !== undefined) {
           deps.links.hold(key, fixedId);

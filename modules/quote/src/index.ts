@@ -3,7 +3,7 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { change, formatChange, formatClock, formatLots, formatPct, formatPrice } from '@istock/sdk';
+import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
@@ -64,7 +64,7 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const d = q?.priceDecimals ?? 2;
     const fmt = (v: number | undefined) => (v === undefined ? '—' : formatPrice(v, d));
     name.textContent = q?.name ?? '';
-    symbol.textContent = id.split(':')[1] ?? id;
+    symbol.textContent = shownSymbol(id, context.data.info(id));
     const lastText = fmt(q?.last);
     const dot = lastText.indexOf('.');
     // 手機：小數那一段小一號（整數與小數分兩段寫，整段的字還是成交價）

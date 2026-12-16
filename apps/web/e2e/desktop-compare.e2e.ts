@@ -127,7 +127,7 @@ test('DL-5-3 第二張點股名換成 A002 就固定看它：在自選股點 A00
   await second().locator('.kl-name').click();
   const picker = second().locator('.kl-pick');
   assert.ok(await picker.isVisible(), '打開換股清單');
-  assert.deepEqual(await picker.locator('.kl-pick-row').evaluateAll((rs) => rs.map((r) => r.getAttribute('data-instrument'))), symbols(3).map((s) => `SIM:${s}`), '清單是自選股（沒有加權指數）');
+  assert.deepEqual(await picker.locator('.kl-pick-row').evaluateAll((rs) => rs.map((r) => r.getAttribute('data-instrument'))), ['SIM:IX0001', ...symbols(3).map((s) => `SIM:${s}`)], '清單最上面是大盤指數（模擬加權），再來是自選股（大盤指數第 2 段）');
   // 焦點在清單的列上時按 w：不換週期（K 線的快捷鍵不作用，查核 R1-S8）
   await picker.locator('.kl-pick-input').press('ArrowDown');
   await page.keyboard.press('w');

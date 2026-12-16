@@ -2,8 +2,9 @@
 // 不跟著自選股換（PanelContext.fixed；固定的那一檔存在版面裡，每台裝置各記）。
 // - 清單是自選股的群組（一般群組在前、自動群組在後，同一檔只列一次），上面一格打字篩選代號或股名。
 // - 固定著時最上面一列「跟著自選股」改回跟著連動群組。
-// - 加權指數還沒有資料，先不放（等手機版第 5 段接上；backlog）。全市場的搜尋也還沒有（只列自選股裡的）。
+// - 最上面是大盤指數（加權、櫃買；大盤指數第 2 段，D-011），商品清單裡有才列；下面才是自選股。全市場的搜尋還沒有（只列自選股裡的）。
 // - 鍵盤：打開時焦點在篩選格；↓ 移到清單、↑↓ 在清單裡移動、Enter 挑選、Esc 收起來（焦點回到股名）。
+import { MARKET_INDICES, resolveIndex, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
 export interface StockPicker {
@@ -17,15 +18,22 @@ export interface StockPicker {
 /** 清單裡的一檔。 */
 export interface PickItem { id: InstrumentId; code: string; name: string }
 
-/** 自選股的群組合成一串（一般群組在前、自動群組在後，同一檔只列一次）。 */
+/** 大盤指數（商品清單裡有的）在前，再來是自選股的群組合成一串（一般群組在前、自動群組在後，同一檔只列一次）。 */
 export function pickItems(context: Pick<PanelContext<HTMLElement>, 'watchlist' | 'data'>): PickItem[] {
   const seen = new Set<InstrumentId>();
   const out: PickItem[] = [];
+  for (const index of MARKET_INDICES) {
+    const id = resolveIndex(index, (x) => context.data.info(x));
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    // 畫面上的代號照商品清單的 symbol（加權、櫃買顯示 TAIEX、TPEX，內部代號不變；使用者 2026-12-16）
+    out.push({ id, code: shownSymbol(id, context.data.info(id)), name: index.name });
+  }
   for (const g of [...context.watchlist.groups(), ...context.watchlist.autoGroups()]) {
     for (const id of g.items) {
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, code: id.split(':')[1] ?? id, name: context.data.quote(id)?.name ?? '' });
+      out.push({ id, code: shownSymbol(id, context.data.info(id)), name: context.data.quote(id)?.name ?? '' });
     }
   }
   return out;

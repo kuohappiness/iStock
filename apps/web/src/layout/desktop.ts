@@ -69,6 +69,22 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     }
     if (span.textContent !== text) span.textContent = text;
   };
+  /**
+   * 這一檔用不到、藏起標籤的面板（說明書的 hideFor，D-011：指數沒有五檔、分價、逐筆）。藏的時候那一組正在看它，就改看同一組第一個
+   * 還在的；換回股票時標籤回來，不自動換回去（使用者可能已經點了別頁）。標籤是 dockview 畫的，版面變了之後再補上。
+   */
+  const skipped = new Set<string>();
+  const paintSkip = (id: string) => {
+    const panel = api.getPanel(id);
+    // view.tab.element 是標籤裡面的內容，整個標籤（.dv-tab）是它外面那一層
+    const tab = panel?.view.tab.element.closest<HTMLElement>('.dv-tab');
+    if (!panel || !tab) return;
+    const hide = skipped.has(id);
+    if (tab.hidden !== hide) tab.hidden = hide;
+    if (!hide || panel.group.activePanel?.id !== id) return;
+    const other = panel.group.panels.find((p) => !skipped.has(p.id));
+    if (other) other.api.setActive();
+  };
   /** 面板給的顯示選項（面板的代號 → 項目）與每一組標籤列右邊的「⋯」（換頁、選項變了時重畫）。 */
   const menus = new Map<string, readonly PanelMenuItem[]>();
   const menuRefreshers = new Set<() => void>();
@@ -161,9 +177,10 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
             ...(typeof params.fixed === 'string' && params.fixed ? { initial: params.fixed } : {}),
             save: (instrument: string | undefined) => { panel.updateParameters({ fixed: instrument }); save(); },
           };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed);
+          const onApplies = (applies: boolean) => { if (applies) skipped.delete(options.id); else skipped.add(options.id); paintSkip(options.id); };
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed, onApplies);
         },
-        dispose: () => { badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
+        dispose: () => { skipped.delete(options.id); badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
       };
     },
   });
@@ -371,7 +388,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   ready = true;
   if (wanted) shapeTimer = setTimeout(applyWanted, 0);
 
-  const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); });
+  const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); for (const id of skipped) paintSkip(id); });
   // 設定頁開關逐筆：馬上加上或拿掉（看盤區藏著也照做，回來時就是新的樣子）
   const offTrades = onTradesPref(() => {
     if (!syncTrades()) return;

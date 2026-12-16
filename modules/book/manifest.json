@@ -12,7 +12,7 @@
   ],
   "provides": {
     "panels": [
-      { "id": "book", "title": "五檔", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+      { "id": "book", "title": "五檔", "linkable": true, "devices": ["desktop", "tablet", "phone"], "hideFor": ["index"] }
     ]
   },
   "entry": { "device": "src/index.ts" }

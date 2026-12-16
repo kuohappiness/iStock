@@ -86,3 +86,15 @@ test('手機：沒有漲跌幅限制、超出 ±10% 的走勢照樣放得下（�
   assert.equal(g.y(12600), PRICE_TOP);
   assert.equal(g.y(9000), PRICE_TOP + PRICE_H);
 });
+
+test('axisWidth：放得下最長的價格，至少原本的寬（大盤指數第 2 段）', async () => {
+  const { axisWidth, AXIS_W } = await import('../src/draw.ts');
+  assert.equal(axisWidth(['13.55', '11.15']), AXIS_W);
+  assert.equal(axisWidth(['25690.40', '21019.42']), 78);
+});
+
+test('indexRange：指數以昨收為中心上下一樣，放得下今天的高低，至少 ±0.5%，外加一成', async () => {
+  const { indexRange } = await import('../src/draw.ts');
+  assert.deepEqual(indexRange(2000000, []), { hi: 2011000, lo: 1989000 });
+  assert.deepEqual(indexRange(2000000, [2030000, 1990000]), { hi: 2033000, lo: 1967000 });
+});

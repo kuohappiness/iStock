@@ -34,13 +34,19 @@ const param = z.strictObject({
   default: z.union([z.number(), z.string(), z.boolean()]), min: z.number().optional(), max: z.number().optional(), title: title.optional(),
 });
 
+/** 商品的種類（標準資料 Instrument.kind）。 */
+export const INSTRUMENT_KINDS = ['stock', 'etf', 'warrant', 'index', 'future', 'option', 'other'] as const;
 // tab：疊在分頁裡時標籤上的短名字（電腦版左下那組；沒寫就用 title）
-const panel = z.strictObject({ id: localId, title, tab: z.string().min(1).max(6).optional(), linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1) });
+// hideFor：選到這幾種商品時版面不顯示這個面板（D-011：五檔、分價、逐筆遇到指數不顯示；手機藏分頁、電腦藏標籤）
+const panel = z.strictObject({
+  id: localId, title, tab: z.string().min(1).max(6).optional(), linkable: z.boolean(), devices: z.array(z.enum(['desktop', 'tablet', 'phone'])).min(1),
+  hideFor: z.array(z.enum(INSTRUMENT_KINDS)).min(1).optional(),
+});
 /**
  * 面板上留給別的模組放小元件的位置（自選股第 3 段）：instrumentActions 是個股的標題列（報價面板的名稱旁邊、手機個股頁的鈴鐺旁邊）；
- * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）。
+ * instrumentNote 是個股的標題下面一整行（自選股第 4 段的備註）；topBar 是外殼的頂端一行（大盤指數第 2 段的頂端加權，D-011），不跟著哪一檔換。
  */
-export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote'] as const;
+export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote', 'topBar'] as const;
 // 小元件（自選股第 3 段）：一個模組交給別的面板放的一小塊畫面（例如自選股的 ☆）。放的面板只留位置，不認得它的規則。
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 // 自動群組（自選股第 5 段）：模組提供的唯讀群組（例如最近看過），內容由那個模組更新，自選股模組只顯示。

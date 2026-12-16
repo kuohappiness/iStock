@@ -139,12 +139,12 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
 /** 把報價寫進一列（字、漲跌色、漲跌停的底色、快照的小字）；圖交給 mini（最多一秒畫一次）。 */
-export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean): void {
+export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: boolean, symbol: string): void {
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
   // 名稱：商品清單比自選股晚到時，列先建好、名稱之後才有
   // 報價還沒到（沒有名稱）時先寫代號：電腦版不放代號欄，不寫就認不出是哪一檔（第 3 段第 1 輪查核 S8）
-  setText(row.name, q?.name || (row.id.split(':')[1] ?? row.id));
+  setText(row.name, q?.name || symbol);
   setText(row.last, lastText(q));
   row.lastCell.classList.toggle('ref', isReference(q));
   // 數值也寫在格子上：測試與其他讀格子的程式照舊讀 td 的 data-value

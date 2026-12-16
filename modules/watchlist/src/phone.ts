@@ -17,9 +17,12 @@ import { createRowMini } from './mini.ts';
 import type { RowMini } from './mini.ts';
 import type { SortKey, SortState } from './sort.ts';
 
-/** 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。 */
-export const NAME_W = 130;
-export const LAST_W = 86;
+/**
+ * 固定的幾欄的寬度（像素，草稿 P04 的 390 寬）：股名（含 K 棒）、成交、幅度、最右邊留的空；走勢簡圖拿剩下的。
+ * 成交放得下 5 位數加兩位小數（加權指數 23456.78，大盤指數第 2 段），多的 10 px 從股名那一欄拿（四個字的股名照樣放得下）。
+ */
+export const NAME_W = 120;
+export const LAST_W = 96;
 export const PCT_W = 84;
 const GAP_W = 6;
 const END_W = 12;
@@ -33,6 +36,8 @@ export interface PhoneRow {
   id: InstrumentId;
   tr: HTMLTableRowElement;
   name: HTMLElement;
+  /** 代號的字（商品清單晚到時 updatePhoneRow 改成清單的 symbol，例如 IX0001 → TAIEX；第 3 輪 M1）。 */
+  code: Text;
   bell: HTMLElement;
   /** 備註的小記號（note.ts 的 setNoteMark 更新）。 */
   note: HTMLElement;
@@ -114,10 +119,9 @@ export function phoneHead(onSort: (key: SortKey) => void): PhoneHead {
 }
 
 /** 一列（不含編輯時的勾選與把手，index.ts 接在前後）。 */
-export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
+export function phoneRow(id: InstrumentId, symbol: string, intraday: (id: InstrumentId) => Promise<Bar[]>): PhoneRow {
   const tr = document.createElement('tr');
   tr.dataset.instrument = id;
-  const symbol = id.split(':')[1] ?? id;
   const nameCell = document.createElement('td');
   nameCell.className = 'wl-c-name';
   const mini = createRowMini(id, intraday);
@@ -127,7 +131,8 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   name.className = 'wl-name';
   const code = document.createElement('div');
   code.className = 'wl-code';
-  code.textContent = symbol;
+  const codeText = document.createTextNode(symbol);
+  code.append(codeText);
   const bell = document.createElement('span');
   bell.className = 'wl-bell';
   bell.hidden = true;
@@ -158,13 +163,14 @@ export function phoneRow(id: InstrumentId, intraday: (id: InstrumentId) => Promi
   const diff = cell('wl-c-diff num wl-c-more');
   const volume = cell('wl-c-vol num wl-c-more');
   tr.append(nameCell, lastCell, pct, sparkCell, diff, volume);
-  return { id, tr, name, bell, note, trial, lastCell, last, pct, diff, volume, mini };
+  return { id, tr, name, code: codeText, bell, note, trial, lastCell, last, pct, diff, volume, mini };
 }
 
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 
 /** 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。 */
-export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean): void {
+export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string): void {
+  if (row.code.data !== symbol) row.code.data = symbol;
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
   setText(row.name, q?.name ?? '');

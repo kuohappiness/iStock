@@ -98,3 +98,12 @@ test('電腦一列的 K 棒：上下各留 4 px，最高在 4、最低在 23（�
   assert.equal(yOf(s, 105, DESK_MINI.h, DESK_MINI.pad), 13.5);
   assert.equal(yOf({ lo: 5, hi: 5 }, 5, DESK_MINI.h, DESK_MINI.pad), 13.5);
 });
+
+test('排序照畫面上寫的代號：指數用商品清單的 symbol（TAIEX），沒給照商品代碼', () => {
+  const ids = ['SIM:IX0001', 'SIM:A001'];
+  const quote = () => undefined;
+  const symbol = (id: string) => (id === 'SIM:IX0001' ? 'TAIEX' : 'A001');
+  assert.deepEqual(sortIds(ids as never, { key: 'symbol', dir: 'asc' }, quote, symbol as never), ['SIM:A001', 'SIM:IX0001'], 'A001 在 TAIEX 前');
+  assert.deepEqual(sortIds(ids as never, { key: 'symbol', dir: 'asc' }, quote), ['SIM:A001', 'SIM:IX0001'], '沒給照代碼：A001 在 IX0001 前');
+  assert.equal(sortValue('SIM:IX0001' as never, undefined, 'name', 'TAIEX'), 'TAIEX', '還沒有名稱時寫畫面上的代號');
+});

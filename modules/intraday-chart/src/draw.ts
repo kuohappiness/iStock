@@ -28,14 +28,30 @@ export const AXIS_W = 58;
  * 畫滿那一格的高度（手機草稿 P09，電腦版照用）：左邊一排價格軸，漲停那一格離上面的分頁列留 26 px（使用者 2026-12-15）。
  * 從底部往上排：最底下是時間軸，上面量柱約 1/7，價格區拿剩下的（上層矮時，例如 Safari 有工具列，時間軸也不會壓到量柱；審查 4）。
  */
-export function fillDims(height: number): Dims {
+export function fillDims(height: number, axisW = AXIS_W): Dims {
   const h = Math.max(120, height);
   const priceTop = 26;
   const axisY = h - 4;
   const volH = Math.max(12, Math.round(h * 0.14));
   const volTop = axisY - 15 - volH;
   const priceH = Math.max(30, volTop - 8 - priceTop);
-  return { priceTop, priceH, volTop, volH, axisY, left: AXIS_W, right: 8 };
+  return { priceTop, priceH, volTop, volH, axisY, left: axisW, right: 8 };
+}
+
+/**
+ * 價格軸的寬：放得下最長的那一個價格（5 位數加兩位小數的加權指數也不切掉；大盤指數第 2 段）。💡 一個數字約 8 px、左右共留 14 px。
+ */
+export const axisWidth = (labels: readonly string[]): number => Math.max(AXIS_W, 14 + 8 * Math.max(0, ...labels.map((l) => l.length)));
+
+/**
+ * 指數的上下範圍（指數沒有漲跌停；D-011）：以昨收為中心、上下一樣，放得下今天的高低與現價，至少 ±0.5%，外加一成的空。
+ * 股票、ETF 照舊用漲停到跌停。
+ */
+export function indexRange(ref: number, prices: readonly number[]): { hi: number; lo: number } {
+  let dev = Math.ceil(ref * 0.005);
+  for (const p of prices) dev = Math.max(dev, Math.abs(p - ref));
+  dev = Math.ceil(dev * 1.1);
+  return { hi: ref + dev, lo: ref - dev };
 }
 
 /** 一分鐘：開盤後第幾分鐘（09:00 是 0）與那一分鐘的價量。 */

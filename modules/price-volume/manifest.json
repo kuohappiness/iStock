@@ -14,7 +14,7 @@
   ],
   "provides": {
     "panels": [
-      { "id": "price-volume", "title": "分價", "linkable": true, "devices": ["desktop", "tablet", "phone"] }
+      { "id": "price-volume", "title": "分價", "linkable": true, "devices": ["desktop", "tablet", "phone"], "hideFor": ["index"] }
     ]
   },
   "entry": { "device": "src/index.ts" }

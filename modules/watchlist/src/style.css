@@ -83,10 +83,10 @@
 .wl-phone.editing .wl-add { display: flex; }
 /* 欄位：股名（含今天的 K 棒）固定在左邊，走勢簡圖拿剩下的寬度；漲跌、量在右邊畫面外，往左滑才看到 */
 /* 表的寬度寫死成各欄加起來（走勢簡圖的寬度由 index.ts 照畫面寬度算），比畫面寬的部分就是往左滑才看到的欄位 */
-.wl-phone-table { table-layout: fixed; width: calc(130px + var(--wl-spark-w, 72px) + 6px + 86px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
-.wl-phone-table .wl-c-name { width: 130px; }
+.wl-phone-table { table-layout: fixed; width: calc(120px + var(--wl-spark-w, 72px) + 6px + 96px + 96px + 76px + 84px); min-width: 100%; font-family: var(--font-ui); }
+.wl-phone-table .wl-c-name { width: 120px; }
 .wl-phone-table .wl-c-spark { width: calc(var(--wl-spark-w, 72px) + 6px); padding-left: 6px; }
-.wl-phone-table .wl-c-last { width: 86px; padding-right: 5px; }
+.wl-phone-table .wl-c-last { width: 96px; padding-right: 5px; }
 .wl-phone-table .wl-c-pct { width: 96px; padding-right: 12px; }
 .wl-phone-table .wl-c-diff { width: 76px; }
 .wl-phone-table .wl-c-vol { width: 84px; padding-right: 12px; }
@@ -168,7 +168,7 @@
 .stale .wl-candle *, .stale .wl-spark * { stroke: var(--stale) !important; fill: var(--stale); }
 .stale .wl-spark .wl-sp-line, .stale .wl-spark .wl-sp-ref, .stale .wl-spark .wl-sp-halo { fill: none; }
 /* 往左滑的位置：表頭下緣那條線上亮的一段（股名那一欄以外的範圍） */
-.wl-hbar { position: absolute; left: 130px; right: 0; top: 43px; height: 1px; pointer-events: none; z-index: 3; }
+.wl-hbar { position: absolute; left: 120px; right: 0; top: 43px; height: 1px; pointer-events: none; z-index: 3; }
 .wl-hbar[hidden] { display: none; }
 .wl-hbar-thumb { height: 1px; background: var(--muted); opacity: 0.6; }
 /* 編輯：藏起走勢、幅度與往左滑的欄位，露出把手與移除 */
@@ -351,14 +351,16 @@
 
 /* 表格：一列 28 px；最左今天的 K 棒、股名、成交、幅度（走勢簡圖、漲跌、量在「⋯」打開） */
 .wl-desk-table { table-layout: fixed; }
-/* 打開的欄多、左欄窄時股名至少留 110 px，放不下就左右捲（--wl-cols-w 是股名以外打開的欄加起來，index.ts 照設定寫） */
-.wl:not(.editing):not(.wl-h) .wl-desk-table { min-width: calc(110px + var(--wl-cols-w, 126px)); }
+/* 打開的欄多、左欄窄時股名至少留 102 px，放不下就左右捲（--wl-cols-w 是股名以外打開的欄加起來，index.ts 照設定寫）。
+   成交欄為了指數放寬 8 px（大盤指數第 2 段），股名的下限少 8 px，預設的欄在 1440 寬的預設左欄（240 px）照樣不捲（獨立查核 S4） */
+.wl:not(.editing):not(.wl-h) .wl-desk-table { min-width: calc(102px + var(--wl-cols-w, 134px)); }
 .wl-desk-table th, .wl-desk-table td { height: 27px; padding: 0 var(--space-xs); border-bottom: 1px solid var(--line-soft); overflow: hidden; white-space: nowrap; vertical-align: middle; }
 .wl-desk-table th { height: 22px; font-family: var(--font-ui); box-shadow: none; border-bottom-color: var(--line-soft); }
 .wl-desk-table th.wl-c-name { padding-left: 25px; }
 .wl-desk-table .wl-c-name { width: auto; padding-left: var(--space-sm); }
 .wl-desk-table .wl-c-spark { width: 72px; }
-.wl-desk-table .wl-c-last { width: 62px; }
+/* 放得下 5 位數加兩位小數（加權指數，大盤指數第 2 段） */
+.wl-desk-table .wl-c-last { width: 70px; }
 .wl-desk-table .wl-c-diff { width: 56px; }
 .wl-desk-table .wl-c-pct { width: 64px; padding-right: 10px; }
 .wl-desk-table .wl-c-vol { width: 62px; padding-right: 10px; }

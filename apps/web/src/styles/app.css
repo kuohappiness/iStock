@@ -50,7 +50,10 @@ input::placeholder { color: var(--muted); }
 .brand-mark .bm-side { stroke: var(--accent); }
 .brand-mark .bm-mid { stroke: var(--text-strong); }
 .brand-mark .bm-dot { fill: var(--accent); stroke: none; }
-.dt-index { flex: 1; min-width: 0; }
+/* 放頂端指數的那一格：窄的時候模組照這一格的寬少畫一些（container），還是放不下就切掉，不壓到搜尋框 */
+.dt-index { flex: 1; min-width: 0; overflow: hidden; container: top-index / inline-size; }
+/* 切掉超出的部分也會切掉往外畫的焦點框：這一格裡的往內畫（第 2 輪建議 1） */
+.dt-index :focus-visible { outline-offset: -2px; }
 .desk-top .search-open { display: flex; align-items: center; gap: var(--space-md); width: 100%; height: 26px; min-width: 0; padding: 0 var(--space-sm) 0 var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; color: var(--muted); font-size: var(--fs-sm); text-align: left; }
 .desk-top .search-open:hover { border-color: var(--muted); color: var(--text); }
 .search-icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
@@ -226,6 +229,7 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .pp-lower > .pp-tabs.dragging::before { background: var(--accent); }
 .pp-tab { display: inline-flex; align-items: center; min-height: 0; padding: 0 var(--space-lg); border: none; border-radius: 0; background: none; color: var(--muted); font-size: calc(var(--fs-md) + 1px); -webkit-tap-highlight-color: transparent; }
 .pp-tab[aria-selected="true"] { color: var(--accent); font-weight: var(--weight-strong); }
+.pp-tab[hidden] { display: none; }
 @media (hover: hover) { .pp-tab:hover { background: none; color: var(--text); } .pp-tab[aria-selected="true"]:hover { color: var(--accent); } }
 .pp-expand { display: inline-flex; align-items: center; justify-content: center; width: 32px; min-height: 0; margin-left: calc(-1 * var(--space-md)); padding: 0; border: none; border-radius: 0; background: none; color: var(--accent); }
 .pp-expand svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -392,3 +396,9 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .at-hint { margin-left: var(--space-md); opacity: 0.7; }
 .at-view { min-height: 44px; padding: 0 var(--space-2xl); border: none; background: none; color: var(--accent); font-weight: var(--weight-strong); font-size: var(--fs-md); }
 
+/* 面板放不進這一檔（說明書的 hideFor，例如五檔遇到指數；D-011）：只寫一行字 */
+.panel-body > .panel-skip { display: none; padding: var(--space-md) var(--space-lg); color: var(--muted); font-size: var(--fs-sm); }
+.panel-body.panel-skipped > .panel-skip { display: block; }
+.panel-body.panel-skipped > :not(.panel-skip) { display: none !important; }
+/* 這一檔用不到的分頁標籤（D-011：指數沒有五檔、分價、逐筆）：dockview 的標籤也是 flex，hidden 要另外寫 */
+.dv-groupview .dv-tab[hidden] { display: none; }
