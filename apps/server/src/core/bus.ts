@@ -1,12 +1,13 @@
 // 事件匯流排：資料流、流水號與世代，以及每台裝置一個送出的佇列（docs/tasks/skeleton.md 3a 第 1 點、草案 1.6）。
 // - 一條資料流是「同一檔、同一類型、同一個 session」，K 棒再加上 interval；sourceStatus 一個來源一條。
 // - 流水號由這裡替每條資料流各編一套：同一個世代裡從 1 開始、每筆加 1；每台裝置收到的是同一套號碼。
+//   K 棒留著的最新一根被較舊的那一根之後才推時換一個號（見 olderBar），佔一個沒送出的號：狀態的資料流跳號不用補（docs/plans/core-formats.md）。
 // - 世代：匯流排建立時（伺服器啟動）每條資料流第一次出現就給一個；換日、向來源重新訂閱、來源斷線後重連時由呼叫的人換（renew）。
 //   世代的寫法是「這次啟動的隨機代碼.第幾個」，重開伺服器之後不會和之前的撞在一起。
 // - 換世代時，每台裝置佇列裡舊世代還沒送出的資料一律丟掉，接著排一則 reset（第 4 段的協定照這個送）。
 // - 佇列：「狀態」每條資料流只留最新一筆（K 棒照 start：收完的每一根都留著）；逐筆成交（事件）一筆都不丟，
 //   超過上限就把整個佇列清掉、標成溢出，交給呼叫的人斷線（第 4 段：裝置重連後照流水號補拿）。
-// - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它）。
+// - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它；K 棒是 start 最晚的那一根，見 olderBar）。
 //   換世代時兩者都清掉。
 //   只有裝置訂過的逐筆資料流才保留（裝置訂下去的那一刻開始留）：補拿只給重連的裝置補它訂過的那幾條，沒有裝置訂過的
 //   （只為了自選股、到價提醒向來源訂的成交）留了也沒人拿。訂到 200 檔時全部都留，一筆約 340 位元組、40 萬筆約 140 MB
@@ -62,6 +63,12 @@ export function parseStreamKey(key: string): { type: string; instrument?: string
 const isEvent = (data: MarketData) => data.type === 'trade';
 /** 逐筆成交的資料流（streamKey 的寫法）。 */
 const isEventStream = (stream: string) => stream.startsWith('trade|');
+/**
+ * K 棒的資料流「最新的一筆」是 start 最晚的那一根：歷史 K 換掉前面幾分鐘、晚到的成交改了收完的那一根，都在形成中的那一根之後才推，
+ * 照推的先後留的話，新訂的裝置先拿到舊的那一根，形成中的那一根（還沒寫進資料庫）要等這一檔下一筆成交或收完才看得到。
+ */
+const olderBar = (kept: Delivery | undefined, next: Delivery) => kept !== undefined && kept.generation === next.generation
+  && kept.data.type === 'bar' && next.data.type === 'bar' && next.data.start < kept.data.start;
 
 export interface ConsumerOptions {
   /** 佇列裡最多幾筆逐筆成交；超過就溢出（第 4 段 💡 10,000 筆）。 */
@@ -96,7 +103,7 @@ export interface Bus {
    * 否則 ok 是 false（呼叫的人送 reset）。
    */
   replay(stream: string, generation: string, afterSeq: number): Replay;
-  /** 狀態的資料流最新的一筆（這個世代的）。 */
+  /** 狀態的資料流最新的一筆（這個世代的；K 棒是 start 最晚的那一根，流水號是這條資料流目前的流水號）。 */
   latest(stream: string): Delivery | undefined;
   /** 編流水號、送進每台收這條資料流的裝置的佇列；回傳編好號的那一筆。 */
   publish(data: MarketData): Delivery;
@@ -349,7 +356,13 @@ export function createBus(options: BusOptions = {}): Bus {
           else ring.push(delivery);
         }
       } else {
-        latestOf.set(stream, delivery);
+        const kept = latestOf.get(stream);
+        // 較舊的那一根之後才推：留著的那一根換一個新的流水號（沒送給任何裝置，只是佔一個號碼），新訂的裝置收到的
+        // 流水號才不會比 subscribed 帶的舊（狀態的流水號只往前）。
+        if (kept && olderBar(kept, delivery)) {
+          s.seq++;
+          latestOf.set(stream, { ...kept, seq: s.seq, data: { ...kept.data, seq: s.seq } });
+        } else latestOf.set(stream, delivery);
       }
       for (const consumer of listeners.get(stream) ?? []) consumer.push(delivery);
       return delivery;
