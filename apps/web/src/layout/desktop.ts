@@ -16,7 +16,7 @@ import type { DockviewApi, IContentRenderer } from 'dockview-core';
 import type { PanelMenuItem, PanelPlace, PanelShape, PanelTab } from '@istock/sdk';
 import 'virtual:dockview.css';
 import { panelTypes } from '../modules.ts';
-import { defaultSideWidth, LAYOUT_STORE, readLayout, writeLayout } from './desktop-store.ts';
+import { defaultSideWidth, LAYOUT_STORE, readLayout, withActiveViews, writeLayout } from './desktop-store.ts';
 import type { OtherLayouts } from './desktop-store.ts';
 import { createTabMenu } from './menu.ts';
 import { onTradesPref, setShowTrades, showTrades } from '../trades-pref.ts';
@@ -70,21 +70,42 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     if (span.textContent !== text) span.textContent = text;
   };
   /**
-   * 這一檔用不到、藏起標籤的面板（說明書的 hideFor，D-011：指數沒有五檔、分價、逐筆）。藏的時候那一組正在看它，就改看同一組第一個
-   * 還在的；換回股票時標籤回來，不自動換回去（使用者可能已經點了別頁）。標籤是 dockview 畫的，版面變了之後再補上。
+   * 這一檔用不到、藏起標籤的面板（說明書的 hideFor，D-011：指數沒有五檔、分價、逐筆）。藏的時候那一組正在看它，就暫時改看同一組
+   * 第一個還在的；換回股票時標籤回來、回到原本那一頁，這個暫時的換頁也不進存檔（和手機一樣，大盤指數第 3 段）。藏著的時候使用者自己
+   * 點了那一組的別頁（或別的地方叫出那一組的某一頁），就照使用者的，不換回去。標籤是 dockview 畫的，版面變了之後再補上。
    */
   const skipped = new Set<string>();
+  /** 暫時換頁的組：dockview 的 group id → 原本看的面板。存檔時改回原本那一頁（withActiveViews）。 */
+  const displaced = new Map<string, string>();
+  const tabOf = (id: string) => api.getPanel(id)?.view.tab.element.closest<HTMLElement>('.dv-tab') ?? undefined;
   const paintSkip = (id: string) => {
     const panel = api.getPanel(id);
     // view.tab.element 是標籤裡面的內容，整個標籤（.dv-tab）是它外面那一層
-    const tab = panel?.view.tab.element.closest<HTMLElement>('.dv-tab');
+    const tab = tabOf(id);
     if (!panel || !tab) return;
     const hide = skipped.has(id);
     if (tab.hidden !== hide) tab.hidden = hide;
-    if (!hide || panel.group.activePanel?.id !== id) return;
-    const other = panel.group.panels.find((p) => !skipped.has(p.id));
-    if (other) other.api.setActive();
+    const group = panel.group;
+    if (!hide) {
+      if (displaced.get(group.id) !== id) return;
+      displaced.delete(group.id);
+      if (group.activePanel?.id !== id) panel.api.setActive();
+      return;
+    }
+    if (group.activePanel?.id !== id) return;
+    const other = group.panels.find((p) => !skipped.has(p.id));
+    if (!other) return;
+    if (!displaced.has(group.id)) displaced.set(group.id, id);
+    other.api.setActive();
   };
+  /** 使用者點了某一組的標籤：那一組照使用者的，不再換回去。 */
+  const onTabDown = (e: PointerEvent) => {
+    const tab = (e.target as Element | null)?.closest?.('.dv-tab');
+    if (!tab) return;
+    const panel = api.panels.find((p) => tabOf(p.id) === tab);
+    if (panel) displaced.delete(panel.group.id);
+  };
+  element.addEventListener('pointerdown', onTabDown, true);
   /** 面板給的顯示選項（面板的代號 → 項目）與每一組標籤列右邊的「⋯」（換頁、選項變了時重畫）。 */
   const menus = new Map<string, readonly PanelMenuItem[]>();
   const menuRefreshers = new Set<() => void>();
@@ -236,6 +257,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   });
 
   const defaults = () => {
+    displaced.clear();
     internal(layoutDefaults);
     syncTrades();
   };
@@ -270,7 +292,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   let writable = true;
   const save = () => {
     if (!writable || widened.size) return;
-    try { localStorage.setItem(LAYOUT_STORE, writeLayout(api.toJSON(), shape, other)); } catch { /* 存不了也照常 */ }
+    try { localStorage.setItem(LAYOUT_STORE, writeLayout(withActiveViews(api.toJSON(), displaced), shape, other)); } catch { /* 存不了也照常 */ }
   };
 
   /**
@@ -331,6 +353,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   let dropped = false;
   const load = (dock: object): boolean => {
     dropped = false;
+    // 整個重建（組的 id 跟著存檔）：暫時換的頁不留，藏著的標籤重畫時再記
+    displaced.clear();
     try {
       // 在設定頁重新整理時看盤區藏著、大小是 0：先照視窗大小排，不然照 0 讀進來、不照比例分的左欄回不來（第 1 輪 M1）
       if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
@@ -377,7 +401,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     if (!next || next === shape) return;
     // 暫時加寬的先還原再記（面板要重建了，不會再叫還原）
     unwidenAll();
-    other[shape] = api.toJSON();
+    other[shape] = withActiveViews(api.toJSON(), displaced);
     shape = next;
     const saved = other[next];
     delete other[next];
@@ -408,6 +432,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     addPanel: (type, link) => { add(type, link, { direction: 'right' }); },
     reveal: (type) => {
       const panel = api.panels.find((p) => p.api.component === type);
+      // 別的地方叫出某一頁：那一組照它的，不再換回去
+      if (panel) displaced.delete(panel.group.id);
       panel?.api.setActive();
       return !!panel;
     },
@@ -415,6 +441,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
     reset: () => { other = {}; defaults(); save(); },
-    dispose: () => { clearTimeout(shapeTimer); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); api.dispose(); },
+    dispose: () => { clearTimeout(shapeTimer); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabDown, true); api.dispose(); },
   };
 }

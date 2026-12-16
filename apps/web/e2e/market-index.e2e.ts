@@ -74,16 +74,50 @@ test('電腦：頂端的加權預設沒有；設定頁打開才出現、數字�
   assert.equal(await page.locator('[data-panel="kline"][data-link="A"] .kl-code').textContent(), 'TAIEX', '畫面上的代號照商品清單');
 });
 
-test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換回股票再出現', async () => {
+/** 存起來的電腦版版面裡，有「五檔」那一組存的是看哪一頁。 */
+async function savedActive(): Promise<string | undefined> {
+  return page.evaluate(() => {
+    const raw = JSON.parse(localStorage.getItem('istock.layout.desktop') ?? 'null') as { dock?: { grid?: { root?: unknown }; panels?: Record<string, { contentComponent?: string }> } } | null;
+    const panels = raw?.dock?.panels ?? {};
+    let found: string | undefined;
+    const walk = (n: unknown) => {
+      const node = n as { type?: string; data?: unknown };
+      if (node?.type === 'branch' && Array.isArray(node.data)) node.data.forEach(walk);
+      const leaf = node?.data as { views?: string[]; activeView?: string } | undefined;
+      if (node?.type === 'leaf' && leaf?.views?.some((v) => panels[v]?.contentComponent === 'book')) found = panels[leaf.activeView ?? '']?.contentComponent;
+    };
+    walk(raw?.dock?.grid?.root);
+    return found;
+  });
+}
+const activeTab = async (title: string) => deskTab(title).evaluate((el) => el.classList.contains('dv-active-tab'));
+
+test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換回股票再出現、回到原本看的五檔；暫時換頁不進存檔（第 3 段）', async () => {
   await addToWatchlist(page, ['IX0001']);
   await setting('show-trades', true);
   await pickDesk('SIM:A001');
   for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
+  await deskTab('五檔').click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.dv-tab.dv-active-tab')].some((t) => t.textContent?.includes('五檔')));
+  assert.equal(await savedActive(), 'book', '自己點的五檔存起來');
   await pickDesk(INDEX);
   for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'hidden' });
   assert.ok(await deskTab('今日走勢').isVisible(), '今日走勢照樣在');
+  assert.ok(await activeTab('今日走勢'), '暫時看今日走勢');
+  await page.waitForTimeout(300);
+  assert.equal(await savedActive(), 'book', '暫時換的頁不存');
   await pickDesk('SIM:A002');
   for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
+  assert.ok(await activeTab('五檔'), '換回股票回到五檔');
+  // 藏著的時候自己點了別頁：照使用者的，換回股票不換回去
+  await pickDesk(INDEX);
+  await deskTab('五檔').waitFor({ state: 'hidden' });
+  await deskTab('到價提醒').click();
+  await pickDesk('SIM:A001');
+  await deskTab('五檔').waitFor({ state: 'visible' });
+  assert.ok(await activeTab('到價提醒'), '使用者點的到價提醒');
+  assert.equal(await savedActive(), 'stock-alerts');
+  await deskTab('今日走勢').click();
 });
 
 test('電腦：停在指數重新整理，五檔、分價照樣藏', async () => {
