@@ -1,6 +1,6 @@
 # 大盤指數：加權、櫃買
 
-狀態：實作中｜下一步：第 0 段，試讀指令 `istock-admin index-probe` 合併後，在基準機盤中（09:00～13:30）跑一次｜等誰：AI
+狀態：實作中｜下一步：第 0 段做完（收得到；永豐代號是 `IX0001`、`IX0043`，推播要訂 Quote，[結果](results/market-index.md)）；接著做第 1 段資料｜等誰：AI
 
 來自：使用者 2026-12-15 提出：大盤行情有沒有規劃放在哪個模組；[畫面設計〈頂端一行〉](../plans/ui-design.md#頂端一行每一頁都有)（手機第 5 段）、[backlog〈待處理〉](../backlog.md#待處理)的第二張 K 線換股清單加加權。
 
@@ -58,4 +58,4 @@
 
 ## 5. 結果
 
-還沒有。
+在 [results/market-index.md](results/market-index.md)。
