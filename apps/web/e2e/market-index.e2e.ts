@@ -135,8 +135,8 @@ test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁�
     };
     await p.waitForSelector(`.phone-list tr[data-instrument="${INDEX}"]`, { timeout: 30_000 });
     assert.equal(await p.locator('.mi-top').count(), 0, '手機頂端不放加權');
-    // 代號那一格裡另有藏著的「試撮」小標籤：只讀代號的字
-    assert.equal(await p.locator(`.phone-list tr[data-instrument="${INDEX}"] .wl-code`).evaluate((el) => el.firstChild?.textContent), 'TAIEX');
+    // 代號那一格裡另有藏著的「試撮」小標籤：只讀代號的字。清單比自選股晚到時先寫 IX0001 再改（下一項），等到 TAIEX
+    await p.waitForFunction((id) => document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent === 'TAIEX', INDEX, { timeout: 15_000 });
     await settingP(true);
     await open(INDEX);
     for (const t of ['五檔', '分價', '逐筆']) await tab(t).waitFor({ state: 'hidden' });
