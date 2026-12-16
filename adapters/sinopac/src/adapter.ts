@@ -15,7 +15,7 @@
 //   要不要改成重啟 shioaji 由 source.ts 決定。
 // - 指數（大盤指數第 1 段，D-011）：wire.ts 的 INDEXES 那幾檔用 security_type IND 查商品資料、訂成交、查快照與歷史 K；
 //   訂閱是 quote_type Quote、推播是 quote_idx（第 0 段盤中試過，wire.ts〈指數〉）。指數只有成交（liveKinds），沒有五檔。
-//   指數查不到、出錯一律跳過那一檔（記在 warnings），不拖累股票：清單、快照都一樣。
+//   指數查不到就跳過那一檔（記在 warnings），不拖累股票；商品資料出錯和股票一樣整份算失敗（核心再查）；快照那一批出錯只跳過指數。
 import { localParts } from '@istock/sdk';
 import type { Adapter, AdapterError, AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, InstrumentId, LiveKind, MarketData, Micros, RecoverRequest, Snapshot, SourceUsage } from '@istock/sdk';
 import type { ClientError, ShioajiClient } from './client.ts';
@@ -242,6 +242,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     if (instruments.length === 0) return { ok: true, value: { instruments, days } };
     for (const entry of INDEXES) {
       const found = await loadIndex(entry);
+      if (found && 'failure' in found) return found.failure;
       if (!found) continue;
       const converted = toIndexInstrument(found.info, entry, ts);
       note(converted.warnings);
@@ -252,8 +253,11 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
     }
     return { ok: true, value: { instruments, days } };
   };
-  /** 一個指數的商品資料：查不到、回的不是問的那個代號或出錯回 undefined（記在 warnings）。 */
-  const loadIndex = async (entry: IndexEntry): Promise<{ code: string; info: WireContractInfo } | undefined> => {
+  /**
+   * 一個指數的商品資料：查不到、回的不是問的那個代號回 undefined（記在 warnings，那一檔跳過）；其他錯誤和股票一樣整份算失敗
+   * （核心過一陣子再查；只跳過的話，那一天就沒有指數了；第 1 輪審查第 2 點）。
+   */
+  const loadIndex = async (entry: IndexEntry): Promise<{ code: string; info: WireContractInfo } | { failure: { ok: false; error: AdapterError } } | undefined> => {
     const code = indexCode(entry);
     const result = await client.get<WireContractInfo>(`/api/v1/data/contracts/${code}/info`, { security_type: 'IND', region: 'TW', exchange: entry.exchange });
     if (result.ok) {
@@ -261,8 +265,10 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       note([{ code: 'index.info-mismatch', message: '' }]);
       return undefined;
     }
-    note([{ code: adapterError(result.error).error.code === 'unknownInstrument' ? 'index.missing' : 'index.info-failed', message: '' }]);
-    return undefined;
+    const mapped = adapterError(result.error);
+    if (mapped.error.code === 'unknownInstrument') { note([{ code: 'index.missing', message: '' }]); return undefined; }
+    note([{ code: 'index.info-failed', message: '' }]);
+    return { failure: mapped.error.code === 'rateLimited' ? fail('disconnected', 'index info rate limited') : withStep('index info', mapped) };
   };
   /** 同時好幾個呼叫只讀一次。 */
   const load = () => {

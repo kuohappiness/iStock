@@ -99,16 +99,19 @@ test('股票的清單是空的（shioaji 還在下載）：不查指數，回「
   assert.ok(!fake.requests.some((r) => r.query?.['security_type'] === 'IND'), '沒有查指數');
 });
 
-test('指數的商品資料出錯（不是查不到）：跳過指數、記警告，股票的清單照回', async (t) => {
+test('指數的商品資料出錯（不是查不到）：和股票一樣整份算失敗，核心過一陣子再查（頻率限制回「還沒連上」）；好了之後指數照有', async (t) => {
   const { fake, adapter } = await setup(t);
   fake.indexes = { ...fake.indexes!, infoStatus: 503 };
-  const list = await adapter.instruments();
-  assert.ok(list.ok, '指數出錯不讓整份失敗');
-  assert.equal(list.value.instruments.filter((i) => i.kind !== 'index').length, 12);
-  assert.ok(!list.value.instruments.some((i) => i.kind === 'index'));
-  assert.equal(adapter.warnings.get('index.info-failed'), 2, '加權、櫃買各一次');
+  const failed = await adapter.instruments();
+  assert.ok(!failed.ok, '只跳過的話那一天就沒有指數');
+  assert.equal(adapter.warnings.get('index.info-failed'), 1, '第一檔出錯就停');
   fake.indexes = { ...fake.indexes!, infoStatus: 429 };
-  assert.ok((await adapter.instruments()).ok, '頻率限制也一樣');
+  const limited = await adapter.instruments();
+  assert.ok(!limited.ok && limited.error.code === 'disconnected', '頻率限制不回「超過限制」（那會停掉當天的查詢）');
+  const { infoStatus: _drop, ...rest } = fake.indexes!;
+  fake.indexes = rest;
+  const list = await adapter.instruments();
+  assert.ok(list.ok && list.value.instruments.some((i) => i.instrument === TAIEX));
 });
 
 test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量與成交金額 💡 待驗先不帶）；tick_stk、bidask_stk 代號是指數的不收；退訂之後 liveIndexes 歸零', async (t) => {
@@ -176,8 +179,8 @@ test('快照：指數另外一批（IND）、換成加權的標準代號；指�
   const only = await adapter.snapshots([TAIEX]);
   assert.ok(!only.ok);
   // 只問指數、來源回 0 列：也回錯誤，不回空的（空的會被當成流量用完；第 1 輪審查第 6 點）
-  fake.indexes!.snapshotsStatus = undefined;
-  fake.indexes!.snapshots = [];
+  const { snapshotsStatus: _drop, ...rest } = fake.indexes!;
+  fake.indexes = { ...rest, snapshots: [] };
   const none = await adapter.snapshots([TAIEX]);
   assert.ok(!none.ok && none.error.code === 'disconnected');
 });
