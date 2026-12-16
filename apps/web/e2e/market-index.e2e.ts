@@ -96,10 +96,13 @@ test('電腦：停在指數重新整理，五檔、分價照樣藏', async () =>
 test('電腦：1440 寬預設的欄不左右捲；頂端那一格的焦點框往內畫（整圈看得到）', async () => {
   const over = await page.locator('[data-panel="watchlist"] .wl-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
   assert.ok(over <= 0, `自選股沒有左右捲（多 ${over} px）`);
-  // 用鍵盤走過去（:focus-visible 只在鍵盤移動時算）：iStock 的連結後面就是頂端的加權
+  // 用鍵盤走過去（:focus-visible 只在鍵盤移動時算）：從 iStock 的連結按 Tab，最多 5 下走到頂端的加權
+  await page.bringToFront();
+  // 上一個測試重新整理過：頂端的加權收到第一筆才出現，出現前按 Tab 會跳過它
+  await top().waitFor({ state: 'visible', timeout: 15_000 });
   await page.locator('.desk-top .brand').focus();
-  await page.keyboard.press('Tab');
-  assert.equal(await top().evaluate((el) => el === document.activeElement && el.matches(':focus-visible')), true, '焦點在頂端的加權');
+  for (let i = 0; i < 5 && !(await top().evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
+  assert.equal(await top().evaluate((el) => el === document.activeElement && el.matches(':focus-visible')), true, `焦點在頂端的加權（現在在 ${await page.evaluate(() => document.activeElement?.className ?? '')}）`);
   const offset = await top().evaluate((el) => getComputedStyle(el).outlineOffset);
   assert.equal(offset, '-2px');
 });
