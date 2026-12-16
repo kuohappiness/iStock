@@ -1,6 +1,6 @@
 // 代號搜尋（docs/tasks/first-release-batch1.md 3a）：不碰 DOM、不碰網路的部分，Node 的測試直接跑（apps/web/tests/search.test.ts）。
 // - 搜的是裝置上已經有的商品清單（/api/instruments），不另外問伺服器。
-// - 比對順序：代號完全相同 > 代號開頭相同 > 名稱開頭相同 > 名稱包含；同一級照股票、ETF、其他排，再照代號（短的在前）。
+// - 比對順序：代號完全相同 > 代號開頭相同 > 名稱開頭相同 > 名稱包含；代號也比標準代號冒號後面那段（指數畫面上是 TAIEX、打 IX0001 也找得到）；同一級照股票、ETF、其他排，再照代號（短的在前）。
 // - 全形英數轉半形、大小寫不分（NFKC 再轉大寫）。
 // - 最近選過的 10 檔存在裝置上（localStorage；撤銷配對時跟著 istock. 開頭的一起清掉）。
 import type { InstrumentId, InstrumentInfo } from '@istock/sdk';
@@ -14,7 +14,7 @@ export const RECENT_KEY = 'istock.search.recent'; // leak-ok: localStorage 的�
 /** 全形英數與空白轉半形、轉大寫、去掉前後空白。 */
 export const normalize = (text: string): string => text.normalize('NFKC').toUpperCase().trim();
 
-interface Entry { info: InstrumentInfo; symbol: string; name: string; kind: number }
+interface Entry { info: InstrumentInfo; symbol: string; code: string; name: string; kind: number }
 
 export interface SearchIndex { readonly entries: readonly Entry[] }
 
@@ -22,7 +22,7 @@ const kindRank = (kind: string): number => (kind === 'stock' ? 0 : kind === 'etf
 
 /** 商品清單換了才重建（3,000 檔一次約幾毫秒）；每打一個字只掃一遍。 */
 export function buildIndex(list: readonly InstrumentInfo[]): SearchIndex {
-  return { entries: list.map((info) => ({ info, symbol: normalize(info.symbol), name: normalize(info.name), kind: kindRank(info.kind) })) };
+  return { entries: list.map((info) => ({ info, symbol: normalize(info.symbol), code: normalize(info.instrument.slice(info.instrument.indexOf(':') + 1)), name: normalize(info.name), kind: kindRank(info.kind) })) };
 }
 
 /** 打的字比對商品清單，最多 limit 筆。沒打字（或只有空白）回空的。 */
@@ -31,7 +31,7 @@ export function search(index: SearchIndex, query: string, limit = SEARCH_LIMIT):
   if (!q) return [];
   const hits: { entry: Entry; tier: number }[] = [];
   for (const entry of index.entries) {
-    const tier = entry.symbol === q ? 0 : entry.symbol.startsWith(q) ? 1 : entry.name.startsWith(q) ? 2 : entry.name.includes(q) ? 3 : -1;
+    const tier = entry.symbol === q || entry.code === q ? 0 : entry.symbol.startsWith(q) || entry.code.startsWith(q) ? 1 : entry.name.startsWith(q) ? 2 : entry.name.includes(q) ? 3 : -1;
     if (tier >= 0) hits.push({ entry, tier });
   }
   hits.sort((a, b) => a.tier - b.tier || a.entry.kind - b.entry.kind || a.entry.symbol.length - b.entry.symbol.length

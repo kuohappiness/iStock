@@ -44,8 +44,11 @@ test('6-1 對假的 shioaji：商品資料、快照、歷史 1 分 K 換回來�
   const { fake, adapter } = await setup(t);
   const list = await adapter.instruments();
   assert.ok(list.ok);
-  const sim = await fake.sim.instruments();
-  assert.ok(sim.ok);
+  const all = await fake.sim.instruments();
+  assert.ok(all.ok);
+  // 模擬指數不在股票的清單裡（假的 shioaji 沒設 indexes 時指數查不到、跳過）。
+  const stockIds = new Set(all.value.instruments.filter((i) => i.kind !== 'index').map((i) => i.instrument));
+  const sim = { ok: true, value: { instruments: all.value.instruments.filter((i) => stockIds.has(i.instrument)), days: all.value.days.filter((d) => stockIds.has(d.instrument)) } } as const;
   assert.equal(list.value.instruments.length, sim.value.instruments.length);
   assert.deepEqual(list.value.days.map((d) => d.referencePrice), sim.value.days.map((d) => d.referencePrice));
   assert.ok(list.value.instruments.some((i) => i.venue === 'TPEX') && list.value.instruments.some((i) => i.venue === 'TWSE'), '上市、上櫃都有');
@@ -72,7 +75,7 @@ test('6-1 對假的 shioaji：商品資料、快照、歷史 1 分 K 換回來�
   assert.ok(bars.value.length > 0);
   for (const b of bars.value) checkData(b);
   assert.deepEqual(bars.value.map((b) => [b.start, b.open, b.high, b.low, b.close, b.volume]), simBars.value.map((b) => [b.start, b.open, b.high, b.low, b.close, b.volume]));
-  assert.deepEqual([...adapter.warnings], [], '沒有換算的警告');
+  assert.deepEqual([...adapter.warnings].filter(([code]) => code !== 'index.missing'), [], '沒有換算的警告');
 });
 
 test('換日審查第 5 點：shioaji 的商品資料還是前一天的（參考價、日期都是前一天）：今天有成交的快照用成交價減漲跌反推今天的參考價，不帶前一天的', async (t) => {
@@ -89,7 +92,8 @@ test('換日審查第 5 點：shioaji 的商品資料還是前一天的（參考
   fake.advance(at('11:00:00'));
   const today = await real();
   assert.ok(today.ok);
-  const ids = today.value.instruments.map((i) => i.instrument);
+  // 模擬指數不在股票的清單裡（沒設 indexes，轉接器查不到它）。
+  const ids = today.value.instruments.filter((i) => i.kind !== 'index').map((i) => i.instrument);
   const snaps = await adapter.snapshots(ids.map((id) => sinopacId(fake, id)));
   assert.ok(snaps.ok);
   const traded = snaps.value.filter((s) => s.last !== undefined && s.tradingDay === DAY);
@@ -548,7 +552,7 @@ test('真的格式（第 8 段握手）：清單只有代號、名稱與參考�
   assert.ok(list.ok);
   assert.equal(list.value.instruments.length, 12, '興櫃的那一檔沒有放進來');
   assert.ok(list.value.instruments.every((i) => i.name && i.name !== i.symbol), '名稱從商品資料來');
-  const infoCalls = fake.requests.filter((r) => r.path.endsWith('/info')).length;
+  const infoCalls = fake.requests.filter((r) => r.path.endsWith('/info') && r.query?.['security_type'] === 'STK').length;
   assert.equal(infoCalls, 12);
   fake.failNext('/api/v1/data/contracts/{code}/info', 404, 'CONTRACT_NOT_FOUND');
   const missing = await adapter.instruments();

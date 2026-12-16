@@ -395,10 +395,12 @@ export class DataCenter implements DeviceData {
     this.#info.clear();
     this.#bySymbol.clear();
     this.#instrumentList = res.instruments;
+    // 打的字先比畫面上的代號，再比代碼冒號後面那段（指數畫面上是 TAIEX，打 IX0001 也認得；撞到別檔的代號時以代號為準）
     for (const info of res.instruments) {
       this.#info.set(info.instrument, info);
-      this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
+      this.#bySymbol.set(info.instrument.slice(info.instrument.indexOf(':') + 1).toUpperCase(), info.instrument);
     }
+    for (const info of res.instruments) this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
     // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
     this.#schedule();
@@ -1227,7 +1229,7 @@ export class DataCenter implements DeviceData {
     return r;
   }
 
-  /** 使用者打的代號（或完整的代碼）換成商品代碼。 */
+  /** 使用者打的代號（畫面上的代號、代碼冒號後面那段或完整的代碼）換成商品代碼。 */
   resolve(text: string): InstrumentId | undefined {
     const t = text.trim();
     if (this.#info.has(t)) return t;

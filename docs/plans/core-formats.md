@@ -48,7 +48,8 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 - 加上市場的原因：之後接其他國家的市場時，同一串代號可能代表不同的東西；模擬行情放在自己的 `SIM` 市場，假資料永遠不會被當成真的股票。
 - 興櫃與其他市場，做那個模組時在表上加一列，核心不用改。
 - 💬 指數的代號兩家不一樣：永豐的加權指數是 `001` 這種，富果與 Nova 是 `IX0001` 這種。草案先定「指數也是商品，`kind` 是 `index`」，用哪一套代號等接上兩家時再定。
-  → [D-011](../decisions/D-011.md)（2026-12-15）：用和行情來源無關的一套（💡 `IX` 開頭，加權 `TWSE:IX0001`），轉接器各自對照；櫃買的代號在[大盤指數的規格](../tasks/market-index.md)第 0 段查證後寫進這裡。
+  → [D-011](../decisions/D-011.md)（2026-12-15）：用和行情來源無關的一套（💡 `IX` 開頭，加權 `TWSE:IX0001`），轉接器各自對照；櫃買是 `TPEX:IX0043`（[大盤指數的規格](../tasks/market-index.md)第 0 段查證：永豐的代號也是 `IX0001`、`IX0043`）。
+  指數的 `kind` 是 `index`、`tickRule` 是 `tw-index`（一律 0.01 點）、`lotSize` 是 1，當日資料只有參考價（昨收），沒有漲跌停；成交金額放 `turnover`／`cumTurnover`（元）。`symbol` 是畫面上的代號，指數用好記的英文代號（加權 `TAIEX`、櫃買 `TPEX`，使用者 2026-12-16 選的），和商品代碼冒號後面那段不一樣。模擬行情有一檔 `SIM:IX0001`（模擬加權，`symbol` 是 `TAIEX`）。
 
 ### 1.2 價格用整數
 
@@ -124,14 +125,14 @@ D-004 定的寫法（細節見第 6 節）：前後端都用 TypeScript，伺服
 
 | 欄位 | 型別 | 必填 | 意思與單位 | 永豐 | Nova |
 |---|---|---|---|---|---|
-| `symbol` | 文字 | 是 | 交易所的代號 | `code` | `symbol` |
+| `symbol` | 文字 | 是 | 交易所的代號（指數是畫面上的英文代號，見 1.1） | `code` | `symbol` |
 | `venue` | 文字 | 是 | 市場代碼（1.1） | `exchange`：`TSE` 轉 `TWSE`、`OTC` 轉 `TPEX` | `market`：`TSE` 轉 `TWSE`、`OTC` 轉 `TPEX` |
 | `name` | 文字 | 是 | 名稱 | `name` | `name` |
 | `kind` | 列舉 | 是 | `stock`、`etf`、`warrant`、`index`、`future`、`option`、`other` | 由 `security_type` 加 `category` 判斷，對照表待做 | 由 `securityType` 判斷，對照表待做 |
 | `currency` | 文字 | 是 | ISO 4217 的幣別代碼 | `currency` | `tradingCurrency` |
 | `priceDecimals` | 整數 | 是 | 價格的小數位數（1.2） | 依市場規則填，台股是 2 | 同左 |
 | `lotSize` | 整數 | 是 | 一張幾股（1.3） | `unit` | `boardLot` |
-| `tickRule` | 文字 | 是 | 升降單位規則的名稱，例如 `tw-stock`（上市櫃股票）、`tw-etf`（ETF）；規則本身是核心裡的一張表，骨架照交易所的規定填 | 依 `kind` 填 | 依 `kind` 填 |
+| `tickRule` | 文字 | 是 | 升降單位規則的名稱，例如 `tw-stock`（上市櫃股票）、`tw-etf`（ETF）、`tw-index`（指數）；規則本身是核心裡的一張表，骨架照交易所的規定填 | 依 `kind` 填 | 依 `kind` 填 |
 | `industry` | 文字 | 否 | 產業別代碼 | `category` | `industry` |
 
 ```json

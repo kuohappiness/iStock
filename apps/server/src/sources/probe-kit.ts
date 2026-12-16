@@ -132,7 +132,7 @@ const nextDay = (day: string): string => {
  * notNeeded：訂閱明確被拒（408、409、429 以外的 4xx，或 success 是 false），多半沒訂上；退訂照送（可能是前一次留下的），失敗也不算異常。
  * 408（逾時）、409（可能是已經訂了）、429（限流，前一次留下的分不出來）不算被拒：退訂失敗就照實標成沒退掉（獨立查核第 1 輪 6、第 2 輪 2）。
  */
-export type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean };
+export type CallResult = { ok: boolean; error?: ProbeError; success?: boolean; notNeeded?: boolean; kept?: string };
 const refused = (r: CallResult | undefined) => r !== undefined && !r.ok && (r.success === false || (r.error?.kind === 'http' && r.error.status !== undefined && r.error.status >= 400 && r.error.status < 500 && ![408, 409, 429].includes(r.error.status)));
 
 /** 一筆訂閱：label 是結果裡的名稱（我們自己定的字），body 照原樣送給訂閱與退訂。 */
@@ -186,6 +186,8 @@ const callResult = (got: Got<unknown>): CallResult => {
 export async function probeQuotes(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
   subs: readonly QuoteSub[], codes: ReadonlyMap<string, string>, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
+  /** 退訂前逐筆再問一次：回字串就不退那一筆（例如試讀期間轉接器也訂了同一檔，退了會把它的一起退掉），記成 kept 與這個原因。 */
+  keep?: (sub: QuoteSub) => string | undefined,
 ): Promise<StreamSummary> {
   const events = new Map<string, number>();
   const fields = new Map<string, string[]>();
@@ -235,6 +237,8 @@ export async function probeQuotes(
   } finally {
     tap(undefined);
     for (const sub of subs) {
+      const kept = keep?.(sub);
+      if (kept) { out.unsubscribed[sub.label] = { ok: false, kept }; continue; }
       let result = await call('/api/v1/stream/unsubscribe', sub);
       if (!result.ok) result = await call('/api/v1/stream/unsubscribe', sub);
       out.unsubscribed[sub.label] = refused(out.subscribed[sub.label]) ? { ...result, notNeeded: true } : result;

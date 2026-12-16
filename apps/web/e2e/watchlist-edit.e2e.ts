@@ -180,6 +180,17 @@ test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999�
   await deskDone(dwl());
 });
 
+test('大盤指數第 1 段：輸入框打畫面上的代號 TAIEX 或代碼後面那段 IX0001 都認得是同一檔（模擬加權），只算一次；不送出', async () => {
+  const { page } = desk;
+  const input = dwl().locator('.wl-add input');
+  await deskEdit(page, dwl());
+  await input.fill('ix0001 TAIEX');
+  assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 1 檔');
+  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '加入 1 檔');
+  await input.fill('');
+  await deskDone(dwl());
+});
+
 test('WL-1-5 電腦：Ctrl 點選、Shift 點選、Delete、右鍵選單各一次，結果和手機同樣的操作一樣', async () => {
   const { page } = desk;
   await until(() => ids(dwl()), (v) => same(v, S('A001', 'A004', 'A006', 'A020', 'A021')), '電腦看到 5 檔');

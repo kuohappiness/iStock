@@ -11,10 +11,13 @@ export interface SimInstrument {
   /** 從 1 起的序號。 */
   index: number;
   id: InstrumentId;
+  /** 代號（也是亂數的種子之一）。 */
   symbol: string;
+  /** 給人看的代號：指數用通用的英文代號（和永豐轉接器的 INDEXES 一樣）；沒寫就是 symbol。 */
+  label?: string;
   name: string;
-  kind: 'stock' | 'etf';
-  tickRuleName: 'tw-stock' | 'tw-etf';
+  kind: 'stock' | 'etf' | 'index';
+  tickRuleName: 'tw-stock' | 'tw-etf' | 'tw-index';
   rule: TickRule;
   /** 2024-01-01 的參考價。 */
   basePrice: number;
@@ -77,6 +80,17 @@ export function buildUniverse(seed: number, count: number): SimInstrument[] {
     });
   }
   return out;
+}
+
+/**
+ * 模擬指數（大盤指數第 1 段，D-011）：排在股票後面，代號 IX 開頭（和真的指數同一套寫法，但在 SIM 市場）。
+ * 💡 2 萬點上下（5 位數，畫面的成交欄放寬看得到），一天約 ±3%；沒有五檔、沒有試撮、沒有除權息、沒有漲停鎖住與延後收盤。
+ * 股票的亂數照代號取，加在後面不改股票的任何一筆。
+ */
+export function buildIndexes(seed: number, after: number): SimInstrument[] {
+  const symbol = 'IX0001';
+  const r = rngFor(seed, symbol, 'base');
+  return [{ index: after + 1, id: `SIM:${symbol}`, symbol, label: 'TAIEX', name: '模擬加權', kind: 'index', tickRuleName: 'tw-index', rule: tickRule('tw-index'), basePrice: r.range(1_800_000, 2_400_000), thin: false }];
 }
 
 // ── 交易日：星期一到五，扣掉設定的休市日（docs/tasks/skeleton.md 第 3 段 3-12）──────────────────

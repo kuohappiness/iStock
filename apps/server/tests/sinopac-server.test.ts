@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FINLAB_SECRETS } from '@istock/adapter-finlab';
-import { sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, sinopacPlatform, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { ShioajiPin, SinopacPlatform } from '@istock/adapter-sinopac';
 import type { MarketData } from '@istock/sdk';
 import { sha256 } from '../../../adapters/sinopac/src/binary.ts';
@@ -300,8 +300,8 @@ type IndexProbe = {
   kbarsRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   subscribeRequest: { ok: boolean; path: boolean; extra: string[]; params: string[] };
   quoteTypes: { ok: boolean; values: string[] };
-  otherStream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; matched: number };
-  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
+  otherStream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean; kept?: string }>; matched: number };
+  stream: { skipped?: string; subscribed: Record<string, { ok: boolean; success?: boolean; error?: unknown }>; unsubscribed: Record<string, { ok: boolean; notNeeded?: boolean; kept?: string }>; events: Record<string, number>; fields: Record<string, string[]>; flags: Record<string, Record<string, { count: number; volume: boolean; amount: boolean; simtrade: boolean; volumeNonZero: boolean; amountNonZero: boolean; simtradeTrue: number }>>; matched: number; byKey: Record<string, unknown> };
 };
 const indexList = () => [
   { code: '001', exchange: 'TSE', region: 'TW', security_type: 'IND', target_code: null },
@@ -380,7 +380,7 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   const text = JSON.stringify(got);
   for (const x of ['23456', '234.56', '98765', '87654321', '12.5', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
   const entry = lines.find((l) => l.event === 'sinopac.index-probe');
-  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'otherEvents', 'otherMatched', 'otherSubscribed', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
+  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'kept', 'matched', 'otherEvents', 'otherMatched', 'otherSubscribed', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
   assert.ok(Object.values(entry?.fields ?? {}).every((v) => typeof v === 'boolean' || typeof v === 'number'));
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 301 })), /秒數/);
@@ -406,6 +406,40 @@ test('大盤指數第 0 段：index-probe 金鑰收不到指數時照官方套�
   got = await commands['index-probe']!({}) as IndexProbe;
   assert.equal(fake.requests.filter((r) => r.path === '/api/v1/stream/subscribe').length, before, '沒有送訂閱');
   assert.deepEqual([got.mode, got.stream.skipped, got.otherStream.skipped], ['mismatch', '轉接器的模式是 mismatch', '轉接器的模式是 mismatch']);
+  assert.deepEqual(fake.violations, []);
+});
+
+test('大盤指數第 1 段：伺服器包的轉接器轉交 liveKinds；轉接器訂著指數時，index-probe 不自己訂退（不然試讀結束會把核心訂的一起退掉）', async (t) => {
+  const { fake, server, commands, adapter: wrapped } = await setup(t);
+  fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
+  const adapter = server.source!.adapter;
+  assert.ok((await adapter.instruments()).ok);
+  // 核心拿到的是伺服器包過的轉接器：要轉交 liveKinds，核心才不去訂指數的五檔（第 1 輪審查第 1 點）
+  assert.deepEqual(wrapped.liveKinds?.(INDEXES[0]!.instrument), ['trade']);
+  assert.equal(wrapped.liveKinds?.(['TWSE', 'A001'].join(':')), undefined);
+  assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'));
+  const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
+  assert.equal(got.stream.skipped, '轉接器正在訂指數');
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
+  assert.deepEqual(fake.violations, []);
+});
+
+test('大盤指數第 1 段第 2 輪審查 N4：試讀期間轉接器才訂了加權，試讀結束只留轉接器訂著的那一筆（加權的 Quote），自己多訂的（Tick、櫃買）照退', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
+  const adapter = server.source!.adapter;
+  assert.ok((await adapter.instruments()).ok);
+  const probe = commands['index-probe']!({ seconds: 1 }) as Promise<IndexProbe>;
+  await until(() => fake.indexSubscribed.has('IX0001|tick'), 10_000);
+  assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
+  const got = await probe;
+  assert.equal(got.stream.skipped, undefined, '開始時轉接器還沒訂');
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
+  assert.ok(!fake.indexSubscribed.has('IX0001|tick'), '試讀自己多訂的照退');
+  assert.ok(!fake.indexSubscribed.has('IX0043|quote'), '轉接器沒訂的櫃買照退（第 3 輪審查）');
+  const kept = [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].filter((r) => r.kept !== undefined);
+  assert.equal(kept.length, 1);
   assert.deepEqual(fake.violations, []);
 });
 

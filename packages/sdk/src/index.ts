@@ -80,6 +80,11 @@ export interface Adapter {
    */
   subscribe(instrument: InstrumentId, kind: LiveKind): Promise<AdapterResult<void>>;
   unsubscribe(instrument: InstrumentId, kind: LiveKind): Promise<void>;
+  /**
+   * 選用：這一檔有哪幾種即時資料（例如指數沒有五檔，只回 ['trade']；D-011）。核心只訂回傳裡有的，不問的種類不佔額度、也不重試。
+   * 沒寫、或這一檔還不認得（回 undefined）的，當成成交與五檔都有。要很快（核心每次重分額度都會問每一檔）。
+   */
+  liveKinds?(instrument: InstrumentId): readonly LiveKind[] | undefined;
   /** 商品清單與當日資料（instrument.list）。 */
   instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>>;
   /** 快照：不給代號就是全市場（snapshot.market）。 */

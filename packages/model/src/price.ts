@@ -12,6 +12,7 @@ export interface TickRule { name: string; decimals: number; bands: readonly Band
  * - tw-stock（股票）：未滿 10 元 0.01、10～50 元 0.05、50～100 元 0.1、100～500 元 0.5、500～1000 元 1、1000 元以上 5。
  *   證交所董事會通過把 1000 元以上改成 1 元，待主管機關核定（2026 年的報導寫預計 2027 年 7 月）：生效時改這張表，交易日之前的照舊表。
  * - tw-etf（ETF、受益證券）：未滿 50 元 0.01、50 元以上 0.05。
+ * - tw-index（指數，D-011）：一律 0.01 點；指數沒有漲跌停，limitPrices 不用在指數上。
  */
 export const TICK_RULES: Readonly<Record<string, TickRule>> = {
   'tw-stock': {
@@ -21,6 +22,10 @@ export const TICK_RULES: Readonly<Record<string, TickRule>> = {
   'tw-etf': {
     name: 'tw-etf', decimals: 2,
     bands: [{ from: 0, tick: 1 }, { from: 5000, tick: 5 }],
+  },
+  'tw-index': {
+    name: 'tw-index', decimals: 2,
+    bands: [{ from: 0, tick: 1 }],
   },
 };
 
