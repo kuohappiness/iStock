@@ -454,7 +454,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
           if (!draft) continue;
           const day = localParts(draft.ts, 'TWSE').day;
           if (day === k.tradingDay) { out.push(draft); continue; }
-          // 商品資料是別天的（一直登入著的 shioaji 💡 沒有自己換、要重新登入，或休市日的表沒排到的休市日）：參考價不能用那一天的。
+          // 商品資料是別天的（換日那一刻 shioaji 還是前一天的、之後會不會自己換 💡 還不知道，或休市日的表沒排到的休市日）：參考價不能用那一天的。
           // 有成交時用成交價減漲跌反推這一天的。反推不出來的標成兩個日子裡早的那一個（核心只收今天的，不會拿去用：商品資料是前一天的、
           // 快照是今天的，標前一天；商品資料是今天的、快照是更早的（開盤前、今天還沒成交），標快照那一天）。
           // 也不整筆丟掉：全部丟掉時回空的，會被當成流量用完、停掉當天的查詢。
