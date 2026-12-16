@@ -1,7 +1,8 @@
 // 網頁 App 的端對端測試：大盤指數第 2 段（畫面，docs/tasks/market-index.md、D-011）。模擬行情的模擬加權 SIM:IX0001（畫面代號 TAIEX）。
 // 電腦：頂端的加權在設定頁打開才有（預設關，使用者 2026-12-16）、點了打開加權、選到指數時五檔分價逐筆的標籤藏起來、
 // 停在指數重新整理照樣藏、換股不退掉頂端加權的即時成交、1440 寬預設的欄不左右捲、窄視窗不蓋到搜尋框、焦點框整圈看得到。
-// 手機：頂端不放加權、自選股列寫 TAIEX、指數的個股頁沒有五檔分價、選著指數時關掉逐筆再換回股票打開，「逐筆」出現。
+// 手機：頂端不放加權、自選股列寫 TAIEX、指數的個股頁沒有五檔分價、選著指數時關掉逐筆再換回股票打開，「逐筆」出現；
+// 商品清單比自選股晚到時代號與藏分頁到了會更正。
 // 測試照順序跑，後面的用前面的狀態。
 // 跑法：pnpm build:web && node --test apps/web/e2e/market-index.e2e.ts
 import { after, before, test } from 'node:test';
@@ -23,7 +24,8 @@ before(async () => {
   server = await startServer({ instruments: 20, startAt: '09:30', extraArgs: ['--clock', 'fast', '--speed', '20'] });
   browser = await launchBrowser();
   ({ context, page, errors } = await pairedPage(browser, server, { viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', colorScheme: 'dark' }));
-  await addToWatchlist(page, [...symbols(3), 'IX0001']);
+  // 先只放股票：頂端的加權要靠自己（keepLive）收即時，不靠自選股或「最近看過」
+  await addToWatchlist(page, symbols(3));
 });
 after(async () => {
   await context?.close();
@@ -44,6 +46,8 @@ async function setting(testid: string, on: boolean): Promise<void> {
 }
 /** 頂端的指數換過一次字（即時成交有進來）。 */
 async function topTicks(): Promise<void> {
+  // 起點要是數字（「—」到第一個數字不算跳）
+  await page.waitForFunction(() => /\d/.test(document.querySelector('.mi-top .mi-last')?.textContent ?? ''), undefined, { timeout: 30_000 });
   const before = await top().locator('.mi-last').textContent();
   await page.waitForFunction((b) => {
     const t = document.querySelector('.mi-top .mi-last')?.textContent;
@@ -51,19 +55,27 @@ async function topTicks(): Promise<void> {
   }, before, { timeout: 30_000 });
 }
 
-test('電腦：頂端的加權預設沒有；設定頁打開才出現、數字會跳，點了打開加權（代號寫 TAIEX）', async () => {
+test('電腦：頂端的加權預設沒有；設定頁打開才出現、數字會跳；加權不在自選股、沒選過時換股照樣即時（keepLive）；點了打開加權（代號寫 TAIEX）', async () => {
   await page.waitForTimeout(1500);
   assert.equal(await top().count(), 0, '預設不顯示');
   await setting('top-index', true);
   await top().waitFor({ state: 'visible', timeout: 15_000 });
   assert.equal(await top().locator('.mi-name').textContent(), '加權');
   await topTicks();
+  // 加權不在自選股裡、也沒選過（不在「最近看過」）：只有 keepLive 讓它即時
+  await pickDesk('SIM:A001');
+  await pickDesk('SIM:A002');
+  await pickDesk('SIM:A003');
+  await topTicks();
+  await topTicks();
+  assert.equal(await top().evaluate((el) => el.classList.contains('stale')), false, '不是快照');
   await top().click();
   await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, INDEX, { timeout: 30_000 });
   assert.equal(await page.locator('[data-panel="kline"][data-link="A"] .kl-code').textContent(), 'TAIEX', '畫面上的代號照商品清單');
 });
 
 test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換回股票再出現', async () => {
+  await addToWatchlist(page, ['IX0001']);
   await setting('show-trades', true);
   await pickDesk('SIM:A001');
   for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
@@ -74,20 +86,11 @@ test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換�
   for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
 });
 
-test('電腦：停在指數重新整理（面板可能比商品清單早到），五檔、分價照樣藏（獨立查核 S2）', async () => {
+test('電腦：停在指數重新整理，五檔、分價照樣藏', async () => {
   await pickDesk(INDEX);
   await page.reload();
   await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, INDEX, { timeout: 30_000 });
   for (const t of ['五檔', '分價']) await deskTab(t).waitFor({ state: 'hidden', timeout: 15_000 });
-});
-
-test('電腦：換股之後頂端的加權照樣即時（keepLive 不跟著換股退訂）', async () => {
-  await top().waitFor({ state: 'visible', timeout: 15_000 });
-  await pickDesk('SIM:A001');
-  await pickDesk('SIM:A002');
-  await pickDesk('SIM:A003');
-  await topTicks();
-  assert.equal(await top().evaluate((el) => el.classList.contains('stale')), false, '不是快照');
 });
 
 test('電腦：1440 寬預設的欄不左右捲；頂端那一格的焦點框往內畫（整圈看得到）', async () => {
@@ -145,8 +148,41 @@ test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁�
     await settingP(true);
     await open('SIM:A001');
     await tab('逐筆').waitFor({ state: 'visible', timeout: 10_000 });
+    assert.equal(await p.locator('.mi-top').count(), 0, '最後也沒有掛上頂端的加權');
     assert.deepEqual(phone.errors, []);
   } finally {
     await phone.context.close();
+  }
+});
+
+test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、五檔分價還在，清單到了改寫 TAIEX、五檔分價藏起來（獨立查核 S2、第 3 輪 M1）', async () => {
+  const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark', baseURL: server.origin });
+  try {
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await ctx.route('**/api/instruments', async (route) => { await held; await route.continue(); });
+    const p = await ctx.newPage();
+    const errs: string[] = [];
+    p.on('pageerror', (e) => errs.push(e.message));
+    await p.goto('/');
+    await p.waitForSelector('#pair-code');
+    const { code } = (await server.admin('pair')) as { code: string };
+    await p.fill('#pair-code', code);
+    await p.click('button[type=submit]');
+    const row = p.locator(`.phone-list tr[data-instrument="${INDEX}"]`);
+    await row.waitFor({ timeout: 30_000 });
+    const codeText = () => row.locator('.wl-code').evaluate((el) => el.firstChild?.textContent);
+    assert.equal(await codeText(), 'IX0001', '清單還沒到：先寫代碼');
+    await row.locator('.wl-c-name').tap();
+    await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+    const tab = (label: string) => p.locator(`.phone-stock .pp-tab[data-tab="${label}"]`);
+    for (const t of ['五檔', '分價']) await tab(t).waitFor({ state: 'visible' });
+    release();
+    for (const t of ['五檔', '分價']) await tab(t).waitFor({ state: 'hidden', timeout: 15_000 });
+    await p.locator('.tabbar [data-tab="list"]').tap();
+    await p.waitForFunction((id) => document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent === 'TAIEX', INDEX, { timeout: 15_000 });
+    assert.deepEqual(errs, []);
+  } finally {
+    await ctx.close();
   }
 });
