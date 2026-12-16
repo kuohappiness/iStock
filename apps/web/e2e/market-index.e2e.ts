@@ -1,0 +1,152 @@
+// 網頁 App 的端對端測試：大盤指數第 2 段（畫面，docs/tasks/market-index.md、D-011）。模擬行情的模擬加權 SIM:IX0001（畫面代號 TAIEX）。
+// 電腦：頂端的加權在設定頁打開才有（預設關，使用者 2026-12-16）、點了打開加權、選到指數時五檔分價逐筆的標籤藏起來、
+// 停在指數重新整理照樣藏、換股不退掉頂端加權的即時成交、1440 寬預設的欄不左右捲、窄視窗不蓋到搜尋框、焦點框整圈看得到。
+// 手機：頂端不放加權、自選股列寫 TAIEX、指數的個股頁沒有五檔分價、選著指數時關掉逐筆再換回股票打開，「逐筆」出現。
+// 測試照順序跑，後面的用前面的狀態。
+// 跑法：pnpm build:web && node --test apps/web/e2e/market-index.e2e.ts
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { devices } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { addToWatchlist, launchBrowser, pairedPage, startServer, symbols } from './harness.ts';
+import type { E2EServer } from './harness.ts';
+
+const INDEX = 'SIM:IX0001';
+let server: E2EServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: string[];
+
+before(async () => {
+  // 時鐘走快：頂端的數字要看得到跳
+  server = await startServer({ instruments: 20, startAt: '09:30', extraArgs: ['--clock', 'fast', '--speed', '20'] });
+  browser = await launchBrowser();
+  ({ context, page, errors } = await pairedPage(browser, server, { viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', colorScheme: 'dark' }));
+  await addToWatchlist(page, [...symbols(3), 'IX0001']);
+});
+after(async () => {
+  await context?.close();
+  await browser?.close();
+  await server?.dispose();
+});
+
+const top = () => page.locator('.mi-top');
+const deskTab = (title: string) => page.locator('.dv-tab', { hasText: title });
+async function pickDesk(id: string): Promise<void> {
+  await page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"] .wl-name`).click();
+  await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, id, { timeout: 30_000 });
+}
+async function setting(testid: string, on: boolean): Promise<void> {
+  await page.goto('/#/settings');
+  await page.getByTestId(testid).setChecked(on);
+  await page.goto('/#/');
+}
+/** 頂端的指數換過一次字（即時成交有進來）。 */
+async function topTicks(): Promise<void> {
+  const before = await top().locator('.mi-last').textContent();
+  await page.waitForFunction((b) => {
+    const t = document.querySelector('.mi-top .mi-last')?.textContent;
+    return !!t && t !== '—' && t !== b;
+  }, before, { timeout: 30_000 });
+}
+
+test('電腦：頂端的加權預設沒有；設定頁打開才出現、數字會跳，點了打開加權（代號寫 TAIEX）', async () => {
+  await page.waitForTimeout(1500);
+  assert.equal(await top().count(), 0, '預設不顯示');
+  await setting('top-index', true);
+  await top().waitFor({ state: 'visible', timeout: 15_000 });
+  assert.equal(await top().locator('.mi-name').textContent(), '加權');
+  await topTicks();
+  await top().click();
+  await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, INDEX, { timeout: 30_000 });
+  assert.equal(await page.locator('[data-panel="kline"][data-link="A"] .kl-code').textContent(), 'TAIEX', '畫面上的代號照商品清單');
+});
+
+test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換回股票再出現', async () => {
+  await setting('show-trades', true);
+  await pickDesk('SIM:A001');
+  for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
+  await pickDesk(INDEX);
+  for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'hidden' });
+  assert.ok(await deskTab('今日走勢').isVisible(), '今日走勢照樣在');
+  await pickDesk('SIM:A002');
+  for (const t of ['五檔', '分價', '逐筆']) await deskTab(t).waitFor({ state: 'visible' });
+});
+
+test('電腦：停在指數重新整理（面板可能比商品清單早到），五檔、分價照樣藏（獨立查核 S2）', async () => {
+  await pickDesk(INDEX);
+  await page.reload();
+  await page.waitForFunction((x) => document.querySelector('[data-panel="kline"][data-link="A"] .kl-chart')?.getAttribute('data-instrument') === x, INDEX, { timeout: 30_000 });
+  for (const t of ['五檔', '分價']) await deskTab(t).waitFor({ state: 'hidden', timeout: 15_000 });
+});
+
+test('電腦：換股之後頂端的加權照樣即時（keepLive 不跟著換股退訂）', async () => {
+  await top().waitFor({ state: 'visible', timeout: 15_000 });
+  await pickDesk('SIM:A001');
+  await pickDesk('SIM:A002');
+  await pickDesk('SIM:A003');
+  await topTicks();
+  assert.equal(await top().evaluate((el) => el.classList.contains('stale')), false, '不是快照');
+});
+
+test('電腦：1440 寬預設的欄不左右捲；頂端那一格的焦點框往內畫（整圈看得到）', async () => {
+  const over = await page.locator('[data-panel="watchlist"] .wl-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
+  assert.ok(over <= 0, `自選股沒有左右捲（多 ${over} px）`);
+  // 用鍵盤走過去（:focus-visible 只在鍵盤移動時算）：iStock 的連結後面就是頂端的加權
+  await page.locator('.desk-top .brand').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await top().evaluate((el) => el === document.activeElement && el.matches(':focus-visible')), true, '焦點在頂端的加權');
+  const offset = await top().evaluate((el) => getComputedStyle(el).outlineOffset);
+  assert.equal(offset, '-2px');
+});
+
+test('電腦：窄視窗時頂端的加權不蓋到搜尋框，先拿掉小走勢', async () => {
+  await setting('top-search', true);
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(300);
+    const slot = (await page.locator('.dt-index').boundingBox())!;
+    const search = (await page.locator('.search-open').boundingBox())!;
+    assert.ok(slot.x + slot.width <= search.x + 0.5, `${width}：頂端那一格在搜尋框左邊`);
+    assert.equal(await page.locator('.mi-spark').isVisible(), false, `${width}：小走勢拿掉了`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.deepEqual(errors, []);
+});
+
+test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁沒有五檔、分價；選著指數時關掉逐筆、換回股票再打開，「逐筆」出現', async () => {
+  const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' });
+  const p = phone.page;
+  try {
+    const tab = (label: string) => p.locator(`.phone-stock .pp-tab[data-tab="${label}"]`);
+    const open = async (id: string) => {
+      if (await p.locator('section.phone-list').isHidden()) await p.locator('.tabbar [data-tab="list"]').tap();
+      await p.locator(`.phone-list tr[data-instrument="${id}"] .wl-c-name`).tap();
+      await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
+    };
+    const settingP = async (on: boolean) => {
+      await p.goto('/#/settings');
+      await p.getByTestId('show-trades').setChecked(on);
+      await p.goto('/#/');
+    };
+    await p.waitForSelector(`.phone-list tr[data-instrument="${INDEX}"]`, { timeout: 30_000 });
+    assert.equal(await p.locator('.mi-top').count(), 0, '手機頂端不放加權');
+    // 代號那一格裡另有藏著的「試撮」小標籤：只讀代號的字
+    assert.equal(await p.locator(`.phone-list tr[data-instrument="${INDEX}"] .wl-code`).evaluate((el) => el.firstChild?.textContent), 'TAIEX');
+    await settingP(true);
+    await open(INDEX);
+    for (const t of ['五檔', '分價', '逐筆']) await tab(t).waitFor({ state: 'hidden' });
+    assert.ok(await tab('提醒').isVisible());
+    // 選著指數時關掉逐筆（獨立查核 S3）
+    await settingP(false);
+    await open('SIM:A001');
+    for (const t of ['五檔', '分價']) await tab(t).waitFor({ state: 'visible' });
+    await settingP(true);
+    await open('SIM:A001');
+    await tab('逐筆').waitFor({ state: 'visible', timeout: 10_000 });
+    assert.deepEqual(phone.errors, []);
+  } finally {
+    await phone.context.close();
+  }
+});
