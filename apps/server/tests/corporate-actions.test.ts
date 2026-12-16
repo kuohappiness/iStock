@@ -132,7 +132,7 @@ test('換日之後、第一個時段（08:45）之前：每一檔有一份只有
   await h.stop();
 });
 
-test('換日時來源的參考價還是前一天的（一直登入著的 shioaji 沒有自己換）：10 分鐘後再查，查到了補上參考價、記除權息、告訴裝置、存起來', async (t) => {
+test('換日時來源的參考價還是前一天的（換日那一刻的 shioaji 是這樣）：10 分鐘後再查，查到了補上參考價、記除權息、告訴裝置、存起來', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM });
   await h.advance(at('13:46:00', PREV_DAY), 5_000_000);
   await h.waitFor(() => h.core.snapshots.get('SIM:A001')?.last === 52800);
