@@ -647,6 +647,7 @@ export function createCore(options: CoreOptions): Core {
   /**
    * 從參考價看出除權息（換日時，載入 instrumentDay 之後）。previous 是換日前記憶體裡的快照（前一天的）。
    * 只比前一個交易日有成交的：參考價和那天的收盤價不一樣才記。前一天沒成交、或不知道前一天有沒有成交的都不記。
+   * 指數不記（沒有除權息；最後一份快照沒刷新到時參考價和留著的收盤對不上，會記成假的事件；大盤指數第 1 段審查第 1 輪）。
    */
   const detectActions = async (day: TradingDay, previous: PreviousSnapshots) => {
     if (!days.length) return;
@@ -658,7 +659,7 @@ export function createCore(options: CoreOptions): Core {
     };
     const found: CorporateAction[] = [];
     for (const d of days) {
-      if (d.tradingDay !== day || !(d.referencePrice > 0)) continue;
+      if (d.tradingDay !== day || !(d.referencePrice > 0) || instruments.get(d.instrument)?.kind === 'index') continue;
       const snapshot = previous.get(d.instrument);
       let prevClose: number | undefined;
       if (snapshot && snapshot.tradingDay === prevDay && snapshot.volume > 0 && snapshot.last !== undefined) {

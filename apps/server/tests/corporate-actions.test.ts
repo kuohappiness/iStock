@@ -91,6 +91,32 @@ test('前一天整天沒成交（冷門股）：參考價和更早的收盤不�
   await h.stop();
 });
 
+test('大盤指數第 1 段審查第 1 輪：指數不推除權息（參考價和前一天收盤對不上也不記，例如前一天最後一份快照沒刷新到）', async (t) => {
+  const index = 'SIM:IX0001';
+  let shifted = 0;
+  const h = await startHarness({
+    dir: tempDir(t), start: at('13:40:00', PREV_DAY), sim: SIM,
+    onAdapter(sim) {
+      const instruments = sim.instruments.bind(sim);
+      sim.instruments = async () => {
+        const r = await instruments();
+        if (!r.ok) return r;
+        return { ok: true, value: { ...r.value, days: r.value.days.map((d) => (d.tradingDay === EVENT_DAY && d.instrument === index ? { ...d, referencePrice: (shifted = d.referencePrice + 100) } : d)) } };
+      };
+    },
+  });
+  await h.advance(at('13:46:00', PREV_DAY), 5_000_000);
+  await h.waitFor(() => h.core.snapshots.get('SIM:A001')?.last === 52800);
+  const before = h.core.snapshots.get(index);
+  assert.ok(before && before.volume > 0 && before.last !== undefined, '前一天指數有成交');
+  await h.advance(at('08:01:00', EVENT_DAY), 60_000_000);
+  await h.waitFor(async () => (await h.storage.loadCorporateActions('SIM:A001')).length > 0);
+  await h.settle();
+  assert.ok(shifted > 0 && shifted !== before.last, '今天的參考價和前一天收盤不一樣');
+  assert.deepEqual(await h.storage.loadCorporateActions(index), []);
+  await h.stop();
+});
+
 test('伺服器剛啟動：看資料庫最後一根日 K，要正好是前一個交易日的才比；更早的不記（不知道中間漏了什麼）', async (t) => {
   const dir = tempDir(t);
   const market = createMarket({ ...DEFAULT_CONFIG, ...SIM });
