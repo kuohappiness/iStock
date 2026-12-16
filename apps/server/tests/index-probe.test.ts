@@ -313,3 +313,20 @@ test('回覆太長：照上限先丟每種事件第一個的欄位與清單的�
   // 沒超過就原樣回、不標 trimmed
   assert.equal(fitReply(full, 10_000_000), full);
 });
+
+test('大盤指數第 1 段審查第 1 輪：退訂前 keep 回了原因（試讀期間轉接器也訂了指數）就不送退訂，每一筆記成不用退與原因；沒回就照退', async () => {
+  const posts: string[] = [];
+  let busy = false;
+  const client = {
+    get: async (path: string) => ({ ok: true, value: path === '/openapi.json' ? {} : { contracts: [] } }) as Reply as never,
+    post: async (path: string) => { posts.push(path); return ({ ok: true, value: path === '/api/v1/data/kbars' ? { datetime: [] } : path === '/api/v1/data/snapshots' ? [] : { success: true } }) as Reply as never; },
+  };
+  let phase = 0;
+  // 第一段推播等的時候轉接器訂了指數；第二段開始前又退了
+  const got = await probeIndexes(client, () => {}, '2026-12-15', 1, async () => { busy = phase++ === 0; }, () => undefined, () => (busy ? '轉接器正在訂指數' : undefined));
+  const count = (path: string) => posts.filter((p) => p === path).length;
+  assert.ok(count('/api/v1/stream/subscribe') > 0);
+  assert.deepEqual(Object.values(got.stream.unsubscribed).map((r) => [r.notNeeded, r.kept]), Object.keys(got.stream.subscribed).map(() => [true, '轉接器正在訂指數']));
+  assert.ok(Object.values(got.otherStream.unsubscribed).every((r) => r.ok && r.kept === undefined), '第二段照退');
+  assert.equal(count('/api/v1/stream/unsubscribe'), Object.keys(got.otherStream.subscribed).length);
+});
