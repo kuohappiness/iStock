@@ -6,7 +6,7 @@
 // - 換世代時，每台裝置佇列裡舊世代還沒送出的資料一律丟掉，接著排一則 reset（第 4 段的協定照這個送）。
 // - 佇列：「狀態」每條資料流只留最新一筆（K 棒照 start：收完的每一根都留著）；逐筆成交（事件）一筆都不丟，
 //   超過上限就把整個佇列清掉、標成溢出，交給呼叫的人斷線（第 4 段：裝置重連後照流水號補拿）。
-// - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它）。
+// - 補拿（第 4 段 4a）：每條逐筆的資料流保留最近的 💡 2,000 筆（replay）；狀態的資料流留最新的一筆（latest，新訂的裝置先拿到它；K 棒是 start 最晚的那一根，見 olderBar）。
 //   換世代時兩者都清掉。
 //   只有裝置訂過的逐筆資料流才保留（裝置訂下去的那一刻開始留）：補拿只給重連的裝置補它訂過的那幾條，沒有裝置訂過的
 //   （只為了自選股、到價提醒向來源訂的成交）留了也沒人拿。訂到 200 檔時全部都留，一筆約 340 位元組、40 萬筆約 140 MB
@@ -62,6 +62,12 @@ export function parseStreamKey(key: string): { type: string; instrument?: string
 const isEvent = (data: MarketData) => data.type === 'trade';
 /** 逐筆成交的資料流（streamKey 的寫法）。 */
 const isEventStream = (stream: string) => stream.startsWith('trade|');
+/**
+ * K 棒的資料流「最新的一筆」是 start 最晚的那一根：歷史 K 換掉前面幾分鐘、晚到的成交改了收完的那一根，都在形成中的那一根之後才推，
+ * 照推的先後留的話，新訂的裝置先拿到舊的那一根，形成中的那一根（還沒寫進資料庫）要等這一檔下一筆成交或收完才看得到。
+ */
+const olderBar = (kept: Delivery | undefined, next: Delivery) => kept !== undefined && kept.generation === next.generation
+  && kept.data.type === 'bar' && next.data.type === 'bar' && next.data.start < kept.data.start;
 
 export interface ConsumerOptions {
   /** 佇列裡最多幾筆逐筆成交；超過就溢出（第 4 段 💡 10,000 筆）。 */
@@ -348,7 +354,7 @@ export function createBus(options: BusOptions = {}): Bus {
           if (expired(ring)) rings.delete(stream);
           else ring.push(delivery);
         }
-      } else {
+      } else if (!olderBar(latestOf.get(stream), delivery)) {
         latestOf.set(stream, delivery);
       }
       for (const consumer of listeners.get(stream) ?? []) consumer.push(delivery);

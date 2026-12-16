@@ -166,6 +166,13 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   bus.publish(bar('SIM:A', 60, false, 1));
   bus.publish(bar('SIM:A', 60, false, 2));
   assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).volume, 2);
+  // K 棒之後才推的較舊那一根（歷史 K 換掉、晚到的成交）不蓋掉最新那一根：新訂的裝置先拿到的要是形成中的那一根，
+  // 它還沒寫進資料庫，重新整理之後只能從這裡拿到（kline-intervals.e2e「疊著拿…行情往前走了」時好時壞的原因）。
+  bus.publish(bar('SIM:A', 120, false, 3));
+  bus.publish(bar('SIM:A', 0, true, 9));
+  assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).start, 120, '較舊的那一根之後才推，最新的還是 start 最晚的那一根');
+  bus.publish(bar('SIM:A', 120, false, 4));
+  assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).volume, 4, '同一根更新了就換成新的');
   bus.renew([stream, 'bar|SIM:A|regular|1m']);
   assert.equal(seqs(bus.replay(stream, generation, 6)), 'reset', '換了世代');
   const fresh = bus.stream(stream)!.generation;
