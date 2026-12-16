@@ -9,7 +9,8 @@
 //   （D-005：清掉行情也不會不見），重開也照樣停著，隔一個交易日才恢復。
 // - 帳在送出之前先存進 userdata.sqlite（ledger）：伺服器重開、被強制結束之後照樣算，服務一直重啟也不會多查。
 // - 每日流量看兩份帳取大的：來源回報的已用（可能晚更新）與自己記的（每次送出時加上估計值）。來源的用量讀不到時，上限照官方最低的一級
-//   （💡 500 MB）算，之後每次要送之前、隔 💡 60 秒以上就再讀一次。
+//   （💡 500 MB）算，之後每次要送之前、隔 💡 60 秒以上就再讀一次。換日時讀一次；之後要因為流量被拒絕時，隔 60 秒以上也先再讀一次、
+//   照新的再判斷（換日那一刻來源回報的可能還是前一天的用量）；自己記的帳已經超過的不讀（讀了也一樣）。
 // - 每次查詢 💡 30 秒沒回就逾時：等它的人拿到失敗（timeout），同樣的請求可以再送。轉接器沒有取消，原本的呼叫照樣跑到底；
 //   晚到的結果丟掉，只看它是不是「超過限制」或該有資料卻是空的（是的話照樣停掉）。流量在送出時就記在帳上，晚到也不會少算。
 // - 讀用量也最多等同樣久：沒回就當成這一次讀不到（照上一次讀到的，或最低一級），晚到的丟掉。查詢的結果不等讀用量（送完在背景讀）：
@@ -345,16 +346,26 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       const generic = request as unknown as QueryRequest<unknown>;
       const promise = (async (): Promise<QueryOutcome<unknown>> => {
         let problem = dailyProblem(generic);
-        const rejected = problem !== undefined && !problem.ok && problem.code === 'dailyBytes';
-        if (usageDue(rejected)) {
+        // 會因為流量被拒絕，而且再讀來源的用量可能改變結果：自己記的帳已經超過預算的，來源回報多少都一樣（用量讀不到時上限是保底的，
+        // 讀到了可能比較大，照樣要讀）。
+        const rejected = problem !== undefined && !problem.ok && problem.code === 'dailyBytes'
+          && !(usage && ledger.bytes + generic.estimateBytes > budgetBytes());
+        if (rejected && usageReading) {
+          // 別的查詢正在讀：等它讀完再判斷，不然同時進來的這一個照舊的用量被拒（例如剛好撞上的商品清單要多等 10 分鐘）。
+          await usageReading;
+          if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
+          problem = dailyProblem(generic);
+        } else if (usageDue(rejected)) {
           // 用量讀不到或會因為流量被拒絕、又隔夠久了：再讀一次。會被拒絕的等讀完再判斷（不然預算用完之後一直拒絕、也一直不會再讀）；
           // 其餘的不等（讀用量卡住時，查詢不跟著慢）。
           if (rejected) {
+            const before = usage?.bytes;
             await readUsage();
             if (stopped) return { ok: false, reason: 'failed', code: 'stopped' };
             problem = dailyProblem(generic);
-            // 基準機的 log 看得出是不是換日那一刻讀到舊的用量（讀到新的就是 allowed: true）
-            options.log?.info('scheduler.usage-recheck', { source: options.source, kind: request.kind, allowed: problem === undefined });
+            // 基準機的 log 看得出換日那一刻讀到的是不是舊的用量：已用的變少、allowed: true 就是來源晚一點才換成新的一天。
+            // 只記已用的，不記上限（上限看得出帳戶的等級）。
+            options.log?.info('scheduler.usage-recheck', { source: options.source, kind: request.kind, usedBefore: before, usedAfter: usage?.bytes, allowed: problem === undefined });
           } else {
             void readUsage();
           }

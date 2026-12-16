@@ -320,7 +320,8 @@ test('3-12 換日那一刻來源回報的流量還是前一天的（收盤後補
   await h.advance(at('08:00:01', '2026-12-02'), 60_000_000);
   await h.settle();
   assert.equal(h.core.tradingDay, '2026-12-02');
-  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false }, '清單被流量擋下');
+  assert.deepEqual(h.core.status().referencesMissing, { tries: 0, gaveUp: false });
+  assert.equal(h.core.status().instrumentsFailure?.code, 'dailyBytes', '清單被流量擋下（換日剛讀過用量，08:00 這一次不會再讀）');
   stale = false;
   await h.advance(at('08:10:30', '2026-12-02'), 10_000_000);
   assert.ok(await h.waitFor(() => h.core.status().referencesMissing === undefined), '重查時重讀流量、拿到今天的參考價');
