@@ -12,7 +12,7 @@
   import LookPreview from './LookPreview.svelte';
   import { setShowTrades, showTrades } from '../trades-pref.ts';
   import { phoneSwitchBar, setPhoneSwitchBar } from '../switch-bar-pref.ts';
-  import { setTopSearch, topSearch } from '../top-prefs.ts';
+  import { setTopIndex, setTopSearch, topIndex, topSearch } from '../top-prefs.ts';
   import { shortcutLabel } from '../palette.ts';
 
   // 手機沒有上方的導覽列（換頁用底部快捷列）：效能紀錄與關於從設定頁的最下面進去。
@@ -21,6 +21,7 @@
   let trades = $state(showTrades());
   let switchBar = $state(phoneSwitchBar());
   let search = $state(topSearch());
+  let topIdx = $state(topIndex());
   let status = $state('檢查中…');
   let message = $state('');
   let busy = $state(false);
@@ -185,7 +186,9 @@
     <section class="settings-top">
       <h2>頂端一行</h2>
       <label><input type="checkbox" data-testid="top-search" checked={search} onchange={(e) => { search = e.currentTarget.checked; setTopSearch(search); }} /> 顯示搜尋框</label>
-      <p class="hint">不顯示時，按 {shortcutLabel()} 照樣打開搜尋。設定只存在這台裝置上。</p>
+      <p class="hint">不顯示時，按 {shortcutLabel()} 照樣打開搜尋。</p>
+      <label><input type="checkbox" data-testid="top-index" checked={topIdx} onchange={(e) => { topIdx = e.currentTarget.checked; setTopIndex(topIdx); }} /> 顯示加權指數</label>
+      <p class="hint">左上角 iStock 旁邊顯示加權指數與今天的小走勢，點了打開加權。設定只存在這台裝置上。</p>
     </section>
   {/if}
   <!-- 效能紀錄與關於從設定頁的最下面進去（手機、電腦一樣；電腦版第 2 段把上方列的連結拿掉） -->

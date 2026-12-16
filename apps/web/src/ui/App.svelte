@@ -23,7 +23,7 @@
   import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
   import { mountWidgets } from '../layout/widgets.ts';
-  import { onTopPrefs, topSearch } from '../top-prefs.ts';
+  import { onTopPrefs, topIndex, topSearch } from '../top-prefs.ts';
   import { onTradesPref, showTrades } from '../trades-pref.ts';
   import type { Palette } from '../palette.ts';
   import type { LoadFailure } from '../load-error.ts';
@@ -35,8 +35,8 @@
   let state: ConnectionState = $state({ device: 'connecting', source: null, market: null });
   let route = $state(location.hash || '#/');
   let board: HTMLDivElement;
-  /** 頂端一行留給模組的位置（topBar：頂端的加權，大盤指數第 2 段）。 */
-  let topSlot: HTMLSpanElement;
+  /** 電腦版頂端一行留給模組的位置（topBar：頂端的加權，大盤指數第 2 段；手機不放，使用者 2026-12-16）。 */
+  let topSlot: HTMLSpanElement | undefined;
   let addPanel: ((type: string, link: string | null) => void) | undefined = $state();
   let resetLayout: (() => void) | undefined = $state();
   /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
@@ -120,15 +120,24 @@
         dispose = layout.dispose;
       });
     }
-    // 頂端一行的位置（topBar）：頂端指數模組放加權；點了打開那一檔的個股頁（連動群組 A，手機換到個股頁；在別的頁面先回看盤）
-    const topWidgets = mountWidgets('topBar', topSlot, {
-      data: center, watchlist: center.watchlist, alerts: center.alerts, layout: phone ? 'phone' : 'desktop',
-      open: (id, input) => {
-        if ((location.hash || '#/') !== '#/') location.hash = '#/';
-        links.select('A', id, input);
-      },
-      keepLive: (id) => center.keepLive(id),
-    });
+    // 電腦版頂端一行的位置（topBar）：頂端指數模組放加權，設定頁打開才放（預設關，使用者 2026-12-16；手機不放：加權加進自選股、
+    // 底部的大盤也看得到，不佔最上面一行）。點了打開那一檔的個股頁（連動群組 A；在別的頁面先回看盤）
+    let topWidgets: { dispose(): void } | undefined;
+    const syncTopWidgets = () => {
+      const want = !phone && !!topSlot && topIndex();
+      if (want === !!topWidgets) return;
+      if (topWidgets) { topWidgets.dispose(); topWidgets = undefined; return; }
+      topWidgets = mountWidgets('topBar', topSlot!, {
+        data: center, watchlist: center.watchlist, alerts: center.alerts, layout: 'desktop',
+        open: (id, input) => {
+          if ((location.hash || '#/') !== '#/') location.hash = '#/';
+          links.select('A', id, input);
+        },
+        keepLive: (id) => center.keepLive(id),
+      });
+    };
+    syncTopWidgets();
+    const offTopPrefs = onTopPrefs(syncTopWidgets);
     // 時間只有電腦版的頂端一行寫（手機不寫：手機本來就看得到時間，使用者 2026-12-14）
     if (!phone) tick();
     const timer = phone ? undefined : setInterval(tick, 1000);
@@ -143,7 +152,7 @@
     });
     if (!phone) toast.element.classList.add('alert-toast-desk');
     document.body.append(toast.element);
-    return () => { closed = true; topWidgets.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
   });
 
   /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */
@@ -173,7 +182,7 @@
 <div class="app" class:app-phone={phone} data-route={route}>
   {#if phone}
   <header class="topbar phone-top">
-    <span class="pt-index" bind:this={topSlot}></span>
+    <span class="pt-index" aria-hidden="true"></span>
     <!-- 看得到的小標籤平常藏著；讀螢幕用的狀態另外一直在（斷線、恢復都念得到） -->
     <span class="pt-status" aria-hidden="true" data-tone={top.tone} data-device={state.device} data-source={state.source ?? 'unknown'}>
       <span class="pt-dot"></span>
