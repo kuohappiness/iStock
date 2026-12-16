@@ -326,6 +326,23 @@ test('DL-1-5 點自選股的另一檔：K 線、今日走勢、五檔、分價�
   await check('SIM:A001');
   await page.locator('[data-panel="stock-alerts"] .sa-item').first().waitFor({ timeout: 10_000 });
   assert.equal(await page.locator('[data-panel="stock-alerts"] .sa-item').count(), 1, '回到 A001 又看到那一則');
+  // 滑鼠移到那一則上：最右邊的狀態換成「刪除」鈕（使用者 2026-12-16）；點一次就刪、不問，底部可以復原
+  const row = page.locator('[data-panel="stock-alerts"] .sa-list > li').first();
+  const del = row.locator('.al-swipe-del');
+  await page.mouse.move(0, 0);
+  assert.equal(await del.count() ? await del.isVisible() : false, false, '滑鼠不在上面時沒有刪除鈕');
+  await row.hover();
+  await del.waitFor({ state: 'visible' });
+  assert.equal(await row.locator('.sa-state').evaluate((e) => getComputedStyle(e).visibility), 'hidden', '狀態那一格讓給刪除鈕');
+  const box = await del.boundingBox(), rowBox = await row.boundingBox();
+  assert.ok(box && rowBox && box.x + box.width > rowBox.x + rowBox.width * 0.75, '刪除鈕在最右邊');
+  await del.click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-panel="stock-alerts"] .sa-item').length === 0);
+  assert.ok(await editor.evaluate((d) => !(d as HTMLDialogElement).open), '點刪除不打開設定視窗');
+  const undo = page.locator('[data-panel="stock-alerts"] .al-undo:not([hidden])');
+  assert.match(await undo.textContent() ?? '', /已刪除 1 條/);
+  await undo.locator('.al-undo-btn').click();
+  await page.locator('[data-panel="stock-alerts"] .sa-item').first().waitFor({ timeout: 10_000 });
 });
 
 test('換股時前一檔晚到的今天 1 分 K 不畫進這一檔的今日走勢（審查 R1-M1：今日走勢等空檔才拿）', { timeout: 90_000 }, async () => {

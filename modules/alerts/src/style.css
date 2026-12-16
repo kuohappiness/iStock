@@ -74,6 +74,11 @@
 .al-swipe-del { position: absolute; top: 50%; right: var(--space-lg); width: 48px; height: 28px; min-height: 0; padding: 0; transform: translateY(-50%); border: none; border-radius: var(--radius-md); background: var(--danger-bg); color: var(--on-danger); font-size: var(--fs-sm); visibility: hidden; }
 /* 只在滑動中、滑開時看得到（停用的列半透明，平常不能從後面透出來） */
 li.al-del-shown > .al-swipe-del { visibility: visible; }
+/* 電腦版：滑鼠移到一列上，最右邊的狀態換成「刪除」鈕（同一個樣子），點一次就刪；編輯（多選）中不出現 */
+@media (hover: hover) {
+  .sa-desktop:not(.al-editing) .sa-list > li:hover > .al-swipe-del { visibility: visible; z-index: 2; }
+  .sa-desktop:not(.al-editing) .sa-list > li:hover .sa-state { visibility: hidden; }
+}
 .al-check { display: none; }
 .al-list-editing > li { display: flex; align-items: center; }
 .al-list-editing > li > .al-check { display: block; flex: none; width: 20px; height: 20px; margin: 0 0 0 var(--space-xl); border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
