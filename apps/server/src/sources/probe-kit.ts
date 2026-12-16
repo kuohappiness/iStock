@@ -186,8 +186,8 @@ const callResult = (got: Got<unknown>): CallResult => {
 export async function probeQuotes(
   client: Pick<ShioajiClient, 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
   subs: readonly QuoteSub[], codes: ReadonlyMap<string, string>, seconds: number, sleep: (ms: number) => Promise<void>, skip?: string,
-  /** 退訂前再問一次：回字串就不退訂（例如試讀期間轉接器也訂了同一檔，退了會把它的一起退掉），每一筆記成 notNeeded 與這個原因。 */
-  keep?: () => string | undefined,
+  /** 退訂前逐筆再問一次：回字串就不退那一筆（例如試讀期間轉接器也訂了同一檔，退了會把它的一起退掉），記成 kept 與這個原因。 */
+  keep?: (sub: QuoteSub) => string | undefined,
 ): Promise<StreamSummary> {
   const events = new Map<string, number>();
   const fields = new Map<string, string[]>();
@@ -236,9 +236,9 @@ export async function probeQuotes(
     if (Object.values(out.subscribed).some((r) => r.ok)) await sleep(seconds * 1000);
   } finally {
     tap(undefined);
-    const kept = keep?.();
     for (const sub of subs) {
-      if (kept) { out.unsubscribed[sub.label] = { ok: false, notNeeded: true, kept }; continue; }
+      const kept = keep?.(sub);
+      if (kept) { out.unsubscribed[sub.label] = { ok: false, kept }; continue; }
       let result = await call('/api/v1/stream/unsubscribe', sub);
       if (!result.ok) result = await call('/api/v1/stream/unsubscribe', sub);
       out.unsubscribed[sub.label] = refused(out.subscribed[sub.label]) ? { ...result, notNeeded: true } : result;

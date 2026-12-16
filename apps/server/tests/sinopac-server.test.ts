@@ -380,7 +380,7 @@ test('大盤指數第 0 段：index-probe 照優先順序挑寫法（加權 IX00
   const text = JSON.stringify(got);
   for (const x of ['23456', '234.56', '98765', '87654321', '12.5', '虛構', ID_LIKE]) assert.ok(!text.includes(x), `不回 ${x}`);
   const entry = lines.find((l) => l.event === 'sinopac.index-probe');
-  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'matched', 'otherEvents', 'otherMatched', 'otherSubscribed', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
+  assert.deepEqual(Object.keys(entry?.fields ?? {}).sort(), ['bars', 'contractsOk', 'events', 'found', 'infoOk', 'kept', 'matched', 'otherEvents', 'otherMatched', 'otherSubscribed', 'rows', 'skipped', 'subscribed', 'unsubscribed']);
   assert.ok(Object.values(entry?.fields ?? {}).every((v) => typeof v === 'boolean' || typeof v === 'number'));
   assert.deepEqual(fake.violations, [], '只送允許清單裡的');
   await assert.rejects(Promise.resolve(commands['index-probe']!({ seconds: 301 })), /秒數/);
@@ -422,6 +422,21 @@ test('大盤指數第 1 段：伺服器包的轉接器轉交 liveKinds；轉接�
   const got = await commands['index-probe']!({ seconds: 1 }) as IndexProbe;
   assert.equal(got.stream.skipped, '轉接器正在訂指數');
   assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
+  assert.deepEqual(fake.violations, []);
+});
+
+test('大盤指數第 1 段第 2 輪審查 N4：試讀期間轉接器才訂了加權，試讀結束只退自己多訂的（Tick），轉接器的 Quote 留著', async (t) => {
+  const { fake, server, commands } = await setup(t);
+  fake.indexes = { contracts: [], info: { IX0001: { code: 'IX0001', exchange: 'TSE', dataset: 'TW/IND', name: '虛構', reference: 123.45, update_date: taipeiDay().replaceAll('-', '/') } } };
+  const adapter = server.source!.adapter;
+  assert.ok((await adapter.instruments()).ok);
+  const probe = commands['index-probe']!({ seconds: 1 }) as Promise<IndexProbe>;
+  await until(() => fake.indexSubscribed.has('IX0001|tick'), 10_000);
+  assert.ok((await adapter.subscribe(INDEXES[0]!.instrument, 'trade')).ok);
+  const got = await probe;
+  assert.equal(got.stream.skipped, undefined, '開始時轉接器還沒訂');
+  assert.ok(fake.indexSubscribed.has('IX0001|quote'), '轉接器訂的還在');
+  assert.ok(!fake.indexSubscribed.has('IX0001|tick'), '試讀自己多訂的照退');
   assert.deepEqual(fake.violations, []);
 });
 

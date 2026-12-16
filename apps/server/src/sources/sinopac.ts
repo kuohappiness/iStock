@@ -30,8 +30,11 @@ import { createInterface } from 'node:readline';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
+import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
+
+/** 轉接器訂的指數代號（index-probe 退訂前看：這幾檔的 Quote 轉接器也可能訂著）。 */
+const INDEX_CODES: ReadonlySet<string> = new Set(INDEXES.map((e) => e.instrument.slice(e.instrument.indexOf(':') + 1)));
 import type { Adapter, Bar, HistoryBarRequest, MarketData } from '@istock/sdk';
 import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
@@ -523,14 +526,17 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
               return mode !== 'ok' ? `轉接器的模式是 ${mode}` : !connected ? '串流沒有連上' : s.adapter.liveIndexes > 0 ? '轉接器正在訂指數' : undefined;
             };
             const got = await probeIndexes(s.client, (listener) => { probeTap = listener; }, taipeiDay(), seconds, (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); }), skip,
-              () => (s.adapter.liveIndexes > 0 ? '轉接器正在訂指數' : undefined));
+              // 退訂前逐筆再問：轉接器只訂指數的 Quote（代號就是標準代號冒號後面那段），只留那幾筆，其他照退（第 2 輪審查 N5）
+              (sub) => (s.adapter.liveIndexes > 0 && sub.body.quote_type === 'Quote' && INDEX_CODES.has(String(sub.body.code)) ? '轉接器正在訂指數' : undefined));
             const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
             host.log.info('sinopac.index-probe', {
               contractsOk: got.contracts.ok, rows: got.contracts.rows, found: Object.keys(got.contracts.found).length,
               infoOk: Object.values(got.info).filter((i) => i.ok).length, bars: Object.values(got.bars).reduce((a, b) => a + b.count, 0),
               // 推播分兩段（清單的寫法、其他寫法）：退訂看兩段都退掉沒有（審查第 2 輪 1）
               subscribed: Object.values(got.stream.subscribed).filter((r) => r.ok).length, otherSubscribed: Object.values(got.otherStream.subscribed).filter((r) => r.ok).length,
-              unsubscribed: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.ok || r.notNeeded),
+              unsubscribed: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].every((r) => r.ok || r.notNeeded || r.kept !== undefined),
+              // 留給轉接器沒退的幾筆（第 2 輪審查 N5）
+              kept: [...Object.values(got.stream.unsubscribed), ...Object.values(got.otherStream.unsubscribed)].filter((r) => r.kept !== undefined).length,
               skipped: got.stream.skipped !== undefined, events: sum(got.stream.events), matched: got.stream.matched,
               otherEvents: sum(got.otherStream.events), otherMatched: got.otherStream.matched,
             });

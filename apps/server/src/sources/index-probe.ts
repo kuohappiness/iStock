@@ -13,6 +13,7 @@ import { diffOpenApi } from '@istock/adapter-sinopac';
 import type { ShioajiClient } from '@istock/adapter-sinopac';
 import { addDays } from '@istock/model';
 import { errorOf, fieldsOf, isName, KNOWN_EXCHANGES, nonZero, pageContracts, probeBarsOf, probeQuotes } from './probe-kit.ts';
+import type { QuoteSub } from './probe-kit.ts';
 import type { BarsSummary, Got, KeyEvent, PagesSummary, ProbeError, SseEvent, StreamSummary } from './probe-kit.ts';
 
 /** 推播看幾秒的上限（管理指令 admin-cli.ts 也照這個數字擋）。 */
@@ -302,13 +303,13 @@ export interface IndexProbe {
 }
 
 /**
- * 整個試讀：商品檔 → 商品資料 → 歷史 K → 比對 → 往前查 → 快照 → 介面說明 → 推播兩段（共 2 × seconds 秒）。skip 在每一段要訂之前才問；keep 在每一段要退訂之前問（回字串就不退：轉接器也訂了同一檔，退了會把它的一起退掉）
+ * 整個試讀：商品檔 → 商品資料 → 歷史 K → 比對 → 往前查 → 快照 → 介面說明 → 推播兩段（共 2 × seconds 秒）。skip 在每一段要訂之前才問；keep 在要退訂之前逐筆問（回字串就不退那一筆：轉接器也訂了同一檔，退了會把它的一起退掉）
  * （前面的查詢要一段時間，串流可能這時才連上或斷掉）；回了原因那一段就不訂，只回原因。
  */
 export async function probeIndexes(
   client: Pick<ShioajiClient, 'get' | 'post'>, tap: (listener: ((event: SseEvent) => void) | undefined) => void,
   today: string, seconds: number, sleep: (ms: number) => Promise<void>, skip: () => string | undefined = () => undefined,
-  keep: () => string | undefined = () => undefined,
+  keep: (sub: QuoteSub) => string | undefined = () => undefined,
 ): Promise<IndexProbe> {
   const contracts = await probeIndexContracts(client);
   const targets = targetsOf(contracts);
