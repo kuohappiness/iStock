@@ -268,8 +268,9 @@ test('外觀預覽：改設定時預覽馬上跟著變（漲跌對調、字級�
         setTimeout(() => { watch.disconnect(); resolve(/flash-/.test(el.className)); }, 4500);
       }));
       assert.equal(flashedAtZero, false, `${name}：拉到 0 就不閃`);
-      // 捲到最下面：預覽還在畫面裡（跟著停在上面）
-      await page.getByTestId('appearance-reset').scrollIntoViewIfNeeded();
+      // 往下捲到外觀的最後一個按鈕剛好露出來：預覽還在畫面裡（跟著停在上面）。不用 scrollIntoViewIfNeeded：它把按鈕捲到正中間，
+      // 外觀下面的設定變長時（頂端一行多了「顯示加權指數」）會捲過外觀這一段的底，預覽跟著這一段離開是對的
+      await page.getByTestId('appearance-reset').evaluate((el) => el.scrollIntoView({ block: 'end' }));
       const box = (await preview.boundingBox())!;
       const viewport = page.viewportSize()!;
       assert.ok(box.y >= 0 && box.y < viewport.height / 2, `${name}：捲到下面預覽還看得到（y=${box.y.toFixed(0)}）`);
