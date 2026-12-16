@@ -171,6 +171,8 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   bus.publish(bar('SIM:A', 120, false, 3));
   bus.publish(bar('SIM:A', 0, true, 9));
   assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).start, 120, '較舊的那一根之後才推，最新的還是 start 最晚的那一根');
+  assert.equal(bus.latest('bar|SIM:A|regular|1m')?.seq, bus.stream('bar|SIM:A|regular|1m')!.seq, '留著的那一根的流水號是目前的（新訂的裝置收到的不比 subscribed 的舊）');
+  assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).seq, bus.stream('bar|SIM:A|regular|1m')!.seq);
   bus.publish(bar('SIM:A', 120, false, 4));
   assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).volume, 4, '同一根更新了就換成新的');
   bus.renew([stream, 'bar|SIM:A|regular|1m']);
@@ -184,6 +186,9 @@ test('4-9 補拿：世代相同、下一筆還留著才補；超出保留範圍�
   assert.deepEqual(seqs(replayed), [1, 2]);
   assert.ok(replayed.ok && replayed.items.every((d) => d.generation === fresh));
   assert.equal(bus.latest('bar|SIM:A|regular|1m'), undefined);
+  // 換了世代：前一個世代 start 較晚的那一根不再擋，新世代較早的那一根就是最新的。
+  bus.publish(bar('SIM:A', 60, false, 5));
+  assert.equal((bus.latest('bar|SIM:A|regular|1m')?.data as Bar).start, 60);
 });
 
 test('退訂：佇列裡那條還沒送的丟掉（別條與控制訊息照樣送、順序不變），之後的資料也不再進來（第 4 段第一輪審查 R1-S10）', () => {

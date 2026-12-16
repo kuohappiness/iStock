@@ -102,7 +102,7 @@ export interface Bus {
    * 否則 ok 是 false（呼叫的人送 reset）。
    */
   replay(stream: string, generation: string, afterSeq: number): Replay;
-  /** 狀態的資料流最新的一筆（這個世代的）。 */
+  /** 狀態的資料流最新的一筆（這個世代的；K 棒是 start 最晚的那一根，流水號是這條資料流目前的流水號）。 */
   latest(stream: string): Delivery | undefined;
   /** 編流水號、送進每台收這條資料流的裝置的佇列；回傳編好號的那一筆。 */
   publish(data: MarketData): Delivery;
@@ -354,8 +354,14 @@ export function createBus(options: BusOptions = {}): Bus {
           if (expired(ring)) rings.delete(stream);
           else ring.push(delivery);
         }
-      } else if (!olderBar(latestOf.get(stream), delivery)) {
-        latestOf.set(stream, delivery);
+      } else {
+        const kept = latestOf.get(stream);
+        // 較舊的那一根之後才推：留著的那一根換一個新的流水號（沒送給任何裝置，只是佔一個號碼），新訂的裝置收到的
+        // 流水號才不會比 subscribed 帶的舊（狀態的流水號只往前）。
+        if (kept && olderBar(kept, delivery)) {
+          s.seq++;
+          latestOf.set(stream, { ...kept, seq: s.seq, data: { ...kept.data, seq: s.seq } });
+        } else latestOf.set(stream, delivery);
       }
       for (const consumer of listeners.get(stream) ?? []) consumer.push(delivery);
       return delivery;
