@@ -55,6 +55,12 @@ interface Setup {
   /** 時間（當地的時、分），預設 15:00。 */
   at?: [number, number];
   autoStart?: boolean;
+  /** 這幾檔是指數（index-history.ts 另外收，這裡不查）。 */
+  indexes?: string[];
+  /** 指數的歷史 K 正在收。 */
+  indexBusy?: { v: boolean };
+  /** 指數的歷史 K 今晚該先輪到它。 */
+  indexFirst?: { v: boolean };
 }
 
 interface Status {
@@ -81,7 +87,7 @@ async function setup(t: TestContext, o: Setup) {
   });
   await scheduler.start();
   const names = o.list ?? [A, B, C];
-  const list = names.map(inst);
+  const list = names.map((id) => (o.indexes?.includes(id) ? { ...inst(id), kind: 'index' } as Instrument : inst(id)));
   const volumes = o.volumes ?? Object.fromEntries(names.map((id, n) => [id, 1000 + n]));
   const snapshots = new Map(list.map((i) => [i.instrument, { tradingDay: o.day, volume: volumes[i.instrument] ?? 0 } as Snapshot]));
   if (o.dailyFrom) await storage.importDailyBars(names.flatMap((id) => weekdays(o.dailyFrom!, addDays(o.day, -1)).map((d) => daily(id, d))));
@@ -100,7 +106,7 @@ async function setup(t: TestContext, o: Setup) {
   } as unknown as CommandHost;
   let tick: (() => void) | undefined;
   const collector = minuteCollector(host, {
-    historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false,
+    historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false, ...(o.indexBusy ? { indexBusy: () => o.indexBusy!.v } : {}), ...(o.indexFirst ? { indexFirst: () => o.indexFirst!.v } : {}),
     setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {},
   });
   t.after(async () => { for (const s of stops) await s(); });
@@ -153,6 +159,35 @@ test('3.4 收盤後存當天全市場：有成交的每一檔查一次，沒成�
   const got = await s.storage.readBars({ instrument: A, interval: '1m', from: localToMicros('TWSE', '2026-12-08'), to: localToMicros('TWSE', '2026-12-09') });
   assert.deepEqual(got.bars.map((b) => b.source), ['sinopac', 'sinopac', 'sinopac'], '伺服器自己合成的被換掉，來源沒有的那一分鐘也刪掉');
   assert.deepEqual(await minuteDirty(s.storage), ['2026-12']);
+});
+
+test('指數不查（index-history.ts 另外收）：當天的成交量最大、有官方日 K 也一樣', async (t) => {
+  const s = await setup(t, { day: '2026-12-08', volumes: { [A]: 9000, [B]: 3000, [C]: 1000 }, indexes: [A], dailyFrom: '2026-11-20' });
+  const st = await s.runOnce();
+  assert.ok(s.requests.length > 0);
+  assert.ok(s.requests.every((r) => r.instrument !== A), s.requests.filter((r) => r.instrument === A).map((r) => `${r.start}～${r.end}`).join(','));
+  assert.equal(st.last.today.requested, 2);
+});
+
+test('指數的歷史 K 正在收時不開始（手動回 indexBusy、自動的等下一次）', async (t) => {
+  const indexBusy = { v: true };
+  const s = await setup(t, { day: '2026-12-08', autoStart: true, indexBusy });
+  assert.deepEqual(await s.collector.commands['minute-run']!({}), { result: 'indexBusy' });
+  await s.collector.commands['minute-auto']!({ on: true });
+  await s.fireTick();
+  assert.equal(s.requests.length, 0);
+  indexBusy.v = false;
+  await s.fireTick();
+  assert.ok(s.requests.length > 0);
+});
+
+test('指數今晚該先輪到它：自動的那一次讓，手動的 minute-run 照跑', async (t) => {
+  const indexFirst = { v: true };
+  const s = await setup(t, { day: '2026-12-08', autoStart: true, indexFirst });
+  await s.collector.commands['minute-auto']!({ on: true });
+  await s.fireTick();
+  assert.equal(s.requests.length, 0);
+  assert.deepEqual(await s.collector.commands['minute-run']!({ max: 1 }), { result: 'started' });
 });
 
 test('3.4 來源的結果少了合成的有成交的那一分鐘：合成的留著、那一天不算有了，下一輪再查', async (t) => {

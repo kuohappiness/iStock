@@ -23,7 +23,7 @@ import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
 import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
 import type { BootState } from './boot.ts';
-import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
+import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -776,10 +776,15 @@ export class DataCenter implements DeviceData {
     }
   }
 
+  /** 今天形成中的日 K；指數的成交只有價格（量 0），有開高低收就算。 */
+  #forming(id: InstrumentId, day: TradingDay): Bar | undefined {
+    return formingDaily(id, day, this.#quote(id), this.#info.get(id)?.kind === 'index');
+  }
+
   #formingChanged(id: InstrumentId): void {
     const listeners = this.#barListeners.get(id);
     if (!listeners?.size || this.#tradingDay === undefined) return;
-    const forming = formingDaily(id, this.#tradingDay, this.#quote(id));
+    const forming = this.#forming(id, this.#tradingDay);
     if (forming) for (const fn of listeners) fn(forming);
   }
 
@@ -1336,7 +1341,7 @@ export class DataCenter implements DeviceData {
       return { bars: buildSeries({ instrument: id, interval, adjusted: false, daily: [], actions: [], minute: memory.bars, today }), origin };
     }
     const { memory, origin } = await this.#loadDaily(id);
-    const daily = withForming(memory.bars, formingDaily(id, today, this.#quote(id)));
+    const daily = withForming(memory.bars, this.#forming(id, today));
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
     const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }, warmup);
     return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), origin };
@@ -1378,7 +1383,7 @@ export class DataCenter implements DeviceData {
     const today = this.#tradingDay;
     const memory = this.#daily.get(id);
     if (!today || !memory) return undefined;
-    const forming = formingDaily(id, today, this.#quote(id));
+    const forming = this.#forming(id, today);
     if (!forming) return undefined;
     return latestPeriodBar({ instrument: id, interval, adjusted, daily: withForming(memory.bars, forming), actions: memory.actions, today });
   }
@@ -1475,16 +1480,28 @@ export class DataCenter implements DeviceData {
     const task = (async () => {
       const cache = this.bypassCache ? undefined : this.#options.cache;
       const stored = await cache?.get(id).catch(() => undefined);
-      if (stored && stored.tradingDay === today) {
+      // 指數的歷史是伺服器收盤後才往前補的（同一個交易日的晚上就有）：存起來的那一份不直接用，每次打開 App 第一次讀時整份重抓（兩檔各兩千多根）。
+      const isIndex = this.#info.get(id)?.kind === 'index';
+      if (stored && stored.tradingDay === today && !isIndex) {
         const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
         this.#daily.set(id, memory);
         return { memory, origin: 'idb' as const };
       }
-      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年）。除權息整份重拿（一檔一年幾筆）。
+      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；指數的歷史會往前長，整份重抓）。除權息整份重拿（一檔一年幾筆）。
       const base = stored ?? (this.bypassCache ? undefined : have);
-      const fromDay = base?.bars.length ? base.bars.at(-1)!.tradingDay : yearsBefore(today, DAILY_FETCH_YEARS);
-      const [res, actions] = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
-      const merged = base?.bars.length ? [...base.bars.filter((b) => b.tradingDay < fromDay), ...res.bars] : res.bars;
+      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, isIndex);
+      // 指數今天存過那一份：💡 10 秒抓不到（連不上、網路半通）就先用它，不存進記憶體（下一次讀再抓一次）。
+      const fallback = stored && stored.tradingDay === today ? stored : undefined;
+      let fetched;
+      try {
+        const signal = fallback ? AbortSignal.timeout(10_000) : undefined;
+        fetched = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay), undefined, signal), api.actions(id)]);
+      } catch (error) {
+        if (!fallback) throw error;
+        return { memory: { bars: fallback.bars, actions: fallback.actions, tradingDay: today }, origin: 'idb' as const };
+      }
+      const [res, actions] = fetched;
+      const merged = [...keep, ...res.bars];
       const memory = { bars: merged, actions: actions.actions, tradingDay: today };
       this.#daily.set(id, memory);
       if (this.#options.cache) {

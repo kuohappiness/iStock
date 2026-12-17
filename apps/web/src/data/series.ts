@@ -87,14 +87,28 @@ export function upsertBar(bars: Bar[], bar: Bar): void {
   else bars.splice(lo, 0, bar);
 }
 
-/** 今天形成中的日 K（由報價組）。沒有成交（量是 0、沒有成交價）就沒有。 */
-export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'close' | 'volume' | 'dataTs' | 'day'> & { cached?: boolean }): Bar | undefined {
+/**
+ * 換了交易日之後，日 K 從哪一天往後抓、手上留哪幾根：平常從手上最後一根那天往後補（那天之前的留著）；手上沒有、或 refetchAll
+ * 的整份重抓 DAILY_FETCH_YEARS 年。refetchAll 給歷史會往前長的商品（指數：伺服器收盤後一晚一晚往前補，docs/tasks/market-index.md
+ * 第 3 段），只往後補的話，補完之前打開過的裝置永遠只看得到當時那一段。
+ */
+export function dailyFetchPlan(base: readonly Bar[] | undefined, today: TradingDay, refetchAll: boolean): { fromDay: TradingDay; keep: Bar[] } {
+  if (refetchAll || !base?.length) return { fromDay: yearsBefore(today, DAILY_FETCH_YEARS), keep: [] };
+  const fromDay = base.at(-1)!.tradingDay;
+  return { fromDay, keep: base.filter((b) => b.tradingDay < fromDay) };
+}
+
+/**
+ * 今天形成中的日 K（由報價組）。沒有成交（量是 0、沒有成交價）就沒有。
+ * priceOnly：成交只有價格、量是 0 的商品（指數），有開高低收就算有成交。
+ */
+export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'close' | 'volume' | 'dataTs' | 'day'> & { cached?: boolean }, priceOnly = false): Bar | undefined {
   // 開 App 先畫的那一份（上次存的）不拿來組今天的 K 棒：等伺服器的快照或成交
-  if (q.cached || q.day !== day || q.close === undefined || q.open === undefined || q.high === undefined || q.low === undefined || !q.volume) return undefined;
+  if (q.cached || q.day !== day || q.close === undefined || q.open === undefined || q.high === undefined || q.low === undefined || (!q.volume && !priceOnly)) return undefined;
   const venue = parseInstrumentId(instrument).venue;
   return {
     type: 'bar', v: 0, source: 'core', instrument, interval: '1d', start: localToMicros(venue, day), tradingDay: day, ts: q.dataTs ?? localToMicros(venue, day),
-    open: q.open, high: q.high, low: q.low, close: q.close, volume: q.volume, final: false,
+    open: q.open, high: q.high, low: q.low, close: q.close, volume: q.volume ?? 0, final: false,
   };
 }
 

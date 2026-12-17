@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bucketStart, localToMicros, mergeBars } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -38,12 +38,26 @@ test('5-6 晚到的成交：改的是同一個 start 的那一根，不是最後
   assert.deepEqual(bars.map((b) => b.close), [99, 100, 150, 102, 103]);
 });
 
+test('換了交易日的日 K：平常從手上最後一根那天往後補；手上沒有或指數（歷史會往前長）整份重抓 10 年', () => {
+  const base = [daily('2026-12-14', 90), daily('2026-12-15', 95), daily('2026-12-16', 96)];
+  const plan = dailyFetchPlan(base, '2026-12-17', false);
+  assert.equal(plan.fromDay, '2026-12-16');
+  assert.deepEqual(plan.keep.map((b) => b.tradingDay), ['2026-12-14', '2026-12-15']);
+  assert.deepEqual(dailyFetchPlan(base, '2026-12-17', true), { fromDay: '2016-12-17', keep: [] });
+  assert.deepEqual(dailyFetchPlan(undefined, '2026-12-17', false), { fromDay: '2016-12-17', keep: [] });
+  assert.deepEqual(dailyFetchPlan([], '2026-12-17', false), { fromDay: '2016-12-17', keep: [] });
+});
+
 test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經有今天的就用伺服器的', () => {
   const quote = { open: 100, high: 110, low: 95, close: 105, volume: 30, day: '2026-12-01', dataTs: localToMicros('SIM', '2026-12-01', 10) };
   const forming = formingDaily(ID, '2026-12-01', quote)!;
   assert.deepEqual([forming.interval, forming.start, forming.open, forming.high, forming.low, forming.close, forming.volume, forming.final],
     ['1d', localToMicros('SIM', '2026-12-01'), 100, 110, 95, 105, 30, false]);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }), undefined);
+  // 指數的成交只有價格（量 0 或還沒有量）：有開高低收就有今天那一根；沒有成交價照樣沒有。
+  assert.deepEqual([formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.close, formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.volume], [105, 0]);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: undefined }, true)?.volume, 0);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0, close: undefined }, true), undefined);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, close: undefined }), undefined);
   // 報價還是昨天的（換日之後、新的一天的快照或成交到之前）：不組今天的（第二輪審查 R2-M2）
   assert.equal(formingDaily(ID, '2026-12-02', quote), undefined);

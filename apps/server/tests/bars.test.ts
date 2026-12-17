@@ -244,12 +244,12 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
 });
 
 /** 合成器加上缺口與補好的紀錄。 */
-function synthWithGaps() {
+function synthWithGaps(priceOnly?: () => boolean) {
   const gaps: { from: number; to: number }[] = [];
   const resolved: { from: number; to: number }[] = [];
   const published: { bar: Bar; change: BarChange }[] = [];
   const s = createBarSynthesizer({
-    priceDecimals: () => 2, graceMicros: 2_000_000,
+    priceDecimals: () => 2, graceMicros: 2_000_000, ...(priceOnly ? { priceOnly } : {}),
     events: { onBar: (bar, change) => published.push({ bar, change }), onLiveBar() {}, onGap: (g) => gaps.push({ from: g.from, to: g.to }), onGapResolved: (g) => resolved.push({ from: g.from, to: g.to }) },
   });
   s.reset(DAY);
@@ -442,6 +442,22 @@ function rng(seed: number) {
   let s = seed >>> 0;
   return (n: number) => { s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return s % n; };
 }
+
+test('指數（成交只有價格、量 0）：歷史 K 少了收過成交的那一分鐘，一樣不算補好', () => {
+  const { s, resolved } = synthWithGaps(() => true);
+  s.liveStarted(ID, t('09:02:30'));
+  s.trade(trade('09:02:40', 10000, 0));
+  s.tick(t('09:03:02'));
+  s.trade(trade('09:03:10', 10010, 0));
+  s.tick(t('09:04:02'));
+  const range = s.readyBackfills(t('09:04:02'))[0]!;
+  assert.deepEqual([range.from, range.to], [t('09:00:00'), t('09:02:00')]);
+  assert.equal(s.applyHistory(range, [historyBar('09:00:00', 9900, 0), historyBar('09:01:00', 9950, 0)]), 2);
+  assert.deepEqual(resolved, [], '09:02 收過成交、歷史 K 還沒有');
+  assert.ok(s.pending(ID));
+  assert.equal(s.applyHistory(range, [historyBar('09:00:00', 9900, 0), historyBar('09:01:00', 9950, 0), historyBar('09:02:00', 10000, 0)]), 3);
+  assert.deepEqual(resolved, [{ from: t('09:00:00'), to: t('09:02:00') }]);
+});
 
 test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
   const { s, resolved, published } = synthWithGaps();

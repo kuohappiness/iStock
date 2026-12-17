@@ -34,6 +34,7 @@ import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { exchangeCommands } from './sources/exchange.ts';
 import { createKbars } from './sources/kbars.ts';
+import { indexHistory } from './sources/index-history.ts';
 import { minuteCollector } from './sources/minute.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 
@@ -172,10 +173,18 @@ async function serve(): Promise<number> {
         historyBars: (request) => server.source?.historyBars(request) ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
         usage: () => server.source?.usage() ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
         exportBusy: () => kbarsRef.busy?.() ?? false,
+        // 指數今晚還有事要做就先讓它（一輪幾分鐘；不然全市場的那一輪用掉預算的九成，指數只剩一點）。
+        indexBusy: () => indexes.busy(),
+        indexFirst: () => indexes.wantsTurn(),
       });
-      const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() });
+      // 指數的歷史 K（docs/tasks/market-index.md 第 3 段）：指數沒有交易所的日 K，另外向來源查 1 分 K 合成；寫 1 分 K，不和匯出、全市場 1 分 K 同時跑（流量的量測與預算）。
+      const indexes = indexHistory(host, {
+        historyBars: (request) => server.source?.historyBars(request) ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
+        otherBusy: () => (kbarsRef.busy?.() ?? false) || minute.busy(),
+      });
+      const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() || indexes.busy() });
       kbarsRef.busy = kbars.busy;
-      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands };
+      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands, ...indexes.commands };
     }, venue: 'TWSE' };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };
