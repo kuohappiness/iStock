@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { barDate, chartDate, infoText, tickLabel } from '../src/info.ts';
+import { barDate, chartDate, infoText, tickLabel, volumeValue } from '../src/info.ts';
 
 const ID = 'TWSE:0000A1';
 const bar = (day: string, hour: number, minute: number, o: number, h: number, l: number, c: number, volume: number): Bar =>
@@ -50,4 +50,18 @@ test('還原 K 的價格是乘上因子的小數：先四捨五入到最小單�
   assert.deepEqual(x.change, { dir: 'up', diff: '0.96', pct: '+0.18%' });
   // 兩個收盤四捨五入後一樣（100.00），沒四捨五入的差是 0.8：寫平盤
   assert.deepEqual(infoText(bar('2026-12-10', 0, 0, 1, 1, 1, 10000.4, 0), bar('2026-12-09', 0, 0, 1, 1, 1, 9999.6, 0), 2, '1d', ID).change, { dir: 'flat', diff: '0.00', pct: '0.00%' });
+});
+
+test('大盤指數（大盤指數第 3 段）：量那一格寫成交金額（億，不帶單位），沒有成交金額寫 —', () => {
+  const b = { ...bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), turnover: 345_678_000_000 };
+  assert.equal(infoText(b, undefined, 2, '1d', ID, true).volume, '3,457');
+  assert.equal(infoText(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), undefined, 2, '1d', ID, true).volume, '—');
+  assert.equal(infoText(b, undefined, 2, '1d', ID).volume, '7', '股票照張');
+});
+
+test('成交量那一格的高度：指數畫成交金額（億），沒有成交金額畫 0；股票畫量', () => {
+  const b = { ...bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), turnover: 345_600_000_000 };
+  assert.equal(volumeValue(b, true), 3456);
+  assert.equal(volumeValue(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), true), 0);
+  assert.equal(volumeValue(b, false), 7_000);
 });

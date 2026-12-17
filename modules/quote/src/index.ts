@@ -3,7 +3,7 @@
 // 標題列留一塊位置（instrumentActions）給別的模組的小元件（自選股的 ☆，自選股第 3 段）：這裡只留位置、換股票時告訴它，不認得它的規則。
 // 標題下面也留一整行（instrumentNote，自選股第 4 段的備註）；沒有模組放東西時那一行是空的、不佔高度。
 // 價格寫進畫面在 requestAnimationFrame 的回呼裡，寫完回報效能紀錄（價格延遲用回呼開始時的 performance.now()）。
-import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, shownSymbol } from '@istock/sdk';
+import { change, formatChange, formatClock, formatLots, formatPct, formatPrice, formatYi, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 
 const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
@@ -46,7 +46,9 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   const high = field('高');
   const low = field('低');
   const ref = field('參考');
-  const volume = field('量（張）');
+  const volumeLabel = el('dt', '', grid);
+  volumeLabel.textContent = '量（張）';
+  const volume = el('dd', 'num', grid);
   const time = field('時間');
   const flags = el('div', 'qt-flags');
 
@@ -98,7 +100,10 @@ const createQuote: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     high.textContent = fmt(q?.high);
     low.textContent = fmt(q?.low);
     ref.textContent = fmt(q?.referencePrice);
-    volume.textContent = formatLots(q?.volume);
+    // 指數寫成交金額（億，大盤指數第 3 段）
+    const label = q?.index ? '金額（億）' : '量（張）';
+    if (volumeLabel.textContent !== label) volumeLabel.textContent = label;
+    volume.textContent = q?.index ? formatYi(q.turnover, false) : formatLots(q?.volume);
     time.textContent = q?.ts === undefined ? '—' : formatClock(q.ts, id, true);
     root.classList.toggle('stale', q !== undefined && !q.live);
     const notes: string[] = [];

@@ -79,3 +79,12 @@ test('手機每列的 K 棒用同一把尺：昨收在正中間，上下到 ±10
   assert.equal(clampY(yOf(s, 12000)), 0);
   assert.equal(clampY(yOf(s, 8000)), ROW_H);
 });
+
+test('照量排序：指數那一格寫成交金額，當成沒有值排在最後（升冪降冪都是）', () => {
+  const q: Record<string, Quote> = {
+    'SIM:A': quote(100, 100, 3_000), 'SIM:IX': { ...quote(100, 100, 9_000_000), turnover: 1e11, index: true }, 'SIM:B': quote(100, 100, 5_000),
+  };
+  const ids = ['SIM:IX', 'SIM:A', 'SIM:B'];
+  assert.deepEqual(sortIds(ids, { key: 'volume', dir: 'desc' }, (id) => q[id]), ['SIM:B', 'SIM:A', 'SIM:IX']);
+  assert.deepEqual(sortIds(ids, { key: 'volume', dir: 'asc' }, (id) => q[id]), ['SIM:A', 'SIM:B', 'SIM:IX']);
+});

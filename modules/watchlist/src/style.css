@@ -385,7 +385,7 @@
 .wl-desk-table .wl-c-last { width: 70px; }
 .wl-desk-table .wl-c-diff { width: 56px; }
 .wl-desk-table .wl-c-pct { width: 64px; padding-right: 10px; }
-.wl-desk-table .wl-c-vol { width: 62px; padding-right: 10px; }
+.wl-desk-table .wl-c-vol { width: 70px; padding-right: 10px; }
 .wl-desk-table .wl-edit-cell { width: 26px; padding: 0; text-align: center; }
 /* 編輯時每列的 ↑↓（使用者 2026-12-14） */
 .wl-desk-table .wl-move-cell { width: 44px; white-space: nowrap; }

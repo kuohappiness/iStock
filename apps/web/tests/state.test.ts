@@ -253,3 +253,31 @@ test('換日的第一筆成交（第 3 輪）：前一天的參考價也不用�
   assert.equal(applySnapshot(q, snapshot(at('08:59:00', '2026-12-02'), 10200, { tradingDay: '2026-12-02', referencePrice: 10250 })), true, '新的一天比成交早的快照補參考價');
   assert.equal(q.referencePrice, 10250);
 });
+
+test('成交金額（大盤指數第 3 段）：快照的 turnover、成交帶的累計成交金額跟著改；換日清掉；報價帶 turnover，指數標 index', () => {
+  const q = emptyQuote(ID);
+  applySnapshot(q, snapshot(at('09:30:00'), 10000, { turnover: 5_000_000 }));
+  assert.equal(q.turnover, 5_000_000);
+  applyTrade(q, trade(at('09:30:05'), 10010, { cumVolume: 520, cumTurnover: 5_200_000 }));
+  assert.equal(q.turnover, 5_200_000);
+  applyTrade(q, trade(at('09:30:10'), 10020, { cumVolume: 530 }));
+  assert.equal(q.turnover, 5_200_000, '沒帶累計成交金額的成交不改');
+  const stock = toQuote(q, { name: '股', priceDecimals: 2, kind: 'stock' }, true, true);
+  assert.deepEqual([stock.turnover, stock.index], [5_200_000, undefined]);
+  const index = toQuote(q, { name: '指', priceDecimals: 2, kind: 'index' }, true, true);
+  assert.deepEqual([index.turnover, index.index], [5_200_000, true]);
+  applyTrade(q, trade(at('09:30:15'), 10040, { trial: true, cumTurnover: 9_999_999 }));
+  assert.equal(q.turnover, 5_200_000, '試撮不改');
+  applyTrade(q, trade(at('09:00:05', '2026-12-02'), 10030));
+  assert.equal(q.turnover, undefined, '換日的第一筆：昨天的不接著用');
+});
+
+test('成交金額：開 App 先畫的那一份之後第一筆成交清掉存的、只有成交價時接累計成交金額，快照到了整份換上', () => {
+  const q = { ...emptyQuote(ID), day: '2026-12-01' as const, last: 10000, close: 10000, volume: 400, turnover: 4_000_000, dataTs: at('09:00:00'), cached: true };
+  applyTrade(q, trade(at('09:31:00'), 10010));
+  assert.equal(q.turnover, undefined, '存的不接著用');
+  applyTrade(q, trade(at('09:31:05'), 10020, { cumVolume: 600, cumTurnover: 6_000_000 }));
+  assert.equal(q.turnover, 6_000_000);
+  applySnapshot(q, snapshot(at('09:31:10'), 10020, { turnover: 6_100_000 }));
+  assert.equal(q.turnover, 6_100_000);
+});

@@ -49,6 +49,7 @@ test('那一塊：時、開高低收（和昨收比上色）、量；沒有昨�
       { label: '收', value: '101.00', dir: 'up' },
     ],
     volume: '12,345',
+    volumeLabel: '量',
   });
   assert.deepEqual(pressInfo(b, undefined, 2, '1d', ID).prices.map((p) => p.dir), ['flat', 'flat', 'flat', 'flat']);
 });
@@ -59,4 +60,12 @@ test('看起來半透明：重點色照比例疊在圖的底色上，算成不�
   assert.equal(blend('rgb(76, 154, 255)', '#ffffff', 0), '#ffffff');
   assert.equal(blend('var(--x)', '#000', 0.5), 'var(--x)');
   assert.equal(blend('#4c9aff', 'transparent', 0.5), '#4c9aff');
+});
+
+test('大盤指數（大盤指數第 3 段）：長按那一塊的量寫「金額」與億', () => {
+  const b = { ...bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), turnover: 1_234_000_000 };
+  const x = pressInfo(b, undefined, 2, '1d', ID, true);
+  assert.deepEqual([x.volumeLabel, x.volume], ['金額', '12.3億']);
+  const s = pressInfo(b, undefined, 2, '1d', ID);
+  assert.deepEqual([s.volumeLabel, s.volume], ['量', '7']);
 });

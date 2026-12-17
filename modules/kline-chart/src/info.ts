@@ -1,7 +1,7 @@
 // 電腦版 K 線左上角的十字線資訊列（docs/tasks/desktop-layout.md 第 4 段第 3 點，草稿 P07）：
 // 游標那一根的開高低收、和前一根收盤比的漲跌與幅度、量（張）。日期（date）不寫在畫面上（草稿 P10：看時間軸的標籤），給測試讀。
 // 純計算，Node 也載得了。
-import { chartTime, formatLots, formatPrice, minutesOf } from '@istock/sdk';
+import { chartTime, formatLots, formatPrice, formatYi, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, InstrumentId } from '@istock/sdk';
 
 const WEEKDAY = '日一二三四五六';
@@ -33,23 +33,26 @@ export function tickLabel(seconds: number, kind: number): string | null {
   return null;
 }
 
+/** 成交量那一格畫的高度：大盤指數畫成交金額（億，大盤指數第 3 段；那一根沒有成交金額畫 0），其他畫量。 */
+export const volumeValue = (bar: Bar, amount: boolean): number => (amount ? (bar.turnover ?? 0) / 1e8 : bar.volume);
+
 export interface BarInfo {
   date: string;
   /** 開、高、低、收（照這個順序）。 */
   prices: { label: string; value: string }[];
   /** 和前一根收盤比；第一根沒有前一根是 undefined。 */
   change?: { dir: 'up' | 'down' | 'flat'; diff: string; pct: string };
-  /** 量（張）。 */
+  /** 量（張）；指數是成交金額（億，不帶單位）。 */
   volume: string;
 }
 
 /** at 那一根的資訊列（prev 是前一根，沒有就不寫漲跌）。價格是整數（照 decimals 位小數）；還原 K 乘上因子會有小數，先四捨五入到最小單位，漲跌也用四捨五入後的收盤算，和畫面上兩個收盤的差對得上。 */
-export function infoText(bar: Bar, prev: Bar | undefined, decimals: number, interval: ChartInterval, id: InstrumentId): BarInfo {
+export function infoText(bar: Bar, prev: Bar | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false): BarInfo {
   const p = (v: number) => formatPrice(Math.round(v), decimals);
   const info: BarInfo = {
     date: barDate(bar.start, id, interval),
     prices: [{ label: '開', value: p(bar.open) }, { label: '高', value: p(bar.high) }, { label: '低', value: p(bar.low) }, { label: '收', value: p(bar.close) }],
-    volume: formatLots(bar.volume),
+    volume: amount ? formatYi(bar.turnover, false) : formatLots(bar.volume),
   };
   const prevClose = prev ? Math.round(prev.close) : 0;
   if (prevClose > 0) {
