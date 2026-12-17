@@ -29,6 +29,8 @@ export interface LayerConfig {
   tap?: boolean;
   /** 指著水平線時的游標。 */
   cursor?: string;
+  /** drawTop（十字線那一張畫布）在這個價位畫一條黃色的水平線。 */
+  topLine?: number;
   /** 這幾個方法丟錯（一層壞了不讓整張圖停掉）。 */
   throwIn?: string[];
   /** 第二層（z 比較高）也登記一樣的東西，只是顏色不同、不拿走滑鼠。 */
@@ -52,12 +54,15 @@ export interface LayerLog {
   cancel: number;
   tap: { x: number; y: number; kind: string }[];
   key: string[];
+  keyUp: string[];
+  leave: number;
   /** 最後一次畫的：垂直線、水平線在畫布上的位置（實際的點）與像素比。 */
   last?: { vx?: number; hy?: number; ratio: { x: number; y: number }; width: number; height: number };
 }
 
 const MAGENTA = 'rgb(255, 0, 255)';
 const CYAN = 'rgb(0, 255, 255)';
+const YELLOW = 'rgb(255, 255, 0)';
 export const LABEL_BG = 'rgb(0, 255, 0)';
 
 const config: PageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as PageConfig;
@@ -179,6 +184,12 @@ function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: Char
       }
       log.last = last;
     },
+    ...(cfg.topLine === undefined ? {} : { drawTop: (frame: SurfaceFrame<CanvasRenderingContext2D>) => {
+      const y = frame.view.yOf(cfg.topLine!);
+      if (y === undefined) return;
+      frame.context.fillStyle = YELLOW;
+      frame.context.fillRect(0, crispLine(y, frame.pixelRatio.y, 1) - 0.5, Math.round(80 * frame.pixelRatio.x), 1);
+    } }),
     priceLabels: () => { boom('priceLabels'); return priceLabels; },
     timeLabels: () => { boom('timeLabels'); return timeLabels; },
     hover: (p) => { boom('hover'); return cfg.cursor && near(p) ? cfg.cursor : undefined; },
@@ -193,9 +204,11 @@ function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: Char
     pointerCancel() { log.cancel++; },
     tap(p) { boom('tap'); log.tap.push({ x: p.x, y: p.y, kind: p.kind }); return !!cfg.tap; },
     keyDown(k) { boom('keyDown'); log.key.push(k.key); return !!cfg.keys?.includes(k.key); },
+    keyUp(k) { log.keyUp.push(k.key); },
+    leave() { log.leave++; },
   };
 }
-const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [] });
+const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [], keyUp: [], leave: 0 });
 
 const addLayers = (key: string, cfgs: readonly LayerConfig[]) => {
   const surface = surfaces[key]!;
@@ -240,12 +253,14 @@ const canvases = (key: string) => {
   const row = holder.querySelector('table tr')!;
   const cells = row.querySelectorAll(':scope > td');
   const pane = cells[1]!.querySelector('canvas')!;
+  // 十字線那一張（drawTop 畫在這裡）
+  const paneTop = cells[1]!.querySelectorAll('canvas')[1]!;
   const rows = holder.querySelectorAll('table > tr, table > tbody > tr');
   const timeRow = rows[rows.length - 1]!;
   // 軸的標籤畫在上面那一張（和十字線的標籤同一張）
   const price = [...cells[2]!.querySelectorAll('canvas')];
   const time = [...timeRow.querySelectorAll(':scope > td')[1]!.querySelectorAll('canvas')];
-  return { pane, price, time };
+  return { pane, paneTop, price, time };
 };
 const pixels = (canvas: HTMLCanvasElement) => {
   const ctx = canvas.getContext('2d')!;

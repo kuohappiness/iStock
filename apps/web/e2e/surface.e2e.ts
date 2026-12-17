@@ -29,6 +29,8 @@ const paneOrigin = (page: Page, key = 'k1') => page.evaluate((k) => {
 }, key);
 const holder = (page: Page, key = 'k1') => page.locator(`.surface-panel[data-key="${key}"] .kl-chart`);
 const edges = async (page: Page, key = 'k1') => ({ left: await holder(page, key).getAttribute('data-left-edge'), right: await holder(page, key).getAttribute('data-right-edge') });
+/** 沒有圖層時 K 線那一格的序列：K 棒、成交量與 K 線圖預先建好的均線（改之前就是這麼多）。 */
+const BASE_SERIES = 10;
 const nextFrame = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const log = (page: Page, key = 'k1', n = 0) => page.evaluate(([k, i]) => window.T.logs[k!]![Number(i)]!, [key, String(n)] as const);
 /** 圖層算的水平線在第幾個 CSS 像素（縱座標）。 */
@@ -36,13 +38,27 @@ const hlineY = (page: Page, price: number, key = 'k1') => page.evaluate(([k, p])
 type Sample = { vx?: number; candle?: number; expectX: number; priceY?: number; timeX?: number; expectPriceY?: number; expectTimeX?: number; barSpacing: number };
 
 test('DR-3-1 測試圖層畫的水平線在 150% 縮放下是一個實際的點寬（讀畫布的像素，上下沒有半透明的邊）', async () => {
-  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ hline: 125, hlineFrom: 10, hlineTo: 60 }]));
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ hline: 125, hlineFrom: 10, hlineTo: 60, topLine: 100 }]));
   try {
     const col = await page.evaluate(() => window.T.hlineColumn('k1', 30));
     assert.equal(col.ratio.x, 1.5, '畫布的像素比是 1.5');
     assert.deepEqual(col.rows, col.strong, '只有實心的那一列，沒有半透明的鄰列');
     assert.equal(col.rows.length, 1, `水平線佔 ${col.rows.length} 列：${JSON.stringify(col)}`);
     assert.equal(col.rows[0]! + 0.5, col.expect, '在圖層算的位置');
+    // drawTop 畫在十字線那一張畫布，同樣一個實際的點寬；K 棒那一張沒有
+    const yellow = await page.evaluate(() => {
+      const rows = (c: HTMLCanvasElement) => {
+        const d = c.getContext('2d')!.getImageData(45, 0, 1, c.height).data;
+        const out: number[] = [];
+        for (let y = 0; y < c.height; y++) if (d[y * 4]! > 200 && d[y * 4 + 1]! > 200 && d[y * 4 + 2]! < 60) out.push(y);
+        return out;
+      };
+      const { pane, paneTop } = window.T.canvases('k1');
+      const v = window.T.surfaces.k1!.view()!;
+      return { main: rows(pane), top: rows(paneTop), expect: Math.round(v.yOf(100)! * 1.5) };
+    });
+    assert.deepEqual(yellow.main, [], 'drawTop 不畫在 K 棒那一張');
+    assert.deepEqual(yellow.top, [yellow.expect], `drawTop 畫在十字線那一張、一個點寬：${JSON.stringify(yellow)}`);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -53,7 +69,7 @@ test('DR-3-2、DR-3-4 滾輪縮放、拖圖時，圖層的線、軸標籤和 K �
   try {
     const check = (s: Sample, what: string) => {
       assert.ok(s.vx !== undefined && s.candle !== undefined, `${what}：找得到垂直線與 K 棒 ${JSON.stringify(s)}`);
-      assert.ok(Math.abs(s.vx - s.candle) <= 1, `${what}：垂直線和第 ${K} 根 K 棒的中心差 ${s.vx - s.candle} 點`);
+      assert.ok(Math.abs(s.vx - s.candle) <= 0.5, `${what}：垂直線和第 ${K} 根 K 棒的中心差 ${s.vx - s.candle} 點`);
       assert.ok(Math.abs(s.vx - s.expectX) <= 1, `${what}：垂直線在這一格的畫面算的位置`);
       assert.ok(s.timeX !== undefined && Math.abs(s.timeX - s.expectTimeX!) <= 1.5, `${what}：時間軸標籤在這一格的位置 ${s.timeX} / ${s.expectTimeX}`);
       assert.ok(s.priceY !== undefined && Math.abs(s.priceY - s.expectPriceY!) <= 1.5, `${what}：價格軸標籤在這一格的位置 ${s.priceY} / ${s.expectPriceY}`);
@@ -116,6 +132,17 @@ test('DR-3-3 圖層要走這一下時拖動不移動圖、不出十字線；沒�
     assert.ok(Math.abs(l.move.at(-1)!.x - (300 + 240)) <= 1, '最後一次移動是最新的位置');
     assert.equal(l.up.length, 1);
     assert.equal(l.tap.length, 0, '拿走的那一下不算點一下');
+    // 右鍵按在線上：不問圖層（照原本的）
+    await page.mouse.move(o.x + 300, y);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.up({ button: 'right' });
+    assert.equal((await log(page)).down.length, 1, '右鍵不問圖層');
+    // 游標移出 K 線那一格（到價格軸）：告訴圖層 leave，移上去變亮的要收掉
+    const leaves = (await log(page)).leave;
+    await page.mouse.move(o.x + o.width + 20, y);
+    assert.equal((await log(page)).leave, leaves + 1, '移出那一格叫一次 leave');
+    await page.mouse.move(o.x + o.width + 30, y);
+    assert.equal((await log(page)).leave, leaves + 1, '已經在外面不再叫');
     // 沒按在線上：照原本拖圖（先放大，拖得動）
     for (let i = 0; i < 4; i++) await page.evaluate(() => window.T.wheelAndSample('k1', 100, -300, { x: 300, y: 250 }));
     const zoomed = await edges(page);
@@ -192,6 +219,22 @@ test('DR-3-3 手機（手指）：按在線上拖不動圖；沒按在線上照�
     assert.equal(l.down.length, 2);
     assert.equal(l.cancel, 1, '第二根手指取消了拿走的那一下');
     assert.equal(l.up.length, 1);
+    // 第一根手指沒被拿走、正在拖圖，第二根落在線上：不問圖層（兩指縮放不會誤拖到線）
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number; id: number }[]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+    await send('touchStart', [{ x: x - 80, y: free, id: 5 }]);
+    await send('touchMove', [{ x: x - 60, y: free, id: 5 }]);
+    await send('touchStart', [{ x: x - 60, y: free, id: 5 }, { x, y, id: 6 }]);
+    await send('touchMove', [{ x: x - 40, y: free, id: 5 }, { x: x + 20, y, id: 6 }]);
+    await send('touchEnd', []);
+    await nextFrame(page);
+    assert.equal((await log(page)).down.length, 2, '第二根手指沒有被圖層拿走');
+    // 之後換一個編號的手指單指拖圖：照樣拖得動（圖表收到了前面那兩根的放開）
+    const settled = await edges(page);
+    await send('touchStart', [{ x, y: free, id: 9 }]);
+    for (let i = 1; i <= 5; i++) await send('touchMove', [{ x: x + i * 30, y: free, id: 9 }]);
+    await send('touchEnd', []);
+    await nextFrame(page);
+    assert.notDeepEqual(await edges(page), settled, '下一次單指照樣拖圖');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -208,6 +251,7 @@ test('按鍵：圖層用掉的不當成 K 線的快捷鍵，沒用掉的照舊�
     await page.keyboard.press('5');
     await page.waitForFunction(() => document.querySelector('.kl-chart')?.getAttribute('data-shown-mode') === '5m');
     assert.deepEqual((await log(page)).key.filter((k) => k !== 'Control'), ['Delete', 'w', 'z', '5'], 'Ctrl＋Z 也問圖層');
+    assert.deepEqual((await log(page)).keyUp.filter((k) => k !== 'Control'), ['Delete', 'w', 'z', '5'], '放開也告訴圖層');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -267,8 +311,10 @@ test('一層丟錯：K 棒與其他層照畫，錯誤只記一次、不寫內容
     assert.ok(errors.every((e) => !e.includes('故意丟錯')), '不寫錯誤的內容');
     assert.ok(errors.every((e) => e.includes('圖層出錯')), errors.join('\n'));
     // 拿掉兩層：掛外掛圖層的那一條序列也拿掉，疊在上面的那一塊藏起來
+    assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES + 1), '有層時多一條掛外掛圖層的序列');
     const count = await page.evaluate(() => { for (const r of window.T.removers.k1!) r(); return document.querySelectorAll('.kl-surface:not([hidden])').length; });
     assert.equal(count, 0);
+    assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES), '拿掉最後一層時那一條也拿掉');
   } finally { await close(); }
 });
 
@@ -365,5 +411,12 @@ test('沒有層的時候：不多一條序列、不多一塊疊在上面的畫�
   try {
     assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
     assert.equal(await page.evaluate(() => window.T.logs.k1), undefined);
+    assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES), 'K 線圖自己的那幾條，沒有多');
+    // 登記一層再拿掉：回到一樣
+    await page.evaluate(() => window.T.addLayers('k1', [{ vline: 100 }]));
+    assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES + 1));
+    await page.evaluate(() => { for (const r of window.T.removers.k1!) r(); });
+    assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES));
+    assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
   } finally { await close(); }
 });
