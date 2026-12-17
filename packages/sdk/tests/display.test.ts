@@ -18,6 +18,9 @@ test('成交金額寫成億（大盤指數的量欄）：100 億以上整數、�
   assert.equal(formatYi(345_678_000_000), '3,457億');
   assert.equal(formatYi(1_234_000_000), '12.3億');
   assert.equal(formatYi(0), '0.0億');
+  assert.equal(formatYi(65_432_000_000), '654億', '櫃買常見的 100～1,000 億');
+  assert.equal(formatYi(9_996_000_000), '100億', '進位到 100 億寫整數');
+  assert.equal(formatYi(9_994_000_000), '99.9億');
   assert.equal(formatYi(345_678_000_000, false), '3,457');
   assert.equal(formatYi(undefined), '—');
 });

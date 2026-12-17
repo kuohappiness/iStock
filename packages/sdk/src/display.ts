@@ -23,7 +23,8 @@ export const formatLots = (shares: number | undefined): string => (shares === un
 export function formatYi(yuan: number | undefined, unit = true): string {
   if (yuan === undefined || !Number.isFinite(yuan)) return '—';
   const yi = yuan / 1e8;
-  const digits = yi >= 100 ? 0 : 1;
+  // 先照一位小數四捨五入再看位數：99.96 億寫「100億」，不寫「100.0億」
+  const digits = Math.round(yi * 10) / 10 >= 100 ? 0 : 1;
   return `${yi.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${unit ? '億' : ''}`;
 }
 

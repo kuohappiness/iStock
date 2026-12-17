@@ -80,3 +80,14 @@ test('驗證時間只往後移（第 2、3 輪）：舊分頁拿較早的時間�
   assert.equal(expired(NOW + 1, NOW), true, '未來的驗證時間算過期（日 K 快取也清）');
   assert.equal(expired(NOW, NOW), false);
 });
+
+test('成交金額（大盤指數第 3 段）：有就存、沒有不存；讀回來是數字才用，舊的存檔沒有這一欄照用', () => {
+  const q = { ...emptyQuote('SIM:A001'), last: 10100, dataTs: 5 };
+  assert.equal(bootQuote({ ...q, turnover: 123_000 }).turnover, 123_000);
+  assert.equal('turnover' in bootQuote(q), false);
+  const withTurnover = (turnover: unknown) => ({ ...good(), quotes: [{ ...good().quotes[0]!, turnover }] });
+  assert.ok(parseBoot(withTurnover(123_000), NOW));
+  assert.equal(parseBoot(withTurnover('123000'), NOW), undefined);
+  assert.equal(parseBoot(withTurnover(null), NOW), undefined);
+  assert.ok(parseBoot(good(), NOW), '舊的存檔（沒有成交金額）');
+});
