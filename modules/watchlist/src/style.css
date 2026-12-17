@@ -121,6 +121,9 @@
 /* 數字用一般字型的等寬數字（.num 預設是等寬字型，這裡蓋掉）：比較大、比較粗，一眼讀得到 */
 .wl-phone-table td.num, .wl-phone .wl-code { font-family: var(--font-ui); }
 .wl-phone .wl-code { font-size: calc(var(--fs-sm) + 1px); }
+/* 指數股名下方的漲跌點數照漲跌上色（.wl-code 的灰色會蓋掉全域 .up/.down；沉默時 .stale 的 !important 仍蓋過這裡） */
+.wl-code.wl-points.up { color: var(--up); }
+.wl-code.wl-points.down { color: var(--down); }
 .wl-phone-table td.wl-c-last { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 4px); font-weight: var(--weight-normal); }
 .wl-phone-table td.wl-c-pct { font-variant-numeric: tabular-nums; font-size: calc(var(--fs-md) + 3px); font-weight: var(--weight-normal); }
 /* 漲停、跌停：成交價那一格整格填滿漲停、跌停的顏色，字反白（不再整列淡淡的底色）；手機、電腦與設定頁的預覽共用

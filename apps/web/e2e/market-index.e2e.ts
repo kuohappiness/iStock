@@ -211,6 +211,22 @@ test('手機：頂端不放加權；自選股列的股名下方寫漲跌點數�
       return /^[▲▼]?[\d,]+\.\d{2}$/.test(text) && box!.classList.contains('wl-points')
         && box!.classList.contains('up') === text.startsWith('▲') && box!.classList.contains('down') === text.startsWith('▼');
     }, INDEX, { timeout: 15_000 });
+    // 點數真的是紅／綠字，不是代號的灰字（.wl-code 的灰色曾蓋掉全域 .up/.down，使用者 2026-12-17 回報）
+    const pointColor = await p.locator(`.phone-list tr[data-instrument="${INDEX}"] .wl-code`).evaluate((box) => {
+      const dir = box.classList.contains('up') ? 'up' : box.classList.contains('down') ? 'down' : undefined;
+      if (!dir) return undefined;
+      const probe = document.createElement('span');
+      probe.className = dir;
+      document.body.append(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      const muted = getComputedStyle(document.querySelector('.phone-list tr[data-instrument="SIM:A001"] .wl-code')!).color;
+      return { got: getComputedStyle(box).color, want, muted };
+    });
+    if (pointColor) {
+      assert.equal(pointColor.got, pointColor.want, '點數照漲跌上色');
+      assert.notEqual(pointColor.got, pointColor.muted, '點數不是代號的灰字');
+    }
     const stockCode = await p.locator('.phone-list tr[data-instrument="SIM:A001"] .wl-code').evaluate((el) => [el.firstChild?.textContent, el.classList.contains('wl-points')]);
     assert.deepEqual(stockCode, ['A001', false], '股票照樣寫代號');
     await settingP(true);
