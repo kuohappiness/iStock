@@ -8,9 +8,10 @@
 // - close()：先把排著的都寫完再關（正常關機）。kill()：測試用，模擬被強制結束。
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings } from '@istock/model';
+import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings, DeletedDrawingsResponse, DrawingsResponse } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
+import type { DrawingApplied, DrawingEnvelope } from './drawings-db.ts';
 import { lockDir } from './lock.ts';
 import { StorageError } from './protocol.ts';
 import type { BackupResponse, ErrorInfo, ReaderResponse, ReadRequest, WriterRequest, WriterResponse } from './protocol.ts';
@@ -124,6 +125,11 @@ export interface Storage {
   userSettings(): Promise<UserSettings>;
   /** value 是 null 就刪掉。 */
   putUserSetting(key: string, value: unknown): Promise<{ result: UserSettingResult; change?: UserSettingChange | undefined }>;
+  /** 使用者畫的線（userdata 第 7 版，docs/tasks/drawing.md 第 2 段）：全部沒刪的、最近刪掉的、做一個指令、每日整理。 */
+  drawings(): Promise<DrawingsResponse>;
+  deletedDrawings(now: Micros): Promise<DeletedDrawingsResponse>;
+  applyDrawing(envelope: DrawingEnvelope, now: Micros): Promise<DrawingApplied>;
+  purgeDrawings(now: Micros): Promise<number>;
   closedDays(): Promise<ClosedDay[]>;
   markClosed(day: ClosedDay): Promise<void>;
   /** 取消標記；回傳有沒有那一筆。 */
@@ -465,6 +471,10 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     setSetting: (key, value) => request({ type: 'setting.set', key, value, now: systemNow() }),
     userSettings: () => request({ type: 'usersettings.get' }),
     putUserSetting: (key, value) => request({ type: 'usersettings.put', key, value, now: systemNow() }),
+    drawings: () => request({ type: 'drawings.list' }),
+    deletedDrawings: (now) => request({ type: 'drawings.deleted', now }),
+    applyDrawing: (envelope, now) => request({ type: 'drawings.apply', envelope, now }),
+    purgeDrawings: (now) => request({ type: 'drawings.purge', now }),
     closedDays: () => request({ type: 'closed.list' }),
     markClosed: (day) => request({ type: 'closed.mark', day }),
     unmarkClosed: (venue, tradingDay) => request({ type: 'closed.unmark', venue, tradingDay }),

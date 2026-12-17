@@ -14,6 +14,7 @@
 //   {type:'alert.result', opId, result}、{type:'alert.change', change}、{type:'alert.event', event}   到價提醒（第一批 4a）
 //   {type:'alert.mode', snapshotMode}   改用快照判斷的那幾檔（4b）
 //   {type:'setting.result', opId, result}、{type:'setting.change', change}   跟著人走的設定（docs/tasks/ma-lines.md 3.8）
+//   {type:'drawing.result', opId, result}、{type:'drawing.change', change}   畫的線（docs/tasks/drawing.md 第 2 段）
 //   {type:'ping', t}、{type:'pong', t, now}、{type:'error', code, message}    pong 的 now 是行情時鐘：裝置用 ping 的來回時間推算伺服器的時鐘
 //   {type:'watchlist.live', notRealtime:{群組 id: 檔數}, always:{count, over}}   每一組有幾檔不是即時（只要快照的組不列）、
 //     一直即時的群組比名額多幾檔（自選股第 2 段）：連上時送一次，之後變了用匯流排推
@@ -32,6 +33,7 @@
 //   {type:'watchlist.command', opId, command}、{type:'alert.command', opId, command}、{type:'ping', t}、{type:'pong', t}
 //   {type:'alert.received', now, rtt, receipts:[{eventId, at}]}   手機收到推播的時間（4b，B1-4-10）
 //   {type:'setting.put', opId, key, value}   存一筆跟著人走的設定（value 是 null 是刪掉）
+//   {type:'drawing.command', opId, command}   改一條畫的線（同一條連線送來的照順序做；線的內容不寫進 log）
 //
 // 先後順序：同一條資料流，subscribed 或 reset 一定在那個世代的第一筆資料之前；補的那一段一定在之後的新資料之前。做法是
 // 「先送的」另外排一個佇列（subscribed、狀態最新的一筆、補的那一段），一律比匯流排的佇列先送；匯流排的佇列在訂下去之後才收新資料。
@@ -50,6 +52,8 @@ import type { WatchlistService } from '../core/watchlist.ts';
 import type { AlertService } from '../core/alerts.ts';
 import type { AlertResult, UserSettingResult, WatchlistAlways } from '@istock/model';
 import type { UserSettingsService } from '../core/user-settings.ts';
+import type { DrawingService } from '../core/drawings.ts';
+import type { DrawingResult } from '@istock/model';
 import type { CommandResult, WatchlistChange } from '../storage/userdata-db.ts';
 import { isValidInstrument } from '../storage/userdata-db.ts';
 import { CLOSE } from './websocket.ts';
@@ -86,6 +90,7 @@ export interface SessionCore {
   readonly watchlist: Pick<WatchlistService, 'apply'>;
   readonly alerts?: Pick<AlertService, 'apply'> & Partial<Pick<AlertService, 'received'>>;
   readonly userSettings?: Pick<UserSettingsService, 'put'>;
+  readonly drawings?: Pick<DrawingService, 'apply'>;
   readonly tradingDay: TradingDay | undefined;
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
   status?(): { source: string | undefined; market: string };
@@ -356,6 +361,21 @@ export function createSession(options: SessionOptions): DeviceSession {
     if (!closed) send({ type: 'setting.result', opId, result });
   };
 
+  const onDrawing = async (message: Record<string, unknown>) => {
+    const opId = typeof message.opId === 'string' ? message.opId : null;
+    let result: DrawingResult;
+    try {
+      if (!core.drawings) throw new Error('沒有畫線');
+      result = await core.drawings.apply({ opId: opId as string, deviceId: options.deviceId, command: message.command as never });
+    } catch (e) {
+      // 錯誤只記名稱與訊息（儲存丟出的不帶線的內容）
+      log?.error('session.drawing-failed', e);
+      // 照樣回結果：裝置留著這一筆、下次連上再送（不會以為存好了）
+      result = { ok: false, code: 'internal' };
+    }
+    if (!closed) send({ type: 'drawing.result', opId, result });
+  };
+
   const onAlert = async (message: Record<string, unknown>) => {
     const opId = message.opId;
     let result: AlertResult;
@@ -407,6 +427,7 @@ export function createSession(options: SessionOptions): DeviceSession {
       case 'watchlist.viewing': onViewing(m); return;
       case 'alert.command': void onAlert(m); return;
       case 'setting.put': void onSetting(m); return;
+      case 'drawing.command': void onDrawing(m); return;
       case 'alert.received': onReceived(m); return;
       case 'ping': send({ type: 'pong', t: typeof m.t === 'number' ? m.t : null, now: options.marketNow() }); return;
       case 'pong': return;

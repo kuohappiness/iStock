@@ -3,7 +3,7 @@
 // | 路徑                                                         | 要裝置的鑰匙 |
 // | `/`、`/pair`、`/manifest.webmanifest`、`/sw.js`、`/assets/*`、`/icons/*` | 不用（外殼，沒有資料）|
 // | `POST /api/pair`                                             | 不用 |
-// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`GET /api/settings`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
+// | `GET /api/bars`、`GET /api/actions`、`GET /api/instruments`、`GET /api/snapshot[/<代碼>]`、`GET /api/watchlist`、`GET /api/alerts`、`GET /api/settings`、`GET /api/drawings[/deleted]`、`/ws`、`GET /api/push/key`、`POST /api/push/*`、`POST /api/perf` | 要 |
 // | 其他所有路徑                                                 | 要：沒有鑰匙一律 401，不透露哪些路徑存在 |
 //
 // 每個請求先過同一道檢查，順序固定：
@@ -146,6 +146,8 @@ export function routeOf(method: string, path: string): Route {
   if (read && path === '/api/watchlist') return { name: 'watchlist', access: 'device' };
   if (read && path === '/api/alerts') return { name: 'alerts', access: 'device' };
   if (read && path === '/api/settings') return { name: 'settings', access: 'device' };
+  if (read && path === '/api/drawings') return { name: 'drawings', access: 'device' };
+  if (read && path === '/api/drawings/deleted') return { name: 'drawings-deleted', access: 'device' };
   if (method === 'GET' && path === '/ws') return { name: 'ws', access: 'device' };
   if (method === 'POST' && path === '/api/push/subscribe') return { name: 'push-subscribe', access: 'device' };
   if (method === 'POST' && path === '/api/push/unsubscribe') return { name: 'push-unsubscribe', access: 'device' };
@@ -385,6 +387,9 @@ export function createDeviceServer(options: DeviceServerOptions): DeviceServer {
       }
       case 'watchlist': json(res, 200, await core.watchlist.get(), extra); return;
       case 'settings': json(res, 200, await core.userSettings.get(), extra); return;
+      // 畫的線（docs/tasks/drawing.md 第 2 段）：全部沒刪的、最近 30 天刪掉的（網址不帶代號：畫了哪幾檔不出現在網址）
+      case 'drawings': json(res, 200, await core.drawings.get(), extra); return;
+      case 'drawings-deleted': json(res, 200, await core.drawings.deleted(), extra); return;
       case 'alerts': {
         const body: AlertsResponse = { tradingDay: core.tradingDay ?? null, alerts: core.alerts.list(), events: await core.alerts.events(), snapshotMode: core.alerts.snapshotMode() };
         json(res, 200, body, extra);

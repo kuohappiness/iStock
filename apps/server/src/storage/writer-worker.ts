@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { dailyClosesOn, importCorporateActions, importDailyBars, importHistoryBars, initMarket, getMarketMeta, loadCorporateActions, loadInstrumentCache, loadSnapshotCache, marketWriter, minuteCoverage, openGaps, pruneMinuteBars, readWatermarks, saveCorporateActions, saveInstrumentCache, saveSnapshotCache, setMarketMeta } from './market-db.ts';
 import { openUserdata, userdataStore } from './userdata-db.ts';
+import { drawingStore } from './drawings-db.ts';
 import type { WriterRequest, WriterResponse, WriterInit } from './protocol.ts';
 import { errorInfo } from './protocol.ts';
 
@@ -45,6 +46,7 @@ try {
 }
 const writer = marketWriter(market);
 const userdata = userdataStore(userdataDb);
+const drawings = drawingStore(userdataDb);
 
 const checkpoint = setInterval(() => {
   try {
@@ -98,6 +100,10 @@ function handle(message: WriterRequest): unknown {
     case 'setting.set': userdata.setSetting(message.key, message.value, message.now); return undefined;
     case 'usersettings.get': return userdata.userSettings();
     case 'usersettings.put': return userdata.putUserSetting(message.key, message.value, message.now);
+    case 'drawings.list': return drawings.list();
+    case 'drawings.deleted': return drawings.deleted(message.now);
+    case 'drawings.apply': userdata.pruneOps(message.now); return drawings.apply(message.envelope, message.now);
+    case 'drawings.purge': return drawings.purge(message.now);
     case 'closed.list': return userdata.closedDays();
     case 'closed.mark': userdata.markClosed(message.day); return undefined;
     case 'closed.unmark': return userdata.unmarkClosed(message.venue, message.tradingDay);

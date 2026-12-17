@@ -30,6 +30,8 @@ import type { SnapshotStore } from './snapshots.ts';
 import { createSubscriptionManager } from './subscriptions.ts';
 import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
 import { createUserSettingsService } from './user-settings.ts';
+import { createDrawingService } from './drawings.ts';
+import type { DrawingService } from './drawings.ts';
 import type { UserSettingsService } from './user-settings.ts';
 import { createWatchlistService } from './watchlist.ts';
 import type { WatchlistService } from './watchlist.ts';
@@ -144,6 +146,8 @@ export interface Core {
   readonly watchlist: WatchlistService;
   /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
   readonly userSettings: UserSettingsService;
+  /** 使用者畫的線（docs/tasks/drawing.md 第 2 段）。 */
+  readonly drawings: DrawingService;
   /** 到價提醒（第一批第 4 段）。 */
   readonly alerts: AlertService;
   /** 行情停了卻沒斷線的偵測（docs/tasks/stale-feed.md）。 */
@@ -489,6 +493,7 @@ export function createCore(options: CoreOptions): Core {
   });
 
   const userSettings = createUserSettingsService({ storage, log });
+  const drawings = createDrawingService({ storage, systemNow, log });
 
   /** 當天每一檔的參考價與漲跌停（到價提醒用）。 */
   let dayOf = new Map<InstrumentId, InstrumentDay>();
@@ -755,6 +760,8 @@ export function createCore(options: CoreOptions): Core {
     if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
     // 到價提醒：漲跌幅照今天的參考價換算、每天重新啟用的重新定邊（啟動時提醒還沒讀進來，start() 讀完再做一次）。
     alerts.onDay(day);
+    // 畫的線的每日整理（啟動與每次換日）：清掉刪除超過 30 天的（docs/tasks/drawing.md 第 2 段第 5 點）。不等它：失敗下次換日再清。
+    void drawings.purge().catch((error: unknown) => log?.error('drawings.purge-failed', error));
     // 告訴連著的裝置換日了：重新拿全市場快照（換日之後每一檔先是只有參考價的那一份）。
     if (!first) bus.broadcast('tradingDay', { tradingDay: day });
   };
@@ -941,7 +948,7 @@ export function createCore(options: CoreOptions): Core {
   };
 
   return {
-    bus, bars, snapshots, subscriptions, watchlist, userSettings, alerts, stale,
+    bus, bars, snapshots, subscriptions, watchlist, userSettings, drawings, alerts, stale,
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return tradingDay; },

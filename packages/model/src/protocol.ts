@@ -2,6 +2,7 @@
 // 與網頁 App 共用這一份，兩邊的欄位才不會各寫各的。只有型別，沒有程式。
 import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
+import type { Drawing, DrawingRejectCode } from './drawing/format.ts';
 import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
@@ -173,6 +174,52 @@ export interface AlertChange {
   deleted: string[];
 }
 
+// ---- 畫的線（伺服器存在 userdata.sqlite 第 7 版，docs/tasks/drawing.md 第 2 段、docs/plans/drawing.md 第 7 節）----
+
+/** 線的格式（核心格式 2.9）在 drawing/format.ts；這裡轉出型別，裝置經 @istock/sdk 拿得到。 */
+export type { Drawing, DrawingRejectCode } from './drawing/format.ts';
+
+/**
+ * 改線的指令：每個指令帶 opId（同一個收過的照第一次的結果回，不做兩次）。
+ * - create、update 送整條線（drawing/format.ts 的 checkDrawing 檢查；不認得的欄位原樣存著）；revision、updatedAt 由伺服器重填。
+ * - update 不比版本：同一條兩台同時改，後到伺服器的算數；改不同條的互不影響。商品不能改（換商品是刪掉再畫一條）。
+ * - delete 先標記刪除，保留 30 天；restore 救回（超過 30 天、或已經清掉的救不回）。
+ */
+export type DrawingCommand =
+  | { op: 'create'; drawing: Drawing }
+  | { op: 'update'; drawing: Drawing }
+  | { op: 'delete'; id: string }
+  | { op: 'restore'; id: string };
+
+/**
+ * 拒絕的原因：badDrawing 是線本身不合格式（check 是 checkDrawing 的原因，例如 textTooLong）；
+ * tooManyDrawings 是那一檔已經 500 條、tooManyTotal 是全部加起來到上限；internal 是伺服器這邊出錯、沒存成（可以再送）。
+ */
+export type DrawingCommandReject =
+  | 'badOpId' | 'badCommand' | 'badDrawing' | 'unknownDrawing' | 'drawingExists' | 'drawingDeleted' | 'notDeleted'
+  | 'tooManyDrawings' | 'tooManyTotal' | 'internal';
+
+export type DrawingResult =
+  /**
+   * revision 是整份線的版本（每改一次加 1，和 DrawingChange.revision 同一套）；lineRevision 是這條線的版本；deleted 是做完之後這條是不是在刪除區。
+   * drawing 只在第一次做的時候帶（同一個 opId 重送回的結果沒有：做過的指令只記編號，不記線的內容）。
+   */
+  | { ok: true; id: string; revision: number; lineRevision: number; deleted: boolean; drawing?: Drawing }
+  | { ok: false; code: DrawingCommandReject; check?: DrawingRejectCode };
+
+/** GET /api/drawings：全部沒刪的線與整份的版本；epoch 同跟著人走的設定（從備份還原、重新升級時會換，裝置看到換了就丟掉自己存的）。 */
+export interface DrawingsResponse { epoch: string; revision: number; drawings: Drawing[] }
+
+/** GET /api/drawings/deleted：最近 30 天刪掉的線（新刪的在前），「最近刪除的線」用。 */
+export interface DeletedDrawingsResponse { drawings: { drawing: Drawing; deletedAt: Micros }[] }
+
+/** 推給所有連著的裝置：改過、救回的線整條給；刪掉的給 id、商品與刪掉之後這條的版本。revision 是這一次改完整份的版本。 */
+export interface DrawingChange {
+  revision: number;
+  drawings: Drawing[];
+  deleted: { id: string; instrument: InstrumentId; revision: number }[];
+}
+
 // ---- HTTP 的 JSON 回應 ----
 
 /** GET /api/instruments 的一檔：畫面要的名稱與價格的小數位數（不含當日的參考價，參考價在快照裡）。 */
@@ -225,6 +272,9 @@ export type ServerMessage =
   | { type: 'alert.mode'; snapshotMode: InstrumentId[] }
   | { type: 'setting.result'; opId: string | null; result: UserSettingResult }
   | { type: 'setting.change'; change: UserSettingChange }
+  /** 畫的線（docs/tasks/drawing.md 第 2 段）：自己送的指令的結果、任何一台改了推給每一台（改的那一台也收到）。 */
+  | { type: 'drawing.result'; opId: string | null; result: DrawingResult }
+  | { type: 'drawing.change'; change: DrawingChange }
   | { type: 'ping'; t: number }
   | { type: 'pong'; t: number | null; now: Micros }
   | { type: 'error'; code: string; message: string };
@@ -243,6 +293,8 @@ export type DeviceMessage =
   | { type: 'alert.command'; opId: string; command: AlertCommand }
   /** 存一筆跟著人走的設定（docs/tasks/ma-lines.md 3.8）；value 是 null 是刪掉。 */
   | { type: 'setting.put'; opId: string; key: string; value: unknown }
+  /** 改一條畫的線（docs/tasks/drawing.md 第 2 段）。 */
+  | { type: 'drawing.command'; opId: string; command: DrawingCommand }
   /**
    * 手機收到推播的時間（B1-4-10）：service worker 在 push 事件記下的裝置時間（epoch 毫秒），連上時交回。
    * now 是送出這則時的裝置時間、rtt 是最近一次 ping 的來回（毫秒）：伺服器用「收到這則的時間 − (now − at) − rtt/2」換成自己的時鐘。

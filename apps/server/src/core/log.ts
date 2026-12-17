@@ -66,6 +66,8 @@ const DROP = new Set([
   'label', 'labels', 'name', 'names', 'nickname', 'title',
   // 自選股的備註（docs/tasks/watchlist-editing.md 3.2；第二層：寫 log 的地方本來就不帶備註的字）
   'note', 'notes', 'memo', 'memos',
+  // 畫的線（docs/tasks/drawing.md 3.2；第二層：寫 log 的地方本來就不帶線的內容與代號）
+  'text', 'texts', 'drawing', 'drawings', 'annotation', 'annotations',
   // 價格與數量的其他寫法
   'px', 'vol', 'shares', 'lots', 'cost', 'balance', 'pnl', 'value', 'values',
 ]);

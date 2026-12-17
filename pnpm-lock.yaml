@@ -271,6 +271,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  modules/drawing:
+    dependencies:
+      '@istock/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   modules/indicator-ma:
     dependencies:
       '@istock/sdk':
