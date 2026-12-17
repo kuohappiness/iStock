@@ -236,8 +236,14 @@ export function createCore(options: CoreOptions): Core {
 
   const toGapRecord = (gap: GapRange, reason: GapRecord['reason']): GapRecord => ({ ...gap, interval: '1m', reason });
 
+  /** 指數的成交只有價格（量 0：docs/tasks/market-index.md），有沒有成交改看價格。 */
+  const priceOnly = (id: InstrumentId) => instruments.get(id)?.kind === 'index';
+  /** 這一份快照裡今天有成交：股票看量，指數看有沒有成交價。 */
+  const traded = (s: Snapshot) => s.volume > 0 || (priceOnly(s.instrument) && s.last !== undefined && s.last > 0);
+
   const bars = createBarSynthesizer({
     priceDecimals: (id) => instruments.get(id)?.priceDecimals ?? 2,
+    priceOnly,
     graceMicros: grace,
     events: {
       onBar(bar, change) {
@@ -433,7 +439,7 @@ export function createCore(options: CoreOptions): Core {
       // 只寫這一次有回來的那幾檔：少回的那一檔手上是盤中的價量（R4-S3）。
       let missing = 0;
       for (const snapshot of snapshots.all()) {
-        if (snapshot.tradingDay !== day || snapshot.volume <= 0) continue;
+        if (snapshot.tradingDay !== day || !traded(snapshot)) continue;
         if (returned.has(snapshot.instrument)) dailyTodo.add(snapshot.instrument); else missing++;
       }
       if (missing) log?.warn('core.daily-missing', { instruments: missing });
@@ -775,12 +781,12 @@ export function createCore(options: CoreOptions): Core {
       if (!afterClose && (!isViewing(instrument) || noIntraday.has(instrument))) continue;
       if (afterClose && (afterCloseTries.get(instrument) ?? 0) >= AFTER_CLOSE_TRIES) continue;
       backfilling.add(instrument);
-      const volume = snapshots.get(instrument)?.volume ?? 0;
+      const snapshot = snapshots.get(instrument);
       void scheduler.request<Bar[]>({
         kind: 'history.bar', key: `history.bar|${instrument}|${day}`, estimateBytes: HISTORY_BYTES,
         ...(afterClose ? {} : { intradayBackfill: instrument }),
         // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
-        expectData: volume > 0,
+        expectData: !!snapshot && traded(snapshot),
         isEmpty: (value) => value.length === 0,
         run: () => adapter.historyBars({ instrument, interval: '1m', start: day, end: day }),
       }).then((outcome) => {
@@ -814,7 +820,7 @@ export function createCore(options: CoreOptions): Core {
   /** 收盤後那一份裡這一檔的日 K：當天沒有成交（或開高低收缺一樣）的不寫。 */
   const dailyBar = (instrument: InstrumentId, day: TradingDay): Bar | undefined => {
     const s = snapshots.get(instrument);
-    if (!s || s.tradingDay !== day || s.volume <= 0) return undefined;
+    if (!s || s.tradingDay !== day || !traded(s)) return undefined;
     if (s.open === undefined || s.high === undefined || s.low === undefined || s.last === undefined) return undefined;
     const bar: Bar = {
       type: 'bar', v: 0, instrument, source: 'core', ts: s.ts, interval: '1d',

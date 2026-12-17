@@ -38,6 +38,8 @@ export interface BarEvents {
 
 export interface BarSynthesizerOptions {
   priceDecimals(instrument: InstrumentId): number;
+  /** 這一檔的成交只有價格、量是 0（指數）：有沒有成交改看有沒有收到（補缺口時判斷歷史 K 齊了沒）。 */
+  priceOnly?(instrument: InstrumentId): boolean;
   /** 💡 收完的寬限（行情時鐘），預設 2 秒；第 8 段照真的延遲調。 */
   graceMicros?: number;
   events: BarEvents;
@@ -330,8 +332,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
       if (st.handoff !== undefined && covered.has(st.handoff)) st.handoff = undefined;
       // 即時收過成交的分鐘歷史 K 卻沒有：來源的歷史 K 還沒更新到那裡，這一段還不算補好（之後再查）。
+      const priceOnly = options.priceOnly?.(st.instrument) === true;
       for (const w of st.live.values()) {
-        if (w.volume > 0 && w.start >= range.from && w.start <= range.to && !covered.has(w.start)) return replaced;
+        if ((w.volume > 0 || priceOnly) && w.start >= range.from && w.start <= range.to && !covered.has(w.start)) return replaced;
       }
       // 換的時候又多了要補的（例如寫入的佇列滿了，剛換上的被丟掉）：留著下一次補，這一段也還不算補好。
       if (st.pending !== before) return replaced;

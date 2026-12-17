@@ -83,6 +83,24 @@ test('日 K：收盤後那一份快照查完，當天有成交的每一檔都寫
   await h.stop();
 });
 
+test('日 K：指數的快照量是 0（真的指數成交只有價格）也照開高低收寫一根', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('08:55:00') });
+  const index = h.sim.market.instruments.findIndex((i) => i.kind === 'index');
+  assert.ok(index >= 0, '模擬行情有一檔指數');
+  const id = h.sim.market.instruments[index]!.id;
+  const real = h.sim.snapshots.bind(h.sim);
+  h.sim.snapshots = async (ids) => {
+    const r = await real(ids);
+    return r.ok ? { ok: true, value: r.value.map((s) => (s.instrument === id ? { ...s, volume: 0 } : s)) } : r;
+  };
+  await h.settle();
+  await h.advance(at('13:46:00'), 5_000_000);
+  const daily = await waitDaily(h, id);
+  const { volume: _v, turnover: _t, ...prices } = expectedDaily(h, index);
+  assert.deepEqual({ ...pick(daily[0]!), turnover: undefined }, { ...prices, volume: 0, turnover: undefined });
+  await h.stop();
+});
+
 test('日 K：收盤後那一份沒查完時不寫（不用盤中的那一份），14:15 的備用時段拿到了才寫；三個時段都沒拿到，當天沒有日 K', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('13:40:00') });
   await h.settle();
