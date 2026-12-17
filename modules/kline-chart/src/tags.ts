@@ -81,7 +81,6 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   /** 手機：現價線平常不畫，點現價框才畫出來；提醒線兩版都點小鈴鐺開關。 */
   const toggle = context.layout === 'phone';
   const shown = toggle ? readShown() : { last: true, alerts: [] };
-  /** 電腦版收起來的提醒線（手機不用：手機記的是畫出來的那幾條）。 */
   const saveShown = () => { try { localStorage.setItem(SHOWN, JSON.stringify(shown)); } catch { /* 存不了也照常 */ } };
   /** 提醒的線兩版都是點鈴鐺開關；手機預設收起、電腦版預設畫出來。 */
   const alertShown = (id: string) => (toggle ? shown.alerts.includes(id) : !hiddenStore.get().includes(id));

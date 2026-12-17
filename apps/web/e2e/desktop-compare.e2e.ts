@@ -720,8 +720,11 @@ test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收�
   const pressed = (k: Locator) => k.locator('.kl-alert-bell:not([hidden])').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-pressed')));
   await addAlert(first());
   await addAlert(second());
+  // 鈴鐺在下一個畫面才重畫：點完等那一張變成收起再往下
   await first().locator('.kl-alert-bell:not([hidden])').first().click();
+  await first().locator('.kl-alert-bell[aria-pressed="false"]:not([hidden])').waitFor();
   await second().locator('.kl-alert-bell:not([hidden])').first().click();
+  await second().locator('.kl-alert-bell[aria-pressed="false"]:not([hidden])').waitFor();
   assert.deepEqual(await pressed(first()), ['false']);
   assert.deepEqual(await pressed(second()), ['false']);
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.hidden-lines') ?? '[]') as string[]);
@@ -739,7 +742,17 @@ test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收�
   await shows(first(), 'SIM:A003', '5m');
   await first().locator('.kl-alert-bell:not([hidden])').first().waitFor();
   assert.deepEqual(await pressed(first()), ['false']);
-  await second().locator('.kl-alert-bell:not([hidden])').first().click();
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-alert-bell:not([hidden])')].every((b) => b.getAttribute('aria-pressed') === 'true'));
+  // 行情停住：沒有成交推來時，第一張只能靠共用清單的通知重畫（查核 R2-S1）
+  await server.pause();
+  try {
+    await page.waitForTimeout(1000);
+    await second().locator('.kl-alert-bell:not([hidden])').first().click();
+    await page.waitForFunction(() => {
+      const bs = [...document.querySelectorAll('[data-panel="kline"] .kl-alert-bell:not([hidden])')];
+      return bs.length === 2 && bs.every((b) => b.getAttribute('aria-pressed') === 'true');
+    }, undefined, { timeout: 5000 });
+  } finally {
+    await server.resume();
+  }
   assert.deepEqual(errors, []);
 });
