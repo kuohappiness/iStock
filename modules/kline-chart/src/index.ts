@@ -837,7 +837,11 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const scale = 10 ** decimals;
     return { time: slotTime(b.start, id) as UTCTimestamp, open: b.open / scale, high: b.high / scale, low: b.low / scale, close: b.close / scale };
   };
-  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({ time: slotTime(b.start, id) as UTCTimestamp, value: b.volume, color: b.close >= b.open ? colors.volumeUp : colors.volumeDown });
+  /** 大盤指數：成交量那一格畫成交金額（億，大盤指數第 3 段）；那一根沒有成交金額畫 0。 */
+  const isIndex = (id: InstrumentId) => context.data.info(id)?.kind === 'index';
+  const toVolume = (b: Bar, id: InstrumentId): HistogramData<Time> => ({
+    time: slotTime(b.start, id) as UTCTimestamp, value: isIndex(id) ? (b.turnover ?? 0) / 1e8 : b.volume, color: b.close >= b.open ? colors.volumeUp : colors.volumeDown,
+  });
   /**
    * 對齊用的時間（第 5 段，sync.ts）：同步中、同一個週期的別張也在時，是大家的時間合起來（升冪，包含自己的）；
    * 這一串放在看不見的「時間軸」那一條（axis），K 線那一條只放自己的 K 棒：自己沒有交易的時間在圖上是空的一格，
@@ -954,7 +958,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id));
+    press.show(pressInfo(bar, referenceClose(bars, at, id, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id)));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -969,13 +973,14 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       delete ohlc.dataset.start;
       ohlc.dataset.gap = String(pointedGap);
       ohlc.dataset.pointed = 'true';
-      volLabel.textContent = '成交量 —';
+      volLabel.textContent = isIndex(id) ? '成交金額 —' : '成交量 —';
       volLabel.style.top = `${chart.paneSize(0).height + 4}px`;
       return;
     }
     delete ohlc.dataset.gap;
     if (!id || !bar) { ohlc.replaceChildren(); volLabel.textContent = ''; delete ohlc.dataset.start; delete ohlc.dataset.date; return; }
-    const x = infoText(bar, at > 0 ? bars[at - 1] : undefined, decimals, chosen.interval, id);
+    const amount = isIndex(id);
+    const x = infoText(bar, at > 0 ? bars[at - 1] : undefined, decimals, chosen.interval, id, amount);
     const parts: HTMLElement[] = [];
     for (const p of x.prices) parts.push(span('kl-info-label', p.label), span('kl-info-value', p.value));
     if (x.change) {
@@ -984,13 +989,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       c.dataset.dir = x.change.dir;
       parts.push(c, span(`kl-info-pct${dir}`, x.change.pct));
     }
-    parts.push(span('kl-info-label', '量'), span('kl-info-value', x.volume), span('kl-info-label', '張'));
+    parts.push(span('kl-info-label', amount ? '金額' : '量'), span('kl-info-value', x.volume), ...(amount && x.volume === '—' ? [] : [span('kl-info-label', amount ? '億' : '張')]));
     ohlc.replaceChildren(...parts);
     // 給測試讀的：寫的是哪一根（日期不寫在畫面上）、是不是十字線指到的（沒指時是最後一根）
     ohlc.dataset.start = String(bar.start);
     ohlc.dataset.date = x.date;
     ohlc.dataset.pointed = String(pointed !== undefined && pointed < bars.length);
-    volLabel.textContent = `成交量 ${x.volume}`;
+    volLabel.textContent = amount ? `成交金額 ${x.volume}${x.volume === '—' ? '' : '億'}` : `成交量 ${x.volume}`;
     volLabel.style.top = `${chart.paneSize(0).height + 4}px`;
   }
   // 電腦版：圖的大小變了，成交量那一格的標籤跟著那一格的位置

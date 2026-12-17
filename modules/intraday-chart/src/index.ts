@@ -7,7 +7,7 @@
 // - 電腦版標籤列的「⋯」（docs/tasks/desktop-layout.md 第 4 段）：勾選要不要畫均價線，每台裝置各記（istock.intraday）。
 //   手機沒有「⋯」，一律畫（電腦版關掉的不帶到手機的版面，免得手機上關了卻沒地方打開）。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
-import { formatLots, formatPrice } from '@istock/sdk';
+import { formatLots, formatPrice, formatYi } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { axisWidth, fillDims, indexRange, geometry, mergePrice, minuteOf, SESSION_MINUTES, TOTAL_Y } from './draw.ts';
 import type { Dims, Minute } from './draw.ts';
@@ -143,10 +143,11 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     // 畫滿那一格的高度（藏著時是 0：先不畫，顯示出來時 ResizeObserver 再叫）
     height = root.clientHeight || height;
     const H = Math.max(1, height);
-    // 指數（D-011）：沒有漲跌停，上下以昨收為中心照今天的高低定；沒有張數，總量先不寫（💡 等成交金額帶到裝置再寫）
+    // 指數（D-011）：沒有漲跌停，上下以昨收為中心照今天的高低定；總量那裡寫成交金額（億，大盤指數第 3 段）
     const isIndex = context.data.info(id)?.kind === 'index';
     root.classList.toggle('ic-index', isIndex);
-    total.textContent = q?.volume === undefined || isIndex ? '' : `總量 ${formatLots(q.volume)} 張`;
+    total.textContent = isIndex ? (q?.turnover === undefined ? '' : `成交金額 ${formatYi(q.turnover)}`)
+      : q?.volume === undefined ? '' : `總量 ${formatLots(q.volume)} 張`;
     root.classList.toggle('stale', q !== undefined && !q.live);
     const ref = q?.referencePrice;
     // 上下範圍：漲停到跌停（不是股票的沒有漲跌停價，用昨收 ±10%）

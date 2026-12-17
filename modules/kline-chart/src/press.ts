@@ -2,7 +2,7 @@
 // 手指長按出現十字線（圖表庫的追蹤模式），左上角浮出一塊寫那一根的「時、開、高、低、收、量」（一行兩個），價格照和昨收比的漲跌上色，右下「關閉」。
 // 那一塊的「時」只寫時刻（09:40），日 K 以上寫日期；時間軸上十字線的標籤寫日期加時刻（12/14 09:40），日 K 以上只寫日期。
 // 前半是純計算（Node 也載得了），createPressBox 才碰 DOM。
-import { chartTime, formatLots, formatPrice, minutesOf } from '@istock/sdk';
+import { chartTime, formatLots, formatPrice, formatYi, minutesOf } from '@istock/sdk';
 import type { Bar, ChartInterval, InstrumentId } from '@istock/sdk';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -43,12 +43,14 @@ export interface PressInfo {
   time: string;
   /** 開、高、低、收（照這個順序），各自和昨收比的方向。 */
   prices: { label: string; value: string; dir: Dir }[];
-  /** 量（張）。 */
+  /** 量（張）；指數是成交金額（億，不帶單位）。 */
   volume: string;
+  /** 量那一格的標籤：股票「量」、指數「金額」。 */
+  volumeLabel: string;
 }
 
 /** 長按那一塊要寫的字。價格是整數（照 decimals 位小數），還原 K 有小數先四捨五入；ref 沒有時都不上色。 */
-export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, interval: ChartInterval, id: InstrumentId): PressInfo {
+export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false): PressInfo {
   const r = ref === undefined ? undefined : Math.round(ref);
   const price = (label: string, v: number) => {
     const p = Math.round(v);
@@ -58,7 +60,8 @@ export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, i
   return {
     time: pressTime(chartTime(bar.start, id), interval),
     prices: [price('開', bar.open), price('高', bar.high), price('低', bar.low), price('收', bar.close)],
-    volume: formatLots(bar.volume),
+    volume: amount ? formatYi(bar.turnover) : formatLots(bar.volume),
+    volumeLabel: amount ? '金額' : '量',
   };
 }
 
@@ -119,7 +122,7 @@ export function createPressBox(onClose: () => void): PressBox {
     element: box,
     show(info) {
       // 一行兩個：時 開／高 低／收 量
-      rows.replaceChildren(...row('時', info.time), ...info.prices.flatMap((p) => row(p.label, p.value, p.dir)), ...row('量', info.volume));
+      rows.replaceChildren(...row('時', info.time), ...info.prices.flatMap((p) => row(p.label, p.value, p.dir)), ...row(info.volumeLabel, info.volume));
       box.hidden = false;
       box.parentElement?.classList.add('kl-pressing');
     },

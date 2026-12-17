@@ -51,3 +51,10 @@ test('還原 K 的價格是乘上因子的小數：先四捨五入到最小單�
   // 兩個收盤四捨五入後一樣（100.00），沒四捨五入的差是 0.8：寫平盤
   assert.deepEqual(infoText(bar('2026-12-10', 0, 0, 1, 1, 1, 10000.4, 0), bar('2026-12-09', 0, 0, 1, 1, 1, 9999.6, 0), 2, '1d', ID).change, { dir: 'flat', diff: '0.00', pct: '0.00%' });
 });
+
+test('大盤指數（大盤指數第 3 段）：量那一格寫成交金額（億，不帶單位），沒有成交金額寫 —', () => {
+  const b = { ...bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), turnover: 345_678_000_000 };
+  assert.equal(infoText(b, undefined, 2, '1d', ID, true).volume, '3,457');
+  assert.equal(infoText(bar('2026-12-10', 0, 0, 100, 100, 100, 100, 7_000), undefined, 2, '1d', ID, true).volume, '—');
+  assert.equal(infoText(b, undefined, 2, '1d', ID).volume, '7', '股票照張');
+});

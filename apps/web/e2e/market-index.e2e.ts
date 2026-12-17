@@ -130,6 +130,21 @@ test('電腦：選到指數時五檔、分價、逐筆的標籤藏起來，換�
   await deskTab('五檔').click();
 });
 
+test('電腦：指數的量寫成交金額（億）：自選股的量欄、今日走勢的總額、K 線的資訊列；股票的量欄與 K 線照張（第 3 段）', async () => {
+  const row = (id: string) => page.locator(`[data-panel="watchlist"] tr[data-instrument="${id}"] .wl-c-vol`);
+  await page.waitForFunction((id) => /億$/.test(document.querySelector(`[data-panel="watchlist"] tr[data-instrument="${id}"] .wl-c-vol`)?.textContent ?? ''), INDEX, { timeout: 30_000 });
+  assert.match((await row('SIM:A001').textContent()) ?? '', /^[\d,]+$/, '股票照張');
+  await pickDesk(INDEX);
+  await page.waitForFunction(() => /^成交金額 [\d,.]+億$/.test(document.querySelector('.ic-total')?.textContent ?? ''), undefined, { timeout: 30_000 });
+  await page.waitForFunction(() => {
+    const t = document.querySelector('[data-panel="kline"][data-link="A"] .kl-ohlc')?.textContent ?? '';
+    return t.includes('金額') && !t.includes('張');
+  }, undefined, { timeout: 30_000 });
+  await pickDesk('SIM:A001');
+  // 換回股票：今日走勢藏在五檔後面不重畫，只看 K 線
+  await page.waitForFunction(() => (document.querySelector('[data-panel="kline"][data-link="A"] .kl-ohlc')?.textContent ?? '').includes('張'), undefined, { timeout: 30_000 });
+});
+
 test('電腦：停在指數重新整理，五檔、分價照樣藏；存的還是五檔，換回股票回到五檔', async () => {
   await pickDesk(INDEX);
   await page.reload();

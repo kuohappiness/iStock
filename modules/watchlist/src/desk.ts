@@ -6,7 +6,7 @@
 // - 橫式（每檔一欄、左右捲動）用的是同一份表格，由樣式把每一列轉成一欄（style.css 的 .wl-h），不另外建一份。
 // 欄的順序固定（名稱、走勢、成交、漲跌、幅度、量），編輯時的把手與 × 由 index.ts 接在後面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { change, formatChange, formatLots, formatPct } from '@istock/sdk';
+import { change, formatChange, formatPct, formatQuoteVolume } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
 import { isReference, lastText } from './price-cell.ts';
@@ -153,8 +153,10 @@ export function updateDeskRow(row: DeskRow, q: Quote | undefined, hasAlert: bool
   setData(row.lastCell, 'value', value);
   setText(row.diff, c ? formatChange(c.diff, decimals) : '—');
   setText(row.pct, c ? formatPct(c.pct) : '—');
-  setText(row.volume, formatLots(q?.volume));
-  setData(row.volume, 'value', q?.volume === undefined ? '' : String(q.volume));
+  // 指數寫成交金額（億，大盤指數第 3 段）；格子上的數值照寫的那一種
+  setText(row.volume, formatQuoteVolume(q));
+  const amount = q?.index ? q.turnover : q?.volume;
+  setData(row.volume, 'value', amount === undefined ? '' : String(amount));
   const dir = c?.direction ?? 'flat';
   for (const el of [row.lastCell, row.diff, row.pct]) { el.classList.toggle('up', dir === 'up'); el.classList.toggle('down', dir === 'down'); el.classList.toggle('flat', dir === 'flat'); }
   row.tr.classList.toggle('stale', q !== undefined && !q.live);
