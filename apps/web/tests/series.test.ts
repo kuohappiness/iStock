@@ -44,6 +44,10 @@ test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經
   assert.deepEqual([forming.interval, forming.start, forming.open, forming.high, forming.low, forming.close, forming.volume, forming.final],
     ['1d', localToMicros('SIM', '2026-12-01'), 100, 110, 95, 105, 30, false]);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }), undefined);
+  // 指數的成交只有價格（量 0 或還沒有量）：有開高低收就有今天那一根；沒有成交價照樣沒有。
+  assert.deepEqual([formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.close, formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.volume], [105, 0]);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: undefined }, true)?.volume, 0);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0, close: undefined }, true), undefined);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, close: undefined }), undefined);
   // 報價還是昨天的（換日之後、新的一天的快照或成交到之前）：不組今天的（第二輪審查 R2-M2）
   assert.equal(formingDaily(ID, '2026-12-02', quote), undefined);

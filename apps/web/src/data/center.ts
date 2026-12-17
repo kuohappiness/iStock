@@ -776,10 +776,15 @@ export class DataCenter implements DeviceData {
     }
   }
 
+  /** 今天形成中的日 K；指數的成交只有價格（量 0），有開高低收就算。 */
+  #forming(id: InstrumentId, day: TradingDay): Bar | undefined {
+    return formingDaily(id, day, this.#quote(id), this.#info.get(id)?.kind === 'index');
+  }
+
   #formingChanged(id: InstrumentId): void {
     const listeners = this.#barListeners.get(id);
     if (!listeners?.size || this.#tradingDay === undefined) return;
-    const forming = formingDaily(id, this.#tradingDay, this.#quote(id));
+    const forming = this.#forming(id, this.#tradingDay);
     if (forming) for (const fn of listeners) fn(forming);
   }
 
@@ -1336,7 +1341,7 @@ export class DataCenter implements DeviceData {
       return { bars: buildSeries({ instrument: id, interval, adjusted: false, daily: [], actions: [], minute: memory.bars, today }), origin };
     }
     const { memory, origin } = await this.#loadDaily(id);
-    const daily = withForming(memory.bars, formingDaily(id, today, this.#quote(id)));
+    const daily = withForming(memory.bars, this.#forming(id, today));
     void this.#options.cache?.touch(id, Date.now()).catch(() => undefined);
     const built = buildSeriesWithWarmup({ instrument: id, interval, adjusted, daily, actions: memory.actions, minute: [], today }, warmup);
     return { bars: built.bars, ...(warmup > 0 ? { warmup: built.warmup } : {}), origin };
@@ -1378,7 +1383,7 @@ export class DataCenter implements DeviceData {
     const today = this.#tradingDay;
     const memory = this.#daily.get(id);
     if (!today || !memory) return undefined;
-    const forming = formingDaily(id, today, this.#quote(id));
+    const forming = this.#forming(id, today);
     if (!forming) return undefined;
     return latestPeriodBar({ instrument: id, interval, adjusted, daily: withForming(memory.bars, forming), actions: memory.actions, today });
   }
