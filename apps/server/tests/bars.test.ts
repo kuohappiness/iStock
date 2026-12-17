@@ -475,7 +475,8 @@ test('指數的 1 分 K：量與成交金額用累計的差（不是價格 × �
     { start: t('09:00:00'), volume: 150, turnover: 1600 },
     { start: t('09:01:00'), volume: 50, turnover: 550 },
   ]);
-  assert.ok(published.length > 0);
+  const lastSent = published.filter((p) => p.bar.start === t('09:01:00')).at(-1)!.bar;
+  assert.deepEqual([lastSent.volume, lastSent.turnover], [50, 550], '推出去的那一根也是累計的差');
 
   // 盤中才開始收（10:00:30）：那一分鐘開始前的累計不知道。
   const late = synthWithGaps(() => true);
@@ -488,6 +489,51 @@ test('指數的 1 分 K：量與成交金額用累計的差（不是價格 × �
     { start: t('10:00:00'), volume: 12, turnover: undefined },
     { start: t('10:01:00'), volume: 3, turnover: 60 },
   ]);
+});
+
+test('指數的 1 分 K：停收再開（退訂再訂、重連）或推播自己停過，中間那段的量不算進下一根；同一分鐘停了又開照算；沒有累計成交金額不寫成交金額', () => {
+  const pickVT = (b: Bar) => ({ start: b.start, volume: b.volume, turnover: b.turnover });
+  // 停收 10:00:20、10:03:30 再開：10:03 那一根（交接）只算收到的這幾筆，10:04 接著 10:03 的累計。
+  const restart = synthWithGaps(() => true);
+  restart.s.liveStarted(ID, t('08:59:00'));
+  restart.s.trade(trade('10:00:05', 2000000, 10, { cumVolume: 1000, cumTurnover: 50000 }));
+  restart.s.liveStopped(ID, t('10:00:20'));
+  restart.s.liveStarted(ID, t('10:03:30'));
+  restart.s.trade(trade('10:03:35', 2000000, 4, { cumVolume: 1500, cumTurnover: 70000 }));
+  restart.s.trade(trade('10:03:40', 2000000, 6, { cumVolume: 1506, cumTurnover: 70300 }));
+  restart.s.trade(trade('10:04:05', 2000000, 9, { cumVolume: 1515, cumTurnover: 70800 }));
+  restart.s.tick(t('10:05:03'));
+  const after = restart.s.bars(ID).filter((b) => b.start >= t('10:03:00')).map(pickVT);
+  assert.deepEqual(after, [
+    { start: t('10:03:00'), volume: 10, turnover: undefined },
+    { start: t('10:04:00'), volume: 9, turnover: 500 },
+  ]);
+
+  // 同一分鐘停了又開：那一分鐘的起點留著。
+  const same = synthWithGaps(() => true);
+  same.s.liveStarted(ID, t('08:59:00'));
+  same.s.trade(trade('10:00:05', 2000000, 10, { cumVolume: 1000, cumTurnover: 50000 }));
+  same.s.trade(trade('10:01:05', 2000000, 5, { cumVolume: 1005, cumTurnover: 50200 }));
+  same.s.liveStopped(ID, t('10:01:10'));
+  same.s.liveStarted(ID, t('10:01:20'));
+  same.s.trade(trade('10:01:25', 2000000, 7, { cumVolume: 1012, cumTurnover: 50500 }));
+  same.s.tick(t('10:02:03'));
+  assert.deepEqual(same.s.bars(ID).filter((b) => b.start === t('10:01:00')).map(pickVT), [{ start: t('10:01:00'), volume: 12, turnover: 500 }]);
+
+  // 推播自己停了兩分鐘（沒有停收）：恢復後那一根不吃掉中間那段。
+  const silent = synthWithGaps(() => true);
+  silent.s.liveStarted(ID, t('08:59:00'));
+  silent.s.trade(trade('10:00:05', 2000000, 10, { cumVolume: 1000, cumTurnover: 50000 }));
+  silent.s.trade(trade('10:03:05', 2000000, 8, { cumVolume: 1400, cumTurnover: 66000 }));
+  silent.s.tick(t('10:04:03'));
+  assert.deepEqual(silent.s.bars(ID).filter((b) => b.start === t('10:03:00')).map(pickVT), [{ start: t('10:03:00'), volume: 8, turnover: undefined }]);
+
+  // 只有累計量、沒有累計成交金額：成交金額不寫（不用價格 × 量）。
+  const noAmount = synthWithGaps(() => true);
+  noAmount.s.liveStarted(ID, t('08:59:00'));
+  noAmount.s.trade(trade('09:00:05', 2000000, 10, { cumVolume: 10 }));
+  noAmount.s.tick(t('09:01:03'));
+  assert.deepEqual(noAmount.s.bars(ID).map(pickVT), [{ start: t('09:00:00'), volume: 10, turnover: undefined }]);
 });
 
 test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
