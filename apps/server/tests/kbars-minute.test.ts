@@ -36,11 +36,11 @@ const dayOf = (day: string, source = 'sinopac') => [
   minute(day, 13, 29, 1005, 1008, 1000, 1002, 1000, source),
 ];
 
-async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch, auto?: { tick?: () => void }) {
+async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch, auto?: { tick?: () => void }, extra: Instrument[] = []) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const secrets: Record<string, string> = publishFetch ? { 'github.kbars-token': '0000-token' } : {}; // leak-ok: 測試用的假金鑰
-  const list: Instrument[] = [inst];
+  const list: Instrument[] = [inst, ...extra];
   const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
   const minuteBusy = { v: false };
   const kb = createKbars(host, {
@@ -120,6 +120,21 @@ test('1 分 K 一個月一個檔：只收對得上官方日 K 的天；沒有來
   // 只補洞：來源的歷史 K 蓋不掉 kbars。
   await b.storage.importMinuteBars([minute('2026-12-01', 9, 0, 1, 1, 1, 1)]);
   assert.equal((await b.storage.readBars({ instrument: ID, interval: '1m', from: 0, to: Number.MAX_SAFE_INTEGER })).bars[0]!.close, 1005);
+});
+
+test('指數（沒有官方日 K）不讀、不算進排除的天數', async (t) => {
+  const IDX = 'TWSE:000078';
+  const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
+  const a = await server(t, clock, undefined, undefined, [{ ...inst, instrument: IDX, symbol: '000078', kind: 'index' } as Instrument]);
+  await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
+  await a.storage.importMinuteBars([...dayOf('2026-12-01'), ...['2026-12-01', '2026-12-02'].flatMap((d) => dayOf(d).map((b) => ({ ...b, instrument: IDX })))]);
+  await a.commands['kbars-export']!({ full: true });
+  await a.settle();
+  await markMinuteDirty(a.storage, ['2026-12']);
+  await a.commands['kbars-minute-export']!({});
+  const s = await a.settle() as unknown as Status;
+  const f = s.manifest.minute!.files[0]!;
+  assert.deepEqual([f.bars, f.instruments, f.excludedDays], [2, 1, 0]);
 });
 
 test('1 分 K 正在收集時不出；檔裡的分鐘不在一天之內就整個檔不收', async (t) => {

@@ -107,7 +107,8 @@ export async function exportMinuteMonth(input: ExportMinuteInput): Promise<Expor
     db.exec(SCHEMA);
     const insInst = db.prepare('INSERT INTO instrument VALUES (?, ?, ?, ?, ?, ?)');
     const insBar = db.prepare('INSERT INTO bar_1m VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    const list = [...input.instruments].sort((a, b) => (a.instrument < b.instrument ? -1 : 1));
+    // 指數沒有官方日 K，一根都對不上（index-history.ts 收的），不讀、不算進排除的天數。
+    const list = input.instruments.filter((i) => i.kind !== 'index').sort((a, b) => (a.instrument < b.instrument ? -1 : 1));
     for (const [n, inst] of list.entries()) {
       if (input.stopping()) throw new MinuteExportError('伺服器要關了');
       input.progress?.(n, list.length);
