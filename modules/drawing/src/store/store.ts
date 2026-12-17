@@ -1,7 +1,7 @@
 // 裝置上的線（docs/tasks/drawing.md 第 2 段第 6 點、docs/plans/drawing.md 第 7 節）：正本在伺服器，這裡放一份看得到的，並存一份在裝置上。
 // - 開 App 先用裝置上存的（不等網路）；每次連上（connected）先把還沒有結果的指令全部再送，再用 GET /api/drawings 拿全部的線，之後照推來的變動更新。
 // - 自己改的馬上生效（樂觀）：先存進裝置、再送伺服器；沒連上時排隊（存在裝置上，關掉 App 也還在），連上再照順序送
-//   （排隊的還沒送出去之前，新的指令也只排隊，不插隊）。
+//   （排隊的還沒送出去之前、或連線斷了還有沒結果的，新的指令也只排隊，不插隊；主程式斷線叫 disconnected()）。
 //   結果回來之前畫面以自己的為準；被拒絕就換回伺服器上的，並告訴畫面原因（onReject）。伺服器出錯（internal）的留著，下次連上再送。
 // - 新舊照每條線的版本（伺服器每改一次加 1，刪除、救回也算）：推來的、整份裡的比手上的舊就不套。
 //   整份裡沒有、手上有的線：最後改它的整份版本比這份新就留著（拿整份的途中又推來的），不然就是在別台刪掉了。
@@ -15,7 +15,11 @@ export type DrawingCommandMessage = Extract<DeviceMessage, { type: 'drawing.comm
 
 /** 和伺服器之間：送指令、拿全部的線、拿最近刪除的線。由主程式接上 WebSocket 與 HTTP（第 4 段）。 */
 export interface DrawingTransport {
-  /** 送出去了回 true（沒連上回 false）。 */
+  /**
+   * 送出去了回 true（沒連上回 false）。
+   * 約定（主程式接線時照做，第 4 段）：連線斷了叫 store.disconnected()；連線能送的同一個同步區段裡叫 store.connected()，
+   * 不要隔著 await。這樣上一條連線送出去、其實沒到的指令，才會比重連後新下的先送。
+   */
   send(message: DrawingCommandMessage): boolean;
   fetchAll(): Promise<DrawingsResponse>;
   fetchDeleted(): Promise<DeletedDrawingsResponse>;
@@ -82,8 +86,8 @@ export class DrawingStore {
   readonly #views = new Map<InstrumentId, readonly Drawing[]>();
   readonly #listeners = new Set<(instruments: ReadonlySet<InstrumentId>) => void>();
   readonly #rejectListeners = new Set<(reject: DrawingReject) => void>();
-  #loads = 0;
-  #loadedUpTo = 0;
+  /** 套用過的整份裡最新的版本（同一份伺服器）：比它舊的整份晚到就不套。 */
+  #snapshotRevision = -1;
   #saving: Promise<void> | undefined;
   #saveAgain = false;
   /** 有排隊、還沒送出去的（沒連上時改的）：之後的指令也只排隊，連上時照順序送。 */
@@ -172,15 +176,20 @@ export class DrawingStore {
     return Array.isArray(response?.drawings) ? response.drawings.filter((x) => isRecord(x) && trackable(x.drawing)) : [];
   }
 
+  /** 連線斷了：還沒有結果的可能沒到，之後新下的指令先排隊，等 connected() 照順序一起送（獨立查核第 2 輪 R2-1）。 */
+  disconnected(): void {
+    this.#queued = this.#pending.size > 0;
+  }
+
   /** 連上之後：還沒有結果的全部再送（上一條連線送出去的可能沒到，重送的伺服器不做兩次），再拿全部的線。 */
   async connected(): Promise<void> {
     this.resend();
     const knownBefore = this.#revision;
-    const mine = ++this.#loads;
     let snapshot: DrawingsResponse;
     try { snapshot = await this.#deps.transport.fetchAll(); } catch { return; /* 連不上：照用手上的 */ }
-    if (mine < this.#loadedUpTo) return; // 比後來拿的那一份舊
-    this.#loadedUpTo = mine;
+    // 兩次 connected() 交錯：比已經套用過的那一份舊（同一份伺服器、不是倒退）就不套（獨立查核第 2 輪 R2-2）
+    if (isRecord(snapshot) && snapshot.epoch === this.#epoch && isSeq(snapshot.revision)
+      && snapshot.revision >= knownBefore && snapshot.revision < this.#snapshotRevision) return;
     if (this.load(snapshot, knownBefore)) {
       try { this.load(await this.#deps.transport.fetchAll()); } catch { /* 下次連上再拿 */ }
     }
@@ -228,6 +237,7 @@ export class DrawingStore {
     // 整份已經算進去的刪除不用再記
     for (const [id, tomb] of this.#gone) if (tomb.seq <= snapshot.revision) this.#gone.delete(id);
     this.#revision = Math.max(this.#revision, snapshot.revision);
+    this.#snapshotRevision = replaced ? snapshot.revision : Math.max(this.#snapshotRevision, snapshot.revision);
     this.#changed(touched);
     return replaced;
   }

@@ -1,6 +1,6 @@
 // 使用者畫的線（userdata.sqlite 第 7 版的 drawing 表，docs/tasks/drawing.md 第 2 段、docs/plans/drawing.md 第 7 節）。
 // 只在寫入的背景執行緒裡用（writer-worker.ts）；測試直接呼叫這裡的函式。表格與升級在 userdata-db.ts。
-// - 正本在伺服器。每個指令帶 op_id：收過的照原本的結果回、不再做一次（記在 watchlist_op，加上「drawing:」前綴）；做指令與記 op_id 在同一個交易裡。
+// - 正本在伺服器。每個指令帶 op_id：收過的不再做一次（記在 watchlist_op，加上「drawing:」前綴）；做指令與記 op_id 在同一個交易裡。
 //   做過的指令只記結果的編號，不記線的內容（線的文字是個人的資料）；重送的照那條線現在的樣子回（current）。
 // - 每條線有自己的版本（revision）：改一次加 1，刪除、救回也算；不比版本，後到的算數（同一條兩台同時改，留下後到的；改不同條的互不影響）。
 // - 線的格式用 @istock/model/drawing 的 checkDrawing 檢查；不認得的欄位原樣存著（之後的版本加的欄位，舊伺服器存回去也不會刪掉）。
@@ -27,7 +27,7 @@ export interface DrawingEnvelope {
 
 export interface DrawingApplied {
   result: DrawingResult;
-  /** 這個 op_id 之前做過：回的是原本的結果，什麼都沒改，不用再推給裝置。 */
+  /** 這個 op_id 之前做過：成功過的回那條線現在的樣子、被拒絕過的照原本的拒絕回；什麼都沒改，不用再推給裝置。 */
   repeated: boolean;
   /** 要推給裝置的變動（被拒絕、重送的沒有）。 */
   change?: DrawingChange | undefined;

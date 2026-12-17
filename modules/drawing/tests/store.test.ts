@@ -286,7 +286,56 @@ test('刪掉的記號存在裝置上：關掉再開，舊的整份照樣不能�
   tr.fetchAll = () => fetches.shift()!();
   const a = second.store.connected();
   await second.store.connected();
-  release({ epoch: 'e1', revision: 4, drawings: [] });
+  // 先發的那一份帶著之後在別台刪掉的線回來：套了就會把它加回來（獨立查核第 2 輪 R2-2、R2-3）
+  release({ epoch: 'e1', revision: 4, drawings: [{ ...line('gone-0001'), revision: 1 }] });
   await a;
   assert.deepEqual(ids_(second.store.list('SIM:9101')), ['new-00001']);
+});
+
+test('R2-2 兩次 connected() 交錯：照整份的版本比新舊，不照誰先叫；比較舊的那一份後回來不套', async () => {
+  const tr = transport();
+  const { store } = await open(tr);
+  const waits: ((r: DrawingsResponse) => void)[] = [];
+  tr.fetchAll = () => new Promise<DrawingsResponse>((resolve) => waits.push(resolve));
+  store.load({ epoch: 'e1', revision: 5, drawings: [{ ...line('line-0001'), revision: 1 }] });
+  const a = store.connected();
+  const b = store.connected();
+  // 先叫的那一次被伺服器比較晚處理（別台已經刪了那條，版本 7）、先回來；後叫的那一次拿到比較舊的（版本 6）、後回來
+  waits[0]!({ epoch: 'e1', revision: 7, drawings: [] });
+  await a;
+  waits[1]!({ epoch: 'e1', revision: 6, drawings: [{ ...line('line-0001'), revision: 1 }] });
+  await b;
+  assert.deepEqual(store.list('SIM:9101'), []);
+});
+
+test('R2-1 連線斷了（disconnected）：還沒有結果的可能沒到，之後新下的只排隊，connected() 照順序送', async () => {
+  const tr = transport();
+  const { store } = await open(tr);
+  store.create(line('first-001'));            // 送出去了，結果沒回來（連線其實斷了）
+  store.disconnected();
+  store.create(line('second-01'));            // 新連線已經能送、connected() 還沒叫
+  const order = () => tr.sent.map((m) => 'drawing' in m.command ? m.command.drawing.id : m.command.id);
+  assert.deepEqual(order(), ['first-001'], '第二條沒插隊');
+  await store.connected();
+  assert.deepEqual(order(), ['first-001', 'first-001', 'second-01']);
+  // 沒有排隊的時候斷線，之後照常直接送
+  const other = await open(transport());
+  other.store.disconnected();
+  other.store.create(line('third-001'));
+  assert.equal(other.tr.sent.length, 1);
+});
+
+test('R2-3 從裝置讀回排隊的指令：連線已經能送、connected() 還沒叫時新下的也只排隊', async () => {
+  const tr = transport();
+  const persistence = memory();
+  tr.online = false;
+  const first = await open(tr, persistence);
+  first.store.create(line('first-001'));
+  await settle();
+  tr.online = true;
+  const second = await open(tr, persistence);
+  second.store.create(line('second-01'));
+  assert.equal(tr.sent.length, 0, '讀回的還沒送，新的不插隊');
+  await second.store.connected();
+  assert.deepEqual(tr.sent.map((m) => 'drawing' in m.command ? m.command.drawing.id : m.command.id), ['first-001', 'second-01']);
 });

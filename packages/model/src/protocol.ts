@@ -180,7 +180,7 @@ export interface AlertChange {
 export type { Drawing, DrawingRejectCode } from './drawing/format.ts';
 
 /**
- * 改線的指令：每個指令帶 opId（同一個收過的照第一次的結果回，不做兩次）。
+ * 改線的指令：每個指令帶 opId（同一個收過的不做兩次：成功過的回那條線現在的樣子，被拒絕過的照原本的拒絕回；見 DrawingResult）。
  * - create、update 送整條線（drawing/format.ts 的 checkDrawing 檢查；不認得的欄位原樣存著）；revision、updatedAt 由伺服器重填。
  * - update 不比版本：同一條兩台同時改，後到伺服器的算數；改不同條的互不影響。商品不能改（換商品是刪掉再畫一條）。
  * - delete 先標記刪除，保留 30 天；restore 救回（超過 30 天、或已經清掉的救不回）。
