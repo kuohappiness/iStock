@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./manifest": "./src/manifest.ts"
+    "./manifest": "./src/manifest.ts",
+    "./drawing": "./src/drawing/index.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

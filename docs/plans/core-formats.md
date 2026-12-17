@@ -369,6 +369,49 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
   - 使用者自己畫的線與註記：這是使用者的資料，要跨裝置同步，屬於品質規範的[高風險範圍](../agents/quality.md#高風險範圍)「使用者資料的格式」，做那個模組時再訂。核心先保留 `annotation` 這個類型名稱給它。
   - → 線的格式見 [D-014](../decisions/D-014.md) 第 2 點與[畫線模組的設計〈線存什麼〉](drawing.md#4-底層邏輯線存什麼)（2026-12-18）；施工時把定好的欄位寫進這一節。
 
+**使用者畫的線 `annotation`**（[畫線第 1 段](../tasks/drawing.md#第-1-段線的格式交易分鐘軸價格基準幾何與吸附)定的，型別與檢查在 `packages/model/src/drawing/format.ts`）：
+
+- 使用者的資料，不是行情：沒有 1.6 的 `source`、`ts`、`seq`，改用自己的 `revision` 與 `updatedAt`（和到價提醒一樣）。`v` 是 0；之後只加選填的欄位（1.7），不認得的欄位檢查時原樣留著、存回去不刪。
+- 伺服器收指令、裝置收推播、從裝置的存檔讀出來，都用同一個 `checkDrawing` 檢查；不合格只回原因的代碼，不帶線的內容。
+
+| 欄位 | 型別 | 必填 | 意思 |
+|---|---|---|---|
+| `type` | 文字 | 是 | `annotation` |
+| `v` | 整數 | 是 | 0 |
+| `id` | 文字 | 是 | 裝置產生的編號（離線也能先建）：英數、`_`、`-`，8～64 字 |
+| `instrument` | 文字 | 是 | 商品代碼（1.1） |
+| `kind` | 列舉 | 是 | `trend` 趨勢線、`hline` 水平線、`ray` 射線、`channel` 平行通道、`rect` 矩形、`text` 文字註記、`measure` 釘住的量尺、`mark` 買賣點標記 |
+| `basis` | 列舉 | 是 | 畫在哪一種圖上：`raw` 原始、`adjusted` 還原權息、`futures-continuous` 期貨連續月 |
+| `points` | 陣列 | 是 | 錨點，個數照 `kind`：水平線、文字、買賣點 1 個，趨勢線、射線、矩形、量尺 2 個，通道 3 個（前兩點是底線，第三點定平行線） |
+| `points[].t` | 時間點 | 是 | 錨點的時刻（1.5），0 ≤ 值 < 2^52 的整數；只有固定價格的水平線不寫 |
+| `points[].p` | 數字 | 是 | 原始價格（沒有還原、沒有換月調整），乘法和 1.2 一樣，但可以有小數（從還原價換回來的不一定落在升降單位上）；0 < 值 < 2^52 |
+| `points[].snap` | 物件 | 否 | 吸附：`{ at, span }`，`at` 是 `open`、`high`、`low`、`close`，`span` 是吸的時候那張圖的週期（例如 `1d`：那一天的最高；寫法同 `intervals`）；沒有 `t` 的不能吸 |
+| `style.color` | 文字 | 是 | 主題的顏色編號 `c1`～`c99`，或 `up`、`down`、`accent`；不存色碼 |
+| `style.width` | 整數 | 是 | 1～4（螢幕實際的點） |
+| `style.dash` | 列舉 | 是 | `solid`、`dash`、`dot` |
+| `style.extend` | 列舉 | 否 | `none`（不寫時）、`left`、`right`、`both` |
+| `text` | 文字 | 文字註記要 | 最多 200 字（照 Unicode 的字數），可以換行、不收其他控制字元；個人的資料，不寫進 log |
+| `side` | 列舉 | 買賣點要 | `buy`、`sell` |
+| `intervals` | `all` 或陣列 | 是 | 哪些週期顯示：`all`，或自己勾的週期（最多 12 個、不重複）；週期寫成 `1m`～`240m`、`1d`、`1w`、`1mo` |
+| `locked`、`hidden` | 布林 | 是 | 鎖定、隱藏 |
+| `revision` | 整數 | 是 | 這條線的版本，伺服器每改一次加 1；≥ 0 |
+| `updatedAt` | 時間點 | 是 | 最後修改的時間點，範圍同 `points[].t` |
+
+整條寫成 JSON 最多 4 KB。
+
+```json
+{
+  "type": "annotation", "v": 0, "id": "example-line-01", "instrument": "SIM:9101",
+  "kind": "trend", "basis": "adjusted",
+  "points": [
+    { "t": 1789000000000000, "p": 47012.5, "snap": { "at": "low", "span": "1d" } },
+    { "t": 1792000000000000, "p": 59380 }
+  ],
+  "style": { "color": "c3", "width": 1, "dash": "solid", "extend": "right" },
+  "intervals": "all", "locked": false, "hidden": false, "revision": 3, "updatedAt": 1792100000000000
+}
+```
+
 ### 2.10 除權息與其他價格調整 `corporateAction`
 
 還原權息的日、週、月 K 要用（[骨架的規格 5b](../tasks/skeleton.md#第-5-段網頁-app-與畫面模組)，使用者 2026-12-01 要求）。一筆代表某一檔某一天的參考價不等於前一天的收盤價：除權息，或減資、變更面額之後恢復買賣。

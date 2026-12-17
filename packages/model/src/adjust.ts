@@ -70,13 +70,7 @@ export function adjustmentFactor(action: Pick<CorporateAction, 'prevClose' | 're
  * 每根日 K 要乘的累積因子（和 bars 一樣長）。bars 照時間排好；事件的順序不拘，同一天有兩筆的只用第一筆（草案：同一檔同一天只留一筆）。
  */
 export function cumulativeFactors(bars: readonly Pick<Bar, 'tradingDay'>[], actions: readonly Pick<CorporateAction, 'tradingDay' | 'prevClose' | 'referencePrice'>[]): Float64Array {
-  const byDay = new Map<TradingDay, number>();
-  for (const action of actions) {
-    if (byDay.has(action.tradingDay)) continue;
-    const factor = adjustmentFactor(action);
-    if (factor !== undefined) byDay.set(action.tradingDay, factor);
-  }
-  const events = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
+  const events = factorEvents(actions);
   const out = new Float64Array(bars.length);
   let cum = 1;
   let next = 0;
@@ -87,6 +81,47 @@ export function cumulativeFactors(bars: readonly Pick<Bar, 'tradingDay'>[], acti
     out[i] = cum;
   }
   return out;
+}
+
+/** 用得到的事件（同一天只用第一筆、因子不合理的不用），照日期由新到舊：[那一天, 因子]。 */
+function factorEvents(actions: readonly Pick<CorporateAction, 'tradingDay' | 'prevClose' | 'referencePrice'>[]): [TradingDay, number][] {
+  const byDay = new Map<TradingDay, number>();
+  for (const action of actions) {
+    if (byDay.has(action.tradingDay)) continue;
+    const factor = adjustmentFactor(action);
+    if (factor !== undefined) byDay.set(action.tradingDay, factor);
+  }
+  return [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
+}
+
+/** 某一天的日 K 要乘的累積因子（cumulativeFactors 的一根），不用整串日 K：畫線把錨點換到還原圖時用。 */
+export interface FactorTable {
+  /** 有事件的日子，由新到舊。 */
+  readonly days: readonly TradingDay[];
+  /** 那一天的日 K 要乘的累積因子（在它之後的事件全部乘進去）；和 cumulativeFactors 逐位元相同。 */
+  factorFor(day: TradingDay): number;
+}
+
+export function factorTable(actions: readonly Pick<CorporateAction, 'tradingDay' | 'prevClose' | 'referencePrice'>[]): FactorTable {
+  const events = factorEvents(actions);
+  // products[k]：最新的 k 個事件依序乘起來（和 cumulativeFactors 同一個順序，所以位元相同）
+  const products = [1];
+  for (const [, factor] of events) products.push(products[products.length - 1]! * factor);
+  const days = events.map(([day]) => day);
+  return {
+    days,
+    factorFor(day) {
+      // 日期大於 day 的事件有幾個：days 由新到舊，二分找第一個 ≤ day 的位置
+      let lo = 0;
+      let hi = days.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (days[mid]! > day) lo = mid + 1;
+        else hi = mid;
+      }
+      return products[lo]!;
+    },
+  };
 }
 
 /**

@@ -1,4 +1,6 @@
 // 台股的休市日表：上市（TWSE）與上櫃（TPEX）用同一份。
+// 放在 packages/model：伺服器的交易日（apps/server/src/core/calendar.ts）與畫線的交易分鐘軸（schedule.ts）共用同一份，不複製兩份
+// （docs/tasks/drawing.md 第 1 段；台指期第 1 段再搬進台股的市場模組）。
 // 照證交所「市場開休市日期」（https://www.twse.com.tw/zh/trading/holiday.html），每年約 11 月公告隔年的。
 // 2026、2027 年：雲端連不到證交所的網站，日期從新聞轉載的公告、人事行政總處的辦公日曆表與另一個開源專案抄證交所 JSON 的表交叉核對，
 // 獨立查核者照補假規則另外推一份也相同；使用者 2026-12-10 對證交所的頁面核對過兩年排定的表。
@@ -6,7 +8,7 @@
 // 只放星期一到五的休市日；「市場無交易，僅辦理結算交割作業」的日子沒有交易，也算休市。
 // 颱風這類臨時休市不在證交所的表上：還沒過的用 istock-admin mark-closed 標；已經過的補進這裡，註明是臨時休市。
 // 每年怎麼更新見 installer/README.md〈每年更新休市日（台股）〉；12 月起 doctor 會檢查表上有沒有明年。
-import type { TradingDay } from '@istock/model';
+import type { TradingDay } from './types.ts';
 
 export interface Holiday {
   day: TradingDay;
