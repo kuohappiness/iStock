@@ -89,8 +89,9 @@ interface State {
   /** 指數：到現在收到的最大累計量、累計成交金額（下一分鐘的起點）。 */
   cumVolume?: number | undefined;
   cumTurnover?: number | undefined;
-  /** 指數：最後一次收到累計的那一分鐘（不是上一分鐘就當成這一分鐘開始前的累計不知道：停收過、推播停過）。 */
-  cumMinute?: Micros | undefined;
+  /** 指數：最後一次收到累計量、累計成交金額的那一分鐘（不是上一分鐘就當成這一分鐘開始前的累計不知道：停收過、推播停過）。 */
+  cumVolumeMinute?: Micros | undefined;
+  cumTurnoverMinute?: Micros | undefined;
   /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
   stoppedAt?: Micros | undefined;
   /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
@@ -163,7 +164,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     let volume = w.volume;
     let turnover: number | undefined = Math.round(w.sum / 10 ** options.priceDecimals(st.instrument));
     if (options.isIndex?.(st.instrument)) {
-      // 指數：累計的差。這一分鐘開始前的累計不知道（盤中才開始收）：量用這幾筆的量加起來（每一筆是和上一筆累計的差），成交金額不寫。
+      // 指數：累計的差。這一分鐘開始前的累計不知道（盤中才開始收、停收再開、上一分鐘整分鐘沒收到）：量用這幾筆的量加起來
+      // （每一筆是和上一筆累計的差），成交金額不寫。
       // 沒有累計成交金額時也不寫（價格 × 量對指數沒有意義）。
       if (w.cumVolume !== undefined && w.baseVolume !== undefined) volume = Math.max(0, w.cumVolume - w.baseVolume);
       turnover = w.cumTurnover !== undefined && w.baseTurnover !== undefined ? Math.max(0, w.cumTurnover - w.baseTurnover) : undefined;
@@ -249,9 +251,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
           // 這一分鐘開始前的累計：一天的第一分鐘（開盤那一分鐘）從 0 算；其他的只在上一分鐘收過累計、這一分鐘不是交接時
           // 用前面收過的最大的。停收再開（退訂再訂、重連、判定行情停了、電腦睡著）或推播自己停過一陣子，中間那段的量不算進這一根。
           const first = start === sessionOpen(st.venue);
-          const known = !first && start !== st.handoff && st.cumMinute === start - MICROS_PER_MINUTE;
-          w.baseVolume = first ? 0 : known ? st.cumVolume : undefined;
-          w.baseTurnover = first ? 0 : known ? st.cumTurnover : undefined;
+          const previous = start - MICROS_PER_MINUTE;
+          const known = start !== st.handoff;
+          w.baseVolume = first ? 0 : known && st.cumVolumeMinute === previous ? st.cumVolume : undefined;
+          w.baseTurnover = first ? 0 : known && st.cumTurnoverMinute === previous ? st.cumTurnover : undefined;
         }
         st.live.set(start, w);
       } else {
@@ -265,9 +268,16 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       w.sum += trade.price * trade.size;
       if (index) {
         // 取最大的：補送的舊推播累計比較小，不會把這一分鐘拉回去，也不多加。
-        if (trade.cumVolume !== undefined) { st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume); w.cumVolume = Math.max(w.cumVolume ?? 0, trade.cumVolume); }
-        if (trade.cumTurnover !== undefined) { st.cumTurnover = Math.max(st.cumTurnover ?? 0, trade.cumTurnover); w.cumTurnover = Math.max(w.cumTurnover ?? 0, trade.cumTurnover); }
-        if (trade.cumVolume !== undefined || trade.cumTurnover !== undefined) st.cumMinute = Math.max(st.cumMinute ?? -Infinity, start);
+        if (trade.cumVolume !== undefined) {
+          st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume);
+          w.cumVolume = Math.max(w.cumVolume ?? 0, trade.cumVolume);
+          st.cumVolumeMinute = Math.max(st.cumVolumeMinute ?? -Infinity, start);
+        }
+        if (trade.cumTurnover !== undefined) {
+          st.cumTurnover = Math.max(st.cumTurnover ?? 0, trade.cumTurnover);
+          w.cumTurnover = Math.max(w.cumTurnover ?? 0, trade.cumTurnover);
+          st.cumTurnoverMinute = Math.max(st.cumTurnoverMinute ?? -Infinity, start);
+        }
       }
       if (w.final) {
         late++;
