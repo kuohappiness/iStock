@@ -39,7 +39,7 @@ export interface TradingMinuteAxis {
   minutesAt(t: Micros): number;
   /** 累計交易分鐘 → 盤中的那一刻（微秒取整數）。剛好是一段收盤的那一刻，回下一段開盤（兩個是同一個分鐘數）。 */
   timeAt(minutes: number): Micros;
-  /** 時刻屬於哪一個交易日：盤中的是那一段的交易日（夜盤算下一天）；不在盤中的，算前一段所屬的那一天。 */
+  /** 時刻屬於哪一個交易日：那個交易日第一段開盤之後（含午休、夜盤與日盤之間）就是它（夜盤算下一天）；收盤之後到下一個交易日開盤之前，算剛收盤的那一天。 */
   tradingDayOf(t: Micros): TradingDay;
   day(day: TradingDay): TradingDayInfo;
   /** 時刻落在這個週期的哪一根。不在盤中的時刻（累計分鐘停在收盤），算收盤之後的下一根、從它的開頭（比例 0）。 */
@@ -58,6 +58,8 @@ const MAX_SPAN_DAYS = 80_000;
 /** 往前或往後找下一段時段時，最多看幾天（休市最長也不會連著好幾個月）。 */
 const MAX_GAP_DAYS = 400;
 
+/** 交易日的寫法；不合的（例如 NaN 的時間算出來的）在記成軸的起點之前擋掉，免得整條軸壞掉。 */
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const sessionMinutes = (s: SessionSpan): number => (s.end - s.start) / MICROS_PER_MINUTE;
 const unitKey = (unit: BucketUnit): string => (unit.kind === 'm' ? `${unit.minutes}m` : unit.kind);
 
@@ -88,7 +90,6 @@ export function tradingMinuteAxis(schedule: TradingSchedule): TradingMinuteAxis 
       }
       entries = added.reverse().concat(entries);
       lo = want;
-      prefixes.clear();
     }
     const hi = lo + entries.length - 1;
     if (index > hi) {
@@ -97,11 +98,11 @@ export function tradingMinuteAxis(schedule: TradingSchedule): TradingMinuteAxis 
         const last = entries[entries.length - 1]!;
         entries.push(build(addDays(baseDay!, i), last.start + last.total, true));
       }
-      prefixes.clear();
     }
   };
 
   const indexOf = (day: TradingDay): number => {
+    if (!DAY.test(day)) throw new RangeError('日期要寫成 YYYY-MM-DD');
     if (baseDay === undefined) {
       baseDay = day;
       entries = [build(day, 0, true)];
@@ -122,6 +123,7 @@ export function tradingMinuteAxis(schedule: TradingSchedule): TradingMinuteAxis 
   };
 
   const minutesAt = (t: Micros): number => {
+    if (!Number.isFinite(t)) throw new RangeError('時間要是有限的數字');
     // 從前一個日曆天看起：跨午夜的時段（屬於前一個交易日）也找得到；之後只往後長，位置不會變
     let i = slot(addDays(schedule.localDay(t), -1));
     for (let guard = 0; guard < MAX_GAP_DAYS; guard++, i++) {
@@ -169,9 +171,11 @@ export function tradingMinuteAxis(schedule: TradingSchedule): TradingMinuteAxis 
   };
 
   const tradingDayOf = (t: Micros): TradingDay => {
+    // 第一個還沒收完的交易日（剛好收盤那一刻、收盤後到下一個交易日開盤前，是下一個交易日）
     const e = entryAfter(minutesAt(t));
-    if (e.sessions.some((s) => s.start <= t && t < s.end)) return e.day;
-    // 不在盤中：前一個有時段的交易日（e 前面最近的那一天）
+    // 這個交易日已經開過盤（盤中、午休、夜盤收了日盤還沒開）：就是它
+    if (t >= e.sessions[0]!.start) return e.day;
+    // 還沒開盤（前一個交易日收盤之後、這一天第一段開盤之前）：前一個有時段的交易日
     let day = addDays(e.day, -1);
     for (let guard = 0; guard < MAX_GAP_DAYS; guard++, day = addDays(day, -1)) if (entry(day).sessions.length) return day;
     return schedule.localDay(t);
@@ -207,6 +211,7 @@ export function tradingMinuteAxis(schedule: TradingSchedule): TradingMinuteAxis 
   const prefix = (unit: BucketUnit): Prefix => {
     const key = unitKey(unit);
     const cached = prefixes.get(key);
+    // entries 只會變長：lo 與長度都一樣就是同一份，長過就重算
     if (cached && cached.lo === lo && cached.length === entries.length) return cached;
     const counts = entries.map((_, i) => count(unit, i));
     const before: number[] = [];

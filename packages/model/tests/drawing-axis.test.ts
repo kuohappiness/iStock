@@ -85,12 +85,24 @@ test('時段由市場提供：跨午夜的夜盤（模擬台指期的排法）�
   assert.equal(axis.minutesAt(at('2026-03-09', 9)) - axis.minutesAt(at('2026-03-06', 15)), 855);
   assert.equal(axis.tradingDayOf(at('2026-03-06', 20)), '2026-03-09', '星期五晚上的夜盤算星期一');
   assert.equal(axis.tradingDayOf(at('2026-03-06', 14)), '2026-03-06', '日盤收盤後、夜盤前');
+  // 夜盤收了、日盤還沒開：已經是這個交易日（夜盤算進它了）
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 6)), '2026-03-03', '星期二清晨，夜盤收了、日盤前');
+  assert.equal(axis.tradingDayOf(at('2026-03-07', 6)), '2026-03-09', '星期六清晨，星期五的夜盤算星期一');
   // 夜盤收盤（星期六 05:00）那一刻是下一段（星期一 08:45 日盤）開盤
   assert.equal(axis.timeAt(axis.minutesAt(at('2026-03-07', 5))), at('2026-03-09', 8, 45));
   // 日 K 一根是 14 + 5 小時 = 1140 分鐘
   assert.equal(axis.day('2026-03-09').total, 1140);
   const view = slotView(axis, '1d', [midnight('2026-03-06'), midnight('2026-03-09')]);
   near(view.slotOf(at('2026-03-06', 22)), 1 - 0.5 + 420 / 1140, '星期五 22:00 在星期一那一根');
+});
+
+test('一天兩段時段：午休算那一天，盤前算前一個交易日', () => {
+  const axis = tradingMinuteAxis(venueSchedule('SIM', { sessions: [{ open: 540, close: 720 }, { open: 810, close: 1050 }] }));
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 12, 30)), '2026-03-03', '午休');
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 13, 30)), '2026-03-03', '下午開盤那一刻');
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 8)), '2026-03-02', '盤前');
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 18)), '2026-03-03', '盤後');
+  assert.equal(axis.minutesAt(at('2026-03-03', 13, 30)) - axis.minutesAt(at('2026-03-03', 9)), 180, '午休不算');
 });
 
 test('時段可以跨到隔天、算進開始的那一天（例如時區差很多的市場）：隔天清晨的那一刻算前一天的時段', () => {
@@ -188,4 +200,62 @@ test('橫軸來回：時刻 → 橫座標 → 時刻一樣（分 K、日 K、週
       assert.ok(Math.abs(view.timeOf(x) - t) <= 1, `${view.interval} ${t}：${view.timeOf(x)}`);
     }
   }
+});
+
+// ---- 第 1 輪獨立查核補的 ----
+
+test('NaN 的時間、寫錯的日期丟 RangeError，軸不會因此壞掉（第一次查就是壞的也一樣）', () => {
+  const axis = sim();
+  assert.throws(() => axis.minutesAt(Number.NaN), RangeError);
+  assert.throws(() => axis.minutesAt(Infinity), RangeError);
+  assert.throws(() => axis.day('NaN-NaN-NaN'), RangeError);
+  assert.throws(() => axis.tradingDayOf(Number.NaN), RangeError);
+  assert.equal(axis.minutesAt(at('2026-03-03', 9)) - axis.minutesAt(at('2026-03-02', 9)), 270);
+  assert.equal(axis.tradingDayOf(at('2026-03-03', 10)), '2026-03-03');
+});
+
+test('查詢的順序不影響結果：軸往前、往後長過之後，第幾根與分鐘數的差都和一次查完的一樣', () => {
+  const units = ['1m', '5m', '60m', '1d', '1w', '1mo'].map((i) => slotView(tw(), i, [at('2026-03-02', 0)]).unit);
+  const times = [at('2026-01-05', 9, 1), at('2026-02-25', 10, 7), at('2026-03-04', 13, 29), at('2026-06-30', 13), at('2026-12-31', 9, 30)];
+  const ref = at('2026-03-02', 9);
+  const snapshot = (axis: ReturnType<typeof tw>) => times.flatMap((t) => [
+    axis.minutesAt(t) - axis.minutesAt(ref),
+    ...units.map((u) => axis.bucketOf(u, t).index - axis.bucketOf(u, ref).index),
+  ]);
+  const fresh = snapshot(tw());
+  // 先查一輪（記下每個週期的累計），再查很早與很晚的時間讓軸往兩邊長，再查一次
+  const grown = tw();
+  const first = snapshot(grown);
+  grown.minutesAt(at('1990-01-04', 10));
+  for (const u of units) grown.bucketOf(u, at('1990-01-04', 10));
+  grown.minutesAt(at('2090-01-04', 10));
+  for (const u of units) grown.bucketOf(u, at('2090-01-04', 10));
+  assert.deepEqual(first, fresh);
+  assert.deepEqual(snapshot(grown), fresh);
+  // 從很遠的地方開始的軸也一樣
+  const far = tw();
+  far.minutesAt(at('2090-01-04', 10));
+  assert.deepEqual(snapshot(far), fresh);
+});
+
+test('slotView 與第幾根的錯誤：沒有 K 棒、橫座標不是有限的數、第幾根不是整數都丟 RangeError', () => {
+  const axis = sim();
+  assert.throws(() => slotView(axis, '1d', []), RangeError);
+  const view = slotView(axis, '1d', [at('2026-03-02', 0)]);
+  assert.throws(() => view.timeOf(Number.NaN), RangeError);
+  assert.throws(() => axis.bucketAt(view.unit, 1.5), RangeError);
+});
+
+test('venueSchedule：時段的檢查與排序；自己給休市日時不用台股的表', () => {
+  assert.throws(() => venueSchedule('SIM', { sessions: [{ open: 600, close: 600 }] }), RangeError);
+  assert.throws(() => venueSchedule('SIM', { sessions: [{ open: 540, close: 720 }, { open: 700, close: 800 }] }), RangeError);
+  const unsorted = venueSchedule('SIM', { sessions: [{ open: 810, close: 900 }, { open: 540, close: 600 }] });
+  assert.deepEqual(unsorted.sessions('2026-03-02').map((s) => s.start), [at('2026-03-02', 9), at('2026-03-02', 13, 30)]);
+  const own = venueSchedule('TWSE', { holidays: ['2026-03-03'] });
+  assert.equal(own.isTradingDay('2026-03-03'), false);
+  assert.equal(own.isTradingDay('2026-02-16'), true, '台股表上的春節，自己給的表沒有');
+  assert.equal(venueSchedule('TWSE').isTradingDay('2026-02-16'), false);
+  // 自己給的表沒有年份的限制：台股表以外的年份也照它
+  assert.equal(venueSchedule('TWSE', { holidays: ['2030-03-04'] }).isTradingDay('2030-03-04'), false);
+  assert.equal(venueSchedule('TWSE').isTradingDay('2030-03-04'), true, '台股的表沒有 2030 年，照交易日');
 });

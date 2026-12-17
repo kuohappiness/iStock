@@ -393,3 +393,37 @@ test('看別種圖時，最後一根之後的除權息也套上：週、月、�
     near(valueOnView(placed, view, at('2026-03-18', 10)), 9500, `${view.interval} 02-20 除息之後`);
   }
 });
+
+test('延伸的兩邊與矩形：趨勢線 both 往左也延伸；矩形只看往右（both 和 right 一樣）', () => {
+  const a = { x: 2, v: 100 };
+  const b = { x: 4, v: 120 };
+  const style = (extend: 'none' | 'right' | 'both') => ({ color: 'c1', width: 1, dash: 'solid', extend }) as const;
+  const [both] = edgesOf(drawing({ style: style('both') }), [a, b]);
+  assert.equal(edgeValueAt(both!, 0), 80);
+  assert.equal(edgeValueAt(both!, 10), 180);
+  const [right] = edgesOf(drawing({ style: style('right') }), [a, b]);
+  assert.equal(edgeValueAt(right!, 0), undefined);
+  assert.equal(edgeValueAt(right!, 10), 180);
+  const rect = edgesOf(drawing({ kind: 'rect', style: style('both') }), [a, b]);
+  assert.deepEqual(rect.map((e) => [e.from, e.to]), [[2, Infinity], [2, Infinity]]);
+  const plain = edgesOf(drawing({ kind: 'rect', style: style('none') }), [b, a]);
+  assert.deepEqual(plain.map((e) => [e.from, e.to]), [[2, 4], [2, 4]]);
+});
+
+test('還原的式子在哪一刻換：除權息那天開盤；那天不是交易日就到下一個交易日開盤；範圍是 (t0, t1]', () => {
+  const sat = { ...EVENT1, tradingDay: '2026-03-07' } as CorporateAction; // 星期六（資料對不上的情況）
+  const ctx = context(venueSchedule('SIM'), [EVENT1, sat]);
+  const wed = at('2026-03-04', 9);
+  const mon = at('2026-03-09', 9);
+  assert.deepEqual(ctx.basis.changesBetween('adjusted', 0, Infinity), [wed, mon]);
+  assert.deepEqual(ctx.basis.changesBetween('adjusted', wed, mon), [mon], '開頭那一刻不算、結尾那一刻算');
+  assert.deepEqual(ctx.basis.changesBetween('adjusted', wed - 1, mon - 1), [wed]);
+  assert.deepEqual(ctx.basis.changesBetween('raw', 0, Infinity), []);
+  // 圖上：剛好在換的那一格用新的式子
+  const view = slotView(ctx.axis, '1d', BARS.map((b) => b.start));
+  const placed = placeDrawing(drawing({ kind: 'hline', basis: 'adjusted', points: [{ t: at(DAYS[0]!, 10), p: 10000 }] }), view, ctx, 'raw')!;
+  const cut = placed.pieces[1]!.from;
+  assert.equal(cut, 2 - 0.5);
+  assert.notEqual(viewValue(placed, cut, 1), viewValue(placed, cut - 1e-9, 1));
+  assert.equal(viewValue(placed, cut, 1), viewValue(placed, cut + 0.25, 1));
+});
