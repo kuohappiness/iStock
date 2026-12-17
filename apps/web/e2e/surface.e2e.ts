@@ -29,7 +29,7 @@ const paneOrigin = (page: Page, key = 'k1') => page.evaluate((k) => {
 }, key);
 const holder = (page: Page, key = 'k1') => page.locator(`.surface-panel[data-key="${key}"] .kl-chart`);
 const edges = async (page: Page, key = 'k1') => ({ left: await holder(page, key).getAttribute('data-left-edge'), right: await holder(page, key).getAttribute('data-right-edge') });
-/** 沒有圖層時 K 線那一格的序列：K 棒、成交量與 K 線圖預先建好的均線（改之前就是這麼多）。 */
+/** 沒有圖層時 K 線那一格的序列：K 棒 1、預先建好的均線 8、兩張同步時對齊用的 1（成交量在另一格；改之前就是這麼多）。 */
 const BASE_SERIES = 10;
 const nextFrame = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const log = (page: Page, key = 'k1', n = 0) => page.evaluate(([k, i]) => window.T.logs[k!]![Number(i)]!, [key, String(n)] as const);
@@ -164,6 +164,35 @@ test('DR-3-3 圖層要走這一下時拖動不移動圖、不出十字線；沒�
     // 按在價格軸上不問圖層
     await page.mouse.click(o.x + o.width + 20, y);
     assert.equal((await log(page)).down.length, 1);
+    // 左右鍵一起按、最後放開右鍵：不算點一下
+    await page.mouse.move(o.x + 200, o.y + 200);
+    await page.mouse.down();
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.up();
+    await page.mouse.up({ button: 'right' });
+    assert.equal((await log(page)).tap.length, 1, '放開右鍵不算點一下');
+    // 按下去被拿走：每一層收到 leave（移上去變亮的收掉）
+    await page.mouse.move(o.x + 300, y);
+    let before2 = await log(page);
+    await page.mouse.down();
+    assert.equal((await log(page)).leave, before2.leave + 1, '拿走時叫 leave');
+    // 拿走中視窗失去焦點：取消，之後的移動不再給它
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await page.mouse.move(o.x + 340, y);
+    await page.mouse.up();
+    let after = await log(page);
+    assert.equal(after.cancel, before2.cancel + 1, '失去焦點取消拿走的那一下');
+    assert.equal(after.move.length, before2.move.length, '取消之後沒有移動');
+    assert.equal(after.up.length, before2.up.length);
+    // 拿走中收到「滑鼠沒按著」的移動（放開沒送到）：取消
+    before2 = after;
+    await page.mouse.move(o.x + 300, y);
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, isPrimary: true })));
+    after = await log(page);
+    assert.equal(after.cancel, before2.cancel + 1, '滑鼠沒按著就取消');
+    await page.mouse.up();
+    assert.equal((await log(page)).up.length, before2.up.length, '取消之後的放開不給圖層');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -235,6 +264,19 @@ test('DR-3-3 手機（手指）：按在線上拖不動圖；沒按在線上照�
     await send('touchEnd', []);
     await nextFrame(page);
     assert.notDeepEqual(await edges(page), settled, '下一次單指照樣拖圖');
+    // 拿走的那一下沒移動就放開：圖表的元素收不到 click（擋了 touchend 的預設動作）
+    const clicks = await page.evaluate(() => {
+      const w = window as unknown as { chartClicks: number };
+      w.chartClicks = 0;
+      document.querySelector('.kl-chart')!.addEventListener('click', () => { w.chartClicks++; }, true);
+      return 0;
+    });
+    await send('touchStart', [{ x, y, id: 11 }]);
+    await send('touchEnd', []);
+    await nextFrame(page);
+    assert.equal((await log(page)).down.length, 3, '這一下被拿走');
+    assert.equal(await page.evaluate(() => (window as unknown as { chartClicks: number }).chartClicks), clicks, '圖表沒收到 click');
+    await page.waitForTimeout(350);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -271,9 +313,16 @@ test('資料變了、畫面變了分開送：換週期是整段換、跳動是�
     await page.evaluate(() => { window.T.surfaces.k1!.requestDraw(); });
     await nextFrame(page);
     assert.equal((await log(page)).views, settled, '畫面沒變時不叫 viewChanged');
-    await page.evaluate(() => window.T.pushBar('SIM:9101', 'last'));
-    await page.evaluate(() => window.T.pushBar('SIM:9101', 'next'));
-    await nextFrame(page);
+    // 跳動：圖表因為 K 棒變了重畫的那一格，圖層也畫了、垂直線照樣在第 100 根上
+    for (const change of ['last', 'next'] as const) {
+      const draws = (await log(page)).draws;
+      const s = await page.evaluate(([c]) => {
+        window.T.pushBar('SIM:9101', c as 'last' | 'next');
+        return new Promise<unknown>((r) => requestAnimationFrame(() => r(window.T.sample('k1', 100))));
+      }, [change]) as Sample;
+      assert.ok((await log(page)).draws > draws, `跳動（${change}）之後圖層畫了`);
+      assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 0.5, `跳動（${change}）同一格：${JSON.stringify(s)}`);
+    }
     l = await log(page);
     assert.deepEqual(l.data.slice(1).map((d) => [d.kind, d.from, d.bars]), [['tail', 119, 120], ['tail', 120, 121]]);
     await holder(page).focus();
@@ -352,8 +401,14 @@ test('兩張 K 線看同一檔：各自有圖面，圖層收到同一份資料�
     assert.notEqual(await page.evaluate(() => window.T.surfaces.k1 === window.T.surfaces.k2), true);
     for (const key of ['k1', 'k2']) {
       const s = await page.evaluate(([k]) => window.T.wheelAndSample(k!, 100, 150, { x: 300, y: 150 }), [key]) as Sample;
-      assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 1, `${key}：${JSON.stringify(s)}`);
+      assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 0.5, `${key}：${JSON.stringify(s)}`);
     }
+    // 游標從第一張的 K 線那一格直接跳到第二張：第一張的圖層收到 leave
+    const [p1, p2] = [await paneOrigin(page, 'k1'), await paneOrigin(page, 'k2')];
+    await page.mouse.move(p1.x + 100, p1.y + 100);
+    const leaves = (await log(page, 'k1')).leave;
+    await page.mouse.move(p2.x + 100, p2.y + 100);
+    assert.equal((await log(page, 'k1')).leave, leaves + 1, '離開第一張叫 leave');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -415,8 +470,11 @@ test('沒有層的時候：不多一條序列、不多一塊疊在上面的畫�
     // 登記一層再拿掉：回到一樣
     await page.evaluate(() => window.T.addLayers('k1', [{ vline: 100 }]));
     assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES + 1));
+    await nextFrame(page);
+    assert.ok((await log(page)).draws > 0, '登記之後畫了（有畫面）');
     await page.evaluate(() => { for (const r of window.T.removers.k1!) r(); });
     assert.equal(await holder(page).getAttribute('data-series'), String(BASE_SERIES));
+    assert.equal(await page.evaluate(() => window.T.surfaces.k1!.view() === undefined), true, '沒有層時沒有畫面');
     assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
   } finally { await close(); }
 });

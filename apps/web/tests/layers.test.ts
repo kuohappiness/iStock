@@ -8,10 +8,13 @@ import { mountLayers } from '../src/layout/layers.ts';
 /** 假的圖面：記下登記與拿掉了哪些層。 */
 const added: string[] = [];
 const removed: string[] = [];
+let draws = 0;
+const overlay = { overlay: true };
 const surface = {
   layout: 'desktop',
+  overlay,
   addLayer: (layer: { name: string }) => { added.push(layer.name); return () => { removed.push(layer.name); }; },
-  data: () => undefined, view: () => undefined, requestDraw: () => {},
+  data: () => 'data', view: () => 'view', requestDraw: () => { draws++; },
 } as unknown as ChartSurface;
 const data = {} as DeviceData;
 const settingsOf = (module: string) => ({ module } as unknown as SettingsAccess);
@@ -25,7 +28,7 @@ const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
   try { return await fn(); } finally { console.error = original; }
 };
 
-test('每個提供者拿到同一個圖面、自己模組的設定、版面與面板的名稱；關掉時都收掉', async () => {
+test('每個提供者拿到轉給同一個圖面的那一層、自己模組的設定、版面與面板的名稱；關掉時都收掉', async () => {
   const got: LayerContext[] = [];
   let disposed = 0;
   const factory: LayerFactory = (context) => { got.push(context); return { dispose: () => { disposed++; } }; };
@@ -34,6 +37,18 @@ test('每個提供者拿到同一個圖面、自己模組的設定、版面與�
   assert.equal(got.length, 2);
   assert.ok(got.every((c) => c.surface.layout === 'desktop' && c.data === data && c.layout === 'desktop' && c.key === 'kline-1'));
   assert.deepEqual(got.map((c) => (c.settings as unknown as { module: string }).module), ['istock.drawing', 'istock.marks']);
+  // 圖面的每一樣都轉給真的那一個
+  const s = got[0]!.surface;
+  assert.equal(s.overlay, overlay);
+  assert.equal(s.data() as unknown, 'data');
+  assert.equal(s.view() as unknown, 'view');
+  s.requestDraw();
+  assert.equal(draws, 1);
+  const remove = s.addLayer({ name: '建好之後加的' } as never);
+  remove();
+  assert.deepEqual(removed, ['建好之後加的']);
+  removed.length = 0;
+  added.length = 0;
   host.dispose();
   host.dispose();
   assert.equal(disposed, 2);

@@ -578,8 +578,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   };
   document.addEventListener('pointerdown', onOutside);
 
-  // 圖層要知道按鍵放開（Shift、Alt 放開時預覽換回來）
-  root.addEventListener('keyup', (e) => { surface.keyUp(e); });
+  // 圖層要知道按鍵放開（Shift、Alt 放開時預覽換回來）；和 keydown 一樣跳過打字中的輸入框與換股清單
+  root.addEventListener('keyup', (e) => {
+    if (e.isComposing) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.kl-pick, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]')) return;
+    surface.keyUp(e);
+  });
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.isComposing) return;

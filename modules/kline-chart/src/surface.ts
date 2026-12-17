@@ -258,6 +258,9 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
   let claim: { layer: Layer; pointerId: number; kind: SurfacePointer['kind'] } | undefined;
   /** 攔下圖表的滑鼠、觸控事件到什麼時候（performance.now()；Infinity 是拿走中）。 */
   let swallowUntil = 0;
+  /** 圖上按著的指標（放開在 window 上收，拖出圖外放開也算）。 */
+  const pressed = new Set<number>();
+  const onAnyRelease = (e: PointerEvent) => { pressed.delete(e.pointerId); };
   /** 可能是點一下的那一下（沒人拿走）。 */
   let tapCandidate: { pointerId: number; x: number; y: number; t: number; kind: SurfacePointer['kind'] } | undefined;
   const pointerOf = (e: PointerEvent): SurfacePointer | undefined => {
@@ -320,10 +323,13 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     if (tapCandidate && tapCandidate.pointerId !== e.pointerId) tapCandidate = undefined;
     // 新的一下開始：上一下留下的「多攔一小段」不能吃掉這一下
     swallowUntil = 0;
-    // 已經有一根手指按著（兩指縮放、拖圖時又放一根）：這一根不問圖層、不算點一下，照樣給圖表
-    if (!e.isPrimary) { tapCandidate = undefined; return; }
+    // 已經有別的指標按著（兩指縮放、拖圖時又放一根手指、手指按著時用筆或滑鼠）：這一下不問圖層、不算點一下，照樣給圖表
+    pressed.delete(e.pointerId);
+    const others = pressed.size > 0 || !e.isPrimary;
+    pressed.add(e.pointerId);
+    if (others) { tapCandidate = undefined; return; }
     // 滑鼠只問左鍵（右鍵、中鍵照原本的）
-    if (e.button !== 0) return;
+    if (e.button !== 0) { tapCandidate = undefined; return; }
     const p = pointerOf(e);
     if (!p || !inPane(e, p)) return;
     for (const entry of topDown()) {
@@ -371,6 +377,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     const tc = tapCandidate;
     if (!tc || tc.pointerId !== e.pointerId || claim) return;
     tapCandidate = undefined;
+    // 滑鼠放開的不是左鍵（左右鍵一起按）：不算點一下
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const p = pointerOf(e);
     if (!p) return;
     // 手指與觸控筆：範圍大一點、要很快放開（長按是十字線）
@@ -405,6 +413,9 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     root[method]('pointerup', onPointerUp as EventListener, true);
     root[method]('pointercancel', onPointerCancel as EventListener, true);
     root[method]('pointerleave', onRootLeave as EventListener, true);
+    window[method]('pointerup', onAnyRelease as EventListener, true);
+    window[method]('pointercancel', onAnyRelease as EventListener, true);
+    if (!on) pressed.clear();
     for (const type of SWALLOWED) root[method](type, swallow, { capture: true, passive: false });
   };
 

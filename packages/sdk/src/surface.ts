@@ -114,17 +114,20 @@ export interface SurfaceLayer<Context = unknown> {
   timeLabels?(): readonly SurfaceLabel[];
   /** 游標停在 K 線那一格上、沒按著：指到這一層的東西時回游標的樣子（CSS cursor，例如 pointer），沒指到回 undefined。 */
   hover?(pointer: SurfacePointer): string | undefined;
-  /** 游標離開 K 線那一格（或按下去、這一層被拿掉之外的原因不再 hover）：移上去變亮的、跟著游標的預覽要收掉。 */
+  /**
+   * 不再 hover 了：游標離開 K 線那一格（或整個面板），或按下去被某一層拿走（每一層都收到，包括拿走的那一層，在它的 pointerDown 之後）。
+   * 移上去變亮的、跟著游標的預覽要收掉；下一次 hover 要等游標再移動。
+   */
   leave?(): void;
   /**
-   * 按下去（在 K 線那一格裡；滑鼠只問左鍵，手指只問第一根，已經有手指按著時不問）：回 true 是這一下歸這一層，圖不拖、不出十字線，到放開為止的 pointerMove、pointerUp 只給這一層。
+   * 按下去（在 K 線那一格裡；滑鼠只問左鍵；圖上已經有別的手指、筆或滑鼠按著時不問）：回 true 是這一下歸這一層，圖不拖、不出十字線，到放開為止的 pointerMove、pointerUp 只給這一層。
    * 由上往下問，第一個要的拿走。不要的照原本的行為：拖是拖圖、長按是十字線（設計 6.2）。
    */
   pointerDown?(pointer: SurfacePointer): boolean;
   /** 拿走的這一下移動了：每個移動事件送一次，給的是那個事件合併的最後一個位置（設計 5.4）；要省的話自己留到畫的那一格再算。 */
   pointerMove?(pointer: SurfacePointer): void;
   pointerUp?(pointer: SurfacePointer): void;
-  /** 拿走的這一下被取消（放上第二根手指、瀏覽器收走、圖層被拿掉、面板關掉）。 */
+  /** 拿走的這一下被取消（放上第二根手指、瀏覽器收走、視窗失去焦點、滑鼠已經沒按著（放開沒送到）、這一層被拿掉、面板關掉）。 */
   pointerCancel?(): void;
   /**
    * 沒有圖層拿走的一下是「點一下」（沒怎麼移動、很快放開；手指 10 點、0.24 秒以內，滑鼠 4 點以內）：由上往下問，回 true 就不再問下一層。
@@ -133,7 +136,10 @@ export interface SurfaceLayer<Context = unknown> {
   tap?(pointer: SurfacePointer): boolean;
   /** 焦點在 K 線面板裡、不在輸入框時按鍵：由上往下問，回 true 是用掉了，K 線不再當成自己的快捷鍵。 */
   keyDown?(key: SurfaceKey): boolean;
-  /** 放開按鍵（例如 Shift、Alt 放開時預覽要換回來）：每一層都會收到，不能用掉。 */
+  /**
+   * 放開按鍵（例如 Shift、Alt 放開時預覽要換回來）：每一層都會收到，不能用掉；打字中的輸入框裡的不送。
+   * 焦點離開面板後才放開的收不到：修飾鍵以每次 pointerMove 帶的 shift、alt 為準。
+   */
   keyUp?(key: SurfaceKey): void;
 }
 

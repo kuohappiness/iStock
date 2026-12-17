@@ -28,9 +28,11 @@ export function mountLayers<Element, Context>(
       if (disposed) return;
       // 記下這個提供者登記的層：建到一半丟錯時當場拿掉，不留下還在畫、還在搶滑鼠的半套
       const removers: (() => void)[] = [];
+      // 只記建的那一段：建好以後提供者自己加減的層由它自己管，不在這裡一直抓著
+      let building = true;
       const own: ChartSurface<Element, Context> = {
         ...surface,
-        addLayer: (layer, z) => { const remove = surface.addLayer(layer, z); removers.push(remove); return remove; },
+        addLayer: (layer, z) => { const remove = surface.addLayer(layer, z); if (building) removers.push(remove); return remove; },
         data: () => surface.data(),
         view: () => surface.view(),
         requestDraw: () => surface.requestDraw(),
@@ -40,7 +42,10 @@ export function mountLayers<Element, Context>(
           surface: own,
           data: deps.data, settings: deps.settingsFor(type.module), layout: deps.layout, key: deps.key,
         }));
+        building = false;
+        removers.length = 0;
       } catch (error) {
+        building = false;
         for (const remove of removers.splice(0)) remove();
         console.error('圖層建立失敗', type.module, type.id, kind(error));
       }
