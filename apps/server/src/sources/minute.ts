@@ -97,7 +97,7 @@ export interface MinuteOptions {
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出：這時候不開始（兩邊不同時跑，要重出的月份才不會漏）。 */
   exportBusy?: () => boolean;
-  /** 指數的歷史 K 正在收（index-history.ts）：這時候不開始（流量的量測只算自己查的、預算不互搶）。 */
+  /** 指數的歷史 K 正在收、或今晚該先輪到它（index-history.ts）：這時候不開始（流量的量測只算自己查的、預算不互搶）。 */
   indexBusy?: () => boolean;
 }
 

@@ -1,14 +1,17 @@
 // 指數的歷史 K（docs/tasks/market-index.md 第 3 段）：加權、櫃買沒有交易所的日 K，也不在全市場 1 分 K 的收集裡（那邊照交易所日 K 的量挑要補的天），
 // 所以這裡另外向來源查指數的 1 分 K，合成每一天的日 K。
 // - 台北時間 14:30 到隔天 07:30（和全市場 1 分 K 一樣：14:00 以前的歷史 K 一天只能查 54 次），每 10 分鐘看一次，同時只有一輪；
-//   預設開著（index-history-auto off 關掉），和全市場 1 分 K 的收集、K 棒資料模組的匯出不同時跑。
+//   預設開著（index-history-auto off 關掉；正在跑的那一輪照樣跑完）。和全市場 1 分 K 的收集不同時跑（流量的量測與預算），
+//   今晚還有事要做時先輪到這裡（wantsTurn），也不和 K 棒資料模組的匯出同時跑。
 // - 一次查一檔、最多 30 天（永豐的上限）。先每一檔往後：上次查到有資料的那天之後到最近收完的那天（第一次是最近 30 天）；
 //   再輪流往前（一檔一段），一路查到來源最早（查到一整段空的，再查一次已知有資料的那天確認來源好好的）。
 //   往後的某一段回空就停在那裡（不跳過去：來源補上了下一輪從那裡再查），還沒有往後的資料就不往前。
 // - 每一天的 1 分 K 合成那一天的日 K 寫進去：蓋掉核心收盤後寫的那一根（source core），不蓋交易所的（storage 的 barRank）。
-//   1 分 K 只留最近一年（和全市場 1 分 K 一樣，minute-kbars 3.9），更早的只寫日 K；指數的 1 分 K 不進 K 棒資料模組的匯出（沒有官方日 K 可以對）。
+//   1 分 K 只寫最近一年的（刪舊的是全市場 1 分 K 那一輪，minute-kbars 3.9），更早的只寫日 K；指數的 1 分 K 不進 K 棒資料模組的匯出（沒有官方日 K 可以對）。
 // - 💡 一個晚上最多用 NIGHT_BYTES 估計的流量（一檔一年約 1,700 萬位元組；兩檔七年約兩、三個晚上），其餘留給全市場 1 分 K；排程的預算不夠也停。
-// 管理指令：index-history（進度）、index-history-auto on|off、index-history-reset（進度從頭來，例如最早的那天判斷錯了）。
+// - 某一檔查失敗（斷線、來源回錯）這一輪先跳過它，其他檔照做；失敗與被排程擋下的請求不算進今晚的上限。
+// 管理指令：index-history（進度）、index-history-auto on|off、index-history-reset（進度從頭來，例如來源暫時回空讓最早的那天判斷錯了；
+// 全部重查一次約兩、三個晚上，今晚已經用到上限的等下一個晚上）。
 import type { AdapterResult, Bar, HistoryBarRequest, InstrumentId, TradingDay } from '@istock/sdk';
 import { addDays, localParts, localToMicros, parseInstrumentId } from '@istock/sdk';
 import { AdminError } from '../admin/channel.ts';
@@ -103,7 +106,17 @@ const estimateOf = (start: TradingDay, end: TradingDay) => {
  */
 const RETRY_SOON = new Set(['stopping', 'time', 'sourceFailed', 'noDay', 'noIndexes']);
 
-export function indexHistory(host: CommandHost, options: IndexHistoryOptions): { commands: Record<string, AdminCommand>; busy(): boolean } {
+export interface IndexHistory {
+  commands: Record<string, AdminCommand>;
+  busy(): boolean;
+  /**
+   * 今晚還有事要做、該先輪到它：全市場 1 分 K 看到就讓一次（指數一輪有上限、幾分鐘就完；全市場的那一輪會用到預算的九成）。
+   * 這個晚上做完了、或已經停在 10 分鐘後再試的原因一次（例如來源斷線），就不再搶先。
+   */
+  wantsTurn(): boolean;
+}
+
+export function indexHistory(host: CommandHost, options: IndexHistoryOptions): IndexHistory {
   const now = options.systemNow ?? (() => Date.now() * 1000);
   let running = false;
   let stopping = false;
@@ -159,7 +172,6 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
         const estimate = estimateOf(start, end);
         const why = stopWhy(estimate);
         if (why) return { stop: why };
-        spent.bytes += estimate;
         report.requested++;
         const outcome = await host.core.scheduler.request<Bar[]>({
           kind: 'history.bar', key: `index.history|${instrument}|${start}|${end}`, estimateBytes: estimate, expectData,
@@ -170,6 +182,8 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
           report.failed++;
           return { stop: outcome.reason === 'halted' || outcome.reason === 'budget' ? (outcome.code ?? outcome.reason) : 'sourceFailed' };
         }
+        // 只算真的查到的（失敗、被排程擋下的不佔今晚的上限）。
+        spent.bytes += estimate;
         const bars = outcome.value.filter((b) => b.instrument === instrument && b.interval === '1m' && b.final && b.tradingDay >= start && b.tradingDay <= end);
         if (!bars.length) { report.empty++; return { days: [] }; }
         const recent = bars.filter((b) => b.tradingDay >= keepFrom);
@@ -178,6 +192,8 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
         return { days: [...new Set(bars.map((b) => b.tradingDay))].sort() };
       };
       const save = async (instrument: InstrumentId, progress: IndexHistoryProgress) => { state[instrument] = progress; await saveState(state); };
+      /** 這一輪查失敗（斷線、逾時、來源回錯）的那幾檔：這一輪不再查它，其他檔照做；最後記成 sourceFailed，10 分鐘後再試。 */
+      const failed = new Set<InstrumentId>();
 
       // 往後：每一檔先做（使用者最常看的是最近的），上次有資料的那天之後到最近收完的那天，一次最多 30 天。
       for (const instrument of list) {
@@ -189,7 +205,11 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
         while (from <= newest) {
           const to = addDays(from, CHUNK_DAYS - 1) < newest ? addDays(from, CHUNK_DAYS - 1) : newest;
           const r = await pull(instrument, from, to, false);
-          if ('stop' in r) { report.stopped = r.stop; return; }
+          if ('stop' in r) {
+            if (r.stop !== 'sourceFailed') { report.stopped = r.stop; return; }
+            failed.add(instrument);
+            break;
+          }
           // 回空（來源還沒更新到那裡，或剛好都休市）：停在這裡，下一個晚上從這一段再查，不跳過去留下洞。
           if (!r.days.length) break;
           progress.through = r.days.at(-1)!;
@@ -200,20 +220,28 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
 
       // 往前：還沒到最早的那幾檔輪流，一檔一段；還沒有往後的資料（不知道來源好不好）的先不做。
       for (;;) {
-        const active = list.filter((id) => state[id]?.through && !state[id]?.earliest);
+        const active = list.filter((id) => state[id]?.through && !state[id]?.earliest && !failed.has(id));
         if (!active.length) break;
         for (const instrument of active) {
           const progress = state[instrument]!;
           const end = addDays(progress.cursor!, -1);
           const start = addDays(end, 1 - CHUNK_DAYS);
           const r = await pull(instrument, start, end, false);
-          if ('stop' in r) { report.stopped = r.stop; return; }
+          if ('stop' in r) {
+            if (r.stop !== 'sourceFailed') { report.stopped = r.stop; return; }
+            failed.add(instrument);
+            continue;
+          }
           if (r.days.length) progress.cursor = start;
           else {
             // 一整段（30 天）都沒有：先查一次已知有資料的那天，來源好好的才算到了最早（不然是流量用完之類回的空）。
             const control = await pull(instrument, progress.through!, progress.through!, true);
             // 已知有資料的那天也是空的：排程照「該有資料卻空」停掉今天的查詢（回 empty），這裡記成來源回空。
-            if ('stop' in control) { report.stopped = control.stop === 'empty' ? 'sourceEmpty' : control.stop; return; }
+            if ('stop' in control) {
+              if (control.stop === 'sourceFailed') { failed.add(instrument); continue; }
+              report.stopped = control.stop === 'empty' ? 'sourceEmpty' : control.stop;
+              return;
+            }
             if (!control.days.length) { report.stopped = 'sourceEmpty'; return; }
             progress.earliest = progress.cursor!;
             host.log.info('index-history.earliest', { earliest: progress.earliest });
@@ -221,7 +249,7 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
           await save(instrument, progress);
         }
       }
-      report.stopped = 'finished';
+      report.stopped = failed.size ? 'sourceFailed' : 'finished';
     } finally {
       report.endedAt = now();
       host.log.info('index-history.round', { stopped: report.stopped, requested: report.requested, empty: report.empty, failed: report.failed, daily: report.daily, minute: report.minute });
@@ -241,18 +269,31 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
 
   /** 有事做才開始：一輪做完、流量用完、來源回空之後，等下一個晚上（14:30 起算）。 */
   let doneFor: string | undefined;
+  /** 上一次讀到的設定是關著。 */
+  let autoOff = false;
+  /** 讓過一次的晚上：這一輪停在 10 分鐘後再試的原因時，下一次不再搶先（不一直擋住全市場 1 分 K）。 */
+  let yieldedFor: string | undefined;
   const tick = async () => {
     if (running || stopping || !inWindow() || options.otherBusy?.()) return;
-    if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) === 'off') return;
+    autoOff = (await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) === 'off';
+    if (autoOff) return;
     const night = nightOf(now());
     // 讀設定的那一下，別的可能剛開始：再看一次。
     if (doneFor === night || running || stopping || options.otherBusy?.() || start() !== 'started') return;
-    void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
+    void current?.then(() => {
+      if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night;
+      else yieldedFor = night;
+    });
   };
   if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
 
   return {
     busy: () => running,
+    wantsTurn: () => {
+      if (stopping || autoOff || !inWindow()) return false;
+      const night = nightOf(now());
+      return doneFor !== night && yieldedFor !== night;
+    },
     commands: {
       'index-history': async () => ({
         running, auto: (await host.storage.getSetting(AUTO_SETTING)) !== 'off', last: last ?? null, progress: await loadState(), night: { bytes: spent.bytes, limit: NIGHT_BYTES },
@@ -266,6 +307,7 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): {
         if (running) throw new AdminError('正在跑一輪：等它停了再重設');
         await host.storage.setMarketMeta(STATE_META, undefined);
         doneFor = undefined;
+        yieldedFor = undefined;
         return { result: 'ok' };
       },
     },

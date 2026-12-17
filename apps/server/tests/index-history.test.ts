@@ -68,9 +68,10 @@ async function setup(t: TestContext, o: Setup = {}) {
   await scheduler.start();
   const list = o.list ?? [inst(X, 'index'), inst(Y, 'index'), inst(S, 'stock')];
   const requests: HistoryBarRequest[] = [];
-  const source = { earliest: o.earliest ?? EARLIEST, empty: o.empty, fail: o.fail };
+  const source: { earliest: string; empty?: Setup['empty']; fail?: Setup['fail']; hold?: Promise<void> } = { earliest: o.earliest ?? EARLIEST, empty: o.empty, fail: o.fail };
   const historyBars = async (r: HistoryBarRequest): Promise<AdapterResult<Bar[]>> => {
     requests.push(r);
+    await source.hold;
     if (source.fail?.(r)) return { ok: false, error: { code: 'disconnected', message: 'x' } };
     if (source.empty?.(r)) return { ok: true, value: [] };
     const from = r.start < source.earliest ? source.earliest : r.start;
@@ -313,4 +314,50 @@ test('只收這一檔、收完的 1 分 K；寫進去的日 K 蓋掉核心寫的
   const none = await setup(t, { list: [inst(S, 'stock')] });
   assert.equal((await none.fireTick()).last?.stopped, 'noIndexes');
   assert.equal((await none.fireTick()).last?.stopped, 'noIndexes', '10 分鐘後再看');
+});
+
+test('一檔一直查失敗：這一輪跳過它，另一檔照樣往前補完；失敗的請求不算進今晚的上限；記成 10 分鐘後再試', async (t) => {
+  const s = await setup(t, { fail: (r) => r.instrument === Y && r.end < '2026-11-18' });
+  const st = await s.fireTick();
+  assert.equal(st.last?.stopped, 'sourceFailed');
+  assert.ok(st.progress[X]!.earliest, '加權照樣補到最早');
+  assert.equal(st.progress[Y]!.earliest, undefined);
+  assert.equal(st.last?.failed, 1, '失敗的那一檔這一輪只試一次');
+  const ok = s.requests.length - 1;
+  const night = (await s.history.commands['index-history']!({})) as unknown as { night: { bytes: number } };
+  // 成功的請求：往後各 1 段（30 天）、往前的每段 30 天，對照 1 天。手算：每段 22 × 67,500，對照 67,500。
+  const controls = s.requests.filter((r) => r.start === r.end).length;
+  assert.equal(night.night.bytes, (ok - controls) * 22 * 67_500 + controls * 67_500);
+});
+
+test('wantsTurn：今晚還沒做就要先輪到它；做完、或停在 10 分鐘後再試一次之後就讓；關掉、不在時段都不要', async (t) => {
+  const s = await setup(t, { list: [inst(X, 'index')] });
+  const h = s.history as unknown as { wantsTurn(): boolean };
+  assert.equal(h.wantsTurn(), true);
+  await s.fireTick();
+  assert.equal(h.wantsTurn(), false, '做完了');
+  s.at(addDays(DAY, 1), 15, 0);
+  assert.equal(h.wantsTurn(), true, '下一個晚上');
+  s.source.fail = () => true;
+  assert.equal((await s.fireTick()).last?.stopped, 'sourceFailed');
+  assert.equal(h.wantsTurn(), false, '讓過一次');
+  s.at(addDays(DAY, 1), 13, 0);
+  assert.equal(h.wantsTurn(), false, '不在時段');
+  s.at(addDays(DAY, 2), 15, 0);
+  await s.history.commands['index-history-auto']!({ on: false });
+  await s.fireTick();
+  assert.equal(h.wantsTurn(), false, '關掉了');
+});
+
+test('正在跑一輪時 index-history-reset 拒絕', async (t) => {
+  const s = await setup(t, { list: [inst(X, 'index')] });
+  let release!: () => void;
+  s.source.hold = new Promise<void>((r) => { release = r; });
+  const tick = s.fireTick();
+  for (let i = 0; i < 200 && !s.history.busy(); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.history.busy(), true);
+  await assert.rejects(async () => { await s.history.commands['index-history-reset']!({}); });
+  release();
+  await tick;
+  assert.deepEqual(await s.history.commands['index-history-reset']!({}), { result: 'ok' });
 });
