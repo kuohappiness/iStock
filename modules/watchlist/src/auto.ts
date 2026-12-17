@@ -1,6 +1,6 @@
 // 自動群組（docs/tasks/watchlist-editing.md 第 5 段）：別的模組提供的唯讀群組（WatchlistAccess.autoGroups()），自選股模組只顯示，
 // 不認得是哪個模組、內容從哪裡來（WL-5-3）。這裡是「複製成一般群組」的規則與群組上方那一行；手機與電腦共用。
-// - 唯讀：沒有勾選、把手、×、加入的輸入框，不能拖曳排序（index.ts 照 isAuto 拿掉）。
+// - 唯讀：沒有勾選、把手、×、新增個股那一排，不能拖曳排序（index.ts 照 isAuto 拿掉）。
 // - 複製：用按下去那一刻的內容新增一個一般群組、一次加進去（批次指令）；複製出來的就是一般群組，來源再變也不跟著變（WL-5-1）。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
 import type { WatchlistAccess, WatchlistGroupView } from '@istock/sdk';

@@ -6,14 +6,14 @@
 // 這裡是兩層薄薄的操作：手機在編輯時每列左邊勾選圈、右邊把手、底部動作列（沒有 ×）；電腦 Ctrl／Shift 點選、Delete 鍵、右鍵選單。
 // 手機（PanelContext.layout 是 phone；docs/plans/ui-design.md〈手機版（談定的樣子）〉）：每一列換成 phone.ts 的樣子（K 棒、走勢簡圖、
 // 排序、往左滑看更多欄位），最上面是群組列（group-row.ts：左右滑換群組、點名稱打開群組清單、放大鏡、編輯圖示），
-// 群組管理與加入的輸入框只在編輯時出現；外殼離開自選股頁時叫 command('done')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
+// 群組管理與新增個股那一排只在編輯時出現；外殼離開自選股頁時叫 command('done')。跳價改成成交價底下的細線加走勢簡圖的光環，不閃整格。
 // 備註與群組摘要（第 4 段）：列上的小記號與編輯框在 note.ts（右鍵、長按的選單多一項「備註…」），摘要的算法在 summary.ts，
 // 手機「自選股 ▾」的群組清單每組一行，清單開著時跟著成交更新。
 // 自動群組（第 5 段）：別的模組提供的唯讀群組（WatchlistAccess.autoGroups()）排在一般群組後面；看的是自動群組時沒有勾選、把手、×、
-// 加入的輸入框，不能拖曳、存排序，右鍵只剩設提醒與備註，上方一行「複製成一般群組」（auto.ts）。不認得是哪個模組提供的。
+// 新增個股那一排，不能拖曳、存排序，右鍵只剩設提醒與備註，上方一行「複製成一般群組」（auto.ts）。不認得是哪個模組提供的。
 // 電腦版（docs/tasks/desktop-layout.md 第 3 段，草稿 P07）：每一列換成 desk.ts 的樣子（今天的 K 棒、股名不放代號、成交、幅度；
-// 走勢簡圖、漲跌、量在「⋯」裡打開），點欄名排序、跳價只閃細線（和手機同一套）；群組那一行是群組名稱與檔數、「＋」、「⋯」，
-// 加入的輸入框與群組清單只在編輯時出現（平常從頂端的搜尋加入）。排列有直式、橫式（desk-prefs.ts，每台裝置各記）：
+// 走勢簡圖、漲跌、量在「⋯」裡打開），點欄名排序、跳價只閃細線（和手機同一套）；群組那一行是群組名稱與檔數、「新增個股」、「⋯」，
+// 群組清單只在編輯時出現；新增個股那一排編輯時在，平常按「新增個股」跳出來（只打一檔時列候選，suggest.ts）。排列有直式、橫式（desk-prefs.ts，每台裝置各記）：
 // 橫式是同一份表格由樣式轉成每檔一欄，換排列時請版面搬到那一種的位置（PanelContext.place），這裡不碰版面。
 // 畫面由這裡直接改（每個畫面最多一次，資料中心通知有變的那幾檔），不經過框架的狀態（D-004 第 3 點）。
 // 這個檔在 Node 也要載得了（說明書的檢查）：最上層不碰 DOM，DOM 都在 createWatchlist 裡。
@@ -35,6 +35,7 @@ import { createNoteEditor, setNoteMark } from './note.ts';
 import { createNoteLine } from './note-line.ts';
 import { createNoteToggle } from './note-toggle.ts';
 import { createStar } from './star.ts';
+import { composing, createSuggest } from './suggest.ts';
 import { NAME_W, phoneHead, phoneRow, sparkWidth, updatePhoneRow } from './phone.ts';
 import type { PhoneRow } from './phone.ts';
 import { nextSort, sortIds } from './sort.ts';
@@ -83,6 +84,9 @@ export function flashMs(value: string): number {
 const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
 const setData = (el: HTMLElement, key: string, value: string) => { if (el.dataset[key] !== value) el.dataset[key] = value; };
 
+/** 新增個股那一排的 id（「新增個股」按鈕的 aria-controls）：同一頁可能有好幾個自選股面板。 */
+let addRowSeq = 0;
+
 const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
   root.classList.add('wl');
@@ -106,28 +110,32 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   editButton.className = 'wl-edit';
   editButton.textContent = '編輯';
   editButton.setAttribute('aria-pressed', 'false');
-  // 電腦版：群組名稱後面「＋」（新增群組：進入編輯、游標放在新群組的名稱）與「⋯」（自選股設定）；「完成」只在編輯時出現
-  const newGroup = document.createElement('button');
-  newGroup.type = 'button';
-  newGroup.className = 'wl-plus';
-  newGroup.setAttribute('aria-label', '新增群組');
-  newGroup.title = '新增群組';
-  newGroup.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+  // 電腦版：群組名稱後面「新增個股」（☆ 加一個小＋：跳出新增個股那一排，加進看著的群組）與「⋯」（自選股設定）；「完成」只在編輯時出現。
+  // 新增群組從「⋯ → 編輯群組與股票」進去（使用者 2026-12-17：新增群組的機會少很多）
+  const quickButton = document.createElement('button');
+  quickButton.type = 'button';
+  quickButton.className = 'wl-plus';
+  quickButton.setAttribute('aria-label', '新增個股');
+  quickButton.setAttribute('aria-expanded', 'false');
+  quickButton.setAttribute('aria-controls', `wl-add-${++addRowSeq}`);
+  quickButton.title = '新增個股';
+  quickButton.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path class="wl-plus-star" d="M6.5 1.4L8.0 5.2L12.0 5.4L8.9 8.0L9.9 11.9L6.5 9.7L3.1 11.9L4.1 8.0L1.0 5.4L5.0 5.2Z"/><path d="M13 9.8v5.4M10.3 12.5h5.4"/></svg>';
   const deskMenu = phone ? undefined : createDeskMenu((pick) => {
     if (pick.kind === 'edit') { setEditing(true); return; }
     if (pick.kind === 'arrange') { savePrefs(deviceStore(), { arrange: pick.value }); return; }
     savePrefs(deviceStore(), { [pick.value]: !prefs[pick.value] });
   });
-  bar.append(tabs, ...(phone ? [] : [newGroup, deskMenu!.button]), editButton);
+  bar.append(tabs, ...(phone ? [] : [quickButton, deskMenu!.button]), editButton);
   const form = document.createElement('form');
   form.className = 'wl-add';
+  form.id = `wl-add-${addRowSeq}`;
   const input = document.createElement('input');
-  input.placeholder = '代號';
-  input.setAttribute('aria-label', '加入自選股的代號');
+  input.placeholder = '代號(可貼一串)';
+  input.setAttribute('aria-label', '新增個股的代號');
   input.autocomplete = 'off';
   const addButton = document.createElement('button');
   addButton.type = 'submit';
-  addButton.textContent = '加入';
+  addButton.textContent = '新增個股';
   const note = document.createElement('span');
   note.className = 'wl-note';
   note.setAttribute('role', 'status');
@@ -135,7 +143,15 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const preview = document.createElement('span');
   preview.className = 'wl-paste';
   preview.hidden = true;
-  form.append(input, addButton, preview, note);
+  /** 這一檔在看著的群組裡（照資料，不照畫面上的標籤）。 */
+  const inGroup = (id: InstrumentId) => !!context.watchlist.groups().find((g) => g.id === groupId)?.items.includes(id);
+  // 候選清單（只打一檔時）、預覽與結果都在輸入那一排下面，各自一整行；沒有字時不佔位置（使用者 2026-12-17）
+  const suggest = createSuggest(input, {
+    search: (q, limit) => context.data.search(q, limit),
+    has: (id) => inGroup(id),
+    pick: (id) => { void addPicked(id); },
+  });
+  form.append(input, addButton, suggest.element, preview, note);
   const tools = createGroupTools(context, {
     current: () => groupId,
     show: (id) => { groupId = id; context.watchlist.setCurrent(id); renderTabs(); renderRows(); },
@@ -301,6 +317,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   let rowsAuto = false;
   let groupRevision = 0;
   let editing = false;
+  /** 電腦版平常（不在編輯）按「新增個股」跳出的那一排開著。 */
+  let quick = false;
   /** 正在拖的時候清單變了：放開之後再重畫。 */
   let renderLater = false;
   let disposed = false;
@@ -350,7 +368,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
 
   const renderTabs = () => {
     const groups = shownGroups(context.watchlist);
-    // 預設落在一般群組（還沒有一般群組時不選自動群組：要看得到加入的輸入框，加了才建第一個群組；第 5 段）
+    // 預設落在一般群組（還沒有一般群組時不選自動群組：要看得到新增個股那一排，加了才建第一個群組；第 5 段）
     if (!groups.some((g) => g.id === groupId)) groupId = context.watchlist.current() ?? context.watchlist.groups()[0]?.id;
     tabs.replaceChildren(...groups.map((g) => {
       const b = document.createElement('button');
@@ -424,6 +442,8 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     if (rowsGroup !== undefined && group?.id !== rowsGroup) core.groupChanged();
     rowsGroup = group?.id;
     rowsAuto = isAuto(group);
+    // 看的群組變成自動群組（別處換了、同步）：跳出來的那一排收起來
+    if (rowsAuto) setQuick(false);
     root.classList.toggle('wl-auto', rowsAuto);
     autoBar.render(rowsAuto ? group : undefined);
     // 自動群組不能選取（移除、移到都不行）
@@ -736,7 +756,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     choose(next.id, { timeStamp: e.timeStamp, kind: 'key', repeat: e.repeat });
   });
 
-  /** 輸入框裡有兩個以上的代號：先列出認得幾檔、不認得哪些、幾檔已經在群組裡，按「加入」才送（第 1 段第 5 點）。 */
+  /** 輸入框裡有兩個以上的代號：先列出認得幾檔、不認得哪些、幾檔已經在群組裡，按「新增 N 檔」才送（第 1 段第 5 點）。 */
   const pasted = () => {
     const codes = splitCodes(input.value);
     if (codes.length < 2) return undefined;
@@ -746,12 +766,38 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   const renderPreview = () => {
     const r = pasted();
     preview.hidden = !r;
-    if (!r) { addButton.textContent = '加入'; return; }
+    if (!r) { addButton.textContent = '新增個股'; return; }
     const room = MAX_ITEMS - (context.watchlist.groups().find((g) => g.id === groupId)?.items.length ?? 0);
     preview.textContent = pasteSummary(r) + (r.fresh.length > room ? `・一個群組最多 ${MAX_ITEMS} 檔，還能加 ${Math.max(0, room)} 檔` : '');
-    addButton.textContent = r.fresh.length ? `加入 ${r.fresh.length} 檔` : '加入';
+    addButton.textContent = r.fresh.length ? `新增 ${r.fresh.length} 檔` : '新增個股';
   };
-  input.addEventListener('input', () => { note.textContent = ''; renderPreview(); });
+  input.addEventListener('input', () => { note.textContent = ''; renderPreview(); suggest.update(); });
+  input.addEventListener('focus', () => suggest.update());
+  input.addEventListener('keydown', (e) => {
+    if (suggest.key(e)) { e.preventDefault(); return; }
+    // 組字中（注音、倉頡）的 Esc 是取消組字；候選開著時第一下 Esc 只收候選，第二下才收整排
+    if (e.key !== 'Escape' || composing(e)) return;
+    if (suggest.shown()) { e.preventDefault(); suggest.clear(); return; }
+    if (quick) { e.preventDefault(); setQuick(false); scroller.focus(); }
+  });
+  /** 新增個股那一排還看得到（電腦平常跳出來的、或編輯中）：加完游標才放回去（結果照寫，收起來之後再打開時清掉）。 */
+  const addRowShown = () => editing || quick;
+  /** 從候選清單選了一檔：加進看著的群組，框清空、游標留著，可以接著加下一檔。 */
+  async function addPicked(id: InstrumentId): Promise<void> {
+    if (rowsAuto || addButton.disabled) return;
+    const shown = `${shownSymbol(id, context.data.info(id))} ${context.data.info(id)?.name ?? ''}`.trim();
+    if (inGroup(id)) { note.textContent = `${shown} 已經在這個群組裡`; return; }
+    const target = groupId;
+    const typed = input.value;
+    addButton.disabled = true;
+    const r = await core.add(target, [id]);
+    addButton.disabled = false;
+    if (disposed) return;
+    // 等回來的時候又打了別的字：留著
+    if (!r.failed && input.value === typed) { input.value = ''; suggest.clear(); renderPreview(); }
+    note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : r.already.length ? `${shown} 已經在這個群組裡` : `已新增 ${shown}`;
+    if (addRowShown()) input.focus();
+  }
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     // 自動群組不能加（輸入框也藏起來了）
@@ -767,11 +813,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         // 一個批次指令（第 5 段）：伺服器每一檔照樣檢查、整批加或整批不加
         const r = await core.add(target, many.fresh);
         addButton.disabled = false;
+        if (disposed) return;
         const left = r.failed ? many.fresh.map((id) => shownSymbol(id, context.data.info(id))) : [];
         input.value = [...left, ...many.unknown].join(' ');
         renderPreview();
         const already = r.already.length ? `（${r.already.length} 檔已經在了）` : '';
-        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : `已加入 ${r.added.length} 檔${already}`;
+        note.textContent = r.failed ? `沒有加進去：${itemReason(r.failed.reason)}` : `已新增 ${r.added.length} 檔${already}`;
+        if (addRowShown()) input.focus();
       })();
       return;
     }
@@ -793,9 +841,13 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
         reason ??= r.reason === 'tooManyItems' ? '這個群組滿了' : r.reason === 'badInstrument' ? '找不到這個代號' : r.reason === 'duplicate' ? '已經在這個群組裡' : (r.reason ?? '沒有加進去');
       }
       addButton.disabled = false;
+      if (disposed) return;
       input.value = failed.join(' ');
       renderPreview();
+      suggest.clear();
       if (reason) note.textContent = failed.length > 1 ? `${reason}（${failed.length} 檔沒加進去）` : reason;
+      else note.textContent = `已新增 ${codes.length === 1 ? codes[0] : `${codes.length} 檔`}`;
+      if (addRowShown()) input.focus();
     })();
   });
 
@@ -864,6 +916,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
   };
 
   const setEditing = (on: boolean) => {
+    setQuick(false);
     if (on === editing) return;
     editing = on;
     root.classList.toggle('editing', editing);
@@ -881,11 +934,48 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     renderPicks();
     renderSortBar();
   };
+  /**
+   * 電腦版平常跳出的新增個股那一排：加完不收（框清空、游標留著）；點到這一排以外的地方、滾動滑鼠滾輪、按 Esc 或再點一次按鈕才收，
+   * 收起來時沒送出的字清掉（使用者 2026-12-17）。
+   */
+  const onQuickPointer = (e: PointerEvent) => {
+    const t = e.target as Node;
+    if (form.contains(t) || quickButton.contains(t)) return;
+    setQuick(false);
+  };
+  const onQuickWheel = (e: WheelEvent) => { if (!suggest.element.contains(e.target as Node)) setQuick(false); };
+  const onQuickKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !composing(e)) setQuick(false); };
+  function setQuick(on: boolean): void {
+    if (phone || quick === on || (on && rowsAuto)) return;
+    quick = on;
+    root.classList.toggle('wl-quick', on);
+    quickButton.setAttribute('aria-expanded', String(on));
+    if (on) {
+      document.addEventListener('pointerdown', onQuickPointer, true);
+      document.addEventListener('wheel', onQuickWheel, { capture: true, passive: true });
+      document.addEventListener('keydown', onQuickKey);
+      // 上一次留下的字與結果（收起來之後才回來的「已新增」、編輯時留在框裡的字）不帶到這一次
+      clearAddRow();
+      input.focus();
+      return;
+    }
+    document.removeEventListener('pointerdown', onQuickPointer, true);
+    document.removeEventListener('wheel', onQuickWheel, true);
+    document.removeEventListener('keydown', onQuickKey);
+    clearAddRow();
+  }
+  /** 新增個股那一排收起來：沒送出的字、提示、候選都清掉（下次打開是空的）。 */
+  function clearAddRow(): void {
+    input.value = '';
+    note.textContent = '';
+    suggest.clear();
+    renderPreview();
+  }
   editButton.addEventListener('click', () => setEditing(!editing));
-  // 電腦版的「＋」：進入編輯，游標放在新群組的名稱
-  newGroup.addEventListener('click', () => {
-    setEditing(true);
-    tools.manager.querySelector<HTMLInputElement>('.wl-new-group input')?.focus();
+  // 電腦版的「新增個股」：平常跳出新增個股那一排（再點一次收起來）；編輯時那一排本來就在，游標移過去
+  quickButton.addEventListener('click', () => {
+    if (editing) { input.focus(); return; }
+    setQuick(!quick);
   });
 
   // ---- 手機：排序、走勢簡圖的寬度、往左滑的位置、群組清單 ----
@@ -1055,6 +1145,7 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     },
     dispose() {
       disposed = true;
+      setQuick(false);
       clearInterval(resortTimer);
       clearInterval(liveTimer);
       shown?.disconnect();

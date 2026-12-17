@@ -175,6 +175,26 @@ test('群組列：名稱與小圓點標出第幾組；在這一列往左拖過 3
   await page.locator('dialog.palette').waitFor({ state: 'hidden' });
 });
 
+test('使用者 2026-12-17：編輯時新增個股那一排和新增群組那一排一樣寬、切齊；打一檔列候選，手指點一下就加，這一排還在、框清空', async () => {
+  await page.locator('.wl-grow-edit').tap();
+  await page.locator('.wl-grow-editing').waitFor({ state: 'visible' });
+  const row = wl().locator('.wl-add');
+  const input = row.locator('input');
+  assert.equal(await input.getAttribute('placeholder'), '代號(可貼一串)');
+  assert.equal(await row.locator('button[type=submit]').textContent(), '新增個股');
+  const a = (await wl().locator('.wl-new-group > button').boundingBox())!;
+  const b = (await row.locator('button[type=submit]').boundingBox())!;
+  assert.ok(Math.abs(a.x - b.x) <= 1 && Math.abs(a.width - b.width) <= 1, `新增群組 ${a.x}+${a.width}、新增個股 ${b.x}+${b.width}`);
+  await input.fill('A01');
+  const option = row.locator('.wl-suggest [role=option][data-id="SIM:A015"]');
+  await option.tap();
+  await wl().locator('tr[data-instrument="SIM:A015"]').waitFor({ timeout: 10_000 });
+  assert.ok(await row.isVisible(), '這一排還在');
+  assert.equal(await input.inputValue(), '');
+  assert.match(await row.locator('.wl-note').textContent() ?? '', /^已新增 A015/);
+  await page.locator('.wl-grow-done').tap();
+});
+
 test('執行時沒有錯誤', () => {
   assert.deepEqual(errors, []);
 });
@@ -265,3 +285,4 @@ test('收盤前的試撮：最後一筆是試撮的那一列，代號旁邊出�
     await late.dispose();
   }
 });
+
