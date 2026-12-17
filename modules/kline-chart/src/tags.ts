@@ -1,13 +1,14 @@
 // K 線圖右邊價格軸上的標籤（手機；電腦版第 4 段起電腦版也用；docs/plans/ui-design.md〈手機版（談定的樣子）〉個股頁的 K 線圖）：
 // - 現價：黑底、漲跌色的細框與粗體數字，加一條同色的點狀橫線橫過圖（圖表自己的現價標籤與現價線關掉，改用這個）。
 // - 等待中的到價提醒：一條重點色的虛線，價格用重點色的細框標在右邊的價格軸上；點了打開那一條的設定視窗。
+//   貼著價格軸左邊一個小鈴鐺，點了收起或畫出那一條線（兩版都有；手機預設收起、電腦版預設畫出來，✅ 使用者 2026-12-17）。
+//   電腦版收起的清單幾張 K 線共用一份（hiddenStore），和手機記的分開。
 // - 電腦版點右軸的其他地方：用那個位置的價格設提醒（打開設提醒的視窗，價位先填好）。
 // - 觸發過的提醒（最近 7 天的紀錄）：那一根 K 棒上方一個重點色的小鈴鐺（哪一根由 bells.ts 算）。
 // 標籤是疊在圖上的 HTML（圖表的標籤只能整塊塗滿顏色）；位置跟著價格軸的比例，資料、縮放、捲動變了就在下一個畫面重放。
 // 手機（草稿 P10，使用者 2026-12-15）：平常圖上不畫橫線，要看時再點出來：
 // - 現價只留右邊的價格框，點一下畫出（再點收起）點狀橫線；設提醒改由標題列的鈴鐺＋，點右軸不設。
-// - 等待中的提醒在那個價位的高度、貼著價格軸左邊放一個空心的小鈴鐺（不蓋到現價框）：點了畫出那一條虛線、
-//   鈴鐺變實心、右邊價格軸出現提醒價（點價位框打開設定視窗），再點鈴鐺收起。
+// - 等待中的提醒的小鈴鐺是空心的（線預設收起）：點了畫出那一條虛線、鈴鐺變實心、右邊價格軸出現提醒價，再點鈴鐺收起。
 // - 線點開後換股、換週期都保持開著，這台裝置記住（localStorage）。
 // - 畫面上看得到的這一段，最高那根 K 棒上方寫最高價、最低那根下方寫最低價（草稿 P10 第 8 項，和右軸一樣的字、不畫線）；
 //   拖、縮放、新的一根都跟著重算；靠邊時字往內收，不被價格軸切掉。
@@ -33,6 +34,28 @@ export interface PriceTagsDeps {
 }
 
 const SHOWN = 'istock.kl.shown-lines';
+/** 電腦版的提醒線預設畫出來，記的是收起來的那幾條（和手機分開記；✅ 使用者 2026-12-17）。 */
+const HIDDEN = 'istock.kl.hidden-lines';
+const readHidden = (): string[] => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(HIDDEN) ?? 'null');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch { return []; }
+};
+/** 電腦版幾張 K 線共用一份收起的清單：一張改了，別張跟著重畫，也不會各存各的互相蓋掉。 */
+const hiddenStore = (() => {
+  let list: string[] | undefined;
+  const subs = new Set<() => void>();
+  return {
+    get: (): string[] => (list ??= readHidden()),
+    set(next: string[]): void {
+      list = next;
+      try { localStorage.setItem(HIDDEN, JSON.stringify(next)); } catch { /* 存不了也照常 */ }
+      for (const f of subs) f();
+    },
+    subscribe(f: () => void): () => void { subs.add(f); return () => { subs.delete(f); }; },
+  };
+})();
 interface Shown { last: boolean; alerts: string[] }
 const readShown = (): Shown => {
   try {
@@ -55,11 +78,22 @@ const bellSvg = () => {
 
 export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(): void } {
   const { context, holder, chart, candles } = deps;
-  /** 手機：線平常不畫，點現價框、提醒的小鈴鐺才畫出來。 */
+  /** 手機：現價線平常不畫，點現價框才畫出來；提醒線兩版都點小鈴鐺開關。 */
   const toggle = context.layout === 'phone';
   const shown = toggle ? readShown() : { last: true, alerts: [] };
   const saveShown = () => { try { localStorage.setItem(SHOWN, JSON.stringify(shown)); } catch { /* 存不了也照常 */ } };
-  const alertShown = (id: string) => !toggle || shown.alerts.includes(id);
+  /** 提醒的線兩版都是點鈴鐺開關；手機預設收起、電腦版預設畫出來。 */
+  const alertShown = (id: string) => (toggle ? shown.alerts.includes(id) : !hiddenStore.get().includes(id));
+  const flipAlert = (id: string) => {
+    if (!toggle) {
+      const list = hiddenStore.get();
+      hiddenStore.set(list.includes(id) ? list.filter((a) => a !== id) : [...list, id]);
+      return;
+    }
+    const i = shown.alerts.indexOf(id);
+    if (i >= 0) shown.alerts.splice(i, 1); else shown.alerts.push(id);
+    saveShown();
+  };
   const layer = document.createElement('div');
   layer.className = 'kl-tags';
   holder.append(layer);
@@ -173,7 +207,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       tag.addEventListener('click', (e) => { e.stopPropagation(); const cur = deps.current(); if (cur) context.alerts.openEditor(cur, alertId); });
       layer.append(tag);
       const x: { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; bell?: HTMLButtonElement } = { line, tag, level };
-      if (toggle) {
+      {
         tag.hidden = !on;
         const bell = document.createElement('button');
         bell.type = 'button';
@@ -183,9 +217,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
         bell.setAttribute('aria-label', `到價提醒 ${tag.textContent}：${on ? '收起橫線' : '畫出橫線'}`);
         bell.addEventListener('click', (e) => {
           e.stopPropagation();
-          const i = shown.alerts.indexOf(alertId);
-          if (i >= 0) shown.alerts.splice(i, 1); else shown.alerts.push(alertId);
-          saveShown();
+          flipAlert(alertId);
           update();
         });
         layer.append(bell);
@@ -193,14 +225,17 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       }
       lines.set(alertId, x);
     }
-    if (toggle && shown.alerts.length && context.alerts.state() === 'ready') {
+    const kept = toggle ? shown.alerts : hiddenStore.get();
+    if (kept.length && context.alerts.state() === 'ready') {
       // 刪掉的提醒不再記著
       const all = new Set(context.alerts.list().map((a) => a.id));
-      const keep = shown.alerts.filter((a) => all.has(a));
-      if (keep.length !== shown.alerts.length) { shown.alerts = keep; saveShown(); }
+      const keep = kept.filter((a) => all.has(a));
+      if (keep.length !== kept.length) {
+        if (toggle) { shown.alerts = keep; saveShown(); } else hiddenStore.set(keep);
+      }
     }
     for (const x of lines.values()) {
-      if (x.line || !toggle) place(x.tag, x.level);
+      if (x.line) place(x.tag, x.level);
       if (x.bell) placeBell(x.bell, x.level);
     }
     // 現價
@@ -306,6 +341,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
   for (const type of ['pointerup', 'wheel', 'dblclick'] as const) holder.addEventListener(type, update, { passive: true });
   if (!toggle) holder.addEventListener('click', onAxis);
   const offAlerts = context.alerts.onChange(update);
+  const offHidden = toggle ? undefined : hiddenStore.subscribe(() => update());
   const onRange = () => update();
   chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : undefined;
@@ -314,6 +350,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
     update,
     dispose: () => {
       offAlerts();
+      offHidden?.();
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       resize?.disconnect();
       holder.removeEventListener('pointerdown', onDown, true);
