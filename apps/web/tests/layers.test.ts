@@ -5,7 +5,14 @@ import assert from 'node:assert/strict';
 import type { ChartSurface, DeviceData, LayerContext, LayerFactory, SettingsAccess } from '@istock/sdk';
 import { mountLayers } from '../src/layout/layers.ts';
 
-const surface = { layout: 'desktop' } as unknown as ChartSurface;
+/** 假的圖面：記下登記與拿掉了哪些層。 */
+const added: string[] = [];
+const removed: string[] = [];
+const surface = {
+  layout: 'desktop',
+  addLayer: (layer: { name: string }) => { added.push(layer.name); return () => { removed.push(layer.name); }; },
+  data: () => undefined, view: () => undefined, requestDraw: () => {},
+} as unknown as ChartSurface;
 const data = {} as DeviceData;
 const settingsOf = (module: string) => ({ module } as unknown as SettingsAccess);
 const deps = { data, settingsFor: settingsOf, layout: 'desktop' as const, key: 'kline-1' };
@@ -25,7 +32,7 @@ test('每個提供者拿到同一個圖面、自己模組的設定、版面與�
   const host = mountLayers(surface, deps, [{ id: 'drawing', title: '畫線', module: 'istock.drawing' }, { id: 'marks', title: '標記', module: 'istock.marks' }], async () => factory);
   await flush();
   assert.equal(got.length, 2);
-  assert.ok(got.every((c) => c.surface === surface && c.data === data && c.layout === 'desktop' && c.key === 'kline-1'));
+  assert.ok(got.every((c) => c.surface.layout === 'desktop' && c.data === data && c.layout === 'desktop' && c.key === 'kline-1'));
   assert.deepEqual(got.map((c) => (c.settings as unknown as { module: string }).module), ['istock.drawing', 'istock.marks']);
   host.dispose();
   host.dispose();
@@ -41,7 +48,8 @@ test('一個載入失敗、一個建立時丟錯、一個收的時候丟錯：�
     ], async (type) => {
       if (type.id === 'a') throw new Error('下載失敗');
       // 錯誤訊息可能帶線的文字：只記種類（規格 3.2）
-      if (type.id === 'b') return () => { throw new TypeError('線的文字：測試一'); };
+      // 建到一半丟錯：已經登記的那一層當場拿掉
+      if (type.id === 'b') return (context) => { context.surface.addLayer({ name: 'b 的一層' } as never); throw new TypeError('線的文字：測試一'); };
       if (type.id === 'c') return () => { built++; return { dispose: () => { throw new Error('收不掉的文字'); } }; };
       return () => { built++; return { dispose: () => { disposed++; } }; };
     });
@@ -49,6 +57,8 @@ test('一個載入失敗、一個建立時丟錯、一個收的時候丟錯：�
     return h;
   });
   assert.equal(built, 2);
+  assert.deepEqual(added, ['b 的一層']);
+  assert.deepEqual(removed, ['b 的一層'], '丟錯的提供者登記的層拿掉了');
   await quiet(async () => host.dispose());
   assert.equal(disposed, 1, '前一個收的時候丟錯，後面的照樣收');
   assert.ok(printed.includes('TypeError'), '記了錯誤的種類');

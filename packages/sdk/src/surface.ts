@@ -114,12 +114,14 @@ export interface SurfaceLayer<Context = unknown> {
   timeLabels?(): readonly SurfaceLabel[];
   /** 游標停在 K 線那一格上、沒按著：指到這一層的東西時回游標的樣子（CSS cursor，例如 pointer），沒指到回 undefined。 */
   hover?(pointer: SurfacePointer): string | undefined;
+  /** 游標離開 K 線那一格（或按下去、這一層被拿掉之外的原因不再 hover）：移上去變亮的、跟著游標的預覽要收掉。 */
+  leave?(): void;
   /**
-   * 按下去（在 K 線那一格裡）：回 true 是這一下歸這一層，圖不拖、不出十字線，到放開為止的 pointerMove、pointerUp 只給這一層。
+   * 按下去（在 K 線那一格裡；滑鼠只問左鍵，手指只問第一根，已經有手指按著時不問）：回 true 是這一下歸這一層，圖不拖、不出十字線，到放開為止的 pointerMove、pointerUp 只給這一層。
    * 由上往下問，第一個要的拿走。不要的照原本的行為：拖是拖圖、長按是十字線（設計 6.2）。
    */
   pointerDown?(pointer: SurfacePointer): boolean;
-  /** 拿走的這一下移動了：給的是這一格收到的最後一個位置（設計 5.4）。 */
+  /** 拿走的這一下移動了：每個移動事件送一次，給的是那個事件合併的最後一個位置（設計 5.4）；要省的話自己留到畫的那一格再算。 */
   pointerMove?(pointer: SurfacePointer): void;
   pointerUp?(pointer: SurfacePointer): void;
   /** 拿走的這一下被取消（放上第二根手指、瀏覽器收走、圖層被拿掉、面板關掉）。 */
@@ -131,6 +133,8 @@ export interface SurfaceLayer<Context = unknown> {
   tap?(pointer: SurfacePointer): boolean;
   /** 焦點在 K 線面板裡、不在輸入框時按鍵：由上往下問，回 true 是用掉了，K 線不再當成自己的快捷鍵。 */
   keyDown?(key: SurfaceKey): boolean;
+  /** 放開按鍵（例如 Shift、Alt 放開時預覽要換回來）：每一層都會收到，不能用掉。 */
+  keyUp?(key: SurfaceKey): void;
 }
 
 /** 一張 K 線圖的圖面（同一檔的兩張圖各有一個，圖層各自登記、收到同一份資料）。 */
@@ -177,11 +181,13 @@ export interface LayerHost {
 
 /**
  * 銳利的線（設計 5.3）：寬 width 個實際的點的水平或垂直線，中心放在哪裡才會剛好蓋滿整數個點（不會變成兩條半透明的線）。
- * media 是 CSS 像素的座標、ratio 是像素比；回傳實際的點的座標（線的中心）。寬是奇數時中心在點的中央（n + 0.5），偶數時在點的邊上。
+ * media 是 CSS 像素的座標、ratio 是像素比；回傳實際的點的座標（線的中心）。取整和圖表畫 K 棒一樣（Math.round(media × ratio) 那一點），
+ * 線才會剛好蓋在 K 棒的影線上：寬是奇數時中心在那一點的中央（n + 0.5），偶數時在那一點的左邊。
  */
 export function crispLine(media: number, ratio: number, width = 1): number {
   const w = Math.max(1, Math.round(width));
-  return Math.round(media * ratio - w / 2) + w / 2;
+  const at = Math.round(media * ratio);
+  return w % 2 === 1 ? at + 0.5 : at;
 }
 
 /** 線寬（CSS 像素）換成實際的點，至少 1 點：1 像素的線在 150% 是 1 點、在 200% 是 2 點（設計 5.3）。 */

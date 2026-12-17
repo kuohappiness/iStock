@@ -26,13 +26,22 @@ export function mountLayers<Element, Context>(
   for (const type of types) {
     load(type).then((factory) => {
       if (disposed) return;
+      // 記下這個提供者登記的層：建到一半丟錯時當場拿掉，不留下還在畫、還在搶滑鼠的半套
+      const removers: (() => void)[] = [];
+      const own: ChartSurface<Element, Context> = {
+        ...surface,
+        addLayer: (layer, z) => { const remove = surface.addLayer(layer, z); removers.push(remove); return remove; },
+        data: () => surface.data(),
+        view: () => surface.view(),
+        requestDraw: () => surface.requestDraw(),
+      };
       try {
         built.push(factory({
-          surface,
+          surface: own,
           data: deps.data, settings: deps.settingsFor(type.module), layout: deps.layout, key: deps.key,
         }));
       } catch (error) {
-        // 建到一半丟錯：它已經登記的層留到這張圖關掉時由圖面一起拿掉（圖面把丟錯的層當成沒畫，不影響 K 棒）
+        for (const remove of removers.splice(0)) remove();
         console.error('圖層建立失敗', type.module, type.id, kind(error));
       }
     }, (error: unknown) => {

@@ -38,6 +38,7 @@ export interface KlineSurface {
   logicalsChanged(): void;
   /** 鍵盤：有一層用掉了回 true。 */
   keyDown(e: KeyboardEvent): boolean;
+  keyUp(e: KeyboardEvent): void;
   /** 有沒有層（K 線圖沒有層時什麼都不多做）。 */
   active(): boolean;
   dispose(): void;
@@ -141,6 +142,10 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     return next;
   };
 
+  /** K 線那一格有幾條序列（給測試看：沒有層時和改之前一樣多，拿掉最後一層時那一條也拿掉）。 */
+  const countSeries = () => { holder.dataset.series = String(chart.panes()[0]?.getSeries().length ?? 0); };
+  countSeries();
+
   // ── 圖表的外掛圖層 ──────────────────────────────────────────────────
   interface BitmapScope { context: CanvasRenderingContext2D; bitmapSize: { width: number; height: number }; horizontalPixelRatio: number; verticalPixelRatio: number }
   const rendererFor = (method: 'draw' | 'drawTop'): IPrimitivePaneRenderer => ({
@@ -178,7 +183,11 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
       ? (label: SurfaceLabel) => view?.yOf(label.at)
       : (label: SurfaceLabel) => view?.xOf(label.at);
     return () => {
-      const next = entries.map((e) => (e.layer[which] ? safe(e.layer, which, () => e.layer[which]!(), undefined) : undefined));
+      const next = entries.map((e) => {
+        const list = e.layer[which] ? safe(e.layer, which, () => e.layer[which]!(), undefined) : undefined;
+        // 回的不是陣列（圖層寫錯）：當成沒有，不讓圖表畫到一半丟錯
+        return Array.isArray(list) ? list : undefined;
+      });
       if (next.length === sources.length && next.every((s, i) => s === sources[i])) return built;
       sources = next;
       built = next.flatMap((list) => (list ?? []).map((label): ISeriesPrimitiveAxisView => {
@@ -200,6 +209,17 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
 
   /** 游標停在哪一層的東西上（pointermove 時算好，圖表的 hitTest 讀）。 */
   let hoverCursor: string | undefined;
+  /** 游標在 K 線那一格上（離開時告訴每一層 leave）。 */
+  let hovering = false;
+  const leaveAll = () => {
+    if (!hovering) return;
+    hovering = false;
+    hoverCursor = undefined;
+    for (const entry of topDown()) {
+      const layer = entry.layer;
+      if (layer.leave) safe(layer, 'leave', () => layer.leave!(), undefined);
+    }
+  };
   const primitive: ISeriesPrimitive<Time> = {
     attached(param) { requestUpdate = param.requestUpdate; },
     detached() { requestUpdate = undefined; },
@@ -216,6 +236,7 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     attached = true;
     host = chart.addSeries(LineSeries, { priceScaleId: 'right', lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null }, 0);
     host.attachPrimitive(primitive);
+    countSeries();
     overlay.hidden = false;
     overlayKey = '';
     placeOverlay();
@@ -225,8 +246,10 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     if (!attached) return;
     attached = false;
     if (host) { host.detachPrimitive(primitive); chart.removeSeries(host); host = undefined; }
+    countSeries();
     overlay.hidden = true;
     hoverCursor = undefined;
+    hovering = false;
     listen(false);
   };
 
@@ -258,11 +281,12 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
   };
   const release = () => {
     // 手指放開後瀏覽器還會補送觸控、相容的滑鼠事件，多攔一小段；滑鼠放開就結束了
-    swallowUntil = claim?.kind === 'touch' ? performance.now() + SWALLOW_TAIL_MS : 0;
+    swallowUntil = claim && claim.kind !== 'mouse' ? performance.now() + SWALLOW_TAIL_MS : 0;
     claim = undefined;
     window.removeEventListener('pointermove', onClaimedMove, true);
     window.removeEventListener('pointerup', onClaimedUp, true);
     window.removeEventListener('pointercancel', onClaimedCancel, true);
+    window.removeEventListener('blur', cancelClaim);
   };
   const cancelClaim = () => {
     const c = claim;
@@ -273,6 +297,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
   const onClaimedMove = (e: PointerEvent) => {
     const c = claim;
     if (!c || e.pointerId !== c.pointerId) return;
+    // 滑鼠已經沒按著（放開沒送到：右鍵選單、拖出視窗）：取消，不把下一次按下當成同一次拖
+    if (e.pointerType === 'mouse' && e.buttons === 0) { cancelClaim(); return; }
     const p = pointerOf(e);
     if (p && c.layer.pointerMove) safe(c.layer, 'pointerMove', () => c.layer.pointerMove!(p), undefined);
   };
@@ -294,6 +320,10 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     if (tapCandidate && tapCandidate.pointerId !== e.pointerId) tapCandidate = undefined;
     // 新的一下開始：上一下留下的「多攔一小段」不能吃掉這一下
     swallowUntil = 0;
+    // 已經有一根手指按著（兩指縮放、拖圖時又放一根）：這一根不問圖層、不算點一下，照樣給圖表
+    if (!e.isPrimary) { tapCandidate = undefined; return; }
+    // 滑鼠只問左鍵（右鍵、中鍵照原本的）
+    if (e.button !== 0) return;
     const p = pointerOf(e);
     if (!p || !inPane(e, p)) return;
     for (const entry of topDown()) {
@@ -308,6 +338,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
       window.addEventListener('pointermove', onClaimedMove, true);
       window.addEventListener('pointerup', onClaimedUp, true);
       window.addEventListener('pointercancel', onClaimedCancel, true);
+      window.addEventListener('blur', cancelClaim);
+      leaveAll();
       hooks.claimed();
       return;
     }
@@ -318,20 +350,20 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     const tc = tapCandidate;
     if (tc && tc.pointerId === e.pointerId) {
       const p = pointerOf(e);
-      const slop = tc.kind === 'touch' ? TAP_SLOP.touch : TAP_SLOP.mouse;
+      const slop = tc.kind === 'mouse' ? TAP_SLOP.mouse : TAP_SLOP.touch;
       if (!p || Math.hypot(p.x - tc.x, p.y - tc.y) > slop) tapCandidate = undefined;
     }
     // 游標停著（沒按）：問每一層指到什麼，圖表的 hitTest 照這個換游標
     if (e.buttons !== 0 || e.pointerType === 'touch') return;
     const p = pointerOf(e);
     let cursor: string | undefined;
-    if (p && inPane(e, p)) {
-      for (const entry of topDown()) {
-        const layer = entry.layer;
-        if (!layer.hover) continue;
-        cursor = safe(layer, 'hover', () => layer.hover!(p), undefined);
-        if (cursor) break;
-      }
+    if (!p || !inPane(e, p)) { leaveAll(); return; }
+    hovering = true;
+    for (const entry of topDown()) {
+      const layer = entry.layer;
+      if (!layer.hover) continue;
+      cursor = safe(layer, 'hover', () => layer.hover!(p), undefined);
+      if (cursor) break;
     }
     hoverCursor = cursor;
   };
@@ -341,14 +373,17 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     tapCandidate = undefined;
     const p = pointerOf(e);
     if (!p) return;
-    const slop = tc.kind === 'touch' ? TAP_SLOP.touch : TAP_SLOP.mouse;
+    // 手指與觸控筆：範圍大一點、要很快放開（長按是十字線）
+    const slop = tc.kind === 'mouse' ? TAP_SLOP.mouse : TAP_SLOP.touch;
     if (Math.hypot(p.x - tc.x, p.y - tc.y) > slop) return;
-    if (tc.kind === 'touch' && e.timeStamp - tc.t > TAP_MS) return;
+    if (tc.kind !== 'mouse' && e.timeStamp - tc.t > TAP_MS) return;
     for (const entry of topDown()) {
       const layer = entry.layer;
       if (layer.tap && safe(layer, 'tap', () => layer.tap!(p), false)) return;
     }
   };
+  /** 離開整個面板（捕獲階段也會看到裡面每個元素的 pointerleave，只認面板自己的）。 */
+  const onRootLeave = (e: PointerEvent) => { if (e.target === root) leaveAll(); };
   const onPointerCancel = (e: PointerEvent) => { if (tapCandidate?.pointerId === e.pointerId) tapCandidate = undefined; };
   /** 拿走的這一下的滑鼠、觸控事件不交給圖表（在 root 的捕獲階段攔下，圖表的元素在 holder 裡面）。 */
   const swallow = (e: Event) => {
@@ -357,6 +392,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     e.stopPropagation();
     // 圖表平常自己擋觸控的捲動；攔下之後要由這裡擋，否則瀏覽器開始捲頁面、送 pointercancel
     if (claim && e.type === 'touchmove' && e.cancelable) e.preventDefault();
+    // 拿走的那一下放開：擋掉 touchend 的預設動作，瀏覽器才不補送相容的滑鼠事件給圖表（沒有 sourceCapabilities 的 Safari 會當成真的滑鼠）
+    if (e.type === 'touchend' && e.cancelable) e.preventDefault();
     // 放開之後的最後一個觸控事件到了，就不用再攔
     if (!claim && (e.type === 'touchend' || e.type === 'touchcancel') && (e as TouchEvent).touches.length === 0) swallowUntil = 0;
   };
@@ -367,6 +404,7 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     root[method]('pointermove', onPointerMove as EventListener, true);
     root[method]('pointerup', onPointerUp as EventListener, true);
     root[method]('pointercancel', onPointerCancel as EventListener, true);
+    root[method]('pointerleave', onRootLeave as EventListener, true);
     for (const type of SWALLOWED) root[method](type, swallow, { capture: true, passive: false });
   };
 
@@ -394,7 +432,7 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
       };
     },
     data: () => data,
-    view: () => (attached ? refreshView() : view),
+    view: () => (attached ? refreshView() : undefined),
     requestDraw: () => { requestUpdate?.(); },
   };
 
@@ -408,7 +446,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
       if (!next) { view = undefined; viewKey = ''; }
       if (!attached) return;
       if (next) for (const e of [...entries]) if (e.layer.dataChanged) safe(e.layer, 'dataChanged', () => e.layer.dataChanged!(next, change), undefined);
-      requestUpdate?.();
+      // 跳動（tail）時圖表因為 K 棒變了本來就會重畫這一格，圖層跟著畫；其他的要請它整張重排
+      if (change.kind !== 'tail') requestUpdate?.();
     },
     logicalsChanged() {
       mapStale = true;
@@ -422,6 +461,14 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
         if (layer.keyDown && safe(layer, 'keyDown', () => layer.keyDown!(k), false)) return true;
       }
       return false;
+    },
+    keyUp(e) {
+      if (!attached) return;
+      const k: SurfaceKey = { key: e.key, code: e.code, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, repeat: e.repeat };
+      for (const entry of topDown()) {
+        const layer = entry.layer;
+        if (layer.keyUp) safe(layer, 'keyUp', () => layer.keyUp!(k), undefined);
+      }
     },
     active: () => attached,
     dispose() {

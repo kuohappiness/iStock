@@ -578,6 +578,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   };
   document.addEventListener('pointerdown', onOutside);
 
+  // 圖層要知道按鍵放開（Shift、Alt 放開時預覽換回來）
+  root.addEventListener('keyup', (e) => { surface.keyUp(e); });
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.isComposing) return;
@@ -820,9 +822,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     },
     logicals: () => {
       // 同步的空格（第 5 段）：圖上的格子是自己的時間與對齊用的時間合起來（圖表照全部的序列排），自己第 i 根在第幾格
-      const id = current;
+      // 用圖上畫的那一檔（換股後新的資料還沒到時，圖上還是舊的那一檔）
+      const id = shown ? shown.split('|')[0] as InstrumentId : undefined;
       const p = axisDrawn;
-      if (!id || !p || !shown.startsWith(`${id}|`)) return undefined;
+      if (!id || !p) return undefined;
       const own = ownTimes(id);
       const all = [...new Set([...own, ...p])].sort((a, b) => a - b);
       if (all.length === own.length) return undefined;
