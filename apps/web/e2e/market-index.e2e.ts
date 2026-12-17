@@ -223,7 +223,7 @@ test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁�
   }
 });
 
-test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、五檔分價還在，清單到了改寫 TAIEX、五檔分價藏起來（獨立查核 S2、第 3 輪 M1）', async () => {
+test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、五檔分價還在，清單到了改寫 TAIEX、五檔分價藏起來、K 線的成交量那一格改畫成交金額（獨立查核 S2、第 3 輪 M1、第 3 段審查 S1）', async () => {
   const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark', baseURL: server.origin });
   try {
     let release = () => {};
@@ -245,8 +245,13 @@ test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、�
     await p.waitForFunction(() => !document.querySelector<HTMLElement>('section.phone-stock')!.hidden);
     const tab = (label: string) => p.locator(`.phone-stock .pp-tab[data-tab="${label}"]`);
     for (const t of ['五檔', '分價']) await tab(t).waitFor({ state: 'visible' });
+    const klineVolume = () => p.locator('.phone-stock .kl-chart').getAttribute('data-volume');
+    await p.waitForFunction(() => document.querySelector('.phone-stock .kl-chart')?.getAttribute('data-volume') === 'volume', undefined, { timeout: 30_000 });
     release();
     for (const t of ['五檔', '分價']) await tab(t).waitFor({ state: 'hidden', timeout: 15_000 });
+    // K 線的成交量那一格：清單到了改畫成交金額（第 3 段審查 S1）
+    await p.waitForFunction(() => document.querySelector('.phone-stock .kl-chart')?.getAttribute('data-volume') === 'amount', undefined, { timeout: 15_000 });
+    assert.equal(await klineVolume(), 'amount');
     await p.locator('.tabbar [data-tab="list"]').tap();
     await p.waitForFunction((id) => document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent === 'TAIEX', INDEX, { timeout: 15_000 });
     assert.deepEqual(errs, []);

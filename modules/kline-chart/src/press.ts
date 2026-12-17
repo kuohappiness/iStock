@@ -43,7 +43,7 @@ export interface PressInfo {
   time: string;
   /** 開、高、低、收（照這個順序），各自和昨收比的方向。 */
   prices: { label: string; value: string; dir: Dir }[];
-  /** 量（張）；指數是成交金額（億，不帶單位）。 */
+  /** 量（張）；指數是成交金額（寫到「億」）。 */
   volume: string;
   /** 量那一格的標籤：股票「量」、指數「金額」。 */
   volumeLabel: string;

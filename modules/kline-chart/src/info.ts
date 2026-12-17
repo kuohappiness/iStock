@@ -33,6 +33,9 @@ export function tickLabel(seconds: number, kind: number): string | null {
   return null;
 }
 
+/** 成交量那一格畫的高度：大盤指數畫成交金額（億，大盤指數第 3 段；那一根沒有成交金額畫 0），其他畫量。 */
+export const volumeValue = (bar: Bar, amount: boolean): number => (amount ? (bar.turnover ?? 0) / 1e8 : bar.volume);
+
 export interface BarInfo {
   date: string;
   /** 開、高、低、收（照這個順序）。 */
