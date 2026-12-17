@@ -134,7 +134,7 @@ test('換日後商品資料還是前一天的（shioaji 一直登入著）：今
   assert.equal(adapter.warnings.get('index.other-day'), undefined);
 });
 
-test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量與成交金額 💡 待驗先不帶）；tick_stk、bidask_stk 代號是指數的不收、別天的不送；shioaji 重啟後照樣用 Quote 重送；退訂之後 liveIndexes 歸零', async (t) => {
+test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick），五檔不送出去、回 notSupported；quote_idx 換成加權的成交（價格是 Close，量是 Volume、累計量 VolSum（張）、累計成交金額 AmountSum（元），2026-12-17 核對）；tick_stk、bidask_stk 代號是指數的不收、別天的不送；shioaji 重啟後照樣用 Quote 重送；退訂之後 liveIndexes 歸零', async (t) => {
   const { fake, adapter, received } = await setup(t);
   assert.deepEqual(adapter.liveKinds!(TAIEX), ['trade']);
   assert.deepEqual(adapter.liveKinds!(TPEX_INDEX), ['trade']);
@@ -159,7 +159,7 @@ test('訂閱：指數只有成交（liveKinds），訂的是 Quote（不是 Tick
   assert.deepEqual(
     trades.map((tr) => ({ instrument: tr.instrument, ts: tr.ts, price: tr.price, size: tr.size, cumVolume: tr.cumVolume, cumTurnover: tr.cumTurnover, trial: tr.trial })),
     [
-      { instrument: TAIEX, ts: at('10:00:05.123'), price: 2345678, size: 0, cumVolume: undefined, cumTurnover: undefined, trial: undefined },
+      { instrument: TAIEX, ts: at('10:00:05.123'), price: 2345678, size: 3, cumVolume: 120, cumTurnover: 2, trial: undefined },
       { instrument: TAIEX, ts: at('10:00:10'), price: 2345701, size: 0, cumVolume: undefined, cumTurnover: undefined, trial: undefined },
     ],
     'tick_stk 不收；時間看不懂的那一筆不送',

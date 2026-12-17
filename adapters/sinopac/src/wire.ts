@@ -147,8 +147,8 @@ export const instrumentId = (exchange: WireExchange, code: string): InstrumentId
 // - 永豐的代號和標準代號的 IX 那一套一樣（加權 IX0001／TSE、櫃買 IX0043／OTC），轉接器不另外對照；舊的 001、101 不用。
 // - 商品資料查得到、reference 是昨收；快照收指數，欄位和股票一樣；歷史 1 分 K 照股票的格式。
 // - 推播要訂 quote_type Quote（不是 Tick），事件是 quote_idx，欄位名稱大寫開頭、價格是文字，大約 5 秒一筆；沒有 simtrade。
-// 💡 待驗：quote_idx 的 Volume、VolSum、Amount、AmountSum 的單位與哪個是累計，第 0 段只讀了欄位名稱。核對前指數的成交不帶量與成交金額
-//    （size 0，盤中 1 分 K 的量與成交金額是 0；歷史 K 與快照照來源的）。第 3 段盤中用 index-check 核對後，只改 INDEX_UNITS 的倍數。
+// - quote_idx 的量與成交金額（第 3 段 2026-12-17 盤中 index-check 核對，docs/tasks/results/market-index.md）：VolSum、AmountSum 是累計，
+//   Volume、Amount 是這一筆和上一筆累計的差；量的單位是張、成交金額是元，和快照的 total_volume、total_amount、歷史 1 分 K 的 Volume、Amount 一樣。
 
 export interface IndexEntry {
   /** 標準代號（核心格式 1.1）；冒號後面就是永豐的代號。 */
@@ -175,22 +175,21 @@ export interface WireQuoteIdx {
   Date: string;
   Time: string;
   Close: string;
-  /** 💡 推測是這一筆的量，VolSum 是累計（第 3 段核對）。 */
+  /** 這一筆的量（張），VolSum 是累計（第 3 段核對）。 */
   Volume?: number | string;
   VolSum?: number | string;
-  /** 💡 推測是這一筆的成交金額，AmountSum 是累計（第 3 段核對）。 */
+  /** 這一筆的成交金額（元），AmountSum 是累計（第 3 段核對）。 */
   Amount?: number | string;
   AmountSum?: number | string;
 }
 
 /**
- * 指數推播的量與成交金額換成標準單位的倍數：volume 換成股（例如來源是張就填 1000）、amount 換成元（來源是百萬元就填 1e6）。
- * 沒填的是還沒核對、不帶（量 0、沒有累計量與成交金額）。大盤指數第 3 段盤中用 index-check 核對後填。
- * 填之前先處理（第 3 段第 1 輪審查 S4）：核心合成 1 分 K 的成交金額是「價格 × 量」，對指數沒有意義，要改用累計的差；
- * 訂上時補送的舊推播帶著量，會被再加一次。
+ * 指數推播的量與成交金額換成標準單位的倍數：量照商品的 lotSize 換（指數的 lotSize 是 1，量就是來源的張數，和快照、歷史 K 照
+ * wireShares 換出來的一樣），成交金額換成元。沒填的不帶（量 0、沒有累計量與成交金額）。
+ * 核心合成指數的 1 分 K 時，量與成交金額用累計的差（core/bars.ts），不是「價格 × 量」，訂上時補送的舊推播也不會多加。
  */
 export interface IndexUnits { volume?: number; amount?: number }
-export const INDEX_UNITS: IndexUnits = {};
+export const INDEX_UNITS: IndexUnits = { volume: 1, amount: 1 };
 
 /** 指數的商品資料：代號與名稱用 INDEXES 的、沒有漲跌停與當沖；昨收是 reference，沒有就沒有當日資料（不能訂）。 */
 export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
