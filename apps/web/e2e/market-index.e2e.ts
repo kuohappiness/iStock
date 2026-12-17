@@ -1,7 +1,7 @@
 // 網頁 App 的端對端測試：大盤指數第 2 段（畫面，docs/tasks/market-index.md、D-011）。模擬行情的模擬加權 SIM:IX0001（畫面代號 TAIEX）。
 // 電腦：頂端的加權在設定頁打開才有（預設關，使用者 2026-12-16）、點了打開加權、選到指數時五檔分價逐筆的標籤藏起來、
 // 停在指數重新整理照樣藏、換股不退掉頂端加權的即時成交、1440 寬預設的欄不左右捲、窄視窗不蓋到搜尋框、焦點框整圈看得到。
-// 手機：頂端不放加權、自選股列寫 TAIEX、指數的個股頁沒有五檔分價、選著指數時關掉逐筆再換回股票打開，「逐筆」出現；
+// 手機：頂端不放加權、自選股列的股名下方寫漲跌點數、指數的個股頁沒有五檔分價、選著指數時關掉逐筆再換回股票打開，「逐筆」出現；
 // 商品清單比自選股晚到時代號與藏分頁到了會更正。
 // 測試照順序跑，後面的用前面的狀態。
 // 跑法：pnpm build:web && node --test apps/web/e2e/market-index.e2e.ts
@@ -186,7 +186,7 @@ test('電腦：窄視窗時頂端的加權不蓋到搜尋框，先拿掉小走�
   assert.deepEqual(errors, []);
 });
 
-test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁沒有五檔、分價；選著指數時關掉逐筆、換回股票再打開，「逐筆」出現', async () => {
+test('手機：頂端不放加權；自選股列的股名下方寫漲跌點數（股票寫代號）；指數的個股頁沒有五檔、分價；選著指數時關掉逐筆、換回股票再打開，「逐筆」出現', async () => {
   const phone = await pairedPage(browser, server, { ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark' });
   const p = phone.page;
   try {
@@ -203,8 +203,16 @@ test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁�
     };
     await p.waitForSelector(`.phone-list tr[data-instrument="${INDEX}"]`, { timeout: 30_000 });
     assert.equal(await p.locator('.mi-top').count(), 0, '手機頂端不放加權');
-    // 代號那一格裡另有藏著的「試撮」小標籤：只讀代號的字。清單比自選股晚到時先寫 IX0001 再改（下一項），等到 TAIEX
-    await p.waitForFunction((id) => document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent === 'TAIEX', INDEX, { timeout: 15_000 });
+    // 股名下方：指數寫漲跌點數（▲▼ 加點數、照漲跌上色），不寫代號（使用者 2026-12-17）；股票照樣寫代號。
+    // 代號那一格裡另有藏著的「試撮」小標籤：只讀第一段字。清單比自選股晚到時先寫 IX0001 再改（下一項）
+    await p.waitForFunction((id) => {
+      const box = document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`);
+      const text = box?.firstChild?.textContent ?? '';
+      return /^[▲▼]?[\d,]+\.\d{2}$/.test(text) && box!.classList.contains('wl-points')
+        && box!.classList.contains('up') === text.startsWith('▲') && box!.classList.contains('down') === text.startsWith('▼');
+    }, INDEX, { timeout: 15_000 });
+    const stockCode = await p.locator('.phone-list tr[data-instrument="SIM:A001"] .wl-code').evaluate((el) => [el.firstChild?.textContent, el.classList.contains('wl-points')]);
+    assert.deepEqual(stockCode, ['A001', false], '股票照樣寫代號');
     await settingP(true);
     await open(INDEX);
     for (const t of ['五檔', '分價', '逐筆']) await tab(t).waitFor({ state: 'hidden' });
@@ -223,7 +231,7 @@ test('手機：頂端不放加權；自選股列寫 TAIEX；指數的個股頁�
   }
 });
 
-test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、五檔分價還在，清單到了改寫 TAIEX、五檔分價藏起來、K 線的成交量那一格改畫成交金額（獨立查核 S2、第 3 輪 M1、第 3 段審查 S1）', async () => {
+test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、五檔分價還在，清單到了股名下方改寫漲跌點數、五檔分價藏起來、K 線的成交量那一格改畫成交金額（獨立查核 S2、第 3 輪 M1、第 3 段審查 S1）', async () => {
   const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block', colorScheme: 'dark', baseURL: server.origin });
   try {
     let release = () => {};
@@ -253,7 +261,8 @@ test('手機：商品清單比自選股晚到（剛配對）：先寫 IX0001、�
     await p.waitForFunction(() => document.querySelector('.phone-stock .kl-chart')?.getAttribute('data-volume') === 'amount', undefined, { timeout: 15_000 });
     assert.equal(await klineVolume(), 'amount');
     await p.locator('.tabbar [data-tab="list"]').tap();
-    await p.waitForFunction((id) => document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent === 'TAIEX', INDEX, { timeout: 15_000 });
+    // 清單到了：股名下方改寫漲跌點數（指數不寫代號，使用者 2026-12-17）
+    await p.waitForFunction((id) => /^[▲▼]?[\d,]+\.\d{2}$/.test(document.querySelector(`.phone-list tr[data-instrument="${id}"] .wl-code`)?.firstChild?.textContent ?? ''), INDEX, { timeout: 15_000 });
     assert.deepEqual(errs, []);
   } finally {
     await ctx.close();

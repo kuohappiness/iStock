@@ -8,7 +8,7 @@
 // - 這一檔有等待中的到價提醒：代號旁邊一個重點色的小鈴鐺。
 // - 這一檔有備註（docs/tasks/watchlist-editing.md 第 4 段）：股名旁邊一個小記號（note.ts），全文在個股頁的標題下面。
 // 這個檔在 Node 也要載得了：最上層不碰 DOM。
-import { change, formatChange, formatPct, formatQuoteVolume } from '@istock/sdk';
+import { change, formatChange, formatPct, formatPrice, formatQuoteVolume } from '@istock/sdk';
 import type { Bar, InstrumentId, Quote } from '@istock/sdk';
 import { snapText } from './live.ts';
 import { isReference, lastText } from './price-cell.ts';
@@ -170,9 +170,18 @@ const setText = (el: HTMLElement, text: string) => { if (el.textContent !== text
 
 /** 把報價寫進一列（字、漲跌色、漲跌停時成交價那一格的底色、試撮）；圖交給 mini（最多一秒畫一次）。 */
 export function updatePhoneRow(row: PhoneRow, q: Quote | undefined, hasAlert: boolean, symbol: string): void {
-  if (row.code.data !== symbol) row.code.data = symbol;
   const decimals = q?.priceDecimals ?? 2;
   const c = change(q?.last, q?.referencePrice);
+  // 指數：股名下方寫漲跌點數（▲▼ 加點數，照漲跌上色），不寫代號（使用者 2026-12-17）；還沒有成交照樣寫代號
+  const points = q?.index && c ? `${c.direction === 'up' ? '▲' : c.direction === 'down' ? '▼' : ''}${formatPrice(Math.abs(c.diff), decimals)}` : undefined;
+  const codeText = points ?? symbol;
+  if (row.code.data !== codeText) row.code.data = codeText;
+  const codeBox = row.code.parentElement;
+  if (codeBox) {
+    codeBox.classList.toggle('wl-points', points !== undefined);
+    codeBox.classList.toggle('up', points !== undefined && c?.direction === 'up');
+    codeBox.classList.toggle('down', points !== undefined && c?.direction === 'down');
+  }
   setText(row.name, q?.name ?? '');
   setText(row.last, lastText(q));
   row.last.dataset.value = q?.last === undefined ? '' : String(q.last);
