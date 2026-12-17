@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bucketStart, localToMicros, mergeBars } from '@istock/sdk';
 import type { Bar } from '@istock/sdk';
-import { buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
+import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, lastTradingDays, latestPeriodBar, minuteBarAt, minuteDays, rangeByStart, upsertBar, withForming, yearsBefore } from '../src/data/series.ts';
 
 const ID = 'SIM:A001';
 const minute = (day: string, h: number, m: number, close: number, volume = 1): Bar => ({
@@ -36,6 +36,16 @@ test('5-6 晚到的成交：改的是同一個 start 的那一根，不是最後
   upsertBar(bars, minute('2026-12-01', 9, 3, 103));
   upsertBar(bars, minute('2026-12-01', 8, 59, 99));
   assert.deepEqual(bars.map((b) => b.close), [99, 100, 150, 102, 103]);
+});
+
+test('換了交易日的日 K：平常從手上最後一根那天往後補；手上沒有或指數（歷史會往前長）整份重抓 10 年', () => {
+  const base = [daily('2026-12-14', 90), daily('2026-12-15', 95), daily('2026-12-16', 96)];
+  const plan = dailyFetchPlan(base, '2026-12-17', false);
+  assert.equal(plan.fromDay, '2026-12-16');
+  assert.deepEqual(plan.keep.map((b) => b.tradingDay), ['2026-12-14', '2026-12-15']);
+  assert.deepEqual(dailyFetchPlan(base, '2026-12-17', true), { fromDay: '2016-12-17', keep: [] });
+  assert.deepEqual(dailyFetchPlan(undefined, '2026-12-17', false), { fromDay: '2016-12-17', keep: [] });
+  assert.deepEqual(dailyFetchPlan([], '2026-12-17', false), { fromDay: '2016-12-17', keep: [] });
 });
 
 test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經有今天的就用伺服器的', () => {

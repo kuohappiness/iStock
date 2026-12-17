@@ -88,6 +88,17 @@ export function upsertBar(bars: Bar[], bar: Bar): void {
 }
 
 /**
+ * 換了交易日之後，日 K 從哪一天往後抓、手上留哪幾根：平常從手上最後一根那天往後補（那天之前的留著）；手上沒有、或 refetchAll
+ * 的整份重抓 DAILY_FETCH_YEARS 年。refetchAll 給歷史會往前長的商品（指數：伺服器收盤後一晚一晚往前補，docs/tasks/market-index.md
+ * 第 3 段），只往後補的話，補完之前打開過的裝置永遠只看得到當時那一段。
+ */
+export function dailyFetchPlan(base: readonly Bar[] | undefined, today: TradingDay, refetchAll: boolean): { fromDay: TradingDay; keep: Bar[] } {
+  if (refetchAll || !base?.length) return { fromDay: yearsBefore(today, DAILY_FETCH_YEARS), keep: [] };
+  const fromDay = base.at(-1)!.tradingDay;
+  return { fromDay, keep: base.filter((b) => b.tradingDay < fromDay) };
+}
+
+/**
  * 今天形成中的日 K（由報價組）。沒有成交（量是 0、沒有成交價）就沒有。
  * priceOnly：成交只有價格、量是 0 的商品（指數），有開高低收就算有成交。
  */

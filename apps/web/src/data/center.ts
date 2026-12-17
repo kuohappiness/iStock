@@ -23,7 +23,7 @@ import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
 import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
 import type { BootState } from './boot.ts';
-import { DAILY_FETCH_YEARS, buildSeries, buildSeriesWithWarmup, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming, yearsBefore } from './series.ts';
+import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming } from './series.ts';
 import { addTrade, applySnapshot, applyTrade, ClockEstimate, emptyQuote, emptyTape, freshSnapshot, inRefreshHours, isLive, resetTape, startTape, toQuote } from './state.ts';
 import type { QuoteState, TapeState } from './state.ts';
 
@@ -1485,11 +1485,11 @@ export class DataCenter implements DeviceData {
         this.#daily.set(id, memory);
         return { memory, origin: 'idb' as const };
       }
-      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年）。除權息整份重拿（一檔一年幾筆）。
+      // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；指數的歷史會往前長，整份重抓）。除權息整份重拿（一檔一年幾筆）。
       const base = stored ?? (this.bypassCache ? undefined : have);
-      const fromDay = base?.bars.length ? base.bars.at(-1)!.tradingDay : yearsBefore(today, DAILY_FETCH_YEARS);
+      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, this.#info.get(id)?.kind === 'index');
       const [res, actions] = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
-      const merged = base?.bars.length ? [...base.bars.filter((b) => b.tradingDay < fromDay), ...res.bars] : res.bars;
+      const merged = [...keep, ...res.bars];
       const memory = { bars: merged, actions: actions.actions, tradingDay: today };
       this.#daily.set(id, memory);
       if (this.#options.cache) {
