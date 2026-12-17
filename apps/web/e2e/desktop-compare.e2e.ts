@@ -694,3 +694,52 @@ test('日 K 拉回去看時加第二張、換股、關掉它，來回 6 次：�
   }
   assert.deepEqual(errors, []);
 });
+
+test('到價提醒線兩張共用一份收起的清單：兩張不同檔各收一條，重新整理後都還收著；同一檔時點一張，另一張跟著（查核 M1，2026-12-17）', async () => {
+  await addDesktopPanel(page, 'kline', 'A');
+  await pickIn(second(), 'A003');
+  await pick('A001');
+  // 前一個測試拉回去看歷史：換週期兩張都捲到最新，現價標籤才在畫面上
+  await chooseMode(first(), '5m');
+  await shows(first(), 'SIM:A001', '5m');
+  await shows(second(), 'SIM:A003', '5m');
+  const dialog = page.locator('dialog.alert-editor');
+  /** 在 k 那一張點現價標籤上面一點設一條提醒，回傳那一條的鈴鐺（最上面那一顆）。 */
+  const addAlert = async (k: Locator) => {
+    const n = await k.locator('.kl-alert-bell').count();
+    await k.locator('.kl-tag-last').click({ trial: true });
+    const last = (await k.locator('.kl-tag-last').boundingBox())!;
+    await page.mouse.click(last.x + last.width / 2, last.y - 30);
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('.ae-submit').click();
+    // 還沒有裝置開通知時，存好後視窗留著說明，按鈕變「完成」（和 desktop-kline 的 DL-4-4 一樣）
+    await dialog.locator('.ae-submit', { hasText: '完成' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(([el, c]) => el!.querySelectorAll('.kl-alert-bell').length > c, [await k.elementHandle(), n] as const);
+  };
+  const pressed = (k: Locator) => k.locator('.kl-alert-bell:not([hidden])').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-pressed')));
+  await addAlert(first());
+  await addAlert(second());
+  await first().locator('.kl-alert-bell:not([hidden])').first().click();
+  await second().locator('.kl-alert-bell:not([hidden])').first().click();
+  assert.deepEqual(await pressed(first()), ['false']);
+  assert.deepEqual(await pressed(second()), ['false']);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('istock.kl.hidden-lines') ?? '[]') as string[]);
+  assert.equal(stored.length, 2, '兩條都記著（不會一張蓋掉另一張）');
+  assert.equal(await page.evaluate(() => localStorage.getItem('istock.kl.shown-lines')), null, '和手機分開記');
+  await page.reload();
+  await shows(first(), 'SIM:A001', '5m');
+  await shows(second(), 'SIM:A003', '5m');
+  await first().locator('.kl-alert-bell:not([hidden])').first().waitFor();
+  await second().locator('.kl-alert-bell:not([hidden])').first().waitFor();
+  assert.deepEqual(await pressed(first()), ['false'], '重新整理後第一張還收著');
+  assert.deepEqual(await pressed(second()), ['false'], '重新整理後第二張還收著');
+  // 第一張也看 A003：點第二張的鈴鐺畫回來，第一張跟著畫
+  await pick('A003');
+  await shows(first(), 'SIM:A003', '5m');
+  await first().locator('.kl-alert-bell:not([hidden])').first().waitFor();
+  assert.deepEqual(await pressed(first()), ['false']);
+  await second().locator('.kl-alert-bell:not([hidden])').first().click();
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-alert-bell:not([hidden])')].every((b) => b.getAttribute('aria-pressed') === 'true'));
+  assert.deepEqual(errors, []);
+});
