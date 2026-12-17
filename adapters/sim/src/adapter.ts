@@ -16,8 +16,9 @@ export interface SimAdapterConfig extends SimConfig {
   /**
    * 行情停住卻沒斷線（docs/tasks/stale-feed.md，2026-12-09 的樣子）：每個交易日從這個時間（台北時間 HH:MM:SS）起成交與五檔都不推、
    * 狀態照樣是連著，快照照常；收到第 recoverAfter 次（預設 1）recover() 之後恢復推送（之前停住的那段收不到）。
+   * indexesFlow：指數照推（永豐的指數走另一條推播，股票停了指數可能還在推；大盤指數第 3 段沉默偵測只看股票用）。
    */
-  stall?: { at: string; recoverAfter?: number };
+  stall?: { at: string; recoverAfter?: number; indexesFlow?: boolean };
   snapshotResult?: 'ok' | 'rateLimited' | 'empty' | 'disconnected';
   historyResult?: 'ok' | 'rateLimited' | 'empty';
   /**
@@ -133,11 +134,11 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
     if (ts < localToMicros('SIM', day, stallAt[0], stallAt[1], stallAt[2])) return false;
     return !(stallDay === day && stallEnd !== undefined && ts >= stallEnd);
   };
-  const isDropped = (ts: Micros) => {
-    if (stalled(ts)) return true;
+  const isDisconnected = (ts: Micros) => {
     const window = disconnectWindow(localParts(ts, 'SIM').day);
     return window !== undefined && ts >= window[0] && ts < window[1];
   };
+  const isDropped = (ts: Micros) => stalled(ts) || isDisconnected(ts);
   const stateAt = (ts: Micros): SourceStatus['state'] => {
     const window = disconnectWindow(localParts(ts, 'SIM').day);
     if (!window || ts < window[0] || ts >= window[1]) return 'connected';
@@ -190,7 +191,8 @@ export function createSimAdapter(options: { config: SimAdapterConfig; clock: Mar
       while (sub.next && sub.next.ts <= now) {
         const event = sub.next;
         sub.next = sub.iterator!.next().value ?? undefined;
-        if (sub.kinds.has(event.type) && !isDropped(event.ts)) out.push(event);
+        const flows = config.stall?.indexesFlow === true && sub.instrument.kind === 'index' && !isDisconnected(event.ts);
+        if (sub.kinds.has(event.type) && (flows || !isDropped(event.ts))) out.push(event);
       }
     }
     lastNow = now;
