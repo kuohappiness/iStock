@@ -6,6 +6,7 @@ import { panels } from '../../../../modules/kline-chart/src/index.ts';
 import { createDrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import type { DrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import { drawPerf } from '../../../../modules/drawing/src/perf.ts';
+import { tuning } from '../../../../modules/drawing/src/tuning.ts';
 import { adjustDailyBars, localToMicros, mergeBars, mergeDailyBars } from '@istock/sdk';
 import type {
   AlertAccess, Bar, ChartInterval, ChartSurface, CorporateAction, DeviceData, Drawing, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess, WatchlistAccess,
@@ -25,10 +26,15 @@ export interface DrawingPageConfig {
   badAction?: boolean;
   /** 除權息清單晚這麼多毫秒才到（查核第 1 輪必修 5：還沒到時不能在還原圖上畫）。 */
   actionsDelay?: number;
+  /** 這幾檔的除權息清單拿不到（查核第 2 輪必修 1）；拿了幾次之後就拿得到（沒給：一直拿不到）。 */
+  actionsFail?: { instruments: InstrumentId[]; times?: number };
+  /** 除權息清單拿不到時隔多久再拿（毫秒；程式是 30 秒）。 */
+  actionsRetryMs?: number;
 }
 
 const config: DrawingPageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as DrawingPageConfig;
 drawPerf.enabled = !!config.perf;
+if (config.actionsRetryMs) tuning.actionsRetryMs = config.actionsRetryMs;
 
 // ── 假的資料 ────────────────────────────────────────────────────────────
 const DECIMALS = 2;
@@ -100,6 +106,7 @@ const quoteOf = (id: InstrumentId): Quote => {
 const noop = () => {};
 const server = fakeServer(config.lines ?? []);
 let actionsAsked = 0;
+const failed: Record<string, number> = {};
 const data: DeviceData = {
   now: () => localToMicros('SIM', days.at(-1)!, 13, 30, 0),
   quote: quoteOf,
@@ -119,6 +126,8 @@ const data: DeviceData = {
   actions: async (id) => {
     actionsAsked++;
     if (config.actionsDelay) await new Promise((resolve) => setTimeout(resolve, config.actionsDelay));
+    const fail = config.actionsFail;
+    if (fail?.instruments.includes(id) && (fail.times === undefined || (failed[id] = (failed[id] ?? 0) + 1) <= fail.times)) throw new Error('actions unavailable');
     const list = actionsOf(id);
     return config.badAction ? [...list, { ...list[0]!, tradingDay: 'bad-day' } as CorporateAction] : list;
   },

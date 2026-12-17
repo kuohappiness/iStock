@@ -56,7 +56,8 @@ test('準備：配對、加自選股、看過 A001 與 A002 的日 K（存進 In
     return false;
   });
   await page.waitForTimeout(500);
-  const state = await idbState(page);
+  // 畫線的資料庫（istock-cache-drawings-…）另外算：K 線圖一開就有，撤銷配對時一起清
+  const state = (await idbState(page)).filter((s) => !s.name.startsWith('istock-cache-drawings-'));
   assert.equal(state.length, 1);
   assert.ok(state[0]!.daily >= 2, `日 K 存了 ${state[0]!.daily} 檔`);
 });

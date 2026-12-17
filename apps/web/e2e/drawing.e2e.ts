@@ -92,6 +92,7 @@ test('畫趨勢線（點兩下、按住拖過去）、射線、水平線（點�
     const [a0, a1] = r.items[0]!.anchors;
     assert.ok(a0 && a1);
     assert.ok(Math.abs(a0.x - b100.bar.x) < 0.5 && Math.abs(a0.y - b100.bar.high) < 0.5, `端點在第 100 根的最高價：${JSON.stringify([a0, b100.bar])}`);
+    await nextFrame(page);
     assert.ok(await page.evaluate(([x, y]) => window.D.lineInk('k1', x!, y!), [(a0.x + a1.x) / 2, (a0.y + a1.y) / 2]) > 0, '畫布上有線');
     assert.ok(await page.evaluate(() => window.D.actionsAsked()) >= 1, '還原的圖：載入後問一次除權息清單（backlog 第 3 段）');
 
@@ -714,6 +715,163 @@ test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、
     await page.evaluate(() => window.D.dispose('k1'));
     await page.evaluate(() => window.D.server.setOpen(false));
     await page.evaluate(() => window.D.server.setOpen(true));
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 2 輪：一檔的除權息清單拿不到，換別檔馬上拿；拿不到的那一檔沒有跳動也會自己再拿', async () => {
+  const { page, errors, close } = await open(ONE({ actionsFail: { instruments: ['SIM:9102'], times: 2 }, actionsRetryMs: 1500 }, 'SIM:9102'));
+  try {
+    await pickTool(page, 'trend');
+    await press(page, 'Escape');
+    await page.waitForFunction(() => window.D.actionsAsked() >= 1);
+    // 9102 拿不到之後馬上換 9101：9101 照樣拿、照樣能畫
+    await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9101'));
+    await page.waitForFunction(() => window.D.actionsAsked() >= 2, null, { timeout: 1_000 });
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9101'; });
+    await drawTrend(page, 95, 110);
+    // 換回 9102：又拿不到（第 2 次）；測試頁沒有跳動，只有自己排的那一次會再拿，拿到之後能畫
+    await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9102'));
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9102'; });
+    await page.waitForFunction(() => window.D.actionsAsked() >= 4, null, { timeout: 5_000 });
+    await page.waitForTimeout(100);
+    const d = await drawTrend(page, 95, 110);
+    assert.equal(d.instrument, 'SIM:9102');
+    noSecrets(errors);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 2 輪：日 K 吸高點的線在 5 分 K 上直直拖，端點不橫跳；拖端點停在同一根也不存看不到的線；畫到一半縮放，Shift 水平照樣水平', async () => {
+  const { page, errors, close } = await open(TWO);
+  try {
+    const d = await drawTrend(page, 117, 119);
+    assert.deepEqual(d.points.map((p) => p.snap?.at), ['high', 'high']);
+    await mode(page, '5', '5m');
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    const it0 = (await inspect(page)).items[0]!;
+    const [a, b] = it0.anchors as { x: number; y: number }[];
+    assert.ok(a!.x > 0 && b!.x < box.width, `兩端都在畫面上：${JSON.stringify(it0.anchors)}`);
+    // 先 Alt 拖第一端往下 20 點（還吸附著）：那一端的橫座標不變
+    const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
+    await page.mouse.click(mid.x, mid.y);
+    assert.equal((await inspect(page)).selected, d.id);
+    await page.mouse.move(box.x + a!.x, box.y + a!.y);
+    await page.mouse.down();
+    await page.keyboard.down('Alt');
+    await page.mouse.move(box.x + a!.x, box.y + a!.y + 20, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.waitForFunction(() => window.D.server.lines()[0]?.revision === 2);
+    await nextFrame(page);
+    const [a2, b2] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    assert.ok(Math.abs(a2!.x - a!.x) < 0.5 && Math.abs(a2!.y - a!.y - 20) < 1, `端點直直往下：${JSON.stringify([a, a2])}`);
+    assert.equal((await lines(page))[0]!.points[1]!.snap?.at, 'high', '另一端還吸附著');
+    // 再整條往下拖 20 點、橫向不動（第二端還吸附著）：兩端的橫座標不變
+    const mid2 = { x: box.x + (a2!.x + b2!.x) / 2, y: box.y + (a2!.y + b2!.y) / 2 };
+    await page.mouse.move(mid2.x, mid2.y);
+    await page.mouse.down();
+    await page.mouse.move(mid2.x, mid2.y + 20, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(() => window.D.server.lines()[0]?.revision === 3);
+    await nextFrame(page);
+    const [a3, b3] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    assert.ok(Math.abs(a3!.x - a2!.x) < 0.5 && Math.abs(b3!.x - b2!.x) < 0.5, `橫座標不變：${JSON.stringify([a2, b2, a3, b3])}`);
+    assert.ok(Math.abs(a3!.y - a2!.y - 20) < 1 && Math.abs(b3!.y - b2!.y - 20) < 1, `往下 20 點：${JSON.stringify([a2, b2, a3, b3])}`);
+    await press(page, 'Escape');
+
+    // 日 K：第 60、61 根（相鄰）畫一條斜線，再把第二端拖到第一端的高度、同一根裡偏 2.5 點：存的時間不變，實際只差一根，太短不收
+    await holder(page).focus();
+    await page.keyboard.press('d');
+    await page.waitForFunction(() => /^1d/.test(document.querySelector('.surface-panel[data-key="k1"] .kl-chart')?.getAttribute('data-shown-mode') ?? ''), null, { timeout: 10_000 });
+    await nextFrame(page);
+    await pickTool(page, 'trend');
+    const p0 = await at(page, 60, 'high', -30);
+    const p1 = await at(page, 61, 'high', -70);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(p0.x, p0.y);
+    await page.mouse.click(p1.x, p1.y);
+    await page.keyboard.up('Alt');
+    await serverHas(page, 2);
+    const short = (await lines(page)).at(-1)!;
+    const sIt = (await inspect(page)).items.find((x) => x.id === short.id)!;
+    const [s0, s1] = sIt.anchors as { x: number; y: number }[];
+    await page.mouse.move(box.x + s1!.x, box.y + s1!.y);
+    await page.mouse.down();
+    await page.keyboard.down('Alt');
+    await page.mouse.move(box.x + s1!.x + 2.5, box.y + s0!.y, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.waitForTimeout(100);
+    await nextFrame(page);
+    const after = (await inspect(page)).items.find((x) => x.id === short.id)!;
+    const len = Math.hypot(after.anchors[1]!.x - after.anchors[0]!.x, after.anchors[1]!.y - after.anchors[0]!.y);
+    assert.ok(after.visible && len >= 8, `還看得到（${len.toFixed(1)} 點）`);
+    await press(page, 'Escape');
+
+    // 畫到一半滾輪放大，再 Shift 點第二下：水平線兩端價格一樣
+    await pickTool(page, 'trend');
+    const q0 = await at(page, 80, 'high', -40);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(q0.x, q0.y);
+    await page.keyboard.up('Alt');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, -120); await nextFrame(page); }
+    const q1 = { x: box.x + box.width - 40, y: box.y + box.height / 2 + 30 };
+    await page.mouse.move(q1.x, q1.y, { steps: 3 });
+    await page.keyboard.down('Shift');
+    await page.mouse.move(q1.x + 1, q1.y, { steps: 2 });
+    await page.mouse.click(q1.x + 1, q1.y);
+    await page.keyboard.up('Shift');
+    await serverHas(page, 3);
+    const flat = (await lines(page)).at(-1)!;
+    const [f0, f1] = (await inspect(page)).items.find((x) => x.id === flat.id)!.anchors as { x: number; y: number }[];
+    assert.ok(Math.abs(f0!.y - f1!.y) < 0.5, `Shift 水平：${JSON.stringify([f0, f1])}`);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 2 輪：拖到一半換週期（資料整段換），另一張圖回原位、不送；沒吸附的端點，時間軸標籤寫它自己的時間', async () => {
+  const { page, errors, close } = await open(TWO);
+  try {
+    const d = await drawTrend(page, 95, 110);
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    const [a, b] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
+    await page.mouse.click(mid.x, mid.y);
+    const k2before = (await inspect(page, 'k2')).items[0]!.anchors;
+    await page.mouse.move(mid.x, mid.y);
+    await page.mouse.down();
+    await page.mouse.move(mid.x + 40, mid.y + 30, { steps: 5 });
+    assert.notDeepEqual((await inspect(page, 'k2')).items[0]!.anchors, k2before, '拖到一半另一張跟著動');
+    await page.keyboard.press('w');
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k1"] .kl-chart')?.getAttribute('data-shown-mode') === '1w+adj', null, { timeout: 10_000 });
+    await page.mouse.move(mid.x + 60, mid.y + 40, { steps: 2 });
+    await page.mouse.up();
+    await nextFrame(page);
+    // 另一張的價格位置回到原本的（橫座標會跟著同步的畫面範圍變，不看）
+    assert.deepEqual((await inspect(page, 'k2')).items[0]!.anchors.map((x) => x?.y), k2before.map((x) => x?.y), '換週期：另一張回原位');
+    assert.equal((await lines(page))[0]!.revision, d.revision, '沒有送修改');
+    await press(page, 'Escape');
+
+    // 5 分 K：Alt 點在一根的正中間（不吸附），時間軸標籤寫那一刻，不是那一根的開始
+    await mode(page, '5', '5m');
+    const n = await page.evaluate(() => window.D.surfaces.k1!.data()!.bars.length);
+    await pickTool(page, 'trend');
+    const u0 = await at(page, n - 40, 'high', -30);
+    const u1 = await at(page, n - 10, 'high', -30);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(u0.x, u0.y);
+    await page.mouse.click(u1.x, u1.y);
+    await page.keyboard.up('Alt');
+    await serverHas(page, 2);
+    const u = (await lines(page)).at(-1)!;
+    assert.ok(u.points.every((p) => !p.snap));
+    const r = await inspect(page);
+    const fmt = (t: number) => { const m = new Date(t / 1000 + 8 * 3600_000); return `${String(m.getUTCMonth() + 1).padStart(2, '0')}-${String(m.getUTCDate()).padStart(2, '0')} ${String(m.getUTCHours()).padStart(2, '0')}:${String(m.getUTCMinutes()).padStart(2, '0')}`; };
+    assert.deepEqual(r.timeLabels, u.points.map((p) => fmt(p.t!)), '寫錨點自己的時間');
+    const starts = await page.evaluate(([i, j]) => [Number(i), Number(j)].map((k) => window.D.surfaces.k1!.data()!.bars[k]!.start), [String(n - 40), String(n - 10)]);
+    assert.notDeepEqual(r.timeLabels, starts.map(fmt), '不是那一根的開始');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
