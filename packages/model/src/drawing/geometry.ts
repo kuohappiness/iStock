@@ -144,8 +144,7 @@ export function placeDrawing(drawing: Drawing, view: SlotView, ctx: DrawingConte
     if (point.t === undefined) return undefined;
     const v = fromRaw(ctx.basis, drawing.basis, point.p, point.t);
     if (v === undefined) return undefined;
-    const compare = prices && point.snap ? compareInLineBasis(drawing.basis, viewBasis, view, ctx) : undefined;
-    const snapped = prices ? snapSlot(point, view, ctx.axis, prices, compare) : undefined;
+    const snapped = prices ? snapSlot(point, view, ctx.axis, prices, compareInLineBasis(drawing.basis, viewBasis, view, ctx)) : undefined;
     anchors.push({ x: snapped ?? view.slotOf(point.t), v });
     tMin = Math.min(tMin, point.t);
   }
@@ -154,12 +153,28 @@ export function placeDrawing(drawing: Drawing, view: SlotView, ctx: DrawingConte
   return { anchors, edges: edgesOf(drawing, anchors), pieces };
 }
 
-/** 看的那張圖第 i 根的價格換回線的基準再比大小（週 K 吸的、那一週中間除息時才有差）。 */
+/**
+ * 看的那張圖第 i 根的價格換回線的基準再比大小（週 K 吸的、那一週中間除息時才有差）。
+ * 那一期裡兩種基準的式子都沒變時不換：同一個式子（scale 大於 0）不改變大小順序。有變的，先算好每一段的式子，
+ * 每一根只看它的中心落在哪一段（不必每一根都去查是哪個交易日）。
+ */
 function compareInLineBasis(lineBasis: PriceBasis, viewBasis: PriceBasis, view: SlotView, ctx: DrawingContext) {
   if (lineBasis === viewBasis) return undefined;
-  return (value: number, i: number) => {
-    const a = relativeAffine(ctx.basis, viewBasis, lineBasis, view.timeOf(i));
-    return a ? a.scale * value + a.offset : value;
+  return (period: { start: number; end: number }) => {
+    const t0 = ctx.axis.timeAt(period.start);
+    const t1 = ctx.axis.timeAt(period.end);
+    const changes = [...new Set([...ctx.basis.changesBetween(lineBasis, t0, t1), ...ctx.basis.changesBetween(viewBasis, t0, t1)])].sort((a, b) => a - b);
+    if (!changes.length) return undefined;
+    const cuts = changes.map((c) => ctx.axis.minutesAt(c));
+    const affines = [relativeAffine(ctx.basis, viewBasis, lineBasis, t0), ...changes.map((c) => relativeAffine(ctx.basis, viewBasis, lineBasis, c))];
+    return (value: number, i: number) => {
+      const s = view.span(i);
+      const mid = (s.start + s.end) / 2;
+      let k = 0;
+      while (k < cuts.length && cuts[k]! <= mid) k++;
+      const a = affines[k];
+      return a ? a.scale * value + a.offset : value;
+    };
   };
 }
 

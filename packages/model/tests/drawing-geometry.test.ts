@@ -227,6 +227,12 @@ test('DR-1-5 吸附日 K 最高價的錨點，換到 5 分 K 落在當天最高�
   partHigh[3] = 10200; // 載入的那幾根裡最高的，不是當天最高
   const part = slotView(ctx.axis, '5m', partStarts);
   assert.equal(placeDrawing(line, part, ctx, 'raw', { high: partHigh })!.anchors[0]!.x, -24);
+  // 那天在已載入的範圍中間、卻一根都沒有（那天沒有資料）：照 t 擺在缺口上，和沒吸附的一樣
+  const holeStarts = minuteStarts([MON, WED], 5);
+  const hole = slotView(ctx.axis, '5m', holeStarts);
+  const holeX = placeDrawing(line, hole, ctx, 'raw', { high: new Float64Array(holeStarts.length).fill(1) })!.anchors[0]!.x;
+  assert.equal(holeX, hole.slotOf(point.t));
+  assert.equal(holeX, 54 - 0.5);
   // 日 K（和吸附的週期一樣）與週 K（比較粗）照 t 擺：日 K 那一根的中心
   const daily = slotView(ctx.axis, '1d', dayStarts([MON, TUE, WED]));
   assert.equal(placeDrawing(line, daily, ctx, 'raw', { high: new Float64Array(3).fill(1) })!.anchors[0]!.x, 1);

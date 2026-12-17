@@ -18,9 +18,13 @@ export interface ViewPrices {
 
 /**
  * 吸附過的錨點在這張圖上的橫座標（那一根的中心）；沒有吸附、或這張圖不比 span 細時回 undefined（照 t 用 slotOf 擺）。
- * @param compare 比大小之前把第 i 根的價格換一下（例如週 K 吸的、那一週中間除息：換回畫的那種基準再比）；不給就直接比。
+ * @param compareFor 給那一期（交易分鐘的範圍），回傳比大小之前怎麼換第 i 根的價格（例如週 K 吸的、那一週中間除息：換回畫的那種基準再比）；
+ *   回 undefined 或不給就直接比。只在那一期裡有除權息、換月時才要換（同一個式子不改變大小順序）。
  */
-export function snapSlot(point: DrawingPoint, view: SlotView, axis: TradingMinuteAxis, prices: ViewPrices, compare?: (value: number, index: number) => number): number | undefined {
+export function snapSlot(
+  point: DrawingPoint, view: SlotView, axis: TradingMinuteAxis, prices: ViewPrices,
+  compareFor?: (period: { start: number; end: number }) => ((value: number, index: number) => number) | undefined,
+): number | undefined {
   const snap = point.snap;
   if (!snap || point.t === undefined) return undefined;
   let spanUnit;
@@ -42,6 +46,7 @@ export function snapSlot(point: DrawingPoint, view: SlotView, axis: TradingMinut
   // （冷門股那一期開頭沒成交時也當成這樣；只影響圖上最早的那一期，往前載入後重算就對了）
   const whole = !(i0 === 0 && view.count > 0 && view.span(0).start > period.start);
   if (whole && inside.length && values) {
+    const compare = compareFor?.(period);
     if (snap.at === 'open') return inside[0]!;
     if (snap.at === 'close') return inside[inside.length - 1]!;
     const pick = snap.at === 'high' ? (a: number, b: number) => a > b : (a: number, b: number) => a < b;
@@ -53,7 +58,9 @@ export function snapSlot(point: DrawingPoint, view: SlotView, axis: TradingMinut
     }
     return best;
   }
-  // 還沒載入（或沒有那幾根）：那一期第一根的中心
+  // 那一期在已載入的範圍中間、卻一根都沒有（那段沒有資料）：照 t 擺在缺口上，和沒吸附的一樣
+  if (!inside.length && i0 === i1 && i0 > 0 && i1 < view.count) return undefined;
+  // 還沒載入（或只載入一部分）：那一期第一根的中心
   return Math.floor(view.slotAtMinutes(period.start) + 0.5);
 }
 
