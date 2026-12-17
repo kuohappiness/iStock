@@ -184,8 +184,8 @@ export interface WireQuoteIdx {
 }
 
 /**
- * 指數推播的量與成交金額換成標準單位的倍數：量照商品的 lotSize 換（指數的 lotSize 是 1，量就是來源的張數，和快照、歷史 K 照
- * wireShares 換出來的一樣），成交金額換成元。沒填的不帶（量 0、沒有累計量與成交金額）。
+ * 指數推播的量與成交金額換成標準單位的倍數：量是 1（來源的張數照用；指數的 lotSize 是 1，和快照、歷史 K 照 wireShares
+ * 換出來的一樣），成交金額是 1（元）。沒填的不帶（量 0、沒有累計量與成交金額）。
  * 核心合成指數的 1 分 K 時，量與成交金額用累計的差（core/bars.ts），不是「價格 × 量」，訂上時補送的舊推播也不會多加。
  */
 export interface IndexUnits { volume?: number; amount?: number }
