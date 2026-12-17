@@ -21,6 +21,8 @@ import { Coalesced } from './coalesce.ts';
 import { takeReceipts } from './receipts.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
 import type { Cache } from './idb.ts';
+import { buildIndex, search } from '../search.ts';
+import type { SearchIndex } from '../search.ts';
 import { BOOT_VERSION, bootIds, bootQuote, parseBoot } from './boot.ts';
 import type { BootState } from './boot.ts';
 import { buildSeries, buildSeriesWithWarmup, dailyFetchPlan, formingDaily, isMinute, latestPeriodBar, minuteBarAt, minuteDays, upsertBar, withForming } from './series.ts';
@@ -1256,6 +1258,12 @@ export class DataCenter implements DeviceData {
   connection(): ConnectionState { return this.#state; }
   info(id: InstrumentId): InstrumentInfo | undefined { return this.#info.get(id); }
   instruments(): readonly InstrumentInfo[] { return this.#instrumentList; }
+  /** search() 用的索引：商品清單換了才重建（search.ts）。 */
+  #searchIndex: { list: readonly InstrumentInfo[]; index: SearchIndex } | undefined;
+  search(query: string, limit?: number): InstrumentInfo[] {
+    if (this.#searchIndex?.list !== this.#instrumentList) this.#searchIndex = { list: this.#instrumentList, index: buildIndex(this.#instrumentList) };
+    return search(this.#searchIndex.index, query, limit);
+  }
   rttMs(): number | null { return this.clock.rttMs(); }
 
   quote(id: InstrumentId): Quote | undefined {
