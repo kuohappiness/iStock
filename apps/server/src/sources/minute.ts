@@ -97,6 +97,8 @@ export interface MinuteOptions {
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出：這時候不開始（兩邊不同時跑，要重出的月份才不會漏）。 */
   exportBusy?: () => boolean;
+  /** 指數的歷史 K 正在收（index-history.ts）：這時候不開始（流量的量測只算自己查的、預算不互搶）。 */
+  indexBusy?: () => boolean;
 }
 
 interface RoundReport {
@@ -442,11 +444,11 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   /** 有事做才開始：一輪停在預算用完、做完、來源回空之後，等下一個晚上（14:30 起算）。 */
   let doneFor: string | undefined;
   const tick = async () => {
-    if (running || stopping || !inWindow() || options.exportBusy?.()) return;
+    if (running || stopping || !inWindow() || options.exportBusy?.() || options.indexBusy?.()) return;
     if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
     const night = nightOf(now());
-    // 讀設定的那一下，匯出可能剛開始：再看一次。
-    if (doneFor === night || running || stopping || options.exportBusy?.()) return;
+    // 讀設定的那一下，匯出或指數可能剛開始：再看一次。
+    if (doneFor === night || running || stopping || options.exportBusy?.() || options.indexBusy?.()) return;
     if (start() !== 'started') return;
     void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
   };
@@ -457,6 +459,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     commands: {
       'minute-run': async (args) => {
         if (options.exportBusy?.()) return { result: 'exportBusy' };
+        if (options.indexBusy?.()) return { result: 'indexBusy' };
         if (!inWindow()) return { result: 'notNow', why: '14:30 到隔天 07:30 才能跑（14:00 以前的歷史 K 一天只能查 54 次，留給盤中）' };
         const max = typeof args.max === 'number' && Number.isInteger(args.max) && args.max > 0 ? args.max : undefined;
         return { result: start(max) };

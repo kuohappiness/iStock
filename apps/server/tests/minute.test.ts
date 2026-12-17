@@ -57,6 +57,8 @@ interface Setup {
   autoStart?: boolean;
   /** 這幾檔是指數（index-history.ts 另外收，這裡不查）。 */
   indexes?: string[];
+  /** 指數的歷史 K 正在收。 */
+  indexBusy?: { v: boolean };
 }
 
 interface Status {
@@ -102,7 +104,7 @@ async function setup(t: TestContext, o: Setup) {
   } as unknown as CommandHost;
   let tick: (() => void) | undefined;
   const collector = minuteCollector(host, {
-    historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false,
+    historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false, ...(o.indexBusy ? { indexBusy: () => o.indexBusy!.v } : {}),
     setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {},
   });
   t.after(async () => { for (const s of stops) await s(); });
@@ -163,6 +165,18 @@ test('指數不查（index-history.ts 另外收）：當天的成交量最大、
   assert.ok(s.requests.length > 0);
   assert.ok(s.requests.every((r) => r.instrument !== A), s.requests.filter((r) => r.instrument === A).map((r) => `${r.start}～${r.end}`).join(','));
   assert.equal(st.last.today.requested, 2);
+});
+
+test('指數的歷史 K 正在收時不開始（手動回 indexBusy、自動的等下一次）', async (t) => {
+  const indexBusy = { v: true };
+  const s = await setup(t, { day: '2026-12-08', autoStart: true, indexBusy });
+  assert.deepEqual(await s.collector.commands['minute-run']!({}), { result: 'indexBusy' });
+  await s.collector.commands['minute-auto']!({ on: true });
+  await s.fireTick();
+  assert.equal(s.requests.length, 0);
+  indexBusy.v = false;
+  await s.fireTick();
+  assert.ok(s.requests.length > 0);
 });
 
 test('3.4 來源的結果少了合成的有成交的那一分鐘：合成的留著、那一天不算有了，下一輪再查', async (t) => {
