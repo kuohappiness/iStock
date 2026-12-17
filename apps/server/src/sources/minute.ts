@@ -97,8 +97,10 @@ export interface MinuteOptions {
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出：這時候不開始（兩邊不同時跑，要重出的月份才不會漏）。 */
   exportBusy?: () => boolean;
-  /** 指數的歷史 K 正在收、或今晚該先輪到它（index-history.ts）：這時候不開始（流量的量測只算自己查的、預算不互搶）。 */
+  /** 指數的歷史 K 正在收（index-history.ts）：這時候不開始（流量的量測只算自己查的、預算不互搶）。 */
   indexBusy?: () => boolean;
+  /** 指數的歷史 K 今晚該先輪到它：自動的那一次讓它（手動的 minute-run 不讓）。 */
+  indexFirst?: () => boolean;
 }
 
 interface RoundReport {
@@ -444,11 +446,11 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
   /** 有事做才開始：一輪停在預算用完、做完、來源回空之後，等下一個晚上（14:30 起算）。 */
   let doneFor: string | undefined;
   const tick = async () => {
-    if (running || stopping || !inWindow() || options.exportBusy?.() || options.indexBusy?.()) return;
+    if (running || stopping || !inWindow() || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
     if ((await host.storage.getSetting(AUTO_SETTING).catch(() => undefined)) !== 'on') return;
     const night = nightOf(now());
     // 讀設定的那一下，匯出或指數可能剛開始：再看一次。
-    if (doneFor === night || running || stopping || options.exportBusy?.() || options.indexBusy?.()) return;
+    if (doneFor === night || running || stopping || options.exportBusy?.() || options.indexBusy?.() || options.indexFirst?.()) return;
     if (start() !== 'started') return;
     void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
   };

@@ -344,9 +344,13 @@ test('wantsTurn：今晚還沒做就要先輪到它；做完、或停在 10 分�
   s.at(addDays(DAY, 1), 13, 0);
   assert.equal(h.wantsTurn(), false, '不在時段');
   s.at(addDays(DAY, 2), 15, 0);
+  assert.equal(h.wantsTurn(), true);
   await s.history.commands['index-history-auto']!({ on: false });
-  await s.fireTick();
-  assert.equal(h.wantsTurn(), false, '關掉了');
+  assert.equal(h.wantsTurn(), false, '關掉了（還沒到下一次檢查就算）');
+  await s.history.commands['index-history-auto']!({ on: true });
+  s.core.tradingDay = undefined;
+  assert.equal((await s.fireTick()).last?.stopped, 'noDay');
+  assert.equal(h.wantsTurn(), true, '還沒有交易日不算讓過');
 });
 
 test('正在跑一輪時 index-history-reset 拒絕', async (t) => {

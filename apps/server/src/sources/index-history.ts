@@ -182,7 +182,7 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): I
           report.failed++;
           return { stop: outcome.reason === 'halted' || outcome.reason === 'budget' ? (outcome.code ?? outcome.reason) : 'sourceFailed' };
         }
-        // 只算真的查到的（失敗、被排程擋下的不佔今晚的上限）。
+        // 只算查到的（失敗、被排程擋下的不佔今晚的上限；逾時的可能已經用了流量，排程自己的帳照樣記著）。
         spent.bytes += estimate;
         const bars = outcome.value.filter((b) => b.instrument === instrument && b.interval === '1m' && b.final && b.tradingDay >= start && b.tradingDay <= end);
         if (!bars.length) { report.empty++; return { days: [] }; }
@@ -282,9 +282,12 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): I
     if (doneFor === night || running || stopping || options.otherBusy?.() || start() !== 'started') return;
     void current?.then(() => {
       if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night;
-      else yieldedFor = night;
+      // 來源斷線之類的：讓給全市場的（剛開機還沒有交易日或指數的不算，下一次照樣先輪到這裡）。
+      else if (last?.stopped === 'sourceFailed') yieldedFor = night;
     });
   };
+  // 先讀一次設定：關著的話，第一次檢查之前也不叫全市場的讓。
+  void host.storage.getSetting(AUTO_SETTING).then((v) => { autoOff = v === 'off'; }, () => undefined);
   if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
 
   return {
@@ -301,6 +304,7 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): I
       'index-history-auto': async (args) => {
         if (args.on !== true && args.on !== false) throw new AdminError('要給 on 或 off');
         await host.storage.setSetting(AUTO_SETTING, args.on ? undefined : 'off');
+        autoOff = !args.on;
         return { result: args.on ? 'on' : 'off' };
       },
       'index-history-reset': async () => {
