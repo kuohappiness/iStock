@@ -246,8 +246,8 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
       return { bars: bars.length };
     };
 
-    /** 照今天的成交量從大到小（沒有快照的排後面）。 */
-    const ranked = () => host.core.instrumentList()
+    /** 照今天的成交量從大到小（沒有快照的排後面）。指數另外收（index-history.ts：沒有交易所的日 K，這裡挑不出要補的天）。 */
+    const ranked = () => host.core.instrumentList().filter((i) => i.kind !== 'index')
       .map((i) => ({ i, volume: host.core.snapshots.get(i.instrument)?.volume ?? 0 }))
       .sort((a, b) => b.volume - a.volume || (a.i.instrument < b.i.instrument ? -1 : 1));
 
