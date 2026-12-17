@@ -1,14 +1,15 @@
 // 掛上一個面板（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：用 Svelte 的 mount() 掛外框，照說明書載入模組，
 // 交給模組一塊畫面與 PanelContext；關掉時 unmount()，模組的 dispose() 放掉訂閱與畫面。
 import { mount, unmount } from 'svelte';
-import type { InstrumentId, Panel, PanelContext, PanelFixed, PanelPlace, PanelTab, WidgetHost } from '@istock/sdk';
+import type { ChartSurface, InstrumentId, LayerHost, Panel, PanelContext, PanelFixed, PanelPlace, PanelTab, WidgetHost } from '@istock/sdk';
 import type { DataCenter } from '../data/center.ts';
 import type { Links } from '../links.ts';
 import { showLoadError } from '../load-error.ts';
-import { loadPanel, panelTypes } from '../modules.ts';
+import { layerTypes, loadLayer, loadPanel, panelTypes } from '../modules.ts';
 import type { PerfRecorder } from '../perf/recorder.ts';
 import PanelFrame from '../ui/PanelFrame.svelte';
 import { mountWidgets } from './widgets.ts';
+import { mountLayers } from './layers.ts';
 import { appliesTo } from './applies.ts';
 
 export interface HostDeps {
@@ -52,6 +53,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
       let panel: ReturnType<typeof factory> | undefined;
       // 面板留的小元件位置：面板建到一半丟錯時，面板沒機會收，這裡收（獨立查核第 1 輪）
       const widgetHosts: WidgetHost[] = [];
+      const layerHosts: LayerHost[] = [];
       let fixedId = fixedStore?.initial;
       let detach = () => {};
       /** 掛進連動群組（掛上時換成群組選的那一檔）。 */
@@ -106,6 +108,11 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
             widgetHosts.push(h);
             return h;
           },
+          layers: (surface) => {
+            const h = mountLayers(surface as ChartSurface<HTMLElement, CanvasRenderingContext2D>, { data: deps.center, settingsFor: (module) => deps.center.settingsFor(module), layout, key }, layerTypes, loadLayer);
+            layerHosts.push(h);
+            return h;
+          },
         };
         const made = factory(context);
         // hideFor（D-011）：換股票時先看放不放得進，放不進時那一塊只寫一行字、告訴版面藏起來；面板照樣收到這一檔（藏著不用畫）
@@ -147,6 +154,7 @@ export function mountPanel(target: HTMLElement, type: string, link: string | nul
         deps.links.hold(key, undefined);
         try { panel?.dispose(); } catch (e) { console.error('面板收不掉', type, e); }
         for (const h of widgetHosts) h.dispose();
+        for (const h of layerHosts) h.dispose();
         if (!disposed) showLoadError(element, 'start', '這個面板');
       }
     }, (error: unknown) => {

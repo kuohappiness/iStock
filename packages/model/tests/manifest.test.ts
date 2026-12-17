@@ -133,6 +133,24 @@ test('自動群組（自選股第 5 段）：載入時機對得上、只跑在�
   assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, groups: { recent: { items: [] } } })[0]!.message, /groups\.recent 要是函式/);
 });
 
+test('圖層（畫線第 3 段）：載入時機對得上、只跑在裝置上；進入點要匯出 layers（函式）', () => {
+  const withLayer = (m: any) => { m.provides.layers = [{ id: 'drawing', title: '畫線' }]; m.activation.push('layer:drawing'); };
+  const ok = byId('istock.kline-chart');
+  withLayer(ok);
+  const result = checkManifest(ok);
+  assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+  rejects('istock.kline-chart', (m) => { withLayer(m); m.activation.pop(); }, 'provides.layers.0.id', /layer:drawing/);
+  rejects('istock.kline-chart', (m) => { withLayer(m); m.activation.push('layer:ruler'); }, 'activation.2', /沒有 ruler/);
+  rejects('istock.kline-chart', (m) => { withLayer(m); m.provides.layers.push({ id: 'drawing', title: '又一個' }); }, 'provides.layers.1.id', /重複/);
+  rejects('istock.kline-chart', (m) => { withLayer(m); m.provides.layers[0].slot = 'kline'; }, 'provides.layers.0');
+  rejects('istock.indicator-macd', (m) => { m.runsOn = ['server']; delete m.entry.device; m.provides.layers = [{ id: 'drawing', title: '畫線' }]; m.activation.push('layer:drawing'); }, 'runsOn', /圖層/);
+  const manifest = (result as { manifest: Manifest }).manifest;
+  const fn = () => undefined;
+  assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn } })[0]!.message, /少匯出 layers\.drawing/);
+  assert.deepEqual(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, layers: { drawing: fn } }), []);
+  assert.match(checkEntryExports(manifest, 'device', { panels: { kline: fn }, commands: { 'next-interval': fn }, layers: { drawing: {} } })[0]!.message, /layers\.drawing 要是函式/);
+});
+
 test('進入點少匯出或多匯出一個說明書裡的名稱', () => {
   const macd = checkManifest(byId('istock.indicator-macd'));
   assert.ok(macd.ok);
