@@ -34,6 +34,7 @@ import type { ServerOptions } from './server.ts';
 import { finlabCommands } from './sources/finlab.ts';
 import { exchangeCommands } from './sources/exchange.ts';
 import { createKbars } from './sources/kbars.ts';
+import { indexHistory } from './sources/index-history.ts';
 import { minuteCollector } from './sources/minute.ts';
 import { createSinopacServer } from './sources/sinopac.ts';
 
@@ -173,9 +174,14 @@ async function serve(): Promise<number> {
         usage: () => server.source?.usage() ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
         exportBusy: () => kbarsRef.busy?.() ?? false,
       });
-      const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() });
+      // 指數的歷史 K（docs/tasks/market-index.md 第 3 段）：指數沒有交易所的日 K，另外向來源查 1 分 K 合成；寫 1 分 K，也不和匯出同時跑。
+      const indexes = indexHistory(host, {
+        historyBars: (request) => server.source?.historyBars(request) ?? Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'no source' } }),
+        exportBusy: () => kbarsRef.busy?.() ?? false,
+      });
+      const kbars = createKbars(host, { exchangeBusy, minuteBusy: () => minute.busy() || indexes.busy() });
       kbarsRef.busy = kbars.busy;
-      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands };
+      return { ...server.commands(host), ...finlab.commands, ...exchange, ...kbars.commands, ...minute.commands, ...indexes.commands };
     }, venue: 'TWSE' };
   } else {
     source = { createAdapter: (emit) => createSimAdapter({ config: { ...DEFAULT_CONFIG, seed, instruments, scenario, subscriptionLimit, corporateActions: true, ...(disconnect ? { disconnect } : {}) }, clock, emit }), venue: 'SIM' };
