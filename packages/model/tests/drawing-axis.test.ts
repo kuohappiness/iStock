@@ -210,8 +210,15 @@ test('NaN 的時間、寫錯的日期丟 RangeError，軸不會因此壞掉（�
   assert.throws(() => axis.minutesAt(Infinity), RangeError);
   assert.throws(() => axis.day('NaN-NaN-NaN'), RangeError);
   assert.throws(() => axis.tradingDayOf(Number.NaN), RangeError);
+  assert.throws(() => axis.day('x2026-03-02'), RangeError);
+  assert.throws(() => axis.day('2026-03-02x'), RangeError);
+  assert.throws(() => axis.timeAt(Number.NaN), RangeError);
   assert.equal(axis.minutesAt(at('2026-03-03', 9)) - axis.minutesAt(at('2026-03-02', 9)), 270);
   assert.equal(axis.tradingDayOf(at('2026-03-03', 10)), '2026-03-03');
+  // 離第一次查的那天超過約 220 年（80,000 天）的不建，丟 RangeError；軸照樣能用
+  assert.throws(() => axis.minutesAt(at('2300-01-03', 10)), RangeError);
+  assert.throws(() => axis.minutesAt(at('1750-01-05', 10)), RangeError);
+  assert.equal(axis.minutesAt(at('2026-03-04', 9)) - axis.minutesAt(at('2026-03-02', 9)), 540);
 });
 
 test('查詢的順序不影響結果：軸往前、往後長過之後，第幾根與分鐘數的差都和一次查完的一樣', () => {

@@ -164,6 +164,11 @@ test('DR-1-6 邊界（第 1 輪獨立查核補的）：編號、價格上限、�
   // 整條 4 KB 算的是 UTF-8 的位元組：中文一個字 3 個位元組，字數沒過、位元組過了也擋
   assert.equal(code({ ...trend, future: '字'.repeat(1100) }), 'ok', '1,100 個字、3,300 個位元組加上其他欄位，在 4 KB 以內');
   assert.equal(code({ ...trend, future: '字'.repeat(1400) }), 'tooLarge', '1,400 個字、4,200 個位元組');
+  // 寫不成 JSON 的（之後的欄位放了 BigInt、自己指到自己）：回原因的代碼，不丟例外
+  assert.equal(code({ ...trend, future: 1n }), 'badShape');
+  const loop: Record<string, unknown> = { ...trend };
+  loop.self = loop;
+  assert.equal(code(loop), 'badShape');
   // 錨點不是物件：回原因的代碼，不丟例外
   for (const bad of [null, 1, 'x', [], undefined]) assert.equal(code({ ...trend, points: [bad, pts[1]] }), 'badPoints', String(bad));
 });

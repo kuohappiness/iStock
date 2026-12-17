@@ -221,6 +221,16 @@ test('DR-1-5 吸附日 K 最高價的錨點，換到 5 分 K 落在當天最高�
   // 那天的 5 分 K 還沒載入（圖上只有星期三）：落在星期二第一根（往前第 54 根）的中心
   const later = slotView(ctx.axis, '5m', minuteStarts([WED], 5));
   assert.equal(placeDrawing(line, later, ctx, 'raw', { high: new Float64Array(54).fill(1) })!.anchors[0]!.x, -54);
+  // 價格有 NaN（那一根沒有資料）的跳過；吸附的週期寫壞了（沒檢查過的線）就照 t 擺
+  const withNaN = Float64Array.from(high);
+  withNaN[54] = Number.NaN;
+  withNaN[54 + 17] = Number.NaN;
+  assert.equal(placeDrawing(line, view, ctx, 'raw', { high: withNaN })!.anchors[0]!.x, 54 + 40, 'NaN 的那一根不算');
+  const bogus = drawing({ kind: 'hline', points: [{ ...point, snap: { at: 'high', span: 'bogus' } }] });
+  near(placeDrawing(bogus, view, ctx, 'raw', { high })!.anchors[0]!.x, view.slotOf(point.t), '週期寫壞了照 t');
+  // 那天在已載入的範圍之後（今天的還沒來，圖上只有星期一）：也先落在那天第一根（第 54 根）
+  const before = slotView(ctx.axis, '5m', minuteStarts([MON], 5));
+  assert.equal(placeDrawing(line, before, ctx, 'raw', { high: new Float64Array(54).fill(1) })!.anchors[0]!.x, 54);
   // 那天只載入了後半（圖的第一根是星期二 11:00）：還不知道當天最高在哪，也先落在那天第一根（往前第 24 根）
   const partStarts = minuteStarts([TUE, WED], 5).slice(24);
   const partHigh = new Float64Array(partStarts.length).fill(10000);
@@ -254,6 +264,28 @@ test('吸附週 K 的最高價：換到日 K 落在那一週最高的那一天�
   assert.equal(placeDrawing(line, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 4);
   const rawLine = drawing({ ...line, basis: 'raw' });
   assert.equal(placeDrawing(rawLine, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 1, '在原始的週 K 吸的：03-03');
+});
+
+test('吸附週 K、那一週除息兩次：每一根用它那一段的式子比；原始畫、看還原圖也一樣', () => {
+  // 03-03 與 03-05 各除息一次，因子都是 0.95。原始的最高價 100、98、97、94、93
+  const e1 = { ...EVENT1, tradingDay: '2026-03-03', prevClose: 10000, referencePrice: 9500 } as CorporateAction;
+  const e2 = { ...EVENT1, tradingDay: '2026-03-05', prevClose: 10000, referencePrice: 9500 } as CorporateAction;
+  const ctx = context(venueSchedule('SIM'), [e1, e2]);
+  const days = ['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06'];
+  const view = slotView(ctx.axis, '1d', dayStarts(days));
+  const highRaw = Float64Array.from([10000, 9800, 9700, 9400, 9300]);
+  // 還原：星期一 × 0.9025 = 90.25、星期二 × 0.95 = 93.10、星期三 92.15、星期四 94.00、星期五 93.00
+  const highAdj = Float64Array.from([9025, 9310, 9215, 9400, 9300]);
+  const point = { t: at('2026-03-04', 12), p: 9400, snap: { at: 'high', span: '1w' } } as const;
+  // 還原的週 K 吸的、看原始日 K：還原圖上最高的是星期四
+  const adjLine = drawing({ kind: 'hline', basis: 'adjusted', points: [point] });
+  assert.equal(placeDrawing(adjLine, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 3);
+  // 原始的週 K 吸的、看還原日 K：原始圖上最高的是星期一
+  const rawLine = drawing({ kind: 'hline', basis: 'raw', points: [{ ...point, p: 10000 }] });
+  assert.equal(placeDrawing(rawLine, view, ctx, 'adjusted', { high: highAdj })!.anchors[0]!.x, 0);
+  // 同一種圖：直接比
+  assert.equal(placeDrawing(adjLine, view, ctx, 'adjusted', { high: highAdj })!.anchors[0]!.x, 3);
+  assert.equal(placeDrawing(rawLine, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 0);
 });
 
 test('吸附只看整根在那一期裡的 K 棒：60 分 K 吸的、看 7 分 K，跨過那一期結尾的那一根不算', () => {
@@ -384,6 +416,23 @@ test('看別種圖時，最後一根之後的除權息也套上：週、月、�
   }
   // 除息前還是 100.00
   for (const view of views.slice(2)) near(valueOnView(placeDrawing(line, view, ctx, 'raw')!, view, at('2026-03-18', 10)), 10000, `${view.interval} 除息前`);
+  // 除息在最後一根之後好幾根（日 K 只到 03-12、週 K 只到 03-02 那一週）
+  for (const view of [slotView(ctx.axis, '1d', dayStarts(weekdays('2026-03-02', '2026-03-12'))), slotView(ctx.axis, '1w', ['2026-02-23', '2026-03-02'].map((d) => at(d, 0)))]) {
+    near(valueOnView(placeDrawing(line, view, ctx, 'raw')!, view, at('2026-03-20', 12)), 9000, `${view.interval} 除息在好幾根之後`);
+  }
+  // 反過來：原始圖畫的線、看還原圖，延伸過除息（還原圖上除息前是 90.00、之後 100.00）
+  const rawLine = { ...line, basis: 'raw' as const };
+  for (const view of views) {
+    const placed = placeDrawing(rawLine, view, ctx, 'adjusted')!;
+    near(valueOnView(placed, view, at('2026-03-20', 12)), 10000, `${view.interval} 原始畫、看還原，除息後`);
+    near(drawingPricesAt(rawLine, at('2026-03-20', 12), ctx, 'adjusted')[0], 10000, '伺服器，除息後');
+  }
+  near(valueOnView(placeDrawing(rawLine, views[2]!, ctx, 'adjusted')!, views[2]!, at('2026-03-10', 12)), 9000, '日 K 原始畫、看還原，除息前');
+  // 錨點都在除息之後、往左延伸過除息：左邊那段用那一刻的式子
+  const after = drawing({ basis: 'adjusted', points: [{ t: at('2026-03-23', 10), p: 10000 }, { t: at('2026-03-24', 10), p: 10000 }], style: { color: 'c1', width: 1, dash: 'solid', extend: 'both' } });
+  const wide = slotView(ctx.axis, '1d', dayStarts(weekdays('2026-03-02', '2026-03-27')));
+  near(valueOnView(placeDrawing(after, wide, ctx, 'raw')!, wide, at('2026-03-10', 12)), 10000 / 0.9, '往左延伸到除息前');
+  near(drawingPricesAt(after, at('2026-03-10', 12), ctx, 'raw')[0], 10000 / 0.9, '伺服器，往左延伸到除息前');
   // 錨點和圖上第一根之間也有除息（02-20，因子 0.95）：錨點那裡用錨點那一刻的式子（量尺讀的就是這個值）
   const ev0 = { ...ev, tradingDay: '2026-02-20', prevClose: 10000, referencePrice: 9500 } as CorporateAction;
   const ctx2 = context(venueSchedule('SIM'), [ev0, ev]);
