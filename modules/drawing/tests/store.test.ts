@@ -339,3 +339,108 @@ test('R2-3 從裝置讀回排隊的指令：連線已經能送、connected() 還
   await second.store.connected();
   assert.deepEqual(tr.sent.map((m) => 'drawing' in m.command ? m.command.drawing.id : m.command.id), ['first-001', 'second-01']);
 });
+
+// ── 畫線第 4 段：接上主程式時處理的 backlog ─────────────────────────────
+
+const idsOf = (sent: readonly DrawingCommandMessage[]) => sent.map((m) => ('drawing' in m.command ? `${m.command.op}:${m.command.drawing.id}` : `${m.command.op}:${m.command.id}`));
+const ok = (id: string, revision: number, drawing?: Drawing): DrawingResult => ({ ok: true, id, revision, lineRevision: revision, deleted: false, ...(drawing ? { drawing } : {}) });
+
+test('backlog internal 之後的順序：update 甲 internal、update 乙成功，最後留下乙，甲不再送', async () => {
+  const tr = transport();
+  const store = await DrawingStore.open({ transport: tr, now: () => T0, newId: () => `op${String(++ids).padStart(6, '0')}`, retryMs: 5 });
+  store.load({ epoch: 'e1', revision: 1, drawings: [{ ...line('line-0001'), revision: 1 }] });
+  const a = store.update(line('line-0001', { style: { color: 'c2', width: 1, dash: 'solid' } }))!;
+  const b = store.update(line('line-0001', { style: { color: 'c3', width: 1, dash: 'solid' } }))!;
+  store.result(a, { ok: false, code: 'internal' });
+  store.result(b, ok('line-0001', 2, { ...line('line-0001', { style: { color: 'c3', width: 1, dash: 'solid' } }), revision: 2 }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(store.pendingCount, 0, '甲過時了，不重送');
+  assert.deepEqual(idsOf(tr.sent), ['update:line-0001', 'update:line-0001']);
+  assert.equal(store.get('line-0001')!.style.color, 'c3');
+});
+
+test('backlog internal 之後的順序：建立甲 internal、之後的修改被拒絕（找不到）也留著；新下的只排隊；送出去的都有結果才整批照順序重送', async () => {
+  const tr = transport();
+  const rejects: DrawingReject[] = [];
+  const store = await DrawingStore.open({ transport: tr, now: () => T0, newId: () => `op${String(++ids).padStart(6, '0')}`, retryMs: 5 });
+  store.onReject((r) => rejects.push(r));
+  const c = store.create(line('line-0002'))!;
+  const u = store.update(line('line-0002', { locked: true }))!;
+  const other = store.create(line('line-0003'))!;
+  store.result(c, { ok: false, code: 'internal' });
+  store.create(line('line-0004')); // internal 之後新下的：只排隊
+  assert.equal(tr.sent.length, 3, '第四條沒送');
+  store.result(u, { ok: false, code: 'unknownDrawing' });
+  assert.deepEqual(rejects, [], '前面同一條在等重送：不當成被拒絕');
+  assert.equal(store.get('line-0002')!.locked, true, '畫面照自己的');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(tr.sent.length, 3, '第三條還沒有結果：先不重送（不然會和路上的交錯）');
+  store.result(other, ok('line-0003', 1, { ...line('line-0003'), revision: 1 }));
+  assert.deepEqual(idsOf(tr.sent.slice(3)), ['create:line-0002', 'update:line-0002', 'create:line-0004'], '照原本的順序');
+});
+
+test('backlog 給畫面的線是唯讀的：改 list()、get() 拿到的不會改到存檔；推播、整份、存檔讀回來的也一樣', async () => {
+  const persistence = memory();
+  const { store } = await open(transport(), persistence);
+  store.create(line('line-0005'));
+  store.load({ epoch: 'e1', revision: 1, drawings: [{ ...line('line-0006'), revision: 1 }] });
+  store.applyChange({ revision: 2, drawings: [{ ...line('line-0007'), revision: 1 }], deleted: [] });
+  for (const d of store.list('SIM:9101')) {
+    assert.throws(() => { (d as { locked: boolean }).locked = true; }, TypeError);
+    assert.throws(() => { (d.points[0] as { p: number }).p = 1; }, TypeError);
+    assert.throws(() => { (d.style as { color: string }).color = 'c9'; }, TypeError);
+  }
+  await settle();
+  const again = await open(transport(), persistence);
+  assert.ok(Object.isFrozen(again.store.get('line-0005')!.points), '讀回來的也凍結');
+});
+
+test('backlog 救回一條其實還看得到的線：什麼都不送，畫面不換成刪除時的舊內容', async () => {
+  const { store, tr } = await open();
+  store.load({ epoch: 'e1', revision: 3, drawings: [{ ...line('line-0008', { locked: true }), revision: 3 }] });
+  tr.sent.length = 0;
+  assert.equal(store.restore({ drawing: { ...line('line-0008'), revision: 2 } }), undefined);
+  assert.equal(tr.sent.length, 0);
+  assert.equal(store.get('line-0008')!.locked, true);
+});
+
+test('backlog 沒變不寫：推來的是自己早就有的那一份（自己的回音）不寫進裝置；有變才寫', async () => {
+  const persistence = memory();
+  const { store } = await open(transport(), persistence);
+  store.load({ epoch: 'e1', revision: 1, drawings: [{ ...line('line-0009'), revision: 1 }] });
+  await settle();
+  const before = persistence.saves;
+  store.applyChange({ revision: 1, drawings: [{ ...line('line-0009'), revision: 1 }], deleted: [] });
+  store.load({ epoch: 'e1', revision: 1, drawings: [{ ...line('line-0009'), revision: 1 }] });
+  await settle();
+  assert.equal(persistence.saves, before, '沒變');
+  store.applyChange({ revision: 2, drawings: [{ ...line('line-0009', { hidden: true }), revision: 2 }], deleted: [] });
+  await settle();
+  assert.equal(persistence.saves, before + 1);
+});
+
+test('backlog 兩個分頁：晚拿到存檔的那一頁接過另一頁存的（排隊的指令接在後面、線照版本），再存', async () => {
+  const persistence = memory();
+  const tabA = await open(transport(), persistence);
+  tabA.tr.online = false;
+  tabA.store.load({ epoch: 'e1', revision: 4, drawings: [{ ...line('line-0010'), revision: 4 }] });
+  tabA.store.create(line('from-tab-a'));
+  await settle();
+  const saved = structuredClone(persistence.saved);
+  // B 頁開的時候拿不到存檔（A 頁拿著）：先只放記憶體，自己也離線畫了一條
+  const trB = transport();
+  trB.online = false;
+  const tabB = await DrawingStore.open({ transport: trB, now: () => T0, newId: () => `op${String(++ids).padStart(6, '0')}` });
+  tabB.create(line('from-tab-b'));
+  // A 頁關了，B 頁拿到存檔：接過來
+  tabB.adopt(saved);
+  tabB.adopt(saved); // 同一份接兩次不重複
+  assert.equal(tabB.pendingCount, 2);
+  assert.deepEqual(ids_(tabB.list('SIM:9101')), ['from-tab-a', 'from-tab-b', 'line-0010']);
+  trB.online = true;
+  await tabB.connected();
+  assert.deepEqual(idsOf(trB.sent), ['create:from-tab-b', 'create:from-tab-a']);
+  // 看不懂的存檔：什麼都不接
+  tabB.adopt({ format: 9 });
+  assert.equal(tabB.pendingCount, 2);
+});

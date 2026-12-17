@@ -1,0 +1,50 @@
+/* 畫線模組的工具列與選取的小工具列（畫線第 4 段；外觀第 5 段照草稿 P11-O 換）。顏色只讀樣式變數。 */
+.dr-tools {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: auto;
+  z-index: 2;
+}
+.dr-tools[hidden] { display: none; }
+.dr-tool {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--control-bg);
+  color: var(--muted);
+  cursor: pointer;
+  font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
+}
+.dr-tool svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; display: block; }
+.dr-tool:hover { color: var(--text); }
+.dr-tool.active { color: var(--accent); border-color: var(--accent); }
+.dr-tool.sticky { background: var(--selected-bg); }
+.dr-tool[hidden] { display: none; }
+.dr-unhide { width: auto; min-width: 26px; padding: 2px 4px; font-size: 11px; }
+.dr-bar {
+  position: absolute;
+  left: 38px;
+  top: 4px;
+  display: flex;
+  gap: 2px;
+  pointer-events: auto;
+  z-index: 2;
+}
+.dr-bar[hidden] { display: none; }
+.dr-bar button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--control-bg);
+  color: var(--text);
+  cursor: pointer;
+  font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
+}
+.dr-bar button:disabled { color: var(--muted); cursor: default; }

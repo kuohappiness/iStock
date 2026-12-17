@@ -3,9 +3,11 @@
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
-import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
+import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
+// 畫線的格式、交易分鐘軸、基準換算與幾何（@istock/model/drawing）：畫線模組只能引用 @istock/sdk，從這裡拿（畫線第 4 段）。
+export * from '@istock/model/drawing';
 export * from './alert-text.ts';
 export * from './codes.ts';
 export * from './display.ts';
@@ -232,6 +234,40 @@ export interface ConnectionState {
 }
 
 /** 裝置上的資料中心給面板的介面。 */
+/** 改一條畫的線的訊息（裝置送給伺服器）。 */
+export type DrawingCommandMessage = Extract<DeviceMessage, { type: 'drawing.command' }>;
+
+/** 畫線的通道的事件（主程式在收到時同步叫，open 和連線能送在同一個同步區段裡，中間不隔 await）。 */
+export interface DrawingChannelEvents {
+  /** 連上了、能送了。 */
+  open(): void;
+  /** 連線斷了。 */
+  close(): void;
+  /** 自己送的指令的結果（drawing.result）。 */
+  result(opId: string | null, result: DrawingResult): void;
+  /** 任何一台改了線（drawing.change）。 */
+  change(change: DrawingChange): void;
+}
+
+/** 畫線模組和伺服器之間（畫線第 4 段；第 2 段的 store 用）。 */
+export interface DrawingChannel {
+  /**
+   * 線存在裝置上的資料庫名稱（帶這台裝置的配對，開頭是 istock-cache-）：撤銷、過期、換配對時主程式明寫這個名稱刪掉，
+   * 不靠瀏覽器列得出資料庫。沒有（還沒配對、測試頁）是 undefined：線只放記憶體。
+   */
+  readonly storageName: string | undefined;
+  /** 現在連著、能送。 */
+  readonly open: boolean;
+  /** 送出去了回 true（沒連上回 false）。 */
+  send(message: DrawingCommandMessage): boolean;
+  /** GET /api/drawings。 */
+  fetchAll(): Promise<DrawingsResponse>;
+  /** GET /api/drawings/deleted。 */
+  fetchDeleted(): Promise<DeletedDrawingsResponse>;
+  /** 登記事件；回傳取消登記的函式。 */
+  listen(events: DrawingChannelEvents): () => void;
+}
+
 export interface DeviceData {
   /** 行情時鐘（用伺服器的 hello、pong 推算）。 */
   now(): Micros;
@@ -268,6 +304,13 @@ export interface DeviceData {
   onStale(listener: (scope: StaleScope) => void): () => void;
   /** 有新的除權息事件（還原的圖要重畫）。 */
   onAction(instrument: InstrumentId, listener: () => void): () => void;
+  /**
+   * 這一檔的價格調整事件（除權息，核心格式 2.10），照日期排：畫線把線換到還原或原始的圖上用（畫線第 4 段）。
+   * 和日 K 一起拿（已經拿過的不再問伺服器）；拿不到時丟錯。有新的事件時 onAction 會通知，再叫一次這個拿新的。
+   */
+  actions(instrument: InstrumentId): Promise<readonly CorporateAction[]>;
+  /** 畫線模組和伺服器之間的通道（畫線第 4 段）：送指令、拿全部的線、收推播與連線的開關。 */
+  drawings(): DrawingChannel;
   /**
    * 使用者看過一檔（自選股第 5 段「最近看過」）：連動群組選了它、停留 💡 2 秒以上（方向鍵一路掃過去的不算）。
    * 同一檔一直選著只算一次；換走再換回來又算一次。回傳取消登記的函式。

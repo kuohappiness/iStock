@@ -1,4 +1,4 @@
-// 打包圖面的測試頁（surface/page.ts）並在 Playwright 裡打開（畫線第 3 段）。不經過伺服器：網址 http://surface.test/ 的請求由 page.route 從打包的資料夾回。
+// 打包圖面的測試頁（surface/page.ts；畫線第 4 段的 drawing/page.ts 也用）並在 Playwright 裡打開（畫線第 3 段）。不經過伺服器：網址 http://surface.test/ 的請求由 page.route 從打包的資料夾回。
 // kline：換成別的 K 線面板的進入點（量測拿改之前的版本比，surface-measure.ts）。
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,16 +15,18 @@ const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javas
 
 export interface SurfaceBuild { dir: string; dispose(): void }
 
-export async function buildSurfacePage(options: { kline?: string } = {}): Promise<SurfaceBuild> {
+/** root：測試頁的資料夾（預設圖面的 surface/；畫線第 4 段的 drawing/ 用同一套）。 */
+export async function buildSurfacePage(options: { kline?: string; root?: string } = {}): Promise<SurfaceBuild> {
   const dir = mkdtempSync(join(tmpdir(), 'istock-surface-'));
+  const root = options.root ?? HERE;
   await build({
-    root: HERE,
+    root,
     configFile: false,
     logLevel: 'error',
     base: '/',
     server: { fs: { allow: [REPO] } },
     resolve: options.kline ? { alias: [{ find: /^.*\/modules\/kline-chart\/src\/index\.ts$/, replacement: options.kline }] } : {},
-    build: { outDir: dir, emptyOutDir: true, target: 'es2022', sourcemap: false, modulePreload: { polyfill: false }, rolldownOptions: { input: join(HERE, 'index.html') } },
+    build: { outDir: dir, emptyOutDir: true, target: 'es2022', sourcemap: false, modulePreload: { polyfill: false }, rolldownOptions: { input: join(root, 'index.html') } },
   });
   return { dir, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }

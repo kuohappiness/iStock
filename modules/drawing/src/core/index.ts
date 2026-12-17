@@ -1,0 +1,939 @@
+// 畫線核心（畫線第 4 段，docs/tasks/drawing.md；設計 docs/plans/drawing.md 第 5 節、6.1、6.4）：每張 K 線圖一個，第一次要畫線時才載入（DR-4-7）。
+// - 畫：圖面的 draw 畫這一檔看得到的每一條線（scene.ts：資料變了才擺、畫面變了只乘加、同樣子的一次畫）；
+//   drawTop（十字線那一張，游標一動就重畫）只畫滑鼠指著、選取中的那一條（光暈、端點）、畫到一半的那一條與游標旁的價格。
+// - 工具：點兩下（起點、終點）或按住拖過去畫；水平線點一下。吸附開高低收與其他線的端點（💡 8 點以內），Alt 暫停、Shift 水平或 45 度。
+// - 選取：移上去變亮、點了選取；拖整條、拖端點（沒離開原本那根 K 棒就保留原本的時間，DR-4-6）；鎖定的不能拖、不能刪。
+//   拖的時候只改「拖到一半的那一條」（shared.ts，同一檔的兩張圖同一格跟著動），放開才存、才送伺服器。
+// - 鍵盤：Delete 刪除、Esc（先丟畫到一半的、再取消工具、再取消選取）、Ctrl＋Z／Ctrl＋Y（每檔 100 步）、Ctrl＋C／Ctrl＋V。
+// - 線的文字、畫了線的代號不寫 console；底層丟錯只記種類（scene.ts 的 reportOnce）。
+// - 手機（layout phone）這一段只畫線、不接手勢（第 6 段做點選刪除）；觸控與筆只在選了工具、或按在選取中的線上時才拿走（其他照圖表：拖是拖圖、長按十字線）。
+import {
+  basisConverter, checkDrawing, formatPct, formatPrice, isFixedPrice, localParts, parseInstrumentId, pointAt, slotView, splitSlot,
+  tradingMinuteAxis, venueSchedule,
+} from '@istock/sdk';
+import type {
+  ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingPoint, InstrumentId, PriceBasis, SlotView, SurfaceChange, SurfaceData,
+  SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TradingMinuteAxis, ViewPrices,
+} from '@istock/sdk';
+import { newDrawingId } from '../store/store.ts';
+import type { DrawingStore } from '../store/store.ts';
+import { toolOf } from '../tools/index.ts';
+import { Batches, distanceTo, place, project, projection, reportOnce, visibleOn } from './scene.ts';
+import type { Item, Placement, Projection } from './scene.ts';
+import { clipboardDrawing, copyDrawing, draftOf, draftsFor, onDraft, pushStep, setDraft, takeRedo, takeUndo } from './shared.ts';
+import type { Step } from './shared.ts';
+
+/** 💡 吸附：游標離開高低收、其他線的端點這麼多點以內。 */
+export const SNAP_PX = 8;
+/** 💡 指到線：離線這麼多點以內（端點 6 點）。 */
+const HIT_PX = 5;
+const HANDLE_PX = 6;
+/** 滑鼠按著移動超過這麼多點才算「按住拖過去」（不然是點一下，等第二下）。 */
+const DRAG_PX = 4;
+
+export type ToolKind = 'trend' | 'hline' | 'ray';
+
+export interface CoreState {
+  tool: ToolKind | undefined;
+  sticky: boolean;
+  /** 這一檔藏起來的線有幾條。 */
+  hidden: number;
+  selected: string | undefined;
+}
+
+export interface CoreEnv {
+  surface: ChartSurface<HTMLElement, CanvasRenderingContext2D>;
+  data: DeviceData;
+  store: DrawingStore;
+  layout: 'phone' | 'desktop';
+  /** 工具、選取、藏起來的條數變了（工具列跟著換）。 */
+  onState?(state: CoreState): void;
+}
+
+export interface Core extends SurfaceLayer<CanvasRenderingContext2D> {
+  setTool(kind: ToolKind | undefined, sticky?: boolean): void;
+  state(): CoreState;
+  /** 這一檔藏起來的線全部顯示（一步，可以上一步）。 */
+  showHidden(): void;
+  /** 給測試看：這一檔擺好的每一條線的端點在畫面上的位置（CSS 像素）。不帶線的文字。 */
+  inspect(): Inspection;
+  dispose(): void;
+}
+
+export interface Inspection {
+  instrument: InstrumentId | undefined;
+  tool: ToolKind | undefined;
+  selected: string | undefined;
+  creating: boolean;
+  items: { id: string; kind: string; anchors: ({ x: number; y: number } | undefined)[]; visible: boolean }[];
+}
+
+const axes = new Map<string, TradingMinuteAxis>();
+const axisFor = (venue: string): TradingMinuteAxis => {
+  let axis = axes.get(venue);
+  if (!axis) { axis = tradingMinuteAxis(venueSchedule(venue as never)); axes.set(venue, axis); }
+  return axis;
+};
+
+interface ModelPoint extends DrawingPoint { /** 吸到什麼（游標旁的提示）。 */ label?: string }
+
+interface Creating {
+  kind: ToolKind;
+  points: ModelPoint[];
+  /** 正在動的那一點（終點，或水平線那一點）。 */
+  cursor: ModelPoint | undefined;
+  /** 按著（第一下還沒放開，或第二下）。 */
+  pressed: boolean;
+  start: { x: number; y: number };
+  moved: boolean;
+  /** 點一下放開之後的第二下。 */
+  second: boolean;
+}
+
+interface Drag {
+  id: string;
+  /** line 是整條，數字是第幾個端點。 */
+  part: 'line' | number;
+  original: Drawing;
+  start: { x: number; y: number; slot: number; price: number };
+  anchors: { x: number; price: number }[];
+  current: Drawing;
+}
+
+const SNAP_TEXT: Record<string, string> = { open: '吸附開盤價', high: '吸附最高價', low: '吸附最低價', close: '吸附收盤價' };
+
+export function createCore(env: CoreEnv): Core {
+  const { surface, data: device, store } = env;
+  let data: SurfaceData | undefined;
+  let instrument: InstrumentId | undefined;
+  let venue = '';
+  let place0: Placement | undefined;
+  let actions: { instrument: InstrumentId; list: readonly CorporateAction[] } | undefined;
+  let actionsWanted: InstrumentId | undefined;
+  let offAction: (() => void) | undefined;
+  let offDraft: (() => void) | undefined;
+  /** 這一檔擺好的線（id → 擺好的；擺不上去的沒有）。 */
+  let items = new Map<string, Item>();
+  let order: Item[] = [];
+  let pr: Projection | undefined;
+  let tool: ToolKind | undefined;
+  let sticky = false;
+  let creating: Creating | undefined;
+  let drag: Drag | undefined;
+  let selected: string | undefined;
+  let hover: { id: string; part: 'line' | number } | undefined;
+  let pointer: { x: number; y: number; shift: boolean; alt: boolean } | undefined;
+  let mods = { shift: false, alt: false };
+  let labels: { key: string; price: readonly SurfaceLabel[]; time: readonly SurfaceLabel[] } = { key: '', price: [], time: [] };
+  let palette: Record<string, string> = {};
+  let paletteAt = -1;
+  const batches = new Batches();
+  let disposed = false;
+
+  const disabled = () => venue === 'TAIFEX' || venue === '';
+  const interactive = () => env.layout === 'desktop' && !disabled();
+
+  // ── 擺線 ──────────────────────────────────────────────────────────
+  const viewBasis = (): PriceBasis => (data?.adjusted ? 'adjusted' : 'raw');
+  const needsActions = (d: Drawing) => !isFixedPrice(d) && (d.basis !== 'raw' || viewBasis() !== 'raw');
+  const actionsReady = () => actions !== undefined && actions.instrument === instrument;
+
+  const buildPlacement = (): Placement | undefined => {
+    if (!data || !data.bars.length || disabled()) return undefined;
+    try {
+      const axis = axisFor(venue);
+      const slots: SlotView = slotView(axis, data.interval, data.bars.map((b) => b.start));
+      const ctx: DrawingContext = { axis, basis: basisConverter(axis, { actions: actionsReady() ? actions!.list : [] }) };
+      const bars = data.bars;
+      let cached: ViewPrices | undefined;
+      const prices = {} as ViewPrices;
+      // 開高低收只在有吸附的線要擺的時候才拿（一般的線用不到）
+      for (const key of ['open', 'high', 'low', 'close'] as const) {
+        Object.defineProperty(prices, key, { enumerable: true, get: () => (cached ??= {
+          open: bars.map((b) => b.open), high: bars.map((b) => b.high), low: bars.map((b) => b.low), close: bars.map((b) => b.close),
+        })[key] });
+      }
+      return { slots, ctx, viewBasis: viewBasis(), prices, scale: 10 ** data.priceDecimals };
+    } catch (error) {
+      reportOnce('slots', error);
+      return undefined;
+    }
+  };
+
+  const effective = (d: Drawing): Drawing => draftOf(d.id) ?? (drag?.id === d.id ? drag.current : d);
+
+  const placeOne = (d: Drawing): Item | undefined => {
+    if (!place0 || d.instrument !== instrument) return undefined;
+    if (needsActions(d) && !actionsReady()) return undefined;
+    return place(effective(d), place0);
+  };
+
+  /** 整檔重擺（資料變了、線變了、除權息清單到了）。 */
+  const replaceAll = () => {
+    items = new Map();
+    if (instrument && place0) {
+      const seen = new Set<string>();
+      for (const d of store.list(instrument)) {
+        seen.add(d.id);
+        const item = placeOne(d);
+        if (item) items.set(d.id, item);
+      }
+      // 別張圖正在拖、store 裡還沒有的（不會有；保險）
+      for (const d of draftsFor(instrument)) if (!seen.has(d.id)) { const item = placeOne(d); if (item) items.set(d.id, item); }
+    }
+    order = [...items.values()];
+    if (selected && !items.has(selected) && !store.get(selected)) selected = undefined;
+    if (hover && !items.has(hover.id)) hover = undefined;
+    labels = { key: '', price: [], time: [] };
+    notify();
+  };
+
+  const replaceOne = (id: string) => {
+    const d = store.get(id) ?? draftOf(id);
+    const item = d ? placeOne(d) : undefined;
+    if (item) items.set(id, item); else items.delete(id);
+    order = [...items.values()];
+    labels = { key: '', price: [], time: [] };
+  };
+
+  let lastState = '';
+  const notify = () => {
+    const state = core.state();
+    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}`;
+    if (key === lastState) return;
+    lastState = key;
+    try { env.onState?.(state); } catch (error) { reportOnce('onState', error); }
+    renderBar();
+  };
+
+  const loadActions = () => {
+    if (!instrument || actionsWanted === instrument) return;
+    const id = instrument;
+    actionsWanted = id;
+    offAction?.();
+    offAction = device.onAction(id, () => { actionsWanted = undefined; loadActions(); });
+    device.actions(id).then((list) => {
+      if (disposed || instrument !== id) return;
+      actions = { instrument: id, list };
+      place0 = buildPlacement();
+      replaceAll();
+      surface.requestDraw();
+    }, () => { if (actionsWanted === id) actionsWanted = undefined; /* 下次資料變了再拿 */ });
+  };
+
+  const offStore = store.onChange((changed) => {
+    if (!instrument || !changed.has(instrument)) return;
+    replaceAll();
+    if (selected && !store.get(selected)) select(undefined);
+    renderBar(); // 鎖定、改固定價格之後按鈕跟著換（另一台改的也是）
+    surface.requestDraw();
+  });
+
+  // ── 畫面上的座標 ────────────────────────────────────────────────────
+  const scaleOf = () => (data ? 10 ** data.priceDecimals : 1);
+
+  /** 游標（CSS 像素）→ 要存的錨點；吸附開高低收與其他線的端點（Alt 不吸），Shift 照前一點畫水平或 45 度。 */
+  const pointFrom = (x: number, y: number, flags: { shift: boolean; alt: boolean }, from?: { x: number; y: number }, exclude?: string): (ModelPoint & { sx: number; sy: number }) | undefined => {
+    const view = surface.view();
+    if (!view || !place0 || !data) return undefined;
+    let sx = x;
+    let sy = y;
+    if (flags.shift && from) {
+      const dx = x - from.x;
+      const dy = y - from.y;
+      if (Math.abs(dy) < Math.abs(dx) * Math.tan(Math.PI / 8)) sy = from.y;
+      else sy = from.y + Math.sign(dy) * Math.abs(dx);
+    } else if (!flags.alt) {
+      const snapped = magnet(view, x, y, exclude);
+      if (snapped) return snapped;
+    }
+    try {
+      const slot = view.slotAt(sx);
+      const price = view.priceAt(sy);
+      if (price === undefined || !Number.isFinite(slot)) return undefined;
+      const units = Math.max(price * scaleOf(), 1);
+      const pt = pointAt(place0.slots, slot, units, place0.viewBasis, place0.ctx);
+      return pt ? { t: pt.t, p: pt.p, sx, sy } : undefined;
+    } catch (error) {
+      reportOnce('pointAt', error);
+      return undefined;
+    }
+  };
+
+  const magnet = (view: SurfaceView, x: number, y: number, exclude?: string): (ModelPoint & { sx: number; sy: number }) | undefined => {
+    if (!place0 || !data) return undefined;
+    const S = scaleOf();
+    let best: (ModelPoint & { sx: number; sy: number }) | undefined;
+    let bestD = SNAP_PX + 1e-9;
+    // 其他線的端點：存一模一樣的錨點（兩條線真的接在一起）
+    for (const item of order) {
+      if (item.drawing.id === exclude || item.drawing.hidden) continue;
+      item.anchors.forEach((a, j) => {
+        if (!Number.isFinite(a.x)) return;
+        const ax = view.xOf(a.x);
+        const ay = view.yOf(a.price);
+        if (ay === undefined) return;
+        const d = Math.hypot(ax - x, ay - y);
+        if (d < bestD) {
+          const p = item.drawing.points[j]!;
+          if (p.t === undefined) return;
+          bestD = d;
+          best = { t: p.t, p: p.p, ...(p.snap ? { snap: { ...p.snap } } : {}), sx: ax, sy: ay, label: '吸附端點' };
+        }
+      });
+    }
+    // K 棒的開高低收
+    const i = splitSlot(view.slotAt(x)).index;
+    const bar = data.bars[i];
+    if (bar && Math.abs(view.xOf(i) - x) <= Math.max(SNAP_PX, view.barSpacing / 2)) {
+      for (const at of ['high', 'low', 'open', 'close'] as const) {
+        const real = bar[at] / S;
+        const by = view.yOf(real);
+        if (by === undefined) continue;
+        const d = Math.abs(by - y);
+        if (d < bestD) {
+          try {
+            const pt = pointAt(place0.slots, i, bar[at], place0.viewBasis, place0.ctx);
+            if (!pt) continue;
+            bestD = d;
+            best = { t: pt.t, p: pt.p, snap: { at, span: data.interval }, sx: view.xOf(i), sy: by, label: SNAP_TEXT[at]! };
+          } catch (error) { reportOnce('snap', error); }
+        }
+      }
+    }
+    return best;
+  };
+
+  /** 一條線在畫面上的每一段（CSS 像素）。 */
+  const screenOf = (item: Item) => (pr ? project(item, pr) : []);
+
+  /** 游標指到哪一條、哪裡（端點優先：選取中的那條的端點、再來是線）。 */
+  const hitTest = (x: number, y: number, touch = false): { id: string; part: 'line' | number } | undefined => {
+    const view = surface.view();
+    if (!view || !pr || !data) return undefined;
+    const slop = touch ? 22 : 0;
+    const sel = selected ? items.get(selected) : undefined;
+    if (sel && visibleOn(sel, data.interval, pr)) {
+      for (let j = 0; j < sel.anchors.length; j++) {
+        const a = sel.anchors[j]!;
+        if (!Number.isFinite(a.x)) continue;
+        const ay = view.yOf(a.price);
+        if (ay !== undefined && Math.hypot(view.xOf(a.x) - x, ay - y) <= HANDLE_PX + slop) return { id: sel.drawing.id, part: j };
+      }
+    }
+    let best: { id: string; part: 'line' } | undefined;
+    let bestD = HIT_PX + slop / 2;
+    for (let k = order.length - 1; k >= 0; k--) {
+      const item = order[k]!;
+      if (!visibleOn(item, data.interval, pr)) continue;
+      for (const s of screenOf(item)) {
+        const d = distanceTo(s.line, x, y);
+        if (d < bestD) { bestD = d; best = { id: item.drawing.id, part: 'line' }; }
+      }
+    }
+    return best;
+  };
+
+  // ── 做一步（存、送伺服器、記上一步）────────────────────────────────
+  const commit = (changes: Step['changes']) => {
+    if (!instrument) return;
+    const done: Step['changes'] = [];
+    for (const c of changes) {
+      if (c.after && !checkDrawing(c.after).ok) continue;
+      if (!c.before && c.after) { store.create(c.after); done.push(c); }
+      else if (c.before && c.after) { if (store.update(c.after) !== undefined) done.push(c); }
+      else if (c.before && !c.after) { if (store.remove(c.id) !== undefined) done.push(c); }
+    }
+    pushStep(instrument, { changes: done });
+  };
+
+  /** 上一步、下一步：每條線換成 target（undefined 是刪掉；刪掉的用救回）。 */
+  const applyTargets = (changes: { id: string; target: Drawing | undefined }[]) => {
+    for (const { id, target } of changes) {
+      const current = store.get(id);
+      if (!target) { if (current) store.remove(id); continue; }
+      if (current) store.update({ ...target, revision: current.revision });
+      else store.restore({ drawing: target });
+    }
+  };
+
+  const select = (id: string | undefined) => {
+    if (selected === id) return;
+    selected = id;
+    labels = { key: '', price: [], time: [] };
+    notify();
+    surface.requestDraw();
+  };
+
+  const newDrawing = (kind: ToolKind, points: DrawingPoint[], id = newDrawingId()): Drawing | undefined => {
+    const def = toolOf(kind);
+    if (!def || !instrument) return undefined;
+    const d = {
+      type: 'annotation', v: 0, id, instrument, kind, basis: viewBasis(),
+      points: points.map((p) => ({ ...(p.t === undefined ? {} : { t: p.t }), p: p.p, ...(p.snap ? { snap: { ...p.snap } } : {}) })),
+      style: { ...def.style }, intervals: 'all', locked: false, hidden: false, revision: 0, updatedAt: 0,
+    } as Drawing;
+    return checkDrawing(d).ok ? d : undefined;
+  };
+
+  const finishCreating = () => {
+    const c = creating;
+    creating = undefined;
+    if (!c) return;
+    const d = newDrawing(c.kind, c.points);
+    if (d) {
+      commit([{ id: d.id, before: undefined, after: d }]);
+      selected = d.id;
+    }
+    if (!sticky) tool = undefined;
+    notify();
+    surface.requestDraw();
+  };
+
+  // ── 拖 ──────────────────────────────────────────────────────────────
+  const dragTo = (x: number, y: number, flags: { shift: boolean; alt: boolean }) => {
+    const g = drag;
+    const view = surface.view();
+    if (!g || !view || !place0 || !instrument) return;
+    const S = scaleOf();
+    const d0 = g.original;
+    let next: Drawing;
+    if (g.part === 'line') {
+      const slot = view.slotAt(x);
+      const price = view.priceAt(y);
+      if (price === undefined) return;
+      const dSlot = slot - g.start.slot;
+      const dPrice = price - g.start.price;
+      const points = d0.points.map((p, j) => movePoint(p, g.anchors[j]!, dSlot, dPrice, S));
+      if (points.some((p) => !p)) return;
+      next = { ...d0, points: points as DrawingPoint[] };
+    } else {
+      const j = g.part;
+      const other = g.anchors[j === 0 ? 1 : 0];
+      const from = other && Number.isFinite(other.x) ? { x: view.xOf(other.x), y: view.yOf(other.price) ?? 0 } : undefined;
+      const pt = pointFrom(x, y, flags, from, d0.id);
+      if (!pt) return;
+      const original = d0.points[j]!;
+      const a = g.anchors[j]!;
+      // 沒離開原本那根 K 棒：保留原本的時間（DR-4-6）；價格沒變也保留吸附
+      let t = pt.t ?? original.t;
+      if (original.t !== undefined && Number.isFinite(a.x) && splitSlot(view.slotAt(pt.sx)).index === splitSlot(a.x).index && !pt.snap) t = original.t;
+      const point: DrawingPoint = isFixedPrice(d0) || t === undefined ? { p: pt.p } : { t, p: pt.p, ...(pt.snap ? { snap: pt.snap } : {}) };
+      const points = d0.points.map((p, k) => (k === j ? point : p));
+      next = { ...d0, points };
+    }
+    if (!checkDrawing(next).ok) return;
+    g.current = next;
+    setDraft(instrument, g.id, next);
+  };
+
+  /** 整條拖：每個錨點移 dSlot 根、dPrice（看的那種圖的實際價格）；沒離開原本那根就保留時間。 */
+  const movePoint = (p: DrawingPoint, a: { x: number; price: number }, dSlot: number, dPrice: number, S: number): DrawingPoint | undefined => {
+    if (!place0) return undefined;
+    const fixed = p.t === undefined;
+    if (fixed) return { p: Math.max((a.price + dPrice) * S, 1) };
+    const x = a.x + dSlot;
+    const keepTime = splitSlot(x).index === splitSlot(a.x).index;
+    try {
+      const moved = pointAt(place0.slots, x, Math.max((a.price + dPrice) * S, 1), place0.viewBasis, place0.ctx);
+      if (!moved) return undefined;
+      if (keepTime && dPrice === 0) return p;
+      if (keepTime) {
+        // 時間不變：價格照原本那一刻換回原始價格
+        const again = pointAt(place0.slots, a.x, Math.max((a.price + dPrice) * S, 1), place0.viewBasis, place0.ctx);
+        return again ? { t: p.t!, p: again.p } : undefined;
+      }
+      return { t: moved.t, p: moved.p };
+    } catch (error) {
+      reportOnce('move', error);
+      return undefined;
+    }
+  };
+
+  const endDrag = (keep: boolean) => {
+    const g = drag;
+    drag = undefined;
+    if (!g || !instrument) return;
+    if (keep && JSON.stringify(g.current) !== JSON.stringify(g.original)) commit([{ id: g.id, before: g.original, after: g.current }]);
+    setDraft(instrument, g.id, undefined);
+    replaceOne(g.id);
+    surface.requestDraw();
+  };
+
+  // ── 選取的小工具列（第 5 段照 P11-O 換成浮動的）──────────────────────
+  const bar = document.createElement('div');
+  bar.className = 'dr-bar';
+  bar.hidden = true;
+  surface.overlay.append(bar);
+  const button = (text: string, title: string, act: () => void, disabled = false) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.title = title;
+    b.disabled = disabled;
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => { e.stopPropagation(); act(); });
+    return b;
+  };
+  const edit = (change: (d: Drawing) => Drawing) => {
+    const d = selected ? store.get(selected) : undefined;
+    if (!d) return;
+    const next = change(structuredClone(d) as Drawing);
+    commit([{ id: d.id, before: d, after: next }]);
+  };
+  const renderBar = () => {
+    const d = selected ? store.get(selected) : undefined;
+    if (!d || !interactive()) { bar.hidden = true; bar.replaceChildren(); return; }
+    bar.hidden = false;
+    const buttons = [
+      button(d.locked ? '解鎖' : '鎖定', d.locked ? '解除鎖定' : '鎖定：不能拖、不能刪', () => edit((x) => ({ ...x, locked: !x.locked }))),
+      button('隱藏', '隱藏這條線', () => { edit((x) => ({ ...x, hidden: true })); select(undefined); }),
+    ];
+    if (d.kind === 'hline') {
+      buttons.push(button(isFixedPrice(d) ? '跟著 K 棒' : '固定價格', isFixedPrice(d) ? '改成跟著 K 棒（除權息時跟著移動）' : '改成固定價格（除權息時不動）', () => toggleFixed()));
+    }
+    buttons.push(button('刪除', '刪除（Delete）', () => removeSelected(), d.locked));
+    bar.replaceChildren(...buttons);
+  };
+
+  const toggleFixed = () => {
+    edit((d) => {
+      const p = d.points[0]!;
+      if (p.t === undefined) {
+        // 改成跟著 K 棒：時間放在最後一根（之後的除權息跟著移動）
+        const last = data?.bars.at(-1);
+        return last ? { ...d, points: [{ t: last.start, p: p.p }] } : d;
+      }
+      return { ...d, points: [{ p: p.p }] };
+    });
+  };
+
+  const removeSelected = (): boolean => {
+    const d = selected ? store.get(selected) : undefined;
+    if (!d || d.locked) return false;
+    commit([{ id: d.id, before: d, after: undefined }]);
+    select(undefined);
+    return true;
+  };
+
+  const paste = (): boolean => {
+    const clip = clipboardDrawing();
+    if (!clip || !instrument || disabled()) return false;
+    const d = { ...clip, id: newDrawingId(), instrument, revision: 0, updatedAt: 0, locked: false, hidden: false } as Drawing;
+    if (!checkDrawing(d).ok) return false;
+    commit([{ id: d.id, before: undefined, after: d }]);
+    select(d.id);
+    return true;
+  };
+
+  const undoRedo = (redo: boolean): boolean => {
+    if (!instrument) return false;
+    const step = redo ? takeRedo(instrument) : takeUndo(instrument);
+    if (!step) return false;
+    const changes = step.changes.map((c) => ({ id: c.id, target: redo ? c.after : c.before }));
+    applyTargets(redo ? changes : [...changes].reverse());
+    if (selected && !store.get(selected)) select(undefined);
+    return true;
+  };
+
+  // ── 畫 ──────────────────────────────────────────────────────────────
+  const readPalette = () => {
+    // 顏色跟著主題（樣式變數）：每 💡 1 秒最多讀一次（換主題時下一次畫就換）
+    const now = performance.now();
+    if (paletteAt >= 0 && now - paletteAt < 1000) return;
+    paletteAt = now;
+    const css = getComputedStyle(surface.overlay);
+    const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+    const accent = v('--accent', 'currentColor');
+    palette = {
+      c1: v('--draw-c1', accent), c2: v('--draw-c2', v('--chart-ma', accent)), c3: v('--draw-c3', v('--warn', accent)), c4: v('--draw-c4', v('--text', accent)),
+      up: v('--chart-up', accent), down: v('--chart-down', accent), accent, bg: v('--chart-bg', v('--bg', 'transparent')), text: v('--text', accent),
+    };
+  };
+  const colorOf = (c: string) => palette[c] ?? palette[`c${((Number(c.slice(1)) - 1) % 4) + 1}`] ?? palette.accent ?? 'currentColor';
+
+  const draw = (frame: SurfaceFrame<CanvasRenderingContext2D>) => {
+    if (!pr || !data) return;
+    readPalette();
+    batches.begin();
+    for (const item of order) {
+      if (!visibleOn(item, data.interval, pr)) continue;
+      const s = item.drawing.style;
+      const color = colorOf(s.color);
+      for (const part of screenOf(item)) batches.add(color, s.width, s.dash, part.ext ? 0.5 : 1, part.line);
+    }
+    batches.flush(frame);
+  };
+
+  const drawTop = (frame: SurfaceFrame<CanvasRenderingContext2D>) => {
+    if (!pr || !data || !interactive()) return;
+    const ctx = frame.context;
+    const r = frame.pixelRatio.x;
+    const ry = frame.pixelRatio.y;
+    const highlight = (item: Item, strong: boolean) => {
+      const s = item.drawing.style;
+      const color = colorOf(s.color);
+      const parts = screenOf(item);
+      if (!parts.length) return;
+      const glow = new Batches();
+      glow.begin();
+      for (const p of parts) glow.add(color, s.width + 4, 'solid', 0.25, p.line);
+      glow.flush(frame);
+      if (strong) {
+        const view = pr!.view;
+        ctx.fillStyle = palette.bg ?? 'transparent';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1, Math.floor(r));
+        for (const a of item.anchors) {
+          if (!Number.isFinite(a.x)) continue;
+          const y = view.yOf(a.price);
+          if (y === undefined) continue;
+          const half = 3.5;
+          const x0 = Math.round((view.xOf(a.x) - half) * r) + 0.5;
+          const y0 = Math.round((y - half) * ry) + 0.5;
+          ctx.fillRect(x0, y0, Math.round(half * 2 * r), Math.round(half * 2 * ry));
+          ctx.strokeRect(x0, y0, Math.round(half * 2 * r), Math.round(half * 2 * ry));
+        }
+      }
+    };
+    const sel = selected ? items.get(selected) : undefined;
+    const hov = hover && hover.id !== selected ? items.get(hover.id) : undefined;
+    if (hov && visibleOn(hov, data.interval, pr)) highlight(hov, false);
+    if (sel && visibleOn(sel, data.interval, pr)) highlight(sel, true);
+    // 畫到一半的那一條與游標旁的價格、漲跌幅
+    if (creating && place0) {
+      const pts = [...creating.points, ...(creating.cursor ? [creating.cursor] : [])];
+      const def = toolOf(creating.kind)!;
+      if (pts.length >= def.points) {
+        const d = newDrawing(creating.kind, pts.slice(0, def.points), 'preview-line');
+        const item = d ? place(d, place0) : undefined;
+        if (item) {
+          const b = new Batches();
+          b.begin();
+          for (const p of screenOf(item)) b.add(colorOf(def.style.color), def.style.width, def.style.dash, p.ext ? 0.5 : 1, p.line);
+          b.flush(frame);
+          highlight(item, true);
+        }
+      }
+      const c = creating.cursor;
+      if (c && pointer) {
+        const view = pr.view;
+        const first = creating.points[0];
+        const priceNow = view.priceAt((c as { sy?: number }).sy ?? pointer.y);
+        const parts: string[] = [];
+        if (priceNow !== undefined) parts.push(formatPrice(Math.round(priceNow * scaleOf()), data.priceDecimals));
+        if (first && priceNow !== undefined && def.points === 2) {
+          const firstPrice = item0Price(first);
+          if (firstPrice) parts.push(formatPct(((priceNow - firstPrice) / firstPrice) * 100));
+        }
+        if (c.label) parts.push(c.label);
+        drawTag(frame, parts.join('  '), (c as { sx?: number }).sx ?? pointer.x, (c as { sy?: number }).sy ?? pointer.y, c.label !== undefined);
+      }
+    } else if (tool && pointer && interactive()) {
+      // 選了工具、還沒按：吸附的提示
+      const pt = pointFrom(pointer.x, pointer.y, mods);
+      if (pt?.label) drawTag(frame, pt.label, pt.sx, pt.sy, true);
+    }
+  };
+
+  /** 畫到一半的第一點：看的那種圖的實際價格。 */
+  const item0Price = (p: DrawingPoint): number | undefined => {
+    if (!place0) return undefined;
+    if (p.t === undefined) return p.p / scaleOf();
+    const v = place0.ctx.basis.affine(place0.viewBasis, p.t);
+    return v ? (v.scale * p.p + v.offset) / scaleOf() : undefined;
+  };
+
+  const drawTag = (frame: SurfaceFrame<CanvasRenderingContext2D>, text: string, x: number, y: number, dot: boolean) => {
+    const ctx = frame.context;
+    const r = frame.pixelRatio.x;
+    const ry = frame.pixelRatio.y;
+    if (dot) {
+      ctx.fillStyle = palette.accent ?? 'currentColor';
+      ctx.beginPath();
+      ctx.arc(x * r, y * ry, 3 * r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (!text) return;
+    ctx.font = `${Math.round(11 * r)}px ${getComputedStyle(surface.overlay).getPropertyValue('--font-num').trim() || 'monospace'}`;
+    const w = ctx.measureText(text).width;
+    const pad = 4 * r;
+    let tx = x * r + 10 * r;
+    if (tx + w + pad * 2 > frame.width) tx = x * r - 10 * r - w - pad * 2;
+    const ty = Math.max(0, y * ry - 22 * ry);
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = palette.bg ?? 'transparent';
+    ctx.fillRect(tx, ty, w + pad * 2, 16 * ry);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = palette.text ?? 'currentColor';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, tx + pad, ty + 8 * ry);
+  };
+
+  // ── 軸標籤：選取中的那一條的價格與時間 ──────────────────────────────
+  const axisLabels = () => {
+    const sel = selected ? items.get(selected) : undefined;
+    const key = sel ? `${sel.drawing.id}|${sel.anchors.map((a) => `${a.x},${a.price}`).join(';')}|${paletteAt}` : '';
+    if (key === labels.key) return labels;
+    if (!sel || !data) { labels = { key, price: [], time: [] }; return labels; }
+    const color = palette.bg ?? 'transparent';
+    const background = colorOf(sel.drawing.style.color);
+    const price = sel.anchors.map((a) => ({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data!.priceDecimals), color, background }));
+    const time = sel.anchors.filter((a) => Number.isFinite(a.x)).map((a) => ({ at: a.x, text: timeText(a.x), color, background }));
+    labels = { key, price, time };
+    return labels;
+  };
+  const timeText = (x: number): string => {
+    if (!place0 || !data) return '';
+    try {
+      const t = place0.slots.timeOf(Math.round(x));
+      const { day, microsOfDay } = localParts(t, parseInstrumentId(data.instrument).venue);
+      if (!/m$/.test(data.interval) || data.interval === '1mo') return day;
+      const m = Math.floor(microsOfDay / 60e6);
+      return `${day.slice(5)} ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    } catch { return ''; }
+  };
+
+  // ── 圖層 ────────────────────────────────────────────────────────────
+  const core: Core = {
+    dataChanged(next: SurfaceData, change: SurfaceChange) {
+      const prevInstrument = instrument;
+      data = next;
+      if (next.instrument !== prevInstrument) {
+        instrument = next.instrument;
+        try { venue = parseInstrumentId(next.instrument).venue; } catch { venue = ''; }
+        creating = undefined;
+        if (drag) endDrag(false);
+        selected = undefined;
+        hover = undefined;
+        offDraft?.();
+        offDraft = disabled() ? undefined : onDraft(next.instrument, (id) => { replaceOne(id); surface.requestDraw(); });
+      }
+      if (!disabled()) loadActions();
+      const sameCount = change.kind === 'tail' && place0 && place0.slots.count === next.bars.length;
+      if (sameCount) {
+        // 跳動（最後一根變了）：只重擺有吸附的線（吸的那一根可能是還沒收完的那一根）
+        place0 = buildPlacement();
+        let any = false;
+        for (const [id, item] of items) {
+          if (!item.drawing.points.some((p) => p.snap)) continue;
+          const again = placeOne(store.get(id) ?? item.drawing);
+          if (again) items.set(id, again); else items.delete(id);
+          any = true;
+        }
+        if (any) { order = [...items.values()]; labels = { key: '', price: [], time: [] }; }
+        return;
+      }
+      place0 = buildPlacement();
+      replaceAll();
+    },
+    viewChanged(view: SurfaceView) {
+      pr = projection(view);
+    },
+    draw,
+    drawTop,
+    priceLabels: () => axisLabels().price,
+    timeLabels: () => axisLabels().time,
+    hover(p: SurfacePointer) {
+      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      mods = { shift: p.shift, alt: p.alt };
+      if (!interactive()) return undefined;
+      if (creating) {
+        updateCursor(p.x, p.y, mods);
+        return 'crosshair';
+      }
+      if (tool) return 'crosshair';
+      const hit = hitTest(p.x, p.y);
+      const changed = hit?.id !== hover?.id || hit?.part !== hover?.part;
+      hover = hit;
+      if (changed) surface.requestDraw();
+      if (!hit) return undefined;
+      const d = items.get(hit.id)?.drawing;
+      if (typeof hit.part === 'number') return d?.locked ? 'not-allowed' : 'move';
+      return d?.locked ? 'pointer' : 'grab';
+    },
+    leave() {
+      pointer = undefined;
+      if (hover) { hover = undefined; surface.requestDraw(); }
+    },
+    pointerDown(p: SurfacePointer): boolean {
+      if (!interactive()) return false;
+      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      mods = { shift: p.shift, alt: p.alt };
+      if (creating) {
+        // 第二下
+        creating.pressed = true;
+        creating.second = true;
+        creating.start = { x: p.x, y: p.y };
+        updateCursor(p.x, p.y, mods);
+        return true;
+      }
+      if (tool) {
+        const pt = pointFrom(p.x, p.y, mods);
+        if (!pt) return true;
+        creating = { kind: tool, points: [pt], cursor: pt, pressed: true, start: { x: p.x, y: p.y }, moved: false, second: false };
+        select(undefined);
+        surface.requestDraw();
+        return true;
+      }
+      const touch = p.kind !== 'mouse';
+      const hit = hitTest(p.x, p.y, touch);
+      if (!hit) return false;
+      // 手指與筆：只有按在選取中的那一條上才拿走（其他照圖表：拖是拖圖，點一下才選取，設計 6.2）
+      if (touch && hit.id !== selected) return false;
+      const d = store.get(hit.id);
+      const item = items.get(hit.id);
+      if (!d || !item) return false;
+      if (d.locked) return false; // 鎖定的不能拖：點一下（tap）才選取，拖照樣拖圖
+      select(hit.id);
+      const view = surface.view();
+      const price = view?.priceAt(p.y);
+      if (!view || price === undefined) return true;
+      drag = {
+        id: hit.id, part: hit.part, original: d, current: d,
+        start: { x: p.x, y: p.y, slot: view.slotAt(p.x), price },
+        anchors: item.anchors.map((a) => ({ ...a })),
+      };
+      return true;
+    },
+    pointerMove(p: SurfacePointer) {
+      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      mods = { shift: p.shift, alt: p.alt };
+      if (drag) { dragTo(p.x, p.y, mods); surface.requestDraw(); return; }
+      if (creating) {
+        if (Math.hypot(p.x - creating.start.x, p.y - creating.start.y) > DRAG_PX) creating.moved = true;
+        updateCursor(p.x, p.y, mods);
+      }
+    },
+    pointerUp(p: SurfacePointer) {
+      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      if (drag) { dragTo(p.x, p.y, { shift: p.shift, alt: p.alt }); endDrag(true); return; }
+      const c = creating;
+      if (!c) return;
+      c.pressed = false;
+      updateCursor(p.x, p.y, { shift: p.shift, alt: p.alt });
+      const def = toolOf(c.kind)!;
+      if (def.points === 1) {
+        if (c.cursor) c.points = [c.cursor];
+        finishCreating();
+        return;
+      }
+      if (!c.second && !c.moved) { surface.requestDraw(); return; } // 點一下：等第二下
+      // 按住拖過去，或第二下放開：終點就是這裡（和起點同一個位置的不算）
+      const first = c.points[0]!;
+      const end = c.cursor;
+      if (!end || (end.t === first.t && end.p === first.p)) { c.moved = false; c.second = false; surface.requestDraw(); return; }
+      c.points = [first, end];
+      finishCreating();
+    },
+    pointerCancel() {
+      if (drag) endDrag(false);
+      if (creating?.pressed && creating.points.length === 1 && creating.moved) creating = undefined;
+      surface.requestDraw();
+    },
+    tap(p: SurfacePointer): boolean {
+      if (!interactive() || tool || creating) return false;
+      const hit = hitTest(p.x, p.y, p.kind !== 'mouse');
+      select(hit?.id);
+      return hit !== undefined;
+    },
+    keyDown(k: SurfaceKey): boolean {
+      if (k.key === 'Shift' || k.key === 'Alt') {
+        mods = { ...mods, [k.key === 'Shift' ? 'shift' : 'alt']: true };
+        if (creating && pointer) updateCursor(pointer.x, pointer.y, mods);
+        return false;
+      }
+      if (!interactive()) return false;
+      const ctrl = k.ctrl || k.meta;
+      if (k.key === 'Escape') {
+        if (drag) { endDrag(false); return true; }
+        if (creating) { creating = undefined; surface.requestDraw(); return true; }
+        if (tool) { core.setTool(undefined); return true; }
+        if (selected) { select(undefined); return true; }
+        return false;
+      }
+      if ((k.key === 'Delete' || k.key === 'Backspace') && !ctrl) return selected ? (removeSelected(), true) : false;
+      if (!ctrl || k.alt) return false;
+      const key = k.key.toLowerCase();
+      if (key === 'z' && !k.shift) return undoRedo(false) || true;
+      if (key === 'y' || (key === 'z' && k.shift)) return undoRedo(true) || true;
+      if (key === 'c') {
+        const d = selected ? store.get(selected) : undefined;
+        if (!d) return false;
+        copyDrawing(d);
+        return true;
+      }
+      if (key === 'v') return paste();
+      return false;
+    },
+    keyUp(k: SurfaceKey) {
+      if (k.key !== 'Shift' && k.key !== 'Alt') return;
+      mods = { ...mods, [k.key === 'Shift' ? 'shift' : 'alt']: false };
+      if (creating && pointer) updateCursor(pointer.x, pointer.y, mods);
+    },
+    setTool(kind, stick = false) {
+      if (!interactive()) kind = undefined;
+      tool = kind;
+      sticky = kind !== undefined && stick;
+      creating = undefined;
+      if (kind) select(undefined);
+      notify();
+      surface.requestDraw();
+    },
+    state: () => ({
+      tool, sticky, selected,
+      hidden: instrument ? store.list(instrument).filter((d) => d.hidden).length : 0,
+    }),
+    showHidden() {
+      if (!instrument) return;
+      const changes = store.list(instrument).filter((d) => d.hidden).map((d) => ({ id: d.id, before: d, after: { ...structuredClone(d), hidden: false } as Drawing }));
+      commit(changes);
+    },
+    inspect() {
+      const view = surface.view();
+      return {
+        instrument, tool, selected, creating: creating !== undefined,
+        items: order.map((item) => ({
+          id: item.drawing.id,
+          kind: item.drawing.kind,
+          visible: !!(pr && data && visibleOn(item, data.interval, pr)),
+          anchors: item.anchors.map((a) => {
+            const y = view?.yOf(a.price);
+            return view && Number.isFinite(a.x) && y !== undefined ? { x: view.xOf(a.x), y } : undefined;
+          }),
+        })),
+      };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (drag) endDrag(false);
+      offStore();
+      offAction?.();
+      offDraft?.();
+      bar.remove();
+    },
+  };
+
+  const updateCursor = (x: number, y: number, flags: { shift: boolean; alt: boolean }) => {
+    const c = creating;
+    const view = surface.view();
+    if (!c || !view) return;
+    const first = c.points[0];
+    const from = first && c.points.length === 1 && toolOf(c.kind)!.points === 2 ? screenPoint(first, view) : undefined;
+    const pt = pointFrom(x, y, flags, from);
+    if (pt) c.cursor = pt;
+    surface.requestDraw();
+  };
+
+  const screenPoint = (p: DrawingPoint & { sx?: number; sy?: number }, view: SurfaceView) => {
+    if (p.sx !== undefined && p.sy !== undefined) return { x: p.sx, y: p.sy };
+    if (!place0 || p.t === undefined) return undefined;
+    const price = item0Price(p);
+    const y = price === undefined ? undefined : view.yOf(price);
+    return y === undefined ? undefined : { x: view.xOf(place0.slots.slotOf(p.t)), y };
+  };
+
+  // 打開時圖上已經有資料：圖面在登記時會叫 dataChanged（all）
+  return core;
+}

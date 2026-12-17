@@ -20,10 +20,13 @@ export interface ViewPrices {
  * 吸附過的錨點在這張圖上的橫座標（那一根的中心）；沒有吸附、或這張圖不比 span 細時回 undefined（照 t 用 slotOf 擺）。
  * @param compareFor 給那一期（交易分鐘的範圍），回傳比大小之前怎麼換第 i 根的價格（例如週 K 吸的、那一週中間除息：換回畫的那種基準再比）；
  *   回 undefined 或不給就直接比。只在那一期裡有除權息、換月時才要換（同一個式子不改變大小順序）。
+ * @param target 錨點存的價格（換成和 compareFor 換過的同一種基準）：最高、最低找那一期裡「等於它」的第一根，沒有才找最高（最低）的。
+ *   吸在還沒收完的那一根（盤中吸今天的最高，之後又創新高）時，錨點留在吸的那一刻的高點那一根，不搬到新高那一根（畫線第 4 段，backlog 第 1 段 S4）。
  */
 export function snapSlot(
   point: DrawingPoint, view: SlotView, axis: TradingMinuteAxis, prices: ViewPrices,
   compareFor?: (period: { start: number; end: number }) => ((value: number, index: number) => number) | undefined,
+  target?: number,
 ): number | undefined {
   const snap = point.snap;
   if (!snap || point.t === undefined) return undefined;
@@ -49,6 +52,10 @@ export function snapSlot(
     const compare = compareFor?.(period);
     if (snap.at === 'open') return inside[0]!;
     if (snap.at === 'close') return inside[inside.length - 1]!;
+    if (target !== undefined && Number.isFinite(target)) {
+      const tolerance = Math.abs(target) * 1e-9 + 1e-9;
+      for (const i of inside) if (Math.abs(valueAt(values, i, compare) - target) <= tolerance) return i;
+    }
     const pick = snap.at === 'high' ? (a: number, b: number) => a > b : (a: number, b: number) => a < b;
     let best = inside[0]!;
     let bestValue = valueAt(values, best, compare);

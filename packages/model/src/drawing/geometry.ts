@@ -144,7 +144,7 @@ export function placeDrawing(drawing: Drawing, view: SlotView, ctx: DrawingConte
     if (point.t === undefined) return undefined;
     const v = fromRaw(ctx.basis, drawing.basis, point.p, point.t);
     if (v === undefined) return undefined;
-    const snapped = prices ? snapSlot(point, view, ctx.axis, prices, compareInLineBasis(drawing.basis, viewBasis, view, ctx)) : undefined;
+    const snapped = prices ? snapSlot(point, view, ctx.axis, prices, compareInLineBasis(drawing.basis, viewBasis, view, ctx), v) : undefined;
     anchors.push({ x: snapped ?? view.slotOf(point.t), v });
     tMin = Math.min(tMin, point.t);
   }
@@ -228,9 +228,16 @@ export function measureOf(drawing: Drawing, placed: PlacedDrawing, ctx: DrawingC
   };
 }
 
-/** 圖上的一點（橫座標、看的那種圖的價格）→ 要存的錨點：時間與原始價格。換不了基準時回 undefined。 */
+/** 最小的價格：一個最小的單位（× 10^priceDecimals 的 1）。價格軸拉到 0 以下時夾在這裡（格式要大於 0；畫線第 4 段）。 */
+export const MIN_POINT_PRICE = 1;
+
+/**
+ * 圖上的一點（橫座標、看的那種圖的價格）→ 要存的錨點：時間與原始價格。換不了基準時回 undefined。
+ * 價格夾在 MIN_POINT_PRICE 以上（價格軸拉到 0 以下、或換算出來不是正的，存了會被格式檢查擋下；backlog 畫線第 1 段 S7）。
+ */
 export function pointAt(view: SlotView, x: number, price: number, viewBasis: PriceBasis, ctx: DrawingContext): { t: Micros; p: number } | undefined {
   const t = view.timeOf(x);
   const p = toRaw(ctx.basis, viewBasis, price, t);
-  return p === undefined ? undefined : { t, p };
+  if (p === undefined || Number.isNaN(p)) return undefined;
+  return { t, p: p > MIN_POINT_PRICE ? p : MIN_POINT_PRICE };
 }

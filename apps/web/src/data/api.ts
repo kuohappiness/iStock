@@ -1,7 +1,7 @@
 // 對伺服器的 HTTP（docs/tasks/skeleton.md 4a 的表）。裝置的鑰匙在 HttpOnly 的 cookie 裡，程式碰不到，也不需要碰。
 // 任何一個要鑰匙的請求回 401：這台裝置的配對已經撤銷（或鑰匙失效），交給 onUnauthorized（清掉快取、回配對頁，5-10）。
 import { decodeBars, decodeSnapshots } from '@istock/sdk';
-import type { ActionsResponse, AlertsResponse, Bar, InstrumentId, InstrumentsResponse, Micros, Snapshot, UserSettings, Watchlist } from '@istock/sdk';
+import type { ActionsResponse, AlertsResponse, DeletedDrawingsResponse, DrawingsResponse, Bar, InstrumentId, InstrumentsResponse, Micros, Snapshot, UserSettings, Watchlist } from '@istock/sdk';
 
 export class Unauthorized extends Error {
   constructor() { super('這台裝置的配對已經失效'); }
@@ -57,6 +57,9 @@ export const watchlist = () => json<Watchlist>('/api/watchlist', { signal: Abort
 export const alerts = () => json<AlertsResponse>('/api/alerts', { signal: AbortSignal.timeout(10_000) });
 /** 跟著人走的設定（docs/tasks/ma-lines.md 3.8）。 */
 export const settings = () => json<UserSettings>('/api/settings', { signal: AbortSignal.timeout(10_000) });
+/** 畫的線（畫線第 2 段的 GET /api/drawings）：💡 10 秒拿不到就當成連不上。 */
+export const drawings = () => json<DrawingsResponse>('/api/drawings', { signal: AbortSignal.timeout(10_000) });
+export const deletedDrawings = () => json<DeletedDrawingsResponse>('/api/drawings/deleted', { signal: AbortSignal.timeout(10_000) });
 export const actions = (instrument: InstrumentId) => json<ActionsResponse>(`/api/actions?instrument=${encodeURIComponent(instrument)}`);
 
 /** 💡 全市場快照 30 秒拿不完就當成連不上（卡住時不擋後面排著的重拿；PR #234 第 2 輪 5）。 */

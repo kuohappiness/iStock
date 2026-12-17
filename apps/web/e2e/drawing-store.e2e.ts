@@ -1,6 +1,6 @@
 // 畫線第 2 段第 6 點：裝置上的線真的存進瀏覽器的 IndexedDB（modules/drawing/src/store/idb.ts）。
 // 離線時畫兩條、刪一條，重新載入頁面（像 iOS 把 App 清出記憶體再打開）之後線與排隊的指令都還在；
-// 資料庫的名稱開頭是 istock-cache-，主程式撤銷、過期時刪快取會一起刪掉。
+// 資料庫的名稱由主程式給（開頭是 istock-cache-），主程式撤銷、過期時刪快取會一起刪掉。
 // 不用整個 App：起一個只給這兩個檔的小伺服器（型別拿掉、不打包），在 Chromium 裡跑。代號、文字都是自編的。
 // 跑法：node --test apps/web/e2e/drawing-store.e2e.ts（不用先 build）
 import { after, before, test } from 'node:test';
@@ -55,7 +55,7 @@ test('離線畫兩條、刪一條：重新載入頁面後線與排隊的指令�
   await ready();
   const before = await page.evaluate(async () => {
     const { DrawingStore, openDrawingDatabase } = (window as unknown as { drawing: typeof import('../../../modules/drawing/src/store/index.ts') }).drawing;
-    const db = await openDrawingDatabase('dev-e2e-0001');
+    const db = await openDrawingDatabase('istock-cache-drawings-dev-e2e-0001');
     const offline = { send: () => false, fetchAll: () => Promise.reject(new Error('離線')), fetchDeleted: () => Promise.reject(new Error('離線')) };
     const store = await DrawingStore.open({ transport: offline, persistence: db });
     const T0 = Date.UTC(2026, 2, 2, 2) * 1000;
@@ -76,7 +76,7 @@ test('離線畫兩條、刪一條：重新載入頁面後線與排隊的指令�
   await ready();
   const reopened = await page.evaluate(async () => {
     const { DrawingStore, openDrawingDatabase } = (window as unknown as { drawing: typeof import('../../../modules/drawing/src/store/index.ts') }).drawing;
-    const db = await openDrawingDatabase('dev-e2e-0001');
+    const db = await openDrawingDatabase('istock-cache-drawings-dev-e2e-0001');
     const sent: string[] = [];
     const online = { send: (m: { command: { op: string } }) => { sent.push(m.command.op); return true; }, fetchAll: () => Promise.reject(new Error('還沒回')), fetchDeleted: () => Promise.reject(new Error('還沒回')) };
     const store = await DrawingStore.open({ transport: online as never, persistence: db });
@@ -97,7 +97,7 @@ test('離線畫兩條、刪一條：重新載入頁面後線與排隊的指令�
       await new Promise((resolve, reject) => { const r = indexedDB.deleteDatabase(d.name!); r.onsuccess = resolve; r.onerror = reject; });
     }
     const { DrawingStore, openDrawingDatabase } = (window as unknown as { drawing: typeof import('../../../modules/drawing/src/store/index.ts') }).drawing;
-    const db = await openDrawingDatabase('dev-e2e-0001');
+    const db = await openDrawingDatabase('istock-cache-drawings-dev-e2e-0001');
     const store = await DrawingStore.open({ transport: { send: () => false, fetchAll: () => Promise.reject(new Error('離線')), fetchDeleted: () => Promise.reject(new Error('離線')) }, persistence: db });
     db.close();
     return { ids: store.list('SIM:9101').length, pending: store.pendingCount };

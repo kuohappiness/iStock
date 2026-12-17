@@ -30,11 +30,16 @@ function tokenColor(name: string): string {
   return match[1]!.trim();
 }
 
-/** 模組的檔名：modules/<資料夾>/… → mod-<資料夾>。 */
+/**
+ * 模組的檔名：modules/<資料夾>/… → mod-<資料夾>；模組裡另外用到才載入的一塊（src/<子資料夾>/index.ts，例如畫線的 core）
+ * → mod-<資料夾>-<子資料夾>，網路紀錄裡分得出來（畫線 DR-4-7）。
+ */
 function moduleName(id: string | null | undefined): string | undefined {
   if (!id) return undefined;
   const rel = relative(join(REPO, 'modules'), id).split(sep);
-  return rel.length > 1 && rel[0] !== '..' ? `mod-${rel[0]}` : undefined;
+  if (rel.length <= 1 || rel[0] === '..') return undefined;
+  if (rel.length === 4 && rel[1] === 'src' && rel[3] === 'index.ts') return `mod-${rel[0]}-${rel[2]}`;
+  return `mod-${rel[0]}`;
 }
 
 /**
