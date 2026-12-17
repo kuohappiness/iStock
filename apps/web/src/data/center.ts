@@ -1490,15 +1490,15 @@ export class DataCenter implements DeviceData {
       // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；指數的歷史會往前長，整份重抓）。除權息整份重拿（一檔一年幾筆）。
       const base = stored ?? (this.bypassCache ? undefined : have);
       const { fromDay, keep } = dailyFetchPlan(base?.bars, today, isIndex);
+      // 指數今天存過那一份：💡 10 秒抓不到（連不上、網路半通）就先用它，不存進記憶體（下一次讀再抓一次）。
+      const fallback = stored && stored.tradingDay === today ? stored : undefined;
       let fetched;
       try {
-        fetched = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
+        const signal = fallback ? AbortSignal.timeout(10_000) : undefined;
+        fetched = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay), undefined, signal), api.actions(id)]);
       } catch (error) {
-        // 指數今天存過的那一份：抓不到時照舊用它（和股票一樣不因為連不上就沒有 K 線）。
-        if (!(stored && stored.tradingDay === today)) throw error;
-        const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
-        this.#daily.set(id, memory);
-        return { memory, origin: 'idb' as const };
+        if (!fallback) throw error;
+        return { memory: { bars: fallback.bars, actions: fallback.actions, tradingDay: today }, origin: 'idb' as const };
       }
       const [res, actions] = fetched;
       const merged = [...keep, ...res.bars];
