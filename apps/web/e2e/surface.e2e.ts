@@ -1,0 +1,369 @@
+// 圖面（畫線第 3 段，docs/tasks/drawing.md 的 DR-3-1～DR-3-4，與 backlog 第 1 段留給第 3 段的那一列）：
+// 只放 K 線面板的測試頁（surface/page.ts，假資料、虛構代號），登記一個測試用的小圖層，讀畫布的像素。
+// 像素比用 Chromium 的 --force-device-scale-factor=1.5（無頭模式下 Playwright 的 deviceScaleFactor 不改畫布的實際點數，〈平台事實〉）。
+// 用法：node --test apps/web/e2e/surface.e2e.ts（自己打包測試頁，不用 pnpm build:web、不用伺服器）
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import type { Browser, Page } from 'playwright';
+import { buildSurfacePage, openSurfacePage } from './surface/build.ts';
+import type { SurfaceBuild } from './surface/build.ts';
+import type { LayerConfig, PageConfig } from './surface/page.ts';
+
+let built: SurfaceBuild;
+let browser: Browser;
+before(async () => {
+  built = await buildSurfacePage();
+  browser = await chromium.launch({ args: ['--force-device-scale-factor=1.5'] });
+});
+after(async () => {
+  await browser?.close();
+  built?.dispose();
+});
+
+const ONE = (layers: LayerConfig[] = [], instrument = 'SIM:9101'): PageConfig => ({ layout: 'desktop', panels: [{ key: 'k1', instrument }], layers });
+/** K 線那一格（CSS 像素）在頁面上的左上角。 */
+const paneOrigin = (page: Page, key = 'k1') => page.evaluate((k) => {
+  const r = window.T.canvases(k).pane.getBoundingClientRect();
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+}, key);
+const holder = (page: Page, key = 'k1') => page.locator(`.surface-panel[data-key="${key}"] .kl-chart`);
+const edges = async (page: Page, key = 'k1') => ({ left: await holder(page, key).getAttribute('data-left-edge'), right: await holder(page, key).getAttribute('data-right-edge') });
+const nextFrame = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+const log = (page: Page, key = 'k1', n = 0) => page.evaluate(([k, i]) => window.T.logs[k!]![Number(i)]!, [key, String(n)] as const);
+/** 圖層算的水平線在第幾個 CSS 像素（縱座標）。 */
+const hlineY = (page: Page, price: number, key = 'k1') => page.evaluate(([k, p]) => window.T.surfaces[k as string]!.view()!.yOf(p as number)!, [key, price] as const);
+type Sample = { vx?: number; candle?: number; expectX: number; priceY?: number; timeX?: number; expectPriceY?: number; expectTimeX?: number; barSpacing: number };
+
+test('DR-3-1 測試圖層畫的水平線在 150% 縮放下是一個實際的點寬（讀畫布的像素，上下沒有半透明的邊）', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ hline: 125, hlineFrom: 10, hlineTo: 60 }]));
+  try {
+    const col = await page.evaluate(() => window.T.hlineColumn('k1', 30));
+    assert.equal(col.ratio.x, 1.5, '畫布的像素比是 1.5');
+    assert.deepEqual(col.rows, col.strong, '只有實心的那一列，沒有半透明的鄰列');
+    assert.equal(col.rows.length, 1, `水平線佔 ${col.rows.length} 列：${JSON.stringify(col)}`);
+    assert.equal(col.rows[0]! + 0.5, col.expect, '在圖層算的位置');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('DR-3-2、DR-3-4 滾輪縮放、拖圖時，圖層的線、軸標籤和 K 棒在同一格更新（每一下之後的第一格就讀）', async () => {
+  const K = 100;
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ vline: K, vlineTo: 16, priceLabel: 100, timeLabel: K }]));
+  try {
+    const check = (s: Sample, what: string) => {
+      assert.ok(s.vx !== undefined && s.candle !== undefined, `${what}：找得到垂直線與 K 棒 ${JSON.stringify(s)}`);
+      assert.ok(Math.abs(s.vx - s.candle) <= 1, `${what}：垂直線和第 ${K} 根 K 棒的中心差 ${s.vx - s.candle} 點`);
+      assert.ok(Math.abs(s.vx - s.expectX) <= 1, `${what}：垂直線在這一格的畫面算的位置`);
+      assert.ok(s.timeX !== undefined && Math.abs(s.timeX - s.expectTimeX!) <= 1.5, `${what}：時間軸標籤在這一格的位置 ${s.timeX} / ${s.expectTimeX}`);
+      assert.ok(s.priceY !== undefined && Math.abs(s.priceY - s.expectPriceY!) <= 1.5, `${what}：價格軸標籤在這一格的位置 ${s.priceY} / ${s.expectPriceY}`);
+    };
+    const xs: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const s = await page.evaluate(([d]) => window.T.wheelAndSample('k1', 100, d!, { x: 300, y: 250 }), [i % 2 ? -150 : 150]) as Sample;
+      check(s, `第 ${i + 1} 下滾輪`);
+      xs.push(s.vx!);
+    }
+    assert.ok(new Set(xs).size >= 4, `縮放真的讓第 ${K} 根移動了：${xs.join(',')}`);
+    // 拖圖：價格區間跟著看到的 K 棒變，價格軸標籤也要同一格到新的位置（先放大，拖得動）
+    // 放大到約 25 根，拖兩三根價格區間就會變
+    for (let i = 0; i < 16; i++) await page.evaluate(() => window.T.wheelAndSample('k1', 100, -300, { x: 300, y: 250 }));
+    const ys: number[] = [];
+    const o = await page.evaluate(() => { const r = window.T.canvases('k1').pane.getBoundingClientRect(); return { x: r.left, y: r.top }; });
+    for (let i = 0; i < 4; i++) {
+      const dx = i % 2 ? -150 : 200;
+      // 從離第 K 根 300 點的地方抓：被拖的那根跟著游標走，十字線的時間標籤不能蓋到測試的標籤
+      const kx = await page.evaluate(([k]) => window.T.surfaces.k1!.view()!.xOf(k!), [K]);
+      const from = kx > 350 ? kx - 300 : kx + 300;
+      await page.mouse.move(o.x + from, o.y + 250);
+      await page.mouse.down();
+      for (let j = 1; j < 4; j++) await page.mouse.move(o.x + from + (dx * j) / 4, o.y + 250);
+      await page.evaluate(() => window.T.sampleAfterNextMove('k1', 100));
+      await page.mouse.move(o.x + from + dx, o.y + 250);
+      const s = await page.evaluate(() => window.T.pending) as Sample;
+      await page.mouse.up();
+      check(s, `第 ${i + 1} 次拖圖`);
+      ys.push(s.priceY!);
+    }
+    assert.ok(new Set(ys).size >= 2, `拖圖讓價格軸標籤移動了：${ys.join(',')}`);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('DR-3-3 圖層要走這一下時拖動不移動圖、不出十字線；沒要時照原本拖圖、出十字線；點一下與游標', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ hline: 125, claimNear: 6, cursor: 'grab' }]));
+  try {
+    const o = await paneOrigin(page);
+    const y = o.y + await hlineY(page, 125);
+    const info = page.getByTestId('kline-info');
+    // 游標停在線上：十字線照樣出來（只是停著），游標換成圖層說的樣子
+    await page.mouse.move(o.x + 300, y);
+    await nextFrame(page);
+    assert.equal(await info.getAttribute('data-pointed'), 'true', '游標停著時照樣有十字線');
+    assert.equal(await page.evaluate(([x, yy]) => getComputedStyle(document.elementFromPoint(x!, yy!)!).cursor, [o.x + 300, y]), 'grab');
+    const before = await edges(page);
+    await page.mouse.down();
+    for (let i = 1; i <= 6; i++) await page.mouse.move(o.x + 300 + i * 40, y + i * 3);
+    await nextFrame(page);
+    assert.equal(await info.getAttribute('data-pointed'), 'false', '拿走的這一下沒有十字線');
+    await page.mouse.up();
+    await nextFrame(page);
+    assert.deepEqual(await edges(page), before, '圖沒有被拖');
+    const l = await log(page);
+    assert.equal(l.down.length, 1);
+    assert.equal(l.down[0]!.kind, 'mouse');
+    assert.ok(l.move.length >= 3, `移動交給圖層 ${l.move.length} 次`);
+    assert.ok(Math.abs(l.move.at(-1)!.x - (300 + 240)) <= 1, '最後一次移動是最新的位置');
+    assert.equal(l.up.length, 1);
+    assert.equal(l.tap.length, 0, '拿走的那一下不算點一下');
+    // 沒按在線上：照原本拖圖（先放大，拖得動）
+    for (let i = 0; i < 4; i++) await page.evaluate(() => window.T.wheelAndSample('k1', 100, -300, { x: 300, y: 250 }));
+    const zoomed = await edges(page);
+    // 離線 60 點（圖層只要 10 點內的），還在圖裡
+    await page.mouse.move(o.x + 300, y + 60);
+    await page.mouse.down();
+    for (let i = 1; i <= 6; i++) await page.mouse.move(o.x + 300 + i * 40, y + 60);
+    await page.mouse.up();
+    await nextFrame(page);
+    assert.notDeepEqual(await edges(page), zoomed, '沒要的照樣拖圖');
+    assert.equal((await log(page)).down.length, 1);
+    // 點一下（沒怎麼動）：問圖層 tap，圖照樣收到
+    await page.mouse.click(o.x + 200, o.y + 200);
+    await nextFrame(page);
+    const tapped = await log(page);
+    assert.equal(tapped.tap.length, 1);
+    assert.equal(tapped.tap[0]!.kind, 'mouse');
+    assert.ok(Math.abs(tapped.tap[0]!.x - 200) <= 1 && Math.abs(tapped.tap[0]!.y - 200) <= 1, 'K 線那一格的座標');
+    // 按在價格軸上不問圖層
+    await page.mouse.click(o.x + o.width + 20, y);
+    assert.equal((await log(page)).down.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('DR-3-3 手機（手指）：按在線上拖不動圖；沒按在線上照樣拖圖；很快點一下是 tap、長按不是；放上第二根手指取消', async () => {
+  const config: PageConfig = { layout: 'phone', panels: [{ key: 'k1', instrument: 'SIM:9101' }], layers: [{ hline: 125, claimNear: 10 }] };
+  const { page, errors, close } = await openSurfacePage(browser, built, config, { viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number }[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((p, id) => ({ x: p.x, y: p.y, id })) });
+    const o = await paneOrigin(page);
+    const y = o.y + await hlineY(page, 125);
+    const x = o.x + o.width / 2;
+    const before = await edges(page);
+    await touch('touchStart', [{ x, y }]);
+    for (let i = 1; i <= 5; i++) await touch('touchMove', [{ x: x + i * 30, y }]);
+    await touch('touchEnd', []);
+    await nextFrame(page);
+    assert.deepEqual(await edges(page), before, '按在線上拖：圖沒有動');
+    let l = await log(page);
+    assert.equal(l.down.length, 1);
+    assert.equal(l.down[0]!.kind, 'touch');
+    assert.ok(l.move.length >= 3);
+    assert.equal(l.up.length, 1);
+    // 沒按在線上：照樣拖圖
+    const free = o.y + o.height - 40;
+    await touch('touchStart', [{ x, y: free }]);
+    for (let i = 1; i <= 5; i++) await touch('touchMove', [{ x: x + i * 30, y: free }]);
+    await touch('touchEnd', []);
+    await nextFrame(page);
+    assert.notDeepEqual(await edges(page), before, '沒按在線上：照樣拖圖');
+    // 點一下
+    await touch('touchStart', [{ x: x - 50, y: free }]);
+    await touch('touchEnd', []);
+    await nextFrame(page);
+    l = await log(page);
+    assert.equal(l.tap.length, 1);
+    assert.equal(l.tap[0]!.kind, 'touch');
+    // 長按不是點一下
+    await touch('touchStart', [{ x: x - 50, y: free }]);
+    await page.waitForTimeout(400);
+    await touch('touchEnd', []);
+    await nextFrame(page);
+    assert.equal((await log(page)).tap.length, 1, '長按不算點一下');
+    // 拿走中放上第二根手指：取消
+    await touch('touchStart', [{ x, y }]);
+    await touch('touchMove', [{ x: x + 20, y }]);
+    await touch('touchStart', [{ x: x + 20, y }, { x: x - 80, y: free }]);
+    await touch('touchEnd', []);
+    await nextFrame(page);
+    l = await log(page);
+    assert.equal(l.down.length, 2);
+    assert.equal(l.cancel, 1, '第二根手指取消了拿走的那一下');
+    assert.equal(l.up.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('按鍵：圖層用掉的不當成 K 線的快捷鍵，沒用掉的照舊換週期', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ keys: ['Delete', 'w'] }]));
+  try {
+    await holder(page).focus();
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('w');
+    await nextFrame(page);
+    assert.equal(await holder(page).getAttribute('data-interval'), '1d', 'w 被圖層用掉，沒有換成週 K');
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('5');
+    await page.waitForFunction(() => document.querySelector('.kl-chart')?.getAttribute('data-shown-mode') === '5m');
+    assert.deepEqual((await log(page)).key.filter((k) => k !== 'Control'), ['Delete', 'w', 'z', '5'], 'Ctrl＋Z 也問圖層');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('資料變了、畫面變了分開送：換週期是整段換、跳動是後面幾根；縮放只叫 viewChanged', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ vline: 100 }]));
+  try {
+    let l = await log(page);
+    assert.deepEqual(l.data, [{ kind: 'all', instrument: 'SIM:9101', interval: '1d', bars: 120 }]);
+    const views = l.views;
+    await page.evaluate(() => window.T.wheelAndSample('k1', 100, 120, { x: 300, y: 250 }));
+    l = await log(page);
+    assert.equal(l.data.length, 1, '縮放不叫 dataChanged');
+    assert.ok(l.views > views, '縮放叫 viewChanged');
+    // 沒變的格子不叫 viewChanged（重畫同一個畫面）
+    const settled = l.views;
+    await page.evaluate(() => { window.T.surfaces.k1!.requestDraw(); });
+    await nextFrame(page);
+    assert.equal((await log(page)).views, settled, '畫面沒變時不叫 viewChanged');
+    await page.evaluate(() => window.T.pushBar('SIM:9101', 'last'));
+    await page.evaluate(() => window.T.pushBar('SIM:9101', 'next'));
+    await nextFrame(page);
+    l = await log(page);
+    assert.deepEqual(l.data.slice(1).map((d) => [d.kind, d.from, d.bars]), [['tail', 119, 120], ['tail', 120, 121]]);
+    await holder(page).focus();
+    // 換成 5 分 K（測試資料只有日 K 與分 K 是真的照週期做的）
+    await page.keyboard.press('5');
+    await page.waitForFunction(() => document.querySelector('.kl-chart')?.getAttribute('data-shown-mode') === '5m');
+    assert.deepEqual((await log(page)).data.at(-1), { kind: 'all', instrument: 'SIM:9101', interval: '5m', bars: 54 });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('一層丟錯：K 棒與其他層照畫，錯誤只記一次、不寫內容；拿掉最後一層時圖面收起來', async () => {
+  const bad: LayerConfig = { hline: 125, claimNear: 6, throwIn: ['dataChanged', 'viewChanged', 'draw', 'priceLabels', 'timeLabels', 'pointerDown', 'hover', 'tap', 'keyDown'] };
+  const good: LayerConfig = { vline: 100, vlineTo: 16, z: 1 };
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([bad, good]));
+  try {
+    const s = await page.evaluate(() => window.T.wheelAndSample('k1', 100, 120, { x: 300, y: 250 })) as Sample;
+    // 第二層（青色）照樣畫：sample 找的是洋紅色，這裡另外讀
+    const cyan = await page.evaluate(() => {
+      const c = window.T.canvases('k1').pane;
+      const d = c.getContext('2d')!.getImageData(0, 2, c.width, 1).data;
+      for (let x = 0; x < c.width; x++) if (d[x * 4]! < 60 && d[x * 4 + 1]! > 200 && d[x * 4 + 2]! > 200) return x;
+      return -1;
+    });
+    assert.ok(cyan >= 0, '另一層照樣畫');
+    assert.ok(s.candle !== undefined, 'K 棒照樣畫');
+    const o = await paneOrigin(page);
+    await page.mouse.click(o.x + 200, o.y + await hlineY(page, 125));
+    await holder(page).focus();
+    await page.keyboard.press('Delete');
+    await nextFrame(page);
+    const surfaceErrors = errors.filter((e) => e.includes('圖層出錯'));
+    assert.ok(surfaceErrors.length >= 5, surfaceErrors.join('\n'));
+    assert.equal(new Set(surfaceErrors).size, surfaceErrors.length, '每個方法只記一次');
+    assert.ok(errors.every((e) => !e.includes('故意丟錯')), '不寫錯誤的內容');
+    assert.ok(errors.every((e) => e.includes('圖層出錯')), errors.join('\n'));
+    // 拿掉兩層：掛外掛圖層的那一條序列也拿掉，疊在上面的那一塊藏起來
+    const count = await page.evaluate(() => { for (const r of window.T.removers.k1!) r(); return document.querySelectorAll('.kl-surface:not([hidden])').length; });
+    assert.equal(count, 0);
+  } finally { await close(); }
+});
+
+test('兩層都要同一下：上面那層（z 大的）拿走；拿走中拿掉那一層就取消；之後才登記的層先收到一次整段的資料', async () => {
+  const lower: LayerConfig = { hline: 125, claimNear: 10 };
+  const upper: LayerConfig = { hline: 125, claimNear: 10, z: 1 };
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([upper, lower]));
+  try {
+    const o = await paneOrigin(page);
+    const y = o.y + await hlineY(page, 125);
+    await page.mouse.move(o.x + 300, y);
+    await page.mouse.down();
+    await page.mouse.move(o.x + 340, y);
+    assert.equal((await log(page, 'k1', 0)).down.length, 1, 'z 大的那層拿走（雖然先登記的是它）');
+    assert.equal((await log(page, 'k1', 1)).down.length, 0, '下面那層沒被問到');
+    // 拿走中把那一層拿掉：它收到取消，之後的移動不再給它
+    await page.evaluate(() => window.T.removers.k1![0]!());
+    assert.equal((await log(page, 'k1', 0)).cancel, 1);
+    await page.mouse.move(o.x + 380, y);
+    await page.mouse.up();
+    assert.equal((await log(page, 'k1', 0)).move.length, 1, '拿掉之後沒有再收到移動');
+    // 之後才登記的層：登記時就拿到現在的資料
+    await page.evaluate(() => window.T.addLayers('k1', [{ vline: 100 }]));
+    assert.deepEqual((await log(page, 'k1', 2)).data, [{ kind: 'all', instrument: 'SIM:9101', interval: '1d', bars: 120 }]);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('兩張 K 線看同一檔：各自有圖面，圖層收到同一份資料、各自畫在自己那根 K 棒上', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9101' }], layers: [{ vline: 100, vlineTo: 16 }] };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    const [a, b] = [await log(page, 'k1'), await log(page, 'k2')];
+    assert.deepEqual(a.data[0], b.data[0]);
+    assert.notEqual(await page.evaluate(() => window.T.surfaces.k1 === window.T.surfaces.k2), true);
+    for (const key of ['k1', 'k2']) {
+      const s = await page.evaluate(([k]) => window.T.wheelAndSample(k!, 100, 150, { x: 300, y: 150 }), [key]) as Sample;
+      assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 1, `${key}：${JSON.stringify(s)}`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('backlog（第 1 段留給第 3 段）：slotView 的第幾根經過圖面，落在圖表真的畫 K 棒的地方；兩張同步、另一檔有空格時也一樣', async () => {
+  // k2 那一檔少了第 100～102、110 個平日（暫停交易），和 k1 同步時圖上有那幾天的空格
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9102' }], layers: [{ vline: 0, vlineTo: 4 }] };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-slots') === '120');
+    assert.equal(await holder(page, 'k2').getAttribute('data-bars'), '116', '這一檔自己 116 根，圖上 120 格（有 4 格空的）');
+    // 不留空格（第 3 段的決定）：只有同步對齊時才有空格；單獨一張時格數就是根數（下一個測試）
+    const check = async (key: string, dayIndex: number, k: number) => {
+      const r = await page.evaluate(([kk, d, kIdx]) => {
+        const slot = window.T.slotOfDay(kk as string, window.T.dayAt(d as number))!;
+        const s = window.T.sample(kk as string, kIdx as number)!;
+        const view = window.T.surfaces[kk as string]!.view()!;
+        return { slot, candle: s.candle, x: view.xOf(slot) * window.T.logs[kk as string]![0]!.last!.ratio.x };
+      }, [key, dayIndex, k] as const);
+      assert.ok(Math.abs(r.slot - k) < 0.02, `${key} 第 ${dayIndex} 個平日在 slotView 是第 ${r.slot} 根（要 ${k}）`);
+      assert.ok(r.candle !== undefined && Math.abs(r.x - r.candle) <= 1.5, `${key} 第 ${k} 根：xOf ${r.x} / K 棒 ${r.candle}`);
+    };
+    // 每天盤中的正中間：在 slotView 是那一根的中心
+    for (const [day, k] of [[90, 90], [99, 99], [103, 100], [109, 106], [111, 107], [119, 115]] as const) await check('k2', day, k);
+    for (const [day, k] of [[99, 99], [103, 103], [119, 119]] as const) await check('k1', day, k);
+    // 這一檔沒有 K 棒的那幾天（停止交易）：slotView 放在前一根的右緣（i + 0.5），經過圖面落在前一根與下一根之間
+    const gap = await page.evaluate(() => {
+      const slot = window.T.slotOfDay('k2', window.T.dayAt(101))!;
+      const view = window.T.surfaces.k2!.view()!;
+      return { slot, x: view.xOf(slot), prev: view.xOf(99), next: view.xOf(100) };
+    });
+    assert.equal(gap.slot, 99.5);
+    assert.ok(gap.x > gap.prev && gap.x < gap.next, JSON.stringify(gap));
+    // 另一張換成同一檔：空格不見了，這一張自己的 K 棒沒變（不會叫 dataChanged），第幾根照樣落在 K 棒上
+    await page.evaluate(() => window.T.setInstrument('k1', 'SIM:9102'));
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-slots') === '116');
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    for (const [day, k] of [[103, 100], [119, 115]] as const) await check('k2', day, k);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('backlog：單獨一張時，沒成交的分鐘、暫停交易的日子不留空格（格數就是根數，第 3 段的決定）', async () => {
+  const { page, close } = await openSurfacePage(browser, built, ONE([{ vline: 100 }], 'SIM:9102'));
+  try {
+    assert.equal(await holder(page).getAttribute('data-bars'), '116');
+    assert.equal(await holder(page).getAttribute('data-slots'), '116');
+    const l = await log(page);
+    assert.equal(l.data[0]!.bars, 116, '圖層拿到的就是圖上的那 116 根');
+  } finally { await close(); }
+});
+
+test('沒有層的時候：不多一條序列、不多一塊疊在上面的畫面（DR-3-5 的前提）', async () => {
+  const { page, close } = await openSurfacePage(browser, built, ONE([]));
+  try {
+    assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
+    assert.equal(await page.evaluate(() => window.T.logs.k1), undefined);
+  } finally { await close(); }
+});
