@@ -99,15 +99,16 @@ test('6-2 允許清單：行情、商品資料與用量；下單、上傳應用�
 // ── 指數的推播（大盤指數第 3 段）：量與成交金額的單位還沒核對時不帶；核對後填倍數，量與金額各自換成股、元 ──
 const IDX = { code: 'IX0001', Date: '2026/12/01', Time: '09:00:05.000000', Close: '12345.67', Volume: 12, VolSum: 3456, Amount: '7.89', AmountSum: '1234.5' };
 
-test('指數推播：單位還沒核對（預設）只帶價格，量 0、沒有累計量與成交金額', () => {
+test('指數推播（預設的倍數，2026-12-17 核對：量是張、和 lotSize 1 一樣不換，成交金額是元）：帶這一筆的量、累計量與累計成交金額', () => {
   const warnings: Warning[] = [];
   const t = toIndexTrade(IDX, 'SIM:IX0001', warnings)!;
   assert.deepEqual(warnings, []);
   assert.equal(t.ts, NINE + 5_000_000);
   assert.equal(t.price, 1234567);
-  assert.equal(t.size, 0);
-  assert.equal(t.cumVolume, undefined);
-  assert.equal(t.cumTurnover, undefined);
+  assert.deepEqual([t.size, t.cumVolume, t.cumTurnover], [12, 3456, 1235]);
+  // 沒填倍數就不帶（只帶價格）。
+  const bare = toIndexTrade(IDX, 'SIM:IX0001', [], {})!;
+  assert.deepEqual([bare.size, bare.cumVolume, bare.cumTurnover], [0, undefined, undefined]);
 });
 
 test('指數推播：給了倍數就換：量（張 → 股是 1000）、成交金額（百萬元 → 元是 1e6）；文字與數字都收', () => {

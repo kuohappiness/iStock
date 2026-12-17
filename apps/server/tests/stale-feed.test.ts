@@ -72,6 +72,52 @@ test('SF-1 停住（狀態照樣連著、快照照常）：約 1 分半內標成
   await h.stop();
 });
 
+test('SF-1d 股票停住、指數照推（永豐的指數走另一條推播）：照樣看得出來；指數不算恢復、不當查快照的那幾檔', async (t) => {
+  let clockNow = () => 0;
+  const log = memoryLog(() => clockNow());
+  const h: Harness = await startHarness({ dir: tempDir(t), start: at('08:30:00'), sim: { stall: { at: '10:00:00', indexesFlow: true, recoverAfter: 2 } }, core: { log } });
+  clockNow = () => h.clock.now();
+  const index = h.sim.market.instruments.find((i) => i.kind === 'index')!.id;
+  const ids = h.sim.market.instruments.filter((i) => i.kind !== 'index').slice(0, 6).map((i) => i.id);
+  h.core.setDemand('d1', 'viewing', [index, ...ids]);
+  await h.settle();
+  await h.advance(at('10:00:00'), 1_000_000);
+  await h.settle();
+  let flagged: number | undefined;
+  let heldWhileIndexFlows = false;
+  while (h.clock.now() < at('10:06:00')) {
+    await h.advance(h.clock.now() + 1_000_000, 1_000_000);
+    await h.settle();
+    if (flagged === undefined && h.sim.recoveries.length) flagged = h.clock.now();
+    if (h.sim.recoveries.length === 1 && h.core.stale.stale && sourceOf(h) === 'reconnecting') heldWhileIndexFlows = true;
+  }
+  assert.ok((h.core.snapshots.get(index)?.ts ?? 0) >= at('10:02:00'), '停住那段指數照推');
+  assert.ok(heldWhileIndexFlows, '第一次重連沒用的那段，指數照推也維持重連中');
+  assert.deepEqual(h.sim.recoveries.map((r) => r.attempt), [1, 2], '指數不算恢復：股票還停著就再判定一次');
+  assert.ok(flagged !== undefined, '請轉接器重連了');
+  assert.ok(flagged <= at('10:01:40'), `約 1 分半內看出來（${(flagged - at('10:00:00')) / 1e6} 秒）`);
+  assert.equal(log.of('core.source-stale')[0]?.fields?.evidence, 'missed');
+  for (const line of log.of('core.stale-probe')) assert.ok(Number(line.fields?.instruments ?? 0) <= ids.length, '查快照不含指數');
+  assert.equal(log.of('core.source-stale-end')[0]?.fields?.reason, 'data', '股票的資料回來才算恢復');
+  await h.stop();
+});
+
+test('SF-1e 只訂著指數：不查快照、不判定（沉默偵測只看股票）', async (t) => {
+  let clockNow = () => 0;
+  const log = memoryLog(() => clockNow());
+  const h: Harness = await startHarness({ dir: tempDir(t), start: at('08:30:00'), sim: { stall: { at: '10:00:00' } }, core: { log } });
+  clockNow = () => h.clock.now();
+  const index = h.sim.market.instruments.find((i) => i.kind === 'index')!.id;
+  h.core.setDemand('d1', 'viewing', [index]);
+  await h.settle();
+  await h.advance(at('10:05:00'), 1_000_000);
+  await h.settle();
+  assert.equal(log.of('core.stale-probe').length, 0);
+  assert.equal(log.of('core.source-stale').length, 0);
+  assert.equal(h.sim.recoveries.length, 0);
+  await h.stop();
+});
+
 test('SF-2 安靜的市場（訂的股票在那段時間本來就沒成交）：不判定，查詢的間隔照 30、60、120…最多 300 秒拉長', async (t) => {
   // 只訂一檔、10:00 起停住（沒有資料），查這一檔的快照固定回 09:30 的成交量：等於那段時間本來就沒成交。
   const { h, log } = await start(t, { sim: { stall: { at: '10:00:00' } } }, 1);

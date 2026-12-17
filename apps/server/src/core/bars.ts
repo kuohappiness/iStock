@@ -38,8 +38,11 @@ export interface BarEvents {
 
 export interface BarSynthesizerOptions {
   priceDecimals(instrument: InstrumentId): number;
-  /** 這一檔的成交只有價格、量是 0（指數）：有沒有成交改看有沒有收到（補缺口時判斷歷史 K 齊了沒）。 */
-  priceOnly?(instrument: InstrumentId): boolean;
+  /**
+   * 指數：量與成交金額用推播帶的累計（cumVolume、cumTurnover）的差算，不是「價格 × 量」（指數的價格不是成交價），訂上時補送的舊推播
+   * 也不會多加；推播只有價格（量 0）時，有沒有成交改看有沒有收到（補缺口時判斷歷史 K 齊了沒）。
+   */
+  isIndex?(instrument: InstrumentId): boolean;
   /** 💡 收完的寬限（行情時鐘），預設 2 秒；第 8 段照真的延遲調。 */
   graceMicros?: number;
   events: BarEvents;
@@ -61,6 +64,11 @@ interface Working {
   incomplete: boolean;
   /** 最後一次送出去的成交值：價格的小數位數之後變了，bars() 還是給送出去的那個（和以前存整根 Bar 時一樣）。 */
   turnover?: number | undefined;
+  /** 指數：這一分鐘收到的最大累計量、累計成交金額，與這一分鐘開始前的（不知道的是 undefined）。 */
+  cumVolume?: number | undefined;
+  cumTurnover?: number | undefined;
+  baseVolume?: number | undefined;
+  baseTurnover?: number | undefined;
 }
 
 interface State {
@@ -78,6 +86,12 @@ interface State {
   handoff?: Micros | undefined;
   /** 要用歷史 K 換掉的範圍（含頭含尾）。 */
   pending?: { from: Micros; to: Micros } | undefined;
+  /** 指數：到現在收到的最大累計量、累計成交金額（下一分鐘的起點）。 */
+  cumVolume?: number | undefined;
+  cumTurnover?: number | undefined;
+  /** 指數：最後一次收到累計量、累計成交金額的那一分鐘（不是上一分鐘就當成這一分鐘開始前的累計不知道：停收過、推播停過）。 */
+  cumVolumeMinute?: Micros | undefined;
+  cumTurnoverMinute?: Micros | undefined;
   /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
   stoppedAt?: Micros | undefined;
   /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
@@ -146,12 +160,23 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     : start + MICROS_PER_MINUTE);
   const minuteFloor = (ts: Micros) => ts - (((ts % MICROS_PER_MINUTE) + MICROS_PER_MINUTE) % MICROS_PER_MINUTE);
 
-  const toBar = (st: State, w: Working): Bar => ({
-    type: 'bar', v: 0, instrument: st.instrument, source: 'core', ts: w.ts, interval: '1m', start: w.start, tradingDay: day!,
-    open: w.open, high: w.high, low: w.low, close: w.close, volume: w.volume,
-    turnover: Math.round(w.sum / 10 ** options.priceDecimals(st.instrument)), final: w.final,
-    ...(w.incomplete ? { incomplete: true } : {}),
-  });
+  const toBar = (st: State, w: Working): Bar => {
+    let volume = w.volume;
+    let turnover: number | undefined = Math.round(w.sum / 10 ** options.priceDecimals(st.instrument));
+    if (options.isIndex?.(st.instrument)) {
+      // 指數：累計的差。這一分鐘開始前的累計不知道（盤中才開始收、停收再開、上一分鐘整分鐘沒收到）：量用這幾筆的量加起來
+      // （每一筆是和上一筆累計的差），成交金額不寫。
+      // 沒有累計成交金額時也不寫（價格 × 量對指數沒有意義）。
+      if (w.cumVolume !== undefined && w.baseVolume !== undefined) volume = Math.max(0, w.cumVolume - w.baseVolume);
+      turnover = w.cumTurnover !== undefined && w.baseTurnover !== undefined ? Math.max(0, w.cumTurnover - w.baseTurnover) : undefined;
+    }
+    return {
+      type: 'bar', v: 0, instrument: st.instrument, source: 'core', ts: w.ts, interval: '1m', start: w.start, tradingDay: day!,
+      open: w.open, high: w.high, low: w.low, close: w.close, volume,
+      ...(turnover !== undefined ? { turnover } : {}), final: w.final,
+      ...(w.incomplete ? { incomplete: true } : {}),
+    };
+  };
 
   /** 即時的那一根變了：正式的那一根不是歷史 K 時跟著改。 */
   const publish = (st: State, w: Working, change: BarChange) => {
@@ -219,8 +244,18 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         options.events.onGap(gapOf(st, gap));
       }
       let w = st.live.get(start);
+      const index = options.isIndex?.(trade.instrument) === true;
       if (!w) {
         w = { start, open: trade.price, openTs: trade.ts, high: trade.price, low: trade.price, close: trade.price, closeTs: trade.ts, volume: 0, sum: 0, ts: trade.ts, final: false, incomplete: start === st.handoff };
+        if (index) {
+          // 這一分鐘開始前的累計：一天的第一分鐘（開盤那一分鐘）從 0 算；其他的只在上一分鐘收過累計、這一分鐘不是交接時
+          // 用前面收過的最大的。停收再開（退訂再訂、重連、判定行情停了、電腦睡著）或推播自己停過一陣子，中間那段的量不算進這一根。
+          const first = start === sessionOpen(st.venue);
+          const previous = start - MICROS_PER_MINUTE;
+          const known = start !== st.handoff;
+          w.baseVolume = first ? 0 : known && st.cumVolumeMinute === previous ? st.cumVolume : undefined;
+          w.baseTurnover = first ? 0 : known && st.cumTurnoverMinute === previous ? st.cumTurnover : undefined;
+        }
         st.live.set(start, w);
       } else {
         if (trade.ts < w.openTs) { w.open = trade.price; w.openTs = trade.ts; }
@@ -231,6 +266,19 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
       w.volume += trade.size;
       w.sum += trade.price * trade.size;
+      if (index) {
+        // 取最大的：補送的舊推播累計比較小，不會把這一分鐘拉回去，也不多加。
+        if (trade.cumVolume !== undefined) {
+          st.cumVolume = Math.max(st.cumVolume ?? 0, trade.cumVolume);
+          w.cumVolume = Math.max(w.cumVolume ?? 0, trade.cumVolume);
+          st.cumVolumeMinute = Math.max(st.cumVolumeMinute ?? -Infinity, start);
+        }
+        if (trade.cumTurnover !== undefined) {
+          st.cumTurnover = Math.max(st.cumTurnover ?? 0, trade.cumTurnover);
+          w.cumTurnover = Math.max(w.cumTurnover ?? 0, trade.cumTurnover);
+          st.cumTurnoverMinute = Math.max(st.cumTurnoverMinute ?? -Infinity, start);
+        }
+      }
       if (w.final) {
         late++;
         options.events.onLiveBar(toBar(st, w));
@@ -332,9 +380,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
       if (st.handoff !== undefined && covered.has(st.handoff)) st.handoff = undefined;
       // 即時收過成交的分鐘歷史 K 卻沒有：來源的歷史 K 還沒更新到那裡，這一段還不算補好（之後再查）。
-      const priceOnly = options.priceOnly?.(st.instrument) === true;
+      const index = options.isIndex?.(st.instrument) === true;
       for (const w of st.live.values()) {
-        if ((w.volume > 0 || priceOnly) && w.start >= range.from && w.start <= range.to && !covered.has(w.start)) return replaced;
+        if ((w.volume > 0 || index) && w.start >= range.from && w.start <= range.to && !covered.has(w.start)) return replaced;
       }
       // 換的時候又多了要補的（例如寫入的佇列滿了，剛換上的被丟掉）：留著下一次補，這一段也還不算補好。
       if (st.pending !== before) return replaced;

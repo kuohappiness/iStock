@@ -5,7 +5,7 @@
 // - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：交易日到 💡 09:10 都沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
-// - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
+// - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著（股票的）成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
 //   請轉接器 recover()；轉接器再說連上了也先不算，真的收到新的資料（時間晚於判定前最後一筆的）或收盤後放掉、換日才改回連著。
 // - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
@@ -236,14 +236,14 @@ export function createCore(options: CoreOptions): Core {
 
   const toGapRecord = (gap: GapRange, reason: GapRecord['reason']): GapRecord => ({ ...gap, interval: '1m', reason });
 
-  /** 指數的成交只有價格（量 0：docs/tasks/market-index.md），有沒有成交改看價格。 */
-  const priceOnly = (id: InstrumentId) => instruments.get(id)?.kind === 'index';
+  /** 指數（docs/tasks/market-index.md）：推播可能只有價格（量 0），有沒有成交改看價格；1 分 K 的量與成交金額用累計的差。 */
+  const isIndex = (id: InstrumentId) => instruments.get(id)?.kind === 'index';
   /** 這一份快照裡今天有成交：股票看量，指數看有沒有成交價。 */
-  const traded = (s: Snapshot) => s.volume > 0 || (priceOnly(s.instrument) && s.last !== undefined && s.last > 0);
+  const traded = (s: Snapshot) => s.volume > 0 || (isIndex(s.instrument) && s.last !== undefined && s.last > 0);
 
   const bars = createBarSynthesizer({
     priceDecimals: (id) => instruments.get(id)?.priceDecimals ?? 2,
-    priceOnly,
+    isIndex,
     graceMicros: grace,
     events: {
       onBar(bar, change) {
@@ -299,6 +299,11 @@ export function createCore(options: CoreOptions): Core {
   });
 
   const activeTrades = () => subscriptions.units().filter((u) => u.kind === 'trade' && u.state === 'active').map((u) => u.instrument);
+  /**
+   * 行情停了卻沒斷線的偵測只看股票（大盤指數第 3 段）：永豐的指數走另一條推播、約 5 秒一筆，股票停了指數可能還在推，
+   * 算進來就看不出股票停了。指數的資料不算「收到資料」、不當查快照的那幾檔。
+   */
+  const watchedTrades = () => activeTrades().filter((id) => !isIndex(id));
 
   const onData = (incoming: MarketData) => {
     if (stopped) return;
@@ -306,8 +311,10 @@ export function createCore(options: CoreOptions): Core {
     switch (data.type) {
       case 'trade':
         // 判定行情停了之後的第一筆新資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
-        if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
-        noteLive(data.ts);
+        if (!isIndex(data.instrument)) {
+          if (isFresh(data.ts) && stale.data(data.recvTs!)) staleEnd('data');
+          noteLive(data.ts);
+        }
         if (!data.trial && (data.session ?? 'regular') === 'regular') marketSeen = true;
         bus.publish(data);
         bars.trade(data);
@@ -384,9 +391,9 @@ export function createCore(options: CoreOptions): Core {
     log,
     ...(options.staleLimits ? { limits: options.staleLimits } : {}),
     // 便宜的先看：這個每 50 毫秒跑一次。判定停了之後，轉接器自己還沒說連上（重連中）時不查、不加重，等它連上再從頭算。
-    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && isContinuous(clock.now()) && activeTrades().length > 0,
+    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && isContinuous(clock.now()) && watchedTrades().length > 0,
     // 訂到成交的裡面成交量最大的幾檔（越熱門，一段時間內有成交的機會越大）。
-    instruments: () => activeTrades()
+    instruments: () => watchedTrades()
       .map((id) => ({ id, volume: snapshots.get(id)?.volume ?? 0 }))
       .sort((a, b) => b.volume - a.volume || (a.id < b.id ? -1 : 1))
       .slice(0, stale.limits.instruments)
