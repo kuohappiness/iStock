@@ -3,9 +3,8 @@
 // - 換日的時間 💡 台北時間 08:00：過了才換到新的交易日；休市日不換（畫面繼續顯示上一個交易日的資料）。
 // - 颱風這類臨時休市：表上看不出來，由核心看來源到 09:10 有沒有開盤的資料（「市場狀態不明」或「來源失聯」）；
 //   休市只照表，或使用者在管理通道標記（markClosed；管理通道在第 4 段）。
-import { addDays, localParts, localToMicros, weekday } from '@istock/model';
+import { addDays, localParts, localToMicros, TW_HOLIDAYS, weekday } from '@istock/model';
 import type { MarketPhase, Micros, TradingDay, Venue } from '@istock/model';
-import { TW_HOLIDAYS } from './holidays-tw.ts';
 
 export const ROLLOVER_HOUR = 8;
 
@@ -78,7 +77,7 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
 
 /**
  * 休市日的表。SIM 是模擬行情（星期一到五都開，休市日由設定給，和模擬行情的設定用同一份）；
- * TWSE、TPEX 照證交所公告的表（holidays-tw.ts，上市、上櫃同一份）。
+ * TWSE、TPEX 照證交所公告的表（packages/model/src/holidays-tw.ts，上市、上櫃同一份）。
  * 表上沒有的年份是「不知道」，照交易日處理。
  */
 export function holidayTables(options: { simHolidays?: readonly TradingDay[] } = {}): Partial<Record<Venue, HolidayTable>> {

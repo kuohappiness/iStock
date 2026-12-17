@@ -13,3 +13,4 @@ export * from './theme.ts';
 export * from './user-settings.ts';
 export * from './warmup.ts';
 export * from './watchlist.ts';
+export * from './holidays-tw.ts';
