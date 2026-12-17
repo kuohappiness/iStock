@@ -16,6 +16,9 @@
 // 原本的群組與股票不動。
 // 第 6 版（docs/tasks/watchlist-editing.md 第 4 段）加上每一檔的備註（watchlist_note）：跟著股票走、不屬於哪一組，從群組移除也還在。
 // 只多一張表，原本的群組與股票不動。備註的字是個人的資料：不寫進 log、不記進做過的指令（watchlist_op 只記改了哪幾檔）。
+// 第 7 版（docs/tasks/drawing.md 第 2 段）加上使用者畫的線（drawing）：一條線一列，存整條的 JSON（核心格式 2.9），只多一張表。
+// 線的指令和自選股一樣帶 op_id，做過的記在 watchlist_op（加上「drawing:」前綴），只記結果的編號、不記線的內容；
+// 線的文字與畫了線的代號是個人的資料，不寫進 log。刪除先標記、保留 30 天（救得回），之後每日整理時清掉。
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -174,10 +177,31 @@ CREATE TABLE watchlist_note (
 );
 `;
 
+/**
+ * 使用者畫的線（第 7 版）：一條一列。body 是整條線的 JSON（不認得的欄位也照存）；revision 是這條線的版本（每改一次加 1，刪除、救回也算），
+ * seq 是最後改它時整份的版本（meta 的 drawings_revision）；deleted_at 有值就是在刪除區（保留 30 天）。
+ * drawings_epoch 同 user_settings_epoch：建表時隨機產生，從備份還原再升級時會換，裝置看到換了就丟掉自己存的那份。
+ */
+const SCHEMA_V7 = `
+CREATE TABLE drawing (
+  id TEXT PRIMARY KEY,
+  instrument TEXT NOT NULL,
+  body TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+CREATE INDEX drawing_alive ON drawing (instrument) WHERE deleted_at IS NULL;
+CREATE INDEX drawing_deleted ON drawing (deleted_at) WHERE deleted_at IS NOT NULL;
+INSERT INTO meta (key, value) VALUES ('drawings_revision', '0');
+INSERT INTO meta (key, value) VALUES ('drawings_epoch', lower(hex(randomblob(8))));
+`;
+
 /** 第 0 版（全新的檔）建出第 1 版的表格；之後每一個升一版。 */
 export const MIGRATIONS: readonly Migration[] = [
   (db) => db.exec(SCHEMA_V1), (db) => db.exec(SCHEMA_V2), (db) => db.exec(SCHEMA_V3), (db) => db.exec(SCHEMA_V4), (db) => db.exec(SCHEMA_V5),
-  (db) => db.exec(SCHEMA_V6),
+  (db) => db.exec(SCHEMA_V6), (db) => db.exec(SCHEMA_V7),
 ];
 export const USERDATA_FORMAT = MIGRATIONS.length;
 

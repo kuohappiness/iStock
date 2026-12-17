@@ -1,6 +1,7 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
 import type { AlertEvent, AlertPushState, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
 import type { BarQuery, BarRow, GapRecord, InstrumentCache } from './market-db.ts';
+import type { DrawingEnvelope } from './drawings-db.ts';
 import type { AlertCommit, AlertRecord, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
 export interface WriterInit {
@@ -47,6 +48,10 @@ export type WriterRequest = { id: number } & (
   | { type: 'setting.set'; key: string; value: string | undefined; now: Micros }
   | { type: 'usersettings.get' }
   | { type: 'usersettings.put'; key: string; value: unknown; now: Micros }
+  | { type: 'drawings.list' }
+  | { type: 'drawings.deleted'; now: Micros }
+  | { type: 'drawings.apply'; envelope: DrawingEnvelope; now: Micros }
+  | { type: 'drawings.purge'; now: Micros }
   | { type: 'closed.list' }
   | { type: 'closed.mark'; day: ClosedDay }
   | { type: 'closed.unmark'; venue: string; tradingDay: string }

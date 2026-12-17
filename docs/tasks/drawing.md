@@ -1,6 +1,6 @@
 # 畫線模組：照設計分七段施工
 
-狀態：實作中｜下一步：第 2 段伺服器存線與同步、第 3 段 K 線圖面（兩段可以同時做）｜等誰：AI
+狀態：實作中｜下一步：第 3 段 K 線圖面（第 2 段已合併）｜等誰：AI
 
 來自：[畫線模組的設計](../plans/drawing.md)（使用者 2026-12-18 定稿，[D-014](../decisions/D-014.md)）。
 
@@ -86,7 +86,7 @@
 
 ### 第 2 段：伺服器存線與同步
 
-狀態：規劃中
+狀態：已合併｜結果與對照見[結果檔](results/drawing.md#對照第-2-段伺服器存線與同步)
 
 思考程度 high。動 `packages/model/src/protocol.ts`、`apps/server`、`modules/drawing/src/store/`。照[設計第 7 節](../plans/drawing.md#7-存檔與同步)。
 

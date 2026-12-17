@@ -123,12 +123,12 @@ test('WL-4-3 第 5 版的使用者資料升到第 6 版：升級前有備份，�
   v5.db.close();
   const opened = await openUserdata(path, { now });
   closeBeforeRemoving(dir, async () => opened.db.close());
-  assert.equal(USERDATA_FORMAT, 6);
+  assert.ok(USERDATA_FORMAT >= 6);
   assert.equal(opened.upgradedFrom, 5);
   assert.ok(opened.backupPath && existsSync(opened.backupPath));
   const store = userdataStore(opened.db);
   assert.deepEqual(store.getWatchlist(), {
-    format: 6, groupsRevision: 5,
+    format: USERDATA_FORMAT, groupsRevision: 5,
     groups: [
       { id: 'g1', name: '電子', position: 0, revision: 7, live: 'always', items: [sym(3), sym(1)] },
       { id: 'g2', name: '🚀 觀察', position: 1, revision: 2, live: 'snapshot', items: [sym(2)] },

@@ -8,6 +8,6 @@
     "module": "esnext",
     "moduleResolution": "bundler"
   },
-  "include": ["src", "vite-env.d.ts", "../../modules/watchlist/src", "../../modules/quote/src", "../../modules/book/src", "../../modules/trades/src", "../../modules/kline-chart/src", "../../modules/indicator-ma/src", "../../modules/alerts/src", "../../modules/intraday-chart/src", "../../modules/recent/src", "../../modules/price-volume/src", "../../modules/market-index/src"],
+  "include": ["src", "vite-env.d.ts", "../../modules/watchlist/src", "../../modules/quote/src", "../../modules/book/src", "../../modules/trades/src", "../../modules/kline-chart/src", "../../modules/indicator-ma/src", "../../modules/alerts/src", "../../modules/intraday-chart/src", "../../modules/recent/src", "../../modules/price-volume/src", "../../modules/market-index/src", "../../modules/drawing/src"],
   "exclude": ["src/sw-template.js"]
 }

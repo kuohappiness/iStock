@@ -372,7 +372,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 **使用者畫的線 `annotation`**（[畫線第 1 段](../tasks/drawing.md#第-1-段線的格式交易分鐘軸價格基準幾何與吸附)定的，型別與檢查在 `packages/model/src/drawing/format.ts`）：
 
 - 使用者的資料，不是行情：沒有 1.6 的 `source`、`ts`、`seq`，改用自己的 `revision` 與 `updatedAt`（和到價提醒一樣）。`v` 是 0；之後只加選填的欄位（1.7），不認得的欄位檢查時原樣留著、存回去不刪。
-- 伺服器收指令、裝置收推播、從裝置的存檔讀出來，都用同一個 `checkDrawing` 檢查；不合格只回原因的代碼，不帶線的內容。
+- 伺服器收指令（`create`、`update`）用 `checkDrawing` 檢查；不合格只回原因的代碼，不帶線的內容。裝置收推播、從裝置的存檔讀出來不篩：讀不懂的線（之後的版本、不認得的 `kind`）照樣存著、不刪、不送刪除（拒收不等於刪除），只有缺了編號、商品或版本、沒辦法追蹤的才不收；所以裝置 `store` 拿到的線不保證都合格，畫之前再檢查（[畫線第 2 段](../tasks/drawing.md#第-2-段伺服器存線與同步)）。
 
 | 欄位 | 型別 | 必填 | 意思 |
 |---|---|---|---|
@@ -744,6 +744,7 @@ MACD（運算模組）的例子：
     - **行情**：裝置送 `subscribe`、`unsubscribe`（帶用途：`viewing` 正在看、`recent` 最近看過、`preload` 預先載入、`watchlist` 自選股的列）；伺服器回 `subscribed`（每條資料流的世代與目前的流水號），之後用 `data` 推（帶資料流、世代與 1.6 的資料）。世代換了或補不回來時送 `reset`（帶 `seq`：換世代是 0，補不回來是目前的流水號），裝置從那之後接、逐筆標出缺口。斷線重連時裝置用 `resume` 取代 `subscribe`（同樣帶用途與商品，加上每條逐筆資料流上次收到的位置）；先送 `subscribe` 再送 `resume` 的話，已經訂了的不會補。伺服器只照流水號補逐筆（事件，1.6），補完再送一則 `subscribed`；狀態類只送最新的一筆；補不了或補的量太大就送 `reset`。`mode` 說那一檔現在是不是即時（名額用完時只有快照），`snapshot.version` 說全市場快照換了新的一份。
     - **用途 `alert`**：到價提醒用的訂閱由伺服器自己持有，不屬於任何裝置，沒人在看也訂著、只訂成交（[第一批第 4 段](../tasks/first-release-batch1.md#第-4-段到價提醒)）；裝置送不了這種用途。
     - **使用者的資料**：裝置送 `watchlist.command`、`alert.command`、`setting.put`，帶自己編的 `opId`；伺服器回 `watchlist.result`、`alert.result`、`setting.result`（成功，或被擋的原因），並對所有連著的裝置推 `watchlist.change`、`alert.change`、`setting.change`。會被另一台蓋掉的指令帶 `revision`（看到的版本），版本不對就擋下、回 `staleRevision`，裝置自己再拿一次最新的（自選股用 `GET /api/watchlist`）；刪掉群組（`deleteGroup`）也要帶（[第一批 3b](../tasks/first-release-batch1.md#3b-自選股多群組)）。
+    - **畫的線**：裝置送 `drawing.command`（`create`、`update` 送整條線，`delete`、`restore` 送編號），伺服器回 `drawing.result`、對所有連著的裝置推 `drawing.change`。線不帶看到的版本：同一條兩台同時改，後到伺服器的算數；每條線的 `revision` 由伺服器加，裝置照它判斷推播與整份的新舊。同一個 `opId` 重送不做兩次：成功過的回那條線現在的樣子（之後別台改過、刪掉的都算進去），被拒絕過的照原本的拒絕回。全部的線用 `GET /api/drawings` 拿，最近 30 天刪掉的用 `GET /api/drawings/deleted`（[畫線第 2 段](../tasks/drawing.md#第-2-段伺服器存線與同步)）。
     - **其他**：`watchlist.viewing`（這條連線正在看哪幾組，排即時名額用）與 `watchlist.live`（每組有幾檔不是即時）、`alert.event`（觸發的提醒）、`alert.received`（手機收到推播的時間）、`alert.mode`、`market.state`、`tradingDay`、`corporateAction`、`source`、`ping`、`pong`、`error`。
 - 加一種訊息或一個選填的欄位，協定版本不變：裝置略過認不得的；伺服器收到認不得的回 `error`（`badMessage`），所以新的裝置訊息要等伺服器先更新。改意思、刪掉、改名，照 1.7 升版本。
 
