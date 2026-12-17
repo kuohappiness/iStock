@@ -137,3 +137,33 @@ test('線的文字是個人的資料：檢查、擺到圖上、算線價都不�
   }
   assert.deepEqual(calls, [], '沒有任何 log');
 });
+
+test('DR-1-6 邊界（第 1 輪獨立查核補的）：編號、價格上限、粗細、控制字元、週期個數、整條的位元組、錨點不是物件', () => {
+  const trend = good();
+  const pts = trend.points as Record<string, unknown>[];
+  // 編號：8～64 個英數、_、-，整串都要合（結尾接換行或斜線不行）
+  assert.equal(code({ ...trend, id: 'a'.repeat(64) }), 'ok');
+  assert.equal(code({ ...trend, id: 'a'.repeat(65) }), 'badId');
+  assert.equal(code({ ...trend, id: 'abcdefgh\n' }), 'badId');
+  assert.equal(code({ ...trend, id: 'abcdefgh/x' }), 'badId');
+  // 價格：大於 0、小於 2^52，可以有小數
+  assert.equal(code({ ...trend, points: [{ ...pts[0], p: 2 ** 52 - 1 }, pts[1]] }), 'ok');
+  assert.equal(code({ ...trend, points: [{ ...pts[0], p: 2 ** 52 }, pts[1]] }), 'badPrice');
+  assert.equal(code({ ...trend, points: [{ ...pts[0], p: 0.5 }, pts[1]] }), 'ok');
+  // 粗細只收整數 1～4
+  assert.equal(code({ ...trend, style: { color: 'c1', width: 1.5, dash: 'solid' } }), 'badStyle');
+  // 換行以外的控制字元都不收（含 C1 控制字元與 Unicode 的行、段落分隔）
+  for (const ch of ['\u0000', '\t', '\r', '\u007f', '\u0085', '\u009f', '\u2028', '\u2029']) {
+    assert.equal(code({ ...trend, text: `前高${ch}壓力` }), 'badText', `U+${ch.codePointAt(0)!.toString(16)}`);
+  }
+  assert.equal(code({ ...trend, text: '前高\n壓力' }), 'ok');
+  // 自己勾的週期最多 12 個
+  const twelve = ['1m', '2m', '3m', '5m', '10m', '15m', '30m', '60m', '120m', '1d', '1w', '1mo'];
+  assert.equal(code({ ...trend, intervals: twelve }), 'ok');
+  assert.equal(code({ ...trend, intervals: [...twelve, '240m'] }), 'badIntervals');
+  // 整條 4 KB 算的是 UTF-8 的位元組：中文一個字 3 個位元組，字數沒過、位元組過了也擋
+  assert.equal(code({ ...trend, future: '字'.repeat(1100) }), 'ok', '1,100 個字、3,300 個位元組加上其他欄位，在 4 KB 以內');
+  assert.equal(code({ ...trend, future: '字'.repeat(1400) }), 'tooLarge', '1,400 個字、4,200 個位元組');
+  // 錨點不是物件：回原因的代碼，不丟例外
+  for (const bad of [null, 1, 'x', [], undefined]) assert.equal(code({ ...trend, points: [bad, pts[1]] }), 'badPoints', String(bad));
+});
