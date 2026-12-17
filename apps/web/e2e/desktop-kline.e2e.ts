@@ -274,6 +274,19 @@ test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價�
   assert.ok(await dialog.locator('.ae-delete').isVisible(), '打開的是那一條（可以刪）');
   await dialog.locator('button', { hasText: '取消' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  // 和手機一樣，右軸左邊有那一條的小鈴鐺：電腦版預設畫出來（實心），點了收起線與價位框、不打開設提醒；這台裝置記住，再點畫回來（✅ 使用者 2026-12-17）
+  const bell = k.locator('.kl-alert-bell').last();
+  assert.equal(await bell.getAttribute('aria-pressed'), 'true', '預設畫出來');
+  await bell.click();
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-alert-bell')].at(-1)?.getAttribute('aria-pressed') === 'false');
+  assert.equal(await k.locator('.kl-tag-alert').last().isVisible(), false, '收起來時價位框也收起來');
+  assert.equal(await dialog.isVisible(), false, '點鈴鐺不打開設提醒');
+  await page.reload();
+  await k.locator('.kl-alert-bell').last().waitFor({ state: 'visible' });
+  assert.equal(await k.locator('.kl-alert-bell').last().getAttribute('aria-pressed'), 'false', '重新整理後照記住的');
+  await k.locator('.kl-alert-bell').last().click();
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-panel="kline"] .kl-alert-bell')].at(-1)?.getAttribute('aria-pressed') === 'true');
+  assert.equal(await k.locator('.kl-tag-alert').last().textContent(), value, '畫回來，價位框也回來');
   // 價格區間一直自動貼合（和手機一樣）：拖右軸、在圖上上下拖都不會改價格的比例，也不會打開設提醒；點成交量那一格的右軸也不開
   await server.pause();
   try {

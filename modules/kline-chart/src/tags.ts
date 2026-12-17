@@ -33,6 +33,14 @@ export interface PriceTagsDeps {
 }
 
 const SHOWN = 'istock.kl.shown-lines';
+/** 電腦版的提醒線預設畫出來，記的是收起來的那幾條（和手機分開記；✅ 使用者 2026-12-17）。 */
+const HIDDEN = 'istock.kl.hidden-lines';
+const readHidden = (): string[] => {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(HIDDEN) ?? 'null');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch { return []; }
+};
 interface Shown { last: boolean; alerts: string[] }
 const readShown = (): Shown => {
   try {
@@ -55,11 +63,25 @@ const bellSvg = () => {
 
 export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(): void } {
   const { context, holder, chart, candles } = deps;
-  /** 手機：線平常不畫，點現價框、提醒的小鈴鐺才畫出來。 */
+  /** 手機：現價線平常不畫，點現價框才畫出來；提醒線兩版都點小鈴鐺開關。 */
   const toggle = context.layout === 'phone';
   const shown = toggle ? readShown() : { last: true, alerts: [] };
-  const saveShown = () => { try { localStorage.setItem(SHOWN, JSON.stringify(shown)); } catch { /* 存不了也照常 */ } };
-  const alertShown = (id: string) => !toggle || shown.alerts.includes(id);
+  /** 電腦版收起來的提醒線（手機不用：手機記的是畫出來的那幾條）。 */
+  let hidden: string[] = toggle ? [] : readHidden();
+  const saveShown = () => {
+    try {
+      if (toggle) localStorage.setItem(SHOWN, JSON.stringify(shown));
+      else localStorage.setItem(HIDDEN, JSON.stringify(hidden));
+    } catch { /* 存不了也照常 */ }
+  };
+  /** 提醒的線兩版都是點鈴鐺開關；手機預設收起、電腦版預設畫出來。 */
+  const alertShown = (id: string) => (toggle ? shown.alerts.includes(id) : !hidden.includes(id));
+  const flipAlert = (id: string) => {
+    const list = toggle ? shown.alerts : hidden;
+    const i = list.indexOf(id);
+    if (i >= 0) list.splice(i, 1); else list.push(id);
+    saveShown();
+  };
   const layer = document.createElement('div');
   layer.className = 'kl-tags';
   holder.append(layer);
@@ -173,7 +195,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       tag.addEventListener('click', (e) => { e.stopPropagation(); const cur = deps.current(); if (cur) context.alerts.openEditor(cur, alertId); });
       layer.append(tag);
       const x: { line: IPriceLine | undefined; tag: HTMLButtonElement; level: number; bell?: HTMLButtonElement } = { line, tag, level };
-      if (toggle) {
+      {
         tag.hidden = !on;
         const bell = document.createElement('button');
         bell.type = 'button';
@@ -183,9 +205,7 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
         bell.setAttribute('aria-label', `到價提醒 ${tag.textContent}：${on ? '收起橫線' : '畫出橫線'}`);
         bell.addEventListener('click', (e) => {
           e.stopPropagation();
-          const i = shown.alerts.indexOf(alertId);
-          if (i >= 0) shown.alerts.splice(i, 1); else shown.alerts.push(alertId);
-          saveShown();
+          flipAlert(alertId);
           update();
         });
         layer.append(bell);
@@ -193,14 +213,18 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       }
       lines.set(alertId, x);
     }
-    if (toggle && shown.alerts.length && context.alerts.state() === 'ready') {
+    const kept = toggle ? shown.alerts : hidden;
+    if (kept.length && context.alerts.state() === 'ready') {
       // 刪掉的提醒不再記著
       const all = new Set(context.alerts.list().map((a) => a.id));
-      const keep = shown.alerts.filter((a) => all.has(a));
-      if (keep.length !== shown.alerts.length) { shown.alerts = keep; saveShown(); }
+      const keep = kept.filter((a) => all.has(a));
+      if (keep.length !== kept.length) {
+        if (toggle) shown.alerts = keep; else hidden = keep;
+        saveShown();
+      }
     }
     for (const x of lines.values()) {
-      if (x.line || !toggle) place(x.tag, x.level);
+      if (x.line) place(x.tag, x.level);
       if (x.bell) placeBell(x.bell, x.level);
     }
     // 現價
