@@ -16,14 +16,14 @@ export interface Affine { scale: number; offset: number }
 export interface ContinuousSource {
   /** t 那一刻的原始價格要加多少，才是連續月圖上的價格（最新的月份是 0）。 */
   offsetAt(t: Micros): number;
-  /** (t0, t1] 之間 offset 改變的時刻（換月），照時間排。 */
+  /** (t0, t1] 之間 offset 改變的時刻（換月），照時間排；t1 可以是 Infinity（之後全部）。 */
   changesBetween(t0: Micros, t1: Micros): Micros[];
 }
 
 export interface BasisConverter {
   /** t 那一刻，原始價格換到 basis 的式子；換不了（沒有期貨連續月的資料）回 undefined。 */
   affine(basis: PriceBasis, t: Micros): Affine | undefined;
-  /** basis 的式子在 (t0, t1] 之間改變的時刻，照時間排：原始沒有；還原是除權息那一天第一段開盤；期貨連續是換月。 */
+  /** basis 的式子在 (t0, t1] 之間改變的時刻，照時間排：原始沒有；還原是除權息那一天第一段開盤；期貨連續是換月。t1 可以是 Infinity。 */
   changesBetween(basis: PriceBasis, t0: Micros, t1: Micros): Micros[];
 }
 

@@ -347,3 +347,43 @@ test('圖上的一點 → 錨點（時間與原始價格）→ 擺回同一點',
     near(viewValue(placed, x, placed.anchors[0]!.v), price, `價格 ${price}`, 1e-6);
   }
 });
+
+// ---- 第 1 輪獨立查核補的 ----
+
+test('看別種圖時，最後一根之後的除權息也套上：週、月、日、1 分 K 延伸到除權息之後，和伺服器算的一樣（錨點在已載入的範圍外）', () => {
+  // 03-19（四）除息，因子 0.9。還原圖上 2 月畫的水平趨勢線（原始 100.00 → 還原 90.00），往右延伸
+  const ev = { ...EVENT1, tradingDay: '2026-03-19', prevClose: 10000, referencePrice: 9000 } as CorporateAction;
+  const ctx = context(venueSchedule('SIM'), [ev]);
+  const line = drawing({ basis: 'adjusted', points: [{ t: at('2026-02-02', 10), p: 10000 }, { t: at('2026-02-03', 10), p: 10000 }], style: { color: 'c1', width: 1, dash: 'solid', extend: 'right' } });
+  const weekdays = (from: string, to: string) => {
+    const out: string[] = [];
+    for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
+      if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
+  };
+  const views = [
+    // 週 K 最後一根是 03-16 那一週（中心 03-18 11:15，除息在它之後）
+    slotView(ctx.axis, '1w', ['2026-02-02', '2026-02-09', '2026-02-16', '2026-02-23', '2026-03-02', '2026-03-09', '2026-03-16'].map((d) => at(d, 0))),
+    // 月 K 最後一根是三月（中心在月中，除息在它之後）
+    slotView(ctx.axis, '1mo', ['2026-01-01', '2026-02-02', '2026-03-02'].map((d) => at(d, 0))),
+    // 日 K 除息那一根還沒來
+    slotView(ctx.axis, '1d', dayStarts(weekdays('2026-03-02', '2026-03-18'))),
+    // 1 分 K 最後一根是前一天 13:29
+    slotView(ctx.axis, '1m', minuteStarts(['2026-03-18'], 1)),
+  ];
+  for (const t of [at('2026-03-19', 10), at('2026-03-20', 12), at('2026-03-25', 10)]) {
+    near(drawingPricesAt(line, t, ctx, 'raw')[0], 9000, `伺服器 ${t}`);
+    for (const view of views) near(valueOnView(placeDrawing(line, view, ctx, 'raw')!, view, t), 9000, `${view.interval} ${t}`);
+  }
+  // 除息前還是 100.00
+  for (const view of views.slice(2)) near(valueOnView(placeDrawing(line, view, ctx, 'raw')!, view, at('2026-03-18', 10)), 10000, `${view.interval} 除息前`);
+  // 錨點和圖上第一根之間也有除息（02-20，因子 0.95）：錨點那裡用錨點那一刻的式子（量尺讀的就是這個值）
+  const ev0 = { ...ev, tradingDay: '2026-02-20', prevClose: 10000, referencePrice: 9500 } as CorporateAction;
+  const ctx2 = context(venueSchedule('SIM'), [ev0, ev]);
+  for (const view of [slotView(ctx2.axis, '1d', dayStarts(weekdays('2026-03-02', '2026-03-18'))), slotView(ctx2.axis, '1m', minuteStarts(['2026-03-18'], 1))]) {
+    const placed = placeDrawing(line, view, ctx2, 'raw')!;
+    near(viewValue(placed, placed.anchors[0]!.x, placed.anchors[0]!.v), 10000, `${view.interval} 錨點在原始圖上是存的原始價格`);
+    near(valueOnView(placed, view, at('2026-03-18', 10)), 9500, `${view.interval} 02-20 除息之後`);
+  }
+});

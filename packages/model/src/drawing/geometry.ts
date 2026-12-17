@@ -137,8 +137,9 @@ export function placeDrawing(drawing: Drawing, view: SlotView, ctx: DrawingConte
     return { anchors, edges: edgesOf(drawing, anchors), pieces: one };
   }
   const anchors: { x: number; v: number }[] = [];
+  // 換算的式子從圖上第一根（或更早的錨點）開始切，往右切到最後一個已知的變動：最後一根之後（還沒收的那一根、今天還沒開盤、
+  // 往未來延伸的那一段）的除權息、換月也要套上，延伸出去的線價才和伺服器算的一樣。更早的那一段左邊沒有 K 棒可以對，用開頭那一刻的式子。
   let tMin = view.timeOf(-0.5);
-  let tMax = view.timeOf(view.count - 1);
   for (const point of drawing.points) {
     if (point.t === undefined) return undefined;
     const v = fromRaw(ctx.basis, drawing.basis, point.p, point.t);
@@ -147,9 +148,8 @@ export function placeDrawing(drawing: Drawing, view: SlotView, ctx: DrawingConte
     const snapped = prices ? snapSlot(point, view, ctx.axis, prices, compare) : undefined;
     anchors.push({ x: snapped ?? view.slotOf(point.t), v });
     tMin = Math.min(tMin, point.t);
-    tMax = Math.max(tMax, point.t);
   }
-  const pieces = basisPieces(drawing.basis, viewBasis, view, ctx, tMin, tMax);
+  const pieces = basisPieces(drawing.basis, viewBasis, view, ctx, tMin, Infinity);
   if (!pieces) return undefined;
   return { anchors, edges: edgesOf(drawing, anchors), pieces };
 }
