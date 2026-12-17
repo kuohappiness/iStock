@@ -236,14 +236,14 @@ export function createCore(options: CoreOptions): Core {
 
   const toGapRecord = (gap: GapRange, reason: GapRecord['reason']): GapRecord => ({ ...gap, interval: '1m', reason });
 
-  /** 指數的成交只有價格（量 0：docs/tasks/market-index.md），有沒有成交改看價格。 */
-  const priceOnly = (id: InstrumentId) => instruments.get(id)?.kind === 'index';
+  /** 指數（docs/tasks/market-index.md）：推播可能只有價格（量 0），有沒有成交改看價格；1 分 K 的量與成交金額用累計的差。 */
+  const isIndex = (id: InstrumentId) => instruments.get(id)?.kind === 'index';
   /** 這一份快照裡今天有成交：股票看量，指數看有沒有成交價。 */
-  const traded = (s: Snapshot) => s.volume > 0 || (priceOnly(s.instrument) && s.last !== undefined && s.last > 0);
+  const traded = (s: Snapshot) => s.volume > 0 || (isIndex(s.instrument) && s.last !== undefined && s.last > 0);
 
   const bars = createBarSynthesizer({
     priceDecimals: (id) => instruments.get(id)?.priceDecimals ?? 2,
-    priceOnly,
+    isIndex,
     graceMicros: grace,
     events: {
       onBar(bar, change) {

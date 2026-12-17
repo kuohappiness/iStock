@@ -244,12 +244,12 @@ test('3-4 斷線 3 分鐘、在一分鐘的中間恢復：回補之後一樣；�
 });
 
 /** 合成器加上缺口與補好的紀錄。 */
-function synthWithGaps(priceOnly?: () => boolean) {
+function synthWithGaps(isIndex?: () => boolean) {
   const gaps: { from: number; to: number }[] = [];
   const resolved: { from: number; to: number }[] = [];
   const published: { bar: Bar; change: BarChange }[] = [];
   const s = createBarSynthesizer({
-    priceDecimals: () => 2, graceMicros: 2_000_000, ...(priceOnly ? { priceOnly } : {}),
+    priceDecimals: () => 2, graceMicros: 2_000_000, ...(isIndex ? { isIndex } : {}),
     events: { onBar: (bar, change) => published.push({ bar, change }), onLiveBar() {}, onGap: (g) => gaps.push({ from: g.from, to: g.to }), onGapResolved: (g) => resolved.push({ from: g.from, to: g.to }) },
   });
   s.reset(DAY);
@@ -457,6 +457,37 @@ test('指數（成交只有價格、量 0）：歷史 K 少了收過成交的那
   assert.ok(s.pending(ID));
   assert.equal(s.applyHistory(range, [historyBar('09:00:00', 9900, 0), historyBar('09:01:00', 9950, 0), historyBar('09:02:00', 10000, 0)]), 3);
   assert.deepEqual(resolved, [{ from: t('09:00:00'), to: t('09:02:00') }]);
+});
+
+test('指數的 1 分 K：量與成交金額用累計的差（不是價格 × 量）；補送的舊推播不多加；盤中才開始收的那一分鐘量用這幾筆的量、不寫成交金額', () => {
+  const { s, published } = synthWithGaps(() => true);
+  s.liveStarted(ID, t('08:59:00'));
+  s.trade(trade('09:00:00', 2000000, 100, { cumVolume: 100, cumTurnover: 1000 }));
+  s.trade(trade('09:00:05', 2000100, 50, { cumVolume: 150, cumTurnover: 1600 }));
+  s.trade(trade('09:01:00', 2000200, 40, { cumVolume: 190, cumTurnover: 2000 }));
+  // 訂上時補送的那一筆（舊的）：累計比較小，不改。
+  s.trade(trade('09:00:05', 2000100, 50, { cumVolume: 150, cumTurnover: 1600 }));
+  s.trade(trade('09:01:05', 2000300, 10, { cumVolume: 200, cumTurnover: 2150 }));
+  s.tick(t('09:02:03'));
+  const pickVT = (b: Bar) => ({ start: b.start, volume: b.volume, turnover: b.turnover });
+  assert.deepEqual(s.bars(ID).map(pickVT), [
+    // 開盤那一分鐘從 0 算：150、1600。
+    { start: t('09:00:00'), volume: 150, turnover: 1600 },
+    { start: t('09:01:00'), volume: 50, turnover: 550 },
+  ]);
+  assert.ok(published.length > 0);
+
+  // 盤中才開始收（10:00:30）：那一分鐘開始前的累計不知道。
+  const late = synthWithGaps(() => true);
+  late.s.liveStarted(ID, t('10:00:30'));
+  late.s.trade(trade('10:00:35', 2000000, 5, { cumVolume: 500, cumTurnover: 9000 }));
+  late.s.trade(trade('10:00:40', 2000000, 7, { cumVolume: 507, cumTurnover: 9100 }));
+  late.s.trade(trade('10:01:00', 2000000, 3, { cumVolume: 510, cumTurnover: 9160 }));
+  late.s.tick(t('10:02:03'));
+  assert.deepEqual(late.s.bars(ID).map(pickVT), [
+    { start: t('10:00:00'), volume: 12, turnover: undefined },
+    { start: t('10:01:00'), volume: 3, turnover: 60 },
+  ]);
 });
 
 test('3-4 歷史 K 少了交接分鐘（來源還沒更新到那裡）：不算補好，交接分鐘還是不完整；再查到有那一分鐘才補好', () => {
