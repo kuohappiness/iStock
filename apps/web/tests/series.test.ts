@@ -57,6 +57,8 @@ test('形成中的日 K：由報價組；沒有成交就沒有；伺服器已經
   // 指數的成交只有價格（量 0 或還沒有量）：有開高低收就有今天那一根；沒有成交價照樣沒有。
   assert.deepEqual([formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.close, formingDaily(ID, '2026-12-01', { ...quote, volume: 0 }, true)?.volume], [105, 0]);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: undefined }, true)?.volume, 0);
+  assert.equal(formingDaily(ID, '2026-12-01', { ...quote, turnover: 123_000 })?.turnover, 123_000, '成交金額帶進今天那一根');
+  assert.equal('turnover' in formingDaily(ID, '2026-12-01', quote)!, false, '沒有成交金額就不寫');
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, volume: 0, close: undefined }, true), undefined);
   assert.equal(formingDaily(ID, '2026-12-01', { ...quote, close: undefined }), undefined);
   // 報價還是昨天的（換日之後、新的一天的快照或成交到之前）：不組今天的（第二輪審查 R2-M2）

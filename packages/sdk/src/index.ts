@@ -167,6 +167,10 @@ export interface Quote {
   high: number | undefined;
   low: number | undefined;
   volume: number | undefined;
+  /** 今天的累計成交金額（元）；來源沒給是 undefined。 */
+  turnover?: number | undefined;
+  /** 大盤指數（加權、櫃買）：量那一格寫成交金額（億），不寫張（大盤指數第 3 段）。 */
+  index?: true;
   /** 資料時間（最後一筆成交，或快照的時間）。 */
   ts: Micros | undefined;
   /** 價格來自快照（沒有即時訂閱）：畫面標出是幾點幾分的。 */

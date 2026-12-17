@@ -57,6 +57,8 @@ export interface QuoteState {
   high: number | undefined;
   low: number | undefined;
   volume: number | undefined;
+  /** 今天的累計成交金額（元）：快照的 turnover、成交帶的 cumTurnover；來源沒給是 undefined（大盤指數的量欄寫這個）。 */
+  turnover: number | undefined;
   /** 手上資料的資料時間（快照或成交，取新的）。 */
   dataTs: Micros | undefined;
   /** 價格來自快照（最後一次寫進來的是快照）。 */
@@ -75,7 +77,7 @@ export interface QuoteState {
 }
 
 export const emptyQuote = (instrument: InstrumentId): QuoteState => ({
-  instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined,
+  instrument, referencePrice: undefined, last: undefined, close: undefined, day: undefined, open: undefined, high: undefined, low: undefined, volume: undefined, turnover: undefined,
   dataTs: undefined, fromSnapshot: true, streamed: false, trial: false, book: undefined, cached: false, partial: false,
 });
 
@@ -106,6 +108,7 @@ export function applySnapshot(q: QuoteState, s: Snapshot): boolean {
   q.high = s.high;
   q.low = s.low;
   q.volume = s.volume;
+  q.turnover = s.turnover;
   q.dataTs = s.ts;
   q.fromSnapshot = true;
   q.trial = s.trialPrice !== undefined;
@@ -121,6 +124,7 @@ function addToDay(q: QuoteState, t: Trade): void {
   q.high = q.high === undefined ? t.price : Math.max(q.high, t.price);
   q.low = q.low === undefined ? t.price : Math.min(q.low, t.price);
   q.volume = t.cumVolume ?? (q.volume ?? 0) + t.size;
+  if (t.cumTurnover !== undefined) q.turnover = t.cumTurnover;
 }
 
 /** 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。 */
@@ -129,7 +133,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   if (q.cached) {
     // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
     if (q.day !== day) q.referencePrice = undefined;
-    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined; q.turnover = undefined;
     q.day = day; q.dataTs = undefined; q.cached = false; q.partial = true;
   }
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
@@ -139,7 +143,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   if (q.day !== day) {
     q.referencePrice = undefined;
     q.day = day;
-    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined;
+    q.open = undefined; q.high = undefined; q.low = undefined; q.close = undefined; q.volume = undefined; q.turnover = undefined;
   }
   q.last = t.price;
   q.trial = t.trial === true;
@@ -148,6 +152,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
     // 只有成交價：只改成交價與累計量，等快照補齊
     q.close = t.price;
     if (t.cumVolume !== undefined) q.volume = t.cumVolume;
+    if (t.cumTurnover !== undefined) q.turnover = t.cumTurnover;
     return true;
   }
   addToDay(q, t);
@@ -190,6 +195,8 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
   return {
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
+    ...(q.turnover === undefined ? {} : { turnover: q.turnover }),
+    ...(info?.kind === 'index' ? { index: true as const } : {}),
     ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),

@@ -16,7 +16,7 @@ export const BOOT_VERSION = 1;
 export const BOOT_LIMIT = 1_000;
 
 /** 一檔的最後報價（QuoteState 裡畫一列要的那幾欄）。 */
-export type BootQuote = Pick<QuoteState, 'instrument' | 'referencePrice' | 'last' | 'close' | 'day' | 'open' | 'high' | 'low' | 'volume' | 'dataTs'>;
+export type BootQuote = Pick<QuoteState, 'instrument' | 'referencePrice' | 'last' | 'close' | 'day' | 'open' | 'high' | 'low' | 'volume' | 'dataTs'> & Partial<Pick<QuoteState, 'turnover'>>;
 
 export interface BootState {
   v: typeof BOOT_VERSION;
@@ -49,7 +49,7 @@ const okWatchlist = (w: unknown) => isObject(w) && finite(w.format) && count(w.g
 const okInfo = (i: unknown) => isObject(i) && isValidInstrument(i.instrument) && typeof i.symbol === 'string' && typeof i.name === 'string'
   && typeof i.kind === 'string' && Number.isSafeInteger(i.priceDecimals) && (i.priceDecimals as number) >= 0 && (i.priceDecimals as number) <= 8 && typeof i.tickRule === 'string';
 const okQuote = (q: unknown) => isObject(q) && isValidInstrument(q.instrument)
-  && ['referencePrice', 'last', 'close', 'open', 'high', 'low', 'volume', 'dataTs'].every((k) => optionalNumber(q[k]))
+  && ['referencePrice', 'last', 'close', 'open', 'high', 'low', 'volume', 'turnover', 'dataTs'].every((k) => optionalNumber(q[k]))
   && (q.day === undefined || (typeof q.day === 'string' && DAY.test(q.day)));
 
 /**
@@ -74,5 +74,5 @@ export function bootIds(...lists: Iterable<InstrumentId>[]): InstrumentId[] {
 
 /** 存起來的那一份：試撮價不存（下次打開時多半已經不是試撮了），存最後一筆真的成交。 */
 export function bootQuote(q: QuoteState): BootQuote {
-  return { instrument: q.instrument, referencePrice: q.referencePrice, last: q.trial ? q.close : q.last, close: q.close, day: q.day, open: q.open, high: q.high, low: q.low, volume: q.volume, dataTs: q.dataTs };
+  return { instrument: q.instrument, referencePrice: q.referencePrice, last: q.trial ? q.close : q.last, close: q.close, day: q.day, open: q.open, high: q.high, low: q.low, volume: q.volume, ...(q.turnover === undefined ? {} : { turnover: q.turnover }), dataTs: q.dataTs };
 }

@@ -102,13 +102,13 @@ export function dailyFetchPlan(base: readonly Bar[] | undefined, today: TradingD
  * 今天形成中的日 K（由報價組）。沒有成交（量是 0、沒有成交價）就沒有。
  * priceOnly：成交只有價格、量是 0 的商品（指數），有開高低收就算有成交。
  */
-export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'close' | 'volume' | 'dataTs' | 'day'> & { cached?: boolean }, priceOnly = false): Bar | undefined {
+export function formingDaily(instrument: InstrumentId, day: TradingDay, q: Pick<QuoteState, 'open' | 'high' | 'low' | 'close' | 'volume' | 'dataTs' | 'day'> & { cached?: boolean; turnover?: number | undefined }, priceOnly = false): Bar | undefined {
   // 開 App 先畫的那一份（上次存的）不拿來組今天的 K 棒：等伺服器的快照或成交
   if (q.cached || q.day !== day || q.close === undefined || q.open === undefined || q.high === undefined || q.low === undefined || (!q.volume && !priceOnly)) return undefined;
   const venue = parseInstrumentId(instrument).venue;
   return {
     type: 'bar', v: 0, source: 'core', instrument, interval: '1d', start: localToMicros(venue, day), tradingDay: day, ts: q.dataTs ?? localToMicros(venue, day),
-    open: q.open, high: q.high, low: q.low, close: q.close, volume: q.volume ?? 0, final: false,
+    open: q.open, high: q.high, low: q.low, close: q.close, volume: q.volume ?? 0, ...(q.turnover === undefined ? {} : { turnover: q.turnover }), final: false,
   };
 }
 

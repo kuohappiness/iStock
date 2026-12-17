@@ -17,6 +17,20 @@ export const formatPct = (pct: number): string => `${pct > 0 ? '+' : ''}${pct.to
 /** 量（股）寫成張（💡 一張 1,000 股，不足一張的捨去），加千分位。 */
 export const formatLots = (shares: number | undefined): string => (shares === undefined ? '—' : Math.floor(shares / 1000).toLocaleString('en-US'));
 
+/**
+ * 成交金額（元）寫成億：100 億以上寫整數，以下寫到小數一位，加千分位（大盤指數的量欄，大盤指數第 3 段）。unit 為 false 時不加「億」。
+ */
+export function formatYi(yuan: number | undefined, unit = true): string {
+  if (yuan === undefined || !Number.isFinite(yuan)) return '—';
+  const yi = yuan / 1e8;
+  const digits = yi >= 100 ? 0 : 1;
+  return `${yi.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${unit ? '億' : ''}`;
+}
+
+/** 量那一格：指數寫成交金額（億），其他寫張。 */
+export const formatQuoteVolume = (q: { volume: number | undefined; turnover?: number | undefined; index?: true } | undefined): string =>
+  (q?.index ? formatYi(q.turnover) : formatLots(q?.volume));
+
 /** 時間點寫成那個市場的當地時間 HH:MM（seconds 為 true 時 HH:MM:SS）。 */
 export function formatClock(ts: Micros, instrument: InstrumentId, seconds = false): string {
   const { microsOfDay } = localParts(ts, parseInstrumentId(instrument).venue);
