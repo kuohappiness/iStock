@@ -158,3 +158,7 @@
 /* 看得到的這一段的最高、最低（草稿 P10 第 8 項）：最高價寫在那根 K 棒上方、最低價寫在下方，字和價格軸一樣，不畫線 */
 .kl-hl { position: absolute; color: var(--chart-text); font-family: var(--chart-font); line-height: 1.2; white-space: nowrap; pointer-events: none; }
 .kl-hl[hidden] { display: none; }
+/* 圖面（畫線第 3 段）：疊在 K 線那一格上給圖層放東西（工具列、浮動的小工具）。本身不攔滑鼠，放進去的自己開；
+   在線的值、價格標籤之上，在「更多」這些清單之下 */
+.kl-surface { position: absolute; pointer-events: none; z-index: 5; overflow: hidden; }
+.kl-surface[hidden] { display: none; }

@@ -1,7 +1,7 @@
 // 模組的收集與載入（docs/tasks/skeleton.md 5a 第 1 點、草案 6.2）：打包時收集每個模組的說明書（manifest.json，一起打進主程式），
 // 程式照 activation 用 import() 載入：面板在使用者打開它時、運算模組在第一次用到時。沒打開的面板不下載、也不執行（5-12）。
 // 模組的樣式（src/style.css，有的話）跟著程式一起載入；模組的程式本身不引用 CSS（Node 的說明書檢查要載得了進入點）。
-import type { GroupProviderFactory, IndicatorFunction, IndicatorInfo, PanelFactory, WidgetFactory, WidgetSlot } from '@istock/sdk';
+import type { GroupProviderFactory, IndicatorFunction, IndicatorInfo, LayerFactory, PanelFactory, WidgetFactory, WidgetSlot } from '@istock/sdk';
 import { collectThemes } from './appearance.ts';
 import type { ThemeDef } from './appearance.ts';
 
@@ -14,6 +14,7 @@ interface ManifestJson {
     panels?: { id: string; title: string; tab?: string; linkable: boolean; devices: ('desktop' | 'tablet' | 'phone')[]; hideFor?: string[] }[];
     widgets?: { id: string; title: string; slot: WidgetSlot }[];
     groups?: { id: string; title: string }[];
+    layers?: { id: string; title: string }[];
     indicators?: (Omit<IndicatorInfo, 'module' | 'short' | 'defaults'> & { short?: string; defaults?: IndicatorInfo['defaults'] })[];
     themes?: { id: string; title: string; scheme: 'dark' | 'light'; tokens: Record<string, string> }[];
   };
@@ -55,6 +56,12 @@ export interface GroupType { id: string; title: string; module: string }
 
 export const groupTypes: readonly GroupType[] = modules.flatMap(({ manifest }) =>
   manifest.runsOn.includes('device') ? (manifest.provides.groups ?? []).map((g) => ({ ...g, module: manifest.id })) : []);
+
+/** 圖層（畫線第 3 段）：模組畫在 K 線圖上的一層；K 線圖給圖面，主程式照這裡掛上（apps/web/src/layout/layers.ts）。 */
+export interface LayerType { id: string; title: string; module: string }
+
+export const layerTypes: readonly LayerType[] = modules.flatMap(({ manifest }) =>
+  manifest.runsOn.includes('device') ? (manifest.provides.layers ?? []).map((l) => ({ ...l, module: manifest.id })) : []);
 
 /** 裝置上能用的指標（docs/tasks/ma-lines.md 3.1）：照說明書，模組的順序；K 線圖照這個列出能疊的線。 */
 export const indicatorList: readonly IndicatorInfo[] = modules.flatMap(({ manifest }) =>
@@ -112,6 +119,15 @@ export async function loadGroup(group: GroupType): Promise<GroupProviderFactory>
   const exports = await load(m);
   const factory = (exports.groups as Record<string, GroupProviderFactory> | undefined)?.[group.id];
   if (typeof factory !== 'function') throw new Error(`${m.manifest.id} 沒有匯出 ${group.id}（要是函式）`);
+  return factory;
+}
+
+export async function loadLayer(layer: LayerType): Promise<LayerFactory<HTMLElement, CanvasRenderingContext2D>> {
+  const m = modules.find((x) => x.manifest.id === layer.module && x.manifest.activation.includes(`layer:${layer.id}`));
+  if (!m) throw new Error(`${layer.module} 的說明書沒有 layer:${layer.id}`);
+  const exports = await load(m);
+  const factory = (exports.layers as Record<string, LayerFactory<HTMLElement, CanvasRenderingContext2D>> | undefined)?.[layer.id];
+  if (typeof factory !== 'function') throw new Error(`${m.manifest.id} 沒有匯出 ${layer.id}（要是函式）`);
   return factory;
 }
 

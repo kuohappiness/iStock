@@ -21,7 +21,7 @@ export const CAPABILITIES = [
 /** 不帶參數的權限；network:<網域>、credentials:<名稱> 另外比對。 */
 export const PLAIN_PERMISSIONS = ['account.read', 'order.place', 'notify.push', 'storage.device'] as const;
 const PERMISSION = new RegExp(`^(?:${PLAIN_PERMISSIONS.map((p) => p.replace('.', '\\.')).join('|')}|network:[a-z0-9]+(?:[.-][a-z0-9]+)*|credentials:[A-Za-z][A-Za-z0-9_-]*)$`);
-const ACTIVATION = /^(?:startup|(?:panel|widget|group|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
+const ACTIVATION = /^(?:startup|(?:panel|widget|group|layer|indicator|condition|command):[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*|dataType:[A-Za-z0-9./-]+)$/;
 
 /** 一個週期最多疊幾條線（docs/tasks/ma-lines.md 3.3）。 */
 export const MAX_LINES = 8;
@@ -51,6 +51,8 @@ export const WIDGET_SLOTS = ['instrumentActions', 'instrumentNote', 'topBar'] as
 const widget = z.strictObject({ id: localId, title, slot: z.enum(WIDGET_SLOTS) });
 // 自動群組（自選股第 5 段）：模組提供的唯讀群組（例如最近看過），內容由那個模組更新，自選股模組只顯示。
 const group = z.strictObject({ id: localId, title });
+// 圖層（畫線第 3 段）：模組畫在 K 線圖上的一層（例如畫線）。K 線圖只給圖面（SDK 的 ChartSurface），不認得圖層的內容。
+const layer = z.strictObject({ id: localId, title });
 const indicator = z.strictObject({
   id: localId, title, input: z.string().min(1), params: z.array(param),
   outputs: z.array(z.strictObject({ id: localId, title, plot: z.enum(['line', 'histogram', 'band', 'marker']), place: z.enum(['overlay', 'pane']) })).min(1),
@@ -105,6 +107,7 @@ export const manifestSchema = z.strictObject({
     panels: z.array(panel).optional(),
     widgets: z.array(widget).optional(),
     groups: z.array(group).optional(),
+    layers: z.array(layer).optional(),
     indicators: z.array(indicator).optional(),
     conditions: z.array(condition).optional(),
     commands: z.array(command).optional(),
@@ -145,6 +148,7 @@ export const manifestSchema = z.strictObject({
   if (m.provides.widgets && !m.runsOn.includes('device')) add(['runsOn'], '小元件要跑在裝置上（runsOn 要有 device）');
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
   if (m.provides.groups && !m.runsOn.includes('device')) add(['runsOn'], '自動群組要跑在裝置上（runsOn 要有 device）');
+  if (m.provides.layers && !m.runsOn.includes('device')) add(['runsOn'], '圖層要跑在裝置上（runsOn 要有 device）');
   if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
   m.provides.themes?.forEach((t, i) => {
     for (const [name, value] of Object.entries(t.tokens)) {
@@ -188,7 +192,7 @@ export const manifestSchema = z.strictObject({
   });
   if (m.provides.themes?.length === 0) add(['provides', 'themes'], '至少要有一個主題');
   const ids: Record<string, Set<string>> = {};
-  for (const kind of ['panels', 'widgets', 'groups', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
+  for (const kind of ['panels', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands', 'settings', 'themes'] as const) {
     const seen = new Set<string>();
     (m.provides[kind] ?? []).forEach((item, i) => {
       if (seen.has(item.id)) add(['provides', kind, i, 'id'], `id 重複：${item.id}`);
@@ -196,7 +200,7 @@ export const manifestSchema = z.strictObject({
     });
     ids[kind] = seen;
   }
-  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', group: 'groups', indicator: 'indicators', condition: 'conditions', command: 'commands' };
+  const activationKind: Record<string, string> = { panel: 'panels', widget: 'widgets', group: 'groups', layer: 'layers', indicator: 'indicators', condition: 'conditions', command: 'commands' };
   m.activation.forEach((a, i) => {
     const [prefix, id] = a.split(':') as [string, string | undefined];
     const kind = activationKind[prefix];
@@ -209,6 +213,10 @@ export const manifestSchema = z.strictObject({
   // 自動群組也一樣：只照 group:<id> 在開 App 時建好
   m.provides.groups?.forEach((g, i) => {
     if (!m.activation.includes(`group:${g.id}`)) add(['provides', 'groups', i, 'id'], `activation 要有 group:${g.id}`);
+  });
+  // 圖層也一樣：只照 layer:<id> 在打開 K 線圖時載入
+  m.provides.layers?.forEach((l, i) => {
+    if (!m.activation.includes(`layer:${l.id}`)) add(['provides', 'layers', i, 'id'], `activation 要有 layer:${l.id}`);
   });
   const quotas = new Set(Object.keys(m.provides.adapter?.quotas ?? {}));
   m.provides.adapter?.capabilities.forEach((c, i) => {
@@ -238,7 +246,7 @@ export function checkManifest(value: unknown): { ok: true; manifest: Manifest } 
 
 /** 每一邊的進入點要匯出哪幾種（草案 6.2：用說明書裡的 id 當名稱）。 */
 const KINDS_BY_SIDE = {
-  device: ['panels', 'widgets', 'groups', 'indicators', 'conditions', 'commands'],
+  device: ['panels', 'widgets', 'groups', 'layers', 'indicators', 'conditions', 'commands'],
   server: ['indicators', 'conditions'],
 } as const;
 
@@ -261,7 +269,8 @@ export function checkEntryExports(manifest: Manifest, side: 'device' | 'server',
     for (const id of declared) if (!names.has(id)) errors.push({ path: where, message: `少匯出 ${kind}.${id}（說明書的 provides.${kind} 有）` });
     for (const id of names) if (!declared.has(id)) errors.push({ path: where, message: `多匯出 ${kind}.${id}（說明書的 provides.${kind} 沒有）` });
     // 自動群組的提供者是函式（GroupProviderFactory）：不是的話開 App 才會壞（自選股第 5 段獨立查核第 1 輪 10）
-    if (kind === 'groups') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 groups.${id} 要是函式（建立提供者）` });
+    // 圖層的提供者也一樣（LayerFactory，畫線第 3 段）
+    if (kind === 'groups' || kind === 'layers') for (const id of names) if (declared.has(id) && typeof (exported as Record<string, unknown>)[id] !== 'function') errors.push({ path: where, message: `匯出的 ${kind}.${id} 要是函式（建立提供者）` });
   }
   const hasAdapter = manifest.provides.adapter !== undefined && side === 'server';
   if (hasAdapter && moduleExports.adapter === undefined) errors.push({ path: where, message: '少匯出 adapter（說明書有 provides.adapter）' });

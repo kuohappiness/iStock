@@ -2,6 +2,7 @@
 // 模組要用的標準資料型別與純計算（價格、時間、K 棒、二進位）由這裡轉出，模組不直接引用 @istock/model。
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
 import type { IndicatorInfo } from './indicator.ts';
+import type { ChartSurface, LayerHost } from './surface.ts';
 import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
@@ -11,6 +12,7 @@ export * from './display.ts';
 export * from './frame.ts';
 export * from './indicator.ts';
 export * from './indices.ts';
+export * from './surface.ts';
 
 export const SDK_VERSION = 0;
 
@@ -497,6 +499,11 @@ export interface PanelContext<Element = object> {
    * 存在版面裡這個面板的參數，每台裝置各記；版面不認得面板為什麼要固定。
    */
   readonly fixed?: PanelFixed;
+  /**
+   * 把這張圖的圖面交給別的模組畫（畫線第 3 段；說明書的 provides.layers）：K 線圖建好圖面後叫一次，主程式照說明書載入每個圖層提供者，
+   * 每個拿到這個圖面。面板不認得圖層的內容，關掉時叫回傳的 dispose。主程式沒有這個能力時是 undefined。
+   */
+  readonly layers?: (surface: ChartSurface<Element>) => LayerHost;
 }
 
 /**

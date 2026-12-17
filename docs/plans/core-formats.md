@@ -580,6 +580,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `commands` | 指令：`id`、`title`、預設快捷鍵 `keys`（可省略） |
 | `settings` | 設定項：`id`、`type`、`default`、`title`、`scope`（`device` 每台裝置各自，例如版面；`user` 跟著使用者在裝置間同步，例如顏色） |
 | `groups` | 自動群組：模組提供、內容由它自己更新的唯讀自選股群組（例如最近看過）：`id`、`title`；自選股模組只顯示（[自選股的規格](../tasks/watchlist-editing.md)第 5 段）。`runsOn` 要有 `device`，`activation` 要有 `group:<id>`，進入點匯出 `groups` |
+| `layers` | K 線圖面上的圖層（例如畫線）：`id`、`title`。每張 K 線圖打開時，核心叫進入點匯出的 `layers.<id>`（建立提供者的函式），傳進那張圖的圖面（SDK 的 `ChartSurface`：登記圖層、時間與價格換成螢幕座標、資料變了與畫面變了的通知）。`runsOn` 要有 `device`，`activation` 要有 `layer:<id>`（[畫線施工第 3 段](../tasks/drawing.md#第-3-段k-線圖面)） |
 | `themes` | 外觀主題：`id`、`title`、`scheme`（`dark` 或 `light`）、`tokens`（樣式變數 → 值，要給齊所有顏色；能設哪些見 `packages/model/src/theme.ts`）。主題只有資料、沒有程式：只提供主題的模組 `runsOn` 寫 `device`、`entry` 寫空的 `{}`，不用進入點（[第一批第 5 段](../tasks/first-release-batch1.md#第-5-段套用挑好的設計樣式自訂)） |
 | `dataTypes` | 新的資料類型（2.9）：`type`、`v`、欄位說明的連結 |
 | `adapter` | 轉接器的能力宣告（第 3 節） |
@@ -591,6 +592,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `panel:<面板 id>` | 使用者打開這個面板時 |
 | `widget:<小元件 id>` | 打開一個留了這個位置的面板時 |
 | `group:<群組 id>` | 開 App 時（每一組的提供者一開始就建好；`provides.groups` 的每一組都要寫） |
+| `layer:<圖層 id>` | 打開一張 K 線圖時（每張圖各建一個提供者；`provides.layers` 的每一層都要寫） |
 | `indicator:<指標 id>`、`condition:<條件 id>` | 有圖表、掃描或提醒用到它時 |
 | `command:<指令 id>` | 使用者叫這個指令時 |
 | `dataType:<類型>` | 有人要這種資料時 |
