@@ -202,7 +202,8 @@ export type DrawingCommandReject =
 export type DrawingResult =
   /**
    * revision 是整份線的版本（每改一次加 1，和 DrawingChange.revision 同一套）；lineRevision 是這條線的版本；deleted 是做完之後這條是不是在刪除區。
-   * drawing 只在第一次做的時候帶（同一個 opId 重送回的結果沒有：做過的指令只記編號，不記線的內容）。
+   * 同一個 opId 重送時，回的是那條線「現在」的樣子（之後別台改過、刪掉、救回的都算進去，revision 也是現在的）；
+   * drawing 是沒刪的那條線現在的內容，刪掉的與已經清掉的沒有（做過的指令只記編號，不記線的內容）。
    */
   | { ok: true; id: string; revision: number; lineRevision: number; deleted: boolean; drawing?: Drawing }
   | { ok: false; code: DrawingCommandReject; check?: DrawingRejectCode };

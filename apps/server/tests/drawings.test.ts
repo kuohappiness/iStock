@@ -56,15 +56,14 @@ test('每一種線的範例都存得進去、拿得回來：內容一樣，只�
   for (const example of DRAWING_EXAMPLES) assert.deepEqual(byId.get(example.id), { ...example, future: { x: 1 }, revision: 1, updatedAt: NOW });
 });
 
-test('DR-2-1 同一個指令送兩次：伺服器只有一筆、版本只加一次；重送回第一次的結果（不帶線的內容）', async (t) => {
+test('DR-2-1 同一個指令送兩次：伺服器只有一筆、版本只加一次；做過的指令不記線的內容', async (t) => {
   const { db, run, rows, store } = await open(tempDir(t));
   const first = run({ op: 'create', drawing: line('line-0001') }, { opId: 'same-op' });
   assert.equal(first.repeated, false);
   const again = run({ op: 'create', drawing: line('line-0001') }, { opId: 'same-op' });
   assert.equal(again.repeated, true);
   assert.equal(again.change, undefined, '重送的不推');
-  const { drawing: _d, ...withoutContent } = ok(first.result);
-  assert.deepEqual(again.result, withoutContent);
+  assert.deepEqual(again.result, first.result, '重送照那條線現在的樣子回（沒變過就和第一次一樣）');
   assert.deepEqual(rows(), [{ id: 'line-0001', revision: 1, seq: 1, deleted_at: null }]);
   // 改一次、重送那個改的指令：版本只加一次
   const update = { op: 'update', drawing: line('line-0001', { text: '自編改過' }) } as const;
@@ -75,6 +74,22 @@ test('DR-2-1 同一個指令送兩次：伺服器只有一筆、版本只加一�
   // 做過的指令只記編號：找不到線的字
   const ops = (db.prepare("SELECT result FROM watchlist_op WHERE op_id LIKE 'drawing:%'").all() as { result: string }[]).map((r) => r.result).join('\n');
   assert.ok(!ops.includes('自編改過') && !ops.includes('SIM:9101'), ops);
+});
+
+test('R1-1 重送的指令回那條線現在的樣子：之後被刪掉的回刪掉、被改過的回改過的、清掉的不帶內容', async (t) => {
+  const { run, store } = await open(tempDir(t));
+  const created = ok(run({ op: 'create', drawing: line('line-0001') }, { opId: 'op-create' }).result);
+  ok(run({ op: 'update', drawing: line('line-0001', { locked: true }) }).result);
+  const changed = ok(run({ op: 'create', drawing: line('line-0001') }, { opId: 'op-create' }).result);
+  assert.deepEqual([changed.lineRevision, changed.revision, changed.drawing!.locked, changed.deleted], [2, 2, true, false]);
+  ok(run({ op: 'delete', id: 'line-0001' }).result);
+  assert.deepEqual(run({ op: 'create', drawing: line('line-0001') }, { opId: 'op-create' }).result, { ok: true, id: 'line-0001', revision: 3, lineRevision: 3, deleted: true });
+  store.purge(NOW + 31 * DAY);
+  assert.deepEqual(run({ op: 'create', drawing: line('line-0001') }, { opId: 'op-create' }).result, { ok: true, id: 'line-0001', revision: 1, lineRevision: 1, deleted: false });
+  assert.equal(created.revision, 1);
+  // 被拒絕的照原本的拒絕回
+  assert.deepEqual(run({ op: 'restore', id: 'line-0001' }, { opId: 'op-r' }).result, { ok: false, code: 'unknownDrawing' });
+  assert.deepEqual(run({ op: 'restore', id: 'line-0001' }, { opId: 'op-r' }).result, { ok: false, code: 'unknownDrawing' });
 });
 
 test('DR-2-2 同一條兩台先後改：後到的留下；改不同條的兩條都在；刪掉的不能再改、救回之後可以', async (t) => {
@@ -295,8 +310,7 @@ test('DR-2-1、DR-2-2、DR-2-3、DR-2-8 經 WebSocket：重送只做一次；另
   desktop.send({ type: 'drawing.command', opId: 'op-create', command: { op: 'create', drawing: drawn } });
   await waitUntil(() => desktop.messages.filter((m) => m.type === 'drawing.result' && m.opId === 'op-create').length === 2, '重送的結果');
   const again = desktop.messages.filter((m) => m.type === 'drawing.result' && m.opId === 'op-create')[1]!.result;
-  const { drawing: _d, ...withoutContent } = created;
-  assert.deepEqual(again, withoutContent);
+  assert.deepEqual(again, created);
   assert.equal((await list(b.cookie)).revision, 1);
 
   // DR-2-2：兩台同時改同一條（同一刻送出）：後到伺服器的留下，兩台最後看到的一樣

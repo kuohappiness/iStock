@@ -166,7 +166,7 @@ test('backlog：讀不懂的線（之後的版本、不認得的 kind）照樣�
   assert.deepEqual(reopened.store.list('SIM:9101').map((d) => [d.id, d.revision]), [['future-01', 3], ['mine-0001', 0]]);
 });
 
-test('改、刪、救回：改要看得到那一條、不能換商品；救回先顯示；重送的結果不帶內容時線不會閃掉', async () => {
+test('改、刪、救回：改要看得到那一條、不能換商品；救回先顯示；重送的結果照伺服器現在的樣子', async () => {
   const tr = transport();
   tr.deleted = [{ drawing: { ...line('del-00001'), revision: 4 }, deletedAt: T0 }];
   const { store } = await open(tr);
@@ -176,20 +176,19 @@ test('改、刪、救回：改要看得到那一條、不能換商品；救回�
   const op = store.update(line('line-0001', { locked: true }))!;
   assert.equal(tr.sent.at(-1)!.command.op, 'update');
   assert.equal(store.get('line-0001')!.locked, true);
-  // 重送的結果（伺服器做過、沒帶內容）：照自己送的那一份與結果的版本
-  store.result(op, { ok: true, id: 'line-0001', revision: 2, lineRevision: 2, deleted: false } as DrawingResult);
-  assert.equal(store.get('line-0001')!.locked, true);
-  assert.equal(store.get('line-0001')!.revision, 2);
+  // 重送的結果：伺服器回那條線現在的樣子（另一台又改過）
+  store.result(op, { ok: true, id: 'line-0001', revision: 3, lineRevision: 3, deleted: false, drawing: { ...line('line-0001', { hidden: true }), revision: 3 } });
+  assert.deepEqual([store.get('line-0001')!.locked, store.get('line-0001')!.hidden, store.get('line-0001')!.revision], [false, true, 3]);
   const recent = await store.recentlyDeleted();
   const rop = store.restore(recent[0]!)!;
   assert.deepEqual(ids_(store.list('SIM:9101')), ['del-00001', 'line-0001']);
-  store.result(rop, { ok: true, id: 'del-00001', revision: 3, lineRevision: 5, deleted: false, drawing: { ...line('del-00001'), revision: 5 } });
+  store.result(rop, { ok: true, id: 'del-00001', revision: 4, lineRevision: 5, deleted: false, drawing: { ...line('del-00001'), revision: 5 } });
   assert.equal(store.get('del-00001')!.revision, 5);
   const dop = store.remove('del-00001')!;
   assert.deepEqual(ids_(store.list('SIM:9101')), ['line-0001']);
-  store.result(dop, { ok: true, id: 'del-00001', revision: 4, lineRevision: 6, deleted: true });
+  store.result(dop, { ok: true, id: 'del-00001', revision: 5, lineRevision: 6, deleted: true });
   // 晚到的整份（刪除之前拿的）不會把它加回來
-  store.load({ epoch: 'e1', revision: 3, drawings: [{ ...line('line-0001'), revision: 2 }, { ...line('del-00001'), revision: 5 }] });
+  store.load({ epoch: 'e1', revision: 4, drawings: [{ ...line('line-0001'), revision: 3 }, { ...line('del-00001'), revision: 5 }] });
   assert.deepEqual(ids_(store.list('SIM:9101')), ['line-0001']);
   assert.equal(store.remove('nope-0001'), undefined);
 });
@@ -235,4 +234,59 @@ test('推來的變動格式不對的略過', async () => {
   store.applyChange({ revision: 1, drawings: 'x', deleted: [{ id: 1 }] } as unknown as DrawingChange);
   store.result('unknown-op', { ok: true, id: 'x', revision: 1, lineRevision: 1, deleted: false });
   assert.deepEqual(store.list('SIM:9101'), []);
+});
+
+test('R1-1 結果沒收到、重連前別台刪了：重送的結果（伺服器回「刪掉了」）和整份不管誰先到，線都不會回來', async () => {
+  for (const order of ['result-first', 'snapshot-first'] as const) {
+    const tr = transport();
+    const { store } = await open(tr);
+    store.load({ epoch: 'e1', revision: 1, drawings: [] });
+    const op = store.create(line('line-0001'));
+    // 伺服器做好了（revision 2）、結果沒收到就斷線；之後別台刪掉（revision 3）
+    const result: DrawingResult = { ok: true, id: 'line-0001', revision: 3, lineRevision: 2, deleted: true };
+    const snapshot: DrawingsResponse = { epoch: 'e1', revision: 3, drawings: [] };
+    if (order === 'result-first') { store.result(op, result); store.load(snapshot, 1); }
+    else { store.load(snapshot, 1); store.result(op, result); }
+    assert.deepEqual(store.list('SIM:9101'), [], order);
+    assert.equal(store.pendingCount, 0);
+    // 清掉了（不帶內容也不是刪掉）：什麼都不套
+    const op2 = store.create(line('line-0002'));
+    store.result(op2, { ok: true, id: 'line-0002', revision: 1, lineRevision: 1, deleted: false });
+    assert.deepEqual(store.list('SIM:9101'), [], `${order}：清掉的不用自己送的頂著`);
+  }
+});
+
+test('R1-3 沒連上時排了隊：連上之後、connected() 之前畫的也只排隊，送出去的順序和畫的順序一樣', async () => {
+  const tr = transport();
+  tr.online = false;
+  const { store } = await open(tr);
+  store.create(line('first-001'));
+  tr.online = true;
+  store.create(line('second-01'));
+  assert.equal(tr.sent.length, 0, '第二條沒插隊');
+  await store.connected();
+  store.create(line('third-001'));
+  assert.deepEqual(tr.sent.map((m) => 'drawing' in m.command ? m.command.drawing.id : m.command.id), ['first-001', 'second-01', 'third-001']);
+});
+
+test('刪掉的記號存在裝置上：關掉再開，舊的整份照樣不能把刪掉的線加回來；比後來拿的那一份舊的整份不套', async () => {
+  const tr = transport();
+  const persistence = memory();
+  const first = await open(tr, persistence);
+  first.store.load({ epoch: 'e1', revision: 2, drawings: [{ ...line('line-0001'), revision: 1 }] });
+  first.store.applyChange({ revision: 3, drawings: [], deleted: [{ id: 'line-0001', instrument: 'SIM:9101', revision: 2 }] });
+  await settle();
+  const second = await open(tr, persistence);
+  second.store.load({ epoch: 'e1', revision: 2, drawings: [{ ...line('line-0001'), revision: 1 }] });
+  assert.deepEqual(second.store.list('SIM:9101'), []);
+  // 兩次 connected() 交錯：先發的那一次比較慢回來，回來時已經套了後發的那一份，就不套
+  let release: (r: DrawingsResponse) => void = () => {};
+  const slow = new Promise<DrawingsResponse>((resolve) => { release = resolve; });
+  const fetches = [() => slow, async () => ({ epoch: 'e1', revision: 5, drawings: [{ ...line('new-00001'), revision: 1 }] })];
+  tr.fetchAll = () => fetches.shift()!();
+  const a = second.store.connected();
+  await second.store.connected();
+  release({ epoch: 'e1', revision: 4, drawings: [] });
+  await a;
+  assert.deepEqual(ids_(second.store.list('SIM:9101')), ['new-00001']);
 });

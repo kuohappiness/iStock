@@ -1,11 +1,12 @@
 // 使用者畫的線（userdata.sqlite 第 7 版的 drawing 表，docs/tasks/drawing.md 第 2 段、docs/plans/drawing.md 第 7 節）。
 // 只在寫入的背景執行緒裡用（writer-worker.ts）；測試直接呼叫這裡的函式。表格與升級在 userdata-db.ts。
 // - 正本在伺服器。每個指令帶 op_id：收過的照原本的結果回、不再做一次（記在 watchlist_op，加上「drawing:」前綴）；做指令與記 op_id 在同一個交易裡。
-//   做過的指令只記結果的編號，不記線的內容（線的文字是個人的資料）。
+//   做過的指令只記結果的編號，不記線的內容（線的文字是個人的資料）；重送的照那條線現在的樣子回（current）。
 // - 每條線有自己的版本（revision）：改一次加 1，刪除、救回也算；不比版本，後到的算數（同一條兩台同時改，留下後到的；改不同條的互不影響）。
 // - 線的格式用 @istock/model/drawing 的 checkDrawing 檢查；不認得的欄位原樣存著（之後的版本加的欄位，舊伺服器存回去也不會刪掉）。
 //   存著的線本身不再檢查：讀不懂的（例如之後的版本寫的）照樣留著、照樣給裝置，拒收不等於刪除（backlog 技術債，畫線第 1 段留給第 2 段的）。
-// - 上限 💡：每檔 500 條、全部 5,000 條（沒刪的）；刪除區最多 2,000 條（超過時先清掉最早刪的）。被拒絕的指令什麼都不改。
+// - 上限 💡：每檔 500 條、全部 5,000 條（沒刪的）；刪除區最多 10,000 條（一個人 30 天刪不到這麼多；超過時先清掉最早刪的，
+//   擋住一直建了又刪塞滿檔案的裝置）。被拒絕的指令什麼都不改。
 // - 刪除保留 30 天：期間「最近刪除的線」查得到、救得回；超過的在每日整理（purge）時清掉，清之前也已經查不到、救不回。
 // - 線的文字、在哪幾檔畫了線都不寫進 log：這裡不寫 log，丟出的錯誤也不帶線的內容。
 import type { DatabaseSync } from 'node:sqlite';
@@ -14,7 +15,7 @@ import type { Drawing } from '@istock/model/drawing';
 import type { DeletedDrawingsResponse, DrawingChange, DrawingCommand, DrawingCommandReject, DrawingResult, DrawingsResponse, Micros } from '@istock/model';
 import { inTransaction } from './format.ts';
 
-export const DRAWING_STORE_LIMITS = { perInstrument: 500, total: 5000, deleted: 2000 } as const;
+export const DRAWING_STORE_LIMITS = { perInstrument: 500, total: 5000, deleted: 10_000 } as const;
 /** 刪掉的線保留 30 天（系統時鐘）。 */
 export const DRAWING_KEEP_DELETED_MICROS = 30 * 24 * 3600 * 1_000_000;
 
@@ -169,6 +170,23 @@ export function drawingStore(db: DatabaseSync): DrawingStore {
     }
   };
 
+  /**
+   * 重送的指令（同一個 op_id）：成功的照那條線「現在」的樣子回（之後別台改過、刪掉、救回的都算進去），
+   * 裝置才不會用舊的結果把別台刪掉的線加回來（獨立查核第 1 輪 R1-1）。做過的指令照樣只記編號，內容從線的表讀。
+   * 那條線已經清掉了：照原本的結果回、不帶內容（裝置什麼都不套，等整份）。
+   */
+  const current = (stored: DrawingResult): DrawingResult => {
+    if (!stored.ok) return stored;
+    const row = q.row.get(stored.id) as Row | undefined;
+    const body = row && parse(row.body);
+    if (!row || !body) return { ok: true, id: stored.id, revision: stored.revision, lineRevision: stored.lineRevision, deleted: stored.deleted };
+    const revision = Number(row.seq);
+    const lineRevision = Number(row.revision);
+    return row.deleted_at === null
+      ? { ok: true, id: row.id, revision, lineRevision, deleted: false, drawing: body }
+      : { ok: true, id: row.id, revision, lineRevision, deleted: true };
+  };
+
   return {
     list() {
       const drawings: Drawing[] = [];
@@ -192,7 +210,7 @@ export function drawingStore(db: DatabaseSync): DrawingStore {
       const key = opKey(envelope.opId);
       return inTransaction(db, () => {
         const done = q.op.get(key) as { result: string } | undefined;
-        if (done) return { result: JSON.parse(done.result) as DrawingResult, repeated: true };
+        if (done) return { result: current(JSON.parse(done.result) as DrawingResult), repeated: true };
         const command = envelope.command as unknown;
         let applied: DrawingApplied;
         if (typeof command !== 'object' || command === null) {

@@ -1,6 +1,7 @@
 // 裝置上的線（docs/tasks/drawing.md 第 2 段第 6 點、docs/plans/drawing.md 第 7 節）：正本在伺服器，這裡放一份看得到的，並存一份在裝置上。
 // - 開 App 先用裝置上存的（不等網路）；每次連上（connected）先把還沒有結果的指令全部再送，再用 GET /api/drawings 拿全部的線，之後照推來的變動更新。
-// - 自己改的馬上生效（樂觀）：先存進裝置、再送伺服器；沒連上時排隊（存在裝置上，關掉 App 也還在），連上再送。
+// - 自己改的馬上生效（樂觀）：先存進裝置、再送伺服器；沒連上時排隊（存在裝置上，關掉 App 也還在），連上再照順序送
+//   （排隊的還沒送出去之前，新的指令也只排隊，不插隊）。
 //   結果回來之前畫面以自己的為準；被拒絕就換回伺服器上的，並告訴畫面原因（onReject）。伺服器出錯（internal）的留著，下次連上再送。
 // - 新舊照每條線的版本（伺服器每改一次加 1，刪除、救回也算）：推來的、整份裡的比手上的舊就不套。
 //   整份裡沒有、手上有的線：最後改它的整份版本比這份新就留著（拿整份的途中又推來的），不然就是在別台刪掉了。
@@ -85,6 +86,8 @@ export class DrawingStore {
   #loadedUpTo = 0;
   #saving: Promise<void> | undefined;
   #saveAgain = false;
+  /** 有排隊、還沒送出去的（沒連上時改的）：之後的指令也只排隊，連上時照順序送。 */
+  #queued = false;
 
   private constructor(deps: DrawingStoreDeps) { this.#deps = deps; }
 
@@ -185,7 +188,12 @@ export class DrawingStore {
 
   /** 還沒有結果的全部再送一次（照原本的順序、原本的編號）。 */
   resend(): void {
-    for (const p of this.#pending.values()) p.sent = this.#deps.transport.send({ type: 'drawing.command', opId: p.opId, command: p.command });
+    let all = true;
+    for (const p of this.#pending.values()) {
+      p.sent = this.#deps.transport.send({ type: 'drawing.command', opId: p.opId, command: p.command });
+      all &&= p.sent;
+    }
+    this.#queued = !all;
   }
 
   /**
@@ -249,13 +257,8 @@ export class DrawingStore {
     this.#pending.delete(p.opId);
     if (result.ok) {
       if (result.drawing) this.#applyLine(result.drawing, result.revision, touched);
-      else if (result.deleted) { if (instrument !== undefined) this.#applyDeleted({ id: result.id, instrument, revision: result.lineRevision }, result.revision, touched); }
-      else {
-        // 重送的結果不帶線的內容：先用自己送的那一份（版本照結果），之後整份、推播比較新的照樣蓋過去；不讓線閃一下不見
-        const c = p.command;
-        const content = c.op === 'create' || c.op === 'update' ? c.drawing : p.view;
-        if (content) this.#applyLine({ ...content, revision: result.lineRevision }, result.revision, touched);
-      }
+      else if (result.deleted && instrument !== undefined) this.#applyDeleted({ id: result.id, instrument, revision: result.lineRevision }, result.revision, touched);
+      // 沒內容也沒刪：那條線在伺服器上已經清掉了，什麼都不套（不用自己送的那一份頂著：會把別台刪掉的加回來，獨立查核第 1 輪 R1-1）
       this.#revision = Math.max(this.#revision, result.revision);
     } else {
       const reject: DrawingReject = { op: p.command.op, id: this.#pendingId(p), instrument, code: result.code, check: result.check };
@@ -276,7 +279,9 @@ export class DrawingStore {
     this.#pending.set(opId, p);
     // 先存進裝置（排隊的關掉 App 也還在），再送伺服器；沒連上就等 connected() 再送
     this.#changed(new Set([instrument]));
-    p.sent = this.#deps.transport.send({ type: 'drawing.command', opId, command });
+    // 前面還有沒送出去的（沒連上時排的）：只排隊，等 connected() 照順序一起送，不插隊（獨立查核第 1 輪 R1-3）
+    if (!this.#queued) p.sent = this.#deps.transport.send({ type: 'drawing.command', opId, command });
+    this.#queued ||= !p.sent;
     return opId;
   }
 
@@ -368,5 +373,6 @@ export class DrawingStore {
       const view = trackable(p.view) ? p.view : undefined;
       this.#pending.set(p.opId, { opId: p.opId, command: p.command as unknown as DrawingCommand, sent: false, view });
     }
+    this.#queued = this.#pending.size > 0;
   }
 }
