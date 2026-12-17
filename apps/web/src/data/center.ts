@@ -1480,15 +1480,27 @@ export class DataCenter implements DeviceData {
     const task = (async () => {
       const cache = this.bypassCache ? undefined : this.#options.cache;
       const stored = await cache?.get(id).catch(() => undefined);
-      if (stored && stored.tradingDay === today) {
+      // 指數的歷史是伺服器收盤後才往前補的（同一個交易日的晚上就有）：存起來的那一份不直接用，每次打開 App 第一次讀時整份重抓（兩檔各兩千多根）。
+      const isIndex = this.#info.get(id)?.kind === 'index';
+      if (stored && stored.tradingDay === today && !isIndex) {
         const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
         this.#daily.set(id, memory);
         return { memory, origin: 'idb' as const };
       }
       // 沒有、或是之前的交易日存的：從最後一根之後補（沒有就抓 10 年；指數的歷史會往前長，整份重抓）。除權息整份重拿（一檔一年幾筆）。
       const base = stored ?? (this.bypassCache ? undefined : have);
-      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, this.#info.get(id)?.kind === 'index');
-      const [res, actions] = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
+      const { fromDay, keep } = dailyFetchPlan(base?.bars, today, isIndex);
+      let fetched;
+      try {
+        fetched = await Promise.all([api.bars(id, '1d', this.#dayStart(id, fromDay)), api.actions(id)]);
+      } catch (error) {
+        // 指數今天存過的那一份：抓不到時照舊用它（和股票一樣不因為連不上就沒有 K 線）。
+        if (!(stored && stored.tradingDay === today)) throw error;
+        const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
+        this.#daily.set(id, memory);
+        return { memory, origin: 'idb' as const };
+      }
+      const [res, actions] = fetched;
       const merged = [...keep, ...res.bars];
       const memory = { bars: merged, actions: actions.actions, tradingDay: today };
       this.#daily.set(id, memory);
