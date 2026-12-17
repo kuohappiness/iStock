@@ -87,6 +87,7 @@ export async function boot(target: HTMLElement): Promise<void> {
   let unpairing = false;
   const center = new DataCenter({
     cache,
+    deviceId,
     loadIndicator,
     indicators: indicatorList,
     groupModules: [...new Set(groupTypes.map((g) => g.module))],

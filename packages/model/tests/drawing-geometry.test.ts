@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { adjustDailyBars, cumulativeFactors, factorTable, localToMicros, venueSchedule } from '@istock/model';
 import type { Bar, CorporateAction } from '@istock/model';
 import {
-  basisConverter, drawingPricesAt, edgesOf, edgeValueAt, measureOf, placeDrawing, pointAt, shouldDraw, slotView, tradingMinuteAxis, viewValue,
+  basisConverter, checkDrawing, drawingPricesAt, edgesOf, edgeValueAt, measureOf, MIN_POINT_PRICE, placeDrawing, pointAt, shouldDraw, slotView, tradingMinuteAxis, viewValue,
 } from '@istock/model/drawing';
 import type { Drawing, DrawingContext, PlacedDrawing, SlotView } from '@istock/model/drawing';
 
@@ -262,8 +262,40 @@ test('吸附週 K 的最高價：換到日 K 落在那一週最高的那一天�
   const highRaw = Float64Array.from(BARS.map((b) => b.high));
   const line = drawing({ kind: 'hline', basis: 'adjusted', points: [{ t: at(DAYS[2]!, 12), p: 10100, snap: { at: 'high', span: '1w' } }] });
   assert.equal(placeDrawing(line, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 4);
-  const rawLine = drawing({ ...line, basis: 'raw' });
+  // 在原始的週 K 吸的（存的價格就是那一週的最高 105.00）：03-03
+  const rawLine = drawing({ ...line, basis: 'raw', points: [{ ...line.points[0]!, p: 10500 }] });
   assert.equal(placeDrawing(rawLine, view, ctx, 'raw', { high: highRaw })!.anchors[0]!.x, 1, '在原始的週 K 吸的：03-03');
+});
+
+test('backlog 第 1 段 S4：吸在還沒收完的那一根（盤中吸今天的最高，之後又創新高），錨點留在高點等於存的價格的那一根', () => {
+  const ctx = context(venueSchedule('SIM'), []);
+  const starts = minuteStarts([TUE], 5);
+  const view = slotView(ctx.axis, '5m', starts);
+  // 10:00 那一根的高點 105.00 時在日 K 吸了當天最高；之後 11:00 那一根創新高 106.00
+  const high = new Float64Array(starts.length).fill(10000);
+  high[12] = 10500;
+  high[24] = 10600;
+  const line = drawing({ kind: 'hline', points: [{ t: at(TUE, 11, 15), p: 10500, snap: { at: 'high', span: '1d' } }] });
+  assert.equal(placeDrawing(line, view, ctx, 'raw', { high })!.anchors[0]!.x, 12, '留在 105.00 那一根，不搬到新高');
+  // 存的價格對不到任何一根（資料的切法不同、或被修正過）：照當天最高的那一根
+  const off = drawing({ kind: 'hline', points: [{ t: at(TUE, 11, 15), p: 10550, snap: { at: 'high', span: '1d' } }] });
+  assert.equal(placeDrawing(off, view, ctx, 'raw', { high })!.anchors[0]!.x, 24);
+  // 最低一樣
+  const low = new Float64Array(starts.length).fill(10000);
+  low[3] = 9800;
+  low[30] = 9700;
+  const lowLine = drawing({ kind: 'hline', points: [{ t: at(TUE, 11, 15), p: 9800, snap: { at: 'low', span: '1d' } }] });
+  assert.equal(placeDrawing(lowLine, view, ctx, 'raw', { low })!.anchors[0]!.x, 3);
+});
+
+test('backlog 第 1 段 S7：價格軸拉到 0 以下時，圖上的點換成錨點的價格夾在最小的單位（格式要大於 0）', () => {
+  const ctx = context(venueSchedule('SIM'), []);
+  const view = slotView(ctx.axis, '1d', dayStarts(['2026-03-02', '2026-03-03']));
+  assert.equal(pointAt(view, 0, -250, 'raw', ctx)!.p, MIN_POINT_PRICE);
+  assert.equal(pointAt(view, 0, 0, 'raw', ctx)!.p, MIN_POINT_PRICE);
+  assert.equal(pointAt(view, 0, 12345, 'raw', ctx)!.p, 12345);
+  const d = drawing({ kind: 'hline', points: [{ ...pointAt(view, 0, -250, 'raw', ctx)! }] });
+  assert.equal(checkDrawing(d).ok, true);
 });
 
 test('吸附週 K、那一週除息兩次：每一根用它那一段的式子比；原始畫、看還原圖也一樣', () => {

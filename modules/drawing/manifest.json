@@ -3,13 +3,13 @@
   "id": "istock.drawing",
   "name": "畫線",
   "version": "0.1.0",
-  "description": "在 K 線上畫線與標註（趨勢線、水平線、買賣點等）：線存在伺服器，各裝置同步",
+  "description": "在 K 線上畫線與標註（趨勢線、水平線、射線等）：線存在伺服器，各裝置同步",
   "core": ">=0 <1",
   "runsOn": ["device"],
-  "activation": ["dataType:istock.drawing/annotation"],
+  "activation": ["layer:drawing"],
   "provides": {
-    "dataTypes": [
-      { "type": "istock.drawing/annotation", "v": 0, "doc": "docs/plans/core-formats.md#29-模組加的資料類型與預留的圖上標註" }
+    "layers": [
+      { "id": "drawing", "title": "畫線" }
     ]
   },
   "entry": { "device": "src/index.ts" }

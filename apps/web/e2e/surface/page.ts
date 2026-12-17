@@ -126,6 +126,8 @@ const data: DeviceData = {
   barFor: (id, interval, _adjusted, at) => lastBars.get(`${id}|${interval}|${at}`),
   onStale: () => noop,
   onAction: () => noop,
+  actions: async () => [],
+  drawings: () => ({ storageName: undefined, open: false, send: () => false, fetchAll: () => Promise.reject(new Error('測試頁沒有線')), fetchDeleted: () => Promise.reject(new Error('測試頁沒有線')), listen: () => noop }),
   onViewed: () => noop,
   indicator: () => Promise.reject(new Error('測試頁沒有指標')),
   indicators: () => [],

@@ -7,7 +7,7 @@
 // - 預先載入：自選股的某一列停住 💡 100 毫秒（面板自己算）之後叫 preload：先抓日 K，並用 preload 的用途訂閱。
 import { addDays, encodeBars, localParts, localToMicros, MICROS_PER_MINUTE, normalizeNote, NOTE_LIMITS, noteLength, parseInstrumentId, WATCHLIST_STREAM_LIMIT } from '@istock/sdk';
 import type {
-  Bar, Book, ChartInterval, ConnectionState, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
+  Bar, Book, ChartInterval, ConnectionState, DrawingChannel, DrawingChannelEvents, MinuteInterval, CorporateAction, DataOrigin, DeviceData, IndicatorFunction, IndicatorInfo, InstrumentId, LiveMode, SettingsAccess, InstrumentInfo, Micros,
   Purpose, Quote, SeriesResult, ServerMessage, Snapshot, StaleScope, StreamPosition, Trade, TradeTape, TradingDay, Watchlist, WatchlistAccess, WatchlistResult,
   GroupLive, WatchlistAlways, WatchlistChange, WatchlistCommand, WatchlistGroupView, WatchlistViewer,
 } from '@istock/sdk';
@@ -20,6 +20,7 @@ import { PendingDeletes } from './pending-delete.ts';
 import { Coalesced } from './coalesce.ts';
 import { takeReceipts } from './receipts.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
+import { drawingDatabaseName } from './cache-names.ts';
 import type { Cache } from './idb.ts';
 import { buildIndex, search } from '../search.ts';
 import type { SearchIndex } from '../search.ts';
@@ -79,6 +80,8 @@ export interface CenterOptions {
   onIncompatible(): void;
   /** 提供自動群組的模組（說明書有 provides.groups）：它們的同步設定不存在裝置上（規格 3.2，自動群組的內容只在伺服器上）。 */
   groupModules?: readonly string[];
+  /** 這台裝置配對的 id：畫線存在裝置上的資料庫名稱用（cache-names.ts 的 drawingDatabaseName）。沒有時線只放記憶體。 */
+  deviceId?: string | undefined;
 }
 
 /** 從等著的移除拿掉的那幾檔：指令沒做成時放回去。 */
@@ -169,6 +172,9 @@ export class DataCenter implements DeviceData {
   readonly #barListeners = new Map<InstrumentId, Set<(bar: Bar) => void>>();
   readonly #actionListeners = new Map<InstrumentId, Set<() => void>>();
   readonly #watchlistListeners = new Set<() => void>();
+  /** 畫線模組登記的事件（drawings()）。 */
+  readonly #drawingListeners = new Set<DrawingChannelEvents>();
+  #drawingChannel: DrawingChannel | undefined;
   /** 自動群組（自選股第 5 段）：模組提供的唯讀群組；內容變了照自選股變了處理（重訂正在看的、叫 onChange）。 */
   readonly autoGroups = new AutoGroups(() => this.#watchlistChanged());
   /** 看過一檔（停 VIEWED_DWELL_MS 以上）的訂閱者與還在等的計時。 */
@@ -205,7 +211,11 @@ export class DataCenter implements DeviceData {
     this.#connection = new Connection({
       onOpen: () => this.#onOpen(),
       onMessage: (m) => this.#onMessage(m),
-      onClose: () => { this.#setState({ device: 'closed' }); this.#firstOpen?.(false); },
+      onClose: () => {
+        this.#setState({ device: 'closed' });
+        this.#firstOpen?.(false);
+        for (const l of [...this.#drawingListeners]) l.close();
+      },
       onIncompatible: options.onIncompatible,
     }, () => performance.now());
     document.addEventListener('visibilitychange', () => {
@@ -575,6 +585,8 @@ export class DataCenter implements DeviceData {
     this.#syncWatchlistStreams();
     // 跟著人走的設定：沒送出去的再送，再拿一份整份（斷線期間別台改的）
     this.userSettings.resend();
+    // 畫線：和連線能送在同一個同步區段裡告訴它（沒結果的指令先重送，才輪到之後新下的；畫線第 2 段的約定）
+    for (const l of [...this.#drawingListeners]) l.open();
     // 自選股、快照、設定；斷線期間提醒的觸發與改動沒收到：重拿一份提醒（第一批 4d）。開 App 時 start() 等這一份（#firstOpen）。
     this.#opens++;
     const reopened = [...this.#reopenListeners];
@@ -703,6 +715,8 @@ export class DataCenter implements DeviceData {
       case 'alert.result': this.alerts.applyResult(m.opId, m.result); return;
       case 'setting.change': this.userSettings.applyChange(m.change); return;
       case 'setting.result': this.userSettings.result(m.opId, m.result); return;
+      case 'drawing.result': for (const l of [...this.#drawingListeners]) l.result(m.opId, m.result); return;
+      case 'drawing.change': for (const l of [...this.#drawingListeners]) l.change(m.change); return;
       case 'watchlist.result': {
         const done = this.#pendingOps.get(m.opId);
         this.#pendingOps.delete(m.opId);
@@ -1315,6 +1329,28 @@ export class DataCenter implements DeviceData {
     if (!set) { set = new Set(); this.#actionListeners.set(id, set); }
     set.add(fn);
     return () => set.delete(fn);
+  }
+
+  async actions(id: InstrumentId): Promise<readonly CorporateAction[]> {
+    return (await this.#loadDaily(id)).memory.actions;
+  }
+
+  drawings(): DrawingChannel {
+    if (this.#drawingChannel) return this.#drawingChannel;
+    const center = this;
+    const deviceId = this.#options.deviceId;
+    this.#drawingChannel = {
+      storageName: deviceId ? drawingDatabaseName(deviceId) : undefined,
+      get open() { return center.#connection.open; },
+      send: (message) => this.#connection.send(message),
+      fetchAll: () => api.drawings(),
+      fetchDeleted: () => api.deletedDrawings(),
+      listen: (events) => {
+        this.#drawingListeners.add(events);
+        return () => { this.#drawingListeners.delete(events); };
+      },
+    };
+    return this.#drawingChannel;
   }
 
   indicator(id: string): Promise<IndicatorFunction> { return this.#options.loadIndicator(id); }

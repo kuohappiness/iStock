@@ -2,16 +2,20 @@
 // - 開 App 先用裝置上存的（不等網路）；每次連上（connected）先把還沒有結果的指令全部再送，再用 GET /api/drawings 拿全部的線，之後照推來的變動更新。
 // - 自己改的馬上生效（樂觀）：先存進裝置、再送伺服器；沒連上時排隊（存在裝置上，關掉 App 也還在），連上再照順序送
 //   （排隊的還沒送出去之前、或連線斷了還有沒結果的，新的指令也只排隊，不插隊；主程式斷線叫 disconnected()）。
-//   結果回來之前畫面以自己的為準；被拒絕就換回伺服器上的，並告訴畫面原因（onReject）。伺服器出錯（internal）的留著，下次連上再送。
+//   結果回來之前畫面以自己的為準；被拒絕就換回伺服器上的，並告訴畫面原因（onReject）。
+// - 伺服器出錯（internal，單次寫入失敗）：那一筆留著，之後新下的只排隊；等送出去的都有了結果、隔一段時間（retryMs）整批照順序重送
+//   （畫線第 4 段，backlog「internal 之後的順序」）。同一條線之後的指令成功了，前面等著重送的就不送（舊的不蓋掉新的）；
+//   之後的被拒絕了（例如建立失敗、修改就找不到那條線），也留著跟在後面重送，不換回伺服器的。
+// - 給畫面的線是凍結的（Object.freeze）：畫面改不到存檔裡的那一份；要改就複製一份再 update()。
 // - 新舊照每條線的版本（伺服器每改一次加 1，刪除、救回也算）：推來的、整份裡的比手上的舊就不套。
 //   整份裡沒有、手上有的線：最後改它的整份版本比這份新就留著（拿整份的途中又推來的），不然就是在別台刪掉了。
 // - 伺服器換了一份（epoch 換了：從備份還原、重新升級），或同一份的版本倒退：丟掉手上的、照伺服器的（load 回 true，再拿一次）。
 // - 不用線的格式檢查篩：讀不懂的線（之後的版本、不認得的 kind）照樣存著、不刪、不送刪除；畫的時候才篩（第 4 段）。
 //   拒收不等於刪除（backlog 技術債，畫線第 1 段留給第 2 段的那一列）。只有缺了編號、商品或版本、沒辦法追蹤的才不收。
 // - 線的文字、在哪幾檔畫了線是個人的資料：這裡不寫 console，錯誤也不帶線的內容。
-import type { DeletedDrawingsResponse, DeviceMessage, Drawing, DrawingChange, DrawingCommand, DrawingCommandReject, DrawingRejectCode, DrawingResult, DrawingsResponse, InstrumentId } from '@istock/sdk';
+import type { DeletedDrawingsResponse, Drawing, DrawingChange, DrawingCommand, DrawingCommandMessage, DrawingCommandReject, DrawingRejectCode, DrawingResult, DrawingsResponse, InstrumentId } from '@istock/sdk';
 
-export type DrawingCommandMessage = Extract<DeviceMessage, { type: 'drawing.command' }>;
+export type { DrawingCommandMessage } from '@istock/sdk';
 
 /** 和伺服器之間：送指令、拿全部的線、拿最近刪除的線。由主程式接上 WebSocket 與 HTTP（第 4 段）。 */
 export interface DrawingTransport {
@@ -33,7 +37,15 @@ export interface DrawingPersistence {
 
 interface Entry { drawing: Drawing; seq: number }
 interface Tomb { revision: number; seq: number; instrument: InstrumentId }
-interface Pending { opId: string; command: DrawingCommand; sent: boolean; /** 救回的線（畫面先顯示）。 */ view?: Drawing | undefined }
+interface Pending {
+  opId: string;
+  command: DrawingCommand;
+  sent: boolean;
+  /** 救回的線（畫面先顯示）。 */
+  view?: Drawing | undefined;
+  /** 伺服器出錯（或前面同一條線的在等重送）：等重送。 */
+  retry?: boolean;
+}
 
 /** 存在裝置上的樣子（format 1）。 */
 export interface SavedDrawings {
@@ -61,6 +73,15 @@ export interface DrawingStoreDeps {
   now?: () => number;
   /** 產生編號（測試換成固定的）。 */
   newId?: () => string;
+  /** 伺服器出錯（internal）之後隔多久整批重送（毫秒，💡 3 秒）。 */
+  retryMs?: number;
+}
+
+/** 整條線凍結（含錨點、樣式、週期的陣列）：給畫面的那一份改不到存檔。 */
+export function freezeDrawing<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
+  for (const key of Object.keys(value)) freezeDrawing((value as Record<string, unknown>)[key]);
+  return Object.freeze(value);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -69,8 +90,11 @@ const trackable = (value: unknown): value is Drawing =>
   isRecord(value) && typeof value.id === 'string' && typeof value.instrument === 'string' && Number.isSafeInteger(value.revision) && (value.revision as number) >= 0;
 const isSeq = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** 裝置產生的編號：32 個十六進位字（線的編號要 8～64 字，英數、_、-）。 */
-export const newDrawingId = (): string => crypto.randomUUID().replaceAll('-', '');
+/**
+ * 裝置產生的編號：32 個十六進位字（線的編號要 8～64 字，英數、_、-）。用 getRandomValues：randomUUID 只在 https 與 localhost 有，
+ * 用區網的 http 打開時沒有（畫線第 4 段）。
+ */
+export const newDrawingId = (): string => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export class DrawingStore {
   readonly #deps: DrawingStoreDeps;
@@ -92,6 +116,9 @@ export class DrawingStore {
   #saveAgain = false;
   /** 有排隊、還沒送出去的（沒連上時改的）：之後的指令也只排隊，連上時照順序送。 */
   #queued = false;
+  /** 伺服器出錯之後的重送：計時中、時間到了（等送出去的都有結果再送）。 */
+  #retryTimer: ReturnType<typeof setTimeout> | undefined;
+  #retryDue = false;
 
   private constructor(deps: DrawingStoreDeps) { this.#deps = deps; }
 
@@ -145,7 +172,7 @@ export class DrawingStore {
 
   /** 畫一條新的（編號用 newDrawingId）。回傳指令的編號。 */
   create(drawing: Drawing): string {
-    const copy = { ...structuredClone(drawing), revision: 0, updatedAt: this.#now() } as Drawing;
+    const copy = freezeDrawing({ ...structuredClone(drawing), revision: 0, updatedAt: this.#now() } as Drawing);
     return this.#command({ op: 'create', drawing: copy }, copy.instrument);
   }
 
@@ -153,7 +180,7 @@ export class DrawingStore {
   update(drawing: Drawing): string | undefined {
     const current = this.get(drawing.id);
     if (!current || current.instrument !== drawing.instrument) return undefined;
-    const copy = { ...structuredClone(drawing), revision: current.revision, updatedAt: this.#now() } as Drawing;
+    const copy = freezeDrawing({ ...structuredClone(drawing), revision: current.revision, updatedAt: this.#now() } as Drawing);
     return this.#command({ op: 'update', drawing: copy }, copy.instrument);
   }
 
@@ -164,10 +191,14 @@ export class DrawingStore {
     return this.#command({ op: 'delete', id }, instrument);
   }
 
-  /** 救回一條最近刪除的（recentlyDeleted 拿到的那一份，畫面先顯示）。 */
+  /**
+   * 救回一條最近刪除的（recentlyDeleted 拿到的那一份，畫面先顯示）。那一條其實還看得到（別台已經救回、或沒刪成）時什麼都不送、
+   * 回 undefined：不拿刪除時的舊內容蓋掉畫面上的（backlog「救回一條其實還活著的線」）。
+   */
   restore(entry: { drawing: Drawing }): string | undefined {
     if (!trackable(entry.drawing)) return undefined;
-    return this.#command({ op: 'restore', id: entry.drawing.id }, entry.drawing.instrument, structuredClone(entry.drawing));
+    if (this.get(entry.drawing.id)) return undefined;
+    return this.#command({ op: 'restore', id: entry.drawing.id }, entry.drawing.instrument, freezeDrawing(structuredClone(entry.drawing)));
   }
 
   /** 最近 30 天刪掉的線（新刪的在前）：要連得上伺服器。 */
@@ -181,25 +212,38 @@ export class DrawingStore {
     this.#queued = this.#pending.size > 0;
   }
 
-  /** 連上之後：還沒有結果的全部再送（上一條連線送出去的可能沒到，重送的伺服器不做兩次），再拿全部的線。 */
-  async connected(): Promise<void> {
+  /**
+   * 連上之後：還沒有結果的全部再送（上一條連線送出去的可能沒到，重送的伺服器不做兩次），再拿全部的線。
+   * 回傳整份有沒有拿到：拿不到時主程式還連著就隔一段時間叫 refresh() 再拿（畫線第 4 段，backlog「整份那一次失敗」）。
+   */
+  async connected(): Promise<boolean> {
     this.resend();
+    return await this.refresh();
+  }
+
+  /** 再拿一次全部的線（不重送）。回傳有沒有拿到。 */
+  async refresh(): Promise<boolean> {
     const knownBefore = this.#revision;
     let snapshot: DrawingsResponse;
-    try { snapshot = await this.#deps.transport.fetchAll(); } catch { return; /* 連不上：照用手上的 */ }
+    try { snapshot = await this.#deps.transport.fetchAll(); } catch { return false; /* 連不上：照用手上的 */ }
     // 兩次 connected() 交錯：比已經套用過的那一份舊（同一份伺服器、不是倒退）就不套（獨立查核第 2 輪 R2-2）
     if (isRecord(snapshot) && snapshot.epoch === this.#epoch && isSeq(snapshot.revision)
-      && snapshot.revision >= knownBefore && snapshot.revision < this.#snapshotRevision) return;
+      && snapshot.revision >= knownBefore && snapshot.revision < this.#snapshotRevision) return true;
     if (this.load(snapshot, knownBefore)) {
-      try { this.load(await this.#deps.transport.fetchAll()); } catch { /* 下次連上再拿 */ }
+      try { this.load(await this.#deps.transport.fetchAll()); } catch { return false; /* 再試 */ }
     }
+    return true;
   }
 
   /** 還沒有結果的全部再送一次（照原本的順序、原本的編號）。 */
   resend(): void {
+    clearTimeout(this.#retryTimer);
+    this.#retryTimer = undefined;
+    this.#retryDue = false;
     let all = true;
     for (const p of this.#pending.values()) {
       p.sent = this.#deps.transport.send({ type: 'drawing.command', opId: p.opId, command: p.command });
+      if (p.sent) p.retry = false;
       all &&= p.sent;
     }
     this.#queued = !all;
@@ -213,6 +257,7 @@ export class DrawingStore {
     if (!isRecord(snapshot) || !isSeq(snapshot.revision) || !Array.isArray(snapshot.drawings)) return false;
     const touched = new Set<InstrumentId>();
     const replaced = (this.#epoch !== undefined && snapshot.epoch !== this.#epoch) || (knownBefore !== undefined && snapshot.revision < knownBefore);
+    for (const d of snapshot.drawings) freezeDrawing(d);
     if (replaced) {
       for (const entry of this.#lines.values()) touched.add(entry.drawing.instrument);
       this.#lines = new Map();
@@ -226,7 +271,7 @@ export class DrawingStore {
       const tomb = this.#gone.get(d.id);
       if (tomb && tomb.revision >= d.revision) continue; // 拿的途中又被刪掉了
       const mine = this.#lines.get(d.id);
-      if (mine && mine.drawing.revision > d.revision) { next.set(d.id, mine); continue; } // 推來的比整份新
+      if (mine && mine.drawing.revision >= d.revision) { next.set(d.id, mine); continue; } // 推來的比整份新（一樣新的沿用手上的，沒變不算變動）
       next.set(d.id, { drawing: d, seq: snapshot.revision });
     }
     // 整份裡沒有：比整份新、推來的留著；其他的是在別台刪掉了（或伺服器整理時清掉了）
@@ -238,7 +283,7 @@ export class DrawingStore {
     for (const [id, tomb] of this.#gone) if (tomb.seq <= snapshot.revision) this.#gone.delete(id);
     this.#revision = Math.max(this.#revision, snapshot.revision);
     this.#snapshotRevision = replaced ? snapshot.revision : Math.max(this.#snapshotRevision, snapshot.revision);
-    this.#changed(touched);
+    this.#changed(touched, touched.size > 0 || replaced);
     return replaced;
   }
 
@@ -256,15 +301,28 @@ export class DrawingStore {
   result(opId: string | null, result: DrawingResult): void {
     const p = opId === null ? undefined : this.#pending.get(opId);
     if (!p || !isRecord(result)) return;
-    if (!result.ok && result.code === 'internal') {
-      // 伺服器出錯、沒存成：留著，下次連上再送
+    const id = this.#pendingId(p);
+    const waiting = this.#waitingBefore(p, id);
+    if (!result.ok && (result.code === 'internal' || waiting.length)) {
+      // 伺服器出錯、沒存成（或前面同一條線的還在等重送，這一筆的拒絕可能是因為那一筆）：留著，之後新下的只排隊，
+      // 隔一段時間整批照順序重送（backlog「internal 之後的順序」）
       p.sent = false;
+      p.retry = true;
+      this.#queued = true;
+      if (!this.#retryTimer && !this.#retryDue) {
+        const timer = setTimeout(() => { this.#retryTimer = undefined; this.#retryDue = true; this.#retryNow(); }, this.#deps.retryMs ?? 3000);
+        (timer as { unref?: () => void }).unref?.();
+        this.#retryTimer = timer;
+      }
+      this.#retryNow();
       return;
     }
     const touched = new Set<InstrumentId>();
     const instrument = this.#pendingInstrument(p);
     if (instrument !== undefined) touched.add(instrument);
     this.#pending.delete(p.opId);
+    // 同一條線之後的成功了：前面等著重送的那幾筆已經過時，不送（舊的修改不蓋掉新的）
+    if (result.ok) for (const q of waiting) this.#pending.delete(q.opId);
     if (result.ok) {
       if (result.drawing) this.#applyLine(result.drawing, result.revision, touched);
       else if (result.deleted && instrument !== undefined) this.#applyDeleted({ id: result.id, instrument, revision: result.lineRevision }, result.revision, touched);
@@ -276,10 +334,52 @@ export class DrawingStore {
         try { fn(reject); } catch { /* 畫面的錯不影響存檔 */ }
       }
     }
-    this.#changed(touched);
+    this.#changed(touched, true);
+    this.#retryNow();
+  }
+
+  /**
+   * 另一個分頁存的那一份（這個分頁晚拿到存檔的鎖，sync.ts）：那一頁還沒有結果的指令接在這裡的後面（同一個編號的不重複），
+   * 線照版本取新的；再存一次。主程式連著時接著叫 resend()。
+   */
+  adopt(saved: unknown): void {
+    const other = parseSaved(saved);
+    if (!other) { this.#save(); return; }
+    const touched = new Set<InstrumentId>();
+    if (other.epoch === this.#epoch || this.#epoch === undefined) {
+      if (this.#epoch === undefined && other.epoch !== undefined) this.#epoch = other.epoch;
+      for (const e of other.lines) this.#applyLine(e.drawing, e.seq, touched);
+      for (const [id, tomb] of other.gone) this.#applyDeleted({ id, ...tomb }, tomb.seq, touched);
+      this.#revision = Math.max(this.#revision, other.revision);
+    }
+    for (const p of other.pending) {
+      if (this.#pending.has(p.opId)) continue;
+      this.#pending.set(p.opId, p);
+      this.#queued = true;
+      const instrument = this.#pendingInstrument(p);
+      if (instrument !== undefined) touched.add(instrument);
+    }
+    this.#changed(touched, true);
   }
 
   // ---- 內部 ----
+
+  /** p 之前、同一條線、在等重送的。 */
+  #waitingBefore(p: Pending, id: string): Pending[] {
+    const out: Pending[] = [];
+    for (const q of this.#pending.values()) {
+      if (q === p) break;
+      if (q.retry && this.#pendingId(q) === id) out.push(q);
+    }
+    return out;
+  }
+
+  /** 重送的時間到了：送出去的都有結果才整批重送（不然還在路上的那一筆和重送的會交錯）。 */
+  #retryNow(): void {
+    if (!this.#retryDue) return;
+    for (const p of this.#pending.values()) if (p.sent) return;
+    this.resend();
+  }
 
   #now(): number { return this.#deps.now?.() ?? Date.now() * 1000; }
 
@@ -301,7 +401,7 @@ export class DrawingStore {
     if (d.revision <= known) return;
     const before = this.#lines.get(d.id)?.drawing.instrument;
     if (before !== undefined) touched.add(before);
-    this.#lines.set(d.id, { drawing: d, seq });
+    this.#lines.set(d.id, { drawing: freezeDrawing(d), seq });
     this.#gone.delete(d.id);
     touched.add(d.instrument);
   }
@@ -333,9 +433,10 @@ export class DrawingStore {
     return found;
   }
 
-  #changed(instruments: ReadonlySet<InstrumentId>): void {
+  /** persist：要不要存進裝置（預設是有哪一檔變了；推播來的、自己早就有的那一份不寫，backlog「沒變不寫」）。 */
+  #changed(instruments: ReadonlySet<InstrumentId>, persist = instruments.size > 0): void {
     for (const instrument of instruments) this.#views.delete(instrument);
-    this.#save();
+    if (persist) this.#save();
     if (!instruments.size) return;
     for (const fn of this.#listeners) {
       try { fn(instruments); } catch { /* 畫面的錯不影響存檔 */ }
@@ -367,22 +468,35 @@ export class DrawingStore {
 
   /** 讀裝置上存的那一份。 */
   #restore(saved: unknown): void {
-    if (!isRecord(saved) || saved.format !== 1 || !isSeq(saved.revision)) return;
-    this.#revision = saved.revision;
-    if (typeof saved.epoch === 'string') this.#epoch = saved.epoch;
-    for (const e of Array.isArray(saved.lines) ? saved.lines : []) {
-      if (isRecord(e) && trackable(e.drawing) && isSeq(e.seq)) this.#lines.set(e.drawing.id, { drawing: e.drawing, seq: e.seq });
-    }
-    for (const g of Array.isArray(saved.gone) ? saved.gone : []) {
-      if (!Array.isArray(g) || typeof g[0] !== 'string' || !isRecord(g[1])) continue;
-      const t = g[1];
-      if (isSeq(t.revision) && isSeq(t.seq) && typeof t.instrument === 'string') this.#gone.set(g[0], { revision: t.revision, seq: t.seq, instrument: t.instrument });
-    }
-    for (const p of Array.isArray(saved.pending) ? saved.pending : []) {
-      if (!isRecord(p) || typeof p.opId !== 'string' || !isRecord(p.command) || typeof p.command.op !== 'string') continue;
-      const view = trackable(p.view) ? p.view : undefined;
-      this.#pending.set(p.opId, { opId: p.opId, command: p.command as unknown as DrawingCommand, sent: false, view });
-    }
+    const state = parseSaved(saved);
+    if (!state) return;
+    this.#revision = state.revision;
+    if (state.epoch !== undefined) this.#epoch = state.epoch;
+    for (const e of state.lines) this.#lines.set(e.drawing.id, e);
+    for (const [id, tomb] of state.gone) this.#gone.set(id, tomb);
+    for (const p of state.pending) this.#pending.set(p.opId, p);
     this.#queued = this.#pending.size > 0;
   }
+}
+
+/** 讀存檔（自己的或另一個分頁的）：看不懂的部分略過，整份看不懂回 undefined。 */
+function parseSaved(saved: unknown): { epoch: string | undefined; revision: number; lines: Entry[]; gone: [string, Tomb][]; pending: Pending[] } | undefined {
+  if (!isRecord(saved) || saved.format !== 1 || !isSeq(saved.revision)) return undefined;
+  const lines: Entry[] = [];
+  for (const e of Array.isArray(saved.lines) ? saved.lines : []) {
+    if (isRecord(e) && trackable(e.drawing) && isSeq(e.seq)) lines.push({ drawing: freezeDrawing(e.drawing), seq: e.seq });
+  }
+  const gone: [string, Tomb][] = [];
+  for (const g of Array.isArray(saved.gone) ? saved.gone : []) {
+    if (!Array.isArray(g) || typeof g[0] !== 'string' || !isRecord(g[1])) continue;
+    const t = g[1];
+    if (isSeq(t.revision) && isSeq(t.seq) && typeof t.instrument === 'string') gone.push([g[0], { revision: t.revision, seq: t.seq, instrument: t.instrument }]);
+  }
+  const pending: Pending[] = [];
+  for (const p of Array.isArray(saved.pending) ? saved.pending : []) {
+    if (!isRecord(p) || typeof p.opId !== 'string' || !isRecord(p.command) || typeof p.command.op !== 'string') continue;
+    const view = trackable(p.view) ? freezeDrawing(p.view) : undefined;
+    pending.push({ opId: p.opId, command: freezeDrawing(p.command as unknown as DrawingCommand), sent: false, view });
+  }
+  return { epoch: typeof saved.epoch === 'string' ? saved.epoch : undefined, revision: saved.revision, lines, gone, pending };
 }
