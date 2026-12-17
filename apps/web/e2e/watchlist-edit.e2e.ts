@@ -165,18 +165,18 @@ test('WL-1-2 電腦：移除 2 檔，10 秒內按復原，伺服器沒收到、�
   await setHidden(page, false);
 });
 
-test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999、重複的只算一次；按加入後伺服器多 2 檔，不認得的留在輸入框', async () => {
+test('WL-1-4 貼上「A020, A021\\n9999 A020」：認得 2 檔、不認得 9999、重複的只算一次；按新增後伺服器多 2 檔，不認得的留在輸入框', async () => {
   const { page } = desk;
   const input = dwl().locator('.wl-add input');
   await deskEdit(page, dwl());
   await input.fill('A020, A021\n9999 A020');
   assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 2 檔・不認得 9999');
-  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '加入 2 檔');
+  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '新增 2 檔');
   assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006'), '按加入以前不送');
   await input.press('Enter');
   await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A020', 'A021')), '伺服器多 2 檔');
   await until(() => input.inputValue(), (v) => v === '9999', '不認得的留在輸入框');
-  assert.equal(await dwl().locator('.wl-note').textContent(), '已加入 2 檔');
+  assert.equal(await dwl().locator('.wl-note').textContent(), '已新增 2 檔');
   await deskDone(dwl());
 });
 
@@ -186,7 +186,7 @@ test('大盤指數第 1 段：輸入框打畫面上的代號 TAIEX 或代碼後�
   await deskEdit(page, dwl());
   await input.fill('ix0001 TAIEX');
   assert.equal(await dwl().locator('.wl-paste').textContent(), '認得 1 檔');
-  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '加入 1 檔');
+  assert.equal(await dwl().locator('.wl-add button[type=submit]').textContent(), '新增 1 檔');
   await input.fill('');
   await deskDone(dwl());
 });

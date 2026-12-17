@@ -3,7 +3,9 @@
 .wl-tabs { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
 .wl-tabs button[aria-selected="true"] { border-color: var(--accent); }
 .wl-add { display: flex; gap: var(--space-sm); align-items: center; }
-.wl-add input { width: 8em; }
+.wl-add input { flex: 1; min-width: 0; }
+/* 「新增個股」和上面的「新增群組」一樣寬、上下切齊（使用者 2026-12-17） */
+.wl-add > button, .wl-new-group > button { flex: none; min-width: 6.5em; }
 .wl-note { color: var(--warn); font-size: var(--fs-sm); }
 .wl-scroll { flex: 1; min-height: 4em; overflow: auto; outline: none; }
 /* 面板矮、群組多或展開了即時設定時，上面這一塊自己捲動，不被面板裁掉（手機是整頁捲動，不用） */
@@ -73,7 +75,7 @@
 /* ---- 手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉自選股頁，草稿 P04）---- */
 /* 手機整頁捲動（外殼的 .phone-page）：面板本身用 clip 不用 hidden，底部的動作列與復原的提示才黏得住畫面底部（sticky 找的是會捲動的那一層） */
 .wl.wl-phone { position: relative; overflow: clip; }
-/* 群組按鈕列、編輯鈕、加入的輸入框平常不顯示：換群組、編輯都在最上面的群組列（.wl-grow） */
+/* 群組按鈕列、編輯鈕、新增個股那一排平常不顯示：換群組、編輯都在最上面的群組列（.wl-grow） */
 .wl-phone .wl-head { display: none; }
 .wl-phone.editing .wl-head { display: flex; border-bottom-color: var(--line-soft); }
 .wl-phone .wl-bar .wl-tabs { display: none; }
@@ -196,6 +198,19 @@
 .wl-add { flex-wrap: wrap; }
 .wl-add button { white-space: nowrap; }
 .wl-paste { flex-basis: 100%; color: var(--muted); font-size: var(--fs-sm); }
+/* 結果的那一句在輸入那一排下面占一整行；沒有字時不佔位置 */
+.wl-add .wl-note { flex-basis: 100%; }
+/* 空的時候不佔位置，但留在畫面上（role=status：第一次出現的句子螢幕閱讀器才念得到） */
+.wl-add .wl-note:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* 只打一檔時的候選清單：輸入那一排下面，最多看得到約 6 筆、自己捲 */
+.wl-suggest { position: relative; flex-basis: 100%; max-height: calc(6 * 28px); margin: 0; padding: 0; overflow-y: auto; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+.wl-suggest[hidden] { display: none; }
+.wl-suggest li { display: flex; align-items: center; gap: var(--space-md); min-height: 28px; padding: 0 var(--space-md); cursor: pointer; }
+.wl-suggest li[aria-selected="true"] { background: var(--selected-bg); }
+.wl-suggest-code { flex: none; min-width: 4em; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.wl-suggest-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-suggest-tag { flex: none; color: var(--muted); font-size: var(--fs-sm); }
+@media (pointer: coarse) { .wl-suggest li { min-height: 44px; } .wl-suggest { max-height: calc(5 * 44px); } }
 .wl-paste[hidden] { display: none; }
 /* 下面：結果的那一句、復原的提示、手機的動作列；手機整頁捲動時黏在畫面底部 */
 .wl-foot { position: sticky; bottom: 0; z-index: 4; display: flex; flex-direction: column; gap: var(--space-xs); padding: 0 var(--space-md); }
@@ -310,7 +325,7 @@
 .wl-auto-bar[hidden] { display: none; }
 .wl-auto-text { flex: 1; min-width: 0; }
 .wl-auto-copy { min-height: 32px; padding: 0 var(--space-md); color: var(--accent); }
-/* 自動群組沒有勾選、把手、×、加入的輸入框、手機的選取列與動作列（編輯群組時也一樣） */
+/* 自動群組沒有勾選、把手、×、新增個股那一排、手機的選取列與動作列（編輯群組時也一樣） */
 .wl.wl-auto .wl-edit-cell, .wl.wl-auto.editing .wl-edit-cell, .wl.wl-auto .wl-add, .wl-phone.wl-auto.editing .wl-add,
 .wl-phone.wl-auto.editing .wl-select-bar, .wl.wl-auto .wl-actions,
 .wl-phone.wl-auto.editing .wl-phone-table th.wl-edit-cell, .wl-phone.wl-auto.editing .wl-phone-table td.wl-edit-cell { display: none; }
@@ -330,14 +345,21 @@
 .wl:not(.wl-phone) .wl-tabs button.wl-tab-auto { font-style: normal; }
 .wl-plus, .wl-more { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; padding: 0; border: none; background: none; color: var(--muted); }
 .wl-plus:hover, .wl-more:hover, .wl-more[aria-expanded="true"] { color: var(--text); background: var(--control-bg); }
-.wl-plus svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.wl-plus svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.wl-plus[aria-expanded="true"] { color: var(--accent); }
+/* 自動群組不能加：沒有「新增個股」 */
+.wl.wl-auto .wl-plus { display: none; }
 .wl-more svg { width: 16px; height: 16px; fill: currentColor; }
 .wl-more { margin-left: auto; }
-.wl:not(.wl-phone):not(.editing) .wl-edit, .wl:not(.wl-phone):not(.editing) .wl-add { display: none; }
+.wl:not(.wl-phone):not(.editing) .wl-edit, .wl:not(.wl-phone):not(.editing):not(.wl-quick) .wl-add { display: none; }
+.wl:not(.wl-phone).wl-quick:not(.editing) .wl-add { margin: var(--space-sm) var(--space-md); }
+/* 橫式的左欄窄（132 px）：輸入框自己一行，按鈕在下一行 */
+.wl.wl-h.wl-quick:not(.editing) .wl-add input { flex-basis: 100%; }
+.wl.wl-h.wl-quick:not(.editing) .wl-add > button { flex: 1; }
 .wl:not(.wl-phone) .wl-edit { flex: none; padding: 1px var(--space-md); }
 .wl:not(.wl-phone).editing .wl-head > :not(.wl-bar) { margin: var(--space-sm) var(--space-md) 0; }
 .wl:not(.wl-phone).editing .wl-head > :last-child { margin-bottom: var(--space-sm); }
-/* 編輯時群組清單與加入的輸入框最多佔面板四成、自己捲動：清單至少露出一半（第 1 段第二輪查核 R2-S7 的技術債） */
+/* 編輯時群組清單與新增個股那一排最多佔面板四成、自己捲動：清單至少露出一半（第 1 段第二輪查核 R2-S7 的技術債） */
 .wl:not(.wl-phone):not(.wl-h).editing .wl-head { flex: 0 1 auto; max-height: 40%; border-bottom: 1px solid var(--line); }
 /* 編輯時群組管理多到要捲：群組那一行（「＋ ⋯ 完成」）黏在最上面，不跟著捲走（第 3 段第 1 輪查核 M1、M2） */
 .wl:not(.wl-phone).editing .wl-bar { position: sticky; top: 0; z-index: 1; background: var(--panel); }

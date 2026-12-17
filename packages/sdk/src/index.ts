@@ -232,6 +232,11 @@ export interface DeviceData {
   quote(instrument: InstrumentId): Quote | undefined;
   /** 商品清單裡的這一檔（種類、代碼、名稱）；清單還沒拿到或沒有這一檔是 undefined。 */
   info(instrument: InstrumentId): InstrumentBasics | undefined;
+  /**
+   * 打的字比對商品清單（代號開頭、名稱開頭、名稱包含；和外殼的代號搜尋同一套），最多 limit 筆（預設 20）。
+   * 在裝置上算，不問伺服器；清單還沒拿到時回空的。
+   */
+  search(query: string, limit?: number): InstrumentBasics[];
   book(instrument: InstrumentId): Book | undefined;
   tape(instrument: InstrumentId): TradeTape;
   /** 這幾檔的報價、五檔、逐筆有變動時（每個畫面最多一次）叫 listener，帶變動的那幾檔。回傳取消登記的函式。 */

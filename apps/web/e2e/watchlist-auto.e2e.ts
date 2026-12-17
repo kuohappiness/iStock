@@ -134,6 +134,7 @@ test('WL-5-1 自動群組上沒有編輯、勾選、把手；右鍵只剩設提�
   assert.equal(await dwl().locator('tbody .wl-handle').count(), 0, '沒有把手');
   assert.equal(await dwl().locator('tbody .wl-remove').count(), 0, '沒有 ×');
   assert.equal(await dwl().locator('.wl-add').isVisible(), false, '沒有加入的輸入框');
+  assert.equal(await dwl().locator('.wl-plus').isVisible(), false, '沒有「新增個股」');
   await edit.click();
   // Ctrl 點選不選取（不能移除、移到）
   const first = dwl().locator('tbody tr').first();

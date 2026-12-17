@@ -44,6 +44,16 @@ const serverGroup = (p: Page, name: string) => p.evaluate(async (n) => {
   const list = await res.json() as { groups: { name: string; items: string[] }[] };
   return list.groups.find((g) => g.name === n)?.items;
 }, name);
+/** 等到 read() 的結果合 ok。 */
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: string, ms = 15_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (ok(v)) return v;
+    if (Date.now() > deadline) throw new Error(`${ms / 1000} 秒內等不到${what}（現在：${JSON.stringify(v)}）`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
 /** 用滑鼠把 from 那一列拖到 to 那一列的上面。 */
 async function mouseDrag(from: string, to: string): Promise<void> {
   const src = (await wl().locator(`tr[data-instrument="${from}"]`).boundingBox())!;
@@ -95,8 +105,8 @@ test('DL-3-1 1536×864 的自選股和 P07 一樣：K 棒、股名（不帶代�
   assert.equal(await tab.evaluate((t) => getComputedStyle(t, '::after').content), 'none', '不寫檔數');
   assert.equal(await tab.evaluate((t) => getComputedStyle(t).boxShadow), 'none', '選中的不加底線');
   assert.equal(await tab.getAttribute('aria-label') ?? await tab.textContent(), '自選股', '分頁的名字只有群組名稱');
-  assert.ok(await wl().locator('.wl-plus').isVisible() && await wl().locator('.wl-more').isVisible(), '＋、⋯');
-  assert.equal(await wl().locator('.wl-add').isVisible(), false, '平常沒有加入的輸入框（從頂端的搜尋加入）');
+  assert.ok(await wl().locator('.wl-plus').isVisible() && await wl().locator('.wl-more').isVisible(), '新增個股、⋯');
+  assert.equal(await wl().locator('.wl-add').isVisible(), false, '平常沒有新增個股那一排（按「新增個股」才跳出來）');
   assert.equal(await wl().locator('.wl-edit').isVisible(), false, '平常沒有「編輯」');
   assert.equal(await wl().locator('.wl-keys').isVisible(), false, '沒在排序時清單下面沒有那一行（不寫「↑ ↓ 換檔」，草稿 P10）');
 });
@@ -302,8 +312,8 @@ test('橫式那一套：視窗變大變小、進出編輯版面，下面那一�
   }
 });
 
-test('橫式的編輯：「＋」建一個群組、按「完成」離開（第 1 輪查核 M2）', async () => {
-  await wl().locator('.wl-plus').click();
+test('橫式的編輯：建一個群組、按「完成」離開（第 1 輪查核 M2）', async () => {
+  await deskEdit(page, wl());
   const input = wl().locator('.wl-new-group input');
   await input.fill('橫式組');
   await input.press('Enter');
@@ -341,12 +351,119 @@ test('第 3 段技術債：1400×850、兩個群組時按編輯，清單的高�
   }
 });
 
-test('「＋」新增群組：進入編輯、游標在新群組的名稱', async () => {
-  await wl().locator('.wl-plus').click();
-  assert.ok(await wl().evaluate((e) => e.classList.contains('editing')));
-  assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-new-group') !== null), true);
-  await wl().locator('.wl-edit').click();
-  assert.equal(await wl().evaluate((e) => e.classList.contains('editing')), false);
+test('使用者 2026-12-17：「新增個股」跳出一排（不進編輯）；只打一檔列候選、Enter 加進看著的群組、這一排不收；Esc、滾輪、點別處、再點一次都收起來、字清掉', async () => {
+  const quick = wl().locator('.wl-plus');
+  const row = wl().locator('.wl-add');
+  const input = row.locator('input');
+  const open = () => wl().evaluate((e) => e.classList.contains('wl-quick'));
+  assert.equal(await quick.getAttribute('aria-label'), '新增個股');
+  assert.equal(await row.isVisible(), false, '平常沒有那一排');
+  await quick.click();
+  assert.ok(await row.isVisible(), '跳出那一排');
+  assert.equal(await wl().evaluate((e) => e.classList.contains('editing')), false, '不進編輯');
+  assert.equal(await input.getAttribute('placeholder'), '代號(可貼一串)');
+  assert.equal(await row.locator('button[type=submit]').textContent(), '新增個股');
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-add') !== null), true, '游標在框裡');
+  // 只打一檔：列候選；代號完全相同的排第一，已在群組裡的標出來
+  await input.pressSequentially('A02');
+  const options = row.locator('.wl-suggest [role=option]');
+  await options.first().waitFor();
+  assert.ok((await options.count()) >= 2, '列出 A02 開頭的');
+  await input.fill('A001');
+  await until(() => options.first().textContent(), (t) => (t ?? '').startsWith('A001') && (t ?? '').includes('已在群組'), '已在群組的標出來');
+  // 打兩檔就不列候選，改看預覽
+  await input.fill('A020，A021');
+  assert.equal(await row.locator('.wl-suggest').isVisible(), false, '兩檔不列候選');
+  assert.equal(await row.locator('.wl-paste').textContent(), '認得 2 檔');
+  assert.equal(await row.locator('button[type=submit]').textContent(), '新增 2 檔');
+  // 一檔：Enter 加候選選著的那一檔，這一排不收、框清空、游標留著
+  await input.fill('A030');
+  await options.first().waitFor();
+  await input.press('Enter');
+  await until(() => serverGroup(page, '自選股'), (v) => !!v?.includes('SIM:A030'), '伺服器加了 A030');
+  await until(() => row.locator('.wl-note').textContent(), (t) => (t ?? '').startsWith('已新增 A030'), '結果寫在下一行');
+  assert.ok(await open(), '加完不收');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-add') !== null), true, '游標留著');
+  // Esc 收起來、字清掉
+  await input.fill('A04');
+  await input.press('Escape');
+  await input.press('Escape');
+  assert.equal(await open(), false, 'Esc 收（第一下收候選、第二下收整排）');
+  await quick.click();
+  assert.equal(await input.inputValue(), '', '收起來時字清掉');
+  // 滾輪收
+  await wl().locator('.wl-scroll').hover();
+  await page.mouse.wheel(0, 100);
+  await until(open, (v) => v === false, '滾輪收');
+  // 點別處收
+  await quick.click();
+  await wl().locator('tbody tr').first().click();
+  assert.equal(await open(), false, '點別處收');
+  // 再點一次按鈕收
+  await quick.click();
+  await quick.click();
+  assert.equal(await open(), false, '再點一次收');
+  // 拿掉 A030，回到原本的檔數（後面的測試照順序跑）
+  await deskEdit(page, wl());
+  await wl().locator('tr[data-instrument="SIM:A030"] .wl-remove').click();
+  await deskDone(wl());
+  await until(() => serverGroup(page, '自選股'), (v) => !v?.includes('SIM:A030'), '拿掉 A030', 15_000);
+});
+
+test('新增個股那一排：點候選就加、點清單不收；上下鍵選第二筆；用股名也找得到；編輯時兩顆按鈕一樣寬、切齊，按鈕只把游標移過去；空的提示不佔高度；橫式時輸入框有寬度', async () => {
+  const quick = wl().locator('.wl-plus');
+  const row = wl().locator('.wl-add');
+  const input = row.locator('input');
+  const options = row.locator('.wl-suggest [role=option]');
+  const open = () => wl().evaluate((e) => e.classList.contains('wl-quick'));
+  await quick.click();
+  // 沒有提示時：那一排的高度就是輸入框的高度
+  const rowH = (await row.boundingBox())!.height;
+  const inputH = Math.max((await input.boundingBox())!.height, (await row.locator('button[type=submit]').boundingBox())!.height);
+  assert.ok(near(rowH, inputH, 1), `空的提示不佔高度（那一排 ${rowH}、輸入框與按鈕 ${inputH}）`);
+  // 點一下候選：加進去、這一排不收
+  await input.fill('A031');
+  await options.first().click();
+  await until(() => serverGroup(page, '自選股'), (v) => !!v?.includes('SIM:A031'), '點候選加了 A031');
+  assert.ok(await open(), '點清單不收');
+  // 上下鍵：選第二筆
+  await input.fill('A04');
+  await options.first().waitFor();
+  const second = await options.nth(1).getAttribute('data-id');
+  await input.press('ArrowDown');
+  assert.equal(await options.nth(1).getAttribute('aria-selected'), 'true');
+  await input.press('Enter');
+  await until(() => serverGroup(page, '自選股'), (v) => !!v?.includes(second!), `上下鍵選的 ${second}`);
+  // 用股名也找得到
+  await input.fill('模擬四十');
+  await options.first().waitFor();
+  assert.ok((await options.first().textContent())!.includes('模擬四十'), '股名比得到');
+  await input.press('Escape');
+  assert.ok(await open(), '第一下 Esc 只收候選');
+  assert.equal(await row.locator('.wl-suggest').isVisible(), false);
+  await input.press('Escape');
+  assert.equal(await open(), false, '第二下 Esc 收整排');
+  // 編輯時：兩顆按鈕一樣寬、左右切齊；按「新增個股」只把游標移過去
+  await deskEdit(page, wl());
+  const a = (await wl().locator('.wl-new-group > button').boundingBox())!;
+  const b = (await row.locator('button[type=submit]').boundingBox())!;
+  assert.ok(near(a.x, b.x, 1) && near(a.width, b.width, 1), `新增群組 ${a.x}+${a.width}、新增個股 ${b.x}+${b.width}`);
+  await quick.click();
+  assert.equal(await page.evaluate(() => document.activeElement?.closest('.wl-add') !== null), true, '游標在新增個股那一排');
+  assert.equal(await open(), false, '編輯時不另外跳一排');
+  // 拿掉剛加的兩檔
+  for (const id of ['SIM:A031', second!]) await wl().locator(`tr[data-instrument="${id}"] .wl-remove`).click();
+  await deskDone(wl());
+  await until(() => serverGroup(page, '自選股'), (v) => !v?.includes('SIM:A031') && !v?.includes(second!), '拿掉加的兩檔', 15_000);
+  // 橫式：左欄窄，輸入框自己一行、有寬度
+  await deskPref(page, wl(), { arrange: 'h' });
+  await waitArrange(true);
+  await quick.click();
+  assert.ok((await input.boundingBox())!.width >= 100, `橫式的輸入框 ${(await input.boundingBox())!.width} px`);
+  await input.press('Escape');
+  await deskPref(page, wl(), { arrange: 'v' });
+  await waitArrange(false);
 });
 
 test('使用者 2026-12-14：編輯時群組管理每組一行、左欄暫時加寬，完成後還原（不存加寬的寬）；每列 ↑↓ 換位置；復原提示一行', async () => {
