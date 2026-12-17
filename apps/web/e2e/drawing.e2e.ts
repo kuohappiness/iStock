@@ -470,3 +470,250 @@ test('有線的股票打開就載入畫線的程式；台指期不顯示工具�
     assert.deepEqual(phone.errors, []);
   } finally { await phone.close(); }
 });
+
+test('查核第 1 輪：點線選取時手抖一點不改線；按在端點旁邊沒移動不改；連點兩下只差幾點不存（看不到的線）', async () => {
+  const { page, errors, close } = await open(ONE());
+  try {
+    const d = await drawTrend(page, 95, 110);
+    await press(page, 'Escape');
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    const [a, b] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
+    // 按下、抖 2 點、放開：選取，線不改
+    await page.mouse.move(mid.x, mid.y);
+    await page.mouse.down();
+    await page.mouse.move(mid.x + 2, mid.y + 1);
+    await page.mouse.up();
+    assert.equal((await inspect(page)).selected, d.id);
+    // 按在端點旁邊 3 點、抖 1 點、放開：端點不跳
+    await page.mouse.move(box.x + b!.x + 3, box.y + b!.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + b!.x + 4, box.y + b!.y + 2);
+    await page.mouse.up();
+    await nextFrame(page);
+    await page.waitForTimeout(50);
+    assert.deepEqual((await lines(page))[0], d, '沒有送修改');
+    // 拖端點：端點跟著移動的量走，不先跳到游標上
+    await page.mouse.move(box.x + b!.x + 3, box.y + b!.y + 2);
+    await page.mouse.down();
+    await page.keyboard.down('Alt');
+    await page.mouse.move(box.x + b!.x + 3, box.y + b!.y + 32, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.waitForFunction(() => window.D.server.lines()[0]?.revision === 2);
+    const nb = (await inspect(page)).items[0]!.anchors[1]!;
+    assert.ok(Math.abs(nb.x - b!.x) < 0.5 && Math.abs(nb.y - (b!.y + 30)) < 1, `端點移了 30 點：${JSON.stringify([b, nb])}`);
+    // 把端點拖到另一端上面（Alt 不吸附）：停在還看得到的地方（至少 8 點），不存一條看不到的線
+    const na = (await inspect(page)).items[0]!.anchors[0]!;
+    await page.mouse.move(box.x + nb.x, box.y + nb.y);
+    await page.mouse.down();
+    await page.keyboard.down('Alt');
+    await page.mouse.move(box.x + na.x + 1, box.y + na.y, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.waitForFunction(() => window.D.server.lines()[0]?.revision === 3);
+    const ends = (await inspect(page)).items[0]!;
+    assert.ok(ends.visible && Math.hypot(ends.anchors[1]!.x - ends.anchors[0]!.x, ends.anchors[1]!.y - ends.anchors[0]!.y) >= 8, `兩端至少 8 點：${JSON.stringify(ends.anchors)}`);
+    // 連點兩下只差 2 點：不存
+    await pickTool(page, 'trend');
+    const p = await at(page, 60, 'high', -30);
+    await page.keyboard.down('Alt');
+    await page.mouse.click(p.x, p.y);
+    await page.mouse.click(p.x + 2, p.y);
+    await page.keyboard.up('Alt');
+    await page.waitForTimeout(50);
+    assert.equal((await lines(page)).length, 1, '短於 8 點的不存');
+    assert.equal((await inspect(page)).creating, true, '還在等第二下');
+    await press(page, 'Escape');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 1 輪：還原圖上除息前的水平線改固定價格、再改回來，線不動；時間軸標籤寫錨點自己的時間', async () => {
+  const { page, errors, close } = await open(ONE());
+  try {
+    await pickTool(page, 'hline');
+    const h = await at(page, 100, 'high', -30);
+    await page.mouse.click(h.x, h.y);
+    await serverHas(page, 1);
+    const y0 = (await inspect(page)).items[0]!.anchors[0]!.y;
+    const priceY = (p: number) => page.evaluate((pp) => window.D.surfaces.k1!.view()!.yOf(pp)!, p);
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '固定價格' }).click();
+    await page.waitForFunction(() => window.D.server.lines()[0]?.points[0]?.t === undefined);
+    const fixed = (await lines(page))[0]!.points[0]!.p;
+    assert.ok(Math.abs((await priceY(fixed / 100)) - y0) < 1, `固定價格在原本的位置（${fixed}）`);
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '跟著 K 棒' }).click();
+    await page.waitForFunction(() => window.D.server.lines()[0]?.points[0]?.t !== undefined);
+    // 跟著 K 棒（時間在最後一根）：線還在原本的位置
+    await nextFrame(page);
+    const y2 = await page.evaluate(() => { const r = window.D.layers.k1!.inspect(); return r.loaded ? r.items[0]!.anchors[0]?.y : undefined; });
+    assert.ok(y2 !== undefined && Math.abs(y2 - y0) < 1, `跟著 K 棒也在原本的位置：${y2} / ${y0}`);
+    await press(page, 'Escape');
+
+    // 時間軸標籤：5 分 K 吸在某一根的最高價，寫那一根的開始時間
+    await mode(page, '5', '5m');
+    const n = await page.evaluate(() => window.D.surfaces.k1!.data()!.bars.length);
+    const d = await drawTrend(page, n - 40, n - 10);
+    const r = await inspect(page);
+    assert.equal(r.selected, d.id);
+    const want = await page.evaluate(([i, j]) => [Number(i), Number(j)].map((k) => {
+      const b = window.D.surfaces.k1!.data()!.bars[k]!;
+      const m = new Date(b.start / 1000 + 8 * 3600_000);
+      return `${b.tradingDay.slice(5)} ${String(m.getUTCHours()).padStart(2, '0')}:${String(m.getUTCMinutes()).padStart(2, '0')}`;
+    }), [String(n - 40), String(n - 10)]);
+    assert.deepEqual(r.timeLabels, want, '吸附的端點寫那一根的開始');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 1 輪：除權息清單還沒到時，還原圖上不能畫（存的原始價格會錯）；到了就能畫', async () => {
+  const { page, errors, close } = await open(ONE({ actionsDelay: 1500 }));
+  try {
+    await pickTool(page, 'trend');
+    const a = await at(page, 100);
+    const b = await at(page, 110);
+    await page.mouse.click(a.x, a.y);
+    await page.mouse.move(b.x, b.y, { steps: 3 });
+    await page.mouse.click(b.x, b.y);
+    await page.waitForTimeout(50);
+    assert.equal((await lines(page)).length, 0, '清單還沒到：不畫');
+    await page.waitForFunction(() => window.D.actionsAsked() > 0);
+    await page.waitForTimeout(1600);
+    await page.mouse.click(a.x, a.y);
+    await page.mouse.move(b.x, b.y, { steps: 3 });
+    await page.mouse.click(b.x, b.y);
+    await serverHas(page, 1);
+    const p = (await lines(page))[0]!.points[0]!.p;
+    assert.ok(Math.abs(p * 0.9 - a.bar.highUnits) < a.bar.highUnits * 0.01, `存原始價格：${p}`);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 1 輪：上一步把選取中的線藏起來就取消選取；拖到一半換股，另一張圖回原位；週 K 整條拖不到半根，時間都不變', async () => {
+  const { page, errors, close } = await open(TWO);
+  try {
+    const d = await drawTrend(page, 95, 110);
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    // 藏起來、顯示、選取、上一步（又藏起來）：不再選著
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '隱藏' }).click();
+    await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === true);
+    await tools(page).locator('.dr-unhide').click();
+    await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
+    const [a, b] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
+    await page.mouse.click(mid.x, mid.y);
+    assert.equal((await inspect(page)).selected, d.id);
+    await press(page, 'Control+z');
+    await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === true);
+    assert.equal((await inspect(page)).selected, undefined, '藏起來的不再選著');
+    await press(page, 'Delete');
+    await page.waitForTimeout(50);
+    assert.equal((await lines(page)).length, 1, 'Delete 不會刪到看不到的線');
+    await press(page, 'Control+y');
+    await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
+
+    // 拖到一半換股：另一張圖回原位
+    const k2before = (await inspect(page, 'k2')).items[0]!.anchors;
+    const rev = (await lines(page))[0]!.revision;
+    await page.mouse.click(mid.x, mid.y);
+    await page.mouse.move(mid.x, mid.y);
+    await page.mouse.down();
+    await page.mouse.move(mid.x + 40, mid.y + 30, { steps: 5 });
+    assert.notDeepEqual((await inspect(page, 'k2')).items[0]!.anchors, k2before, '拖到一半另一張跟著動');
+    await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9102'));
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9102'; });
+    await page.mouse.up();
+    await nextFrame(page);
+    assert.deepEqual((await inspect(page, 'k2')).items[0]!.anchors, k2before, '換股：另一張回原位');
+    assert.equal((await lines(page))[0]!.revision, rev, '沒有送修改');
+    await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9101'));
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9101' && r.items.length === 1; });
+
+    // 週 K 整條拖不到半根（往右 0.4 根、往下 20 點）：兩端的時間都不變
+    await mode(page, 'w', '1w+adj');
+    const spacing = await page.evaluate(() => window.D.surfaces.k1!.view()!.barSpacing);
+    const [wa, wb] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
+    const wm = { x: box.x + (wa!.x + wb!.x) / 2, y: box.y + (wa!.y + wb!.y) / 2 };
+    await page.mouse.click(wm.x, wm.y);
+    assert.equal((await inspect(page)).selected, d.id);
+    const before = (await lines(page))[0]!;
+    await page.mouse.move(wm.x, wm.y);
+    await page.mouse.down();
+    await page.mouse.move(wm.x + spacing * 0.4, wm.y + 20, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForFunction((r) => window.D.server.lines()[0]!.revision > r, before.revision);
+    const after = (await lines(page))[0]!;
+    assert.deepEqual(after.points.map((p) => p.t), before.points.map((p) => p.t), '兩端的時間都不變');
+    assert.notDeepEqual(after.points.map((p) => p.p), before.points.map((p) => p.p), '價格變了');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、Shift 45 度、貼上的線不帶鎖定、拖到一半 Esc 回原位、台指期按快捷鍵也不開、關掉圖之後重新連線不出錯', async () => {
+  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k3', instrument: 'TAIFEX:9901' }] });
+  try {
+    // Alt＋T：還沒載入也能選工具
+    await holder(page).focus();
+    await page.keyboard.press('Alt+KeyT');
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.tool === 'trend'; });
+    await press(page, 'Escape');
+    const d = await drawTrend(page, 90, 100);
+    // 第二條從第一條的終點附近（偏 4 點）開始：吸到那個端點，存一模一樣的錨點
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    const end = (await inspect(page)).items[0]!.anchors[1]!;
+    await pickTool(page, 'trend');
+    await page.mouse.click(box.x + end.x + 3, box.y + end.y - 3);
+    const far = await at(page, 112, 'low', 40);
+    await page.mouse.move(far.x, far.y, { steps: 3 });
+    await page.keyboard.down('Alt');
+    await page.mouse.click(far.x, far.y);
+    await page.keyboard.up('Alt');
+    await serverHas(page, 2);
+    const second = (await lines(page)).find((x) => x.id !== d.id)!;
+    assert.deepEqual(second.points[0], d.points[1], '吸到另一條的端點');
+    // Shift 45 度：往右下拖，畫面上兩端的橫、縱距離一樣
+    await pickTool(page, 'trend');
+    const s0 = await at(page, 60, 'high', -60);
+    await page.mouse.click(s0.x, s0.y);
+    await page.keyboard.down('Shift');
+    await page.mouse.move(s0.x + 80, s0.y + 70, { steps: 3 });
+    await page.mouse.click(s0.x + 80, s0.y + 70);
+    await page.keyboard.up('Shift');
+    await serverHas(page, 3);
+    const diag = (await inspect(page)).items.at(-1)!.anchors as { x: number; y: number }[];
+    assert.ok(Math.abs(Math.abs(diag[1]!.x - diag[0]!.x) - Math.abs(diag[1]!.y - diag[0]!.y)) < 1.5, `45 度：${JSON.stringify(diag)}`);
+    // 鎖定之後複製貼上：貼出來的不鎖定
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '鎖定' }).click();
+    await page.waitForFunction(() => window.D.server.lines().some((x) => x.locked));
+    await press(page, 'Control+c');
+    await press(page, 'Control+v');
+    await serverHas(page, 4);
+    assert.equal((await lines(page)).filter((x) => x.locked).length, 1, '貼上的不帶鎖定');
+    // 拖到一半按 Esc：回原位、不送
+    const it = (await inspect(page)).items.find((x) => x.id === d.id)!;
+    const [a, b] = it.anchors as { x: number; y: number }[];
+    const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
+    await press(page, 'Escape');
+    await page.mouse.click(mid.x, mid.y);
+    const rev = (await lines(page)).find((x) => x.id === d.id)!.revision;
+    await page.mouse.move(mid.x, mid.y);
+    await page.mouse.down();
+    await page.mouse.move(mid.x + 30, mid.y + 30, { steps: 4 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await nextFrame(page);
+    assert.deepEqual((await inspect(page)).items.find((x) => x.id === d.id)!.anchors, it.anchors, 'Esc：回原位');
+    assert.equal((await lines(page)).find((x) => x.id === d.id)!.revision, rev, '沒有送');
+    // 台指期：按快捷鍵也不開
+    await holder(page, 'k3').focus();
+    await page.keyboard.press('Alt+KeyT');
+    await nextFrame(page);
+    const t = await page.evaluate(() => window.D.layers.k3!.inspect());
+    assert.ok(!t.loaded || t.tool === undefined, '台指期沒有工具');
+    // 關掉這張圖：之後別處改線，這張不再收到（沒有留下監聽）
+    await page.evaluate(() => window.D.dispose('k1'));
+    await page.evaluate(() => window.D.server.setOpen(false));
+    await page.evaluate(() => window.D.server.setOpen(true));
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

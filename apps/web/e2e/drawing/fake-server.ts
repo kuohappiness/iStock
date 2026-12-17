@@ -58,11 +58,13 @@ export function fakeServer(initial: readonly Drawing[]) {
       if (!state.open) return false;
       sent.push(structuredClone(m));
       const result = apply(structuredClone(m));
+      // 刪掉的是哪一檔：送出當下記好（結果晚到時那一條可能已經被救回、不在刪除區；查核第 1 輪必修 2）
+      const instrument = result.ok && result.deleted ? deleted.get(result.id)?.instrument : undefined;
       setTimeout(() => {
         for (const l of [...listeners]) l.result(m.opId, result);
         if (!result.ok) return;
         const change = result.deleted
-          ? { revision: result.revision, drawings: [], deleted: [{ id: result.id, instrument: deleted.get(result.id)!.instrument, revision: result.lineRevision }] }
+          ? { revision: result.revision, drawings: [], deleted: [{ id: result.id, instrument: instrument!, revision: result.lineRevision }] }
           : { revision: result.revision, drawings: [result.drawing!], deleted: [] };
         for (const l of [...listeners]) l.change(change);
       }, 0);

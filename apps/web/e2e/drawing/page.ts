@@ -23,6 +23,8 @@ export interface DrawingPageConfig {
   perf?: boolean;
   /** 除權息清單多一筆日期寫壞的（backlog 第 3 段：要換基準的線丟 RangeError，其他照畫）。 */
   badAction?: boolean;
+  /** 除權息清單晚這麼多毫秒才到（查核第 1 輪必修 5：還沒到時不能在還原圖上畫）。 */
+  actionsDelay?: number;
 }
 
 const config: DrawingPageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as DrawingPageConfig;
@@ -116,6 +118,7 @@ const data: DeviceData = {
   onAction: () => noop,
   actions: async (id) => {
     actionsAsked++;
+    if (config.actionsDelay) await new Promise((resolve) => setTimeout(resolve, config.actionsDelay));
     const list = actionsOf(id);
     return config.badAction ? [...list, { ...list[0]!, tradingDay: 'bad-day' } as CorporateAction] : list;
   },

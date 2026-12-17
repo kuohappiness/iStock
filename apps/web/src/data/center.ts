@@ -20,7 +20,7 @@ import { PendingDeletes } from './pending-delete.ts';
 import { Coalesced } from './coalesce.ts';
 import { takeReceipts } from './receipts.ts';
 import { AutoGroups, isAutoGroupId } from './auto-groups.ts';
-import { drawingDatabaseName } from './idb.ts';
+import { drawingDatabaseName } from './cache-names.ts';
 import type { Cache } from './idb.ts';
 import { buildIndex, search } from '../search.ts';
 import type { SearchIndex } from '../search.ts';
@@ -80,7 +80,7 @@ export interface CenterOptions {
   onIncompatible(): void;
   /** 提供自動群組的模組（說明書有 provides.groups）：它們的同步設定不存在裝置上（規格 3.2，自動群組的內容只在伺服器上）。 */
   groupModules?: readonly string[];
-  /** 這台裝置配對的 id：畫線存在裝置上的資料庫名稱用（idb.ts 的 drawingDatabaseName）。沒有時線只放記憶體。 */
+  /** 這台裝置配對的 id：畫線存在裝置上的資料庫名稱用（cache-names.ts 的 drawingDatabaseName）。沒有時線只放記憶體。 */
   deviceId?: string | undefined;
 }
 

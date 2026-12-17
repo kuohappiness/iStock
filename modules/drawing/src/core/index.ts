@@ -8,7 +8,7 @@
 // - 線的文字、畫了線的代號不寫 console；底層丟錯只記種類（scene.ts 的 reportOnce）。
 // - 手機（layout phone）這一段只畫線、不接手勢（第 6 段做點選刪除）；觸控與筆只在選了工具、或按在選取中的線上時才拿走（其他照圖表：拖是拖圖、長按十字線）。
 import {
-  basisConverter, checkDrawing, formatPct, formatPrice, isFixedPrice, localParts, parseInstrumentId, pointAt, slotView, splitSlot,
+  basisConverter, checkDrawing, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt, slotView, splitSlot,
   tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
@@ -28,8 +28,10 @@ export const SNAP_PX = 8;
 /** 💡 指到線：離線這麼多點以內（端點 6 點）。 */
 const HIT_PX = 5;
 const HANDLE_PX = 6;
-/** 滑鼠按著移動超過這麼多點才算「按住拖過去」（不然是點一下，等第二下）。 */
+/** 滑鼠按著移動超過這麼多點才算「按住拖過去」（不然是點一下，等第二下）；拖線也一樣。 */
 const DRAG_PX = 4;
+/** 除權息清單拿不到時，隔多久才再拿（💡 30 秒）。 */
+const ACTIONS_RETRY_MS = 30_000;
 
 export type ToolKind = 'trend' | 'hline' | 'ray';
 
@@ -66,6 +68,8 @@ export interface Inspection {
   selected: string | undefined;
   creating: boolean;
   items: { id: string; kind: string; anchors: ({ x: number; y: number } | undefined)[]; visible: boolean }[];
+  /** 選取中的那一條在時間軸上的標籤（日期、時間；不是線的文字）。 */
+  timeLabels: string[];
 }
 
 const axes = new Map<string, TradingMinuteAxis>();
@@ -75,7 +79,13 @@ const axisFor = (venue: string): TradingMinuteAxis => {
   return axis;
 };
 
-interface ModelPoint extends DrawingPoint { /** 吸到什麼（游標旁的提示）。 */ label?: string }
+interface ModelPoint extends DrawingPoint {
+  /** 吸到什麼（游標旁的提示）。 */
+  label?: string;
+  /** 在畫面上的位置（CSS 像素，按下的那一刻）。 */
+  sx?: number;
+  sy?: number;
+}
 
 interface Creating {
   kind: ToolKind;
@@ -98,6 +108,10 @@ interface Drag {
   start: { x: number; y: number; slot: number; price: number };
   anchors: { x: number; price: number }[];
   current: Drawing;
+  /** 移動超過 DRAG_PX 才開始拖（點一下選取時手抖一點不改線）。 */
+  moved: boolean;
+  /** 按在端點旁邊時，按下的位置離端點多遠（拖的時候扣掉，端點不會一按就跳到游標上）。 */
+  offset: { x: number; y: number };
 }
 
 const SNAP_TEXT: Record<string, string> = { open: '吸附開盤價', high: '吸附最高價', low: '吸附最低價', close: '吸附收盤價' };
@@ -137,6 +151,10 @@ export function createCore(env: CoreEnv): Core {
   const viewBasis = (): PriceBasis => (data?.adjusted ? 'adjusted' : 'raw');
   const needsActions = (d: Drawing) => !isFixedPrice(d) && (d.basis !== 'raw' || viewBasis() !== 'raw');
   const actionsReady = () => actions !== undefined && actions.instrument === instrument;
+  /** 看的是還原圖、除權息清單還沒到：不能換算，這時不能畫、不能拖（存的原始價格會錯；查核第 1 輪必修 5）。 */
+  const blocked = () => viewBasis() !== 'raw' && !actionsReady();
+  /** 除權息清單拿不到：隔一段時間才再拿（不每次跳動都拿）。 */
+  let actionsFailedAt = -Infinity;
 
   const buildPlacement = (): Placement | undefined => {
     if (!data || !data.bars.length || disabled()) return undefined;
@@ -207,7 +225,7 @@ export function createCore(env: CoreEnv): Core {
   };
 
   const loadActions = () => {
-    if (!instrument || actionsWanted === instrument) return;
+    if (!instrument || actionsWanted === instrument || performance.now() - actionsFailedAt < ACTIONS_RETRY_MS) return;
     const id = instrument;
     actionsWanted = id;
     offAction?.();
@@ -218,13 +236,18 @@ export function createCore(env: CoreEnv): Core {
       place0 = buildPlacement();
       replaceAll();
       surface.requestDraw();
-    }, () => { if (actionsWanted === id) actionsWanted = undefined; /* 下次資料變了再拿 */ });
+    }, () => {
+      // 下次資料變了再拿，但至少隔 ACTIONS_RETRY_MS
+      if (actionsWanted === id) { actionsWanted = undefined; actionsFailedAt = performance.now(); }
+    });
   };
 
   const offStore = store.onChange((changed) => {
     if (!instrument || !changed.has(instrument)) return;
     replaceAll();
-    if (selected && !store.get(selected)) select(undefined);
+    // 選取中的那一條被刪掉、藏起來（上一步、別台）：取消選取，Delete 才不會刪到看不到的線
+    const sel = selected ? store.get(selected) : undefined;
+    if (selected && (!sel || sel.hidden)) select(undefined);
     renderBar(); // 鎖定、改固定價格之後按鈕跟著換（另一台改的也是）
     surface.requestDraw();
   });
@@ -235,7 +258,7 @@ export function createCore(env: CoreEnv): Core {
   /** 游標（CSS 像素）→ 要存的錨點；吸附開高低收與其他線的端點（Alt 不吸），Shift 照前一點畫水平或 45 度。 */
   const pointFrom = (x: number, y: number, flags: { shift: boolean; alt: boolean }, from?: { x: number; y: number }, exclude?: string): (ModelPoint & { sx: number; sy: number }) | undefined => {
     const view = surface.view();
-    if (!view || !place0 || !data) return undefined;
+    if (!view || !place0 || !data || blocked()) return undefined;
     let sx = x;
     let sy = y;
     if (flags.shift && from) {
@@ -394,7 +417,13 @@ export function createCore(env: CoreEnv): Core {
   const dragTo = (x: number, y: number, flags: { shift: boolean; alt: boolean }) => {
     const g = drag;
     const view = surface.view();
-    if (!g || !view || !place0 || !instrument) return;
+    if (!g || !view || !place0 || !instrument || blocked()) return;
+    if (!g.moved) {
+      if (Math.hypot(x - g.start.x, y - g.start.y) <= DRAG_PX) return;
+      g.moved = true;
+    }
+    x -= g.offset.x;
+    y -= g.offset.y;
     const S = scaleOf();
     const d0 = g.original;
     let next: Drawing;
@@ -402,7 +431,8 @@ export function createCore(env: CoreEnv): Core {
       const slot = view.slotAt(x);
       const price = view.priceAt(y);
       if (price === undefined) return;
-      const dSlot = slot - g.start.slot;
+      // 整條一起移整數根（每個錨點在自己那一根裡的位置不變；沒移到別根就保留時間，查核第 1 輪建議）
+      const dSlot = Math.round(slot - g.start.slot);
       const dPrice = price - g.start.price;
       const points = d0.points.map((p, j) => movePoint(p, g.anchors[j]!, dSlot, dPrice, S));
       if (points.some((p) => !p)) return;
@@ -413,6 +443,8 @@ export function createCore(env: CoreEnv): Core {
       const from = other && Number.isFinite(other.x) ? { x: view.xOf(other.x), y: view.yOf(other.price) ?? 0 } : undefined;
       const pt = pointFrom(x, y, flags, from, d0.id);
       if (!pt) return;
+      // 拖到和另一端疊在一起（短於 MIN_DRAW_PX）：不收，存了會一直看不到（查核第 1 輪必修 7）
+      if (from && Math.hypot(pt.sx - from.x, pt.sy - from.y) < MIN_DRAW_PX) return;
       const original = d0.points[j]!;
       const a = g.anchors[j]!;
       // 沒離開原本那根 K 棒：保留原本的時間（DR-4-6）；價格沒變也保留吸附
@@ -433,7 +465,7 @@ export function createCore(env: CoreEnv): Core {
     const fixed = p.t === undefined;
     if (fixed) return { p: Math.max((a.price + dPrice) * S, 1) };
     const x = a.x + dSlot;
-    const keepTime = splitSlot(x).index === splitSlot(a.x).index;
+    const keepTime = dSlot === 0;
     try {
       const moved = pointAt(place0.slots, x, Math.max((a.price + dPrice) * S, 1), place0.viewBasis, place0.ctx);
       if (!moved) return undefined;
@@ -454,7 +486,7 @@ export function createCore(env: CoreEnv): Core {
     const g = drag;
     drag = undefined;
     if (!g || !instrument) return;
-    if (keep && JSON.stringify(g.current) !== JSON.stringify(g.original)) commit([{ id: g.id, before: g.original, after: g.current }]);
+    if (keep && g.moved && JSON.stringify(g.current) !== JSON.stringify(g.original)) commit([{ id: g.id, before: g.original, after: g.current }]);
     setDraft(instrument, g.id, undefined);
     replaceOne(g.id);
     surface.requestDraw();
@@ -496,16 +528,22 @@ export function createCore(env: CoreEnv): Core {
     bar.replaceChildren(...buttons);
   };
 
+  /** 固定價格 ↔ 跟著 K 棒：線留在這張圖上現在的位置（還原圖上除息前的線不跳；查核第 1 輪必修 4）。 */
   const toggleFixed = () => {
-    edit((d) => {
-      const p = d.points[0]!;
-      if (p.t === undefined) {
-        // 改成跟著 K 棒：時間放在最後一根（之後的除權息跟著移動）
-        const last = data?.bars.at(-1);
-        return last ? { ...d, points: [{ t: last.start, p: p.p }] } : d;
-      }
-      return { ...d, points: [{ p: p.p }] };
-    });
+    const item = selected ? items.get(selected) : undefined;
+    if (!item || !place0 || !data?.bars.length || blocked()) return;
+    const units = Math.max(item.anchors[0]!.price * scaleOf(), 1);
+    let point: DrawingPoint | undefined;
+    if (item.drawing.points[0]!.t === undefined) {
+      // 改成跟著 K 棒：時間放在最後一根（之後的除權息跟著移動），價格換回那一刻的原始價格
+      try {
+        const at = pointAt(place0.slots, data.bars.length - 1, units, place0.viewBasis, place0.ctx);
+        point = at ? { t: at.t, p: at.p } : undefined;
+      } catch (error) { reportOnce('fixed', error); }
+    } else {
+      point = { p: Math.round(units) };
+    }
+    if (point) edit((d) => ({ ...d, points: [point] }));
   };
 
   const removeSelected = (): boolean => {
@@ -679,14 +717,16 @@ export function createCore(env: CoreEnv): Core {
     const color = palette.bg ?? 'transparent';
     const background = colorOf(sel.drawing.style.color);
     const price = sel.anchors.map((a) => ({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data!.priceDecimals), color, background }));
-    const time = sel.anchors.filter((a) => Number.isFinite(a.x)).map((a) => ({ at: a.x, text: timeText(a.x), color, background }));
+    const time = sel.anchors.flatMap((a, j) => (Number.isFinite(a.x) ? [{ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color, background }] : []));
     labels = { key, price, time };
     return labels;
   };
-  const timeText = (x: number): string => {
+  /** 時間軸標籤：錨點自己的時間；吸附的錨點寫它落在的那一根的開始（5 分 K 09:00 那根寫 09:00；查核第 1 輪必修 6）。 */
+  const timeText = (x: number, point: DrawingPoint | undefined): string => {
     if (!place0 || !data) return '';
     try {
-      const t = place0.slots.timeOf(Math.round(x));
+      const bar = data.bars[splitSlot(x).index];
+      const t = point?.t !== undefined && !point.snap ? point.t : bar?.start ?? place0.slots.timeOf(Math.round(x));
       const { day, microsOfDay } = localParts(t, parseInstrumentId(data.instrument).venue);
       if (!/m$/.test(data.interval) || data.interval === '1mo') return day;
       const m = Math.floor(microsOfDay / 60e6);
@@ -698,12 +738,13 @@ export function createCore(env: CoreEnv): Core {
   const core: Core = {
     dataChanged(next: SurfaceData, change: SurfaceChange) {
       const prevInstrument = instrument;
+      // 拖到一半換股、資料整段換掉（記的第幾根不對了）：先放掉，用原本的代號收掉拖到一半的那一條（另一張圖才回原位）
+      if (drag && (next.instrument !== prevInstrument || change.kind === 'all')) endDrag(false);
       data = next;
       if (next.instrument !== prevInstrument) {
         instrument = next.instrument;
         try { venue = parseInstrumentId(next.instrument).venue; } catch { venue = ''; }
         creating = undefined;
-        if (drag) endDrag(false);
         selected = undefined;
         hover = undefined;
         offDraft?.();
@@ -789,10 +830,14 @@ export function createCore(env: CoreEnv): Core {
       const view = surface.view();
       const price = view?.priceAt(p.y);
       if (!view || price === undefined) return true;
+      const handle = typeof hit.part === 'number' ? item.anchors[hit.part] : undefined;
+      const hy = handle ? view.yOf(handle.price) : undefined;
       drag = {
         id: hit.id, part: hit.part, original: d, current: d,
         start: { x: p.x, y: p.y, slot: view.slotAt(p.x), price },
         anchors: item.anchors.map((a) => ({ ...a })),
+        moved: false,
+        offset: handle && Number.isFinite(handle.x) && hy !== undefined ? { x: p.x - view.xOf(handle.x), y: p.y - hy } : { x: 0, y: 0 },
       };
       return true;
     },
@@ -822,7 +867,10 @@ export function createCore(env: CoreEnv): Core {
       // 按住拖過去，或第二下放開：終點就是這裡（和起點同一個位置的不算）
       const first = c.points[0]!;
       const end = c.cursor;
-      if (!end || (end.t === first.t && end.p === first.p)) { c.moved = false; c.second = false; surface.requestDraw(); return; }
+      // 和起點同一點、或在畫面上短於 MIN_DRAW_PX（存了會一直看不到；查核第 1 輪必修 7）：不算，等下一下
+      const near = end && first.sx !== undefined && first.sy !== undefined && end.sx !== undefined && end.sy !== undefined
+        && Math.hypot(end.sx - first.sx, end.sy - first.sy) < MIN_DRAW_PX;
+      if (!end || near || (end.t === first.t && end.p === first.p)) { c.moved = false; c.second = false; surface.requestDraw(); return; }
       c.points = [first, end];
       finishCreating();
     },
@@ -892,7 +940,7 @@ export function createCore(env: CoreEnv): Core {
     inspect() {
       const view = surface.view();
       return {
-        instrument, tool, selected, creating: creating !== undefined,
+        instrument, tool, selected, creating: creating !== undefined, timeLabels: axisLabels().time.map((l) => l.text),
         items: order.map((item) => ({
           id: item.drawing.id,
           kind: item.drawing.kind,

@@ -167,3 +167,22 @@ test('backlog 兩個分頁：拿不到存檔的鎖的那一頁先只放記憶體
   a.close();
   b.close();
 });
+
+test('整份一直拿不到：每次隔的時間加倍，到上限就不再加', async () => {
+  const doubling = channel();
+  doubling.fail = 100;
+  const a = await sharedStore(asChannel(doubling), { locks: undefined, refreshMs: 100 });
+  doubling.connect();
+  await settle(800);
+  a.close();
+  // 0、100、300、700 毫秒（隔 100、200、400，下一次 1,500）；不加倍的話是 8 次。前後都留 100 毫秒，慢的機器也不會錯
+  assert.equal(doubling.fetches, 4, `加倍：${doubling.fetches}`);
+  const capped = channel();
+  capped.fail = 100;
+  const b = await sharedStore(asChannel(capped), { locks: undefined, refreshMs: 100, refreshMaxMs: 200 });
+  capped.connect();
+  await settle(800);
+  b.close();
+  // 0、100、300、500、700 毫秒（隔 100、200、200、200，下一次 900）
+  assert.equal(capped.fetches, 5, `上限：${capped.fetches}`);
+});

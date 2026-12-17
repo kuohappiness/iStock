@@ -20,8 +20,9 @@ export interface SyncOptions {
   openDatabase?: (name: string) => Promise<DrawingDatabase>;
   /** Web Locks（測試換成假的；沒有時照一個分頁做）。 */
   locks?: LockManager | undefined;
-  /** 整份拿不到時第一次隔多久再拿（毫秒）。 */
+  /** 整份拿不到時第一次隔多久再拿（毫秒）；之後每次加倍，最多 refreshMaxMs。 */
   refreshMs?: number;
+  refreshMaxMs?: number;
   /** 伺服器出錯之後隔多久重送（毫秒，給 store）。 */
   retryMs?: number;
 }
@@ -88,7 +89,7 @@ async function openShared(channel: DrawingChannel, options: SyncOptions): Promis
       if (gen !== generation || !channel.open) return;
       void store.refresh().then((again) => afterFetch(again, gen));
     }, wait);
-    wait = Math.min(wait * 2, REFRESH_MAX_MS);
+    wait = Math.min(wait * 2, options.refreshMaxMs ?? REFRESH_MAX_MS);
   };
   const connect = () => {
     generation++;
