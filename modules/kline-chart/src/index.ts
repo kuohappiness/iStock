@@ -18,11 +18,13 @@
 // - 兩張 K 線比較（電腦版第 5 段）：同一頁的電腦版 K 線都登記在 sync.ts；標題列的連結圖示打開時同步縮放、拖動日期、十字線、週期，
 //   用時間對齊（同步中每張放大家的時間合起來那一串，自己沒有的時間是空的一格）。股名點了換股（pick.ts），挑了就固定看那一檔
 //   （PanelContext.fixed，存在版面裡）。
+// - 圖面（畫線第 3 段，surface.ts）：別的模組（說明書的 provides.layers，例如畫線）在 K 線那一格登記一層，和 K 棒同一格畫；
+//   這裡只交出資料（setData）、同步的空格（logicals）與按鍵，不認得任何一層的內容。沒有層時圖和以前一樣。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf } from '@istock/sdk';
-import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SwitchInput } from '@istock/sdk';
+import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { chartDate, infoText, tickLabel, volumeValue } from './info.ts';
@@ -32,6 +34,7 @@ import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
 import { createSyncGroup } from './sync.ts';
 import type { SyncMember } from './sync.ts';
+import { createSurface } from './surface.ts';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
 
@@ -577,12 +580,13 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   // 快捷鍵：焦點在這個面板裡、不在輸入框，也沒按 Ctrl、⌘、Alt。
   root.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+    if (e.defaultPrevented || e.isComposing) return;
     // 換股清單開著、焦點在清單裡：按鍵給清單（不換週期，查核 R1-S8）
     if (e.target instanceof Element && e.target.closest('.kl-pick')) return;
-    if (e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
-    if (e.key === 'Escape' && !dotsMenu.hidden) { closeDots(); dotsButton.focus(); return; }
-    if (e.key === 'Escape' && !linesBox.hidden) {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (plain && e.key === 'Escape' && !more.hidden) { closeMore(); moreButton.focus(); return; }
+    if (plain && e.key === 'Escape' && !dotsMenu.hidden) { closeDots(); dotsButton.focus(); return; }
+    if (plain && e.key === 'Escape' && !linesBox.hidden) {
       // 打到一半的根數不存：換回原本的值再移開焦點（值沒變就不會觸發 change）
       const typing = document.activeElement;
       if (typing instanceof HTMLInputElement && typing.classList.contains('kl-line-param')) typing.value = typing.defaultValue;
@@ -593,6 +597,9 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     const target = e.target as HTMLElement | null;
     // 打字用的才算輸入框：勾了「均線」之後焦點在勾選框上，快捷鍵照樣要有用
     if (target && (target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'))) return;
+    // 圖層先拿（畫線的 Delete、Esc、Ctrl＋Z）；用掉了就不當成換週期的快捷鍵
+    if (surface.keyDown(e)) { e.preventDefault(); return; }
+    if (!plain) return;
     const next = modeForKey(e.key, chosen);
     if (!next) return;
     e.preventDefault();
@@ -801,6 +808,37 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   // 圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線；電腦版和手機一樣（第 4 段第 4 點）
   candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
   const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent, time: (start, id) => slotTime(start, id) });
+  // 圖面（畫線第 3 段）：一層拿走這一下時收掉十字線（同步中別張的也收）與手機長按那一塊
+  const surface = createSurface(chart, candles, root, holder, phone ? 'phone' : 'desktop', {
+    claimed: () => {
+      stopHold();
+      held = false;
+      chart.clearCrosshairPosition();
+      press?.hide();
+      if (member) syncGroup.crosshairMoved(member, undefined);
+      setPointed(undefined, undefined);
+    },
+    logicals: () => {
+      // 同步的空格（第 5 段）：圖上的格子是自己的時間與對齊用的時間合起來（圖表照全部的序列排），自己第 i 根在第幾格
+      const id = current;
+      const p = axisDrawn;
+      if (!id || !p || !shown.startsWith(`${id}|`)) return undefined;
+      const own = ownTimes(id);
+      const all = [...new Set([...own, ...p])].sort((a, b) => a - b);
+      if (all.length === own.length) return undefined;
+      const at = new Map(all.map((t, i) => [t, i]));
+      return own.map((t) => at.get(t)!);
+    },
+  });
+  /** 交給圖面的資料（畫好的那一檔、那個週期）。 */
+  const surfaceData = (id: InstrumentId): SurfaceData => {
+    const m = modeFromKey(shown.split('|')[1]) ?? chosen;
+    return { instrument: id, interval: m.interval, adjusted: m.adjusted, priceDecimals: decimals, bars };
+  };
+  const toSurface = (change: SurfaceChange) => {
+    const id = current;
+    surface.setData(id && shown.startsWith(`${id}|`) ? surfaceData(id) : undefined, change);
+  };
   let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];
@@ -889,6 +927,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (same) return;
     axisDrawn = p;
     axis?.setData(p ? p.map((t): LineData<Time> => ({ time: t as UTCTimestamp, value: 0 })) : []);
+    surface.logicalsChanged();
   };
 
   const label = () => {
@@ -1159,6 +1198,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       drawAxis();
       drawVolume(id);
     });
+    toSurface({ kind: 'all' });
     status.textContent = '';
     label();
     // 排著重畫時 setPad 沒重寫看到的日期（查核 R4-S4）
@@ -1204,6 +1244,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       volume.update(toVolume(updated, id), historical);
     };
     if (existing) draw(); else quietly(draw);
+    toSurface({ kind: 'tail', from: i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1 });
     if (!existing) grew();
     tags.update();
     status.textContent = '';
@@ -1240,6 +1281,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         candles.setData([]);
         drawAxis();
         volume.setData([]);
+        toSurface({ kind: 'all' });
         warm = [];
         void drawAll();
         label();
@@ -1274,6 +1316,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       drawAxis();
       drawVolume(id);
     });
+    toSurface({ kind: 'all' });
     chart.timeScale().applyOptions({ timeVisible: want.interval.endsWith('m') && want.interval !== '1mo', secondsVisible: false });
     label();
     context.perf.chartSet(id, want.interval, want.adjusted, result.origin);
@@ -1380,6 +1423,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     syncGroup.join(member);
   }
   refreshHead();
+  // 別的模組的圖層（說明書的 provides.layers）：主程式照說明書載入，交給它這張圖的圖面
+  const layerHost: LayerHost | undefined = context.layers?.(surface.surface);
 
   return {
     setInstrument(id) {
@@ -1400,6 +1445,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void load(afterPaint());
     },
     dispose() {
+      layerHost?.dispose();
+      surface.dispose();
       if (member) syncGroup.leave(member);
       member = undefined;
       picker?.dispose();
