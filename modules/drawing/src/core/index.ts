@@ -1474,12 +1474,17 @@ export function createCore(env: CoreEnv): Core {
     deleteAll() {
       if (!instrument) return;
       // 鎖住的不刪（和 Delete 一樣）
-      const list = store.list(instrument).filter((d) => !d.locked);
-      commit(list.map((d) => ({ id: d.id, before: d, after: undefined })));
-      select(undefined);
-      // 刪完底部出現「已刪除 N 條　復原」10 秒（畫線第 7 段：iPad 沒接鍵盤時沒有 Ctrl＋Z；電腦一樣，也還能按 Ctrl＋Z）
-      if (list.length) touchUi.offerUndo(`已刪除 ${list.length} 條`);
-      else hint.notice('鎖住的線不刪');
+      const live = () => store.list(instrument!).filter((d) => !d.locked);
+      const n = live().length;
+      if (!n) return hint.notice('鎖住的線不刪');
+      // 先問一次（使用者 2026-12-18 選）：底部「刪除 N 條線？　確定」10 秒；換股、改線、復原都會收掉這條，不會刪到別檔
+      touchUi.offer(`刪除 ${n} 條線？`, '確定', () => {
+        const list = live();
+        commit(list.map((d) => ({ id: d.id, before: d, after: undefined })));
+        select(undefined);
+        // 刪完再出現「已刪除 N 條　復原」10 秒（iPad 沒接鍵盤時沒有 Ctrl＋Z）
+        touchUi.offer(`已刪除 ${list.length} 條`);
+      });
     },
     setHideAll(on) { setHideAll(on); },
     setSnap(on) {

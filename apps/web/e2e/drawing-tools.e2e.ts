@@ -275,24 +275,39 @@ test('浮動小工具列：改顏色、粗細、線型、延伸、只在某些�
     await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const a = window.D.layers.k1!.inspect(); return a.loaded && !a.hideAll; });
 
-    // 刪除全部：底部出現「已刪除 2 條　復原」（畫線第 7 段的保護）；按「復原」全部回來
+    // 刪除全部：先問「刪除 2 條線？　確定」，按確定才刪（畫線第 7 段，使用者 2026-12-18 選先問一次）；刪完出現「已刪除 2 條　復原」
     const undoBar = page.locator('.surface-panel[data-key="k1"] .dr-undo');
+    const deleteAll = async () => {
+      await clickExtra(page, '.dr-delete-all');
+      await undoBar.waitFor({ state: 'visible' });
+      assert.match(await undoBar.innerText(), /刪除 2 條線？/);
+      assert.equal((await lines(page)).length, 2, '還沒按確定就不刪');
+      await undoBar.locator('button', { hasText: '確定' }).click();
+      await serverHas(page, 0);
+    };
     await clickExtra(page, '.dr-delete-all');
-    await serverHas(page, 0);
+    await undoBar.waitFor({ state: 'visible' });
+    await pickTool(page, 'hline');
+    assert.equal(await undoBar.isVisible(), true, '選工具不收掉');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => !document.querySelector('.surface-panel[data-key="k1"] .dr-undo')?.checkVisibility());
+    assert.equal((await lines(page)).length, 2, '沒按確定、做了別的一步：沒刪，問的那條收掉');
+    await page.keyboard.press('Control+y'); // 剛剛 Ctrl＋Z 復原的是「解鎖全部」，重做回來
+    await page.waitForFunction(() => window.D.server.lines().every((d) => !d.locked));
+    await deleteAll();
     await undoBar.waitFor({ state: 'visible' });
     assert.match(await undoBar.innerText(), /已刪除 2 條/);
     await undoBar.locator('button', { hasText: '復原' }).click();
     await serverHas(page, 2);
     assert.equal(await undoBar.isVisible(), false, '按了復原就收起來');
     // 再刪一次：按工具列不拿走焦點，直接按 Ctrl＋Z 也復原（不先點圖）
-    await clickExtra(page, '.dr-delete-all');
-    await serverHas(page, 0);
+    await deleteAll();
     await page.keyboard.press('Control+z');
     await serverHas(page, 2);
     // 按了 Ctrl＋Z（或做了新的一步）：「復原」收掉，不會再復原到更早的一步（第 7 段查核必修 2）
     assert.equal(await undoBar.isVisible(), false, '上一步之後復原條收掉');
-    await clickExtra(page, '.dr-delete-all');
-    await serverHas(page, 0);
+    await deleteAll();
     await undoBar.waitFor({ state: 'visible' });
     await pickTool(page, 'hline');
     await page.mouse.click((await at(page, 30, 'close', 0)).x, (await at(page, 30, 'close', 0)).y);
