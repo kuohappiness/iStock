@@ -2,7 +2,7 @@
 // - iPad 用手指或筆畫（沒接鍵盤）：選了工具時 K 線上緣出現「取消」「完成」兩顆 44 點高的按鈕（取消＝Esc：先丟畫到一半的、再放掉工具；
 //   完成＝結束畫線、放掉工具，連點兩下鎖住的工具也結束；畫到一半、點還不夠的不存，終點要點下去才算）。滑鼠畫的不出現（電腦有鍵盤）。
 // - 手機：點一下線選取，K 線下緣出現「隱藏」「刪除」；按了之後底部「已刪除 1 條　復原」（💡 10 秒，和到價提醒的刪除一樣），
-//   復原就是這一檔的上一步。電腦與 iPad 的「刪除全部」刪完也出現同一條（畫線第 7 段，iPad 沒接鍵盤時沒有 Ctrl＋Z）。手機不能畫、不能拖（免得和左右滑換股、長按十字線、拖分隔改高度搶手勢）。
+//   復原就是這一檔的上一步。電腦與 iPad 的「刪除全部」用同一條先問「刪除 N 條線？　確定」，刪完再出現「復原」（畫線第 7 段，使用者 2026-12-18 選先問一次）。手機不能畫、不能拖（免得和左右滑換股、長按十字線、拖分隔改高度搶手勢）。
 // 只用 DOM（按鈕），不碰畫布；線的文字不放進按鈕、提示。選取的小工具列（電腦、iPad）在 core/index.ts（第 5 段搬去 bar.ts）。
 
 /** 💡 刪除、隱藏之後「復原」留多久（毫秒；和到價提醒的刪除一樣 10 秒）。 */
@@ -31,8 +31,8 @@ export interface TouchUi {
   render(view: TouchView): void;
   /** 換股、關掉圖：收掉「復原」（上一步是每一檔各自的）。 */
   clearUndo(): void;
-  /** 底部出現「text　復原」10 秒（手機刪線；電腦與 iPad 的「刪除全部」也用，畫線第 7 段）。 */
-  offerUndo(text: string): void;
+  /** 底部出現「text　label」10 秒，按 label 做 run（預設「復原」上一步；「刪除全部」先問也用這條，畫線第 7 段）。 */
+  offer(text: string, label?: string, run?: () => void): void;
   dispose(): void;
 }
 
@@ -61,8 +61,8 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   const phone = document.createElement('div');
   phone.className = 'dr-phone-bar';
   phone.hidden = true;
-  const hide = button('dr-phone-hide', '隱藏', () => { if (act.hide()) offerUndo('已隱藏 1 條'); });
-  const remove = button('dr-phone-del', '刪除', () => { if (act.remove()) offerUndo('已刪除 1 條'); });
+  const hide = button('dr-phone-hide', '隱藏', () => { if (act.hide()) offer('已隱藏 1 條'); });
+  const remove = button('dr-phone-del', '刪除', () => { if (act.remove()) offer('已刪除 1 條'); });
   phone.append(hide, remove);
 
   // 復原
@@ -71,7 +71,8 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   undoBar.hidden = true;
   undoBar.setAttribute('role', 'status');
   const undoText = document.createElement('span');
-  const undo = button('dr-undo-btn', '復原', () => { clearUndo(); act.undo(); });
+  let run = act.undo;
+  const undo = button('dr-undo-btn', '', () => { const f = run; clearUndo(); f(); });
   undoBar.append(undoText, undo);
 
   overlay.append(pen, phone, undoBar);
@@ -82,9 +83,11 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
     timer = undefined;
     undoBar.hidden = true;
   };
-  const offerUndo = (text: string) => {
+  const offer = (text: string, label = '復原', then = act.undo) => {
     clearTimeout(timer);
     undoText.textContent = text;
+    undo.textContent = label;
+    run = then;
     undoBar.hidden = false;
     timer = setTimeout(clearUndo, UNDO_MS);
   };
@@ -97,7 +100,7 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
       // 選了另一條：復原留著（還是這一檔的上一步），排到「隱藏／刪除」上面（style.css）
     },
     clearUndo,
-    offerUndo,
+    offer,
     dispose() {
       clearUndo();
       pen.remove();
