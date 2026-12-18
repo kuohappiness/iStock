@@ -26,9 +26,9 @@
 
 ## 開始工作前
 
-- 先讀 `docs/roadmap.md` 的〈現在在哪裡〉；其他文件看任務需要，照〈文件分工〉找。
+- 先讀 `docs/roadmap.md` 的〈現在在哪裡〉，開工改檔、取決定編號前跑 `node tools/in-flight.mjs` 看開著的 PR 改到哪些檔、用了哪些編號；受影響的那段等那邊合併或談定再做，其餘照做（[docs/workflow.md〈開工前先看〉](docs/workflow.md#開工前先看)）。其他文件看任務需要，照〈文件分工〉找。
 - 新的 clone 先跑一次 `git config core.hooksPath .githooks`，提交前的檢查才會跑（雲端開場會自動設）。
-- 開工改檔、取決定編號前，跑 `node tools/in-flight.mjs`，看開著的 PR 改到哪些檔、用了哪些編號，也看正在跑的討論串；受影響的那段等那邊合併或談定再做，其餘照做（做法見 [docs/workflow.md〈開工前先看〉](docs/workflow.md#開工前先看)）。
+- 接手別人開的 PR（例如另一家 AI 額度用完）：先跑 `node tools/in-flight.mjs`、讀那個 PR 的說明（交接單）接著做；停下前更新交接單的「下一步」；接手的不合併，留給使用者（[D-015](docs/decisions/D-015.md)）。
 - 判斷這件工作在使用者的電腦還是雲端做，分法見 [docs/agents/quality.md〈本機或雲端〉](docs/agents/quality.md#本機或雲端)。
 - 先載入對應的 skill：設計討論用 `discuss`、寫決定用 `decision`、寫或審程式用 `code-quality`。
 
@@ -55,6 +55,15 @@
 - AI 能測的由 AI 測；請使用者測之前，先說明 AI 為什麼測不了。
 - 測試或功能要延後時，照 [docs/agents/quality.md〈測試分兩類〉](docs/agents/quality.md#測試分兩類) 記進 backlog 的技術債表，不能只是沒做。
 - 所有改動都開分支、走 PR，不直接推 `main`。只改文件的 PR 打開 GitHub 的自動合併，檢查的最後一關（`gate`）綠燈就由 GitHub 合併；有程式、設定、hook、workflow 或 skill 的 PR，合併前先問使用者。
+
+## Review guidelines
+
+給在 GitHub 上審 PR 的 AI（Codex 讀這個英文標題）；審查意見用繁體中文寫（[D-015](docs/decisions/D-015.md)）。
+
+- 只讀、只留言，不推 commit、不改 PR 說明；PR 說明是交接單，照它的「請審查者看什麼」審。
+- 最優先（P0）：這次的改動、commit 訊息或 PR 文字裡出現〈底線〉列的個人資訊、伺服器位址、金鑰、密碼、憑證檔、真實行情資料，或把它們印進 log 與畫面。
+- P1：[高風險範圍](docs/agents/quality.md#高風險範圍)的改動沒有測試擋住改壞；放寬或繞過提交前檢查、CI、hook、`.github/` 的權限；把一個人的行情送給別人；下單少了逐筆確認。
+- 其餘（畫面、命名、文件用字）不標，交給 CI 與作者。
 
 ## 改這份檔案
 
