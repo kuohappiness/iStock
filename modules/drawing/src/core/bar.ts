@@ -77,11 +77,11 @@ const icon = (d: string, extra?: (svg: SVGSVGElement) => void) => {
   return svg;
 };
 
-/** 按這裡不讓圖表收到（不拖圖、不出十字線）；按鈕不拿走焦點，按完 Esc、Delete、Ctrl＋Z 照常給圖（獨立查核必修 3）。 */
+/** 按這裡不讓圖表收到（不拖圖、不出十字線）；按鈕不拿走焦點，滑鼠按完 Esc、Delete、Ctrl＋Z 照常給圖（獨立查核必修 3）；用鍵盤按的焦點留在小工具列。 */
 export const keepChartFocus = (el: HTMLElement, chart: Element | null) => {
   for (const type of ['pointerdown', 'touchstart', 'dblclick', 'wheel'] as const) el.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
   el.addEventListener('mousedown', (e) => { e.stopPropagation(); e.preventDefault(); });
-  el.addEventListener('click', () => { (chart as HTMLElement | null)?.focus?.({ preventScroll: true }); }, true);
+  el.addEventListener('click', (e) => { if (e.detail > 0) (chart as HTMLElement | null)?.focus?.({ preventScroll: true }); }, true);
 };
 
 export function createBar(host: Element, actions: BarActions): Bar {

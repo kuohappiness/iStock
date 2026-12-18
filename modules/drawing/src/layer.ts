@@ -125,7 +125,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
   // 按工具列不拿走焦點：刪除全部之後直接按 Ctrl＋Z 就能復原
   tools.addEventListener('mousedown', (e) => e.preventDefault());
-  tools.addEventListener('click', () => { (surface.overlay.parentElement as HTMLElement | null)?.focus({ preventScroll: true }); }, true);
+  tools.addEventListener('click', (e) => { if (e.detail > 0) (surface.overlay.parentElement as HTMLElement | null)?.focus({ preventScroll: true }); }, true);
   surface.overlay.append(tools);
 
   const showState = (state: CoreState) => {

@@ -407,5 +407,20 @@ test('獨立查核第 1 輪：打字中點圖的別處照存、Shift 拖量不�
     await pickTool(page, 'trend');
     assert.equal((await inspect(page)).hideAll, false, '選工具時隱藏全部關掉');
     assert.match((await inspect(page)).hint, /顯示出來/);
+    // 先選好工具（連續畫）再隱藏全部、照樣畫：畫好之前先顯示出來
+    await panel(page).locator('.dr-hide-all').click();
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll && r.tool === 'trend'; });
+    const before = (await lines(page)).length;
+    await click(page, await at(page, 60, 'high'));
+    await click(page, await at(page, 80, 'high'));
+    await serverHas(page, before + 1);
+    assert.equal((await inspect(page)).hideAll, false, '畫了一條：隱藏全部關掉');
+    // 選著一條時打開隱藏全部：取消選取，Delete 刪不到看不到的線
+    assert.ok((await inspect(page)).selected);
+    await panel(page).locator('.dr-hide-all').click();
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll && r.selected === undefined; });
+    await page.keyboard.press('Delete');
+    await nextFrame(page);
+    assert.equal((await lines(page)).length, before + 1, 'Delete 沒刪到');
   } finally { await close(); }
 });

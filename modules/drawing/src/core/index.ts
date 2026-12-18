@@ -456,6 +456,8 @@ export function createCore(env: CoreEnv): Core {
   // ── 做一步（存、送伺服器、記上一步）────────────────────────────────
   const commit = (changes: Step['changes']) => {
     if (!instrument) return;
+    // 隱藏全部時新畫、貼上、釘住的：先把這一檔的線顯示出來（不然畫了看不到、還被選著；查核第 2 輪必修 1）
+    if (changes.some((c) => !c.before)) showForEditing();
     const done: Step['changes'] = [];
     store.batch(() => {
       for (const c of changes) {
@@ -1377,9 +1379,10 @@ export function createCore(env: CoreEnv): Core {
     deleteAll() {
       if (!instrument) return;
       // 鎖住的不刪（和 Delete 一樣）
-      commit(store.list(instrument).filter((d) => !d.locked).map((d) => ({ id: d.id, before: d, after: undefined })));
+      const list = store.list(instrument).filter((d) => !d.locked);
+      commit(list.map((d) => ({ id: d.id, before: d, after: undefined })));
       select(undefined);
-      hint.notice('這一檔沒鎖的線都刪掉了（Ctrl＋Z 可以復原）');
+      hint.notice(list.length ? '這一檔沒鎖的線都刪掉了（Ctrl＋Z 可以復原）' : '鎖住的線不刪');
     },
     setHideAll(on) { setHideAll(on); },
     setSnap(on) {
