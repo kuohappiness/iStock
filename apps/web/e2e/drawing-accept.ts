@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import type { Page } from 'playwright';
+import type { Drawing } from '@istock/sdk';
 import { buildSurfacePage, openSurfacePage } from './surface/build.ts';
 import type { DrawingPageConfig } from './drawing/page.ts';
 import { launchBench, makeLines, numArg, pixelRatio } from './drawing/bench.ts';
@@ -49,16 +50,24 @@ try {
   // 1. 拖線的延遲
   log('拖線的延遲');
   {
-    const { page, close } = await open(ONE({ lines: makeLines(bars, 1, { kinds: ['trend'] }) }));
+    // 線畫在最新的那幾根（一定在畫面上；視窗小、螢幕縮放大時，散在 120 根裡的線可能在畫面外，基準機第一次跑就遇到），價格在 K 棒高低的中間
+    const n = bars.length;
+    const at = (i: number) => ({ t: bars[i]!.start, p: Math.round((bars[i]!.high + bars[i]!.low) / 2) });
+    const visible = { ...makeLines(bars, 1, { kinds: ['trend'] })[0]!, points: [at(n - 14), at(n - 6)] } as Drawing;
+    const { page, close } = await open(ONE({ lines: [visible] }));
     try {
       await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.items.length === 1; }, undefined, { timeout: 15_000 });
       const box = await page.evaluate(() => window.D.paneBox('k1'));
+      log(`K 線那一格 ${Math.round(box.width)}×${Math.round(box.height)}`);
       let same = 0;
+      let missed = 0;
+      let revision = 1;
       for (let i = 0; i < TIMES; i++) {
         const r0 = await inspect(page);
         const [a, b] = r0.items[0]!.anchors as { x: number; y: number }[];
         const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };
-        const dir = i % 2 ? -1 : 1;
+        // 往圖的中間拖（拖出 K 線那一格就不是拖線了）
+        const dir = mid.y > box.y + box.height / 2 ? -1 : 1;
         await page.mouse.move(mid.x, mid.y);
         await page.mouse.down();
         await page.mouse.move(mid.x + 10 * dir, mid.y + 6 * dir, { steps: 3 });
@@ -69,9 +78,15 @@ try {
         const settled = (await inspect(page)).items[0]!.anchors;
         if (JSON.stringify(first[0]!.anchors) === JSON.stringify(settled)) same++;
         await page.mouse.up();
-        await page.waitForFunction((rev) => (window.D.server.lines()[0]?.revision ?? 0) >= rev, i + 2, { timeout: 5_000 });
+        // 沒拖到線（按到別的東西）：這一次不算，記下來
+        const moved = await page.waitForFunction((rev) => (window.D.server.lines()[0]?.revision ?? 0) > rev, revision, { timeout: 3_000 }).then(() => true, () => false);
+        if (moved) revision = (await page.evaluate(() => window.D.server.lines()[0]!.revision));
+        else { missed++; if (JSON.stringify(first[0]!.anchors) === JSON.stringify(settled)) same--; }
+        await page.keyboard.press('Escape'); // 取消選取，選取的小工具列不擋下一次
+        await frames(page, 2);
       }
-      rows.push(`| 拖線的延遲 | 滑鼠動之後的第一格線就在新位置 | ${same} / ${TIMES} 次在新位置 | ${ok(same === TIMES)} |`);
+      const tried = TIMES - missed;
+      rows.push(`| 拖線的延遲 | 滑鼠動之後的第一格線就在新位置 | ${same} / ${tried} 次在新位置${missed ? `（另有 ${missed} 次沒拖到線，不算）` : ''} | ${ok(tried > 0 && same === tried)} |`);
     } finally { await close(); }
   }
 

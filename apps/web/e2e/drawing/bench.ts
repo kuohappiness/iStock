@@ -28,8 +28,8 @@ export async function launchBench(): Promise<Bench> {
   const browser = await chromium.launch({
     ...(channel ? { channel } : {}),
     headless: !headed,
-    // 有視窗時用螢幕真的縮放；螢幕開 150% 縮放時，常見的 1920×1080 只剩 1280×720（扣掉工作列），視窗開 1200×670 才放得下（內容比雲端的 1100×760 矮一點）
-    args: headed ? ['--window-size=1200,670', '--window-position=0,0'] : ['--force-device-scale-factor=1.5'],
+    // 有視窗時用螢幕真的縮放、視窗放到最大（螢幕縮放 200% 時 1920×1080 只剩 960×540，固定的視窗大小放不下；基準機第一次跑遇到）
+    args: headed ? ['--start-maximized'] : ['--force-device-scale-factor=1.5'],
   });
   const context: BrowserContextOptions = headed ? { viewport: null } : {};
   return { browser, context, label: `${channel ?? 'Playwright 的 Chromium'}、${headed ? '有視窗（螢幕的縮放）' : '無頭、裝成 150% 縮放'}` };
