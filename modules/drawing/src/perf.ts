@@ -20,3 +20,24 @@ export const drawPerf = {
     this.frame = { at, ms, lines };
   },
 };
+
+/**
+ * 同步花多久（畫線第 7 段，設計 1.2「同一個私人網路，另一台裝置 ≤ 1 秒出現」）：產品裡一直記，只記毫秒數，不記線、不記代號。
+ * - received：別台改的線推到這台時，「伺服器的時鐘（行情時鐘，連線的 ping 推算）− 伺服器存好的時間（updatedAt）」。
+ * - acked：這台送出指令到伺服器回覆的來回時間（送出那一段一定比它短）。
+ * 兩台的數字相加就是「這台畫好到另一台出現」的上限。各留這一頁打開以來最近 50 筆，寫進 localStorage 的 MODULE_PERF_NAME
+ * （主程式的效能紀錄頁列出 istock.perf.module. 開頭的鍵；重新整理就重來，不讀回舊的）。
+ */
+export const MODULE_PERF_NAME = 'istock.perf.module.drawing';
+export const syncPerf = {
+  received: [] as number[],
+  acked: [] as number[],
+  add(kind: 'received' | 'acked', ms: number): void {
+    const list = this[kind];
+    list.push(Math.round(ms));
+    if (list.length > 50) list.shift();
+    try {
+      localStorage.setItem(MODULE_PERF_NAME, JSON.stringify({ title: '畫線同步（毫秒）', rows: [{ label: '別台改的線推到這台', ms: this.received }, { label: '這台送出到伺服器回覆', ms: this.acked }] }));
+    } catch { /* 存不了就算了 */ }
+  },
+};

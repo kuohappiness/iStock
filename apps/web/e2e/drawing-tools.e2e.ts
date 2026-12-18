@@ -275,11 +275,18 @@ test('浮動小工具列：改顏色、粗細、線型、延伸、只在某些�
     await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const a = window.D.layers.k1!.inspect(); return a.loaded && !a.hideAll; });
 
-    // 刪除全部：上一步全部回來
+    // 刪除全部：底部出現「已刪除 2 條　復原」（畫線第 7 段，使用者選的保護）；按「復原」全部回來
+    const undoBar = page.locator('.surface-panel[data-key="k1"] .dr-undo');
     await clickExtra(page, '.dr-delete-all');
     await serverHas(page, 0);
-    assert.match((await inspect(page)).hint, /刪掉了/);
-    // 按工具列不拿走焦點：直接按 Ctrl＋Z 就復原（不先點圖）
+    await undoBar.waitFor({ state: 'visible' });
+    assert.match(await undoBar.innerText(), /已刪除 2 條/);
+    await undoBar.locator('button', { hasText: '復原' }).click();
+    await serverHas(page, 2);
+    assert.equal(await undoBar.isVisible(), false, '按了復原就收起來');
+    // 再刪一次：按工具列不拿走焦點，直接按 Ctrl＋Z 也復原（不先點圖）
+    await clickExtra(page, '.dr-delete-all');
+    await serverHas(page, 0);
     await page.keyboard.press('Control+z');
     await serverHas(page, 2);
   } finally { await close(); }

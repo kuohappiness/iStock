@@ -77,10 +77,29 @@ export interface DrawingStoreDeps {
   retryMs?: number;
 }
 
-/** 整條線凍結（含錨點、樣式、週期的陣列）：給畫面的那一份改不到存檔。 */
+/**
+ * 短的字串共用一份（畫線第 7 段：1,000 條線的記憶體）：從裝置的存檔（IndexedDB）或網路讀回來的每條線，'annotation'、'raw'、'solid'、
+ * 種類、顏色、商品代號都各是一份新的字串，1,000 條約多 0.3 MB。只收 24 字以內的；線的文字、編號（32 字）不收。最多記 2,000 種，滿了就不再收（刪掉的線的字串留著，最多約 0.1 MB）。
+ */
+const shared = new Map<string, string>();
+const SHARE_MAX_LENGTH = 24;
+const SHARE_MAX_COUNT = 2_000;
+const share = (text: string): string => {
+  if (text.length > SHARE_MAX_LENGTH) return text;
+  const known = shared.get(text);
+  if (known !== undefined) return known;
+  if (shared.size < SHARE_MAX_COUNT) shared.set(text, text);
+  return text;
+};
+
+/** 整條線凍結（含錨點、樣式、週期的陣列）：給畫面的那一份改不到存檔。凍結之前把短的字串換成共用的那一份（文字註記的內容不換）。 */
 export function freezeDrawing<T>(value: T): T {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
-  for (const key of Object.keys(value)) freezeDrawing((value as Record<string, unknown>)[key]);
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    const v = record[key];
+    if (typeof v === 'string') { if (key !== 'text' && key !== 'id') record[key] = share(v); } else freezeDrawing(v);
+  }
   return Object.freeze(value);
 }
 

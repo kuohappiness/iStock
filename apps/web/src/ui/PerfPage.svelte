@@ -1,5 +1,6 @@
 <!-- 效能紀錄頁（docs/tasks/skeleton.md 5c 第 1、2 點）：每種情況的次數、中位數、p95、最大值；
-     和下載的 JSON、istock-admin perf 印的用同一份程式算（summarizePerf，5-13）。不顯示、不記股票代號。 -->
+     和下載的 JSON、istock-admin perf 印的用同一份程式算（summarizePerf，5-13）。不顯示、不記股票代號。
+     模組自己記的量測（localStorage 的 istock.perf.module.* ，例如畫線同步的毫秒數，畫線第 7 段）另外列在下面，只有數字。 -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { summarizePerf } from '@istock/sdk';
@@ -23,6 +24,31 @@
   let message = $state('');
   let abort: AbortController | undefined;
 
+  /** 模組自己記的量測：每個鍵一張小表（標題、每列一組毫秒數）。 */
+  const MODULE_PREFIX = 'istock.perf.module.';
+  type ModulePerf = { key: string; title: string; rows: { label: string; ms: number[] }[] };
+  let modules: ModulePerf[] = $state([]);
+  const readModules = () => {
+    const out: ModulePerf[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key?.startsWith(MODULE_PREFIX)) continue;
+        const v = JSON.parse(localStorage.getItem(key) ?? 'null') as { title?: unknown; rows?: unknown } | null;
+        if (!v || typeof v.title !== 'string' || !Array.isArray(v.rows)) continue;
+        const rows = v.rows.flatMap((r: { label?: unknown; ms?: unknown }) => (typeof r?.label === 'string' && Array.isArray(r.ms) ? [{ label: r.label, ms: r.ms.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)) }] : []));
+        out.push({ key, title: v.title, rows });
+      }
+    } catch { /* 讀不到就不列 */ }
+    modules = out.sort((a, b) => a.key.localeCompare(b.key));
+  };
+  const stat = (xs: number[]) => {
+    if (!xs.length) return '—';
+    const s = [...xs].sort((a, b) => a - b);
+    const at = (p: number) => s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)]!;
+    return `${at(0.5)} / ${at(0.95)} / ${s.at(-1)}`;
+  };
+
   const refresh = () => {
     const report = recorder.report();
     groups = summarizePerf(report);
@@ -35,7 +61,11 @@
     skipMemory = center.skipMemory;
     cellular = recorder.cellular;
     refresh();
-    return recorder.onChange(refresh);
+    readModules();
+    // 模組的量測寫在 localStorage，同一頁寫的沒有事件：開著這一頁時每秒重讀
+    const timer = setInterval(readModules, 1000);
+    const off = recorder.onChange(refresh);
+    return () => { clearInterval(timer); off(); };
   });
 
   const ms = (v: number | undefined) => (v === undefined ? '—' : v.toFixed(1));
@@ -78,7 +108,12 @@
   async function upload() {
     message = (await uploadPerf(recorder.report()).catch(() => false)) ? '上傳了：在伺服器上用 istock-admin perf 看。' : '上傳失敗。';
   }
-  function clear() { recorder.clear(); message = '清掉了。'; }
+  function clear() {
+    recorder.clear();
+    try { for (const m of modules) localStorage.removeItem(m.key); } catch { /* 清不掉就算了 */ }
+    readModules();
+    message = '清掉了。';
+  }
 </script>
 
 <main class="page perf">
@@ -112,4 +147,15 @@
       {/each}
     </tbody>
   </table>
+  {#each modules as m (m.key)}
+    <h2>{m.title}</h2>
+    <table class="perf-table" data-testid="perf-module" data-module={m.key}>
+      <thead><tr><th>項目</th><th>次數</th><th>中位數 / p95 / 最大</th></tr></thead>
+      <tbody>
+        {#each m.rows as r}
+          <tr><td>{r.label}</td><td>{r.ms.length}</td><td>{stat(r.ms)}</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  {/each}
 </main>

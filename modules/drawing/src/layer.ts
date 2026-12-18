@@ -227,7 +227,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     if (coreModule || store.list(data.instrument).length > 0) start();
   };
 
-  void sharedStore(ctx.data.drawings()).then((s) => {
+  void sharedStore(ctx.data.drawings(), { serverNow: () => ctx.data.now() }).then((s) => {
     if (disposed) return;
     store = s.store;
     countLines();

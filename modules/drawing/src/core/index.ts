@@ -1465,7 +1465,9 @@ export function createCore(env: CoreEnv): Core {
       const list = store.list(instrument).filter((d) => !d.locked);
       commit(list.map((d) => ({ id: d.id, before: d, after: undefined })));
       select(undefined);
-      hint.notice(list.length ? '這一檔沒鎖的線都刪掉了（Ctrl＋Z 可以復原）' : '鎖住的線不刪');
+      // 刪完底部出現「已刪除 N 條　復原」10 秒（畫線第 7 段：iPad 沒接鍵盤時沒有 Ctrl＋Z；電腦一樣，也還能按 Ctrl＋Z）
+      if (list.length) touchUi.offerUndo(`已刪除 ${list.length} 條`);
+      else hint.notice('鎖住的線不刪');
     },
     setHideAll(on) { setHideAll(on); },
     setSnap(on) {
