@@ -6,16 +6,27 @@
 //   node tools/leak-scan.mjs --history                  CI：HEAD 走得到的每個 commit（要完整的 clone）；有清單才比對私人字詞
 //   node tools/leak-scan.mjs --words-status             私人字詞清單找不找得到、有幾個字（不印出字）
 //   node tools/leak-scan.mjs --hash-words               用 .local/private-words.txt 產生雲端環境變數的值，寫進 .local/private-words.env
+//   node tools/leak-scan.mjs --hash-words-to <資料夾>   用 .local/private-words.txt 產生另一份 clone 用的雜湊檔（給別家 AI 用的資料夾，不放明文）：
+//                                                       雜湊檔寫進那個資料夾的 .local/private-words.hashes，金鑰放家目錄的 .istock-private/private-words.key
 // 擋下時只寫在哪裡、哪條規則、怎麼修，不印出抓到的內容：擋下的訊息也可能被貼出去。
 import { execFileSync } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const WORDS_FILE = '.local/private-words.txt';
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';
 const WORDS_ENV_FILE = '.local/private-words.env';
+/**
+ * 雜湊檔：給別家 AI 用的資料夾不放明文，放這份（docs/plans/ai-collab.md 第 7 節）。算雜湊的金鑰不和它放一起，
+ * 放在家目錄、所有 repo 外面：兩份都拿到才猜得出字（短的中文字用字典幾分鐘就猜完），只拿到一份什麼都看不出來。
+ */
+export const HASHES_FILE = '.local/private-words.hashes';
+/** 金鑰檔在家目錄的這個資料夾裡；名稱不和 repo 裡任何東西撞，Claude 的 hook 才擋得精準。 */
+export const KEY_DIR = '.istock-private';
+export const KEY_NAME = 'private-words.key';
 
 // ── 規則 ────────────────────────────────────────────────────────────────
 
@@ -26,7 +37,7 @@ const RULES = {
   'tw-id': { soft: false, what: '看起來是身分證字號（通過檢查碼）', fix: '拿掉；測試用的號碼改用不合檢查碼的假號碼，在執行時才組出來' },
   email: { soft: false, what: '有 email', fix: '拿掉，或換成 …@example.com；commit 作者用 noreply 的信箱' },
   'private-word': { soft: false, what: '有私人字詞清單裡的字', fix: '拿掉那個字（清單在使用者電腦的 .local/private-words.txt 或雲端環境變數，這裡不印出那個字）' },
-  'words-key': { soft: false, what: '有私人字詞清單的值', fix: '拿掉；環境變數的值不寫進任何檔案或訊息' },
+  'words-key': { soft: false, what: '有私人字詞清單的值、雜湊檔或金鑰', fix: '拿掉；環境變數的值、雜湊檔與金鑰檔的內容不寫進任何檔案或訊息' },
   'home-path': { soft: true, what: '有帶使用者名稱的本機路徑', fix: '改成相對路徑，或用 <使用者> 這類佔位符' },
   'machine-name': { soft: true, what: '有電腦或裝置的名稱', fix: '拿掉人名，或改成「使用者的 iPhone」這類說法；不是人名時（例如「看盤用的」接裝置），把裝置名稱寫在前面，像「iPad 看盤時」' },
   server: { soft: true, what: '有伺服器位址（WebSocket 網址、IP 或私人網路的網域）', fix: '伺服器位址執行時才輸入；文件與測試用 localhost 或 example.com' },
@@ -36,8 +47,8 @@ const RULES = {
 };
 const SOFT_NOTE = '確定不是外流的話，在同一行寫 leak-ok: 理由（Markdown、commit 訊息、分支名稱與 PR 文字不接受）';
 
-/** 雲端私人字詞清單的值的開頭（v1:<金鑰>:），格式見 hashWordList。 */
-const WORDS_VALUE = /(?<![A-Za-z0-9_-])v1:[A-Za-z0-9_-]{22}:/g;
+/** 雲端私人字詞清單的值的開頭（v1:<金鑰>:）、雜湊檔的開頭（wh1:<檢查碼>:）與金鑰檔（wk1:<金鑰>），格式見 hashWordList、hashWordFile。 */
+const WORDS_VALUE = /(?<![A-Za-z0-9_-])(?:v1:[A-Za-z0-9_-]{22}:|wh1:[A-Za-z0-9_-]{16}:|wk1:[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-]))/g;
 /** 有固定開頭的廠商金鑰。 */
 const VENDOR = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/,
@@ -664,18 +675,55 @@ export function parseWordList(bytes) {
 
 /** 雲端環境變數的值：v1:<金鑰>:<字數>.<雜湊>,… ；沒有要擋的字時是 v1:<金鑰>:。 */
 const ENV_VALUE = /^v1:([A-Za-z0-9_-]{22}):((?:\d{1,3}\.[A-Za-z0-9_-]{16})(?:,\d{1,3}\.[A-Za-z0-9_-]{16})*)?$/;
+const hashEntries = (words, key) => [...new Set(words.map((word) => `${[...word].length}.${hashWord(key, word)}`))].join(',');
 export function hashWordList(words, key = randomBytes(16)) {
-  const entries = [...new Set(words.map((word) => `${[...word].length}.${hashWord(key, word)}`))];
-  return `v1:${key.toString('base64url')}:${entries.join(',')}`;
+  return `v1:${key.toString('base64url')}:${hashEntries(words, key)}`;
+}
+
+/** 雜湊檔：wh1:<檢查碼>:<字數>.<雜湊>,… 。檢查碼用同一把金鑰算整串，沒有金鑰的人改不了清單（換成空的、刪掉幾個字都會被發現）。 */
+const HASHES_VALUE = /^wh1:([A-Za-z0-9_-]{16}):((?:\d{1,3}\.[A-Za-z0-9_-]{16})(?:,\d{1,3}\.[A-Za-z0-9_-]{16})*)?$/;
+/** 金鑰檔：wk1:<金鑰>。 */
+const KEY_VALUE = /^wk1:([A-Za-z0-9_-]{22})$/;
+const listTag = (key, entries) => createHmac('sha256', key).update(`istock private-words list v1\n${entries}`, 'utf8').digest().subarray(0, 12).toString('base64url');
+export const makeKeyFile = (key = randomBytes(16)) => `wk1:${key.toString('base64url')}\n`;
+export function hashWordFile(words, key) {
+  const entries = hashEntries(words, key);
+  return `wh1:${listTag(key, entries)}:${entries}\n`;
+}
+/** 家目錄的金鑰檔。home 給測試用。 */
+export const keyFile = (home = homedir()) => join(home, KEY_DIR, KEY_NAME);
+/** 讀金鑰檔：回傳 Buffer，或 { error }。 */
+function readKey(path) {
+  if (!existsSync(path)) return { error: `找到雜湊檔 ${HASHES_FILE}，卻找不到家目錄的 ${KEY_DIR}/${KEY_NAME}：在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>` };
+  const match = KEY_VALUE.exec(readFileSync(path, 'utf8').trim());
+  return match ? Buffer.from(match[1], 'base64url') : { error: `家目錄的 ${KEY_DIR}/${KEY_NAME} 格式不對：刪掉它，在有明文清單的資料夾重跑 --hash-words-to` };
+}
+/** 雜湊檔加上金鑰變成比對器；檢查碼不對（被改過、金鑰換過）是錯誤，不是略過。 */
+function loadHashes(file, keyPath) {
+  const match = HASHES_VALUE.exec(readFileSync(file.path, 'utf8').trim());
+  if (!match) return { error: `${file.source} 的格式不對：在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>` };
+  const key = readKey(keyPath);
+  if (key.error) return key;
+  const entries = match[2] ?? '';
+  if (!timingSafeEqual(Buffer.from(listTag(key, entries)), Buffer.from(match[1]))) {
+    return { error: `${file.source} 和家目錄的金鑰對不上（清單被改過，或金鑰換過）：在有明文清單的資料夾重跑 --hash-words-to` };
+  }
+  const list = entries ? entries.split(',') : [];
+  const hashes = new Set(list.map((entry) => entry.split('.')[1]));
+  const lengths = new Set(list.map((entry) => Number(entry.split('.')[0])));
+  return { matcher: makeMatcher(lengths, (word) => hashes.has(hashWord(key, word)), hashes.size, key.toString('base64url')), source: `${file.source}（雜湊，金鑰在家目錄）` };
 }
 
 /**
- * 找私人字詞清單：使用者的電腦用 .local/private-words.txt，雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，
- * 工作樹裡的檔誰都寫得進去。
+ * 找私人字詞清單：使用者的電腦先找明文的 .local/private-words.txt，再找雜湊檔 .local/private-words.hashes（配家目錄的金鑰）；
+ * 雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，工作樹裡的檔誰都寫得進去。home 給測試用。
  * @returns {{ matcher: Matcher, source: string } | { missing: true } | { error: string }}
  */
-export function loadWords({ root, env = process.env }) {
-  const file = env.CLAUDE_CODE_REMOTE === 'true' ? undefined : wordsFile(root);
+export function loadWords({ root, env = process.env, home = homedir() }) {
+  const cloud = env.CLAUDE_CODE_REMOTE === 'true';
+  const file = cloud ? undefined : wordsFile(root);
+  const hashed = cloud || file ? undefined : wordsFile(root, HASHES_FILE);
+  if (hashed) return loadHashes(hashed, keyFile(home));
   if (file) {
     const parsed = parseWordList(readFileSync(file.path));
     if (parsed.error) return parsed;
@@ -697,14 +745,14 @@ export function loadWords({ root, env = process.env }) {
  * 使用者電腦上的清單檔：先找這個工作樹的 .local/；git worktree add 開的工作樹沒有 .local/，再找主要工作樹的。
  * 回傳 { path, source }，都沒有時回傳 undefined。
  */
-function wordsFile(root) {
-  const here = join(root, WORDS_FILE);
-  if (existsSync(here)) return { path: here, source: WORDS_FILE };
+function wordsFile(root, name = WORDS_FILE) {
+  const here = join(root, name);
+  if (existsSync(here)) return { path: here, source: name };
   let common;
   try { common = resolve(root, git(['rev-parse', '--git-common-dir'], { cwd: root }).toString('utf8').trim()); } catch { return undefined; }
   if (basename(common) !== '.git') return undefined;
-  const main = join(dirname(common), WORDS_FILE);
-  return existsSync(main) ? { path: main, source: `主要工作樹的 ${WORDS_FILE}` } : undefined;
+  const main = join(dirname(common), name);
+  return existsSync(main) ? { path: main, source: `主要工作樹的 ${name}` } : undefined;
 }
 
 /** 這個資料夾所在的 git 工作樹的最上層；不是 repo、git 找不到時 undefined。 */
@@ -885,6 +933,7 @@ function main(argv) {
     console.log(`已寫進 ${WORDS_ENV_FILE}（${parsed.words.length} 個字）。用記事本打開，把等號後面的整串貼到雲端環境的環境變數 ${WORDS_ENV}。`);
     return;
   }
+  if (mode === '--hash-words-to') return hashWordsTo(root, argv[1]);
   const loaded = loadWords({ root });
   if (mode === '--words-status') {
     if (!loaded.matcher) return fail(wordsProblem(loaded));
@@ -902,6 +951,35 @@ function main(argv) {
     const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
     return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
   }
+}
+/**
+ * 給另一份 clone（別家 AI 用的資料夾）產生雜湊檔：明文只在這個資料夾，那邊只放雜湊；金鑰放家目錄，已經有就沿用。
+ * 印出的訊息不寫完整路徑（畫面可能被貼出去）。
+ */
+function hashWordsTo(root, target) {
+  if (process.env.CLAUDE_CODE_REMOTE === 'true') return fail('雲端不讀明文的私人字詞清單；在使用者的電腦執行');
+  if (!target) return fail('用法：node tools/leak-scan.mjs --hash-words-to <另一份 clone 的資料夾>');
+  const file = join(root, WORDS_FILE);
+  if (!existsSync(file)) return fail(`在有明文清單的資料夾執行：這個資料夾沒有 ${WORDS_FILE}`);
+  const parsed = parseWordList(readFileSync(file));
+  if (parsed.error) return fail(parsed.error);
+  const top = repoTop(resolve(target));
+  if (!top || !existsSync(target) || realpathSync(top) !== realpathSync(resolve(target))) return fail('給的資料夾要是另一份 git clone 的最上層（有 .git 的那一層）');
+  if (realpathSync(top) === realpathSync(root)) return fail('給的是有明文清單的這個資料夾；要給另一份 clone 的資料夾');
+  if (existsSync(join(top, WORDS_FILE))) return fail(`那個資料夾裡有明文的 ${WORDS_FILE}：先刪掉它，雜湊檔才用得上，明文也才不會被那邊的 AI 讀到`);
+  const path = keyFile();
+  let key;
+  if (existsSync(path)) {
+    key = readKey(path);
+    if (key.error) return fail(key.error);
+  } else {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, makeKeyFile(key = randomBytes(16)), { mode: 0o600, flag: 'wx' });
+  }
+  mkdirSync(join(top, '.local'), { recursive: true });
+  writeFileSync(join(top, HASHES_FILE), hashWordFile(parsed.words, key));
+  console.log(`已寫好那個資料夾的 ${HASHES_FILE}（${parsed.words.length} 個字），金鑰在家目錄的 ${KEY_DIR}/${KEY_NAME}。`
+    + `到那個資料夾跑 node tools/leak-scan.mjs --words-status 確認找得到。`);
 }
 /**
  * 整段歷史（CI 用，D-002 第 7 點 C 批）：HEAD 走得到的每個 commit，照 pre-push 的規則掃（每個 commit 新增或改到的檔、訊息、作者）；

@@ -4,12 +4,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFile, checkIdent, checkPath, hashWordList, loadWords, parseWordList, repoTop, scanText } from '../tools/leak-scan.mjs';
+import { checkFile, checkIdent, checkPath, hashWordFile, hashWordList, keyFile, loadWords, makeKeyFile, parseWordList, repoTop, scanText } from '../tools/leak-scan.mjs';
 
 const j = (...parts) => parts.join('');
 const rules = (text, options) => [...new Set(scanText(text, { path: 'src/a.mjs', ...options }).map((finding) => finding.rule))];
@@ -533,12 +533,13 @@ describe('產生清單的網頁和偵測器算出一樣的值', () => {
 // ── git hook 實際跑起來 ───────────────────────────────────────────────
 
 /** 暫存的 repo：放進這個 repo 的偵測器與 git hook，設好 core.hooksPath，另建一個 bare repo 當遠端。 */
-function makeRepo({ words = [j('王小', '明')] } = {}) {
+function makeRepo({ words = [j('王小', '明')], home } = {}) {
   const dir = tempDir();
   const work = join(dir, 'work');
   const remote = join(dir, 'remote.git');
   mkdirSync(work);
-  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  // home：雜湊檔的金鑰在家目錄，測試給一個暫存的家目錄（Windows 的 node 看 USERPROFILE）。
+  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...(home ? { HOME: home, USERPROFILE: home } : {}) };
   const run = (args, options = {}) => spawnSync('git', args, { cwd: work, env, encoding: 'utf8', ...options });
   const ok = (args, options) => {
     const result = run(args, options);
@@ -905,4 +906,140 @@ test('補審 129 的再審：名稱前面接數字或連字號的照樣擋（--a
   const value = ['Zq', '7Lm', 'P2x', 'Vb9', 'Rk4'].join('');
   assert.notDeepEqual(rules(`run --api-key=${value}`, { path: 'src/x.sh' }), []);
   assert.notDeepEqual(rules(`const x = 1; 9api_key = "${value}"`, { path: 'src/x.ts' }), []);
+});
+
+// ── 雜湊檔：給別家 AI 用的資料夾不放明文（docs/plans/ai-collab.md 第 7 節） ─────────────────
+
+describe('雜湊檔與家目錄的金鑰', () => {
+  const word = j('王小', '明');
+  const KEY = Buffer.alloc(16, 7);
+  /** 一份工作樹放雜湊檔、一個家目錄放金鑰；hashes、keyText 給 null 就不放。 */
+  const setup = ({ hashes = hashWordFile([word, 'chen'], KEY), keyText = makeKeyFile(KEY), plain } = {}) => {
+    const root = tempDir();
+    const home = tempDir();
+    mkdirSync(join(root, '.local'));
+    if (hashes !== null) writeFileSync(join(root, '.local', 'private-words.hashes'), hashes);
+    if (plain !== undefined) writeFileSync(join(root, '.local', 'private-words.txt'), plain);
+    if (keyText !== null) {
+      mkdirSync(join(keyFile(home), '..'), { recursive: true });
+      writeFileSync(keyFile(home), keyText);
+    }
+    return { root, home, load: (env = {}) => loadWords({ root, env, home }) };
+  };
+  test('雜湊檔配上金鑰比得到，來源寫雜湊', () => {
+    const loaded = setup().load();
+    assert.equal(loaded.matcher?.size, 2, JSON.stringify(loaded));
+    assert.match(loaded.source, /雜湊/);
+    assert.equal(scanText(j('謝謝王', '小明'), { words: loaded.matcher }).filter((f) => f.rule === 'private-word').length, 1);
+    assert.equal(scanText('CHEN', { words: loaded.matcher }).length, 1);
+    assert.deepEqual(scanText('kitchen', { words: loaded.matcher }), []);
+  });
+  test('雜湊檔裡看不到原本的字', () => {
+    const text = hashWordFile([word, 'chen'], KEY);
+    assert.equal(text.includes(word), false);
+    assert.equal(text.toLowerCase().includes('chen'), false);
+  });
+  test('找不到金鑰：是錯誤，不是缺清單（不改讀環境變數）', () => {
+    const loaded = setup({ keyText: null }).load({ LEAK_SCAN_WORDS: hashWordList([]) });
+    assert.match(loaded.error ?? '', /找不到家目錄的/);
+  });
+  test('清單被改過：刪掉字、換成空的、換一把金鑰，都是錯誤', () => {
+    const full = hashWordFile([word, 'chen'], KEY);
+    const [head, tag, entries] = full.trim().split(':');
+    for (const hashes of [
+      `${head}:${tag}:${entries.split(',')[0]}\n`,
+      `${head}:${tag}:\n`,
+      hashWordFile([], Buffer.alloc(16, 8)),
+      hashWordFile([word], Buffer.alloc(16, 8)),
+    ]) {
+      assert.match(setup({ hashes }).load().error ?? '', /對不上/, hashes);
+    }
+  });
+  test('格式不對：雜湊檔、金鑰檔都是錯誤', () => {
+    assert.match(setup({ hashes: 'abc' }).load().error ?? '', /格式不對/);
+    assert.match(setup({ keyText: 'wk1:short' }).load().error ?? '', /格式不對/);
+  });
+  test('空清單也要有檢查碼：照樣算有清單', () => {
+    const loaded = setup({ hashes: hashWordFile([], KEY) }).load();
+    assert.equal(loaded.matcher?.size, 0, JSON.stringify(loaded));
+  });
+  test('有明文清單時用明文；雲端兩個檔都不認', () => {
+    const both = setup({ plain: 'chen\n' });
+    assert.equal(both.load().source, '.local/private-words.txt');
+    assert.deepEqual(setup().load({ CLAUDE_CODE_REMOTE: 'true' }), { missing: true });
+  });
+  test('雜湊檔、金鑰檔的內容與金鑰本身進不了 repo', () => {
+    const hashes = hashWordFile([word], KEY);
+    const keyText = makeKeyFile(KEY);
+    for (const options of [{}, { kind: 'message' }, { path: 'a.md' }]) {
+      for (const text of [hashes, keyText, hashWordFile([], KEY), `值：${keyText.trim()}。`]) {
+        assert.ok(scanText(text, options).some((finding) => finding.rule === 'words-key'), text);
+      }
+    }
+    const { matcher } = setup().load();
+    assert.ok(scanText(`k = ${KEY.toString('base64url')}`, { words: matcher }).some((finding) => finding.rule === 'words-key'));
+    // 說明格式的文字不擋。
+    assert.deepEqual(scanText('雜湊檔的格式是 wh1:<檢查碼>:<字數>.<雜湊>，金鑰檔是 wk1:<金鑰>', { path: 'a.md' }), []);
+  });
+});
+
+describe('--hash-words-to：給另一份 clone 產生雜湊檔', () => {
+  const word = j('王小', '明');
+  const hashTo = (from, target, env = from.env) => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--hash-words-to', target], { cwd: from.work, env, encoding: 'utf8' });
+  const pair = () => {
+    const home = tempDir();
+    return { home, src: makeRepo({ home }), dst: makeRepo({ words: null, home }) };
+  };
+  test('產生之後，那份 clone 的 commit-msg、pre-commit、pre-push 都擋得到，訊息不印出那個字', () => {
+    const { home, src, dst } = pair();
+    const made = hashTo(src, dst.work);
+    assert.equal(made.status, 0, made.stderr);
+    assert.equal(made.stdout.includes(home), false, '畫面不印完整路徑');
+    const stored = readFileSync(join(dst.work, '.local', 'private-words.hashes'), 'utf8');
+    assert.equal(stored.includes(word), false);
+    assert.match(readFileSync(keyFile(home), 'utf8'), /^wk1:/);
+    const status = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--words-status'], { cwd: dst.work, env: dst.env, encoding: 'utf8' });
+    assert.match(status.stdout, /雜湊.*1 個字/, status.stderr);
+    // pre-commit
+    const commit = dst.commit('a.md', j('我是王', '小明\n'));
+    assert.notEqual(commit.status, 0);
+    assert.match(commit.stderr, /私人字詞/);
+    assert.equal(commit.stderr.includes(word), false);
+    dst.run(['reset', '-q']);
+    // commit-msg
+    const message = dst.commit('b.md', 'ok\n', j('謝謝王', '小明'));
+    assert.notEqual(message.status, 0);
+    assert.match(message.stderr, /私人字詞/);
+    // pre-push：跳過 pre-commit、commit-msg 的 commit（用 commit-tree 做），推的時候擋
+    dst.write('c.md', j('王小', '明\n'));
+    dst.ok(['add', 'c.md']);
+    const tree = dst.ok(['write-tree']).stdout.trim();
+    const sha = dst.ok(['commit-tree', tree, '-p', 'HEAD', '-m', 'x']).stdout.trim();
+    const push = dst.run(['push', 'origin', `${sha}:refs/heads/leak`]);
+    assert.notEqual(push.status, 0);
+    assert.match(push.stderr, /私人字詞/);
+  });
+  test('再跑一次沿用同一把金鑰；拿掉金鑰就擋（不是放行）', () => {
+    const { home, src, dst } = pair();
+    assert.equal(hashTo(src, dst.work).status, 0);
+    const key = readFileSync(keyFile(home), 'utf8');
+    assert.equal(hashTo(src, dst.work).status, 0);
+    assert.equal(readFileSync(keyFile(home), 'utf8'), key);
+    rmSync(keyFile(home));
+    const commit = dst.commit('a.md', 'a\n');
+    assert.notEqual(commit.status, 0);
+    assert.match(commit.stderr, /找不到家目錄的/);
+  });
+  test('不接受：同一個資料夾、那邊有明文、不是 clone 的最上層、沒給資料夾、雲端', () => {
+    const { src, dst } = pair();
+    assert.match(hashTo(src, src.work).stderr, /有明文清單的這個資料夾/);
+    assert.match(hashTo(src, join(dst.work, 'docs')).stderr, /最上層/);
+    assert.match(hashTo(src, join(dst.work, 'nope')).stderr, /最上層/);
+    assert.match(spawnSync(process.execPath, ['tools/leak-scan.mjs', '--hash-words-to'], { cwd: src.work, env: src.env, encoding: 'utf8' }).stderr, /用法/);
+    assert.match(hashTo(src, dst.work, { ...src.env, CLAUDE_CODE_REMOTE: 'true' }).stderr, /雲端不讀/);
+    mkdirSync(join(dst.work, '.local'), { recursive: true });
+    writeFileSync(join(dst.work, '.local', 'private-words.txt'), 'chen\n');
+    assert.match(hashTo(src, dst.work).stderr, /有明文/);
+    assert.equal(existsSync(join(dst.work, '.local', 'private-words.hashes')), false);
+  });
 });
