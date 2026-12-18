@@ -18,6 +18,8 @@ type Via = SurfacePointer['kind'];
 /** 💡 觸控螢幕、這個寬度以下（iPad 橫放 1180）工具列下半收成「⋯」（P11-O notes〈縮到 1180 寬〉：按鈕 36 點，直排放不下）。滑鼠的電腦照舊。 */
 export const COLLAPSE_QUERY = '(max-width: 1180px) and (pointer: coarse)';
 const viaOf = (e: PointerEvent): Via => (e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse');
+/** 開關按鈕：亮起（on）與讀螢幕的 aria-pressed 一起換。 */
+const press = (b: HTMLElement, on: boolean) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
 
 type CoreModule = typeof import('./core/index.ts');
 let coreModule: CoreModule | undefined;
@@ -51,55 +53,15 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   const enabled = () => venue !== '' && venue !== 'TAIFEX';
 
   // ── 工具列 ────────────────────────────────────────────────────────
+  // 平常只有一顆鉛筆（預設收著）：按了才展開畫線工具，再按一次收起；收著時線照樣畫，但點不到、拖不到（不擋看盤）
+  let open = false;
   const tools = document.createElement('div');
   tools.className = 'dr-tools';
   tools.hidden = true;
-  const buttons = new Map<ToolKind, HTMLButtonElement>();
-  for (const def of TOOLS) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'dr-tool';
-    b.dataset.tool = def.kind;
-    b.title = `${def.title}（Alt＋${def.key}；連點兩下可以連續畫）`;
-    b.setAttribute('aria-label', def.title);
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(SVG, 'path');
-    path.setAttribute('d', def.icon);
-    svg.append(path);
-    b.append(svg);
-    // 按工具列不讓圖表收到（不拖圖、不出十字線）
-    b.addEventListener('pointerdown', (e) => { e.stopPropagation(); via = viaOf(e); });
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const kind = def.kind as ToolKind;
-      const state = core?.state();
-      // 再點一次選中的工具：取消
-      if (state?.tool === kind && e.detail < 2) { core!.setTool(undefined); return; }
-      pick(kind, e.detail >= 2, via);
-    });
-    buttons.set(def.kind as ToolKind, b);
-    tools.append(b);
-  }
-  // 工具列下半：不是畫線工具的按鈕。窄的時候收成「⋯」，點了展開在旁邊
   const extra = document.createElement('div');
   extra.className = 'dr-extra';
-  const more = document.createElement('button');
-  more.type = 'button';
-  more.className = 'dr-tool dr-more';
-  more.textContent = '⋯';
-  more.title = '更多';
-  more.setAttribute('aria-label', '更多');
-  more.setAttribute('aria-expanded', 'false');
-  more.hidden = true;
-  more.addEventListener('pointerdown', (e) => e.stopPropagation());
-  more.addEventListener('click', (e) => { e.stopPropagation(); setOpen(!tools.classList.contains('dr-extra-open')); });
-  const setOpen = (open: boolean) => {
-    tools.classList.toggle('dr-extra-open', open);
-    more.setAttribute('aria-expanded', String(open));
-  };
-  const extraButton = (cls: string, title: string, icon: string, act: () => void) => {
+  /** 工具列的一顆圖示按鈕（按了不讓圖表收到：不拖圖、不出十字線）。 */
+  const iconButton = (cls: string, title: string, icon: string, act: (e: MouseEvent) => void, into: HTMLElement = extra) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = `dr-tool ${cls}`;
@@ -112,11 +74,45 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     path.setAttribute('d', icon);
     svg.append(path);
     b.append(svg);
-    b.addEventListener('pointerdown', (e) => e.stopPropagation());
-    b.addEventListener('click', (e) => { e.stopPropagation(); setOpen(false); act(); });
-    extra.append(b);
+    b.addEventListener('pointerdown', (e) => { e.stopPropagation(); via = viaOf(e); });
+    b.addEventListener('click', (e) => { e.stopPropagation(); act(e); });
+    into.append(b);
     return b;
   };
+  const pen = iconButton('dr-pen', '', 'M3 13 L3.8 9.8 L10.6 3 A1.4 1.4 0 0 1 13 5.4 L6.2 12.2 Z M9.4 4.2 L11.8 6.6', () => setOn(!open), tools);
+  const setOn = (on: boolean) => {
+    open = on;
+    // 收起：放掉工具、畫到一半的、選取與量尺（收著時不留可以改的東西）
+    if (!on) core?.idle();
+    tools.classList.toggle('dr-open', on);
+    press(pen, on);
+    pen.title = on ? '收起畫線工具' : '畫線工具';
+    // 不在這裡載入畫線的程式：移到（手指按到）工具列上就開始載入（下面的 pointerenter）
+    if (on) placeExtra(); else setOpen(false);
+    surface.requestDraw();
+  };
+  const buttons = new Map<ToolKind, HTMLButtonElement>();
+  for (const def of TOOLS) {
+    const kind = def.kind as ToolKind;
+    const b = iconButton('', `${def.title}（Alt＋${def.key}；連點兩下可以連續畫）`, def.icon, (e) => {
+      // 再點一次選中的工具：取消
+      if (core?.state().tool === kind && e.detail < 2) { core.setTool(undefined); return; }
+      pick(kind, e.detail >= 2, via);
+    }, tools);
+    b.setAttribute('aria-label', def.title);
+    b.dataset.tool = kind;
+    buttons.set(kind, b);
+  }
+  // 工具列下半：不是畫線工具的按鈕。窄的時候收成「⋯」，點了展開在旁邊
+  const more = iconButton('dr-more', '更多', '', () => setOpen(!tools.classList.contains('dr-extra-open')), tools);
+  more.textContent = '⋯';
+  more.hidden = true;
+  /** 「⋯」展開的下半（不是整個工具列的開關 open）。 */
+  const setOpen = (show: boolean) => {
+    tools.classList.toggle('dr-extra-open', show);
+    more.setAttribute('aria-expanded', String(show));
+  };
+  const extraButton = (cls: string, title: string, icon: string, act: () => void) => iconButton(cls, title, icon, () => { setOpen(false); act(); });
   const snapButton = extraButton('dr-snap', '吸附開高低收與端點（按住 Alt 暫時不吸）', 'M4 2 V8 A4 4 0 0 0 12 8 V2 M4 5 H6 M10 5 H12', () => {
     const on = ctx.settings.get(SETTING_SNAP) === false;
     ctx.settings.set(SETTING_SNAP, on ? undefined : false);
@@ -128,13 +124,8 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     if (core && state) core.setHideAll(!state.hideAll);
   });
   const deleteButton = extraButton('dr-delete-all', '刪除這一檔沒鎖的線（Ctrl＋Z 可以復原）', 'M3 4 H13 M6 4 V2 H10 V4 M4 4 L5 14 H11 L12 4', () => core?.deleteAll());
-  const showHidden = document.createElement('button');
-  showHidden.type = 'button';
-  showHidden.className = 'dr-tool dr-unhide';
+  const showHidden = extraButton('dr-unhide', '', '', () => core?.showHidden());
   showHidden.hidden = true;
-  showHidden.addEventListener('pointerdown', (e) => e.stopPropagation());
-  showHidden.addEventListener('click', (e) => { e.stopPropagation(); setOpen(false); core?.showHidden(); });
-  extra.append(showHidden);
   tools.append(more, extra);
   const narrow = typeof matchMedia === 'function' ? matchMedia(COLLAPSE_QUERY) : undefined;
   /** 整排展開時放不放得進 K 線那一格（上下留 8 點）：iPad Pro 11 吋橫放 1194 寬不算窄，但高度和 1180×820 差不多（查核第 6 段建議 6）。 */
@@ -159,10 +150,10 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   resized?.observe(surface.overlay);
   const showSnap = () => {
     const on = ctx.settings.get(SETTING_SNAP) !== false;
-    snapButton.classList.toggle('on', on);
-    snapButton.setAttribute('aria-pressed', String(on));
+    press(snapButton, on);
   };
   showSnap();
+  setOn(false);
   const offSnap = ctx.settings.onChange(SETTING_SNAP, showSnap);
   // 滑鼠移到工具列上：先載入畫線的程式（點下去就能畫）
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
@@ -181,11 +172,9 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     showHidden.textContent = `顯示 ${state.hidden}`;
     showHidden.title = `顯示這一檔藏起來的 ${state.hidden} 條線`;
     // 隱藏全部：開著時眼睛是亮的、寫著藏了幾條（P11-O 手機的那一顆也是這樣）
-    hideButton.classList.toggle('on', state.hideAll);
-    hideButton.setAttribute('aria-pressed', String(state.hideAll));
+    press(hideButton, state.hideAll);
     hideButton.title = state.hideAll ? `顯示這一檔的 ${state.count} 條線` : '隱藏這一檔全部的線';
-    lockButton.classList.toggle('on', state.allLocked);
-    lockButton.setAttribute('aria-pressed', String(state.allLocked));
+    press(lockButton, state.allLocked);
     lockButton.title = state.allLocked ? '這一檔的線全部解鎖' : '這一檔的線全部鎖住';
     for (const b of [lockButton, hideButton, deleteButton]) b.disabled = state.count === 0;
     showSnap();
@@ -195,6 +184,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
 
   const pick = (kind: ToolKind, sticky: boolean, from: Via = 'mouse') => {
     if (!enabled() || !desktop) return;
+    if (!open) setOn(true);
     setOpen(false);
     if (core) { core.setTool(kind, sticky, from); return; }
     wantedTool = { kind, sticky, at: performance.now(), via: from };
@@ -204,7 +194,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   // ── 載入畫線的程式 ──────────────────────────────────────────────────
   const build = (m: CoreModule) => {
     if (disposed || core || !store) return;
-    core = m.createCore({ surface, data: ctx.data, store, layout: ctx.layout, settings: ctx.settings, onState: showState });
+    core = m.createCore({ surface, data: ctx.data, store, layout: ctx.layout, settings: ctx.settings, onState: showState, editable: () => open || !desktop });
     if (data) core.dataChanged?.(data, { kind: 'all' });
     const view = surface.view();
     if (view) core.viewChanged?.(view);

@@ -479,6 +479,64 @@ test('有線的股票打開就載入畫線的程式；台指期不顯示工具�
   } finally { await phone.close(); }
 });
 
+test('畫線工具預設收著：只露出鉛筆，線照畫但點不到、拖不動；按鉛筆展開才能選、畫，再按收起時放掉選取與工具；Alt＋T 自己展開', async () => {
+  const d = {
+    type: 'annotation', v: 0, id: 'e'.repeat(32), instrument: 'SIM:9102', kind: 'hline', basis: 'raw', points: [{ p: 10000 }],
+    style: { color: 'c1', width: 1, dash: 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
+  } as unknown as Drawing;
+  const { page, errors, close } = await open(ONE({ closed: true, lines: [d] }, 'SIM:9102'));
+  try {
+    await page.waitForFunction(() => { const x = window.D.layers.k1!.inspect(); return x.loaded && x.items.length === 1; });
+    const pen = tools(page).locator('.dr-pen');
+    const trend = tools(page).locator('.dr-tool[data-tool="trend"]');
+    assert.equal(await pen.isVisible(), true, '收著：看得到鉛筆');
+    assert.equal(await pen.getAttribute('aria-pressed'), 'false');
+    assert.equal(await trend.isVisible(), false, '收著：看不到畫線工具');
+    assert.equal(await tools(page).locator('.dr-hide-all').isVisible(), false, '收著：看不到下半的按鈕');
+    const box = await page.evaluate(() => window.D.paneBox('k1'));
+    const y = await page.evaluate(() => window.D.surfaces.k1!.view()!.yOf(100)!);
+    const x = box.x + box.width / 2;
+    // 收著：點線不選取；按住線往下拖是拖圖，線不動、不送伺服器
+    await page.mouse.click(x, box.y + y);
+    await nextFrame(page);
+    assert.equal((await inspect(page)).selected, undefined, '收著：點線不選取');
+    await page.mouse.move(x, box.y + y);
+    await page.mouse.down();
+    await page.mouse.move(x - 30, box.y + y + 40, { steps: 6 });
+    await page.mouse.up();
+    await nextFrame(page);
+    const now = (await lines(page))[0]!;
+    assert.equal(now.revision, 1, '收著：線沒改');
+    assert.deepEqual(now.points, [{ p: 10000 }]);
+    // 展開：點線選取、出現選取列
+    await pen.click();
+    assert.equal(await pen.getAttribute('aria-pressed'), 'true');
+    assert.equal(await trend.isVisible(), true, '展開：看得到畫線工具');
+    const y2 = await page.evaluate(() => window.D.surfaces.k1!.view()!.yOf(100)!);
+    await page.mouse.click(x, box.y + y2);
+    await page.waitForFunction(() => { const x = window.D.layers.k1!.inspect(); return x.loaded && x.selected !== undefined && x.bar; });
+    // 收起：放掉選取、選取列收掉；再展開選工具，收起時工具也放掉
+    await pen.click();
+    await nextFrame(page);
+    let r = await inspect(page);
+    assert.equal(r.selected, undefined, '收起時取消選取');
+    assert.equal(r.bar, false, '收起時選取列收掉');
+    assert.equal(await trend.isVisible(), false);
+    await pen.click();
+    await pickTool(page, 'trend');
+    await pen.click();
+    await nextFrame(page);
+    assert.equal((await inspect(page)).tool, undefined, '收起時放掉工具');
+    // 收著時 Alt＋T：自己展開、選好趨勢線
+    await holder(page).focus();
+    await page.keyboard.press('Alt+KeyT');
+    await page.waitForFunction(() => { const x = window.D.layers.k1!.inspect(); return x.loaded && x.tool === 'trend'; });
+    assert.equal(await pen.getAttribute('aria-pressed'), 'true', 'Alt＋T 自己展開');
+    assert.equal(await trend.isVisible(), true);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 test('查核第 1 輪：點線選取時手抖一點不改線；按在端點旁邊沒移動不改；連點兩下只差幾點不存（看不到的線）', async () => {
   const { page, errors, close } = await open(ONE());
   try {

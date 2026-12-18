@@ -14,7 +14,9 @@
   pointer-events: auto;
   z-index: 2;
 }
-.dr-tools[hidden] { display: none; }
+/* 收著時只露出鉛筆（layer.ts 的 dr-open） */
+.dr-tools[hidden],
+.dr-tools:not(.dr-open) > :not(.dr-pen) { display: none; }
 .dr-tool {
   width: 30px;
   height: 30px;

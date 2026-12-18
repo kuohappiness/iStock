@@ -71,7 +71,8 @@ test('DR-4-7、DR-4-3 沒有線的股票不下載畫線的程式；第一次點�
   await pick(a.page, WITH_LINE);
   assert.ok(!(await a.urls()).some((u) => CORE.test(u)), '換一檔（也沒有線）還是不下載');
 
-  // 第一次點工具：沒有先移到工具列上（最慢的情況：點下去才開始下載），到工具亮起來（可以畫）
+  // 第一次點工具：沒有先移到工具列上（最慢的情況：點下去才開始下載），到工具亮起來（可以畫）。
+  // 工具收著（預設）也一樣：點工具會自己展開（和 Alt＋T 同一條路）
   const ms = await a.page.evaluate(() => new Promise<number>((resolve) => {
     const b = document.querySelector<HTMLButtonElement>('[data-panel="kline"] .dr-tool[data-tool="trend"]')!;
     const t0 = performance.now();
@@ -109,6 +110,8 @@ test('DR-6-2、DR-6-3 手機的個股頁有線：左右滑換股、長按十字�
   if (await a.page.locator(`[data-panel="watchlist"] tr[data-instrument="${WITHOUT}"]`).count() === 0) await addToWatchlist(a.page, symbols(2));
   await pick(a.page, WITHOUT);
   const k = kline(a.page);
+  // 畫線工具預設收著：先按鉛筆展開
+  await k.locator('.dr-pen').click();
   await k.locator('.dr-tool[data-tool="hline"]').click();
   await a.page.waitForFunction(() => document.querySelector('[data-panel="kline"] .dr-tool[data-tool="hline"]')?.classList.contains('active'));
   const chartBox = (await k.locator('.kl-chart canvas').first().boundingBox())!;

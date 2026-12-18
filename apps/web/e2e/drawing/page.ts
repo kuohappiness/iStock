@@ -32,6 +32,8 @@ export interface DrawingPageConfig {
   actionsRetryMs?: number;
   /** 假伺服器每檔最多幾條（看被拒絕時的提示；沒給是 500）。 */
   lineLimit?: number;
+  /** 畫線工具收著（App 一打開的樣子）。沒給：測試頁替使用者先按一下鉛筆展開，其他測試照舊直接點工具。 */
+  closed?: boolean;
 }
 
 const config: DrawingPageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as DrawingPageConfig;
@@ -181,6 +183,7 @@ for (const p of config.panels) {
       if (config.noLayer) return { dispose: noop };
       const layer = createDrawingLayer({ surface: surfaces[p.key]!, data, settings: drawingSettings, layout: config.layout, key: p.key });
       layers[p.key] = layer;
+      if (!config.closed) surface.overlay.querySelector<HTMLButtonElement>('.dr-pen')?.click();
       return layer;
     },
   };
