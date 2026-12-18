@@ -1,0 +1,33 @@
+name: Handoff
+# 交接單空欄擋合併（docs/plans/ai-collab.md〈3. 溝通管道〉、docs/workflow.md〈草稿 PR 與交接單〉）：PR 說明照
+# .github/pull_request_template.md 的九欄填，有空欄這個檢查就紅燈。main 的規則集（.github/ruleset-main.json）把 handoff 列為必過。
+# 進不了 check.yml 的 gate：gate 在 push 時跑，看不到 PR 說明，改說明也不會重跑。
+#
+# PR 說明是外人寫得到的內容，所以：
+# - 用 pull_request 事件，不用 pull_request_target：外人的 fork 開的 PR 拿到的權杖只能讀、拿不到任何 secret。
+# - 不放任何 secret，權限只給讀 repo 的內容（拿檢查程式與範本）。
+# - 說明不進任何指令：不在 run 裡直接展開 PR 說明的運算式（展開的文字會變成指令的一部分），
+#   由 tools/handoff.mjs 從事件的 JSON 檔讀；它只印範本裡的欄名，不印說明的內容。
+# 用到的 action 都固定到 commit 的雜湊（後面註明版本）：標籤可以被改指到別的 commit，雜湊不行（D-004 第 8 點）。
+on:
+  pull_request:
+    # edited：改了說明就重查；ready_for_review：草稿只查前三欄，改成可以審時九欄都查。
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/handoff.mjs
+            .github/pull_request_template.md
+          sparse-checkout-cone-mode: false
+      # 執行機內建的 Node 就夠：tools/handoff.mjs 只用 Node 內建的模組。
+      - run: node tools/handoff.mjs --event "$GITHUB_EVENT_PATH"

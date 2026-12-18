@@ -222,3 +222,59 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
     });
   }
 });
+
+describe('cloud-setup：開場摘要（tools/in-flight.mjs，D-015 第 4 點）', () => {
+  /** 放一支假的 tools/in-flight.mjs，用 stdin 給 SessionStart 的資料跑一次開場。 */
+  const startWith = (name, script, { input = '{"source":"startup"}', args = [], env = {} } = {}) => {
+    const dirs = setup(name);
+    if (script !== undefined) {
+      mkdirSync(join(dirs.repo, 'tools'), { recursive: true });
+      writeFileSync(join(dirs.repo, 'tools', 'in-flight.mjs'), script);
+    }
+    const result = spawnSync(process.execPath, [join(dirs.repo, '.claude', 'hooks', 'cloud-setup.mjs'), ...args], {
+      cwd: dirs.repo, encoding: 'utf8', input, env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, ...env },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const contextOf = (result) => JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+  const PRINT = "console.log('開場摘要測試\\n決定編號：下一個可以用 D-999。');";
+
+  test('新的 session：結果接在設定結果後面', () => {
+    const context = contextOf(startWith('brief-startup', PRINT));
+    assert.match(context, /^雲端環境設定：[^\n]*\n\n開場摘要測試\n決定編號：下一個可以用 D-999。$/);
+  });
+
+  test('沒給 stdin 的資料也當作新的 session；查不到 PR（exit 1）照樣附上它說的原因', () => {
+    assert.match(contextOf(startWith('brief-no-input', PRINT, { input: '' })), /開場摘要測試/);
+    const failing = "console.log('技術債：…'); console.error('查不到開著的 PR'); process.exit(1);";
+    assert.match(contextOf(startWith('brief-fail', failing)), /技術債：…\n查不到開著的 PR$/);
+  });
+
+  test('接續舊的 session、setup script：不跑', () => {
+    assert.doesNotMatch(contextOf(startWith('brief-resume', PRINT, { input: '{"source":"resume"}' })), /開場摘要測試/);
+    // setup script 不只不印，也不跑（沒有對話；stdin 也可能一直開著，不能讀）：假的那支跑了會留下一個檔。
+    const marker = "import { writeFileSync } from 'node:fs'; writeFileSync(new URL('ran', import.meta.url), ''); " + PRINT;
+    const setupOut = startWith('brief-setup', marker, { args: ['--setup-script'] }).stdout;
+    assert.doesNotMatch(setupOut, /開場摘要測試/);
+    assert.equal(existsSync(join(root, 'brief-setup', 'repo', 'tools', 'ran')), false);
+  });
+
+  test('repo 裡沒有這支（舊的 commit）：不跑也不報錯', () => {
+    const context = contextOf(startWith('brief-missing', undefined));
+    assert.doesNotMatch(context, /開場摘要/);
+  });
+
+  test('卡住：逾時只寫一句，照樣結束在 0；時間不夠就不跑', () => {
+    const hang = 'setTimeout(() => {}, 60_000);';
+    assert.match(contextOf(startWith('brief-hang', hang, { env: { ISTOCK_SETUP_BUDGET_MS: '8000' } })), /開場摘要逾時，請手動跑 node tools\/in-flight\.mjs/);
+    assert.match(contextOf(startWith('brief-no-time', PRINT, { env: { ISTOCK_SETUP_BUDGET_MS: '3000' } })), /開場摘要沒有跑：時間不夠/);
+  });
+
+  test('太長：截斷到 8000 字', () => {
+    const context = contextOf(startWith('brief-long', "console.log('字'.repeat(20000));"));
+    const brief = context.slice(context.indexOf('\n\n') + 2);
+    assert.ok(brief.startsWith('字'.repeat(8_000)) && brief.length < 8_100, String(brief.length));
+    assert.match(context, /太長，截斷/);
+  });
+});
