@@ -36,6 +36,7 @@ function main(argv) {
   if (!dir) { console.error('用法：node tools/scan-build.mjs <資料夾>'); return 2; }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const loaded = loadWords({ root });
+  if (loaded.error) { console.error(`私人字詞清單有錯：${loaded.error}`); return 1; }
   const { found, files } = scanBuild(resolve(dir), { words: loaded.matcher });
   if (!files) { console.error('資料夾裡沒有檔（先打包）：算失敗'); return 1; }
   for (const { file, finding } of found) console.error(describe(file, finding));
