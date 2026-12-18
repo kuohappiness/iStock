@@ -162,7 +162,7 @@ function sessionSource() {
 
 // 開場摘要（D-015 第 4 點、docs/workflow.md〈開工前先看〉）：新的 session 開場跑一次 tools/in-flight.mjs，結果接在設定結果後面，
 // AI 不必自己再跑一次。接續舊的 session 不跑（對話裡已經有一份，省 token），setup script 不跑（沒有對話）。
-// repo 裡沒有這支（例如切到舊的 commit）就不跑；逾時、失敗只寫一句，不擋開場。輸出最多 8000 字。
+// repo 裡沒有這支（例如切到舊的 commit）就不跑；逾時、失敗只寫一句（逾時前印出的照附），不擋開場。輸出最多 8000 字。
 let brief = '';
 if (!setupScript && sessionSource() === 'startup' && existsSync(join(root, 'tools', 'in-flight.mjs'))) {
   const left = Math.min(60_000, deadline - Date.now() - 2_000);
@@ -172,10 +172,13 @@ if (!setupScript && sessionSource() === 'startup' && existsSync(join(root, 'tool
     const result = spawnSync(process.execPath, [join(root, 'tools', 'in-flight.mjs')], {
       cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: left, maxBuffer: 1024 * 1024,
     });
-    const text = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
-    if (result.error?.code === 'ETIMEDOUT' || result.signal) notes.push('開場摘要逾時，請手動跑 node tools/in-flight.mjs');
+    let text = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+    if (text.length > 8_000) text = `${text.slice(0, 8_000)}\n…（太長，截斷；完整的請手動跑 node tools/in-flight.mjs）`;
+    // 逾時：已經印出來的照樣附上（最慢的通常是最後幾步），說沒跑完。
+    const timedOut = result.error?.code === 'ETIMEDOUT' || Boolean(result.signal);
+    if (timedOut) notes.push('開場摘要逾時，沒跑完，請手動跑 node tools/in-flight.mjs');
     else if (!text) notes.push(`開場摘要沒有輸出（exit ${result.status}），請手動跑 node tools/in-flight.mjs`);
-    else brief = text.length > 8_000 ? `${text.slice(0, 8_000)}\n…（太長，截斷；完整的請手動跑 node tools/in-flight.mjs）` : text;
+    if (text) brief = timedOut ? `${text}\n（沒跑完：逾時）` : text;
   }
 }
 

@@ -89,6 +89,33 @@ describe('handoff：範本與欄位', () => {
     assert.deepEqual(check('## 1. 甲\n\n- 分支：x\n\n## 4. 乙\n\n- 照抄的說明。\n- 改了 a\n', template), []);
   });
 
+  test('粗體的欄名、值寫在下一行、欄裡自己加的小標：看得懂', () => {
+    const bold = filled().replace('- 目的（一句）：寫了目的', '- **目的（一句）：** 做某事').replace('- 分支：寫了分支', '- **分支**：`x`');
+    assert.deepEqual(check(bold, TEMPLATE), []);
+    const nextLine = filled().replace('- 目的（一句）：寫了目的', '- 目的（一句）：\n  做某事').replace('- 接著：寫了接著', '- 接著：\n\n  - 送審');
+    assert.deepEqual(check(nextLine, TEMPLATE), []);
+    const subheading = filled().replace('## 4. 改了哪些檔\n', '## 4. 改了哪些檔\n\n### 背景\n');
+    assert.deepEqual(check(subheading, TEMPLATE), []);
+    // 下一行是範本原有的固定句子（頂層的項目）：不算前一欄的值。
+    const seven = filled().replace(/- 要看：.*\n- 不用看：.*\n/, '- 要看：x\n- 不用看：\n');
+    assert.deepEqual(check(seven, TEMPLATE), ['〈7. 請審查者看什麼〉的「不用看」是空的']);
+  });
+
+  test('「沒有」的各種寫法：在不能只寫「—」的欄都擋', () => {
+    for (const none of ['—。', '無。', 'TODO', 'none', 'tbd', '待補', '.', '\u200b—', '&nbsp;']) {
+      assert.equal(check(filled({ 5: none }), TEMPLATE).length, 1, JSON.stringify(none));
+    }
+    assert.deepEqual(check(filled({ 5: 'node --test 全過' }), TEMPLATE), []);
+  });
+
+  test('同一個欄號出現兩次：看第一個；註解沒關：後面都不算', () => {
+    const twice = filled().replace('## 5. 已經跑過的檢查\n', '## 5. 已經跑過的檢查\n\n-\n\n## 5. 已經跑過的檢查\n');
+    assert.deepEqual(check(twice, TEMPLATE), ['〈5. 已經跑過的檢查〉是空的']);
+    // 先拿掉範本自己的註解，免得後面的「-->」剛好把它關上。
+    const open = filled().replace(/<!--[\s\S]*?-->/g, '').replace('## 9. 下一步', '<!-- 沒關的註解\n## 9. 下一步');
+    assert.deepEqual(check(open, TEMPLATE), ['〈9. 下一步〉不見了：用不到的欄寫「—」，不要刪欄']);
+  });
+
   test('冒號後面空著的項目不算填（「- 測試：」）', () => {
     assert.deepEqual(check(filled({ 5: '測試：' }), TEMPLATE), ['〈5. 已經跑過的檢查〉是空的']);
   });
@@ -98,6 +125,7 @@ describe('handoff：範本與欄位', () => {
     assert.deepEqual(check(draftBody, TEMPLATE, { draft: true }), []);
     assert.ok(check(draftBody, TEMPLATE).length >= 5);
     assert.equal(check(filled({ 目的: '' }), TEMPLATE, { draft: true }).length, 1);
+    assert.deepEqual(check(filled({ 3: '' }).replace(/## 4\.[\s\S]*$/, ''), TEMPLATE, { draft: true }), ['〈3. 驗收清單〉是空的：用不到寫「—」']);
   });
 
   test('摘要：目的與下一步，連結只留文字、太長截斷、「—」不印', () => {

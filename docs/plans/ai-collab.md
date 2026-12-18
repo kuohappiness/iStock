@@ -178,7 +178,7 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 |---|---|
 | 在 Codex 的設定頁打開這個 repo 的程式碼審查，並限定只有使用者的帳號叫得動；連結、步驟與「做完會看到什麼」，做第 3 節的「留言叫審」時補在這裡 | 未做到 |
 | 在 GitHub 安裝 Gemini 的審查 App（Gemini Code Assist），只開給這個 repo | 未做到 |
-| 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的 | 未做到 |
+| 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的。要等加 `handoff` 的那個 PR 合併之後再加；加之前就開著的 PR 要推一次或改一下說明才會出現這個檢查，說明沒照九欄寫的會變紅 | 未做到 |
 | 在使用者電腦上給 Gemini 準備專用資料夾（另外 clone 一份，不碰平常用的那份）；AI 會給完整、可以直接貼上的指令 | 未做到 |
 
 ## 11. 決定不做的事

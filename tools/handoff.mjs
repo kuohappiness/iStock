@@ -13,10 +13,12 @@ export const TEMPLATE = '.github/pull_request_template.md';
 const REAL = { 1: true, 2: ['目的'], 5: true };
 /** 草稿只查開 PR 時就要填的：分支、目的與範圍、驗收（workflow.md〈草稿 PR 與交接單〉）。 */
 const DRAFT_SECTIONS = new Set([1, 2, 3]);
-const NONE = /^(?:—+|-+|－+|–+|無|沒有|N\/A)$/i;
+const NONE_WORDS = /^(?:—+|-+|－+|–+|\.+|無|沒有|待補|待填|n\/?a|none|tbd|todo)$/i;
+/** 「沒有」的寫法：比對前去掉零寬字元、&nbsp; 與結尾的標點（「無。」「—。」也算）。 */
+const isNone = (value) => NONE_WORDS.test(value.replace(/[\u200b-\u200d\u2060\ufeff]|&nbsp;/gi, '').replace(/[。．.，,；;！!\s]+$/u, '').trim() || '—');
 
-/** 欄名去掉括號裡的說明：「目的（一句）」→「目的」。 */
-const labelKey = (label) => label.replace(/[（(][^）)]*[）)]/g, '').trim();
+/** 欄名去掉粗體、反引號與括號裡的說明：「**目的（一句）**」→「目的」。 */
+const labelKey = (label) => label.replace(/[*_`]/g, '').replace(/[（(][^）)]*[）)]/g, '').trim();
 
 /**
  * 說明 → Map(欄號 → { title, items: [{ label, value }] })。
@@ -33,21 +35,25 @@ export function parse(body) {
       if (!sections.has(Number(heading[1]))) sections.set(Number(heading[1]), current);
       continue;
     }
-    if (/^#{1,2}\s/.test(raw)) { current = null; continue; }
-    if (!current) continue;
+    // 欄裡自己加的小標（沒有欄號）不結束這一欄，也不算內容。
+    if (!current || /^#{1,6}\s/.test(raw)) continue;
     const line = raw.trim();
     if (!line) continue;
     const bullet = /^(?:[-*+]|\d+\.)\s*(?:\[[ xX]\]\s*)?(.*)$/.exec(line);
-    const content = (bullet ? bullet[1] : line).trim();
+    // 粗體的記號拿掉再看：「- **目的**：x」「- **目的：** x」都是有名字的欄。
+    const content = (bullet ? bullet[1] : line).replace(/\*\*|__/g, '').trim();
     const field = /^([^：:\s][^：:]{0,19})[：:]\s*(.*)$/.exec(content);
+    const last = current.items.at(-1);
     if (field && !/^https?$/i.test(field[1])) current.items.push({ label: labelKey(field[1]), value: field[2].trim() });
+    // 有名字的欄冒號後面空著，值寫在下一行（縮排的子項目或不是項目的一般行）：算那一欄的值。
+    else if (last?.label && !last.value && (!bullet || /^\s/.test(raw))) last.value = content;
     else current.items.push({ label: null, value: content });
   }
   return sections;
 }
 
 /** 值算不算填了：空的不算；real 時「—」也不算。 */
-const filled = (value, real) => Boolean(value) && !(real && NONE.test(value));
+const filled = (value, real) => Boolean(value) && !(real && isNone(value));
 
 /**
  * 檢查說明。template：範本的內容；draft：是不是草稿 PR。回傳問題清單（只有欄名，不含說明的內容），空的代表通過。
@@ -93,8 +99,8 @@ const cut = (value, max) => (value.length > max ? `${value.slice(0, max - 1)}…
 function first(sections, number, label, max) {
   const value = (sections.get(number)?.items ?? []).find((item) => item.label === label && item.value)?.value ?? '';
   // 連結只留文字、反引號拿掉：摘要是給人與 AI 讀的一行字。
-  const plain = value.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replaceAll('`', '').replace(/\s+/g, ' ').trim();
-  return NONE.test(plain) ? '' : cut(plain, max);
+  const plain = value.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replaceAll('`', '').replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+  return isNone(plain) ? '' : cut(plain, max);
 }
 
 /** in-flight.mjs 印的那一行：目的、做到、接著、卡在；都沒填回傳空字串。 */
@@ -109,7 +115,7 @@ export function summary(body, max = 50) {
   return parts.map(([label, value]) => `${label}：${value}`).join('｜');
 }
 
-export function main(args, root = process.cwd()) {
+export function main(args) {
   const usage = '用法：node tools/handoff.mjs --event <事件 JSON> | <說明的檔案> [--draft]';
   let body;
   let draft = args.includes('--draft');

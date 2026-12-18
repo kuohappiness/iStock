@@ -52,6 +52,9 @@ export function grouped(files) {
 /** 路徑清單裡的決定編號（docs/decisions/D-<數字>.md）。 */
 export const decisionIds = (paths) => paths.map((path) => DECISION_FILE.exec(path)?.[1]).filter(Boolean).map(Number);
 
+/** PR 新增的決定檔裡，main 上還沒有的編號（main 已有的同號檔是改舊決定，不算新用掉的）。 */
+export const newDecisions = (addedFiles, known) => decisionIds(addedFiles).filter((id) => !known.has(id));
+
 export const formatId = (id) => `D-${String(id).padStart(3, '0')}`;
 
 /** PR 列表（REST 的 pulls，一頁 100 個）→ 開著的 PR（由新到舊）與列表完不完整。owner：repo 擁有者的帳號。 */
@@ -102,35 +105,78 @@ export function strayBranches(heads, prs) {
 }
 
 /** 分支名稱只放行一般的字元：Windows 經過 shell 叫 gh，名稱會進指令。 */
-const SAFE_BRANCH = /^[A-Za-z0-9._\/-]+$/;
+export const SAFE_BRANCH = /^[A-Za-z0-9._\/-]+$/;
 
-/** gh 在 Windows 也可能是 .cmd，經過 shell 找；參數是固定的字，沒有空白與 shell 的特殊字元。 */
+/**
+ * gh 在 Windows 也可能是 .cmd，經過 shell 找：參數一律是沒有空白與 shell 特殊字元的字（不用 --jq，JSON 在這裡解析），
+ * 分支名稱先過 SAFE_BRANCH。輸出上限 64 MiB：PR 列表一個 PR 約 20 KB。
+ */
 function gh(args) {
   const win = process.platform === 'win32';
-  return spawnSync(win ? ['gh', ...args].join(' ') : 'gh', win ? [] : args, { encoding: 'utf8', shell: win, timeout: 30_000 });
+  return spawnSync(win ? ['gh', ...args].join(' ') : 'gh', win ? [] : args, { encoding: 'utf8', shell: win, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
 }
 
 /** 現在的台北時間（YYYY-MM-DD HH:MM）。 */
 const taipeiNow = (now = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(now);
 
-/** 推了分支卻沒開 PR 的，一個一行：最後推的日期、有沒有關掉的 PR。最多查 6 個，其餘只算個數。 */
-function strayReport({ slug, owner, prs, git }) {
-  const heads = git(['ls-remote', '--heads', 'origin']).split('\n').map((line) => line.split('\trefs/heads/')[1]).filter(Boolean);
+/** 外面來的字（標題、檔名、分支名稱）進開場說明前，控制字元與換行換掉：不能偽造出一行「決定編號」。 */
+export const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?');
+
+/**
+ * 推了分支卻沒開 PR 的，一個一行：最後推的日期、有沒有關掉或合併過的 PR。最多查 6 個，其餘只算個數。
+ * heads：遠端的分支名稱；run：叫 gh 的函式（測試換成假的）。
+ */
+export function strayReport({ slug, owner, prs, heads, run = gh }) {
   const stray = strayBranches(heads, prs);
   if (!stray.length) return '推了分支卻沒開 PR 的：沒有';
   const LIMIT = 6;
   const out = [`推了分支卻沒開 PR 的 ${stray.length} 個（開工就開草稿 PR；PR 關了、確定不要的分支可以刪）：`];
+  const json = (args) => {
+    const result = run(args);
+    if (result.status !== 0) return undefined;
+    try { return JSON.parse(result.stdout); } catch { return undefined; }
+  };
   for (const branch of stray.slice(0, LIMIT)) {
-    if (!SAFE_BRANCH.test(branch)) { out.push(`  （名稱有特殊字元的分支，沒查）`); continue; }
+    if (!SAFE_BRANCH.test(branch)) { out.push('  （名稱有特殊字元的分支，沒查）'); continue; }
     const notes = [];
-    const tip = gh(['api', `repos/${slug}/branches/${branch}`, '--jq', '.commit.commit.committer.date']);
-    if (tip.status === 0 && tip.stdout.trim()) notes.push(`最後推 ${tip.stdout.trim().slice(0, 10)}`);
-    const closed = gh(['api', '-X', 'GET', `repos/${slug}/pulls`, '-f', 'state=closed', '-f', `head=${owner}:${branch}`, '-f', 'per_page=1', '--jq', '.[0].number // empty']);
-    if (closed.status === 0) notes.push(closed.stdout.trim() ? `PR #${closed.stdout.trim()} 關了、沒合併` : '從沒開 PR');
+    const date = json(['api', `repos/${slug}/branches/${branch}`])?.commit?.commit?.committer?.date;
+    if (typeof date === 'string') notes.push(`最後推 ${oneLine(date.slice(0, 10))}`);
+    // state=closed 也包含合併過的：合併後分支沒刪、或合併後又推了新的 commit。
+    const closed = json(['api', '-X', 'GET', `repos/${slug}/pulls`, '-f', 'state=closed', '-f', `head=${owner}:${branch}`, '-f', 'per_page=1']);
+    if (Array.isArray(closed)) {
+      const pr = closed[0];
+      if (!pr) notes.push('從沒開 PR');
+      else notes.push(`PR #${Number(pr.number)} ${pr.merged_at ? '合併過了、分支還在' : '關了、沒合併'}`);
+    }
     out.push(`  ${branch}${notes.length ? `（${notes.join('，')}）` : ''}`);
   }
   if (stray.length > LIMIT) out.push(`  還有 ${stray.length - LIMIT} 個沒列`);
   return out.join('\n');
+}
+
+/**
+ * 一個開著的 PR 印成幾行。files：改到的檔；added：新增的決定編號；hits：和要看的路徑重疊的檔；paths：要看的路徑；
+ * contained：目前的分支已含它。不是 repo 擁有者開的：標題、交接單、檔名都不印（外人取的名字可以含換行與假的指示），只印個數。
+ */
+export function prLines(pr, { files, added = [], hits = [], paths = [], contained = false }) {
+  const name = pr.mine ? `#${pr.number} ${cut(oneLine(pr.title).replace(/\s+/g, ' '), 80)}` : `#${pr.number}（不是 repo 擁有者開的：標題、檔名與交接單不印，到 GitHub 看）`;
+  const parts = [`${name}${pr.draft ? '（草稿）' : ''}（更新 ${oneLine(pr.updated.slice(0, 16).replace('T', ' '))} UTC）${contained ? '（目前的分支已含它）' : ''}`];
+  const names = (list) => oneLine(list.join('、'));
+  if (paths.length) parts.push(hits.length ? (pr.mine ? `  改到你要看的：${names(hits)}` : `  改到你要看的 ${hits.length} 個檔`) : '  沒改到你要看的路徑');
+  else parts.push(pr.mine ? `  改到 ${files.length} 個檔：${oneLine(grouped(files)) || '（沒有）'}` : `  改到 ${files.length} 個檔`);
+  if (added.length) parts.push(`  新增決定：${added.map(formatId).join('、')}`);
+  if (pr.mine) parts.push(`  交接單：${handoffSummary(pr.body) || '目的與下一步都沒填（tools/handoff.mjs 會擋）'}`);
+  return parts.join('\n');
+}
+
+/** 最後一行：下一個決定編號。有 PR 沒查完或列表不完整時不給編號（ok 是 false）：漏算一個 PR 新增的決定就會撞號。 */
+export function decisionLine({ onMain, taken, unfinished, complete }) {
+  const latest = `main 最新是 ${onMain.length ? formatId(Math.max(...onMain)) : '（沒有）'}${taken.length ? `，開著的 PR 用了 ${[...new Set(taken)].sort((a, b) => a - b).map(formatId).join('、')}` : ''}`;
+  if (unfinished || !complete) {
+    const why = [unfinished ? `${unfinished} 個 PR 沒查完` : '', complete ? '' : 'PR 列表不完整'].filter(Boolean).join('、');
+    return { ok: false, text: `決定編號：${latest}；${why}，可能漏算別的 PR 新增的決定，現在不給下一個編號：照上面的說明補齊再跑，或到 GitHub 的 PR 清單看。` };
+  }
+  return { ok: true, text: `決定編號：${latest}，下一個可以用 ${formatId(Math.max(0, ...onMain, ...taken) + 1)}。` };
 }
 
 export function main(args) {
@@ -181,8 +227,7 @@ export function main(args) {
   let unfinished = 0;
   for (const pr of prs) {
     const head = heads.get(pr.number);
-    const name = pr.mine ? `#${pr.number} ${cut(pr.title.replace(/\s+/g, ' '), 80)}` : `#${pr.number}（不是 repo 擁有者開的：標題與交接單不印，到 GitHub 看）`;
-    const title = `${name}${pr.draft ? '（草稿）' : ''}（更新 ${pr.updated.slice(0, 16).replace('T', ' ')} UTC）`;
+    const title = `#${pr.number}${pr.mine ? ` ${cut(oneLine(pr.title).replace(/\s+/g, ' '), 80)}` : ''}`;
     if (!head) {
       unfinished++;
       lines.push(`${title}\n  抓不到這個 PR 的內容`);
@@ -197,33 +242,26 @@ export function main(args) {
     // -z：檔名不加引號、不跳脫，中文檔名才比得到。
     const files = gitRaw(['diff', '--name-only', '-z', '--no-renames', base, head]).split('\0').filter(Boolean);
     const addedFiles = gitRaw(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', base, head, '--', DECISIONS]).split('\0').filter(Boolean);
-    const added = decisionIds(addedFiles).filter((id) => !known.has(id));
+    const added = newDecisions(addedFiles, known);
     taken.push(...added);
     const hits = overlapping(files, paths);
     if (paths.length && !hits.length && !added.length) continue;
     shown++;
-    let mine = false;
-    try { git(['merge-base', '--is-ancestor', head, 'HEAD']); mine = true; } catch { /* 不是這個分支的 */ }
-    const parts = [mine ? `${title}（目前的分支已含它）` : title];
-    if (paths.length) parts.push(hits.length ? `  改到你要看的：${hits.join('、')}` : '  沒改到你要看的路徑');
-    else parts.push(`  改到 ${files.length} 個檔：${grouped(files) || '（沒有）'}`);
-    if (added.length) parts.push(`  新增決定：${added.map(formatId).join('、')}`);
-    if (pr.mine) parts.push(`  交接單：${handoffSummary(pr.body) || '目的與下一步都沒填（tools/handoff.mjs 會擋）'}`);
-    lines.push(parts.join('\n'));
+    let contained = false;
+    try { git(['merge-base', '--is-ancestor', head, 'HEAD']); contained = true; } catch { /* 不是這個分支的 */ }
+    lines.push(prLines(pr, { files, added, hits, paths, contained }));
   }
   const scope = paths.length ? `，其中 ${shown} 個改到 ${paths.join('、')} 或新增決定` : '';
   console.log(`開著的 PR ${prs.length} 個${scope}（和 origin/main 的共同起點比）${complete ? '' : '；列表超過 100 個、不完整，可能有漏'}：`);
   if (lines.length) console.log(lines.join('\n'));
   // 推了分支卻沒開 PR 的：附帶的，查不到只印一行。
-  try { console.log(strayReport({ slug, owner, prs, git })); } catch (error) { console.log(`推了分支卻沒開 PR 的：查不到（${String(error?.message ?? error).slice(0, 200)}）`); }
-  const latest = `main 最新是 ${onMain.length ? formatId(Math.max(...onMain)) : '（沒有）'}${taken.length ? `，開著的 PR 用了 ${[...new Set(taken)].sort((a, b) => a - b).map(formatId).join('、')}` : ''}`;
-  if (unfinished || !complete) {
-    const why = [unfinished ? `${unfinished} 個 PR 沒查完` : '', complete ? '' : 'PR 列表不完整'].filter(Boolean).join('、');
-    console.log(`決定編號：${latest}；${why}，可能漏算別的 PR 新增的決定，現在不給下一個編號：照上面的說明補齊再跑，或到 GitHub 的 PR 清單看。`);
-    return 1;
-  }
-  console.log(`決定編號：${latest}，下一個可以用 ${formatId(Math.max(0, ...onMain, ...taken) + 1)}。`);
-  return 0;
+  try {
+    const remote = git(['ls-remote', '--heads', 'origin']).split('\n').map((line) => line.split('\trefs/heads/')[1]).filter(Boolean);
+    console.log(strayReport({ slug, owner, prs, heads: remote }));
+  } catch (error) { console.log(`推了分支卻沒開 PR 的：查不到（${String(error?.message ?? error).slice(0, 200)}）`); }
+  const decision = decisionLine({ onMain, taken, unfinished, complete });
+  console.log(decision.text);
+  return decision.ok ? 0 : 1;
 }
 
 /** 直接執行時才跑 main：經符號連結或 junction 執行時，兩邊都換成真正的路徑再比（和 tools/leak-scan.mjs 一樣）。 */

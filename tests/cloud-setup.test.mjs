@@ -266,8 +266,10 @@ describe('cloud-setup：開場摘要（tools/in-flight.mjs，D-015 第 4 點）'
   });
 
   test('卡住：逾時只寫一句，照樣結束在 0；時間不夠就不跑', () => {
-    const hang = 'setTimeout(() => {}, 60_000);';
-    assert.match(contextOf(startWith('brief-hang', hang, { env: { ISTOCK_SETUP_BUDGET_MS: '8000' } })), /開場摘要逾時，請手動跑 node tools\/in-flight\.mjs/);
+    const hang = "console.log('現在在哪裡：前半'); setTimeout(() => {}, 60_000);";
+    const context = contextOf(startWith('brief-hang', hang, { env: { ISTOCK_SETUP_BUDGET_MS: '8000' } }));
+    assert.match(context, /開場摘要逾時，沒跑完，請手動跑 node tools\/in-flight\.mjs/);
+    assert.match(context, /\n\n現在在哪裡：前半\n（沒跑完：逾時）$/, '逾時前印出的照附');
     assert.match(contextOf(startWith('brief-no-time', PRINT, { env: { ISTOCK_SETUP_BUDGET_MS: '3000' } })), /開場摘要沒有跑：時間不夠/);
   });
 
