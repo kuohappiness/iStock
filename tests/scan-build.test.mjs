@@ -44,6 +44,13 @@ test('壓縮過的程式裡像金鑰的指定與亂的長字串不算（原始�
   assert.equal(spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8' }).status, 0);
 });
 
+test('私人字詞清單有錯：算失敗，不當成沒有清單', () => {
+  const dir = tempBuild({ 'index.html': '<!doctype html>' });
+  const run = spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: 'abc' } });
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stderr, /私人字詞清單有錯/);
+});
+
 test('空的資料夾（還沒打包）算失敗', () => {
   const dir = tempBuild({});
   assert.equal(spawnSync(process.execPath, [SCRIPT, dir], { encoding: 'utf8' }).status, 1);

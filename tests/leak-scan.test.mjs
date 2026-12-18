@@ -917,9 +917,8 @@ describe('雜湊檔與家目錄的金鑰', () => {
   /**
    * 一份 git clone 放雜湊檔、一個家目錄放金鑰與登記表。hashes、keyText 給 null 就不放；register 是登記的檢查碼（null 不登記）。
    */
-  const setup = ({ hashes = hashWordFile([word, 'chen'], KEY), keyText = makeKeyFile(KEY), plain, register } = {}) => {
+  const setup = ({ hashes = hashWordFile([word, 'chen'], KEY), keyText = makeKeyFile(KEY), plain, register, home = tempDir() } = {}) => {
     const root = tempDir();
-    const home = tempDir();
     execFileSync('git', ['init', '-q', root]);
     mkdirSync(join(root, '.local'));
     if (hashes !== null) writeFileSync(join(root, '.local', 'private-words.hashes'), hashes);
@@ -927,7 +926,7 @@ describe('雜湊檔與家目錄的金鑰', () => {
     mkdirSync(join(keyFile(home), '..'), { recursive: true });
     if (keyText !== null) writeFileSync(keyFile(home), keyText);
     const tag = register === undefined ? (hashes ? tagOf(hashes) : 'x'.repeat(16)) : register;
-    if (tag !== null) assert.deepEqual(registerClone(home, root, tag), {});
+    if (tag !== null) assert.equal(registerClone(home, root, tag).error, undefined);
     return { root, home, load: (env = {}, at = root) => loadWords({ root: at, env, home }) };
   };
   test('雜湊檔配上金鑰比得到，來源寫雜湊', () => {
@@ -1000,25 +999,43 @@ describe('雜湊檔與家目錄的金鑰', () => {
     writeFileSync(join(keyFile(home), '..', 'clones'), 'oops\n');
     assert.match(load().error ?? '', /格式不對/);
   });
-  test('讀不到（雜湊檔、金鑰檔是資料夾）：錯誤，訊息不帶路徑', () => {
+  test('讀不到（雜湊檔、金鑰檔、登記表是資料夾）：錯誤，訊息只寫錯誤代碼、不帶路徑', () => {
     const one = setup({ hashes: null, register: 'x'.repeat(16) });
     mkdirSync(join(one.root, '.local', 'private-words.hashes'));
     const two = setup({ keyText: null });
     mkdirSync(keyFile(two.home));
-    for (const { load, home, root } of [one, two]) {
+    const three = setup({ register: null });
+    mkdirSync(join(keyFile(three.home), '..', 'clones'));
+    for (const { load, home, root } of [one, two, three]) {
       const { error } = load();
-      assert.match(error ?? '', /讀不到/);
+      assert.match(error ?? '', /讀不到（EISDIR）：/);
       assert.equal(error.includes(home) || error.includes(root), false, error);
     }
+  });
+  test('同一個家目錄登記好幾份：各認各的；沒登記、放明文的資料夾照舊用明文', () => {
+    const home = tempDir();
+    const b = setup({ home });
+    const c = setup({ home, hashes: hashWordFile(['chen'], KEY) });
+    const a = setup({ home, hashes: null, register: null, plain: 'chen\n' });
+    assert.equal(b.load().matcher?.size, 2, '登記第二份之後，第一份還在');
+    assert.equal(c.load().matcher?.size, 1);
+    assert.equal(a.load().source, '.local/private-words.txt');
+    // 把 B 的雜湊檔搬到 C：不是 C 登記的那一份。
+    writeFileSync(join(c.root, '.local', 'private-words.hashes'), hashWordFile([word, 'chen'], KEY));
+    assert.match(c.load().error ?? '', /不是家目錄登記的最新一份/);
   });
   test('空清單也要有檢查碼：照樣算有清單', () => {
     const loaded = setup({ hashes: hashWordFile([], KEY) }).load();
     assert.equal(loaded.matcher?.size, 0, JSON.stringify(loaded));
   });
-  test('沒登記的資料夾照舊用明文；雲端都不認', () => {
+  test('沒登記的資料夾照舊用明文；登記過的 clone 設了雲端旗標也只認雜湊檔；雲端有沒登記的雜湊檔是錯誤', () => {
     const plainOnly = setup({ hashes: null, register: null, plain: 'chen\n' });
     assert.equal(plainOnly.load().source, '.local/private-words.txt');
-    assert.deepEqual(setup().load({ CLAUDE_CODE_REMOTE: 'true' }), { missing: true });
+    const cloudFlag = setup().load({ CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]) });
+    assert.equal(cloudFlag.matcher?.size, 2, JSON.stringify(cloudFlag));
+    assert.match(cloudFlag.source, /雜湊/);
+    assert.match(setup({ register: null }).load({ CLAUDE_CODE_REMOTE: 'true' }).error ?? '', /沒有登記/);
+    assert.deepEqual(loadWords({ root: tempDir(), env: { CLAUDE_CODE_REMOTE: 'true' }, home: tempDir() }), { missing: true });
   });
   test('雜湊檔、金鑰檔的內容與金鑰本身進不了 repo', () => {
     const hashes = hashWordFile([word], KEY);
@@ -1078,6 +1095,27 @@ describe('--hash-words-to：給另一份 clone 產生雜湊檔', () => {
     assert.equal(hashTo(src, dst.work).status, 0);
     assert.equal(statSync(keyFile(home)).mode & 0o777, 0o600);
     assert.equal(statSync(join(keyFile(home), '..')).mode & 0o777, 0o700);
+    assert.equal(statSync(join(keyFile(home), '..', 'clones')).mode & 0o777, 0o600);
+  });
+  test('登記表壞了：指令失敗，那份 clone 什麼都不寫', () => {
+    const { home, src, dst } = pair();
+    mkdirSync(join(keyFile(home), '..'), { recursive: true });
+    writeFileSync(join(keyFile(home), '..', 'clones'), 'oops\n');
+    const made = hashTo(src, dst.work);
+    assert.notEqual(made.status, 0);
+    assert.match(made.stderr, /格式不對/);
+    assert.equal(existsSync(join(dst.work, '.local', 'private-words.hashes')), false);
+  });
+  test('改了明文清單只重跑一份：提醒另外幾份登記的 clone 還是舊清單', () => {
+    const { home, src, dst } = pair();
+    const other = makeRepo({ words: null, home });
+    assert.equal(hashTo(src, dst.work).status, 0);
+    assert.equal(hashTo(src, other.work).status, 0);
+    writeFileSync(join(src.work, '.local', 'private-words.txt'), j('王小', '明\nchen\n'));
+    const again = hashTo(src, dst.work);
+    assert.match(again.stdout, /原本 1 個字，現在 2 個字/);
+    assert.match(again.stdout, /另外 1 份登記的 clone 還是舊的清單/);
+    assert.equal(hashTo(src, other.work).stdout.includes('還是舊的清單'), false);
   });
   test('再跑一次沿用同一把金鑰，印出原本幾個字；拿掉金鑰就擋（不是放行）', () => {
     const { home, src, dst } = pair();

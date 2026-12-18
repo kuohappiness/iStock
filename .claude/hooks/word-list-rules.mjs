@@ -53,6 +53,8 @@ const isProse = (word) => /\s/.test(word) && !PATH_START.test(word);
 const LIST_NAMES = ['private-words.txt', 'private-words.env', 'private-words.hashes', 'private-words.key'];
 /** 金鑰的資料夾（tools/leak-scan.mjs 的 KEY_DIR）：名稱只用在這裡，不分在哪一層都算。 */
 const KEY_DIR = '.istock-private';
+/** 產生清單的參數（tools/leak-scan.mjs 的 --hash-words、--hash-words-to）。 */
+const HASH_WORDS = /^--hash-words(?:-to)?(?:=|$)/i;
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
 
@@ -209,8 +211,10 @@ function pathTouches(path, cwd, mode) {
   const dir = path.replace(mode === 'bash' ? /\/+[^/]*\/*$/ : /[\\/]+[^\\/]*[\\/]*$/, '');
   // .local 資料夾本身。萬用字元要寫出名稱裡的字母才算（.l*）：.* 這類也比對得到，但常是正規式（sed 's/.*//'）。
   if (segmentMatches(last, '.local', mode) && (!hasGlob(last) || /[a-z]/i.test(last)) && !isHomeLocal(path.replace(/[\\/]+$/, ''), cwd)) return WORD_LIST;
-  // 金鑰的資料夾本身（ls ~/.istock-private）與底下的任何檔（萬用字元也算）。
-  if ((segmentMatches(last, KEY_DIR, mode) && (!hasGlob(last) || /[a-z]/i.test(last))) || parts.slice(0, -1).some((part) => segmentMatches(part, KEY_DIR, mode) && /[a-z]/i.test(part))) return WORD_LIST;
+  // 金鑰的資料夾本身（ls ~/.istock-private）與底下的任何檔（登記表 clones 也算）。萬用字元要寫出名稱裡的字母，或不用 *
+  // （.?????????????? 只比對得到同長度的名稱）；.* 這類太常是正規式（sed 's/.*//'），不算。
+  const keyDir = (part) => segmentMatches(part, KEY_DIR, mode) && (!hasGlob(part) || /[a-z]/i.test(part) || !part.includes('*'));
+  if (keyDir(last) || parts.slice(0, -1).some(keyDir)) return WORD_LIST;
   // 用萬用字元指到清單的檔：最後一段比對得到清單的檔名，上一段比對得到 .local；沒有上一段時看目前的資料夾。
   if (!parts.some(hasGlob) || !LIST_NAMES.some((name) => segmentMatches(last, name, mode))) return undefined;
   const parent = parts.at(-2);
@@ -230,10 +234,9 @@ function pathTouches(path, cwd, mode) {
  */
 export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || isProse(word)) return undefined;
-  if (/^--hash-words(?:-to)?(?:=|$)/i.test(word)) return WORD_LIST;
   let other;
   const found = someExpansion(word, mode, (path) => {
-    const reason = LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
+    const reason = LIST_FILE.test(path) || HASH_WORDS.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
     other ??= reason;
     return reason === WORD_LIST;
   });
