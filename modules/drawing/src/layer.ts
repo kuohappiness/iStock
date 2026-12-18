@@ -123,6 +123,9 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   const offSnap = ctx.settings.onChange(SETTING_SNAP, showSnap);
   // 滑鼠移到工具列上：先載入畫線的程式（點下去就能畫）
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
+  // 按工具列不拿走焦點：刪除全部之後直接按 Ctrl＋Z 就能復原
+  tools.addEventListener('mousedown', (e) => e.preventDefault());
+  tools.addEventListener('click', () => { (surface.overlay.parentElement as HTMLElement | null)?.focus({ preventScroll: true }); }, true);
   surface.overlay.append(tools);
 
   const showState = (state: CoreState) => {

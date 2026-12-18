@@ -13,6 +13,8 @@ export const inside = (b: Box, x: number, y: number, slop = 0): boolean => x >= 
 /** 同顏色的多邊形合成一筆填色（α 0.06，P11-O；不用漸層）。 */
 export class Fills {
   readonly #by = new Map<string, number[][]>();
+  /** 上一次 flush 畫了幾塊（給測試看）。 */
+  drawn = 0;
   begin(): void { for (const list of this.#by.values()) list.length = 0; }
   add(color: string, polygon: number[]): void {
     let list = this.#by.get(color);
@@ -24,17 +26,20 @@ export class Fills {
     const rx = frame.pixelRatio.x;
     const ry = frame.pixelRatio.y;
     ctx.globalAlpha = alpha;
+    this.drawn = 0;
     for (const [color, list] of this.#by) {
+      this.drawn += list.length;
       if (!list.length) continue;
       ctx.fillStyle = color;
-      ctx.beginPath();
+      // 一塊一筆：同色兩塊方向相反時合成一筆，重疊處會變成洞（獨立查核建議 2）
       for (const poly of list) {
+        ctx.beginPath();
         for (let k = 0; k + 1 < poly.length; k += 2) {
           if (k === 0) ctx.moveTo(poly[k]! * rx, poly[k + 1]! * ry); else ctx.lineTo(poly[k]! * rx, poly[k + 1]! * ry);
         }
         ctx.closePath();
+        ctx.fill();
       }
-      ctx.fill();
     }
     ctx.globalAlpha = 1;
   }

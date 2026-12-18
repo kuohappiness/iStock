@@ -157,7 +157,7 @@ export function projection(view: SurfaceView): Projection | undefined {
 }
 
 /** 一段在畫面上的折線（CSS 像素）：[x0, y0, x1, y1, …]；整段看不到回 undefined。 */
-export function projectSeg(seg: Seg, pr: Projection, extra = 0): number[] | undefined {
+export function projectSeg(seg: Seg, pr: Projection, extra = 0, cull = true): number[] | undefined {
   const { view, ya, yb } = pr;
   if (seg.vertical) {
     if (seg.from < pr.from || seg.from > pr.to) return undefined;
@@ -170,7 +170,7 @@ export function projectSeg(seg: Seg, pr: Projection, extra = 0): number[] | unde
   const ya0 = ya + yb * (seg.a + seg.b * from);
   const ya1 = ya + yb * (seg.a + seg.b * to);
   const h = view.height;
-  if ((ya0 < -4 && ya1 < -4) || (ya0 > h + 4 && ya1 > h + 4)) return undefined;
+  if (cull && ((ya0 < -4 && ya1 < -4) || (ya0 > h + 4 && ya1 > h + 4))) return undefined;
   const out = [view.xOf(from), ya0];
   for (const k of pr.kinks) {
     if (k.s <= from || k.s >= to) continue;
@@ -256,6 +256,17 @@ export function project(item: Item, pr: Projection): Part[] {
   for (const seg of item.segs) {
     const line = projectSeg(seg, pr);
     if (line) out.push({ line, ext: seg.ext, edge: seg.edge, mid: seg.mid === true });
+  }
+  return out;
+}
+
+/** 填色用的兩條邊：一條邊捲到畫面外也要（不然填色整塊不見；獨立查核建議 1）。 */
+export function fillParts(item: Item, pr: Projection): Part[] {
+  const out: Part[] = [];
+  for (const seg of item.segs) {
+    if (seg.edge !== 0 && seg.edge !== 1) continue;
+    const line = projectSeg(seg, pr, 0, false);
+    if (line) out.push({ line, ext: seg.ext, edge: seg.edge, mid: false });
   }
   return out;
 }

@@ -12,9 +12,10 @@ const SVG = 'http://www.w3.org/2000/svg';
 export const BAR_COLORS: readonly DrawingColor[] = ['c1', 'c2', 'c3', 'c4', 'c5', 'up', 'down'];
 const COLOR_NAMES: Record<string, string> = { c1: '青', c2: '白', c3: '粉', c4: '灰', c5: '紫', up: '漲色', down: '跌色', accent: '重點色' };
 const DASH_NAMES: Record<DrawingDash, string> = { solid: '實線', dash: '虛線', dot: '點線' };
-/** 顯示週期能勾的（圖上有的週期）。 */
+/** 顯示週期能勾的（K 線圖的固定週期 MINUTE_CHOICES 與日週月；那邊加了這裡也要加）。 */
 export const BAR_INTERVALS: readonly { id: string; label: string }[] = [
-  { id: '1m', label: '1分' }, { id: '2m', label: '2分' }, { id: '5m', label: '5分' }, { id: '15m', label: '15分' }, { id: '30m', label: '30分' },
+  { id: '1m', label: '1分' }, { id: '2m', label: '2分' }, { id: '3m', label: '3分' }, { id: '5m', label: '5分' }, { id: '10m', label: '10分' },
+  { id: '15m', label: '15分' }, { id: '30m', label: '30分' },
   { id: '60m', label: '60分' }, { id: '1d', label: '日' }, { id: '1w', label: '週' }, { id: '1mo', label: '月' },
 ];
 
@@ -76,21 +77,25 @@ const icon = (d: string, extra?: (svg: SVGSVGElement) => void) => {
   return svg;
 };
 
-const stop = (el: HTMLElement) => {
-  // 按這裡不讓圖表收到；鍵盤也不給圖（Delete 不會刪到線）
-  for (const type of ['pointerdown', 'mousedown', 'touchstart', 'dblclick', 'wheel', 'keydown'] as const) el.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+/** 按這裡不讓圖表收到（不拖圖、不出十字線）；按鈕不拿走焦點，按完 Esc、Delete、Ctrl＋Z 照常給圖（獨立查核必修 3）。 */
+export const keepChartFocus = (el: HTMLElement, chart: Element | null) => {
+  for (const type of ['pointerdown', 'touchstart', 'dblclick', 'wheel'] as const) el.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+  el.addEventListener('mousedown', (e) => { e.stopPropagation(); e.preventDefault(); });
+  el.addEventListener('click', () => { (chart as HTMLElement | null)?.focus?.({ preventScroll: true }); }, true);
 };
 
 export function createBar(host: Element, actions: BarActions): Bar {
   const el = document.createElement('div');
   el.className = 'dr-bar';
   el.hidden = true;
-  stop(el);
+  keepChartFocus(el, host.parentElement);
   host.append(el);
   let popover: HTMLElement | undefined;
   let popKind = '';
   let size = { w: 0, h: 0 };
   let current: BarTarget | undefined;
+  /** 小工具列現在的位置；lineAbove：線在小工具列上面（小工具列放在線的下方或貼上緣）。 */
+  let pos = { y: 0, lineAbove: true };
 
   const button = (title: string, d: string, act: () => void, opts: { on?: boolean; disabled?: boolean; label?: string | undefined; cls?: string; act?: string } = {}) => {
     const b = document.createElement('button');
@@ -116,6 +121,12 @@ export function createBar(host: Element, actions: BarActions): Bar {
     popKind = kind;
     fill(popover);
     el.append(popover);
+    // 選單開在小工具列離線遠的那一邊（不蓋住正在改的線）；那邊放不下改另一邊（獨立查核必修 4：往上開被圖面切掉）
+    const ph = popover.offsetHeight + 6;
+    const above = pos.y;
+    const below = (current?.height ?? 0) - pos.y - size.h;
+    const down = pos.lineAbove ? (below >= ph || below >= above) : !(above >= ph || above >= below);
+    popover.classList.toggle('dr-pop-down', down);
   };
   const closePop = () => { popover?.remove(); popover = undefined; popKind = ''; };
 
@@ -165,7 +176,7 @@ export function createBar(host: Element, actions: BarActions): Bar {
       b.append(dot);
       el.append(b);
     }
-    if (d.kind !== 'mark' && d.kind !== 'text') {
+    if (d.kind !== 'mark' && d.kind !== 'text' && d.kind !== 'measure') {
       const b = button(`粗細與線型：${d.style.width} 點、${DASH_NAMES[d.style.dash]}`, d.style.dash === 'solid' ? 'M1 8 H15' : d.style.dash === 'dash' ? 'M1 8 H5 M8 8 H12' : 'M1 8 H2 M5 8 H6 M9 8 H10 M13 8 H14', () => openPop('line', (pop) => {
         for (const w of [1, 2, 3, 4]) {
           const o = button(`${w} 點`, 'M1 8 H15', () => actions.edit((x) => ({ ...x, style: { ...x.style, width: w } })), { on: d.style.width === w, cls: 'dr-opt' });
@@ -237,12 +248,14 @@ export function createBar(host: Element, actions: BarActions): Bar {
     let x: number;
     let y: number;
     const b = target.box;
+    let lineAbove = true;
     if (b) {
       x = Math.min(Math.max((b.x0 + b.x1) / 2 - w / 2, 4), Math.max(4, target.width - w - 4));
       if (b.y1 + pad + h <= target.height - 4) y = b.y1 + pad;
-      else if (b.y0 - pad - h >= 4) y = b.y0 - pad - h;
+      else if (b.y0 - pad - h >= 4) { y = b.y0 - pad - h; lineAbove = false; }
       else { x = Math.max(4, (target.width - w) / 2); y = 4; }
     } else { x = Math.max(4, (target.width - w) / 2); y = 4; }
+    pos = { y, lineAbove };
     el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   };
 

@@ -41,11 +41,11 @@ async function at(page: Page, i: number, which: 'high' | 'low' | 'open' | 'close
   const b = await page.evaluate(([k, n]) => window.D.barAt(k!, Number(n)), [key, String(i)] as const);
   return { x: box.x + b.x, y: box.y + b[which] + dy, bar: b, box };
 }
-async function pickTool(page: Page, kind: string, key = 'k1') {
+async function pickTool(page: Page, kind: string, key = 'k1', ready = true) {
   await panel(page, key).locator(`.dr-tool[data-tool="${kind}"]`).click();
   await page.waitForFunction(([k, t]) => { const r = window.D.layers[k!]!.inspect(); return r.loaded && r.tool === t; }, [key, kind] as const);
   // 還原圖：等除權息清單到了才能畫
-  await page.waitForFunction((k) => { const r = window.D.layers[k]!.inspect(); return r.loaded && !/等除權息/.test(r.hint); }, key);
+  if (ready) await page.waitForFunction((k) => { const r = window.D.layers[k]!.inspect(); return r.loaded && !/等除權息/.test(r.hint); }, key);
 }
 const click = async (page: Page, p: { x: number; y: number }) => { await page.mouse.move(p.x, p.y, { steps: 3 }); await page.mouse.click(p.x, p.y); };
 const press = async (page: Page, key: string) => { await holder(page).focus(); await page.keyboard.press(key); await nextFrame(page); };
@@ -73,6 +73,7 @@ test('平行通道（三下）、矩形（兩下）、買賣點（點在 K 棒�
     assert.equal(ch.kind, 'channel');
     assert.equal(ch.points.length, 3);
     assert.equal((await inspect(page)).hint, '', '畫完了，提示收掉');
+    assert.equal((await inspect(page)).items[0]!.parts, 3, '通道：底線、平行線、中線');
 
     await pickTool(page, 'rect');
     await click(page, await at(page, 30, 'high', -10));
@@ -83,6 +84,13 @@ test('平行通道（三下）、矩形（兩下）、買賣點（點在 K 棒�
     const r = await inspect(page);
     const rect = r.items.find((x) => x.kind === 'rect')!;
     assert.ok(rect.anchors[0] && rect.anchors[1]);
+    assert.equal(rect.parts, 4, '矩形四邊');
+    await nextFrame(page);
+    assert.equal((await inspect(page)).fills, 2, '通道、矩形各一塊填色');
+    await barButton(page, 'extend').click();
+    await page.waitForFunction(() => window.D.server.lines()[1]?.style.extend === 'right');
+    await nextFrame(page);
+    assert.equal((await inspect(page)).items.find((x) => x.kind === 'rect')!.parts, 3, '往右延伸到最新：不畫右邊');
 
     // 買點：點在第 90 根的最低價下面；賣點：第 95 根最高價上面（吸附最低、最高）
     await pickTool(page, 'mark');
@@ -94,6 +102,7 @@ test('平行通道（三下）、矩形（兩下）、買賣點（點在 K 棒�
     const marks = (await lines(page)).filter((d) => d.kind === 'mark');
     assert.deepEqual(marks.map((d) => d.side), ['buy', 'sell']);
     assert.deepEqual(marks.map((d) => d.style.color), ['up', 'down'], '買用漲色、賣用跌色');
+    assert.deepEqual((await inspect(page)).items.filter((x) => x.kind === 'mark').map((x) => x.mark), ['buy 1', 'sell 1']);
     // 點小框選取（框在三角形下面）
     await press(page, 'Escape');
     const buy = await at(page, 90, 'low', 22);
@@ -102,6 +111,18 @@ test('平行通道（三下）、矩形（兩下）、買賣點（點在 K 棒�
     assert.equal((await inspect(page)).selected, marks[0]!.id, '點買點的小框選到那一個');
     await barButton(page, 'side').click();
     await page.waitForFunction((id) => window.D.server.lines().find((d) => d.id === id)?.side === 'sell', marks[0]!.id);
+    await nextFrame(page);
+    assert.deepEqual((await inspect(page)).items.filter((x) => x.kind === 'mark').map((x) => x.mark), ['sell 1', 'sell 2'], '改成賣點之後照時間重排序號');
+    // 吸附關掉：點在 K 棒上半是賣、下半是買（不靠吸到最高、最低）
+    await panel(page).locator('.dr-snap').click();
+    await page.waitForFunction(() => window.D.settings.get('snap') === false);
+    await pickTool(page, 'mark');
+    await click(page, await at(page, 70, 'high', 2));
+    await serverHas(page, 5);
+    await pickTool(page, 'mark');
+    await click(page, await at(page, 72, 'low', -2));
+    await serverHas(page, 6);
+    assert.deepEqual((await lines(page)).slice(4).map((d) => [d.side, d.points[0]!.snap]), [['sell', undefined], ['buy', undefined]]);
     noSecrets(errors);
   } finally { await close(); }
 });
@@ -252,7 +273,8 @@ test('浮動小工具列：改顏色、粗細、線型、延伸、只在某些�
     await panel(page).locator('.dr-delete-all').click();
     await serverHas(page, 0);
     assert.match((await inspect(page)).hint, /刪掉了/);
-    await press(page, 'Control+z');
+    // 按工具列不拿走焦點：直接按 Ctrl＋Z 就復原（不先點圖）
+    await page.keyboard.press('Control+z');
     await serverHas(page, 2);
   } finally { await close(); }
 });
@@ -273,7 +295,7 @@ test('被伺服器拒絕時在 K 線上寫原因；還原圖等除權息清單�
 
   const slow = await open(ONE({ actionsDelay: 4000 }));
   try {
-    await pickTool(slow.page, 'trend');
+    await pickTool(slow.page, 'trend', 'k1', false);
     assert.match((await inspect(slow.page)).hint, /等除權息資料/, '還原圖、清單還沒到：提示要等');
     const p = await at(slow.page, 60, 'high');
     await slow.page.mouse.move(p.x, p.y, { steps: 3 });
@@ -313,5 +335,77 @@ test('DR-5-4 切深色、淺色、沉穩、標準：線的顏色跟著主題換�
     await nextFrame(page);
     await nextFrame(page);
     assert.ok(await page.evaluate(([x, y]) => window.D.lineInk('k1', x!, y!), mid) > 0, '自訂的顏色馬上換');
+  } finally { await close(); }
+});
+
+test('獨立查核第 1 輪：打字中點圖的別處照存、Shift 拖量不鎖水平、按小工具列後鍵盤照常、選單在上緣時往下開、隱藏全部時選工具先顯示', async () => {
+  const { page, close } = await open(ONE());
+  try {
+    // 打字中點 K 線那一格的別處：照打的存
+    await pickTool(page, 'text');
+    await click(page, await at(page, 50, 'high', -30));
+    const box = panel(page).locator('.dr-text-edit');
+    await box.waitFor();
+    await box.fill('點別處存');
+    await page.mouse.click((await at(page, 90, 'low', 40)).x, (await at(page, 90, 'low', 40)).y);
+    await serverHas(page, 1);
+    assert.equal((await lines(page))[0]!.text, '點別處存');
+    // 點到圖外面（焦點離開打字框）也照存
+    await pickTool(page, 'text');
+    await click(page, await at(page, 30, 'high', -30));
+    await box.waitFor();
+    await box.fill('離開也存');
+    await box.evaluate((el) => (el as HTMLElement).blur());
+    await serverHas(page, 2);
+    await page.mouse.click((await at(page, 90, 'low', 40)).x, (await at(page, 90, 'low', 40)).y);
+    await press(page, 'Escape');
+
+    // 量尺工具與 Shift 拖量同樣兩點：漲跌幅一樣、不是 0（Shift 不鎖水平或 45 度）
+    const a = await at(page, 40, 'low', 0);
+    const b = await at(page, 86, 'high', 0);
+    await pickTool(page, 'measure');
+    await click(page, a);
+    await click(page, b);
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.ruler !== undefined; });
+    const tool = (await inspect(page)).ruler!;
+    await press(page, 'Escape');
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.ruler === undefined; });
+    await page.keyboard.down('Shift');
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.ruler !== undefined; });
+    const quick = (await inspect(page)).ruler!;
+    assert.notEqual(tool.percent, 0);
+    assert.equal(quick.percent, tool.percent, 'Shift 拖量和量尺工具量的一樣');
+    assert.equal(quick.bars, tool.bars);
+    await press(page, 'Escape');
+
+    // 矩形佔滿整個高度：小工具列貼上緣，顏色選單往下開、點得到；按完不點圖直接 Ctrl＋Z、Delete
+    const pane = await page.evaluate(() => window.D.paneBox('k1'));
+    await pickTool(page, 'rect');
+    await click(page, { x: pane.x + 200, y: pane.y + 3 });
+    await click(page, { x: pane.x + 500, y: pane.y + pane.height - 3 });
+    await serverHas(page, 3);
+    const rectId = (await lines(page))[2]!.id;
+    await barButton(page, 'color').click();
+    const sw = panel(page).locator('.dr-pop .dr-swatch[aria-label="粉"]');
+    const sb = (await sw.boundingBox())!;
+    assert.ok(sb.y >= pane.y && sb.y + sb.height <= pane.y + pane.height, `選單在圖面裡：${sb.y}`);
+    await sw.click();
+    await page.waitForFunction((x) => window.D.server.lines().find((d) => d.id === x)?.style.color === 'c3', rectId);
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction((x) => window.D.server.lines().find((d) => d.id === x)?.style.color !== 'c3', rectId);
+    await page.keyboard.press('Delete');
+    await serverHas(page, 2);
+
+    // 隱藏全部時選工具：先把線顯示出來
+    await panel(page).locator('.dr-hide-all').click();
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll; });
+    await pickTool(page, 'trend');
+    assert.equal((await inspect(page)).hideAll, false, '選工具時隱藏全部關掉');
+    assert.match((await inspect(page)).hint, /顯示出來/);
   } finally { await close(); }
 });

@@ -22,7 +22,7 @@ import { tuning } from '../tuning.ts';
 import { createBar } from './bar.ts';
 import type { BarTarget } from './bar.ts';
 import { createHint } from './hint.ts';
-import { Batches, distanceTo, fillPolygon, place, project, projection, reportOnce, visibleOn } from './scene.ts';
+import { Batches, distanceTo, fillParts, fillPolygon, place, project, projection, reportOnce, visibleOn } from './scene.ts';
 import type { Item, Placement, Projection } from './scene.ts';
 import { Dots, drawMark, drawMeasure, drawText, Fills, inside } from './shapes.ts';
 import type { Box, Ink } from './shapes.ts';
@@ -94,7 +94,10 @@ export interface Inspection {
   tool: ToolKind | undefined;
   selected: string | undefined;
   creating: boolean;
-  items: { id: string; kind: string; anchors: ({ x: number; y: number } | undefined)[]; visible: boolean }[];
+  /** parts：畫面上幾段（通道 3、矩形 4）；mark：買賣點寫的「buy 1」（不是線的文字）。 */
+  items: { id: string; kind: string; anchors: ({ x: number; y: number } | undefined)[]; visible: boolean; parts: number; mark: string | undefined }[];
+  /** 上一格畫了幾塊填色。 */
+  fills: number;
   /** 選取中的那一條在時間軸上的標籤（日期、時間；不是線的文字）。 */
   timeLabels: string[];
   /** 臨時的量尺（沒釘住的）：兩端在畫面上的位置與寫的數字。 */
@@ -109,14 +112,13 @@ export interface Inspection {
   hideAll: boolean;
 }
 
-/** 淡一點的顏色：#rrggbb 和底色各一半（底色不是 #rrggbb 時用 45% 不透明）。 */
+/** 淡一點的顏色：#rrggbb 和底色混（線 45%、底色 55%）；不是 #rrggbb 的照原本的顏色。 */
 const dim = (color: string, bg: string): string => {
   const hex = (c: string) => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map((k) => Number.parseInt(c.slice(k, k + 2), 16)) : undefined);
   const a = hex(color);
   const b = hex(bg);
-  if (!a) return color;
-  if (!b) return `rgba(${a[0]}, ${a[1]}, ${a[2]}, 0.45)`;
-  return `rgb(${a.map((v, k) => Math.round(v * 0.45 + b[k]! * 0.55)).join(', ')})`;
+  if (!a || !b) return color;
+  return `#${a.map((v, k) => Math.round(v * 0.45 + b[k]! * 0.55).toString(16).padStart(2, '0')).join('')}`;
 };
 
 const axes = new Map<string, TradingMinuteAxis>();
@@ -455,24 +457,26 @@ export function createCore(env: CoreEnv): Core {
   const commit = (changes: Step['changes']) => {
     if (!instrument) return;
     const done: Step['changes'] = [];
-    for (const c of changes) {
-      if (c.after && !checkDrawing(c.after).ok) continue;
-      if (!c.before && c.after) { store.create(c.after); done.push(c); }
-      else if (c.before && c.after) { if (store.update(c.after) !== undefined) done.push(c); }
-      else if (c.before && !c.after) { if (store.remove(c.id) !== undefined) done.push(c); }
-    }
+    store.batch(() => {
+      for (const c of changes) {
+        if (c.after && !checkDrawing(c.after).ok) continue;
+        if (!c.before && c.after) { store.create(c.after); done.push(c); }
+        else if (c.before && c.after) { if (store.update(c.after) !== undefined) done.push(c); }
+        else if (c.before && !c.after) { if (store.remove(c.id) !== undefined) done.push(c); }
+      }
+    });
     pushStep(instrument, { changes: done });
   };
 
   /** 上一步、下一步：每條線換成 target（undefined 是刪掉；刪掉的用救回）。 */
-  const applyTargets = (changes: { id: string; target: Drawing | undefined }[]) => {
+  const applyTargets = (changes: { id: string; target: Drawing | undefined }[]) => store.batch(() => {
     for (const { id, target } of changes) {
       const current = store.get(id);
       if (!target) { if (current) store.remove(id); continue; }
       if (current) store.update({ ...target, revision: current.revision });
       else store.restore({ drawing: target });
     }
-  };
+  });
 
   const select = (id: string | undefined) => {
     if (selected === id) return;
@@ -507,7 +511,7 @@ export function createCore(env: CoreEnv): Core {
 
   /** 打字框：新的文字註記（id 是 undefined）或改一條的字。 */
   const startEditing = (point: ModelPoint | undefined, id: string | undefined) => {
-    editor?.close();
+    editor?.commit();
     const view = surface.view();
     const d = id ? store.get(id) : undefined;
     let x = point?.sx;
@@ -771,9 +775,27 @@ export function createCore(env: CoreEnv): Core {
     return true;
   };
 
+  const setHideAll = (on: boolean) => {
+    if (!instrument || !settings) return;
+    const list = settings.get(SETTING_HIDE_ALL);
+    const now = new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
+    if (on) now.add(instrument); else now.delete(instrument);
+    settings.set(SETTING_HIDE_ALL, now.size ? [...now] : undefined);
+    if (on) { select(undefined); hover = undefined; }
+    notify();
+    surface.requestDraw();
+  };
+  /** 隱藏全部時要畫、要貼：先把這一檔的線顯示出來（不然畫了看不到、還會選到看不到的線）。 */
+  const showForEditing = () => {
+    if (!hiddenAll()) return;
+    setHideAll(false);
+    hint.notice('這一檔的線又顯示出來了（隱藏全部時不能畫）');
+  };
+
   const paste = (): boolean => {
     const clip = clipboardDrawing();
     if (!clip || !instrument || disabled()) return false;
+    showForEditing();
     const d = { ...clip, id: newDrawingId(), instrument, revision: 0, updatedAt: 0, locked: false, hidden: false } as Drawing;
     if (!checkDrawing(d).ok) return false;
     commit([{ id: d.id, before: undefined, after: d }]);
@@ -828,8 +850,9 @@ export function createCore(env: CoreEnv): Core {
   let markNumbers = new Map<string, number>();
   let markKey = '';
   const markNumber = (d: Drawing): number => {
-    if (markKey !== `${instrument}|${order.length}|${items.size}`) {
-      markKey = `${instrument}|${order.length}|${items.size}`;
+    // 鍵用 itemsVersion：買改賣、拖過另一個的時間也要重排（獨立查核建議 3）
+    if (markKey !== `${instrument}|${itemsVersion}`) {
+      markKey = `${instrument}|${itemsVersion}`;
       markNumbers = new Map();
       const count = { buy: 0, sell: 0 };
       for (const it of [...order].filter((x) => x.drawing.kind === 'mark').sort((x, y) => (x.drawing.points[0]!.t ?? 0) - (y.drawing.points[0]!.t ?? 0))) {
@@ -890,7 +913,7 @@ export function createCore(env: CoreEnv): Core {
       const color = colorOf(s.color);
       const parts = screenOf(item);
       for (const part of parts) batches.add(color, s.width, part.mid ? 'dash' : s.dash, part.ext || part.mid ? 0.5 : 1, part.line);
-      if (d.kind === 'channel' || d.kind === 'rect') { const poly = fillPolygon(parts); if (poly) fills.add(color, poly); }
+      if (d.kind === 'channel' || d.kind === 'rect') { const poly = fillPolygon(fillParts(item, pr)); if (poly) fills.add(color, poly); }
       // 錨點的小方點（平常的樣子）：畫面外的跳過；縱座標用畫面的一次函數（不每個點問圖表）
       for (const a of item.anchors) {
         if (!(a.x >= pr.from && a.x <= pr.to)) continue;
@@ -1163,7 +1186,8 @@ export function createCore(env: CoreEnv): Core {
       mods = { shift: p.shift, alt: p.alt };
       // 臨時的量尺：下一次點圖就消失（這一下照常給後面的）
       if (ruler && !creating) dismissRuler();
-      if (editor) { editor.close(); }
+      // 打字中點了圖的別處：照打的存（和點圖外面 blur 一樣）
+      if (editor) { editor.commit(); }
       if (creating) {
         // 下一下（第二點；通道的第三點）
         creating.pressed = true;
@@ -1318,6 +1342,7 @@ export function createCore(env: CoreEnv): Core {
     },
     setTool(kind, stick = false) {
       if (!interactive()) kind = undefined;
+      if (kind) showForEditing();
       tool = kind;
       sticky = kind !== undefined && stick;
       creating = undefined;
@@ -1356,16 +1381,7 @@ export function createCore(env: CoreEnv): Core {
       select(undefined);
       hint.notice('這一檔沒鎖的線都刪掉了（Ctrl＋Z 可以復原）');
     },
-    setHideAll(on) {
-      if (!instrument || !settings) return;
-      const list = settings.get(SETTING_HIDE_ALL);
-      const now = new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
-      if (on) now.add(instrument); else now.delete(instrument);
-      settings.set(SETTING_HIDE_ALL, now.size ? [...now] : undefined);
-      if (on) { select(undefined); hover = undefined; }
-      notify();
-      surface.requestDraw();
-    },
+    setHideAll(on) { setHideAll(on); },
     setSnap(on) {
       settings?.set(SETTING_SNAP, on ? undefined : false);
       notify();
@@ -1378,12 +1394,15 @@ export function createCore(env: CoreEnv): Core {
           id: item.drawing.id,
           kind: item.drawing.kind,
           visible: !!(pr && data && visibleOn(item, data.interval, pr)),
+          parts: screenOf(item).length,
+          mark: item.drawing.kind === 'mark' ? `${item.drawing.side === 'sell' ? 'sell' : 'buy'} ${markNumber(item.drawing)}` : undefined,
           anchors: item.anchors.map((a) => {
             const y = view?.yOf(a.price);
             return view && Number.isFinite(a.x) && y !== undefined ? { x: view.xOf(a.x), y } : undefined;
           }),
         })),
         ruler: rulerInfo(),
+        fills: fills.drawn,
         editing: editor !== undefined,
         hint: hint.text(),
         bar: !bar.element.hidden,
@@ -1414,7 +1433,8 @@ export function createCore(env: CoreEnv): Core {
     // Shift：照前一點畫水平或 45 度
     const last = c.points[c.points.length - 1];
     const from = last && c.points.length < toolOf(c.kind)!.points ? screenPoint(last, view) : undefined;
-    const pt = pointFrom(x, y, flags, from);
+    // Shift 拖一下就量的：Shift 是「量」的意思，不鎖水平或 45 度
+    const pt = pointFrom(x, y, c.quick ? { shift: false, alt: flags.alt } : flags, from);
     if (pt) c.cursor = pt;
     surface.requestDraw();
   };
@@ -1442,8 +1462,12 @@ export function createCore(env: CoreEnv): Core {
     return { a, b, bars: m.bars, days: m.days, percent: m.percent };
   };
   let lastTap: { id: string; at: number } | undefined;
-  // 吸附、隱藏全部是跟著人走的設定：別台改了這裡跟著換
-  const offSettings = settings ? [SETTING_SNAP, SETTING_HIDE_ALL].map((name) => settings.onChange(name, () => { notify(); surface.requestDraw(); })) : [];
+  // 吸附、隱藏全部是跟著人走的設定：別台、別張圖改了這裡跟著換；變成隱藏時取消選取（Delete 才不會刪到看不到的線）
+  const offSettings = settings ? [SETTING_SNAP, SETTING_HIDE_ALL].map((name) => settings.onChange(name, () => {
+    if (hiddenAll()) { select(undefined); hover = undefined; }
+    notify();
+    surface.requestDraw();
+  })) : [];
 
   // 打開時圖上已經有資料：圖面在登記時會叫 dataChanged（all）
   return core;

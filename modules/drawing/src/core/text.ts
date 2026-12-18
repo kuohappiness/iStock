@@ -16,7 +16,12 @@ export function cleanText(raw: string): string {
   return chars.length > DRAWING_LIMITS.textLength ? chars.slice(0, DRAWING_LIMITS.textLength).join('').trimEnd() : text;
 }
 
-export interface TextEditor { close(): void }
+export interface TextEditor {
+  /** 取消（換股、關掉圖）。 */
+  close(): void;
+  /** 照打的存（點了圖的別處）。 */
+  commit(): void;
+}
 
 /** 在 (x, y)（CSS 像素，K 線那一格的左上角是 0）開打字框；done 收到整理過的字（取消是 undefined）。 */
 export function openTextEditor(host: Element, x: number, y: number, initial: string, done: (text: string | undefined) => void): TextEditor {
@@ -46,5 +51,5 @@ export function openTextEditor(host: Element, x: number, y: number, initial: str
   host.append(box);
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
-  return { close: () => finish(undefined) };
+  return { close: () => finish(undefined), commit: () => finish(cleanText(box.value)) };
 }
