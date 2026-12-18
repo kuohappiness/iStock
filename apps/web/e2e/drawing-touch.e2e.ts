@@ -436,10 +436,15 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     assert.equal(await page.evaluate(() => window.D.server.sent.length), 0, '沒送任何指令');
     // 其他線（趨勢線）中間的顏色：選取前
     const t = await endpoints(page, 'f'.repeat(32));
-    // 線的顏色（不透明、接近第 1 色）的點有幾個：退成 60% 之後和底色混在一起，就不算
-    const ink = () => page.evaluate(([px, py, bx, by]) => window.D.lineInk('k1', px! - bx!, py! - by!, 3), [t.mid.x, t.mid.y, box.x, box.y] as const);
+    // 線的顏色（不透明、接近第 1 色）的點有幾個：退成 60% 之後和底色混在一起，就不算。
+    // 沿著線取 9 個地方加起來（只看中間一點時，CI 上那一點剛好落在 K 棒附近，只數到 2 點，分不出來）
+    const ink = () => page.evaluate(([ax, ay, bx2, by2, ox, oy]) => {
+      let n = 0;
+      for (let i = 1; i <= 9; i++) n += window.D.lineInk('k1', ax! + ((bx2! - ax!) * i) / 10 - ox!, ay! + ((by2! - ay!) * i) / 10 - oy!, 3);
+      return n;
+    }, [t.a.x, t.a.y, t.b.x, t.b.y, box.x, box.y] as const);
     const bright = await ink();
-    assert.ok(bright > 0, '趨勢線畫在畫布上');
+    assert.ok(bright >= 10, `趨勢線畫在畫布上：${bright}`);
     // 點一下線：選取、出現「隱藏／刪除」
     y = await hlineY(page, 104);
     await f.tap({ x, y: y + 8 });
@@ -448,7 +453,7 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     assert.deepEqual(await bar.locator('button').allTextContents(), ['隱藏', '刪除']);
     await nextFrame(page);
     const dim = await ink();
-    assert.ok(dim < bright, `其他線退淡：${bright} → ${dim}`);
+    assert.ok(dim * 2 < bright, `其他線退淡：${bright} → ${dim}`);
     // 選取中的線上拖：手機不能拖線，拖的還是圖
     const sent0 = await page.evaluate(() => window.D.server.sent.length);
     const before2 = await edges(page);
