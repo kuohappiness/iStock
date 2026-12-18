@@ -1,6 +1,6 @@
 // 觸控的按鈕（畫線第 6 段，docs/tasks/drawing.md；設計 docs/plans/drawing.md 6.2、6.3；草稿 P11-O notes〈縮到 1180 寬〉）：
 // - iPad 用手指或筆畫（沒接鍵盤）：選了工具時 K 線上緣出現「取消」「完成」兩顆 44 點高的按鈕（取消＝Esc：先丟畫到一半的、再放掉工具；
-//   完成＝畫到一半的能存就存、放掉工具，連點兩下鎖住的工具也結束）。滑鼠畫的不出現（電腦有鍵盤）。
+//   完成＝結束畫線、放掉工具，連點兩下鎖住的工具也結束；畫到一半、點還不夠的不存，終點要點下去才算）。滑鼠畫的不出現（電腦有鍵盤）。
 // - 手機：點一下線選取，K 線下緣出現「隱藏」「刪除」；按了之後底部「已刪除 1 條　復原」（💡 10 秒，和到價提醒的刪除一樣），
 //   復原就是這一檔的上一步。手機不能畫、不能拖（免得和左右滑換股、長按十字線、拖分隔改高度搶手勢）。
 // 只用 DOM（按鈕），不碰畫布；線的文字不放進按鈕、提示。選取的小工具列（電腦、iPad）在 core/index.ts（第 5 段搬去 bar.ts）。
@@ -9,7 +9,7 @@
 export const UNDO_MS = 10_000;
 
 export interface TouchActions {
-  /** 「完成」：畫到一半的能存就存，放掉工具。 */
+  /** 「完成」：結束畫線、放掉工具（畫到一半、點還不夠的不存）。 */
   done(): void;
   /** 「取消」：和 Esc 一樣。 */
   cancel(): void;
@@ -54,7 +54,7 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   pen.className = 'dr-done';
   pen.hidden = true;
   const cancel = button('dr-done-cancel', '取消', '取消（丟掉畫到一半的；再按一次放掉工具）', () => act.cancel());
-  const done = button('dr-done-ok', '完成', '完成（存好畫的，放掉工具）', () => act.done());
+  const done = button('dr-done-ok', '完成', '完成（結束畫線，放掉工具）', () => act.done());
   pen.append(cancel, done);
 
   // 手機：隱藏、刪除

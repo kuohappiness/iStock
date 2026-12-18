@@ -504,8 +504,7 @@ export function createCore(env: CoreEnv): Core {
     return splitSlot(place0.slots.slotOf(p.t)).index === splitSlot(a.x).index;
   };
 
-  /** 線在畫面上兩端短於 MIN_DRAW_PX（照實際會擺的位置）：存了會一直看不到。 */
-  /** 畫到一半的這幾點能不能存成一條線（放開時與「完成」共用；和前一點同一個位置、或畫面上太短的不算）。 */
+  /** 畫到一半的這幾點能不能存成一條線（放開時與「完成」共用；和前一點同一個位置、或畫面上太短的不算；同一點的檢查是保險，太短已經擋得掉）。 */
   const drawable = (kind: ToolKind, pts: DrawingPoint[]): Drawing | undefined => {
     const def = toolOf(kind)!;
     if (pts.length !== def.points) return undefined;
@@ -514,6 +513,7 @@ export function createCore(env: CoreEnv): Core {
     const d = newDrawing(kind, pts);
     return d && !(def.points >= 2 && tooShort(d)) ? d : undefined;
   };
+  /** 線在畫面上兩端短於 MIN_DRAW_PX（照實際會擺的位置）：存了會一直看不到。 */
   const tooShort = (d: Drawing): boolean => {
     const view = surface.view();
     const item = view && place0 && d.points.length >= 2 ? place(d, place0) : undefined;
@@ -600,14 +600,14 @@ export function createCore(env: CoreEnv): Core {
       phoneSelected: d && selectable() ? { locked: d.locked } : undefined,
     });
   };
-  /** 「完成」：畫到一半的點數夠了就存（和放開時一樣的檢查），然後放掉工具（連續畫也結束）。 */
+  /** 「完成」：放掉工具（連續畫也結束）。畫到一半的只有點下去的點才算（點數夠了就存，和放開時一樣的檢查）；
+   *  不拿游標當最後一點：手指放開的晃動、Pencil 懸空移去按「完成」的路上，都不是使用者要的終點（查核第 6 段第 2 輪必修 1）。 */
   const finishTouch = () => {
     const c = creating;
     creating = undefined;
     if (c) {
       const def = toolOf(c.kind)!;
-      const pts = c.points.length >= def.points ? c.points.slice(0, def.points) : [...c.points, ...(c.cursor ? [c.cursor] : [])];
-      const d = drawable(c.kind, pts);
+      const d = c.points.length >= def.points ? drawable(c.kind, c.points.slice(0, def.points)) : undefined;
       if (d) {
         commit([{ id: d.id, before: undefined, after: d }]);
         selected = d.id;
@@ -967,8 +967,8 @@ export function createCore(env: CoreEnv): Core {
       }
     },
     pointerUp(p: SurfacePointer) {
-      // 手指放開就不在圖上了（不會懸空）：不留游標，免得吸附的提示一直掛在上一下的位置（查核第 6 段建議 3）
-      pointer = p.kind === 'touch' ? undefined : { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      // 手指與筆放開：不留游標，免得吸附的提示一直掛在上一下的位置（查核第 6 段建議 3；會懸空的筆，懸空移動時 hover 再設回來）
+      pointer = p.kind === 'mouse' ? { x: p.x, y: p.y, shift: p.shift, alt: p.alt } : undefined;
       if (drag) { dragTo(p.x, p.y, { shift: p.shift, alt: p.alt }); endDrag(true); return; }
       const c = creating;
       if (!c) return;

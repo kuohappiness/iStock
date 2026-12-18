@@ -274,7 +274,7 @@ test('iPad 用手指畫：工具列按鈕 36 點；按下去就畫、圖不動�
   } finally { await cdp.detach(); await close(); }
 });
 
-test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；選取中的線，筆晃一點不改線、拖過 10 點才拖；手指按著時筆按在線上不問畫線', async () => {
+test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；選取中的線，筆晃一點不改線、拖過 10 點才拖；手指按著時筆按在線上不問畫線；懸空移去按「完成」不存', async () => {
   await barStarts();
   const { page, errors, logs, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('b', 10500, { text: NOTE } as Partial<Drawing>)] }, IPAD);
   const cdp = await page.context().newCDPSession(page);
@@ -317,19 +317,34 @@ test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；�
     await f.send('touchEnd', []);
     await page.waitForTimeout(200);
     assert.equal(await sentCount(page), sent1, '手指按著時筆按在線上：不拖線');
-    // 筆懸空（Apple Pencil 的懸停）：點工具、點起點、懸空移到終點，按「完成」就存這一條
+    // 筆懸空（Apple Pencil 的懸停）：點工具、點起點（晃 9 點）、懸空一路移到「完成」再用筆按：
+    // 懸空的路上不是終點，不存（查核第 2 輪必修 1：之前存出一條拉到按鈕邊的線），工具放掉
     const n = (await lines(page)).length;
     const tb = (await panel(page).locator('.dr-tool[data-tool="trend"]').boundingBox())!;
+    const hover = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+      for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8, button: 'none', buttons: 0, pointerType: 'pen' });
+    };
     await p.tap(tb.x + 18, tb.y + 18);
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === 'trend');
     const done = panel(page).locator('.dr-done');
     await done.waitFor({ state: 'visible' });
-    await p.tap(box.x + 300, box.y + 400);
+    await p.tap(box.x + 300, box.y + 400, 9);
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { creating?: boolean }).creating === true);
-    for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x + 300 + i * 40, y: box.y + 400 - i * 20, button: 'none', buttons: 0, pointerType: 'pen' });
-    await done.locator('button', { hasText: '完成' }).click();
+    const ok = (await done.locator('button', { hasText: '完成' }).boundingBox())!;
+    const okAt = { x: ok.x + ok.width / 2, y: ok.y + ok.height / 2 };
+    await hover({ x: box.x + 309, y: box.y + 400 }, okAt);
+    await p.tap(okAt.x, okAt.y);
+    await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === undefined);
+    await page.waitForTimeout(200);
+    assert.equal((await lines(page)).length, n, '懸空移去按「完成」：不存');
+    // 點起點、懸空移到終點（看得到預覽）、再點一下：存這一條
+    await p.tap(tb.x + 18, tb.y + 18);
+    await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === 'trend');
+    await p.tap(box.x + 300, box.y + 400);
+    await hover({ x: box.x + 300, y: box.y + 400 }, { x: box.x + 520, y: box.y + 300 });
+    await p.tap(box.x + 520, box.y + 300);
     await page.waitForFunction((count) => window.D.server.lines().length === count + 1, n);
-    assert.equal((await inspect(page)).tool, undefined, '完成：放掉工具');
+    assert.equal((await inspect(page)).tool, undefined, '畫好：放掉工具');
     noSecrets(logs);
     assert.deepEqual(errors, []);
   } finally { await cdp.detach(); await close(); }
