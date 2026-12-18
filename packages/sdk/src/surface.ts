@@ -7,6 +7,12 @@
 import type { Bar, InstrumentId } from '@istock/model';
 import type { ChartInterval, DeviceData, SettingsAccess } from './index.ts';
 
+/**
+ * 點一下（設計 6.2）：手指與觸控筆移動不到 10 點、0.24 秒內放開；滑鼠移動不到 4 點。圖面照這個判斷 tap，
+ * 圖層判斷「按著動了多少才算拖」也用同一組（畫線第 6 段：手指晃一點不算拖線）。
+ */
+export const SURFACE_TAP = { slop: { touch: 10, mouse: 4 }, ms: 240 } as const;
+
 /** 圖上的資料：看的那一檔、那個週期的 K 棒。 */
 export interface SurfaceData {
   readonly instrument: InstrumentId;

@@ -3,12 +3,19 @@
 // 畫線的程式（core/，畫、選取、拖、吸附、上一步）要等這一檔有線、或點了工具（Alt＋T 這類快捷鍵）才載入（DR-4-7「沒有線的股票不載入畫線模組的程式」）；
 // 載入過一次之後，之後打開的圖都直接用（不會再下載）。
 // 台指期（TAIFEX）的時段還沒由市場模組提供：不顯示工具列、不畫（backlog，畫線第 1 段 S7）。
+// 觸控（第 6 段）：工具列按鈕在觸控螢幕上 36 點（style.css）；記下點工具的是手指、筆還是滑鼠（手指與筆畫時出現「取消」「完成」）；
+// 工具列分上下兩組，下半（.dr-extra：顯示藏起來的線，第 5 段加吸附、鎖定、隱藏、刪除全部）在觸控螢幕 1180 寬以下收成一顆「⋯」（P11-O notes）。
 import type { LayerContext, LayerProvider, SurfaceChange, SurfaceData, SurfaceKey, SurfaceLayer, SurfacePointer, SurfaceView } from '@istock/sdk';
 import { drawPerf } from './perf.ts';
 import type { DrawingStore } from './store/store.ts';
 import { sharedStore } from './sync.ts';
 import { TOOLS } from './tools/index.ts';
 import type { Core, CoreState, Inspection, ToolKind } from './core/index.ts';
+
+type Via = SurfacePointer['kind'];
+/** 💡 觸控螢幕、這個寬度以下（iPad 橫放 1180）工具列下半收成「⋯」（P11-O notes〈縮到 1180 寬〉：按鈕 36 點，直排放不下）。滑鼠的電腦照舊。 */
+export const COLLAPSE_QUERY = '(max-width: 1180px) and (pointer: coarse)';
+const viaOf = (e: PointerEvent): Via => (e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse');
 
 type CoreModule = typeof import('./core/index.ts');
 let coreModule: CoreModule | undefined;
@@ -32,7 +39,9 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   let store: DrawingStore | undefined;
   let data: SurfaceData | undefined;
   let venue = '';
-  let wantedTool: { kind: ToolKind; sticky: boolean; at: number } | undefined;
+  let wantedTool: { kind: ToolKind; sticky: boolean; at: number; via: Via } | undefined;
+  /** 上一次按工具列的是手指、筆還是滑鼠。 */
+  let via: Via = 'mouse';
   let disposed = false;
   let offStore: (() => void) | undefined;
 
@@ -59,25 +68,64 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     svg.append(path);
     b.append(svg);
     // 按工具列不讓圖表收到（不拖圖、不出十字線）
-    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('pointerdown', (e) => { e.stopPropagation(); via = viaOf(e); });
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       const kind = def.kind as ToolKind;
       const state = core?.state();
       // 再點一次選中的工具：取消
       if (state?.tool === kind && e.detail < 2) { core!.setTool(undefined); return; }
-      pick(kind, e.detail >= 2);
+      pick(kind, e.detail >= 2, via);
     });
     buttons.set(def.kind as ToolKind, b);
     tools.append(b);
   }
+  // 工具列下半：不是畫線工具的按鈕。窄的時候收成「⋯」，點了展開在旁邊
+  const extra = document.createElement('div');
+  extra.className = 'dr-extra';
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'dr-tool dr-more';
+  more.textContent = '⋯';
+  more.title = '更多';
+  more.setAttribute('aria-label', '更多');
+  more.setAttribute('aria-expanded', 'false');
+  more.hidden = true;
+  more.addEventListener('pointerdown', (e) => e.stopPropagation());
+  more.addEventListener('click', (e) => { e.stopPropagation(); setOpen(!tools.classList.contains('dr-extra-open')); });
+  const setOpen = (open: boolean) => {
+    tools.classList.toggle('dr-extra-open', open);
+    more.setAttribute('aria-expanded', String(open));
+  };
   const showHidden = document.createElement('button');
   showHidden.type = 'button';
   showHidden.className = 'dr-tool dr-unhide';
   showHidden.hidden = true;
   showHidden.addEventListener('pointerdown', (e) => e.stopPropagation());
-  showHidden.addEventListener('click', (e) => { e.stopPropagation(); core?.showHidden(); });
-  tools.append(showHidden);
+  showHidden.addEventListener('click', (e) => { e.stopPropagation(); setOpen(false); core?.showHidden(); });
+  extra.append(showHidden);
+  tools.append(more, extra);
+  const narrow = typeof matchMedia === 'function' ? matchMedia(COLLAPSE_QUERY) : undefined;
+  /** 整排展開時放不放得進 K 線那一格（上下留 8 點）：iPad Pro 11 吋橫放 1194 寬不算窄，但高度和 1180×820 差不多（查核第 6 段建議 6）。 */
+  const fits = () => {
+    const was = tools.classList.contains('dr-collapsed');
+    more.hidden = true;
+    tools.classList.remove('dr-collapsed');
+    const ok = tools.offsetTop + tools.offsetHeight <= surface.overlay.clientHeight - 8;
+    tools.classList.toggle('dr-collapsed', was);
+    return ok;
+  };
+  /** 下半有看得到的按鈕、而且窄（觸控螢幕 1180 寬以下）或放不下：收成「⋯」。 */
+  const placeExtra = () => {
+    const any = [...extra.children].some((c) => !(c as HTMLElement).hidden);
+    const collapse = any && (!!narrow?.matches || !fits());
+    tools.classList.toggle('dr-collapsed', collapse);
+    more.hidden = !collapse || !any;
+    if (!collapse || !any) setOpen(false);
+  };
+  narrow?.addEventListener('change', placeExtra);
+  const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeExtra()) : undefined;
+  resized?.observe(surface.overlay);
   // 滑鼠移到工具列上：先載入畫線的程式（點下去就能畫）
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
   surface.overlay.append(tools);
@@ -91,13 +139,15 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     showHidden.hidden = state.hidden === 0;
     showHidden.textContent = `顯示 ${state.hidden}`;
     showHidden.title = `顯示這一檔藏起來的 ${state.hidden} 條線`;
+    placeExtra();
   };
   const placeTools = () => { tools.hidden = !desktop || !enabled(); };
 
-  const pick = (kind: ToolKind, sticky: boolean) => {
+  const pick = (kind: ToolKind, sticky: boolean, from: Via = 'mouse') => {
     if (!enabled() || !desktop) return;
-    if (core) { core.setTool(kind, sticky); return; }
-    wantedTool = { kind, sticky, at: performance.now() };
+    setOpen(false);
+    if (core) { core.setTool(kind, sticky, from); return; }
+    wantedTool = { kind, sticky, at: performance.now(), via: from };
     start();
   };
 
@@ -109,7 +159,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     const view = surface.view();
     if (view) core.viewChanged?.(view);
     if (wantedTool) {
-      core.setTool(wantedTool.kind, wantedTool.sticky);
+      core.setTool(wantedTool.kind, wantedTool.sticky, wantedTool.via);
       if (drawPerf.enabled) drawPerf.toolReady.push(performance.now() - wantedTool.at);
       wantedTool = undefined;
     }
@@ -194,6 +244,8 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
       remove();
       offStore?.();
       core?.dispose();
+      narrow?.removeEventListener('change', placeExtra);
+      resized?.disconnect();
       tools.remove();
     },
   };

@@ -32,12 +32,14 @@ export async function buildSurfacePage(options: { kline?: string; root?: string 
 }
 
 /** 開一頁圖面測試頁，等每張圖畫好（有 K 棒）。 */
-export async function openSurfacePage(browser: Browser, built: SurfaceBuild, config: PageConfig, context: BrowserContextOptions = {}): Promise<{ page: Page; errors: string[]; close(): Promise<void> }> {
+export async function openSurfacePage(browser: Browser, built: SurfaceBuild, config: PageConfig, context: BrowserContextOptions = {}): Promise<{ page: Page; errors: string[]; logs: string[]; close(): Promise<void> }> {
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 760 }, ...context });
   const page = await ctx.newPage();
   const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  /** 每一級的 console（debug 也收，等於打開除錯 log）與沒接住的錯誤：查線的文字、代號有沒有寫進去（畫線規格 3.2）。 */
+  const logs: string[] = [];
+  page.on('pageerror', (e) => { errors.push(e.message); logs.push(e.message); });
+  page.on('console', (m) => { logs.push(m.text()); if (m.type() === 'error') errors.push(m.text()); });
   await page.route(`${ORIGIN}/**`, async (route) => {
     const path = new URL(route.request().url()).pathname;
     const file = path === '/' ? 'index.html' : path.slice(1);
@@ -53,5 +55,5 @@ export async function openSurfacePage(browser: Browser, built: SurfaceBuild, con
   }
   // 圖表的第一格畫好
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  return { page, errors, close: () => ctx.close() };
+  return { page, errors, logs, close: () => ctx.close() };
 }

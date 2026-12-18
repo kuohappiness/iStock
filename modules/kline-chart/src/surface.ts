@@ -10,6 +10,7 @@
 // - 一層丟錯：記一筆（只寫第幾層、哪個方法、錯誤的種類，不寫內容：線的文字不能進紀錄，D-002），這一層這次當成沒畫、沒要，
 //   K 棒與其他層照畫。
 import { LineSeries } from 'lightweight-charts';
+import { SURFACE_TAP } from '@istock/sdk';
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, ISeriesPrimitiveAxisView, PrimitiveHoveredItem, Time } from 'lightweight-charts';
 import type { ChartSurface, SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView } from '@istock/sdk';
 import { slotMap } from './slot-map.ts';
@@ -17,9 +18,9 @@ import type { SlotMap } from './slot-map.ts';
 
 type Layer = SurfaceLayer<CanvasRenderingContext2D>;
 
-/** 點一下：手指移動不到 10 點、0.24 秒內放開（設計 6.2）；滑鼠移動不到 4 點。 */
-export const TAP_SLOP = { touch: 10, mouse: 4 } as const;
-export const TAP_MS = 240;
+/** 點一下：手指與觸控筆移動不到 10 點、0.24 秒內放開（設計 6.2）；滑鼠移動不到 4 點（SDK 的 SURFACE_TAP，畫線也用同一組）。 */
+export const TAP_SLOP = SURFACE_TAP.slop;
+export const TAP_MS = SURFACE_TAP.ms;
 /** 放開之後還要攔多久圖表的滑鼠、觸控事件（瀏覽器在 pointerup 之後才送相容的 mouseup、touchend）。 */
 const SWALLOW_TAIL_MS = 300;
 
