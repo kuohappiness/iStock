@@ -446,7 +446,6 @@ export function createCore(env: CoreEnv): Core {
       selected = d.id;
     }
     if (!sticky) tool = undefined;
-    lastState = ''; // 畫到一半 → 畫好：「取消」的說明跟著換
     notify();
     surface.requestDraw();
   };
@@ -596,7 +595,6 @@ export function createCore(env: CoreEnv): Core {
     const d = phone() && selected ? store.get(selected) : undefined;
     touchUi.render({
       drawing: interactive() && tool !== undefined && input !== 'mouse',
-      creating: creating !== undefined,
       phoneSelected: d && selectable() ? { locked: d.locked } : undefined,
     });
   };

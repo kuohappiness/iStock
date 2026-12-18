@@ -23,8 +23,6 @@ export interface TouchActions {
 export interface TouchView {
   /** iPad：選了工具、上一下是手指或筆。 */
   drawing: boolean;
-  /** 畫到一半（有起點了）。 */
-  creating: boolean;
   /** 手機：選取中的那一條（undefined 是沒選）；locked 的不能刪。 */
   phoneSelected: { locked: boolean } | undefined;
 }
@@ -37,12 +35,12 @@ export interface TouchUi {
 }
 
 export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi {
-  const button = (cls: string, text: string, title: string, run: () => void) => {
+  // 不放 title：觸控螢幕沒有滑鼠移上去的提示，按鈕的字就是說明（省程式大小，畫線模組 gzip ≤ 30 KB）
+  const button = (cls: string, text: string, run: () => void) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = cls;
     b.textContent = text;
-    b.title = title;
     // 按在按鈕上不讓圖表收到（不拖圖、不出十字線），也不算點一下
     b.addEventListener('pointerdown', (e) => e.stopPropagation());
     b.addEventListener('click', (e) => { e.stopPropagation(); run(); });
@@ -53,16 +51,16 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   const pen = document.createElement('div');
   pen.className = 'dr-done';
   pen.hidden = true;
-  const cancel = button('dr-done-cancel', '取消', '取消（丟掉畫到一半的；再按一次放掉工具）', () => act.cancel());
-  const done = button('dr-done-ok', '完成', '完成（結束畫線，放掉工具）', () => act.done());
+  const cancel = button('dr-done-cancel', '取消', () => act.cancel());
+  const done = button('dr-done-ok', '完成', () => act.done());
   pen.append(cancel, done);
 
   // 手機：隱藏、刪除
   const phone = document.createElement('div');
   phone.className = 'dr-phone-bar';
   phone.hidden = true;
-  const hide = button('dr-phone-hide', '隱藏', '隱藏這條線', () => { if (act.hide()) offerUndo('已隱藏 1 條'); });
-  const remove = button('dr-phone-del', '刪除', '刪除這條線', () => { if (act.remove()) offerUndo('已刪除 1 條'); });
+  const hide = button('dr-phone-hide', '隱藏', () => { if (act.hide()) offerUndo('已隱藏 1 條'); });
+  const remove = button('dr-phone-del', '刪除', () => { if (act.remove()) offerUndo('已刪除 1 條'); });
   phone.append(hide, remove);
 
   // 復原
@@ -71,7 +69,7 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   undoBar.hidden = true;
   undoBar.setAttribute('role', 'status');
   const undoText = document.createElement('span');
-  const undo = button('dr-undo-btn', '復原', '復原', () => { clearUndo(); act.undo(); });
+  const undo = button('dr-undo-btn', '復原', () => { clearUndo(); act.undo(); });
   undoBar.append(undoText, undo);
 
   overlay.append(pen, phone, undoBar);
@@ -92,10 +90,8 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
   return {
     render(view) {
       pen.hidden = !view.drawing;
-      cancel.title = view.creating ? '取消畫到一半的這一條' : '放掉工具';
       phone.hidden = !view.phoneSelected;
       remove.disabled = !!view.phoneSelected?.locked;
-      remove.title = view.phoneSelected?.locked ? '鎖定的線不能刪（在電腦或 iPad 解鎖）' : '刪除這條線';
       // 選了另一條：復原留著（還是這一檔的上一步），排到「隱藏／刪除」上面（style.css）
     },
     clearUndo,

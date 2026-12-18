@@ -106,15 +106,26 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   extra.append(showHidden);
   tools.append(more, extra);
   const narrow = typeof matchMedia === 'function' ? matchMedia(COLLAPSE_QUERY) : undefined;
-  /** 下半有看得到的按鈕、而且窄：收成「⋯」。 */
+  /** 整排展開時放不放得進 K 線那一格（上下留 8 點）：iPad Pro 11 吋橫放 1194 寬不算窄，但高度和 1180×820 差不多（查核第 6 段建議 6）。 */
+  const fits = () => {
+    const was = tools.classList.contains('dr-collapsed');
+    more.hidden = true;
+    tools.classList.remove('dr-collapsed');
+    const ok = tools.offsetTop + tools.offsetHeight <= surface.overlay.clientHeight - 8;
+    tools.classList.toggle('dr-collapsed', was);
+    return ok;
+  };
+  /** 下半有看得到的按鈕、而且窄（觸控螢幕 1180 寬以下）或放不下：收成「⋯」。 */
   const placeExtra = () => {
     const any = [...extra.children].some((c) => !(c as HTMLElement).hidden);
-    const collapse = !!narrow?.matches;
+    const collapse = any && (!!narrow?.matches || !fits());
     tools.classList.toggle('dr-collapsed', collapse);
     more.hidden = !collapse || !any;
     if (!collapse || !any) setOpen(false);
   };
   narrow?.addEventListener('change', placeExtra);
+  const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeExtra()) : undefined;
+  resized?.observe(surface.overlay);
   // 滑鼠移到工具列上：先載入畫線的程式（點下去就能畫）
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
   surface.overlay.append(tools);
@@ -234,6 +245,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
       offStore?.();
       core?.dispose();
       narrow?.removeEventListener('change', placeExtra);
+      resized?.disconnect();
       tools.remove();
     },
   };

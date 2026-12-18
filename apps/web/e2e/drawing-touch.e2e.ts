@@ -350,12 +350,13 @@ test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；�
   } finally { await cdp.detach(); await close(); }
 });
 
-test('工具列下半在觸控螢幕 1180 寬以下收成「⋯」：有藏起來的線時出現，點了展開「顯示 N」；寬的、滑鼠的電腦直接排在下面', async () => {
+test('工具列下半在觸控螢幕 1180 寬以下、或 K 線那一格放不下時收成「⋯」：有藏起來的線時出現，點了展開「顯示 N」；寬的、滑鼠的電腦直接排在下面', async () => {
   await barStarts();
   const hidden = fixedLine('c', 10300, { hidden: true });
-  const cases = [[{ ...IPAD }, true], [{ ...IPAD, viewport: { width: 1366, height: 1024 } }, false], [{ viewport: { width: 1100, height: 760 } }, false]] as const;
+  // 最後一種：寬的滑鼠電腦但 K 線那一格矮（整排放不下）：也收起來（查核建議 6：只看寬度時 iPad Pro 11 吋 1194 寬不收、加了工具會被切掉）
+  const cases = [[{ ...IPAD }, true], [{ ...IPAD, viewport: { width: 1366, height: 1024 } }, false], [{ viewport: { width: 1100, height: 760 } }, false], [{ viewport: { width: 1366, height: 200 } }, true]] as const;
   for (const [context, collapsed] of cases) {
-    const width = context.viewport.width;
+    const width = `${context.viewport.width}×${context.viewport.height}`;
     const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [hidden] }, context);
     try {
       await page.waitForFunction(() => window.D.layers.k1!.inspect().loaded);
