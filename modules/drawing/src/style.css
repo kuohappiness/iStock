@@ -183,7 +183,9 @@
 /* 手機：選取一條時下緣中間「隱藏」「刪除」 */
 .dr-phone-bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; z-index: 3; }
 .dr-phone-bar[hidden] { display: none; }
-.dr-phone-bar .dr-phone-del { background: var(--danger-bg); border-color: var(--danger-bg); color: var(--on-danger); }
+/* 手機的「隱藏」「刪除」：底色跟著主題、透明 30%，看得到底下的 K 線（使用者 2026-12-18 實機後要求；字不變淡） */
+.dr-phone-bar button { background: color-mix(in srgb, var(--control-bg) 70%, transparent); }
+.dr-phone-bar .dr-phone-del { background: color-mix(in srgb, var(--danger-bg) 70%, transparent); border-color: var(--danger-bg); color: var(--on-danger); }
 .dr-phone-bar button:disabled { color: var(--muted); }
 /* 刪除、隱藏之後：「已刪除 1 條　復原」（10 秒） */
 .dr-undo { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 0 4px 0 12px; border-radius: var(--radius-md); background: var(--control-bg); border: 1px solid var(--line); color: var(--text); font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui); pointer-events: auto; z-index: 4; white-space: nowrap; }
