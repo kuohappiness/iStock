@@ -109,6 +109,16 @@ export interface Inspection {
   hideAll: boolean;
 }
 
+/** 淡一點的顏色：#rrggbb 和底色各一半（底色不是 #rrggbb 時用 45% 不透明）。 */
+const dim = (color: string, bg: string): string => {
+  const hex = (c: string) => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map((k) => Number.parseInt(c.slice(k, k + 2), 16)) : undefined);
+  const a = hex(color);
+  const b = hex(bg);
+  if (!a) return color;
+  if (!b) return `rgba(${a[0]}, ${a[1]}, ${a[2]}, 0.45)`;
+  return `rgb(${a.map((v, k) => Math.round(v * 0.45 + b[k]! * 0.55)).join(', ')})`;
+};
+
 const axes = new Map<string, TradingMinuteAxis>();
 const axisFor = (venue: string): TradingMinuteAxis => {
   let axis = axes.get(venue);
@@ -182,6 +192,8 @@ export function createCore(env: CoreEnv): Core {
   let hover: { id: string; part: 'line' | number } | undefined;
   let pointer: { x: number; y: number; shift: boolean; alt: boolean } | undefined;
   let mods = { shift: false, alt: false };
+  /** 擺好的線換了幾次（軸標籤的快取用）。 */
+  let itemsVersion = 0;
   let labels: { key: string; price: readonly SurfaceLabel[]; time: readonly SurfaceLabel[] } = { key: '', price: [], time: [] };
   let palette: Record<string, string> = {};
   let paletteAt = -1;
@@ -259,6 +271,7 @@ export function createCore(env: CoreEnv): Core {
       for (const d of draftsFor(instrument)) if (!seen.has(d.id)) { const item = placeOne(d); if (item) items.set(d.id, item); }
     }
     order = [...items.values()];
+    itemsVersion++;
     if (selected && !items.has(selected) && !store.get(selected)) selected = undefined;
     if (hover && !items.has(hover.id)) hover = undefined;
     labels = { key: '', price: [], time: [] };
@@ -270,6 +283,7 @@ export function createCore(env: CoreEnv): Core {
     const item = d ? placeOne(d) : undefined;
     if (item) items.set(id, item); else items.delete(id);
     order = [...items.values()];
+    itemsVersion++;
     labels = { key: '', price: [], time: [] };
   };
 
@@ -877,10 +891,11 @@ export function createCore(env: CoreEnv): Core {
       const parts = screenOf(item);
       for (const part of parts) batches.add(color, s.width, part.mid ? 'dash' : s.dash, part.ext || part.mid ? 0.5 : 1, part.line);
       if (d.kind === 'channel' || d.kind === 'rect') { const poly = fillPolygon(parts); if (poly) fills.add(color, poly); }
-      // 錨點的小方點（平常的樣子）
-      for (let j = 0; j < item.anchors.length; j++) {
-        const p = anchorXY(item, j, view);
-        if (p && p.x >= -4 && p.x <= view.width + 4 && p.y >= -4 && p.y <= view.height + 4) dots.add(color, p.x, p.y);
+      // 錨點的小方點（平常的樣子）：畫面外的跳過；縱座標用畫面的一次函數（不每個點問圖表）
+      for (const a of item.anchors) {
+        if (!(a.x >= pr.from && a.x <= pr.to)) continue;
+        const y = pr.ya + pr.yb * a.price;
+        if (y >= -4 && y <= view.height + 4) dots.add(color, view.xOf(a.x), y);
       }
     }
     fills.flush(frame);
@@ -1036,15 +1051,29 @@ export function createCore(env: CoreEnv): Core {
   };
 
   // ── 軸標籤：選取中的那一條的價格與時間 ──────────────────────────────
+  /** 軸上標籤都是實心的（✅ 使用者 2026-12-18：P11-O 的空心做不出來）；現在這一條用線的顏色，其他水平線用淡一點的（和底色混）。 */
   const axisLabels = () => {
     const sel = selected ? items.get(selected) : undefined;
-    const key = sel ? `${sel.drawing.id}|${sel.anchors.map((a) => `${a.x},${a.price}`).join(';')}|${paletteAt}` : '';
+    const hide = hiddenAll();
+    const key = `${sel ? `${sel.drawing.id}|${sel.anchors.map((a) => `${a.x},${a.price}`).join(';')}` : ''}|${itemsVersion}|${paletteAt}|${hide}|${data?.interval}`;
     if (key === labels.key) return labels;
-    if (!sel || !data) { labels = { key, price: [], time: [] }; return labels; }
-    const color = palette.bg ?? 'transparent';
-    const background = colorOf(sel.drawing.style.color);
-    const price = sel.anchors.map((a) => ({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data!.priceDecimals), color, background }));
-    const time = sel.anchors.flatMap((a, j) => (Number.isFinite(a.x) ? [{ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color, background }] : []));
+    if (!data || !pr) { labels = { key: '', price: [], time: [] }; return labels; }
+    const text = palette.bg ?? 'transparent';
+    const price: SurfaceLabel[] = [];
+    const time: SurfaceLabel[] = [];
+    if (!hide) {
+      // 其他的水平線：淡的實心標籤（線在哪個價位，不用點開也知道）
+      for (const item of order) {
+        if (item.drawing.kind !== 'hline' || item === sel || !visibleOn(item, data.interval, pr)) continue;
+        const a = item.anchors[0]!;
+        price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: palette.text ?? text, background: dim(colorOf(item.drawing.style.color), palette.bg ?? '') });
+      }
+      if (sel) {
+        const background = colorOf(sel.drawing.kind === 'mark' ? (sel.drawing.side === 'sell' ? 'down' : 'up') : sel.drawing.style.color);
+        for (const a of sel.anchors) price.push({ at: a.price, text: formatPrice(Math.round(a.price * scaleOf()), data.priceDecimals), color: text, background });
+        sel.anchors.forEach((a, j) => { if (Number.isFinite(a.x)) time.push({ at: a.x, text: timeText(a.x, sel.drawing.points[j]), color: text, background }); });
+      }
+    }
     labels = { key, price, time };
     return labels;
   };

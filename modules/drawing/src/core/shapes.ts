@@ -57,8 +57,11 @@ export class Dots {
     const h = Math.max(2, Math.round(3 * ry));
     for (const [color, list] of this.#by) {
       if (!list.length) continue;
+      // 同顏色的方點合成一筆路徑、填一次（比一個一個 fillRect 快）
       ctx.fillStyle = color;
-      for (let k = 0; k + 1 < list.length; k += 2) ctx.fillRect(Math.round(list[k]! * rx - w / 2), Math.round(list[k + 1]! * ry - h / 2), w, h);
+      ctx.beginPath();
+      for (let k = 0; k + 1 < list.length; k += 2) ctx.rect(Math.round(list[k]! * rx - w / 2), Math.round(list[k + 1]! * ry - h / 2), w, h);
+      ctx.fill();
     }
   }
 }

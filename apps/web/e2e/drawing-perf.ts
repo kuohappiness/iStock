@@ -1,7 +1,7 @@
 // DR-4-1 的量測（docs/tasks/drawing.md 第 4 段）：一檔 200 條線，滾輪縮放與左右拖圖各 30 秒，
 // 畫線那一層每一格花多久（p95 ≤ 3 ms）、掉格率和沒有畫線那一層時比（差 ≤ 1 個百分點）。不是測試：印出數字，結果檔照它寫。
 // 第 7 段在基準機用同一支（--cpu 不給，像素比照基準機的 150%）。
-// 用法：node apps/web/e2e/drawing-perf.ts [--seconds 30] [--rounds 1] [--cpu 1] [--lines 200]
+// 用法：node apps/web/e2e/drawing-perf.ts [--seconds 30] [--rounds 1] [--cpu 1] [--lines 200] [--kinds all]
 // - 同一個測試頁（drawing/page.ts，假資料、虛構代號）、像素比 1.5（--force-device-scale-factor，〈平台事實〉）、視窗 1100×760。
 // - 「沒有線」是不登記畫線那一層（noLayer）；「200 條」是假伺服器一開始就有 200 條（趨勢線、射線、跟著 K 棒的水平線各約三分之一，散在 120 根裡）。
 // - 每一格的間隔：requestAnimationFrame 之間；超過 20 ms 算掉一格（60 Hz）。畫線那一層每一格：drawPerf（layer.ts 量畫面變了重算、draw、drawTop、軸標籤）。
@@ -24,6 +24,8 @@ const CPU = arg('cpu', 1);
 const LINES = arg('lines', 200);
 /** 線的粗細（CSS 像素；第 5 段之後可以選 1～4）。 */
 const WIDTH = arg('width', 1);
+/** 線的種類：三種（第 4 段：趨勢線、射線、水平線）或 all（第 5 段 DR-5-2：八種輪流，含通道、矩形、文字、量尺、買賣點）。 */
+const KINDS = ((i) => (i >= 0 ? process.argv[i + 1] : 'three'))(process.argv.indexOf('--kinds'));
 /** 只量一種動作（找原因用）：--only 縮放、--only 拖圖。 */
 const ONLY = ((i) => (i >= 0 ? { 縮放: '滾輪縮放', 拖圖: '左右拖圖' }[process.argv[i + 1]!] : undefined))(process.argv.indexOf('--only'));
 const log = (...a: unknown[]) => console.error(new Date().toISOString().slice(11, 19), ...a);
@@ -40,14 +42,18 @@ function makeLines(bars: { start: number; high: number; low: number }[], n: numb
   const out: Drawing[] = [];
   const pick = () => Math.floor(rnd() * bars.length);
   for (let k = 0; k < n; k++) {
-    const kind = (['trend', 'ray', 'hline'] as const)[k % 3]!;
+    const kinds = KINDS === 'all' ? (['trend', 'ray', 'hline', 'channel', 'rect', 'text', 'measure', 'mark'] as const) : (['trend', 'ray', 'hline'] as const);
+    const kind = kinds[k % kinds.length]!;
     const i = pick();
     const j = Math.min(bars.length - 1, i + 3 + Math.floor(rnd() * 30));
     const price = (b: { high: number; low: number }) => Math.round(b.low + rnd() * (b.high - b.low));
-    const points = kind === 'hline' ? [{ t: bars[i]!.start, p: price(bars[i]!) }] : [{ t: bars[i]!.start, p: price(bars[i]!) }, { t: bars[j]!.start, p: price(bars[j]!) }];
+    const one = { t: bars[i]!.start, p: price(bars[i]!) };
+    const two = { t: bars[j]!.start, p: price(bars[j]!) };
+    const points = kind === 'hline' || kind === 'text' || kind === 'mark' ? [one] : kind === 'channel' ? [one, two, { t: bars[j]!.start, p: two.p + 300 }] : [one, two];
     out.push({
       type: 'annotation', v: 0, id: k.toString(16).padStart(32, '0'), instrument: 'SIM:9101', kind, basis: 'raw', points,
-      style: { color: `c${(k % 4) + 1}`, width: WIDTH, dash: k % 5 === 0 ? 'dash' : 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
+      style: { color: `c${(k % (KINDS === 'all' ? 5 : 4)) + 1}`, width: WIDTH, dash: k % 5 === 0 ? 'dash' : 'solid' }, intervals: 'all', locked: false, hidden: false, revision: 1, updatedAt: 1,
+      ...(kind === 'text' ? { text: `測試文字 ${k}` } : {}), ...(kind === 'mark' ? { side: k % 2 ? 'sell' : 'buy' } : {}),
     } as unknown as Drawing);
   }
   return out;

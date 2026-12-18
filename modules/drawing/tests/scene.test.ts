@@ -103,3 +103,14 @@ test('比較粗的線一條一條畫（合成一筆時瀏覽器算重疊很慢�
   for (let i = 0; i < 5; i++) b.add('#111', 1, 'solid', 1, [0, i * 10, 100, i * 10 + 5]);
   assert.equal(b.flush({ context: ctx as CanvasRenderingContext2D, pixelRatio: { x: 1.5, y: 1.5 }, width: 300, height: 600, view: view() }), 6, '2 點寬（實際 3 點）五條各一次、1 點寬五條一次');
 });
+
+test('第 5 段：通道兩條邊之間填色的多邊形（上面那條由左到右、下面那條由右到左）；只有一條邊時沒有', async () => {
+  const { fillPolygon } = await import('../src/core/scene.ts');
+  const parts = [
+    { line: [0, 10, 100, 20], ext: false, edge: 0, mid: false },
+    { line: [0, 50, 100, 60], ext: false, edge: 1, mid: false },
+    { line: [0, 30, 100, 40], ext: false, edge: -1, mid: true },
+  ];
+  assert.deepEqual(fillPolygon(parts), [0, 10, 100, 20, 100, 60, 0, 50]);
+  assert.equal(fillPolygon(parts.slice(0, 1)), undefined);
+});

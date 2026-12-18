@@ -2,7 +2,8 @@
 .dr-tools {
   position: absolute;
   left: 4px;
-  top: 4px;
+  /* 讓開 K 線左上角的均線與開高低收那兩行（kline-chart 的 .kl-legend） */
+  top: 46px;
   display: flex;
   flex-direction: column;
   gap: 2px;
