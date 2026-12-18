@@ -11,7 +11,7 @@
 // 做的事：設 core.hooksPath、把 repo 的 Claude hook 接到這台機器、說私人字詞清單找不找得到、裝固定版本的 Node 26 與 pnpm
 // 並 pnpm install --frozen-lockfile（雲端的映像只有 Node 22）。
 // 任何一步出錯都只寫一句、照樣結束在 0：這支失敗會擋住討論串開場。每一步各寫一句結果，失敗的那步寫出是哪一步、為什麼。
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -154,11 +154,39 @@ await (async () => {
   }
 })();
 
+/** Claude Code 從 stdin 給的 SessionStart 資料裡的 source（startup、resume…）；讀不到時當作 startup。 */
+function sessionSource() {
+  if (process.stdin.isTTY) return 'startup';
+  try { return JSON.parse(readFileSync(0, 'utf8') || '{}').source ?? 'startup'; } catch { return 'startup'; }
+}
+
+// 開場摘要（D-015 第 4 點、docs/workflow.md〈開工前先看〉）：新的 session 開場跑一次 tools/in-flight.mjs，結果接在設定結果後面，
+// AI 不必自己再跑一次。接續舊的 session 不跑（對話裡已經有一份，省 token），setup script 不跑（沒有對話）。
+// repo 裡沒有這支（例如切到舊的 commit）就不跑；逾時、失敗只寫一句（逾時前印出的照附），不擋開場。輸出最多 8000 字。
+let brief = '';
+if (!setupScript && sessionSource() === 'startup' && existsSync(join(root, 'tools', 'in-flight.mjs'))) {
+  const left = Math.min(60_000, deadline - Date.now() - 2_000);
+  if (left < 5_000) {
+    notes.push('開場摘要沒有跑：時間不夠，請手動跑 node tools/in-flight.mjs');
+  } else {
+    const result = spawnSync(process.execPath, [join(root, 'tools', 'in-flight.mjs')], {
+      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: left, maxBuffer: 1024 * 1024,
+    });
+    let text = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+    if (text.length > 8_000) text = `${text.slice(0, 8_000)}\n…（太長，截斷；完整的請手動跑 node tools/in-flight.mjs）`;
+    // 逾時：已經印出來的照樣附上（最慢的通常是最後幾步），說沒跑完。
+    const timedOut = result.error?.code === 'ETIMEDOUT' || Boolean(result.signal);
+    if (timedOut) notes.push('開場摘要逾時，沒跑完，請手動跑 node tools/in-flight.mjs');
+    else if (!text) notes.push(`開場摘要沒有輸出（exit ${result.status}），請手動跑 node tools/in-flight.mjs`);
+    if (text) brief = timedOut ? `${text}\n（沒跑完：逾時）` : text;
+  }
+}
+
 if (setupScript) {
   // setup script 的輸出只進雲端環境的紀錄：一行一件。session 開場時這支會以 hook 再跑一次，結果寫給 Claude。
   console.log(notes.join('\n'));
 } else {
   console.log(JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `雲端環境設定：${notes.join('；')}` },
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `雲端環境設定：${notes.join('；')}${brief ? `\n\n${brief}` : ''}` },
   }));
 }
