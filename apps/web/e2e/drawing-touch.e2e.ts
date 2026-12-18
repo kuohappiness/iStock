@@ -107,12 +107,13 @@ function pen(cdp: CDPSession) {
     },
   };
 }
-/** 線的文字與代號不進 console（規格 3.2）。 */
-const noSecrets = (errors: string[]) => { for (const e of errors) assert.doesNotMatch(e, /9101|9102|SIM:/, `console 出現代號：${e}`); };
+/** 線的文字與代號不進 log（規格 3.2：每一級的 console 都收，見 surface/build.ts 的 logs；線的文字是 NOTE）。 */
+const NOTE = '自編備註甲';
+const noSecrets = (logs: string[]) => { for (const e of logs) assert.doesNotMatch(e, new RegExp(`9101|9102|SIM:|${NOTE}`), `log 出現代號或線的文字：${e}`); };
 
 test('DR-6-1 iPad（手指）：沒選工具時拖是拖圖（按在線上也是）、長按是十字線、點一下線才選取；選了才拖得動，手晃不到 10 點不改線；端點可點範圍 44 點', async () => {
   await barStarts();
-  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [trend('a', 70, 100)] }, IPAD);
+  const { page, errors, logs, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [trend('a', 70, 100, 10000, 10600, { text: NOTE } as Partial<Drawing>)] }, IPAD);
   const cdp = await page.context().newCDPSession(page);
   const f = fingers(cdp);
   try {
@@ -169,14 +170,14 @@ test('DR-6-1 iPad（手指）：沒選工具時拖是拖圖（按在線上也是
     // 點旁邊的空白：取消選取
     await f.tap({ x: e.box.x + 40, y: e.box.y + e.box.height - 30 });
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { selected?: string }).selected === undefined);
-    noSecrets(errors);
+    noSecrets(logs);
     assert.deepEqual(errors, []);
   } finally { await cdp.detach(); await close(); }
 });
 
 test('iPad 用手指畫：工具列按鈕 36 點；按下去就畫、圖不動；「取消」「完成」兩顆；捏合（第二根手指）丟掉畫到一半的、工具還在；滑鼠選工具不出現那兩顆', async () => {
   await barStarts();
-  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }] }, IPAD);
+  const { page, errors, logs, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }] }, IPAD);
   const cdp = await page.context().newCDPSession(page);
   const f = fingers(cdp);
   try {
@@ -247,7 +248,11 @@ test('iPad 用手指畫：工具列按鈕 36 點；按下去就畫、圖不動�
     r = await inspect(page);
     assert.equal(r.creating, false);
     assert.equal(r.tool, 'trend', '取消第一次：工具還在');
-    await f.tap({ x: box.x + 300, y: box.y + 300 });
+    // 點起點時手晃了 9 點（10 點以內，算點一下）：放開的位置不算第二點（查核必修 2：之前會存出一條很短的線）
+    await f.send('touchStart', [{ x: box.x + 300, y: box.y + 300 }]);
+    await f.send('touchMove', [{ x: box.x + 306, y: box.y + 300 }]);
+    await f.send('touchMove', [{ x: box.x + 309, y: box.y + 300 }]);
+    await f.send('touchEnd', []);
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { creating?: boolean }).creating === true);
     await done.locator('button', { hasText: '完成' }).tap();
     r = await inspect(page);
@@ -257,15 +262,21 @@ test('iPad 用手指畫：工具列按鈕 36 點；按下去就畫、圖不動�
     await btn.dblclick();
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === 'trend');
     assert.equal(await done.isVisible(), false, '滑鼠選的工具：不出現「取消」「完成」（電腦有鍵盤）');
-    await page.keyboard.press('Escape');
-    noSecrets(errors);
+    // 接著用手指點起點：那兩顆出現（看的是上一下）；「完成」連鎖住的工具也放掉
+    await f.tap({ x: box.x + 300, y: box.y + 300 });
+    await done.waitFor({ state: 'visible' });
+    assert.equal((await inspect(page)).input, 'touch');
+    await done.locator('button', { hasText: '完成' }).tap();
+    await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === undefined);
+    assert.equal((await lines(page)).length, 2, '只有一點：不存');
+    noSecrets(logs);
     assert.deepEqual(errors, []);
   } finally { await cdp.detach(); await close(); }
 });
 
 test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；選取中的線，筆晃一點不改線、拖過 10 點才拖；手指按著時筆按在線上不問畫線', async () => {
   await barStarts();
-  const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('b', 10500)] }, IPAD);
+  const { page, errors, logs, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('b', 10500, { text: NOTE } as Partial<Drawing>)] }, IPAD);
   const cdp = await page.context().newCDPSession(page);
   const p = pen(cdp);
   const f = fingers(cdp);
@@ -319,7 +330,7 @@ test('觸控筆：照手指算點一下（晃 8 點也算、太久不算）；�
     await done.locator('button', { hasText: '完成' }).click();
     await page.waitForFunction((count) => window.D.server.lines().length === count + 1, n);
     assert.equal((await inspect(page)).tool, undefined, '完成：放掉工具');
-    noSecrets(errors);
+    noSecrets(logs);
     assert.deepEqual(errors, []);
   } finally { await cdp.detach(); await close(); }
 });
@@ -353,10 +364,43 @@ test('工具列下半在觸控螢幕 1180 寬以下收成「⋯」：有藏起�
   }
 });
 
+test('窄的 K 線（iPad 直放、兩張並排）：「取消」「完成」不蓋住選取列', async () => {
+  await barStarts();
+  // 測試頁沒有 viewport 的 meta（iPad 模擬會排成 980 寬）：直接把放圖的地方縮窄
+  for (const width of [520, 400]) {
+    const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [trend('a', 70, 100)] }, IPAD);
+    const cdp = await page.context().newCDPSession(page);
+    const f = fingers(cdp);
+    try {
+      await loaded(page, 1);
+      await page.evaluate((w) => { document.getElementById('root')!.style.width = `${w}px`; }, width);
+      await page.waitForFunction((w) => window.D.paneBox('k1').width < w, width);
+      await nextFrame(page);
+      // 手指連點兩下工具（鎖住、連續畫），畫一條：畫好的那條選取著（選取列）、工具還在（「取消」「完成」），兩列都在
+      const tb = (await panel(page).locator('.dr-tool[data-tool="trend"]').boundingBox())!;
+      await f.tap({ x: tb.x + 18, y: tb.y + 18 });
+      await f.tap({ x: tb.x + 18, y: tb.y + 18 });
+      await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { tool?: string }).tool === 'trend');
+      const box = await page.evaluate(() => window.D.paneBox('k1'));
+      await f.drag({ x: box.x + box.width * 0.3, y: box.y + 300 }, { x: box.x + box.width * 0.6, y: box.y + 220 }, 8);
+      await page.waitForFunction(() => window.D.server.lines().length === 2);
+      const bar = panel(page).locator('.dr-bar');
+      const done = panel(page).locator('.dr-done');
+      await bar.waitFor({ state: 'visible' });
+      await done.waitFor({ state: 'visible' });
+      const a = (await bar.boundingBox())!;
+      const b = (await done.boundingBox())!;
+      const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      assert.equal(overlap, false, `${width}：不重疊（選取列 ${a.x}～${a.x + a.width}、${a.y}～${a.y + a.height}；兩顆 ${b.x}～${b.x + b.width}、${b.y}～${b.y + b.height}）`);
+      assert.deepEqual(errors, []);
+    } finally { await cdp.detach(); await close(); }
+  }
+});
+
 test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪除」、其他線退成 60%；刪除送伺服器、「復原」救回；隱藏也能復原；鎖定的不能刪；拖線拖的是圖', async () => {
   await barStarts();
   const lock = fixedLine('e', 9600, { locked: true });
-  const { page, errors, close } = await open({ layout: 'phone', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('d', 10400), trend('f', 70, 100), lock] }, PHONE);
+  const { page, errors, logs, close } = await open({ layout: 'phone', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [fixedLine('d', 10400, { text: NOTE } as Partial<Drawing>), trend('f', 70, 100), lock] }, PHONE);
   const cdp = await page.context().newCDPSession(page);
   const f = fingers(cdp);
   try {
@@ -404,8 +448,8 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     assert.match((await undo.textContent())!, /已刪除 1 條/);
     assert.equal(await bar.isVisible(), false);
     await undo.locator('button', { hasText: '復原' }).tap();
+    assert.equal(await undo.isVisible(), false, '按了「復原」馬上收起來');
     await page.waitForFunction((v) => window.D.server.lines().some((d) => d.id === v && !d.hidden), id);
-    await undo.waitFor({ state: 'hidden' });
     // 隱藏：也能復原
     y = await hlineY(page, 104);
     await f.tap({ x, y });
@@ -421,11 +465,21 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     await bar.waitFor({ state: 'visible' });
     await bar.locator('button', { hasText: '刪除' }).tap();
     await undo.waitFor({ state: 'visible' });
+    // 「復原」還在時選另一條再刪（查核必修 1：之前「復原」蓋住「刪除」，按下去救回上一條）
+    const fid = 'f'.repeat(32);
+    await f.tap((await endpoints(page, fid)).mid);
+    await bar.waitFor({ state: 'visible' });
+    assert.equal(await undo.isVisible(), true, '復原留著');
+    const del = (await bar.locator('button', { hasText: '刪除' }).boundingBox())!;
+    assert.equal(await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.textContent, [del.x + del.width / 2, del.y + del.height / 2] as const), '刪除', '「刪除」上面沒有東西蓋住');
+    await f.tap({ x: del.x + del.width / 2, y: del.y + del.height / 2 });
+    await page.waitForFunction((v) => !window.D.server.lines().some((d) => d.id === v), fid);
+    assert.equal((await lines(page)).some((d) => d.id === id), false, '上一條沒被救回來');
     await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9102'));
     await page.waitForFunction(() => window.D.layers.k1!.inspect().loaded && (window.D.layers.k1!.inspect() as { instrument?: string }).instrument === 'SIM:9102');
     assert.equal(await undo.isVisible(), false, '換股：「復原」馬上收起來（不是等 10 秒）');
     await page.evaluate(() => window.D.setInstrument('k1', 'SIM:9101'));
-    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9101' && r.items.length === 2; });
+    await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.instrument === 'SIM:9101' && r.items.length === 1; });
     await nextFrame(page);
     // 鎖定的線：刪除按不了
     y = await hlineY(page, 96);
@@ -436,7 +490,7 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     await f.tap({ x: box.x + box.width / 2, y: box.y + 12 });
     await page.waitForFunction(() => (window.D.layers.k1!.inspect() as { selected?: string }).selected === undefined);
     await bar.waitFor({ state: 'hidden' });
-    noSecrets(errors);
+    noSecrets(logs);
     assert.deepEqual(errors, []);
   } finally { await cdp.detach(); await close(); }
 });

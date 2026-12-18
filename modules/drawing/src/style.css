@@ -78,6 +78,10 @@
   font: var(--weight-normal) var(--fs-base) / 1 var(--font-ui);
 }
 .dr-done .dr-done-ok { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* 窄的 K 線（iPad 兩張並排、直放）：「取消」「完成」靠右，不蓋住左上的選取列；更窄的排到選取列下面（查核第 6 段建議 7） */
+.kl-surface:has(> .dr-done:not([hidden])) { container: dr-pane / inline-size; }
+@container dr-pane (max-width: 700px) { .dr-done { left: auto; right: 8px; transform: none; } }
+@container dr-pane (max-width: 440px) { .dr-done { top: 52px; } }
 /* 手機：選取一條時下緣中間「隱藏」「刪除」 */
 .dr-phone-bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; z-index: 3; }
 .dr-phone-bar[hidden] { display: none; }
@@ -86,4 +90,6 @@
 /* 刪除、隱藏之後：「已刪除 1 條　復原」（10 秒） */
 .dr-undo { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 0 4px 0 12px; border-radius: var(--radius-md); background: var(--control-bg); border: 1px solid var(--line); color: var(--text); font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui); pointer-events: auto; z-index: 4; white-space: nowrap; }
 .dr-undo[hidden] { display: none; }
+/* 復原還在時又選了另一條：復原排到「隱藏／刪除」上面，不蓋住按鈕（查核第 6 段必修 1） */
+.dr-phone-bar:not([hidden]) ~ .dr-undo { bottom: 60px; }
 .dr-undo button { height: 36px; padding: 0 10px; border: none; background: none; color: var(--accent); font: inherit; }

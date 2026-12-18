@@ -240,7 +240,7 @@ export function createCore(env: CoreEnv): Core {
   let lastState = '';
   const notify = () => {
     const state = core.state();
-    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${creating !== undefined}|${input}`;
+    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${creating !== undefined}|${input}|${interactive()}`;
     if (key === lastState) return;
     lastState = key;
     try { env.onState?.(state); } catch (error) { reportOnce('onState', error); }
@@ -284,6 +284,7 @@ export function createCore(env: CoreEnv): Core {
     const sel = selected ? store.get(selected) : undefined;
     if (selected && (!sel || sel.hidden)) select(undefined);
     renderBar(); // 鎖定、改固定價格之後按鈕跟著換（另一台改的也是）
+    renderTouch(); // 手機：別台鎖定、解鎖之後「刪除」能不能按跟著換
     surface.requestDraw();
   });
 
@@ -392,8 +393,9 @@ export function createCore(env: CoreEnv): Core {
   };
 
   // ── 做一步（存、送伺服器、記上一步）────────────────────────────────
-  const commit = (changes: Step['changes']) => {
-    if (!instrument) return;
+  /** 回傳有沒有記下一步（一筆都沒做成就不記，手機的「復原」也不出現）。 */
+  const commit = (changes: Step['changes']): boolean => {
+    if (!instrument) return false;
     const done: Step['changes'] = [];
     for (const c of changes) {
       if (c.after && !checkDrawing(c.after).ok) continue;
@@ -402,6 +404,7 @@ export function createCore(env: CoreEnv): Core {
       else if (c.before && !c.after) { if (store.remove(c.id) !== undefined) done.push(c); }
     }
     pushStep(instrument, { changes: done });
+    return done.length > 0;
   };
 
   /** 上一步、下一步：每條線換成 target（undefined 是刪掉；刪掉的用救回）。 */
@@ -502,6 +505,15 @@ export function createCore(env: CoreEnv): Core {
   };
 
   /** 線在畫面上兩端短於 MIN_DRAW_PX（照實際會擺的位置）：存了會一直看不到。 */
+  /** 畫到一半的這幾點能不能存成一條線（放開時與「完成」共用；和前一點同一個位置、或畫面上太短的不算）。 */
+  const drawable = (kind: ToolKind, pts: DrawingPoint[]): Drawing | undefined => {
+    const def = toolOf(kind)!;
+    if (pts.length !== def.points) return undefined;
+    const last = pts.at(-1)!;
+    if (pts.slice(0, -1).some((p) => p.t === last.t && p.p === last.p)) return undefined;
+    const d = newDrawing(kind, pts);
+    return d && !(def.points >= 2 && tooShort(d)) ? d : undefined;
+  };
   const tooShort = (d: Drawing): boolean => {
     const view = surface.view();
     const item = view && place0 && d.points.length >= 2 ? place(d, place0) : undefined;
@@ -561,11 +573,11 @@ export function createCore(env: CoreEnv): Core {
     b.addEventListener('click', (e) => { e.stopPropagation(); act(); });
     return b;
   };
-  const edit = (change: (d: Drawing) => Drawing) => {
+  const edit = (change: (d: Drawing) => Drawing): boolean => {
     const d = selected ? store.get(selected) : undefined;
-    if (!d) return;
+    if (!d) return false;
     const next = change(structuredClone(d) as Drawing);
-    commit([{ id: d.id, before: d, after: next }]);
+    return commit([{ id: d.id, before: d, after: next }]);
   };
   // 觸控的按鈕（touch.ts）：iPad 的「取消」「完成」、手機的「隱藏／刪除」與「復原」
   const touchUi = createTouchUi(surface.overlay, {
@@ -573,8 +585,7 @@ export function createCore(env: CoreEnv): Core {
     cancel: () => { escape(); },
     hide: () => {
       const d = selected ? store.get(selected) : undefined;
-      if (!d) return false;
-      edit((x) => ({ ...x, hidden: true }));
+      if (!d || !edit((x) => ({ ...x, hidden: true }))) return false;
       select(undefined);
       return true;
     },
@@ -596,10 +607,8 @@ export function createCore(env: CoreEnv): Core {
     if (c) {
       const def = toolOf(c.kind)!;
       const pts = c.points.length >= def.points ? c.points.slice(0, def.points) : [...c.points, ...(c.cursor ? [c.cursor] : [])];
-      const d = pts.length === def.points ? newDrawing(c.kind, pts) : undefined;
-      const last = pts.at(-1);
-      const same = pts.length >= 2 && last !== undefined && pts.slice(0, -1).some((p) => p.t === last.t && p.p === last.p);
-      if (d && !same && !(def.points >= 2 && tooShort(d))) {
+      const d = drawable(c.kind, pts);
+      if (d) {
         commit([{ id: d.id, before: undefined, after: d }]);
         selected = d.id;
       }
@@ -649,8 +658,7 @@ export function createCore(env: CoreEnv): Core {
 
   const removeSelected = (): boolean => {
     const d = selected ? store.get(selected) : undefined;
-    if (!d || d.locked) return false;
-    commit([{ id: d.id, before: d, after: undefined }]);
+    if (!d || d.locked || !commit([{ id: d.id, before: d, after: undefined }])) return false;
     select(undefined);
     return true;
   };
@@ -959,7 +967,8 @@ export function createCore(env: CoreEnv): Core {
       }
     },
     pointerUp(p: SurfacePointer) {
-      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      // 手指放開就不在圖上了（不會懸空）：不留游標，免得吸附的提示一直掛在上一下的位置（查核第 6 段建議 3）
+      pointer = p.kind === 'touch' ? undefined : { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
       if (drag) { dragTo(p.x, p.y, { shift: p.shift, alt: p.alt }); endDrag(true); return; }
       const c = creating;
       if (!c) return;
@@ -971,13 +980,18 @@ export function createCore(env: CoreEnv): Core {
         finishCreating();
         return;
       }
-      if (!c.second && !c.moved) { surface.requestDraw(); return; } // 點一下：等第二下
+      if (!c.second && !c.moved) {
+        // 點一下：等第二下。手指與筆點的那一下會晃（門檻 10 點內），放開的位置不算第二點：游標放回起點，
+        // 之後筆懸空移過去、或第二下按下去才算（否則只點一下就按「完成」會存出一條很短的線；查核第 6 段必修 2）
+        if (p.kind !== 'mouse') c.cursor = c.points[0];
+        surface.requestDraw();
+        return;
+      }
       // 按住拖過去，或第二下放開：終點就是這裡（和起點同一個位置的不算）
       const first = c.points[0]!;
       const end = c.cursor;
       // 和起點同一點、或在畫面上短於 MIN_DRAW_PX（存了會一直看不到；查核第 1 輪必修 7；照實際會擺的位置量）：不算，等下一下
-      const d = end ? newDrawing(c.kind, [first, end], 'size-check') : undefined;
-      if (!end || !d || tooShort(d) || (end.t === first.t && end.p === first.p)) { c.moved = false; c.second = false; surface.requestDraw(); return; }
+      if (!end || !drawable(c.kind, [first, end])) { c.moved = false; c.second = false; surface.requestDraw(); return; }
       c.points = [first, end];
       finishCreating();
     },

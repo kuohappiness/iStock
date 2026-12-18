@@ -96,7 +96,7 @@ export function createTouchUi(overlay: HTMLElement, act: TouchActions): TouchUi 
       phone.hidden = !view.phoneSelected;
       remove.disabled = !!view.phoneSelected?.locked;
       remove.title = view.phoneSelected?.locked ? '鎖定的線不能刪（在電腦或 iPad 解鎖）' : '刪除這條線';
-      // 選了另一條：復原留著（還是這一檔的上一步）
+      // 選了另一條：復原留著（還是這一檔的上一步），排到「隱藏／刪除」上面（style.css）
     },
     clearUndo,
     dispose() {
