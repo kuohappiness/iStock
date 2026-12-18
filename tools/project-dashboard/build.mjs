@@ -8,10 +8,12 @@
 //   --icon      分頁的小圖示：repo 裡的一個 .svg，複製成網頁旁邊的 favicon.svg（CSP 的 img-src 只放寬到同一個網站）；
 //               沒給就沒有圖示
 //   --check     只檢查功能地圖的格式，不寫檔；有問題 exit 1（給 CI）
+//   --live      多一節「進行中的 PR 與待辦」：開著的 PR、到期的技術債、下一個決定編號（要連 GitHub，給 Pages 的定時重建用）
 // 和專案無關：專案的名稱取功能地圖的一級標題，路徑都由參數給，只用 Node 內建的模組（Node 20 以上），
 // 整個資料夾可以搬到別的專案用（見同一個資料夾的 README.md）。旁邊有 tools/status-board.mjs 時，
 // 網頁多一節「正在做的工作」（讀 docs/tasks/、docs/plans/ 入口的狀態行）；旁邊有 tools/module-map.mjs 時，
-// 多一節「模組地圖」（那支讀各模組的說明書，分層列出；讀不到的說明書算格式問題，--check 也擋）。
+// 多一節「模組地圖」（那支讀各模組的說明書，分層列出；讀不到的說明書算格式問題，--check 也擋）。加 --live 且旁邊有
+// tools/in-flight.mjs、tools/tech-debt.mjs 時，用和開場摘要同一組收集函式，多一節「進行中的 PR 與待辦」。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -387,7 +389,7 @@ const hash = (text) => `'sha256-${createHash('sha256').update(text, 'utf8').dige
  * 整頁 HTML。map：parseFeatureMap 的結果；work：正在做的工作（{ title, status, next, who }，可以是空的）；
  * builtAt：產生的時間（ISO 字串）；commit：產生自哪個 commit（可以是空的）。
  */
-export function renderPage(map, { work = [], modules = [], builtAt = '', commit = '', repoUrl = '', sourceDir = '', icon = false } = {}) {
+export function renderPage(map, { work = [], modules = [], live = null, builtAt = '', commit = '', repoUrl = '', sourceDir = '', icon = false } = {}) {
   const options = { repoUrl, sourceDir };
   const all = map.groups.flatMap((group) => group.features.map((feature) => ({ feature, group: group.name })));
   const overall = progressOf(all.map(({ feature }) => feature));
@@ -423,6 +425,7 @@ ${STATUSES.map((status) => `<div class="card"><div class="label"><span class="ch
     : '';
 
   const moduleSection = modules.length ? renderModuleMap(modules) : '';
+  const liveSection = live ? renderLive(live, { repoUrl, builtAt }) : '';
 
   const filters = `<div class="filters" role="group" aria-label="依狀態篩選"><button type="button" data-filter="all" aria-pressed="true">全部</button>${STATUSES.map((status) => `<button type="button" data-filter="${STATUS_CLASS[status]}" aria-pressed="false">${status}</button>`).join('')}</div>`;
   const csp = `default-src 'none'; style-src ${hash(STYLE)}; script-src ${hash(SCRIPT)}; img-src ${icon ? "'self'" : "'none'"}; base-uri 'none'; form-action 'none'`;
@@ -450,6 +453,7 @@ ${milestoneCards}
 ${later}
 </div>
 ${workSection}
+${liveSection}
 ${moduleSection}
 <h2>功能地圖</h2>
 ${filters}
@@ -484,6 +488,70 @@ export function renderModuleMap(layers) {
 <div class="layers" id="modules">
 ${cards.join('\n<div class="arrow" aria-hidden="true">⇅</div>\n')}
 </div>`;
+}
+
+/** 產生的時間（ISO）→ 台北時間的「YYYY-MM-DD HH:MM」。 */
+const taipeiTime = (iso) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(date);
+};
+
+/**
+ * 「進行中的 PR 與待辦」一節。live：liveState 的結果 { prs: [{ number, title, branch, draft }], others, due: [{ line, summary, reason }], decision, error }。
+ * 網頁是公開的：PR 只有 repo 擁有者開的，只放編號、標題、分支，不放說明（交接單）；文字一律跳脫。
+ * repoUrl 是 …/<owner>/<repo>/blob/<分支>：PR 與 backlog 的連結從它推，沒有就只放文字。
+ */
+export function renderLive(live, { repoUrl = '', builtAt = '' } = {}) {
+  const base = /^(https:\/\/[^\s@]+?\/[^/\s@]+\/[^/\s@]+)\/blob\/[^\s@]+$/.exec(repoUrl);
+  const prLink = (number) => (base ? `<a href="${escapeHtml(`${base[1]}/pull/${number}`)}">#${number}</a>` : `#${number}`);
+  const debtLink = (line) => (repoUrl ? `<a href="${escapeHtml(`${repoUrl}/docs/backlog.md?plain=1#L${line}`)}">第 ${line} 行</a>` : `第 ${line} 行`);
+  const when = taipeiTime(builtAt);
+  const head = `<h2>進行中的 PR 與待辦</h2>
+<p class="meta">${when ? `這一版是 ${escapeHtml(when)}（台北）的資料。` : ''}和 AI 開工時看的開場摘要（<code>node tools/in-flight.mjs</code>）是同一份資料；PR 只列 repo 擁有者開的。</p>`;
+  // 查不到 PR 時只有 PR 與決定編號換成一句；技術債是讀 repo 裡的 backlog，照印。
+  const rows = live.prs.map((pr) => `<tr><td>${prLink(Number(pr.number))}</td><td>${escapeHtml(pr.title)}${pr.draft ? ' <span class="chip todo">草稿</span>' : ''}</td><td><code>${escapeHtml(pr.branch || '—')}</code></td></tr>`).join('');
+  const prs = live.error ? '<div class="card"><p class="goal">這次沒查到開著的 PR，下次重建再查。</p></div>' : live.prs.length
+    ? `<div class="card table-wrap"><table><thead><tr><th>PR</th><th>標題</th><th>分支</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<div class="card"><p class="goal">沒有開著的 PR</p></div>';
+  const others = live.others ? `<p class="meta">另有 ${Number(live.others)} 個別人開的 PR 沒列。</p>` : '';
+  const due = live.due.length
+    ? `<details><summary>到期的技術債 ${live.due.length} 列</summary><ul>${live.due.map((row) => `<li>${debtLink(Number(row.line))}：${escapeHtml(row.summary)}${row.reason === '到期' ? '' : `（${escapeHtml(row.reason)}）`}</li>`).join('')}</ul></details>`
+    : '<p class="goal">沒有到期的技術債</p>';
+  // 有 PR 沒查完時開場摘要那句是「照上面的說明補齊再跑」，網頁上沒有上面的說明，改成一句。
+  const decision = live.error ? '' : `<p class="goal">${live.decisionOk === false ? '決定編號：這次沒算完，下次重建再算。' : escapeHtml(live.decision)}</p>`;
+  return `${head}${prs}${others}<div class="card">${due}${decision}</div>`;
+}
+
+/**
+ * --live 的資料：旁邊的 in-flight.mjs 收集開著的 PR 與決定編號、tech-debt.mjs 找到期的技術債；任何一支沒有就回傳 null（沒有這一節）。
+ * 查不到 PR 時回傳 { error }，網頁照樣產生。
+ */
+async function liveState(root, today) {
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const inFlight = join(dir, 'in-flight.mjs');
+  const techDebt = join(dir, 'tech-debt.mjs');
+  if (!existsSync(inFlight) || !existsSync(techDebt)) return null;
+  const { collectPulls } = await import(pathToFileURL(inFlight).href);
+  const { dueRows, readerAt } = await import(pathToFileURL(techDebt).href);
+  const io = readerAt(root);
+  const backlog = io.read('docs/backlog.md');
+  const due = backlog === undefined ? [] : dueRows(backlog, { read: io.read, today });
+  const found = collectPulls({ root });
+  if (found.error) console.error(`進行中的 PR：${found.error}`);
+  return liveFrom(found, due);
+}
+
+/** collectPulls 的結果 → 網頁要的：只留 repo 擁有者開的 PR 的編號、標題、分支、是不是草稿；別人開的只算個數；說明（交接單）不帶。 */
+export function liveFrom(found, due) {
+  if (found.error) return { error: true, prs: [], others: 0, due, decision: '' };
+  const mine = found.prs.filter((pr) => pr.mine);
+  return {
+    prs: mine.map((pr) => ({ number: pr.number, title: pr.title, branch: pr.branch, draft: pr.draft })),
+    others: found.prs.length - mine.length,
+    due,
+    decision: found.decision.text,
+    decisionOk: found.decision.ok,
+  };
 }
 
 function option(args, name) {
@@ -526,13 +594,13 @@ async function moduleMap(root) {
 }
 
 export async function main(args, root, env = process.env) {
-  const known = new Set(['--source', '--out', '--repo-url', '--icon', '--check']);
+  const known = new Set(['--source', '--out', '--repo-url', '--icon', '--check', '--live']);
   for (let i = 0; i < args.length; i++) {
     if (!known.has(args[i])) {
       console.error(`不認得的參數：${args[i]}`);
       return 2;
     }
-    if (args[i] !== '--check') i++;
+    if (args[i] !== '--check' && args[i] !== '--live') i++;
   }
   let source, out, repoUrl, icon;
   try {
@@ -593,10 +661,22 @@ export async function main(args, root, env = process.env) {
   const commit = /^[0-9a-f]{7,64}$/.test(env.GITHUB_SHA ?? '') ? env.GITHUB_SHA : '';
   const sourceDir = posix.dirname(inRepo);
   const work = await ongoingWork(root, sourceDir);
+  const now = new Date();
+  let live = null;
+  if (args.includes('--live')) {
+    // 這一節出任何錯都不能讓整頁不產生（合併後的重建也帶 --live）：印一行原因，那一節寫「這次沒查到」。
+    try {
+      live = await liveState(root, taipeiTime(now.toISOString()).slice(0, 10));
+    } catch (error) {
+      console.error(`進行中的 PR 與待辦：${String(error?.message ?? error).slice(0, 300)}`);
+      live = { error: true, prs: [], others: 0, due: [], decision: '' };
+    }
+  }
   const html = renderPage(map, {
     work,
     modules: modules.layers,
-    builtAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+    live,
+    builtAt: now.toISOString().replace(/\.\d+Z$/, 'Z'),
     commit,
     repoUrl: repoUrl ?? '',
     sourceDir,
@@ -618,5 +698,6 @@ if (runDirectly()) {
   // 在 repo 裡的哪個資料夾執行都一樣：路徑都從 repo 的根目錄算。
   let root = process.cwd();
   try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* 不在 git 裡：用目前的資料夾 */ }
-  process.exitCode = await main(process.argv.slice(2), root);
+  // 不用最上層的 await：--live 載入的 tech-debt.mjs 經 feature-map-sync.mjs 回頭 import 這支，這支還沒跑完就會互等、卡死。
+  main(process.argv.slice(2), root).then((code) => { process.exitCode = code; }, (error) => { console.error(error); process.exitCode = 1; });
 }

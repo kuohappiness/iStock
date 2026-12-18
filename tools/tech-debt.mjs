@@ -167,6 +167,14 @@ export function dueReason(row, { read, today }) {
   return null;
 }
 
+/** 到期的列：[{ line（backlog 的行號）, summary（開頭一段）, reason（'到期' 或為什麼到期） }]。專案總覽網頁也用。 */
+export function dueRows(text, { read, today, max = 60 }) {
+  return parseBacklog(text).rows.flatMap((row) => {
+    const reason = dueReason(row, { read, today });
+    return reason ? [{ line: row.line, summary: summary(row.item, max), reason }] : [];
+  });
+}
+
 /** 這一列的「檔」標籤裡，和要改的路徑重疊的（同一個檔、在那個資料夾底下，或要改的是包住它的資料夾）。 */
 export function relatedTo(row, paths) {
   const hits = [];
