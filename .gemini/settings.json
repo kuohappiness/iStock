@@ -1,5 +1,21 @@
 {
   "context": {
     "fileName": "AGENTS.md"
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "name": "istock-guard",
+            "type": "command",
+            "command": "node .gemini/hooks/guard.mjs",
+            "timeout": 30000,
+            "description": "和 Claude 的 hook 同一套禁令（AGENTS.md 底線）：不跳過、不關掉提交前檢查，不 force push，不碰私人字詞清單，不直接寫 GitHub"
+          }
+        ]
+      }
+    ]
   }
 }

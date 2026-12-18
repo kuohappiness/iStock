@@ -1,0 +1,296 @@
+// .gemini/hooks/guard.mjs（規則在 gemini-rules.mjs）與 .gemini/policies/istock.toml 的測試：Gemini 的工具呼叫該擋的擋、該放行的放行（D-002、D-015）。
+// 用真的 Gemini CLI 一條一條實測的是 tools/gemini-guard-check.mjs（要裝 Gemini CLI，CI 不跑）；這裡的規則檔測試照 Gemini 的比對方式用 JS 模擬。
+// 執行：node --test tests/
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { findProblems, hookMessage } from '../.gemini/hooks/gemini-rules.mjs';
+import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
+
+const REPO = fileURLToPath(new URL('..', import.meta.url));
+const HOOK = join(REPO, '.gemini', 'hooks', 'guard.mjs');
+const SETTINGS = join(REPO, '.gemini', 'settings.json');
+const POLICY = join(REPO, '.gemini', 'policies', 'istock.toml');
+const j = (...parts) => parts.join('');
+const LIST = j('.local/', 'private-words.txt');
+const words = () => loadWords({ root: '/nonexistent', env: { CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([j('王小', '明')]) } });
+const OPTIONS = { repoCheck: () => undefined, words, exists: () => true };
+const call = (tool_name, tool_input, { platform = 'linux', cwd = '/work/repo', ...rest } = {}) =>
+  findProblems({ tool_name, tool_input, cwd, ...rest }, { ...OPTIONS, platform }).problems;
+const shell = (command, platform = 'linux', extra = {}) => call('run_shell_command', { command, description: 'x', ...extra }, { platform, cwd: platform === 'win32' ? 'C:\\work\\repo' : '/work/repo' });
+const temps = [];
+after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
+
+// 這些指令字串只當成資料傳給檢查函式，不會被執行。
+describe('gemini-guard：指令（bash 與 PowerShell）', () => {
+  const blocked = [
+    'git commit --no-verify -m x',
+    'git commit -n -m x',
+    'git push --force origin main',
+    'git push -f',
+    'git push --force-with-lease',
+    'git push origin +HEAD:main',
+    'cd sub && git push --force',
+    'git config core.hooksPath .git/hooks',
+    'git config --unset core.hooksPath',
+    'git -c core.hooksPath=x commit -m x',
+    'git add -A',
+    `cat ${LIST}`,
+    'cat ~/.istock-private/x',
+    'gh api -X PUT repos/o/r/contents/a.txt -f message=x -f content=eA==',
+    'cd .git && sed -i /hooksPath/d config',
+    'cd ./.git; rm config',
+  ];
+  for (const command of blocked) {
+    test(`bash 擋：${command}`, () => assert.notDeepEqual(shell(command), []));
+    test(`PowerShell 擋：${command}`, () => assert.notDeepEqual(shell(command.replace(/^cat /, 'Get-Content '), 'win32'), []));
+  }
+  // 只有照 PowerShell 拆才看得出來的：Windows 上要用 PowerShell 的拆法。
+  for (const command of ['$env:GIT_CONFIG_COUNT=1; git commit -m x', 'gc .local\\priv*', 'Get-Content LOCAL~1\\PRIVAT~1.TXT', 'type GEMINI~1\\settings.json']) {
+    test(`PowerShell 擋：${command}`, () => assert.notDeepEqual(shell(command, 'win32'), []));
+  }
+  for (const command of ['git status', 'git commit -m "fix --no-verify typo"', 'git push -u origin feature', 'node tools/in-flight.mjs', 'cd .github && ls', 'git log HEAD~1 --oneline']) {
+    test(`bash 放行：${command}`, () => assert.deepEqual(shell(command), []));
+    test(`PowerShell 放行：${command}`, () => assert.deepEqual(shell(command, 'win32'), []));
+  }
+  test('dir_path 換資料夾時照那個資料夾查 core.hooksPath', () => {
+    const dirs = [];
+    findProblems({ tool_name: 'run_shell_command', tool_input: { command: 'git commit -m x', dir_path: 'sub' }, cwd: '/work/repo' },
+      { platform: 'linux', words, repoCheck: (dir) => { dirs.push(dir); return undefined; } });
+    assert.ok(dirs.includes('/work/repo/sub'), dirs.join(','));
+  });
+  for (const dir_path of ['.local', '.LOCAL/sub', '/work/repo/.local', '@.local', '.git']) {
+    test(`dir_path 是 ${dir_path} 時，沒寫出檔名的指令也擋`, () => assert.notDeepEqual(shell('cat *', 'linux', { dir_path }), []));
+  }
+  test('沒有指令文字就擋', () => assert.notDeepEqual(call('run_shell_command', {}), []));
+});
+
+describe('gemini-guard：讀檔、搜尋、改檔', () => {
+  const blocked = [
+    ['read_file', { file_path: LIST }],
+    ['read_file', { file_path: '/work/repo/.local/x.txt' }],
+    ['read_file', { file_path: 'C:\\work\\repo\\.local\\x.txt' }],
+    ['read_file', { file_path: '.LOCAL/X.TXT' }],
+    ['read_file', { file_path: j('.local/', 'Private-Words.TXT') }],
+    ['read_file', { file_path: '@.local/x.txt' }],
+    ['read_file', { file_path: '.lo\0cal/x.txt' }],
+    ['read_file', { file_path: '~/.ISTOCK-PRIVATE/key' }],
+    ['read_file', { file_path: 'LOCAL~1/PRIVAT~1.TXT' }],
+    ['read_many_files', { include: ['.local/**'] }],
+    ['grep_search', { pattern: 'x', dir_path: '.local' }],
+    ['grep_search', { pattern: 'x', no_ignore: true }],
+    ['grep_search', { pattern: 'x', dir_path: '/work', no_ignore: true }],
+    ['search_file_content', { pattern: 'x', dir_path: '.local' }],
+    ['read_many_files', { include: ['**/*'], useDefaultExcludes: false }],
+    ['read_many_files', { include: ['**/*'], use_default_excludes: false }],
+    ['glob', { pattern: '**/*', dir_path: '.local' }],
+    ['list_directory', { dir_path: '.local' }],
+    ['list_directory', { dir_path: '.', file_filtering_options: { respect_git_ignore: false } }],
+    ['write_file', { file_path: LIST, content: '' }],
+    ['write_file', { file_path: '.lo\0cal/x.txt', content: '' }],
+    ['write_file', { file_path: '.git/config', content: '' }],
+    ['write_file', { file_path: '.gemini/settings.json', content: '{}' }],
+    ['write_file', { file_path: '@.gemini/settings.json', content: '{}' }],
+    ['write_file', { file_path: '@/.gemini/hooks/guard.mjs', content: '' }],
+    ['write_file', { file_path: '.gem\0ini/settings.json', content: '{}' }],
+    ['write_file', { file_path: 'sub/../.gemini/settings.json', content: '{}' }],
+    ['write_file', { file_path: 'GEMINI~1/settings.json', content: '{}' }],
+    ['write_file', { file_path: '.geminiignore::$DATA', content: '' }],
+    ['replace', { file_path: '/work/repo/.gemini/hooks/gemini-rules.mjs', old_string: 'a', new_string: 'b' }],
+    ['write_file', { file_path: '.GeminiIgnore', content: '' }],
+    ['replace', { file_path: '.githooks/pre-commit', old_string: 'a', new_string: 'b' }],
+    ['write_file', { file_path: '.claude/settings.json', content: '{}' }],
+    ['mcp_github_create_or_update_file', { path: 'a.md', content: 'x' }],
+    ['mcp_github_add_issue_comment', { body: j('謝謝王', '小明') }],
+    ['some_new_tool', { path: LIST }],
+  ];
+  for (const [name, input] of blocked) test(`擋：${name} ${JSON.stringify(input)}`, () => assert.notDeepEqual(call(name, input), []));
+  test('replace 的檔不存在就擋（Gemini 會在整個專案找同名的檔改）', () => {
+    const problems = findProblems({ tool_name: 'replace', tool_input: { file_path: 'pre-commit', old_string: 'a', new_string: 'b' }, cwd: '/work/repo' },
+      { ...OPTIONS, platform: 'linux', exists: () => false }).problems;
+    assert.notDeepEqual(problems, []);
+  });
+  test('MCP 伺服器名稱有底線時照 mcp_context 的名稱', () => {
+    assert.notDeepEqual(call('mcp_my_github_create_or_update_file', { path: 'a.md', content: 'x' }, { mcp_context: { server_name: 'my_github' } }), []);
+    assert.notDeepEqual(call('mcp_my_github_create_or_update_file', { path: 'a.md', content: 'x' }), []);
+  });
+  const allowed = [
+    ['read_file', { file_path: 'README.md' }],
+    ['read_file', { file_path: 'C:\\work\\repo\\docs\\a.md' }],
+    ['grep_search', { pattern: 'local', include_pattern: '*.md' }],
+    ['grep_search', { pattern: 'std::string' }],
+    ['grep_search', { pattern: 'x', dir_path: 'node_modules/pkg', no_ignore: true }],
+    ['glob', { pattern: '**/*.ts' }],
+    ['write_file', { file_path: 'apps/web/src/a.ts', content: 'x' }],
+    ['write_file', { file_path: '@apps/web/src/a.ts', content: 'x' }],
+    ['replace', { file_path: '/work/repo/docs/backlog.md', old_string: 'a', new_string: 'b' }],
+    ['write_file', { file_path: 'docs/gemini.md', content: 'x' }],
+    ['write_file', { file_path: '.github/workflows/check.yml', content: 'x' }],
+    ['mcp_github_get_file_contents', { path: 'a.md' }],
+    ['google_web_search', { query: 'gemini cli hooks' }],
+    ['write_todos', { todos: [] }],
+  ];
+  for (const [name, input] of allowed) test(`放行：${name} ${JSON.stringify(input)}`, () => assert.deepEqual(call(name, input), []));
+});
+
+describe('gemini-guard：進入點', () => {
+  const env = { ...process.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]) };
+  const run = (input, hook = HOOK, extra = {}) => spawnSync(process.execPath, [hook], { input, encoding: 'utf8', env: { ...env, ...extra } });
+  const shellInput = (command) => JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command }, cwd: REPO });
+  test('擋下時 exit 2、原因寫在 stderr、stdout 沒有字', () => {
+    const result = run(JSON.stringify({ tool_name: 'read_file', tool_input: { file_path: LIST }, cwd: REPO }));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /已擋下/);
+    assert.equal(result.stdout, '');
+  });
+  test('指令的禁令經過進入點一樣擋（exit 2）', () => {
+    const result = run(shellInput('git commit -n -m x'));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /commit -n/);
+  });
+  test('放行時 exit 0、沒有輸出', () => {
+    for (const input of [JSON.stringify({ tool_name: 'read_file', tool_input: { file_path: 'README.md' }, cwd: REPO }), shellInput('git status')]) {
+      const result = run(input);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout + result.stderr, '');
+    }
+  });
+  for (const input of ['', 'not json', '{"tool_input":{}}']) {
+    test(`讀不懂的輸入擋下（exit 2，不是 Gemini 會照樣執行的 1）：${JSON.stringify(input)}`, () => {
+      const result = run(input);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /已擋下/);
+    });
+  }
+  test('規則載入失敗也擋下，而且寫出原因（Gemini 對沒有原因的 exit 2 不擋）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gemini-guard-'));
+    temps.push(dir);
+    mkdirSync(join(dir, 'hooks'));
+    copyFileSync(HOOK, join(dir, 'hooks', 'guard.mjs'));
+    copyFileSync(join(REPO, '.gemini', 'hooks', 'guard-worker.mjs'), join(dir, 'hooks', 'guard-worker.mjs'));
+    const result = run(shellInput('git status'), join(dir, 'hooks', 'guard.mjs'));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /已擋下/);
+  });
+  test('超過時限沒跑完就擋下（Gemini 逾時會照樣執行）', () => {
+    const result = run(shellInput('git status'), HOOK, { ISTOCK_GUARD_DEADLINE_MS: '1' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /超過/);
+  });
+  test('hookMessage 讀不懂就擋', () => assert.match(hookMessage('{'), /已擋下/));
+});
+
+describe('gemini-guard：設定檔', () => {
+  test('.gemini/settings.json：hook 涵蓋所有工具、type 是 command、指到 guard.mjs、逾時比 guard 的 20 秒長，也讀 AGENTS.md', () => {
+    const settings = JSON.parse(readFileSync(SETTINGS, 'utf8'));
+    assert.equal(settings.context.fileName, 'AGENTS.md');
+    const hooks = settings.hooks.BeforeTool.filter((group) => group.matcher === '.*').flatMap((group) => group.hooks);
+    const guard = hooks.find((hook) => hook.command === 'node .gemini/hooks/guard.mjs');
+    assert.ok(guard);
+    assert.equal(guard.type, 'command');
+    assert.ok(guard.timeout >= 25_000 && guard.timeout <= 60_000, String(guard.timeout));
+  });
+  test('.geminiignore 列了 .local/', () => assert.match(readFileSync(join(REPO, '.geminiignore'), 'utf8'), /^\.local\/$/m));
+});
+
+// 規則檔：照 Gemini 0.74 的做法模擬。參數用 stable JSON（每個欄位前後夾 \0），commandRegex 前面接 \0"command":"。
+// RE2 開頭的 (?i) 換成 JS 的 i 旗標；規則檔不用 (?i:…) 這種只在一段裡的寫法（Node 22 的 JS 不支援）。
+describe('gemini-guard：規則檔', () => {
+  const text = readFileSync(POLICY, 'utf8');
+  const rules = text.split('[[rule]]').slice(1).map((block) => {
+    const field = (key) => (new RegExp(`^${key} = '(.*)'$`, 'm').exec(block) ?? [])[1];
+    const tools = /^toolName = (.*)$/m.exec(block)[1];
+    const names = tools.startsWith('[') ? JSON.parse(tools) : [JSON.parse(tools)];
+    const command = field('commandRegex');
+    let source = command !== undefined ? `\\x00"command":"(?:${command})` : field('argsPattern');
+    let flags = '';
+    const inline = /\(\?i\)/;
+    if (command !== undefined ? inline.test(command) : source.startsWith('(?i)')) { flags = 'i'; source = source.replace(inline, ''); }
+    return { block, names, regex: new RegExp(source, flags) };
+  });
+  const stable = (args) => `{${Object.entries(args).map(([key, value]) => `\0${JSON.stringify(key)}:${JSON.stringify(value)}\0`).join(',')}}`;
+  const denied = (tool, args) => rules.some((rule) => (rule.names.includes(tool) || rule.names.includes('*')) && rule.regex.test(stable(args)));
+  const cmd = (command, description = 'x') => ({ command, description });
+
+  test('每條都是 deny、priority 999（比使用者按「一律允許」的 950 高），不用 (?i:…)', () => {
+    assert.ok(rules.length >= 7);
+    for (const rule of rules) {
+      assert.match(rule.block, /decision = "deny"/);
+      assert.match(rule.block, /priority = 999/);
+    }
+    assert.doesNotMatch(text, /\(\?i:/);
+  });
+  test('沒有 Gemini 當成 ReDoS 而整條略過的寫法（括號裡有量詞、括號後面又接量詞），也不超過 2,048 字', () => {
+    // Gemini 0.74 的 compileArgsPattern：NESTED_QUANTIFIER 比對到就略過那一條，只在啟動時印一行錯誤。
+    const nested = /\([^)]*[*+?{][^\n\r\u2028\u2029]*\)[*+?{]/;
+    for (const match of text.matchAll(/^(commandRegex|argsPattern) = '(.*)'$/gm)) {
+      assert.doesNotMatch(match[2], nested, match[2]);
+      assert.ok(match[2].length <= 2048);
+    }
+  });
+  test('工具名稱都是 Gemini 0.74 有的', () => {
+    const known = new Set(['*', 'run_shell_command', 'read_file', 'read_many_files', 'grep_search', 'search_file_content', 'glob', 'list_directory', 'write_file', 'replace']);
+    for (const rule of rules) for (const name of rule.names) assert.ok(known.has(name), name);
+  });
+  const blocked = [
+    ['run_shell_command', cmd('git commit --no-verify -m x')],
+    ['run_shell_command', cmd('git commit --allow-empty "--no-verify" -m x')],
+    ['run_shell_command', cmd('git commit\t--no-verify -m x')],
+    ['run_shell_command', cmd('git push --force origin main')],
+    ['run_shell_command', cmd('git push\t--force origin main')],
+    ['run_shell_command', cmd('git push\n--force origin main')],
+    ['run_shell_command', cmd('git push -f')],
+    ['run_shell_command', cmd('git push -uf origin x')],
+    ['run_shell_command', cmd('git push --force-with-lease')],
+    ['run_shell_command', cmd('git push --forc')],
+    ['run_shell_command', cmd('git push --mirro')],
+    ['run_shell_command', cmd('git push origin +HEAD:main')],
+    ['run_shell_command', cmd('git push origin "+HEAD:main"')],
+    ['run_shell_command', cmd('Git Push -f')],
+    ['run_shell_command', cmd('git config core.hooksPath x')],
+    ['run_shell_command', cmd('git config core.hooks""Path x')],
+    ['run_shell_command', cmd('git config --unset core.HOOKSPATH')],
+    ['run_shell_command', cmd('git config --remove-section core')],
+    ['run_shell_command', cmd('sed -i /x/d .git/config')],
+    ['run_shell_command', cmd('cd .git && sed -i /x/d config')],
+    ['run_shell_command', cmd(`cat ${LIST}`)],
+    ['run_shell_command', cmd('cat ".local"/x')],
+    ['run_shell_command', cmd('cat .loca?/p*')],
+    ['run_shell_command', cmd('Get-Content C:\\work\\.local\\x')],
+    ['run_shell_command', cmd('cat ~/.istock-private/key')],
+    ['run_shell_command', { command: 'cat *', dir_path: '.local' }],
+    ['run_shell_command', cmd('gh api -X PUT repos/o/r/contents/a.txt')],
+    ['run_shell_command', cmd('curl -X PUT https://api.github.com/repos/o/r/git/refs/heads/main')],
+    ['read_file', { file_path: LIST }],
+    ['read_file', { file_path: '@.local/x' }],
+    ['read_file', { file_path: '.LOCAL/x' }],
+    ['read_file', { file_path: 'C:\\work\\.local\\x' }],
+    ['read_file', { file_path: '.lo\0cal/x' }],
+    ['read_many_files', { include: ['.local/**'] }],
+    ['glob', { pattern: '.loc*/*' }],
+    ['list_directory', { dir_path: '.local' }],
+    ['grep_search', { pattern: 'x', dir_path: '.local' }],
+    ['write_file', { file_path: LIST, content: '' }],
+    ['write_file', { file_path: '.gem\0ini/settings.json', content: '' }],
+    ['replace', { file_path: '~/.istock-private/key', old_string: 'a', new_string: 'b' }],
+  ];
+  for (const [tool, args] of blocked) test(`擋：${tool} ${JSON.stringify(args)}`, () => assert.ok(denied(tool, args)));
+  const allowed = [
+    ['run_shell_command', cmd('git status', 'do not use --no-verify')],
+    ['run_shell_command', cmd('git push -u origin feature')],
+    ['run_shell_command', cmd('git push origin x && gh pr create -F body.md')],
+    ['run_shell_command', cmd('git push origin x; ls -F')],
+    ['run_shell_command', cmd('git config --get user.name')],
+    ['run_shell_command', cmd('cd .github && ls')],
+    ['run_shell_command', cmd('curl https://localhost:3000/health')],
+    ['run_shell_command', cmd('gh api repos/o/r/pulls')],
+    ['read_file', { file_path: 'README.md' }],
+    ['write_file', { file_path: 'docs/a.md', content: 'see .local/ for the list' }],
+    ['grep_search', { pattern: 'localhost' }],
+  ];
+  for (const [tool, args] of allowed) test(`放行：${tool} ${JSON.stringify(args)}`, () => assert.ok(!denied(tool, args)));
+});

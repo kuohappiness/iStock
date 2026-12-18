@@ -128,7 +128,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 提交前檢查 | `.githooks/` 的 git hook：哪一家在設好 `core.hooksPath` 的資料夾裡 commit 都會被檢查 | 已做到 |
 | 禁止危險指令 | 不准跳過檢查、強制推送、關掉 hook、讀私人字詞清單：Claude 由 `.claude/hooks/` 擋（[quality.md〈Claude 的 hook〉](../agents/quality.md#claude-的-hook)） | Claude 已做到 |
 | | Codex 審查時用唯讀模式 | 已做到 |
-| | Gemini 用它的規則引擎設一樣的禁令，實測擋得住才讓它寫 | 未做到 |
+| | Gemini 設一樣的禁令，實測擋得住才讓它寫：hook 轉接 Claude 的同一套規則，規則引擎的規則檔當第二道（[quality.md〈Gemini 的 hook〉](../agents/quality.md#gemini-的-hook)） | 雲端用真的 Gemini CLI 實測擋得住（2026-12-19，`tools/gemini-guard-check.mjs`）；使用者電腦上實測未做到 |
 | 私人字詞清單 | 明文只放在使用者電腦的 `.local/private-words.txt`，Claude 不准讀；雲端只放雜湊過的版本 | 已做到 |
 | | 別家讀到明文就等於送到別家的伺服器：Gemini 的專用資料夾不放明文，改用雜湊版（照樣擋得到，被讀到也看不出原本的字） | 未做到 |
 | GitHub 那端 | `main` 的規則集：不能刪、不能強制推送、要過檢查（`.github/ruleset-main.json`）；對任何一家都有效 | 已做到 |
@@ -179,7 +179,18 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 | 在 Codex 的設定頁打開這個 repo 的程式碼審查，並限定只有使用者的帳號叫得動；連結、步驟與「做完會看到什麼」，做第 3 節的「留言叫審」時補在這裡 | 未做到 |
 | 在 GitHub 安裝 Gemini 的審查 App（Gemini Code Assist），只開給這個 repo | 未做到 |
 | 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的。要等加 `handoff` 的那個 PR 合併之後再加；加之前就開著的 PR 要推一次或改一下說明才會出現這個檢查，說明沒照九欄寫的會變紅 | 已做到（2026-12-18，和 `.github/ruleset-main.json` 一樣） |
-| 在使用者電腦上給 Gemini 準備專用資料夾（另外 clone 一份，不碰平常用的那份）；AI 會給完整、可以直接貼上的指令 | 未做到 |
+| 在使用者電腦上給 Gemini 準備專用資料夾（另外 clone 一份，不碰平常用的那份），步驟見下面〈準備 Gemini 的專用資料夾〉；AI 會給完整、可以直接貼上的指令 | 未做到 |
+
+### 準備 Gemini 的專用資料夾
+
+一次性設定，只有使用者能做的是登入與信任資料夾；其他步驟 AI 會給完整、可以直接貼上的指令（PowerShell，一行一塊）。
+
+1. 裝 Gemini CLI：`npm install -g @google/gemini-cli`，第一次打開 `gemini` 時用自己的 Google 帳號登入。
+2. 在平常放 repo 的資料夾旁邊另外 `git clone` 一份（例如叫 `iStock-gemini`；不能用 `git worktree add`，worktree 找不到清單時會回頭讀主要那份的明文），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單。
+3. 把 `.gemini/policies/istock.toml` 複製到使用者資料夾的 `.gemini\policies\`（Gemini 目前只認那裡的規則檔）。之後這個檔有改，要再複製一次。
+4. 在專用資料夾的**最上層**打開 `gemini`（在子資料夾打開就沒有 hook），問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。
+5. 放雜湊過的私人字詞清單（第 3 批另一項做好之後補上做法）。
+6. 跑 `node tools/gemini-guard-check.mjs`。做完會看到：三段（hook、policy、both）每一行都是「擋住」「放行」「（這一道不管）」或「沒有工具」（那一版的 Gemini 沒有那個工具），最後一行是「使用者資料夾的規則檔和 repo 的一樣」。有「沒擋住」「規則檔有錯」就先別讓 Gemini 寫。
 
 ## 11. 決定不做的事
 
@@ -198,3 +209,4 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 - 2026-12-18：第 1 批（規則與範本）做完：接手規則、Codex 審查重點、開場兩條併一條、草稿 PR 與交接單範本、給使用者的指令寫法、Gemini 讀 `AGENTS.md` 的設定。
 - 2026-12-18：第 2 批前兩項做完：`tools/in-flight.mjs` 印成開場摘要（含交接單摘要、沒開 PR 的分支），Claude 雲端開場自動跑；交接單空欄由 CI 的 `handoff` 檢查擋。
 - 2026-12-18：第 2 批第 3 項寫完：網頁和開場摘要共用 `collectPulls`，網頁加開著的 PR、到期技術債、下一個決定編號，每 30 分鐘重建（合併後待驗證）。
+- 2026-12-19：第 3 批 Gemini 的禁令寫完：hook 轉接 Claude 的同一套規則、使用者層的規則檔當第二道，雲端用真的 Gemini CLI 實測擋得住；專用資料夾的步驟寫進〈給使用者的小抄〉（使用者電腦上實測待做）。

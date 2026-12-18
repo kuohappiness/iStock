@@ -1,0 +1,3 @@
+# Gemini 的讀檔、搜尋工具不看的檔（另外 .gitignore 列的也不看）。
+# .local/ 放私人字詞清單，AI 不讀（D-002 第 6 點）；.gemini/hooks/gemini-rules.mjs 也會擋。
+.local/

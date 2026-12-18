@@ -127,6 +127,20 @@
 | Tailscale 在服務帳號下回不回答狀態 | 服務帳號下讀 Funnel 的狀態 | 使用者的電腦，骨架第 8 段（2026-12-03） | 不回答：只回答登入的使用者與 SYSTEM；Funnel 檢查改由 SYSTEM 的排程讀（#69）。GitHub 的執行機沒有 Tailscale，驗不到 |
 | 服務帳號讀得到效能計數器 | 服務帳號下取樣伺服器的記憶體與 CPU | 同上 | 要把服務帳號加進 Performance Monitor Users（#70）。第 6 段在執行機上用虛擬服務帳號跑過服務，當時沒有取樣的探針 |
 
+## Gemini 的 hook
+
+[D-015](../decisions/D-015.md)：Claude 額度用完時 Gemini 在使用者電腦上的專用資料夾接手寫，禁令要和 Claude 一樣（[ai-collab.md 第 7 節](../plans/ai-collab.md#7-安全把關)）。
+
+- **第一道 hook**：`.gemini/settings.json` 的 `BeforeTool` 每個工具都跑 `node .gemini/hooks/guard.mjs`。規則不重寫：`gemini-rules.mjs` 把 Gemini 的工具換成 Claude 的樣子，交給 `.claude/hooks/` 的同一套規則（`run_shell_command` → `command-rules.mjs`，Windows 照 PowerShell 拆；`write_file`、`replace` → `tool-rules.mjs` 的改檔規則；`mcp_<伺服器>_<工具>` → GitHub 工具規則，伺服器名稱用 hook 輸入的 `mcp_context.server_name`）。Gemini 才有的：
+  - 路徑先照 Gemini 執行時的做法整理（拿掉 NUL 字元與開頭的 `@`）再比；參數有 NUL、8.3 短檔名（`LOCAL~1`）或資料流（`::$DATA`）直接擋；`replace` 只准改真的存在的檔（不存在時 Gemini 會在整個專案找同名的檔改）。
+  - 私人字詞清單：任何工具的參數提到 `.local`、`private-words` 或家目錄放金鑰的 `.istock-private` 就擋；指令的 `dir_path` 指到 `.local`、關掉忽略清單去搜涵蓋 `.local` 的資料夾也擋。副作用：Gemini 改不了內容提到這幾個名稱的檔（`tools/leak-scan.mjs` 與相關的文件、測試），交給 Claude。
+  - 改檔工具不改 `.gemini/`、`.geminiignore`、`.githooks/`、`.claude/`，指令不 `cd` 進 `.git`。
+  - 規則在另一個執行緒跑，20 秒沒跑完就擋（Gemini 的逾時是 30 秒，逾時會照樣執行）。
+- **第二道規則檔**：`.gemini/policies/istock.toml`，Gemini 自己判斷、不靠外面的程式，擋最重要的幾件（`--no-verify`、force push、`core.hooksPath`、直接改 `.git/config`、私人字詞清單、NUL 字元、用 API 讀寫檔）。要複製到使用者資料夾的 `.gemini\policies\` 才生效。寫法是 RE2，比對的是 JSON 編碼過的參數（檔頭寫了怎麼寫）；括號裡有量詞、括號後面又接量詞的寫法 Gemini 當成 ReDoS、整條略過，只在啟動時印一行錯誤，測試會查。
+- **第三道忽略清單**：`.geminiignore` 與 `.gitignore` 列了 `.local/`，Gemini 的讀檔工具自己就不讀（只擋讀，不擋寫）。
+- **平台事實**（Gemini CLI 0.74.1，2026-12-19 讀原始碼與實測）：hook 要 exit 2 **而且** stderr 有字才擋下（stderr 當原因交給模型），所以 `guard.mjs` 每條擋下的路都寫出原因；exit 1、逾時、開不起來都只警告、照樣執行（bash 上找不到程式是 127，會被當成擋下；Windows 的 PowerShell 是 1，照樣執行）。Node 遇到沒接住的例外一律 exit 1，所以另外接住改成 2。資料夾沒被信任時專案的 hook 全部不跑；只讀**目前資料夾**的 `.gemini/settings.json`，在 repo 的子資料夾打開 Gemini 就沒有 hook、也沒有警告。hook 的指令在專案資料夾執行，Windows 用 PowerShell。專案資料夾的規則檔（Workspace 層）官方寫停用。使用者在畫面上按「一律允許」是使用者層的 950，規則檔用 999 才不會被蓋過。
+- **改了規則或升級 Gemini 之後**：除了 `node --test tests/gemini-guard.test.mjs`（規則檔照 Gemini 的比對方式用 JS 模擬），再跑 `node tools/gemini-guard-check.mjs`：用真的 Gemini CLI 加假的模型回應（`--fake-responses`，不連 Google、不花額度）逐條叫工具，看副作用與對話紀錄裡有沒有讀到假字詞；hook、規則檔、兩道都有三種組合各跑一次，約 2 分鐘。看不到的寫法記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+
 ## 規格來源
 
 - 決定：[docs/decisions/](../decisions/README.md) 的 D-ID；commit 訊息裡的 `(D-xxx)` 指的就是這裡。
@@ -141,7 +155,7 @@
 3. **行情分發**：誰能看到誰的行情；弄錯就違反券商 API 的條款。
 4. **使用者資料的格式**：自選股、版面、提醒設定的儲存與同步格式；改壞了設定會不見。改格式時盡量只加欄位、不刪不改，舊版還讀得懂，新版壞了退回時很少需要還原資料（[D-008](../decisions/D-008.md) 第 4 點）。
 5. **伺服器對外開放的部分**：連線方式與登入；開錯等於把伺服器開在網路上。
-6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`；資訊安全靠它擋，壞了會靜靜地放行。
+6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`、`.gemini/`；資訊安全靠它擋，壞了會靜靜地放行。
 
 其餘（畫面、圖表、指標計算）做錯了改版修得回來，照一般的測試做。
 

@@ -294,6 +294,10 @@ AI 只讀〈待處理〉。每類文件怎麼用見 [workflow.md](workflow.md)�
 | 「最近看過」存在模組的同步設定裡、整份一起寫，兩台幾乎同一刻各看了一檔時，後寫的蓋掉先寫的，少一檔；沒連上時看過的先記在這台，連上後重送整份，也會蓋掉這段時間另一台看過的（`modules/recent/src/index.ts`） | 兩台同時開著、2 秒內各自停在不同的股票上；或一台斷線、在背景（手機切回來、重拿設定之前）時看了幾檔，另一台這段時間也在看 | 少的那幾檔再看一次就回來；只影響「最近看過」（可能少幾檔），不動一般群組 | 自選股第 5 段（2026-12-13；獨立查核第 1 輪 7 補上斷線那一種） |
 | 加回剛移除、還在等 10 秒的股票被伺服器拒絕（例如群組滿了），等結果的這段時間那一批移除已經送出去了（時間到、切到背景）：那一檔不再移除，留在群組裡（`apps/web/src/data/center.ts` 的 `#keepFromRemoval`）。補送會刪掉這段時間另一台剛加進來的 | 移除一檔後 10 秒內又貼一串含它的代號、群組放不下，而且回應慢到那一批先送出去 | 那一檔留著、畫面看得到，再移除一次就好；往不刪的那邊錯 | 自選股第 5 段獨立查核第 3 輪（2026-12-13） |
 | 商品清單比自選股晚到時（剛配對、裝置上沒存），指數那一列的讀螢幕說明（選取、拖曳排序、移除）與照代號排序先用 `IX0001`，到下一次整個重畫列（換組、清單變動）才改成 `TAIEX`；那一檔完全沒有報價時，代號與五檔分價的藏法也要等第一筆報價才更正（`modules/watchlist/src/index.ts`、`apps/web/src/data/center.ts` 清單到時只通知有報價的） | 剛配對或存檔過期後第一次打開，自選股有指數 | 看得到的代號會更正，只有讀螢幕與代號排序晚一點；換一次組就好 | 大盤指數第 2 段第 4 輪查核（2026-12-16） |
+| Gemini 的 hook（`.gemini/hooks/`）沒跑時 Gemini 照樣執行：資料夾沒被信任、在 repo 的子資料夾打開 Gemini（只讀目前資料夾的設定）、Windows 上找不到 `node` | 使用者沒照〈準備 Gemini 的專用資料夾〉在最上層打開，或 `node` 不在 PATH 上 | 使用者資料夾的規則檔（`.gemini/policies/istock.toml`）照樣擋 `--no-verify`、force push、改 `core.hooksPath`、直接改 `.git/config`、碰私人字詞清單、用 API 直接讀寫檔；`commit -n`、`git add -A`、改 `.gemini/` 這類只有 hook 擋的放行，提交前的檢查照樣跑。規則檔只認得直白與常見的變形，刻意的寫法（變數、腳本檔）擋不住。`node tools/gemini-guard-check.mjs` 三種組合都會量 | AI 協作第 3 批（2026-12-19） |
+| Gemini 用指令（不是改檔工具）改自己的 hook 設定擋不住：例如 PowerShell 的 `Set-Content .gemini/settings.json` 拿掉 hook，下次開 Gemini 就少 hook 那一道 | Gemini 刻意用指令寫那幾個檔 | 規則檔那一道在使用者資料夾，照樣擋最重要的幾件事；改到的檔會出現在 `git status`，提交時進 PR、被審查看到 | AI 協作第 3 批（2026-12-19） |
+| Gemini 的規則檔要放在使用者資料夾才生效（專案資料夾的 `.gemini/policies/` 目前停用），對這台電腦上所有資料夾的 Gemini 都有效：別的專案的 Gemini 一樣不能 `--no-verify`、force push、改 `core.hooksPath`、用 API 讀寫 GitHub 的檔，碰到 `.local` 資料夾、`cd` 進 `.git` 的指令也擋 | 在別的專案用 Gemini 做這幾件事 | 這幾件在別的專案一樣不該做；真的要做請使用者自己在終端機執行。Gemini 開放專案層的規則檔之後，改放專案資料夾 | AI 協作第 3 批（2026-12-19） |
+| Claude 的 hook 看不出先 `cd .git` 再改 `config`（`cd .git && sed -i '/hooksPath/d' config`）：改 `.git/config` 的規則只看參數的字面 | Claude 刻意這樣寫 | Gemini 那邊另外擋了 `cd` 進 `.git`；Claude 這邊 commit 前照樣查 `core.hooksPath`，被拿掉會擋下 commit 並說要先設回 | AI 協作第 3 批的獨立查核（2026-12-19） |
 
 ## 已轉出
 
