@@ -1,6 +1,6 @@
 # AI 協作架構
 
-狀態：規劃中｜下一步：使用者看過整份設計後，把標「未做到」的排成任務實作；標「待討論」的一題一題談｜等誰：使用者
+狀態：實作中｜下一步：第 1 批（規則與範本）做完，等使用者說了再開第 2 批（開場指令、交接單擋合併、網頁）；標「待討論」的一題一題談｜等誰：使用者
 
 來自：使用者 2026-12-17、2026-12-18 的討論（多家 AI 一起開發這個專案）；談定的大原則記在 [D-015](../decisions/D-015.md)。
 
@@ -60,9 +60,9 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 管道 | 做什麼 | 狀態 |
 |---|---|---|
 | GitHub 的 PR | 所有改動都開分支、走 PR（`AGENTS.md`〈實作與 Git〉） | 已做到 |
-| 開工就先開草稿 PR | 還沒寫完的工作也看得到，別家不會撞到同一塊；開場指令會列出「推了分支卻沒開 PR」的 | 未做到（使用者 2026-12-18 同意） |
-| 交接單 | PR 說明照 `.github/pull_request_template.md` 寫，欄位見下面；換手時只讀這一張；必填欄位空著，CI 就擋合併 | 未做到 |
-| 留言叫審 | 在 PR 留言 `@codex review` 或 `/gemini review`，對方審完把意見貼回 PR；Claude 訂閱 PR，意見一到就接著核對、修改 | 未做到 |
+| 開工就先開草稿 PR | 還沒寫完的工作也看得到，別家不會撞到同一塊；開場指令會列出「推了分支卻沒開 PR」的 | 規則已做到（[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；開場指令列出沒開 PR 的分支未做到 |
+| 交接單 | PR 說明照 `.github/pull_request_template.md` 寫，欄位見下面；換手時只讀這一張；必填欄位空著，CI 就擋合併 | 範本已做到（[`.github/pull_request_template.md`](../../.github/pull_request_template.md)、[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；CI 擋空欄未做到 |
+| 留言叫審 | 在 PR 留言 `@codex review` 或 `/gemini review`，對方審完把意見貼回 PR；Claude 訂閱 PR，意見一到就接著核對、修改 | 審查重點已做到（[`AGENTS.md`〈Review guidelines〉](../../AGENTS.md#review-guidelines)，Codex 在 GitHub 審查時讀這個標題）；打開設定、實際叫審未做到 |
 | Claude 的討論串與專案記憶 | Claude 的串之間互相傳話、記住使用者的決定；**只有 Claude 看得到**，所以別家要照做的規則一定要寫進 repo | 已做到 |
 
 交接單的欄位（範本做的時候照這份）：
@@ -85,19 +85,19 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 |---|---|---|
 | Claude 讀 `AGENTS.md` | `CLAUDE.md` 只有一行 `@AGENTS.md` | 已做到 |
 | Codex 讀 `AGENTS.md` | Codex 自己會讀 | 已做到 |
-| Gemini 讀 `AGENTS.md` | Gemini 預設讀 `GEMINI.md`；加 `.gemini/settings.json` 指向 `AGENTS.md`，不另抄一份 | 未做到 |
+| Gemini 讀 `AGENTS.md` | Gemini 預設讀 `GEMINI.md`；加 `.gemini/settings.json` 指向 `AGENTS.md`，不另抄一份 | 設定已做到（[`.gemini/settings.json`](../../.gemini/settings.json)，鍵名 `context.fileName` 照 Gemini CLI 2026-12 的文件）；裝好 Gemini 後實測讀到未做到 |
 | 現況 | [`docs/roadmap.md`〈現在在哪裡〉](../roadmap.md#現在在哪裡)由 `tools/status-board.mjs` 從每份規格的狀態行產生；`node tools/in-flight.mjs` 印開著的 PR、到期的技術債、下一個決定編號 | 已做到 |
-| 一個指令看全部 | 擴充 `tools/in-flight.mjs`，一次印出〈現在在哪裡〉、每個 PR 的交接單摘要、推了分支卻沒開 PR 的；`AGENTS.md`〈開始工作前〉的「讀路線圖」「跑 in-flight」兩條併成一條；Claude 的雲端開場自動跑 | 未做到 |
+| 一個指令看全部 | 擴充 `tools/in-flight.mjs`，一次印出〈現在在哪裡〉、每個 PR 的交接單摘要、推了分支卻沒開 PR 的；`AGENTS.md`〈開始工作前〉的「讀路線圖」「跑 in-flight」兩條併成一條；Claude 的雲端開場自動跑 | 兩條併一條已做到（[`AGENTS.md`〈開始工作前〉](../../AGENTS.md#開始工作前)）；擴充指令與開場自動跑未做到 |
 | 網頁和 AI 看同一份 | 專案總覽網頁讀的是功能地圖與規格的狀態行，和路線圖同一份來源 | 已做到 |
 | 網頁也看得到進行中的 | in-flight 和網頁共用同一組收集資料的函式；網頁加技術債、決定編號、開著的 PR；每 30 分鐘自己重建一次（只在白天到半夜），不必等合併 | 未做到（使用者 2026-12-18 同意） |
-| 只記在 Claude 專案記憶的做事規則搬進 repo | 給使用者自己跑的指令怎麼寫（完整、可以直接貼上，一行一個程式碼區塊，Windows 照 PowerShell 的寫法）寫進 [quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)；使用者電腦上的實際路徑屬於個人資訊，留在記憶 | 未做到 |
+| 只記在 Claude 專案記憶的做事規則搬進 repo | 給使用者自己跑的指令怎麼寫（完整、可以直接貼上，一行一個程式碼區塊，Windows 照 PowerShell 的寫法）寫進 [quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)；使用者電腦上的實際路徑屬於個人資訊，留在記憶 | 已做到（[quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)） |
 
 ## 5. 一件工作的完整流程
 
 | 步驟 | 做什麼 | 狀態 |
 |---|---|---|
 | 1. 開工前 | 跑 `node tools/in-flight.mjs`，看誰在改同樣的東西（[workflow.md〈開工前先看〉](../workflow.md#開工前先看)） | 已做到 |
-| 2. 開分支、開草稿 PR、填交接單 | 見第 3 節 | 未做到 |
+| 2. 開分支、開草稿 PR、填交接單 | 見第 3 節 | 已做到（[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；空欄由 CI 擋未做到 |
 | 3. 寫程式與測試 | 照 [code-quality](../../.claude/skills/code-quality/SKILL.md) 與 quality.md | 已做到 |
 | 4. 自己改壞一輪 | 高風險範圍送審前，故意改壞判斷，看測試擋不擋得住（[quality.md〈送審與合併〉](../agents/quality.md#送審與合併)，試行） | 已做到 |
 | 5. 叫別家審 | 現在：Claude 開遠端控制到使用者的電腦跑 Codex；之後：在 PR 留言叫審 | 已做到／留言叫審未做到 |
@@ -114,7 +114,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 |---|---|---|
 | Claude 用完，Gemini 接手寫程式 | 使用者 2026-12-18 同意：什麼都可以寫；高風險範圍的 PR 要 Codex 審過、等 Claude 回來再看一次才合併。Gemini 不自己合併，等使用者在 GitHub 上按，或等 Claude 回來處理 | 未做到（要先做第 7 節的準備） |
 | Codex 用完 | 獨立審查改開 Fable 5.2 high 的子代理（[quality.md〈角色〉](../agents/quality.md#角色)） | 已做到 |
-| 換手時讀什麼 | 只讀那個 PR 的交接單，不重讀全部對話 | 未做到（等交接單） |
+| 換手時讀什麼 | 只讀那個 PR 的交接單，不重讀全部對話 | 已做到（[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)） |
 | 備援順位 | 💡 每個角色排好第一、二、三順位，例如高風險審查：Codex → Gemini → Fable 子代理；漏做檢查：Gemini → Codex → Fable 子代理；防外流讀稿：Claude → Gemini 或 Codex | 待討論 |
 | 換手的時機 | 💡 用到約八成就換，不等用完（做一半斷掉最浪費，接手的要重讀）；重的工作排給快要重置額度的那一家 | 待討論 |
 
@@ -124,7 +124,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 
 | 層 | 做什麼 | 狀態 |
 |---|---|---|
-| 規則自動讀到 | 三家開場都讀 `AGENTS.md`（第 4 節）；加一條「接手別人的工作時」：先跑開場指令、讀交接單、接著做；停下前更新交接單；不合併 | Claude、Codex 已做到；Gemini 與「接手時」那條未做到 |
+| 規則自動讀到 | 三家開場都讀 `AGENTS.md`（第 4 節）；加一條「接手別人的工作時」：先跑開場指令、讀交接單、接著做；停下前更新交接單；不合併 | Claude、Codex 已做到；「接手時」那條已做到（[`AGENTS.md`〈開始工作前〉](../../AGENTS.md#開始工作前)）；Gemini 讀到的設定已做到，實測未做到 |
 | 提交前檢查 | `.githooks/` 的 git hook：哪一家在設好 `core.hooksPath` 的資料夾裡 commit 都會被檢查 | 已做到 |
 | 禁止危險指令 | 不准跳過檢查、強制推送、關掉 hook、讀私人字詞清單：Claude 由 `.claude/hooks/` 擋（[quality.md〈Claude 的 hook〉](../agents/quality.md#claude-的-hook)） | Claude 已做到 |
 | | Codex 審查時用唯讀模式 | 已做到 |
@@ -194,3 +194,4 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 ## 修改紀錄
 
 - 2026-12-18：第一版，整理使用者 2026-12-17、12-18 談定的事與提案（[D-015](../decisions/D-015.md)）。
+- 2026-12-18：第 1 批（規則與範本）做完：接手規則、Codex 審查重點、開場兩條併一條、草稿 PR 與交接單範本、給使用者的指令寫法、Gemini 讀 `AGENTS.md` 的設定。
