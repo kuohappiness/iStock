@@ -103,3 +103,13 @@ describe('guard-tools：當成 hook 執行', () => {
     assert.equal(runHook(JSON.stringify({ tool_input: {} })).status, 2);
   });
 });
+
+describe('Claude 的設定：不准讀私人字詞清單、雜湊檔與金鑰', () => {
+  test('.claude/settings.json 的 Read 禁令', async () => {
+    const { readFileSync } = await import('node:fs');
+    const settings = JSON.parse(readFileSync(new URL('../.claude/settings.json', import.meta.url), 'utf8'));
+    for (const rule of ['Read(**/.local/private-words.*)', 'Read(~/.istock-private/**)', 'Read(**/.istock-private/**)']) {
+      assert.ok(settings.permissions.deny.includes(rule), rule);
+    }
+  });
+});

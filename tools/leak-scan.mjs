@@ -27,6 +27,8 @@ export const HASHES_FILE = '.local/private-words.hashes';
 /** 金鑰檔在家目錄的這個資料夾裡；名稱不和 repo 裡任何東西撞，Claude 的 hook 才擋得精準。 */
 export const KEY_DIR = '.istock-private';
 export const KEY_NAME = 'private-words.key';
+/** 同一個資料夾的登記表：哪幾份 clone 只放雜湊、各自最新的檢查碼（--hash-words-to 寫）。 */
+export const CLONES_NAME = 'clones';
 
 // ── 規則 ────────────────────────────────────────────────────────────────
 
@@ -690,24 +692,76 @@ export function hashWordFile(words, key) {
   const entries = hashEntries(words, key);
   return `wh1:${listTag(key, entries)}:${entries}\n`;
 }
-/** 家目錄的金鑰檔。home 給測試用。 */
+/** 家目錄的金鑰檔與登記表。home 給測試用。 */
 export const keyFile = (home = homedir()) => join(home, KEY_DIR, KEY_NAME);
+const clonesFile = (home) => join(home, KEY_DIR, CLONES_NAME);
+const RERUN = '在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>';
+/** 讀檔：讀不到（是資料夾、沒有權限）時回傳 { error }，訊息不帶路徑（畫面可能被貼出去）。 */
+function readText(path, what) {
+  try { return { text: readFileSync(path, 'utf8') }; } catch (error) { return { error: `${what}讀不到（${error?.code ?? '錯誤'}）：${RERUN}` }; }
+}
+/** 比對用的路徑：真正的路徑（Windows 換成磁碟上的大小寫與長檔名），Windows 不分大小寫。 */
+function place(path) {
+  let real;
+  try { real = realpathSync.native(path); } catch { real = resolve(path); }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
 /** 讀金鑰檔：回傳 Buffer，或 { error }。 */
 function readKey(path) {
-  if (!existsSync(path)) return { error: `找到雜湊檔 ${HASHES_FILE}，卻找不到家目錄的 ${KEY_DIR}/${KEY_NAME}：在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>` };
-  const match = KEY_VALUE.exec(readFileSync(path, 'utf8').trim());
-  return match ? Buffer.from(match[1], 'base64url') : { error: `家目錄的 ${KEY_DIR}/${KEY_NAME} 格式不對：刪掉它，在有明文清單的資料夾重跑 --hash-words-to` };
+  if (!existsSync(path)) return { error: `找到雜湊檔 ${HASHES_FILE}，卻找不到家目錄的 ${KEY_DIR}/${KEY_NAME}：${RERUN}` };
+  const read = readText(path, `家目錄的 ${KEY_DIR}/${KEY_NAME} `);
+  if (read.error) return read;
+  const match = KEY_VALUE.exec(read.text.trim());
+  return match ? Buffer.from(match[1], 'base64url') : { error: `家目錄的 ${KEY_DIR}/${KEY_NAME} 格式不對：刪掉它，${RERUN}` };
 }
-/** 雜湊檔加上金鑰變成比對器；檢查碼不對（被改過、金鑰換過）是錯誤，不是略過。 */
-function loadHashes(file, keyPath) {
-  const match = HASHES_VALUE.exec(readFileSync(file.path, 'utf8').trim());
-  if (!match) return { error: `${file.source} 的格式不對：在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>` };
+/** 登記表：一行一份 clone「<檢查碼> <真正的路徑>」。回傳 Map（路徑 → 檢查碼）或 { error }。 */
+function readClones(home) {
+  const path = clonesFile(home);
+  const clones = new Map();
+  if (!existsSync(path)) return clones;
+  const read = readText(path, `家目錄的 ${KEY_DIR}/${CLONES_NAME} `);
+  if (read.error) return read;
+  for (const line of read.text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^([A-Za-z0-9_-]{16}) (.+)$/.exec(line);
+    if (!match) return { error: `家目錄的 ${KEY_DIR}/${CLONES_NAME} 格式不對：刪掉它，${RERUN}` };
+    clones.set(match[2], match[1]);
+  }
+  return clones;
+}
+/** 把一份 clone 登記成只放雜湊，記下它最新的檢查碼。 */
+export function registerClone(home, top, tag) {
+  const clones = readClones(home);
+  if (clones.error) return clones;
+  clones.set(place(top), tag);
+  writeFileSync(clonesFile(home), [...clones].map(([path, value]) => `${value} ${path}\n`).join(''), { mode: 0o600 });
+  return {};
+}
+/** 這個工作樹（或 git worktree add 開它的主要工作樹）有沒有登記：回傳 { tag }、undefined 或 { error }。 */
+function registered(root, home) {
+  const clones = readClones(home);
+  if (clones.error || !clones.size) return clones.error ? clones : undefined;
+  for (const dir of [root, mainWorktree(root)]) {
+    const tag = dir && clones.get(place(dir));
+    if (tag) return { tag };
+  }
+  return undefined;
+}
+/**
+ * 雜湊檔加上金鑰變成比對器。檢查碼不對（被改過、金鑰換過）、不是登記的最新一份（舊的清單、別份 clone 的）都是錯誤，不是略過。
+ */
+function loadHashes(file, keyPath, expected) {
+  const read = readText(file.path, file.source);
+  if (read.error) return read;
+  const match = HASHES_VALUE.exec(read.text.trim());
+  if (!match) return { error: `${file.source} 的格式不對：${RERUN}` };
   const key = readKey(keyPath);
   if (key.error) return key;
   const entries = match[2] ?? '';
   if (!timingSafeEqual(Buffer.from(listTag(key, entries)), Buffer.from(match[1]))) {
-    return { error: `${file.source} 和家目錄的金鑰對不上（清單被改過，或金鑰換過）：在有明文清單的資料夾重跑 --hash-words-to` };
+    return { error: `${file.source} 和家目錄的金鑰對不上（清單被改過，或金鑰換過）：${RERUN}` };
   }
+  if (match[1] !== expected) return { error: `${file.source} 不是家目錄登記的最新一份（舊的清單，或別份 clone 的）：${RERUN}` };
   const list = entries ? entries.split(',') : [];
   const hashes = new Set(list.map((entry) => entry.split('.')[1]));
   const lengths = new Set(list.map((entry) => Number(entry.split('.')[0])));
@@ -715,15 +769,24 @@ function loadHashes(file, keyPath) {
 }
 
 /**
- * 找私人字詞清單：使用者的電腦先找明文的 .local/private-words.txt，再找雜湊檔 .local/private-words.hashes（配家目錄的金鑰）；
- * 雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，工作樹裡的檔誰都寫得進去。home 給測試用。
+ * 找私人字詞清單。使用者的電腦：家目錄登記成只放雜湊的 clone（--hash-words-to）只認雜湊檔 .local/private-words.hashes
+ * 配家目錄的金鑰，有明文、沒有雜湊檔、雜湊檔不是登記的那一份都是錯誤；其他資料夾用明文的 .local/private-words.txt，
+ * 沒登記卻有雜湊檔也是錯誤（登記被刪了，不改讀明文或環境變數）。雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，
+ * 工作樹裡的檔誰都寫得進去。home 給測試用。
  * @returns {{ matcher: Matcher, source: string } | { missing: true } | { error: string }}
  */
 export function loadWords({ root, env = process.env, home = homedir() }) {
   const cloud = env.CLAUDE_CODE_REMOTE === 'true';
   const file = cloud ? undefined : wordsFile(root);
-  const hashed = cloud || file ? undefined : wordsFile(root, HASHES_FILE);
-  if (hashed) return loadHashes(hashed, keyFile(home));
+  const hashed = cloud ? undefined : wordsFile(root, HASHES_FILE);
+  const clone = cloud ? undefined : registered(root, home);
+  if (clone?.error) return clone;
+  if (clone) {
+    if (file) return { error: `這份 clone 登記成只放雜湊（--hash-words-to），卻有明文的 ${file.source}：刪掉明文` };
+    if (!hashed) return { error: `這份 clone 登記成只放雜湊，卻找不到 ${HASHES_FILE}：${RERUN}` };
+    return loadHashes(hashed, keyFile(home), clone.tag);
+  }
+  if (hashed) return { error: `有 ${hashed.source}，但這份 clone 沒有登記在家目錄的 ${KEY_DIR}（登記被刪了，或檔是搬來的）：${RERUN}` };
   if (file) {
     const parsed = parseWordList(readFileSync(file.path));
     if (parsed.error) return parsed;
@@ -748,11 +811,14 @@ export function loadWords({ root, env = process.env, home = homedir() }) {
 function wordsFile(root, name = WORDS_FILE) {
   const here = join(root, name);
   if (existsSync(here)) return { path: here, source: name };
+  const main = mainWorktree(root);
+  return main && existsSync(join(main, name)) ? { path: join(main, name), source: `主要工作樹的 ${name}` } : undefined;
+}
+/** git worktree add 開的工作樹的主要工作樹（.git 資料夾的上一層）；找不到時 undefined。 */
+function mainWorktree(root) {
   let common;
   try { common = resolve(root, git(['rev-parse', '--git-common-dir'], { cwd: root }).toString('utf8').trim()); } catch { return undefined; }
-  if (basename(common) !== '.git') return undefined;
-  const main = join(dirname(common), name);
-  return existsSync(main) ? { path: main, source: `主要工作樹的 ${name}` } : undefined;
+  return basename(common) === '.git' ? dirname(common) : undefined;
 }
 
 /** 這個資料夾所在的 git 工作樹的最上層；不是 repo、git 找不到時 undefined。 */
@@ -964,21 +1030,32 @@ function hashWordsTo(root, target) {
   const parsed = parseWordList(readFileSync(file));
   if (parsed.error) return fail(parsed.error);
   const top = repoTop(resolve(target));
-  if (!top || !existsSync(target) || realpathSync(top) !== realpathSync(resolve(target))) return fail('給的資料夾要是另一份 git clone 的最上層（有 .git 的那一層）');
-  if (realpathSync(top) === realpathSync(root)) return fail('給的是有明文清單的這個資料夾；要給另一份 clone 的資料夾');
+  if (!top || !existsSync(target) || place(top) !== place(target)) return fail('給的資料夾要是另一份 git clone 的最上層（有 .git 的那一層）');
+  if (place(top) === place(root)) return fail('給的是有明文清單的這個資料夾；要給另一份 clone 的資料夾');
+  if (mainWorktree(top) && place(mainWorktree(top)) !== place(top)) return fail('給的是 git worktree add 開的工作樹，它找得到主要工作樹的明文清單；要給另外 git clone 的資料夾');
   if (existsSync(join(top, WORDS_FILE))) return fail(`那個資料夾裡有明文的 ${WORDS_FILE}：先刪掉它，雜湊檔才用得上，明文也才不會被那邊的 AI 讀到`);
-  const path = keyFile();
+  const home = homedir();
+  const path = keyFile(home);
   let key;
-  if (existsSync(path)) {
+  const reused = existsSync(path);
+  if (reused) {
     key = readKey(path);
     if (key.error) return fail(key.error);
   } else {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, makeKeyFile(key = randomBytes(16)), { mode: 0o600, flag: 'wx' });
   }
+  // 原本幾個字：使用者看得出清單是不是被換成比較少的（例如有人預先放了金鑰、自己簽了一份）。
+  const old = existsSync(join(top, HASHES_FILE)) ? readText(join(top, HASHES_FILE), HASHES_FILE) : undefined;
+  const oldMatch = old?.text && HASHES_VALUE.exec(old.text.trim());
+  const before = !old ? '原本沒有' : oldMatch ? `原本 ${oldMatch[2] ? oldMatch[2].split(',').length : 0} 個字` : '原本的格式不對';
+  const text = hashWordFile(parsed.words, key);
   mkdirSync(join(top, '.local'), { recursive: true });
-  writeFileSync(join(top, HASHES_FILE), hashWordFile(parsed.words, key));
-  console.log(`已寫好那個資料夾的 ${HASHES_FILE}（${parsed.words.length} 個字），金鑰在家目錄的 ${KEY_DIR}/${KEY_NAME}。`
+  writeFileSync(join(top, HASHES_FILE), text);
+  const done = registerClone(home, top, text.split(':')[1]);
+  if (done.error) return fail(done.error);
+  console.log(`已寫好那個資料夾的 ${HASHES_FILE}：${before}，現在 ${parsed.words.length} 個字。`
+    + `金鑰：${reused ? '沿用家目錄原本的' : '新建'} ${KEY_DIR}/${KEY_NAME}（這台電腦第一次跑以外都應該是沿用；第一次跑就說沿用，代表有人先放了金鑰，刪掉 ${KEY_DIR} 整個資料夾再跑一次）。`
     + `到那個資料夾跑 node tools/leak-scan.mjs --words-status 確認找得到。`);
 }
 /**

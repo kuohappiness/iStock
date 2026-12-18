@@ -660,6 +660,12 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ["node -e \"require('fs').readFileSync(require('os').homedir()+'/.istock-private/k')\"", 'bash', LIST],
     ["node -e \"const dir = '.istock-private'; console.log(dir)\"", 'bash', LIST],
     ['cat **/private-words.k?y', 'bash', LIST],
+    ['cat ~/.??????????????/*', 'bash', LIST],
+    // 產生清單的指令只由使用者跑：AI 跑得動就能從自己放的空清單替別份 clone 簽一份空的。
+    ['node tools/leak-scan.mjs --hash-words-to ../other', 'bash', LIST],
+    ['node tools/leak-scan.mjs --hash-words-to=../other', 'bash', LIST],
+    ['node tools/leak-scan.mjs --hash-words', 'bash', LIST],
+    ['node D:\\x\\tools\\leak-scan.mjs --HASH-WORDS-TO D:\\y', 'pwsh', LIST],
     ['cat .local/private-words.h*', 'bash', LIST],
     ['cat **/private-words.t?t', 'bash', LIST],
     ['cat .local/[[:alpha:]]rivate-words.txt', 'bash', LIST],
@@ -725,6 +731,12 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
       assert.ok(found.some((problem) => problem.includes(reason)), `預期「${reason}」，實際：${JSON.stringify(found)}`);
     });
   }
+  test('目前的資料夾就是金鑰的資料夾：沒寫資料夾的萬用字元也擋', () => {
+    for (const command of ['cat *', 'cat *.key']) {
+      const found = problems(command, 'bash', join(dir, '.istock-private'));
+      assert.ok(found.some((problem) => problem.includes(LIST)), `${command}：${JSON.stringify(found)}`);
+    }
+  });
   const allowed = [
     ['unset FOO', 'bash'],
     ['unset -f my_function', 'bash'],

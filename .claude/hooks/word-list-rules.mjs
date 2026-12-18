@@ -3,6 +3,7 @@
 //   直接寫出檔名、用萬用字元（cat .local/*）、指到 .local 資料夾本身（ls .local、grep -r … .local、rm -rf .local），
 //   或在直譯器的程式碼裡寫到它，一律擋下。家目錄的 ~/.local 不算。
 // - 雜湊檔的金鑰在家目錄的 .istock-private/private-words.key：金鑰配上雜湊檔就猜得出字，同樣擋檔名、萬用字元與那個資料夾本身。
+// - 產生清單的指令（tools/leak-scan.mjs 的 --hash-words、--hash-words-to）也只由使用者跑：AI 跑得動它，就能從自己放的空清單替別份 clone 簽一份空的。
 // - 雲端的清單在環境變數 LEAK_SCAN_WORDS：拿掉它或 CLAUDE_CODE_REMOTE（unset、env -u、export -n、PowerShell 的 Remove-Item Env:、
 //   [Environment]::SetEnvironmentVariable），或清空整個環境（env -i、exec -c），git hook 就找不到清單，或改讀工作樹裡誰都寫得進去的檔。
 // - 換掉它們的值：X=…、X+=…、X[0]=…，不寫「名稱=值」的 read、mapfile、getopts、printf -v、wait -p、for、select、let、((…))、coproc，
@@ -218,6 +219,7 @@ function pathTouches(path, cwd, mode) {
     const here = cwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? '';
     return (/^\.local$/i.test(here) && !isHomeLocal(cwd, cwd)) || here.toLowerCase() === KEY_DIR ? WORD_LIST : undefined;
   }
+  if (segmentMatches(parent, KEY_DIR, mode)) return WORD_LIST;
   return (parent === '**' || segmentMatches(parent, '.local', mode)) && !isHomeLocal(dir, cwd) ? WORD_LIST : undefined;
 }
 
@@ -228,6 +230,7 @@ function pathTouches(path, cwd, mode) {
  */
 export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || isProse(word)) return undefined;
+  if (/^--hash-words(?:-to)?(?:=|$)/i.test(word)) return WORD_LIST;
   let other;
   const found = someExpansion(word, mode, (path) => {
     const reason = LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
@@ -419,6 +422,7 @@ const CODE_RULES = [
   [/\b(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)\b/i, WORD_LIST],
   [/private-words/i, WORD_LIST],
   [/\.istock-private\b/i, WORD_LIST],
+  [/--hash-words/i, WORD_LIST],
   [/(?<![\w.~$%}/\\-])(?:\.[\\/])?\.local(?![\w.-])/i, WORD_LIST],
   [/(?<!\.\.\.\s*)\b(?:process|Bun)\.env\b(?!\s*(?:\??\.|\[))|\bDeno\.env\.toObject\b/, WORD_ENV_SHOWN],
   [/\bos\.environb?\b(?!\s*(?:\[|\.get\b))/, WORD_ENV_SHOWN],
