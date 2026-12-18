@@ -81,11 +81,15 @@ export interface CoreEnv {
   settings?: SettingsAccess;
   /** 工具、選取、藏起來的條數變了（工具列跟著換）。 */
   onState?(state: CoreState): void;
+  /** 能不能點選、改線（電腦與 iPad 的畫線工具收著時 false：線照樣畫，但點不到）。沒給就是可以。 */
+  editable?(): boolean;
 }
 
 export interface Core extends SurfaceLayer<CanvasRenderingContext2D> {
   /** via：從工具列點的是滑鼠、手指還是筆（手指與筆畫時出現「取消」「完成」）。 */
   setTool(kind: ToolKind | undefined, sticky?: boolean, via?: SurfacePointer['kind']): void;
+  /** 收起畫線工具之前：放掉工具、畫到一半的、量尺、選取，打字中的照打的存。 */
+  idle(): void;
   state(): CoreState;
   /** 這一檔藏起來的線全部顯示（一步，可以上一步）。 */
   showHidden(): void;
@@ -234,9 +238,9 @@ export function createCore(env: CoreEnv): Core {
 
   const disabled = () => venue === 'TAIFEX' || venue === '';
   /** 能畫、能拖、能改（電腦與 iPad）。 */
-  const interactive = () => env.layout === 'desktop' && !disabled();
+  const interactive = () => env.layout === 'desktop' && selectable();
   /** 能點一下選取（手機也可以，選了只能隱藏、刪除）。 */
-  const selectable = () => !disabled();
+  const selectable = () => !disabled() && env.editable?.() !== false;
   const phone = () => env.layout === 'phone';
 
   // ── 擺線 ──────────────────────────────────────────────────────────
@@ -1426,6 +1430,11 @@ export function createCore(env: CoreEnv): Core {
       if (k.key !== 'Shift' && k.key !== 'Alt') return;
       mods = { ...mods, [k.key === 'Shift' ? 'shift' : 'alt']: false };
       if (creating && pointer) updateCursor(pointer.x, pointer.y, mods);
+    },
+    idle() {
+      editor?.commit();
+      while (escape());
+      hover = undefined;
     },
     setTool(kind, stick = false, via) {
       if (!interactive()) kind = undefined;

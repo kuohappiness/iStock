@@ -146,9 +146,9 @@ try {
   if (existsSync(DIST)) {
     const files = readdirSync(DIST).filter((f) => f.startsWith('mod-drawing'));
     const total = files.reduce((a, f) => a + gzipSync(readFileSync(join(DIST, f))).length, 0) / 1024;
-    rows.push(`| 程式大小 | 壓縮後 ≤ 32 KB | ${total.toFixed(1)} KB（${files.length} 個檔） | ${ok(total <= 32 && files.length > 0)} |`);
+    rows.push(`| 程式大小 | 壓縮後 ≤ 33 KB | ${total.toFixed(1)} KB（${files.length} 個檔） | ${ok(total <= 33 && files.length > 0)} |`);
   } else {
-    rows.push('| 程式大小 | 壓縮後 ≤ 32 KB | 沒有打包過的 apps/web/dist，沒量 | — |');
+    rows.push('| 程式大小 | 壓縮後 ≤ 33 KB | 沒有打包過的 apps/web/dist，沒量 | — |');
   }
 
   console.log(`${label}、像素比 ${dpr}\n`);

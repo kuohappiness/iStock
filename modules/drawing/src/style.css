@@ -14,11 +14,14 @@
   pointer-events: auto;
   z-index: 2;
 }
-.dr-tools[hidden] { display: none; }
+/* 收著時只露出鉛筆（layer.ts 的 dr-open） */
+.dr-tools[hidden],
+.dr-tools:not(.dr-open) > :not(.dr-pen) { display: none; }
+/* 電腦版按鈕 27 點、圖示 16 點（使用者 2026-12-18 要從 30、18 縮小一成；觸控螢幕的 36 點在下面另外寫） */
 .dr-tool {
-  width: 30px;
-  height: 30px;
-  padding: 6px;
+  width: 27px;
+  height: 27px;
+  padding: 5.5px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -26,7 +29,7 @@
   cursor: pointer;
   font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
 }
-.dr-tool svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.dr-tool svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .dr-tool:hover:not(:disabled) { color: var(--text); background: var(--control-bg); }
 .dr-tool.active { color: var(--accent); background: var(--selected-bg); }
 .dr-tool.sticky { box-shadow: inset 0 0 0 1px var(--accent); }
@@ -34,7 +37,7 @@
 .dr-tool:disabled { opacity: 0.35; cursor: default; }
 .dr-tool[hidden] { display: none; }
 .dr-extra { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
-.dr-unhide { width: auto; min-width: 30px; padding: 2px 4px; font-size: 11px; color: var(--accent); }
+.dr-unhide { width: auto; min-width: 27px; padding: 2px 4px; font-size: 11px; color: var(--accent); }
 
 /* 選取的浮動小工具列：浮在線的下方（位置由 bar.ts 用 transform 擺） */
 .dr-bar {

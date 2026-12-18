@@ -1,5 +1,5 @@
 // 畫線核心在真的 App 裡（畫線第 4 段，docs/tasks/drawing.md 的 DR-4-3、DR-4-7）：打包好的網頁＋模擬行情的伺服器。
-// - DR-4-3：畫線模組的程式（mod-drawing*，進入點、畫線的程式、樣式）gzip 合計 ≤ 32 KB（使用者 2026-12-18 從 30 KB 放寬）；第一次點工具到可以畫 ≤ 100 ms（雲端量，基準機第 7 段）。
+// - DR-4-3：畫線模組的程式（mod-drawing*，進入點、畫線的程式、樣式）gzip 合計 ≤ 33 KB（使用者 2026-12-18 從 30 KB 放寬到 32、加工具列收合時再放寬到 33）；第一次點工具到可以畫 ≤ 100 ms（雲端量，基準機第 7 段）。
 // - DR-4-7：沒有線的股票不下載畫線的程式（mod-drawing-core）；畫了線之後，另一台裝置打開那一檔才下載，線也同步過去。
 // - DR-6-2、DR-6-3（畫線第 6 段）：手機的個股頁有線時，左右滑換股、長按十字線、拖分隔改高度、K 線左右拖都和沒有線一樣；
 //   手機點一下線、刪除，電腦那一台跟著不見；按「復原」又回來（電腦畫的線、iPhone 13 的手機）。
@@ -51,13 +51,13 @@ async function pick(page: Page, id: string): Promise<void> {
   }, id, { timeout: 30_000 });
 }
 
-test('DR-4-3 畫線模組的程式 gzip 合計 ≤ 32 KB（打包的輸出）', () => {
+test('DR-4-3 畫線模組的程式 gzip 合計 ≤ 33 KB（打包的輸出）', () => {
   const files = readdirSync(join(DIST, 'assets')).filter((f) => f.startsWith('mod-drawing'));
   assert.ok(files.some((f) => /^mod-drawing-core-/.test(f)), '畫線的程式是另外一個檔');
   const sizes = Object.fromEntries(files.map((f) => [f, gzipSync(readFileSync(join(DIST, 'assets', f))).length]));
   const total = Object.values(sizes).reduce((a, b) => a + b, 0);
   console.log(`mod-drawing* gzip：${JSON.stringify(sizes)}，合計 ${(total / 1024).toFixed(1)} KB`);
-  assert.ok(total <= 32 * 1024, `合計 ${total} bytes`);
+  assert.ok(total <= 33 * 1024, `合計 ${total} bytes`);
 });
 
 test('DR-4-7、DR-4-3 沒有線的股票不下載畫線的程式；第一次點工具 ≤ 100 ms 可以畫；畫了線，另一台打開那一檔才下載、線同步過去', async () => {
@@ -71,7 +71,8 @@ test('DR-4-7、DR-4-3 沒有線的股票不下載畫線的程式；第一次點�
   await pick(a.page, WITH_LINE);
   assert.ok(!(await a.urls()).some((u) => CORE.test(u)), '換一檔（也沒有線）還是不下載');
 
-  // 第一次點工具：沒有先移到工具列上（最慢的情況：點下去才開始下載），到工具亮起來（可以畫）
+  // 第一次點工具：沒有先移到工具列上（最慢的情況：點下去才開始下載），到工具亮起來（可以畫）。
+  // 工具收著（預設）也一樣：點工具會自己展開（和 Alt＋T 同一條路）
   const ms = await a.page.evaluate(() => new Promise<number>((resolve) => {
     const b = document.querySelector<HTMLButtonElement>('[data-panel="kline"] .dr-tool[data-tool="trend"]')!;
     const t0 = performance.now();
@@ -109,6 +110,8 @@ test('DR-6-2、DR-6-3 手機的個股頁有線：左右滑換股、長按十字�
   if (await a.page.locator(`[data-panel="watchlist"] tr[data-instrument="${WITHOUT}"]`).count() === 0) await addToWatchlist(a.page, symbols(2));
   await pick(a.page, WITHOUT);
   const k = kline(a.page);
+  // 畫線工具預設收著：先按鉛筆展開
+  await k.locator('.dr-pen').click();
   await k.locator('.dr-tool[data-tool="hline"]').click();
   await a.page.waitForFunction(() => document.querySelector('[data-panel="kline"] .dr-tool[data-tool="hline"]')?.classList.contains('active'));
   const chartBox = (await k.locator('.kl-chart canvas').first().boundingBox())!;
