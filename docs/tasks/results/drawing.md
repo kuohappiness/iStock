@@ -582,7 +582,7 @@ p95 1.4～1.5 毫秒（≤ 3）、掉格率差 0～0.06 個百分點（≤ 1）�
 **筆電**（PowerShell，一般的視窗，一行一行貼）：
 
 1. 確認螢幕縮放：「設定」→「系統」→「顯示器」→「縮放」是 150%。
-2. 切到 repo、接上固定版本的 Node：`cd "D:\程式開發\iStock"`，再貼 `$env:Path = ((node --input-type=module -e "import { installedBin } from './tools/toolchain.mjs'; for (const n of ['node','pnpm']) console.log(installedBin(n))") -join ';') + ';' + $env:Path`。
+2. 切到 repo 的根目錄（`cd "<repo 的資料夾>"`，AI 給完整的那一行），接上固定版本的 Node： `$env:Path = ((node --input-type=module -e "import { installedBin } from './tools/toolchain.mjs'; for (const n of ['node','pnpm']) console.log(installedBin(n))") -join ';') + ';' + $env:Path`。
 3. 更新到最新版：`node tools/update-server.mjs`。**做完會看到**：最後一行「更新好了。」或「已經是最新版。」（這次只改網頁 App，不會重開服務）。
 4. 縮放、拖動（約 3 分鐘，會開一個 Edge 視窗自己動，別蓋住它、別縮小，滑鼠別放在視窗上）：`node apps/web/e2e/drawing-perf.ts --browser msedge --headed --kinds all`。**做完會看到**：一張表和兩行「掉格率 … 差 … 個百分點」；表頭上面那行的「像素比」是 1.5。
 5. 其他四項（約 1 分鐘，一樣會開 Edge 視窗）：`node apps/web/e2e/drawing-accept.ts --browser msedge --headed`。**做完會看到**：一張四列的表，每列最後是「過」或「沒過」。
