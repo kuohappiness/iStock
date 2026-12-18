@@ -35,6 +35,8 @@ export interface LayerConfig {
   throwIn?: string[];
   /** 第二層（z 比較高）也登記一樣的東西，只是顏色不同、不拿走滑鼠。 */
   z?: number;
+  /** 軸標籤回的不是陣列（圖層寫錯：圖面要當成沒有，畫線第 6 段補測）。 */
+  badLabels?: boolean;
 }
 
 export interface PageConfig {
@@ -105,6 +107,9 @@ const quoteOf = (id: InstrumentId): Quote => {
   };
 };
 const noop = () => {};
+/** T.holdSeries 的那幾檔的 K 線先不給，等 T.releaseSeries()（換股後新的資料還沒到，畫線第 6 段補測）。 */
+const holding = new Set<string>();
+const held: (() => void)[] = [];
 const data: DeviceData = {
   now: () => localToMicros('SIM', days.at(-1)!, 13, 30, 0),
   quote: quoteOf,
@@ -115,7 +120,10 @@ const data: DeviceData = {
   watch: () => noop,
   onConnection: () => noop,
   connection: () => ({ device: 'open', source: 'connected', market: 'open' }),
-  series: async (id, interval) => ({ bars: seriesOf(id, interval), origin: 'memory' }),
+  series: async (id, interval) => {
+    if (holding.has(id)) await new Promise<void>((resolve) => { held.push(resolve); });
+    return { bars: seriesOf(id, interval), origin: 'memory' };
+  },
   intraday: async () => [],
   onBar: (id, listener) => {
     let set = barListeners.get(id);
@@ -192,8 +200,8 @@ function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: Char
       frame.context.fillStyle = YELLOW;
       frame.context.fillRect(0, crispLine(y, frame.pixelRatio.y, 1) - 0.5, Math.round(80 * frame.pixelRatio.x), 1);
     } }),
-    priceLabels: () => { boom('priceLabels'); return priceLabels; },
-    timeLabels: () => { boom('timeLabels'); return timeLabels; },
+    priceLabels: () => { boom('priceLabels'); return cfg.badLabels ? ({} as never) : priceLabels; },
+    timeLabels: () => { boom('timeLabels'); return cfg.badLabels ? ('T' as never) : timeLabels; },
     hover: (p) => { boom('hover'); return cfg.cursor && near(p) ? cfg.cursor : undefined; },
     pointerDown(p) {
       boom('pointerDown');
@@ -417,6 +425,7 @@ declare global {
       pushBar: typeof pushBar; frameTimes: typeof frameTimes; canvases: typeof canvases; dispose(key: string): void;
       setInstrument(key: string, id: InstrumentId): void;
       slotOfDay: typeof slotOfDay; dayAt: typeof dayAt;
+      holdSeries(ids: InstrumentId[]): void; releaseSeries(): number;
     };
   }
 }
@@ -424,4 +433,6 @@ window.T = {
   logs, surfaces, addLayers, removers, sample, hlineColumn, wheelAndSample, sampleAfterNextMove, pushBar, frameTimes, canvases, slotOfDay, dayAt,
   dispose: (key) => { built.find((b) => b.key === key)?.dispose(); },
   setInstrument: (key, id) => { built.find((b) => b.key === key)?.setInstrument(id); },
+  holdSeries: (ids) => { for (const id of ids) holding.add(id); },
+  releaseSeries: () => { holding.clear(); const n = held.length; for (const r of held.splice(0)) r(); return n; },
 };

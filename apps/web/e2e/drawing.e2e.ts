@@ -467,7 +467,8 @@ test('有線的股票打開就載入畫線的程式；台指期不顯示工具�
     assert.equal(it.anchors[0], undefined, '固定價格的水平線沒有時間');
     const y = await phone.page.evaluate(() => window.D.surfaces.k1!.view()!.yOf(100)!);
     await phone.page.mouse.click(box.x + box.width / 2, box.y + y);
-    assert.equal((await inspect(phone.page)).selected, undefined, '手機這一段不選取（第 6 段做）');
+    assert.equal((await inspect(phone.page)).selected, 'c'.repeat(32), '手機點一下線選取（第 6 段；隱藏、刪除在 drawing-touch.e2e.ts）');
+    assert.equal(await phone.page.locator('.dr-bar').isVisible(), false, '手機沒有電腦版的選取列');
     assert.deepEqual(phone.errors, []);
   } finally { await phone.close(); }
 });

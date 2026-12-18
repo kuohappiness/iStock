@@ -281,6 +281,105 @@ test('DR-3-3 手機（手指）：按在線上拖不動圖；沒按在線上照�
   } finally { await close(); }
 });
 
+test('觸控筆（畫線第 6 段補測）：照手指算點一下（晃 8 點也算、按太久不算）；拿走的那一下圖表收不到相容的滑鼠按下、放開；手指按著時筆或滑鼠按在線上不問圖層', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], layers: [{ hline: 125, claimNear: 10 }] };
+  const { page, errors, close } = await openSurfacePage(browser, built, config, { hasTouch: true });
+  const cdp = await page.context().newCDPSession(page);
+  const pen = (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number, buttons: number) =>
+    cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen' });
+  try {
+    const o = await paneOrigin(page);
+    const y = o.y + await hlineY(page, 125);
+    const free = o.y + o.height - 40;
+    const x = o.x + o.width / 2;
+    // 點一下、晃 8 點（滑鼠只容許 4 點）：照樣是點一下，種類是 pen
+    await pen('mousePressed', x, free, 1);
+    await pen('mouseMoved', x + 8, free, 1);
+    await pen('mouseReleased', x + 8, free, 0);
+    await nextFrame(page);
+    let l = await log(page);
+    assert.equal(l.tap.length, 1, '筆晃 8 點也算點一下');
+    assert.equal(l.tap[0]!.kind, 'pen');
+    // 按 0.4 秒：不算
+    await pen('mousePressed', x, free, 1);
+    await page.waitForTimeout(400);
+    await pen('mouseReleased', x, free, 0);
+    await nextFrame(page);
+    assert.equal((await log(page)).tap.length, 1, '筆按太久不算點一下');
+    // 筆按在線上：拿走；放開後圖表收不到相容的 mousedown、mouseup、click
+    await page.evaluate(() => {
+      const w = window as unknown as { chartMouse: number };
+      w.chartMouse = 0;
+      // click 照樣會到（瀏覽器在 pointerup 之後送，取消 pointerdown 擋不掉；滑鼠拿走的那一下也一樣）：圖表與 K 線圖都不聽圖上的 click，只數按下、放開
+      for (const t of ['mousedown', 'mouseup']) document.querySelector('.kl-chart')!.addEventListener(t, () => { w.chartMouse++; }, true);
+    });
+    const chartMouse = () => page.evaluate(() => (window as unknown as { chartMouse: number }).chartMouse);
+    const m0 = await chartMouse();
+    await pen('mousePressed', x, y, 1);
+    await pen('mouseReleased', x, y, 0);
+    await nextFrame(page);
+    l = await log(page);
+    assert.equal(l.down.length, 1);
+    assert.equal(l.down[0]!.kind, 'pen');
+    assert.equal(l.up.length, 1);
+    assert.equal(await chartMouse(), m0, '拿走的那一下：圖表沒收到滑鼠事件');
+    await page.waitForTimeout(350);
+    // 手指先按著（拖圖），筆再按在線上：不問圖層
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 200, y: free, id: 4 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 170, y: free, id: 4 }] });
+    await pen('mousePressed', x, y, 1);
+    await pen('mouseMoved', x, y + 20, 1);
+    await pen('mouseReleased', x, y + 20, 0);
+    // 滑鼠也一樣
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.up();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await nextFrame(page);
+    assert.equal((await log(page)).down.length, 1, '手指按著時筆、滑鼠按在線上：不問圖層');
+    // 手指放開之後，筆按在線上照樣拿走
+    await pen('mousePressed', x, y, 1);
+    await pen('mouseReleased', x, y, 0);
+    assert.equal((await log(page)).down.length, 2, '手指放開後照常');
+    assert.deepEqual(errors, []);
+  } finally { await cdp.detach(); await close(); }
+});
+
+test('軸標籤回的不是陣列（圖層寫錯，畫線第 6 段補測）：當成沒有，K 棒與別層照畫、不丟錯', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ vline: 100, badLabels: true }, { hline: 125, priceLabel: 125 }]));
+  try {
+    await nextFrame(page);
+    const s = await page.evaluate(() => window.T.wheelAndSample('k1', 100, 100, { x: 300, y: 150 })) as Sample;
+    assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 0.5, `第一層照畫：${JSON.stringify(s)}`);
+    assert.ok(s.priceY !== undefined, '第二層的價格軸標籤照畫');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('兩張同步、換股後新資料還沒到（畫線第 6 段補測）：同步的空格照圖上還在畫的那一檔算，圖層的第幾根照樣落在 K 棒上；到了再換', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9102' }], layers: [{ vline: 100, vlineTo: 4 }] };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-slots') === '120');
+    const check = async (what: string) => {
+      const s = await page.evaluate(() => window.T.wheelAndSample('k2', 100, 0, { x: 300, y: 150 })) as Sample;
+      assert.ok(s.vx !== undefined && s.candle !== undefined && Math.abs(s.vx - s.candle) <= 1.5, `${what}：${JSON.stringify(s)}`);
+    };
+    await check('換股前');
+    // k2 換成 9101，但 9101 的 K 線先不給：圖上還是 9102 的 116 根
+    await page.evaluate(() => { window.T.holdSeries(['SIM:9101']); window.T.setInstrument('k2', 'SIM:9101'); });
+    await nextFrame(page);
+    await page.waitForTimeout(200);
+    assert.equal(await holder(page, 'k2').getAttribute('data-bars'), '116', '新的資料還沒到，圖上還是原本的');
+    await check('新資料還沒到');
+    assert.ok(await page.evaluate(() => window.T.releaseSeries()) >= 1, '有一個在等');
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-bars') === '120');
+    await nextFrame(page);
+    await check('到了之後');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 test('按鍵：圖層用掉的不當成 K 線的快捷鍵，沒用掉的照舊換週期', async () => {
   const { page, errors, close } = await openSurfacePage(browser, built, ONE([{ keys: ['Delete', 'w'] }]));
   try {

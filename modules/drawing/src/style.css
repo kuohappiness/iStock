@@ -48,3 +48,42 @@
   font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
 }
 .dr-bar button:disabled { color: var(--muted); cursor: default; }
+
+/* 觸控（畫線第 6 段，core/touch.ts、layer.ts）：外觀第 5 段照 P11-O 換；這裡只管大小與位置。 */
+.dr-tool, .dr-bar button, .dr-done button, .dr-phone-bar button, .dr-undo button { touch-action: manipulation; }
+.dr-extra { display: flex; flex-direction: column; gap: 2px; }
+.dr-more[hidden] { display: none; }
+/* 1180 寬以下（iPad 橫放）：工具列下半收成「⋯」，點了在旁邊展開 */
+.dr-collapsed .dr-extra { display: none; }
+.dr-collapsed.dr-extra-open .dr-extra { display: flex; position: absolute; left: calc(100% + 4px); bottom: 0; }
+/* iPad、觸控螢幕：工具列按鈕 36 點（設計 6.2）；選取列的按鈕 44 點高 */
+@media (pointer: coarse) {
+  .dr-tool { width: 36px; height: 36px; padding: 9px; }
+  .dr-tool svg { width: 18px; height: 18px; }
+  .dr-unhide { width: auto; min-width: 36px; font-size: var(--fs-sm); }
+  .dr-bar { left: 48px; }
+  .dr-bar button { height: 44px; padding: 0 12px; }
+}
+/* iPad 用手指或筆畫：上緣中間「取消」「完成」（沒接鍵盤時代替 Esc） */
+.dr-done { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; z-index: 3; }
+.dr-done[hidden] { display: none; }
+.dr-done button, .dr-phone-bar button {
+  min-width: 64px;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--control-bg);
+  color: var(--text);
+  font: var(--weight-normal) var(--fs-base) / 1 var(--font-ui);
+}
+.dr-done .dr-done-ok { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+/* 手機：選取一條時下緣中間「隱藏」「刪除」 */
+.dr-phone-bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; z-index: 3; }
+.dr-phone-bar[hidden] { display: none; }
+.dr-phone-bar .dr-phone-del { background: var(--danger-bg); border-color: var(--danger-bg); color: var(--on-danger); }
+.dr-phone-bar button:disabled { color: var(--muted); }
+/* 刪除、隱藏之後：「已刪除 1 條　復原」（10 秒） */
+.dr-undo { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 0 4px 0 12px; border-radius: var(--radius-md); background: var(--control-bg); border: 1px solid var(--line); color: var(--text); font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui); pointer-events: auto; z-index: 4; white-space: nowrap; }
+.dr-undo[hidden] { display: none; }
+.dr-undo button { height: 36px; padding: 0 10px; border: none; background: none; color: var(--accent); font: inherit; }
