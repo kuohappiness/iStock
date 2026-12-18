@@ -127,6 +127,16 @@
 | Tailscale 在服務帳號下回不回答狀態 | 服務帳號下讀 Funnel 的狀態 | 使用者的電腦，骨架第 8 段（2026-12-03） | 不回答：只回答登入的使用者與 SYSTEM；Funnel 檢查改由 SYSTEM 的排程讀（#69）。GitHub 的執行機沒有 Tailscale，驗不到 |
 | 服務帳號讀得到效能計數器 | 服務帳號下取樣伺服器的記憶體與 CPU | 同上 | 要把服務帳號加進 Performance Monitor Users（#70）。第 6 段在執行機上用虛擬服務帳號跑過服務，當時沒有取樣的探針 |
 
+## Gemini 的 hook
+
+[D-015](../decisions/D-015.md)：Claude 額度用完時 Gemini 在使用者電腦上的專用資料夾接手寫，禁令要和 Claude 一樣（[ai-collab.md 第 7 節](../plans/ai-collab.md#7-安全把關)）。
+
+- **第一道 hook**：`.gemini/settings.json` 的 `BeforeTool` 每個工具都跑 `node .gemini/hooks/guard.mjs`。規則不重寫：`gemini-rules.mjs` 把 Gemini 的工具換成 Claude 的樣子，交給 `.claude/hooks/` 的同一套規則（`run_shell_command` → `command-rules.mjs`，Windows 照 PowerShell 拆；`write_file`、`replace` → `tool-rules.mjs` 的改檔規則；`mcp_<伺服器>_<工具>` → GitHub 工具規則）。Gemini 才有的：讀檔、搜尋的工具不碰 `.local`、不關掉忽略清單去搜涵蓋 `.local` 的資料夾；改檔工具不改 `.gemini/`、`.geminiignore`、`.githooks/`、`.claude/`。
+- **第二道規則檔**：`.gemini/policies/istock.toml`，Gemini 自己判斷、不靠外面的程式，擋最重要的幾件（`--no-verify`、force push、`core.hooksPath`、私人字詞清單、用 API 讀寫檔）。要複製到使用者資料夾的 `.gemini\policies\` 才生效。
+- **第三道忽略清單**：`.geminiignore` 與 `.gitignore` 列了 `.local/`，Gemini 的讀檔工具自己就不讀。
+- **平台事實**（Gemini CLI 0.74.1，2026-12-19 讀原始碼與實測）：hook 和 Claude 一樣 exit 2 擋下、stderr 當原因；但 exit 1、找不到程式、逾時都只警告、照樣執行，所以 `guard.mjs` 一開始就設 exit 2，只有檢查跑完沒問題才改 0。資料夾沒被信任時專案的 hook 全部不跑；hook 的指令在專案資料夾執行，Windows 用 PowerShell。專案資料夾的規則檔（Workspace 層）官方寫停用。使用者在畫面上按「一律允許」是使用者層的 950，規則檔用 999 才不會被蓋過。
+- **改了規則或升級 Gemini 之後**：除了 `node --test tests/gemini-guard.test.mjs`，再跑 `node tools/gemini-guard-check.mjs`：用真的 Gemini CLI 加假的模型回應（`--fake-responses`，不連 Google、不花額度）逐條叫工具，看副作用有沒有發生；hook、規則檔、兩道都有三種組合各跑一次，約 1.5 分鐘。看不到的寫法記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+
 ## 規格來源
 
 - 決定：[docs/decisions/](../decisions/README.md) 的 D-ID；commit 訊息裡的 `(D-xxx)` 指的就是這裡。
@@ -141,7 +151,7 @@
 3. **行情分發**：誰能看到誰的行情；弄錯就違反券商 API 的條款。
 4. **使用者資料的格式**：自選股、版面、提醒設定的儲存與同步格式；改壞了設定會不見。改格式時盡量只加欄位、不刪不改，舊版還讀得懂，新版壞了退回時很少需要還原資料（[D-008](../decisions/D-008.md) 第 4 點）。
 5. **伺服器對外開放的部分**：連線方式與登入；開錯等於把伺服器開在網路上。
-6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`；資訊安全靠它擋，壞了會靜靜地放行。
+6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`、`.gemini/`；資訊安全靠它擋，壞了會靜靜地放行。
 
 其餘（畫面、圖表、指標計算）做錯了改版修得回來，照一般的測試做。
 

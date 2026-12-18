@@ -1105,7 +1105,14 @@ export function hookMessage(raw) {
   if (typeof command !== 'string') return '已擋下：hook 收到的輸入沒有指令文字，安全檢查不放行（.claude/hooks/block-dangerous-git.mjs）。';
   const mode = /powershell/i.test(input.tool_name ?? '') ? 'pwsh' : 'bash';
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
-  const problems = findProblems(command, { mode, cwd });
+  return problemsMessage(findProblems(command, { mode, cwd }));
+}
+
+/**
+ * findProblems 的結果寫成給 AI 看的說明：放行回傳空字串。Gemini 的 hook（.gemini/hooks/gemini-rules.mjs）也用這個寫法。
+ * @param {string[]} problems
+ */
+export function problemsMessage(problems) {
   if (!problems.length) return '';
   const hooksPath = problems.filter((problem) => SELF_FIX.has(problem));
   const rules = problems.filter((problem) => !hooksPath.includes(problem));
