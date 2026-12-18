@@ -19,6 +19,7 @@ node tools/project-dashboard/build.mjs --source docs/feature-map.md --out _site 
 - 只用 Node 內建的模組，Node 20 以上直接跑，不用安裝套件。
 - 旁邊有 `tools/status-board.mjs`（模板的狀態板）時，網頁多一節「正在做的工作」。
 - 旁邊有 `tools/module-map.mjs` 時，網頁多一節「模組地圖」：那支要匯出 `collectModuleMap(root)`，回傳 `{ layers, problems }`（格式見 `build.mjs` 的 `renderModuleMap`）；`problems` 不是空的就當格式問題，`--check` 也失敗。iStock 的那支讀自己的模組說明書，別的專案不用帶，要的話照同樣的格式自己寫。
+- 網頁上已完成的功能收進「已完成 N 項」、說明超過 120 字的只露開頭，點了才展開；都用 `details`，不靠 JavaScript 也點得開。
 
 ## 功能地圖的格式
 
