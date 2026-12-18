@@ -30,6 +30,12 @@ const ONE = (extra: Partial<DrawingPageConfig> = {}, instrument = 'SIM:9101'): D
 const TWO: DrawingPageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9101' }] };
 const open = (config: DrawingPageConfig) => openSurfacePage(browser, built, config as never);
 const holder = (page: Page, key = 'k1') => page.locator(`.surface-panel[data-key="${key}"] .kl-chart`);
+/** 工具列下半的按鈕：K 線那一格放不下時收在「⋯」裡，先展開（畫線第 6 段）。 */
+async function clickExtra(page: Page, sel: string, key = 'k1') {
+  const p = page.locator(`.surface-panel[data-key="${key}"]`);
+  if (await p.locator('.dr-more').isVisible()) await p.locator('.dr-more').click();
+  await p.locator(sel).click();
+}
 const tools = (page: Page, key = 'k1') => page.locator(`.surface-panel[data-key="${key}"] .dr-tools`);
 const nextFrame = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 const inspect = async (page: Page, key = 'k1') => {
@@ -300,7 +306,7 @@ test('DR-4-5 上一步／下一步、複製貼上、刪除；鎖定的線拖不�
     assert.equal((await inspect(page)).items[0]!.visible, false, '藏起來的不畫');
     const unhide = tools(page).locator('.dr-unhide');
     assert.equal(await unhide.textContent(), '顯示 1');
-    await unhide.click();
+    await clickExtra(page, '.dr-unhide');
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
     assert.equal(await unhide.isHidden(), true);
     // 刪除鈕
@@ -467,7 +473,8 @@ test('有線的股票打開就載入畫線的程式；台指期不顯示工具�
     assert.equal(it.anchors[0], undefined, '固定價格的水平線沒有時間');
     const y = await phone.page.evaluate(() => window.D.surfaces.k1!.view()!.yOf(100)!);
     await phone.page.mouse.click(box.x + box.width / 2, box.y + y);
-    assert.equal((await inspect(phone.page)).selected, undefined, '手機這一段不選取（第 6 段做）');
+    assert.equal((await inspect(phone.page)).selected, 'c'.repeat(32), '手機點一下線選取（第 6 段；隱藏、刪除在 drawing-touch.e2e.ts）');
+    assert.equal(await phone.page.locator('.dr-bar').isVisible(), false, '手機沒有電腦版的選取列');
     assert.deepEqual(phone.errors, []);
   } finally { await phone.close(); }
 });
@@ -598,7 +605,7 @@ test('查核第 1 輪：上一步把選取中的線藏起來就取消選取；�
     // 藏起來、顯示、選取、上一步（又藏起來）：不再選著
     await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="hide"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === true);
-    await tools(page).locator('.dr-unhide').click();
+    await clickExtra(page, '.dr-unhide');
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
     const [a, b] = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
     const mid = { x: box.x + (a!.x + b!.x) / 2, y: box.y + (a!.y + b!.y) / 2 };

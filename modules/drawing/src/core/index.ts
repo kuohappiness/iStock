@@ -6,10 +6,13 @@
 //   拖的時候只改「拖到一半的那一條」（shared.ts，同一檔的兩張圖同一格跟著動），放開才存、才送伺服器。
 // - 鍵盤：Delete 刪除、Esc（先丟畫到一半的、再取消工具、再取消選取）、Ctrl＋Z／Ctrl＋Y（每檔 100 步）、Ctrl＋C／Ctrl＋V。
 // - 線的文字、畫了線的代號不寫 console；底層丟錯只記種類（scene.ts 的 reportOnce）。
-// - 手機（layout phone）這一段只畫線、不接手勢（第 6 段做點選刪除）；觸控與筆只在選了工具、或按在選取中的線上時才拿走（其他照圖表：拖是拖圖、長按十字線）。
+// - 觸控（第 6 段，設計 6.2、6.3）：手指與筆只在選了工具、或按在選取中的線上時才拿走（其他照圖表：拖是拖圖、長按十字線，點一下線才選取）；
+//   起步門檻和圖面的點一下一樣（手指與筆 10 點、滑鼠 4 點），點一下選取時手晃一點不會變成拖線；選取中的線端點的可點範圍 44 點。
+//   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
+//   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
   basisConverter, checkDrawing, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
-  slotView, splitSlot, tradingMinuteAxis, venueSchedule,
+  slotView, splitSlot, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
   ChartSurface, CorporateAction, DeviceData, Drawing, DrawingContext, DrawingKind, DrawingPoint, InstrumentId, PriceBasis, SettingsAccess, SlotView,
@@ -30,14 +33,22 @@ import { openTextEditor } from './text.ts';
 import type { TextEditor } from './text.ts';
 import { clipboardDrawing, copyDrawing, draftOf, draftsFor, onDraft, pushStep, setDraft, takeRedo, takeUndo } from './shared.ts';
 import type { Step } from './shared.ts';
+import { createTouchUi } from './touch.ts';
 
 /** 💡 吸附：游標離開高低收、其他線的端點這麼多點以內。 */
 export const SNAP_PX = 8;
-/** 💡 指到線：離線這麼多點以內（端點 6 點）。 */
+/** 💡 指到線：離線這麼多點以內（端點 6 點）。手指與筆：線 16 點；選取中的線的端點 22 點（可點範圍 44 點，設計 6.2）。 */
 const HIT_PX = 5;
 const HANDLE_PX = 6;
-/** 滑鼠按著移動超過這麼多點才算「按住拖過去」（不然是點一下，等第二下）；拖線也一樣。 */
-const DRAG_PX = 4;
+const TOUCH_HIT_PX = 16;
+const TOUCH_HANDLE_PX = 22;
+/**
+ * 按著移動超過這麼多點才算「按住拖過去」（不然是點一下，等第二下）；拖線也一樣。和圖面判斷點一下用同一組（SURFACE_TAP）：
+ * 滑鼠 4 點，手指與筆 10 點（手指點一下選取中的線，晃幾點不會送一筆修改；backlog 第 4 段留給第 6 段）。
+ */
+export const dragSlop = (kind: SurfacePointer['kind']): number => (kind === 'mouse' ? SURFACE_TAP.slop.mouse : SURFACE_TAP.slop.touch);
+/** 💡 手機選取時，其他線退成這麼淡（設計 6.3、P11-O）。 */
+export const PHONE_DIM = 0.6;
 
 export type ToolKind = DrawingKind;
 
@@ -73,7 +84,8 @@ export interface CoreEnv {
 }
 
 export interface Core extends SurfaceLayer<CanvasRenderingContext2D> {
-  setTool(kind: ToolKind | undefined, sticky?: boolean): void;
+  /** via：從工具列點的是滑鼠、手指還是筆（手指與筆畫時出現「取消」「完成」）。 */
+  setTool(kind: ToolKind | undefined, sticky?: boolean, via?: SurfacePointer['kind']): void;
   state(): CoreState;
   /** 這一檔藏起來的線全部顯示（一步，可以上一步）。 */
   showHidden(): void;
@@ -94,6 +106,8 @@ export interface Inspection {
   tool: ToolKind | undefined;
   selected: string | undefined;
   creating: boolean;
+  /** 上一下是滑鼠、手指還是筆。 */
+  input: SurfacePointer['kind'];
   /** parts：畫面上幾段（通道 3、矩形 4）；mark：買賣點寫的「buy 1」（不是線的文字）。 */
   items: { id: string; kind: string; anchors: ({ x: number; y: number } | undefined)[]; visible: boolean; parts: number; mark: string | undefined }[];
   /** 上一格畫了幾塊填色。 */
@@ -164,7 +178,7 @@ interface Drag {
   start: { x: number; y: number; slot: number; price: number };
   anchors: { x: number; price: number }[];
   current: Drawing;
-  /** 移動超過 DRAG_PX 才開始拖（點一下選取時手抖一點不改線）。 */
+  /** 移動超過 dragSlop（滑鼠 4 點、手指與筆 10 點）才開始拖（點一下選取時手抖一點不改線）。 */
   moved: boolean;
   /** 按在端點旁邊時，按下的位置離端點多遠（拖的時候扣掉，端點不會一按就跳到游標上）。 */
   offset: { x: number; y: number };
@@ -215,9 +229,15 @@ export function createCore(env: CoreEnv): Core {
     const list = settings?.get(SETTING_HIDE_ALL);
     return !!instrument && Array.isArray(list) && list.includes(instrument);
   };
+  /** 上一下是滑鼠、手指還是筆（工具列或圖上按的）：決定拖的起步門檻、要不要出「取消」「完成」。 */
+  let input: SurfacePointer['kind'] = 'mouse';
 
   const disabled = () => venue === 'TAIFEX' || venue === '';
+  /** 能畫、能拖、能改（電腦與 iPad）。 */
   const interactive = () => env.layout === 'desktop' && !disabled();
+  /** 能點一下選取（手機也可以，選了只能隱藏、刪除）。 */
+  const selectable = () => !disabled();
+  const phone = () => env.layout === 'phone';
 
   // ── 擺線 ──────────────────────────────────────────────────────────
   const viewBasis = (): PriceBasis => (data?.adjusted ? 'adjusted' : 'raw');
@@ -292,11 +312,12 @@ export function createCore(env: CoreEnv): Core {
   let lastState = '';
   const notify = () => {
     const state = core.state();
-    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${state.count}|${state.hideAll}|${state.snap}|${state.allLocked}|${ruler ? 1 : 0}`;
+    const key = `${state.tool}|${state.sticky}|${state.hidden}|${state.selected}|${state.count}|${state.hideAll}|${state.snap}|${state.allLocked}|${ruler ? 1 : 0}|${creating !== undefined}|${input}|${interactive()}`;
     if (key === lastState) return;
     lastState = key;
     try { env.onState?.(state); } catch (error) { reportOnce('onState', error); }
     renderBar();
+    renderTouch();
   };
 
   const loadActions = () => {
@@ -336,6 +357,7 @@ export function createCore(env: CoreEnv): Core {
     const sel = selected ? store.get(selected) : undefined;
     if (selected && (!sel || sel.hidden)) select(undefined);
     renderBar(); // 鎖定、改固定價格之後按鈕跟著換（另一台改的也是）
+    renderTouch(); // 手機：別台鎖定、解鎖之後「刪除」能不能按跟著換
     surface.requestDraw();
   });
 
@@ -421,25 +443,24 @@ export function createCore(env: CoreEnv): Core {
   const hitTest = (x: number, y: number, touch = false): { id: string; part: 'line' | number } | undefined => {
     const view = surface.view();
     if (!view || !pr || !data || hiddenAll()) return undefined;
-    const slop = touch ? 22 : 0;
     const sel = selected ? items.get(selected) : undefined;
     if (sel && visibleOn(sel, data.interval, pr)) {
       for (let j = 0; j < sel.anchors.length; j++) {
         const a = sel.anchors[j]!;
         if (!Number.isFinite(a.x)) continue;
         const ay = view.yOf(a.price);
-        if (ay !== undefined && Math.hypot(view.xOf(a.x) - x, ay - y) <= HANDLE_PX + slop) return { id: sel.drawing.id, part: j };
+        if (ay !== undefined && Math.hypot(view.xOf(a.x) - x, ay - y) <= (touch ? TOUCH_HANDLE_PX : HANDLE_PX)) return { id: sel.drawing.id, part: j };
       }
     }
     let best: { id: string; part: 'line' } | undefined;
-    let bestD = HIT_PX + slop / 2;
+    let bestD = touch ? TOUCH_HIT_PX : HIT_PX;
     for (let k = order.length - 1; k >= 0; k--) {
       const item = order[k]!;
       if (!visibleOn(item, data.interval, pr)) continue;
       // 文字、買賣點、量尺：點在框裡（上一格畫的位置）
       const shape = shapeHits.get(item.drawing.id);
       if (shape) {
-        if (shape.boxes.some((b) => inside(b, x, y, slop / 2))) return { id: item.drawing.id, part: 'line' };
+        if (shape.boxes.some((b) => inside(b, x, y, touch ? TOUCH_HIT_PX / 2 : 0))) return { id: item.drawing.id, part: 'line' };
         for (const line of shape.lines) {
           const d = distanceTo(line, x, y);
           if (d < bestD) { bestD = d; best = { id: item.drawing.id, part: 'line' }; }
@@ -454,8 +475,9 @@ export function createCore(env: CoreEnv): Core {
   };
 
   // ── 做一步（存、送伺服器、記上一步）────────────────────────────────
-  const commit = (changes: Step['changes']) => {
-    if (!instrument) return;
+  /** 回傳有沒有記下一步（一筆都沒做成就不記，手機的「復原」也不出現）。 */
+  const commit = (changes: Step['changes']): boolean => {
+    if (!instrument) return false;
     // 隱藏全部時新畫、貼上、釘住的：先把這一檔的線顯示出來（不然畫了看不到、還被選著；查核第 2 輪必修 1）
     if (changes.some((c) => !c.before)) showForEditing();
     const done: Step['changes'] = [];
@@ -468,6 +490,7 @@ export function createCore(env: CoreEnv): Core {
       }
     });
     pushStep(instrument, { changes: done });
+    return done.length > 0;
   };
 
   /** 上一步、下一步：每條線換成 target（undefined 是刪掉；刪掉的用救回）。 */
@@ -588,7 +611,7 @@ export function createCore(env: CoreEnv): Core {
     const view = surface.view();
     if (!g || !view || !place0 || !instrument || blocked()) return;
     if (!g.moved) {
-      if (Math.hypot(x - g.start.x, y - g.start.y) <= DRAG_PX) return;
+      if (Math.hypot(x - g.start.x, y - g.start.y) <= dragSlop(input)) return;
       g.moved = true;
     }
     x -= g.offset.x;
@@ -635,6 +658,15 @@ export function createCore(env: CoreEnv): Core {
     return splitSlot(place0.slots.slotOf(p.t)).index === splitSlot(a.x).index;
   };
 
+  /** 畫到一半的這幾點能不能存成一條線（放開時與「完成」共用；和前一點同一個位置、或畫面上太短的不算；同一點的檢查是保險，太短已經擋得掉）。 */
+  const drawable = (kind: ToolKind, pts: DrawingPoint[]): Drawing | undefined => {
+    const def = toolOf(kind)!;
+    if (pts.length !== def.points) return undefined;
+    const last = pts.at(-1)!;
+    if (pts.slice(0, -1).some((p) => p.t === last.t && p.p === last.p)) return undefined;
+    const d = newDrawing(kind, pts);
+    return d && !(def.points >= 2 && tooShort(d)) ? d : undefined;
+  };
   /** 線在畫面上兩端短於 MIN_DRAW_PX（照實際會擺的位置）：存了會一直看不到。 */
   const tooShort = (d: Drawing): boolean => {
     const view = surface.view();
@@ -681,12 +713,56 @@ export function createCore(env: CoreEnv): Core {
   };
 
   // ── 選取的浮動小工具列（bar.ts）與資訊列右側的提示（hint.ts）──────────────
-  const edit = (change: (d: Drawing) => Drawing) => {
+  const edit = (change: (d: Drawing) => Drawing): boolean => {
     const d = selected ? store.get(selected) : undefined;
-    if (!d) return;
+    if (!d) return false;
     const next = change(structuredClone(d) as Drawing);
-    if (!checkDrawing(next).ok) return;
-    commit([{ id: d.id, before: d, after: next }]);
+    if (!checkDrawing(next).ok) return false;
+    return commit([{ id: d.id, before: d, after: next }]);
+  };
+  // 觸控的按鈕（touch.ts）：iPad 的「取消」「完成」、手機的「隱藏／刪除」與「復原」
+  const touchUi = createTouchUi(surface.overlay, {
+    done: () => { finishTouch(); },
+    cancel: () => { escape(); },
+    hide: () => {
+      const d = selected ? store.get(selected) : undefined;
+      if (!d || !edit((x) => ({ ...x, hidden: true }))) return false;
+      select(undefined);
+      return true;
+    },
+    remove: () => removeSelected(),
+    undo: () => { undoRedo(false); },
+  });
+  const renderTouch = () => {
+    const d = phone() && selected ? store.get(selected) : undefined;
+    touchUi.render({
+      drawing: interactive() && tool !== undefined && input !== 'mouse',
+      phoneSelected: d && selectable() ? { locked: d.locked } : undefined,
+    });
+  };
+  /** 「完成」：放掉工具（連續畫也結束）。畫到一半的只有點下去的點才算（點數夠了就存，和放開時一樣的檢查）；
+   *  不拿游標當最後一點：手指放開的晃動、Pencil 懸空移去按「完成」的路上，都不是使用者要的終點（查核第 6 段第 2 輪必修 1）。 */
+  const finishTouch = () => {
+    const c = creating;
+    creating = undefined;
+    if (c) {
+      const def = toolOf(c.kind)!;
+      const d = c.points.length >= def.points ? drawable(c.kind, c.points.slice(0, def.points)) : undefined;
+      if (d) {
+        commit([{ id: d.id, before: undefined, after: d }]);
+        selected = d.id;
+      }
+    }
+    core.setTool(undefined);
+  };
+  /** Esc 與「取消」：先丟畫到一半的、再放掉工具、再取消選取。用掉了回 true。 */
+  const escape = (): boolean => {
+    if (drag) { endDrag(false); return true; }
+    if (creating) { creating = undefined; notify(); updateHint(); surface.requestDraw(); return true; }
+    if (ruler) { dismissRuler(); return true; }
+    if (tool) { core.setTool(undefined); return true; }
+    if (selected) { select(undefined); return true; }
+    return false;
   };
   const bar = createBar(surface.overlay, {
     edit,
@@ -771,8 +847,7 @@ export function createCore(env: CoreEnv): Core {
 
   const removeSelected = (): boolean => {
     const d = selected ? store.get(selected) : undefined;
-    if (!d || d.locked) return false;
-    commit([{ id: d.id, before: d, after: undefined }]);
+    if (!d || d.locked || !commit([{ id: d.id, before: d, after: undefined }])) return false;
     select(undefined);
     return true;
   };
@@ -907,20 +982,23 @@ export function createCore(env: CoreEnv): Core {
     dots.begin();
     const view = pr.view;
     const shapes: Item[] = [];
+    // 手機選取一條：其他線退成 60%（設計 6.3）
+    const dim = phone() && selected && items.has(selected) ? PHONE_DIM : 1;
     for (const item of order) {
       if (!visibleOn(item, data.interval, pr)) continue;
       const d = item.drawing;
       if (SHAPES.has(d.kind)) { shapes.push(item); continue; }
       const s = d.style;
       const color = colorOf(s.color);
+      const a = item.drawing.id === selected ? 1 : dim;
       const parts = screenOf(item);
-      for (const part of parts) batches.add(color, s.width, part.mid ? 'dash' : s.dash, part.ext || part.mid ? 0.5 : 1, part.line);
+      for (const part of parts) batches.add(color, s.width, part.mid ? 'dash' : s.dash, (part.ext || part.mid ? 0.5 : 1) * a, part.line);
       if (d.kind === 'channel' || d.kind === 'rect') { const poly = fillPolygon(fillParts(item, pr)); if (poly) fills.add(color, poly); }
       // 錨點的小方點（平常的樣子）：畫面外的跳過；縱座標用畫面的一次函數（不每個點問圖表）
-      for (const a of item.anchors) {
-        if (!(a.x >= pr.from && a.x <= pr.to)) continue;
-        const y = pr.ya + pr.yb * a.price;
-        if (y >= -4 && y <= view.height + 4) dots.add(color, view.xOf(a.x), y);
+      for (const an of item.anchors) {
+        if (!(an.x >= pr.from && an.x <= pr.to)) continue;
+        const y = pr.ya + pr.yb * an.price;
+        if (y >= -4 && y <= view.height + 4) dots.add(color, view.xOf(an.x), y);
       }
     }
     fills.flush(frame);
@@ -935,7 +1013,8 @@ export function createCore(env: CoreEnv): Core {
   };
 
   const drawTop = (frame: SurfaceFrame<CanvasRenderingContext2D>) => {
-    if (!pr || !data || !interactive()) return;
+    // 手機只畫選取中的那一條（點一下選取）；移上去、畫到一半只有電腦與 iPad
+    if (!pr || !data || !selectable()) return;
     const ctx = frame.context;
     const r = frame.pixelRatio.x;
     const ry = frame.pixelRatio.y;
@@ -1130,6 +1209,7 @@ export function createCore(env: CoreEnv): Core {
         hover = undefined;
         ruler = undefined;
         editor?.close();
+        touchUi.clearUndo(); // 復原是這一檔的上一步
         offDraft?.();
         offDraft = disabled() ? undefined : onDraft(next.instrument, (id) => { replaceOne(id); surface.requestDraw(); });
       }
@@ -1186,6 +1266,7 @@ export function createCore(env: CoreEnv): Core {
       if (!interactive()) return false;
       pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
       mods = { shift: p.shift, alt: p.alt };
+      if (input !== p.kind) { input = p.kind; notify(); }
       // 臨時的量尺：下一次點圖就消失（這一下照常給後面的）
       if (ruler && !creating) dismissRuler();
       // 打字中點了圖的別處：照打的存（和點圖外面 blur 一樣）
@@ -1207,6 +1288,7 @@ export function createCore(env: CoreEnv): Core {
         creating = { kind, points: [pt], cursor: pt, pressed: true, start: { x: p.x, y: p.y }, moved: false, second: false, quick: quickMeasure, instrument: instrument! };
         select(undefined);
         updateHint();
+        notify();
         surface.requestDraw();
         return true;
       }
@@ -1248,12 +1330,13 @@ export function createCore(env: CoreEnv): Core {
       mods = { shift: p.shift, alt: p.alt };
       if (drag) { dragTo(p.x, p.y, mods); surface.requestDraw(); return; }
       if (creating) {
-        if (Math.hypot(p.x - creating.start.x, p.y - creating.start.y) > DRAG_PX) creating.moved = true;
+        if (Math.hypot(p.x - creating.start.x, p.y - creating.start.y) > dragSlop(p.kind)) creating.moved = true;
         updateCursor(p.x, p.y, mods);
       }
     },
     pointerUp(p: SurfacePointer) {
-      pointer = { x: p.x, y: p.y, shift: p.shift, alt: p.alt };
+      // 手指與筆放開：不留游標，免得吸附的提示一直掛在上一下的位置（查核第 6 段建議 3；會懸空的筆，懸空移動時 hover 再設回來）
+      pointer = p.kind === 'mouse' ? { x: p.x, y: p.y, shift: p.shift, alt: p.alt } : undefined;
       if (drag) { dragTo(p.x, p.y, { shift: p.shift, alt: p.alt }); endDrag(true); return; }
       const c = creating;
       if (!c) return;
@@ -1266,8 +1349,10 @@ export function createCore(env: CoreEnv): Core {
         return;
       }
       if (!c.second && !c.moved) {
-        // 點一下：等下一下（Shift 拖一下就量的，沒拖就不量）
+        // 點一下：等下一下（Shift 拖一下就量的，沒拖就不量）。手指與筆點的那一下會晃（門檻 10 點內），放開的位置不算下一點：
+        // 游標放回這一點，之後筆懸空移過去、或下一下按下去才算（否則只點一下就按「完成」會存出一條很短的線；查核第 6 段必修 2）
         if (c.quick) creating = undefined;
+        else if (p.kind !== 'mouse') c.cursor = c.points[c.points.length - 1];
         updateHint();
         surface.requestDraw();
         return;
@@ -1275,14 +1360,12 @@ export function createCore(env: CoreEnv): Core {
       // 按住拖過去，或下一下放開：這一點就是這裡
       const last = c.points[c.points.length - 1]!;
       const end = c.cursor;
-      if (!end || (end.t === last.t && end.p === last.p)) { c.moved = false; c.second = false; surface.requestDraw(); return; }
-      if (c.points.length === 1) {
-        // 前兩點（底線、對角、量尺的兩端）在畫面上短於 MIN_DRAW_PX（存了會一直看不到；查核第 1 輪必修 7；照實際會擺的位置量）：不算，等下一下
-        const kind: ToolKind = c.kind === 'channel' ? 'trend' : c.kind;
-        const d = newDrawing(kind, [c.points[0]!, end], 'size-check');
-        if (!d || tooShort(d)) { c.moved = false; c.second = false; if (c.quick) creating = undefined; surface.requestDraw(); return; }
-      }
-      c.points = [...c.points, end];
+      // 前兩點（底線、對角、量尺的兩端）和起點同一點、或在畫面上短於 MIN_DRAW_PX（存了會一直看不到；照實際會擺的位置量）：不算，等下一下
+      const short = c.points.length === 1
+        ? !end || !drawable(c.kind === 'channel' ? 'trend' : c.kind === 'measure' ? 'measure' : c.kind, [last, end])
+        : !end || (end.t === last.t && end.p === last.p);
+      if (short) { c.moved = false; c.second = false; if (c.quick && c.points.length === 1) creating = undefined; surface.requestDraw(); return; }
+      c.points = [...c.points, end!];
       if (c.points.length >= def.points) { finishCreating(); return; }
       // 通道：還要第三點（游標跟著動，點一下定寬）
       c.moved = false;
@@ -1292,12 +1375,18 @@ export function createCore(env: CoreEnv): Core {
     },
     pointerCancel() {
       if (drag) endDrag(false);
-      if (creating?.pressed && creating.points.length === 1 && creating.moved) creating = undefined;
+      // 手指與筆：放上第二根手指（捏合）、瀏覽器收走，丟掉畫到一半的那一條，工具還在（設計 6.2）。
+      // 滑鼠（視窗失去焦點、放開沒送到）：只丟按住拖到一半的，點了第一下在等第二下的留著
+      if (creating && (input !== 'mouse' || (creating.pressed && creating.points.length === 1 && creating.moved))) {
+        creating = undefined;
+        notify();
+      }
       updateHint();
       surface.requestDraw();
     },
     tap(p: SurfacePointer): boolean {
-      if (!interactive() || tool || creating) return false;
+      if (!selectable() || tool || creating) return false;
+      if (input !== p.kind) { input = p.kind; notify(); }
       const hit = hitTest(p.x, p.y, p.kind !== 'mouse');
       // 點兩下文字註記：改字
       const now = performance.now();
@@ -1315,14 +1404,7 @@ export function createCore(env: CoreEnv): Core {
       }
       if (!interactive()) return false;
       const ctrl = k.ctrl || k.meta;
-      if (k.key === 'Escape') {
-        if (drag) { endDrag(false); return true; }
-        if (creating) { creating = undefined; updateHint(); surface.requestDraw(); return true; }
-        if (ruler) { dismissRuler(); return true; }
-        if (tool) { core.setTool(undefined); return true; }
-        if (selected) { select(undefined); return true; }
-        return false;
-      }
+      if (k.key === 'Escape') return escape();
       if ((k.key === 'Delete' || k.key === 'Backspace') && !ctrl) return selected ? (removeSelected(), true) : false;
       if (!ctrl || k.alt) return false;
       const key = k.key.toLowerCase();
@@ -1342,9 +1424,10 @@ export function createCore(env: CoreEnv): Core {
       mods = { ...mods, [k.key === 'Shift' ? 'shift' : 'alt']: false };
       if (creating && pointer) updateCursor(pointer.x, pointer.y, mods);
     },
-    setTool(kind, stick = false) {
+    setTool(kind, stick = false, via) {
       if (!interactive()) kind = undefined;
       if (kind) showForEditing();
+      if (via) input = via;
       tool = kind;
       sticky = kind !== undefined && stick;
       creating = undefined;
@@ -1392,7 +1475,7 @@ export function createCore(env: CoreEnv): Core {
     inspect() {
       const view = surface.view();
       return {
-        instrument, tool, selected, creating: creating !== undefined, timeLabels: axisLabels().time.map((l) => l.text),
+        instrument, tool, selected, creating: creating !== undefined, input, timeLabels: axisLabels().time.map((l) => l.text),
         items: order.map((item) => ({
           id: item.drawing.id,
           kind: item.drawing.kind,
@@ -1426,6 +1509,7 @@ export function createCore(env: CoreEnv): Core {
       themeWatch.disconnect();
       bar.dispose();
       hint.dispose();
+      touchUi.dispose();
     },
   };
 

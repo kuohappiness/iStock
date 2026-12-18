@@ -47,6 +47,12 @@ async function pickTool(page: Page, kind: string, key = 'k1', ready = true) {
   // 還原圖：等除權息清單到了才能畫
   if (ready) await page.waitForFunction((k) => { const r = window.D.layers[k]!.inspect(); return r.loaded && !/等除權息/.test(r.hint); }, key);
 }
+/** 工具列下半的按鈕：K 線那一格放不下時收在「⋯」裡，先展開（畫線第 6 段）。 */
+async function clickExtra(page: Page, sel: string, key = 'k1') {
+  const p = page.locator(`.surface-panel[data-key="${key}"]`);
+  if (await p.locator('.dr-more').isVisible()) await p.locator('.dr-more').click();
+  await p.locator(sel).click();
+}
 const click = async (page: Page, p: { x: number; y: number }) => { await page.mouse.move(p.x, p.y, { steps: 3 }); await page.mouse.click(p.x, p.y); };
 const press = async (page: Page, key: string) => { await holder(page).focus(); await page.keyboard.press(key); await nextFrame(page); };
 const barButton = (page: Page, act: string, key = 'k1') => panel(page, key).locator(`.dr-bar button[data-act="${act}"]`);
@@ -114,7 +120,7 @@ test('平行通道（三下）、矩形（兩下）、買賣點（點在 K 棒�
     await nextFrame(page);
     assert.deepEqual((await inspect(page)).items.filter((x) => x.kind === 'mark').map((x) => x.mark), ['sell 1', 'sell 2'], '改成賣點之後照時間重排序號');
     // 吸附關掉：點在 K 棒上半是賣、下半是買（不靠吸到最高、最低）
-    await panel(page).locator('.dr-snap').click();
+    await clickExtra(page, '.dr-snap');
     await page.waitForFunction(() => window.D.settings.get('snap') === false);
     await pickTool(page, 'mark');
     await click(page, await at(page, 70, 'high', 2));
@@ -253,24 +259,24 @@ test('浮動小工具列：改顏色、粗細、線型、延伸、只在某些�
     await pickTool(page, 'hline');
     await click(page, await at(page, 30, 'close', 0));
     await serverHas(page, 2);
-    await panel(page).locator('.dr-lock-all').click();
+    await clickExtra(page, '.dr-lock-all');
     await page.waitForFunction(() => window.D.server.lines().every((d) => d.locked));
-    await panel(page).locator('.dr-lock-all').click();
+    await clickExtra(page, '.dr-lock-all');
     await page.waitForFunction(() => window.D.server.lines().every((d) => !d.locked));
 
     // 隱藏全部：這一檔兩張圖都不畫、點不到；設定裡記著這一檔（線本身不改）
-    await panel(page).locator('.dr-hide-all').click();
+    await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const a = window.D.layers.k1!.inspect(); const b = window.D.layers.k2!.inspect(); return a.loaded && b.loaded && a.hideAll && b.hideAll; });
     assert.deepEqual(await page.evaluate(() => window.D.settings.get('hideAll')), ['SIM:9101']);
     assert.ok((await lines(page)).every((d) => !d.hidden), '線本身沒改');
     const mid = await at(page, 70, 'high');
     await page.mouse.click(mid.x, mid.y);
     assert.equal((await inspect(page)).selected, undefined, '隱藏全部時點不到線');
-    await panel(page).locator('.dr-hide-all').click();
+    await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const a = window.D.layers.k1!.inspect(); return a.loaded && !a.hideAll; });
 
     // 刪除全部：上一步全部回來
-    await panel(page).locator('.dr-delete-all').click();
+    await clickExtra(page, '.dr-delete-all');
     await serverHas(page, 0);
     assert.match((await inspect(page)).hint, /刪掉了/);
     // 按工具列不拿走焦點：直接按 Ctrl＋Z 就復原（不先點圖）
@@ -402,13 +408,13 @@ test('獨立查核第 1 輪：打字中點圖的別處照存、Shift 拖量不�
     await serverHas(page, 2);
 
     // 隱藏全部時選工具：先把線顯示出來
-    await panel(page).locator('.dr-hide-all').click();
+    await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll; });
     await pickTool(page, 'trend');
     assert.equal((await inspect(page)).hideAll, false, '選工具時隱藏全部關掉');
     assert.match((await inspect(page)).hint, /顯示出來/);
     // 先選好工具（連續畫）再隱藏全部、照樣畫：畫好之前先顯示出來
-    await panel(page).locator('.dr-hide-all').click();
+    await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll && r.tool === 'trend'; });
     const before = (await lines(page)).length;
     await click(page, await at(page, 60, 'high'));
@@ -417,7 +423,7 @@ test('獨立查核第 1 輪：打字中點圖的別處照存、Shift 拖量不�
     assert.equal((await inspect(page)).hideAll, false, '畫了一條：隱藏全部關掉');
     // 選著一條時打開隱藏全部：取消選取，Delete 刪不到看不到的線
     assert.ok((await inspect(page)).selected);
-    await panel(page).locator('.dr-hide-all').click();
+    await clickExtra(page, '.dr-hide-all');
     await page.waitForFunction(() => { const r = window.D.layers.k1!.inspect(); return r.loaded && r.hideAll && r.selected === undefined; });
     await page.keyboard.press('Delete');
     await nextFrame(page);
