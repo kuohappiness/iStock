@@ -454,7 +454,8 @@ test('K 線往左拖（看更新的）拖到最新一根就停住，右邊不留
     await holder.scrollIntoViewIfNeeded();
     const box = (await holder.boundingBox())!;
     const y = box.y + box.height * 0.4;
-    const [startX, endX] = to === 'newer' ? [0.7, 0.1] : [0.1, 0.7];
+    // 往右拖從 25% 起：左緣是畫線的工具列（畫線第 5 段加到八種工具，按在工具列上不拖圖）
+    const [startX, endX] = to === 'newer' ? [0.7, 0.1] : [0.25, 0.85];
     for (let i = 0; i < 3; i++) {
       await page.mouse.move(box.x + box.width * startX, y);
       await page.mouse.down();
