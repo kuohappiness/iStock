@@ -2,7 +2,8 @@
 // 結果與推播下一個工作才送（像網路），測試可以關掉連線、看送出去的指令。
 import type { DeletedDrawingsResponse, Drawing, DrawingChannel, DrawingChannelEvents, DrawingCommandMessage, DrawingResult, DrawingsResponse } from '@istock/sdk';
 
-export function fakeServer(initial: readonly Drawing[]) {
+/** limit：每檔最多幾條（伺服器是 500；測試給小的，看被拒絕時的提示）。 */
+export function fakeServer(initial: readonly Drawing[], limit = 500) {
   const lines = new Map<string, Drawing>();
   const deleted = new Map<string, Drawing>();
   let revision = 0;
@@ -21,6 +22,7 @@ export function fakeServer(initial: readonly Drawing[]) {
     let result: DrawingResult;
     if (c.op === 'create') {
       if (before || deleted.has(id)) return { ok: false, code: 'drawingExists' };
+      if ([...lines.values()].filter((d) => d.instrument === c.drawing.instrument).length >= limit) return { ok: false, code: 'tooManyDrawings' };
       revision++;
       const d = { ...c.drawing, revision: 1 };
       lines.set(id, d);

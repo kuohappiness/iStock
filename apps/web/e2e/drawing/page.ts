@@ -30,6 +30,8 @@ export interface DrawingPageConfig {
   actionsFail?: { instruments: InstrumentId[]; times?: number };
   /** 除權息清單拿不到時隔多久再拿（毫秒；程式是 30 秒）。 */
   actionsRetryMs?: number;
+  /** 假伺服器每檔最多幾條（看被拒絕時的提示；沒給是 500）。 */
+  lineLimit?: number;
 }
 
 const config: DrawingPageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1)) || '{"layout":"desktop","panels":[]}') as DrawingPageConfig;
@@ -104,7 +106,7 @@ const quoteOf = (id: InstrumentId): Quote => {
   };
 };
 const noop = () => {};
-const server = fakeServer(config.lines ?? []);
+const server = fakeServer(config.lines ?? [], config.lineLimit);
 let actionsAsked = 0;
 const failed: Record<string, number> = {};
 const data: DeviceData = {
@@ -138,8 +140,23 @@ const data: DeviceData = {
 };
 const memorySettings = (): SettingsAccess => {
   const values = new Map<string, unknown>();
-  return { get: (name) => values.get(name), set: (name, value) => { values.set(name, value); }, onChange: () => noop };
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    get: (name) => values.get(name),
+    set: (name, value) => {
+      if (value === undefined) values.delete(name); else values.set(name, structuredClone(value));
+      for (const fn of [...(listeners.get(name) ?? [])]) fn();
+    },
+    onChange: (name, fn) => {
+      let set = listeners.get(name);
+      if (!set) { set = new Set(); listeners.set(name, set); }
+      set.add(fn);
+      return () => { set.delete(fn); };
+    },
+  };
 };
+/** 畫線模組的跟著人走的設定（吸附、隱藏全部）：同一個 App 的每張圖共用一份（和主程式一樣）。 */
+const drawingSettings = memorySettings();
 const watchlist = { groups: () => [], autoGroups: () => [], onChange: () => noop } as unknown as WatchlistAccess;
 const alerts = { list: () => [], events: () => [], onChange: () => noop, state: () => 'ready', tradingDay: () => undefined, openEditor: noop, snapshotMode: () => new Set() } as unknown as AlertAccess;
 
@@ -162,7 +179,7 @@ for (const p of config.panels) {
     layers: (surface): LayerHost => {
       surfaces[p.key] = surface as ChartSurface<HTMLElement, CanvasRenderingContext2D>;
       if (config.noLayer) return { dispose: noop };
-      const layer = createDrawingLayer({ surface: surfaces[p.key]!, data, settings: memorySettings(), layout: config.layout, key: p.key });
+      const layer = createDrawingLayer({ surface: surfaces[p.key]!, data, settings: drawingSettings, layout: config.layout, key: p.key });
       layers[p.key] = layer;
       return layer;
     },
@@ -263,11 +280,11 @@ function stopFrames() {
   return recording.gaps.slice(1);
 }
 
-/** 線的第 1 色（主題的樣式變數）在一個點附近 r 個實際的點以內有幾個點（讀畫布；看線有沒有畫在那裡）。 */
-const lineInk = (key: string, xMedia: number, yMedia: number, r = 3, which: 'pane' | 'paneTop' = 'pane') => {
+/** 線的顏色（主題的樣式變數，預設第 1 色）在一個點附近 r 個實際的點以內有幾個點（讀畫布；看線有沒有畫在那裡）。 */
+const lineInk = (key: string, xMedia: number, yMedia: number, r = 3, which: 'pane' | 'paneTop' = 'pane', cssVar = '--draw-1') => {
   const css = getComputedStyle(holderOf(key));
   const probe = document.createElement('canvas').getContext('2d')!;
-  probe.fillStyle = css.getPropertyValue('--draw-c1').trim() || css.getPropertyValue('--accent').trim();
+  probe.fillStyle = css.getPropertyValue(cssVar).trim() || css.getPropertyValue('--accent').trim();
   const hex = String(probe.fillStyle);
   const want = [1, 3, 5].map((k) => Number.parseInt(hex.slice(k, k + 2), 16));
   let n = 0;
@@ -298,6 +315,7 @@ declare global {
       pending?: Promise<unknown>; days: string[]; actionsAsked(): number;
       setInstrument(key: string, id: InstrumentId): void; dispose(key: string): void;
       chunks(): string[];
+      settings: SettingsAccess;
     };
   }
 }
@@ -307,4 +325,5 @@ window.D = {
   setInstrument: (key, id) => { built.find((b) => b.key === key)?.setInstrument(id); },
   dispose: (key) => { built.find((b) => b.key === key)?.dispose(); },
   chunks: () => performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname),
+  settings: drawingSettings,
 };

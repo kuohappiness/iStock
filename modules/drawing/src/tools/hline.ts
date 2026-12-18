@@ -7,5 +7,6 @@ export const hline: ToolDef = {
   key: 'H',
   icon: 'M1 8 H15 M7 7 h2 v2 h-2 z',
   points: 1,
-  style: { color: 'c1', width: 1, dash: 'solid' },
+  steps: ['點一下放下水平線'],
+  style: { color: 'c4', width: 1, dash: 'dash' },
 };

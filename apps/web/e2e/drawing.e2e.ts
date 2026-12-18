@@ -127,9 +127,9 @@ test('畫趨勢線（點兩下、按住拖過去）、射線、水平線（點�
     assert.equal(hl.points.length, 1);
     assert.ok(hl.points[0]!.t !== undefined, '水平線預設跟著 K 棒（有時間錨點）');
     // 改成固定價格（選取列的按鈕），再改回來
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '固定價格' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="fixed"]').click();
     await page.waitForFunction(() => window.D.server.lines().at(-1)?.points[0]?.t === undefined);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '跟著 K 棒' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="fixed"]').click();
     await page.waitForFunction(() => window.D.server.lines().at(-1)?.points[0]?.t !== undefined);
     assert.deepEqual(errors, []);
   } finally { await close(); }
@@ -270,9 +270,9 @@ test('DR-4-5 上一步／下一步、複製貼上、刪除；鎖定的線拖不�
     await serverHas(page, 1);
     await page.mouse.click(mid.x, mid.y);
     assert.equal((await inspect(page)).selected, d.id);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '鎖定' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="lock"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.locked === true);
-    assert.equal(await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '刪除' }).isDisabled(), true, '鎖定的刪除鈕不能按');
+    assert.equal(await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="delete"]').isDisabled(), true, '鎖定的刪除鈕不能按');
     const lockedPoints = (await lines(page))[0]!.points;
     // 拖不動（拖的是圖）
     await page.mouse.move(mid.x, mid.y);
@@ -293,9 +293,9 @@ test('DR-4-5 上一步／下一步、複製貼上、刪除；鎖定的線拖不�
     await nextFrame(page);
     assert.equal((await lines(page)).length, 1, 'Delete 刪不掉鎖定的線');
     // 解鎖、隱藏、顯示
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '解鎖' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="lock"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.locked === false);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '隱藏' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="hide"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === true);
     assert.equal((await inspect(page)).items[0]!.visible, false, '藏起來的不畫');
     const unhide = tools(page).locator('.dr-unhide');
@@ -307,7 +307,7 @@ test('DR-4-5 上一步／下一步、複製貼上、刪除；鎖定的線拖不�
     await page.mouse.click(box.x + 1, box.y + 1);
     const now = (await inspect(page)).items[0]!.anchors as { x: number; y: number }[];
     await page.mouse.click(box.x + (now[0]!.x + now[1]!.x) / 2, box.y + (now[0]!.y + now[1]!.y) / 2);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '刪除' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="delete"]').click();
     await serverHas(page, 0);
     await press(page, 'Control+z');
     await serverHas(page, 1);
@@ -539,11 +539,11 @@ test('查核第 1 輪：還原圖上除息前的水平線改固定價格、再�
     await serverHas(page, 1);
     const y0 = (await inspect(page)).items[0]!.anchors[0]!.y;
     const priceY = (p: number) => page.evaluate((pp) => window.D.surfaces.k1!.view()!.yOf(pp)!, p);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '固定價格' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="fixed"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.points[0]?.t === undefined);
     const fixed = (await lines(page))[0]!.points[0]!.p;
     assert.ok(Math.abs((await priceY(fixed / 100)) - y0) < 1, `固定價格在原本的位置（${fixed}）`);
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '跟著 K 棒' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="fixed"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.points[0]?.t !== undefined);
     // 跟著 K 棒（時間在最後一根）：線還在原本的位置
     await nextFrame(page);
@@ -596,7 +596,7 @@ test('查核第 1 輪：上一步把選取中的線藏起來就取消選取；�
     const d = await drawTrend(page, 95, 110);
     const box = await page.evaluate(() => window.D.paneBox('k1'));
     // 藏起來、顯示、選取、上一步（又藏起來）：不再選著
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '隱藏' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="hide"]').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === true);
     await tools(page).locator('.dr-unhide').click();
     await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
@@ -684,7 +684,7 @@ test('查核第 1 輪沒測到的：Alt＋T 選工具、吸其他線的端點、
     const diag = (await inspect(page)).items.at(-1)!.anchors as { x: number; y: number }[];
     assert.ok(Math.abs(Math.abs(diag[1]!.x - diag[0]!.x) - Math.abs(diag[1]!.y - diag[0]!.y)) < 1.5, `45 度：${JSON.stringify(diag)}`);
     // 鎖定之後複製貼上：貼出來的不鎖定
-    await page.locator('.surface-panel[data-key="k1"] .dr-bar button', { hasText: '鎖定' }).click();
+    await page.locator('.surface-panel[data-key="k1"] .dr-bar button[data-act="lock"]').click();
     await page.waitForFunction(() => window.D.server.lines().some((x) => x.locked));
     await press(page, 'Control+c');
     await press(page, 'Control+v');
