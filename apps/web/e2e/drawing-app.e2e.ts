@@ -208,6 +208,15 @@ test('DR-6-2、DR-6-3 手機的個股頁有線：左右滑換股、長按十字�
       await a.page.waitForTimeout(250);
     }
     assert.equal(await deskBar.isVisible(), true, '復原後電腦那一台的線回來了');
+    // 量同步（畫線第 7 段）：電腦那一台記了「別台改的線推到這台」、手機記了送出到回覆；效能紀錄頁列出來，只有數字
+    const synced = async (page: Page) => JSON.parse(await page.evaluate(() => localStorage.getItem('istock.perf.module.drawing') ?? 'null')) as { rows: { ms: number[] }[] };
+    assert.ok((await synced(a.page)).rows[0]!.ms.length >= 1, '電腦：別台改的線推來的時間記了');
+    assert.ok((await synced(page)).rows[1]!.ms.length >= 1, '手機：送出到回覆的時間記了');
+    await a.page.evaluate(() => { location.hash = '#/perf'; });
+    const table = a.page.locator('[data-testid="perf-module"][data-module="istock.perf.module.drawing"]');
+    await table.waitFor({ timeout: 5_000 });
+    assert.match(await table.innerText(), /別台改的線推到這台/);
+    assert.doesNotMatch(await table.innerText(), /SIM/, '只有數字，沒有代號（模擬行情的時鐘不是真的時間，推到這台的毫秒數在這裡沒意義）');
     for (const errors of [a.errors, p.errors]) assert.deepEqual(errors.filter((e) => !/WebSocket|net::ERR/.test(e)), []);
   } finally { await cdp.detach(); }
 });

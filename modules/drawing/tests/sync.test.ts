@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Drawing, DrawingChannel, DrawingChannelEvents, DrawingCommandMessage, DrawingsResponse } from '@istock/sdk';
 import { sharedStore } from '../src/sync.ts';
+import { syncPerf } from '../src/perf.ts';
 import type { DrawingDatabase } from '../src/store/idb.ts';
 import type { SavedDrawings } from '../src/store/store.ts';
 
@@ -185,4 +186,41 @@ test('整份一直拿不到：每次隔的時間加倍，到上限就不再加',
   b.close();
   // 0、100、300、500、700 毫秒（隔 100、200、200、200，下一次 900）
   assert.equal(capped.fetches, 5, `上限：${capped.fetches}`);
+});
+
+test('量同步（第 7 段）：別台改的線推來時記「伺服器的時鐘 − 存好的時間」，自己剛改的那條推回來不算；自己送的指令記到回覆的來回', async () => {
+  syncPerf.received.length = 0;
+  syncPerf.acked.length = 0;
+  const c = channel();
+  c.open = true;
+  let serverNow = T0 + 1_000_000;
+  const { store, close } = await sharedStore(asChannel(c), { locks: undefined, serverNow: () => serverNow });
+  await settle();
+  // 別台改的：伺服器 T0 存好，這台在伺服器時鐘 T0 + 0.25 秒收到
+  serverNow = T0 + 250_000;
+  for (const l of c.listeners) l.change({ revision: 1, drawings: [{ ...line('other-001'), revision: 1, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250]);
+  // 自己畫的：送出去、回覆、推回來
+  store.create(line('mine-0001'));
+  const sent = c.sent.at(-1)!;
+  await settle(20);
+  for (const l of c.listeners) l.result(sent.opId, { ok: true, id: 'mine-0001', revision: 2, lineRevision: 1, deleted: false, drawing: { ...line('mine-0001'), revision: 1 } });
+  for (const l of c.listeners) l.change({ revision: 2, drawings: [{ ...line('mine-0001'), revision: 1, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250], '自己剛改的不算別台的');
+  assert.equal(syncPerf.acked.length, 1);
+  assert.ok(syncPerf.acked[0]! >= 15, `來回 ${syncPerf.acked[0]} 毫秒`);
+  // 同一個回覆再來一次（重連重送）：不重複記
+  for (const l of c.listeners) l.result(sent.opId, { ok: true, id: 'mine-0001', revision: 2, lineRevision: 1, deleted: false });
+  assert.equal(syncPerf.acked.length, 1);
+  // 被拒絕的（不會推回來）：之後別台改同一條，照樣算別台的
+  store.create(line('rejected1'));
+  for (const l of c.listeners) l.result(c.sent.at(-1)!.opId, { ok: false, code: 'tooManyDrawings' });
+  for (const l of c.listeners) l.change({ revision: 3, drawings: [{ ...line('rejected1'), revision: 1, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250, 250], '被拒絕的那條，別台改的照算');
+  // 自己刪的（推回來的是刪除，沒有線）：之後別台救回，照樣算別台的
+  store.remove('mine-0001');
+  for (const l of c.listeners) l.change({ revision: 4, drawings: [], deleted: [{ id: 'mine-0001', instrument: 'SIM:9101', revision: 2 }] });
+  for (const l of c.listeners) l.change({ revision: 5, drawings: [{ ...line('mine-0001'), revision: 3, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250, 250, 250], '自己刪的那條，別台救回照算');
+  close();
 });

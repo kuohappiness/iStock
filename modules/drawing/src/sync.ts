@@ -6,11 +6,12 @@
 //   拿不到鎖的分頁先只放記憶體；等到鎖（另一頁關了），把那一頁存的接過來（store.adopt：排隊的指令、較新的線），再存、再送。
 //   瀏覽器沒有 Web Locks 時照一個分頁做（舊的 Safari；兩頁同時離線畫線，後存的蓋掉先存的）。
 // - 線的內容、在哪幾檔畫了線不寫 console；錯誤只記種類。
-import type { DrawingChannel } from '@istock/sdk';
+import type { DrawingChange, DrawingChannel, DrawingResult } from '@istock/sdk';
 import { openDrawingDatabase } from './store/idb.ts';
 import type { DrawingDatabase } from './store/idb.ts';
 import { DrawingStore } from './store/store.ts';
-import type { DrawingPersistence, SavedDrawings } from './store/store.ts';
+import type { DrawingPersistence, DrawingTransport, SavedDrawings } from './store/store.ts';
+import { syncPerf } from './perf.ts';
 
 const REFRESH_FIRST_MS = 5000;
 const REFRESH_MAX_MS = 60_000;
@@ -25,6 +26,8 @@ export interface SyncOptions {
   refreshMaxMs?: number;
   /** 伺服器出錯之後隔多久重送（毫秒，給 store）。 */
   retryMs?: number;
+  /** 伺服器的時鐘（epoch 微秒，DeviceData.now()）：記別台改的線多久推到這台（perf.ts 的 syncPerf）。沒給就不記。 */
+  serverNow?: () => number;
 }
 
 export interface SharedStore {
@@ -65,7 +68,44 @@ async function openShared(channel: DrawingChannel, options: SyncOptions): Promis
     load: () => (owned ? db.load() : Promise.resolve(undefined)),
     save: (state: SavedDrawings) => (owned ? db.save(state) : Promise.resolve()),
   };
-  const store = await DrawingStore.open({ transport: channel, persistence: gate, ...(options.retryMs === undefined ? {} : { retryMs: options.retryMs }) });
+  // 量同步（畫線第 7 段）：送出的時間記著，回覆來了算來回；自己剛改的那幾條推回來時不算「別台改的」
+  const sentAt = new Map<string, number>();
+  /** 自己送出、推回來之前的線（編號 → 指令編號）：推回來那一次不算別台改的；被拒絕（不會推回來）時拿掉。 */
+  const mine = new Map<string, string>();
+  const transport: DrawingTransport = {
+    send: (message) => {
+      const ok = channel.send(message);
+      if (ok) {
+        const now = performance.now();
+        if (sentAt.size > 500) sentAt.clear();
+        if (mine.size > 500) mine.clear();
+        sentAt.set(message.opId, now);
+        const c = message.command;
+        mine.set(c.op === 'create' || c.op === 'update' ? c.drawing.id : c.id, message.opId);
+      }
+      return ok;
+    },
+    fetchAll: () => channel.fetchAll(),
+    fetchDeleted: () => channel.fetchDeleted(),
+  };
+  const onResult = (opId: string | null, result: DrawingResult) => {
+    if (!result?.ok) for (const [id, op] of mine) if (op === opId) mine.delete(id);
+    const t = opId === null ? undefined : sentAt.get(opId);
+    if (t === undefined) return;
+    sentAt.delete(opId!);
+    syncPerf.add('acked', performance.now() - t);
+  };
+  const onChange = (change: DrawingChange) => {
+    for (const x of Array.isArray(change?.deleted) ? change.deleted : []) mine.delete(x?.id);
+    if (!options.serverNow || !Array.isArray(change?.drawings)) return;
+    const now = options.serverNow();
+    for (const d of change.drawings) {
+      if (typeof d?.updatedAt !== 'number') continue;
+      if (mine.delete(d.id)) continue;
+      syncPerf.add('received', (now - d.updatedAt) / 1000);
+    }
+  };
+  const store = await DrawingStore.open({ transport, persistence: gate, ...(options.retryMs === undefined ? {} : { retryMs: options.retryMs }) });
   if (db && locks && !owned) {
     void locks.request(lockName(channel.storageName!), () => {
       owned = true;
@@ -102,8 +142,8 @@ async function openShared(channel: DrawingChannel, options: SyncOptions): Promis
   const off = channel.listen({
     open: connect,
     close: () => { generation++; stopRefresh(); store.disconnected(); },
-    result: (opId, result) => store.result(opId, result),
-    change: (change) => store.applyChange(change),
+    result: (opId, result) => { onResult(opId, result); store.result(opId, result); },
+    change: (change) => { try { onChange(change); } catch { /* 量不到就算了，不擋變動 */ } store.applyChange(change); },
   });
   if (channel.open) connect();
   return { store, close: () => { off(); generation++; stopRefresh(); db?.close(); } };
