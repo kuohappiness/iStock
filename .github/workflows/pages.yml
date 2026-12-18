@@ -1,11 +1,18 @@
 name: Pages
 # 專案總覽（docs/decisions/D-006.md）：每次合併到 main，從 docs/feature-map.md 產生網頁、發佈到 GitHub Pages。
+# 另外台北早上 8 點到半夜每 30 分鐘重建一次（docs/plans/ai-collab.md〈4. 開場〉）：「進行中的 PR 與待辦」不必等合併就更新。
+# 那一節和開場摘要（tools/in-flight.mjs）用同一組收集函式；網頁是公開的，PR 只列 repo 擁有者開的編號、標題、分支，不放說明。
 # 網頁是公開的，內容只來自 repo 裡已經公開、過了提交前檢查的文件；不放任何 secret。
 # 用到的 action 都固定到 commit 的雜湊（後面註明版本）：標籤可以被改指到別的 commit，雜湊不行（D-004 第 8 點）。
 # 不在 PR 的分支上跑：分支上的檢查由 check.yml 的 check 真的產生一次網頁，再加測試。
 on:
   push:
     branches: [main]
+  # GitHub 的排程用 UTC：台北 = UTC+8。00:00～15:30 UTC 每 30 分鐘＝台北 08:00～23:30，再加 16:00 UTC＝台北半夜 0 點。
+  # 排程只在 main 上跑；GitHub 忙的時候會晚幾分鐘，偶爾漏一次。
+  schedule:
+    - cron: '*/30 0-15 * * *'
+    - cron: '0 16 * * *'
 
 # 預設什麼權限都不給，每個 job 自己要：產生網頁的只讀 repo，發佈的只能寫 Pages、不碰 repo 的程式。
 permissions: {}
@@ -19,15 +26,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # pull-requests: read 給 --live 讀開著的 PR 列表；只讀，不能改 PR 也不能改 repo。
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # 完整的歷史：算開著的 PR 和 main 的共同起點（新增了哪些決定編號）要用到；淺的 clone 會讓編號那行寫「查不完整」。
+          fetch-depth: 0
       # 和 check.yml 同一支工具：用 tools/toolchain.json 寫死的 SHA-256 核對再裝 Node 26。
       - run: node tools/toolchain.mjs install node >> "$GITHUB_PATH"
-      - run: node tools/project-dashboard/build.mjs --out _site --icon assets/icons/favicon.svg
+      # --live：gh 讀開著的 PR（執行機內建 gh，用這個 job 只讀的權杖），git 抓 PR 的內容（公開的 repo，不用帳號）。
+      # 查不到時網頁照樣產生，那一節寫「這次沒查到」。
+      - run: node tools/project-dashboard/build.mjs --out _site --icon assets/icons/favicon.svg --live
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { featureValue, inline, main, parseFeatureMap, progressOf, renderPage } from '../tools/project-dashboard/build.mjs';
+import { featureValue, inline, liveFrom, main, parseFeatureMap, progressOf, renderLive, renderPage } from '../tools/project-dashboard/build.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 
@@ -269,22 +269,22 @@ test('「正在做的工作」讀入口的狀態行，連結換成從功能地�
   }
 });
 
-test('Pages 的 workflow：只在 main 的 push 跑、權限剛好、有環境、action 固定到雜湊、每個 job 有時限', () => {
+test('Pages 的 workflow：只在 main 的 push 與台北白天到半夜的排程跑、權限剛好、有環境、action 固定到雜湊、每個 job 有時限', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'pages.yml'), 'utf8');
   const code = workflow.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
-  // 觸發條件整段比對：只有 push 到 main（空行也算進來，空一行再加的觸發條件一樣擋）。
+  // 觸發條件整段比對：push 到 main，加上台北 08:00～24:00 每 30 分鐘的排程（空行也算進來，空一行再加的觸發條件一樣擋）。
   const on = code.slice(code.indexOf('\non:\n') + 1, code.indexOf('\npermissions:')).replace(/\n+$/, '').replace(/\n\s*\n/g, '\n');
-  assert.equal(on, 'on:\n  push:\n    branches: [main]');
+  assert.equal(on, "on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '*/30 0-15 * * *'\n    - cron: '0 16 * * *'");
   assert.deepEqual(code.match(/^[\w-]+(?=:)/gm), ['name', 'on', 'permissions', 'concurrency', 'jobs']);
-  assert.doesNotMatch(code, /pull_request|workflow_dispatch|workflow_run|workflow_call|schedule|repository_dispatch|issue|release/);
-  // 權限：workflow 層什麼都不給；build 只讀；deploy 只寫 Pages。整份只有這三處 permissions。
+  assert.doesNotMatch(code, /pull_request_target|pull_request:|workflow_dispatch|workflow_run|workflow_call|repository_dispatch|issue|release/);
+  // 權限：workflow 層什麼都不給；build 只讀（repo 的內容與 PR 列表）；deploy 只寫 Pages。整份只有這三處 permissions。
   assert.equal(code.match(/permissions:/g).length, 3);
   assert.match(code, /^permissions: \{\}$/m);
   assert.match(code, /^concurrency:\n {2}group: pages\n {2}cancel-in-progress: false\n/m);
   const jobs = Object.fromEntries(code.slice(code.indexOf('\njobs:\n') + 7).split(/^ {2}(?=[\w-]+:$)/m).filter(Boolean).map((block) => [block.slice(0, block.indexOf(':')), block]));
   assert.deepEqual(Object.keys(jobs), ['build', 'deploy']);
   for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
-  assert.match(jobs.build, /^ {4}permissions:\n {6}contents: read\n {4}steps:/m);
+  assert.match(jobs.build, /^ {4}permissions:\n {6}contents: read\n {6}pull-requests: read\n {4}steps:/m);
   assert.match(jobs.deploy, /^ {4}permissions:\n {6}pages: write\n {6}id-token: write\n {4}environment:\n {6}name: github-pages\n/m);
   assert.match(jobs.deploy, /^ {4}needs: build$/m);
   assert.doesNotMatch(jobs.deploy, /checkout|run:/, '發佈的 job 不拿 repo 的程式來跑');
@@ -293,8 +293,10 @@ test('Pages 的 workflow：只在 main 的 push 跑、權限剛好、有環境�
   assert.deepEqual(uses.map((u) => u.replace(/@.*/, '')), ['actions/checkout', 'actions/upload-pages-artifact', 'actions/deploy-pages']);
   for (const u of uses) assert.match(u, /@[0-9a-f]{40}$/, u);
   assert.match(jobs.build, /persist-credentials: false/);
-  // 表達式只准 deploy 的網址那一個：run 裡用 ${{ github.event… }} 是腳本注入的寫法。
-  assert.deepEqual(code.match(/\$\{\{[^}]*\}\}/g), ['${{ steps.deployment.outputs.page_url }}']);
+  // 表達式只准兩個：build 給 gh 的只讀權杖（放在 env，不進 run 的文字）、deploy 的網址；run 裡用 ${{ github.event… }} 是腳本注入的寫法。
+  assert.deepEqual(code.match(/\$\{\{[^}]*\}\}/g), ['${{ github.token }}', '${{ steps.deployment.outputs.page_url }}']);
+  assert.match(jobs.build, /run: node tools\/project-dashboard\/build\.mjs [^\n]*--live\n {8}env:\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n/);
+  assert.match(jobs.build, /fetch-depth: 0/, '算決定編號要完整的歷史');
   assert.doesNotMatch(code, /continue-on-error|secrets\.|if:/);
 });
 
@@ -369,4 +371,55 @@ test('已完成的收進「已完成 N 項」、點了才展開；沒完成的�
   // 篩選「已完成」時展開，其他狀態時整串藏起來。
   assert.match(html, /list\.open = want === 'done';/);
   assert.match(html, /list\.classList\.toggle\('hidden', want !== 'all' && want !== 'done'\);/);
+});
+
+// 「進行中的 PR 與待辦」（docs/plans/ai-collab.md〈4. 開場〉）：和開場摘要同一組收集函式；網頁是公開的，PR 只列擁有者開的編號、標題、分支。
+const FOUND = {
+  slug: 'o/r', owner: 'o', complete: true, decision: { ok: true, text: '決定編號：main 最新是 D-015，下一個可以用 D-016。' },
+  prs: [
+    { number: 12, title: '<script>alert(1)</script>改畫面', branch: 'claude/x"y', draft: true, mine: true, body: '交接單的內文：不該上網頁' },
+    { number: 13, title: '外人的標題', branch: 'evil', draft: false, mine: false, body: '外人的說明' },
+  ],
+};
+const DUE = [{ line: 104, summary: '補做：<b>某件事</b>', reason: '到期' }, { line: 117, summary: '補測：另一件', reason: '日期 2026-12-01 到了' }];
+
+test('進行中的 PR：只留擁有者開的編號、標題、分支、草稿；別人的只算個數；說明不帶', () => {
+  const live = liveFrom(FOUND, DUE);
+  assert.deepEqual(live.prs, [{ number: 12, title: '<script>alert(1)</script>改畫面', branch: 'claude/x"y', draft: true }]);
+  assert.equal(live.others, 1);
+  assert.doesNotMatch(JSON.stringify(live), /交接單的內文|外人/);
+  assert.deepEqual(liveFrom({ error: '查不到' }, DUE), { error: true, prs: [], others: 0, due: DUE, decision: '' });
+});
+
+test('進行中的 PR：文字一律跳脫，PR 與 backlog 的連結從 --repo-url 推；沒給網址只放文字', () => {
+  const html = renderLive(liveFrom(FOUND, DUE), { repoUrl: 'https://github.com/o/r/blob/main', builtAt: '2026-12-18T14:00:00Z' });
+  assert.doesNotMatch(html, /<script>|<b>|外人/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;改畫面 <span class="chip todo">草稿<\/span>/);
+  assert.match(html, /<code>claude\/x&quot;y<\/code>/);
+  assert.match(html, /<a href="https:\/\/github\.com\/o\/r\/pull\/12">#12<\/a>/);
+  assert.match(html, /<a href="https:\/\/github\.com\/o\/r\/blob\/main\/docs\/backlog\.md\?plain=1#L104">第 104 行<\/a>：補做：&lt;b&gt;某件事&lt;\/b&gt;<\/li>/);
+  assert.match(html, /第 117 行<\/a>：補測：另一件（日期 2026-12-01 到了）/);
+  assert.match(html, /另有 1 個別人開的 PR 沒列/);
+  assert.match(html, /決定編號：main 最新是 D-015，下一個可以用 D-016。/);
+  assert.match(html, /這一版是 2026-12-18 22:00（台北）/);
+  const plain = renderLive(liveFrom(FOUND, DUE));
+  assert.doesNotMatch(plain, /<a /);
+  assert.match(plain, />#12</);
+});
+
+test('進行中的 PR：查不到時只說這次沒查到；沒有 PR、沒有到期的各說一句；沒加 --live 就沒有這一節', async () => {
+  assert.match(renderLive(liveFrom({ error: 'gh 不能用' }, [])), /這次沒查到開著的 PR/);
+  assert.doesNotMatch(renderLive(liveFrom({ error: 'gh 不能用' }, [])), /gh 不能用/);
+  const empty = renderLive(liveFrom({ ...FOUND, prs: [] }, []));
+  assert.match(empty, /沒有開著的 PR/);
+  assert.match(empty, /沒有到期的技術債/);
+  const root = mkdtempSync(join(tmpdir(), 'dashboard-live-'));
+  try {
+    mkdirSync(join(root, 'docs'));
+    writeFileSync(join(root, 'docs', 'feature-map.md'), SAMPLE);
+    assert.equal(await main(['--out', 'site'], root, { GITHUB_SERVER_URL: '', GITHUB_REPOSITORY: '' }), 0);
+    assert.doesNotMatch(readFileSync(join(root, 'site', 'index.html'), 'utf8'), /進行中的 PR 與待辦/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

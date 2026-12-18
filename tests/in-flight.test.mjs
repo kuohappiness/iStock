@@ -2,11 +2,13 @@
 // 要連 GitHub 的部分（gh、git fetch）不在這裡測，這裡測從資料變成文字的函式。
 // 執行：node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SAFE_BRANCH, decisionLine, newDecisions, nowRows, oneLine, parsePulls, prLines, renderNow, repoSlug, strayBranches, strayReport } from '../tools/in-flight.mjs';
+import { SAFE_BRANCH, collectPulls, decisionLine, newDecisions, nowRows, oneLine, parsePulls, prLines, renderNow, repoSlug, strayBranches, strayReport } from '../tools/in-flight.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const slug = 'owner/repo';
@@ -167,5 +169,64 @@ describe('in-flight：沒開 PR 的分支查 GitHub', () => {
   test('分支名稱的白名單', () => {
     for (const ok of ['claude/project-thread-x', 'a.b_c-1']) assert.match(ok, SAFE_BRANCH);
     for (const bad of ['a&b', 'a;b', 'a b', 'a$b', 'a|b', 'a"b', "a'b", 'a%b', 'a^b']) assert.doesNotMatch(bad, SAFE_BRANCH);
+  });
+});
+
+describe('in-flight：collectPulls 用真的 git 算檔案與決定編號（開場摘要和網頁共用）', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'in-flight-'));
+  after(() => rmSync(temp, { recursive: true, force: true }));
+  // CI 的機器沒有設 git 的使用者：自己給身分。信箱用拼起來的，免得偵測器當成真的信箱。
+  const id = ['noreply', 'example.invalid'].join('@');
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: id, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: id };
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (dir, file, text = 'x\n') => { mkdirSync(join(dir, file, '..'), { recursive: true }); writeFileSync(join(dir, file), text); };
+  const bare = join(temp, 'bare.git');
+  const work = join(temp, 'work');
+  const clone = join(temp, 'clone');
+  git(temp, 'init', '-q', '--bare', bare);
+  git(temp, 'init', '-q', '-b', 'main', work);
+  write(work, 'docs/decisions/D-001.md');
+  write(work, 'docs/decisions/D-015.md');
+  git(work, 'add', '.');
+  git(work, 'commit', '-q', '-m', 'base');
+  git(work, 'push', '-q', bare, 'main');
+  // PR 5（擁有者的）：新增 D-020 與一支工具；PR 6（外人的）：改 D-015（main 已有，不算新用掉的）。
+  git(work, 'checkout', '-q', '-b', 'five');
+  write(work, 'docs/decisions/D-020.md');
+  write(work, 'tools/a.mjs');
+  git(work, 'add', '.');
+  git(work, 'commit', '-q', '-m', 'five');
+  git(work, 'push', '-q', bare, 'five:refs/pull/5/head');
+  git(work, 'checkout', '-q', '-b', 'six', 'main');
+  write(work, 'docs/decisions/D-015.md', 'changed\n');
+  git(work, 'commit', '-q', '-am', 'six');
+  git(work, 'push', '-q', bare, 'six:refs/pull/6/head');
+  git(temp, 'clone', '-q', bare, clone);
+  // origin 寫成 GitHub 的網址（repoSlug 才認得），實際抓的時候換成本機的 bare repo。
+  git(clone, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  git(clone, 'config', `url.${bare}.insteadOf`, 'https://github.com/o/r.git');
+  const list = (...numbers) => () => ({ status: 0, stdout: JSON.stringify(numbers.map((number) => ({
+    number, title: `PR ${number}`, updated_at: `2026-12-${String(number).padStart(2, '0')}T00:00:00Z`, draft: false,
+    user: { login: number === 6 ? 'someone' : 'o' }, head: { ref: `b${number}`, repo: { full_name: 'o/r' } }, body: '',
+  }))) });
+
+  test('每個 PR 改到的檔、新增的決定；下一個編號算進開著的 PR', () => {
+    const found = collectPulls({ root: clone, paths: ['tools'], run: list(5, 6) });
+    assert.equal(found.error, undefined, found.error);
+    const [six, five] = found.prs;
+    assert.deepEqual([five.number, five.mine, five.files.sort(), five.added, five.hits], [5, true, ['docs/decisions/D-020.md', 'tools/a.mjs'], [20], ['tools/a.mjs']]);
+    assert.deepEqual([six.number, six.mine, six.files, six.added, six.hits], [6, false, ['docs/decisions/D-015.md'], [], []]);
+    assert.deepEqual(found.decision, { ok: true, text: '決定編號：main 最新是 D-015，開著的 PR 用了 D-020，下一個可以用 D-021。' });
+  });
+
+  test('有 PR 抓不到內容（git 抓不到那個 ref）：回傳原因，不給任何編號', () => {
+    const found = collectPulls({ root: clone, run: list(5, 7) });
+    assert.match(found.error, /抓不到 main 或 PR 的內容/);
+    assert.equal(found.decision, undefined);
+  });
+
+  test('gh 失敗、origin 不是 GitHub：回傳原因，不丟錯', () => {
+    assert.match(collectPulls({ root: clone, run: () => ({ status: 1, stderr: 'HTTP 401' }) }).error, /查不到開著的 PR.*HTTP 401/);
+    assert.match(collectPulls({ root: work, run: list(5) }).error, /origin 不是 GitHub 的網址/);
   });
 });

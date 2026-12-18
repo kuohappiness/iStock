@@ -1,6 +1,6 @@
 # AI 協作架構
 
-狀態：實作中｜下一步：第 2 批：開場摘要與交接單檢查已合併；正在做網頁共用資料與定時重建；標「待討論」的一題一題談｜等誰：AI
+狀態：實作中｜下一步：第 2 批（開場摘要、交接單檢查、網頁共用資料與定時重建）做完，等使用者說了再開第 3 批（讓 Gemini 安全接手）；標「待討論」的一題一題談｜等誰：使用者
 
 來自：使用者 2026-12-17、2026-12-18 的討論（多家 AI 一起開發這個專案）；談定的大原則記在 [D-015](../decisions/D-015.md)。
 
@@ -61,7 +61,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 |---|---|---|
 | GitHub 的 PR | 所有改動都開分支、走 PR（`AGENTS.md`〈實作與 Git〉） | 已做到 |
 | 開工就先開草稿 PR | 還沒寫完的工作也看得到，別家不會撞到同一塊；開場指令會列出「推了分支卻沒開 PR」的 | 已做到（規則：[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)；列出沒開 PR 的分支：[`tools/in-flight.mjs`](../../tools/in-flight.mjs)） |
-| 交接單 | PR 說明照 `.github/pull_request_template.md` 寫，欄位見下面；換手時只讀這一張；必填欄位空著，CI 就擋合併 | 範本已做到（[`.github/pull_request_template.md`](../../.github/pull_request_template.md)、[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；CI 擋空欄已做到（[`handoff` 檢查](../../.github/workflows/handoff.yml)，草稿查前三欄、可以審時查九欄）；列為合併必過要使用者在規則集加一次（第 10 節） |
+| 交接單 | PR 說明照 `.github/pull_request_template.md` 寫，欄位見下面；換手時只讀這一張；必填欄位空著，CI 就擋合併 | 範本已做到（[`.github/pull_request_template.md`](../../.github/pull_request_template.md)、[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；CI 擋空欄已做到（[`handoff` 檢查](../../.github/workflows/handoff.yml)，草稿查前三欄、可以審時查九欄）；列為合併必過已做到（第 10 節） |
 | 留言叫審 | 在 PR 留言 `@codex review` 或 `/gemini review`，對方審完把意見貼回 PR；Claude 訂閱 PR，意見一到就接著核對、修改 | 審查重點已做到（[`AGENTS.md`〈Review guidelines〉](../../AGENTS.md#review-guidelines)，Codex 在 GitHub 審查時讀這個標題）；打開設定、實際叫審未做到 |
 | Claude 的討論串與專案記憶 | Claude 的串之間互相傳話、記住使用者的決定；**只有 Claude 看得到**，所以別家要照做的規則一定要寫進 repo | 已做到 |
 
@@ -89,7 +89,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 現況 | [`docs/roadmap.md`〈現在在哪裡〉](../roadmap.md#現在在哪裡)由 `tools/status-board.mjs` 從每份規格的狀態行產生；`node tools/in-flight.mjs` 印開著的 PR、到期的技術債、下一個決定編號 | 已做到 |
 | 一個指令看全部 | 擴充 `tools/in-flight.mjs`，一次印出〈現在在哪裡〉、每個 PR 的交接單摘要、推了分支卻沒開 PR 的；`AGENTS.md`〈開始工作前〉的「讀路線圖」「跑 in-flight」兩條併成一條；Claude 的雲端開場自動跑 | 已做到（[`AGENTS.md`〈開始工作前〉](../../AGENTS.md#開始工作前)、[`tools/in-flight.mjs`](../../tools/in-flight.mjs)、[workflow.md〈開工前先看〉](../workflow.md#開工前先看)；雲端開場由 [`cloud-setup.mjs`](../../.claude/hooks/cloud-setup.mjs) 自動跑，只在新的 session）。保留 `in-flight` 這個名字：文件與 skill 到處都寫它，改名只多一輪改連結 |
 | 網頁和 AI 看同一份 | 專案總覽網頁讀的是功能地圖與規格的狀態行，和路線圖同一份來源 | 已做到 |
-| 網頁也看得到進行中的 | in-flight 和網頁共用同一組收集資料的函式；網頁加技術債、決定編號、開著的 PR；每 30 分鐘自己重建一次（只在白天到半夜），不必等合併 | 未做到（使用者 2026-12-18 同意） |
+| 網頁也看得到進行中的 | in-flight 和網頁共用同一組收集資料的函式；網頁加技術債、決定編號、開著的 PR；每 30 分鐘自己重建一次（只在白天到半夜），不必等合併 | 已做到（`tools/in-flight.mjs` 的 `collectPulls` 兩邊共用；網頁的〈進行中的 PR 與待辦〉只列擁有者開的 PR 的編號、標題、分支；[`pages.yml`](../../.github/workflows/pages.yml) 台北 08:00～24:00 每 30 分鐘重建） |
 | 只記在 Claude 專案記憶的做事規則搬進 repo | 給使用者自己跑的指令怎麼寫（完整、可以直接貼上，一行一個程式碼區塊，Windows 照 PowerShell 的寫法）寫進 [quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)；使用者電腦上的實際路徑屬於個人資訊，留在記憶 | 已做到（[quality.md〈本機或雲端〉](../agents/quality.md#本機或雲端)） |
 
 ## 5. 一件工作的完整流程
@@ -104,7 +104,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 6. 審查輪數上限 | 💡 每個 PR 最多審兩輪，第三輪要先說理由或問使用者（大盤指數每段審了 2～5 輪） | 待討論 |
 | 7. 防外流讀稿 | push 前、寫 PR 文字前 | 已做到 |
 | 8. 合併 | 只改文件的自動合併；有程式的先問使用者（Claude 的專案用同意卡，寫出獨立查核做了沒） | 已做到 |
-| 9. 網頁更新 | 合併到 `main` 後自動重建 | 已做到 |
+| 9. 網頁更新 | 合併到 `main` 後自動重建；〈進行中的 PR 與待辦〉另外台北白天到半夜每 30 分鐘重建 | 已做到 |
 | 大功能分段 | 監督串加每段一個子串（[D-009](../decisions/D-009.md)，試行） | 已做到 |
 | D-009 的試行檢討 | D-009 寫「自選股五段做完檢討一次」，五段 2026-12-14 就做完了，檢討還沒做 | 未做到 |
 
@@ -178,7 +178,7 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 |---|---|
 | 在 Codex 的設定頁打開這個 repo 的程式碼審查，並限定只有使用者的帳號叫得動；連結、步驟與「做完會看到什麼」，做第 3 節的「留言叫審」時補在這裡 | 未做到 |
 | 在 GitHub 安裝 Gemini 的審查 App（Gemini Code Assist），只開給這個 repo | 未做到 |
-| 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的。要等加 `handoff` 的那個 PR 合併之後再加；加之前就開著的 PR 要推一次或改一下說明才會出現這個檢查，說明沒照九欄寫的會變紅 | 未做到 |
+| 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的。要等加 `handoff` 的那個 PR 合併之後再加；加之前就開著的 PR 要推一次或改一下說明才會出現這個檢查，說明沒照九欄寫的會變紅 | 已做到（2026-12-18，和 `.github/ruleset-main.json` 一樣） |
 | 在使用者電腦上給 Gemini 準備專用資料夾（另外 clone 一份，不碰平常用的那份）；AI 會給完整、可以直接貼上的指令 | 未做到 |
 
 ## 11. 決定不做的事
@@ -196,4 +196,5 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 
 - 2026-12-18：第一版，整理使用者 2026-12-17、12-18 談定的事與提案（[D-015](../decisions/D-015.md)）。
 - 2026-12-18：第 1 批（規則與範本）做完：接手規則、Codex 審查重點、開場兩條併一條、草稿 PR 與交接單範本、給使用者的指令寫法、Gemini 讀 `AGENTS.md` 的設定。
+- 2026-12-18：第 2 批第 3 項做完：網頁和開場摘要共用 `collectPulls`，網頁加開著的 PR、到期技術債、下一個決定編號，每 30 分鐘重建。
 - 2026-12-18：第 2 批前兩項做完：`tools/in-flight.mjs` 印成開場摘要（含交接單摘要、沒開 PR 的分支），Claude 雲端開場自動跑；交接單空欄由 CI 的 `handoff` 檢查擋。

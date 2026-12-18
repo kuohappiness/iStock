@@ -18,6 +18,7 @@ node tools/project-dashboard/build.mjs --source docs/feature-map.md --out _site 
 - `--icon`：分頁的小圖示，給 repo 裡的一個 `.svg`；複製成網頁旁邊的 `favicon.svg`，CSP 的 `img-src` 從 `'none'` 放寬成 `'self'`（只准同一個網站的圖）。沒給就沒有圖示。
 - 只用 Node 內建的模組，Node 20 以上直接跑，不用安裝套件。
 - 旁邊有 `tools/status-board.mjs`（模板的狀態板）時，網頁多一節「正在做的工作」。
+- 加 `--live` 且旁邊有 `tools/in-flight.mjs`、`tools/tech-debt.mjs` 時，網頁多一節「進行中的 PR 與待辦」：開著的 PR（只列 repo 擁有者開的編號、標題、分支，不放說明）、到期的技術債、下一個決定編號。資料和 AI 開工時的開場摘要用同一組收集函式（`collectPulls`）；要連 GitHub（`gh` 與 `git fetch`），查不到時網頁照樣產生、那一節寫「這次沒查到」。iStock 的 Pages 在台北白天到半夜每 30 分鐘用它重建一次。
 - 旁邊有 `tools/module-map.mjs` 時，網頁多一節「模組地圖」：那支要匯出 `collectModuleMap(root)`，回傳 `{ layers, problems }`（格式見 `build.mjs` 的 `renderModuleMap`）；`problems` 不是空的就當格式問題，`--check` 也失敗。iStock 的那支讀自己的模組說明書，別的專案不用帶，要的話照同樣的格式自己寫。
 - 網頁上已完成的功能收進「已完成 N 項」、說明超過 120 字的只露開頭，點了才展開；都用 `details`，不靠 JavaScript 也點得開。
 

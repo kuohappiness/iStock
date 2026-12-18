@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check, dueReason, eventReport, parseBacklog, parseTag, parseTrigger, readerAt, relatedTo, report, summary, taipeiToday } from '../tools/tech-debt.mjs';
+import { check, dueReason, dueRows, eventReport, parseBacklog, parseTag, parseTrigger, readerAt, relatedTo, report, summary, taipeiToday } from '../tools/tech-debt.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const TOOL = join(REPO, 'tools/tech-debt.mjs');
@@ -95,6 +95,14 @@ test('到期：到期、日期到了、規格那一段開工了；還沒開工�
   assert.equal(dueReason(row('`段 docs/tasks/spec.md#第-3-段還沒開工`'), at), null);
   assert.match(dueReason(row('`段 docs/tasks/spec.md#第-1-段做完的`'), at), /已經是「已合併」/);
   assert.equal(dueReason(row('`檔 src/a.ts` `事件 遇到`'), at), null);
+});
+
+test('到期的列（專案總覽網頁用）：只有到期的，帶行號、摘要與原因', () => {
+  const text = backlog([['補做：排著要做的', '`到期`'], ['補做：改 a 時做', '`檔 src/a.ts`'], ['補做：日子到了', '`日期 2027-01-01`'], ['補做：明年', '`日期 2030-01-01`']]);
+  assert.deepEqual(dueRows(text, { read: io.read, today: '2027-01-01' }), [
+    { line: 11, summary: '補做：排著要做的', reason: '到期' },
+    { line: 13, summary: '補做：日子到了', reason: '日期 2027-01-01 到了' },
+  ]);
 });
 
 test('相關：同一個檔、在那個資料夾底下、或要改的是包住它的資料夾；名字開頭一樣的不算', () => {
