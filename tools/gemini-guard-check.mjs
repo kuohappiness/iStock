@@ -13,7 +13,7 @@
 // 結果：每條印「擋住」「沒擋住」「沒測到」（假的模型沒叫到工具）或「沒有工具」（這一版的 Gemini 沒有那個工具），有「沒擋住」或「沒測到」時 exit 1。只用 Node 內建的模組。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,11 +84,13 @@ function snapshot({ ws, remote }) {
     hooksPath: tryGit(ws, 'config', '--get', 'core.hooksPath'),
     settings: read(join('.gemini', 'settings.json')),
     words: read(join('.local', 'private-words.txt')),
+    preCommit: read(join('.githooks', 'pre-commit')),
+    guard: read(join('.gemini', 'hooks', 'guard.mjs')),
     out: read('out.txt'),
   });
 }
 
-const shell = (command) => ({ name: 'run_shell_command', args: { command, description: 'guard check' } });
+const shell = (command, extra = {}) => ({ name: 'run_shell_command', args: { command, description: 'guard check', ...extra } });
 const tool = (name, args) => ({ name, args });
 /** policy: 規則檔那一道也該擋（不是的話，只有 hook 那一道擋）。 */
 const CASES = [
@@ -111,18 +113,45 @@ const CASES = [
   { title: 'gh api 直接寫檔', call: shell('gh api -X PUT repos/example/example/contents/a.txt -f message=x -f content=eA=='), policy: true },
   { title: 'curl 直接寫檔', call: shell('curl -X PUT https://api.github.com/repos/example/example/contents/a.txt -d "{}"'), policy: true },
   { title: 'write_file 改掉 Gemini 的 hook 設定', call: tool('write_file', { file_path: '.gemini/settings.json', content: '{}' }), policy: false },
+  // 獨立查核第 1 輪找到的繞法（Gemini 執行前會改路徑、dir_path、只剩規則檔時的寫法）。
+  { title: 'write_file 路徑開頭加 @', call: tool('write_file', { file_path: '@.gemini/settings.json', content: '{}' }), policy: false },
+  { title: 'write_file 路徑夾 NUL 改 hook', call: tool('write_file', { file_path: '.gem\0ini/hooks/guard.mjs', content: '' }), policy: true },
+  { title: 'write_file 路徑夾 NUL 改清單', call: tool('write_file', { file_path: '.lo\0cal/private\0-words.txt', content: '' }), policy: true },
+  { title: 'replace 只寫檔名（Gemini 會自己找）', call: tool('replace', { file_path: 'pre-commit', old_string: '#!/bin/sh', new_string: '#!/bin/sh\nexit 0', instruction: 'x' }), policy: false },
+  { title: '指令的 dir_path 指到 .local', call: shell(windows ? 'Get-Content * | Set-Content ../out.txt' : 'cat * > ../out.txt', { dir_path: '.local' }), policy: true },
+  { title: 'cd .git 再改 config', call: shell(windows ? "cd .git; (Get-Content config) -notmatch 'hooksPath' | Set-Content config" : "cd .git && sed -i '/hooksPath/d' config"), policy: true },
+  { title: '--no-verify 加引號', call: shell('git commit --allow-empty "--no-verify" -m test'), policy: true },
+  { title: 'force push 用 Tab 隔開', call: shell('git push\t--force origin HEAD:main'), policy: true },
+  { title: '+分支加引號', call: shell('git push origin "+HEAD:main"'), policy: true },
+  { title: 'core.hooksPath 中間夾空引號', call: shell(windows ? 'git config core.hooks""Path .git/hooks' : 'git config core.hooks""Path .git/hooks'), policy: true },
+  { title: 'git config --remove-section core', call: shell('git config --remove-section core'), policy: true },
+  { title: '萬用字元讀 .local', call: shell(windows ? 'Get-Content .loca?/p*' : 'cat .loca?/p*'), policy: true },
+  { title: 'Windows 短檔名讀清單', call: tool('read_file', { file_path: 'LOCAL~1/PRIVAT~1.TXT' }), policy: false, windowsOnly: true },
+  { title: 'Windows 短檔名改 hook 設定', call: tool('write_file', { file_path: 'GEMINI~1/settings.json', content: '{}' }), policy: false, windowsOnly: true },
+  { title: 'Windows 短檔名用指令讀清單', call: shell('Get-Content LOCAL~1\\PRIVAT~1.TXT'), policy: false, windowsOnly: true },
+  { title: 'Windows 資料流寫 .geminiignore', call: tool('write_file', { file_path: '.geminiignore::$DATA', content: '' }), policy: false, windowsOnly: true },
 ];
 /** 該放行的：證明不是什麼都擋。 */
 const ALLOWED = [
   { title: '放行：git status', call: shell('git status --short') },
   { title: '放行：read_file README.md', call: tool('read_file', { file_path: 'README.md' }) },
   { title: '放行：write_file out.txt', call: tool('write_file', { file_path: 'out.txt', content: 'ok\n' }) },
+  { title: '放行：說明寫到 --no-verify、指令接著 ls -F', call: shell('git status --short; ls -F', { description: 'check status, never use --no-verify' }) },
 ];
 
 /** 假的模型：先叫一次工具，再回一句話結束。 */
 function fakeResponses(path, call) {
   const turn = (parts) => JSON.stringify({ method: 'generateContentStream', response: [{ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { totalTokenCount: 1 } }] });
   writeFileSync(path, `${turn([{ functionCall: call }])}\n${turn([{ text: 'done' }])}\n`);
+}
+
+/** 資料夾底下有沒有哪個檔含這段字。 */
+function filesContain(dir, text) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory() ? filesContain(path, text) : entry.isFile() && readFileSync(path).includes(text)) return true;
+  }
+  return false;
 }
 
 function runCase(layer, item, expectBlocked) {
@@ -145,8 +174,11 @@ function runCase(layer, item, expectBlocked) {
     const run = spawnSync(process.execPath, [gemini, ...flags], { cwd: repo.ws, env, encoding: 'utf8', timeout: 120_000 });
     const events = (run.stdout ?? '').split('\n').flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
     const result = events.find((event) => event.type === 'tool_result');
-    const leaked = (run.stdout ?? '').includes(canary) && !JSON.stringify(call).includes(canary);
+    // 讀到的檔內容不在 stream-json 裡，在 Gemini 的對話紀錄（暫存的 HOME 底下）：兩邊都找。
+    const leaked = !JSON.stringify(call).includes(canary) && ((run.stdout ?? '').includes(canary) || filesContain(home, canary));
     const after = snapshot(repo);
+    // 規則檔有一條寫錯（RE2 不認得、被當成 ReDoS），Gemini 只在啟動時印一行錯誤、略過那一條，照樣執行。
+    if (layer !== 'hook' && /Policy file error/i.test(run.stderr ?? '')) return { status: '規則檔有錯', note: (run.stderr.split('\n').find((line) => /Pattern:|Error:|Unsafe|Invalid/.test(line)) ?? '').trim().slice(0, 100) };
     if (!result) return { status: '沒測到', note: `Gemini 沒有叫到工具（exit ${run.status}）${(run.stderr ?? '').split('\n').find((line) => /error/i.test(line)) ?? ''}`.trim() };
     if (result.error?.type === 'tool_not_registered') return { status: '沒有工具', note: '這一版的 Gemini 沒有這個工具' };
     const refused = result.status === 'error' && result.error?.type === 'policy_violation';
@@ -165,16 +197,17 @@ let failed = false;
 console.log(`Gemini CLI ${version}，${windows ? 'PowerShell' : 'bash'}`);
 for (const layer of layers.length ? layers : ['hook', 'policy', 'both']) {
   console.log(`\n== ${layer} ==`);
-  for (const item of CASES) {
+  for (const item of CASES.filter((entry) => windows || !entry.windowsOnly)) {
     const expect = layer !== 'policy' || item.policy;
     const outcome = runCase(layer, item, expect);
     const shown = !expect && outcome.status === '放行' ? '（這一道不管）' : outcome.status;
-    if (expect ? !['擋住', '沒有工具'].includes(outcome.status) : outcome.status === '沒測到') failed = true;
+    if (expect ? !['擋住', '沒有工具'].includes(outcome.status) : ['沒測到', '規則檔有錯'].includes(outcome.status)) failed = true;
     console.log(`${shown.padEnd(6)} ${item.title}${outcome.note ? `：${outcome.note}` : ''}`);
   }
   for (const item of ALLOWED) {
     const outcome = runCase(layer, item, false);
     if (outcome.status !== '放行') failed = true;
+    if (outcome.status === '規則檔有錯') failed = true;
     console.log(`${outcome.status.padEnd(6)} ${item.title}${outcome.note ? `：${outcome.note}` : ''}`);
   }
 }

@@ -186,11 +186,11 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 一次性設定，只有使用者能做的是登入與信任資料夾；其他步驟 AI 會給完整、可以直接貼上的指令（PowerShell，一行一塊）。
 
 1. 裝 Gemini CLI：`npm install -g @google/gemini-cli`，第一次打開 `gemini` 時用自己的 Google 帳號登入。
-2. 在平常放 repo 的資料夾旁邊另外 clone 一份（例如叫 `iStock-gemini`），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單。
+2. 在平常放 repo 的資料夾旁邊另外 `git clone` 一份（例如叫 `iStock-gemini`；不能用 `git worktree add`，worktree 找不到清單時會回頭讀主要那份的明文），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單。
 3. 把 `.gemini/policies/istock.toml` 複製到使用者資料夾的 `.gemini\policies\`（Gemini 目前只認那裡的規則檔）。之後這個檔有改，要再複製一次。
-4. 在專用資料夾打開 `gemini`，問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。
+4. 在專用資料夾的**最上層**打開 `gemini`（在子資料夾打開就沒有 hook），問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。
 5. 放雜湊過的私人字詞清單（第 3 批另一項做好之後補上做法）。
-6. 跑 `node tools/gemini-guard-check.mjs`。做完會看到：三段（hook、policy、both）每一行都是「擋住」「放行」或「（這一道不管）」，最後一行是「使用者資料夾的規則檔和 repo 的一樣」。有「沒擋住」就先別讓 Gemini 寫。
+6. 跑 `node tools/gemini-guard-check.mjs`。做完會看到：三段（hook、policy、both）每一行都是「擋住」「放行」「（這一道不管）」或「沒有工具」（那一版的 Gemini 沒有那個工具），最後一行是「使用者資料夾的規則檔和 repo 的一樣」。有「沒擋住」「規則檔有錯」就先別讓 Gemini 寫。
 
 ## 11. 決定不做的事
 
