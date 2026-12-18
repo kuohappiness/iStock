@@ -8,11 +8,11 @@ name: Pages
 on:
   push:
     branches: [main]
-  # GitHub 的排程用 UTC：台北 = UTC+8。00:00～15:30 UTC 每 30 分鐘＝台北 08:00～23:30，再加 16:00 UTC＝台北半夜 0 點。
-  # 排程只在 main 上跑；GitHub 忙的時候會晚幾分鐘，偶爾漏一次。
+  # GitHub 的排程用 UTC：台北 = UTC+8。00:07～15:37 UTC 每 30 分鐘＝台北 08:07～23:37，再加 16:07 UTC＝台北半夜 0 點過後。
+  # 錯開整點與半點（那時 GitHub 的排程最擠、最常晚或漏）。排程只在 main 上跑；repo 連續 60 天沒動靜時 GitHub 會自己停掉排程。
   schedule:
-    - cron: '*/30 0-15 * * *'
-    - cron: '0 16 * * *'
+    - cron: '7,37 0-15 * * *'
+    - cron: '7 16 * * *'
 
 # 預設什麼權限都不給，每個 job 自己要：產生網頁的只讀 repo，發佈的只能寫 Pages、不碰 repo 的程式。
 permissions: {}

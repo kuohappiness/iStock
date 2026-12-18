@@ -1,5 +1,6 @@
 // 專案總覽（tools/project-dashboard/build.mjs，docs/decisions/D-006.md）的測試。
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -274,7 +275,7 @@ test('Pages 的 workflow：只在 main 的 push 與台北白天到半夜的排�
   const code = workflow.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
   // 觸發條件整段比對：push 到 main，加上台北 08:00～24:00 每 30 分鐘的排程（空行也算進來，空一行再加的觸發條件一樣擋）。
   const on = code.slice(code.indexOf('\non:\n') + 1, code.indexOf('\npermissions:')).replace(/\n+$/, '').replace(/\n\s*\n/g, '\n');
-  assert.equal(on, "on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '*/30 0-15 * * *'\n    - cron: '0 16 * * *'");
+  assert.equal(on, "on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '7,37 0-15 * * *'\n    - cron: '7 16 * * *'");
   assert.deepEqual(code.match(/^[\w-]+(?=:)/gm), ['name', 'on', 'permissions', 'concurrency', 'jobs']);
   assert.doesNotMatch(code, /pull_request_target|pull_request:|workflow_dispatch|workflow_run|workflow_call|repository_dispatch|issue|release/);
   // 權限：workflow 層什麼都不給；build 只讀（repo 的內容與 PR 列表）；deploy 只寫 Pages。整份只有這三處 permissions。
@@ -408,8 +409,13 @@ test('進行中的 PR：文字一律跳脫，PR 與 backlog 的連結從 --repo-
 });
 
 test('進行中的 PR：查不到時只說這次沒查到；沒有 PR、沒有到期的各說一句；沒加 --live 就沒有這一節', async () => {
-  assert.match(renderLive(liveFrom({ error: 'gh 不能用' }, [])), /這次沒查到開著的 PR/);
-  assert.doesNotMatch(renderLive(liveFrom({ error: 'gh 不能用' }, [])), /gh 不能用/);
+  const failed = renderLive(liveFrom({ error: 'gh 不能用' }, DUE));
+  assert.match(failed, /這次沒查到開著的 PR/);
+  assert.doesNotMatch(failed, /gh 不能用|決定編號/);
+  assert.match(failed, /到期的技術債 2 列/, '技術債是讀 repo 裡的 backlog，查不到 PR 也照印');
+  const unfinished = renderLive(liveFrom({ ...FOUND, decision: { ok: false, text: '決定編號：…照上面的說明補齊再跑…' } }, []));
+  assert.match(unfinished, /決定編號：這次沒算完，下次重建再算。/);
+  assert.doesNotMatch(unfinished, /照上面的說明/);
   const empty = renderLive(liveFrom({ ...FOUND, prs: [] }, []));
   assert.match(empty, /沒有開著的 PR/);
   assert.match(empty, /沒有到期的技術債/);
@@ -419,6 +425,27 @@ test('進行中的 PR：查不到時只說這次沒查到；沒有 PR、沒有�
     writeFileSync(join(root, 'docs', 'feature-map.md'), SAMPLE);
     assert.equal(await main(['--out', 'site'], root, { GITHUB_SERVER_URL: '', GITHUB_REPOSITORY: '' }), 0);
     assert.doesNotMatch(readFileSync(join(root, 'site', 'index.html'), 'utf8'), /進行中的 PR 與待辦/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('進行中的 PR：真的跑 build.mjs --live（沒有 origin、查不到 PR）：照樣產生、結束在 0、CSP 沒被破壞', () => {
+  // 直接執行這支：最上層用 await 時 --live 會因循環 import 卡死（exit 13），只有子行程跑得出來。
+  const root = mkdtempSync(join(tmpdir(), 'dashboard-live-run-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, 'docs'));
+    writeFileSync(join(root, 'docs', 'feature-map.md'), SAMPLE);
+    const result = spawnSync(process.execPath, [join(REPO, 'tools', 'project-dashboard', 'build.mjs'), '--live', '--out', 'site'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_SERVER_URL: '', GITHUB_REPOSITORY: '' }, timeout: 60_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /進行中的 PR：origin 不是 GitHub 的網址/);
+    const html = readFileSync(join(root, 'site', 'index.html'), 'utf8');
+    assert.match(html, /<h2>進行中的 PR 與待辦<\/h2>[\s\S]*這次沒查到開著的 PR/);
+    assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-/);
+    assert.doesNotMatch(html, / style=| on\w+=/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -507,17 +507,19 @@ export function renderLive(live, { repoUrl = '', builtAt = '' } = {}) {
   const debtLink = (line) => (repoUrl ? `<a href="${escapeHtml(`${repoUrl}/docs/backlog.md?plain=1#L${line}`)}">第 ${line} 行</a>` : `第 ${line} 行`);
   const when = taipeiTime(builtAt);
   const head = `<h2>進行中的 PR 與待辦</h2>
-<p class="meta">台北早上 8 點到半夜每 30 分鐘更新一次${when ? `，這一版是 ${escapeHtml(when)}（台北）` : ''}。和 AI 開工時看的開場摘要（<code>node tools/in-flight.mjs</code>）是同一份資料；PR 只列 repo 擁有者開的。</p>`;
-  if (live.error) return `${head}<div class="card"><p class="goal">這次沒查到開著的 PR，下次重建再查。</p></div>`;
+<p class="meta">${when ? `這一版是 ${escapeHtml(when)}（台北）的資料。` : ''}和 AI 開工時看的開場摘要（<code>node tools/in-flight.mjs</code>）是同一份資料；PR 只列 repo 擁有者開的。</p>`;
+  // 查不到 PR 時只有 PR 與決定編號換成一句；技術債是讀 repo 裡的 backlog，照印。
   const rows = live.prs.map((pr) => `<tr><td>${prLink(Number(pr.number))}</td><td>${escapeHtml(pr.title)}${pr.draft ? ' <span class="chip todo">草稿</span>' : ''}</td><td><code>${escapeHtml(pr.branch || '—')}</code></td></tr>`).join('');
-  const prs = live.prs.length
+  const prs = live.error ? '<div class="card"><p class="goal">這次沒查到開著的 PR，下次重建再查。</p></div>' : live.prs.length
     ? `<div class="card table-wrap"><table><thead><tr><th>PR</th><th>標題</th><th>分支</th></tr></thead><tbody>${rows}</tbody></table></div>`
     : '<div class="card"><p class="goal">沒有開著的 PR</p></div>';
   const others = live.others ? `<p class="meta">另有 ${Number(live.others)} 個別人開的 PR 沒列。</p>` : '';
   const due = live.due.length
     ? `<details><summary>到期的技術債 ${live.due.length} 列</summary><ul>${live.due.map((row) => `<li>${debtLink(Number(row.line))}：${escapeHtml(row.summary)}${row.reason === '到期' ? '' : `（${escapeHtml(row.reason)}）`}</li>`).join('')}</ul></details>`
     : '<p class="goal">沒有到期的技術債</p>';
-  return `${head}${prs}${others}<div class="card">${due}<p class="goal">${escapeHtml(live.decision)}</p></div>`;
+  // 有 PR 沒查完時開場摘要那句是「照上面的說明補齊再跑」，網頁上沒有上面的說明，改成一句。
+  const decision = live.error ? '' : `<p class="goal">${live.decisionOk === false ? '決定編號：這次沒算完，下次重建再算。' : escapeHtml(live.decision)}</p>`;
+  return `${head}${prs}${others}<div class="card">${due}${decision}</div>`;
 }
 
 /**
@@ -548,6 +550,7 @@ export function liveFrom(found, due) {
     others: found.prs.length - mine.length,
     due,
     decision: found.decision.text,
+    decisionOk: found.decision.ok,
   };
 }
 
@@ -659,7 +662,16 @@ export async function main(args, root, env = process.env) {
   const sourceDir = posix.dirname(inRepo);
   const work = await ongoingWork(root, sourceDir);
   const now = new Date();
-  const live = args.includes('--live') ? await liveState(root, taipeiTime(now.toISOString()).slice(0, 10)) : null;
+  let live = null;
+  if (args.includes('--live')) {
+    // 這一節出任何錯都不能讓整頁不產生（合併後的重建也帶 --live）：印一行原因，那一節寫「這次沒查到」。
+    try {
+      live = await liveState(root, taipeiTime(now.toISOString()).slice(0, 10));
+    } catch (error) {
+      console.error(`進行中的 PR 與待辦：${String(error?.message ?? error).slice(0, 300)}`);
+      live = { error: true, prs: [], others: 0, due: [], decision: '' };
+    }
+  }
   const html = renderPage(map, {
     work,
     modules: modules.layers,
