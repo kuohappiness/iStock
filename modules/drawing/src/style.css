@@ -1,57 +1,155 @@
-/* 畫線模組的工具列與選取的小工具列（畫線第 4 段；外觀第 5 段照草稿 P11-O 換）。顏色只讀樣式變數。 */
+/* 畫線模組的工具列、選取的浮動小工具列、資訊列右側的提示、文字的打字框（畫線第 5 段照草稿 P11-O）。顏色只讀樣式變數。 */
 .dr-tools {
   position: absolute;
   left: 4px;
-  top: 4px;
+  /* 讓開 K 線左上角的均線與開高低收那兩行（kline-chart 的 .kl-legend） */
+  top: 46px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
   pointer-events: auto;
   z-index: 2;
 }
 .dr-tools[hidden] { display: none; }
 .dr-tool {
-  width: 26px;
-  height: 26px;
-  padding: 4px;
-  border: 1px solid var(--line);
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border: 0;
   border-radius: var(--radius-md);
-  background: var(--control-bg);
+  background: transparent;
   color: var(--muted);
   cursor: pointer;
   font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
 }
-.dr-tool svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.3; display: block; }
-.dr-tool:hover { color: var(--text); }
-.dr-tool.active { color: var(--accent); border-color: var(--accent); }
-.dr-tool.sticky { background: var(--selected-bg); }
+.dr-tool svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.dr-tool:hover:not(:disabled) { color: var(--text); background: var(--control-bg); }
+.dr-tool.active { color: var(--accent); background: var(--selected-bg); }
+.dr-tool.sticky { box-shadow: inset 0 0 0 1px var(--accent); }
+.dr-tool.on { color: var(--accent); }
+.dr-tool:disabled { opacity: 0.35; cursor: default; }
 .dr-tool[hidden] { display: none; }
-.dr-unhide { width: auto; min-width: 26px; padding: 2px 4px; font-size: 11px; }
+.dr-extra { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+.dr-unhide { width: auto; min-width: 30px; padding: 2px 4px; font-size: 11px; color: var(--accent); }
+
+/* 選取的浮動小工具列：浮在線的下方（位置由 bar.ts 用 transform 擺） */
 .dr-bar {
   position: absolute;
-  left: 38px;
-  top: 4px;
+  left: 0;
+  top: 0;
   display: flex;
+  align-items: center;
   gap: 2px;
+  height: 40px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--bg) 70%, transparent);
   pointer-events: auto;
-  z-index: 2;
+  white-space: nowrap;
+  z-index: 3;
 }
 .dr-bar[hidden] { display: none; }
-.dr-bar button {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--control-bg);
-  color: var(--text);
+.dr-title { display: flex; align-items: center; gap: 7px; padding: 0 6px 0 8px; color: var(--text); font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui); }
+.dr-title .dr-glyph { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.dr-sep { width: 1px; height: 22px; margin: 0 4px; background: var(--line); }
+.dr-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
   font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
 }
-.dr-bar button:disabled { color: var(--muted); cursor: default; }
+.dr-b svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.dr-b:hover:not(:disabled) { color: var(--text); background: var(--control-bg); }
+.dr-b.on { color: var(--accent); background: var(--selected-bg); }
+.dr-b:disabled { opacity: 0.4; cursor: default; }
+.dr-b kbd { margin-left: 2px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font: 11px / 1.3 var(--font-ui); }
+.dr-dot { width: 14px; height: 14px; border-radius: 50%; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--line); }
+.dr-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--bg) 70%, transparent);
+}
+.dr-pop-down { bottom: auto; top: calc(100% + 6px); }
+.dr-pop-list { flex-wrap: wrap; width: 220px; }
+.dr-swatch { width: 22px; height: 22px; border: 0; border-radius: 50%; background: var(--sw); cursor: pointer; }
+.dr-swatch.on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--text); }
+.dr-check {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: var(--weight-normal) var(--fs-sm) / 1 var(--font-ui);
+}
+.dr-check.on { color: var(--accent); border-color: var(--accent); background: var(--selected-bg); }
+
+/* 資訊列右側的提示：畫線中寫工具、這一下要做什麼與快捷鍵（P11-O 亮點 5） */
+.dr-hint {
+  position: absolute;
+  right: 8px;
+  top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--muted);
+  font: var(--weight-normal) var(--fs-sm) / 1.4 var(--font-ui);
+  pointer-events: none;
+  z-index: 3;
+}
+.dr-hint[hidden] { display: none; }
+.dr-hint-warn { color: var(--warn); }
+.dr-hint-tool { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
+.dr-hint-tool svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.dr-hint kbd { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; font: 11px / 1.4 var(--font-ui); }
+
+/* 文字註記的打字框（位置由 text.ts 用 transform 擺） */
+.dr-text-edit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  min-width: 160px;
+  max-width: 360px;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--accent);
+  border-left-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: var(--weight-normal) 12px / 16px var(--font-ui);
+  resize: none;
+  pointer-events: auto;
+  z-index: 3;
+}
 
 /* 觸控（畫線第 6 段，core/touch.ts、layer.ts）：外觀第 5 段照 P11-O 換；這裡只管大小與位置。 */
 .dr-tool, .dr-bar button, .dr-done button, .dr-phone-bar button, .dr-undo button { touch-action: manipulation; }
-.dr-extra { display: flex; flex-direction: column; gap: 2px; }
 .dr-more[hidden] { display: none; }
 /* 1180 寬以下（iPad 橫放）：工具列下半收成「⋯」，點了在旁邊展開 */
 .dr-collapsed .dr-extra { display: none; }
@@ -61,8 +159,8 @@
   .dr-tool { width: 36px; height: 36px; padding: 9px; }
   .dr-tool svg { width: 18px; height: 18px; }
   .dr-unhide { width: auto; min-width: 36px; font-size: var(--fs-sm); }
-  .dr-bar { left: 48px; }
-  .dr-bar button { height: 44px; padding: 0 12px; }
+  .dr-bar { height: 52px; }
+  .dr-bar .dr-b { height: 44px; min-width: 44px; }
 }
 /* iPad 用手指或筆畫：上緣中間「取消」「完成」（沒接鍵盤時代替 Esc） */
 .dr-done { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; z-index: 3; }

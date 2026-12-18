@@ -57,6 +57,11 @@
   --chart-ma-6: #3fd0e0;
   --chart-ma-7: #a0a0a0;
   --chart-ma-8: #8c7bff;
+  --draw-1: #3fd0e0;
+  --draw-2: #e6e6e6;
+  --draw-3: #ff7ac6;
+  --draw-4: #a0a0a0;
+  --draw-5: #8c7bff;
   --chart-font: var(--font-num);
   --chart-font-size: 12px;
 
@@ -146,5 +151,10 @@
     --chart-ma-6: #00838f;
     --chart-ma-7: #707070;
     --chart-ma-8: #4b3fd1;
+    --draw-1: #00838f;
+    --draw-2: #333333;
+    --draw-3: #c2187a;
+    --draw-4: #707070;
+    --draw-5: #4b3fd1;
   }
 }

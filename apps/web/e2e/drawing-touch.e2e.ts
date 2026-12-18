@@ -354,7 +354,7 @@ test('工具列下半在觸控螢幕 1180 寬以下、或 K 線那一格放不�
   await barStarts();
   const hidden = fixedLine('c', 10300, { hidden: true });
   // 最後一種：寬的滑鼠電腦但 K 線那一格矮（整排放不下）：也收起來（查核建議 6：只看寬度時 iPad Pro 11 吋 1194 寬不收、加了工具會被切掉）
-  const cases = [[{ ...IPAD }, true], [{ ...IPAD, viewport: { width: 1366, height: 1024 } }, false], [{ viewport: { width: 1100, height: 760 } }, false], [{ viewport: { width: 1366, height: 200 } }, true]] as const;
+  const cases = [[{ ...IPAD }, true], [{ ...IPAD, viewport: { width: 1366, height: 1024 } }, false], [{ viewport: { width: 1100, height: 900 } }, false], [{ viewport: { width: 1366, height: 200 } }, true]] as const;
   for (const [context, collapsed] of cases) {
     const width = `${context.viewport.width}×${context.viewport.height}`;
     const { page, errors, close } = await open({ layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }], lines: [hidden] }, context);
@@ -370,7 +370,8 @@ test('工具列下半在觸控螢幕 1180 寬以下、或 K 線那一格放不�
         assert.equal(await unhide.isVisible(), true, '點了展開');
         await unhide.click();
         await page.waitForFunction(() => window.D.server.lines()[0]?.hidden === false);
-        await more.waitFor({ state: 'hidden' });
+        // 下半還有吸附、鎖定全部等（第 5 段）：「⋯」留著，「顯示 N」不見
+        await unhide.waitFor({ state: 'hidden' });
       } else {
         assert.equal(await more.isVisible(), false, `${width}：沒有「⋯」`);
         assert.equal(await unhide.isVisible(), true, '直接排在工具列下面');

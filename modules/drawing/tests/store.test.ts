@@ -444,3 +444,14 @@ test('backlog 兩個分頁：晚拿到存檔的那一頁接過另一頁存的（
   tabB.adopt({ format: 9 });
   assert.equal(tabB.pendingCount, 2);
 });
+
+test('第 5 段：batch 裡改很多條只通知一次（鎖定全部、刪除全部不逐條重擺），指令照樣逐條送', async () => {
+  const { store, tr, changed } = await open();
+  store.batch(() => { for (let i = 0; i < 5; i++) store.create(line(`line-b00${i}`)); });
+  assert.deepEqual(changed, [['SIM:9101']]);
+  assert.equal(tr.sent.length, 5);
+  assert.equal(store.list('SIM:9101').length, 5);
+  store.batch(() => { for (const d of store.list('SIM:9101')) store.remove(d.id); });
+  assert.deepEqual(changed, [['SIM:9101'], ['SIM:9101']]);
+  assert.equal(store.list('SIM:9101').length, 0);
+});

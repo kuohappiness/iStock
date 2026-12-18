@@ -108,6 +108,9 @@ export class DrawingStore {
   readonly #pending = new Map<string, Pending>();
   /** 每檔現在看得到的線（算過的；有變動時清掉那一檔）。 */
   readonly #views = new Map<InstrumentId, readonly Drawing[]>();
+  #batchDepth = 0;
+  #batchTouched = new Set<InstrumentId>();
+  #batchPersist = false;
   readonly #listeners = new Set<(instruments: ReadonlySet<InstrumentId>) => void>();
   readonly #rejectListeners = new Set<(reject: DrawingReject) => void>();
   /** 套用過的整份裡最新的版本（同一份伺服器）：比它舊的整份晚到就不套。 */
@@ -163,6 +166,22 @@ export class DrawingStore {
   onChange(listener: (instruments: ReadonlySet<InstrumentId>) => void): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
+  }
+
+  /**
+   * 一次改很多條（鎖定全部、刪除全部、它們的上一步）：fn 裡的變動做完才通知一次，畫面只重擺一次（畫線第 5 段，獨立查核：500 條逐條通知卡 4 秒）。
+   */
+  batch<T>(fn: () => T): T {
+    this.#batchDepth++;
+    try { return fn(); } finally {
+      if (--this.#batchDepth === 0) {
+        const touched = this.#batchTouched;
+        const persist = this.#batchPersist;
+        this.#batchTouched = new Set();
+        this.#batchPersist = false;
+        this.#changed(touched, persist);
+      }
+    }
   }
 
   onReject(listener: (reject: DrawingReject) => void): () => void {
@@ -436,6 +455,11 @@ export class DrawingStore {
   /** persist：要不要存進裝置（預設是有哪一檔變了；推播來的、自己早就有的那一份不寫，backlog「沒變不寫」）。 */
   #changed(instruments: ReadonlySet<InstrumentId>, persist = instruments.size > 0): void {
     for (const instrument of instruments) this.#views.delete(instrument);
+    if (this.#batchDepth > 0) {
+      for (const instrument of instruments) this.#batchTouched.add(instrument);
+      this.#batchPersist ||= persist;
+      return;
+    }
     if (persist) this.#save();
     if (!instruments.size) return;
     for (const fn of this.#listeners) {

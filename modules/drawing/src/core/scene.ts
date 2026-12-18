@@ -11,7 +11,13 @@ import { bitmapWidth, checkDrawing, crispLine, MIN_DRAW_PX, placeDrawing } from 
 import type { Drawing, DrawingContext, DrawingDash, PriceBasis, SlotView, SurfaceFrame, SurfaceView, ViewPrices } from '@istock/sdk';
 
 /** 一段：x 在 [from, to] 時價格 = a + b × x（x 是第幾根，價格是看的那種圖的實際價格）。vertical 是兩個錨點在同一刻的直線（a、b 是兩端的價格）。 */
-export interface Seg { a: number; b: number; from: number; to: number; ext: boolean; vertical?: boolean }
+export interface Seg {
+  a: number; b: number; from: number; to: number; ext: boolean; vertical?: boolean;
+  /** 第幾條邊（通道、矩形的上下兩條是 0、1，填色用）；矩形的左右兩邊、通道的中線是 -1。 */
+  edge: number;
+  /** 通道的中線（虛線、淡一半，P11-O）。 */
+  mid?: boolean;
+}
 
 export interface Item {
   drawing: Drawing;
@@ -63,17 +69,23 @@ export function place(drawing: Drawing, at: Placement): Item | undefined {
     }
     return { x: a.x, price: price / S };
   });
-  const xs = anchors.map((a) => a.x).filter(Number.isFinite);
+  // 通道的寬（第三點）不算在「畫的那一段」裡：底線兩點之間實線、往外延伸的淡一半
+  const xs = (drawing.kind === 'channel' ? anchors.slice(0, 2) : anchors).map((a) => a.x).filter(Number.isFinite);
   const lo = xs.length ? Math.min(...xs) : -Infinity;
   const hi = xs.length ? Math.max(...xs) : Infinity;
-  const faintOutside = drawing.kind === 'trend';
+  const faintOutside = drawing.kind === 'trend' || drawing.kind === 'channel';
   const segs: Seg[] = [];
-  for (const edge of placed.edges) {
+  const edges: (typeof placed.edges[number] & { mid?: boolean })[] = [...placed.edges];
+  // 通道的中線：兩條平行線的正中間
+  const [e0, e1] = placed.edges;
+  if (drawing.kind === 'channel' && e0 && e1) edges.push({ ...e0, v0: (e0.v0 + e1.v0) / 2, v1: (e0.v1 + e1.v1) / 2, mid: true });
+  edges.forEach((edge, index) => {
+    const tag = edge.mid ? { edge: -1, mid: true } : { edge: index };
     if (edge.x0 === edge.x1) {
       // 兩個錨點在同一刻：一條直的線（兩端照各自的錨點）
       const [a, b] = anchors;
-      if (a && b) segs.push({ a: a.price, b: b.price, from: edge.x0, to: edge.x0, ext: false, vertical: true });
-      continue;
+      if (a && b && index === 0) segs.push({ a: a.price, b: b.price, from: edge.x0, to: edge.x0, ext: false, vertical: true, edge: -1 });
+      return;
     }
     const slope = (edge.v1 - edge.v0) / (edge.x1 - edge.x0);
     // 照基準換算的式子切開（除權息那一刻線跟著 K 棒跳）
@@ -86,12 +98,21 @@ export function place(drawing: Drawing, at: Placement): Item | undefined {
       for (const p of placed.pieces) { if (p.from <= (Number.isFinite(s) ? s : -Infinity)) piece = p; else break; }
       const a = (piece.scale * (edge.v0 - slope * edge.x0) + piece.offset) / S;
       const b = (piece.scale * slope) / S;
-      if (!faintOutside) { segs.push({ a, b, from: s, to: e, ext: false }); continue; }
+      if (!faintOutside) { segs.push({ a, b, from: s, to: e, ext: false, ...tag }); continue; }
       // 錨點之間實線、延伸出去的淡一半（P11-O）
-      if (s < lo) segs.push({ a, b, from: s, to: Math.min(e, lo), ext: true });
-      if (e > lo && s < hi) segs.push({ a, b, from: Math.max(s, lo), to: Math.min(e, hi), ext: false });
-      if (e > hi) segs.push({ a, b, from: Math.max(s, hi), to: e, ext: true });
+      if (s < lo) segs.push({ a, b, from: s, to: Math.min(e, lo), ext: true, ...tag });
+      if (e > lo && s < hi) segs.push({ a, b, from: Math.max(s, lo), to: Math.min(e, hi), ext: false, ...tag });
+      if (e > hi) segs.push({ a, b, from: Math.max(s, hi), to: e, ext: true, ...tag });
     }
+  });
+  // 矩形的左右兩邊（往右延伸的只有左邊）
+  if (drawing.kind === 'rect' && anchors.length === 2) {
+    const [a, b] = anchors as [{ x: number; price: number }, { x: number; price: number }];
+    const ext = drawing.style.extend === 'right' || drawing.style.extend === 'both';
+    const left = Math.min(a.x, b.x);
+    const right = Math.max(a.x, b.x);
+    if (Number.isFinite(left)) segs.push({ a: a.price, b: b.price, from: left, to: left, ext: false, vertical: true, edge: -1 });
+    if (!ext && Number.isFinite(right) && right !== left) segs.push({ a: a.price, b: b.price, from: right, to: right, ext: false, vertical: true, edge: -1 });
   }
   return { drawing, anchors, segs, lo, hi };
 }
@@ -136,7 +157,7 @@ export function projection(view: SurfaceView): Projection | undefined {
 }
 
 /** 一段在畫面上的折線（CSS 像素）：[x0, y0, x1, y1, …]；整段看不到回 undefined。 */
-export function projectSeg(seg: Seg, pr: Projection, extra = 0): number[] | undefined {
+export function projectSeg(seg: Seg, pr: Projection, extra = 0, cull = true): number[] | undefined {
   const { view, ya, yb } = pr;
   if (seg.vertical) {
     if (seg.from < pr.from || seg.from > pr.to) return undefined;
@@ -149,7 +170,7 @@ export function projectSeg(seg: Seg, pr: Projection, extra = 0): number[] | unde
   const ya0 = ya + yb * (seg.a + seg.b * from);
   const ya1 = ya + yb * (seg.a + seg.b * to);
   const h = view.height;
-  if ((ya0 < -4 && ya1 < -4) || (ya0 > h + 4 && ya1 > h + 4)) return undefined;
+  if (cull && ((ya0 < -4 && ya1 < -4) || (ya0 > h + 4 && ya1 > h + 4))) return undefined;
   const out = [view.xOf(from), ya0];
   for (const k of pr.kinks) {
     if (k.s <= from || k.s >= to) continue;
@@ -229,12 +250,38 @@ export class Batches {
 }
 
 /** 一條線在畫面上的每一段（CSS 像素）：畫、點選、拖都用同一份。 */
-export function project(item: Item, pr: Projection): { line: number[]; ext: boolean }[] {
-  const out: { line: number[]; ext: boolean }[] = [];
+export interface Part { line: number[]; ext: boolean; edge: number; mid: boolean }
+export function project(item: Item, pr: Projection): Part[] {
+  const out: Part[] = [];
   for (const seg of item.segs) {
     const line = projectSeg(seg, pr);
-    if (line) out.push({ line, ext: seg.ext });
+    if (line) out.push({ line, ext: seg.ext, edge: seg.edge, mid: seg.mid === true });
   }
+  return out;
+}
+
+/** 填色用的兩條邊：一條邊捲到畫面外也要（不然填色整塊不見；獨立查核建議 1）。 */
+export function fillParts(item: Item, pr: Projection): Part[] {
+  const out: Part[] = [];
+  for (const seg of item.segs) {
+    if (seg.edge !== 0 && seg.edge !== 1) continue;
+    const line = projectSeg(seg, pr, 0, false);
+    if (line) out.push({ line, ext: seg.ext, edge: seg.edge, mid: false });
+  }
+  return out;
+}
+
+/** 通道、矩形兩條邊之間的填色區（CSS 像素的多邊形：第 0 條邊由左到右、第 1 條邊由右到左）；看不到或不是這兩種回 undefined。 */
+export function fillPolygon(parts: readonly Part[]): number[] | undefined {
+  const top: number[] = [];
+  const bottom: number[] = [];
+  for (const p of parts) {
+    if (p.edge === 0) top.push(...p.line);
+    else if (p.edge === 1) bottom.push(...p.line);
+  }
+  if (top.length < 4 || bottom.length < 4) return undefined;
+  const out = [...top];
+  for (let k = bottom.length - 2; k >= 0; k -= 2) out.push(bottom[k]!, bottom[k + 1]!);
   return out;
 }
 

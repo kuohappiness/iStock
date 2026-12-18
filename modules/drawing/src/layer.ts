@@ -12,6 +12,8 @@ import { sharedStore } from './sync.ts';
 import { TOOLS } from './tools/index.ts';
 import type { Core, CoreState, Inspection, ToolKind } from './core/index.ts';
 
+/** 跟著人走的設定的名稱（core/index.ts 也用這兩個；寫在這裡，進入點不必載入核心）。 */
+const SETTING_SNAP = 'snap';
 type Via = SurfacePointer['kind'];
 /** 💡 觸控螢幕、這個寬度以下（iPad 橫放 1180）工具列下半收成「⋯」（P11-O notes〈縮到 1180 寬〉：按鈕 36 點，直排放不下）。滑鼠的電腦照舊。 */
 export const COLLAPSE_QUERY = '(max-width: 1180px) and (pointer: coarse)';
@@ -97,6 +99,35 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     tools.classList.toggle('dr-extra-open', open);
     more.setAttribute('aria-expanded', String(open));
   };
+  const extraButton = (cls: string, title: string, icon: string, act: () => void) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `dr-tool ${cls}`;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', icon);
+    svg.append(path);
+    b.append(svg);
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => { e.stopPropagation(); setOpen(false); act(); });
+    extra.append(b);
+    return b;
+  };
+  const snapButton = extraButton('dr-snap', '吸附開高低收與端點（按住 Alt 暫時不吸）', 'M4 2 V8 A4 4 0 0 0 12 8 V2 M4 5 H6 M10 5 H12', () => {
+    const on = ctx.settings.get(SETTING_SNAP) === false;
+    ctx.settings.set(SETTING_SNAP, on ? undefined : false);
+    showSnap();
+  });
+  const lockButton = extraButton('dr-lock-all', '這一檔的線全部鎖住', 'M4 7 H12 V14 H4 Z M5.5 7 V5 A2.5 2.5 0 0 1 10.5 5 V7', () => core?.lockAll());
+  const hideButton = extraButton('dr-hide-all', '隱藏這一檔全部的線', 'M1 8 Q8 2 15 8 Q8 14 1 8 Z M8 6 A2 2 0 1 0 8 10 A2 2 0 1 0 8 6', () => {
+    const state = core?.state();
+    if (core && state) core.setHideAll(!state.hideAll);
+  });
+  const deleteButton = extraButton('dr-delete-all', '刪除這一檔沒鎖的線（Ctrl＋Z 可以復原）', 'M3 4 H13 M6 4 V2 H10 V4 M4 4 L5 14 H11 L12 4', () => core?.deleteAll());
   const showHidden = document.createElement('button');
   showHidden.type = 'button';
   showHidden.className = 'dr-tool dr-unhide';
@@ -126,8 +157,18 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   narrow?.addEventListener('change', placeExtra);
   const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(() => placeExtra()) : undefined;
   resized?.observe(surface.overlay);
+  const showSnap = () => {
+    const on = ctx.settings.get(SETTING_SNAP) !== false;
+    snapButton.classList.toggle('on', on);
+    snapButton.setAttribute('aria-pressed', String(on));
+  };
+  showSnap();
+  const offSnap = ctx.settings.onChange(SETTING_SNAP, showSnap);
   // 滑鼠移到工具列上：先載入畫線的程式（點下去就能畫）
   tools.addEventListener('pointerenter', () => { void importCore().catch(() => undefined); });
+  // 按工具列不拿走焦點：刪除全部之後直接按 Ctrl＋Z 就能復原
+  tools.addEventListener('mousedown', (e) => e.preventDefault());
+  tools.addEventListener('click', (e) => { if (e.detail > 0) (surface.overlay.parentElement as HTMLElement | null)?.focus({ preventScroll: true }); }, true);
   surface.overlay.append(tools);
 
   const showState = (state: CoreState) => {
@@ -139,6 +180,15 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
     showHidden.hidden = state.hidden === 0;
     showHidden.textContent = `顯示 ${state.hidden}`;
     showHidden.title = `顯示這一檔藏起來的 ${state.hidden} 條線`;
+    // 隱藏全部：開著時眼睛是亮的、寫著藏了幾條（P11-O 手機的那一顆也是這樣）
+    hideButton.classList.toggle('on', state.hideAll);
+    hideButton.setAttribute('aria-pressed', String(state.hideAll));
+    hideButton.title = state.hideAll ? `顯示這一檔的 ${state.count} 條線` : '隱藏這一檔全部的線';
+    lockButton.classList.toggle('on', state.allLocked);
+    lockButton.setAttribute('aria-pressed', String(state.allLocked));
+    lockButton.title = state.allLocked ? '這一檔的線全部解鎖' : '這一檔的線全部鎖住';
+    for (const b of [lockButton, hideButton, deleteButton]) b.disabled = state.count === 0;
+    showSnap();
     placeExtra();
   };
   const placeTools = () => { tools.hidden = !desktop || !enabled(); };
@@ -154,7 +204,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
   // ── 載入畫線的程式 ──────────────────────────────────────────────────
   const build = (m: CoreModule) => {
     if (disposed || core || !store) return;
-    core = m.createCore({ surface, data: ctx.data, store, layout: ctx.layout, onState: showState });
+    core = m.createCore({ surface, data: ctx.data, store, layout: ctx.layout, settings: ctx.settings, onState: showState });
     if (data) core.dataChanged?.(data, { kind: 'all' });
     const view = surface.view();
     if (view) core.viewChanged?.(view);
@@ -243,6 +293,7 @@ export function createDrawingLayer(ctx: LayerContext<HTMLElement, CanvasRenderin
       disposed = true;
       remove();
       offStore?.();
+      offSnap();
       core?.dispose();
       narrow?.removeEventListener('change', placeExtra);
       resized?.disconnect();
