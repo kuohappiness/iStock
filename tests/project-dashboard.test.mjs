@@ -335,3 +335,38 @@ test('main：--icon 把 repo 裡的 .svg 複製成 favicon.svg，網頁連過去
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('已完成的收進「已完成 N 項」、點了才展開；沒完成的直接列出；長說明只露開頭', () => {
+  const long = `很長的說明${'字'.repeat(200)}，有 [連結](tasks/a.md) 與 \`程式碼\` <b>`;
+  const text = withRows([
+    '| 做完甲 | 已完成 | M1 | — | 短的 |',
+    `| 做完乙 | 已完成 | M1 | — | ${long} |`,
+    `| 做一半 | 進行中 | M1 | 1/2 | ${long} |`,
+    '| 還沒做 | 未開始 | — | — | 短的 |',
+  ]);
+  const map = parseFeatureMap(text);
+  assert.deepEqual(map.problems, []);
+  const html = renderPage(map, { repoUrl: 'https://github.com/o/r/blob/main', sourceDir: 'docs' });
+  const card = /<article class="card group">([\s\S]*?)<\/article>/.exec(html)[1];
+  const [open, done] = card.split('<details class="done-list">');
+  assert.match(open, /做一半[\s\S]*還沒做/);
+  assert.doesNotMatch(open, /做完/);
+  assert.match(done, /^<summary>已完成 2 項<\/summary><ul>.*做完甲.*做完乙.*<\/ul><\/details>$/);
+  // 長說明：摘要只有開頭 50 個字（純文字、跳脫），全文在 details 裡、連結照接。
+  const folds = [...html.matchAll(/<details class="note-more"><summary><span class="preview">([^<]*)<\/span><span class="less">收起<\/span><\/summary><div class="note">([\s\S]*?)<\/div><\/details>/g)];
+  assert.ok(folds.length >= 2);
+  for (const [, preview, full] of folds) {
+    assert.equal(preview, `很長的說明${'字'.repeat(45)}…（展開）`);
+    assert.match(full, /<a href="https:\/\/github\.com\/o\/r\/blob\/main\/docs\/tasks\/a\.md">連結<\/a>/);
+    assert.match(full, /&lt;b&gt;$/);
+  }
+  assert.doesNotMatch(html, /<details class="note-more"><summary><span class="preview">短的/);
+  // 全部都完成的群組只有收起來的那一串；沒有已完成的不加。
+  const allDone = renderPage(parseFeatureMap(withRows(['| 甲 | 已完成 | M1 | — | |'])));
+  assert.match(allDone, /<article class="card group">(?:(?!<ul>)[\s\S])*?<\/svg><details class="done-list"><summary>已完成 1 項<\/summary>/);
+  const noneDone = renderPage(parseFeatureMap(withRows(['| 甲 | 進行中 | M1 | — | |'])));
+  assert.doesNotMatch(noneDone, /class="done-list"/);
+  // 篩選「已完成」時展開，其他狀態時整串藏起來。
+  assert.match(html, /list\.open = want === 'done';/);
+  assert.match(html, /list\.classList\.toggle\('hidden', want !== 'all' && want !== 'done'\);/);
+});

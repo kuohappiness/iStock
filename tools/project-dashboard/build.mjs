@@ -269,12 +269,31 @@ function bar(percent) {
 
 const percentText = (percent) => (percent === null ? '—' : `${percent}%`);
 
+/** 說明超過這個字數就收起來：只顯示開頭，點了才展開全文（連結、程式碼的標記不算字數）。 */
+export const LONG_NOTE = 120;
+const PREVIEW = 50;
+const plainText = (text) => text.replace(/\[([^\]]+)\]\([^()\s]+\)/g, '$1').replace(/[`*]/g, '');
+
 function featureItem(feature, group, options) {
   const progress = feature.progress ? `<span class="steps">${feature.progress.done}/${feature.progress.total}</span>` : '';
   const milestone = feature.milestone ? `<span class="ms">${escapeHtml(feature.milestone)}</span>` : '';
-  const note = feature.note ? `<div class="note">${inline(feature.note, options)}</div>` : '';
+  const plain = [...plainText(feature.note)];
+  const note = !feature.note ? ''
+    : plain.length > LONG_NOTE ? `<details class="note-more"><summary><span class="preview">${escapeHtml(plain.slice(0, PREVIEW).join(''))}…（展開）</span><span class="less">收起</span></summary><div class="note">${inline(feature.note, options)}</div></details>`
+    : `<div class="note">${inline(feature.note, options)}</div>`;
   const where = group ? `<span class="group-tag">${escapeHtml(group)}</span>` : '';
   return `<li class="feature" data-status="${STATUS_CLASS[feature.status] ?? 'todo'}"><div class="row"><span class="chip ${STATUS_CLASS[feature.status] ?? 'todo'}">${escapeHtml(feature.status)}</span><span class="name">${escapeHtml(feature.name)}</span>${progress}${milestone}${where}</div>${note}</li>`;
+}
+
+/**
+ * 一串功能：沒完成的直接列出；已完成的收進「已完成 N 項」，點了才展開（篩選「已完成」時自動展開）。
+ * items：[{ feature, group }]，group 是要標在旁邊的群組名稱（同一群組裡的列表給空字串）。
+ */
+function featureList(items, options) {
+  const render = (list) => `<ul>${list.map(({ feature, group }) => featureItem(feature, group, options)).join('')}</ul>`;
+  const open = items.filter(({ feature }) => feature.status !== '已完成');
+  const done = items.filter(({ feature }) => feature.status === '已完成');
+  return `${open.length ? render(open) : ''}${done.length ? `<details class="done-list"><summary>已完成 ${done.length} 項</summary>${render(done)}</details>` : ''}`;
 }
 
 const STYLE = `
@@ -325,6 +344,10 @@ th{color:var(--muted);font-weight:500;border-top:0}
 a{color:var(--accent)}
 code{font-size:13px;background:var(--barbg);padding:0 4px;border-radius:4px}
 footer{margin-top:40px;color:var(--muted);font-size:12px}
+.done-list{margin-top:6px;border-top:1px solid var(--line);padding-top:6px}
+.done-list>summary{color:var(--done)}
+.note-more{margin-top:2px}.note-more>summary{font-size:13px}
+.note-more[open] .preview,.note-more:not([open]) .less{display:none}
 .layers{display:grid;gap:0}
 .layer.not-module{border-style:dashed;background:transparent}
 .layer-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 8px}
@@ -339,7 +362,7 @@ footer{margin-top:40px;color:var(--muted);font-size:12px}
 @media (max-width:600px){.tile-desc{display:none}}
 `;
 
-// 只做狀態的篩選；沒有 JavaScript 時全部顯示。
+// 只做狀態的篩選；選「已完成」時展開收起來的已完成項目。沒有 JavaScript 時篩選按鈕沒作用，已完成的照樣點開看。
 const SCRIPT = `
 (() => {
   const buttons = [...document.querySelectorAll('.filters button')];
@@ -348,6 +371,10 @@ const SCRIPT = `
       for (const other of buttons) other.setAttribute('aria-pressed', String(other === button));
       const want = button.dataset.filter;
       for (const item of document.querySelectorAll('#map .feature')) item.classList.toggle('hidden', want !== 'all' && item.dataset.status !== want);
+      for (const list of document.querySelectorAll('#map .done-list')) {
+        list.open = want === 'done';
+        list.classList.toggle('hidden', want !== 'all' && want !== 'done');
+      }
       for (const card of document.querySelectorAll('#map .group')) card.classList.toggle('hidden', !card.querySelector('.feature:not(.hidden)'));
     });
   }
@@ -376,19 +403,19 @@ ${STATUSES.map((status) => `<div class="card"><div class="label"><span class="ch
     const progress = progressOf(items.map(({ feature }) => feature));
     const link = milestone.link ? `<div class="note">${inline(milestone.link, options)}</div>` : '';
     const list = items.length
-      ? `<details${milestone.status === '進行中' ? ' open' : ''}><summary>${items.length} 項功能，完成 ${progress.done} 項</summary><ul>${items.map(({ feature, group }) => featureItem(feature, group, options)).join('')}</ul></details>`
+      ? `<details${milestone.status === '進行中' ? ' open' : ''}><summary>${items.length} 項功能，完成 ${progress.done} 項</summary>${featureList(items, options)}</details>`
       : '<p class="goal">還沒有排進來的功能</p>';
     return `<article class="card"><div class="ms-head"><span class="ms-id">${escapeHtml(milestone.id)}</span><span class="ms-name">${escapeHtml(milestone.name)}</span><span class="chip ${STATUS_CLASS[milestone.status]}">${escapeHtml(milestone.status)}</span><span class="ms-pct">${percentText(progress.percent)}</span></div>${bar(progress.percent)}<p class="goal">完成的樣子：${inline(milestone.goal, options)}</p>${link}${list}</article>`;
   }).join('\n');
   const unscheduled = all.filter(({ feature }) => !feature.milestone);
   const later = unscheduled.length
-    ? `<article class="card"><div class="ms-head"><span class="ms-name">還沒排進里程碑</span></div><details><summary>${unscheduled.length} 項</summary><ul>${unscheduled.map(({ feature, group }) => featureItem(feature, group, options)).join('')}</ul></details></article>`
+    ? `<article class="card"><div class="ms-head"><span class="ms-name">還沒排進里程碑</span></div><details><summary>${unscheduled.length} 項</summary>${featureList(unscheduled, options)}</details></article>`
     : '';
 
   const groupCards = map.groups.map((group) => {
     const progress = progressOf(group.features);
     const description = group.description ? `<p class="desc">${inline(group.description, options)}</p>` : '';
-    return `<article class="card group"><div class="group-head"><span class="group-name">${escapeHtml(group.name)}</span><span class="group-pct">${percentText(progress.percent)}</span></div>${bar(progress.percent)}${description}<ul>${group.features.map((feature) => featureItem(feature, '', options)).join('')}</ul></article>`;
+    return `<article class="card group"><div class="group-head"><span class="group-name">${escapeHtml(group.name)}</span><span class="group-pct">${percentText(progress.percent)}</span></div>${bar(progress.percent)}${description}${featureList(group.features.map((feature) => ({ feature, group: '' })), options)}</article>`;
   }).join('\n');
 
   const workSection = work.length
