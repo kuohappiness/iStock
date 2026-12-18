@@ -478,6 +478,8 @@ export function createCore(env: CoreEnv): Core {
   /** 回傳有沒有記下一步（一筆都沒做成就不記，手機的「復原」也不出現）。 */
   const commit = (changes: Step['changes']): boolean => {
     if (!instrument) return false;
+    // 有新的一步：底部的「復原」收掉（它按的是這一檔的上一步，留著會復原到別的一步；第 7 段查核必修 2）
+    touchUi.clearUndo();
     // 隱藏全部時新畫、貼上、釘住的：先把這一檔的線顯示出來（不然畫了看不到、還被選著；查核第 2 輪必修 1）
     if (changes.some((c) => !c.before)) showForEditing();
     const done: Step['changes'] = [];
@@ -884,6 +886,7 @@ export function createCore(env: CoreEnv): Core {
     if (!instrument) return false;
     const step = redo ? takeRedo(instrument) : takeUndo(instrument);
     if (!step) return false;
+    touchUi.clearUndo();
     const changes = step.changes.map((c) => ({ id: c.id, target: redo ? c.after : c.before }));
     applyTargets(redo ? changes : [...changes].reverse());
     if (selected && !store.get(selected)) select(undefined);

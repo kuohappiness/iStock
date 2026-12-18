@@ -212,5 +212,15 @@ test('量同步（第 7 段）：別台改的線推來時記「伺服器的時�
   // 同一個回覆再來一次（重連重送）：不重複記
   for (const l of c.listeners) l.result(sent.opId, { ok: true, id: 'mine-0001', revision: 2, lineRevision: 1, deleted: false });
   assert.equal(syncPerf.acked.length, 1);
+  // 被拒絕的（不會推回來）：之後別台改同一條，照樣算別台的
+  store.create(line('rejected1'));
+  for (const l of c.listeners) l.result(c.sent.at(-1)!.opId, { ok: false, code: 'tooManyDrawings' });
+  for (const l of c.listeners) l.change({ revision: 3, drawings: [{ ...line('rejected1'), revision: 1, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250, 250], '被拒絕的那條，別台改的照算');
+  // 自己刪的（推回來的是刪除，沒有線）：之後別台救回，照樣算別台的
+  store.remove('mine-0001');
+  for (const l of c.listeners) l.change({ revision: 4, drawings: [], deleted: [{ id: 'mine-0001', instrument: 'SIM:9101', revision: 2 }] });
+  for (const l of c.listeners) l.change({ revision: 5, drawings: [{ ...line('mine-0001'), revision: 3, updatedAt: T0 }], deleted: [] });
+  assert.deepEqual(syncPerf.received, [250, 250, 250], '自己刪的那條，別台救回照算');
   close();
 });

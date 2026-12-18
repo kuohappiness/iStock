@@ -143,7 +143,7 @@ async function openShared(channel: DrawingChannel, options: SyncOptions): Promis
     open: connect,
     close: () => { generation++; stopRefresh(); store.disconnected(); },
     result: (opId, result) => { onResult(opId, result); store.result(opId, result); },
-    change: (change) => { onChange(change); store.applyChange(change); },
+    change: (change) => { try { onChange(change); } catch { /* 量不到就算了，不擋變動 */ } store.applyChange(change); },
   });
   if (channel.open) connect();
   return { store, close: () => { off(); generation++; stopRefresh(); db?.close(); } };

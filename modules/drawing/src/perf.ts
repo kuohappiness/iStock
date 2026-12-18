@@ -33,6 +33,8 @@ export const syncPerf = {
   received: [] as number[],
   acked: [] as number[],
   add(kind: 'received' | 'acked', ms: number): void {
+    // 效能紀錄頁按了「清除」（鍵不見了）：記憶體裡的也從頭記
+    try { if (localStorage.getItem(MODULE_PERF_NAME) === null) this.received.length = this.acked.length = 0; } catch { /* 讀不到就照記 */ }
     const list = this[kind];
     list.push(Math.round(ms));
     if (list.length > 50) list.shift();
