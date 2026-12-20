@@ -15,7 +15,7 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const READ_ONLY = /^(get|list|search|read|download)_|_(get|list|search|read)$/;
 /** 會在 GitHub 上直接寫檔或建 commit 的工具：名稱裡有這些字就擋（新出的工具也涵蓋）。 */
 const WRITES_FILES = /(^|_)(files?|gists?|commits?|blobs?|trees?|uploads?|contents?)(_|$)/;
-const WORD_LIST = /(^|[\\/])\.local[\\/]+private-words\.(?:txt|env)$/i;
+const WORD_LIST = /(^|[\\/])(?:\.local[\\/]+private-words\.(?:txt|env|hashes)|\.istock-private[\\/].*)$/i;
 
 /** 工具輸入裡所有的字串，連同欄位名稱（body、comments[0].body）。欄位名稱本身也會送上 GitHub，一起掃。 */
 function strings(value, field = '', out = []) {
