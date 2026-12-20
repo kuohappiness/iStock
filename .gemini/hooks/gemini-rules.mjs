@@ -35,8 +35,18 @@ const LOCAL_DIR = /(^|[\\/*{,\s"'@=])\.local([\\/*},\s"']|$)/i;
  * （.githooks/ 叫 tools/ 底下這幾支；改了它們，core.hooksPath 看起來沒變，提交前的檢查卻變了）與實測程式。
  */
 const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i,
-  /^tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check)\.mjs$/i];
+  /^tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs$/i];
 const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
+/** 指令裡提到保護的檔（.gemini 另外由 GEMINI_CONFIG 管），又有寫入的動作（轉向、改檔、複製、搬、刪、git 還原）：用指令改掉保護的檔。 */
+const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
+/**
+ * 直接跑 git commit、push、merge、pull：Gemini 0.74 的指令工具把 core.hooksPath 設成空的，git hook 不會跑，
+ * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit）。
+ */
+const RAW_GIT = /(^|[\s;&|(`"'])git(\.exe)?(\s+-{1,2}[^\s;&|]+(\s+[^-\s;&|][^\s;&|]*)?)*\s+(commit|push|merge|pull)\b/i;
+/** 叫 tools/gemini-git.mjs 的那一段：換成 git 再交給 Claude 的規則查（--no-verify、-n、force push 照樣擋）。 */
+const GIT_WRAPPER = /\bnode(\.exe)?\s+(\.[\\/])?tools[\\/]gemini-git\.mjs(?=\s|$)/gi;
+const WRITE_VERB = /(^|[^0-9&>])>(?!&)|\btee\b|\b(sed|perl)\b[^;&|\n]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream/i;
 /** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）：路徑的哪一段是 .git、.gi 接萬用字元、GIT~1 都算。 */
 const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s[^;&|\n]*(\.git(["'\s;&|)\\/]|$)|\.gi[[?*]|git~\d)/i;
 /** 指令碰 Gemini 自己的設定（使用者資料夾的 ~/.gemini、系統的 gemini-cli 規則檔、信任清單）：拿掉規則檔或關掉 hook 不會出現在 git status。 */
@@ -62,6 +72,7 @@ const ODD_PATH = '路徑用了 8.3 短檔名（例如 LOCAL~1）或資料流（�
 const GEMINI_SETTINGS = '不用指令碰 Gemini 自己的設定（~/.gemini、gemini-cli 的規則檔、信任清單、hooksConfig）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做';
 const HOME_OR_HASH = '不換掉家目錄的環境變數（HOME、USERPROFILE），也不自己產生雜湊清單（--hash-words）：清單與金鑰只由使用者產生（D-002 第 6 點）';
 const ENCODED_PATH = '路徑用了百分號編碼、file:// 網址或另一條指到同一個檔的路（\\\\?\\、UNC、/proc/）：Gemini 會先解開，檢查看到的和真的用到的不一樣。寫出一般的路徑再做一次';
+const USE_WRAPPER = 'Gemini 跑的指令裡 git hook 不會跑（Gemini 把 core.hooksPath 設成空的），提交前的檢查等於關掉。git commit、push、merge、pull 改用 node tools/gemini-git.mjs，後面接一樣的參數，例如 node tools/gemini-git.mjs commit -m "訊息"';
 const REPLACE_MISSING = 'replace 的檔不存在：Gemini 會在整個專案找同名的檔改，可能改到別的檔。寫出從專案資料夾算起、真的存在的路徑；新檔用 write_file';
 
 /** 工具輸入裡所有的字串（含欄位名稱）。 */
@@ -156,6 +167,8 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
     if (rel !== undefined && /^\.local([\\/]|$)/i.test(rel)) add(WORD_LIST);
     if (LOCAL_DIR.test(dirPath)) add(WORD_LIST);
     if (CD_GIT.test(command) || (rel !== undefined && /^\.git([\\/]|$)/i.test(rel))) add(GUARD);
+    if (GUARDED_REF.test(command) && WRITE_VERB.test(command)) add(GUARD);
+    if (RAW_GIT.test(command)) add(USE_WRAPPER);
     if (SHORT_GUARDED.test(command) || SHORT_NAME.test(dirPath)) add(ODD_PATH);
     if (ENCODED.test(dirPath) || ALIAS.test(dirPath)) add(ENCODED_PATH);
     if (GEMINI_CONFIG.test(command) || GEMINI_DIR.test(dirPath) || GEMINI_DIR.test(dir)) add(GEMINI_SETTINGS);
@@ -163,7 +176,7 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
     const options = { mode: windows ? 'pwsh' : 'bash', cwd: dir };
     if (repoCheck) options.repoCheck = repoCheck;
     if (words) options.words = words;
-    const found = commandProblems(command, options);
+    const found = commandProblems(command.replace(GIT_WRAPPER, 'git'), options);
     if (problems.length) return { problems: [...problems, ...found.filter((reason) => !problems.includes(reason))], shell: false };
     return { problems: found, shell: true };
   }

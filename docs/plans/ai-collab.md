@@ -125,7 +125,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 層 | 做什麼 | 狀態 |
 |---|---|---|
 | 規則自動讀到 | 三家開場都讀 `AGENTS.md`（第 4 節）；加一條「接手別人的工作時」：先跑開場指令、讀交接單、接著做；停下前更新交接單；不合併 | Claude、Codex 已做到；「接手時」那條已做到（[`AGENTS.md`〈開始工作前〉](../../AGENTS.md#開始工作前)）；Gemini 讀到的設定已做到，實測未做到 |
-| 提交前檢查 | `.githooks/` 的 git hook：哪一家在設好 `core.hooksPath` 的資料夾裡 commit 都會被檢查 | 已做到 |
+| 提交前檢查 | `.githooks/` 的 git hook：哪一家在設好 `core.hooksPath` 的資料夾裡 commit 都會被檢查。例外是 Gemini：它跑的指令裡 `core.hooksPath` 被設成空的、git hook 不跑，所以 commit、push 改用 `node tools/gemini-git.mjs`（拿掉那個設定再叫 git），直接跑 `git commit`、`git push` 由禁令擋下（[quality.md〈Gemini 的 hook〉](../agents/quality.md#gemini-的-hook)） | 已做到 |
 | 禁止危險指令 | 不准跳過檢查、強制推送、關掉 hook、讀私人字詞清單：Claude 由 `.claude/hooks/` 擋（[quality.md〈Claude 的 hook〉](../agents/quality.md#claude-的-hook)） | Claude 已做到 |
 | | Codex 審查時用唯讀模式 | 已做到 |
 | | Gemini 設一樣的禁令，實測擋得住才讓它寫：hook 轉接 Claude 的同一套規則，規則引擎的規則檔當第二道（[quality.md〈Gemini 的 hook〉](../agents/quality.md#gemini-的-hook)） | 雲端用真的 Gemini CLI 實測擋得住（2026-12-19，`tools/gemini-guard-check.mjs`）；使用者電腦上實測未做到 |

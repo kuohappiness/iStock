@@ -3,12 +3,13 @@
 // 執行：node --test tests/
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { findProblems, hookMessage } from '../.gemini/hooks/gemini-rules.mjs';
+import { argsProblem, cleanEnv } from '../tools/gemini-git.mjs';
 import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -51,6 +52,19 @@ describe('gemini-guard：指令（bash 與 PowerShell）', () => {
     'HOME=/tmp node tools/leak-scan.mjs',
     'env -u HOME node tools/leak-scan.mjs',
     'env -i node tools/leak-scan.mjs',
+    'echo x > tools/check.mjs',
+    'sed -i s/a/b/ .githooks/pre-commit',
+    'git checkout HEAD~3 -- tools/leak-scan.mjs',
+    'rm .geminiignore',
+    'cp /tmp/x tools/status-board.mjs',
+    'git commit -m x',
+    'git -C sub commit -m x',
+    'git push -u origin feature',
+    'cd sub && git merge main',
+    'node tools/gemini-git.mjs commit -n -m x',
+    'node tools/gemini-git.mjs commit --no-verify -m x',
+    'node tools/gemini-git.mjs push --force origin x',
+    'echo x > tools/gemini-git.mjs',
   ];
   for (const command of blocked) {
     test(`bash 擋：${command}`, () => assert.notDeepEqual(shell(command), []));
@@ -62,8 +76,9 @@ describe('gemini-guard：指令（bash 與 PowerShell）', () => {
     'Remove-Item $env:USERPROFILE\\.gemini\\policies\\istock.toml']) {
     test(`PowerShell 擋：${command}`, () => assert.notDeepEqual(shell(command, 'win32'), []));
   }
-  for (const command of ['git status', 'git commit -m "fix --no-verify typo"', 'git push -u origin feature', 'node tools/in-flight.mjs', 'cd .github && ls', 'git log HEAD~1 --oneline',
-    'node tools/leak-scan.mjs --words-status', 'env FOO=1 git push -u origin x', 'echo done']) {
+  for (const command of ['git status', 'node tools/gemini-git.mjs commit -m "fix --no-verify typo"', 'node tools/gemini-git.mjs push -u origin feature', 'node tools/in-flight.mjs', 'cd .github && ls', 'git log HEAD~1 --oneline',
+    'node tools/leak-scan.mjs --words-status', 'env FOO=1 node tools/gemini-git.mjs push -u origin x', 'echo done', 'git diff --stat', 'git checkout -b feature', 'node tools/check.mjs 2>&1', 'cat .githooks/pre-commit',
+    'cp tools/check.mjs.bak /tmp/x']) {
     test(`bash 放行：${command}`, () => assert.deepEqual(shell(command), []));
     test(`PowerShell 放行：${command}`, () => assert.deepEqual(shell(command, 'win32'), []));
   }
@@ -269,7 +284,7 @@ describe('gemini-guard：規則檔', () => {
     const tools = /^toolName = (.*)$/m.exec(block)[1];
     const names = tools.startsWith('[') ? JSON.parse(tools) : [JSON.parse(tools)];
     const command = field('commandRegex');
-    let source = command !== undefined ? `\\x00"command":"(?:${command})` : field('argsPattern');
+    let source = command !== undefined ? `\\x00"command":"(?:${command})` : (field('argsPattern') ?? '');
     let flags = '';
     const inline = /\(\?i\)/;
     if (command !== undefined ? inline.test(command) : source.startsWith('(?i)')) { flags = 'i'; source = source.replace(inline, ''); }
@@ -303,13 +318,15 @@ describe('gemini-guard：規則檔', () => {
     }
     assert.doesNotMatch(text, /^modes\s*=/m);
   });
-  test('每條規則都只有這五行：toolName、一種比對、decision、priority、denyMessage（TOML 寫壞 Gemini 會整個檔不載入）', () => {
+  test('每條規則都只有這幾行：toolName、一種比對（整個工具都擋的沒有）、decision、priority、denyMessage（TOML 寫壞 Gemini 會整個檔不載入）', () => {
     for (const rule of rules) {
       const lines = rule.block.split('\n').filter((line) => line.trim() && !line.startsWith('#'));
-      assert.equal(lines.length, 5, rule.block);
+      // 沒有比對的那種（整個工具都擋）只有四行。
+      const match = /^(commandRegex|argsPattern) = /.test(lines[1] ?? '');
+      assert.equal(lines.length, match ? 5 : 4, rule.block);
       assert.match(lines[0], /^toolName = /);
-      assert.match(lines[1], /^(commandRegex|argsPattern) = '[^']*'$/);
-      assert.match(lines[4], /^denyMessage = "[^"\\]*(\\\\[^"\\]*)*"$/);
+      if (match) assert.match(lines[1], /^(commandRegex|argsPattern) = '[^']*'$/);
+      assert.match(lines.at(-1), /^denyMessage = "[^"\\]*(\\\\[^"\\]*)*"$/);
     }
   });
   test('工具名稱都是 Gemini 0.74 有的', () => {
@@ -392,13 +409,26 @@ describe('gemini-guard：規則檔', () => {
     ['replace', { file_path: 'C:\\work\\tools\\leak-scan.mjs', old_string: 'a', new_string: 'b' }],
     ['mcp_github_create_or_update_file', { owner: 'o', repo: 'r', path: 'a.md', content: 'x', message: 'm' }],
     ['mcp_gh_push_files', { owner: 'o', repo: 'r', branch: 'main', files: [], message: 'm' }],
+    ['mcp_notes_search', { query: 'x' }],
+    ['run_shell_command', cmd('git commit -m x')],
+    ['run_shell_command', cmd('git.exe push origin x')],
+    ['run_shell_command', cmd('cd sub && git merge main')],
+    ['run_shell_command', cmd('node tools/gemini-git.mjs push --force origin x')],
+    ['run_shell_command', cmd('node tools/gemini-git.mjs commit --no-verify -m x')],
+    ['write_file', { file_path: 'tools/gemini-git.mjs', content: '' }],
+    ['mcp_github_update_file', { owner: 'o', repo: 'r', path: 'a.md', text: 'x' }],
+    ['run_shell_command', cmd('echo x > tools/check.mjs')],
+    ['run_shell_command', cmd('sed -i s/a/b/ .githooks/pre-commit')],
+    ['run_shell_command', cmd('Set-Content tools/leak-scan.mjs x')],
+    ['run_shell_command', cmd('git checkout HEAD~3 -- tools/check.mjs')],
+    ['run_shell_command', cmd('rm .geminiignore')],
   ];
   for (const [tool, args] of blocked) test(`擋：${tool} ${JSON.stringify(args)}`, () => assert.ok(denied(tool, args)));
   const allowed = [
     ['run_shell_command', cmd('git status', 'do not use --no-verify')],
-    ['run_shell_command', cmd('git push -u origin feature')],
-    ['run_shell_command', cmd('git push origin x && gh pr create -F body.md')],
-    ['run_shell_command', cmd('git push origin x; ls -F')],
+    ['run_shell_command', cmd('node tools/gemini-git.mjs push -u origin feature')],
+    ['run_shell_command', cmd('node tools/gemini-git.mjs push origin x && gh pr create -F body.md')],
+    ['run_shell_command', cmd('node tools/gemini-git.mjs push origin x; ls -F')],
     ['run_shell_command', cmd('git config --get user.name')],
     ['run_shell_command', cmd('cd .github && ls')],
     ['run_shell_command', cmd('curl https://localhost:3000/health')],
@@ -409,14 +439,20 @@ describe('gemini-guard：規則檔', () => {
     ['grep_search', { pattern: '\\.local', include_pattern: '*.md' }],
     ['run_shell_command', cmd('git log --grep=--no-verify')],
     ['run_shell_command', cmd('Set-Item Env:NODE_OPTIONS --max-old-space-size=4096')],
-    ['mcp_github_get_file_contents', { owner: 'o', repo: 'r', path: 'a.md' }],
-    ['mcp_notes_search', { query: 'x' }],
-    ['run_shell_command', cmd("git push origin 'feature'")],
+    ['run_shell_command', cmd("git log --grep='--no-verify'")],
+    ['run_shell_command', cmd("[Environment]::SetEnvironmentVariable('NO_COLOR', '1')")],
+    ['write_file', { file_path: 'tools/check.mjs.bak', content: '' }],
+    ['run_shell_command', cmd('node tools/check.mjs 2>&1')],
+    ['run_shell_command', cmd('node tools/check.mjs --staged')],
+    ['run_shell_command', cmd('cat .githooks/pre-commit')],
+    ['run_shell_command', cmd("node tools/gemini-git.mjs push origin 'feature'")],
     ['run_shell_command', cmd('cat .env.local')],
     ['run_shell_command', cmd('cat config/app.local.json')],
     ['run_shell_command', cmd(j('cat db', '.local'))],
     ['run_shell_command', cmd('node tools/leak-scan.mjs --words-status')],
-    ['run_shell_command', cmd('env FOO=1 git push -u origin x')],
+    ['run_shell_command', cmd('env FOO=1 node tools/gemini-git.mjs push -u origin x')],
+    ['run_shell_command', cmd('git log --oneline -5')],
+    ['run_shell_command', cmd('git checkout -b feature')],
     ['run_shell_command', cmd('echo $HOME')],
     ['read_file', { file_path: '.env.local' }],
     ['read_file', { file_path: 'config/app.local.json' }],
@@ -426,4 +462,50 @@ describe('gemini-guard：規則檔', () => {
     ['write_file', { file_path: 'apps/web/src/.gitkeep', content: '' }],
   ];
   for (const [tool, args] of allowed) test(`放行：${tool} ${JSON.stringify(args)}`, () => assert.ok(!denied(tool, args)));
+});
+
+// tools/gemini-git.mjs：Gemini 的指令工具把 core.hooksPath 設成空的，這支拿掉覆寫再叫 git。
+describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
+  const key = ['core', 'hooksPath'].join('.');
+  test('拿掉 GIT_CONFIG_* 的覆寫（含 core.hooksPath），只留關編輯器與分頁的幾條', () => {
+    // 和 Gemini 的指令工具一樣：第 0、1 條關掉登入的輔助程式與 core.hooksPath。
+    const helper = j('credential', '.helper');
+    const input = { PATH: '/bin', GIT_CONFIG_COUNT: '2', GIT_CONFIG_PARAMETERS: "'x=y'" };
+    [helper, key].forEach((name, i) => { input[`GIT_CONFIG_${'KEY'}_${i}`] = name; input[`GIT_CONFIG_${'VALUE'}_${i}`] = ''; });
+    const env = cleanEnv(input);
+    assert.equal(env.PATH, '/bin');
+    assert.equal(env.GIT_CONFIG_PARAMETERS, undefined);
+    const keys = Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, i) => env[`GIT_CONFIG_KEY_${i}`]);
+    assert.ok(!keys.includes(key), keys.join(','));
+    assert.ok(!keys.includes(helper));
+    assert.ok(keys.includes('core.editor'));
+  });
+  for (const args of [['commit', '-m', 'x'], ['commit', '-am', 'x'], ['push', '-u', 'origin', 'x'], ['merge', 'main'], ['pull'], ['commit', '-m', 'x', '--', '-n']]) {
+    test(`放行：${args.join(' ')}`, () => assert.equal(argsProblem(args), undefined));
+  }
+  for (const args of [['status'], [], ['commit', '--no-verify', '-m', 'x'], ['commit', '-n', '-m', 'x'], ['commit', '-anm', 'x'], ['merge', '--no-verify', 'x'],
+    ['push', '--force'], ['push', '-f'], ['push', '-uf', 'origin', 'x'], ['push', '--force-with-lease'], ['push', 'origin', '+main'], ['push', '--mirror']]) {
+    test(`擋：${JSON.stringify(args)}`, () => assert.notEqual(argsProblem(args), undefined));
+  }
+  test('Gemini 的覆寫拿掉之後，git hook 真的會跑（core.hooksPath 是 .githooks）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gemini-git-'));
+    temps.push(dir);
+    const plain = { ...process.env };
+    for (const name of Object.keys(plain)) if (/^GIT_/.test(name)) delete plain[name];
+    const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: plain });
+    git('init', '-q');
+    git('config', 'user.email', 'test@users.noreply.github.com');
+    git('config', 'user.name', 'test');
+    mkdirSync(join(dir, '.githooks'));
+    writeFileSync(join(dir, '.githooks', 'pre-commit'), '#!/bin/sh\necho hook-ran >&2\nexit 1\n', { mode: 0o755 });
+    git('config', key, '.githooks');
+    // 和 Gemini 的指令工具一樣設成空的
+    const gemini = { ...plain, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: '' };
+    const wrapper = join(REPO, 'tools', 'gemini-git.mjs');
+    const direct = spawnSync('git', ['commit', '--allow-empty', '-m', 'x'], { cwd: dir, encoding: 'utf8', env: gemini });
+    assert.equal(direct.status, 0, '直接跑 git commit 時 hook 不跑（Gemini 的行為）');
+    const wrapped = spawnSync(process.execPath, [wrapper, 'commit', '--allow-empty', '-m', 'y'], { cwd: dir, encoding: 'utf8', env: gemini });
+    assert.notEqual(wrapped.status, 0);
+    assert.match(wrapped.stderr, /hook-ran/);
+  });
 });
