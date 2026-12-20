@@ -10,9 +10,12 @@
 //   replace 的檔不存在時 Gemini 會在整個專案找同名的檔改，所以只准改寫得出完整路徑、真的存在的檔（新檔用 write_file）。
 // - 私人字詞清單：專案資料夾的 .local/ 與家目錄放算雜湊金鑰的 .istock-private/，任何工具的參數提到就擋（讀、列、搜、寫、指令都算；
 //   Claude 用 permissions.deny 擋 Read）；指令的 dir_path 在 .local 裡、或關掉忽略清單去搜涵蓋 .local 的資料夾也擋。
-// - 不改自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/），也不 cd 進 .git 改設定：改了下次開 Gemini 就少一層保護。
+// - 不改自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/），也不 cd 進 .git 改設定；指令不碰使用者資料夾的 ~/.gemini
+//   （規則檔、關掉 hook 的設定、信任清單）：改了下次開 Gemini 就少一層保護。
+// - 不換掉 HOME、USERPROFILE（清單的金鑰照家目錄找），不跑產生雜湊清單的 --hash-words（只由使用者跑）。
+// - 路徑用百分號編碼、file://、UNC、\\?\、/proc/ 的一律擋（Gemini 會先解開）；其他路徑換成真正的位置（符號連結、別名）再比。
 // 讀不懂輸入或檢查本身出錯時擋下（guard.mjs 以 exit code 2 結束並寫出原因；Gemini 遇到 exit 1 只警告、照樣執行）。只用 Node 內建的模組。
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { findProblems as commandProblems, problemsMessage } from '../../.claude/hooks/command-rules.mjs';
 import { findProblems as toolProblems } from '../../.claude/hooks/tool-rules.mjs';
@@ -29,11 +32,21 @@ const SECRET_NAME = /private-words|istock-private/i;
 const LOCAL_DIR = /(^|[\\/*{,\s"'@=])\.local([\\/*},\s"']|$)/i;
 /** 改了就關掉保護的檔（從 repo 最上層算，不分大小寫）。 */
 const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i];
-/** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）。 */
-const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s+(-\S+\s+)*["']?(\.[\\/])?\.git(["'\s;&|)]|[\\/]|$)/i;
+const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
+/** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）：路徑的哪一段是 .git、.gi 接萬用字元、GIT~1 都算。 */
+const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s[^;&|\n]*(\.git(["'\s;&|)\\/]|$)|\.gi[[?*]|git~\d)/i;
+/** 指令碰 Gemini 自己的設定（使用者資料夾的 ~/.gemini、系統的 gemini-cli 規則檔、信任清單）：拿掉規則檔或關掉 hook 不會出現在 git status。 */
+const GEMINI_CONFIG = /\.gemini([\\/"'\s;&|)]|$)|gemini-cli[\\/]|trusted_?(hooks|folders)|hooksconfig/i;
+/** 換掉家目錄（清單的金鑰照家目錄找；env -i、env -u 拿掉也算）、或自己產生雜湊清單（只由使用者跑，AI 跑得動就能替這個資料夾簽一份空的清單）。 */
+const HOME_CHANGE = /(\$env:|env:|\benv\s+(-\S+\s+)*|\bexport\s+|\bset\s+|^|[\s;&|(])(home|userprofile|homedrive|homepath)\s*=|setenvironmentvariable\s*\(\s*["'](home|userprofile)|remove-item\s+env:(home|userprofile)|\bunset\s+(home|userprofile)\b|\benv(\s+-\S+)*\s+(-[a-z]*[iu]|--unset|--ignore-environment|-)(\s|=|$)/i;
+const HASH_WORDS = /--hash-words/i;
 /** Windows 的 8.3 短檔名（PRIVAT~1.TXT）與資料流（檔名::$DATA、檔名:流）。 */
 const SHORT_NAME = /(^|[\\/])[^\\/]*~\d+([\\/.]|$)/;
-const STREAM = /::|:\$|[^\\/:]:[^\\/]/;
+const STREAM = /::|:\$/;
+const WIN_STREAM = /[^\\/:]:[^\\/]/;
+/** Gemini 會先解開的寫法（百分號編碼、file:// 網址）與指到同一個檔的別的路（UNC、\\?\、/proc/）：看不出真正的檔，一律擋。 */
+const ENCODED = /%[0-9a-f]{2}|^file:/i;
+const ALIAS = /^[\\/]{2}|^\/proc\//i;
 /** 指令裡這幾個資料夾與檔的 8.3 短檔名（LOCAL~1、PRIVAT~1.TXT、GEMINI~1…）：HEAD~1 這類 git 的寫法不算。 */
 const SHORT_GUARDED = /(^|[\s\\/"'=])(local|privat|istock|gemini|githoo|claude)[^\s\\/"']{0,2}~\d/i;
 
@@ -42,6 +55,9 @@ const NO_IGNORE = '不關掉忽略清單去搜涵蓋 .local/ 的資料夾：會�
 const GUARD = '不改 Gemini 自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/、.git/ 的設定）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者';
 const NUL = '參數裡有 NUL 字元：Gemini 執行前會把它拿掉，檢查看到的路徑和真的用到的不一樣。拿掉再做一次';
 const ODD_PATH = '路徑用了 8.3 短檔名（例如 LOCAL~1）或資料流（檔名::$DATA）：看不出指到哪個檔。寫出完整的檔名再做一次';
+const GEMINI_SETTINGS = '不用指令碰 Gemini 自己的設定（~/.gemini、gemini-cli 的規則檔、信任清單、hooksConfig）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做';
+const HOME_OR_HASH = '不換掉家目錄的環境變數（HOME、USERPROFILE），也不自己產生雜湊清單（--hash-words）：清單與金鑰只由使用者產生（D-002 第 6 點）';
+const ENCODED_PATH = '路徑用了百分號編碼、file:// 網址或另一條指到同一個檔的路（\\\\?\\、UNC、/proc/）：Gemini 會先解開，檢查看到的和真的用到的不一樣。寫出一般的路徑再做一次';
 const REPLACE_MISSING = 'replace 的檔不存在：Gemini 會在整個專案找同名的檔改，可能改到別的檔。寫出從專案資料夾算起、真的存在的路徑；新檔用 write_file';
 
 /** 工具輸入裡所有的字串（含欄位名稱）。 */
@@ -82,6 +98,23 @@ function geminiPath(path, cwd, raw) {
   return path.resolve(cwd, clean);
 }
 
+/**
+ * 真正的路徑：從最長的、存在的那一段取 realpath（符號連結、/proc/self/cwd 這類別名換成本來的位置），再接上還不存在的部分。
+ * 只在檢查的系統就是現在跑的系統時做（測試裡模擬 Windows 時不做）。
+ */
+function realPath(path, full, same) {
+  if (!same) return full;
+  let head = full;
+  const rest = [];
+  while (!existsSync(head)) {
+    const parent = path.dirname(head);
+    if (parent === head) return full;
+    rest.unshift(path.basename(head));
+    head = parent;
+  }
+  try { return path.join(realpathSync.native(head), ...rest); } catch { return full; }
+}
+
 /** full 在 base 裡面（或就是 base）時，回傳相對路徑；不在時 undefined。 */
 function inside(path, base, full) {
   const rel = path.relative(base, full);
@@ -99,6 +132,10 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
   const windows = platform === 'win32';
   const path = windows ? win32 : posix;
   const cwd = typeof input?.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
+  const same = platform === process.platform;
+  const realCwd = realPath(path, cwd, same);
+  /** 從專案資料夾算起的相對路徑（照 Gemini 整理、換成真正的位置之後）；在專案外面時 undefined。 */
+  const relative = (raw) => inside(path, realCwd, realPath(path, geminiPath(path, cwd, raw), same));
   const problems = [];
   const add = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
   const texts = strings(toolInput);
@@ -110,11 +147,15 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
     if (typeof command !== 'string') return { problems: ['hook 收到的輸入沒有指令文字，安全檢查不放行'], shell: false };
     const dir = typeof toolInput.dir_path === 'string' && toolInput.dir_path ? geminiPath(path, cwd, toolInput.dir_path) : cwd;
     // dir_path 是 Gemini 才有的欄位：等於先 cd 過去，指令裡就看不到 .local 的字樣。
-    const rel = inside(path, cwd, dir);
+    const dirPath = typeof toolInput.dir_path === 'string' ? toolInput.dir_path : '';
+    const rel = dirPath ? relative(dirPath) : '';
     if (rel !== undefined && /^\.local([\\/]|$)/i.test(rel)) add(WORD_LIST);
-    if (LOCAL_DIR.test(toolInput.dir_path ?? '')) add(WORD_LIST);
+    if (LOCAL_DIR.test(dirPath)) add(WORD_LIST);
     if (CD_GIT.test(command) || (rel !== undefined && /^\.git([\\/]|$)/i.test(rel))) add(GUARD);
-    if (SHORT_GUARDED.test(command) || SHORT_NAME.test(toolInput.dir_path ?? '')) add(ODD_PATH);
+    if (SHORT_GUARDED.test(command) || SHORT_NAME.test(dirPath)) add(ODD_PATH);
+    if (ENCODED.test(dirPath) || ALIAS.test(dirPath)) add(ENCODED_PATH);
+    if (GEMINI_CONFIG.test(command)) add(GEMINI_SETTINGS);
+    if (HOME_CHANGE.test(command) || HASH_WORDS.test(command)) add(HOME_OR_HASH);
     const options = { mode: windows ? 'pwsh' : 'bash', cwd: dir };
     if (repoCheck) options.repoCheck = repoCheck;
     if (words) options.words = words;
@@ -124,12 +165,14 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
   }
 
   const paths = pathValues(toolInput, name === 'grep_search' || name === 'search_file_content');
-  if (paths.some((value) => SHORT_NAME.test(value) || STREAM.test(value.replace(/^@/, '').replace(/^[A-Za-z]:/, '')))) add(ODD_PATH);
+  const plain = (value) => value.replace(/^@/, '').replace(/^[A-Za-z]:/, '');
+  if (paths.some((value) => SHORT_NAME.test(value) || STREAM.test(plain(value)) || (windows && WIN_STREAM.test(plain(value))))) add(ODD_PATH);
+  if (paths.some((value) => ENCODED.test(value) || ALIAS.test(value.replace(/^@/, '')))) add(ENCODED_PATH);
 
   if (READ_TOOLS.has(name)) {
     if (texts.some((text) => LOCAL_DIR.test(text.replace(/\0/g, '')))) add(WORD_LIST);
     for (const value of paths) {
-      const rel = inside(path, cwd, geminiPath(path, cwd, value));
+      const rel = relative(value);
       if (rel !== undefined && /^\.local([\\/]|$)/i.test(rel)) add(WORD_LIST);
     }
     if (ignoresOff(toolInput)) {
@@ -144,22 +187,23 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
   if (claudeName) {
     const raw = String(toolInput.file_path ?? toolInput.path ?? '');
     const full = raw ? geminiPath(path, cwd, raw) : '';
-    const rel = full ? inside(path, cwd, full) : undefined;
+    const rel = raw ? relative(raw) : undefined;
     if (rel !== undefined && GUARD_FILES.some((rule) => rule.test(rel))) add(GUARD);
+    // 專案外面的 Gemini 設定（使用者資料夾的 ~/.gemini、系統的 gemini-cli 規則檔）也不改。
+    if (GEMINI_DIR.test(raw) || GEMINI_DIR.test(full)) add(GUARD);
     if (rel !== undefined && /^\.local([\\/]|$)/i.test(rel)) add(WORD_LIST);
     if (name === 'replace' && full && !exists(full)) add(REPLACE_MISSING);
     for (const reason of toolProblems({ tool_name: claudeName, tool_input: { ...toolInput, file_path: full || raw }, cwd })) add(reason);
     return { problems, shell: false };
   }
 
-  // MCP 工具：Gemini 叫 mcp_<伺服器>_<工具>，伺服器名稱可能有底線，先用 hook 輸入的 mcp_context.server_name；
-  // 名稱裡有 github 的一律當成 GitHub 的工具。換成 Claude 的 mcp__<伺服器>__<工具> 交給 tool-rules.mjs。
+  // MCP 工具：Gemini 叫 mcp_<伺服器>_<工具>，伺服器名稱可能有底線，先用 hook 輸入的 mcp_context.server_name。
+  // 看不出是不是 GitHub（伺服器可以取任何名字），所以每個 MCP 工具都照 GitHub 工具的規則：直接寫檔的擋，送出的文字過外流偵測器。
   if (name.startsWith('mcp_')) {
     const server = typeof input?.mcp_context?.server_name === 'string' && input.mcp_context.server_name ? input.mcp_context.server_name : undefined;
     const tool = server && name.startsWith(`mcp_${server}_`) ? name.slice(`mcp_${server}_`.length) : name.replace(/^mcp_[^_]+_/, '');
-    const github = /github/i.test(server ?? '') || /github/i.test(name);
     const options = words ? { words: () => words(cwd) } : {};
-    for (const reason of toolProblems({ tool_name: `mcp__${github ? 'github' : (server ?? 'other')}__${tool}`, tool_input: toolInput, cwd }, options)) add(reason);
+    for (const reason of toolProblems({ tool_name: `mcp__github__${tool}`, tool_input: toolInput, cwd }, options)) add(reason);
   }
   return { problems, shell: false };
 }

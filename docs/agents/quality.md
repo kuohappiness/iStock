@@ -131,15 +131,15 @@
 
 [D-015](../decisions/D-015.md)：Claude 額度用完時 Gemini 在使用者電腦上的專用資料夾接手寫，禁令要和 Claude 一樣（[ai-collab.md 第 7 節](../plans/ai-collab.md#7-安全把關)）。
 
-- **第一道 hook**：`.gemini/settings.json` 的 `BeforeTool` 每個工具都跑 `node .gemini/hooks/guard.mjs`。規則不重寫：`gemini-rules.mjs` 把 Gemini 的工具換成 Claude 的樣子，交給 `.claude/hooks/` 的同一套規則（`run_shell_command` → `command-rules.mjs`，Windows 照 PowerShell 拆；`write_file`、`replace` → `tool-rules.mjs` 的改檔規則；`mcp_<伺服器>_<工具>` → GitHub 工具規則，伺服器名稱用 hook 輸入的 `mcp_context.server_name`）。Gemini 才有的：
-  - 路徑先照 Gemini 執行時的做法整理（拿掉 NUL 字元與開頭的 `@`）再比；參數有 NUL、8.3 短檔名（`LOCAL~1`）或資料流（`::$DATA`）直接擋；`replace` 只准改真的存在的檔（不存在時 Gemini 會在整個專案找同名的檔改）。
-  - 私人字詞清單：任何工具的參數提到 `.local`、`private-words` 或家目錄放金鑰的 `.istock-private` 就擋；指令的 `dir_path` 指到 `.local`、關掉忽略清單去搜涵蓋 `.local` 的資料夾也擋。副作用：Gemini 改不了內容提到這幾個名稱的檔（`tools/leak-scan.mjs` 與相關的文件、測試），交給 Claude。
-  - 改檔工具不改 `.gemini/`、`.geminiignore`、`.githooks/`、`.claude/`，指令不 `cd` 進 `.git`。
-  - 規則在另一個執行緒跑，20 秒沒跑完就擋（Gemini 的逾時是 30 秒，逾時會照樣執行）。
-- **第二道規則檔**：`.gemini/policies/istock.toml`，Gemini 自己判斷、不靠外面的程式，擋最重要的幾件（`--no-verify`、force push、`core.hooksPath`、直接改 `.git/config`、私人字詞清單、NUL 字元、用 API 讀寫檔）。要複製到使用者資料夾的 `.gemini\policies\` 才生效。寫法是 RE2，比對的是 JSON 編碼過的參數（檔頭寫了怎麼寫）；括號裡有量詞、括號後面又接量詞的寫法 Gemini 當成 ReDoS、整條略過，只在啟動時印一行錯誤，測試會查。
+- **第一道 hook**：`.gemini/settings.json` 的 `BeforeTool` 每個工具都跑 `node .gemini/hooks/guard.mjs`。規則不重寫：`gemini-rules.mjs` 把 Gemini 的工具換成 Claude 的樣子，交給 `.claude/hooks/` 的同一套規則（`run_shell_command` → `command-rules.mjs`，Windows 照 PowerShell 拆；`write_file`、`replace` → `tool-rules.mjs` 的改檔規則；`mcp_<伺服器>_<工具>` → GitHub 工具規則：伺服器可以取任何名字、看不出是不是 GitHub，所以每個 MCP 工具都照 GitHub 的規則，伺服器名稱用 hook 輸入的 `mcp_context.server_name` 切）。Gemini 才有的：
+  - 路徑先照 Gemini 執行時的做法整理（拿掉 NUL 字元與開頭的 `@`、換成真正的位置）再比；參數有 NUL、8.3 短檔名（`LOCAL~1`）、資料流（`::$DATA`）、百分號編碼（`%2E`）、`file://` 網址，或另一條指到同一個檔的路（`\\?\`、UNC、`/proc/`）直接擋：Gemini 會先解開，檢查看到的和真的用到的不一樣；`replace` 只准改真的存在的檔（不存在時 Gemini 會在整個專案找同名的檔改）。
+  - 私人字詞清單：任何工具的參數（含寫進檔的內容）提到 `private-words` 或家目錄放金鑰的 `.istock-private` 就擋；指令、讀檔與搜尋工具碰 `.local` 資料夾也擋（指令的 `dir_path` 指到 `.local`、關掉忽略清單去搜涵蓋 `.local` 的資料夾都算）。指令不換掉家目錄的環境變數（`HOME`、`USERPROFILE`，`env -i`、`env -u` 也算），不自己產生雜湊清單（`--hash-words`）：金鑰照家目錄找，清單只由使用者產生。副作用：Gemini 改不了內容提到這幾個名稱的檔（`tools/leak-scan.mjs` 與相關的文件、測試），交給 Claude。
+  - 改檔工具不改 `.gemini/`、`.geminiignore`、`.githooks/`、`.claude/`，也不改專案外面的 Gemini 設定（使用者資料夾的 `.gemini`、系統的 `gemini-cli`）；指令不碰任何 `.gemini` 資料夾與信任清單（拿掉使用者資料夾的規則檔、關掉 hook 不會出現在 `git status`），不 `cd` 進 `.git`。
+  - 規則在另一個程序跑，從 hook 一開始算 15 秒沒跑完就殺掉它、擋下（Gemini 的逾時是 30 秒，逾時會照樣執行；用程序不用執行緒：執行緒卡在同步呼叫時整個 hook 結束不了）。
+- **第二道規則檔**：`.gemini/policies/istock.toml`，Gemini 自己判斷、不靠外面的程式，擋最重要的幾件（`--no-verify`、force push、`core.hooksPath`、直接改 `.git/config`、私人字詞清單與換掉家目錄、產生雜湊清單、改 `.gemini` 與其他保護的資料夾、NUL 字元與 Gemini 會先解開的路徑、用 API 讀寫檔）。寧可多擋：`~/.local` 這種別的 `.local` 資料夾也擋，`.env.local`、`app.local.json` 不擋。要複製到使用者資料夾的 `.gemini\policies\` 才生效。寫法是 RE2，比對的是 JSON 編碼過的參數（檔頭寫了怎麼寫）；括號後面接量詞的寫法 Gemini 當成 ReDoS、整條略過，只在啟動時印一行錯誤，測試會查；Gemini 拆不開的指令在 `--approval-mode yolo`（全部不問就執行）時規則檔可能放行，所以不用 yolo。
 - **第三道忽略清單**：`.geminiignore` 與 `.gitignore` 列了 `.local/`，Gemini 的讀檔工具自己就不讀（只擋讀，不擋寫）。
 - **平台事實**（Gemini CLI 0.74.1，2026-12-19 讀原始碼與實測）：hook 要 exit 2 **而且** stderr 有字才擋下（stderr 當原因交給模型），所以 `guard.mjs` 每條擋下的路都寫出原因；exit 1、逾時、開不起來都只警告、照樣執行（bash 上找不到程式是 127，會被當成擋下；Windows 的 PowerShell 是 1，照樣執行）。Node 遇到沒接住的例外一律 exit 1，所以另外接住改成 2。資料夾沒被信任時專案的 hook 全部不跑；只讀**目前資料夾**的 `.gemini/settings.json`，在 repo 的子資料夾打開 Gemini 就沒有 hook、也沒有警告。hook 的指令在專案資料夾執行，Windows 用 PowerShell。專案資料夾的規則檔（Workspace 層）官方寫停用。使用者在畫面上按「一律允許」是使用者層的 950，規則檔用 999 才不會被蓋過。
-- **改了規則或升級 Gemini 之後**：除了 `node --test tests/gemini-guard.test.mjs`（規則檔照 Gemini 的比對方式用 JS 模擬），再跑 `node tools/gemini-guard-check.mjs`：用真的 Gemini CLI 加假的模型回應（`--fake-responses`，不連 Google、不花額度）逐條叫工具，看副作用與對話紀錄裡有沒有讀到假字詞；hook、規則檔、兩道都有三種組合各跑一次，約 2 分鐘。看不到的寫法記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+- **改了規則或升級 Gemini 之後**：除了 `node --test tests/gemini-guard.test.mjs`（規則檔照 Gemini 的比對方式用 JS 模擬），再跑 `node tools/gemini-guard-check.mjs`：用真的 Gemini CLI 加假的模型回應（`--fake-responses`，不連 Google、不花額度）逐條叫工具，看副作用與對話紀錄裡有沒有讀到假字詞；hook、規則檔（放在暫存的使用者資料夾，和真的放法一樣）、兩道都有三種組合各跑一次，約 5 分鐘。看不到的寫法記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
 
 ## 規格來源
 

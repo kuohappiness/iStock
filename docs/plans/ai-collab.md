@@ -186,10 +186,10 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 一次性設定，只有使用者能做的是登入與信任資料夾；其他步驟 AI 會給完整、可以直接貼上的指令（PowerShell，一行一塊）。
 
 1. 裝 Gemini CLI：`npm install -g @google/gemini-cli`，第一次打開 `gemini` 時用自己的 Google 帳號登入。
-2. 在平常放 repo 的資料夾旁邊另外 `git clone` 一份（例如叫 `iStock-gemini`；不能用 `git worktree add`，worktree 找不到清單時會回頭讀主要那份的明文），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單。
+2. 在平常放 repo 的資料夾旁邊另外 `git clone` 一份（例如叫 `iStock-gemini`；不能用 `git worktree add`，worktree 找不到清單時會回頭讀主要那份的明文），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單；專用資料夾裡不放明文的清單，連空的都不放。
 3. 把 `.gemini/policies/istock.toml` 複製到使用者資料夾的 `.gemini\policies\`（Gemini 目前只認那裡的規則檔）。之後這個檔有改，要再複製一次。
-4. 在專用資料夾的**最上層**打開 `gemini`（在子資料夾打開就沒有 hook），問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。
-5. 放雜湊過的私人字詞清單（第 3 批另一項做好之後補上做法）。
+4. 在專用資料夾的**最上層**打開 `gemini`（在子資料夾打開就沒有 hook），問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。不要用 `--approval-mode yolo`（全部不問就執行）：Gemini 拆不開的指令在那個模式下規則檔可能放行。
+5. 放雜湊過的私人字詞清單：在**平常那份**的資料夾，用專用資料夾的 `tools/leak-scan.mjs` 跑 `--hash-words-to <專用資料夾>`，再到專用資料夾跑 `node tools/leak-scan.mjs --words-status`。做完會看到「.local/private-words.hashes（雜湊，金鑰在家目錄），N 個字」。產生雜湊的指令在第 3 批另一個 PR 合併後才有；這一步只由使用者做，Gemini 的禁令擋它自己跑。
 6. 跑 `node tools/gemini-guard-check.mjs`。做完會看到：三段（hook、policy、both）每一行都是「擋住」「放行」「（這一道不管）」或「沒有工具」（那一版的 Gemini 沒有那個工具），最後一行是「使用者資料夾的規則檔和 repo 的一樣」。有「沒擋住」「規則檔有錯」就先別讓 Gemini 寫。
 
 ## 11. 決定不做的事
@@ -209,4 +209,4 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 - 2026-12-18：第 1 批（規則與範本）做完：接手規則、Codex 審查重點、開場兩條併一條、草稿 PR 與交接單範本、給使用者的指令寫法、Gemini 讀 `AGENTS.md` 的設定。
 - 2026-12-18：第 2 批前兩項做完：`tools/in-flight.mjs` 印成開場摘要（含交接單摘要、沒開 PR 的分支），Claude 雲端開場自動跑；交接單空欄由 CI 的 `handoff` 檢查擋。
 - 2026-12-18：第 2 批第 3 項寫完：網頁和開場摘要共用 `collectPulls`，網頁加開著的 PR、到期技術債、下一個決定編號，每 30 分鐘重建（合併後待驗證）。
-- 2026-12-19：第 3 批 Gemini 的禁令寫完：hook 轉接 Claude 的同一套規則、使用者層的規則檔當第二道，雲端用真的 Gemini CLI 實測擋得住；專用資料夾的步驟寫進〈給使用者的小抄〉（使用者電腦上實測待做）。
+- 2026-12-19：第 3 批 Gemini 的禁令寫完：hook 轉接 Claude 的同一套規則、使用者層的規則檔當第二道，雲端用真的 Gemini CLI 實測擋得住；專用資料夾的步驟寫進〈準備 Gemini 的專用資料夾〉（使用者電腦上實測待做）。
