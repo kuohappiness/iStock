@@ -1,6 +1,9 @@
 // 私人字詞清單的保護（D-002 第 6 點），給 command-rules.mjs 用：拆好的 Bash、PowerShell、cmd 指令不碰清單。
-// - 清單的檔（.local/private-words.txt）只由使用者建、使用者改：直接寫出檔名、用萬用字元（cat .local/*）、指到 .local 資料夾本身
-//   （ls .local、grep -r … .local、rm -rf .local），或在直譯器的程式碼裡寫到它，一律擋下。家目錄的 ~/.local 不算。
+// - 清單的檔（.local/private-words.txt，給別家 AI 的資料夾放雜湊檔 .local/private-words.hashes）只由使用者建、使用者改：
+//   直接寫出檔名、用萬用字元（cat .local/*）、指到 .local 資料夾本身（ls .local、grep -r … .local、rm -rf .local），
+//   或在直譯器的程式碼裡寫到它，一律擋下。家目錄的 ~/.local 不算。
+// - 雜湊檔的金鑰在家目錄的 .istock-private/private-words.key：金鑰配上雜湊檔就猜得出字，同樣擋檔名、萬用字元與那個資料夾本身。
+// - 產生清單的指令（tools/leak-scan.mjs 的 --hash-words、--hash-words-to）也只由使用者跑：AI 跑得動它，就能從自己放的空清單替別份 clone 簽一份空的。
 // - 雲端的清單在環境變數 LEAK_SCAN_WORDS：拿掉它或 CLAUDE_CODE_REMOTE（unset、env -u、export -n、PowerShell 的 Remove-Item Env:、
 //   [Environment]::SetEnvironmentVariable），或清空整個環境（env -i、exec -c），git hook 就找不到清單，或改讀工作樹裡誰都寫得進去的檔。
 // - 換掉它們的值：X=…、X+=…、X[0]=…，不寫「名稱=值」的 read、mapfile、getopts、printf -v、wait -p、for、select、let、((…))、coproc，
@@ -39,7 +42,7 @@ const SECRET_VAR = /^LEAK_SCAN_WORDS$/i;
 const VAR_NAMES = ['LEAK_SCAN_WORDS', 'CLAUDE_CODE_REMOTE'];
 
 /** 清單的檔：整個字是路徑，--file=、@ 後面接的也算。 */
-const LIST_FILE = /(^|[\\/=@])private-words\.(txt|env)$/i;
+const LIST_FILE = /(^|[\\/=@])private-words\.(txt|env|hashes|key)$/i;
 /**
  * 有空白的字只有看起來是路徑時才看（/、~、./、..\、C:\、$HOME/、%USERPROFILE%\ 開頭）：Windows 的使用者資料夾常有空白；
  * commit 訊息這類有空白的文字不算。
@@ -47,7 +50,11 @@ const LIST_FILE = /(^|[\\/=@])private-words\.(txt|env)$/i;
 const PATH_START = /^(?:[\\/~]|\.{1,2}[\\/]|[A-Za-z]:[\\/]|\$(?:\{?HOME\}?|env:\w+)[\\/]|%\w+%[\\/])/i;
 /** 有空白、又不像路徑的字：一段文字，不是要讀寫的檔。 */
 const isProse = (word) => /\s/.test(word) && !PATH_START.test(word);
-const LIST_NAMES = ['private-words.txt', 'private-words.env'];
+const LIST_NAMES = ['private-words.txt', 'private-words.env', 'private-words.hashes', 'private-words.key'];
+/** 金鑰的資料夾（tools/leak-scan.mjs 的 KEY_DIR）：名稱只用在這裡，不分在哪一層都算。 */
+const KEY_DIR = '.istock-private';
+/** 產生清單的參數（tools/leak-scan.mjs 的 --hash-words、--hash-words-to）。 */
+const HASH_WORDS = /^--hash-words(?:-to)?(?:=|$)/i;
 
 // ── 萬用字元與路徑 ─────────────────────────────────────────────────────
 
@@ -204,13 +211,19 @@ function pathTouches(path, cwd, mode) {
   const dir = path.replace(mode === 'bash' ? /\/+[^/]*\/*$/ : /[\\/]+[^\\/]*[\\/]*$/, '');
   // .local 資料夾本身。萬用字元要寫出名稱裡的字母才算（.l*）：.* 這類也比對得到，但常是正規式（sed 's/.*//'）。
   if (segmentMatches(last, '.local', mode) && (!hasGlob(last) || /[a-z]/i.test(last)) && !isHomeLocal(path.replace(/[\\/]+$/, ''), cwd)) return WORD_LIST;
+  // 金鑰的資料夾本身（ls ~/.istock-private）與底下的任何檔（登記表 clones 也算）。萬用字元要寫出名稱裡的字母，或不用 *
+  // （.?????????????? 只比對得到同長度的名稱）；.* 這類太常是正規式（sed 's/.*//'），不算。
+  const keyDir = (part) => segmentMatches(part, KEY_DIR, mode) && (!hasGlob(part) || /[a-z]/i.test(part) || !part.includes('*'));
+  if (keyDir(last) || parts.slice(0, -1).some(keyDir)) return WORD_LIST;
   // 用萬用字元指到清單的檔：最後一段比對得到清單的檔名，上一段比對得到 .local；沒有上一段時看目前的資料夾。
   if (!parts.some(hasGlob) || !LIST_NAMES.some((name) => segmentMatches(last, name, mode))) return undefined;
   const parent = parts.at(-2);
   if (parent === undefined) {
     if (cwd === undefined) return WORD_GLOB_CWD;
-    return /^\.local$/i.test(cwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? '') && !isHomeLocal(cwd, cwd) ? WORD_LIST : undefined;
+    const here = cwd.split(/[\\/]+/).filter(Boolean).at(-1) ?? '';
+    return (/^\.local$/i.test(here) && !isHomeLocal(cwd, cwd)) || here.toLowerCase() === KEY_DIR ? WORD_LIST : undefined;
   }
+  if (segmentMatches(parent, KEY_DIR, mode)) return WORD_LIST;
   return (parent === '**' || segmentMatches(parent, '.local', mode)) && !isHomeLocal(dir, cwd) ? WORD_LIST : undefined;
 }
 
@@ -223,7 +236,7 @@ export function touchesWordList(word, cwd, mode) {
   if (typeof word !== 'string' || isProse(word)) return undefined;
   let other;
   const found = someExpansion(word, mode, (path) => {
-    const reason = LIST_FILE.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
+    const reason = LIST_FILE.test(path) || HASH_WORDS.test(path) ? WORD_LIST : pathTouches(path, cwd, mode);
     other ??= reason;
     return reason === WORD_LIST;
   });
@@ -411,6 +424,8 @@ export function scriptProblems(text, mode) {
 const CODE_RULES = [
   [/\b(?:LEAK_SCAN_WORDS|CLAUDE_CODE_REMOTE)\b/i, WORD_LIST],
   [/private-words/i, WORD_LIST],
+  [/\.istock-private\b/i, WORD_LIST],
+  [/--hash-words/i, WORD_LIST],
   [/(?<![\w.~$%}/\\-])(?:\.[\\/])?\.local(?![\w.-])/i, WORD_LIST],
   [/(?<!\.\.\.\s*)\b(?:process|Bun)\.env\b(?!\s*(?:\??\.|\[))|\bDeno\.env\.toObject\b/, WORD_ENV_SHOWN],
   [/\bos\.environb?\b(?!\s*(?:\[|\.get\b))/, WORD_ENV_SHOWN],
