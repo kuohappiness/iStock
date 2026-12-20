@@ -37,22 +37,26 @@ const LOCAL_DIR = /(^|[\\/*{,\s"'@=])\.local([\\/*},\s"']|$)/i;
 const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i,
   /^tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs$/i];
 const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
-/** 指令裡提到保護的檔（.gemini 另外由 GEMINI_CONFIG 管），又有寫入的動作（轉向、改檔、複製、搬、刪、git 還原）：用指令改掉保護的檔。 */
-const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
+/**
+ * 指令裡提到保護的檔（.gemini 另外由 GEMINI_CONFIG 管），又有寫入的動作（轉向、改檔、複製、搬、刪、git 還原）：用指令改掉保護的檔。
+ * tools/ 底下那幾支只寫檔名也算（dir_path 指到 tools、或先 cd tools 再改）。
+ */
+const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|(tools[\\/])?(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
 /**
  * 直接跑 git commit、push、merge、pull：Gemini 0.74 的指令工具把 core.hooksPath 設成空的，git hook 不會跑，
- * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit）。
+ * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit）；
+ * 寫完整路徑（& "C:\Program Files\Git\cmd\git.exe" commit）、加引號（"git" commit）也算。
  */
-const RAW_GIT = /(^|[\s;&|(`"'])git(\.exe)?(\s+-{1,2}[^\s;&|]+(\s+[^-\s;&|][^\s;&|]*)?)*\s+(commit|push|merge|pull)\b/i;
+const RAW_GIT = /(^|[\s;&|(`"'\\/])git(\.exe)?["']?(\s+-{1,2}[^\s;&|]+(\s+[^-\s;&|][^\s;&|]*)?)*\s+(commit|push|merge|pull)\b/i;
 /** 叫 tools/gemini-git.mjs 的那一段：換成 git 再交給 Claude 的規則查（--no-verify、-n、force push 照樣擋）。 */
 const GIT_WRAPPER = /\bnode(\.exe)?\s+(\.[\\/])?tools[\\/]gemini-git\.mjs(?=\s|$)/gi;
-const WRITE_VERB = /(^|[^0-9&>])>(?!&)|\btee\b|\b(sed|perl)\b[^;&|\n]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream/i;
+const WRITE_VERB = /(^|[^=-])>(?!&|\s*(\/dev\/null|\$null|nul)(\s|;|&|\||\)|$))|\btee\b|\b(sed|perl)\b[^;&|\n]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream/i;
 /** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）：路徑的哪一段是 .git、.gi 接萬用字元、GIT~1 都算。 */
 const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s[^;&|\n]*(\.git(["'\s;&|)\\/]|$)|\.gi[[?*]|git~\d)/i;
 /** 指令碰 Gemini 自己的設定（使用者資料夾的 ~/.gemini、系統的 gemini-cli 規則檔、信任清單）：拿掉規則檔或關掉 hook 不會出現在 git status。 */
 const GEMINI_CONFIG = /\.gemini([\\/"'\s;&|)]|$)|gemini-cli[\\/]|trusted_?(hooks|folders)|hooksconfig/i;
 /** 換掉家目錄（清單的金鑰照家目錄找；env -i、env -u 拿掉也算）、或自己產生雜湊清單（只由使用者跑，AI 跑得動就能替這個資料夾簽一份空的清單）。 */
-const HOME_CHANGE = /(\$env:|env:|\benv\s+(-\S+\s+)*|\bexport\s+|\bset\s+|^|[\s;&|(])(home|userprofile|homedrive|homepath)\s*=|setenvironmentvariable\s*\(\s*["'](home|userprofile)|remove-item\s+env:(home|userprofile)|\bunset\s+(home|userprofile)\b|\benv(\s+-\S+)*\s+(-[a-z]*[iu]|--unset|--ignore-environment|-)(\s|=|$)/i;
+const HOME_CHANGE = /(\$env:|env:|\benv\s+(-\S+\s+)*|\bexport\s+|\bset\s+|^|[\s;&|(])(home|userprofile|homedrive|homepath)\s*=|setenvironmentvariable\s*\(\s*["'](home|userprofile)["']|remove-item\s+env:(home|userprofile)|\bunset\s+(home|userprofile)\b|\benv(\s+-\S+)*\s+(-[a-z]*[iu]|--unset|--ignore-environment|-)(\s|=|$)/i;
 const HASH_WORDS = /--hash-words/i;
 /** Windows 的 8.3 短檔名（PRIVAT~1.TXT）與資料流（檔名::$DATA、檔名:流）。 */
 const SHORT_NAME = /(^|[\\/])[^\\/]*~\d+([\\/.]|$)/;
@@ -168,6 +172,8 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
     if (LOCAL_DIR.test(dirPath)) add(WORD_LIST);
     if (CD_GIT.test(command) || (rel !== undefined && /^\.git([\\/]|$)/i.test(rel))) add(GUARD);
     if (GUARDED_REF.test(command) && WRITE_VERB.test(command)) add(GUARD);
+    // dir_path 指到 .githooks、.claude 裡：指令裡只寫檔名（pre-commit），看不到資料夾的名字。
+    if (rel !== undefined && /^(\.githooks|\.claude)([\\/]|$)/i.test(rel) && WRITE_VERB.test(command)) add(GUARD);
     if (RAW_GIT.test(command)) add(USE_WRAPPER);
     if (SHORT_GUARDED.test(command) || SHORT_NAME.test(dirPath)) add(ODD_PATH);
     if (ENCODED.test(dirPath) || ALIAS.test(dirPath)) add(ENCODED_PATH);

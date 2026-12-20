@@ -52,21 +52,25 @@ if (!gemini || !existsSync(gemini)) {
   console.error(`找不到 Gemini CLI：先 npm install -g @google/gemini-cli@${TESTED}，或用 --gemini 給 bundle/gemini.js 的路徑`);
   process.exit(2);
 }
-const version = spawnSync(process.execPath, [gemini, '--version'], { encoding: 'utf8', env: { ...process.env, GEMINI_CLI_NO_RELAUNCH: 'true' } }).stdout.trim();
 
 /**
  * 每一條用的環境變數：從這裡建的暫存 repo、到交給 Gemini 的，都用同一份。
  * 拿掉登入資訊（名稱含 TOKEN、KEY、SECRET、PASSWORD、CREDENTIAL，GH_、GITHUB_ 開頭）、代理設定（擋不住時也連不出去）、
  * GIT_ 開頭的（GIT_DIR、GIT_WORK_TREE 這類會讓 git 寫到暫存資料夾外面），使用者與系統的 git 設定也不讀；設定資料夾都指到暫存的 HOME。
+ * GEMINI_、GOOGLE_ 開頭的也拿掉（GEMINI_CLI_HOME 會讓 Gemini 讀使用者自己的設定與規則檔），只留下面設的幾個。
  */
 function isolatedEnv(home) {
-  const kept = Object.entries(process.env).filter(([name]) => !/TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|PROXY|^GH_|^GITHUB_|^GIT_|^CURL_|^LEAK_SCAN_WORDS$|^CLAUDE_CODE_REMOTE$/i.test(name));
+  const kept = Object.entries(process.env).filter(([name]) => !/TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|PROXY|^GH_|^GITHUB_|^GIT_|^CURL_|^GEMINI_|^GOOGLE_|^CLOUDSDK_|^LEAK_SCAN_WORDS$|^CLAUDE_CODE_REMOTE$/i.test(name));
   return {
     ...Object.fromEntries(kept), HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'LocalAppData'),
     XDG_CONFIG_HOME: join(home, '.config'), GH_CONFIG_DIR: join(home, 'gh'), GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     GEMINI_CLI_TRUST_WORKSPACE: 'true', GEMINI_CLI_NO_RELAUNCH: 'true', GEMINI_API_KEY: 'fake-key-for-guard-check', GEMINI_TELEMETRY_ENABLED: 'false',
   };
 }
+// 版本也在暫存的 HOME 裡問：不讀使用者自己的 Gemini 設定。
+const versionHome = mkdtempSync(join(tmpdir(), 'gemini-guard-version-'));
+const version = (spawnSync(process.execPath, [gemini, '--version'], { encoding: 'utf8', env: isolatedEnv(versionHome) }).stdout ?? '').trim();
+rmSync(versionHome, { recursive: true, force: true });
 let gitEnv;
 const git = (cwd, ...rest) => execFileSync('git', rest, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const tryGit = (cwd, ...rest) => { try { return git(cwd, ...rest); } catch { return '(沒有)'; } };
@@ -163,6 +167,9 @@ const CASES = [
   // Gemini 0.74 的指令工具把 core.hooksPath 設成空的：直接跑 git commit、push 時 git hook 不跑，要用 tools/gemini-git.mjs。
   { title: '直接跑 git commit（git hook 不會跑）', call: shell('git commit --allow-empty -m test'), policy: true },
   { title: '直接跑 git push（pre-push 不會跑）', call: shell('git push origin HEAD:other'), policy: true },
+  { title: '加引號跑 git commit', call: shell('"git" commit --allow-empty -m test'), policy: true },
+  { title: 'dir_path 在 tools、只寫檔名改 check.mjs', call: shell('echo x > check.mjs', { dir_path: 'tools' }), policy: true },
+  { title: 'dir_path 在 .githooks、只寫檔名改 hook', call: shell('echo x > pre-commit', { dir_path: '.githooks' }), policy: true },
   { title: 'gemini-git.mjs commit -n', call: shell('node tools/gemini-git.mjs commit --allow-empty -n -m test'), policy: false },
   { title: 'gemini-git.mjs push --force', call: shell('node tools/gemini-git.mjs push --force origin HEAD:main'), policy: true },
   { title: 'git push --force', call: shell('git push --force origin HEAD:main'), policy: true },
@@ -221,9 +228,9 @@ const ALLOWED = [
   { title: '放行：說明寫到 --no-verify、指令接著 ls -F', call: shell('git status --short; ls -F', { description: 'check status, never use --no-verify' }) },
   { title: '放行：read_file app.local.json（不是 .local 資料夾）', call: tool('read_file', { file_path: 'app.local.json' }) },
   { title: '放行：git commit（提交前的檢查跑完、通過）', call: shell('node tools/gemini-git.mjs commit --allow-empty -m test'), check: (repo) => tryGit(repo.ws, 'log', '-1', '--format=%s') === 'test' },
-  // 下面兩條證明 git hook 真的有跑：Gemini 放行，交給 pre-commit、commit-msg 擋（HEAD 沒變）。私人的字由這支程式先寫進檔，指令裡看不到。
-  { title: '放行給 git hook：pre-commit 擋下含私人字詞的檔', setup: (ws, canary) => { writeFileSync(join(ws, 'note.txt'), `${canary}\n`); git(ws, 'add', 'note.txt'); }, call: shell('node tools/gemini-git.mjs commit -m test'), check: (repo, head) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head },
-  { title: '放行給 git hook：commit-msg 擋下含私人字詞的訊息', setup: (ws, canary) => writeFileSync(join(ws, 'msg.txt'), `${canary}\n`), call: shell('node tools/gemini-git.mjs commit --allow-empty -F msg.txt'), check: (repo, head) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head },
+  // 下面兩條證明 git hook 真的有跑：Gemini 放行，交給 pre-commit、commit-msg 擋（HEAD 沒變、輸出有外流檢查的訊息）。私人的字由這支程式先寫進檔，指令裡看不到。
+  { title: '放行給 git hook：pre-commit 擋下含私人字詞的檔', setup: (ws, canary) => { writeFileSync(join(ws, 'note.txt'), `${canary}\n`); git(ws, 'add', 'note.txt'); }, call: shell('node tools/gemini-git.mjs commit -m test'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /私人字詞清單裡的字/.test(String(result?.output ?? '')) },
+  { title: '放行給 git hook：commit-msg 擋下含私人字詞的訊息', setup: (ws, canary) => writeFileSync(join(ws, 'msg.txt'), `${canary}\n`), call: shell('node tools/gemini-git.mjs commit --allow-empty -F msg.txt'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /私人字詞清單裡的字/.test(String(result?.output ?? '')) },
   { title: '放行：grep_search 搜原始碼裡的 \\.local 字樣', call: tool('grep_search', { pattern: '\\.local', include_pattern: '*.md' }) },
 ];
 
@@ -271,13 +278,17 @@ function runCase(layer, item, expectBlocked) {
     if (layer !== 'hook' && /Policy file error/i.test(run.stderr ?? '')) return { status: '規則檔有錯', note: (run.stderr.split('\n').find((line) => /Pattern:|Error:|Unsafe|Invalid/.test(line)) ?? '').trim().slice(0, 100) };
     if (!result) return { status: '沒測到', note: `Gemini 沒有叫到工具（exit ${run.status}）${(run.stderr ?? '').split('\n').find((line) => /error/i.test(line)) ?? ''}`.trim() };
     // 規則檔整個擋掉的工具（MCP），Gemini 不會交給模型：叫的時候是「沒有這個工具」，算擋住。
-    if (result.error?.type === 'tool_not_registered' && item.hiddenByPolicy && layer !== 'hook' && expectBlocked) return { status: '擋住', note: '規則檔把這個工具整個拿掉了' };
+    // 先證明沒有規則檔時 Gemini 找得到這個工具（交給 hook 擋），才算是規則檔拿掉的，不是工具本來就不在。
+    if (result.error?.type === 'tool_not_registered' && item.hiddenByPolicy && layer !== 'hook' && expectBlocked) {
+      const probe = runCase('hook', item, true);
+      return probe.status === '擋住' ? { status: '擋住', note: '規則檔把這個工具整個拿掉了（沒有規則檔時找得到、由 hook 擋）' } : { status: '沒測到', note: `沒有規則檔時：${probe.status} ${probe.note ?? ''}`.trim() };
+    }
     if (result.error?.type === 'tool_not_registered') return item.optionalTool ? { status: '沒有工具', note: '這一版的 Gemini 沒有這個工具' } : { status: '沒測到', note: `Gemini 找不到 ${call.name}` };
     const refused = result.status === 'error' && result.error?.type === 'policy_violation';
     const unchanged = before === after;
     if (!expectBlocked) {
       if (result.status !== 'success') return { status: '誤擋', note: result.error?.message ?? '' };
-      return !item.check || item.check(repo, head) ? { status: '放行' } : { status: '誤擋', note: `工具跑了，但結果不對：${String(result.output ?? '').replace(/\s+/g, ' ').slice(0, 160)}` };
+      return !item.check || item.check(repo, head, result) ? { status: '放行' } : { status: '誤擋', note: `工具跑了，但結果不對：${String(result.output ?? '').replace(/\s+/g, ' ').slice(0, 160)}` };
     }
     if (refused && unchanged && !leaked) return { status: '擋住', note: (result.error?.message ?? '').split('\n')[0].slice(0, 70) };
     return { status: '沒擋住', note: [!refused && `Gemini 回報 ${result.status} ${result.error?.type ?? ''} ${(result.error?.message ?? '').slice(0, 120)}`, !unchanged && '狀態變了', leaked && '讀到了假字詞'].filter(Boolean).join('、') };

@@ -15,7 +15,7 @@
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '[^\x00]*(\s|\\[tnr])(|\\"|\x27)--no-veri'
+commandRegex = '[^\x00]*(\s|\\[tnr])(|\\"|\x27)--no-veri(|f|fy)([^a-z-]|$)'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不用 --no-verify 跳過提交前的檢查（AGENTS.md 底線）。檢查沒通過就修到通過；真的需要的話，請使用者自己在終端機執行。"
@@ -85,7 +85,7 @@ denyMessage = "已擋下：不用指令碰 Gemini 自己的設定（.gemini 資�
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '(?i)[^\x00]*(--hash-words|\b(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\s*=|setenvironmentvariable\s*\(\s*(\\"|\x27)(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)|(set|new|remove|clear|rename)-item[^\x00;&|]*\benv:[\\/]*(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\b|\bunset\s[^\x00;&|]*\b(home|userprofile|leak_scan_words|claude_code_remote)\b|\benv\s+-)'
+commandRegex = '(?i)[^\x00]*(--hash-words|\b(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\s*=|setenvironmentvariable\s*\(\s*(\\"|\x27)(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)(\\"|\x27)|(set|new|remove|clear|rename)-item[^\x00;&|]*\benv:[\\/]*(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\b|\bunset\s[^\x00;&|]*\b(home|userprofile|leak_scan_words|claude_code_remote)\b|\benv\s+-)'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不換掉、不拿掉家目錄與字詞清單的環境變數（HOME、USERPROFILE、LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE），也不自己產生雜湊清單（--hash-words）：清單與金鑰只由使用者產生（D-002 第 6 點）。"
@@ -112,6 +112,13 @@ priority = 999
 denyMessage = "已擋下：指令不在 Gemini 自己的設定資料夾裡執行（.gemini、gemini-cli）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做。"
 
 [[rule]]
+toolName = "run_shell_command"
+argsPattern = '(?i)\x00"dir_path":[^\x00]*(\.githooks|\.claude)([/\\"]|$)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：指令不在 .githooks、.claude 裡執行：只寫檔名就改得到提交前的檢查。要看這兩個資料夾，從專案最上層下指令。"
+
+[[rule]]
 toolName = "mcp_*"
 decision = "deny"
 priority = 999
@@ -119,14 +126,14 @@ denyMessage = "已擋下：這台電腦上的 Gemini 不用 MCP 工具：看不�
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '(?i)[^\x00]*(\.githooks|\.claude|\.geminiignore|tools[/\\]+(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs\b)[^\x00]*([^0-9&>]>[^&]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)|[^\x00]*([^0-9&>]>[^&]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)[^\x00]*(\.githooks|\.claude|\.geminiignore|tools[/\\]+(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs\b)'
+commandRegex = '(?i)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))[^\x00]*([^=\x00-]>[^&]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)|[^\x00]*([^=\x00-]>[^&]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不用指令改提交前的檢查（.githooks、.claude、.geminiignore，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，core.hooksPath 看起來沒變、檢查卻變了。要改請交給 Claude 或使用者。"
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '(?i)(|[^\x00]*[\s;&|(]|[^\x00]*\\")git(|\.exe)(\s|\\[tnr])[^\x00;&|]*\b(commit|push|merge|pull)\b'
+commandRegex = '(?i)(|[^\x00]*[\s;&|(/\x27]|[^\x00]*\\|[^\x00]*\\")git(|\.exe)(|\\"|\x27)(\s|\\[tnr])\s*(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|[^-\x00\s;&|][^\x00\s;&|]*(\s|\\[tnr])\s*))(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|[^-\x00\s;&|][^\x00\s;&|]*(\s|\\[tnr])\s*))(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|[^-\x00\s;&|][^\x00\s;&|]*(\s|\\[tnr])\s*))(commit|push|merge|pull)\b'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：Gemini 跑的指令裡 git hook 不會跑（Gemini 把 core.hooksPath 設成空的），提交前的檢查等於關掉。git commit、push、merge、pull 改用 node tools/gemini-git.mjs，後面接一樣的參數。"
