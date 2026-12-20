@@ -117,6 +117,13 @@ describe('gemini-guard：讀檔、搜尋、改檔', () => {
     ['mcp_github_create_or_update_file', { path: 'a.md', content: 'x' }],
     ['mcp_github_add_issue_comment', { body: j('謝謝王', '小明') }],
     ['some_new_tool', { path: LIST }],
+    ['write_file', { file_path: 'tools/check.mjs', content: '' }],
+    ['replace', { file_path: '/work/repo/tools/leak-scan.mjs', old_string: 'a', new_string: 'b' }],
+    ['write_file', { file_path: 'tools/status-board.mjs', content: '' }],
+    ['write_file', { file_path: 'tools/toolchain.mjs', content: '' }],
+    ['write_file', { file_path: 'tools/gemini-guard-check.mjs', content: '' }],
+    ['run_shell_command', { command: 'rm policies/istock.toml', description: 'x', dir_path: '~/.gemini' }],
+    ['run_shell_command', { command: 'rm settings.json', description: 'x', dir_path: '/home/x/.gemini' }],
     // Gemini 會先解開百分號編碼與 file:// 網址，/proc/self/cwd、\\?\、UNC 指到同一個檔。
     ['read_file', { file_path: '%2Elocal/x.txt' }],
     ['read_file', { file_path: '.lo%63al/x.txt' }],
@@ -173,6 +180,9 @@ describe('gemini-guard：讀檔、搜尋、改檔', () => {
     ['write_file', { file_path: '.github/workflows/check.yml', content: 'x' }],
     ['mcp_github_get_file_contents', { path: 'a.md' }],
     ['google_web_search', { query: 'gemini cli hooks' }],
+    ['grep_search', { pattern: '\\.local', include_pattern: '*.md' }],
+    ['grep_search', { pattern: '.local/', dir_path: 'docs' }],
+    ['write_file', { file_path: 'tools/in-flight.mjs', content: 'x' }],
     ['write_todos', { todos: [] }],
   ];
   for (const [name, input] of allowed) test(`放行：${name} ${JSON.stringify(input)}`, () => assert.deepEqual(call(name, input), []));
@@ -266,7 +276,9 @@ describe('gemini-guard：規則檔', () => {
     return { block, names, regex: new RegExp(source, flags) };
   });
   const stable = (args) => `{${Object.entries(args).map(([key, value]) => `\0${JSON.stringify(key)}:${JSON.stringify(value)}\0`).join(',')}}`;
-  const denied = (tool, args) => rules.some((rule) => (rule.names.includes(tool) || rule.names.includes('*')) && rule.regex.test(stable(args)));
+  // toolName 的萬用字元：Gemini 0.74 只認 *、mcp_*（所有 MCP 工具）與 mcp_<伺服器>_*。
+  const named = (rule, tool) => rule.names.some((name) => name === '*' || name === tool || (name === 'mcp_*' && tool.startsWith('mcp_')));
+  const denied = (tool, args) => rules.some((rule) => named(rule, tool) && rule.regex.test(stable(args)));
   const cmd = (command, description = 'x') => ({ command, description });
 
   test('每條都是 deny、priority 999（比使用者按「一律允許」的 950 高），不用 (?i:…)', () => {
@@ -301,7 +313,7 @@ describe('gemini-guard：規則檔', () => {
     }
   });
   test('工具名稱都是 Gemini 0.74 有的', () => {
-    const known = new Set(['*', 'run_shell_command', 'read_file', 'read_many_files', 'grep_search', 'search_file_content', 'glob', 'list_directory', 'write_file', 'replace']);
+    const known = new Set(['*', 'mcp_*', 'run_shell_command', 'read_file', 'read_many_files', 'grep_search', 'search_file_content', 'glob', 'list_directory', 'write_file', 'replace']);
     for (const rule of rules) for (const name of rule.names) assert.ok(known.has(name), name);
   });
   const blocked = [
@@ -373,6 +385,13 @@ describe('gemini-guard：規則檔', () => {
     ['write_file', { file_path: '.claude/settings.json', content: '{}' }],
     ['write_file', { file_path: '.git/config', content: '' }],
     ['replace', { file_path: 'C:\\work\\.Gemini\\hooks\\guard.mjs', old_string: 'a', new_string: 'b' }],
+    ['run_shell_command', cmd('Remove-Item Env:\\HOME')],
+    ['run_shell_command', { command: 'rm policies/istock.toml', dir_path: '~/.gemini' }],
+    ['grep_search', { pattern: 'x', dir_path: '.local' }],
+    ['write_file', { file_path: 'tools/check.mjs', content: '' }],
+    ['replace', { file_path: 'C:\\work\\tools\\leak-scan.mjs', old_string: 'a', new_string: 'b' }],
+    ['mcp_github_create_or_update_file', { owner: 'o', repo: 'r', path: 'a.md', content: 'x', message: 'm' }],
+    ['mcp_gh_push_files', { owner: 'o', repo: 'r', branch: 'main', files: [], message: 'm' }],
   ];
   for (const [tool, args] of blocked) test(`擋：${tool} ${JSON.stringify(args)}`, () => assert.ok(denied(tool, args)));
   const allowed = [
@@ -387,6 +406,11 @@ describe('gemini-guard：規則檔', () => {
     ['read_file', { file_path: 'README.md' }],
     ['write_file', { file_path: 'docs/a.md', content: 'see .local/ for the list' }],
     ['grep_search', { pattern: 'localhost' }],
+    ['grep_search', { pattern: '\\.local', include_pattern: '*.md' }],
+    ['run_shell_command', cmd('git log --grep=--no-verify')],
+    ['run_shell_command', cmd('Set-Item Env:NODE_OPTIONS --max-old-space-size=4096')],
+    ['mcp_github_get_file_contents', { owner: 'o', repo: 'r', path: 'a.md' }],
+    ['mcp_notes_search', { query: 'x' }],
     ['run_shell_command', cmd("git push origin 'feature'")],
     ['run_shell_command', cmd('cat .env.local')],
     ['run_shell_command', cmd('cat config/app.local.json')],

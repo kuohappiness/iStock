@@ -30,8 +30,12 @@ const PATH_KEYS = /^(file_path|dir_path|path|paths|absolute_path|include|include
 /** 私人字詞清單的檔名、算雜湊的金鑰資料夾，或 .local 這一層資料夾（路徑、萬用字元、清單裡都算）。 */
 const SECRET_NAME = /private-words|istock-private/i;
 const LOCAL_DIR = /(^|[\\/*{,\s"'@=])\.local([\\/*},\s"']|$)/i;
-/** 改了就關掉保護的檔（從 repo 最上層算，不分大小寫）。 */
-const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i];
+/**
+ * 改了就關掉保護的檔（從 repo 最上層算，不分大小寫）：Gemini 自己的設定、git hook，和 git hook 實際執行的檢查程式
+ * （.githooks/ 叫 tools/ 底下這幾支；改了它們，core.hooksPath 看起來沒變，提交前的檢查卻變了）與實測程式。
+ */
+const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i,
+  /^tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check)\.mjs$/i];
 const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
 /** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）：路徑的哪一段是 .git、.gi 接萬用字元、GIT~1 都算。 */
 const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s[^;&|\n]*(\.git(["'\s;&|)\\/]|$)|\.gi[[?*]|git~\d)/i;
@@ -52,7 +56,7 @@ const SHORT_GUARDED = /(^|[\s\\/"'=])(local|privat|istock|gemini|githoo|claude)[
 
 const WORD_LIST = '私人字詞清單（專案資料夾的 .local/、家目錄的 .istock-private/）只由使用者自己建、自己改，AI 不讀、不列、不搜、不寫（D-002 第 6 點）';
 const NO_IGNORE = '不關掉忽略清單去搜涵蓋 .local/ 的資料夾：會讀到私人字詞清單（D-002 第 6 點）。要搜被忽略的檔，把 dir_path 指到那個資料夾';
-const GUARD = '不改 Gemini 自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/、.git/ 的設定）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者';
+const GUARD = '不改 Gemini 自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/、.git/ 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者';
 const NUL = '參數裡有 NUL 字元：Gemini 執行前會把它拿掉，檢查看到的路徑和真的用到的不一樣。拿掉再做一次';
 const ODD_PATH = '路徑用了 8.3 短檔名（例如 LOCAL~1）或資料流（檔名::$DATA）：看不出指到哪個檔。寫出完整的檔名再做一次';
 const GEMINI_SETTINGS = '不用指令碰 Gemini 自己的設定（~/.gemini、gemini-cli 的規則檔、信任清單、hooksConfig）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做';
@@ -154,7 +158,7 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
     if (CD_GIT.test(command) || (rel !== undefined && /^\.git([\\/]|$)/i.test(rel))) add(GUARD);
     if (SHORT_GUARDED.test(command) || SHORT_NAME.test(dirPath)) add(ODD_PATH);
     if (ENCODED.test(dirPath) || ALIAS.test(dirPath)) add(ENCODED_PATH);
-    if (GEMINI_CONFIG.test(command)) add(GEMINI_SETTINGS);
+    if (GEMINI_CONFIG.test(command) || GEMINI_DIR.test(dirPath) || GEMINI_DIR.test(dir)) add(GEMINI_SETTINGS);
     if (HOME_CHANGE.test(command) || HASH_WORDS.test(command)) add(HOME_OR_HASH);
     const options = { mode: windows ? 'pwsh' : 'bash', cwd: dir };
     if (repoCheck) options.repoCheck = repoCheck;
@@ -170,7 +174,9 @@ export function findProblems(input, { platform = process.platform, repoCheck, wo
   if (paths.some((value) => ENCODED.test(value) || ALIAS.test(value.replace(/^@/, '')))) add(ENCODED_PATH);
 
   if (READ_TOOLS.has(name)) {
-    if (texts.some((text) => LOCAL_DIR.test(text.replace(/\0/g, '')))) add(WORD_LIST);
+    // grep_search 的 pattern 是要搜的內容（搜原始碼裡的 \.local 字樣可以），只看其他欄位。
+    const searched = name === 'grep_search' || name === 'search_file_content' ? strings({ ...toolInput, pattern: undefined }) : texts;
+    if (searched.some((text) => LOCAL_DIR.test(text.replace(/\0/g, '')))) add(WORD_LIST);
     for (const value of paths) {
       const rel = relative(value);
       if (rel !== undefined && /^\.local([\\/]|$)/i.test(rel)) add(WORD_LIST);

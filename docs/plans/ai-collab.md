@@ -197,7 +197,7 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 
 一次性設定，只有使用者能做的是登入與信任資料夾；其他步驟 AI 會給完整、可以直接貼上的指令（PowerShell，一行一塊）。
 
-1. 裝 Gemini CLI：`npm install -g @google/gemini-cli`，第一次打開 `gemini` 時用自己的 Google 帳號登入。
+1. 裝驗過的那一版 Gemini CLI：`npm install -g @google/gemini-cli@0.74.1`，第一次打開 `gemini` 時用自己的 Google 帳號登入。要升級時先請 AI 用新版跑一次第 6 步的實測、核對過再升。
 2. 在平常放 repo 的資料夾旁邊另外 `git clone` 一份（例如叫 `iStock-gemini`；不能用 `git worktree add`，worktree 找不到清單時會回頭讀主要那份的明文），進去跑 `git config core.hooksPath .githooks`。不要用平常那份：那份有明文的私人字詞清單；專用資料夾裡不放明文的清單，連空的都不放。
 3. 把 `.gemini/policies/istock.toml` 複製到使用者資料夾的 `.gemini\policies\`（Gemini 目前只認那裡的規則檔）。之後這個檔有改，要再複製一次。
 4. 在專用資料夾的**最上層**打開 `gemini`（在子資料夾打開就沒有 hook），問要不要信任這個資料夾時選信任（不信任的話 hook 不跑）；接著會提示專案有 hook，照常繼續。不要用 `--approval-mode yolo`（全部不問就執行）：Gemini 拆不開的指令在那個模式下規則檔可能放行。

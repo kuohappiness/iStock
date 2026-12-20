@@ -15,7 +15,7 @@
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '[^\x00]*--no-veri'
+commandRegex = '[^\x00]*(\s|\\[tnr]|\\"|\x27)--no-veri'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不用 --no-verify 跳過提交前的檢查（AGENTS.md 底線）。檢查沒通過就修到通過；真的需要的話，請使用者自己在終端機執行。"
@@ -49,11 +49,18 @@ priority = 999
 denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不讀、不寫（D-002 第 6 點）。"
 
 [[rule]]
-toolName = ["run_shell_command", "read_file", "read_many_files", "grep_search", "search_file_content", "glob", "list_directory", "write_file", "replace"]
+toolName = ["run_shell_command", "read_file", "read_many_files", "glob", "list_directory", "write_file", "replace"]
 argsPattern = '(?i)\x00"(dir_path|file_path|path|absolute_path|include|include_pattern|exclude|pattern)":[^\x00]*([^a-z0-9_\x00-]\.(local([^a-z0-9_-]|$)|(l|lo|loc|loca)[?*\[])|private-words|istock-private)'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不讀、不列、不搜、不寫（D-002 第 6 點）。"
+
+[[rule]]
+toolName = ["grep_search", "search_file_content"]
+argsPattern = '(?i)\x00"(dir_path|file_path|path|absolute_path|include|include_pattern|exclude)":[^\x00]*([^a-z0-9_\x00-]\.(local([^a-z0-9_-]|$)|(l|lo|loc|loca)[?*\[])|private-words|istock-private)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不搜（D-002 第 6 點）。搜原始碼裡的字樣可以：pattern 是要搜的內容，不算。"
 
 [[rule]]
 toolName = ["run_shell_command", "read_file", "read_many_files", "grep_search", "search_file_content", "glob", "list_directory", "write_file", "replace"]
@@ -64,10 +71,10 @@ denyMessage = "已擋下：路徑用了百分號編碼、file:// 網址或另一
 
 [[rule]]
 toolName = ["write_file", "replace"]
-argsPattern = '(?i)\x00"file_path":[^\x00]*[^a-z0-9_\x00-](\.gemini([/\\"]|ignore)|\.githooks[/\\"]|\.claude[/\\"]|\.git[/\\"]|gemini-cli[/\\])'
+argsPattern = '(?i)\x00"file_path":[^\x00]*[^a-z0-9_\x00-](\.gemini([/\\"]|ignore)|\.githooks[/\\"]|\.claude[/\\"]|\.git[/\\"]|gemini-cli[/\\]|tools[/\\]+(check|leak-scan|status-board|toolchain|gemini-guard-check)\.mjs)'
 decision = "deny"
 priority = 999
-denyMessage = "已擋下：不改 Gemini 自己的禁令與提交前的檢查（.gemini、.geminiignore、.githooks、.claude、.git 的設定）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者。"
+denyMessage = "已擋下：不改 Gemini 自己的禁令與提交前的檢查（.gemini、.geminiignore、.githooks、.claude、.git 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者。"
 
 [[rule]]
 toolName = "run_shell_command"
@@ -78,7 +85,7 @@ denyMessage = "已擋下：不用指令碰 Gemini 自己的設定（.gemini 資�
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '(?i)[^\x00]*(--hash-words|\b(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\s*=|setenvironmentvariable|(set|new|remove|clear|rename)-item[^\x00;&|]*\benv:|\bunset\s[^\x00;&|]*\b(home|userprofile|leak_scan_words|claude_code_remote)\b|\benv\s+-)'
+commandRegex = '(?i)[^\x00]*(--hash-words|\b(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\s*=|setenvironmentvariable|(set|new|remove|clear|rename)-item[^\x00;&|]*\benv:[\\/]*(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\b|\bunset\s[^\x00;&|]*\b(home|userprofile|leak_scan_words|claude_code_remote)\b|\benv\s+-)'
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不換掉、不拿掉家目錄與字詞清單的環境變數（HOME、USERPROFILE、LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE），也不自己產生雜湊清單（--hash-words）：清單與金鑰只由使用者產生（D-002 第 6 點）。"
@@ -96,3 +103,17 @@ commandRegex = '(?i)[^\x00;&|]*(\bgh\s+api\b|\bcurl\b|\bwget\b|invoke-webrequest
 decision = "deny"
 priority = 999
 denyMessage = "已擋下：不用 GitHub 的 API 直接讀寫 repo 的檔：檔案只經過 git 提交，提交前的檢查才擋得到（AGENTS.md 底線）。"
+
+[[rule]]
+toolName = "run_shell_command"
+argsPattern = '(?i)\x00"dir_path":[^\x00]*(\.gemini|gemini-cli)([/\\"]|$)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：指令不在 Gemini 自己的設定資料夾裡執行（.gemini、gemini-cli）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做。"
+
+[[rule]]
+toolName = "mcp_*"
+argsPattern = '(?i)\x00"(content|files|message)":'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不用 MCP 工具直接寫檔或提交（content、files、message 這類參數）：檔案只經過 git 提交，提交前的檢查才擋得到（AGENTS.md 底線）。這條對這台電腦上所有的 MCP 伺服器都有效。"
