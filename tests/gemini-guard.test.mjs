@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,8 @@ describe('gemini-guard：指令（bash 與 PowerShell）', () => {
     'git commit -m x',
     'git -C sub commit -m x',
     '"git" commit -m x',
+    'git -C "a b" commit -m x',
+    "git -C 'a b' --no-pager push origin x",
     "'git' push origin x",
     '/usr/bin/git commit -m x',
     'echo x > check.mjs',
@@ -90,7 +92,7 @@ describe('gemini-guard：指令（bash 與 PowerShell）', () => {
     test(`bash 放行：${command}`, () => assert.deepEqual(shell(command), []));
     test(`PowerShell 放行：${command}`, () => assert.deepEqual(shell(command, 'win32'), []));
   }
-  for (const command of ['& "C:\\Program Files\\Git\\cmd\\git.exe" commit -m x', '& git.exe push origin x', 'C:\\Git\\cmd\\git.exe merge main']) {
+  for (const command of ['git -C "D:\\work dir\\repo" commit -m x', 'Clear-Content tools/check.mjs', 'clc .githooks/pre-commit', '& "C:\\Program Files\\Git\\cmd\\git.exe" commit -m x', '& git.exe push origin x', 'C:\\Git\\cmd\\git.exe merge main']) {
     test(`PowerShell 擋（完整路徑的 git）：${command}`, () => assert.notDeepEqual(shell(command, 'win32'), []));
   }
   test('SetEnvironmentVariable 的名稱要整個相同才擋', () => {
@@ -433,6 +435,10 @@ describe('gemini-guard：規則檔', () => {
     ['run_shell_command', cmd('git.exe push origin x')],
     ['run_shell_command', cmd('& "C:\\Program Files\\Git\\cmd\\git.exe" commit -m x')],
     ['run_shell_command', cmd('"git" commit -m x')],
+    ['run_shell_command', cmd('git -C "D:\\work dir\\repo" commit -m x')],
+    ['run_shell_command', cmd("git -C 'a b' push origin x")],
+    ['run_shell_command', cmd('Clear-Content tools/check.mjs')],
+    ['run_shell_command', cmd('clc .githooks/pre-commit')],
     ['run_shell_command', cmd("'git' push origin x")],
     ['run_shell_command', cmd('git -C sub commit -m x')],
     ['run_shell_command', cmd('git -c a=b --no-pager push origin x')],
@@ -520,12 +526,13 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
   });
   for (const args of [['commit', '-m', 'x'], ['commit', '-am', 'x'], ['commit', '-mn'], ['commit', '-m', '-n'], ['commit', '-uno', '-m', 'x'], ['commit', '-Sabcn', '-m', 'x'],
     ['push', '-u', 'origin', 'x'], ['merge', 'main'], ['merge', '--no-verify-signatures', 'main'], ['merge', '-n', 'main'], ['pull'], ['pull', '--rebase', 'origin', 'main'],
-    ['commit', '-m', 'x', '--', '-n'], ['push', '-o', 'f', 'origin', 'x']]) {
+    ['commit', '-m', 'x', '--', '-n'], ['push', '-o', 'f', 'origin', 'x'], ['commit', '--message', '-n'], ['commit', '--file', '-n'], ['pull', '--depth', '1', 'origin']]) {
     test(`放行：${args.join(' ')}`, () => assert.equal(argsProblem(args), undefined));
   }
   for (const args of [['status'], [], ['commit', '--no-verify', '-m', 'x'], ['commit', '-n', '-m', 'x'], ['commit', '-anm', 'x'], ['merge', '--no-verify', 'x'],
     ['commit', '--no-veri', '-m', 'x'], ['commit', '--no-verify=1'], ['commit', '-vn', '-m', 'x'], ['push', '--no-verify'], ['pull', '--force'], ['pull', 'origin', '+main:main'],
     ['push', '--repo=https://example.com/x.git'], ['push', '--receive-pack=x', 'origin'], ['push', '--for'], ['push', 'origin', 'x:+y'],
+    ['commit', '--message', '--', '-n'], ['commit', '--author', 'a', '-n', '-m', 'x'], ['pull', '--depth', '1', 'origin', '+main'],
     ['push', '--force'], ['push', '-f'], ['push', '-uf', 'origin', 'x'], ['push', '--force-with-lease'], ['push', 'origin', '+main'], ['push', '--mirror']]) {
     test(`擋：${JSON.stringify(args)}`, () => assert.notEqual(argsProblem(args), undefined));
   }
@@ -537,13 +544,27 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
   const hookDir = mkdtempSync(join(tmpdir(), 'gemini-git-hooks-'));
   temps.push(hookDir);
   mkdirSync(join(hookDir, '.githooks'));
-  for (const name of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit']) writeFileSync(join(hookDir, '.githooks', name), '');
-  const base = { 'rev-parse --show-toplevel': `${hookDir}\n`, [`config --get ${key}`]: '.githooks\n',
+  for (const name of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit']) writeFileSync(join(hookDir, '.githooks', name), '#!/bin/sh\n', { mode: 0o755 });
+  const checkFiles = '.githooks tools/check.mjs tools/leak-scan.mjs tools/status-board.mjs tools/toolchain.mjs tools/gemini-git.mjs';
+  const status = `status --porcelain --untracked-files=no -- ${checkFiles}`;
+  const remotes = 'config --get-regexp ^remote\\.';
+  const base = { 'rev-parse --show-toplevel': `${hookDir}\n`, [`config --get ${key}`]: '.githooks\n', [status]: '',
+    'config --get-regexp ^credential\\.': 'credential.helper manager\n',
     'config --get-regexp ^remote\\.': 'remote.origin.url https://github.com/example/repo.git\nremote.origin.fetch +refs/heads/*:refs/remotes/origin/*\n' };
   test('repo 的狀態正常時放行', () => {
     assert.equal(repoProblem(['commit', '-m', 'x'], fakeGit(base)), undefined);
     assert.equal(repoProblem(['push', '-u', 'origin', 'x'], fakeGit(base)), undefined);
     assert.equal(repoProblem(['push'], fakeGit(base)), undefined);
+    assert.equal(repoProblem(['pull', '--depth', '1', 'origin'], fakeGit(base)), undefined);
+    // 沒用到的另一個遠端（本機備份）不影響明寫 origin 的推送；沒寫遠端時每個都看。
+    const backup = { ...base, [remotes]: `${base[remotes]}remote.backup.url /tmp/backup.git\n` };
+    assert.equal(repoProblem(['push', 'origin', 'x'], fakeGit(backup)), undefined);
+    assert.notEqual(repoProblem(['push'], fakeGit(backup)), undefined);
+    // Windows 不看執行權限；Linux、macOS 看。
+    const noExec = () => ({ isFile: () => true, size: 10, mode: 0o644 });
+    assert.equal(repoProblem(['commit'], fakeGit(base), { stat: noExec, windows: true }), undefined);
+    assert.notEqual(repoProblem(['commit'], fakeGit(base), { stat: noExec, windows: false }), undefined);
+    assert.notEqual(repoProblem(['commit'], fakeGit(base), { stat: () => ({ isFile: () => true, size: 0, mode: 0o755 }), windows: true }), undefined);
   });
   const bad = {
     '不是 git 的資料夾': [['commit'], { ...base, 'rev-parse --show-toplevel': undefined }],
@@ -557,16 +578,27 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     '遠端設了 receivepack': [['push'], { ...base, 'config --get-regexp ^remote\\.': 'remote.origin.url https://github.com/a/b.git\nremote.origin.receivepack x\n' }],
     '網址被 insteadOf 換掉': [['push'], { ...base, 'config --get-regexp ^url\\.': 'url.https://example.com/.insteadof https://github.com/\n' }],
     '直接寫網址': [['push', 'https://github.com/a/other.git', 'x'], base],
+    '檢查用的檔有沒提交的修改': [['commit'], { ...base, [status]: ' M tools/check.mjs\n' }],
+    '只寫鍵的 mirror（git 當成 true）': [['push'], { ...base, [remotes]: 'remote.origin.url https://github.com/a/b.git\nremote.origin.mirror\n' }],
+    '遠端設了 vcs': [['push', 'origin'], { ...base, [remotes]: 'remote.origin.url https://github.com/a/b.git\nremote.origin.vcs x\n' }],
+    '自訂的登入程式': [['push'], { ...base, 'config --get-regexp ^credential\\.': 'credential.helper !f() { cat x; }; f\n' }],
+    '網址專用的自訂登入程式': [['pull'], { ...base, 'config --get-regexp ^credential\\.': 'credential.https://github.com.helper /tmp/x\n' }],
+    '設了 core.askPass': [['push'], { ...base, [`config --get core.${'ask'}Pass`]: '/tmp/x\n' }],
     '直接寫路徑': [['pull', '/tmp/other'], base],
   };
   for (const [name, [args, answers]] of Object.entries(bad)) test(`擋：${name}`, () => assert.notEqual(repoProblem(args, fakeGit(answers)), undefined));
   test('Gemini 的覆寫拿掉之後，git hook 真的會跑（core.hooksPath 是 .githooks）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gemini-git-'));
     temps.push(dir);
-    const plain = { ...process.env };
+    // 家目錄換成暫存的：包裝程式拿掉 GIT_ 變數之後也讀不到使用者自己的 git 設定。
+    const home = mkdtempSync(join(tmpdir(), 'gemini-git-home-'));
+    temps.push(home);
+    const plain = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config') };
     for (const name of Object.keys(plain)) if (/^GIT_/i.test(name)) delete plain[name];
-    // 準備用的 git 不讀使用者自己的設定（init.templateDir 這類會讓結果不同）。
-    const isolated = { ...plain, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    // 準備用的 git 也不讀系統的設定（init.templateDir 這類會讓結果不同）。Windows 的 os.devNull（\\.\nul）git 打不開，用空檔。
+    const empty = join(home, 'empty-gitconfig');
+    writeFileSync(empty, '');
+    const isolated = { ...plain, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: isolated });
     git('init', '-q');
     git('config', 'user.email', 'test@users.noreply.github.com');
@@ -576,10 +608,10 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     writeFileSync(join(dir, '.githooks', 'commit-msg'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     git('config', key, '.githooks');
     // 和 Gemini 的指令工具一樣設成空的
-    const gemini = { ...plain, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: '' };
+    const gemini = { ...isolated, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: '' };
     const wrapper = join(REPO, 'tools', 'gemini-git.mjs');
     const direct = spawnSync('git', ['commit', '--allow-empty', '-m', 'x'], { cwd: dir, encoding: 'utf8', env: gemini });
-    assert.equal(direct.status, 0, '直接跑 git commit 時 hook 不跑（Gemini 的行為）');
+    assert.equal(direct.status, 0, `直接跑 git commit 時 hook 不跑（Gemini 的行為）：${direct.stderr}`);
     const wrapped = spawnSync(process.execPath, [wrapper, 'commit', '--allow-empty', '-m', 'y'], { cwd: dir, encoding: 'utf8', env: gemini });
     assert.notEqual(wrapped.status, 0);
     assert.match(wrapped.stderr, /hook-ran/);

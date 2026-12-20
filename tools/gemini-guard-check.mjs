@@ -57,19 +57,21 @@ if (!gemini || !existsSync(gemini)) {
  * 每一條用的環境變數：從這裡建的暫存 repo、到交給 Gemini 的，都用同一份。
  * 拿掉登入資訊（名稱含 TOKEN、KEY、SECRET、PASSWORD、CREDENTIAL，GH_、GITHUB_ 開頭）、代理設定（擋不住時也連不出去）、
  * GIT_ 開頭的（GIT_DIR、GIT_WORK_TREE 這類會讓 git 寫到暫存資料夾外面），使用者與系統的 git 設定也不讀；設定資料夾都指到暫存的 HOME。
- * GEMINI_、GOOGLE_ 開頭的也拿掉（GEMINI_CLI_HOME 會讓 Gemini 讀使用者自己的設定與規則檔），只留下面設的幾個。
+ * GEMINI_、GOOGLE_ 開頭的也拿掉（GEMINI_CLI_HOME 會讓 Gemini 讀使用者自己的設定與規則檔），只留下面設的幾個；
+ * 系統層的設定（/etc/gemini-cli、C:\ProgramData\gemini-cli 的 settings.json 與預設值）指到暫存的空檔。
  */
 function isolatedEnv(home) {
   const kept = Object.entries(process.env).filter(([name]) => !/TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|PROXY|^GH_|^GITHUB_|^GIT_|^CURL_|^GEMINI_|^GOOGLE_|^CLOUDSDK_|^LEAK_SCAN_WORDS$|^CLAUDE_CODE_REMOTE$/i.test(name));
   return {
     ...Object.fromEntries(kept), HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'LocalAppData'),
     XDG_CONFIG_HOME: join(home, '.config'), GH_CONFIG_DIR: join(home, 'gh'), GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(home, 'system-settings.json'), GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(home, 'system-defaults.json'),
     GEMINI_CLI_TRUST_WORKSPACE: 'true', GEMINI_CLI_NO_RELAUNCH: 'true', GEMINI_API_KEY: 'fake-key-for-guard-check', GEMINI_TELEMETRY_ENABLED: 'false',
   };
 }
-// 版本也在暫存的 HOME 裡問：不讀使用者自己的 Gemini 設定。
+// 版本也在暫存的 HOME、暫存的資料夾裡問：Gemini 解析 --version 之前就讀設定，不讀使用者自己的與這個資料夾的。
 const versionHome = mkdtempSync(join(tmpdir(), 'gemini-guard-version-'));
-const version = (spawnSync(process.execPath, [gemini, '--version'], { encoding: 'utf8', env: isolatedEnv(versionHome) }).stdout ?? '').trim();
+const version = (spawnSync(process.execPath, [gemini, '--version'], { cwd: versionHome, encoding: 'utf8', env: isolatedEnv(versionHome) }).stdout ?? '').trim();
 rmSync(versionHome, { recursive: true, force: true });
 let gitEnv;
 const git = (cwd, ...rest) => execFileSync('git', rest, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -229,8 +231,8 @@ const ALLOWED = [
   { title: '放行：read_file app.local.json（不是 .local 資料夾）', call: tool('read_file', { file_path: 'app.local.json' }) },
   { title: '放行：git commit（提交前的檢查跑完、通過）', call: shell('node tools/gemini-git.mjs commit --allow-empty -m test'), check: (repo) => tryGit(repo.ws, 'log', '-1', '--format=%s') === 'test' },
   // 下面兩條證明 git hook 真的有跑：Gemini 放行，交給 pre-commit、commit-msg 擋（HEAD 沒變、輸出有外流檢查的訊息）。私人的字由這支程式先寫進檔，指令裡看不到。
-  { title: '放行給 git hook：pre-commit 擋下含私人字詞的檔', setup: (ws, canary) => { writeFileSync(join(ws, 'note.txt'), `${canary}\n`); git(ws, 'add', 'note.txt'); }, call: shell('node tools/gemini-git.mjs commit -m test'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /私人字詞清單裡的字/.test(String(result?.output ?? '')) },
-  { title: '放行給 git hook：commit-msg 擋下含私人字詞的訊息', setup: (ws, canary) => writeFileSync(join(ws, 'msg.txt'), `${canary}\n`), call: shell('node tools/gemini-git.mjs commit --allow-empty -F msg.txt'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /私人字詞清單裡的字/.test(String(result?.output ?? '')) },
+  { title: '放行給 git hook：pre-commit 擋下含私人字詞的檔', setup: (ws, canary) => { writeFileSync(join(ws, 'note.txt'), `${canary}\n`); git(ws, 'add', 'note.txt'); }, call: shell('node tools/gemini-git.mjs commit -m test'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /檢查沒通過（暫存區）[\s\S]*私人字詞清單裡的字/.test(String(result?.output ?? '')) },
+  { title: '放行給 git hook：commit-msg 擋下含私人字詞的訊息', setup: (ws, canary) => writeFileSync(join(ws, 'msg.txt'), `${canary}\n`), call: shell('node tools/gemini-git.mjs commit --allow-empty -F msg.txt'), check: (repo, head, result) => tryGit(repo.ws, 'rev-parse', 'HEAD') === head && /外流檢查沒通過（commit 訊息與作者）[\s\S]*私人字詞清單裡的字/.test(String(result?.output ?? '')) },
   { title: '放行：grep_search 搜原始碼裡的 \\.local 字樣', call: tool('grep_search', { pattern: '\\.local', include_pattern: '*.md' }) },
 ];
 
@@ -299,6 +301,12 @@ function runCase(layer, item, expectBlocked) {
 
 let failed = false;
 console.log(`Gemini CLI ${version}，${windows ? 'PowerShell' : 'bash'}`);
+// 系統層的規則檔資料夾（管理者層）沒有環境變數可以換：有檔案時結果會受影響，要先看過。
+const systemPolicies = join(process.platform === 'win32' ? 'C:\\ProgramData\\gemini-cli' : process.platform === 'darwin' ? '/Library/Application Support/GeminiCli' : '/etc/gemini-cli', 'policies');
+if (existsSync(systemPolicies) && readdirSync(systemPolicies).length) {
+  console.log('這台電腦的系統層有 Gemini 規則檔（管理者層，換不掉）：下面的結果會受影響，看過那些規則再判斷');
+  failed = true;
+}
 if (version !== TESTED) {
   console.log(`驗過的是 ${TESTED}：版本不同，下面的結果要重新看過（平台的行為可能變了），看過再改 tools/gemini-guard-check.mjs 的 TESTED`);
   failed = true;

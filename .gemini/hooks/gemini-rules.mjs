@@ -44,13 +44,13 @@ const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
 const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|(tools[\\/])?(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
 /**
  * 直接跑 git commit、push、merge、pull：Gemini 0.74 的指令工具把 core.hooksPath 設成空的，git hook 不會跑，
- * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit）；
+ * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit，資料夾加引號、有空白也算）；
  * 寫完整路徑（& "C:\Program Files\Git\cmd\git.exe" commit）、加引號（"git" commit）也算。
  */
-const RAW_GIT = /(^|[\s;&|(`"'\\/])git(\.exe)?["']?(\s+-{1,2}[^\s;&|]+(\s+[^-\s;&|][^\s;&|]*)?)*\s+(commit|push|merge|pull)\b/i;
+const RAW_GIT = /(^|[\s;&|(`"'\\/])git(\.exe)?["']?(\s+-{1,2}[^\s;&|]+(\s+("[^"]*"|'[^']*'|[^-\s;&|][^\s;&|]*))?)*\s+(commit|push|merge|pull)\b/i;
 /** 叫 tools/gemini-git.mjs 的那一段：換成 git 再交給 Claude 的規則查（--no-verify、-n、force push 照樣擋）。 */
 const GIT_WRAPPER = /\bnode(\.exe)?\s+(\.[\\/])?tools[\\/]gemini-git\.mjs(?=\s|$)/gi;
-const WRITE_VERB = /(^|[^=-])>(?!&|\s*(\/dev\/null|\$null|nul)(\s|;|&|\||\)|$))|\btee\b|\b(sed|perl)\b[^;&|\n]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream/i;
+const WRITE_VERB = /(^|[^=-])>(?!&|\s*(\/dev\/null|\$null|nul)(\s|;|&|\||\)|$))|\btee\b|\b(sed|perl)\b[^;&|\n]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream/i;
 /** 指令裡 cd 進 .git 資料夾（之後直接改 config 不會出現 .git/config 的字樣）：路徑的哪一段是 .git、.gi 接萬用字元、GIT~1 都算。 */
 const CD_GIT = /(^|[\s;&|(])(cd|pushd|chdir|set-location|sl|push-location)\s[^;&|\n]*(\.git(["'\s;&|)\\/]|$)|\.gi[[?*]|git~\d)/i;
 /** 指令碰 Gemini 自己的設定（使用者資料夾的 ~/.gemini、系統的 gemini-cli 規則檔、信任清單）：拿掉規則檔或關掉 hook 不會出現在 git status。 */
