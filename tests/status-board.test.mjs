@@ -169,20 +169,23 @@ test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了
   assert.equal(commit.status, 0, commit.stderr);
 });
 
-test('CI 與 git hook 的守護：status-board、技術債與結案對照、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
+test('CI 與 git hook 的守護：scope、docs、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
-  assert.match(jobs.check, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
-  assert.match(jobs.check, /^ {6}- run: node tools\/feature-map-sync\.mjs$/m);
-  assert.match(jobs.check, /^ {6}- run: node tools\/tech-debt\.mjs --check$/m);
-  assert.match(jobs.check, /^ {6}- run: node tools\/close-check\.mjs --check$/m);
+  assert.match(jobs.scope, /^ {8}run: node tools\/ci-scope\.mjs --fetch$/m);
+  assert.match(jobs.scope, /^ {10}fetch-depth: 0$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/check\.mjs$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/feature-map-sync\.mjs$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/tech-debt\.mjs --check$/m);
+  assert.match(jobs.docs, /^ {6}- run: node tools\/close-check\.mjs --check$/m);
   assert.match(jobs.check, /^ {6}- run: pnpm install --frozen-lockfile$/m);
   assert.match(jobs.check, /^ {6}- run: node tools\/toolchain\.mjs install node pnpm >> "\$GITHUB_PATH"$/m);
   assert.match(jobs.history, /^ {6}- run: node tools\/leak-scan\.mjs --history$/m);
   assert.match(jobs.history, /^ {10}fetch-depth: 0$/m);
   for (const job of ['check', 'node22']) assert.match(jobs[job], /^ {6}- run: node --test tests\/\*\.test\.mjs$/m, job);
   for (const [, ref] of workflow.matchAll(/^\s*- uses: (\S+)/gm)) assert.match(ref, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/, ref);
-  const needs = /^ {4}needs: \[(.+)\]$/m.exec(workflow)?.[1].split(',').map((name) => name.trim());
+  const needs = /^ {4}needs: \[(.+)\]$/m.exec(jobs.gate)?.[1].split(',').map((name) => name.trim());
   assert.deepEqual(needs, Object.keys(jobs).filter((job) => job !== 'gate'));
   for (const name of ['pre-commit', 'pre-merge-commit']) {
     const text = readFileSync(join(REPO, '.githooks', name), 'utf8');
@@ -191,7 +194,7 @@ test('CI 與 git hook 的守護：status-board、技術債與結案對照、hist
   }
 });
 
-test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢查都在、Windows 的 job 真的跑、沒有放寬的設定', () => {
+test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢查都在、Windows 的 job 真的跑、純文件分流沒有放寬的設定', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
   // 整份：只在 push 跑、只給讀的權限、沒有「失敗也算過」、每個 job 都有時限。
@@ -200,8 +203,14 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.equal((workflow.match(/^\s*permissions:/gm) ?? []).length, 1);
   assert.doesNotMatch(workflow, /continue-on-error/);
-  // 「跳過」也是放寬：整份只准 gate 那一個 if:（job 或步驟加 if: false 會被當成沒事）。
-  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), ['if: always()']);
+  // 「跳過」也是放寬：只准 check/web/node22/windows 依 scope.outputs.docs_only 跳過，以及 gate 的 if: always()；scope/docs/history 一律不能有 if:。
+  const skipIf = "if: needs.scope.outputs.docs_only != 'true'";
+  assert.deepEqual(workflow.match(/^\s*(?:- )?if:.*$/gm)?.map((line) => line.trim()), [skipIf, skipIf, skipIf, skipIf, 'if: always()']);
+  for (const alwaysJob of ['scope', 'docs', 'history']) assert.doesNotMatch(jobs[alwaysJob], /^\s*(?:- )?if:/m, alwaysJob);
+  for (const codeJob of ['check', 'web', 'node22', 'windows']) {
+    assert.match(jobs[codeJob], /^ {4}needs: \[scope\]$/m, codeJob);
+    assert.match(jobs[codeJob], /^ {4}if: needs\.scope\.outputs\.docs_only != 'true'$/m, codeJob);
+  }
   for (const [name, block] of Object.entries(jobs)) assert.match(block, /^ {4}timeout-minutes: \d+$/m, name);
   // check：型別檢查、pnpm check、三個時區的測試；迴圈沒有吞掉失敗的寫法。
   assert.match(jobs.check, /^ {6}- run: pnpm typecheck$/m);
@@ -234,9 +243,10 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     '# 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。',
     'node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3',
   ]);
-  // gate：一定會跑，前面每個 job 都要 success。
+  // gate：一定會跑；scope/docs/history 每次都要 success，其餘只在 docs_only==='true' 時允許 skipped。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
-  assert.match(jobs.gate, /\.filter\(\(\[,j\]\)=>j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  assert.match(jobs.gate, /DOCS_ONLY: \$\{\{ needs\.scope\.outputs\.docs_only \}\}/);
+  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=new Set\(\['scope','docs','history'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>always\.has\(k\)\|\|!docsOnly\?j\.result!=='success':j\.result!=='skipped'&&j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
   // pnpm 的指令就是 CI 以為的那幾支。
   const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts.test, 'node tools/run-tests.mjs');

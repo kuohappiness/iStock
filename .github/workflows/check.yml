@@ -11,7 +11,46 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    # 判斷這次推送是否只改純文件（docs/**/*.md、AGENTS.md、CLAUDE.md、README.md，皆為一般檔案）。
+    # 任何異常（找不到共同起點、非分支推送、空差異、符號連結、git 出錯）一律失敗閉合回傳 docs_only=false（跑全套）。
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        run: node tools/ci-scope.mjs --fetch
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+
+  # 文件與 repo 全域檢查（每次推送都跑，不用裝套件）：外流掃描、斷連、狀態板、功能地圖同步、技術債、結案對照、專案總覽。
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/check.mjs
+      - run: node tools/status-board.mjs --check
+      # 功能地圖每列的狀態和管它的規格對得上（docs/workflow.md〈每類文件〉）：規格已合併、地圖忘了改就擋。
+      - run: node tools/feature-map-sync.mjs
+      # 技術債的觸發點看得懂、指向的檔與規格那一段都在，那一段也還沒合併（docs/backlog.md〈技術債〉開頭）。
+      - run: node tools/tech-debt.mjs --check
+      # 已合併、已結案的段，結果檔都有填好的〈對照〉表（docs/workflow.md〈一段做完時〉）。
+      - run: node tools/close-check.mjs --check
+      # 專案總覽（D-006）：分支上真的產生一次網頁（含格式檢查與讀狀態行），不等合併後 Pages 才失敗。
+      - run: node tools/project-dashboard/build.mjs --out "$RUNNER_TEMP/project-dashboard" --icon assets/icons/favicon.svg
+
   check:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # 每個 job 都有時限：被檢查載入的程式卡住時，不用等 GitHub 預設的 6 小時才紅燈。
     timeout-minutes: 20
@@ -28,16 +67,8 @@ jobs:
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
+      # 裝好套件後再跑一次：比對 pnpm-lock.yaml 和 node_modules 裡的鎖檔。
       - run: node tools/check.mjs
-      - run: node tools/status-board.mjs --check
-      # 功能地圖每列的狀態和管它的規格對得上（docs/workflow.md〈每類文件〉）：規格已合併、地圖忘了改就擋。
-      - run: node tools/feature-map-sync.mjs
-      # 技術債的觸發點看得懂、指向的檔與規格那一段都在，那一段也還沒合併（docs/backlog.md〈技術債〉開頭）。
-      - run: node tools/tech-debt.mjs --check
-      # 已合併、已結案的段，結果檔都有填好的〈對照〉表（docs/workflow.md〈一段做完時〉）。
-      - run: node tools/close-check.mjs --check
-      # 專案總覽（D-006）：分支上真的產生一次網頁（含格式檢查與讀狀態行），不等合併後 Pages 才失敗。
-      - run: node tools/project-dashboard/build.mjs --out "$RUNNER_TEMP/project-dashboard" --icon assets/icons/favicon.svg
       # 這個 job 裝了 pnpm 與套件：用真的 pnpm 的測試（0-2）與說明書的檢查一定要跑，找不到就算失敗，不是略過。
       - run: node --test tests/*.test.mjs
         env:
@@ -55,6 +86,8 @@ jobs:
   # 網頁 App 的端對端測試（docs/tasks/skeleton.md 第 5 段的必過）：打包網頁 App，真的伺服器加固定種子的模擬行情，Playwright 的 Chromium。
   # 瀏覽器照 package.json 寫死的 playwright 版本下載（下載的檔沒有雜湊比對：這個 job 沒有密鑰、權杖只讀；審查 R1-N6）；測試只連 127.0.0.1。
   web:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -89,6 +122,8 @@ jobs:
   # 測試照跑（沒裝 pnpm，用真的 pnpm 的那幾個會略過）；再跑 Claude 的 hook 的差異測試（docs/agents/quality.md〈Claude 的 hook〉）：
   # 真的 bash、真的 git 對 hook，固定種子；扣掉 docs/backlog.md〈已知的限制〉後有漏擋就 exit 1。和 check 同時跑。
   node22:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -108,6 +143,8 @@ jobs:
   # 用 node.exe 直接執行 apps/server 的 .ts 跑自我檢查，再用中文加空白的資料夾跑幾秒伺服器。最後量模擬行情的時間與記憶體（只印數字、沒有門檻；當掉就紅燈）。
 # 不用套件快取：Windows 的執行機上 pnpm 把套件放在專案那個磁碟的根目錄，不在家目錄；這裡只有幾個套件，每次下載約 1 秒。
   windows:
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -142,14 +179,16 @@ jobs:
         run: node apps/server/src/probe.ts --snapshot
 
   gate:
-    needs: [check, web, history, node22, windows]
+    needs: [scope, docs, check, web, history, node22, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # 前面每個 job 都成功才算過；失敗、取消、被跳過都算紅燈。
+      # scope、docs、history 每次都要 success；check、web、node22、windows 在純文件改動時允許 skipped，其餘一律要 success。
       - run: |
+          echo "docs_only=$DOCS_ONLY"
           echo "$NEEDS"
-          node -e "const n=JSON.parse(process.env.NEEDS);const bad=Object.entries(n).filter(([,j])=>j.result!=='success');if(bad.length){console.error('沒通過：'+bad.map(([k,j])=>k+'='+j.result).join('、'));process.exit(1)}"
+          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=new Set(['scope','docs','history']);const n=JSON.parse(process.env.NEEDS);const bad=Object.entries(n).filter(([k,j])=>always.has(k)||!docsOnly?j.result!=='success':j.result!=='skipped'&&j.result!=='success');if(bad.length){console.error('沒通過：'+bad.map(([k,j])=>k+'='+j.result).join('、'));process.exit(1)}"
         env:
           NEEDS: ${{ toJSON(needs) }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
