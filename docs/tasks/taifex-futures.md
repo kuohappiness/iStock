@@ -56,6 +56,16 @@
 
 第 0 段收不到期貨時，先停下來問使用者要不要改金鑰的設定，不往下做。
 
+### 第 1 段動手前要先定的事（2026-12-22 規格檢查）
+
+另一個 AI（Gemini）讀過這份規格與程式，挑出第 1 段寫得不夠的地方；下面幾點都對照過 main 的程式，確實如此。第 1 段先寫市場模組的介面草案，把這幾點答完、獨立查核過，才動核心。
+
+1. **核心只認一個市場、一個交易日**：`apps/server/src/core/core.ts` 的 `createCore` 只收一個 `venue`、存一個 `tradingDay`；`apps/server/src/core/bars.ts` 的 `trade()` 用 `localParts(start).day !== day` 丟掉不是今天日曆日的成交，夜盤過了午夜的成交會被丟掉。台股 08:00 換日、期貨 15:00 換日要同時跑，介面要選一種：每個市場各跑一份核心，或一份核心裡每個市場各記一個交易日。「這筆成交算哪個交易日」改由市場模組回答，不再比日曆日。
+2. **市場模組放哪裡、怎麼掛上**：說明書（`packages/model/src/manifest.ts`）的 `provides` 沒有「市場」這一種，`tools/workspace-check.mjs` 會擋沒定義的欄位；`tools/boundary.mjs` 規定 `modules/*` 只能引用 `@istock/sdk`，`packages/model` 也不能反過來引用 `modules/*`。要定市場模組放 `modules/` 還是 `packages/`、核心怎麼拿到它；動到說明書或標準資料模型，照 [quality.md](../agents/quality.md) 的高風險範圍走。
+3. **介面一開始就要裝得下期貨**：台股只有一段，但介面要支援好幾段交易時段、跨午夜、IANA 時區名稱（現在 `packages/model/src/time.ts` 只存固定的時差）。現在寫死的有：`packages/model/src/bars.ts` 的 `SESSION_MINUTES`、`AFTER_CLOSE_LIMIT`（14:00）、`bucketStart` 擋開盤前的分鐘、`barsFromTrades`／`mergeBars` 用日曆日當交易日；`apps/server/src/core/calendar.ts` 的 `ROLLOVER_HOUR`（8 點）與台股的 `phaseAt` 五個階段。
+4. **規格表沒點名、也要一起搬或接上的呼叫端**：`SIM`（模擬行情）歸哪個市場模組；`packages/model/src/schedule.ts` 的 `venueSchedule` 與 `holidays-tw.ts`；`packages/model/src/price.ts` 的 `TICK_RULES`（升降單位）；`apps/server/src/core/alerts.ts` 的 `countsForAlert`；`apps/server/src/sources/sinopac.ts` 用 `AFTER_CLOSE_LIMIT` 判斷收盤；商品種類 `kind: index`（[D-011](../decisions/D-011.md)）跟著台股市場模組走。畫面上寫死的 09:00 與 270 分鐘（`modules/intraday-chart`、`modules/market-index`、`modules/watchlist` 的走勢簡圖）與畫線模組擋 `TAIFEX` 的特判，第 1 段不改行為，第 4 段改成照市場模組。
+5. **舊的常數怎麼收**：測試與呼叫端還在用 `VENUES`、`SESSION_MINUTES`、`TW_HOLIDAYS`、`ROLLOVER_HOUR`；第 1 段先定是暫時保留、由台股市場模組轉出，還是一次全部改掉。送審前照高風險範圍做改壞檢驗與獨立查核。
+
 第 0 段 2026-12-14 做完：只開行情權限的金鑰收得到台指期的商品檔、歷史 K（含夜盤）與推播，事件名稱與欄位見[結果](results/taifex-futures.md#第-0-段試金鑰2026-12-14)。
 
 ## 4. 待查
