@@ -34,9 +34,13 @@ const VALUE_LONG = {
 /** 每個指令擋的短選項：commit -n 是 --no-verify，push -f 是 --force（merge -n、push -n 是別的意思）。 */
 const BAD_SHORT = { commit: 'n', push: 'f', merge: '', pull: 'f' };
 /** push、pull 時准用的登入方式：git 內建與 Git Credential Manager。別的（! 開頭的指令、自訂程式）會在 Gemini 的規則外面跑程式。 */
-const HELPERS = /^(manager|manager-core|wincred|osxkeychain|libsecret|cache|store)(\s+--[a-z-]+(=\S+)?)*$/i;
+/** 選項的值只准字母、數字與 . _ : / \ -：git 經 shell 跑登入程式，其他符號（; | $ ` 引號）能接上別的指令。 */
+const HELPERS = /^(manager|manager-core|wincred|osxkeychain|libsecret|cache|store)( --[a-z-]+(=[\w.:\/\\-]+)?)*$/i;
 
-/** 拿掉 GIT_ 開頭的環境變數（Gemini 的覆寫與指到別處的），換回只關編輯器、分頁與 SSH 指令的幾條。 */
+/**
+ * 拿掉 GIT_ 開頭的環境變數（Gemini 的覆寫與指到別處的），換回只關編輯器、分頁與 SSH 指令的幾條。
+ * ISTOCK_GIT_NOSYSTEM=1 時不讀系統的 git 設定（實測與測試用；只會少讀設定，Gemini 的指令工具不會設）。
+ */
 export function cleanEnv(env) {
   const out = {};
   for (const [name, value] of Object.entries(env)) {
@@ -47,6 +51,7 @@ export function cleanEnv(env) {
   overrides.forEach(([key, value], i) => { out[`GIT_CONFIG_KEY_${i}`] = key; out[`GIT_CONFIG_VALUE_${i}`] = value; });
   out.GIT_CONFIG_COUNT = String(overrides.length);
   out.GIT_TERMINAL_PROMPT = '0';
+  if (env.ISTOCK_GIT_NOSYSTEM === '1') out.GIT_CONFIG_NOSYSTEM = '1';
   return out;
 }
 
@@ -61,10 +66,11 @@ function parse(sub, rest) {
     if (word === '--') { positional.push(...rest.slice(i + 1)); break; }
     if (word.startsWith('--')) {
       // --no-verify 與它的縮寫（--no-verify-signatures 是別的選項，不算）。
+      // 縮寫照 git 的規則：只要不會和別的選項混淆就算，最短 --m 這種三個字。--no-v、--no-ver 和 --no-verbose 混淆，git 不認。
       if (abbrev(word, '--no-verify', 6)) return { problem: '不用 --no-verify 跳過提交前的檢查（AGENTS.md 底線）' };
-      if ((sub === 'push' || sub === 'pull') && (abbrev(word, '--force', 5) || word.startsWith('--force') || abbrev(word, '--mirror', 4))) return { problem: '不使用 force push（AGENTS.md 底線）' };
-      if ((sub === 'push' || sub === 'pull') && ['--repo', '--receive-pack', '--exec', '--upload-pack'].some((full) => abbrev(word, full, 4))) return { problem: '只連設好的遠端，不用 --repo、--receive-pack 這類改連線對象或遠端指令的選項' };
-      if (!word.includes('=') && VALUE_LONG[sub].some((full) => abbrev(word, full, 4))) i++;
+      if ((sub === 'push' || sub === 'pull') && (abbrev(word, '--force', 5) || word.startsWith('--force') || abbrev(word, '--mirror', 3))) return { problem: '不使用 force push（AGENTS.md 底線）' };
+      if ((sub === 'push' || sub === 'pull') && ['--repo', '--receive-pack', '--exec', '--upload-pack'].some((full) => abbrev(word, full, 3))) return { problem: '只連設好的遠端，不用 --repo、--receive-pack 這類改連線對象或遠端指令的選項' };
+      if (!word.includes('=') && VALUE_LONG[sub].some((full) => abbrev(word, full, 3))) i++;
       continue;
     }
     if (word.startsWith('-') && word.length > 1) {
@@ -89,11 +95,14 @@ export function argsProblem(args) {
   return parse(sub, rest).problem;
 }
 
-/** git config --get-regexp 的輸出拆成 [鍵, 值]；只寫鍵沒有值（布林的 true）時值是 undefined。 */
+/**
+ * git config --get-regexp 的輸出拆成 [鍵, 值]：鍵和值之間隔一個空格。只寫鍵（布林的 true）時整行沒有空格，值是 undefined；
+ * 寫了 key = （空值，布林的 false）時鍵後面有空格、值是空字串，所以行尾的空白不能先修掉。
+ */
 function configLines(text) {
-  return (text ?? '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
-    const at = line.search(/\s/);
-    return at < 0 ? [line, undefined] : [line.slice(0, at), line.slice(at + 1).trim()];
+  return (text ?? '').split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.trim()).map((line) => {
+    const at = line.indexOf(' ');
+    return at < 0 ? [line, undefined] : [line.slice(0, at), line.slice(at + 1)];
   });
 }
 /** git 的布林：只寫鍵、true、yes、on、非 0 的數字都算真。 */

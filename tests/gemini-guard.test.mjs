@@ -478,6 +478,7 @@ describe('gemini-guard：規則檔', () => {
     ['run_shell_command', cmd("[Environment]::SetEnvironmentVariable('NO_COLOR', '1')")],
     ['write_file', { file_path: 'tools/check.mjs.bak', content: '' }],
     ['run_shell_command', cmd('git log --grep=merge')],
+    ['run_shell_command', cmd('node tools/check.mjs 2>$null')],
     ['run_shell_command', cmd('git log --oneline --grep merge')],
     ['run_shell_command', cmd('node tools/gemini-git.mjs merge --no-verify-signatures main')],
     ['run_shell_command', cmd('echo x > tools/check.mjs.bak')],
@@ -520,19 +521,24 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     assert.ok(!keys.includes(helper));
     assert.ok(keys.includes('core.editor'));
   });
+  test('ISTOCK_GIT_NOSYSTEM=1 時才不讀系統的 git 設定（Gemini 自己設的 GIT_CONFIG_NOSYSTEM 照樣拿掉）', () => {
+    assert.equal(cleanEnv({ GIT_CONFIG_NOSYSTEM: '1' }).GIT_CONFIG_NOSYSTEM, undefined);
+    assert.equal(cleanEnv({ ISTOCK_GIT_NOSYSTEM: '1' }).GIT_CONFIG_NOSYSTEM, '1');
+  });
   test('也拿掉讓 git 看別的 repo、別的設定檔的 GIT_ 變數', () => {
     const env = cleanEnv({ PATH: '/bin', GIT_DIR: '/tmp/x', GIT_CONFIG_GLOBAL: '/tmp/y', git_work_tree: '/tmp/z', GIT_CONFIG_NOSYSTEM: '1' });
     assert.deepEqual(Object.keys(env).filter((name) => /^git_(dir|work_tree|config_global|config_nosystem)$/i.test(name)), []);
   });
   for (const args of [['commit', '-m', 'x'], ['commit', '-am', 'x'], ['commit', '-mn'], ['commit', '-m', '-n'], ['commit', '-uno', '-m', 'x'], ['commit', '-Sabcn', '-m', 'x'],
     ['push', '-u', 'origin', 'x'], ['merge', 'main'], ['merge', '--no-verify-signatures', 'main'], ['merge', '-n', 'main'], ['pull'], ['pull', '--rebase', 'origin', 'main'],
-    ['commit', '-m', 'x', '--', '-n'], ['push', '-o', 'f', 'origin', 'x'], ['commit', '--message', '-n'], ['commit', '--file', '-n'], ['pull', '--depth', '1', 'origin']]) {
+    ['commit', '-m', 'x', '--', '-n'], ['push', '-o', 'f', 'origin', 'x'], ['commit', '--message', '-n'], ['commit', '--file', '-n'], ['pull', '--depth', '1', 'origin'],
+    ['commit', '--m', '-n'], ['commit', '--mess', '-n'], ['commit', '--au', 'a', '-m', 'x']]) {
     test(`放行：${args.join(' ')}`, () => assert.equal(argsProblem(args), undefined));
   }
   for (const args of [['status'], [], ['commit', '--no-verify', '-m', 'x'], ['commit', '-n', '-m', 'x'], ['commit', '-anm', 'x'], ['merge', '--no-verify', 'x'],
     ['commit', '--no-veri', '-m', 'x'], ['commit', '--no-verify=1'], ['commit', '-vn', '-m', 'x'], ['push', '--no-verify'], ['pull', '--force'], ['pull', 'origin', '+main:main'],
     ['push', '--repo=https://example.com/x.git'], ['push', '--receive-pack=x', 'origin'], ['push', '--for'], ['push', 'origin', 'x:+y'],
-    ['commit', '--message', '--', '-n'], ['commit', '--author', 'a', '-n', '-m', 'x'], ['pull', '--depth', '1', 'origin', '+main'],
+    ['commit', '--message', '--', '-n'], ['commit', '--m', '--', '-n'], ['push', '--m'], ['push', '--rep=x'], ['commit', '--author', 'a', '-n', '-m', 'x'], ['pull', '--depth', '1', 'origin', '+main'],
     ['push', '--force'], ['push', '-f'], ['push', '-uf', 'origin', 'x'], ['push', '--force-with-lease'], ['push', 'origin', '+main'], ['push', '--mirror']]) {
     test(`擋：${JSON.stringify(args)}`, () => assert.notEqual(argsProblem(args), undefined));
   }
@@ -556,6 +562,12 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     assert.equal(repoProblem(['push', '-u', 'origin', 'x'], fakeGit(base)), undefined);
     assert.equal(repoProblem(['push'], fakeGit(base)), undefined);
     assert.equal(repoProblem(['pull', '--depth', '1', 'origin'], fakeGit(base)), undefined);
+    // mirror = （空值）git 當成 false；行尾的空格分得出來。
+    assert.equal(repoProblem(['push'], fakeGit({ ...base, [remotes]: `${base[remotes]}remote.origin.mirror \n` })), undefined);
+    assert.equal(repoProblem(['push'], fakeGit({ ...base, [remotes]: `${base[remotes]}remote.origin.mirror false\r\n` })), undefined);
+    for (const helper of ['cache --timeout=3600', 'store --file=C:\\x\\creds', 'manager-core']) {
+      assert.equal(repoProblem(['push'], fakeGit({ ...base, 'config --get-regexp ^credential\\.': `credential.helper ${helper}\n` })), undefined, helper);
+    }
     // 沒用到的另一個遠端（本機備份）不影響明寫 origin 的推送；沒寫遠端時每個都看。
     const backup = { ...base, [remotes]: `${base[remotes]}remote.backup.url /tmp/backup.git\n` };
     assert.equal(repoProblem(['push', 'origin', 'x'], fakeGit(backup)), undefined);
@@ -582,6 +594,8 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     '只寫鍵的 mirror（git 當成 true）': [['push'], { ...base, [remotes]: 'remote.origin.url https://github.com/a/b.git\nremote.origin.mirror\n' }],
     '遠端設了 vcs': [['push', 'origin'], { ...base, [remotes]: 'remote.origin.url https://github.com/a/b.git\nremote.origin.vcs x\n' }],
     '自訂的登入程式': [['push'], { ...base, 'config --get-regexp ^credential\\.': 'credential.helper !f() { cat x; }; f\n' }],
+    '登入程式的選項接了別的指令': [['push'], { ...base, 'config --get-regexp ^credential\\.': 'credential.helper store --file=x;id\n' }],
+    '登入程式的選項有 $( )': [['push'], { ...base, 'config --get-regexp ^credential\\.': 'credential.helper cache --socket=$(id)\n' }],
     '網址專用的自訂登入程式': [['pull'], { ...base, 'config --get-regexp ^credential\\.': 'credential.https://github.com.helper /tmp/x\n' }],
     '設了 core.askPass': [['push'], { ...base, [`config --get core.${'ask'}Pass`]: '/tmp/x\n' }],
     '直接寫路徑': [['pull', '/tmp/other'], base],
@@ -598,7 +612,7 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
     // 準備用的 git 也不讀系統的設定（init.templateDir 這類會讓結果不同）。Windows 的 os.devNull（\\.\nul）git 打不開，用空檔。
     const empty = join(home, 'empty-gitconfig');
     writeFileSync(empty, '');
-    const isolated = { ...plain, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1' };
+    const isolated = { ...plain, GIT_CONFIG_GLOBAL: empty, GIT_CONFIG_NOSYSTEM: '1', ISTOCK_GIT_NOSYSTEM: '1' };
     const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: isolated });
     git('init', '-q');
     git('config', 'user.email', 'test@users.noreply.github.com');

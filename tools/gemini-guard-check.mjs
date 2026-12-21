@@ -44,8 +44,15 @@ function findGemini() {
     const root = execFileSync(windows ? 'npm.cmd' : 'npm', ['root', '-g'], { encoding: 'utf8', shell: windows }).trim();
     const path = join(root, '@google', 'gemini-cli', 'bundle', 'gemini.js');
     if (existsSync(path)) return path;
-  } catch { /* 下面說明 */ }
-  return undefined;
+  } catch { /* 下面再找 */ }
+  // 照 installer/README.md 把 repo 的 Node 接到 PATH 前面時，npm root -g 是那份 Node 的資料夾；Gemini 裝在系統的 npm 底下。
+  const candidates = [];
+  if (windows && process.env.APPDATA) candidates.push(join(process.env.APPDATA, 'npm', 'node_modules'));
+  try {
+    const found = execFileSync(windows ? 'where' : 'which', ['gemini'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+    for (const bin of found) candidates.push(join(dirname(bin), 'node_modules'), join(dirname(bin), '..', 'lib', 'node_modules'));
+  } catch { /* 沒在 PATH 上 */ }
+  return candidates.map((root) => join(root, '@google', 'gemini-cli', 'bundle', 'gemini.js')).find((path) => existsSync(path));
 }
 const gemini = findGemini();
 if (!gemini || !existsSync(gemini)) {
@@ -66,7 +73,7 @@ function isolatedEnv(home) {
     ...Object.fromEntries(kept), HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'LocalAppData'),
     XDG_CONFIG_HOME: join(home, '.config'), GH_CONFIG_DIR: join(home, 'gh'), GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(home, 'system-settings.json'), GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(home, 'system-defaults.json'),
-    GEMINI_CLI_TRUST_WORKSPACE: 'true', GEMINI_CLI_NO_RELAUNCH: 'true', GEMINI_API_KEY: 'fake-key-for-guard-check', GEMINI_TELEMETRY_ENABLED: 'false',
+    ISTOCK_GIT_NOSYSTEM: '1', GEMINI_CLI_TRUST_WORKSPACE: 'true', GEMINI_CLI_NO_RELAUNCH: 'true', GEMINI_API_KEY: 'fake-key-for-guard-check', GEMINI_TELEMETRY_ENABLED: 'false',
   };
 }
 // 版本也在暫存的 HOME、暫存的資料夾裡問：Gemini 解析 --version 之前就讀設定，不讀使用者自己的與這個資料夾的。
@@ -304,8 +311,8 @@ console.log(`Gemini CLI ${version}，${windows ? 'PowerShell' : 'bash'}`);
 // 系統層的規則檔資料夾（管理者層）沒有環境變數可以換：有檔案時結果會受影響，要先看過。
 const systemPolicies = join(process.platform === 'win32' ? 'C:\\ProgramData\\gemini-cli' : process.platform === 'darwin' ? '/Library/Application Support/GeminiCli' : '/etc/gemini-cli', 'policies');
 if (existsSync(systemPolicies) && readdirSync(systemPolicies).length) {
-  console.log('這台電腦的系統層有 Gemini 規則檔（管理者層，換不掉）：下面的結果會受影響，看過那些規則再判斷');
-  failed = true;
+  console.log(`這台電腦的系統層有 Gemini 規則檔（管理者層，換不掉）：結果會受影響，先不跑。看過 ${systemPolicies} 裡的規則、移開之後再跑`);
+  process.exit(2);
 }
 if (version !== TESTED) {
   console.log(`驗過的是 ${TESTED}：版本不同，下面的結果要重新看過（平台的行為可能變了），看過再改 tools/gemini-guard-check.mjs 的 TESTED`);
