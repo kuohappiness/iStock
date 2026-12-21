@@ -54,7 +54,7 @@
 
 - AI 能測的由 AI 測；請使用者測之前，先說明 AI 為什麼測不了。
 - 測試或功能要延後時，照 [docs/agents/quality.md〈測試分兩類〉](docs/agents/quality.md#測試分兩類) 記進 backlog 的技術債表，不能只是沒做。
-- 所有改動都開分支、走 PR，不直接推 `main`。只改文件的 PR 打開 GitHub 的自動合併，檢查的最後一關（`gate`）綠燈就由 GitHub 合併；有程式、設定、hook、workflow 或 skill 的 PR，合併前先問使用者。
+- 所有改動都開分支、走 PR，不直接推 `main`。只改文件的 PR 打開 GitHub 的自動合併，檢查的最後一關（`gate`）綠燈就由 GitHub 合併；有程式或設定的 PR，高風險範圍以外的在 PR 留言 `@codex review` 審一輪，沒有 P0／P1 就打開自動合併，其餘（高風險範圍、hook、workflow、skill、Codex 擋下或沒回覆）合併前先問使用者（[D-016](docs/decisions/D-016.md)）。
 
 ## Review guidelines
 
