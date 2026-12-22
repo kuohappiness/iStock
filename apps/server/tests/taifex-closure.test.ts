@@ -410,6 +410,17 @@ test('收盤後才標：收盤記過的不算，隔天的日盤收完再收一�
   assert.deepEqual([gaps.length, s.closed(TX)], [1, true]);
 });
 
+test('夜盤剛收、還在等延後的成交時重開：最後一根照舊從那裡補；過了那幾分鐘才重開的不用', () => {
+  for (const [at, pending] of [['2026-12-03T05:02:00', '12-03T05:00～12-03T08:45'], ['2026-12-03T05:05:00', undefined]] as const) {
+    const { s } = synthOnTheThird();
+    s.resumeAfter(TX, time('2026-12-03T04:59:00'));
+    s.liveStarted(TX, time(at));
+    s.trade(trade(TX, '2026-12-03T08:45:00', 10_000));
+    const gap = s.pending(TX);
+    assert.equal(gap && `${hm(gap.from)}～${hm(gap.to)}`, pending, at);
+  }
+});
+
 test('要補的整段都在休市的那個白天：不補了，記下的缺口也結掉', () => {
   const { s, gaps, resolved, late } = synthOnTheThird();
   s.liveStarted(TX, time('2026-12-02T14:59:00'));
@@ -511,6 +522,18 @@ test('日 K 寫不進資料庫：下一個 tick 再試；連續試 3 次就不�
     assert.deepEqual([calls, (await stored(h, '1d')).length], [tries, days]);
     await h.core.stop();
   }
+});
+
+test('事後才標：休市那個白天留下的缺口不擋下一個交易日的日 K 重合', async (t) => {
+  const h = await eveningBefore(t);
+  await h.walk('2026-12-04T08:45:01');
+  h.send(trade(TX, '2026-12-04T08:45:00', 10_100));
+  await h.walk('2026-12-04T15:10:00');
+  await h.core.rolled();
+  h.storage.recordGaps([{ instrument: TX, interval: '1m', tradingDay: '2026-12-03', from: time('2026-12-03T09:00:00'), to: time('2026-12-03T09:05:00'), reason: 'handoff' }]);
+  mark(h, '2026-12-03');
+  await settled(h);
+  assert.deepEqual(await stored(h, '1d'), [['2026-12-04', 10_000, 10_200, 10_000, 10_100, 4]]);
 });
 
 /** 12-02 晚上（以為是 12-03 的夜盤）響過一次「10,200 以上」。 */
@@ -617,13 +640,13 @@ test('夜盤收了、日盤還沒開時重開：夜盤已經收完，沒有缺�
 test('資料庫裡的缺口跟著改日期：從夜盤裡、從兩段中間開始的都算；別的日子的不動', async (t) => {
   const h = await start(t, '2026-12-02T10:00:00');
   const gap = (from: string, to: string): GapRecord => ({ instrument: TX, interval: '1m', tradingDay: '2026-12-04', from: time(from), to: time(to), reason: 'handoff' });
-  h.storage.recordGaps([gap('2026-12-02T16:00:00', '2026-12-02T16:05:00'), gap('2026-12-03T06:00:00', '2026-12-03T08:50:00'), gap('2026-12-03T14:00:00', '2026-12-03T15:05:00')]);
+  h.storage.recordGaps([gap('2026-12-02T16:00:00', '2026-12-02T16:05:00'), gap('2026-12-03T06:00:00', '2026-12-03T08:50:00'), gap('2026-12-03T14:00:00', '2026-12-03T15:05:00'), { ...gap('2026-12-03T13:50:00', '2026-12-03T14:30:00'), tradingDay: '2026-12-02' }]);
   const span = (tradingDay: string, from: string, to: string) => ({ tradingDay, from: time(from), to: time(to) });
   await h.storage.reassignDays([TX], [
     span('2026-12-03', '2026-12-02T15:00:00', '2026-12-03T05:00:00'), span('2026-12-03', '2026-12-03T08:45:00', '2026-12-03T13:45:00'),
     span('2026-12-04', '2026-12-03T15:00:00', '2026-12-04T05:00:00'),
   ], []);
   assert.deepEqual((await h.storage.openGaps()).filter((g) => g.instrument === TX).map((g) => [hm(g.from), g.tradingDay]).sort(), [
-    ['12-02T16:00', '2026-12-03'], ['12-03T06:00', '2026-12-03'], ['12-03T14:00', '2026-12-04'],
+    ['12-02T16:00', '2026-12-03'], ['12-03T06:00', '2026-12-03'], ['12-03T13:50', '2026-12-02'], ['12-03T14:00', '2026-12-04'],
   ]);
 });

@@ -358,6 +358,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const st = state(instrument);
       st.receiving = true;
       const open = sessionOpen(st);
+      // 重開之前已經寫到前一段的最後一根（例如夜盤收了、早上才重開）：那一段收完了，不從那裡算缺口。還在收延後的成交時照舊。
+      // 最後一段不看：延後收盤的那一筆可能還沒收到（台股只有這一段）。
+      const finished = st.sessions.find((s) => s !== lastSession(st) && s.end === st.resumeFrom && at >= s.lateEnd);
+      if (finished) st.resumeFrom = finished.lateEnd;
       const known = [st.stoppedAt, st.resumeFrom, st.awaiting].filter((v): v is Micros => v !== undefined);
       const from = Math.max(known.length > 0 ? Math.min(...known) : open, open);
       const resumed = st.stoppedAt !== undefined || st.resumeFrom !== undefined;
@@ -403,9 +407,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     resumeAfter(instrument, lastStart) {
       if (day === undefined) return;
       const st = state(instrument);
-      // 停在前一段的最後一根（例如夜盤收了、早上重開）：那一段已經收完了，不從那裡算缺口。最後一段照舊：延後收盤的那一筆可能還沒收到。
-      const done = st.sessions.find((s) => s !== lastSession(st) && s.end - MICROS_PER_MINUTE === lastStart);
-      st.resumeFrom = done ? done.lateEnd : lastStart + MICROS_PER_MINUTE;
+      st.resumeFrom = lastStart + MICROS_PER_MINUTE;
     },
 
     readyBackfills(now) {

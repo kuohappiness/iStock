@@ -436,15 +436,15 @@ export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentI
     `UPDATE bar SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
     `UPDATE bar_live SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
   ].map((sql) => db.prepare(sql));
-  // 缺口從兩段中間開始的（夜盤收了才斷線），算後面那一段的。
-  const gaps = db.prepare(`UPDATE gap SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND from_start >= ? AND from_start < ? AND trading_day <> ?`);
+  // 缺口從兩段中間開始、補到後面那一段的（夜盤收了才斷線），算後面那一段的；整段都在休市的那個白天的不動，不算別天的缺口。
+  const gaps = db.prepare(`UPDATE gap SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND from_start >= ? AND from_start < ? AND to_start >= ? AND trading_day <> ?`);
   const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1d' AND start = ? AND source = 'core'`);
   const dropped: { instrument: InstrumentId; start: Micros }[] = [];
   inTransaction(db, () => {
     for (const instrument of instruments) {
       spans.forEach(({ tradingDay, from, to }, i) => {
         for (const update of updates) update.run(tradingDay, instrument, from, to, tradingDay);
-        gaps.run(tradingDay, instrument, spans[i - 1]?.to ?? from, to, tradingDay);
+        gaps.run(tradingDay, instrument, spans[i - 1]?.to ?? from, to, from, tradingDay);
       });
       for (const start of daily) if (Number(drop.run(instrument, start).changes)) dropped.push({ instrument, start });
     }

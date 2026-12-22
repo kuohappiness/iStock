@@ -309,11 +309,13 @@ test('3-4 伺服器重開之後沒再收這一檔：收盤時從水位的下一�
   }
 });
 
-test('3-4 收盤後、延後收盤的時間裡重開：水位已經是 13:29，那一根照樣再補一次（延後收盤的那一筆可能沒收到）', () => {
-  const { s, gaps } = synthWithGaps();
-  s.resumeAfter(ID, t('13:29:00'));
-  s.liveStarted(ID, t('13:45:00'));
-  assert.deepEqual(gaps, [{ from: t('13:29:00'), to: t('13:29:00') }]);
+test('3-4 收盤後重開（延後收盤的時間裡、過了之後都一樣）：水位已經是 13:29，那一根照樣再補一次（延後收盤的那一筆可能沒收到）', () => {
+  for (const at of ['13:45:00', '16:00:00']) {
+    const { s, gaps } = synthWithGaps();
+    s.resumeAfter(ID, t('13:29:00'));
+    s.liveStarted(ID, t(at));
+    assert.deepEqual(gaps, [{ from: t('13:29:00'), to: t('13:29:00') }], at);
+  }
 });
 
 test('3-4 停掉時保留最早缺資料的那一分鐘：還在等第一筆就停、停了兩次、重開後第一筆之前就停', () => {
