@@ -642,3 +642,26 @@ test('今天那一塊的座標（電腦版第 6 段，畫線第 ② 層要用的
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
+
+test('價格軸變寬時（另一張 K 線換到價位高的那一檔），今天那一塊跟著讓開，不蓋到價格軸', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9101' }], today: true };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-slots') === '120');
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    const edges = () => page.evaluate(() => {
+      const one = document.querySelector('.surface-panel[data-key="k1"]')!;
+      const axis = one.querySelector('.kl-chart table tr')!.children[2]!.getBoundingClientRect();
+      return { dock: one.querySelector('.kl-today')!.getBoundingClientRect().right, axis: axis.left, width: axis.width };
+    });
+    await page.waitForTimeout(300);
+    const before = await edges();
+    assert.ok(Math.abs(before.dock - before.axis) <= 1, `一開始貼著價格軸（${before.dock}、${before.axis}）`);
+    await page.evaluate(() => window.T.setInstrument('k2', 'SIM:9103'));
+    await page.waitForTimeout(500);
+    const after = await edges();
+    assert.ok(after.width > before.width + 5, `價格軸真的變寬（${before.width} → ${after.width}）`);
+    assert.ok(Math.abs(after.dock - after.axis) <= 1, `還貼著價格軸（${after.dock}、${after.axis}）`);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

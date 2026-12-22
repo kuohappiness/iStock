@@ -82,10 +82,13 @@ const days: string[] = [];
 for (let d = new Date(Date.UTC(2026, 5, 1)); days.length < 120; d.setUTCDate(d.getUTCDate() + 1)) {
   if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
 }
+/** 9103 的價位是別檔的一百倍：價格軸比較寬（兩張 K 線的價格軸一樣寬時，另一張跟著變寬）。 */
+const SCALE: Record<string, number> = { 'SIM:9103': 100 };
 const priceAt = (i: number, seed: number) => 10000 + Math.round(1500 * Math.sin((i + seed) / 9) + 600 * Math.sin((i * 7 + seed) / 5));
 const makeBar = (id: InstrumentId, interval: string, start: number, day: string, i: number, seed: number): Bar => {
-  const open = priceAt(i, seed);
-  const close = priceAt(i + 1, seed);
+  const scale = SCALE[id] ?? 1;
+  const open = priceAt(i, seed) * scale;
+  const close = priceAt(i + 1, seed) * scale;
   return {
     v: 0, type: 'bar', source: 'test', ts: start, instrument: id, interval, start, tradingDay: day,
     open, close, high: Math.max(open, close) + 80 + (i % 5) * 20, low: Math.min(open, close) - 80 - (i % 3) * 20, volume: 1000 + (i % 7) * 300, final: true,

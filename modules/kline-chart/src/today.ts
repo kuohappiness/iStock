@@ -117,6 +117,7 @@ export function createToday(deps: TodayDeps): Today {
   };
   const compute = (): { key: string; view: TodayView | undefined } => {
     const shown = open ? deps.shown() : undefined;
+  const axisWidth = () => chart.priceScale('right').width();
     if (!shown) return { key: '', view: undefined };
     const price = chart.paneSize(0);
     const volume = chart.paneSize(1);
@@ -125,7 +126,7 @@ export function createToday(deps: TodayDeps): Today {
     const y1 = candles.priceToCoordinate(1);
     const minutes = shown.day ? minutesOfDay(shown.instrument, shown.day) : 270;
     const axisTop = price.height + SEPARATOR + volume.height;
-    const next = `${shown.instrument},${minutes},${width},${price.height},${volume.height},${chart.timeScale().height()},${y0},${y1},${ticks.join()}`;
+    const next = `${shown.instrument},${minutes},${width},${price.height},${volume.height},${chart.timeScale().height()},${axisWidth()},${y0},${y1},${ticks.join()}`;
     if (next === key && view) return { key, view };
     const x = minuteScale(width, minutes);
     return {
@@ -149,7 +150,7 @@ export function createToday(deps: TodayDeps): Today {
     key = next.key;
     view = next.view;
     if (view) {
-      box.style.right = `${chart.priceScale('right').width()}px`;
+      box.style.right = `${axisWidth()}px`;
       volumeRule.style.top = `${view.volume.top - SEPARATOR}px`;
       axisRule.style.top = `${view.axis.top}px`;
     }
@@ -208,8 +209,7 @@ export function createToday(deps: TodayDeps): Today {
     zone() {
       const r = body.getBoundingClientRect();
       if (!r.width || !r.height) return undefined;
-      const axis = chart.priceScale('right').width();
-      const reach = axis + (open ? width : Math.max(ZONE.min, r.width * ZONE.ratio));
+      const reach = axisWidth() + (open ? width : Math.max(ZONE.min, r.width * ZONE.ratio));
       return { left: Math.max(r.left, r.right - reach), top: r.top, right: r.right, bottom: r.bottom };
     },
     scale: {
