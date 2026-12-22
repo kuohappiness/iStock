@@ -18,7 +18,8 @@ repo 是公開的，推上去就改不回來（`AGENTS.md`〈底線〉）。`too
 ## 做法
 
 1. **備好要讀的東西**，寫進暫存資料夾（scratchpad，不放 repo 裡）：
-   - 還沒推的 commit，訊息和改動一起：`git log -p --cc --format='%H%n%B' HEAD --not --remotes=origin`。逐個 commit 看，不用 `git diff` 看總和：先加後刪的字總和看不到，推上去卻在歷史裡。
+   - 還沒推的 commit，訊息和改動一起：`git log -p --cc --format='%H%n%B' HEAD --not --remotes=origin`。逐個 commit 看，不用 `git diff` 看總和：先加後刪的字總和看不到，推上去卻在歷史裡。推的不是目前這個分支，或一次推好幾個時，把 `HEAD` 換成這次真的要推的每一個分支與標籤。
+   - 有訊息的標籤：標籤自己的訊息（`git cat-file -p <標籤>`），結果也寫在那則訊息的最後。
    - 這次要提交的改動：`git diff --cached`。
    - 這次的 commit 訊息：先寫成檔，之後用 `git commit -F` 提交同一份。
    - PR 或留言的文字：要送出的檔（之後用 `--body-file` 或 GitHub 工具送的那一份）。

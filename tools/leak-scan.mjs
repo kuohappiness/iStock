@@ -12,7 +12,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isPlainMergeMessage, parseProgress, stripComments } from './commit-progress.mjs';
+import { isPlainMergeMessage, isSquashMessage, parseProgress, stripComments } from './commit-progress.mjs';
 
 export const WORDS_FILE = '.local/private-words.txt';
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';
@@ -801,10 +801,13 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
     const known = remoteOid && !ZERO.test(remoteOid) && hasObject(remoteOid, cwd) ? [remoteOid] : [];
     let oid = localOid;
     let type = objectType(oid, cwd);
+    // 直接推檔或資料夾：沒有訊息可以寫讀稿結果。外面包一層有訊息的標籤就有。
+    if (requireRead && (type === 'blob' || type === 'tree')) problems.push(`${localRef} 直接指到${type === 'blob' ? '檔' : '資料夾'}，沒有訊息可以寫 Leak-Read: clean，不放行：先提交成 commit，或改用有訊息的標籤（git tag -a）`);
     for (let depth = 0; type === 'tag'; depth++) {
       if (depth > 20) { problems.push(`${localRef}：標籤一層包一層超過 20 層，不放行`); break; }
       const tag = parseObject(readObjects([oid], cwd).get(oid));
-      const label = depth ? `${localRef} 裡第 ${depth + 1} 層的標籤` : `標籤 ${localRef}`;
+      // 只說是哪個物件，不寫標籤的名稱：被擋的 tagger 名稱可能就在標籤名稱裡。
+      const label = `標籤物件 ${oid.slice(0, 7)} `;
       for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`${label}的訊息`, { ...finding, softOk: false }));
       if (requireRead && !parseProgress(tag.message).clean) problems.push(`${label}的訊息沒有 Leak-Read: clean。${READ_HOWTO}`);
       problems.push(...identProblems(tag.author, `${label}的 tagger`));
@@ -835,11 +838,13 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
       const unread = unreadCommits(oid, commits, raws, [...exclude, ...known], cwd);
       if (unread.length) problems.push(`${unread.length} 個 commit 還沒讀過稿（訊息最後沒有 Leak-Read: clean）：${unread.slice(0, 5).map((commit) => commit.slice(0, 7)).join('、')}${unread.length > 5 ? '…' : ''}。${READ_HOWTO}`);
     }
+    // 進度的格式只查還沒推到任何遠端的：直接推網址時 git 不說是哪個遠端，commits 會是整段歷史，舊的改不了。
+    const unpushed = new Set(requireRead ? git(['rev-list', oid, '--not', '--remotes', ...known, '--'], { cwd }).toString('utf8').split('\n') : []);
     for (const commit of commits) {
       const short = commit.slice(0, 7);
       const { author, committer, message } = parseObject(raws.get(commit));
       for (const finding of scanText(message, { kind: 'message', words })) problems.push(describe(`commit ${short} 的訊息`, { ...finding, softOk: false }));
-      if (requireRead) problems.push(...parseProgress(message).problems.map((problem) => `commit ${short} 的訊息：${problem}`));
+      if (unpushed.has(commit)) problems.push(...parseProgress(message).problems.map((problem) => `commit ${short} 的訊息：${problem}`));
       problems.push(...identProblems(author, `commit ${short} 的作者`), ...identProblems(committer, `commit ${short} 的 committer`));
       const parents = git(['rev-list', '--parents', '-n', '1', commit], { cwd }).toString('utf8').trim().split(' ').slice(1);
       const diff = parents.length
@@ -857,7 +862,9 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
   const blobs = readObjects([...files.values()].filter((file) => file.mode !== '160000').map((file) => file.oid), cwd);
   for (const file of files.values()) {
     if (file.mode === '160000') continue;
-    const { findings } = checkFile({ path: file.path, bytes: blobs.get(file.oid) ?? Buffer.alloc(0), mode: file.mode, words });
+    const bytes = blobs.get(file.oid);
+    if (!bytes) { problems.push(`${file.label}：讀不到內容，不放行（這份 clone 可能不完整，先 git fetch 或 git fsck）`); continue; }
+    const { findings } = checkFile({ path: file.path, bytes, mode: file.mode, words });
     problems.push(...findings.map((finding) => describe(file.label, finding)));
   }
   return problems;
@@ -897,13 +904,24 @@ function hasObject(oid, cwd) {
   try { git(['cat-file', '-e', oid], { cwd }); return true; } catch { return false; }
 }
 
-/** commit-msg：訊息（git 會拿掉的 # 註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
+/** 註解行的開頭：core.commentString（git 2.45 起）或 core.commentChar，沒設是 #；auto 由 git 每次自己挑，這裡當成 #。 */
+function commentMark(cwd) {
+  for (const key of ['core.commentString', 'core.commentChar']) {
+    try {
+      const value = git(['config', '--get', key], { cwd }).toString('utf8').replace(/\n$/, '');
+      if (value && value !== 'auto') return value;
+    } catch { /* 沒設 */ }
+  }
+  return '#';
+}
+
+/** commit-msg：訊息（git 會拿掉的註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
 export function scanCommitMessage({ message, cwd, words }) {
   const problems = [];
-  const kept = stripComments(message);
+  const kept = stripComments(message, commentMark(cwd));
   const progress = parseProgress(kept);
   problems.push(...progress.problems.map((problem) => `commit 訊息：${problem}`));
-  if (progress.misplaced.length) problems.push(`commit 訊息：${progress.misplaced.join('、')} 要寫在訊息的最後一段（前面空一行，那一段只放「名稱: 值」的行，後面可以再接 Co-Authored-By: 這類）`);
+  if (progress.misplaced.length && !isSquashMessage(kept)) problems.push(`commit 訊息：${progress.misplaced.join('、')} 要寫在訊息的最後一段（前面空一行，那一段只放「名稱: 值」的行，後面可以再接 Co-Authored-By: 這類）`);
   for (const finding of scanText(kept, { kind: 'message', words })) problems.push(describe('commit 訊息', { ...finding, softOk: false }));
   for (const [who, variable] of [['commit 的作者', 'GIT_AUTHOR_IDENT'], ['commit 的 committer', 'GIT_COMMITTER_IDENT']]) {
     const match = /^(.*?) <([^>]*)>/.exec(git(['var', variable], { cwd }).toString('utf8'));

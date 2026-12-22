@@ -73,18 +73,30 @@ export function parseProgress(message) {
   return { step, next: value('Next'), avoid: value('Avoid'), clean: found.has('Leak-Read') && !problems.some((text) => text.startsWith('Leak-Read:')), problems, misplaced };
 }
 
-/** 拿掉 git 不會存進 commit 的部分：剪刀線以下與 # 開頭的註解行（commit-msg 收到的檔還有這些）。 */
-export function stripComments(message) {
-  const scissors = message.search(/^# -+ >8 -+$/m);
-  return (scissors < 0 ? message : message.slice(0, scissors)).split('\n').map((line) => (line.startsWith('#') ? '' : line)).join('\n');
+/**
+ * 拿掉 git 不會存進 commit 的部分：剪刀線以下與註解行（commit-msg 收到的檔還有這些）。
+ * @param {string} message
+ * @param {string} [mark] 註解行的開頭，照 git 的 core.commentChar
+ */
+export function stripComments(message, mark = '#') {
+  const kept = [];
+  for (const line of message.split('\n')) {
+    if (line.startsWith(`${mark} `) && /^-+ >8 -+$/.test(line.slice(mark.length + 1).trimEnd())) return [...kept, ''].join('\n');
+    kept.push(line.startsWith(mark) ? '' : line);
+  }
+  return kept.join('\n');
 }
+
+/** GitHub squash 合併的訊息：標題最後是 (#PR 編號)，內文是好幾則接在一起，前面幾則的 Step 與 Leak-Read 本來就在中間。 */
+export const isSquashMessage = (message) => / \(#\d+\)$/.test(message.split(/\r?\n/).find((line) => line.trim())?.trimEnd() ?? '');
 
 /**
  * git 自己寫的合併訊息：git merge --no-edit 的那一行，後面只接 AI 的署名。沒有人寫進去的字，不用讀稿。
- * 分支名稱與網址只認沒有空白的英數字與符號，署名只認「哪一家 模型 版本」：不讓人把一句話塞進這些位置。
+ * 分支名稱只認沒有空白的英數字與符號，遠端只認 GitHub，署名只認「哪一家 模型 版本」：不讓人把一句話或別的位址塞進這些位置。
+ * 中文的分支名稱本身就可能是一句話，所以要讀稿。
  */
-const MERGE_TITLE = /^Merge (?:(?:remote-tracking )?branch(?:es)?|commit|tag) '[\w./@+#-]+'(?: of [\x21-\x7e]+)?(?: into [\x21-\x7e]+)?$/;
-const MERGE_TRAILER = /^(?:Co-Authored-By: (?:Claude|Gemini|Codex)(?: [A-Za-z]{2,8} [\d.]+| [\d.]+ [A-Za-z]{2,8})? <[^<>\s]+>|Claude-Session: https:\/\/claude\.ai\/[\x21-\x7e]+)$/i;
+const MERGE_TITLE = /^Merge (?:(?:remote-tracking )?branch(?:es)?|commit|tag) '[\w./@+#-]+'(?: of (?:https:\/\/|git@)?github\.com[/:][\w.-]+\/[\w.-]+)?(?: into [\x21-\x7e]+)?$/;
+const MERGE_TRAILER = /^(?:Co-Authored-By: (?:Claude|Gemini|Codex)(?: [A-Za-z]{2,8} [\d.]+| [\d.]+ [A-Za-z]{2,8})? <[^<>\s]+>|Claude-Session: https:\/\/claude\.ai\/code\/session_\w+)$/i;
 export function isPlainMergeMessage(message) {
   const [title = '', ...rest] = message.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
   return MERGE_TITLE.test(title) && rest.every((line) => MERGE_TRAILER.test(line));

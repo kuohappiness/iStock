@@ -646,6 +646,11 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ["[Environment]::GetEnvironmentVariable('leak_scan_words')", 'pwsh', SHOWN],
     ['Get-ItemProperty Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
     ['cat .local/private-words.env', 'bash', LIST],
+    // 產生清單的指令只由使用者跑。
+    ['node tools/leak-scan.mjs --hash-words', 'bash', LIST],
+    ['node tools/leak-scan.mjs --hash-{words,x}', 'bash', LIST],
+    ['node D:\\x\\tools\\leak-scan.mjs --HASH-WORDS', 'pwsh', LIST],
+    ["node -e \"require('child_process').execSync('node tools/leak-scan.mjs --hash-words')\"", 'bash', LIST],
     ['cat **/private-words.t?t', 'bash', LIST],
     ['cat .local/[[:alpha:]]rivate-words.txt', 'bash', LIST],
     ['cat .local/[[:lower:]]rivate-words.t[[:alpha:]]t', 'bash', LIST],
