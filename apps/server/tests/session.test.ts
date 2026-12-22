@@ -474,22 +474,25 @@ test('新訂的「狀態」資料流（快照、五檔、K 棒）：subscribed �
 });
 
 test('歷史 K 補好前面幾分鐘之後才新訂：先送的 K 棒是形成中的那一根（還沒寫進資料庫），不是剛補的舊的那一根；流水號不倒退', async (t) => {
-  const s = await startServer(t, { start: at('09:30:00') });
+  // 時鐘走得比裝置回 pong 快：這個測試不看「多久沒收到訊息」，那一台被斷線的話盤中就不補了。
+  const s = await startServer(t, { start: at('09:30:00'), sessionLimits: { silenceMs: 3600_000 } });
   const { cookie } = await s.pair();
   const id = s.sim.market.instruments[4]!.id;
   const stream = `bar|${id}|regular|1m`;
-  // 先開一台看著：09:30 才開始收，09:00～09:30 是缺口，09:31:02 之後用歷史 K 補（補的那幾根在形成中的那一根之後才推）
+  // 直接看匯流排推了什麼、照什麼順序：裝置收到的會晚到，拿它決定時鐘要不要再走，會多走出一筆形成中的。
+  const pushed = s.core.bus.attach();
+  pushed.subscribe(stream);
+  const seen: { start: number; source: string }[] = [];
+  const collect = () => { for (const item of pushed.take()) if (item.type === 'data') seen.push(item.data as { start: number; source: string }); };
+  // 先開一台看著：09:30 才開始收，09:00～09:30 是缺口，09:31:02 用歷史 K 補（補的那幾根在形成中的那一根之後才推）
   const watcher = await connected(s, cookie);
   await subscribe(s, watcher, id);
-  const bars = () => dataOf(watcher, stream).map((m) => m.data as { start: number; source: string });
-  for (let i = 0; i < 180 && !bars().some((b) => b.source !== 'core'); i++) {
-    await s.advance(1_000);
-    await s.settle();
-  }
-  const seen = bars();
-  assert.ok(seen.some((b) => b.source !== 'core'), '前面幾分鐘用歷史 K 補了');
-  assert.equal(seen.at(-1)!.source === 'core' ? 'core' : 'history', 'history', '最後推的是歷史 K（較舊的那一根）');
+  await s.advance(62_000);
+  // 歷史 K 存好帳才查，要等真的時間；時鐘停著等，中間不會有新的成交。
+  await waitUntil(() => { collect(); return seen.some((b) => b.source !== 'core'); }, '前面幾分鐘用歷史 K 補了');
+  assert.notEqual(seen.at(-1)!.source, 'core', '最後推的是歷史 K（較舊的那一根）');
   const newest = Math.max(...seen.map((b) => b.start));
+  assert.equal(newest, at('09:31:00'), '形成中的那一根已經推過');
   assert.ok(seen.at(-1)!.start < newest);
   // 時鐘不再走：沒有下一筆成交。新訂的這台先拿到的要是 start 最晚的那一根。
   const ws = await connected(s, cookie);
