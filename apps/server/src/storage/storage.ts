@@ -75,12 +75,12 @@ export interface Storage {
   flush(): Promise<void>;
   watermarks(): Promise<Watermark[]>;
   openGaps(): Promise<GapRecord[]>;
-  /** 當天的商品資料與參考價（market.sqlite 只留最新的一天）。 */
-  saveInstruments(tradingDay: TradingDay, value: InstrumentCache): Promise<void>;
-  loadInstruments(tradingDay: TradingDay): Promise<InstrumentCache | undefined>;
+  /** 當天的商品資料與參考價（market.sqlite 只留最新的一天）。market 是主要市場以外的那一個（市場規則的 id），各存各的。 */
+  saveInstruments(tradingDay: TradingDay, value: InstrumentCache, market?: string): Promise<void>;
+  loadInstruments(tradingDay: TradingDay, market?: string): Promise<InstrumentCache | undefined>;
   /** 最後一次刷新回來的全市場快照（market.sqlite 只留最新的一天）。 */
-  saveSnapshots(tradingDay: TradingDay, value: Snapshot[]): Promise<void>;
-  loadSnapshots(tradingDay: TradingDay): Promise<Snapshot[]>;
+  saveSnapshots(tradingDay: TradingDay, value: Snapshot[], market?: string): Promise<void>;
+  loadSnapshots(tradingDay: TradingDay, market?: string): Promise<Snapshot[]>;
   /** 除權息與其他價格調整（同一檔同一天只留一筆，後到的蓋掉先到的）。 */
   saveCorporateActions(actions: readonly CorporateAction[]): Promise<number>;
   loadCorporateActions(instrument: InstrumentId): Promise<CorporateAction[]>;
@@ -422,8 +422,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     },
     watermarks: () => request({ type: 'watermarks' }),
     openGaps: () => request({ type: 'open-gaps' }),
-    saveInstruments: (tradingDay, value) => request({ type: 'instruments.save', tradingDay, value, now: systemNow() }),
-    loadInstruments: (tradingDay) => request({ type: 'instruments.load', tradingDay }),
+    saveInstruments: (tradingDay, value, market) => request({ type: 'instruments.save', market, tradingDay, value, now: systemNow() }),
+    loadInstruments: (tradingDay, market) => request({ type: 'instruments.load', market, tradingDay }),
     saveCorporateActions: (actions) => request({ type: 'actions.save', actions: [...actions] }),
     loadCorporateActions: (instrument) => request({ type: 'actions.load', instrument }),
     dailyClosesOn: (day, start) => request({ type: 'daily.closes-on', day, start }),
@@ -434,8 +434,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     setMarketMeta: (key, value) => request({ type: 'market.meta.set', key, value }),
     minuteCoverage: (instrument, from, to) => request({ type: 'minute.coverage', instrument, from, to }),
     importCorporateActions: (actions) => request({ type: 'history.actions', actions: [...actions] }),
-    saveSnapshots: (tradingDay, value) => request({ type: 'snapshots.save', tradingDay, value, now: systemNow() }),
-    loadSnapshots: (tradingDay) => request({ type: 'snapshots.load', tradingDay }),
+    saveSnapshots: (tradingDay, value, market) => request({ type: 'snapshots.save', market, tradingDay, value, now: systemNow() }),
+    loadSnapshots: (tradingDay, market) => request({ type: 'snapshots.load', market, tradingDay }),
     readBars: async (query, readOptions) => {
       const { bars, truncated, cancelled } = await readerRequest(query, readOptions?.signal);
       return { bars, truncated, cancelled };

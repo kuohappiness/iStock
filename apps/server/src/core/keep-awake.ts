@@ -10,7 +10,8 @@ import type { Timers } from './scheduler.ts';
 export interface KeepAwakeHold { release(): void; onExit(listener: () => void): void }
 
 export interface KeepAwakeOptions {
-  venue: Venue;
+  /** 在跑的每個市場（一份市場規則一個代碼）：任何一個該醒著就醒著。 */
+  venues: readonly Venue[];
   calendar: TradingCalendar;
   /** 行情時鐘（模擬行情時是模擬的時間）。 */
   now: () => Micros;
@@ -35,10 +36,11 @@ export function createKeepAwake(options: KeepAwakeOptions): KeepAwake {
   let timer: unknown;
   let stopped = false;
 
-  const wanted = () => {
+  const wanted = () => options.venues.some(wantedBy);
+  const wantedBy = (venue: Venue) => {
     const now = options.now();
-    const days = options.calendar.days(options.venue);
-    const today = localParts(now, options.venue).day;
+    const days = options.calendar.days(venue);
+    const today = localParts(now, venue).day;
     // 夜盤屬於下一個交易日，過了午夜還在開的可能是昨天的：前後都看。
     return [addDays(today, -1), today, days.next(today)].some((day) => days.isOpen(day)
       && days.sessions(day).some((s) => now >= s.start - BEFORE_OPEN && now < s.end + AFTER_CLOSE));
