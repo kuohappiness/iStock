@@ -371,6 +371,72 @@ test('DL-6-2 拖離也能並排：放到五檔那一塊的下緣；按 × 關掉
   await setEditing(false);
 });
 
+test('接著時搬 K 線、關掉落點那一塊、鎖定版面：今日走勢不會多一份、不會不見', async () => {
+  await snapTo();
+  await drawn();
+  // K 線搬到自選股那一塊的上緣（換一組）
+  const list = (await page.locator('[data-panel="watchlist"]').boundingBox())!;
+  await drag((await tabLocator(page, 'K 線圖').boundingBox())!, { x: list.x + list.width / 2, y: list.y + 6 });
+  await page.waitForTimeout(300);
+  assert.ok((await kline().boundingBox())!.x < 5, 'K 線真的搬到左邊');
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 }, '跟著 K 線搬，沒有多一份');
+  // 疊進自選股那一組，再從那一組拉出來（dockview 是先從舊的一組拿掉、再放進新的一組）
+  const middle = async (sel: string, y = 0.5) => { const r = (await page.locator(sel).first().boundingBox())!; return { x: r.x + r.width / 2, y: r.y + r.height * y }; };
+  await drag((await tabLocator(page, 'K 線圖').boundingBox())!, await middle('[data-panel="watchlist"]'));
+  assert.equal(await page.locator('[data-panel="watchlist"]').isVisible(), false, 'K 線疊在自選股上面');
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 }, '疊進別的一組');
+  await drag((await tabLocator(page, 'K 線圖').boundingBox())!, await middle('[data-panel="kline"]', 0.97));
+  assert.ok(await page.locator('[data-panel="watchlist"]').isVisible(), '又分成兩塊');
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 }, '從別的一組拉出來');
+  await reload();
+  assert.deepEqual([await slot().isVisible(), await page.locator('[data-panel="intraday"]').count()], [true, 1]);
+  await setEditing(true);
+  await page.getByRole('button', { name: '預設版面' }).click();
+  await afterLayout(page);
+  await setEditing(false);
+
+  // 拖離到一半，用鍵盤關掉落點那一塊
+  await addDesktopPanel(page, 'alerts');
+  await snapTo();
+  await drawn();
+  const hold = async (sel: string) => {
+    const [g, to] = [(await grip().boundingBox())!, await boxOf(sel)];
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+    assert.ok(await mark().isVisible(), '亮出落點');
+  };
+  await hold('[data-panel="alerts"]');
+  await tabLocator(page, '全部提醒').focus();
+  await page.keyboard.press('Delete');
+  await page.locator('[data-panel="alerts"]').waitFor({ state: 'detached' });
+  assert.equal(await mark().isVisible(), false, '那一塊沒了，落點收掉');
+  await page.mouse.up();
+  await afterLayout(page);
+  assert.deepEqual([await slot().isVisible(), await stored()], [true, { snapped: 1, loose: 0 }], '還接著');
+
+  // 拖離到一半鎖定再打開：那一次拖拉作廢
+  await hold('[data-panel="book"]');
+  for (const on of ['false', 'true']) {
+    await lock().focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((v) => document.querySelector('.layout-lock')?.getAttribute('aria-pressed') === v, on);
+    assert.equal(await mark().isVisible(), false, '鎖定就收掉落點');
+  }
+  await page.mouse.up();
+  await afterLayout(page);
+  assert.deepEqual([await slot().isVisible(), await stored()], [true, { snapped: 1, loose: 0 }]);
+  // 拖離到一半用鍵盤按 ×：落點一起收掉
+  await hold('[data-panel="book"]');
+  await page.locator('.dock-snap-close').focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual([await mark().isVisible(), await page.locator('.kl-docked').count()], [false, 0]);
+  await page.mouse.up();
+  await page.getByRole('button', { name: '預設版面' }).click();
+  await afterLayout(page);
+  await setEditing(false);
+});
+
 test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到左下那組；自選股換橫式各記各的', async () => {
   await addDesktopPanel(page, 'kline');
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-chart').length === 2);
@@ -389,6 +455,26 @@ test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到�
   assert.deepEqual(await stored(), { snapped: 1, loose: 1 });
   await setEditing(false);
   await closeTab(page, '今日走勢');
+  // 游標在第二張：第一張同步的十字線也接著畫過今天那一塊
+  const other = (await kline(1).locator('.kl-chart').boundingBox())!;
+  const line = page.locator('.kl-docked .kl-today-cross');
+  const outside = () => page.mouse.move(other.x + other.width / 3, 5);
+  // 先進出一次：剛才拖標籤時圖上留著的十字線收掉，後面看到的才是這次畫的
+  await page.mouse.move(other.x + other.width * 0.2, other.y + 150);
+  await outside();
+  await line.waitFor({ state: 'hidden' });
+  const pane = await boxOf('.kl-docked .kl-chart tr td:nth-child(2)');
+  const lineY: number[] = [];
+  for (const part of [0.2, 0.3, 0.4, 0.5]) {
+    await page.mouse.move(other.x + other.width * part, other.y + 150);
+    await line.waitFor();
+    await afterLayout(page);
+    lineY.push((await line.boundingBox())!.y);
+  }
+  assert.ok(lineY.every((y) => y > pane.y && y < pane.y + pane.height), `在 K 線那一格的高度裡（${lineY}）`);
+  assert.ok(new Set(lineY).size > 1, `橫線在那一根的收盤，換一根就跟著動（${lineY}）`);
+  await outside();
+  await line.waitFor({ state: 'hidden' });
   // 接著的那張固定看別檔：今日走勢看 K 線那一檔，不跟自選股換
   await kline().locator('.kl-name').click();
   const input = kline().locator('.kl-pick:not([hidden]) .kl-pick-input');
@@ -403,6 +489,23 @@ test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到�
   await page.waitForTimeout(500);
   await drawn();
   await sameHeight('固定看 A002');
+  // 第二張變成第一張跟著自選股的：已經接著一張了，也不收第二個
+  await addDesktopPanel(page, 'intraday');
+  await setEditing(true);
+  assert.equal(await lights('今日走勢', 1), false, '一個版面只接一張');
+  await setEditing(false);
+  await closeTab(page, '今日走勢');
+  // 存檔裡兩張都記著接著（不該有的樣子）：只接第一張，另一張的記號拿掉
+  await page.evaluate((k) => {
+    const saved = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
+    for (const p of Object.values(saved.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
+    localStorage.setItem(k, JSON.stringify(saved));
+  }, STORE);
+  assert.equal((await stored()).snapped, 2);
+  await reload();
+  await afterLayout(page);
+  assert.equal(await page.locator('.kl-docked').count(), 1);
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 });
   // 關掉第一張 K 線
   await setEditing(true);
   await page.locator('.dv-tab', { hasText: 'K 線圖' }).first().locator('.dv-default-tab-action').click();
@@ -425,40 +528,3 @@ test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到�
 });
 
 test('畫面上沒有錯誤', () => { assert.deepEqual(errors, []); });
-  // 游標在第二張：第一張同步的十字線也接著畫過今天那一塊
-  const other = (await kline(1).locator('.kl-chart').boundingBox())!;
-  const line = page.locator('.kl-docked .kl-today-cross');
-  const outside = () => page.mouse.move(other.x + other.width / 3, 5);
-  // 先進出一次：剛才拖標籤時圖上留著的十字線收掉，後面看到的才是這次畫的
-  await page.mouse.move(other.x + other.width * 0.2, other.y + 150);
-  await outside();
-  await line.waitFor({ state: 'hidden' });
-  const pane = await boxOf('.kl-docked .kl-chart tr td:nth-child(2)');
-  const lineY: number[] = [];
-  for (const part of [0.2, 0.3, 0.4, 0.5]) {
-    await page.mouse.move(other.x + other.width * part, other.y + 150);
-    await line.waitFor();
-    await afterLayout(page);
-    lineY.push((await line.boundingBox())!.y);
-  }
-  assert.ok(lineY.every((y) => y > pane.y && y < pane.y + pane.height), `在 K 線那一格的高度裡（${lineY}）`);
-  assert.ok(new Set(lineY).size > 1, `橫線在那一根的收盤，換一根就跟著動（${lineY}）`);
-  await outside();
-  await line.waitFor({ state: 'hidden' });
-  // 第二張變成第一張跟著自選股的：已經接著一張了，也不收第二個
-  await addDesktopPanel(page, 'intraday');
-  await setEditing(true);
-  assert.equal(await lights('今日走勢', 1), false, '一個版面只接一張');
-  await setEditing(false);
-  await closeTab(page, '今日走勢');
-  // 存檔裡兩張都記著接著（不該有的樣子）：只接第一張，另一張的記號拿掉
-  await page.evaluate((k) => {
-    const saved = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
-    for (const p of Object.values(saved.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
-    localStorage.setItem(k, JSON.stringify(saved));
-  }, STORE);
-  assert.equal((await stored()).snapped, 2);
-  await reload();
-  await afterLayout(page);
-  assert.equal(await page.locator('.kl-docked').count(), 1);
-  assert.deepEqual(await stored(), { snapped: 1, loose: 0 });

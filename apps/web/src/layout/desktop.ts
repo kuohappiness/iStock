@@ -471,7 +471,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       panel?.api.setActive();
       return !!panel;
     },
-    setEditing: (on) => { editing = on; applyLock(); },
+    setEditing: (on) => { editing = on; if (!on) snap.cancel(); applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
     reset: () => { other = {}; defaults(); save(); },

@@ -33,6 +33,8 @@ export interface SnapDeps {
 export interface Snap {
   /** 一張 K 線交出它讓得出來的那一塊（PanelContext.today）；存的版面裡接著的，這時接回去。 */
   offer(hostId: string, slot: TodaySlot<HTMLElement>): () => void;
+  /** 拖到一半的作廢、落點收掉（鎖定版面時）。 */
+  cancel(): void;
   dispose(): void;
 }
 
@@ -97,6 +99,7 @@ export function createSnap(deps: SnapDeps): Snap {
   const detach = (hostId: string) => {
     const guest = guests.get(hostId);
     if (!guest) return;
+    stopDrag();
     guests.delete(hostId);
     guest.panel.dispose();
     guest.menu.dispose();
@@ -109,12 +112,12 @@ export function createSnap(deps: SnapDeps): Snap {
   };
 
   // ── 拖上去：dockview 拖標籤時，游標在落點裡就換成自己的落點 ─────────────
-  /** 接得上的那一張：第一張跟著連動群組的（都固定看一檔時是第一張）；它已經接著就沒有。 */
+  /** 接得上的那一張：第一張跟著連動群組的（都固定看一檔時是第一張）；一個版面只接一張，哪一張接著了就沒有。 */
   const target = (): { host: IDockviewPanel; slot: TodaySlot<HTMLElement>; zone: TodayZone } | undefined => {
+    if (guests.size) return undefined;
     const hosts = api.panels.filter((p) => slots.has(p.id));
     const host = hosts.find((p) => fixedOf(p) === undefined) ?? hosts[0];
-    if (!host || guests.has(host.id)) return undefined;
-    if (guests.size) return undefined;
+    if (!host) return undefined;
     const slot = slots.get(host.id)!;
     const zone = slot.zone();
     return zone && { host, slot, zone };
@@ -196,11 +199,14 @@ export function createSnap(deps: SnapDeps): Snap {
       deps.place(host, to.group, to.direction);
       deps.changed();
     };
+    // 拖到一半，指著的那一塊被關掉（鍵盤）：落點跟著收掉，放開時還接著
+    const offGroup = api.onDidRemoveGroup((group) => { if (drop?.group === group) { drop = undefined; show(undefined); } });
     const cancel = (e: PointerEvent) => { if (e.pointerId === start.pointerId) stopDrag(); };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); stopDrag(); } };
     stopDrag = () => {
       stopDrag = () => {};
       show(undefined);
+      offGroup.dispose();
       grip.removeEventListener('pointermove', move);
       grip.removeEventListener('pointerup', end);
       grip.removeEventListener('pointercancel', cancel);
@@ -224,11 +230,11 @@ export function createSnap(deps: SnapDeps): Snap {
       }
       return () => {
         if (slots.get(hostId) !== slot) return;
-        stopDrag();
         detach(hostId);
         slots.delete(hostId);
       };
     },
+    cancel() { stopTab(); stopDrag(); },
     dispose() {
       stopTab();
       stopDrag();
