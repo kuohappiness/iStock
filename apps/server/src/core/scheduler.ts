@@ -4,7 +4,7 @@
 //   只算 14:00 以前送出的，收盤後不算：使用者 2026-12-08 選，docs/tasks/minute-kbars.md 3.1）、每日流量（💡 來源回報的每日上限的兩成）。
 //   短時間窗不夠的排隊等；一天的次數或流量不夠的不送（回 budget），由呼叫的人改到之後（例如盤後）。
 // - 同樣的請求（key 相同）還在等或在送的，合併成一個。
-// - 盤中補 K 棒：每檔每天最多 💡 1 次（intradayBackfill）。
+// - 盤中補 K 棒：每檔每天最多 💡 10 次（intradayBackfill；斷線一次用兩次，docs/tasks/gap-backfill.md 3.1），算在 K 線歷史一天的次數裡。
 // - 收到「超過限制」，或該有資料卻回空的結果：當天停掉向這個來源的所有查詢（即時訂閱照舊），停掉的狀態存進 userdata.sqlite
 //   （D-005：清掉行情也不會不見），重開也照樣停著，隔一個交易日才恢復。
 // - 帳在送出之前先存進 userdata.sqlite（ledger）：伺服器重開、被強制結束之後照樣算，服務一直重啟也不會多查。
@@ -46,7 +46,7 @@ export interface SchedulerLimits {
 }
 
 export const DEFAULT_LIMITS: SchedulerLimits = {
-  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 1,
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 10,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
 };
 
@@ -127,6 +127,8 @@ export interface Scheduler {
   status(): SchedulerStatus;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
+  /** 今天盤中的 K 線歷史用掉不到一半：可有可無的查詢才送。 */
+  readonly historySpare: boolean;
   /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
   readonly lastSnapshotSlot: Micros | undefined;
   /** 記下這一個時段刷新過了（存進帳）。 */
@@ -401,6 +403,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },
+    get historySpare() { return ledger.history < limits.historyPerDay / 2; },
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     async markSnapshotSlot(slot) {
       ledger.snapshotSlot = slot;

@@ -4,7 +4,9 @@
 // - 交易日、時段、休市日都照市場規則（calendar.days，docs/plans/core-formats.md 4.1），不認得任何一個市場；下面寫的時刻是台股的。
 // - 換日：行情時鐘過了換日的時刻（台股 08:00）、而且是交易日（或表上不知道的日子）才換；換世代、清掉前一天的即時狀態、載入新的商品資料。
 //   換日和開盤是同一刻的市場（期貨 15:00）：收到新的一天的第一筆就馬上換，不等下一次 tick；K 棒當場收，快照與提醒要等參考價，先記著、換好再補。
-// - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
+// - 回補（docs/tasks/gap-backfill.md）：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天的次數有上限（scheduler.ts 的
+//   intradayBackfillPerInstrument）；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。斷線、睡醒之後重新接上、真的收到新的資料時
+//   先補一次（不等交接分鐘結束），交接分鐘結束後整段再補一次。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：開盤 💡 10 分鐘（台股 09:10）還沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
 // - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著（股票的）成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
@@ -56,8 +58,9 @@ const NO_DATA_AFTER = 10 * MICROS_PER_MINUTE;
 const HELD_LIMIT = 200_000;
 /** 成交的時間比行情時鐘早到多久以內算是電腦的時鐘慢了一點；再多就是來源的時間壞了。 */
 const CLOCK_BEHIND = MICROS_PER_MINUTE;
-/** 回補失敗之後隔多久再試（系統時鐘，微秒）。 */
+/** 💡 回補失敗、或來源的歷史 K 還沒更新到那裡時，隔多久再試（系統時鐘，微秒）；同一檔連續沒補齊就每次加倍，一檔補不回來時不會很快用完一天的次數。 */
 const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
+const BACKFILL_RETRY_MAX_MICROS = 16 * BACKFILL_RETRY_MICROS;
 /** 收盤後同一檔最多真的查幾次歷史 K（查到了卻還沒補齊、或查詢失敗都算一次）；之後留給 30 天的回補（backlog）。 */
 const AFTER_CLOSE_TRIES = 2;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
@@ -230,9 +233,9 @@ export function createCore(options: CoreOptions): Core {
   let rolling: Promise<void> | undefined;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
-  /** 正在回補、等下一次再試、今天盤中已經不能補的。 */
+  /** 正在回補、等下一次再試（連續幾次沒補齊；補齊了、重新接上就重來）、今天盤中已經不能補的。 */
   const backfilling = new Set<InstrumentId>();
-  const retryAt = new Map<InstrumentId, Micros>();
+  const retries = new Map<InstrumentId, { at: Micros; times: number }>();
   const noIntraday = new Set<InstrumentId>();
   /** 日 K：收盤後那一份拿到了的交易日、還沒寫進去的那幾檔、正在寫的那一輪、連續幾輪一根都沒寫進去。 */
   let closingDay: TradingDay | undefined;
@@ -440,7 +443,11 @@ export function createCore(options: CoreOptions): Core {
   function setSource(data: SourceStatus) {
     const previous = sourceState;
     sourceState = data.state;
-    if (data.state === 'connected' && previous !== 'connected') connectedSince = data.ts;
+    if (data.state === 'connected' && previous !== 'connected') {
+      connectedSince = data.ts;
+      // 接回來了：之前失敗的多半是因為斷線，不用再等。
+      retries.clear();
+    }
     // 進出「連著」：行情停了的偵測，基準重來（斷線那段本來就收不到）。
     if ((previous === 'connected') !== (data.state === 'connected')) stale.rebase();
     bus.publish(data);
@@ -807,7 +814,7 @@ export function createCore(options: CoreOptions): Core {
     for (const instrument of activeTrades()) bars.liveStarted(instrument, !startsAtOpen(day) ? now : liveAt(instrument, open) ? open : Math.max(now, open + 1));
     missed.clear();
     backfilling.clear();
-    retryAt.clear();
+    retries.clear();
     noIntraday.clear();
     subscriptions.newDay();
     closingDay = undefined;
@@ -870,52 +877,79 @@ export function createCore(options: CoreOptions): Core {
     return false;
   };
 
+  /**
+   * 重新接上（來源重連、睡醒）之後真的收到新的資料了：這時先補才問得到（睡醒時網路常常還沒通，問了只會白白用掉次數）。
+   * 看資料自己的時間：睡著前送到一半的不算。
+   */
+  const flowingAgain = () => sourceState === 'connected' && lastLiveTs !== undefined && lastLiveTs >= connectedSince;
+
   const backfill = (now: Micros) => {
     if (!scheduler || scheduler.halted || tradingDay === undefined) return;
-    const day = tradingDay;
-    const afterClose = now >= lastSession(day).lateEnd + grace;
+    const afterClose = now >= lastSession(tradingDay).lateEnd + grace;
     for (const range of bars.readyBackfills(now)) {
-      const instrument = range.instrument;
-      if (backfilling.has(instrument) || (retryAt.get(instrument) ?? -Infinity) > systemNow()) continue;
-      // 盤中只補正在看的那一檔，每檔每天最多 1 次；其餘的收盤後補，每檔最多查 AFTER_CLOSE_TRIES 次。
-      if (!afterClose && (!isViewing(instrument) || noIntraday.has(instrument))) continue;
-      if (afterClose && (afterCloseTries.get(instrument) ?? 0) >= AFTER_CLOSE_TRIES) continue;
-      backfilling.add(instrument);
-      const snapshot = snapshots.get(instrument);
-      void scheduler.request<Bar[]>({
-        kind: 'history.bar', key: `history.bar|${instrument}|${day}`, estimateBytes: HISTORY_BYTES,
-        ...(afterClose ? {} : { intradayBackfill: instrument }),
-        // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
-        expectData: !!snapshot && traded(snapshot),
-        isEmpty: (value) => value.length === 0,
-        // 夜盤是前一個交易日開的：從那一天的日期查起；過了午夜才收的查到隔天。
-        run: () => adapter.historyBars({ instrument, interval: '1m', start: market.sessions(day)[0]!.opensOn, end: lastSession(day).endsOn }),
-      }).then((outcome) => {
-        if (bars.tradingDay !== day) return;
-        // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
-        if (afterClose && (outcome.ok || outcome.reason === 'failed')) {
-          const tries = (afterCloseTries.get(instrument) ?? 0) + 1;
-          afterCloseTries.set(instrument, tries);
-          if (tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { instrument, tries });
-        }
-        if (outcome.ok) {
-          const replaced = bars.applyHistory(range, outcome.value);
-          log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose, complete: !bars.pending(instrument) });
-          // 還沒補齊（來源的歷史 K 還沒更新到那裡）：隔一段時間再查。
-          if (bars.pending(instrument)) retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
-        } else if (outcome.reason === 'backfillUsed') {
-          noIntraday.add(instrument);
-        } else if (afterClose && outcome.reason === 'budget') {
-          // 收盤後今天的次數或流量用完了：今天不會再有（隔一個交易日帳才歸零），不再試，只記一行。缺口留著。
-          afterCloseTries.set(instrument, AFTER_CLOSE_TRIES);
-          log?.warn('core.backfill-gave-up', { instrument, reason: outcome.reason, code: outcome.code });
-        } else {
-          if (outcome.reason === 'budget') noIntraday.add(instrument);
-          retryAt.set(instrument, systemNow() + BACKFILL_RETRY_MICROS);
-          log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
-        }
-      }).finally(() => backfilling.delete(instrument));
+      if (mayBackfill(range.instrument, afterClose)) requestBackfill(range, { afterClose, early: false });
     }
+    // 先補的那一次可有可無（等交接分鐘結束一樣補得到）：一天的次數用掉一半之後就不先補，留給要補完的。
+    if (afterClose || !flowingAgain() || !scheduler.historySpare) return;
+    for (const instrument of new Set([...viewing.values()].flatMap((set) => [...set]))) {
+      const range = mayBackfill(instrument, afterClose) ? bars.takeEarly(instrument) : undefined;
+      if (range) requestBackfill(range, { afterClose, early: true });
+    }
+  };
+
+  /** 現在能不能查這一檔：沒在查、不在等著再試；盤中只補正在看的、今天還有次數的；收盤後每檔最多查 AFTER_CLOSE_TRIES 次。 */
+  const mayBackfill = (instrument: InstrumentId, afterClose: boolean) => {
+    if (backfilling.has(instrument) || (retries.get(instrument)?.at ?? -Infinity) > systemNow()) return false;
+    if (!afterClose) return isViewing(instrument) && !noIntraday.has(instrument);
+    return (afterCloseTries.get(instrument) ?? 0) < AFTER_CLOSE_TRIES;
+  };
+
+  /** early：重新接上就先補的那一次。補到哪裡不當成補好（整段之後照樣再補一次），回空也不當成來源出問題。 */
+  const requestBackfill = (range: GapRange, { afterClose, early }: { afterClose: boolean; early: boolean }) => {
+    const { instrument } = range;
+    const day = range.tradingDay;
+    backfilling.add(instrument);
+    const retryLater = () => {
+      const times = retries.get(instrument)?.times ?? 0;
+      retries.set(instrument, { at: systemNow() + Math.min(BACKFILL_RETRY_MICROS * 2 ** times, BACKFILL_RETRY_MAX_MICROS), times: times + 1 });
+    };
+    const snapshot = snapshots.get(instrument);
+    void scheduler!.request<Bar[]>({
+      kind: 'history.bar', key: `history.bar|${instrument}|${day}`, estimateBytes: HISTORY_BYTES,
+      ...(afterClose ? {} : { intradayBackfill: instrument }),
+      // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
+      expectData: !early && !!snapshot && traded(snapshot),
+      isEmpty: (value) => value.length === 0,
+      // 夜盤是前一個交易日開的：從那一天的日期查起；過了午夜才收的查到隔天。
+      run: () => adapter.historyBars({ instrument, interval: '1m', start: market.sessions(day)[0]!.opensOn, end: lastSession(day).endsOn }),
+    }).then((outcome) => {
+      if (bars.tradingDay !== day) return;
+      // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
+      if (afterClose && (outcome.ok || outcome.reason === 'failed')) {
+        const tries = (afterCloseTries.get(instrument) ?? 0) + 1;
+        afterCloseTries.set(instrument, tries);
+        if (tries >= AFTER_CLOSE_TRIES && (!outcome.ok || bars.pending(instrument))) log?.warn('core.backfill-gave-up', { instrument, tries });
+      }
+      if (outcome.ok) {
+        const replaced = bars.applyHistory(range, outcome.value);
+        log?.info('core.backfilled', { minutes: replaced, intraday: !afterClose, early, complete: !early && !bars.pending(instrument) });
+        // 還沒補齊（來源的歷史 K 還沒更新到那裡）：隔一段時間再查。先補的那一次本來就還有一次。
+        if (!early) {
+          if (bars.pending(instrument)) retryLater(); else retries.delete(instrument);
+        }
+      } else if (outcome.reason === 'backfillUsed') {
+        noIntraday.add(instrument);
+        log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, intraday: true });
+      } else if (afterClose && outcome.reason === 'budget') {
+        // 收盤後今天的次數或流量用完了：今天不會再有（隔一個交易日帳才歸零），不再試，只記一行。缺口留著。
+        afterCloseTries.set(instrument, AFTER_CLOSE_TRIES);
+        log?.warn('core.backfill-gave-up', { instrument, reason: outcome.reason, code: outcome.code });
+      } else {
+        if (outcome.reason === 'budget') noIntraday.add(instrument);
+        retryLater();
+        log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
+      }
+    }).finally(() => backfilling.delete(instrument));
   };
 
   /** 收盤後那一份裡這一檔的日 K：當天沒有成交（或開高低收缺一樣）的不寫。 */

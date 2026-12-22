@@ -343,6 +343,32 @@ test('3-4 停掉時保留最早缺資料的那一分鐘：還在等第一筆就�
   assert.deepEqual(d.gaps, [{ from: t('09:31:00'), to: t('13:29:00') }]);
 });
 
+test('3-4 重新開始收之後才送到的舊成交（睡著前送到一半、重連時重播的）不算接上：缺口記到開始收之後的第一筆', () => {
+  const { s, gaps } = synthWithGaps();
+  s.liveStarted(ID, t('08:55:00'));
+  s.trade(trade('09:58:10', 10000, 1000));
+  s.trade(trade('10:00:10', 10000, 1000));
+  s.liveStopped(ID, t('10:00:30'));
+  s.liveStarted(ID, t('10:20:20'));
+  s.trade(trade('10:00:29', 10050, 500));
+  // 09:59 那一分鐘的也晚到：缺口從那裡算，那一根標成不完整
+  s.trade(trade('09:59:50', 9990, 200));
+  assert.deepEqual(gaps, [], '還在等開始收之後的第一筆');
+  s.trade(trade('10:20:25', 10100, 300));
+  assert.deepEqual(gaps, [{ from: t('09:59:00'), to: t('10:20:00') }]);
+  const incomplete = s.bars(ID).filter((b) => b.incomplete).map((b) => b.start);
+  assert.deepEqual(incomplete, [t('09:59:00'), t('10:00:00'), t('10:20:00')]);
+  // 收盤前都沒有新的成交：收盤時從那裡記到最後一根
+  const b = synthWithGaps();
+  b.s.liveStarted(ID, t('08:55:00'));
+  b.s.trade(trade('10:00:10', 10000, 1000));
+  b.s.liveStopped(ID, t('10:00:30'));
+  b.s.liveStarted(ID, t('10:20:20'));
+  b.s.trade(trade('10:00:29', 10050, 500));
+  b.s.tick(t('14:00:02'));
+  assert.deepEqual(b.gaps, [{ from: t('10:00:00'), to: t('13:29:00') }]);
+});
+
 test('3-4 「訂到了」回來之前、停掉之後才收到的成交不合成：訂到之後照常交接，停掉之後的那一段記成缺口', () => {
   const { s, gaps } = synthWithGaps();
   // 來源一收到訂閱就推，「訂到了」晚一點才回來：回來之前的那一筆不合成。
@@ -401,6 +427,9 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
 
     const { s, gaps } = synthWithGaps();
     if (lastStart !== undefined && lastStart >= open) s.resumeAfter(ID, lastStart);
+    // 三分之一：停的前幾秒那幾筆還在路上，重新開始收之後才送到（電腦睡著、來源重播）。
+    const inFlight: Trade[] = [];
+    const delayed = r(3) === 0 ? (1 + r(90)) * SEC : 0;
     // 成交任何時候都可能送進來：「訂到了」的回應回來之前來源就在推、停了之後還在推的也有（只有重開之前的伺服器沒在跑、收不到）。
     let next = 0;
     const deliverUntil = (until: number) => {
@@ -409,9 +438,16 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
       }
     };
     for (const e of events) {
+      if (delayed && e.kind === 'stop' && events.some((later) => later.kind === 'start' && later.at > e.at)) {
+        deliverUntil(e.at - delayed);
+        for (; next < truth.length && truth[next]!.ts < e.at; next++) if (restart === undefined || truth[next]!.ts >= restart) inFlight.push(truth[next]!);
+      }
       deliverUntil(e.at);
       s.tick(e.at);
-      if (e.kind === 'start') s.liveStarted(ID, e.at); else s.liveStopped(ID, e.at);
+      if (e.kind === 'start') {
+        s.liveStarted(ID, e.at);
+        for (const x of inFlight.splice(0)) s.trade(x);
+      } else s.liveStopped(ID, e.at);
     }
     deliverUntil(t('14:10:00'));
     s.tick(t('14:10:00'));
@@ -621,10 +657,10 @@ test('8-5 電腦睡著（兩次 tick 隔太久）：和斷線一樣，睡著那�
   await h.core.tick();
   await h.advance(at('10:08:00'), 2_000_000);
   await h.settle();
-  // 醒來後第一筆成交所在的那一分鐘之前都記成缺口（從睡著時形成中的那一根算）。模擬行情醒來後還會把睡著那段的成交補推
-  // （真的永豐不會），所以缺口的尾巴停在補推的第一筆；沒有睡著偵測時一個缺口都沒有。
+  // 醒來後第一筆成交所在的那一分鐘之前都記成缺口（從睡著時形成中的那一根算）；沒有睡著偵測時一個缺口都沒有。
+  // 模擬行情醒來後還會把睡著那段的成交補推（真的永豐不會）：那是醒來之前的，不算接上。
   const gaps = await h.storage.openGaps();
-  assert.deepEqual(gaps.map((g) => [g.instrument, g.from, g.reason]), [[id, at('09:59:00'), 'handoff']]);
+  assert.deepEqual(gaps.map((g) => [g.instrument, g.from, g.to, g.reason]), [[id, at('09:59:00'), at('10:05:00'), 'handoff']]);
   await h.stop();
 });
 

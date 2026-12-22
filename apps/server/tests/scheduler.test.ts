@@ -175,8 +175,8 @@ test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態�
   }
 });
 
-test('3-8 盤中同一檔第二次回補被擋下', async () => {
-  const s = setup({}, {});
+test('3-8 盤中同一檔的回補超過一天的次數就擋下（這裡設成 1 次）', async () => {
+  const s = setup({}, { intradayBackfillPerInstrument: 1 });
   await s.scheduler.start();
   const id = s.adapter.market.instruments[2]!.id;
   const first = s.history(id, { intradayBackfill: id, key: 'a' });
@@ -188,14 +188,29 @@ test('3-8 盤中同一檔第二次回補被擋下', async () => {
   assert.equal(s.results.length, 1);
 });
 
+test('盤中的 K 線歷史用掉一半之後，不再說有多的（可有可無的查詢就不送）', async () => {
+  const s = setup({}, { historyPerDay: 6 });
+  await s.scheduler.start();
+  const ids = s.adapter.market.instruments.map((i) => i.id);
+  const spare = [s.scheduler.historySpare];
+  for (const id of ids.slice(0, 3)) {
+    const sent = s.history(id);
+    await s.run(2);
+    assert.equal((await sent).ok, true);
+    spare.push(s.scheduler.historySpare);
+  }
+  assert.deepEqual(spare, [true, true, true, false], '用掉 0、1、2、3 次');
+  s.scheduler.stop();
+});
+
 test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流量接著算，不會多查', async (t) => {
   const dir = tempDir(t);
   const ledgerOf = (st: Storage): LedgerStore => ({ load: () => st.loadLedger('sim'), save: (l) => st.saveLedger(l) });
   let storage = await openTestStorage({ dir });
-  const first = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  const first = setup({}, { historyPerDay: 3, intradayBackfillPerInstrument: 1 }, memoryHalts(), { ledger: ledgerOf(storage) });
   await first.scheduler.start();
   const ids = first.adapter.market.instruments.map((i) => i.id);
-  // 第一檔是盤中補 K 棒（每檔每天 1 次）。
+  // 第一檔是盤中補 K 棒（這裡設成每檔每天 1 次）。
   const sent = [first.history(ids[0]!, { intradayBackfill: ids[0]! }), first.history(ids[1]!)];
   await first.run(5);
   assert.deepEqual((await Promise.all(sent)).map((o) => o.ok), [true, true]);
@@ -208,7 +223,7 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
 
   // 重開：模擬行情的計數從 0 開始（就像來源那邊還沒更新），排程器照自己存的帳算。
   storage = await openTestStorage({ dir });
-  const again = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  const again = setup({}, { historyPerDay: 3, intradayBackfillPerInstrument: 1 }, memoryHalts(), { ledger: ledgerOf(storage) });
   await again.scheduler.start();
   assert.deepEqual(
     { history: again.scheduler.status().historyToday, sent: again.scheduler.status().sentToday, bytes: again.scheduler.status().ledgerBytes },

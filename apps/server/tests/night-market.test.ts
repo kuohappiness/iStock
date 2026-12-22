@@ -415,7 +415,8 @@ test('跨午夜：同一個交易日的 K 棒接著合；凌晨重開從停的�
   const gap = again.core.bars.pending(ID)!;
   assert.deepEqual([hm(gap.from), hm(gap.to)], ['12-02T00:01', '12-02T03:00'], '從資料庫裡最後一根的下一分鐘');
   await again.walk('2026-12-02T03:01:10');
-  assert.deepEqual(again.history.map((r) => [r.start, r.end]), [['2026-12-01', '2026-12-02']]);
+  // 重開之後先補一次、那一分鐘結束再補完（docs/tasks/gap-backfill.md 3.1）：查的日期都一樣
+  assert.deepEqual([...new Set(again.history.map((r) => `${r.start}～${r.end}`))], ['2026-12-01～2026-12-02']);
 });
 
 test('前一晚就停了、凌晨才重開：水位是前一個日曆日的，照樣接得上', async (t) => {
