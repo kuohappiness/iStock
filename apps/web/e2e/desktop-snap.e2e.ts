@@ -445,3 +445,20 @@ test('畫面上沒有錯誤', () => { assert.deepEqual(errors, []); });
   assert.ok(new Set(lineY).size > 1, `橫線在那一根的收盤，換一根就跟著動（${lineY}）`);
   await outside();
   await line.waitFor({ state: 'hidden' });
+  // 第二張變成第一張跟著自選股的：已經接著一張了，也不收第二個
+  await addDesktopPanel(page, 'intraday');
+  await setEditing(true);
+  assert.equal(await lights('今日走勢', 1), false, '一個版面只接一張');
+  await setEditing(false);
+  await closeTab(page, '今日走勢');
+  // 存檔裡兩張都記著接著（不該有的樣子）：只接第一張，另一張的記號拿掉
+  await page.evaluate((k) => {
+    const saved = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
+    for (const p of Object.values(saved.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
+    localStorage.setItem(k, JSON.stringify(saved));
+  }, STORE);
+  assert.equal((await stored()).snapped, 2);
+  await reload();
+  await afterLayout(page);
+  assert.equal(await page.locator('.kl-docked').count(), 1);
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 });

@@ -62,7 +62,7 @@ export function createSnap(deps: SnapDeps): Snap {
   };
 
   const attach = (host: IDockviewPanel, slot: TodaySlot<HTMLElement>) => {
-    if (guests.has(host.id)) return;
+    if (guests.size) return;
     const frame = document.createElement('div');
     frame.className = 'dock-snap';
     const content = document.createElement('div');
@@ -114,6 +114,7 @@ export function createSnap(deps: SnapDeps): Snap {
     const hosts = api.panels.filter((p) => slots.has(p.id));
     const host = hosts.find((p) => fixedOf(p) === undefined) ?? hosts[0];
     if (!host || guests.has(host.id)) return undefined;
+    if (guests.size) return undefined;
     const slot = slots.get(host.id)!;
     const zone = slot.zone();
     return zone && { host, slot, zone };
@@ -140,7 +141,7 @@ export function createSnap(deps: SnapDeps): Snap {
     if (!t || !panel) return;
     // dockview 先收完自己的拖拉（它的落點在 onWillShowOverlay 擋掉了），再把那一塊換過去
     setTimeout(() => {
-      if (!api.getPanel(panel.id) || !api.getPanel(t.host.id) || guests.has(t.host.id) || !deps.editing()) return;
+      if (!api.getPanel(panel.id) || !api.getPanel(t.host.id) || guests.size || !deps.editing()) return;
       deps.remove(panel);
       t.host.api.updateParameters({ snap: SNAP });
       attach(t.host, t.slot);
@@ -216,7 +217,11 @@ export function createSnap(deps: SnapDeps): Snap {
     offer(hostId, slot) {
       slots.set(hostId, slot);
       const host = api.getPanel(hostId);
-      if (host && snapOf(host) === SNAP) attach(host, slot);
+      if (host && snapOf(host) === SNAP) {
+        attach(host, slot);
+        // 存檔裡不只一張記著接著：只接第一張，別張的記號拿掉（不然關掉它時會多補一份）
+        if (!guests.has(hostId)) host.api.updateParameters({ snap: undefined });
+      }
       return () => {
         if (slots.get(hostId) !== slot) return;
         stopDrag();
