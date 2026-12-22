@@ -13,6 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
+import { windowsTreeProblems } from './ci-scope.mjs';
 import { checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
 import { installState } from './toolchain.mjs';
 
@@ -168,6 +169,11 @@ if (lockfile?.text !== undefined) {
   const state = installState({ root, lockfile: lockfile.text });
   if (state === 'stale') add('pnpm-lock.yaml', 0, '鎖檔和裝好的套件對不上（換了分支、合併或改了鎖檔之後還沒重新安裝），檢查與測試會用舊的套件跑', '跑 pnpm install --frozen-lockfile 重新安裝');
   if (state === 'not-installed') installNote = '；還沒裝套件（跑 pnpm install --frozen-lockfile）';
+}
+
+// 6. Windows 路徑相容性（保留裝置名含空白／上標、禁用字元、結尾空白或句點、檔案／目錄大小寫相撞）：共用 tools/ci-scope.mjs 的規則，純文件 PR 略過 Windows CI 時也擋得住。
+for (const issue of windowsTreeProblems(files.map((file) => file.path))) {
+  add(issue.path, 0, issue.problem, issue.fix);
 }
 
 const where = staged ? '暫存區' : '整個 repo';

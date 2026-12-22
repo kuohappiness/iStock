@@ -1,6 +1,6 @@
 # AI 協作架構
 
-狀態：實作中｜下一步：第 3 批（讓 Gemini 安全接手）在使用者電腦上實測；第一次在 PR 留言 `@codex review` 時，確認它照〈Review guidelines〉用繁體中文、只標 P0／P1；標「待討論」的一題一題談｜等誰：使用者
+狀態：實作中｜下一步：第 3 批（讓 Gemini 安全接手）在使用者電腦上實測；下次在 PR 留言 `@codex review` 有抓到問題時，確認它照〈Review guidelines〉用繁體中文、只標 P0／P1（實驗 2 已於 PR #287 完成）；標「待討論」的一題一題談｜等誰：使用者
 
 來自：使用者 2026-12-17、2026-12-18 的討論（多家 AI 一起開發這個專案）；談定的大原則記在 [D-015](../decisions/D-015.md)。
 
@@ -19,21 +19,21 @@
 ## 1. 一張圖看懂
 
 ```
-使用者 ─────── 只做「只有人能做的事」：按同意、一次性設定、實機測試
+使用者 ─────── 只做「只有人能做的事」：按同意（高風險與重大設定）、一次性設定、實機測試
    │
-   ▼ 同意才合併
-Claude（唯一寫程式的）
+   ▼ 高風險同意才合併（純文件、低風險審過自動合併）
+Claude（平常唯一寫程式的）
    │ 開草稿 PR，PR 說明就是交接單
    ▼
-GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
-   │         ◄──── Gemini：抓規格寫了卻沒做的（只讀、留言）
+GitHub 的 PR ◄──── Codex：高風險本機審；低風險留言審一輪（只讀、留言）
+   │         ◄──── Gemini：規格漏做檢查；高風險審查備援（雲端唯讀，結果由使用者貼回）
    ▼ 合併到 main
 專案總覽網頁、路線圖自動更新
 ```
 
 六條原則：
 
-1. **平常只有一家寫程式**：Claude 寫程式、推 commit；Codex、Gemini 只讀、審查、留言。
+1. **平常只有一家寫程式**：Claude 寫程式、推 commit；Codex 只讀、審查、留言；Gemini 只讀、審查（結果由使用者貼回）。
 2. **全部走 GitHub 的 PR**：交接、叫審、審查意見、合併都在 PR 上，三家都讀得到、都有紀錄。
 3. **寫的和審的不同家**：同一家檢查自己的成果不算獨立審查。
 4. **能用程式擋的，不靠 AI 記得，也不靠人叫**：提交前檢查、CI、範本、開場指令把關。
@@ -46,7 +46,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 |---|---|---|
 | Claude | 規劃、寫程式、整合審查意見、合併；防外流讀稿（[leak-read](../../.claude/skills/leak-read/SKILL.md)） | 已做到（[quality.md〈角色〉](../agents/quality.md#角色)） |
 | Codex | 高風險範圍的獨立審查，現在在使用者的電腦上跑（[quality.md〈用 Codex 審查〉](../agents/quality.md#用-codex-審查)） | 已做到 |
-| Codex | 在 PR 留言叫它審，使用者的電腦關著也能審（第 3 節）：高風險範圍以外的程式 PR 審一輪就自動合併 | 已談定（[D-016](../decisions/D-016.md)）；設定 2026-12-22 打開，第一次實際叫審未做到 |
+| Codex | 在 PR 留言叫它審，使用者的電腦關著也能審（第 3 節）：高風險範圍以外的程式 PR 審一輪就自動合併 | 已談定（[D-016](../decisions/D-016.md)）；2026-12-22 首次在 PR #287 實測叫審成功（0 發現、1 分 44 秒），有意見時是否照繁體中文／只標 P0／P1 仍待下次有發現的 PR 確認 |
 | Gemini | Claude 額度用完時接手寫程式（範圍見第 6 節，使用者 2026-12-18 同意） | 未做到 |
 | Gemini | 分段的大功能寫完規格時，做一次規格漏做檢查；Codex 用完時當高風險審查的第二順位（試行，前 3 個 PR 記成立率） | 已談定（[D-016](../decisions/D-016.md)，依據第 9 節的小實驗）；實際做未做到 |
 | 使用者 | 按同意、一次性設定、實機測試 | 已做到 |
@@ -64,7 +64,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | GitHub 的 PR | 所有改動都開分支、走 PR（`AGENTS.md`〈實作與 Git〉） | 已做到 |
 | 開工就先開草稿 PR | 還沒寫完的工作也看得到，別家不會撞到同一塊；開場指令會列出「推了分支卻沒開 PR」的 | 已做到（規則：[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)；列出沒開 PR 的分支：[`tools/in-flight.mjs`](../../tools/in-flight.mjs)） |
 | 交接單 | PR 說明照 `.github/pull_request_template.md` 寫，欄位見下面；換手時只讀這一張；必填欄位空著，CI 就擋合併 | 範本已做到（[`.github/pull_request_template.md`](../../.github/pull_request_template.md)、[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)）；CI 擋空欄已做到（[`handoff` 檢查](../../.github/workflows/handoff.yml)，草稿查前三欄、可以審時查九欄）；列為合併必過已做到（第 10 節） |
-| 留言叫審 | 在 PR 留言 `@codex review` 或 `/gemini review`，對方審完把意見貼回 PR；Claude 訂閱 PR，意見一到就接著核對、修改 | 審查重點已做到（[`AGENTS.md`〈Review guidelines〉](../../AGENTS.md#review-guidelines)，Codex 在 GitHub 審查時讀這個標題）；打開設定已做到（2026-12-22，Auto review 關閉）；實際叫審未做到：第一次叫審時確認它用繁體中文、只標 P0／P1，沒照做再查 Codex 現在讀哪個標題 |
+| 留言叫審 | 在 PR 留言 `@codex review`，Codex 審完把意見貼回 PR（Claude 訂閱 PR，意見一到就接著核對、修改）；Gemini 照 [D-016](../decisions/D-016.md) 不給公開 repo 留言權，改由雲端唯讀審完後由使用者貼回 | 審查重點已做到（[`AGENTS.md`〈Review guidelines〉](../../AGENTS.md#review-guidelines)，Codex 在 GitHub 審查時讀這個標題）；打開設定與首次叫審已做到（2026-12-22 PR #287，Auto review 關閉、1 分 44 秒完成、0 發現）；有意見時確認它用繁體中文、只標 P0／P1 仍待下次有發現的 PR 驗證 |
 | Claude 的討論串與專案記憶 | Claude 的串之間互相傳話、記住使用者的決定；**只有 Claude 看得到**，所以別家要照做的規則一定要寫進 repo | 已做到 |
 
 交接單的欄位（範本做的時候照這份）：
@@ -102,10 +102,10 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 2. 開分支、開草稿 PR、填交接單 | 見第 3 節 | 已做到（[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)，空欄由 CI 的 `handoff` 檢查擋） |
 | 3. 寫程式與測試 | 照 [code-quality](../../.claude/skills/code-quality/SKILL.md) 與 quality.md | 已做到 |
 | 4. 自己改壞一輪 | 高風險範圍送審前，故意改壞判斷，看測試擋不擋得住（[quality.md〈送審與合併〉](../agents/quality.md#送審與合併)，試行） | 已做到 |
-| 5. 叫別家審 | 現在：Claude 開遠端控制到使用者的電腦跑 Codex；之後：在 PR 留言叫審 | 已做到／留言叫審未做到 |
+| 5. 叫別家審 | 高風險：在使用者的電腦跑 Codex high（見第 9 節實驗 2）；低風險程式 PR：在 PR 留言 `@codex review` | 本機 Codex 已做到；PR 留言叫審首次實測完成（PR #287，0 發現；有意見時的繁體中文與 P0／P1 待下次有發現的 PR 驗證） |
 | 6. 審查輪數上限 | 高風險範圍最多審 2 輪，第 3 輪要先寫理由並告訴使用者；低風險的程式 PR 只審 1 輪（三組分段平均每個 PR 審 3.0 輪） | 已談定（[D-016](../decisions/D-016.md)、[quality.md〈送審與合併〉](../agents/quality.md#送審與合併)） |
 | 7. 防外流讀稿 | push 前、寫 PR 文字前 | 已做到 |
-| 8. 合併 | 只改文件的自動合併；有程式的先問使用者（Claude 的專案用同意卡，寫出獨立查核做了沒） | 已做到 |
+| 8. 合併 | 只改文件的走純文件快速 CI（[`tools/ci-scope.mjs`](../../tools/ci-scope.mjs)）並自動合併；低風險的程式 PR 經 GitHub 上 Codex 審一輪無 P0／P1 自動合併；高風險、hook、workflow、skill 或 Codex 擋下／沒回覆的先問使用者（同意卡寫出獨立查核做了沒） | 純文件與高風險同意卡已做到；低風險自動合併已談定（[D-016](../decisions/D-016.md)，第一次實際走自動合併待下次低風險程式 PR 驗證） |
 | 9. 網頁更新 | 合併到 `main` 後自動重建；〈進行中的 PR 與待辦〉另外台北白天到半夜每 30 分鐘重建 | 已做到（定時重建實際約幾小時一次，見第 4 節） |
 | 大功能分段 | 監督串加每段一個子串（[D-009](../decisions/D-009.md)，試行） | 已做到 |
 | D-009 的試行檢討 | D-009 寫「自選股五段做完檢討一次」 | 已做到（2026-12-22，保留；用量沒量到，見 [D-009〈試行檢討〉](../decisions/D-009.md#試行檢討2026-12-22)） |
@@ -115,7 +115,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 項目 | 做什麼 | 狀態 |
 |---|---|---|
 | Claude 用完，Gemini 接手寫程式 | 使用者 2026-12-18 同意：什麼都可以寫；高風險範圍的 PR 要 Codex 審過、等 Claude 回來再看一次才合併。Gemini 不自己合併，等使用者在 GitHub 上按，或等 Claude 回來處理 | 未做到（要先做第 7 節的準備） |
-| Codex 用完 | 獨立審查改開 Fable 5.2 high 的子代理（[quality.md〈角色〉](../agents/quality.md#角色)） | 已做到 |
+| Codex 用完 | 照備援順位改請 Gemini（試行），不方便或不能用時改開 Fable 5.2 high 的子代理（[quality.md〈角色〉](../agents/quality.md#角色)） | 已談定（[D-016](../decisions/D-016.md)） |
 | 換手時讀什麼 | 只讀那個 PR 的交接單，不重讀全部對話 | 已做到（[workflow.md〈草稿 PR 與交接單〉](../workflow.md#草稿-pr-與交接單)） |
 | 備援順位 | 高風險審查：Codex → Gemini（試行）→ Fable 子代理 | 已談定（[D-016](../decisions/D-016.md)） |
 | | 💡 漏做檢查：Gemini → Codex → Fable 子代理；防外流讀稿：Claude → Gemini 或 Codex | 待討論 |
@@ -165,7 +165,7 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 | 實驗 | 做法 | 成功的樣子 | 狀態 |
 |---|---|---|---|
 | Gemini 值不值得加進審查 | 拿已經做完的[大盤指數](../tasks/market-index.md)四段，讓 Gemini 在使用者的電腦上用唯讀模式，照交接單重審當時的改動；另外只給它規格，列出漏掉的驗收項目。不改 repo | 抓到當時被採納的擋合併問題六成以上，提的意見一半以上成立；而且能事先點出後來才發現漏做的指數歷史 K 線 | 已做（2026-12-21，Gemini 在雲端用 3 個沒看過審查紀錄的子代理做，評分是 Gemini 自己做的）：規格這一項過了，點出規格把日 K 的補法留到後面再排；意見 36 條，Gemini 自評 35 條成立；當時第 1 輪的必修抓到 7／13（54%），沒到六成，漏的多半是 diff 以外應該一起改的呼叫端。結論寫成 [D-016](../decisions/D-016.md)：規格漏做檢查採用；審查只當 Codex 用完時的備援、要掛完整 repo、試行記成立率 |
-| GitHub 上的 Codex 夠不夠細 | 下一個有程式的 PR，同時跑「PR 留言叫 Codex 審」和「使用者電腦上的 Codex high」，比較兩邊抓到的問題 | 差不多就改用留言叫審；差很多，高風險的仍在使用者的電腦上審 | 未做到 |
+| GitHub 上的 Codex 夠不夠細 | 下一個有程式的 PR，同時跑「PR 留言叫 Codex 審」和「使用者電腦上的 Codex high」，比較兩邊抓到的問題 | 差不多就改用留言叫審；差很多，高風險的仍在使用者的電腦上審 | 已做（2026-12-22，對照 PR #287 commit `ce8cb22`）：GitHub `@codex review`（1 分 44 秒）回報 0 發現；使用者電腦上的 Codex high（`gpt-6.2-sol`，唯讀）抓到 2 項 P1（`core-formats.md` 被產品測試直讀、Windows 保留檔名）與 4 項其他，6 項全數成立。結論：**細度差距明顯，高風險、workflow、hook、檢查程式維持本機 Codex high；GitHub `@codex review` 只用在低風險程式 PR 審一輪（對齊 [D-016](../decisions/D-016.md)）** |
 
 ## 10. 給使用者的小抄
 
@@ -179,19 +179,18 @@ GitHub 的 PR ◄──── Codex：審高風險的改動（只讀、留言）
 
 ### 請 AI 互相審查
 
-AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的話，到 GitHub 那個 PR 的頁面最下面留言：
+低風險程式 PR 由 AI 自己在 PR 留言叫 Codex 審，平常不用使用者動手。要自己叫的話，到 GitHub 那個 PR 的頁面最下面只留這一句（不加其他要求，免得開雲端寫入任務）：
 
 - 請 Codex 審：`@codex review`
-- 請 Gemini 審：`/gemini review`
 
-做完會看到：幾分鐘後，PR 上出現一則它的審查（Codex 預設只標最嚴重的兩級問題）。
+做完會看到：幾分鐘後，PR 上出現 `Codex Review Summary` 與審查結果（沒抓到問題時不會有行內留言；有問題會標在對應程式碼行上）。Gemini 照 [D-016](../decisions/D-016.md) 不裝 GitHub 審查 App，需要備援審查或規格漏做檢查時，在雲端唯讀跑完再由使用者貼回 PR。
 
 ### 一次性設定（只有使用者能做）
 
 | 設定 | 狀態 |
 |---|---|
 | 在 Codex 的設定頁打開這個 repo 的程式碼審查（Code review 打開、Auto review 關閉）。設定頁沒有「只有使用者叫得動」的開關，遇到陌生人洗留言就封鎖那個帳號或關掉 Code review | 已做到（2026-12-22） |
-| 在 GitHub 安裝 Gemini 的審查 App（Gemini Code Assist），只開給這個 repo | 未做到 |
+| 在 GitHub 安裝 Gemini 的審查 App（Gemini Code Assist），只開給這個 repo | 改由 [D-016](../decisions/D-016.md) 不裝（公開 repo 不給留言權，改雲端唯讀由使用者貼回） |
 | 在 `main` 的規則集把交接單檢查 `handoff` 加成合併必過（和 [`.github/ruleset-main.json`](../../.github/ruleset-main.json) 一樣）：到 repo 的〈Settings → Rules → Rulesets〉，點 `main` →〈Require status checks to pass〉→〈Add checks〉搜 `handoff` 加進去 → 最下面〈Save changes〉。做完會看到：必過檢查有 `gate` 與 `handoff` 兩個；之後 PR 說明有空欄時，PR 頁面的合併鈕是灰的。要等加 `handoff` 的那個 PR 合併之後再加；加之前就開著的 PR 要推一次或改一下說明才會出現這個檢查，說明沒照九欄寫的會變紅 | 已做到（2026-12-18，和 `.github/ruleset-main.json` 一樣） |
 | 在使用者電腦上給 Gemini 準備專用資料夾（另外 clone 一份，不碰平常用的那份），步驟見下面〈準備 Gemini 的專用資料夾〉；AI 會給完整、可以直接貼上的指令 | 未做到 |
 | 給 Gemini 的資料夾產生雜湊檔：在平常用、有明文清單的那份 iStock 資料夾跑 `node tools/leak-scan.mjs --hash-words-to <Gemini 資料夾的完整路徑>`，再到 Gemini 的資料夾跑 `node tools/leak-scan.mjs --words-status`。做完會看到：第一個指令印出「原本沒有，現在 N 個字」與「金鑰：新建」（之後重跑是「沿用」）；第二個指令印出「私人字詞清單：.local/private-words.hashes（雜湊，金鑰在家目錄），N 個字」，N 和明文清單的字數一樣。改了明文清單之後要重跑第一個指令。這個指令只由使用者跑，AI 會給完整、可以直接貼上的指令 | 未做到 |
@@ -228,3 +227,4 @@ AI 會自己在 PR 留言叫審，平常不用使用者動手。要自己叫的�
 - 2026-12-19：第 3 批 Gemini 的禁令寫完：hook 轉接 Claude 的同一套規則、使用者層的規則檔當第二道，雲端用真的 Gemini CLI 實測擋得住；專用資料夾的步驟寫進〈準備 Gemini 的專用資料夾〉（使用者電腦上實測待做）。
 - 2026-12-20：網頁的定時重建在 GitHub 上跑過 8 次都成功，第 2 批第 3 項改成已做到；GitHub 的排程實際約幾小時才跑一次。
 - 2026-12-22：寫成 [D-016](../decisions/D-016.md)：審查輪數上限、低風險的程式 PR 由 GitHub 上的 Codex 審一輪就自動合併、Gemini 當高風險審查的備援（試行）與規格漏做檢查；第 9 節實驗 1 與 D-009 的試行檢討做完；Codex 的審查設定打開。
+- 2026-12-22：使用者同意純文件 PR 的 CI 分流（[`tools/ci-scope.mjs`](../../tools/ci-scope.mjs) 嚴格白名單＋Windows 檔名防護＋失敗閉合，純文件只跑 `scope`、`docs`、`history` 與 `gate`），同步修齊 D-016 漏改條文，並在 PR #287 完成第 9 節實驗 2（GitHub `@codex review` vs 本機 Codex high 細度對照）。
