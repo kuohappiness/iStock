@@ -1,30 +1,35 @@
 ---
 name: leak-read
-description: push 前請一個沒參與的 AI 讀一次這次的改動、commit 訊息與 PR 文字，專抓偵測器抓不到的敘述句（誰在用、幾個人、在哪裡開戶）。Use before pushing new commits, before opening a PR or editing its title or body, and before posting any PR or issue comment.
+description: 提交並推送前請一個沒參與的 AI 讀一次這次的改動、commit 訊息與 PR 文字，專抓偵測器抓不到的敘述句（誰在用、幾個人、在哪裡開戶），沒有發現才在訊息寫 Leak-Read: clean。Use before the last commit of a push, before opening a PR or editing its title or body, and before posting any PR or issue comment.
 ---
 
-# push 前的讀稿
+# 推送前的讀稿
 
 repo 是公開的，推上去就改不回來（`AGENTS.md`〈底線〉）。`tools/leak-scan.mjs` 擋得住有固定樣式的東西（金鑰、身分證字號、信箱、路徑、私人字詞），擋不住「誰在用、幾個人用、在哪裡開戶」這種敘述句（[D-002](../../../docs/decisions/D-002.md)〈已知會漏掉的〉、第 7 點 C 批）。寫的人自己讀會漏看，所以請一個沒參與、看不到這段對話的 AI 讀。
 
 ## 時機
 
-- 每次 push 有新 commit 之前：讀「這次要推、上次讀稿之後新增」的部分，不重讀已經讀過的。
+- 每次推送之前，在最後一個 commit **提交之前**讀：讀還沒推的 commit、暫存區的改動、這次要寫的訊息。沒有發現才提交，訊息最後寫 `Leak-Read: clean`；漏寫的話 pre-push 會擋。
+- 這一行涵蓋它自己和它之前還沒推的 commit，所以一次推好幾個只要讀一次，寫在最後一個；前面讀過、寫了這一行的那幾個不用重讀。
+- 讀完又改了內容（含 `git commit --amend`）：改的部分再讀一次。還沒讀完就先拿掉那一行，程式看不出它是舊的。
 - 開 PR、改 PR 的標題或說明、在 PR 或 issue 留言之前：讀那段文字。
-- 改的只有已讀過內容的重排（rebase、解衝突沒加新字）時不用再讀。
+- git 自己做的合併（沒有衝突、用預設訊息）不用讀、也不用寫那一行。解過衝突的要寫：解衝突沒加新字就不用再讀，直接寫。
 
 ## 做法
 
 1. **備好要讀的東西**，寫進暫存資料夾（scratchpad，不放 repo 裡）：
-   - 改動：`git diff <起點>..HEAD`。起點是遠端分支（推過的話）或和 `origin/main` 的共同起點。
-   - commit 訊息：`git log --format='%H%n%B' <起點>..HEAD`。
+   - 還沒推的 commit，訊息和改動一起：`git log -p --cc --format='%H%n%B' HEAD --not --remotes=origin`。逐個 commit 看，不用 `git diff` 看總和：先加後刪的字總和看不到，推上去卻在歷史裡。推的不是目前這個分支，或一次推好幾個時，把 `HEAD` 換成這次真的要推的每一個分支與標籤。
+   - 有訊息的標籤：標籤自己的訊息（`git cat-file -p <標籤>`），結果也寫在那則訊息的最後。
+   - 這次要提交的改動：`git diff --cached`。
+   - 這次的 commit 訊息：先寫成檔，之後用 `git commit -F` 提交同一份。
    - PR 或留言的文字：要送出的檔（之後用 `--body-file` 或 GitHub 工具送的那一份）。
    - 不放：私人字詞清單、環境變數的值、對話裡使用者說過的私事。讀稿的 AI 只看要公開的東西。
 2. **交給沒參與的 AI 讀**：把下面〈給讀稿者的話〉加上那幾個檔的路徑寫成一個檔。
    - 有環境變數 `ISTOCK_REVIEW_API_KEY` 時：`node tools/api-review.mjs --kind leak-read --prompt-file <那個檔> --out <結果檔>`，扣 API 額度；檔放哪裡、失敗怎麼辦照 [docs/agents/quality.md〈用 API 金鑰審查〉](../../../docs/agents/quality.md#用-api-金鑰審查)。
    - 沒有金鑰（exit 3）：開一個新的子代理（Agent 工具、`general-purpose`、`model: sonnet`；不用 fork，fork 看得到這段對話），把同樣的內容交給它。
-3. **處理回報**：每一條都改，改成一般的說法（「使用者」「每個人用自己的帳戶」），或在回覆使用者時寫為什麼不用改；有改就把改過的部分再讀一次。回報說「沒有發現」才 push。
-4. 結果只記一句在 PR 說明的〈檢查〉：讀了哪一段、有幾條、怎麼處理。不把抓到的句子抄進 repo、PR 或 log。
+3. **處理回報**：每一條都改，改成一般的說法（「使用者」「每個人用自己的帳戶」），或在回覆使用者時寫為什麼不用改；有改就把改過的部分再讀一次。要改的字在還沒推的舊 commit 裡時，那個 commit 要重做，只在後面補一個 commit 還是會留在歷史裡。
+4. **沒有發現才提交**：在訊息檔的最後一段加上 `Leak-Read: clean`（後面可以接 `Co-Authored-By:` 這類），提交、推送。每一條都改掉或寫了為什麼不用改，也算沒有發現。
+5. PR 文字的讀稿結果記一句在 PR 說明的〈已經跑過的檢查〉：讀了哪一段、有幾條、怎麼處理。不把抓到的句子抄進 repo、PR 或 log。
 
 ## 給讀稿者的話
 

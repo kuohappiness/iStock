@@ -71,10 +71,10 @@ denyMessage = "已擋下：路徑用了百分號編碼、file:// 網址或另一
 
 [[rule]]
 toolName = ["write_file", "replace"]
-argsPattern = '(?i)\x00"file_path":[^\x00]*[^a-z0-9_\x00-](\.gemini([/\\"]|ignore)|\.githooks[/\\"]|\.claude[/\\"]|\.git[/\\"]|gemini-cli[/\\]|tools[/\\]+(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
+argsPattern = '(?i)\x00"file_path":[^\x00]*[^a-z0-9_\x00-](\.gemini([/\\"]|ignore)|\.githooks[/\\"]|\.claude[/\\"]|\.git[/\\"]|gemini-cli[/\\]|tools[/\\]+(check|leak-scan|commit-progress|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
 decision = "deny"
 priority = 999
-denyMessage = "已擋下：不改 Gemini 自己的禁令與提交前的檢查（.gemini、.geminiignore、.githooks、.claude、.git 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者。"
+denyMessage = "已擋下：不改 Gemini 自己的禁令與提交前的檢查（.gemini、.geminiignore、.githooks、.claude、.git 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、commit-progress.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者。"
 
 [[rule]]
 toolName = "run_shell_command"
@@ -126,10 +126,10 @@ denyMessage = "已擋下：這台電腦上的 Gemini 不用 MCP 工具：看不�
 
 [[rule]]
 toolName = "run_shell_command"
-commandRegex = '(?i)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)|[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
+commandRegex = '(?i)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|commit-progress|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)|[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|commit-progress|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
 decision = "deny"
 priority = 999
-denyMessage = "已擋下：不用指令改提交前的檢查（.githooks、.claude、.geminiignore，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，core.hooksPath 看起來沒變、檢查卻變了。要改請交給 Claude 或使用者。"
+denyMessage = "已擋下：不用指令改提交前的檢查（.githooks、.claude、.geminiignore，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、commit-progress.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，core.hooksPath 看起來沒變、檢查卻變了。要改請交給 Claude 或使用者。"
 
 [[rule]]
 toolName = "run_shell_command"

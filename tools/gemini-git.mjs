@@ -19,7 +19,7 @@ const SUBCOMMANDS = new Set(['commit', 'push', 'merge', 'pull']);
 /** 每個指令會跑的 hook：缺一個檔，git 就靜靜地跳過那一項檢查。 */
 const HOOKS = { commit: ['pre-commit', 'commit-msg'], merge: ['pre-merge-commit', 'commit-msg'], pull: ['pre-merge-commit', 'commit-msg'], push: ['pre-push'] };
 /** 提交前的檢查用到的檔（.githooks 叫 tools/ 底下這幾支）：有沒提交的修改時不叫 git，改了看起來設定沒變、檢查卻變了。 */
-const CHECK_FILES = ['.githooks', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/status-board.mjs', 'tools/toolchain.mjs', 'tools/gemini-git.mjs'];
+const CHECK_FILES = ['.githooks', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/status-board.mjs', 'tools/toolchain.mjs', 'tools/gemini-git.mjs'];
 /** 短選項裡會吃值的字母（後面的字或下一個參數是值，不是旗標）。 */
 const VALUE_SHORT = { commit: 'mFcCt', push: 'o', merge: 'mFsX', pull: 'sXo' };
 /** 短選項裡值可有可無的字母（後面的字是值，不吃下一個參數）：commit -uno、-S<金鑰>。 */

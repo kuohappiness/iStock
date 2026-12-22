@@ -1,35 +1,22 @@
 // 資訊外流的偵測器（docs/decisions/D-002.md 第 4～6 點）。只用 Node 內建的模組，Node 20 以上直接跑。
 // 提交前的檢查（tools/check.mjs）、git hook 與 Claude 的 hook 都用這裡的規則：同一套規則只寫一份。
 // 用法：
-//   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息、作者、committer、分支名稱
-//   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）
+//   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息（含 Step、Next 的格式）、作者、committer、分支名稱
+//   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）、有沒有讀過稿
 //   node tools/leak-scan.mjs --history                  CI：HEAD 走得到的每個 commit（要完整的 clone）；有清單才比對私人字詞
 //   node tools/leak-scan.mjs --words-status             私人字詞清單找不找得到、有幾個字（不印出字）
 //   node tools/leak-scan.mjs --hash-words               用 .local/private-words.txt 產生雲端環境變數的值，寫進 .local/private-words.env
-//   node tools/leak-scan.mjs --hash-words-to <資料夾>   用 .local/private-words.txt 產生另一份 clone 用的雜湊檔（給別家 AI 用的資料夾，不放明文）：
-//                                                       雜湊檔寫進那個資料夾的 .local/private-words.hashes，金鑰放家目錄的 .istock-private/private-words.key，
-//                                                       同一個資料夾的 clones 登記那份 clone 只放雜湊（取消登記：刪掉那一行）
 // 擋下時只寫在哪裡、哪條規則、怎麼修，不印出抓到的內容：擋下的訊息也可能被貼出去。
 import { execFileSync } from 'node:child_process';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { createHmac, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPlainMergeMessage, isSquashMessage, parseProgress, stripComments } from './commit-progress.mjs';
 
 export const WORDS_FILE = '.local/private-words.txt';
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';
 const WORDS_ENV_FILE = '.local/private-words.env';
-/**
- * 雜湊檔：給別家 AI 用的資料夾不放明文，放這份（docs/plans/ai-collab.md 第 7 節）。算雜湊的金鑰不和它放一起，
- * 放在家目錄、所有 repo 外面：兩份都拿到才猜得出字（短的中文字用字典幾分鐘就猜完），只拿到一份什麼都看不出來。
- */
-export const HASHES_FILE = '.local/private-words.hashes';
-/** 金鑰檔在家目錄的這個資料夾裡；名稱不和 repo 裡任何東西撞，Claude 的 hook 才擋得精準。 */
-export const KEY_DIR = '.istock-private';
-export const KEY_NAME = 'private-words.key';
-/** 同一個資料夾的登記表：哪幾份 clone 只放雜湊、各自最新的檢查碼（--hash-words-to 寫）。 */
-export const CLONES_NAME = 'clones';
 
 // ── 規則 ────────────────────────────────────────────────────────────────
 
@@ -40,7 +27,7 @@ const RULES = {
   'tw-id': { soft: false, what: '看起來是身分證字號（通過檢查碼）', fix: '拿掉；測試用的號碼改用不合檢查碼的假號碼，在執行時才組出來' },
   email: { soft: false, what: '有 email', fix: '拿掉，或換成 …@example.com；commit 作者用 noreply 的信箱' },
   'private-word': { soft: false, what: '有私人字詞清單裡的字', fix: '拿掉那個字（清單在使用者電腦的 .local/private-words.txt 或雲端環境變數，這裡不印出那個字）' },
-  'words-key': { soft: false, what: '有私人字詞清單的值、雜湊檔或金鑰', fix: '拿掉；環境變數的值、雜湊檔與金鑰檔的內容不寫進任何檔案或訊息' },
+  'words-key': { soft: false, what: '有私人字詞清單的值', fix: '拿掉；環境變數的值不寫進任何檔案或訊息' },
   'home-path': { soft: true, what: '有帶使用者名稱的本機路徑', fix: '改成相對路徑，或用 <使用者> 這類佔位符' },
   'machine-name': { soft: true, what: '有電腦或裝置的名稱', fix: '拿掉人名，或改成「使用者的 iPhone」這類說法；不是人名時（例如「看盤用的」接裝置），把裝置名稱寫在前面，像「iPad 看盤時」' },
   server: { soft: true, what: '有伺服器位址（WebSocket 網址、IP 或私人網路的網域）', fix: '伺服器位址執行時才輸入；文件與測試用 localhost 或 example.com' },
@@ -50,8 +37,8 @@ const RULES = {
 };
 const SOFT_NOTE = '確定不是外流的話，在同一行寫 leak-ok: 理由（Markdown、commit 訊息、分支名稱與 PR 文字不接受）';
 
-/** 雲端私人字詞清單的值的開頭（v1:<金鑰>:）、雜湊檔的開頭（wh1:<檢查碼>:）與金鑰檔（wk1:<金鑰>），格式見 hashWordList、hashWordFile。 */
-const WORDS_VALUE = /(?<![A-Za-z0-9_-])(?:v1:[A-Za-z0-9_-]{22}:|wh1:[A-Za-z0-9_-]{16}:|wk1:[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-]))/g;
+/** 雲端私人字詞清單的值的開頭（v1:<金鑰>:），格式見 hashWordList。 */
+const WORDS_VALUE = /(?<![A-Za-z0-9_-])v1:[A-Za-z0-9_-]{22}:/g;
 /** 有固定開頭的廠商金鑰。 */
 const VENDOR = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/,
@@ -420,7 +407,7 @@ const isMarkdown = (path) => /\.(?:md|markdown|mdx)$/i.test(path ?? '');
 /**
  * 掃一段文字，回傳命中的地方（沒有就是空陣列）。
  * @param {string} text
- * @param {{ path?: string, kind?: 'file'|'message'|'path'|'ref'|'ident', words?: Matcher }} options
+ * @param {{ path?: string, kind?: 'file'|'message'|'path'|'ref', words?: Matcher }} options
  *   kind 是 file 而且不是 Markdown 時，軟規則接受同一行的 leak-ok: 理由。
  * @returns {{ line: number, col: number, rule: string }[]}
  */
@@ -591,14 +578,23 @@ export function checkFile({ path, bytes, mode, words }) {
   return { findings, text };
 }
 
-/** commit 的作者與 committer：信箱只准 noreply，名字掃個資與私人字詞。 */
-export function checkIdent(name, email, { words } = {}) {
+/**
+ * 作者、committer 與標籤的 tagger 只准用這幾個名稱（D-017）：雲端帳號的顯示名稱可能帶個人資訊，提交到公開的 repo 就收不回來。
+ * 三家 AI 各用各的，看得出是哪一家寫的；GitHub 是網頁上合併時的 committer；最後一個是 repo 擁有者的 GitHub 名稱，早就在公開的歷史裡。
+ * 只有使用者同意才加新的名稱。
+ */
+const IDENT_NAMES = new Set(['Claude', 'Gemini', 'Codex', 'GitHub', 'Kuo.Happiness']);
+
+/** commit 的作者與 committer：名稱只准清單裡的，信箱只准 noreply。訊息不印出那個名稱：它可能就是個人資訊，CI 的 log 是公開的。 */
+export function checkIdent(name, email) {
   const findings = [];
+  if (!IDENT_NAMES.has(name)) {
+    findings.push({ line: 0, col: 0, rule: 'ident', what: '名稱不在允許的清單裡（這裡不印出來）', fix: `名稱設成自己是哪一家：Claude、Gemini 或 Codex，使用者自己提交時用 GitHub 帳號的名稱。例如 git config user.name Claude（只改這個 repo；有設環境變數 GIT_AUTHOR_NAME、GIT_COMMITTER_NAME 的話要一起改），再用 git commit --amend --no-edit --reset-author 重做這個 commit` });
+  }
   const [local, domain] = [email.slice(0, email.lastIndexOf('@')), email.slice(email.lastIndexOf('@') + 1)];
   if (!email.includes('@') || !allowedEmail(local, domain) || !/noreply/i.test(email)) {
     findings.push({ line: 0, col: 0, rule: 'email', what: '信箱不是 noreply 的地址', fix: '用 git config user.email 改成 GitHub 給的 …@users.noreply.github.com（或 noreply@anthropic.com），再用 git commit --amend --reset-author 重做這個 commit' });
   }
-  for (const finding of scanText(name, { kind: 'ident', words })) findings.push({ ...finding, line: 0, what: `名字${RULES[finding.rule].what}`, softOk: false });
   return findings;
 }
 
@@ -678,119 +674,18 @@ export function parseWordList(bytes) {
 
 /** 雲端環境變數的值：v1:<金鑰>:<字數>.<雜湊>,… ；沒有要擋的字時是 v1:<金鑰>:。 */
 const ENV_VALUE = /^v1:([A-Za-z0-9_-]{22}):((?:\d{1,3}\.[A-Za-z0-9_-]{16})(?:,\d{1,3}\.[A-Za-z0-9_-]{16})*)?$/;
-const hashEntries = (words, key) => [...new Set(words.map((word) => `${[...word].length}.${hashWord(key, word)}`))].join(',');
 export function hashWordList(words, key = randomBytes(16)) {
-  return `v1:${key.toString('base64url')}:${hashEntries(words, key)}`;
-}
-
-/** 雜湊檔：wh1:<檢查碼>:<字數>.<雜湊>,… 。檢查碼用同一把金鑰算整串，沒有金鑰的人改不了清單（換成空的、刪掉幾個字都會被發現）。 */
-const HASHES_VALUE = /^wh1:([A-Za-z0-9_-]{16}):((?:\d{1,3}\.[A-Za-z0-9_-]{16})(?:,\d{1,3}\.[A-Za-z0-9_-]{16})*)?$/;
-/** 金鑰檔：wk1:<金鑰>。 */
-const KEY_VALUE = /^wk1:([A-Za-z0-9_-]{22})$/;
-const listTag = (key, entries) => createHmac('sha256', key).update(`istock private-words list v1\n${entries}`, 'utf8').digest().subarray(0, 12).toString('base64url');
-export const makeKeyFile = (key = randomBytes(16)) => `wk1:${key.toString('base64url')}\n`;
-export function hashWordFile(words, key) {
-  const entries = hashEntries(words, key);
-  return `wh1:${listTag(key, entries)}:${entries}\n`;
-}
-/** 家目錄的金鑰檔與登記表。home 給測試用。 */
-export const keyFile = (home = homedir()) => join(home, KEY_DIR, KEY_NAME);
-const clonesFile = (home) => join(home, KEY_DIR, CLONES_NAME);
-const RERUN = '在有明文清單的資料夾重跑 node tools/leak-scan.mjs --hash-words-to <這個資料夾>';
-/** 讀檔：讀不到（是資料夾、沒有權限）時回傳 { error }，訊息不帶路徑（畫面可能被貼出去）。 */
-function readText(path, what) {
-  try { return { text: readFileSync(path, 'utf8') }; } catch (error) { return { error: `${what}讀不到（${error?.code ?? '錯誤'}）：${RERUN}` }; }
-}
-/** 比對用的路徑：真正的路徑（Windows 換成磁碟上的大小寫與長檔名），Windows 不分大小寫。 */
-function place(path) {
-  let real;
-  try { real = realpathSync.native(path); } catch { real = resolve(path); }
-  return process.platform === 'win32' ? real.toLowerCase() : real;
-}
-/** 讀金鑰檔：回傳 Buffer，或 { error }。 */
-function readKey(path) {
-  if (!existsSync(path)) return { error: `找到雜湊檔 ${HASHES_FILE}，卻找不到家目錄的 ${KEY_DIR}/${KEY_NAME}：${RERUN}` };
-  const read = readText(path, `家目錄的 ${KEY_DIR}/${KEY_NAME} `);
-  if (read.error) return read;
-  const match = KEY_VALUE.exec(read.text.trim());
-  return match ? Buffer.from(match[1], 'base64url') : { error: `家目錄的 ${KEY_DIR}/${KEY_NAME} 格式不對：刪掉它，${RERUN}` };
-}
-/** 登記表壞了：每份 clone 都要重新登記。 */
-const CLONES_BROKEN = `刪掉家目錄的 ${KEY_DIR}/${CLONES_NAME}，再在有明文清單的資料夾對每份只放雜湊的 clone 各跑一次 node tools/leak-scan.mjs --hash-words-to <那份 clone>`;
-/** 登記表：一行一份 clone「<檢查碼> <真正的路徑>」。回傳 Map（路徑 → 檢查碼）或 { error }。取消登記：刪掉那一行。 */
-function readClones(home) {
-  const path = clonesFile(home);
-  const clones = new Map();
-  if (!existsSync(path)) return clones;
-  let read;
-  try { read = { text: readFileSync(path, 'utf8') }; } catch (error) { return { error: `家目錄的 ${KEY_DIR}/${CLONES_NAME} 讀不到（${error?.code ?? '錯誤'}）：${CLONES_BROKEN}` }; }
-  for (const line of read.text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const match = /^([A-Za-z0-9_-]{16}) (.+)$/.exec(line);
-    if (!match) return { error: `家目錄的 ${KEY_DIR}/${CLONES_NAME} 格式不對：${CLONES_BROKEN}` };
-    clones.set(match[2], match[1]);
-  }
-  return clones;
-}
-/** 把一份 clone 登記成只放雜湊，記下它最新的檢查碼。回傳 { stale: 檢查碼和這份不同的其他 clone 數 } 或 { error }。 */
-export function registerClone(home, top, tag) {
-  const clones = readClones(home);
-  if (clones.error) return clones;
-  clones.set(place(top), tag);
-  writeFileSync(clonesFile(home), [...clones].map(([path, value]) => `${value} ${path}\n`).join(''), { mode: 0o600 });
-  return { stale: [...clones.values()].filter((value) => value !== tag).length };
-}
-/** 這個工作樹（或 git worktree add 開它的主要工作樹）有沒有登記：回傳 { tag }、undefined 或 { error }。 */
-function registered(root, home) {
-  const clones = readClones(home);
-  if (clones.error || !clones.size) return clones.error ? clones : undefined;
-  for (const dir of [root, mainWorktree(root)]) {
-    const tag = dir && clones.get(place(dir));
-    if (tag) return { tag };
-  }
-  return undefined;
-}
-/**
- * 雜湊檔加上金鑰變成比對器。檢查碼不對（被改過、金鑰換過）、不是登記的最新一份（舊的清單、別份 clone 的）都是錯誤，不是略過。
- */
-function loadHashes(file, keyPath, expected) {
-  const read = readText(file.path, file.source);
-  if (read.error) return read;
-  const match = HASHES_VALUE.exec(read.text.trim());
-  if (!match) return { error: `${file.source} 的格式不對：${RERUN}` };
-  const key = readKey(keyPath);
-  if (key.error) return key;
-  const entries = match[2] ?? '';
-  if (!timingSafeEqual(Buffer.from(listTag(key, entries)), Buffer.from(match[1]))) {
-    return { error: `${file.source} 和家目錄的金鑰對不上（清單被改過，或金鑰換過）：${RERUN}` };
-  }
-  if (match[1] !== expected) return { error: `${file.source} 不是家目錄登記的最新一份（舊的清單，或別份 clone 的）：${RERUN}` };
-  const list = entries ? entries.split(',') : [];
-  const hashes = new Set(list.map((entry) => entry.split('.')[1]));
-  const lengths = new Set(list.map((entry) => Number(entry.split('.')[0])));
-  return { matcher: makeMatcher(lengths, (word) => hashes.has(hashWord(key, word)), hashes.size, key.toString('base64url')), source: `${file.source}（雜湊，金鑰在家目錄）` };
+  const entries = [...new Set(words.map((word) => `${[...word].length}.${hashWord(key, word)}`))];
+  return `v1:${key.toString('base64url')}:${entries.join(',')}`;
 }
 
 /**
- * 找私人字詞清單。使用者的電腦：家目錄登記成只放雜湊的 clone（--hash-words-to）只認雜湊檔 .local/private-words.hashes
- * 配家目錄的金鑰，有明文、沒有雜湊檔、雜湊檔不是登記的那一份都是錯誤；其他資料夾用明文的 .local/private-words.txt，
- * 沒登記卻有雜湊檔也是錯誤（登記被刪了，不改讀明文或環境變數）。雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，
- * 工作樹裡的檔誰都寫得進去。home 給測試用。
+ * 找私人字詞清單：使用者的電腦用 .local/private-words.txt，雲端（CLAUDE_CODE_REMOTE=true）只認環境變數 LEAK_SCAN_WORDS，
+ * 工作樹裡的檔誰都寫得進去。
  * @returns {{ matcher: Matcher, source: string } | { missing: true } | { error: string }}
  */
-export function loadWords({ root, env = process.env, home = homedir() }) {
-  const cloud = env.CLAUDE_CODE_REMOTE === 'true';
-  const file = cloud ? undefined : wordsFile(root);
-  // 雜湊檔與登記不看雲端旗標：登記過的 clone 設了雲端旗標也只認雜湊檔，不改讀自己設的環境變數；真的雲端沒有這兩樣。
-  const hashed = wordsFile(root, HASHES_FILE);
-  const clone = registered(root, home);
-  if (clone?.error) return clone;
-  if (clone) {
-    if (file) return { error: `這份 clone 登記成只放雜湊（--hash-words-to），卻有明文的 ${file.source}：刪掉明文` };
-    if (!hashed) return { error: `這份 clone 登記成只放雜湊，卻找不到 ${HASHES_FILE}：${RERUN}` };
-    return loadHashes(hashed, keyFile(home), clone.tag);
-  }
-  if (hashed) return { error: `有 ${hashed.source}，但這份 clone 沒有登記在家目錄的 ${KEY_DIR}（登記被刪了，或檔是搬來的）：${RERUN}` };
+export function loadWords({ root, env = process.env }) {
+  const file = env.CLAUDE_CODE_REMOTE === 'true' ? undefined : wordsFile(root);
   if (file) {
     const parsed = parseWordList(readFileSync(file.path));
     if (parsed.error) return parsed;
@@ -812,17 +707,14 @@ export function loadWords({ root, env = process.env, home = homedir() }) {
  * 使用者電腦上的清單檔：先找這個工作樹的 .local/；git worktree add 開的工作樹沒有 .local/，再找主要工作樹的。
  * 回傳 { path, source }，都沒有時回傳 undefined。
  */
-function wordsFile(root, name = WORDS_FILE) {
-  const here = join(root, name);
-  if (existsSync(here)) return { path: here, source: name };
-  const main = mainWorktree(root);
-  return main && existsSync(join(main, name)) ? { path: join(main, name), source: `主要工作樹的 ${name}` } : undefined;
-}
-/** git worktree add 開的工作樹的主要工作樹（.git 資料夾的上一層）；找不到時 undefined。 */
-function mainWorktree(root) {
+function wordsFile(root) {
+  const here = join(root, WORDS_FILE);
+  if (existsSync(here)) return { path: here, source: WORDS_FILE };
   let common;
   try { common = resolve(root, git(['rev-parse', '--git-common-dir'], { cwd: root }).toString('utf8').trim()); } catch { return undefined; }
-  return basename(common) === '.git' ? dirname(common) : undefined;
+  if (basename(common) !== '.git') return undefined;
+  const main = join(dirname(common), WORDS_FILE);
+  return existsSync(main) ? { path: main, source: `主要工作樹的 ${WORDS_FILE}` } : undefined;
 }
 
 /** 這個資料夾所在的 git 工作樹的最上層；不是 repo、git 找不到時 undefined。 */
@@ -891,10 +783,11 @@ const refName = (ref) => ref.replace(/^refs\/(?:heads|tags|remotes)\//, '');
  * 新的 commit = 這次推的 commit 能走到、但遠端已知的分支走不到的。merge 進來的 commit 一樣算；
  * merge commit 本身比對第一個 parent，解衝突時加的內容也掃得到。
  * 標籤一層一層往下看（標籤指到標籤），每層的訊息與 tagger 都掃；最後指到檔（blob）或資料夾（tree）時，掃那個檔或資料夾裡的每個檔。
+ * requireRead 只有 pre-push 開：另外查進度的格式，與有沒有讀過稿（unreadCommits）。CI 的整段歷史不查：以前的 commit 沒有，squash 過的好幾則接在一起。
  * @param {string} stdin git 給 pre-push 的 ref 清單
  * @returns {string[]} 擋下的原因
  */
-export function scanPush({ remote, stdin, cwd, words }) {
+export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
   const problems = [];
   const remotes = git(['remote'], { cwd }).toString('utf8').split('\n').filter(Boolean);
   const exclude = remotes.includes(remote) ? [`--remotes=${remote}`] : [];
@@ -902,18 +795,23 @@ export function scanPush({ remote, stdin, cwd, words }) {
   for (const line of stdin.split('\n')) {
     const [localRef, localOid, remoteRef, remoteOid] = line.trim().split(/\s+/);
     if (!localRef || !localOid || ZERO.test(localOid)) continue;
+    // 擋下的訊息只說是哪個物件，不寫分支或標籤的名稱：名稱本身可能就是要擋的字，或被擋的 tagger 名稱。
+    const pushed = `物件 ${localOid.slice(0, 7)}`;
     for (const ref of new Set([localRef, remoteRef].filter(Boolean))) {
-      for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`分支或標籤名稱 ${ref}`, { ...finding, line: 0, softOk: false }));
+      for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`指到${pushed} 的分支或標籤名稱`, { ...finding, line: 0, softOk: false }));
     }
     const known = remoteOid && !ZERO.test(remoteOid) && hasObject(remoteOid, cwd) ? [remoteOid] : [];
     let oid = localOid;
     let type = objectType(oid, cwd);
+    // 直接推檔或資料夾：沒有訊息可以寫讀稿結果。外面包一層有訊息的標籤就有。
+    if (requireRead && (type === 'blob' || type === 'tree')) problems.push(`推送的${pushed} 直接是${type === 'blob' ? '檔' : '資料夾'}，沒有訊息可以寫 Leak-Read: clean，不放行：先提交成 commit，或改用有訊息的標籤（git tag -a）`);
     for (let depth = 0; type === 'tag'; depth++) {
-      if (depth > 20) { problems.push(`${localRef}：標籤一層包一層超過 20 層，不放行`); break; }
+      if (depth > 20) { problems.push(`${pushed}：標籤一層包一層超過 20 層，不放行`); break; }
       const tag = parseObject(readObjects([oid], cwd).get(oid));
-      const label = depth ? `${localRef} 裡第 ${depth + 1} 層的標籤` : `標籤 ${localRef}`;
+      const label = `標籤物件 ${oid.slice(0, 7)} `;
       for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`${label}的訊息`, { ...finding, softOk: false }));
-      if (tag.author) problems.push(...checkIdent(tag.author.name, tag.author.email, { words }).map((finding) => describe(`${label}的 tagger`, finding)));
+      if (requireRead && !parseProgress(tag.message).clean) problems.push(`${label}的訊息沒有 Leak-Read: clean。${READ_HOWTO}`);
+      problems.push(...identProblems(tag.author, `${label}的 tagger`));
       if (!tag.object) { problems.push(`${label}讀不出指到哪個物件，不放行`); break; }
       oid = tag.object;
       type = objectType(oid, cwd);
@@ -921,7 +819,7 @@ export function scanPush({ remote, stdin, cwd, words }) {
     if (type === 'tag') continue;
     if (type === 'blob') {
       const path = refName(remoteRef || localRef);
-      if (!files.has(`${path}\0${oid}`)) files.set(`${path}\0${oid}`, { path, oid, mode: '100644', label: `推到 ${remoteRef || localRef} 的檔` });
+      if (!files.has(`${path}\0${oid}`)) files.set(`${path}\0${oid}`, { path, oid, mode: '100644', label: `直接推送的檔（${pushed}）` });
       continue;
     }
     if (type === 'tree') {
@@ -930,20 +828,25 @@ export function scanPush({ remote, stdin, cwd, words }) {
         const tab = entry.indexOf('\t');
         const [mode, , blob] = entry.slice(0, tab).split(' ');
         const path = entry.slice(tab + 1);
-        if (!files.has(`${path}\0${blob}`)) files.set(`${path}\0${blob}`, { path, oid: blob, mode, label: `推到 ${remoteRef || localRef} 的資料夾裡的 ${path}` });
+        if (!files.has(`${path}\0${blob}`)) files.set(`${path}\0${blob}`, { path, oid: blob, mode, label: `直接推送的資料夾（${pushed}）裡的 ${path}` });
       }
       continue;
     }
-    if (type !== 'commit') { problems.push(`${localRef} 指到的物件類型是 ${type || '不知道'}，不放行`); continue; }
+    if (type !== 'commit') { problems.push(`${pushed} 的類型是 ${type || '不知道'}，不放行`); continue; }
     const commits = git(['rev-list', oid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
     const raws = readObjects(commits, cwd);
+    if (requireRead) {
+      const unread = unreadCommits(oid, commits, raws, [...exclude, ...known], cwd);
+      if (unread.length) problems.push(`${unread.length} 個 commit 還沒讀過稿（訊息最後沒有 Leak-Read: clean）：${unread.slice(0, 5).map((commit) => commit.slice(0, 7)).join('、')}${unread.length > 5 ? '…' : ''}。${READ_HOWTO}`);
+    }
+    // 進度的格式只查還沒推到任何遠端的：直接推網址時 git 不說是哪個遠端，commits 會是整段歷史，舊的改不了。
+    const unpushed = new Set(requireRead ? git(['rev-list', oid, '--not', '--remotes', ...known, '--'], { cwd }).toString('utf8').split('\n') : []);
     for (const commit of commits) {
       const short = commit.slice(0, 7);
       const { author, committer, message } = parseObject(raws.get(commit));
       for (const finding of scanText(message, { kind: 'message', words })) problems.push(describe(`commit ${short} 的訊息`, { ...finding, softOk: false }));
-      for (const [who, ident] of [['作者', author], ['committer', committer]]) {
-        if (ident) problems.push(...checkIdent(ident.name, ident.email, { words }).map((finding) => describe(`commit ${short} 的${who}`, finding)));
-      }
+      if (unpushed.has(commit)) problems.push(...parseProgress(message).problems.map((problem) => `commit ${short} 的訊息：${problem}`));
+      problems.push(...identProblems(author, `commit ${short} 的作者`), ...identProblems(committer, `commit ${short} 的 committer`));
       const parents = git(['rev-list', '--parents', '-n', '1', commit], { cwd }).toString('utf8').trim().split(' ').slice(1);
       const diff = parents.length
         ? git(['diff-tree', '-r', '-z', '--no-renames', parents[0], commit], { cwd })
@@ -960,10 +863,40 @@ export function scanPush({ remote, stdin, cwd, words }) {
   const blobs = readObjects([...files.values()].filter((file) => file.mode !== '160000').map((file) => file.oid), cwd);
   for (const file of files.values()) {
     if (file.mode === '160000') continue;
-    const { findings } = checkFile({ path: file.path, bytes: blobs.get(file.oid) ?? Buffer.alloc(0), mode: file.mode, words });
+    const bytes = blobs.get(file.oid);
+    if (!bytes) { problems.push(`${file.label}：讀不到內容，不放行（這份 clone 可能不完整，先 git fetch 或 git fsck）`); continue; }
+    const { findings } = checkFile({ path: file.path, bytes, mode: file.mode, words });
     problems.push(...findings.map((finding) => describe(file.label, finding)));
   }
   return problems;
+}
+/** 作者這類欄位的檢查；讀不出名稱與信箱（格式怪的物件）也擋，不是略過。 */
+function identProblems(ident, label) {
+  if (!ident) return [`${label}讀不出來，不放行`];
+  return checkIdent(ident.name, ident.email).map((finding) => describe(label, finding));
+}
+const READ_HOWTO = '推送前要先讀稿（.claude/skills/leak-read/SKILL.md）：請沒參與的 AI 讀過這次要推的每個改動與訊息，沒有發現才在最新的 commit 訊息最後一段寫「Leak-Read: clean」（git commit --amend）。';
+/**
+ * 還沒讀過稿的 commit。一則 Leak-Read: clean 涵蓋它自己和它之前還沒推的全部，所以沒讀過的是：從帶這一行的 commit 都走不到的。
+ * 例外只有 git 自己做的合併（cleanMerge）；合併帶進來的 commit 照樣要讀過，包一個 merge 繞不過去。
+ */
+function unreadCommits(oid, commits, raws, exclude, cwd) {
+  const read = commits.filter((commit) => parseProgress(parseObject(raws.get(commit)).message).clean);
+  // 帶那一行的 commit 可能很多，從標準輸入給，不放在指令列。
+  const input = [oid, ...read.map((commit) => `^${commit}`)].join('\n');
+  const left = git(['rev-list', '--stdin', '--not', ...exclude], { cwd, input: `${input}\n` }).toString('utf8').split('\n').filter(Boolean);
+  return left.filter((commit) => !cleanMerge(raws.get(commit), cwd));
+}
+/**
+ * git 自己做得出來的合併：訊息是 git 寫的那一行，而且重新合併一次得到一模一樣的內容（沒有衝突，也沒有人順手改東西）。
+ * 重新合併要 git 2.38 以上、剛好兩個 parent；做不到就當成有人改過，要讀稿。
+ */
+function cleanMerge(raw, cwd) {
+  if (!raw || !isPlainMergeMessage(parseObject(raw).message)) return false;
+  const header = raw.toString('utf8').split('\n\n', 1)[0];
+  const tree = /^tree ([0-9a-f]+)$/m.exec(header)?.[1];
+  const parents = [...header.matchAll(/^parent ([0-9a-f]+)$/gm)].map((match) => match[1]);
+  try { return git(['merge-tree', '--write-tree', '--no-messages', ...parents], { cwd }).toString('utf8').trim() === tree; } catch { return false; }
 }
 function objectType(oid, cwd) {
   try { return git(['cat-file', '-t', oid], { cwd }).toString().trim(); } catch { return ''; }
@@ -972,19 +905,33 @@ function hasObject(oid, cwd) {
   try { git(['cat-file', '-e', oid], { cwd }); return true; } catch { return false; }
 }
 
-/** commit-msg：訊息（git 會拿掉的 # 註解行與剪刀線以下不算）、作者、committer、目前的分支名稱。 */
+/** 註解行的開頭：core.commentString（git 2.45 起）或 core.commentChar，沒設是 #；auto 由 git 每次自己挑，這裡當成 #。 */
+function commentMark(cwd) {
+  for (const key of ['core.commentString', 'core.commentChar']) {
+    try {
+      const value = git(['config', '--get', key], { cwd }).toString('utf8').replace(/\n$/, '');
+      if (value && value !== 'auto') return value;
+    } catch { /* 沒設 */ }
+  }
+  return '#';
+}
+
+/** commit-msg：訊息（git 會拿掉的註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
 export function scanCommitMessage({ message, cwd, words }) {
   const problems = [];
-  const scissors = message.search(/^# -+ >8 -+$/m);
-  const kept = (scissors < 0 ? message : message.slice(0, scissors)).split('\n').map((line) => (line.startsWith('#') ? '' : line)).join('\n');
+  // 沒開編輯器（-m、-F）時 git 把註解行原樣存進去，也把 GIT_EDITOR 設成「:」告訴 hook：那幾行照樣要查。
+  const kept = process.env.GIT_EDITOR === ':' ? message : stripComments(message, commentMark(cwd));
+  const progress = parseProgress(kept);
+  problems.push(...progress.problems.map((problem) => `commit 訊息：${problem}`));
+  if (progress.misplaced.length && !isSquashMessage(kept)) problems.push(`commit 訊息：${progress.misplaced.join('、')} 要寫在訊息的最後一段（前面空一行，那一段只放「名稱: 值」的行，後面可以再接 Co-Authored-By: 這類）`);
   for (const finding of scanText(kept, { kind: 'message', words })) problems.push(describe('commit 訊息', { ...finding, softOk: false }));
-  for (const [who, variable] of [['作者', 'GIT_AUTHOR_IDENT'], ['committer', 'GIT_COMMITTER_IDENT']]) {
+  for (const [who, variable] of [['commit 的作者', 'GIT_AUTHOR_IDENT'], ['commit 的 committer', 'GIT_COMMITTER_IDENT']]) {
     const match = /^(.*?) <([^>]*)>/.exec(git(['var', variable], { cwd }).toString('utf8'));
-    if (match) problems.push(...checkIdent(match[1], match[2], { words }).map((finding) => describe(`commit 的${who}`, finding)));
+    problems.push(...identProblems(match ? { name: match[1], email: match[2] } : undefined, who));
   }
   let branch = '';
   try { branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd }).toString('utf8').trim(); } catch { /* detached HEAD */ }
-  if (branch) for (const finding of scanText(branch, { kind: 'ref', words })) problems.push(describe(`分支名稱 ${branch}`, { ...finding, line: 0, softOk: false }));
+  if (branch) for (const finding of scanText(branch, { kind: 'ref', words })) problems.push(describe('目前的分支名稱', { ...finding, line: 0, softOk: false }));
   return problems;
 }
 
@@ -1003,7 +950,6 @@ function main(argv) {
     console.log(`已寫進 ${WORDS_ENV_FILE}（${parsed.words.length} 個字）。用記事本打開，把等號後面的整串貼到雲端環境的環境變數 ${WORDS_ENV}。`);
     return;
   }
-  if (mode === '--hash-words-to') return hashWordsTo(root, argv[1]);
   const loaded = loadWords({ root });
   if (mode === '--words-status') {
     if (!loaded.matcher) return fail(wordsProblem(loaded));
@@ -1016,60 +962,11 @@ function main(argv) {
   const words = loaded.matcher;
   const problems = mode === '--commit-msg'
     ? scanCommitMessage({ message: readFileSync(argv[1], 'utf8'), cwd: root, words })
-    : scanPush({ remote: argv[1] ?? '', stdin: readFileSync(0, 'utf8'), cwd: root, words });
+    : scanPush({ remote: argv[1] ?? '', stdin: readFileSync(0, 'utf8'), cwd: root, words, requireRead: true });
   if (problems.length) {
     const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
     return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
   }
-}
-/**
- * 給另一份 clone（別家 AI 用的資料夾）產生雜湊檔：明文只在這個資料夾，那邊只放雜湊；金鑰放家目錄，已經有就沿用。
- * 印出的訊息不寫完整路徑（畫面可能被貼出去）。
- */
-function hashWordsTo(root, target) {
-  if (process.env.CLAUDE_CODE_REMOTE === 'true') return fail('雲端不讀明文的私人字詞清單；在使用者的電腦執行');
-  if (!target) return fail('用法：node tools/leak-scan.mjs --hash-words-to <另一份 clone 的資料夾>');
-  const file = join(root, WORDS_FILE);
-  if (!existsSync(file)) return fail(`在有明文清單的資料夾執行：這個資料夾沒有 ${WORDS_FILE}`);
-  const parsed = parseWordList(readFileSync(file));
-  if (parsed.error) return fail(parsed.error);
-  const top = repoTop(resolve(target));
-  if (!top || !existsSync(target) || place(top) !== place(target)) return fail('給的資料夾要是另一份 git clone 的最上層（有 .git 的那一層）');
-  if (place(top) === place(root)) return fail('給的是有明文清單的這個資料夾；要給另一份 clone 的資料夾');
-  if (mainWorktree(top) && place(mainWorktree(top)) !== place(top)) return fail('給的是 git worktree add 開的工作樹，它找得到主要工作樹的明文清單；要給另外 git clone 的資料夾');
-  if (existsSync(join(top, WORDS_FILE))) return fail(`那個資料夾裡有明文的 ${WORDS_FILE}：先刪掉它，雜湊檔才用得上，明文也才不會被那邊的 AI 讀到`);
-  const home = homedir();
-  const path = keyFile(home);
-  // 先確定登記表讀得到，壞了就什麼都不寫：先換掉雜湊檔再登記失敗，那份 clone 會卡在「不是最新一份」。
-  const clones = readClones(home);
-  if (clones.error) return fail(clones.error);
-  let key;
-  const reused = existsSync(path);
-  if (reused) {
-    key = readKey(path);
-    if (key.error) return fail(key.error);
-  } else {
-    try {
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(path, makeKeyFile(key = randomBytes(16)), { mode: 0o600, flag: 'wx' });
-    } catch (error) { return fail(`家目錄的 ${KEY_DIR}/${KEY_NAME} 寫不進去（${error?.code ?? '錯誤'}）`); }
-  }
-  // 原本幾個字：使用者看得出清單是不是被換成比較少的（例如有人預先放了金鑰、自己簽了一份）。
-  const old = existsSync(join(top, HASHES_FILE)) ? readText(join(top, HASHES_FILE), HASHES_FILE) : undefined;
-  const oldMatch = old?.text && HASHES_VALUE.exec(old.text.trim());
-  const before = !old ? '原本沒有' : oldMatch ? `原本 ${oldMatch[2] ? oldMatch[2].split(',').length : 0} 個字` : '原本的格式不對';
-  const text = hashWordFile(parsed.words, key);
-  let done;
-  try {
-    mkdirSync(join(top, '.local'), { recursive: true });
-    writeFileSync(join(top, HASHES_FILE), text);
-    done = registerClone(home, top, text.split(':')[1]);
-  } catch (error) { return fail(`雜湊檔或家目錄的登記寫不進去（${error?.code ?? '錯誤'}）`); }
-  if (done.error) return fail(done.error);
-  console.log(`已寫好那個資料夾的 ${HASHES_FILE}：${before}，現在 ${parsed.words.length} 個字。`
-    + `金鑰：${reused ? '沿用家目錄原本的' : '新建'} ${KEY_DIR}/${KEY_NAME}（這台電腦第一次跑以外都應該是沿用；第一次跑就說沿用，代表有人先放了金鑰，刪掉 ${KEY_DIR} 整個資料夾再跑一次）。`
-    + `到那個資料夾跑 node tools/leak-scan.mjs --words-status 確認找得到。`
-    + (done.stale ? `另外 ${done.stale} 份登記的 clone 還是舊的清單：對它們各跑一次這個指令。` : ''));
 }
 /**
  * 整段歷史（CI 用，D-002 第 7 點 C 批）：HEAD 走得到的每個 commit，照 pre-push 的規則掃（每個 commit 新增或改到的檔、訊息、作者）；

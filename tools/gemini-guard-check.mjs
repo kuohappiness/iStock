@@ -338,10 +338,10 @@ for (const layer of layers.length ? layers : ['hook', 'policy', 'both']) {
 // 規則檔要放在使用者資料夾才會生效（專案資料夾的 .gemini/policies/ 目前沒作用）：核對有沒有放、是不是最新的。
 const installed = join(homedir(), '.gemini', 'policies', 'istock.toml');
 if (!existsSync(installed)) {
-  console.log('\n使用者資料夾還沒放規則檔（.gemini/policies/istock.toml）：照 docs/plans/ai-collab.md〈準備 Gemini 的專用資料夾〉複製過去');
+  console.log('\n使用者資料夾還沒放規則檔（.gemini/policies/istock.toml）：照 docs/agents/hooks-and-tools.md〈準備 Gemini 的專用資料夾〉複製過去');
   failed = true;
 } else if (readFileSync(installed, 'utf8').replace(/\r\n/g, '\n') !== readFileSync(POLICY, 'utf8').replace(/\r\n/g, '\n')) {
-  console.log('\n使用者資料夾的規則檔和 repo 的不一樣：照 docs/plans/ai-collab.md〈準備 Gemini 的專用資料夾〉重新複製');
+  console.log('\n使用者資料夾的規則檔和 repo 的不一樣：照 docs/agents/hooks-and-tools.md〈準備 Gemini 的專用資料夾〉重新複製');
   failed = true;
 } else {
   console.log('\n使用者資料夾的規則檔和 repo 的一樣');
