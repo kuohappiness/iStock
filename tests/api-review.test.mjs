@@ -80,7 +80,7 @@ test('leak-read：Sonnet medium，預設 2 美元；--out 寫檔時也遮掉', (
   assert.equal(r.code, 0, r.stderr);
   assert.equal(readFileSync(out, 'utf8'), 'OK [redacted]\n');
   const s = lastCall();
-  assert.equal(s.at('--model'), 'claude-sonnet-5-5');
+  assert.equal(s.at('--model'), 'sonnet');
   assert.equal(s.at('--effort'), 'medium');
   assert.equal(s.at('--max-budget-usd'), '2');
 });
