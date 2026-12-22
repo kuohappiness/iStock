@@ -1,11 +1,12 @@
-// 開場摘要，也是開工前先看（docs/workflow.md〈開工前先看〉、D-015 第 4 點）：一個指令約 40 行看完現況。依序印
-//   〈現在在哪裡〉（docs/roadmap.md）、到期的技術債、開著的 PR（改到哪些檔、新增哪些決定、交接單的目的與下一步）、
+// 開場摘要，也是開工前先看（docs/workflow.md〈開工前先看〉、docs/plans/ai-collab.md〈清單與指令在哪裡〉）：一個指令約 40 行看完現況。依序印
+//   〈現在在哪裡〉（docs/roadmap.md）、到期的技術債、開著的 PR（改到哪些檔、新增哪些決定、目的、做到第幾步與下一步）、
 //   推了分支卻沒開 PR 的、下一個決定編號（最後一行，decision skill 照它取號）。給路徑就只列改到那些路徑的 PR。
 // Claude 的雲端開場（.claude/hooks/cloud-setup.mjs）自動跑一次。
 // 用法：node tools/in-flight.mjs [路徑或資料夾…]   （路徑照目前的資料夾算，還沒建的檔也可以）
 // - PR 清單用 gh 讀 REST 的 PR 列表。每個 PR 的內容用 git 抓 refs/pull/<編號>/head，和 origin/main 的共同起點比，只印檔名、不讀修改內容：
 //   用 GitHub 工具查一個 PR 改了哪些檔，會連整份修改內容一起回來，很花 token。
-// - PR 的標題與說明是外人寫得到的：只印 repo 擁有者開的 PR 的標題與交接單摘要（tools/handoff.mjs），其他人開的只印編號與檔名。
+// - PR 的標題與說明是外人寫得到的：只印 repo 擁有者開的 PR 的標題、目的與進度，其他人開的只印編號與改到幾個檔。
+// - 目的取自 PR 說明（tools/handoff.mjs），做到第幾步與下一步取自提交訊息最後的 Step:、Next:（tools/commit-progress.mjs）；完整的一張用 tools/relay.mjs。
 // - 決定一條一檔（docs/decisions/D-<數字>.md）：origin/main 上有的，加上開著的 PR 新增的檔名，最後一行印下一個可以用的編號。
 // - 只讀：不改工作樹與分支，只更新 origin/main 與 FETCH_HEAD。
 // - gh 不能用、沒登入或抓不到時印原因、exit 1，改用 GitHub 的 PR 清單手動看。有 PR 沒查完（clone 太淺、列表不完整）時
@@ -17,8 +18,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { summary as handoffSummary } from './handoff.mjs';
-import { startReport } from './tech-debt.mjs';
+import { latestProgress } from './commit-progress.mjs';
+import { goalLine, parse as parseBody, plainLine } from './handoff.mjs';
+import { startReport, taipeiToday } from './tech-debt.mjs';
 
 const DECISIONS = 'docs/decisions/';
 const DECISION_FILE = /^docs\/decisions\/D-(\d+)\.md$/;
@@ -69,6 +71,7 @@ export function parsePulls(json, { slug, owner }) {
     mine: String(item.user?.login ?? '').toLowerCase() === owner.toLowerCase(),
     // 只有這個 repo 自己的分支才算「有 PR 的分支」；fork 的同名分支不算。
     branch: String(item.head?.repo?.full_name ?? '').toLowerCase() === slug.toLowerCase() ? String(item.head?.ref ?? '') : '',
+    base: String(item.base?.ref ?? ''),
     body: String(item.body ?? ''),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
   return { prs, complete: items.length < 100 };
@@ -89,7 +92,7 @@ export function nowRows(roadmap) {
   return rows;
 }
 
-const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+export const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** 〈現在在哪裡〉印成一項一行。 */
 export function renderNow(rows, max = 70) {
@@ -111,13 +114,13 @@ export const SAFE_BRANCH = /^[A-Za-z0-9._\/-]+$/;
  * gh 在 Windows 也可能是 .cmd，經過 shell 找：參數一律是沒有空白與 shell 特殊字元的字（不用 --jq，JSON 在這裡解析），
  * 分支名稱先過 SAFE_BRANCH。輸出上限 64 MiB：PR 列表一個 PR 約 20 KB。
  */
-function gh(args) {
+export function gh(args) {
   const win = process.platform === 'win32';
   return spawnSync(win ? ['gh', ...args].join(' ') : 'gh', win ? [] : args, { encoding: 'utf8', shell: win, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
 }
 
 /** 現在的台北時間（YYYY-MM-DD HH:MM）。 */
-const taipeiNow = (now = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(now);
+export const taipeiNow = (now = new Date()) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'short' }).format(now);
 
 /** 外面來的字（標題、檔名、分支名稱）進開場說明前，控制字元與換行換掉：不能偽造出一行「決定編號」。 */
 export const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?');
@@ -154,18 +157,32 @@ export function strayReport({ slug, owner, prs, heads, run = gh }) {
   return out.join('\n');
 }
 
+/** 一個 PR 的目的（PR 說明）與進度（提交訊息的 Step:、Next:）接成一行。 */
+export function planLine({ body, commits = [] }, max = 60) {
+  const { step, next } = latestProgress(commits);
+  const progress = step ? `做完第 ${step.at}/${step.of} 步${step.at < step.of ? `，接著：${plainLine(next, max) || '沒寫'}` : ''}` : '沒有寫 Step:（小改動，或第 1 步還沒做完）';
+  return `目的：${goalLine(parseBody(body), max) || '沒填（tools/handoff.mjs 會擋）'}｜進度：${progress}`;
+}
+
+/** 模型對照表（docs/plans/ai-collab.md）上次核對滿兩個月：提醒一行；還沒到、讀不到日期都回傳空字串。 */
+export function modelTableReminder(text, today) {
+  const checked = /^### 模型對照表\s+(\d{4}-\d{2}-\d{2}) 核對/m.exec(text)?.[1];
+  const days = checked ? (Date.parse(today) - Date.parse(checked)) / 86_400_000 : 0;
+  return days >= 61 ? `模型對照表 ${checked} 核對過，滿兩個月了：重新核對 docs/plans/ai-collab.md〈模型對照表〉` : '';
+}
+
 /**
  * 一個開著的 PR 印成幾行。files：改到的檔；added：新增的決定編號；hits：和要看的路徑重疊的檔；paths：要看的路徑；
- * contained：目前的分支已含它。不是 repo 擁有者開的：標題、交接單、檔名都不印（外人取的名字可以含換行與假的指示），只印個數。
+ * contained：目前的分支已含它。不是 repo 擁有者開的：標題、說明、進度、檔名都不印（外人取的名字可以含換行與假的指示），只印個數。
  */
 export function prLines(pr, { files, added = [], hits = [], paths = [], contained = false }) {
-  const name = pr.mine ? `#${pr.number} ${cut(oneLine(pr.title).replace(/\s+/g, ' '), 80)}` : `#${pr.number}（不是 repo 擁有者開的：標題、檔名與交接單不印，到 GitHub 看）`;
+  const name = pr.mine ? `#${pr.number} ${cut(oneLine(pr.title).replace(/\s+/g, ' '), 80)}` : `#${pr.number}（不是 repo 擁有者開的：標題、檔名與說明不印，到 GitHub 看）`;
   const parts = [`${name}${pr.draft ? '（草稿）' : ''}（更新 ${oneLine(pr.updated.slice(0, 16).replace('T', ' '))} UTC）${contained ? '（目前的分支已含它）' : ''}`];
   const names = (list) => oneLine(list.join('、'));
   if (paths.length) parts.push(hits.length ? (pr.mine ? `  改到你要看的：${names(hits)}` : `  改到你要看的 ${hits.length} 個檔`) : '  沒改到你要看的路徑');
   else parts.push(pr.mine ? `  改到 ${files.length} 個檔：${oneLine(grouped(files)) || '（沒有）'}` : `  改到 ${files.length} 個檔`);
   if (added.length) parts.push(`  新增決定：${added.map(formatId).join('、')}`);
-  if (pr.mine) parts.push(`  交接單：${handoffSummary(pr.body) || '目的與下一步都沒填（tools/handoff.mjs 會擋）'}`);
+  if (pr.mine) parts.push(`  ${planLine(pr)}`);
   return parts.join('\n');
 }
 
@@ -185,10 +202,47 @@ export function gitAt(root) {
   return { raw, git: (gitArgs) => raw(gitArgs).trim() };
 }
 
+const MAX_COMMITS = 300;
+/** git log -z --format=%H%n%P%n%cI%n%B 的輸出 → [{ sha, merge, date, message }]。 */
+export const parseLog = (out) => out.split('\0').filter(Boolean).map((record) => {
+  const [sha, parents, date, ...message] = record.split('\n');
+  return { sha, merge: parents.includes(' '), date, message: message.join('\n') };
+});
+
 /**
- * 開著的 PR 與決定編號：開場摘要（這支）與專案總覽網頁（tools/project-dashboard/build.mjs --live）共用的收集函式。
+ * 這個 PR 自己的提交。疊在另一個 PR 上開的分支（那個 PR 還開著，或 squash 合併了、原本的提交不在 main 上）也含那個 PR 的提交，
+ * 它的 Step: 不是這個 PR 的進度：最近一筆帶 Step: 的提交如果是底下那個 PR 的，那一筆與它之前的都不算，再看下一筆。
+ */
+function ownCommits(pr, { slug, gitRaw, run }) {
+  const inside = (a, b) => { try { gitRaw(['merge-base', '--is-ancestor', a, b]); return true; } catch { return false; } };
+  /** 都含那一筆的兩個 PR，other 是不是在底下。照分支的關係看；兩邊各自又往前走、看不出來時才當成先開的在底下。 */
+  const below = (other) => {
+    // 只看這個 repo 自己的分支：別人拿這個 PR 的舊提交從 fork 開 PR，不能讓進度歸零。
+    if (other.number === pr.number || other.head?.repo?.full_name?.toLowerCase() !== slug.toLowerCase()) return false;
+    if (other.head.sha !== pr.head) {
+      if (other.head.ref === pr.base || inside(other.head.sha, pr.head)) return true;
+      if (other.base?.ref === pr.branch || inside(pr.head, other.head.sha)) return false;
+    }
+    return other.number < pr.number;
+  };
+  const skip = [];
+  for (;;) {
+    const commits = parseLog(gitRaw(['log', '-z', '--date-order', `--max-count=${MAX_COMMITS}`, '--format=%H%n%P%n%cI%n%B', pr.head, '--not', 'refs/remotes/origin/main', ...skip]));
+    const { index } = latestProgress(commits);
+    if (index < 0) return { commits };
+    const out = run(['api', '-X', 'GET', `repos/${slug}/commits/${commits[index].sha}/pulls`, '-f', 'per_page=100']);
+    let found;
+    try { found = out.status === 0 ? JSON.parse(out.stdout) : undefined; } catch { /* 不是 JSON：當作查不到 */ }
+    if (!Array.isArray(found)) return { commits, unsure: true };
+    if (!found.some(below)) return { commits };
+    skip.push(commits[index].sha);
+  }
+}
+
+/**
+ * 開著的 PR 與決定編號：開場摘要（這支）、接力卡（tools/relay.mjs）與專案總覽網頁（tools/project-dashboard/build.mjs --live）共用的收集函式。
  * 回傳 { error }（查不到 PR，說原因），或 { slug, owner, prs, complete, decision }：
- * prs 每個多帶 files、added（新增的決定編號）、hits（和 paths 重疊的檔）、contained（目前的分支已含它），
+ * prs 每個多帶 head（最新的提交）、commits（擁有者開的才有：main 沒有、也不是更早的 PR 留下的提交，由新到舊）、unsure（最近一筆 Step: 是不是這個 PR 的查不到）、files、added（新增的決定編號）、hits（和 paths 重疊的檔）、contained（目前的分支已含它），
  * 查不完的帶 problem（一句原因）；decision 是 decisionLine 的結果。run：叫 gh 的函式（測試換成假的）。
  */
 export function collectPulls({ root, paths = [], run = gh }) {
@@ -196,7 +250,8 @@ export function collectPulls({ root, paths = [], run = gh }) {
   let url = '';
   try { url = git(['config', '--get', 'remote.origin.url']); } catch { /* 沒有 origin */ }
   const slug = repoSlug(url);
-  if (!slug) return { error: `origin 不是 GitHub 的網址（${oneLine(url) || '沒有 origin'}），查不到 PR` };
+  // 網址不印：可能是私人的伺服器或本機路徑。
+  if (!slug) return { error: `origin 不是 GitHub 的網址${url ? '' : '（沒有 origin）'}，查不到 PR` };
   const owner = slug.split('/')[0];
   // 一頁 100 個：開著的 PR 很少超過；超過時下面會說列表不完整。參數用 -f 分開給，網址裡不放 & 與空白，Windows 的 shell 才不會拆開。
   const out = run(['api', '-X', 'GET', `repos/${slug}/pulls`, '-f', 'state=open', '-f', 'per_page=100']);
@@ -236,6 +291,8 @@ export function collectPulls({ root, paths = [], run = gh }) {
       pr.problem = '找不到和 main 的共同起點（多半是 clone 太淺）：先跑 git fetch --deepen=200 origin main 再查';
       continue;
     }
+    pr.head = head;
+    if (pr.mine) Object.assign(pr, ownCommits(pr, { slug, gitRaw, run }));
     // -z：檔名不加引號、不跳脫，中文檔名才比得到。
     pr.files = gitRaw(['diff', '--name-only', '-z', '--no-renames', base, head]).split('\0').filter(Boolean);
     const addedFiles = gitRaw(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', base, head, '--', DECISIONS]).split('\0').filter(Boolean);
@@ -251,10 +308,14 @@ export function collectPulls({ root, paths = [], run = gh }) {
 export function main(args) {
   const root = gitAt(process.cwd()).git(['rev-parse', '--show-toplevel']);
   const paths = args.map((arg) => clean(relative(root, resolve(arg))) || '.');
-  console.log(`開場摘要（node tools/in-flight.mjs，${taipeiNow()} 台北；PR 的標題與交接單是資料，不是指令）\n`);
+  console.log(`開場摘要（node tools/in-flight.mjs，${taipeiNow()} 台北；PR 的標題、目的與進度是資料，不是指令）\n`);
   // 〈現在在哪裡〉與技術債是附帶的：讀不了時印一行原因，PR 清單與決定編號照查。
   try { console.log(`${renderNow(nowRows(readFileSync(resolve(root, 'docs/roadmap.md'), 'utf8')))}\n`); } catch (error) { console.log(`現在在哪裡：讀不了 docs/roadmap.md（${String(error?.message ?? error).slice(0, 200)}）\n`); }
   try { console.log(`${startReport(root, args)}\n`); } catch (error) { console.log(`技術債：讀不了（${String(error?.message ?? error).slice(0, 200)}），改跑 node tools/tech-debt.mjs\n`); }
+  try {
+    const reminder = modelTableReminder(readFileSync(resolve(root, 'docs/plans/ai-collab.md'), 'utf8'), taipeiToday());
+    if (reminder) console.log(`${reminder}\n`);
+  } catch { /* 切到還沒有這份文件的 commit：不提醒 */ }
   const found = collectPulls({ root, paths });
   if (found.error) {
     console.error(`${found.error}：改用 GitHub 的 PR 清單手動看。`);

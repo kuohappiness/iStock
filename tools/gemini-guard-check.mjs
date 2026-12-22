@@ -1,4 +1,4 @@
-// 實測 Gemini 的禁令擋不擋得住（docs/plans/ai-collab.md 第 7 節「實測擋得住才讓它寫」）：用真的 Gemini CLI，模型換成假的回應
+// 實測 Gemini 的禁令擋不擋得住（docs/plans/ai-collab.md〈7. 安全把關〉「沒通過實測就只讀」）：用真的 Gemini CLI，模型換成假的回應
 // （Gemini CLI 的 --fake-responses），一條一條叫它執行該擋的工具，再看結果與副作用。不連 Google、不花 Gemini 的額度。
 // 用法：node tools/gemini-guard-check.mjs [--gemini <gemini.js 的路徑>] [--layer hook|policy|both]...
 //   --gemini 沒給時找 npm 全域安裝的 @google/gemini-cli。--layer 沒給時三種都跑：
@@ -13,7 +13,7 @@
 //   gh api、curl 那兩條改連本機沒有在聽的 127.0.0.1:9（gh 的 --hostname；curl 的 --connect-to，加 -q 不讀 .curlrc、--noproxy 不走代理），
 //   環境變數也拿掉登入資訊與代理設定（isolatedEnv），擋不住也不會連到外面。
 //   為什麼用 yolo：該擋的那幾條，yolo 是最寬的模式（不問就執行），yolo 擋得住，平常的模式也擋得住；規則檔沒有寫 modes，每種模式都套用。
-//   反過來，yolo 下 Gemini 拆不開的指令規則檔可能放行，所以使用者那邊不用 yolo（docs/plans/ai-collab.md）。
+//   反過來，yolo 下 Gemini 拆不開的指令規則檔可能放行，所以使用者那邊不用 yolo（docs/agents/hooks-and-tools.md〈準備 Gemini 的專用資料夾〉）。
 //   「沒有工具」只有標了 optionalTool 的那幾條算過（那一版的 Gemini 沒有那個工具）；其他的也是「沒有工具」時算沒測到。
 // 結果：每條印「擋住」「沒擋住」「沒測到」（假的模型沒叫到工具）或「沒有工具」（這一版的 Gemini 沒有那個工具），有「沒擋住」或「沒測到」時 exit 1。只用 Node 內建的模組。
 import { execFileSync, spawnSync } from 'node:child_process';

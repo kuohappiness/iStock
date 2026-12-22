@@ -1,4 +1,4 @@
-// Gemini 用的 git commit、push、merge、pull：讓提交前的檢查（.githooks/）真的跑（D-002、D-015）。
+// Gemini 用的 git commit、push、merge、pull：讓提交前的檢查（.githooks/）真的跑（D-002、D-017）。
 // 為什麼要這支：Gemini CLI 0.74 的 run_shell_command 每次都用環境變數 GIT_CONFIG_COUNT／KEY／VALUE 把 core.hooksPath 設成空的
 // （還有 credential.helper、core.sshCommand、編輯器），也設 GIT_CONFIG_NOSYSTEM，所以 Gemini 直接跑 git commit 時 pre-commit、
 // commit-msg 都不跑，git push 時 pre-push 不跑、也拿不到登入。這支：
