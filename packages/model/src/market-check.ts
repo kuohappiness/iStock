@@ -39,8 +39,9 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
   try { zone = zoneOffset(rules.timeZone); } catch { add(['timeZone'], `不認得的時區：${rules.timeZone}`); }
   if (zone && rules.utcOffset !== undefined) {
     const fixed = offsetMinutes(rules.utcOffset);
+    const exceptionYears = (rules.holidays?.exceptions ?? []).map((e) => Number(e.day.slice(0, 4)));
     // 每一天都看：有的時區一年只有一個月不同（齋戒月）。
-    const days = [...new Set([2026, 2027, ...(rules.holidays?.years ?? [])])].flatMap((year) => Array.from({ length: 366 }, (_, i) => Date.UTC(year, 0, 1 + i, 12) * 1000));
+    const days = [...new Set([2026, 2027, ...(rules.holidays?.years ?? []), ...exceptionYears])].flatMap((year) => Array.from({ length: 366 }, (_, i) => Date.UTC(year, 0, 1 + i, 12) * 1000));
     if (days.some((ts) => zone(ts) !== fixed)) add(['utcOffset'], `和 ${rules.timeZone} 的時差不同（有日光節約時間的時區不寫 utcOffset）`);
   }
 
@@ -83,10 +84,11 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
     const wrong = list.map(sessionProblem).find((p) => p !== undefined);
     if (wrong) { add(path, wrong); return; }
     if (list.at(-1)?.previous) add(path, '最後一段要在交易日當天（交易日用它的日期）');
-    // 前一個交易日最近是昨天：照昨天算不重疊，隔著週末也不會重疊。
+    // 平常的：前一個交易日最近是昨天，照昨天算不重疊，隔著週末也不會重疊。例外的那一天，前一個交易日是哪一天已經知道，下面照真的日期算。
+    if (!everyDay) return;
     const spans = list.map((s) => spanOf(s, s.previous ? 0 : 1440));
     if (overlaps(spans)) add(path, '時段要照時間排、不重疊（從 preopen 算到 lateUntil）');
-    else if (everyDay && spans.at(-1)!.end > spans[0]!.start + 1440) add(path, '最後一段收盤之後才能換到下一個交易日（第一段的 preopen 或 open）');
+    else if (spans.at(-1)!.end > spans[0]!.start + 1440) add(path, '最後一段收盤之後才能換到下一個交易日（第一段的 preopen 或 open）');
   };
   check(['sessions'], market.sessions, true);
   let i = 0;
@@ -99,7 +101,7 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
   const minutesTo = (day: TradingDay) => Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8))) / 60_000;
   const spansOf = (day: TradingDay) => (market.exceptions.get(day) ?? market.sessions).map((s) => spanOf(s, minutesTo(s.previous ? step(day, -1) : day)));
   holidays?.exceptions?.forEach(({ day }, n) => {
-    if (overlaps([step(day, -1), day, step(day, 1)].flatMap(spansOf))) add(['holidays', 'exceptions', n, 'sessions'], '和前一個或下一個交易日的時段重疊（從 preopen 算到 lateUntil）');
+    if (overlaps([step(day, -1), day, step(day, 1)].flatMap(spansOf))) add(['holidays', 'exceptions', n, 'sessions'], '時段要照時間排，和前一個、下一個交易日也不重疊（從 preopen 算到 lateUntil）');
   });
   return problems;
 }

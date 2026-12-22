@@ -20,7 +20,7 @@ const nite = (text: string): Micros => localTextToMicros(text, 'NITE');
 const hm = (ts: Micros) => microsToLocalText(ts, 'NITE').slice(5, 16);
 const trade = (text: string, price: number, size = 1): Trade => ({ type: 'trade', v: 0, instrument: ID, source: 'fake', ts: nite(text), price, size, side: 'unknown' });
 
-interface NightOptions { reference?: (day: string) => number; noReferences?: boolean; dir?: string; venue?: string }
+interface NightOptions { reference?: (day: string) => number; noReferences?: boolean; dir?: string; venue?: string; connectLater?: boolean; unwatched?: boolean }
 
 /** 接一個假的來源把核心跑起來：時鐘自己撥，成交自己送，商品清單可以卡住（看換日途中收到的成交）。 */
 async function startNight(t: TestContext, start: string, options: NightOptions = {}) {
@@ -30,6 +30,7 @@ async function startNight(t: TestContext, start: string, options: NightOptions =
   let now = nite(start);
   let emit!: (data: MarketData) => void;
   let gate: Promise<void> | undefined;
+  let subscribeGate: Promise<void> | undefined;
   const history: HistoryBarRequest[] = [];
   let historyBars: Bar[] = [];
   const logs: string[] = [];
@@ -44,8 +45,8 @@ async function startNight(t: TestContext, start: string, options: NightOptions =
     createAdapter(push) {
       emit = push;
       return {
-        source: 'fake', simulated: true, start() { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue, state: 'connected' }); }, stop() {},
-        subscribe: async () => ({ ok: true, value: undefined }),
+        source: 'fake', simulated: true, start() { if (!options.connectLater) emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue, state: 'connected' }); }, stop() {},
+        subscribe: async () => { await subscribeGate; return { ok: true, value: undefined }; },
         unsubscribe: async () => {},
         async instruments() {
           await gate;
@@ -64,15 +65,18 @@ async function startNight(t: TestContext, start: string, options: NightOptions =
     sleepGapMicros: 60_000_000, alertBackfillTimeoutMs: 24 * 3600_000, schedulerLimits: { queryTimeoutMs: 24 * 3600_000 },
   });
   closeBeforeRemoving(dir, () => core.stop());
+  const days: string[] = []; // 告訴裝置換到哪一天了
+  const { broadcast } = core.bus;
+  core.bus.broadcast = (key, message) => { if (key === 'tradingDay') days.push((message as { tradingDay: string }).tradingDay); broadcast.call(core.bus, key, message); };
   await core.start();
-  core.setDemand('d1', 'viewing', [id]);
+  if (!options.unwatched) core.setDemand('d1', 'viewing', [id]);
   const settle = async () => {
     for (let i = 0; i < 5; i++) { await core.subscriptions.settled(); await core.snapshots.idle(); await new Promise((r) => setImmediate(r)); }
     await storage.flush();
   };
   await settle();
   return {
-    core, storage, dir, history, logs, asked, settle,
+    core, storage, dir, history, logs, asked, days, settle,
     /** 只撥時鐘，不跑 tick。 */
     set(text: string) { now = nite(text); },
     async tick(text?: string) { if (text) now = nite(text); timers.fire(); await core.tick(); await settle(); },
@@ -81,6 +85,7 @@ async function startNight(t: TestContext, start: string, options: NightOptions =
     send(...list: MarketData[]) { for (const data of list) emit(data); },
     source(state: 'connected' | 'reconnecting') { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue, state }); },
     holdInstruments() { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
+    holdSubscribe() { let open!: () => void; subscribeGate = new Promise((r) => { open = r; }); return () => { subscribeGate = undefined; open(); }; },
     answerHistory(bars: Bar[]) { historyBars = bars; },
     bars: () => core.bars.bars(id).map((b) => [hm(b.start), b.close, b.volume, b.tradingDay, b.incomplete === true]),
   };
@@ -100,18 +105,20 @@ test('台股與夜盤市場：全市場快照的時段從開盤、收盤推算�
   assert.deepEqual(list(backupSlots('NITE', '2026-12-02')), ['12-02T14:30'], '15:00 換日之後不查前一天的');
 });
 
-test('15:00 換日就開盤：換日途中收到的成交先留著，換好再照順序處理；第一根 K 棒是完整的，成交金額乘上契約乘數', async (t) => {
+test('15:00 換日就開盤：第一筆一到就換日，換日途中收到的照順序處理；第一根 K 棒是完整的，成交金額乘上契約乘數', async (t) => {
   const h = await startNight(t, '2026-12-01T14:58:00');
   assert.equal(h.core.tradingDay, '2026-12-01');
   await h.walk('2026-12-01T14:59:59');
   const open = h.holdInstruments();
   h.set('2026-12-01T15:00:00.050');
-  h.send(trade('2026-12-01T15:00:00.010', 100, 2)); // 還沒跑 tick：還沒換日
-  assert.equal(h.core.snapshots.get(ID)?.last, undefined, '不算進前一天');
+  h.source('connected'); // 本來就連著、又說一次：不算剛連上
+  h.send(trade('2026-12-01T15:00:00.010', 100, 2)); // 還沒跑 tick
+  assert.equal(h.core.tradingDay, '2026-12-02', '第一筆一到就換日');
+  assert.deepEqual(h.bars(), [['12-01T15:00', 100, 2, '2026-12-02', false]]);
   const ticking = h.core.tick();
   await new Promise((r) => setImmediate(r));
-  assert.equal(h.core.tradingDay, '2026-12-02', '換日換到一半（在等商品清單）');
   h.send(trade('2026-12-01T15:00:00.040', 103, 3));
+  assert.notEqual(h.core.snapshots.get(ID)?.last, 103, '換日換到一半（在等商品清單）：快照還是前一天的，不能算進去');
   open();
   await ticking;
   h.send(trade('2026-12-01T15:00:20', 102, 1));
@@ -184,42 +191,179 @@ test('開盤那一刻沒在收（斷線剛接回、剛訂到），換日檢查�
   }
 });
 
-test('留著的成交之後電腦睡著：同一天醒來的，睡著那段記成缺口；睡過下一次換日的，丟掉', async (t) => {
-  const h = await startNight(t, '2026-12-01T14:58:00');
-  await h.walk('2026-12-01T14:59:59');
-  h.set('2026-12-01T15:00:00.020');
-  h.send(trade('2026-12-01T15:00:00.010', 100, 2));
-  await h.tick('2026-12-01T15:30:00');
-  h.send(trade('2026-12-01T15:30:20', 105));
-  assert.deepEqual(h.bars(), [['12-01T15:00', 100, 2, '2026-12-02', true], ['12-01T15:30', 105, 1, '2026-12-02', true]]);
-  assert.deepEqual([hm(h.core.bars.pending(ID)!.from), hm(h.core.bars.pending(ID)!.to)], ['12-01T15:00', '12-01T15:30']);
-  await h.core.stop();
+test('換日途中退訂、訂閱：退訂前收到的照樣進 K 棒；訂到之前推來的不進', async (t) => {
+  const left = await startNight(t, '2026-12-01T14:58:00');
+  await left.walk('2026-12-01T14:59:59');
+  const open = left.holdInstruments();
+  left.set('2026-12-01T15:00:00.050');
+  left.send(trade('2026-12-01T15:00:00.010', 100, 2));
+  left.core.bars.liveStopped(ID, nite('2026-12-01T15:00:00.060')); // 名額讓給別檔、退訂的那一刻核心做的事
+  open();
+  await left.tick('2026-12-01T15:00:01');
+  assert.deepEqual(left.bars(), [['12-01T15:00', 100, 2, '2026-12-02', true]]);
+  assert.equal(left.core.snapshots.get(ID)!.last, 100, '快照換好之後補上');
+  await left.core.stop();
 
-  const over = await startNight(t, '2026-12-01T14:58:00');
-  await over.walk('2026-12-01T14:59:59');
-  over.set('2026-12-01T15:00:00.020');
-  over.send(trade('2026-12-01T15:00:00.010', 100, 2));
-  await over.tick('2026-12-02T15:00:10');
-  assert.equal(over.core.tradingDay, '2026-12-03');
-  assert.equal(over.core.snapshots.get(ID)?.last, undefined);
-  assert.deepEqual(over.bars(), []);
+  const late = await startNight(t, '2026-12-01T14:50:00', { unwatched: true });
+  await late.walk('2026-12-01T14:59:59');
+  const loaded = late.holdInstruments();
+  const answered = late.holdSubscribe();
+  late.set('2026-12-01T15:00:10');
+  const ticking = late.core.tick();
+  late.core.setDemand('d1', 'viewing', [ID]);
+  await new Promise((r) => setImmediate(r));
+  late.send(trade('2026-12-01T15:00:20', 90, 7)); // 「訂到了」還沒回來
+  late.set('2026-12-01T15:01:05');
+  answered();
+  await late.core.subscriptions.settled();
+  loaded();
+  await ticking;
+  late.send(trade('2026-12-01T15:01:10', 101));
+  assert.deepEqual(late.bars(), [['12-01T15:01', 101, 1, '2026-12-02', true]]);
+  assert.deepEqual([hm(late.core.bars.pending(ID)!.from), hm(late.core.bars.pending(ID)!.to)], ['12-01T15:00', '12-01T15:01']);
 });
 
-test('時間比現在晚很多的成交（來源的時間壞了）不留，也不會擋住後面的斷線狀態；留不下的那幾筆記成缺口', async (t) => {
-  const h = await startNight(t, '2026-12-01T14:58:00');
-  h.send(trade('2026-12-02T16:00:00', 999));
-  h.source('reconnecting');
-  assert.equal(h.core.status().source, 'reconnecting');
-  h.source('connected');
+test('開盤之後來源才第一次連上：第一根標成不完整；剛好在開盤那一刻換日也一樣', async (t) => {
+  for (const at of ['2026-12-01T15:00:00', '2026-12-01T15:00:00.050']) {
+    const h = await startNight(t, '2026-12-01T14:58:00', { connectLater: true });
+    await h.walk('2026-12-01T14:59:59');
+    await h.tick(at);
+    h.set('2026-12-01T15:00:30');
+    h.source('connected');
+    h.send(trade('2026-12-01T15:00:40', 100));
+    assert.deepEqual(h.bars(), [['12-01T15:00', 100, 1, '2026-12-02', true]], at);
+    await h.core.stop();
+  }
+  // 來源在開盤之後、第一次檢查之前才連上，換日是第一筆帶起來的。
+  const h = await startNight(t, '2026-12-01T14:58:00', { connectLater: true });
   await h.walk('2026-12-01T14:59:59');
   h.set('2026-12-01T15:00:00.020');
-  const one = trade('2026-12-01T15:00:00.010', 100);
-  for (let i = 0; i < 200_005; i++) h.send(one);
+  h.source('connected');
+  h.send(trade('2026-12-01T15:00:00.030', 100));
+  assert.deepEqual(h.bars(), [['12-01T15:00', 100, 1, '2026-12-02', true]]);
+});
+
+test('換日前後電腦睡著：睡著那段記成缺口，不管醒來先到的是檢查還是成交、成交跨幾分鐘、清單查到了沒', async (t) => {
+  for (const first of ['tick', 'trade'] as const) {
+    for (const loading of [false, true]) {
+      const what = `${first} ${loading}`;
+      const h = await startNight(t, '2026-12-01T14:58:00');
+      await h.walk('2026-12-01T14:59:59');
+      const open = loading ? h.holdInstruments() : () => {};
+      h.set('2026-12-01T15:00:00.020');
+      h.send(trade('2026-12-01T15:00:00.010', 100, 2));
+      h.set('2026-12-01T15:30:00');
+      const ticking = first === 'tick' ? h.core.tick() : undefined;
+      h.send(trade('2026-12-01T15:30:20', 105), trade('2026-12-01T15:31:10', 106));
+      open();
+      await ticking;
+      await h.tick('2026-12-01T15:30:50');
+      assert.deepEqual(h.bars(), [['12-01T15:00', 100, 2, '2026-12-02', true], ['12-01T15:30', 105, 1, '2026-12-02', true], ['12-01T15:31', 106, 1, '2026-12-02', false]], what);
+      assert.deepEqual([hm(h.core.bars.pending(ID)!.from), hm(h.core.bars.pending(ID)!.to)], ['12-01T15:00', '12-01T15:30'], what);
+      assert.equal(h.core.snapshots.get(ID)!.last, 106, what);
+      assert.equal(h.logs.filter((l) => l.startsWith('core.clock-gap')).length, 1, `${what}：同一次睡著只記一次`);
+      await h.core.stop();
+    }
+  }
+});
+
+test('清單還沒查到就睡過下一次換日：新的一天的第一筆不會丟，前一天的不算進來', async (t) => {
+  for (const first of ['tick', 'trade'] as const) {
+    const h = await startNight(t, '2026-12-01T14:58:00', { reference: (day) => (day === '2026-12-03' ? 97 : 100) });
+    await h.walk('2026-12-01T14:59:59');
+    const open = h.holdInstruments();
+    h.set('2026-12-01T15:00:00.020');
+    h.send(trade('2026-12-01T15:00:00.010', 100, 2));
+    h.set('2026-12-02T15:00:10');
+    const ticking = first === 'tick' ? h.core.tick() : undefined;
+    h.send(trade('2026-12-02T15:00:10', 98, 4));
+    assert.equal(h.core.tradingDay, '2026-12-03', first);
+    open();
+    await ticking;
+    await h.tick('2026-12-02T15:00:20');
+    assert.deepEqual(h.bars(), [['12-02T15:00', 98, 4, '2026-12-03', true]], first);
+    const snapshot = h.core.snapshots.get(ID)!;
+    assert.deepEqual([snapshot.tradingDay, snapshot.referencePrice, snapshot.last, snapshot.volume], ['2026-12-03', 97, 98, 4], first);
+    assert.deepEqual(h.days, ['2026-12-03'], `${first}：不先告訴裝置換到已經過去的那一天`);
+    await h.core.stop();
+  }
+});
+
+test('換日快做完時睡過下一次換日：兩次換日一前一後做，最後停在新的那一天', async (t) => {
+  const h = await startNight(t, '2026-12-01T14:58:00');
+  await h.walk('2026-12-01T14:59:59');
+  const { loadSnapshots } = h.storage;
+  let open!: () => void;
+  const held = new Promise<void>((r) => { open = r; });
+  let waiting = false;
+  h.storage.loadSnapshots = async (day) => { if (day === '2026-12-02') { waiting = true; await held; } return loadSnapshots.call(h.storage, day); };
+  h.set('2026-12-01T15:00:00.020');
+  h.send(trade('2026-12-01T15:00:00.010', 100, 2));
+  for (let i = 0; i < 1000 && !waiting; i++) await new Promise((r) => setTimeout(r, 5));
+  h.set('2026-12-02T15:00:10');
+  h.send(trade('2026-12-02T15:00:10', 98, 4));
+  await new Promise((r) => setTimeout(r, 150)); // 沒有等前一次的話，後一次這時已經換好了
+  open();
+  await h.tick('2026-12-02T15:00:20');
+  assert.deepEqual(h.days, ['2026-12-02', '2026-12-03']);
+  const snapshot = h.core.snapshots.get(ID)!;
+  assert.deepEqual([snapshot.tradingDay, snapshot.last, snapshot.volume], ['2026-12-03', 98, 4]);
+});
+
+test('清單查了好幾分鐘：一直在收，不會被當成睡著過', async (t) => {
+  const h = await startNight(t, '2026-12-01T14:58:00');
+  await h.walk('2026-12-01T14:59:59');
+  const open = h.holdInstruments();
+  const ticks: Promise<void>[] = [];
+  for (const at of ['15:00:00.050', '15:00:40', '15:01:20', '15:02:00']) {
+    h.set(`2026-12-01T${at}`);
+    ticks.push(h.core.tick());
+    h.send(trade(`2026-12-01T${at}`, 100));
+  }
+  open();
+  await Promise.all(ticks);
+  assert.deepEqual(h.bars().map((b) => [b[0], b[2], b[4]]), [['12-01T15:00', 2, false], ['12-01T15:01', 1, false], ['12-01T15:02', 1, false]]);
+  assert.equal(h.core.bars.pending(ID), undefined);
+});
+
+test('時間比現在晚很多的成交（來源的時間壞了）不用、不會提早換日，那一檔的第一根等歷史 K；電腦的時鐘慢一點點的照用', async (t) => {
+  const h = await startNight(t, '2026-12-01T14:58:00');
+  await h.walk('2026-12-01T14:59:00');
+  h.send(trade('2026-12-01T23:00:00', 999), trade('2026-12-01T23:00:01', 999));
+  assert.equal(h.core.tradingDay, '2026-12-01');
+  assert.equal(h.logs.filter((l) => l.startsWith('core.data-ahead')).length, 1, '一檔一天只記一次');
+  h.source('reconnecting');
+  assert.equal(h.core.status().source, 'reconnecting', '斷線馬上處理');
+  h.source('connected');
+  await h.walk('2026-12-01T15:00:00.050');
+  assert.equal(h.core.snapshots.get(ID)!.last, undefined);
+  h.send(trade('2026-12-01T15:00:20', 100));
+  assert.deepEqual(h.bars(), [['12-01T15:00', 100, 1, '2026-12-02', true]]);
+  // 隔天就好了。
+  await h.walk('2026-12-02T15:00:00.050');
+  h.send(trade('2026-12-02T15:00:20', 100));
+  assert.equal(h.bars()[0]![4], false);
+  await h.core.stop();
+
+  const slow = await startNight(t, '2026-12-01T14:58:00');
+  await slow.walk('2026-12-01T14:59:40');
+  slow.send(trade('2026-12-01T15:00:00.010', 100));
+  assert.deepEqual([slow.core.tradingDay, slow.bars()], ['2026-12-02', [['12-01T15:00', 100, 1, '2026-12-02', false]]]);
+  await slow.tick('2026-12-01T14:59:41');
+  assert.equal(slow.core.tradingDay, '2026-12-02', '時鐘還沒到 15:00，也不會換回去');
+});
+
+test('清單查很久：快照先記的有上限，K 棒一筆都不少', async (t) => {
+  const h = await startNight(t, '2026-12-01T14:58:00');
+  await h.walk('2026-12-01T14:59:59');
+  const open = h.holdInstruments();
+  h.set('2026-12-01T15:00:00.020');
+  for (let i = 0; i < 200_005; i++) h.send(trade('2026-12-01T15:00:00.010', 100));
+  assert.equal(h.logs.filter((l) => l === 'core.held-full 2026-12-02').length, 1);
+  open();
   await h.tick('2026-12-01T15:00:00.050');
-  h.send(trade('2026-12-01T15:01:20', 101));
-  assert.ok(h.logs.includes('core.held-full 2026-12-01'));
-  assert.equal(h.bars()[0]![4], true, '少了幾筆，不能當成完整的');
-  assert.equal(hm(h.core.bars.pending(ID)!.from), '12-01T15:00');
+  assert.deepEqual(h.bars(), [['12-01T15:00', 100, 200_005, '2026-12-02', false]]);
+  assert.equal(h.core.snapshots.get(ID)!.volume, 200_000);
 });
 
 test('當天開、過了午夜才收的市場：凌晨重開，缺的那段照樣補，查到隔天的日期', async (t) => {
