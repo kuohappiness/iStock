@@ -5,8 +5,8 @@
 //   一筆成交讓它從還沒到變成已經到才觸發；剛好相等算到（≥、≤）。
 // - 哪些成交算數：試撮、零股、盤後定價不算，時間照 K 棒合成同一套（minuteBarStart，草案 1.8）。
 import { minuteBarStart } from './bars.ts';
+import type { TickRule } from './market.ts';
 import { formatPrice, roundToTick, tickSize } from './price.ts';
-import type { TickRule } from './price.ts';
 import type { Trade, Venue } from './types.ts';
 
 /**

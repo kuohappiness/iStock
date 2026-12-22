@@ -1,39 +1,8 @@
 // 價格的換算、升降單位與漲跌停（docs/plans/core-formats.md 1.2）。價格一律是整數：實際價格 × 10^priceDecimals。
-// 升降單位與漲跌停照證交所的規定：〈集中市場交易制度介紹〉的升降單位表與漲跌停價格計算範例
-// （https://www.twse.com.tw/zh/products/system/trading.html，營業細則第 62、63 條，2026-11-30 讀）。
+// 升降單位的表寫在市場模組（台股：modules/market-tw），這裡只照表算。漲跌停的算法照證交所的規定：〈集中市場交易制度介紹〉的
+// 漲跌停價格計算範例（https://www.twse.com.tw/zh/products/system/trading.html，營業細則第 63 條，2026-11-30 讀）。
+import type { TickRule } from './market.ts';
 import type { Warning } from './types.ts';
-
-/** 一段價格區間的升降單位：price >= from 時用 tick（都是整數，小數位數 2，也就是「分」）。 */
-interface Band { from: number; tick: number }
-export interface TickRule { name: string; decimals: number; bands: readonly Band[] }
-
-/**
- * 升降單位的規則表。
- * - tw-stock（股票）：未滿 10 元 0.01、10～50 元 0.05、50～100 元 0.1、100～500 元 0.5、500～1000 元 1、1000 元以上 5。
- *   證交所董事會通過把 1000 元以上改成 1 元，待主管機關核定（2026 年的報導寫預計 2027 年 7 月）：生效時改這張表，交易日之前的照舊表。
- * - tw-etf（ETF、受益證券）：未滿 50 元 0.01、50 元以上 0.05。
- * - tw-index（指數，D-011）：一律 0.01 點；指數沒有漲跌停，limitPrices 不用在指數上。
- */
-export const TICK_RULES: Readonly<Record<string, TickRule>> = {
-  'tw-stock': {
-    name: 'tw-stock', decimals: 2,
-    bands: [{ from: 0, tick: 1 }, { from: 1000, tick: 5 }, { from: 5000, tick: 10 }, { from: 10000, tick: 50 }, { from: 50000, tick: 100 }, { from: 100000, tick: 500 }],
-  },
-  'tw-etf': {
-    name: 'tw-etf', decimals: 2,
-    bands: [{ from: 0, tick: 1 }, { from: 5000, tick: 5 }],
-  },
-  'tw-index': {
-    name: 'tw-index', decimals: 2,
-    bands: [{ from: 0, tick: 1 }],
-  },
-};
-
-export function tickRule(name: string): TickRule {
-  const rule = TICK_RULES[name];
-  if (!rule) throw new Error(`不認得的升降單位規則：${name}`);
-  return rule;
-}
 
 /** price 所在區間的升降單位（剛好在分界上的，用上面那一段：10.00 元的升降單位是 0.05）。 */
 export function tickSize(rule: TickRule, price: number): number {

@@ -9,7 +9,7 @@
 // - 價格：SSE 是文字（"48.35" 逐字換成 4835，沒有誤差），快照與歷史 K 是數字（四捨五入到小數位數）；不在升降單位上的記警告。
 // - 數量：整股的推播、快照、歷史 K 是張，乘上 lotSize 換成股；盤中零股（intraday_odd）本來就是股。
 // - 歷史 K 標在 K 棒結束的時間，換成開始（減一根的長度）。
-import { localTextToMicros, MICROS_PER_MINUTE, normalizePrice, tickRule } from '@istock/sdk';
+import { kindRules, localTextToMicros, MICROS_PER_MINUTE, normalizePrice, tickRule } from '@istock/sdk';
 import type { Bar, Book, BookLevel, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, SourceUsage, Trade, TradingDay, Venue } from '@istock/sdk';
 
 export const SOURCE = 'sinopac';
@@ -164,7 +164,7 @@ export const INDEXES: readonly IndexEntry[] = [
   { instrument: 'TWSE:IX0001', symbol: 'TAIEX', name: '加權指', exchange: 'TSE' },
   { instrument: 'TPEX:IX0043', symbol: 'TPEX', name: '櫃買指', exchange: 'OTC' },
 ];
-export const INDEX_TICK_RULE = 'tw-index';
+const indexRules = () => kindRules('TWSE', 'index')!;
 /** 指數的推播事件（官方套件的 QuoteIdxV1，topic QUO/v1/IND）。 */
 export const SSE_INDEX = 'quote_idx';
 
@@ -196,10 +196,10 @@ export function toIndexInstrument(c: WireContractInfo, entry: IndexEntry, ts: Mi
   const warnings: Warning[] = [];
   const instrument: Instrument = {
     type: 'instrument', v: 0, source: SOURCE, ts, instrument: entry.instrument, symbol: entry.symbol, venue: splitId(entry.instrument).venue, name: entry.name,
-    kind: 'index', currency: 'TWD', priceDecimals: 2, lotSize: 1, tickRule: INDEX_TICK_RULE,
+    kind: 'index', currency: 'TWD', priceDecimals: 2, lotSize: indexRules().lotSize, tickRule: indexRules().tickRule,
   };
   const tradingDay = (c.update_date ?? '').slice(0, 10).replaceAll('/', '-');
-  const reference = wirePrice(c.reference ?? undefined, INDEX_TICK_RULE, warnings);
+  const reference = wirePrice(c.reference ?? undefined, instrument.tickRule, warnings);
   if (reference === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(tradingDay)) {
     warnings.push({ code: 'index.invalid', message: '指數的商品資料沒有昨收或日期' });
     return { instrument, day: undefined, warnings };
@@ -220,7 +220,7 @@ const wireAmount = (input: unknown): number | undefined => {
 export function toIndexTrade(q: WireQuoteIdx, id: InstrumentId, warnings: Warning[], units: IndexUnits = INDEX_UNITS): Trade | undefined {
   const ts = typeof q.Date === 'string' && typeof q.Time === 'string' ? wireTime(`${q.Date.replaceAll('/', '-')} ${q.Time}`) : undefined;
   if (ts === undefined) { warnings.push({ code: 'time.invalid', message: '指數推播的時間格式不對' }); return undefined; }
-  const price = wirePrice(q.Close, INDEX_TICK_RULE, warnings);
+  const price = wirePrice(q.Close, indexRules().tickRule, warnings);
   if (price === undefined) return undefined;
   const trade: Trade = { type: 'trade', v: 0, source: SOURCE, ts, instrument: id, price, size: 0, side: 'unknown' };
   if (units.volume !== undefined) {
@@ -265,7 +265,7 @@ export function wireTime(text: string): Micros | undefined {
 }
 
 /** 台股的 ETF 代號是 00 開頭（骨架只分這兩種；其他種類之後照商品資料的 category 再分）。 */
-export const tickRuleFor = (code: string) => (code.startsWith('00') ? 'tw-etf' : 'tw-stock');
+const kindFor = (code: string) => (code.startsWith('00') ? 'etf' : 'stock');
 
 /** 價格換成整數：文字逐字換算、數字四捨五入；不在升降單位上（rule 是那一檔的升降單位）的記警告（價格照樣回傳）。 */
 export function wirePrice(input: string | number | undefined, rule: string, warnings: Warning[]): number | undefined {
@@ -297,11 +297,12 @@ export function contractText(input: unknown, field: string, warnings: Warning[])
 export function toInstrument(c: WireContractInfo, exchange: WireExchange, ts: Micros): { instrument: Instrument; day: InstrumentDay | undefined; warnings: Warning[] } {
   const warnings: Warning[] = [];
   const id = instrumentId(exchange, c.code);
-  const rule = tickRuleFor(c.code);
+  const kind = kindFor(c.code);
+  const { tickRule: rule, lotSize } = kindRules(venueOf(exchange), kind)!;
   const unit = c.unit ?? 0;
   const instrument: Instrument = {
     type: 'instrument', v: 0, source: SOURCE, ts, instrument: id, symbol: c.code, venue: venueOf(exchange), name: contractText(c.name, '名稱', warnings) ?? c.code,
-    kind: rule === 'tw-etf' ? 'etf' : 'stock', currency: 'TWD', priceDecimals: 2, lotSize: unit > 0 ? unit : 1000, tickRule: rule,
+    kind, currency: 'TWD', priceDecimals: 2, lotSize: unit > 0 ? unit : lotSize, tickRule: rule,
   };
   const industry = contractText(c.category, '產業別', warnings);
   if (industry) instrument.industry = industry;

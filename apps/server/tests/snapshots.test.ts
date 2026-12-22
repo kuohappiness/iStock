@@ -127,6 +127,12 @@ test('試撮之後一直沒有真的成交：過了開盤後（09:05）、收盤
   const after = close.get(ID)!;
   assert.deepEqual({ trial: after.trialPrice, last: after.last }, { trial: undefined, last: 10100 });
   assert.ok(after.ts >= at('13:29:55'), '拿掉試撮價的那一份 ts 不往回退');
+  // 收盤前的試撮不照「開盤後」那一條拿掉：13:45 之前都留著
+  const auction = store([closing]);
+  auction.applyTrade({ ...trade(at('13:26:00'), 10300, 0, 5000), trial: true });
+  auction.tick(at('13:44:59'));
+  assert.equal(auction.get(ID)!.trialPrice, 10300);
+  await auction.idle();
 });
 
 test('試撮的邊界：比手上的真的成交舊的試撮不記；零股的試撮不記；收盤前試撮中補查回來有量但比試撮舊時留著', async () => {

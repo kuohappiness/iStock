@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { checkEntryExports, checkManifest } from '@istock/model/manifest';
+import { checkEntryExports, checkManifest, marketClashes } from '@istock/model/manifest';
 import type { Manifest } from '@istock/model/manifest';
 
 const draft = readFileSync(new URL('../../../docs/plans/core-formats.md', import.meta.url), 'utf8');
@@ -265,4 +265,102 @@ test('MA-2 指標的預設：分 K 寫 minute、其他寫 *、自訂的分 K 週
   manifest.provides.indicators[1].defaults = [{ intervals: ['minute', '7m', '240m', '1w', '1mo'], lines: [{ period: 144 }, { period: 169 }] }];
   const result = checkManifest(manifest);
   assert.equal(result.ok, true, JSON.stringify(!result.ok && result.errors));
+});
+
+/** 期貨那種有夜盤的市場規則（虛構），拿來一次改壞一個地方。 */
+const night = () => ({
+  id: 'night', title: '假的夜盤市場', venues: ['NITE'], timeZone: 'Asia/Taipei', utcOffset: '+08:00', currency: 'TWD',
+  sessions: [
+    { id: 'night', on: 'previous', open: '15:00', close: '29:00', lateUntil: '29:15' },
+    { id: 'day', open: '08:45', close: '13:45', lateUntil: '14:00', preopen: '08:00', openingAuction: '08:30', closingAuction: '13:40' },
+  ],
+  holidays: { years: [2026], closed: [{ day: '2026-12-25', name: '虛構的休市日' }], exceptions: [{ day: '2026-12-28', sessions: [{ id: 'day', close: '12:00', lateUntil: '12:15', closingAuction: '11:55' }] }] },
+  kinds: { future: { lotSize: 1, tickRule: 'nite-point', multiplier: 200, corporateActions: false } },
+  tickRules: [{ name: 'nite-point', decimals: 0, bands: [{ from: 0, tick: 1 }, { from: 100, tick: 5 }] }],
+});
+const marketModule = (...markets: unknown[]) => ({ manifest: 0, id: 'istock.market-test', name: '測試', version: '0.1.0', core: '>=0 <1', runsOn: ['device', 'server'], activation: ['startup'], provides: { markets }, entry: {} });
+
+test('市場規則（草案 4.1）：內建的、文件裡的例子與有夜盤的都通過，不用進入點', () => {
+  for (const name of ['market-tw', 'market-taifex']) {
+    const result = checkManifest(JSON.parse(readFileSync(new URL(`../../../modules/${name}/manifest.json`, import.meta.url), 'utf8')));
+    assert.ok(result.ok, `${name}：${JSON.stringify(!result.ok && result.errors)}`);
+  }
+  const result = checkManifest(marketModule(night()));
+  assert.ok(result.ok, JSON.stringify(!result.ok && result.errors));
+  // 星期一的夜盤是星期五開的、週六早上才收，隔著週末不會疊到星期一提早的開盤前。
+  const monday = night();
+  monday.holidays.exceptions = [{ day: '2026-12-07', sessions: [{ id: 'night', close: '32:15', lateUntil: '32:30' }, { id: 'day' }] }] as never;
+  const allowed = checkManifest(marketModule(monday));
+  assert.ok(allowed.ok, JSON.stringify(!allowed.ok && allowed.errors));
+  const example = [...draft.matchAll(/```json\n([\s\S]*?)\n```/g)].map((m) => JSON.parse(m[1]!)).find((j) => j.id === 'tw');
+  const documented = checkManifest(marketModule({ ...example, kinds: { index: example.kinds.index } }));
+  assert.ok(documented.ok, JSON.stringify(!documented.ok && documented.errors));
+});
+
+test('市場規則：寫錯的都擋下，訊息指出是哪個欄位', () => {
+  const cases: [string, (m: any) => void, string, RegExp][] = [
+    ['時刻的寫法', (m) => { m.sessions[1].open = '8:45'; }, 'sessions.1.open', /HH:MM/],
+    ['沒有 24 小時以上又開在 24 點之後', (m) => { m.sessions[0].open = '25:00'; }, 'sessions', /open 要是開盤那一天的時刻/],
+    ['收盤早於開盤', (m) => { m.sessions[1].close = '08:00'; }, 'sessions', /close 要在 open 之後/],
+    ['lateUntil 早於收盤', (m) => { m.sessions[1].lateUntil = '13:00'; }, 'sessions', /lateUntil 不能早於 close/],
+    ['一段超過一天', (m) => { m.sessions[0].close = '39:30'; m.sessions[0].lateUntil = '39:30'; }, 'sessions', /不能超過一天/],
+    ['開盤前試撮在開盤之後', (m) => { m.sessions[1].openingAuction = '08:50'; }, 'sessions', /要照先後/],
+    ['開盤前晚於試撮', (m) => { m.sessions[1].preopen = '08:40'; }, 'sessions', /要照先後/],
+    ['收盤前試撮不在盤中', (m) => { m.sessions[1].closingAuction = '13:45'; }, 'sessions', /closingAuction 要在/],
+    ['兩段重疊（算到 lateUntil）', (m) => { m.sessions[0].close = '32:30'; m.sessions[0].lateUntil = '32:50'; m.sessions[1].preopen = '08:40'; m.sessions[1].openingAuction = '08:41'; }, 'sessions', /不重疊/],
+    ['下一段的開盤前疊到上一段', (m) => { m.sessions[1].preopen = '05:00'; }, 'sessions', /不重疊/],
+    ['固定的時差一年只有一個月不對', (m) => { m.timeZone = 'Africa/Casablanca'; m.utcOffset = '+01:00'; }, 'utcOffset', /時差不同/],
+    ['固定的時差只在例外那一年不對', (m) => { m.timeZone = 'America/Asuncion'; m.utcOffset = '-03:00'; m.holidays = { years: [], closed: [], exceptions: [{ day: '2024-07-01', sessions: [{ id: 'day' }] }] }; }, 'utcOffset', /時差不同/],
+    ['例外那天的兩段重疊，前一個交易日就是昨天', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night', close: '32:15', lateUntil: '32:30' }, { id: 'day' }] }; }, 'holidays.exceptions.0.sessions', /重疊/],
+    ['休市三個月以後的夜盤提早，疊到休市前那天延後的日盤', (m) => {
+      m.holidays.closed = Array.from({ length: 90 }, (_, i) => new Date(Date.UTC(2026, 0, 6 + i))).filter((d) => ![0, 6].includes(d.getUTCDay())).map((d) => ({ day: d.toISOString().slice(0, 10), name: '虛構的休市日' }));
+      m.holidays.exceptions = [{ day: '2026-01-05', sessions: [{ id: 'day', lateUntil: '14:30' }] }, { day: '2026-04-06', sessions: [{ id: 'night', open: '14:05' }, { id: 'day' }] }];
+    }, 'holidays.exceptions.0.sessions', /不重疊/],
+    ['例外那天的夜盤提早，疊到前一天的日盤', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night', open: '13:00' }, { id: 'day' }] }; }, 'holidays.exceptions.0.sessions', /前一個、下一個交易日/],
+    ['例外那天的日盤延後，疊到當晚的夜盤', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night' }, { id: 'day', lateUntil: '15:10' }] }; }, 'holidays.exceptions.0.sessions', /前一個、下一個交易日/],
+    ['升降單位的分界不在前一段的價位上', (m) => { m.tickRules[0].bands = [{ from: 0, tick: 3 }, { from: 10, tick: 5 }]; }, 'tickRules.0.bands', /倍數/],
+    ['升降單位的分界不在自己那一段的價位上', (m) => { m.tickRules[0].bands = [{ from: 0, tick: 1 }, { from: 10, tick: 3 }]; }, 'tickRules.0.bands', /倍數/],
+    ['段的順序顛倒', (m) => { m.sessions.reverse(); }, 'sessions', /最後一段要在交易日當天/],
+    ['最後一段收盤晚於下一天的開盤', (m) => { m.sessions[1].lateUntil = '15:30'; }, 'sessions', /才能換到下一個交易日/],
+    ['段的 id 重複', (m) => { m.sessions[0].id = 'day'; }, 'sessions', /id 重複：day/],
+    ['不認得的時區', (m) => { m.timeZone = 'Asia/Nowhere'; }, 'timeZone', /不認得的時區/],
+    ['時差和時區不同', (m) => { m.utcOffset = '+09:00'; }, 'utcOffset', /時差不同/],
+    ['有日光節約時間的時區寫固定的時差', (m) => { m.timeZone = 'America/New_York'; m.utcOffset = '-05:00'; }, 'utcOffset', /日光節約時間/],
+    ['市場代碼重複', (m) => { m.venues = ['NITE', 'NITE']; }, 'venues', /重複：NITE/],
+    ['休市日不存在', (m) => { m.holidays.closed[0].day = '2026-02-30'; }, 'holidays.closed.0.day', /沒有這一天/],
+    ['休市日是週末', (m) => { m.holidays.closed[0].day = '2026-12-26'; }, 'holidays.closed.0.day', /是週末/],
+    ['休市日的年份沒列', (m) => { m.holidays.closed[0].day = '2027-01-01'; }, 'holidays.closed.0.day', /years 沒有 2027 年/],
+    ['休市日重複', (m) => { m.holidays.closed.push(m.holidays.closed[0]); }, 'holidays.closed', /重複：2026-12-25/],
+    ['例外的那天休市', (m) => { m.holidays.exceptions[0].day = '2026-12-25'; }, 'holidays.exceptions.0.day', /不是交易日/],
+    ['例外指到沒有的段', (m) => { m.holidays.exceptions[0].sessions[0].id = 'noon'; }, 'holidays.exceptions.0.sessions', /sessions 沒有 noon/],
+    ['例外只剩前一晚那一段', (m) => { m.holidays.exceptions[0].sessions = [{ id: 'night' }]; }, 'holidays.exceptions.0.sessions', /最後一段要在交易日當天/],
+    ['例外改了收盤、忘了改 lateUntil', (m) => { m.holidays.exceptions[0].sessions = [{ id: 'day', close: '14:30' }]; }, 'holidays.exceptions.0.sessions', /lateUntil 不能早於 close/],
+    ['例外提早收盤、忘了改收盤前試撮', (m) => { delete m.holidays.exceptions[0].sessions[0].closingAuction; }, 'holidays.exceptions.0.sessions', /closingAuction 要在/],
+    ['時差的寫法', (m) => { m.utcOffset = '8'; }, 'utcOffset', /\+08:00/],
+    ['升降單位的名稱對不到', (m) => { m.kinds.future.tickRule = 'typo'; }, 'kinds.future.tickRule', /tickRules 沒有 typo/],
+    ['升降單位的區間不從 0 開始', (m) => { m.tickRules[0].bands[0].from = 1; }, 'tickRules.0.bands', /由小到大/],
+    ['升降單位的區間順序', (m) => { m.tickRules[0].bands[1].from = 0; }, 'tickRules.0.bands', /由小到大/],
+    ['不認得的商品種類', (m) => { m.kinds.coin = m.kinds.future; }, 'kinds', /./],
+    ['不認得的欄位', (m) => { m.rollover = '15:00'; }, '', /不認得的欄位：rollover/],
+  ];
+  for (const [what, change, path, message] of cases) {
+    const market = night();
+    change(market);
+    const result = checkManifest(marketModule(market));
+    assert.equal(result.ok, false, what);
+    if (result.ok) continue;
+    const full = ['provides.markets.0', path].filter(Boolean).join('.');
+    assert.ok(result.errors.some((e) => e.path.startsWith(full) && message.test(e.message)), `${what}：${JSON.stringify(result.errors)}`);
+  }
+});
+
+test('市場模組：伺服器與裝置都要用，不和別的東西放在一起；代碼與名稱在所有市場裡不能重複', () => {
+  const errors = (m: unknown) => { const r = checkManifest(m); return r.ok ? '' : r.errors.map((e) => `${e.path}：${e.message}`).join('\n'); };
+  assert.match(errors({ ...marketModule(night()), runsOn: ['device'] }), /runsOn：市場模組兩邊都要用/);
+  assert.match(errors({ ...marketModule(night()), runsOn: ['server'] }), /runsOn：市場模組兩邊都要用/);
+  const mixed = marketModule(night()) as any;
+  mixed.provides.settings = [{ id: 'x', type: 'boolean', default: true, scope: 'user', title: 'x' }];
+  assert.match(errors(mixed), /市場模組只提供 markets/);
+  assert.deepEqual(marketClashes([night(), { ...night(), id: 'other', venues: ['OTHER'], tickRules: [] }]), []);
+  assert.deepEqual(marketClashes([night(), night()]), ['id 重複：night', '市場代碼重複：NITE', '升降單位的名稱重複：nite-point']);
 });

@@ -1,0 +1,32 @@
+{
+  "manifest": 0,
+  "id": "istock.market-taifex",
+  "name": "期貨市場",
+  "version": "0.1.0",
+  "description": "期交所的交易規則。現在只有日盤的時段佔位，還不能用：夜盤、休市日與台指期的升降單位還沒寫",
+  "core": ">=0 <1",
+  "runsOn": ["device", "server"],
+  "activation": ["startup"],
+  "provides": {
+    "markets": [
+      {
+        "id": "taifex",
+        "title": "期交所",
+        "venues": ["TAIFEX"],
+        "timeZone": "Asia/Taipei",
+        "utcOffset": "+08:00",
+        "currency": "TWD",
+        "sessions": [
+          { "id": "day", "open": "08:45", "close": "13:45", "lateUntil": "14:00" }
+        ],
+        "holidays": {
+          "years": [],
+          "closed": []
+        },
+        "kinds": {}
+      }
+    ]
+  },
+  "permissions": [],
+  "entry": {}
+}

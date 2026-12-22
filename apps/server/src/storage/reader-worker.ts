@@ -5,6 +5,7 @@
 // - 測試用的關卡（gate）：關著的時候讀完一段就停住（交易還開著），主執行緒照樣送報價。
 // - encoded：送給裝置的 K 線歷史。照樣一段一段讀、每段看取消的旗子，但不送回 Bar，讀完在這裡編成草案 6.4 的二進位，
 //   用可轉移的 ArrayBuffer 整包送回（主執行緒不再做結構化複製與編碼；第 3 段獨立查核的 S9）。
+import '../markets.ts';
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

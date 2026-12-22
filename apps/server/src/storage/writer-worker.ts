@@ -6,6 +6,7 @@
 // - 備份不在這裡做：另一個背景執行緒用自己的唯讀連線做（backup-worker.ts），這裡照樣寫。
 // - 測試用的關卡（gate）：關著（0）的時候停在下一個訊息之前，不處理任何訊息（測「缺口還沒記進資料庫就被強制結束」）；
 //   1 是開著；-n 是再放 n 個訊息過去就關上（測「哪一個先寫」）。
+import '../markets.ts';
 import { parentPort, workerData } from 'node:worker_threads';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

@@ -16,7 +16,7 @@ test('模擬指數排在股票後面：種類 index、升降單位 tw-index、�
   assert.ok(index);
   assert.equal(market.instruments.length, 21);
   assert.equal(market.instruments.at(-1)!.id, 'SIM:IX0001');
-  assert.deepEqual([index.kind, index.tickRuleName, index.name, index.symbol], ['index', 'tw-index', '模擬加權', 'IX0001']);
+  assert.deepEqual([index.kind, index.rule.name, index.name, index.symbol], ['index', 'tw-index', '模擬加權', 'IX0001']);
   assert.equal(market.instruments.filter((i) => i.kind === 'index').length, 1);
 });
 
