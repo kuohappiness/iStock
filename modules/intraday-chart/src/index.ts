@@ -169,8 +169,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    const shared = scale?.view();
-    // K 線還沒有這一檔的圖：先空著，座標到了會再叫
+    const view = scale?.view();
+    // K 線還沒有這一檔的圖，或是已經換到下一檔、這裡還沒跟著換：先空著，座標到了、換過去時會再叫
+    const shared = view?.instrument === id ? view : undefined;
     if (scale && !shared) { svg.classList.add('blank', 'ic-waiting'); empty.hidden = true; return; }
     svg.classList.remove('ic-waiting');
     width = shared?.width ?? (root.clientWidth || width);

@@ -120,6 +120,13 @@ test('接在 K 線旁邊時：今天的高低告訴 K 線（實際價格）；�
   await s.arrive(B, [bar(B, 10_050)]);
   assert.deepEqual(fits.at(-1), { instrument: B, high: 101.5, low: 99.5 });
   assert.equal(s.blank(), false);
+  // 很快切回上一檔：K 線的座標先回到上一檔、面板還沒換過去的那一下，不拿上一檔的座標畫這一檔
+  now = view(A);
+  changed(now);
+  assert.equal(s.blank(), true, 'K 線是上一檔、手上是這一檔');
+  now = view(B);
+  changed(now);
+  assert.equal(s.blank(), false);
   s.panel.dispose();
   assert.equal(fits.at(-1), undefined);
 });
