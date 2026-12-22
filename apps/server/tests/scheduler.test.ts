@@ -34,9 +34,9 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
   const sentAt: number[] = [];
-  const history = (instrument: string, extra: { intradayBackfill?: string; key?: string } = {}) => scheduler.request<Bar[]>({
+  const history = (instrument: string, extra: { intradayBackfill?: string; market?: string; key?: string } = {}) => scheduler.request<Bar[]>({
     kind: 'history.bar', key: extra.key ?? `history.bar|${instrument}|${DAY}`, estimateBytes: 1000, expectData: true,
-    ...(extra.intradayBackfill ? { intradayBackfill: extra.intradayBackfill } : {}),
+    ...(extra.intradayBackfill ? { intradayBackfill: extra.intradayBackfill, market: extra.market } : {}),
     isEmpty: (v) => v.length === 0,
     run: async () => { sentAt.push(clock.now()); const r = await adapter.historyBars({ instrument, interval: '1m', start: DAY, end: DAY }); results.push(r.ok ? (r.value.length ? 'ok' : 'empty') : r.error.code); return r; },
   });
@@ -201,6 +201,23 @@ test('盤中先補（可有可無的那一次）：一天的次數用掉一半�
   }
   assert.deepEqual(spare, [[true, true, true], [false, true, true], [false, false, true]], '補過一次的那一檔只剩一次');
   assert.equal(s.scheduler.spareBackfill(s.adapter.market.instruments[3]!.id), false, '一天 6 次用掉 3 次：都不送');
+  s.scheduler.stop();
+});
+
+test('盤中先補的次數夠不夠：別的市場看自己那一格補過幾次；收盤後送的不算一天的次數，用掉一半也不擋', async () => {
+  let afterClose = false;
+  const s = setup({}, { historyPerDay: 4, intradayBackfillPerInstrument: 3 }, memoryHalts(), { afterClose: () => afterClose });
+  await s.scheduler.start();
+  const [a, b] = s.adapter.market.instruments.map((i) => i.id) as [string, string];
+  await s.scheduler.market('night').newTradingDay('2026-12-02');
+  for (let i = 0; i < 2; i++) {
+    const sent = s.history(a, { key: `night${i}`, intradayBackfill: a, market: 'night' });
+    await s.run(2);
+    assert.equal((await sent).ok, true);
+  }
+  assert.deepEqual([a, b].map((x) => s.scheduler.spareBackfill(x, 'night')), [false, false], '一天 4 次用掉 2 次：都不送');
+  afterClose = true;
+  assert.deepEqual([s.scheduler.spareBackfill(a, 'night'), s.scheduler.spareBackfill(b, 'night'), s.scheduler.spareBackfill(a)], [false, true, true], '夜盤那一檔補過兩次，只剩一次');
   s.scheduler.stop();
 });
 

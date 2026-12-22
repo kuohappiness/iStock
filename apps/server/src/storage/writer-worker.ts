@@ -62,10 +62,10 @@ function handle(message: WriterRequest): unknown {
     case 'gaps': writer.recordGaps(message.gaps, message.now); return message.gaps.length;
     case 'watermarks': return readWatermarks(market);
     case 'open-gaps': return openGaps(market);
-    case 'instruments.save': saveInstrumentCache(market, message.tradingDay, message.value, message.now); return undefined;
-    case 'instruments.load': return loadInstrumentCache(market, message.tradingDay);
-    case 'snapshots.save': saveSnapshotCache(market, message.tradingDay, message.value, message.now); return undefined;
-    case 'snapshots.load': return loadSnapshotCache(market, message.tradingDay);
+    case 'instruments.save': saveInstrumentCache(market, message.tradingDay, message.value, message.now, message.market); return undefined;
+    case 'instruments.load': return loadInstrumentCache(market, message.tradingDay, message.market);
+    case 'snapshots.save': saveSnapshotCache(market, message.tradingDay, message.value, message.now, message.market); return undefined;
+    case 'snapshots.load': return loadSnapshotCache(market, message.tradingDay, message.market);
     case 'actions.save': return saveCorporateActions(market, message.actions);
     case 'actions.load': return loadCorporateActions(market, message.instrument);
     case 'daily.closes-on': return dailyClosesOn(market, message.day, message.start);

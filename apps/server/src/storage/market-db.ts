@@ -220,27 +220,38 @@ export interface InstrumentCache {
   days: InstrumentDay[];
 }
 
+/**
+ * 快取的鍵：主要市場是交易日，別的市場是「市場規則的 id｜交易日」（同一張表；格式不變，舊版的程式只看自己的那一份）。
+ * 每個市場各留最新的一天，存一個市場的不動別的市場的。
+ */
+const cacheKey = (tradingDay: TradingDay, market?: string) => (market === undefined ? tradingDay : `${market}|${tradingDay}`);
+function clearOldCache(db: DatabaseSync, table: 'instrument_cache' | 'snapshot_cache', tradingDay: TradingDay, market?: string): void {
+  // 「|」以前的是市場；主要市場的沒有「|」，是空的。
+  db.prepare(`DELETE FROM ${table} WHERE substr(trading_day, 1, instr(trading_day, '|')) = ? AND trading_day <> ?`)
+    .run(market === undefined ? '' : `${market}|`, cacheKey(tradingDay, market));
+}
+
 /** 存當天的商品資料（只留最新的一天）。 */
-export function saveInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, value: InstrumentCache, now: Micros): void {
+export function saveInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, value: InstrumentCache, now: Micros, market?: string): void {
   inTransaction(db, () => {
-    db.prepare('DELETE FROM instrument_cache WHERE trading_day <> ?').run(tradingDay);
+    clearOldCache(db, 'instrument_cache', tradingDay, market);
     db.prepare(`INSERT INTO instrument_cache (trading_day, value, saved_at) VALUES (?, ?, ?)
-      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(tradingDay, JSON.stringify(value), now);
+      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(cacheKey(tradingDay, market), JSON.stringify(value), now);
   });
 }
 
 /** 存最後一次刷新回來的全市場快照（只留最新的一天）。 */
-export function saveSnapshotCache(db: DatabaseSync, tradingDay: TradingDay, value: readonly Snapshot[], now: Micros): void {
+export function saveSnapshotCache(db: DatabaseSync, tradingDay: TradingDay, value: readonly Snapshot[], now: Micros, market?: string): void {
   inTransaction(db, () => {
-    db.prepare('DELETE FROM snapshot_cache WHERE trading_day <> ?').run(tradingDay);
+    clearOldCache(db, 'snapshot_cache', tradingDay, market);
     db.prepare(`INSERT INTO snapshot_cache (trading_day, value, saved_at) VALUES (?, ?, ?)
-      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(tradingDay, JSON.stringify(value), now);
+      ON CONFLICT (trading_day) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at`).run(cacheKey(tradingDay, market), JSON.stringify(value), now);
   });
 }
 
 /** 讀這一天存過的全市場快照；沒有或讀不懂時是空的。 */
-export function loadSnapshotCache(db: DatabaseSync, tradingDay: TradingDay): Snapshot[] {
-  const row = db.prepare('SELECT value FROM snapshot_cache WHERE trading_day = ?').get(tradingDay) as { value: string } | undefined;
+export function loadSnapshotCache(db: DatabaseSync, tradingDay: TradingDay, market?: string): Snapshot[] {
+  const row = db.prepare('SELECT value FROM snapshot_cache WHERE trading_day = ?').get(cacheKey(tradingDay, market)) as { value: string } | undefined;
   if (!row) return [];
   try {
     const value = JSON.parse(row.value) as unknown;
@@ -251,8 +262,8 @@ export function loadSnapshotCache(db: DatabaseSync, tradingDay: TradingDay): Sna
 }
 
 /** 讀這一天存過的商品資料；沒有或讀不懂時是 undefined。 */
-export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay): InstrumentCache | undefined {
-  const row = db.prepare('SELECT value FROM instrument_cache WHERE trading_day = ?').get(tradingDay) as { value: string } | undefined;
+export function loadInstrumentCache(db: DatabaseSync, tradingDay: TradingDay, market?: string): InstrumentCache | undefined {
+  const row = db.prepare('SELECT value FROM instrument_cache WHERE trading_day = ?').get(cacheKey(tradingDay, market)) as { value: string } | undefined;
   if (!row) return undefined;
   try {
     const value = JSON.parse(row.value) as Partial<InstrumentCache>;

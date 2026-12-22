@@ -338,6 +338,31 @@ test('GB-12 一直查不到：隔 1、2、4、8、16 分鐘再查，最多隔 16
   await h.stop();
 });
 
+test('GB-12 查了好幾次才補齊的那一檔，之後又缺了（切走再切回來）又查不到：從隔一分鐘重新算', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { core: { retentionMicros: 0 }, sim: { disconnect: { at: '09:10:30', seconds: 600 } } });
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  const start = at('09:20:30');
+  const calls: number[] = [];
+  const failing = new Set([0, 1, 2, 4]);
+  adapter.historyBars = async (request) => {
+    calls.push(Math.round((h.clock.now() - start) / MINUTE));
+    return failing.has(calls.length - 1) ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request);
+  };
+  const run = (hms: string) => walk(h, at(hms), () => calls.length);
+  await run('09:30:10');
+  assert.deepEqual(calls, [0, 1, 3, 7]);
+  await assertFilled(h, id, at('09:30:00'), '第四次才補齊');
+  h.core.setDemand('d1', 'viewing', []);
+  await run('09:35:10');
+  h.core.setDemand('d1', 'viewing', [id]);
+  await run('09:40:10');
+  assert.equal(calls.length, 6);
+  assert.equal(calls[5]! - calls[4]!, 1, '隔一分鐘就再查，不是接著隔 8 分鐘');
+  await assertFilled(h, id, at('09:40:00'), '切回來也補齊');
+  await h.stop();
+});
+
 test('GB-12 查不到、還在等下一次的時候電腦睡著：醒來有新的資料就馬上查，不等完', async (t) => {
   const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '09:10:30', seconds: 600 } }, core: { sleepGapMicros: MINUTE } });
   const adapter = h.core.adapter;

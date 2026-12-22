@@ -21,10 +21,10 @@ export type WriterRequest = { id: number } & (
   | { type: 'gaps'; gaps: GapRecord[]; now: Micros }
   | { type: 'watermarks' }
   | { type: 'open-gaps' }
-  | { type: 'instruments.save'; tradingDay: TradingDay; value: InstrumentCache; now: Micros }
-  | { type: 'instruments.load'; tradingDay: TradingDay }
-  | { type: 'snapshots.save'; tradingDay: TradingDay; value: Snapshot[]; now: Micros }
-  | { type: 'snapshots.load'; tradingDay: TradingDay }
+  | { type: 'instruments.save'; market?: string | undefined; tradingDay: TradingDay; value: InstrumentCache; now: Micros }
+  | { type: 'instruments.load'; market?: string | undefined; tradingDay: TradingDay }
+  | { type: 'snapshots.save'; market?: string | undefined; tradingDay: TradingDay; value: Snapshot[]; now: Micros }
+  | { type: 'snapshots.load'; market?: string | undefined; tradingDay: TradingDay }
   | { type: 'actions.save'; actions: CorporateAction[] }
   | { type: 'actions.load'; instrument: InstrumentId }
   | { type: 'daily.closes-on'; day: TradingDay; start: Micros }
