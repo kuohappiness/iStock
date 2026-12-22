@@ -405,7 +405,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const range = { from: Math.min(...known), to: st.startedMinute - MICROS_PER_MINUTE };
       if (known.length === 0 || range.from > range.to) return undefined;
       // 補回來的會寫進資料庫、水位往前走：還沒接上（沒有記過缺口）就重開的話，要靠這一筆才知道中間還沒確定補齊。
-      options.events.onGap(gapOf(st, range));
+      // 只記還沒記過的那一段：連同舊缺口一起記的話，兩段分開補完時誰都蓋不到這一筆，會一直留著。
+      if (st.awaiting !== undefined && st.awaiting <= range.to) options.events.onGap(gapOf(st, { from: st.awaiting, to: range.to }));
       return { ...gapOf(st, range), early: true };
     },
 

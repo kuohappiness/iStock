@@ -467,8 +467,8 @@ test('GB-14 次數不多、接上之後又一直沒有成交（冷門股）：�
   await h.stop();
 });
 
-test('GB-14 接上之後一直沒有成交的冷門股，先補的那一次查詢失敗：隔一分鐘再查，不等到有成交；補到了就不再查', async (t) => {
-  const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30' } } });
+for (const plenty of [true, false]) test(`GB-14 接上之後一直沒有成交的冷門股，先補的那一次查詢失敗（${plenty ? '次數還多，接上就先補' : '次數用掉一半，兩分鐘後才先補'}）：隔一分鐘再查，不等到有成交；補到了就不再查`, async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30' } }, core: { schedulerLimits: { historyPerDay: 10 } } });
   await walk(h, at('10:00:30'));
   source(h, 'reconnecting');
   await h.advance(at('10:20:30'), 2_000_000);
@@ -479,6 +479,8 @@ test('GB-14 接上之後一直沒有成交的冷門股，先補的那一次查�
     calls.push(h.clock.now());
     return calls.length <= 2 ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request);
   };
+  // 今天的次數用掉一半
+  if (!plenty) for (let i = 0; i < 5; i++) await h.core.scheduler.request({ kind: 'history.bar', key: `test${i}`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
   const before = h.core.scheduler.status().historyToday;
   source(h, 'connected');
   while (h.clock.now() < at('10:35:00')) {
@@ -486,6 +488,7 @@ test('GB-14 接上之後一直沒有成交的冷門股，先補的那一次查�
     h.inject({ type: 'book', v: 0, instrument: watched(h)[0]!, source: 'sim', ts: h.clock.now(), bids: [], asks: [] });
     await answered(h, () => before + calls.length);
   }
+  assert.ok(Math.abs(calls[0]! - at(plenty ? '10:20:31' : '10:22:00')) <= 2_000_000);
   assert.deepEqual(calls.map((ts) => Math.round((ts - calls[0]!) / MINUTE)), [0, 1, 3], '隔 1、2 分鐘再查，補到了就停');
   assert.deepEqual(await missing(h, id, at('10:20:00')), []);
   await h.stop();
@@ -649,4 +652,35 @@ test('先補的那一次沒查成（earlyFailed）：還可以再拿一次；已
   s.applyHistory(ready!, [at('09:00:00'), at('10:30:00')].map((start): Bar => ({ type: 'bar', v: 0, instrument: ID, source: 'test', ts: start, interval: '1m', start, tradingDay: DAY, open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000, final: true })));
   assert.equal(s.pending(ID), undefined);
   assert.equal(range(), undefined);
+});
+
+test('先補時記的缺口只有還沒記過的那一段：舊缺口與接上後的那一段分開補完，資料庫裡都標成補好', () => {
+  const ID = 'SIM:T1';
+  /** 資料庫裡還沒補好的（補好的範圍整段蓋到才算，和 market-db.ts 的 resolveGaps 一樣）。 */
+  let open: [number, number][] = [];
+  const s = createBarSynthesizer({ priceDecimals: () => 2, graceMicros: 2_000_000, events: {
+    onBar() {}, onLiveBar() {}, onGap(gap) { open.push([gap.from, gap.to]); }, onGapResolved(gap) { open = open.filter(([from, to]) => from < gap.from || to > gap.to); },
+  } });
+  const minutes = (from: number, to: number) => Array.from({ length: (to - from) / MINUTE + 1 }, (_, i): Bar => ({ type: 'bar', v: 0, instrument: ID, source: 'test', ts: from, interval: '1m', start: from + i * MINUTE, tradingDay: DAY, open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000, final: true }));
+  const fill = (now: string) => { for (const range of s.readyBackfills(at(now))) s.applyHistory(range, minutes(range.from, range.to)); };
+  s.reset(DAY);
+  s.resumeAfter(ID, at('10:00:00'));
+  open.push([at('09:10:00'), at('09:20:00')]);
+  s.addPending({ instrument: ID, tradingDay: DAY, from: at('09:10:00'), to: at('09:20:00') });
+  s.liveStarted(ID, at('10:20:30'));
+  const early = s.takeEarly(ID)!;
+  assert.deepEqual(open, [[at('09:10:00'), at('09:20:00')], [at('10:01:00'), at('10:19:00')]]);
+  s.applyHistory(early, minutes(early.from, early.to));
+  fill('10:20:40');
+  assert.deepEqual(open, [[at('10:01:00'), at('10:19:00')]], '還沒接上：重開還會再補');
+  s.trade({ type: 'trade', v: 0, instrument: ID, source: 'test', ts: at('10:25:10'), price: 10000, size: 1000, side: 'unknown' });
+  fill('10:26:05');
+  assert.deepEqual(open, []);
+  // 斷不到一分鐘：沒有新的整分鐘要記，只先補舊缺口
+  s.reset(DAY);
+  s.resumeAfter(ID, at('10:19:00'));
+  s.addPending({ instrument: ID, tradingDay: DAY, from: at('09:10:00'), to: at('09:20:00') });
+  s.liveStarted(ID, at('10:20:30'));
+  assert.equal(s.takeEarly(ID)?.from, at('09:10:00'));
+  assert.deepEqual(open, []);
 });
