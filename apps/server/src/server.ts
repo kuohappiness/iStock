@@ -18,6 +18,7 @@ import type { AdminChannel, AdminCommand } from './admin/channel.ts';
 import { STARTING_DETAIL } from './admin/doctor-report.ts';
 import type { DoctorCheck } from './admin/doctor-report.ts';
 import { createKeepAwake } from './core/keep-awake.ts';
+import type { MarketDayStatus } from './core/market-day.ts';
 import type { KeepAwake } from './core/keep-awake.ts';
 import { createDeviceRegistry } from './net/devices.ts';
 import type { DeviceRegistry } from './net/devices.ts';
@@ -41,7 +42,7 @@ import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
 import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
-import { isTradingDayText, localParts, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isTradingDayText, localParts, marketOf, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import { memorySettingsText } from './memory-settings.ts';
@@ -109,7 +110,9 @@ export interface ServerOptions {
   createAdapter(emit: (data: MarketData) => void, host: AdapterHost): Adapter;
   /** 另外加的管理指令（名稱不能和內建的重複）。 */
   commands?(host: CommandHost): Record<string, AdminCommand>;
+  /** 主要市場，和另外還要一起跑的市場（core.ts 的 CoreOptions）。 */
   venue: Venue;
+  otherVenues?: readonly Venue[];
   calendar: TradingCalendar;
   quota: number;
   /** 對裝置的埠；0 由系統挑（測試）。 */
@@ -146,7 +149,7 @@ export interface ServerOptions {
   /** 盤中要求作業系統不睡眠（6b）。進入點開，測試不開。 */
   keepAwake?: boolean;
   /** 核心的其他設定（測試：保留時間、查詢的逾時）。 */
-  core?: Partial<Omit<CoreOptions, 'createAdapter' | 'clock' | 'venue' | 'calendar' | 'storage' | 'quota' | 'log' | 'systemNow' | 'timers' | 'autoTick'>>;
+  core?: Partial<Omit<CoreOptions, 'createAdapter' | 'clock' | 'venue' | 'otherVenues' | 'calendar' | 'storage' | 'quota' | 'log' | 'systemNow' | 'timers' | 'autoTick'>>;
 }
 
 export interface RunningServer {
@@ -218,8 +221,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
   };
   if (requested !== undefined) return earlyStop();
 
+  /** 在跑的每個市場，第一個是主要市場。 */
+  const venues: readonly Venue[] = [options.venue, ...(options.otherVenues ?? [])];
   const core = createCore({
-    createAdapter: (emit) => options.createAdapter(emit, { secret: (name) => vault?.get(name), log }), clock: options.clock, venue: options.venue, calendar: options.calendar,
+    createAdapter: (emit) => options.createAdapter(emit, { secret: (name) => vault?.get(name), log }), clock: options.clock, venue: options.venue, otherVenues: options.otherVenues, calendar: options.calendar,
     storage, quota: options.quota, log, systemNow, timers, autoTick: options.autoTick ?? true,
     ...options.core,
   });
@@ -295,6 +300,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     return fn(args);
   };
 
+  const instrumentsText = (s: MarketDayStatus) => (s.instruments ? `${s.instruments} 檔${s.referencesMissing ? `（今天的參考價還沒拿到，再查了 ${s.referencesMissing.tries} 次${s.referencesMissing.gaveUp ? '，今天不再查' : '，會自己再查'}）` : ''}` : `還沒有${s.instrumentsFailure ? `（上次查不到：${s.instrumentsFailure.reason}${s.instrumentsFailure.code ? `／${s.instrumentsFailure.code}` : ''}${s.instrumentsFailure.message ? `／${s.instrumentsFailure.message}` : ''}，會自己再查）` : ''}`);
   const status = () => {
     const s = core.status();
     const f = funnel.state;
@@ -307,7 +313,8 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
       connections: http?.sessions().length ?? 0,
       tradingDay: s.tradingDay ?? null,
       market: s.market,
-      instruments: s.instruments ? `${s.instruments} 檔${s.referencesMissing ? `（今天的參考價還沒拿到，再查了 ${s.referencesMissing.tries} 次${s.referencesMissing.gaveUp ? '，今天不再查' : '，會自己再查'}）` : ''}` : `還沒有${s.instrumentsFailure ? `（上次查不到：${s.instrumentsFailure.reason}${s.instrumentsFailure.code ? `／${s.instrumentsFailure.code}` : ''}${s.instrumentsFailure.message ? `／${s.instrumentsFailure.message}` : ''}，會自己再查）` : ''}`,
+      instruments: instrumentsText(s),
+      ...(s.markets ? { otherMarkets: Object.fromEntries(Object.entries(s.markets).map(([id, m]) => [id, { tradingDay: m.tradingDay ?? null, market: m.market, instruments: instrumentsText(m) }])) } : {}),
       queries: s.scheduler?.halted ? `今天停掉了（${s.scheduler.halted.reason}），換日才恢復` : '正常',
       vault: vault!.kind,
       secrets: vault!.names().length,
@@ -344,7 +351,10 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
         { name: 'Tailscale 排程的結果不寫在伺服器的資料夾', ...serveStatusPlace(options) },
         { name: '私人網路的網址', ok: privateHost !== undefined, detail: privateHost ? '已設定' : '還沒設定' },
         { name: '保管處', ok: vault!.kind !== 'memory' || !realSource, detail: `${vault!.kind}，${vault!.names().length} 個` },
-        { name: '休市日的表有今年（12 月起也要有明年）', ...holidayTableCheck(options.calendar, options.venue, localParts(options.clock.now(), options.venue).day) },
+        ...venues.map((venue, i) => ({
+          name: `${i ? `${marketOf(venue).rules.title}：` : ''}休市日的表有今年（12 月起也要有明年）`,
+          ...holidayTableCheck(options.calendar, venue, localParts(options.clock.now(), venue).day),
+        })),
       ];
       return checks.map((c) => ({ name: c.name, ok: c.ok, detail: c.detail, ...(c.pending ? { pending: true } : {}) }));
     },
@@ -408,15 +418,17 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     })),
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
-      const { venue, day } = closedDayArgs(args);
-      options.calendar.markClosed(venue, day);
-      await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
+      const { targets, day } = closedDayArgs(args);
+      for (const venue of targets) options.calendar.markClosed(venue, day);
+      for (const venue of targets) await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
       return { marked: true };
     },
     'unmark-closed': async (args) => {
-      const { venue, day } = closedDayArgs(args);
-      options.calendar.unmarkClosed(venue, day);
-      return { unmarked: await storage.unmarkClosed(venue, day) };
+      const { targets, day } = closedDayArgs(args);
+      for (const venue of targets) options.calendar.unmarkClosed(venue, day);
+      let unmarked = false;
+      for (const venue of targets) unmarked = (await storage.unmarkClosed(venue, day)) || unmarked;
+      return { unmarked };
     },
     'sim.hold': simOnly((args) => {
       const on = args.on !== false;
@@ -461,11 +473,12 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     commands[name] = fn;
   }
 
-  /** mark-closed、unmark-closed 的參數。 */
-  function closedDayArgs(args: Record<string, unknown>): { venue: Venue; day: string } {
-    if (args.venue !== undefined && args.venue !== options.venue) throw new AdminError('市場只能是這台伺服器的市場');
+  /** mark-closed、unmark-closed 的參數。沒寫市場就是在跑的每一個：臺北市停止上班，台股和期貨同一天休市。 */
+  function closedDayArgs(args: Record<string, unknown>): { targets: readonly Venue[]; day: string } {
+    const targets = args.venue === undefined ? venues : venues.filter((v) => v === args.venue);
+    if (!targets.length) throw new AdminError('市場只能是這台伺服器的市場');
     if (typeof args.day !== 'string' || !isTradingDayText(args.day)) throw new AdminError('日期要寫成 YYYY-MM-DD');
-    return { venue: options.venue, day: args.day };
+    return { targets, day: args.day };
   }
 
   const admin = createAdminChannel({ dataDir: options.dataDir, platform: options.platform, commands, log, readers: options.operators ?? [] });
@@ -628,7 +641,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
 
   if (options.keepAwake) {
     keepAwake = createKeepAwake({
-      venue: options.venue, calendar: options.calendar, now: () => options.clock.now(), hold: () => options.platform.keepAwake(), timers, log,
+      venues, calendar: options.calendar, now: () => options.clock.now(), hold: () => options.platform.keepAwake(), timers, log,
     });
   }
   log.info('server.ready', { platform: options.platform.name, port: deviceServer.port, realSource, tradingDay: core.tradingDay });

@@ -23,7 +23,7 @@ function setup(start: string) {
   const due: (() => void)[] = [];
   const calendar = createCalendar({ TWSE: { years: [2026], days: ['2026-12-25'] } });
   const keep = createKeepAwake({
-    venue: 'TWSE', calendar, now: () => now,
+    venues: ['TWSE'], calendar, now: () => now,
     hold(): KeepAwakeHold {
       const listeners: (() => void)[] = [];
       const h = { released: false, exit: () => { for (const fn of listeners) fn(); } };

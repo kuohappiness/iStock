@@ -326,14 +326,14 @@ test('6-3 假的 shioaji 回一次空的結果（每日流量用完時的樣子�
   assert.deepEqual(await s.snapshot(s.adapter, [s.ids[1]!]), { ok: false, reason: 'halted' });
 });
 
-test('6-3 盤中的回補每檔每天最多一次，都在預算之內', async (t) => {
+test('6-3 盤中的回補每檔每天最多十次，都在預算之內', async (t) => {
   const s = await scheduled(t);
-  assert.equal((await s.history(s.adapter, s.ids[0]!, true)).ok, true);
+  for (let i = 0; i < 10; i++) assert.equal((await s.history(s.adapter, s.ids[0]!, true)).ok, true, `第 ${i + 1} 次`);
   assert.deepEqual(await s.history(s.adapter, s.ids[0]!, true), { ok: false, reason: 'backfillUsed' });
-  assert.equal(s.fake.requests.filter((r) => r.path === '/api/v1/data/kbars').length, 1);
+  assert.equal(s.fake.requests.filter((r) => r.path === '/api/v1/data/kbars').length, 10);
   const status = s.scheduler.status();
   assert.ok(status.budgetBytes !== undefined && status.ledgerBytes <= status.budgetBytes, '在預算之內');
-  assert.equal(status.historyToday, 1);
+  assert.equal(status.historyToday, 10);
 });
 
 const until = async (check: () => boolean, rounds = 300) => { for (let i = 0; i < rounds && !check(); i++) await new Promise((r) => setTimeout(r, 10)); };

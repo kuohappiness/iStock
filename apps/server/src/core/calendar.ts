@@ -28,6 +28,11 @@ export interface TradingCalendar {
   phaseAt(venue: Venue, ts: Micros): MarketPhase;
   /** 這個市場照這份行事曆算的時段與交易日（K 棒、快照的時段用）；標記之後跟著變。 */
   days(venue: Venue): MarketDays;
+  /**
+   * 標記或取消讓某一天從交易日變成休市（或反過來）時馬上叫：夜盤已經開始之後才標的，那一晚要改算到別的交易日
+   * （market-day.ts 的 dayChanged）。本來就休市的不叫。回傳取消的函式。
+   */
+  onChange(listener: (venue: Venue, day: TradingDay) => void): () => void;
 }
 
 export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): TradingCalendar {
@@ -48,22 +53,34 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
     return market;
   };
 
+  const listeners = new Set<(venue: Venue, day: TradingDay) => void>();
+  /** 改了標記之後：時段重算，答案真的變了才通知。 */
+  const remark = (venue: Venue, day: TradingDay, change: () => void) => {
+    const before = isTradingDay(venue, day) !== false;
+    change();
+    markets.get(venue)?.refresh();
+    if ((isTradingDay(venue, day) !== false) !== before) for (const listener of listeners) listener(venue, day);
+  };
+
   return {
     coversYear: (venue, year) => tables[venue]?.years.includes(year) ?? false,
     isTradingDay,
     markClosed(venue, day) {
       let set = marked.get(venue);
       if (!set) { set = new Set(); marked.set(venue, set); }
-      set.add(day);
-      markets.get(venue)?.refresh();
+      const days = set;
+      remark(venue, day, () => days.add(day));
     },
     unmarkClosed(venue, day) {
-      marked.get(venue)?.delete(day);
-      markets.get(venue)?.refresh();
+      remark(venue, day, () => marked.get(venue)?.delete(day));
     },
     tradingDayAt: (venue, ts) => days(venue).current(ts),
     phaseAt: (venue, ts) => days(venue).phase(ts),
     days,
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   };
 }
 

@@ -234,10 +234,14 @@ test('收盤後每日流量用完：沒補到的那幾檔各記一行、今天�
   const ids = h.sim.market.instruments.slice(8, 11).map((i) => i.id);
   h.core.setDemand('d1', 'watchlist', ids);
   await h.settle();
-  await h.advance(at('14:10:00'), 10_000_000);
-  await h.settle();
+  // 每一步都等快照查完：機器忙的時候查得慢，會漏掉幾個時段，帳上就少記，預算放得下 2 次。
+  while (h.clock.now() < at('14:10:00')) {
+    await h.advance(h.clock.now() + 10_000_000, 10_000_000);
+    await h.core.snapshots.idle();
+  }
   const gaveUp = () => events.filter((e) => e.event === 'core.backfill-gave-up');
   const skipped = () => events.filter((e) => e.event === 'core.backfill-skipped');
+  await h.waitFor(() => gaveUp().length === 2 && h.adapterCalls.some((c) => c.kind === 'history'));
   assert.equal(h.adapterCalls.filter((c) => c.kind === 'history').length, 1, '只查了 1 次');
   assert.deepEqual(gaveUp().map((e) => e.fields?.instrument).sort(), ids.filter((id) => h.core.bars.pending(id)).sort(), '沒補到的那幾檔各一行，帶是哪一檔');
   assert.equal(gaveUp().length, 2);

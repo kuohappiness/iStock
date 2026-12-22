@@ -28,7 +28,7 @@
 //   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
 import { localParts, localToMicros, marketDays, MICROS_PER_MINUTE } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
-import type { QueryOutcome, Scheduler } from './scheduler.ts';
+import type { QueryOutcome, Scheduler, SnapshotSlots } from './scheduler.ts';
 import type { Logger } from './log.ts';
 
 /** 一批最多幾檔（〈永豐的使用限制〉：一次最多 500 檔）。 */
@@ -67,13 +67,18 @@ export function backupSlots(venue: Venue, day: TradingDay, days: MarketDays = ma
   return slots;
 }
 
+/** 快照要用到的排程：送查詢，和「刷新到哪個時段、收盤那一份拿到了沒」那一格帳（每個市場一格）。 */
+export type SnapshotBook = Pick<Scheduler, 'request'> & SnapshotSlots;
+
 export interface SnapshotStoreOptions {
   source: string;
   venue: Venue;
   /** 這個市場的時段與交易日（核心給自己的行事曆）；不給就照市場規則。 */
   days?: MarketDays;
   adapter: Pick<Adapter, 'snapshots'>;
-  scheduler: Scheduler;
+  scheduler: SnapshotBook;
+  /** 整批回空是正常的。預設不是：當成「該有資料卻是空的」、停掉當天的查詢；主要市場以外的不能這樣停掉整個來源。 */
+  mayBeEmpty?: boolean;
   /** 有變的那一檔送進匯流排。 */
   publish(snapshot: Snapshot): void;
   /**
@@ -101,6 +106,8 @@ export interface SnapshotStore {
    * （手上的成交、高低與量不動，資料時間不變），還沒有的放一份只有參考價的。別的交易日的不用。
    */
   setReferences(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
+  /** 臨時休市標在夜盤開始之後：手上的都不動，改算成這一個交易日的（參考價一樣是前一個日盤的）。 */
+  reassign(tradingDay: TradingDay): void;
   /** 全部商品的代號（刷新時照這個分批）。 */
   setInstruments(instruments: readonly InstrumentId[]): void;
   /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
@@ -271,7 +278,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
         const askedAt = options.now?.() ?? 0;
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
-          kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: true,
+          kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: !options.mayBeEmpty,
           isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
         });
         if (!outcome.ok) {
@@ -300,7 +307,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         }
         // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
         if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day, days).at(-1)!) {
-          await options.scheduler.markClosingFetched();
+          await options.scheduler.markClosingFetched(day);
           options.onClosing?.(day, returned);
         }
       }
@@ -336,6 +343,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         if (!current) set({ type: 'snapshot', v: 0, instrument: d.instrument, source: 'core', ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
         else if (current.referencePrice !== d.referencePrice) set({ ...current, referencePrice: d.referencePrice });
       }
+    },
+    reassign(day) {
+      if (tradingDay === undefined) return;
+      tradingDay = day;
+      for (const snapshot of [...snapshots.values()]) set({ ...snapshot, tradingDay: day });
     },
     setInstruments(list) {
       instruments = [...list];
@@ -422,13 +434,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       const run = (async () => {
         const fresh = new Map<InstrumentId, Micros>();
         const answered = new Set<InstrumentId>();
-        // 每一次的請求名稱都不一樣：不和之前還沒回來的那一次合併（那一次是接回之前送的）。
+        // 每一次的請求名稱都不一樣：不和之前還沒回來的那一次合併（那一次是接回之前送的），也不和別的市場的合併。
         const n = ++queryCount;
         for (let i = 0; i < ids.length; i += SNAPSHOT_BATCH) {
           const batch = ids.slice(i, i + SNAPSHOT_BATCH);
           const askedAt = options.now?.() ?? 0;
           const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
-            kind: 'snapshot', key: `snapshot.query|${n}|${i}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: false,
+            kind: 'snapshot', key: `snapshot.query|${batch[0]}|${n}|${i}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: false,
             isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
           });
           if (!outcome.ok) {

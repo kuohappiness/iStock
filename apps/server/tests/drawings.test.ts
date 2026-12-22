@@ -275,7 +275,8 @@ test('DR-2-7 升版中途失敗：整個退回，原本第 6 版的資料都在�
 
 /** 自編、一看就知道是測試的字與代號：之後在 log 裡找。 */
 const SECRET_TEXT = '自編線上文字甲乙丙';
-const SECRET_CODE = 'SIM:9187';
+// 後面帶一個 R：log 裡有亂數的裝置代號（十六進位）與埠號，四個數字會剛好撞到（Windows 的 CI 紅過一次），R 不會出現在那裡面。
+const SECRET_CODE = 'SIM:9187R';
 
 test('DR-2-1、DR-2-2、DR-2-3、DR-2-8 經 WebSocket：重送只做一次；另一台 1 秒內收到；同時改同一條兩台最後一樣；log 沒有線的字與代號', { timeout: 60_000 }, async (t) => {
   const s = await startServer(t);
@@ -355,5 +356,5 @@ test('DR-2-1、DR-2-2、DR-2-3、DR-2-8 經 WebSocket：重送只做一次；另
   const logs = readdirSync(join(s.dir, 'logs')).map((f) => readFileSync(join(s.dir, 'logs', f), 'utf8')).join('\n');
   assert.ok(logs.includes('"drawings.rejected"') && logs.includes('"session.drawing-failed"'), '被拒絕、出錯的有記（只記代碼）');
   assert.ok(!logs.includes(SECRET_TEXT) && !logs.includes('長長長'), 'log 裡沒有線的文字');
-  assert.ok(!logs.includes(SECRET_CODE) && !logs.includes('9187'), 'log 裡沒有畫了線的代號');
+  assert.ok(!logs.includes('9187R'), 'log 裡沒有畫了線的代號');
 });

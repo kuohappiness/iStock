@@ -263,7 +263,18 @@ test('DL-4-4 點右軸的價位設提醒：設提醒的視窗先填好那個價�
   assert.equal(await dialog.locator('.ae-delete').isVisible(), false, '新的一條');
   await dialog.locator('.ae-submit').click();
   // 還沒有裝置開通知時，存好後視窗留著說明，按鈕變「完成」（和到價提醒的測試一樣）
-  await dialog.locator('.ae-submit', { hasText: '完成' }).click();
+  const done = dialog.locator('.ae-submit', { hasText: '完成' });
+  // CI 偶爾等不到「完成」（docs/backlog.md 技術債）：把視窗寫的話、按鈕、價位、連線與伺服器的紀錄印出來，才分得出是被拒絕、沒連上還是沒回應。
+  // 等 12 秒：伺服器沒回應的那句話要 10 秒才出現（ALERT_REPLY_MS）
+  await done.waitFor({ timeout: 12_000 }).catch(async (error: unknown) => {
+    const text = (selector: string) => page.locator(selector).first().textContent({ timeout: 1000 }).catch(() => '（沒有）');
+    throw new Error([
+      `按下「設定」後沒有變成「完成」：按鈕「${await text('dialog.alert-editor .ae-submit')}」、提示「${await text('dialog.alert-editor .ae-message')}」`,
+      `價位 ${value}、視窗的現價「${await text('dialog.alert-editor .ae-now')}」、右軸現價 ${await text('[data-panel="kline"] .kl-tag-last')}`,
+      `頂端一行：${await text('.topbar')}`, `網頁的錯誤：${JSON.stringify(errors)}`, `伺服器最後的紀錄：\n${server.output().split('\n').slice(-30).join('\n')}`,
+    ].join('\n'), { cause: error });
+  });
+  await done.click();
   await dialog.waitFor({ state: 'hidden' });
   await page.waitForFunction((n) => document.querySelectorAll('[data-panel="kline"] .kl-tag-alert').length > n, before);
   const tag = k.locator('.kl-tag-alert').last();

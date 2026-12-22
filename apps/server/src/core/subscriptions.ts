@@ -88,8 +88,8 @@ export interface SubscriptionManager {
   readonly baseLimit: number;
   /** 保留時間到了的退訂。 */
   tick(): void;
-  /** 換日：來源拒絕過的（沒有這一檔）清掉，重新試（商品資料每天更新：新上市的、昨天暫時查不到的）。 */
-  newDay(): void;
+  /** 換日：來源拒絕過的（沒有這一檔）清掉，重新試（商品資料每天更新：新上市的、昨天暫時查不到的）。owns 是換日的那個市場的那幾檔。 */
+  newDay(owns?: (instrument: InstrumentId) => boolean): void;
   /** 等還在送的訂閱與退訂都有回應（測試用）。 */
   settled(): Promise<void>;
   /** 關機：全部退訂（保留中的也是），之後不再訂；等退訂都有回應。 */
@@ -354,10 +354,10 @@ export function createSubscriptionManager(options: SubscriptionManagerOptions): 
     },
     get limit() { return limit; },
     get baseLimit() { return baseLimit; },
-    newDay() {
-      if (!rejected.size) return;
-      rejected.clear();
-      recompute();
+    newDay(owns = () => true) {
+      let cleared = false;
+      for (const instrument of [...rejected]) if (owns(instrument)) { rejected.delete(instrument); cleared = true; }
+      if (cleared) recompute();
     },
     tick() {
       const now = options.systemNow();

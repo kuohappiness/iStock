@@ -1,6 +1,6 @@
 // 主執行緒和兩個儲存的背景執行緒之間的訊息（storage.ts、writer-worker.ts、reader-worker.ts 共用）。
 import type { AlertEvent, AlertPushState, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord, InstrumentCache } from './market-db.ts';
+import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache } from './market-db.ts';
 import type { DrawingEnvelope } from './drawings-db.ts';
 import type { AlertCommit, AlertRecord, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord } from './userdata-db.ts';
 
@@ -21,16 +21,17 @@ export type WriterRequest = { id: number } & (
   | { type: 'gaps'; gaps: GapRecord[]; now: Micros }
   | { type: 'watermarks' }
   | { type: 'open-gaps' }
-  | { type: 'instruments.save'; tradingDay: TradingDay; value: InstrumentCache; now: Micros }
-  | { type: 'instruments.load'; tradingDay: TradingDay }
-  | { type: 'snapshots.save'; tradingDay: TradingDay; value: Snapshot[]; now: Micros }
-  | { type: 'snapshots.load'; tradingDay: TradingDay }
+  | { type: 'instruments.save'; market?: string | undefined; tradingDay: TradingDay; value: InstrumentCache; now: Micros }
+  | { type: 'instruments.load'; market?: string | undefined; tradingDay: TradingDay }
+  | { type: 'snapshots.save'; market?: string | undefined; tradingDay: TradingDay; value: Snapshot[]; now: Micros }
+  | { type: 'snapshots.load'; market?: string | undefined; tradingDay: TradingDay }
   | { type: 'actions.save'; actions: CorporateAction[] }
   | { type: 'actions.load'; instrument: InstrumentId }
   | { type: 'daily.closes-on'; day: TradingDay; start: Micros }
   | { type: 'history.bars'; bars: Bar[] }
   | { type: 'history.minute'; bars: Bar[]; replaceCore: boolean }
   | { type: 'minute.prune'; before: TradingDay }
+  | { type: 'days.reassign'; instruments: InstrumentId[]; spans: DaySpan[]; daily: Micros[] }
   | { type: 'market.meta.get'; key: string }
   | { type: 'market.meta.set'; key: string; value: string | undefined }
   | { type: 'minute.coverage'; instrument: InstrumentId; from: Micros; to: Micros }

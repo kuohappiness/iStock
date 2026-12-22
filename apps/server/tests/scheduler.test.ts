@@ -34,9 +34,9 @@ function setup(sim: Partial<SimAdapterConfig>, limits: Partial<SchedulerLimits>,
   const results: string[] = [];
   /** 每一次真的送給模擬行情的時間（系統時鐘）。 */
   const sentAt: number[] = [];
-  const history = (instrument: string, extra: { intradayBackfill?: string; key?: string } = {}) => scheduler.request<Bar[]>({
+  const history = (instrument: string, extra: { intradayBackfill?: string; market?: string; key?: string } = {}) => scheduler.request<Bar[]>({
     kind: 'history.bar', key: extra.key ?? `history.bar|${instrument}|${DAY}`, estimateBytes: 1000, expectData: true,
-    ...(extra.intradayBackfill ? { intradayBackfill: extra.intradayBackfill } : {}),
+    ...(extra.intradayBackfill ? { intradayBackfill: extra.intradayBackfill, market: extra.market } : {}),
     isEmpty: (v) => v.length === 0,
     run: async () => { sentAt.push(clock.now()); const r = await adapter.historyBars({ instrument, interval: '1m', start: DAY, end: DAY }); results.push(r.ok ? (r.value.length ? 'ok' : 'empty') : r.error.code); return r; },
   });
@@ -175,8 +175,8 @@ test('3-8 回「超過限制」或空的結果：當天就不再查詢、狀態�
   }
 });
 
-test('3-8 盤中同一檔第二次回補被擋下', async () => {
-  const s = setup({}, {});
+test('3-8 盤中同一檔的回補超過一天的次數就擋下（這裡設成 1 次）', async () => {
+  const s = setup({}, { intradayBackfillPerInstrument: 1 });
   await s.scheduler.start();
   const id = s.adapter.market.instruments[2]!.id;
   const first = s.history(id, { intradayBackfill: id, key: 'a' });
@@ -188,14 +188,47 @@ test('3-8 盤中同一檔第二次回補被擋下', async () => {
   assert.equal(s.results.length, 1);
 });
 
+test('盤中先補（可有可無的那一次）：一天的次數用掉一半、或這一檔只剩最後一次就不送，留給要補完的', async () => {
+  const s = setup({}, { historyPerDay: 6, intradayBackfillPerInstrument: 2 });
+  await s.scheduler.start();
+  const [a, b, c] = s.adapter.market.instruments.map((i) => i.id) as [string, string, string];
+  const spare = [];
+  for (const id of [a, b, c]) {
+    spare.push([a, b, c].map((x) => s.scheduler.spareBackfill(x)));
+    const sent = s.history(id, { intradayBackfill: id });
+    await s.run(2);
+    assert.equal((await sent).ok, true);
+  }
+  assert.deepEqual(spare, [[true, true, true], [false, true, true], [false, false, true]], '補過一次的那一檔只剩一次');
+  assert.equal(s.scheduler.spareBackfill(s.adapter.market.instruments[3]!.id), false, '一天 6 次用掉 3 次：都不送');
+  s.scheduler.stop();
+});
+
+test('盤中先補的次數夠不夠：別的市場看自己那一格補過幾次；收盤後送的不算一天的次數，用掉一半也不擋', async () => {
+  let afterClose = false;
+  const s = setup({}, { historyPerDay: 4, intradayBackfillPerInstrument: 3 }, memoryHalts(), { afterClose: () => afterClose });
+  await s.scheduler.start();
+  const [a, b] = s.adapter.market.instruments.map((i) => i.id) as [string, string];
+  await s.scheduler.market('night').newTradingDay('2026-12-02');
+  for (let i = 0; i < 2; i++) {
+    const sent = s.history(a, { key: `night${i}`, intradayBackfill: a, market: 'night' });
+    await s.run(2);
+    assert.equal((await sent).ok, true);
+  }
+  assert.deepEqual([a, b].map((x) => s.scheduler.spareBackfill(x, 'night')), [false, false], '一天 4 次用掉 2 次：都不送');
+  afterClose = true;
+  assert.deepEqual([s.scheduler.spareBackfill(a, 'night'), s.scheduler.spareBackfill(b, 'night'), s.scheduler.spareBackfill(a)], [false, true, true], '夜盤那一檔補過兩次，只剩一次');
+  s.scheduler.stop();
+});
+
 test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流量接著算，不會多查', async (t) => {
   const dir = tempDir(t);
   const ledgerOf = (st: Storage): LedgerStore => ({ load: () => st.loadLedger('sim'), save: (l) => st.saveLedger(l) });
   let storage = await openTestStorage({ dir });
-  const first = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  const first = setup({}, { historyPerDay: 3, intradayBackfillPerInstrument: 1 }, memoryHalts(), { ledger: ledgerOf(storage) });
   await first.scheduler.start();
   const ids = first.adapter.market.instruments.map((i) => i.id);
-  // 第一檔是盤中補 K 棒（每檔每天 1 次）。
+  // 第一檔是盤中補 K 棒（這裡設成每檔每天 1 次）。
   const sent = [first.history(ids[0]!, { intradayBackfill: ids[0]! }), first.history(ids[1]!)];
   await first.run(5);
   assert.deepEqual((await Promise.all(sent)).map((o) => o.ok), [true, true]);
@@ -208,7 +241,7 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
 
   // 重開：模擬行情的計數從 0 開始（就像來源那邊還沒更新），排程器照自己存的帳算。
   storage = await openTestStorage({ dir });
-  const again = setup({}, { historyPerDay: 3 }, memoryHalts(), { ledger: ledgerOf(storage) });
+  const again = setup({}, { historyPerDay: 3, intradayBackfillPerInstrument: 1 }, memoryHalts(), { ledger: ledgerOf(storage) });
   await again.scheduler.start();
   assert.deepEqual(
     { history: again.scheduler.status().historyToday, sent: again.scheduler.status().sentToday, bytes: again.scheduler.status().ledgerBytes },
@@ -229,6 +262,25 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
   const saved = await storage.loadLedger('sim');
   assert.deepEqual({ day: saved?.tradingDay, history: saved?.history, bytes: saved?.bytes }, { day: '2026-12-02', history: 0, bytes: 0 });
   await storage.close();
+});
+
+test('同一個交易日改了日期（臨時休市）：帳照算、停掉的照樣停著，只有收盤那一份要重新拿', async () => {
+  const halts = memoryHalts();
+  const { scheduler, history, run, adapter } = setup({ historyResult: 'empty' }, {}, halts);
+  await scheduler.start();
+  const [first] = [history(adapter.market.instruments[0]!.id)];
+  await run(3);
+  await first;
+  await scheduler.markClosingFetched(DAY);
+  assert.deepEqual([scheduler.closingFetched, scheduler.status().historyToday, scheduler.status().halted?.tradingDay], [true, 1, DAY]);
+  await scheduler.reassignDay('2026-12-02');
+  assert.deepEqual([scheduler.closingFetched, scheduler.status().historyToday, scheduler.status().halted?.tradingDay], [false, 1, '2026-12-02']);
+  assert.equal((halts.saved as { tradingDay: string }).tradingDay, '2026-12-02');
+  await scheduler.markClosingFetched(DAY);
+  assert.equal(scheduler.closingFetched, false, '前一個日期的不記');
+  await scheduler.markClosingFetched('2026-12-02');
+  assert.equal(scheduler.closingFetched, true);
+  scheduler.stop();
 });
 
 test('3-8 來源的用量讀不到：上限照官方最低一級算兩成，隔 60 秒再讀；讀到了改用來源的', async () => {
