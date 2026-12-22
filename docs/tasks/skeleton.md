@@ -724,7 +724,7 @@
 只有使用者能做的。有等待時間的，在第 0～6 段進行時就可以開始：
 
 - **先準備（有等待時間）**：一把骨架選的那一家來源的行情金鑰：只開「行情/資料」與「正式環境」權限、到期日設短，照 [`installer/sinopac-api.md`](../../installer/sinopac-api.md)（第三方教學說啟用後下一個交易日才生效，[藍圖〈第 1 步的查證結果〉](../plans/product-vision.md#第-1-步的查證結果2026-11-29)）。
-- **第 2 段之前**：那台 Windows 筆電上 clone 這個 repo、設好 `core.hooksPath`、建私人字詞清單、裝 Claude Code（2.1.295 以上：hook 程式當掉時照樣擋下要這個版本，[quality.md〈Claude 的 hook〉](../agents/quality.md#claude-的-hook)）並能用 Remote Control 連上；筆電與 iPhone、iPad 裝 Tailscale，照安裝說明改設定。
+- **第 2 段之前**：那台 Windows 筆電上 clone 這個 repo、設好 `core.hooksPath`、建私人字詞清單、裝 Claude Code（2.1.295 以上：hook 程式當掉時照樣擋下要這個版本，[hooks-and-tools.md〈Claude 的 hook〉](../agents/hooks-and-tools.md#claude-的-hook)）並能用 Remote Control 連上；筆電與 iPhone、iPad 裝 Tailscale，照安裝說明改設定。
 - **第 2 段**：約 30 分鐘，不必盤中：看鎖螢幕的通知、拖拉 iPad 的面板、照順序試 cookie。
 - **第 7 段**：約 20～30 分鐘，不必盤中：打開自動切換、冷開與背景切回、看通知、拖拉面板、每台 20 次真的手勢；要不要實際開一次 Funnel 驗，到時候回覆。
 - **第 8 段之前**：約 20 分鐘，哪一天都可以：用系統管理員的身分跑一次裝服務的腳本、自己在終端機輸入行情金鑰、在來源的網站確認金鑰的權限。
