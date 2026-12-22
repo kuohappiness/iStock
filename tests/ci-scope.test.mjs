@@ -3,12 +3,12 @@
 // 執行：node --test tests/ci-scope.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { classifyEntries, evaluate, isDocOnlyPath, main, parseRawDiff } from '../tools/ci-scope.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { classifyEntries, evaluate, isDocOnlyPath, main, parseRawDiff, windowsPathProblem } from '../tools/ci-scope.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const TOOL = join(REPO, 'tools', 'ci-scope.mjs');
@@ -44,7 +44,7 @@ function makeRepo() {
   return { root, env, git, put, commit, initial };
 }
 
-test('isDocOnlyPath：只放行 docs/**/*.md 與根目錄 AGENTS/CLAUDE/README.md', () => {
+test('isDocOnlyPath：只放行符合 Windows 規則且沒被產品測試直讀的 docs/**/*.md 與根目錄 AGENTS/CLAUDE/README.md', () => {
   for (const ok of [
     'AGENTS.md',
     'CLAUDE.md',
@@ -55,9 +55,21 @@ test('isDocOnlyPath：只放行 docs/**/*.md 與根目錄 AGENTS/CLAUDE/README.m
     'docs/中文 檔名.md',
   ]) {
     assert.equal(isDocOnlyPath(ok), true, ok);
+    assert.equal(windowsPathProblem(ok), null, ok);
   }
   for (const bad of [
     '',
+    'docs/plans/core-formats.md',
+    'docs/notes/AUX.md',
+    'docs/notes/con.md',
+    'docs/PRN/note.md',
+    'docs/COM1.md',
+    'docs/LPT9.extra.md',
+    'docs/a:b.md',
+    'docs/a?b.md',
+    'docs/foo./a.md',
+    'docs/foo /a.md',
+    'docs/a.md ',
     'docs/a.MD',
     'docs/a.mjs',
     'docs/a.json',
@@ -77,6 +89,31 @@ test('isDocOnlyPath：只放行 docs/**/*.md 與根目錄 AGENTS/CLAUDE/README.m
   ]) {
     assert.equal(isDocOnlyPath(bad), false, bad);
   }
+});
+
+test('產品測試直接讀取的 Markdown 一律被快速路徑排除（守護 TESTED_DOCS）', () => {
+  function walkTests(dir) {
+    const out = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkTests(full));
+      else if (entry.name.endsWith('.test.ts') || entry.name.endsWith('.e2e.ts')) out.push(full);
+    }
+    return out;
+  }
+  const found = new Set();
+  for (const area of ['apps', 'packages', 'modules']) {
+    for (const file of walkTests(join(REPO, area))) {
+      const text = readFileSync(file, 'utf8');
+      for (const m of text.matchAll(/readFile(?:Sync)?\([^;\n]*?['"`]([^'"`\n]*docs\/[^'"`\n]+\.md)['"`]/g)) {
+        const rel = posix.normalize(m[1].replace(/^(?:\.\.\/)+/, ''));
+        found.add(rel);
+        assert.equal(isDocOnlyPath(rel), false, `${file} 讀取 ${rel}，不能放行純文件快速路徑`);
+      }
+    }
+  }
+  assert.ok(found.has('docs/plans/core-formats.md'), '應掃到 manifest.test.ts 讀取的 docs/plans/core-formats.md');
 });
 
 test('parseRawDiff 與 classifyEntries：空差異、符號連結、可執行檔、rename 與壞格式一律失敗閉合', () => {
@@ -103,7 +140,7 @@ test('parseRawDiff 與 classifyEntries：空差異、符號連結、可執行檔
   assert.equal(classifyEntries(mixed).docsOnly, false);
 });
 
-test('分支推送：純文件改動回傳 true；先改程式再補文件 commit 不能繞過；合併 main 的程式改動不影響純文件分支', () => {
+test('分支推送：純文件改動回傳 true；只改 core-formats.md、先改程式再補文件、改 skill 或空 commit 皆回傳 false', () => {
   const { root, git, put, commit } = makeRepo();
 
   // 1. 純文件分支（新增＋修改＋刪除）
@@ -115,7 +152,13 @@ test('分支推送：純文件改動回傳 true；先改程式再補文件 commi
   // 同一個純文件 commit 若以 tag 推送，仍必須判 false（不能走分支快速路徑）
   assert.equal(evaluate({ cwd: root, ref: 'refs/tags/v1.0.0' }).docsOnly, false);
 
-  // 2. 先改程式、再補一個只改文件的 commit：整條分支比對 origin/main 仍判 false
+  // 2. 只改被產品測試直讀的 docs/plans/core-formats.md → 必須跑全套（false）
+  git(['checkout', '-q', '-b', 'core-formats-only', 'main']);
+  put('docs/plans/core-formats.md', '# core formats\n');
+  commit('edit core-formats');
+  assert.equal(evaluate({ cwd: root, ref: 'refs/heads/core-formats-only' }).docsOnly, false);
+
+  // 3. 先改程式、再補一個只改文件的 commit：整條分支比對 origin/main 仍判 false
   git(['checkout', '-q', '-b', 'code-then-docs', 'main']);
   put('apps/server/src/main.ts', 'export const x = 2;\n');
   commit('change code');
@@ -123,18 +166,18 @@ test('分支推送：純文件改動回傳 true；先改程式再補文件 commi
   commit('change doc only in latest commit');
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/code-then-docs' }).docsOnly, false);
 
-  // 3. 改到 skill（.claude/skills/*.md）不能算純文件
+  // 4. 改到 skill（.claude/skills/*.md）不能算純文件
   git(['checkout', '-q', '-b', 'skill-change', 'main']);
   put('.claude/skills/code-quality/review.md', '# review\n');
   commit('edit skill');
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/skill-change' }).docsOnly, false);
 
-  // 4. 空 commit（和 origin/main 沒有檔案差異）採保守 false
+  // 5. 空 commit（和 origin/main 沒有檔案差異）採保守 false
   git(['checkout', '-q', '-b', 'empty-branch', 'main']);
   git(['commit', '-q', '--allow-empty', '-m', 'empty']);
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/empty-branch' }).docsOnly, false);
 
-  // 5. main 前進了程式改動，純文件分支合併 main 後仍只改到文件 → true
+  // 6. main 前進了程式改動，純文件分支合併 main 後仍只改到文件 → true
   git(['checkout', '-q', 'main']);
   put('apps/server/src/main.ts', 'export const x = 99;\n');
   const main2 = commit('main code change');
@@ -144,8 +187,45 @@ test('分支推送：純文件改動回傳 true；先改程式再補文件 commi
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/docs-only' }).docsOnly, true);
 });
 
-test('交錯合併（共同起點不唯一）與 --fetch 行為', () => {
-  const { root, git, put, commit } = makeRepo();
+test('tools/check.mjs 擋下 Windows 禁用檔名、結尾句點與大小寫相撞', { skip: process.platform === 'win32' }, () => {
+  const { root, env, git, put } = makeRepo();
+  for (const path of ['tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs']) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    cpSync(join(REPO, path), join(root, path));
+  }
+  const runCheck = () => spawnSync(process.execPath, ['tools/check.mjs'], {
+    cwd: root, env: { ...env, CLAUDE_CODE_REMOTE: '' }, encoding: 'utf8',
+  });
+  git(['add', 'tools']);
+  assert.equal(runCheck().status, 0, '正常檔案應通過');
+
+  // 1. Windows 保留裝置名稱
+  put('docs/notes/AUX.md', '# aux\n');
+  git(['add', 'docs/notes/AUX.md']);
+  const aux = runCheck();
+  assert.notEqual(aux.status, 0);
+  assert.match(aux.stderr, /Windows 保留裝置名稱/);
+  git(['rm', '-qf', 'docs/notes/AUX.md']);
+
+  // 2. 路徑段結尾句點
+  put('docs/bad./note.md', '# dot\n');
+  git(['add', 'docs/bad./note.md']);
+  const dot = runCheck();
+  assert.notEqual(dot.status, 0);
+  assert.match(dot.stderr, /空白或句點結尾/);
+  git(['rm', '-qf', 'docs/bad./note.md']);
+
+  // 3. 大小寫相撞
+  put('docs/dup.md', '# lower\n');
+  put('docs/DUP.md', '# upper\n');
+  git(['add', 'docs/dup.md', 'docs/DUP.md']);
+  const dup = runCheck();
+  assert.notEqual(dup.status, 0);
+  assert.match(dup.stderr, /只差大小寫/);
+});
+
+test('交錯合併（共同起點不唯一）與 --fetch 成功／失敗行為', () => {
+  const { root, env, git, put, commit } = makeRepo();
 
   // 構造交錯合併：branch-a 與 branch-b 互相合併，產生 2 個共同起點
   git(['checkout', '-q', '-b', 'branch-a', 'main']);
@@ -176,6 +256,39 @@ test('交錯合併（共同起點不唯一）與 --fetch 行為', () => {
   const fetchFail = evaluate({ cwd: root, ref: 'refs/heads/branch-b', fetchMain: true });
   assert.equal(fetchFail.docsOnly, false);
   assert.match(fetchFail.reason, /抓取 origin\/main 失敗/);
+
+  // 隔離本機 bare remote：抓取前 origin/main 落後一個程式 commit（判 false），--fetch 後更新 origin/main 改判 true
+  const bare = mkdtempSync(join(tmpdir(), 'ci-scope-bare-'));
+  const work = mkdtempSync(join(tmpdir(), 'ci-scope-work-'));
+  temps.push(bare, work);
+  const runGit = (cwd, args) => execFileSync('git', ['-c', 'user.name=ScopeTest', '-c', 'user.email=test@users.noreply.github.com', ...args], {
+    cwd, encoding: 'utf8', env,
+  }).trim();
+  runGit(bare, ['init', '-q', '--bare', '-b', 'main']);
+  runGit(work, ['clone', '-q', pathToFileURL(bare).href, '.']);
+  writeFileSync(join(work, 'app.ts'), 'export const v = 1;\n');
+  runGit(work, ['add', 'app.ts']);
+  runGit(work, ['commit', '-q', '-m', 'init']);
+  const staleMain = runGit(work, ['rev-parse', 'HEAD']);
+  runGit(work, ['push', '-q', 'origin', 'main']);
+
+  // main 前進一個程式 commit 並推上 remote
+  writeFileSync(join(work, 'app.ts'), 'export const v = 2;\n');
+  runGit(work, ['add', 'app.ts']);
+  runGit(work, ['commit', '-q', '-m', 'main code update']);
+  runGit(work, ['push', '-q', 'origin', 'main']);
+
+  // 從新版 main 開純文件分支
+  runGit(work, ['checkout', '-q', '-b', 'docs-after-main']);
+  mkdirSync(join(work, 'docs'), { recursive: true });
+  writeFileSync(join(work, 'docs', 'note.md'), '# note\n');
+  runGit(work, ['add', 'docs/note.md']);
+  runGit(work, ['commit', '-q', '-m', 'doc only']);
+
+  // 把本機 refs/remotes/origin/main 倒回舊版，模擬 checkout 未抓到最新 origin/main
+  runGit(work, ['update-ref', 'refs/remotes/origin/main', staleMain]);
+  assert.equal(evaluate({ cwd: work, ref: 'refs/heads/docs-after-main', fetchMain: false }).docsOnly, false, '抓取前比對舊 origin/main 會看到程式改動');
+  assert.equal(evaluate({ cwd: work, ref: 'refs/heads/docs-after-main', fetchMain: true }).docsOnly, true, '--fetch 抓回最新 origin/main 後應判純文件');
 });
 
 test('分支把 docs/*.md 改成符號連結時判 false', { skip: process.platform === 'win32' }, () => {
@@ -239,7 +352,7 @@ test('CLI 寫入 GITHUB_OUTPUT 並支援經符號連結執行；未知參數 exi
   assert.match(res.stdout, /^docs_only=true/m);
 });
 
-test('check.yml 的 gate 腳本實測：scope/docs/history 必過，其餘只在 docs_only=true 時允許 skipped', () => {
+test('check.yml 的 gate 腳本實測：scope/docs/history 必到且必過，只有明列的四個 job 在 docs_only=true 時允許 skipped', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const gateBlock = workflow.split(/^ {2}gate:$/m)[1];
   const script = /node -e "([^"]+)"/.exec(gateBlock)?.[1];
@@ -255,7 +368,7 @@ test('check.yml 的 gate 腳本實測：scope/docs/history 必過，其餘只在
   const docsFast = { scope: 'success', docs: 'success', check: 'skipped', web: 'skipped', history: 'success', node22: 'skipped', windows: 'skipped' };
 
   assert.equal(runGate('false', allOk).status, 0, '非純文件全部 success 要過');
-  assert.equal(runGate('true', docsFast).status, 0, '純文件跳過程式 job 要過');
+  assert.equal(runGate('true', docsFast).status, 0, '純文件跳過四個程式 job 要過');
   assert.equal(runGate('true', allOk).status, 0, '純文件全部 success 也過');
   assert.notEqual(runGate('false', docsFast).status, 0, '非純文件不能接受 skipped');
   assert.notEqual(runGate('', docsFast).status, 0, 'docs_only 空字串不能接受 skipped');
@@ -265,5 +378,8 @@ test('check.yml 的 gate 腳本實測：scope/docs/history 必過，其餘只在
   assert.notEqual(runGate('true', { ...docsFast, docs: 'skipped' }).status, 0, 'docs 被跳過要擋');
   assert.notEqual(runGate('true', { ...docsFast, check: 'failure' }).status, 0, '純文件時 check 失敗也要擋');
   assert.notEqual(runGate('false', { ...allOk, windows: 'cancelled' }).status, 0, '任一 job 被取消要擋');
+  assert.notEqual(runGate('true', { ...docsFast, extra: 'skipped' }).status, 0, '未列明的新 job 被跳過要擋');
+  const { history: _omit, ...noHistory } = docsFast;
+  assert.notEqual(runGate('true', noHistory).status, 0, '必跑 job 缺席要擋');
 });
 

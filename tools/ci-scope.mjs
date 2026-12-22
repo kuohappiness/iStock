@@ -15,16 +15,32 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT_DOCS = new Set(['AGENTS.md', 'CLAUDE.md', 'README.md']);
 const DOCS_MD = /^docs\/(?:[^/]+\/)*[^/]+\.md$/;
+/** 被產品測試直接讀取的 Markdown，不能走純文件快速路徑（見 packages/model/tests/manifest.test.ts）。 */
+const TESTED_DOCS = new Set(['docs/plans/core-formats.md']);
+const WIN_BAD_CHAR = /[<>:"\\|?*\x00-\x1f]/;
+const WIN_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 const ZERO_SHA = /^0+$/;
 const SAFE_MODES = new Set(['000000', '100644']);
 
-/** 嚴格白名單：只有 docs/ 底下的 .md，以及根目錄的 AGENTS.md、CLAUDE.md、README.md。 */
+/** 檢查路徑的任一段是否違反 Windows 檔名規則（保留裝置名、禁用字元、結尾空白或句點）；沒問題回傳 null。 */
+export function windowsPathProblem(path) {
+  for (const seg of String(path ?? '').split('/')) {
+    if (WIN_BAD_CHAR.test(seg)) return `路徑段「${seg}」含有 Windows 禁用字元`;
+    if (WIN_RESERVED.test(seg)) return `路徑段「${seg}」是 Windows 保留裝置名稱`;
+    if (/[ .]$/.test(seg)) return `路徑段「${seg}」以空白或句點結尾，Windows 無法取出`;
+  }
+  return null;
+}
+
+/** 嚴格白名單：只有 docs/ 底下的 .md（排除產品測試直讀的文件）與根目錄的 AGENTS.md、CLAUDE.md、README.md，且須符合 Windows 路徑規則。 */
 export function isDocOnlyPath(path) {
   if (typeof path !== 'string' || !path) return false;
   if (path.startsWith('/') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return false;
   const parts = path.split('/');
   if (parts.some((seg) => !seg || seg === '.' || seg === '..')) return false;
+  if (TESTED_DOCS.has(path)) return false;
+  if (windowsPathProblem(path)) return false;
   return ROOT_DOCS.has(path) || DOCS_MD.test(path);
 }
 
