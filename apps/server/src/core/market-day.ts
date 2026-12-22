@@ -613,7 +613,6 @@ export function createMarketDay(deps: MarketDayDeps) {
     days = days.map((d) => ({ ...d, tradingDay: to }));
     dayOf = new Map(days.map((d) => [d.instrument, d]));
     if (referencesPending) referencesPending = { ...referencesPending, day: to };
-    if (reloginDay === from) reloginDay = to;
     retryAt.clear();
     afterCloseTries.clear();
     closingDay = undefined;

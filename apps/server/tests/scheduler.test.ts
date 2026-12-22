@@ -231,6 +231,25 @@ test('3-8 查詢的帳存在 userdata.sqlite：重開之後一天的次數與流
   await storage.close();
 });
 
+test('同一個交易日改了日期（臨時休市）：帳照算、停掉的照樣停著，只有收盤那一份要重新拿', async () => {
+  const halts = memoryHalts();
+  const { scheduler, history, run, adapter } = setup({ historyResult: 'empty' }, {}, halts);
+  await scheduler.start();
+  const [first] = [history(adapter.market.instruments[0]!.id)];
+  await run(3);
+  await first;
+  await scheduler.markClosingFetched(DAY);
+  assert.deepEqual([scheduler.closingFetched, scheduler.status().historyToday, scheduler.status().halted?.tradingDay], [true, 1, DAY]);
+  await scheduler.reassignDay('2026-12-02');
+  assert.deepEqual([scheduler.closingFetched, scheduler.status().historyToday, scheduler.status().halted?.tradingDay], [false, 1, '2026-12-02']);
+  assert.equal((halts.saved as { tradingDay: string }).tradingDay, '2026-12-02');
+  await scheduler.markClosingFetched(DAY);
+  assert.equal(scheduler.closingFetched, false, '前一個日期的不記');
+  await scheduler.markClosingFetched('2026-12-02');
+  assert.equal(scheduler.closingFetched, true);
+  scheduler.stop();
+});
+
 test('3-8 來源的用量讀不到：上限照官方最低一級算兩成，隔 60 秒再讀；讀到了改用來源的', async () => {
   let reads = 0;
   let failing = true;
