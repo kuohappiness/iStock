@@ -665,3 +665,36 @@ test('價格軸變寬時（另一張 K 線換到價位高的那一檔），今�
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
+
+test('同步的十字線停在沒有 K 棒的那天，前一根的收盤在畫面外：今天那一塊不畫橫線（不畫進成交量那一格）', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9104' }, { key: 'k2', instrument: 'SIM:9101' }], layers: [{ hline: 125 }], today: true };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k1"] .kl-chart')?.getAttribute('data-slots') === '120');
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    await page.waitForTimeout(300);
+    const box = (await page.locator('.surface-panel[data-key="k2"] .kl-chart').boundingBox())!;
+    const x = (i: number) => page.evaluate((n) => window.T.surfaces.k2!.view()!.xOf(n), i);
+    const y = box.y + 150;
+    // 放大到第 109 根整根在畫面外（右邊停在最新一根）；第 110 格的中間還看得到
+    const left = async () => { const [a, b] = [await x(109), await x(110)]; return { edge: a + (b - a) / 2, next: b }; };
+    await page.mouse.move(box.x + await x(119), y);
+    for (let i = 0; i < 80 && (await left()).edge > -4; i++) { await page.mouse.wheel(0, (await left()).edge > 200 ? -300 : -30); await nextFrame(page); }
+    const seen = await left();
+    assert.ok(seen.edge < 0 && seen.next > 0, JSON.stringify(seen));
+    const at = async (i: number) => {
+      await page.mouse.move(box.x + await x(i), y, { steps: 3 });
+      await page.waitForTimeout(150);
+      return page.evaluate(() => {
+        const t = window.T.surfaces.k1!.today!()!;
+        const line = document.querySelector<HTMLElement>('.surface-panel[data-key="k1"] .kl-today-cross')!;
+        return { hidden: line.hidden, before: t.yOf(50)!, height: t.price.height };
+      });
+    };
+    assert.equal((await at(112)).hidden, false, '有 K 棒的那天照樣接過去');
+    const gap = await at(110);
+    assert.ok(gap.before > gap.height, `前一根的價位在那一格下面（${gap.before}、${gap.height}）`);
+    assert.equal(gap.hidden, true);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

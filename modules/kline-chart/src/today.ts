@@ -241,7 +241,11 @@ export function createToday(deps: TodayDeps): Today {
       const formatter = (price: number) => price.toFixed(decimals);
       return { type: 'custom', minMove, formatter, tickmarksFormatter: (prices) => { ticks = prices; return prices.map(formatter); } };
     },
-    crosshairAt(price) { placeCross(price === undefined ? undefined : view?.yOf(price)); },
+    crosshairAt(price) {
+      const y = price === undefined ? undefined : view?.yOf(price);
+      // 停在沒有 K 棒的那天時用前一根的收盤，那一根可能在畫面外、價位也在範圍外：不畫（圖表自己的橫線也看不到）
+      placeCross(y !== undefined && y >= 0 && y <= view!.price.height ? y : undefined);
+    },
     setLines(next) { lines = next; if (open) placeLines(); },
     dispose() {
       resize?.disconnect();
