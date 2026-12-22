@@ -697,7 +697,7 @@ MACD（運算模組）的例子：
 | `utcOffset` | 否 | 沒有日光節約時間的時區寫固定的時差（`+08:00`），換算直接加減；沒寫就照 `timeZone` 查那個時刻的時差 |
 | `currency` | 是 | 幣別 |
 | `sessions` | 是 | 一個交易日裡的交易時段，照時間排、不重疊，見下表 |
-| `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫 `open`、`close`、`lateUntil`）。長假前那一晚夜盤不開時，`day` 寫長假後的第一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
+| `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫，例如提早收盤改 `close`、`lateUntil`、`closingAuction`）。長假前那一晚夜盤不開時，`day` 寫長假後的第一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
 | `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
 | `tickRules` | 否 | 升降單位的規則表：`name`、`decimals`、`bands`（`from` 起用 `tick`）。名稱在所有市場裡不能重複 |
 
