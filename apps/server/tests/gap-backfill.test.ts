@@ -37,6 +37,14 @@ async function answered(h: Harness, calls = () => historyCalls(h)): Promise<void
   await h.settle();
 }
 
+/** 走到那一刻，每 10 秒等一次送出去的查詢：機器忙的時候一次查詢花的真實時間可能比走完幾分鐘還久，後面該送的就來不及送。 */
+async function walk(h: Harness, until: number, calls?: () => number): Promise<void> {
+  while (h.clock.now() < until) {
+    await h.advance(Math.min(until, h.clock.now() + MINUTE / 6), 1_000_000);
+    await answered(h, calls);
+  }
+}
+
 /** 來源的歷史 1 分 K 裡，start 在 until 以前（不含）的。 */
 async function truth(h: Harness, id: string, until: number): Promise<Bar[]> {
   const result = await h.sim.historyBars({ instrument: id, interval: '1m', start: DAY, end: DAY });
@@ -58,11 +66,9 @@ const source = (h: Harness, state: SourceStatus['state']) => h.inject({ type: 's
 
 test('GB-1 盤中才打開的一檔（前面補過一次），之後斷線 20 分鐘：連回來兩分鐘內自己補齊，不等收盤', async (t) => {
   const { h, id } = await viewing(t, '09:30:10', { sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
-  await h.advance(at('10:00:00'), 2_000_000);
-  await answered(h);
+  await walk(h, at('10:00:00'));
   await assertFilled(h, id, at('09:59:00'), '斷線之前');
-  await h.advance(at('10:22:30'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:22:30'));
   await assertFilled(h, id, at('10:22:00'), '斷線 20 分鐘那段');
   assert.deepEqual(await openGapsOf(h, id), [], '缺口都記成補好');
   // 存進資料庫的（網頁重新拿的那一份）也一樣
@@ -79,8 +85,7 @@ test('GB-2 同一天斷三次（各 5 分鐘）：每一次都補齊', async (t)
     source(h, 'reconnecting');
     await h.advance(at(up), 2_000_000);
     source(h, 'connected');
-    await h.advance(at(check), 1_000_000);
-    await answered(h);
+    await walk(h, at(check));
     await assertFilled(h, id, at(check) - MINUTE, `${down} 斷的那一次`);
   }
   await h.stop();
@@ -89,8 +94,7 @@ test('GB-2 同一天斷三次（各 5 分鐘）：每一次都補齊', async (t)
 for (const order of ['醒來先檢查、再收到', '先收到、再檢查'] as const) {
   test(`GB-3 電腦睡 20 分鐘，睡著前最後一筆成交醒來才送到（${order}）：不當成已經接上，照樣補齊`, async (t) => {
     const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30' } }, core: { sleepGapMicros: MINUTE } });
-    await h.advance(at('10:00:30'), 1_000_000);
-    await answered(h);
+    await walk(h, at('10:00:30'));
     const last = h.core.bars.bars(id).at(-1)!;
     assert.equal(last.start, at('10:00:00'));
     h.clock.set(at('10:20:20'));
@@ -100,8 +104,7 @@ for (const order of ['醒來先檢查、再收到', '先收到、再檢查'] as 
     if (order === '醒來先檢查、再收到') h.inject(late);
     // 睡著那段的成交真的來源不會補送：從醒來那一刻才開始推。
     h.sim.recover({ attempt: 1, evidence: 'missed' });
-    await h.advance(at('10:22:30'), 1_000_000);
-    await answered(h);
+    await walk(h, at('10:22:30'));
     await assertFilled(h, id, at('10:22:00'), '睡著那段');
     assert.deepEqual(await openGapsOf(h, id), []);
     await h.stop();
@@ -114,8 +117,7 @@ test('GB-4 連回來的第一次查詢失敗（網路剛恢復）：隔一分鐘
   const real = adapter.historyBars.bind(adapter);
   let calls = 0;
   adapter.historyBars = async (request) => (++calls <= 2 ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request));
-  await h.advance(at('10:25:00'), 1_000_000);
-  await answered(h, () => calls);
+  await walk(h, at('10:25:00'), () => calls);
   assert.ok(calls >= 3, `查了 ${calls} 次`);
   adapter.historyBars = real;
   await assertFilled(h, id, at('10:24:00'), '前兩次失敗');
@@ -124,21 +126,18 @@ test('GB-4 連回來的第一次查詢失敗（網路剛恢復）：隔一分鐘
 
 test('GB-5 連回來、收到新的資料就先補一次，不等那一分鐘結束；那一分鐘結束後再補完', async (t) => {
   const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
-  await h.advance(at('10:20:29'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:29'));
   assert.equal(historyCalls(h), 0, '還沒連回來不查');
   assert.equal((await missing(h, id, at('10:20:00'))).length, 20);
   await h.advance(at('10:20:30'), 1_000_000);
   // 正在看的那一檔馬上有成交：缺口已經記下來，先補的那一次補不到接上的那一分鐘，也不能因此晚一點才補完
   const last = h.core.bars.bars(id).at(-1)!;
   h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: at('10:20:30'), price: last.close, size: 1000, side: 'unknown' });
-  await h.advance(at('10:20:40'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:40'));
   assert.equal(historyCalls(h), 1, '先補一次');
   assert.deepEqual(await missing(h, id, at('10:20:00')), [], '斷線那 20 分鐘先補上了');
   assert.equal(h.core.bars.bars(id).find((b) => b.start === at('10:20:00'))?.incomplete, true, '接上的那一分鐘只有後半段');
-  await h.advance(at('10:21:10'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:21:10'));
   assert.equal(historyCalls(h), 2, '那一分鐘結束後再補一次，之後就不查了');
   await assertFilled(h, id, at('10:21:00'), '補完');
   await h.advance(at('10:40:00'), 2_000_000);
@@ -148,18 +147,15 @@ test('GB-5 連回來、收到新的資料就先補一次，不等那一分鐘結
 
 test('GB-6 醒來了但還沒有新的資料（網路還沒通）：先不查，資料來了才查', async (t) => {
   const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30' } }, core: { sleepGapMicros: MINUTE } });
-  await h.advance(at('10:00:30'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:00:30'));
   h.clock.set(at('10:20:20'));
   await h.core.tick();
   // 睡著前送到一半的五檔不算新的資料
   h.inject({ type: 'book', v: 0, instrument: id, source: 'sim', ts: at('10:00:29'), bids: [], asks: [] });
-  await h.advance(at('10:20:50'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:50'));
   assert.equal(historyCalls(h), 0);
   h.sim.recover({ attempt: 1, evidence: 'missed' });
-  await h.advance(at('10:20:58'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:58'));
   assert.equal(historyCalls(h), 1);
   assert.deepEqual(await missing(h, id, at('10:20:00')), []);
   await h.stop();
@@ -178,11 +174,9 @@ test('GB-6 斷線的時候換到另一檔（以前收過、退訂了的）：連
   const before = historyCalls(h);
   h.core.setDemand('d1', 'viewing', [other]);
   await h.settle();
-  await h.advance(at('10:20:29'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:29'));
   assert.equal(historyCalls(h), before);
-  await h.advance(at('10:20:40'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:40'));
   assert.equal(historyCalls(h), before + 1);
   assert.deepEqual(await missing(h, other, at('10:20:00')), []);
   await h.stop();
@@ -193,11 +187,9 @@ test('GB-6 斷線之前就有還沒補的缺口（盤中才打開、馬上斷線
   const last = h.core.bars.bars(id).at(-1)?.close ?? 10_000;
   h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: at('09:30:20'), price: last, size: 1000, side: 'unknown' });
   assert.ok(h.core.bars.pending(id), '缺口在斷線之前就記下來了');
-  await h.advance(at('09:50:40'), 1_000_000);
-  await answered(h);
+  await walk(h, at('09:50:40'));
   assert.equal(historyCalls(h), 0, '還沒連回來不查');
-  await h.advance(at('09:52:30'), 1_000_000);
-  await answered(h);
+  await walk(h, at('09:52:30'));
   await assertFilled(h, id, at('09:52:00'), '連回來之後');
   await h.stop();
 });
@@ -207,12 +199,10 @@ test('GB-6 醒來了、網路還沒通（來源還說連著）：之前就有的
   h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: at('09:30:20'), price: 10_000, size: 1000, side: 'unknown' });
   await h.advance(at('09:30:50'), 1_000_000);
   h.clock.set(at('09:50:20'));
-  await h.advance(at('09:50:45'), 1_000_000);
-  await answered(h);
+  await walk(h, at('09:50:45'));
   assert.equal(historyCalls(h), 0);
   h.sim.recover({ attempt: 1, evidence: 'missed' });
-  await h.advance(at('09:53:30'), 1_000_000);
-  await answered(h);
+  await walk(h, at('09:53:30'));
   assert.deepEqual(await missing(h, id, at('09:30:00')), [], '資料來了就補');
   await h.stop();
 });
@@ -222,11 +212,9 @@ test('GB-5 只收著大盤指數：指數有新的資料就算接上了，照樣
   const id = 'SIM:IX0001';
   h.core.setDemand('d1', 'viewing', [id]);
   await h.settle();
-  await h.advance(at('10:20:29'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:29'));
   assert.equal(historyCalls(h), 0);
-  await h.advance(at('10:20:50'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:50'));
   assert.equal(historyCalls(h), 1, '不等那一分鐘結束');
   assert.deepEqual(await missing(h, id, at('10:20:00')), []);
   await h.stop();
@@ -243,13 +231,11 @@ test('GB-7 先補的那一次回空、或來源還沒更新到：不停掉當天
       if (++calls > 1 || !result.ok) return result;
       return { ok: true, value: first === 'empty' ? [] : result.value.filter((b) => b.start < at('10:10:00')) };
     };
-    await h.advance(at('10:20:50'), 1_000_000);
-    await answered(h);
+    await walk(h, at('10:20:50'));
     assert.equal(calls, 1, first);
     assert.equal(h.core.scheduler.halted, false, `${first}：查詢沒有停掉`);
     assert.equal((await missing(h, id, at('10:20:00'))).length, first === 'empty' ? 20 : 10);
-    await h.advance(at('10:22:30'), 1_000_000);
-    await answered(h);
+    await walk(h, at('10:22:30'));
     await assertFilled(h, id, at('10:22:00'), first);
     await h.stop();
   }
@@ -264,14 +250,11 @@ test('GB-7 補完的那一次來源也還沒更新到：隔一分鐘再查，不
     const result = await real(request);
     return ++calls > 2 || !result.ok ? result : { ok: true, value: result.value.filter((b) => b.start < at('10:20:00')) };
   };
-  await h.advance(at('10:20:50'), 1_000_000);
-  await answered(h, () => calls);
-  await h.advance(at('10:21:30'), 1_000_000);
-  await answered(h, () => calls);
+  await walk(h, at('10:20:50'), () => calls);
+  await walk(h, at('10:21:30'), () => calls);
   assert.equal(calls, 2, '先補一次、補完一次（還差接上的那一分鐘）');
   assert.ok(h.core.bars.pending(id));
-  await h.advance(at('10:23:00'), 1_000_000);
-  await answered(h, () => calls);
+  await walk(h, at('10:23:00'), () => calls);
   assert.equal(calls, 3);
   await assertFilled(h, id, at('10:21:00'), '再查一次就補齊');
   await h.stop();
@@ -288,8 +271,7 @@ test('GB-8 沒在看的那一檔盤中不查；切過去看就馬上補', async 
   assert.ok((await missing(h, other, at('10:29:00'))).length > 0);
   h.core.setDemand('d1', 'viewing', [other]);
   const before = historyCalls(h);
-  await h.advance(at('10:30:05'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:30:05'));
   await assertFilled(h, other, at('10:29:00'), '切過去看');
   assert.equal(historyCalls(h) - before, 1, '交接分鐘早就結束了：一次補完，不另外先補');
   await h.stop();
@@ -308,8 +290,7 @@ test('GB-9 一直斷斷續續：同一檔盤中最多查 10 次，之後等收�
     source(h, 'reconnecting');
     await h.advance(when + 3 * MINUTE, 2_000_000);
     source(h, 'connected');
-    await h.advance(when + 5 * MINUTE, 1_000_000);
-    await answered(h);
+    await walk(h, when + 5 * MINUTE);
     when += 10 * MINUTE;
   }
   assert.equal(historyCalls(h), 10);
@@ -343,13 +324,7 @@ test('GB-12 一直查不到：隔 1、2、4、8、16 分鐘再查，最多隔 16
     calls.push(Math.round((h.clock.now() - start) / MINUTE));
     return failing ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request);
   };
-  const run = async (hms: string) => {
-    // 查詢送出前要先把帳寫進資料庫（真的時間）：一分鐘等一次，記下的時間才準
-    while (h.clock.now() < at(hms)) {
-      await h.advance(Math.min(at(hms), h.clock.now() + MINUTE / 6), 2_000_000);
-      await answered(h, () => calls.length);
-    }
-  };
+  const run = (hms: string) => walk(h, at(hms), () => calls.length);
   await run('10:10:00');
   assert.deepEqual(calls, [0, 1, 3, 7, 15, 31, 47]);
   // 重新接上：不用等到下一次（16 分鐘後）
@@ -370,16 +345,12 @@ test('GB-12 查不到、還在等下一次的時候電腦睡著：醒來有新�
   let calls = 0;
   let failing = true;
   adapter.historyBars = async (request) => { calls++; return failing ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request); };
-  while (h.clock.now() < at('09:36:00')) {
-    await h.advance(h.clock.now() + MINUTE / 6, 2_000_000);
-    await answered(h, () => calls);
-  }
+  await walk(h, at('09:36:00'), () => calls);
   // 09:35:30 那一次之後要等 16 分鐘；睡 4 分鐘醒來
   assert.equal(calls, 5);
   failing = false;
   h.clock.set(at('09:40:20'));
-  await h.advance(at('09:42:10'), 1_000_000);
-  await answered(h, () => calls);
+  await walk(h, at('09:42:10'), () => calls);
   await assertFilled(h, id, at('09:41:00'), '醒來兩分鐘內');
   await h.stop();
 });
@@ -391,8 +362,7 @@ test('GB-13 一天的次數用掉一半之後不先補，留給要補完的', as
     source(h, 'reconnecting');
     await h.advance(at(up), 2_000_000);
     source(h, 'connected');
-    await h.advance(at(check), 1_000_000);
-    await answered(h);
+    await walk(h, at(check));
     await assertFilled(h, id, at(check) - MINUTE, down);
   };
   await outage('09:50:20', '10:00:20', '10:02:10');
@@ -407,8 +377,7 @@ test('GB-13 兩檔同時接上、次數只差一次就用掉一半：只有一�
   const other = h.sim.market.instruments[5]!.id;
   h.core.setDemand('d1', 'viewing', [id, other]);
   await h.settle();
-  await h.advance(at('10:20:45'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:20:45'));
   assert.equal(historyCalls(h), 1);
   await h.stop();
 });
@@ -419,8 +388,7 @@ test('GB-13 這一檔今天只剩最後一次：不先補，留給補完', async
   source(h, 'reconnecting');
   await h.advance(at('10:00:20'), 2_000_000);
   source(h, 'connected');
-  await h.advance(at('10:02:10'), 1_000_000);
-  await answered(h);
+  await walk(h, at('10:02:10'));
   assert.equal(historyCalls(h), 2, '打開時 1 次、補完 1 次');
   await assertFilled(h, id, at('10:01:00'), '連接上的那一分鐘也補齊');
   await h.stop();
@@ -477,9 +445,8 @@ test('GB-15 先補回來的中間還缺一根、還沒有新成交時伺服器�
   assert.equal((await missing(h, id, at('10:20:00'))).length, 1);
   await h.stop();
   const again = await viewing(t, '10:21:10', { dir });
-  await again.h.advance(at('10:23:30'), 1_000_000);
   // 帳跟著資料庫留著：重開前查過的那一次也算在裡面
-  await answered(again.h, () => historyCalls(again.h) + 1);
+  await walk(again.h, at('10:23:30'), () => historyCalls(again.h) + 1);
   const stored = await again.h.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('10:23:00') });
   assert.deepEqual(ohlcv(stored.bars), ohlcv(await truth(again.h, id, at('10:23:00'))));
   assert.deepEqual(await openGapsOf(again.h, id), []);
@@ -502,8 +469,7 @@ test('GB-12 查到一半斷線又接上，斷線之前送的那一次才回失�
   await h.advance(at('09:31:35'), 1_000_000);
   assert.equal(calls, 1);
   fail();
-  await h.advance(at('09:31:40'), 1_000_000);
-  await answered(h, () => calls);
+  await walk(h, at('09:31:40'), () => calls);
   assert.equal(calls, 2, '馬上再查');
   assert.deepEqual(await missing(h, id, at('09:31:00')), []);
   await h.stop();
