@@ -330,6 +330,8 @@ export function createCore(options: CoreOptions): Core {
     log?.info('core.source-stale-end', { source: adapter.source, reason });
     if (adapterState === 'connected' && sourceState !== 'connected') {
       setSource(sourceStatusAt('connected', clock.now()));
+      // 讓它恢復的那一筆就是新的資料，不用再等下一筆（冷門股可能很久沒有下一筆，缺的 K 棒會一直不補）。
+      if (reason === 'data') flowing = true;
       alerts.tick();
     }
   }

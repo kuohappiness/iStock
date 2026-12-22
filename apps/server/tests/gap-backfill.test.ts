@@ -207,6 +207,23 @@ test('GB-6 醒來了、網路還沒通（來源還說連著）：之前就有的
   await h.stop();
 });
 
+test('GB-6 判定行情停了之後只來一筆新的成交、之後又安靜：那一筆就算接上了，照樣先補、補完', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30', recoverAfter: 99 } } });
+  await walk(h, at('10:05:10'));
+  assert.equal(h.core.status().source, 'reconnecting', '看出行情停了');
+  const before = historyCalls(h);
+  // 成交的時間比現在早一點點（傳過來要時間）。
+  h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: h.clock.now() - 50_000, price: h.core.bars.bars(id).at(-1)!.close, size: 0, side: 'unknown' });
+  assert.equal(h.core.status().source, 'connected');
+  await walk(h, at('10:05:40'));
+  assert.equal(historyCalls(h), before + 1, '先補一次');
+  assert.deepEqual(await missing(h, id, at('10:05:00')), []);
+  await walk(h, at('10:06:10'));
+  assert.equal(historyCalls(h), before + 2, '那一分鐘結束再補完');
+  assert.deepEqual(await openGapsOf(h, id), []);
+  await h.stop();
+});
+
 test('GB-5 只收著大盤指數：指數有新的資料就算接上了，照樣先補', async (t) => {
   const h = await startHarness({ dir: tempDir(t), start: at('08:30:00'), sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
   const id = 'SIM:IX0001';
