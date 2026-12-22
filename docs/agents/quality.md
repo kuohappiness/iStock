@@ -35,7 +35,7 @@
 - **四類怎麼審、誰合併**照 [ai-collab.md〈審查與合併〉](../plans/ai-collab.md#6-審查與合併)（[D-017](../decisions/D-017.md)）。這個 repo 的做法：
   - **一般程式**：在 PR 留言 `@codex review`，用 `subscribe_pr_activity` 等結果。沒有 P0／P1 就打開 GitHub 的自動合併；有就修好、再留言審第 2 輪，第 2 輪沒有才打開；第 2 輪還有、一小時沒回覆或額度用完，給使用者同意卡（第 3 步過關後，第 1 輪不能審時改由沒寫的那一家審）。
   - **沒碰〈高風險範圍〉，但動到檢查工具、hook、workflow、skill 或 `.github/`**：照高風險的審查順序，合併前給使用者同意卡。
-  - **一般文件**：打開自動合併。**規則檔與核心規格**（[清單](../plans/ai-collab.md#清單與指令在哪裡)）：請沒寫的那一家看一次（Claude 寫的就在 PR 留言 `@codex review`），給使用者同意卡。
+  - **一般文件**：打開自動合併。**規則檔與核心規格**（[清單](../plans/ai-collab.md#清單與指令在哪裡)）：請沒寫的那一家看一次（Claude 寫的就在 PR 留言 `@codex review for contradictions and gaps in the rules` 加具體要求，不要只留 `@codex review`：那只標 P0／P1，沒回報不等於審過），給使用者同意卡。
   - 留言怎麼寫、為什麼只用 `@codex review` 開頭，見 [ai-collab.md〈在 PR 上叫 Codex 審〉](../plans/ai-collab.md#在-pr-上叫-codex-審)。
 - **趕修先合併的要補審**：高風險範圍的修正來不及審就先合併（例如盤中在使用者的電腦上壞了），同一個 PR 在 [backlog〈技術債〉](../backlog.md#技術債)記一列「補審：」，觸發點寫「合併後一天內」，完成條件寫「照〈角色〉的順序審完這個 PR、發現處理完」；同意卡的那一行寫「沒做（趕修，一天內補審）」。
 
