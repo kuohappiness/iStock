@@ -7,7 +7,9 @@
 // - 交易日、時段、休市日都照市場規則（calendar.days，docs/plans/core-formats.md 4.1），不認得任何一個市場；下面寫的時刻是台股的。
 // - 換日：行情時鐘過了換日的時刻（台股 08:00）、而且是交易日（或表上不知道的日子）才換；換世代、清掉前一天的即時狀態、載入新的商品資料。
 //   換日和開盤是同一刻的市場（期貨 15:00）：收到新的一天的第一筆就馬上換，不等下一次 tick；K 棒當場收，快照與提醒要等參考價，先記著、換好再補。
-// - 回補：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天最多 1 次；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。
+// - 回補（docs/tasks/gap-backfill.md）：交接與斷線留下的缺口，盤中只補「正在看的那一檔」、每檔每天的次數有上限（scheduler.ts 的
+//   intradayBackfillPerInstrument）；其餘的在收盤後（14:00 加寬限）補。都經過查詢的排程。斷線、睡醒之後重新接上、真的收到新的資料時
+//   先補一次（不等交接分鐘結束），交接分鐘結束後整段再補一次。
 // - 重開：資料庫的水位告訴 K 棒「已經寫到哪一根」，訂閱之後從下一分鐘算缺口；還沒補好的缺口一起帶回來。
 // - 市場狀態：開盤 💡 10 分鐘（台股 09:10）還沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
 // - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著（股票的）成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
@@ -238,6 +240,14 @@ export function createCore(options: CoreOptions): Core {
   /** 來源最近一次連上（或電腦醒來）、每一檔最近一次訂到是什麼時候。換日就開盤的市場用來看開盤那一刻有沒有在收。 */
   let connectedSince = Infinity;
   const subscribedAt = new Map<InstrumentId, Micros>();
+  /** 接上之後收到過新的資料了（看資料自己的時間：睡著前送到一半的不算；股票、指數、五檔、別的市場的都算，同一條連線）。 */
+  let flowing = false;
+  /** 來源重新連上、電腦醒來。 */
+  const reconnected = (ts: Micros) => {
+    connectedSince = ts;
+    flowing = false;
+    for (const day of allDays) day.reconnected();
+  };
 
   const onData = (incoming: MarketData) => {
     if (stopped) return;
@@ -251,6 +261,7 @@ export function createCore(options: CoreOptions): Core {
   };
 
   const accept = (data: MarketData) => {
+    if ((data.type === 'trade' || data.type === 'book') && data.ts >= connectedSince) flowing = true;
     switch (data.type) {
       case 'trade': {
         const day = dayOf(data.instrument);
@@ -292,7 +303,7 @@ export function createCore(options: CoreOptions): Core {
   function setSource(data: SourceStatus) {
     const previous = sourceState;
     sourceState = data.state;
-    if (data.state === 'connected' && previous !== 'connected') connectedSince = data.ts;
+    if (data.state === 'connected' && previous !== 'connected') reconnected(data.ts);
     // 進出「連著」：行情停了的偵測，基準重來（斷線那段本來就收不到）。
     if ((previous === 'connected') !== (data.state === 'connected')) stale.rebase();
     bus.publish(data);
@@ -320,6 +331,8 @@ export function createCore(options: CoreOptions): Core {
     log?.info('core.source-stale-end', { source: adapter.source, reason });
     if (adapterState === 'connected' && sourceState !== 'connected') {
       setSource(sourceStatusAt('connected', clock.now()));
+      // 讓它恢復的那一筆就是新的資料，不用再等下一筆（冷門股可能很久沒有下一筆，缺的 K 棒會一直不補）。
+      if (reason === 'data') flowing = true;
       alerts.tick();
     }
   }
@@ -330,14 +343,13 @@ export function createCore(options: CoreOptions): Core {
   /** 最後一筆資料的時間只往前走，壞的時間（不是有限的數字）不收。 */
   const noteLive = (ts: Micros) => { if (Number.isFinite(ts)) lastLiveTs = Math.max(lastLiveTs ?? -Infinity, ts); };
 
-  const isContinuous = (now: Micros) => primary.days.phase(now) === 'continuous' && primary.days.at(now)?.tradingDay === primary.tradingDay;
   let probeCount = 0;
   const stale: StaleWatch = createStaleWatch({
     systemNow,
     log,
     ...(options.staleLimits ? { limits: options.staleLimits } : {}),
     // 便宜的先看：這個每 50 毫秒跑一次。判定停了之後，轉接器自己還沒說連上（重連中）時不查、不加重，等它連上再從頭算。
-    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && isContinuous(clock.now()) && watchedTrades().length > 0,
+    watching: () => (stale.stale ? adapterState === 'connected' : sourceState === 'connected') && scheduler !== undefined && primary.isContinuous(clock.now()) && watchedTrades().length > 0,
     // 訂到成交的裡面成交量最大的幾檔（越熱門，一段時間內有成交的機會越大）。
     instruments: () => watchedTrades()
       .map((id) => ({ id, volume: primary.snapshots.get(id)?.volume ?? 0 }))
@@ -378,10 +390,8 @@ export function createCore(options: CoreOptions): Core {
 
   adapter = options.createAdapter(onData);
 
-  const isViewing = (instrument: InstrumentId) => {
-    for (const set of viewing.values()) if (set.has(instrument)) return true;
-    return false;
-  };
+  /** 正在看的那幾檔（任何一台裝置）。 */
+  const viewed = () => [...new Set([...viewing.values()].flatMap((set) => [...set]))];
 
   /** 最後一次查清單：全部市場的交易日都一樣時，啟動與換日用同一份（只跑一個市場時不留）。 */
   let lastList: { key: string; request: QueryRequest<InstrumentCache>; outcome: Promise<QueryOutcome<InstrumentCache>>; empty: boolean } | undefined;
@@ -438,12 +448,13 @@ export function createCore(options: CoreOptions): Core {
       get alerts() { return alerts; },
       get scheduler() { return scheduler; },
       get sourceState() { return sourceState; },
+      get flowing() { return flowing; },
       get stopped() { return stopped; },
       get closed() { return closed; },
       owns: (instrument) => dayOf(instrument) === day,
       activeTrades: () => activeTrades().filter((id) => dayOf(id) === day),
       liveSince: (instrument) => Math.max(connectedSince, subscribedAt.get(instrument) ?? Infinity),
-      isViewing,
+      viewed,
       noteSleep: () => noteSleep(clock.now(), systemNow()),
       othersOpen: (now) => allDays.some((other) => other !== day && other.phaseAt(now) === 'open'),
       queryInstruments,
@@ -601,7 +612,7 @@ export function createCore(options: CoreOptions): Core {
     // 睡著那段收不到資料：行情停了的偵測，基準作廢（判定停了之後也一樣，不然醒來會把睡著那段的成交量當成證據）。
     stale.rebase();
     if (sourceState !== 'connected') return;
-    connectedSince = now;
+    reconnected(now);
     log?.warn('core.clock-gap', { seconds: Math.round((wall - last.system) / 1_000_000) });
     for (const instrument of activeTrades()) {
       dayOf(instrument).bars.liveStopped(instrument, last.now);

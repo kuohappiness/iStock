@@ -258,7 +258,7 @@ test('B1-1-6 晚到的舊回應不畫上去：換到別檔、同一檔從 2 分�
   }
 });
 
-test('重新連上只補最後一根之後的（往前 5 分鐘）；重新整理時連上之後那一次也只拿尾巴', async () => {
+test('重新連上只重拿今天的（前幾天的留著）；重新整理時連上之後那一次也是', async () => {
   await chooseMode(kline(), '1m');
   await waitChart(kline(), '1m', 'SIM:A004');
   await page.waitForTimeout(1000);
@@ -271,8 +271,9 @@ test('重新連上只補最後一根之後的（往前 5 分鐘）；重新整�
   } finally {
     reconnect.stop();
   }
-  const today = at('09:00:00');
-  assert.ok(reconnect.list.every((u) => Number(u.searchParams.get('from')) >= today), `連上之後只拿今天的尾巴（${reconnect.list.map((u) => u.searchParams.get('from')).join('、')}）`);
+  // 手上有前幾天的：從前一個交易日最後一根往前 5 分鐘拿起；只有今天的，從手上的起點拿起
+  const yesterdayClose = at('13:20:00', '2026-11-30');
+  assert.ok(reconnect.list.every((u) => Number(u.searchParams.get('from')) >= yesterdayClose), `連上之後只拿今天的（${reconnect.list.map((u) => u.searchParams.get('from')).join('、')}）`);
   const reload = minuteRequests();
   try {
     await page.reload();
@@ -282,7 +283,7 @@ test('重新連上只補最後一根之後的（往前 5 分鐘）；重新整�
   } finally {
     reload.stop();
   }
-  // 整份的是從 5 個交易日前拿的那一個；連上之後那一次從手上最後一根往前 5 分鐘拿（手上的可能只到昨天收盤，那就從昨天的尾巴拿）
+  // 整份的是從 5 個交易日前拿的那一個；連上之後那一次從前一個交易日最後一根往前 5 分鐘拿
   const earliest = Math.min(...reload.list.map((u) => Number(u.searchParams.get('from'))));
   const whole = reload.list.filter((u) => Number(u.searchParams.get('from')) === earliest);
   assert.ok(reload.list.length <= 2, `重新整理最多兩個分 K 請求（${reload.list.length}）`);

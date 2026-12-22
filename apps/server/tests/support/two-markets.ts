@@ -136,6 +136,7 @@ export async function startTwo(t: TestContext, start: string, options: Options =
   return {
     core, storage, dir, source, asked, logs, told, settle, calendar,
     set(text: string) { now = time(text); },
+    now: () => now,
     async tick(text?: string) { if (text) now = time(text); timers.fire(); await core.tick(); await settle(); },
     /** 5 秒 5 秒走到，不等查詢（有一檔的快照一直不回時用）。 */
     async beat(text: string) { const to = time(text); while (now < to) { now = Math.min(to, now + 5_000_000); timers.fire(); await core.tick(); await new Promise((r) => setTimeout(r, 10)); } },

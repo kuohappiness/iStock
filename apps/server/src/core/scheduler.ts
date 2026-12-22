@@ -4,7 +4,7 @@
 //   只算 14:00 以前送出的，收盤後不算：使用者 2026-12-08 選，docs/tasks/minute-kbars.md 3.1）、每日流量（💡 來源回報的每日上限的兩成）。
 //   短時間窗不夠的排隊等；一天的次數或流量不夠的不送（回 budget），由呼叫的人改到之後（例如盤後）。
 // - 同樣的請求（key 相同）還在等或在送的，合併成一個。
-// - 盤中補 K 棒：每檔每天最多 💡 1 次（intradayBackfill）。
+// - 盤中補 K 棒：每檔每天最多 💡 10 次（intradayBackfill；斷線一次用兩次，docs/tasks/gap-backfill.md 3.1），算在 K 線歷史一天的次數裡。
 // - 收到「超過限制」，或該有資料卻回空的結果：當天停掉向這個來源的所有查詢（即時訂閱照舊），停掉的狀態存進 userdata.sqlite
 //   （D-005：清掉行情也不會不見），重開也照樣停著，隔一個交易日才恢復。
 // - 帳在送出之前先存進 userdata.sqlite（ledger）：伺服器重開、被強制結束之後照樣算，服務一直重啟也不會多查。
@@ -46,7 +46,7 @@ export interface SchedulerLimits {
 }
 
 export const DEFAULT_LIMITS: SchedulerLimits = {
-  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 1,
+  windowCount: 10, windowSeconds: 10, historyPerDay: 54, dailyBytesFraction: 0.2, afterCloseBytesFraction: 0.5, intradayBackfillPerInstrument: 10,
   fallbackLimitBytes: 500_000_000, usageRetryMs: 60_000, queryTimeoutMs: 30_000,
 };
 
@@ -155,6 +155,11 @@ export interface Scheduler extends SnapshotSlots {
   status(): SchedulerStatus;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
+  /**
+   * 這一檔盤中先補（可有可無的那一次）的次數夠不夠：今天盤中的 K 線歷史用掉不到一半（收盤後送的不算進這個次數，
+   * 夜盤不看），而且這一檔送完還剩至少一次給補完。market 和 QueryRequest 的一樣。
+   */
+  spareBackfill(instrument: InstrumentId, market?: string): boolean;
   /** 主要市場以外的那一個市場（市場規則的 id）。 */
   market(id: string): MarketScheduler;
   stop(): void;
@@ -253,7 +258,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     ledger.markets ??= {};
     return ledger.markets[id] ??= { tradingDay: '', backfills: {} };
   };
-  const backfillsOf = (request: QueryRequest<unknown>) => (request.market === undefined ? ledger : marketBook(request.market)).backfills;
+  const backfillsOf = (market: string | undefined) => (market === undefined ? ledger : marketBook(market)).backfills;
   /** 帳改了就存；存不進去只記一行（查詢送出之前另外再存一次，那時存不進去就不送）。 */
   const keepLedger = async () => {
     try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
@@ -265,7 +270,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     if (halted) return { ok: false, reason: 'halted' };
     if (request.wanted?.() === false) return { ok: false, reason: 'failed', code: 'unwanted' };
     if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
-    if (request.intradayBackfill && (backfillsOf(request)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
+    if (request.intradayBackfill && (backfillsOf(request.market)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
     if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
     return undefined;
   };
@@ -325,7 +330,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       else ledger.history++;
     }
     if (request.intradayBackfill) {
-      const backfills = backfillsOf(request);
+      const backfills = backfillsOf(request.market);
       backfills[request.intradayBackfill] = (backfills[request.intradayBackfill] ?? 0) + 1;
     }
     reserved += request.estimateBytes;
@@ -446,6 +451,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },
+    spareBackfill: (instrument, market) => (afterClose() || ledger.history < limits.historyPerDay / 2) && (backfillsOf(market)[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },
