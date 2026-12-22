@@ -62,7 +62,7 @@ interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay; from
 /** fetched：只有從伺服器拿到的（到拿的那一刻為止是完整的）；memory：再併進推來的（畫圖用）。 */
 interface MinuteLoaded { fetched: MinuteMemory; memory: MinuteMemory }
 interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; promise: Promise<MinuteLoaded> }
-/** 💡 斷線後重新連上，從手上最後一根往前這麼多再拿一次（收完之後晚到的成交改的是前面幾根；第一批第 1 段）。 */
+/** 💡 斷線後重新連上，今天的整段重拿，從前一個交易日最後一根往前這麼多開始（收完之後晚到的成交改的是前面幾根；第一批第 1 段）。 */
 export const MINUTE_TAIL_MARGIN = 5 * MICROS_PER_MINUTE;
 /** 💡 重新連上之後要分 K 時，最多等連上之前就在拿的那一份這麼久（毫秒）。 */
 export const MINUTE_WAIT_MS = 5_000;
@@ -157,7 +157,7 @@ export class DataCenter implements DeviceData {
   readonly #minuteLoading = new Map<InstrumentId, MinuteLoading>();
   /**
    * 斷線時手上的分 K（與拿的這段時間裡斷過線、連上過而不留的那一份）：之後的推播沒收到，不算完整，不直接拿來畫；
-   * 下一次要這一檔時，從最後一根往前 MINUTE_TAIL_MARGIN 拿到最新的併進去，不整份重拿（backlog 技術債「分 K 重拿的流量」）。退訂、換日就丟掉。
+   * 下一次要這一檔時，今天的重拿、前幾天的留著，不整份重拿（backlog 技術債「分 K 重拿的流量」）。退訂、換日就丟掉。
    */
   readonly #minuteStale = new Map<InstrumentId, MinuteMemory>();
   /**
@@ -598,7 +598,7 @@ export class DataCenter implements DeviceData {
     this.#watchlistNeedsSync = true;
     this.#openLoads = this.#loadAll();
     this.#firstOpen?.(true);
-    // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只補尾巴）。
+    // 連上（第一次或重新連上）：在這之前拿的分 K 沒接上推播（斷線時記憶體已經移到 #minuteStale），開著的分 K 圖重新拿（只拿今天的）。
     // 「接續」編號連上時也加一：斷線中發出、連上之後才回來的那一份也不留（第三輪審查 R3-S4）。
     this.#minuteEpoch++;
     // 走勢簡圖拿過的今天 1 分 K 在斷線期間沒有接上：丟掉，畫面收到 onStale 再拿一次
@@ -1433,7 +1433,7 @@ export class DataCenter implements DeviceData {
   }
 
   /**
-   * 分 K 的記憶體：手上的夠就直接用；同一檔正在拿的天數夠就等它；不夠的只拿缺的那段（較早的那幾天、或斷線之後的尾巴），
+   * 分 K 的記憶體：手上的夠就直接用；同一檔正在拿的天數夠就等它；不夠的只拿缺的那段（較早的那幾天、或斷線之後的今天），
    * 和手上的、這條連線上推來的併在一起。拿的這段時間裡斷過線、換過日、退訂過的照舊不留（見 #minuteEpoch）。
    */
   #loadMinute(id: InstrumentId, days: number): Promise<{ memory: MinuteMemory; origin: DataOrigin }> {
@@ -1452,7 +1452,7 @@ export class DataCenter implements DeviceData {
         // 疊在正在拿的那一份上面時只用它拿到的：它併進去的推播可能是斷線之後才接上的（中間有缺）；推播在下面重新併
         else if (reusable) base = (await reusable.promise.catch(() => undefined))?.fetched;
         else {
-          // 斷線、連上之前就在拿的那一份（例如重新整理時圖先拿，連上之後又要一次）：等它拿完，它會放進 #minuteStale，這裡只補尾巴。
+          // 斷線、連上之前就在拿的那一份（例如重新整理時圖先拿，連上之後又要一次）：等它拿完，它會放進 #minuteStale，這裡只拿今天的。
           // 💡 最多等 5 秒：那一份卡住（請求沒有逾時）時不讓新的圖一直空白，整份重拿。
           if (loading && loading.tradingDay === today) {
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1483,8 +1483,8 @@ export class DataCenter implements DeviceData {
         this.#minute.set(id, memory);
         this.#minutePushed.delete(id);
       } else if (!this.#minute.has(id) && this.#wanted(id) && this.#tradingDay === today && fetched.bars.length) {
-        // 拿到的到那一刻為止是完整的，缺的只有之後的推播：先放著，下一次要這一檔時只補尾巴（例如重新整理時圖先拿、連上之後又要一次）。
-        // 放的是沒併推播的那一份：推來的可能是斷線之後才接上的，中間有缺，併進去的話尾巴從那裡算會漏掉中間那段。
+        // 拿到的到那一刻為止是完整的，缺的只有之後的推播：先放著，下一次要這一檔時只拿今天的（例如重新整理時圖先拿、連上之後又要一次）。
+        // 放的是沒併推播的那一份：推來的可能是斷線之後才接上的，中間有缺。
         // 已經放著的那一份比較新（最後一根比較晚）就不蓋掉。
         const kept = this.#minuteStale.get(id);
         if (!kept || (kept.bars.at(-1)?.start ?? 0) <= (fetched.bars.at(-1)?.start ?? 0)) this.#minuteStale.set(id, fetched);
@@ -1499,14 +1499,17 @@ export class DataCenter implements DeviceData {
     return entry.promise.then(({ memory }) => ({ memory, origin: 'network' as const }));
   }
 
-  /** 斷線時留下的分 K：同一個交易日的，從最後一根往前 MINUTE_TAIL_MARGIN 拿到最新的，換掉手上那一段（第一批第 1 段）。 */
+  /**
+   * 斷線時留下的分 K：同一個交易日的，今天整段重拿、換掉手上的，前幾天的留著（第一批第 1 段）。不能只從最後一根往後拿：
+   * 手上中間缺的那幾分鐘，伺服器可能在這台裝置斷線的時候才用歷史 K 補好（docs/tasks/gap-backfill.md GB-11）。
+   */
   async #refillStale(id: InstrumentId, today: TradingDay): Promise<MinuteMemory | undefined> {
     const stale = this.#minuteStale.get(id);
     if (!stale) return undefined;
     this.#minuteStale.delete(id);
     if (stale.tradingDay !== today) return undefined;
-    const last = stale.bars.at(-1);
-    const tail = Math.max(stale.from, last ? last.start - MINUTE_TAIL_MARGIN : stale.from);
+    const previous = stale.bars.findLast((b) => b.tradingDay < today);
+    const tail = Math.max(stale.from, previous ? previous.start - MINUTE_TAIL_MARGIN : stale.from);
     const res = await api.bars(id, '1m', tail);
     return { bars: [...stale.bars.filter((b) => b.start < tail), ...res.bars], days: stale.days, tradingDay: today, from: stale.from };
   }

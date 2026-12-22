@@ -415,7 +415,9 @@ test('跨午夜：同一個交易日的 K 棒接著合；凌晨重開從停的�
   const gap = again.core.bars.pending(ID)!;
   assert.deepEqual([hm(gap.from), hm(gap.to)], ['12-02T00:01', '12-02T03:00'], '從資料庫裡最後一根的下一分鐘');
   await again.walk('2026-12-02T03:01:10');
-  assert.deepEqual(again.history.map((r) => [r.start, r.end]), [['2026-12-01', '2026-12-02']]);
+  // 重開之後先補一次、那一分鐘結束再補完（docs/tasks/gap-backfill.md 3.1）：查兩次，日期都一樣
+  for (let i = 0; i < 1000 && again.history.length < 2; i++) { await again.tick(); await new Promise((r) => setTimeout(r, 5)); }
+  assert.deepEqual(again.history.map((r) => `${r.start}～${r.end}`), ['2026-12-01～2026-12-02', '2026-12-01～2026-12-02']);
 });
 
 test('前一晚就停了、凌晨才重開：水位是前一個日曆日的，照樣接得上', async (t) => {
@@ -469,6 +471,20 @@ test('缺的那幾分鐘：沒在看的等最後一段的 14:00 才補、不算�
     const { scheduler } = h.core.status();
     assert.deepEqual([h.history.length, scheduler!.historyToday, scheduler!.historyAfterClose], viewing ? [1, 1, 0] : [1, 0, 1]);
   }
+});
+
+test('夜盤最後幾分鐘斷線、收了之後才接上：不等早上有新的資料，正在看的那一檔接上就先補', async (t) => {
+  const h = await startNight(t, '2026-12-01T14:58:00');
+  await h.walk('2026-12-01T15:00:00');
+  h.send(trade('2026-12-01T15:00:05', 100));
+  await h.walk('2026-12-02T04:50:00');
+  const before = h.history.length;
+  h.source('reconnecting');
+  await h.walk('2026-12-02T05:30:00');
+  assert.equal(h.history.length, before);
+  h.source('connected');
+  for (let i = 0; i < 1000 && h.history.length === before; i++) { await h.tick(); await new Promise((r) => setTimeout(r, 5)); }
+  assert.equal(h.history.length, before + 1);
 });
 
 test('今天的盤與最近一次開盤（到價提醒用）：夜盤收了、日盤還沒開是「還沒開盤」；台股和以前一樣', () => {
