@@ -117,7 +117,7 @@ export function createToday(deps: TodayDeps): Today {
   };
   const compute = (): { key: string; view: TodayView | undefined } => {
     const shown = open ? deps.shown() : undefined;
-    if (!shown || shown.instrument !== deps.current()) return { key: '', view: undefined };
+    if (!shown) return { key: '', view: undefined };
     const price = chart.paneSize(0);
     const volume = chart.paneSize(1);
     if (!price.height || !width) return { key: '', view: undefined };
