@@ -88,8 +88,6 @@ const written = (line) => {
 
 /** 工作包的第一行：「第 2 步｜名稱」；前面的清單、標題記號與粗體不管。 */
 const PACKAGE_HEAD = /^[\s#>*+_-]*(?:\d+\.\s+)?(?:\[[ xX]\]\s*)?[*_]*第\s*(\d{1,3})\s*步\s*[｜|]\s*(.*?)[\s*_#]*$/;
-/** 看起來是包頭、寫法卻不對的（「第三步｜」「第 3 步：」）：不擋的話會被當成前一包的內容，少算一包。 */
-const ODD_HEAD = /^[\s#>*+_-]*第\s*(?:\d+|[一二三四五六七八九十]+)\s*[步包]\s*[*_]*[｜|：:]/;
 
 /**
  * 〈工作包〉→ { packages: [{ number, title, text }], problems }。text 是整包的原文（程式碼區塊的記號與空行拿掉）。
@@ -111,18 +109,21 @@ export function parsePackages(sections) {
   packages.forEach((item, index) => {
     item.text = item.lines.join('\n');
     delete item.lines;
-    if (item.text.split('\n').slice(1).some((line) => ODD_HEAD.test(line))) problems.push(`${name}第 ${index + 1} 包裡有一行像另一包的開頭：寫成「第 ${index + 2} 步｜名稱」`);
     if (item.number !== index + 1) problems.push(`${name}第 ${index + 1} 包的編號不對：從第 1 步起照順序，不跳號、不重複`);
     if (!item.title) problems.push(`${name}第 ${index + 1} 包沒有名稱`);
     // 欄位 → 它的值：同一行的，加上到下一個欄位為止的每一行。
     const values = new Map();
     let field;
+    let again = 0;
     for (const line of item.text.split('\n').slice(1).map((one) => one.replace(/\*\*/g, ''))) {
       const found = /^\s*(?:[-*]\s+)?([^：:]{1,20})[：:]\s*(.*)$/.exec(line);
       const starts = found && PACKAGE_FIELDS.includes(labelKey(found[1]));
+      if (starts && values.has(labelKey(found[1]))) again++;
       if (starts) values.set(field = labelKey(found[1]), []);
       if (field) values.get(field).push(starts ? found[2] : line);
     }
+    // 包頭寫得認不出來（「第三步｜」「第 3 步：」）會被當成前一包的內容，少算一包：欄位出現第二次就是。只重複一個的可能是內容裡提到。
+    if (again > 1) problems.push(`${name}第 ${index + 1} 包裡好像還有另一包：每包第一行寫「第 ${index + 2} 步｜名稱」`);
     for (const label of PACKAGE_FIELDS) {
       if (!values.get(label)?.some(written)) problems.push(`${name}第 ${index + 1} 包的「${label}」${values.has(label) ? '是空的' : '不見了'}`);
     }

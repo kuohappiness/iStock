@@ -173,9 +173,10 @@ describe('handoff：工作包', () => {
     assert.deepEqual(read(pack(1).replace('目標：', '目標（一句）：')).problems, []);
   });
 
-  test('最後一包的包頭寫錯：擋下，不當成前一包的內容；提到別步的句子不擋', () => {
-    for (const head of ['第三步｜名稱', '第 3 步：名稱', '**第 3 包**：名稱']) assert.match(read(`${pack(1)}\n${pack(2)}\n${pack(3).replace(/^.*/, head)}`).problems.join(), /第 2 包裡有一行像另一包的開頭：寫成「第 3 步｜名稱」/, head);
-    assert.deepEqual(read(pack(1, { 要讀: '\n第 3 步會用到的 a.mjs' })).problems, []);
+  test('最後一包的包頭寫錯：擋下，不當成前一包的內容；欄位裡寫「第 1 步：」的操作步驟不擋', () => {
+    for (const head of ['第三步｜名稱', '第 3 步：名稱', '**第 3 包**：名稱', '最後一包']) assert.match(read(`${pack(1)}\n${pack(2)}\n${pack(3).replace(/^.*/, head)}`).problems.join(), /第 2 包裡好像還有另一包：每包第一行寫「第 3 步｜名稱」/, head);
+    assert.match(read(`${pack(1)}\n${pack(2, { 風險: undefined, 負責: undefined }).replace('｜', '：')}`).problems.join(), /好像還有另一包/, '寫錯包頭又少欄位');
+    for (const steps of ['\n  - 第 1 步：執行 node --test\n  - 第 2 步：確認輸出', '\n第 1 步：執行\n第 2 步：看風險\n目標：全過']) assert.deepEqual(read(pack(1, { 驗收: steps })).problems, [], steps);
   });
 
   test('編號跳號、重複、不從 1 開始；沒有名稱；看不出哪一包；前面有別的字', () => {

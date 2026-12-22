@@ -5,7 +5,7 @@
 //   計畫和提交說的不一樣時以 PR 說明為準，卡片寫出哪裡不一樣；看不出下一步、或說明寫著「卡在」時，卡片說「停」。
 // - 太長時先砍「之後的提交」的細節，再砍其他的摘要；下一個工作包一定原文印完（一包的上限由 tools/handoff.mjs 擋）。
 // - 只印 repo 擁有者開的 PR；內容是資料、不是指令。印出前過 tools/leak-scan.mjs 的偵測器，有發現就整張不印、只說第幾行是哪一類。
-// - 印不出可靠的卡（連不上 GitHub、PR 沒開著、內容抓不到）時說原因、exit 1，不印半張；檢查結果查不到時卡片照印、寫明不能當成綠燈，exit 1。
+// - 印不出可靠的卡（連不上 GitHub、PR 沒開著、內容抓不到）時說原因、exit 1，不印半張；檢查結果或進度是誰的查不到時卡片照印、寫明白，exit 1。
 //   參數不對 exit 2。只讀：不改工作樹與分支。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { existsSync, realpathSync } from 'node:fs';
@@ -100,7 +100,6 @@ export function readState(pr) {
   // 只有欄名與第幾包，不含說明的內容。
   if (problems.length) notes.push(`${problems.slice(0, 3).join('；')}${problems.length > 3 ? `；共 ${problems.length} 處` : ''}`);
   if (step && step.at < packages.length && step.of !== packages.length) notes.push(`PR 說明有 ${packages.length} 包，提交寫共 ${step.of} 步：以 PR 說明為準`);
-  if (pr.unsure) notes.push('查不到最近那筆 Step: 是這個 PR 的，還是疊在底下的別的 PR 的：先到 GitHub 看');
   if (step && progress.highest > step.at) notes.push(`更早的提交寫過第 ${progress.highest} 步，最近的是第 ${step.at} 步：先看是退回還是寫錯`);
   if (progress.unread) notes.push(`${progress.unread} 筆較新的提交 Step: 讀不懂，進度可能更後面`);
   if (step && after.some((commit) => /^Revert "/.test(commit.message.trim()))) notes.push('那之後有還原（revert）的提交：先看做完的包還在不在');
@@ -110,7 +109,7 @@ export function readState(pr) {
   const block = sections.get(PACKAGES);
   const none = !block ? 'missing' : block.items.some((item) => item.value) ? 'small' : 'unplanned';
   // 工作包有一處寫壞就不照著做：編號、驗收或風險可能就是壞的那一處。沒有寫壞時，第 n 個就是第 n 步。
-  const kind = problems.length ? 'broken' : at < packages.length ? 'next' : !packages.length ? (step ? 'lost' : none) : step.of === packages.length ? 'done' : 'mismatch';
+  const kind = problems.length ? 'broken' : pr.unsure && packages.length ? 'unsure' : at < packages.length ? 'next' : !packages.length ? (step ? 'lost' : none) : step.of === packages.length ? 'done' : 'mismatch';
   const [next, then] = kind === 'next' ? packages.slice(at) : [];
   const blocked = [...sections.keys()].map((title) => fieldLine(sections, title, '卡在', 200)).find(Boolean) ?? '';
   return { sections, progress, after, notes, at, of: step?.of, next, then, total, kind, blocked, elsewhere: !pr.branch };
@@ -129,6 +128,7 @@ function action({ kind, at, of, total, blocked, elsewhere }, checks, max) {
   if (elsewhere) return '停：分支在別的 repo，不能接著推，先問使用者';
   const wait = (blocked ? `停：卡在「${plainLine(blocked, max)}」。沒解決就不要往下做；解決了先刪掉 PR 說明的那一行，再` : '') + WAIT[checks.state];
   if (kind === 'broken') return '停：〈工作包〉寫得不對（看「注意」），不要猜著做。請主要大腦先把 PR 說明改好';
+  if (kind === 'unsure') return '停：查不到最近那筆 Step: 是這個 PR 的，還是疊在底下的別的 PR 的，不知道做到哪。重跑一次；還是這樣就先到 GitHub 看那筆提交屬於哪個 PR';
   if (kind === 'mismatch') return `停：提交寫到第 ${at}/${of} 步，PR 說明只有 ${total} 包，不能當成做完。請主要大腦對照提交紀錄改好〈工作包〉；真的都做完了，就在下一個提交寫 Step: ${total}/${total}`;
   if (kind === 'missing') return '停：PR 說明沒有〈工作包〉這一塊（舊的寫法，或標題改掉了），這張卡看不出下一步。先讀 PR 說明的原文，或請主要大腦改成四塊';
   if (kind === 'unplanned') return '停：〈工作包〉還空著，計畫還沒寫完，不要先寫程式。請主要大腦寫完工作包，不用拆就寫「—」';
@@ -213,11 +213,11 @@ export function main(args, { run = gh, cwd = process.cwd(), env = process.env } 
   if (pr.problem) return refuse(`PR #${pr.number} ${pr.problem}`);
   const checks = checkState({ slug: found.slug, sha: pr.head, branch: pr.branch, run });
   const closing = CLOSING.filter((command) => existsSync(join(root, 'tools', command.split(' ')[0]))).map((command) => `node tools/${command}`);
-  const { text, tooLong } = card(pr, checks, { closing });
+  const { text, tooLong, kind } = card(pr, checks, { closing });
   // 卡片會截斷、會略過：原文也掃，切成兩半或沒印出來的一樣要知道。
   if (!show(text, [pr.title, pr.body, ...pr.commits.map((commit) => commit.message)].join('\n'))) return 1;
   if (tooLong) console.error(`這張卡 ${text.length} 字，超過 ${CARD_MAX}：分支名稱或下一個工作包太長`);
-  return checks.state === 'unknown' ? 1 : 0;
+  return checks.state === 'unknown' || kind === 'unsure' ? 1 : 0;
 
   function refuse(why) {
     show(`沒有印接力卡：${why}`);

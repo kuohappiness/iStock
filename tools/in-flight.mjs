@@ -71,6 +71,7 @@ export function parsePulls(json, { slug, owner }) {
     mine: String(item.user?.login ?? '').toLowerCase() === owner.toLowerCase(),
     // 只有這個 repo 自己的分支才算「有 PR 的分支」；fork 的同名分支不算。
     branch: String(item.head?.repo?.full_name ?? '').toLowerCase() === slug.toLowerCase() ? String(item.head?.ref ?? '') : '',
+    base: String(item.base?.ref ?? ''),
     body: String(item.body ?? ''),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
   return { prs, complete: items.length < 100 };
@@ -210,9 +211,20 @@ export const parseLog = (out) => out.split('\0').filter(Boolean).map((record) =>
 
 /**
  * 這個 PR 自己的提交。疊在另一個 PR 上開的分支（那個 PR 還開著，或 squash 合併了、原本的提交不在 main 上）也含那個 PR 的提交，
- * 它的 Step: 不是這個 PR 的進度：最近一筆帶 Step: 的提交如果更早的 PR（編號比較小）就有，那一筆與它之前的都不算，再看下一筆。
+ * 它的 Step: 不是這個 PR 的進度：最近一筆帶 Step: 的提交如果是底下那個 PR 的，那一筆與它之前的都不算，再看下一筆。
  */
 function ownCommits(pr, { slug, gitRaw, run }) {
+  const inside = (a, b) => { try { gitRaw(['merge-base', '--is-ancestor', a, b]); return true; } catch { return false; } };
+  /** 都含那一筆的兩個 PR，other 是不是在底下。照分支的關係看；兩邊各自又往前走、看不出來時才當成先開的在底下。 */
+  const below = (other) => {
+    // 只看這個 repo 自己的分支：別人拿這個 PR 的舊提交從 fork 開 PR，不能讓進度歸零。
+    if (other.number === pr.number || other.head?.repo?.full_name?.toLowerCase() !== slug.toLowerCase()) return false;
+    if (other.head.sha !== pr.head) {
+      if (other.head.ref === pr.base || inside(other.head.sha, pr.head)) return true;
+      if (other.base?.ref === pr.branch || inside(pr.head, other.head.sha)) return false;
+    }
+    return other.number < pr.number;
+  };
   const skip = [];
   for (;;) {
     const commits = parseLog(gitRaw(['log', '-z', '--date-order', `--max-count=${MAX_COMMITS}`, '--format=%H%n%P%n%cI%n%B', pr.head, '--not', 'refs/remotes/origin/main', ...skip]));
@@ -222,7 +234,7 @@ function ownCommits(pr, { slug, gitRaw, run }) {
     let found;
     try { found = out.status === 0 ? JSON.parse(out.stdout) : undefined; } catch { /* 不是 JSON：當作查不到 */ }
     if (!Array.isArray(found)) return { commits, unsure: true };
-    if (!found.some((other) => other.number < pr.number)) return { commits };
+    if (!found.some(below)) return { commits };
     skip.push(commits[index].sha);
   }
 }

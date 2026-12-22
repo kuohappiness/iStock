@@ -111,7 +111,10 @@ describe('接力卡：現在該做什麼', () => {
     assert.match(notes([step(2, 4)]).join(), /PR 說明有 5 包，提交寫共 4 步：以 PR 說明為準/);
     assert.match(notes([step(2, 5), step(3, 5)]).join(), /更早的提交寫過第 3 步，最近的是第 2 步/);
     assert.match(notes([commit('Revert "Do 2"\n\nThis reverts commit x.'), step(2, 5)]).join(), /有還原（revert）的提交/);
-    assert.match(card(pull([step(2, 5)], undefined, { unsure: true }), GREEN).text, /^注意：查不到最近那筆 Step: 是這個 PR 的/m);
+    // 進度是誰的查不到：不派下一包。
+    const unsure = card(pull([step(2, 5)], undefined, { unsure: true }), GREEN).text;
+    assert.match(now(unsure), /^停：查不到最近那筆 Step: 是這個 PR 的/);
+    assert.doesNotMatch(unsure, /下一個工作包/);
     assert.match(notes([commit('x\n\nStep: three'), step(2, 5)]).join(), /1 筆較新的提交 Step: 讀不懂，進度可能更後面/);
     assert.match(notes([step(1, 2)], bodyWith(`${pack(1)}\n第 2 步｜只有名稱`)).join(), /第 2 包的「目標」不見了；.*；共 5 處/);
     // 提交的總數比較小、看起來做完了，PR 說明還有下一包：照 PR 說明。
@@ -139,12 +142,12 @@ describe('接力卡：長度與外面來的字', () => {
 
   test(`最長的一包加上每一項都很長：${CARD_MAX} 字以內，下一包一字不漏`, () => {
     const commits = [commit('Revert "x"'), ...Array.from({ length: 30 }, () => commit(long)), commit('x\n\nStep: bad'), step(2, 999, `Next: ${long}\nAvoid: ${long}`), step(9, 999)];
-    const { text, tooLong } = card(pull(commits, bodyWith(full, { goal: long, skip: `${long}\n- 卡在：${long}` }), { title: long, number: 12345, unsure: true, branch: 'claude/project-thread-abcdef-1797949924344' }), { state: 'red', text: long }, { closing });
+    const { text, tooLong } = card(pull(commits, bodyWith(full, { goal: long, skip: `${long}\n- 卡在：${long}` }), { title: long, number: 12345, branch: 'claude/project-thread-abcdef-1797949924344' }), { state: 'red', text: long }, { closing });
     assert.ok(text.length <= CARD_MAX, String(text.length));
     assert.equal(tooLong, false);
     assert.ok(text.includes(biggest.split('\n').map((line) => `  ${line}`).join('\n')));
     assert.match(text, /那之後還有 32 個提交沒寫 Step:/, '砍掉細節，留下個數');
-    assert.equal(text.match(/^注意：/gm).length, 5, '注意一條都不砍');
+    assert.equal(text.match(/^注意：/gm).length, 4, '注意一條都不砍');
     // 沒有下一包時每一項都很長也塞得下，收尾的檢查一定印。
     const done = card(pull([commit(long), step(5, 5, `Avoid: ${long}`)], bodyWith(five, { goal: long, skip: long, reviewed: long }), { title: long }), { state: 'red', text: long }, { closing }).text;
     assert.ok(done.length <= CARD_MAX, String(done.length));
@@ -283,7 +286,7 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
       asked.push(gh.join(' '));
       const sha = /\/commits\/([0-9a-f]+)\/pulls$/.exec(gh[3])?.[1];
       if (sha) return { status: 0, stdout: JSON.stringify(from(sha)) };
-      if (gh.some((arg) => arg.endsWith('/pulls'))) return list ? { status: 0, stdout: JSON.stringify([{ number: 7, title: '標題', updated_at: '2026-12-22T00:00:00Z', draft: true, user: { login: 'o' }, head: { ref: 'claude/x', repo: { full_name: 'o/r' } }, body }]) } : { status: 1, stderr: why };
+      if (gh.some((arg) => arg.endsWith('/pulls'))) return list ? { status: 0, stdout: JSON.stringify([{ number: 7, title: '標題', updated_at: '2026-12-22T00:00:00Z', draft: true, user: { login: 'o' }, head: { ref: 'claude/x', repo: { full_name: 'o/r' } }, base: { ref: 'main' }, body }]) } : { status: 1, stderr: why };
       return checks ? { status: 0, stdout: JSON.stringify({ total_count: runs.length, workflow_runs: runs }) } : { status: 1, stderr: 'HTTP 502' };
     };
     const out = [];
@@ -311,15 +314,30 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
 
   test('疊在別的 PR 上：前一個 PR 的 Step: 不算這個 PR 的進度（合併過、還開著都一樣）；查不到就寫注意', () => {
     const one = git(work, 'rev-parse', 'HEAD^1~2');
-    const all = relay([], { from: () => [{ number: 5 }, { number: 7 }] });
+    const at = (number, sha, extra = {}) => ({ number, head: { sha, ref: `b${number}`, repo: { full_name: 'o/r' } }, base: { ref: 'main' }, ...extra });
+    const two = git(work, 'rev-parse', 'HEAD^1~1');
+    const all = relay([], { from: () => [at(5, two), at(7, sha)] });
     assert.equal(all.status, 0, all.err);
     assert.match(all.out, /^現在做：做第 1 步/m);
     assert.match(all.out, /進度：沒有提交寫 Step:\n已經有 1 個提交沒寫 Step:/);
     assert.doesNotMatch(all.out, /上一手說/);
     assert.equal(all.asked.filter((line) => /\/commits\//.test(line)).length, 1, '那一筆之前的一起不算，不用一筆一筆查');
     // 只有第 1 步是前一個 PR 的：這個 PR 自己的第 2 步照算。
-    assert.match(relay([], { from: (sha) => (sha === one ? [{ number: 5 }, { number: 7 }] : [{ number: 7 }, { number: 9 }]) }).out, /做完第 2\/5 步/);
-    assert.match(relay([], { from: () => ({}) }).out, /^注意：查不到最近那筆 Step:/m);
+    assert.match(relay([], { from: (asked) => (asked === one ? [at(5, one), at(7, sha)] : [at(7, sha), at(9, 'f'.repeat(40))]) }).out, /做完第 2\/5 步/);
+    const progress = (...others) => /進度：(.*)/.exec(relay([], { from: () => [...others, at(7, sha)] }).out)[1];
+    // 照分支的關係，不照編號：底下的 PR 比較晚開也認得；疊在這個 PR 上面的比較早開，不搶走進度。
+    assert.equal(progress(at(9, two)), '沒有提交寫 Step:');
+    assert.equal(progress(at(9, 'f'.repeat(40), { head: { sha: 'f'.repeat(40), ref: 'main', repo: { full_name: 'o/r' } } })), '沒有提交寫 Step:', '這個 PR 的 base 就是它的分支');
+    assert.match(progress(at(5, 'f'.repeat(40), { base: { ref: 'claude/x' } })), /^做完第 2/);
+    const above = git(clone, 'commit-tree', '-p', sha, '-m', 'stacked on this one', `${sha}^{tree}`);
+    assert.match(progress(at(5, above)), /^做完第 2/);
+    // 看不出來時，先開的算在底下；fork 開的不算。
+    assert.equal(progress(at(5, 'f'.repeat(40))), '沒有提交寫 Step:');
+    assert.match(progress(at(9, 'f'.repeat(40))), /^做完第 2/);
+    assert.match(progress(at(5, two, { head: { sha: two, ref: 'x', repo: { full_name: 'evil/r' } } }), at(6, two, { head: { sha: two, ref: 'x', repo: null } })), /^做完第 2/);
+    const lost = relay([], { from: () => ({}) });
+    assert.equal(lost.status, 1);
+    assert.match(lost.out, /^現在做：停：查不到最近那筆 Step:/m);
   });
 
   test('連不上 GitHub、不是 git 的資料夾、編號沒開著：不印卡，exit 1', () => {
