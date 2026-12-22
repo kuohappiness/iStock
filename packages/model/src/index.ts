@@ -3,8 +3,10 @@
 // 畫線的格式與幾何在 @istock/model/drawing（只有畫線模組與之後的碰線提醒用）。
 export type * from './types.ts';
 export type * from './protocol.ts';
+export * from './market.ts';
 export * from './price.ts';
 export * from './time.ts';
+export * from './market-days.ts';
 export * from './bars.ts';
 export * from './binary.ts';
 export * from './adjust.ts';
@@ -14,5 +16,4 @@ export * from './theme.ts';
 export * from './user-settings.ts';
 export * from './warmup.ts';
 export * from './watchlist.ts';
-export * from './holidays-tw.ts';
 export * from './schedule.ts';

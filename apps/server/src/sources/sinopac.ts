@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { INDEXES, inspectWatchlists, knownSchema, PROBE_ERROR_CODES, createSinopacSource, diffOpenApi, findDotEnv, responseFields, otherPaths, proxyWouldIntercept, SINOPAC_SECRETS } from '@istock/adapter-sinopac';
 import type { SinopacSource } from '@istock/adapter-sinopac';
 import type { Adapter, Bar, HistoryBarRequest, MarketData, Snapshot } from '@istock/sdk';
-import { addDays, AFTER_CLOSE_LIMIT, localToMicros, parseInstrumentId } from '@istock/model';
+import { addDays, localToMicros, marketDays, parseInstrumentId } from '@istock/model';
 import { AdminError } from '../admin/channel.ts';
 import type { AdminCommand } from '../admin/channel.ts';
 import { createCheckBudget, createMatcher, scanPaths, SCAN_VERSION, TOKEN_MAX } from '../admin/secret-scan.ts';
@@ -114,7 +114,6 @@ export interface SinopacServer {
 
 /** 系統時鐘的台北日期。 */
 export const taipeiDay = (ms = Date.now()): string => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
-const taipeiMinutes = (ms = Date.now()): number => (Math.floor(ms / 60_000) + 8 * 60) % (24 * 60);
 
 /**
  * 收盤後（14:00 起）核心補 K 抓回來的今天整天 1 分 K（--measure 時）：compare-bars 直接拿來比，不再向永豐重抓一次
@@ -143,7 +142,8 @@ export function createHistoryKeeper(options: { dir: string; enabled: boolean; no
       const now = nowMs();
       const day = taipeiDay(now);
       if (!options.enabled || request.interval !== '1m' || request.start !== day || request.end !== day || !bars.length) return;
-      if (taipeiMinutes(now) < AFTER_CLOSE_LIMIT) return;
+      // 收盤後（台股 14:00）的那一份才是整天的。
+      if (now * 1000 < (marketDays('TWSE').sessions(day).at(-1)?.lateEnd ?? Infinity)) return;
       load(day);
       cache.set(request.instrument, [...bars]);
       try {

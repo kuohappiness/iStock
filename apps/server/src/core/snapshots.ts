@@ -1,4 +1,4 @@
-// 全市場快照（docs/tasks/skeleton.md 3a 第 4 點、草案 2.6）。
+// 全市場快照（docs/tasks/skeleton.md 3a 第 4 點、草案 2.6）。時段從市場規則的開盤、收盤推算（refreshSlots）；下面寫的時刻是台股的。
 // - 伺服器在記憶體裡放整個市場的快照；有即時訂閱的那幾檔用逐筆更新成交價、高低與量，用五檔更新最佳一檔。
 // - 全市場的那一份照官方的提醒少量查（〈永豐的使用限制〉）：開盤前、開盤後各一次，盤中最多 💡 每 30 分鐘一次，收盤後一次；
 //   每次照 500 檔一批，都經過查詢的排程（預算算出來更少就照預算）。刷新之後送一則「快照有新版」。
@@ -24,10 +24,10 @@
 //   只把最近一次的試撮價記在 trialPrice，跟著快照推給每台裝置、放進全市場的那一份（只收快照的自選股、晚連上的裝置都看得到）。
 //   之後來了比它新的真的成交就拿掉；刷新回來的那一份有量、成交時間比試撮新也拿掉（開盤前那一份沒有量，試撮照留）。
 //   試撮之後一直沒有真的成交（最後幾秒撤單、冷門股）也不能整天掛著：行情時鐘過了開盤後的時段（09:05），09:00 以前的試撮價拿掉；
-//   過了收盤後的時段（13:45），之前的都拿掉（獨立查核第 1 輪 1）。拿掉試撮價時快照的 ts 不往回退（裝置不收比手上舊的快照）。
+//   過了收盤後的時段（13:45），之前的都拿掉（獨立查核第 1 輪 1）。一天有好幾段的市場，每一段照自己的開盤、收盤算。拿掉試撮價時快照的 ts 不往回退（裝置不收比手上舊的快照）。
 //   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
-import { localToMicros } from '@istock/sdk';
-import type { Adapter, Book, InstrumentDay, InstrumentId, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
+import { localParts, localToMicros, marketDays, MICROS_PER_MINUTE } from '@istock/sdk';
+import type { Adapter, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
 import type { QueryOutcome, Scheduler } from './scheduler.ts';
 import type { Logger } from './log.ts';
 
@@ -35,28 +35,43 @@ import type { Logger } from './log.ts';
 export const SNAPSHOT_BATCH = 500;
 /** 估計一檔快照的流量（位元組）；真的用量看來源回報的。 */
 const BYTES_PER_SNAPSHOT = 300;
+/** 每一段盤中幾分鐘刷新一次（使用規範：盤中不要反覆用快照當即時行情）。 */
+const REFRESH_EVERY = 30;
+
 /**
- * 一個交易日裡排好的刷新時間（台北時間）：💡 08:45 開盤前、09:05 開盤後、09:35 起每 30 分鐘到 13:05、13:45 收盤後。
- * 一天 11 次；預算不夠的那一次跳過。
+ * 一個交易日裡排好的刷新時間：💡 每一段開盤前 15 分鐘（還沒換日的不算）、開盤後 5 分鐘，之後每 30 分鐘到收盤前 25 分鐘，
+ * 最後一段收盤後 15 分鐘再一次（收盤後那一份）。台股是 08:45、09:05、09:35～13:05、13:45，一天 11 次；預算不夠的那一次跳過。
  */
-export function refreshSlots(venue: Venue, day: TradingDay): Micros[] {
-  const at = (h: number, m: number) => localToMicros(venue, day, h, m);
-  const slots = [at(8, 45), at(9, 5)];
-  for (let minute = 9 * 60 + 35; minute <= 13 * 60 + 5; minute += 30) slots.push(at(Math.floor(minute / 60), minute % 60));
-  slots.push(at(13, 45));
+export function refreshSlots(venue: Venue, day: TradingDay, days: MarketDays = marketDays(venue)): Micros[] {
+  const sessions = days.sessions(day);
+  const slots: Micros[] = [];
+  for (const { start, end } of sessions) {
+    const before = start - 15 * MICROS_PER_MINUTE;
+    if (before >= days.startsAt(day)) slots.push(before);
+    slots.push(start + 5 * MICROS_PER_MINUTE);
+    for (let t = start + (5 + REFRESH_EVERY) * MICROS_PER_MINUTE; t <= end - 25 * MICROS_PER_MINUTE; t += REFRESH_EVERY * MICROS_PER_MINUTE) slots.push(t);
+  }
+  slots.push(sessions.at(-1)!.end + 15 * MICROS_PER_MINUTE);
   return slots;
 }
 
-/** 收盤後那一份（13:45）沒拿到時才用的時段：💡 14:15、14:45，之後每小時的 45 分到 23:45。 */
-export function backupSlots(venue: Venue, day: TradingDay): Micros[] {
-  const slots = [localToMicros(venue, day, 14, 15)];
-  for (let hour = 14; hour <= 23; hour++) slots.push(localToMicros(venue, day, hour, 45));
+/**
+ * 收盤後那一份沒拿到時才用的時段：💡 收盤後 45 分鐘、75 分鐘，之後每小時一次到當天半夜，換到下一個交易日就停。
+ * 台股是 14:15、14:45，之後每小時的 45 分到 23:45。
+ */
+export function backupSlots(venue: Venue, day: TradingDay, days: MarketDays = marketDays(venue)): Micros[] {
+  const { end } = days.sessions(day).at(-1)!;
+  const until = Math.min(days.startsAt(days.next(day)), localToMicros(venue, localParts(end, venue).day, 24));
+  const slots: Micros[] = [];
+  for (let t = end + 45 * MICROS_PER_MINUTE; t < until; t += (slots.length > 1 ? 60 : 30) * MICROS_PER_MINUTE) slots.push(t);
   return slots;
 }
 
 export interface SnapshotStoreOptions {
   source: string;
   venue: Venue;
+  /** 這個市場的時段與交易日（核心給自己的行事曆）；不給就照市場規則。 */
+  days?: MarketDays;
   adapter: Pick<Adapter, 'snapshots'>;
   scheduler: Scheduler;
   /** 有變的那一檔送進匯流排。 */
@@ -135,14 +150,15 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   const queries = new Set<Promise<unknown>>();
   let queryCount = 0;
 
+  const days = options.days ?? marketDays(options.venue);
   /** 這一天的時段：收盤後那一份還沒拿到（帳上沒記「拿到了」）時，加上備用的時段。 */
   const slots = (): Micros[] => {
-    const list = refreshSlots(options.venue, tradingDay!);
-    return options.scheduler.closingFetched ? list : [...list, ...backupSlots(options.venue, tradingDay!)];
+    const list = refreshSlots(options.venue, tradingDay!, days);
+    return options.scheduler.closingFetched ? list : [...list, ...backupSlots(options.venue, tradingDay!, days)];
   };
-  /** now 所在的時段：時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭。 */
+  /** now 所在的時段：時段裡最後一個不晚於 now 的；還沒到第一個的算在當天的開頭（夜盤是前一晚的，算在換日那一刻）。 */
   const slotOf = (now: Micros): Micros => {
-    let slot = localToMicros(options.venue, tradingDay!, 0, 0);
+    let slot = Math.min(localToMicros(options.venue, tradingDay!), days.startsAt(tradingDay!));
     for (const s of slots()) if (s <= now) slot = s;
     return slot;
   };
@@ -218,15 +234,15 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     set({ ...current, ts: Math.max(current.ts, trade.ts), trialPrice: trade.price });
   };
 
-  /** 試撮之後一直沒有真的成交的那幾檔：過了開盤後、收盤後的時段就拿掉（見檔頭）。 */
+  /** 試撮之後一直沒有真的成交的那幾檔：過了每一段開盤後、收盤後的時段就拿掉（見檔頭）。 */
   const expireTrials = (now: Micros) => {
     if (!trialTs.size || tradingDay === undefined) return;
-    const at = (h: number, m: number) => localToMicros(options.venue, tradingDay!, h, m);
-    const afterClose = refreshSlots(options.venue, tradingDay).at(-1)!;
-    const opening = at(9, 0);
-    const afterOpen = at(9, 5);
+    const sessions = days.sessions(tradingDay);
     for (const [id, ts] of trialTs) {
-      const expired = (now >= afterClose && ts < afterClose) || (now >= afterOpen && ts < opening);
+      const expired = sessions.some(({ start, end }) => {
+        const afterClose = end + 15 * MICROS_PER_MINUTE;
+        return (now >= afterClose && ts < afterClose) || (now >= start + 5 * MICROS_PER_MINUTE && ts < start);
+      });
       if (!expired) continue;
       trialTs.delete(id);
       const current = snapshots.get(id);
@@ -283,7 +299,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           await options.persist(day, [...snapshots.values()]).catch((error: unknown) => options.log?.error('snapshots.persist-failed', error));
         }
         // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
-        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day).at(-1)!) {
+        if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day, days).at(-1)!) {
           await options.scheduler.markClosingFetched();
           options.onClosing?.(day, returned);
         }

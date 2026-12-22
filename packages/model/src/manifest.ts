@@ -4,6 +4,7 @@
 // 💡 說明書不准有不認得的欄位（拼錯的欄位名稱馬上被擋），和標準資料「不認得的選填欄位略過」不同。
 import { z } from 'zod';
 import { minutesOf } from './bars.ts';
+import { marketProblems } from './market-check.ts';
 import { COLOR_TOKENS, isThemeToken, THEME_TOKENS, tokenValueOk, unresolvedVars } from './theme.ts';
 import { evaluateWarmup } from './warmup.ts';
 
@@ -74,6 +75,37 @@ const setting = z.strictObject({
 const theme = z.strictObject({ id: localId, title, scheme: z.enum(['dark', 'light']), tokens: z.record(z.string(), z.string()) });
 const dataType = z.strictObject({ type: z.string().regex(/^[a-z0-9.-]+\/[A-Za-z][A-Za-z0-9]*$/, '寫成「模組 id/名稱」'), v: z.int().min(0), doc: z.string().optional() });
 
+// 市場規則（草案 4.1）：只有資料、沒有程式；伺服器與裝置都照它算，欄位之間對不對得上見 market-check.ts。
+// 時刻與時差的寫法不對就不往下查（abort）：後面的檢查要拿它來算。
+const clock = z.string().regex(/^(?:[0-3]\d|4[0-7]):[0-5]\d$/, { error: '時刻要寫成 HH:MM（隔天的寫 24:00 以上，最晚 47:59）', abort: true });
+const day = z.string().regex(DAY, '日期要寫成 YYYY-MM-DD');
+const auctions = { preopen: clock.optional(), openingAuction: clock.optional(), closingAuction: clock.optional() };
+const VENUE = /^[A-Z]+$/;
+const market = z.strictObject({
+  id: localId, title,
+  venues: z.array(z.string().regex(VENUE, '要用大寫英文字母，例如 TWSE')).min(1),
+  timeZone: z.string().min(1),
+  utcOffset: z.string().regex(/^[+-](?:0\d|1[0-4]):[0-5]\d$/, { error: '時差要寫成 +08:00', abort: true }).optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/, '要寫成三個大寫字母，例如 TWD'),
+  sessions: z.array(z.strictObject({
+    id: localId, on: z.enum(['same', 'previous']).optional(), open: clock, close: clock, lateUntil: clock, ...auctions,
+  })).min(1),
+  holidays: z.strictObject({
+    years: z.array(z.int().min(2000).max(2100)),
+    closed: z.array(z.strictObject({ day, name: title })),
+    exceptions: z.array(z.strictObject({
+      day, sessions: z.array(z.strictObject({ id: localId, open: clock.optional(), close: clock.optional(), lateUntil: clock.optional(), ...auctions })).min(1),
+    })).optional(),
+  }).optional(),
+  kinds: z.partialRecord(z.enum(INSTRUMENT_KINDS), z.strictObject({
+    lotSize: z.int().positive(), tickRule: z.string().min(1), multiplier: z.number().positive().optional(), corporateActions: z.boolean().optional(),
+  })),
+  tickRules: z.array(z.strictObject({
+    name: z.string().regex(ID), decimals: z.int().min(0).max(8),
+    bands: z.array(z.strictObject({ from: z.int().min(0), tick: z.int().positive() })).min(1),
+  })).optional(),
+});
+
 const quota = z.strictObject({ max: z.int().positive().optional(), scope: z.enum(['connection', 'login']).optional(), reported: z.boolean().optional() });
 const capability = z.strictObject({
   name: z.enum(CAPABILITIES),
@@ -85,7 +117,7 @@ const capability = z.strictObject({
 });
 const adapter = z.strictObject({
   source: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-  venues: z.array(z.string().regex(/^[A-Z]+$/)).min(1),
+  venues: z.array(z.string().regex(VENUE)).min(1),
   quotas: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/), quota),
   capabilities: z.array(capability).min(1),
   credentials: z.array(z.strictObject({ name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/), title, for: z.array(z.string().min(1)).min(1) })),
@@ -114,6 +146,7 @@ export const manifestSchema = z.strictObject({
     settings: z.array(setting).optional(),
     dataTypes: z.array(dataType).optional(),
     themes: z.array(theme).optional(),
+    markets: z.array(market).min(1).optional(),
     adapter: adapter.optional(),
   }),
   permissions: z.array(z.string().regex(PERMISSION, '不認得的權限')).optional(),
@@ -122,8 +155,8 @@ export const manifestSchema = z.strictObject({
 }).superRefine((m, ctx) => {
   const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
   const isAdapter = m.provides.adapter !== undefined;
-  // 只提供主題的模組是純資料：不用進入點（主程式打包時讀說明書就套得上，開機不必多下載一個檔）。
-  const onlyData = Object.entries(m.provides).every(([kind, v]) => v === undefined || kind === 'themes');
+  // 只提供主題或市場規則的模組是純資料：不用進入點（主程式打包時、伺服器啟動時讀說明書就好，開機不必多下載一個檔）。
+  const onlyData = Object.entries(m.provides).every(([kind, v]) => v === undefined || kind === 'themes' || kind === 'markets');
   for (const side of ['device', 'server'] as const) {
     if (m.runsOn.includes(side) && !m.entry[side] && !onlyData) add(['entry', side], `runsOn 有 ${side}，entry 要有 ${side}`);
     if (!m.runsOn.includes(side) && m.entry[side]) add(['entry', side], `runsOn 沒有 ${side}，entry 不能有 ${side}`);
@@ -149,6 +182,17 @@ export const manifestSchema = z.strictObject({
   if (m.provides.themes && !m.runsOn.includes('device')) add(['runsOn'], '主題要跑在裝置上（runsOn 要有 device）');
   if (m.provides.groups && !m.runsOn.includes('device')) add(['runsOn'], '自動群組要跑在裝置上（runsOn 要有 device）');
   if (m.provides.layers && !m.runsOn.includes('device')) add(['runsOn'], '圖層要跑在裝置上（runsOn 要有 device）');
+  // 市場規則兩邊都要用（K 棒、交易日在伺服器算，圖與升降單位在裝置算）：不是說明書的別種東西順便帶的，自己一個模組。
+  if (m.provides.markets) {
+    if (provided.length > 1) add(['provides'], '市場模組只提供 markets，別的放在別的模組');
+    if (!m.runsOn.includes('device') || !m.runsOn.includes('server')) add(['runsOn'], '市場模組兩邊都要用（runsOn 要有 device 與 server）');
+    const all = m.provides.markets;
+    const names = new Set(all.flatMap((x) => (x.tickRules ?? []).map((t) => t.name)));
+    all.forEach((x, i) => {
+      for (const p of marketProblems(x)) add(['provides', 'markets', i, ...p.path], p.message);
+      for (const [kind, rules] of Object.entries(x.kinds)) if (!names.has(rules.tickRule)) add(['provides', 'markets', i, 'kinds', kind, 'tickRule'], `tickRules 沒有 ${rules.tickRule}`);
+    });
+  }
   if (onlyData && m.provides.themes && m.runsOn.includes('server')) add(['runsOn'], '只提供主題的模組只跑在裝置上（runsOn 寫 device）');
   m.provides.themes?.forEach((t, i) => {
     for (const [name, value] of Object.entries(t.tokens)) {
@@ -223,6 +267,19 @@ export const manifestSchema = z.strictObject({
     for (const name of Object.keys(c.uses ?? {})) if (!quotas.has(name)) add(['provides', 'adapter', 'capabilities', i, 'uses', name], `quotas 沒有 ${name}`);
   });
 });
+
+/**
+ * 好幾份市場規則放在一起有沒有衝突（一個市場代碼只能照一份規則，規則的 id 與升降單位的名稱也不能重複）。
+ * pnpm check 拿全部市場模組的一起查；伺服器與裝置啟動時 installMarkets 也會擋。
+ */
+export function marketClashes(markets: readonly { id: string; venues: readonly string[]; tickRules?: readonly { name: string }[] | undefined }[]): string[] {
+  const out: string[] = [];
+  const check = (what: string, list: readonly string[]) => { for (const v of new Set(list.filter((x, i) => list.indexOf(x) !== i))) out.push(`${what}重複：${v}`); };
+  check('id ', markets.map((m) => m.id));
+  check('市場代碼', markets.flatMap((m) => [...new Set(m.venues)]));
+  check('升降單位的名稱', markets.flatMap((m) => [...new Set((m.tickRules ?? []).map((t) => t.name))]));
+  return out;
+}
 
 export type Manifest = z.infer<typeof manifestSchema>;
 

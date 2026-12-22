@@ -304,6 +304,10 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  modules/market-taifex: {}
+
+  modules/market-tw: {}
+
   modules/price-volume:
     dependencies:
       '@istock/sdk':

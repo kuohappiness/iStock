@@ -234,7 +234,7 @@ test('2,000 檔：代號從 SIM:A001 起、名稱像「模擬一號」、20 檔 
   assert.deepEqual([list[0]!.name, list[11]!.name, list[104]!.name, list[1999]!.name], ['模擬一號', '模擬十二號', '模擬一百零五號', '模擬二千號']);
   const etfs = list.filter((i) => i.kind === 'etf');
   assert.equal(etfs.length, 20);
-  assert.ok(etfs.every((i) => i.tickRuleName === 'tw-etf'));
+  assert.ok(etfs.every((i) => i.rule.name === 'tw-etf'));
   const stock = tickRule('tw-stock');
   assert.ok(list.filter((i) => i.kind === 'stock').every((i) => isOnTick(stock, i.basePrice)));
   assert.equal(chineseNumber(1010), '一千零一十');

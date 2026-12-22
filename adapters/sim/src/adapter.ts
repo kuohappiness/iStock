@@ -1,7 +1,7 @@
 // 模擬行情的轉接器：照 @istock/sdk 的 Adapter 介面，產生的格式和真的轉接器一樣（docs/plans/core-formats.md 第 5 節）。
 // 資料都是行情時鐘的函式：時鐘走到哪裡，就把那之前的資料推出去（pump）；同一個種子、設定與時間，推出去的一模一樣。
 // 用設定打開的情境：斷線再重連、訂閱超過額度、快照與歷史回「超過限制」或空的結果（docs/tasks/skeleton.md 第 1 段）。
-import { addDays, daysBetween, isTradingDayText, localParts, localToMicros, MICROS_PER_SECOND } from '@istock/sdk';
+import { addDays, daysBetween, isTradingDayText, localParts, localToMicros, marketDays, MICROS_PER_SECOND } from '@istock/sdk';
 import type { Adapter, AdapterErrorCode, AdapterResult, Bar, HistoryBarRequest, InstrumentId, LiveKind, MarketClock, MarketData, MarketPhase, Micros, Snapshot, SourceStatus, SourceUsage, TradingDay } from '@istock/sdk';
 import { applyTrade, createMarket, dayBar, emptyState, toSnapshot } from './market.ts';
 import type { Market, SimConfig, SimEvent, SnapshotState } from './market.ts';
@@ -63,18 +63,8 @@ interface Subscription {
 const YIELD_EVERY_MS = 8;
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** 某個時間點市場的階段（模擬行情一律照上市股票的時間）。 */
-function phaseAt(calendar: SimCalendar, ts: Micros): MarketPhase {
-  const { day, microsOfDay } = localParts(ts, 'SIM');
-  if (!calendar.isTradingDay(day)) return 'closed';
-  const minute = Math.floor(microsOfDay / (60 * MICROS_PER_SECOND));
-  if (minute < 8 * 60) return 'closed';
-  if (minute < 8 * 60 + 30) return 'preopen';
-  if (minute < 9 * 60) return 'openingAuction';
-  if (minute < 13 * 60 + 25) return 'continuous';
-  if (minute < 13 * 60 + 30) return 'closingAuction';
-  return 'closed';
-}
+/** 某個時間點市場的階段：照模擬行情的市場規則，休市日照設定。 */
+const phaseAt = (calendar: SimCalendar, ts: Micros): MarketPhase => (calendar.isTradingDay(localParts(ts, 'SIM').day) ? marketDays('SIM').phase(ts) : 'closed');
 
 export function createSimAdapter(options: { config: SimAdapterConfig; clock: MarketClock; emit: (data: MarketData) => void; systemNow?: () => number }): SimAdapter {
   const { config, clock, emit } = options;
