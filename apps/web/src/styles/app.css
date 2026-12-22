@@ -358,6 +358,20 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .dock-menu-item { display: flex; gap: var(--space-xs); align-items: center; white-space: nowrap; }
 /* 編輯版面：分頁列就是把手 */
 .dock-editing .dv-tab { cursor: grab; }
+/* 今日走勢接在 K 線上（第 6 段，layout/snap.ts）：上緣一行名稱（編輯版面時是拖離的把手）、「⋯」與編輯時才有的 ×；落點和 dockview 的同一個樣子 */
+.dock-snap, .dock-snap-body { position: absolute; inset: 0; }
+.dock-snap-bar { position: absolute; top: 0; left: 0; right: 0; height: 28px; display: flex; align-items: center; pointer-events: none; }
+.dock-snap-bar > * { pointer-events: auto; }
+.dock-snap-grip { padding: 0 var(--space-sm); line-height: 28px; color: var(--muted); font-size: var(--fs-sm); margin-right: auto; white-space: nowrap; }
+.dock-snap-close { display: none; border: none; background: none; color: var(--muted); padding: 0 var(--space-sm); height: 100%; min-height: 0; font-size: var(--fs-sm); }
+.dock-editing .dock-snap-bar { background: var(--bg); border-bottom: 1px solid var(--line); }
+.dock-editing .dock-snap-grip { flex: 1; cursor: grab; color: var(--accent); touch-action: none; user-select: none; }
+.dock-editing .dock-snap-grip::before { content: '⠿ '; }
+.dock-editing .dock-snap-close { display: block; }
+.dock-snap-mark { position: fixed; z-index: 60; pointer-events: none; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--accent) 22%, transparent); border: 1px solid var(--accent); }
+.dock-snap-mark > span { padding: var(--space-xs) var(--space-md); border-radius: var(--radius-md); color: var(--text-strong); background: var(--panel); font-size: var(--fs-md); text-align: center; }
+.dock-snap-mark > span[hidden] { display: none; }
+.dock-snap-mark[hidden] { display: none; }
 /* 頂端一行最右邊的鎖頭：只有圖示；打開（編輯版面）時用重點色 */
 .layout-lock.open { color: var(--accent); }
 @media (hover: hover) { .layout-lock.open:hover { color: var(--accent); } }

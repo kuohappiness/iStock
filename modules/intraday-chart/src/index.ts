@@ -6,9 +6,12 @@
 // - 下面一排是每分鐘成交量的細柱。
 // - 電腦版標籤列的「⋯」（docs/tasks/desktop-layout.md 第 4 段）：勾選要不要畫均價線，每台裝置各記（istock.intraday）。
 //   手機沒有「⋯」，一律畫（電腦版關掉的不帶到手機的版面，免得手機上關了卻沒地方打開）。
+// - 接在 K 線今天的 K 棒右邊時（電腦版第 6 段，PanelContext.scale，草稿 P06-C）：分鐘與價格照 K 線交出來的座標畫，和 K 線共用
+//   右邊那條價格軸，所以不畫自己的價格軸；昨收是一條虛線加小字，量柱畫在 K 線的成交量那一段，時間寫在同一條時間軸上。
+//   今天的高低告訴 K 線，價格範圍才放得下；K 線縮放時在同一格跟著重畫。單獨放著時（沒有 scale）和以前一樣。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播與報價。整張圖最多 0.25 秒重畫一次（只有一張）。
 import { formatLots, formatPrice, formatYi } from '@istock/sdk';
-import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
+import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory, TodayView } from '@istock/sdk';
 import { axisWidth, fillDims, indexRange, geometry, mergePrice, minuteOf, SESSION_MINUTES, TOTAL_Y } from './draw.ts';
 import type { Dims, Minute } from './draw.ts';
 
@@ -24,6 +27,8 @@ const whenIdle = (fn: () => void): (() => void) => {
   const t = setTimeout(fn, 0);
   return () => clearTimeout(t);
 };
+/** 接在 K 線旁邊時，左邊「昨收」那幾個字大約蓋住開盤後幾分鐘。 */
+const REF_LABEL_MINUTES = 60;
 let uid = 0;
 /** 這台裝置的顯示選項（電腦版）。 */
 const PREFS = 'istock.intraday';
@@ -45,7 +50,9 @@ const toMinute = (b: Bar, id: InstrumentId): Minute => ({ m: minuteOf(b.start, i
 
 const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElement>): Panel => {
   const root = context.element;
+  const scale = context.scale;
   root.classList.add('ic');
+  root.classList.toggle('ic-docked', !!scale);
   const n = ++uid;
   const svg = svgEl('svg', 'ic-svg');
   set(svg, { 'aria-hidden': 'true' });
@@ -74,7 +81,9 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
 
   const grid = svgEl('g', 'ic-grid', svg);
   const hours = [0, 60, 120, 180, 240].map((m) => ({ m, line: svgEl('line', '', grid), label: svgEl('text', 'ic-axis', svg) }));
-  hours.forEach((h, i) => { h.label.textContent = i === 0 ? '09' : String(9 + i); });
+  hours.forEach((h, i) => { h.label.textContent = `${i === 0 ? '09' : String(9 + i)}${scale ? ':00' : ''}`; });
+  /** 接在 K 線旁邊時的橫格線：價格軸有刻度的價位。 */
+  const tickLines: SVGLineElement[] = [];
   const volG = svgEl('g', 'ic-vols', svg);
   const areaUp = svgEl('polygon', 'ic-area', svg);
   const areaDown = svgEl('polygon', 'ic-area', svg);
@@ -98,6 +107,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const lowLabel = svgEl('text', 'ic-label', svg);
   // 總量：固定在右上角
   const total = svgEl('text', 'ic-label ic-muted ic-total', svg);
+  // 接在 K 線旁邊時：昨收那條虛線下面的小字
+  const refLabel = scale ? svgEl('text', 'ic-label ic-muted ic-ref', svg) : undefined;
 
   /** 均價線畫不畫（電腦版標籤列的「⋯」；手機一律畫）。 */
   const showAvg = () => context.layout === 'phone' || readPrefs().avg !== false;
@@ -133,15 +144,39 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     t.classList.toggle('down', dir === 'down');
   };
 
+  /** 接在 K 線旁邊時的排法：各區照 K 線的那幾段，左右留的空在共用的座標裡。 */
+  const dockDims = (v: TodayView): Dims => ({
+    priceTop: v.price.top, priceH: v.price.height, volTop: v.volume.top + v.volume.height * 0.15, volH: v.volume.height * 0.85,
+    axisY: v.axis.top + Math.round(v.axis.height / 2) + 4, left: 0, right: 0,
+  });
+  /** 今天的高低告訴 K 線：價格範圍要放得下（照 K 線那一檔的小數位數換成實際價格）。 */
+  const fit = (id: InstrumentId) => {
+    if (!scale) return;
+    if (!minutes.length) { scale.fit(undefined); return; }
+    let high = -Infinity, low = Infinity;
+    for (const k of minutes) { high = Math.max(high, k.high); low = Math.min(low, k.low); }
+    const unit = 10 ** (context.data.quote(id)?.priceDecimals ?? 2);
+    scale.fit({ instrument: id, high: high / unit, low: low / unit });
+  };
+
   const draw = () => {
     frame = 0;
     lastDraw = performance.now();
+    if (current) fit(current);
+    paint();
+  };
+  const paint = () => {
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    width = root.clientWidth || width;
+    const view = scale?.view();
+    // K 線還沒有這一檔的圖，或是已經換到下一檔、這裡還沒跟著換：先空著，座標到了、換過去時會再叫
+    const shared = view?.instrument === id ? view : undefined;
+    if (scale && !shared) { svg.classList.add('blank', 'ic-waiting'); empty.hidden = true; return; }
+    svg.classList.remove('ic-waiting');
+    width = shared?.width ?? (root.clientWidth || width);
     // 畫滿那一格的高度（藏著時是 0：先不畫，顯示出來時 ResizeObserver 再叫）
-    height = root.clientHeight || height;
+    height = shared ? shared.axis.top + shared.axis.height : root.clientHeight || height;
     const H = Math.max(1, height);
     // 指數（D-011）：沒有漲跌停，上下以昨收為中心照今天的高低定；總量那裡寫成交金額（億，大盤指數第 3 段）
     const isIndex = context.data.info(id)?.kind === 'index';
@@ -155,20 +190,27 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       : isIndex ? indexRange(ref, [...minutes.flatMap((m) => [m.high, m.low]), ...(q?.last === undefined ? [] : [q.last])])
       : { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) };
     const d = q?.priceDecimals ?? 2;
-    const dims = fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
+    const dims = shared ? dockDims(shared) : fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
     const RIGHT = dims.right;
-    set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
-    const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}) }) : undefined;
+    if (shared) set(total, { x: width - 8, y: shared.volume.top + 16, 'text-anchor': 'end' });
+    else set(total, { x: Math.max(1, width) - RIGHT, y: TOTAL_Y + 3, 'text-anchor': 'end' });
+    // 共用的座標：價格是實際價格；K 線那邊一根都沒有（剛上市、拿不到歷史）時換算不了，用自己的範圍排進同一段高度
+    const unit = 10 ** d;
+    const sharedY = shared?.yOf((ref ?? 0) / unit) === undefined ? undefined : (p: number) => shared!.yOf(p / unit)!;
+    const ownY = (p: number) => (range ? dims.priceTop + ((range.hi - p) / ((range.hi - range.lo) || 1)) * dims.priceH : dims.priceTop + dims.priceH / 2);
+    const coords = shared && { x: (m: number) => shared.xOf(m), y: sharedY ?? ownY };
+    const g = width > 0 ? geometry(minutes, ref, width, { dims, ...(range ? { range } : {}), ...(coords ? { coords } : {}) }) : undefined;
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
     set(svg, { width: Math.max(1, width), height: H, viewBox: `0 0 ${Math.max(1, width)} ${H}` });
     for (const h of hours) {
-      const xv = dims.left + (h.m / SESSION_MINUTES) * (width - dims.left - RIGHT);
+      const xv = shared ? shared.xOf(h.m) : dims.left + (h.m / SESSION_MINUTES) * (width - dims.left - RIGHT);
       set(h.line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
       set(h.label, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
     }
+    if (shared) paintDock(shared, ref, coords!.y, d);
     // 價格軸：沒有成交時也畫（看得出離漲停、跌停多遠）
-    if (range && ref !== undefined) {
+    else if (range && ref !== undefined) {
       const span = (range.hi - range.lo) || 1;
       const yOf = g ? g.y : (p: number) => dims.priceTop + ((range.hi - p) / span) * dims.priceH;
       const prices = { up: range.hi, ref, down: range.lo };
@@ -180,11 +222,13 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
         set(l.box, { x: 2, y: yv - 9, width: dims.left - 6, height: 18, rx: 3 });
       }
     }
-    for (const l of levels) for (const e of [l.line, l.box, l.text]) e.classList.toggle('off', !range);
+    if (!shared) for (const l of levels) for (const e of [l.line, l.box, l.text]) e.classList.toggle('off', !range);
     if (!g) return;
-    // 上下分色：昨收以上用漲的顏色、以下用跌的
-    set(clipUp, { x: 0, y: 0, width, height: Math.max(0, g.refY) });
-    set(clipDown, { x: 0, y: g.refY, width, height: Math.max(0, H - g.refY) });
+    // 上下分色：昨收以上用漲的顏色、以下用跌的（接在 K 線旁邊時不畫出 K 線那一段的高度，昨收可能在範圍外）
+    const floor = shared ? dims.priceTop + dims.priceH : H;
+    const split = shared ? Math.min(Math.max(g.refY, 0), floor) : g.refY;
+    set(clipUp, { x: 0, y: 0, width, height: Math.max(0, split) });
+    set(clipDown, { x: 0, y: split, width, height: Math.max(0, floor - split) });
     set(lineUp, { points: g.line });
     set(lineDown, { points: g.line });
     set(areaUp, { points: g.area });
@@ -212,6 +256,31 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       e.classList.toggle('up', dirOf(g.last.price, ref) === 'up');
       e.classList.toggle('down', dirOf(g.last.price, ref) === 'down');
     }
+  };
+  /** 接在 K 線旁邊時畫的：價格軸刻度的橫格線（和 K 線的接成一條）、昨收虛線與小字；自己的價格軸不畫。 */
+  const paintDock = (view: TodayView, ref: number | undefined, y: (price: number) => number, d: number) => {
+    while (tickLines.length < view.ticks.length) { const e = svgEl('line', 'ic-tick'); grid.prepend(e); tickLines.push(e); }
+    tickLines.forEach((e, i) => {
+      const yv = i < view.ticks.length ? view.yOf(view.ticks[i]!) : undefined;
+      const off = yv === undefined || yv < 0 || yv > view.price.height;
+      e.classList.toggle('off', off);
+      if (!off) set(e, { x1: 0, x2: view.width, y1: Math.round(yv) + 0.5, y2: Math.round(yv) + 0.5 });
+    });
+    const yv = ref === undefined ? undefined : y(ref);
+    const off = yv === undefined || yv < 0 || yv > view.price.height;
+    for (const l of levels) {
+      l.box.classList.add('off');
+      l.text.classList.add('off');
+      l.line.classList.toggle('off', l.kind !== 'ref' || off);
+      if (l.kind === 'ref' && !off) set(l.line, { x1: 0, x2: view.width, y1: yv, y2: yv });
+    }
+    refLabel!.classList.toggle('off', off);
+    if (off) return;
+    refLabel!.textContent = `昨收 ${formatPrice(ref!, d)}`;
+    // 小字寫在左邊、虛線的另一側：早上（字蓋得到的那一段）走在昨收下面就寫在上面，不壓到線；太靠下面時也寫在上面
+    const early = minutes.filter((k) => k.m < REF_LABEL_MINUTES);
+    const under = early.reduce((sum, k) => sum + k.close - ref!, 0) < 0;
+    set(refLabel!, { x: 8, y: under || yv + 15 > view.price.height ? yv - 5 : yv + 15 });
   };
   const schedule = () => {
     if (frame || timer) return;
@@ -260,8 +329,10 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
 
   prefListeners.add(applyPrefs);
   applyPrefs();
+  // K 線縮放、換股：在 K 線畫那一格的同時重畫（不等 0.25 秒），兩邊同一格動
+  const offScale = scale?.onChange(() => paint());
   const offStale = context.data.onStale(() => { if (current) load(current); });
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (root.clientWidth !== width || root.clientHeight !== height) schedule(); }) : undefined;
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (!scale && (root.clientWidth !== width || root.clientHeight !== height)) schedule(); }) : undefined;
   resize?.observe(root);
 
   return {
@@ -286,6 +357,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
       unwatch();
       offBar();
       offStale();
+      offScale?.();
+      scale?.fit(undefined);
       cancelLoad();
       resize?.disconnect();
       cancelAnimationFrame(frame);

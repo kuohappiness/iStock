@@ -17,6 +17,7 @@ import type { IChartApi, IPriceLine, ISeriesApi, UTCTimestamp } from 'lightweigh
 import { chartTime, formatPrice, shownLevel } from '@istock/sdk';
 import type { Bar, InstrumentId, PanelContext } from '@istock/sdk';
 import { bellBars } from './bells.ts';
+import type { DockLine } from './today.ts';
 
 export interface PriceTagsDeps {
   context: PanelContext<HTMLElement>;
@@ -31,6 +32,8 @@ export interface PriceTagsDeps {
   accent(): string;
   /** 一根 K 棒在圖上的時間（電腦版的週 K、月 K 放在週一、1 號；沒給照 chartTime）。 */
   time?(start: Bar['start'], id: InstrumentId): number;
+  /** 畫在圖上的橫線（現價、提醒）：今天那一塊接著畫到價格軸（today.ts）。每次重放標籤都叫。 */
+  extend?(lines: readonly DockLine[]): void;
 }
 
 const SHOWN = 'istock.kl.shown-lines';
@@ -270,6 +273,10 @@ export function createPriceTags(deps: PriceTagsDeps): { update(): void; dispose(
       lastLine = undefined;
       lastLineSet = { price: Number.NaN, color: '' };
     }
+    deps.extend?.([
+      ...[...lines.values()].filter((x) => x.line).map((x): DockLine => ({ price: x.level / scale(), color: deps.accent(), dash: 'dashed' })),
+      ...(lastLine ? [{ price: lastLineSet.price, color: lastLineSet.color, dash: 'dotted' } as const] : []),
+    ]);
     drawBells(id);
     drawExtremes();
   };

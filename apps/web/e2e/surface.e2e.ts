@@ -577,3 +577,124 @@ test('沒有層的時候：不多一條序列、不多一塊疊在上面的畫�
     assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
   } finally { await close(); }
 });
+
+test('今天那一塊的座標（電腦版第 6 段，畫線第 ② 層要用的）：縱座標和圖面同一個、分鐘換算來回一樣；接上、縮放、換股、收起來都告訴圖層', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, { ...ONE([{ hline: 125 }]), today: true });
+  try {
+    const read = () => page.evaluate(() => {
+      const s = window.T.surfaces.k1!;
+      const t = s.today?.();
+      const v = s.view()!;
+      return t && {
+        id: t.instrument, minutes: t.minutes, width: t.width, y: [100, 125].map((p) => [t.yOf(p)!, v.yOf(p)!]), height: [t.price.height, v.height],
+        x: [t.xOf(0), t.xOf(135), t.xOf(270), t.xOf(999)], back: [t.minuteAt(t.xOf(135)), t.minuteAt(-50), t.minuteAt(9999)], price: t.priceAt(t.yOf(110)!)!,
+      };
+    });
+    assert.equal(await read(), undefined, '沒接的時候沒有座標');
+    const wide = (await paneOrigin(page)).width;
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    await nextFrame(page);
+    const a = (await read())!;
+    assert.equal(a.id, 'SIM:9101');
+    assert.equal(a.minutes, 270);
+    for (const [t, v] of a.y) assert.ok(Math.abs(t! - v!) < 0.001, '同一個價格在圖面與今天那一塊同一個高度');
+    assert.equal(a.height[0], a.height[1]);
+    assert.ok(Math.abs((a.x[0]! + a.x[2]!) / 2 - a.x[1]!) < 0.001 && a.x[0]! > 0 && a.x[2]! < a.width && a.x[3] === a.x[2], `開盤在左、收盤在右、超出的算在收盤（${a.x}）`);
+    assert.ok(Math.abs(a.back[0]! - 135) < 0.001);
+    assert.deepEqual(a.back.slice(1), [0, 270]);
+    assert.ok(Math.abs(a.price - 110) < 0.001);
+    assert.ok(Math.abs((await paneOrigin(page)).width - (wide - a.width)) <= 1, 'K 線那一格讓出一樣寬');
+    // 價格範圍：同一檔的高低算進去，別檔的不算；拿掉就回到原本的
+    const top = () => page.evaluate(() => window.T.surfaces.k1!.today!()!.yOf(180)!);
+    const base = await top();
+    assert.ok(base < 0, '180 原本在畫面上面');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9102', high: 180, low: 90 }));
+    await nextFrame(page);
+    assert.equal(await top(), base, '別檔的高低不算');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9101', high: 180, low: 90 }));
+    await nextFrame(page);
+    assert.ok(await top() > 0, '今天的高低放得下');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit(undefined));
+    await nextFrame(page);
+    assert.equal(await top(), base);
+    // 縮放：告訴圖層；換股後新的還沒到時沒有座標，到了再給
+    const before = (await log(page)).today.length;
+    for (let i = 0; i < 6; i++) await page.evaluate(() => window.T.wheelAndSample('k1', 100, -300, { x: 300, y: 250 }));
+    assert.ok((await log(page)).today.length > before, '價格範圍變了就叫 todayChanged');
+    await page.evaluate(() => { window.T.holdSeries(['SIM:9102']); window.T.setInstrument('k1', 'SIM:9102'); });
+    await nextFrame(page);
+    assert.equal(await read(), undefined, '新的 K 線還沒到：沒有座標');
+    assert.equal((await log(page)).today.at(-1), 0);
+    await page.evaluate(() => window.T.releaseSeries());
+    await page.waitForFunction(() => window.T.surfaces.k1!.today!()?.instrument === 'SIM:9102');
+    assert.ok((await log(page)).today.at(-1)! > 0);
+    // 收起來：告訴圖層、K 線補滿、價格範圍不再放今天的高低
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9102', high: 1000, low: 90 }));
+    await nextFrame(page);
+    const high = () => page.evaluate(() => window.T.surfaces.k1!.view()!.yOf(1000)!);
+    assert.ok(await high() > 0);
+    await page.evaluate(() => window.T.slots.k1!.open(false));
+    await nextFrame(page);
+    assert.equal(await read(), undefined);
+    assert.equal((await log(page)).today.at(-1), 0);
+    assert.equal((await paneOrigin(page)).width, wide);
+    assert.ok(await high() < 0, '回到只貼合 K 棒的範圍');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('價格軸變寬時（另一張 K 線換到價位高的那一檔），今天那一塊跟著讓開，不蓋到價格軸', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9101' }, { key: 'k2', instrument: 'SIM:9101' }], today: true };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k2"] .kl-chart')?.getAttribute('data-slots') === '120');
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    const edges = () => page.evaluate(() => {
+      const one = document.querySelector('.surface-panel[data-key="k1"]')!;
+      const axis = one.querySelector('.kl-chart table tr')!.children[2]!.getBoundingClientRect();
+      return { dock: one.querySelector('.kl-today')!.getBoundingClientRect().right, axis: axis.left, width: axis.width };
+    });
+    await page.waitForTimeout(300);
+    const before = await edges();
+    assert.ok(Math.abs(before.dock - before.axis) <= 1, `一開始貼著價格軸（${before.dock}、${before.axis}）`);
+    await page.evaluate(() => window.T.setInstrument('k2', 'SIM:9103'));
+    await page.waitForTimeout(500);
+    const after = await edges();
+    assert.ok(after.width > before.width + 5, `價格軸真的變寬（${before.width} → ${after.width}）`);
+    assert.ok(Math.abs(after.dock - after.axis) <= 1, `還貼著價格軸（${after.dock}、${after.axis}）`);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('同步的十字線停在沒有 K 棒的那天，前一根的收盤在畫面外：今天那一塊不畫橫線（不畫進成交量那一格）', async () => {
+  const config: PageConfig = { layout: 'desktop', panels: [{ key: 'k1', instrument: 'SIM:9104' }, { key: 'k2', instrument: 'SIM:9101' }], layers: [{ hline: 125 }], today: true };
+  const { page, errors, close } = await openSurfacePage(browser, built, config);
+  try {
+    await page.waitForFunction(() => document.querySelector('.surface-panel[data-key="k1"] .kl-chart')?.getAttribute('data-slots') === '120');
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    await page.waitForTimeout(300);
+    const box = (await page.locator('.surface-panel[data-key="k2"] .kl-chart').boundingBox())!;
+    const x = (i: number) => page.evaluate((n) => window.T.surfaces.k2!.view()!.xOf(n), i);
+    const y = box.y + 150;
+    // 放大到第 109 根整根在畫面外（右邊停在最新一根）；第 110 格的中間還看得到
+    const left = async () => { const [a, b] = [await x(109), await x(110)]; return { edge: a + (b - a) / 2, next: b }; };
+    await page.mouse.move(box.x + await x(119), y);
+    for (let i = 0; i < 80 && (await left()).edge > -4; i++) { await page.mouse.wheel(0, (await left()).edge > 200 ? -300 : -30); await nextFrame(page); }
+    const seen = await left();
+    assert.ok(seen.edge < 0 && seen.next > 0, JSON.stringify(seen));
+    const at = async (i: number) => {
+      await page.mouse.move(box.x + await x(i), y, { steps: 3 });
+      await page.waitForTimeout(150);
+      return page.evaluate(() => {
+        const t = window.T.surfaces.k1!.today!()!;
+        const line = document.querySelector<HTMLElement>('.surface-panel[data-key="k1"] .kl-today-cross')!;
+        return { hidden: line.hidden, before: t.yOf(50)!, height: t.price.height };
+      });
+    };
+    assert.equal((await at(112)).hidden, false, '有 K 棒的那天照樣接過去');
+    const gap = await at(110);
+    assert.ok(gap.before > gap.height, `前一根的價位在那一格下面（${gap.before}、${gap.height}）`);
+    assert.equal(gap.hidden, true);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
