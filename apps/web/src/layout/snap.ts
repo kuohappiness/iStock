@@ -201,12 +201,15 @@ export function createSnap(deps: SnapDeps): Snap {
     };
     // 拖到一半，指著的那一塊被關掉（鍵盤）：落點跟著收掉，放開時還接著
     const offGroup = api.onDidRemoveGroup((group) => { if (drop?.group === group) { drop = undefined; show(undefined); } });
+    // 用鍵盤換到同一組的別頁：把手跟著 K 線離開畫面，收不到放開
+    const offVisible = host.api.onDidVisibilityChange((e) => { if (!e.isVisible) stopDrag(); });
     const cancel = (e: PointerEvent) => { if (e.pointerId === start.pointerId) stopDrag(); };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); stopDrag(); } };
     stopDrag = () => {
       stopDrag = () => {};
       show(undefined);
       offGroup.dispose();
+      offVisible.dispose();
       grip.removeEventListener('pointermove', move);
       grip.removeEventListener('pointerup', end);
       grip.removeEventListener('pointercancel', cancel);

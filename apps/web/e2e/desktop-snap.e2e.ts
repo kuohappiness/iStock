@@ -426,6 +426,23 @@ test('接著時搬 K 線、關掉落點那一塊、鎖定版面：今日走勢�
   await page.mouse.up();
   await afterLayout(page);
   assert.deepEqual([await slot().isVisible(), await stored()], [true, { snapped: 1, loose: 0 }]);
+  // 拖離到一半用鍵盤換到疊在 K 線上的另一頁：那一次拖拉作廢
+  await setEditing(false);
+  await addDesktopPanel(page, 'alerts');
+  await setEditing(true);
+  await drag((await tabLocator(page, '全部提醒').boundingBox())!, await middle('[data-panel="kline"]'));
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  await hold('[data-panel="book"]');
+  await tabLocator(page, '全部提醒').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-panel="alerts"]').waitFor();
+  await page.locator('[data-panel="kline"]').waitFor({ state: 'hidden' });
+  assert.equal(await mark().isVisible(), false, '換到別頁就收掉落點');
+  await page.mouse.up();
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  assert.deepEqual(await stored(), { snapped: 1, loose: 0 });
   // 拖離到一半用鍵盤按 ×：落點一起收掉
   await hold('[data-panel="book"]');
   await page.locator('.dock-snap-close').focus();
