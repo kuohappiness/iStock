@@ -1,4 +1,4 @@
-// 技術債的觸發點（docs/backlog.md〈技術債〉）：開工時只印到期的列與和這次要改的檔有關的列，不必整張讀；
+// 技術債的觸發點（docs/backlog.md〈技術債〉與〈實機問題〉，同一種表，兩節一起讀）：開工時只印到期的列與和這次要改的檔有關的列，不必整張讀；
 // CI 擋下看不懂的觸發點，和觸發點指向的規格那一段已經合併、這一列卻還掛著的（骨架回顧的建議 1、7）。
 // 用法：
 //   node tools/tech-debt.mjs [路徑或資料夾…]   到期的列，加上和這些路徑有關的列；沒給路徑時用這個分支改到的檔
@@ -16,7 +16,8 @@ import { sections, statusKind } from './feature-map-sync.mjs';
 import { parseEntry } from './status-board.mjs';
 
 export const BACKLOG = 'docs/backlog.md';
-const HEADING = /^#{1,6} +技術債\s*$/;
+/** 要讀的三張表各在哪個標題底下（前兩張在〈實機問題〉裡）。少一個標題或底下沒有表就報錯，不能讓整張表的列靜靜消失。 */
+const SECTIONS = ['遇到的問題', '還沒在實機試過的', '技術債'];
 
 /** 事件的名稱與說明。加一種事件就在這裡加一行。 */
 export const EVENTS = new Map([
@@ -89,26 +90,30 @@ function cells(line) {
 /** backlog 的文字 → { rows: [{ line, item, trigger, tags }], problems }。 */
 export function parseBacklog(text) {
   const lines = text.replace(/^﻿/, '').split(/\r?\n/);
-  const start = lines.findIndex((line) => HEADING.test(line));
-  if (start === -1) return { rows: [], problems: [`${BACKLOG} 找不到〈技術債〉這一節`] };
   const rows = [];
   const problems = [];
-  let seenHeader = false;
-  for (let i = start + 1; i < lines.length && !/^#{1,6} /.test(lines[i]); i++) {
-    const line = lines[i];
-    if (!line.startsWith('|')) continue;
-    if (!seenHeader) { seenHeader = true; continue; }
-    if (/^\|[\s|:-]+\|?\s*$/.test(line)) continue;
-    const parts = cells(line);
-    if (parts.length !== 4) {
-      problems.push(`第 ${i + 1} 行：技術債的表要是 4 欄（項目、觸發點、完成條件、來源），這行是 ${parts.length} 欄`);
-      continue;
+  const isRow = (i) => lines[i]?.startsWith('|');
+  const isDivider = (i) => /^\|[\s|:-]+\|?\s*$/.test(lines[i] ?? '');
+  for (const name of SECTIONS) {
+    const start = lines.findIndex((line) => /^#{1,6} +(.*?)\s*$/.exec(line)?.[1] === name);
+    if (start === -1) { problems.push(`${BACKLOG} 找不到〈${name}〉這一節`); continue; }
+    let seenHeader = false;
+    for (let i = start + 1; i < lines.length && !/^#{1,6} /.test(lines[i]); i++) {
+      if (!isRow(i) || isDivider(i)) continue;
+      // 表頭：一張表的第一行，下一行是分隔線。表中間多一條分隔線時，它上面那一列照讀。
+      if (!isRow(i - 1) && isDivider(i + 1)) { seenHeader = true; continue; }
+      const parts = cells(lines[i]);
+      if (parts.length !== 4) {
+        problems.push(`第 ${i + 1} 行：技術債的表要是 4 欄（項目、觸發點、完成條件、來源），這行是 ${parts.length} 欄`);
+        continue;
+      }
+      const { tags, errors } = parseTrigger(parts[1]);
+      for (const error of errors) problems.push(`第 ${i + 1} 行：${error}`);
+      rows.push({ line: i + 1, item: parts[0], trigger: parts[1], tags });
     }
-    const { tags, errors } = parseTrigger(parts[1]);
-    for (const error of errors) problems.push(`第 ${i + 1} 行：${error}`);
-    rows.push({ line: i + 1, item: parts[0], trigger: parts[1], tags });
+    if (!seenHeader) problems.push(`${BACKLOG}〈${name}〉裡沒有表`);
   }
-  if (!seenHeader) problems.push(`${BACKLOG}〈技術債〉裡沒有表`);
+  rows.sort((a, b) => a.line - b.line);
   return { rows, problems };
 }
 
@@ -190,7 +195,7 @@ export function relatedTo(row, paths) {
 /** 開工時印的那一份。paths：要改的路徑（從 repo 根目錄算）；pathsFrom：說明路徑從哪裡來。 */
 export function report(text, { read, today, paths, pathsFrom }) {
   const { rows, problems } = parseBacklog(text);
-  const out = [`技術債（${BACKLOG}〈技術債〉共 ${rows.length} 列；完整的一列照行號讀那一行）：`];
+  const out = [`技術債（${BACKLOG}〈技術債〉與〈實機問題〉共 ${rows.length} 列；完整的一列照行號讀那一行）：`];
   if (problems.length) out.push(`  觸發點有 ${problems.length} 個看不懂，跑 node tools/tech-debt.mjs --check 看是哪幾行`);
   const due = [];
   const related = [];

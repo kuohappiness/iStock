@@ -22,10 +22,12 @@ const SPEC = [
   '### 第 3 段：還沒開工', '', '狀態：規劃中', '',
 ].join('\n');
 
+const HEAD = ['| 項目與影響 | 觸發點 | 完成條件 | 來源 |', '|---|---|---|---|'];
 const backlog = (rows) => [
   '# Backlog', '', '## 待處理', '', '### 技術債', '', '說明。', '',
   '| 項目與影響 | 觸發點 | 完成條件 | 來源 |', '|---|---|---|---|',
   ...rows.map(([item, trigger]) => `| ${item} | ${trigger} | 做完 | 測試 |`),
+  '', '### 實機問題', '', '#### 遇到的問題', '', ...HEAD, '', '#### 還沒在實機試過的', '', ...HEAD,
   '', '### 已知的限制', '', '| 不是技術債 | 沒有標籤 | x | y |', '',
 ].join('\n');
 
@@ -63,7 +65,36 @@ test('表格：只讀〈技術債〉那一節；格子裡的 \\| 不拆；欄數
   assert.equal(rows[0].item, '補做：`a \\| b` 的事');
   const broken = parseBacklog(text.replace('| 補測：另一件 |', '| 補測：另一件 | 多一欄 |'));
   assert.match(broken.problems[0], /^第 12 行：.*5 欄/);
-  assert.match(parseBacklog('# 沒有那一節\n').problems[0], /找不到〈技術債〉/);
+  assert.deepEqual(parseBacklog('# 沒有那幾節\n').problems, ['遇到的問題', '還沒在實機試過的', '技術債'].map((name) => `docs/backlog.md 找不到〈${name}〉這一節`));
+});
+
+test('〈實機問題〉底下兩個小標題各一張表都讀，和〈技術債〉一起照行號排；別的節不讀', () => {
+  const text = [
+    '### 別的', '', ...HEAD, '| 不讀 | `到期` | x | y |', '',
+    '### 實機問題', '', '#### 遇到的問題', '', ...HEAD, '| 手機慢 | `事件 遇到` | x | y |', '',
+    '#### 還沒在實機試過的', '', ...HEAD, '| 手勢 | `事件 手機實機` | x | y |', '',
+    '### 技術債', '', ...HEAD, '| 補做 | `到期` | x | y |', '',
+    '### 已知的限制', '', ...HEAD, '| 也不讀 | `到期` | x | y |', '',
+  ].join('\n');
+  const { rows, problems } = parseBacklog(text);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(rows.map((row) => [row.line, row.item]), [[13, '手機慢'], [19, '手勢'], [25, '補做']]);
+  // 〈技術債〉搬到前面，照樣照行號排
+  const at = text.indexOf('### 技術債');
+  const end = text.indexOf('### 已知的限制');
+  const swapped = parseBacklog(text.slice(at, end) + text.slice(0, at) + text.slice(end));
+  assert.deepEqual(swapped.problems, []);
+  assert.deepEqual(swapped.rows.map((row) => row.item), ['補做', '手機慢', '手勢']);
+  // 標題改了名字、底下沒有表：報出來，不靜靜少掉那幾列
+  assert.deepEqual(parseBacklog(text.replace('#### 遇到的問題', '#### 遇到的')).problems, ['docs/backlog.md 找不到〈遇到的問題〉這一節']);
+  assert.deepEqual(parseBacklog(text.replace('| 手機慢 | `事件 遇到` | x | y |', '').replace(HEAD.join('\n') + '\n\n\n#### 還沒', '#### 還沒')).problems, ['docs/backlog.md〈遇到的問題〉裡沒有表']);
+  // 表中間多了空行、分隔線或空白列，小標題少一個 #：每一列照讀
+  for (const [from, to] of [['| 補做 |', '\n| 補做 |'], ['| 補做 |', '| 前一列 | `到期` | x | y |\n|---|---|---|---|\n| 補做 |'], ['| 補做 |', '| 前一列 | `到期` | x | y |\n| | | | |\n| 補做 |'], ['#### 還沒', '### 還沒']]) {
+    const read = parseBacklog(text.replace(from, to));
+    assert.deepEqual(read.problems, []);
+    assert.deepEqual(read.rows.map((row) => row.item).filter((item) => item !== '前一列'), ['手機慢', '手勢', '補做']);
+    assert.equal(read.rows.length, to.includes('前一列') ? 4 : 3);
+  }
 });
 
 test('CI：檔不在、檔與資料夾寫反、規格那一段不在或已經合併，都擋下', () => {
