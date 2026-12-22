@@ -194,6 +194,8 @@ export interface AlertServiceOptions {
    * 沒有就不補查（記成沒補查到）。
    */
   backfill?: (instruments: InstrumentId[]) => Promise<BackfillAnswer | undefined>;
+  /** 補查時哪幾檔一起查（照市場分開，各自逾時）；沒給就一次查全部。 */
+  backfillGroups?: (instruments: InstrumentId[]) => InstrumentId[][];
   /** 補查最多等多久（毫秒；預設 10 秒）。測試的時鐘一步走好幾秒、不等真的查詢時放大。 */
   backfillTimeoutMs?: number;
   timers?: Timers | undefined;
@@ -291,9 +293,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const recheck = new Map<string, Micros>();
   /** 推過「改用快照」、還沒推「恢復即時」的。 */
   const announced = new Set<InstrumentId>();
-  /** 今天推過幾次「改用快照」。 */
+  /** 今天推過幾次「改用快照」（今天：照那一檔的市場，記在 modeDays）。 */
   const noticeCount = new Map<InstrumentId, number>();
-  let modeDay: TradingDay | undefined;
+  const modeDays = new Map<InstrumentId, TradingDay | undefined>();
   let lastModeCheck = -Infinity;
   /** 有啟用的提醒的那幾檔（上一次告訴核心的）。 */
   let lastInstruments = '';
@@ -1010,20 +1012,23 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const now = systemNow();
     if (now - lastModeCheck < MODE_CHECK_MICROS) return;
     lastModeCheck = now;
-    const day = today();
-    if (day !== modeDay) {
-      // 換日：前一天的標記、次數與「推過改用快照」都清掉（不跨日推「恢復即時」）。
-      modeDay = day;
-      noticeCount.clear();
-      announced.clear();
-      degradedSince.clear();
-      if (snapshotModeSet.size) { snapshotModeSet.clear(); emitMode(); }
+    // 那一檔的市場換日了：前一天的標記、次數與「推過改用快照」都清掉（不跨日推「恢復即時」）。
+    let cleared = false;
+    for (const [id, day] of modeDays) {
+      if (today(id) === day) continue;
+      modeDays.delete(id);
+      noticeCount.delete(id);
+      announced.delete(id);
+      degradedSince.delete(id);
+      if (snapshotModeSet.delete(id)) cleared = true;
     }
+    if (cleared) emitMode();
     const wanted = enabledInstruments();
     const degraded: InstrumentId[] = [];
     const recovered: InstrumentId[] = [];
     let changed = false;
     for (const id of wanted) {
+      modeDays.set(id, today(id));
       const mode = market.mode(id);
       const watching = market.watching?.(id) ?? false;
       noteMode(id, mode, now);
@@ -1051,7 +1056,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const id of [...gapSince.keys()]) if (!wanted.has(id)) gapSince.delete(id);
     for (const id of [...recheck.keys()]) if (!alerts.get(id)?.enabled) recheck.delete(id);
     if (changed) emitMode();
-    const tag = `alert-mode:${day ?? ''}`;
+    const tag = `alert-mode:${today() ?? ''}`;
     const current = [...snapshotModeSet].sort();
     if (degraded.length) {
       notice({ kind: 'notice', title: '到價提醒改用快照', body: `${symbolsOf(current)} 拿不到即時行情，提醒改用快照判斷，可能晚到（最多 30 分鐘）`, tag, url: '/' });
@@ -1366,11 +1371,15 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       backfillCount.set(day, used + 1);
       let handle: unknown;
       try {
-        const query = options.backfill
-          ? options.backfill(instruments).catch((error: unknown) => { log?.error('alert.backfill-failed', error); return undefined; })
-          : Promise.resolve(undefined);
+        const { backfill } = options;
+        const query = (ids: InstrumentId[]) => (backfill
+          ? backfill(ids).catch((error: unknown) => { log?.error('alert.backfill-failed', error); return undefined; })
+          : Promise.resolve(undefined));
         const late = new Promise<undefined>((resolve) => { handle = timers.setTimeout(() => resolve(undefined), options.backfillTimeoutMs ?? BACKFILL_TIMEOUT_MS); });
-        answer = await Promise.race([query, late]);
+        // 每個市場各等各的：一個一直不回，別的市場查到的照樣用。
+        const groups = options.backfillGroups?.(instruments) ?? [instruments];
+        const answers = (await Promise.all(groups.map((ids) => Promise.race([query(ids), late])))).filter((a) => a !== undefined);
+        if (answers.length) answer = { fresh: new Map(answers.flatMap((a) => [...a.fresh])), answered: new Set(answers.flatMap((a) => [...a.answered])) };
       } finally {
         if (handle !== undefined) timers.clearTimeout(handle);
       }

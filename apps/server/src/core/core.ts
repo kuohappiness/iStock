@@ -132,6 +132,8 @@ export interface Core {
   start(): Promise<void>;
   /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
   tick(): Promise<void>;
+  /** 等每個市場還在做的換日做完（start() 不等別的市場的）。 */
+  rolled(): Promise<void>;
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
@@ -378,20 +380,24 @@ export function createCore(options: CoreOptions): Core {
     return false;
   };
 
-  /** 啟動時全部市場共用的那一次清單（第一個要查的查，其他的用同一份）；啟動完就不留。 */
+  /** 啟動時全部市場共用的那一次清單（第一個要查的查，其他的用同一份）；全部市場都啟動完、有市場換日就不留。 */
   let starting = true;
   let startList: Promise<QueryOutcome<InstrumentCache>> | undefined;
-  /** 查一次商品清單（全部市場的都在裡面）。清單還沒有才重查的，全部市場用同一個請求，同時查的只送一次。 */
-  const queryInstruments = (day: TradingDay, missing: boolean): Promise<QueryOutcome<InstrumentCache>> => {
-    if (starting && startList) return startList;
+  /**
+   * 查一次商品清單（全部市場的都在裡面）。同時查的只送一次；有一個市場換了日就是另一次（換日之前送的那一份是前一天的）。
+   * 只有主要市場查的，回空才算來源出問題：別的市場換日時回空，不把整個來源停掉。
+   */
+  const queryInstruments = (missing: boolean, expectData: boolean): Promise<QueryOutcome<InstrumentCache>> => {
+    if (starting && startList && !missing) return startList;
     const outcome = scheduler!.request<InstrumentCache>({
-      kind: 'instrument.list', key: `instrument.list|${missing ? primary.tradingDay : day}`, estimateBytes: 2_000_000, expectData: true,
+      kind: 'instrument.list', key: `instrument.list|${allDays.map((day) => day.tradingDay ?? '').join('|')}`, estimateBytes: 2_000_000, expectData,
       isEmpty: (v) => v.instruments.length === 0,
       run: () => adapter.instruments(),
     });
-    if (starting) startList = outcome;
+    if (starting && !missing) startList = outcome;
     return outcome;
   };
+  const doneStarting = () => { starting = false; startList = undefined; };
 
   /** 來源的帳（一天的次數與流量、停掉的狀態）跟著主要市場換日；別的市場只換自己的那一格。 */
   const bookPrimaryDay = async (day: TradingDay) => {
@@ -434,6 +440,7 @@ export function createCore(options: CoreOptions): Core {
           lastLiveTs = undefined;
           if (stale.reset()) staleEnd('rollover');
         }
+        if (!first) doneStarting();
         if (!first) bus.renewWhere((stream) => dayOf(stream.split('|')[1] ?? '') === day);
       },
       async bookDay(tradingDay) {
@@ -444,7 +451,8 @@ export function createCore(options: CoreOptions): Core {
         // 畫的線的每日整理（啟動與每次換日）：清掉刪除超過 30 天的（docs/tasks/drawing.md 第 2 段第 5 點）。不等它：失敗下次換日再清。
         if (isPrimary) void drawings.purge().catch((error: unknown) => log?.error('drawings.purge-failed', error));
         // 告訴連著的裝置換日了：重新拿全市場快照（換日之後每一檔先是只有參考價的那一份）。
-        if (!first) announce();
+        // 別的市場開機時裝置可能已經連著：第一次也要。
+        if (!first || !isPrimary) announce();
       },
       announce,
       onState: (state) => { if (isPrimary) bus.broadcast('market.state', { state }); },
@@ -469,6 +477,8 @@ export function createCore(options: CoreOptions): Core {
     for (const v of venues) others.set(v, day);
   }
 
+  /** 這幾檔照市場分開。 */
+  const byMarket = (ids: readonly InstrumentId[]) => allDays.map((day) => ({ day, ids: ids.filter((id) => dayOf(id) === day) })).filter((x) => x.ids.length);
   /** 全部市場合起來的 K 棒與快照；只跑一個市場時就是那一份。 */
   const bars: BarReader = others.size === 0 ? primary.bars : {
     bars: (id) => dayOf(id).bars.bars(id),
@@ -483,8 +493,7 @@ export function createCore(options: CoreOptions): Core {
     all: () => allDays.flatMap((day) => day.snapshots.all()),
     // 有一個市場沒查完時，回報另一個市場有回來的那幾檔；沒回來的由呼叫的人當成沒查到。
     async query(ids) {
-      const own = allDays.map((day) => ({ day, ids: ids.filter((id) => dayOf(id) === day) })).filter((x) => x.ids.length);
-      const done = (await Promise.all(own.map((x) => x.day.snapshots.query(x.ids)))).filter((answer) => answer !== undefined);
+      const done = (await Promise.all(byMarket(ids).map((x) => x.day.snapshots.query(x.ids)))).filter((answer) => answer !== undefined);
       return done.length ? { fresh: new Map(done.flatMap((answer) => [...answer.fresh])), answered: new Set(done.flatMap((answer) => [...answer.answered])) } : undefined;
     },
     get version() { return version; },
@@ -541,6 +550,7 @@ export function createCore(options: CoreOptions): Core {
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
     backfill: (ids) => snapshots.query(ids),
+    backfillGroups: (ids) => byMarket(ids).map((x) => x.ids),
     timers,
     venue,
     ...(options.sleepGapMicros === undefined ? {} : { sleepGapMicros: options.sleepGapMicros }),
@@ -590,12 +600,12 @@ export function createCore(options: CoreOptions): Core {
   const tick = async () => {
     if (stopped || primary.tradingDay === undefined) return;
     const now = clock.now();
+    if (liveDirty && !primary.rolling) sendLive();
     if (anySwitchesAtOpen || !primary.rolling) tickClock(now);
     // 別的市場各走各的：主要市場在換日、在等清單時照樣走，它們卡住也不擋主要市場。
     const rest = allDays.slice(1).map((day) => day.tick(now).catch((error: unknown) => log?.error('core.market-tick-failed', error, { venue: day.venue })));
     if (primary.rolling) await primary.rolling;
     else {
-      if (liveDirty) sendLive();
       await primary.tick(now, sharedTick);
       // 行情停了卻沒斷線（docs/tasks/stale-feed.md）：收盤前試撮之後還沒恢復就放掉（不讓「重連中」掛一整晚）。
       const phase = primary.days.phase(now);
@@ -617,26 +627,23 @@ export function createCore(options: CoreOptions): Core {
       // 每一步之後看一次：啟動到一半就關機時（收到結束的訊號），stop() 做完之後不再往下（不再啟動轉接器、不裝計時器）。
       await primary.begin(calendar.tradingDayAt(venue, now), now);
       if (stopped) return;
-      for (const day of allDays.slice(1)) {
-        // 別的市場出錯不擋台股開機。
-        await day.begin(calendar.tradingDayAt(day.venue, now), now).catch((error: unknown) => log?.error('core.market-start-failed', error, { venue: day.venue }));
-        if (stopped) return;
-      }
-      starting = false;
-      startList = undefined;
+      // 別的市場不等：它們的清單、快取慢了或出錯，台股照樣開機（交易日當場就定好了，之後照換日途中處理）。
+      const failed = (day: MarketDay) => (error: unknown) => log?.error('core.market-start-failed', error, { venue: day.venue });
+      const begun = allDays.slice(1).map((day) => ({ day, done: day.begin(calendar.tradingDayAt(day.venue, now), now).catch(failed(day)) }));
+      void Promise.all(begun.map((x) => x.done)).then(doneStarting);
       await resume();
       if (stopped) return;
       await watchlist.load();
       if (stopped) return;
       await alerts.load();
       if (stopped) return;
-      for (const day of allDays) if (day.tradingDay !== undefined) alerts.onDay(day.tradingDay, (id) => dayOf(id) === day);
+      // 還在換日的，換好時自己會做。
+      for (const day of allDays) if (day.tradingDay !== undefined && !day.rolling) alerts.onDay(day.tradingDay, (id) => dayOf(id) === day);
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
       await primary.snapshots.refresh(now);
       if (stopped) return;
       adapter.start();
-      // 別的市場的不等：台股先開始收。
-      for (const day of allDays.slice(1)) day.snapshots.refresh(now).catch((error: unknown) => log?.error('core.market-start-failed', error, { venue: day.venue }));
+      for (const { day, done } of begun) void done.then(() => (stopped ? undefined : day.snapshots.refresh(clock.now()))).catch(failed(day));
       if (options.autoTick) {
         tickTimer = setInterval(() => { void tick().catch((error: unknown) => log?.error('core.tick-failed', error)); }, 50);
         tickTimer.unref?.();
@@ -644,6 +651,7 @@ export function createCore(options: CoreOptions): Core {
     },
 
     tick,
+    async rolled() { await Promise.allSettled(allDays.map((day) => day.rolling)); },
 
     setDemand(device, purpose, list) {
       if (purpose === 'viewing') viewing.set(device, new Set(list));
@@ -681,7 +689,7 @@ export function createCore(options: CoreOptions): Core {
       // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
       const waitAll = (what: keyof MarketDay['pending']) => allDays.map((day): [string, () => Promise<unknown> | undefined] => [what, day.pending[what]]);
       const waits: [string, () => Promise<unknown> | undefined][] = [
-        ...waitAll('rollover'), ...waitAll('references'), ...waitAll('snapshots'), ['alerts', () => alerts.idle()], ...waitAll('daily'), ['subscriptions', () => subscriptions.stop()],
+        ...waitAll('rollover'), ...waitAll('references'), ...waitAll('instruments'), ...waitAll('snapshots'), ['alerts', () => alerts.idle()], ...waitAll('daily'), ['subscriptions', () => subscriptions.stop()],
       ];
       for (const [what, start] of waits) {
         const promise = start();

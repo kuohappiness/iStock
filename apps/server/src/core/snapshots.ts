@@ -305,7 +305,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         }
         // 換日之後（tradingDay 換了）才查完的那一次，時段是前一天的，比新的一天收盤後的時段早：不算。
         if (!failed && day !== undefined && slot >= refreshSlots(options.venue, day, days).at(-1)!) {
-          await options.scheduler.markClosingFetched();
+          await options.scheduler.markClosingFetched(day);
           options.onClosing?.(day, returned);
         }
       }

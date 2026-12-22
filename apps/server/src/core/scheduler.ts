@@ -85,6 +85,8 @@ export interface QueryRequest<T> {
   intradayBackfill?: InstrumentId;
   /** 上面那一檔是哪個市場的（主要市場以外的；次數記在那個市場的那一格，跟著它自己換日）。 */
   market?: string | undefined;
+  /** 送出之前再看一次還要不要（排隊時換了日的不送、不記帳）；沒給就是要。 */
+  wanted?(): boolean;
   /** 回空的結果算不算「該有資料卻是空的」。 */
   expectData: boolean;
   isEmpty(value: T): boolean;
@@ -128,7 +130,8 @@ export interface SnapshotSlots {
   markSnapshotSlot(slot: Micros | undefined): Promise<void>;
   /** 收盤後那一份全市場快照整份拿到了（存在帳上；換日歸零）。 */
   readonly closingFetched: boolean;
-  markClosingFetched(): Promise<void>;
+  /** day 是那一份的交易日：存快照的期間已經換了日就不記（那是前一天的）。 */
+  markClosingFetched(day: TradingDay): Promise<void>;
 }
 
 /** 主要市場以外的市場：查詢走同一份排程，快照的時段與盤中補過幾次自己一格、照自己的交易日歸零。 */
@@ -255,6 +258,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
   /** 每日的帳夠不夠（一天的次數、流量）；不夠的直接回，不排隊。 */
   const dailyProblem = (request: QueryRequest<unknown>): QueryOutcome<unknown> | undefined => {
     if (halted) return { ok: false, reason: 'halted' };
+    if (request.wanted?.() === false) return { ok: false, reason: 'failed', code: 'unwanted' };
     if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
     if (request.intradayBackfill && (backfillsOf(request)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
     if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
@@ -436,7 +440,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },
-    markClosingFetched() { ledger.closingFetched = true; return keepLedger(); },
+    markClosingFetched(day) { if (day !== tradingDay) return Promise.resolve(); ledger.closingFetched = true; return keepLedger(); },
     market(id) {
       let view = views.get(id);
       if (!view) {
@@ -445,7 +449,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
           get lastSnapshotSlot() { return marketBook(id).snapshotSlot; },
           markSnapshotSlot(slot) { marketBook(id).snapshotSlot = slot; return keepLedger(); },
           get closingFetched() { return marketBook(id).closingFetched === true; },
-          markClosingFetched() { marketBook(id).closingFetched = true; return keepLedger(); },
+          markClosingFetched(day) { if (day !== marketBook(id).tradingDay) return Promise.resolve(); marketBook(id).closingFetched = true; return keepLedger(); },
           newTradingDay(day) {
             if (marketBook(id).tradingDay === day) return Promise.resolve();
             ledger.markets![id] = { tradingDay: day, backfills: {} };
