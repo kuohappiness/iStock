@@ -127,8 +127,8 @@ export interface Scheduler {
   status(): SchedulerStatus;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
-  /** 今天盤中的 K 線歷史用掉不到一半：可有可無的查詢才送。 */
-  readonly historySpare: boolean;
+  /** 這一檔盤中先補（可有可無的那一次）的次數夠不夠：今天盤中的 K 線歷史用掉不到一半，而且這一檔送完還剩至少一次給補完。 */
+  spareBackfill(instrument: InstrumentId): boolean;
   /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
   readonly lastSnapshotSlot: Micros | undefined;
   /** 記下這一個時段刷新過了（存進帳）。 */
@@ -403,7 +403,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       usedBytes: usage?.bytes, ledgerBytes: ledger.bytes, limitBytes: usage?.limitBytes, budgetBytes: budgetBytes(),
     }),
     get halted() { return halted !== undefined; },
-    get historySpare() { return ledger.history < limits.historyPerDay / 2; },
+    spareBackfill: (instrument) => ledger.history < limits.historyPerDay / 2 && (ledger.backfills[instrument] ?? 0) + 1 < limits.intradayBackfillPerInstrument,
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
     async markSnapshotSlot(slot) {
       ledger.snapshotSlot = slot;

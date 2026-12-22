@@ -61,6 +61,8 @@ const CLOCK_BEHIND = MICROS_PER_MINUTE;
 /** 💡 回補失敗、或來源的歷史 K 還沒更新到那裡時，隔多久再試（系統時鐘，微秒）；同一檔連續沒補齊就每次加倍，一檔補不回來時不會很快用完一天的次數。 */
 const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
 const BACKFILL_RETRY_MAX_MICROS = 16 * BACKFILL_RETRY_MICROS;
+/** 💡 接上之後這麼久還沒有新的成交（冷門股）：次數不多時也先補一次，不等到有成交。 */
+const QUIET_MICROS = 2 * MICROS_PER_MINUTE;
 /** 收盤後同一檔最多真的查幾次歷史 K（查到了卻還沒補齊、或查詢失敗都算一次）；之後留給 30 天的回補（backlog）。 */
 const AFTER_CLOSE_TRIES = 2;
 /** 一檔一天的 1 分 K 歷史，估計的流量（位元組）。 */
@@ -339,6 +341,14 @@ export function createCore(options: CoreOptions): Core {
   const subscribedAt = new Map<InstrumentId, Micros>();
   /** 換日前就丟掉過「明天的」成交的那幾檔（見 enterDay）。 */
   const missed = new Set<InstrumentId>();
+  /** 接上之後收到過新的資料了（看資料自己的時間：睡著前送到一半的不算；股票、指數、五檔都算）。 */
+  let flowing = false;
+  /** 來源重新連上、電腦醒來。之前查不到的多半是因為斷線：不用再等，資料來了就能再查。 */
+  const reconnected = (ts: Micros) => {
+    connectedSince = ts;
+    flowing = false;
+    retries.clear();
+  };
   const liveAt = (instrument: InstrumentId, ts: Micros) => !missed.has(instrument) && Math.max(connectedSince, subscribedAt.get(instrument) ?? Infinity) <= ts;
 
   /** 換日途中（還沒有參考價）收到的成交與五檔：快照與到價提醒換好再補。 */
@@ -406,6 +416,7 @@ export function createCore(options: CoreOptions): Core {
   };
 
   const accept = (data: MarketData) => {
+    if ((data.type === 'trade' || data.type === 'book') && data.ts >= connectedSince) flowing = true;
     switch (data.type) {
       case 'trade':
         // 判定行情停了之後的第一筆新資料：先恢復來源狀態（換世代、K 棒開始收、到價提醒知道接回了），再處理這一筆。
@@ -443,11 +454,7 @@ export function createCore(options: CoreOptions): Core {
   function setSource(data: SourceStatus) {
     const previous = sourceState;
     sourceState = data.state;
-    if (data.state === 'connected' && previous !== 'connected') {
-      connectedSince = data.ts;
-      // 接回來了：之前失敗的多半是因為斷線，不用再等。
-      retries.clear();
-    }
+    if (data.state === 'connected' && previous !== 'connected') reconnected(data.ts);
     // 進出「連著」：行情停了的偵測，基準重來（斷線那段本來就收不到）。
     if ((previous === 'connected') !== (data.state === 'connected')) stale.rebase();
     bus.publish(data);
@@ -877,22 +884,20 @@ export function createCore(options: CoreOptions): Core {
     return false;
   };
 
-  /**
-   * 重新接上（來源重連、睡醒）之後真的收到新的資料了：這時先補才問得到（睡醒時網路常常還沒通，問了只會白白用掉次數）。
-   * 看資料自己的時間：睡著前送到一半的不算。
-   */
-  const flowingAgain = () => sourceState === 'connected' && lastLiveTs !== undefined && lastLiveTs >= connectedSince;
-
   const backfill = (now: Micros) => {
     if (!scheduler || scheduler.halted || tradingDay === undefined) return;
     const afterClose = now >= lastSession(tradingDay).lateEnd + grace;
+    // 盤中：來源連著、而且真的收到新的資料了才查（兩段中間、收盤到 14:00 本來就沒有新的資料，連著就好）。斷著的時候、睡醒網路還沒通的
+    // 時候問不到，只會白白用掉次數。收盤後不看：判定行情停了又沒恢復的，收盤後不會再有資料讓它恢復，照樣要補。
+    if (!afterClose && (sourceState !== 'connected' || (!flowing && isContinuous(now)))) return;
     for (const range of bars.readyBackfills(now)) {
       if (mayBackfill(range.instrument, afterClose)) requestBackfill(range, { afterClose, early: false });
     }
-    // 先補的那一次可有可無（等交接分鐘結束一樣補得到）：一天的次數用掉一半之後就不先補，留給要補完的。
-    if (afterClose || !flowingAgain() || !scheduler.historySpare) return;
+    if (afterClose) return;
     for (const instrument of new Set([...viewing.values()].flatMap((set) => [...set]))) {
-      const range = mayBackfill(instrument, afterClose) ? bars.takeEarly(instrument) : undefined;
+      if (!mayBackfill(instrument, afterClose)) continue;
+      // 先補的那一次可有可無（等交接分鐘結束一樣補得到）：次數不多時留給要補完的，只有接上之後一直沒成交、等不到交接分鐘的才先補。
+      const range = bars.takeEarly(instrument, scheduler.spareBackfill(instrument) ? undefined : now - QUIET_MICROS);
       if (range) requestBackfill(range, { afterClose, early: true });
     }
   };
@@ -909,7 +914,10 @@ export function createCore(options: CoreOptions): Core {
     const { instrument } = range;
     const day = range.tradingDay;
     backfilling.add(instrument);
+    const since = connectedSince;
     const retryLater = () => {
+      // 查到一半斷線又接上了：這次失敗是斷線之前的，不擋接上之後的那一次。
+      if (since !== connectedSince) return;
       const times = retries.get(instrument)?.times ?? 0;
       retries.set(instrument, { at: systemNow() + Math.min(BACKFILL_RETRY_MICROS * 2 ** times, BACKFILL_RETRY_MAX_MICROS), times: times + 1 });
     };
@@ -1031,7 +1039,7 @@ export function createCore(options: CoreOptions): Core {
     // 睡著那段收不到資料：行情停了的偵測，基準作廢（判定停了之後也一樣，不然醒來會把睡著那段的成交量當成證據）。
     stale.rebase();
     if (sourceState !== 'connected') return;
-    connectedSince = now;
+    reconnected(now);
     log?.warn('core.clock-gap', { seconds: Math.round((wall - last.system) / 1_000_000) });
     for (const instrument of activeTrades()) {
       bars.liveStopped(instrument, last.now);

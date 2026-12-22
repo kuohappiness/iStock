@@ -188,6 +188,50 @@ test('GB-6 斷線的時候換到另一檔（以前收過、退訂了的）：連
   await h.stop();
 });
 
+test('GB-6 斷線之前就有還沒補的缺口（盤中才打開、馬上斷線）：斷著的時候不查，不浪費次數', async (t) => {
+  const { h, id } = await viewing(t, '09:30:10', { sim: { disconnect: { at: '09:30:50', seconds: 1200 } } });
+  const last = h.core.bars.bars(id).at(-1)?.close ?? 10_000;
+  h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: at('09:30:20'), price: last, size: 1000, side: 'unknown' });
+  assert.ok(h.core.bars.pending(id), '缺口在斷線之前就記下來了');
+  await h.advance(at('09:50:40'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 0, '還沒連回來不查');
+  await h.advance(at('09:52:30'), 1_000_000);
+  await answered(h);
+  await assertFilled(h, id, at('09:52:00'), '連回來之後');
+  await h.stop();
+});
+
+test('GB-6 醒來了、網路還沒通（來源還說連著）：之前就有的缺口也不查', async (t) => {
+  const { h, id } = await viewing(t, '09:30:10', { sim: { stall: { at: '09:30:50' } }, core: { sleepGapMicros: MINUTE } });
+  h.inject({ type: 'trade', v: 0, instrument: id, source: 'sim', ts: at('09:30:20'), price: 10_000, size: 1000, side: 'unknown' });
+  await h.advance(at('09:30:50'), 1_000_000);
+  h.clock.set(at('09:50:20'));
+  await h.advance(at('09:50:45'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 0);
+  h.sim.recover({ attempt: 1, evidence: 'missed' });
+  await h.advance(at('09:53:30'), 1_000_000);
+  await answered(h);
+  assert.deepEqual(await missing(h, id, at('09:30:00')), [], '資料來了就補');
+  await h.stop();
+});
+
+test('GB-5 只收著大盤指數：指數有新的資料就算接上了，照樣先補', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('08:30:00'), sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
+  const id = 'SIM:IX0001';
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await h.advance(at('10:20:29'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 0);
+  await h.advance(at('10:20:50'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 1, '不等那一分鐘結束');
+  assert.deepEqual(await missing(h, id, at('10:20:00')), []);
+  await h.stop();
+});
+
 test('GB-7 先補的那一次回空、或來源還沒更新到：不停掉當天的查詢、不當成補好，那一分鐘結束後照樣補齊', async (t) => {
   for (const first of ['empty', 'behind'] as const) {
     const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
@@ -277,6 +321,17 @@ test('GB-9 一直斷斷續續：同一檔盤中最多查 10 次，之後等收�
   await h.stop();
 });
 
+test('GB-9 斷了到收盤都沒接上（判定行情停了的，收盤後不會再有資料讓它恢復）：收盤後照樣補齊', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '13:00:20', seconds: 2 * 3600 } } });
+  await h.advance(at('13:59:50'), 5_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 0);
+  await h.advance(at('14:05:00'), 2_000_000);
+  assert.ok(await h.waitFor(async () => (await h.storage.openGaps()).length === 0));
+  await assertFilled(h, id, at('13:30:00'), '收盤後');
+  await h.stop();
+});
+
 test('GB-12 一直查不到：隔 1、2、4、8、16 分鐘再查，最多隔 16 分鐘；重新接上就馬上再查', async (t) => {
   const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '09:10:30', seconds: 600 } } });
   const adapter = h.core.adapter;
@@ -308,6 +363,27 @@ test('GB-12 一直查不到：隔 1、2、4、8、16 分鐘再查，最多隔 16
   await h.stop();
 });
 
+test('GB-12 查不到、還在等下一次的時候電腦睡著：醒來有新的資料就馬上查，不等完', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '09:10:30', seconds: 600 } }, core: { sleepGapMicros: MINUTE } });
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  let calls = 0;
+  let failing = true;
+  adapter.historyBars = async (request) => { calls++; return failing ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request); };
+  while (h.clock.now() < at('09:36:00')) {
+    await h.advance(h.clock.now() + MINUTE / 6, 2_000_000);
+    await answered(h, () => calls);
+  }
+  // 09:35:30 那一次之後要等 16 分鐘；睡 4 分鐘醒來
+  assert.equal(calls, 5);
+  failing = false;
+  h.clock.set(at('09:40:20'));
+  await h.advance(at('09:42:10'), 1_000_000);
+  await answered(h, () => calls);
+  await assertFilled(h, id, at('09:41:00'), '醒來兩分鐘內');
+  await h.stop();
+});
+
 test('GB-13 一天的次數用掉一半之後不先補，留給要補完的', async (t) => {
   const { h, id } = await viewing(t, '09:30:10', { core: { schedulerLimits: { historyPerDay: 4 } } });
   const outage = async (down: string, up: string, check: string) => {
@@ -323,6 +399,113 @@ test('GB-13 一天的次數用掉一半之後不先補，留給要補完的', as
   assert.equal(historyCalls(h), 3, '打開時 1 次、斷線 2 次');
   await outage('10:10:20', '10:20:20', '10:22:10');
   assert.equal(historyCalls(h), 4, '已經用掉 3 次：只補完，不先補');
+  await h.stop();
+});
+
+test('GB-13 兩檔同時接上、次數只差一次就用掉一半：只有一檔先補', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { disconnect: { at: '10:00:30', seconds: 1200 } }, core: { schedulerLimits: { historyPerDay: 2 } } });
+  const other = h.sim.market.instruments[5]!.id;
+  h.core.setDemand('d1', 'viewing', [id, other]);
+  await h.settle();
+  await h.advance(at('10:20:45'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 1);
+  await h.stop();
+});
+
+test('GB-13 這一檔今天只剩最後一次：不先補，留給補完', async (t) => {
+  const { h, id } = await viewing(t, '09:30:10', { core: { schedulerLimits: { intradayBackfillPerInstrument: 2 } } });
+  await h.advance(at('09:50:20'), 2_000_000);
+  source(h, 'reconnecting');
+  await h.advance(at('10:00:20'), 2_000_000);
+  source(h, 'connected');
+  await h.advance(at('10:02:10'), 1_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 2, '打開時 1 次、補完 1 次');
+  await assertFilled(h, id, at('10:01:00'), '連接上的那一分鐘也補齊');
+  await h.stop();
+});
+
+test('GB-14 次數不多、接上之後又一直沒有成交（冷門股）：兩分鐘後先補，不等到有成交', async (t) => {
+  // 來源停住：正在看的那一檔接上之後沒有成交，只有別檔的五檔
+  const { h, id } = await viewing(t, '09:30:10', { sim: { stall: { at: '10:00:30' } }, core: { schedulerLimits: { historyPerDay: 3 } } });
+  await h.advance(at('10:00:30'), 2_000_000);
+  source(h, 'reconnecting');
+  await h.advance(at('10:20:30'), 2_000_000);
+  await answered(h);
+  assert.equal(historyCalls(h), 1, '打開時的那一次');
+  // 今天的次數用掉一半以上
+  await h.core.scheduler.request({ kind: 'history.bar', key: 'test', estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) });
+  source(h, 'connected');
+  const books = async (until: string) => {
+    while (h.clock.now() < at(until)) {
+      await h.advance(h.clock.now() + 1_000_000);
+      h.inject({ type: 'book', v: 0, instrument: watched(h)[0]!, source: 'sim', ts: h.clock.now(), bids: [], asks: [] });
+      await h.settle();
+    }
+    await h.settle();
+    for (let i = 0; i < 200 && historyCalls(h) + 1 < h.core.scheduler.status().historyToday; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    await h.settle();
+  };
+  await books('10:21:55');
+  assert.equal(historyCalls(h), 1, '還沒到兩分鐘');
+  await books('10:22:05');
+  assert.equal(historyCalls(h), 2);
+  assert.deepEqual(await missing(h, id, at('10:20:00')), []);
+  await books('10:30:00');
+  assert.equal(historyCalls(h), 2, '只先補一次，之後等有成交');
+  await h.stop();
+});
+
+test('GB-15 先補回來的中間還缺一根、還沒有新成交時伺服器重開：重開之後照樣補齊', async (t) => {
+  const dir = tempDir(t);
+  const { h, id } = await viewing(t, '08:30:00', { dir, sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  adapter.historyBars = async (request) => {
+    const result = await real(request);
+    const hole = result.ok ? result.value.find((b) => b.start > at('10:02:00'))?.start : undefined;
+    return result.ok ? { ok: true, value: result.value.filter((b) => b.start !== hole) } : result;
+  };
+  await h.advance(at('10:20:29'), 1_000_000);
+  while (historyCalls(h) === 0) {
+    await h.advance(h.clock.now() + 500_000);
+    await answered(h);
+    assert.ok(h.clock.now() < at('10:20:59'));
+  }
+  assert.equal(h.core.bars.pending(id), undefined, '正在看的那一檔還沒有新的成交');
+  assert.equal((await missing(h, id, at('10:20:00'))).length, 1);
+  await h.stop();
+  const again = await viewing(t, '10:21:10', { dir });
+  await again.h.advance(at('10:23:30'), 1_000_000);
+  // 帳跟著資料庫留著：重開前查過的那一次也算在裡面
+  await answered(again.h, () => historyCalls(again.h) + 1);
+  const stored = await again.h.storage.readBars({ instrument: id, interval: '1m', from: at('09:00:00'), to: at('10:23:00') });
+  assert.deepEqual(ohlcv(stored.bars), ohlcv(await truth(again.h, id, at('10:23:00'))));
+  assert.deepEqual(await openGapsOf(again.h, id), []);
+  await again.h.stop();
+});
+
+test('GB-12 查到一半斷線又接上，斷線之前送的那一次才回失敗：不用再等一分鐘', async (t) => {
+  const { h, id } = await viewing(t, '09:30:10');
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  let fail: (() => void) | undefined;
+  let calls = 0;
+  adapter.historyBars = (request) => (++calls > 1 ? real(request)
+    : new Promise((resolve) => { fail = () => resolve({ ok: false, error: { code: 'disconnected', message: 'test' } }); }));
+  await h.advance(at('09:31:10'), 1_000_000);
+  while (!fail) await new Promise((resolve) => setTimeout(resolve, 2));
+  source(h, 'reconnecting');
+  await h.advance(at('09:31:30'), 1_000_000);
+  source(h, 'connected');
+  await h.advance(at('09:31:35'), 1_000_000);
+  assert.equal(calls, 1);
+  fail();
+  await h.advance(at('09:31:40'), 1_000_000);
+  await answered(h, () => calls);
+  assert.equal(calls, 2, '馬上再查');
+  assert.deepEqual(await missing(h, id, at('09:31:00')), []);
   await h.stop();
 });
 
@@ -365,6 +548,18 @@ test('先補的範圍（takeEarly）：斷掉之後重新開始才有、只給�
   b.liveStopped(ID, at('09:00:20'));
   b.liveStarted(ID, at('09:00:40'));
   assert.equal(range(b), undefined);
+  // 次數不多時：等夠久、還沒有新成交的才給
+  const quiet = make();
+  quiet.liveStarted(ID, at('08:50:00'));
+  quiet.trade(trade('09:00:10'));
+  quiet.liveStopped(ID, at('10:00:30'));
+  quiet.liveStarted(ID, at('10:20:30'));
+  assert.equal(quiet.takeEarly(ID, at('10:19:59')), undefined);
+  assert.deepEqual(quiet.takeEarly(ID, at('10:20:00'))?.to, at('10:19:00'));
+  quiet.liveStopped(ID, at('10:40:30'));
+  quiet.liveStarted(ID, at('10:45:30'));
+  quiet.trade(trade('10:46:50'));
+  assert.equal(quiet.takeEarly(ID, at('10:46:00')), undefined, '已經有新成交：那一分鐘結束就會補完');
   // 伺服器重開：從資料庫的水位算
   const c = make();
   c.resumeAfter(ID, at('10:00:00'));

@@ -351,13 +351,18 @@ test('3-4 重新開始收之後才送到的舊成交（睡著前送到一半、�
   s.liveStopped(ID, t('10:00:30'));
   s.liveStarted(ID, t('10:20:20'));
   s.trade(trade('10:00:29', 10050, 500));
-  // 09:59 那一分鐘的也晚到：缺口從那裡算，那一根標成不完整
+  // 09:59 那一分鐘的也晚到：缺口從那裡算；只有這一筆，不合成一根
   s.trade(trade('09:59:50', 9990, 200));
   assert.deepEqual(gaps, [], '還在等開始收之後的第一筆');
   s.trade(trade('10:20:25', 10100, 300));
   assert.deepEqual(gaps, [{ from: t('09:59:00'), to: t('10:20:00') }]);
   const incomplete = s.bars(ID).filter((b) => b.incomplete).map((b) => b.start);
-  assert.deepEqual(incomplete, [t('09:59:00'), t('10:00:00'), t('10:20:00')]);
+  assert.deepEqual(incomplete, [t('10:00:00'), t('10:20:00')]);
+  assert.equal(s.bars(ID).some((b) => b.start === t('09:59:00')), false);
+  // 接上之後，停之前就收齊的那一分鐘又晚到一筆：算進那一根就好，不用另外去查
+  s.trade(trade('09:58:50', 10000, 100));
+  assert.equal(gaps.length, 1);
+  assert.equal(s.bars(ID)[0]!.volume, 1100);
   // 收盤前都沒有新的成交：收盤時從那裡記到最後一根
   const b = synthWithGaps();
   b.s.liveStarted(ID, t('08:55:00'));
@@ -367,6 +372,38 @@ test('3-4 重新開始收之後才送到的舊成交（睡著前送到一半、�
   b.s.trade(trade('10:00:29', 10050, 500));
   b.s.tick(t('14:00:02'));
   assert.deepEqual(b.gaps, [{ from: t('10:00:00'), to: t('13:29:00') }]);
+});
+
+test('3-4 伺服器重開之後，重開之前那幾分鐘的舊成交才到（在新的成交之前或之後）：不合成，不蓋掉已經寫好的那一根；當成缺口等歷史 K', () => {
+  for (const order of ['先到', '後到'] as const) {
+    const { s, gaps, resolved, published } = synthWithGaps();
+    s.resumeAfter(ID, t('10:00:00'));
+    s.liveStarted(ID, t('10:20:30'));
+    if (order === '先到') s.trade(trade('09:59:50', 9990, 1));
+    s.trade(trade('10:20:40', 10000, 1000));
+    if (order === '後到') {
+      s.trade(trade('09:59:50', 9990, 1));
+      // 缺口裡面的那幾分鐘：本來就會補，不另外記
+      s.trade(trade('10:05:00', 9990, 1));
+      s.trade(trade('09:59:55', 9990, 1));
+    }
+    s.tick(t('10:21:02'));
+    assert.deepEqual(published.map((p) => p.bar.start).filter((x) => x !== t('10:20:00')), [], `${order}：只有接上的那一根`);
+    assert.deepEqual(gaps, order === '先到' ? [{ from: t('09:59:00'), to: t('10:20:00') }]
+      : [{ from: t('10:01:00'), to: t('10:20:00') }, { from: t('09:59:00'), to: t('09:59:00') }]);
+    const range = s.readyBackfills(t('10:21:02'))[0]!;
+    assert.deepEqual([range.from, range.to], [t('09:59:00'), t('10:20:00')]);
+    // 舊的那一筆到之前就送出去的查詢：只補到後面那一段，前面多出來的還留著
+    s.applyHistory({ ...range, from: t('10:01:00') }, [historyBar('09:59:00', 9990, 10), historyBar('10:20:00', 10000, 1000)]);
+    assert.deepEqual([s.pending(ID)?.from, resolved], [t('09:59:00'), []]);
+    s.applyHistory(range, [historyBar('09:59:00', 9990, 10), historyBar('10:20:00', 10000, 1000)]);
+    assert.deepEqual(resolved, [{ from: t('09:59:00'), to: t('10:20:00') }]);
+    assert.equal(s.pending(ID), undefined);
+    // 補好之後又到一筆：歷史 K 已經有那一分鐘，不再記
+    s.trade(trade('09:59:58', 9990, 1));
+    assert.equal(s.pending(ID), undefined);
+    assert.equal(s.bars(ID).find((b) => b.start === t('09:59:00'))?.volume, 10);
+  }
 });
 
 test('3-4 「訂到了」回來之前、停掉之後才收到的成交不合成：訂到之後照常交接，停掉之後的那一段記成缺口', () => {
@@ -427,13 +464,18 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
 
     const { s, gaps } = synthWithGaps();
     if (lastStart !== undefined && lastStart >= open) s.resumeAfter(ID, lastStart);
-    // 三分之一：停的前幾秒那幾筆還在路上，重新開始收之後才送到（電腦睡著、來源重播）。
+    // 三分之一：停的前幾秒（或重開之前）那幾筆還在路上，重新開始收之後才送到（電腦睡著、來源重播）；有時已經收了幾分鐘新的才到。
     const inFlight: Trade[] = [];
     const delayed = r(3) === 0 ? (1 + r(90)) * SEC : 0;
+    const lateBy = r(2) === 0 ? 0 : r(5 * 60) * SEC;
+    let arrives = Infinity;
+    if (delayed && restart !== undefined) inFlight.push(...truth.filter((x) => x.ts < restart && x.ts >= restart - delayed));
     // 成交任何時候都可能送進來：「訂到了」的回應回來之前來源就在推、停了之後還在推的也有（只有重開之前的伺服器沒在跑、收不到）。
     let next = 0;
+    const deliverLate = () => { arrives = Infinity; for (const x of inFlight.splice(0)) s.trade(x); };
     const deliverUntil = (until: number) => {
       for (; next < truth.length && truth[next]!.ts < until; next++) {
+        if (truth[next]!.ts >= arrives) deliverLate();
         if (restart === undefined || truth[next]!.ts >= restart) s.trade(truth[next]!);
       }
     };
@@ -443,13 +485,16 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
         for (; next < truth.length && truth[next]!.ts < e.at; next++) if (restart === undefined || truth[next]!.ts >= restart) inFlight.push(truth[next]!);
       }
       deliverUntil(e.at);
+      if (arrives !== Infinity) deliverLate();
       s.tick(e.at);
       if (e.kind === 'start') {
         s.liveStarted(ID, e.at);
-        for (const x of inFlight.splice(0)) s.trade(x);
+        if (inFlight.length) arrives = e.at + lateBy;
+        if (!lateBy) deliverLate();
       } else s.liveStopped(ID, e.at);
     }
     deliverUntil(t('14:10:00'));
+    deliverLate();
     s.tick(t('14:10:00'));
     // 沒開始收過、重開前也沒寫過今天的：這一檔核心不管，推來的成交也不合成。
     if (events.length === 0 && (lastStart === undefined || lastStart < open)) {
@@ -461,8 +506,11 @@ test('3-4 開始收、停、再開始、重開的任意順序：收盤時每一�
     const volume = new Map<number, number>();
     for (const x of truth) volume.set(minuteBarStart(x, 'SIM')!, (volume.get(minuteBarStart(x, 'SIM')!) ?? 0) + x.size);
     for (const [minute, v] of volume) {
-      if (lastStart !== undefined && minute <= lastStart) continue;
       const bar = byStart.get(minute);
+      if (lastStart !== undefined && minute <= lastStart) {
+        assert.equal(bar, undefined, `重開前寫好的那一根會被蓋掉：${JSON.stringify({ k, restart, lastStart, events })}`);
+        continue;
+      }
       if (bar && !bar.incomplete && bar.volume === v) continue;
       const covered = gaps.some((g) => g.from <= minute && minute <= g.to);
       const story = JSON.stringify({ k, restart, lastStart, events, gaps });

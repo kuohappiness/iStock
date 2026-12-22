@@ -188,18 +188,19 @@ test('3-8 盤中同一檔的回補超過一天的次數就擋下（這裡設成 
   assert.equal(s.results.length, 1);
 });
 
-test('盤中的 K 線歷史用掉一半之後，不再說有多的（可有可無的查詢就不送）', async () => {
-  const s = setup({}, { historyPerDay: 6 });
+test('盤中先補（可有可無的那一次）：一天的次數用掉一半、或這一檔只剩最後一次就不送，留給要補完的', async () => {
+  const s = setup({}, { historyPerDay: 6, intradayBackfillPerInstrument: 2 });
   await s.scheduler.start();
-  const ids = s.adapter.market.instruments.map((i) => i.id);
-  const spare = [s.scheduler.historySpare];
-  for (const id of ids.slice(0, 3)) {
-    const sent = s.history(id);
+  const [a, b, c] = s.adapter.market.instruments.map((i) => i.id) as [string, string, string];
+  const spare = [];
+  for (const id of [a, b, c]) {
+    spare.push([a, b, c].map((x) => s.scheduler.spareBackfill(x)));
+    const sent = s.history(id, { intradayBackfill: id });
     await s.run(2);
     assert.equal((await sent).ok, true);
-    spare.push(s.scheduler.historySpare);
   }
-  assert.deepEqual(spare, [true, true, true, false], '用掉 0、1、2、3 次');
+  assert.deepEqual(spare, [[true, true, true], [false, true, true], [false, false, true]], '補過一次的那一檔只剩一次');
+  assert.equal(s.scheduler.spareBackfill(s.adapter.market.instruments[3]!.id), false, '一天 6 次用掉 3 次：都不送');
   s.scheduler.stop();
 });
 
