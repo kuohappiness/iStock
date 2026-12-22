@@ -467,6 +467,30 @@ test('GB-14 次數不多、接上之後又一直沒有成交（冷門股）：�
   await h.stop();
 });
 
+test('GB-14 接上之後一直沒有成交的冷門股，先補的那一次查詢失敗：隔一分鐘再查，不等到有成交；補到了就不再查', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: { stall: { at: '10:00:30' } } });
+  await walk(h, at('10:00:30'));
+  source(h, 'reconnecting');
+  await h.advance(at('10:20:30'), 2_000_000);
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  const calls: number[] = [];
+  adapter.historyBars = async (request) => {
+    calls.push(h.clock.now());
+    return calls.length <= 2 ? { ok: false, error: { code: 'disconnected', message: 'test' } } : real(request);
+  };
+  const before = h.core.scheduler.status().historyToday;
+  source(h, 'connected');
+  while (h.clock.now() < at('10:35:00')) {
+    await h.advance(h.clock.now() + 1_000_000);
+    h.inject({ type: 'book', v: 0, instrument: watched(h)[0]!, source: 'sim', ts: h.clock.now(), bids: [], asks: [] });
+    await answered(h, () => before + calls.length);
+  }
+  assert.deepEqual(calls.map((ts) => Math.round((ts - calls[0]!) / MINUTE)), [0, 1, 3], '隔 1、2 分鐘再查，補到了就停');
+  assert.deepEqual(await missing(h, id, at('10:20:00')), []);
+  await h.stop();
+});
+
 test('GB-15 先補回來的中間還缺一根、還沒有新成交時伺服器重開：重開之後照樣補齊', async (t) => {
   const dir = tempDir(t);
   const { h, id } = await viewing(t, '08:30:00', { dir, sim: { disconnect: { at: '10:00:30', seconds: 1200 } } });
@@ -573,4 +597,56 @@ test('先補的範圍（takeEarly）：斷掉之後重新開始才有、只給�
   c.resumeAfter(ID, at('10:00:00'));
   c.liveStarted(ID, at('10:20:30'));
   assert.deepEqual(range(c), [at('10:01:00'), at('10:19:00')]);
+});
+
+test('先補回來的不管是空的、還是整段都有，都不把之前還沒補好的缺口當成補好（伺服器重開帶回來的）', () => {
+  const ID = 'SIM:T1';
+  const resolved: [number, number][] = [];
+  const s = createBarSynthesizer({ priceDecimals: () => 2, graceMicros: 2_000_000, events: { onBar() {}, onLiveBar() {}, onGap() {}, onGapResolved(gap) { resolved.push([gap.from, gap.to]); } } });
+  const bar = (start: number): Bar => ({ type: 'bar', v: 0, instrument: ID, source: 'test', ts: start, interval: '1m', start, tradingDay: DAY, open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000, final: true });
+  const minutes = (from: string, to: string) => Array.from({ length: (at(to) - at(from)) / MINUTE + 1 }, (_, i) => bar(at(from) + i * MINUTE));
+  const old = { instrument: ID, tradingDay: DAY, from: at('09:10:00'), to: at('09:20:00') };
+  s.reset(DAY);
+  s.resumeAfter(ID, at('10:00:00'));
+  s.addPending(old);
+  s.liveStarted(ID, at('10:20:30'));
+  const early = s.takeEarly(ID)!;
+  assert.deepEqual([early.from, early.to], [at('09:10:00'), at('10:19:00')]);
+  assert.equal(s.applyHistory(early, []), 0);
+  assert.equal(s.applyHistory(early, minutes('09:10:00', '10:19:00')), 70);
+  assert.deepEqual([resolved, s.pending(ID)], [[], old]);
+  // 補完的那一次才算
+  const [ready] = s.readyBackfills(at('10:20:40'));
+  assert.equal(s.applyHistory(ready!, minutes('09:10:00', '09:20:00')), 11);
+  assert.deepEqual([resolved, s.pending(ID)], [[[old.from, old.to]], undefined]);
+});
+
+test('先補的那一次沒查成（earlyFailed）：還可以再拿一次；已經又停了、或已經補完的就沒有', () => {
+  const ID = 'SIM:T1';
+  const s = createBarSynthesizer({ priceDecimals: () => 2, graceMicros: 2_000_000, events: { onBar() {}, onLiveBar() {}, onGap() {}, onGapResolved() {} } });
+  const range = () => { const r = s.takeEarly(ID); return r && [r.from, r.to]; };
+  s.reset(DAY);
+  s.earlyFailed(ID);
+  assert.equal(range(), undefined, '沒收過的');
+  s.liveStarted(ID, at('08:50:00'));
+  s.trade({ type: 'trade', v: 0, instrument: ID, source: 'test', ts: at('09:00:10'), price: 10000, size: 1000, side: 'unknown' });
+  s.liveStopped(ID, at('10:00:30'));
+  s.liveStarted(ID, at('10:20:30'));
+  assert.deepEqual(range(), [at('09:00:00'), at('10:19:00')]);
+  s.earlyFailed(ID);
+  assert.deepEqual(range(), [at('09:00:00'), at('10:19:00')]);
+  // 查到一半這一檔又停了：等重新開始收再說
+  s.addPending({ instrument: ID, tradingDay: DAY, from: at('09:10:00'), to: at('09:12:00') });
+  s.liveStopped(ID, at('10:21:30'));
+  s.earlyFailed(ID);
+  assert.equal(range(), undefined);
+  // 沒查成之後等到了新的成交、補完了：不用再先補
+  s.liveStarted(ID, at('10:30:30'));
+  assert.deepEqual(range(), [at('09:00:00'), at('10:29:00')]);
+  s.earlyFailed(ID);
+  s.trade({ type: 'trade', v: 0, instrument: ID, source: 'test', ts: at('10:30:40'), price: 10000, size: 1000, side: 'unknown' });
+  const [ready] = s.readyBackfills(at('10:31:05'));
+  s.applyHistory(ready!, [at('09:00:00'), at('10:30:00')].map((start): Bar => ({ type: 'bar', v: 0, instrument: ID, source: 'test', ts: start, interval: '1m', start, tradingDay: DAY, open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000, final: true })));
+  assert.equal(s.pending(ID), undefined);
+  assert.equal(range(), undefined);
 });
