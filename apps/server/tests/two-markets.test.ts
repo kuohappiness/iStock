@@ -990,3 +990,23 @@ test('改用快照、恢復即時的通知：同一個夜盤交易日同一個�
   assert.equal(h.core.mode(NIGHT), 'realtime');
   assert.deepEqual(tags, ['alert-mode:2026-12-02', 'alert-mode:2026-12-02']);
 });
+
+test('台股換日卡住：訂不到的重試、「改用快照」的計時照樣走，夜盤市場不受影響', async (t) => {
+  const h = await startTwo(t, '2026-12-02T07:58:00', { viewing: [], setup(s) { s.refused = [NIGHT]; } });
+  await h.alert({ op: 'create', alertId: 'n', instrument: NIGHT, condition: 'price.gte', value: 10_900, daily: false });
+  await h.walk('2026-12-02T07:59:30');
+  const release = h.holdList();
+  const ticks: Promise<void>[] = [];
+  const go = async (text: string) => { h.set(text); h.fire(); ticks.push(h.core.tick()); await new Promise((r) => setTimeout(r, 10)); };
+  await go('2026-12-02T08:00:00');
+  await h.until(() => h.asked.lists.at(-1) === '12-02T08:00');
+  for (let m = 10; m < 45; m += 5) await go(`2026-12-02T08:${m}:00`);
+  for (const at of ['45:05', '45:30', '46:00', '46:10', '46:30', '47:00']) await go(`2026-12-02T08:${at}`);
+  assert.deepEqual(h.core.alerts.snapshotMode(), [NIGHT]);
+  h.source.refused = [];
+  for (let m = 48; m < 60; m++) await go(`2026-12-02T08:${m}:00`);
+  assert.deepEqual([h.core.mode(NIGHT), h.core.alerts.snapshotMode()], ['realtime', []]);
+  release();
+  await Promise.all(ticks);
+  assert.deepEqual(h.days(), ['2026-12-02', '2026-12-02']);
+});

@@ -615,8 +615,11 @@ export function createCore(options: CoreOptions): Core {
     // 別的市場各走各的：主要市場在換日、在等清單時照樣走，它們卡住也不擋主要市場。
     // 還在換日的不等（每 50 毫秒一次，等的會越積越多），換好了再走。
     const rest = allDays.slice(1).filter((day) => !day.rolling).map((day) => day.tick(now).catch((error: unknown) => log?.error('core.market-tick-failed', error, { venue: day.venue })));
-    if (primary.rolling) await primary.rolling;
-    else {
+    if (primary.rolling) {
+      // 主要市場換日途中：共用的那幾件別的市場還要用（訂不到的重試、到價提醒），照做；只跑一個市場時等換完再做。
+      if (others.size) sharedTick();
+      await primary.rolling;
+    } else {
       await primary.tick(now, sharedTick);
       // 行情停了卻沒斷線（docs/tasks/stale-feed.md）：收盤前試撮之後還沒恢復就放掉（不讓「重連中」掛一整晚）。
       const phase = primary.days.phase(now);
