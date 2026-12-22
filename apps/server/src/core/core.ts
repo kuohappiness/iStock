@@ -673,6 +673,7 @@ export function createCore(options: CoreOptions): Core {
       if (stopped) return;
       await alerts.load();
       if (stopped) return;
+      for (const day of allDays) day.adoptAlerts();
       // 還在換日的，換好時自己會做。
       for (const day of allDays) if (day.tradingDay !== undefined && !day.rolling) alerts.onDay(day.tradingDay, (id) => dayOf(id) === day);
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。

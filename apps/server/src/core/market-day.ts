@@ -337,8 +337,8 @@ export function createMarketDay(deps: MarketDayDeps) {
    * 當天的商品資料與參考價：market.sqlite 裡有這一天的就用（重開不再查一次；查詢停掉的那天重開也有參考價，
    * 自選股的列照樣用即時的成交更新），沒有才向來源查，查到了存起來。查回來的是全部市場的，只拿自己的。
    */
-  const loadInstruments = async (day: TradingDay, retry = false, saved = true) => {
-    let value = !saved ? undefined : await storage.loadInstruments(day, deps.cacheId).catch((error: unknown) => { log?.error('core.instruments-cache-failed', error); return undefined; });
+  const loadInstruments = async (day: TradingDay, retry = false) => {
+    let value = await storage.loadInstruments(day, deps.cacheId).catch((error: unknown) => { log?.error('core.instruments-cache-failed', error); return undefined; });
     if (gone(day)) return;
     // 舊版存的那一份不分市場：只拿自己的，沒有自己的就當成沒存過。
     if (value) value = { instruments: value.instruments.filter((i) => deps.owns(i.instrument)), days: value.days.filter((d) => deps.owns(d.instrument)) };
@@ -556,7 +556,13 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
   const loadDay = async (day: TradingDay, { first, previous, saved: useSaved }: Loading) => {
     await deps.bookDay(day);
-    await loadInstruments(day, !useSaved, useSaved);
+    // 臨時休市改了這一天從哪裡開始：存著的是前一晚的，先清掉。這一次查不到時，之後的重查與重開才不會又拿來用。
+    if (!useSaved) {
+      await Promise.all([storage.saveInstruments(day, { instruments: [], days: [] }, deps.cacheId), storage.saveSnapshots(day, [], deps.cacheId)])
+        .catch((error: unknown) => log?.error('core.instruments-cache-failed', error));
+      if (gone(day)) return;
+    }
+    await loadInstruments(day, !useSaved);
     if (gone(day)) return;
     noteReferences(day);
     // 開機那一次來源剛登入，重新登入也拿不到更新的。
@@ -567,7 +573,7 @@ export function createMarketDay(deps: MarketDayDeps) {
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
     // 同一個時段裡重開：先用存起來的那一份（這個時段不再查）。
-    const saved = !useSaved ? [] : await storage.loadSnapshots(day, deps.cacheId).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; });
+    const saved = await storage.loadSnapshots(day, deps.cacheId).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; });
     if (gone(day)) return;
     snapshots.restore(saved.filter((s) => deps.owns(s.instrument)));
     if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
@@ -598,7 +604,13 @@ export function createMarketDay(deps: MarketDayDeps) {
     const target = calendar.tradingDayAt(venue, now);
     if (belongs !== tradingDay) {
       if (belongs === target) reassign(target, now);
-      else startRollover(target, now, false).catch((error: unknown) => log?.error('core.rollover-failed', error));
+      else {
+        // 手上那一段收到的時候響過的提醒，跟著那一段走：同一個交易日不再響一次，新的一天照常會響。
+        // 隔天白天才取消的，那天早上響過的分不出來，也當成前一天的：寧可多響一次。
+        if (belongs !== undefined) deps.alerts.reassignDay(tradingDay, belongs, deps.owns);
+        else deps.alerts.reassignDay(day, target, deps.owns);
+        startRollover(target, now, false).catch((error: unknown) => log?.error('core.rollover-failed', error));
+      }
     }
     log?.warn('core.day-changed', { market: deps.cacheId, day, open: market.isOpen(day), tradingDay });
     reassigning = reassigning.then(() => storeReassigned(day)).catch((error: unknown) => log?.error('core.reassign-failed', error));
@@ -654,15 +666,24 @@ export function createMarketDay(deps: MarketDayDeps) {
     deps.announce();
   };
 
+  /** 這一天的夜盤開了之後、這一天之前的那幾天：週末與休市日。 */
+  const closedBefore = (day: TradingDay): TradingDay[] => {
+    const out: TradingDay[] = [];
+    for (let d = addDays(market.sessions(day)[0]!.opensOn, 1); d < day; d = addDays(d, 1)) out.push(d);
+    return out;
+  };
   /**
    * 重開時（讀水位與缺口之前）：這一天的時段裡存成別天的 1 分 K 改過來。標了臨時休市、還沒改完就被強制結束，或更新程式帶來的休市日表
-   * 多了一天（颱風那天補進表裡）時會有。
+   * 多了一天（就是現在這一晚）時會有。只看現在這個交易日：已經過去的不改（backlog〈技術債〉）。
    */
   const adopt = async () => {
     if (!nights || tradingDay === undefined) return;
-    const closed: Micros[] = [];
-    for (let day = addDays(market.sessions(tradingDay)[0]!.opensOn, 1); day < tradingDay; day = addDays(day, 1)) closed.push(dailyStart(day));
-    await storage.reassignDays(await minuteStreams(), spansOf([tradingDay]), closed);
+    await storage.reassignDays(await minuteStreams(), spansOf([tradingDay]), closedBefore(tradingDay).map(dailyStart));
+  };
+  /** 同上，到價提醒讀進來之後：這一晚響過、記成休市那天的，算今天的。 */
+  const adoptAlerts = () => {
+    if (!nights || tradingDay === undefined) return;
+    for (const day of closedBefore(tradingDay)) deps.alerts.reassignDay(day, tradingDay, deps.owns);
   };
 
   /** 重開：水位與還沒補好的缺口帶回來（不是自己這一天的不理）。 */
@@ -894,7 +915,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
 
   return {
-    venue, days: market, instruments, bars, snapshots, dropped, adopt, resume, dayChanged, tick, phaseAt, switchesAtOpen, enterDay, applyLive: snapshotOf,
+    venue, days: market, instruments, bars, snapshots, dropped, adopt, adoptAlerts, resume, dayChanged, tick, phaseAt, switchesAtOpen, enterDay, applyLive: snapshotOf,
     /** 啟動時的第一次換日。主要市場的由啟動等它做完；別的市場的不等，當成換日途中。 */
     begin: primary ? rollover : startRollover,
     get tradingDay() { return tradingDay; },

@@ -403,7 +403,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     resumeAfter(instrument, lastStart) {
       if (day === undefined) return;
       const st = state(instrument);
-      st.resumeFrom = lastStart + MICROS_PER_MINUTE;
+      // 停在前一段的最後一根（例如夜盤收了、早上重開）：那一段已經收完了，不從那裡算缺口。最後一段照舊：延後收盤的那一筆可能還沒收到。
+      const done = st.sessions.find((s) => s !== lastSession(st) && s.end - MICROS_PER_MINUTE === lastStart);
+      st.resumeFrom = done ? done.lateEnd : lastStart + MICROS_PER_MINUTE;
     },
 
     readyBackfills(now) {

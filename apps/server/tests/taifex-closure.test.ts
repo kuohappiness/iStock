@@ -512,3 +512,118 @@ test('日 K 寫不進資料庫：下一個 tick 再試；連續試 3 次就不�
     await h.core.stop();
   }
 });
+
+/** 12-02 晚上（以為是 12-03 的夜盤）響過一次「10,200 以上」。 */
+async function rungOnTheNight(t: TestContext) {
+  const h = await start(t, '2026-12-02T14:59:00');
+  await h.walk('2026-12-02T15:00:01');
+  h.send(trade(TX, '2026-12-02T15:00:00', 10_000));
+  await h.alert({ op: 'create', alertId: 'hit', instrument: TX, condition: 'price.gte', value: 10_200, daily: true });
+  h.send(trade(TX, '2026-12-02T15:00:01', 10_300));
+  assert.equal(await rings(h), 1);
+  return h;
+}
+async function rings(h: Harness) { await h.core.alerts.idle(); return (await h.core.alerts.events()).length; }
+/** 台股那一檔也響一次。 */
+async function ringTaiwan(h: Harness, at: string) {
+  h.send(trade(TW, at, 10_000));
+  await h.alert({ op: 'create', alertId: 'tw', instrument: TW, condition: 'price.gte', value: 10_200, daily: true });
+  h.send(trade(TW, at, 10_300));
+  await h.core.alerts.idle();
+}
+const taiwanRang = (h: Harness) => h.core.alerts.list().find((a) => a.id === 'tw')!.lastTriggeredDay;
+/** 離開再穿過 10,200 一次。 */
+const cross = (h: Harness, at: string) => h.send(trade(TX, at, 10_100), trade(TX, at, 10_350));
+
+test('提醒跟著收到的那一段走：下午三點之後才取消，新的一天照常會響', async (t) => {
+  const h = await rungOnTheNight(t);
+  mark(h, '2026-12-03');
+  await h.walk('2026-12-03T15:10:00');
+  unmark(h, '2026-12-03');
+  await settled(h);
+  assert.equal(txDay(h), '2026-12-04');
+  cross(h, '2026-12-03T15:10:10');
+  assert.equal(await rings(h), 2, '12-03 晚上開始是真的 12-04');
+  cross(h, '2026-12-03T15:10:20');
+  assert.equal(await rings(h), 2);
+});
+
+test('提醒跟著收到的那一段走：休市那天下午三點之後才標，同一個交易日不再響一次', async (t) => {
+  const h = await rungOnTheNight(t);
+  await h.walk('2026-12-03T10:00:00');
+  await ringTaiwan(h, '2026-12-03T10:00:00');
+  await h.walk('2026-12-03T15:30:00');
+  mark(h, '2026-12-03');
+  await settled(h);
+  assert.equal(taiwanRang(h), '2026-12-03', '台股的提醒不跟著改');
+  await h.walk('2026-12-04T08:45:01');
+  cross(h, '2026-12-04T08:45:00');
+  assert.equal(await rings(h), 2, '台指期那一晚的一次、台股的一次');
+});
+
+test('隔天白天才取消：只動期貨的提醒', async (t) => {
+  const h = await rungOnTheNight(t);
+  mark(h, '2026-12-03');
+  await h.walk('2026-12-04T10:00:00');
+  await ringTaiwan(h, '2026-12-04T10:00:00');
+  unmark(h, '2026-12-03');
+  await settled(h);
+  assert.deepEqual([txDay(h), taiwanRang(h)], ['2026-12-04', '2026-12-04']);
+});
+
+test('提醒跟著收到的那一段走：重開時才知道休市的，同一晚不再響一次', async (t) => {
+  const h = await rungOnTheNight(t);
+  await h.walk('2026-12-02T21:05:00');
+  await h.core.stop();
+  const again = await start(t, '2026-12-02T21:06:00', { dir: h.dir, closed: ['2026-12-03'] });
+  cross(again, '2026-12-02T21:06:10');
+  assert.equal(await rings(again), 1);
+});
+
+test('下午三點之後才取消、那一次清單查不到：之後重查來源，不用前一晚存的參考價；重開也一樣', async (t) => {
+  for (const restart of [false, true]) {
+    const h = await eveningBefore(t);
+    mark(h, '2026-12-03');
+    await settled(h);
+    await h.walk('2026-12-03T15:10:00');
+    h.source.listFails = true;
+    unmark(h, '2026-12-03');
+    await settled(h);
+    let now = h;
+    if (restart) { await h.core.stop(); now = await start(t, '2026-12-03T15:11:00', { dir: h.dir }); } else h.source.listFails = false;
+    now.asked.lists.length = restart ? now.asked.lists.length : 0;
+    await now.walk('2026-12-03T15:25:00');
+    await settled(now);
+    assert.ok(now.asked.lists.length > 0, String(restart));
+    assert.equal(now.core.snapshots.get(TX)!.last, undefined);
+    await now.core.stop();
+  }
+});
+
+test('夜盤收了、日盤還沒開時重開：夜盤已經收完，沒有缺口，收盤後日 K 照樣合得出來', async (t) => {
+  const h = await eveningBefore(t);
+  await h.walk('2026-12-03T04:59:10');
+  h.send(trade(TX, '2026-12-03T04:59:10', 10_300));
+  await h.walk('2026-12-03T05:06:00');
+  await h.core.stop();
+  const again = await start(t, '2026-12-03T07:00:00', { dir: h.dir });
+  await again.walk('2026-12-03T08:45:01');
+  again.send(trade(TX, '2026-12-03T08:45:00', 10_100));
+  assert.equal(again.core.bars.pending(TX), undefined);
+  await again.walk('2026-12-03T13:55:00');
+  assert.deepEqual(await stored(again, '1d'), [['2026-12-03', 10_000, 10_300, 10_000, 10_100, 5]]);
+});
+
+test('資料庫裡的缺口跟著改日期：從夜盤裡、從兩段中間開始的都算；別的日子的不動', async (t) => {
+  const h = await start(t, '2026-12-02T10:00:00');
+  const gap = (from: string, to: string): GapRecord => ({ instrument: TX, interval: '1m', tradingDay: '2026-12-04', from: time(from), to: time(to), reason: 'handoff' });
+  h.storage.recordGaps([gap('2026-12-02T16:00:00', '2026-12-02T16:05:00'), gap('2026-12-03T06:00:00', '2026-12-03T08:50:00'), gap('2026-12-03T14:00:00', '2026-12-03T15:05:00')]);
+  const span = (tradingDay: string, from: string, to: string) => ({ tradingDay, from: time(from), to: time(to) });
+  await h.storage.reassignDays([TX], [
+    span('2026-12-03', '2026-12-02T15:00:00', '2026-12-03T05:00:00'), span('2026-12-03', '2026-12-03T08:45:00', '2026-12-03T13:45:00'),
+    span('2026-12-04', '2026-12-03T15:00:00', '2026-12-04T05:00:00'),
+  ], []);
+  assert.deepEqual((await h.storage.openGaps()).filter((g) => g.instrument === TX).map((g) => [hm(g.from), g.tradingDay]).sort(), [
+    ['12-02T16:00', '2026-12-03'], ['12-03T06:00', '2026-12-03'], ['12-03T14:00', '2026-12-04'],
+  ]);
+});
