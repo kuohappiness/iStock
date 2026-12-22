@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { AlertEvent, AlertPushState, AlertResult, Bar, CorporateAction, InstrumentId, Micros, Snapshot, TradingDay, UserSettingChange, UserSettingResult, UserSettings, DeletedDrawingsResponse, DrawingsResponse } from '@istock/model';
-import type { BarQuery, BarRow, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
+import type { BarQuery, BarRow, DaySpan, GapRecord, InstrumentCache, LastClose, MinuteCoverage, Watermark } from './market-db.ts';
 import type { AlertCommit, AlertRecord, Applied, ClosedDay, CommandEnvelope, DeviceRecord, HaltRecord, LedgerRecord, PushSubscriptionRecord, Watchlist, WatchlistChange } from './userdata-db.ts';
 import type { DrawingApplied, DrawingEnvelope } from './drawings-db.ts';
 import { lockDir } from './lock.ts';
@@ -96,6 +96,8 @@ export interface Storage {
   importMinuteBars(bars: readonly Bar[], options?: { replaceCore?: boolean }): Promise<{ written: number; replaced: number; kept: number }>;
   /** 刪掉 before 這一天以前的 1 分 K（每一種來源；docs/tasks/minute-kbars.md 3.9 只留最近一年）；回刪掉的根數。 */
   pruneMinuteBars(before: TradingDay): Promise<number>;
+  /** 1 分 K 與缺口改算成別的交易日（臨時休市標在夜盤開始之後），刪掉那幾天自己合的日 K；回刪掉的那幾根。先 flush()：排著的不會改。 */
+  reassignDays(instruments: readonly InstrumentId[], spans: readonly DaySpan[], daily: readonly Micros[]): Promise<{ instrument: InstrumentId; start: Micros }[]>;
   /** market.sqlite 裡跟著行情一起的進度（D-005 第 1 點：刪掉 market.sqlite 就跟著不見，重抓）。key 不能是 format。 */
   getMarketMeta(key: string): Promise<string | undefined>;
   setMarketMeta(key: string, value: string | undefined): Promise<void>;
@@ -430,6 +432,7 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     importDailyBars: (bars) => request({ type: 'history.bars', bars: [...bars] }),
     importMinuteBars: (bars, minuteOptions) => request({ type: 'history.minute', bars: [...bars], replaceCore: minuteOptions?.replaceCore === true }),
     pruneMinuteBars: (before) => request({ type: 'minute.prune', before }),
+    reassignDays: (instruments, spans, daily) => request({ type: 'days.reassign', instruments: [...instruments], spans: [...spans], daily: [...daily] }),
     getMarketMeta: (key) => request({ type: 'market.meta.get', key }),
     setMarketMeta: (key, value) => request({ type: 'market.meta.set', key, value }),
     minuteCoverage: (instrument, from, to) => request({ type: 'minute.coverage', instrument, from, to }),

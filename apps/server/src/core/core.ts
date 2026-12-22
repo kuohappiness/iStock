@@ -14,7 +14,8 @@
 // - 市場狀態：開盤 💡 10 分鐘（台股 09:10）還沒有開盤的資料時，是「市場狀態不明」（來源斷著時是「來源失聯」），不自己判定成休市。
 // - 行情停了卻沒斷線（docs/tasks/stale-feed.md，stale.ts）：盤中訂著（股票的）成交卻一陣子沒資料，兩次快照證明漏了就把來源狀態改成重連中、
 //   請轉接器 recover()；轉接器再說連上了也先不算，真的收到新的資料（時間晚於判定前最後一筆的）或收盤後放掉、換日才改回連著。
-// - 日 K：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
+// - 臨時休市（mark-closed）標在夜盤開始之後：那一晚改算進再下一個交易日，手上的與存好的都改，不清掉；取消時改回來。沒有夜盤的市場不受影響。
+// - 日 K（一天只有一段的市場；有好幾段的由當天的 1 分 K 合，daily.ts）：收盤後那一份全市場快照（13:45，沒拿到時 14:15 起的備用時段，見 snapshots.ts）整份查完時，當天有成交的每一檔寫一根，不查歷史 K。
 //   寫的時候被丟掉的（佇列滿了、寫入失敗）從那一份重寫；連續 3 次一根都沒寫進去就不再試（缺口留著，之後回補）。
 //   換日之後那一份就沒了，前一天沒寫進去的缺口留著。正常關機時照樣寫完（最多等 STOP_WAIT_MS）；查完之後、寫進去之前
 //   被強制結束的那一天沒有日 K（重開不再查）。
@@ -134,7 +135,7 @@ export interface Core {
   start(): Promise<void>;
   /** 行情時鐘走到現在：換日、收完 K 棒、刷新快照、退訂保留過期的、回補、市場狀態。 */
   tick(): Promise<void>;
-  /** 等每個市場還在做的換日做完（start() 不等別的市場的）。 */
+  /** 等每個市場還在做的換日、臨時休市的改算、日 K 做完（start() 不等別的市場的）。 */
   rolled(): Promise<void>;
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
@@ -468,6 +469,11 @@ export function createCore(options: CoreOptions): Core {
         subscriptions.newDay((instrument) => dayOf(instrument) === day);
         await (isPrimary ? bookPrimaryDay(tradingDay) : scheduler!.market(cacheId).newTradingDay(tradingDay));
       },
+      reassignBook: async (tradingDay) => { await (isPrimary ? scheduler : scheduler?.market(cacheId))?.reassignDay(tradingDay); },
+      dayReassigned(from, to) {
+        bus.renewWhere((stream) => dayOf(stream.split('|')[1] ?? '') === day);
+        alerts.reassignDay(from, to, (id) => dayOf(id) === day);
+      },
       dayReady(first) {
         // 畫的線的每日整理（啟動與每次換日）：清掉刪除超過 30 天的（docs/tasks/drawing.md 第 2 段第 5 點）。不等它：失敗下次換日再清。
         if (isPrimary) void drawings.purge().catch((error: unknown) => log?.error('drawings.purge-failed', error));
@@ -497,6 +503,11 @@ export function createCore(options: CoreOptions): Core {
     allDays.push(day);
     for (const v of venues) others.set(v, day);
   }
+
+  /** 使用者標了（或取消）臨時休市：那個市場的夜盤可能要改算到別的交易日。 */
+  const unlisten = calendar.onChange((changed, day) => {
+    for (const target of allDays) if (target.venue === changed) target.dayChanged(day);
+  });
 
   /** 這幾檔照市場分開。 */
   const byMarket = (ids: readonly InstrumentId[]) => allDays.map((day) => ({ day, ids: ids.filter((id) => dayOf(id) === day) })).filter((x) => x.ids.length);
@@ -583,6 +594,7 @@ export function createCore(options: CoreOptions): Core {
 
   /** 重開：每個市場的水位與還沒補好的缺口帶回來。 */
   const resume = async () => {
+    for (const day of allDays) await day.adopt().catch((error: unknown) => log?.error('core.reassign-failed', error, { venue: day.venue }));
     const watermarks = await storage.watermarks();
     const gaps = await storage.openGaps();
     for (const day of allDays) day.resume(watermarks, gaps);
@@ -661,6 +673,7 @@ export function createCore(options: CoreOptions): Core {
       if (stopped) return;
       await alerts.load();
       if (stopped) return;
+      for (const day of allDays) day.adoptAlerts();
       // 還在換日的，換好時自己會做。
       for (const day of allDays) if (day.tradingDay !== undefined && !day.rolling) alerts.onDay(day.tradingDay, (id) => dayOf(id) === day);
       // 啟動時刷新一次（算在現在這個時段裡；重開時這個時段已經刷新過就用存起來的那一份）。
@@ -675,7 +688,7 @@ export function createCore(options: CoreOptions): Core {
     },
 
     tick,
-    async rolled() { await Promise.allSettled(allDays.map((day) => day.rolling)); },
+    async rolled() { await Promise.allSettled(allDays.flatMap((day) => [day.rolling, day.pending.reassigned(), day.pending.daily()])); },
 
     setDemand(device, purpose, list) {
       if (purpose === 'viewing') viewing.set(device, new Set(list));
@@ -706,6 +719,7 @@ export function createCore(options: CoreOptions): Core {
     async stop() {
       if (stopped) return;
       stopped = true;
+      unlisten();
       if (tickTimer) clearInterval(tickTimer);
       adapter.stop();
       // 排程器先停：排著的與之後進來的查詢都回失敗，刷新到一半的快照與換日就不再等新的查詢。
@@ -713,7 +727,7 @@ export function createCore(options: CoreOptions): Core {
       // 每一件最多等 STOP_WAIT_MS：已經送出去、來源一直不回的查詢不會讓關機卡住。
       const waitAll = (what: keyof MarketDay['pending']) => allDays.map((day): [string, () => Promise<unknown> | undefined] => [what, day.pending[what]]);
       const waits: [string, () => Promise<unknown> | undefined][] = [
-        ...waitAll('rollover'), ...waitAll('references'), ...waitAll('instruments'), ...waitAll('snapshots'), ['alerts', () => alerts.idle()], ...waitAll('daily'), ['subscriptions', () => subscriptions.stop()],
+        ...waitAll('rollover'), ...waitAll('references'), ...waitAll('instruments'), ...waitAll('reassigned'), ...waitAll('snapshots'), ['alerts', () => alerts.idle()], ...waitAll('daily'), ['subscriptions', () => subscriptions.stop()],
       ];
       for (const [what, start] of waits) {
         const promise = start();

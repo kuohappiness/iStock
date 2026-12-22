@@ -131,6 +131,8 @@ export interface SnapshotSlots {
   readonly lastSnapshotSlot: Micros | undefined;
   /** 記下這一個時段刷新過了（存進帳）。 */
   markSnapshotSlot(slot: Micros | undefined): Promise<void>;
+  /** 同一個交易日改了日期（臨時休市標在夜盤開始之後）：用掉的照算，只有收盤後那一份要重新拿。 */
+  reassignDay(day: TradingDay): Promise<void>;
   /** 收盤後那一份全市場快照整份拿到了（存在帳上；換日歸零）。 */
   readonly closingFetched: boolean;
   /** day 是那一份的交易日：存快照的期間已經換了日就不記（那是前一天的）。 */
@@ -454,6 +456,16 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },
     markClosingFetched(day) { if (day !== tradingDay) return Promise.resolve(); ledger.closingFetched = true; return keepLedger(); },
+    async reassignDay(day) {
+      if (halted?.tradingDay === tradingDay) {
+        halted = { ...halted, tradingDay: day };
+        await options.halts.save(halted).catch((error: unknown) => options.log?.error('scheduler.halt-save-failed', error, { source: options.source }));
+      }
+      tradingDay = day;
+      ledger.tradingDay = day;
+      delete ledger.closingFetched;
+      await keepLedger();
+    },
     market(id) {
       let view = views.get(id);
       if (!view) {
@@ -463,6 +475,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
           markSnapshotSlot(slot) { marketBook(id).snapshotSlot = slot; return keepLedger(); },
           get closingFetched() { return marketBook(id).closingFetched === true; },
           markClosingFetched(day) { if (day !== marketBook(id).tradingDay) return Promise.resolve(); marketBook(id).closingFetched = true; return keepLedger(); },
+          reassignDay(day) { const book = marketBook(id); book.tradingDay = day; delete book.closingFetched; return keepLedger(); },
           newTradingDay(day) {
             if (marketBook(id).tradingDay === day) return Promise.resolve();
             ledger.markets![id] = { tradingDay: day, backfills: {} };

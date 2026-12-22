@@ -219,6 +219,8 @@ export interface AlertService {
   onTrade(trade: Trade): void;
   /** 換日、或當天的商品資料與參考價載入之後。 */
   onDay(day: TradingDay, owns?: (id: InstrumentId) => boolean): void;
+  /** 同一個交易日改了日期（臨時休市標在夜盤開始之後）：邊、基準與今天觸發過沒有都不動，不重新定邊、不會再響一次。 */
+  reassignDay(from: TradingDay, to: TradingDay, owns?: (id: InstrumentId) => boolean): void;
   /** 提醒改了（指令、觸發時停用）：推給連著的裝置。 */
   onChange(listener: (change: AlertChange) => void): () => void;
   /** 多了一筆紀錄。 */
@@ -884,6 +886,20 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (touched.size) emitChange({ alerts: [...alerts.values()].filter((a) => touched.has(a.instrument)).map(alertView), deleted: [] });
   };
 
+  const reassignDay = (from: TradingDay, to: TradingDay, owns: (id: InstrumentId) => boolean = () => true) => {
+    const changed: AlertRecord[] = [];
+    for (const record of alerts.values()) {
+      if (!owns(record.instrument)) continue;
+      const fields = (['levelDay', 'baseDay', 'lastTriggeredDay', 'lastUnsureDay'] as const).filter((field) => record[field] === from);
+      if (!fields.length) continue;
+      for (const field of fields) record[field] = to;
+      persistState(record);
+      changed.push(record);
+    }
+    for (const [id, day] of modeDays) if (day === from && owns(id)) modeDays.set(id, to);
+    if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
+  };
+
   /** 價位：價格的條件對齊升降單位（記下有沒有調過），漲跌幅檢查範圍。不合法回 undefined。 */
   const readValue = (condition: AlertRecord['condition'], instrument: Instrument, value: unknown, notes: AlertNote[]): number | undefined => {
     if (!Number.isSafeInteger(value)) return undefined;
@@ -1525,6 +1541,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
     onTrade,
     onDay,
+    reassignDay,
 
     onChange(listener) {
       changeListeners.add(listener);

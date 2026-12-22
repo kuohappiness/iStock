@@ -1,154 +1,17 @@
 // 台指期第 1 段（1b）：兩個市場同時跑。台股的規則用模擬行情的 SIM（08:00 換日、09:00～13:30），夜盤市場是假的 NITE
 // （packages/model/tests/fake-markets.ts：15:00 換日就開盤，前一晚 15:00～05:00、日盤 08:45～13:45）。資料由測試一筆一筆送。
+// 假的來源與核心怎麼接在 support/two-markets.ts。
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { localTextToMicros, microsToLocalText, parseInstrumentId } from '@istock/model';
-import type { AlertCommand } from '@istock/model';
-import type { AdapterResult, Bar, HistoryBarRequest, Instrument, InstrumentDay, MarketData, Micros, Snapshot, Trade } from '@istock/sdk';
+import { microsToLocalText, parseInstrumentId } from '@istock/model';
+import type { Bar, InstrumentDay, Micros } from '@istock/sdk';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
-import { createCore } from '../src/core/core.ts';
-import type { CoreOptions } from '../src/core/core.ts';
 import { createKeepAwake } from '../src/core/keep-awake.ts';
 import type { Logger } from '../src/core/log.ts';
-import type { Storage, StorageOptions } from '../src/storage/storage.ts';
-import { closeBeforeRemoving, manualTimers, openTestStorage, tempDir } from './harness.ts';
+import type { Storage } from '../src/storage/storage.ts';
 import { connectTestAdmin, startServer } from './server-harness.ts';
-import '../../../packages/model/tests/fake-markets.ts';
-
-const TW = 'SIM:X1';
-const NIGHT = 'NITE:X1';
-const time = (text: string): Micros => localTextToMicros(text, 'SIM');
-const hm = (ts: Micros) => microsToLocalText(ts, 'SIM').slice(5, 16);
-const trade = (instrument: string, text: string, price: number, size = 1): Trade => ({ type: 'trade', v: 0, instrument, source: 'fake', ts: time(text), price, size, side: 'unknown' });
-const turn = () => new Promise((r) => setImmediate(r));
-
-interface Options {
-  dir?: string;
-  otherVenues?: CoreOptions['otherVenues'];
-  storage?: Partial<StorageOptions>;
-  core?: Partial<CoreOptions>;
-  viewing?: string[];
-  /** 夜盤市場的開機會卡住：不等它。 */
-  stuck?: boolean;
-  /** 換日前先改掉的來源行為。 */
-  setup?(source: Source): void;
-  wrapStorage?(storage: Storage): Storage;
-}
-
-/** 假的來源的行為，測試中途可以改。 */
-interface Source {
-  /** 清單裡有哪幾檔。 */
-  listed: string[];
-  /** 這一檔的參考價是哪一天的（預設是它的市場現在的交易日）；undefined 是那一檔沒有參考價。 */
-  dated(instrument: string): string | undefined;
-  listFails: boolean;
-  /** 快照：回傳 undefined 的那幾檔不回。 */
-  snapshot(instrument: string): Partial<Snapshot> | undefined;
-  /** 歷史 K：預設回一根不在交易時段裡的（不是空的，也補不到缺口）。 */
-  history(request: HistoryBarRequest): Bar[];
-  /** 歷史 K 要等它才回（沒給就馬上回）。 */
-  historyGate?(): Promise<void> | undefined;
-  /** 訂不到的那幾檔。 */
-  refused: string[];
-  relogin: undefined | (() => boolean);
-  /** 這幾檔的快照一直不回。 */
-  stuck: string[];
-}
-
-async function startTwo(t: TestContext, start: string, options: Options = {}) {
-  const dir = options.dir ?? tempDir(t);
-  let now = time(start);
-  let emit!: (data: MarketData) => void;
-  const logs: string[] = [];
-  const note = (event: string, fields?: unknown) => { logs.push(`${event} ${JSON.stringify(fields ?? {})}`); };
-  const log: Logger = { info: note, warn: note, error: note, flush: async () => {}, close: async () => {} };
-  const calendar = createCalendar(holidayTables());
-  const timers = manualTimers(() => now);
-  const dayOf = (id: string) => calendar.tradingDayAt(parseInstrumentId(id).venue, now);
-  const source: Source = {
-    listed: [TW, NIGHT], dated: dayOf, listFails: false,
-    snapshot: () => ({}), refused: [], relogin: undefined, stuck: [],
-    history: ({ instrument }) => [{ type: 'bar', v: 0, instrument, source: 'fake', ts: now, interval: '1m', start: time(`${dayOf(instrument)}T06:00:00`), tradingDay: dayOf(instrument), open: 10_000, high: 10_000, low: 10_000, close: 10_000, volume: 1, final: true }],
-  };
-  options.setup?.(source);
-  /** 問過來源什麼：清單、快照（哪幾檔、什麼時候）、歷史 K。 */
-  const asked = { lists: [] as string[], snapshots: [] as string[], history: [] as HistoryBarRequest[] };
-  let gate: Promise<void> | undefined;
-  const storage = await openTestStorage({ dir, flushEveryMs: 5, systemNow: () => now, ...options.storage });
-  const core = createCore({
-    createAdapter(push) {
-      emit = push;
-      return {
-        source: 'fake', simulated: true, start() { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue: 'SIM', state: 'connected' }); }, stop() {},
-        subscribe: async (instrument) => (source.refused.includes(instrument) ? { ok: false, error: { code: 'notSupported', message: 'test' } } : { ok: true, value: undefined }),
-        unsubscribe: async () => {},
-        relogin: () => source.relogin?.() ?? false,
-        async instruments(): Promise<AdapterResult<{ instruments: Instrument[]; days: InstrumentDay[] }>> {
-          asked.lists.push(hm(now));
-          await gate;
-          if (source.listFails) return { ok: false, error: { code: 'disconnected', message: 'test' } };
-          const instruments = source.listed.map((instrument): Instrument => {
-            const { venue, symbol } = parseInstrumentId(instrument);
-            const future = venue === 'NITE';
-            return { type: 'instrument', v: 0, source: 'fake', ts: now, instrument, symbol, venue, name: `虛構${symbol}`, kind: future ? 'future' : 'stock', currency: 'TWD', priceDecimals: future ? 0 : 2, lotSize: future ? 1 : 1000, tickRule: future ? 'nite-point' : 'tw-stock' };
-          });
-          const days = source.listed.flatMap((instrument): InstrumentDay[] => {
-            const tradingDay = source.dated(instrument);
-            return tradingDay === undefined ? [] : [{ type: 'instrumentDay', v: 0, source: 'fake', ts: now - 3600_000_000, instrument, tradingDay, referencePrice: 10_000, limitUp: 11_000, limitDown: 9_000 }];
-          });
-          return { ok: true, value: { instruments, days } };
-        },
-        async snapshots(ids = []) {
-          asked.snapshots.push(`${hm(now)} ${ids.join(',')}`);
-          if (ids.some((id) => source.stuck.includes(id))) await new Promise(() => {});
-          return { ok: true, value: ids.flatMap((instrument): Snapshot[] => {
-            const extra = source.snapshot(instrument);
-            return extra ? [{ type: 'snapshot', v: 0, instrument, source: 'fake', ts: now - 1, tradingDay: dayOf(instrument), referencePrice: 10_000, volume: 0, ...extra }] : [];
-          }) };
-        },
-        async historyBars(request) { asked.history.push(request); await source.historyGate?.(); return { ok: true, value: source.history(request) }; },
-        usage: async () => ({ ok: true, value: { connections: 1, bytes: 0, limitBytes: 500_000_000, remainingBytes: 500_000_000 } }),
-      };
-    },
-    clock: { kind: 'manual', now: () => now }, venue: 'SIM', otherVenues: options.otherVenues ?? ['NITE'], calendar, storage: options.wrapStorage?.(storage) ?? storage, quota: 10, systemNow: () => now, timers, log,
-    sleepGapMicros: 60_000_000, alertBackfillTimeoutMs: 24 * 3600_000, schedulerLimits: { queryTimeoutMs: 24 * 3600_000 },
-    ...options.core,
-  });
-  closeBeforeRemoving(dir, () => core.stop());
-  const told: [string, unknown][] = []; // 告訴裝置的控制訊息
-  const { broadcast } = core.bus;
-  core.bus.broadcast = (key, message) => { told.push([key, message]); broadcast.call(core.bus, key, message); };
-  await core.start();
-  if (!options.stuck) await core.rolled(); // 開機不等夜盤市場：測試裡等它也好
-  core.setDemand('d1', 'viewing', options.viewing ?? [TW, NIGHT]);
-  const settle = async () => {
-    for (let i = 0; i < 5; i++) { await core.subscriptions.settled(); await core.snapshots.idle(); await turn(); }
-    await storage.flush();
-  };
-  await settle();
-  return {
-    core, storage, dir, source, asked, logs, told, settle, calendar,
-    set(text: string) { now = time(text); },
-    now: () => now,
-    async tick(text?: string) { if (text) now = time(text); timers.fire(); await core.tick(); await settle(); },
-    /** 5 秒 5 秒走到，不等查詢（有一檔的快照一直不回時用）。 */
-    async beat(text: string) { const to = time(text); while (now < to) { now = Math.min(to, now + 5_000_000); timers.fire(); await core.tick(); await new Promise((r) => setTimeout(r, 10)); } },
-    /** 半分鐘半分鐘走到（不當成睡著）。 */
-    async walk(text: string) { const to = time(text); while (now < to) { now = Math.min(to, now + 30_000_000); timers.fire(); await core.tick(); await core.snapshots.idle(); await turn(); } await settle(); },
-    send(...list: MarketData[]) { for (const data of list) emit(data); },
-    state(state: 'connected' | 'reconnecting') { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue: 'SIM', state }); },
-    holdList() { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
-    freeList() { gate = undefined; },
-    fire() { timers.fire(); },
-    bars: (id: string) => core.bars.bars(id).map((b) => [hm(b.start), b.close, b.tradingDay]),
-    days: () => [TW, NIGHT].map((id) => core.snapshots.get(id)?.tradingDay),
-    alert: (command: AlertCommand) => core.alerts.apply({ opId: `op${++ops}`, deviceId: 'dev1', command }),
-    /** 等到條件成立（背景執行緒存帳、查詢要一點時間）。 */
-    async until(done: () => boolean) { for (let i = 0; i < 1000 && !done(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(done()); },
-  };
-}
-let ops = 0;
+import { hm, NIGHT, startTwo, time, trade, turn, TW } from './support/two-markets.ts';
+import type { Source } from './support/two-markets.ts';
 
 test('各自換日：台股 08:00、夜盤市場 15:00，一個換日不動另一個的 K 棒、快照與資料流；送給裝置的交易日一直是台股的', async (t) => {
   const h = await startTwo(t, '2026-12-01T13:20:00');
@@ -256,7 +119,7 @@ test('台股停著的那幾天的帳：重開跨過台股換日，夜盤市場�
   assert.equal(again.core.scheduler.market('nite').lastSnapshotSlot, time('2026-12-02T04:35:00'));
 });
 
-test('收盤那一份：各記各的有沒有拿到，拿到的寫自己的日 K', async (t) => {
+test('收盤那一份：各記各的有沒有拿到；一天一段的拿它寫日 K，有好幾段的不用（日 K 由 1 分 K 合）', async (t) => {
   const h = await startTwo(t, '2026-12-01T13:40:00', { viewing: [], setup(s) { s.snapshot = (id) => (id === TW ? { volume: 5, open: 10_000, high: 10_100, low: 9_900, last: 10_050 } : { volume: 7, open: 10_200, high: 10_300, low: 10_100, last: 10_250 }); } });
   await h.walk('2026-12-01T13:46:00');
   const { scheduler } = h.core;
@@ -264,7 +127,7 @@ test('收盤那一份：各記各的有沒有拿到，拿到的寫自己的日 K
   await h.walk('2026-12-01T14:01:00');
   assert.equal(scheduler.market('nite').closingFetched, true);
   const daily = async (id: string) => (await h.storage.readBars({ instrument: id, interval: '1d', from: time('2026-12-01T00:00:00'), to: time('2026-12-02T00:00:00') })).bars.map((b) => [b.tradingDay, b.close]);
-  assert.deepEqual([await daily(TW), await daily(NIGHT)], [[['2026-12-01', 10_050]], [['2026-12-01', 10_250]]]);
+  assert.deepEqual([await daily(TW), await daily(NIGHT)], [[['2026-12-01', 10_050]], []]);
   await h.walk('2026-12-01T15:01:00');
   assert.deepEqual([scheduler.closingFetched, scheduler.market('nite').closingFetched], [true, false], '夜盤市場換日：只有自己的歸零');
 });
