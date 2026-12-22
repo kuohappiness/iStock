@@ -931,8 +931,17 @@ export function createMarketDay(deps: MarketDayDeps) {
       connections++;
       retries.clear();
     },
-    /** 今天最近開盤的那一段是什麼時候開的（到價提醒用）。 */
-    openAt: (now: Micros) => (tradingDay === undefined ? undefined : openedAt(market, tradingDay, now)),
+    /** 今天的盤（到價提醒 4c）：和 phaseAt 一樣，另外分得出段與段中間（夜盤收了、日盤還沒開）。 */
+    alertPhase: (now: Micros) => {
+      const phase = phaseAt(now);
+      return phase === 'pre' && openedAt(market, tradingDay!, now) <= now ? 'break' as const : phase;
+    },
+    /** since 之後今天還開著的第一段是什麼時候開的；都收了是最後一段（到價提醒 4c：中斷從這裡算起）。 */
+    openAfter: (since: Micros) => {
+      if (tradingDay === undefined) return undefined;
+      const sessions = market.sessions(tradingDay);
+      return (sessions.find((s) => s.end > since) ?? sessions.at(-1)!).start;
+    },
     status: (): MarketDayStatus => ({
       tradingDay, market: marketState, instruments: instruments.size, instrumentsFailure,
       referencesMissing: referencesPending && { tries: referencesPending.tries, gaveUp: referencesPending.nextAt === Infinity },

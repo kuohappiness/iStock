@@ -563,6 +563,11 @@ export function createCore(options: CoreOptions): Core {
   const userSettings = createUserSettingsService({ storage, log });
   const drawings = createDrawingService({ storage, systemNow, log });
 
+  /** 到價提醒看中斷用的（4c）：每個市場照自己的時段。since 是系統時鐘的，換成行情時鐘再找。 */
+  const sessionsOf = (day: MarketDay) => ({
+    phase: () => day.alertPhase(clock.now()),
+    openAt: (since: Micros) => day.openAfter(since - systemNow() + clock.now()),
+  });
   const alerts: AlertService = createAlertService({
     storage,
     systemNow,
@@ -575,14 +580,13 @@ export function createCore(options: CoreOptions): Core {
       mode: (id) => subscriptions.mode(id),
       // 盤中而且來源連著（「改用快照」只在這時計時、推；來源斷線歸 4c）。
       watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
-      phase: () => primary.phaseAt(clock.now()),
       connected: () => sourceState === 'connected',
-      openAt: () => primary.openAt(clock.now()),
+      ...sessionsOf(primary),
+      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ...sessionsOf(day) })),
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。
     backfill: (ids) => snapshots.query(ids),
-    backfillGroups: (ids) => byMarket(ids).map((x) => x.ids),
     timers,
     venue,
     ...(options.sleepGapMicros === undefined ? {} : { sleepGapMicros: options.sleepGapMicros }),

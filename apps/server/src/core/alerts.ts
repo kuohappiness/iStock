@@ -94,12 +94,27 @@ export interface AlertMarket {
   mode?(id: InstrumentId): 'realtime' | 'snapshot' | undefined;
   /** 這一檔的市場現在是盤中而且來源連著（「改用快照」只在這時計時）。 */
   watching?(id: InstrumentId): boolean;
-  /** 主要市場今天的盤（4c）：還沒開盤、盤中（開盤到收盤，不含盤後定價）、收盤後；不是交易日是 undefined。和 connected 都有才看中斷。 */
-  phase?(): 'pre' | 'open' | 'post' | undefined;
-  /** 行情來源連著（4c）。 */
+  /** 主要市場今天的盤（4c）。和 connected 都有才看中斷。 */
+  phase?(): AlertPhase;
+  /** 行情來源連著（4c）；每個市場共用一個來源。 */
   connected?(): boolean;
-  /** 今天開盤的時間（系統時鐘）：睡著的那段從這之前開始的，從開盤算（4c）。 */
-  openAt?(): Micros | undefined;
+  /** 主要市場：since 之後還開著的第一段是什麼時候開的（系統時鐘）。睡著的那段從這之前開始的，從開盤算（4c）。 */
+  openAt?(since: Micros): Micros | undefined;
+  /** 主要市場以外、在跑的市場：各看各的交易日與時段。 */
+  others?: readonly AlertSessions[];
+}
+
+/** 今天的盤：還沒開盤、盤中（開盤到收盤，不含盤後定價）、段與段中間（夜盤收了、日盤還沒開）、收盤後；不是交易日是 undefined。 */
+export type AlertPhase = 'pre' | 'open' | 'break' | 'post' | undefined;
+
+/** 一個市場的盤（4c 看中斷用）。 */
+export interface AlertSessions {
+  /** 市場規則的 id。 */
+  id: string;
+  owns(id: InstrumentId): boolean;
+  tradingDay(): TradingDay | undefined;
+  phase(): AlertPhase;
+  openAt(since: Micros): Micros | undefined;
 }
 
 /** 推播的內容（還沒加密）：標題是代號與名稱，內文是條件與觸發的價格、時間；tag 讓重送合成一則。 */
@@ -155,6 +170,8 @@ export interface BackfillAnswer {
 /** 一段中斷（4c；只放記憶體，量測用）。時間是系統時鐘（微秒）。 */
 export interface AlertOutage {
   tradingDay: TradingDay;
+  /** 哪個市場的（市場規則的 id）；主要市場的不寫。 */
+  market?: string;
   /** 那一天的第幾段。 */
   index: number;
   /** 斷掉的那一刻（睡著的是睡著前最後一次看、最早算到今天開盤）；伺服器重開的是重開的那一刻（停著的那段看不出從什麼時候開始）。 */
@@ -194,8 +211,6 @@ export interface AlertServiceOptions {
    * 沒有就不補查（記成沒補查到）。
    */
   backfill?: (instruments: InstrumentId[]) => Promise<BackfillAnswer | undefined>;
-  /** 補查時哪幾檔一起查（照市場分開，各自逾時）；沒給就一次查全部。 */
-  backfillGroups?: (instruments: InstrumentId[]) => InstrumentId[][];
   /** 補查最多等多久（毫秒；預設 10 秒）。測試的時鐘一步走好幾秒、不等真的查詢時放大。 */
   backfillTimeoutMs?: number;
   timers?: Timers | undefined;
@@ -267,6 +282,10 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const levelAt = new Map<string, Micros>();
   /** 有在盯的提醒：有價位的，或破當日低／過當日高在等今天第一筆的。 */
   const watchingAny = () => index.size > 0 || opening.size > 0 || refreshing.size > 0;
+  /** 這個市場有沒有在盯的提醒。 */
+  const watchingIn = (t: OutageTrack) => (tracks.length === 1 ? watchingAny()
+    : [...index.keys(), ...opening.keys()].some((id) => trackOf(id) === t)
+      || [...refreshing.keys()].some((id) => { const record = alerts.get(id); return !!record && trackOf(record.instrument) === t; }));
   /**
    * 破當日低／過當日高正在查新的快照對價位的（提醒的 id → 哪一次查詢、查詢期間那一檔算數的成交裡最低、最高的那一筆）：
    * 查回來（或逾時）之前不放進索引、不判斷，成交只記最低最高，查回來再一起判斷（refreshExtreme）。
@@ -321,28 +340,47 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     inSession: boolean;
     /** 一天第 7 段起：只記不推。 */
     quiet: boolean;
+    /** 狀態通知的 tag；換日接著算的那一段沿用前一天那一則的。 */
+    tag: string;
   }
-  let outage: OutageState | undefined;
+  /**
+   * 一個市場的中斷：交易日、時段與哪幾檔照自己的，段與段中間不算中斷。來源是共用的，所以幾個市場同時斷、同時接回，推播只推一次
+   * （trackOutage）。
+   */
+  interface OutageTrack extends AlertSessions {
+    outage: OutageState | undefined;
+    /** 每天第幾段、推了幾段。 */
+    count: Map<TradingDay, number>;
+    notices: Map<TradingDay, number>;
+    lastPhase: AlertPhase;
+    lastDay: TradingDay | undefined;
+    /** 每天補查了幾次、沒補查到幾段。 */
+    backfills: Map<TradingDay, number>;
+    missed: Map<TradingDay, number>;
+    /** 載入之後還沒看過「伺服器重開」那一段（第一次 tick 看）。 */
+    restartPending: boolean;
+    /** 等著補查的中斷（排著還沒開始的併成一次）。各市場各排各的：一個一直不回，別的照樣查。 */
+    queue: OutageState[];
+    rechecking: boolean;
+  }
+  const outageTrack = (sessions: AlertSessions): OutageTrack => ({
+    ...sessions, outage: undefined, count: new Map(), notices: new Map(), lastPhase: undefined, lastDay: undefined,
+    backfills: new Map(), missed: new Map(), restartPending: false, queue: [], rechecking: false,
+  });
+  const others = market.others ?? [];
+  const mainTrack = outageTrack({
+    id: '', owns: (id) => !others.some((o) => o.owns(id)), tradingDay: () => market.tradingDay(),
+    phase: () => market.phase?.(), openAt: (since) => market.openAt?.(since),
+  });
+  const tracks: readonly OutageTrack[] = [mainTrack, ...others.map(outageTrack)];
+  const trackOf = (id: InstrumentId) => tracks.find((t) => t !== mainTrack && t.owns(id)) ?? mainTrack;
   const outageLog: OutageState[] = [];
-  /** 每天第幾段、推了幾段。 */
-  const outageCount = new Map<TradingDay, number>();
-  const outageNotices = new Map<TradingDay, number>();
   let lastTickAt: Micros | undefined;
-  let lastPhase: 'pre' | 'open' | 'post' | undefined;
-  let lastDay: TradingDay | undefined;
-  /** 每天補查了幾次、沒補查到幾段。 */
-  const backfillCount = new Map<TradingDay, number>();
-  const missedCount = new Map<TradingDay, number>();
-  /** 載入之後還沒看過「伺服器重開」那一段（第一次 tick 看）。 */
-  let restartPending = false;
   /**
    * 接回時還沒到的提醒 → 中斷的時段：接回之後那一檔的第一筆成交讓它觸發的標晚到。那一檔有成交、補查查到了、
    * 重記基準、換日就拿掉。
    */
   const lateFirst = new Map<string, { from?: Micros; to: Micros }>();
-  /** 等著補查的中斷（排著還沒開始的併成一次）。 */
-  const recheckQueue: OutageState[] = [];
-  let rechecking = false;
 
   const track = <T>(promise: Promise<T>): Promise<T> => {
     inflight.add(promise);
@@ -512,7 +550,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
   /** 「沒補查到」那一則（4c 第 3 點）：一天共用一個 tag（手機上互相蓋掉），內文寫那一天沒補查到幾段、最近一段的時段。 */
   const noBackfillPayload = (event: AlertEvent, count = 1): AlertPayload => {
-    const when = event.tradingDay === today() ? '今天' : event.tradingDay;
+    const when = tracks.some((t) => t.tradingDay() === event.tradingDay) ? '今天' : event.tradingDay;
     const span = spanText(event.gapFrom, event.gapTo);
     return {
       kind: 'notice', title: '中斷期間的提醒沒辦法補查',
@@ -1178,38 +1216,41 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
 
   // ---- 4c 斷線與補查 ----
 
-  const outageTag = (o: AlertOutage) => `alert-outage:${o.tradingDay}:${o.index}`;
   const outageView = (o: OutageState): AlertOutage => {
-    const { armed: _a, sentTo: _s, wokeAt: _w, inSession: _i, quiet: _q, ...view } = o;
+    const { armed: _a, sentTo: _s, wokeAt: _w, inSession: _i, quiet: _q, tag: _t, ...view } = o;
     return { ...view };
   };
 
-  const startOutage = (day: TradingDay, from: Micros, now: Micros, how: { restart: boolean; slept: boolean; inSession: boolean }) => {
-    const n = (outageCount.get(day) ?? 0) + 1;
-    outageCount.set(day, n);
+  const startOutage = (t: OutageTrack, day: TradingDay, from: Micros, now: Micros, how: { restart: boolean; slept: boolean; inSession: boolean }): OutageState => {
+    const n = (t.count.get(day) ?? 0) + 1;
+    t.count.set(day, n);
     const armed = new Map<string, number>();
-    for (const list of index.values()) for (const record of list) if (record.side === 'pending') armed.set(record.id, baseSeq.get(record.id) ?? 0);
+    for (const [id, list] of index) if (trackOf(id) === t) for (const record of list) if (record.side === 'pending') armed.set(record.id, baseSeq.get(record.id) ?? 0);
     const o: OutageState = {
       tradingDay: day, index: n, from, restart: how.restart, slept: how.slept, pushed: 'none', armed, sentTo: new Set(), inSession: how.inSession, quiet: false,
+      ...(t.id ? { market: t.id } : {}), tag: `alert-outage:${t.id ? `${t.id}:` : ''}${day}:${n}`,
       ...(how.slept ? { wokeAt: now } : {}),
     };
-    outage = o;
+    t.outage = o;
     outageLog.push(o);
     while (outageLog.length > OUTAGES_KEPT) outageLog.shift();
-    log?.warn('alert.outage-start', { index: n, restart: how.restart, slept: how.slept });
+    log?.warn('alert.outage-start', { ...marketOf(t), index: n, restart: how.restart, slept: how.slept });
+    return o;
   };
+  /** log 裡寫哪個市場（主要市場的不寫）。 */
+  const marketOf = (t: OutageTrack) => (t.id ? { market: t.id } : {});
 
   /** 斷了 30 秒還沒接回：推「行情中斷，提醒暫停」（一天最多 6 段）。記下送到了哪幾台（接回時那幾台推「恢復」）。 */
-  const announce = (o: OutageState) => {
-    const count = outageNotices.get(o.tradingDay) ?? 0;
+  const announce = (t: OutageTrack, o: OutageState) => {
+    const count = t.notices.get(o.tradingDay) ?? 0;
     if (count >= OUTAGE_NOTICES_PER_DAY) {
       o.quiet = true;
-      log?.info('alert.outage-quiet', { index: o.index });
+      log?.info('alert.outage-quiet', { ...marketOf(t), index: o.index });
       return;
     }
-    outageNotices.set(o.tradingDay, count + 1);
+    t.notices.set(o.tradingDay, count + 1);
     o.pushed = 'notice';
-    const tag = outageTag(o);
+    const { tag } = o;
     notice(
       { kind: 'notice', title: '行情中斷，到價提醒暫停', body: `${hhmm(o.from)} 起收不到行情，接回後會補查這段時間`, tag, url: '/' },
       { key: tag },
@@ -1222,14 +1263,15 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    * 沒推過的：盤中重開的一律推一則「伺服器重開過」（停著的那段看不出多久，每一次都代表提醒停過），其他斷了 30 秒以上、
    * 有一段在盤中的（例如電腦睡著，斷的時候推不出去）推合成的那一則。都算在一天 6 段裡。然後補查（不設最短長度）。
    * 拖過換日才接回的：前一天那段補查不了，內文不寫「正在補查」，補查那邊記「沒補查到」。
+   * told：同一刻接回的別的市場已經推過了（來源是同一個），這裡不再推一次。回傳推過了沒有。
    */
-  const endOutage = (o: OutageState, now: Micros) => {
+  const endOutage = (t: OutageTrack, o: OutageState, now: Micros, told: boolean): boolean => {
     o.to = now;
-    outage = undefined;
-    const tag = outageTag(o);
+    t.outage = undefined;
+    const { tag } = o;
     const minutes = Math.max(1, Math.round((now - o.from) / 60_000_000));
     const span = `${hhmm(o.from)}～${hhmm(now)}`;
-    const tail = today() === o.tradingDay ? '，正在補查這段時間' : '';
+    const tail = t.tradingDay() === o.tradingDay ? '，正在補查這段時間' : '';
     const merged: AlertPayload = o.restart
       ? { kind: 'notice', title: '伺服器重開過，到價提醒暫停過', body: `伺服器重開，到價提醒暫停到 ${hhmm(now)}；已經接回${tail}`, tag, url: '/' }
       : { kind: 'notice', title: `行情曾中斷 ${minutes} 分鐘`, body: `${span} 收不到行情、到價提醒暫停；已經接回${tail}`, tag, url: '/' };
@@ -1240,103 +1282,132 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       const sentTo = [...o.sentTo];
       if (sentTo.length) notice({ kind: 'notice', title: '行情恢復，到價提醒繼續', body: `中斷 ${minutes} 分鐘（${span}）${tail}`, tag, url: '/' }, { only: sentTo });
       notice(merged, { except: sentTo });
-    } else if (!o.quiet && o.inSession && watchingAny() && (o.restart || now - o.from >= OUTAGE_NOTICE_MICROS)) {
-      const count = outageNotices.get(o.tradingDay) ?? 0;
+      told = true;
+    } else if (!told && !o.quiet && o.inSession && watchingIn(t) && (o.restart || now - o.from >= OUTAGE_NOTICE_MICROS)) {
+      const count = t.notices.get(o.tradingDay) ?? 0;
       if (count < OUTAGE_NOTICES_PER_DAY) {
-        outageNotices.set(o.tradingDay, count + 1);
+        t.notices.set(o.tradingDay, count + 1);
         o.pushed = 'merged';
         notice(merged);
+        told = true;
       } else {
-        log?.info('alert.outage-quiet', { index: o.index });
+        log?.info('alert.outage-quiet', { ...marketOf(t), index: o.index });
       }
     }
-    log?.info('alert.outage-end', { index: o.index, seconds: Math.round((now - o.from) / 1_000_000), pushed: o.pushed, restart: o.restart });
+    log?.info('alert.outage-end', { ...marketOf(t), index: o.index, seconds: Math.round((now - o.from) / 1_000_000), pushed: o.pushed, restart: o.restart });
     // 接回時還沒到的那幾條：接回之後第一筆成交觸發的標晚到（補查查到了就拿掉）。
     const gap = { ...(o.restart ? {} : { from: o.from }), to: now };
-    for (const list of index.values()) for (const record of list) if (record.side === 'pending') lateFirst.set(record.id, gap);
-    queueRecheck(o);
+    for (const [id, list] of index) if (trackOf(id) === t) for (const record of list) if (record.side === 'pending') lateFirst.set(record.id, gap);
+    queueRecheck(t, o);
+    return told;
+  };
+
+  /** 只記、不推地結束一段（換日了，前一天的那段補查不了）。 */
+  const closeOutage = (t: OutageTrack, o: OutageState, now: Micros) => {
+    o.to = now;
+    t.outage = undefined;
+    log?.info('alert.outage-end', { ...marketOf(t), index: o.index, seconds: Math.round((now - o.from) / 1_000_000), pushed: o.pushed, restart: false });
+    queueRecheck(t, o);
   };
 
   /** 排進補查：正在補查的話，等它做完，排著的幾段併成一次。 */
-  const queueRecheck = (o: OutageState) => {
-    recheckQueue.push(o);
-    if (rechecking) return;
-    rechecking = true;
+  const queueRecheck = (t: OutageTrack, o: OutageState) => {
+    t.queue.push(o);
+    if (t.rechecking) return;
+    t.rechecking = true;
     track((async () => {
       try {
-        while (recheckQueue.length) await recheckOutages(recheckQueue.splice(0));
+        while (t.queue.length) await recheckOutages(t, t.queue.splice(0));
       } catch (error) {
         log?.error('alert.backfill-failed', error);
       } finally {
-        rechecking = false;
+        t.rechecking = false;
       }
     })());
   };
 
   /**
-   * 看行情有沒有中斷（4c 第 1 點，每次 tick）：有在盯的提醒時才看。三種開頭：
-   * - 伺服器重開：載入時有在盯的提醒、第一次看時今天已經開盤（盤中或收盤後）就算一段，從重開那一刻開始，用存起來的基準補查。
-   * - 電腦睡著：兩次 tick 隔太久，睡著的那段蓋到盤中（醒來時是盤中、前一次是盤中，或醒來時收盤後而前一次不是今天的收盤後），
-   *   從前一次開始（最早算到今天開盤）。前一次是前一天的盤中的，記成前一天的一段（補查不了，記「沒補查到」）；
- *   今天開盤之後才醒的，另外從今天開盤算一段，照常推、照常補查。
+   * 看行情有沒有中斷（4c 第 1 點，每次 tick）：每個市場照自己的時段看，那個市場有在盯的提醒時才看。三種開頭：
+   * - 伺服器重開：載入時有在盯的提醒、第一次看時今天已經開過盤（盤中、段與段中間或收盤後）就算一段，從重開那一刻開始，用存起來的基準補查。
+   * - 電腦睡著：兩次 tick 隔太久，睡著的那段蓋到盤中（醒來時是盤中、前一次是盤中，或醒來時一段收完了而前一次不是在那之後），
+   *   從前一次開始（最早算到那之後的第一次開盤）。前一次是前一天的盤中的，記成前一天的一段（補查不了，記「沒補查到」）；
+   *   今天開盤之後才醒的，另外從今天開盤算一段，照常推、照常補查。
    *   醒來之後 💡 10 秒內不推「中斷」、也不算接回（等來源回報）。
    * - 盤中來源不是連著的。
    * 來源連著（醒來的還要過了那 10 秒）就算接回。斷線之後過了收盤也等到接回才結束（推過「中斷」的一定推「恢復」）。
+   * 斷著的時候換日、而且已經開盤（期貨 15:00）：前一天那段記到這裡，新的一天從開盤接著算。
    */
   const trackOutage = () => {
     if (!market.phase || !market.connected) return;
     const now = systemNow();
     const previous = lastTickAt;
-    const prevPhase = lastPhase;
-    const prevDay = lastDay;
-    const phase = market.phase();
-    const day = today();
     lastTickAt = now;
-    lastPhase = phase;
-    lastDay = day;
     const connected = market.connected();
     const slept = previous !== undefined && now - previous >= sleepGap;
-    if (!outage && day !== undefined && watchingAny()) {
-      const sameDay = prevDay === day;
-      if (restartPending && (phase === 'open' || phase === 'post')) {
-        startOutage(day, now, now, { restart: true, slept: false, inSession: phase === 'open' });
+    const ending: [OutageTrack, OutageState][] = [];
+    for (const t of tracks) if (trackMarket(t, now, previous, connected, slept)) ending.push([t, t.outage!]);
+    // 一起接回的只推一次：推過「中斷」的先（它的「恢復」一定要推），再來是斷最久的
+    ending.sort(([, a], [, b]) => Number(b.pushed === 'notice') - Number(a.pushed === 'notice') || a.from - b.from);
+    let told = false;
+    for (const [t, o] of ending) told = endOutage(t, o, now, told);
+  };
+
+  /** 看一個市場（trackOutage）；回傳這一段是不是接回了。 */
+  const trackMarket = (t: OutageTrack, now: Micros, previous: Micros | undefined, connected: boolean, slept: boolean): boolean => {
+    const { lastPhase: prevPhase, lastDay: prevDay } = t;
+    const phase = t.phase();
+    const day = t.tradingDay();
+    t.lastPhase = phase;
+    t.lastDay = day;
+    const opened = phase === 'open' || phase === 'break' || phase === 'post';
+    const sameDay = prevDay === day;
+    const watched = watchingIn(t);
+    const openAt = (since: Micros) => t.openAt(since) ?? since;
+    if (!t.outage && day !== undefined && watched) {
+      if (t.restartPending && opened) {
+        startOutage(t, day, now, now, { restart: true, slept: false, inSession: phase === 'open' });
       } else if (slept && prevPhase === 'open' && prevDay !== undefined && !sameDay) {
-        startOutage(prevDay, previous!, now, { restart: false, slept: true, inSession: true });
-        if (phase === 'open' || phase === 'post') {
+        const before = startOutage(t, prevDay, previous!, now, { restart: false, slept: true, inSession: true });
+        if (opened) {
           // 今天開盤之後才醒：前一天那段只記「沒補查到」（不推合成的那一則），今天從開盤另算一段，照常推、照常補查。
-          const stale = outage!;
-          stale.to = now;
-          outage = undefined;
-          log?.info('alert.outage-end', { index: stale.index, seconds: Math.round((now - stale.from) / 1_000_000), pushed: stale.pushed, restart: false });
-          queueRecheck(stale);
-          startOutage(day, market.openAt?.() ?? now, now, { restart: false, slept: true, inSession: true });
+          closeOutage(t, before, now);
+          startOutage(t, day, t.openAt(previous!) ?? now, now, { restart: false, slept: true, inSession: true });
         }
-      } else if (slept && (phase === 'open' || (prevPhase === 'open' && sameDay) || (phase === 'post' && !(prevPhase === 'post' && sameDay)))) {
-        const open = market.openAt?.();
-        startOutage(day, open === undefined ? previous! : Math.max(previous!, open), now, { restart: false, slept: true, inSession: true });
+      } else if (slept && (phase === 'open' || (prevPhase === 'open' && sameDay) || (opened && !(prevPhase === phase && sameDay)))) {
+        startOutage(t, day, Math.max(previous!, openAt(previous!)), now, { restart: false, slept: true, inSession: true });
       } else if (phase === 'open' && !connected) {
-        startOutage(day, now, now, { restart: false, slept: false, inSession: true });
+        startOutage(t, day, now, now, { restart: false, slept: false, inSession: true });
       }
-    } else if (outage && slept) {
-      outage.slept = true;
-      outage.wokeAt = now;
+    } else if (t.outage && slept) {
+      t.outage.slept = true;
+      t.outage.wokeAt = now;
     }
-    if (day !== undefined) restartPending = false;
-    const o = outage;
-    if (!o) return;
+    if (day !== undefined) t.restartPending = false;
+    const before = t.outage;
+    if (before && day !== undefined && prevDay !== undefined && !sameDay && before.tradingDay === prevDay && phase === 'open') {
+      // 換日就開盤的市場：盤中斷著換日，前一天那段補查不了，今天的照樣要補查。推過的那一則接著算（恢復時推給同樣那幾台）。
+      closeOutage(t, before, now);
+      const next = startOutage(t, day, openAt(previous ?? now), now, { restart: false, slept: before.slept, inSession: true });
+      Object.assign(next, { pushed: before.pushed, sentTo: before.sentTo, tag: before.tag, wokeAt: before.wokeAt });
+    }
+    const o = t.outage;
+    if (!o) return false;
     if (phase === 'open') o.inSession = true;
     const settled = o.wokeAt === undefined || now - o.wokeAt >= WAKE_SETTLE_MICROS;
-    if (connected && settled) { endOutage(o, now); return; }
-    if (o.pushed === 'none' && !o.quiet && !connected && settled && phase === 'open' && watchingAny() && now - o.from >= OUTAGE_NOTICE_MICROS) announce(o);
+    if (connected && settled) return true;
+    // 別的市場這次已經推過「中斷」的不再推（來源是同一個）
+    if (o.pushed === 'none' && !o.quiet && !connected && settled && phase === 'open' && watched && now - o.from >= OUTAGE_NOTICE_MICROS
+      && !tracks.some((x) => x.outage?.pushed === 'notice')) announce(t, o);
+    return false;
   };
 
   /**
    * 沒補查到（4c 第 3 點）：寫一筆紀錄（沒有哪一條）、推一則。一天共用一個 tag，內文寫今天沒補查到幾段、最近一段的時段。
    */
-  const noBackfill = async (day: TradingDay, from: Micros | undefined, to: Micros | undefined) => {
+  const noBackfill = async (t: OutageTrack, day: TradingDay, from: Micros | undefined, to: Micros | undefined) => {
     const now = systemNow();
-    const count = (missedCount.get(day) ?? 0) + 1;
-    missedCount.set(day, count);
+    const count = (t.missed.get(day) ?? 0) + 1;
+    t.missed.set(day, count);
     // 一天只推前 💡 6 則（共用一個 tag，手機上本來就只留最後一則），之後的只記。
     const quiet = count > BACKFILL_NOTICES_PER_DAY;
     const pending: Omit<AlertEvent, 'id'> = {
@@ -1357,7 +1428,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    * 新的高低可能是設定之前的：只有最新價在線上才觸發，其他的最多標「判斷不了」。排著的幾段併成一次（時段從最早到最晚）。
    * 10 秒之後才回來的快照照樣併進快照（4b 照一般的快照處理），不再補查。
    */
-  const recheckOutages = async (batch: OutageState[]) => {
+  const recheckOutages = async (t: OutageTrack, batch: OutageState[]) => {
     const first = batch[0]!;
     const last = batch.at(-1)!;
     const restart = batch.some((o) => o.restart);
@@ -1365,7 +1436,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const gapTo = last.to;
     const extra = { ...(gapFrom === undefined ? {} : { gapFrom }), ...(gapTo === undefined ? {} : { gapTo }) };
     const finish = (result: 'done' | 'missed' | 'skipped') => { for (const o of batch) o.backfill = result; };
-    const day = today();
+    const day = t.tradingDay();
     // 停著等查快照的（refreshExtreme）不比：價位還沒對好，放開時自己判斷查詢期間的成交
     const eligible = (record: AlertRecord) => record.enabled && record.level !== undefined && record.side === 'pending' && !refreshing.has(record.id)
       && record.lastTriggeredDay !== today(record.instrument) && !(isDailyLevelCondition(record.condition) && record.levelDay !== today(record.instrument));
@@ -1374,22 +1445,22 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (stale.length) {
       if (stale.some((o) => o.restart || o.armed.size)) {
         for (const o of stale) o.backfill = 'missed';
-        await noBackfill(stale[0]!.tradingDay, stale[0]!.restart ? undefined : stale[0]!.from, stale.at(-1)!.to);
+        await noBackfill(t, stale[0]!.tradingDay, stale[0]!.restart ? undefined : stale[0]!.from, stale.at(-1)!.to);
       } else {
         for (const o of stale) o.backfill = 'skipped';
       }
       batch = batch.filter((o) => o.tradingDay === day);
       if (!batch.length) return;
     }
-    const list = day === undefined ? [] : [...alerts.values()].filter(eligible);
+    const list = day === undefined ? [] : [...alerts.values()].filter((r) => trackOf(r.instrument) === t && eligible(r));
     if (!list.length || day === undefined) { finish('skipped'); return; }
     const instruments = [...new Set(list.map((r) => r.instrument))].sort();
-    const used = backfillCount.get(day) ?? 0;
+    const used = t.backfills.get(day) ?? 0;
     let answer: BackfillAnswer | undefined;
     if (used >= BACKFILLS_PER_DAY) {
       log?.warn('alert.backfill-over-limit', { index: last.index });
     } else {
-      backfillCount.set(day, used + 1);
+      t.backfills.set(day, used + 1);
       let handle: unknown;
       try {
         const { backfill } = options;
@@ -1397,16 +1468,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
           ? backfill(ids).catch((error: unknown) => { log?.error('alert.backfill-failed', error); return undefined; })
           : Promise.resolve(undefined));
         const late = new Promise<undefined>((resolve) => { handle = timers.setTimeout(() => resolve(undefined), options.backfillTimeoutMs ?? BACKFILL_TIMEOUT_MS); });
-        // 每個市場各等各的：一個一直不回，別的市場查到的照樣用。
-        const groups = options.backfillGroups?.(instruments) ?? [instruments];
-        const answers = (await Promise.all(groups.map((ids) => Promise.race([query(ids), late])))).filter((a) => a !== undefined);
-        if (answers.length) answer = { fresh: new Map(answers.flatMap((a) => [...a.fresh])), answered: new Set(answers.flatMap((a) => [...a.answered])) };
+        answer = await Promise.race([query(instruments), late]);
       } finally {
         if (handle !== undefined) timers.clearTimeout(handle);
       }
     }
     const changed: AlertRecord[] = [];
-    if (answer && today() === day) {
+    if (answer && t.tradingDay() === day) {
       for (const record of list) {
         if (!answer.answered.has(record.instrument)) continue;
         // 等的時候改過、刪掉、觸發了的不比（改過的是新的一條，基準是之後才記的）。
@@ -1435,12 +1503,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     // 沒查到的留著（接回之後第一筆越過的可能是中斷期間就到了）。
     for (const [id, gap] of [...lateFirst]) {
       const instrument = alerts.get(id)?.instrument;
+      if (instrument !== undefined && trackOf(instrument) !== t) continue;
       if (gap.to === gapTo && (instrument === undefined || answer?.answered.has(instrument) || !instruments.includes(instrument))) lateFirst.delete(id);
     }
     const missed = !answer || instruments.some((id) => !answer.answered.has(id));
     finish(missed ? 'missed' : 'done');
-    log?.info('alert.backfill', { index: last.index, outages: batch.length, instruments: instruments.length, missed });
-    if (missed) await noBackfill(day, gapFrom, gapTo);
+    log?.info('alert.backfill', { ...marketOf(t), index: last.index, outages: batch.length, instruments: instruments.length, missed });
+    if (missed) await noBackfill(t, day, gapFrom, gapTo);
   };
 
   const applyOne = async (envelope: AlertEnvelope): Promise<AlertResult> => {
@@ -1498,7 +1567,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       for (const record of await storage.loadAlerts()) alerts.set(record.id, record);
       for (const instrument of new Set([...alerts.values()].map((a) => a.instrument))) rebuild(instrument);
       // 伺服器重開也算一段中斷（4c 第 2 點）：有在盯的提醒的話，第一次 tick 看今天開盤了沒有。
-      restartPending = watchingAny();
+      for (const t of tracks) t.restartPending = watchingIn(t);
       log?.info('alert.loaded', { alerts: alerts.size });
     },
 

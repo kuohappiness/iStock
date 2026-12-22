@@ -413,7 +413,7 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     },
     // 到價提醒最近幾段行情中斷（4c；只有時段與推了什麼，沒有價格）。
     'alert-outages': () => core.alerts.outages().map((o) => ({
-      day: o.tradingDay, index: o.index, from: o.restart ? null : microsToLocalText(o.from, options.venue), to: o.to === undefined ? null : microsToLocalText(o.to, options.venue),
+      day: o.tradingDay, ...(o.market === undefined ? {} : { market: o.market }), index: o.index, from: o.restart ? null : microsToLocalText(o.from, options.venue), to: o.to === undefined ? null : microsToLocalText(o.to, options.venue),
       seconds: o.to === undefined ? null : Math.round((o.to - o.from) / 1_000_000), restart: o.restart, slept: o.slept, pushed: o.pushed, backfill: o.backfill ?? null,
     })),
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
