@@ -6,10 +6,10 @@
 
 | 角色 | 由誰擔任 |
 |---|---|
-| 規劃者 | Claude Opus 5.5，推理等級 xhigh：寫任務規格、做大的設計。最重要的題目（例如資訊安全）再請 Fable 5.2 xhigh 一起想 |
-| 實作者 | Claude Opus 5.5，在雲端做；送獨立查核前先自己跑一輪改壞的檢驗（試行，見〈送審與合併〉） |
-| 獨立查核者 | 每次開一個沒參與實作的新 session，審〈高風險範圍〉的改動，最多 2 輪，要第 3 輪先在 PR 說明寫理由並告訴使用者（[D-016](../decisions/D-016.md)）。第一輪審整個 PR；第二輪起只審上一輪之後的修正（修正的 diff 與它碰到的地方）。用哪個模型照順序（✅ 使用者 2026-12-10 選定，2026-12-22 加入 Gemini）：① Codex（`gpt-6.2-sol`，推理等級 high；雲端沒有 Codex，做法見下方〈用 Codex 審查〉）；② Codex 的額度用完，請使用者用 Gemini 在雲端唯讀掛完整 repo 審、把結果貼回來（試行：前 3 個 PR 在結果檔記「成立幾條／共幾條」，不到一半就拿掉這一順位）；③ 使用者不方便貼，或 Gemini 也不能用，改開 Fable 5.2 high 的子代理。換了順位都告訴使用者 |
-| 整合者 | Claude Opus 5.5：對照規格、核對審查的發現、合併；有程式的 PR 照〈送審與合併〉的「低風險的程式 PR」自動合併或先問使用者，同意卡照〈送審與合併〉寫獨立查核 |
+| 規劃者 | Claude Opus，推理等級 xhigh：寫任務規格、做大的設計。最重要的題目（例如資訊安全）再請 Fable xhigh 一起想 |
+| 實作者 | Claude Opus，在雲端做；送獨立查核前先自己跑一輪改壞的檢驗（試行，見〈送審與合併〉） |
+| 獨立查核者 | 每次開一個沒參與實作的新 session，審〈高風險範圍〉的改動，最多 2 輪，要第 3 輪先在 PR 說明寫理由並告訴使用者（[D-016](../decisions/D-016.md)）。第一輪審整個 PR；第二輪起只審上一輪之後的修正（修正的 diff 與它碰到的地方）。用哪個模型照順序（✅ 使用者 2026-12-10 選定，2026-12-22 加入 Gemini）：① Codex（`gpt-6.2-sol`，推理等級 high；雲端沒有 Codex，做法見下方〈用 Codex 審查〉）；② Codex 的額度用完，請使用者用 Gemini 在雲端唯讀掛完整 repo 審、把結果貼回來（試行：前 3 個 PR 在結果檔記「成立幾條／共幾條」，不到一半就拿掉這一順位）；③ 使用者不方便貼，或 Gemini 也不能用，改開 Fable high 的子代理。換了順位都告訴使用者 |
+| 整合者 | Claude Opus：對照規格、核對審查的發現、合併；有程式的 PR 照〈送審與合併〉的「低風險的程式 PR」自動合併或先問使用者，同意卡照〈送審與合併〉寫獨立查核 |
 
 同一個 agent 檢查自己的成果不算獨立審查，所以驗收條件要先寫成能用程式判斷的句子。困難的除錯照〈卡關時的升級〉。
 
@@ -17,12 +17,12 @@
 
 - 在使用者的電腦上跑：開 Remote Control，在已核准的資料夾底下的暫存資料夾 clone 這個公開 repo 的審查分支，用 Codex App 附的 CLI 跑 `codex exec -m gpt-6.2-sol -c model_reasoning_effort=high --sandbox read-only "<審查請求>"`。原本的資料夾不動、不 commit，回報 Codex 的原文。
 - 審查請求照 code-quality skill 的範本寫，第一句寫「先讀 AGENTS.md 與 docs/agents/quality.md」。Codex 的發現和其他審查一樣，由整合者逐項核對再修。
-- 回報額度用完（usage limit）或電腦連不上時，照上方〈角色〉獨立查核者的順序換下一順位（② Gemini 試行 → ③ Fable 5.2 high 子代理），並在回覆使用者時說換了哪個模型、為什麼。
+- 回報額度用完（usage limit）或電腦連不上時，照上方〈角色〉獨立查核者的順序換下一順位（② Gemini 試行 → ③ Fable high 子代理），並在回覆使用者時說換了哪個模型、為什麼。
 
 ### 用 API 金鑰審查
 
-- 2026-12-10 起只用在 leak-read（使用者選定）；再審改照〈角色〉的順序。工具仍收 `--kind recheck`（Fable 5.2 high，單次預設 15 美元、最多 30），只在使用者要求時用。模型與推理等級跟著種類固定，不能自己改：
-  - leak-read：`node tools/api-review.mjs --kind leak-read --prompt-file <給讀稿者的話加檔案路徑> --out <結果檔>`（Sonnet 5.5 medium，單次預設 2 美元、最多 5）。
+- 2026-12-10 起只用在 leak-read（使用者選定）；再審改照〈角色〉的順序。工具仍收 `--kind recheck`（Fable high，單次預設 15 美元、最多 30），只在使用者要求時用。模型與推理等級跟著種類固定，不能自己改：
+  - leak-read：`node tools/api-review.mjs --kind leak-read --prompt-file <給讀稿者的話加檔案路徑> --out <結果檔>`（Sonnet medium，單次預設 2 美元、最多 5）。
 - 在審查對象的 worktree 裡跑。它用 `claude --bare`：只認 API 金鑰，不會退回帳號登入；但不讀 CLAUDE.md、不跑 hook，所以工具只有 `Read`、`Grep`、`Glob`，沒有 Bash（git 的 `--output` 能寫檔、`--no-index` 能讀任何檔）；讀檔只准工作資料夾與提示檔所在的資料夾，其他地方（包括 `/proc`）一律被拒，`.local` 資料夾不准讀；skill、slash 指令與設定檔都不載入。2026-12-03 用真的 claude 探過：提示檔的資料夾讀得到，`/proc/self/status`、`/etc/hostname` 被拒。
 - 提示檔、要審的 diff 與 commit 訊息放在同一個專用的暫存資料夾（那個資料夾整個讀得到，不要放別的東西），審查請求寫出檔的路徑；第一句寫「先讀 AGENTS.md 與 docs/agents/quality.md」。
 - 失敗時結果檔會寫「沒有完成」，不留上一次的結果。exit 1（額度用完、到單次上限或 claude 出錯）看錯誤訊息；額度用完就改開子代理，並告訴使用者。
