@@ -7,7 +7,7 @@ import { venueSchedule } from '../../../../packages/model/src/schedule.ts';
 import { crispLine, localToMicros } from '@istock/sdk';
 import type {
   AlertAccess, Bar, ChartInterval, ChartSurface, DeviceData, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess,
-  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, WatchlistAccess,
+  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TodaySlot, WatchlistAccess,
 } from '@istock/sdk';
 
 /** 測試圖層畫什麼、要不要拿走滑鼠。價格是實際價格，位置是第幾根。 */
@@ -44,6 +44,8 @@ export interface PageConfig {
   panels: { key: string; instrument: InstrumentId }[];
   /** 每張圖登記的測試圖層；空的或沒寫是不登記。 */
   layers?: LayerConfig[];
+  /** 給 K 線今天那一塊的能力（PanelContext.today，電腦版第 6 段）：交出來的那一塊在 T.slots，測試自己打開、收起來。 */
+  today?: boolean;
 }
 
 export interface LayerLog {
@@ -58,6 +60,8 @@ export interface LayerLog {
   key: string[];
   keyUp: string[];
   leave: number;
+  /** todayChanged 收到的：座標（今天那一塊多寬）或 0（收起來）。 */
+  today: number[];
   /** 最後一次畫的：垂直線、水平線在畫布上的位置（實際的點）與像素比。 */
   last?: { vx?: number; hy?: number; ratio: { x: number; y: number }; width: number; height: number };
 }
@@ -151,6 +155,7 @@ const alerts = { list: () => [], events: () => [], onChange: () => noop, state: 
 const logs: Record<string, LayerLog[]> = {};
 const surfaces: Record<string, ChartSurface<HTMLElement, CanvasRenderingContext2D>> = {};
 const removers: Record<string, (() => void)[]> = {};
+const slots: Record<string, TodaySlot<HTMLElement>> = {};
 
 function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: ChartSurface<HTMLElement, CanvasRenderingContext2D>): SurfaceLayer<CanvasRenderingContext2D> {
   let view: SurfaceView | undefined;
@@ -216,9 +221,10 @@ function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: Char
     keyDown(k) { boom('keyDown'); log.key.push(k.key); return !!cfg.keys?.includes(k.key); },
     keyUp(k) { log.keyUp.push(k.key); },
     leave() { log.leave++; },
+    todayChanged(today) { log.today.push(today?.width ?? 0); },
   };
 }
-const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [], keyUp: [], leave: 0 });
+const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [], keyUp: [], leave: 0, today: [] });
 
 const addLayers = (key: string, cfgs: readonly LayerConfig[]) => {
   const surface = surfaces[key]!;
@@ -243,6 +249,7 @@ for (const p of config.panels) {
     perf: { begin: noop, priceWritten: noop, chartSet: noop },
     select: noop, preload: noop,
     widgets: () => ({ setInstrument: noop, dispose: noop }),
+    ...(config.today ? { today: { offer: (slot: TodaySlot<HTMLElement>) => { slots[p.key] = slot; return () => { delete slots[p.key]; }; } } } : {}),
     layers: (surface): LayerHost => {
       surfaces[p.key] = surface as ChartSurface<HTMLElement, CanvasRenderingContext2D>;
       if (config.layers?.length) addLayers(p.key, config.layers);
@@ -420,7 +427,7 @@ async function frameTimes(key: string, ms: number) {
 declare global {
   interface Window {
     T: {
-      logs: typeof logs; surfaces: typeof surfaces; addLayers: typeof addLayers; removers: typeof removers;
+      logs: typeof logs; surfaces: typeof surfaces; slots: typeof slots; addLayers: typeof addLayers; removers: typeof removers;
       sample: typeof sample; hlineColumn: typeof hlineColumn; wheelAndSample: typeof wheelAndSample; sampleAfterNextMove: typeof sampleAfterNextMove; pending?: Promise<unknown>;
       pushBar: typeof pushBar; frameTimes: typeof frameTimes; canvases: typeof canvases; dispose(key: string): void;
       setInstrument(key: string, id: InstrumentId): void;
@@ -430,7 +437,7 @@ declare global {
   }
 }
 window.T = {
-  logs, surfaces, addLayers, removers, sample, hlineColumn, wheelAndSample, sampleAfterNextMove, pushBar, frameTimes, canvases, slotOfDay, dayAt,
+  logs, surfaces, slots, addLayers, removers, sample, hlineColumn, wheelAndSample, sampleAfterNextMove, pushBar, frameTimes, canvases, slotOfDay, dayAt,
   dispose: (key) => { built.find((b) => b.key === key)?.dispose(); },
   setInstrument: (key, id) => { built.find((b) => b.key === key)?.setInstrument(id); },
   holdSeries: (ids) => { for (const id of ids) holding.add(id); },

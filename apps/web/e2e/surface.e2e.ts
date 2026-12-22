@@ -577,3 +577,63 @@ test('沒有層的時候：不多一條序列、不多一塊疊在上面的畫�
     assert.equal(await page.locator('.kl-surface:not([hidden])').count(), 0);
   } finally { await close(); }
 });
+
+test('今天那一塊的座標（電腦版第 6 段，畫線第 ② 層要用的）：縱座標和圖面同一個、分鐘換算來回一樣；接上、縮放、換股、收起來都告訴圖層', async () => {
+  const { page, errors, close } = await openSurfacePage(browser, built, { ...ONE([{ hline: 125 }]), today: true });
+  try {
+    const read = () => page.evaluate(() => {
+      const s = window.T.surfaces.k1!;
+      const t = s.today?.();
+      const v = s.view()!;
+      return t && {
+        id: t.instrument, minutes: t.minutes, width: t.width, y: [100, 125].map((p) => [t.yOf(p)!, v.yOf(p)!]), height: [t.price.height, v.height],
+        x: [t.xOf(0), t.xOf(135), t.xOf(270), t.xOf(999)], back: [t.minuteAt(t.xOf(135)), t.minuteAt(-50), t.minuteAt(9999)], price: t.priceAt(t.yOf(110)!)!,
+      };
+    });
+    assert.equal(await read(), undefined, '沒接的時候沒有座標');
+    const wide = (await paneOrigin(page)).width;
+    await page.evaluate(() => window.T.slots.k1!.open(true));
+    await nextFrame(page);
+    const a = (await read())!;
+    assert.equal(a.id, 'SIM:9101');
+    assert.equal(a.minutes, 270);
+    for (const [t, v] of a.y) assert.ok(Math.abs(t! - v!) < 0.001, '同一個價格在圖面與今天那一塊同一個高度');
+    assert.equal(a.height[0], a.height[1]);
+    assert.ok(Math.abs((a.x[0]! + a.x[2]!) / 2 - a.x[1]!) < 0.001 && a.x[0]! > 0 && a.x[2]! < a.width && a.x[3] === a.x[2], `開盤在左、收盤在右、超出的算在收盤（${a.x}）`);
+    assert.ok(Math.abs(a.back[0]! - 135) < 0.001);
+    assert.deepEqual(a.back.slice(1), [0, 270]);
+    assert.ok(Math.abs(a.price - 110) < 0.001);
+    assert.ok(Math.abs((await paneOrigin(page)).width - (wide - a.width)) <= 1, 'K 線那一格讓出一樣寬');
+    // 價格範圍：同一檔的高低算進去，別檔的不算；拿掉就回到原本的
+    const top = () => page.evaluate(() => window.T.surfaces.k1!.today!()!.yOf(180)!);
+    const base = await top();
+    assert.ok(base < 0, '180 原本在畫面上面');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9102', high: 180, low: 90 }));
+    await nextFrame(page);
+    assert.equal(await top(), base, '別檔的高低不算');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9101', high: 180, low: 90 }));
+    await nextFrame(page);
+    assert.ok(await top() > 0, '今天的高低放得下');
+    await page.evaluate(() => window.T.slots.k1!.scale.fit(undefined));
+    await nextFrame(page);
+    assert.equal(await top(), base);
+    // 縮放：告訴圖層；換股後新的還沒到時沒有座標，到了再給
+    const before = (await log(page)).today.length;
+    for (let i = 0; i < 6; i++) await page.evaluate(() => window.T.wheelAndSample('k1', 100, -300, { x: 300, y: 250 }));
+    assert.ok((await log(page)).today.length > before, '價格範圍變了就叫 todayChanged');
+    await page.evaluate(() => { window.T.holdSeries(['SIM:9102']); window.T.setInstrument('k1', 'SIM:9102'); });
+    await nextFrame(page);
+    assert.equal(await read(), undefined, '新的 K 線還沒到：沒有座標');
+    assert.equal((await log(page)).today.at(-1), 0);
+    await page.evaluate(() => window.T.releaseSeries());
+    await page.waitForFunction(() => window.T.surfaces.k1!.today!()?.instrument === 'SIM:9102');
+    assert.ok((await log(page)).today.at(-1)! > 0);
+    // 收起來：告訴圖層、K 線補滿
+    await page.evaluate(() => window.T.slots.k1!.open(false));
+    await nextFrame(page);
+    assert.equal(await read(), undefined);
+    assert.equal((await log(page)).today.at(-1), 0);
+    assert.equal((await paneOrigin(page)).width, wide);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
