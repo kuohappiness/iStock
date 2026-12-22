@@ -1,5 +1,5 @@
 // 畫面模組共用的顯示格式（docs/tasks/skeleton.md 5a 第 3 點）：漲跌、漲跌幅、量、時間。純計算，伺服器也載得了。
-import { formatPrice, localParts, parseInstrumentId, venueInfo } from '@istock/model';
+import { formatPrice, localParts, parseInstrumentId, utcOffsetMinutes } from '@istock/model';
 import type { InstrumentId, Micros } from '@istock/model';
 
 export type Direction = 'up' | 'down' | 'flat';
@@ -45,7 +45,7 @@ export function formatClock(ts: Micros, instrument: InstrumentId, seconds = fals
  * （docs/tasks/skeleton.md 5b、〈平台事實〉）。別的地方一律用標準的時間（epoch 微秒）。
  */
 export function chartTime(start: Micros, instrument: InstrumentId): number {
-  return Math.floor(start / 1_000_000) + venueInfo(parseInstrumentId(instrument).venue).utcOffsetMinutes * 60;
+  return Math.floor(start / 1_000_000) + utcOffsetMinutes(parseInstrumentId(instrument).venue, start) * 60;
 }
 
 /**

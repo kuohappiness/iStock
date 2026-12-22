@@ -1,6 +1,6 @@
 // 模擬行情的商品與交易日（docs/plans/core-formats.md 第 5 節、docs/tasks/skeleton.md 第 1 段）。
 // 代號全是自編的，放在自己的 SIM 市場：假資料永遠不會被當成真的股票。
-import { addDays, daysBetween, isTradingDayText, tickRule, weekday } from '@istock/sdk';
+import { addDays, daysBetween, isTradingDayText, kindRules, tickRule, weekday } from '@istock/sdk';
 import type { InstrumentId, TickRule, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
 
@@ -17,7 +17,6 @@ export interface SimInstrument {
   label?: string;
   name: string;
   kind: 'stock' | 'etf' | 'index';
-  tickRuleName: 'tw-stock' | 'tw-etf' | 'tw-index';
   rule: TickRule;
   /** 2024-01-01 的參考價。 */
   basePrice: number;
@@ -54,6 +53,9 @@ const STOCK_BANDS: [from: number, to: number, weight: number][] = [
   [500, 1000, 10], [1000, 5000, 35], [5000, 10000, 20], [10000, 50000, 25], [50000, 100000, 6], [100000, 200000, 4],
 ];
 
+/** 這一種商品的升降單位，照模擬行情的市場規則（modules/market-tw）。 */
+const ruleOf = (kind: SimInstrument['kind']) => tickRule(kindRules('SIM', kind)!.tickRule);
+
 export function buildUniverse(seed: number, count: number): SimInstrument[] {
   if (!Number.isInteger(count) || count < 1 || count > 9999) throw new Error(`模擬的商品數要在 1～9999：${count}`);
   const out: SimInstrument[] = [];
@@ -61,8 +63,7 @@ export function buildUniverse(seed: number, count: number): SimInstrument[] {
     const symbol = simSymbol(index);
     // 💡 每 100 檔有一檔是 ETF（2,000 檔裡 20 檔）。
     const kind = index % 100 === 0 ? 'etf' : 'stock';
-    const tickRuleName = kind === 'etf' ? 'tw-etf' : 'tw-stock';
-    const rule = tickRule(tickRuleName);
+    const rule = ruleOf(kind);
     const r = rngFor(seed, symbol, 'base');
     let price: number;
     if (kind === 'etf') price = r.range(1500, 15000);
@@ -75,7 +76,7 @@ export function buildUniverse(seed: number, count: number): SimInstrument[] {
     const tick = rule.bands.reduce((t, b) => (price >= b.from ? b.tick : t), 1);
     price -= price % tick;
     out.push({
-      index, id: `SIM:${symbol}`, symbol, name: `模擬${chineseNumber(index)}號`, kind, tickRuleName, rule, basePrice: price,
+      index, id: `SIM:${symbol}`, symbol, name: `模擬${chineseNumber(index)}號`, kind, rule, basePrice: price,
       thin: r.int(10) === 0,
     });
   }
@@ -90,7 +91,7 @@ export function buildUniverse(seed: number, count: number): SimInstrument[] {
 export function buildIndexes(seed: number, after: number): SimInstrument[] {
   const symbol = 'IX0001';
   const r = rngFor(seed, symbol, 'base');
-  return [{ index: after + 1, id: `SIM:${symbol}`, symbol, label: 'TAIEX', name: '模擬加權', kind: 'index', tickRuleName: 'tw-index', rule: tickRule('tw-index'), basePrice: r.range(1_800_000, 2_400_000), thin: false }];
+  return [{ index: after + 1, id: `SIM:${symbol}`, symbol, label: 'TAIEX', name: '模擬加權', kind: 'index', rule: ruleOf('index'), basePrice: r.range(1_800_000, 2_400_000), thin: false }];
 }
 
 // ── 交易日：星期一到五，扣掉設定的休市日（docs/tasks/skeleton.md 第 3 段 3-12）──────────────────

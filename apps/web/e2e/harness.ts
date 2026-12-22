@@ -1,6 +1,7 @@
 // 網頁 App 的端對端測試共用（docs/tasks/skeleton.md 第 5 段的 5-1～5-22）：真的伺服器（apps/server/src/main.ts，另一個程序）、
 // 固定種子的模擬行情、Playwright 的 Chromium。伺服器的資料夾是每次自己的暫存資料夾；行情時鐘用管理通道控制（sim.clock）。
 // 先跑 pnpm build:web：伺服器送的是 apps/web/dist。
+import '../../server/src/markets.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';

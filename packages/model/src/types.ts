@@ -9,7 +9,8 @@ export type TradingDay = string;
 /** 商品代碼，寫成「市場:代號」，例如 SIM:A001（草案 1.1）。 */
 export type InstrumentId = string;
 
-export type Venue = 'TWSE' | 'TPEX' | 'TAIFEX' | 'SIM';
+/** 市場代碼：哪幾個認得，看裝了哪些市場模組（market.ts）。 */
+export type Venue = string;
 export type Session = 'regular' | 'oddlot' | 'fixed';
 
 /** 每一筆標準資料都有的欄位（草案 1.6）。 */

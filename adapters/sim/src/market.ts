@@ -5,7 +5,7 @@
 // 2. 當天的逐筆與五檔（dayEvents）：開盤前試撮 → 09:00 開盤 → 盤中每分鐘幾筆到幾十筆、往收盤價靠過去 →
 //    13:25 起收盤前試撮 → 13:30 收盤（偶爾延到 13:33）→ 14:30 盤後定價。
 // 3. 歷史 K：當天的逐筆用 @istock/model 的切法組成 1 分 K、再合成日 K，所以「歷史」和「用即時逐筆合成的」一定一樣。
-import { addDays, addTicks, barsFromTrades, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
+import { addDays, addTicks, barsFromTrades, kindRules, limitPrices, localToMicros, mergeBars, MICROS_PER_SECOND } from '@istock/sdk';
 import type { Bar, Book, BookLevel, CorporateAction, Instrument, InstrumentDay, InstrumentId, Micros, Snapshot, TickRule, Trade, TradingDay } from '@istock/sdk';
 import { rngFor } from './random.ts';
 import { buildIndexes, buildUniverse, createSimCalendar, FIRST_DAY as FIRST_DAY_OF_HISTORY } from './universe.ts';
@@ -328,10 +328,9 @@ export function createMarket(config: SimConfig): Market {
     const list: Instrument[] = [];
     const days: InstrumentDay[] = [];
     for (const inst of instruments) {
-      // 指數的 lotSize 是 1（沒有張，D-011）。
       list.push({
         type: 'instrument', v: 0, instrument: inst.id, source: SOURCE, ts, symbol: inst.label ?? inst.symbol, venue: VENUE, name: inst.name,
-        kind: inst.kind, currency: 'TWD', priceDecimals: inst.rule.decimals, lotSize: inst.kind === 'index' ? 1 : 1000, tickRule: inst.tickRuleName,
+        kind: inst.kind, currency: 'TWD', priceDecimals: inst.rule.decimals, lotSize: kindRules(VENUE, inst.kind)!.lotSize, tickRule: inst.rule.name,
       });
       const p = plan(inst, day);
       // 指數沒有漲跌停、沒有當沖的分別：只有參考價（昨收）。

@@ -1,40 +1,19 @@
 // 時間的換算（docs/plans/core-formats.md 1.5）：時間點是 epoch 微秒；交易日、K 棒的切法與顯示用市場的時區。
-// 不靠執行環境的時區設定（TZ）與 Intl：台北時間是固定的 UTC+8（1979 年以後沒有日光節約時間），直接加減。
-// 之後加有日光節約時間的市場時，在 VENUES 換成那個市場的換算規則。
+// 不靠執行環境的時區設定（TZ）：時差照市場規則（market.ts）。台股寫固定的 +08:00，直接加減；有日光節約時間的市場查時區表。
+import { localMicrosToTs, marketOf, requireMarkets } from './market.ts';
 import type { InstrumentId, Micros, TradingDay, Venue } from './types.ts';
-
-export interface VenueInfo {
-  venue: Venue;
-  timeZone: string;
-  currency: string;
-  /** 和 UTC 差幾分鐘（固定的）。 */
-  utcOffsetMinutes: number;
-}
-
-export const VENUES: Readonly<Record<Venue, VenueInfo>> = {
-  TWSE: { venue: 'TWSE', timeZone: 'Asia/Taipei', currency: 'TWD', utcOffsetMinutes: 480 },
-  TPEX: { venue: 'TPEX', timeZone: 'Asia/Taipei', currency: 'TWD', utcOffsetMinutes: 480 },
-  TAIFEX: { venue: 'TAIFEX', timeZone: 'Asia/Taipei', currency: 'TWD', utcOffsetMinutes: 480 },
-  SIM: { venue: 'SIM', timeZone: 'Asia/Taipei', currency: 'TWD', utcOffsetMinutes: 480 },
-};
 
 export const MICROS_PER_SECOND = 1_000_000;
 export const MICROS_PER_MINUTE = 60 * MICROS_PER_SECOND;
 export const MICROS_PER_DAY = 24 * 60 * MICROS_PER_MINUTE;
-
-export function venueInfo(venue: string): VenueInfo {
-  const info = (VENUES as Record<string, VenueInfo>)[venue];
-  if (!info) throw new Error(`不認得的市場代碼：${venue}`);
-  return info;
-}
 
 /** 商品代碼拆成市場與代號（草案 1.1）：SIM:A001 → { venue: 'SIM', symbol: 'A001' }。代號照原樣當成文字。 */
 export function parseInstrumentId(id: InstrumentId): { venue: Venue; symbol: string } {
   const at = id.indexOf(':');
   if (at <= 0 || at === id.length - 1) throw new Error(`商品代碼要寫成「市場:代號」：${id}`);
   const venue = id.slice(0, at);
-  venueInfo(venue);
-  return { venue: venue as Venue, symbol: id.slice(at + 1) };
+  marketOf(venue);
+  return { venue, symbol: id.slice(at + 1) };
 }
 
 /** 代號的格式：英數開頭，只有英數與 . _ -，最多 20 個字。 */
@@ -46,6 +25,7 @@ const SYMBOL_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,19}$/;
  */
 export function isValidInstrument(value: unknown): value is InstrumentId {
   if (typeof value !== 'string' || value.length > 32) return false;
+  requireMarkets();
   try {
     return SYMBOL_PATTERN.test(parseInstrumentId(value as InstrumentId).symbol);
   } catch {
@@ -67,18 +47,21 @@ export function localTextToMicros(text: string, venue: Venue = 'TWSE'): Micros {
     throw new Error(`時間不存在：${text}`);
   }
   const micros = Number(frac.slice(0, 6).padEnd(6, '0'));
-  return (ms - venueInfo(venue).utcOffsetMinutes * 60_000) * 1000 + micros;
+  return localMicrosToTs(marketOf(venue), ms * 1000 + micros);
 }
 
-/** 當地的年月日時分秒換成時間點。 */
+/** 當地的年月日時分秒換成時間點；hour、minute 可以超過一天（29 時是隔天當地的 05:00）。 */
 export function localToMicros(venue: Venue, day: TradingDay, hour = 0, minute = 0, second = 0): Micros {
   const [y, mo, d] = day.split('-').map(Number) as [number, number, number];
-  return (Date.UTC(y, mo - 1, d, hour, minute, second) - venueInfo(venue).utcOffsetMinutes * 60_000) * 1000;
+  return localMicrosToTs(marketOf(venue), Date.UTC(y, mo - 1, d, hour, minute, second) * 1000);
 }
+
+/** 那個市場在這個時間點和 UTC 差幾分鐘（東邊是正的）。 */
+export const utcOffsetMinutes = (venue: Venue, ts: Micros): number => marketOf(venue).offsetAt(ts);
 
 /** 時間點在那個市場是哪一天、當天的第幾微秒（從當地的 00:00 算）。 */
 export function localParts(ts: Micros, venue: Venue): { day: TradingDay; microsOfDay: number } {
-  const local = ts + venueInfo(venue).utcOffsetMinutes * MICROS_PER_MINUTE;
+  const local = ts + marketOf(venue).offsetAt(ts) * MICROS_PER_MINUTE;
   const dayIndex = Math.floor(local / MICROS_PER_DAY);
   const date = new Date(dayIndex * 86_400_000);
   const day = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;

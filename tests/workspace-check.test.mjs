@@ -383,6 +383,15 @@ describe('說明書：過定義、進入點的匯出對得上（1-4 的 repo 部
     assert.match(problems, /modules\/broken\/manifest\.json: entry\.server 載入失敗：載入時出錯/);
     assert.match(problems, /modules\/twin\/manifest\.json: id：istock\.indicator-x 和 modules\/ok\/manifest\.json 重複/);
   });
+  test('兩個市場模組寫了同一個市場代碼或同名的升降單位：失敗（台指期第 1 段）', async () => {
+    const taiwan = readFileSync(join(REPO, 'modules/market-tw/manifest.json'), 'utf8');
+    const root = fakeRepo({ 'modules/a/manifest.json': taiwan, 'modules/b/manifest.json': taiwan.replace('istock.market-tw', 'istock.market-b').replace('"id": "tw"', '"id": "b"') });
+    const problems = (await checkManifests(root)).join('\n');
+    assert.match(problems, /市場代碼重複：TWSE/);
+    assert.match(problems, /升降單位的名稱重複：tw-stock/);
+    assert.match(problems, /id 重複：sim/);
+    assert.deepEqual(await checkManifests(fakeRepo({ 'modules/a/manifest.json': taiwan })), []);
+  });
   test('「轉接器」的兩個定義要一致：adapters/ 底下沒有 provides.adapter、modules/ 底下有 provides.adapter 都失敗（W2）', async () => {
     const adapterManifest = readFileSync(join(REPO, 'adapters/sim/manifest.json'), 'utf8');
     const root = fakeRepo({

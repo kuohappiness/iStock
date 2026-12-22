@@ -1,5 +1,5 @@
 // 畫線第 1 段：交易分鐘軸、市場的時段介面、一張圖的橫軸（docs/tasks/drawing.md 第 1 段）。
-// 預期值都是手算寫死的：台股一天 09:00～13:30 是 270 分鐘；休市日照 holidays-tw.ts（2026 年 2 月的春節連假、2/27 補假）。
+// 預期值都是手算寫死的：台股一天 09:00～13:30 是 270 分鐘；休市日照台股市場模組的表（2026 年 2 月的春節連假、2/27 補假）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localToMicros, venueSchedule } from '@istock/model';

@@ -150,8 +150,8 @@ test('WL-1-2 電腦：移除 2 檔，10 秒內按復原，伺服器沒收到、�
 
   await deskRow('A008').click();
   await deskRow('A009').click({ modifiers: ['Shift'] });
+  const removedAt = Date.now(); // 按之前就記：按完才記的話，畫面的 10 秒早開始幾毫秒，會量到差一點點不到 10 秒
   await dwl().locator('.wl-scroll').press('Delete');
-  const removedAt = Date.now();
   await page.waitForTimeout(8_000);
   assert.deepEqual(await serverGroup(page, '自選股'), S('A001', 'A004', 'A006', 'A007', 'A008', 'A009'), '8 秒時還沒送');
   await until(() => serverGroup(page, '自選股'), (v) => same(v, S('A001', 'A004', 'A006', 'A007')), '10 秒後送出', 5_000);

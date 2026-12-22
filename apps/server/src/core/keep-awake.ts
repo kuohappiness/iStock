@@ -1,8 +1,8 @@
-// 盤中保持清醒（docs/tasks/skeleton.md 6b；D-004 第 1 點）：交易日的 💡 08:30～13:45（行情時鐘的台北時間）向作業系統要求不睡眠，
-// 時間到就放掉。休市的表沒有那一年時（不知道是不是交易日）照交易日算：多醒一天比漏掉一天好。
+// 盤中保持清醒（docs/tasks/skeleton.md 6b；D-004 第 1 點）：交易日每一段的 💡 開盤前 30 分鐘到收盤後 15 分鐘（行情時鐘；台股是
+// 08:30～13:45）向作業系統要求不睡眠，時間到就放掉。休市的表沒有那一年時（不知道是不是交易日）照交易日算：多醒一天比漏掉一天好。
 // 每分鐘看一次；要求的程序自己結束了（被結束、起不來），下一分鐘再要一次。
 import type { Micros, Venue } from '@istock/model';
-import { localParts } from '@istock/model';
+import { addDays, localParts, MICROS_PER_MINUTE } from '@istock/model';
 import type { TradingCalendar } from './calendar.ts';
 import type { Logger } from './log.ts';
 import type { Timers } from './scheduler.ts';
@@ -17,9 +17,6 @@ export interface KeepAwakeOptions {
   hold: () => KeepAwakeHold;
   timers: Timers;
   log: Logger;
-  /** 💡 08:30～13:45，從 00:00 起算的分鐘。 */
-  fromMinute?: number;
-  toMinute?: number;
 }
 
 export interface KeepAwake {
@@ -29,19 +26,22 @@ export interface KeepAwake {
   stop(): void;
 }
 
-const MINUTE_MICROS = 60_000_000;
+/** 💡 開盤前、收盤後各多醒幾分鐘。 */
+const BEFORE_OPEN = 30 * MICROS_PER_MINUTE;
+const AFTER_CLOSE = 15 * MICROS_PER_MINUTE;
 
 export function createKeepAwake(options: KeepAwakeOptions): KeepAwake {
-  const from = options.fromMinute ?? 8 * 60 + 30;
-  const to = options.toMinute ?? 13 * 60 + 45;
   let current: KeepAwakeHold | undefined;
   let timer: unknown;
   let stopped = false;
 
   const wanted = () => {
-    const { day, microsOfDay } = localParts(options.now(), options.venue);
-    const minute = Math.floor(microsOfDay / MINUTE_MICROS);
-    return minute >= from && minute < to && options.calendar.isTradingDay(options.venue, day) !== false;
+    const now = options.now();
+    const days = options.calendar.days(options.venue);
+    const today = localParts(now, options.venue).day;
+    // 夜盤屬於下一個交易日，過了午夜還在開的可能是昨天的：前後都看。
+    return [addDays(today, -1), today, days.next(today)].some((day) => days.isOpen(day)
+      && days.sessions(day).some((s) => now >= s.start - BEFORE_OPEN && now < s.end + AFTER_CLOSE));
   };
   const release = () => {
     if (!current) return;

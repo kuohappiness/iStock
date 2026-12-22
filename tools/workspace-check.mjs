@@ -46,12 +46,22 @@ export function errorLine(error, root = REPO) {
   return `${name}：${withoutPaths(error instanceof Error ? error.message : String(error), root)}`;
 }
 
+/**
+ * 載入模組的進入點與產生器之前先裝上市場規則（它們會用到交易日與升降單位），和伺服器的進入點一樣。
+ * 裝不上（例如說明書寫壞了）不在這裡報：說明書的檢查會寫出是哪個欄位。
+ */
+async function installMarketRules() {
+  try { await import(pathToFileURL(join(REPO, 'apps/server/src/markets.ts')).href); } catch { /* 見上面 */ }
+}
+
 /** 說明書：每個 modules/*、adapters/* 都要有一份，過定義，進入點載入得了、匯出的名稱對得上。 */
 export async function checkManifests(root) {
-  const { checkManifest, checkEntryExports } = await import(pathToFileURL(join(REPO, 'packages/model/src/manifest.ts')).href);
+  await installMarketRules();
+  const { checkManifest, checkEntryExports, marketClashes } = await import(pathToFileURL(join(REPO, 'packages/model/src/manifest.ts')).href);
   const problems = [];
   // 模組的 id 不能重複：自動群組的代碼（auto:<模組>/<id>）、設定的鍵都用它分（自選股第 5 段獨立查核第 1 輪 10）
   const ids = new Map();
+  const markets = [];
   for (const { group, dir } of moduleDirs(root)) {
     const rel = (path) => posixPath(relative(root, path));
     const file = join(dir, 'manifest.json');
@@ -63,12 +73,13 @@ export async function checkManifests(root) {
     const first = ids.get(result.manifest.id);
     if (first) problems.push(`${rel(file)}: id：${result.manifest.id} 和 ${first} 重複`);
     else ids.set(result.manifest.id, rel(file));
+    markets.push(...(result.manifest.provides.markets ?? []));
     // 「轉接器」的兩個定義要一致：說明書有 provides.adapter（可以要網路與即時行情），資料夾在 adapters/（可以用 node:）。
     const isAdapter = result.manifest.provides.adapter !== undefined;
     if (group === 'adapters' && !isAdapter) { problems.push(`${rel(file)}: adapters/ 底下的要是轉接器（說明書要有 provides.adapter）`); continue; }
     if (group === 'modules' && isAdapter) { problems.push(`${rel(file)}: 轉接器（provides.adapter）要放在 adapters/，不能放在 modules/`); continue; }
     for (const side of result.manifest.runsOn) {
-      // 只提供主題的模組沒有進入點（說明書的定義已經擋了其他種類缺進入點的）
+      // 只提供主題或市場規則的模組沒有進入點（說明書的定義已經擋了其他種類缺進入點的）
       if (result.manifest.entry[side] === undefined) continue;
       const entry = resolve(dir, result.manifest.entry[side]);
       if (!entry.startsWith(dir + sep) || !existsSync(entry)) { problems.push(`${rel(file)}: entry.${side} 的檔不在模組的資料夾裡：${result.manifest.entry[side]}`); continue; }
@@ -77,6 +88,8 @@ export async function checkManifests(root) {
       for (const e of checkEntryExports(result.manifest, side, { ...exports })) problems.push(`${rel(file)}: ${e.path}：${e.message}`);
     }
   }
+  // 市場代碼、規則的 id 與升降單位的名稱在所有市場模組裡都不能重複
+  for (const clash of marketClashes(markets)) problems.push(`modules/market-*：市場規則的${clash}`);
   return problems;
 }
 
@@ -114,6 +127,7 @@ export function fixtureHeader(path, text) {
 }
 
 export async function checkFixtures(root, { write = false } = {}) {
+  await installMarketRules();
   const problems = [];
   for (const file of fixtureFiles(root)) {
     const rel = posixPath(relative(root, file));
