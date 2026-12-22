@@ -5,7 +5,8 @@
 // - 指令（設定、修改、刪除）帶 op_id 經 WebSocket 送，💡 10 秒沒回當成沒回應。沒回應之後再送一模一樣的指令，用同一個
 //   op_id 與 alertId 重送：伺服器照 op_id 只做一次、照第一次的結果回，不會設出兩條（審查 M3）。
 // - 「還沒看過的」：這台最後看過的紀錄編號存在裝置上；比它新的觸發、判斷不了、沒補查到，App 上方顯示標記（4d 第 3 點）。
-import type { Alert, AlertAccess, AlertChange, AlertCommand, AlertCommandResult, AlertEvent, AlertsResponse, InstrumentId, TradingDay } from '@istock/sdk';
+import type { Alert, AlertAccess, AlertChange, AlertCommand, AlertCommandResult, AlertEvent, AlertsResponse, InstrumentId, Micros, TradingDay } from '@istock/sdk';
+import { ownDayMarket, TradingDays } from './days.ts';
 
 export const SEEN_STORE = 'istock.alerts.seen';
 /** 💡 指令送出去之後等多久算沒回應（毫秒）。 */
@@ -15,6 +16,8 @@ export interface AlertStoreDeps {
   fetch(): Promise<AlertsResponse>;
   /** 送出去了回 true（沒連上回 false）。 */
   send(opId: string, command: AlertCommand): boolean;
+  /** 行情時鐘（有夜盤的市場還不知道交易日時照行事曆算）；不給就用裝置的時鐘。 */
+  now?(): Micros;
 }
 
 /** 主程式接上的（設提醒的視窗、這台有沒有開通知）。 */
@@ -30,7 +33,7 @@ export class AlertStore implements AlertAccess {
   #alerts: Alert[] = [];
   #events: AlertEvent[] = [];
   #snapshotMode: ReadonlySet<InstrumentId> = new Set();
-  #tradingDay: TradingDay | undefined;
+  readonly #days = new TradingDays();
   #state: LoadState = 'loading';
   /** 拿清單的途中收到的推送：回應到了之後照順序再套一次。 */
   #during: (() => void)[] | undefined;
@@ -84,7 +87,9 @@ export class AlertStore implements AlertAccess {
     this.#alerts = res.alerts;
     this.#events = res.events;
     this.#snapshotMode = new Set(res.snapshotMode);
-    this.#tradingDay = res.tradingDay ?? this.#tradingDay;
+    if (res.tradingDay) this.#days.resetMain(res.tradingDay);
+    // 有夜盤的市場的交易日不在回應裡：從它的紀錄學（觸發過的一定是已經換到的那一天）
+    for (const e of res.events) this.#learnDay(e, false);
     // 這台第一次拿到清單：之前的紀錄當成看過了（剛配對的裝置不會一打開就有一堆舊的標記）。在這之前推來的不算在裡面。
     if (first && readSeen() === undefined) writeSeen(res.events.reduce((m, e) => (this.#pushedEarly.has(e.id) ? m : Math.max(m, e.id)), 0));
     for (const replay of during) replay();
@@ -129,7 +134,12 @@ export class AlertStore implements AlertAccess {
     const index = this.#events.findIndex((e) => e.id === event.id);
     if (index >= 0) this.#events = this.#events.map((e, i) => (i === index ? event : e));
     else this.#events = [event, ...this.#events].sort((a, b) => b.id - a.id);
-    if (this.#tradingDay === undefined || event.tradingDay > this.#tradingDay) this.#tradingDay = event.tradingDay;
+    this.#learnDay(event, true);
+  }
+
+  /** 從一筆紀錄學那個市場的交易日；沒寫商品的（沒補查到）看不出是哪個市場的，不學。main 是主要市場的也學。 */
+  #learnDay(event: AlertEvent, main: boolean): void {
+    if (event.instrument && (main || ownDayMarket(event.instrument) !== undefined)) this.#days.advance(event.instrument, event.tradingDay);
   }
 
   applyMode(snapshotMode: readonly InstrumentId[]): void {
@@ -139,10 +149,9 @@ export class AlertStore implements AlertAccess {
     this.#emit();
   }
 
-  setTradingDay(day: TradingDay): void {
-    if (this.#tradingDay !== undefined && day <= this.#tradingDay) return;
-    this.#tradingDay = day;
-    this.#emit();
+  /** 主要市場換日了；給 instrument 的是那一檔的市場換日。 */
+  setTradingDay(day: TradingDay, instrument?: InstrumentId): void {
+    if (instrument === undefined ? this.#days.advanceMain(day) : this.#days.advance(instrument, day)) this.#emit();
   }
 
   applyResult(opId: string | null, result: AlertCommandResult): void {
@@ -157,7 +166,9 @@ export class AlertStore implements AlertAccess {
   list(): readonly Alert[] { return this.#alerts; }
   events(): readonly AlertEvent[] { return this.#events; }
   snapshotMode(): ReadonlySet<InstrumentId> { return this.#snapshotMode; }
-  tradingDay(): TradingDay | undefined { return this.#tradingDay; }
+  tradingDay(instrument?: InstrumentId): TradingDay | undefined {
+    return instrument === undefined ? this.#days.main : this.#days.of(instrument, this.#deps.now?.() ?? Date.now() * 1000);
+  }
 
   command(command: AlertCommand): Promise<AlertCommandResult> {
     const key = JSON.stringify(command);

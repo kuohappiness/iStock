@@ -120,7 +120,7 @@ const createTopIndex: WidgetFactory<HTMLElement> = (context: WidgetContext<HTMLE
     if (context.keepLive) offs.push(context.keepLive(found));
     offs.push(context.data.watch([found], schedule));
     if (svg) {
-      offs.push(context.data.onStale(() => { day.clear(); loadIntraday(); }));
+      offs.push(context.data.onStale((_scope, touches) => { if (touches(found)) { day.clear(); loadIntraday(); } }));
       loadIntraday();
     }
     render();

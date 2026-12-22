@@ -302,8 +302,11 @@ export interface DeviceData {
   onBar(instrument: InstrumentId, listener: (bar: Bar) => void): () => void;
   /** 某個時間（1 分 K 或日 K 的 start）所在的那一根，換成這個週期；還原的週、月照樣乘因子（事件在這一週、這個月的中間時）。 */
   barFor(instrument: InstrumentId, interval: ChartInterval, adjusted: boolean, at: Micros): Bar | undefined;
-  /** 已經拿到的 K 線可能少了一段：連上之後（分 K）、換日之後（全部）。開著的那種圖重新拿一次。 */
-  onStale(listener: (scope: StaleScope) => void): () => void;
+  /**
+   * 已經拿到的 K 線可能少了一段：連上之後（分 K）、換日之後（全部）。開著的那種圖重新拿一次。
+   * 每個市場各自換日：touches 說這一檔有沒有受影響，沒有的不用重拿。
+   */
+  onStale(listener: (scope: StaleScope, touches: (instrument: InstrumentId) => boolean) => void): () => void;
   /** 有新的除權息事件（還原的圖要重畫）。 */
   onAction(instrument: InstrumentId, listener: () => void): () => void;
   /**
@@ -463,8 +466,8 @@ export interface AlertAccess {
   events(): readonly AlertEvent[];
   /** 拿不到即時、改用快照判斷的那幾檔（面板標出來）。 */
   snapshotMode(): ReadonlySet<InstrumentId>;
-  /** 伺服器現在的交易日（「今天觸發過的」用）。 */
-  tradingDay(): TradingDay | undefined;
+  /** 這一檔的市場現在的交易日（「今天觸發過的」用；有夜盤的市場前一晚就換日）；不給商品是主要市場的。 */
+  tradingDay(instrument?: InstrumentId): TradingDay | undefined;
   /** 清單拿到了沒有：還在拿（loading）、拿到了（ready）、拿不到（failed，連上之後會再拿）。 */
   state(): 'loading' | 'ready' | 'failed';
   /** 清單、紀錄、快照模式或 state 變了。 */

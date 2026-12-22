@@ -1360,8 +1360,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
 
   // 連上之後（分 K）、換日之後（全部），手上的 K 線可能少了一段：重新拿（資料中心已經丟掉不完整的那份；審查 R1-M2）。
   // 拿不到的那一次（R1-S2）也在連上之後重試：圖是空的，任何週期都重拿。
-  const offStale = context.data.onStale((scope) => {
-    if (!current) return;
+  const offStale = context.data.onStale((scope, touches) => {
+    if (!current || !touches(current)) return;
     if (scope === 'all' || isMinuteMode(chosen) || shown === '') void load(undefined, true);
   });
 

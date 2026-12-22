@@ -2,7 +2,7 @@
 // - 行情時鐘的推算：hello 與 pong 帶伺服器的行情時鐘，pong 另外量 ping 的來回時間。
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
-import { limitPrices, localParts, parseInstrumentId, tickRule } from '@istock/sdk';
+import { limitPrices, localParts, marketDays, parseInstrumentId, tickRule } from '@istock/sdk';
 import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
 // ---- 行情時鐘 ----
@@ -129,7 +129,8 @@ function addToDay(q: QuoteState, t: Trade): void {
 
 /** 寫進一筆即時成交。試撮只改成交價與試撮的標記，不改開高低與量。比手上的資料舊（重送的）不用。 */
 export function applyTrade(q: QuoteState, t: Trade): boolean {
-  const day = localParts(t.ts, parseInstrumentId(t.instrument).venue).day;
+  // 夜盤的成交算進下一個交易日，不能看日期
+  const day = marketDays(parseInstrumentId(t.instrument).venue).tradingDayOf(t.ts);
   if (q.cached) {
     // 手上是開 App 先畫的那一份：開高低量不接著用（可能是更早的），參考價同一天才留；之後只更新成交價，等快照補齊
     if (q.day !== day) q.referencePrice = undefined;
@@ -139,7 +140,7 @@ export function applyTrade(q: QuoteState, t: Trade): boolean {
   if (q.dataTs !== undefined && t.ts < q.dataTs) return false;
   q.dataTs = t.ts;
   q.fromSnapshot = false;
-  // 新的一天的第一筆（含試撮）：昨天的開高低收量與參考價都不接著用，等新的一天的快照（台股沒有夜盤，成交時間的日期就是交易日；第 3 輪）
+  // 新的一天的第一筆（含試撮）：昨天的開高低收量與參考價都不接著用，等新的一天的快照（第 3 輪）
   if (q.day !== day) {
     q.referencePrice = undefined;
     q.day = day;

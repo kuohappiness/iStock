@@ -1,0 +1,146 @@
+// 換日照市場分（docs/tasks/taifex-futures.md 第 3 段）：台指期 15:00 換日，台股的走勢、報價與提醒不動；台股 08:00 換日，夜盤的也不動。
+// 真的資料中心接假的 WebSocket 與 HTTP（瀏覽器的東西只補用得到的）。
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { encodeBars, encodeSnapshots, localTextToMicros } from '@istock/sdk';
+import type { Bar, InstrumentInfo, ServerMessage, Snapshot } from '@istock/sdk';
+
+const TW = 'SIM:A001';
+const TX = 'TAIFEX:TXFR1';
+const at = (text: string) => localTextToMicros(text, 'SIM');
+const bar = (instrument: string, start: string, tradingDay: string, close = 100): Bar => ({
+  type: 'bar', v: 0, source: 'core', instrument, interval: '1m', start: at(start), ts: at(start), tradingDay, open: close, high: close, low: close, close, volume: 1, final: true,
+});
+const snapshot = (instrument: string, ts: string, tradingDay: string, last?: number): Snapshot => ({
+  type: 'snapshot', v: 0, source: 'core', instrument, ts: at(ts), tradingDay, referencePrice: 100, volume: last === undefined ? 0 : 1,
+  ...(last === undefined ? {} : { last, open: last, high: last, low: last }),
+});
+const info = (instrument: string, kind: InstrumentInfo['kind']): InstrumentInfo => ({ instrument, symbol: instrument.slice(instrument.indexOf(':') + 1), name: instrument, kind, priceDecimals: 0, tickRule: 'tw-stock' } as InstrumentInfo);
+
+async function open(t: TestContext, now: string) {
+  const bars = new Map<string, Bar[]>();
+  const asked: string[] = [];
+  const sockets: { onmessage?: (e: { data: string }) => void; onclose?: () => void; readyState: number }[] = [];
+  const json = (value: unknown) => new Response(JSON.stringify(value));
+  let snapshots: Snapshot[] = [];
+  const saved = new Map<string, unknown>();
+  const stub = (name: string, value: unknown) => {
+    saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  };
+  stub('document', { visibilityState: 'visible', addEventListener() {} });
+  stub('window', { addEventListener() {} });
+  stub('location', { protocol: 'http:', host: 'test' });
+  stub('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 0));
+  stub('setInterval', () => 0);
+  stub('WebSocket', class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { sockets.push(this as never); }
+    send() {}
+    close() {}
+  });
+  stub('fetch', async (path: string) => {
+    const url = new URL(path, 'http://test');
+    switch (url.pathname) {
+      case '/api/instruments': return json({ tradingDay: now.slice(0, 10), instruments: [info(TW, 'stock'), info(TX, 'future')] });
+      case '/api/watchlist': return json({ format: 0, groupsRevision: 0, groups: [] });
+      case '/api/snapshot': return new Response(encodeSnapshots(snapshots) as never);
+      case '/api/alerts': return json({ tradingDay: now.slice(0, 10), alerts: [], events: [], snapshotMode: [] });
+      case '/api/settings': return json({ revision: 0, settings: {} });
+      case '/api/actions': return json({ actions: [] });
+      case '/api/bars': {
+        const id = url.searchParams.get('instrument')!;
+        const from = Number(url.searchParams.get('from'));
+        const interval = url.searchParams.get('interval')!;
+        asked.push(`${id} ${interval}`);
+        return new Response(encodeBars((bars.get(`${id} ${interval}`) ?? []).filter((b) => b.start >= from)) as never);
+      }
+      default: throw new Error(path);
+    }
+  });
+  t.after(() => { for (const [name, d] of saved) { if (d) Object.defineProperty(globalThis, name, d as PropertyDescriptor); else delete (globalThis as Record<string, unknown>)[name]; } });
+  const { DataCenter } = await import('../src/data/center.ts');
+  const center = new DataCenter({ cache: undefined, loadIndicator: async () => { throw new Error('用不到'); }, indicators: [], onUnauthorized() {}, onIncompatible() {} });
+  const receive = (message: unknown) => sockets.at(-1)!.onmessage!({ data: JSON.stringify(message as ServerMessage) });
+  const push = (data: { type: string; instrument: string }) => receive({ type: 'data', stream: `${data.type}|${data.instrument}|regular`, generation: 'g', data });
+  const started = center.start();
+  while (!sockets.length) await new Promise((r) => setTimeout(r, 1));
+  const hello = (text: string, tradingDay: string) => receive({ type: 'hello', protocol: 0, now: at(text), tradingDay, source: 'connected', market: 'continuous' });
+  hello(now, now.slice(0, 10));
+  await started;
+  center.setViewing([TW, TX]);
+  const stale: [string, boolean, boolean][] = [];
+  center.onStale((scope, touches) => stale.push([scope, touches(TW), touches(TX)]));
+  return {
+    center, bars, asked, stale, receive, push, hello,
+    setSnapshots(list: Snapshot[]) { snapshots = list; },
+    minutes: async (id: string) => { const r = await center.series(id, '1m', false); return [r.origin, ...r.bars.map((b) => b.tradingDay)]; },
+  };
+}
+
+test('期貨 15:00 換日：台股的走勢、報價、提醒都不動，只有期貨的圖重拿；分 K 從前一晚 15:00 拿起', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.bars.set(`${TW} 1m`, [bar(TW, '2026-12-23T09:00:00', '2026-12-23')]);
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-22T15:00:00', '2026-12-23'), bar(TX, '2026-12-23T08:45:00', '2026-12-23')]);
+  h.push(snapshot(TW, '2026-12-23T13:30:00', '2026-12-23', 101));
+  h.push(snapshot(TX, '2026-12-23T13:45:00', '2026-12-23', 102));
+  assert.deepEqual(await h.minutes(TW), ['network', '2026-12-23']);
+  assert.deepEqual(await h.minutes(TX), ['network', '2026-12-23', '2026-12-23']);
+  assert.deepEqual((await h.center.intraday(TX)).length, 2, '今天的走勢含前一晚的夜盤');
+
+  h.push(snapshot(TX, '2026-12-23T15:00:00', '2026-12-24'));
+  assert.equal(h.center.tradingDay, '2026-12-23');
+  assert.deepEqual(h.stale, [['all', false, true]]);
+  assert.deepEqual(await h.minutes(TW), ['memory', '2026-12-23'], '台股的分 K 還在手上');
+  assert.equal(h.center.quote(TW)!.last, 101);
+  h.push(snapshot(TW, '2026-12-23T15:00:01', '2026-12-23', 103));
+  assert.equal(h.center.quote(TW)!.last, 103, '台股同一天的快照照收');
+  h.push(snapshot(TX, '2026-12-23T15:00:01', '2026-12-23', 104));
+  assert.equal(h.center.quote(TX)!.last, undefined, '期貨前一天的快照不蓋回來');
+  assert.deepEqual([h.center.alerts.tradingDay(), h.center.alerts.tradingDay(TW), h.center.alerts.tradingDay(TX)], ['2026-12-23', '2026-12-23', '2026-12-24']);
+
+  // 夜盤的成交算進隔天：形成中的日 K 是 12-24 的；過了午夜也是
+  h.bars.get(`${TX} 1m`)!.push(bar(TX, '2026-12-23T15:00:00', '2026-12-24'));
+  assert.deepEqual(await h.minutes(TX), ['network', '2026-12-23', '2026-12-23', '2026-12-24']);
+  h.push({ type: 'trade', v: 0, source: 'x', instrument: TX, ts: at('2026-12-24T00:10:00'), price: 105, size: 1, side: 'buy', seq: 1 } as never);
+  await h.center.series(TX, '1d', false);
+  assert.deepEqual([h.center.barFor(TX, '1d', false, 0)!.tradingDay, h.center.quote(TX)!.last], ['2026-12-24', 105]);
+
+  // 台股 08:00 換日：換台股的，夜盤的留在手上
+  h.stale.length = 0;
+  h.receive({ type: 'tradingDay', tradingDay: '2026-12-24' });
+  assert.deepEqual(h.stale, [['all', true, false]]);
+  assert.equal((await h.minutes(TX))[0], 'memory');
+  assert.equal((await h.minutes(TW))[0], 'network');
+  h.center.stop();
+});
+
+test('換日之後期貨的 K 棒比快照早到：照 K 棒換日，前一天的不混進來', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.push(snapshot(TX, '2026-12-23T13:45:00', '2026-12-23', 102));
+  await h.minutes(TX);
+  h.push({ ...bar(TX, '2026-12-23T15:00:00', '2026-12-24'), final: false });
+  assert.deepEqual(h.stale, [['all', false, true]]);
+  assert.equal(h.center.alerts.tradingDay(TX), '2026-12-24');
+  h.bars.set(`${TX} 1m`, []);
+  assert.deepEqual(await h.minutes(TX), ['network', '2026-12-24'], '推來的那一根留著');
+  h.center.stop();
+});
+
+test('還沒收到期貨的任何資料：交易日照行事曆，15:00 起是下一個交易日；主要市場不猜', async (t) => {
+  const h = await open(t, '2026-12-24T15:00:10');
+  assert.equal(h.center.alerts.tradingDay(TX), '2026-12-28', '12-25 休市、接著週末');
+  assert.equal(h.center.alerts.tradingDay(TW), '2026-12-24');
+  h.center.stop();
+});
+
+test('期貨夜裡觸發的提醒：不把台股的今天往前推', async (t) => {
+  const h = await open(t, '2026-12-23T16:00:00');
+  h.receive({ type: 'alert.event', event: { id: 1, alertId: 'a', instrument: TX, tradingDay: '2026-12-24', kind: 'trigger', recvTs: 0, late: 'no', via: 'trade', push: 'pending', createdAt: 0 } });
+  assert.deepEqual([h.center.alerts.tradingDay(TX), h.center.alerts.tradingDay()], ['2026-12-24', '2026-12-23']);
+  h.receive({ type: 'alert.event', event: { id: 2, tradingDay: '2026-12-24', kind: 'missed', recvTs: 0, late: 'no', via: 'trade', push: 'pending', createdAt: 0 } });
+  assert.equal(h.center.alerts.tradingDay(), '2026-12-23', '沒寫商品的看不出是哪個市場的，不學');
+  h.center.stop();
+});
