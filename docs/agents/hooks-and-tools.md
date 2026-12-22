@@ -9,6 +9,8 @@
 - `node tools/check.mjs`：提交前與 CI 都跑。查資訊外流、還沒填的空格、連到不存在的檔、git hook 的執行權限、鎖檔和裝好的套件（`pnpm-lock.yaml` 和 `node_modules/.pnpm/lock.yaml` 比內容，對不上就要 `pnpm install --frozen-lockfile`；從沒裝過只提醒）、以及 Windows 路徑相容性（保留裝置名、禁用字元、結尾空白或句點、大小寫相撞）。不用安裝套件，Node 20 以上直接跑。
 - `node tools/project-dashboard/build.mjs`：從 `docs/feature-map.md` 產生專案總覽的網頁（[D-006](../decisions/D-006.md)），`--check` 只檢查格式。CI 的 `check` 在分支上產生一次；`.github/workflows/pages.yml` 只在 `main` 跑：`build` 只讀 repo，`deploy` 只有 `pages: write` 與 `id-token: write`、不 checkout，由 `tests/project-dashboard.test.mjs` 守住觸發條件、權限與雜湊。
 - `node tools/feature-map-sync.mjs`：只在 CI 跑。功能地圖每列的狀態和管它的規格（說明欄開頭的連結，連到入口或入口裡的一節）對不上就擋，例如規格已合併、那一列還是進行中；連到整份規格、各段寫了狀態行時，進度（例如 5/7）也要和已合併的段數對得上（[workflow.md〈每類文件〉](../workflow.md#每類文件)）。
+- `node tools/handoff.mjs`：CI 的 `handoff` 在 PR 的說明改了、推了新的 commit 時跑，查四塊有沒有空欄、每個工作包五個欄位與 700 字的上限；只印欄名，不印說明的內容。
+- `node tools/relay.mjs [PR 編號]`：印接力卡（[ai-collab.md〈工作包與接力卡〉](../plans/ai-collab.md#4-工作包與接力卡)）。只讀；計畫來自 PR 說明、進度來自 `main` 沒有的提交、檢查結果來自 Actions 的 runs。印出前過外流偵測器，有發現就整張不印。看不出下一步時「現在做」寫「停」；印不出可靠的卡時說原因、exit 1。
 - `node tools/tech-debt.mjs --check`：只在 CI 跑。技術債觸發點的標籤看不懂、指的檔不在、指的規格那一段不在或已經合併還掛著，就擋（[quality.md〈技術債清單〉](quality.md#技術債清單)）。
 - `node tools/close-check.mjs --check`：只在 CI 跑。規格的一段已合併或已結案，結果檔卻沒有填好的對照表，就擋（[workflow.md〈一段做完時〉](../workflow.md#一段做完時)）。
 - `node tools/status-board.mjs --check`：pre-commit 與 CI 都跑。`docs/roadmap.md` 的三節和入口的狀態行對不上就擋（[workflow.md〈每類文件〉](../workflow.md#每類文件)）。
@@ -91,7 +93,7 @@
 
 ## Gemini 的 hook
 
-這一節講的是使用者電腦上的 Gemini CLI。[D-017](../decisions/D-017.md) 改用 Gemini 的雲端，**這套先留著、不再準備使用**，第 2 步決定哪些規則搬進雲端的外層腳本、其餘刪掉；專用資料夾裡的 Gemini 一樣只讀，不寫這個 repo。禁令和 Claude 一樣（[ai-collab.md 第 7 節](../plans/ai-collab.md#7-安全把關)）。
+這一節講的是使用者電腦上的 Gemini CLI。[D-017](../decisions/D-017.md) 改用 Gemini 的雲端，**這套先留著、不再準備使用**，哪些規則搬進雲端的外層腳本、哪些刪掉見[〈每條規則的去處〉](#每條規則的去處)，第 3 步才動手；專用資料夾裡的 Gemini 一樣只讀，不寫這個 repo。禁令和 Claude 一樣（[ai-collab.md 第 7 節](../plans/ai-collab.md#7-安全把關)）。
 
 - **第一道 hook**：`.gemini/settings.json` 的 `BeforeTool` 每個工具都跑 `node .gemini/hooks/guard.mjs`。規則不重寫：`gemini-rules.mjs` 把 Gemini 的工具換成 Claude 的樣子，交給 `.claude/hooks/` 的同一套規則（`run_shell_command` → `command-rules.mjs`，Windows 照 PowerShell 拆；`write_file`、`replace` → `tool-rules.mjs` 的改檔規則；`mcp_<伺服器>_<工具>` → GitHub 工具規則：伺服器可以取任何名字、看不出是不是 GitHub，所以每個 MCP 工具都照 GitHub 的規則，伺服器名稱用 hook 輸入的 `mcp_context.server_name` 切）。Gemini 才有的：
   - 路徑先照 Gemini 執行時的做法整理（拿掉 NUL 字元與開頭的 `@`、換成真正的位置）再比；參數有 NUL、8.3 短檔名（`LOCAL~1`）、資料流（`::$DATA`）、百分號編碼（`%2E`）、`file://` 網址，或另一條指到同一個檔的路（`\\?\`、UNC、`/proc/`）直接擋：Gemini 會先解開，檢查看到的和真的用到的不一樣；`replace` 只准改真的存在的檔（不存在時 Gemini 會在整個專案找同名的檔改）。
@@ -104,6 +106,46 @@
 - **第三道忽略清單**：`.geminiignore` 與 `.gitignore` 列了 `.local/`，Gemini 的讀檔工具自己就不讀（只擋讀，不擋寫）。
 - **平台事實**（Gemini CLI 0.74.1，2026-12-19 讀原始碼與實測）：hook 要 exit 2 **而且** stderr 有字才擋下（stderr 當原因交給模型），所以 `guard.mjs` 每條擋下的路都寫出原因；exit 1、逾時、開不起來都只警告、照樣執行（bash 上找不到程式是 127，會被當成擋下；Windows 的 PowerShell 是 1，照樣執行）。Node 遇到沒接住的例外一律 exit 1，所以另外接住改成 2。指令工具每次都把 `core.hooksPath`、`credential.helper`、`core.sshCommand`、編輯器設成空的（`GIT_CONFIG_COUNT`，排在使用者自己設的後面，蓋不回來）。資料夾沒被信任時專案的 hook 全部不跑；只讀**目前資料夾**的 `.gemini/settings.json`，在 repo 的子資料夾打開 Gemini 就沒有 hook、也沒有警告。hook 的指令在專案資料夾執行，Windows 用 PowerShell。專案資料夾的規則檔（Workspace 層）官方寫停用。使用者在畫面上按「一律允許」是使用者層的 950，規則檔用 999 才不會被蓋過。
 - **改了規則或升級 Gemini 之後**：除了 `node --test tests/gemini-guard.test.mjs`（規則檔照 Gemini 的比對方式用 JS 模擬），再跑 `node tools/gemini-guard-check.mjs`：用真的 Gemini CLI 加假的模型回應（`--fake-responses`，不連 Google、不花額度）逐條叫工具，看副作用與對話紀錄裡有沒有讀到假字詞；hook、規則檔（放在暫存的使用者資料夾，和真的放法一樣）、兩道都有三種組合各跑一次，約 5 分鐘。另外接一個假的 MCP 伺服器測 MCP 寫檔；也測用 `tools/gemini-git.mjs` 的正常 commit 會通過，含私人字詞的檔與 commit 訊息會被 `pre-commit`、`commit-msg` 擋下（證明 git hook 真的有跑）。從建暫存 repo 起就拿掉登入資訊、代理設定與 `GIT_` 開頭的環境變數，不讀使用者的 git 設定；API 那兩條改連本機，擋不住也不會連到外面。只認驗過的那一版（`TESTED`），版本不同就算沒通過：升級 Gemini 後結果看過、平台事實核對過，再改那個版本號。看不到的寫法記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+
+### 每條規則的去處
+
+第 3 步裝 Gemini 雲端的攔截時，在同一個 PR 照這張表搬和刪；在那之前上面兩道原樣留著。雲端的 git hook 擋得到（要先設 `core.hooksPath`），改檔工具攔不到，所以能靠 git hook 與 GitHub 檢查擋的就不另寫。「外層腳本」是裝在它家目錄、放到 PATH 最前面的 `gh`、`git`；它們直接叫 `.claude/hooks/command-rules.mjs` 的同一套規則，不另抄一份。
+
+| 現在擋什麼（hook 與規則檔） | 去處 | 說明 |
+|---|---|---|
+| `--no-verify`（含縮寫）、`commit -n` | 搬進外層腳本（`git`） | 跳過檢查，git hook 自己看不到 |
+| force push（`--force`、`-f`、`+` 開頭、`--mirror`） | 搬進外層腳本（`git`） | `main` 另有保護規則；別的分支只靠這裡 |
+| 改 `core.hooksPath`、用 `git config` 改 hook 相關的設定、`-c core.hooksPath=` | 搬進外層腳本（`git`） | 外層腳本每次叫 git 前也核對 `core.hooksPath` 是 `.githooks`、hook 檔都在 |
+| `git add -A`、`commit -a`、`reset --hard`、`clean -f`、`stash`、`git am`、`push --prune` | 搬進外層腳本（`git`） | 和 Claude 共用的規則，現在就在 `command-rules.mjs` |
+| 用 `gh api` 直接讀寫 repo 的檔（`/contents/`、`/git/…`） | 搬進外層腳本（`gh`） | 只擋寫；讀不擋（接力卡要讀 GitHub） |
+| `gh` 送出的 PR、issue、留言文字過外流掃描，看不到內容就擋 | 搬進外層腳本（`gh`） | 送出就公開，git hook 管不到 |
+| `git send-pack`、`git http-push`（不跑 pre-push） | 搬進外層腳本（`git`） | 同上 |
+| `curl`、`wget`、PowerShell 直接打 GitHub 的寫檔 API | 刪掉 | 外層腳本只看得到 `gh`、`git`。不等於擋住了：第 3 步要實測雲端的登入憑證 `curl` 拿不拿得到，拿得到就另外想辦法 |
+| 提交的內容、檔名、訊息、作者名稱、分支名稱、進度與讀稿結果 | 已由 git hook 擋 | `.githooks/` 四支加 CI 的 `history` |
+| 找不到私人字詞清單就擋 | 已由 git hook 擋 | 雲端放一份空的清單（[D-017](../decisions/D-017.md) 第 6 點） |
+| 讀、搜、寫私人字詞清單與 `.local/`；關掉忽略清單去搜 | 刪掉 | 雲端沒有明文清單，也沒有 `.local/`；空的清單沒有東西可以讀 |
+| 換掉 `LEAK_SCAN_WORDS`、`HOME`、`USERPROFILE`，自己產生清單（`--hash-words`） | 刪掉 | 清單本來就是空的，換掉也不會少擋；沒有清單照樣被 git hook 擋 |
+| 改保護的檔：`.gemini/`、`.githooks/`、`.claude/`、`tools/check.mjs` 這幾支 | 搬進外層腳本（`git`），範圍縮成提交前核對 | 改檔工具攔不到，所以改成：這幾個檔和 `origin/main` 不一樣時，`commit`、`push` 不放行。這幾種檔本來就算檢查工具，一律先問使用者才合併 |
+| 直接改 `.git/config`、`cd` 進 `.git` | 刪掉 | 由上面「每次叫 git 前核對 `core.hooksPath`」代替 |
+| 指令碰 `~/.gemini`、`gemini-cli` 的規則檔與信任清單；指令不在設定資料夾裡執行 | 刪掉 | 只有 Gemini CLI 有這些檔 |
+| NUL 字元、8.3 短檔名、資料流、百分號編碼、`file://`、UNC、`/proc/` | 刪掉 | 針對 Gemini CLI 的檔案工具怎麼解開路徑；外層腳本收到的已經是拆好的參數 |
+| `replace` 的檔不存在就擋 | 刪掉 | Gemini CLI 的工具才有的行為 |
+| 所有 MCP 工具（規則檔）；MCP 送出的文字過掃描、直接寫檔就擋（hook） | 刪掉 | 雲端的 `.agents/hooks.json` 不執行，攔不到；改成設定時不接 GitHub 的 MCP，第 3 步實測時確認 |
+| 直接跑 `git commit`、`push`、`merge`、`pull` 要改用 `tools/gemini-git.mjs` | 刪掉，整支一起刪 | 起因是 Gemini CLI 把 `core.hooksPath` 設成空的；雲端沒有這樣做。它裡面「只連設好的 GitHub 遠端、登入只用內建的」搬進外層腳本（`git`） |
+| 規則在另一個程序跑、15 秒沒跑完就擋；規則載入失敗就擋 | 搬進外層腳本 | 檢查當掉、逾時也要擋，是第 3 步的過關條件 |
+| `.geminiignore`、`.gemini/settings.json`、`.gemini/policies/`、`tools/gemini-guard-check.mjs`、`tests/gemini-guard.test.mjs` | 刪掉 | 外層腳本另寫自己的測試與實測 |
+
+外層腳本**要新擋的 GitHub API**（現在沒有規則；它的 GitHub 授權可能含這些權限）。`gh api` 與包好的指令（`gh repo edit`、`gh secret`、`gh variable`、`gh workflow`、`gh ruleset` 等）都算，只擋寫入，讀不擋：
+
+| 擋什麼 | 網址（`repos/{owner}/{repo}/` 底下） |
+|---|---|
+| 主分支的保護規則 | `rulesets`、`branches/*/protection`、`rules` |
+| 金鑰與變數 | `actions/secrets`、`actions/variables`、`dependabot/secrets`、`codespaces/secrets`、`environments` |
+| 自動流程 | `actions/workflows/*/enable`、`disable`、`dispatches`，`actions/permissions`、`actions/runners`；重跑沒過的檢查可以 |
+| 倉庫設定 | `repos/{owner}/{repo}` 本身的 `PATCH`、`DELETE`（公開或私人、預設分支、刪除），`transfer`、`collaborators`、`invitations`、`keys`、`hooks`、`pages`、`topics`、`autolinks`、`interaction-limits`、`security` 相關的開關 |
+| 別條寫檔的路 | `contents`、`git/*`、`merges`、`merge-upstream`、`branches/*/rename`、`releases`、`dispatches` |
+| 合併與核准 | `pulls/*/merge`、審查的 `APPROVE`：第 3 步開放寫入時照[第 6 節](../plans/ai-collab.md#6-審查與合併)決定放行哪幾種 |
+| graphql 的寫入 | `mutation` 一律擋，除了留言與改 PR 說明 |
 
 ### 準備 Gemini 的專用資料夾
 

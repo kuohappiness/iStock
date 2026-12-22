@@ -1,6 +1,6 @@
 name: Pages
 # 專案總覽（docs/decisions/D-006.md）：每次合併到 main，從 docs/feature-map.md 產生網頁、發佈到 GitHub Pages。
-# 另外台北早上 8 點到半夜每 30 分鐘重建一次（docs/plans/ai-collab.md〈4. 開場〉）：「進行中的 PR 與待辦」不必等合併就更新。
+# 另外台北早上 8 點到半夜每 30 分鐘重建一次（docs/workflow.md〈開工前先看〉）：「進行中的 PR 與待辦」不必等合併就更新。
 # 那一節和開場摘要（tools/in-flight.mjs）用同一組收集函式；網頁是公開的，PR 只列 repo 擁有者開的編號、標題、分支，不放說明。
 # 網頁是公開的，內容只來自 repo 裡已經公開、過了提交前檢查的文件；不放任何 secret。
 # 用到的 action 都固定到 commit 的雜湊（後面註明版本）：標籤可以被改指到別的 commit，雜湊不行（D-004 第 8 點）。

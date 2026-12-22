@@ -1,4 +1,4 @@
-// .gemini/hooks/guard.mjs（規則在 gemini-rules.mjs）與 .gemini/policies/istock.toml 的測試：Gemini 的工具呼叫該擋的擋、該放行的放行（D-002、D-015）。
+// .gemini/hooks/guard.mjs（規則在 gemini-rules.mjs）與 .gemini/policies/istock.toml 的測試：Gemini 的工具呼叫該擋的擋、該放行的放行（D-002、D-017）。
 // 用真的 Gemini CLI 一條一條實測的是 tools/gemini-guard-check.mjs（要裝 Gemini CLI，CI 不跑）；這裡的規則檔測試照 Gemini 的比對方式用 JS 模擬。
 // 執行：node --test tests/
 import assert from 'node:assert/strict';

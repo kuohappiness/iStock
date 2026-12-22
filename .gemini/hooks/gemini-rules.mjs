@@ -1,4 +1,4 @@
-// Gemini CLI 的 BeforeTool hook 規則（進入點是 guard.mjs，.gemini/settings.json 的 hooks）：和 Claude 的 hook 擋一樣的事（AGENTS.md〈底線〉、D-002、D-015），
+// Gemini CLI 的 BeforeTool hook 規則（進入點是 guard.mjs，.gemini/settings.json 的 hooks）：和 Claude 的 hook 擋一樣的事（AGENTS.md〈底線〉、D-002、D-017），
 // 規則本身不重寫，把 Gemini 的工具呼叫換成 Claude 的樣子，交給 .claude/hooks/ 的同一套規則：
 // - run_shell_command → command-rules.mjs（不准 --no-verify、force push、改 core.hooksPath、碰私人字詞清單、不經 git 直接寫 GitHub…）。
 //   Windows 上 Gemini 用 PowerShell 跑指令，其他系統用 bash，拆指令的方式跟著換。
