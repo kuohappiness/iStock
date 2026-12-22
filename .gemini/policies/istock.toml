@@ -1,9 +1,9 @@
-# Gemini CLI 的規則引擎（policy engine）：.gemini/hooks/ 的 hook 之外的第二道，擋〈底線〉最重要的幾件事（AGENTS.md、D-002、D-015）。
+# Gemini CLI 的規則引擎（policy engine）：.gemini/hooks/ 的 hook 之外的第二道，擋〈底線〉最重要的幾件事（AGENTS.md、D-002、D-017）。
 # 為什麼要第二道：hook 沒跑（資料夾沒被信任、不是在 repo 最上層打開 Gemini）或沒跑完（找不到 node、exit 1）時 Gemini 照樣執行；
 # 規則引擎是 Gemini 自己判斷，不靠外面的程式。
 # 放的位置：Gemini 0.74 起專案資料夾裡的 .gemini/policies/ 還沒有作用（官方文件寫 Workspace 層停用），
 # 要複製到使用者資料夾的 .gemini\policies\ 才會生效（使用者層，對這台電腦上所有的 Gemini 都有效；這幾條在別的專案一樣該擋）。
-# 怎麼複製、怎麼確認擋得住：docs/plans/ai-collab.md〈準備 Gemini 的專用資料夾〉；實測：node tools/gemini-guard-check.mjs。
+# 怎麼複製、怎麼確認擋得住：docs/agents/hooks-and-tools.md〈準備 Gemini 的專用資料夾〉；實測：node tools/gemini-guard-check.mjs。
 # priority 都是 999：使用者在畫面上按「一律允許」的規則是使用者層的 950，要比它高才不會被蓋過。
 # 寫法是 RE2。指令的規則（commandRegex）Gemini 會在前面接上 \x00"command":"，比對的是 JSON 編碼過的參數：
 # - 每個參數前後有 \x00，所以用 [^\x00]* 代替 .*，才不會比到 description 這類別的欄位；

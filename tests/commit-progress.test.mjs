@@ -2,7 +2,7 @@
 // git hook 實際擋不擋在 tests/leak-scan.test.mjs。執行：node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { isPlainMergeMessage, isSquashMessage, parseProgress, stripComments } from '../tools/commit-progress.mjs';
+import { isPlainMergeMessage, isSquashMessage, parseProgress, stripComments, latestProgress } from '../tools/commit-progress.mjs';
 
 const TRAILERS = 'Co-Authored-By: Claude <x>\nClaude-Session: https://claude.ai/code/session_x';
 
@@ -80,6 +80,17 @@ describe('parseProgress', () => {
     assert.equal(problems.length, 2);
     assert.equal(/zebra|quill/.test(problems.join()), false);
   });
+});
+
+test('latestProgress：最近一筆帶 Step: 的；比它新、讀不懂的另外算', () => {
+  const at = (...messages) => latestProgress(messages.map((message) => ({ message })));
+  const done = 'T\n\nStep: 2/5\nNext: a\nAvoid: b\nLeak-Read: clean';
+  assert.deepEqual(at('fix', done, 'T\n\nStep: 3/5\nNext: c'), { index: 1, step: { at: 2, of: 5 }, next: 'a', avoid: 'b', unread: 0, highest: 3 });
+  assert.deepEqual(at(), { index: -1, step: undefined, next: undefined, avoid: undefined, unread: 0, highest: 0 });
+  assert.equal(at('fix', 'fix').index, -1);
+  // 讀不懂的：格式錯、寫在內文；比最近那筆舊的不算。
+  assert.equal(at('T\n\nStep: three', 'T\n\nStep: 3/5\n\nnote', 'T\n\nLeak-Read: maybe', done, 'T\n\nStep: x').unread, 2);
+  assert.equal(at('T\n\nStep: 9/5').index, -1);
 });
 
 test('isSquashMessage：標題最後是 (#PR 編號)', () => {

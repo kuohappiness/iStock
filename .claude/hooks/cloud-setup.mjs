@@ -160,7 +160,7 @@ function sessionSource() {
   try { return JSON.parse(readFileSync(0, 'utf8') || '{}').source ?? 'startup'; } catch { return 'startup'; }
 }
 
-// 開場摘要（D-015 第 4 點、docs/workflow.md〈開工前先看〉）：新的 session 開場跑一次 tools/in-flight.mjs，結果接在設定結果後面，
+// 開場摘要（docs/workflow.md〈開工前先看〉）：新的 session 開場跑一次 tools/in-flight.mjs，結果接在設定結果後面，
 // AI 不必自己再跑一次。接續舊的 session 不跑（對話裡已經有一份，省 token），setup script 不跑（沒有對話）。
 // repo 裡沒有這支（例如切到舊的 commit）就不跑；逾時、失敗只寫一句（逾時前印出的照附），不擋開場。輸出最多 8000 字。
 let brief = '';
