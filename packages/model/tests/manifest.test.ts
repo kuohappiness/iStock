@@ -312,6 +312,10 @@ test('市場規則：寫錯的都擋下，訊息指出是哪個欄位', () => {
     ['固定的時差一年只有一個月不對', (m) => { m.timeZone = 'Africa/Casablanca'; m.utcOffset = '+01:00'; }, 'utcOffset', /時差不同/],
     ['固定的時差只在例外那一年不對', (m) => { m.timeZone = 'America/Asuncion'; m.utcOffset = '-03:00'; m.holidays = { years: [], closed: [], exceptions: [{ day: '2024-07-01', sessions: [{ id: 'day' }] }] }; }, 'utcOffset', /時差不同/],
     ['例外那天的兩段重疊，前一個交易日就是昨天', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night', close: '32:15', lateUntil: '32:30' }, { id: 'day' }] }; }, 'holidays.exceptions.0.sessions', /重疊/],
+    ['休市三個月以後的夜盤提早，疊到休市前那天延後的日盤', (m) => {
+      m.holidays.closed = Array.from({ length: 90 }, (_, i) => new Date(Date.UTC(2026, 0, 6 + i))).filter((d) => ![0, 6].includes(d.getUTCDay())).map((d) => ({ day: d.toISOString().slice(0, 10), name: '虛構的休市日' }));
+      m.holidays.exceptions = [{ day: '2026-01-05', sessions: [{ id: 'day', lateUntil: '14:30' }] }, { day: '2026-04-06', sessions: [{ id: 'night', open: '14:05' }, { id: 'day' }] }];
+    }, 'holidays.exceptions.0.sessions', /不重疊/],
     ['例外那天的夜盤提早，疊到前一天的日盤', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night', open: '13:00' }, { id: 'day' }] }; }, 'holidays.exceptions.0.sessions', /前一個、下一個交易日/],
     ['例外那天的日盤延後，疊到當晚的夜盤', (m) => { m.holidays.exceptions[0] = { day: '2026-12-02', sessions: [{ id: 'night' }, { id: 'day', lateUntil: '15:10' }] }; }, 'holidays.exceptions.0.sessions', /前一個、下一個交易日/],
     ['升降單位的分界不在前一段的價位上', (m) => { m.tickRules[0].bands = [{ from: 0, tick: 3 }, { from: 10, tick: 5 }]; }, 'tickRules.0.bands', /倍數/],

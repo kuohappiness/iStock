@@ -48,7 +48,7 @@ export interface MarketDays {
 }
 
 /** 找上一個、下一個交易日時最多看幾天（休市最長也不會這麼久）。 */
-const MAX_GAP_DAYS = 400;
+export const MAX_GAP_DAYS = 400;
 
 /** 沒有休市日的表是星期一到五都開；表上沒有的年份是「不知道」，照交易日處理。 */
 export function openByRules(market: Market): (day: TradingDay) => boolean {

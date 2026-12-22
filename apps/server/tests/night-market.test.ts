@@ -289,25 +289,42 @@ test('清單還沒查到就睡過下一次換日：新的一天的第一筆不�
   }
 });
 
-test('換日快做完時睡過下一次換日：兩次換日一前一後做，最後停在新的那一天', async (t) => {
+test('換日快做完時睡過下一次換日：後一次不等前一次，前一次查完就停下來', async (t) => {
   const h = await startNight(t, '2026-12-01T14:58:00');
   await h.walk('2026-12-01T14:59:59');
   const { loadSnapshots } = h.storage;
   let open!: () => void;
   const held = new Promise<void>((r) => { open = r; });
   let waiting = false;
-  h.storage.loadSnapshots = async (day) => { if (day === '2026-12-02') { waiting = true; await held; } return loadSnapshots.call(h.storage, day); };
+  let old: Promise<Snapshot[]> | undefined;
+  h.storage.loadSnapshots = (day) => {
+    if (day !== '2026-12-02') return loadSnapshots.call(h.storage, day);
+    waiting = true;
+    return (old = held.then(() => loadSnapshots.call(h.storage, day)));
+  };
   h.set('2026-12-01T15:00:00.020');
   h.send(trade('2026-12-01T15:00:00.010', 100, 2));
   for (let i = 0; i < 1000 && !waiting; i++) await new Promise((r) => setTimeout(r, 5));
   h.set('2026-12-02T15:00:10');
   h.send(trade('2026-12-02T15:00:10', 98, 4));
-  await new Promise((r) => setTimeout(r, 150)); // 沒有等前一次的話，後一次這時已經換好了
-  open();
   await h.tick('2026-12-02T15:00:20');
-  assert.deepEqual(h.days, ['2026-12-02', '2026-12-03']);
+  assert.deepEqual(h.days, ['2026-12-03'], '前一次還卡著');
+  open();
+  await old;
+  await h.settle();
+  assert.deepEqual(h.days, ['2026-12-03'], '不再告訴裝置換到已經過去的那一天');
   const snapshot = h.core.snapshots.get(ID)!;
   assert.deepEqual([snapshot.tradingDay, snapshot.last, snapshot.volume], ['2026-12-03', 98, 4]);
+});
+
+test('休市日來源照樣推來的五檔與成交：不換日，也不算進前一個交易日', async (t) => {
+  const h = await startNight(t, '2026-12-23T14:00:00');
+  assert.equal(h.core.tradingDay, '2026-12-23');
+  await h.tick('2026-12-24T09:00:05');
+  h.send({ type: 'book', v: 0, instrument: ID, source: 'fake', ts: nite('2026-12-24T09:00:05'), bids: [{ price: 99, size: 1 }], asks: [{ price: 101, size: 1 }] }, trade('2026-12-24T09:00:06', 100));
+  await h.tick('2026-12-24T09:00:10');
+  assert.equal(h.core.tradingDay, '2026-12-23');
+  assert.deepEqual([h.bars(), h.core.snapshots.get(ID)!.last], [[], undefined]);
 });
 
 test('清單查了好幾分鐘：一直在收，不會被當成睡著過', async (t) => {

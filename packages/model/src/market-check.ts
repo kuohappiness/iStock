@@ -1,6 +1,6 @@
 // 市場規則寫得對不對（docs/plans/core-formats.md 4.1）：說明書的檢查（manifest.ts）用，在 CI 擋下寫錯的，伺服器與裝置不再查。
 // 欄位的種類由 manifest.ts 的 Zod 定義擋；這裡查的是欄位之間對不對得上：時刻的先後、時段不重疊、時差和時區相符、名稱對得到。
-import { openByRules } from './market-days.ts';
+import { MAX_GAP_DAYS, openByRules } from './market-days.ts';
 import { compileMarket, offsetMinutes, zoneOffset } from './market.ts';
 import type { MarketRules, SessionTimes } from './market.ts';
 import { addDays, isTradingDayText, weekday } from './time.ts';
@@ -97,7 +97,7 @@ export function marketProblems(rules: MarketRules): MarketProblem[] {
 
   // 和平常不一樣的那一天，放回前後兩個交易日中間再看一次（提早開的夜盤會疊到前一天的日盤）。
   const isOpen = openByRules(market);
-  const step = (day: TradingDay, by: 1 | -1) => { let d = addDays(day, by); for (let n = 0; n < 60 && !isOpen(d); n++) d = addDays(d, by); return d; };
+  const step = (day: TradingDay, by: 1 | -1) => { let d = addDays(day, by); for (let n = 1; n < MAX_GAP_DAYS && !isOpen(d); n++) d = addDays(d, by); return d; };
   const minutesTo = (day: TradingDay) => Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8))) / 60_000;
   const spansOf = (day: TradingDay) => (market.exceptions.get(day) ?? market.sessions).map((s) => spanOf(s, minutesTo(s.previous ? step(day, -1) : day)));
   holidays?.exceptions?.forEach(({ day }, n) => {

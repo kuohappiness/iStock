@@ -343,8 +343,7 @@ export function createCore(options: CoreOptions): Core {
   const releaseHeld = () => {
     for (const data of held.splice(0)) {
       if (stopped) return;
-      // 換到一半又換了一天（電腦睡過頭）：前一天的不算進今天。
-      if (market.at(data.ts)?.tradingDay === tradingDay) applyToSnapshot(data);
+      applyToSnapshot(data);
     }
   };
   const applyToSnapshot = (data: MarketData) => {
@@ -355,9 +354,10 @@ export function createCore(options: CoreOptions): Core {
     } else if (data.type === 'book') snapshots.applyBook(data);
   };
 
-  /** 開始換日。同一時間只有一個在換：前一個還沒換好又要換，接在它後面。 */
+  /** 開始換日。前一個還沒換好又要換（電腦睡過頭）：前一個查完發現已經不是那一天就停下來，不擋後面的。 */
   const startRollover = (day: TradingDay, now: Micros): Promise<void> => {
-    const current: Promise<void> = rollover(day, now, rolling).finally(() => {
+    held.length = 0;
+    const current: Promise<void> = rollover(day, now).finally(() => {
       if (rolling !== current) return;
       rolling = undefined;
       releaseHeld();
@@ -368,13 +368,13 @@ export function createCore(options: CoreOptions): Core {
 
   /**
    * 換日就開盤的市場，成交與五檔先過這一關：新的一天的第一筆讓核心馬上換日。回傳要不要處理。
-   * 不用的：前一天晚到的（那天的快照與 K 棒已經清掉了）、時間比現在晚很多的（來源的時間壞了）。
+   * 不用的：前一天晚到的（那天的快照與 K 棒已經清掉了）、休市日來源照樣推來的、時間比現在晚很多的（來源的時間壞了）。
    */
   const enterDay = (data: Extract<MarketData, { type: 'trade' | 'book' }>): boolean => {
-    noteSleep();
+    noteSleep(clock.now(), systemNow());
     const day = market.at(data.ts)?.tradingDay;
     if (day === undefined || day === tradingDay) return true;
-    if (day < tradingDay!) return false;
+    if (day < tradingDay! || !market.isOpen(day)) return false;
     if (data.ts > clock.now() + CLOCK_BEHIND) {
       // 也可能是電腦的時鐘慢太多、真的開盤了：這一檔換日時當成沒在收，第一根等歷史 K。
       if (data.type === 'trade' && !missed.has(data.instrument)) {
@@ -780,10 +780,10 @@ export function createCore(options: CoreOptions): Core {
   };
 
   /**
-   * 換到這個交易日：換交易日、清掉前一天的、K 棒開始收都當場做完（第一個 await 之前），其餘的在背景做。
-   * previousRollover：前一次換日還沒做完，等它停下來再做後面的。
+   * 換到這個交易日：換交易日、清掉前一天的、K 棒開始收都當場做完（第一個 await 之前），其餘的在背景做；
+   * 每等完一件就看一次，中間又換了一天的話，後面的留給那一次換日。
    */
-  const rollover = async (day: TradingDay, now: Micros, previousRollover?: Promise<void>) => {
+  const rollover = async (day: TradingDay, now: Micros) => {
     const first = tradingDay === undefined;
     // 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。
     const previous = new Map(snapshots.all().map((s) => [s.instrument, { tradingDay: s.tradingDay, volume: s.volume, last: s.last }]));
@@ -815,7 +815,6 @@ export function createCore(options: CoreOptions): Core {
     dailyStalls = 0;
     afterCloseTries.clear();
     marketSeen = false;
-    if (previousRollover) await previousRollover.catch(() => {});
     if (scheduler) await scheduler.newTradingDay(day);
     else {
       scheduler = createScheduler({
@@ -833,17 +832,19 @@ export function createCore(options: CoreOptions): Core {
       await scheduler.start();
     }
     await loadInstruments(day);
-    // 查的期間又換了一天（電腦睡過下一次開盤）：後面的留給下一次換日做。
     if (tradingDay !== day) return;
     noteReferences(day);
     // 開機那一次來源剛登入，重新登入也拿不到更新的。
     reloginDay = first ? undefined : day;
     askRelogin(day);
     await detectActions(day, previous).catch((error: unknown) => log?.error('core.corporate-actions-failed', error));
+    if (tradingDay !== day) return;
     snapshots.reset(day, days);
     snapshots.setInstruments([...instruments.keys()].sort());
     // 同一個時段裡重開：先用存起來的那一份（這個時段不再查）。
-    snapshots.restore(await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; }));
+    const saved = await storage.loadSnapshots(day).catch((error: unknown) => { log?.error('core.snapshots-cache-failed', error); return []; });
+    if (tradingDay !== day) return;
+    snapshots.restore(saved);
     if (snapshots.all().some((s) => s.volume > 0)) marketSeen = true;
     // 到價提醒：漲跌幅照今天的參考價換算、每天重新啟用的重新定邊（啟動時提醒還沒讀進來，start() 讀完再做一次）。
     alerts.onDay(day);
@@ -988,9 +989,7 @@ export function createCore(options: CoreOptions): Core {
    * 電腦睡著過（tick 每 50 毫秒一次，系統時鐘卻一下子跳了很久）：睡著那段收不到成交，和斷線一樣處理，
    * 停在睡著的時候、醒來重新開始收，中間記成缺口等歷史 K（8-5 第三次：睡著那段沒被當成缺口）。
    */
-  const noteSleep = () => {
-    const now = clock.now();
-    const wall = systemNow();
+  const noteSleep = (now: Micros, wall: Micros) => {
     const last = lastTick;
     // 收到資料時也會看：沒睡過的話，時間留給 tick 記。
     if (!last || wall - last.system < sleepGap) return;
@@ -1005,16 +1004,16 @@ export function createCore(options: CoreOptions): Core {
       bars.liveStarted(instrument, now);
     }
   };
-  const tickClock = () => { noteSleep(); lastTick = { system: systemNow(), now: clock.now() }; };
+  const tickClock = (now: Micros) => { const wall = systemNow(); noteSleep(now, wall); lastTick = { system: wall, now }; };
 
   const tick = async () => {
     if (stopped || tradingDay === undefined) return;
     // 換日就開盤的市場，換日途中也在收：這時睡著也要看得出來。
-    if (switchesAtOpen) tickClock();
+    if (switchesAtOpen) tickClock(clock.now());
     if (rolling) { await rolling; return; }
     if (liveDirty) sendLive();
     const now = clock.now();
-    tickClock();
+    tickClock(now);
     const day = calendar.tradingDayAt(venue, now);
     if (day > tradingDay) await startRollover(day, now);
     bars.tick(now);
