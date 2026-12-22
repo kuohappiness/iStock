@@ -62,11 +62,18 @@ const drawn = () => page.waitForFunction(() => {
   const svg = document.querySelector('[data-panel="intraday"] .ic-svg');
   return !!svg && !svg.classList.contains('blank') && (svg.querySelector('.ic-line.up')?.getAttribute('points') ?? '').split(' ').length > 60;
 }, undefined, { timeout: 15_000 });
+/** 剛換到的那一檔：現價到了 K 線，今天那一塊也有成交。 */
+const drawnToday = (symbol: string) => page.waitForFunction((id) => {
+  const row = document.querySelector(`[data-panel="watchlist"] tr[data-instrument="${id}"] td:nth-child(3)`)?.textContent?.trim();
+  const last = document.querySelector('.kl-docked .kl-tag-last')?.textContent;
+  const svg = document.querySelector('.kl-today .ic-svg');
+  return !!row && row === last && !svg?.classList.contains('blank');
+}, `SIM:${symbol}`, { timeout: 20_000 });
 const setEditing = async (on: boolean) => {
   if ((await lock().getAttribute('aria-pressed') === 'true') !== on) await lock().click();
   await afterLayout(page);
 };
-/** 換到還沒拿過資料的那一檔、今天的 1 分 K 晚 400 毫秒到：資料到之前一個畫面都沒出現「還沒有今天的成交」。拿過的會留著，所以每次先重新整理。 */
+/** 換到還沒拿過資料的那一檔、瀏覽器 400 毫秒後才空下來拿資料、今天的 1 分 K 再晚 400 毫秒到：資料到之前一個畫面都沒出現「還沒有今天的成交」。拿過的會留著，所以每次先重新整理。 */
 async function noEmptyFlash(what: string): Promise<void> {
   for (const [from, to] of [['A001', 'A002'], ['A002', 'A001']] as const) {
     await pick(from);
@@ -81,6 +88,7 @@ async function noEmptyFlash(what: string): Promise<void> {
       const w = window as unknown as { flash: number; watching: boolean };
       w.flash = 0;
       w.watching = true;
+      window.requestIdleCallback = (fn) => window.setTimeout(() => fn({ didTimeout: true, timeRemaining: () => 0 }), 400);
       const look = () => {
         if (document.querySelector('[data-panel="intraday"] .ic-empty')?.checkVisibility()) w.flash++;
         if (w.watching) requestAnimationFrame(look);
@@ -88,13 +96,14 @@ async function noEmptyFlash(what: string): Promise<void> {
       look();
     });
     await pick(to);
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(1200);
     const flash = await page.evaluate(() => { const w = window as unknown as { flash: number; watching: boolean }; w.watching = false; return w.flash; });
     await page.unrouteAll({ behavior: 'wait' });
     assert.ok(held > 0, `${what}：沒有扣到 ${to} 的 1 分 K 請求`);
     assert.equal(flash, 0, `${what}：${to} 的資料到之前出現了「還沒有今天的成交」`);
     await drawn();
   }
+  await reload();
 }
 /** 版面存檔裡：接著今日走勢的 K 線有幾張、dockview 裡有幾塊今日走勢。 */
 const stored = () => page.evaluate((k) => {
@@ -123,6 +132,23 @@ async function snapTo(n = 0, dx = 140): Promise<{ shown: boolean; text: string }
   await setEditing(true);
   const kl = (await kline(n).locator('.kl-chart').boundingBox())!;
   return drag((await tabLocator(page, '今日走勢').boundingBox())!, { x: kl.x + kl.width - dx, y: kl.y + kl.height / 2 });
+}
+
+/** 把標籤拖到第 n 張 K 線的同一個地方看有沒有亮出落點，再拖回標籤上放開（版面不變）。 */
+async function lights(title: string, n = 0): Promise<boolean> {
+  const tab = (await tabLocator(page, title).boundingBox())!;
+  const kl = (await kline(n).locator('.kl-chart').boundingBox())!;
+  const home = { x: tab.x + tab.width / 2, y: tab.y + tab.height / 2 };
+  await page.mouse.move(home.x, home.y);
+  await page.mouse.down();
+  await page.mouse.move(home.x + 20, home.y + 20, { steps: 5 });
+  await page.mouse.move(kl.x + kl.width - 100, kl.y + kl.height / 2, { steps: 12 });
+  await page.waitForTimeout(150);
+  const seen = await mark().isVisible();
+  await page.mouse.move(home.x, home.y, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  return seen;
 }
 
 /**
@@ -170,6 +196,8 @@ async function sameHeight(what: string): Promise<Heights> {
 }
 
 test('DL-6-1 編輯版面把今日走勢拖到今天的 K 棒右邊：亮出落點，放開接在 K 棒與價格軸之間，只有一條價格軸', async () => {
+  await setEditing(true);
+  assert.equal(await lights('五檔'), false, '別的面板拖到同一個地方沒有這個落點');
   const seen = await snapTo();
   assert.deepEqual(seen, { shown: true, text: '接在今天的 K 棒右邊' });
   assert.equal(await mark().isVisible(), false, '放開後落點收起來');
@@ -192,7 +220,17 @@ test('DL-6-1 編輯版面把今日走勢拖到今天的 K 棒右邊：亮出落�
   assert.ok(bars.top >= vol!.y, '量柱不超出成交量那一格');
   const label = await page.locator('.kl-today .ic-axis').nth(1).boundingBox();
   assert.ok(label!.y >= time!.y && label!.y + label!.height <= time!.y + time!.height + 1, '時間寫在同一條時間軸上');
-  await sameHeight('剛接上');
+  const { t: dot } = await sameHeight('剛接上');
+  // 現價的橫線、十字線的橫線都接著畫過今天那一塊
+  const line = await page.locator('.kl-today-line:not([hidden])').first().boundingBox();
+  near(line!.y - pane.y, dot, 1.5, '現價線畫過今天那一塊');
+  assert.ok(line!.width >= today.width - 1, '一路到價格軸');
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + 200);
+  await afterLayout(page);
+  near((await boxOf('.kl-today-cross')).y, pane.y + 200, 1.5, '十字線的橫線接過去');
+  await page.mouse.move(pane.x + pane.width / 2, 5);
+  await afterLayout(page);
+  assert.equal(await page.locator('.kl-today-cross').isVisible(), false);
   // 橫格線接成一條：圖表畫布上每一條橫格線的列，今日走勢那邊都有
   const grid = await page.evaluate(() => {
     const canvas = document.querySelector<HTMLCanvasElement>('.kl-docked .kl-chart tr td:nth-child(2) canvas')!;
@@ -245,21 +283,39 @@ test('DL-6-1 K 線縮放、拖去看歷史、改大小：兩邊一起變，畫�
   await sameHeight('視窗變小');
   const [slotBox, axis] = await Promise.all([boxOf('.kl-today'), boxOf('.kl-docked .kl-chart tr td:nth-child(3)')]);
   near(axis.x, slotBox.x + slotBox.width, 1, '縮小後價格軸還接著');
+  near(slotBox.width, (await boxOf('.kl-body')).width * 0.26, 2, '寬度照縮小後的面板重算');
   await page.setViewportSize(VIEW.viewport);
   await page.waitForTimeout(300);
   await sameHeight('視窗變回來');
+});
+
+test('看歷史時今天的高低也放得下：那一段的價格比今天高很多，K 線的價格範圍照樣包進今天', async () => {
+  await server.resume();
+  await pick('A003');
+  await drawnToday('A003');
+  await server.pause();
+  await page.waitForTimeout(500);
+  const kl = (await kline().locator('.kl-chart').boundingBox())!;
+  await page.mouse.move(kl.x + kl.width / 2, kl.y + 200);
+  for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -240); await page.waitForTimeout(20); }
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.move(kl.x + 100, kl.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(kl.x + kl.width - 40, kl.y + 200, { steps: 6 });
+    await page.mouse.up();
+  }
+  await page.waitForTimeout(300);
+  const pane = await boxOf('.kl-docked .kl-chart tr td:nth-child(2)');
+  const dot = await boxOf('.kl-today .ic-dot');
+  assert.ok(dot.y > pane.y && dot.y + dot.height < pane.y + pane.height, `現價圓點在 K 線那一格的高度裡（${dot.y}，那一格 ${pane.y}～${pane.y + pane.height}）`);
+  await sameHeight('看歷史（A003）');
 });
 
 test('DL-6-1 換股票、換週期：今日走勢跟著 K 線那一檔，高度照樣一樣；現價框與點右軸設提醒照常', async () => {
   // 第二檔剛開始訂即時成交：讓時鐘走一下，今天那一塊才有成交
   await server.resume();
   await pick('A002');
-  await page.waitForFunction(() => {
-    const row = document.querySelector('[data-panel="watchlist"] tr[data-instrument="SIM:A002"] td:nth-child(3)')?.textContent?.trim();
-    const last = document.querySelector('.kl-docked .kl-tag-last')?.textContent;
-    const svg = document.querySelector('.kl-today .ic-svg');
-    return !!row && row === last && !svg?.classList.contains('blank');
-  }, undefined, { timeout: 20_000 });
+  await drawnToday('A002');
   await server.pause();
   await page.waitForTimeout(500);
   await sameHeight('換到第二檔');
@@ -362,10 +418,25 @@ test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到�
   await addDesktopPanel(page, 'intraday');
   await setEditing(true);
   await tabLocator(page, '今日走勢').waitFor();
+  assert.equal(await lights('今日走勢', 1), false, '第二張不收');
   assert.equal((await snapTo(0, 100)).shown, false);
   assert.deepEqual(await stored(), { snapped: 1, loose: 1 });
   await setEditing(false);
   await closeTab(page, '今日走勢');
+  // 接著的那張固定看別檔：今日走勢看 K 線那一檔，不跟自選股換
+  await kline().locator('.kl-name').click();
+  const input = kline().locator('.kl-pick:not([hidden]) .kl-pick-input');
+  await input.fill('A002');
+  await input.press('Enter');
+  const shows = (id: string) => page.waitForFunction((x) => document.querySelector('.kl-docked .kl-chart')?.getAttribute('data-instrument') === x, id);
+  await shows('SIM:A002');
+  await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A003"]').click();
+  await page.waitForTimeout(500);
+  await page.locator('[data-panel="watchlist"] tr[data-instrument="SIM:A001"]').click();
+  await shows('SIM:A002');
+  await page.waitForTimeout(500);
+  await drawn();
+  await sameHeight('固定看 A002');
   // 關掉第一張 K 線
   await setEditing(true);
   await page.locator('.dv-tab', { hasText: 'K 線圖' }).first().locator('.dv-default-tab-action').click();

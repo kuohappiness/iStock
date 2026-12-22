@@ -465,7 +465,6 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     // 編輯版面加的面板放在最右邊一欄（不蓋住正在用的那一塊），之後自己拖到要的位置
     addPanel: (type, link) => { add(type, link, { direction: 'right' }); },
     reveal: (type) => {
-      if (type === SNAP && snap.active()) return true;
       const panel = api.panels.find((p) => p.api.component === type);
       // 別的地方叫出某一頁：那一組照它的，不再換回去
       if (panel) displaced.delete(panel.group.id);

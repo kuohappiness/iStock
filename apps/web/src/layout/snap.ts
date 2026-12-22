@@ -33,8 +33,6 @@ export interface SnapDeps {
 export interface Snap {
   /** 一張 K 線交出它讓得出來的那一塊（PanelContext.today）；存的版面裡接著的，這時接回去。 */
   offer(hostId: string, slot: TodaySlot<HTMLElement>): () => void;
-  /** 現在有沒有接著。 */
-  active(): boolean;
   dispose(): void;
 }
 
@@ -226,7 +224,6 @@ export function createSnap(deps: SnapDeps): Snap {
         slots.delete(hostId);
       };
     },
-    active: () => guests.size > 0,
     dispose() {
       stopTab();
       stopDrag();

@@ -628,12 +628,17 @@ test('今天那一塊的座標（電腦版第 6 段，畫線第 ② 層要用的
     await page.evaluate(() => window.T.releaseSeries());
     await page.waitForFunction(() => window.T.surfaces.k1!.today!()?.instrument === 'SIM:9102');
     assert.ok((await log(page)).today.at(-1)! > 0);
-    // 收起來：告訴圖層、K 線補滿
+    // 收起來：告訴圖層、K 線補滿、價格範圍不再放今天的高低
+    await page.evaluate(() => window.T.slots.k1!.scale.fit({ instrument: 'SIM:9102', high: 1000, low: 90 }));
+    await nextFrame(page);
+    const high = () => page.evaluate(() => window.T.surfaces.k1!.view()!.yOf(1000)!);
+    assert.ok(await high() > 0);
     await page.evaluate(() => window.T.slots.k1!.open(false));
     await nextFrame(page);
     assert.equal(await read(), undefined);
     assert.equal((await log(page)).today.at(-1), 0);
     assert.equal((await paneOrigin(page)).width, wide);
+    assert.ok(await high() < 0, '回到只貼合 K 棒的範圍');
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
