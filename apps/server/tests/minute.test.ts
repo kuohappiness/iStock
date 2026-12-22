@@ -104,7 +104,7 @@ async function setup(t: TestContext, o: Setup) {
     dataDir: dir, storage, log: { info() {}, warn() {} }, onStop: (fn: () => Promise<void>) => stops.push(fn), vault: () => ({ get: () => undefined }),
     core: { scheduler, instrumentList: () => list, snapshots: { get: (id: string) => snapshots.get(id) }, tradingDay: o.day },
   } as unknown as CommandHost;
-  let tick: (() => void) | undefined;
+  let tick: (() => Promise<void>) | undefined;
   const collector = minuteCollector(host, {
     historyBars, usage, systemNow: () => clock.now, autoStart: o.autoStart ?? false, ...(o.indexBusy ? { indexBusy: () => o.indexBusy!.v } : {}), ...(o.indexFirst ? { indexFirst: () => o.indexFirst!.v } : {}),
     setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {},
@@ -123,8 +123,8 @@ async function setup(t: TestContext, o: Setup) {
     assert.deepEqual(await collector.commands['minute-run']!(args), { result: 'started' });
     return settle();
   };
-  /** 自動的那一次檢查（每 10 分鐘那一下）。 */
-  const fireTick = async () => { tick!(); await new Promise((r) => setTimeout(r, 30)); return settle(); };
+  /** 自動的那一次檢查（每 10 分鐘那一下）：等檢查看完（要先讀磁碟上的設定）再看有沒有在跑，不靠猜要等幾毫秒。 */
+  const fireTick = async () => { await tick!(); return settle(); };
   return { storage, requests, runOnce, collector, clock, scheduler, status, fireTick, used: () => used };
 }
 

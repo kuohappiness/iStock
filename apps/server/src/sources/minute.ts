@@ -93,7 +93,8 @@ export interface MinuteOptions {
   systemNow?: () => number;
   autoStart?: boolean;
   checkEveryMs?: number;
-  setTimer?: (fn: () => void, ms: number) => unknown;
+  /** fn 回傳的 promise 在這次檢查看完（開始了一輪，或決定不跑）時完成，不等那一輪做完。 */
+  setTimer?: (fn: () => Promise<void>, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出：這時候不開始（兩邊不同時跑，要重出的月份才不會漏）。 */
   exportBusy?: () => boolean;
@@ -454,7 +455,7 @@ export function minuteCollector(host: CommandHost, options: MinuteOptions): Minu
     if (start() !== 'started') return;
     void current?.then(() => { if (last?.stopped && !RETRY_SOON.has(last.stopped)) doneFor = night; });
   };
-  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
+  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
 
   return {
     busy: () => running,

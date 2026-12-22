@@ -45,7 +45,8 @@ export interface IndexHistoryOptions {
   systemNow?: () => number;
   autoStart?: boolean;
   checkEveryMs?: number;
-  setTimer?: (fn: () => void, ms: number) => unknown;
+  /** fn 回傳的 promise 在這次檢查看完（開始了一輪，或決定不跑）時完成，不等那一輪做完。 */
+  setTimer?: (fn: () => Promise<void>, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   /** K 棒資料模組正在匯出、全市場 1 分 K 正在收：這時候不開始（流量的量測與預算不互相干擾）。 */
   otherBusy?: () => boolean;
@@ -288,7 +289,7 @@ export function indexHistory(host: CommandHost, options: IndexHistoryOptions): I
   };
   // 先讀一次設定：關著的話，第一次檢查之前也不叫全市場的讓。
   void host.storage.getSetting(AUTO_SETTING).then((v) => { autoOff = v === 'off'; }, () => undefined);
-  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick(); }, options.checkEveryMs ?? 10 * 60_000);
+  if (options.autoStart !== false) timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(tick, options.checkEveryMs ?? 10 * 60_000);
 
   return {
     busy: () => running,

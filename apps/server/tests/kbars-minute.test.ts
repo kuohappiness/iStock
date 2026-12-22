@@ -36,7 +36,7 @@ const dayOf = (day: string, source = 'sinopac') => [
   minute(day, 13, 29, 1005, 1008, 1000, 1002, 1000, source),
 ];
 
-async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch, auto?: { tick?: () => void }, extra: Instrument[] = []) {
+async function server(t: TestContext, clock: { now: number }, publishFetch?: PublishFetch, auto?: { tick?: () => Promise<void> }, extra: Instrument[] = []) {
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const secrets: Record<string, string> = publishFetch ? { 'github.kbars-token': '0000-token' } : {}; // leak-ok: 測試用的假金鑰
@@ -360,7 +360,7 @@ test('同步時一個檔失敗：其他的照做，manifest 與舊檔先不動�
 
 test('官方日 K 還沒公布的月份：交易所又補完一次才再出，不每 10 分鐘整個月重出', async (t) => {
   const clock = { now: localToMicros('TWSE', '2026-12-20', 20, 0) };
-  const auto: { tick?: () => void } = {};
+  const auto: { tick?: () => Promise<void> } = {};
   const a = await server(t, clock, undefined, auto);
   await a.storage.importDailyBars([daily('2026-12-01', 1010, 995, 1002)]);
   await a.storage.importMinuteBars([...dayOf('2026-12-01'), ...dayOf('2026-12-18')]);
@@ -368,7 +368,8 @@ test('官方日 K 還沒公布的月份：交易所又補完一次才再出，�
   await a.settle();
   await a.storage.setSetting('exchange.status', JSON.stringify({ lastResult: 'ok', lastSuccessAt: 1 }));
   await markMinuteDirty(a.storage, ['2026-12']);
-  const fire = async () => { auto.tick!(); await new Promise((r) => setTimeout(r, 30)); return await a.settle() as unknown as Status & { job: { startedAt: number } }; };
+  // 等檢查看完（要先讀磁碟上的設定）再看有沒有在跑，不靠猜要等幾毫秒。
+  const fire = async () => { await auto.tick!(); return await a.settle() as unknown as Status & { job: { startedAt: number } }; };
   const first = await fire();
   assert.equal(first.job.result.minute.pending, 1);
   clock.now += 10 * 60_000_000;

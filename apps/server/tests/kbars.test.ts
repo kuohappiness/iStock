@@ -41,7 +41,7 @@ async function server(t: TestContext, clock: { now: number }, list: Instrument[]
   const dir = tempDir(t);
   const storage = await openTestStorage({ dir });
   const host = { dataDir: dir, storage, core: { instrumentList: () => list }, log: { info() {}, warn() {} }, onStop() {}, vault: () => ({ get: (n: string) => secrets[n] }) } as unknown as CommandHost;
-  let tick: (() => void) | undefined;
+  let tick: (() => Promise<void>) | undefined;
   const commands = kbarsCommands(host, { systemNow: () => clock.now, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {}, exchangeBusy: async () => busy.v, ...(publishFetch ? { publishFetch } : {}) });
   const settle = async (): Promise<unknown> => {
     for (let i = 0; i < 400; i++) {
@@ -76,12 +76,11 @@ test('匯出：檔裡沒有來源欄、manifest 的雜湊對；更新檔只有�
   // 交易所補完一次 → 自動出更新檔，只有 12-04 那根。
   await a.storage.importDailyBars([bar('2026-12-04', 9_600, 'exchange')]);
   await a.storage.setSetting('exchange.status', JSON.stringify({ lastResult: 'ok', lastSuccessAt: clock.now }));
-  a.tick();
-  await new Promise((r) => setTimeout(r, 20));
+  // 等檢查看完（要先讀磁碟上的設定）再看有沒有在跑。
+  await a.tick();
   const u = await a.settle() as { manifest: { updates: { name: string; after: string; through: string; bars: number }[] } };
   assert.deepEqual(u.manifest.updates.map((x) => [x.after, x.through, x.bars]), [['2026-12-03', '2026-12-04', 1]]);
-  a.tick();
-  await new Promise((r) => setTimeout(r, 20));
+  await a.tick();
   assert.equal(((await a.settle()) as { manifest: { updates: unknown[] } }).manifest.updates.length, 1, '同一次補完不再出');
 
   const b = await server(t, clock);

@@ -82,15 +82,15 @@ async function setup(t: TestContext, o: Setup = {}) {
   const host = {
     dataDir: dir, storage, log: { info() {}, warn() {} }, onStop: (fn: () => Promise<void>) => stops.push(fn), vault: () => ({ get: () => undefined }), core,
   } as unknown as CommandHost;
-  let tick: (() => void) | undefined;
+  let tick: (() => Promise<void>) | undefined;
   const busy = { v: false };
   const history = indexHistory(host, { historyBars, systemNow: () => clock.now, otherBusy: () => busy.v, setTimer: (fn) => { tick = fn; return 1; }, clearTimer: () => {} });
   t.after(async () => { for (const s of stops) await s(); });
   const status = async () => await history.commands['index-history']!({}) as unknown as Status;
   /** 自動的那一次檢查（每 10 分鐘那一下），等那一輪跑完。 */
   const fireTick = async () => {
-    tick!();
-    await new Promise((r) => setTimeout(r, 30));
+    // 等檢查看完（要先讀磁碟上的設定）：之後 busy() 才分得出「正在跑」和「決定不跑」，不靠猜要等幾毫秒。
+    await tick!();
     for (let i = 0; i < 4000; i++) {
       if (!history.busy()) return status();
       await new Promise((r) => setTimeout(r, 5));
