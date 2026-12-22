@@ -172,7 +172,10 @@ test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了
 test('CI 與 git hook 的守護：scope、docs、history、pnpm install 都在；action 固定到雜湊；每個 job 都在 gate 的 needs 裡', () => {
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
-  assert.match(jobs.scope, /^ {8}run: node tools\/ci-scope\.mjs --fetch$/m);
+  assert.match(jobs.scope, /^ {4}outputs:\n {6}docs_only: \$\{\{ steps\.scope\.outputs\.docs_only \}\}$/m);
+  assert.match(jobs.scope, /^ {6}- id: scope\n {8}run: node tools\/ci-scope\.mjs --fetch$/m);
+  assert.match(jobs.scope, /^ {10}GITHUB_REF: \$\{\{ github\.ref \}\}$/m);
+  assert.match(jobs.scope, /^ {10}GITHUB_EVENT_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
   assert.match(jobs.scope, /^ {10}fetch-depth: 0$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/check\.mjs$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/status-board\.mjs --check$/m);
@@ -243,10 +246,10 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
     '# 伺服器用中文加空白的資料夾跑幾秒、正常關機（開資料庫、寫 log、關機時刪管理通道的通行碼）。',
     'node apps/server/src/main.ts --data-dir "$RUNNER_TEMP/伺服器 資料/istock" --port 0 --vault memory --clock fast --speed 60 --run-for 3',
   ]);
-  // gate：一定會跑；scope/docs/history 每次都要 success，其餘只在 docs_only==='true' 時允許 skipped。
+  // gate：一定會跑；scope/docs/history 必到且 success，只有明列的四個 job 在 docs_only==='true' 時允許 skipped。
   assert.match(jobs.gate, /^ {4}if: always\(\)$/m);
   assert.match(jobs.gate, /DOCS_ONLY: \$\{\{ needs\.scope\.outputs\.docs_only \}\}/);
-  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=new Set\(\['scope','docs','history'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>always\.has\(k\)\|\|!docsOnly\?j\.result!=='success':j\.result!=='skipped'&&j\.result!=='success'\);if\(bad\.length\)\{[^}]*process\.exit\(1\)\}/);
+  assert.match(jobs.gate, /const docsOnly=process\.env\.DOCS_ONLY==='true';const always=\['scope','docs','history'\];const skippable=new Set\(\['check','web','node22','windows'\]\);const n=JSON\.parse\(process\.env\.NEEDS\);const missing=always\.filter\(\(k\)=>!n\[k\]\);const bad=Object\.entries\(n\)\.filter\(\(\[k,j\]\)=>docsOnly&&skippable\.has\(k\)\?j\.result!=='skipped'&&j\.result!=='success':j\.result!=='success'\);if\(missing\.length\|\|bad\.length\)\{[^}]*process\.exit\(1\)\}/);
   // pnpm 的指令就是 CI 以為的那幾支。
   const scripts = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts;
   assert.equal(scripts.test, 'node tools/run-tests.mjs');

@@ -184,11 +184,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # scope、docs、history 每次都要 success；check、web、node22、windows 在純文件改動時允許 skipped，其餘一律要 success。
+      # scope、docs、history 必到且每次都要 success；只有明列的四個 job（check、web、node22、windows）在純文件改動時允許 skipped，其餘（含日後新增的 job）一律要 success。
       - run: |
           echo "docs_only=$DOCS_ONLY"
           echo "$NEEDS"
-          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=new Set(['scope','docs','history']);const n=JSON.parse(process.env.NEEDS);const bad=Object.entries(n).filter(([k,j])=>always.has(k)||!docsOnly?j.result!=='success':j.result!=='skipped'&&j.result!=='success');if(bad.length){console.error('沒通過：'+bad.map(([k,j])=>k+'='+j.result).join('、'));process.exit(1)}"
+          node -e "const docsOnly=process.env.DOCS_ONLY==='true';const always=['scope','docs','history'];const skippable=new Set(['check','web','node22','windows']);const n=JSON.parse(process.env.NEEDS);const missing=always.filter((k)=>!n[k]);const bad=Object.entries(n).filter(([k,j])=>docsOnly&&skippable.has(k)?j.result!=='skipped'&&j.result!=='success':j.result!=='success');if(missing.length||bad.length){console.error('沒通過：'+[...missing.map((k)=>k+'=missing'),...bad.map(([k,j])=>k+'='+j.result)].join('、'));process.exit(1)}"
         env:
           NEEDS: ${{ toJSON(needs) }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
