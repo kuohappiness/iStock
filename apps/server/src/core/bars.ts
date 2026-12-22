@@ -117,7 +117,10 @@ interface State {
   receiving?: boolean;
 }
 
-export interface Backfill extends GapRange {}
+export interface Backfill extends GapRange {
+  /** 重新接上就先補的那一次（takeEarly）：補到哪裡都不當成補好。 */
+  early?: boolean;
+}
 
 export interface BarSynthesizer {
   /** 換到這一個交易日：前一天的狀態全部清掉。 */
@@ -141,6 +144,8 @@ export interface BarSynthesizer {
    * 給 quietSince 時，只拿那時候以前就開始收、到現在還沒有新成交的（冷門股：等不到交接分鐘，缺的那一段會一直不補）。
    */
   takeEarly(instrument: InstrumentId, quietSince?: Micros): Backfill | undefined;
+  /** 先補的那一次沒查成：還在收的話，可以再拿一次（一直沒有新成交的，不然要等到收盤）。 */
+  earlyFailed(instrument: InstrumentId): void;
   /** 等著用歷史 K 換掉的範圍（還沒到時間的也算）。 */
   pending(instrument: InstrumentId): Backfill | undefined;
   /** 收盤後已經把缺的那一段記成缺口了（沒有缺口時，今天的 1 分 K 就齊了）。 */
@@ -148,7 +153,7 @@ export interface BarSynthesizer {
   /** 加一段要用歷史 K 換掉的範圍（例如寫入的佇列滿了丟掉的那一段，盤後補）。 */
   addPending(gap: GapRange): void;
   /** 用歷史 K 換掉 range 裡的每一根；回傳換掉了幾根。 */
-  applyHistory(range: GapRange, history: readonly Bar[]): number;
+  applyHistory(range: Backfill, history: readonly Bar[]): number;
   /** 今天正式的 1 分 K（照 start 排）。 */
   bars(instrument: InstrumentId): Bar[];
   /** 今天即時合成的那一份。 */
@@ -400,8 +405,14 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const range = { from: Math.min(...known), to: st.startedMinute - MICROS_PER_MINUTE };
       if (known.length === 0 || range.from > range.to) return undefined;
       // 補回來的會寫進資料庫、水位往前走：還沒接上（沒有記過缺口）就重開的話，要靠這一筆才知道中間還沒確定補齊。
-      options.events.onGap(gapOf(st, range));
-      return gapOf(st, range);
+      // 只記還沒記過的那一段：連同舊缺口一起記的話，兩段分開補完時誰都蓋不到這一筆，會一直留著。
+      if (st.awaiting !== undefined && st.awaiting <= range.to) options.events.onGap(gapOf(st, { from: st.awaiting, to: range.to }));
+      return { ...gapOf(st, range), early: true };
+    },
+
+    earlyFailed(instrument) {
+      const st = states.get(instrument);
+      if (st?.receiving) st.early = true;
     },
 
     pending(instrument) {
@@ -431,6 +442,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         replaced++;
       }
       if (st.handoff !== undefined && covered.has(st.handoff)) st.handoff = undefined;
+      // 先補的那一次可能是空的或只有一半，看不出補齊了沒有：之前還沒補好的缺口留著，等補完的那一次。
+      if (range.early) return replaced;
       // 即時收過成交的分鐘歷史 K 卻沒有：來源的歷史 K 還沒更新到那裡，這一段還不算補好（之後再查）。
       const index = options.isIndex?.(st.instrument) === true;
       for (const w of st.live.values()) {
@@ -438,7 +451,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
       // 換的時候又多了要補的（例如寫入的佇列滿了，剛換上的被丟掉）：留著下一次補，這一段也還不算補好。
       if (st.pending !== before) return replaced;
-      // 只補到缺口的一部分（先補的那一次、查的時候缺口又變大了）：留著，等整段補到了再一起算。
+      // 只補到缺口的一部分（查的時候缺口又變大了）：留著，等整段補到了再一起算。
       if (!st.pending || st.pending.from < range.from || st.pending.to > range.to) return replaced;
       st.pending = undefined;
       options.events.onGapResolved(range);

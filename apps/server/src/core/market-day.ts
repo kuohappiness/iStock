@@ -5,7 +5,7 @@ import { kindRules, localParts, localToMicros, marketOf, MICROS_PER_MINUTE, pars
 import type { Adapter, Bar, CorporateAction, Instrument, InstrumentDay, InstrumentId, MarketData, Micros, Snapshot, SourceStatus, TradingDay, Venue } from '@istock/sdk';
 import type { AlertService } from './alerts.ts';
 import { createBarSynthesizer } from './bars.ts';
-import type { BarSynthesizer, GapRange } from './bars.ts';
+import type { Backfill, BarSynthesizer, GapRange } from './bars.ts';
 import type { Bus } from './bus.ts';
 import { openedAt, stageOf } from './calendar.ts';
 import type { TradingCalendar } from './calendar.ts';
@@ -563,19 +563,19 @@ export function createMarketDay(deps: MarketDayDeps) {
       return afterClose ? (afterCloseTries.get(instrument) ?? 0) < AFTER_CLOSE_TRIES : viewed.includes(instrument) && !noIntraday.has(instrument);
     };
     for (const range of bars.readyBackfills(now)) {
-      if (mayBackfill(range.instrument)) requestBackfill(scheduler, range, { afterClose, early: false });
+      if (mayBackfill(range.instrument)) requestBackfill(scheduler, range, afterClose);
     }
     for (const instrument of viewed) {
       if (!mayBackfill(instrument)) continue;
       // 先補的那一次可有可無（等交接分鐘結束一樣補得到）：次數不多時留給要補完的，只有接上之後一直沒成交、等不到交接分鐘的才先補。
       const range = bars.takeEarly(instrument, scheduler.spareBackfill(instrument, deps.cacheId) ? undefined : now - QUIET_MICROS);
-      if (range) requestBackfill(scheduler, range, { afterClose, early: true });
+      if (range) requestBackfill(scheduler, range, afterClose);
     }
   };
 
-  /** early：重新接上就先補的那一次。補到哪裡不當成補好（整段之後照樣再補一次），回空也不當成來源出問題。 */
-  const requestBackfill = (scheduler: Scheduler, range: GapRange, { afterClose, early }: { afterClose: boolean; early: boolean }) => {
-    const { instrument } = range;
+  /** 先補的那一次（range.early）補到哪裡不當成補好（整段之後照樣再補一次），回空也不當成來源出問題。 */
+  const requestBackfill = (scheduler: Scheduler, range: Backfill, afterClose: boolean) => {
+    const { instrument, early = false } = range;
     const day = range.tradingDay;
     backfilling.add(instrument);
     const sentOn = connections;
@@ -621,6 +621,7 @@ export function createMarketDay(deps: MarketDayDeps) {
         log?.warn('core.backfill-gave-up', { instrument, reason: outcome.reason, code: outcome.code });
       } else {
         if (outcome.reason === 'budget') noIntraday.add(instrument);
+        if (early) bars.earlyFailed(instrument);
         retryLater();
         log?.warn('core.backfill-skipped', { instrument, reason: outcome.reason, code: outcome.code, intraday: !afterClose });
       }
