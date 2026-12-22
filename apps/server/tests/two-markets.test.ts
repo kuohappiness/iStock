@@ -765,6 +765,9 @@ test('到價提醒補查：夜盤市場的一直不回，台股查到的照樣�
   h.state('reconnecting');
   await h.beat('2026-12-01T10:01:00');
   h.state('connected');
+  // 台股查到之前時間不往前走：這裡 5 秒只等 10 毫秒，電腦忙的時候台股還沒回，10 秒的逾時就先到了。
+  await h.beat('2026-12-01T10:01:05');
+  await h.until(() => h.core.snapshots.get(TW)?.volume === 9);
   await h.beat('2026-12-01T10:01:30');
   const side = (id: string) => h.core.alerts.list().find((a) => a.id === id)!.side;
   await h.until(() => side('tw') === 'met');
