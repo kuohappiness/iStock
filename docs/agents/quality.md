@@ -138,7 +138,7 @@
 
 ## 技術債清單
 
-[backlog〈技術債〉](../backlog.md#技術債)。發生機率極低、這次不修的，記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
+[backlog〈技術債〉](../backlog.md#技術債)；在實機上遇到的、要等實機才試得到的放 [backlog〈實機問題〉](../backlog.md#實機問題)，寫法和工具都一樣。發生機率極低、這次不修的，記在 [backlog〈已知的限制〉](../backlog.md#已知的限制)。
 
 - 看：不整張讀。`node tools/in-flight.mjs [要改的路徑…]`（或 `node tools/tech-debt.mjs [路徑…]`）只印到期的列與和那些路徑有關的列；等事件的跑 `node tools/tech-debt.mjs --event <名稱>`。
 - 寫：觸發點開頭的標籤照 [backlog〈技術債〉](../backlog.md#技術債)開頭的寫法，CI 跑 `--check`。
