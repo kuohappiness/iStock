@@ -74,6 +74,26 @@ export function parseProgress(message) {
 }
 
 /**
+ * 一個分支做到哪：最近一筆帶 Step: 的提交。接力卡（tools/relay.mjs）與開場摘要（tools/in-flight.mjs）共用。
+ * @param {{ message: string }[]} commits 由新到舊
+ * @returns {{ index: number, step?: { at: number, of: number }, next?: string, avoid?: string, unread: number, highest: number }}
+ *   index：那一筆是第幾個（沒有就是 -1）。next、avoid：那一筆與比它新的提交裡最新的一句（做到一半的存檔、修補也可以留話）。unread：比它新、寫了 Step: 卻讀不懂的有幾筆。highest：所有提交寫過的最大步數。
+ */
+export function latestProgress(commits) {
+  const all = commits.map((commit) => parseProgress(commit.message));
+  const index = all.findIndex((found) => found.step);
+  const newer = index < 0 ? all : all.slice(0, index);
+  return {
+    index,
+    step: all[index]?.step,
+    next: [...newer, all[index]].find((found) => found?.next)?.next,
+    avoid: [...newer, all[index]].find((found) => found?.avoid)?.avoid,
+    unread: newer.filter((found) => found.misplaced.includes('Step') || found.problems.some((text) => text.startsWith('Step:'))).length,
+    highest: Math.max(0, ...all.map((found) => found.step?.at ?? 0)),
+  };
+}
+
+/**
  * 拿掉 git 不會存進 commit 的部分：剪刀線以下與註解行（commit-msg 收到的檔還有這些）。
  * @param {string} message
  * @param {string} [mark] 註解行的開頭，照 git 的 core.commentChar

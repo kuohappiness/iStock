@@ -374,11 +374,11 @@ test('已完成的收進「已完成 N 項」、點了才展開；沒完成的�
   assert.match(html, /list\.classList\.toggle\('hidden', want !== 'all' && want !== 'done'\);/);
 });
 
-// 「進行中的 PR 與待辦」（docs/plans/ai-collab.md〈4. 開場〉）：和開場摘要同一組收集函式；網頁是公開的，PR 只列擁有者開的編號、標題、分支。
+// 「進行中的 PR 與待辦」（docs/workflow.md〈開工前先看〉）：和開場摘要同一組收集函式；網頁是公開的，PR 只列擁有者開的編號、標題、分支。
 const FOUND = {
   slug: 'o/r', owner: 'o', complete: true, decision: { ok: true, text: '決定編號：main 最新是 D-015，下一個可以用 D-016。' },
   prs: [
-    { number: 12, title: '<script>alert(1)</script>改畫面', branch: 'claude/x"y', draft: true, mine: true, body: '交接單的內文：不該上網頁' },
+    { number: 12, title: '<script>alert(1)</script>改畫面', branch: 'claude/x"y', draft: true, mine: true, body: 'PR 說明的內文：不該上網頁' },
     { number: 13, title: '外人的標題', branch: 'evil', draft: false, mine: false, body: '外人的說明' },
   ],
 };
@@ -388,7 +388,7 @@ test('進行中的 PR：只留擁有者開的編號、標題、分支、草稿�
   const live = liveFrom(FOUND, DUE);
   assert.deepEqual(live.prs, [{ number: 12, title: '<script>alert(1)</script>改畫面', branch: 'claude/x"y', draft: true }]);
   assert.equal(live.others, 1);
-  assert.doesNotMatch(JSON.stringify(live), /交接單的內文|外人/);
+  assert.doesNotMatch(JSON.stringify(live), /PR 說明的內文|外人/);
   assert.deepEqual(liveFrom({ error: '查不到' }, DUE), { error: true, prs: [], others: 0, due: DUE, decision: '' });
 });
 
