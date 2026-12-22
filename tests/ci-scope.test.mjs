@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { classifyEntries, evaluate, isDocOnlyPath, main, parseRawDiff, windowsPathProblem } from '../tools/ci-scope.mjs';
+import { classifyEntries, evaluate, isDocOnlyPath, main, parseRawDiff, windowsPathProblem, windowsTreeProblems } from '../tools/ci-scope.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const TOOL = join(REPO, 'tools', 'ci-scope.mjs');
@@ -61,6 +61,12 @@ test('isDocOnlyPath：只放行符合 Windows 規則且沒被產品測試直讀�
     '',
     'docs/plans/core-formats.md',
     'docs/notes/AUX.md',
+    'docs/notes/AUX .md',
+    'docs/notes/AUX   .extra.md',
+    'docs/notes/COM¹.md',
+    'docs/notes/COM².md',
+    'docs/notes/LPT³ .md',
+    'docs/COM¹/note.md',
     'docs/notes/con.md',
     'docs/PRN/note.md',
     'docs/COM1.md',
@@ -91,11 +97,33 @@ test('isDocOnlyPath：只放行符合 Windows 規則且沒被產品測試直讀�
   }
 });
 
-test('產品測試直接讀取的 Markdown 一律被快速路徑排除（守護 TESTED_DOCS）', () => {
+test('windowsTreeProblems：擋檔案對檔案、目錄對目錄、檔案對目錄的大小寫衝突與各層保留名稱', () => {
+  assert.deepEqual(windowsTreeProblems(['docs/roadmap.md', 'docs/plans/ai-collab.md']), []);
+  assert.ok(windowsTreeProblems(['docs/roadmap.md', 'docs/ROADMAP.md/notes.md']).some((p) => /同時取出檔案與目錄/.test(p.problem)));
+  assert.ok(windowsTreeProblems(['docs/Notes/a.md', 'docs/notes/b.md']).some((p) => /目錄 .* 只差大小寫/.test(p.problem)));
+  assert.ok(windowsTreeProblems(['docs/dup.md', 'docs/DUP.md']).some((p) => /互相覆蓋/.test(p.problem)));
+  assert.ok(windowsTreeProblems(['docs/notes/AUX .md']).some((p) => /保留裝置名稱/.test(p.problem)));
+  assert.ok(windowsTreeProblems(['docs/notes/COM¹.md']).some((p) => /保留裝置名稱/.test(p.problem)));
+});
+
+test('產品測試直接讀取的 Markdown 一律被快速路徑排除（含全 repo 掃描與多行呼叫）', () => {
+  const extractReadDocs = (text) => {
+    const out = [];
+    for (const m of text.matchAll(/readFile(?:Sync)?\([\s\S]{0,400}?['"`]([^'"`\n]*docs\/[^'"`\n]+\.md)['"`]/g)) {
+      out.push(posix.normalize(m[1].replace(/^(?:\.\.\/)+/, '')));
+    }
+    return out;
+  };
+  // 驗證掃描器本身同時抓得到單行與多行呼叫
+  assert.deepEqual(extractReadDocs("readFileSync(new URL('../../../docs/a.md', import.meta.url))"), ['docs/a.md']);
+  assert.deepEqual(extractReadDocs("readFileSync(\n  new URL(\n    '../../../docs/plans/multi.md',\n    import.meta.url,\n  ),\n  'utf8',\n)"), ['docs/plans/multi.md']);
+
+  // 掃描範圍對齊 tools/run-tests.mjs（跳過 node_modules/.git/.local/dist，涵蓋 adapters/apps/packages/modules）
+  const SKIP_DIRS = new Set(['node_modules', '.git', '.local', 'dist']);
   function walkTests(dir) {
     const out = [];
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      if (SKIP_DIRS.has(entry.name)) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) out.push(...walkTests(full));
       else if (entry.name.endsWith('.test.ts') || entry.name.endsWith('.e2e.ts')) out.push(full);
@@ -103,14 +131,11 @@ test('產品測試直接讀取的 Markdown 一律被快速路徑排除（守護 
     return out;
   }
   const found = new Set();
-  for (const area of ['apps', 'packages', 'modules']) {
-    for (const file of walkTests(join(REPO, area))) {
-      const text = readFileSync(file, 'utf8');
-      for (const m of text.matchAll(/readFile(?:Sync)?\([^;\n]*?['"`]([^'"`\n]*docs\/[^'"`\n]+\.md)['"`]/g)) {
-        const rel = posix.normalize(m[1].replace(/^(?:\.\.\/)+/, ''));
-        found.add(rel);
-        assert.equal(isDocOnlyPath(rel), false, `${file} 讀取 ${rel}，不能放行純文件快速路徑`);
-      }
+  for (const file of walkTests(REPO)) {
+    const text = readFileSync(file, 'utf8');
+    for (const rel of extractReadDocs(text)) {
+      found.add(rel);
+      assert.equal(isDocOnlyPath(rel), false, `${file} 讀取 ${rel}，不能放行純文件快速路徑`);
     }
   }
   assert.ok(found.has('docs/plans/core-formats.md'), '應掃到 manifest.test.ts 讀取的 docs/plans/core-formats.md');
@@ -140,7 +165,7 @@ test('parseRawDiff 與 classifyEntries：空差異、符號連結、可執行檔
   assert.equal(classifyEntries(mixed).docsOnly, false);
 });
 
-test('分支推送：純文件改動回傳 true；只改 core-formats.md、先改程式再補文件、改 skill 或空 commit 皆回傳 false', () => {
+test('分支推送：純文件改動回傳 true；只改 core-formats.md、先改程式再補文件、改 skill、空 commit 或檔案與目錄相撞皆回傳 false', () => {
   const { root, git, put, commit } = makeRepo();
 
   // 1. 純文件分支（新增＋修改＋刪除）
@@ -177,7 +202,17 @@ test('分支推送：純文件改動回傳 true；只改 core-formats.md、先�
   git(['commit', '-q', '--allow-empty', '-m', 'empty']);
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/empty-branch' }).docsOnly, false);
 
-  // 6. main 前進了程式改動，純文件分支合併 main 後仍只改到文件 → true
+  // 6. 已有 docs/roadmap.md，新增 docs/ROADMAP.md/notes.md（檔案與目錄大小寫衝突）→ 判 false
+  if (process.platform !== 'win32') {
+    git(['checkout', '-q', '-b', 'file-dir-collision', 'main']);
+    put('docs/ROADMAP.md/notes.md', '# collide\n');
+    commit('collide with docs/roadmap.md');
+    const collided = evaluate({ cwd: root, ref: 'refs/heads/file-dir-collision' });
+    assert.equal(collided.docsOnly, false);
+    assert.match(collided.reason, /Windows 路徑不相容/);
+  }
+
+  // 7. main 前進了程式改動，純文件分支合併 main 後仍只改到文件 → true
   git(['checkout', '-q', 'main']);
   put('apps/server/src/main.ts', 'export const x = 99;\n');
   const main2 = commit('main code change');
@@ -187,9 +222,9 @@ test('分支推送：純文件改動回傳 true；只改 core-formats.md、先�
   assert.equal(evaluate({ cwd: root, ref: 'refs/heads/docs-only' }).docsOnly, true);
 });
 
-test('tools/check.mjs 擋下 Windows 禁用檔名、結尾句點與大小寫相撞', { skip: process.platform === 'win32' }, () => {
+test('tools/check.mjs 共用規則擋下保留名（含空白／上標）、結尾句點、檔案對目錄與大小寫相撞', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = makeRepo();
-  for (const path of ['tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs']) {
+  for (const path of ['tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
@@ -199,13 +234,15 @@ test('tools/check.mjs 擋下 Windows 禁用檔名、結尾句點與大小寫相�
   git(['add', 'tools']);
   assert.equal(runCheck().status, 0, '正常檔案應通過');
 
-  // 1. Windows 保留裝置名稱
-  put('docs/notes/AUX.md', '# aux\n');
-  git(['add', 'docs/notes/AUX.md']);
-  const aux = runCheck();
-  assert.notEqual(aux.status, 0);
-  assert.match(aux.stderr, /Windows 保留裝置名稱/);
-  git(['rm', '-qf', 'docs/notes/AUX.md']);
+  // 1. Windows 保留裝置名稱（含副檔名前空白與上標數字）
+  for (const badPath of ['docs/notes/AUX.md', 'docs/notes/AUX .md', 'docs/notes/COM¹.md']) {
+    put(badPath, '# reserved\n');
+    git(['add', badPath]);
+    const res = runCheck();
+    assert.notEqual(res.status, 0, badPath);
+    assert.match(res.stderr, /Windows 保留裝置名稱/, badPath);
+    git(['rm', '-qf', badPath]);
+  }
 
   // 2. 路徑段結尾句點
   put('docs/bad./note.md', '# dot\n');
@@ -215,13 +252,30 @@ test('tools/check.mjs 擋下 Windows 禁用檔名、結尾句點與大小寫相�
   assert.match(dot.stderr, /空白或句點結尾/);
   git(['rm', '-qf', 'docs/bad./note.md']);
 
-  // 3. 大小寫相撞
+  // 3. 檔案對檔案大小寫相撞
   put('docs/dup.md', '# lower\n');
   put('docs/DUP.md', '# upper\n');
   git(['add', 'docs/dup.md', 'docs/DUP.md']);
   const dup = runCheck();
   assert.notEqual(dup.status, 0);
   assert.match(dup.stderr, /只差大小寫/);
+  git(['rm', '-qf', 'docs/dup.md', 'docs/DUP.md']);
+
+  // 4. 檔案對目錄大小寫相撞（已有 docs/roadmap.md，新增 docs/ROADMAP.md/notes.md）
+  put('docs/ROADMAP.md/notes.md', '# collide\n');
+  git(['add', 'docs/ROADMAP.md/notes.md']);
+  const fileDir = runCheck();
+  assert.notEqual(fileDir.status, 0);
+  assert.match(fileDir.stderr, /同時取出檔案與目錄/);
+  git(['rm', '-qf', 'docs/ROADMAP.md/notes.md']);
+
+  // 5. 目錄對目錄大小寫相撞
+  put('docs/Notes/a.md', '# a\n');
+  put('docs/notes/b.md', '# b\n');
+  git(['add', 'docs/Notes/a.md', 'docs/notes/b.md']);
+  const dirCase = runCheck();
+  assert.notEqual(dirCase.status, 0);
+  assert.match(dirCase.stderr, /目錄 .* 只差大小寫/);
 });
 
 test('交錯合併（共同起點不唯一）與 --fetch 成功／失敗行為', () => {

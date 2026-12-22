@@ -18,19 +18,56 @@ const DOCS_MD = /^docs\/(?:[^/]+\/)*[^/]+\.md$/;
 /** 被產品測試直接讀取的 Markdown，不能走純文件快速路徑（見 packages/model/tests/manifest.test.ts）。 */
 const TESTED_DOCS = new Set(['docs/plans/core-formats.md']);
 const WIN_BAD_CHAR = /[<>:"\\|?*\x00-\x1f]/;
-const WIN_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const WIN_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3])$/i;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 const ZERO_SHA = /^0+$/;
 const SAFE_MODES = new Set(['000000', '100644']);
 
-/** 檢查路徑的任一段是否違反 Windows 檔名規則（保留裝置名、禁用字元、結尾空白或句點）；沒問題回傳 null。 */
+/** 檢查單一路徑的任一段是否違反 Windows 檔名規則（保留裝置名含空白／上標、禁用字元、結尾空白或句點）；沒問題回傳 null。 */
 export function windowsPathProblem(path) {
   for (const seg of String(path ?? '').split('/')) {
-    if (WIN_BAD_CHAR.test(seg)) return `路徑段「${seg}」含有 Windows 禁用字元`;
-    if (WIN_RESERVED.test(seg)) return `路徑段「${seg}」是 Windows 保留裝置名稱`;
-    if (/[ .]$/.test(seg)) return `路徑段「${seg}」以空白或句點結尾，Windows 無法取出`;
+    if (WIN_BAD_CHAR.test(seg)) return { problem: `路徑段「${seg}」含有 Windows 禁用字元`, fix: '改用不含 <>:"\\|?* 與控制字元的檔名' };
+    if (/[ .]$/.test(seg)) return { problem: `路徑段「${seg}」以空白或句點結尾，Windows 無法取出`, fix: '移除路徑段結尾的空白或句點' };
+    const base = seg.split('.')[0].replace(/ +$/, '');
+    if (WIN_RESERVED.test(base)) return { problem: `路徑段「${seg}」是 Windows 保留裝置名稱`, fix: '改用非 CON/PRN/AUX/NUL/COM/LPT 保留裝置名（含空白與上標數字）的名稱' };
   }
   return null;
+}
+
+/** 檢查整棵檔案樹在 Windows 上能否無衝突取出：每一段的檔名規則、檔案對檔案／目錄對目錄／檔案對目錄的大小寫衝突。 */
+export function windowsTreeProblems(paths) {
+  const problems = [];
+  const fileLower = new Map();
+  const dirLower = new Map();
+  for (const path of paths) {
+    const segIssue = windowsPathProblem(path);
+    if (segIssue) problems.push({ path, ...segIssue });
+    const segs = String(path ?? '').split('/');
+    for (let i = 0; i < segs.length - 1; i++) {
+      const dir = segs.slice(0, i + 1).join('/');
+      const dl = dir.toLowerCase();
+      const prevDir = dirLower.get(dl);
+      if (prevDir && prevDir !== dir) {
+        problems.push({ path, problem: `目錄 ${dir} 和 ${prevDir} 只差大小寫，在 Windows 上會互相衝突`, fix: '統一目錄名稱大小寫' });
+      } else if (!prevDir) {
+        dirLower.set(dl, dir);
+      }
+    }
+    const fl = String(path ?? '').toLowerCase();
+    const prevFile = fileLower.get(fl);
+    if (prevFile) {
+      problems.push({ path, problem: `和 ${prevFile} 只差大小寫，在 Windows 上會互相覆蓋`, fix: '合併或改用不同檔名' });
+    } else {
+      fileLower.set(fl, path);
+    }
+  }
+  for (const [fl, filePath] of fileLower) {
+    const dir = dirLower.get(fl);
+    if (dir) {
+      problems.push({ path: filePath, problem: `和目錄 ${dir} 只差大小寫，在 Windows 上無法同時取出檔案與目錄`, fix: '改用不同名稱，避免檔案與目錄名稱相撞' });
+    }
+  }
+  return problems;
 }
 
 /** 嚴格白名單：只有 docs/ 底下的 .md（排除產品測試直讀的文件）與根目錄的 AGENTS.md、CLAUDE.md、README.md，且須符合 Windows 路徑規則。 */
@@ -150,7 +187,20 @@ export function evaluate({
     return { docsOnly: false, reason: '計算 git diff 失敗' };
   }
   const entries = parseRawDiff(raw);
-  return { ...classifyEntries(entries), base, files: entries?.map((e) => e.path) ?? [] };
+  const verdict = classifyEntries(entries);
+  if (verdict.docsOnly) {
+    let tracked;
+    try {
+      tracked = gitRaw(['ls-tree', '-r', '-z', '--name-only', 'HEAD']).split('\0').filter(Boolean);
+    } catch {
+      return { docsOnly: false, reason: '讀取 HEAD 檔案清單失敗', base, files: entries?.map((e) => e.path) ?? [] };
+    }
+    const winIssues = windowsTreeProblems(tracked);
+    if (winIssues.length) {
+      return { docsOnly: false, reason: `Windows 路徑不相容：${winIssues[0].path}（${winIssues[0].problem}）`, base, files: entries?.map((e) => e.path) ?? [] };
+    }
+  }
+  return { ...verdict, base, files: entries?.map((e) => e.path) ?? [] };
 }
 
 function parseArgs(argv) {

@@ -13,6 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
+import { windowsTreeProblems } from './ci-scope.mjs';
 import { checkFile, describe, loadWords, wordsProblem } from './leak-scan.mjs';
 import { installState } from './toolchain.mjs';
 
@@ -170,20 +171,9 @@ if (lockfile?.text !== undefined) {
   if (state === 'not-installed') installNote = '；還沒裝套件（跑 pnpm install --frozen-lockfile）';
 }
 
-// 6. Windows 路徑相容性（保留裝置名、禁用字元、結尾空白或句點、大小寫相撞）：純文件 PR 略過 Windows CI 時也擋得住。
-const winBadChar = /[<>:"\\|?*\x00-\x1f]/;
-const winReserved = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
-const seenLower = new Map();
-for (const file of files) {
-  for (const seg of file.path.split('/')) {
-    if (winBadChar.test(seg)) add(file.path, 0, `路徑段「${seg}」含有 Windows 禁用字元`, '改用不含 <>:"\\|?* 與控制字元的檔名');
-    else if (winReserved.test(seg)) add(file.path, 0, `路徑段「${seg}」是 Windows 保留裝置名稱`, '改用非 CON/PRN/AUX/NUL/COM1-9/LPT1-9 的名稱');
-    else if (/[ .]$/.test(seg)) add(file.path, 0, `路徑段「${seg}」以空白或句點結尾，Windows 無法取出`, '移除路徑段結尾的空白或句點');
-  }
-  const key = file.path.toLowerCase();
-  const prev = seenLower.get(key);
-  if (prev) add(file.path, 0, `和 ${prev} 只差大小寫，在 Windows 上會互相覆蓋`, '合併或改用不同檔名');
-  else seenLower.set(key, file.path);
+// 6. Windows 路徑相容性（保留裝置名含空白／上標、禁用字元、結尾空白或句點、檔案／目錄大小寫相撞）：共用 tools/ci-scope.mjs 的規則，純文件 PR 略過 Windows CI 時也擋得住。
+for (const issue of windowsTreeProblems(files.map((file) => file.path))) {
+  add(issue.path, 0, issue.problem, issue.fix);
 }
 
 const where = staged ? '暫存區' : '整個 repo';

@@ -141,7 +141,7 @@ test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
 
 test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了卻忘了 git add roadmap 都擋；add 之後放行；工作樹裡沒 stage 的草稿不影響', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = repo();
-  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
@@ -173,9 +173,7 @@ test('CI 與 git hook 的守護：scope、docs、history、pnpm install 都在�
   const workflow = readFileSync(join(REPO, '.github', 'workflows', 'check.yml'), 'utf8');
   const jobs = Object.fromEntries(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:$)/m).map((block) => [/^ {2}([\w-]+):/.exec(block)?.[1], block]));
   assert.match(jobs.scope, /^ {4}outputs:\n {6}docs_only: \$\{\{ steps\.scope\.outputs\.docs_only \}\}$/m);
-  assert.match(jobs.scope, /^ {6}- id: scope\n {8}run: node tools\/ci-scope\.mjs --fetch$/m);
-  assert.match(jobs.scope, /^ {10}GITHUB_REF: \$\{\{ github\.ref \}\}$/m);
-  assert.match(jobs.scope, /^ {10}GITHUB_EVENT_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
+  assert.match(jobs.scope, /^ {6}- id: scope\n {8}run: node tools\/ci-scope\.mjs --fetch\n {8}env:\n {10}GITHUB_REF: \$\{\{ github\.ref \}\}\n {10}GITHUB_EVENT_BEFORE: \$\{\{ github\.event\.before \}\}$/m);
   assert.match(jobs.scope, /^ {10}fetch-depth: 0$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/check\.mjs$/m);
   assert.match(jobs.docs, /^ {6}- run: node tools\/status-board\.mjs --check$/m);

@@ -551,7 +551,7 @@ function makeRepo({ words = [j('王小', '明')], home } = {}) {
   ok(['config', 'user.name', 'Test']);
   ok(['config', 'user.email', j('noreply', '@', 'anthropic.com')]);
   ok(['remote', 'add', 'origin', remote]);
-  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
     mkdirSync(join(work, path, '..'), { recursive: true });
     cpSync(join(REPO, path), join(work, path));
   }
