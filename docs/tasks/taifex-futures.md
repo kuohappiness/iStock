@@ -1,6 +1,6 @@
 # 台指期（含夜盤）進自選股
 
-狀態：實作中｜下一步：第 0 段做完（金鑰收得到期貨，[結果](results/taifex-futures.md)）；第 1 段市場模組等使用者說開工｜等誰：使用者
+狀態：實作中｜下一步：第 1 段市場模組（介面草案寫好，照它拆台股的規則）｜等誰：AI
 
 來自：使用者 2026-12-14 提出：想把台指期夜盤加進自選股。
 
@@ -65,6 +65,36 @@
 3. **介面一開始就要裝得下期貨**：台股只有一段，但介面要支援好幾段交易時段、跨午夜、IANA 時區名稱（現在 `packages/model/src/time.ts` 只存固定的時差）。現在寫死的有：`packages/model/src/bars.ts` 的 `SESSION_MINUTES`、`AFTER_CLOSE_LIMIT`（14:00）、`bucketStart` 擋開盤前的分鐘、`barsFromTrades`／`mergeBars` 用日曆日當交易日；`apps/server/src/core/calendar.ts` 的 `ROLLOVER_HOUR`（8 點）與台股的 `phaseAt` 五個階段。
 4. **規格表沒點名、也要一起搬或接上的呼叫端**：`SIM`（模擬行情）歸哪個市場模組；`packages/model/src/schedule.ts` 的 `venueSchedule` 與 `holidays-tw.ts`；`packages/model/src/price.ts` 的 `TICK_RULES`（升降單位）；`apps/server/src/core/alerts.ts` 的 `countsForAlert`；`apps/server/src/sources/sinopac.ts` 用 `AFTER_CLOSE_LIMIT` 判斷收盤；商品種類 `kind: index`（[D-011](../decisions/D-011.md)）跟著台股市場模組走。畫面上寫死的 09:00 與 270 分鐘（`modules/intraday-chart`、`modules/market-index`、`modules/watchlist` 的走勢簡圖）與畫線模組擋 `TAIFEX` 的特判，第 1 段不改行為，第 4 段改成照市場模組。
 5. **舊的常數怎麼收**：測試與呼叫端還在用 `VENUES`、`SESSION_MINUTES`、`TW_HOLIDAYS`、`ROLLOVER_HOUR`；第 1 段先定是暫時保留、由台股市場模組轉出，還是一次全部改掉。送審前照高風險範圍做改壞檢驗與獨立查核。
+
+### 第 1 段的介面
+
+💡 2026-12-22 草案，回答上面五點；格式在[核心格式 4.1](../plans/core-formats.md#41-市場模組-markets)。
+
+1. **兩個市場同時跑：一份核心，裡面每個市場各記一個交易日。**
+
+    | | 每個市場各跑一份核心 | 一份核心，每個市場一個「市場日」（選這個） |
+    |---|---|---|
+    | 訂閱名額、查詢次數、流量 | 同一組登入共用一份額度，兩份核心要另做一層分配，算錯會超過來源的限制 | 照舊只有一份帳 |
+    | 裝置的連線、自選股、提醒 | 兩份要再合成一份 | 照舊 |
+    | 換日互不影響 | 天生分開 | 交易日、K 棒、快照、參考價、日 K、回補收進一個物件，每個市場一個；換日只動自己那一個 |
+    | 代價 | 外面多一整層 | `core.ts` 要拆，台股的行為靠現有測試守住 |
+
+    來源的帳（一天的查詢次數、流量）跟著主要市場（台股）換日：那是來源重算的時間，不是市場的交易日。
+2. **成交屬於哪個交易日由市場規則回答**，`bars.ts` 不再比日曆日；夜盤過了午夜照樣算進下一個交易日。換日時刻和開盤是同一刻的市場（期貨 15:00），換日途中收到的成交先留著，換好再照順序處理，第一分鐘不會少。
+3. **市場模組放 `modules/market-*`，只有說明書（資料）、沒有程式。** 比過的做法：
+
+    | | `modules/market-*`，規則是說明書裡的資料（選這個） | `modules/market-*`，規則是程式 | 放 `packages/` |
+    |---|---|---|---|
+    | 加一個市場 | 加一個資料夾 | 加一個資料夾 | 要改 `packages/` 的清單 |
+    | 核心同步取用 | 說明書在啟動時就讀得到（主題已經這樣做） | 模組引用 SDK、SDK 引用標準資料模型，標準資料模型再要模組，會繞圈 | 可以 |
+    | 檢查 | `pnpm check` 照說明書的定義擋 | 要另外寫檢查 | 只有型別 |
+    | 代價 | 每個程式的進入點要先裝上市場規則；漏了會在第一次用到時丟出錯誤，不會默默算錯 | 同左 | 市場規則留在核心的套件裡，和 D-010 第 4 點不合 |
+
+    伺服器啟動時讀 `modules/*/manifest.json`，網頁 App 打包時收進主程式；兩邊都在其他程式之前交給 `packages/model` 的 `installMarkets()`。
+4. **`SIM` 放在台股市場模組**，自成一份規則（時段照台股、沒有休市日）。`TAIFEX` 現在已經認得、有日盤的時段：原樣搬進 `modules/market-taifex` 當佔位，第 2 段只改那一個檔。
+5. **舊的常數一次拿掉**（`VENUES`、`SESSION_MINUTES`、`AFTER_CLOSE_LIMIT`、`TW_HOLIDAYS`、`ROLLOVER_HOUR`、`TICK_RULES`），不留轉出：留著就會有新程式繼續用固定的清單。`venueSchedule`、`createCalendar`、`tickRule` 這些函式留著，改成照市場規則算。
+
+這段不做、留給後面的：裝置協定與畫面分開認得每個市場的交易日（第 4 段）、到價提醒的中斷時段分市場（第 3 段兩個市場真的一起開時）。
 
 第 0 段 2026-12-14 做完：只開行情權限的金鑰收得到台指期的商品檔、歷史 K（含夜盤）與推播，事件名稱與欄位見[結果](results/taifex-futures.md#第-0-段試金鑰2026-12-14)。
 
