@@ -22,7 +22,7 @@ function repo() {
   temps.push(root);
   const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, '.gitconfig-test'), GIT_CONFIG_NOSYSTEM: '1' };
   for (const key of Object.keys(env)) if (key.toUpperCase().startsWith('GIT_') && !['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'].includes(key)) delete env[key];
-  const git = (args, date) => execFileSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', ...args], {
+  const git = (args, date) => execFileSync('git', ['-c', 'user.name=Claude', '-c', 'user.email=test@users.noreply.github.com', ...args], {
     cwd: root, encoding: 'utf8', env: date ? { ...env, GIT_AUTHOR_DATE: `${date}T12:00:00Z`, GIT_COMMITTER_DATE: `${date}T12:00:00Z` } : env,
   });
   git(['init', '-q', '-b', 'main']);
@@ -141,7 +141,7 @@ test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
 
 test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了卻忘了 git add roadmap 都擋；add 之後放行；工作樹裡沒 stage 的草稿不影響', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = repo();
-  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
@@ -163,7 +163,7 @@ test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了
   put('docs/tasks/a-login.md', '# 登入畫面\n\n還在寫的草稿，狀態行還沒寫\n');
   for (const name of ['pre-commit', 'pre-merge-commit']) assert.equal(hook(name).status, 0, `${name}：沒 stage 的草稿不該擋`);
   // 真的 git commit 也走同一條路。
-  const commit = spawnSync('git', ['-c', 'user.name=BoardTest', '-c', 'user.email=test@users.noreply.github.com', '-c', 'core.hooksPath=.githooks', 'commit', '-q', '-m', 'x'], {
+  const commit = spawnSync('git', ['-c', 'user.name=Claude', '-c', 'user.email=test@users.noreply.github.com', '-c', 'core.hooksPath=.githooks', 'commit', '-q', '-m', 'x'], {
     cwd: root, encoding: 'utf8', env: { ...env, CLAUDE_CODE_REMOTE: '' },
   });
   assert.equal(commit.status, 0, commit.stderr);

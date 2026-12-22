@@ -70,7 +70,7 @@
 | 什麼時候 | 跑什麼 |
 |---|---|
 | 每次提交、推送 | git hook 自動跑 `node tools/check.mjs`、`node tools/status-board.mjs --check` 與資訊外流的檢查。找不到私人字詞清單時一律擋，用 `node tools/leak-scan.mjs --words-status` 看 |
-| push 前、寫 PR 文字前 | `leak-read` skill：偵測器抓不到敘述句 |
+| 推送前的那次提交、寫 PR 文字前 | `leak-read` skill：偵測器抓不到敘述句。沒有發現才在提交訊息最後寫 `Leak-Read: clean`，漏寫推不上去 |
 | 改了產品程式 | 下面那一條的 `pnpm` 指令 |
 | 改了文件的狀態、技術債或規格的進度 | `node tools/feature-map-sync.mjs`、`node tools/tech-debt.mjs --check`、`node tools/close-check.mjs --check`（CI 會擋） |
 | 改了 `docs/feature-map.md` | 再跑 `node tools/project-dashboard/build.mjs --check` |

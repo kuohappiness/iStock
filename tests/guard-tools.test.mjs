@@ -32,9 +32,6 @@ describe('guard-tools：擋下', () => {
     ['Write', { file_path: '/work/repo/.Git/hooks/pre-commit' }],
     ['Write', { file_path: '/work/repo/.local/private-words.txt', content: '' }],
     ['Edit', { file_path: 'C:\\work\\repo\\.local\\Private-Words.TXT' }],
-    ['Write', { file_path: '/work/gemini/.local/private-words.hashes', content: '' }],
-    ['Write', { file_path: '/home/someone/.istock-private/private-words.key', content: '' }],
-    ['Edit', { file_path: 'C:\\x\\.istock-private\\other' }],
     ['mcp__github__create_pull_request', { title: 't', body: j('問題回報給 someone', '@', 'gmail.com') }],
     ['mcp__github__add_issue_comment', { body: j('謝謝王', '小明') }],
     ['mcp__github__create_branch', { branch: j('fix/', '王小', '明') }],
@@ -104,11 +101,11 @@ describe('guard-tools：當成 hook 執行', () => {
   });
 });
 
-describe('Claude 的設定：不准讀私人字詞清單、雜湊檔與金鑰', () => {
+describe('Claude 的設定：不准讀私人字詞清單', () => {
   test('.claude/settings.json 的 Read 禁令', async () => {
     const { readFileSync } = await import('node:fs');
     const settings = JSON.parse(readFileSync(new URL('../.claude/settings.json', import.meta.url), 'utf8'));
-    for (const rule of ['Read(**/.local/private-words.*)', 'Read(~/.istock-private/**)', 'Read(**/.istock-private/**)']) {
+    for (const rule of ['Read(**/.local/private-words.*)', 'Read(**/.local/private-words*/**)']) {
       assert.ok(settings.permissions.deny.includes(rule), rule);
     }
   });

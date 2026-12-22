@@ -57,6 +57,7 @@ describe('gemini-guard：指令（bash 與 PowerShell）', () => {
     'git checkout HEAD~3 -- tools/leak-scan.mjs',
     'rm .geminiignore',
     'cp /tmp/x tools/status-board.mjs',
+    'cp /tmp/x tools/commit-progress.mjs',
     'git commit -m x',
     'git -C sub commit -m x',
     '"git" commit -m x',
@@ -156,6 +157,7 @@ describe('gemini-guard：讀檔、搜尋、改檔', () => {
     ['write_file', { file_path: 'tools/check.mjs', content: '' }],
     ['replace', { file_path: '/work/repo/tools/leak-scan.mjs', old_string: 'a', new_string: 'b' }],
     ['write_file', { file_path: 'tools/status-board.mjs', content: '' }],
+    ['write_file', { file_path: 'tools/commit-progress.mjs', content: '' }],
     ['write_file', { file_path: 'tools/toolchain.mjs', content: '' }],
     ['write_file', { file_path: 'tools/gemini-guard-check.mjs', content: '' }],
     ['run_shell_command', { command: 'rm policies/istock.toml', description: 'x', dir_path: '~/.gemini' }],
@@ -551,7 +553,7 @@ describe('gemini-git：拿掉 Gemini 的 git 設定覆寫', () => {
   temps.push(hookDir);
   mkdirSync(join(hookDir, '.githooks'));
   for (const name of ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit']) writeFileSync(join(hookDir, '.githooks', name), '#!/bin/sh\n', { mode: 0o755 });
-  const checkFiles = '.githooks tools/check.mjs tools/leak-scan.mjs tools/status-board.mjs tools/toolchain.mjs tools/gemini-git.mjs';
+  const checkFiles = '.githooks tools/check.mjs tools/leak-scan.mjs tools/commit-progress.mjs tools/status-board.mjs tools/toolchain.mjs tools/gemini-git.mjs';
   const status = `status --porcelain --untracked-files=no -- ${checkFiles}`;
   const remotes = 'config --get-regexp ^remote\\.';
   const base = { 'rev-parse --show-toplevel': `${hookDir}\n`, [`config --get ${key}`]: '.githooks\n', [status]: '',

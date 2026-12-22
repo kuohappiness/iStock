@@ -4,12 +4,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFile, checkIdent, checkPath, hashWordFile, hashWordList, keyFile, loadWords, makeKeyFile, parseWordList, registerClone, repoTop, scanText } from '../tools/leak-scan.mjs';
+import { checkFile, checkIdent, checkPath, hashWordList, loadWords, parseWordList, repoTop, scanText } from '../tools/leak-scan.mjs';
 
 const j = (...parts) => parts.join('');
 const rules = (text, options) => [...new Set(scanText(text, { path: 'src/a.mjs', ...options }).map((finding) => finding.rule))];
@@ -40,7 +40,7 @@ describe('直接執行', () => {
     // 讓擋下的原因只有訊息裡的 email。
     const noreply = j('noreply', '@', 'anthropic.com');
     const env = { ...process.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]),
-      GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: noreply, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: noreply };
+      GIT_AUTHOR_NAME: 'Claude', GIT_AUTHOR_EMAIL: noreply, GIT_COMMITTER_NAME: 'Claude', GIT_COMMITTER_EMAIL: noreply };
     const run = spawnSync(process.execPath, [join(link, 'tools', 'leak-scan.mjs'), '--commit-msg', message], { cwd: link, encoding: 'utf8', env });
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /外流檢查沒通過/);
@@ -428,10 +428,19 @@ describe('檔案內容與編碼', () => {
 describe('作者與 committer', () => {
   test('noreply 的信箱放行', () => {
     assert.deepEqual(checkIdent('Claude', j('noreply', '@', 'anthropic.com')), []);
-    assert.deepEqual(checkIdent('someone', j('1+someone', '@', 'users.noreply.github.com')), []);
+    assert.deepEqual(checkIdent('Codex', j('1+someone', '@', 'users.noreply.github.com')), []);
   });
-  test('真的信箱擋下', () => assert.equal(checkIdent('someone', j('someone', '@', 'gmail.com')).length, 1));
-  test('範例網域也不行：作者一定要是 noreply', () => assert.equal(checkIdent('a', j('a', '@', 'example.com')).length, 1));
+  test('真的信箱擋下', () => assert.equal(checkIdent('Claude', j('someone', '@', 'gmail.com')).length, 1));
+  test('範例網域也不行：作者一定要是 noreply', () => assert.equal(checkIdent('Claude', j('a', '@', 'example.com')).length, 1));
+  test('名稱只准清單裡的，一字不差；擋下的說明不印出那個名稱', () => {
+    const noreply = j('noreply', '@', 'anthropic.com');
+    for (const name of ['Claude', 'Gemini', 'Codex', 'GitHub', 'Kuo.Happiness']) assert.deepEqual(checkIdent(name, noreply), [], name);
+    for (const name of ['', 'claude', 'Claude Opus', 'Claude\u200b', 'Zebra Quill', '測試用的假名字']) {
+      const findings = checkIdent(name, noreply);
+      assert.deepEqual(findings.map((finding) => finding.rule), ['ident'], name);
+      if (name && !name.startsWith('Claude') && name !== 'claude') assert.equal(JSON.stringify(findings).includes(name), false);
+    }
+  });
 });
 
 describe('私人字詞', () => {
@@ -533,13 +542,12 @@ describe('產生清單的網頁和偵測器算出一樣的值', () => {
 // ── git hook 實際跑起來 ───────────────────────────────────────────────
 
 /** 暫存的 repo：放進這個 repo 的偵測器與 git hook，設好 core.hooksPath，另建一個 bare repo 當遠端。 */
-function makeRepo({ words = [j('王小', '明')], home } = {}) {
+function makeRepo({ words = [j('王小', '明')] } = {}) {
   const dir = tempDir();
   const work = join(dir, 'work');
   const remote = join(dir, 'remote.git');
   mkdirSync(work);
-  // home：雜湊檔的金鑰在家目錄，測試給一個暫存的家目錄（Windows 的 node 看 USERPROFILE）。
-  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...(home ? { HOME: home, USERPROFILE: home } : {}) };
+  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const run = (args, options = {}) => spawnSync('git', args, { cwd: work, env, encoding: 'utf8', ...options });
   const ok = (args, options) => {
     const result = run(args, options);
@@ -548,10 +556,10 @@ function makeRepo({ words = [j('王小', '明')], home } = {}) {
   };
   execFileSync('git', ['init', '-q', '--bare', remote], { env });
   ok(['init', '-q', '-b', 'main']);
-  ok(['config', 'user.name', 'Test']);
+  ok(['config', 'user.name', 'Claude']);
   ok(['config', 'user.email', j('noreply', '@', 'anthropic.com')]);
   ok(['remote', 'add', 'origin', remote]);
-  for (const path of ['tools/leak-scan.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
     mkdirSync(join(work, path, '..'), { recursive: true });
     cpSync(join(REPO, path), join(work, path));
   }
@@ -583,6 +591,9 @@ function makeRepo({ words = [j('王小', '明')], home } = {}) {
   };
   return { work, run, ok, write, commit, env };
 }
+
+/** 讀過稿的提交訊息。 */
+const READ = 'change\n\nLeak-Read: clean';
 
 describe('git hook', () => {
   test('pre-commit：擋下內容裡的私人字詞，訊息不印出那個字', () => {
@@ -693,12 +704,25 @@ describe('git hook', () => {
     repo.ok(['tag', '-a', 'annotated-blob', '-m', 'ok', blob]);
     repo.ok(['tag', '-a', 'inner', '-m', j('release by ', '王小', '明')]);
     repo.ok(['tag', '-a', 'outer', '-m', 'ok', 'inner']);
-    const cases = [[`${blob}:refs/blobs/x`, /refs\/blobs\/x/], ['blob-tag', /blob-tag/], ['tree-tag', /leak\.md:1/], ['annotated-blob', /annotated-blob/], ['outer', /標籤/]];
+    const cases = [[`${blob}:refs/blobs/x`, /直接推送的檔（物件 [0-9a-f]{7}）/], ['blob-tag', /直接推送的檔（物件 [0-9a-f]{7}）/], ['tree-tag', /leak\.md:1/], ['annotated-blob', /直接推送的檔（物件 [0-9a-f]{7}）/], ['outer', /標籤/]];
     for (const [ref, where] of cases) {
       const result = repo.run(['push', 'origin', ref]);
       assert.notEqual(result.status, 0, ref);
       assert.match(result.stderr, /外流檢查沒通過/, `${ref}：${result.stderr}`);
       assert.match(result.stderr, where, ref);
+    }
+  });
+  test('分支或標籤的名稱命中私人字詞：commit 與 push 都擋，訊息裡沒有那個字', () => {
+    const repo = makeRepo();
+    const word = j('王小', '明');
+    repo.ok(['tag', '-a', word, '-m', 'x\n\nLeak-Read: clean']);
+    const push = repo.run(['push', 'origin', word]);
+    repo.ok(['switch', '-q', '-c', word]);
+    const commit = repo.commit('a.md', 'a\n');
+    for (const [result, where] of [[push, /指到物件 [0-9a-f]{7} 的分支或標籤名稱/], [commit, /目前的分支名稱/]]) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, where);
+      assert.equal(result.stderr.includes(word), false, result.stderr);
     }
   });
   test('git worktree add 開的工作樹：用主要工作樹的清單', () => {
@@ -728,9 +752,9 @@ describe('git hook', () => {
   });
   test('pre-push：乾淨的 commit 放行，遠端已有的不重掃', () => {
     const repo = makeRepo();
-    assert.equal(repo.commit('a.md', 'a\n').status, 0);
+    assert.equal(repo.commit('a.md', 'a\n', READ).status, 0);
     assert.equal(repo.run(['push', '-q', 'origin', 'main']).status, 0);
-    assert.equal(repo.commit('b.md', 'b\n').status, 0);
+    assert.equal(repo.commit('b.md', 'b\n', READ).status, 0);
     assert.equal(repo.run(['push', '-q', 'origin', 'main']).status, 0);
   });
   test('pre-merge-commit：merge 帶進來的檔', () => {
@@ -743,6 +767,305 @@ describe('git hook', () => {
     repo.commit('a.md', 'a\n');
     assert.notEqual(repo.run(['merge', '-q', '--no-edit', 'side']).status, 0);
   });
+});
+
+describe('git hook：作者與 committer 的名稱（D-017）', () => {
+  // 編的名字：擋下的訊息（CI 的 log 是公開的）不能印出來。
+  const FAKE = 'Zebra Quill';
+  const blocked = (result) => {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /名稱不在允許的清單裡[\s\S]*git config user\.name/);
+    assert.equal(`${result.stdout}${result.stderr}`.includes('Zebra'), false, result.stderr);
+  };
+  test('git commit：設定裡、--author、環境變數的名稱都擋', () => {
+    const repo = makeRepo();
+    repo.write('a.md', 'a\n');
+    repo.ok(['add', 'a.md']);
+    blocked(repo.run(['-c', `user.name=${FAKE}`, 'commit', '-q', '-m', 'x']));
+    const author = repo.run(['commit', '-q', '-m', 'x', `--author=${FAKE} <${j('noreply', '@', 'anthropic.com')}>`]);
+    blocked(author);
+    assert.match(author.stderr, /commit 的作者/);
+    const committer = repo.run(['commit', '-q', '-m', 'x'], { env: { ...repo.env, GIT_COMMITTER_NAME: FAKE } });
+    blocked(committer);
+    assert.match(committer.stderr, /commit 的 committer/);
+    for (const name of ['Gemini', 'Codex', 'Kuo.Happiness']) repo.ok(['-c', `user.name=${name}`, 'commit', '-q', '--allow-empty', '-m', 'x']);
+  });
+  test('git push 與 --history：沒跑 commit-msg 的 commit 也擋，說是哪個 commit 的作者還是 committer', () => {
+    for (const [variable, who] of [['GIT_AUTHOR_NAME', '作者'], ['GIT_COMMITTER_NAME', 'committer']]) {
+      const repo = makeRepo({ words: [] });
+      repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', READ], { env: { ...repo.env, [variable]: FAKE } });
+      const bad = repo.ok(['rev-parse', '--short=7', 'HEAD']).stdout.trim();
+      const push = repo.run(['push', 'origin', 'main']);
+      const history = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--history'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+      for (const result of [push, history]) {
+        blocked(result);
+        assert.match(result.stderr, new RegExp(`commit ${bad} 的 ?${who}  名稱`));
+        assert.match(result.stderr, /，1 個問題/);
+      }
+    }
+  });
+  test('標籤的 tagger', () => {
+    const repo = makeRepo();
+    repo.ok(['-c', `user.name=${FAKE}`, 'tag', '-a', 'v1', '-m', READ]);
+    blocked(repo.run(['push', 'origin', 'v1']));
+    // 名稱也寫在標籤名稱裡、又漏了讀稿：擋下的每一句都不帶標籤名稱。
+    const ref = FAKE.replaceAll(' ', '-');
+    repo.ok(['-c', `user.name=${ref}`, 'tag', '-a', ref, '-m', 'x']);
+    const result = repo.run(['push', 'origin', ref]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /，2 個問題/);
+    assert.equal(result.stderr.includes(ref), false, result.stderr);
+  });
+  test('讀不出作者的 commit：擋下，不是略過', () => {
+    const repo = makeRepo();
+    const tree = repo.ok(['rev-parse', 'HEAD^{tree}']).stdout.trim();
+    const raw = `tree ${tree}\nauthor <${j('noreply', '@', 'anthropic.com')}> 1 +0000\ncommitter Claude <${j('noreply', '@', 'anthropic.com')}> 1 +0000\n\n${READ}\n`;
+    const bad = repo.ok(['hash-object', '-t', 'commit', '-w', '--literally', '--stdin'], { input: raw }).stdout.trim();
+    const result = repo.run(['push', 'origin', `${bad}:refs/heads/x`]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /的作者讀不出來，不放行/);
+  });
+});
+
+describe('git hook：進度 Step／Next（D-017）', () => {
+  test('git commit：還沒到最後一步卻沒寫 Next 就擋，寫了放行；沒有 Step 的不查', () => {
+    const repo = makeRepo();
+    const missing = repo.commit('a.md', 'a\n', 'x\n\nStep: 2/5\nLeak-Read: clean');
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /要有 Next:/);
+    assert.equal(repo.commit('a.md', 'a\n', 'x\n\nStep: 2/5\nNext: wire b.md\nLeak-Read: clean\n\nCo-Authored-By: Claude <x>').status, 0);
+    assert.equal(repo.commit('b.md', 'b\n', 'x\n\nStep: 5/5').status, 0);
+    assert.equal(repo.commit('c.md', 'c\n', 'small fix').status, 0);
+  });
+  test('git commit：Step 或 Leak-Read 沒寫在最後一段就擋；編輯器裡的註解行不算', () => {
+    const repo = makeRepo();
+    for (const message of ['x\nStep: 5/5', 'x\n\nLeak-Read: clean\n\nmore text']) {
+      const result = repo.commit('a.md', 'a\n', message);
+      assert.notEqual(result.status, 0, message);
+      assert.match(result.stderr, /要寫在訊息的最後一段/);
+    }
+    repo.write('msg.txt', 'x\n\nStep: 1/2\nNext: b\n# Step: 9/1\n# On branch main\n# ------------------------ >8 ------------------------\nStep: 7\n');
+    const env = { ...repo.env, GIT_AUTHOR_NAME: 'Claude' };
+    const run = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--commit-msg', 'msg.txt'], { cwd: repo.work, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  });
+  test('git commit：註解行的開頭照 git 的設定；換成別的時，# 開頭的行會存進去，照樣查', () => {
+    const repo = makeRepo();
+    for (const [key, mark] of [['core.commentChar', ';'], ['core.commentString', '//']]) {
+      repo.ok(['config', key, mark]);
+      repo.write('msg.txt', `x\n\nStep: 1/2\nNext: b\nLeak-Read: clean\n\n${mark} On branch main\n${mark} ------------------------ >8 ------------------------\ndiff\n`);
+      const run = () => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--commit-msg', 'msg.txt'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+      assert.equal(run().status, 0, run().stderr);
+      repo.write('msg.txt', 'x\n\nLeak-Read: clean\n\n# kept by git\n');
+      assert.match(run().stderr, /要寫在訊息的最後一段/);
+      repo.ok(['config', '--unset', key]);
+    }
+    // auto 由 git 自己挑，當成預設的 #。
+    repo.ok(['config', 'core.commentChar', 'auto']);
+    repo.write('msg.txt', 'x\n\nLeak-Read: clean\n\n# On branch main\n');
+    const auto = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--commit-msg', 'msg.txt'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+    assert.equal(auto.status, 0, auto.stderr);
+  });
+  test('git commit -m、-F：註解行會存進去，照樣掃；用編輯器寫的才拿掉', () => {
+    const repo = makeRepo();
+    const WORD = j('王小', '明');
+    for (const mark of ['#', ';']) {
+      repo.ok(['config', 'core.commentChar', mark]);
+      repo.write('msg.txt', `x\n\n${mark}${WORD}\n\nLeak-Read: clean\n`);
+      for (const args of [['-m', `x\n\n${mark}${WORD}\n\nLeak-Read: clean`], ['-F', 'msg.txt']]) {
+        const result = repo.run(['commit', '-q', '--allow-empty', ...args]);
+        assert.notEqual(result.status, 0, mark);
+        assert.match(result.stderr, /commit 訊息.*有私人字詞清單裡的字/);
+      }
+      // 開編輯器時 git 自己拿掉註解行，不誤擋。
+      const env = { ...repo.env, GIT_EDITOR: 'cp msg.txt' };
+      const edited = repo.run(['commit', '-q', '--allow-empty'], { env });
+      assert.equal(edited.status, 0, edited.stderr);
+      assert.equal(repo.ok(['log', '-1', '--format=%B']).stdout.includes(WORD), false);
+    }
+  });
+  test('git commit：沿用 squash 過的訊息（標題有 PR 編號）時，前面幾則的進度留在中間不擋；要推還是要最後有 Leak-Read', () => {
+    const repo = makeRepo();
+    const body = 'feat: x (#1)\n\n* first\n\nStep: 1/2\nNext: x\nLeak-Read: clean\n\n* second';
+    assert.equal(repo.commit('a.md', 'a\n', body).status, 0);
+    const result = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /還沒讀過稿/);
+    const amend = repo.run(['commit', '-q', '--amend', '-m', `${body}\n\nStep: 2/2\nLeak-Read: clean`]);
+    assert.equal(amend.status, 0, amend.stderr);
+    assert.equal(repo.run(['push', 'origin', 'main']).status, 0);
+  });
+  test('git push 直接推網址：已經在遠端的舊訊息不查進度格式，這次新的照查', () => {
+    const repo = makeRepo({ words: [] });
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'old\n\nStep: 9/2']);
+    repo.ok(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    const url = repo.ok(['remote', 'get-url', 'origin']).stdout.trim();
+    assert.equal(repo.commit('a.md', 'a\n', READ).status, 0);
+    const result = repo.run(['push', url, 'HEAD:refs/heads/x']);
+    assert.equal(result.status, 0, result.stderr);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'x\n\nStep: 9/2\nLeak-Read: clean']);
+    const bad = repo.run(['push', url, 'HEAD:refs/heads/y']);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /，1 個問題/);
+  });
+  test('git push：沒跑 commit-msg 的 commit 也查', () => {
+    const repo = makeRepo();
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'x\n\nStep: 1/2\nLeak-Read: clean']);
+    const result = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /要有 Next:/);
+  });
+});
+
+describe('git push：沒讀過稿就擋（D-017）', () => {
+  const UNREAD = /個 commit 還沒讀過稿/;
+  const push = (repo, ref = 'main') => repo.run(['push', 'origin', ref]);
+  const refused = (result) => {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, UNREAD);
+  };
+  const allowed = (result) => assert.equal(result.status, 0, result.stderr);
+  /** main 與 work 各多一個 commit；main 的已經推上去，切在 work 上。 */
+  const forked = () => {
+    const repo = makeRepo();
+    repo.ok(['switch', '-q', '-c', 'work']);
+    assert.equal(repo.commit('w.md', 'w\n', READ).status, 0);
+    repo.ok(['switch', '-q', 'main']);
+    assert.equal(repo.commit('m.md', 'm\n', READ).status, 0);
+    allowed(push(repo));
+    repo.ok(['switch', '-q', 'work']);
+    return repo;
+  };
+  test('漏寫就擋，補上就放行；寫在最新的 commit 就涵蓋前面沒推的', () => {
+    const repo = makeRepo();
+    repo.commit('a.md', 'a\n');
+    refused(push(repo));
+    repo.commit('b.md', 'b\n');
+    const both = push(repo);
+    refused(both);
+    assert.match(both.stderr, /2 個 commit 還沒讀過稿/);
+    repo.ok(['commit', '-q', '--amend', '-m', READ]);
+    allowed(push(repo));
+    // 已經推過的不再要求。
+    allowed(push(repo, 'main:refs/heads/copy'));
+  });
+  test('讀過之後又加的 commit 要再讀', () => {
+    const repo = makeRepo();
+    repo.commit('a.md', 'a\n', READ);
+    repo.commit('b.md', 'b\n');
+    const result = push(repo);
+    refused(result);
+    assert.match(result.stderr, /1 個 commit 還沒讀過稿/);
+  });
+  test('只認 Leak-Read: clean：別的值、寫在內文裡都不算', () => {
+    for (const text of ['x\n\nLeak-Read: cleaned', 'x\n\nLeak-Read: 2 findings', 'x\n\nLeak-Read: clean\n\nmore text', 'x\nLeak-Read: clean']) {
+      const repo = makeRepo();
+      repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', text]);
+      refused(push(repo));
+    }
+  });
+  test('git 自己做的合併不用寫：合併 main 推得上去', () => {
+    const repo = forked();
+    repo.ok(['merge', '-q', '--no-edit', 'main']);
+    assert.equal(/Leak-Read/.test(repo.ok(['log', '-1', '--format=%B']).stdout), false);
+    allowed(push(repo, 'work'));
+  });
+  test('包一個 merge 繞不過去：合併進來的 commit 沒讀過照樣擋', () => {
+    const repo = forked();
+    repo.ok(['switch', '-q', '-c', 'side']);
+    repo.commit('s.md', 's\n');
+    repo.ok(['switch', '-q', 'work']);
+    repo.commit('w2.md', 'w\n', READ);
+    repo.ok(['merge', '-q', '--no-edit', 'side']);
+    const result = push(repo, 'work');
+    refused(result);
+    assert.match(result.stderr, /1 個 commit 還沒讀過稿/);
+  });
+  test('合併時順手改了東西、自己寫了訊息：要讀過', () => {
+    const extra = forked();
+    extra.ok(['merge', '-q', '--no-commit', '--no-ff', 'main']);
+    extra.write('extra.md', 'extra\n');
+    extra.ok(['add', 'extra.md']);
+    extra.ok(['commit', '-q', '--no-edit']);
+    refused(push(extra, 'work'));
+    const message = forked();
+    message.ok(['merge', '-q', '-m', 'Merge main, plus a note about someone', 'main']);
+    refused(push(message, 'work'));
+    const body = forked();
+    body.ok(['merge', '-q', '-m', "Merge branch 'main' into work\n\na note about someone", 'main']);
+    refused(push(body, 'work'));
+  });
+  test('解過衝突的合併：要讀過；寫了 Leak-Read 就放行', () => {
+    const repo = makeRepo();
+    repo.ok(['switch', '-q', '-c', 'work']);
+    repo.commit('a.md', 'work\n', READ);
+    repo.ok(['switch', '-q', 'main']);
+    repo.commit('a.md', 'main\n', READ);
+    allowed(push(repo));
+    repo.ok(['switch', '-q', 'work']);
+    assert.notEqual(repo.run(['merge', '-q', '--no-edit', 'main']).status, 0);
+    repo.write('a.md', 'main and work\n');
+    repo.ok(['add', 'a.md']);
+    repo.ok(['commit', '-q', '--no-edit']);
+    refused(push(repo, 'work'));
+    // 訊息看起來是 git 寫的也一樣：內容重新合併不出來。
+    repo.ok(['commit', '-q', '--amend', '-m', "Merge branch 'main' into work"]);
+    refused(push(repo, 'work'));
+    repo.ok(['commit', '-q', '--amend', '-m', "Merge branch 'main' into work\n\nLeak-Read: clean"]);
+    allowed(push(repo, 'work'));
+  });
+  test('有訊息的標籤也要寫', () => {
+    const repo = makeRepo();
+    repo.ok(['tag', '-a', 'v1', '-m', 'release']);
+    const result = push(repo, 'v1');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /標籤物件 [0-9a-f]{7} 的訊息沒有 Leak-Read: clean/);
+    repo.ok(['tag', '-a', 'v2', '-m', READ]);
+    allowed(push(repo, 'v2'));
+  });
+  test('標籤直接指到檔或資料夾：沒地方寫讀稿結果，擋下；包一層寫了的標籤就放行', () => {
+    const repo = makeRepo();
+    repo.commit('docs/a.md', 'a\n', READ);
+    for (const [what, target] of [['檔', 'HEAD:docs/a.md'], ['資料夾', 'HEAD:docs']]) {
+      repo.ok(['tag', '-f', 'bare-name', target]);
+      const result = push(repo, 'bare-name');
+      assert.equal(result.stderr.includes('bare-name'), false, result.stderr);
+      assert.notEqual(result.status, 0, what);
+      assert.match(result.stderr, new RegExp(`直接是${what}，沒有訊息可以寫 Leak-Read`));
+      repo.ok(['tag', '-f', '-a', 'noted', '-m', READ, target]);
+      allowed(push(repo, '+refs/tags/noted'));
+    }
+  });
+  test('CI 的 --history 不查進度與讀稿：squash 後幾則接在一起的訊息、以前沒寫的都通過', () => {
+    const repo = makeRepo({ words: [] });
+    const squashed = 'feat: x (#1)\n\n* first\n\nStep: 1/2\nLeak-Read: clean\n\n* second\n\nStep: 9/2\n\n---------\n\nCo-authored-by: Claude <x>';
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', squashed]);
+    repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'old\n\nStep: 9/2']);
+    const result = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--history'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  });
+});
+
+describe('檢查程式當掉也擋', () => {
+  test('讀不到檔的內容：擋下，不當成空檔', () => {
+    const repo = makeRepo();
+    assert.equal(repo.commit('a.md', 'gone\n', READ).status, 0);
+    const oid = repo.ok(['rev-parse', 'HEAD:a.md']).stdout.trim();
+    rmSync(join(repo.work, '.git', 'objects', oid.slice(0, 2), oid.slice(2)), { force: true });
+    const result = repo.run(['push', 'origin', 'main']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /的 a\.md：讀不到內容，不放行/);
+  });
+  for (const [what, text] of [['丟出例外', 'throw new Error("x");\n'], ['語法錯誤', 'export const = ;\n'], ['執行到一半出錯', 'export const parseProgress = () => { throw new Error("x"); };\nexport const stripComments = (text) => text;\nexport const isSquashMessage = () => true;\nexport const isPlainMergeMessage = () => true;\n']]) {
+    test(`tools/commit-progress.mjs ${what}：commit 與 push 都不放行`, () => {
+      const repo = makeRepo();
+      repo.ok(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', READ]);
+      writeFileSync(join(repo.work, 'tools', 'commit-progress.mjs'), text);
+      assert.notEqual(repo.commit('a.md', 'a\n', READ).status, 0);
+      assert.equal(repo.ok(['log', '--format=%s']).stdout.trim().split('\n').length, 2);
+      assert.notEqual(repo.run(['push', 'origin', 'main']).status, 0);
+    });
+  }
 });
 
 // CI 的整段歷史掃描（D-002 第 7 點 C 批，docs/backlog.md〈技術債〉）：故意放進又刪掉的假金鑰也要擋下。
@@ -803,6 +1126,26 @@ describe('缺私人字詞清單就擋（D-002 第 6 點）', () => {
     const result = repo.run(['push', 'origin', 'main']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, MISSING);
+  });
+  // 另外兩家 AI 的雲端靠這個：放一份空的清單就能提交，不放就擋（D-002 第 6 點、D-017）。
+  test('清單在但是 0 個字：雲端的環境變數、電腦上的檔都放行，commit 與 push 都過', () => {
+    const cloud = makeRepo({ words: null });
+    const env = { ...cloud.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]) };
+    cloud.write('a.md', 'a\n');
+    cloud.ok(['add', 'a.md']);
+    cloud.ok(['commit', '-q', '-m', READ], { env });
+    cloud.ok(['push', '-q', 'origin', 'main'], { env });
+    const local = makeRepo({ words: [] });
+    assert.equal(local.commit('a.md', 'a\n', READ).status, 0);
+    local.ok(['push', '-q', 'origin', 'main']);
+  });
+  test('雲端的環境變數有字：commit 擋得到', () => {
+    const repo = makeRepo({ words: null });
+    repo.write('a.md', j('謝謝王', '小明\n'));
+    repo.ok(['add', 'a.md']);
+    const result = repo.run(['commit', '-q', '-m', 'x'], { env: { ...repo.env, CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([j('王小', '明')]) } });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /私人字詞/);
   });
   test('雲端：工作樹裡有清單檔、沒有環境變數，一樣擋', () => {
     const repo = makeRepo();
@@ -906,252 +1249,4 @@ test('補審 129 的再審：名稱前面接數字或連字號的照樣擋（--a
   const value = ['Zq', '7Lm', 'P2x', 'Vb9', 'Rk4'].join('');
   assert.notDeepEqual(rules(`run --api-key=${value}`, { path: 'src/x.sh' }), []);
   assert.notDeepEqual(rules(`const x = 1; 9api_key = "${value}"`, { path: 'src/x.ts' }), []);
-});
-
-// ── 雜湊檔：給別家 AI 用的資料夾不放明文（docs/plans/ai-collab.md 第 7 節） ─────────────────
-
-describe('雜湊檔與家目錄的金鑰', () => {
-  const word = j('王小', '明');
-  const KEY = Buffer.alloc(16, 7);
-  const tagOf = (text) => text.split(':')[1];
-  /**
-   * 一份 git clone 放雜湊檔、一個家目錄放金鑰與登記表。hashes、keyText 給 null 就不放；register 是登記的檢查碼（null 不登記）。
-   */
-  const setup = ({ hashes = hashWordFile([word, 'chen'], KEY), keyText = makeKeyFile(KEY), plain, register, home = tempDir() } = {}) => {
-    const root = tempDir();
-    execFileSync('git', ['init', '-q', root]);
-    mkdirSync(join(root, '.local'));
-    if (hashes !== null) writeFileSync(join(root, '.local', 'private-words.hashes'), hashes);
-    if (plain !== undefined) writeFileSync(join(root, '.local', 'private-words.txt'), plain);
-    mkdirSync(join(keyFile(home), '..'), { recursive: true });
-    if (keyText !== null) writeFileSync(keyFile(home), keyText);
-    const tag = register === undefined ? (hashes ? tagOf(hashes) : 'x'.repeat(16)) : register;
-    if (tag !== null) assert.equal(registerClone(home, root, tag).error, undefined);
-    return { root, home, load: (env = {}, at = root) => loadWords({ root: at, env, home }) };
-  };
-  test('雜湊檔配上金鑰比得到，來源寫雜湊', () => {
-    const loaded = setup().load();
-    assert.equal(loaded.matcher?.size, 2, JSON.stringify(loaded));
-    assert.match(loaded.source, /雜湊/);
-    assert.equal(scanText(j('謝謝王', '小明'), { words: loaded.matcher }).filter((f) => f.rule === 'private-word').length, 1);
-    assert.equal(scanText('CHEN', { words: loaded.matcher }).length, 1);
-    assert.deepEqual(scanText('kitchen', { words: loaded.matcher }), []);
-  });
-  test('雜湊檔裡看不到原本的字', () => {
-    const text = hashWordFile([word, 'chen'], KEY);
-    assert.equal(text.includes(word), false);
-    assert.equal(text.toLowerCase().includes('chen'), false);
-  });
-  test('找不到金鑰：是錯誤，不是缺清單（不改讀環境變數）', () => {
-    const loaded = setup({ keyText: null }).load({ LEAK_SCAN_WORDS: hashWordList([]) });
-    assert.match(loaded.error ?? '', /找不到家目錄的/);
-  });
-  test('清單被改過：刪掉字、換成空的、換一把金鑰，都是錯誤', () => {
-    const full = hashWordFile([word, 'chen'], KEY);
-    const [head, tag, entries] = full.trim().split(':');
-    for (const hashes of [
-      `${head}:${tag}:${entries.split(',')[0]}\n`,
-      `${head}:${tag}:\n`,
-      hashWordFile([], Buffer.alloc(16, 8)),
-      hashWordFile([word], Buffer.alloc(16, 8)),
-    ]) {
-      assert.match(setup({ hashes, register: tag }).load().error ?? '', /對不上/, hashes);
-    }
-  });
-  test('同一把金鑰簽過的舊清單、別份 clone 的雜湊檔：不是登記的最新一份，錯誤', () => {
-    const latest = hashWordFile([word, 'chen'], KEY);
-    const older = hashWordFile(['chen'], KEY);
-    assert.match(setup({ hashes: older, register: tagOf(latest) }).load().error ?? '', /不是家目錄登記的最新一份/);
-  });
-  test('登記過的 clone 只認雜湊：旁邊放明文清單（空的也算）是錯誤，不改用明文', () => {
-    for (const plain of ['', '# 只有註解\n', 'chen\n']) {
-      assert.match(setup({ plain }).load().error ?? '', /卻有明文/, JSON.stringify(plain));
-    }
-  });
-  test('登記過的 clone 沒有雜湊檔：錯誤，不改讀環境變數', () => {
-    const { root, home } = setup();
-    rmSync(join(root, '.local', 'private-words.hashes'));
-    assert.match(loadWords({ root, env: { LEAK_SCAN_WORDS: hashWordList([]) }, home }).error ?? '', /找不到/);
-  });
-  test('有雜湊檔卻沒登記（登記被刪、換了家目錄、檔是搬來的）：錯誤，不改讀明文或環境變數', () => {
-    const { root } = setup({ register: null });
-    for (const env of [{}, { LEAK_SCAN_WORDS: hashWordList([]) }]) {
-      assert.match(loadWords({ root, env, home: tempDir() }).error ?? '', /沒有登記/);
-    }
-    const both = setup({ register: null, plain: '' });
-    assert.match(both.load().error ?? '', /沒有登記/);
-  });
-  test('登記過的 clone 用 git worktree add 開的工作樹：用主要工作樹的雜湊檔；工作樹自己放明文是錯誤', () => {
-    const { root, load } = setup();
-    execFileSync('git', ['-C', root, '-c', 'user.name=T', '-c', j('user.email=t', '@', 'example.com'), 'commit', '-q', '--allow-empty', '-m', 'x']);
-    const tree = join(tempDir(), 'tree');
-    execFileSync('git', ['-C', root, 'worktree', 'add', '-q', tree]);
-    const loaded = load({}, tree);
-    assert.equal(loaded.matcher?.size, 2, JSON.stringify(loaded));
-    mkdirSync(join(tree, '.local'));
-    writeFileSync(join(tree, '.local', 'private-words.txt'), '');
-    assert.match(load({}, tree).error ?? '', /卻有明文/);
-  });
-  test('格式不對：雜湊檔、金鑰檔、登記表都是錯誤', () => {
-    assert.match(setup({ hashes: 'abc', register: 'x'.repeat(16) }).load().error ?? '', /格式不對/);
-    assert.match(setup({ keyText: 'wk1:short' }).load().error ?? '', /格式不對/);
-    const { home, load } = setup();
-    writeFileSync(join(keyFile(home), '..', 'clones'), 'oops\n');
-    assert.match(load().error ?? '', /格式不對/);
-  });
-  test('讀不到（雜湊檔、金鑰檔、登記表是資料夾）：錯誤，訊息只寫錯誤代碼、不帶路徑', () => {
-    const one = setup({ hashes: null, register: 'x'.repeat(16) });
-    mkdirSync(join(one.root, '.local', 'private-words.hashes'));
-    const two = setup({ keyText: null });
-    mkdirSync(keyFile(two.home));
-    const three = setup({ register: null });
-    mkdirSync(join(keyFile(three.home), '..', 'clones'));
-    for (const { load, home, root } of [one, two, three]) {
-      const { error } = load();
-      assert.match(error ?? '', /讀不到（EISDIR）：/);
-      assert.equal(error.includes(home) || error.includes(root), false, error);
-    }
-  });
-  test('同一個家目錄登記好幾份：各認各的；沒登記、放明文的資料夾照舊用明文', () => {
-    const home = tempDir();
-    const b = setup({ home });
-    const c = setup({ home, hashes: hashWordFile(['chen'], KEY) });
-    const a = setup({ home, hashes: null, register: null, plain: 'chen\n' });
-    assert.equal(b.load().matcher?.size, 2, '登記第二份之後，第一份還在');
-    assert.equal(c.load().matcher?.size, 1);
-    assert.equal(a.load().source, '.local/private-words.txt');
-    // 把 B 的雜湊檔搬到 C：不是 C 登記的那一份。
-    writeFileSync(join(c.root, '.local', 'private-words.hashes'), hashWordFile([word, 'chen'], KEY));
-    assert.match(c.load().error ?? '', /不是家目錄登記的最新一份/);
-  });
-  test('空清單也要有檢查碼：照樣算有清單', () => {
-    const loaded = setup({ hashes: hashWordFile([], KEY) }).load();
-    assert.equal(loaded.matcher?.size, 0, JSON.stringify(loaded));
-  });
-  test('沒登記的資料夾照舊用明文；登記過的 clone 設了雲端旗標也只認雜湊檔；雲端有沒登記的雜湊檔是錯誤', () => {
-    const plainOnly = setup({ hashes: null, register: null, plain: 'chen\n' });
-    assert.equal(plainOnly.load().source, '.local/private-words.txt');
-    const cloudFlag = setup().load({ CLAUDE_CODE_REMOTE: 'true', LEAK_SCAN_WORDS: hashWordList([]) });
-    assert.equal(cloudFlag.matcher?.size, 2, JSON.stringify(cloudFlag));
-    assert.match(cloudFlag.source, /雜湊/);
-    assert.match(setup({ register: null }).load({ CLAUDE_CODE_REMOTE: 'true' }).error ?? '', /沒有登記/);
-    assert.deepEqual(loadWords({ root: tempDir(), env: { CLAUDE_CODE_REMOTE: 'true' }, home: tempDir() }), { missing: true });
-  });
-  test('雜湊檔、金鑰檔的內容與金鑰本身進不了 repo', () => {
-    const hashes = hashWordFile([word], KEY);
-    const keyText = makeKeyFile(KEY);
-    for (const options of [{}, { kind: 'message' }, { path: 'a.md' }]) {
-      for (const text of [hashes, keyText, hashWordFile([], KEY), `值：${keyText.trim()}。`]) {
-        assert.ok(scanText(text, options).some((finding) => finding.rule === 'words-key'), text);
-      }
-    }
-    const { matcher } = setup().load();
-    assert.ok(scanText(`k = ${KEY.toString('base64url')}`, { words: matcher }).some((finding) => finding.rule === 'words-key'));
-    // 說明格式的文字不擋。
-    assert.deepEqual(scanText('雜湊檔的格式是 wh1:<檢查碼>:<字數>.<雜湊>，金鑰檔是 wk1:<金鑰>', { path: 'a.md' }), []);
-  });
-});
-
-describe('--hash-words-to：給另一份 clone 產生雜湊檔', () => {
-  const word = j('王小', '明');
-  const hashTo = (from, target, env = from.env) => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--hash-words-to', target], { cwd: from.work, env, encoding: 'utf8' });
-  const pair = () => {
-    const home = tempDir();
-    return { home, src: makeRepo({ home }), dst: makeRepo({ words: null, home }) };
-  };
-  test('產生之後，那份 clone 的 commit-msg、pre-commit、pre-push 都擋得到，訊息不印出那個字', () => {
-    const { home, src, dst } = pair();
-    const made = hashTo(src, dst.work);
-    assert.equal(made.status, 0, made.stderr);
-    assert.equal(made.stdout.includes(home), false, '畫面不印完整路徑');
-    assert.match(made.stdout, /原本沒有，現在 1 個字/);
-    assert.match(made.stdout, /金鑰：新建/);
-    const stored = readFileSync(join(dst.work, '.local', 'private-words.hashes'), 'utf8');
-    assert.equal(stored.includes(word), false);
-    assert.match(readFileSync(keyFile(home), 'utf8'), /^wk1:/);
-    const status = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--words-status'], { cwd: dst.work, env: dst.env, encoding: 'utf8' });
-    assert.match(status.stdout, /雜湊.*1 個字/, status.stderr);
-    // pre-commit
-    const commit = dst.commit('a.md', j('我是王', '小明\n'));
-    assert.notEqual(commit.status, 0);
-    assert.match(commit.stderr, /私人字詞/);
-    assert.equal(commit.stderr.includes(word), false);
-    dst.run(['reset', '-q']);
-    // commit-msg
-    const message = dst.commit('b.md', 'ok\n', j('謝謝王', '小明'));
-    assert.notEqual(message.status, 0);
-    assert.match(message.stderr, /私人字詞/);
-    // pre-push：跳過 pre-commit、commit-msg 的 commit（用 commit-tree 做），推的時候擋
-    dst.write('c.md', j('王小', '明\n'));
-    dst.ok(['add', 'c.md']);
-    const tree = dst.ok(['write-tree']).stdout.trim();
-    const sha = dst.ok(['commit-tree', tree, '-p', 'HEAD', '-m', 'x']).stdout.trim();
-    const push = dst.run(['push', 'origin', `${sha}:refs/heads/leak`]);
-    assert.notEqual(push.status, 0);
-    assert.match(push.stderr, /私人字詞/);
-  });
-  test('金鑰檔只有自己讀得到（0600），資料夾 0700', { skip: process.platform === 'win32' }, () => {
-    const { home, src, dst } = pair();
-    assert.equal(hashTo(src, dst.work).status, 0);
-    assert.equal(statSync(keyFile(home)).mode & 0o777, 0o600);
-    assert.equal(statSync(join(keyFile(home), '..')).mode & 0o777, 0o700);
-    assert.equal(statSync(join(keyFile(home), '..', 'clones')).mode & 0o777, 0o600);
-  });
-  test('登記表壞了：指令失敗，那份 clone 什麼都不寫', () => {
-    const { home, src, dst } = pair();
-    mkdirSync(join(keyFile(home), '..'), { recursive: true });
-    writeFileSync(join(keyFile(home), '..', 'clones'), 'oops\n');
-    const made = hashTo(src, dst.work);
-    assert.notEqual(made.status, 0);
-    assert.match(made.stderr, /格式不對/);
-    assert.equal(existsSync(join(dst.work, '.local', 'private-words.hashes')), false);
-  });
-  test('改了明文清單只重跑一份：提醒另外幾份登記的 clone 還是舊清單', () => {
-    const { home, src, dst } = pair();
-    const other = makeRepo({ words: null, home });
-    assert.equal(hashTo(src, dst.work).status, 0);
-    assert.equal(hashTo(src, other.work).status, 0);
-    writeFileSync(join(src.work, '.local', 'private-words.txt'), j('王小', '明\nchen\n'));
-    const again = hashTo(src, dst.work);
-    assert.match(again.stdout, /原本 1 個字，現在 2 個字/);
-    assert.match(again.stdout, /另外 1 份登記的 clone 還是舊的清單/);
-    assert.equal(hashTo(src, other.work).stdout.includes('還是舊的清單'), false);
-  });
-  test('再跑一次沿用同一把金鑰，印出原本幾個字；拿掉金鑰就擋（不是放行）', () => {
-    const { home, src, dst } = pair();
-    assert.equal(hashTo(src, dst.work).status, 0);
-    const key = readFileSync(keyFile(home), 'utf8');
-    const again = hashTo(src, dst.work);
-    assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /原本 1 個字，現在 1 個字/);
-    assert.match(again.stdout, /金鑰：沿用/);
-    assert.equal(readFileSync(keyFile(home), 'utf8'), key);
-    rmSync(keyFile(home));
-    const commit = dst.commit('a.md', 'a\n');
-    assert.notEqual(commit.status, 0);
-    assert.match(commit.stderr, /找不到家目錄的/);
-  });
-  test('金鑰檔壞了：不默默換一把新的，照樣失敗', () => {
-    const { home, src, dst } = pair();
-    mkdirSync(join(keyFile(home), '..'), { recursive: true });
-    writeFileSync(keyFile(home), 'broken\n');
-    assert.match(hashTo(src, dst.work).stderr, /格式不對/);
-    assert.equal(readFileSync(keyFile(home), 'utf8'), 'broken\n');
-    assert.equal(existsSync(join(dst.work, '.local', 'private-words.hashes')), false);
-  });
-  test('不接受：同一個資料夾、那邊有明文、worktree、不是 clone 的最上層、沒給資料夾、雲端', () => {
-    const { src, dst } = pair();
-    assert.match(hashTo(src, src.work).stderr, /有明文清單的這個資料夾/);
-    assert.match(hashTo(src, join(dst.work, 'docs')).stderr, /最上層/);
-    assert.match(hashTo(src, join(dst.work, 'nope')).stderr, /最上層/);
-    assert.match(spawnSync(process.execPath, ['tools/leak-scan.mjs', '--hash-words-to'], { cwd: src.work, env: src.env, encoding: 'utf8' }).stderr, /用法/);
-    assert.match(hashTo(src, dst.work, { ...src.env, CLAUDE_CODE_REMOTE: 'true' }).stderr, /雲端不讀/);
-    const tree = join(tempDir(), 'tree');
-    dst.ok(['worktree', 'add', '-q', tree]);
-    assert.match(hashTo(src, tree).stderr, /worktree/);
-    mkdirSync(join(dst.work, '.local'), { recursive: true });
-    writeFileSync(join(dst.work, '.local', 'private-words.txt'), 'chen\n');
-    assert.match(hashTo(src, dst.work).stderr, /有明文/);
-    assert.equal(existsSync(join(dst.work, '.local', 'private-words.hashes')), false);
-  });
 });
