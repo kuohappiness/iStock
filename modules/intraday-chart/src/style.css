@@ -42,3 +42,9 @@
 .ic-index .ic-axis-price-up, .ic-index .ic-axis-price-down { fill: var(--muted); }
 /* 指數沒有均價（均價是成交金額除以量，指數的量是 0 或不是真的量）：不畫均價線（獨立查核小 3） */
 .ic-index .ic-avg { display: none; }
+/* 接在 K 線今天的 K 棒右邊（電腦版第 6 段，草稿 P06-C）：底透明（K 線的橫線在下面接過來）、字和 K 線的軸一樣大，昨收是虛線加小字 */
+.ic-docked .ic-svg.ic-waiting > * { display: none; }
+.ic-docked .ic-tick, .ic-docked .ic-grid line { stroke: var(--chart-grid); stroke-dasharray: none; }
+.ic-docked .ic-grid .ic-level-ref { stroke: var(--muted); stroke-dasharray: 2 4; }
+.ic-docked .ic-axis { fill: var(--chart-text); font-family: var(--chart-font); font-size: var(--chart-font-size); }
+.ic-docked .ic-label { font-size: var(--fs-sm); }

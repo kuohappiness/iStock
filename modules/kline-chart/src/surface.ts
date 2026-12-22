@@ -12,7 +12,7 @@
 import { LineSeries } from 'lightweight-charts';
 import { SURFACE_TAP } from '@istock/sdk';
 import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, ISeriesPrimitiveAxisView, PrimitiveHoveredItem, Time } from 'lightweight-charts';
-import type { ChartSurface, SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView } from '@istock/sdk';
+import type { ChartSurface, SurfaceChange, SurfaceData, SurfaceFrame, SurfaceKey, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TodayView } from '@istock/sdk';
 import { slotMap } from './slot-map.ts';
 import type { SlotMap } from './slot-map.ts';
 
@@ -29,6 +29,8 @@ export interface SurfaceHooks {
   claimed(): void;
   /** 自己第 i 根在圖上第幾格（兩張同步時有空格）；沒有空格是 undefined。有層的時候才問。 */
   logicals(): readonly number[] | undefined;
+  /** 今天那一塊的座標（today.ts）；沒接著是 undefined。 */
+  today(): TodayView | undefined;
 }
 
 export interface KlineSurface {
@@ -37,6 +39,8 @@ export interface KlineSurface {
   setData(data: SurfaceData | undefined, change: SurfaceChange): void;
   /** 同步的空格可能換了：下一次算畫面時重問 hooks.logicals()。 */
   logicalsChanged(): void;
+  /** 今天那一塊的座標變了、接上或拖離：告訴每一層。 */
+  todayChanged(today: TodayView | undefined): void;
   /** 鍵盤：有一層用掉了回 true。 */
   keyDown(e: KeyboardEvent): boolean;
   keyUp(e: KeyboardEvent): void;
@@ -432,6 +436,8 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
       if (d && layer.dataChanged) safe(layer, 'dataChanged', () => layer.dataChanged!(d, { kind: 'all' }), undefined);
       // 已經有畫面的話先給一次，下一格就畫得出來
       if (view && layer.viewChanged) { const v = view; safe(layer, 'viewChanged', () => layer.viewChanged!(v), undefined); }
+      const today = hooks.today();
+      if (today && layer.todayChanged) safe(layer, 'todayChanged', () => layer.todayChanged!(today), undefined);
       requestUpdate?.();
       let removed = false;
       return () => {
@@ -445,6 +451,7 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     },
     data: () => data,
     view: () => (attached ? refreshView() : undefined),
+    today: () => hooks.today(),
     requestDraw: () => { requestUpdate?.(); },
   };
 
@@ -464,6 +471,9 @@ export function createSurface(chart: IChartApi, candles: ISeriesApi<'Candlestick
     logicalsChanged() {
       mapStale = true;
       requestUpdate?.();
+    },
+    todayChanged(today) {
+      for (const e of [...entries]) if (e.layer.todayChanged) safe(e.layer, 'todayChanged', () => e.layer.todayChanged!(today), undefined);
     },
     keyDown(e) {
       if (!attached) return false;

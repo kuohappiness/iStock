@@ -256,7 +256,7 @@ test('CI 的守護（骨架第 1 段，獨立查核 C2）：產品程式的檢�
   const e2e = [
     'app', 'lifecycle', 'kline-live', 'kline-gap', 'kline-intervals', 'styles', 'update', 'search', 'groups', 'alerts',
     'ma-lines', 'phone-watchlist', 'phone-stock', 'watchlist-edit', 'watchlist-live', 'watchlist-star', 'watchlist-notes',
-    'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'fast-open',
+    'watchlist-auto', 'desktop-layout', 'desktop-watchlist', 'desktop-kline', 'desktop-compare', 'desktop-snap', 'fast-open',
     'market-index', 'drawing-store', 'surface', 'drawing', 'drawing-tools', 'drawing-touch', 'drawing-app',
   ];
   assert.equal(scripts.e2e, `node --test --test-concurrency=1 ${e2e.map((name) => `apps/web/e2e/${name}.e2e.ts`).join(' ')}`);

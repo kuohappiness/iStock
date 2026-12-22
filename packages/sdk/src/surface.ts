@@ -6,6 +6,7 @@
 // 型別不綁 DOM（SDK 也給伺服器用）：裝置上的 Element 是 HTMLElement、Context 是 CanvasRenderingContext2D。
 import type { Bar, InstrumentId } from '@istock/model';
 import type { ChartInterval, DeviceData, SettingsAccess } from './index.ts';
+import type { TodayView } from './today.ts';
 
 /**
  * 點一下（設計 6.2）：手指與觸控筆移動不到 10 點、0.24 秒內放開；滑鼠移動不到 4 點。圖面照這個判斷 tap，
@@ -108,6 +109,11 @@ export interface SurfaceLayer<Context = unknown> {
   dataChanged?(data: SurfaceData, change: SurfaceChange): void;
   /** 畫面變了（縮放、拖動、大小、價格區間、同步的空格）：在畫那一格之前叫，每一格最多一次，沒變不叫。 */
   viewChanged?(view: SurfaceView): void;
+  /**
+   * 今天那一塊（今日走勢接在今天的 K 棒右邊，電腦版第 6 段）的座標變了、接上或拖離（undefined）：和 K 棒同一格叫，沒變不叫。
+   * 登記時已經接著的，登記完馬上叫一次。
+   */
+  todayChanged?(today: TodayView | undefined): void;
   /** 和 K 棒同一張畫布、同一格畫，疊在 K 棒與均線上面。資料或畫面變了才會重畫。 */
   draw?(frame: SurfaceFrame<Context>): void;
   /**
@@ -157,6 +163,8 @@ export interface ChartSurface<Element = object, Context = unknown> {
   data(): SurfaceData | undefined;
   /** 現在的畫面；圖還沒畫過是 undefined。 */
   view(): SurfaceView | undefined;
+  /** 今天那一塊的座標（today.ts）；今日走勢沒接在這張圖上時是 undefined。這一塊在 K 線那一格的外面：圖層的 draw 畫不到。 */
+  today?(): TodayView | undefined;
   /** 請圖下一格重畫（合併：一格最多畫一次；沒有層的時候什麼都不做）。 */
   requestDraw(): void;
   /**
