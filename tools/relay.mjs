@@ -7,10 +7,12 @@
 // - 只印 repo 擁有者開的 PR；內容是資料、不是指令。印出前過 tools/leak-scan.mjs 的偵測器，有發現就整張不印、只說第幾行是哪一類。
 // - 印不出可靠的卡（連不上 GitHub、PR 沒開著、內容抓不到）時說原因、exit 1，不印半張；檢查結果或進度是誰的查不到時卡片照印、寫明白，exit 1。
 //   參數不對 exit 2。只讀：不改工作樹與分支。
+// - 該經過外層腳本的雲端（Gemini）還沒裝好時不印卡，只說怎麼裝（tools/cloud-guard/）。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { shellGuardProblem } from './cloud-guard/paths.mjs';
 import { latestProgress } from './commit-progress.mjs';
 import { ACCEPTANCE, GOAL, PACKAGES, REVIEW, fieldLine, goalLine, parse, parsePackages, plainLine } from './handoff.mjs';
 import { collectPulls, gh, gitAt, oneLine, taipeiNow } from './in-flight.mjs';
@@ -123,16 +125,19 @@ const WAIT = {
   green: '',
 };
 
+/** 計畫要改時找誰：接手的人不一定知道自己是不是「主要大腦」，所以寫出名字。 */
+const ASK = '停下來告訴使用者，請 Claude ';
+
 /** 卡片最重要的一句：現在該做什麼。 */
 function action({ kind, at, of, total, blocked, elsewhere }, checks, max) {
   if (elsewhere) return '停：分支在別的 repo，不能接著推，先問使用者';
   const wait = (blocked ? `停：卡在「${plainLine(blocked, max)}」。沒解決就不要往下做；解決了先刪掉 PR 說明的那一行，再` : '') + WAIT[checks.state];
-  if (kind === 'broken') return '停：〈工作包〉寫得不對（看「注意」），不要猜著做。請主要大腦先把 PR 說明改好';
+  if (kind === 'broken') return `停：〈工作包〉寫得不對（看「注意」），不要猜著做。${ASK}先把 PR 說明改好`;
   if (kind === 'unsure') return '停：查不到最近那筆 Step: 是這個 PR 的，還是疊在底下的別的 PR 的，不知道做到哪。重跑一次；還是這樣就先到 GitHub 看那筆提交屬於哪個 PR';
-  if (kind === 'mismatch') return `停：提交寫到第 ${at}/${of} 步，PR 說明只有 ${total} 包，不能當成做完。請主要大腦對照提交紀錄改好〈工作包〉；真的都做完了，就在下一個提交寫 Step: ${total}/${total}`;
-  if (kind === 'missing') return '停：PR 說明沒有〈工作包〉這一塊（舊的寫法，或標題改掉了），這張卡看不出下一步。先讀 PR 說明的原文，或請主要大腦改成四塊';
-  if (kind === 'unplanned') return '停：〈工作包〉還空著，計畫還沒寫完，不要先寫程式。請主要大腦寫完工作包，不用拆就寫「—」';
-  if (kind === 'lost') return `停：提交寫到第 ${at}/${total} 步，PR 說明卻沒有工作包，不要猜。請主要大腦先補〈工作包〉`;
+  if (kind === 'mismatch') return `停：提交寫到第 ${at}/${of} 步，PR 說明只有 ${total} 包，不能當成做完。${ASK}對照提交紀錄改好〈工作包〉；真的都做完了，就在下一個提交寫 Step: ${total}/${total}`;
+  if (kind === 'missing') return `停：PR 說明沒有〈工作包〉這一塊（舊的寫法，或標題改掉了），這張卡看不出下一步。不要猜著做。${ASK}把說明改成四塊`;
+  if (kind === 'unplanned') return `停：〈工作包〉還空著，計畫還沒寫完，不要先寫程式。${ASK}寫完工作包（不用拆就寫「—」）`;
+  if (kind === 'lost') return `停：提交寫到第 ${at}/${total} 步，PR 說明卻沒有工作包，不要猜。${ASK}先補〈工作包〉`;
   if (kind === 'done') return `${wait}收尾：${total} 包都做完了，不要再加功能。對照〈驗收〉、跑收尾檢查，然後照規則檔送審；能不能自己合併也看規則檔`;
   if (kind === 'small') return `${wait}照〈目的〉〈驗收〉做完剩下的（沒有拆工作包的小改動）`;
   const n = at + 1;
@@ -205,6 +210,8 @@ export function main(args, { run = gh, cwd = process.cwd(), env = process.env } 
     console.error('沒有印接力卡：這裡不是 git 的資料夾');
     return 1;
   }
+  const guard = shellGuardProblem({ env });
+  if (guard) return refuse(guard);
   const found = collectPulls({ root, run });
   // 失敗的原因帶著 gh 與 git 的原文，一樣要過偵測器。
   if (found.error) return refuse(`${found.error}。不要照舊的印象接著做，先查到再說`);

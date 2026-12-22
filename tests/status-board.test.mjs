@@ -141,7 +141,7 @@ test('狀態行格式不對時報出檔名與原因，不寫檔', () => {
 
 test('pre-commit 與 pre-merge-commit 看暫存區：沒重跑工具、重跑了卻忘了 git add roadmap 都擋；add 之後放行；工作樹裡沒 stage 的草稿不影響', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = repo();
-  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/status-board.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/cloud-guard/paths.mjs', 'tools/toolchain.mjs', '.githooks/pre-commit', '.githooks/pre-merge-commit']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }

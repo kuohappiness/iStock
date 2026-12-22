@@ -224,12 +224,12 @@ test('分支推送：純文件改動回傳 true；只改 core-formats.md、先�
 
 test('tools/check.mjs 共用規則擋下保留名（含空白／上標）、結尾句點、檔案對目錄與大小寫相撞', { skip: process.platform === 'win32' }, () => {
   const { root, env, git, put } = makeRepo();
-  for (const path of ['tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/toolchain.mjs']) {
+  for (const path of ['tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/cloud-guard/paths.mjs', 'tools/toolchain.mjs']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(REPO, path), join(root, path));
   }
   const runCheck = () => spawnSync(process.execPath, ['tools/check.mjs'], {
-    cwd: root, env: { ...env, CLAUDE_CODE_REMOTE: '' }, encoding: 'utf8',
+    cwd: root, env: { ...env, CLAUDE_CODE_REMOTE: '', GITHUB_ACTIONS: 'true' }, encoding: 'utf8',
   });
   git(['add', 'tools']);
   assert.equal(runCheck().status, 0, '正常檔案應通過');

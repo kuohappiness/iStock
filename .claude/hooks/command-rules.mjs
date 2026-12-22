@@ -69,6 +69,13 @@ const SPECS = {
     long: ['all', 'branches', 'mirror', 'delete', 'tags', 'follow-tags', 'dry-run', 'porcelain', 'force', 'force-if-includes', 'atomic', 'prune',
       'verbose', 'quiet', 'progress', 'set-upstream', 'thin', 'verify', 'no-verify', 'ipv4', 'ipv6'],
   },
+  pull: {
+    shortValue: 'sXoj', shortOptional: 'rS',
+    longValue: ['strategy', 'strategy-option', 'depth', 'deepen', 'shallow-since', 'shallow-exclude', 'upload-pack', 'negotiation-tip', 'server-option', 'jobs', 'refmap', 'cleanup'],
+    longOptional: ['rebase', 'gpg-sign', 'log', 'recurse-submodules'],
+    long: ['verify', 'no-verify', 'verify-signatures', 'no-verify-signatures', 'force', 'all', 'append', 'unshallow', 'update-shallow', 'tags', 'prune', 'keep', 'progress',
+      'quiet', 'verbose', 'ff', 'ff-only', 'commit', 'edit', 'squash', 'stat', 'signoff', 'autostash', 'allow-unrelated-histories', 'set-upstream', 'dry-run', 'ipv4', 'ipv6'],
+  },
   add: {
     shortValue: '', shortOptional: '',
     longValue: ['chmod', 'pathspec-from-file'], longOptional: [],
@@ -200,35 +207,31 @@ function inspectConfig(args, report) {
   }
 }
 
-/** 一個 git 指令。dir 是它執行的資料夾（-C 之後），給 core.hooksPath 的檢查用。 */
-function inspectGit(words, state, report, gitDirHere = false) {
+/**
+ * 拆開一個 git 指令：子指令前面的全域參數、子指令與它的參數。外層腳本（tools/cloud-guard/）也用這一份。
+ * dirs 是每個 -C 的值；configs 是 -c、--config-env 設的 { key, value, from }；otherRepo：用 --git-dir 這類指到別的 repo。
+ */
+export function parseGit(words) {
+  const dirs = [];
+  const configs = [];
+  let otherRepo = false;
+  let execPath = false;
+  const setting = (text, from) => {
+    const at = text.indexOf('=');
+    configs.push({ from, key: at < 0 ? text : text.slice(0, at), value: from === 'git --config-env' ? UNKNOWN : at < 0 ? 'true' : text.slice(at + 1) });
+  };
   let i = 1;
-  let dir = state.cwd;
-  let otherRepo = state.gitDirEnv || gitDirHere;
   for (; i < words.length; i++) {
     const word = words[i];
-    if (word === '-C') { dir = joinDir(dir, words[++i]); continue; }
-    if (word === '-c') {
-      const setting = words[++i] ?? '';
-      const at = setting.indexOf('=');
-      const problem = configProblem(at < 0 ? setting : setting.slice(0, at), at < 0 ? 'true' : setting.slice(at + 1));
-      if (problem) report(`git -c ${problem}`);
-      continue;
-    }
-    if (word.startsWith('-c') && word.length > 2) {
-      const setting = word.slice(2);
-      const at = setting.indexOf('=');
-      const problem = configProblem(at < 0 ? setting : setting.slice(0, at), at < 0 ? 'true' : setting.slice(at + 1));
-      if (problem) report(`git -c ${problem}`);
-      continue;
-    }
+    if (word === '-C') { dirs.push(words[++i]); continue; }
+    if (word === '-c') { setting(words[++i] ?? '', 'git -c'); continue; }
+    if (word.startsWith('-c') && word.length > 2) { setting(word.slice(2), 'git -c'); continue; }
     if (word === '--config-env' || word.startsWith('--config-env=')) {
-      const setting = word === '--config-env' ? (words[++i] ?? '') : word.slice('--config-env='.length);
-      const problem = configProblem(setting.split('=')[0], UNKNOWN);
-      if (problem) report(`git --config-env ${problem}`);
+      setting(word === '--config-env' ? (words[++i] ?? '') : word.slice('--config-env='.length), 'git --config-env');
       continue;
     }
     if (/^--(git-dir|work-tree)(=|$)/.test(word)) otherRepo = true;
+    if (word.startsWith('--exec-path=')) execPath = true;
     if (['--git-dir', '--work-tree', '--namespace', '--super-prefix', '--attr-source', '--exec-path', '--list-cmds'].includes(word)) {
       if (word !== '--exec-path') i++;
       continue;
@@ -238,10 +241,20 @@ function inspectGit(words, state, report, gitDirHere = false) {
   }
   const sub = (words[i] ?? '').toLowerCase();
   const args = words.slice(i + 1);
-  const key = sub === 'stage' ? 'add' : sub;
-  const spec = Object.hasOwn(SPECS, key) ? SPECS[key] : undefined;
-  const parsed = parseArgs(args, spec);
+  const key = sub === 'stage' ? 'add' : sub === 'fetch' ? 'pull' : sub;
+  return { dirs, configs, otherRepo, execPath, sub, args, parsed: parseArgs(args, Object.hasOwn(SPECS, key) ? SPECS[key] : undefined) };
+}
+
+/** 一個 git 指令。gitDirHere：這個指令前面設了 GIT_DIR 這類變數。 */
+function inspectGit(words, state, report, gitDirHere = false) {
+  const { dirs, configs, otherRepo: elsewhere, sub, args, parsed } = parseGit(words);
   const { has, positionals, flags } = parsed;
+  const dir = dirs.reduce((base, target) => joinDir(base, target, state.literal), state.cwd);
+  const otherRepo = elsewhere || state.gitDirEnv || gitDirHere;
+  for (const { key, value, from } of configs) {
+    const problem = configProblem(key, value);
+    if (problem) report(`${from} ${problem}`);
+  }
 
   // git log --grep --no-verify 這類只讀的內建指令，--no-verify 是要找的字，不是參數，放行。
   // 其他的都擋，包括看不到內容的 alias（git ci --no-verify）與外掛的指令。
@@ -339,8 +352,9 @@ function ghPushes(words) {
   return false;
 }
 
-/** -C 與 cd 的資料夾；裡面有變數或指令替換時不知道，回傳 undefined。 */
-function joinDir(base, target) {
+/** -C 與 cd 的資料夾；裡面有變數或指令替換時不知道，回傳 undefined。literal：shell 已經展開過的字，照字面用。 */
+function joinDir(base, target, literal = false) {
+  if (literal) return target === undefined || base === undefined ? undefined : resolve(base, target);
   if (target === undefined || target === '-' || target.includes(UNKNOWN) || /[$%]/.test(target)) return undefined;
   const expanded = target === '~' || target.startsWith('~/') ? join(homedir(), target.slice(1)) : target;
   if (isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded)) return expanded;
@@ -429,6 +443,7 @@ const hiddenText = (text) => text.includes(UNKNOWN) || /\$[A-Za-z_{0-9@*]|%[A-Za
  * gh api 的 GET 與 graphql 的查詢（不是 mutation）只讀，不掃；graphql 的 query 欄位本來就用 $owner 這類變數，不算看不到。
  */
 function inspectGhText(words, state, report) {
+  const hidden = (text) => !state.literal && hiddenText(text);
   const loaded = state.words(state.cwd);
   if (!loaded.matcher) return report(wordsProblem(loaded));
   const api = words[1] === 'api';
@@ -443,7 +458,7 @@ function inspectGhText(words, state, report) {
       else texts.push(['標準輸入', seen.text]);
       return;
     }
-    const path = unknownText(name) ? undefined : joinDir(state.cwd, name);
+    const path = !state.literal && unknownText(name) ? undefined : joinDir(state.cwd, name, state.literal);
     if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
     state.reads?.push({ name, command: state.command });
     try {
@@ -464,8 +479,8 @@ function inspectGhText(words, state, report) {
     if (value === undefined) continue;
     if (api && ['-F', '--field'].includes(flag) && value.includes('=@')) readText(value.slice(value.indexOf('=@') + 2));
     else if (flag === '--input' || !api && ['-F', '--body-file', '--notes-file'].includes(flag)) readText(value);
-    else if (api && GH_API_TEXT_FLAGS.has(flag)) { const at = value.indexOf('='); if (value.slice(0, at) !== 'query' && hiddenText(value.slice(at + 1))) report(unseen); }
-    else if (textFlags.has(flag) && hiddenText(value)) report(unseen);
+    else if (api && GH_API_TEXT_FLAGS.has(flag)) { const at = value.indexOf('='); if (value.slice(0, at) !== 'query' && hidden(value.slice(at + 1))) report(unseen); }
+    else if (textFlags.has(flag) && hidden(value)) report(unseen);
   }
   for (const [where, text] of texts) {
     for (const finding of scanText(text, { kind: 'message', words: loaded.matcher })) {
@@ -473,6 +488,42 @@ function inspectGhText(words, state, report) {
     }
   }
   return undefined;
+}
+
+/**
+ * 拆開 gh api 的參數（api 之後的字）：method（沒寫就照 gh 的規則：有欄位或 --input 是 POST，不然是 GET）、endpoint、
+ * fields（-f、-F 直接寫出來的欄位）、files（--input 與 -F 欄位=@檔 的檔名）、headers。外層腳本（tools/cloud-guard/）也用這一份。
+ */
+export function parseGhApi(args) {
+  const VALUE_SHORT = 'XfFHqtp';
+  const VALUE_LONG = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
+  let method;
+  let endpoint;
+  const fields = [];
+  const files = [];
+  const headers = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    let name = word;
+    let value;
+    if (word.startsWith('--') && word.includes('=')) { [name] = word.split('='); value = word.slice(name.length + 1); }
+    else if (/^-[A-Za-z]/.test(word)) {
+      // 短參數可以併在一起（-iX DELETE、-iXDELETE）：第一個帶值的字母之後就是值，沒有就是下一個字。
+      const at = [...word].findIndex((letter, k) => k > 0 && VALUE_SHORT.includes(letter));
+      if (at < 0) continue;
+      name = `-${word[at]}`;
+      value = word.slice(at + 1) || (args[++i] ?? '');
+    } else if (VALUE_LONG.has(word)) { value = args[++i] ?? ''; }
+    else if (word.startsWith('-')) continue;
+    else { if (endpoint === undefined) endpoint = word; continue; }
+    if (name === '-X' || name === '--method') method = value.toUpperCase();
+    if (name === '-H' || name === '--header') headers.push(value);
+    if (['-f', '--raw-field'].includes(name)) fields.push(value);
+    // -F key=@檔案：值從檔案讀（@- 是輸入）。
+    if (['-F', '--field'].includes(name)) { const at = value.indexOf('=@'); if (at >= 0) files.push(value.slice(at + 2)); else fields.push(value); }
+    if (name === '--input') files.push(value);
+  }
+  return { method: method ?? (fields.length || files.length ? 'POST' : 'GET'), endpoint, fields, files, headers };
 }
 
 /** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查；送上 GitHub 的文字過偵測器。 */
@@ -490,38 +541,17 @@ function inspectGh(words, state, report) {
     if (sub && action && !GH_READ.has(action) && !GH_READ.has(sub)) inspectGhText(words, state, report);
     return;
   }
-  const VALUE_SHORT = new Set(['-X', '-f', '-F', '-H', '-q', '-t', '-p']);
-  const VALUE_LONG = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
-  let method;
-  let endpoint;
-  const fields = [];
-  const files = [];
-  const args = words.slice(2);
-  for (let i = 0; i < args.length; i++) {
-    const word = args[i];
-    let name = word;
-    let value;
-    if (word.startsWith('--') && word.includes('=')) { [name] = word.split('='); value = word.slice(name.length + 1); }
-    else if (/^-[A-Za-z]./.test(word) && !word.startsWith('--') && VALUE_SHORT.has(word.slice(0, 2))) { name = word.slice(0, 2); value = word.slice(2); }
-    else if (VALUE_SHORT.has(word) || VALUE_LONG.has(word)) { value = args[++i] ?? ''; }
-    else if (word.startsWith('-')) continue;
-    else { if (endpoint === undefined) endpoint = word; continue; }
-    if (name === '-X' || name === '--method') method = value.toUpperCase();
-    if (['-f', '--raw-field'].includes(name)) fields.push(value);
-    // -F key=@檔案：值從檔案讀（@- 是輸入）。
-    if (['-F', '--field'].includes(name)) { const at = value.indexOf('=@'); if (at >= 0) files.push(value.slice(at + 2)); else fields.push(value); }
-    if (name === '--input') files.push(value);
-  }
-  method ??= fields.length || files.length ? 'POST' : 'GET';
-  if (unknownText(method)) return report(selfFix(`gh api 的 -X 是變數，看不出是不是寫入：寫出 GET、POST 這些字`));
+  const { method, endpoint, fields, files } = parseGhApi(words.slice(2));
+  const unknown = (text) => !state.literal && unknownText(text);
+  if (unknown(method)) return report(selfFix(`gh api 的 -X 是變數，看不出是不是寫入：寫出 GET、POST 這些字`));
   if (method === 'GET' || method === 'HEAD' || endpoint === undefined) return;
-  if (unknownText(endpoint)) return report(selfFix(`gh api 寫入時，網址裡有變數或指令替換，看不出寫到哪裡：把網址直接寫出來`));
+  if (unknown(endpoint)) return report(selfFix(`gh api 寫入時，網址裡有變數或指令替換，看不出寫到哪裡：把網址直接寫出來`));
   const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
   if (/^graphql$/i.test(path)) {
     let text = fields.filter((field) => field.startsWith('query=')).join('\n');
     for (const file of files) {
       if (file === '-' || STDIN_FILE.test(file)) { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
-      const path = unknownText(file) ? undefined : joinDir(state.cwd, file);
+      const path = unknown(file) ? undefined : joinDir(state.cwd, file, state.literal);
       if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${file} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
       state.reads?.push({ name: file, command: state.command });
       try {
@@ -533,7 +563,7 @@ function inspectGh(words, state, report) {
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
     // 或有指令替換時，看不到查詢的內容。欄位整個是變數（-f "$KV"）或欄位名是變數時，可能就是 query，一樣看不到。
     // 其他欄位是查詢的變數值，裡面寫不了 mutation，不用看。
-    const hidden = fields.some((field) => {
+    const hidden = !state.literal && fields.some((field) => {
       const at = field.indexOf('=');
       if (hiddenText(at < 0 ? field : field.slice(0, at))) return true;
       const value = field.slice(at + 1);
@@ -1095,6 +1125,24 @@ export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repo
 }
 
 /**
+ * 檢查一個已經拆好、shell 展開過的 git 或 gh 指令（argv[0] 是 git 或 gh），回傳擋下的原因。給 Gemini 雲端的外層腳本用（tools/cloud-guard/）：
+ * 那裡收到的字就是真的會送出的，所以 $、% 照字面看，不當成看不到內容。私人字詞清單的規則（word-list-rules.mjs）不在這裡：那些看的是整段 shell。
+ * @param {string[]} argv
+ * @param {{ cwd?: string, stdin?: string, repoCheck?: (dir: string) => string | undefined, words?: (dir?: string) => object }} options stdin 是 gh 會從標準輸入讀到的文字
+ */
+export function findArgvProblems(argv, { cwd = process.cwd(), stdin, repoCheck = checkRepoHooks, words = (dir) => loadWords({ root: repoTop(dir ?? cwd) ?? cwd }) } = {}) {
+  const problems = [];
+  const report = (reason) => { if (!problems.includes(reason)) problems.push(reason); };
+  const state = {
+    literal: true, cwd, visited: [], checked: new Map(), gitDirEnv: false, repoCheck, words,
+    command: { words: argv, assigns: [], redirects: [], stdin, stdinLive: false },
+  };
+  if (programName(argv[0]) === 'git') inspectGit(argv, state, report);
+  else inspectGh(argv, state, report);
+  return problems;
+}
+
+/**
  * hook 收到的輸入（JSON 文字）要回的訊息：放行回傳空字串，擋下回傳給 Claude 的說明。進入點是 block-dangerous-git.mjs。
  * @param {string} raw
  */
@@ -1109,10 +1157,10 @@ export function hookMessage(raw) {
 }
 
 /**
- * findProblems 的結果寫成給 AI 看的說明：放行回傳空字串。Gemini 的 hook（.gemini/hooks/gemini-rules.mjs）也用這個寫法。
+ * findProblems 的結果寫成給 AI 看的說明：放行回傳空字串。
  * @param {string[]} problems
  */
-export function problemsMessage(problems) {
+function problemsMessage(problems) {
   if (!problems.length) return '';
   const hooksPath = problems.filter((problem) => SELF_FIX.has(problem));
   const rules = problems.filter((problem) => !hooksPath.includes(problem));

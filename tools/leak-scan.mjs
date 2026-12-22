@@ -12,6 +12,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hookGuardProblem } from './cloud-guard/paths.mjs';
 import { isPlainMergeMessage, isSquashMessage, parseProgress, stripComments } from './commit-progress.mjs';
 
 export const WORDS_FILE = '.local/private-words.txt';
@@ -958,6 +959,9 @@ function main(argv) {
   }
   if (mode === '--history') return scanHistory(root, loaded);
   if (mode !== '--commit-msg' && mode !== '--pre-push') return fail('用法見 tools/leak-scan.mjs 開頭的說明');
+  // 該經過外層腳本的雲端（Gemini）：這次的 git 沒經過它就擋（用完整路徑叫 git 也看得出來）。
+  const guard = hookGuardProblem();
+  if (guard) return fail(guard);
   if (!loaded.matcher) return fail(wordsProblem(loaded));
   const words = loaded.matcher;
   const problems = mode === '--commit-msg'

@@ -19,7 +19,7 @@ const TOOL_ALLOWED = JSON.stringify({ tool_name: 'mcp__github__get_me', tool_inp
 const ENTRIES = [['block-dangerous-git.mjs', BASH_BLOCKED, BASH_ALLOWED], ['guard-tools.mjs', TOOL_BLOCKED, TOOL_ALLOWED]];
 
 const run = (file, input) => spawnSync(process.execPath, [file], { input, encoding: 'utf8', cwd: tmpdir() });
-const TOOLS = ['leak-scan.mjs', 'commit-progress.mjs'].map((name) => [name, fileURLToPath(new URL(`../tools/${name}`, import.meta.url))]);
+const TOOLS = ['leak-scan.mjs', 'commit-progress.mjs', 'cloud-guard/paths.mjs'].map((name) => [name, fileURLToPath(new URL(`../tools/${name}`, import.meta.url))]);
 /** 把 .claude/hooks 整個抄到 root 底下的新資料夾（連同規則用到的 tools/leak-scan.mjs 與它載入的檔），回傳抄過去的 hooks 資料夾。 */
 const copyHooks = (name) => {
   const dir = join(root, name, '.claude', 'hooks');
