@@ -696,10 +696,9 @@ MACD（運算模組）的例子：
 | `timeZone` | 是 | IANA 時區名稱，例如 `Asia/Taipei`、`America/New_York` |
 | `utcOffset` | 否 | 沒有日光節約時間的時區寫固定的時差（`+08:00`），換算直接加減；沒寫就照 `timeZone` 查那個時刻的時差 |
 | `currency` | 是 | 幣別 |
-| `rollover` | 是 | 換日：`at` 是時刻，`on` 是在哪一天：`same`（不寫就是這個）交易日當天、`previous` 前一個交易日。台股是當天 08:00，期貨是前一個交易日 15:00 |
 | `sessions` | 是 | 一個交易日裡的交易時段，照時間排、不重疊，見下表 |
-| `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日只開哪幾段：`day`、`sessions`，例如長假前夜盤不開）。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
-| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）與升降單位規則 `tickRule`。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
+| `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫 `open`、`close`、`lateUntil`）。長假前那一晚夜盤不開時，`day` 寫長假後的第一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
+| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
 | `tickRules` | 否 | 升降單位的規則表：`name`、`decimals`、`bands`（`from` 起用 `tick`）。名稱在所有市場裡不能重複 |
 
 | `sessions` 的欄位 | 意思 |
@@ -710,10 +709,12 @@ MACD（運算模組）的例子：
 | `lateUntil` | 收盤之後到這個時刻的成交，併進收盤前最後一根 K 棒（延後收盤的那一筆） |
 | `preopen`、`openingAuction`、`closingAuction` | 選填：開盤前、開盤前試撮、收盤前試撮從幾點開始（2.7 的 `phase`）；沒寫就沒有那個階段 |
 
+`24:00` 以後的時刻是隔天的當地時間（`29:00` 是隔天當地的 05:00），不是開盤之後幾小時：有日光節約時間的市場差一小時。
+
 核心照這些資料算出來的規則：
 
 - **成交屬於哪個交易日**：先找出它落在哪一段；`on` 是 `same` 的，交易日就是那一段開盤的日期；`previous` 的，是開盤日期之後的下一個交易日。不比日曆日。
-- **換日**：某個時刻的「目前的交易日」是換日時刻已經過了的最後一個交易日。
+- **換日**：每個交易日第一段有開的時段，從 `preopen`（沒寫就是 `open`）起換到那一天。台股是當天 08:00，期貨是前一個交易日 15:00；長假前夜盤不開時，留在封關那一天，到年後第一個日盤才換。
 - **K 棒**：分鐘 K 從它那一段的開盤起算，每一段各自重新起算，不會有一根跨兩段；日 K 一根包含整個交易日的每一段，`start` 是交易日當地的 00:00（只是標籤，夜盤的分鐘 K 會比它早）。
 - **核心自己的時刻**（全市場快照的時段、盤中保持清醒、多久沒資料算「市場狀態不明」）從開盤、收盤推算，不寫在說明書裡：那是核心的做法，不是市場的規則。
 
@@ -723,12 +724,11 @@ MACD（運算模組）的例子：
 {
   "id": "tw", "title": "台股", "venues": ["TWSE", "TPEX"],
   "timeZone": "Asia/Taipei", "utcOffset": "+08:00", "currency": "TWD",
-  "rollover": { "at": "08:00" },
   "sessions": [
     { "id": "day", "open": "09:00", "close": "13:30", "lateUntil": "14:00", "preopen": "08:00", "openingAuction": "08:30", "closingAuction": "13:25" }
   ],
   "holidays": { "years": [2026], "closed": [{ "day": "2026-01-01", "name": "中華民國開國紀念日" }] },
-  "kinds": { "stock": { "lotSize": 1000, "tickRule": "tw-stock" }, "index": { "lotSize": 1, "tickRule": "tw-index" } },
+  "kinds": { "stock": { "lotSize": 1000, "tickRule": "tw-stock", "corporateActions": true }, "index": { "lotSize": 1, "tickRule": "tw-index", "corporateActions": false } },
   "tickRules": [{ "name": "tw-index", "decimals": 2, "bands": [{ "from": 0, "tick": 1 }] }]
 }
 ```
@@ -737,7 +737,6 @@ MACD（運算模組）的例子：
 
 ```json
 {
-  "rollover": { "at": "15:00", "on": "previous" },
   "sessions": [
     { "id": "night", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:15" },
     { "id": "day", "open": "08:45", "close": "13:45", "lateUntil": "14:00", "preopen": "08:30" }
