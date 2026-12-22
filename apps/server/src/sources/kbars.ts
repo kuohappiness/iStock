@@ -98,7 +98,8 @@ export interface KbarsOptions {
   systemNow?: () => number;
   autoStart?: boolean;
   checkEveryMs?: number;
-  setTimer?: (fn: () => void, ms: number) => unknown;
+  /** fn 回傳的 promise 在這次檢查看完（開始了一輪，或決定不跑）時完成，不等那一輪做完。 */
+  setTimer?: (fn: () => Promise<void>, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   /** 交易所的資料正在補：這時候不匯出（還沒補完的日子會漏進更新檔之外）。 */
   exchangeBusy?: () => Promise<boolean>;
@@ -596,7 +597,7 @@ export function createKbars(host: CommandHost, options: KbarsOptions = {}): { co
     });
   };
   if (options.autoStart !== false) {
-    timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => { void tick().catch(() => undefined); }, options.checkEveryMs ?? 10 * 60_000);
+    timer = (options.setTimer ?? ((fn, ms) => setInterval(fn, ms)))(() => tick().catch(() => undefined), options.checkEveryMs ?? 10 * 60_000);
   }
 
   const commands: Record<string, AdminCommand> = {
