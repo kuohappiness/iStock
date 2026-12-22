@@ -582,6 +582,7 @@ K 棒的切法（藍圖原則 2：週期只是參數）：
 | `groups` | 自動群組：模組提供、內容由它自己更新的唯讀自選股群組（例如最近看過）：`id`、`title`；自選股模組只顯示（[自選股的規格](../tasks/watchlist-editing.md)第 5 段）。`runsOn` 要有 `device`，`activation` 要有 `group:<id>`，進入點匯出 `groups` |
 | `layers` | K 線圖面上的圖層（例如畫線）：`id`、`title`。每張 K 線圖打開時，核心叫進入點匯出的 `layers.<id>`（建立提供者的函式），傳進那張圖的圖面（SDK 的 `ChartSurface`：登記圖層、時間與價格換成螢幕座標、資料變了與畫面變了的通知）。`runsOn` 要有 `device`，`activation` 要有 `layer:<id>`（[畫線施工第 3 段](../tasks/drawing.md#第-3-段k-線圖面)） |
 | `themes` | 外觀主題：`id`、`title`、`scheme`（`dark` 或 `light`）、`tokens`（樣式變數 → 值，要給齊所有顏色；能設哪些見 `packages/model/src/theme.ts`）。主題只有資料、沒有程式：只提供主題的模組 `runsOn` 寫 `device`、`entry` 寫空的 `{}`，不用進入點（[第一批第 5 段](../tasks/first-release-batch1.md#第-5-段套用挑好的設計樣式自訂)） |
+| `markets` | 市場規則（4.1）：時區、交易時段、換日、休市日、交易單位、升降單位、K 棒的切法。和主題一樣只有資料、沒有程式：只提供市場的模組 `runsOn` 寫 `["device", "server"]`、`activation` 寫 `["startup"]`、`entry` 寫空的 `{}` |
 | `dataTypes` | 新的資料類型（2.9）：`type`、`v`、欄位說明的連結 |
 | `adapter` | 轉接器的能力宣告（第 3 節） |
 
@@ -679,6 +680,67 @@ MACD（運算模組）的例子：
     ]
   },
   "entry": { "device": "src/index.ts", "server": "src/index.ts" }
+}
+```
+
+### 4.1 市場模組 `markets`
+
+💡 2026-12-22 草案（[D-010](../decisions/D-010.md) 第 4 點；為什麼這樣選見[台指期的規格〈第 1 段的介面〉](../tasks/taifex-futures.md#第-1-段的介面)）。
+
+一個市場模組放一份或好幾份市場規則，核心與裝置照著算，不認得任何一個市場。時刻寫成當地時間的 `HH:MM`；過了午夜的寫成 24 以上（`29:00` 是隔天 05:00），一段時段從頭到尾就是一條直線，不用另外標跨日。
+
+| 欄位 | 必填 | 意思 |
+|---|---|---|
+| `id`、`title` | 是 | 市場規則的名稱（例如 `tw`）與顯示的名稱 |
+| `venues` | 是 | 照這份規則的市場代碼（1.1）；一個市場代碼只能出現在一份規則裡，重複的在啟動時就擋下 |
+| `timeZone` | 是 | IANA 時區名稱，例如 `Asia/Taipei`、`America/New_York` |
+| `utcOffset` | 否 | 沒有日光節約時間的時區寫固定的時差（`+08:00`），換算直接加減；沒寫就照 `timeZone` 查那個時刻的時差 |
+| `currency` | 是 | 幣別 |
+| `sessions` | 是 | 一個交易日裡的交易時段，照時間排、不重疊（從 `preopen` 算到 `lateUntil`；和前後的交易日也不能重疊），見下表 |
+| `holidays` | 否 | 休市日：`years`（表上有的年份）、`closed`（每一天的 `day` 與 `name`）、`exceptions`（那個交易日和平常不一樣：`day`、`sessions` 列出有開的那幾段的 `id`，要改時刻的另外寫，例如提早收盤改 `close`、`lateUntil`、`closingAuction`）。長假前那一晚夜盤不開時，`day` 寫長假後的第一個交易日：那段夜盤是它的。`years` 以外的年份是「不知道」，照交易日處理；整個不寫是每年星期一到五都開（模擬行情） |
+| `kinds` | 是 | 有哪幾種商品（`Instrument.kind`），每一種的交易單位 `lotSize`（一張幾股；期貨一口是 1）、升降單位規則 `tickRule`、選填的 `multiplier`（成交金額＝價格 × 數量 × 它，不寫是 1）、`corporateActions`（參考價和前一天收盤不同算不算除權息；期貨的參考價是結算價，不算）。大盤指數（`index`）就是台股的一種商品（[D-011](../decisions/D-011.md)） |
+| `tickRules` | 否 | 升降單位的規則表：`name`、`decimals`、`bands`（`from` 起用 `tick`；`from` 要是這一段與前一段 `tick` 的倍數）。名稱在所有市場裡不能重複 |
+
+| `sessions` 的欄位 | 意思 |
+|---|---|
+| `id` | 名稱，例如 `day`、`night` |
+| `on` | 開盤在哪一天：`same`（不寫就是這個）或 `previous`（夜盤：前一個交易日的晚上） |
+| `open`、`close` | 開盤、收盤 |
+| `lateUntil` | 收盤之後到這個時刻的成交，併進收盤前最後一根 K 棒（延後收盤的那一筆） |
+| `preopen`、`openingAuction`、`closingAuction` | 選填：開盤前、開盤前試撮、收盤前試撮從幾點開始（2.7 的 `phase`）；沒寫就沒有那個階段 |
+
+`24:00` 以後的時刻是隔天的當地時間（`29:00` 是隔天當地的 05:00），不是開盤之後幾小時：有日光節約時間的市場差一小時。
+
+核心照這些資料算出來的規則：
+
+- **成交屬於哪個交易日**：先找出它落在哪一段；`on` 是 `same` 的，交易日就是那一段開盤的日期；`previous` 的，是開盤日期之後的下一個交易日。不比日曆日。
+- **換日**：每個交易日第一段有開的時段，從 `preopen`（沒寫就是 `open`）起換到那一天。台股是當天 08:00，期貨是前一個交易日 15:00；長假前夜盤不開時，留在封關那一天，到年後第一個日盤才換。
+- **K 棒**：分鐘 K 從它那一段的開盤起算，每一段各自重新起算，不會有一根跨兩段；日 K 一根包含整個交易日的每一段，`start` 是交易日當地的 00:00（只是標籤，夜盤的分鐘 K 會比它早）。
+- **核心自己的時刻**（全市場快照的時段、盤中保持清醒、多久沒資料算「市場狀態不明」）從開盤、收盤推算，不寫在說明書裡：那是核心的做法，不是市場的規則。
+
+台股的例子（休市日只留一天）：
+
+```json
+{
+  "id": "tw", "title": "台股", "venues": ["TWSE", "TPEX"],
+  "timeZone": "Asia/Taipei", "utcOffset": "+08:00", "currency": "TWD",
+  "sessions": [
+    { "id": "day", "open": "09:00", "close": "13:30", "lateUntil": "14:00", "preopen": "08:00", "openingAuction": "08:30", "closingAuction": "13:25" }
+  ],
+  "holidays": { "years": [2026], "closed": [{ "day": "2026-01-01", "name": "中華民國開國紀念日" }] },
+  "kinds": { "stock": { "lotSize": 1000, "tickRule": "tw-stock", "corporateActions": true }, "index": { "lotSize": 1, "tickRule": "tw-index", "corporateActions": false } },
+  "tickRules": [{ "name": "tw-index", "decimals": 2, "bands": [{ "from": 0, "tick": 1 }] }]
+}
+```
+
+期貨會寫成這樣（第 2 段才定，這裡只用來確認格式裝得下）：
+
+```json
+{
+  "sessions": [
+    { "id": "night", "on": "previous", "open": "15:00", "close": "29:00", "lateUntil": "29:15" },
+    { "id": "day", "open": "08:45", "close": "13:45", "lateUntil": "14:00", "preopen": "08:30" }
+  ]
 }
 ```
 

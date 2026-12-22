@@ -1,6 +1,7 @@
 // 圖面的瀏覽器測試頁（畫線第 3 段，docs/tasks/drawing.md DR-3-1～DR-3-5）：只放 K 線面板，資料是假的（虛構代號 SIM:9101、9102），
 // 上面登記一個測試用的小圖層（一條水平線、一小段垂直線、兩個軸標籤），不接伺服器、不做任何工具。
 // 樣式（外殼的樣式變數與 K 線的樣式）在 index.html 引用。由 surface.e2e.ts 用 Vite 打包、Playwright 打開；設定放在網址的 # 後面（JSON），測試透過 window.T 讀圖層的紀錄與畫布的像素。
+import '../../src/markets.ts';
 import { panels } from '../../../../modules/kline-chart/src/index.ts';
 import { slotView, tradingMinuteAxis } from '../../../../packages/model/src/drawing/index.ts';
 import { venueSchedule } from '../../../../packages/model/src/schedule.ts';

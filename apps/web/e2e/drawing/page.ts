@@ -2,6 +2,7 @@
 // 資料是假的（虛構代號 SIM:9101、9102；台指期的 TAIFEX:9901 只看工具列不出現），伺服器換成頁面裡的假伺服器（fake-server.ts）。
 // 日 K 120 根（從 2026-06-01 起的平日）、週 K 由日 K 合成、5 分 K 是最後三天（由 1 分 K 合成，最後三天的日 K 由分 K 算出來，開高低收對得上）；
 // 第 115 天除息一次（還原的因子 0.9）。設定放在網址的 # 後面（JSON）；測試透過 window.D 讀線在畫面上的位置、假伺服器、效能紀錄。
+import '../../src/markets.ts';
 import { panels } from '../../../../modules/kline-chart/src/index.ts';
 import { createDrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import type { DrawingLayer } from '../../../../modules/drawing/src/layer.ts';

@@ -3,6 +3,7 @@
 // 第 4 段：一次讀 50,000 列 K 線歷史時，主執行緒的最大延遲（一般的讀法、直接產生二進位的讀法；backlog 技術債，目標不超過 20 毫秒）。
 // 結果只有數字，寫進規格的結果檔（docs/tasks/results/）；不擋 CI。資料寫在系統的暫存資料夾，跑完就刪。
 // 用法：node apps/server/src/storage-probe.ts [--seconds 10]
+import './markets.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

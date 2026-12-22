@@ -2,10 +2,10 @@
 // 預期值都是手算寫死的（升降單位照證交所的表：10～50 元 0.05、50～100 元 0.1、100～500 元 0.5）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alertTag, alignPrice, changeLevel, countsForAlert, describeCondition, extremeLevel, formatBp, isDailyLevelCondition, isUpCondition, localTextToMicros, reached, shownLevel, step, TICK_RULES, unreachableToday } from '../src/index.ts';
+import { alertTag, alignPrice, changeLevel, countsForAlert, describeCondition, extremeLevel, formatBp, isDailyLevelCondition, isUpCondition, localTextToMicros, reached, shownLevel, step, tickRule, unreachableToday } from '../src/index.ts';
 
-const stock = TICK_RULES['tw-stock']!;
-const etf = TICK_RULES['tw-etf']!;
+const stock = tickRule('tw-stock');
+const etf = tickRule('tw-etf');
 const t = (hms: string) => localTextToMicros(`2026-12-01T${hms}`, 'TWSE');
 
 test('B1-4-1 價位對不齊升降單位時存成最近的一檔（中間的往上；跨區間的往下用下面那一段的單位）', () => {

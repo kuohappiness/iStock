@@ -5,6 +5,7 @@
 // 用法：node apps/server/src/sim-seed.ts --data-dir <資料夾> --ids SIM:A001,SIM:A002 --from 2025-06-01 --to 2026-11-30
 //       [--minute-days 10] [--seed 1] [--instruments 2000]
 // --to 是最後一個寫進去的日子（通常是伺服器開始那一天的前一天）；1 分 K 只寫最後 --minute-days 個交易日。
+import './markets.ts';
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';

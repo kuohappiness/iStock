@@ -18,6 +18,7 @@
 //   --record <名稱> 把原始推播錄進 .local/recordings/；--measure 每 10 秒取樣資源、收盤前存即時合成的 1 分 K；
 //   --service-log-dir 服務管理員接伺服器輸出的 log 資料夾（check-secrets 也掃它）。這四個只有接永豐時才准。
 //   --subscription-limit 訂閱上限（模擬行情 💡 預設 20、永豐預設 200；第 7 段量 100 檔同時跳動時給 120）；--instruments 模擬的檔數；--scenario 模擬行情的情境（stress 是每檔每分鐘 600 筆的壓力情境，量測用）；--web-root 網頁 App 打包好的資料夾（不給時用 apps/web/dist，有的話）。
+import './markets.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';

@@ -2,7 +2,7 @@
 // 預期值都是手算的字面值（台北時間 2026-12-01 09:00:00 是 1796086800000000，草案 1.5）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAllowed, toBars, toBook, toIndexTrade, toSnapshot, toTrade, wirePrice, wireTime } from '../src/wire.ts';
+import { isAllowed, toBars, toBook, toIndexTrade, toInstrument, toSnapshot, toTrade, wirePrice, wireTime } from '../src/wire.ts';
 import type { Warning, WireBidAsk, WireQuoteIdx, WireSnapshot, WireTick } from '../src/wire.ts';
 
 const NINE = 1796086800000000;
@@ -26,6 +26,14 @@ test('6-1 價格：文字 "48.35" 與數字 48.35 都是 4835；不在升降單�
   assert.equal(w.length, 1, '48.33 不在 tw-stock 的升降單位上');
   assert.equal(wirePrice(0, 'tw-stock', []), undefined);
   assert.equal(wirePrice('0', 'tw-stock', []), undefined);
+});
+
+test('商品資料：00 開頭的是 ETF，其他是股票；升降單位與交易單位照市場規則，來源寫了交易單位就照來源的', () => {
+  const info = (code: string, unit?: number) => ({ code, name: '虛構', reference: 48.35, update_date: '2026/12/01', ...(unit === undefined ? {} : { unit }) }) as Parameters<typeof toInstrument>[0];
+  const read = (code: string, exchange: 'TSE' | 'OTC', unit?: number) => { const { instrument: i } = toInstrument(info(code, unit), exchange, NINE); return [i.venue, i.kind, i.tickRule, i.lotSize]; };
+  assert.deepEqual(read('000012', 'TSE'), ['TWSE', 'etf', 'tw-etf', 1000]);
+  assert.deepEqual(read('SIM1', 'OTC', 0), ['TPEX', 'stock', 'tw-stock', 1000]);
+  assert.deepEqual(read('SIM1', 'TSE', 100), ['TWSE', 'stock', 'tw-stock', 100]);
 });
 
 test('6-1 SSE 的成交：價格是文字、張換成股、日期與時間兩欄合起來；試撮與盤中零股照標', () => {

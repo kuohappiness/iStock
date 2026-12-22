@@ -254,7 +254,7 @@ export function createSinopacAdapter(options: SinopacAdapterOptions): SinopacAda
       instruments.push(converted.instrument);
       if (!converted.day) continue;
       days.push(converted.day);
-      remember({ instrument: entry.instrument, securityType: 'IND', exchange: entry.exchange, code: found.code, lotSize: 1, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
+      remember({ instrument: entry.instrument, securityType: 'IND', exchange: entry.exchange, code: found.code, lotSize: converted.instrument.lotSize, tickRule: converted.instrument.tickRule, referencePrice: converted.day.referencePrice, tradingDay: converted.day.tradingDay });
     }
     commit();
     return { ok: true, value: { instruments, days } };

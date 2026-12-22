@@ -127,8 +127,8 @@ interface ToolSpec {
 - 伺服器不用開圖，就能算出某條線在任何時刻的價格，第 ③ 層的碰線提醒照這個算。
 - 往右延伸到未來，用休市日表（`apps/server/src/core/calendar.ts` 用的那一份）跳過週末和假日，不會因為中間隔了一個連假，線就斜得不一樣。
 - 週 K、月 K 每一根的交易分鐘不一樣多（有假日）。畫的時候每個錨點落在它所屬那一根的位置（照那一根裡的時間比例），兩點之間連直線；延伸出去的部分照交易分鐘算再擺到圖上。差異只在有連假的那幾根，肉眼看不出來。
-- 交易時段由市場模組提供（現在寫在 `packages/model/src/bars.ts` 的 `SESSION_MINUTES`）。台指期有夜盤，夜盤的分鐘也算交易分鐘，接台指期時照它的時段。
-- 施工時（第 1 段）：畫線只認得 `packages/model/src/schedule.ts` 的 `TradingSchedule`（哪幾天開盤、每天的時段）；休市日表搬到 `packages/model/src/holidays-tw.ts`，伺服器的 `calendar.ts` 用同一份。💡 60 分 K 最後一根只有半小時，也照週 K、月 K 的擺法（錨點照比例、之間連直線）。
+- 交易時段由市場模組提供（`modules/market-*` 的說明書）。台指期有夜盤，夜盤的分鐘也算交易分鐘，接台指期時照它的時段。
+- 施工時（第 1 段）：畫線只認得 `packages/model/src/schedule.ts` 的 `TradingSchedule`（哪幾天開盤、每天的時段）；休市日表在台股市場模組（`modules/market-tw/manifest.json`），伺服器的 `calendar.ts` 用同一份。💡 60 分 K 最後一根只有半小時，也照週 K、月 K 的擺法（錨點照比例、之間連直線）。
 
 ### 4.4 吸附到高低點時，記住「是哪一個高點」
 

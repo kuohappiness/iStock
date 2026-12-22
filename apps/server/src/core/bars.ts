@@ -1,5 +1,6 @@
 // K 棒合成（docs/tasks/skeleton.md 3a 第 3 點、草案 2.5）：從即時的逐筆組出整股的 1 分 K。
-// - 哪一筆歸哪一根照 @istock/model 的 minuteBarStart：試撮、零股、盤後定價不算；13:30 收盤與延後收盤的整股成交併進 13:29 那一根。
+// - 哪一筆歸哪一根、算哪個交易日照 @istock/model 的 minuteBarOf（市場規則）：試撮、零股、盤後定價不算；13:30 收盤與延後收盤的整股成交
+//   併進 13:29 那一根。不比日曆日：夜盤過了午夜照樣算進同一個交易日。下面寫的時刻是台股的。
 // - 開盤價與收盤價照成交的時間（ts）決定，同一個時間的照收到的先後：晚到的成交不會改錯開盤或收盤價。
 // - 一根在「結束時間加寬限（💡 行情時鐘的 2 秒）」或收到下一分鐘的成交時收完；收完之後才到的成交照樣算進去、再送一次同一個 start
 //   的那一根，另外記「晚到」的次數。收盤前最後一根（13:29）的結束時間是 14:00：延後收盤的那一筆最晚 13:33 才到。
@@ -11,8 +12,8 @@
 // - 即時合成的那一份另外留著（onLiveBar，寫進 bar_live），不被歷史 K 蓋掉：第 8 段拿它和來源的歷史 K 對照。
 // - 只合成「正在收」（liveStarted 之後、liveStopped 之前）的那一檔：來源在「訂到了」的回應回來之前就推、退訂之後還在推的成交不合成
 //   （那幾分鐘本來就在交接分鐘或缺口裡，等歷史 K）。停掉之後才到、但屬於已經在收的那一分鐘的（晚到的）照樣算進去。
-import { AFTER_CLOSE_LIMIT, localParts, localToMicros, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarStart, parseInstrumentId, SESSION_MINUTES } from '@istock/model';
-import type { Bar, InstrumentId, Micros, Trade, TradingDay, Venue } from '@istock/model';
+import { localParts, marketDays, MICROS_PER_MINUTE, MICROS_PER_SECOND, minuteBarOf, parseInstrumentId } from '@istock/model';
+import type { Bar, InstrumentId, MarketDays, Micros, SessionTime, Trade, TradingDay, Venue } from '@istock/model';
 
 export type BarChange = 'forming' | 'final' | 'late' | 'history';
 
@@ -45,6 +46,10 @@ export interface BarSynthesizerOptions {
   isIndex?(instrument: InstrumentId): boolean;
   /** 💡 收完的寬限（行情時鐘），預設 2 秒；第 8 段照真的延遲調。 */
   graceMicros?: number;
+  /** 每個市場的時段與交易日（核心給自己的行事曆，含使用者標的臨時休市）；不給就照市場規則。 */
+  days?(venue: Venue): MarketDays;
+  /** 成交金額＝價格 × 數量 × 它（期貨的契約乘數）；不給就是 1。 */
+  multiplier?(instrument: InstrumentId): number;
   events: BarEvents;
 }
 
@@ -74,6 +79,9 @@ interface Working {
 interface State {
   instrument: InstrumentId;
   venue: Venue;
+  market: MarketDays;
+  /** 今天有開的每一段，照時間排。 */
+  sessions: readonly SessionTime[];
   live: Map<Micros, Working>;
   /**
    * 正式的那一根是歷史 K 的分鐘與那一根。其餘分鐘正式的那一根就是即時合成的（toBar(live)），不另外存一份：
@@ -145,24 +153,25 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
   const state = (instrument: InstrumentId): State => {
     let st = states.get(instrument);
     if (!st) {
-      st = { instrument, venue: parseInstrumentId(instrument).venue, live: new Map(), history: new Map() };
+      const { venue } = parseInstrumentId(instrument);
+      const market = options.days?.(venue) ?? marketDays(venue);
+      st = { instrument, venue, market, sessions: market.sessions(day!), live: new Map(), history: new Map() };
       states.set(instrument, st);
     }
     return st;
   };
 
-  const sessionOpen = (venue: Venue) => localToMicros(venue, day!, Math.floor(SESSION_MINUTES[venue].open / 60), SESSION_MINUTES[venue].open % 60);
-  const sessionClose = (venue: Venue) => localToMicros(venue, day!, Math.floor(SESSION_MINUTES[venue].close / 60), SESSION_MINUTES[venue].close % 60);
-  const lastBucket = (venue: Venue) => sessionClose(venue) - MICROS_PER_MINUTE;
-  /** 一根的結束時間：收盤前最後一根到 14:00（延後收盤的成交也在這一根）。 */
-  const barEnd = (venue: Venue, start: Micros) => (start === lastBucket(venue)
-    ? localToMicros(venue, day!, Math.floor(AFTER_CLOSE_LIMIT / 60), AFTER_CLOSE_LIMIT % 60)
-    : start + MICROS_PER_MINUTE);
+  const lastSession = (st: State) => st.sessions.at(-1)!;
+  /** 今天第一段的開盤、最後一段收盤前的最後一根。 */
+  const sessionOpen = (st: State) => st.sessions[0]!.start;
+  const lastBucket = (st: State) => lastSession(st).end - MICROS_PER_MINUTE;
+  /** 一根的結束時間：每一段收盤前最後一根到那一段的 lateUntil（台股 14:00，延後收盤的成交也在這一根）。 */
+  const barEnd = (st: State, start: Micros) => st.sessions.find((s) => s.end - MICROS_PER_MINUTE === start)?.lateEnd ?? start + MICROS_PER_MINUTE;
   const minuteFloor = (ts: Micros) => ts - (((ts % MICROS_PER_MINUTE) + MICROS_PER_MINUTE) % MICROS_PER_MINUTE);
 
   const toBar = (st: State, w: Working): Bar => {
     let volume = w.volume;
-    let turnover: number | undefined = Math.round(w.sum / 10 ** options.priceDecimals(st.instrument));
+    let turnover: number | undefined = Math.round((w.sum * (options.multiplier?.(st.instrument) ?? 1)) / 10 ** options.priceDecimals(st.instrument));
     if (options.isIndex?.(st.instrument)) {
       // 指數：累計的差。這一分鐘開始前的累計不知道（盤中才開始收、停收再開、上一分鐘整分鐘沒收到）：量用這幾筆的量加起來
       // （每一筆是和上一筆累計的差），成交金額不寫。
@@ -201,8 +210,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
   /** 收盤後：缺的那一段（還在等第一筆、停掉之後、重開之後）一直到最後一根記成缺口。 */
   const closeDay = (st: State) => {
     st.closed = true;
-    const last = lastBucket(st.venue);
-    const end = barEnd(st.venue, last);
+    const last = lastBucket(st);
+    const end = barEnd(st, last);
     // 三個來源取最早的（不是哪個有就用哪個：重開之後才停的，缺口要從水位算）。
     const known: Micros[] = [];
     if (st.awaiting !== undefined) known.push(st.awaiting);
@@ -215,7 +224,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     // 之後再開始收（例如盤後又看這一檔）時，從最後一根之後算：這一段已經記成缺口了。
     if (st.stoppedAt !== undefined || from !== undefined) st.stoppedAt = end;
     if (from === undefined) return;
-    const gap = { from: Math.max(from, sessionOpen(st.venue)), to: last };
+    const gap = { from: Math.max(from, sessionOpen(st)), to: last };
     mergePending(st, gap);
     options.events.onGap(gapOf(st, gap));
   };
@@ -232,8 +241,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       if (day === undefined || trade.trial || (trade.session ?? 'regular') !== 'regular') return;
       const st = states.get(trade.instrument);
       if (!st) return;
-      const start = minuteBarStart(trade, st.venue);
-      if (start === undefined || localParts(start, st.venue).day !== day) return;
+      const bar = minuteBarOf(trade, st.market);
+      if (bar?.tradingDay !== day) return;
+      const { start } = bar;
       if (!st.receiving && !st.live.has(start)) return;
       if (st.awaiting !== undefined) {
         // 交接：第一筆即時成交所在的那一分鐘只有後半段，前面缺的那幾分鐘等歷史 K。
@@ -250,7 +260,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
         if (index) {
           // 這一分鐘開始前的累計：一天的第一分鐘（開盤那一分鐘）從 0 算；其他的只在上一分鐘收過累計、這一分鐘不是交接時
           // 用前面收過的最大的。停收再開（退訂再訂、重連、判定行情停了、電腦睡著）或推播自己停過一陣子，中間那段的量不算進這一根。
-          const first = start === sessionOpen(st.venue);
+          const first = start === sessionOpen(st);
           const previous = start - MICROS_PER_MINUTE;
           const known = start !== st.handoff;
           w.baseVolume = first ? 0 : known && st.cumVolumeMinute === previous ? st.cumVolume : undefined;
@@ -293,8 +303,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     tick(now) {
       if (day === undefined) return;
       for (const st of states.values()) {
-        for (const w of st.live.values()) if (!w.final && now >= barEnd(st.venue, w.start) + grace) finalize(st, w);
-        if (!st.closed && now >= barEnd(st.venue, lastBucket(st.venue)) + grace) closeDay(st);
+        for (const w of st.live.values()) if (!w.final && now >= barEnd(st, w.start) + grace) finalize(st, w);
+        if (!st.closed && now >= lastSession(st).lateEnd + grace) closeDay(st);
       }
     },
 
@@ -302,22 +312,25 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       if (day === undefined) return;
       const st = state(instrument);
       st.receiving = true;
-      const open = sessionOpen(st.venue);
+      const open = sessionOpen(st);
       const known = [st.stoppedAt, st.resumeFrom, st.awaiting].filter((v): v is Micros => v !== undefined);
       const from = Math.max(known.length > 0 ? Math.min(...known) : open, open);
       st.stoppedAt = undefined;
       st.resumeFrom = undefined;
-      if (at <= from || localParts(at, st.venue).day !== day) return;
-      const end = localToMicros(st.venue, day, Math.floor(AFTER_CLOSE_LIMIT / 60), AFTER_CLOSE_LIMIT % 60);
-      if (at >= sessionClose(st.venue)) {
+      const last = lastSession(st);
+      // 這個交易日收完的那個日曆日也過了（週末、休市日還沒換日）：不補。
+      if (at <= from || localParts(at, st.venue).day > last.endsOn) return;
+      if (at >= last.end) {
         // 收盤後才開始：今天不會再有一般的成交，從缺的那一分鐘到最後一根直接等歷史 K。
-        if (from < end) {
-          const gap = { from: minuteFloor(Math.min(from, lastBucket(st.venue))), to: lastBucket(st.venue) };
+        if (from < last.lateEnd) {
+          const gap = { from: minuteFloor(Math.min(from, lastBucket(st))), to: lastBucket(st) };
           mergePending(st, gap);
           options.events.onGap(gapOf(st, gap));
         }
         return;
       }
+      // 停的那一陣子都在兩段中間（夜盤收了、日盤還沒開）：沒有缺資料。
+      if (!st.sessions.some((s) => from < s.lateEnd && at > s.start)) return;
       st.awaiting = minuteFloor(from);
     },
 
@@ -339,6 +352,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     },
 
     resumeAfter(instrument, lastStart) {
+      if (day === undefined) return;
       const st = state(instrument);
       st.resumeFrom = lastStart + MICROS_PER_MINUTE;
     },
@@ -347,7 +361,7 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       if (day === undefined) return [];
       const out: Backfill[] = [];
       for (const st of states.values()) {
-        if (st.pending && now >= barEnd(st.venue, st.pending.to) + grace) out.push(gapOf(st, st.pending));
+        if (st.pending && now >= barEnd(st, st.pending.to) + grace) out.push(gapOf(st, st.pending));
       }
       return out;
     },

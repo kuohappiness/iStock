@@ -1,12 +1,10 @@
-// 交易日與換日（docs/tasks/skeleton.md 3a 第 8 點）。
-// - 交易日看休市日的表（證交所公布的，每年更新）：表上沒有那一年時「不知道」，照交易日處理，不自己判定成休市。
-// - 換日的時間 💡 台北時間 08:00：過了才換到新的交易日；休市日不換（畫面繼續顯示上一個交易日的資料）。
-// - 颱風這類臨時休市：表上看不出來，由核心看來源到 09:10 有沒有開盤的資料（「市場狀態不明」或「來源失聯」）；
+// 交易日與換日（docs/tasks/skeleton.md 3a 第 8 點）：照市場規則（@istock/model 的 market-days.ts），加上使用者標的臨時休市。
+// - 交易日看休市日的表（市場模組的說明書，每年更新）：表上沒有那一年時「不知道」，照交易日處理，不自己判定成休市。
+// - 換日的時間是第一段時段的開盤前（台股 💡 08:00）：過了才換到新的交易日；休市日不換（畫面繼續顯示上一個交易日的資料）。
+// - 颱風這類臨時休市：表上看不出來，由核心看來源開盤 10 分鐘還沒有資料（「市場狀態不明」或「來源失聯」）；
 //   休市只照表，或使用者在管理通道標記（markClosed；管理通道在第 4 段）。
-import { addDays, localParts, localToMicros, TW_HOLIDAYS, weekday } from '@istock/model';
-import type { MarketPhase, Micros, TradingDay, Venue } from '@istock/model';
-
-export const ROLLOVER_HOUR = 8;
+import { createMarketDays, installedMarkets, localParts, weekday } from '@istock/model';
+import type { MarketDays, MarketPhase, Micros, TradingDay, Venue } from '@istock/model';
 
 export interface HolidayTable {
   /** 表上有的年份：這幾年的星期一到五，不在 days 裡的就是交易日。 */
@@ -24,10 +22,12 @@ export interface TradingCalendar {
   markClosed(venue: Venue, day: TradingDay): void;
   /** 取消使用者的標記（標錯了）。表上的休市日不受影響。 */
   unmarkClosed(venue: Venue, day: TradingDay): void;
-  /** 某個時間點的「目前的交易日」：最近一個已經過了 08:00 的交易日（或不知道的日子）。 */
+  /** 某個時間點的「目前的交易日」：最近一個已經換到的交易日（或不知道的日子）。 */
   tradingDayAt(venue: Venue, ts: Micros): TradingDay;
   /** 某個時間點市場的階段；休市日一整天都是 closed。 */
   phaseAt(venue: Venue, ts: Micros): MarketPhase;
+  /** 這個市場照這份行事曆算的時段與交易日（K 棒、快照的時段用）；標記之後跟著變。 */
+  days(venue: Venue): MarketDays;
 }
 
 export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): TradingCalendar {
@@ -40,8 +40,13 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
     if (!table || !table.years.includes(Number(day.slice(0, 4)))) return undefined;
     return !table.days.includes(day);
   };
-  /** 交易日或不知道的日子，都照交易日處理。 */
-  const maybeOpen = (venue: Venue, day: TradingDay) => isTradingDay(venue, day) !== false;
+  const markets = new Map<Venue, MarketDays>();
+  const days = (venue: Venue): MarketDays => {
+    let market = markets.get(venue);
+    // 交易日或不知道的日子，都照交易日處理。
+    if (!market) { market = createMarketDays(venue, (day) => isTradingDay(venue, day) !== false); markets.set(venue, market); }
+    return market;
+  };
 
   return {
     coversYear: (venue, year) => tables[venue]?.years.includes(year) ?? false,
@@ -50,47 +55,51 @@ export function createCalendar(tables: Partial<Record<Venue, HolidayTable>>): Tr
       let set = marked.get(venue);
       if (!set) { set = new Set(); marked.set(venue, set); }
       set.add(day);
+      markets.get(venue)?.refresh();
     },
     unmarkClosed(venue, day) {
       marked.get(venue)?.delete(day);
+      markets.get(venue)?.refresh();
     },
-    tradingDayAt(venue, ts) {
-      let day = localParts(ts, venue).day;
-      if (ts < localToMicros(venue, day, ROLLOVER_HOUR)) day = addDays(day, -1);
-      for (let guard = 0; guard < 400 && !maybeOpen(venue, day); guard++) day = addDays(day, -1);
-      return day;
-    },
-    phaseAt(venue, ts) {
-      const { day, microsOfDay } = localParts(ts, venue);
-      if (!maybeOpen(venue, day)) return 'closed';
-      const minute = Math.floor(microsOfDay / 60_000_000);
-      // 台股：08:00 起開盤前、08:30 起開盤前試撮、09:00 起盤中、13:25 起收盤前試撮、13:30 收盤（和模擬行情一樣）。
-      if (minute < 8 * 60) return 'closed';
-      if (minute < 8 * 60 + 30) return 'preopen';
-      if (minute < 9 * 60) return 'openingAuction';
-      if (minute < 13 * 60 + 25) return 'continuous';
-      if (minute < 13 * 60 + 30) return 'closingAuction';
-      return 'closed';
-    },
+    tradingDayAt: (venue, ts) => days(venue).current(ts),
+    phaseAt: (venue, ts) => days(venue).phase(ts),
+    days,
   };
 }
 
 /**
- * 休市日的表。SIM 是模擬行情（星期一到五都開，休市日由設定給，和模擬行情的設定用同一份）；
- * TWSE、TPEX 照證交所公告的表（packages/model/src/holidays-tw.ts，上市、上櫃同一份）。
+ * 這個交易日的盤：還沒開盤（含夜盤收了、日盤還沒開）、盤中（開盤到收盤，不含盤後定價）、收盤後；
+ * 不是交易日、或日期已經過了是 undefined（到價提醒 4c）。
+ */
+export function stageOf(market: MarketDays, tradingDay: TradingDay, now: Micros): 'pre' | 'open' | 'post' | undefined {
+  if (!market.isOpen(tradingDay)) return undefined;
+  const sessions = market.sessions(tradingDay);
+  if (sessions.some((s) => now >= s.start && now < s.end)) return 'open';
+  if (now < sessions.at(-1)!.start) return 'pre';
+  return localParts(now, market.venue).day <= sessions.at(-1)!.endsOn ? 'post' : undefined;
+}
+
+/** 這個交易日最近開盤的那一段是什麼時候開的；都還沒開是第一段。 */
+export function openedAt(market: MarketDays, tradingDay: TradingDay, now: Micros): Micros {
+  const sessions = market.sessions(tradingDay);
+  return (sessions.filter((s) => s.start <= now).at(-1) ?? sessions[0]!).start;
+}
+
+/**
+ * 每個市場的休市日表，從市場規則來。沒有表的市場（模擬行情 SIM）星期一到五都開，休市日由設定給，和模擬行情的設定用同一份。
  * 表上沒有的年份是「不知道」，照交易日處理。
  */
 export function holidayTables(options: { simHolidays?: readonly TradingDay[] } = {}): Partial<Record<Venue, HolidayTable>> {
   const allYears = Array.from({ length: 101 }, (_, i) => 2000 + i);
-  const tw: HolidayTable = {
-    years: Object.keys(TW_HOLIDAYS).map(Number),
-    days: Object.values(TW_HOLIDAYS).flatMap((list) => list.map((h) => h.day)),
-  };
-  return {
-    SIM: { years: allYears, days: options.simHolidays ?? [] },
-    TWSE: tw,
-    TPEX: tw,
-  };
+  const tables: Partial<Record<Venue, HolidayTable>> = {};
+  for (const { rules } of installedMarkets()) {
+    const { holidays } = rules;
+    const table: HolidayTable = holidays
+      ? { years: holidays.years, days: holidays.closed.map((c) => c.day) }
+      : { years: allYears, days: options.simHolidays ?? [] };
+    for (const venue of rules.venues) tables[venue] = table;
+  }
+  return tables;
 }
 
 /** 12 月起要有明年的表（證交所約 11 月公告隔年的）。 */
