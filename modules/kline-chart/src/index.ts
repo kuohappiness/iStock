@@ -1422,7 +1422,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       },
       crosshairAt(time) {
         // 收掉也記成別張放的：收掉時圖表回報的事件不會再傳回去（不然兩張互傳）
-        if (time === undefined) { syncedCrosshair = true; chart.clearCrosshairPosition(); setPointed(undefined, undefined); return; }
+        if (time === undefined) { syncedCrosshair = true; chart.clearCrosshairPosition(); today?.crosshairAt(undefined); setPointed(undefined, undefined); return; }
         const idx = timeIndex.get(time);
         // 價格放在那一根的收盤；空的一格放前一根的（十字線的橫線要在圖上）
         let b = idx === undefined ? undefined : bars[idx];
@@ -1431,6 +1431,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         if (!b) return;
         syncedCrosshair = true;
         chart.setCrosshairPosition(b.close / 10 ** decimals, time as UTCTimestamp, candles);
+        today?.crosshairAt(b.close / 10 ** decimals);
         setPointed(idx, idx === undefined ? time : undefined);
       },
       axisWidth: () => chart.priceScale('right').width(),

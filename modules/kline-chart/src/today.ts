@@ -70,6 +70,8 @@ export interface Today {
   /** 圖換股了：告訴接上來的面板換哪一檔。 */
   instrumentChanged(id: InstrumentId): void;
   setLines(lines: readonly DockLine[]): void;
+  /** 別張 K 線同步過來的十字線（這時圖表不回報移動）：橫線接在這個價位；undefined 是收掉。 */
+  crosshairAt(price: number | undefined): void;
   /** K 線那一條的價格寫法：接著時順便記下有刻度的價位（橫格線用）；字和平常一樣。 */
   priceFormat(decimals: number): PriceFormat;
   dispose(): void;
@@ -115,9 +117,9 @@ export function createToday(deps: TodayDeps): Today {
       e.style.borderTop = `1px ${line!.dash} ${line!.color}`;
     });
   };
+  const axisWidth = () => chart.priceScale('right').width();
   const compute = (): { key: string; view: TodayView | undefined } => {
     const shown = open ? deps.shown() : undefined;
-  const axisWidth = () => chart.priceScale('right').width();
     if (!shown) return { key: '', view: undefined };
     const price = chart.paneSize(0);
     const volume = chart.paneSize(1);
@@ -164,13 +166,14 @@ export function createToday(deps: TodayDeps): Today {
   const fitProvider = () => (base: () => AutoscaleInfo | null) => includeRange(base(), range && range.instrument === deps.shown()?.instrument ? range : undefined);
   const refit = () => { if (open) candles.applyOptions({ autoscaleInfoProvider: fitProvider() }); };
 
-  const onCrosshair = (param: MouseEventParams<Time>) => {
-    const y = param.point?.y;
+  const placeCross = (y: number | undefined) => {
     cross.hidden = !open || !view || y === undefined;
     if (cross.hidden) return;
-    const top = (param.paneIndex ?? 0) > 0 ? view!.volume.top : 0;
-    cross.style.top = `${Math.round(top + y!)}px`;
+    cross.style.top = `${Math.round(y!)}px`;
     cross.style.borderTopColor = chart.options().crosshair.horzLine.color;
+  };
+  const onCrosshair = (param: MouseEventParams<Time>) => {
+    placeCross(param.point && ((param.paneIndex ?? 0) > 0 && view ? view.volume.top : 0) + param.point.y);
   };
   const measure = () => {
     const next = open ? dockWidth(body.clientWidth) : 0;
@@ -238,6 +241,7 @@ export function createToday(deps: TodayDeps): Today {
       const formatter = (price: number) => price.toFixed(decimals);
       return { type: 'custom', minMove, formatter, tickmarksFormatter: (prices) => { ticks = prices; return prices.map(formatter); } };
     },
+    crosshairAt(price) { placeCross(price === undefined ? undefined : view?.yOf(price)); },
     setLines(next) { lines = next; if (open) placeLines(); },
     dispose() {
       resize?.disconnect();

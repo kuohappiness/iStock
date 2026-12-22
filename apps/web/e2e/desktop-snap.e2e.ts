@@ -425,3 +425,23 @@ test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到�
 });
 
 test('畫面上沒有錯誤', () => { assert.deepEqual(errors, []); });
+  // 游標在第二張：第一張同步的十字線也接著畫過今天那一塊
+  const other = (await kline(1).locator('.kl-chart').boundingBox())!;
+  const line = page.locator('.kl-docked .kl-today-cross');
+  const outside = () => page.mouse.move(other.x + other.width / 3, 5);
+  // 先進出一次：剛才拖標籤時圖上留著的十字線收掉，後面看到的才是這次畫的
+  await page.mouse.move(other.x + other.width * 0.2, other.y + 150);
+  await outside();
+  await line.waitFor({ state: 'hidden' });
+  const pane = await boxOf('.kl-docked .kl-chart tr td:nth-child(2)');
+  const lineY: number[] = [];
+  for (const part of [0.2, 0.3, 0.4, 0.5]) {
+    await page.mouse.move(other.x + other.width * part, other.y + 150);
+    await line.waitFor();
+    await afterLayout(page);
+    lineY.push((await line.boundingBox())!.y);
+  }
+  assert.ok(lineY.every((y) => y > pane.y && y < pane.y + pane.height), `在 K 線那一格的高度裡（${lineY}）`);
+  assert.ok(new Set(lineY).size > 1, `橫線在那一根的收盤，換一根就跟著動（${lineY}）`);
+  await outside();
+  await line.waitFor({ state: 'hidden' });
