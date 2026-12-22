@@ -209,9 +209,28 @@ export const parseLog = (out) => out.split('\0').filter(Boolean).map((record) =>
 });
 
 /**
+ * 這個 PR 自己的提交。疊在另一個 PR 上開的分支（那個 PR 還開著，或 squash 合併了、原本的提交不在 main 上）也含那個 PR 的提交，
+ * 它的 Step: 不是這個 PR 的進度：最近一筆帶 Step: 的提交如果更早的 PR（編號比較小）就有，那一筆與它之前的都不算，再看下一筆。
+ */
+function ownCommits(pr, { slug, gitRaw, run }) {
+  const skip = [];
+  for (;;) {
+    const commits = parseLog(gitRaw(['log', '-z', '--date-order', `--max-count=${MAX_COMMITS}`, '--format=%H%n%P%n%cI%n%B', pr.head, '--not', 'refs/remotes/origin/main', ...skip]));
+    const { index } = latestProgress(commits);
+    if (index < 0) return { commits };
+    const out = run(['api', '-X', 'GET', `repos/${slug}/commits/${commits[index].sha}/pulls`, '-f', 'per_page=100']);
+    let found;
+    try { found = out.status === 0 ? JSON.parse(out.stdout) : undefined; } catch { /* 不是 JSON：當作查不到 */ }
+    if (!Array.isArray(found)) return { commits, unsure: true };
+    if (!found.some((other) => other.number < pr.number)) return { commits };
+    skip.push(commits[index].sha);
+  }
+}
+
+/**
  * 開著的 PR 與決定編號：開場摘要（這支）、接力卡（tools/relay.mjs）與專案總覽網頁（tools/project-dashboard/build.mjs --live）共用的收集函式。
  * 回傳 { error }（查不到 PR，說原因），或 { slug, owner, prs, complete, decision }：
- * prs 每個多帶 head（最新的提交）、commits（擁有者開的才有：main 沒有的提交，由新到舊）、files、added（新增的決定編號）、hits（和 paths 重疊的檔）、contained（目前的分支已含它），
+ * prs 每個多帶 head（最新的提交）、commits（擁有者開的才有：main 沒有、也不是更早的 PR 留下的提交，由新到舊）、unsure（最近一筆 Step: 是不是這個 PR 的查不到）、files、added（新增的決定編號）、hits（和 paths 重疊的檔）、contained（目前的分支已含它），
  * 查不完的帶 problem（一句原因）；decision 是 decisionLine 的結果。run：叫 gh 的函式（測試換成假的）。
  */
 export function collectPulls({ root, paths = [], run = gh }) {
@@ -219,7 +238,8 @@ export function collectPulls({ root, paths = [], run = gh }) {
   let url = '';
   try { url = git(['config', '--get', 'remote.origin.url']); } catch { /* 沒有 origin */ }
   const slug = repoSlug(url);
-  if (!slug) return { error: `origin 不是 GitHub 的網址（${oneLine(url) || '沒有 origin'}），查不到 PR` };
+  // 網址不印：可能是私人的伺服器或本機路徑。
+  if (!slug) return { error: `origin 不是 GitHub 的網址${url ? '' : '（沒有 origin）'}，查不到 PR` };
   const owner = slug.split('/')[0];
   // 一頁 100 個：開著的 PR 很少超過；超過時下面會說列表不完整。參數用 -f 分開給，網址裡不放 & 與空白，Windows 的 shell 才不會拆開。
   const out = run(['api', '-X', 'GET', `repos/${slug}/pulls`, '-f', 'state=open', '-f', 'per_page=100']);
@@ -260,7 +280,7 @@ export function collectPulls({ root, paths = [], run = gh }) {
       continue;
     }
     pr.head = head;
-    if (pr.mine) pr.commits = parseLog(gitRaw(['log', '-z', '--date-order', `--max-count=${MAX_COMMITS}`, '--format=%H%n%P%n%cI%n%B', head, '--not', 'refs/remotes/origin/main']));
+    if (pr.mine) Object.assign(pr, ownCommits(pr, { slug, gitRaw, run }));
     // -z：檔名不加引號、不跳脫，中文檔名才比得到。
     pr.files = gitRaw(['diff', '--name-only', '-z', '--no-renames', base, head]).split('\0').filter(Boolean);
     const addedFiles = gitRaw(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', base, head, '--', DECISIONS]).split('\0').filter(Boolean);

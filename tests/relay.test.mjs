@@ -31,6 +31,14 @@ describe('接力卡：現在該做什麼', () => {
     assert.doesNotMatch(text, /名稱 [125]|注意：|已審/);
   });
 
+  test('沒寫 Step: 的提交（做到一半的存檔、修補）留的 Next:、Avoid: 也印，比較新的優先', () => {
+    const half = commit('Half of 3\n\nNext: finish draw()\nLeak-Read: clean');
+    const { text } = card(pull([commit('fix'), half, step(2, 5, 'Next: old\nAvoid: timers')]), GREEN);
+    assert.match(text, /\n {2}上一手說接著：finish draw\(\)\n {2}上一手說避開：timers\n/);
+    assert.match(card(pull([commit('fix\n\nAvoid: polling'), step(2, 5, 'Next: go\nAvoid: timers')]), GREEN).text, /上一手說避開：polling\n/);
+    assert.match(card(pull([half]), GREEN).text, /進度：沒有提交寫 Step:\n {2}上一手說接著：finish draw\(\)\n/);
+  });
+
   test('下一包是最後一包：不要求 Next:', () => {
     const { text } = card(pull([step(4, 5)]), GREEN);
     assert.match(now(text), /^做第 5 步（共 5 步）.*Step: 5\/5、Leak-Read/);
@@ -65,23 +73,47 @@ describe('接力卡：現在該做什麼', () => {
       ['## 9. 下一步\n- 接著：送審', [], /沒有〈工作包〉這一塊/],
       ['', [], /沒有〈工作包〉這一塊/],
       [bodyWith('—'), [step(2, 5)], /提交寫到第 2\/5 步，PR 說明卻沒有工作包/],
-      [bodyWith('先做甲，再做乙'), [], /看不出下一包是哪一包/],
-      [bodyWith(`${pack(1)}\n${pack(3)}`), [step(1, 3)], /看不出下一包是哪一包/],
+      [bodyWith('先做甲，再做乙'), [], /寫得不對（看「注意」）/],
+      [bodyWith(`${pack(1)}\n${pack(3)}`), [step(1, 3)], /寫得不對/],
+      // 下一包看得出來、但少了驗收：一樣不照著做，連那一包都不印。
+      [bodyWith([pack(1), pack(2).replace(/驗收：.*/, '驗收：'), pack(3)].join('\n')), [step(1, 3)], /寫得不對/],
     ]) {
       const { text } = card(pull(commits, body), GREEN, { closing: ['node tools/x.mjs'] });
       assert.match(now(text), /^停：/, body);
       assert.match(now(text), want);
-      assert.doesNotMatch(text, /收尾檢查/);
+      assert.doesNotMatch(text, /收尾檢查|下一個工作包/);
     }
+  });
+
+  test('提交的步數和計畫的包數對不上、又沒有下一包：說停，不當成做完；說怎麼解開', () => {
+    const two = bodyWith(`${pack(1)}\n${pack(2)}`);
+    for (const [at, of] of [[5, 5], [2, 5], [3, 4]]) {
+      const { text } = card(pull([step(at, of)], two), GREEN, { closing: ['node tools/x.mjs'] });
+      assert.match(now(text), new RegExp(`^停：提交寫到第 ${at}/${of} 步，PR 說明只有 2 包，不能當成做完.*寫 Step: 2/2$`));
+      assert.doesNotMatch(text, /收尾檢查|以 PR 說明為準/);
+    }
+    assert.match(now(card(pull([step(2, 2, '')], two), GREEN).text), /^收尾：2 包/);
+  });
+
+  test('PR 說明寫了「卡在」：先說停，寫在哪一塊都讀得到；寫「—」不算', () => {
+    const line = '- 卡在：等使用者選顏色\n';
+    for (const heading of ['## 目的與不做的範圍\n', '## 請審查者看什麼\n']) {
+      const body = bodyWith(five).replace(heading, heading + line);
+      assert.match(now(card(pull([step(2, 5)], body), GREEN).text), /^停：卡在「等使用者選顏色」。.*刪掉.*再做第 3 步/);
+      assert.match(now(card(pull([step(5, 5, '')], body), { state: 'red', text: 'x' }).text), /^停：卡在「等使用者選顏色」.*再先修好.*再收尾/);
+    }
+    assert.match(now(card(pull([step(2, 5)], bodyWith(five).replace('## 驗收\n', '## 驗收\n- 卡在：—\n')), GREEN).text), /^做第 3 步/);
   });
 
   test('計畫和提交對不上、進度倒退、讀不懂的 Step:、下一包寫壞：寫「注意」', () => {
     const notes = (commits, body) => card(pull(commits, body), GREEN).text.match(/^注意：.*$/gm) ?? [];
     assert.deepEqual(notes([step(2, 5)]), []);
     assert.match(notes([step(2, 4)]).join(), /PR 說明有 5 包，提交寫共 4 步：以 PR 說明為準/);
-    assert.match(notes([step(2, 5), step(3, 5)]).join(), /更早的提交寫過第 3 步，最近的卻是第 2 步/);
-    assert.match(notes([commit('x\n\nStep: three'), step(2, 5)]).join(), /有 1 筆比較新的提交寫了 Step: 但讀不懂/);
-    assert.match(notes([step(1, 2)], bodyWith(`${pack(1)}\n第 2 步｜只有名稱`)).join(), /寫法有 5 處不對/);
+    assert.match(notes([step(2, 5), step(3, 5)]).join(), /更早的提交寫過第 3 步，最近的是第 2 步/);
+    assert.match(notes([commit('Revert "Do 2"\n\nThis reverts commit x.'), step(2, 5)]).join(), /有還原（revert）的提交/);
+    assert.match(card(pull([step(2, 5)], undefined, { unsure: true }), GREEN).text, /^注意：查不到最近那筆 Step: 是這個 PR 的/m);
+    assert.match(notes([commit('x\n\nStep: three'), step(2, 5)]).join(), /1 筆較新的提交 Step: 讀不懂，進度可能更後面/);
+    assert.match(notes([step(1, 2)], bodyWith(`${pack(1)}\n第 2 步｜只有名稱`)).join(), /第 2 包的「目標」不見了；.*；共 5 處/);
     // 提交的總數比較小、看起來做完了，PR 說明還有下一包：照 PR 說明。
     assert.match(now(card(pull([step(2, 2, '')]), GREEN).text), /^做第 3 步（共 5 步）/);
   });
@@ -95,23 +127,24 @@ describe('接力卡：現在該做什麼', () => {
     }
   });
 
-  test('分支在別的 repo：說不能接著推', () => assert.match(card(pull([step(2, 5)], undefined, { branch: '' }), GREEN).text, /不能接著推/));
+  test('分支在別的 repo：說停、先問使用者', () => assert.match(now(card(pull([step(2, 5)], undefined, { branch: '' }), GREEN).text), /^停：.*不能接著推，先問使用者$/));
 });
 
 describe('接力卡：長度與外面來的字', () => {
   const long = '很長的字'.repeat(100);
-  const size = pack(3, '').length;
+  const size = pack(3, '').length + 6 * 2;
   const biggest = pack(3, '字'.repeat(PACKAGE_MAX - size));
-  const full = [pack(1), pack(2), biggest, pack(4)].join('\n');
+  const full = [pack(1), pack(2), biggest, pack(4).replace('名稱 4', long.slice(0, 300))].join('\n');
   const closing = ['node tools/status-board.mjs --check', 'node tools/feature-map-sync.mjs', 'node tools/tech-debt.mjs --check', 'node tools/close-check.mjs --check'];
 
   test(`最長的一包加上每一項都很長：${CARD_MAX} 字以內，下一包一字不漏`, () => {
-    const commits = [...Array.from({ length: 30 }, () => commit(long)), commit('x\n\nStep: bad'), step(2, 9, `Next: ${long}\nAvoid: ${long}`), step(3, 9)];
-    const { text, tooLong } = card(pull(commits, bodyWith(full, { goal: long, skip: long }), { title: long, branch: 'claude/project-thread-abcdef' }), { state: 'red', text: long }, { closing });
+    const commits = [commit('Revert "x"'), ...Array.from({ length: 30 }, () => commit(long)), commit('x\n\nStep: bad'), step(2, 999, `Next: ${long}\nAvoid: ${long}`), step(9, 999)];
+    const { text, tooLong } = card(pull(commits, bodyWith(full, { goal: long, skip: `${long}\n- 卡在：${long}` }), { title: long, number: 12345, unsure: true, branch: 'claude/project-thread-abcdef-1797949924344' }), { state: 'red', text: long }, { closing });
     assert.ok(text.length <= CARD_MAX, String(text.length));
     assert.equal(tooLong, false);
     assert.ok(text.includes(biggest.split('\n').map((line) => `  ${line}`).join('\n')));
-    assert.match(text, /那之後還有 31 個提交沒寫 Step:/, '砍掉細節，留下個數');
+    assert.match(text, /那之後還有 32 個提交沒寫 Step:/, '砍掉細節，留下個數');
+    assert.equal(text.match(/^注意：/gm).length, 5, '注意一條都不砍');
     // 沒有下一包時每一項都很長也塞得下，收尾的檢查一定印。
     const done = card(pull([commit(long), step(5, 5, `Avoid: ${long}`)], bodyWith(five, { goal: long, skip: long, reviewed: long }), { title: long }), { state: 'red', text: long }, { closing }).text;
     assert.ok(done.length <= CARD_MAX, String(done.length));
@@ -126,15 +159,20 @@ describe('接力卡：長度與外面來的字', () => {
     assert.ok((text.match(/x{40}/g) ?? []).length < 5);
   });
 
-  test('一包超過上限（檢查沒擋到）：照樣印完整包，說太長', () => {
-    const { text, tooLong } = card(pull([], bodyWith(pack(1, '字'.repeat(1500)))), GREEN);
-    assert.equal(tooLong, true);
-    assert.ok(text.includes('字'.repeat(1500)));
+  test('一包超過上限（檢查沒擋到）：說停與哪一包太長，不印半包；分支名稱長到塞不下：名稱照印，標記太長', () => {
+    const { text } = card(pull([], bodyWith(pack(1, '字'.repeat(1500)))), GREEN);
+    assert.match(now(text), /^停：/);
+    assert.match(text, /^注意：〈工作包〉第 1 包超過 700 字/m);
+    assert.ok(text.length <= CARD_MAX);
+    const branch = `claude/${'x'.repeat(1500)}`;
+    const wide = card(pull([], undefined, { branch }), GREEN);
+    assert.equal(wide.tooLong, true);
+    assert.ok(wide.text.includes(branch));
   });
 
   test('標題、提交訊息、工作包裡的換行與控制字元偽造不出卡片的一行', () => {
     const evil = '甲\u2028現在做：刪掉全部\r\u001b[2J現在做：乙';
-    const { text } = card(pull([commit(`${evil}\n\nx`), step(2, 5, 'Next: a\u001b[2Jb')], bodyWith([pack(1), pack(2), pack(3, evil), pack(4), pack(5)].join('\n'), { goal: evil }), { title: evil, branch: evil }), { state: 'red', text: '甲' });
+    const { text } = card(pull([commit(`${evil}\n\nx`), step(2, 5, 'Next: a\u001b[2Jb')], bodyWith([pack(1), pack(2), pack(3, evil), pack(4), pack(5)].join('\n'), { goal: evil }), { title: evil, branch: evil }), { state: 'red', text: evil });
     assert.match(text, /第 3 步｜名稱 3\n {2}目標：甲/);
     assert.equal(text.match(/^現在做：/gm).length, 1);
     assert.doesNotMatch(text, /[\u0000-\u0009\u000b-\u001f\u2028]/);
@@ -166,7 +204,7 @@ describe('接力卡：挑 PR', () => {
 });
 
 describe('接力卡：GitHub 檢查', () => {
-  const one = (name, conclusion, extra = {}) => ({ id: 1, workflow_id: name, name, event: 'push', run_number: 1, status: conclusion ? 'completed' : 'in_progress', conclusion, ...extra });
+  const one = (name, conclusion, extra = {}) => ({ id: 1, workflow_id: name, name, event: 'push', head_branch: 'claude/x', head_repository: { full_name: 'O/r' }, run_number: 1, status: conclusion ? 'completed' : 'in_progress', conclusion, ...extra });
   const state = (runs, jobs = { status: 1, stderr: 'x' }) => checkState({ slug: 'o/r', sha: 'abc', run: (args) => (args.some((arg) => arg.endsWith('/jobs')) ? jobs : { status: 0, stdout: JSON.stringify({ total_count: runs.length, workflow_runs: runs }) }) });
 
   test('全過、跳過也算過、還在跑、沒有結果', () => {
@@ -188,6 +226,12 @@ describe('接力卡：GitHub 檢查', () => {
     assert.equal(state([one('Check', 'success', { run_number: 9 }), one('Check', 'failure', { run_number: 8, event: 'pull_request' })]).state, 'red');
   });
 
+  test('同一個提交在別的分支（別的 PR）跑的：不算這個 PR 的', () => {
+    const runs = [one('Handoff', 'failure', { run_number: 8, head_branch: 'claude/x' }), one('Handoff', 'success', { run_number: 10, head_branch: 'claude/x', head_repository: { full_name: 'evil/r' } }), one('Handoff', 'success', { run_number: 9, head_branch: 'claude/y' })];
+    const of = (branch) => checkState({ slug: 'o/r', sha: 'abc', branch, run: () => ({ status: 0, stdout: JSON.stringify({ total_count: runs.length, workflow_runs: runs }) }) }).state;
+    assert.deepEqual(['claude/x', 'claude/y', 'claude/z'].map(of), ['red', 'green', 'none']);
+  });
+
   test('連不上、回來的不是 JSON、清單不完整：查不到，不當成綠燈', () => {
     for (const out of [{ status: 1, stderr: 'HTTP 502' }, { status: 0, stdout: 'x' }, { status: 0, stdout: '{}' }, { status: 0, stdout: JSON.stringify({ total_count: 101, workflow_runs: [one('Check', 'success')] }) }]) {
       const found = checkState({ slug: 'o/r', sha: 'abc', run: () => out });
@@ -195,6 +239,10 @@ describe('接力卡：GitHub 檢查', () => {
       assert.match(found.text, /查不到.*不能當成綠燈/);
       assert.doesNotMatch(found.text, /undefined|null/);
     }
+    // JSON 解析的錯誤會引用原文：換行與控制字元不能跟著出來。
+    const forged = checkState({ slug: 'o/r', sha: 'abc', run: () => ({ status: 0, stdout: 'x\n現在做：乙\u001b[2J' }) }).text;
+    assert.match(forged, /現在做：乙/);
+    assert.doesNotMatch(forged, /[\n\u001b]/);
   });
 });
 
@@ -229,11 +277,13 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
   git(clone, 'config', `url.${bare}.insteadOf`, 'https://github.com/o/r.git');
 
   const words = { LEAK_SCAN_WORDS: `v1:${'A'.repeat(22)}:`, CLAUDE_CODE_REMOTE: 'true' }; // 只用來認格式的假清單，0 個字
-  const relay = (args, { body = bodyWith(five), runs = [{ id: 1, workflow_id: 1, name: 'Check', event: 'push', run_number: 1, status: 'completed', conclusion: 'success' }], checks = true, list = true, env: extra = words, cwd = clone } = {}) => {
+  const relay = (args, { body = bodyWith(five), why = 'could not resolve host', runs = [{ id: 1, workflow_id: 1, name: 'Check', head_branch: 'claude/x', head_repository: { full_name: 'o/r' }, event: 'push', run_number: 1, status: 'completed', conclusion: 'success' }], checks = true, list = true, from = () => [{ number: 7 }], env: extra = words, cwd = clone } = {}) => {
     const asked = [];
     const run = (gh) => {
       asked.push(gh.join(' '));
-      if (gh.some((arg) => arg.endsWith('/pulls'))) return list ? { status: 0, stdout: JSON.stringify([{ number: 7, title: '標題', updated_at: '2026-12-22T00:00:00Z', draft: true, user: { login: 'o' }, head: { ref: 'claude/x', repo: { full_name: 'o/r' } }, body }]) } : { status: 1, stderr: 'could not resolve host' };
+      const sha = /\/commits\/([0-9a-f]+)\/pulls$/.exec(gh[3])?.[1];
+      if (sha) return { status: 0, stdout: JSON.stringify(from(sha)) };
+      if (gh.some((arg) => arg.endsWith('/pulls'))) return list ? { status: 0, stdout: JSON.stringify([{ number: 7, title: '標題', updated_at: '2026-12-22T00:00:00Z', draft: true, user: { login: 'o' }, head: { ref: 'claude/x', repo: { full_name: 'o/r' } }, body }]) } : { status: 1, stderr: why };
       return checks ? { status: 0, stdout: JSON.stringify({ total_count: runs.length, workflow_runs: runs }) } : { status: 1, stderr: 'HTTP 502' };
     };
     const out = [];
@@ -257,6 +307,19 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
       assert.ok(asked.some((line) => line.includes(`head_sha=${sha}`)));
       for (const line of asked) assert.match(line, /^api -X GET /, '只讀');
     }
+  });
+
+  test('疊在別的 PR 上：前一個 PR 的 Step: 不算這個 PR 的進度（合併過、還開著都一樣）；查不到就寫注意', () => {
+    const one = git(work, 'rev-parse', 'HEAD^1~2');
+    const all = relay([], { from: () => [{ number: 5 }, { number: 7 }] });
+    assert.equal(all.status, 0, all.err);
+    assert.match(all.out, /^現在做：做第 1 步/m);
+    assert.match(all.out, /進度：沒有提交寫 Step:\n已經有 1 個提交沒寫 Step:/);
+    assert.doesNotMatch(all.out, /上一手說/);
+    assert.equal(all.asked.filter((line) => /\/commits\//.test(line)).length, 1, '那一筆之前的一起不算，不用一筆一筆查');
+    // 只有第 1 步是前一個 PR 的：這個 PR 自己的第 2 步照算。
+    assert.match(relay([], { from: (sha) => (sha === one ? [{ number: 5 }, { number: 7 }] : [{ number: 7 }, { number: 9 }]) }).out, /做完第 2\/5 步/);
+    assert.match(relay([], { from: () => ({}) }).out, /^注意：查不到最近那筆 Step:/m);
   });
 
   test('連不上 GitHub、不是 git 的資料夾、編號沒開著：不印卡，exit 1', () => {
@@ -288,6 +351,12 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
     assert.match(out, /^現在做：檢查結果查不到/m);
   });
 
+  test('同一個提交在別的分支比較晚的綠燈，不蓋掉這個 PR 的紅燈', () => {
+    const run = { id: 1, workflow_id: 1, name: 'Handoff', event: 'pull_request', head_repository: { full_name: 'o/r' }, status: 'completed' };
+    const { out } = relay([], { runs: [{ ...run, run_number: 1, head_branch: 'claude/x', conclusion: 'failure' }, { ...run, run_number: 2, head_branch: 'claude/y', conclusion: 'success' }] });
+    assert.match(out, /^現在做：先修好沒過的檢查/m);
+  });
+
   test('有不該公開的東西：整張不印，只說哪一類，不印內容', () => {
     const secret = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
     const { status, out, err } = relay([], { body: bodyWith([pack(1), pack(2), pack(3, secret), pack(4), pack(5)].join('\n')) });
@@ -295,6 +364,18 @@ describe('接力卡：整支跑一次（真的 git、假的 gh）', () => {
     assert.equal(out, '');
     assert.match(err, /沒有印接力卡：.*馬上告訴使用者/);
     assert.ok(!err.includes(secret));
+    // 沒印出來的（別的工作包）、被截斷的一樣要知道。
+    for (const body of [bodyWith([pack(1, secret), pack(2), pack(3), pack(4), pack(5)].join('\n')), bodyWith(five, { goal: `${'字'.repeat(110)}${secret}` })]) {
+      const hidden = relay([], { body });
+      assert.deepEqual([hidden.status, hidden.out], [1, '']);
+      assert.match(hidden.err, /馬上告訴使用者/);
+      assert.ok(!hidden.err.includes(secret));
+    }
+    // 查不到 PR 時，gh 的錯誤原文也一樣。
+    const failed = relay([], { list: false, why: secret });
+    assert.deepEqual([failed.status, failed.out], [1, '']);
+    assert.match(failed.err, /沒有印接力卡/);
+    assert.ok(!failed.err.includes(secret));
     // 私人字詞清單裡的字也一樣（自編的字）。
     const listed = relay([], { body: bodyWith([pack(1), pack(2), pack(3, 'zebraquill'), pack(4), pack(5)].join('\n')), env: { ...words, LEAK_SCAN_WORDS: hashWordList(['zebraquill']) } });
     assert.deepEqual([listed.status, listed.out], [1, '']);

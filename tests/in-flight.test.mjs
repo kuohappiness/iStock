@@ -247,6 +247,9 @@ describe('in-flight：collectPulls 用真的 git 算檔案與決定編號（開�
 
   test('gh 失敗、origin 不是 GitHub：回傳原因，不丟錯', () => {
     assert.match(collectPulls({ root: clone, run: () => ({ status: 1, stderr: 'HTTP 401' }) }).error, /查不到開著的 PR.*HTTP 401/);
-    assert.match(collectPulls({ root: work, run: list(5) }).error, /origin 不是 GitHub 的網址/);
+    assert.match(collectPulls({ root: work, run: list(5) }).error, /origin 不是 GitHub 的網址（沒有 origin）/);
+    // 網址可能是私人的伺服器：只說不是 GitHub，不印網址。
+    git(work, 'remote', 'add', 'origin', 'https://nas.example.invalid/x.git');
+    try { assert.equal(collectPulls({ root: work, run: list(5) }).error, 'origin 不是 GitHub 的網址，查不到 PR'); } finally { git(work, 'remote', 'remove', 'origin'); }
   });
 });

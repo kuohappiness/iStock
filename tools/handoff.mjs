@@ -33,12 +33,12 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /**
  * 說明 → Map(標題 → { text, items: [{ label, value }] })。二級標題開始新的一塊（前面的編號拿掉），三級以下是塊裡的小標。
- * HTML 註解拿掉（程式碼區塊裡的留著，那裡看得到）；程式碼區塊裡的 # 不是標題。
- * `- 標籤：值` 是有名字的欄（縮排在底下的接進它的值），其他項目與一般的行 label 是 null；`- [ ] 文字` 的勾選框不算內容。
+ * HTML 註解拿掉（程式碼區塊與反引號裡的留著，那裡看得到）；程式碼區塊裡的 # 不是標題。
+ * `- 標籤：值` 是有名字的欄（縮排比它深的接進它的值），其他項目與一般的行 label 是 null；`- [ ] 文字` 的勾選框不算內容。
  */
 export function parse(body) {
-  const text = String(body ?? '').replace(/\r\n?/g, '\n')
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?? {0,3}\1[^\n]*$|<!--[\s\S]*?(?:-->|$(?![\s\S]))/gm, (found) => (found.startsWith('<!--') ? '' : found));
+  const text = String(body ?? '').replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, ' ')
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?? {0,3}\1[^\n]*$|`[^`\n]+`|<!--[\s\S]*?(?:-->|$(?![\s\S]))/gm, (found) => (found.startsWith('<!--') ? '' : found));
   const sections = new Map();
   let current = null;
   let fence = '';
@@ -64,10 +64,14 @@ export function parse(body) {
     const content = (bullet ? bullet[1] : line).replace(/\*\*|__/g, '').trim();
     const field = /^([^：:\s][^：:]{0,19})[：:]\s*(.*)$/.exec(content);
     const last = current.items.at(-1);
-    // 縮排在有名字的欄底下的（子項目、續行）：接進那一欄的值；子項目自己冒號後面空著的不算內容。
-    if (last?.label && /^\s/.test(raw)) {
+    const indent = /^\s*/.exec(raw)[0].replaceAll('\t', '    ').length;
+    // 縮排比有名字的欄深的（子項目、續行）：接進那一欄的值；子項目自己冒號後面空著的不算內容。
+    if (last?.label && indent > current.indent) {
       if (!field || field[2].trim()) last.value = [last.value, content].filter(Boolean).join('；');
-    } else if (field && !/^https?$/i.test(field[1])) current.items.push({ label: labelKey(field[1]), value: field[2].trim() });
+    } else if (field && !/^https?$/i.test(field[1])) {
+      current.items.push({ label: labelKey(field[1]), value: field[2].trim() });
+      current.indent = indent;
+    }
     // 冒號後面空著，值寫在下一行、沒有縮排也不是項目：一樣算那一欄的值。
     else if (last?.label && !last.value && !bullet) last.value = content;
     else current.items.push({ label: null, value: content });
@@ -76,8 +80,16 @@ export function parse(body) {
   return sections;
 }
 
-/** 工作包的第一行：「第 2 步｜名稱」。 */
-const PACKAGE_HEAD = /^\s*(?:[-*]\s+)?第\s*(\d{1,3})\s*步\s*[｜|]\s*(.*?)\s*$/;
+/** 這一行有沒有寫東西：清單與勾選框的記號、「—」、冒號後面空著或寫「—」的都不算。 */
+const written = (line) => {
+  const content = line.replace(/^\s*(?:(?:[-*+]|\d+\.)(?:\s+|$))?(?:\[[ xX]\]\s*)?/, '');
+  return !isNone(content) && !isNone(/^[^：:]{1,20}[：:](.*)$/.exec(content)?.[1] ?? content);
+};
+
+/** 工作包的第一行：「第 2 步｜名稱」；前面的清單、標題記號與粗體不管。 */
+const PACKAGE_HEAD = /^[\s#>*+_-]*(?:\d+\.\s+)?(?:\[[ xX]\]\s*)?[*_]*第\s*(\d{1,3})\s*步\s*[｜|]\s*(.*?)[\s*_#]*$/;
+/** 看起來是包頭、寫法卻不對的（「第三步｜」「第 3 步：」）：不擋的話會被當成前一包的內容，少算一包。 */
+const ODD_HEAD = /^[\s#>*+_-]*第\s*(?:\d+|[一二三四五六七八九十]+)\s*[步包]\s*[*_]*[｜|：:]/;
 
 /**
  * 〈工作包〉→ { packages: [{ number, title, text }], problems }。text 是整包的原文（程式碼區塊的記號與空行拿掉）。
@@ -99,16 +111,23 @@ export function parsePackages(sections) {
   packages.forEach((item, index) => {
     item.text = item.lines.join('\n');
     delete item.lines;
+    if (item.text.split('\n').slice(1).some((line) => ODD_HEAD.test(line))) problems.push(`${name}第 ${index + 1} 包裡有一行像另一包的開頭：寫成「第 ${index + 2} 步｜名稱」`);
     if (item.number !== index + 1) problems.push(`${name}第 ${index + 1} 包的編號不對：從第 1 步起照順序，不跳號、不重複`);
     if (!item.title) problems.push(`${name}第 ${index + 1} 包沒有名稱`);
-    const rows = item.text.split('\n').slice(1).map((line) => /^\s*(?:[-*]\s+)?([^：:\s]{1,8})\s*[：:]\s*(.*)$/.exec(line.replace(/\*\*/g, '')) ?? [line, '', line]);
-    for (const field of PACKAGE_FIELDS) {
-      const at = rows.findIndex((row) => row[1] === field);
-      // 值可以寫在下一行，但下一行不能是另一個欄位。
-      const value = at < 0 ? '' : rows[at][2] || (rows[at + 1] && !PACKAGE_FIELDS.includes(rows[at + 1][1]) ? rows[at + 1][0] : '');
-      if (isNone(value.trim())) problems.push(`${name}第 ${index + 1} 包的「${field}」${at < 0 ? '不見了' : '是空的'}`);
+    // 欄位 → 它的值：同一行的，加上到下一個欄位為止的每一行。
+    const values = new Map();
+    let field;
+    for (const line of item.text.split('\n').slice(1).map((one) => one.replace(/\*\*/g, ''))) {
+      const found = /^\s*(?:[-*]\s+)?([^：:]{1,20})[：:]\s*(.*)$/.exec(line);
+      const starts = found && PACKAGE_FIELDS.includes(labelKey(found[1]));
+      if (starts) values.set(field = labelKey(found[1]), []);
+      if (field) values.get(field).push(starts ? found[2] : line);
     }
-    if (item.text.length > PACKAGE_MAX) problems.push(`${name}第 ${index + 1} 包超過 ${PACKAGE_MAX} 字：拆小，或把細節放規格、這裡寫連結`);
+    for (const label of PACKAGE_FIELDS) {
+      if (!values.get(label)?.some(written)) problems.push(`${name}第 ${index + 1} 包的「${label}」${values.has(label) ? '是空的' : '不見了'}`);
+    }
+    // 接力卡印的時候每一行縮排兩格，也佔字數。
+    if (item.text.length + item.text.split('\n').length * 2 > PACKAGE_MAX) problems.push(`${name}第 ${index + 1} 包超過 ${PACKAGE_MAX} 字（每行多算 2 字）：拆小，或把細節放規格、這裡寫連結`);
   });
   return { packages, problems };
 }

@@ -76,6 +76,12 @@ describe('handoff：範本與欄位', () => {
     assert.ok(sections.has('驗收'));
   });
 
+  test('反引號裡提到註解的記號：不當成註解', () => {
+    const body = filled({ 目的: '改 `<!--` 的解析' });
+    assert.deepEqual(errors(body), []);
+    assert.equal(goalLine(parse(body), 50), '改 <!-- 的解析');
+  });
+
   test('註解沒關、程式碼區塊沒關：後面的塊不算，擋下', () => {
     for (const open of ['<!-- 沒關\n## 驗收', '```\n## 驗收']) assert.ok(errors(filled().replace('## 驗收', open)).some((text) => text.startsWith('〈驗收〉不見了')), open);
   });
@@ -91,6 +97,20 @@ describe('handoff：範本與欄位', () => {
     const reviewed = parse(filled().replace('- 已審：寫了已審', '- 已審：\n  - 第 1 輪（`abc`）：3 條\n  - 第 2 輪：沒有'));
     assert.equal(fieldLine(parse(filled().replace('- 已審：寫了已審', '- 已審：第 1 輪\n\n署名')), '請審查者看什麼', '已審', 99), '第 1 輪', '沒縮排的下一行不蓋掉值');
     assert.equal(fieldLine(reviewed, '請審查者看什麼', '已審', 99), '第 1 輪（abc）：3 條；第 2 輪：沒有');
+  });
+
+  test('整份說明的清單一起縮排：同一層的還是各自一欄，更深的才接進上一欄', () => {
+    for (const indent of ['  ', '\t']) {
+      const body = filled({ 已審: '' }).replace(/^- 已審：.*$/m, '- 已審：\n  - 第 1 輪：3 條').replace(/^(?=\s*- )/gm, indent);
+      assert.deepEqual(errors(body), [], JSON.stringify(indent));
+      assert.equal(fieldLine(parse(body), '目的與不做的範圍', '目的', 99), '寫了目的（一句）');
+      assert.equal(fieldLine(parse(body), '請審查者看什麼', '已審', 99), '第 1 輪：3 條');
+    }
+  });
+
+  test('空格和 Tab 混著縮排：Tab 算四格', () => {
+    const body = filled().replace(/^- 要看：.*$/m, '  - 要看：—').replace(/^- 已審：.*$/m, '  - 已審：\n\t- 第 1 輪：3 條');
+    assert.equal(fieldLine(parse(body), '請審查者看什麼', '已審', 99), '第 1 輪：3 條');
   });
 
   test('同一個標題出現兩次：看第一個', () => {
@@ -139,7 +159,23 @@ describe('handoff：工作包', () => {
       assert.deepEqual(read(pack(1, { [field]: '' })).problems, [`〈工作包〉第 1 包的「${field}」是空的`]);
       assert.deepEqual(read(pack(1, { [field]: '—' })).problems, [`〈工作包〉第 1 包的「${field}」是空的`]);
     }
-    assert.deepEqual(read(pack(1, { 要讀: '\n  a.mjs、b.mjs' })).problems, [], '值寫在下一行可以');
+    for (const some of ['\n  a.mjs、b.mjs', '\n- [ ] a.mjs', '\n  - —\n  - a.mjs', '\n先看：\na.mjs']) assert.deepEqual(read(pack(1, { 要讀: some })).problems, [], `值寫在下一行可以：${some}`);
+    for (const none of ['\n  - [ ]', '\n  - —', '\n  - [x] —', '- [ ]', '\n  1.', '\n  -\n  - 先看：', '\n備註：—']) {
+      assert.deepEqual(read(pack(1, { 要讀: none })).problems, ['〈工作包〉第 1 包的「要讀」是空的'], `只有清單記號：${JSON.stringify(none)}`);
+    }
+  });
+
+  test('包頭加粗體、標題、清單記號，欄名加括號：都認得', () => {
+    for (const head of ['**第 2 步｜名稱 2**', '### 第 2 步｜名稱 2', '1. 第 2 步｜名稱 2', '- [ ] **第 2 步｜名稱 2**']) {
+      const { packages, problems } = read(`${pack(1)}\n${pack(2).replace(/^.*/, head)}`);
+      assert.deepEqual([problems, packages.at(-1).title], [[], '名稱 2'], head);
+    }
+    assert.deepEqual(read(pack(1).replace('目標：', '目標（一句）：')).problems, []);
+  });
+
+  test('最後一包的包頭寫錯：擋下，不當成前一包的內容；提到別步的句子不擋', () => {
+    for (const head of ['第三步｜名稱', '第 3 步：名稱', '**第 3 包**：名稱']) assert.match(read(`${pack(1)}\n${pack(2)}\n${pack(3).replace(/^.*/, head)}`).problems.join(), /第 2 包裡有一行像另一包的開頭：寫成「第 3 步｜名稱」/, head);
+    assert.deepEqual(read(pack(1, { 要讀: '\n第 3 步會用到的 a.mjs' })).problems, []);
   });
 
   test('編號跳號、重複、不從 1 開始；沒有名稱；看不出哪一包；前面有別的字', () => {
@@ -150,8 +186,9 @@ describe('handoff：工作包', () => {
     assert.match(read(`先看這裡\n${pack(1)}`).problems.join(), /第一包前面有別的字/);
   });
 
-  test(`一包剛好 ${PACKAGE_MAX} 字可以，多一個字就擋：接力卡要原文印得下`, () => {
-    const size = pack(1, { 目標: '' }).length;
+  test(`一包剛好 ${PACKAGE_MAX} 字可以，多一個字就擋：接力卡要原文印得下，每行縮排的兩格也算`, () => {
+    const size = pack(1, { 目標: '' }).length + 6 * 2;
+    assert.match(read(`${pack(1)}\n${'a\n'.repeat(250)}`).problems.join(), /超過 700 字/, '很多短行');
     assert.deepEqual(read(pack(1, { 目標: '字'.repeat(PACKAGE_MAX - size) })).problems, []);
     assert.match(read(pack(1, { 目標: '字'.repeat(PACKAGE_MAX - size + 1) })).problems.join(), /超過 700 字/);
   });
