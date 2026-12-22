@@ -88,14 +88,16 @@ export interface Geometry {
 /**
  * 算出圖上每樣東西的位置。minutes 要照分鐘排好、不重複；ref 是昨收（參考價）；width 是整張圖的寬。
  * 💡 均價用每分鐘的收盤價乘量加總、除以總量（成交金額不一定有）。
+ * coords 是接在 K 線旁邊時共用的座標（SDK 的 TodayView）：分鐘、價格照它換算，range 就不看了。
  */
-export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number, options: { range?: { hi: number; lo: number }; dims?: Dims } = {}): Geometry | undefined {
+export function geometry(minutes: readonly Minute[], ref: number | undefined, width: number, options: { range?: { hi: number; lo: number }; dims?: Dims; coords?: { x(m: number): number; y(price: number): number } } = {}): Geometry | undefined {
   const first = minutes[0];
   const lastMin = minutes.at(-1);
   if (!first || !lastMin) return undefined;
   const d = options.dims ?? DESK_DIMS;
   const plotW = Math.max(1, width - d.left - d.right);
-  const x = (m: number) => r1(d.left + (Math.min(Math.max(m, 0), SESSION_MINUTES) / SESSION_MINUTES) * plotW);
+  const coords = options.coords;
+  const x = (m: number) => r1(coords ? coords.x(m) : d.left + (Math.min(Math.max(m, 0), SESSION_MINUTES) / SESSION_MINUTES) * plotW);
   let pv = 0, vol = 0;
   const avgs: number[] = [];
   let hi = first, lo = first;
@@ -111,7 +113,7 @@ export function geometry(minutes: readonly Minute[], ref: number | undefined, wi
   let top = range ? Math.max(range.hi, hi.high) : Math.max(hi.high, ref ?? hi.high, ...avgs);
   let bottom = range ? Math.min(range.lo, lo.low) : Math.min(lo.low, ref ?? lo.low, ...avgs);
   if (top === bottom) { top += Math.max(1, top * 0.01); bottom -= Math.max(1, bottom * 0.01); }
-  const y = (p: number) => r1(d.priceTop + ((top - p) / (top - bottom)) * d.priceH);
+  const y = (p: number) => r1(coords ? coords.y(p) : d.priceTop + ((top - p) / (top - bottom)) * d.priceH);
   const pts = minutes.map((k) => `${x(k.m)},${y(k.close)}`);
   const refY = ref === undefined ? d.priceTop + d.priceH : y(ref);
   const area = `${pts.join(' ')} ${x(lastMin.m)},${refY} ${x(first.m)},${refY}`;
