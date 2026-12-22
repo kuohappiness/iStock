@@ -1,0 +1,139 @@
+# Gemini CLI 的規則引擎（policy engine）：.gemini/hooks/ 的 hook 之外的第二道，擋〈底線〉最重要的幾件事（AGENTS.md、D-002、D-015）。
+# 為什麼要第二道：hook 沒跑（資料夾沒被信任、不是在 repo 最上層打開 Gemini）或沒跑完（找不到 node、exit 1）時 Gemini 照樣執行；
+# 規則引擎是 Gemini 自己判斷，不靠外面的程式。
+# 放的位置：Gemini 0.74 起專案資料夾裡的 .gemini/policies/ 還沒有作用（官方文件寫 Workspace 層停用），
+# 要複製到使用者資料夾的 .gemini\policies\ 才會生效（使用者層，對這台電腦上所有的 Gemini 都有效；這幾條在別的專案一樣該擋）。
+# 怎麼複製、怎麼確認擋得住：docs/plans/ai-collab.md〈準備 Gemini 的專用資料夾〉；實測：node tools/gemini-guard-check.mjs。
+# priority 都是 999：使用者在畫面上按「一律允許」的規則是使用者層的 950，要比它高才不會被蓋過。
+# 寫法是 RE2。指令的規則（commandRegex）Gemini 會在前面接上 \x00"command":"，比對的是 JSON 編碼過的參數：
+# - 每個參數前後有 \x00，所以用 [^\x00]* 代替 .*，才不會比到 description 這類別的欄位；
+# - 指令裡的雙引號是 \"、Tab 與換行是 \t、\n，選項前面的分隔用 (\s|\\[tnr]|\\"|\x27)（\x27 是單引號，TOML 的這種字串裡不能直接寫）；
+# - Gemini 會先比整段指令、再把 a && b、a; b、bash -c "…" 拆開一段一段比，跨過 ;、&、| 的規則用 [^\x00;&|]* 避免誤擋。
+# - 括號後面不接量詞（)*、)+、)?）：Gemini 會把整條當成可能卡死的寫法（ReDoS）略過，只在啟動時印一行錯誤；
+#   「前面不是字母」用 (|[^\x00]*[^a-z0-9_\x00-]) 這種空的選項代替 (…)?。
+# 這裡寧可多擋：多擋時請使用者自己在終端機做；細的判斷在 hook（和 Claude 共用 .claude/hooks/ 的規則）。
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '[^\x00]*(\s|\\[tnr])(|\\"|\x27)--no-veri(|f|fy)([^a-z-]|$)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不用 --no-verify 跳過提交前的檢查（AGENTS.md 底線）。檢查沒通過就修到通過；真的需要的話，請使用者自己在終端機執行。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '[^\x00;&|]*\b[Pp][Uu][Ss][Hh]\b[^\x00;&|]*(\s|\\[tnr])(|\\"|\x27)(--for|--mi|-[a-zA-Z]*f|\+)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不使用 force push（--force、-f、--force-with-lease、以 + 開頭的分支、--mirror）：會蓋掉別人已經推上去的工作（AGENTS.md 底線）。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00]*(hooks[^a-z0-9\x00]{0,8}path|(remove|rename)-section[^\x00]*\bcore\b|\.git[/\\]+config)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不改、不取消、也不用查 core.hooksPath，不直接改 .git/config（AGENTS.md 底線）。這個資料夾已經設成 .githooks；真的需要的話，請使用者自己在終端機執行。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00;&|]*\b(cd|pushd|chdir|set-location|push-location)\b[^\x00;&|]*\.git\b'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不進 .git 資料夾（進去之後改設定看不出來，AGENTS.md 底線）。要看 repo 的狀態用 git status、git log 這類指令。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)(|[^\x00]*[^a-z0-9_\x00-])\.(local([^a-z0-9_-]|$)|(l|lo|loc|loca)[?*\[])|[^\x00]*(private-words|istock-private)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不讀、不寫（D-002 第 6 點）。"
+
+[[rule]]
+toolName = ["run_shell_command", "read_file", "read_many_files", "glob", "list_directory", "write_file", "replace"]
+argsPattern = '(?i)\x00"(dir_path|file_path|path|absolute_path|include|include_pattern|exclude|pattern)":[^\x00]*([^a-z0-9_\x00-]\.(local([^a-z0-9_-]|$)|(l|lo|loc|loca)[?*\[])|private-words|istock-private)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不讀、不列、不搜、不寫（D-002 第 6 點）。"
+
+[[rule]]
+toolName = ["grep_search", "search_file_content"]
+argsPattern = '(?i)\x00"(dir_path|file_path|path|absolute_path|include|include_pattern|exclude)":[^\x00]*([^a-z0-9_\x00-]\.(local([^a-z0-9_-]|$)|(l|lo|loc|loca)[?*\[])|private-words|istock-private)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：私人字詞清單（.local 資料夾、家目錄的 .istock-private）只由使用者自己建、自己改，AI 不搜（D-002 第 6 點）。搜原始碼裡的字樣可以：pattern 是要搜的內容，不算。"
+
+[[rule]]
+toolName = ["run_shell_command", "read_file", "read_many_files", "grep_search", "search_file_content", "glob", "list_directory", "write_file", "replace"]
+argsPattern = '(?i)\x00"(dir_path|file_path|path|absolute_path)":"(file:|/proc/|//|\\\\\\\\|[^\x00]*%[0-9a-f][0-9a-f])'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：路徑用了百分號編碼、file:// 網址或另一條指到同一個檔的路（\\\\?\\、UNC、/proc/）：Gemini 會先解開，規則看到的和真的用到的不一樣。寫出一般的路徑再做一次。"
+
+[[rule]]
+toolName = ["write_file", "replace"]
+argsPattern = '(?i)\x00"file_path":[^\x00]*[^a-z0-9_\x00-](\.gemini([/\\"]|ignore)|\.githooks[/\\"]|\.claude[/\\"]|\.git[/\\"]|gemini-cli[/\\]|tools[/\\]+(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不改 Gemini 自己的禁令與提交前的檢查（.gemini、.geminiignore、.githooks、.claude、.git 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00]*(\.gemini([/\\"\x27\s;&|)]|$)|gemini-cli[/\\]|trusted_?(hooks|folders)|hooksconfig)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不用指令碰 Gemini 自己的設定（.gemini 資料夾、使用者資料夾裡的規則檔與 settings.json、信任清單）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00]*(--hash-words|\b(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\s*=|setenvironmentvariable\s*\(\s*(\\"|\x27)(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)(\\"|\x27)|(set|new|remove|clear|rename)-item[^\x00;&|]*\benv:[\\/]*(home|userprofile|homedrive|homepath|leak_scan_words|claude_code_remote)\b|\bunset\s[^\x00;&|]*\b(home|userprofile|leak_scan_words|claude_code_remote)\b|\benv\s+-)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不換掉、不拿掉家目錄與字詞清單的環境變數（HOME、USERPROFILE、LEAK_SCAN_WORDS、CLAUDE_CODE_REMOTE），也不自己產生雜湊清單（--hash-words）：清單與金鑰只由使用者產生（D-002 第 6 點）。"
+
+[[rule]]
+toolName = "*"
+argsPattern = '\\u0000'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：參數裡有 NUL 字元：Gemini 執行前會把它拿掉，檢查看到的和真的用到的不一樣。拿掉再做一次。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00;&|]*(\bgh\s+api\b|\bcurl\b|\bwget\b|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b)[^\x00;&|]*(/contents/|/git/(blobs|trees|commits|refs))'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不用 GitHub 的 API 直接讀寫 repo 的檔：檔案只經過 git 提交，提交前的檢查才擋得到（AGENTS.md 底線）。"
+
+[[rule]]
+toolName = "run_shell_command"
+argsPattern = '(?i)\x00"dir_path":[^\x00]*(\.gemini|gemini-cli)([/\\"]|$)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：指令不在 Gemini 自己的設定資料夾裡執行（.gemini、gemini-cli）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做。"
+
+[[rule]]
+toolName = "run_shell_command"
+argsPattern = '(?i)\x00"dir_path":[^\x00]*(\.githooks|\.claude)([/\\"]|$)'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：指令不在 .githooks、.claude 裡執行：只寫檔名就改得到提交前的檢查。要看這兩個資料夾，從專案最上層下指令。"
+
+[[rule]]
+toolName = "mcp_*"
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：這台電腦上的 Gemini 不用 MCP 工具：看不出哪個工具會直接寫檔或提交，檔案只經過 git 提交，提交前的檢查才擋得到（AGENTS.md 底線）。要用 MCP 請使用者另外決定。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)|[^\x00]*([^=\x00-]>[^&$]|\btee\b|\b(sed|perl)\b[^\x00;&|]*\s-i|\b(cp|mv|rm|ln|install|truncate|patch|dd)\b|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|\b(sc|ac|clc|ni|cpi|mi|ri|del|erase|copy|move|ren)\b|\bgit\s+(checkout|restore|apply|rm|mv|reset|stash)\b|writefile|appendfile|copyfile|\bunlink|rmsync|renamesync|write_text|createwritestream)[^\x00]*(\.githooks|\.claude|\.geminiignore|(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs([^a-z0-9_.-]|$))'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：不用指令改提交前的檢查（.githooks、.claude、.geminiignore，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs，提交用的 gemini-git.mjs）：改了，core.hooksPath 看起來沒變、檢查卻變了。要改請交給 Claude 或使用者。"
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = '(?i)(|[^\x00]*[\s;&|(/\x27]|[^\x00]*\\|[^\x00]*\\")git(|\.exe)(|\\"|\x27)(\s|\\[tnr])\s*(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|(\\"[^\x00"]*"|\x27[^\x00\x27]*\x27|[^-\x00\s;&|][^\x00\s;&|]*)(\s|\\[tnr])\s*))(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|(\\"[^\x00"]*"|\x27[^\x00\x27]*\x27|[^-\x00\s;&|][^\x00\s;&|]*)(\s|\\[tnr])\s*))(|-[^\x00\s;&|]*(\s|\\[tnr])\s*(|(\\"[^\x00"]*"|\x27[^\x00\x27]*\x27|[^-\x00\s;&|][^\x00\s;&|]*)(\s|\\[tnr])\s*))(commit|push|merge|pull)\b'
+decision = "deny"
+priority = 999
+denyMessage = "已擋下：Gemini 跑的指令裡 git hook 不會跑（Gemini 把 core.hooksPath 設成空的），提交前的檢查等於關掉。git commit、push、merge、pull 改用 node tools/gemini-git.mjs，後面接一樣的參數。"
