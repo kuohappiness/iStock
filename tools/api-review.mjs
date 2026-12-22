@@ -18,9 +18,10 @@ import { fileURLToPath } from 'node:url';
 
 export const KEY_VAR = 'ISTOCK_REVIEW_API_KEY';
 // 每種用途的模型、推理等級、預設與最高的單次花費（美元）。
+// leak-read 寫系列名，跟著最新的 Sonnet；官方出新的 Sonnet 時，照 leak-read skill〈試跑紀錄〉用假改動重測一次。
 export const KINDS = {
   recheck: { model: 'claude-fable-5-2', effort: 'high', budget: 15, maxBudget: 30 },
-  'leak-read': { model: 'claude-sonnet-5-5', effort: 'medium', budget: 2, maxBudget: 5 },
+  'leak-read': { model: 'sonnet', effort: 'medium', budget: 2, maxBudget: 5 },
 };
 const FLAGS = { '--kind': 'kind', '--prompt-file': 'promptFile', '--budget': 'budget', '--out': 'out' };
 // 子程式要的環境變數：執行、語系、暫存資料夾、經過代理與憑證才連得到 API。不分大小寫：Windows 上是 Path、SystemRoot。
