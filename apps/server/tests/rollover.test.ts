@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCalendar, holidayTables } from '../src/core/calendar.ts';
 import type { Logger } from '../src/core/log.ts';
+import type { SnapshotStore } from '../src/core/snapshots.ts';
 import { at, DAY, ohlcv, startHarness, tempDir } from './harness.ts';
 
 test('3-12 休市日的表上的日子沒有盤中；表上沒有的年份是「不知道」，照交易日處理', () => {
@@ -203,8 +204,9 @@ test('3-12 換日做到一半丟錯：訂著的那一檔照樣從換日的時候
   await h.settle();
   await h.advance(at('14:10:00'), 10_000_000);
   // 換日的中途丟錯（代替「清掉停掉查詢的狀態時寫不進去」這類儲存的錯）。
-  const reset = h.core.snapshots.reset.bind(h.core.snapshots);
-  h.core.snapshots.reset = () => { h.core.snapshots.reset = reset; throw new Error('test'); };
+  const store = h.core.snapshots as SnapshotStore;
+  const reset = store.reset.bind(store);
+  store.reset = () => { store.reset = reset; throw new Error('test'); };
   await assert.rejects(h.advance(at('08:00:01', '2026-12-02'), 60_000_000));
   assert.equal(h.core.tradingDay, '2026-12-02');
   await h.advance(at('09:10:00', '2026-12-02'), 1_000_000);

@@ -17,7 +17,7 @@
 //   兩份帳取大的，自己記的已經含這一次。
 // 短時間窗用系統時鐘（來源的限制是真實的時間）；交易日用行情時鐘（由呼叫的人給）。
 import type { AdapterResult, InstrumentId, Micros, SourceUsage, TradingDay } from '@istock/sdk';
-import type { LedgerRecord } from '../storage/userdata-db.ts';
+import type { LedgerRecord, MarketLedger } from '../storage/userdata-db.ts';
 import type { Logger } from './log.ts';
 
 export type QueryKind = 'snapshot' | 'history.bar' | 'instrument.list';
@@ -83,6 +83,8 @@ export interface QueryRequest<T> {
   estimateBytes: number;
   /** 盤中補 K 棒的那一檔（每檔每天有次數上限）。 */
   intradayBackfill?: InstrumentId;
+  /** 上面那一檔是哪個市場的（主要市場以外的；次數記在那個市場的那一格，跟著它自己換日）。 */
+  market?: string | undefined;
   /** 回空的結果算不算「該有資料卻是空的」。 */
   expectData: boolean;
   isEmpty(value: T): boolean;
@@ -118,7 +120,25 @@ export const realTimers: Timers = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-export interface Scheduler {
+/** 全市場快照的帳：每個市場一格。 */
+export interface SnapshotSlots {
+  /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
+  readonly lastSnapshotSlot: Micros | undefined;
+  /** 記下這一個時段刷新過了（存進帳）。 */
+  markSnapshotSlot(slot: Micros | undefined): Promise<void>;
+  /** 收盤後那一份全市場快照整份拿到了（存在帳上；換日歸零）。 */
+  readonly closingFetched: boolean;
+  markClosingFetched(): Promise<void>;
+}
+
+/** 主要市場以外的市場：查詢走同一份排程，快照的時段與盤中補過幾次自己一格、照自己的交易日歸零。 */
+export interface MarketScheduler extends Pick<Scheduler, 'request'>, SnapshotSlots {
+  /** 這個市場換到這個交易日（重開時同一天的接著用）。 */
+  newTradingDay(day: TradingDay): Promise<void>;
+}
+
+/** 流量、次數與停掉的狀態是整個來源的，跟著主要市場換日；快照的時段那一格是主要市場的，別的市場用 market() 拿自己的。 */
+export interface Scheduler extends SnapshotSlots {
   /** 開始前讀一次停掉的狀態與用量。 */
   start(): Promise<void>;
   request<T>(request: QueryRequest<T>): Promise<QueryOutcome<T>>;
@@ -127,13 +147,8 @@ export interface Scheduler {
   status(): SchedulerStatus;
   /** 停掉的話是 true。 */
   readonly halted: boolean;
-  /** 全市場快照最後一次刷新算在哪一個時段（存在帳上，重開也記得；換日歸零）。 */
-  readonly lastSnapshotSlot: Micros | undefined;
-  /** 記下這一個時段刷新過了（存進帳）。 */
-  markSnapshotSlot(slot: Micros | undefined): Promise<void>;
-  /** 收盤後那一份全市場快照整份拿到了（存在帳上；換日歸零）。 */
-  readonly closingFetched: boolean;
-  markClosingFetched(): Promise<void>;
+  /** 主要市場以外的那一個市場（市場規則的 id）。 */
+  market(id: string): MarketScheduler;
   stop(): void;
 }
 
@@ -225,11 +240,23 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     for (const waiting of queue.splice(0)) waiting.resolve({ ok: false, reason: 'halted' });
   };
 
+  /** 主要市場以外的那一個市場的那一格。還沒有的先開一格（交易日是空的，那個市場換日時才寫）。 */
+  const marketBook = (id: string): MarketLedger => {
+    ledger.markets ??= {};
+    return ledger.markets[id] ??= { tradingDay: '', backfills: {} };
+  };
+  const backfillsOf = (request: QueryRequest<unknown>) => (request.market === undefined ? ledger : marketBook(request.market)).backfills;
+  /** 帳改了就存；存不進去只記一行（查詢送出之前另外再存一次，那時存不進去就不送）。 */
+  const keepLedger = async () => {
+    try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+  };
+  const views = new Map<string, MarketScheduler>();
+
   /** 每日的帳夠不夠（一天的次數、流量）；不夠的直接回，不排隊。 */
   const dailyProblem = (request: QueryRequest<unknown>): QueryOutcome<unknown> | undefined => {
     if (halted) return { ok: false, reason: 'halted' };
     if (request.kind === 'history.bar' && !afterClose() && ledger.history >= limits.historyPerDay) return { ok: false, reason: 'budget', code: 'historyPerDay' };
-    if (request.intradayBackfill && (ledger.backfills[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
+    if (request.intradayBackfill && (backfillsOf(request)[request.intradayBackfill] ?? 0) >= limits.intradayBackfillPerInstrument) return { ok: false, reason: 'backfillUsed' };
     if (usedBytes() + request.estimateBytes > budgetBytes()) return { ok: false, reason: 'budget', code: 'dailyBytes' };
     return undefined;
   };
@@ -284,7 +311,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       if (afterClose()) ledger.historyAfterClose = (ledger.historyAfterClose ?? 0) + 1;
       else ledger.history++;
     }
-    if (request.intradayBackfill) ledger.backfills[request.intradayBackfill] = (ledger.backfills[request.intradayBackfill] ?? 0) + 1;
+    if (request.intradayBackfill) {
+      const backfills = backfillsOf(request);
+      backfills[request.intradayBackfill] = (backfills[request.intradayBackfill] ?? 0) + 1;
+    }
     reserved += request.estimateBytes;
     return new Promise((resolve) => {
       let settled = false;
@@ -327,7 +357,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     }
   };
 
-  return {
+  const scheduler: Scheduler = {
     async start() {
       const saved = await options.halts.load();
       if (saved && saved.source === options.source && saved.tradingDay >= tradingDay) halted = saved;
@@ -335,6 +365,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       const book = await ledgerStore.load();
       // 同一個交易日的帳接著算（重開之前送過的照樣算）；前一天的不算。
       if (book && book.source === options.source && book.tradingDay === tradingDay) ledger = book;
+      // 別的市場的那幾格照它自己的交易日算，不跟著主要市場歸零。
+      else if (book?.markets && book.source === options.source) ledger.markets = book.markets;
       await readUsage();
     },
 
@@ -382,13 +414,13 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     async newTradingDay(day) {
       if (day <= tradingDay) return;
       tradingDay = day;
-      ledger = { ...fresh(day), recent: ledger.recent };
+      ledger = { ...fresh(day), recent: ledger.recent, ...(ledger.markets ? { markets: ledger.markets } : {}) };
       if (halted && halted.tradingDay < day) {
         options.log?.info('scheduler.resumed', { source: options.source, tradingDay: day });
         halted = undefined;
         await options.halts.clear();
       }
-      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+      await keepLedger();
       // 來源每個交易日早上重新計算流量：重新讀一次。前一天還在讀的那一次（查完在背景讀的）先等它結束（最多到逾時），
       // 它回來的是前一天的用量，不當成新的一天的。
       if (usageReading) await usageReading;
@@ -402,14 +434,27 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     }),
     get halted() { return halted !== undefined; },
     get lastSnapshotSlot() { return ledger.snapshotSlot; },
-    async markSnapshotSlot(slot) {
-      ledger.snapshotSlot = slot;
-      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
-    },
+    markSnapshotSlot(slot) { ledger.snapshotSlot = slot; return keepLedger(); },
     get closingFetched() { return ledger.closingFetched === true; },
-    async markClosingFetched() {
-      ledger.closingFetched = true;
-      try { await saveLedger(); } catch (error) { options.log?.error('scheduler.ledger-save-failed', error, { source: options.source }); }
+    markClosingFetched() { ledger.closingFetched = true; return keepLedger(); },
+    market(id) {
+      let view = views.get(id);
+      if (!view) {
+        view = {
+          request: (request) => scheduler.request(request),
+          get lastSnapshotSlot() { return marketBook(id).snapshotSlot; },
+          markSnapshotSlot(slot) { marketBook(id).snapshotSlot = slot; return keepLedger(); },
+          get closingFetched() { return marketBook(id).closingFetched === true; },
+          markClosingFetched() { marketBook(id).closingFetched = true; return keepLedger(); },
+          newTradingDay(day) {
+            if (marketBook(id).tradingDay === day) return Promise.resolve();
+            ledger.markets![id] = { tradingDay: day, backfills: {} };
+            return keepLedger();
+          },
+        };
+        views.set(id, view);
+      }
+      return view;
     },
     /** 停掉：排著的與之後進來的都回失敗（code 是 stopped）；已經送出去的照樣等來源回（最多到逾時）。 */
     stop() {
@@ -418,4 +463,5 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       for (const waiting of queue.splice(0)) waiting.resolve({ ok: false, reason: 'failed', code: 'stopped' });
     },
   };
+  return scheduler;
 }

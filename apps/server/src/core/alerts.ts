@@ -85,15 +85,16 @@ export interface AlertEnvelope {
 
 /** 提醒要用到的行情：今天的交易日、商品資料、當天的參考價與漲跌停、快照（今天的成交價與高低）。 */
 export interface AlertMarket {
-  tradingDay(): TradingDay | undefined;
+  /** 這一檔的市場今天的交易日；沒給是主要市場的（行情中斷、一天幾則這些照主要市場）。 */
+  tradingDay(id?: InstrumentId): TradingDay | undefined;
   instrument(id: InstrumentId): Instrument | undefined;
   instrumentDay(id: InstrumentId): InstrumentDay | undefined;
   snapshot(id: InstrumentId): Snapshot | undefined;
   /** 那一檔現在是即時訂閱還是快照（沒人要是 undefined；4b）。沒有就不看模式。 */
   mode?(id: InstrumentId): 'realtime' | 'snapshot' | undefined;
-  /** 現在是盤中而且來源連著（「改用快照」只在這時計時）。 */
-  watching?(): boolean;
-  /** 今天的盤（4c）：還沒開盤、盤中（開盤到收盤，不含盤後定價）、收盤後；不是交易日是 undefined。和 connected 都有才看中斷。 */
+  /** 這一檔的市場現在是盤中而且來源連著（「改用快照」只在這時計時）。 */
+  watching?(id: InstrumentId): boolean;
+  /** 主要市場今天的盤（4c）：還沒開盤、盤中（開盤到收盤，不含盤後定價）、收盤後；不是交易日是 undefined。和 connected 都有才看中斷。 */
   phase?(): 'pre' | 'open' | 'post' | undefined;
   /** 行情來源連著（4c）。 */
   connected?(): boolean;
@@ -215,7 +216,7 @@ export interface AlertService {
   /** 收到一筆成交（匯流排收到的那一刻，快照更新之後）。 */
   onTrade(trade: Trade): void;
   /** 換日、或當天的商品資料與參考價載入之後。 */
-  onDay(day: TradingDay): void;
+  onDay(day: TradingDay, owns?: (id: InstrumentId) => boolean): void;
   /** 提醒改了（指令、觸發時停用）：推給連著的裝置。 */
   onChange(listener: (change: AlertChange) => void): () => void;
   /** 多了一筆紀錄。 */
@@ -345,20 +346,20 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     return promise;
   };
 
-  const today = () => market.tradingDay();
+  const today = (id?: InstrumentId) => market.tradingDay(id);
   const venueOf = (id: InstrumentId) => parseInstrumentId(id).venue;
 
   /** 今天的快照（別天的不算）。 */
   const todaySnapshot = (id: InstrumentId): Snapshot | undefined => {
     const s = market.snapshot(id);
-    const day = today();
+    const day = today(id);
     return s && day !== undefined && s.tradingDay === day ? s : undefined;
   };
   const referenceOf = (id: InstrumentId): number | undefined => {
     const s = todaySnapshot(id);
     if (s && s.referencePrice > 0) return s.referencePrice;
     const d = market.instrumentDay(id);
-    return d && d.tradingDay === today() && d.referencePrice > 0 ? d.referencePrice : undefined;
+    return d && d.tradingDay === today(id) && d.referencePrice > 0 ? d.referencePrice : undefined;
   };
   /** 現在的價格：今天有成交用成交價，還沒成交用參考價，都沒有是 undefined。 */
   const priceNow = (id: InstrumentId): number | undefined => todaySnapshot(id)?.last ?? referenceOf(id);
@@ -421,7 +422,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   /** 邊變成「還沒到」的那一刻：記下補查的基準（今天的交易日、當天已知的高低）。 */
   const setBase = (record: AlertRecord) => {
     baseSeq.set(record.id, (baseSeq.get(record.id) ?? 0) + 1);
-    const day = today();
+    const day = today(record.instrument);
     const s = todaySnapshot(record.instrument);
     if (day === undefined) { delete record.baseDay; delete record.baseHigh; delete record.baseLow; return; }
     recheck.delete(record.id);
@@ -436,7 +437,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    * 邊是不知道。回傳現在的價格（定邊用的那一個）。
    */
   const arm = (record: AlertRecord, notes: AlertNote[]): number | undefined => {
-    const day = today();
+    const day = today(record.instrument);
     const info = market.instrument(record.instrument);
     if (isChangeCondition(record.condition)) {
       const reference = referenceOf(record.instrument);
@@ -670,7 +671,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   const openLevels = (instrument: InstrumentId, price?: number, ts?: Micros, notFirst = false) => {
     const waiting = opening.get(instrument);
     if (!waiting) return;
-    const day = today();
+    const day = today(instrument);
     const s = todaySnapshot(instrument);
     const changed: AlertRecord[] = [];
     for (const record of waiting) {
@@ -734,7 +735,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const late = new Promise<undefined>((resolve) => { handle = timers.setTimeout(() => resolve(undefined), options.backfillTimeoutMs ?? 3 * BACKFILL_TIMEOUT_MS); });
     track(Promise.race([query, late]).then((answer) => {
       if (handle !== undefined) timers.clearTimeout(handle);
-      const day = today();
+      const day = today(instrument);
       const answered = !!answer?.answered.has(instrument);
       const s = answered ? todaySnapshot(instrument) : undefined;
       const changed: AlertRecord[] = [];
@@ -788,7 +789,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   };
 
   const onTrade = (trade: Trade) => {
-    const day = today();
+    const day = today(trade.instrument);
     const counts = day !== undefined && !trade.trial && countsForAlert(trade, venueOf(trade.instrument));
     // 停著等查快照的那幾條：只記最低最高（在 openLevels 之前：定價位的那一筆不算查詢期間的）
     if (counts && refreshing.size) noteHeld(trade);
@@ -840,11 +841,12 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     if (changed.length) emitChange({ alerts: changed.map(alertView), deleted: [] });
   };
 
-  const onDay = (day: TradingDay) => {
-    if (today() !== day) return;
+  const onDay = (day: TradingDay, owns: (id: InstrumentId) => boolean = () => true) => {
+    // 只看換日的那個市場的：別的市場的邊、基準與上一筆的價格都還在它自己的那一天。
+    const mine = (id: InstrumentId) => owns(id) && today(id) === day;
     const touched = new Set<InstrumentId>();
     for (const record of alerts.values()) {
-      if (!record.enabled) continue;
+      if (!record.enabled || !mine(record.instrument)) continue;
       const before = JSON.stringify(record);
       // 一條算錯（例如不認得的升降單位規則）不擋其他條、不讓換日或啟動失敗。
       try {
@@ -874,9 +876,9 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       }
     }
     for (const instrument of touched) rebuild(instrument);
-    lastPrice.clear();
-    lastTs.clear();
-    lateFirst.clear();
+    for (const id of [...lastPrice.keys()]) if (mine(id)) lastPrice.delete(id);
+    for (const id of [...lastTs.keys()]) if (mine(id)) lastTs.delete(id);
+    for (const id of [...lateFirst.keys()]) { const record = alerts.get(id); if (!record || mine(record.instrument)) lateFirst.delete(id); }
     if (touched.size) emitChange({ alerts: [...alerts.values()].filter((a) => touched.has(a.instrument)).map(alertView), deleted: [] });
   };
 
@@ -1017,13 +1019,13 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       degradedSince.clear();
       if (snapshotModeSet.size) { snapshotModeSet.clear(); emitMode(); }
     }
-    const watching = market.watching?.() ?? false;
     const wanted = enabledInstruments();
     const degraded: InstrumentId[] = [];
     const recovered: InstrumentId[] = [];
     let changed = false;
     for (const id of wanted) {
       const mode = market.mode(id);
+      const watching = market.watching?.(id) ?? false;
       noteMode(id, mode, now);
       if (mode === 'realtime') {
         degradedSince.delete(id);
@@ -1111,13 +1113,14 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   };
 
   const onSnapshots = (fresh?: ReadonlyMap<InstrumentId, Micros>) => {
-    const day = today();
-    if (day === undefined || !market.mode) return;
+    if (!market.mode) return;
     const now = systemNow();
     const changed: AlertRecord[] = [];
     // 破當日低／過當日高在等今天第一筆的：快照有今天的成交了就定價位（只有快照、沒有即時成交的那幾檔）
     for (const instrument of [...opening.keys()]) openLevels(instrument);
     for (const [instrument, list] of [...index]) {
+      const day = today(instrument);
+      if (day === undefined) continue;
       const mode = market.mode(instrument);
       noteMode(instrument, mode, now);
       // 這一份沒有這一檔（查到一半失敗）：不看，補比的記號也留著。
@@ -1339,7 +1342,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     const day = today();
     // 停著等查快照的（refreshExtreme）不比：價位還沒對好，放開時自己判斷查詢期間的成交
     const eligible = (record: AlertRecord) => record.enabled && record.level !== undefined && record.side === 'pending' && !refreshing.has(record.id)
-      && record.lastTriggeredDay !== day && !(isDailyLevelCondition(record.condition) && record.levelDay !== day);
+      && record.lastTriggeredDay !== today(record.instrument) && !(isDailyLevelCondition(record.condition) && record.levelDay !== today(record.instrument));
     // 拖過換日才接回的：前一天那段補查不了（斷線那一刻有在盯的才記）。
     const stale = batch.filter((o) => o.tradingDay !== day);
     if (stale.length) {
@@ -1389,7 +1392,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
         const seq = baseSeq.get(record.id) ?? 0;
         const unsureOnly = !batch.some((o) => o.armed.get(record.id) === seq);
         try {
-          const touched = checkSnapshot(record, snapshot, day, 'backfill', { ...extra, unsureOnly });
+          const touched = checkSnapshot(record, snapshot, snapshot.tradingDay, 'backfill', { ...extra, unsureOnly });
           if (touched && record.side !== side && record.enabled) changed.push(record);
         } catch (error) {
           log?.error('alert.backfill-check-failed', error, { alert: record.id });

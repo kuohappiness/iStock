@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { localTextToMicros, microsToLocalText } from '@istock/model';
 import type { Bar, HistoryBarRequest, Instrument, InstrumentDay, MarketData, Micros, Snapshot, Trade } from '@istock/sdk';
 import { createBarSynthesizer } from '../src/core/bars.ts';
-import type { GapRange } from '../src/core/bars.ts';
+import type { BarSynthesizer, GapRange } from '../src/core/bars.ts';
 import { createCalendar, holidayTables, openedAt, stageOf } from '../src/core/calendar.ts';
 import { createCore } from '../src/core/core.ts';
 import { createKeepAwake } from '../src/core/keep-awake.ts';
@@ -197,7 +197,7 @@ test('換日途中退訂、訂閱：退訂前收到的照樣進 K 棒；訂到�
   const open = left.holdInstruments();
   left.set('2026-12-01T15:00:00.050');
   left.send(trade('2026-12-01T15:00:00.010', 100, 2));
-  left.core.bars.liveStopped(ID, nite('2026-12-01T15:00:00.060')); // 名額讓給別檔、退訂的那一刻核心做的事
+  (left.core.bars as BarSynthesizer).liveStopped(ID, nite('2026-12-01T15:00:00.060')); // 名額讓給別檔、退訂的那一刻核心做的事
   open();
   await left.tick('2026-12-01T15:00:01');
   assert.deepEqual(left.bars(), [['12-01T15:00', 100, 2, '2026-12-02', true]]);
@@ -584,7 +584,7 @@ test('保持清醒：夜盤從 14:30 到 05:15，日盤 08:15 到 14:00；星期
   const calendar = createCalendar(holidayTables());
   let now = 0;
   const quiet: Logger = { info() {}, warn() {}, error() {}, flush: async () => {}, close: async () => {} };
-  const keep = createKeepAwake({ venue: 'NITE', calendar, now: () => now, hold: () => ({ release() {}, onExit() {} }), timers: { setTimeout: () => 1, clearTimeout() {} }, log: quiet });
+  const keep = createKeepAwake({ venues: ['NITE'], calendar, now: () => now, hold: () => ({ release() {}, onExit() {} }), timers: { setTimeout: () => 1, clearTimeout() {} }, log: quiet });
   const cases = [
     ['2026-12-01T14:29:59', false], ['2026-12-01T14:30:00', true], ['2026-12-02T00:00:00', true], ['2026-12-02T05:14:59', true], ['2026-12-02T05:15:00', false],
     ['2026-12-02T08:14:59', false], ['2026-12-02T08:15:00', true], ['2026-12-02T13:59:59', true], ['2026-12-02T14:00:00', false],

@@ -405,7 +405,12 @@ export interface LedgerRecord {
   snapshotSlot?: Micros | undefined;
   /** 收盤後那一份全市場快照整份拿到了（和「哪個時段試過」分開記：試過、沒拿到的，備用的時段照樣再查）。 */
   closingFetched?: boolean | undefined;
+  /** 主要市場以外的市場（市場規則的 id），各自照自己的交易日歸零；只跑一個市場時沒有。 */
+  markets?: Record<string, MarketLedger>;
 }
+
+/** 主要市場以外的一個市場在帳裡的那一格。 */
+export type MarketLedger = Pick<LedgerRecord, 'tradingDay' | 'backfills' | 'snapshotSlot' | 'closingFetched'>;
 
 export interface DeviceRecord {
   id: string;
@@ -874,15 +879,23 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       let value: Partial<LedgerRecord>;
       try { value = JSON.parse(row.value) as Partial<LedgerRecord>; } catch { return undefined; }
       const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
-      const backfills: Record<string, number> = {};
-      for (const [k, v] of Object.entries(value.backfills ?? {})) backfills[k] = count(v);
+      const counts = (of: unknown) => Object.fromEntries(Object.entries(of ?? {}).map(([k, v]) => [k, count(v)]));
       const ledger: LedgerRecord = {
-        source, tradingDay: row.trading_day, bytes: count(value.bytes), history: count(value.history), sent: count(value.sent), backfills,
+        source, tradingDay: row.trading_day, bytes: count(value.bytes), history: count(value.history), sent: count(value.sent), backfills: counts(value.backfills),
         recent: Array.isArray(value.recent) ? value.recent.filter((t): t is number => typeof t === 'number') : [],
       };
       if (value.historyAfterClose !== undefined) ledger.historyAfterClose = count(value.historyAfterClose);
-      if (typeof value.snapshotSlot === 'number') ledger.snapshotSlot = value.snapshotSlot;
-      if (value.closingFetched === true) ledger.closingFetched = true;
+      const slots = (from: Partial<MarketLedger>, to: LedgerRecord | MarketLedger) => {
+        if (typeof from.snapshotSlot === 'number') to.snapshotSlot = from.snapshotSlot;
+        if (from.closingFetched === true) to.closingFetched = true;
+      };
+      slots(value, ledger);
+      for (const [id, saved] of Object.entries(value.markets ?? {})) {
+        if (typeof saved?.tradingDay !== 'string') continue;
+        const book: MarketLedger = { tradingDay: saved.tradingDay, backfills: counts(saved.backfills) };
+        slots(saved, book);
+        (ledger.markets ??= {})[id] = book;
+      }
       return ledger;
     },
     saveLedger(ledger, now) {

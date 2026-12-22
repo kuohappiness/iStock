@@ -28,7 +28,7 @@
 //   存起來的那一份放回來時不留試撮價（重開之前的，可能已經開盤了；下一筆試撮幾秒內就到）。
 import { localParts, localToMicros, marketDays, MICROS_PER_MINUTE } from '@istock/sdk';
 import type { Adapter, Book, InstrumentDay, InstrumentId, MarketDays, Micros, Snapshot, Trade, TradingDay, Venue } from '@istock/sdk';
-import type { QueryOutcome, Scheduler } from './scheduler.ts';
+import type { QueryOutcome, Scheduler, SnapshotSlots } from './scheduler.ts';
 import type { Logger } from './log.ts';
 
 /** 一批最多幾檔（〈永豐的使用限制〉：一次最多 500 檔）。 */
@@ -67,13 +67,18 @@ export function backupSlots(venue: Venue, day: TradingDay, days: MarketDays = ma
   return slots;
 }
 
+/** 快照要用到的排程：送查詢，和「刷新到哪個時段、收盤那一份拿到了沒」那一格帳（每個市場一格）。 */
+export type SnapshotBook = Pick<Scheduler, 'request'> & SnapshotSlots;
+
 export interface SnapshotStoreOptions {
   source: string;
   venue: Venue;
   /** 這個市場的時段與交易日（核心給自己的行事曆）；不給就照市場規則。 */
   days?: MarketDays;
   adapter: Pick<Adapter, 'snapshots'>;
-  scheduler: Scheduler;
+  scheduler: SnapshotBook;
+  /** 整批回空是正常的。預設不是：當成「該有資料卻是空的」、停掉當天的查詢；主要市場以外的不能這樣停掉整個來源。 */
+  mayBeEmpty?: boolean;
   /** 有變的那一檔送進匯流排。 */
   publish(snapshot: Snapshot): void;
   /**
@@ -271,7 +276,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         const batch = list.slice(i, i + SNAPSHOT_BATCH);
         const askedAt = options.now?.() ?? 0;
         const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
-          kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: true,
+          kind: 'snapshot', key: `snapshot|${batch[0]}|${batch.length}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: !options.mayBeEmpty,
           isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
         });
         if (!outcome.ok) {
@@ -422,13 +427,13 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       const run = (async () => {
         const fresh = new Map<InstrumentId, Micros>();
         const answered = new Set<InstrumentId>();
-        // 每一次的請求名稱都不一樣：不和之前還沒回來的那一次合併（那一次是接回之前送的）。
+        // 每一次的請求名稱都不一樣：不和之前還沒回來的那一次合併（那一次是接回之前送的），也不和別的市場的合併。
         const n = ++queryCount;
         for (let i = 0; i < ids.length; i += SNAPSHOT_BATCH) {
           const batch = ids.slice(i, i + SNAPSHOT_BATCH);
           const askedAt = options.now?.() ?? 0;
           const outcome: QueryOutcome<Snapshot[]> = await options.scheduler.request<Snapshot[]>({
-            kind: 'snapshot', key: `snapshot.query|${n}|${i}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: false,
+            kind: 'snapshot', key: `snapshot.query|${batch[0]}|${n}|${i}`, estimateBytes: batch.length * BYTES_PER_SNAPSHOT, expectData: false,
             isEmpty: (value) => value.length === 0, run: () => options.adapter.snapshots(batch),
           });
           if (!outcome.ok) {
