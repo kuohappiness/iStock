@@ -95,7 +95,7 @@ export const isSquashMessage = (message) => / \(#\d+\)$/.test(message.split(/\r?
  * 分支名稱只認沒有空白的英數字與符號，遠端只認 GitHub，署名只認「哪一家 模型 版本」：不讓人把一句話或別的位址塞進這些位置。
  * 中文的分支名稱本身就可能是一句話，所以要讀稿。
  */
-const MERGE_TITLE = /^Merge (?:(?:remote-tracking )?branch(?:es)?|commit|tag) '[\w./@+#-]+'(?: of (?:https:\/\/|git@)?github\.com[/:][\w.-]+\/[\w.-]+)?(?: into [\x21-\x7e]+)?$/;
+const MERGE_TITLE = /^Merge (?:(?:remote-tracking )?branch(?:es)?|commit|tag) '[\w./@+#-]+'(?: of (?:https:\/\/|(?:ssh:\/\/)?git@)?github\.com[/:][\w.-]+\/[\w.-]+)?(?: into [\x21-\x7e]+)?$/;
 const MERGE_TRAILER = /^(?:Co-Authored-By: (?:Claude|Gemini|Codex)(?: [A-Za-z]{2,8} [\d.]+| [\d.]+ [A-Za-z]{2,8})? <[^<>\s]+>|Claude-Session: https:\/\/claude\.ai\/code\/session_\w+)$/i;
 export function isPlainMergeMessage(message) {
   const [title = '', ...rest] = message.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);

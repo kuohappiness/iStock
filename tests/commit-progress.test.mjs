@@ -92,7 +92,7 @@ test('stripComments：註解行與剪刀線以下拿掉', () => {
 });
 
 test('isPlainMergeMessage：只有 git 寫的那一行，後面只接 AI 的署名', () => {
-  const good = ["Merge branch 'main'", "Merge branch 'main' into claude/x", "Merge remote-tracking branch 'origin/main' into x\n", "Merge branch 'x' of https://github.com/a/b into x", "Merge branch 'x' of github.com:a/b",
+  const good = ["Merge branch 'main'", "Merge branch 'main' into claude/x", "Merge remote-tracking branch 'origin/main' into x\n", "Merge branch 'x' of https://github.com/a/b into x", "Merge branch 'x' of github.com:a/b", "Merge branch 'x' of git@github.com:a/b", "Merge branch 'main' of ssh://git@github.com/a/b into x",
     "Merge commit '0123abc' into x", `Merge branch 'main'\n\nCo-Authored-By: Claude Opus 5.6 <x>\nClaude-Session: https://claude.ai/code/session_x\n`];
   const bad = ['', 'Merge main', "Merge branch 'main' into x, note", "Merge branch 'a note about someone'", "Merge branch '某人的說明'", "Merge branch 'main' into 某人", "Merge branch 'main'\n\nnote", "Merge branch 'main'\n\nCo-Authored-By: Zebra Quill <x>",
     "Merge branch 'main'\n\nCo-Authored-By: Claude for Zebra Quill <x>", "Merge branch 'main'\n\nCo-Authored-By: Claude by Quill <x>", "note\nMerge branch 'main'",

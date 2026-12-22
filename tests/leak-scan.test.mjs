@@ -704,12 +704,25 @@ describe('git hook', () => {
     repo.ok(['tag', '-a', 'annotated-blob', '-m', 'ok', blob]);
     repo.ok(['tag', '-a', 'inner', '-m', j('release by ', '王小', '明')]);
     repo.ok(['tag', '-a', 'outer', '-m', 'ok', 'inner']);
-    const cases = [[`${blob}:refs/blobs/x`, /refs\/blobs\/x/], ['blob-tag', /blob-tag/], ['tree-tag', /leak\.md:1/], ['annotated-blob', /annotated-blob/], ['outer', /標籤/]];
+    const cases = [[`${blob}:refs/blobs/x`, /直接推送的檔（物件 [0-9a-f]{7}）/], ['blob-tag', /直接推送的檔（物件 [0-9a-f]{7}）/], ['tree-tag', /leak\.md:1/], ['annotated-blob', /直接推送的檔（物件 [0-9a-f]{7}）/], ['outer', /標籤/]];
     for (const [ref, where] of cases) {
       const result = repo.run(['push', 'origin', ref]);
       assert.notEqual(result.status, 0, ref);
       assert.match(result.stderr, /外流檢查沒通過/, `${ref}：${result.stderr}`);
       assert.match(result.stderr, where, ref);
+    }
+  });
+  test('分支或標籤的名稱命中私人字詞：commit 與 push 都擋，訊息裡沒有那個字', () => {
+    const repo = makeRepo();
+    const word = j('王小', '明');
+    repo.ok(['tag', '-a', word, '-m', 'x\n\nLeak-Read: clean']);
+    const push = repo.run(['push', 'origin', word]);
+    repo.ok(['switch', '-q', '-c', word]);
+    const commit = repo.commit('a.md', 'a\n');
+    for (const [result, where] of [[push, /指到物件 [0-9a-f]{7} 的分支或標籤名稱/], [commit, /目前的分支名稱/]]) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, where);
+      assert.equal(result.stderr.includes(word), false, result.stderr);
     }
   });
   test('git worktree add 開的工作樹：用主要工作樹的清單', () => {
@@ -852,6 +865,24 @@ describe('git hook：進度 Step／Next（D-017）', () => {
     repo.write('msg.txt', 'x\n\nLeak-Read: clean\n\n# On branch main\n');
     const auto = spawnSync(process.execPath, ['tools/leak-scan.mjs', '--commit-msg', 'msg.txt'], { cwd: repo.work, env: repo.env, encoding: 'utf8' });
     assert.equal(auto.status, 0, auto.stderr);
+  });
+  test('git commit -m、-F：註解行會存進去，照樣掃；用編輯器寫的才拿掉', () => {
+    const repo = makeRepo();
+    const WORD = j('王小', '明');
+    for (const mark of ['#', ';']) {
+      repo.ok(['config', 'core.commentChar', mark]);
+      repo.write('msg.txt', `x\n\n${mark}${WORD}\n\nLeak-Read: clean\n`);
+      for (const args of [['-m', `x\n\n${mark}${WORD}\n\nLeak-Read: clean`], ['-F', 'msg.txt']]) {
+        const result = repo.run(['commit', '-q', '--allow-empty', ...args]);
+        assert.notEqual(result.status, 0, mark);
+        assert.match(result.stderr, /commit 訊息.*有私人字詞清單裡的字/);
+      }
+      // 開編輯器時 git 自己拿掉註解行，不誤擋。
+      const env = { ...repo.env, GIT_EDITOR: 'cp msg.txt' };
+      const edited = repo.run(['commit', '-q', '--allow-empty'], { env });
+      assert.equal(edited.status, 0, edited.stderr);
+      assert.equal(repo.ok(['log', '-1', '--format=%B']).stdout.includes(WORD), false);
+    }
   });
   test('git commit：沿用 squash 過的訊息（標題有 PR 編號）時，前面幾則的進度留在中間不擋；要推還是要最後有 Leak-Read', () => {
     const repo = makeRepo();
@@ -996,10 +1027,11 @@ describe('git push：沒讀過稿就擋（D-017）', () => {
     const repo = makeRepo();
     repo.commit('docs/a.md', 'a\n', READ);
     for (const [what, target] of [['檔', 'HEAD:docs/a.md'], ['資料夾', 'HEAD:docs']]) {
-      repo.ok(['tag', '-f', 'bare', target]);
-      const result = push(repo, 'bare');
+      repo.ok(['tag', '-f', 'bare-name', target]);
+      const result = push(repo, 'bare-name');
+      assert.equal(result.stderr.includes('bare-name'), false, result.stderr);
       assert.notEqual(result.status, 0, what);
-      assert.match(result.stderr, new RegExp(`直接指到${what}，沒有訊息可以寫 Leak-Read`));
+      assert.match(result.stderr, new RegExp(`直接是${what}，沒有訊息可以寫 Leak-Read`));
       repo.ok(['tag', '-f', '-a', 'noted', '-m', READ, target]);
       allowed(push(repo, '+refs/tags/noted'));
     }

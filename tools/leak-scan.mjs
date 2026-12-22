@@ -795,18 +795,19 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
   for (const line of stdin.split('\n')) {
     const [localRef, localOid, remoteRef, remoteOid] = line.trim().split(/\s+/);
     if (!localRef || !localOid || ZERO.test(localOid)) continue;
+    // 擋下的訊息只說是哪個物件，不寫分支或標籤的名稱：名稱本身可能就是要擋的字，或被擋的 tagger 名稱。
+    const pushed = `物件 ${localOid.slice(0, 7)}`;
     for (const ref of new Set([localRef, remoteRef].filter(Boolean))) {
-      for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`分支或標籤名稱 ${ref}`, { ...finding, line: 0, softOk: false }));
+      for (const finding of scanText(refName(ref), { kind: 'ref', words })) problems.push(describe(`指到${pushed} 的分支或標籤名稱`, { ...finding, line: 0, softOk: false }));
     }
     const known = remoteOid && !ZERO.test(remoteOid) && hasObject(remoteOid, cwd) ? [remoteOid] : [];
     let oid = localOid;
     let type = objectType(oid, cwd);
     // 直接推檔或資料夾：沒有訊息可以寫讀稿結果。外面包一層有訊息的標籤就有。
-    if (requireRead && (type === 'blob' || type === 'tree')) problems.push(`${localRef} 直接指到${type === 'blob' ? '檔' : '資料夾'}，沒有訊息可以寫 Leak-Read: clean，不放行：先提交成 commit，或改用有訊息的標籤（git tag -a）`);
+    if (requireRead && (type === 'blob' || type === 'tree')) problems.push(`推送的${pushed} 直接是${type === 'blob' ? '檔' : '資料夾'}，沒有訊息可以寫 Leak-Read: clean，不放行：先提交成 commit，或改用有訊息的標籤（git tag -a）`);
     for (let depth = 0; type === 'tag'; depth++) {
-      if (depth > 20) { problems.push(`${localRef}：標籤一層包一層超過 20 層，不放行`); break; }
+      if (depth > 20) { problems.push(`${pushed}：標籤一層包一層超過 20 層，不放行`); break; }
       const tag = parseObject(readObjects([oid], cwd).get(oid));
-      // 只說是哪個物件，不寫標籤的名稱：被擋的 tagger 名稱可能就在標籤名稱裡。
       const label = `標籤物件 ${oid.slice(0, 7)} `;
       for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`${label}的訊息`, { ...finding, softOk: false }));
       if (requireRead && !parseProgress(tag.message).clean) problems.push(`${label}的訊息沒有 Leak-Read: clean。${READ_HOWTO}`);
@@ -818,7 +819,7 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
     if (type === 'tag') continue;
     if (type === 'blob') {
       const path = refName(remoteRef || localRef);
-      if (!files.has(`${path}\0${oid}`)) files.set(`${path}\0${oid}`, { path, oid, mode: '100644', label: `推到 ${remoteRef || localRef} 的檔` });
+      if (!files.has(`${path}\0${oid}`)) files.set(`${path}\0${oid}`, { path, oid, mode: '100644', label: `直接推送的檔（${pushed}）` });
       continue;
     }
     if (type === 'tree') {
@@ -827,11 +828,11 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
         const tab = entry.indexOf('\t');
         const [mode, , blob] = entry.slice(0, tab).split(' ');
         const path = entry.slice(tab + 1);
-        if (!files.has(`${path}\0${blob}`)) files.set(`${path}\0${blob}`, { path, oid: blob, mode, label: `推到 ${remoteRef || localRef} 的資料夾裡的 ${path}` });
+        if (!files.has(`${path}\0${blob}`)) files.set(`${path}\0${blob}`, { path, oid: blob, mode, label: `直接推送的資料夾（${pushed}）裡的 ${path}` });
       }
       continue;
     }
-    if (type !== 'commit') { problems.push(`${localRef} 指到的物件類型是 ${type || '不知道'}，不放行`); continue; }
+    if (type !== 'commit') { problems.push(`${pushed} 的類型是 ${type || '不知道'}，不放行`); continue; }
     const commits = git(['rev-list', oid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
     const raws = readObjects(commits, cwd);
     if (requireRead) {
@@ -918,7 +919,8 @@ function commentMark(cwd) {
 /** commit-msg：訊息（git 會拿掉的註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
 export function scanCommitMessage({ message, cwd, words }) {
   const problems = [];
-  const kept = stripComments(message, commentMark(cwd));
+  // 沒開編輯器（-m、-F）時 git 把註解行原樣存進去，也把 GIT_EDITOR 設成「:」告訴 hook：那幾行照樣要查。
+  const kept = process.env.GIT_EDITOR === ':' ? message : stripComments(message, commentMark(cwd));
   const progress = parseProgress(kept);
   problems.push(...progress.problems.map((problem) => `commit 訊息：${problem}`));
   if (progress.misplaced.length && !isSquashMessage(kept)) problems.push(`commit 訊息：${progress.misplaced.join('、')} 要寫在訊息的最後一段（前面空一行，那一段只放「名稱: 值」的行，後面可以再接 Co-Authored-By: 這類）`);
@@ -929,7 +931,7 @@ export function scanCommitMessage({ message, cwd, words }) {
   }
   let branch = '';
   try { branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd }).toString('utf8').trim(); } catch { /* detached HEAD */ }
-  if (branch) for (const finding of scanText(branch, { kind: 'ref', words })) problems.push(describe(`分支名稱 ${branch}`, { ...finding, line: 0, softOk: false }));
+  if (branch) for (const finding of scanText(branch, { kind: 'ref', words })) problems.push(describe('目前的分支名稱', { ...finding, line: 0, softOk: false }));
   return problems;
 }
 
