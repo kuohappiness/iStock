@@ -47,6 +47,8 @@ interface Source {
   snapshot(instrument: string): Partial<Snapshot> | undefined;
   /** 歷史 K：預設回一根不在交易時段裡的（不是空的，也補不到缺口）。 */
   history(request: HistoryBarRequest): Bar[];
+  /** 歷史 K 要等它才回（沒給就馬上回）。 */
+  historyGate?(): Promise<void> | undefined;
   /** 訂不到的那幾檔。 */
   refused: string[];
   relogin: undefined | (() => boolean);
@@ -105,7 +107,7 @@ async function startTwo(t: TestContext, start: string, options: Options = {}) {
             return extra ? [{ type: 'snapshot', v: 0, instrument, source: 'fake', ts: now - 1, tradingDay: dayOf(instrument), referencePrice: 10_000, volume: 0, ...extra }] : [];
           }) };
         },
-        async historyBars(request) { asked.history.push(request); return { ok: true, value: source.history(request) }; },
+        async historyBars(request) { asked.history.push(request); await source.historyGate?.(); return { ok: true, value: source.history(request) }; },
         usage: async () => ({ ok: true, value: { connections: 1, bytes: 0, limitBytes: 500_000_000, remainingBytes: 500_000_000 } }),
       };
     },
@@ -136,6 +138,8 @@ async function startTwo(t: TestContext, start: string, options: Options = {}) {
     send(...list: MarketData[]) { for (const data of list) emit(data); },
     state(state: 'connected' | 'reconnecting') { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue: 'SIM', state }); },
     holdList() { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
+    freeList() { gate = undefined; },
+    fire() { timers.fire(); },
     bars: (id: string) => core.bars.bars(id).map((b) => [hm(b.start), b.close, b.tradingDay]),
     days: () => [TW, NIGHT].map((id) => core.snapshots.get(id)?.tradingDay),
     alert: (command: AlertCommand) => core.alerts.apply({ opId: `op${++ops}`, deviceId: 'dev1', command }),
@@ -800,4 +804,189 @@ test('關機等清單的重查做完：關了儲存之後不再往下做', async
   release();
   await stopping;
   assert.ok(h.logs.at(-1)!.startsWith('core.stopped'));
+});
+
+// ---- 以下是獨立審查第 2 輪找到的 ----
+
+test('醒來兩個市場一起換日、清單回空：台股也在等的那一次，回空就停掉來源（夜盤市場先送的也算）', async (t) => {
+  let gate!: { held: number; release: () => void };
+  const h = await startTwo(t, '2026-12-01T14:50:00', { wrapStorage(storage) {
+    // 台股讀快取慢一點：夜盤市場的那一次先送出去。
+    const { wrapped, state } = gated(storage, 'loadInstruments', (args) => args[0] === '2026-12-02' && args[1] === undefined);
+    gate = state;
+    return wrapped;
+  } });
+  h.asked.lists.length = 0;
+  h.source.listed = [];
+  const release = h.holdList();
+  h.set('2026-12-02T15:00:00');
+  const ticking = h.core.tick();
+  await h.until(() => h.asked.lists.length === 1);
+  gate.release();
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await ticking;
+  assert.deepEqual([h.asked.lists.length, h.core.scheduler.status().halted?.reason], [1, 'empty']);
+});
+
+test('醒來兩個市場一起換日：夜盤市場先查完了，台股用同一份；那一份是空的，台股自己再查一次', async (t) => {
+  for (const empty of [false, true]) {
+    let gate!: { held: number; release: () => void };
+    const h = await startTwo(t, '2026-12-01T14:50:00', { wrapStorage(storage) {
+      const { wrapped, state } = gated(storage, 'loadInstruments', (args) => args[0] === '2026-12-02' && args[1] === undefined);
+      gate = state;
+      return wrapped;
+    } });
+    h.asked.lists.length = 0;
+    if (empty) h.source.listed = [];
+    h.set('2026-12-02T15:00:00');
+    const ticking = h.core.tick();
+    await h.until(() => (empty ? h.logs.some((l) => l.startsWith('core.instruments-none-listed')) : h.core.snapshots.get(NIGHT)?.tradingDay === '2026-12-03'));
+    gate.release();
+    await ticking;
+    assert.deepEqual([h.asked.lists.length, h.core.scheduler.halted], empty ? [2, true] : [1, false]);
+  }
+});
+
+test('夜盤市場的開機還卡著：台股重查參考價真的再問來源', async (t) => {
+  let gate!: { held: number; release: () => void };
+  const h = await startTwo(t, '2026-12-02T08:01:00', { stuck: true, setup(s) { s.dated = () => '2026-12-01'; }, wrapStorage(storage) {
+    const { wrapped, state } = gated(storage, 'loadSnapshots', (args) => args[1] !== undefined);
+    gate = state;
+    return wrapped;
+  } });
+  h.source.dated = (id) => h.calendar.tradingDayAt(parseInstrumentId(id).venue, time('2026-12-02T08:11:30'));
+  h.set('2026-12-02T08:11:30');
+  void h.core.tick();
+  await h.until(() => h.logs.some((l) => l.startsWith('core.references-loaded')));
+  assert.equal(h.asked.lists.length, 2);
+  gate.release();
+});
+
+test('補 K 存帳存到一半換日：不送；送出去之後才換日、回空：不停掉新的一天', async (t) => {
+  for (const when of ['saving', 'sent'] as const) {
+    let hold: Promise<void> | undefined;
+    let held = 0;
+    let release!: () => void;
+    const block = () => { hold = new Promise((r) => { release = r; }); };
+    const h = await startTwo(t, '2026-12-01T10:00:00', { viewing: [TW],
+      setup(s) { s.snapshot = () => ({ volume: 3, last: 10_000, open: 10_000, high: 10_000, low: 10_000 }); s.history = () => []; },
+      wrapStorage: (storage) => Object.assign(Object.create(storage) as Storage, {
+        async saveLedger(...args: Parameters<Storage['saveLedger']>) { if (hold && when === 'saving') { held++; await hold; } return storage.saveLedger(...args); },
+      }) });
+    h.source.historyGate = () => { if (when !== 'sent' || !hold) return undefined; held++; return hold; };
+    h.send(trade(TW, '2026-12-01T10:00:10', 10_000));
+    await h.tick('2026-12-01T10:00:30');
+    block();
+    h.set('2026-12-01T10:01:05');
+    void h.core.tick();
+    await h.until(() => held > 0);
+    // 電腦睡到隔天：換日的時候那一筆還在路上。
+    h.set('2026-12-02T08:00:05');
+    void h.core.tick();
+    await h.until(() => h.core.tradingDay === '2026-12-02');
+    hold = undefined;
+    release();
+    await h.core.rolled();
+    await h.settle();
+    assert.deepEqual([h.asked.history.length, h.core.scheduler.halted], [when === 'saving' ? 0 : 1, false], when);
+  }
+});
+
+test('醒來時排程的計時器比換日先跑：前一天排著的補 K 不送', async (t) => {
+  const h = await startTwo(t, '2026-12-01T13:43:00', { viewing: [NIGHT] });
+  h.send(trade(NIGHT, '2026-12-01T13:43:10', 10_200));
+  await h.tick('2026-12-01T13:43:30');
+  h.set('2026-12-01T13:44:00');
+  await Promise.all(Array.from({ length: 10 }, (_, i) => h.core.scheduler.request({ kind: 'snapshot', key: `fill${i}`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: async () => ({ ok: true, value: [] }) })));
+  h.set('2026-12-01T13:44:05');
+  await h.core.tick();
+  await h.until(() => h.core.scheduler.status().queued > 0);
+  h.set('2026-12-01T15:00:05');
+  h.fire();
+  assert.equal(h.core.scheduler.status().queued, 0);
+  await h.settle();
+  assert.deepEqual(h.asked.history, []);
+  assert.ok(!h.logs.some((l) => l.startsWith('core.backfill-skipped')));
+});
+
+test('前一天的重查換日之後才失敗：不蓋掉新的一天查到的', async (t) => {
+  const h = await startTwo(t, '2026-12-01T14:58:00', { setup(s) { s.listFails = true; } });
+  const release = h.holdList(); // 這一次會失敗
+  h.asked.lists.length = 0;
+  h.set('2026-12-01T14:59:30');
+  void h.core.tick();
+  await h.until(() => h.asked.lists.length === 1);
+  h.freeList(); // 之後的不擋
+  h.source.listFails = false;
+  h.set('2026-12-01T15:00:00');
+  void h.core.tick();
+  await h.until(() => h.core.snapshots.get(NIGHT)?.tradingDay === '2026-12-02');
+  h.source.listFails = true;
+  release();
+  await h.settle();
+  await h.core.rolled();
+  assert.equal(h.core.status().markets!.nite!.instrumentsFailure, undefined);
+});
+
+test('夜盤市場的開機還卡著就換了日：舊的那一次回來不再刷新快照', async (t) => {
+  let gate!: { held: number; release: () => void };
+  const h = await startTwo(t, '2026-12-01T14:50:00', { stuck: true, wrapStorage(storage) {
+    const { wrapped, state } = gated(storage, 'loadSnapshots', (args) => args[1] !== undefined && args[0] === '2026-12-01');
+    gate = state;
+    return wrapped;
+  } });
+  await h.until(() => gate.held === 1);
+  const release = h.holdList();
+  h.set('2026-12-01T15:00:01');
+  h.send(trade(NIGHT, '2026-12-01T15:00:01', 10_300));
+  await h.until(() => h.asked.lists.at(-1) === '12-01T15:00');
+  h.asked.snapshots.length = 0;
+  gate.release();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(h.asked.snapshots, []);
+  release();
+  await h.core.rolled();
+  assert.equal(h.core.snapshots.get(NIGHT)!.last, 10_300);
+});
+
+test('夜盤市場的開機卡著：台股每一次的 tick 不等它；關機等不到它，之後回來的不碰儲存、不廣播', async (t) => {
+  const after: string[] = [];
+  let closed = false;
+  const h = await startTwo(t, '2026-12-01T14:50:00', { stuck: true, setup(s) { s.listed = [TW, NIGHT]; }, wrapStorage(storage) {
+    const watched = new Proxy(storage, { get(target, key) {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => { if (closed) after.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); };
+    } });
+    // 台股用存好的清單開機，夜盤市場的要問來源、一直沒回。
+    return Object.assign(Object.create(watched) as Storage, {
+      loadInstruments: async (day: string, market?: string) => (market === undefined ? { instruments: [], days: [] } : await stuck.then(() => watched.loadInstruments(day, market))),
+      async close() { await watched.close(); closed = true; },
+    });
+  } });
+  const ticked = await Promise.race([h.core.tick().then(() => true), new Promise((r) => setTimeout(() => r(false), 1000))]);
+  assert.equal(ticked, true);
+  await h.core.stop();
+  h.told.length = 0;
+  after.length = 0;
+  free();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual([h.told, after.filter((name) => name !== 'loadInstruments')], [[], []]);
+});
+let free!: () => void;
+const stuck = new Promise<void>((r) => { free = r; });
+
+test('改用快照、恢復即時的通知：同一個夜盤交易日同一個標籤，台股換日也不變', async (t) => {
+  const h = await startTwo(t, '2026-12-02T04:50:00', { viewing: [], setup(s) { s.refused = [NIGHT]; } });
+  const tags: string[] = [];
+  await h.core.alerts.start(async (payload) => { if ('tag' in payload && payload.tag?.startsWith('alert-mode')) tags.push(payload.tag); return { sent: 1, failed: 0 } as never; });
+  await h.alert({ op: 'create', alertId: 'n', instrument: NIGHT, condition: 'price.gte', value: 10_900, daily: false });
+  await h.walk('2026-12-02T04:53:00');
+  await h.walk('2026-12-02T09:00:00');
+  h.source.refused = [];
+  h.core.setDemand('d1', 'viewing', [NIGHT]);
+  await h.walk('2026-12-02T09:20:00');
+  assert.equal(h.core.mode(NIGHT), 'realtime');
+  assert.deepEqual(tags, ['alert-mode:2026-12-02', 'alert-mode:2026-12-02']);
 });

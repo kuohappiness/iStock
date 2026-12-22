@@ -30,7 +30,7 @@ import type { Logger } from './log.ts';
 import { createMarketDay } from './market-day.ts';
 import type { MarketDay, MarketDayStatus } from './market-day.ts';
 import { createScheduler, realTimers } from './scheduler.ts';
-import type { QueryOutcome, Scheduler, SchedulerLimits, SchedulerStatus, Timers } from './scheduler.ts';
+import type { QueryOutcome, QueryRequest, Scheduler, SchedulerLimits, SchedulerStatus, Timers } from './scheduler.ts';
 import type { SnapshotStore } from './snapshots.ts';
 import { createSubscriptionManager } from './subscriptions.ts';
 import type { Mode, Purpose, SubscriptionManager } from './subscriptions.ts';
@@ -171,6 +171,8 @@ export function createCore(options: CoreOptions): Core {
   const sleepGap = options.sleepGapMicros ?? SLEEP_GAP_MICROS;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
+  /** 儲存關了：還卡著的背景工作之後才回來的，不再往下做。 */
+  let closed = false;
   /** 正在看的（任何一台裝置）。 */
   const viewing = new Map<string, Set<InstrumentId>>();
 
@@ -380,24 +382,32 @@ export function createCore(options: CoreOptions): Core {
     return false;
   };
 
-  /** 啟動時全部市場共用的那一次清單（第一個要查的查，其他的用同一份）；全部市場都啟動完、有市場換日就不留。 */
-  let starting = true;
-  let startList: Promise<QueryOutcome<InstrumentCache>> | undefined;
+  /** 最後一次查清單：全部市場的交易日都一樣時，啟動與換日用同一份（只跑一個市場時不留）。 */
+  let lastList: { key: string; request: QueryRequest<InstrumentCache>; outcome: Promise<QueryOutcome<InstrumentCache>>; empty: boolean } | undefined;
   /**
-   * 查一次商品清單（全部市場的都在裡面）。同時查的只送一次；有一個市場換了日就是另一次（換日之前送的那一份是前一天的）。
-   * 只有主要市場查的，回空才算來源出問題：別的市場換日時回空，不把整個來源停掉。
+   * 查一次商品清單（全部市場的都在裡面）。有一個市場換了日就是另一次（換日之前送的那一份是前一天的）；重查的一定再問來源，
+   * 同時查的只送一次。只有主要市場要的，回空才算來源出問題：別的市場換日時回空，不把整個來源停掉。
    */
-  const queryInstruments = (missing: boolean, expectData: boolean): Promise<QueryOutcome<InstrumentCache>> => {
-    if (starting && startList && !missing) return startList;
-    const outcome = scheduler!.request<InstrumentCache>({
-      kind: 'instrument.list', key: `instrument.list|${allDays.map((day) => day.tradingDay ?? '').join('|')}`, estimateBytes: 2_000_000, expectData,
+  const queryInstruments = (retry: boolean, expectData: boolean): Promise<QueryOutcome<InstrumentCache>> => {
+    // 啟動時主要市場先查，別的市場還沒定交易日：照現在的時間算。
+    const key = `instrument.list|${allDays.map((day) => day.tradingDay ?? calendar.tradingDayAt(day.venue, clock.now())).join('|')}`;
+    const last = lastList?.key === key ? lastList : undefined;
+    // 別的市場先送的那一次，主要市場也在等：回空就算來源出問題。已經回空了的，主要市場自己再查一次。
+    if (last && expectData) last.request.expectData = true;
+    if (last && !retry && !(last.empty && expectData)) return last.outcome;
+    const request: QueryRequest<InstrumentCache> = {
+      kind: 'instrument.list', key, estimateBytes: 2_000_000, expectData,
       isEmpty: (v) => v.instruments.length === 0,
       run: () => adapter.instruments(),
-    });
-    if (starting && !missing) startList = outcome;
+    };
+    const outcome = scheduler!.request<InstrumentCache>(request);
+    if (others.size) {
+      const entry = { key, request, outcome, empty: false };
+      lastList = entry;
+      void outcome.then((o) => { entry.empty = o.ok && o.value.instruments.length === 0; });
+    }
     return outcome;
   };
-  const doneStarting = () => { starting = false; startList = undefined; };
 
   /** 來源的帳（一天的次數與流量、停掉的狀態）跟著主要市場換日；別的市場只換自己的那一格。 */
   const bookPrimaryDay = async (day: TradingDay) => {
@@ -428,6 +438,7 @@ export function createCore(options: CoreOptions): Core {
       get scheduler() { return scheduler; },
       get sourceState() { return sourceState; },
       get stopped() { return stopped; },
+      get closed() { return closed; },
       owns: (instrument) => dayOf(instrument) === day,
       activeTrades: () => activeTrades().filter((id) => dayOf(id) === day),
       liveSince: (instrument) => Math.max(connectedSince, subscribedAt.get(instrument) ?? Infinity),
@@ -440,7 +451,6 @@ export function createCore(options: CoreOptions): Core {
           lastLiveTs = undefined;
           if (stale.reset()) staleEnd('rollover');
         }
-        if (!first) doneStarting();
         if (!first) bus.renewWhere((stream) => dayOf(stream.split('|')[1] ?? '') === day);
       },
       async bookDay(tradingDay) {
@@ -603,7 +613,8 @@ export function createCore(options: CoreOptions): Core {
     if (liveDirty && !primary.rolling) sendLive();
     if (anySwitchesAtOpen || !primary.rolling) tickClock(now);
     // 別的市場各走各的：主要市場在換日、在等清單時照樣走，它們卡住也不擋主要市場。
-    const rest = allDays.slice(1).map((day) => day.tick(now).catch((error: unknown) => log?.error('core.market-tick-failed', error, { venue: day.venue })));
+    // 還在換日的不等（每 50 毫秒一次，等的會越積越多），換好了再走。
+    const rest = allDays.slice(1).filter((day) => !day.rolling).map((day) => day.tick(now).catch((error: unknown) => log?.error('core.market-tick-failed', error, { venue: day.venue })));
     if (primary.rolling) await primary.rolling;
     else {
       await primary.tick(now, sharedTick);
@@ -630,7 +641,6 @@ export function createCore(options: CoreOptions): Core {
       // 別的市場不等：它們的清單、快取慢了或出錯，台股照樣開機（交易日當場就定好了，之後照換日途中處理）。
       const failed = (day: MarketDay) => (error: unknown) => log?.error('core.market-start-failed', error, { venue: day.venue });
       const begun = allDays.slice(1).map((day) => ({ day, done: day.begin(calendar.tradingDayAt(day.venue, now), now).catch(failed(day)) }));
-      void Promise.all(begun.map((x) => x.done)).then(doneStarting);
       await resume();
       if (stopped) return;
       await watchlist.load();
@@ -643,7 +653,7 @@ export function createCore(options: CoreOptions): Core {
       await primary.snapshots.refresh(now);
       if (stopped) return;
       adapter.start();
-      for (const { day, done } of begun) void done.then(() => (stopped ? undefined : day.snapshots.refresh(clock.now()))).catch(failed(day));
+      for (const { day, done } of begun) void done.then(() => (stopped || day.rolling ? undefined : day.snapshots.refresh(clock.now()))).catch(failed(day));
       if (options.autoTick) {
         tickTimer = setInterval(() => { void tick().catch((error: unknown) => log?.error('core.tick-failed', error)); }, 50);
         tickTimer.unref?.();
@@ -696,6 +706,7 @@ export function createCore(options: CoreOptions): Core {
         if (promise && !(await waitAtMost(promise, STOP_WAIT_MS))) log?.warn('core.stop-timeout', { what });
       }
       // 背景執行緒當掉之後關不乾淨：照樣往下（log 寫一行）。
+      closed = true;
       await storage.close().catch((error: unknown) => log?.error('core.storage-close-failed', error));
       log?.info('core.stopped');
     },

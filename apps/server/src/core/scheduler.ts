@@ -85,7 +85,10 @@ export interface QueryRequest<T> {
   intradayBackfill?: InstrumentId;
   /** 上面那一檔是哪個市場的（主要市場以外的；次數記在那個市場的那一格，跟著它自己換日）。 */
   market?: string | undefined;
-  /** 送出之前再看一次還要不要（排隊時換了日的不送、不記帳）；沒給就是要。 */
+  /**
+   * 還要不要（換了日就不要了）；沒給就是要。排隊時不要了的不送、不記帳；存帳的時候不要了的也不送；
+   * 送出之後才不要的，回空不算來源出問題（不能因為前一天的查詢把新的一天停掉）。
+   */
   wanted?(): boolean;
   /** 回空的結果算不算「該有資料卻是空的」。 */
   expectData: boolean;
@@ -280,6 +283,10 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       reserved -= request.estimateBytes;
       return { ok: false, reason: 'failed', code: 'ledger' };
     }
+    if (request.wanted?.() === false) {
+      reserved -= request.estimateBytes;
+      return { ok: false, reason: 'failed', code: 'unwanted' };
+    }
     // 短時間窗照真的送出的時間算（存帳的這段時間可能已經過了一點）。
     const at = ledger.recent.indexOf(stamp);
     if (at >= 0) { ledger.recent[at] = Math.max(stamp, options.systemNow()); ledger.recent.sort((a, b) => a - b); }
@@ -298,7 +305,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       // message 是轉接器的錯誤說明（例如 HTTP 的狀態碼），不帶請求與回應的內容：status 印出來好查原因（第 8 段握手）。
       return { ok: false, reason: halted ? 'halted' : 'failed', code: result.error.code, message: result.error.message.slice(0, 500) };
     }
-    if (request.expectData && request.isEmpty(result.value)) {
+    if (request.expectData && request.wanted?.() !== false && request.isEmpty(result.value)) {
       await halt('empty');
       return { ok: false, reason: 'halted', code: 'empty' };
     }

@@ -1056,13 +1056,18 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     for (const id of [...gapSince.keys()]) if (!wanted.has(id)) gapSince.delete(id);
     for (const id of [...recheck.keys()]) if (!alerts.get(id)?.enabled) recheck.delete(id);
     if (changed) emitMode();
-    const tag = `alert-mode:${today() ?? ''}`;
-    const current = [...snapshotModeSet].sort();
-    if (degraded.length) {
-      notice({ kind: 'notice', title: '到價提醒改用快照', body: `${symbolsOf(current)} 拿不到即時行情，提醒改用快照判斷，可能晚到（最多 30 分鐘）`, tag, url: '/' });
-    } else if (recovered.length) {
-      const rest = current.length ? `；${symbolsOf(current)} 仍用快照判斷` : '';
-      notice({ kind: 'notice', title: current.length ? '到價提醒部分恢復即時' : '到價提醒恢復即時', body: `${symbolsOf(recovered)} 的提醒恢復即時判斷${rest}`, tag, url: '/' });
+    // 交易日不同的分開說（標籤是那一檔的交易日）：同一天的「改用快照」與「恢復即時」才會互相蓋掉。
+    for (const day of new Set([...degraded, ...recovered].map((id) => today(id)))) {
+      const of = (ids: Iterable<InstrumentId>) => [...ids].filter((id) => today(id) === day);
+      const tag = `alert-mode:${day ?? ''}`;
+      const current = of(snapshotModeSet).sort();
+      const back = of(recovered);
+      if (of(degraded).length) {
+        notice({ kind: 'notice', title: '到價提醒改用快照', body: `${symbolsOf(current)} 拿不到即時行情，提醒改用快照判斷，可能晚到（最多 30 分鐘）`, tag, url: '/' });
+      } else if (back.length) {
+        const rest = current.length ? `；${symbolsOf(current)} 仍用快照判斷` : '';
+        notice({ kind: 'notice', title: current.length ? '到價提醒部分恢復即時' : '到價提醒恢復即時', body: `${symbolsOf(back)} 的提醒恢復即時判斷${rest}`, tag, url: '/' });
+      }
     }
   };
 
