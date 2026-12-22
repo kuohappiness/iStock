@@ -106,6 +106,8 @@ export interface SnapshotStore {
    * （手上的成交、高低與量不動，資料時間不變），還沒有的放一份只有參考價的。別的交易日的不用。
    */
   setReferences(tradingDay: TradingDay, days: readonly InstrumentDay[]): void;
+  /** 臨時休市標在夜盤開始之後：手上的都不動，改算成這一個交易日的（參考價一樣是前一個日盤的）。 */
+  reassign(tradingDay: TradingDay): void;
   /** 全部商品的代號（刷新時照這個分批）。 */
   setInstruments(instruments: readonly InstrumentId[]): void;
   /** 放回存起來的那一份（重開時；別的交易日的不用）。 */
@@ -341,6 +343,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         if (!current) set({ type: 'snapshot', v: 0, instrument: d.instrument, source: 'core', ts: d.ts, tradingDay: day, referencePrice: d.referencePrice, volume: 0 });
         else if (current.referencePrice !== d.referencePrice) set({ ...current, referencePrice: d.referencePrice });
       }
+    },
+    reassign(day) {
+      if (tradingDay === undefined) return;
+      tradingDay = day;
+      for (const snapshot of [...snapshots.values()]) set({ ...snapshot, tradingDay: day });
     },
     setInstruments(list) {
       instruments = [...list];

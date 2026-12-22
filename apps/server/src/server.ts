@@ -418,15 +418,17 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     })),
     // 休市日的標記與取消：只認這台伺服器的市場（R1-S8）。
     'mark-closed': async (args) => {
-      const { venue, day } = closedDayArgs(args);
-      options.calendar.markClosed(venue, day);
-      await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
+      const { targets, day } = closedDayArgs(args);
+      for (const venue of targets) options.calendar.markClosed(venue, day);
+      for (const venue of targets) await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
       return { marked: true };
     },
     'unmark-closed': async (args) => {
-      const { venue, day } = closedDayArgs(args);
-      options.calendar.unmarkClosed(venue, day);
-      return { unmarked: await storage.unmarkClosed(venue, day) };
+      const { targets, day } = closedDayArgs(args);
+      for (const venue of targets) options.calendar.unmarkClosed(venue, day);
+      let unmarked = false;
+      for (const venue of targets) unmarked = (await storage.unmarkClosed(venue, day)) || unmarked;
+      return { unmarked };
     },
     'sim.hold': simOnly((args) => {
       const on = args.on !== false;
@@ -471,12 +473,12 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     commands[name] = fn;
   }
 
-  /** mark-closed、unmark-closed 的參數。 */
-  function closedDayArgs(args: Record<string, unknown>): { venue: Venue; day: string } {
-    const venue = args.venue === undefined ? options.venue : venues.find((v) => v === args.venue);
-    if (venue === undefined) throw new AdminError('市場只能是這台伺服器的市場');
+  /** mark-closed、unmark-closed 的參數。沒寫市場就是在跑的每一個：臺北市停止上班，台股和期貨同一天休市。 */
+  function closedDayArgs(args: Record<string, unknown>): { targets: readonly Venue[]; day: string } {
+    const targets = args.venue === undefined ? venues : venues.filter((v) => v === args.venue);
+    if (!targets.length) throw new AdminError('市場只能是這台伺服器的市場');
     if (typeof args.day !== 'string' || !isTradingDayText(args.day)) throw new AdminError('日期要寫成 YYYY-MM-DD');
-    return { venue, day: args.day };
+    return { targets, day: args.day };
   }
 
   const admin = createAdminChannel({ dataDir: options.dataDir, platform: options.platform, commands, log, readers: options.operators ?? [] });

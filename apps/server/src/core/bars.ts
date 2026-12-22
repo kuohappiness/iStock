@@ -115,6 +115,11 @@ export interface Backfill extends GapRange {}
 export interface BarSynthesizer {
   /** 換到這一個交易日：前一天的狀態全部清掉。 */
   reset(tradingDay: TradingDay): void;
+  /**
+   * 臨時休市標在（或取消在）夜盤開始之後：收到的都不動，改算成這一個交易日的；收到哪裡、還缺哪一段照新的時段算。
+   * 新的時段裡缺的那一段（原本不是這一天的）由呼叫的人用 liveStopped、liveStarted 記。
+   */
+  reassign(tradingDay: TradingDay, now: Micros): void;
   readonly tradingDay: TradingDay | undefined;
   /** 一筆即時成交。只合成正在收的那一檔（其他的不理，見檔頭）。 */
   trade(trade: Trade): void;
@@ -233,6 +238,25 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     reset(tradingDay) {
       day = tradingDay;
       states.clear();
+    },
+    reassign(tradingDay, now) {
+      if (day === undefined || day === tradingDay) return;
+      for (const st of states.values()) {
+        st.sessions = st.market.sessions(tradingDay);
+        st.closed = false;
+        // 一直在收的：原本那一天收盤時記的「停在收盤」不算（缺的那一段已經在 pending 裡）。
+        if (st.receiving) st.stoppedAt = undefined;
+        /** 這一段時間碰不碰得到新的時段。 */
+        const overlaps = (from: Micros, to: Micros) => st.sessions.some((s) => from < s.lateEnd && to >= s.start);
+        // 原本等的、要補的整段都在休市的那個白天：不用了。
+        if (st.awaiting !== undefined && !overlaps(st.awaiting, now)) st.awaiting = undefined;
+        if (st.pending && !overlaps(st.pending.from, st.pending.to)) {
+          options.events.onGapResolved(gapOf(st, st.pending));
+          st.pending = undefined;
+        }
+        for (const [start, bar] of st.history) st.history.set(start, { ...bar, tradingDay });
+      }
+      day = tradingDay;
     },
     get tradingDay() { return day; },
     get lateCount() { return late; },
@@ -386,7 +410,8 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       for (const bar of history) {
         if (bar.instrument !== range.instrument || bar.interval !== '1m' || bar.start < range.from || bar.start > range.to) continue;
         const { incomplete: _drop, seq: _seq, ...rest } = bar;
-        const final: Bar = { ...rest, final: true };
+        // 交易日照核心的：來源不知道使用者標的臨時休市。
+        const final: Bar = { ...rest, tradingDay: day, final: true };
         st.history.set(bar.start, final);
         options.events.onBar(final, 'history');
         covered.add(bar.start);

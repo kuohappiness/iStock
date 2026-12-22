@@ -424,6 +424,30 @@ export function importCorporateActions(db: DatabaseSync, actions: readonly Corpo
   return { saved: saveCorporateActions(db, checked), mismatched };
 }
 
+/** 一段時間裡的 1 分 K 屬於哪個交易日：[from, to)。 */
+export interface DaySpan { tradingDay: TradingDay; from: Micros; to: Micros }
+
+/**
+ * 臨時休市標在（或取消在）夜盤開始之後：這幾檔、這幾段時間裡的 1 分 K（正式的與即時合成的）與缺口改算成新的交易日；
+ * daily 這幾個時間點上伺服器自己合的日 K 少了（或多了）一晚，刪掉重合。回傳刪掉的那幾根。
+ */
+export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentId[], spans: readonly DaySpan[], daily: readonly Micros[]): { instrument: InstrumentId; start: Micros }[] {
+  const updates = [
+    `UPDATE bar SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
+    `UPDATE bar_live SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND start >= ? AND start < ? AND trading_day <> ?`,
+    `UPDATE gap SET trading_day = ? WHERE instrument = ? AND interval = '1m' AND from_start >= ? AND from_start < ? AND trading_day <> ?`,
+  ].map((sql) => db.prepare(sql));
+  const drop = db.prepare(`DELETE FROM bar WHERE instrument = ? AND interval = '1d' AND start = ? AND source = 'core'`);
+  const dropped: { instrument: InstrumentId; start: Micros }[] = [];
+  inTransaction(db, () => {
+    for (const instrument of instruments) {
+      for (const { tradingDay, from, to } of spans) for (const update of updates) update.run(tradingDay, instrument, from, to, tradingDay);
+      for (const start of daily) if (Number(drop.run(instrument, start).changes)) dropped.push({ instrument, start });
+    }
+  });
+  return dropped;
+}
+
 export interface MinuteCoverage {
   /** 這段時間裡的日 K（照日期排）：official 是交易所或 K 棒資料模組的。 */
   daily: { day: TradingDay; volume: number; high: number; low: number; close: number; official: boolean }[];
