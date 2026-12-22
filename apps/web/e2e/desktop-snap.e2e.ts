@@ -66,6 +66,36 @@ const setEditing = async (on: boolean) => {
   if ((await lock().getAttribute('aria-pressed') === 'true') !== on) await lock().click();
   await afterLayout(page);
 };
+/** 換到還沒拿過資料的那一檔、今天的 1 分 K 晚 400 毫秒到：資料到之前一個畫面都沒出現「還沒有今天的成交」。拿過的會留著，所以每次先重新整理。 */
+async function noEmptyFlash(what: string): Promise<void> {
+  for (const [from, to] of [['A001', 'A002'], ['A002', 'A001']] as const) {
+    await pick(from);
+    await reload();
+    let held = 0;
+    await page.route((url) => url.pathname === '/api/bars' && url.searchParams.get('interval') === '1m' && url.searchParams.get('instrument') === `SIM:${to}`, async (route) => {
+      held++;
+      await new Promise((r) => setTimeout(r, 400));
+      await route.continue();
+    });
+    await page.evaluate(() => {
+      const w = window as unknown as { flash: number; watching: boolean };
+      w.flash = 0;
+      w.watching = true;
+      const look = () => {
+        if (document.querySelector('[data-panel="intraday"] .ic-empty')?.checkVisibility()) w.flash++;
+        if (w.watching) requestAnimationFrame(look);
+      };
+      look();
+    });
+    await pick(to);
+    await page.waitForTimeout(700);
+    const flash = await page.evaluate(() => { const w = window as unknown as { flash: number; watching: boolean }; w.watching = false; return w.flash; });
+    await page.unrouteAll({ behavior: 'wait' });
+    assert.ok(held > 0, `${what}：沒有扣到 ${to} 的 1 分 K 請求`);
+    assert.equal(flash, 0, `${what}：${to} 的資料到之前出現了「還沒有今天的成交」`);
+    await drawn();
+  }
+}
 /** 版面存檔裡：接著今日走勢的 K 線有幾張、dockview 裡有幾塊今日走勢。 */
 const stored = () => page.evaluate((k) => {
   const { dock } = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params?: { snap?: string } }> } };
@@ -249,6 +279,7 @@ test('DL-6-1 換股票、換週期：今日走勢跟著 K 線那一檔，高度�
   await page.locator('dialog.alert-editor[open]').waitFor({ state: 'detached' });
   await pick('A001');
   await drawn();
+  await noEmptyFlash('接在 K 線上');
 });
 
 test('DL-6-2 重新整理後還接著；鎖定時拖不動、沒有 ×；拖離放回左下那組後是自己的價格軸，再重新整理照存的', async () => {
@@ -293,6 +324,7 @@ test('DL-6-2 重新整理後還接著；鎖定時拖不動、沒有 ×；拖離�
   await reload();
   assert.equal(await slot().isVisible(), false, '重新整理後還是分開的');
   assert.equal(await own(), 1);
+  await noEmptyFlash('自己的價格軸');
 });
 
 test('DL-6-2 拖離也能並排：放到五檔那一塊的下緣；按 × 關掉，從「面板」加得回來', async () => {
