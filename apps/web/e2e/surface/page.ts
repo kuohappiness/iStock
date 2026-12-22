@@ -8,7 +8,7 @@ import { venueSchedule } from '../../../../packages/model/src/schedule.ts';
 import { crispLine, localToMicros } from '@istock/sdk';
 import type {
   AlertAccess, Bar, ChartInterval, ChartSurface, DeviceData, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess,
-  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, WatchlistAccess,
+  SurfaceChange, SurfaceData, SurfaceFrame, SurfaceLabel, SurfaceLayer, SurfacePointer, SurfaceView, TodaySlot, WatchlistAccess,
 } from '@istock/sdk';
 
 /** 測試圖層畫什麼、要不要拿走滑鼠。價格是實際價格，位置是第幾根。 */
@@ -45,6 +45,8 @@ export interface PageConfig {
   panels: { key: string; instrument: InstrumentId }[];
   /** 每張圖登記的測試圖層；空的或沒寫是不登記。 */
   layers?: LayerConfig[];
+  /** 給 K 線今天那一塊的能力（PanelContext.today，電腦版第 6 段）：交出來的那一塊在 T.slots，測試自己打開、收起來。 */
+  today?: boolean;
 }
 
 export interface LayerLog {
@@ -59,6 +61,8 @@ export interface LayerLog {
   key: string[];
   keyUp: string[];
   leave: number;
+  /** todayChanged 收到的：座標（今天那一塊多寬）或 0（收起來）。 */
+  today: number[];
   /** 最後一次畫的：垂直線、水平線在畫布上的位置（實際的點）與像素比。 */
   last?: { vx?: number; hy?: number; ratio: { x: number; y: number }; width: number; height: number };
 }
@@ -73,15 +77,20 @@ const config: PageConfig = JSON.parse(decodeURIComponent(location.hash.slice(1))
 // ── 假的資料 ────────────────────────────────────────────────────────────
 const DECIMALS = 2;
 /** 每一檔的日 K：從 2026-06-01 起的平日，9102 少幾天（暫停交易），同步時圖上有空格。 */
-const MISSING: Record<string, ReadonlySet<number>> = { 'SIM:9102': new Set([100, 101, 102, 110]) };
+const MISSING: Record<string, ReadonlySet<number>> = { 'SIM:9102': new Set([100, 101, 102, 110]), 'SIM:9104': new Set([110]) };
 const days: string[] = [];
 for (let d = new Date(Date.UTC(2026, 5, 1)); days.length < 120; d.setUTCDate(d.getUTCDate() + 1)) {
   if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) days.push(d.toISOString().slice(0, 10));
 }
+/** 9103 的價位是別檔的一百倍：價格軸比較寬（兩張 K 線的價格軸一樣寬時，另一張跟著變寬）。 */
+const SCALE: Record<string, number> = { 'SIM:9103': 100 };
+/** 9104 第 110 個平日沒有 K 棒，之前的價位只有之後的一半：放大到只看後面時，前一根的收盤在價格範圍外。 */
+const scaleOf = (id: InstrumentId, i: number) => (id === 'SIM:9104' && i < 110 ? 0.5 : SCALE[id] ?? 1);
 const priceAt = (i: number, seed: number) => 10000 + Math.round(1500 * Math.sin((i + seed) / 9) + 600 * Math.sin((i * 7 + seed) / 5));
 const makeBar = (id: InstrumentId, interval: string, start: number, day: string, i: number, seed: number): Bar => {
-  const open = priceAt(i, seed);
-  const close = priceAt(i + 1, seed);
+  const scale = scaleOf(id, i);
+  const open = priceAt(i, seed) * scale;
+  const close = priceAt(i + 1, seed) * scale;
   return {
     v: 0, type: 'bar', source: 'test', ts: start, instrument: id, interval, start, tradingDay: day,
     open, close, high: Math.max(open, close) + 80 + (i % 5) * 20, low: Math.min(open, close) - 80 - (i % 3) * 20, volume: 1000 + (i % 7) * 300, final: true,
@@ -152,6 +161,7 @@ const alerts = { list: () => [], events: () => [], onChange: () => noop, state: 
 const logs: Record<string, LayerLog[]> = {};
 const surfaces: Record<string, ChartSurface<HTMLElement, CanvasRenderingContext2D>> = {};
 const removers: Record<string, (() => void)[]> = {};
+const slots: Record<string, TodaySlot<HTMLElement>> = {};
 
 function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: ChartSurface<HTMLElement, CanvasRenderingContext2D>): SurfaceLayer<CanvasRenderingContext2D> {
   let view: SurfaceView | undefined;
@@ -217,9 +227,10 @@ function testLayer(cfg: LayerConfig, log: LayerLog, color: string, surface: Char
     keyDown(k) { boom('keyDown'); log.key.push(k.key); return !!cfg.keys?.includes(k.key); },
     keyUp(k) { log.keyUp.push(k.key); },
     leave() { log.leave++; },
+    todayChanged(today) { log.today.push(today?.width ?? 0); },
   };
 }
-const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [], keyUp: [], leave: 0 });
+const emptyLog = (): LayerLog => ({ data: [], views: 0, draws: 0, down: [], move: [], up: [], cancel: 0, tap: [], key: [], keyUp: [], leave: 0, today: [] });
 
 const addLayers = (key: string, cfgs: readonly LayerConfig[]) => {
   const surface = surfaces[key]!;
@@ -244,6 +255,7 @@ for (const p of config.panels) {
     perf: { begin: noop, priceWritten: noop, chartSet: noop },
     select: noop, preload: noop,
     widgets: () => ({ setInstrument: noop, dispose: noop }),
+    ...(config.today ? { today: { offer: (slot: TodaySlot<HTMLElement>) => { slots[p.key] = slot; return () => { delete slots[p.key]; }; } } } : {}),
     layers: (surface): LayerHost => {
       surfaces[p.key] = surface as ChartSurface<HTMLElement, CanvasRenderingContext2D>;
       if (config.layers?.length) addLayers(p.key, config.layers);
@@ -421,7 +433,7 @@ async function frameTimes(key: string, ms: number) {
 declare global {
   interface Window {
     T: {
-      logs: typeof logs; surfaces: typeof surfaces; addLayers: typeof addLayers; removers: typeof removers;
+      logs: typeof logs; surfaces: typeof surfaces; slots: typeof slots; addLayers: typeof addLayers; removers: typeof removers;
       sample: typeof sample; hlineColumn: typeof hlineColumn; wheelAndSample: typeof wheelAndSample; sampleAfterNextMove: typeof sampleAfterNextMove; pending?: Promise<unknown>;
       pushBar: typeof pushBar; frameTimes: typeof frameTimes; canvases: typeof canvases; dispose(key: string): void;
       setInstrument(key: string, id: InstrumentId): void;
@@ -431,7 +443,7 @@ declare global {
   }
 }
 window.T = {
-  logs, surfaces, addLayers, removers, sample, hlineColumn, wheelAndSample, sampleAfterNextMove, pushBar, frameTimes, canvases, slotOfDay, dayAt,
+  logs, surfaces, slots, addLayers, removers, sample, hlineColumn, wheelAndSample, sampleAfterNextMove, pushBar, frameTimes, canvases, slotOfDay, dayAt,
   dispose: (key) => { built.find((b) => b.key === key)?.dispose(); },
   setInstrument: (key, id) => { built.find((b) => b.key === key)?.setInstrument(id); },
   holdSeries: (ids) => { for (const id of ids) holding.add(id); },

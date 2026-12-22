@@ -20,6 +20,8 @@
 //   （PanelContext.fixed，存在版面裡）。
 // - 圖面（畫線第 3 段，surface.ts）：別的模組（說明書的 provides.layers，例如畫線）在 K 線那一格登記一層，和 K 棒同一格畫；
 //   這裡只交出資料（setData）、同步的空格（logicals）與按鍵，不認得任何一層的內容。沒有層時圖和以前一樣。
+// - 今天那一塊（電腦版第 6 段，today.ts）：版面把今日走勢接在今天的 K 棒右邊時，這裡在 K 棒與價格軸之間讓出位置、交出共用的座標
+//   （價格軸與今天的分鐘），不認得接上來的面板。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
@@ -35,6 +37,8 @@ import { createStockPicker } from './pick.ts';
 import { createSyncGroup } from './sync.ts';
 import type { SyncMember } from './sync.ts';
 import { createSurface } from './surface.ts';
+import { createToday } from './today.ts';
+import type { Today } from './today.ts';
 
 export interface ChartMode { interval: ChartInterval; adjusted: boolean; label: string }
 
@@ -173,9 +177,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   status.className = 'kl-status';
   // 電腦版：標題列（週期列接在它的最後）、備註那一行、圖；手機照舊只有週期列與圖（手機的標題在報價面板）
   const head = phone ? undefined : createHead(context);
+  // 圖與今天那一塊的外框（版面有這個能力才有，today.ts）
+  const body = context.today ? document.createElement('div') : undefined;
+  if (body) { body.className = 'kl-body'; body.append(holder); }
   if (head) {
     head.element.append(bar);
-    root.append(head.element, head.note, holder, status);
+    root.append(head.element, head.note, body ?? holder, status);
   } else root.append(bar, holder, status);
 
   /** 同一頁的別張 K 線用的介面（電腦版才登記；sync.ts）。 */
@@ -814,7 +821,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let current: InstrumentId | undefined;
   // 圖表自己的現價標籤關掉（改用 tags.ts 的），現價的橫線改成點線；電腦版和手機一樣（第 4 段第 4 點）
   candles.applyOptions({ lastValueVisible: false, priceLineVisible: false });
-  const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent, time: (start, id) => slotTime(start, id) });
+  const tags = createPriceTags({ context, holder, chart, candles, current: () => current, bars: () => bars, decimals: () => decimals, accent: () => colors.accent, time: (start, id) => slotTime(start, id), extend: (list) => today?.setLines(list) });
+  let today: Today | undefined;
   // 圖面（畫線第 3 段）：一層拿走這一下時收掉十字線（同步中別張的也收）與手機長按那一塊
   const surface = createSurface(chart, candles, root, holder, phone ? 'phone' : 'desktop', {
     claimed: () => {
@@ -837,6 +845,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       const at = new Map(all.map((t, i) => [t, i]));
       return own.map((t) => at.get(t)!);
     },
+    today: () => today?.view(),
   });
   /** 交給圖面的資料（畫好的那一檔、那個週期）。 */
   const surfaceData = (id: InstrumentId): SurfaceData => {
@@ -1260,6 +1269,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     scheduleLines(i >= 0 && bars[i]!.start === updated.start ? i : bars.length - 1);
   };
 
+  /** 價格軸的字照這一檔的小數位數寫（接著今日走勢時由 today.ts 給）。 */
+  function applyPriceFormat() {
+    candles.applyOptions({ priceFormat: today?.priceFormat(decimals) ?? { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
+  }
   /** keepView：資料重拿（連上之後、換日、新的除權息）時不捲回最新，使用者拉回去看的位置留著（第二輪審查 R2-N1）。 */
   async function load(painted?: Promise<void>, keepView = false): Promise<void> {
     const id = current;
@@ -1311,7 +1324,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     bars = result.bars;
     warm = result.warmup ?? [];
     pointed = undefined;
-    candles.applyOptions({ priceFormat: { type: 'price', precision: decimals, minMove: 1 / 10 ** decimals } });
+    applyPriceFormat();
     // 圖上原本是同一檔同一週期才留著使用者看的位置；換檔、換週期那一次沒畫出來（拿不到、被蓋掉），由重拿畫上的也捲到最新（第三輪審查 R3-S3）
     const sameView = shown === `${id}|${modeKey(want)}`;
     const sameMode = shown.split('|')[1] === modeKey(want);
@@ -1409,7 +1422,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       },
       crosshairAt(time) {
         // 收掉也記成別張放的：收掉時圖表回報的事件不會再傳回去（不然兩張互傳）
-        if (time === undefined) { syncedCrosshair = true; chart.clearCrosshairPosition(); setPointed(undefined, undefined); return; }
+        if (time === undefined) { syncedCrosshair = true; chart.clearCrosshairPosition(); today?.crosshairAt(undefined); setPointed(undefined, undefined); return; }
         const idx = timeIndex.get(time);
         // 價格放在那一根的收盤；空的一格放前一根的（十字線的橫線要在圖上）
         let b = idx === undefined ? undefined : bars[idx];
@@ -1418,6 +1431,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         if (!b) return;
         syncedCrosshair = true;
         chart.setCrosshairPosition(b.close / 10 ** decimals, time as UTCTimestamp, candles);
+        today?.crosshairAt(b.close / 10 ** decimals);
         setPointed(idx, idx === undefined ? time : undefined);
       },
       axisWidth: () => chart.priceScale('right').width(),
@@ -1433,12 +1447,23 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   refreshHead();
   // 別的模組的圖層（說明書的 provides.layers）：主程式照說明書載入，交給它這張圖的圖面
   const layerHost: LayerHost | undefined = context.layers?.(surface.surface);
+  // 今天那一塊：圖都建好了才交給版面（版面可能當場就把今日走勢接上來）
+  if (body) {
+    today = createToday({
+      body, chart, candles, current: () => current, formatChanged: applyPriceFormat,
+      shown: () => (current && shown.startsWith(`${current}|`) ? { instrument: current, day: bars.at(-1)?.tradingDay } : undefined),
+      changed: (view) => surface.todayChanged(view),
+      opened: () => { tags.update(); goLatest(); },
+    });
+  }
+  const withdrawToday = today && context.today?.offer(today.slot);
 
   return {
     setInstrument(id) {
       if (id === current) return;
       current = id;
       head?.setInstrument(id);
+      today?.instrumentChanged(id);
       offBar();
       offAction();
       offBar = context.data.onBar(id, onBar);
@@ -1453,8 +1478,10 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       void load(afterPaint());
     },
     dispose() {
+      withdrawToday?.();
       layerHost?.dispose();
       surface.dispose();
+      today?.dispose();
       if (member) syncGroup.leave(member);
       member = undefined;
       picker?.dispose();

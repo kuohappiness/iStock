@@ -3,6 +3,7 @@
 // 草案期間（版本 0）可以直接改；定案後改介面要加版本，核心在過渡期同時提供新舊兩版。
 import type { IndicatorInfo } from './indicator.ts';
 import type { ChartSurface, LayerHost } from './surface.ts';
+import type { TodayHost, TodayScale } from './today.ts';
 import type { Alert, AlertCommand, AlertEvent, AlertNote, AlertRejectCode, Bar, Book, CorporateAction, DeletedDrawingsResponse, DeviceMessage, DrawingChange, DrawingResult, DrawingsResponse, GroupLive, InstrumentDay, Instrument, InstrumentId, MarketData, MarketPhase, Micros, Snapshot, Trade, TradingDay } from '@istock/model';
 
 export * from '@istock/model';
@@ -15,6 +16,7 @@ export * from './frame.ts';
 export * from './indicator.ts';
 export * from './indices.ts';
 export * from './surface.ts';
+export * from './today.ts';
 
 export const SDK_VERSION = 0;
 
@@ -547,6 +549,16 @@ export interface PanelContext<Element = object> {
    * 每個拿到這個圖面。面板不認得圖層的內容，關掉時叫回傳的 dispose。主程式沒有這個能力時是 undefined。
    */
   readonly layers?: (surface: ChartSurface<Element>) => LayerHost;
+  /**
+   * 今天那一塊（電腦版第 6 段，today.ts）：K 線圖把今天的 K 棒右邊讓出來的位置交給版面，版面把今日走勢接上去。
+   * 版面沒有這個能力時（手機的一次一頁）是 undefined。
+   */
+  readonly today?: TodayHost<Element>;
+  /**
+   * 這個面板接在 K 線今天的 K 棒右邊時的共用座標（電腦版第 6 段）：照它畫，不畫自己的價格軸。單獨放著時是 undefined。
+   * 接上、拖離時面板都重新建立，所以一個面板從頭到尾有或沒有，不會中途變。
+   */
+  readonly scale?: TodayScale;
 }
 
 /**

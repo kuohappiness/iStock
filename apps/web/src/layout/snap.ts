@@ -1,0 +1,250 @@
+// 今日走勢吸附到 K 線（docs/tasks/desktop-layout.md 第 6 段；docs/plans/ui-design.md〈今日走勢〉）：編輯版面時把今日走勢的標籤拖到
+// K 線今天那根 K 棒右邊，亮出落點，放開就接在 K 棒與價格軸之間；從上緣的把手拖離，放到別的位置就又是自己的一塊。
+// - 這裡只管落點與狀態：位置與座標由面板自己交出來（SDK 的 TodaySlot），不認得圖怎麼畫。
+// - 接上的今日走勢不是 dockview 的一塊，記在 K 線那個面板的參數裡（snap），跟著版面存、每一套排法各記。
+// - 有兩張 K 線時只接第一張（跟著連動群組的那一張）；已經接著時不再接第二個。
+// - 只認今日走勢這一種；別的面板拖到同一個地方照 dockview 原本的落點（並排、疊分頁）。
+import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-core';
+import type { PanelMenuItem, PanelTab, TodaySlot, TodayZone } from '@istock/sdk';
+import type { MountedPanel } from './host.ts';
+import { createTabMenu } from './menu.ts';
+import { contains, dropDirection, dropRect } from './drop.ts';
+import type { DropDirection, Rect } from './drop.ts';
+
+/** 可以接上去的面板種類。 */
+export const SNAP = 'intraday';
+/** 拖多遠才算拖（像素）。 */
+const DRAG_START = 5;
+export interface SnapDeps {
+  api: DockviewApi;
+  /** 面板的標題（說明書的短名字）。 */
+  title: string;
+  editing(): boolean;
+  /** 把今日走勢掛進 target，照 slot 的座標畫。 */
+  mount(target: HTMLElement, host: IDockviewPanel, slot: TodaySlot<HTMLElement>, tab: PanelTab): MountedPanel;
+  /** 拿掉 dockview 裡原本的那一塊（不算使用者關掉）。 */
+  remove(panel: IDockviewPanel): void;
+  /** 拖離後放回版面。 */
+  place(host: IDockviewPanel, group: DockviewGroupPanel, direction: DropDirection): void;
+  /** 版面變了：重畫鎖定的樣子、存檔。 */
+  changed(): void;
+}
+
+export interface Snap {
+  /** 一張 K 線交出它讓得出來的那一塊（PanelContext.today）；存的版面裡接著的，這時接回去。 */
+  offer(hostId: string, slot: TodaySlot<HTMLElement>): () => void;
+  /** 拖到一半的作廢、落點收掉（鎖定版面時）。 */
+  cancel(): void;
+  dispose(): void;
+}
+
+interface Guest { panel: MountedPanel; menu: ReturnType<typeof createTabMenu>; frame: HTMLElement }
+
+export function createSnap(deps: SnapDeps): Snap {
+  const { api } = deps;
+  const slots = new Map<string, TodaySlot<HTMLElement>>();
+  const guests = new Map<string, Guest>();
+  const snapOf = (p: IDockviewPanel) => (p.params as { snap?: unknown } | undefined)?.snap;
+  const fixedOf = (p: IDockviewPanel) => (p.params as { fixed?: unknown } | undefined)?.fixed;
+
+  // 落點：和 dockview 的落點同一個樣子（app.css）
+  const mark = document.createElement('div');
+  mark.className = 'dock-snap-mark';
+  mark.hidden = true;
+  mark.setAttribute('aria-hidden', 'true');
+  const markText = document.createElement('span');
+  mark.append(markText);
+  document.body.append(mark);
+  const show = (r: Rect | undefined, text = '') => {
+    mark.hidden = !r;
+    if (!r) return;
+    Object.assign(mark.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.right - r.left}px`, height: `${r.bottom - r.top}px` });
+    markText.hidden = !text;
+    if (markText.textContent !== text) markText.textContent = text;
+  };
+
+  const attach = (host: IDockviewPanel, slot: TodaySlot<HTMLElement>) => {
+    if (guests.size) return;
+    const frame = document.createElement('div');
+    frame.className = 'dock-snap';
+    const content = document.createElement('div');
+    content.className = 'dock-snap-body';
+    const bar = document.createElement('div');
+    bar.className = 'dock-snap-bar';
+    const grip = document.createElement('div');
+    grip.className = 'dock-snap-grip';
+    grip.textContent = deps.title;
+    let items: readonly PanelMenuItem[] = [];
+    const menu = createTabMenu(() => items);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'dock-snap-close';
+    close.textContent = '✕';
+    close.setAttribute('aria-label', `關閉${deps.title}`);
+    close.addEventListener('click', () => { release(host); deps.changed(); });
+    bar.append(grip, menu.element, close);
+    frame.append(content, bar);
+    slot.element.append(frame);
+    slot.open(true);
+    const tab: PanelTab = {
+      setBadge: () => {},
+      visible: () => host.api.isVisible,
+      onVisibility: (listener) => { const d = host.api.onDidVisibilityChange((e) => listener(e.isVisible)); return () => d.dispose(); },
+      setMenu: (next) => { items = next; menu.refresh(); },
+    };
+    guests.set(host.id, { panel: deps.mount(content, host, slot, tab), menu, frame });
+    grip.addEventListener('pointerdown', (e) => { if (deps.editing() && e.button === 0) drag(host, slot, grip, e); });
+  };
+  /** 收掉接著的（K 線關掉、拖離、按 ×）。 */
+  const detach = (hostId: string) => {
+    const guest = guests.get(hostId);
+    if (!guest) return;
+    stopDrag();
+    guests.delete(hostId);
+    guest.panel.dispose();
+    guest.menu.dispose();
+    guest.frame.remove();
+    slots.get(hostId)?.open(false);
+  };
+  const release = (host: IDockviewPanel) => {
+    detach(host.id);
+    host.api.updateParameters({ snap: undefined });
+  };
+
+  // ── 拖上去：dockview 拖標籤時，游標在落點裡就換成自己的落點 ─────────────
+  /** 接得上的那一張：第一張跟著連動群組的（都固定看一檔時是第一張）；一個版面只接一張，哪一張接著了就沒有。 */
+  const target = (): { host: IDockviewPanel; slot: TodaySlot<HTMLElement>; zone: TodayZone } | undefined => {
+    if (guests.size) return undefined;
+    const hosts = api.panels.filter((p) => slots.has(p.id));
+    const host = hosts.find((p) => fixedOf(p) === undefined) ?? hosts[0];
+    if (!host) return undefined;
+    const slot = slots.get(host.id)!;
+    const zone = slot.zone();
+    return zone && { host, slot, zone };
+  };
+  let dragged: IDockviewPanel | undefined;
+  const over = (e: { clientX: number; clientY: number }) => {
+    const t = dragged && target();
+    return t && contains(t.zone, e.clientX, e.clientY) ? t : undefined;
+  };
+  const onMove = (e: PointerEvent) => { const t = over(e); show(t?.zone, t ? '接在今天的 K 棒右邊' : ''); };
+  const stopTab = () => {
+    dragged = undefined;
+    show(undefined);
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', stopTab, true);
+    window.removeEventListener('keydown', onEscape, true);
+  };
+  const onEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') stopTab(); };
+  const onUp = (e: PointerEvent) => {
+    const t = over(e);
+    const panel = dragged;
+    stopTab();
+    if (!t || !panel) return;
+    // dockview 先收完自己的拖拉（它的落點在 onWillShowOverlay 擋掉了），再把那一塊換過去
+    setTimeout(() => {
+      if (!api.getPanel(panel.id) || !api.getPanel(t.host.id) || guests.size || !deps.editing()) return;
+      deps.remove(panel);
+      t.host.api.updateParameters({ snap: SNAP });
+      attach(t.host, t.slot);
+      deps.changed();
+    }, 0);
+  };
+  const offDrag = api.onWillDragPanel((e) => {
+    if (e.panel.api.component !== SNAP) return;
+    stopTab();
+    dragged = e.panel;
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', stopTab, true);
+    window.addEventListener('keydown', onEscape, true);
+  });
+  const offOverlay = api.onWillShowOverlay((e) => { if (over(e.nativeEvent as unknown as PointerEvent)) e.preventDefault(); });
+
+  // ── 拖離：從把手拖出去，指到哪一塊就照 dockview 的規則並排或疊分頁 ────────
+  let stopDrag = () => {};
+  function drag(host: IDockviewPanel, slot: TodaySlot<HTMLElement>, grip: HTMLElement, start: PointerEvent) {
+    stopDrag();
+    start.preventDefault();
+    grip.setPointerCapture(start.pointerId);
+    let moving = false;
+    let drop: { group: DockviewGroupPanel; direction: DropDirection } | undefined;
+    const find = (x: number, y: number) => {
+      const zone = slot.zone();
+      if (zone && contains(zone, x, y)) return undefined;
+      for (const group of api.groups) {
+        const r = group.element.getBoundingClientRect();
+        if (!r.width || !r.height || !contains(r, x, y)) continue;
+        const header = group.header.hidden ? 0 : group.element.querySelector('.dv-tabs-and-actions-container')?.getBoundingClientRect().height ?? 0;
+        const direction = dropDirection(r, x, y, header);
+        return { group, direction, rect: dropRect(r, direction) };
+      }
+      return undefined;
+    };
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== start.pointerId) return;
+      if (!moving && Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) < DRAG_START) return;
+      moving = true;
+      const found = find(e.clientX, e.clientY);
+      drop = found;
+      show(found?.rect);
+    };
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== start.pointerId) return;
+      const to = moving ? drop : undefined;
+      stopDrag();
+      if (!to || !deps.editing()) return;
+      release(host);
+      deps.place(host, to.group, to.direction);
+      deps.changed();
+    };
+    // 拖到一半，指著的那一塊被關掉（鍵盤）：落點跟著收掉，放開時還接著
+    const offGroup = api.onDidRemoveGroup((group) => { if (drop?.group === group) { drop = undefined; show(undefined); } });
+    // 用鍵盤換到同一組的別頁：把手跟著 K 線離開畫面，收不到放開
+    const offVisible = host.api.onDidVisibilityChange((e) => { if (!e.isVisible) stopDrag(); });
+    const cancel = (e: PointerEvent) => { if (e.pointerId === start.pointerId) stopDrag(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); stopDrag(); } };
+    stopDrag = () => {
+      stopDrag = () => {};
+      show(undefined);
+      offGroup.dispose();
+      offVisible.dispose();
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', end);
+      grip.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      if (grip.hasPointerCapture(start.pointerId)) grip.releasePointerCapture(start.pointerId);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+  }
+
+  return {
+    offer(hostId, slot) {
+      slots.set(hostId, slot);
+      const host = api.getPanel(hostId);
+      if (host && snapOf(host) === SNAP) {
+        attach(host, slot);
+        // 存檔裡不只一張記著接著：只接第一張，別張的記號拿掉（不然關掉它時會多補一份）
+        if (!guests.has(hostId)) host.api.updateParameters({ snap: undefined });
+      }
+      return () => {
+        if (slots.get(hostId) !== slot) return;
+        detach(hostId);
+        slots.delete(hostId);
+      };
+    },
+    cancel() { stopTab(); stopDrag(); },
+    dispose() {
+      stopTab();
+      stopDrag();
+      offDrag.dispose();
+      offOverlay.dispose();
+      for (const id of [...guests.keys()]) detach(id);
+      mark.remove();
+    },
+  };
+}

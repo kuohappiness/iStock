@@ -8,6 +8,7 @@
 // - 分頁標籤：寫說明書的短名字（tab），旁邊可以有面板自己給的短字（PanelContext.tab，例如還沒看過的提醒數）。
 // - 標籤列右邊的「⋯」（第 4 段）：選中的那一頁有顯示選項（PanelTab.setMenu）才出現，點了列出那一頁的勾選項目（menu.ts）。
 // - 版面存在裝置上（desktop-store.ts）；骨架版的舊存檔換成新的預設版面一次；存檔裡這一版沒有的面板種類拿掉。
+// - 今日走勢吸附到 K 線（第 6 段，snap.ts）：接上的不是 dockview 的一塊，記在 K 線面板的參數（snap）裡。
 // - 兩套排法（第 3 段第 3 點，PanelContext.place）：自選股直式（tall，上面那一種）與橫式（wide：K 線佔滿上面整個寬度，
 //   下面一列左邊自選股、右邊那組分頁）。面板要換形狀時，現在這一套記起來、換到另一套上一次的樣子（沒有就用那一套的預設）；
 //   在編輯版面改過的各自記住，換來換去不會蓋掉。換的時候 dockview 整份重讀，面板都重新建立。
@@ -19,6 +20,8 @@ import { panelTypes } from '../modules.ts';
 import { defaultSideWidth, LAYOUT_STORE, readLayout, withActiveViews, writeLayout } from './desktop-store.ts';
 import type { OtherLayouts } from './desktop-store.ts';
 import { createTabMenu } from './menu.ts';
+import { createSnap, SNAP } from './snap.ts';
+import type { Snap } from './snap.ts';
 import { onTradesPref, setShowTrades, showTrades } from '../trades-pref.ts';
 
 /** 💡 橫式那一套下面那一列的高度（像素）：自選股每檔一欄放得下股名、成交、幅度與群組清單，右邊那組分頁看得到五檔。 */
@@ -26,8 +29,11 @@ export const WIDE_ROW_HEIGHT = 190;
 import { mountPanel } from './host.ts';
 import type { HostDeps, MountedPanel } from './host.ts';
 
-/** 面板在版面裡的參數：連動群組，與固定看哪一檔（PanelContext.fixed，第 5 段；跟著群組時不寫）。 */
-interface Params { link: string | null; fixed?: string }
+/**
+ * 面板在版面裡的參數：連動群組、固定看哪一檔（PanelContext.fixed，第 5 段；跟著群組時不寫），
+ * 與接在這一張 K 線上的面板種類（snap，第 6 段；沒接時不寫。之前的版本不認得，讀了也不會壞，只是不接）。
+ */
+interface Params { link: string | null; fixed?: string; snap?: string }
 
 /** 面板的標題（分頁標籤）：說明書的短名字（沒有就用名稱）；連動群組 A 是預設，不寫，其他群組才加「· B」。 */
 const titleOf = (type: string, link: string | null) => {
@@ -204,11 +210,32 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
             save: (instrument: string | undefined) => { panel.updateParameters({ fixed: instrument }); save(); },
           };
           const onApplies = (applies: boolean) => { if (applies) skipped.delete(options.id); else skipped.add(options.id); paintSkip(options.id); };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed, onApplies);
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed, onApplies, { today: { offer: (slot) => snap.offer(options.id, slot) } });
         },
         dispose: () => { skipped.delete(options.id); badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
       };
     },
+  });
+
+  const snap: Snap = createSnap({
+    api,
+    title: titleOf(SNAP, 'A'),
+    editing: () => editing,
+    mount: (target, host, slot, tab) => mountPanel(target, SNAP, (host.params as Partial<Params> | undefined)?.link ?? null, `${host.id}/${SNAP}`, deps, 'desktop', tab, undefined, undefined, undefined, { scale: slot.scale }),
+    remove: (panel) => {
+      // 正在看的那一頁拿走了：換到它旁邊的那一頁（dockview 自己會跳到上一次加的，常常是最後一頁）
+      const { group } = panel;
+      const at = group.panels.indexOf(panel);
+      const next = group.activePanel === panel ? [...group.panels.slice(at + 1), ...group.panels.slice(0, at).reverse()].find((p) => !skipped.has(p.id)) : undefined;
+      internal(() => api.removePanel(panel));
+      next?.api.setActive();
+    },
+    place: (host, group, direction) => {
+      const link = (host.params as Partial<Params> | undefined)?.link ?? null;
+      // 疊成分頁時放在最前面（預設版面的位置；放最後面在窄的左欄會被收進「∨」，下次不好拖）
+      add(SNAP, link, { referenceGroup: group, direction, ...(direction === 'within' ? { index: 0 } : {}) });
+    },
+    changed: () => { applyLock(); save(); },
   });
 
   /** 鎖定：關掉拖拉、藏起只有一塊的分頁標題列、藏起關閉鈕（CSS 看 dock-locked）；編輯版面時全部打開。 */
@@ -237,10 +264,10 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
 
   /** 左下那組分頁（今日走勢、五檔、分價、提醒）裡的一塊：補分價、逐筆時加在它旁邊（疊成分頁、不換掉正在看的那一頁）。 */
   const STACK = ['intraday', 'book', 'price-volume', 'stock-alerts'];
-  const addToStack = (type: string) => {
+  const addToStack = (type: string, index?: number) => {
     const ref = api.panels.find((p) => STACK.includes(p.api.component));
     const link = ref ? ((ref.params as Partial<Params> | undefined)?.link ?? 'A') : 'A';
-    add(type, link, ref ? { referencePanel: ref, direction: 'within' } : { direction: 'right' }, !!ref);
+    add(type, link, ref ? { referencePanel: ref, direction: 'within', ...(index === undefined ? {} : { index }) } : { direction: 'right' }, !!ref);
   };
   /**
    * 逐筆照設定頁的開關（trades-pref.ts，預設關；草稿 P10）：關著時拿掉、開著卻沒有時加進左下那組分頁。有改回 true。
@@ -259,6 +286,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   // 編輯版面按 × 關掉逐筆：等於在設定頁關掉（不然重新整理又照設定加回來）
   const offRemove = api.onDidRemovePanel((p) => {
     if (editing && !quiet && p.api.component === 'trades' && showTrades() && !api.panels.some((x) => x.api.component === 'trades')) setShowTrades(false);
+    // 關掉接著今日走勢的 K 線：今日走勢不跟著不見，放回左下那組分頁
+    if (!quiet && (p.params as Partial<Params> | undefined)?.snap === SNAP) addToStack(SNAP, 0);
   });
 
   const defaults = () => {
@@ -442,10 +471,10 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       panel?.api.setActive();
       return !!panel;
     },
-    setEditing: (on) => { editing = on; applyLock(); },
+    setEditing: (on) => { editing = on; if (!on) snap.cancel(); applyLock(); },
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
     reset: () => { other = {}; defaults(); save(); },
-    dispose: () => { clearTimeout(shapeTimer); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); },
+    dispose: () => { clearTimeout(shapeTimer); snap.dispose(); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); },
   };
 }

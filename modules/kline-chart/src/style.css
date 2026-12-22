@@ -162,3 +162,20 @@
    在線的值、價格標籤之上，在「更多」這些清單之下 */
 .kl-surface { position: absolute; pointer-events: none; z-index: 5; overflow: hidden; }
 .kl-surface[hidden] { display: none; }
+
+/* 今天那一塊（docs/tasks/desktop-layout.md 第 6 段，today.ts）：接上時圖的右邊空出 --kl-dock，圖表的價格軸（每一列第三格）推到最右邊，
+   空出來的地方放接上來的面板。沒接時（沒有 .kl-docked）都不生效 */
+.kl-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.kl-body > .kl-chart { min-width: 0; }
+.kl-docked > .kl-chart { margin-right: var(--kl-dock); }
+.kl-docked .tv-lightweight-charts { overflow: visible !important; }
+.kl-docked .tv-lightweight-charts tr > td:nth-child(3) { position: relative; left: var(--kl-dock); }
+.kl-docked .kl-tags { right: calc(-1 * var(--kl-dock)); }
+.kl-today { position: absolute; top: 0; bottom: 0; z-index: 2; overflow: hidden; background: var(--chart-bg); }
+.kl-today[hidden] { display: none; }
+.kl-today-lines, .kl-today-guest { position: absolute; inset: 0; }
+.kl-today-lines { pointer-events: none; border-left: 1px solid var(--chart-border); }
+.kl-today-lines > i { position: absolute; left: 0; right: 0; height: 0; }
+.kl-today-lines > i[hidden] { display: none; }
+.kl-today-rule { border-top: 1px solid var(--chart-border); }
+.kl-today-cross { border-top: 1px dashed transparent; }

@@ -98,3 +98,12 @@ test('indexRange：指數以昨收為中心上下一樣，放得下今天的高�
   assert.deepEqual(indexRange(2000000, []), { hi: 2011000, lo: 1989000 });
   assert.deepEqual(indexRange(2000000, [2030000, 1990000]), { hi: 2033000, lo: 1967000 });
 });
+
+test('接在 K 線旁邊（電腦版第 6 段）：分鐘與價格照共用的座標換算，自己的範圍不看；沒給座標時照舊', () => {
+  const minutes = [k(0, 100), k(10, 110)];
+  const g = geometry(minutes, 90, 300, { range: { hi: 200, lo: 50 }, coords: { x: (m) => 10 + m * 2, y: (p) => 500 - p } })!;
+  assert.equal(g.line, '10,400 30,390');
+  assert.equal(g.refY, 410);
+  assert.equal(g.area, '10,400 30,390 30,410 10,410');
+  assert.deepEqual(g.bars.map((b) => b.x), [10, 30]);
+});
