@@ -498,7 +498,7 @@ const taipeiTime = (iso) => {
 
 /**
  * 「進行中的 PR 與待辦」一節。live：liveState 的結果 { prs: [{ number, title, branch, draft }], others, due: [{ line, summary, reason }], decision, error }。
- * 網頁是公開的：PR 只有 repo 擁有者開的，只放編號、標題、分支，不放說明（交接單）；文字一律跳脫。
+ * 網頁是公開的：PR 只有 repo 擁有者開的，只放編號、標題、分支，不放PR 說明；文字一律跳脫。
  * repoUrl 是 …/<owner>/<repo>/blob/<分支>：PR 與 backlog 的連結從它推，沒有就只放文字。
  */
 export function renderLive(live, { repoUrl = '', builtAt = '' } = {}) {
@@ -541,7 +541,7 @@ async function liveState(root, today) {
   return liveFrom(found, due);
 }
 
-/** collectPulls 的結果 → 網頁要的：只留 repo 擁有者開的 PR 的編號、標題、分支、是不是草稿；別人開的只算個數；說明（交接單）不帶。 */
+/** collectPulls 的結果 → 網頁要的：只留 repo 擁有者開的 PR 的編號、標題、分支、是不是草稿；別人開的只算個數；PR 說明不帶。 */
 export function liveFrom(found, due) {
   if (found.error) return { error: true, prs: [], others: 0, due, decision: '' };
   const mine = found.prs.filter((pr) => pr.mine);

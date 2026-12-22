@@ -223,7 +223,7 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
   }
 });
 
-describe('cloud-setup：開場摘要（tools/in-flight.mjs，D-015 第 4 點）', () => {
+describe('cloud-setup：開場摘要（tools/in-flight.mjs）', () => {
   /** 放一支假的 tools/in-flight.mjs，用 stdin 給 SessionStart 的資料跑一次開場。 */
   const startWith = (name, script, { input = '{"source":"startup"}', args = [], env = {} } = {}) => {
     const dirs = setup(name);
