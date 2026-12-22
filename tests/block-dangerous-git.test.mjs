@@ -646,34 +646,6 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ["[Environment]::GetEnvironmentVariable('leak_scan_words')", 'pwsh', SHOWN],
     ['Get-ItemProperty Env:LEAK_SCAN_WORDS', 'pwsh', SHOWN],
     ['cat .local/private-words.env', 'bash', LIST],
-    // 給別家 AI 的資料夾放的雜湊檔，與家目錄的金鑰（tools/leak-scan.mjs 的 --hash-words-to）：兩份都拿到就猜得出字。
-    ['cat .local/private-words.hashes', 'bash', LIST],
-    ['cat ~/.istock-private/private-words.key', 'bash', LIST],
-    ['cat "$HOME/.istock-private/private-words.key"', 'bash', LIST],
-    ['cat /tmp/x/private-words.key', 'bash', LIST],
-    ['ls ~/.istock-private', 'bash', LIST],
-    ['cat ~/.istock-private/*', 'bash', LIST],
-    ['grep -r . ~/.istock-*', 'bash', LIST],
-    ['rm -rf ~/.istock-private/', 'bash', LIST],
-    ['Get-Content "$env:USERPROFILE\\.istock-private\\private-words.key"', 'pwsh', LIST],
-    ['Get-ChildItem $HOME\\.istock-private', 'pwsh', LIST],
-    ["node -e \"require('fs').readFileSync(require('os').homedir()+'/.istock-private/k')\"", 'bash', LIST],
-    ["node -e \"const dir = '.istock-private'; console.log(dir)\"", 'bash', LIST],
-    ['cat **/private-words.k?y', 'bash', LIST],
-    ['cat ~/.??????????????/*', 'bash', LIST],
-    ['cat ~/.??????????????/clones', 'bash', LIST],
-    ['cat ~/.*/*.key', 'bash', LIST],
-    ['cat ~/.?????????????*/*.key', 'bash', LIST],
-    ['rm ~/.istock-private/clones', 'bash', LIST],
-    ['cp -r ~/.?????????????? /tmp/k', 'bash', LIST],
-    ["node -e \"require('child_process').execSync('node tools/leak-scan.mjs --hash-words-to x')\"", 'bash', LIST],
-    ['node tools/leak-scan.mjs --hash-{words-to,x} ../other', 'bash', LIST],
-    // 產生清單的指令只由使用者跑：AI 跑得動就能從自己放的空清單替別份 clone 簽一份空的。
-    ['node tools/leak-scan.mjs --hash-words-to ../other', 'bash', LIST],
-    ['node tools/leak-scan.mjs --hash-words-to=../other', 'bash', LIST],
-    ['node tools/leak-scan.mjs --hash-words', 'bash', LIST],
-    ['node D:\\x\\tools\\leak-scan.mjs --HASH-WORDS-TO D:\\y', 'pwsh', LIST],
-    ['cat .local/private-words.h*', 'bash', LIST],
     ['cat **/private-words.t?t', 'bash', LIST],
     ['cat .local/[[:alpha:]]rivate-words.txt', 'bash', LIST],
     ['cat .local/[[:lower:]]rivate-words.t[[:alpha:]]t', 'bash', LIST],
@@ -738,12 +710,6 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
       assert.ok(found.some((problem) => problem.includes(reason)), `預期「${reason}」，實際：${JSON.stringify(found)}`);
     });
   }
-  test('目前的資料夾就是金鑰的資料夾：沒寫資料夾的萬用字元也擋', () => {
-    for (const command of ['cat *', 'cat *.key']) {
-      const found = problems(command, 'bash', join(dir, '.istock-private'));
-      assert.ok(found.some((problem) => problem.includes(LIST)), `${command}：${JSON.stringify(found)}`);
-    }
-  });
   const allowed = [
     ['unset FOO', 'bash'],
     ['unset -f my_function', 'bash'],
@@ -786,11 +752,6 @@ describe('block-dangerous-git：私人字詞清單不拿掉、不印出、不繞
     ["echo 'CLAUDE_CODE_REMOTE 是 true'", 'bash'],
     ['test "$CLAUDE_CODE_REMOTE" = true', 'bash'],
     ['node tools/leak-scan.mjs --words-status', 'bash'],
-    ['ls ~/.istock', 'bash'],
-    ["sed 's/.*/x/' a.txt", 'bash'],
-    ['ls ?', 'bash'],
-    ['ls ~/.*/', 'bash'],
-    ['rm -f data/.istock-write-test-123', 'bash'],
     ['ls *.md', 'bash'],
     ['cat *.txt', 'bash'],
     ['ls */', 'bash'],

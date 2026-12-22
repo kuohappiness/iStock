@@ -253,5 +253,4 @@ Leak-Read: clean
 | 舊的 | 怎麼處理 |
 |---|---|
 | 九欄交接單與 `handoff` 檢查 | 第 2 步和新範本在同一個 PR 對調。`main` 的保護規則要它綠燈，不能先拿掉 |
-| 給 Gemini 專用資料夾的雜湊檔 | 第 2 步刪掉：Gemini 改用雲端加空清單。**Claude 雲端環境變數裡的清單、使用者電腦上的明文清單都不動** |
-| Gemini CLI 的防護（`.gemini/`、`tools/gemini-git.mjs`） | 先留著，第 2 步決定哪些規則搬進 `gh`、`git` 的外層腳本，其餘刪掉。〈準備 Gemini 的專用資料夾〉與〈雜湊版會不會被猜回原字〉搬到 [hooks-and-tools.md](../agents/hooks-and-tools.md#準備-gemini-的專用資料夾) |
+| Gemini CLI 的防護（`.gemini/`、`tools/gemini-git.mjs`） | 先留著，第 2 步決定哪些規則搬進 `gh`、`git` 的外層腳本，其餘刪掉。〈準備 Gemini 的專用資料夾〉搬到 [hooks-and-tools.md](../agents/hooks-and-tools.md#準備-gemini-的專用資料夾) |
