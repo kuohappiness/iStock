@@ -109,7 +109,7 @@ interface State {
   cumTurnoverMinute?: Micros | undefined;
   /** 即時資料停掉的時間（斷線、退訂）；下一次開始時從這裡算缺口。 */
   stoppedAt?: Micros | undefined;
-  /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）。 */
+  /** 伺服器重開前已經寫進資料庫的最後一根的下一分鐘（水位）；那一根只收到一部分時是它自己。 */
   resumeFrom?: Micros | undefined;
   /** 收盤後已經把缺的那一段記成缺口了。 */
   closed?: boolean;
@@ -139,8 +139,8 @@ export interface BarSynthesizer {
   liveStarted(instrument: InstrumentId, at: Micros): void;
   /** 這一檔的即時成交停了（斷線、退訂）：形成中的那一根標成不完整。 */
   liveStopped(instrument: InstrumentId, at: Micros): void;
-  /** 伺服器重開：資料庫裡已經寫到 lastStart 那一根，之後從下一分鐘算缺口。 */
-  resumeAfter(instrument: InstrumentId, lastStart: Micros): void;
+  /** 伺服器重開：資料庫裡已經寫到 lastStart 那一根，之後從下一分鐘算缺口；那一根只收到一部分（incomplete）的從它自己算。 */
+  resumeAfter(instrument: InstrumentId, lastStart: Micros, incomplete?: boolean): void;
   /** 交接分鐘已經結束、可以去查歷史 K 的範圍。 */
   readyBackfills(now: Micros): Backfill[];
   /**
@@ -409,10 +409,10 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       }
     },
 
-    resumeAfter(instrument, lastStart) {
+    resumeAfter(instrument, lastStart, incomplete = false) {
       if (day === undefined) return;
       const st = state(instrument);
-      st.resumeFrom = lastStart + MICROS_PER_MINUTE;
+      st.resumeFrom = incomplete ? lastStart : lastStart + MICROS_PER_MINUTE;
     },
 
     readyBackfills(now) {

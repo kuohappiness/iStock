@@ -201,12 +201,19 @@ export function rowToBar(row: Record<string, unknown>): Bar {
   return bar;
 }
 
-export interface Watermark { instrument: InstrumentId; interval: string; lastStart: Micros }
+export interface Watermark {
+  instrument: InstrumentId;
+  interval: string;
+  lastStart: Micros;
+  /** 那一根只收到一部分（收到一半斷線）：重開時從那一根開始補，不是下一根。 */
+  incomplete?: true;
+}
 
 /** 每條資料流已經寫到哪一根（重開時從這裡補到現在）。 */
 export function readWatermarks(db: DatabaseSync): Watermark[] {
-  return (db.prepare('SELECT instrument, interval, last_start FROM watermark').all() as { instrument: string; interval: string; last_start: number }[])
-    .map((r) => ({ instrument: r.instrument, interval: r.interval, lastStart: Number(r.last_start) }));
+  return (db.prepare(`SELECT w.instrument, w.interval, w.last_start, b.incomplete FROM watermark w
+    LEFT JOIN bar b ON b.instrument = w.instrument AND b.interval = w.interval AND b.start = w.last_start`).all() as { instrument: string; interval: string; last_start: number; incomplete: number | null }[])
+    .map((r) => ({ instrument: r.instrument, interval: r.interval, lastStart: Number(r.last_start), ...(r.incomplete ? { incomplete: true as const } : {}) }));
 }
 
 /** 還沒補好的缺口。 */

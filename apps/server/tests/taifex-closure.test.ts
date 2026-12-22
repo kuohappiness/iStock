@@ -650,3 +650,48 @@ test('資料庫裡的缺口跟著改日期：從夜盤裡、從兩段中間開�
     ['12-02T16:00', '2026-12-03'], ['12-03T06:00', '2026-12-03'], ['12-03T13:50', '2026-12-02'], ['12-03T14:00', '2026-12-04'],
   ]);
 });
+
+test('颱風過了幾天才由更新程式補進休市日表：重開時那一晚改到下一個交易日，休市那天的日 K 刪掉、下一個交易日的重合', async (t) => {
+  // 12-03 休市但沒有人標：前一晚的夜盤記成 12-03，12-04 只有日盤（那天晚上沒有夜盤）。
+  const h = await start(t, '2026-12-02T14:59:00');
+  await h.walk('2026-12-02T15:00:01');
+  h.send(trade(TX, '2026-12-02T15:00:01', 10_000));
+  await h.walk('2026-12-02T21:00:00');
+  h.send(trade(TX, '2026-12-02T21:00:00', 10_200, 2));
+  await h.walk('2026-12-03T13:51:00');
+  await h.walk('2026-12-04T08:45:01');
+  h.send(trade(TX, '2026-12-04T08:45:01', 9_800));
+  await h.walk('2026-12-04T13:51:00');
+  assert.deepEqual((await stored(h, '1d')).map(([day]) => day), ['2026-12-03', '2026-12-04']);
+  await h.walk('2026-12-04T15:01:00');
+  await h.core.stop();
+  const again = await start(t, '2026-12-05T06:00:00', { dir: h.dir, closed: ['2026-12-03'] });
+  assert.deepEqual(await stored(again), [['12-02T15:00', 10_000, '2026-12-04'], ['12-02T21:00', 10_200, '2026-12-04'], ['12-04T08:45', 9_800, '2026-12-04']]);
+  assert.deepEqual(await stored(again, '1d'), [['2026-12-04', 10_000, 10_200, 9_800, 9_800, 4]]);
+  assert.equal(again.logs.filter((l) => l.startsWith('core.day-adopted')).length, 1);
+  await again.core.stop();
+  const third = await start(t, '2026-12-05T06:30:00', { dir: h.dir, closed: ['2026-12-03'] });
+  assert.ok(!third.logs.some((l) => l.startsWith('core.day-adopted')), '改好了就不再改');
+});
+
+test('夜盤最後一分鐘斷線、還沒接回就關掉：收完之後才重開的，那一根照樣從歷史 K 補；收齊的不補', async (t) => {
+  for (const cut of [true, false]) {
+    const h = await start(t, '2026-12-01T14:59:00');
+    await h.walk('2026-12-01T15:00:01');
+    h.send(trade(TX, '2026-12-01T15:00:01', 10_000));
+    await h.walk('2026-12-02T04:59:10');
+    h.send(trade(TX, '2026-12-02T04:59:10', 10_100));
+    await h.walk('2026-12-02T04:59:30');
+    if (cut) h.state('reconnecting');
+    await h.walk('2026-12-02T05:06:00');
+    assert.deepEqual((await stored(h)).at(-1), ['12-02T04:59', 10_100, '2026-12-02'], '收到一半的也存了');
+    await h.core.stop();
+    const again = await start(t, '2026-12-02T06:00:00', { dir: h.dir, setup(s) { s.history = history(minute('2026-12-02T04:59:00', 10_300)); } });
+    await again.walk('2026-12-02T08:45:01');
+    again.send(trade(TX, '2026-12-02T08:45:01', 10_200));
+    await again.settle();
+    const gap = again.core.bars.pending(TX);
+    assert.equal(gap && `${hm(gap.from)}～${hm(gap.to)}`, cut ? '12-02T04:59～12-02T08:45' : undefined);
+    await again.core.stop();
+  }
+});

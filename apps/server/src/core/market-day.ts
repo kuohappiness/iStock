@@ -36,6 +36,8 @@ const AFTER_CLOSE_TRIES = 2;
 const HISTORY_BYTES = 270 * 250;
 /** 💡 日 K 每批幾根（每批等寫完再排下一批）。 */
 const DAILY_BATCH = 1_000;
+/** 💡 重開時往前找幾天有沒有記在休市日上的 1 分 K（事後才補進休市日表的；adopt）。 */
+const ADOPT_DAYS = 90;
 /** 日 K 連續幾輪一根都沒寫進去就不再試（缺口留著）。 */
 const DAILY_TRIES = 3;
 /** 💡 快照推給裝置，每檔每秒最多 4 次。 */
@@ -651,19 +653,26 @@ export function createMarketDay(deps: MarketDayDeps) {
   const storeReassigned = async (day: TradingDay) => {
     await storage.flush();
     if (deps.closed) return;
-    const next = market.next(day);
-    const dropped = await storage.reassignDays(await minuteStreams(), spansOf([day, next]), [dailyStart(day), dailyStart(next)]);
+    const dropped = await reassignStored(day, await minuteStreams());
     if (tradingDay !== undefined && days.length && !loading) await storage.saveInstruments(tradingDay, { instruments: [...instruments.values()], days }, deps.cacheId);
     if (tradingDay !== undefined && !loading) await storage.saveSnapshots(tradingDay, snapshots.all(), deps.cacheId);
     // 事後才標休市：下一個交易日已經收完、日 K 寫過了，加上那一晚重合。取消標記的不重合：以為休市的那天收到的沒有存。
-    if (dailyFromBars && !market.isOpen(day) && tradingDay !== undefined && next < tradingDay) {
-      const gaps = await storage.openGaps();
-      for (const { instrument, start } of dropped) {
-        if (start !== dailyStart(next) || gaps.some((g) => g.instrument === instrument && g.interval === '1m' && g.tradingDay === next)) continue;
-        await writeDailyOf(instrument, next);
-      }
-    }
+    if (!market.isOpen(day)) await rewriteDaily(day, dropped);
     deps.announce();
+  };
+  const reassignStored = (day: TradingDay, instruments: InstrumentId[]) => {
+    const next = market.next(day);
+    return storage.reassignDays(instruments, spansOf([day, next]), [dailyStart(day), dailyStart(next)]);
+  };
+  /** day 改成休市之後，下一個交易日已經過去、日 K 寫過了（dropped 裡有）的重合；還有缺口的不合。 */
+  const rewriteDaily = async (day: TradingDay, dropped: readonly { instrument: InstrumentId; start: Micros }[]) => {
+    const next = market.next(day);
+    if (!dailyFromBars || tradingDay === undefined || next >= tradingDay) return;
+    const gaps = await storage.openGaps();
+    for (const { instrument, start } of dropped) {
+      if (start !== dailyStart(next) || gaps.some((g) => g.instrument === instrument && g.interval === '1m' && g.tradingDay === next)) continue;
+      await writeDailyOf(instrument, next);
+    }
   };
 
   /** 這一天的夜盤開了之後、這一天之前的那幾天：週末與休市日。 */
@@ -674,11 +683,22 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
   /**
    * 重開時（讀水位與缺口之前）：這一天的時段裡存成別天的 1 分 K 改過來。標了臨時休市、還沒改完就被強制結束，或更新程式帶來的休市日表
-   * 多了一天（就是現在這一晚）時會有。只看現在這個交易日：已經過去的不改（backlog〈技術債〉）。
+   * 多了一天時會有。現在這一晚的直接改；已經過去的（颱風那天沒標、之後才由更新補進表裡）找出 1 分 K 或自己合的日 K 記在休市日上的
+   * 那幾天，照事後才標臨時休市的辦法改，下一個交易日的日 K 重合。
    */
   const adopt = async () => {
     if (!nights || tradingDay === undefined) return;
-    await storage.reassignDays(await minuteStreams(), spansOf([tradingDay]), closedBefore(tradingDay).map(dailyStart));
+    const today = tradingDay;
+    const instruments = await minuteStreams();
+    await storage.reassignDays(instruments, spansOf([today]), closedBefore(today).map(dailyStart));
+    for (const instrument of instruments) {
+      const { minute, daily } = await storage.minuteCoverage(instrument, dailyStart(addDays(today, -ADOPT_DAYS)), dailyStart(today));
+      const misfiled = [...minute, ...daily.filter((d) => !d.official)].map((d) => d.day).filter((d) => d < today && !market.isOpen(d));
+      for (const day of [...new Set(misfiled)].sort()) {
+        await rewriteDaily(day, await reassignStored(day, [instrument]));
+        log?.warn('core.day-adopted', { market: deps.cacheId, day, instrument });
+      }
+    }
   };
   /** 同上，到價提醒讀進來之後：這一晚響過、記成休市那天的，算今天的。 */
   const adoptAlerts = () => {
@@ -689,7 +709,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   /** 重開：水位與還沒補好的缺口帶回來（不是自己這一天的不理）。 */
   const resume = (watermarks: readonly Watermark[], gaps: readonly GapRecord[]) => {
     for (const mark of watermarks) {
-      if (mark.interval === '1m' && deps.owns(mark.instrument) && market.tradingDayOf(mark.lastStart) === tradingDay) bars.resumeAfter(mark.instrument, mark.lastStart);
+      if (mark.interval === '1m' && deps.owns(mark.instrument) && market.tradingDayOf(mark.lastStart) === tradingDay) bars.resumeAfter(mark.instrument, mark.lastStart, mark.incomplete);
     }
     for (const gap of gaps) {
       if (gap.interval === '1m' && deps.owns(gap.instrument) && gap.tradingDay === tradingDay) bars.addPending(gap);
