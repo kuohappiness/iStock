@@ -54,6 +54,8 @@ const ALERTS_DEVICE = 'alerts';
 const NO_DATA_AFTER = 10 * MICROS_PER_MINUTE;
 /** 換日途中最多留幾筆（來源的時間壞掉、一直算進下一天時，不把記憶體吃光）。 */
 const HELD_LIMIT = 200_000;
+/** 成交的時間比行情時鐘早到多久以內照樣留著（電腦的時鐘慢一點點）。 */
+const HELD_AHEAD = 5 * MICROS_PER_MINUTE;
 /** 回補失敗之後隔多久再試（系統時鐘，微秒）。 */
 const BACKFILL_RETRY_MICROS = 60 * 1_000_000;
 /** 收盤後同一檔最多真的查幾次歷史 K（查到了卻還沒補齊、或查詢失敗都算一次）；之後留給 30 天的回補（backlog）。 */
@@ -299,7 +301,7 @@ export function createCore(options: CoreOptions): Core {
         // 向來源新訂到：換世代（保留中接回來的不會到這裡）。
         bus.renew(instrumentStreams(instrument, kind));
         if (kind === 'trade') {
-          bars.liveStarted(instrument, clock.now());
+          startLive(instrument, clock.now());
           // 訂到之前的成交本來就收不到：行情停了的偵測不比這一檔。
           stale.forget(instrument);
         }
@@ -324,6 +326,12 @@ export function createCore(options: CoreOptions): Core {
    */
   const watchedTrades = () => activeTrades().filter((id) => !isIndex(id));
 
+  /** 每一檔最近一次開始收是什麼時候（斷線接回、睡醒、剛訂到都會重來）：換日就開盤的市場，看得出開盤那一刻有沒有在收。 */
+  const liveSince = new Map<InstrumentId, Micros>();
+  const startLive = (instrument: InstrumentId, at: Micros) => { liveSince.set(instrument, at); bars.liveStarted(instrument, at); };
+  /** 電腦睡著過：停在睡著的時候、醒來重新開始收，中間記成缺口。 */
+  const relive = (from: Micros, to: Micros) => { for (const instrument of activeTrades()) { bars.liveStopped(instrument, from); startLive(instrument, to); } };
+
   /** 換日的那一刻就開盤（第一段沒有開盤前）：成交會和換日一起到。 */
   const startsAtOpen = (day: TradingDay) => market.startsAt(day) === market.sessions(day)[0]!.start;
   /** 有這種時段的市場才要看每一筆（台股 08:00 換日、09:00 開盤，不用）。 */
@@ -336,8 +344,8 @@ export function createCore(options: CoreOptions): Core {
     if (mayHold && tradingDay !== undefined && (data.type === 'trade' || data.type === 'book')) {
       const day = market.at(data.ts)?.tradingDay;
       if (day !== undefined && startsAtOpen(day)) {
-        // 前一天晚到的：前一天的快照與 K 棒已經清掉了，不能算進今天。
-        if (day < tradingDay) return;
+        // 前一天晚到的：前一天的快照與 K 棒已經清掉了，不能算進今天。時間比現在晚很多的是來源的時間壞了，不留。
+        if (day < tradingDay || market.startsAt(day) > clock.now() + HELD_AHEAD) return;
         if (day > tradingDay || rolling) {
           if (held.length < HELD_LIMIT) held.push(data);
           else if (held.length === HELD_LIMIT) { held.push(data); log?.warn('core.held-full', { tradingDay }); }
@@ -345,16 +353,23 @@ export function createCore(options: CoreOptions): Core {
         }
       }
     }
+    // 斷線與重連排在留著的成交後面：先處理的話，K 棒停收了，斷線前就收到的那幾筆會被丟掉。
+    if (data.type === 'sourceStatus' && held.length) { held.push(data); return; }
     accept(data);
   };
 
-  /** 換日換好了：留著的照收到的順序處理（還在更後面那一天的繼續留）。 */
-  const releaseHeld = () => {
+  /** 換日換好了：留著的照收到的順序處理。電腦睡過下一次換日的，那幾筆已經是前一天的，丟掉。回傳有沒有成交或五檔用上。 */
+  const releaseHeld = (): boolean => {
+    let used = false;
     for (const data of held.splice(0)) {
-      if (stopped) return;
-      if ((market.at(data.ts)?.tradingDay ?? '') > tradingDay!) held.push(data);
-      else accept(data);
+      if (stopped) return used;
+      if (data.type !== 'sourceStatus') {
+        if (market.at(data.ts)?.tradingDay !== tradingDay) continue;
+        used = true;
+      }
+      accept(data);
     }
+    return used;
   };
 
   const accept = (data: MarketData) => {
@@ -410,7 +425,7 @@ export function createCore(options: CoreOptions): Core {
       log?.info('core.source-reconnected', { source: data.source });
       const subscribed = new Set(subscriptions.units().map((u) => u.instrument));
       bus.renewWhere((stream) => subscribed.has(stream.split('|')[1] ?? ''));
-      for (const instrument of activeTrades()) bars.liveStarted(instrument, data.ts);
+      for (const instrument of activeTrades()) startLive(instrument, data.ts);
     }
   }
   /** 核心自己改來源狀態（判定行情停了、恢復）：照轉接器送來的同樣處理。 */
@@ -734,8 +749,8 @@ export function createCore(options: CoreOptions): Core {
     for (const action of found) bus.broadcast(`corporateAction|${action.instrument}`, { action });
   };
 
-  /** 換到這個交易日。continuous：從前一次 tick 到現在一直連著來源（不是剛啟動、沒有睡著）。 */
-  const rollover = async (day: TradingDay, now: Micros, continuous = false) => {
+  /** 換到這個交易日。 */
+  const rollover = async (day: TradingDay, now: Micros) => {
     const first = tradingDay === undefined;
     // 換日前記憶體裡的快照（前一天的）：看參考價有沒有變用。
     const previous = new Map(snapshots.all().map((s) => [s.instrument, { tradingDay: s.tradingDay, volume: s.volume, last: s.last }]));
@@ -754,8 +769,9 @@ export function createCore(options: CoreOptions): Core {
     // 訂著的那幾檔：K 棒從現在開始收（盤中才開始的有交接）。清掉之後馬上開始：之後的幾件事要等（換日拖到開盤之後時，
     // 中間收到的成交不會被丟掉），而且其中一件丟錯時也不會整天都沒在收。
     // 換日就開盤、一直連著的：開盤那一刻起的成交都留著（held），從開盤算，第一分鐘才不會每天都標成不完整。
-    const from = continuous && startsAtOpen(day) ? Math.min(now, market.startsAt(day)) : now;
-    for (const instrument of activeTrades()) bars.liveStarted(instrument, from);
+    // 斷過線、睡著過、開盤之後才訂到的（liveSince 晚於開盤）照樣從現在算，第一分鐘標成不完整。
+    const open = market.startsAt(day);
+    for (const instrument of activeTrades()) startLive(instrument, startsAtOpen(day) && (liveSince.get(instrument) ?? Infinity) <= open ? open : now);
     backfilling.clear();
     retryAt.clear();
     noIntraday.clear();
@@ -834,8 +850,8 @@ export function createCore(options: CoreOptions): Core {
         // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
         expectData: !!snapshot && traded(snapshot),
         isEmpty: (value) => value.length === 0,
-        // 夜盤是前一個交易日開的：從那一天的日期查起。
-        run: () => adapter.historyBars({ instrument, interval: '1m', start: market.sessions(day)[0]!.opensOn, end: day }),
+        // 夜盤是前一個交易日開的：從那一天的日期查起；過了午夜才收的查到隔天。
+        run: () => adapter.historyBars({ instrument, interval: '1m', start: market.sessions(day)[0]!.opensOn, end: lastSession(day).endsOn }),
       }).then((outcome) => {
         if (bars.tradingDay !== day) return;
         // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
@@ -944,15 +960,18 @@ export function createCore(options: CoreOptions): Core {
     if (slept) stale.rebase();
     if (lastTick && slept && sourceState === 'connected') {
       log?.warn('core.clock-gap', { seconds: Math.round((wall - lastTick.system) / 1_000_000) });
-      for (const instrument of activeTrades()) {
-        bars.liveStopped(instrument, lastTick.now);
-        bars.liveStarted(instrument, now);
-      }
+      relive(lastTick.now, now);
     }
+    const before = lastTick;
     lastTick = { system: wall, now };
     const day = calendar.tradingDayAt(venue, now);
     if (day > tradingDay) {
-      rolling = rollover(day, now, !slept && sourceState === 'connected').finally(() => { rolling = undefined; releaseHeld(); });
+      rolling = rollover(day, now).finally(() => {
+        rolling = undefined;
+        // 睡著以前就收到、留著的那幾筆接不上醒來以後的，留不下丟掉的也是：中間照樣記成缺口。
+        const broken = slept || held.length > HELD_LIMIT;
+        if (releaseHeld() && broken && sourceState === 'connected') relive(before!.now, now);
+      });
       await rolling;
     }
     bars.tick(now);

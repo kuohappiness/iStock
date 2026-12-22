@@ -317,8 +317,9 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
       const from = Math.max(known.length > 0 ? Math.min(...known) : open, open);
       st.stoppedAt = undefined;
       st.resumeFrom = undefined;
-      if (at <= from || localParts(at, st.venue).day > day) return;
       const last = lastSession(st);
+      // 這個交易日收完的那個日曆日也過了（週末、休市日還沒換日）：不補。
+      if (at <= from || localParts(at, st.venue).day > last.endsOn) return;
       if (at >= last.end) {
         // 收盤後才開始：今天不會再有一般的成交，從缺的那一分鐘到最後一根直接等歷史 K。
         if (from < last.lateEnd) {

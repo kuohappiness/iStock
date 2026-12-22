@@ -76,7 +76,7 @@ export function stageOf(market: MarketDays, tradingDay: TradingDay, now: Micros)
   const sessions = market.sessions(tradingDay);
   if (sessions.some((s) => now >= s.start && now < s.end)) return 'open';
   if (now < sessions.at(-1)!.start) return 'pre';
-  return localParts(now, market.venue).day === tradingDay ? 'post' : undefined;
+  return localParts(now, market.venue).day <= sessions.at(-1)!.endsOn ? 'post' : undefined;
 }
 
 /** 這個交易日最近開盤的那一段是什麼時候開的；都還沒開是第一段。 */

@@ -66,6 +66,9 @@ test('當天開、過了午夜才收的那一段：凌晨算前一天的，星�
     assert.equal(late.at(at(text))?.tradingDay, day, text);
     assert.equal(late.phase(at(text)), phase, text);
   }
+  assert.deepEqual(late.sessions('2026-12-01').map((s) => [s.opensOn, s.endsOn]), [['2026-12-01', '2026-12-01'], ['2026-12-01', '2026-12-02']]);
+  assert.equal(late.sessions('2026-12-09')[1]!.endsOn, '2026-12-09', '收在午夜整的還是當天');
+  assert.deepEqual(days.sessions('2026-12-07').map((s) => [s.opensOn, s.endsOn]), [['2026-12-04', '2026-12-05'], ['2026-12-07', '2026-12-07']]);
 });
 
 test('夜盤：每個交易日有哪幾段；長假後第一天只有日盤', () => {

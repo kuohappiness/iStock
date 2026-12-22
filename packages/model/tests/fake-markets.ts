@@ -2,7 +2,7 @@
 // - NITE：一天兩段，前一個交易日 15:00 開的夜盤過了午夜才收；沒有開盤前，換日和開盤是同一刻。時段照期交所的形狀，其他的都是虛構的。
 //   12 月 24、25 日休市，長假前一晚（23 日）的夜盤不開：28 日只有日盤。
 // - ZONE：有日光節約時間的時區。
-// - LATE：當天下午開的那一段過了午夜才收；上午那一段收盤後還收 10 分鐘延後的成交。
+// - LATE：當天下午開的那一段過了午夜才收；上午那一段收盤後還收 10 分鐘延後的成交；12 月 9 日收在午夜整。
 import { installMarkets } from '@istock/model';
 import type { MarketRules } from '@istock/model';
 
@@ -33,6 +33,7 @@ export const LATE: MarketRules = {
     { id: 'morning', open: '09:00', close: '12:00', lateUntil: '12:10', preopen: '08:00' },
     { id: 'evening', open: '13:00', close: '25:00', lateUntil: '25:00' },
   ],
+  holidays: { years: [], closed: [], exceptions: [{ day: '2026-12-09', sessions: [{ id: 'morning' }, { id: 'evening', close: '24:00', lateUntil: '24:00' }] }] },
   kinds: {},
 };
 
