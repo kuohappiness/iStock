@@ -43,6 +43,19 @@ const waitBars = (bars: number, what: string) => page.waitForFunction(
   ([sel, n]) => Number((document.querySelector(`${sel} .kl-chart`) as HTMLElement | null)?.dataset.bars) === n, [KL, bars] as const, { timeout: 20_000 },
 ).catch(async () => assert.fail(`${what}：要 ${bars} 根，圖上是 ${JSON.stringify(await chart())}`));
 
+/** 滑鼠從左到右掃過整張圖，收每一根寫的開高低收與量（開始時間 → 那一行字）。 */
+async function readBars(): Promise<Record<string, string>> {
+  const box = (await page.locator(`${KL} .kl-chart canvas`).first().boundingBox())!;
+  const out: Record<string, string> = {};
+  for (let x = box.x + 2; x < box.x + box.width - 2; x += 5) {
+    await page.mouse.move(x, box.y + box.height * 0.4);
+    const info = await page.locator(`${KL} .kl-ohlc`).evaluate((h: HTMLElement) => ({ pointed: h.dataset.pointed, start: h.dataset.start, text: h.textContent ?? '' }));
+    if (info.pointed === 'true' && info.start) out[info.start] = info.text;
+  }
+  await page.mouse.move(5, 5);
+  return out;
+}
+
 /** 伺服器給的 1 分 K 裡，斷線那 20 分鐘有幾根。 */
 const filledBars = async (instrument: string) => {
   const body = await page.evaluate(async (id) => [...new Uint8Array(await (await fetch(`/api/bars?instrument=${encodeURIComponent(id)}&interval=1m&from=0`)).arrayBuffer())], instrument);
@@ -94,10 +107,13 @@ test('GB-11 這台裝置斷線的時候伺服器才補好：連回來之後切�
   await waitChart('SIM:A002', '5m');
   await page.waitForTimeout(1500);
   const open = await chart();
+  const openBars = await readBars();
+  for (const hms of ['10:05:00', '10:10:00', '10:15:00', '10:20:00']) assert.ok(openBars[String(at(hms))], `${hms} 那一根在圖上：${Object.keys(openBars).length} 根`);
   await page.reload();
   await page.waitForSelector('.status[data-device="open"]', { timeout: 30_000 });
   await waitChart('SIM:A002', '5m');
   await page.waitForTimeout(1500);
   assert.deepEqual(open, await chart(), '開著的圖和重新整理後的一樣');
+  assert.deepEqual(openBars, await readBars(), '每一根的開高低收與量也一樣');
   assert.deepEqual(errors, []);
 });
