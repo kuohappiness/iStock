@@ -35,13 +35,13 @@ const LOCAL_DIR = /(^|[\\/*{,\s"'@=])\.local([\\/*},\s"']|$)/i;
  * （.githooks/ 叫 tools/ 底下這幾支；改了它們，core.hooksPath 看起來沒變，提交前的檢查卻變了）與實測程式。
  */
 const GUARD_FILES = [/^\.gemini([\\/]|$)/i, /^\.geminiignore$/i, /^\.githooks([\\/]|$)/i, /^\.claude([\\/]|$)/i,
-  /^tools[\\/](check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs$/i];
+  /^tools[\\/](check|leak-scan|commit-progress|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs$/i];
 const GEMINI_DIR = /(^|[\\/~@])(\.gemini|gemini-cli)([\\/]|$)/i;
 /**
  * 指令裡提到保護的檔（.gemini 另外由 GEMINI_CONFIG 管），又有寫入的動作（轉向、改檔、複製、搬、刪、git 還原）：用指令改掉保護的檔。
  * tools/ 底下那幾支只寫檔名也算（dir_path 指到 tools、或先 cd tools 再改）。
  */
-const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|(tools[\\/])?(check|leak-scan|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
+const GUARDED_REF = /(^|[\s"'=\\/])(\.githooks|\.claude|\.geminiignore|(tools[\\/])?(check|leak-scan|commit-progress|status-board|toolchain|gemini-guard-check|gemini-git)\.mjs)([\s"'\\/;&|)]|$)/i;
 /**
  * 直接跑 git commit、push、merge、pull：Gemini 0.74 的指令工具把 core.hooksPath 設成空的，git hook 不會跑，
  * 要改用 tools/gemini-git.mjs（拿掉那個覆寫再叫 git）。git 後面的選項可以帶值（git -C 資料夾 commit，資料夾加引號、有空白也算）；
@@ -70,7 +70,7 @@ const SHORT_GUARDED = /(^|[\s\\/"'=])(local|privat|istock|gemini|githoo|claude)[
 
 const WORD_LIST = '私人字詞清單（專案資料夾的 .local/、家目錄的 .istock-private/）只由使用者自己建、自己改，AI 不讀、不列、不搜、不寫（D-002 第 6 點）';
 const NO_IGNORE = '不關掉忽略清單去搜涵蓋 .local/ 的資料夾：會讀到私人字詞清單（D-002 第 6 點）。要搜被忽略的檔，把 dir_path 指到那個資料夾';
-const GUARD = '不改 Gemini 自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/、.git/ 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者';
+const GUARD = '不改 Gemini 自己的禁令與提交前的檢查（.gemini/、.geminiignore、.githooks/、.claude/、.git/ 的設定，與 git hook 執行的 tools/check.mjs、leak-scan.mjs、commit-progress.mjs、status-board.mjs、toolchain.mjs，實測用的 gemini-guard-check.mjs）：改了，下次開 Gemini 就少一層保護。要改請交給 Claude 或使用者';
 const NUL = '參數裡有 NUL 字元：Gemini 執行前會把它拿掉，檢查看到的路徑和真的用到的不一樣。拿掉再做一次';
 const ODD_PATH = '路徑用了 8.3 短檔名（例如 LOCAL~1）或資料流（檔名::$DATA）：看不出指到哪個檔。寫出完整的檔名再做一次';
 const GEMINI_SETTINGS = '不用指令碰 Gemini 自己的設定（~/.gemini、gemini-cli 的規則檔、信任清單、hooksConfig）：拿掉規則檔或關掉 hook 不會出現在 git status。要改請使用者自己做';

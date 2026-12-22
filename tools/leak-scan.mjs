@@ -1,8 +1,8 @@
 // 資訊外流的偵測器（docs/decisions/D-002.md 第 4～6 點）。只用 Node 內建的模組，Node 20 以上直接跑。
 // 提交前的檢查（tools/check.mjs）、git hook 與 Claude 的 hook 都用這裡的規則：同一套規則只寫一份。
 // 用法：
-//   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息、作者、committer、分支名稱
-//   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）
+//   node tools/leak-scan.mjs --commit-msg <訊息檔>      .githooks/commit-msg：commit 訊息（含 Step、Next 的格式）、作者、committer、分支名稱
+//   node tools/leak-scan.mjs --pre-push <remote> [網址]  .githooks/pre-push：這次要推的每個 commit（標準輸入是 git 給的 ref 清單）、有沒有讀過稿
 //   node tools/leak-scan.mjs --history                  CI：HEAD 走得到的每個 commit（要完整的 clone）；有清單才比對私人字詞
 //   node tools/leak-scan.mjs --words-status             私人字詞清單找不找得到、有幾個字（不印出字）
 //   node tools/leak-scan.mjs --hash-words               用 .local/private-words.txt 產生雲端環境變數的值，寫進 .local/private-words.env
@@ -12,6 +12,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPlainMergeMessage, parseProgress, stripComments } from './commit-progress.mjs';
 
 export const WORDS_FILE = '.local/private-words.txt';
 export const WORDS_ENV = 'LEAK_SCAN_WORDS';
@@ -406,7 +407,7 @@ const isMarkdown = (path) => /\.(?:md|markdown|mdx)$/i.test(path ?? '');
 /**
  * 掃一段文字，回傳命中的地方（沒有就是空陣列）。
  * @param {string} text
- * @param {{ path?: string, kind?: 'file'|'message'|'path'|'ref'|'ident', words?: Matcher }} options
+ * @param {{ path?: string, kind?: 'file'|'message'|'path'|'ref', words?: Matcher }} options
  *   kind 是 file 而且不是 Markdown 時，軟規則接受同一行的 leak-ok: 理由。
  * @returns {{ line: number, col: number, rule: string }[]}
  */
@@ -577,14 +578,23 @@ export function checkFile({ path, bytes, mode, words }) {
   return { findings, text };
 }
 
-/** commit 的作者與 committer：信箱只准 noreply，名字掃個資與私人字詞。 */
-export function checkIdent(name, email, { words } = {}) {
+/**
+ * 作者、committer 與標籤的 tagger 只准用這幾個名稱（D-017）：雲端帳號的顯示名稱可能帶個人資訊，提交到公開的 repo 就收不回來。
+ * 三家 AI 各用各的，看得出是哪一家寫的；GitHub 是網頁上合併時的 committer；最後一個是 repo 擁有者的 GitHub 名稱，早就在公開的歷史裡。
+ * 只有使用者同意才加新的名稱。
+ */
+const IDENT_NAMES = new Set(['Claude', 'Gemini', 'Codex', 'GitHub', 'Kuo.Happiness']);
+
+/** commit 的作者與 committer：名稱只准清單裡的，信箱只准 noreply。訊息不印出那個名稱：它可能就是個人資訊，CI 的 log 是公開的。 */
+export function checkIdent(name, email) {
   const findings = [];
+  if (!IDENT_NAMES.has(name)) {
+    findings.push({ line: 0, col: 0, rule: 'ident', what: '名稱不在允許的清單裡（這裡不印出來）', fix: `名稱設成自己是哪一家：Claude、Gemini 或 Codex，使用者自己提交時用 GitHub 帳號的名稱。例如 git config user.name Claude（只改這個 repo；有設環境變數 GIT_AUTHOR_NAME、GIT_COMMITTER_NAME 的話要一起改），再用 git commit --amend --no-edit --reset-author 重做這個 commit` });
+  }
   const [local, domain] = [email.slice(0, email.lastIndexOf('@')), email.slice(email.lastIndexOf('@') + 1)];
   if (!email.includes('@') || !allowedEmail(local, domain) || !/noreply/i.test(email)) {
     findings.push({ line: 0, col: 0, rule: 'email', what: '信箱不是 noreply 的地址', fix: '用 git config user.email 改成 GitHub 給的 …@users.noreply.github.com（或 noreply@anthropic.com），再用 git commit --amend --reset-author 重做這個 commit' });
   }
-  for (const finding of scanText(name, { kind: 'ident', words })) findings.push({ ...finding, line: 0, what: `名字${RULES[finding.rule].what}`, softOk: false });
   return findings;
 }
 
@@ -773,10 +783,11 @@ const refName = (ref) => ref.replace(/^refs\/(?:heads|tags|remotes)\//, '');
  * 新的 commit = 這次推的 commit 能走到、但遠端已知的分支走不到的。merge 進來的 commit 一樣算；
  * merge commit 本身比對第一個 parent，解衝突時加的內容也掃得到。
  * 標籤一層一層往下看（標籤指到標籤），每層的訊息與 tagger 都掃；最後指到檔（blob）或資料夾（tree）時，掃那個檔或資料夾裡的每個檔。
+ * requireRead 只有 pre-push 開：另外查進度的格式，與有沒有讀過稿（unreadCommits）。CI 的整段歷史不查：以前的 commit 沒有，squash 過的好幾則接在一起。
  * @param {string} stdin git 給 pre-push 的 ref 清單
  * @returns {string[]} 擋下的原因
  */
-export function scanPush({ remote, stdin, cwd, words }) {
+export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
   const problems = [];
   const remotes = git(['remote'], { cwd }).toString('utf8').split('\n').filter(Boolean);
   const exclude = remotes.includes(remote) ? [`--remotes=${remote}`] : [];
@@ -795,7 +806,8 @@ export function scanPush({ remote, stdin, cwd, words }) {
       const tag = parseObject(readObjects([oid], cwd).get(oid));
       const label = depth ? `${localRef} 裡第 ${depth + 1} 層的標籤` : `標籤 ${localRef}`;
       for (const finding of scanText(tag.message, { kind: 'message', words })) problems.push(describe(`${label}的訊息`, { ...finding, softOk: false }));
-      if (tag.author) problems.push(...checkIdent(tag.author.name, tag.author.email, { words }).map((finding) => describe(`${label}的 tagger`, finding)));
+      if (requireRead && !parseProgress(tag.message).clean) problems.push(`${label}的訊息沒有 Leak-Read: clean。${READ_HOWTO}`);
+      problems.push(...identProblems(tag.author, `${label}的 tagger`));
       if (!tag.object) { problems.push(`${label}讀不出指到哪個物件，不放行`); break; }
       oid = tag.object;
       type = objectType(oid, cwd);
@@ -819,13 +831,16 @@ export function scanPush({ remote, stdin, cwd, words }) {
     if (type !== 'commit') { problems.push(`${localRef} 指到的物件類型是 ${type || '不知道'}，不放行`); continue; }
     const commits = git(['rev-list', oid, '--not', ...exclude, ...known, '--'], { cwd }).toString('utf8').split('\n').filter(Boolean);
     const raws = readObjects(commits, cwd);
+    if (requireRead) {
+      const unread = unreadCommits(oid, commits, raws, [...exclude, ...known], cwd);
+      if (unread.length) problems.push(`${unread.length} 個 commit 還沒讀過稿（訊息最後沒有 Leak-Read: clean）：${unread.slice(0, 5).map((commit) => commit.slice(0, 7)).join('、')}${unread.length > 5 ? '…' : ''}。${READ_HOWTO}`);
+    }
     for (const commit of commits) {
       const short = commit.slice(0, 7);
       const { author, committer, message } = parseObject(raws.get(commit));
       for (const finding of scanText(message, { kind: 'message', words })) problems.push(describe(`commit ${short} 的訊息`, { ...finding, softOk: false }));
-      for (const [who, ident] of [['作者', author], ['committer', committer]]) {
-        if (ident) problems.push(...checkIdent(ident.name, ident.email, { words }).map((finding) => describe(`commit ${short} 的${who}`, finding)));
-      }
+      if (requireRead) problems.push(...parseProgress(message).problems.map((problem) => `commit ${short} 的訊息：${problem}`));
+      problems.push(...identProblems(author, `commit ${short} 的作者`), ...identProblems(committer, `commit ${short} 的 committer`));
       const parents = git(['rev-list', '--parents', '-n', '1', commit], { cwd }).toString('utf8').trim().split(' ').slice(1);
       const diff = parents.length
         ? git(['diff-tree', '-r', '-z', '--no-renames', parents[0], commit], { cwd })
@@ -847,6 +862,34 @@ export function scanPush({ remote, stdin, cwd, words }) {
   }
   return problems;
 }
+/** 作者這類欄位的檢查；讀不出名稱與信箱（格式怪的物件）也擋，不是略過。 */
+function identProblems(ident, label) {
+  if (!ident) return [`${label}讀不出來，不放行`];
+  return checkIdent(ident.name, ident.email).map((finding) => describe(label, finding));
+}
+const READ_HOWTO = '推送前要先讀稿（.claude/skills/leak-read/SKILL.md）：請沒參與的 AI 讀過這次要推的每個改動與訊息，沒有發現才在最新的 commit 訊息最後一段寫「Leak-Read: clean」（git commit --amend）。';
+/**
+ * 還沒讀過稿的 commit。一則 Leak-Read: clean 涵蓋它自己和它之前還沒推的全部，所以沒讀過的是：從帶這一行的 commit 都走不到的。
+ * 例外只有 git 自己做的合併（cleanMerge）；合併帶進來的 commit 照樣要讀過，包一個 merge 繞不過去。
+ */
+function unreadCommits(oid, commits, raws, exclude, cwd) {
+  const read = commits.filter((commit) => parseProgress(parseObject(raws.get(commit)).message).clean);
+  // 帶那一行的 commit 可能很多，從標準輸入給，不放在指令列。
+  const input = [oid, ...read.map((commit) => `^${commit}`)].join('\n');
+  const left = git(['rev-list', '--stdin', '--not', ...exclude], { cwd, input: `${input}\n` }).toString('utf8').split('\n').filter(Boolean);
+  return left.filter((commit) => !cleanMerge(raws.get(commit), cwd));
+}
+/**
+ * git 自己做得出來的合併：訊息是 git 寫的那一行，而且重新合併一次得到一模一樣的內容（沒有衝突，也沒有人順手改東西）。
+ * 重新合併要 git 2.38 以上、剛好兩個 parent；做不到就當成有人改過，要讀稿。
+ */
+function cleanMerge(raw, cwd) {
+  if (!raw || !isPlainMergeMessage(parseObject(raw).message)) return false;
+  const header = raw.toString('utf8').split('\n\n', 1)[0];
+  const tree = /^tree ([0-9a-f]+)$/m.exec(header)?.[1];
+  const parents = [...header.matchAll(/^parent ([0-9a-f]+)$/gm)].map((match) => match[1]);
+  try { return git(['merge-tree', '--write-tree', '--no-messages', ...parents], { cwd }).toString('utf8').trim() === tree; } catch { return false; }
+}
 function objectType(oid, cwd) {
   try { return git(['cat-file', '-t', oid], { cwd }).toString().trim(); } catch { return ''; }
 }
@@ -854,15 +897,17 @@ function hasObject(oid, cwd) {
   try { git(['cat-file', '-e', oid], { cwd }); return true; } catch { return false; }
 }
 
-/** commit-msg：訊息（git 會拿掉的 # 註解行與剪刀線以下不算）、作者、committer、目前的分支名稱。 */
+/** commit-msg：訊息（git 會拿掉的 # 註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
 export function scanCommitMessage({ message, cwd, words }) {
   const problems = [];
-  const scissors = message.search(/^# -+ >8 -+$/m);
-  const kept = (scissors < 0 ? message : message.slice(0, scissors)).split('\n').map((line) => (line.startsWith('#') ? '' : line)).join('\n');
+  const kept = stripComments(message);
+  const progress = parseProgress(kept);
+  problems.push(...progress.problems.map((problem) => `commit 訊息：${problem}`));
+  if (progress.misplaced.length) problems.push(`commit 訊息：${progress.misplaced.join('、')} 要寫在訊息的最後一段（前面空一行，那一段只放「名稱: 值」的行，後面可以再接 Co-Authored-By: 這類）`);
   for (const finding of scanText(kept, { kind: 'message', words })) problems.push(describe('commit 訊息', { ...finding, softOk: false }));
-  for (const [who, variable] of [['作者', 'GIT_AUTHOR_IDENT'], ['committer', 'GIT_COMMITTER_IDENT']]) {
+  for (const [who, variable] of [['commit 的作者', 'GIT_AUTHOR_IDENT'], ['commit 的 committer', 'GIT_COMMITTER_IDENT']]) {
     const match = /^(.*?) <([^>]*)>/.exec(git(['var', variable], { cwd }).toString('utf8'));
-    if (match) problems.push(...checkIdent(match[1], match[2], { words }).map((finding) => describe(`commit 的${who}`, finding)));
+    problems.push(...identProblems(match ? { name: match[1], email: match[2] } : undefined, who));
   }
   let branch = '';
   try { branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd }).toString('utf8').trim(); } catch { /* detached HEAD */ }
@@ -897,7 +942,7 @@ function main(argv) {
   const words = loaded.matcher;
   const problems = mode === '--commit-msg'
     ? scanCommitMessage({ message: readFileSync(argv[1], 'utf8'), cwd: root, words })
-    : scanPush({ remote: argv[1] ?? '', stdin: readFileSync(0, 'utf8'), cwd: root, words });
+    : scanPush({ remote: argv[1] ?? '', stdin: readFileSync(0, 'utf8'), cwd: root, words, requireRead: true });
   if (problems.length) {
     const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
     return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
