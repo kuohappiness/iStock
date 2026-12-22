@@ -26,8 +26,8 @@
 
 ## 用 API 金鑰審查
 
-- 2026-12-10 起只用在 leak-read（使用者選定）；再審改照 [quality.md〈角色〉](quality.md#角色)的順序。工具仍收 `--kind recheck`（Fable 5.2 high，單次預設 15 美元、最多 30），只在使用者要求時用。模型與推理等級跟著種類固定，不能自己改：
-  - leak-read：`node tools/api-review.mjs --kind leak-read --prompt-file <給讀稿者的話加檔案路徑> --out <結果檔>`（Sonnet 5.5 medium，單次預設 2 美元、最多 5）。
+- 2026-12-10 起只用在 leak-read（使用者選定）；再審改照 [quality.md〈角色〉](quality.md#角色)的順序。工具仍收 `--kind recheck`（Fable high，單次預設 15 美元、最多 30），只在使用者要求時用。模型與推理等級跟著種類固定，不能自己改：
+  - leak-read：`node tools/api-review.mjs --kind leak-read --prompt-file <給讀稿者的話加檔案路徑> --out <結果檔>`（Sonnet medium，單次預設 2 美元、最多 5）。
 - 在審查對象的 worktree 裡跑。它用 `claude --bare`：只認 API 金鑰，不會退回帳號登入；但不讀 CLAUDE.md、不跑 hook，所以工具只有 `Read`、`Grep`、`Glob`，沒有 Bash（git 的 `--output` 能寫檔、`--no-index` 能讀任何檔）；讀檔只准工作資料夾與提示檔所在的資料夾，其他地方（包括 `/proc`）一律被拒，`.local` 資料夾不准讀；skill、slash 指令與設定檔都不載入。2026-12-03 用真的 claude 探過：提示檔的資料夾讀得到，`/proc/self/status`、`/etc/hostname` 被拒。
 - 提示檔、要審的 diff 與 commit 訊息放在同一個專用的暫存資料夾（那個資料夾整個讀得到，不要放別的東西），審查請求寫出檔的路徑；第一句寫「先讀 AGENTS.md 與 docs/agents/quality.md」。
 - 失敗時結果檔會寫「沒有完成」，不留上一次的結果。exit 1（額度用完、到單次上限或 claude 出錯）看錯誤訊息；額度用完就改開子代理，並告訴使用者。

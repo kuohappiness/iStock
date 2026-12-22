@@ -196,20 +196,20 @@ Leak-Read: clean
 
 ### 模型對照表
 
-2026-12-22 核對。
+2026-12-22 核對。Claude 的模型只寫系列名，用那個系列最新的一版；Codex 的寫下指令要用的名稱。
 
 | 工作 | 模型 | 平常 | 什麼時候調高 | 誰切換等級 |
 |---|---|---|---|---|
-| 主要大腦、高風險程式 | Claude Opus 5.6 | high | 改不回來的設計用 xhigh | 開討論串時指定 |
+| 主要大腦、高風險程式 | Claude Opus | high | 改不回來的設計用 xhigh | 開討論串時指定 |
 | 一般程式 | Gemini 4 Neon | high | 同一包失敗一次，改 xhigh | 使用者在網頁上選 |
 | 文件、查資料、找規格漏洞 | Gemini 4 Neon | 整串都是文件才用 medium，平常留在 high | 不調 | 使用者在網頁上選 |
 | 高風險審查、圓桌、高風險急件 | 使用者電腦上的 Codex `gpt-6.2-sol` | high | 不調 | Claude 下指令時指定 |
-| 高風險審查第三順位 | Claude Fable 5.2 | high | 不調 | Claude 自己指定 |
+| 高風險審查第三順位 | Claude Fable | high | 不調 | Claude 自己指定 |
 | 一般審查 | GitHub 上 Codex 的預設 | 沒查到能指定 | 不調 | 不能切換 |
-| 一般程式的備援 | Claude Sonnet 5.6 | medium | 同一包失敗一次，改 high | 開工時指定 |
-| Claude 這邊的防外流讀稿 | Claude Sonnet 5.6 | medium | 不調 | Claude 自己指定 |
+| 一般程式的備援 | Claude Sonnet | medium | 同一包失敗一次，改 high | 開工時指定 |
+| Claude 這邊的防外流讀稿 | Claude Sonnet | medium | 不調 | Claude 自己指定 |
 
-- **第 3 步過關前**一般程式由 Claude Opus 5.6 寫，等級照 [workflow.md〈分段的大功能怎麼分串〉](../workflow.md#分段的大功能怎麼分串)。
+- **第 3 步過關前**一般程式由 Claude Opus 寫，等級照 [workflow.md〈分段的大功能怎麼分串〉](../workflow.md#分段的大功能怎麼分串)。
 - **重新核對**：某一家出了新模型，或距離上次核對滿兩個月（開場指令的提醒第 2 步才有，之前靠里程碑檢討）。
 - **換模型**：新模型先做 2～3 個一般工作包，結果比較好、使用者也同意，才改這張表。
 - **模型突然停用**：一般工作先用那一家的預設模型並回報，高風險工作等這張表更新。
