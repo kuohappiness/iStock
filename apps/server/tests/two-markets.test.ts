@@ -814,6 +814,10 @@ test('盤中回補排隊排到換日：不送、不算進新的一天的次數',
   await h.walk('2026-12-01T15:02:00');
   h.state('connected');
   h.send(trade(NIGHT, '2026-12-01T15:02:10', 10_200));
+  // 先補的那一次等它回來再往下走：機器忙的時候，手動時鐘走完了它還沒回來，補完的那一次就來不及送。
+  await h.walk('2026-12-01T15:02:30');
+  await h.until(() => night().length === 1);
+  await h.settle();
   await h.walk('2026-12-01T15:04:00');
   await h.until(() => night().length > 1);
   assert.deepEqual(night(), ['2026-12-01', '2026-12-01'], '接回先補一次、那一分鐘結束再補完');
