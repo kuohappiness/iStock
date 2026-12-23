@@ -639,7 +639,8 @@ export function createSinopacServer(options: SinopacServerOptions): SinopacServe
           try { saveLive(day); } catch { /* 存不了照樣比 */ }
           let saved: { outages: [number, number][]; bars: Record<string, Bar[]> };
           try { saved = JSON.parse(readFileSync(liveFile(day), 'utf8')) as typeof saved; } catch { throw new AdminError('沒有即時合成的 1 分 K（伺服器在盤中重開過、也沒存到）'); }
-          const ids = Object.keys(saved.bars).filter((id) => saved.bars[id]!.length > 0);
+          // 存下來的那一份可能是舊版寫的：讀回來也只挑台股。
+          const ids = Object.keys(saved.bars).filter((id) => isTw(id) && saved.bars[id]!.length > 0);
           compareJob.running = true;
           compareJob.done = 0;
           compareJob.total = ids.length;

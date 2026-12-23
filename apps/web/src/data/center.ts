@@ -625,12 +625,17 @@ export class DataCenter implements DeviceData {
   #advanceDay(day: TradingDay, instrument?: InstrumentId): boolean {
     const own = instrument === undefined ? undefined : ownDayMarket(instrument);
     const touches = (id: InstrumentId) => ownDayMarket(id) === own;
-    const before = own === undefined ? this.#days.main : this.#days.known(instrument!);
-    if (!(own === undefined ? this.#days.advanceMain(day) : this.#days.advance(instrument!, day))) return false;
+    const before = own === undefined ? this.#days.main : this.#days.used(instrument!);
+    const changed = own === undefined ? this.#days.advanceMain(day) : this.#days.advance(instrument!, day);
+    if (!changed) return false;
     this.alerts.setTradingDay(day, own === undefined ? undefined : instrument);
     if (before === undefined) { if (own === undefined) this.#dayKnown(); return false; }
-    // 正在拿的分 K 不留：看交易日就夠了（#loadMinute），這裡只在主要市場換日時整體加一
-    if (own === undefined) this.#minuteEpoch++;
+    this.#dayChanged(day, touches);
+    return true;
+  }
+
+  /** 這幾檔的市場換到 day 了。正在拿的分 K 看交易日就知道不留（#loadMinute），別的市場正在拿的照留。 */
+  #dayChanged(day: TradingDay, touches: (instrument: InstrumentId) => boolean): void {
     for (const [id, memory] of this.#minute) if (touches(id)) {
       this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
       this.#minute.delete(id);
@@ -642,11 +647,23 @@ export class DataCenter implements DeviceData {
       else this.#minutePushed.delete(id);
     }
     this.#stale('all', touches);
-    return true;
+  }
+
+  /**
+   * 連上時：有夜盤的市場，協定不送它的交易日。斷線（或裝置睡著）期間照行事曆已經換了日的，先換過去、開著的圖重拿；
+   * 不等它的快照或 K 棒（可能好一陣子沒有成交）。伺服器還沒換好、送來前一天的，照伺服器的換回來。
+   */
+  #catchUpDays(): void {
+    for (const { instrument, day } of this.#days.overdue(this.now())) {
+      const own = ownDayMarket(instrument);
+      this.#days.presume(instrument, day);
+      this.alerts.setTradingDay(day, instrument);
+      this.#dayChanged(day, (id) => ownDayMarket(id) === own);
+    }
   }
 
   /** 這一檔現在的交易日；主要市場的還沒收到過是 undefined，有夜盤的市場照行事曆算。 */
-  #today(id: InstrumentId): TradingDay | undefined { return this.#days.of(id, this.now()); }
+  #today(id: InstrumentId): TradingDay | undefined { return this.#days.assume(id, this.now()); }
 
   /** 同上，還沒收到過時用裝置的日期。 */
   #todayOrGuess(id: InstrumentId): TradingDay {
@@ -668,6 +685,7 @@ export class DataCenter implements DeviceData {
     switch (m.type) {
       case 'hello':
         this.clock.hello(m.now);
+        this.#catchUpDays();
         {
           // 斷線期間換了日（沒收到 tradingDay 那一則）：和收到時一樣處理（第二輪審查 R2-M1）。
           // 開 App 時連不上、商品清單沒拿到的，連上時補拿（第三輪審查 R3-M1）。

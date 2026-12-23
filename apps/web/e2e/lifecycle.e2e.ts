@@ -101,8 +101,10 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     // 行情停住：之後沒有新成交、沒有新的 K 棒，畫面變了就是清單到了的關係
     await server.pause();
     await page.waitForTimeout(1500);
+    const rows = await panel(page, 'trades').locator('tbody tr[data-ts]').count();
     release();
     await page.waitForFunction((sel) => [...document.querySelectorAll(`${sel} tbody tr[data-ts]`)].every((tr) => !tr.children[1]!.textContent!.includes('.')), '[data-panel="trades"][data-link="A"]', { timeout: 10_000 });
+    assert.equal(await panel(page, 'trades').locator('tbody tr[data-ts]').count(), rows, '重畫之後一筆都沒少');
     await page.waitForFunction(() => { const t = document.querySelector<HTMLElement>('[data-panel="kline"][data-link="A"] .kl-tag-last'); return !!t && !t.textContent!.includes('.'); }, undefined, { timeout: 10_000 });
     // 現價框照 K 棒的座標放：K 棒沒有跟著換成 0 位的話，價位差 100 倍，會在圖的外面（藏起來）
     await tag.waitFor({ state: 'visible', timeout: 5_000 });

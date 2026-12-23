@@ -307,6 +307,8 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
   const onBar = (b: Bar) => {
     const id = current;
     if (!id || b.interval !== '1m') return;
+    // 晚到的前一天的不要：有夜盤的市場換日就開盤，兩天的可能交錯
+    if (day !== undefined && b.tradingDay < day) return;
     if (day !== undefined && b.tradingDay !== day) { minutes = []; }
     day = b.tradingDay;
     const k = toMinute(b, id);

@@ -56,12 +56,13 @@ const bar = (instrument: InstrumentId, close: number) => ({
 
 function setup(scale?: TodayScale) {
   const waiting = new Map<InstrumentId, (bars: Bar[]) => void>();
+  let push = (_: Bar) => {};
   const element = new FakeElement();
   const panel = panels.intraday({
     element, layout: 'phone', ...(scale ? { scale } : {}),
     data: {
       quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true }), info: () => undefined,
-      watch: () => () => {}, onBar: () => () => {}, onStale: () => () => {},
+      watch: () => () => {}, onBar: (_id: InstrumentId, fn: (b: Bar) => void) => { push = fn; return () => {}; }, onStale: () => () => {},
       intraday: (id: InstrumentId) => new Promise<Bar[]>((done) => { waiting.set(id, done); }),
     },
   } as unknown as PanelContext<HTMLElement>);
@@ -71,6 +72,7 @@ function setup(scale?: TodayScale) {
     panel,
     shown: () => !empty.hidden,
     blank: () => svg.classes.has('blank'),
+    push(b: Bar) { push(b); run(frames); },
     /** 那一檔的 1 分 K 到了，畫出來。 */
     async arrive(id: InstrumentId, bars: Bar[]) { run(idle); waiting.get(id)!(bars); await Promise.resolve(); await Promise.resolve(); run(frames); },
   };
@@ -129,4 +131,16 @@ test('接在 K 線旁邊時：今天的高低告訴 K 線（實際價格）；�
   assert.equal(s.blank(), false);
   s.panel.dispose();
   assert.equal(fits.at(-1), undefined);
+});
+
+test('晚到的前一天 K 棒不清掉今天的；新的一天才換', async () => {
+  const fits: unknown[] = [];
+  const s = setup({ instrument: () => A, onInstrument: () => () => {}, view: () => view(A), onChange: () => () => {}, fit: (r) => { fits.push(r); } });
+  s.panel.setInstrument(A);
+  await s.arrive(A, [bar(A, 10_100)]);
+  s.push({ ...bar(A, 9_000), tradingDay: '2026-11-30' });
+  assert.deepEqual(fits.at(-1), { instrument: A, high: 102, low: 100 });
+  s.push({ ...bar(A, 9_000), tradingDay: '2026-12-02' });
+  assert.deepEqual(fits.at(-1), { instrument: A, high: 91, low: 89 });
+  s.panel.dispose();
 });

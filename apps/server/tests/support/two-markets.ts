@@ -32,6 +32,8 @@ interface Options {
   night?: string;
   /** 夜盤市場的開機會卡住：不等它。 */
   stuck?: boolean;
+  /** 啟動時來源還沒連上。 */
+  down?: boolean;
   /** 啟動之前就標了臨時休市的日子（真的伺服器從資料庫讀回來的）：夜盤市場的。 */
   closed?: string[];
   /** 換日前先改掉的來源行為。 */
@@ -86,7 +88,7 @@ export async function startTwo(t: TestContext, start: string, options: Options =
     createAdapter(push) {
       emit = push;
       return {
-        source: 'fake', simulated: true, start() { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue: 'SIM', state: 'connected' }); }, stop() {},
+        source: 'fake', simulated: true, start() { emit({ type: 'sourceStatus', v: 0, source: 'fake', ts: now, venue: 'SIM', state: options.down ? 'reconnecting' : 'connected' }); }, stop() {},
         subscribe: async (instrument) => (source.refused.includes(instrument) ? { ok: false, error: { code: 'notSupported', message: 'test' } } : { ok: true, value: undefined }),
         unsubscribe: async () => {},
         relogin: () => source.relogin?.() ?? false,

@@ -653,27 +653,36 @@ export function createMarketDay(deps: MarketDayDeps) {
   const storeReassigned = async (day: TradingDay) => {
     await storage.flush();
     if (deps.closed) return;
-    const dropped = await reassignStored(day, await minuteStreams());
+    // 下一個交易日可能已經收完、日 K 寫過了：照新的時段重合。取消標記的，day 自己不合：以為休市的那天收到的沒有存。
+    await closeStored(day, await minuteStreams());
     if (tradingDay !== undefined && days.length && !loading) await storage.saveInstruments(tradingDay, { instruments: [...instruments.values()], days }, deps.cacheId);
     if (tradingDay !== undefined && !loading) await storage.saveSnapshots(tradingDay, snapshots.all(), deps.cacheId);
-    // 事後才標休市：下一個交易日已經收完、日 K 寫過了，加上那一晚重合。取消標記的不重合：以為休市的那天收到的沒有存。
-    if (!market.isOpen(day)) await rewriteDaily(day, dropped);
     deps.announce();
   };
-  const reassignStored = (day: TradingDay, instruments: InstrumentId[]) => {
+  const reassignStored = async (day: TradingDay, instruments: InstrumentId[], keepNext = false) => {
     const next = market.next(day);
-    return storage.reassignDays(instruments, spansOf([day, next]), [dailyStart(day), dailyStart(next)]);
+    if (instruments.length) await storage.reassignDays(instruments, spansOf([day, next]), keepNext ? [dailyStart(day)] : [dailyStart(day), dailyStart(next)]);
   };
-  /** day 改成休市之後，下一個交易日已經過去、日 K 寫過了（dropped 裡有）的重合；還有缺口的不合。 */
-  const rewriteDaily = async (day: TradingDay, dropped: readonly { instrument: InstrumentId; start: Micros }[]) => {
+  /**
+   * day 改成休市（或取消）。下一個交易日已經過去、日 K 寫過了的，先照新的時段重合、再改 1 分 K 的日期：中間被強制結束時 1 分 K 還記在
+   * 休市那天，下次重開（adopt）看得出來、整件重做。還有缺口的不合，原本那一根刪掉。
+   */
+  const closeStored = async (day: TradingDay, instruments: InstrumentId[]) => {
     const next = market.next(day);
-    if (!dailyFromBars || tradingDay === undefined || next >= tradingDay) return;
-    const gaps = await storage.openGaps();
-    for (const { instrument, start } of dropped) {
-      if (start !== dailyStart(next) || gaps.some((g) => g.instrument === instrument && g.interval === '1m' && g.tradingDay === next)) continue;
-      await writeDailyOf(instrument, next);
+    const rewritten: InstrumentId[] = [];
+    if (dailyFromBars && tradingDay !== undefined && next < tradingDay) {
+      const gaps = (await storage.openGaps()).filter((g) => g.interval === '1m' && inNight(g, next));
+      for (const instrument of instruments) {
+        if (gaps.some((g) => g.instrument === instrument)) continue;
+        const { daily } = await storage.minuteCoverage(instrument, dailyStart(next), dailyStart(next) + 1);
+        if (daily.length && await writeDailyOf(instrument, next, true)) rewritten.push(instrument);
+      }
     }
+    await reassignStored(day, rewritten, true);
+    await reassignStored(day, instruments.filter((id) => !rewritten.includes(id)));
   };
+  /** 缺口在不在這個交易日的時段裡（照現在的休市日算，不看它記在哪一天）。整段都在休市的那個白天的不算。 */
+  const inNight = (g: GapRecord, day: TradingDay) => market.sessions(day).some((s) => g.from < s.end && g.to >= s.start);
 
   /** 這一天的夜盤開了之後、這一天之前的那幾天：週末與休市日。 */
   const closedBefore = (day: TradingDay): TradingDay[] => {
@@ -683,7 +692,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
   /**
    * 重開時（讀水位與缺口之前）：這一天的時段裡存成別天的 1 分 K 改過來。標了臨時休市、還沒改完就被強制結束，或更新程式帶來的休市日表
-   * 多了一天時會有。現在這一晚的直接改；已經過去的（颱風那天沒標、之後才由更新補進表裡）找出 1 分 K 記在休市日上的
+   * 多了一天時會有。現在這一晚的直接改；已經過去的（颱風那天沒標、之後才由更新補進表裡）找出 1 分 K 或缺口記在休市日上的
    * 那幾天，照事後才標臨時休市的辦法改，下一個交易日的日 K 重合。
    */
   const adopt = async () => {
@@ -691,10 +700,12 @@ export function createMarketDay(deps: MarketDayDeps) {
     const today = tradingDay;
     const instruments = await minuteStreams();
     await storage.reassignDays(instruments, spansOf([today]), closedBefore(today).map(dailyStart));
+    const gaps = (await storage.openGaps()).filter((g) => g.interval === '1m' && inNight(g, market.next(g.tradingDay)));
     for (const instrument of instruments) {
       const { minute } = await storage.minuteCoverage(instrument, dailyStart(addDays(today, -ADOPT_DAYS)), dailyStart(today));
-      for (const { day } of minute.filter((d) => d.day < today && !market.isOpen(d.day))) {
-        await rewriteDaily(day, await reassignStored(day, [instrument]));
+      const kept = new Set([...minute.map((d) => d.day), ...gaps.filter((g) => g.instrument === instrument).map((g) => g.tradingDay)]);
+      for (const day of [...kept].filter((d) => d < today && !market.isOpen(d)).sort()) {
+        await closeStored(day, [instrument]);
         log?.warn('core.day-adopted', { market: deps.cacheId, day, instrument });
       }
     }
@@ -849,10 +860,12 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
 
   /** 從資料庫裡這一天的 1 分 K 合一根日 K 寫進去；沒有成交、不完整、等的時候這一天變成休市的不寫。 */
-  const writeDailyOf = async (instrument: InstrumentId, day: TradingDay): Promise<boolean> => {
+  /** byTime：1 分 K 記的交易日還沒改過來，照時段算（closeStored）。 */
+  const writeDailyOf = async (instrument: InstrumentId, day: TradingDay, byTime = false): Promise<boolean> => {
     const sessions = market.sessions(day);
     const read = await storage.readBars({ instrument, interval: '1m', from: sessions[0]!.start, to: sessions.at(-1)!.end });
-    const bar = dailyFromMinutes(read.bars, day);
+    const minutes = byTime ? read.bars.filter((b) => sessions.some((s) => b.start >= s.start && b.start < s.end)).map((b) => ({ ...b, tradingDay: day })) : read.bars;
+    const bar = dailyFromMinutes(minutes, day);
     if (!bar || !market.isOpen(day)) return false;
     await storage.importDailyBars([bar]);
     bus.publish(bar);

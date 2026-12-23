@@ -88,6 +88,8 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
 
   const onBar = (b: Bar) => {
     if (b.interval !== '1m') return;
+    // 晚到的前一天的不要：有夜盤的市場換日就開盤，兩天的可能交錯
+    if (day !== undefined && b.tradingDay < day) return;
     if (day !== undefined && b.tradingDay !== day) minutes = new Map();
     day = b.tradingDay;
     addMinute(minutes, b);

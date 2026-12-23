@@ -582,7 +582,7 @@ export function createCore(options: CoreOptions): Core {
       watching: (id) => sourceState === 'connected' && dayOf(id).phaseAt(clock.now()) === 'open',
       connected: () => sourceState === 'connected',
       ...sessionsOf(primary),
-      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, ...sessionsOf(day) })),
+      others: allDays.filter((day) => day !== primary).map((day) => ({ id: marketOf(day.venue).rules.id, owns: (id) => dayOf(id) === day, tradingDay: () => day.tradingDay, settling: () => day.rolling, ...sessionsOf(day) })),
     },
     quota: () => subscriptions.baseLimit,
     // 補查（4c 第 2 點）：只查那幾檔的快照，併進快照之後回傳有回來的那幾檔。

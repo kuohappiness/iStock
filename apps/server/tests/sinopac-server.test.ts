@@ -696,4 +696,12 @@ test('watch-top、compare-bars 只挑台股：台指期的成交量再大也不�
   assert.deepEqual(await commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
   await until(() => asked.length >= 2);
   assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
+  // 重開過、只剩存下來的那一份，而且是舊版寫的（裡面有期貨）
+  asked.length = 0;
+  const old = await setup(t, { core: { ...core, bars: { instruments: () => ids, liveBars: () => [] } } as unknown as Core });
+  mkdirSync(join(old.dir, 'measure'), { recursive: true });
+  writeFileSync(join(old.dir, 'measure', `live-bars-${DAY}.json`), JSON.stringify({ outages: [], bars: Object.fromEntries(ids.map((id) => [id, [bar(id)]])) }));
+  assert.deepEqual(await old.commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
+  await until(() => asked.length >= 2);
+  assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
 });

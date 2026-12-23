@@ -6,6 +6,7 @@
 //   op_id 與 alertId 重送：伺服器照 op_id 只做一次、照第一次的結果回，不會設出兩條（審查 M3）。
 // - 「還沒看過的」：這台最後看過的紀錄編號存在裝置上；比它新的觸發、判斷不了、沒補查到，App 上方顯示標記（4d 第 3 點）。
 import type { Alert, AlertAccess, AlertChange, AlertCommand, AlertCommandResult, AlertEvent, AlertsResponse, InstrumentId, Micros, TradingDay } from '@istock/sdk';
+import { marketDays } from '@istock/sdk';
 import { ownDayMarket, TradingDays } from './days.ts';
 
 export const SEEN_STORE = 'istock.alerts.seen';
@@ -137,10 +138,17 @@ export class AlertStore implements AlertAccess {
     this.#learnDay(event, true);
   }
 
-  /** 從一筆紀錄學那個市場的交易日；沒寫商品的（沒補查到）看不出是哪個市場的，不學。main 是主要市場的也學。 */
+  /**
+   * 從一筆紀錄學那個市場的交易日。main 是主要市場的也學；沒寫商品的（沒補查到）可能是夜盤的，照行事曆主要市場也到了那一天的才學
+   * （伺服器換日途中，紀錄可能比 tradingDay 早到）。
+   */
   #learnDay(event: AlertEvent, main: boolean): void {
-    if (event.instrument && (main || ownDayMarket(event.instrument) !== undefined)) this.#days.advance(event.instrument, event.tradingDay);
+    if (event.instrument) {
+      if (main || ownDayMarket(event.instrument) !== undefined) this.#days.advance(event.instrument, event.tradingDay);
+    } else if (main && event.tradingDay <= marketDays('TWSE').current(this.#now())) this.#days.advanceMain(event.tradingDay);
   }
+
+  #now(): Micros { return this.#deps.now?.() ?? Date.now() * 1000; }
 
   applyMode(snapshotMode: readonly InstrumentId[]): void {
     const set: ReadonlySet<InstrumentId> = new Set(snapshotMode);
@@ -167,7 +175,7 @@ export class AlertStore implements AlertAccess {
   events(): readonly AlertEvent[] { return this.#events; }
   snapshotMode(): ReadonlySet<InstrumentId> { return this.#snapshotMode; }
   tradingDay(instrument?: InstrumentId): TradingDay | undefined {
-    return instrument === undefined ? this.#days.main : this.#days.of(instrument, this.#deps.now?.() ?? Date.now() * 1000);
+    return instrument === undefined ? this.#days.main : this.#days.of(instrument, this.#now());
   }
 
   command(command: AlertCommand): Promise<AlertCommandResult> {
