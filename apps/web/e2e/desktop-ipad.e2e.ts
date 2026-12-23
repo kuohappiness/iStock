@@ -121,6 +121,20 @@ test('DL-7-4 手指拖把手改左欄寬度、有最窄最寬；點兩下回到�
   assert.ok(near(await sideWidth(), 280, 3), '只有把手上點兩下才算');
 });
 
+test('手指甩一下把手、馬上點按鈕：那一下點得到（瀏覽器會把甩一下當成慣性滑動，吃掉下一次點擊）', async () => {
+  const side = await sideWidth();
+  const from = await grip();
+  await touch('touchStart', [from]);
+  await touch('touchMove', [{ x: from.x + 30, y: from.y }]);
+  await touch('touchEnd', []);
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor({ timeout: 5000 });
+  await page.locator('.side-toggle').tap();
+  await page.locator('.kl-next').waitFor({ state: 'hidden' });
+  assert.ok(near(await sideWidth(), side + 30, 3), `甩的那一下照樣調寬度（${side} → ${await sideWidth()}）`);
+  await dragGrip(-30, 0);
+});
+
 test('用手指選畫線工具：提示不寫 Esc、Alt，有「取消」「完成」兩顆按鈕（畫線第 6 段）', async () => {
   await page.locator('.dr-pen').tap();
   await page.locator('.dr-tool[data-tool="trend"]').tap();

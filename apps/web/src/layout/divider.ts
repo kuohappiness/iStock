@@ -26,6 +26,8 @@ export function createDivider(board: HTMLElement, act: { side(): Side | undefine
 
   let stop = () => {};
   let tapped = 0;
+  // 不讓瀏覽器把拖把手當成手勢：放開時手指還在動，Chromium 會當成慣性滑動，把接下來點別處的那一下吃掉（touch-action: none 擋不住）
+  bar.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
   bar.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const side = act.side();
