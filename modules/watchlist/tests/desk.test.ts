@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sortIds, sortValue } from '../src/sort.ts';
-import { DEFAULT_PREFS, loadPrefs, onPrefs, PREFS_STORE, readPrefs, savePrefs, writePrefs } from '../src/desk-prefs.ts';
+import { DEFAULT_PREFS, loadPrefs, onPrefs, PREFS_STORE, readPrefs, savePrefs, shownPrefs, writePrefs } from '../src/desk-prefs.ts';
 import type { PrefsStore } from '../src/desk-prefs.ts';
 import { DESK_MINI } from '../src/desk.ts';
 import { yOf } from '../src/mini.ts';
@@ -106,4 +106,17 @@ test('排序照畫面上寫的代號：指數用商品清單的 symbol（TAIEX�
   assert.deepEqual(sortIds(ids as never, { key: 'symbol', dir: 'asc' }, quote, symbol as never), ['SIM:A001', 'SIM:IX0001'], 'A001 在 TAIEX 前');
   assert.deepEqual(sortIds(ids as never, { key: 'symbol', dir: 'asc' }, quote), ['SIM:A001', 'SIM:IX0001'], '沒給照代碼：A001 在 IX0001 前');
   assert.equal(sortValue('SIM:IX0001' as never, undefined, 'name', 'TAIEX'), 'TAIEX', '還沒有名稱時寫畫面上的代號');
+});
+
+test('比較寬的一塊（iPad 直放）另外記漲跌、成交量：沒選過就顯示；關掉其中一個不影響平常寬度的開關，反過來也一樣', () => {
+  const plain = readPrefs(null).prefs;
+  assert.deepEqual([shownPrefs(plain, true).diff, shownPrefs(plain, true).volume], [true, true]);
+  assert.deepEqual([shownPrefs(plain, false).diff, shownPrefs(plain, false).volume], [false, false]);
+  const store = memory();
+  savePrefs(store, { roomyVolume: false });
+  assert.equal(store.data[PREFS_STORE], '{"v":1,"arrange":"v","spark":false,"diff":false,"volume":false,"note":true,"roomyVolume":false}');
+  savePrefs(store, { volume: true });
+  const p = loadPrefs(store);
+  assert.deepEqual([shownPrefs(p, true).diff, shownPrefs(p, true).volume], [true, false]);
+  assert.deepEqual([shownPrefs(p, false).diff, shownPrefs(p, false).volume], [false, true]);
 });

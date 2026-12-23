@@ -12,13 +12,21 @@
 // - 兩套排法（第 3 段第 3 點，PanelContext.place）：自選股直式（tall，上面那一種）與橫式（wide：K 線佔滿上面整個寬度，
 //   下面一列左邊自選股、右邊那組分頁）。面板要換形狀時，現在這一套記起來、換到另一套上一次的樣子（沒有就用那一套的預設）；
 //   在編輯版面改過的各自記住，換來換去不會蓋掉。換的時候 dockview 整份重讀，面板都重新建立。
+// - iPad（第 7 段，form.ts 判斷）：橫放和電腦同一種排法、左欄窄一點；直放 K 線在上、下面一列左邊自選股、右邊那組分頁。
+//   直放另外記一份（desktop-store.ts 的 portrait），轉向時換過去。左欄（直放是下方那一塊，side.ts）用把手調大小（divider.ts）、
+//   可以整個收起來：dockview 照樣排那一塊，只是整個版面放大那麼多、把它推到畫面外，存的大小不變。收著時 K 線自己換檔（PanelContext.switcher）。
 import { createDockview, themeDark } from 'dockview-core';
 import type { DockviewApi, IContentRenderer } from 'dockview-core';
-import type { PanelMenuItem, PanelPlace, PanelShape, PanelTab } from '@istock/sdk';
+import type { PanelMenuItem, PanelPlace, PanelShape, PanelSwitcher, PanelTab } from '@istock/sdk';
 import 'virtual:dockview.css';
 import { panelTypes } from '../modules.ts';
 import { defaultSideWidth, LAYOUT_STORE, readLayout, withActiveViews, writeLayout } from './desktop-store.ts';
-import type { OtherLayouts } from './desktop-store.ts';
+import type { OtherLayouts, SavedLayout } from './desktop-store.ts';
+import { createDivider } from './divider.ts';
+import type { Form } from './form.ts';
+import type { FormWatch } from './form-watch.ts';
+import { clampSide, directLeaf, findSide, kids, outer, touchBottomHeight, touchSideWidth, touchTabsWidth } from './side.ts';
+import type { Side } from './side.ts';
 import { createTabMenu } from './menu.ts';
 import { createSnap, SNAP } from './snap.ts';
 import type { Snap } from './snap.ts';
@@ -35,6 +43,9 @@ import type { HostDeps, MountedPanel } from './host.ts';
  */
 interface Params { link: string | null; fixed?: string; snap?: string }
 
+/** 主要的那一種面板：收起左欄（直放是下方那一塊）時佔滿畫面的那一種（side.ts）。 */
+const MAIN = 'kline';
+
 /** 面板的標題（分頁標籤）：說明書的短名字（沒有就用名稱）；連動群組 A 是預設，不寫，其他群組才加「· B」。 */
 const titleOf = (type: string, link: string | null) => {
   const t = panelTypes.find((p) => p.id === type);
@@ -50,11 +61,21 @@ export interface DesktopLayout {
   reveal(type: string): boolean;
   /** 編輯版面（true）或鎖定（false）。打開 App 時是鎖定的。 */
   setEditing(on: boolean): void;
+  /** iPad：收起左欄（直放是下方那一塊）、K 線佔滿；每個方向各記。編輯版面時、版面裡沒有那一塊時不收。 */
+  setFolded(on: boolean): void;
   reset(): void;
   dispose(): void;
 }
 
-export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayout {
+/** 頂端一行的側欄圖示照這個畫：available 是有得收（iPad、版面裡有那一塊、不在編輯版面），folded 是收著。 */
+export interface SideState { available: boolean; folded: boolean }
+
+export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<FormWatch, 'current' | 'onChange' | 'check'>, onSide: (state: SideState) => void): DesktopLayout {
+  // dockview 放在裡面一層：收起左欄時這一層比看盤區大、多出來的推到外面
+  const element = document.createElement('div');
+  element.className = 'dock-frame';
+  board.append(element);
+  board.style.overflow = 'hidden';
   // 外框的高度有小數（例如 Windows 的字型讓上方列高 42.5 像素）時，dockview 把版面四捨五入、比外框多半個像素，
   // 整頁撐出捲軸；Windows 的捲軸佔寬度，版面縮一圈、捲軸消失又放大，一直來回跳。超出的半個像素切掉。
   element.style.overflow = 'hidden';
@@ -124,6 +145,18 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   /** 現在用的那一套排法、另一套上一次的樣子。 */
   let shape: PanelShape = 'tall';
   let other: OtherLayouts = {};
+  /** 用哪一種排法（form.ts）；直放另外一份，沒在用的那一份停在 parked。 */
+  let form: Form = forms.current();
+  type Slot = 'main' | 'portrait';
+  const slot = (): Slot => (form === 'portrait' ? 'portrait' : 'main');
+  const parked: Partial<Record<Slot, SavedLayout>> = {};
+  /** 使用者收起了左欄（直放是下方那一塊）；現在真的收著嗎看 foldedNow。 */
+  let folded = false;
+  let foldedNow = false;
+  /** 電腦與橫放的那一份已經換過 iPad 的左欄預設寬度。 */
+  let touched = false;
+  const switchListeners = new Set<() => void>();
+  const switcher: PanelSwitcher = { active: () => foldedNow, onChange: (fn) => { switchListeners.add(fn); return () => { switchListeners.delete(fn); }; } };
   /** 面板要的形狀：讀完存檔（或排好預設版面）、這一輪事件做完之後才換（面板在 dockview 加入它的途中就會說自己的形狀）。 */
   let ready = false;
   let wanted: PanelShape | undefined;
@@ -159,7 +192,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     widened.clear();
     for (const w of all) api.getGroup(w.group)?.api.setSize({ width: w.width });
   };
-  const placeFor = (panelId: string): PanelPlace => ({ shape: requestShape, current: () => shape, widen: (w) => widen(panelId, w) });
+  const placeFor = (panelId: string): PanelPlace => ({ shape: requestShape, current: () => shape, widen: (w) => widen(panelId, w), ...(form === 'portrait' && shape === 'tall' ? { roomy: true } : {}) });
   const api = createDockview(element, {
     theme: themeDark,
     disableFloatingGroups: true,
@@ -210,7 +243,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
             save: (instrument: string | undefined) => { panel.updateParameters({ fixed: instrument }); save(); },
           };
           const onApplies = (applies: boolean) => { if (applies) skipped.delete(options.id); else skipped.add(options.id); paintSkip(options.id); };
-          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed, onApplies, { today: { offer: (slot) => snap.offer(options.id, slot) } });
+          mounted = mountPanel(el, options.name, params.link ?? null, options.id, deps, 'desktop', tab, placeFor(options.id), fixed, onApplies, { today: { offer: (slot) => snap.offer(options.id, slot) }, switcher });
         },
         dispose: () => { skipped.delete(options.id); badges.delete(options.id); menus.delete(options.id); refreshMenus(); mounted?.dispose(); },
       };
@@ -258,7 +291,12 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   element.addEventListener('keydown', blockKeys, true);
 
   let counter = 0;
-  const id = (type: string) => `${type}-${Date.now().toString(36)}-${counter++}`;
+  /** 面板的代號：另一個方向的那一份裡有同一種、這裡還沒用的就沿用，模組照代號記的東西（例如 K 線的週期）轉向後一樣。 */
+  const id = (type: string) => {
+    const dock = parked[slot() === 'main' ? 'portrait' : 'main']?.dock as { panels?: Record<string, { contentComponent?: string }> } | undefined;
+    const same = Object.entries(dock?.panels ?? {}).find(([key, p]) => p?.contentComponent === type && !api.getPanel(key));
+    return same?.[0] ?? `${type}-${Date.now().toString(36)}-${counter++}`;
+  };
   const add = (type: string, link: string | null, position?: Parameters<DockviewApi['addPanel']>[0]['position'], inactive = false) =>
     api.addPanel({ id: id(type), component: type, title: titleOf(type, link), params: { link }, ...(position ? { position } : {}), ...(inactive ? { inactive } : {}) });
 
@@ -295,13 +333,18 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     internal(layoutDefaults);
     syncTrades();
   };
+  /** 預設的左欄寬度、下面那一列的高度。 */
+  const sideWidth = (width: number) => (form === 'desk' ? defaultSideWidth(width) : touchSideWidth(width));
+  const bottomHeight = (height: number) => (shape === 'wide' ? WIDE_ROW_HEIGHT : touchBottomHeight(height));
   const layoutDefaults = () => {
     api.clear();
     // 在別的頁面重新整理時看盤區藏著、大小是 0，下面設的寬度會被吃掉：先照視窗大小排一次，顯示時再照實際大小縮放
     if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
-    const side = defaultSideWidth(element.clientWidth || window.innerWidth);
-    if (shape === 'wide') {
-      // 橫式：K 線佔滿上面整個寬度；下面一列左邊自選股（每檔一欄）、右邊那組分頁（和直式的左欄一樣寬）
+    const width = element.clientWidth || window.innerWidth;
+    const portrait = form === 'portrait';
+    const side = sideWidth(width);
+    if (shape === 'wide' || portrait) {
+      // 橫式與 iPad 直放：K 線佔滿上面整個寬度；下面一列左邊自選股（橫式每檔一欄）、右邊那組分頁（橫式時和直式的左欄一樣寬）
       const kline = add('kline', 'A');
       const watchlist = add('watchlist', 'A', { referencePanel: kline, direction: 'below' });
       const intraday = add('intraday', 'A', { referencePanel: watchlist, direction: 'right' });
@@ -309,8 +352,8 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       add('price-volume', 'A', { referencePanel: intraday, direction: 'within' });
       add('stock-alerts', 'A', { referencePanel: intraday, direction: 'within' });
       intraday.api.setActive();
-      watchlist.api.setSize({ height: WIDE_ROW_HEIGHT });
-      intraday.api.setSize({ width: side });
+      watchlist.api.setSize({ height: bottomHeight(element.clientHeight || window.innerHeight) });
+      intraday.api.setSize({ width: portrait && shape === 'tall' ? touchTabsWidth(width) : side });
       return;
     }
     const watchlist = add('watchlist', 'A');
@@ -324,9 +367,12 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   };
 
   let writable = true;
+  const snapshot = (): SavedLayout => ({ dock: withActiveViews(api.toJSON(), displaced), shape, other, folded });
   const save = () => {
     if (!writable || widened.size) return;
-    try { localStorage.setItem(LAYOUT_STORE, writeLayout(withActiveViews(api.toJSON(), displaced), shape, other)); } catch { /* 存不了也照常 */ }
+    const now = snapshot();
+    const text = slot() === 'portrait' ? writeLayout(parked.main, now, touched) : writeLayout(now, parked.portrait, touched);
+    try { localStorage.setItem(LAYOUT_STORE, text); } catch { /* 存不了也照常 */ }
   };
 
   /**
@@ -334,28 +380,15 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
    * 橫式的 K 線在最上面，要反過來：最下面那一列保持高度、那一列最右邊一塊保持寬度，伸縮的是 K 線與自選股。
    * 從版面的 JSON 讀那一列與那一塊（版面不認得 K 線，只看位置），排完再把它們設回原本的大小。
    */
-  type GridNode = { type: 'leaf' | 'branch'; data: unknown; size: number };
   type Pin = { bottom: string; height: number; right?: string; width?: number };
-  const kids = (n: GridNode) => n.data as GridNode[];
-  const leafId = (n: GridNode) => (n.data as { id: string }).id;
-  /**
-   * 要設回大小的那一塊，一定要「直接」在那一層底下（對一塊 setSize 改的是它在自己那一層的大小）：
-   * 那一層本身是一塊就用它，不然用它底下任一個直接的一塊；都沒有就不設（退回 dockview 的預設；第 2 輪查核 N2）。
-   */
-  const directLeaf = (n: GridNode): string | undefined => (n.type === 'leaf' ? leafId(n) : (() => { const l = kids(n).find((c) => c.type === 'leaf'); return l ? leafId(l) : undefined; })());
+  /** iPad 直放和橫式一樣是上下排：下面那一列保持高度，伸縮的是 K 線。 */
+  const pinned = () => shape === 'wide' || form === 'portrait';
   const pinOf = (dock: unknown): Pin | undefined => {
     try {
-      const grid = (dock as { grid?: { root?: GridNode; orientation?: string } }).grid;
-      let root = grid?.root;
-      let vertical = grid?.orientation === 'VERTICAL';
-      // 只有一個孩子的外層（dockview 加在下面時常留一層）往裡走，每走一層方向換一次
-      while (root?.type === 'branch' && kids(root).length === 1 && kids(root)[0]!.type === 'branch') {
-        root = kids(root)[0];
-        vertical = !vertical;
-      }
-      if (!root || root.type !== 'branch') return undefined;
+      const top = outer(dock);
+      if (!top) return undefined;
       // 最外層是左右排（例如編輯版面按「加入」加在最右邊一欄）：找第一個上下分成兩列以上的那一欄（第 2 輪查核 S1）
-      if (!vertical) root = kids(root).find((c) => c.type === 'branch' && kids(c).length >= 2);
+      const root = top.vertical ? top.root : kids(top.root).find((c) => c.type === 'branch' && kids(c).length >= 2);
       if (!root) return undefined;
       const rows = kids(root);
       const row = rows.at(-1);
@@ -376,9 +409,9 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     api.getGroup(pin.bottom)?.api.setSize({ height: pin.height });
     if (pin.right !== undefined && pin.width !== undefined) api.getGroup(pin.right)?.api.setSize({ width: pin.width });
   };
-  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式照上面的規則。 */
+  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式與 iPad 直放照上面的規則。 */
   const fit = (w: number, h: number) => {
-    const pin = shape === 'wide' ? pinOf(api.toJSON()) : undefined;
+    const pin = pinned() ? pinOf(api.toJSON()) : undefined;
     api.layout(w, h);
     applyPin(pin);
   };
@@ -394,7 +427,7 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       if (!element.clientWidth) api.layout(window.innerWidth, window.innerHeight);
       internal(() => api.fromJSON(dock as Parameters<DockviewApi['fromJSON']>[0]));
       // fromJSON 照存的大小建好再排到現在的大小（最後一塊伸縮）：橫式把下面那一列設回存的大小
-      if (shape === 'wide') applyPin(pinOf(dock));
+      if (pinned()) applyPin(pinOf(dock));
       // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
       const unknown = api.panels.filter((p) => !known(p.api.component));
       internal(() => { for (const p of unknown) api.removePanel(p); });
@@ -410,22 +443,113 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     }
   };
 
+  // ── iPad：把手與收起左欄（直放是下方那一塊）──────────────────────────
+  const findNow = (): Side | undefined => (form === 'desk' ? undefined : findSide(api.toJSON(), MAIN));
+  const resizeSide = (side: Side, size: number) => {
+    const total = side.axis === 'x' ? board.clientWidth : board.clientHeight;
+    const px = clampSide(side.axis, size, total);
+    api.getGroup(side.leaf)?.api.setSize(side.axis === 'x' ? { width: px } : { height: px });
+  };
+  const divider = createDivider(board, {
+    side: findNow,
+    resize: resizeSide,
+    reset: (side) => resizeSide(side, side.axis === 'x' ? sideWidth(board.clientWidth) : bottomHeight(board.clientHeight)),
+    done: () => { applySide(); save(); },
+  });
+  let lastSide = '';
+  /** 照現在的版面擺把手、收起或打開那一塊，告訴頂端一行與 K 線。收著時 dockview 那一層比看盤區大 size 那麼多。 */
+  const applySide = () => {
+    const side = findNow();
+    element.classList.toggle('dock-touch', form !== 'desk');
+    const available = !!side && !editing;
+    const on = available && folded;
+    divider.place(on ? undefined : side);
+    const frame = { width: '', height: '', marginLeft: '', marginTop: '' };
+    if (on) {
+      frame[side.axis === 'x' ? 'width' : 'height'] = `calc(100% + ${side.size}px)`;
+      if (side.at === 'start') frame[side.axis === 'x' ? 'marginLeft' : 'marginTop'] = `-${side.size}px`;
+    }
+    Object.assign(element.style, frame);
+    // 收著的那一塊在畫面外：不給鍵盤與讀螢幕走到
+    for (const group of api.groups) {
+      const off = on && side.groups.includes(group.id);
+      if (group.element.inert !== off) group.element.inert = off;
+    }
+    if (element.clientWidth && element.clientHeight && (element.clientWidth !== api.width || element.clientHeight !== api.height)) fit(element.clientWidth, element.clientHeight);
+    const key = `${available}|${on}`;
+    if (key === lastSide) return;
+    lastSide = key;
+    foldedNow = on;
+    onSide({ available, folded: on });
+    for (const fn of [...switchListeners]) fn();
+  };
+  const setFolded = (on: boolean) => {
+    if (folded === on || (on && editing)) return;
+    folded = on;
+    applySide();
+    save();
+  };
+  /** 第一次用 iPad 橫放的排法、存的左欄還是之前的預設寬度：換成新的預設（使用者自己拖過的不動）。 */
+  const widenOldDefault = () => {
+    if (form !== 'landscape' || touched) return;
+    touched = true;
+    const side = findNow();
+    const width = element.clientWidth || window.innerWidth;
+    if (side?.axis === 'x' && Math.abs(side.size - defaultSideWidth(width)) <= 1) api.getGroup(side.leaf)?.api.setSize({ width: sideWidth(width) });
+  };
+  /** 轉向（或主要的指標換了）：現在這一份停好，換到那個方向的那一份（沒有就用預設）。面板都重新建立。 */
+  const applyForm = (next: Form) => {
+    if (next === form) return;
+    snap.cancel();
+    unwidenAll();
+    const from = slot();
+    const now = snapshot();
+    form = next;
+    const to = slot();
+    if (from !== to) {
+      parked[from] = now;
+      const saved = parked[to];
+      // 收著的先攤開：下面照看盤區的大小排
+      Object.assign(element.style, { width: '', height: '', marginLeft: '', marginTop: '' });
+      if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight);
+      shape = saved?.shape ?? shape;
+      other = { ...(saved?.other ?? {}) };
+      folded = saved?.folded ?? false;
+      if (!(saved && load(saved.dock))) defaults();
+      delete parked[to];
+    }
+    widenOldDefault();
+    applyLock();
+    applySide();
+    save();
+  };
+
   let stored: ReturnType<typeof readLayout> = { kind: 'none' };
   try { stored = readLayout(localStorage.getItem(LAYOUT_STORE)); } catch { /* 沒有 localStorage：用預設 */ }
   let restored = false;
   if (stored.kind === 'current') {
-    shape = stored.shape ?? 'tall';
-    other = { ...(stored.other ?? {}) };
-    restored = load(stored.dock);
+    parked.main = stored;
+    if (stored.portrait) parked.portrait = stored.portrait;
+    touched = stored.touch === true;
+  } else if (stored.kind === 'portrait') parked.portrait = stored.portrait;
+  const mine = parked[slot()];
+  delete parked[slot()];
+  if (mine) {
+    shape = mine.shape ?? 'tall';
+    other = { ...(mine.other ?? {}) };
+    folded = mine.folded === true;
+    restored = load(mine.dock);
     // 第 2 版存的（還沒有分價，草稿 P10）：左下那組分頁補上分價，存成這一版
-    const migrate = restored && stored.from !== undefined;
+    const migrate = restored && stored.kind === 'current' && stored.from !== undefined;
     if (migrate && !api.panels.some((p) => p.api.component === 'price-volume')) addToStack('price-volume');
     if (restored && (dropped || migrate)) save();
   }
   // 比這一版新的格式：這次用預設，不覆蓋（退回舊版又回到新版時還在）
   if (stored.kind === 'newer') writable = false;
-  if (!restored) { defaults(); save(); }
+  if (!restored) { defaults(); if (form === 'landscape') touched = true; save(); }
+  if (!touched && form === 'landscape') { widenOldDefault(); save(); }
   applyLock();
+  applySide();
 
   /** 換到面板要的那一套排法：現在這一套記起來，換到另一套上一次的樣子（沒有、讀不懂就用那一套的預設）。 */
   function applyWanted(): void {
@@ -441,12 +565,13 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
     delete other[next];
     if (!(saved && load(saved))) defaults();
     applyLock();
+    applySide();
     save();
   }
   ready = true;
   if (wanted) shapeTimer = setTimeout(applyWanted, 0);
 
-  const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); for (const id of skipped) paintSkip(id); });
+  const saver = api.onDidLayoutChange(() => { save(); for (const id of badges.keys()) paintBadge(id); for (const id of skipped) paintSkip(id); applySide(); });
   // 設定頁開關逐筆：馬上加上或拿掉（看盤區藏著也照做，回來時就是新的樣子）
   const offTrades = onTradesPref(() => {
     if (!syncTrades()) return;
@@ -457,8 +582,13 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
   });
   // 大小是 0（看盤區藏起來、在設定頁）時不跟著縮：縮到 0 再放大，最後一塊以外的都會被擠到最小、回不來。
   // 已知的限制：dockview 外殼自己的觀察晚一個畫面才套用，藏起來之後一個畫面內又顯示時會套上 0×0（backlog〈已知的限制〉）
-  const resize = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight); });
+  const resize = new ResizeObserver(() => {
+    // 轉向時先換排法，不要把舊的排法擠進新的大小
+    forms.check();
+    if (element.clientWidth && element.clientHeight) fit(element.clientWidth, element.clientHeight);
+  });
   resize.observe(element);
+  const offForm = forms.onChange(applyForm);
 
   return {
     api,
@@ -468,13 +598,17 @@ export function createDesktop(element: HTMLElement, deps: HostDeps): DesktopLayo
       const panel = api.panels.find((p) => p.api.component === type);
       // 別的地方叫出某一頁：那一組照它的，不再換回去
       if (panel) displaced.delete(panel.group.id);
+      // 收著的時候要看那一頁（提醒的「查看」）：打開
+      if (panel && foldedNow && findNow()?.groups.includes(panel.group.id)) setFolded(false);
       panel?.api.setActive();
       return !!panel;
     },
-    setEditing: (on) => { editing = on; if (!on) snap.cancel(); applyLock(); },
+    // 編輯版面時收著的打開（要看得到全部才排得了），離開後還是開著
+    setEditing: (on) => { editing = on; if (on) folded = false; else snap.cancel(); applyLock(); applySide(); save(); },
+    setFolded,
     // 預設版面的按鈕只在編輯版面：新建的每塊都露出分頁列，鎖回去時才照鎖定的規則藏
     // 回到預設：現在這一套用預設，另一套記的也清掉
-    reset: () => { other = {}; defaults(); save(); },
-    dispose: () => { clearTimeout(shapeTimer); snap.dispose(); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); },
+    reset: () => { other = {}; defaults(); applySide(); save(); },
+    dispose: () => { offForm(); divider.dispose(); clearTimeout(shapeTimer); snap.dispose(); offTrades(); offRemove.dispose(); saver.dispose(); resize.disconnect(); element.removeEventListener('keydown', blockKeys, true); element.removeEventListener('pointerdown', onTabPick, true); element.removeEventListener('keydown', onTabPick, true); api.dispose(); element.remove(); },
   };
 }

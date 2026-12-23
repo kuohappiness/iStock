@@ -3,7 +3,9 @@
 // - 清單是自選股的群組（一般群組在前、自動群組在後，同一檔只列一次），上面一格打字篩選代號或股名。
 // - 固定著時最上面一列「跟著自選股」改回跟著連動群組。
 // - 最上面是大盤指數（加權、櫃買；大盤指數第 2 段，D-011），商品清單裡有才列；下面才是自選股。全市場的搜尋還沒有（只列自選股裡的）。
-// - 鍵盤：打開時焦點在篩選格；↓ 移到清單、↑↓ 在清單裡移動、Enter 挑選、Esc 收起來（焦點回到股名）。
+// - iPad 收起自選股時（第 7 段，PanelContext.switcher）只有一張 K 線也能點股名：這時挑的是換檔（不固定），清單照自選股畫面上的順序在前、
+//   目前這一檔標出來。
+// - 鍵盤：打開時焦點在篩選格；↓ 移到清單、↑↓ 在清單裡移動、Enter 挑選、Esc 收起來（焦點回到股名）。觸控時焦點放在清單裡，不跳出螢幕鍵盤蓋住清單。
 import { MARKET_INDICES, resolveIndex, shownSymbol } from '@istock/sdk';
 import type { InstrumentId, PanelContext } from '@istock/sdk';
 
@@ -39,6 +41,13 @@ export function pickItems(context: Pick<PanelContext<HTMLElement>, 'watchlist' |
   return out;
 }
 
+/** 換檔用的順序：自選股畫面上的那一串在前（排序中就是排過的），其餘照原本的順序在後。 */
+export function inShownOrder(items: readonly PickItem[], shown: readonly InstrumentId[]): PickItem[] {
+  const byId = new Map(items.map((x) => [x.id, x]));
+  const front = shown.flatMap((id) => { const x = byId.get(id); byId.delete(id); return x ? [x] : []; });
+  return [...front, ...byId.values()];
+}
+
 /** 篩選：代號開頭相同或股名包含打的字（大小寫、全形半形不分）；沒打字全列。 */
 export function filterItems(items: readonly PickItem[], text: string): PickItem[] {
   const q = text.normalize('NFKC').trim().toUpperCase();
@@ -46,7 +55,8 @@ export function filterItems(items: readonly PickItem[], text: string): PickItem[
   return items.filter((x) => x.code.toUpperCase().startsWith(q) || x.name.normalize('NFKC').toUpperCase().includes(q));
 }
 
-export function createStockPicker(context: PanelContext<HTMLElement>, anchor: HTMLElement, choose: (id: InstrumentId | undefined, e: Event) => void): StockPicker {
+/** switching：正在換檔（不是固定看一檔）時回目前這一檔，不然 undefined。 */
+export function createStockPicker(context: PanelContext<HTMLElement>, anchor: HTMLElement, switching: () => InstrumentId | undefined, choose: (id: InstrumentId | undefined, e: Event) => void): StockPicker {
   const element = document.createElement('div');
   element.className = 'kl-pick';
   element.hidden = true;
@@ -88,10 +98,12 @@ export function createStockPicker(context: PanelContext<HTMLElement>, anchor: HT
   };
   const render = () => {
     const fixed = context.fixed?.current();
-    const items = filterItems(pickItems(context), input.value);
+    const now = switching();
+    const all = pickItems(context);
+    const items = filterItems(now === undefined ? all : inShownOrder(all, context.watchlist.shownOrder()), input.value);
     const rows: HTMLElement[] = [];
     if (fixed !== undefined) rows.push(row('跟著自選股', '', undefined, false));
-    for (const x of items) rows.push(row(x.name || x.code, x.code, x.id, x.id === fixed));
+    for (const x of items) rows.push(row(x.name || x.code, x.code, x.id, x.id === (now ?? fixed)));
     list.replaceChildren(...rows);
     empty.textContent = items.length ? '' : input.value.trim() ? '自選股裡沒有符合的' : '自選股是空的';
   };
@@ -123,7 +135,9 @@ export function createStockPicker(context: PanelContext<HTMLElement>, anchor: HT
     render();
     element.hidden = false;
     anchor.setAttribute('aria-expanded', 'true');
-    input.focus({ preventScroll: true });
+    const at = list.querySelector<HTMLElement>('[aria-selected="true"]') ?? rows()[0];
+    at?.scrollIntoView({ block: 'nearest' });
+    if (window.matchMedia('(pointer: coarse)').matches && at) at.focus({ preventScroll: true }); else input.focus({ preventScroll: true });
   };
   function close() {
     element.hidden = true;

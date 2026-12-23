@@ -130,6 +130,8 @@
 .dr-hint-warn { color: var(--warn); }
 .dr-hint-tool { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
 .dr-hint-tool svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+/* 主要用手指的裝置沒有這些鍵：不寫鍵盤提示，用「取消」「完成」兩顆按鈕（core/touch.ts）；接上鍵盤時快捷鍵照用 */
+@media (pointer: coarse) { .dr-hint kbd, .dr-hint kbd + span { display: none; } }
 .dr-hint kbd { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; font: 11px / 1.4 var(--font-ui); }
 
 /* 文字註記的打字框（位置由 text.ts 用 transform 擺） */

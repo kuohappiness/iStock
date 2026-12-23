@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MARKET_INDICES } from '@istock/sdk';
-import { filterItems, pickItems } from '../src/pick.ts';
+import { filterItems, inShownOrder, pickItems } from '../src/pick.ts';
 
 const group = (id: string, items: string[], auto?: string) => ({ id, name: id, revision: 0, live: 'auto' as const, items, ...(auto ? { auto } : {}) });
 const names: Record<string, string> = { 'SIM:A001': '模擬一號', 'SIM:A002': '模擬二號', 'SIM:B010': 'ＡＢ電子' };
@@ -41,4 +41,12 @@ test('大盤指數列在最上面（加權、櫃買）；商品清單裡有、�
   assert.deepEqual(filterItems(pickItems(withSymbol), 'taiex').map((x) => x.id), [taiex]);
   const simOnly = { ...withIndex, data: { ...withIndex.data, info: (id: string) => (id === taiexSim ? { kind: 'index' } : id === tpex ? { kind: 'stock' } : undefined) } } as unknown as Parameters<typeof pickItems>[0];
   assert.deepEqual(pickItems(simOnly).slice(0, 2).map((x) => x.id), [taiexSim, 'SIM:A001'], '模擬行情用模擬的加權；種類不是 index 的不列');
+});
+
+test('換檔的清單（iPad 收起自選股）：自選股畫面上的順序在前，其餘照原本的在後；不在清單裡的、重複的不列', () => {
+  const items = pickItems(context);
+  const ids = items.map((x) => x.id);
+  const shown = [ids[2]!, ids[0]!, 'SIM:NOPE' as (typeof ids)[number], ids[2]!];
+  assert.deepEqual(inShownOrder(items, shown).map((x) => x.id), [ids[2], ids[0], ids[1], ids[3]]);
+  assert.deepEqual(inShownOrder(items, []).map((x) => x.id), ids);
 });
