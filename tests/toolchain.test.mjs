@@ -163,7 +163,7 @@ describe('check.mjs：鎖檔和裝好的套件對不上就擋（0-3）', { skip:
   const setup = () => {
     const dir = tempDir('check');
     mkdirSync(join(dir, 'tools'));
-    for (const name of ['check.mjs', 'ci-scope.mjs', 'leak-scan.mjs', 'commit-progress.mjs', 'toolchain.mjs']) cpSync(join(REPO, 'tools', name), join(dir, 'tools', name));
+    for (const name of ['check.mjs', 'ci-scope.mjs', 'leak-scan.mjs', 'commit-progress.mjs', 'cloud-guard/paths.mjs', 'toolchain.mjs']) cpSync(join(REPO, 'tools', name), join(dir, 'tools', name));
     const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@users.noreply.github.com', ...args], { cwd: dir, stdio: 'pipe' });
     git('init', '-q');
     writeFileSync(join(dir, 'pnpm-lock.yaml'), BODY);

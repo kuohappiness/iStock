@@ -33,7 +33,7 @@ describe('cloud-setup：開場說私人字詞清單的狀態', () => {
   test('找不到清單：說先不放行（D-002 第 6 點）', () => {
     const dirs = setup('words-missing');
     mkdirSync(join(dirs.repo, 'tools'));
-    for (const name of ['leak-scan.mjs', 'commit-progress.mjs']) cpSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirs.repo, 'tools', name));
+    for (const name of ['leak-scan.mjs', 'commit-progress.mjs', 'cloud-guard/paths.mjs']) cpSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirs.repo, 'tools', name));
     const result = spawnSync(process.execPath, [join(dirs.repo, '.claude', 'hooks', 'cloud-setup.mjs')], {
       cwd: dirs.repo, encoding: 'utf8', env: { ...process.env, HOME: dirs.home, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PROJECT_DIR: dirs.repo, LEAK_SCAN_WORDS: '' },
     });
@@ -162,7 +162,7 @@ describe('cloud-setup：裝固定版本的 Node 與 pnpm，雜湊對的才裝', 
     const platform = `${process.platform}-${process.arch}`;
     const file = (spec, hash, bin) => ({ [platform]: { ...spec, sha256: hash?.(spec.sha256) ?? spec.sha256, strip: 1, bin } });
     mkdirSync(join(dirs.repo, 'tools'), { recursive: true });
-    for (const name of ['toolchain.mjs', 'leak-scan.mjs', 'commit-progress.mjs']) cpSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirs.repo, 'tools', name));
+    for (const name of ['toolchain.mjs', 'leak-scan.mjs', 'commit-progress.mjs', 'cloud-guard/paths.mjs']) cpSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirs.repo, 'tools', name));
     writeFileSync(join(dirs.repo, 'tools', 'toolchain.json'), JSON.stringify({
       node: { version: '26.0.0', files: file(node, nodeHash, 'bin') },
       pnpm: { version: '12.0.0', files: file(pnpm, pnpmHash, '.') },

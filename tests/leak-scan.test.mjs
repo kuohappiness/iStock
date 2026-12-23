@@ -547,7 +547,7 @@ function makeRepo({ words = [j('王小', '明')] } = {}) {
   const work = join(dir, 'work');
   const remote = join(dir, 'remote.git');
   mkdirSync(work);
-  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, CLAUDE_CODE_REMOTE: '', LEAK_SCAN_WORDS: '', GITHUB_ACTIONS: 'true', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const run = (args, options = {}) => spawnSync('git', args, { cwd: work, env, encoding: 'utf8', ...options });
   const ok = (args, options) => {
     const result = run(args, options);
@@ -559,7 +559,7 @@ function makeRepo({ words = [j('王小', '明')] } = {}) {
   ok(['config', 'user.name', 'Claude']);
   ok(['config', 'user.email', j('noreply', '@', 'anthropic.com')]);
   ok(['remote', 'add', 'origin', remote]);
-  for (const path of ['tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
+  for (const path of ['tools/leak-scan.mjs', 'tools/commit-progress.mjs', 'tools/cloud-guard/paths.mjs', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/toolchain.mjs', 'tools/status-board.mjs', '.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.githooks/pre-merge-commit']) {
     mkdirSync(join(work, path, '..'), { recursive: true });
     cpSync(join(REPO, path), join(work, path));
   }
