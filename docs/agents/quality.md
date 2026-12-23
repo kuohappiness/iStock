@@ -75,7 +75,7 @@
 | 改了產品程式 | 下面那一條的 `pnpm` 指令 |
 | 改了文件的狀態、技術債或規格的進度 | `node tools/feature-map-sync.mjs`、`node tools/tech-debt.mjs --check`、`node tools/close-check.mjs --check`（CI 會擋） |
 | 改了 `docs/feature-map.md` | 再跑 `node tools/project-dashboard/build.mjs --check` |
-| 改了 `tools/`、`.githooks/`、`.claude/hooks/`、`.gemini/` | 先讀 [hooks-and-tools.md](hooks-and-tools.md)；`node --test tests/*.test.mjs`，改到 Claude 的 hook 規則再加差異測試 |
+| 改了 `tools/`、`.githooks/`、`.claude/hooks/` | 先讀 [hooks-and-tools.md](hooks-and-tools.md)；`node --test tests/*.test.mjs`，改到 Claude 的 hook 規則再加差異測試 |
 
 - 產品程式（骨架第 1 段起，`pnpm install --frozen-lockfile` 之後）：`pnpm typecheck`（TypeScript 7，只檢查不輸出）、`pnpm test`（`tools/run-tests.mjs`：repo 裡每個 `.test.ts`（`node_modules`、`.git`、`dist` 與放本機檔的那個資料夾以外），一個都找不到、路徑有 `[ ]` 這類樣式字元或是符號連結就失敗；CI 在 UTC、Asia/Taipei、America/New_York 三個時區各跑一次；只重跑幾個檔時把路徑寫在後面：`node tools/run-tests.mjs <測試檔>…`）、`pnpm check`（`tools/workspace-check.mjs`：模組邊界、每份 `manifest.json` 與進入點的匯出、`adapters/*` 才能是轉接器、`fixtures/` 照檔頭的產生器重新產生逐字比對；`pnpm fixtures:write` 照產生器重寫；不認得的參數 exit 2）。
 - 測試資料：任何一層叫 `tests/`、`test/`、`__tests__/` 的資料夾裡，只放測試程式、`README.md` 與 `fixtures/`；`fixtures/` 的檔第一行寫產生器、種子與參數（寫法見 `tools/leak-scan.mjs` 的 `FIXTURE_HEADER`）。測試程式每個檔最多 128 KB、一行最多 1,000 個字，大段的資料放 `fixtures/`。
@@ -96,7 +96,7 @@
 3. **行情分發**：誰能看到誰的行情；弄錯就違反券商 API 的條款。
 4. **使用者資料的格式**：自選股、版面、提醒設定的儲存與同步格式；改壞了設定會不見。改格式時盡量只加欄位、不刪不改，舊版還讀得懂，新版壞了退回時很少需要還原資料（[D-008](../decisions/D-008.md) 第 4 點）。
 5. **伺服器對外開放的部分**：連線方式與登入；開錯等於把伺服器開在網路上。
-6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`、`.gemini/`；資訊安全靠它擋，壞了會靜靜地放行。
+6. **提交前的檢查本身**：`tools/check.mjs`、`.githooks/`、`.claude/hooks/`；資訊安全靠它擋，壞了會靜靜地放行。
 
 其餘（畫面、圖表、指標計算）做錯了改版修得回來，照一般的測試做。
 
