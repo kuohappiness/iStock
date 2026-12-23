@@ -92,7 +92,7 @@ export interface SessionCore {
   readonly alerts?: Pick<AlertService, 'apply'> & Partial<Pick<AlertService, 'received'>>;
   readonly userSettings?: Pick<UserSettingsService, 'put'>;
   readonly drawings?: Pick<DrawingService, 'apply'>;
-  readonly tradingDay: TradingDay | undefined;
+  readonly announcedDay: TradingDay | undefined;
   /** 主要市場以外的市場現在的交易日。 */
   marketDays?(): MarketDayInfo[];
   /** 來源與市場的狀態（hello 帶給裝置；之後變了用 source、market.state 推）。 */
@@ -472,7 +472,7 @@ export function createSession(options: SessionOptions): DeviceSession {
 
   const state = core.status?.();
   const others = core.marketDays?.();
-  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.tradingDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(others?.length ? { others } : {}) });
+  send({ type: 'hello', protocol: PROTOCOL_VERSION, tradingDay: core.announcedDay ?? null, now: options.marketNow(), source: state?.source ?? null, market: state?.market ?? null, ...(others?.length ? { others } : {}) });
   if (core.watchlistLive) send({ type: 'watchlist.live', ...core.watchlistLive() });
 
   return {

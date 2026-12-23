@@ -537,7 +537,8 @@ export class DataCenter implements DeviceData {
     if (this.#stopped || result === REOPENED) return;
     const { snapshots, refreshedAt } = result;
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
-    for (const s of snapshots) if (!before(s.instrument)) this.#applySnapshot(s, false, false);
+    // 先整份看完再用：第一檔可能就讓那個市場換日（還沒連上、先照行事曆猜的），同一份的其他幾檔不是舊的
+    for (const s of snapshots.filter((x) => !before(x.instrument))) this.#applySnapshot(s, false, false);
     // 伺服器的整份到了：開 App 先畫、伺服器沒有的（例如下市了）不再畫
     for (const [id, q] of this.#quotes) if (q.cached) { this.#quotes.delete(id); this.#dirty.add(id); }
     this.#schedule();
@@ -1638,7 +1639,7 @@ export class DataCenter implements DeviceData {
       let fetched;
       try {
         const signal = fallback ? AbortSignal.timeout(10_000) : undefined;
-        fetched = await Promise.all([api.bars(id, '1d', localToMicros(parseInstrumentId(id).venue, fromDay), undefined, signal), api.actions(id)]);
+        fetched = await Promise.all([api.bars(id, '1d', localToMicros(parseInstrumentId(id).venue, fromDay), undefined, signal), api.actions(id, signal)]);
       } catch (error) {
         if (!fallback) throw error;
         // 抓的途中連上了：#onOpen 已經過了，自己叫圖再拿一次（那一次再抓不到就不叫）

@@ -133,9 +133,10 @@ export interface Storage {
   applyDrawing(envelope: DrawingEnvelope, now: Micros): Promise<DrawingApplied>;
   purgeDrawings(now: Micros): Promise<number>;
   closedDays(): Promise<ClosedDay[]>;
-  markClosed(day: ClosedDay): Promise<void>;
-  /** 取消標記；回傳有沒有那一筆。 */
-  unmarkClosed(venue: string, tradingDay: string): Promise<boolean>;
+  /** 幾個市場一起標、一起取消：都存進去，或都沒有。 */
+  markClosed(days: readonly ClosedDay[]): Promise<void>;
+  /** 取消標記；回傳有沒有任何一筆。 */
+  unmarkClosed(venues: readonly string[], tradingDay: string): Promise<boolean>;
   pushSubscriptions(deviceId?: string): Promise<PushSubscriptionRecord[]>;
   savePushSubscription(subscription: PushSubscriptionRecord): Promise<boolean>;
   deletePushSubscription(endpoint: string): Promise<boolean>;
@@ -479,8 +480,8 @@ export async function openStorage(options: StorageOptions): Promise<Storage> {
     applyDrawing: (envelope, now) => request({ type: 'drawings.apply', envelope, now }),
     purgeDrawings: (now) => request({ type: 'drawings.purge', now }),
     closedDays: () => request({ type: 'closed.list' }),
-    markClosed: (day) => request({ type: 'closed.mark', day }),
-    unmarkClosed: (venue, tradingDay) => request({ type: 'closed.unmark', venue, tradingDay }),
+    markClosed: (days) => request({ type: 'closed.mark', days }),
+    unmarkClosed: (venues, tradingDay) => request({ type: 'closed.unmark', venues, tradingDay }),
     pushSubscriptions: (deviceId) => request({ type: 'push.list', deviceId }),
     savePushSubscription: (subscription) => request({ type: 'push.save', subscription }),
     deletePushSubscription: (endpoint) => request({ type: 'push.delete', endpoint }),

@@ -478,9 +478,10 @@ export interface UserdataStore {
   /** 存一筆（value 是 null 就刪掉）；鍵、值不合規定或超過數量上限的拒絕、什麼都不改。成功時回傳要推給其他裝置的那一筆。 */
   putUserSetting(key: string, value: unknown, now: Micros): { result: UserSettingResult; change?: UserSettingChange | undefined };
   closedDays(): ClosedDay[];
-  markClosed(day: ClosedDay): void;
-  /** 取消標記；回傳有沒有那一筆。 */
-  unmarkClosed(venue: string, tradingDay: string): boolean;
+  /** 在一個交易裡標（取消）這幾個市場的。 */
+  markClosed(days: readonly ClosedDay[]): void;
+  /** 取消標記；回傳有沒有任何一筆。 */
+  unmarkClosed(venues: readonly string[], tradingDay: string): boolean;
   pushSubscriptions(deviceId?: string): PushSubscriptionRecord[];
   /** 同一個端點再存一次就換成這一台、這一組鑰匙；裝置已經撤銷或不存在就回 false。 */
   savePushSubscription(subscription: PushSubscriptionRecord): boolean;
@@ -851,8 +852,10 @@ export function userdataStore(db: DatabaseSync): UserdataStore {
       return (q.closedDays.all() as { venue: string; trading_day: string; marked_at: number }[])
         .map((r) => ({ venue: r.venue, tradingDay: r.trading_day, markedAt: Number(r.marked_at) }));
     },
-    markClosed(day) { q.markClosed.run(day.venue, day.tradingDay, day.markedAt); },
-    unmarkClosed(venue, tradingDay) { return Number(q.unmarkClosed.run(venue, tradingDay).changes) > 0; },
+    markClosed(days) { inTransaction(db, () => { for (const day of days) q.markClosed.run(day.venue, day.tradingDay, day.markedAt); }); },
+    unmarkClosed(venues, tradingDay) {
+      return inTransaction(db, () => venues.reduce((n, venue) => n + Number(q.unmarkClosed.run(venue, tradingDay).changes), 0) > 0);
+    },
     pushSubscriptions(deviceId) {
       const rows = (deviceId === undefined ? q.pushAll.all() : q.pushOfDevice.all(deviceId)) as Record<string, unknown>[];
       return rows.map((r) => ({ deviceId: String(r.device_id), endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth), createdAt: Number(r.created_at) }));

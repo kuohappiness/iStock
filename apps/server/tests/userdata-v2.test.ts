@@ -53,18 +53,23 @@ test('設定：存、改、刪；休市日：重複標記不改原本的時間',
   store.setSetting('private_host', undefined, now());
   assert.equal(store.getSetting('private_host'), undefined);
 
-  store.markClosed({ venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 5 });
-  store.markClosed({ venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 9 });
-  store.markClosed({ venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 });
+  store.markClosed([{ venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 5 }]);
+  store.markClosed([{ venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 9 }]);
+  store.markClosed([{ venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 }]);
   assert.deepEqual(store.closedDays(), [
     { venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 },
     { venue: 'TWSE', tradingDay: '2026-12-02', markedAt: 5 },
   ]);
   // 取消只刪那個市場的那一天：同一天別的市場、同一個市場別的日子都留著（R2-N2）。
-  store.markClosed({ venue: 'SIM', tradingDay: '2026-12-02', markedAt: 8 });
-  store.markClosed({ venue: 'TWSE', tradingDay: '2026-12-03', markedAt: 8 });
-  assert.equal(store.unmarkClosed('TWSE', '2026-12-02'), true);
-  assert.equal(store.unmarkClosed('TWSE', '2026-12-02'), false);
+  store.markClosed([{ venue: 'SIM', tradingDay: '2026-12-02', markedAt: 8 }]);
+  store.markClosed([{ venue: 'TWSE', tradingDay: '2026-12-03', markedAt: 8 }]);
+  assert.equal(store.unmarkClosed(['TWSE'], '2026-12-02'), true);
+  assert.equal(store.unmarkClosed(['TWSE'], '2026-12-02'), false);
+  // 幾個市場一起：有一個存不進去就都不改
+  const before = store.closedDays();
+  assert.throws(() => store.markClosed([{ venue: 'TWSE', tradingDay: '2026-12-04', markedAt: 8 }, { venue: Symbol('test') as never, tradingDay: '2026-12-04', markedAt: 8 }]));
+  assert.throws(() => store.unmarkClosed(['TWSE', Symbol('test') as never], '2026-12-03'));
+  assert.deepEqual(store.closedDays(), before);
   assert.deepEqual(store.closedDays(), [
     { venue: 'SIM', tradingDay: '2026-12-01', markedAt: 7 },
     { venue: 'SIM', tradingDay: '2026-12-02', markedAt: 8 },
@@ -153,7 +158,7 @@ test('儲存：新加的設定、休市日、推播訂閱經過背景執行緒�
   let storage = await openTestStorage({ dir });
   await storage.addDevice(device('d1'));
   await storage.setSetting('private_host', 'a.example.test');
-  await storage.markClosed({ venue: 'SIM', tradingDay: DAY, markedAt: now() });
+  await storage.markClosed([{ venue: 'SIM', tradingDay: DAY, markedAt: now() }]);
   assert.equal(await storage.savePushSubscription(sub('d1', 1)), true);
   await storage.touchDevice('d1', now() + 10);
   await storage.close();

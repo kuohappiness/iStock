@@ -347,9 +347,11 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     armed: Map<string, number>;
     /** 這一段開始時就有、開著的提醒：之中換日才定邊的，這裡有的才算本來就在盯（onDay）。改過、刪掉再用同一個 id 建立的是另一份紀錄。 */
     known: Set<AlertRecord>;
+    /** 開始時有還在等參考價的漲跌幅提醒（沒有價位，不在 armed 裡）。 */
+    waiting: boolean;
     /** 第幾次中斷：來源是共用的，幾個市場一起斷的、換日拆開的那幾段都是同一次。 */
     cause: number;
-    /** 「沒補查到」推過沒有看這個：同一次中斷，換日結束的一個交易日一則、接回的一則，不管幾個市場、各在什麼時候換日。 */
+    /** 「沒補查到」推過沒有看這個：同一次中斷、同一個交易日只推一則，不管幾個市場、各在什麼時候換日或接回。 */
     ended?: string;
     sentTo: Set<string>;
     wokeAt?: Micros;
@@ -1246,7 +1248,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   // ---- 4c 斷線與補查 ----
 
   const outageView = (o: OutageState): AlertOutage => {
-    const { armed: _a, known: _k, cause: _c, ended: _e, sentTo: _s, wokeAt: _w, inSession: _i, quiet: _q, tag: _t, ...view } = o;
+    const { armed: _a, known: _k, waiting: _wt, cause: _c, ended: _e, sentTo: _s, wokeAt: _w, inSession: _i, quiet: _q, tag: _t, ...view } = o;
     return { ...view };
   };
 
@@ -1262,7 +1264,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     // 還在等快照對價位的、等第一筆的不算：價位是之後才定的。
     for (const list of index.values()) for (const record of list) if (known.has(record) && record.side === 'pending') armed.set(record.id, baseSeq.get(record.id) ?? 0);
     const o: OutageState = {
-      tradingDay: day, index: n, from, restart: how.restart, slept: how.slept, pushed: 'none', armed, known, sentTo: new Set(), inSession: how.inSession, quiet: false, cause: same,
+      tradingDay: day, index: n, from, restart: how.restart, slept: how.slept, pushed: 'none', armed, known, waiting: [...known].some((r) => waitsReference(r, t)), sentTo: new Set(), inSession: how.inSession, quiet: false, cause: same,
       ...(t.id ? { market: t.id } : {}), tag: `alert-outage:${t.id ? `${t.id}:` : ''}${day}:${n}`,
       ...(how.slept ? { wokeAt: now } : {}),
     };
@@ -1302,8 +1304,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
    */
   const endOutage = (t: OutageTrack, o: OutageState, now: Micros, told: boolean): boolean => {
     o.to = now;
-    // 拖過換日、新的一天還沒開盤就接回的，也是前一天的那一段。
-    o.ended = `${o.cause}:${t.tradingDay() === o.tradingDay ? 'back' : o.tradingDay}`;
+    o.ended = `${o.cause}:${o.tradingDay}`;
     t.outage = undefined;
     const { tag } = o;
     const minutes = Math.max(1, Math.round((now - o.from) / 60_000_000));
@@ -1485,7 +1486,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
     // 拖過換日才接回的：前一天那段補查不了（斷線那一刻有在盯的才記）。
     const stale = batch.filter((o) => o.tradingDay !== day);
     if (stale.length) {
-      if (stale.some((o) => o.restart || o.armed.size)) {
+      if (stale.some((o) => o.restart || o.armed.size || o.waiting)) {
         for (const o of stale) o.backfill = 'missed';
         await noBackfill(t, stale[0]!.tradingDay, stale, stale[0]!.restart ? undefined : stale[0]!.from, stale.at(-1)!.to);
       } else {
@@ -1561,8 +1562,8 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
       if (instrument !== undefined && trackOf(instrument) !== t) continue;
       if (gap.to === gapTo && (instrument === undefined || answer?.answered.has(instrument) || !instruments.includes(instrument))) lateFirst.delete(id);
     }
-    // 等到期限清單還是沒好：快照還認不得這一天的，回來了也沒比到。
-    const missed = !answer || unknown || t.ready?.() === false || instruments.some((id) => !answer.answered.has(id));
+    // 等到期限清單還是沒好：快照還認不得這一天的，回來了也沒比到。等的時候換了日：上面整段沒比。
+    const missed = !answer || t.tradingDay() !== day || unknown || t.ready?.() === false || instruments.some((id) => !answer.answered.has(id));
     finish(missed ? 'missed' : 'done');
     log?.info('alert.backfill', { ...marketOf(t), index: last.index, outages: batch.length, instruments: instruments.length, missed });
     if (missed) await noBackfill(t, day, batch, gapFrom, gapTo);

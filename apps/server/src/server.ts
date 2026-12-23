@@ -420,21 +420,17 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     'mark-closed': async (args) => {
       const { targets, day } = closedDayArgs(args);
       return changeClosedDay(targets, day, async () => {
-        for (const venue of targets) {
-          await storage.markClosed({ venue, tradingDay: day, markedAt: systemNow() });
-          options.calendar.markClosed(venue, day);
-        }
+        const markedAt = systemNow();
+        await storage.markClosed(targets.map((venue) => ({ venue, tradingDay: day, markedAt })));
+        for (const venue of targets) options.calendar.markClosed(venue, day);
         return { marked: true };
       });
     },
     'unmark-closed': async (args) => {
       const { targets, day } = closedDayArgs(args);
       return changeClosedDay(targets, day, async () => {
-        let unmarked = false;
-        for (const venue of targets) {
-          unmarked = (await storage.unmarkClosed(venue, day)) || unmarked;
-          options.calendar.unmarkClosed(venue, day);
-        }
+        const unmarked = await storage.unmarkClosed(targets, day);
+        for (const venue of targets) options.calendar.unmarkClosed(venue, day);
         return { unmarked };
       });
     },

@@ -54,8 +54,8 @@ export type WriterRequest = { id: number } & (
   | { type: 'drawings.apply'; envelope: DrawingEnvelope; now: Micros }
   | { type: 'drawings.purge'; now: Micros }
   | { type: 'closed.list' }
-  | { type: 'closed.mark'; day: ClosedDay }
-  | { type: 'closed.unmark'; venue: string; tradingDay: string }
+  | { type: 'closed.mark'; days: readonly ClosedDay[] }
+  | { type: 'closed.unmark'; venues: readonly string[]; tradingDay: string }
   | { type: 'push.list'; deviceId?: string | undefined }
   | { type: 'push.save'; subscription: PushSubscriptionRecord }
   | { type: 'push.delete'; endpoint: string }

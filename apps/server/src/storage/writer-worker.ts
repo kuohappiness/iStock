@@ -107,8 +107,8 @@ function handle(message: WriterRequest): unknown {
     case 'drawings.apply': userdata.pruneOps(message.now); return drawings.apply(message.envelope, message.now);
     case 'drawings.purge': return drawings.purge(message.now);
     case 'closed.list': return userdata.closedDays();
-    case 'closed.mark': userdata.markClosed(message.day); return undefined;
-    case 'closed.unmark': return userdata.unmarkClosed(message.venue, message.tradingDay);
+    case 'closed.mark': userdata.markClosed(message.days); return undefined;
+    case 'closed.unmark': return userdata.unmarkClosed(message.venues, message.tradingDay);
     case 'push.list': return userdata.pushSubscriptions(message.deviceId);
     case 'push.save': return userdata.savePushSubscription(message.subscription);
     case 'push.delete': return userdata.deletePushSubscription(message.endpoint);

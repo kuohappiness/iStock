@@ -953,7 +953,7 @@ test('補 K 還在排隊時標休市又換過日，日期的字串一樣：舊�
   await h.beat('2026-12-03T15:20:40'); // 換日自己的清單也排在後面：時間走了才輪得到
   await settled(h);
   await h.walk('2026-12-03T15:22:00');
-  assert.deepEqual([h.core.scheduler.status().queued, h.asked.history.filter((q) => q.instrument === TX).length], [0, 1], '只有照新的時段查的那一次');
+  assert.deepEqual([h.core.scheduler.status().queued, h.asked.history.filter((q) => q.instrument === TX)], [0, []]);
 });
 
 test('正在合今天的日 K 時標了別天休市：和今天無關，照寫，不重讀', async (t) => {
@@ -1185,14 +1185,23 @@ test('休市日先存好才生效：起點存不進去，指令失敗、什麼�
   await admin.call('mark-closed', { day: '2026-12-03', venue: 'SIM' });
   assert.deepEqual(await state(), [['SIM'], [false, true]]);
   s.storage.setMarketMeta = setMarketMeta;
+  // 幾個市場在同一次存：不會一個標成、一個沒標成
+  const { markClosed } = s.storage;
+  const batches: string[][] = [];
+  s.storage.markClosed = (days) => { batches.push(days.map((d) => d.venue)); return markClosed.call(s.storage, days); };
   await admin.call('mark-closed', { day: '2026-12-03' });
+  s.storage.markClosed = markClosed;
+  assert.deepEqual(batches, [['SIM', 'TAIFEX']]);
   assert.deepEqual(await state(), [['SIM', 'TAIFEX'], [false, false]]);
   for (let i = 0; i < 200 && await s.storage.getMarketMeta('realign.taifex') !== undefined; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(await s.storage.getMarketMeta('realign.taifex'), undefined, '改完照樣忘掉起點，不因為前面失敗過就一直留著');
   s.storage.unmarkClosed = () => Promise.reject(new Error('test'));
   await assert.rejects(admin.call('unmark-closed', { day: '2026-12-03' }));
   assert.deepEqual(await state(), [['SIM', 'TAIFEX'], [false, false]], '取消的存不進去也一樣');
-  s.storage.unmarkClosed = unmarkClosed;
+  const cancelled: (readonly string[])[] = [];
+  s.storage.unmarkClosed = (venues, day) => { cancelled.push(venues); return unmarkClosed.call(s.storage, venues, day); };
+  assert.deepEqual(await admin.call('unmark-closed', { day: '2026-12-03' }), { unmarked: true });
+  assert.deepEqual([cancelled, await state()], [[['SIM', 'TAIFEX']], [[], [true, true]]]);
 });
 
 test('兩條管理連線同時標記與取消：一個做完才做下一個，存著的和正在用的一樣', async (t) => {
@@ -1213,4 +1222,75 @@ test('兩條管理連線同時標記與取消：一個做完才做下一個，�
   release();
   assert.deepEqual([await marked, await unmarked], [{ marked: true }, { unmarked: true }]);
   assert.deepEqual([await s.storage.closedDays(), ['SIM', 'TAIFEX'].map((venue) => calendar.days(venue).isOpen('2026-12-03'))], [[], [true, true]]);
+});
+
+test('標了休市、存著的快照還沒清掉就被強制結束：日期的字串一樣，重開也不拿取消的那一晚的快照來用', async (t) => {
+  let killed = false;
+  const h = await eveningBefore(t, { wrapStorage: storageWith((storage) => ({
+    reassignDays: (...args) => (killed ? Promise.reject(new Error('test')) : storage.reassignDays(...args)),
+    saveSnapshots: (...args) => (killed ? Promise.reject(new Error('test')) : storage.saveSnapshots(...args)),
+    saveInstruments: (...args) => (killed ? Promise.reject(new Error('test')) : storage.saveInstruments(...args)),
+  })) });
+  await h.walk('2026-12-03T15:10:00');
+  h.send(trade(TX, '2026-12-03T15:10:00', 10_900, 7));
+  await h.settle();
+  assert.deepEqual([h.core.snapshots.get(TX)!.tradingDay, h.core.snapshots.get(TX)!.last], ['2026-12-04', 10_900]);
+  await h.storage.saveSnapshots('2026-12-04', h.core.snapshots.all().filter((s) => s.instrument === TX), 'taifex');
+  killed = true;
+  mark(h, '2026-12-03');
+  await h.until(() => h.logs.some((l) => l.startsWith('core.instruments-cache-failed')));
+  await h.core.stop();
+  const again = await start(t, '2026-12-03T15:20:00', { dir: h.dir, closed: ['2026-12-03'] });
+  assert.equal(txDay(again), '2026-12-04');
+  assert.equal(again.core.snapshots.get(TX)?.last, undefined);
+  await again.core.stop();
+  // 改完了的照常用存著的
+  const third = await start(t, '2026-12-03T15:30:00', { dir: h.dir, closed: ['2026-12-03'] });
+  assert.equal(third.logs.some((l) => l.startsWith('core.instruments-cached')), true);
+});
+
+test('先補的那一次還在路上時標休市又換過日：舊的回來，不讓新的那一次先補再送一次', async (t) => {
+  const gates: (() => void)[] = [];
+  const h = await eveningBefore(t);
+  h.source.historyGate = () => new Promise((r) => { gates.push(r); });
+  const asked = () => h.asked.history.filter((q) => q.instrument === TX).length;
+  const drop = async (from: string, to: string) => { h.state('reconnecting'); await h.beat(from); h.state('connected'); h.send(trade(TX, from, 10_500)); await h.beat(to); };
+  await h.walk('2026-12-03T15:10:00');
+  h.asked.history.length = 0;
+  await drop('2026-12-03T15:20:00', '2026-12-03T15:20:20');
+  await h.until(() => asked() === 1);
+  mark(h, '2026-12-03');
+  await h.until(() => h.core.marketDays()[0]!.tradingDay === '2026-12-04');
+  await h.walk('2026-12-04T08:45:01');
+  h.send(trade(TX, '2026-12-04T08:45:00', 10_100));
+  await drop('2026-12-04T08:50:00', '2026-12-04T08:50:20');
+  await h.until(() => asked() === 2);
+  gates[0]!();
+  await new Promise((r) => setTimeout(r, 30));
+  gates[1]!();
+  await new Promise((r) => setTimeout(r, 30));
+  await h.beat('2026-12-04T08:50:50'); // 還在接回的那一分鐘裡：補完的那一次要等這一分鐘結束
+  assert.equal(asked(), 2);
+});
+
+test('台股補缺口的時候，收全市場的 1 分 K 也要同一份：只向來源查一次', async (t) => {
+  let release = () => {};
+  const h = await start(t, '2026-12-01T13:20:00', { viewing: [TW] });
+  h.source.history = ({ instrument }) => (instrument === TW ? [{ ...minute('2026-12-01T09:00:00', 10_000), instrument: TW }] : []);
+  h.send(trade(TW, '2026-12-01T13:20:00', 10_000));
+  await h.walk('2026-12-01T13:21:30');
+  h.state('reconnecting');
+  await h.walk('2026-12-01T13:23:00');
+  await new Promise((r) => setTimeout(r, 30));
+  h.asked.history.length = 0;
+  const gate = new Promise<void>((r) => { release = r; });
+  h.source.historyGate = () => gate;
+  h.state('connected');
+  h.send(trade(TW, '2026-12-01T13:23:00', 10_100));
+  for (let m = 24; m < 30 && !h.asked.history.length; m++) { h.send(trade(TW, `2026-12-01T13:${m - 1}:30`, 10_100)); await h.beat(`2026-12-01T13:${m}:00`); }
+  await h.until(() => h.asked.history.some((q) => q.instrument === TW));
+  const shared = h.core.scheduler.request({ kind: 'history.bar', key: `history.bar|${TW}|2026-12-01`, estimateBytes: 1, expectData: false, isEmpty: () => false, run: () => h.core.adapter.historyBars({ instrument: TW, interval: '1m', start: '2026-12-01', end: '2026-12-01' }) });
+  release();
+  assert.equal((await shared).ok, true);
+  assert.equal(h.asked.history.length, 1);
 });

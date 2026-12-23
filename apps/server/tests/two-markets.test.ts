@@ -730,9 +730,11 @@ test('睡過頭醒來兩個市場一起換日：夜盤市場的通知先到，�
   await h.until(() => h.told.filter(([key]) => key === 'tradingDay').length === 2);
   const days = () => h.told.filter(([key]) => key === 'tradingDay').map(([, m]) => { const { tradingDay, others } = m as { tradingDay: string; others: { tradingDay: string }[] }; return [tradingDay, others[0]!.tradingDay]; });
   assert.deepEqual(days(), [['2026-12-01', '2026-12-03'], ['2026-12-01', '2026-12-03']]);
+  assert.equal(h.core.announcedDay, '2026-12-01', '裝置收到通知重拿的商品清單、重新連上的 hello 也說前一天');
   release();
   await h.core.rolled();
   assert.deepEqual(days().at(-1), ['2026-12-02', '2026-12-03']);
+  assert.equal(h.core.announcedDay, '2026-12-02');
 });
 
 test('改用快照的標記與次數照那一檔的市場換日：台股換日不重來，夜盤市場換日才清', async (t) => {

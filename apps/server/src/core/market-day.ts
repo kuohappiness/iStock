@@ -588,8 +588,14 @@ export function createMarketDay(deps: MarketDayDeps) {
     loading = mine;
     try { await loadDay(day, mine); } finally { if (loading === mine) loading = undefined; }
   };
-  const loadDay = async (day: TradingDay, { first, previous, saved: useSaved }: Loading) => {
+  const loadDay = async (day: TradingDay, mine: Loading) => {
+    const { first, previous } = mine;
+    // 上次標（或取消）臨時休市還沒改完就被強制結束：存著的快照與清單可能是改之前那一晚的，日期卻一樣，不用。先問再做別的：重開時改完了就會拿掉這個記號。
+    const unfinished = first && nights ? storage.getMarketMeta(realignKey).catch((error: unknown) => { log?.error('core.reassign-failed', error); return undefined; }) : undefined;
     await deps.bookDay(day);
+    if (unfinished && await unfinished !== undefined) mine.saved = false;
+    if (gone(day)) return;
+    const useSaved = mine.saved;
     // 臨時休市改了這一天從哪裡開始：存著的是前一晚的，先清掉。這一次查不到時，之後的重查與重開才不會又拿來用。
     if (!useSaved) {
       await Promise.all([storage.saveInstruments(day, { instruments: [], days: [] }, deps.cacheId), storage.saveSnapshots(day, [], deps.cacheId)])
@@ -832,7 +838,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     };
     const snapshot = snapshots.get(instrument);
     void scheduler.request<Bar[]>({
-      kind: 'history.bar', key: `history.bar|${instrument}|${day}|${epoch}`, estimateBytes: HISTORY_BYTES,
+      // 有夜盤的帶上時段改過幾次；沒有的時段不會改，和盤後收全市場的（sources/minute.ts）同名，同時要就只查一次。
+      kind: 'history.bar', key: `history.bar|${instrument}|${day}${nights ? `|${epoch}` : ''}`, estimateBytes: HISTORY_BYTES,
       ...(afterClose ? {} : { intradayBackfill: instrument, ...(primary ? {} : { market: deps.cacheId }) }),
       // 今天有成交的才「該有資料」：一整天都沒成交的回空不算來源出問題。
       // 只看主要市場的：夜盤市場回空不能把整個來源停掉。
@@ -844,7 +851,8 @@ export function createMarketDay(deps: MarketDayDeps) {
       run: () => deps.adapter.historyBars({ instrument, interval: '1m', start: market.sessions(day)[0]!.opensOn, end: lastSession(day).endsOn }),
     }).then((outcome) => {
       // 送出去之後這一天的時段改了（日期的字串可能一樣）：這一份不用，下一個 tick 照新的時段再查。
-      if (epoch !== sessionsEpoch) { if (early) bars.earlyFailed(instrument); return; }
+      // 換日重來過、新的那一次自己有記的，不動它的。
+      if (epoch !== sessionsEpoch) { if (early && backfilling.get(instrument) === mine) bars.earlyFailed(instrument); return; }
       if (bars.tradingDay !== day || (!outcome.ok && outcome.code === 'unwanted')) return;
       // 真的查了（有結果或查詢失敗）才算一次；預算不夠、停掉的沒有查。
       if (afterClose && (outcome.ok || outcome.reason === 'failed')) {

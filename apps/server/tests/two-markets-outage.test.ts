@@ -645,3 +645,53 @@ test('換日時清單查不到、重查到了但還沒有參考價：快照認�
   assert.ok(h.asked.snapshots.some((s) => s.includes(NEW)), h.asked.snapshots.join('；'));
   assert.equal(h.core.alerts.list().find((a) => a.id === 'tx')!.side, 'pending');
 });
+
+test('斷線時漲跌幅提醒還在等參考價、一路斷到下一次換日：前一天那段算「沒補查到」，推一則', async (t) => {
+  const h = await start(t, '2026-12-01T14:59:30', { only: 'none' });
+  await h.alert({ op: 'create', alertId: 'change', instrument: FUTURE, condition: 'change.gte', value: 200, daily: true });
+  h.source.dated = (id) => (id === FUTURE ? '2026-12-01' : h.calendar.tradingDayAt('SIM', h.now()));
+  h.source.snapshot = () => ({});
+  await h.walk('2026-12-01T15:01:00');
+  h.state('reconnecting');
+  await h.walk('2026-12-02T15:01:00');
+  await h.done();
+  assert.deepEqual([h.outages()[0]!.slice(0, 2), h.outages()[0]!.at(-1), missedNotices(h.titles)], [['taifex', '2026-12-02'], 'missed', 1]);
+});
+
+test('補查的快照過了換日才回來：沒有比到，算「沒補查到」（台股 08:00、期貨 15:00）', async (t) => {
+  for (const [only, from, back, late] of [[TW, '2026-12-01T13:20:00', '2026-12-02T07:59:40', '2026-12-02T08:00:20'], [FUTURE, '2026-12-01T13:40:00', '2026-12-01T14:59:40', '2026-12-01T15:00:20']] as const) {
+    const h = await start(t, from, { only });
+    let release = () => {};
+    let gate: Promise<void> | undefined;
+    const { snapshots } = h.core.adapter;
+    h.core.adapter.snapshots = async (...args) => { const held = gate; const value = await snapshots.apply(h.core.adapter, args); await held; return value; };
+    h.state('reconnecting');
+    await h.walk(back.replace(/:\d\d$/, ':30'));
+    gate = new Promise((r) => { release = r; });
+    h.state('connected');
+    const asked = h.asked.snapshots.length;
+    await h.beat(back);
+    await h.until(() => h.asked.snapshots.length > asked);
+    gate = undefined;
+    await h.beat(late);
+    release();
+    await h.done();
+    assert.deepEqual([h.outages()[0]!.at(-1), missedNotices(h.titles)], ['missed', 1], only);
+    await h.core.stop();
+  }
+});
+
+test('兩個市場一起斷，期貨 15:00 換日推過前一天的，台股還沒換日就接回、也查不到：同一天的不再推', async (t) => {
+  const h = await start(t, '2026-12-01T13:20:00');
+  h.source.snapshot = () => ({});
+  h.state('reconnecting');
+  await h.walk('2026-12-01T15:01:00');
+  await h.done();
+  assert.equal(missedNotices(h.titles), 1);
+  h.source.snapshot = (id) => (id === TW ? undefined : {});
+  h.state('connected');
+  await h.walk('2026-12-01T15:02:00');
+  await h.done();
+  assert.deepEqual(h.outages().map(([market, day, , , , backfill]) => [market, day, backfill]), [['台股', '2026-12-01', 'missed'], ['taifex', '2026-12-01', 'missed'], ['taifex', '2026-12-02', 'done']]);
+  assert.equal(missedNotices(h.titles), 1, h.titles.join('；'));
+});

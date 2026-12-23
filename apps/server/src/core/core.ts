@@ -132,6 +132,8 @@ export interface Core {
   readonly scheduler: Scheduler;
   /** 主要市場的交易日。 */
   readonly tradingDay: TradingDay | undefined;
+  /** 告訴裝置的主要市場交易日（hello、商品清單、換日通知都用這個）：和別的市場一起換到一半時是前一天的，換好才變。 */
+  readonly announcedDay: TradingDay | undefined;
   /** 主要市場以外的市場現在的交易日（hello 與 tradingDay 帶給裝置）；只跑主要市場時是空的。 */
   marketDays(): MarketDayInfo[];
   start(): Promise<void>;
@@ -509,10 +511,13 @@ export function createCore(options: CoreOptions): Core {
   /** 哪個市場換日都送：裝置收到就重新拿清單與快照，其他市場的交易日也照這一則的。 */
   const announce = () => {
     const others = marketDays();
-    // 主要市場自己還在換日（電腦睡醒，兩個市場一起換）：它的新的一天等它換好才說，不然裝置會先拿到還是前一天的清單與快照。
-    const tradingDay = primary.rolling && readyDay !== undefined ? readyDay : primary.tradingDay;
-    bus.broadcast('tradingDay', { tradingDay, ...(others.length ? { others } : {}) });
+    bus.broadcast('tradingDay', { tradingDay: announcedDay(), ...(others.length ? { others } : {}) });
   };
+  /**
+   * 告訴裝置的主要市場交易日。它自己還在換日、別的市場先叫裝置重拿時（電腦睡醒，兩個市場一起換）：新的一天等它換好才說，
+   * 不然裝置會先拿到還是前一天的清單與快照。只跑主要市場時就是現在的交易日。
+   */
+  const announcedDay = () => (allDays.length > 1 && primary.rolling && readyDay !== undefined ? readyDay : primary.tradingDay);
 
   primary = createDay(venue);
   allDays = [primary];
@@ -681,6 +686,7 @@ export function createCore(options: CoreOptions): Core {
     get adapter() { return adapter; },
     get scheduler() { return scheduler!; },
     get tradingDay() { return primary.tradingDay; },
+    get announcedDay() { return announcedDay(); },
 
     async start() {
       const now = clock.now();
