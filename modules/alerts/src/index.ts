@@ -115,7 +115,7 @@ const createAlerts: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     const q = context.data.quote(id);
     // 報價還沒有名稱時主程式用代碼頂著：當成還沒有
     const name = q?.name && q.name !== id ? q.name : '';
-    return { symbol: shownSymbol(id, context.data.info(id)), name, decimals: q?.priceDecimals ?? 2 };
+    return { symbol: shownSymbol(id, context.data.info(id)), name, decimals: context.data.info(id)?.priceDecimals ?? 2 };
   };
 
   const symbolButton = (id: InstrumentId, parent: HTMLElement) => {

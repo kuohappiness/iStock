@@ -76,7 +76,7 @@ test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () =
   await panel(page, 'trades').locator('tr[data-gap]').first().waitFor({ timeout: 15_000 });
 });
 
-test('商品清單比畫面晚到、小數位數和預設的不一樣（台指期沒有小數）：逐筆與 K 線改用清單寫的重畫', async () => {
+test('商品清單比畫面晚到、小數位數和預設的不一樣（台指期沒有小數）：逐筆、K 線與上面的提醒改用清單寫的重畫', async () => {
   // 模擬行情都是 2 位小數：把清單的回應扣住，放行時改成 0 位
   let release = () => {};
   const held = new Promise<void>((r) => { release = r; });
@@ -90,6 +90,17 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
   });
   const price = panel(page, 'trades').locator('tbody tr[data-ts]').first().locator('td').nth(1);
   const tag = panel(page, 'kline').locator('.kl-tag-last');
+  // 圖上這一檔有一條等待中的提醒，價位在現價附近
+  const instrument = /SIM:A\d+/.exec(await panel(page, 'kline').locator('.kl-chart').getAttribute('aria-label') ?? '')![0];
+  await tag.waitFor({ state: 'visible', timeout: 15_000 });
+  const level = Number((await tag.textContent())!.replace('.', ''));
+  await page.route('**/api/alerts', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { alerts: unknown[] };
+    body.alerts.push({ id: 'e2e-late', instrument, condition: 'price.gte', value: level, level, enabled: true, daily: false, side: 'pending', revision: 1, createdAt: 0, updatedAt: 0 });
+    await route.fulfill({ response, json: body }).catch(() => undefined);
+  });
+  const alertTag = panel(page, 'kline').locator('.kl-tag-alert');
   try {
     await page.reload();
     await page.waitForSelector('.status[data-device="open"]', { timeout: 40_000 });
@@ -98,6 +109,8 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     await tag.waitFor({ state: 'visible', timeout: 15_000 });
     assert.match(await price.textContent() ?? '', /\.\d{2}$/, '清單還沒到：先照 2 位寫');
     assert.match(await tag.textContent() ?? '', /\.\d{2}$/);
+    await alertTag.waitFor({ state: 'visible', timeout: 15_000 });
+    assert.match(await alertTag.textContent() ?? '', /\.\d{2}$/);
     // 行情停住：之後沒有新成交、沒有新的 K 棒，畫面變了就是清單到了的關係
     await server.pause();
     await page.waitForTimeout(1500);
@@ -111,11 +124,14 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     await page.waitForFunction(() => { const t = document.querySelector<HTMLElement>('[data-panel="kline"][data-link="A"] .kl-tag-last'); return !!t && !t.textContent!.includes('.'); }, undefined, { timeout: 10_000 });
     // 現價框照 K 棒的座標放：K 棒沒有跟著換成 0 位的話，價位差 100 倍，會在圖的外面（藏起來）
     await tag.waitFor({ state: 'visible', timeout: 5_000 });
+    assert.equal(await alertTag.textContent(), String(level), '提醒的價位框也照新的位數');
+    await alertTag.waitFor({ state: 'visible', timeout: 5_000 });
     const values = await panel(page, 'kline').locator('.kl-info-value').allTextContents();
     assert.ok(values.length >= 4 && values.slice(0, 4).every((v) => !v.includes('.')), `開高低收沒有小數：${values.join(' ')}`);
   } finally {
     release();
     await page.unroute('**/api/instruments');
+    await page.unroute('**/api/alerts');
     await server.resume();
   }
   await page.reload();

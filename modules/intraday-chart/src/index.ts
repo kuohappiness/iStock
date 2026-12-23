@@ -157,7 +157,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     if (!minutes.length) { scale.fit(undefined); return; }
     let high = -Infinity, low = Infinity;
     for (const k of minutes) { high = Math.max(high, k.high); low = Math.min(low, k.low); }
-    const unit = 10 ** (context.data.quote(id)?.priceDecimals ?? 2);
+    const unit = 10 ** (context.data.info(id)?.priceDecimals ?? 2);
     scale.fit({ instrument: id, high: high / unit, low: low / unit });
   };
 
@@ -191,7 +191,7 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     const range = ref === undefined ? undefined
       : isIndex ? indexRange(ref, [...minutes.flatMap((m) => [m.high, m.low]), ...(q?.last === undefined ? [] : [q.last])])
       : { hi: q?.limitUp ?? Math.round(ref * 1.1), lo: q?.limitDown ?? Math.round(ref * 0.9) };
-    const d = q?.priceDecimals ?? 2;
+    const d = context.data.info(id)?.priceDecimals ?? 2;
     const dims = shared ? dockDims(shared) : fillDims(H, range ? axisWidth([formatPrice(range.hi, d), formatPrice(range.lo, d)]) : undefined);
     const RIGHT = dims.right;
     if (shared) set(total, { x: width - 8, y: shared.volume.top + 16, 'text-anchor': 'end' });

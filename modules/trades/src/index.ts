@@ -67,7 +67,7 @@ const createTrades: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEleme
     if (!current) return;
     const id = current;
     const { trades, gaps } = context.data.tape(id);
-    const d = context.data.quote(id)?.priceDecimals ?? 2;
+    const d = context.data.info(id)?.priceDecimals ?? 2;
     if (d !== madeDecimals) { madeDecimals = d; made = new WeakMap(); }
     const gapSet = new Set(gaps);
     const rows: HTMLTableRowElement[] = [];

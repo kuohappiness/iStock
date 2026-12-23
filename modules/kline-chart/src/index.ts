@@ -1321,7 +1321,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     }
     if (painted) await painted;
     if (my !== token) return; // 已經換成別的了（被蓋掉）
-    decimals = context.data.quote(id)?.priceDecimals ?? 2;
+    decimals = context.data.info(id)?.priceDecimals ?? 2;
     cancelRedraw();
     bars = result.bars;
     warm = result.warmup ?? [];
@@ -1482,7 +1482,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       unwatchQuote();
       unwatchQuote = context.data.watch([id], () => {
         // 商品清單晚到、小數位數和畫的時候不一樣（台指期沒有小數）：整張照新的位數重畫
-        const known = context.data.quote(id)?.priceDecimals;
+        const known = context.data.info(id)?.priceDecimals;
         if (current === id && shown.startsWith(`${id}|`) && known !== undefined && known !== decimals) {
           decimals = known;
           applyPriceFormat();

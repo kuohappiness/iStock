@@ -429,6 +429,8 @@ export class DataCenter implements DeviceData {
     for (const info of res.instruments) this.#bySymbol.set(info.symbol.toUpperCase(), info.instrument);
     // 名稱與小數位數在畫報價時才讀：清單比自選股、快照晚到的時候（開 App 時連不上、之後才連上），畫面要重畫一次（第三輪審查 R3-M1）
     for (const id of this.#quotes.keys()) this.#dirty.add(id);
+    // 還沒有報價的也要（只有存著的 K 棒、15:00 剛換日的期貨）：小數位數不是 2 位的會差 100 倍
+    for (const { ids } of this.#watchers) for (const id of ids) if (this.#info.has(id)) this.#dirty.add(id);
     this.#schedule();
     await this.#options.cache?.validated(validatedAt).catch(() => undefined);
   }

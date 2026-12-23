@@ -50,7 +50,7 @@ test('換日就開盤的市場換日：先清掉前一天的，新的一天還�
     const panel = panels['price-volume']({
       element, layout: 'phone',
       data: {
-        quote: () => ({ referencePrice: 10_000, priceDecimals: 2, live: true }), watch: () => () => {},
+        info: () => ({ priceDecimals: 2 }), quote: () => ({ referencePrice: 10_000, live: true }), watch: () => () => {},
         onBar: (_id: InstrumentId, fn: (b: Bar) => void) => { push = fn; return () => {}; },
         onStale: (fn: StaleListener) => { stale = fn; return () => {}; },
         intraday: () => Promise.resolve(answer),

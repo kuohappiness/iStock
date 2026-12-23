@@ -47,7 +47,7 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    const d = q?.priceDecimals ?? 2;
+    const d = context.data.info(id)?.priceDecimals ?? 2;
     const rows = profile(minutes.values());
     const at = nearestRow(rows, q?.last);
     const max = Math.max(1, ...rows.map((r) => r.volume));
