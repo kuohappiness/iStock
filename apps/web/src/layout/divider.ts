@@ -2,6 +2,7 @@
 // - 蓋在 dockview 那一條分隔線上（它只有幾像素寬、手指按不到，也沒有上下限）；中間的小把手按得到的範圍大，其他地方只比線寬一點，
 //   不搶兩邊的點。不用先解鎖版面。
 // - 在把手上點兩下回到預設。自己數兩下：touch-action: none 時 iOS 不一定送 dblclick。
+// 拖的那一段（dragSize）K 線和接著的今日走勢之間的把手（snap.ts）也用。
 import type { Side } from './side.ts';
 
 /** 兩下之間最多隔多久（毫秒）、手指移動多遠以內還算點（像素）。 */
@@ -14,16 +15,11 @@ export interface Divider {
   dispose(): void;
 }
 
-export function createDivider(board: HTMLElement, act: { side(): Side | undefined; resize(side: Side, size: number): void; reset(side: Side): void; done(): void }): Divider {
-  const bar = document.createElement('div');
-  bar.className = 'dock-divider';
-  bar.hidden = true;
-  bar.setAttribute('role', 'separator');
-  const grip = document.createElement('div');
-  grip.className = 'dock-divider-grip';
-  bar.append(grip);
-  board.append(bar);
+/** 拖把手改的那一塊：在把手的哪一邊、按下去那時多大。 */
+export interface Sized { axis: 'x' | 'y'; at: 'start' | 'end'; size: number }
 
+/** 在 bar 上拖改大小、在 grip 上點兩下回到預設。回傳：拖到一半的停在現在的大小。 */
+export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, act: { side(): S | undefined; resize(side: S, size: number): void; reset(side: S): void; done(): void }): () => void {
   let stop = () => {};
   let tapped = 0;
   // 不讓瀏覽器把拖把手當成手勢：放開時手指還在動，Chromium 會當成慣性滑動，把接下來點別處的那一下吃掉（touch-action: none 擋不住）
@@ -75,6 +71,20 @@ export function createDivider(board: HTMLElement, act: { side(): Side | undefine
     bar.addEventListener('pointerup', end);
     bar.addEventListener('pointercancel', end);
   });
+  return () => stop();
+}
+
+export function createDivider(board: HTMLElement, act: { side(): Side | undefined; resize(side: Side, size: number): void; reset(side: Side): void; done(): void }): Divider {
+  const bar = document.createElement('div');
+  bar.className = 'dock-divider';
+  bar.hidden = true;
+  bar.setAttribute('role', 'separator');
+  const grip = document.createElement('div');
+  grip.className = 'dock-divider-grip';
+  bar.append(grip);
+  board.append(bar);
+
+  const stop = dragSize(bar, grip, act);
 
   return {
     place(side) {

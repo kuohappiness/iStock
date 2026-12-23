@@ -39,9 +39,10 @@ import type { HostDeps, MountedPanel } from './host.ts';
 
 /**
  * 面板在版面裡的參數：連動群組、固定看哪一檔（PanelContext.fixed，第 5 段；跟著群組時不寫），
- * 與接在這一張 K 線上的面板種類（snap，第 6 段；沒接時不寫。之前的版本不認得，讀了也不會壞，只是不接）。
+ * 與接在這一張 K 線上的面板種類（snap，第 6 段；沒接時不寫。之前的版本不認得，讀了也不會壞，只是不接）、
+ * 接著的那一塊手動調的寬度（snapShare，佔這一張 K 線的比例；沒調過不寫，之前的版本不認得，照自動算的）。
  */
-interface Params { link: string | null; fixed?: string; snap?: string }
+interface Params { link: string | null; fixed?: string; snap?: string; snapShare?: number }
 
 /** 主要的那一種面板：收起左欄（直放是下方那一塊）時佔滿畫面的那一種（side.ts）。 */
 const MAIN = 'kline';

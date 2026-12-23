@@ -444,6 +444,31 @@ test('第 2 版的存檔（還沒有分價），更新後第一次直著打開�
   assert.deepEqual(await kinds(), { from: undefined, main: 1 });
 });
 
+test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改寬度，點兩下回到自動；不用解鎖', async () => {
+  await rotate(LANDSCAPE);
+  const before = JSON.stringify(await saved());
+  const docked = JSON.parse(before) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
+  for (const p of Object.values(docked.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
+  await reopen(JSON.stringify(docked));
+  const width = async () => (await box('.kl-today')).width;
+  const auto = await width();
+  const edge = async () => { const b = await box('.dock-snap-edge'); assert.ok(b.width >= 24 && b.height >= 72, '手指按得到'); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const from = await edge();
+  await touch('touchStart', [from]);
+  for (let i = 1; i <= 8; i++) await touch('touchMove', [{ x: from.x - 10 * i, y: from.y }]);
+  await touch('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 80), `${auto} → ${await width()}`);
+  await reload();
+  assert.ok(near(await width(), auto + 80), '重新整理還在');
+  const at = await edge();
+  for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
+  await afterLayout(page);
+  assert.ok(near(await width(), auto), '點兩下回到自動');
+  await reopen(before);
+  assert.equal(await page.locator('.dock-snap-edge').count(), 0);
+});
+
 test('滑鼠的電腦版不變：沒有側欄圖示與把手、直的視窗也是電腦版的排法；存檔沒有多出欄位', async () => {
   const pc = await pairedPage(browser, server, { viewport: PORTRAIT, serviceWorkers: 'block' });
   try {

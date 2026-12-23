@@ -60,6 +60,10 @@ export interface TodaySlot<Element = object> {
   open(on: boolean): void;
   /** 拖到哪裡算接上；現在接不了（還沒排好大小）是 undefined。 */
   zone(): TodayZone | undefined;
+  /** 那一塊佔主人多寬（0～1，主人的寬度含價格軸）；沒打開是 undefined。 */
+  share?(): number | undefined;
+  /** 改寬度：兩邊至少要多寬由主人夾住（夾過的看 share()），主人變大變小時照比例；undefined 是主人自己算。沒有這個的不能調。 */
+  setShare?(share: number | undefined): void;
   readonly scale: TodayScale;
 }
 

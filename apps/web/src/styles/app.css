@@ -376,6 +376,13 @@ body[data-incompatible] .topbar::after { content: "伺服器的版本和這個 A
 .dock-editing .dock-snap-grip { flex: 1; cursor: grab; color: var(--accent); touch-action: none; user-select: none; }
 .dock-editing .dock-snap-grip::before { content: '⠿ '; }
 .dock-editing .dock-snap-close { display: block; }
+/* K 線和接著的今日走勢之間：拖了改寬度（snap.ts）。平常看不到，滑鼠移上去才亮；手指用的裝置一直有小把手 */
+.dock-snap-edge { position: absolute; z-index: 2; top: 0; bottom: 0; left: 0; width: 8px; cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
+.dock-snap-edge::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); opacity: 0; }
+.dock-snap-edge:hover::before, .dock-snap-edge.dragging::before { opacity: 1; }
+.dock-touch .dock-snap-edge { width: 24px; top: calc(50% - 36px); bottom: auto; height: 72px; }
+.dock-touch .dock-snap-edge::before { left: 4px; top: 18px; bottom: 18px; width: 4px; border-radius: var(--radius-pill); background: var(--muted); opacity: 0.6; }
+.dock-touch .dock-snap-edge.dragging::before { background: var(--accent); opacity: 1; }
 .dock-snap-mark { position: fixed; z-index: 60; pointer-events: none; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--accent) 22%, transparent); border: 1px solid var(--accent); }
 .dock-snap-mark > span { padding: var(--space-xs) var(--space-md); border-radius: var(--radius-md); color: var(--text-strong); background: var(--panel); font-size: var(--fs-md); text-align: center; }
 .dock-snap-mark > span[hidden] { display: none; }

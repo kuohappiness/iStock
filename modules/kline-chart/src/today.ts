@@ -11,6 +11,12 @@ import type { InstrumentId, TodaySlot, TodayView, TradingDay } from '@istock/sdk
 
 /** 那一塊多寬（💡 照草稿 P06-C 約 K 線面板的 1/4）：最窄 240、最寬 420，K 線面板窄的時候最多 45%。 */
 export const dockWidth = (width: number): number => Math.round(Math.min(Math.max(240, Math.min(420, width * 0.26)), width * 0.45));
+/** 手動調的寬度：那一塊至少 160，K 線（含價格軸）至少留 260；面板很窄時那一塊最多 45%（和自動算的一樣）。 */
+const MANUAL = { min: 160, keep: 260, narrow: 0.45 };
+export const sharedWidth = (width: number, share: number): number => {
+  const most = Math.max(width - MANUAL.keep, width * MANUAL.narrow);
+  return Math.round(Math.min(Math.max(width * share, MANUAL.min), most));
+};
 /** 落點：K 線右邊約 1/4（至少 160）加上價格軸。 */
 const ZONE = { ratio: 0.25, min: 160 };
 /** 09:00、13:30 離左右兩邊留的空。 */
@@ -97,6 +103,7 @@ export function createToday(deps: TodayDeps): Today {
 
   let open = false;
   let width = 0;
+  let share: number | undefined;
   let view: TodayView | undefined;
   let key = '';
   let ticks: readonly number[] = [];
@@ -176,7 +183,7 @@ export function createToday(deps: TodayDeps): Today {
     placeCross(param.point && ((param.paneIndex ?? 0) > 0 && view ? view.volume.top : 0) + param.point.y);
   };
   const measure = () => {
-    const next = open ? dockWidth(body.clientWidth) : 0;
+    const next = !open ? 0 : share === undefined ? dockWidth(body.clientWidth) : sharedWidth(body.clientWidth, share);
     if (next === width) return;
     width = next;
     box.style.width = `${width}px`;
@@ -214,6 +221,11 @@ export function createToday(deps: TodayDeps): Today {
       if (!r.width || !r.height) return undefined;
       const reach = axisWidth() + (open ? width : Math.max(ZONE.min, r.width * ZONE.ratio));
       return { left: Math.max(r.left, r.right - reach), top: r.top, right: r.right, bottom: r.bottom };
+    },
+    share: () => (open && body.clientWidth ? width / body.clientWidth : undefined),
+    setShare(next) {
+      share = next;
+      if (open && body.clientWidth) { measure(); sync(); }
     },
     scale: {
       instrument: () => deps.current(),

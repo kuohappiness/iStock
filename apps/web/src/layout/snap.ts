@@ -3,9 +3,12 @@
 // - 這裡只管落點與狀態：位置與座標由面板自己交出來（SDK 的 TodaySlot），不認得圖怎麼畫。
 // - 接上的今日走勢不是 dockview 的一塊，記在 K 線那個面板的參數裡（snap），跟著版面存、每一套排法各記。
 // - 有兩張 K 線時只接第一張（跟著連動群組的那一張）；已經接著時不再接第二個。
+// - 接著時拖兩塊中間那一條改寬度（和左欄一樣不用解鎖、每台裝置各記），點兩下回到自動算的；記的是佔 K 線面板的比例（snapShare），
+//   視窗變大變小照比例，拖離再接回來照舊。
 // - 只認今日走勢這一種；別的面板拖到同一個地方照 dockview 原本的落點（並排、疊分頁）。
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-core';
 import type { PanelMenuItem, PanelTab, TodaySlot, TodayZone } from '@istock/sdk';
+import { dragSize } from './divider.ts';
 import type { MountedPanel } from './host.ts';
 import { createTabMenu } from './menu.ts';
 import { contains, dropDirection, dropRect } from './drop.ts';
@@ -38,13 +41,17 @@ export interface Snap {
   dispose(): void;
 }
 
-interface Guest { panel: MountedPanel; menu: ReturnType<typeof createTabMenu>; frame: HTMLElement }
+interface Guest { panel: MountedPanel; menu: ReturnType<typeof createTabMenu>; frame: HTMLElement; stopResize(): void }
 
 export function createSnap(deps: SnapDeps): Snap {
   const { api } = deps;
   const slots = new Map<string, TodaySlot<HTMLElement>>();
   const guests = new Map<string, Guest>();
   const snapOf = (p: IDockviewPanel) => (p.params as { snap?: unknown } | undefined)?.snap;
+  const shareOf = (p: IDockviewPanel) => {
+    const share = (p.params as { snapShare?: unknown } | undefined)?.snapShare;
+    return typeof share === 'number' && share > 0 && share < 1 ? share : undefined;
+  };
   const fixedOf = (p: IDockviewPanel) => (p.params as { fixed?: unknown } | undefined)?.fixed;
 
   // 落點：和 dockview 的落點同一個樣子（app.css）
@@ -85,15 +92,38 @@ export function createSnap(deps: SnapDeps): Snap {
     bar.append(grip, menu.element, close);
     frame.append(content, bar);
     slot.element.append(frame);
+    slot.setShare?.(shareOf(host));
     slot.open(true);
+    const stopResize = slot.setShare ? addEdge(frame, host, slot) : () => {};
     const tab: PanelTab = {
       setBadge: () => {},
       visible: () => host.api.isVisible,
       onVisibility: (listener) => { const d = host.api.onDidVisibilityChange((e) => listener(e.isVisible)); return () => d.dispose(); },
       setMenu: (next) => { items = next; menu.refresh(); },
     };
-    guests.set(host.id, { panel: deps.mount(content, host, slot, tab), menu, frame });
+    guests.set(host.id, { panel: deps.mount(content, host, slot, tab), menu, frame, stopResize });
     grip.addEventListener('pointerdown', (e) => { if (deps.editing() && e.button === 0) drag(host, slot, grip, e); });
+  };
+  /** 兩塊中間那一條：拖了改寬度，放開才記。 */
+  const addEdge = (frame: HTMLElement, host: IDockviewPanel, slot: TodaySlot<HTMLElement>): (() => void) => {
+    const edge = document.createElement('div');
+    edge.className = 'dock-snap-edge';
+    edge.setAttribute('role', 'separator');
+    edge.setAttribute('aria-orientation', 'vertical');
+    edge.setAttribute('aria-label', `拖這裡調 K 線與${deps.title}的寬度，點兩下回到自動`);
+    frame.append(edge);
+    let auto = false;
+    return dragSize(edge, edge, {
+      // full 是 K 線面板的寬度：拖的時候不會變
+      side: () => {
+        const share = slot.share?.();
+        const size = slot.element.getBoundingClientRect().width;
+        return share && size ? { axis: 'x' as const, at: 'end' as const, size, full: size / share } : undefined;
+      },
+      resize: (side, size) => { auto = false; slot.setShare?.(Math.max(0, size / side.full)); },
+      reset: () => { auto = true; slot.setShare?.(undefined); },
+      done: () => host.api.updateParameters({ snapShare: auto ? undefined : slot.share?.() }),
+    });
   };
   /** 收掉接著的（K 線關掉、拖離、按 ×）。 */
   const detach = (hostId: string) => {
@@ -101,6 +131,7 @@ export function createSnap(deps: SnapDeps): Snap {
     if (!guest) return;
     stopDrag();
     guests.delete(hostId);
+    guest.stopResize();
     guest.panel.dispose();
     guest.menu.dispose();
     guest.frame.remove();
