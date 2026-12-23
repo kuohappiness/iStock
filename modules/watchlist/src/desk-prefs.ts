@@ -17,6 +17,9 @@ export interface DeskPrefs {
   diff: boolean;
   /** 成交量。 */
   volume: boolean;
+  /** 版面給比較寬的一塊時（iPad 直放，PanelPlace.roomy）另外記的漲跌、成交量：沒選過就是顯示（草稿 P08），和平常寬度的開關互不影響。 */
+  roomyDiff?: boolean;
+  roomyVolume?: boolean;
   /** K 線標題下面的備註那一行（note-line.ts；預設顯示，草稿 P10）。 */
   note: boolean;
 }
@@ -33,12 +36,18 @@ export function readPrefs(raw: string | null): { prefs: DeskPrefs; newer: boolea
   const o = v as Record<string, unknown>;
   if (o.arrange === 'v' || o.arrange === 'h') prefs.arrange = o.arrange;
   for (const k of ['spark', 'diff', 'volume', 'note'] as const) if (typeof o[k] === 'boolean') prefs[k] = o[k];
+  for (const k of ['roomyDiff', 'roomyVolume'] as const) if (typeof o[k] === 'boolean') prefs[k] = o[k];
   const newer = typeof o.v === 'number' && o.v > PREFS_VERSION;
   return { prefs, newer };
 }
 
 export function writePrefs(prefs: DeskPrefs): string {
-  return JSON.stringify({ v: PREFS_VERSION, arrange: prefs.arrange, spark: prefs.spark, diff: prefs.diff, volume: prefs.volume, note: prefs.note });
+  return JSON.stringify({ v: PREFS_VERSION, arrange: prefs.arrange, spark: prefs.spark, diff: prefs.diff, volume: prefs.volume, note: prefs.note, roomyDiff: prefs.roomyDiff, roomyVolume: prefs.roomyVolume });
+}
+
+/** 這一塊現在要顯示的：比較寬的一塊用另外記的那兩個開關。 */
+export function shownPrefs(prefs: DeskPrefs, roomy: boolean): DeskPrefs {
+  return roomy ? { ...prefs, diff: prefs.roomyDiff ?? true, volume: prefs.roomyVolume ?? true } : prefs;
 }
 
 /** localStorage 的那兩個方法（測試換成記憶體的）。 */

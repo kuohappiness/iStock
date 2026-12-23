@@ -2,6 +2,7 @@
      到價提醒（第一批 4d）：設提醒的視窗由這裡建、交給面板共用；觸發當下浮出提示（alert-toast.ts）。
      電腦版（docs/tasks/desktop-layout.md 第 2 段）：頂端一行由左到右是 iStock、加權指數（頂端指數模組放進 topBar 的位置）、中間的搜尋框、
      右邊連線狀態與時間、設定齒輪、鎖頭；不放提醒鈴鐺（還沒看過的數字寫在左下「到價提醒」分頁的標籤上，由那個面板自己寫）。
+     iPad（第 7 段，layout/form.ts 判斷）：最左邊多一個側欄圖示（橫放收起左欄、直放收起下方那一塊）；直放時搜尋框收成右邊的放大鏡；鎖頭按住看說明。
      效能紀錄與關於從設定頁進去；加面板、預設版面在編輯版面時頂端一行下面多出來的那一條。
      手機（docs/plans/ui-design.md〈手機版（談定的樣子）〉）：上方平常不佔一行、不寫時間；左邊是加權指數（topBar 的位置）；連線有狀況才在右上角浮出小標籤，
      換頁、搜尋、提醒、設定都在底部快捷列；還沒看過的提醒數寫在快捷列「提醒」那一格的右上角。 -->
@@ -22,6 +23,9 @@
   import { createAlertEditor } from '../alert-editor.ts';
   import { createAlertToast } from '../alert-toast.ts';
   import { pushEnabled } from '../push.ts';
+  import { watchForm } from '../layout/form-watch.ts';
+  import type { SideState } from '../layout/desktop.ts';
+  import { pressHint } from './press-hint.ts';
   import { mountWidgets } from '../layout/widgets.ts';
   import { onTopPrefs, topIndex, topSearch } from '../top-prefs.ts';
   import { onTradesPref, showTrades } from '../trades-pref.ts';
@@ -42,6 +46,12 @@
   /** 電腦版的編輯版面（docs/tasks/desktop-layout.md 第 1 段第 3 點）：打開 App 時鎖定，點上方最右邊的鎖頭切換。 */
   let setEditing: ((on: boolean) => void) | undefined = $state();
   let editing = $state(false);
+  /** iPad 的排法（橫放、直放；滑鼠是 desk）與左欄（直放是下方那一塊）收起來沒有。手機不看。 */
+  // svelte-ignore state_referenced_locally
+  const forms = phone ? undefined : watchForm();
+  let form = $state(forms?.current() ?? 'desk');
+  let side: SideState = $state({ available: false, folded: false });
+  let setFolded: ((on: boolean) => void) | undefined = $state();
   let unseen = $state(0);
   // 頂端的搜尋框：設定裡可以藏起來，預設藏（使用者 2026-12-14）；藏著時 Ctrl+K 照樣打開
   let showSearch = $state(topSearch());
@@ -92,6 +102,7 @@
     const offAlerts = center.alerts.onChange(countUnseen);
     countUnseen();
     let dispose = () => {};
+    forms?.onChange((f) => { form = f; });
     // 版面的程式第一次用到才下載：下載失敗、建立時出錯，都在看盤區寫出來，不留一片空白（白畫面保護，第一批第 2 段）。
     let closed = false;
     const failed = (kind: LoadFailure) => (error: unknown) => {
@@ -109,10 +120,11 @@
       });
     } else {
       start(import('../layout/desktop.ts'), (m) => {
-        const layout = m.createDesktop(board, deps);
+        const layout = m.createDesktop(board, deps, forms!, (s) => { side = s; });
         addPanel = layout.addPanel;
         resetLayout = layout.reset;
         setEditing = layout.setEditing;
+        setFolded = layout.setFolded;
         // 桌面的個股就在群組 A 的面板上：不用換頁
         // 提醒（提示的「查看」）：切到左下「到價提醒」那一頁；被關掉了就切到全部提醒（版面裡有的話）。
         // 按了「查看」就算看過：那一頁本來就開著時切過去不會有「變成看得到」，數字要在這裡清（第 2 輪 R2-M1）
@@ -152,7 +164,7 @@
     });
     if (!phone) toast.element.classList.add('alert-toast-desk');
     document.body.append(toast.element);
-    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); };
+    return () => { closed = true; offTopPrefs(); topWidgets?.dispose(); clearInterval(timer); toast.dispose(); nav.attach(null); off(); offAlerts(); editor.dispose(); window.removeEventListener('hashchange', onHash); active.dispose(); palette?.dispose(); dispose(); forms?.dispose(); };
   });
 
   /** 手機快捷列的「提醒」：回看盤、換到提醒頁（列出最近 7 天的全部紀錄），這些算看過了。 */
@@ -192,8 +204,14 @@
     <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
   </header>
   {:else}
-  <header class="topbar desk-top">
+  <header class="topbar desk-top" data-form={form}>
     <span class="dt-left">
+      {#if form !== 'desk'}
+        <!-- 收起、打開左欄（直放是下方那一塊），K 線佔滿；在別的頁面、編輯版面時不能按 -->
+        <button type="button" class="top-icon side-toggle" disabled={!setFolded || !side.available || route !== '#/'} onclick={() => setFolded?.(!side.folded)} aria-pressed={side.folded} title={form === 'portrait' ? '收起下方' : '收起左欄'} aria-label={form === 'portrait' ? '收起下方的自選股與分頁，K 線佔滿' : '收起左欄，K 線佔滿'} use:pressHint>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" />{#if form === 'portrait'}<path d="M3.5 13.5h17" />{:else}<path d="M9.5 5v14" />{/if}</svg>
+        </button>
+      {/if}
       <a class="brand" href="#/" aria-label="iStock，回看盤">
         <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path class="bm-side" d="M2.5 21.5L9.5 8.5" /><path class="bm-mid" d="M9 23L19 4.7" /><path class="bm-side" d="M17.1 22.5L22 13.5" /><circle class="bm-dot" cx="25.7" cy="6.65" r="1.85" /></svg>
         <span>iStock</span>
@@ -201,7 +219,7 @@
       <!-- 加權指數的位置：頂端指數模組（modules/market-index）放進來 -->
       <span class="dt-index" bind:this={topSlot}></span>
     </span>
-    {#if showSearch}
+    {#if showSearch && form !== 'portrait'}
     <button type="button" class="search-open" onclick={() => palette?.open()} aria-label="搜尋代號或股名" aria-keyshortcuts="Control+K Meta+K">
       <svg class="search-icon" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4.5" /><path d="M11 11l4 4" /></svg>
       <span class="search-text">搜尋代號或股名</span>
@@ -218,12 +236,18 @@
         {#if top.clock}<span class="pt-clock num">{clock}</span>{/if}
       </span>
       <span class="sr-only" role="status">{unseen > 0 ? `有 ${unseen} 則還沒看過的提醒` : ''}</span>
+      {#if showSearch && form === 'portrait'}
+        <!-- iPad 直放：中間放不下搜尋框，收成一顆放大鏡 -->
+        <button type="button" class="top-icon search-icon-open" onclick={() => palette?.open()} title="搜尋代號或股名" aria-label="搜尋代號或股名" use:pressHint>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5" /></svg>
+        </button>
+      {/if}
       <a class="top-icon settings-open" href="#/settings" title="設定" aria-label="設定" aria-current={route !== '#/' ? 'page' : undefined}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.7 2.3-2 .9-2.2-1.1-2 3.4 1.9 1.7v2.4l-1.9 1.7 2 3.4 2.2-1.1 2 .9.7 2.3h4l.7-2.3 2-.9 2.2 1.1 2-3.4-1.9-1.7v-2.4l1.9-1.7-2-3.4-2.2 1.1-2-.9L14 3Z" transform="translate(0 1)" /><circle cx="12" cy="12.4" r="2.65" /></svg>
       </a>
       {#if setEditing && route === '#/'}
-        <!-- 鎖頭：只有圖示，滑鼠停在上面才出現「編輯版面」；鎖著是鎖定，點了打開成編輯版面，再點一下鎖回去 -->
-        <button type="button" class="top-icon layout-lock" class:open={editing} onclick={toggleEditing} title="編輯版面" aria-label="編輯版面" aria-pressed={editing}>
+        <!-- 鎖頭：只有圖示，滑鼠停在上面（手指按住）才出現「編輯版面」；鎖著是鎖定，點了打開成編輯版面，再點一下鎖回去 -->
+        <button type="button" class="top-icon layout-lock" class:open={editing} onclick={toggleEditing} title="編輯版面" aria-label="編輯版面" aria-pressed={editing} use:pressHint>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="5" y="10.5" width="14" height="10" rx="2" />
             {#if editing}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2" />{:else}<path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />{/if}

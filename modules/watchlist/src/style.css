@@ -387,6 +387,9 @@
 /* 放得下 5 位數加兩位小數（加權指數，大盤指數第 2 段） */
 .wl-desk-table .wl-c-last { width: 70px; }
 .wl-desk-table .wl-c-diff { width: 56px; }
+.wl-roomy .wl-desk-table .wl-c-diff { width: 68px; }
+.wl-roomy td.wl-c-diff[data-dir="up"]::before { content: '▲'; font-size: 0.6em; margin-right: 2px; vertical-align: 0.15em; }
+.wl-roomy td.wl-c-diff[data-dir="down"]::before { content: '▼'; font-size: 0.6em; margin-right: 2px; vertical-align: 0.15em; }
 .wl-desk-table .wl-c-pct { width: 64px; padding-right: 10px; }
 .wl-desk-table .wl-c-vol { width: 70px; padding-right: 10px; }
 .wl-desk-table .wl-edit-cell { width: 26px; padding: 0; text-align: center; }
@@ -407,6 +410,12 @@
 .wl:not(.wl-phone) .wl-foot:has(> :not([hidden])) { padding-bottom: var(--space-xs); }
 .wl:not(.wl-phone) .wl-toast { gap: var(--space-sm); padding: 0 var(--space-sm); border-radius: var(--radius-sm); font-size: var(--fs-sm); }
 .wl:not(.wl-phone) .wl-toast-undo { min-height: 24px; padding: 0 var(--space-xs); }
+/* 用手指點（iPad，第 7 段）：每列 34 px、欄名與選單也高一點；橫式（每檔一欄）的列高不變 */
+@media (pointer: coarse) {
+  .wl:not(.wl-h) .wl-desk-table td { height: 34px; }
+  .wl:not(.wl-h) .wl-desk-table th, .wl:not(.wl-h) .wl-desk-table th .wl-sort { height: 28px; }
+  .wl-prefs button, .wl-menu button { min-height: 36px; }
+}
 .wl-desk-table th .wl-sort { min-height: 0; height: 22px; font-size: var(--fs-sm); }
 .wl-desk-table th.num .wl-sort { width: 100%; justify-content: flex-end; }
 .wl:not(.wl-col-spark) .wl-desk-table .wl-c-spark, .wl:not(.wl-col-diff) .wl-desk-table .wl-c-diff, .wl:not(.wl-col-vol) .wl-desk-table .wl-c-vol { display: none; }
