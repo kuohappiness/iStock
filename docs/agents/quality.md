@@ -19,7 +19,8 @@
 
 - 在使用者的電腦上跑：開 Remote Control，在已核准的資料夾底下的暫存資料夾 clone 這個公開 repo 的審查分支，用 Codex App 附的 CLI 跑 `codex exec -m gpt-6.2-sol -c model_reasoning_effort=high --sandbox read-only "<審查請求>"`。原本的資料夾不動、不 commit，回報 Codex 的原文。
 - 審查請求照 code-quality skill 的範本寫，第一句寫「先讀 AGENTS.md 與 docs/agents/quality.md」。Codex 的發現和其他審查一樣，由整合者逐項核對再修。
-- 回報額度用完（usage limit）或電腦連不上時，照上方〈角色〉獨立查核者的順序換下一順位，並在回覆使用者時說換了哪個模型、為什麼。
+- 開跑前先看剩餘額度，低於 30% 就不跑（[額度低於 30% 就換人](../plans/ai-collab.md#額度低於-30-就換人)）：啟動 `codex app-server`（stdin／stdout 的 JSON-RPC），送 `initialize`、`initialized`，再送 `account/rateLimits/read`，看一週那個視窗（`windowDurationMins` 是 10080）的 `usedPercent`。2026-12-23 在使用者的電腦上試過，讀得到、不花模型額度；GitHub 上的審查算不算在同一份裡，回應看不出來，先當成同一份。Gemini 的只有使用者在 Antigravity 的設定裡看得到，請使用者貼題目時順便問一句
+- 額度低於 30%、回報額度用完（usage limit）或電腦連不上時，照上方〈角色〉獨立查核者的順序換下一順位，並在回覆使用者時說換了哪個模型、為什麼。
 
 ### 用 API 金鑰審查
 
@@ -33,7 +34,7 @@
 - **送審前先自己改壞一輪**（試行，2026-12-10 起）：實作者把高風險範圍的改動送獨立查核之前，自己挑這次改到的判斷（條件、邊界、錯誤處理、權限）逐一故意改壞，看有沒有測試失敗；沒有測試失敗的（存活）補測試，送審請求寫出試了幾種、存活幾種、補了哪些。用 Opus 做（實作的同一個 session 可以），比讓審查者找便宜。理由是推論、沒量過：骨架第 3 段第一輪審查的改壞檢驗 3b 23 種存活 15 種；第 3、4、5 段的修正又帶進新的必修，各要三到五輪才過。下一個里程碑回顧時比第一輪審查的必修數，沒有變少就拿掉這條。
 - **合併同意卡寫獨立查核**：給使用者的合併同意卡一律有一行「獨立查核：做了」或「獨立查核：沒做（原因）」。做了就寫實際用的模型與推理等級、審了幾輪、最後一輪審到哪個 commit；最後一輪之後還有沒送審的修正，也寫出來。規則檔的 PR 寫誰看過、看到哪個 commit；自動合併的 PR 沒有卡，不用寫。
 - **四類怎麼審、誰合併**照 [ai-collab.md〈審查與合併〉](../plans/ai-collab.md#6-審查與合併)（[D-017](../decisions/D-017.md)、[D-018](../decisions/D-018.md)）。下面是平常的做法；[現在暫時](../plans/ai-collab.md#現在到哪一步)不叫 Codex 和 Gemini，都開沒參與的 Claude Opus（high）新代理審，一般程式也先給使用者同意卡：
-  - **一般程式**：在 PR 留言 `@codex review`，用 `subscribe_pr_activity` 等結果。沒有 P0／P1 就打開 GitHub 的自動合併；有就修好、再留言審第 2 輪，第 2 輪沒有才打開；第 2 輪還有、一小時沒回覆或額度用完，給使用者同意卡（第 3 步過關後，第 1 輪不能審時改由沒寫的那一家審）。
+  - **一般程式**：Codex 沒有暫停時，在 PR 留言 `@codex review`，用 `subscribe_pr_activity` 等結果。沒有 P0／P1 就打開 GitHub 的自動合併；有就修好、再留言審第 2 輪，第 2 輪沒有才打開；第 2 輪還有就給使用者同意卡。Codex 一小時沒回覆或額度低於 30% 時，照 [ai-collab.md〈審查與合併〉](../plans/ai-collab.md#6-審查與合併)「Codex 不能審一般程式時」換人。
   - **高風險**：把 [ai-collab.md〈請 Gemini 審〉](../plans/ai-collab.md#請-gemini-審)的第二段填好，請使用者貼給 Gemini，同時照〈用 Codex 審查〉在使用者的電腦上審同一個 commit（電腦不能用就在 PR 留言 `@codex review for` 加具體要求；草稿 PR 留言沒反應，先改成可以審）；兩邊的結果一起核對，寫進 PR 說明的「已審」。第 2 輪用第一段請 Gemini 只審修正。
   - **沒碰〈高風險範圍〉，但動到檢查工具、hook、workflow、skill 或 `.github/`**：照高風險審，合併前給使用者同意卡。
   - **一般文件**：打開自動合併。**規則檔與核心規格**（[清單](../plans/ai-collab.md#清單與指令在哪裡)）：用[同一節](../plans/ai-collab.md#請-gemini-審)的第一段請 Gemini 看一次（換成 Codex 時在 PR 留言 `@codex review for contradictions and gaps in the rules` 加具體要求，不要只留 `@codex review`：那只標 P0／P1，沒回報不等於審過），給使用者同意卡。
