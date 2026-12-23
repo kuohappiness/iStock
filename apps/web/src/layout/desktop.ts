@@ -409,11 +409,17 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     api.getGroup(pin.bottom)?.api.setSize({ height: pin.height });
     if (pin.right !== undefined && pin.width !== undefined) api.getGroup(pin.right)?.api.setSize({ width: pin.width });
   };
-  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式與 iPad 直放照上面的規則。 */
+  // ── iPad：可以收起來的那一塊（左欄，直放是下方那一塊；使用者也可能排到右邊、上面）──
+  const sideOf = (dock: unknown): Side | undefined => (form === 'desk' ? undefined : findSide(dock, MAIN));
+  const findNow = (): Side | undefined => (form === 'desk' ? undefined : sideOf(api.toJSON()));
+  /** 重排之後把那一塊設回原本的大小：它在最後一塊時 dockview 會拿它伸縮（收起時只推出去一部分，放大後的還存進去）。 */
+  const keepSide = (side: Side | undefined) => { if (side) api.getGroup(side.leaf)?.api.setSize(side.axis === 'x' ? { width: side.size } : { height: side.size }); };
+  /** 排到 w×h：直式照 dockview（最後一塊伸縮），橫式與 iPad 直放照上面的規則；iPad 可以收的那一塊大小不變。 */
   const fit = (w: number, h: number) => {
-    const pin = pinned() ? pinOf(api.toJSON()) : undefined;
+    const dock = pinned() || form !== 'desk' ? api.toJSON() : undefined;
     api.layout(w, h);
-    applyPin(pin);
+    if (pinned()) applyPin(pinOf(dock));
+    keepSide(sideOf(dock));
   };
 
   /** 讀一份存的版面：讀不懂、讀完一塊都沒有的回 false（呼叫的地方改用預設）。拿掉了認不得的面板時 dropped 設成 true。 */
@@ -428,6 +434,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
       internal(() => api.fromJSON(dock as Parameters<DockviewApi['fromJSON']>[0]));
       // fromJSON 照存的大小建好再排到現在的大小（最後一塊伸縮）：橫式把下面那一列設回存的大小
       if (pinned()) applyPin(pinOf(dock));
+      keepSide(sideOf(dock));
       // 這一版沒有的面板種類拿掉（鎖定時關不掉，留著只會是一塊空白）；拿光了就用預設版面
       const unknown = api.panels.filter((p) => !known(p.api.component));
       internal(() => { for (const p of unknown) api.removePanel(p); });
@@ -443,8 +450,7 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     }
   };
 
-  // ── iPad：把手與收起左欄（直放是下方那一塊）──────────────────────────
-  const findNow = (): Side | undefined => (form === 'desk' ? undefined : findSide(api.toJSON(), MAIN));
+  // ── iPad：把手與收起 ──────────────────────────
   const resizeSide = (side: Side, size: number) => {
     const total = side.axis === 'x' ? board.clientWidth : board.clientHeight;
     const px = clampSide(side.axis, size, total);
@@ -495,7 +501,9 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
     touched = true;
     const side = findNow();
     const width = element.clientWidth || window.innerWidth;
-    if (side?.axis === 'x' && Math.abs(side.size - defaultSideWidth(width)) <= 1) api.getGroup(side.leaf)?.api.setSize({ width: sideWidth(width) });
+    // 之前直著、橫著打開存的預設不一樣寬（大的 iPad），兩種都算
+    const olds = [width, window.innerHeight].map(defaultSideWidth);
+    if (side?.axis === 'x' && olds.some((old) => Math.abs(side.size - old) <= 1)) api.getGroup(side.leaf)?.api.setSize({ width: sideWidth(width) });
   };
   /** 第 2 版存的（還沒有分價，草稿 P10）：左下那組分頁補上分價。有補（要存成這一版）回 true。 */
   const addPriceVolume = (saved: SavedLayout): boolean => {
@@ -518,7 +526,8 @@ export function createDesktop(board: HTMLElement, deps: HostDeps, forms: Pick<Fo
       // 收著的先攤開：下面照看盤區的大小排
       Object.assign(element.style, { width: '', height: '', marginLeft: '', marginTop: '' });
       if (element.clientWidth && element.clientHeight) api.layout(element.clientWidth, element.clientHeight);
-      shape = saved?.shape ?? shape;
+      // 存檔裡沒寫 shape 就是直式；那個方向還沒存過才沿用現在的
+      if (saved) shape = saved.shape ?? 'tall';
       other = { ...(saved?.other ?? {}) };
       folded = saved?.folded ?? false;
       if (saved && load(saved.dock)) addPriceVolume(saved); else defaults();

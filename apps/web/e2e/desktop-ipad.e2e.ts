@@ -69,6 +69,11 @@ async function doubleTapGrip(): Promise<void> {
   for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
   await afterLayout(page);
 }
+/** 換一份存檔再打開（關頁面時會存一次，所以在那之後才寫）。 */
+async function reopen(raw: string): Promise<void> {
+  await page.evaluate(([k, v]) => { window.addEventListener('pagehide', () => localStorage.setItem(k!, v!)); }, [STORE, raw]);
+  await reload();
+}
 async function rotate(size: { width: number; height: number }): Promise<void> {
   await page.setViewportSize(size);
   await page.locator(`.desk-top[data-form="${size.width > size.height ? 'landscape' : 'portrait'}"]`).waitFor();
@@ -291,12 +296,6 @@ test('之前存的版面（第 6 段）在 iPad 橫放：還是舊預設寬度�
     old.dock.grid.root.data[1]!.size = 1180 - width;
     return JSON.stringify(old);
   };
-  const reopen = async (raw: string) => {
-    await page.evaluate(([k, v]) => { window.addEventListener('pagehide', () => localStorage.setItem(k!, v!)); }, [STORE, raw]);
-    await page.reload();
-    await page.locator('[data-panel="watchlist"] tbody tr').first().waitFor();
-    await afterLayout(page);
-  };
   await reopen(withWidth(200));
   assert.ok(near(await sideWidth(), 236), `舊預設 200 換成 236（${await sideWidth()}）`);
   assert.equal((await saved())!.touch, true);
@@ -309,6 +308,76 @@ test('之前存的版面（第 6 段）在 iPad 橫放：還是舊預設寬度�
   assert.ok(near(await sideWidth(), 200, 1), `轉過去再轉回來也不動（${await sideWidth()}）`);
   await reopen(withWidth(300));
   assert.ok(near(await sideWidth(), 300), '自己拖過的 300 不動');
+  // 大的 iPad（1366×1024）直著存的是 200（1024 寬的預設），橫著打開時照 1366 算的舊預設是 228：一樣換成新預設（查核第 1 輪）
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await reopen(withWidth(200));
+  assert.ok(near(await sideWidth(), 256), `直著存的舊預設 200 換成 256（${await sideWidth()}）`);
+  await reopen(withWidth(228));
+  assert.ok(near(await sideWidth(), 256), `橫著存的舊預設 228 換成 256（${await sideWidth()}）`);
+  await reopen(withWidth(300));
+  assert.ok(near(await sideWidth(), 300), '自己拖過的不動');
+  await rotate(LANDSCAPE);
+});
+
+test('自己把自選股那一塊排到右邊（直放排到上面）：收起時 K 線一樣佔滿、那一塊整個推出去；打開、收著重新整理都是原來的大小（查核第 1 輪）', async () => {
+  const flipped = async (part: 'main' | 'portrait') => {
+    interface Node { type: string; data: Node[] }
+    const s = (await saved()) as { dock: { grid: { root: Node } }; portrait?: { dock: { grid: { root: Node } } } };
+    let root = (part === 'main' ? s : s.portrait!).dock.grid.root;
+    while (root.data.length === 1) root = root.data[0]!; // 外面只包一層的往裡走
+    root.data.reverse();
+    return JSON.stringify(s);
+  };
+  const kline = () => box('[data-panel="kline"]');
+  const list = () => box('[data-panel="watchlist"]');
+  for (const [size, part] of [[LANDSCAPE, 'main'], [PORTRAIT, 'portrait']] as const) {
+    await rotate(size);
+    await reopen(await flipped(part));
+    const [k, w] = [await kline(), await list()];
+    if (part === 'main') assert.ok(w.x > k.x + 300, '自選股在右邊'); else assert.ok(w.y < k.y, '自選股在上面');
+    for (const way of ['直接打開', '收著重新整理再打開']) {
+      await page.locator('.side-toggle').tap();
+      await page.locator('.kl-next').waitFor();
+      if (way !== '直接打開') await reload();
+      const big = await kline();
+      if (part === 'main') {
+        assert.ok(near(big.width, size.width, 3), `${way}：收起時 K 線佔滿寬（${big.width}）`);
+        assert.ok((await list()).x >= size.width - 1, '自選股整個在畫面外');
+      } else {
+        assert.ok(near(big.height, k.height + (k.y - w.y), 40), `${way}：收起時 K 線佔滿高（${big.height}）`);
+        assert.ok(big.y < 60, `K 線貼著頂端一行（${big.y}）`);
+      }
+      await page.locator('.side-toggle').tap();
+      await page.locator('.kl-next').waitFor({ state: 'hidden' });
+      await afterLayout(page);
+      const [k2, w2] = [await kline(), await list()];
+      assert.ok(near(k2.width, k.width) && near(k2.height, k.height) && near(w2.width, w.width) && near(w2.height, w.height), `${way}：回到原來的大小（${JSON.stringify([k, w, k2, w2])}）`);
+    }
+    await reopen(await flipped(part));
+  }
+  await rotate(LANDSCAPE);
+});
+
+test('自選股直式、橫式在直放各調過，到橫放換了排法再轉回來：直放的兩套都還在（查核第 1 輪）', async () => {
+  const wl = page.locator('[data-panel="watchlist"]');
+  /** 換排法（面板重建）之後那一塊的高度。 */
+  const arrange = async (to: 'v' | 'h') => { await deskPref(page, wl, { arrange: to }); await page.locator(`[data-panel="watchlist"]${to === 'h' ? '.wl-h' : ':not(.wl-h)'}`).waitFor(); await page.waitForTimeout(300); await afterLayout(page); };
+  await rotate(PORTRAIT);
+  await arrange('h');
+  await dragGrip(0, 60);
+  const wide = await bottomHeight();
+  await arrange('v');
+  await dragGrip(0, -90);
+  const tall = await bottomHeight();
+  assert.ok(Math.abs(wide - tall) > 40, `兩套高度不同（${wide}、${tall}）`);
+  await rotate(LANDSCAPE);
+  await arrange('h');
+  await reload();
+  await rotate(PORTRAIT);
+  assert.ok(near(await bottomHeight(), wide, 3), `直放的橫式還是 ${wide}（${await bottomHeight()}）`);
+  await arrange('v');
+  assert.ok(near(await bottomHeight(), tall, 3), `直放的直式還是 ${tall}（${await bottomHeight()}）`);
+  await rotate(LANDSCAPE);
 });
 
 test('第 2 版的存檔（還沒有分價），更新後第一次直著打開：轉成橫放時左下那組補上分價，中間重新整理過也一樣；只補一次', async () => {
@@ -318,9 +387,8 @@ test('第 2 版的存檔（還沒有分價），更新後第一次直著打開�
     return { from: s.from, main: Object.values(s.dock!.panels).filter((p) => p.contentComponent === 'price-volume').length };
   };
   const old = withoutPriceVolume(await page.evaluate((k) => localStorage.getItem(k)!, STORE));
-  await page.evaluate(([k, v]) => { window.addEventListener('pagehide', () => localStorage.setItem(k!, v!)); }, [STORE, old]);
   await page.setViewportSize(PORTRAIT);
-  await reload();
+  await reopen(old);
   assert.deepEqual(await kinds(), { from: 2, main: 0 }, '橫放那一份還沒打開：記著要補');
   assert.equal(await tabs(), 1, '直放是新的預設，本來就有分價');
   await reload();
