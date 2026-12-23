@@ -595,8 +595,10 @@ const CHECKED = ['Hook-Check', 'passed'];
 const CHECKED_COMMITTERS = new Set(['Gemini', 'Codex', 'Kuo.Happiness']);
 /** git revert 自己寫的訊息：git 做 revert 與 cherry-pick 時不跑 commit-msg，所以認訊息；cherry-pick 留著原本的作者與訊息，看作者就好。 */
 const PLAIN_REVERT = /^(Revert|Reapply) ".*"\n\nThis reverts commit [0-9a-f]{40,64}[^\n]*\n*$/;
+/** 從這一天起才有記號（秒）；以前的 commit 沒有，改不了。 */
+const CHECKED_SINCE = Date.parse('2026-12-23T00:00:00Z') / 1000;
 /** 這個 commit 該有記號卻沒有。 */
-const unchecked = ({ author, committer, message }) => CHECKED_COMMITTERS.has(committer?.name) && CHECKED_COMMITTERS.has(author?.name)
+const unchecked = ({ author, committer, message }) => committer?.time >= CHECKED_SINCE && CHECKED_COMMITTERS.has(committer.name) && CHECKED_COMMITTERS.has(author?.name)
   && !new RegExp(`^${CHECKED[0]}: *${CHECKED[1]}$`, 'm').test(message) && !PLAIN_REVERT.test(message);
 
 /** commit 的作者與 committer：名稱只准清單裡的，信箱只准 noreply。訊息不印出那個名稱：它可能就是個人資訊，CI 的 log 是公開的。 */
@@ -783,8 +785,8 @@ function parseObject(raw) {
   const headers = (split < 0 ? text : text.slice(0, split)).split('\n');
   const ident = (field) => {
     const line = headers.find((header) => header.startsWith(`${field} `));
-    const match = line && /^\S+ (.*?) <([^>]*)>/.exec(line);
-    return match ? { name: match[1], email: match[2] } : undefined;
+    const match = line && /^\S+ (.*?) <([^>]*)>(?: (\d+))?/.exec(line);
+    return match ? { name: match[1], email: match[2], time: Number(match[3] ?? Infinity) } : undefined;
   };
   const object = /^object ([0-9a-f]+)$/.exec(headers.find((header) => header.startsWith('object ')) ?? '')?.[1];
   return { author: ident('author') ?? ident('tagger'), committer: ident('committer'), message: split < 0 ? '' : text.slice(split + 2), object };

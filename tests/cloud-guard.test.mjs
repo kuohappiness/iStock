@@ -262,8 +262,8 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
   // 模擬 Gemini 的雲端：拿掉 Claude 與 GitHub Actions 的記號，換掉家目錄。
   const env = { HOME: home, PATH: `${tools}:${process.env.PATH}`, LEAK_SCAN_WORDS: EMPTY, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C.UTF-8' };
   /** 直接用真的 git 準備資料。 */
-  const raw = (args, cwd = work) => {
-    const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const raw = (args, cwd = work, extra = {}) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...extra, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
     assert.equal(result.status, 0, `${args.join(' ')}：${result.stderr}`);
     return result.stdout.trim();
   };
@@ -517,6 +517,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
       raw(['reset', '-q', '--hard', 'HEAD~1']);
     }
     raw(['-c', 'user.name=Claude', 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'By Claude']);
+    raw(['commit', '-q', '--allow-empty', '--no-verify', '-m', 'Before the record existed'], work, { GIT_COMMITTER_DATE: '2026-12-22T12:00:00Z' });
     assert.equal(ci().status, 0, ci().stderr);
     raw(['checkout', '-q', 'feature']);
     assert.equal(raw(['rev-parse', 'HEAD']), start);
