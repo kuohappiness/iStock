@@ -42,8 +42,8 @@ const standalone = window.matchMedia('(display-mode: standalone)').matches || na
 const side = standalone ? 'app' : 'browser';
 const ua = navigator.userAgent;
 const device = /iPhone/.test(ua) ? 'iphone' : (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) ? 'ipad' : 'other';
-// iOS 的版本只信 UA 的 Version/：Safari 26 起 UA 裡的「OS 18_x」是凍結的假版本；主畫面 App 與 iPad 的 UA 沒有可信的版本，
-// 就請使用者自己選（第 2 段獨立查核 S2）。
+// iOS 的版本只信 UA 的 Version/：Safari 26 起 UA 裡的「OS 18_x」是凍結的假版本。iOS 27 的主畫面 App 也有 Version/，和設定裡的
+// 主版本一樣（docs/tasks/skeleton.md〈平台事實〉）；更早的版本沒量過，讀不到時才請使用者自己選（第 2 段獨立查核 S2）。
 const versionMatch = /Version\/(\d+)/.exec(ua);
 let osMajor = versionMatch ? Number(versionMatch[1]) : null;
 let osSource = versionMatch ? 'ua' : 'unknown';
@@ -73,7 +73,9 @@ $('os-major').addEventListener('change', () => {
   try { localStorage.setItem(OS_SLOT, $('os-major').value); } catch { /* 不能存就算了 */ }
 });
 
+// 各段最近量到、還沒送出的結果。送出後清成 null，下一份只帶之後重量的段落：探針的 log 裡每一行都是這一份才量的，讀的人不用分辨哪幾行是沿用的。
 const results = { idle: null, input: null, ws: null, big: null, dock: null, push: null };
+const SECTION_NAME = { idle: '閒著的畫面', input: '點按', ws: 'WebSocket', big: '大下載', dock: '面板拖拉', push: '通知權限' };
 
 // ── 1. 推播 ───────────────────────────────────────────────────────────
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => pageError('service worker', error));
@@ -164,12 +166,16 @@ async function initDock() {
 initDock().catch((error) => say('dock-out', `面板載入失敗（${pageError('面板拖拉', error)}），這一段不能做；其他段照常。`));
 
 // ── 4. 畫面與輸入的時間 ────────────────────────────────────────────────
-// 低耗電的勾一變就清掉這一段的樣本：一般與低耗電的數字不混在一起（第 2 段獨立查核 S1）。
+// 低耗電的勾一變就清掉這一段與連線那一段的數字：一般與低耗電的不混在一起（第 2 段獨立查核 S1）。
+// 量到一半切換的也不算：開始時記下 powerRound，結束時不一樣就丟掉。
+let powerRound = 0;
+const POWER_CHANGED = '量測中切換了低耗電模式，這次不算，再量一次。';
 $('low-power').addEventListener('change', () => {
+  powerRound += 1;
   resetInput();
-  results.idle = null;
-  say('idle-out', '');
-  say('tap-out', `已切換成${$('low-power').checked ? '低耗電' : '一般'}模式，樣本清掉了：重新量閒著的畫面，再按 20 次。`);
+  Object.assign(results, { idle: null, ws: null, big: null });
+  for (const id of ['idle-out', 'ws-out', 'big-out']) say(id, '');
+  say('tap-out', `已切換成${$('low-power').checked ? '低耗電' : '一般'}模式，樣本清掉了：重新量閒著的畫面，再按 20 次；第 5 段的數字也清掉了，要的話重量。`);
 });
 
 $('idle-run').addEventListener('click', () => {
@@ -177,6 +183,7 @@ $('idle-run').addEventListener('click', () => {
   const gaps = [];
   let last;
   let hidden = false;
+  const startRound = powerRound;
   const end = performance.now() + 5000;
   const onHide = () => { hidden = true; };
   document.addEventListener('visibilitychange', onHide, { once: true });
@@ -187,6 +194,7 @@ $('idle-run').addEventListener('click', () => {
     if (now < end) return requestAnimationFrame(tick);
     document.removeEventListener('visibilitychange', onHide);
     if (hidden) return say('idle-out', '量測中頁面跑到背景，這次不算，再量一次。');
+    if (startRound !== powerRound) return say('idle-out', POWER_CHANGED);
     const mid = median(gaps);
     results.idle = { samples: gaps.length, medianMs: round(mid), p95Ms: round(p95(gaps)), hz: round(1000 / mid) };
     // Safari 的時鐘只到 1 毫秒，中位數會是 16 或 17：看「5 秒內幾個間隔」比較準（300 上下是 60 Hz，150 上下是 30 Hz）。
@@ -298,13 +306,15 @@ on('ws-run', 'ws-out', () => {
   let sent = 0;
   let done = false;
   const total = 20;
+  const startRound = powerRound;
   const finish = (note) => {
     if (done) return;
     done = true;
     clearTimeout(timer);
+    if (socket.readyState === WebSocket.OPEN) socket.close();
+    if (startRound !== powerRound) return say('ws-out', POWER_CHANGED);
     results.ws = { sent, received: rtts.length, medianMs: round(median(rtts)), maxMs: round(rtts.length ? Math.max(...rtts) : null) };
     say('ws-out', `WebSocket：送 ${sent} 則、收回 ${rtts.length} 則，來回中位數 ${fmt(median(rtts))}${note ? `（${note}）` : ''}`);
-    if (socket.readyState === WebSocket.OPEN) socket.close();
   };
   const timer = setTimeout(() => finish('10 秒到了'), 10_000);
   const next = () => {
@@ -325,6 +335,7 @@ on('big-run', 'big-out', async () => {
   const controller = new AbortController();
   let received = 0;
   let aborted = false;
+  const startRound = powerRound;
   say('big-out', '大下載：開始…');
   try {
     const response = await fetch('/api/big', { signal: controller.signal, cache: 'no-store' });
@@ -348,16 +359,23 @@ on('big-run', 'big-out', async () => {
       return;
     }
   }
+  if (startRound !== powerRound) return say('big-out', POWER_CHANGED);
   results.big = { receivedBytes: received, aborted };
   say('big-out', `大下載：收到 ${(received / 1048576).toFixed(1)} MB 後${aborted ? '取消' : '結束（沒有取消）'}。探針那邊會記下連線有沒有關掉。`);
 });
 
 // ── 6. 送回結果 ───────────────────────────────────────────────────────
 on('report', 'report-out', async () => {
-  const body = { device, osMajor, osSource, standalone, lowPower: $('low-power').checked, pageErrors, ...results };
+  const sent = { ...results };
+  const body = { device, osMajor, osSource, standalone, lowPower: $('low-power').checked, pageErrors, ...sent };
   const response = await fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) return say('report-out', `探針不收（${response.status}）。`);
   const { rejected } = await response.json();
-  const osNote = device !== 'other' && osMajor === null ? '\niOS 的版本還沒選：在最上面選好，再送一次。' : '';
-  say('report-out', `${rejected?.length ? `送到了，但有 ${rejected.length} 段的格式不對、沒收（探針的 log 寫了是哪段）。` : '送到了，謝謝。'}${osNote}`);
+  const osMissing = device !== 'other' && body.osMajor === null;
+  // 版本還沒選的那一份要整份重送，數字留著；送的這段時間裡又量到的新結果也留著。
+  if (!osMissing) for (const key of Object.keys(sent)) if (results[key] === sent[key]) results[key] = null;
+  const names = Object.keys(sent).filter((key) => sent[key] !== null).map((key) => SECTION_NAME[key]);
+  const sentNote = names.length ? `\n這一份有：${names.join('、')}。` : '\n這一份沒有新量到的數字：上次送過的不會再送，要重量才有。';
+  const osNote = osMissing ? '\niOS 的版本還沒選：在最上面選好，再送一次。' : '';
+  say('report-out', `${rejected?.length ? `送到了，但有 ${rejected.length} 段的格式不對、沒收（探針的 log 寫了是哪段）。` : '送到了，謝謝。'}${sentNote}${osNote}`);
 });
