@@ -11,12 +11,14 @@ test('多寬：約 K 線面板的 1/4，最窄 240、最寬 420；K 線面板很
   assert.equal(dockWidth(0), 0);
 });
 
-test('手動調的寬度：照比例；那一塊至少 160、K 線（含價格軸）至少留 260；K 線面板很窄時那一塊最多 45%', () => {
+test('手動調的寬度：照比例；那一塊至少 160、K 線（含價格軸）至少留 260；面板窄到兩個放不下時那一塊 160、最多 45%', () => {
   assert.equal(sharedWidth(1000, 0.5), 500);
   assert.equal(sharedWidth(1400, 0.5), 700);
   assert.equal(sharedWidth(1000, 0.01), 160);
   assert.equal(sharedWidth(1000, 0.99), 740);
-  assert.equal(sharedWidth(400, 0.9), 180);
+  assert.equal(sharedWidth(450, 0.9), 190);
+  assert.equal(sharedWidth(420, 0.9), 160);
+  assert.equal(sharedWidth(400, 0.9), 160);
   assert.equal(sharedWidth(300, 0.1), 135);
 });
 

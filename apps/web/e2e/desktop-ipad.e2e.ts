@@ -461,6 +461,26 @@ test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改�
   assert.ok(near(await width(), auto + 80), `${auto} → ${await width()}`);
   await reload();
   assert.ok(near(await width(), auto + 80), '重新整理還在');
+  // 直放是另一份：轉過去再轉回來、在直放重新整理，橫放的寬度都還在
+  await rotate(PORTRAIT);
+  await reload();
+  await rotate(LANDSCAPE);
+  assert.ok(near(await width(), auto + 80), `轉回來還在（${await width()}）`);
+  // 第二根手指碰到把手：第一根拖到那裡為止，照樣記住
+  const two = async (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number; id: number }[]) => { await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points }); };
+  const first = { ...(await edge()), id: 1 };
+  await two('touchStart', [first]);
+  for (let i = 1; i <= 4; i++) await two('touchMove', [{ ...first, x: first.x - 10 * i }]);
+  await afterLayout(page);
+  const [held, second] = [{ ...first, x: first.x - 40 }, { ...(await edge()), id: 2 }];
+  second.y += 20;
+  await two('touchStart', [held, second]);
+  await two('touchEnd', [second]);
+  await two('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 120), `第一根拖到的寬度（${await width()}）`);
+  await reload();
+  assert.ok(near(await width(), auto + 120), '重新整理還在');
   const at = await edge();
   for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
   await afterLayout(page);

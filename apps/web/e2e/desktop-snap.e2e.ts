@@ -523,6 +523,54 @@ test('拖 K 線與今日走勢中間那一條改寬度：不用解鎖、兩邊�
   await drawn();
   await setEditing(false);
   near(await width(), 460, 1, '接回來照舊');
+  // 自選股換橫式是另一套排法：各記各的寬度，換回來、換過去都還在，重新整理也是
+  const wl = page.locator('[data-panel="watchlist"]');
+  const arrange = async (to: 'v' | 'h') => {
+    await deskPref(page, wl, { arrange: to });
+    await page.locator(`[data-panel="watchlist"]${to === 'h' ? '.wl-h' : ':not(.wl-h)'}`).waitFor();
+    await page.waitForTimeout(300);
+    await afterLayout(page);
+  };
+  await arrange('h');
+  if (!(await slot().isVisible())) { await snapTo(); await setEditing(false); }
+  await drawn();
+  await pull(60);
+  const wide = await width();
+  assert.ok(Math.abs(wide - 460) > 30, `兩套寬度不同（${wide}）`);
+  await page.waitForTimeout(300);
+  await arrange('v');
+  near(await width(), 460, 1, '換回直式照舊');
+  await reload();
+  await arrange('h');
+  near(await width(), wide, 1, '橫式的也還在');
+  await arrange('v');
+  near(await width(), 460, 1, '再換回來');
+  // 拖到一半用鍵盤打開設定（看盤區藏起來），放開時不弄丟
+  const s = await boxOf('.dock-snap-edge');
+  await page.locator('[aria-label="設定"]').first().focus();
+  await page.mouse.move(s.x + 3, s.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(s.x - 37, s.y + 200, { steps: 4 });
+  await afterLayout(page);
+  await page.keyboard.press('Enter');
+  await page.locator('.dock-snap-edge').waitFor({ state: 'hidden' });
+  await page.mouse.move(s.x - 137, s.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  near((await share())!, 500 / total, 0.002, '記的是藏起來之前的寬度');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await slot().waitFor();
+  await reload();
+  near(await width(), 500, 1, '重新整理還在');
+  // 點一下、再沿著那一條往下滑：不是點兩下
+  const line = await boxOf('.dock-snap-edge');
+  await page.mouse.click(line.x + 3, line.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(line.x + 3, line.y + 300, { steps: 4 });
+  await page.mouse.up();
+  await afterLayout(page);
+  near(await width(), 500, 1, '往下滑不回到自動');
+  await page.waitForTimeout(500);
   // 點兩下回到自動
   const e = await boxOf('.dock-snap-edge');
   await page.mouse.dblclick(e.x + 3, e.y + 200);

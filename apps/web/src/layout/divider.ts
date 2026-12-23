@@ -21,24 +21,29 @@ export interface Sized { axis: 'x' | 'y'; at: 'start' | 'end'; size: number }
 /** 在 bar 上拖改大小、在 grip 上點兩下回到預設。回傳：拖到一半的停在現在的大小。 */
 export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, act: { side(): S | undefined; resize(side: S, size: number): void; reset(side: S): void; done(): void }): () => void {
   let stop = () => {};
-  let tapped = 0;
+  /** 拖到一半的照放開算（要存）。 */
+  let finish = () => {};
+  let tapped = -Infinity;
   // 不讓瀏覽器把拖把手當成手勢：放開時手指還在動，Chromium 會當成慣性滑動，把接下來點別處的那一下吃掉（touch-action: none 擋不住）
   bar.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
   bar.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    // 又一根手指按下來：前一根拖到這裡為止，從現在的大小重新開始
+    finish();
     const side = act.side();
     if (!side) return;
     e.preventDefault();
-    stop();
     const { pointerId } = e;
     const from = side.axis === 'x' ? e.clientX : e.clientY;
     const sign = side.at === 'start' ? 1 : -1;
     let moved = false;
+    let still = true;
     let want = side.size;
     let frame = 0;
     const apply = () => { frame = 0; act.resize(side, want); };
     const move = (m: PointerEvent) => {
       if (m.pointerId !== pointerId) return;
+      if (Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) >= TAP_PX) still = false;
       const by = (side.axis === 'x' ? m.clientX : m.clientY) - from;
       if (!moved && Math.abs(by) < TAP_PX) return;
       moved = true;
@@ -49,15 +54,18 @@ export function dragSize<S extends Sized>(bar: HTMLElement, grip: HTMLElement, a
       if (m.pointerId !== pointerId) return;
       const at = m.timeStamp;
       stop();
-      if (moved) { tapped = 0; act.done(); return; }
+      if (moved) { tapped = -Infinity; act.done(); return; }
+      // 沿著分隔線滑過去不是點
+      if (!still) { tapped = -Infinity; return; }
       if (m.type !== 'pointerup' || !grip.contains(e.target as Node)) return;
       if (at - tapped > DOUBLE_MS) { tapped = at; return; }
-      tapped = 0;
+      tapped = -Infinity;
       act.reset(side);
       act.done();
     };
+    finish = () => { stop(); if (moved) { tapped = -Infinity; act.done(); } };
     stop = () => {
-      stop = () => {};
+      stop = finish = () => {};
       if (frame) { cancelAnimationFrame(frame); apply(); }
       bar.classList.remove('dragging');
       bar.removeEventListener('pointermove', move);

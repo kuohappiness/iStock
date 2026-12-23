@@ -112,7 +112,8 @@ export function createSnap(deps: SnapDeps): Snap {
     edge.setAttribute('aria-orientation', 'vertical');
     edge.setAttribute('aria-label', `拖這裡調 K 線與${deps.title}的寬度，點兩下回到自動`);
     frame.append(edge);
-    let auto = false;
+    /** 這次拖完要記的（share 是 undefined：回到自動）。看盤區拖到一半藏起來（鍵盤打開設定、換到別頁）量不到寬度：停在藏起來之前，不蓋掉原本記的。 */
+    let next: { share: number | undefined } | undefined;
     return dragSize(edge, edge, {
       // full 是 K 線面板的寬度：拖的時候不會變
       side: () => {
@@ -120,9 +121,13 @@ export function createSnap(deps: SnapDeps): Snap {
         const size = slot.element.getBoundingClientRect().width;
         return share && size ? { axis: 'x' as const, at: 'end' as const, size, full: size / share } : undefined;
       },
-      resize: (side, size) => { auto = false; slot.setShare?.(Math.max(0, size / side.full)); },
-      reset: () => { auto = true; slot.setShare?.(undefined); },
-      done: () => host.api.updateParameters({ snapShare: auto ? undefined : slot.share?.() }),
+      resize: (side, size) => {
+        if (!slot.share?.()) return;
+        slot.setShare?.(Math.max(0, size / side.full));
+        next = { share: slot.share() };
+      },
+      reset: () => { slot.setShare?.(undefined); next = { share: undefined }; },
+      done: () => { if (next) host.api.updateParameters({ snapShare: next.share }); next = undefined; },
     });
   };
   /** 收掉接著的（K 線關掉、拖離、按 ×）。 */
