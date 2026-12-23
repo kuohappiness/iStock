@@ -85,7 +85,8 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     const body = await response.json() as { instruments: { priceDecimals: number }[] };
     for (const i of body.instruments) i.priceDecimals = 0;
     await held;
-    await route.fulfill({ response, json: body });
+    // 放行之後就收掉攔截：還在路上的那一個可能已經被放掉了
+    await route.fulfill({ response, json: body }).catch(() => undefined);
   });
   const price = panel(page, 'trades').locator('tbody tr[data-ts]').first().locator('td').nth(1);
   const tag = panel(page, 'kline').locator('.kl-tag-last');
@@ -140,7 +141,8 @@ test('5-11 伺服器關掉後重開 App：外殼照常出來、顯示連不上�
   await page.route('**/api/instruments', async (route) => {
     const response = await route.fetch();
     await new Promise((r) => setTimeout(r, 2500));
-    await route.fulfill({ response });
+    // 等的時候測試已經收掉攔截的，那一個由瀏覽器自己送出去了
+    await route.fulfill({ response }).catch(() => undefined);
   });
   try {
     await server.restart('10:10');
