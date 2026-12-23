@@ -114,7 +114,7 @@ input::placeholder { color: var(--muted); }
 .pv-candle-down { fill: var(--chart-down); stroke: var(--chart-down); }
 .pv-vol-up { fill: var(--chart-volume-up); }
 .pv-vol-down { fill: var(--chart-volume-down); }
-.pv-ma { fill: none; stroke: var(--chart-ma); stroke-width: 1.5; }
+.pv-ma { fill: none; stroke: var(--chart-ma); stroke-width: 0.75; }
 @media (max-width: 900px) {
   .look-body { grid-template-columns: minmax(0, 1fr); }
   .look-preview { order: -1; top: 0; background: var(--bg); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line); }
