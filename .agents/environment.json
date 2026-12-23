@@ -1,0 +1,3 @@
+{
+  "install": "node tools/cloud-guard/install.mjs"
+}

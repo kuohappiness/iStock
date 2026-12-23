@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { hookGuardProblem, needsGuard } from '../tools/cloud-guard/paths.mjs';
+import { INSTALL, hookGuardProblem, needsGuard } from '../tools/cloud-guard/paths.mjs';
 import { PROTECTED, baseline, findProblems, mutationFields } from '../tools/cloud-guard/rules.mjs';
 import { hashWordList, loadWords } from '../tools/leak-scan.mjs';
 
@@ -232,6 +232,11 @@ test('保護的檔涵蓋 git hook 執行的每一支與它們載入的檔', () =
   assert.deepEqual([...seen].filter((path) => !PROTECTED.some((one) => path === one || path.startsWith(`${one}/`))), []);
 });
 
+test('Gemini 的雲端開場就安裝，那個設定也是保護的檔', () => {
+  assert.deepEqual(JSON.parse(readFileSync(join(REPO, '.agents', 'environment.json'), 'utf8')), { install: INSTALL });
+  assert.ok(PROTECTED.includes('.agents'));
+});
+
 // ── 真的裝起來 ─────────────────────────────────────────────────────────
 
 describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
@@ -240,7 +245,6 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
   const remote = join(root, 'remote.git');
   const tools = join(root, 'bin');
   const ghLog = join(root, 'gh.json');
-  const INSTALL = 'node tools/cloud-guard/install.mjs';
   // 模擬 Gemini 的雲端：拿掉 Claude 與 GitHub Actions 的記號，換掉家目錄。
   const env = { HOME: home, PATH: `${tools}:${process.env.PATH}`, LEAK_SCAN_WORDS: EMPTY, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C.UTF-8' };
   /** 直接用真的 git 準備資料。 */
@@ -279,7 +283,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
       '## 等觸發點', '', '| 工作 | 觸發點 | 入口 |', '|---|---|---|', '',
       '## 已完成', '', '最新的在最上面，由 `node tools/status-board.mjs` 產生。', '', '| 日期 | 工作 |', '|---|---|', '',
     ].join('\n'));
-    raw(['add', '-f', '--', '.githooks', '.claude', 'tools', 'docs']);
+    raw(['add', '-f', '--', '.githooks', '.claude', '.agents', 'tools', 'docs']);
     raw(['commit', '-q', '-m', 'init']);
     raw(['push', '-q', 'origin', 'main']);
     raw(['checkout', '-q', '-b', 'feature']);
@@ -419,6 +423,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
   test('檢查當掉、逾時、規則壞掉：都擋，重裝就好', () => {
     blocks('git status', guard('檢查本身出錯'), { ISTOCK_GUARD_FAULT: 'crash' });
     blocks('gh pr list', guard('檢查本身出錯'), { ISTOCK_GUARD_FAULT: 'crash' });
+    blocks('git status', guard('互相叫個不停'), { ISTOCK_GUARD_DEPTH: '10' });
     blocks('git status', guard('秒沒跑完'), { ISTOCK_GUARD_FAULT: 'hang', ISTOCK_GUARD_LIMIT_MS: '2000' });
     const rules = join(home, '.istock-guard', 'app', '.claude', 'hooks', 'command-rules.mjs');
     writeFileSync(rules, `${readFileSync(rules, 'utf8')}\n// 改過\n`);
@@ -427,6 +432,36 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     blocks('git status', guard('檢查本身出錯.*重裝'));
     passes(INSTALL);
     passes('git status');
+  });
+
+  test('真的 gh 又從 PATH 找 gh 時不會互相叫個不停；git 的登入程式也叫得到', () => {
+    // 照 Gemini 雲端的樣子：PATH 上第一個 gh 是一層包裝，它跳過自己，叫 PATH 上的下一個 gh；git 的登入程式就是這層包裝。
+    const layer = join(root, 'layer');
+    mkdirSync(layer);
+    writeFileSync(join(layer, 'gh'), `#!/bin/sh\nfor dir in $(echo "$PATH" | tr ':' ' '); do\n  if [ "$dir" != '${layer}' ] && [ -x "$dir/gh" ]; then exec "$dir/gh" "$@"; fi\ndone\nexit 9\n`);
+    chmodSync(join(layer, 'gh'), 0o755);
+    const path = `${layer}:${env.PATH}`;
+    const helper = `!'${layer}/gh' auth git-credential`;
+    raw(['config', 'credential.https://example.com.helper', helper]);
+    rmSync(ghLog, { force: true });
+    try {
+      passes(`${INSTALL} --remove && ${INSTALL}`, { PATH: path });
+      assert.match(passes('timeout 20 gh pr list', { PATH: path }), /gh ran/);
+      rmSync(ghLog, { force: true });
+      // git 問登入憑證時叫 helper；這裡直接照 git 的樣子叫一次。
+      passes(`git push && timeout 20 sh -c "'${layer}/gh' auth git-credential get"`, { PATH: path });
+      assert.deepEqual(JSON.parse(readFileSync(ghLog, 'utf8')).argv, ['auth', 'git-credential', 'get']);
+    } finally {
+      raw(['config', '--unset-all', 'credential.https://example.com.helper']);
+      passes(`${INSTALL} --remove && ${INSTALL}`);
+    }
+  });
+
+  test('gh 自己叫的 git 沒有記號：git hook 會擋', () => {
+    const fake = join(tools, 'gh');
+    const original = readFileSync(fake, 'utf8');
+    writeFileSync(fake, '#!/bin/sh\ngit commit --allow-empty -m x\n');
+    try { blocks('gh pr list', /沒有經過外層腳本/); } finally { writeFileSync(fake, original); }
   });
 
   test('用完整路徑叫 git：外層腳本攔不到，但 git hook 看得出來', () => {

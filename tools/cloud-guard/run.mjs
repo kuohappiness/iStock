@@ -12,6 +12,9 @@ import { INSTALL, MARK, binDir, findOnPath, readManifest } from './paths.mjs';
 /** 15 秒；環境變數只能改短（測試用），改短只會多擋。 */
 const LIMIT_MS = Math.min(15_000, Number(process.env.ISTOCK_GUARD_LIMIT_MS) || 15_000);
 const BLOCKED = 2;
+/** 外層腳本裡又叫到外層腳本的層數（git 叫 hook、hook 再叫 git 是正常的）。太深就是互相叫個不停，停下來。 */
+const DEPTH = 'ISTOCK_GUARD_DEPTH';
+const MAX_DEPTH = 10;
 // 這個檔在 <家目錄>/.istock-guard/app/tools/cloud-guard/：從自己的位置往上找，不看 HOME，換掉 HOME 也讀得到設定。
 const home = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const [tool, ...argv] = process.argv.slice(2);
@@ -27,6 +30,8 @@ const readsInput = () => tool === 'gh' && argv.some((word) => /^(-|.*[=@]-|-[A-Z
 
 function main() {
   if (tool !== 'git' && tool !== 'gh') return block(['不認得的程式']);
+  const depth = Number(process.env[DEPTH]) || 0;
+  if (depth >= MAX_DEPTH) return block([`外層腳本和別的程式互相叫個不停（${MAX_DEPTH} 層），停下來。告訴使用者，請 Claude 修`]);
   const manifest = readManifest(home);
   const real = [manifest?.real?.[tool], findOnPath(tool, { skip: binDir(home) })].find((path) => path && existsSync(path));
   if (!manifest?.id || !real) return block([`外層腳本的設定讀不了，或找不到真的 ${tool}`]);
@@ -55,7 +60,14 @@ function main() {
 
   // 作者名稱只用 repo 設定裡的（安裝時設成 Gemini），環境變數會蓋過它。
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)$/.test(name)));
-  env[MARK] = manifest.id;
+  env[DEPTH] = String(depth + 1);
+  if (tool === 'git') env[MARK] = manifest.id;
+  else {
+    // 真的 gh 可能也是一層包裝，會再從 PATH 找 gh（Gemini 的雲端就是）：PATH 還留著外層腳本的話會一直互相叫、停不下來。
+    // 記號也不給：gh 自己叫的 git 沒經過檢查，要 commit、push 時讓 git hook 擋下。
+    env.PATH = path;
+    delete env[MARK];
+  }
   const done = spawnSync(real, argv, { env, input: stdin, stdio: [stdin ? 'pipe' : 'inherit', 'inherit', 'inherit'] });
   if (done.status === null && !done.signal) return block([`真的 ${tool} 開不起來`]);
   process.exitCode = done.status ?? 128 + (constants.signals[done.signal] ?? 0);

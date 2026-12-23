@@ -11,8 +11,8 @@ import { join, resolve } from 'node:path';
 import { checkRepoHooks, findArgvProblems, parseGhApi, parseGit } from '../../.claude/hooks/command-rules.mjs';
 import { APP, INSTALL } from './paths.mjs';
 
-/** 改了就等於關掉保護的檔：git hook、它們執行的檢查程式、Claude 的 hook 與 skill、外層腳本自己。 */
-export const PROTECTED = ['.githooks', '.claude', 'tools/cloud-guard', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs',
+/** 改了就等於關掉保護的檔：git hook、它們執行的檢查程式、Claude 的 hook 與 skill、外層腳本自己、讓 Gemini 的雲端開場就安裝的設定（.agents）。 */
+export const PROTECTED = ['.githooks', '.claude', '.agents', 'tools/cloud-guard', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs',
   'tools/commit-progress.mjs', 'tools/status-board.mjs', 'tools/toolchain.mjs', 'tools/toolchain.json'];
 const MAIN = 'refs/remotes/origin/main';
 const SENTINEL = 'tools/cloud-guard/install.mjs';
