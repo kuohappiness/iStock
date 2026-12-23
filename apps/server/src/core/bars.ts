@@ -136,7 +136,7 @@ export interface BarSynthesizer {
   trade(trade: Trade): void;
   /** 行情時鐘走到 now：寬限到了的收完。 */
   tick(now: Micros): void;
-  /** 開始收這一檔的即時成交（訂閱、重連）。 */
+  /** 開始收這一檔的即時成交（訂閱、重連）。沒停過的不能再開始一次：會當成從開盤就缺（核心一律經過 MarketDay.liveStarted）。 */
   liveStarted(instrument: InstrumentId, at: Micros): void;
   /** 這一檔的即時成交停了（斷線、退訂）：形成中的那一根標成不完整。 */
   liveStopped(instrument: InstrumentId, at: Micros): void;
@@ -243,10 +243,11 @@ export function createBarSynthesizer(options: BarSynthesizerOptions): BarSynthes
     if (st.stoppedAt !== undefined && st.stoppedAt < end) known.push(Math.min(minuteFloor(st.stoppedAt), last));
     if (st.resumeFrom !== undefined && st.resumeFrom <= last) known.push(st.resumeFrom);
     const from = known.length > 0 ? Math.min(...known) : undefined;
+    // 之後再開始收（例如盤後又看這一檔、收盤後重開而來源晚幾秒才連上）時，從最後一根之後算：缺的那一段已經記成缺口了，或水位說
+    // 都寫好了。三個都沒有的（例如只從資料庫帶回缺口）不知道缺不缺，之後開始收時照樣從開盤補。
+    if (from !== undefined || st.stoppedAt !== undefined || st.resumeFrom !== undefined) st.stoppedAt = end;
     st.awaiting = undefined;
     st.resumeFrom = undefined;
-    // 之後再開始收（例如盤後又看這一檔）時，從最後一根之後算：這一段已經記成缺口了。
-    if (st.stoppedAt !== undefined || from !== undefined) st.stoppedAt = end;
     if (from === undefined) return;
     const gap = { from: Math.max(from, sessionOpen(st)), to: last };
     mergePending(st, gap);

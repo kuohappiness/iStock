@@ -1,4 +1,4 @@
-// 斷線、電腦睡著之後補回缺的 1 分 K（docs/tasks/gap-backfill.md 第 4 節 GB-1～GB-9、GB-12、GB-13）：正在看的那一檔重新接上之後自己補齊，
+// 斷線、電腦睡著之後補回缺的 1 分 K（docs/tasks/gap-backfill.md 第 4 節 GB-1～GB-9、GB-12～GB-15、GB-17、GB-18）：正在看的那一檔重新接上之後自己補齊，
 // 和來源的歷史 1 分 K 一根一根比。模擬行情、手動時鐘、暫存資料夾。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -541,6 +541,180 @@ test('GB-12 查到一半斷線又接上，斷線之前送的那一次才回失�
   await walk(h, at('09:31:40'), () => calls);
   assert.equal(calls, 2, '馬上再查');
   assert.deepEqual(await missing(h, id, at('09:31:00')), []);
+  await h.stop();
+});
+
+/** 走到那一刻，每 5 秒等一次收盤後送的查詢查完（排程的次數跟著資料庫留著，before 是重開之前的）。 */
+async function walkAfterClose(h: Harness, until: number, before = 0): Promise<void> {
+  while (h.clock.now() < until) {
+    await h.advance(Math.min(until, h.clock.now() + 5_000_000), 500_000);
+    const end = Date.now() + 10_000;
+    while (historyCalls(h) < h.core.scheduler.status().historyAfterClose - before) {
+      assert.ok(Date.now() < end, '查詢 10 秒內沒有送到來源');
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    await h.settle();
+  }
+}
+
+/** 記下 log 的事件。 */
+function noted(): { log: Logger; gaveUp: () => (Record<string, unknown> | undefined)[] } {
+  const events: { event: string; fields?: Record<string, unknown> | undefined }[] = [];
+  const note = (event: string, fields?: Record<string, unknown>) => { events.push({ event, fields }); };
+  return {
+    log: { info: note, warn: note, error: (event) => note(event), flush: async () => {}, close: async () => {} },
+    gaveUp: () => events.filter((e) => e.event === 'core.backfill-gave-up').map((e) => e.fields),
+  };
+}
+
+for (const refused of [true, false]) {
+  test(`GB-17 收盤後重開、來源晚幾秒才連上（${refused ? '連上之前訂不到' : '說連上之前就先訂到'}）：存好的不再查；第一次收的整天查一次`, async (t) => {
+    const dir = tempDir(t);
+    const day = await viewing(t, '13:20:00', { dir });
+    await day.h.advance(at('13:59:50'), 5_000_000);
+    await walkAfterClose(day.h, at('14:02:00'), day.h.core.scheduler.status().historyAfterClose - historyCalls(day.h));
+    assert.ok(await day.h.waitFor(async () => { await day.h.storage.flush(); return (await day.h.storage.openGaps()).length === 0; }), '收盤後都補齊了');
+    const ids = [...watched(day.h).slice(0, 3), day.h.sim.market.instruments[35]!.id];
+    await day.h.stop();
+
+    const { log, gaveUp } = noted();
+    const h = await startHarness({ dir, start: at('17:30:00'), core: { log } });
+    const before = h.core.scheduler.status().historyAfterClose;
+    const adapter = h.core.adapter;
+    const real = adapter.subscribe.bind(adapter);
+    let up = !refused;
+    adapter.subscribe = async (instrument, kind) => (up ? real(instrument, kind) : { ok: false, error: { code: 'disconnected', message: 'test' } });
+    await h.advance(at('17:30:01'), 500_000);
+    source(h, 'reconnecting');
+    h.core.setDemand('d1', 'recent', ids);
+    await h.settle();
+    await walkAfterClose(h, at('17:30:09'), before);
+    up = true;
+    source(h, 'connected');
+    await walkAfterClose(h, at('17:33:00'), before);
+    assert.deepEqual(ids.map((id) => h.adapterCalls.filter((c) => c.kind === 'history' && c.instrument === id).length), [0, 0, 0, 1]);
+    assert.deepEqual(gaveUp(), []);
+    assert.deepEqual(await missing(h, ids[3]!, at('13:30:00')), []);
+    await h.stop();
+  });
+}
+
+/** 從 from 斷到 to（模擬行情自己說狀態、斷著的時候不推成交）。 */
+const outage = (from: string, to: string) => ({ disconnect: { at: from, seconds: (at(to) - at(from)) / 1_000_000 } });
+
+for (const [what, start, down] of [
+  ['伺服器一直開著，換日前就斷線', '07:50:00', '07:55:00'],
+  ['啟動時就沒連上', '08:20:00', '07:55:00'],
+  ['盤中斷線', '08:30:00', '13:00:30'],
+] as const) {
+  test(`GB-18 斷到收盤後才接回（${what}）：斷著的時候查了兩次都沒查成，接回之後照樣補齊`, async (t) => {
+    const h = await startHarness({ dir: tempDir(t), start: at(start), sim: outage(down, '14:05:00') });
+    const ids = watched(h).slice(0, 3);
+    const adapter = h.core.adapter;
+    const real = adapter.historyBars.bind(adapter);
+    adapter.historyBars = async (request) => {
+      const sent = h.clock.now();
+      const result = await real(request);
+      return sent < at('14:05:00') ? { ok: false, error: { code: 'disconnected', message: 'test' } } : result;
+    };
+    h.core.setDemand('d1', 'recent', ids);
+    await h.settle();
+    await h.advance(at('13:59:50'), 10_000_000);
+    await walkAfterClose(h, at('14:04:50'));
+    assert.equal(historyCalls(h), 6, '每檔兩次');
+    for (const id of ids) assert.equal((await openGapsOf(h, id)).length, 1, '記著缺口');
+    await walkAfterClose(h, at('14:07:00'));
+    assert.equal(historyCalls(h), 9, '接回之後各查一次就好');
+    for (const id of ids) await assertFilled(h, id, at('13:30:00'), id);
+    await h.stop();
+  });
+}
+
+test('GB-18 開盤前就斷著，中間退訂又重訂，之後才接回：從開盤那一根補回來', async (t) => {
+  const { h, id } = await viewing(t, '08:30:00', { sim: outage('08:40:00', '10:10:10') });
+  await h.advance(at('10:00:00'), 10_000_000);
+  // 沒人要之後還會保留 5 分鐘才退訂。
+  h.core.setDemand('d1', 'viewing', []);
+  await h.advance(at('10:06:00'), 10_000_000);
+  assert.ok(h.adapterCalls.some((c) => c.kind === 'unsubscribe' && c.instrument === id), '退訂了');
+  h.core.setDemand('d1', 'viewing', [id]);
+  await h.settle();
+  await walk(h, at('10:13:30'));
+  await assertFilled(h, id, at('10:12:00'), '09:00 起');
+  await h.stop();
+});
+
+test('收盤後查兩次：第二次補齊的不記「放棄」；沒查成的、查到了還是沒補齊的各記一行', async (t) => {
+  const { log, gaveUp } = noted();
+  const h = await startHarness({ dir: tempDir(t), start: at('13:20:00'), core: { log } });
+  const ids = watched(h).slice(0, 4);
+  const [second, never, short, late] = ids as [string, string, string, string];
+  h.core.setDemand('d1', 'recent', ids);
+  await h.settle();
+  await h.advance(at('13:59:50'), 5_000_000);
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  const calls = new Map<string, number>();
+  adapter.historyBars = async (request) => {
+    const n = (calls.get(request.instrument) ?? 0) + 1;
+    calls.set(request.instrument, n);
+    const result = await real(request);
+    if (request.instrument === second && n === 2) return result;
+    // 來源的歷史 K 還沒更新到收盤：即時收過成交的那幾分鐘沒有。
+    if ((request.instrument === short || (request.instrument === late && n > 1)) && result.ok) return { ok: true, value: result.value.filter((b) => b.start < at('13:10:00')) };
+    return { ok: false, error: { code: 'disconnected', message: 'test' } };
+  };
+  await walkAfterClose(h, at('14:10:00'));
+  assert.deepEqual(ids.map((id) => calls.get(id)), [2, 2, 2, 2]);
+  assert.deepEqual(gaveUp().map((f) => f?.instrument).sort(), [never, short, late].sort());
+  assert.deepEqual(await missing(h, second, at('13:30:00')), []);
+  // 重新連上：只有最後一次沒查成的再試；查到了、來源就是還沒有的不再查。
+  source(h, 'reconnecting');
+  source(h, 'connected');
+  await walkAfterClose(h, at('14:15:00'));
+  assert.deepEqual(ids.map((id) => calls.get(id)), [2, 4, 2, 2]);
+  await h.stop();
+});
+
+test('收盤後一直斷線重連、歷史 K 又一直查不成：每檔一天最多送 10 次，不會把每日流量用完', async (t) => {
+  const { log, gaveUp } = noted();
+  const h = await startHarness({ dir: tempDir(t), start: at('17:30:00'), core: { log } });
+  const ids = watched(h).slice(0, 2);
+  const adapter = h.core.adapter;
+  const real = adapter.historyBars.bind(adapter);
+  adapter.historyBars = async (request) => { await real(request); return { ok: false, error: { code: 'disconnected', message: 'test' } }; };
+  h.core.setDemand('d1', 'recent', ids);
+  await h.settle();
+  for (let i = 0; i < 12; i++) {
+    await walkAfterClose(h, h.clock.now() + 2 * MINUTE);
+    source(h, 'reconnecting');
+    source(h, 'connected');
+  }
+  await walkAfterClose(h, h.clock.now() + 2 * MINUTE);
+  assert.deepEqual(ids.map((id) => h.adapterCalls.filter((c) => c.kind === 'history' && c.instrument === id).length), [10, 10]);
+  assert.ok(gaveUp().length >= 2);
+  await h.stop();
+});
+
+test('收盤後查到一半斷線又接上，斷線之前送的那一次才回失敗：不算次數，接上之後照樣有兩次', async (t) => {
+  const h = await startHarness({ dir: tempDir(t), start: at('17:30:00') });
+  const id = watched(h)[0]!;
+  let fail: (() => void) | undefined;
+  let calls = 0;
+  h.core.adapter.historyBars = () => {
+    const failed = { ok: false, error: { code: 'disconnected', message: 'test' } } as const;
+    return ++calls > 1 ? Promise.resolve(failed) : new Promise((resolve) => { fail = () => resolve(failed); });
+  };
+  h.core.setDemand('d1', 'recent', [id]);
+  await h.settle();
+  assert.ok(await h.waitFor(() => fail !== undefined));
+  source(h, 'reconnecting');
+  source(h, 'connected');
+  fail!();
+  assert.ok(await h.waitFor(() => calls === 3), '接上之後還有兩次');
+  await h.advance(h.clock.now() + 10 * MINUTE, 10_000_000);
+  await h.settle();
+  assert.equal(calls, 3);
   await h.stop();
 });
 
