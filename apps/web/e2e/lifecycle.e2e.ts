@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { devices } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { addToWatchlist, DESKTOP, launchBrowser, pairedPage, showTab, startServer, symbols } from './harness.ts';
+import { addDesktopPanel, addToWatchlist, DESKTOP, launchBrowser, pairedPage, showTab, startServer, symbols } from './harness.ts';
 import type { E2EServer } from './harness.ts';
 
 let server: E2EServer;
@@ -76,14 +76,18 @@ test('5-7 伺服器重開（換世代）：逐筆面板標出缺口', async () =
   await panel(page, 'trades').locator('tr[data-gap]').first().waitFor({ timeout: 15_000 });
 });
 
-test('商品清單比畫面晚到、小數位數和預設的不一樣（台指期沒有小數）：逐筆、K 線與上面的提醒改用清單寫的重畫', async () => {
-  // 模擬行情都是 2 位小數：把清單的回應扣住，放行時改成 0 位
+test('商品清單比畫面晚到、小數位數和量的單位和預設的不一樣（台指期沒有小數、量是口）：各面板與提醒改用清單寫的重畫', async () => {
+  // 報價與全部提醒的面板不在預設版面
+  await addDesktopPanel(page, 'quote', 'A');
+  await addDesktopPanel(page, 'alerts', 'A');
+  // 模擬行情都是 2 位小數的股票：把清單的回應扣住，放行時改成 0 位的期貨，再多一檔伺服器沒有報價的
   let release = () => {};
   const held = new Promise<void>((r) => { release = r; });
   await page.route('**/api/instruments', async (route) => {
     const response = await route.fetch();
-    const body = await response.json() as { instruments: { priceDecimals: number }[] };
-    for (const i of body.instruments) i.priceDecimals = 0;
+    const body = await response.json() as { instruments: { instrument: string; symbol: string; name: string; kind: string; priceDecimals: number }[] };
+    for (const i of body.instruments) Object.assign(i, { priceDecimals: 0, kind: 'future' });
+    body.instruments.push({ ...body.instruments[0]!, instrument: 'SIM:Z0001', symbol: 'Z0001', name: '沒有報價的' });
     await held;
     // 放行之後就收掉攔截：還在路上的那一個可能已經被放掉了
     await route.fulfill({ response, json: body }).catch(() => undefined);
@@ -97,7 +101,8 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
   await page.route('**/api/alerts', async (route) => {
     const response = await route.fetch();
     const body = await response.json() as { alerts: unknown[] };
-    body.alerts.push({ id: 'e2e-late', instrument, condition: 'price.gte', value: level, level, enabled: true, daily: false, side: 'pending', revision: 1, createdAt: 0, updatedAt: 0 });
+    const one = { condition: 'price.gte', enabled: true, daily: false, side: 'pending', revision: 1, createdAt: 0, updatedAt: 0 };
+    body.alerts.push({ ...one, id: 'e2e-late', instrument, value: level, level }, { ...one, id: 'e2e-no-quote', instrument: 'SIM:Z0001', value: 23_100, level: 23_100 });
     await route.fulfill({ response, json: body }).catch(() => undefined);
   });
   const alertTag = panel(page, 'kline').locator('.kl-tag-alert');
@@ -118,6 +123,26 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     const readRows = () => page.evaluate((sel) => [...document.querySelectorAll<HTMLElement>(`${sel} tbody tr[data-ts]`)].map((tr) => [tr.dataset.ts!, ...[...tr.children].map((td) => td.textContent!)]), '[data-panel="trades"][data-link="A"]');
     const before = await readRows();
     assert.ok(before.length > 0, '放行之前就有資料');
+    const texts = (sel: string) => page.evaluate((s) => [...document.querySelectorAll(s)].map((e) => e.textContent!), sel);
+    /** 逐筆開著的時候讀（沒開著的分頁不在畫面上）。 */
+    const units = async () => ({
+      quote: (await texts('[data-panel="quote"][data-link="A"] dl')).join(' '),
+      trades: (await texts('[data-panel="trades"][data-link="A"] th')).at(-1), kline: (await texts('[data-panel="kline"][data-link="A"] .kl-info-label')).at(-1),
+    });
+    const lots = await units();
+    assert.match(lots.quote, /量（張）/);
+    assert.deepEqual([lots.trades, lots.kline], ['單量（股）', '張']);
+    const waiting = () => texts('[data-panel="alerts"] li').then((all) => all.find((x) => x.includes('Z0001')) ?? '');
+    assert.match(await waiting(), /231\.00/);
+    /** 換到五檔讀每一檔的量，讀完換回逐筆。 */
+    const book = async () => {
+      await showTab(page, '五檔');
+      await page.waitForFunction(() => document.querySelector('[data-panel="book"] .bk-bsize')?.textContent, undefined, { timeout: 10_000 });
+      const sizes = await texts('[data-panel="book"][data-link="A"] :is(.bk-bsize, .bk-asize)');
+      await showTab(page, '逐筆');
+      return sizes;
+    };
+    const bookLots = await book();
     release();
     await page.waitForFunction((sel) => [...document.querySelectorAll(`${sel} tbody tr[data-ts]`)].every((tr) => !tr.children[1]!.textContent!.includes('.')), '[data-panel="trades"][data-link="A"]', { timeout: 10_000 });
     assert.deepEqual(await readRows(), before.map((r) => r.map((text, i) => (i === 2 ? String(Number(text.replace('.', ''))) : text))), '重畫之後一筆都沒少，每一列的時間、量、價格都對');
@@ -128,6 +153,19 @@ test('商品清單比畫面晚到、小數位數和預設的不一樣（台指�
     await alertTag.waitFor({ state: 'visible', timeout: 5_000 });
     const values = await panel(page, 'kline').locator('.kl-info-value').allTextContents();
     assert.ok(values.length >= 4 && values.slice(0, 4).every((v) => !v.includes('.')), `開高低收沒有小數：${values.join(' ')}`);
+    const contracts = await units();
+    assert.match(contracts.quote, /量（口）/);
+    assert.deepEqual([contracts.trades, contracts.kline], ['單量（口）', '口']);
+    // 五檔的行情停著：同一份換了單位，除以 1,000 就是原本寫的張
+    const sizes = (await book()).map((x) => Number(x.replaceAll(',', '')));
+    assert.ok(sizes.some((x) => x >= 1000), sizes.join(' '));
+    assert.deepEqual(sizes.map((x) => Math.floor(x / 1000).toLocaleString('en-US')), bookLots);
+    await showTab(page, '分價');
+    await page.waitForFunction(() => document.querySelector('.pvp-h-vol')?.textContent === '口數', undefined, { timeout: 10_000 });
+    await showTab(page, '今日走勢');
+    await page.waitForFunction(() => /總量 [\d,]{5,} 口/.test(document.querySelector('[data-panel="intraday"]')?.textContent ?? ''), undefined, { timeout: 10_000 });
+    // 還沒有報價的那一檔：提醒的名稱與價位也照清單
+    assert.match(await waiting(), /沒有報價的.*23100/);
   } finally {
     release();
     await page.unroute('**/api/instruments');

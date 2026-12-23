@@ -1035,9 +1035,9 @@ const createWatchlist: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEl
     for (const r of rows) if (before.has(r.id) !== alerted.has(r.id)) update(r, false);
   });
   // 連上之後：走勢簡圖拿過的分時中間可能缺一段，看得到的重拿
-  const offStale = context.data.onStale((_scope, touches) => {
+  const offStale = context.data.onStale((_scope, touches, clear) => {
     const hit = rows.filter((r) => touches(r.id));
-    for (const r of hit) r.mini.stale();
+    for (const r of hit) if (clear) r.mini.clear(); else r.mini.stale();
     if (seen) for (const r of hit) { seen.unobserve(r.tr); seen.observe(r.tr); }
   });
 

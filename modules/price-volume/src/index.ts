@@ -4,7 +4,7 @@
 // - 💡 資料先用今天的 1 分 K 估（profile.ts）：最上面那一行寫「估」，滑鼠停上去或讀螢幕看得到說明。
 // 資料：開這一檔時拿今天的 1 分 K（DeviceData.intraday），之後接 1 分 K 的推播；最多 0.5 秒重畫一次。
 // 疊在分頁裡沒選到時（電腦版預設和自選股疊在一起）先不拿，第一次看得到才拿：不讓藏著的分頁多發請求。
-import { change, formatLots, formatPrice } from '@istock/sdk';
+import { change, formatLots, formatPrice, volumeUnit } from '@istock/sdk';
 import type { Bar, InstrumentId, Panel, PanelContext, PanelFactory } from '@istock/sdk';
 import { addMinute, mergeMinutes, nearestRow, profile } from './profile.ts';
 
@@ -21,7 +21,8 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
   note.textContent = '估';
   note.title = '用每分鐘的收盤價估的：那一分鐘的量都算在收盤價上';
   note.setAttribute('aria-label', note.title);
-  el('span', 'pvp-h-vol', head).textContent = '張數';
+  const volumeHead = el('span', 'pvp-h-vol', head);
+  volumeHead.textContent = '張數';
   // 沒有成交時的那一句放在清單上面（清單撐滿剩下的高度，放下面會貼在最底）
   const empty = el('div', 'pvp-empty', root);
   const list = el('div', 'pvp-rows', root);
@@ -47,7 +48,10 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
     const id = current;
     if (!id) return;
     const q = context.data.quote(id);
-    const d = context.data.info(id)?.priceDecimals ?? 2;
+    const info = context.data.info(id);
+    const d = info?.priceDecimals ?? 2;
+    const unit = volumeUnit(info);
+    volumeHead.textContent = `${unit.name}數`;
     const rows = profile(minutes.values());
     const at = nearestRow(rows, q?.last);
     const max = Math.max(1, ...rows.map((r) => r.volume));
@@ -69,7 +73,7 @@ const createPriceVolume: PanelFactory<HTMLElement> = (context: PanelContext<HTML
       if (price.dataset.dir !== dir) price.dataset.dir = dir;
       bar.style.width = `${Math.max(2, (r.volume / max) * 100)}%`;
       // 不到一張（零股）的價位寫 <1，不寫 0
-      const lots = r.volume > 0 && r.volume < 1000 ? '<1' : formatLots(r.volume);
+      const lots = r.volume > 0 && r.volume < unit.size ? '<1' : formatLots(r.volume, info);
       if (vol.textContent !== lots) vol.textContent = lots;
       row.classList.toggle('cur', i === at);
       row.setAttribute('aria-current', String(i === at));

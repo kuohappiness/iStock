@@ -117,6 +117,25 @@ test('5-9 資料是不是活的：裝置或來源斷線就灰；有訂閱的不�
   assert.equal(live(open, { dataTs: undefined, now: at('10:00:00') }), false);
 });
 
+test('有夜盤的市場只有快照時，變不變灰照它自己的時段：從開盤算起超過一小時沒有新的才灰；台股的休市與刷新時段不看', () => {
+  const TX = 'TAIFEX:TXFR1' as typeof ID;
+  const tx = (day: string, hour: number, minute: number) => localToMicros('TAIFEX', day, hour, minute);
+  const shown = (now: number, dataTs: number, more: Partial<ConnectionState> = {}, refreshedAt?: number) => live({ ...open, ...more }, { instrument: TX, now, dataTs, refreshedAt });
+  const lastOfDay = tx('2026-12-01', 13, 44);
+  assert.equal(shown(tx('2026-12-01', 14, 30), lastOfDay), true, '兩段中間不會再刷新');
+  assert.equal(shown(tx('2026-12-01', 15, 30), lastOfDay), true, '開盤不到一小時');
+  assert.equal(shown(tx('2026-12-01', 22, 0), lastOfDay), false);
+  assert.equal(shown(tx('2026-12-01', 22, 0), lastOfDay, {}, tx('2026-12-01', 21, 55)), false, '台股的刷新時間不算它的');
+  assert.equal(shown(tx('2026-12-01', 22, 0), tx('2026-12-01', 21, 30)), true);
+  assert.equal(shown(tx('2026-12-01', 22, 0), lastOfDay, { market: 'closed' }), false, '伺服器說的休市是台股的');
+});
+
+test('toQuote：期貨標出來（量是口），股票不標', () => {
+  const q = emptyQuote(ID);
+  assert.equal(toQuote(q, { name: '台指期', priceDecimals: 0, kind: 'future' }, true, true).future, true);
+  assert.equal('future' in toQuote(q, { name: '模擬一', priceDecimals: 2, kind: 'stock' }, true, true), false);
+});
+
 test('toQuote：沒有即時訂閱的價格標成快照的', () => {
   const q = emptyQuote(ID);
   applyTrade(q, trade(at('10:00:05'), 10050));

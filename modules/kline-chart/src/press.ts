@@ -43,14 +43,14 @@ export interface PressInfo {
   time: string;
   /** 開、高、低、收（照這個順序），各自和昨收比的方向。 */
   prices: { label: string; value: string; dir: Dir }[];
-  /** 量（張）；指數是成交金額（寫到「億」）。 */
+  /** 量（張，期貨是口）；指數是成交金額（寫到「億」）。 */
   volume: string;
   /** 量那一格的標籤：股票「量」、指數「金額」。 */
   volumeLabel: string;
 }
 
 /** 長按那一塊要寫的字。價格是整數（照 decimals 位小數），還原 K 有小數先四捨五入；ref 沒有時都不上色。 */
-export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false): PressInfo {
+export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, interval: ChartInterval, id: InstrumentId, amount = false, kind = ''): PressInfo {
   const r = ref === undefined ? undefined : Math.round(ref);
   const price = (label: string, v: number) => {
     const p = Math.round(v);
@@ -60,7 +60,7 @@ export function pressInfo(bar: Bar, ref: number | undefined, decimals: number, i
   return {
     time: pressTime(chartTime(bar.start, id), interval),
     prices: [price('開', bar.open), price('高', bar.high), price('低', bar.low), price('收', bar.close)],
-    volume: amount ? formatYi(bar.turnover) : formatLots(bar.volume),
+    volume: amount ? formatYi(bar.turnover) : formatLots(bar.volume, { kind }),
     volumeLabel: amount ? '金額' : '量',
   };
 }

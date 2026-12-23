@@ -2,6 +2,7 @@
 // - 行情時鐘的推算：hello 與 pong 帶伺服器的行情時鐘，pong 另外量 ping 的來回時間。
 // - 一檔的報價：快照與即時成交合起來；每一檔記著手上資料的資料時間，比它舊的快照不用（5-8）。
 // - 資料是不是活的：看該活著的那條資料流，不看多久沒成交。
+import { ownDayMarket } from './days.ts';
 import { limitPrices, localParts, marketDays, parseInstrumentId, tickRule } from '@istock/sdk';
 import type { Book, ConnectionState, InstrumentId, Micros, Quote, Snapshot, StreamPosition, Trade, TradingDay } from '@istock/sdk';
 
@@ -168,11 +169,20 @@ export const SNAPSHOT_REFRESH_MS = 30 * 60_000;
 /** 💡 只有快照的那一檔，資料時間超過刷新間隔的幾倍算舊。 */
 export const STALE_FACTOR = 2;
 
-/** 只有快照的那一檔，在這段時間裡（台北時間 08:45～14:00）才會刷新；之外的時間快照不會再變，不算舊。 */
-/** 伺服器盤中刷新快照的時段（8:45～14:00，交易所的時間）。 */
-export const inRefreshHours = (instrument: InstrumentId, now: Micros): boolean => {
+/** 主要市場盤中刷新快照的時段（8:45～14:00，交易所的時間；休市日不算）。 */
+export const inMainHours = (connection: ConnectionState, instrument: InstrumentId, now: Micros): boolean => {
+  if (connection.market === 'closed') return false;
   const minute = Math.floor(localParts(now, parseInstrumentId(instrument).venue).microsOfDay / 60_000_000);
   return minute >= 8 * 60 + 45 && minute < 14 * 60;
+};
+
+/**
+ * 只有快照的那一檔現在會不會刷新，會的話是從什麼時候開始的；之外的時間快照不會再變，不算舊（undefined）。
+ * 有夜盤的市場照它自己的時段：開盤後才刷新，伺服器說的「休市」是主要市場的，不看。
+ */
+export const refreshingSince = (connection: ConnectionState, instrument: InstrumentId, now: Micros): Micros | undefined => {
+  if (ownDayMarket(instrument) !== undefined) return marketDays(parseInstrumentId(instrument).venue).at(now)?.start;
+  return inMainHours(connection, instrument, now) ? -Infinity : undefined;
 };
 
 /**
@@ -183,8 +193,11 @@ export function isLive(connection: ConnectionState, input: { instrument: Instrum
   if (connection.device !== 'open') return false;
   if (connection.source === 'down' || connection.source === 'reconnecting' || connection.market === 'sourceDown') return false;
   if (input.subscribed) return true;
-  if (connection.market === 'closed' || !inRefreshHours(input.instrument, input.now)) return true;
-  const fresh = Math.max(input.dataTs ?? -Infinity, input.refreshedAt ?? -Infinity);
+  const since = refreshingSince(connection, input.instrument, input.now);
+  if (since === undefined) return true;
+  // 伺服器說的刷新時段是主要市場的；有夜盤的市場從開盤算
+  const refreshed = ownDayMarket(input.instrument) === undefined ? input.refreshedAt : since;
+  const fresh = Math.max(input.dataTs ?? -Infinity, refreshed ?? -Infinity);
   return input.now - fresh <= SNAPSHOT_REFRESH_MS * STALE_FACTOR * 1000;
 }
 
@@ -198,7 +211,7 @@ export function toQuote(q: QuoteState, info: { name: string; priceDecimals: numb
     instrument: q.instrument, name: info?.name ?? q.instrument, priceDecimals: info?.priceDecimals ?? 2,
     referencePrice: q.referencePrice, last: q.last, open: q.open, high: q.high, low: q.low, volume: q.volume,
     ...(q.turnover === undefined ? {} : { turnover: q.turnover }),
-    ...(info?.kind === 'index' ? { index: true as const } : {}),
+    ...(info?.kind === 'index' ? { index: true as const } : info?.kind === 'future' ? { future: true as const } : {}),
     ts: q.dataTs, fromSnapshot: !subscribed, streamed: q.streamed, live, trial: q.trial,
     ...(limit ? { limit } : {}),
     ...(limits ? limits : {}),
