@@ -444,6 +444,65 @@ test('第 2 版的存檔（還沒有分價），更新後第一次直著打開�
   assert.deepEqual(await kinds(), { from: undefined, main: 1 });
 });
 
+test('接著今日走勢時，手指拖 K 線與今日走勢中間的把手改寬度，點兩下回到自動；不用解鎖', async () => {
+  await rotate(LANDSCAPE);
+  const before = JSON.stringify(await saved());
+  const docked = JSON.parse(before) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
+  for (const p of Object.values(docked.dock.panels)) if (p.contentComponent === 'kline') p.params.snap = 'intraday';
+  await reopen(JSON.stringify(docked));
+  const width = async () => (await box('.kl-today')).width;
+  const auto = await width();
+  const edge = async () => { const b = await box('.dock-snap-edge'); assert.ok(b.width >= 24 && b.height >= 72, '手指按得到'); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const from = await edge();
+  await touch('touchStart', [from]);
+  for (let i = 1; i <= 8; i++) await touch('touchMove', [{ x: from.x - 10 * i, y: from.y }]);
+  await touch('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 80), `${auto} → ${await width()}`);
+  await reload();
+  assert.ok(near(await width(), auto + 80), '重新整理還在');
+  // 直放是另一份：轉過去再轉回來、在直放重新整理，橫放的寬度都還在
+  await rotate(PORTRAIT);
+  await reload();
+  await rotate(LANDSCAPE);
+  assert.ok(near(await width(), auto + 80), `轉回來還在（${await width()}）`);
+  // 第二根手指碰到把手：第一根拖到那裡為止，照樣記住
+  const two = async (type: 'touchStart' | 'touchMove' | 'touchEnd', points: { x: number; y: number; id: number }[]) => { await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points }); };
+  const first = { ...(await edge()), id: 1 };
+  await two('touchStart', [first]);
+  for (let i = 1; i <= 4; i++) await two('touchMove', [{ ...first, x: first.x - 10 * i }]);
+  await afterLayout(page);
+  const [held, second] = [{ ...first, x: first.x - 40 }, { ...(await edge()), id: 2 }];
+  second.y += 20;
+  await two('touchStart', [held, second]);
+  await two('touchEnd', [second]);
+  await two('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 120), `第一根拖到的寬度（${await width()}）`);
+  await reload();
+  assert.ok(near(await width(), auto + 120), '重新整理還在');
+  // 點一下、再沿著那一條滑，還沒放開第二根就點到：不是點兩下
+  const tap = { ...(await edge()), id: 1 };
+  const slid = { ...tap, y: tap.y + 24 };
+  const other = { ...tap, y: tap.y - 20, id: 2 };
+  await two('touchStart', [tap]);
+  await two('touchEnd', []);
+  await two('touchStart', [tap]);
+  await two('touchMove', [slid]);
+  await two('touchStart', [slid, other]);
+  await two('touchEnd', [slid]);
+  await two('touchEnd', []);
+  await afterLayout(page);
+  assert.ok(near(await width(), auto + 120), `沒有回到自動（${await width()}）`);
+  await page.waitForTimeout(500);
+  const at = await edge();
+  for (let i = 0; i < 2; i++) { await touch('touchStart', [at]); await touch('touchEnd', []); }
+  await afterLayout(page);
+  assert.ok(near(await width(), auto), '點兩下回到自動');
+  await reopen(before);
+  assert.equal(await page.locator('.dock-snap-edge').count(), 0);
+});
+
 test('滑鼠的電腦版不變：沒有側欄圖示與把手、直的視窗也是電腦版的排法；存檔沒有多出欄位', async () => {
   const pc = await pairedPage(browser, server, { viewport: PORTRAIT, serviceWorkers: 'block' });
   try {

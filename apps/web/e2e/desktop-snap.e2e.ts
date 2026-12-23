@@ -454,6 +454,179 @@ test('接著時搬 K 線、關掉落點那一塊、鎖定版面：今日走勢�
   await setEditing(false);
 });
 
+test('拖 K 線與今日走勢中間那一條改寬度：不用解鎖、兩邊至少留多寬、照比例跟著視窗、重新整理與拖離再接都記得；點兩下回到自動', async () => {
+  await snapTo();
+  await drawn();
+  await setEditing(false);
+  const width = async () => (await boxOf('.kl-today')).width;
+  const total = (await kline().locator('.kl-today').evaluate((e) => e.parentElement!.clientWidth));
+  const auto = await width();
+  /** 從中間那一條拖 dx；放開前也看得到新的寬度。 */
+  const pull = async (dx: number) => {
+    const e = await boxOf('.dock-snap-edge');
+    const from = { x: e.x + 3, y: e.y + e.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + dx, from.y, { steps: 8 });
+    await afterLayout(page);
+    const during = await width();
+    await page.mouse.up();
+    await afterLayout(page);
+    near(await width(), during, 1, '放開後就是放開前看到的寬度');
+  };
+  const share = () => page.evaluate((k) => {
+    const { dock } = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params?: { snapShare?: number } }> } };
+    return Object.values(dock.panels).find((p) => p.contentComponent === 'kline')!.params!.snapShare;
+  }, STORE);
+  assert.equal(await share(), undefined, '沒調過不記');
+  /** 時間軸上寫出來的整點；兩兩之間要有空。 */
+  const hours = async () => {
+    const seen = await page.locator('.kl-today .ic-axis:not(.off)').evaluateAll((es) => es.map((e) => { const r = e.getBoundingClientRect(); return { text: e.textContent!, left: r.left, right: r.right }; }).filter((e) => /^\d\d:00$/.test(e.text)));
+    for (let i = 1; i < seen.length; i++) assert.ok(seen[i]!.left - seen[i - 1]!.right >= 3, `${seen[i - 1]!.text}、${seen[i]!.text} 不疊在一起（${seen[i]!.left - seen[i - 1]!.right}）`);
+    return seen.map((e) => e.text.slice(0, 2)).join();
+  };
+  assert.equal(await hours(), '09,10,11,12,13');
+  await pull(-200);
+  near(await width(), auto + 200, 1, '往左拖變寬');
+  const [pane, today, axis] = await Promise.all([boxOf('.kl-docked .kl-chart tr td:nth-child(2)'), boxOf('.kl-today'), boxOf('.kl-docked .kl-chart tr td:nth-child(3)')]);
+  near(today.x, pane.x + pane.width, 1, '還是緊接在 K 線那一格右邊');
+  near(axis.x, today.x + today.width, 1, '價格軸還在最右邊');
+  await sameHeight('調過寬度');
+  const right = await kline().locator('.kl-chart').evaluate((e) => Number((e as HTMLElement).dataset.rightEdge) - Number((e as HTMLElement).dataset.slots));
+  near(right, -0.5, 0.6, 'K 線還停在最新一根');
+  await page.waitForTimeout(300);
+  near((await share())!, (auto + 200) / total, 0.002, '記的是比例');
+  await reload();
+  near(await width(), auto + 200, 1, '重新整理還在');
+  // 視窗變窄照比例；變回來也一樣
+  await page.setViewportSize({ width: 1236, height: 864 });
+  await afterLayout(page);
+  near(await width(), (auto + 200) * (total - 300) / total, 2, '照比例變窄');
+  await page.setViewportSize(VIEW.viewport);
+  await afterLayout(page);
+  near(await width(), auto + 200, 1, '變回來');
+  // 兩邊的底線
+  await pull(-900);
+  near(await width(), total - 260, 1, 'K 線（含價格軸）至少留 260');
+  await pull(1000);
+  near(await width(), 160, 1, '今日走勢至少 160');
+  await sameHeight('最窄');
+  assert.equal(await hours(), '09,11,13', '寫不下就隔一個寫');
+  // 拖過頭停在底線的，視窗變大時和重新整理後一樣寬
+  await page.setViewportSize({ width: 1936, height: 864 });
+  await afterLayout(page);
+  near(await width(), 160 * (total + 400) / total, 2, '照停下來的比例變寬');
+  await reload();
+  near(await width(), 160 * (total + 400) / total, 2, '重新整理一樣');
+  await page.setViewportSize(VIEW.viewport);
+  await afterLayout(page);
+  // 拖離再接回來還是調過的寬度
+  await pull(-300);
+  near(await width(), 460, 1, '再拉寬');
+  await setEditing(true);
+  const list = await boxOf('[data-panel="book"]');
+  await drag((await grip().boundingBox())!, { x: list.x + list.width / 2, y: list.y + list.height / 2 });
+  assert.equal(await page.locator('.dock-snap-edge').count(), 0, '沒接著就沒有那一條');
+  await snapTo();
+  await drawn();
+  await setEditing(false);
+  near(await width(), 460, 1, '接回來照舊');
+  // 自選股換橫式是另一套排法：各記各的寬度，換回來、換過去都還在，重新整理也是
+  const wl = page.locator('[data-panel="watchlist"]');
+  const arrange = async (to: 'v' | 'h') => {
+    await deskPref(page, wl, { arrange: to });
+    await page.locator(`[data-panel="watchlist"]${to === 'h' ? '.wl-h' : ':not(.wl-h)'}`).waitFor();
+    await page.waitForTimeout(300);
+    await afterLayout(page);
+  };
+  await arrange('h');
+  if (!(await slot().isVisible())) { await snapTo(); await setEditing(false); }
+  await drawn();
+  await pull(60);
+  const wide = await width();
+  assert.ok(Math.abs(wide - 460) > 30, `兩套寬度不同（${wide}）`);
+  await page.waitForTimeout(300);
+  await arrange('v');
+  near(await width(), 460, 1, '換回直式照舊');
+  await reload();
+  await arrange('h');
+  near(await width(), wide, 1, '橫式的也還在');
+  await arrange('v');
+  near(await width(), 460, 1, '再換回來');
+  // 拖到一半用鍵盤打開設定（看盤區藏起來），放開時不弄丟
+  const s = await boxOf('.dock-snap-edge');
+  await page.locator('[aria-label="設定"]').first().focus();
+  await page.mouse.move(s.x + 3, s.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(s.x - 37, s.y + 200, { steps: 4 });
+  await afterLayout(page);
+  await page.keyboard.press('Enter');
+  await page.locator('.dock-snap-edge').waitFor({ state: 'hidden' });
+  await page.mouse.move(s.x - 137, s.y + 200, { steps: 4 });
+  await page.waitForTimeout(300);
+  near((await share())!, 500 / total, 0.002, '記的是藏起來之前的寬度');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await slot().waitFor();
+  await page.mouse.move(s.x - 157, s.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await afterLayout(page);
+  near(await width(), 500, 1, '回來時還按著：那一次已經結束');
+  await reload();
+  near(await width(), 500, 1, '重新整理還在');
+  // 點一下、再沿著那一條往下滑：不是點兩下
+  const line = await boxOf('.dock-snap-edge');
+  await page.mouse.click(line.x + 3, line.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(line.x + 3, line.y + 300, { steps: 4 });
+  await page.mouse.up();
+  await afterLayout(page);
+  near(await width(), 500, 1, '往下滑不回到自動');
+  await page.waitForTimeout(500);
+  // 點兩下回到自動
+  const e = await boxOf('.dock-snap-edge');
+  await page.mouse.dblclick(e.x + 3, e.y + 200);
+  await afterLayout(page);
+  near(await width(), auto, 1, '回到自動');
+  await page.waitForTimeout(300);
+  assert.equal(await share(), undefined);
+  // 存檔裡是奇怪的數字：當成沒調過
+  await page.evaluate((k) => {
+    const saved = JSON.parse(localStorage.getItem(k)!) as { dock: { panels: Record<string, { contentComponent: string; params: Record<string, unknown> }> } };
+    for (const p of Object.values(saved.dock.panels)) if (p.contentComponent === 'kline') p.params.snapShare = 5;
+    localStorage.setItem(k, JSON.stringify(saved));
+  }, STORE);
+  await reload();
+  near(await width(), auto, 1, '讀不懂的比例不用');
+  // 拖到一半用鍵盤換到同一組的別頁：記住換頁之前的寬度
+  await addDesktopPanel(page, 'alerts');
+  await setEditing(true);
+  const k = await boxOf('[data-panel="kline"]');
+  await drag((await tabLocator(page, '全部提醒').boundingBox())!, { x: k.x + k.width / 2, y: k.y + k.height / 2 });
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  await setEditing(false);
+  await afterLayout(page);
+  const [start, tab] = [await width(), await boxOf('.dock-snap-edge')];
+  await tabLocator(page, '全部提醒').focus();
+  await page.mouse.move(tab.x + 3, tab.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(tab.x - 47, tab.y + 200, { steps: 4 });
+  await afterLayout(page);
+  await page.keyboard.press('Enter');
+  await page.locator('[data-panel="kline"]').waitFor({ state: 'hidden' });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  near((await share())! * (await page.locator('[data-panel="alerts"]').evaluate((e) => e.clientWidth)), start + 50, 3, '換頁前的寬度記住了');
+  await tabLocator(page, 'K 線圖').click();
+  await slot().waitFor();
+  await reload();
+  near(await width(), start + 50, 1, '重新整理還在');
+  await setEditing(true);
+  await page.getByRole('button', { name: '預設版面' }).click();
+  await afterLayout(page);
+  await setEditing(false);
+});
+
 test('兩張 K 線只接第一張；關掉接著的 K 線，今日走勢回到左下那組；自選股換橫式各記各的', async () => {
   await addDesktopPanel(page, 'kline');
   await page.waitForFunction(() => document.querySelectorAll('[data-panel="kline"] .kl-chart').length === 2);

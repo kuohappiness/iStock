@@ -29,6 +29,8 @@ const whenIdle = (fn: () => void): (() => void) => {
 };
 /** 接在 K 線旁邊時，左邊「昨收」那幾個字大約蓋住開盤後幾分鐘。 */
 const REF_LABEL_MINUTES = 60;
+/** 接在 K 線旁邊時，兩個整點的字（09:00、10:00）至少隔多寬才不會碰在一起（像素；第一個靠左、後面的置中）。 */
+const HOUR_LABEL = 58;
 let uid = 0;
 /** 這台裝置的顯示選項（電腦版）。 */
 const PREFS = 'istock.intraday';
@@ -203,7 +205,10 @@ const createIntraday: PanelFactory<HTMLElement> = (context: PanelContext<HTMLEle
     empty.hidden = g !== undefined || !loaded;
     svg.classList.toggle('blank', !g);
     set(svg, { width: Math.max(1, width), height: H, viewBox: `0 0 ${Math.max(1, width)} ${H}` });
+    // 接在 K 線旁邊時寬度拖得動：整點的字寫不下就隔一個（再不行隔三個）寫，最左的 09:00 一定寫
+    const each = shared ? [1, 2].find((n) => shared.xOf(60 * n) - shared.xOf(0) >= HOUR_LABEL) ?? 4 : 1;
     for (const h of hours) {
+      h.label.classList.toggle('off', (h.m / 60) % each !== 0);
       const xv = shared ? shared.xOf(h.m) : dims.left + (h.m / SESSION_MINUTES) * (width - dims.left - RIGHT);
       set(h.line, { x1: xv, x2: xv, y1: dims.priceTop, y2: dims.volTop + dims.volH });
       set(h.label, { x: xv, y: dims.axisY, 'text-anchor': h.m === 0 ? 'start' : 'middle' });
