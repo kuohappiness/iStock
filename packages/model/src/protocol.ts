@@ -3,6 +3,7 @@
 import type { AlertCondition, AlertSide } from './alert.ts';
 import type { Bar, Book, CorporateAction, InstrumentId, Micros, Snapshot, SourceStatus, Trade, TradingDay } from './types.ts';
 import type { Drawing, DrawingRejectCode } from './drawing/format.ts';
+import type { ContinuousRoll } from './rolls.ts';
 import type { UserSettingChange, UserSettingResult } from './user-settings.ts';
 
 // ---- 自選股（伺服器存在 userdata.sqlite，第 3 段）----
@@ -238,7 +239,11 @@ export interface InstrumentsResponse {
   instruments: InstrumentInfo[];
 }
 
-export interface ActionsResponse { actions: CorporateAction[] }
+/**
+ * GET /api/actions：一檔的價格調整。rolls 只有每個月換月的連續合約（期貨近月）才有：每次換月的價差（docs/tasks/taifex-futures.md 第 5 段），
+ * 還沒有價差的 spread 是 null；可能有還沒到的那一次（先抓好的），裝置照自己的今天拿掉。
+ */
+export interface ActionsResponse { actions: CorporateAction[]; rolls?: ContinuousRoll[] }
 
 // ---- WebSocket ----
 
@@ -274,6 +279,8 @@ export type ServerMessage =
    */
   | { type: 'tradingDay'; tradingDay: TradingDay; others?: MarketDayInfo[] }
   | { type: 'corporateAction'; action: CorporateAction }
+  /** 這個市場（市場規則的 id）存著的歷史 K 棒或換月的價差補了、改了：裝置手上的日 K 與分 K 要重拿。 */
+  | { type: 'history'; market: string }
   | { type: 'watchlist.result'; opId: string; result: CommandResult }
   | { type: 'watchlist.change'; change: WatchlistChange }
   | { type: 'alert.result'; opId: string | null; result: AlertResult }

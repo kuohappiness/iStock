@@ -10,6 +10,7 @@ export * from './market-days.ts';
 export * from './bars.ts';
 export * from './binary.ts';
 export * from './adjust.ts';
+export * from './rolls.ts';
 export * from './perf.ts';
 export * from './alert.ts';
 export * from './theme.ts';

@@ -8,6 +8,7 @@
 import module from 'node:module';
 import { createCore } from './core/core.ts';
 import type { Core, CoreOptions } from './core/core.ts';
+import { continuousRolls, parseRolls, ROLLS_META } from './core/rolls.ts';
 import { createLogger } from './core/log.ts';
 import type { Logger } from './core/log.ts';
 import { realTimers } from './core/scheduler.ts';
@@ -42,7 +43,7 @@ import { homedir, hostname, networkInterfaces, userInfo } from 'node:os';
 import { connect } from 'node:net';
 import { scanText } from '../../../tools/leak-scan.mjs';
 import { join } from 'node:path';
-import { isTradingDayText, localParts, marketOf, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
+import { isTradingDayText, kindRules, localParts, marketOf, microsToLocalText, parsePerfReport, summarizePerf } from '@istock/model';
 import { isSessionClock } from '@istock/adapter-sim';
 import { newVapidPrivate, VAPID_VAULT_NAME, vapidKeysFromPrivate, webPushTransport } from './net/webpush.ts';
 import { memorySettingsText } from './memory-settings.ts';
@@ -563,6 +564,13 @@ export async function runServer(options: ServerOptions): Promise<StartOutcome> {
     privateHost: () => privateHost,
     marketNow: () => options.clock.now(),
     webRoot: options.webRoot,
+    rolls: async (id) => {
+      const instrument = core.instrument(id);
+      const rule = instrument && kindRules(instrument.venue, instrument.kind)?.settlement;
+      if (!rule) return undefined;
+      const stored = parseRolls(await storage.getMarketMeta(ROLLS_META));
+      return continuousRolls(stored[id] ?? {}, rule, options.calendar.days(instrument.venue), (year) => options.calendar.coversYear(instrument.venue, year), options.clock.now());
+    },
     pushInfo: {
       publicKey: () => vapid?.publicKey.toString('base64url'),
       // 💡 10 秒後送一則固定的測試通知（不帶任何行情）；同一台排著的那一則還沒送就不再排。

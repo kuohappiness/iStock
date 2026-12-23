@@ -264,10 +264,12 @@ export interface FuturesEntry {
   name: string;
   /** 月份代號的樣子：月份字母（A～L 是 1～12 月）加年份的最後一碼。 */
   month: RegExp;
+  /** 次月連續合約：只給伺服器查歷史 1 分 K（結算日算換月的價差，台指期第 5 段），不在商品清單、不能訂閱。 */
+  next: InstrumentId;
 }
-/** 只開近月連續合約；次月與單一月份不開放。 */
+/** 只開近月連續合約；次月與單一月份不開放（次月只查歷史）。 */
 export const FUTURES: readonly FuturesEntry[] = [
-  { instrument: 'TAIFEX:TXFR1', symbol: 'TXFR1', name: '台指期', month: /^TXF[A-L][0-9]$/ },
+  { instrument: 'TAIFEX:TXFR1', symbol: 'TXFR1', name: '台指期', month: /^TXF[A-L][0-9]$/, next: 'TAIFEX:TXFR2' },
 ];
 export const SSE_FUTURES_TICK = 'tick_fop';
 export const SSE_FUTURES_BIDASK = 'bidask_fop';

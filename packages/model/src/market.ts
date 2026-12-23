@@ -47,7 +47,12 @@ export interface KindRules {
   multiplier?: number | undefined;
   /** 參考價和前一天收盤不同算不算除權息；不寫是算。 */
   corporateActions?: boolean | undefined;
+  /** 每個月換一次的連續合約（期貨近月）：哪一天結算；不寫是沒有換月。結算日的下一個交易日起是新的月份。 */
+  settlement?: SettlementRule | undefined;
 }
+
+/** 每個月的結算日：第 week 個星期 weekday（0 是星期日），遇到休市順延；到期的月份那天交易到 close（當地時間 HH:MM）。 */
+export interface SettlementRule { week: number; weekday: number; close: string }
 
 export interface MarketRules {
   id: string;
