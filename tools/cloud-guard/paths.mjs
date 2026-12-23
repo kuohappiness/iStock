@@ -9,6 +9,10 @@ export const INSTALL = 'node tools/cloud-guard/install.mjs';
 /** 外層腳本叫真的 git 時帶的環境變數，git 會傳給 git hook：hook 看得出這次有沒有經過外層腳本（用完整路徑叫 git 就沒有）。 */
 export const MARK = 'ISTOCK_CLOUD_GUARD';
 
+/** 一定要包的兩支；下面兩支有裝才包（只擋寫 GitHub 的 API，抓網頁照樣能用）。 */
+export const TOOLS = ['git', 'gh'];
+export const HTTP_TOOLS = ['curl', 'wget'];
+
 /** 裝到家目錄的檔：外層腳本跑起來要用到的。 */
 export const APP = ['.claude/hooks', 'tools/cloud-guard', 'tools/leak-scan.mjs', 'tools/commit-progress.mjs'];
 
@@ -52,7 +56,8 @@ export function shellGuardProblem({ env = process.env, platform = process.platfo
   const home = guardHome(env);
   let bin = binDir(home);
   try { bin = realpathSync(bin); } catch { return `這裡還沒裝 git、gh 的外層腳本，先不要動手。${HOW}`; }
-  const missed = ['git', 'gh'].filter((name) => dirname(findOnPath(name, { env }) ?? '') !== bin);
+  const wrapped = Object.keys(readManifest(home)?.real ?? {});
+  const missed = [...new Set([...TOOLS, ...wrapped])].filter((name) => dirname(findOnPath(name, { env }) ?? '') !== bin);
   if (!readManifest(home)?.id || missed.length) return `外層腳本裝了卻沒在用（${missed.join('、') || '設定檔讀不了'}），先不要動手。${HOW}`;
   return undefined;
 }

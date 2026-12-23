@@ -586,6 +586,19 @@ export function checkFile({ path, bytes, mode, words }) {
  */
 const IDENT_NAMES = new Set(['Claude', 'Gemini', 'Codex', 'GitHub', 'Kuo.Happiness']);
 
+/**
+ * commit-msg 檢查過了，就在訊息最後加這一行。這幾個 committer 的 commit 沒有它就擋（pre-push 與 CI）：跳過檢查做的、
+ * 或在還沒裝外層腳本的雲端做的，commit-msg 都沒跑過。擋的是不小心，擋不住故意自己寫上去的。
+ * Gemini 的雲端沒裝好時，committer 是帳號的名稱，所以 repo 擁有者的名稱也算；Claude 有自己的 hook，GitHub 網頁上做的沒有 git hook。
+ */
+const CHECKED = ['Hook-Check', 'passed'];
+const CHECKED_COMMITTERS = new Set(['Gemini', 'Codex', 'Kuo.Happiness']);
+/** git revert 自己寫的訊息：git 做 revert 與 cherry-pick 時不跑 commit-msg，所以認訊息；cherry-pick 留著原本的作者與訊息，看作者就好。 */
+const PLAIN_REVERT = /^(Revert|Reapply) ".*"\n\nThis reverts commit [0-9a-f]{40,64}[^\n]*\n*$/;
+/** 這個 commit 該有記號卻沒有。 */
+const unchecked = ({ author, committer, message }) => CHECKED_COMMITTERS.has(committer?.name) && CHECKED_COMMITTERS.has(author?.name)
+  && !new RegExp(`^${CHECKED[0]}: *${CHECKED[1]}$`, 'm').test(message) && !PLAIN_REVERT.test(message);
+
 /** commit 的作者與 committer：名稱只准清單裡的，信箱只准 noreply。訊息不印出那個名稱：它可能就是個人資訊，CI 的 log 是公開的。 */
 export function checkIdent(name, email) {
   const findings = [];
@@ -848,6 +861,7 @@ export function scanPush({ remote, stdin, cwd, words, requireRead = false }) {
       for (const finding of scanText(message, { kind: 'message', words })) problems.push(describe(`commit ${short} 的訊息`, { ...finding, softOk: false }));
       if (unpushed.has(commit)) problems.push(...parseProgress(message).problems.map((problem) => `commit ${short} 的訊息：${problem}`));
       problems.push(...identProblems(author, `commit ${short} 的作者`), ...identProblems(committer, `commit ${short} 的 committer`));
+      if (unchecked({ author, committer, message }) && !cleanMerge(raws.get(commit), cwd)) problems.push(`commit ${short} 沒有 ${CHECKED.join(': ')}：做這個 commit 時提交前的檢查沒有跑。裝好 hook（與外層腳本）再重做：最新的那個用 git commit --amend --no-edit，更早的從 origin/main 另開分支、把改動重新提交`);
       const parents = git(['rev-list', '--parents', '-n', '1', commit], { cwd }).toString('utf8').trim().split(' ').slice(1);
       const diff = parents.length
         ? git(['diff-tree', '-r', '-z', '--no-renames', parents[0], commit], { cwd })
@@ -917,6 +931,13 @@ function commentMark(cwd) {
   return '#';
 }
 
+/** 檢查過的記號：訊息檔最後加一行。git 自己寫的合併訊息不加，加了就認不出是自動的合併。 */
+function markChecked(file, cwd) {
+  if (!CHECKED_COMMITTERS.has(/^(.*?) </.exec(git(['var', 'GIT_COMMITTER_IDENT'], { cwd }).toString('utf8'))?.[1])) return;
+  if (isPlainMergeMessage(stripComments(readFileSync(file, 'utf8'), commentMark(cwd)))) return;
+  git(['interpret-trailers', '--in-place', '--no-divider', '--if-exists', 'doNothing', '--trailer', CHECKED.join(': '), file], { cwd });
+}
+
 /** commit-msg：訊息（git 會拿掉的註解行與剪刀線以下不算）與它的進度格式、作者、committer、目前的分支名稱。Leak-Read 有沒有寫由 pre-push 查。 */
 export function scanCommitMessage({ message, cwd, words }) {
   const problems = [];
@@ -971,6 +992,7 @@ function main(argv) {
     const where = mode === '--commit-msg' ? 'commit 訊息與作者' : '這次要推的 commit';
     return fail(`外流檢查沒通過（${where}），${problems.length} 個問題：\n${problems.join('\n')}\n沒通過就修到通過，不用 --no-verify 跳過。`);
   }
+  if (mode === '--commit-msg') markChecked(resolve(argv[1]), root);
 }
 /**
  * 整段歷史（CI 用，D-002 第 7 點 C 批）：HEAD 走得到的每個 commit，照 pre-push 的規則掃（每個 commit 新增或改到的檔、訊息、作者）；

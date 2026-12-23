@@ -6,7 +6,7 @@
 //   … --ref origin/<分支>                          只有 origin/main 還沒有外層腳本時才收（合併前在測試倉庫實測用）
 // 做的事：
 // - 從 origin/main 取規則放進家目錄的 .istock-guard/app/，不用工作樹裡的那一份：免得先改規則再下指令。
-// - 在 .istock-guard/bin/ 放 git、gh 兩支小腳本，把那個資料夾寫進 shell 開場檔的 PATH 最前面。
+// - 在 .istock-guard/bin/ 放 git、gh（有裝的話加 curl、wget）的小腳本，把那個資料夾寫進 shell 開場檔的 PATH 最前面。
 // - 這個 repo 設 core.hooksPath 與提交者名稱 Gemini。
 // - 記下這個環境本來就有的連線設定（登入程式、代理）：雲端靠它們連 GitHub，之後多出來的才擋。重跑不重記。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
@@ -16,7 +16,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { binDir, findOnPath, guardHome, needsGuard, readManifest, shellGuardProblem } from './paths.mjs';
+import { HTTP_TOOLS, TOOLS, binDir, findOnPath, guardHome, needsGuard, readManifest, shellGuardProblem } from './paths.mjs';
 
 const MAIN = 'refs/remotes/origin/main';
 const SENTINEL = 'tools/cloud-guard/install.mjs';
@@ -81,8 +81,8 @@ function extract(top, commit, paths, dir) {
 
 async function install(wanted) {
   if (!needsGuard()) throw new Stop('這裡不用裝：Claude 有自己的 hook，GitHub Actions、Windows 與 Mac 不走外層腳本');
-  const realGh = findOnPath('gh', { skip: binDir(home) });
-  if (!realGit || !realGh) throw new Stop('找不到 git 或 gh');
+  const real = Object.fromEntries([...TOOLS, ...HTTP_TOOLS].map((name) => [name, findOnPath(name, { skip: binDir(home) })]).filter(([, path]) => path));
+  if (TOOLS.some((name) => !real[name])) throw new Stop('找不到 git 或 gh');
   const top = quiet(['rev-parse', '--show-toplevel'])?.trim();
   if (!top) throw new Stop('在 repo 的資料夾裡跑');
   const fetched = quiet(['fetch', '--quiet', 'origin'], { cwd: top, timeout: 120_000 }) !== undefined;
@@ -98,15 +98,16 @@ async function install(wanted) {
   const { baseline } = await import(pathToFileURL(join(next, 'tools/cloud-guard/rules.mjs')));
   process.env.PATH = env.PATH;
   const kept = readManifest(home)?.baseline ?? baseline(top);
-  const manifest = { ref, commit, top, files, baseline: kept, real: { git: realGit, gh: realGh } };
+  const manifest = { ref, commit, top, files, baseline: kept, real };
   manifest.id = createHash('sha256').update(JSON.stringify(manifest)).digest('hex').slice(0, 32);
 
+  rmSync(binDir(home), { recursive: true, force: true });
   mkdirSync(binDir(home), { recursive: true });
   rmSync(join(home, 'app'), { recursive: true, force: true });
   renameSync(next, join(home, 'app'));
   writeFileSync(join(home, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const quote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
-  for (const tool of ['git', 'gh']) {
+  for (const tool of Object.keys(real)) {
     const path = join(binDir(home), tool);
     writeFileSync(path, `#!/bin/sh\n# iStock 的外層腳本：先檢查再叫真的 ${tool}（repo 的 tools/cloud-guard/）。\nexec ${quote(process.execPath)} ${quote(join(home, 'app/tools/cloud-guard/run.mjs'))} ${tool} "$@"\n`);
     chmodSync(path, 0o755);
@@ -118,7 +119,7 @@ async function install(wanted) {
   // 帳號原本就用 noreply 信箱的話留著，不然換成 GitHub 的。
   if (!NOREPLY.test(quiet(['config', 'user.email'], { cwd: top })?.trim() ?? '')) git(['config', 'user.email', EMAIL], { cwd: top });
 
-  console.log(`裝好了：git、gh 的外層腳本，規則取自 ${ref.replace('refs/remotes/', '')} 的 ${commit.slice(0, 7)}${fetched ? '' : '（這次連不上 GitHub，用的是上次抓到的）'}。`);
+  console.log(`裝好了：${Object.keys(real).join('、')} 的外層腳本，規則取自 ${ref.replace('refs/remotes/', '')} 的 ${commit.slice(0, 7)}${fetched ? '' : '（這次連不上 GitHub，用的是上次抓到的）'}。`);
   console.log(`這個 repo 的提交者名稱設成 ${NAME}，提交前的檢查（core.hooksPath）設好了。`);
   if (kept.length) console.log(`這個環境本來就有的連線設定，照樣放行：${[...new Set(kept.map((entry) => entry.what))].join('；')}。`);
   console.log('開一個新的指令才會生效：command -v git gh 都要指到 .istock-guard/bin。');

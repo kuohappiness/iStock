@@ -1,13 +1,13 @@
-// git、gh 的外層腳本（家目錄 .istock-guard/bin/ 的兩支都叫這裡）：先在另一個程序檢查，過了才叫真的那一支。
+// git、gh、curl、wget 的外層腳本（家目錄 .istock-guard/bin/ 的每一支都叫這裡）：先在另一個程序檢查，過了才叫真的那一支。
 // 檢查當掉、15 秒沒跑完、規則載入失敗、結果讀不懂，一律擋（docs/agents/hooks-and-tools.md〈Gemini 雲端的外層腳本〉）。
-// 用法（由安裝的腳本叫，不要自己跑）：node run.mjs git|gh 參數…
+// 用法（由安裝的腳本叫，不要自己跑）：node run.mjs git|gh|curl|wget 參數…
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INSTALL, MARK, binDir, findOnPath, readManifest } from './paths.mjs';
+import { HTTP_TOOLS, INSTALL, MARK, TOOLS, binDir, findOnPath, readManifest } from './paths.mjs';
 
 /** 15 秒；環境變數只能改短（測試用），改短只會多擋。 */
 const LIMIT_MS = Math.min(15_000, Number(process.env.ISTOCK_GUARD_LIMIT_MS) || 15_000);
@@ -29,7 +29,7 @@ function block(problems) {
 const readsInput = () => tool === 'gh' && argv.some((word) => /^(-|.*[=@]-|-[A-Za-z]+-)$/s.test(word) || /\/dev\/(stdin|fd\/0)$|\/proc\/[^/]+\/fd\/0$/.test(word));
 
 function main() {
-  if (tool !== 'git' && tool !== 'gh') return block(['不認得的程式']);
+  if (![...TOOLS, ...HTTP_TOOLS].includes(tool)) return block(['不認得的程式']);
   const depth = Number(process.env[DEPTH]) || 0;
   if (depth >= MAX_DEPTH) return block([`外層腳本和別的程式互相叫個不停（${MAX_DEPTH} 層），停下來。告訴使用者，請 Claude 修`]);
   const manifest = readManifest(home);

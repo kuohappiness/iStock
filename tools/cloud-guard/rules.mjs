@@ -410,14 +410,20 @@ function apiProblems(args, { cwd, stdin }) {
   return [];
 }
 
+/** curl、wget：寫 GitHub 的 API 由共用的規則擋；curl 的參數寫在設定檔裡的看不到會送什麼。 */
+function httpProblems([tool, ...args]) {
+  if (tool !== 'curl' || !args.some((word) => /^--config(=|$)/.test(word) || /^-[A-Za-z]*K/.test(word))) return [];
+  return ['不把 curl 的網址與參數寫在設定檔裡（-K、--config）：看不到會送什麼，直接寫在指令上'];
+}
+
 /**
- * 檢查一次 git 或 gh 指令，回傳擋下的原因（沒有就是空陣列）。
- * @param {{ tool: 'git' | 'gh', argv: string[], cwd: string, stdin?: string, env?: object, manifest?: object, app?: string, words?: Function }} input
+ * 檢查一次 git、gh、curl 或 wget 指令，回傳擋下的原因（沒有就是空陣列）。
+ * @param {{ tool: 'git' | 'gh' | 'curl' | 'wget', argv: string[], cwd: string, stdin?: string, env?: object, manifest?: object, app?: string, words?: Function }} input
  *   argv 不含程式名稱；app 是家目錄裡外層腳本的資料夾
  */
 export function findProblems({ tool, argv, cwd, stdin, env = process.env, manifest, app, words }) {
   const full = [tool, ...argv];
   const shared = findArgvProblems(full, { cwd, stdin, ...(words ? { words } : {}) });
-  const own = tool === 'git' ? gitProblems(full, { cwd, env, manifest, app }) : ghProblems(full, { cwd, stdin });
+  const own = tool === 'git' ? gitProblems(full, { cwd, env, manifest, app }) : tool === 'gh' ? ghProblems(full, { cwd, stdin }) : httpProblems(full);
   return [...new Set([...shared, ...own])];
 }

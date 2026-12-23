@@ -1125,7 +1125,7 @@ export function findProblems(command, { mode = 'bash', cwd = process.cwd(), repo
 }
 
 /**
- * 檢查一個已經拆好、shell 展開過的 git 或 gh 指令（argv[0] 是 git 或 gh），回傳擋下的原因。給 Gemini 雲端的外層腳本用（tools/cloud-guard/）：
+ * 檢查一個已經拆好、shell 展開過的 git、gh、curl 或 wget 指令（argv[0] 是程式名稱），回傳擋下的原因。給 Gemini 雲端的外層腳本用（tools/cloud-guard/）：
  * 那裡收到的字就是真的會送出的，所以 $、% 照字面看，不當成看不到內容。私人字詞清單的規則（word-list-rules.mjs）不在這裡：那些看的是整段 shell。
  * @param {string[]} argv
  * @param {{ cwd?: string, stdin?: string, repoCheck?: (dir: string) => string | undefined, words?: (dir?: string) => object }} options stdin 是 gh 會從標準輸入讀到的文字
@@ -1137,8 +1137,10 @@ export function findArgvProblems(argv, { cwd = process.cwd(), stdin, repoCheck =
     literal: true, cwd, visited: [], checked: new Map(), gitDirEnv: false, repoCheck, words,
     command: { words: argv, assigns: [], redirects: [], stdin, stdinLive: false },
   };
-  if (programName(argv[0]) === 'git') inspectGit(argv, state, report);
-  else inspectGh(argv, state, report);
+  const program = programName(argv[0]);
+  if (program === 'git') inspectGit(argv, state, report);
+  else if (program === 'gh') inspectGh(argv, state, report);
+  else inspectHttp(program, argv.slice(1), report);
   return problems;
 }
 

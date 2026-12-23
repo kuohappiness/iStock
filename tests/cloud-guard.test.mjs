@@ -95,6 +95,20 @@ describe('gh 的規則', () => {
   });
 });
 
+describe('curl、wget 的規則', () => {
+  const ask = (argv) => findProblems({ tool: argv[0], argv: argv.slice(1), cwd: root, env: {}, words }).join('\n');
+  const API = 'https://api.github.com/repos/a/b/issues/3/comments';
+  for (const argv of [
+    ['curl', 'https://example.com/x'], ['curl', '-d', 'a=1', 'https://example.com/x'], ['curl', '-sSL', '-o', 'x', 'https://github.com/a/b/archive/main.tar.gz'], ['curl', '-H', 'Accept: x', 'https://api.github.com/repos/a/b'],
+    ['curl', '-X', 'GET', API], ['curl', '-G', '-d', 'per_page=1', API], ['wget', '-q', 'https://example.com/x'], ['wget', '-e', 'robots=off', 'https://api.github.com/repos/a/b'],
+  ]) test(`放行：${argv.join(' ')}`, () => assert.equal(ask(argv), ''));
+  for (const argv of [
+    ['curl', '-d', '{}', API], ['curl', '-X', 'POST', API], ['curl', '-sXPUT', API], ['curl', '--request=DELETE', API], ['curl', '--json', '{}', API], ['curl', '--data-binary', '@x', API], ['curl', '-T', 'x', API],
+    ['curl', '-F', 'a=b', 'https://uploads.github.com/repos/a/b/releases/1/assets'], ['wget', '--post-data=x', API], ['wget', '--method=PUT', API],
+  ]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /直接寫 GitHub 的 API/));
+  for (const argv of [['curl', '-K', 'x'], ['curl', '-sK-'], ['curl', '--config', 'x']]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /設定檔/));
+});
+
 describe('git 的規則（直接問）', { skip: process.platform === 'win32' }, () => {
   const top = join(root, 'direct');
   const GITHUB = 'https://github.com/a/b';
@@ -268,6 +282,8 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     // 假的 gh：把收到的參數與標準輸入記下來。
     writeFileSync(join(tools, 'gh'), `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ argv: process.argv.slice(2), input: process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8') }));\nconsole.log('gh ran');\n`);
     chmodSync(join(tools, 'gh'), 0o755);
+    writeFileSync(join(tools, 'curl'), '#!/bin/sh\necho "curl ran: $(cat)"\n');
+    chmodSync(join(tools, 'curl'), 0o755);
     writeFileSync(join(tools, 'package.json'), '{"type":"commonjs"}');
     raw(['init', '-q', '--bare', '-b', 'main', remote], root);
     raw(['init', '-q', '-b', 'main']);
@@ -319,7 +335,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     assert.match(passes('command -v git gh'), /\.istock-guard\/bin\/git\n.*\.istock-guard\/bin\/gh/);
     assert.match(spawnSync('bash', ['-ic', 'command -v git'], { cwd: work, encoding: 'utf8', env }).stdout, /\.istock-guard/);
     passes(`${INSTALL} --status`);
-    blocks(`PATH='${env.PATH}' ${INSTALL} --status`, /裝了卻沒在用（git、gh）/);
+    blocks(`PATH='${env.PATH}' ${INSTALL} --status`, /裝了卻沒在用（git、gh、curl/);
     assert.equal(raw(['config', 'user.name']), 'Gemini');
     assert.equal(existsSync(join(home, '.bash_profile')), false);
   });
@@ -328,6 +344,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes('git status --short && git log --oneline -3 && git diff');
     passes(`git add a.txt && git commit -m 'Add a\n\nLeak-Read: clean' && git push -u origin feature`);
     assert.equal(raw(['log', '-1', '--format=%an|%cn']), 'Gemini|Gemini');
+    assert.equal(raw(['log', '-1', '--format=%(trailers:key=Hook-Check,valueonly)']), 'passed', '檢查過的記號');
     passes(`GIT_AUTHOR_NAME=Someone git commit --allow-empty -m 'Try a name\n\nLeak-Read: clean'`);
     assert.equal(raw(['log', '-1', '--format=%an']), 'Gemini', '環境變數蓋不過設定的名稱');
     passes('git push && git fetch origin && git pull --no-rebase origin main');
@@ -336,6 +353,8 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes("gh pr comment 1 --body-file - <<'EOF'\n從標準輸入來的\nEOF");
     assert.equal(JSON.parse(readFileSync(ghLog, 'utf8')).input, '從標準輸入來的\n');
     passes('gh --version', { cwd: home });
+    assert.match(passes('curl https://example.com', {}, '從標準輸入來的'), /curl ran: 從標準輸入來的/);
+    blocks('curl -X DELETE https://api.github.com/repos/a/b', guard('直接寫 GitHub 的 API'));
   });
 
   test('假資料三處都擋：提交、推送、PR 文字', () => {
@@ -481,6 +500,35 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     const out = blocks('git commit --allow-empty -m x', guard('不是 origin/main 的最新版'));
     assert.match(out, /先 git fetch origin，再 git merge origin\/main/);
     passes(`${INSTALL} && git merge origin/main && git commit --allow-empty -m x`);
+  });
+
+  test('提交前的檢查沒跑過的 commit：推送與 CI 都擋；git 自己做的 commit 不誤擋', () => {
+    // CI 的那一步：GitHub Actions 上不用外層腳本，掃整段歷史。
+    const ci = () => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--history'], { cwd: work, encoding: 'utf8', env: { ...env, GITHUB_ACTIONS: 'true' } });
+    const start = raw(['rev-parse', 'HEAD']);
+    // 換到只有 init（Claude）的歷史上做：前面幾項測試直接用真的 git 做過沒檢查的 commit。
+    raw(['checkout', '-q', '-b', 'clean', raw(['rev-list', '--max-parents=0', 'HEAD'])]);
+    for (const name of ['Gemini', 'Kuo.Happiness', 'Codex']) {
+      raw(['-c', `user.name=${name}`, 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'Skip\n\nLeak-Read: clean']);
+      const result = ci();
+      assert.equal(result.status, 1, name);
+      assert.match(result.stderr, /沒有 Hook-Check: passed/);
+      raw(['reset', '-q', '--hard', 'HEAD~1']);
+    }
+    raw(['-c', 'user.name=Claude', 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'By Claude']);
+    assert.equal(ci().status, 0, ci().stderr);
+    raw(['checkout', '-q', 'feature']);
+    assert.equal(raw(['rev-parse', 'HEAD']), start);
+    raw(['branch', '-q', '-D', 'clean']);
+
+    writeFileSync(join(work, 'b.txt'), 'b\n');
+    passes("git add b.txt && git commit -m 'Add b'");
+    passes('git revert --no-edit HEAD && git cherry-pick HEAD~1');
+    passes("git commit --amend --no-edit && git commit --allow-empty -m 'Read it all\n\nLeak-Read: clean' && git push");
+    assert.equal(raw(['log', '-4', '--format=%(trailers:key=Hook-Check,valueonly,separator=%x2C)']).includes('passed,passed'), false, '只有一行');
+    raw(['commit', '-q', '--allow-empty', '--no-verify', '-m', 'Skip\n\nLeak-Read: clean']);
+    blocks('git push', /沒有 Hook-Check: passed/);
+    passes('git commit --amend --no-edit --allow-empty && git push');
   });
 
   test('不用這套檢查的 repo 不管連線', () => {

@@ -94,7 +94,7 @@
 
 ## Gemini 雲端的外層腳本
 
-Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`、force push 與 `gh`，所以在它的家目錄裝兩支小腳本 `git`、`gh`，放在 PATH 最前面：先檢查，過了才叫真的那一支。程式在 `tools/cloud-guard/`，測試是 `tests/cloud-guard.test.mjs`。**裝好不等於開放寫入**：開放與否看 [ai-collab.md〈現在到哪一步〉](../plans/ai-collab.md#現在到哪一步)。
+Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`、force push 與 `gh`，所以在它的家目錄裝小腳本 `git`、`gh`、`curl`、`wget`，放在 PATH 最前面：先檢查，過了才叫真的那一支。程式在 `tools/cloud-guard/`，測試是 `tests/cloud-guard.test.mjs`。**裝好不等於開放寫入**：開放與否看 [ai-collab.md〈現在到哪一步〉](../plans/ai-collab.md#現在到哪一步)。
 
 **每個新對話都要重裝**，因為環境是全新的。`.agents/environment.json` 請 Antigravity 在對話開始時自動跑安裝（[Remote Agents 文件](https://antigravity.google/docs/remote-agents)；待實測）；沒跑成時，接力卡與 git hook 會說要裝。
 
@@ -106,6 +106,7 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 
 - **安裝做的事**：規則從 `origin/main` 取出來放進 `~/.istock-guard/app/`；在 shell 開場檔（`.bashrc`、`.profile`）最前面加一行 PATH；這個 repo 設 `core.hooksPath`、提交者名稱 `Gemini` 與 GitHub 的 noreply 信箱；記下這個環境本來就有的登入與代理設定（只記編號，不記值），之後多出來的才擋。重跑不重記；環境本來的設定真的換了，先移除再裝。
 - **沒裝就擋**：`pre-commit`、`commit-msg`、`pre-push` 與接力卡都查。外層腳本叫真的 git 時帶一個記號，git hook 看不到記號就擋，所以用完整路徑叫 git 也過不了 commit 與 push。認環境時不去猜「這是哪一家的雲端」，反過來只放過已知不用的：Claude（有自己的 hook）、GitHub Actions、Windows、Mac；其他 Linux 一律要裝。猜錯時會多擋，不會漏擋。
+- **沒裝好做的 commit，GitHub 上會紅燈**：`commit-msg` 檢查過了會在訊息最後加一行 `Hook-Check: passed`；committer 是 Gemini、Codex 或 repo 擁有者的名稱（沒裝好時 Gemini 用的就是它）卻沒有這一行，`pre-push` 與 CI 的 `history` 都擋。Claude、GitHub 網頁上做的、git 自己做的合併與 revert、別人寫的 cherry-pick 不用。擋的是不小心，故意自己寫上那一行擋不住。
 - **規則不另抄**：先交給 `.claude/hooks/command-rules.mjs`（和 Claude 的 hook 同一套，含送到 GitHub 的文字過外流掃描），`tools/cloud-guard/rules.mjs` 只加它沒有的（下表）。規則用 `origin/main` 的，不讀工作樹裡的；`main` 更新過、或家目錄那一份被改過，commit 與 push 會先要求重裝。
 - **真的 `gh` 也是一層包裝**：Gemini 雲端的 `gh` 會再從 PATH 找下一個 `gh`，git 的登入程式也是它。所以叫真的 `gh` 時把外層腳本從 PATH 拿掉，不然會互相叫個不停（2026-12-23 實測遇到，推送卡住）；`gh` 自己叫的 git 不給記號，要 commit、push 會被 git hook 擋。
 - **檢查出錯就擋**：規則在另一個程序跑，當掉、15 秒沒跑完、載入失敗、結果讀不懂都不放行。實測用的 `ISTOCK_GUARD_FAULT=crash`（或 `hang`）會讓檢查故意壞掉，只會多擋。
@@ -123,7 +124,8 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 | 改保護的檔：`.githooks/`、`.claude/`、`.agents/`、`tools/cloud-guard/`、git hook 會執行的檢查程式 | 外層腳本（`git`）：和 `origin/main` 不一樣時，commit、push 不放行（改檔工具本身攔不到）。清單是 `rules.mjs` 的 `PROTECTED` |
 | 用 `gh` 改倉庫設定、保護規則、金鑰、自動流程、直接寫檔、合併、核准、建倉庫、裝擴充、設別名、graphql 的寫入 | 外層腳本（`gh`）：**寫入只放行列出來的**（開 PR 與 issue、改說明、留言、標籤與指派、審查意見、重跑檢查），其他一律擋，GitHub 新出的功能也擋得到。讀不擋，除了印出登入憑證 |
 | 提交的內容、檔名、訊息、作者名稱、分支名稱、進度與讀稿結果；找不到私人字詞清單 | git hook（`.githooks/`）加 CI 的 `history`；雲端放一份空的清單（[D-017](../decisions/D-017.md) 第 6 點） |
-| `curl` 這類不經過 `gh` 的寫入、用完整路徑叫 `gh`、用完整路徑叫 git 又跳過檢查；還沒裝時跳過檢查 | **擋不住**，見 [backlog〈已知的限制〉](../backlog.md#已知的限制) |
+| 用 `curl`、`wget` 寫 GitHub 的 API；`curl` 的參數藏在設定檔裡 | 外層腳本。抓網頁、讀 GitHub 照樣能用 |
+| 自己寫的程式直接打 GitHub 的 API、用完整路徑叫 `gh` 或 `curl`、用完整路徑叫 git 又跳過檢查；還沒裝時跳過檢查 | **擋不住**，見 [backlog〈已知的限制〉](../backlog.md#已知的限制) |
 | MCP 工具 | 攔不到；Gemini 的雲端不接 GitHub 的 MCP |
 
 Gemini CLI 不再使用，原本的 `.gemini/` 防護與 `tools/gemini-git.mjs` 已經刪掉。
