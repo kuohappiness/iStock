@@ -616,9 +616,9 @@ test('下午三點之後才取消、那一次清單查不到：之後重查來�
     if (restart) { await h.core.stop(); now = await start(t, '2026-12-03T15:11:00', { dir: h.dir }); } else h.source.listFails = false;
     now.asked.lists.length = restart ? now.asked.lists.length : 0;
     await now.walk('2026-12-03T15:25:00');
+    // 重查在背景跑（先讀資料庫、記次數才問來源）：電腦忙的時候走完了它還沒問到，等它問了再看。
+    await now.until(() => now.asked.lists.length > 0);
     await settled(now);
-    await now.until(() => now.asked.lists.length > 0); // 查之前要先存帳，電腦忙的時候會比走時鐘慢
-    await now.settle();
     assert.equal(now.core.snapshots.get(TX)!.last, undefined);
     await now.core.stop();
   }
