@@ -186,3 +186,15 @@ test('第一批 4d 提示與拒絕原因：每個代碼寫的是它自己的事'
   };
   for (const [code, word] of Object.entries(codes)) assert.match(rejectText(code), word, code);
 });
+
+test('交易日照市場分：期貨的從它的紀錄學（清單裡的、推來的），台股的清單裡的紀錄不改今天', async () => {
+  memory.clear();
+  const TX = 'TAIFEX:TXFR1';
+  const s = setup({ events: [event(2, { instrument: TX, tradingDay: '2030-01-02' }), event(1, { tradingDay: '2026-12-05' })] });
+  await s.store.load();
+  assert.deepEqual([s.store.tradingDay(), s.store.tradingDay(TX)], ['2026-12-01', '2030-01-02']);
+  s.store.applyEvent(event(3, { instrument: TX, tradingDay: '2030-01-03' }));
+  assert.deepEqual([s.store.tradingDay(), s.store.tradingDay(TX)], ['2026-12-01', '2030-01-03']);
+  s.store.applyEvent(event(4, { tradingDay: '2026-12-02' }));
+  assert.deepEqual([s.store.tradingDay(), s.store.tradingDay(TX)], ['2026-12-02', '2030-01-03']);
+});

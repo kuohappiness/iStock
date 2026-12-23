@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBars, encodeSnapshots, localTextToMicros } from '@istock/sdk';
+import { encodeBars, encodeSnapshots, localTextToMicros, microsToLocalText } from '@istock/sdk';
 import type { Bar, InstrumentInfo, ServerMessage, Snapshot } from '@istock/sdk';
 
 const TW = 'SIM:A001';
@@ -21,6 +21,7 @@ const info = (instrument: string, kind: InstrumentInfo['kind']): InstrumentInfo 
 async function open(t: TestContext, now: string) {
   const bars = new Map<string, Bar[]>();
   const asked: string[] = [];
+  const froms: [string, string][] = [];
   const sockets: { onmessage?: (e: { data: string }) => void; onclose?: () => void; readyState: number }[] = [];
   const json = (value: unknown) => new Response(JSON.stringify(value));
   let snapshots: Snapshot[] = [];
@@ -55,6 +56,7 @@ async function open(t: TestContext, now: string) {
         const from = Number(url.searchParams.get('from'));
         const interval = url.searchParams.get('interval')!;
         asked.push(`${id} ${interval}`);
+        froms.push([`${id} ${interval}`, microsToLocalText(from, 'SIM')]);
         return new Response(encodeBars((bars.get(`${id} ${interval}`) ?? []).filter((b) => b.start >= from)) as never);
       }
       default: throw new Error(path);
@@ -74,7 +76,7 @@ async function open(t: TestContext, now: string) {
   const stale: [string, boolean, boolean][] = [];
   center.onStale((scope, touches) => stale.push([scope, touches(TW), touches(TX)]));
   return {
-    center, bars, asked, stale, receive, push, hello,
+    center, bars, asked, froms, sockets, stale, receive, push, hello,
     setSnapshots(list: Snapshot[]) { snapshots = list; },
     minutes: async (id: string) => { const r = await center.series(id, '1m', false); return [r.origin, ...r.bars.map((b) => b.tradingDay)]; },
   };
@@ -142,5 +144,58 @@ test('期貨夜裡觸發的提醒：不把台股的今天往前推', async (t) =
   assert.deepEqual([h.center.alerts.tradingDay(TX), h.center.alerts.tradingDay()], ['2026-12-24', '2026-12-23']);
   h.receive({ type: 'alert.event', event: { id: 2, tradingDay: '2026-12-24', kind: 'missed', recvTs: 0, late: 'no', via: 'trade', push: 'pending', createdAt: 0 } });
   assert.equal(h.center.alerts.tradingDay(), '2026-12-23', '沒寫商品的看不出是哪個市場的，不學');
+  h.center.stop();
+});
+
+test('走勢還沒有分 K 時自己拿今天的：台股從 00:00，期貨從前一晚 15:00；分 K 往前幾天的也從那一天的夜盤開始', async (t) => {
+  const h = await open(t, '2026-12-23T10:00:00');
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-22T15:00:00', '2026-12-23')]);
+  assert.equal((await h.center.intraday(TX)).length, 1);
+  await h.center.intraday(TW);
+  assert.deepEqual(h.froms.map(([k, from]) => [k, from.slice(0, 16)]), [[`${TX} 1m`, '2026-12-22T15:00'], [`${TW} 1m`, '2026-12-23T00:00']]);
+  h.froms.length = 0;
+  await h.minutes(TX);
+  assert.match(h.froms[0]![1], /T15:00/);
+  h.center.stop();
+});
+
+test('期貨換日時：台股推來還沒併的 K 棒、斷線前手上的都留著；期貨晚到的前一天 K 棒不把日子換回去', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.push(snapshot(TX, '2026-12-23T13:45:00', '2026-12-23', 102));
+  h.push(bar(TW, '2026-12-23T13:29:00', '2026-12-23'));
+  h.push(snapshot(TX, '2026-12-23T15:00:00', '2026-12-24'));
+  assert.deepEqual(await h.minutes(TW), ['network', '2026-12-23'], '伺服器沒回的，推來的那一根還在');
+  h.push(bar(TX, '2026-12-23T13:44:00', '2026-12-23'));
+  assert.equal(h.center.alerts.tradingDay(TX), '2026-12-24');
+  h.center.stop();
+});
+
+test('斷線接回之後期貨才換日：台股斷線前手上的分 K 只補今天，不整份重拿', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.push(snapshot(TX, '2026-12-23T13:45:00', '2026-12-23', 102));
+  h.bars.set(`${TW} 1m`, [bar(TW, '2026-12-22T09:00:00', '2026-12-22'), bar(TW, '2026-12-23T09:00:00', '2026-12-23')]);
+  assert.equal((await h.minutes(TW)).length, 3);
+  const before = h.sockets.length;
+  h.sockets.at(-1)!.onclose!();
+  while (h.sockets.length === before) await new Promise((r) => setTimeout(r, 10));
+  h.hello('2026-12-23T14:59:55', '2026-12-23');
+  h.push(snapshot(TX, '2026-12-23T15:00:00', '2026-12-24'));
+  h.froms.length = 0;
+  assert.equal((await h.minutes(TW)).length, 3, '前一天的還在');
+  assert.deepEqual(h.froms.filter(([k]) => k === `${TW} 1m`).map(([, from]) => from.slice(0, 16)), ['2026-12-22T08:55'], '從前一天最後一根往前 5 分鐘拿起，不是往前十幾天');
+  h.center.stop();
+});
+
+test('夜盤的成交：同一個交易日的參考價與開高低接著用；開著的日 K 圖收到的是隔天那一根', async (t) => {
+  const h = await open(t, '2026-12-23T14:59:50');
+  h.push({ ...snapshot(TX, '2026-12-23T15:00:01', '2026-12-24', 102), high: 109 } as Snapshot);
+  h.push({ ...bar(TX, '2026-12-23T15:00:00', '2026-12-24'), final: false });
+  const got: Bar[] = [];
+  h.center.onBar(TX, (b) => { if (b.interval === '1d') got.push(b); });
+  h.push({ type: 'trade', v: 0, source: 'x', instrument: TX, ts: at('2026-12-23T21:00:00'), price: 105, size: 1, side: 'buy', seq: 1 } as never);
+  await new Promise((r) => setTimeout(r, 20));
+  const q = h.center.quote(TX)!;
+  assert.deepEqual([q.last, q.high, q.referencePrice], [105, 109, 100]);
+  assert.deepEqual([...new Set(got.map((b) => b.tradingDay))], ['2026-12-24']);
   h.center.stop();
 });

@@ -695,3 +695,13 @@ test('夜盤最後一分鐘斷線、還沒接回就關掉：收完之後才重�
     await again.core.stop();
   }
 });
+
+test('重開時才知道休市：那一晚只有缺口、還沒有 K 棒的，缺口也改到下一個交易日', async (t) => {
+  const h = await start(t, '2026-12-02T14:59:00');
+  await h.walk('2026-12-02T15:00:01');
+  h.storage.recordGaps([{ instrument: TX, interval: '1m', tradingDay: '2026-12-03', from: time('2026-12-02T16:00:00'), to: time('2026-12-02T17:00:00'), reason: 'handoff' } as GapRecord]);
+  await h.storage.flush();
+  await h.core.stop();
+  const again = await start(t, '2026-12-03T06:00:00', { dir: h.dir, closed: ['2026-12-03'], viewing: [TW] });
+  assert.deepEqual((await again.storage.openGaps()).filter((g) => g.instrument === TX && hm(g.from) === '12-02T16:00').map((g) => g.tradingDay), ['2026-12-04']);
+});

@@ -683,7 +683,7 @@ export function createMarketDay(deps: MarketDayDeps) {
   };
   /**
    * 重開時（讀水位與缺口之前）：這一天的時段裡存成別天的 1 分 K 改過來。標了臨時休市、還沒改完就被強制結束，或更新程式帶來的休市日表
-   * 多了一天時會有。現在這一晚的直接改；已經過去的（颱風那天沒標、之後才由更新補進表裡）找出 1 分 K 或自己合的日 K 記在休市日上的
+   * 多了一天時會有。現在這一晚的直接改；已經過去的（颱風那天沒標、之後才由更新補進表裡）找出 1 分 K 記在休市日上的
    * 那幾天，照事後才標臨時休市的辦法改，下一個交易日的日 K 重合。
    */
   const adopt = async () => {
@@ -692,9 +692,8 @@ export function createMarketDay(deps: MarketDayDeps) {
     const instruments = await minuteStreams();
     await storage.reassignDays(instruments, spansOf([today]), closedBefore(today).map(dailyStart));
     for (const instrument of instruments) {
-      const { minute, daily } = await storage.minuteCoverage(instrument, dailyStart(addDays(today, -ADOPT_DAYS)), dailyStart(today));
-      const misfiled = [...minute, ...daily.filter((d) => !d.official)].map((d) => d.day).filter((d) => d < today && !market.isOpen(d));
-      for (const day of [...new Set(misfiled)].sort()) {
+      const { minute } = await storage.minuteCoverage(instrument, dailyStart(addDays(today, -ADOPT_DAYS)), dailyStart(today));
+      for (const { day } of minute.filter((d) => d.day < today && !market.isOpen(d.day))) {
         await rewriteDaily(day, await reassignStored(day, [instrument]));
         log?.warn('core.day-adopted', { market: deps.cacheId, day, instrument });
       }

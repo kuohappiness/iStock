@@ -678,8 +678,8 @@ test('大盤指數第 3 段：伺服器留著今天的指數推播，index-check
 
 test('watch-top、compare-bars 只挑台股：台指期的成交量再大也不訂、有即時 K 棒也不比、不向永豐查（台指期第 3 段）', async (t) => {
   const bar = (instrument: string) => ({ type: 'bar', v: 0, instrument, source: 'core', interval: '1m', tradingDay: DAY, ts: at('09:01:00'), start: at('09:00:00'), open: 10, high: 10, low: 10, close: 10, volume: 1 });
-  const ids = ['TWSE:0000', 'TAIFEX:TXFR1', 'TPEX:0001'];
-  const volumes: Record<string, number> = { 'TWSE:0000': 10, 'TAIFEX:TXFR1': 9_000, 'TPEX:0001': 20 };
+  const ids = ['TWSE:00001', 'TAIFEX:TXFR1', 'TPEX:00002'];
+  const volumes: Record<string, number> = { 'TWSE:00001': 10, 'TAIFEX:TXFR1': 9_000, 'TPEX:00002': 20 };
   let demand: string[] = [];
   const asked: string[] = [];
   const core = {
@@ -692,8 +692,8 @@ test('watch-top、compare-bars 只挑台股：台指期的成交量再大也不�
   } as unknown as Core;
   const { commands } = await setup(t, { core });
   assert.deepEqual(await commands['watch-top']!({ n: 2 }), { chosen: 2 });
-  assert.deepEqual(demand, ['TPEX:0001', 'TWSE:0000']);
+  assert.deepEqual(demand, ['TPEX:00002', 'TWSE:00001']);
   assert.deepEqual(await commands['compare-bars']!({}), { running: true, done: 0, total: 2 });
   await until(() => asked.length >= 2);
-  assert.deepEqual(asked.sort(), ['TPEX:0001', 'TWSE:0000']);
+  assert.deepEqual(asked.sort(), ['TPEX:00002', 'TWSE:00001']);
 });

@@ -369,7 +369,7 @@ export function createAlertService(options: AlertServiceOptions): AlertService {
   });
   const others = market.others ?? [];
   const mainTrack = outageTrack({
-    id: '', owns: (id) => !others.some((o) => o.owns(id)), tradingDay: () => market.tradingDay(),
+    id: '', owns: () => true /* 別的市場都不要的歸它（trackOf） */, tradingDay: () => market.tradingDay(),
     phase: () => market.phase?.(), openAt: (since) => market.openAt?.(since),
   });
   const tracks: readonly OutageTrack[] = [mainTrack, ...others.map(outageTrack)];
