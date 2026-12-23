@@ -451,7 +451,17 @@ test('DR-6-3（測試頁）手機：點一下線選取、出現「隱藏／刪�
     await f.tap({ x, y: y + 8 });
     await page.waitForFunction((v) => (window.D.layers.k1!.inspect() as { selected?: string }).selected === v, id);
     await bar.waitFor({ state: 'visible' });
-    assert.deepEqual(await bar.locator('button').allTextContents(), ['隱藏', '刪除']);
+    assert.deepEqual(await bar.locator('button').allTextContents(), ['收起價格', '隱藏', '刪除']);
+    // 右側的價格：這一條收起、再顯示（只有這台，不送伺服器）
+    const prices = () => page.evaluate(() => (window.D.layers.k1!.inspect() as { priceLabels: unknown[] }).priceLabels.length);
+    const shown = await prices();
+    const sentBefore = await page.evaluate(() => window.D.server.sent.length);
+    await bar.locator('.dr-phone-price').tap();
+    assert.equal(await prices(), shown - 1);
+    assert.equal(await bar.locator('.dr-phone-price').textContent(), '顯示價格');
+    await bar.locator('.dr-phone-price').tap();
+    assert.equal(await prices(), shown);
+    assert.equal(await page.evaluate(() => window.D.server.sent.length), sentBefore, '不送伺服器');
     await nextFrame(page);
     const dim = await ink();
     assert.ok(dim * 2 < bright, `其他線退淡：${bright} → ${dim}`);

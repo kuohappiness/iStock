@@ -222,7 +222,8 @@ export class Batches {
       const w = bitmapWidth(b.width, rx);
       ctx.strokeStyle = b.color;
       ctx.lineWidth = w;
-      ctx.globalAlpha = b.alpha;
+      // 比實際的一個點還細（像素比 1 的螢幕選 0.5）：畫不出更細的，改成淡一點
+      ctx.globalAlpha = b.alpha * Math.max(0.6, Math.min(1, b.width * rx));
       ctx.setLineDash(dashOf(b.dash, rx));
       // 一個實際的點寬：合成一筆最快（細線的快速路徑）。比較粗的：合成一筆時瀏覽器要算整筆路徑互相重疊的地方，
       // 200 條約慢 2～3 倍（雲端量的，apps/web/e2e/drawing-perf.ts 那一節），改成一條一條畫

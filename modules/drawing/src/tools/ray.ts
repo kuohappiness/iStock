@@ -8,5 +8,5 @@ export const ray: ToolDef = {
   icon: 'M3 13 L15 1 M2 14 h2 v-2 h-2 z',
   points: 2,
   steps: ['點一下放下起點', '點一下定方向'],
-  style: { color: 'c1', width: 1, dash: 'solid' },
+  style: { color: 'c1', width: 1, px: 0.5, dash: 'solid' },
 };
