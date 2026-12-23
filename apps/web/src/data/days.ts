@@ -78,7 +78,7 @@ export class TradingDays {
   /** 這個交易日的分 K 從什麼時候開始拿；今天的照伺服器說的。 */
   minutesFrom(instrument: InstrumentId, day: TradingDay): Micros {
     const own = this.#own.get(ownDayMarket(instrument) ?? '');
-    return own?.day === day ? Math.min(own.from, startOf(instrument, day)) : startOf(instrument, day);
+    return own?.day === day ? own.from : startOf(instrument, day);
   }
 
   /** 一筆成交算哪一天的；有夜盤的市場在伺服器說的那幾段裡的照它的，不是照行事曆。 */

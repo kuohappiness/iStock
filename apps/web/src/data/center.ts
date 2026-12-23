@@ -62,7 +62,8 @@ interface DailyMemory { bars: Bar[]; actions: CorporateAction[]; tradingDay: Tra
 interface MinuteMemory { bars: Bar[]; days: number; tradingDay: TradingDay; from: Micros }
 /** fetched：只有從伺服器拿到的（到拿的那一刻為止是完整的）；memory：再併進推來的（畫圖用）。 */
 interface MinuteLoaded { fetched: MinuteMemory; memory: MinuteMemory }
-interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; promise: Promise<MinuteLoaded> }
+/** epoch：開始拿的時候那個市場換過幾次日（#ownEpoch）。 */
+interface MinuteLoading { days: number; tradingDay: TradingDay; token: string; epoch: number; promise: Promise<MinuteLoaded> }
 /** 💡 斷線後重新連上，今天的整段重拿，從前一個交易日最後一根往前這麼多開始（收完之後晚到的成交改的是前面幾根；第一批第 1 段）。 */
 export const MINUTE_TAIL_MARGIN = 5 * MICROS_PER_MINUTE;
 /** 💡 重新連上之後要分 K 時，最多等連上之前就在拿的那一份這麼久（毫秒）。 */
@@ -103,6 +104,8 @@ export class DataCenter implements DeviceData {
   readonly #ownEpoch = new Map<string, number>();
   /** hello 說換了日的市場：訂閱重送之後（#onOpen）才叫圖重拿。 */
   readonly #staleOnOpen = new Set<string>();
+  /** 抓不到、先用了裝置上存著的日 K 的（只記有夜盤的市場的）：連上之後（#onOpen）叫圖重拿。 */
+  readonly #offlineDaily = new Set<InstrumentId>();
   #refreshedAt: Micros | undefined;
   #snapshotVersion = 0;
   #pendingSnapshot = false;
@@ -525,13 +528,16 @@ export class DataCenter implements DeviceData {
     if (document.visibilityState === 'hidden') { this.#pendingSnapshot = true; return; }
     this.#pendingSnapshot = false;
     let result: Awaited<ReturnType<typeof api.snapshots>> | typeof REOPENED;
+    // 拿的途中有夜盤的市場換了日、或伺服器改過歸屬：那個市場的這一份是改之前的，不用（通知來的時候已經排了下一份）
+    const epochs = new Map(this.#ownEpoch);
+    const before = (id: InstrumentId) => (epochs.get(ownDayMarket(id) ?? '') ?? 0) !== this.#epochOf(id);
     // 失敗了（連不上、逾時）：留著「要重拿」，下次切回前景再拿；排在後面的一份成功時會清掉（第 4 輪）
     try { result = await this.#unlessReopened(api.snapshots()); } catch (error) { this.#pendingSnapshot = true; throw error; }
     // 拿的途中重新連上了：不等舊的那一個（連上時已經排了一次，不讓它卡在後面）
     if (this.#stopped || result === REOPENED) return;
     const { snapshots, refreshedAt } = result;
     if (refreshedAt !== undefined) this.#refreshedAt = Math.max(this.#refreshedAt ?? refreshedAt, refreshedAt);
-    for (const s of snapshots) this.#applySnapshot(s, false, false);
+    for (const s of snapshots) if (!before(s.instrument)) this.#applySnapshot(s, false, false);
     // 伺服器的整份到了：開 App 先畫、伺服器沒有的（例如下市了）不再畫
     for (const [id, q] of this.#quotes) if (q.cached) { this.#quotes.delete(id); this.#dirty.add(id); }
     this.#schedule();
@@ -619,7 +625,11 @@ export class DataCenter implements DeviceData {
     this.#intraday.clear();
     const moved = new Set(this.#staleOnOpen);
     this.#staleOnOpen.clear();
-    this.#stale('minute', (id) => !moved.has(ownDayMarket(id) ?? ''));
+    // 連上之前先用了存著的日 K 的那幾檔（有夜盤的市場）：日 K 也要重拿
+    const offline = new Set(this.#offlineDaily);
+    this.#offlineDaily.clear();
+    this.#stale('minute', (id) => !moved.has(ownDayMarket(id) ?? '') && !offline.has(id));
+    if (offline.size) this.#stale('all', (id) => !moved.has(ownDayMarket(id) ?? '') && offline.has(id));
     for (const market of moved) this.#stale('all', (id) => ownDayMarket(id) === market, true);
   }
 
@@ -660,6 +670,8 @@ export class DataCenter implements DeviceData {
       for (const key of this.#intraday.keys()) if (touches(key.slice(0, key.lastIndexOf('|')))) this.#intraday.delete(key);
       // 換日之前送出的日 K：不等它，不然換日之後才問的也拿到那一份（收盤前拿的，少了剛收完的那一根）
       for (const id of this.#dailyLoading.keys()) if (touches(id)) this.#dailyLoading.delete(id);
+      // 換日之前推來的報價不再算剛推來的：商品清單重拿時會再通知一次，走勢圖不把它畫進新的一天
+      for (const [id, q] of this.#quotes) if (touches(id)) q.streamed = false;
     }
     for (const [id, memory] of this.#minute) if (touches(id)) {
       this.#minutePushed.set(id, [...(this.#minutePushed.get(id) ?? []), ...memory.bars]);
@@ -762,7 +774,8 @@ export class DataCenter implements DeviceData {
         // 連上的裝置，已經從商品清單、hello 或快照知道新的一天，手上的清單與快照還是前一天的（第三輪審查 R3-S1）。
         this.#marketDays(m.others, false);
         this.#advanceDay(m.tradingDay);
-        if (m.tradingDay === this.#days.main) {
+        // 主要市場自己還在換日時，伺服器說的是前一天、手上可能已經知道新的一天：別的市場換了日，照樣重拿。
+        if (m.tradingDay === this.#days.main || m.others?.length) {
           void this.#loadInstruments().catch(() => undefined);
           void this.#reloadSnapshots().catch(() => undefined);
         }
@@ -1486,7 +1499,7 @@ export class DataCenter implements DeviceData {
     const entry: { promise: Promise<Bar[]>; at: number | undefined } = { at: undefined, promise: Promise.resolve([]) };
     entry.promise = api.bars(id, '1m', this.#days.minutesFrom(id, today)).then(
       (res) => { entry.at = performance.now(); return onlyToday(res.bars); },
-      (error: unknown) => { this.#intraday.delete(key); throw error; },
+      (error: unknown) => { if (this.#intraday.get(key) === entry) this.#intraday.delete(key); throw error; },
     );
     // 放太多（自選股很長、一直捲）就丟掉最舊的
     if (this.#intraday.size >= INTRADAY_LIMIT) { const oldest = this.#intraday.keys().next().value; if (oldest !== undefined) this.#intraday.delete(oldest); }
@@ -1534,7 +1547,8 @@ export class DataCenter implements DeviceData {
         else {
           // 斷線、連上之前就在拿的那一份（例如重新整理時圖先拿，連上之後又要一次）：等它拿完，它會放進 #minuteStale，這裡只拿今天的。
           // 💡 最多等 5 秒：那一份卡住（請求沒有逾時）時不讓新的圖一直空白，整份重拿。
-          if (loading && loading.tradingDay === today) {
+          // 改歸屬之前就在拿的（有夜盤的市場）不會放進去，不等它。
+          if (loading && loading.tradingDay === today && loading.epoch === epoch) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             await Promise.race([loading.promise.catch(() => undefined), new Promise((r) => { timer = setTimeout(r, MINUTE_WAIT_MS); })]);
             clearTimeout(timer);
@@ -1571,7 +1585,7 @@ export class DataCenter implements DeviceData {
       }
       return { fetched, memory };
     };
-    const entry: MinuteLoading = { days: Math.max(days, reusable?.days ?? 0), tradingDay: today, token, promise: run() };
+    const entry: MinuteLoading = { days: Math.max(days, reusable?.days ?? 0), tradingDay: today, token, epoch, promise: run() };
     if (fresh) {
       this.#minuteLoading.set(id, entry);
       void entry.promise.catch(() => undefined).finally(() => { if (this.#minuteLoading.get(id) === entry) this.#minuteLoading.delete(id); });
@@ -1606,7 +1620,8 @@ export class DataCenter implements DeviceData {
       const stored = await cache?.get(id).catch(() => undefined);
       // 指數的歷史是伺服器收盤後才往前補的（同一個交易日的晚上就有）：存起來的那一份不直接用，每次打開 App 第一次讀時整份重抓（兩檔各兩千多根）。
       // 有夜盤的市場也是：臨時休市在伺服器上改過歸屬時，存起來的可能多一天、少一晚，這台那時沒連著就不知道。
-      const whole = this.#info.get(id)?.kind === 'index' || ownDayMarket(id) !== undefined;
+      const own = ownDayMarket(id) !== undefined;
+      const whole = this.#info.get(id)?.kind === 'index' || own;
       if (stored && stored.tradingDay === today && !whole) {
         const memory = { bars: stored.bars, actions: stored.actions, tradingDay: today };
         this.#daily.set(id, memory);
@@ -1616,13 +1631,19 @@ export class DataCenter implements DeviceData {
       const base = stored ?? (this.bypassCache ? undefined : have);
       const { fromDay, keep } = dailyFetchPlan(base?.bars, today, whole);
       // 整份重抓的今天存過那一份：💡 10 秒抓不到（連不上、網路半通）就先用它，不存進記憶體（下一次讀再抓一次）。
-      const fallback = stored && stored.tradingDay === today ? stored : undefined;
+      // 有夜盤的市場 15:00 就換日，沒連上時打開的常常是前一個交易日存的：也先用，連上再整份重拿（#onOpen）。
+      const opens = this.#opens;
+      const older = own && stored?.tradingDay !== today;
+      const fallback = stored && (stored.tradingDay === today || (older && this.#state.device !== 'open')) ? stored : undefined;
       let fetched;
       try {
         const signal = fallback ? AbortSignal.timeout(10_000) : undefined;
         fetched = await Promise.all([api.bars(id, '1d', localToMicros(parseInstrumentId(id).venue, fromDay), undefined, signal), api.actions(id)]);
       } catch (error) {
         if (!fallback) throw error;
+        // 抓的途中連上了：#onOpen 已經過了，自己叫圖再拿一次（那一次再抓不到就不叫）
+        if (own && opens === this.#opens) this.#offlineDaily.add(id);
+        else if (own) setTimeout(() => { if (!this.#stopped) this.#stale('all', (x) => x === id); }, 0);
         return { memory: { bars: fallback.bars, actions: fallback.actions, tradingDay: today }, origin: 'idb' as const };
       }
       const [res, actions] = fetched;

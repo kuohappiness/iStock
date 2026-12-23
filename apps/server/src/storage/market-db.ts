@@ -489,7 +489,7 @@ export function reassignDays(db: DatabaseSync, instruments: readonly InstrumentI
         const missing = open.some((g) => sessions.some((s) => Number(g.from_start) < s.to && Number(g.to_start) >= s.from));
         if (!sessions.length || missing) continue;
         const each = sessions.map((s) => (minutes.all(instrument, s.from, s.to) as Record<string, unknown>[]).map(rowToBar));
-        const bar = each.every((list) => list.length) ? dailyFromMinutes(each.flat(), day) : undefined;
+        const bar = each.every((list) => list.length) ? dailyFromMinutes(each.flat(), day, sessions.map((s) => ({ start: s.from, end: s.to }))) : undefined;
         if (!bar) continue;
         addDaily.run(instrument, bar.start, day, bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.turnover ?? null);
         written.push(bar);

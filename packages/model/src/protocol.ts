@@ -268,7 +268,10 @@ export type ServerMessage =
    */
   | { type: 'watchlist.live'; notRealtime: Record<string, number>; always: WatchlistAlways }
   | { type: 'market.state'; state: string }
-  /** 有一個市場換日（或重拿清單）做完了：tradingDay 是主要市場的，others 是其他市場的（只跑主要市場時沒有）。 */
+  /**
+   * 有一個市場換日（或重拿清單）了：tradingDay 是主要市場換好的那一天，others 是其他市場的（只跑主要市場時沒有）。主要市場換好才送；
+   * 其他市場換日（或臨時休市改了交易日）的當下先送一次，清單、快照與存著的 K 棒好了再送一次。
+   */
   | { type: 'tradingDay'; tradingDay: TradingDay; others?: MarketDayInfo[] }
   | { type: 'corporateAction'; action: CorporateAction }
   | { type: 'watchlist.result'; opId: string; result: CommandResult }

@@ -139,6 +139,11 @@ export interface Core {
   tick(): Promise<void>;
   /** 等每個市場還在做的換日、臨時休市的改算、日 K 做完（start() 不等別的市場的）。 */
   rolled(): Promise<void>;
+  /**
+   * 使用者要標記或取消休市日之前（server.ts）：先把要重對資料庫的起點存好，存不進去就丟錯、這一次不要改。回傳的在行事曆改好
+   * （或沒改成）之後叫一次。
+   */
+  expectDayChange(venues: readonly Venue[], day: TradingDay): Promise<() => void>;
   /** 這台裝置這個用途要的那幾檔。 */
   setDemand(device: string, purpose: Purpose, instruments: readonly InstrumentId[]): void;
   /** 這條連線正在看的自選股群組（自選股第 2 段）。 */
@@ -440,6 +445,8 @@ export function createCore(options: CoreOptions): Core {
     await scheduler.start();
   };
 
+  /** 主要市場最後一次換好的那一天。 */
+  let readyDay: TradingDay | undefined;
   /** 全市場快照的版本：每個市場刷新都往上加。 */
   let version = 0;
   const createDay = (dayVenue: Venue, cacheId?: string): MarketDay => {
@@ -477,6 +484,7 @@ export function createCore(options: CoreOptions): Core {
         alerts.reassignDay(from, to, (id) => dayOf(id) === day);
       },
       dayReady(first) {
+        if (isPrimary) readyDay = primary.tradingDay;
         // 畫的線的每日整理（啟動與每次換日）：清掉刪除超過 30 天的（docs/tasks/drawing.md 第 2 段第 5 點）。不等它：失敗下次換日再清。
         if (isPrimary) void drawings.purge().catch((error: unknown) => log?.error('drawings.purge-failed', error));
         // 告訴連著的裝置換日了：重新拿全市場快照（換日之後每一檔先是只有參考價的那一份）。
@@ -501,7 +509,9 @@ export function createCore(options: CoreOptions): Core {
   /** 哪個市場換日都送：裝置收到就重新拿清單與快照，其他市場的交易日也照這一則的。 */
   const announce = () => {
     const others = marketDays();
-    bus.broadcast('tradingDay', { tradingDay: primary.tradingDay, ...(others.length ? { others } : {}) });
+    // 主要市場自己還在換日（電腦睡醒，兩個市場一起換）：它的新的一天等它換好才說，不然裝置會先拿到還是前一天的清單與快照。
+    const tradingDay = primary.rolling && readyDay !== undefined ? readyDay : primary.tradingDay;
+    bus.broadcast('tradingDay', { tradingDay, ...(others.length ? { others } : {}) });
   };
 
   primary = createDay(venue);
@@ -702,6 +712,18 @@ export function createCore(options: CoreOptions): Core {
     },
 
     tick,
+    /** 休市日要改之前：每個市場先把要重對的起點存好（market-day.ts 的 expectChange）；有一個存不進去就丟錯、不要改。 */
+    async expectDayChange(venues, day) {
+      const release: (() => void)[] = [];
+      const done = () => { for (const fn of release.splice(0)) fn(); };
+      try {
+        for (const target of allDays) if (venues.includes(target.venue)) release.push(await target.expectChange(day));
+      } catch (error) {
+        done();
+        throw error;
+      }
+      return done;
+    },
     async rolled() { await Promise.allSettled(allDays.flatMap((day) => [day.rolling, day.pending.reassigned(), day.pending.daily()])); },
 
     setDemand(device, purpose, list) {

@@ -716,6 +716,25 @@ test('睡過頭醒來兩個市場一起換日：清單只查一次', async (t) =
   assert.deepEqual(h.asked.lists, ['12-02T15:00']);
 });
 
+test('睡過頭醒來兩個市場一起換日：夜盤市場的通知先到，台股的新的一天等它自己換好才說', async (t) => {
+  let release = () => {};
+  let hold: Promise<void> | undefined;
+  const h = await startTwo(t, '2026-12-01T14:50:00', { wrapStorage: (storage) => Object.assign(Object.create(storage) as typeof storage, {
+    loadInstruments: async (...args: Parameters<typeof storage.loadInstruments>) => { if (args[1] === undefined) await hold; return storage.loadInstruments(...args); },
+  }) });
+  hold = new Promise((r) => { release = r; });
+  h.told.length = 0;
+  h.set('2026-12-02T15:00:00');
+  void h.core.tick();
+  // 夜盤市場的清單先查好了，台股的還卡著
+  await h.until(() => h.told.filter(([key]) => key === 'tradingDay').length === 2);
+  const days = () => h.told.filter(([key]) => key === 'tradingDay').map(([, m]) => { const { tradingDay, others } = m as { tradingDay: string; others: { tradingDay: string }[] }; return [tradingDay, others[0]!.tradingDay]; });
+  assert.deepEqual(days(), [['2026-12-01', '2026-12-03'], ['2026-12-01', '2026-12-03']]);
+  release();
+  await h.core.rolled();
+  assert.deepEqual(days().at(-1), ['2026-12-02', '2026-12-03']);
+});
+
 test('改用快照的標記與次數照那一檔的市場換日：台股換日不重來，夜盤市場換日才清', async (t) => {
   const h = await startTwo(t, '2026-12-02T04:50:00', { viewing: [], setup(s) { s.refused = [NIGHT]; } });
   await h.alert({ op: 'create', alertId: 'n', instrument: NIGHT, condition: 'price.gte', value: 10_900, daily: false });
