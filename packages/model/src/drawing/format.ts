@@ -50,11 +50,24 @@ const COLOR = /^(?:c[1-9]\d?|up|down|accent)$/;
 
 export interface DrawingStyle {
   color: DrawingColor;
-  /** 線的粗細（螢幕實際的點）：1～4。 */
+  /** 線的粗細（畫面的點）：1～4 的整數。比整數細的另外寫 px，這裡放進位後的整數（舊裝置照它畫）。 */
   width: number;
+  /** 實際的粗細（0 < px ≤ 4，可以有小數，例如 0.5）；進位後和 width 不同時不算數（舊裝置改過 width，照 width 畫）。 */
+  px?: number;
   dash: DrawingDash;
   /** 往哪邊延伸（趨勢線、通道；矩形只看 right）；不寫是 none。射線本來就往第二點那邊延伸，水平線本來就是整條。 */
   extend?: DrawingExtend;
+}
+
+/** 粗細能選的幾種（畫線與 K 線圖上的均線共用；畫面的點）。 */
+export const STROKES = [0.5, 1, 1.5, 2, 3, 4] as const;
+/** 這條線畫多粗。 */
+export const strokeOf = (style: Pick<DrawingStyle, 'width' | 'px'>): number => (style.px !== undefined && Math.ceil(style.px) === style.width ? style.px : style.width);
+/** 換粗細：整數只寫 width，有小數的加寫 px。 */
+export function withStroke(style: DrawingStyle, stroke: number): DrawingStyle {
+  const { px: _px, ...rest } = style;
+  const width = Math.ceil(stroke);
+  return width === stroke ? { ...rest, width } : { ...rest, width, px: stroke };
 }
 
 export interface Drawing {
@@ -112,6 +125,17 @@ export const isChartInterval = (value: unknown): value is string =>
 /** 字數：照 Unicode 的字（code point），一個中文字、一個英文字母都是 1（和自選股的備註一樣）。 */
 export const drawingTextLength = (text: string): number => [...text].length;
 
+/** 檢查樣子（顏色、粗細、線型、延伸）：合格回 undefined。 */
+export function checkStyle(style: unknown): 'badStyle' | 'badColor' | undefined {
+  if (!isRecord(style)) return 'badStyle';
+  if (typeof style.color !== 'string' || !COLOR.test(style.color)) return 'badColor';
+  if (!Number.isInteger(style.width) || (style.width as number) < 1 || (style.width as number) > 4) return 'badStyle';
+  if (style.px !== undefined && !(typeof style.px === 'number' && style.px > 0 && style.px <= 4)) return 'badStyle';
+  if (!oneOf(DRAWING_DASHES, style.dash)) return 'badStyle';
+  if (style.extend !== undefined && !oneOf(DRAWING_EXTENDS, style.extend)) return 'badStyle';
+  return undefined;
+}
+
 /**
  * 檢查一條線（伺服器收指令、裝置收推播與從裝置的存檔讀出來時都用）：合格回 { ok: true, drawing }，drawing 就是傳進來的那個物件
  * （不複製，不認得的欄位留著）；不合格回原因的代碼。
@@ -137,12 +161,8 @@ export function checkDrawing(value: unknown): DrawingCheck {
     if (!isPrice(point.p)) return fail('badPrice');
     if (point.snap !== undefined && (!isRecord(point.snap) || !oneOf(SNAP_AT, point.snap.at) || !isChartInterval(point.snap.span))) return fail('badSnap');
   }
-  const style = value.style;
-  if (!isRecord(style)) return fail('badStyle');
-  if (typeof style.color !== 'string' || !COLOR.test(style.color)) return fail('badColor');
-  if (!Number.isInteger(style.width) || (style.width as number) < 1 || (style.width as number) > 4) return fail('badStyle');
-  if (!oneOf(DRAWING_DASHES, style.dash)) return fail('badStyle');
-  if (style.extend !== undefined && !oneOf(DRAWING_EXTENDS, style.extend)) return fail('badStyle');
+  const style = checkStyle(value.style);
+  if (style) return fail(style);
   if (value.text !== undefined) {
     const text = value.text;
     if (typeof text !== 'string' || !text.isWellFormed() || TEXT_CONTROL.test(text)) return fail('badText');
