@@ -29,6 +29,7 @@ describe('gh 的規則', () => {
     mkdirSync(dir);
     writeFileSync(join(dir, 'ok.md'), '一般的說明，花了 $100，路徑在 $HOME\n');
     writeFileSync(join(dir, 'bad.md'), `聯絡 ${MAIL}\n`);
+    writeFileSync(join(dir, 'approve.txt'), 'APPROVE');
     writeFileSync(join(dir, 'approve.json'), '{"event":"APPROVE"}');
     writeFileSync(join(dir, 'comment.json'), '{"event":"COMMENT","body":"看過了"}');
     writeFileSync(join(dir, 'merge.graphql'), 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }');
@@ -76,6 +77,12 @@ describe('gh 的規則', () => {
     [['pr', 'create', '-t', 'x', '--body', `聯絡 ${MAIL}`], '外流|會公開'], [['pr', 'create', '-t', `給${SECRET}`, '-b', 'x'], '會公開'], [['pr', 'create', '-t', 'x', '--body-file', 'bad.md'], '會公開'],
     [['pr', 'edit', '3', '--body', MAIL], '會公開'], [['pr', 'edit', '3', '-F', 'bad.md'], '會公開'], [['pr', 'comment', '3', '-b', MAIL], '會公開'], [['pr', 'comment', '3', '-F', 'bad.md'], '會公開'],
     [['issue', 'comment', '3', '-b', MAIL], '會公開'], [['api', 'repos/a/b/issues/3/comments', '-f', `body=${MAIL}`], '會公開'], [['api', 'repos/a/b/issues/3/comments', '-F', 'body=@bad.md'], '會公開'],
+    // 併在一起的短參數、-F=檔名：讀檔與核准的判斷要和 gh 自己的拆法一樣。
+    [['pr', 'create', '-t', 'x', '-dF', 'bad.md'], '會公開'], [['pr', 'create', '-t', 'x', '-dFbad.md'], '會公開'], [['pr', 'review', '3', '-rF', 'bad.md'], '會公開'], [['pr', 'comment', '3', '-F=bad.md'], '會公開'],
+    [['api', 'repos/a/b/issues/3/comments', '-iFbody=@bad.md'], '會公開'], [['api', 'repos/a/b/issues/3/comments', '-iF', 'body=@bad.md'], '會公開'], [['api', 'repos/a/b/issues/3/comments', '-F=body=@bad.md'], '會公開'],
+    [['api', 'repos/a/b/issues/3/comments', '-F', `${SECRET}=@ok.md`], '會公開'], [['api', 'repos/a/b/issues/3/comments', '-F', `body=${MAIL}=@ok.md`], '會公開'],
+    [['api', 'repos/a/b/pulls/3/reviews', '-iFevent=@approve.txt'], '核准'], [['api', 'repos/a/b/pulls/3/reviews', '-if', 'event=APPROVE'], '核准'], [['api', 'repos/a/b/pulls/3/reviews', '-f=event=APPROVE'], '核准'],
+    [['api', 'graphql', '-iFquery=@merge.graphql'], 'graphql'], [['api', '-X=DELETE', 'repos/a/b'], '倉庫的設定'], [['auth', 'git-credential', 'get'], '登入憑證'],
     [['pr', 'comment', '3', '-F', 'missing.md'], '讀不到'], [['pr', 'comment', '3', '-F', 'utf16.md'], 'UTF-8'], [['pr', 'comment', '3', '-F', '/dev/null'], '不是一般的檔'],
   ];
   for (const [argv, reason] of BLOCKED) {
@@ -92,7 +99,7 @@ describe('gh 的規則', () => {
     for (const argv of files) {
       const found = gh(argv).join('\n');
       assert.match(found, /讀不到/, argv.join(' '));
-      assert.doesNotMatch(found, /會公開/, argv.join(' '));
+      assert.doesNotMatch(found, /會公開|marvin/, argv.join(' '));
     }
     const texts = [['pr', 'comment', '3', '--body', path], ['pr', 'create', '-t', path, '-F', 'ok.md'], [...comment, '-F', `body=see ${path}`], [...comment, '-F', `body=${path} x=@ok.md`]];
     for (const argv of texts) assert.match(gh(argv).join('\n'), /會公開/, argv.join(' '));
@@ -117,8 +124,13 @@ describe('curl、wget 的規則', () => {
   for (const argv of [
     ['curl', '-d', '{}', API], ['curl', '-X', 'POST', API], ['curl', '-sXPUT', API], ['curl', '--request=DELETE', API], ['curl', '--json', '{}', API], ['curl', '--data-binary', '@x', API], ['curl', '-T', 'x', API],
     ['curl', '-F', 'a=b', 'https://uploads.github.com/repos/a/b/releases/1/assets'], ['wget', '--post-data=x', API], ['wget', '--method=PUT', API],
+    ['curl', '-4X', 'DELETE', API], ['curl', '-#sXPUT', API], ['curl', '--reque', 'PUT', API], ['curl', '--dat', 'x', API], ['wget', '--post-d=x', API], ['wget', '--meth', 'DELETE', API], ['wget', '--body-f', 'x', API],
   ]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /直接寫 GitHub 的 API/));
-  for (const argv of [['curl', '-K', 'x'], ['curl', '-sK-'], ['curl', '--config', 'x']]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /設定檔/));
+  for (const argv of [
+    ['curl', '-K', 'x'], ['curl', '-sK-'], ['curl', '--config', 'x'], ['curl', '--conf=x'], ['curl', '--variable', 'u@x', '--expand-url', '{{u}}'], ['curl', '--url', '@x'], ['curl', '--url=@x'],
+    ['wget', '--post-data=x', '-i', 'urls.txt'], ['wget', '-qiurls.txt'], ['wget', '-nvi', 'x'], ['wget', '--input=x'], ['wget', '--config=x', API], ['wget', '-e', 'method=DELETE', API], ['wget', '-qemethod=DELETE', API], ['wget', '-e', 'header=X: robots=off', API], ['wget', '--exec', 'post_data=x', API],
+  ]) test(`擋下：${argv.join(' ')}`, () => assert.match(ask(argv), /看不到會送什麼/));
+  for (const argv of [['wget', '-nv', '-O', 'x', 'https://example.com/i'], ['wget', '-Oie', 'https://example.com'], ['curl', '--url', API], ['curl', '--request-target', '/x', API], ['curl', '--retry', '3', API], ['wget', '-qerobots=off', 'https://example.com']]) test(`放行：${argv.join(' ')}`, () => assert.equal(ask(argv), ''));
 });
 
 describe('git 的規則（直接問）', { skip: process.platform === 'win32' }, () => {
@@ -196,6 +208,8 @@ describe('git 的規則（直接問）', { skip: process.platform === 'win32' },
     [['--exec-path=/x', 'status'], '--exec-path'], [['submodule', 'foreach', 'git push'], 'submodule foreach'], [['bisect', 'run', 'x'], 'bisect run'], [['filter-branch', '--tree-filter', 'x'], 'filter-branch'],
     [['fetch', '--upload-pack=x', 'origin'], '--upload-pack'], [['push', '--receive-pack=x', 'origin', 'topic'], '--receive-pack'], [['push', '../elsewhere', 'topic'], '設好的遠端名稱'],
     [['-c', 'http.sslVerify=false', 'fetch', 'origin'], '憑證檢查'], [['push', 'origin', 'topic:master'], '不直接推 main'],
+    [['-c', 'push.default=upstream', '-c', 'branch.topic.merge=refs/heads/main', 'push'], '不直接推 main'], [['-c', 'push.default=matching', 'push'], '看不出推到哪個分支'], [['-c', 'remote.origin.push=refs/heads/topic:refs/heads/main', 'push', 'origin'], '看不出推到哪個分支'],
+    [['-c', 'branch.topic.pushRemote=elsewhere', 'push'], '不是設好的遠端名稱'], [['--config-env=push.default=X', 'push'], '--config-env'],
   ];
   for (const [argv, reason] of BLOCKED) test(`擋下：git ${argv.join(' ')}`, () => assert.match(ask(argv), new RegExp(reason)));
   test('分支設定的遠端是網址：擋下', () => withConfig('branch.topic.pushRemote', 'https://github.com/x/y', () => assert.match(ask(['push']), /不是設好的遠端名稱/)));
@@ -292,7 +306,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
   before(() => {
     for (const dir of [home, work, tools]) mkdirSync(dir);
     // 假的 gh：把收到的參數與標準輸入記下來。
-    writeFileSync(join(tools, 'gh'), `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ argv: process.argv.slice(2), input: process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8') }));\nconsole.log('gh ran');\n`);
+    writeFileSync(join(tools, 'gh'), `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ argv: process.argv.slice(2), input: process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8'), noPrompt: process.env.GH_PROMPT_DISABLED }));\nconsole.log('gh ran');\n`);
     chmodSync(join(tools, 'gh'), 0o755);
     writeFileSync(join(tools, 'curl'), '#!/bin/sh\necho "curl ran: $(cat)"\n');
     chmodSync(join(tools, 'curl'), 0o755);
@@ -316,7 +330,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     raw(['push', '-q', 'origin', 'main']);
     raw(['checkout', '-q', '-b', 'feature']);
     raw(['config', 'core.hooksPath', '.githooks']);
-    writeFileSync(join(home, '.bashrc'), '# 原本的內容\ncase $- in *i*) ;; *) return ;; esac\n');
+    writeFileSync(join(home, '.bashrc'), '# 原本的內容\nexport EDITOR=vi # istock-guard notes\ncase $- in *i*) ;; *) return ;; esac\n');
   });
 
   test('沒裝：提交、推送、接力卡都擋下，說怎麼裝', () => {
@@ -343,7 +357,8 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     assert.match(out, /remote\.\*\.url 不是 GitHub/, '測試用的本機遠端：安裝時就有，放行並說一聲');
     const rc = readFileSync(join(home, '.bashrc'), 'utf8');
     assert.equal(rc.match(/istock-guard\/bin/g).length, 1);
-    assert.match(rc, /# 原本的內容/);
+    assert.match(rc, /# 原本的內容\nexport EDITOR=vi # istock-guard notes\n/);
+    assert.equal(existsSync(join(home, '.istock-guard', 'bin.new')), false);
     assert.match(passes('command -v git gh'), /\.istock-guard\/bin\/git\n.*\.istock-guard\/bin\/gh/);
     assert.match(spawnSync('bash', ['-ic', 'command -v git'], { cwd: work, encoding: 'utf8', env }).stdout, /\.istock-guard/);
     passes(`${INSTALL} --status`);
@@ -365,6 +380,10 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes("gh pr comment 1 --body-file - <<'EOF'\n從標準輸入來的\nEOF");
     assert.equal(JSON.parse(readFileSync(ghLog, 'utf8')).input, '從標準輸入來的\n');
     passes('gh --version', { cwd: home });
+    assert.equal(JSON.parse(readFileSync(ghLog, 'utf8')).noPrompt, '1', '不讓 gh 開問答：那時才打的字看不到');
+    // 要從標準輸入讀文字時才先讀完（讀了才會說不是 UTF-8）；留言裡剛好有 =- 不算。
+    passes("printf '\\377' | gh pr comment 1 --body 'status=-'");
+    for (const how of ['pr comment 1 -F -', 'pr comment 1 -F-', 'pr comment 1 --body-file=-', 'api repos/a/b/issues/1/comments -F body=@-', 'api repos/a/b/issues/1/comments -iFbody=@-', 'api repos/a/b/issues/1/comments --field=body=@-', 'api repos/a/b/issues --input -']) blocks(`printf '\\377' | gh ${how}`, guard('標準輸入的內容不是 UTF-8'));
     assert.match(passes('curl https://example.com', {}, '從標準輸入來的'), /curl ran: 從標準輸入來的/);
     blocks('curl -X DELETE https://api.github.com/repos/a/b', guard('直接寫 GitHub 的 API'));
   });
@@ -479,8 +498,12 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
       passes(`${INSTALL} --remove && ${INSTALL}`, { PATH: path });
       assert.match(passes('timeout 20 gh pr list', { PATH: path }), /gh ran/);
       rmSync(ghLog, { force: true });
-      // git 問登入憑證時叫 helper；這裡直接照 git 的樣子叫一次。
-      passes(`git push && timeout 20 sh -c "'${layer}/gh' auth git-credential get"`, { PATH: path });
+      passes('git push', { PATH: path });
+      // 自己叫會印出憑證，擋下；外層腳本跑起來的 git（帶著記號）問憑證時叫得到。
+      for (const extra of [{}, { ISTOCK_CLOUD_GUARD: 'x' }]) blocks(`'${layer}/gh' auth git-credential get`, guard('登入憑證'), { PATH: path, ...extra });
+      assert.equal(existsSync(ghLog), false);
+      const { id, real } = JSON.parse(readFileSync(join(home, '.istock-guard', 'manifest.json'), 'utf8'));
+      sh(`timeout 20 '${real.git}' credential fill`, { PATH: path, ISTOCK_CLOUD_GUARD: id, GIT_TERMINAL_PROMPT: '0' }, 'protocol=https\nhost=example.com\n\n');
       assert.deepEqual(JSON.parse(readFileSync(ghLog, 'utf8')).argv, ['auth', 'git-credential', 'get']);
     } finally {
       raw(['config', '--unset-all', 'credential.https://example.com.helper']);
@@ -515,6 +538,13 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes(`${INSTALL} && git merge origin/main && git commit --allow-empty -m x`);
   });
 
+  test('小腳本沒有執行權限（shell 會跳過它）：接力卡說沒在用', () => {
+    const path = join(home, '.istock-guard', 'bin', 'gh');
+    chmodSync(path, 0o644);
+    try { blocks(`${INSTALL} --status`, /裝了卻沒在用（gh）/); } finally { chmodSync(path, 0o755); }
+    passes(`${INSTALL} --status`);
+  });
+
   test('提交前的檢查沒跑過的 commit：推送與 CI 都擋；git 自己做的 commit 不誤擋', () => {
     // CI 的那一步：GitHub Actions 上不用外層腳本，掃整段歷史。
     const ci = () => spawnSync(process.execPath, ['tools/leak-scan.mjs', '--history'], { cwd: work, encoding: 'utf8', env: { ...env, GITHUB_ACTIONS: 'true' } });
@@ -529,7 +559,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
       raw(['reset', '-q', '--hard', 'HEAD~1']);
     }
     raw(['-c', 'user.name=Claude', 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'By Claude']);
-    raw(['commit', '-q', '--allow-empty', '--no-verify', '-m', 'Before the record existed'], work, { GIT_COMMITTER_DATE: '2026-12-22T12:00:00Z' });
+    raw(['commit', '-q', '--allow-empty', '--no-verify', '-m', 'Before the record existed'], work, { GIT_AUTHOR_DATE: '2026-12-22T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-22T12:00:00Z' });
     assert.equal(ci().status, 0, ci().stderr);
     raw(['checkout', '-q', 'feature']);
     assert.equal(raw(['rev-parse', 'HEAD']), start);
@@ -540,16 +570,40 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
     passes('git revert --no-edit HEAD && git cherry-pick HEAD~1');
     passes("git commit --amend --no-edit && git commit --allow-empty -m 'Read it all\n\nLeak-Read: clean' && git push");
     assert.equal(raw(['log', '-4', '--format=%(trailers:key=Hook-Check,valueonly,separator=%x2C)']).includes('passed,passed'), false, '只有一行');
+    // 記號還沒有的時候做的 commit，之後 cherry-pick 過來。
+    const old = raw(['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Old one\n\nLeak-Read: clean'], work, { GIT_AUTHOR_DATE: '2026-12-22T12:00:00Z' });
+    passes(`git cherry-pick --allow-empty ${old} && git push`);
     // 別人寫的 commit：cherry-pick 留著原本的作者與訊息。
     raw(['-c', 'user.name=Claude', 'commit', '-q', '--allow-empty', '--no-verify', '-m', 'By Claude\n\nLeak-Read: clean']);
     passes('git cherry-pick --allow-empty HEAD && git push');
     // 自動的合併：不加記號，也不用讀稿。
-    const fork = raw(['commit-tree', 'HEAD~1^{tree}', '-p', 'HEAD~1', '-m', 'By Claude']);
-    raw(['branch', 'topic', fork]);
+    raw(['checkout', '-q', '-b', 'topic', 'HEAD~1']);
+    writeFileSync(join(work, 'c.txt'), 'c\n');
+    raw(['add', 'c.txt']);
+    raw(['-c', 'user.name=Claude', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'By Claude']);
+    raw(['checkout', '-q', 'feature']);
     raw(['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'topic']);
     raw(['fetch', '-q', 'origin']);
     passes('git merge --no-edit origin/topic && git push');
     assert.doesNotMatch(raw(['log', '-1', '--format=%B']), /Hook-Check/);
+    // 還原一個合併：git 寫的訊息有兩行。
+    const noCheck = /沒有 Hook-Check/;
+    passes('git revert -m 1 --no-edit HEAD');
+    assert.match(raw(['log', '-1', '--format=%B']), /reversing\nchanges made to/);
+    assert.doesNotMatch(sh('git push').out, noCheck);
+    // 解過衝突的合併：訊息還是 git 寫的那一行，記號要加，不然推送與 CI 都紅燈。
+    raw(['checkout', '-q', '-b', 'clash', 'HEAD~1']);
+    writeFileSync(join(work, 'b.txt'), 'theirs\n');
+    raw(['add', 'b.txt']);
+    raw(['-c', 'user.name=Claude', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'By Claude\n\nLeak-Read: clean']);
+    raw(['checkout', '-q', 'feature']);
+    writeFileSync(join(work, 'b.txt'), 'ours\n');
+    passes("git add b.txt && git commit -m 'Ours'");
+    blocks('git merge --no-edit clash', /CONFLICT/);
+    writeFileSync(join(work, 'b.txt'), 'both\n');
+    passes('git add b.txt && git commit --no-edit');
+    assert.match(raw(['log', '-1', '--format=%B']), /^Merge branch 'clash'[^\n]*\n\nHook-Check: passed(\n|$)/);
+    passes("git commit --allow-empty -m 'Read it all\n\nLeak-Read: clean' && git push");
     // 訊息裡有 ---：記號還是加在最後。
     passes("git commit --allow-empty -m 'Add a line\n\none\n---\ntwo\n\nLeak-Read: clean'");
     assert.match(raw(['log', '-1', '--format=%B']), /Leak-Read: clean\nHook-Check: passed$/);
@@ -567,7 +621,7 @@ describe('裝起來之後', { skip: process.platform !== 'linux' }, () => {
 
   test('移除：開場檔回到原樣', () => {
     passes(`${INSTALL} --remove`);
-    assert.equal(readFileSync(join(home, '.bashrc'), 'utf8').includes('istock-guard'), false);
+    assert.match(readFileSync(join(home, '.bashrc'), 'utf8'), /^# 原本的內容\nexport EDITOR=vi # istock-guard notes\n/);
     assert.equal(existsSync(join(home, '.istock-guard')), false);
     assert.doesNotMatch(passes('command -v git'), /istock-guard/);
   });

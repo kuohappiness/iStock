@@ -106,7 +106,7 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 
 - **安裝做的事**：規則從 `origin/main` 取出來放進 `~/.istock-guard/app/`；在 shell 開場檔（`.bashrc`、`.profile`）最前面加一行 PATH；這個 repo 設 `core.hooksPath`、提交者名稱 `Gemini` 與 GitHub 的 noreply 信箱；記下這個環境本來就有的登入與代理設定（只記編號，不記值），之後多出來的才擋。重跑不重記；環境本來的設定真的換了，先移除再裝。
 - **沒裝就擋**：`pre-commit`、`commit-msg`、`pre-push` 與接力卡都查。外層腳本叫真的 git 時帶一個記號，git hook 看不到記號就擋，所以用完整路徑叫 git 也過不了 commit 與 push。認環境時不去猜「這是哪一家的雲端」，反過來只放過已知不用的：Claude（有自己的 hook）、GitHub Actions、Windows、Mac；其他 Linux 一律要裝。猜錯時會多擋，不會漏擋。
-- **沒裝好做的 commit，GitHub 上會紅燈**：`commit-msg` 檢查過了會在訊息最後加一行 `Hook-Check: passed`；committer 是 Gemini、Codex 或 repo 擁有者的名稱（沒裝好時 Gemini 用的就是它）卻沒有這一行，`pre-push` 與 CI 的 `history` 都擋。Claude、GitHub 網頁上做的、git 自己做的合併與 revert、別人寫的 cherry-pick 不用。擋的是不小心，故意自己寫上那一行擋不住。
+- **沒裝好做的 commit，GitHub 上會紅燈**：`commit-msg` 檢查過了會在訊息最後加一行 `Hook-Check: passed`；committer 是 Gemini、Codex 或 repo 擁有者的名稱（沒裝好時 Gemini 用的就是它）卻沒有這一行，`pre-push` 與 CI 的 `history` 都擋。Claude、GitHub 網頁上做的、git 自己做的合併與 revert、別人寫的 cherry-pick 不用；解過衝突的合併要。擋的是不小心，故意自己寫上那一行擋不住。
 - **規則不另抄**：先交給 `.claude/hooks/command-rules.mjs`（和 Claude 的 hook 同一套，含送到 GitHub 的文字過外流掃描），`tools/cloud-guard/rules.mjs` 只加它沒有的（下表）。規則用 `origin/main` 的，不讀工作樹裡的；`main` 更新過、或家目錄那一份被改過，commit 與 push 會先要求重裝。
 - **真的 `gh` 也是一層包裝**：Gemini 雲端的 `gh` 會再從 PATH 找下一個 `gh`，git 的登入程式也是它。所以叫真的 `gh` 時把外層腳本從 PATH 拿掉，不然會互相叫個不停（2026-12-23 實測遇到，推送卡住）；`gh` 自己叫的 git 不給記號，要 commit、push 會被 git hook 擋。
 - **開 PR 要寫 `--head <分支>`**：Gemini 的雲端只抓 `main` 一個分支，推上去之後 `gh pr create` 還是認不出自己的分支，會說要先推送（2026-12-23 實測遇到）。
@@ -121,11 +121,11 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 | 跳過檢查、force push、改 hook 的設定、`git add -A` 這類整批的、`reset --hard`、不跑 pre-push 的推法；`gh` 送出的 PR、issue、留言文字含私人內容，或看不到內容 | 外層腳本，用和 Claude 共用的規則 |
 | 直接推 `main`（寫出來的、從目前分支推出來的、`--all`、看不出對象的） | 外層腳本（`git`）。GitHub 的保護規則還沒有「一定要經過 PR」，要不要加由使用者決定 |
 | 換掉連線對象或登入程式（遠端不是 GitHub 的 https、`insteadOf`、`credential.helper`、`core.sshCommand`、代理、`GIT_` 變數、`--repo`、`--receive-pack`） | 外層腳本（`git`），push、pull、fetch 前核對；安裝時就有的放行，關掉憑證檢查、mirror、強制更新的設定一律不放行 |
-| 從 git 裡再跑別的指令（別名、`rebase --exec`、`submodule foreach`、`bisect run`）、印出登入憑證 | 外層腳本（`git`） |
+| 從 git 裡再跑別的指令（別名、`rebase --exec`、`submodule foreach`、`bisect run`）、印出登入憑證 | 外層腳本（`git`）。`gh auth git-credential` 只有 git 自己來問才放行 |
 | 改保護的檔：`.githooks/`、`.claude/`、`.agents/`、`tools/cloud-guard/`、git hook 會執行的檢查程式 | 外層腳本（`git`）：和 `origin/main` 不一樣時，commit、push 不放行（改檔工具本身攔不到）。清單是 `rules.mjs` 的 `PROTECTED` |
 | 用 `gh` 改倉庫設定、保護規則、金鑰、自動流程、直接寫檔、合併、核准、建倉庫、裝擴充、設別名、graphql 的寫入 | 外層腳本（`gh`）：**寫入只放行列出來的**（開 PR 與 issue、改說明、留言、標籤與指派、審查意見、重跑檢查），其他一律擋，GitHub 新出的功能也擋得到。讀不擋，除了印出登入憑證 |
 | 提交的內容、檔名、訊息、作者名稱、分支名稱、進度與讀稿結果；找不到私人字詞清單 | git hook（`.githooks/`）加 CI 的 `history`；雲端放一份空的清單（[D-017](../decisions/D-017.md) 第 6 點） |
-| 用 `curl`、`wget` 寫 GitHub 的 API；`curl` 的參數藏在設定檔裡 | 外層腳本。抓網頁、讀 GitHub 照樣能用 |
+| 用 `curl`、`wget` 寫 GitHub 的 API；網址或參數放在看不到的地方（`-K`、`--variable`、`wget -i`、`wget -e`） | 外層腳本。抓網頁、讀 GitHub 照樣能用 |
 | 自己寫的程式直接打 GitHub 的 API、用完整路徑叫 `gh` 或 `curl`、用完整路徑叫 git 又跳過檢查；還沒裝時跳過檢查 | **擋不住**，見 [backlog〈已知的限制〉](../backlog.md#已知的限制) |
 | MCP 工具 | 攔不到；Gemini 的雲端不接 GitHub 的 MCP |
 

@@ -44,7 +44,7 @@ function writeRc(add) {
     const path = join(process.env.HOME || homedir(), name);
     const old = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
     if (old === undefined && !(add && RC_CREATE.has(name))) continue;
-    const rest = (old ?? '').split('\n').filter((line) => !line.includes(RC_MARK)).join('\n');
+    const rest = (old ?? '').split('\n').filter((line) => !(line.startsWith('export PATH=') && line.endsWith(RC_MARK))).join('\n');
     const next = add ? `${RC_LINE}\n${rest}` : rest;
     if (next !== old) writeFileSync(path, next);
   }
@@ -101,17 +101,21 @@ async function install(wanted) {
   const manifest = { ref, commit, top, files, baseline: kept, real };
   manifest.id = createHash('sha256').update(JSON.stringify(manifest)).digest('hex').slice(0, 32);
 
-  rmSync(binDir(home), { recursive: true, force: true });
-  mkdirSync(binDir(home), { recursive: true });
-  rmSync(join(home, 'app'), { recursive: true, force: true });
-  renameSync(next, join(home, 'app'));
-  writeFileSync(join(home, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  const bin = join(home, 'bin.new');
+  rmSync(bin, { recursive: true, force: true });
+  mkdirSync(bin);
   const quote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
   for (const tool of Object.keys(real)) {
-    const path = join(binDir(home), tool);
+    const path = join(bin, tool);
     writeFileSync(path, `#!/bin/sh\n# iStock 的外層腳本：先檢查再叫真的 ${tool}（repo 的 tools/cloud-guard/）。\nexec ${quote(process.execPath)} ${quote(join(home, 'app/tools/cloud-guard/run.mjs'))} ${tool} "$@"\n`);
     chmodSync(path, 0o755);
   }
+  // 小腳本最後才換：前面哪一步停掉，舊的都還在 PATH 上，規則對不起來就擋，不會變成沒有檢查。
+  rmSync(join(home, 'app'), { recursive: true, force: true });
+  renameSync(next, join(home, 'app'));
+  writeFileSync(join(home, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  rmSync(binDir(home), { recursive: true, force: true });
+  renameSync(bin, binDir(home));
   writeRc(true);
 
   git(['config', 'core.hooksPath', '.githooks'], { cwd: top });

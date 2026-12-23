@@ -455,6 +455,10 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
     'gh pr create --title t --body-file leak.md',
     'gh pr create --title t -F leak.md',
     'gh pr create --title t --body-file=leak.md',
+    'gh pr create --title t -dF leak.md',
+    'gh pr create --title t -db "$BODY"',
+    'gh pr review 5 -cF leak.md',
+    'gh api repos/o/r/issues -iFbody=@leak.md',
     'gh pr create --title t --body-file missing.md',
     'gh pr create --title t --body-file -',
     j('gh pr create --title t --body-file - <<\'EOF\'\n回報給 ', email, '\nEOF'),
@@ -491,6 +495,7 @@ describe('block-dangerous-git：gh 送上 GitHub 的文字與私人字詞清單'
   const allowed = [
     'gh pr create --title "B2：偵測器" --body "這次改了偵測器"',
     'gh pr create --title t --body-file clean.md',
+    'gh pr create --title t -dF clean.md',
     "gh pr create --title t --body-file - <<'EOF'\n這次改了偵測器\nEOF",
     j('gh issue comment 5 -b "謝謝王', '大明"'),
     'gh pr comment 5 --body "改好了，跑了 100 個測試"',

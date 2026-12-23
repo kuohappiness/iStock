@@ -8,8 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { checkRepoHooks, findArgvProblems, parseGhApi, parseGit } from '../../.claude/hooks/command-rules.mjs';
-import { APP, INSTALL } from './paths.mjs';
+import { checkRepoHooks, findArgvProblems, ghValueShort, longFlag, parseGhApi, parseGit } from '../../.claude/hooks/command-rules.mjs';
+import { APP, INSTALL, MARK } from './paths.mjs';
 
 /** 改了就等於關掉保護的檔：git hook、它們執行的檢查程式、Claude 的 hook 與 skill、外層腳本自己、讓 Gemini 的雲端開場就安裝的設定（.agents）。 */
 export const PROTECTED = ['.githooks', '.claude', '.agents', 'tools/cloud-guard', 'tools/check.mjs', 'tools/ci-scope.mjs', 'tools/leak-scan.mjs',
@@ -162,6 +162,7 @@ function gitProblems(argv, { cwd, env, manifest, app }) {
   const dir = dirs.reduce((base, target) => resolve(base, target ?? ''), cwd);
   const known = new Set((manifest?.baseline ?? []).map((entry) => entry.id));
   if (execPath) problems.push('不用 git --exec-path 換掉 git 自己的程式');
+  if (configs.some(({ from }) => from === 'git --config-env')) problems.push('不用 git --config-env：設定的值藏在環境變數裡，看不到');
   for (const { key, value } of configs) {
     const problem = connectionProblem(key, value);
     if (problem) problems.push(`不用 git -c 改連線與登入：${problem.reason}`);
@@ -194,7 +195,8 @@ function gitProblems(argv, { cwd, env, manifest, app }) {
     const hooks = checkRepoHooks(dir);
     if (hooks) problems.push(hooks);
   }
-  const config = gitConfig(dir);
+  // git -c 只有這一次有效，一樣會改推到哪裡：接在後面，照 git 的規則最後的算數。
+  const config = [...gitConfig(dir), ...configs.map(({ key, value }) => [key, value])];
   if (NETWORK.has(sub)) problems.push(...networkProblems({ config, known, positionals, flags, sub }));
   const pushed = [];
   if (sub === 'push') {
@@ -324,7 +326,7 @@ export function mutationFields(text) {
 
 const ONLY = '。這裡只放行開 PR 與 issue、改說明、留言、審查意見、重跑檢查；其他的請停下來告訴使用者';
 
-function ghProblems(argv, { cwd, stdin }) {
+function ghProblems(argv, { cwd, stdin, env, manifest }) {
   const words = argv.slice(1);
   const name = words[0];
   if (name === undefined || GH_PLAIN.has(name)) return [];
@@ -345,11 +347,13 @@ function ghProblems(argv, { cwd, stdin }) {
     if (name === 'auth') return ['不用 gh auth 印出或改掉登入憑證（gh auth status 可以）'];
     return [`gh ${/^[a-z-]+$/.test(name) ? name : '（這個指令）'}${/^[a-z-]+$/.test(action ?? '') ? ` ${action}` : ''} 不在放行的清單裡：可能改到倉庫的設定、金鑰、自動流程，或不經過 git 寫檔${ONLY}`];
   }
+  // git 的登入程式常是 gh，它會把憑證印給 git；只有從外層腳本跑起來的 git（帶著記號）才叫得到，自己打的不行。
+  if (action === 'git-credential' && (!manifest?.id || env[MARK] !== manifest.id)) return ['不直接叫 gh auth git-credential：會印出登入憑證'];
   const rest = words.slice(at + 1);
   const problems = [];
   if (name === 'auth' && action === 'status' && rest.some((word) => /^--show-token|^-[a-z]*t/.test(word))) problems.push('不印出登入憑證：拿掉 --show-token');
   if ((name === 'pr' || name === 'issue') && GH_WRITES.has(action)) {
-    const shorts = shortFlags(rest, action === 'review' ? 'bFR' : action === 'comment' ? 'bFR' : 'abBcFHlmprRtT');
+    const shorts = shortFlags(rest, ghValueShort(name, action));
     if (rest.some((word) => GH_UNSEEN.has(word.split('=')[0])) || shorts.has('e') || shorts.has('w') || shorts.has('T')) problems.push('不開編輯器、網頁，不用範本檔：送出的文字看不到，沒辦法做外流檢查。改用 --body-file 檔名');
     if (action === 'review' && (shorts.has('a') || rest.some((word) => word.split('=')[0] === '--approve'))) problems.push('不在這裡核准 PR：審查意見用 --comment 或 --request-changes');
   }
@@ -373,7 +377,7 @@ function shortFlags(words, takes) {
 }
 
 function apiProblems(args, { cwd, stdin }) {
-  const { method, endpoint, fields, files, headers } = parseGhApi(args);
+  const { method, endpoint, fields, files, fromFile, headers } = parseGhApi(args);
   if (headers.some((header) => /method-override/i.test(header))) return ['不用標頭換掉 gh api 的方法'];
   if (endpoint === undefined || method === 'GET' || method === 'HEAD') return [];
   const read = (name) => (name === '-' || /^\/dev\/(stdin|fd\/0)$/.test(name) ? stdin ?? '' : readFileSync(resolve(cwd, name), 'utf8'));
@@ -386,7 +390,7 @@ function apiProblems(args, { cwd, stdin }) {
     if (inputs) query = body()?.query;
     else {
       const text = fields.filter((field) => field.startsWith('query=')).map((field) => field.slice(6));
-      for (let i = 0; i < args.length; i++) { const at = /(?:^|^-F|^--field=)query=@(.+)$/s.exec(args[i])?.[1]; if (at) try { text.push(read(at)); } catch { return ['讀不到 gh api graphql 的查詢檔']; } }
+      if (fromFile.has('query')) try { text.push(read(fromFile.get('query'))); } catch { return ['讀不到 gh api graphql 的查詢檔']; }
       query = text.length === 1 ? text[0] : undefined;
     }
     if (typeof query !== 'string') return ['看不出 gh api graphql 要做什麼：查詢寫成一個 -f query=… 或 -F query=@檔名'];
@@ -404,16 +408,37 @@ function apiProblems(args, { cwd, stdin }) {
   }
   if (/\/reviews(\/\d+\/events)?$/.test(rest)) {
     const given = inputs ? body() : Object.fromEntries(fields.map((field) => [field.slice(0, field.indexOf('=')), field.slice(field.indexOf('=') + 1)]));
-    const fromFile = args.some((word) => /(^|^-F|^--field=)event=@/.test(word));
-    if (!given || fromFile || ![undefined, 'COMMENT', 'REQUEST_CHANGES'].includes(given.event)) return ['不在這裡核准 PR：event 只能是 COMMENT 或 REQUEST_CHANGES，直接寫出來'];
+    if (!given || fromFile.has('event') || ![undefined, 'COMMENT', 'REQUEST_CHANGES'].includes(given.event)) return ['不在這裡核准 PR：event 只能是 COMMENT 或 REQUEST_CHANGES，直接寫出來'];
   }
   return [];
 }
 
-/** curl、wget：寫 GitHub 的 API 由共用的規則擋；curl 的參數寫在設定檔裡的看不到會送什麼。 */
+/** wget 帶值的短參數。 */
+const WGET_VALUE = 'aABDeiIlOoPQRtTUwX';
+/** curl、wget：寫 GitHub 的 API 由共用的規則擋；這裡擋把網址、方法放在別處的寫法（設定檔、網址清單、變數），那些看不到會送什麼。 */
 function httpProblems([tool, ...args]) {
-  if (tool !== 'curl' || !args.some((word) => /^--config(=|$)/.test(word) || /^-[A-Za-z]*K/.test(word))) return [];
-  return ['不把 curl 的網址與參數寫在設定檔裡（-K、--config）：看不到會送什麼，直接寫在指令上'];
+  const say = (what) => [`不把 ${tool} 的網址與參數寫在${what}：看不到會送什麼，直接寫在指令上`];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (tool === 'curl') {
+      if (longFlag(word, '--config') || /^-[\w#:]*K/.test(word)) return say('設定檔裡（-K、--config）');
+      if (longFlag(word, '--variable', '--expand')) return say('變數裡（--variable、--expand-…）');
+      if (longFlag(word, '--url') && (word.split('=')[1] ?? args[i + 1] ?? '').startsWith('@')) return say('檔案裡（--url @檔名）');
+      continue;
+    }
+    if (longFlag(word, '--config')) return say('設定檔裡（--config）');
+    if (longFlag(word, '--input-file')) return say('檔案裡（-i、--input-file）');
+    let set = longFlag(word, '--execute') ? word.split('=').slice(1).join('=') || args[i + 1] || '' : undefined;
+    for (let k = 1; /^-[A-Za-z]/.test(word) && k < word.length; k++) {
+      if (!WGET_VALUE.includes(word[k])) continue;
+      if (word[k] === 'i') return say('檔案裡（-i、--input-file）');
+      if (word[k] === 'e') set = word.slice(k + 1) || args[i + 1] || '';
+      break;
+    }
+    // -e 等於一行設定檔，可以設方法與內容；只放行常用、和連線無關的 robots。
+    if (set !== undefined && !/^\s*robots\s*=/i.test(set)) return say('設定裡（-e、--execute）');
+  }
+  return [];
 }
 
 /**
@@ -424,6 +449,6 @@ function httpProblems([tool, ...args]) {
 export function findProblems({ tool, argv, cwd, stdin, env = process.env, manifest, app, words }) {
   const full = [tool, ...argv];
   const shared = findArgvProblems(full, { cwd, stdin, ...(words ? { words } : {}) });
-  const own = tool === 'git' ? gitProblems(full, { cwd, env, manifest, app }) : tool === 'gh' ? ghProblems(full, { cwd, stdin }) : httpProblems(full);
+  const own = tool === 'git' ? gitProblems(full, { cwd, env, manifest, app }) : tool === 'gh' ? ghProblems(full, { cwd, stdin, env, manifest }) : httpProblems(full);
   return [...new Set([...shared, ...own])];
 }

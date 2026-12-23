@@ -431,6 +431,18 @@ const GH_FILE_FLAGS = new Set(['-F', '--body-file', '--input', '--notes-file']);
 /** gh 的參數裡，值是會公開的文字：值是變數或指令替換時看不到內容。gh api 的 -t 是輸出格式，不算。 */
 const GH_TEXT_FLAGS = new Set(['-t', '--title', '-b', '--body', '-n', '--notes', '--subject', '--description']);
 const GH_API_TEXT_FLAGS = new Set(['-f', '--raw-field', '-F', '--field']);
+/** gh 帶值的短參數字母，依子指令；短參數可以併在一起（-dF 檔名），同一個字母在別的子指令可能不帶值（review 的 -r、merge 的 -d）。 */
+const GH_VALUE_SHORT = new Map([['api', 'XfFHqtp'], ['release', 'FntR'], ['comment', 'bFR'], ['review', 'bFR'], ['merge', 'AbFtR']]);
+export const ghValueShort = (group, action) => GH_VALUE_SHORT.get(group) ?? GH_VALUE_SHORT.get(action) ?? 'abBcFHlmnprRtT';
+/** 拆開一串短參數：第一個帶值的字母之後是值（-F=x 的 = 不算），後面沒字的話 value 是 undefined（值在下一個字）。都不帶值回傳 undefined。 */
+function splitShort(word, letters) {
+  const at = [...word].findIndex((letter, k) => k > 0 && letters.includes(letter));
+  return at < 0 ? undefined : { name: `-${word[at]}`, value: word.length > at + 1 ? word.slice(at + 1).replace(/^=/, '') : undefined };
+}
+/** 訊息裡的檔名：帶著私人內容（家目錄的路徑、私人字詞）時不印出來。 */
+const shownName = (name, words) => (scanText(name, { kind: 'message', words }).length ? '（檔名有私人內容，不印出來）' : name);
+/** gh api -F 的一欄：key=@檔名 的值從檔案讀。 */
+const fieldFile = (field) => /^([^=]*)=@(.*)$/s.exec(field);
 /**
  * 看不到內容的文字：指令替換，或 $NAME、${NAME}、$1、$@、$*、%NAME% 這類變數與參數。拆開後分不出單引號裡的 $，
  * 所以單引號裡寫 $NAME、$5 一樣擋，訊息請 Claude 改用 --body-file。
@@ -449,6 +461,8 @@ function inspectGhText(words, state, report) {
   const api = words[1] === 'api';
   const textFlags = api ? GH_API_TEXT_FLAGS : GH_TEXT_FLAGS;
   const takes = (name) => textFlags.has(name) || GH_FILE_FLAGS.has(name);
+  const shorts = ghValueShort(words[1], ghAction(words, 2));
+  const shown = (name) => shownName(name, loaded.matcher);
   const unseen = `gh 送上 GitHub 的文字裡有變數或指令替換，看不到內容，沒辦法做外流檢查：把文字直接寫出來，或寫進檔案用 --body-file 檔名（也可以 --body-file - 接有引號的 heredoc：<<'EOF'）`;
   const texts = [];
   const readText = (name) => {
@@ -459,12 +473,12 @@ function inspectGhText(words, state, report) {
       return;
     }
     const path = !state.literal && unknownText(name) ? undefined : joinDir(state.cwd, name, state.literal);
-    if (path === undefined) return report(`gh 要送出的檔名 ${name} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
+    if (path === undefined) return report(`gh 要送出的檔名 ${shown(name)} 是變數或在不知道的資料夾，沒辦法做外流檢查：把檔名直接寫出來`);
     state.reads?.push({ name, command: state.command });
     try {
-      const read = readSent(path, name);
-      if (read.problem) report(read.problem); else texts.push([name, read.text]);
-    } catch { report(`讀不到 gh 要送出的檔 ${name}，沒辦法做外流檢查`); }
+      const read = readSent(path, shown(name));
+      if (read.problem) report(read.problem); else texts.push([shown(name), read.text]);
+    } catch { report(`讀不到 gh 要送出的檔 ${shown(name)}，沒辦法做外流檢查`); }
   };
   const args = words.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -474,15 +488,18 @@ function inspectGhText(words, state, report) {
     let flag = word;
     let value;
     if (word.startsWith('--') && word.includes('=')) { flag = word.slice(0, word.indexOf('=')); value = word.slice(flag.length + 1); }
-    else if (/^-[A-Za-z]./.test(word) && takes(word.slice(0, 2))) { flag = word.slice(0, 2); value = word.slice(2); }
-    else if (takes(word) && args[i + 1] !== undefined) { value = args[++i]; sent.push([`參數 ${i + 1}`, value]); }
-    // 檔名只給 gh 讀檔用，不會送出去：家目錄的路徑（~ 展開後帶使用者名稱）不算外流，內容由 readText 掃。
-    const file = value !== undefined && (api ? flag === '--input' || ['-F', '--field'].includes(flag) && /^[^=]+=@/.test(value) : GH_FILE_FLAGS.has(flag));
-    if (file) sent = [];
+    else if (/^-[A-Za-z]/.test(word)) {
+      const short = splitShort(word, shorts);
+      if (short) { flag = short.name; value = short.value; }
+      if (short && value === undefined && args[i + 1] !== undefined) { value = args[++i]; sent.push([`參數 ${i + 1}`, value]); }
+    } else if (takes(word) && args[i + 1] !== undefined) { value = args[++i]; sent.push([`參數 ${i + 1}`, value]); }
+    // 檔名只給 gh 讀檔用，不會送出去：家目錄的路徑（~ 展開後帶使用者名稱）不算外流，內容由 readText 掃。欄位的名稱會送出去，照掃。
+    const field = api && value !== undefined && ['-F', '--field'].includes(flag) ? fieldFile(value) : undefined;
+    const file = field ? field[2] : value !== undefined && (flag === '--input' || !api && GH_FILE_FLAGS.has(flag)) ? value : undefined;
+    if (file !== undefined) sent = field ? [[`參數 ${i + 1}`, field[1]]] : [];
     texts.push(...sent);
     if (value === undefined) continue;
-    if (api && ['-F', '--field'].includes(flag) && value.includes('=@')) readText(value.slice(value.indexOf('=@') + 2));
-    else if (flag === '--input' || !api && ['-F', '--body-file', '--notes-file'].includes(flag)) readText(value);
+    if (file !== undefined) readText(file);
     else if (api && GH_API_TEXT_FLAGS.has(flag)) { const at = value.indexOf('='); if (value.slice(0, at) !== 'query' && hidden(value.slice(at + 1))) report(unseen); }
     else if (textFlags.has(flag) && hidden(value)) report(unseen);
   }
@@ -496,15 +513,15 @@ function inspectGhText(words, state, report) {
 
 /**
  * 拆開 gh api 的參數（api 之後的字）：method（沒寫就照 gh 的規則：有欄位或 --input 是 POST，不然是 GET）、endpoint、
- * fields（-f、-F 直接寫出來的欄位）、files（--input 與 -F 欄位=@檔 的檔名）、headers。外層腳本（tools/cloud-guard/）也用這一份。
+ * fields（-f、-F 直接寫出來的欄位）、files（--input 與 -F 欄位=@檔 的檔名）、fromFile（值從檔案讀的欄位：名稱 → 檔名）、headers。外層腳本（tools/cloud-guard/）也用這一份。
  */
 export function parseGhApi(args) {
-  const VALUE_SHORT = 'XfFHqtp';
   const VALUE_LONG = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
   let method;
   let endpoint;
   const fields = [];
   const files = [];
+  const fromFile = new Map();
   const headers = [];
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
@@ -512,11 +529,11 @@ export function parseGhApi(args) {
     let value;
     if (word.startsWith('--') && word.includes('=')) { [name] = word.split('='); value = word.slice(name.length + 1); }
     else if (/^-[A-Za-z]/.test(word)) {
-      // 短參數可以併在一起（-iX DELETE、-iXDELETE）：第一個帶值的字母之後就是值，沒有就是下一個字。
-      const at = [...word].findIndex((letter, k) => k > 0 && VALUE_SHORT.includes(letter));
-      if (at < 0) continue;
-      name = `-${word[at]}`;
-      value = word.slice(at + 1) || (args[++i] ?? '');
+      // 短參數可以併在一起（-iX DELETE、-iXDELETE）。
+      const short = splitShort(word, ghValueShort('api'));
+      if (!short) continue;
+      name = short.name;
+      value = short.value ?? args[++i] ?? '';
     } else if (VALUE_LONG.has(word)) { value = args[++i] ?? ''; }
     else if (word.startsWith('-')) continue;
     else { if (endpoint === undefined) endpoint = word; continue; }
@@ -524,10 +541,10 @@ export function parseGhApi(args) {
     if (name === '-H' || name === '--header') headers.push(value);
     if (['-f', '--raw-field'].includes(name)) fields.push(value);
     // -F key=@檔案：值從檔案讀（@- 是輸入）。
-    if (['-F', '--field'].includes(name)) { const at = value.indexOf('=@'); if (at >= 0) files.push(value.slice(at + 2)); else fields.push(value); }
+    if (['-F', '--field'].includes(name)) { const file = fieldFile(value); if (file) { files.push(file[2]); fromFile.set(file[1], file[2]); } else fields.push(value); }
     if (name === '--input') files.push(value);
   }
-  return { method: method ?? (fields.length || files.length ? 'POST' : 'GET'), endpoint, fields, files, headers };
+  return { method: method ?? (fields.length || files.length ? 'POST' : 'GET'), endpoint, fields, files, fromFile, headers };
 }
 
 /** gh：gh api 寫 contents、git 物件與 gist，gh gist、gh release 上傳檔案，都不經過 git 的檢查；送上 GitHub 的文字過偵測器。 */
@@ -556,13 +573,13 @@ function inspectGh(words, state, report) {
     for (const file of files) {
       if (file === '-' || STDIN_FILE.test(file)) { const seen = ghStdin(state.command); if (seen.hidden) return report(seen.hidden); text += seen.text; continue; }
       const path = unknown(file) ? undefined : joinDir(state.cwd, file, state.literal);
-      if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${file} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
+      if (path === undefined) return report(selfFix(`gh api graphql 的查詢檔名 ${shownName(file)} 是變數或在不知道的資料夾，看不到內容：先 cd 到寫得出來的資料夾，或把檔名直接寫出來`));
       state.reads?.push({ name: file, command: state.command });
       try {
-        const read = readSent(path, file);
+        const read = readSent(path, shownName(file));
         if (read.problem) return report(selfFix(read.problem));
         text += read.text;
-      } catch { return report(selfFix(`gh api graphql 的查詢檔 ${file} 讀不到，看不到內容`)); }
+      } catch { return report(selfFix(`gh api graphql 的查詢檔 ${shownName(file)} 讀不到，看不到內容`)); }
     }
     // 查詢裡的 $owner 是 GraphQL 的變數；整個值只是 shell 的變數（query="$Q"）、有 ${…}（GraphQL 沒有這種寫法，一定是 shell 的變數）
     // 或有指令替換時，看不到查詢的內容。欄位整個是變數（-f "$KV"）或欄位名是變數時，可能就是 query，一樣看不到。
@@ -589,6 +606,12 @@ function inspectGh(words, state, report) {
   }
 }
 
+/** 長參數可以縮寫（wget 的 --post-d、舊版 curl 的 --reques）：是不是 names 裡某一個的開頭。--data 這類開頭相同的一組，列最短的那個就好。 */
+export const longFlag = (word, ...names) => {
+  const name = /^--[a-z][a-z-]*/i.exec(word)?.[0].toLowerCase();
+  return name !== undefined && name.length > 3 && names.some((full) => full.startsWith(name) || name.startsWith(`${full}-`));
+};
+
 /** curl、wget、PowerShell 的 Invoke-WebRequest 等直接寫 GitHub API。 */
 function inspectHttp(program, args, report) {
   if (!args.some((word) => /(^|[/.@\s])(api|uploads)\.github\.com\b/i.test(word))) return;
@@ -601,13 +624,13 @@ function inspectHttp(program, args, report) {
     const word = args[i];
     const lower = word.toLowerCase();
     if (program === 'curl') {
-      if (/^-[A-Za-z]*X/.test(word)) { const method = word.replace(/^-[A-Za-z]*X/, '') || args[i + 1] || ''; if (!/^(GET|HEAD)$/i.test(method)) writes = true; }
-      if (lower === '--request' || lower.startsWith('--request=')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
-      if (/^-[A-Za-z]*[FT]/.test(word) || /^--(form|upload-file|json)/.test(lower)) writes = true;
-      if (!get && (/^-[A-Za-z]*d/.test(word) || lower.startsWith('--data'))) writes = true;
+      if (/^-[\w#:]*X/.test(word)) { const method = word.replace(/^-[\w#:]*?X/, '') || args[i + 1] || ''; if (!/^(GET|HEAD)$/i.test(method)) writes = true; }
+      if (longFlag(word, '--request') && !lower.startsWith('--request-')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
+      if (/^-[\w#:]*[FT]/.test(word) || longFlag(word, '--form', '--upload-file', '--json')) writes = true;
+      if (!get && (/^-[\w#:]*d/.test(word) || longFlag(word, '--data'))) writes = true;
     } else if (program === 'wget') {
-      if (/^--(post-data|post-file|body-data|body-file)/.test(lower)) writes = true;
-      if (lower.startsWith('--method')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
+      if (longFlag(word, '--post-data', '--post-file', '--body-data', '--body-file')) writes = true;
+      if (longFlag(word, '--method')) { const method = lower.includes('=') ? lower.split('=')[1] : (args[i + 1] ?? ''); if (!/^(get|head)$/.test(method)) writes = true; }
     } else if (['invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm'].includes(program)) {
       if (/^-(body|infile|form)$/.test(lower)) writes = true;
       if (lower === '-method' && !/^(get|head)$/i.test(args[i + 1] ?? '')) writes = true;
@@ -1084,7 +1107,7 @@ export function checkRepoHooks(dir) {
     if (/not a git repository/i.test(stderr)) return undefined;
     // 在 .git 資料夾裡面，或 bare repo：沒有工作樹，git commit 也做不了。
     if (/must be run in a work tree/i.test(stderr)) return undefined;
-    const reason = error.code === 'ENOENT' ? 'hook 的環境找不到 git' : error.signal ? 'git 沒有在時間內回應' : (stderr || String(error.message)).trim().split('\n')[0];
+    const reason = error.code === 'ENOENT' ? 'hook 的環境找不到 git' : error.signal ? 'git 沒有在時間內回應' : (stderr || String(error.message)).trim().split('\n')[0].replace(/'[^']*'/g, '…');
     return `查不了 ${shownPath(dir)} 的 core.hooksPath（${reason}），提交前的檢查不確定會跑。確認 git 能用之後再做一次`;
   }
   if (!existsSync(join(top, '.githooks', 'pre-commit'))) return undefined;

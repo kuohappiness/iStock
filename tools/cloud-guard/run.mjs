@@ -26,7 +26,7 @@ function block(problems) {
 }
 
 /** gh 會從標準輸入讀要送出的文字（--body-file -、--input -、-F 欄位=@-）：先讀完，檢查和送出的才是同一份。 */
-const readsInput = () => tool === 'gh' && argv.some((word) => /^(-|.*[=@]-|-[A-Za-z]+-)$/s.test(word) || /\/dev\/(stdin|fd\/0)$|\/proc\/[^/]+\/fd\/0$/.test(word));
+const readsInput = () => tool === 'gh' && argv.some((word) => /^(-|--(body-file|input)=-|(--field=|-[A-Za-z]+=?)?[^\s=]+=@-|-[A-Za-z]+=?-)$/.test(word) || /\/dev\/(stdin|fd\/0)$|\/proc\/[^/]+\/fd\/0$/.test(word));
 
 function main() {
   if (![...TOOLS, ...HTTP_TOOLS].includes(tool)) return block(['不認得的程式']);
@@ -67,6 +67,8 @@ function main() {
     // 記號也不給：gh 自己叫的 git 沒經過檢查，要 commit、push 時讓 git hook 擋下。
     env.PATH = path;
     delete env[MARK];
+    // 不讓 gh 開問答或編輯器：那時才打的字檢查看不到，沒寫的內容要讓 gh 自己報錯。
+    env.GH_PROMPT_DISABLED = '1';
   }
   const done = spawnSync(real, argv, { env, input: stdin, stdio: [stdin ? 'pipe' : 'inherit', 'inherit', 'inherit'] });
   if (done.status === null && !done.signal) return block([`真的 ${tool} 開不起來`]);

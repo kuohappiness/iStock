@@ -594,11 +594,11 @@ const IDENT_NAMES = new Set(['Claude', 'Gemini', 'Codex', 'GitHub', 'Kuo.Happine
 const CHECKED = ['Hook-Check', 'passed'];
 const CHECKED_COMMITTERS = new Set(['Gemini', 'Codex', 'Kuo.Happiness']);
 /** git revert 自己寫的訊息：git 做 revert 與 cherry-pick 時不跑 commit-msg，所以認訊息；cherry-pick 留著原本的作者與訊息，看作者就好。 */
-const PLAIN_REVERT = /^(Revert|Reapply) ".*"\n\nThis reverts commit [0-9a-f]{40,64}[^\n]*\n*$/;
-/** 從這一天起才有記號（秒）；以前的 commit 沒有，改不了。 */
+const PLAIN_REVERT = /^(Revert|Reapply) ".*"\n\nThis reverts commit [0-9a-f]{40,64}(\.|, reversing\nchanges made to [0-9a-f]{40,64}\.)\n*$/;
+/** 從這一天起才有記號（秒）；以前的 commit 沒有，改不了。看作者的時間：cherry-pick 以前的 commit 留著原本的作者時間。 */
 const CHECKED_SINCE = Date.parse('2026-12-23T00:00:00Z') / 1000;
 /** 這個 commit 該有記號卻沒有。 */
-const unchecked = ({ author, committer, message }) => committer?.time >= CHECKED_SINCE && CHECKED_COMMITTERS.has(committer.name) && CHECKED_COMMITTERS.has(author?.name)
+const unchecked = ({ author, committer, message }) => committer && author?.time >= CHECKED_SINCE && CHECKED_COMMITTERS.has(committer.name) && CHECKED_COMMITTERS.has(author?.name)
   && !new RegExp(`^${CHECKED[0]}: *${CHECKED[1]}$`, 'm').test(message) && !PLAIN_REVERT.test(message);
 
 /** commit 的作者與 committer：名稱只准清單裡的，信箱只准 noreply。訊息不印出那個名稱：它可能就是個人資訊，CI 的 log 是公開的。 */
@@ -933,10 +933,18 @@ function commentMark(cwd) {
   return '#';
 }
 
-/** 檢查過的記號：訊息檔最後加一行。git 自己寫的合併訊息不加，加了就認不出是自動的合併。 */
+/** 正在做的合併是不是 git 自己合得起來、沒人改過內容的（和 cleanMerge 同一個問法，只是 commit 還沒做出來）。 */
+function mergingClean(cwd) {
+  const read = (...args) => git(args, { cwd }).toString('utf8').trim();
+  try {
+    const heads = readFileSync(resolve(cwd, read('rev-parse', '--git-path', 'MERGE_HEAD')), 'utf8').split('\n').filter(Boolean);
+    return read('merge-tree', '--write-tree', '--no-messages', 'HEAD', ...heads) === read('write-tree');
+  } catch { return false; }
+}
+/** 檢查過的記號：訊息檔最後加一行。自動的合併不加，加了就認不出是自動的；解過衝突的要加，訊息一樣是 git 寫的那一行。 */
 function markChecked(file, cwd) {
   if (!CHECKED_COMMITTERS.has(/^(.*?) </.exec(git(['var', 'GIT_COMMITTER_IDENT'], { cwd }).toString('utf8'))?.[1])) return;
-  if (isPlainMergeMessage(stripComments(readFileSync(file, 'utf8'), commentMark(cwd)))) return;
+  if (isPlainMergeMessage(stripComments(readFileSync(file, 'utf8'), commentMark(cwd))) && mergingClean(cwd)) return;
   git(['interpret-trailers', '--in-place', '--no-divider', '--if-exists', 'doNothing', '--trailer', CHECKED.join(': '), file], { cwd });
 }
 

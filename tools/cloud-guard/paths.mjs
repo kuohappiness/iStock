@@ -1,7 +1,7 @@
 // 外層腳本的共用位置與「有沒有在用」的判斷（docs/agents/hooks-and-tools.md〈Gemini 雲端的外層腳本〉）。
 // 提交前的檢查（tools/check.mjs、tools/leak-scan.mjs）與接力卡（tools/relay.mjs）都從這裡知道：這裡該裝外層腳本、卻沒經過它，就擋下。
 // 只用 Node 內建的模組，Node 20 以上直接跑。
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 
@@ -45,7 +45,8 @@ export function findOnPath(name, { env = process.env, skip } = {}) {
   const real = (path) => { try { return realpathSync(path); } catch { return path; } };
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (!dir || (skip && real(dir) === real(skip))) continue;
-    if (existsSync(join(dir, name))) return join(real(dir), name);
+    // 沒有執行權限的，shell 會跳過它找下一個。
+    try { accessSync(join(dir, name), constants.X_OK); return join(real(dir), name); } catch { /* 下一個資料夾 */ }
   }
   return undefined;
 }
