@@ -3,8 +3,8 @@
 // - 今天形成中的日 K 由報價（快照與即時成交）組：開高低收量；伺服器的日 K 在收盤後才寫，今天那一根以報價為準。
 // - 每個週期的預設範圍（💡，docs/tasks/first-release-batch1.md 第 1 段）：分 K 不到 5 分的近 5 個交易日、5 分到不到 60 分的近 20 個、
 //   60 分以上的近 60 個；日 K 近 2 年、週 K 近 5 年、月 K 近 10 年。
-import { addDays, adjustDailyBars, bucketStart, localToMicros, mergeBars, mergeDailyBars, MICROS_PER_MINUTE, minutesOf, parseInstrumentId } from '@istock/sdk';
-import type { Bar, ChartInterval, CorporateAction, InstrumentId, Micros, MinuteInterval, TradingDay, Venue } from '@istock/sdk';
+import { addDays, adjustDailyBars, bucketStart, levelBars, localToMicros, mergeBars, mergeDailyBars, MICROS_PER_MINUTE, minutesOf, parseInstrumentId } from '@istock/sdk';
+import type { Bar, ChartInterval, ContinuousRoll, CorporateAction, InstrumentId, Micros, MinuteInterval, TradingDay, Venue } from '@istock/sdk';
 import type { QuoteState } from './state.ts';
 
 /** 分 K 的預設範圍（交易日數）：天數分三級，同一級的週期之間切換不用再拿資料。 */
@@ -127,16 +127,20 @@ export interface SeriesInputData {
   /** 日 K（照時間排好、不重複），含今天形成中的那一根。 */
   daily: readonly Bar[];
   actions: readonly CorporateAction[];
+  /** 到今天為止的換月（期貨近月才有）：以前的月份照價差調平（docs/tasks/taifex-futures.md 第 5 段）；日、週、月和分 K 都調。 */
+  rolls?: readonly ContinuousRoll[] | undefined;
   /** 1 分 K（照時間排好）。 */
   minute: readonly Bar[];
   /** 今天（行情時鐘的交易日）。 */
   today: TradingDay;
 }
 
-/** 照週期、還原與預設範圍組出要畫的 K 棒。分 K 沒有還原（adjusted 不理）。 */
+/** 照週期、還原與預設範圍組出要畫的 K 棒。分 K 沒有還原（adjusted 不理）；換月調平每一種都有，不分還原不還原。 */
 export function buildSeries(input: SeriesInputData): Bar[] {
   return buildSeriesWithWarmup(input, 0).bars;
 }
+
+const level = (bars: Bar[], rolls: readonly ContinuousRoll[] | undefined): Bar[] => (rolls?.length ? levelBars(bars, rolls) : bars);
 
 /**
  * 和 buildSeries 一樣，另外給範圍以前最多 warmup 根（只給指標暖機、不畫；docs/tasks/ma-lines.md 3.5）。
@@ -145,11 +149,11 @@ export function buildSeries(input: SeriesInputData): Bar[] {
 export function buildSeriesWithWarmup(input: SeriesInputData, warmup: number): { bars: Bar[]; warmup: Bar[] } {
   const { interval } = input;
   if (isMinute(interval)) {
-    const minute = lastTradingDays(input.minute, minuteDays(interval));
+    const minute = level(lastTradingDays(input.minute, minuteDays(interval)), input.rolls);
     return { bars: interval === '1m' ? minute : mergeBars(minute, interval), warmup: [] };
   }
   const from = yearsBefore(input.today, DAILY_YEARS[interval]);
-  const daily = input.adjusted ? adjustDailyBars(input.daily, input.actions) : input.daily.slice();
+  const daily = level(input.adjusted ? adjustDailyBars(input.daily, input.actions) : input.daily.slice(), input.rolls);
   // 週、月：先合再切，切在期間的開頭（第一根是完整的一週或一個月）。
   const all = interval === '1d' ? daily : mergeDailyBars(daily, interval);
   let at = all.findIndex((b) => b.tradingDay >= from);

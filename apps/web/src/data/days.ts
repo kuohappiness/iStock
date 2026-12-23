@@ -56,6 +56,9 @@ export class TradingDays {
     return before !== undefined && before.day !== day;
   }
 
+  /** 有夜盤的這個市場（市場規則的 id）現在是哪一天；還沒問過是 undefined。 */
+  ofMarket(market: string): TradingDay | undefined { return this.#own.get(market)?.day; }
+
   /** 伺服器說過（推來過）的這一檔的交易日；還沒有是 undefined。 */
   known(instrument: InstrumentId): TradingDay | undefined {
     const market = ownDayMarket(instrument);

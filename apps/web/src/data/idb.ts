@@ -5,7 +5,7 @@
 // - 日 K 存成第 4 段的二進位（和 /api/bars 回的一樣），不存還原後的價格（畫的時候才算）。
 // - 開 App 先畫的那一份（boot.ts）放在 meta 的 boot：上次的自選股、股名、最後報價；和日 K 一起過期、撤銷時一起刪。
 import { decodeBars } from '@istock/sdk';
-import type { Bar, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
+import type { Bar, ContinuousRoll, CorporateAction, InstrumentId, TradingDay } from '@istock/sdk';
 import type { BootState } from './boot.ts';
 import { cacheNamesToDelete, databaseName } from './cache-names.ts';
 import { laterValidatedAt } from './validity.ts';
@@ -18,6 +18,8 @@ export interface DailyEntry {
   instrument: InstrumentId;
   bytes: Uint8Array;
   actions: CorporateAction[];
+  /** 換月的價差（期貨近月才有）。 */
+  rolls?: ContinuousRoll[];
   /** 抓的時候伺服器的交易日：交易日換了就要補新的日 K。 */
   tradingDay: TradingDay;
   /** 最後一次用到（裝置的時鐘，毫秒）。 */
@@ -95,11 +97,11 @@ export class Cache {
     await done(tx);
   }
 
-  async get(instrument: InstrumentId): Promise<{ bars: Bar[]; actions: CorporateAction[]; tradingDay: TradingDay } | undefined> {
+  async get(instrument: InstrumentId): Promise<{ bars: Bar[]; actions: CorporateAction[]; rolls?: ContinuousRoll[]; tradingDay: TradingDay } | undefined> {
     const tx = this.#db.transaction('daily', 'readonly');
     const entry = (await promised(tx.objectStore('daily').get(instrument))) as DailyEntry | undefined;
     if (!entry) return undefined;
-    return { bars: decodeBars(entry.bytes), actions: entry.actions, tradingDay: entry.tradingDay };
+    return { bars: decodeBars(entry.bytes), actions: entry.actions, ...(entry.rolls ? { rolls: entry.rolls } : {}), tradingDay: entry.tradingDay };
   }
 
   async put(entry: DailyEntry): Promise<void> {

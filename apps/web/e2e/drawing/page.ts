@@ -8,9 +8,9 @@ import { createDrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import type { DrawingLayer } from '../../../../modules/drawing/src/layer.ts';
 import { drawPerf } from '../../../../modules/drawing/src/perf.ts';
 import { tuning } from '../../../../modules/drawing/src/tuning.ts';
-import { adjustDailyBars, localToMicros, marketDays, mergeBars, mergeDailyBars, parseInstrumentId } from '@istock/sdk';
+import { adjustDailyBars, levelBars, localToMicros, marketDays, mergeBars, mergeDailyBars, parseInstrumentId } from '@istock/sdk';
 import type {
-  AlertAccess, Bar, ChartInterval, ChartSurface, CorporateAction, DeviceData, Drawing, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess, WatchlistAccess,
+  AlertAccess, Bar, ChartInterval, ChartSurface, ContinuousRoll, CorporateAction, DeviceData, Drawing, InstrumentId, LayerHost, PanelContext, Quote, SettingsAccess, WatchlistAccess,
 } from '@istock/sdk';
 import { fakeServer } from './fake-server.ts';
 
@@ -25,6 +25,8 @@ export interface DrawingPageConfig {
   perf?: boolean;
   /** 除權息清單多一筆日期寫壞的（backlog 第 3 段：要換基準的線丟 RangeError，其他照畫）。 */
   badAction?: boolean;
+  /** 期貨照換月調平（台指期第 5 段）：第 day 個交易日換到新的月份、價差是 spread；null 是沒有價差。 */
+  rolls?: { day: number; spread: number | null }[];
   /** 除權息清單晚這麼多毫秒才到（查核第 1 輪必修 5：還沒到時不能在還原圖上畫）。 */
   actionsDelay?: number;
   /** 這幾檔的除權息清單拿不到（查核第 2 輪必修 1）；拿了幾次之後就拿得到（沒給：一直拿不到）。 */
@@ -101,10 +103,12 @@ export const actionsOf = (id: InstrumentId): CorporateAction[] => {
     kind: 'dividend', prevClose: prev, referencePrice: Math.round(prev * 0.9),
   } as unknown as CorporateAction];
 };
+/** 期貨有給換月時才有。 */
+const rollsOf = (id: InstrumentId): ContinuousRoll[] | undefined => (isFuture(id) ? config.rolls?.map((r) => ({ tradingDay: futureDays[r.day]!, spread: r.spread })) : undefined);
 const seriesOf = (id: InstrumentId, interval: ChartInterval, adjusted: boolean): Bar[] => {
   const minutes = /^\d+m$/.test(interval) ? Number.parseInt(interval, 10) : undefined;
-  if (minutes !== undefined) return MINUTE_DAYS.flatMap((i) => (minutes === 1 ? oneMinute(id, i) : mergeBars(oneMinute(id, i), interval)));
-  const daily = adjusted ? adjustDailyBars(dailyRaw(id), actionsOf(id)) : dailyRaw(id);
+  if (minutes !== undefined) return MINUTE_DAYS.flatMap((i) => { const one = levelBars(oneMinute(id, i), rollsOf(id) ?? []); return minutes === 1 ? one : mergeBars(one, interval); });
+  const daily = levelBars(adjusted ? adjustDailyBars(dailyRaw(id), actionsOf(id)) : dailyRaw(id), rollsOf(id) ?? []);
   if (interval === '1w' || interval === '1mo') return mergeDailyBars(daily, interval);
   return daily;
 };
@@ -131,7 +135,7 @@ const data: DeviceData = {
   watch: () => noop,
   onConnection: () => noop,
   connection: () => ({ device: 'open', source: 'connected', market: 'open' }),
-  series: async (id, interval, adjusted) => ({ bars: seriesOf(id, interval, adjusted), origin: 'memory' }),
+  series: async (id, interval, adjusted) => ({ bars: seriesOf(id, interval, adjusted), ...(rollsOf(id) ? { rolls: rollsOf(id)! } : {}), origin: 'memory' }),
   intraday: async () => [],
   onBar: () => noop,
   barFor: () => undefined,

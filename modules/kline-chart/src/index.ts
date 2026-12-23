@@ -20,13 +20,14 @@
 //   （PanelContext.fixed，存在版面裡）。
 // - 圖面（畫線第 3 段，surface.ts）：別的模組（說明書的 provides.layers，例如畫線）在 K 線那一格登記一層，和 K 棒同一格畫；
 //   這裡只交出資料（setData）、同步的空格（logicals）與按鍵，不認得任何一層的內容。沒有層時圖和以前一樣。
+// - 期貨近月（台指期第 5 段，rolls.ts）：以前的月份照換月的價差調平過（資料中心調好的），換月那一根畫一條細線，指到時寫調了多少點。
 // - 今天那一塊（電腦版第 6 段，today.ts）：版面把今日走勢接在今天的 K 棒右邊時，這裡在 K 棒與價格軸之間讓出位置、交出共用的座標
 //   （價格軸與今天的分鐘），不認得接上來的面板。
 // 這個檔在 Node 也要載得了（說明書的檢查）：Lightweight Charts 在建圖時才用到 DOM。
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries } from 'lightweight-charts';
 import type { CandlestickData, HistogramData, IChartApi, ISeriesApi, LineData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import { afterPaint, chartTime, MAX_MINUTE_INTERVAL, minutesOf, volumeUnit } from '@istock/sdk';
-import type { Bar, ChartInterval, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
+import type { Bar, ChartInterval, ContinuousRoll, IndicatorInfo, InstrumentId, LayerHost, Micros, MinuteInterval, Panel, PanelContext, PanelFactory, SurfaceChange, SurfaceData, SwitchInput } from '@istock/sdk';
 import { createPriceTags } from './tags.ts';
 import { createHead } from './head.ts';
 import { createStepper } from './stepper.ts';
@@ -37,6 +38,8 @@ import type { Line } from './lines.ts';
 import { createStockPicker } from './pick.ts';
 import { createSyncGroup } from './sync.ts';
 import type { SyncMember } from './sync.ts';
+import { createRollLines, rollMarks, rollText } from './rolls.ts';
+import type { RollMark } from './rolls.ts';
 import { createSurface } from './surface.ts';
 import { createToday } from './today.ts';
 import type { Today } from './today.ts';
@@ -851,7 +854,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   /** 交給圖面的資料（畫好的那一檔、那個週期）。 */
   const surfaceData = (id: InstrumentId): SurfaceData => {
     const m = modeFromKey(shown.split('|')[1]) ?? chosen;
-    return { instrument: id, interval: m.interval, adjusted: m.adjusted, priceDecimals: decimals, bars };
+    return { instrument: id, interval: m.interval, adjusted: m.adjusted, ...(rolls ? { rolls } : {}), priceDecimals: decimals, bars };
   };
   const toSurface = (change: SurfaceChange) => {
     const id = current;
@@ -860,6 +863,12 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
   let unwatchQuote = () => {};
   let token = 0;
   let bars: Bar[] = [];
+  /** 這張圖照哪幾次換月調平的（期貨近月才有；rolls.ts）。 */
+  let rolls: readonly ContinuousRoll[] | undefined;
+  /** 圖上有換月的那幾根。 */
+  let marks = new Map<Micros, RollMark>();
+  let marksKey: unknown[] = [];
+  const rollLines = createRollLines(chart, candles, () => colors.text);
   /** 圖上現在畫的是哪一檔、哪個週期（換檔或換週期、新的資料還沒到時，跳動的 K 棒不能改到舊的圖）。 */
   let shown = '';
   let decimals = 2;
@@ -948,7 +957,23 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     surface.logicalsChanged();
   };
 
+  /** 換月落在哪幾根：換了資料、多了一根時重算。月 K 每一根都有一次，只寫字、不畫線。 */
+  const markRolls = () => {
+    const id = current;
+    const key = [rolls, shown, bars.length, bars[0]?.start];
+    if (key.every((v, i) => v === marksKey[i])) return;
+    marksKey = key;
+    const list = id && rolls ? rollMarks(bars, rolls, (modeFromKey(shown.split('|')[1]) ?? chosen).interval) : [];
+    marks = new Map(list.map((m) => [m.start, m]));
+    const monthly = shown.split('|')[1]?.startsWith('1mo');
+    rollLines.set(id && !monthly ? list.map((m) => ({ time: slotTime(m.start, id) as UTCTimestamp, missing: m.spread === null })) : []);
+    // 給測試讀的：圖上有換月的那幾根與調了多少（空的是沒調）
+    if (list.length) holder.dataset.rolls = list.map((m) => `${m.start}:${m.spread ?? ''}`).join(' ');
+    else delete holder.dataset.rolls;
+  };
+
   const label = () => {
+    markRolls();
     const id = current ?? '';
     const name = current ? context.data.quote(current)?.name ?? '' : '';
     holder.setAttribute('aria-label', `K 線圖：${id} ${name}，${chosen.label}${chosen.adjusted ? '（還原權息）' : ''}，${bars.length} 根`);
@@ -1018,13 +1043,15 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     if (press) renderPress();
   }
   const settledOf = (id: InstrumentId, bar: Bar) => futureReference(context.data.info(id)?.kind, chosen.interval, bar, context.data.quote(id));
+  /** 換月的那一根：之前的價格調了多少。 */
+  const rollOf = (bar: Bar) => { const mark = marks.get(bar.start); return mark && rollText(mark, decimals); };
   /** 手機長按那一塊：十字線指到一根時寫那一根，沒指時收起來。 */
   function renderPress() {
     const id = current;
     const at = pointed;
     const bar = at !== undefined ? bars[at] : undefined;
     if (!press || !held || !id || at === undefined || !bar) { press?.hide(); return; }
-    press.show(pressInfo(bar, settledOf(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind));
+    press.show(pressInfo(bar, settledOf(id, bar) ?? referenceClose(bars, at, chosen.interval, warm.at(-1)), decimals, chosen.interval, id, isIndex(id), context.data.info(id)?.kind), rollOf(bar));
     press.element.dataset.start = String(bar.start);
   }
   /** 電腦版左上角第一行（at 那一根）與成交量那一格的標籤。 */
@@ -1059,6 +1086,8 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       parts.push(c, span(`kl-info-pct${dir}`, x.change.pct));
     }
     parts.push(span('kl-info-label', amount ? '金額' : '量'), span('kl-info-value', x.volume), ...(amount && x.volume === '—' ? [] : [span('kl-info-label', amount ? '億' : volumeUnit(context.data.info(id)).name)]));
+    const roll = rollOf(bar);
+    if (roll) parts.push(span('kl-info-label', '換月'), span('kl-info-value kl-info-roll', roll));
     ohlc.replaceChildren(...parts);
     // 給測試讀的：寫的是哪一根（日期不寫在畫面上）、是不是十字線指到的（沒指時是最後一根）
     ohlc.dataset.start = String(bar.start);
@@ -1303,6 +1332,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
         // 圖上不留前一檔（或前一個週期）的 K 線：報價是新的、圖是舊的容易看錯。重新連上時會再拿一次（onStale；審查 R1-S2）。
         cancelRedraw();
         bars = [];
+        rolls = undefined;
         shown = '';
         timeIndex = new Map();
         candles.setData([]);
@@ -1328,6 +1358,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
     decimals = context.data.info(id)?.priceDecimals ?? 2;
     cancelRedraw();
     bars = result.bars;
+    rolls = result.rolls;
     warm = result.warmup ?? [];
     pointed = undefined;
     applyPriceFormat();
@@ -1505,6 +1536,7 @@ const createKline: PanelFactory<HTMLElement> = (context: PanelContext<HTMLElemen
       withdrawToday?.();
       layerHost?.dispose();
       surface.dispose();
+      rollLines.dispose();
       today?.dispose();
       if (member) syncGroup.leave(member);
       member = undefined;

@@ -97,7 +97,8 @@ export function blend(color: string, base: string, amount: number): string {
 
 export interface PressBox {
   readonly element: HTMLElement;
-  show(info: PressInfo): void;
+  /** roll 是換月那一根調了多少（rolls.ts rollText），其他的沒有。 */
+  show(info: PressInfo, roll?: string): void;
   hide(): void;
   readonly shown: boolean;
 }
@@ -128,9 +129,9 @@ export function createPressBox(onClose: () => void): PressBox {
   };
   return {
     element: box,
-    show(info) {
+    show(info, roll) {
       // 一行兩個：時 開／高 低／收 量
-      rows.replaceChildren(...row('時', info.time), ...info.prices.flatMap((p) => row(p.label, p.value, p.dir)), ...row(info.volumeLabel, info.volume));
+      rows.replaceChildren(...row('時', info.time), ...info.prices.flatMap((p) => row(p.label, p.value, p.dir)), ...row(info.volumeLabel, info.volume), ...(roll ? row('換月', roll) : []));
       box.hidden = false;
       box.parentElement?.classList.add('kl-pressing');
     },

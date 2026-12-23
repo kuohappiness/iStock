@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeBars, encodeSnapshots, localTextToMicros, marketDays, microsToLocalText } from '@istock/sdk';
-import type { Bar, InstrumentInfo, MarketDayInfo, ServerMessage, Snapshot } from '@istock/sdk';
+import type { Bar, ContinuousRoll, InstrumentInfo, MarketDayInfo, ServerMessage, Snapshot } from '@istock/sdk';
 
 const TW = 'SIM:A001';
 const TX = 'TAIFEX:TXFR1';
@@ -30,6 +30,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const asked: string[] = [];
   const froms: [string, string][] = [];
   /** K 棒、快照的回應要等它（沒給就馬上回）；down 是 K 棒連不上。 */
+  const extra: { rolls?: Record<string, ContinuousRoll[]>; actionsAsked: string[] } = { actionsAsked: [] };
   const gate: { bars?: Promise<void>; snapshots?: Promise<void>; down?: boolean; actions?: Promise<void> } = {};
   /** 拿過幾次全市場快照。 */
   const loads = { snapshots: 0 };
@@ -66,7 +67,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
       }
       case '/api/alerts': return json({ tradingDay: today, alerts: [], events: [], snapshotMode: [] });
       case '/api/settings': return json({ revision: 0, settings: {} });
-      case '/api/actions': await Promise.race([gate.actions, ...(gate.actions && init?.signal ? [new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); })] : [])]); return json({ actions: [] });
+      case '/api/actions': await Promise.race([gate.actions, ...(gate.actions && init?.signal ? [new Promise((_, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason)); })] : [])]); extra.actionsAsked.push(url.searchParams.get('instrument')!); return json({ actions: [], ...(extra.rolls?.[url.searchParams.get('instrument')!] ? { rolls: extra.rolls[url.searchParams.get('instrument')!] } : {}) });
       case '/api/bars': {
         if (gate.down) throw new TypeError('test');
         const id = url.searchParams.get('instrument')!;
@@ -96,7 +97,7 @@ async function open(t: TestContext, now: string, today = now.slice(0, 10), other
   const stale: [string, boolean, boolean, ...'clear'[]][] = [];
   center.onStale((scope, touches, clear) => stale.push([scope, touches(TW), touches(TX), ...(clear ? ['clear' as const] : [])]));
   return {
-    center, bars, asked, froms, sockets, stale, receive, push, hello, gate, loads,
+    center, bars, asked, froms, sockets, stale, receive, push, hello, gate, loads, extra,
     async reconnect(text: string, tradingDay: string, list?: MarketDayInfo[]) {
       const before = sockets.length;
       sockets.at(-1)!.onclose!();
@@ -616,4 +617,56 @@ test('還沒有報價的那一檔（15:00 剛換日、只有存著的 K 棒）�
   await soon();
   assert.deepEqual([[...new Set(told)], h.center.info(TX)!.priceDecimals], [[TX], 0]);
   h.center.stop();
+});
+
+const daily = (instrument: string, day: string, close: number): Bar => ({ ...bar(instrument, `${day}T00:00:00`, day, close), interval: '1d' });
+const closes = async (h: Awaited<ReturnType<typeof open>>, id: string, interval: '1m' | '5m' | '1d' | '1w' | '1mo') => (await h.center.series(id, interval, true)).bars.map((b) => b.close);
+
+test('換月調平：分 K、日、週、月 K 都照價差調，最新的月份不動；還沒到的換月不調；報價是真價；台股不動', async (t) => {
+  const h = await open(t, '2026-12-17T10:00:00');
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-11-19', spread: -20 }, { tradingDay: '2026-12-17', spread: 70 }, { tradingDay: '2027-01-21', spread: 999 }] };
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-11-18', 1000), daily(TX, '2026-12-16', 1000)]);
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-16T13:44:00', '2026-12-16', 1000), bar(TX, '2026-12-16T15:00:00', '2026-12-17', 1072), bar(TX, '2026-12-17T09:59:00', '2026-12-17', 1080)]);
+  h.bars.set(`${TW} 1d`, [daily(TW, '2026-12-16', 1000)]);
+  h.bars.set(`${TW} 1m`, [bar(TW, '2026-12-17T09:00:00', '2026-12-17', 1000)]);
+  // 先開分 K（日 K 還沒拿過）：換月的價差另外拿
+  assert.deepEqual(await closes(h, TX, '1m'), [1070, 1072, 1080]);
+  assert.deepEqual(await closes(h, TX, '5m'), [1070, 1072, 1080]);
+  assert.deepEqual(h.extra.actionsAsked, [TX], '只問一次');
+  h.push({ ...snapshot(TX, '2026-12-17T10:00:00', '2026-12-17', 1090), open: 1072, low: 1072 });
+  assert.equal(h.center.quote(TX)!.last, 1090, '報價不調');
+  assert.deepEqual(await closes(h, TX, '1d'), [1050, 1070, 1090]);
+  assert.deepEqual(await closes(h, TX, '1w'), [1050, 1090]);
+  const month = (await h.center.series(TX, '1mo', false)).bars;
+  assert.deepEqual(month.map((b) => [b.open, b.low, b.close]), [[1050, 1050, 1050], [1070, 1070, 1090]], '不分還原不還原都調');
+  assert.deepEqual((await h.center.series(TX, '1d', false)).rolls?.map((r) => r.tradingDay), ['2026-11-19', '2026-12-17'], '圖拿到的是已經換過的');
+  // 即時更新用的最後一根：週 K 的開盤是換月前的那一天，也要調
+  const week = h.center.barFor(TX, '1w', false, 0)!;
+  assert.deepEqual([week.open, week.close], [1070, 1090]);
+  // 晚到的成交改到換月以前的那一根：照調
+  assert.equal(h.center.barFor(TX, '1m', false, at('2026-12-16T13:44:00'))!.close, 1070);
+  assert.equal(h.center.barFor(TX, '1m', false, at('2026-12-16T15:00:00'))!.close, 1072);
+  const tw = await h.center.series(TW, '1m', false);
+  assert.deepEqual([tw.bars.map((b) => b.close), tw.rolls], [[1000], undefined]);
+  assert.deepEqual(await closes(h, TW, '1d'), [1000]);
+  assert.equal(h.extra.actionsAsked.filter((id) => id === TW).length, 1, '台股只有日 K 問除權息，分 K 不多問');
+});
+
+test('伺服器說期貨的歷史補好了：期貨的圖重拿（日 K、分 K、價差），看的位置留著；台股的還在手上', async (t) => {
+  const h = await open(t, '2026-12-17T10:00:00');
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: null }] };
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-16', 1000)]);
+  h.bars.set(`${TX} 1m`, [bar(TX, '2026-12-16T13:44:00', '2026-12-16', 1000)]);
+  h.bars.set(`${TW} 1d`, [daily(TW, '2026-12-16', 1000)]);
+  assert.deepEqual(await closes(h, TX, '1m'), [1000], '沒有價差：不調');
+  assert.deepEqual((await h.center.series(TX, '1m', false)).rolls, [{ tradingDay: '2026-12-17', spread: null }], '圖拿得到、可以標出來');
+  assert.deepEqual(await closes(h, TX, '1d'), [1000]);
+  await closes(h, TW, '1d');
+  h.extra.rolls = { [TX]: [{ tradingDay: '2026-12-17', spread: 70 }] };
+  h.bars.set(`${TX} 1d`, [daily(TX, '2026-12-15', 990), daily(TX, '2026-12-16', 1000)]);
+  h.receive({ type: 'history', market: 'taifex' });
+  assert.deepEqual(h.stale, [['all', false, true]], '不清掉手上的圖');
+  assert.deepEqual(await closes(h, TX, '1d'), [1060, 1070]);
+  assert.deepEqual(await closes(h, TX, '1m'), [1070]);
+  assert.equal((await h.center.series(TW, '1d', false)).origin, 'memory');
 });

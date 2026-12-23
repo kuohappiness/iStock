@@ -11,7 +11,7 @@
 //   畫到一半放上第二根手指（捏合）：丟掉畫到一半的、工具還在。沒接鍵盤時「取消」「完成」兩顆（touch.ts）。
 //   手機（layout phone）只畫線與點一下選取：選了出現「隱藏／刪除」，可以復原，其他線退成 60%；不能畫、不能拖。
 import {
-  basisConverter, checkDrawing, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
+  basisConverter, continuousSource, checkDrawing, daysBetween, formatPct, formatPrice, isFixedPrice, localParts, MIN_DRAW_PX, parseInstrumentId, pointAt,
   slotView, splitSlot, SURFACE_TAP, tradingMinuteAxis, venueSchedule,
 } from '@istock/sdk';
 import type {
@@ -244,11 +244,12 @@ export function createCore(env: CoreEnv): Core {
   const phone = () => env.layout === 'phone';
 
   // ── 擺線 ──────────────────────────────────────────────────────────
-  const viewBasis = (): PriceBasis => (data?.adjusted ? 'adjusted' : 'raw');
-  const needsActions = (d: Drawing) => !isFixedPrice(d) && (d.basis !== 'raw' || viewBasis() !== 'raw');
+  // 期貨近月的圖照換月調平過（rolls）：不分還原不還原，都是連續月
+  const viewBasis = (): PriceBasis => (data?.rolls ? 'futures-continuous' : data?.adjusted ? 'adjusted' : 'raw');
+  const needsActions = (d: Drawing) => !isFixedPrice(d) && (d.basis === 'adjusted' || viewBasis() === 'adjusted');
   const actionsReady = () => actions !== undefined && actions.instrument === instrument;
   /** 看的是還原圖、除權息清單還沒到：不能換算，這時不能畫、不能拖（存的原始價格會錯；查核第 1 輪必修 5）。 */
-  const blocked = () => viewBasis() !== 'raw' && !actionsReady();
+  const blocked = () => viewBasis() === 'adjusted' && !actionsReady();
   /** 除權息清單拿不到：這一檔隔一段時間自己再拿（不等跳動、也不每次跳動都拿；換別檔馬上拿；查核第 2 輪必修 1）。 */
   let actionsFailed: { instrument: InstrumentId; at: number } | undefined;
   let actionsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -258,7 +259,7 @@ export function createCore(env: CoreEnv): Core {
     try {
       const axis = axisFor(venue);
       const slots: SlotView = slotView(axis, data.interval, data.bars.map((b) => b.start));
-      const ctx: DrawingContext = { axis, basis: basisConverter(axis, { actions: actionsReady() ? actions!.list : [] }) };
+      const ctx: DrawingContext = { axis, basis: basisConverter(axis, { actions: actionsReady() ? actions!.list : [], ...(data.rolls ? { continuous: continuousSource(axis, data.rolls) } : {}) }) };
       const bars = data.bars;
       let cached: ViewPrices | undefined;
       const prices = {} as ViewPrices;

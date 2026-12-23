@@ -486,3 +486,26 @@ GitHub 上的 Codex 同時審了同一個 commit：P2 2 條，都在 PR #301 已
 | 量寫口；總量移到左上 | 做到：同上；左欄很窄時不寫「夜盤」、不和總量疊在一起（`panel.test.ts`〈期貨：總量在左上角〉） |
 | 畫線：夜盤也算交易分鐘，存真的時間與價格 | 做到：`drawing.e2e.ts`〈期貨：從前一晚的夜盤畫到隔天的日盤〉；連續月的換算沒做，在第 5 段 |
 | 頂端的狀態寫「夜盤」「日盤」 | 做到：`days.test.ts`、`status.test.ts`；`futures.e2e.ts`〈頂端〉 |
+
+## 第 5 段：歷史 K 與換月調平
+
+伺服器收盤後自動把台指期的歷史補到 2020 年，算出每次換月的價差；圖上以前的月份照價差接起來。用自編的行情測過，還沒在真的行情上核對（[技術債](../../backlog.md#技術債)）。
+
+- **補歷史的引擎抽成共用的**：`minute-history.ts` 從大盤指數的 `index-history.ts` 搬出來，指數的測試一個字沒改、全過。期貨不一樣的地方在 `futures-history.ts`。
+- **核心格式**只加選填的東西，協定版本不變：市場模組的 `settlement`、`/api/actions` 的 `rolls`、WebSocket 的 `history`（[核心格式](../../plans/core-formats.md)）。
+
+### 對照：第 5 段：歷史 K 與換月調平
+
+| 規格寫的 | 結果 |
+|---|---|
+| 換月價差用次月連續的歷史 1 分 K，同一分鐘相減；一模一樣、差超過 10% 的不算；最多試 3 個晚上 | 做到：`futures-history.test.ts`；`sinopac-futures.test.ts`〈次月連續 TXFR2〉。真的行情沒核對：要在基準機跑 |
+| `TXFR2` 不在清單、不能訂閱 | 做到：`sinopac-futures.test.ts`〈次月連續 TXFR2〉 |
+| 往前補到 2020 年、一段 27 天、一晚約 100 MB；1 分 K 留一年 | 做到：`futures-history.test.ts`。實際的流量與要幾個晚上，等基準機跑了才知道 |
+| 日 K 由 1 分 K 合，缺的、少夜盤的都補 | 做到：`futures-history.test.ts` |
+| 休市日表沒有的年份照有沒有日盤判斷，假日前的夜盤算進下一個交易日 | 做到：`futures-history.test.ts`（2025 年的國定假日） |
+| 調平：1 分、N 分、日、週、月 K；最新的月份不動；連續好幾次；缺一筆的不調、其他照調；台股不變 | 做到：`rolls.test.ts`；`center-days.test.ts`〈換月調平〉 |
+| 報價、今日走勢、五檔、逐筆、提醒是真價 | 做到：調平只在 K 線的序列；`center-days.test.ts`〈換月調平〉看報價 |
+| 補好之後開著的圖自己重拿 | 做到：`center-days.test.ts`〈伺服器說期貨的歷史補好了〉 |
+| 換月細線、指到寫調了多少；沒價差的虛線、寫沒調；月 K 只寫字 | 做到：`modules/kline-chart/tests/rolls.test.ts`、`futures.e2e.ts`〈換月〉 |
+| 畫線存真價、跟著調 | 做到：`rolls.test.ts`〈畫線跟著調〉、`drawing.e2e.ts`〈期貨換月調平〉 |
+| 拿一次真的換月對過，最新月份的價格和券商一致 | 沒做：雲端沒有真的行情，等合併後在基準機看 |
