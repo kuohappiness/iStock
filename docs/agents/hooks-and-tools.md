@@ -75,7 +75,7 @@
 
 ## 另外兩家的雲端
 
-2026-12-22 用只有假資料的私人測試倉庫探過（[D-017](../decisions/D-017.md) 第 0 步）。Gemini 現在只開放寫第 4 步的 2～3 件小工作（[現在到哪一步](../plans/ai-collab.md#現在到哪一步)），Codex 的雲端不開放。
+2026-12-22 用只有假資料的私人測試倉庫探過（[D-017](../decisions/D-017.md) 第 0 步）。Gemini 的寫入現在暫停（[現在到哪一步](../plans/ai-collab.md#現在到哪一步)），Codex 的雲端不開放。
 
 | 事實 | Gemini（Antigravity 雲端） | Codex 雲端 |
 |---|---|---|
@@ -119,7 +119,7 @@ Gemini 的雲端不執行 hook 設定檔，git hook 又看不到 `--no-verify`�
 | 擋什麼 | 誰擋 |
 |---|---|
 | 跳過檢查、force push、改 hook 的設定、`git add -A` 這類整批的、`reset --hard`、不跑 pre-push 的推法；`gh` 送出的 PR、issue、留言文字含私人內容，或看不到內容 | 外層腳本，用和 Claude 共用的規則 |
-| 直接推 `main`（寫出來的、從目前分支推出來的、`--all`、看不出對象的） | 外層腳本（`git`）。GitHub 的保護規則還沒有「一定要經過 PR」，要不要加由使用者決定 |
+| 直接推 `main`（寫出來的、從目前分支推出來的、`--all`、看不出對象的） | 外層腳本（`git`），加 GitHub 的保護規則：2026-12-23 起 `main` 一定要經過 PR（`.github/ruleset-main.json`） |
 | 換掉連線對象或登入程式（遠端不是 GitHub 的 https、`insteadOf`、`credential.helper`、`core.sshCommand`、代理、`GIT_` 變數、`--repo`、`--receive-pack`） | 外層腳本（`git`），push、pull、fetch 前核對；安裝時就有的放行，關掉憑證檢查、mirror、強制更新的設定一律不放行 |
 | 從 git 裡再跑別的指令（別名、`rebase --exec`、`submodule foreach`、`bisect run`）、印出登入憑證 | 外層腳本（`git`）。`gh auth git-credential` 只有 git 自己來問才放行 |
 | 改保護的檔：`.githooks/`、`.claude/`、`.agents/`、`tools/cloud-guard/`、git hook 會執行的檢查程式 | 外層腳本（`git`）：和 `origin/main` 不一樣時，commit、push 不放行（改檔工具本身攔不到）。清單是 `rules.mjs` 的 `PROTECTED` |
